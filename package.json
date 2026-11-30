@@ -1,0 +1,28 @@
+{
+  "name": "shell",
+  "version": "0.1.0",
+  "type": "module",
+  "private": true,
+  "description": "Native GTK4 + Wayland desktop shell built on svelte-gjs",
+  "bin": {
+    "shell": "./bin/shell",
+    "shell-ipc": "./bin/shell-ipc"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "build:dev": "node scripts/build.mjs --dev",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test test/*.test.mjs",
+    "start": "gjs -m dist/shell.js"
+  },
+  "dependencies": {
+    "kdljs": "^0.3.0",
+    "svelte": "^5.59.0",
+    "svelte-gjs": "file:../svelte-gjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.8.0"
+  }
+}

@@ -1,0 +1,128 @@
+/* ============================================================================
+   THEME SKIN: MONOLITH (Stealth Matte Obsidian)
+   Solid matte obsidian, whisper-thin 1px seams, sharp 4px architectural corners,
+   Leica signal-orange (#ff5a1f) active accents, and monospace telemetry.
+   ============================================================================ */
+
+@define-color accent_color #ff8c42;
+@define-color accent_bg_color #ff5a1f;
+@define-color accent_fg_color #0a0b0d;
+@define-color window_bg_color #12141a;
+@define-color window_fg_color #f3f2ed;
+@define-color popover_bg_color #12141a;
+@define-color popover_fg_color #f3f2ed;
+
+:root {
+	--accent-color: #ff8c42;
+	--accent-bg-color: #ff5a1f;
+	--accent-fg-color: #0a0b0d;
+
+	--shell-primary: #ff5a1f;
+	--shell-on-primary: #0a0b0d;
+	--shell-primary-container: #2a1810;
+	--shell-secondary: #ff8c42;
+	--shell-bg: #0d0f13;
+	--shell-surface: #12141a;
+	--shell-surface-container: #161920;
+	--shell-surface-high: #1d212a;
+	--shell-surface-variant: #191d25;
+	--shell-fg: #f3f2ed;
+	--shell-fg-muted: #8b92a1;
+	--shell-outline: #2a2f3b;
+	--shell-error: #ff334b;
+	--shell-warning: #ffb800;
+	--shell-info: #38bdf8;
+
+	--shell-glass-bar: #0d0f13;
+	--shell-glass-popover: #12141a;
+	--shell-glass-modal: #12141a;
+	--shell-pill-bg: #171a22;
+	--shell-pill-hover-bg: #222631;
+	--shell-pill-hover-border: #353b4a;
+	--shell-pill-active-bg: #1e1815;
+	--shell-card-bg: #161920;
+	--shell-card-hover: #1f242e;
+	--shell-well-bg: #0a0b0e;
+	--shell-border: #1e222b;
+	--shell-border-strong: #2a2f3b;
+	--shell-glass-sheen: none;
+	--shell-modal-sheen: none;
+
+	--shell-font: "Adwaita Mono", "JetBrains Mono", monospace;
+	--shell-font-weight: 500;
+	--shell-font-size: 11.5px;
+
+	--shell-radius-bar: 4px;
+	--shell-radius-popover: 5px;
+	--shell-radius-modal: 5px;
+	--shell-radius-card: 4px;
+	--shell-radius-control: 4px;
+	--shell-radius-pill: 4px;
+	--shell-radius-xs: 3px;
+	--shell-radius-chip: 4px;
+	--shell-radius-icon: 4px;
+	--shell-radius-track: 0px;
+
+	--shell-shadow-bar: 0 4px 16px rgba(0, 0, 0, 0.42);
+	--shell-shadow-popover: 0 12px 32px rgba(0, 0, 0, 0.56);
+	--shell-shadow-modal: 0 18px 46px rgba(0, 0, 0, 0.68);
+}
+
+.dms-bar-surface {
+	border-color: var(--shell-border);
+}
+
+box.dms-pill.ws-group.active {
+	background-color: #1b191a;
+	border-color: rgba(255, 90, 31, 0.42);
+}
+
+.ct-tile.active-tint,
+.cc-unified-tile.active-tint {
+	background-color: #1b1716;
+	border-color: rgba(255, 90, 31, 0.32);
+	box-shadow: none;
+}
+
+.ct-icon-circle,
+button.ct-icon-circle,
+.cc-icon-circle,
+button.cc-icon-circle {
+	background-color: #0d0f14;
+	border-color: var(--shell-border-strong);
+}
+
+.ct-icon-circle.on,
+button.ct-icon-circle.on,
+.cc-icon-circle.on,
+button.cc-icon-circle.on,
+button.ct-tile.active,
+button.dms-bar-play-btn {
+	background-color: var(--shell-primary);
+	background-image: none;
+	border-color: var(--shell-primary);
+	color: var(--shell-on-primary);
+	box-shadow: none;
+}
+
+.dms-progress progress,
+progressbar.sp-meter progress,
+progressbar.osd-progress progress,
+progressbar.np-timer-bar progress {
+	background-image: none;
+	background-color: var(--shell-primary);
+}
+
+.dms-notif-card.single,
+.dms-notif-card.group-first,
+.dms-notif-card.group-mid,
+.dms-notif-card.group-last,
+.dms-notif-avatar,
+.np-avatar,
+.dms-notif-count-pill,
+.np-count-pill,
+button.dms-notif-action-btn,
+button.dms-notif-footer-btn,
+button.dms-notif-clear-btn {
+	border-radius: 4px;
+}

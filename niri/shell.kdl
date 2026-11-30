@@ -1,0 +1,79 @@
+// Drop-in Niri integration for `shell`
+// Include in ~/.config/niri/config.kdl after running `./scripts/install.sh`:
+//   include "shell/shell.kdl"
+
+// 1. Place pre-blurred wallpaper inside Niri Overview backdrop
+layer-rule {
+    match namespace="^shell:blurwallpaper$"
+    place-within-backdrop true
+}
+
+// 2. Crisp frosted-glass blur on bar, popovers, OSD & power menu
+layer-rule {
+    match namespace="^shell-"
+    background-effect {
+        xray false
+    }
+}
+
+// 3. Keybinds using native `shell-ipc` (~1.5ms C binary in ~/.local/bin/shell-ipc)
+binds {
+    // Lockscreen & Power Menu
+    Mod+Alt+L hotkey-overlay-title="Shell: Lock Screen" {
+        spawn "shell-ipc" "call" "lock" "lock";
+    }
+    Mod+Shift+L hotkey-overlay-title="Shell: Lock & Display Off" {
+        spawn "shell-ipc" "call" "lock" "lockAndOutputsOff";
+    }
+    Ctrl+Alt+Delete hotkey-overlay-title="Shell: Power Menu" {
+        spawn "shell-ipc" "call" "powermenu" "toggle";
+    }
+
+    // Dash, Media, Wallpapers, Notifications, Control Center, Processes
+    Mod+N hotkey-overlay-title="Shell: Media" {
+        spawn "shell-ipc" "call" "dash" "open" "media";
+    }
+    Mod+Y hotkey-overlay-title="Shell: Wallpapers" {
+        spawn "shell-ipc" "call" "dash" "toggle" "wallpaper";
+    }
+    Mod+Shift+N hotkey-overlay-title="Shell: Notifications" {
+        spawn "shell-ipc" "call" "notifications" "toggle";
+    }
+    Mod+Shift+C hotkey-overlay-title="Shell: Control Center" {
+        spawn "shell-ipc" "call" "control-center" "toggle";
+    }
+    Ctrl+Shift+Escape hotkey-overlay-title="Shell: System Monitor" {
+        spawn "shell-ipc" "call" "processlist" "toggle";
+    }
+
+    // Audio & Brightness (active even while locked)
+    XF86AudioRaiseVolume allow-when-locked=true {
+        spawn "shell-ipc" "call" "audio" "increment" "5";
+    }
+    XF86AudioLowerVolume allow-when-locked=true {
+        spawn "shell-ipc" "call" "audio" "decrement" "5";
+    }
+    XF86AudioMute allow-when-locked=true {
+        spawn "shell-ipc" "call" "audio" "mute";
+    }
+    XF86AudioMicMute allow-when-locked=true {
+        spawn "shell-ipc" "call" "mic" "mute";
+    }
+    XF86MonBrightnessUp allow-when-locked=true {
+        spawn "shell-ipc" "call" "brightness" "increment" "5";
+    }
+    XF86MonBrightnessDown allow-when-locked=true {
+        spawn "shell-ipc" "call" "brightness" "decrement" "5";
+    }
+
+    // Media transport keys (active while locked)
+    XF86AudioPlay allow-when-locked=true {
+        spawn "shell-ipc" "call" "mpris" "playPause";
+    }
+    XF86AudioNext allow-when-locked=true {
+        spawn "shell-ipc" "call" "mpris" "next";
+    }
+    XF86AudioPrev allow-when-locked=true {
+        spawn "shell-ipc" "call" "mpris" "previous";
+    }
+}

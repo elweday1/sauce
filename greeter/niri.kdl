@@ -1,0 +1,25 @@
+// Minimal Niri compositor config for `shell-greeter` under greetd
+hotkey-overlay {
+    skip-at-startup
+}
+
+output "eDP-1" {
+    scale 1.5
+}
+
+gestures {
+    hot-corners {
+        off
+    }
+}
+
+layout {
+    background-color "#101218"
+}
+
+layer-rule {
+    match namespace="^shell-"
+    background-effect {
+        xray false
+    }
+}

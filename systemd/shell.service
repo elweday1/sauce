@@ -1,0 +1,16 @@
+[Unit]
+Description=Native GTK4 + Wayland Desktop Shell
+PartOf=graphical-session.target
+After=graphical-session.target
+Requisite=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/shell
+Restart=on-failure
+RestartSec=1
+TimeoutStopSec=5
+Slice=session.slice
+
+[Install]
+WantedBy=graphical-session.target

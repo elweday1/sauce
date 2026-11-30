@@ -1,0 +1,21 @@
+/* ============================================================================
+   THEME SKIN: GLASS (Liquid Frosted Glass — Default)
+   Inherits dynamic wallpaper palette tokens from buildShellTokensCss().
+   ============================================================================ */
+
+:root {
+	--shell-radius-bar: 13px;
+	--shell-radius-popover: 16px;
+	--shell-radius-modal: 20px;
+	--shell-radius-card: 14px;
+	--shell-radius-control: 12px;
+	--shell-radius-pill: 9px;
+	--shell-radius-xs: 6px;
+	--shell-radius-chip: 999px;
+	--shell-radius-icon: 999px;
+	--shell-radius-track: 999px;
+
+	--shell-shadow-bar: 0 4px 18px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.11);
+	--shell-shadow-popover: 0 6px 16px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.13);
+	--shell-shadow-modal: 0 28px 72px rgba(0, 0, 0, 0.56), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+}
