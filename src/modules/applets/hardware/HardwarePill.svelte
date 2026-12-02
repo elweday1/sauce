@@ -9,7 +9,7 @@
 	 * - Middle-click cycles power profiles; right-click & touch `longPress` open a lazy `ContextMenu`
 	 *   for Power Profiles & Charge Limit.
 	 */
-	import type { HardwareContract } from '#modules/rog-z13/types';
+	import type { HardwareContract } from './deps.types.ts';
 	import { copyToClipboard, getGI, setup, SignalScope } from '#gtk';
 	import type { ModuleContext } from '#host/types';
 	import {

@@ -3,7 +3,7 @@
 	 * Uniform Night Light Quick-Toggle ControlTile
 	 * (`src/modules/applets/night-light/NightLightTile.svelte`).
 	 */
-	import type { NightLightContract } from '#modules/gamma/types';
+	import type { NightLightContract } from './deps.types.ts';
 	import type { ModuleContext } from '#host';
 	import { ControlTile } from '#ui';
 	import { getNightLightContext, type NightLightTileConfig } from './index.ts';

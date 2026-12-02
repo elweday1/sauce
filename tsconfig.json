@@ -22,5 +22,5 @@
       "svelte-gjs/*": ["./src/gtk/*/index.ts"]
     }
   },
-  "include": ["src/**/*.ts", "tools/**/*.mjs", "test/**/*.mjs"]
+  "include": ["src/**/*.ts", "tools/**/*.mjs", "test/**/*.mjs", "test/**/*.ts"]
 }

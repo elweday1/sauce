@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
-	import type { SessionContract } from '#modules/logind-idle/types';
+	import type { SessionContract } from './deps.types.ts';
 	import { announce, copyToClipboard, setup } from '#gtk';
 	import type { ModuleContext, PresentationMode } from '#host';
 	import {

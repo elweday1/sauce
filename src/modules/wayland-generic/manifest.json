@@ -12,7 +12,12 @@
           "staging/ext-foreign-toplevel-list/ext-foreign-toplevel-list-v1.xml",
           "unstable/xdg-output/xdg-output-unstable-v1.xml"
         ],
-        "pkgConfig": ["wayland-client"]
+        "localProtocols": [
+          "native/wlr-foreign-toplevel-management-unstable-v1.xml",
+          "native/wlr-output-management-unstable-v1.xml",
+          "native/wlr-output-power-management-unstable-v1.xml"
+        ],
+        "pkgConfig": ["wayland-client", "xkbcommon"]
       }
     ]
   }

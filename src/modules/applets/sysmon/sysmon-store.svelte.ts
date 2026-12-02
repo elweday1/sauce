@@ -9,7 +9,7 @@
  */
 
 import { untrack } from 'svelte';
-import type { SessionContract } from '#modules/logind-idle/types';
+import type { SessionContract } from './deps.types.ts';
 import { execAsync, getGI, poll, readFileTextAsync, type ReactiveBox } from '#gtk';
 import { resolveBinary } from '#host';
 

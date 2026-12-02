@@ -7,7 +7,7 @@
  * - ZERO import-time side effects.
  */
 
-import type { SessionContract } from '#modules/logind-idle/types';
+import type { SessionContract } from './deps.types.ts';
 import type { ModuleBehavior, ModuleContext } from '#host';
 
 export interface KeepAwakeConfig {

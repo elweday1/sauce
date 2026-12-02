@@ -9,7 +9,7 @@
 	 */
 	import { copyToClipboard, getGI, setup } from '#gtk';
 	import type { ModuleContext } from '#host';
-	import type { CalendarContract } from '#modules/calendar/types';
+	import type { CalendarContract } from './deps.types.ts';
 	import {
 		ContextMenu,
 		contextMenuTrigger,

@@ -23,7 +23,7 @@ import {
 	setDbusProperty,
 	unpackVariant
 } from '#gtk';
-import type { BluetoothContract } from '#modules/bluez/types';
+import type { BluetoothContract } from './deps.types.ts';
 import type {
 	EthernetState,
 	NetworkContract,

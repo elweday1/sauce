@@ -14,7 +14,6 @@
 	import { onMount } from 'svelte';
 	import {
 		announce,
-		execAsync,
 		focusOnMount,
 		getAllDbusProperties,
 		getGI,
@@ -23,8 +22,9 @@
 		shortcut
 	} from '#gtk';
 	import type { ModuleContext } from '#host';
-	import type { InputModeContract } from '#modules/tablet-sensors/types';
-	import type { PortalContract } from '#modules/xdg-portal/types';
+	import type { CompositorContract } from './deps.types.ts';
+	import type { InputModeContract } from './deps.types.ts';
+	import type { PortalContract } from './deps.types.ts';
 	import {
 		A11yQuickPanel,
 		BlurredBackdrop,
@@ -63,6 +63,7 @@
 	} = $props();
 
 	const activeCtx = $derived(ctx ?? greeterState.ctx);
+	const compositor = $derived(activeCtx?.useOptional<CompositorContract>('compositor'));
 	const inputMode = $derived(activeCtx?.useOptional<InputModeContract>('input-mode'));
 	const portal = $derived(activeCtx?.useOptional<PortalContract>('portal'));
 
@@ -104,15 +105,14 @@
 			avatarPath: null
 		}
 	]);
-	let sessions = $state<GreeterSession[]>([
-		{
-			id: 'niri',
-			name: 'Niri',
-			exec: 'niri-session',
-			desktopNames: 'niri',
-			isWayland: true
-		}
-	]);
+	const EMPTY_SESSION: GreeterSession = {
+		id: 'default',
+		name: 'No session found',
+		exec: '',
+		desktopNames: '',
+		isWayland: true
+	};
+	let sessions = $state<GreeterSession[]>([]);
 	let selectedUserIdx = $state(0);
 	let selectedSessionIdx = $state(0);
 	let backdropFile = $state('');
@@ -123,8 +123,8 @@
 		label: '',
 		icon: 'wifi_off'
 	});
-	let kbdLayouts = $state<string[]>(['US']);
-	let kbdLayoutIdx = $state(0);
+	let fallbackKbdLayouts = $state<string[]>(['US']);
+	let fallbackKbdIdx = $state(0);
 
 	let manualUserMode = $state(false);
 	let manualUsername = $state('');
@@ -156,6 +156,13 @@
 		return trimmed.slice(0, 2).toUpperCase();
 	}
 
+	const compKbd = $derived(compositor?.keyboardLayouts ?? null);
+	const kbdLayouts = $derived(
+		compKbd && compKbd.names.length > 0 ? compKbd.names : fallbackKbdLayouts
+	);
+	const kbdLayoutIdx = $derived(
+		compKbd && compKbd.names.length > 0 ? compKbd.currentIdx : fallbackKbdIdx
+	);
 	const kbdLayoutFull = $derived(kbdLayouts[kbdLayoutIdx] ?? kbdLayouts[0] ?? 'US');
 	const kbdLayout = $derived(formatLayoutShortCode(kbdLayoutFull));
 
@@ -178,7 +185,7 @@
 	}
 
 	const activeUser = $derived(users[selectedUserIdx] ?? users[0]);
-	const activeSession = $derived(sessions[selectedSessionIdx] ?? sessions[0]);
+	const activeSession = $derived(sessions[selectedSessionIdx] ?? sessions[0] ?? EMPTY_SESSION);
 	const displayedUserName = $derived(
 		manualUserMode ? manualUsername.trim() || 'Other user' : activeUser.displayName
 	);
@@ -249,22 +256,6 @@
 
 	async function hydrateKeyboardLayoutsAsync(): Promise<void> {
 		try {
-			const raw = await execAsync(['niri', 'msg', '-j', 'keyboard-layouts']);
-			const parsed = JSON.parse(raw) as { names?: unknown; current_idx?: unknown };
-			if (Array.isArray(parsed?.names)) {
-				const names = parsed.names.map((n) => String(n ?? '').trim()).filter(Boolean);
-				if (names.length > 0) {
-					kbdLayouts = names;
-					const idx = Number(parsed.current_idx ?? 0);
-					kbdLayoutIdx = Number.isFinite(idx) ? Math.max(0, Math.min(names.length - 1, idx)) : 0;
-					return;
-				}
-			}
-		} catch {
-			// Fall back to locale1 D-Bus when Niri IPC is unavailable
-		}
-
-		try {
 			const props = await getAllDbusProperties({
 				bus: 'system',
 				name: 'org.freedesktop.locale1',
@@ -276,8 +267,8 @@
 				.map((s) => s.trim().toUpperCase())
 				.filter(Boolean);
 			if (list.length > 0) {
-				kbdLayouts = list;
-				kbdLayoutIdx = 0;
+				fallbackKbdLayouts = list;
+				fallbackKbdIdx = 0;
 				return;
 			}
 		} catch {
@@ -286,32 +277,21 @@
 
 		const fallback = await probeKeyboardLayoutAsync();
 		if (fallback) {
-			kbdLayouts = [fallback];
-			kbdLayoutIdx = 0;
+			fallbackKbdLayouts = [fallback];
+			fallbackKbdIdx = 0;
 		}
 	}
 
 	async function cycleKeyboardLayout(): Promise<void> {
-		let switchedViaCompositor = false;
-		try {
-			await execAsync(['niri', 'msg', 'action', 'switch-layout', 'next']);
-			switchedViaCompositor = true;
-			const raw = await execAsync(['niri', 'msg', '-j', 'keyboard-layouts']);
-			const parsed = JSON.parse(raw) as { names?: unknown; current_idx?: unknown };
-			if (Array.isArray(parsed?.names)) {
-				const names = parsed.names.map((n) => String(n ?? '').trim()).filter(Boolean);
-				if (names.length > 0) {
-					kbdLayouts = names;
-					const idx = Number(parsed.current_idx ?? 0);
-					kbdLayoutIdx = Number.isFinite(idx) ? Math.max(0, Math.min(names.length - 1, idx)) : 0;
-				}
+		const kl = compositor?.keyboardLayouts;
+		if (kl && kl.names.length > 1) {
+			try {
+				await kl.switchNext();
+			} catch {
+				// ignore if compositor/IME cannot switch layout
 			}
-		} catch {
-			// Fallback to cycling configured locale1 layouts locally
-		}
-
-		if (!switchedViaCompositor && kbdLayouts.length > 1) {
-			kbdLayoutIdx = (kbdLayoutIdx + 1) % kbdLayouts.length;
+		} else if (fallbackKbdLayouts.length > 1) {
+			fallbackKbdIdx = (fallbackKbdIdx + 1) % fallbackKbdLayouts.length;
 		}
 		announce(activeWindowWidget, `Keyboard layout: ${kbdLayoutFull}`, 'medium');
 	}
@@ -539,6 +519,15 @@
 				return;
 			}
 
+			if (!session.exec) {
+				await client.request({ type: 'cancel_session' }).catch(() => {});
+				errorMessage = 'No desktop session available in /usr/share/wayland-sessions';
+				announce(activeWindowWidget, errorMessage, 'high');
+				awaitingChallenge = false;
+				authenticating = false;
+				return;
+			}
+
 			const cmd = splitExecArgv(session.exec);
 			const env: string[] = [
 				`XDG_SESSION_TYPE=${session.isWayland ? 'wayland' : 'x11'}`,
@@ -560,7 +549,9 @@
 			awaitingChallenge = false;
 			await client.close();
 			announce(activeWindowWidget, `Starting ${session.name}`, 'medium');
-			void execAsync(['niri', 'msg', 'action', 'quit', '--skip-confirmation']).catch(() => {});
+			if (compositor?.session?.quit) {
+				void compositor.session.quit().catch(() => {});
+			}
 			setTimeout(() => app?.quit?.(), 120);
 		} catch (err) {
 			awaitingChallenge = false;

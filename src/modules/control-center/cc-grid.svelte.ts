@@ -9,15 +9,15 @@
 
 import { getStateDir, JsonStore, placeGridItems, type PlacedGridItem } from '#gtk';
 import type { ActiveModuleHandle, ModuleContext } from '#host';
-import type { AudioContract } from '#modules/pipewire/types';
-import type { BatteryContract } from '#modules/upower/types';
-import type { BluetoothContract } from '#modules/bluez/types';
-import type { CompositorContract } from '#modules/niri/types';
-import type { InputModeContract } from '#modules/tablet-sensors/types';
-import type { NetworkContract } from '#modules/nm/types';
-import type { NightLightContract } from '#modules/gamma/types';
-import type { NotificationsContract } from '#modules/notifications-daemon/types';
-import type { SessionContract } from '#modules/logind-idle/types';
+import type { AudioContract } from './deps.types.ts';
+import type { BatteryContract } from './deps.types.ts';
+import type { BluetoothContract } from './deps.types.ts';
+import type { CompositorContract } from './deps.types.ts';
+import type { InputModeContract } from './deps.types.ts';
+import type { NetworkContract } from './deps.types.ts';
+import type { NightLightContract } from './deps.types.ts';
+import type { NotificationsContract } from './deps.types.ts';
+import type { SessionContract } from './deps.types.ts';
 
 export const CC_GRID_COLS = 8;
 export type CcTileSpan = 1 | 2 | 4 | 6 | 8;

@@ -8,9 +8,9 @@
 
 import { getGI, getStateDir, JsonStore } from '#gtk';
 import type { ModuleContext } from '#host';
-import type { CompositorContract } from '#modules/niri/types';
-import type { InputModeContract } from '#modules/tablet-sensors/types';
-import type { SessionContract } from '#modules/logind-idle/types';
+import type { CompositorContract } from './deps.types.ts';
+import type { InputModeContract } from './deps.types.ts';
+import type { SessionContract } from './deps.types.ts';
 
 export type BarPosition = 'top' | 'bottom' | 'left' | 'right';
 export type BarVisibility = 'always' | 'auto-hide' | 'dodge-windows';

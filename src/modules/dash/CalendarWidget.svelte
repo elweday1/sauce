@@ -19,8 +19,8 @@
 		CalendarFeaturedCard,
 		CalendarFeaturedRow,
 		CalendarSourceSummary
-	} from '#modules/calendar/types';
-	import type { InputModeContract } from '#modules/tablet-sensors/types';
+	} from './deps.types.ts';
+	import type { InputModeContract } from './deps.types.ts';
 	import { MatIcon } from '#ui';
 	import { isSafeMeetingUrl, openMeetingUrl } from './dash-tools.svelte.ts';
 

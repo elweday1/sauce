@@ -1,5 +1,5 @@
 <script lang="ts">
-	import type { BackgroundApp, PortalContract } from '#modules/xdg-portal/types';
+	import type { BackgroundApp, PortalContract } from './deps.types.ts';
 	import { animatePopover, announce, setup } from '#gtk';
 	import type { ModuleContext } from '#host';
 	import {

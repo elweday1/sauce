@@ -17,7 +17,7 @@
  * - ZERO import-time or constructor side effects; every signal & proxy releases in `stop()`.
  */
 
-import type { CompositorContract } from '#modules/niri/types';
+import type { CompositorContract } from './deps.types.ts';
 import type { BackgroundApp, PortalColorScheme, PortalContract } from './types.ts';
 import {
 	callDbusMethod,
@@ -530,6 +530,10 @@ class XdgPortalProvider implements PortalContract {
 		return null;
 	}
 
+	async screenshot(options?: { interactive?: boolean }): Promise<string | null> {
+		return this.#screenshotViaPortal(options?.interactive ?? true);
+	}
+
 	// -------------------------------------------------------------------------
 	// Gio.Settings Direct Sync (Zero Forks)
 	// -------------------------------------------------------------------------
@@ -892,6 +896,131 @@ class XdgPortalProvider implements PortalContract {
 				})
 				.catch(() => {
 					finish(false, null);
+				});
+		});
+	}
+
+	// -------------------------------------------------------------------------
+	// Portal Screenshot.Screenshot (Compositor-Agnostic Wayland Capture)
+	// -------------------------------------------------------------------------
+
+	#screenshotViaPortal(interactive: boolean): Promise<string | null> {
+		const conn = getDbusConnection('session');
+		const Gio = getGI('Gio', '2.0');
+		if (!conn || !Gio) {
+			return Promise.resolve(null);
+		}
+
+		const uniqueName: string = conn.get_unique_name?.() ?? '';
+		const senderSegment = uniqueName.replace(/^:/, '').replace(/\./g, '_');
+		const token = `shell_shot_${Date.now()}_${++this.#pickSeq}`;
+		const expectedHandle = senderSegment
+			? `/org/freedesktop/portal/desktop/request/${senderSegment}/${token}`
+			: null;
+
+		const decodeFileUri = (uri: string): string | null => {
+			if (!uri) return null;
+			try {
+				const path = Gio.File?.new_for_uri?.(uri)?.get_path?.();
+				if (path) return String(path);
+			} catch {
+				// fall through
+			}
+			if (uri.startsWith('file://')) {
+				try {
+					return decodeURIComponent(uri.slice('file://'.length));
+				} catch {
+					return uri.slice('file://'.length);
+				}
+			}
+			return null;
+		};
+
+		return new Promise<string | null>((resolve) => {
+			let settled = false;
+			let subId: number | null = null;
+			let activeHandle: string | null = expectedHandle;
+
+			const unsubscribe = () => {
+				if (subId !== null) {
+					try {
+						conn.signal_unsubscribe(subId);
+					} catch {
+						// ignore
+					}
+					subId = null;
+				}
+			};
+
+			const finish = (path: string | null) => {
+				if (settled) return;
+				settled = true;
+				unsubscribe();
+				this.#activePickCleanups.delete(abortCleanup);
+				resolve(path);
+			};
+
+			const abortCleanup = () => finish(null);
+			this.#activePickCleanups.add(abortCleanup);
+
+			const subscribeRequestPath = (reqPath: string) => {
+				unsubscribe();
+				activeHandle = reqPath;
+				subId = conn.signal_subscribe(
+					PORTAL_BUS_NAME,
+					PORTAL_REQUEST_IFACE,
+					'Response',
+					reqPath,
+					null,
+					Gio.DBusSignalFlags?.NONE ?? 0,
+					(_c: any, _sender: string, _path: string, _iface: string, _sig: string, params: any) => {
+						const unpacked = unpackVariant(params);
+						const [code, results] = Array.isArray(unpacked) ? unpacked : [2, {}];
+						const responseCode = Number(code);
+						if (responseCode === 0 && results && typeof results === 'object') {
+							const uri = typeof results.uri === 'string' ? results.uri : '';
+							finish(decodeFileUri(uri));
+						} else {
+							finish(null);
+						}
+					}
+				);
+			};
+
+			if (expectedHandle) {
+				subscribeRequestPath(expectedHandle);
+			}
+
+			callDbusMethod<string>({
+				bus: 'session',
+				name: PORTAL_BUS_NAME,
+				path: PORTAL_OBJECT_PATH,
+				iface: PORTAL_SCREENSHOT_IFACE,
+				method: 'Screenshot',
+				signature: '(sa{sv})',
+				args: [
+					'',
+					{
+						handle_token: packVariant('s', token),
+						interactive: packVariant('b', interactive),
+						modal: packVariant('b', true)
+					}
+				],
+				timeoutMs: 10_000,
+				cancellable: this.#cancellable
+			})
+				.then((returnedHandle) => {
+					if (settled) return;
+					if (typeof returnedHandle === 'string' && returnedHandle.startsWith('/')) {
+						if (returnedHandle !== activeHandle) {
+							subscribeRequestPath(returnedHandle);
+						}
+					} else if (!activeHandle) {
+						finish(null);
+					}
+				})
+				.catch(() => {
+					finish(null);
 				});
 		});
 	}

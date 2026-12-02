@@ -20,6 +20,8 @@
 	} = $props();
 
 	const inputMode = $derived(wallpaperStore.getInputMode(ctx));
+	const compositor = $derived(wallpaperStore.getCompositor(ctx));
+	const hasOverview = $derived(Boolean(compositor?.overview));
 	const isTablet = $derived(Boolean(inputMode?.tabletMode));
 
 	const monitorQuery = new MonitorQuery();
@@ -82,10 +84,12 @@
 	});
 </script>
 
-<!-- Per-Monitor Built-in Wallpaper & Niri `place-within-backdrop` Overview Surfaces -->
+<!-- Per-Monitor Built-in Wallpaper & Optional Overview Backdrop Surfaces -->
 {#each monitors as entry (entry.key)}
 	<WallpaperBackdrop monitor={entry.monitor} />
-	<OverviewBackdrop monitor={entry.monitor} />
+	{#if hasOverview}
+		<OverviewBackdrop monitor={entry.monitor} />
+	{/if}
 {/each}
 
 <!-- Floating Modal Wallpaper Picker -->

@@ -5,9 +5,9 @@
  */
 
 import { defineSettings, owned, type ModuleBehavior, type ModuleContext } from '#host';
-import type { CompositorContract } from '#modules/niri/types';
-import type { InputModeContract } from '#modules/tablet-sensors/types';
-import type { WindowThumbsContract } from '#modules/window-switcher/types';
+import type { CompositorContract } from './deps.types.ts';
+import type { InputModeContract } from './deps.types.ts';
+import type { WindowThumbsContract } from './deps.types.ts';
 import { dockStore } from './dock-store.svelte.ts';
 
 export {

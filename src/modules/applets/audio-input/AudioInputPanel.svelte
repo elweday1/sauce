@@ -6,7 +6,7 @@
 	 * - Supports `presentation: 'popover' | 'subpage' | 'tab' | 'standalone'` + `onBack?`.
 	 * - Accessible mic gain slider, mute toggle, input source switcher, and live recording apps.
 	 */
-	import type { AudioContract } from '#modules/pipewire/types';
+	import type { AudioContract } from './deps.types.ts';
 	import { copyToClipboard } from '#gtk';
 	import type { ModuleContext, PresentationMode } from '#host';
 	import {

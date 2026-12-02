@@ -13,6 +13,7 @@ depends=(
   'libadwaita'
   'libsoup3'
   'wayland'
+  'libxkbcommon'
   'pam'
   'libpulse'
   'pipewire'
@@ -43,6 +44,7 @@ optdepends=(
   'phosh-osk-stevia: Wayland on-screen keyboard for 2-in-1 tablets'
   'wvkbd: lightweight Wayland on-screen keyboard fallback'
   'greetd: standalone login session integration'
+  'cage: lightweight Wayland kiosk compositor for greetd login greeter'
   'geoclue: system geolocation'
   'z13ctl: ASUS ROG Flow Z13 telemetry, TDP & 80% battery charge cap'
 )
@@ -78,7 +80,7 @@ package() {
     "$pkgdir/usr/lib/shell/assets" \
     "$pkgdir/usr/bin" \
     "$pkgdir/usr/lib/systemd/user" \
-    "$pkgdir/usr/share/shell/niri" \
+    "$pkgdir/usr/share/shell/compositors" \
     "$pkgdir/usr/share/shell/presets"
 
   # Single compiled native C entrypoint / IPC / launcher / setup binary (zero Node at runtime!)
@@ -118,6 +120,8 @@ package() {
     chmod 644 "$pkgdir/usr/lib/systemd/user/shell-lock.service"
   fi
 
-  install -m644 niri/shell.kdl "$pkgdir/usr/share/shell/niri/shell.kdl"
+  if [[ -d compositors ]]; then
+    cp -rL --no-preserve=ownership,mode compositors/. "$pkgdir/usr/share/shell/compositors/"
+  fi
   cp -rL --no-preserve=ownership,mode presets/*.json "$pkgdir/usr/share/shell/presets/"
 }

@@ -12,8 +12,8 @@
  * - Clean deferral while `session?.locked` is true (never presents behind lockscreen!).
  */
 
-import type { InputModeContract } from '#modules/tablet-sensors/types';
-import type { SessionContract } from '#modules/logind-idle/types';
+import type { InputModeContract } from './deps.types.ts';
+import type { SessionContract } from './deps.types.ts';
 import {
 	callDbusMethod,
 	exportDbusService,

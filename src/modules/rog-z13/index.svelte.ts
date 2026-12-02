@@ -21,7 +21,7 @@ import type {
 	HardwareSeverity,
 	PowerProfileId
 } from './types.ts';
-import type { SessionContract } from '#modules/logind-idle/types';
+import type { SessionContract } from './deps.types.ts';
 import { execAsync, SignalScope } from '#gtk';
 import { findProgramInPathSync, readTextFileSync } from '#host/env';
 import { HOST_API_VERSION, type ModuleBehavior, type ModuleContext } from '#host';

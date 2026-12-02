@@ -8,7 +8,7 @@
 	 * - Scan toggle, Connected / Paired / Nearby Available lists with peripheral battery % & smart device icons.
 	 * - Connect / Disconnect / Pair / Remove (with explicit inline confirmation).
 	 */
-	import type { BluetoothContract, BluetoothDeviceInfo } from '#modules/bluez/types';
+	import type { BluetoothContract, BluetoothDeviceInfo } from './deps.types.ts';
 	import { copyToClipboard, focusOnMount } from '#gtk';
 	import { createShellStore, sortPinnedFirst, togglePinEntry } from '#host/state-store';
 	import type { ModuleContext, PresentationMode } from '#host/types';

@@ -14,16 +14,16 @@
  * - ZERO import-time or constructor side effects; all processes & timers release in `stop()`.
  */
 
-import type { LocationContract } from '#modules/geoclue/types';
+import type { LocationContract } from './deps.types.ts';
 import type {
 	NightLightContract,
 	NightLightScheduleMode,
 	NightLightScheduleOptions
 } from './types.ts';
-import type { SessionContract } from '#modules/logind-idle/types';
+import type { SessionContract } from './deps.types.ts';
 import { getGI } from '#gtk';
 import type { ModuleBehavior, ModuleContext } from '#host';
-import { findNativeBinary } from './util.ts';
+import { findNativeBinary } from '#host/native';
 
 interface NightLightProviderConfig {
 	enabled?: boolean;

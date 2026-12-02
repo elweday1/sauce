@@ -1,5 +1,5 @@
-import type { InputModeContract } from '#modules/tablet-sensors/types';
-import type { PortalContract } from '#modules/xdg-portal/types';
+import type { InputModeContract } from './deps.types.ts';
+import type { PortalContract } from './deps.types.ts';
 import { defineSettings, type ModuleBehavior, type ModuleContext } from '#host';
 import { applyA11yGlobally, getA11yStore, type A11ySettingsState } from '#ui';
 

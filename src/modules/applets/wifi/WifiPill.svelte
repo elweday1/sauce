@@ -6,7 +6,7 @@
 	 * - Lazy `ContextMenu` + touch `longPress` & right-click via `contextMenuTrigger`.
 	 * - Works directly in Bar (opens lazy popover hosting `WifiPanel`) or delegates via `onOpenPanel`.
 	 */
-	import type { NetworkContract } from '#modules/nm/types';
+	import type { NetworkContract } from './deps.types.ts';
 	import { animatePopover, copyToClipboard, setup } from '#gtk';
 	import type { ModuleContext } from '#host/types';
 	import {

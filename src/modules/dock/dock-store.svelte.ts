@@ -9,9 +9,9 @@
 import { getGI, getStateDir, JsonStore } from '#gtk';
 import type { ModuleContext } from '#host';
 import { launchDesktopApp } from '../../ui/lib/desktop-launch.ts';
-import type { CompositorContract, WindowInfo } from '#modules/niri/types';
-import type { InputModeContract } from '#modules/tablet-sensors/types';
-import type { WindowThumbsContract } from '#modules/window-switcher/types';
+import type { CompositorContract, WindowInfo } from './deps.types.ts';
+import type { InputModeContract } from './deps.types.ts';
+import type { WindowThumbsContract } from './deps.types.ts';
 
 export type DockPosition = 'bottom' | 'left' | 'right';
 export type DockVisibility = 'always' | 'dodge-windows' | 'auto-hide';

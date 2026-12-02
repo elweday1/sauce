@@ -44,6 +44,7 @@
 			cameraActive: false,
 			cameraBlocked: false,
 			cameraCanBlock: false,
+			cameraCanKill: false,
 			screenShareActive: false,
 			screenBlocked: false,
 			screenCanBlock: false,
@@ -60,7 +61,8 @@
 	const cameraActive = $derived(privacy.cameraActive || cameraBlocked);
 	const screenBlocked = $derived(Boolean(privacy.screenBlocked));
 	const screenActive = $derived(privacy.screenShareActive || screenBlocked || activeCasts.length > 0);
-	const locationActive = $derived(Boolean(location?.inUse));
+	const locationBlocked = $derived(Boolean(location?.blocked));
+	const locationActive = $derived(Boolean(location?.inUse) || locationBlocked);
 	const anyActive = $derived(micActive || cameraActive || screenActive || locationActive);
 	const activeCount = $derived(
 		(micActive ? 1 : 0) + (cameraActive ? 1 : 0) + (screenActive ? 1 : 0) + (locationActive ? 1 : 0)
@@ -76,7 +78,7 @@
 		if (micActive) parts.push(audio?.micMuted ? 'Microphone muted' : 'Microphone in use');
 		if (cameraActive) parts.push(cameraBlocked ? 'Camera paused' : 'Camera in use');
 		if (screenActive) parts.push(screenBlocked ? 'Screen share paused' : 'Screen sharing active');
-		if (locationActive) parts.push('Location in use');
+		if (locationActive) parts.push(locationBlocked ? 'Location paused' : 'Location in use');
 		return parts.join(', ');
 	});
 
@@ -107,6 +109,45 @@
 					const next = !cameraBlocked;
 					void audio.toggleCameraBlock?.().then(() => {
 						announce(pillWidget, next ? 'Camera paused' : 'Camera resumed', 'medium');
+					});
+				}
+			});
+		}
+
+		if (audio?.killCameraShare && (privacy.cameraCanKill || privacy.cameraCanBlock || cameraBlocked)) {
+			items.push({
+				id: 'cam-kill',
+				label: 'Stop Camera',
+				icon: 'videocam_off',
+				danger: true,
+				action: () => {
+					void audio.killCameraShare?.().then(() => {
+						announce(pillWidget, 'Camera stopped', 'medium');
+					});
+				}
+			});
+		}
+
+		if (locationBlocked && location?.resumeShare) {
+			items.push({
+				id: 'loc-resume',
+				label: 'Resume Location',
+				icon: 'location_on',
+				action: () => {
+					void location.resumeShare?.().then(() => {
+						announce(pillWidget, 'Location resumed', 'medium');
+					});
+				}
+			});
+		} else if (location?.inUse && location?.killShare) {
+			items.push({
+				id: 'loc-kill',
+				label: 'Stop Location',
+				icon: 'location_off',
+				danger: true,
+				action: () => {
+					void location.killShare?.().then(() => {
+						announce(pillWidget, 'Location stopped', 'medium');
 					});
 				}
 			});
@@ -153,11 +194,11 @@
 				},
 				{
 					id: 'cast-clear',
-					label: 'Blank Dynamic Cast',
+					label: 'Pause Screen Share',
 					icon: 'visibility_off',
 					action: () => {
 						void compositor.screencast?.clearDynamicCast().then(() => {
-							announce(pillWidget, 'Dynamic cast blanked', 'medium');
+							announce(pillWidget, 'Screen share paused', 'medium');
 						});
 					}
 				}
@@ -290,7 +331,12 @@
 			{/if}
 			{#if locationActive}
 				<box class="priv-dot priv-loc" spacing={3} valign="center">
-					<MatIcon name="location_on" size={15} filled class="shell-primary-icon" />
+					<MatIcon
+						name={locationBlocked ? 'location_off' : 'location_on'}
+						size={15}
+						filled={!locationBlocked}
+						class={locationBlocked ? 'shell-muted' : 'shell-primary-icon'}
+					/>
 				</box>
 			{/if}
 		</box>

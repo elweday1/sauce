@@ -518,24 +518,20 @@ export async function discoverSessionsAsync(): Promise<GreeterSession[]> {
 		}
 	}
 
+	let lastSessionId = '';
+	try {
+		const rawLast = await readFileTextAsync('/var/cache/shell-greeter/last-session');
+		if (rawLast) lastSessionId = rawLast.trim();
+	} catch {
+		// optional last-session hint
+	}
+
 	const score = (s: GreeterSession) => {
-		const n = `${s.id} ${s.name}`.toLowerCase();
-		if (n.includes('shell-niri') || n.includes('shell on niri')) return 0;
-		if (s.id === 'niri') return 1;
-		if (n.includes('niri')) return 2;
-		return s.isWayland ? 3 : 4;
+		if (lastSessionId && s.id === lastSessionId) return 0;
+		return s.isWayland ? 1 : 2;
 	};
 
 	out.sort((a, b) => score(a) - score(b) || a.name.localeCompare(b.name));
-	if (out.length === 0) {
-		out.push({
-			id: 'niri',
-			name: 'Niri',
-			exec: 'niri-session',
-			desktopNames: 'niri',
-			isWayland: true
-		});
-	}
 	return out;
 }
 

@@ -18,8 +18,8 @@
  */
 
 import type { BrightnessContract, BrightnessDisplay } from './types.ts';
-import type { InputModeContract } from '#modules/tablet-sensors/types';
-import type { SessionContract } from '#modules/logind-idle/types';
+import type { InputModeContract } from './deps.types.ts';
+import type { SessionContract } from './deps.types.ts';
 import { callDbusMethod } from '#gtk/dbus';
 import { execAsync, getGI, readFileTextAsync } from '#gtk';
 import { hasBinary } from '#host/binaries';

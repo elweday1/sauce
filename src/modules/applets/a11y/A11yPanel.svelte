@@ -1,7 +1,7 @@
 <script lang="ts">
-	import type { AudioContract } from '#modules/pipewire/types';
-	import type { InputModeContract } from '#modules/tablet-sensors/types';
-	import type { PortalContract } from '#modules/xdg-portal/types';
+	import type { AudioContract } from './deps.types.ts';
+	import type { InputModeContract } from './deps.types.ts';
+	import type { PortalContract } from './deps.types.ts';
 	import type { ModuleContext, PresentationMode } from '#host';
 	import { A11yQuickPanel, type A11ySettingsState } from '#ui';
 	import { getA11yContext, syncA11yState, type A11yModuleConfig } from './index.ts';

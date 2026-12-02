@@ -7,7 +7,7 @@
  * - ZERO import-time side effects.
  */
 
-import type { WifiAccessPoint, WifiSecurityType } from '#modules/nm/types';
+import type { WifiAccessPoint, WifiSecurityType } from './deps.types.ts';
 import { execAsync, getGI } from '#gtk';
 import { defineSettings, type ModuleBehavior, type ModuleContext } from '#host';
 

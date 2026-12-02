@@ -23,12 +23,12 @@ import {
 	spawnInAppScope
 } from './app-scope.ts';
 import { getDbusConnection, packVariant, unpackVariant } from '#gtk/dbus';
-import type { ClipboardContract } from '#modules/clipboard-daemon/types';
-import type { CompositorContract } from '#modules/niri/types';
-import type { NetworkContract } from '#modules/nm/types';
-import type { NightLightContract } from '#modules/gamma/types';
-import type { NotificationsContract } from '#modules/notifications-daemon/types';
-import type { SessionContract } from '#modules/logind-idle/types';
+import type { ClipboardContract } from './deps.types.ts';
+import type { CompositorContract } from './deps.types.ts';
+import type { NetworkContract } from './deps.types.ts';
+import type { NightLightContract } from './deps.types.ts';
+import type { NotificationsContract } from './deps.types.ts';
+import type { SessionContract } from './deps.types.ts';
 import type {
 	LauncherService,
 	SearchCategory,

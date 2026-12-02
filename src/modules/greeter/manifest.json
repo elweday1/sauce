@@ -6,15 +6,16 @@
     "description": "Async greetd Wayland boot greeter with session picker, OSK, and A11y controls"
   },
   "optional": {
-    "capabilities": ["input-mode", "portal"],
+    "capabilities": ["compositor", "input-mode", "portal"],
     "binaries": [
       {
         "bin": "greetd",
         "purpose": "System login daemon hosting the greeter"
       },
       {
-        "bin": "niri",
-        "purpose": "Wayland compositor session for greeter UI"
+        "bin": "cage",
+        "alternatives": ["niri", "sway", "hyprland"],
+        "purpose": "Wayland kiosk/compositor session for greeter UI"
       }
     ]
   },

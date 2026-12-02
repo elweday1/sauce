@@ -30,13 +30,8 @@ import {
 	type DbusProxy
 } from '#gtk/dbus';
 import { getGI, readFileTextAsync } from '#gtk';
-import {
-	fileExistsSync,
-	getEnv,
-	getHomeDir,
-	isExecutableSync,
-	normalizePosixPath
-} from '../../host/env.ts';
+import { findNativeBinary } from '#host/native';
+import { fileExistsSync, getHomeDir } from '../../host/env.ts';
 import { HOST_API_VERSION, type DoctorCheck, type ModuleContext } from '#host';
 
 const FPRINT_BUS = 'net.reactivated.Fprint';
@@ -189,70 +184,6 @@ function createCleanSubprocessLauncher(flags: number): any | null {
 		}
 	}
 	return launcher;
-}
-
-function findNativeBinary(name: string): string | null {
-	if (!name || name.includes('/') || name.includes('\\') || name.includes('..')) {
-		return null;
-	}
-
-	const GLib = getGI('GLib', '2.0');
-	const candidates: string[] = [];
-	const pushCandidate = (p: string) => {
-		const norm = normalizePosixPath(p);
-		if (norm && !candidates.includes(norm)) candidates.push(norm);
-	};
-
-	const envDir = getEnv('SHELL_NATIVE_DIR');
-	if (envDir) {
-		pushCandidate(`${envDir.replace(/\/+$/, '')}/${name}`);
-	}
-
-	const programPath = (globalThis as Record<string, any>).imports?.system?.programPath;
-	if (typeof programPath === 'string' && programPath.trim()) {
-		const dir =
-			typeof GLib?.path_get_dirname === 'function'
-				? String(GLib.path_get_dirname(programPath))
-				: programPath.replace(/\/[^/]*$/, '') || '.';
-		pushCandidate(`${dir}/native/${name}`);
-		pushCandidate(`${dir}/dist/native/${name}`);
-		pushCandidate(`${dir}/../dist/native/${name}`);
-		pushCandidate(`${dir}/../native/${name}`);
-	}
-
-	const cwd =
-		typeof GLib?.get_current_dir === 'function'
-			? String(GLib.get_current_dir())
-			: typeof process !== 'undefined' && typeof process.cwd === 'function'
-				? process.cwd()
-				: '';
-	if (cwd) {
-		pushCandidate(`${cwd}/dist/native/${name}`);
-	}
-
-	const userConfigDir =
-		typeof GLib?.get_user_config_dir === 'function'
-			? String(GLib.get_user_config_dir())
-			: getEnv('XDG_CONFIG_HOME') || `${getHomeDir()}/.config`;
-	pushCandidate(`${userConfigDir}/shell/native/${name}`);
-
-	const userDataDir =
-		typeof GLib?.get_user_data_dir === 'function'
-			? String(GLib.get_user_data_dir())
-			: getEnv('XDG_DATA_HOME') || `${getHomeDir()}/.local/share`;
-	pushCandidate(`${userDataDir}/shell/native/${name}`);
-	pushCandidate(`${getHomeDir()}/.local/share/shell/native/${name}`);
-	pushCandidate(`/usr/local/lib/shell/dist/native/${name}`);
-	pushCandidate(`/usr/local/lib/shell/native/${name}`);
-	pushCandidate(`/usr/lib/shell/dist/native/${name}`);
-	pushCandidate(`/usr/lib/shell/native/${name}`);
-
-	for (const candidate of candidates) {
-		if (isExecutableSync(candidate)) {
-			return candidate;
-		}
-	}
-	return null;
 }
 
 function terminateSubprocessGracefully(

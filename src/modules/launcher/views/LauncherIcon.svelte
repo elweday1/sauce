@@ -9,7 +9,7 @@
 	 * - Material Symbols Rounded (`MatIcon`)
 	 * - Emoji glyphs
 	 */
-	import { execAsync, getGI } from '#gtk';
+	import { downloadToFileAsync, getGI } from '#gtk';
 	import { CoverImage, MatIcon } from '#ui';
 	import { resolveIRIcon } from '../icons.ts';
 	import type { IRIcon } from '../ir.ts';
@@ -95,22 +95,10 @@
 		}
 		cachedUrlPath = null;
 		let cancelled = false;
-		void execAsync([
-			'curl',
-			'-fsSL',
-			'--proto',
-			'=http,https',
-			'--proto-redir',
-			'=http,https',
-			'--max-time',
-			'4',
-			'-o',
-			target,
-			'--',
-			url
-		])
-			.then(() => {
-				if (!cancelled && file.query_exists(null)) {
+		const cancellable = Gio.Cancellable ? new Gio.Cancellable() : null;
+		void downloadToFileAsync(url, target, { timeoutSec: 4, maxBytes: 4 * 1024 * 1024, cancellable })
+			.then((ok) => {
+				if (ok && !cancelled && file.query_exists(null)) {
 					cachedUrlPath = target;
 				}
 			})
@@ -119,6 +107,11 @@
 			});
 		return () => {
 			cancelled = true;
+			try {
+				cancellable?.cancel?.();
+			} catch {
+				// ignore
+			}
 		};
 	});
 </script>

@@ -99,6 +99,9 @@ fi
 if [[ -f "$ROOT/dist/native/libwayland_blur.so" ]]; then
   install -m755 "$ROOT/dist/native/libwayland_blur.so" /usr/local/lib/shell/dist/native/libwayland_blur.so
 fi
+if [[ -f "$ROOT/dist/native/shell-wayland" ]]; then
+  install -m755 "$ROOT/dist/native/shell-wayland" /usr/local/lib/shell/dist/native/shell-wayland
+fi
 if [[ -d "$ROOT/assets/fonts" ]]; then
   cp -rL --no-preserve=ownership,mode "$ROOT/assets/fonts/." /usr/local/lib/shell/assets/fonts/
 fi
@@ -213,14 +216,15 @@ if [[ -n "$TARGET_USER" && -n "$TARGET_HOME" && -d "$TARGET_HOME" ]] && id -u --
   fi
 fi
 
-# Install Wayland session entry (strict single-line Exec validation)
-install -dm755 /usr/share/wayland-sessions
-SESSION_EXEC="${SHELL_SESSION_EXEC:-niri-session}"
-if [[ "$SESSION_EXEC" == *$'\n'* || "$SESSION_EXEC" == *$'\r'* || -z "$SESSION_EXEC" ]]; then
-  echo "[greeter] Invalid SHELL_SESSION_EXEC (newlines/empty disallowed)" >&2
-  exit 1
-fi
-cat > /usr/share/wayland-sessions/shell-niri.desktop <<EOF
+# Install optional Niri session entry only when Niri is installed or SHELL_SESSION_EXEC is explicitly provided
+if [[ -n "${SHELL_SESSION_EXEC:-}" ]] || command -v niri-session >/dev/null 2>&1; then
+  install -dm755 /usr/share/wayland-sessions
+  SESSION_EXEC="${SHELL_SESSION_EXEC:-niri-session}"
+  if [[ "$SESSION_EXEC" == *$'\n'* || "$SESSION_EXEC" == *$'\r'* || -z "$SESSION_EXEC" ]]; then
+    echo "[greeter] Invalid SHELL_SESSION_EXEC (newlines/empty disallowed)" >&2
+    exit 1
+  fi
+  cat > /usr/share/wayland-sessions/shell-niri.desktop <<EOF
 [Desktop Entry]
 Name=Shell on Niri
 Comment=Modular GTK4 + Wayland Desktop Suite on Niri
@@ -228,29 +232,62 @@ Exec=$SESSION_EXEC
 Type=Application
 DesktopNames=niri
 EOF
-chmod 644 /usr/share/wayland-sessions/shell-niri.desktop
+  chmod 644 /usr/share/wayland-sessions/shell-niri.desktop
+fi
 
-NIRI_CFG="$MODULE_DIR/niri.kdl"
-[[ -f "$NIRI_CFG" ]] || NIRI_CFG="$ROOT/dist/modules/greeter/niri.kdl"
+# Choose greeter Wayland host: prefer lightweight single-app kiosk `cage` (zero WM dependency),
+# falling back to `niri` when `cage` is not installed (or honor explicit SHELL_GREETER_COMPOSITOR=cage|niri).
+GREETER_COMPOSITOR="${SHELL_GREETER_COMPOSITOR:-auto}"
+if [[ "$GREETER_COMPOSITOR" == "auto" ]]; then
+  if command -v cage >/dev/null 2>&1; then
+    GREETER_COMPOSITOR="cage"
+  elif command -v niri >/dev/null 2>&1; then
+    GREETER_COMPOSITOR="niri"
+  else
+    echo "[greeter] Neither 'cage' nor 'niri' found in PATH. Install 'cage' (recommended) or 'niri'." >&2
+    exit 1
+  fi
+fi
 
 install -dm755 /etc/greetd
-install -m644 "$NIRI_CFG" /etc/greetd/shell-niri.kdl
-/usr/bin/niri validate -c /etc/greetd/shell-niri.kdl
-
 if [[ -f /etc/greetd/config.toml && ! -f /etc/greetd/config.toml.bak-shell ]]; then
   cp -p /etc/greetd/config.toml /etc/greetd/config.toml.bak-shell
   echo "[greeter] Backed up previous config to /etc/greetd/config.toml.bak-shell"
 fi
 
-cat > /etc/greetd/config.toml <<'EOF'
+case "$GREETER_COMPOSITOR" in
+  cage)
+    CAGE_BIN="$(command -v cage)"
+    cat > /etc/greetd/config.toml <<EOF
 [terminal]
 vt = 1
 
 [default_session]
-command = "/usr/bin/niri -c /etc/greetd/shell-niri.kdl -- /usr/local/lib/shell/bin/shell greeter"
+command = "$CAGE_BIN -s -- /usr/local/lib/shell/bin/shell greeter"
 user = "greeter"
 EOF
+    ;;
+  niri)
+    NIRI_BIN="$(command -v niri)"
+    NIRI_CFG="$MODULE_DIR/niri.kdl"
+    [[ -f "$NIRI_CFG" ]] || NIRI_CFG="$ROOT/dist/modules/greeter/niri.kdl"
+    install -m644 "$NIRI_CFG" /etc/greetd/shell-niri.kdl
+    "$NIRI_BIN" validate -c /etc/greetd/shell-niri.kdl
+    cat > /etc/greetd/config.toml <<EOF
+[terminal]
+vt = 1
+
+[default_session]
+command = "$NIRI_BIN -c /etc/greetd/shell-niri.kdl -- /usr/local/lib/shell/bin/shell greeter"
+user = "greeter"
+EOF
+    ;;
+  *)
+    echo "[greeter] Unsupported SHELL_GREETER_COMPOSITOR='$GREETER_COMPOSITOR' (use auto, cage, or niri)" >&2
+    exit 1
+    ;;
+esac
 
 chmod 644 /etc/greetd/config.toml
-echo "[greeter] Installed cleanly! Next boot will launch isolated '/usr/local/lib/shell/bin/shell greeter'."
+echo "[greeter] Installed cleanly (compositor: $GREETER_COMPOSITOR)! Next boot will launch isolated '/usr/local/lib/shell/bin/shell greeter'."
 echo "          Rollback anytime: shell module setup greeter uninstall"

@@ -8,7 +8,7 @@
 
 import { getGI } from '#gtk';
 import { defineSettings, owned, type ModuleBehavior, type ModuleContext } from '#host';
-import type { FocusModeId, NotificationsContract } from '#modules/notifications-daemon/types';
+import type { FocusModeId, NotificationsContract } from './deps.types.ts';
 import { notifStore } from './state.svelte.ts';
 
 export const notificationsModule: ModuleBehavior = {

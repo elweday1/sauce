@@ -2,7 +2,7 @@
 	/**
 	 * Uniform Clipboard Bar Pill (`src/modules/applets/clipboard/ClipboardPill.svelte`).
 	 */
-	import type { ClipboardContract } from '#modules/clipboard-daemon/types';
+	import type { ClipboardContract } from './deps.types.ts';
 	import { animatePopover, setup } from '#gtk';
 	import type { ModuleContext } from '#host/types';
 	import {

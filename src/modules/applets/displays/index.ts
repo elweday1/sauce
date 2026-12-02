@@ -7,9 +7,9 @@
  * - ZERO import-time side effects.
  */
 
-import type { BrightnessContract } from '#modules/brightness/types';
-import type { CompositorContract, OutputTransform } from '#modules/niri/types';
-import type { NightLightContract } from '#modules/gamma/types';
+import type { BrightnessContract } from './deps.types.ts';
+import type { CompositorContract, OutputTransform } from './deps.types.ts';
+import type { NightLightContract } from './deps.types.ts';
 import { defineSettings, type ModuleBehavior, type ModuleContext } from '#host';
 
 export interface DisplaysConfig {
@@ -65,14 +65,14 @@ function parseStep(arg: string | undefined, fallback: number): number {
 }
 
 function buildStatus(
-	brightness: BrightnessContract,
+	brightness?: BrightnessContract,
 	nightLight?: NightLightContract,
 	compositor?: CompositorContract
 ) {
 	return {
-		primaryPercent: brightness.primaryPercent,
-		autoBrightness: brightness.autoBrightness,
-		displays: brightness.displays.map((d) => ({
+		primaryPercent: brightness?.primaryPercent ?? 0,
+		autoBrightness: brightness?.autoBrightness ?? false,
+		displays: (brightness?.displays ?? []).map((d) => ({
 			id: d.id,
 			name: d.name,
 			kind: d.kind,
@@ -163,7 +163,7 @@ export const displaysModule: ModuleBehavior<DisplaysConfig> = {
 		});
 	},
 	ipc(ctx) {
-		const getBright = () => ctx.use<BrightnessContract>('brightness');
+		const getBright = () => ctx.useOptional<BrightnessContract>('brightness');
 		const getNight = () => ctx.useOptional<NightLightContract>('night-light');
 		const getComp = () => ctx.useOptional<CompositorContract>('compositor');
 		const resolveDefaultStep = (): number => {
@@ -172,10 +172,6 @@ export const displaysModule: ModuleBehavior<DisplaysConfig> = {
 				ownCfg.stepPercent ?? ownCfg['step-percent'] ?? ownCfg.brightnessStep ?? ownCfg['brightness-step']
 			);
 			if (Number.isFinite(own) && own > 0) return Math.round(own);
-			const osdMod = ctx.getActiveModules().find((m) => m.id === 'osd');
-			const osdCfg = osdMod?.config as Record<string, unknown> | undefined;
-			const fromOsd = Number(osdCfg?.brightnessStep ?? osdCfg?.['brightness-step']);
-			if (Number.isFinite(fromOsd) && fromOsd > 0) return Math.round(fromOsd);
 			return 5;
 		};
 
@@ -194,6 +190,7 @@ export const displaysModule: ModuleBehavior<DisplaysConfig> = {
 		const handlers = {
 			async brightness(raw?: string) {
 				const b = getBright();
+				if (!b) throw new Error('Brightness provider is not active.');
 				const n = Number(raw);
 				if (!Number.isFinite(n)) {
 					throw new Error('Usage: displays brightness <0..100>');
@@ -210,12 +207,14 @@ export const displaysModule: ModuleBehavior<DisplaysConfig> = {
 			},
 			async increment(delta?: string) {
 				const b = getBright();
+				if (!b) throw new Error('Brightness provider is not active.');
 				await b.adjustPrimary(parseStep(delta, resolveDefaultStep()));
 				emitBrightOsd(b);
 				return buildStatus(b, getNight(), getComp());
 			},
 			async decrement(delta?: string) {
 				const b = getBright();
+				if (!b) throw new Error('Brightness provider is not active.');
 				await b.adjustPrimary(-parseStep(delta, resolveDefaultStep()));
 				emitBrightOsd(b);
 				return buildStatus(b, getNight(), getComp());

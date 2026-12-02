@@ -6,7 +6,7 @@
  * - ZERO import-time side effects.
  */
 
-import type { CalendarEvent } from '#modules/calendar/types';
+import type { CalendarEvent } from './deps.types.ts';
 import { execAsync, getGI, GioSetting } from '#gtk';
 import type { ModuleBehavior, ModuleContext } from '#host';
 import { truncate } from '#ui';

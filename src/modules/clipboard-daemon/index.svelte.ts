@@ -17,7 +17,7 @@ import type {
 	ClipboardEntry,
 	ClipboardEntryKind
 } from './types.ts';
-import type { SessionContract } from '#modules/logind-idle/types';
+import type { SessionContract } from './deps.types.ts';
 import {
 	copyToClipboard,
 	execAsync,
@@ -35,7 +35,7 @@ import {
 	spawnNdjsonDaemon,
 	writeBytesAsync,
 	type NdjsonDaemonHandle
-} from './util.ts';
+} from '#host/native';
 
 interface ShellClipboardItemMsg {
 	id: number;

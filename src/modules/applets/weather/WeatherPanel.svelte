@@ -7,9 +7,9 @@
 	 * - Persisted °C/°F unit toggle, 3×2 telemetry grid, 6-hour strip, and 4-day temperature bars.
 	 */
 	import { untrack } from 'svelte';
-	import type { LocationContract } from '#modules/geoclue/types';
-	import type { NetworkContract } from '#modules/nm/types';
-	import type { SessionContract } from '#modules/logind-idle/types';
+	import type { LocationContract } from './deps.types.ts';
+	import type { NetworkContract } from './deps.types.ts';
+	import type { SessionContract } from './deps.types.ts';
 	import type { ModuleContext, PresentationMode } from '#host/types';
 	import { MatIcon, PopoverHeader } from '#ui';
 	import { getWeatherContext, type WeatherConfig } from './index.ts';

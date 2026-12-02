@@ -35,11 +35,11 @@ export async function cmdInstall(args = []) {
 	const dirs = [
 		localBin,
 		path.join(home, '.config', 'systemd', 'user'),
-		path.join(home, '.config', 'niri', 'shell'),
 		path.join(home, '.config', 'shell', 'themes'),
 		path.join(home, '.config', 'shell', 'modules'),
 		path.join(home, '.config', 'shell', 'native'),
-		path.join(home, '.config', 'shell', 'presets')
+		path.join(home, '.config', 'shell', 'presets'),
+		path.join(home, '.config', 'shell', 'compositors')
 	];
 	for (const d of dirs) {
 		await fs.mkdir(d, { recursive: true });
@@ -74,10 +74,22 @@ export async function cmdInstall(args = []) {
 		}
 	}
 
-	await fs.copyFile(
-		path.join(ROOT, 'niri', 'shell.kdl'),
-		path.join(home, '.config', 'niri', 'shell', 'shell.kdl')
-	);
+	const compositorsDir = path.join(ROOT, 'compositors');
+	if (fsSync.existsSync(compositorsDir)) {
+		await fs.cp(compositorsDir, path.join(home, '.config', 'shell', 'compositors'), {
+			recursive: true,
+			force: true
+		});
+	}
+
+	const niriShellSrc = path.join(ROOT, 'compositors', 'niri', 'shell.kdl');
+	const niriConfigDir = path.join(home, '.config', 'niri');
+	let installedNiri = false;
+	if (fsSync.existsSync(niriShellSrc) && (commandExists('niri') || fsSync.existsSync(niriConfigDir))) {
+		await fs.mkdir(path.join(niriConfigDir, 'shell'), { recursive: true });
+		await fs.copyFile(niriShellSrc, path.join(niriConfigDir, 'shell', 'shell.kdl'));
+		installedNiri = true;
+	}
 	await fs.copyFile(
 		path.join(ROOT, 'systemd', 'shell.service'),
 		path.join(home, '.config', 'systemd', 'user', 'shell.service')
@@ -99,7 +111,10 @@ export async function cmdInstall(args = []) {
 		'        systemd units (~/.config/systemd/user/shell.service, shell-lock.service),'
 	);
 	console.log('        presets (~/.config/shell/presets/*.json),');
-	console.log('        and Niri binds (~/.config/niri/shell/shell.kdl).');
+	console.log('        compositor configs (~/.config/shell/compositors/),');
+	if (installedNiri) {
+		console.log('        and Niri binds (~/.config/niri/shell/shell.kdl).');
+	}
 	console.log('        List optional module setups anytime: `shell module setup list`');
 }
 

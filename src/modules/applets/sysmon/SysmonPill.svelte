@@ -1,5 +1,5 @@
 <script lang="ts">
-	import type { SessionContract } from '#modules/logind-idle/types';
+	import type { SessionContract } from './deps.types.ts';
 	import { animatePopover, announce, copyToClipboard, setup } from '#gtk';
 	import type { ModuleContext } from '#host';
 	import {

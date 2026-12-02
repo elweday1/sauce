@@ -8,7 +8,7 @@
 	 * - Right-click & touch `longPress` (`contextMenuTrigger`) open a rich `ContextMenu`
 	 *   with Navigation, Quick Tools, live Theme Style switcher, and Session controls.
 	 */
-	import type { CompositorContract } from '#modules/niri/types';
+	import type { CompositorContract } from './deps.types.ts';
 	import { execAsync } from '#gtk';
 	import type { ModuleContext } from '#host/types';
 	import {

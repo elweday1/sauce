@@ -7,6 +7,7 @@ export interface InputModeContract {
 	readonly tabletMode: boolean;
 	readonly hasTouch: boolean;
 	readonly hasStylus: boolean;
+	readonly touchpadEnabled?: boolean;
 	readonly orientation: DeviceOrientation;
 	readonly autoRotate: boolean;
 	readonly ambientLux: number | null;

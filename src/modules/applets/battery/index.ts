@@ -7,8 +7,8 @@
  * - ZERO import-time side effects.
  */
 
-import type { BatteryHistoryPoint } from '#modules/upower/types';
-import type { PowerProfileId } from '#modules/rog-z13/types';
+import type { BatteryHistoryPoint } from './deps.types.ts';
+import type { PowerProfileId } from './deps.types.ts';
 import type { ModuleBehavior, ModuleContext } from '#host';
 import { batteryLevelIcon } from '#ui';
 import type { BatteryHistoryData, BatterySample } from './battery-history.ts';

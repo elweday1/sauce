@@ -2,7 +2,7 @@
 	/**
 	 * Uniform Clipboard ControlTile (`src/modules/applets/clipboard/ClipboardTile.svelte`).
 	 */
-	import type { ClipboardContract } from '#modules/clipboard-daemon/types';
+	import type { ClipboardContract } from './deps.types.ts';
 	import { animatePopover, setup } from '#gtk';
 	import type { ModuleContext } from '#host/types';
 	import { ControlTile } from '#ui';

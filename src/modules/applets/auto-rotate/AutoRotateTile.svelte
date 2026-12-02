@@ -5,7 +5,7 @@
 	 *
 	 * - Rendered only when `inputMode.hasAccelerometer` is true.
 	 */
-	import type { InputModeContract } from '#modules/tablet-sensors/types';
+	import type { InputModeContract } from './deps.types.ts';
 	import type { ModuleContext } from '#host';
 	import { ControlTile } from '#ui';
 	import { getAutoRotateContext, type AutoRotateTileConfig } from './index.ts';

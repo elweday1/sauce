@@ -2,7 +2,7 @@
 	/**
 	 * Uniform Media ControlTile (`src/modules/applets/media/MediaTile.svelte`).
 	 */
-	import type { MediaContract } from '#modules/mpris/types';
+	import type { MediaContract } from './deps.types.ts';
 	import { animatePopover, setup } from '#gtk';
 	import type { ModuleContext } from '#host/types';
 	import { ControlTile, truncate } from '#ui';

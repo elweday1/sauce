@@ -2,8 +2,8 @@
 	/**
 	 * Uniform Displays Brightness Slider ControlTile (`src/modules/applets/displays/DisplaysTile.svelte`).
 	 */
-	import type { BrightnessContract } from '#modules/brightness/types';
-	import type { CompositorContract } from '#modules/niri/types';
+	import type { BrightnessContract } from './deps.types.ts';
+	import type { CompositorContract } from './deps.types.ts';
 	import { animatePopover, setup } from '#gtk';
 	import type { ModuleContext } from '#host/types';
 	import { ControlTile } from '#ui';
@@ -49,8 +49,9 @@
 	);
 	const icon = $derived(displayCount > 1 ? 'monitor' : 'brightness_6');
 	const subtitle = $derived(
-		!brightness ? 'Unavailable' : displayCount > 1 ? `${displayCount} Displays` : 'Display'
+		displayCount > 1 ? `${displayCount} Displays` : 'Display'
 	);
+	const hasAnyDisplayControl = $derived(Boolean(brightness || (compositor?.outputs.length ?? 0) > 0));
 
 	function setPrimary(val: number) {
 		if (!brightness) return;
@@ -81,7 +82,7 @@
 	});
 </script>
 
-{#if brightness}
+{#if hasAnyDisplayControl}
 	<box hexpand vexpand>
 		{#if localPopOpen && !externalExpand}
 			<popover
@@ -107,21 +108,25 @@
 			{span}
 			{icon}
 			title="Display"
-			shortTitle={`${pct}%`}
+			shortTitle={brightness ? `${pct}%` : subtitle}
 			{subtitle}
 			active={true}
 			expanded={expanded || localPopOpen}
 			actionTooltip="Displays & Brightness"
-			tooltip={`${subtitle} · ${pct}% Brightness · Click for Displays & DDC/CI`}
-			slider={{
-				value: pct,
-				min: 5,
-				max: 100,
-				step: 1,
-				wheelStep: 5,
-				valueLabel: `${pct}%`,
-				oninput: setPrimary
-			}}
+			tooltip={brightness
+				? `${subtitle} · ${pct}% Brightness · Click for Displays & DDC/CI`
+				: `${subtitle} · Click for Display Settings`}
+			slider={brightness
+				? {
+						value: pct,
+						min: 5,
+						max: 100,
+						step: 1,
+						wheelStep: 5,
+						valueLabel: `${pct}%`,
+						oninput: setPrimary
+					}
+				: undefined}
 			onAction={handleExpand}
 			onExpand={handleExpand}
 		/>

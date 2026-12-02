@@ -17,9 +17,9 @@ import type {
 	CalendarEvent,
 	CalendarFeaturedCard,
 	CalendarSource
-} from '#modules/calendar/types';
-import type { LocationContract } from '#modules/geoclue/types';
-import type { SessionContract } from '#modules/logind-idle/types';
+} from './deps.types.ts';
+import type { LocationContract } from './deps.types.ts';
+import type { SessionContract } from './deps.types.ts';
 import type { ModuleBehavior, ModuleContext } from '#host';
 import {
 	disposePrayerStore,

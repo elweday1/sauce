@@ -135,6 +135,7 @@ interface ShellPwPrivacyMsg {
 	cameraActive?: boolean;
 	cameraBlocked?: boolean;
 	cameraCanBlock?: boolean;
+	cameraCanKill?: boolean;
 	cameraApps?: ShellPwPrivacyAppMsg[];
 	screenShareActive?: boolean;
 	screenBlocked?: boolean;
@@ -316,6 +317,7 @@ class PipeWireAudioProvider implements AudioContract {
 		cameraActive: false,
 		cameraBlocked: false,
 		cameraCanBlock: false,
+		cameraCanKill: false,
 		screenShareActive: false,
 		screenBlocked: false,
 		screenCanBlock: false,
@@ -335,6 +337,7 @@ class PipeWireAudioProvider implements AudioContract {
 		cameraActive: boolean;
 		cameraBlocked: boolean;
 		cameraCanBlock: boolean;
+		cameraCanKill: boolean;
 		cameraApps: ShellPwPrivacyAppMsg[];
 		screenShareActive: boolean;
 		screenBlocked: boolean;
@@ -344,6 +347,7 @@ class PipeWireAudioProvider implements AudioContract {
 		cameraActive: false,
 		cameraBlocked: false,
 		cameraCanBlock: false,
+		cameraCanKill: false,
 		cameraApps: [],
 		screenShareActive: false,
 		screenBlocked: false,
@@ -481,6 +485,7 @@ class PipeWireAudioProvider implements AudioContract {
 			cameraActive: false,
 			cameraBlocked: false,
 			cameraCanBlock: false,
+			cameraCanKill: false,
 			cameraApps: [],
 			screenShareActive: false,
 			screenBlocked: false,
@@ -702,6 +707,7 @@ class PipeWireAudioProvider implements AudioContract {
 					cameraActive: false,
 					cameraBlocked: false,
 					cameraCanBlock: false,
+					cameraCanKill: false,
 					cameraApps: [],
 					screenShareActive: false,
 					screenBlocked: false,
@@ -718,6 +724,7 @@ class PipeWireAudioProvider implements AudioContract {
 					cameraActive: Boolean(ev.cameraActive),
 					cameraBlocked: Boolean(ev.cameraBlocked),
 					cameraCanBlock: Boolean(ev.cameraCanBlock),
+					cameraCanKill: Boolean(ev.cameraCanKill),
 					cameraApps: Array.isArray(ev.cameraApps) ? ev.cameraApps : [],
 					screenShareActive: Boolean(ev.screenShareActive),
 					screenBlocked: Boolean(ev.screenBlocked),
@@ -929,6 +936,7 @@ class PipeWireAudioProvider implements AudioContract {
 		let cameraActive = false;
 		let cameraBlocked = false;
 		let cameraCanBlock = false;
+		let cameraCanKill = false;
 		let screenShareActive = false;
 		let screenBlocked = false;
 		let screenCanBlock = false;
@@ -937,6 +945,7 @@ class PipeWireAudioProvider implements AudioContract {
 			cameraActive = this.#nativeVideoPrivacy.cameraActive;
 			cameraBlocked = this.#nativeVideoPrivacy.cameraBlocked;
 			cameraCanBlock = this.#nativeVideoPrivacy.cameraCanBlock;
+			cameraCanKill = this.#nativeVideoPrivacy.cameraCanKill;
 			screenShareActive = this.#nativeVideoPrivacy.screenShareActive;
 			screenBlocked = this.#nativeVideoPrivacy.screenBlocked;
 			screenCanBlock = this.#nativeVideoPrivacy.screenCanBlock;
@@ -1042,6 +1051,7 @@ class PipeWireAudioProvider implements AudioContract {
 			prev.cameraActive === cameraActive &&
 			Boolean(prev.cameraBlocked) === cameraBlocked &&
 			Boolean(prev.cameraCanBlock) === cameraCanBlock &&
+			Boolean(prev.cameraCanKill) === cameraCanKill &&
 			prev.screenShareActive === screenShareActive &&
 			Boolean(prev.screenBlocked) === screenBlocked &&
 			Boolean(prev.screenCanBlock) === screenCanBlock &&
@@ -1055,6 +1065,7 @@ class PipeWireAudioProvider implements AudioContract {
 			cameraActive,
 			cameraBlocked,
 			cameraCanBlock,
+			cameraCanKill,
 			screenShareActive,
 			screenBlocked,
 			screenCanBlock,
@@ -1567,6 +1578,11 @@ class PipeWireAudioProvider implements AudioContract {
 
 	async toggleCameraBlock(): Promise<void> {
 		await this.setCameraBlocked(!this.privacy.cameraBlocked);
+	}
+
+	async killCameraShare(): Promise<void> {
+		if (!this.#usingNativeVideoPrivacy || !this.#pwPrivacyDaemon) return;
+		this.#pwPrivacyDaemon.sendLine('kill-camera');
 	}
 
 	async setScreenBlocked(blocked: boolean): Promise<void> {

@@ -16,10 +16,11 @@
  * - 5-second floating draggable post-capture thumbnail with Copy, Annotate, OCR, QR, and Save actions.
  */
 
-import type { AudioContract } from '#modules/pipewire/types';
-import type { CompositorContract } from '#modules/niri/types';
-import type { InputModeContract } from '#modules/tablet-sensors/types';
-import { copyToClipboard, execAsync, getGI } from '#gtk';
+import type { AudioContract } from './deps.types.ts';
+import type { CompositorContract } from './deps.types.ts';
+import type { InputModeContract } from './deps.types.ts';
+import type { PortalContract } from './deps.types.ts';
+import { copyToClipboard, execAsync, getGI, postMultipartAsync } from '#gtk';
 import { hasBinary, type ModuleContext } from '#host';
 
 export type CaptureMode = 'screenshot' | 'record' | 'ocr' | 'qr' | 'lens';
@@ -244,25 +245,18 @@ function copyTextDirect(text: string): void {
 }
 
 /**
- * Direct `curl` multipart uploads without any shell interpreter (ZERO `bash -c`!).
+ * Native `libsoup 3.0` multipart uploads (`Soup.Multipart`, ZERO `curl` or shell interpreter!).
  * Invoked ONLY after the user clicks "Upload & Search" in the explicit Lens consent modal.
  */
-async function uploadCropDirectCurl(filePath: string): Promise<string> {
-	if (!hasBinary('curl')) return '';
-
+async function uploadCropViaHttp(filePath: string): Promise<string> {
 	// Host 1: uguu.se
 	try {
 		const out = (
-			await execAsync([
-				'curl',
-				'-4',
-				'-fsS',
-				'--max-time',
-				'8',
-				'-F',
-				`files[]=@${filePath}`,
-				'https://uguu.se/upload?output=text'
-			])
+			await postMultipartAsync(
+				'https://uguu.se/upload?output=text',
+				[{ name: 'files[]', filePath, contentType: 'image/png' }],
+				{ timeoutSec: 8 }
+			)
 		).trim();
 		if (out.startsWith('https://') || out.startsWith('http://')) return out;
 	} catch {
@@ -272,20 +266,15 @@ async function uploadCropDirectCurl(filePath: string): Promise<string> {
 	// Host 2: litterbox (1h ephemeral)
 	try {
 		const out = (
-			await execAsync([
-				'curl',
-				'-4',
-				'-fsS',
-				'--max-time',
-				'8',
-				'-F',
-				'reqtype=fileupload',
-				'-F',
-				'time=1h',
-				'-F',
-				`fileToUpload=@${filePath}`,
-				'https://litterbox.catbox.moe/resources/internals/api.php'
-			])
+			await postMultipartAsync(
+				'https://litterbox.catbox.moe/resources/internals/api.php',
+				[
+					{ name: 'reqtype', value: 'fileupload' },
+					{ name: 'time', value: '1h' },
+					{ name: 'fileToUpload', filePath, contentType: 'image/png' }
+				],
+				{ timeoutSec: 8 }
+			)
 		).trim();
 		if (out.startsWith('https://') || out.startsWith('http://')) return out;
 	} catch {
@@ -295,16 +284,11 @@ async function uploadCropDirectCurl(filePath: string): Promise<string> {
 	// Host 3: tmpfiles.org
 	try {
 		const rawJson = (
-			await execAsync([
-				'curl',
-				'-4',
-				'-fsS',
-				'--max-time',
-				'8',
-				'-F',
-				`file=@${filePath}`,
-				'https://tmpfiles.org/api/v1/upload'
-			])
+			await postMultipartAsync(
+				'https://tmpfiles.org/api/v1/upload',
+				[{ name: 'file', filePath, contentType: 'image/png' }],
+				{ timeoutSec: 8 }
+			)
 		).trim();
 		const parsed = JSON.parse(rawJson) as { data?: { url?: string } };
 		const rawUrl = parsed?.data?.url ?? '';
@@ -454,6 +438,143 @@ class CaptureModuleEngine {
 
 	getInputMode(explicitCtx?: ModuleContext): InputModeContract | undefined {
 		return (explicitCtx ?? this.ctx)?.useOptional<InputModeContract>('input-mode');
+	}
+
+	getPortal(explicitCtx?: ModuleContext): PortalContract | undefined {
+		return (explicitCtx ?? this.ctx)?.useOptional<PortalContract>('portal');
+	}
+
+	async #copyFileAsync(srcPath: string, destPath: string, privateMode = false): Promise<boolean> {
+		if (srcPath === destPath) {
+			if (privateMode) setUnixMode(destPath, 0o600);
+			return true;
+		}
+		const Gio = getGI('Gio', '2.0');
+		const GLib = getGI('GLib', '2.0');
+		try {
+			const srcFile = Gio?.File?.new_for_path?.(srcPath);
+			const dstFile = Gio?.File?.new_for_path?.(destPath);
+			if (!srcFile || !dstFile) return false;
+			const flags = Gio.FileCopyFlags?.OVERWRITE ?? 1;
+			const priority = GLib?.PRIORITY_DEFAULT ?? 0;
+			if (typeof srcFile.copy_async === 'function') {
+				await new Promise<void>((resolve, reject) => {
+					srcFile.copy_async(dstFile, flags, priority, null, null, (src: any, res: any) => {
+						try {
+							src.copy_finish(res);
+							resolve();
+						} catch (err) {
+							reject(err);
+						}
+					});
+				});
+			} else {
+				const bytes = await readFileBytesAsync(srcPath);
+				if (!bytes) return false;
+				await new Promise<void>((resolve, reject) => {
+					dstFile.replace_contents_bytes_async(
+						GLib?.Bytes?.new ? GLib.Bytes.new(bytes) : new GLib.Bytes(bytes),
+						null,
+						false,
+						Gio.FileCreateFlags?.REPLACE_DESTINATION ?? 2,
+						null,
+						(dst: any, res: any) => {
+							try {
+								dst.replace_contents_finish(res);
+								resolve();
+							} catch (err) {
+								reject(err);
+							}
+						}
+					);
+				});
+			}
+			if (privateMode) setUnixMode(destPath, 0o600);
+			return true;
+		} catch {
+			return false;
+		}
+	}
+
+	async #captureViaPortalToFile(
+		destPath: string,
+		interactive: boolean,
+		privateMode = false
+	): Promise<boolean> {
+		const portal = this.getPortal();
+		if (!portal?.screenshot) return false;
+		try {
+			const srcPath = await portal.screenshot({ interactive });
+			if (!srcPath) return false;
+			return await this.#copyFileAsync(srcPath, destPath, privateMode);
+		} catch {
+			return false;
+		}
+	}
+
+	async #captureViaPortalMode(targetMode: CaptureMode, annotate: boolean): Promise<void> {
+		const portal = this.getPortal();
+		if (!portal?.screenshot) {
+			this.notify(
+				'warn',
+				'Capture Unavailable',
+				'Install grim or enable the xdg-portal module for screenshots'
+			);
+			return;
+		}
+		if (targetMode === 'screenshot') {
+			const dir = this.#screenshotsDir();
+			const file = `${dir}/screenshot_${timestampSlug()}${annotate ? '_edit' : ''}.png`;
+			const ok = await this.#captureViaPortalToFile(file, true, false);
+			if (!ok) return;
+			await copyPngFileToClipboard(file);
+			if (annotate) {
+				this.openAnnotationEditor(file);
+				return;
+			}
+			this.showThumbnail(
+				file,
+				'Screenshot Saved',
+				'Captured via Desktop Portal · Copied to clipboard',
+				true
+			);
+			return;
+		}
+		if (targetMode === 'ocr' || targetMode === 'qr') {
+			const privDir = ensurePrivateRuntimeCaptureDir();
+			const tmpImg = `${privDir}/${targetMode}-${Date.now()}-${++this.#seq}.png`;
+			try {
+				const ok = await this.#captureViaPortalToFile(tmpImg, true, true);
+				if (!ok) return;
+				if (targetMode === 'ocr') await this.runOcrOnImageFile(tmpImg);
+				else await this.runQrOnImageFile(tmpImg);
+			} finally {
+				unlinkSafe(tmpImg);
+			}
+			return;
+		}
+		if (targetMode === 'lens') {
+			const privDir = ensurePrivateRuntimeCaptureDir();
+			const cropPath = `${privDir}/lens-${Date.now()}-${++this.#seq}.png`;
+			const ok = await this.#captureViaPortalToFile(cropPath, true, true);
+			if (!ok) {
+				unlinkSafe(cropPath);
+				return;
+			}
+			let width = 0;
+			let height = 0;
+			try {
+				const GdkPixbuf = getGI('GdkPixbuf', '2.0');
+				const info = GdkPixbuf?.Pixbuf?.get_file_info?.(cropPath);
+				if (Array.isArray(info) && info.length >= 3) {
+					width = Number(info[1]) || 0;
+					height = Number(info[2]) || 0;
+				}
+			} catch {
+				// ignore
+			}
+			this.lensConfirm = { cropPath, width, height, uploading: false, error: '' };
+		}
 	}
 
 	getOutputInfo(connector: string): CaptureOutputInfo {
@@ -674,12 +795,32 @@ class CaptureModuleEngine {
 								return { ...out, frozenPath: freezePath, frozenTexture: tex };
 							}
 						} catch {
-							// Fallback cleanly to live transparent scrim
+							// Fallback cleanly to live transparent scrim or XDG Portal
 						}
 						return out;
 					})
 				);
+				const anyFrozen = capturedOutputs.some((o) => Boolean(o.frozenPath));
+				if (
+					!anyFrozen &&
+					!(targetMode === 'screenshot' && this.scope === 'window' && compositor?.windowCapture?.pickWindow) &&
+					this.getPortal()?.screenshot
+				) {
+					await this.#captureViaPortalMode(targetMode, this.annotateAfter);
+					return;
+				}
 				this.outputs = capturedOutputs;
+			} else if (targetMode !== 'record') {
+				if (
+					targetMode === 'screenshot' &&
+					this.scope === 'window' &&
+					compositor?.windowCapture?.pickWindow
+				) {
+					await this.captureWindowDirect(this.annotateAfter);
+					return;
+				}
+				await this.#captureViaPortalMode(targetMode, this.annotateAfter);
+				return;
 			} else {
 				this.outputs = baseOutputs;
 			}
@@ -929,24 +1070,35 @@ class CaptureModuleEngine {
 
 				const dir = this.#screenshotsDir();
 				const file = `${dir}/screenshot_${timestampSlug()}${annotate ? '_edit' : ''}.png`;
+				let captured = false;
 
 				if (delay > 0 || !targetFreezePath) {
 					const okWait = await this.#runCountdown(delay);
 					if (!okWait) return;
-					if (scope === 'screen' || !rect || rect.w < 4 || rect.h < 4) {
-						const argv = targetOut.connector
-							? ['grim', '-o', targetOut.connector, file]
-							: ['grim', file];
-						await execAsync(argv);
-					} else {
-						await execAsync(['grim', '-g', this.#toGlobalGeom(targetOut, rect), file]);
+					if (hasBinary('grim')) {
+						try {
+							if (scope === 'screen' || !rect || rect.w < 4 || rect.h < 4) {
+								const argv = targetOut.connector
+									? ['grim', '-o', targetOut.connector, file]
+									: ['grim', file];
+								await execAsync(argv);
+							} else {
+								await execAsync(['grim', '-g', this.#toGlobalGeom(targetOut, rect), file]);
+							}
+							captured = true;
+						} catch {
+							captured = false;
+						}
+					}
+					if (!captured) {
+						captured = await this.#captureViaPortalToFile(file, scope !== 'screen', false);
 					}
 				} else {
 					const cropRect =
 						scope === 'screen' || !rect || rect.w < 4 || rect.h < 4
 							? { x: 0, y: 0, w: canvasW, h: canvasH }
 							: rect;
-					const cropped = await this.#cropFrozenToFile(
+					captured = await this.#cropFrozenToFile(
 						targetFreezePath,
 						cropRect,
 						canvasW,
@@ -954,9 +1106,26 @@ class CaptureModuleEngine {
 						file,
 						false
 					);
-					if (!cropped) {
-						await execAsync(['grim', '-g', this.#toGlobalGeom(targetOut, cropRect), file]);
+					if (!captured && hasBinary('grim')) {
+						try {
+							await execAsync(['grim', '-g', this.#toGlobalGeom(targetOut, cropRect), file]);
+							captured = true;
+						} catch {
+							captured = false;
+						}
 					}
+					if (!captured) {
+						captured = await this.#captureViaPortalToFile(file, scope !== 'screen', false);
+					}
+				}
+
+				if (!captured) {
+					this.notify(
+						'error',
+						'Capture Failed',
+						'Install grim or an XDG screenshot portal backend'
+					);
+					return;
 				}
 
 				await copyPngFileToClipboard(file);
@@ -1054,12 +1223,25 @@ class CaptureModuleEngine {
 		const privDir = ensurePrivateRuntimeCaptureDir();
 		const tmpImg = `${privDir}/ocr-${Date.now()}-${++this.#seq}.png`;
 		try {
-			const cropped =
-				freezePath && (await this.#cropFrozenToFile(freezePath, rect, canvasW, canvasH, tmpImg, true));
-			if (!cropped) {
-				await new Promise((r) => setTimeout(r, 120));
-				await execAsync(['grim', '-g', this.#toGlobalGeom(out, rect), tmpImg]);
-				setUnixMode(tmpImg, 0o600);
+			let ready =
+				Boolean(freezePath) &&
+				(await this.#cropFrozenToFile(freezePath!, rect, canvasW, canvasH, tmpImg, true));
+			if (!ready && hasBinary('grim')) {
+				try {
+					await new Promise((r) => setTimeout(r, 120));
+					await execAsync(['grim', '-g', this.#toGlobalGeom(out, rect), tmpImg]);
+					setUnixMode(tmpImg, 0o600);
+					ready = true;
+				} catch {
+					ready = false;
+				}
+			}
+			if (!ready) {
+				ready = await this.#captureViaPortalToFile(tmpImg, true, true);
+			}
+			if (!ready) {
+				this.notify('error', 'Capture Failed', 'Install grim or an XDG screenshot portal backend');
+				return '';
 			}
 			return await this.runOcrOnImageFile(tmpImg);
 		} finally {
@@ -1100,12 +1282,25 @@ class CaptureModuleEngine {
 		const privDir = ensurePrivateRuntimeCaptureDir();
 		const tmpImg = `${privDir}/qr-${Date.now()}-${++this.#seq}.png`;
 		try {
-			const cropped =
-				freezePath && (await this.#cropFrozenToFile(freezePath, rect, canvasW, canvasH, tmpImg, true));
-			if (!cropped) {
-				await new Promise((r) => setTimeout(r, 120));
-				await execAsync(['grim', '-g', this.#toGlobalGeom(out, rect), tmpImg]);
-				setUnixMode(tmpImg, 0o600);
+			let ready =
+				Boolean(freezePath) &&
+				(await this.#cropFrozenToFile(freezePath!, rect, canvasW, canvasH, tmpImg, true));
+			if (!ready && hasBinary('grim')) {
+				try {
+					await new Promise((r) => setTimeout(r, 120));
+					await execAsync(['grim', '-g', this.#toGlobalGeom(out, rect), tmpImg]);
+					setUnixMode(tmpImg, 0o600);
+					ready = true;
+				} catch {
+					ready = false;
+				}
+			}
+			if (!ready) {
+				ready = await this.#captureViaPortalToFile(tmpImg, true, true);
+			}
+			if (!ready) {
+				this.notify('error', 'Capture Failed', 'Install grim or an XDG screenshot portal backend');
+				return '';
 			}
 			return await this.runQrOnImageFile(tmpImg);
 		} finally {
@@ -1126,12 +1321,26 @@ class CaptureModuleEngine {
 	): Promise<void> {
 		const privDir = ensurePrivateRuntimeCaptureDir();
 		const cropPath = `${privDir}/lens-${Date.now()}-${++this.#seq}.png`;
-		const cropped =
-			freezePath && (await this.#cropFrozenToFile(freezePath, rect, canvasW, canvasH, cropPath, true));
-		if (!cropped) {
-			await new Promise((r) => setTimeout(r, 120));
-			await execAsync(['grim', '-g', this.#toGlobalGeom(out, rect), cropPath]);
-			setUnixMode(cropPath, 0o600);
+		let ready =
+			Boolean(freezePath) &&
+			(await this.#cropFrozenToFile(freezePath!, rect, canvasW, canvasH, cropPath, true));
+		if (!ready && hasBinary('grim')) {
+			try {
+				await new Promise((r) => setTimeout(r, 120));
+				await execAsync(['grim', '-g', this.#toGlobalGeom(out, rect), cropPath]);
+				setUnixMode(cropPath, 0o600);
+				ready = true;
+			} catch {
+				ready = false;
+			}
+		}
+		if (!ready) {
+			ready = await this.#captureViaPortalToFile(cropPath, true, true);
+		}
+		if (!ready) {
+			unlinkSafe(cropPath);
+			this.notify('error', 'Capture Failed', 'Install grim or an XDG screenshot portal backend');
+			return;
 		}
 		this.lensConfirm = {
 			cropPath,
@@ -1148,7 +1357,7 @@ class CaptureModuleEngine {
 		this.lensConfirm = { ...pending, uploading: true, error: '' };
 		try {
 			await copyPngFileToClipboard(pending.cropPath);
-			const url = await uploadCropDirectCurl(pending.cropPath);
+			const url = await uploadCropViaHttp(pending.cropPath);
 			if (url.startsWith('http')) {
 				spawnDetached([
 					'xdg-open',
@@ -1274,16 +1483,30 @@ class CaptureModuleEngine {
 		const dir = this.#screenshotsDir();
 		const file = `${dir}/screenshot_${timestampSlug()}.png`;
 		const outName = outputConnector || this.getCompositor()?.focusedOutput?.name || '';
-		try {
-			const argv = outName ? ['grim', '-o', outName, file] : ['grim', file];
-			await execAsync(argv);
-			await copyPngFileToClipboard(file);
-			this.showThumbnail(file, 'Screen Captured', 'Copied to clipboard · Drag to share', true);
-			return file;
-		} catch {
-			this.notify('error', 'Capture Failed', 'Install grim to take Wayland screenshots');
+		let captured = false;
+		if (hasBinary('grim')) {
+			try {
+				const argv = outName ? ['grim', '-o', outName, file] : ['grim', file];
+				await execAsync(argv);
+				captured = true;
+			} catch {
+				captured = false;
+			}
+		}
+		if (!captured) {
+			captured = await this.#captureViaPortalToFile(file, false, false);
+		}
+		if (!captured) {
+			this.notify(
+				'error',
+				'Capture Failed',
+				'Install grim or an XDG screenshot portal backend to take Wayland screenshots'
+			);
 			return null;
 		}
+		await copyPngFileToClipboard(file);
+		this.showThumbnail(file, 'Screen Captured', 'Copied to clipboard · Drag to share', true);
+		return file;
 	}
 
 	async #findNewestScreenshotAsync(dir: string, sinceMs: number): Promise<string> {

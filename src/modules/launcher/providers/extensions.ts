@@ -14,8 +14,8 @@
 import { copyToClipboard, getGI } from '#gtk';
 import { openUriInAppScope } from '../app-scope.ts';
 import type { ModuleContext } from '#host';
-import type { ClipboardContract } from '#modules/clipboard-daemon/types';
-import type { CompositorContract } from '#modules/niri/types';
+import type { ClipboardContract } from '../deps.types.ts';
+import type { CompositorContract } from '../deps.types.ts';
 import { findProgramInPathSync } from '../../../host/env.ts';
 import type {
 	IRAlertOptions,

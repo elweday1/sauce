@@ -6,10 +6,7 @@
     "description": "Live mic, camera, screen-share privacy indicators and Niri Dynamic Cast switcher",
     "defaultSection": "end"
   },
-  "requires": {
-    "capabilities": ["audio"]
-  },
   "optional": {
-    "capabilities": ["compositor"]
+    "capabilities": ["audio", "compositor"]
   }
 }

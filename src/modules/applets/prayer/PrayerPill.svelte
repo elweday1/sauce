@@ -6,8 +6,8 @@
 	 *   non-color-only urgency indicator, and lazy `ContextMenu` + touch `longPress`.
 	 */
 	import { untrack } from 'svelte';
-	import type { LocationContract } from '#modules/geoclue/types';
-	import type { SessionContract } from '#modules/logind-idle/types';
+	import type { LocationContract } from './deps.types.ts';
+	import type { SessionContract } from './deps.types.ts';
 	import { animatePopover, copyToClipboard, setup } from '#gtk';
 	import type { ModuleContext } from '#host/types';
 	import {

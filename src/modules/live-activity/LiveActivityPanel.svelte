@@ -4,10 +4,10 @@
 	 *
 	 * Rendered inside the bar's `SharedPopoverHost` so no two bar popovers are open at once.
 	 */
-	import type { AudioContract } from '#modules/pipewire/types';
-	import type { CalendarContract, CalendarEvent } from '#modules/calendar/types';
-	import type { CastSessionInfo, CompositorContract } from '#modules/niri/types';
-	import type { MediaContract } from '#modules/mpris/types';
+	import type { AudioContract } from './deps.types.ts';
+	import type { CalendarContract, CalendarEvent } from './deps.types.ts';
+	import type { CastSessionInfo, CompositorContract } from './deps.types.ts';
+	import type { MediaContract } from './deps.types.ts';
 	import { announce, poll, setup, wavySeekbar } from '#gtk';
 	import type { ModuleContext } from '#host';
 	import { MatIcon, truncate } from '#ui';

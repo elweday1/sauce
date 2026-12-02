@@ -11,6 +11,16 @@ button.priv-pill.icon-only {
 	padding: 0;
 }
 
+.priv-card {
+	padding: 6px;
+}
+
+.priv-divider {
+	min-height: 1px;
+	margin: 2px 6px;
+	background-color: var(--shell-border);
+}
+
 .priv-mic-icon {
 	color: #fb923c;
 }
@@ -30,23 +40,46 @@ button.priv-pill.icon-only {
 }
 
 .priv-mic-bg {
-	background-color: rgba(251, 146, 60, 0.18);
-	border-color: rgba(251, 146, 60, 0.38);
+	background-color: rgba(251, 146, 60, 0.16);
+	border-color: rgba(251, 146, 60, 0.34);
 }
 
 .priv-cam-bg {
-	background-color: rgba(74, 222, 128, 0.18);
-	border-color: rgba(74, 222, 128, 0.38);
+	background-color: rgba(74, 222, 128, 0.16);
+	border-color: rgba(74, 222, 128, 0.34);
 }
 
 .priv-screen-bg {
-	background-color: rgba(192, 132, 252, 0.18);
-	border-color: rgba(192, 132, 252, 0.38);
+	background-color: rgba(192, 132, 252, 0.16);
+	border-color: rgba(192, 132, 252, 0.34);
 }
 
 .priv-loc-bg {
-	background-color: color-mix(in srgb, var(--shell-primary) 18%, transparent);
-	border-color: color-mix(in srgb, var(--shell-primary) 38%, transparent);
+	background-color: color-mix(in srgb, var(--shell-primary) 16%, transparent);
+	border-color: color-mix(in srgb, var(--shell-primary) 34%, transparent);
+}
+
+/* Uniform full-row sensor geometry (static & expandable align pixel-for-pixel) */
+.priv-row-static {
+	min-height: 44px;
+	padding: 5px 6px;
+}
+
+button.priv-row-trigger {
+	min-height: 44px;
+	min-width: 0;
+	padding: 5px 6px;
+	border-radius: var(--shell-radius-sm);
+	background-color: transparent;
+	background-image: none;
+	border: none;
+	box-shadow: none;
+	color: var(--shell-fg);
+	transition: background-color var(--shell-dur-fast) ease;
+}
+
+button.priv-row-trigger:hover {
+	background-color: var(--shell-tint-1);
 }
 
 .priv-row-title {
@@ -55,99 +88,97 @@ button.priv-pill.icon-only {
 	color: var(--shell-fg);
 }
 
-.priv-sub-row {
-	padding: 3px 6px 3px 8px;
-	border-radius: var(--shell-radius-xs);
-	background-color: var(--shell-well-bg);
-	border: 1px solid var(--shell-border);
-}
-
-button.priv-mini-btn {
-	min-height: 20px;
-	min-width: 0;
-	padding: 0 7px;
-	border-radius: var(--shell-radius-pill);
-	background-color: var(--shell-tint-1);
-	background-image: none;
-	border: 1px solid var(--shell-border);
-	box-shadow: none;
+.priv-inline-caret {
 	color: var(--shell-fg-muted);
-	font-size: 11px;
-	font-weight: 600;
-	transition:
-		background-color var(--shell-dur-fast) ease,
-		border-color var(--shell-dur-fast) ease,
-		color var(--shell-dur-fast) ease;
+	opacity: 0.68;
 }
 
-button.priv-mini-btn:hover {
-	background-color: var(--shell-tint-2);
-	border-color: var(--shell-border-strong);
-	color: var(--shell-fg);
-}
-
-button.priv-mini-btn.on {
-	background-color: var(--shell-pill-active-bg);
-	border-color: color-mix(in srgb, var(--shell-secondary) 48%, transparent);
-	color: var(--shell-secondary);
-}
-
-button.priv-mini-btn.danger {
-	color: var(--shell-danger);
-}
-
-button.priv-mini-btn.danger:hover {
-	background-color: var(--shell-danger-bg);
-	border-color: color-mix(in srgb, var(--shell-danger) 50%, transparent);
-}
-
-button.priv-stop-chip {
-	min-height: 24px;
+/* Single unified action pill across all sensors (Mute, Pause, Resume, Stop) */
+button.priv-action-chip {
+	min-height: 26px;
 	min-width: 0;
-	padding: 0 9px;
+	padding: 0 10px;
 	border-radius: var(--shell-radius-pill);
-	background-color: var(--shell-danger-bg);
+	background-color: var(--shell-tint-2);
 	background-image: none;
-	border: 1px solid color-mix(in srgb, var(--shell-danger) 42%, transparent);
+	border: 1px solid var(--shell-border);
 	box-shadow: none;
-	color: var(--shell-danger);
+	color: var(--shell-fg);
 	font-size: var(--shell-text-xs);
 	font-weight: 600;
 	transition:
 		background-color var(--shell-dur-fast) ease,
-		border-color var(--shell-dur-fast) ease;
-}
-
-button.priv-stop-chip:hover {
-	background-color: color-mix(in srgb, var(--shell-danger) 24%, transparent);
-	border-color: color-mix(in srgb, var(--shell-danger) 62%, transparent);
-}
-
-button.priv-cast-btn {
-	min-height: 26px;
-	min-width: 0;
-	padding: 0 5px;
-	border-radius: var(--shell-radius-pill);
-	background-color: var(--shell-tint-1);
-	background-image: none;
-	border: 1px solid var(--shell-border);
-	box-shadow: none;
-	color: var(--shell-fg);
-	font-size: 11px;
-	font-weight: 600;
-	transition:
-		background-color var(--shell-dur-fast) ease,
 		border-color var(--shell-dur-fast) ease,
 		color var(--shell-dur-fast) ease;
 }
 
-button.priv-cast-btn:hover {
+button.priv-action-chip.compact {
+	min-height: 24px;
+	padding: 0 9px;
+	font-size: var(--shell-text-xs);
+}
+
+button.priv-action-chip:hover {
 	background-color: var(--shell-card-hover);
 	border-color: var(--shell-border-strong);
 }
 
-button.priv-cast-btn.on {
+button.priv-action-chip.on {
 	background-color: var(--shell-pill-active-bg);
 	border-color: color-mix(in srgb, var(--shell-secondary) 48%, transparent);
 	color: var(--shell-secondary);
+}
+
+button.priv-action-chip.danger {
+	background-color: var(--shell-danger-bg);
+	border-color: color-mix(in srgb, var(--shell-danger) 36%, transparent);
+	color: var(--shell-danger);
+}
+
+button.priv-action-chip.danger:hover {
+	background-color: color-mix(in srgb, var(--shell-danger) 24%, transparent);
+	border-color: color-mix(in srgb, var(--shell-danger) 58%, transparent);
+}
+
+button.priv-action-chip:disabled {
+	opacity: 0.45;
+}
+
+/* Soft recessed borderless tray (avoids box-in-a-box clutter) */
+.priv-tray {
+	padding: 4px;
+	margin: 0 4px 2px 4px;
+	border-radius: var(--shell-radius-sm);
+	background-color: var(--shell-tint-1);
+}
+
+.priv-app-row {
+	min-height: 32px;
+	padding: 3px 4px 3px 6px;
+	border-radius: var(--shell-radius-xs);
+	transition: background-color var(--shell-dur-fast) ease;
+}
+
+.priv-app-row:hover {
+	background-color: var(--shell-tint-1);
+}
+
+.priv-app-row.muted .priv-app-name {
+	color: var(--shell-fg-muted);
+}
+
+.priv-app-icon-box {
+	border-radius: 6px;
+}
+
+.priv-app-name {
+	font-size: var(--shell-text-sm);
+	font-weight: 500;
+	color: var(--shell-fg);
+}
+
+button.priv-target-btn {
+	min-height: 32px;
+	padding: 3px 8px 3px 6px;
+	border-radius: var(--shell-radius-xs);
 }

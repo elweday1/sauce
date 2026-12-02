@@ -11,14 +11,14 @@
 	 * - Captive Portal Sign-In banner.
 	 * - Forget network with explicit inline confirmation.
 	 */
-	import type { InputModeContract } from '#modules/tablet-sensors/types';
+	import type { InputModeContract } from './deps.types.ts';
 	import type {
 		NetworkContract,
 		WifiAccessPoint,
 		WifiEapMethod,
 		WifiPhase2Auth,
 		WifiSecurityType
-	} from '#modules/nm/types';
+	} from './deps.types.ts';
 	import { copyToClipboard, focusOnMount, setup } from '#gtk';
 	import { createShellStore, sortPinnedFirst, togglePinEntry } from '#host/state-store';
 	import type { ModuleContext, PresentationMode } from '#host/types';

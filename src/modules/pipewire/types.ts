@@ -65,6 +65,7 @@ export interface AudioPrivacyState {
 	readonly cameraActive: boolean;
 	readonly cameraBlocked?: boolean;
 	readonly cameraCanBlock?: boolean;
+	readonly cameraCanKill?: boolean;
 	readonly screenShareActive: boolean;
 	readonly screenBlocked?: boolean;
 	readonly screenCanBlock?: boolean;
@@ -119,6 +120,7 @@ export interface AudioContract {
 	setNoiseSuppression?(enabled: boolean): Promise<void>;
 	setCameraBlocked?(blocked: boolean): Promise<void>;
 	toggleCameraBlock?(): Promise<void>;
+	killCameraShare?(): Promise<void>;
 	setScreenBlocked?(blocked: boolean): Promise<void>;
 	toggleScreenBlock?(): Promise<void>;
 }

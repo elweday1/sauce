@@ -8,10 +8,10 @@
 	 *   middle-click cycles power profiles (`hardware.powerProfiles`), and right-click / touch `longPress`
 	 *   open the lazy accessible `ContextMenu`.
 	 */
-	import type { BatteryContract } from '#modules/upower/types';
-	import type { BrightnessContract } from '#modules/brightness/types';
-	import type { HardwareContract } from '#modules/rog-z13/types';
-	import type { SessionContract } from '#modules/logind-idle/types';
+	import type { BatteryContract } from './deps.types.ts';
+	import type { BrightnessContract } from './deps.types.ts';
+	import type { HardwareContract } from './deps.types.ts';
+	import type { SessionContract } from './deps.types.ts';
 	import { animatePopover, copyToClipboard, getGI, setup, SignalScope } from '#gtk';
 	import type { ModuleContext } from '#host/types';
 	import {

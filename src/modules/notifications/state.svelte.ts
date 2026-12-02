@@ -4,14 +4,14 @@
  */
 
 import type { ModuleContext } from '#host';
-import type { CompositorContract } from '#modules/niri/types';
-import type { InputModeContract } from '#modules/tablet-sensors/types';
+import type { CompositorContract } from './deps.types.ts';
+import type { InputModeContract } from './deps.types.ts';
 import type {
 	FocusModeId,
 	NotificationEntry,
 	NotificationsContract
-} from '#modules/notifications-daemon/types';
-import type { SessionContract } from '#modules/logind-idle/types';
+} from './deps.types.ts';
+import type { SessionContract } from './deps.types.ts';
 
 /** Optional runtime helper methods a `NotificationsContract` provider may expose. */
 export interface PopupDeadlineInfo {

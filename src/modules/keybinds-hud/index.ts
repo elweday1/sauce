@@ -1,4 +1,4 @@
-import type { KeybindEntry } from '#modules/niri/types';
+import type { KeybindEntry } from './deps.types.ts';
 import type { ModuleBehavior, ModuleContext } from '#host';
 
 export interface KeybindsHudModuleConfig {

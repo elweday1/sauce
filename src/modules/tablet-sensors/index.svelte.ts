@@ -14,7 +14,7 @@
  * - ZERO import-time or constructor side effects; all claims, monitors, and proxies release in `stop()`.
  */
 
-import type { CompositorContract, OutputTransform } from '#modules/niri/types';
+import type { CompositorContract, OutputTransform } from './deps.types.ts';
 import type { DeviceOrientation, InputModeContract } from './types.ts';
 import {
 	callDbusMethod,
@@ -24,6 +24,12 @@ import {
 } from '#gtk/dbus';
 import { execAsync, getGI, readFileTextAsync } from '#gtk';
 import type { ModuleBehavior, ModuleContext } from '#host';
+import {
+	createCleanSubprocessLauncher,
+	findNativeBinary,
+	listDirNamesAsync,
+	removeGlibSource
+} from '#host/native';
 
 interface InputModeProviderConfig {
 	autoRotate?: boolean;
@@ -77,36 +83,6 @@ function orientationToTransform(orient: DeviceOrientation): OutputTransform {
 	}
 }
 
-function removeGlibSource(id: number | null): void {
-	if (id === null) return;
-	const GLib = getGI('GLib', '2.0');
-	try {
-		if (GLib?.Source?.remove) GLib.Source.remove(id);
-		else GLib?.source_remove?.(id);
-	} catch {
-		// ignore
-	}
-}
-
-function createCleanLauncher(Gio: any, GLib: any, flags: number): any {
-	const launcher = new Gio.SubprocessLauncher({ flags });
-	const curPreload = GLib?.getenv?.('LD_PRELOAD');
-	if (
-		typeof curPreload === 'string' &&
-		(curPreload.includes('libwayland_blur') || curPreload.includes('libgtk4-layer-shell'))
-	) {
-		const filtered = curPreload
-			.split(/[:\s]+/)
-			.filter((e) => e && !e.includes('libwayland_blur') && !e.includes('libgtk4-layer-shell'));
-		if (filtered.length === 0) {
-			launcher.unsetenv('LD_PRELOAD');
-		} else {
-			launcher.setenv('LD_PRELOAD', filtered.join(':'), true);
-		}
-	}
-	return launcher;
-}
-
 function closeStreamSafe(stream: any): void {
 	if (!stream) return;
 	try {
@@ -114,167 +90,6 @@ function closeStreamSafe(stream: any): void {
 	} catch {
 		// ignore
 	}
-}
-
-function isExecutableFile(filePath: string): boolean {
-	const GLib = getGI('GLib', '2.0');
-	if (!GLib?.file_test) return false;
-	try {
-		return (
-			Boolean(GLib.file_test(filePath, GLib.FileTest.IS_EXECUTABLE)) &&
-			!GLib.file_test(filePath, GLib.FileTest.IS_DIR)
-		);
-	} catch {
-		return false;
-	}
-}
-
-function normalizePosixPath(raw: string): string {
-	const parts = raw.split('/');
-	const out: string[] = [];
-	const absolute = raw.startsWith('/');
-	for (const p of parts) {
-		if (!p || p === '.') continue;
-		if (p === '..') {
-			if (out.length > 0 && out[out.length - 1] !== '..') out.pop();
-			else if (!absolute) out.push('..');
-		} else {
-			out.push(p);
-		}
-	}
-	return `${absolute ? '/' : ''}${out.join('/')}`;
-}
-
-function findNativeBinary(name: string): string | null {
-	if (!name || name.includes('/') || name.includes('\\') || name.includes('..')) {
-		return null;
-	}
-
-	const GLib = getGI('GLib', '2.0');
-	const readEnv = (k: string): string =>
-		String(GLib?.getenv?.(k) ?? (typeof process !== 'undefined' ? (process.env?.[k] ?? '') : '')).trim();
-	const homeDir =
-		(typeof GLib?.get_home_dir === 'function' ? String(GLib.get_home_dir()) : readEnv('HOME')) || '';
-
-	const candidates: string[] = [];
-	const pushCandidate = (p: string) => {
-		const norm = normalizePosixPath(p);
-		if (norm && !candidates.includes(norm)) candidates.push(norm);
-	};
-
-	const envDir = readEnv('SHELL_NATIVE_DIR');
-	if (envDir) {
-		pushCandidate(`${envDir.replace(/\/+$/, '')}/${name}`);
-	}
-
-	const programPath = (globalThis as Record<string, any>).imports?.system?.programPath;
-	if (typeof programPath === 'string' && programPath.trim()) {
-		const dir =
-			typeof GLib?.path_get_dirname === 'function'
-				? String(GLib.path_get_dirname(programPath))
-				: programPath.replace(/\/[^/]*$/, '') || '.';
-		pushCandidate(`${dir}/native/${name}`);
-		pushCandidate(`${dir}/dist/native/${name}`);
-		pushCandidate(`${dir}/../dist/native/${name}`);
-		pushCandidate(`${dir}/../native/${name}`);
-	}
-
-	const cwd =
-		typeof GLib?.get_current_dir === 'function'
-			? String(GLib.get_current_dir())
-			: typeof process !== 'undefined' && typeof process.cwd === 'function'
-				? process.cwd()
-				: '';
-	if (cwd) {
-		pushCandidate(`${cwd}/dist/native/${name}`);
-	}
-
-	const userConfigDir =
-		typeof GLib?.get_user_config_dir === 'function'
-			? String(GLib.get_user_config_dir())
-			: readEnv('XDG_CONFIG_HOME') || (homeDir ? `${homeDir}/.config` : '');
-	if (userConfigDir) {
-		pushCandidate(`${userConfigDir}/shell/native/${name}`);
-	}
-
-	const userDataDir =
-		typeof GLib?.get_user_data_dir === 'function'
-			? String(GLib.get_user_data_dir())
-			: readEnv('XDG_DATA_HOME') || (homeDir ? `${homeDir}/.local/share` : '');
-	if (userDataDir) {
-		pushCandidate(`${userDataDir}/shell/native/${name}`);
-	}
-	if (homeDir) {
-		pushCandidate(`${homeDir}/.local/share/shell/native/${name}`);
-	}
-	pushCandidate(`/usr/local/lib/shell/dist/native/${name}`);
-	pushCandidate(`/usr/local/lib/shell/native/${name}`);
-	pushCandidate(`/usr/lib/shell/dist/native/${name}`);
-	pushCandidate(`/usr/lib/shell/native/${name}`);
-
-	for (const candidate of candidates) {
-		if (isExecutableFile(candidate)) {
-			return candidate;
-		}
-	}
-	return null;
-}
-
-async function listDirNamesAsync(dirPath: string): Promise<string[]> {
-	const Gio = getGI('Gio', '2.0');
-	const GLib = getGI('GLib', '2.0');
-	if (!Gio?.File?.new_for_path) return [];
-
-	return new Promise<string[]>((resolve) => {
-		try {
-			const dir = Gio.File.new_for_path(dirPath);
-			dir.enumerate_children_async(
-				'standard::name',
-				Gio.FileQueryInfoFlags?.NONE ?? 0,
-				GLib?.PRIORITY_DEFAULT_IDLE ?? 200,
-				null,
-				(f: any, res: any) => {
-					try {
-						const en = f.enumerate_children_finish(res);
-						const out: string[] = [];
-						const nextBatch = () => {
-							en.next_files_async(
-								64,
-								GLib?.PRIORITY_DEFAULT_IDLE ?? 200,
-								null,
-								(e2: any, r2: any) => {
-									try {
-										const list = e2.next_files_finish(r2);
-										if (!list || list.length === 0) {
-											try {
-												e2.close?.(null);
-											} catch {
-												// ignore
-											}
-											resolve(out);
-											return;
-										}
-										for (const info of list) {
-											const name = info?.get_name?.();
-											if (typeof name === 'string') out.push(name);
-										}
-										nextBatch();
-									} catch {
-										resolve(out);
-									}
-								}
-							);
-						};
-						nextBatch();
-					} catch {
-						resolve([]);
-					}
-				}
-			);
-		} catch {
-			resolve([]);
-		}
-	});
 }
 
 function resolveRealpathSafe(path: string): string {
@@ -467,6 +282,7 @@ class TabletSensorsInputProvider implements InputModeContract {
 	tabletMode = $state(false);
 	hasTouch = $state(false);
 	hasStylus = $state(false);
+	touchpadEnabled = $state<boolean | undefined>(undefined);
 	hasAccelerometer = $state(false);
 	orientation = $state<DeviceOrientation>('normal');
 	autoRotate = $state(false);
@@ -798,8 +614,11 @@ class TabletSensorsInputProvider implements InputModeContract {
 		if (!this.#started || this.#runSeq !== seq) return;
 
 		this.#switchPath = switchPath;
-		if (hasEvdevSwitch) {
-			this.#startEvdevSwitchMonitor(seq);
+		// Start evdev monitor when hinge switch exists OR opportunistically for hardware touchpad toggle keys
+		// (exits cleanly with code 2 when no readable hinge/touchpad evdev device exists).
+		this.#startEvdevSwitchMonitor(seq);
+		if (!hasEvdevSwitch) {
+			this.#evdevTabletState = null;
 		}
 		if (switchPath) {
 			this.#watchSwitchFile(switchPath, seq);
@@ -818,13 +637,12 @@ class TabletSensorsInputProvider implements InputModeContract {
 
 		try {
 			// Pass STDIN_PIPE so shell-tablet-switch exits cleanly on POLLHUP if parent terminates
-			const launcher = createCleanLauncher(
-				Gio,
-				GLib,
+			const launcher = createCleanSubprocessLauncher(
 				Gio.SubprocessFlags.STDIN_PIPE |
 					Gio.SubprocessFlags.STDOUT_PIPE |
 					Gio.SubprocessFlags.STDERR_SILENCE
 			);
+			if (!launcher) return false;
 			const proc = launcher.spawnv([bin]);
 			const cancellable = Gio.Cancellable ? new Gio.Cancellable() : null;
 			const stdout = new Gio.DataInputStream({
@@ -875,12 +693,26 @@ class TabletSensorsInputProvider implements InputModeContract {
 							const trimmed = line.trim();
 							if (trimmed) {
 								try {
-									const parsed = JSON.parse(trimmed) as { tablet?: unknown };
+									const parsed = JSON.parse(trimmed) as {
+										tablet?: unknown;
+										touchpadReady?: unknown;
+										touchpad?: unknown;
+									};
 									if (typeof parsed?.tablet === 'boolean') {
 										this.#evdevTabletState = parsed.tablet;
 										if (typeof this.#cfg.tabletMode !== 'boolean') {
 											this.#setTabletMode(parsed.tablet);
 										}
+									}
+									if (parsed?.touchpadReady === true && this.touchpadEnabled === undefined) {
+										this.touchpadEnabled = true;
+									}
+									if (parsed?.touchpad === 'on') {
+										this.touchpadEnabled = true;
+									} else if (parsed?.touchpad === 'off') {
+										this.touchpadEnabled = false;
+									} else if (parsed?.touchpad === 'toggle') {
+										this.touchpadEnabled = !(this.touchpadEnabled ?? true);
 									}
 								} catch {
 									// ignore malformed line
@@ -1309,7 +1141,6 @@ class TabletSensorsInputProvider implements InputModeContract {
 
 	async #setWvkbdVisible(visible: boolean): Promise<void> {
 		const Gio = getGI('Gio', '2.0');
-		const GLib = getGI('GLib', '2.0');
 
 		// If we already manage a live wvkbd process, signal it directly (0 forks!)
 		if (this.#wvkbdProc && typeof this.#wvkbdProc.send_signal === 'function') {
@@ -1343,11 +1174,10 @@ class TabletSensorsInputProvider implements InputModeContract {
 		// Spawn wvkbd cleanly on first show request
 		if (this.#wvkbdBinary && Gio?.SubprocessLauncher) {
 			try {
-				const launcher = createCleanLauncher(
-					Gio,
-					GLib,
+				const launcher = createCleanSubprocessLauncher(
 					Gio.SubprocessFlags.STDOUT_SILENCE | Gio.SubprocessFlags.STDERR_SILENCE
 				);
+				if (!launcher) return;
 				const extraArgs = Array.isArray(this.#cfg.wvkbdArgs)
 					? this.#cfg.wvkbdArgs.map(String)
 					: [];

@@ -9,14 +9,14 @@
  */
 
 import type { AuthContract, FingerprintStatusEvent, PamPromptStyle } from './auth-types.ts';
-import type { BatteryContract } from '#modules/upower/types';
-import type { CompositorContract } from '#modules/niri/types';
-import type { InputModeContract } from '#modules/tablet-sensors/types';
-import type { MediaContract } from '#modules/mpris/types';
-import type { NetworkContract } from '#modules/nm/types';
-import type { NotificationsContract } from '#modules/notifications-daemon/types';
-import type { PortalContract } from '#modules/xdg-portal/types';
-import type { SessionContract } from '#modules/logind-idle/types';
+import type { BatteryContract } from './deps.types.ts';
+import type { CompositorContract } from './deps.types.ts';
+import type { InputModeContract } from './deps.types.ts';
+import type { MediaContract } from './deps.types.ts';
+import type { NetworkContract } from './deps.types.ts';
+import type { NotificationsContract } from './deps.types.ts';
+import type { PortalContract } from './deps.types.ts';
+import type { SessionContract } from './deps.types.ts';
 import {
 	createSessionLock,
 	getGI,

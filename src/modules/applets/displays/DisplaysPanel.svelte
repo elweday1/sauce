@@ -10,10 +10,10 @@
 	 *   Display Scale presets + fine stepper, Orientation, Adaptive Sync (VRR), and Display Power.
 	 * - Gracefully hides DDC/CI Re-probe action when `ddcutil` is not installed (`hasBinary('ddcutil')`).
 	 */
-	import type { BrightnessContract, BrightnessDisplay } from '#modules/brightness/types';
-	import type { CompositorContract, OutputInfo, OutputMode, OutputTransform } from '#modules/niri/types';
-	import type { InputModeContract } from '#modules/tablet-sensors/types';
-	import type { NightLightContract, NightLightScheduleMode } from '#modules/gamma/types';
+	import type { BrightnessContract, BrightnessDisplay } from './deps.types.ts';
+	import type { CompositorContract, OutputInfo, OutputMode, OutputTransform } from './deps.types.ts';
+	import type { InputModeContract } from './deps.types.ts';
+	import type { NightLightContract, NightLightScheduleMode } from './deps.types.ts';
 	import { hasBinary } from '#host';
 	import type { ModuleContext, PresentationMode } from '#host/types';
 	import {
@@ -694,7 +694,11 @@
 			title="Displays"
 			subtitle={brightness
 				? `${Math.round(brightness.primaryPercent)}%${nightLight?.enabled ? ` · ${nightLight.kelvin}K` : ''}`
-				: 'Unavailable'}
+				: nightLight?.enabled
+					? `${nightLight.kelvin}K`
+					: (compositor?.outputs.length ?? 0) > 0
+						? `${compositor?.outputs.length} Display${(compositor?.outputs.length ?? 0) === 1 ? '' : 's'}`
+						: 'Unavailable'}
 			icon="brightness_high"
 			showBack={Boolean(handleBack)}
 			onback={handleBack}
@@ -715,10 +719,10 @@
 			{/snippet}
 		</PopoverHeader>
 
-		{#if !brightness}
+		{#if !brightness && !nightLight && (compositor?.outputs.length ?? 0) === 0 && !inputMode}
 			<box class="shell-card" orientation="vertical" spacing={6} halign="center" margin={14}>
 				<MatIcon name="brightness_low" size={24} class="shell-muted" />
-				<label class="shell-pop-sub">No brightness provider connected</label>
+				<label class="shell-pop-sub">No display controls available</label>
 			</box>
 		{:else}
 			<scrolledwindow
@@ -770,86 +774,92 @@
 					{/if}
 
 					<!-- BRIGHTNESS CARD -->
-					<box class="shell-card" orientation="vertical" spacing={8}>
-						{#each brightness.displays as disp (disp.id)}
-							{@const val = displaySliderValue(disp)}
-							<box orientation="vertical" spacing={4}>
-								<centerbox>
-									<box type="start" spacing={6} valign="center">
-										<MatIcon
-											name={disp.kind === 'internal' ? 'laptop_mac' : 'monitor'}
-											size={15}
-											class="shell-primary-icon"
-										/>
-										<label xalign={0} ellipsize="end" max-width-chars={20}>{disp.name}</label>
-										{#if disp.kind === 'ddc'}
-											<label class="shell-badge">DDC</label>
-										{/if}
+					{#if brightness || inputMode}
+						<box class="shell-card" orientation="vertical" spacing={8}>
+							{#if brightness}
+								{#each brightness.displays as disp (disp.id)}
+									{@const val = displaySliderValue(disp)}
+									<box orientation="vertical" spacing={4}>
+										<centerbox>
+											<box type="start" spacing={6} valign="center">
+												<MatIcon
+													name={disp.kind === 'internal' ? 'laptop_mac' : 'monitor'}
+													size={15}
+													class="shell-primary-icon"
+												/>
+												<label xalign={0} ellipsize="end" max-width-chars={20}>{disp.name}</label>
+												{#if disp.kind === 'ddc'}
+													<label class="shell-badge">DDC</label>
+												{/if}
+											</box>
+											<label type="end" class="shell-pop-sub shell-num">{val}%</label>
+										</centerbox>
+										<box spacing={8} valign="center">
+											<MatIcon name={brightnessIcon(val)} size={15} class="shell-muted" />
+											<MaterialSlider
+												size="sm"
+												label={`${disp.name} brightness`}
+												valueText={`${val}%`}
+												min={disp.kind === 'internal' ? 5 : 0}
+												max={100}
+												step={1}
+												wheelStep={5}
+												value={val}
+												oninput={(v: number) => handleBrightnessInput(disp, v)}
+												onchange={(v: number) => handleBrightnessCommit(disp, v)}
+											/>
+										</box>
 									</box>
-									<label type="end" class="shell-pop-sub shell-num">{val}%</label>
-								</centerbox>
-								<box spacing={8} valign="center">
-									<MatIcon name={brightnessIcon(val)} size={15} class="shell-muted" />
-									<MaterialSlider
-										size="sm"
-										label={`${disp.name} brightness`}
-										valueText={`${val}%`}
-										min={disp.kind === 'internal' ? 5 : 0}
-										max={100}
-										step={1}
-										wheelStep={5}
-										value={val}
-										oninput={(v: number) => handleBrightnessInput(disp, v)}
-										onchange={(v: number) => handleBrightnessCommit(disp, v)}
-									/>
-								</box>
-							</box>
-						{/each}
+								{/each}
 
-						{#if brightness.displays.length === 0}
-							<label class="shell-pop-sub" halign="center">No controllable backlights found</label>
-						{/if}
-
-						<!-- Compact 1-row quick toggles (ALS Auto-Brightness + Auto-Rotate) -->
-						<box class="disp-quick-strip" spacing={6} homogeneous>
-							<button
-								class="shell-chip sm"
-								class:on={brightness.autoBrightness}
-								focusable
-								aria-pressed={brightness.autoBrightness}
-								aria-label="Toggle ALS automatic brightness"
-								tooltip={inputMode?.ambientLux !== null && inputMode?.ambientLux !== undefined
-									? `Ambient light: ${Math.round(inputMode.ambientLux)} lux`
-									: 'Automatic brightness (ALS)'}
-								onclick={() => void brightness.setAutoBrightness?.(!brightness.autoBrightness)}
-							>
-								<box spacing={5} halign="center" valign="center">
-									<MatIcon name="brightness_auto" size={14} />
-									<label>Auto-Bright</label>
-								</box>
-							</button>
-
-							{#if inputMode}
-								<button
-									class="shell-chip sm"
-									class:on={inputMode.autoRotate}
-									focusable
-									aria-pressed={inputMode.autoRotate}
-									aria-label="Toggle automatic screen rotation"
-									tooltip={`Orientation: ${inputMode.orientation}`}
-									onclick={() => void inputMode.setAutoRotate?.(!inputMode.autoRotate)}
-								>
-									<box spacing={5} halign="center" valign="center">
-										<MatIcon
-											name={inputMode.autoRotate ? 'screen_rotation' : 'screen_lock_rotation'}
-											size={14}
-										/>
-										<label>Auto-Rotate</label>
-									</box>
-								</button>
+								{#if brightness.displays.length === 0}
+									<label class="shell-pop-sub" halign="center">No controllable backlights found</label>
+								{/if}
 							{/if}
+
+							<!-- Compact 1-row quick toggles (ALS Auto-Brightness + Auto-Rotate) -->
+							<box class="disp-quick-strip" spacing={6} homogeneous>
+								{#if brightness}
+									<button
+										class="shell-chip sm"
+										class:on={brightness.autoBrightness}
+										focusable
+										aria-pressed={brightness.autoBrightness}
+										aria-label="Toggle ALS automatic brightness"
+										tooltip={inputMode?.ambientLux !== null && inputMode?.ambientLux !== undefined
+											? `Ambient light: ${Math.round(inputMode.ambientLux)} lux`
+											: 'Automatic brightness (ALS)'}
+										onclick={() => void brightness.setAutoBrightness?.(!brightness.autoBrightness)}
+									>
+										<box spacing={5} halign="center" valign="center">
+											<MatIcon name="brightness_auto" size={14} />
+											<label>Auto-Bright</label>
+										</box>
+									</button>
+								{/if}
+
+								{#if inputMode}
+									<button
+										class="shell-chip sm"
+										class:on={inputMode.autoRotate}
+										focusable
+										aria-pressed={inputMode.autoRotate}
+										aria-label="Toggle automatic screen rotation"
+										tooltip={`Orientation: ${inputMode.orientation}`}
+										onclick={() => void inputMode.setAutoRotate?.(!inputMode.autoRotate)}
+									>
+										<box spacing={5} halign="center" valign="center">
+											<MatIcon
+												name={inputMode.autoRotate ? 'screen_rotation' : 'screen_lock_rotation'}
+												size={14}
+											/>
+											<label>Auto-Rotate</label>
+										</box>
+									</button>
+								{/if}
+							</box>
 						</box>
-					</box>
+					{/if}
 
 					<!-- COMPACT COLLAPSIBLE NIGHT LIGHT ROW (Slider reveals underneath ONLY when enabled & expanded!) -->
 					{#if nightLight}

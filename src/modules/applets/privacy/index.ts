@@ -1,5 +1,6 @@
 import type { AudioContract } from '#modules/pipewire/types';
 import type { CompositorContract } from '#modules/niri/types';
+import type { LocationContract } from '#modules/geoclue/types';
 import { defineSettings, type ModuleBehavior, type ModuleContext } from '#host';
 
 export interface PrivacyModuleConfig {
@@ -67,6 +68,7 @@ export const privacyModule: ModuleBehavior<PrivacyModuleConfig> = {
 	ipc(ctx) {
 		const audio = ctx.use<AudioContract>('audio');
 		const compositor = ctx.useOptional<CompositorContract>('compositor');
+		const location = ctx.useOptional<LocationContract>('location');
 		return {
 			status: () => ({
 				micActive: audio.privacy.micActive,
@@ -74,6 +76,8 @@ export const privacyModule: ModuleBehavior<PrivacyModuleConfig> = {
 				cameraBlocked: Boolean(audio.privacy.cameraBlocked),
 				screenShareActive: audio.privacy.screenShareActive,
 				screenBlocked: Boolean(audio.privacy.screenBlocked),
+				locationActive: Boolean(location?.inUse),
+				locationBlocked: Boolean(location?.blocked),
 				micMuted: audio.micMuted,
 				apps: audio.privacy.apps,
 				casts: compositor?.screencast?.casts ?? []
@@ -85,6 +89,18 @@ export const privacyModule: ModuleBehavior<PrivacyModuleConfig> = {
 			toggleCameraBlock: async () => {
 				await audio.toggleCameraBlock?.();
 				return { cameraBlocked: Boolean(audio.privacy.cameraBlocked) };
+			},
+			killCameraShare: async () => {
+				await audio.killCameraShare?.();
+				return { ok: Boolean(audio.killCameraShare) };
+			},
+			killLocationShare: async () => {
+				await location?.killShare?.();
+				return { locationBlocked: Boolean(location?.blocked) };
+			},
+			resumeLocationShare: async () => {
+				await location?.resumeShare?.();
+				return { locationBlocked: Boolean(location?.blocked) };
 			},
 			toggleScreenBlock: async () => {
 				await audio.toggleScreenBlock?.();

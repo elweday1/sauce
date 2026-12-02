@@ -46,6 +46,7 @@ export const SHELL_RUNTIME_BRIDGE_SPECIFIERS = [
 	'#host',
 	'#host/state-store',
 	'#host/binaries',
+	'#host/native',
 	'#ui'
 ] as const;
 

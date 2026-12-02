@@ -219,3 +219,100 @@ test('27. Modular core/ C entrypoint, tools/ toolchain, module-owned native C, o
 	assert.equal(fs.existsSync(path.join(ROOT, 'src/modules/greeter/setup.sh')), true);
 	assert.equal(fs.existsSync(path.join(ROOT, 'src/modules/greeter/niri.kdl')), true);
 });
+
+test('28. Compositor-independence invariants: zero direct Niri runtime calls outside modules/niri', async () => {
+	assert.equal(fs.existsSync(path.join(ROOT, 'niri')), false, 'top-level niri/ must be under compositors/niri/');
+	assert.equal(fs.existsSync(path.join(ROOT, 'compositors/niri/shell.kdl')), true);
+
+	// Greeter never shells out to `niri` or reads `NIRI_SOCKET` directly
+	for (const rel of ['src/modules/greeter/entry.ts', 'src/modules/greeter/GreeterView.svelte', 'src/modules/greeter/greeter-client.ts']) {
+		const src = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+		assert.equal(/NIRI_SOCKET|['"]niri['"]|niri-session/.test(src), false, `${rel} must not hardcode Niri`);
+	}
+
+	// Keyboard applet treats compositor as optional (degrades cleanly to locale1 / wl_keyboard)
+	const kbManifest = JSON.parse(
+		fs.readFileSync(path.join(ROOT, 'src/modules/applets/keyboard/manifest.json'), 'utf8')
+	);
+	assert.equal((kbManifest.requires?.capabilities ?? []).includes('compositor'), false);
+	assert.equal((kbManifest.optional?.capabilities ?? []).includes('compositor'), true);
+
+	// wayland-generic native daemon declares wlr-foreign-toplevel-management + output + power + xkbcommon
+	const wgManifest = JSON.parse(
+		fs.readFileSync(path.join(ROOT, 'src/modules/wayland-generic/manifest.json'), 'utf8')
+	);
+	const wgNative = wgManifest.build?.native?.[0];
+	assert.ok(wgNative?.localProtocols?.includes('native/wlr-foreign-toplevel-management-unstable-v1.xml'));
+	assert.ok(wgNative?.localProtocols?.includes('native/wlr-output-management-unstable-v1.xml'));
+	assert.ok(wgNative?.localProtocols?.includes('native/wlr-output-power-management-unstable-v1.xml'));
+	assert.ok(wgNative?.pkgConfig?.includes('xkbcommon'));
+});
+
+test('29. Wave 2 hardening: opaque host, local deps.types, shared native/HTTP, zero CLI bloat & portal capture', async () => {
+	// 1. Host stays 100% domain-blind: no src/host/contracts/, compile-time conformance test exists
+	assert.equal(fs.existsSync(path.join(ROOT, 'src/host/contracts')), false, 'src/host/contracts must not exist');
+	assert.equal(fs.existsSync(path.join(ROOT, 'test/capability-conformance.ts')), true);
+
+	// 2. Consolidated native process supervisor in #host/native (no 1031-line duplicate util.ts copies)
+	assert.equal(fs.existsSync(path.join(ROOT, 'src/host/native.ts')), true);
+	for (const mod of [
+		'clipboard-daemon',
+		'gamma',
+		'logind-idle',
+		'niri',
+		'rog-z13',
+		'standard-linux',
+		'wayland-generic'
+	]) {
+		assert.equal(
+			fs.existsSync(path.join(ROOT, 'src/modules', mod, 'util.ts')),
+			false,
+			`Duplicate src/modules/${mod}/util.ts should remain consolidated in src/host/native.ts`
+		);
+	}
+
+	// 3. Native libsoup HTTP client replaces curl shell-outs
+	assert.equal(fs.existsSync(path.join(ROOT, 'src/gtk/runtime/http.ts')), true);
+	for (const rel of [
+		'src/modules/applets/weather/weather-store.svelte.ts',
+		'src/modules/applets/prayer/prayer-store.svelte.ts',
+		'src/modules/launcher/views/LauncherIcon.svelte',
+		'src/modules/capture/capture-engine.svelte.ts'
+	]) {
+		const src = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+		assert.equal(/['"]curl['"]/.test(src), false, `${rel} must use #gtk libsoup HTTP instead of curl`);
+	}
+
+	// 4. Battery history uses native async UPower D-Bus (zero upower/gdbus subprocess forks)
+	const batHist = fs.readFileSync(path.join(ROOT, 'src/modules/applets/battery/battery-history.ts'), 'utf8');
+	assert.equal(/execAsync\(\s*\[\s*['"](?:upower|gdbus)['"]/.test(batHist), false);
+
+	// 5. Optional capabilities & binaries: displays, privacy, capture
+	const displaysManifest = JSON.parse(
+		fs.readFileSync(path.join(ROOT, 'src/modules/applets/displays/manifest.json'), 'utf8')
+	);
+	assert.equal((displaysManifest.requires?.capabilities ?? []).length, 0);
+	assert.equal((displaysManifest.optional?.capabilities ?? []).includes('brightness'), true);
+
+	const privacyManifest = JSON.parse(
+		fs.readFileSync(path.join(ROOT, 'src/modules/applets/privacy/manifest.json'), 'utf8')
+	);
+	assert.equal((privacyManifest.requires?.capabilities ?? []).length, 0);
+	assert.equal((privacyManifest.optional?.capabilities ?? []).includes('audio'), true);
+
+	const captureManifest = JSON.parse(
+		fs.readFileSync(path.join(ROOT, 'src/modules/capture/manifest.json'), 'utf8')
+	);
+	assert.equal((captureManifest.requires?.binaries ?? []).some((b) => b.bin === 'grim'), false);
+	assert.equal((captureManifest.optional?.binaries ?? []).some((b) => b.bin === 'grim'), true);
+	assert.equal((captureManifest.optional?.capabilities ?? []).includes('portal'), true);
+
+	// 6. Layer-1 theme-manager.ts has zero hardcoded third-party app exporters
+	const themeMgr = fs.readFileSync(path.join(ROOT, 'src/host/theme-manager.ts'), 'utf8');
+	assert.equal(
+		/kitty\.conf|ghostty\.conf|foot\.ini|qt6ct\.conf|kdeglobals/.test(themeMgr),
+		false,
+		'src/host/theme-manager.ts must not hardcode third-party app sync formats'
+	);
+	assert.equal(fs.existsSync(path.join(ROOT, 'src/ui/lib/theme-sync-targets.ts')), true);
+});

@@ -1,6 +1,6 @@
 <script lang="ts">
-	import type { CompositorContract, KeybindEntry } from '#modules/niri/types';
-	import type { InputModeContract } from '#modules/tablet-sensors/types';
+	import type { CompositorContract, KeybindEntry } from './deps.types.ts';
+	import type { InputModeContract } from './deps.types.ts';
 	import {
 		announce,
 		blurTarget,

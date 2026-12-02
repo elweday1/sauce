@@ -275,7 +275,7 @@
 	});
 
 	$effect(() => {
-		const tp = compositor?.touchpadEnabled;
+		const tp = compositor?.touchpadEnabled ?? inputMode?.touchpadEnabled;
 		if (tp === undefined) {
 			prevTouchpad = null;
 			return;

@@ -12,6 +12,15 @@ export {
 } from './runtime/clipboard.js';
 export { SignalScope, connectManaged } from './runtime/signal-scope.js';
 export {
+	fetchBytesAsync,
+	fetchTextAsync,
+	fetchJsonAsync,
+	downloadToFileAsync,
+	postMultipartAsync,
+	type HttpFetchOptions,
+	type MultipartField
+} from './runtime/http.js';
+export {
 	announce,
 	applyAriaAttribute,
 	resetAriaAttribute,

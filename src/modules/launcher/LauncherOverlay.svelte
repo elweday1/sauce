@@ -14,7 +14,7 @@
 	 *   `Detail`, `Form`), `Ctrl+K` Action Panel Drawer, inline Toast, HUD, and ConfirmAlert.
 	 */
 	import { untrack } from 'svelte';
-	import type { InputModeContract } from '#modules/tablet-sensors/types';
+	import type { InputModeContract } from './deps.types.ts';
 	import {
 		announce,
 		blurTarget,

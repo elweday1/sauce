@@ -1,5 +1,6 @@
 <script lang="ts">
-	import type { CompositorContract } from '#modules/niri/types';
+	import { onMount } from 'svelte';
+	import type { CompositorContract } from './deps.types.ts';
 	import { announce, getGI, setup } from '#gtk';
 	import type { ModuleContext } from '#host';
 	import {
@@ -11,6 +12,7 @@
 	import {
 		formatLayoutShortCode,
 		getKeyboardContext,
+		probeLocale1LayoutsAsync,
 		type KeyboardModuleConfig
 	} from './index.ts';
 
@@ -24,14 +26,24 @@
 		compositor?: CompositorContract | null;
 	} = $props();
 
+	let locale1Names = $state.raw<string[]>([]);
+	onMount(() => {
+		void probeLocale1LayoutsAsync().then((list) => {
+			if (list.length > 0) locale1Names = list;
+		});
+	});
+
 	const resolvedCtx = $derived(ctx ?? getKeyboardContext());
 	const compositor = $derived(compositorProp ?? resolvedCtx?.useOptional<CompositorContract>('compositor') ?? null);
 	const alwaysShow = $derived(Boolean(config?.alwaysShow ?? resolvedCtx?.config?.alwaysShow));
 
 	const kl = $derived(compositor?.keyboardLayouts ?? null);
-	const names = $derived(kl?.names ?? []);
-	const currentIdx = $derived(kl?.currentIdx ?? 0);
-	const currentName = $derived(kl?.currentName ?? names[currentIdx] ?? '');
+	const hasLive = $derived(Boolean(kl && kl.names.length > 0));
+	const names = $derived(hasLive ? (kl?.names ?? []) : locale1Names);
+	const currentIdx = $derived(hasLive ? (kl?.currentIdx ?? 0) : 0);
+	const currentName = $derived(
+		hasLive ? (kl?.currentName ?? names[currentIdx] ?? '') : (names[0] ?? '')
+	);
 	const shortCode = $derived(formatLayoutShortCode(currentName));
 	const visible = $derived(names.length > 1 || (alwaysShow && names.length > 0));
 

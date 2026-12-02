@@ -17,10 +17,10 @@ import type {
 	CalendarFeaturedCard,
 	CalendarFeaturedRow,
 	CalendarSource
-} from '#modules/calendar/types';
-import type { LocationContract } from '#modules/geoclue/types';
-import type { NetworkContract } from '#modules/nm/types';
-import type { SessionContract } from '#modules/logind-idle/types';
+} from './deps.types.ts';
+import type { LocationContract } from './deps.types.ts';
+import type { NetworkContract } from './deps.types.ts';
+import type { SessionContract } from './deps.types.ts';
 import type { ModuleBehavior, ModuleContext } from '#host';
 import {
 	disposeWeatherStore,

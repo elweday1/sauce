@@ -9,7 +9,7 @@
  *   falls back to the first registered monitor when compositor focus is unavailable.
  */
 
-import type { CompositorContract } from '#modules/niri/types';
+import type { CompositorContract } from './deps.types.ts';
 
 export interface PopoutController {
 	open: (subpage?: string, anchorWidget?: any) => void;

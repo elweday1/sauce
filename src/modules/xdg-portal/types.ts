@@ -26,4 +26,5 @@ export interface PortalContract {
 	setTextScale?(scale: number): Promise<void>;
 	killBackgroundApp?(appId: string, instance: string): Promise<void>;
 	pickColor?(): Promise<string | null>;
+	screenshot?(options?: { interactive?: boolean }): Promise<string | null>;
 }

@@ -9,7 +9,7 @@
 	 * - Lazy `ContextMenu` + `contextMenuTrigger` (right-click & touch `longPress`) on windows/groups/workspaces.
 	 * - 100% semantic `<button>` controls (ZERO `<box onclick>`).
 	 */
-	import type { CompositorContract, WorkspaceInfo } from '#modules/niri/types';
+	import type { CompositorContract, WorkspaceInfo } from './deps.types.ts';
 	import { animatePopover, getGI, setup, SignalScope, swipe } from '#gtk';
 	import type { ModuleContext } from '#host/types';
 	import {

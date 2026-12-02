@@ -7,11 +7,8 @@
     "defaultSpan": 4,
     "defaultSection": "end"
   },
-  "requires": {
-    "capabilities": ["brightness"]
-  },
   "optional": {
-    "capabilities": ["compositor", "night-light", "input-mode"],
+    "capabilities": ["brightness", "compositor", "night-light", "input-mode"],
     "binaries": [
       {
         "bin": "ddcutil",

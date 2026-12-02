@@ -3,7 +3,7 @@
 	 * Uniform Keep Awake Quick-Toggle ControlTile
 	 * (`src/modules/applets/keep-awake/KeepAwakeTile.svelte`).
 	 */
-	import type { SessionContract } from '#modules/logind-idle/types';
+	import type { SessionContract } from './deps.types.ts';
 	import type { ModuleContext } from '#host';
 	import { ControlTile } from '#ui';
 	import { getKeepAwakeContext, type KeepAwakeConfig } from './index.ts';

@@ -9,9 +9,9 @@
 	 *   zero manual source-switcher clutter). Right-click the lyrics toggle for bar lyrics.
 	 */
 	import { untrack } from 'svelte';
-	import type { AudioContract } from '#modules/pipewire/types';
-	import type { MediaContract } from '#modules/mpris/types';
-	import type { SessionContract } from '#modules/logind-idle/types';
+	import type { AudioContract } from './deps.types.ts';
+	import type { MediaContract } from './deps.types.ts';
+	import type { SessionContract } from './deps.types.ts';
 	import { copyToClipboard } from '#gtk';
 	import type { ModuleContext, PresentationMode } from '#host/types';
 	import {

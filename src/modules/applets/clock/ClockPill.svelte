@@ -7,8 +7,8 @@
 	 *   when `calendar?.nextMeeting` is within 15 minutes.
 	 * - 100% semantic `<button>`s, lazy `ContextMenu` + touch `longPress`.
 	 */
-	import type { CalendarContract } from '#modules/calendar/types';
-	import type { SessionContract } from '#modules/logind-idle/types';
+	import type { CalendarContract } from './deps.types.ts';
+	import type { SessionContract } from './deps.types.ts';
 	import { animatePopover, copyToClipboard, setup } from '#gtk';
 	import type { ModuleContext } from '#host/types';
 	import {

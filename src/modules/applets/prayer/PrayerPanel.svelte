@@ -8,8 +8,8 @@
 	 *   browser, and explicit unconfigured/error banner with 1-click Retry.
 	 */
 	import { untrack } from 'svelte';
-	import type { LocationContract } from '#modules/geoclue/types';
-	import type { SessionContract } from '#modules/logind-idle/types';
+	import type { LocationContract } from './deps.types.ts';
+	import type { SessionContract } from './deps.types.ts';
 	import { copyToClipboard } from '#gtk';
 	import type { ModuleContext, PresentationMode } from '#host/types';
 	import {

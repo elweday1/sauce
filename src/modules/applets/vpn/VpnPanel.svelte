@@ -1,6 +1,6 @@
 <script lang="ts">
-	import type { InputModeContract } from '#modules/tablet-sensors/types';
-	import type { NetworkContract, VpnEntry } from '#modules/nm/types';
+	import type { InputModeContract } from './deps.types.ts';
+	import type { NetworkContract, VpnEntry } from './deps.types.ts';
 	import { announce, copyToClipboard, focusOnMount, setup } from '#gtk';
 	import type { ModuleContext, PresentationMode } from '#host';
 	import { ActionRow, MatIcon, PopoverHeader, truncate } from '#ui';

@@ -25,7 +25,7 @@
 		swipeToDismiss
 	} from '#gtk';
 	import type { ModuleContext } from '#host';
-	import type { NotificationEntry } from '#modules/notifications-daemon/types';
+	import type { NotificationEntry } from './deps.types.ts';
 	import { CoverImage, MatIcon, sampleWidgetPalette, TrayIcon, UndoToast } from '#ui';
 	import { applyA11yToWindow } from '#ui';
 	import NotificationsPanel from './NotificationsPanel.svelte';

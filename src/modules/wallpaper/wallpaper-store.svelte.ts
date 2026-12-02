@@ -9,8 +9,8 @@
  *   so bars can adapt text/surface contrast over light wallpapers (`isLightTopStrip`).
  */
 
-import type { CompositorContract } from '#modules/niri/types';
-import type { InputModeContract } from '#modules/tablet-sensors/types';
+import type { CompositorContract } from './deps.types.ts';
+import type { InputModeContract } from './deps.types.ts';
 import { execAsync, getGI, getStateDir, JsonStore } from '#gtk';
 import type { ModuleContext } from '#host';
 import { requestThumbnail } from '#ui';

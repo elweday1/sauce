@@ -6,9 +6,9 @@
  */
 
 import type { ModuleBehavior, ModuleContext } from '#host';
-import type { CalendarContract } from '#modules/calendar/types';
-import type { NotificationsContract } from '#modules/notifications-daemon/types';
-import type { SessionContract } from '#modules/logind-idle/types';
+import type { CalendarContract } from './deps.types.ts';
+import type { NotificationsContract } from './deps.types.ts';
+import type { SessionContract } from './deps.types.ts';
 import { dashGrid } from './dash-grid.svelte.ts';
 import {
 	dashTools,

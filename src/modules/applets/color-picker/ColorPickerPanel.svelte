@@ -1,6 +1,6 @@
 <script lang="ts">
-	import type { CompositorContract } from '#modules/niri/types';
-	import type { PortalContract } from '#modules/xdg-portal/types';
+	import type { CompositorContract } from './deps.types.ts';
+	import type { PortalContract } from './deps.types.ts';
 	import { announce, copyToClipboard, hexToRgb, setup } from '#gtk';
 	import type { ModuleContext, PresentationMode } from '#host';
 	import {

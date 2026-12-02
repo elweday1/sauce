@@ -38,7 +38,7 @@ import { execAsync, getGI, readFileTextAsync, SignalScope } from '#gtk';
 import { createDbusProxy, type DbusProxy } from '#gtk/dbus';
 import { expandTilde, getEnv, getUserConfigDir, resolveRelativePath } from '#host/env';
 import { HOST_API_VERSION, type ModuleBehavior, type ModuleContext } from '#host';
-import { computeBackoffMs, writeSocketLineAsync } from './util.ts';
+import { computeBackoffMs, writeSocketLineAsync } from '#host/native';
 
 const UPOWER_BUS = 'org.freedesktop.UPower';
 const UPOWER_PATH = '/org/freedesktop/UPower';

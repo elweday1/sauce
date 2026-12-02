@@ -6,7 +6,7 @@
  * - ZERO import-time side effects.
  */
 
-import type { ClipboardContract } from '#modules/clipboard-daemon/types';
+import type { ClipboardContract } from './deps.types.ts';
 import type { ModuleBehavior, ModuleContext } from '#host';
 
 export interface ClipboardConfig {

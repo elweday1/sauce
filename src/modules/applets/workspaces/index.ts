@@ -12,7 +12,7 @@ import type {
 	WindowInfo,
 	WorkspaceId,
 	WorkspaceInfo
-} from '#modules/niri/types';
+} from './deps.types.ts';
 import { getGI } from '#gtk';
 import type { ModuleBehavior, ModuleContext } from '#host';
 import { truncate, type ContextMenuItem } from '#ui';

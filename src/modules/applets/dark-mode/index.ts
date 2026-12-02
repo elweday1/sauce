@@ -6,7 +6,7 @@
  * - ZERO import-time side effects.
  */
 
-import type { PortalContract } from '#modules/xdg-portal/types';
+import type { PortalContract } from './deps.types.ts';
 import type { ModuleBehavior, ModuleContext } from '#host';
 
 export interface DarkModeConfig {

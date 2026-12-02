@@ -17,7 +17,7 @@
  *   Jitsi, Webex) and automatic `nextMeeting` computation.
  */
 
-import type { SessionContract } from '#modules/logind-idle/types';
+import type { SessionContract } from './deps.types.ts';
 import type {
 	CalendarContract,
 	CalendarDayDecoration,

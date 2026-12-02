@@ -6,7 +6,8 @@
  * falling back cleanly to `gdbus` if needed, with zero idle polling.
  */
 
-import { execAsync, getGI } from '#gtk';
+import { getGI } from '#gtk';
+import { callDbusMethod } from '#gtk/dbus';
 
 /** UPower history sample: `[unixSec, percentage, state]` (state: 0=unknown, 1=charging, 2=discharging, 4=fully-charged, 5=pending-charge). */
 export interface BatterySample {
@@ -110,19 +111,27 @@ let cachedBatObjectPath: string | null = null;
 async function findBatteryObjectPath(): Promise<string | null> {
 	if (cachedBatObjectPath) return cachedBatObjectPath;
 	try {
-		const out = await execAsync(['upower', '-e']);
-		const bat = out
-			.split('\n')
-			.map((l) => l.trim())
-			.find((l) => /battery_BAT/i.test(l));
-		if (bat) cachedBatObjectPath = bat;
-		return cachedBatObjectPath;
+		const raw = await callDbusMethod<string[]>({
+			bus: 'system',
+			name: 'org.freedesktop.UPower',
+			path: '/org/freedesktop/UPower',
+			iface: 'org.freedesktop.UPower',
+			method: 'EnumerateDevices',
+			timeoutMs: 1500
+		});
+		const paths = Array.isArray(raw) ? raw : [];
+		const bat = paths.find((p) => /battery_BAT/i.test(String(p)));
+		if (bat) {
+			cachedBatObjectPath = String(bat);
+			return cachedBatObjectPath;
+		}
 	} catch {
-		return '/org/freedesktop/UPower/devices/battery_BAT0';
+		// fall back to DisplayDevice
 	}
+	return '/org/freedesktop/UPower/devices/DisplayDevice';
 }
 
-/** Loads the last `timespanSec` (default 12h) of real UPower charge history. */
+/** Loads the last `timespanSec` (default 12h) of real UPower charge history over native D-Bus (zero CLI forks). */
 export async function loadBatteryHistory(
 	timespanSec = 43200,
 	resolution = 140
@@ -130,68 +139,44 @@ export async function loadBatteryHistory(
 	const objPath = await findBatteryObjectPath();
 	if (!objPath) return { samples: [], rangeStart: 0, rangeEnd: 1 };
 
-	// Fast native async Gio.DBus.system path (zero subprocesses, zero main-loop stalls!)
 	const Gio = getGI('Gio', '2.0');
 	const GLib = getGI('GLib', '2.0');
-	if (Gio?.DBus?.system?.call && GLib?.Variant) {
-		try {
-			const params = new GLib.Variant('(suu)', ['charge', timespanSec, resolution]);
-			const reply = await new Promise<any>((resolve, reject) => {
-				Gio.DBus.system.call(
-					'org.freedesktop.UPower',
-					objPath,
-					'org.freedesktop.UPower.Device',
-					'GetHistory',
-					params,
-					null,
-					Gio.DBusCallFlags.NONE,
-					1500,
-					null,
-					(conn: any, res: any) => {
-						try {
-							resolve(conn.call_finish(res));
-						} catch (err) {
-							reject(err);
-						}
-					}
-				);
-			});
-			const unpacked = reply?.deepUnpack?.() ?? reply?.deep_unpack?.();
-			const rows: Array<[number, number, number]> = unpacked?.[0] ?? [];
-			const samples: BatterySample[] = rows
-				.map(([t, v, st]) => ({
-					timeSec: Number(t),
-					percent: Math.max(0, Math.min(100, Number(v))),
-					state: Number(st)
-				}))
-				.filter((s) => s.timeSec > 0)
-				.sort((a, b) => a.timeSec - b.timeSec);
-			if (samples.length > 0) {
-				const rangeEnd = Math.max(samples[samples.length - 1].timeSec, Math.floor(Date.now() / 1000));
-				const rangeStart = Math.min(samples[0].timeSec, rangeEnd - 3600);
-				return { samples, rangeStart, rangeEnd };
-			}
-		} catch {
-			// fall back to gdbus below
-		}
+	if (!Gio?.DBus?.system?.call || !GLib?.Variant) {
+		return { samples: [], rangeStart: 0, rangeEnd: 1 };
 	}
 
 	try {
-		const raw = await execAsync([
-			'gdbus',
-			'call',
-			'--system',
-			'--dest',
-			'org.freedesktop.UPower',
-			'--object-path',
-			objPath,
-			'--method',
-			'org.freedesktop.UPower.Device.GetHistory',
-			'charge',
-			String(timespanSec),
-			String(resolution)
-		]);
-		const samples = parseGdbusHistoryOutput(raw);
+		const params = new GLib.Variant('(suu)', ['charge', timespanSec, resolution]);
+		const reply = await new Promise<any>((resolve, reject) => {
+			Gio.DBus.system.call(
+				'org.freedesktop.UPower',
+				objPath,
+				'org.freedesktop.UPower.Device',
+				'GetHistory',
+				params,
+				null,
+				Gio.DBusCallFlags.NONE,
+				1500,
+				null,
+				(conn: any, res: any) => {
+					try {
+						resolve(conn.call_finish(res));
+					} catch (err) {
+						reject(err);
+					}
+				}
+			);
+		});
+		const unpacked = reply?.deepUnpack?.() ?? reply?.deep_unpack?.();
+		const rows: Array<[number, number, number]> = unpacked?.[0] ?? [];
+		const samples: BatterySample[] = rows
+			.map(([t, v, st]) => ({
+				timeSec: Number(t),
+				percent: Math.max(0, Math.min(100, Number(v))),
+				state: Number(st)
+			}))
+			.filter((s) => s.timeSec > 0)
+			.sort((a, b) => a.timeSec - b.timeSec);
 		if (samples.length === 0) return { samples: [], rangeStart: 0, rangeEnd: 1 };
 		const rangeEnd = Math.max(samples[samples.length - 1].timeSec, Math.floor(Date.now() / 1000));
 		const rangeStart = Math.min(samples[0].timeSec, rangeEnd - 3600);

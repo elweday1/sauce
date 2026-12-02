@@ -1,5 +1,5 @@
 <script lang="ts">
-	import type { NetworkContract } from '#modules/nm/types';
+	import type { NetworkContract } from './deps.types.ts';
 	import type { ModuleContext } from '#host';
 	import { ControlTile } from '#ui';
 	import { formatVpnKind, getVpnContext, type VpnModuleConfig } from './index.ts';

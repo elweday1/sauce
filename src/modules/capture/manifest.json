@@ -6,18 +6,14 @@
     "description": "Hardened multi-monitor screenshot, screen recorder, OCR, QR scanner, and Visual Lens",
     "defaultSpan": 1
   },
-  "requires": {
+  "optional": {
+    "capabilities": ["compositor", "audio", "input-mode", "portal"],
     "binaries": [
       {
         "bin": "grim",
-        "purpose": "Wayland screen and region capture",
-        "fallback": "Screenshot capture is unavailable"
-      }
-    ]
-  },
-  "optional": {
-    "capabilities": ["compositor", "audio", "input-mode"],
-    "binaries": [
+        "purpose": "Wayland wlroots screen and region capture",
+        "fallback": "Falls back to XDG Desktop Portal Screenshot when grim or wlr-screencopy is unavailable"
+      },
       {
         "bin": "satty",
         "alternatives": ["swappy"],

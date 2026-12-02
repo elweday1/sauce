@@ -1,6 +1,6 @@
 <script lang="ts">
-	import type { InputModeContract } from '#modules/tablet-sensors/types';
-	import type { PortalContract } from '#modules/xdg-portal/types';
+	import type { InputModeContract } from './deps.types.ts';
+	import type { PortalContract } from './deps.types.ts';
 	import { animatePopover, announce, desktopStyle, setup } from '#gtk';
 	import type { ModuleContext } from '#host';
 	import {

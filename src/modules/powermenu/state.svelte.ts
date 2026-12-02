@@ -6,9 +6,9 @@
  * async `org.freedesktop.login1` D-Bus fallbacks when optional providers are absent.
  */
 
-import type { CompositorContract } from '#modules/niri/types';
-import type { InputModeContract } from '#modules/tablet-sensors/types';
-import type { SessionContract } from '#modules/logind-idle/types';
+import type { CompositorContract } from './deps.types.ts';
+import type { InputModeContract } from './deps.types.ts';
+import type { SessionContract } from './deps.types.ts';
 import { callDbusMethod } from '#gtk';
 import type { ModuleContext } from '#host';
 

@@ -291,6 +291,10 @@ export interface HostEventMap {
 		notify?: boolean;
 		snapshot?: unknown;
 	};
+	'host:external-theme-sync': {
+		enabled: boolean;
+		payload: Record<string, unknown>;
+	};
 	'host:active-monitor': { connector: string | null };
 	'host:setting-changed': { moduleId: string; key: string; value: unknown };
 	'host:settings-open': { page?: string; anchor?: string };

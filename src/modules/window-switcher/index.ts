@@ -1,4 +1,4 @@
-import type { CompositorContract, WindowInfo } from '#modules/niri/types';
+import type { CompositorContract, WindowInfo } from './deps.types.ts';
 import type { ModuleBehavior, ModuleContext } from '#host';
 import { windowThumbsService } from './thumbs.svelte.ts';
 import type { WindowThumbsContract } from './types.ts';

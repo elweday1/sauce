@@ -1,5 +1,5 @@
 <script lang="ts">
-	import type { InputModeContract } from '#modules/tablet-sensors/types';
+	import type { InputModeContract } from './deps.types.ts';
 	import type { DriveHealthInfo, StorageContract, StorageDrive, StorageMount } from './types.ts';
 	import { announce, copyToClipboard, setup } from '#gtk';
 	import type { ModuleContext, PresentationMode } from '#host';

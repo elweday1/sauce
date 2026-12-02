@@ -6,9 +6,9 @@
  */
 
 import { defineSettings, owned, type ModuleBehavior, type ModuleContext } from '#host';
-import type { CompositorContract } from '#modules/niri/types';
-import type { InputModeContract } from '#modules/tablet-sensors/types';
-import type { SessionContract } from '#modules/logind-idle/types';
+import type { CompositorContract } from './deps.types.ts';
+import type { InputModeContract } from './deps.types.ts';
+import type { SessionContract } from './deps.types.ts';
 import { barPopouts } from './bar-popouts.svelte.ts';
 import {
 	barState,

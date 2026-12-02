@@ -42,6 +42,7 @@ import {
 	setA11yBaseFontSize
 } from '../ui/lib/a11y-state.ts';
 import { evictThumbnailCache } from '../ui/lib/thumbnail-cache.ts';
+import { createDefaultThemeSyncTargets } from '../ui/lib/theme-sync-targets.ts';
 import * as HostModule from './index.ts';
 
 import tokensCss from '../styles/tokens.css';
@@ -97,6 +98,7 @@ function ensureRuntimeBridge(): Promise<void> {
 			GtkVirtualList,
 			HostStateStore,
 			HostBinaries,
+			HostNative,
 			UiRuntime
 		] = await Promise.all([
 			import('svelte'),
@@ -121,6 +123,7 @@ function ensureRuntimeBridge(): Promise<void> {
 			import('../gtk/virtual-list/index.ts'),
 			import('./state-store.ts'),
 			import('./binaries.ts'),
+			import('./native.ts'),
 			import('../ui/index.ts')
 		]);
 
@@ -147,6 +150,7 @@ function ensureRuntimeBridge(): Promise<void> {
 			'#host': HostModule,
 			'#host/state-store': HostStateStore,
 			'#host/binaries': HostBinaries,
+			'#host/native': HostNative,
 			'#ui': UiRuntime
 		};
 		installRuntimeBridge({
@@ -604,7 +608,8 @@ export async function bootShellHost(options: BootShellOptions): Promise<void> {
 	const themeManager = new HostThemeManager({
 		host,
 		builtinThemes,
-		mode: config.mode
+		mode: config.mode,
+		syncTargets: createDefaultThemeSyncTargets()
 	});
 	const hooksRunner = new HostHooksRunner({ host });
 	hooksRunner.start();

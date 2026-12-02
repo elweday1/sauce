@@ -7,7 +7,7 @@
  * - ZERO import-time side effects.
  */
 
-import type { AudioContract, AudioEndpoint } from '#modules/pipewire/types';
+import type { AudioContract, AudioEndpoint } from './deps.types.ts';
 import { defineSettings, type ModuleBehavior, type ModuleContext } from '#host';
 import { classifyDevice } from '#ui';
 

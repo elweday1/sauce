@@ -7,7 +7,7 @@
  * - ZERO import-time side effects.
  */
 
-import type { HardwareSensor, PowerProfileId } from '#modules/rog-z13/types';
+import type { HardwareSensor, PowerProfileId } from './deps.types.ts';
 import type { ModuleBehavior, ModuleContext } from '#host';
 
 export interface HardwarePillConfig {

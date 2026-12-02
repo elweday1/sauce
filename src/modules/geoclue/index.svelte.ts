@@ -27,6 +27,12 @@ const GEOCLUE_MANAGER_PATH = '/org/freedesktop/GeoClue2/Manager';
 const GEOCLUE_MANAGER_IFACE = 'org.freedesktop.GeoClue2.Manager';
 const GEOCLUE_CLIENT_IFACE = 'org.freedesktop.GeoClue2.Client';
 const GEOCLUE_LOCATION_IFACE = 'org.freedesktop.GeoClue2.Location';
+const GEOCLUE_DEMO_AGENT_UNIT = 'app-geoclue\\x2ddemo\\x2dagent@autostart.service';
+const PERMISSION_STORE_BUS = 'org.freedesktop.impl.portal.PermissionStore';
+const PERMISSION_STORE_PATH = '/org/freedesktop/impl/portal/PermissionStore';
+const SYSTEMD_USER_BUS = 'org.freedesktop.systemd1';
+const SYSTEMD_USER_PATH = '/org/freedesktop/systemd1';
+const SYSTEMD_MANAGER_IFACE = 'org.freedesktop.systemd1.Manager';
 
 const GCLUE_ACCURACY_CITY = 4;
 const IP_LOOKUP_MAX_BYTES = 128 * 1024; // 128 KiB cap for JSON response
@@ -77,6 +83,7 @@ class GeoclueLocationProvider implements LocationContract {
 	#city = $state<string>('');
 	#source = $state<LocationSource>('none');
 	#inUse = $state<boolean>(false);
+	#blocked = $state<boolean>(false);
 
 	constructor(ctx: ModuleContext) {
 		this.#ctx = ctx;
@@ -109,6 +116,82 @@ class GeoclueLocationProvider implements LocationContract {
 
 	get inUse(): boolean {
 		return this.#inUse;
+	}
+
+	get blocked(): boolean {
+		return this.#blocked;
+	}
+
+	#setGnomeLocationEnabled(enabled: boolean): void {
+		const Gio = getGI('Gio', '2.0');
+		if (!Gio?.Settings || !Gio?.SettingsSchemaSource) return;
+		try {
+			const source = Gio.SettingsSchemaSource.get_default?.();
+			const schema = source?.lookup?.('org.gnome.system.location', true);
+			if (!schema) return;
+			const settings = new Gio.Settings({ schema_id: 'org.gnome.system.location' });
+			settings.set_boolean('enabled', enabled);
+		} catch {
+			// ignore when schema unavailable
+		}
+	}
+
+	async killShare(): Promise<void> {
+		this.#blocked = true;
+		await this.#stopGeoclueClient();
+
+		// 1. Revoke any xdg-desktop-portal location permissions
+		await callDbusMethod({
+			bus: 'session',
+			name: PERMISSION_STORE_BUS,
+			path: PERMISSION_STORE_PATH,
+			iface: PERMISSION_STORE_BUS,
+			method: 'Delete',
+			signature: '(ss)',
+			args: ['location', 'location'],
+			timeoutMs: 1500
+		}).catch(() => {});
+
+		// 2. Stop the user GeoClue2 authorization agent so geoclue immediately revokes
+		//    all active non-system location clients for this UID and blocks new requests
+		await callDbusMethod({
+			bus: 'session',
+			name: SYSTEMD_USER_BUS,
+			path: SYSTEMD_USER_PATH,
+			iface: SYSTEMD_MANAGER_IFACE,
+			method: 'StopUnit',
+			signature: '(ss)',
+			args: [GEOCLUE_DEMO_AGENT_UNIT, 'replace'],
+			timeoutMs: 2500
+		}).catch(() => {});
+
+		// 3. Mirror into GNOME location privacy setting if installed
+		this.#setGnomeLocationEnabled(false);
+
+		if (this.#started) {
+			await this.#syncManagerInUse();
+		}
+	}
+
+	async resumeShare(): Promise<void> {
+		this.#blocked = false;
+
+		await callDbusMethod({
+			bus: 'session',
+			name: SYSTEMD_USER_BUS,
+			path: SYSTEMD_USER_PATH,
+			iface: SYSTEMD_MANAGER_IFACE,
+			method: 'StartUnit',
+			signature: '(ss)',
+			args: [GEOCLUE_DEMO_AGENT_UNIT, 'replace'],
+			timeoutMs: 2500
+		}).catch(() => {});
+
+		this.#setGnomeLocationEnabled(true);
+
+		if (this.#started) {
+			await this.#syncManagerInUse();
+		}
 	}
 
 	#setInUse(next: boolean): void {
@@ -345,10 +428,12 @@ class GeoclueLocationProvider implements LocationContract {
 			return;
 		}
 
-		// 2. Native GeoClue2 D-Bus
-		const geoclueOk = await this.#tryGeoclue();
-		if (geoclueOk) return;
-		if (!this.#started) return;
+		// 2. Native GeoClue2 D-Bus (skip when user has explicitly blocked location sharing)
+		if (!this.#blocked) {
+			const geoclueOk = await this.#tryGeoclue();
+			if (geoclueOk) return;
+			if (!this.#started) return;
+		}
 
 		// 3. Opt-in IP geolocation ONLY when explicitly enabled
 		if (this.#allowIpLocation) {

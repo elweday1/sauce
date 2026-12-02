@@ -11,12 +11,12 @@
  * - ZERO import-time or constructor side effects; all resources start in `start()` and release in `stop()`.
  */
 
-import type { CompositorContract } from '#modules/niri/types';
+import type { CompositorContract } from './deps.types.ts';
 import type { MemoryPressure, SessionContract, ThermalState } from './types.ts';
 import { callDbusMethod, createDbusProxy, unpackVariant, type DbusProxy } from '#gtk/dbus';
 import { execAsync, getGI, readFileTextAsync } from '#gtk';
 import { defineSettings, owned, type ModuleBehavior, type ModuleContext, type Unsubscribe } from '#host';
-import { findNativeBinary } from './util.ts';
+import { findNativeBinary } from '#host/native';
 
 interface IdleProfileTimeouts {
 	dimTimeoutSec: number;

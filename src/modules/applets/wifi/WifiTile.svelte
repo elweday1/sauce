@@ -5,7 +5,7 @@
 	 * - Split `ControlTile`: primary button toggles Wi-Fi radio; chevron expands `WifiPanel`.
 	 * - Works in Control Center, Dash, or standalone (mounts lazy popover if no `onExpand` provided).
 	 */
-	import type { NetworkContract } from '#modules/nm/types';
+	import type { NetworkContract } from './deps.types.ts';
 	import { animatePopover, setup } from '#gtk';
 	import type { ModuleContext } from '#host/types';
 	import { ControlTile, truncate } from '#ui';

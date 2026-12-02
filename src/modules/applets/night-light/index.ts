@@ -6,7 +6,7 @@
  * - ZERO import-time side effects.
  */
 
-import type { NightLightContract } from '#modules/gamma/types';
+import type { NightLightContract } from './deps.types.ts';
 import type { ModuleBehavior, ModuleContext } from '#host';
 
 export interface NightLightTileConfig {

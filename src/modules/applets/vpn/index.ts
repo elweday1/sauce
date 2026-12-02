@@ -1,4 +1,4 @@
-import type { NetworkContract, VpnKind } from '#modules/nm/types';
+import type { NetworkContract, VpnKind } from './deps.types.ts';
 import type { ModuleBehavior, ModuleContext } from '#host';
 
 export interface VpnModuleConfig {

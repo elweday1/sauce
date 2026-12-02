@@ -6,7 +6,7 @@
 	 * - Output sinks, Input sources + mic volume/mute, Per-App Stream Mixer (volume, mute, sink routing),
 	 *   real Mono Audio downmix toggle, and >100% Overdrive toggle (up to 150%) with explicit speaker warning.
 	 */
-	import type { AudioContract, AudioStreamInfo } from '#modules/pipewire/types';
+	import type { AudioContract, AudioStreamInfo } from './deps.types.ts';
 	import { copyToClipboard } from '#gtk';
 	import { hasBinary } from '#host';
 	import type { ModuleContext, PresentationMode } from '#host/types';

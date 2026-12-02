@@ -524,6 +524,25 @@ test('13d. OKLCH wallpaper palette extraction supports both dark glass & light g
 		const mode = fs.statSync(statePath).mode & 0o777;
 		assert.equal(mode, 0o600, `theme_state.json must have 0600 permissions, got 0${mode.toString(8)}`);
 
+		// Pluggable ThemeSyncTarget registry: HostThemeManager delegates external app sync cleanly
+		const syncCalls = [];
+		const toggleCalls = [];
+		const unregisterTarget = mgr.registerSyncTarget({
+			id: 'mock-target',
+			sync: (payload) => {
+				syncCalls.push(payload.style);
+			},
+			setEnabled: (enabled) => {
+				toggleCalls.push(enabled);
+			}
+		});
+		await mgr.setExternalAppSync(true);
+		assert.deepEqual(syncCalls, ['glass']);
+		assert.deepEqual(toggleCalls, [true]);
+		await mgr.setExternalAppSync(false);
+		assert.deepEqual(toggleCalls, [true, false]);
+		unregisterTarget();
+
 		mgr.dispose();
 	} finally {
 		fs.rmSync(tmpDir, { recursive: true, force: true });

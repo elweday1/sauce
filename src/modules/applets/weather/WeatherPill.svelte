@@ -7,9 +7,9 @@
 	 * - Lazy `ContextMenu` + touch `longPress` & right-click via `contextMenuTrigger`.
 	 */
 	import { untrack } from 'svelte';
-	import type { LocationContract } from '#modules/geoclue/types';
-	import type { NetworkContract } from '#modules/nm/types';
-	import type { SessionContract } from '#modules/logind-idle/types';
+	import type { LocationContract } from './deps.types.ts';
+	import type { NetworkContract } from './deps.types.ts';
+	import type { SessionContract } from './deps.types.ts';
 	import { animatePopover, copyToClipboard, setup } from '#gtk';
 	import type { ModuleContext } from '#host/types';
 	import {

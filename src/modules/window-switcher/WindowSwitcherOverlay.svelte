@@ -9,8 +9,8 @@
 	 *   and rock-solid `Alt`/`Super` modifier-release commit (including fast taps).
 	 */
 	import { untrack } from 'svelte';
-	import type { CompositorContract, WindowInfo } from '#modules/niri/types';
-	import type { InputModeContract } from '#modules/tablet-sensors/types';
+	import type { CompositorContract, WindowInfo } from './deps.types.ts';
+	import type { InputModeContract } from './deps.types.ts';
 	import {
 		announce,
 		blurTarget,

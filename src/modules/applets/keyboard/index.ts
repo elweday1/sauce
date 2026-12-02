@@ -1,4 +1,5 @@
-import type { CompositorContract } from '#modules/niri/types';
+import type { CompositorContract } from './deps.types.ts';
+import { getAllDbusProperties } from '#gtk';
 import type { ModuleBehavior, ModuleContext } from '#host';
 
 export interface KeyboardModuleConfig {
@@ -6,10 +7,33 @@ export interface KeyboardModuleConfig {
 }
 
 let activeCtx: ModuleContext<KeyboardModuleConfig> | null = null;
+let fallbackLocale1Layouts: string[] = [];
 
 /** Returns the active module context while the keyboard module is started. */
 export function getKeyboardContext(): ModuleContext<KeyboardModuleConfig> | null {
 	return activeCtx;
+}
+
+/** Reads configured XKB layouts from `org.freedesktop.locale1` D-Bus as a compositor-independent fallback. */
+export async function probeLocale1LayoutsAsync(): Promise<string[]> {
+	try {
+		const props = await getAllDbusProperties({
+			bus: 'system',
+			name: 'org.freedesktop.locale1',
+			path: '/org/freedesktop/locale1',
+			iface: 'org.freedesktop.locale1'
+		});
+		const list = String(props?.X11Layout ?? '')
+			.split(',')
+			.map((s) => s.trim().toUpperCase())
+			.filter(Boolean);
+		if (list.length > 0) {
+			fallbackLocale1Layouts = list;
+		}
+		return list;
+	} catch {
+		return fallbackLocale1Layouts;
+	}
 }
 
 const KNOWN_LAYOUT_CODES: ReadonlyArray<[RegExp, string]> = [
@@ -48,6 +72,7 @@ export function formatLayoutShortCode(layoutName: string): string {
 export const keyboardModule: ModuleBehavior<KeyboardModuleConfig> = {
 	start(ctx) {
 		activeCtx = ctx;
+		void probeLocale1LayoutsAsync();
 		return () => {
 			if (activeCtx === ctx) activeCtx = null;
 		};
@@ -57,22 +82,26 @@ export const keyboardModule: ModuleBehavior<KeyboardModuleConfig> = {
 	},
 	style: () => import('./style.css').then((m) => m.default),
 	ipc(ctx) {
-		const compositor = ctx.use<CompositorContract>('compositor');
+		const compositor = ctx.useOptional<CompositorContract>('compositor');
 		return {
 			status: () => {
-				const kl = compositor.keyboardLayouts;
+				const kl = compositor?.keyboardLayouts;
+				const names = kl && kl.names.length > 0 ? kl.names : fallbackLocale1Layouts;
+				const currentIdx = kl && kl.names.length > 0 ? kl.currentIdx : 0;
 				return {
-					available: Boolean(kl),
-					names: kl?.names ?? [],
-					currentIdx: kl?.currentIdx ?? 0,
-					currentName: kl?.currentName ?? ''
+					available: names.length > 0,
+					canSwitch: Boolean(kl),
+					names,
+					currentIdx,
+					currentName: kl?.currentName || names[currentIdx] || ''
 				};
 			},
 			next: async () => {
-				await compositor.keyboardLayouts?.switchNext();
+				await compositor?.keyboardLayouts?.switchNext();
+				const kl = compositor?.keyboardLayouts;
 				return {
-					currentIdx: compositor.keyboardLayouts?.currentIdx ?? 0,
-					currentName: compositor.keyboardLayouts?.currentName ?? ''
+					currentIdx: kl?.currentIdx ?? 0,
+					currentName: kl?.currentName ?? ''
 				};
 			},
 			switchTo: async (idxStr: string) => {
@@ -80,10 +109,11 @@ export const keyboardModule: ModuleBehavior<KeyboardModuleConfig> = {
 				if (!Number.isFinite(idx) || idx < 0) {
 					throw new Error(`Invalid keyboard layout index "${idxStr}"`);
 				}
-				await compositor.keyboardLayouts?.switchTo(idx);
+				await compositor?.keyboardLayouts?.switchTo(idx);
+				const kl = compositor?.keyboardLayouts;
 				return {
-					currentIdx: compositor.keyboardLayouts?.currentIdx ?? idx,
-					currentName: compositor.keyboardLayouts?.currentName ?? ''
+					currentIdx: kl?.currentIdx ?? idx,
+					currentName: kl?.currentName ?? ''
 				};
 			}
 		};

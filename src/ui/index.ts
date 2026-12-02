@@ -125,3 +125,14 @@ export {
 	type DeviceClassification,
 	type DeviceSignalInput
 } from './lib/device-icons.ts';
+
+// === Pluggable External App Theme Sync Targets ===
+export {
+	createDefaultThemeSyncTargets,
+	gtkThemeSyncTarget,
+	kittyThemeSyncTarget,
+	ghosttyThemeSyncTarget,
+	footThemeSyncTarget,
+	qt6ctThemeSyncTarget,
+	kdeGlobalsThemeSyncTarget
+} from './lib/theme-sync-targets.ts';

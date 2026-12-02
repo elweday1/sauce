@@ -28,9 +28,9 @@ import {
 	type DbusInterfaceSpec,
 	type ExportedDbusService
 } from '#gtk';
-import type { AudioContract } from '#modules/pipewire/types';
-import type { CompositorContract } from '#modules/niri/types';
-import type { SessionContract } from '#modules/logind-idle/types';
+import type { AudioContract } from './deps.types.ts';
+import type { CompositorContract } from './deps.types.ts';
+import type { SessionContract } from './deps.types.ts';
 import type {
 	FocusModeId,
 	NotificationAction,

@@ -1,5 +1,5 @@
 <script lang="ts">
-	import type { FocusModeId, NotificationsContract } from '#modules/notifications-daemon/types';
+	import type { FocusModeId, NotificationsContract } from './deps.types.ts';
 	import { animatePopover, announce, poll, setup } from '#gtk';
 	import type { ModuleContext } from '#host';
 	import {

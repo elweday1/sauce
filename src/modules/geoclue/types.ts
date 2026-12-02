@@ -10,5 +10,11 @@ export interface LocationContract {
 	readonly source: LocationSource;
 	/** `true` whenever `org.freedesktop.GeoClue2.Manager.InUse` reports active location access. */
 	readonly inUse: boolean;
+	/** `true` when the user has killed/blocked location sharing for this session. */
+	readonly blocked?: boolean;
 	refresh(): Promise<void>;
+	/** Kills active location sharing (revokes portal grants & stops the user GeoClue2 agent). */
+	killShare?(): Promise<void>;
+	/** Re-enables location sharing after `killShare()`. */
+	resumeShare?(): Promise<void>;
 }

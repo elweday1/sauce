@@ -6,7 +6,7 @@
  * - ZERO import-time side effects.
  */
 
-import type { MediaContract, MediaLoopStatus } from '#modules/mpris/types';
+import type { MediaContract, MediaLoopStatus } from './deps.types.ts';
 import type { ModuleBehavior, ModuleContext } from '#host';
 import { disposeCavaSpectrumStream } from './cava-stream.svelte.ts';
 import { disposeMediaLyricsStore, getMediaLyricsStore } from './lyrics-state.svelte.ts';

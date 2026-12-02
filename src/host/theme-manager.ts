@@ -11,9 +11,8 @@
  * - Async perceptual wallpaper palette extraction (`Gio.File.read_async` + `GdkPixbuf.new_from_stream_at_scale_async`)
  *   with WCAG 2.1 AA (>= 4.5:1) contrast guardrails
  * - Persistent state (`~/.local/state/shell/theme_state.json`) respecting `SHELL_THEME_STYLE` and KDL overrides
- * - System app theme-sync (`~/.config/shell/generated/{gtk4.css,gtk3.css,kitty.conf,ghostty.conf,foot.ini,qt6ct.conf,kdeglobals}`,
- *   opt-in GTK3/GTK4 `@import` auto-wiring, and standard `Gio.Settings` `color-scheme`); providers/modules
- *   subscribe to `host:theme-changed` for any backend-specific color sync.
+ * - Pluggable external-app theme sync target registry (`ThemeSyncTarget`) + standard `Gio.Settings`
+ *   `color-scheme`; modules & custom targets subscribe to `host:theme-changed` / `host:external-theme-sync`.
  * - Full `theme` IPC target (`style`, `list`, `export`, `reload`, `extract`, `reset`, `auto`, `dark`, `light`, `toggle`, `getMode`, `status`)
  * - 100% lean in minimal/standalone modes: zero eager image extraction, file writes, or subprocesses on boot.
  */
@@ -87,6 +86,28 @@ export interface ThemeSyncPayload {
 	border?: string;
 }
 
+export interface ThemeSyncContext {
+	readonly configDir: string;
+	readonly generatedDir: string;
+	readonly cancellable?: any;
+	readonly readTextFile: (path: string) => string | null;
+	readonly writeTextFile: (path: string, content: string) => Promise<boolean>;
+}
+
+/**
+ * Pluggable external-app theme exporter registered with {@link HostThemeManager}.
+ * Keeps Layer-1 host 100% blind to specific third-party toolkits and terminals.
+ */
+export interface ThemeSyncTarget {
+	readonly id: string;
+	sync(payload: ThemeSyncPayload, ctx: ThemeSyncContext): Promise<string[] | void> | string[] | void;
+	setEnabled?(
+		enabled: boolean,
+		payload: ThemeSyncPayload,
+		ctx: ThemeSyncContext
+	): Promise<string[] | void> | string[] | void;
+}
+
 export interface HostThemeManagerOptions {
 	host: ShellHost;
 	builtinThemes: Record<string, () => Promise<string>>;
@@ -96,8 +117,10 @@ export interface HostThemeManagerOptions {
 	themesDir?: string;
 	/** Optional override for persisted state file (defaults to `~/.local/state/shell/theme_state.json`). */
 	statePath?: string;
-	/** When `true` in `desktop` mode, runs system theme-sync once on boot (default `false`). */
+	/** When `true` in `desktop` mode, runs registered theme-sync targets once on boot (default `false`). */
 	syncOnStart?: boolean;
+	/** Pluggable external-app theme sync targets (registered outside Layer-1 host). */
+	syncTargets?: readonly ThemeSyncTarget[];
 	onWarn?: (message: string) => void;
 }
 
@@ -1018,421 +1041,20 @@ function buildDynamicPaletteCss(palette: PaletteTokens, isLight = false): string
 }
 
 // =============================================================================
-// System-Wide App Theme Sync (GTK3/4, Kitty, Ghostty, Foot, Niri, Color-Scheme)
+// Pluggable External Theme Sync Dispatch & System Color-Scheme
 // =============================================================================
 
-function resolveSyncSurfacePalette(payload: ThemeSyncPayload): {
-	bg: string;
-	surface: string;
-	fg: string;
-	muted: string;
-	border: string;
-} {
-	if (payload.background && payload.surface && payload.fg) {
-		return {
-			bg: payload.background,
-			surface: payload.surface,
-			fg: payload.fg,
-			muted: payload.muted ?? (payload.isLight ? '#544f47' : '#949eb0'),
-			border: payload.border ?? (payload.isLight ? '#cdc6b8' : '#2e3442')
-		};
-	}
-	const s = payload.style.toLowerCase();
-	if (payload.isLight || s === 'glass-light') {
-		return {
-			bg: payload.background ?? '#eef2f8',
-			surface: payload.surface ?? '#f5f7fb',
-			fg: payload.fg ?? '#14171f',
-			muted: payload.muted ?? '#444b5a',
-			border: payload.border ?? '#bcc4d4'
-		};
-	}
-	if (s === 'high-contrast') {
-		return {
-			bg: '#000000',
-			surface: '#0a0a0a',
-			fg: '#ffffff',
-			muted: '#e5e5e5',
-			border: '#ffffff'
-		};
-	}
+function createThemeSyncContext(cancellable: any = null): ThemeSyncContext | null {
+	const configDir = getUserConfigDir().replace(/\/+$/, '');
+	if (!configDir) return null;
 	return {
-		bg: payload.background ?? '#1c1c20',
-		surface: payload.surface ?? '#222226',
-		fg: payload.fg ?? '#ffffff',
-		muted: payload.muted ?? '#bababa',
-		border: payload.border ?? '#2e2e32'
+		configDir,
+		generatedDir: `${configDir}/shell/generated`,
+		cancellable,
+		readTextFile: (filePath: string) => readTextFileSync(filePath),
+		writeTextFile: (filePath: string, content: string) =>
+			writeTextFileAsync(filePath, content, { cancellable })
 	};
-}
-
-function stripHash(hex: string): string {
-	return hex.replace(/^#/, '');
-}
-
-function hexToRgbTuple(hex: string): string {
-	const { r, g, b } = hexToRgb(hex);
-	return `${r},${g},${b}`;
-}
-
-function toQtArgb(hex: string, alphaHex = 'ff'): string {
-	const { r, g, b } = hexToRgb(hex);
-	return `#${alphaHex}${stripHash(rgbToHex(r, g, b))}`;
-}
-
-function shiftLightness(hex: string, deltaL: number): string {
-	const { l, c, h } = hexToOklch(hex);
-	return oklchToHex(clamp(l + deltaL, 0, 1), c, h);
-}
-
-const SHELL_AUTO_SYNC_MARKER = '/* shell-auto-sync */';
-
-function stripAutoSyncImport(content: string): string {
-	return content.replace(/^[^\r\n]*\/\*\s*shell-auto-sync\s*\*\/[^\r\n]*(?:\r?\n|$)/gm, '');
-}
-
-function injectAutoSyncImport(content: string | null, importLine: string): string {
-	if (!content) return `${importLine}\n`;
-	const stripped = stripAutoSyncImport(content);
-	return stripped.length > 0 ? `${importLine}\n${stripped}` : `${importLine}\n`;
-}
-
-/**
- * Safely injects or removes a single marked `@import url("..."); /* shell-auto-sync *\/` line
- * at the top of `~/.config/gtk-4.0/gtk.css` and `~/.config/gtk-3.0/gtk.css`.
- * Preserves 100% of existing user CSS and is idempotent across repeated calls.
- */
-async function syncExternalGtkImportsAsync(
-	enabled: boolean,
-	cancellable: any = null
-): Promise<string[]> {
-	const configDir = getUserConfigDir().replace(/\/+$/, '');
-	if (!configDir) return [];
-
-	const entries: Array<{ cssPath: string; importLine: string }> = [
-		{
-			cssPath: `${configDir}/gtk-4.0/gtk.css`,
-			importLine: `@import url("../shell/generated/gtk4.css"); ${SHELL_AUTO_SYNC_MARKER}`
-		},
-		{
-			cssPath: `${configDir}/gtk-3.0/gtk.css`,
-			importLine: `@import url("../shell/generated/gtk3.css"); ${SHELL_AUTO_SYNC_MARKER}`
-		}
-	];
-
-	const updated: string[] = [];
-	await Promise.all(
-		entries.map(async ({ cssPath, importLine }) => {
-			const existing = readTextFileSync(cssPath);
-			if (enabled) {
-				const next = injectAutoSyncImport(existing, importLine);
-				if (existing === next) {
-					updated.push(cssPath);
-					return;
-				}
-				if (await writeTextFileAsync(cssPath, next, { cancellable })) {
-					updated.push(cssPath);
-				}
-			} else {
-				if (existing === null || !existing.includes(SHELL_AUTO_SYNC_MARKER)) {
-					return;
-				}
-				const next = stripAutoSyncImport(existing);
-				if (next === existing) return;
-				if (await writeTextFileAsync(cssPath, next, { cancellable })) {
-					updated.push(cssPath);
-				}
-			}
-		})
-	);
-	return updated;
-}
-
-function buildQt6ctConf(
-	payload: ThemeSyncPayload,
-	pal: { bg: string; surface: string; fg: string; muted: string; border: string },
-	primary: string,
-	secondary: string,
-	accentFg: string
-): string {
-	const lightShade = shiftLightness(pal.surface, payload.isLight ? 0.04 : 0.12);
-	const midlightShade = shiftLightness(pal.surface, payload.isLight ? 0.02 : 0.06);
-	const darkShade = shiftLightness(pal.bg, payload.isLight ? -0.14 : -0.06);
-	const midShade = shiftLightness(pal.bg, payload.isLight ? -0.07 : -0.02);
-	const altBase = shiftLightness(pal.surface, payload.isLight ? -0.03 : 0.04);
-	const linkColor = payload.isLight ? primary : secondary;
-	const linkVisited = shiftLightness(linkColor, payload.isLight ? -0.08 : -0.1);
-	const inactiveHighlight = shiftLightness(primary, payload.isLight ? 0.14 : -0.1);
-	const disabledFg = toQtArgb(pal.muted, '99');
-	const placeholderFg = toQtArgb(pal.muted, '80');
-
-	// QPalette::ColorRole order (0..21):
-	// WindowText, Button, Light, Midlight, Dark, Mid, Text, BrightText, ButtonText, Base,
-	// Window, Shadow, Highlight, HighlightedText, Link, LinkVisited, AlternateBase, NoRole,
-	// ToolTipBase, ToolTipText, PlaceholderText, Accent
-	const activeColors = [
-		toQtArgb(pal.fg),
-		toQtArgb(pal.surface),
-		toQtArgb(lightShade),
-		toQtArgb(midlightShade),
-		toQtArgb(darkShade),
-		toQtArgb(midShade),
-		toQtArgb(pal.fg),
-		toQtArgb(accentFg),
-		toQtArgb(pal.fg),
-		toQtArgb(pal.surface),
-		toQtArgb(pal.bg),
-		toQtArgb('#000000'),
-		toQtArgb(primary),
-		toQtArgb(accentFg),
-		toQtArgb(linkColor),
-		toQtArgb(linkVisited),
-		toQtArgb(altBase),
-		'#ff000000',
-		toQtArgb(pal.surface),
-		toQtArgb(pal.fg),
-		placeholderFg,
-		toQtArgb(primary)
-	];
-
-	const disabledColors = [
-		disabledFg,
-		toQtArgb(pal.surface),
-		toQtArgb(lightShade),
-		toQtArgb(midlightShade),
-		toQtArgb(darkShade),
-		toQtArgb(midShade),
-		disabledFg,
-		toQtArgb(accentFg),
-		disabledFg,
-		toQtArgb(pal.bg),
-		toQtArgb(pal.bg),
-		toQtArgb('#000000'),
-		toQtArgb(pal.border),
-		disabledFg,
-		disabledFg,
-		disabledFg,
-		toQtArgb(altBase),
-		'#ff000000',
-		toQtArgb(pal.surface),
-		disabledFg,
-		placeholderFg,
-		toQtArgb(pal.border)
-	];
-
-	const inactiveColors = [
-		toQtArgb(pal.fg),
-		toQtArgb(pal.surface),
-		toQtArgb(lightShade),
-		toQtArgb(midlightShade),
-		toQtArgb(darkShade),
-		toQtArgb(midShade),
-		toQtArgb(pal.fg),
-		toQtArgb(accentFg),
-		toQtArgb(pal.fg),
-		toQtArgb(pal.surface),
-		toQtArgb(pal.bg),
-		toQtArgb('#000000'),
-		toQtArgb(inactiveHighlight),
-		toQtArgb(accentFg),
-		toQtArgb(linkColor),
-		toQtArgb(linkVisited),
-		toQtArgb(altBase),
-		'#ff000000',
-		toQtArgb(pal.surface),
-		toQtArgb(pal.fg),
-		placeholderFg,
-		toQtArgb(inactiveHighlight)
-	];
-
-	return [
-		`# Auto-generated by shell theme-sync (style: ${payload.style})`,
-		`[ColorScheme]`,
-		`active_colors=${activeColors.join(', ')}`,
-		`disabled_colors=${disabledColors.join(', ')}`,
-		`inactive_colors=${inactiveColors.join(', ')}`,
-		''
-	].join('\n');
-}
-
-function buildKdeGlobals(
-	payload: ThemeSyncPayload,
-	pal: { bg: string; surface: string; fg: string; muted: string; border: string },
-	primary: string,
-	secondary: string,
-	accentFg: string
-): string {
-	const altView = shiftLightness(pal.surface, payload.isLight ? -0.03 : 0.04);
-	const linkColor = payload.isLight ? primary : secondary;
-	const negative = payload.isLight ? '#b91c1c' : '#e05252';
-	const neutral = payload.isLight ? '#9a5200' : '#f5c211';
-	const positive = payload.isLight ? '#15803d' : '#4ade80';
-
-	return [
-		`# Auto-generated by shell theme-sync (style: ${payload.style})`,
-		`[General]`,
-		`ColorScheme=Shell${payload.isLight ? 'Light' : 'Dark'}`,
-		`Name=Shell (${payload.style})`,
-		`shadeSortColumn=true`,
-		``,
-		`[Colors:Window]`,
-		`BackgroundNormal=${hexToRgbTuple(pal.bg)}`,
-		`BackgroundAlternate=${hexToRgbTuple(pal.surface)}`,
-		`ForegroundNormal=${hexToRgbTuple(pal.fg)}`,
-		`ForegroundInactive=${hexToRgbTuple(pal.muted)}`,
-		`ForegroundActive=${hexToRgbTuple(linkColor)}`,
-		`ForegroundLink=${hexToRgbTuple(linkColor)}`,
-		`ForegroundVisited=${hexToRgbTuple(primary)}`,
-		`ForegroundNegative=${hexToRgbTuple(negative)}`,
-		`ForegroundNeutral=${hexToRgbTuple(neutral)}`,
-		`ForegroundPositive=${hexToRgbTuple(positive)}`,
-		`DecorationFocus=${hexToRgbTuple(primary)}`,
-		`DecorationHover=${hexToRgbTuple(secondary)}`,
-		``,
-		`[Colors:View]`,
-		`BackgroundNormal=${hexToRgbTuple(pal.surface)}`,
-		`BackgroundAlternate=${hexToRgbTuple(altView)}`,
-		`ForegroundNormal=${hexToRgbTuple(pal.fg)}`,
-		`ForegroundInactive=${hexToRgbTuple(pal.muted)}`,
-		`ForegroundActive=${hexToRgbTuple(linkColor)}`,
-		`ForegroundLink=${hexToRgbTuple(linkColor)}`,
-		`ForegroundVisited=${hexToRgbTuple(primary)}`,
-		`ForegroundNegative=${hexToRgbTuple(negative)}`,
-		`ForegroundNeutral=${hexToRgbTuple(neutral)}`,
-		`ForegroundPositive=${hexToRgbTuple(positive)}`,
-		`DecorationFocus=${hexToRgbTuple(primary)}`,
-		`DecorationHover=${hexToRgbTuple(secondary)}`,
-		``,
-		`[Colors:Selection]`,
-		`BackgroundNormal=${hexToRgbTuple(primary)}`,
-		`BackgroundAlternate=${hexToRgbTuple(primary)}`,
-		`ForegroundNormal=${hexToRgbTuple(accentFg)}`,
-		`ForegroundInactive=${hexToRgbTuple(accentFg)}`,
-		`ForegroundActive=${hexToRgbTuple(accentFg)}`,
-		`ForegroundLink=${hexToRgbTuple(accentFg)}`,
-		`ForegroundVisited=${hexToRgbTuple(accentFg)}`,
-		`DecorationFocus=${hexToRgbTuple(secondary)}`,
-		`DecorationHover=${hexToRgbTuple(secondary)}`,
-		``,
-		`[Colors:Button]`,
-		`BackgroundNormal=${hexToRgbTuple(pal.surface)}`,
-		`BackgroundAlternate=${hexToRgbTuple(pal.border)}`,
-		`ForegroundNormal=${hexToRgbTuple(pal.fg)}`,
-		`ForegroundInactive=${hexToRgbTuple(pal.muted)}`,
-		`ForegroundActive=${hexToRgbTuple(linkColor)}`,
-		`DecorationFocus=${hexToRgbTuple(primary)}`,
-		`DecorationHover=${hexToRgbTuple(secondary)}`,
-		''
-	].join('\n');
-}
-
-async function writeSystemThemeSyncFilesAsync(
-	payload: ThemeSyncPayload,
-	cancellable: any = null
-): Promise<string[]> {
-	const configDir = getUserConfigDir().replace(/\/+$/, '');
-	if (!configDir) return [];
-
-	const pal = resolveSyncSurfacePalette(payload);
-	const primary = payload.primary || '#5b6f82';
-	const secondary = payload.secondary || primary;
-	const accentFg = pickReadableOnColor(primary, '#0b1018', '#ffffff');
-	const genDir = `${configDir}/shell/generated`;
-
-	// 1. GTK4 / Libadwaita named colors
-	const gtk4Css = [
-		`/* Auto-generated by shell theme-sync (style: ${payload.style}) */`,
-		`/* Import in ~/.config/gtk-4.0/gtk.css via: @import url("../shell/generated/gtk4.css"); */`,
-		`@define-color accent_color ${primary};`,
-		`@define-color accent_bg_color ${primary};`,
-		`@define-color accent_fg_color ${accentFg};`,
-		`@define-color window_bg_color ${pal.bg};`,
-		`@define-color window_fg_color ${pal.fg};`,
-		`@define-color view_bg_color ${pal.surface};`,
-		`@define-color view_fg_color ${pal.fg};`,
-		`@define-color headerbar_bg_color ${pal.surface};`,
-		`@define-color headerbar_fg_color ${pal.fg};`,
-		`@define-color card_bg_color ${pal.surface};`,
-		`@define-color card_fg_color ${pal.fg};`,
-		`@define-color popover_bg_color ${pal.surface};`,
-		`@define-color popover_fg_color ${pal.fg};`,
-		''
-	].join('\n');
-
-	// 2. GTK3 named colors
-	const gtk3Css = [
-		`/* Auto-generated by shell theme-sync (style: ${payload.style}) */`,
-		`@define-color theme_selected_bg_color ${primary};`,
-		`@define-color theme_selected_fg_color ${accentFg};`,
-		`@define-color theme_bg_color ${pal.bg};`,
-		`@define-color theme_fg_color ${pal.fg};`,
-		`@define-color theme_base_color ${pal.surface};`,
-		`@define-color theme_text_color ${pal.fg};`,
-		`@define-color borders ${pal.border};`,
-		''
-	].join('\n');
-
-	// 3. Terminal palettes (Kitty, Ghostty, Foot)
-	const kittyConf = [
-		`# Auto-generated by shell theme-sync (style: ${payload.style})`,
-		`background ${pal.bg}`,
-		`foreground ${pal.fg}`,
-		`cursor ${primary}`,
-		`selection_background ${primary}`,
-		`selection_foreground ${accentFg}`,
-		`active_border_color ${primary}`,
-		`inactive_border_color ${pal.border}`,
-		`active_tab_background ${primary}`,
-		`active_tab_foreground ${accentFg}`,
-		`inactive_tab_background ${pal.surface}`,
-		`inactive_tab_foreground ${pal.muted}`,
-		`color4 ${primary}`,
-		`color12 ${secondary}`,
-		''
-	].join('\n');
-
-	const ghosttyConf = [
-		`# Auto-generated by shell theme-sync (style: ${payload.style})`,
-		`background = ${pal.bg}`,
-		`foreground = ${pal.fg}`,
-		`cursor-color = ${primary}`,
-		`selection-background = ${primary}`,
-		`selection-foreground = ${accentFg}`,
-		''
-	].join('\n');
-
-	const footIni = [
-		`# Auto-generated by shell theme-sync (style: ${payload.style})`,
-		`[colors]`,
-		`background=${stripHash(pal.bg)}`,
-		`foreground=${stripHash(pal.fg)}`,
-		`selection-background=${stripHash(primary)}`,
-		`selection-foreground=${stripHash(accentFg)}`,
-		`regular4=${stripHash(primary)}`,
-		`bright4=${stripHash(secondary)}`,
-		''
-	].join('\n');
-
-	// 4. Qt6 (qt6ct color scheme + KDE kdeglobals)
-	const qt6ctConf = buildQt6ctConf(payload, pal, primary, secondary, accentFg);
-	const kdeglobals = buildKdeGlobals(payload, pal, primary, secondary, accentFg);
-
-	const targets: Array<[string, string]> = [
-		[`${genDir}/gtk4.css`, gtk4Css],
-		[`${genDir}/gtk3.css`, gtk3Css],
-		[`${genDir}/kitty.conf`, kittyConf],
-		[`${genDir}/ghostty.conf`, ghosttyConf],
-		[`${genDir}/foot.ini`, footIni],
-		[`${genDir}/qt6ct.conf`, qt6ctConf],
-		[`${genDir}/kdeglobals`, kdeglobals]
-	];
-
-	const results = await Promise.all(
-		targets.map(async ([filePath, content]) => ({
-			filePath,
-			ok: await writeTextFileAsync(filePath, content, { cancellable })
-		}))
-	);
-	return results.filter((r) => r.ok).map((r) => r.filePath);
 }
 
 /**
@@ -1506,6 +1128,7 @@ export class HostThemeManager {
 	private reloadTimerId: number | ReturnType<typeof setTimeout> | null = null;
 	private reloadTimerIsGlib = false;
 	private readonly unsubs: Array<() => void> = [];
+	private readonly syncTargets = new Map<string, ThemeSyncTarget>();
 
 	constructor(options: HostThemeManagerOptions) {
 		this.host = options.host;
@@ -1514,6 +1137,12 @@ export class HostThemeManager {
 		this.initialAutoWallpaperTheme = Boolean(options.initialAutoWallpaperTheme);
 		this.syncOnStart = Boolean(options.syncOnStart);
 		this.onWarn = options.onWarn ?? ((msg) => console.warn(`[shell/theme] ${msg}`));
+
+		if (options.syncTargets) {
+			for (const target of options.syncTargets) {
+				this.syncTargets.set(target.id, target);
+			}
+		}
 
 		this.themesDir = (
 			options.themesDir ?? `${getUserConfigDir().replace(/\/+$/, '')}/shell/themes`
@@ -1921,12 +1550,25 @@ export class HostThemeManager {
 		return this.autoWallpaperTheme;
 	}
 
+	/** Registers a pluggable external-app theme sync target. Returns an unregister callback. */
+	registerSyncTarget(target: ThemeSyncTarget): () => void {
+		this.syncTargets.set(target.id, target);
+		return () => {
+			if (this.syncTargets.get(target.id) === target) {
+				this.syncTargets.delete(target.id);
+			}
+		};
+	}
+
+	/** Removes a registered theme sync target by ID. */
+	unregisterSyncTarget(id: string): void {
+		this.syncTargets.delete(id);
+	}
+
 	/**
 	 * Opt-in external app theme sync:
-	 * - `true`: regenerates GTK/Qt/KDE/terminal theme files and safely injects a single
-	 *   marked `@import url("..."); /* shell-auto-sync *\/` line at the top of
-	 *   `~/.config/gtk-4.0/gtk.css` and `~/.config/gtk-3.0/gtk.css`.
-	 * - `false`: cleanly strips only the `/* shell-auto-sync *\/` line from GTK3/GTK4 user CSS.
+	 * - `true`: runs all registered `ThemeSyncTarget` exporters and enables their integration hooks.
+	 * - `false`: disables external integration hooks (e.g. removing auto-wired CSS `@import` markers).
 	 */
 	async setExternalAppSync(enabled: boolean): Promise<void> {
 		const next = Boolean(enabled);
@@ -1934,8 +1576,8 @@ export class HostThemeManager {
 		await this.persistState();
 		this.publishSnapshot();
 
+		const payload = this.buildSyncPayload();
 		if (next) {
-			const payload = this.buildSyncPayload();
 			try {
 				this.syncCancellable?.cancel?.();
 			} catch {
@@ -1944,11 +1586,15 @@ export class HostThemeManager {
 			const Gio = getHostGI('Gio', '2.0');
 			const cancellable = Gio?.Cancellable ? new Gio.Cancellable() : null;
 			this.syncCancellable = cancellable;
-			await writeSystemThemeSyncFilesAsync(payload, cancellable);
-			await syncExternalGtkImportsAsync(true, cancellable);
+			await this.runSyncTargetsAsync(payload, cancellable);
+			await this.setSyncTargetsEnabledAsync(true, payload, cancellable);
 		} else {
-			await syncExternalGtkImportsAsync(false, null);
+			await this.setSyncTargetsEnabledAsync(false, payload, null);
 		}
+		this.host.emit('host:external-theme-sync', {
+			enabled: next,
+			payload: payload as unknown as Record<string, unknown>
+		});
 	}
 
 	/** Disposes file monitors, debounce timers, cancellables, bus subscriptions, and IPC target. */
@@ -2224,6 +1870,50 @@ export class HostThemeManager {
 		};
 	}
 
+	private async runSyncTargetsAsync(
+		payload: ThemeSyncPayload,
+		cancellable: any = null
+	): Promise<string[]> {
+		if (this.syncTargets.size === 0) return [];
+		const ctx = createThemeSyncContext(cancellable);
+		if (!ctx) return [];
+		const written: string[] = [];
+		await Promise.all(
+			[...this.syncTargets.values()].map(async (target) => {
+				try {
+					const files = await target.sync(payload, ctx);
+					if (Array.isArray(files)) written.push(...files);
+				} catch (err) {
+					this.onWarn(`Theme sync target "${target.id}" failed: ${err}`);
+				}
+			})
+		);
+		return written;
+	}
+
+	private async setSyncTargetsEnabledAsync(
+		enabled: boolean,
+		payload: ThemeSyncPayload,
+		cancellable: any = null
+	): Promise<string[]> {
+		if (this.syncTargets.size === 0) return [];
+		const ctx = createThemeSyncContext(cancellable);
+		if (!ctx) return [];
+		const updated: string[] = [];
+		await Promise.all(
+			[...this.syncTargets.values()].map(async (target) => {
+				if (typeof target.setEnabled !== 'function') return;
+				try {
+					const files = await target.setEnabled(enabled, payload, ctx);
+					if (Array.isArray(files)) updated.push(...files);
+				} catch (err) {
+					this.onWarn(`Theme sync target "${target.id}" toggle failed: ${err}`);
+				}
+			})
+		);
+		return updated;
+	}
+
 	private syncSystemTheme(forceColorScheme: boolean): void {
 		const payload = this.buildSyncPayload();
 
@@ -2235,7 +1925,14 @@ export class HostThemeManager {
 		const Gio = getHostGI('Gio', '2.0');
 		const cancellable = Gio?.Cancellable ? new Gio.Cancellable() : null;
 		this.syncCancellable = cancellable;
-		void writeSystemThemeSyncFilesAsync(payload, cancellable);
+		void this.runSyncTargetsAsync(payload, cancellable);
+
+		if (this._externalAppSync) {
+			this.host.emit('host:external-theme-sync', {
+				enabled: true,
+				payload: payload as unknown as Record<string, unknown>
+			});
+		}
 
 		const nextScheme: ColorSchemePreference = payload.isLight ? 'prefer-light' : 'prefer-dark';
 		if (forceColorScheme || nextScheme !== this.lastSyncedColorScheme) {

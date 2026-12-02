@@ -7,7 +7,7 @@
  * - ZERO import-time side effects.
  */
 
-import type { BluetoothDeviceInfo } from '#modules/bluez/types';
+import type { BluetoothDeviceInfo } from './deps.types.ts';
 import { defineSettings, type ModuleBehavior, type ModuleContext } from '#host';
 import { classifyDevice, type DeviceClassification } from '#ui';
 

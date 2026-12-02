@@ -4,7 +4,7 @@
 	 *
 	 * Supports `presentation: 'popover' | 'subpage' | 'tab' | 'standalone'` + optional `onBack`.
 	 */
-	import type { CompositorContract, WindowId, WorkspaceId } from '#modules/niri/types';
+	import type { CompositorContract, WindowId, WorkspaceId } from './deps.types.ts';
 	import type { ModuleContext, PresentationMode } from '#host/types';
 	import {
 		ActionRow,

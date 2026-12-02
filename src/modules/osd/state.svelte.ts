@@ -4,13 +4,13 @@
  */
 
 import type { ModuleContext } from '#host';
-import type { AudioContract } from '#modules/pipewire/types';
-import type { BrightnessContract } from '#modules/brightness/types';
-import type { CompositorContract } from '#modules/niri/types';
-import type { HardwareContract } from '#modules/rog-z13/types';
-import type { InputModeContract } from '#modules/tablet-sensors/types';
-import type { MediaContract } from '#modules/mpris/types';
-import type { NetworkContract } from '#modules/nm/types';
+import type { AudioContract } from './deps.types.ts';
+import type { BrightnessContract } from './deps.types.ts';
+import type { CompositorContract } from './deps.types.ts';
+import type { HardwareContract } from './deps.types.ts';
+import type { InputModeContract } from './deps.types.ts';
+import type { MediaContract } from './deps.types.ts';
+import type { NetworkContract } from './deps.types.ts';
 
 export type OsdKind = 'meter' | 'info' | 'media';
 

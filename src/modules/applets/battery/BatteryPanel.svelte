@@ -11,8 +11,8 @@
 	 *   and Connected Peripheral Batteries.
 	 */
 	import { untrack } from 'svelte';
-	import type { BatteryContract } from '#modules/upower/types';
-	import type { HardwareContract, PowerProfileId } from '#modules/rog-z13/types';
+	import type { BatteryContract } from './deps.types.ts';
+	import type { HardwareContract, PowerProfileId } from './deps.types.ts';
 	import type { ModuleContext, PresentationMode } from '#host/types';
 	import {
 		MatIcon,

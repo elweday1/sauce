@@ -7,8 +7,8 @@
 	 *   image thumbnails, 1-click Copy, Pin/Unpin, 1-click QR Code preview (Klipper pattern via `#ui` QR),
 	 *   Delete, and Wipe with explicit confirmation.
 	 */
-	import type { ClipboardContract, ClipboardEntry } from '#modules/clipboard-daemon/types';
-	import type { InputModeContract } from '#modules/tablet-sensors/types';
+	import type { ClipboardContract, ClipboardEntry } from './deps.types.ts';
+	import type { InputModeContract } from './deps.types.ts';
 	import { setup } from '#gtk';
 	import type { ModuleContext, PresentationMode } from '#host/types';
 	import {

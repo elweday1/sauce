@@ -9,9 +9,9 @@
 	 * - Middle-click: Play/Pause · Swipe left/right: Next/Prev · Scroll: Volume · Right-click: Full menu.
 	 */
 	import { untrack } from 'svelte';
-	import type { AudioContract } from '#modules/pipewire/types';
-	import type { MediaContract } from '#modules/mpris/types';
-	import type { SessionContract } from '#modules/logind-idle/types';
+	import type { AudioContract } from './deps.types.ts';
+	import type { MediaContract } from './deps.types.ts';
+	import type { SessionContract } from './deps.types.ts';
 	import { animatePopover, copyToClipboard, getGI, setup, SignalScope, swipe } from '#gtk';
 	import type { ModuleContext } from '#host/types';
 	import {

@@ -6,7 +6,7 @@
 	 *   and prominent non-color-only pairing alert badge when `pendingPairing` is active.
 	 * - Lazy `ContextMenu` + touch `longPress` & right-click via `contextMenuTrigger`.
 	 */
-	import type { BluetoothContract } from '#modules/bluez/types';
+	import type { BluetoothContract } from './deps.types.ts';
 	import { animatePopover, setup } from '#gtk';
 	import type { ModuleContext } from '#host/types';
 	import {

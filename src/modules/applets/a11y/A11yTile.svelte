@@ -1,5 +1,5 @@
 <script lang="ts">
-	import type { PortalContract } from '#modules/xdg-portal/types';
+	import type { PortalContract } from './deps.types.ts';
 	import { desktopStyle } from '#gtk';
 	import type { ModuleContext } from '#host';
 	import { ControlTile } from '#ui';

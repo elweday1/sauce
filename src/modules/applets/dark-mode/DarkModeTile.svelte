@@ -2,7 +2,7 @@
 	/**
 	 * Uniform Dark Mode Quick-Toggle ControlTile (`src/modules/applets/dark-mode/DarkModeTile.svelte`).
 	 */
-	import type { PortalContract } from '#modules/xdg-portal/types';
+	import type { PortalContract } from './deps.types.ts';
 	import type { ModuleContext } from '#host';
 	import { ControlTile } from '#ui';
 	import {

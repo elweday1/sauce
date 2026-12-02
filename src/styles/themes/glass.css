@@ -44,8 +44,9 @@
 	--shell-shadow-modal: none;
 }
 
-/* Let Niri's m3-glass.glsl shader own the single outer cut-glass optical rim
-   (eliminating double-rim outlines while preserving crisp borders in no-blur fallback). */
+/* Let compositor refractive backdrop shaders (e.g. m3-glass.glsl) own the single outer
+   cut-glass optical rim; plain-blur compositors can override `--shell-glass-border` or add
+   `window.glass-css-rim`, while `window.no-compositor-blur` restores a crisp fallback border. */
 .shell-bar-surface:not(.defloated),
 .bar-popout-card,
 popover.shell-popover > contents,
@@ -63,6 +64,10 @@ tooltip.csd,
 .kh-dialog,
 .wp-modal-dialog {
 	border-color: var(--shell-glass-border, transparent);
+}
+
+window.glass-css-rim {
+	--shell-glass-border: rgba(255, 255, 255, 0.14);
 }
 
 /* Material 3 Expressive Concentric Bar Pills (11px pill inside 16px floating glass bar):
@@ -349,6 +354,10 @@ button.media-bar-play-btn {
 .lock-pill-text,
 .lock-media-title {
 	color: #ffffff;
+}
+
+window.glass-css-rim {
+	--shell-glass-border: rgba(20, 24, 33, 0.16);
 }
 
 window.no-compositor-blur {

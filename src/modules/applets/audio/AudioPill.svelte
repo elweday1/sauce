@@ -6,7 +6,7 @@
 	 * - Scroll wheel adjusts volume, middle-click toggles mute, click opens `AudioPanel`,
 	 *   right-click / touch `longPress` opens lazy `ContextMenu`.
 	 */
-	import type { AudioContract } from '#modules/pipewire/types';
+	import type { AudioContract } from './deps.types.ts';
 	import { animatePopover, getGI, setup, SignalScope } from '#gtk';
 	import type { ModuleContext } from '#host/types';
 	import {

@@ -6,7 +6,7 @@
  * - ZERO import-time side effects.
  */
 
-import type { InputModeContract } from '#modules/tablet-sensors/types';
+import type { InputModeContract } from './deps.types.ts';
 import type { ModuleBehavior, ModuleContext } from '#host';
 
 export type AutoRotateTileConfig = Record<string, unknown>;

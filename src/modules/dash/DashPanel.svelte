@@ -22,17 +22,17 @@
 	} from '#gtk';
 	import type { ResizeAxis } from '#gtk/dnd';
 	import type { ActiveModuleHandle, ModuleContext, PresentationMode } from '#host';
-	import type { BatteryContract } from '#modules/upower/types';
+	import type { BatteryContract } from './deps.types.ts';
 	import type {
 		CalendarContract,
 		CalendarDayDecoration,
 		CalendarEvent,
 		CalendarFeaturedCard,
 		CalendarFeaturedRow
-	} from '#modules/calendar/types';
-	import type { MediaContract } from '#modules/mpris/types';
-	import type { SessionContract } from '#modules/logind-idle/types';
-	import type { InputModeContract } from '#modules/tablet-sensors/types';
+	} from './deps.types.ts';
+	import type { MediaContract } from './deps.types.ts';
+	import type { SessionContract } from './deps.types.ts';
+	import type { InputModeContract } from './deps.types.ts';
 	import {
 		batteryLevelIcon,
 		ContextMenu,

@@ -6,7 +6,7 @@
     "description": "Current XKB keyboard layout indicator with click, scroll, and keyboard cycling",
     "defaultSection": "end"
   },
-  "requires": {
+  "optional": {
     "capabilities": ["compositor"]
   }
 }

@@ -18,7 +18,7 @@
 		swipeToDismiss
 	} from '#gtk';
 	import type { ModuleContext, PresentationMode } from '#host';
-	import type { FocusModeId, NotificationEntry } from '#modules/notifications-daemon/types';
+	import type { FocusModeId, NotificationEntry } from './deps.types.ts';
 	import {
 		ContextMenu,
 		CoverImage,

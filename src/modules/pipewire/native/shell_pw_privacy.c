@@ -32,16 +32,22 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/inotify.h>
+#include <sys/ioctl.h>
 #include <sys/prctl.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#include <linux/videodev2.h>
 
 #include <pipewire/pipewire.h>
 #include <spa/utils/dict.h>
 #include <spa/utils/hook.h>
 
 #define DEBOUNCE_MS 30LL
+#define MAX_V4L2_LOCKS 16
+#define V4L2_RETRY_MS 25LL
+#define V4L2_RETRY_MAX 40
+#define KILL_GUARD_MS 3000LL
 
 typedef enum {
     NODE_KIND_CAMERA = 1,
@@ -104,6 +110,11 @@ typedef struct V4l2Holder {
     struct V4l2Holder *next;
 } V4l2Holder;
 
+typedef struct V4l2Lock {
+    int fd;
+    char path[320];
+} V4l2Lock;
+
 struct App {
     struct pw_main_loop *loop;
     struct pw_loop *pwloop;
@@ -118,6 +129,8 @@ struct App {
     struct spa_source *stdin_src;
     struct spa_source *inotify_src;
     struct spa_source *debounce_timer;
+    struct spa_source *v4l2_retry_timer;
+    struct spa_source *kill_guard_timer;
 
     int inotify_fd;
     int dev_wd;
@@ -126,8 +139,15 @@ struct App {
     VideoLink *links;
     BlockedLink *blocked_links;
     V4l2Holder *v4l2_holders;
+    V4l2Lock v4l2_locks[MAX_V4L2_LOCKS];
+    size_t v4l2_lock_count;
+    char v4l2_skip_paths[MAX_V4L2_LOCKS][320];
+    size_t v4l2_skip_count;
+    int v4l2_retry_remaining;
+    bool v4l2_needs_lock;
 
     bool camera_blocked;
+    bool camera_kill_guard;
     bool screen_blocked;
 
     int initial_sync_seq;
@@ -389,11 +409,19 @@ static void save_blocked_link(App *app, VideoNodeKind source_kind,
 
 static bool enforce_block_on_link(App *app, VideoLink *link) {
     if (!app || !link || !app->registry) return false;
-    if (!app->camera_blocked && !app->screen_blocked) return false;
+    if (!app->camera_blocked && !app->camera_kill_guard && !app->screen_blocked) return false;
 
     VideoNode *out_n = find_node(app, link->output_node_id);
     VideoNode *in_n = find_node(app, link->input_node_id);
     if (!out_n || !in_n || in_n->kind != NODE_KIND_CONSUMER) return false;
+
+    if (app->camera_kill_guard && out_n->kind == NODE_KIND_CAMERA) {
+        uint32_t link_id = link->id;
+        uint32_t consumer_id = in_n->id;
+        pw_registry_destroy(app->registry, link_id);
+        pw_registry_destroy(app->registry, consumer_id);
+        return true;
+    }
 
     bool should_block = (app->camera_blocked && out_n->kind == NODE_KIND_CAMERA) ||
                         (app->screen_blocked && out_n->kind == NODE_KIND_SCREEN);
@@ -507,11 +535,188 @@ static void prune_blocked_links_for_node(App *app, uint32_t node_id) {
 }
 
 static void emit_privacy_snapshot(App *app, bool force);
+static void scan_v4l2_proc_holders(App *app);
+static bool is_video_dev_name(const char *name);
+
+/* ---------- Kernel V4L2 Capture Queue Lock (Zero LED, Zero CPU, Returns -EBUSY) ---------- */
+
+static bool v4l2_lock_holds_path(const App *app, const char *path) {
+    for (size_t i = 0; i < app->v4l2_lock_count; i++) {
+        if (strcmp(app->v4l2_locks[i].path, path) == 0) return true;
+    }
+    return false;
+}
+
+static bool v4l2_path_is_skipped(const App *app, const char *path) {
+    for (size_t i = 0; i < app->v4l2_skip_count; i++) {
+        if (strcmp(app->v4l2_skip_paths[i], path) == 0) return true;
+    }
+    return false;
+}
+
+static void v4l2_mark_path_skipped(App *app, const char *path) {
+    if (!app || !path || v4l2_path_is_skipped(app, path)) return;
+    if (app->v4l2_skip_count < MAX_V4L2_LOCKS) {
+        snprintf(app->v4l2_skip_paths[app->v4l2_skip_count++], 320, "%s", path);
+    }
+}
+
+static void arm_timer_ms(App *app, struct spa_source *timer, long long ms) {
+    if (!app || !app->pwloop || !timer) return;
+    struct timespec zero = {0, 0};
+    if (ms <= 0) {
+        pw_loop_update_timer(app->pwloop, timer, &zero, &zero, false);
+        return;
+    }
+    struct timespec value = {
+        .tv_sec = ms / 1000,
+        .tv_nsec = (ms % 1000) * 1000000LL,
+    };
+    pw_loop_update_timer(app->pwloop, timer, &value, &zero, false);
+}
+
+static void release_v4l2_locks(App *app) {
+    if (!app) return;
+    app->v4l2_retry_remaining = 0;
+    app->v4l2_needs_lock = false;
+    app->v4l2_skip_count = 0;
+    arm_timer_ms(app, app->v4l2_retry_timer, 0);
+    for (size_t i = 0; i < app->v4l2_lock_count; i++) {
+        if (app->v4l2_locks[i].fd >= 0) {
+            close(app->v4l2_locks[i].fd);
+            app->v4l2_locks[i].fd = -1;
+        }
+        app->v4l2_locks[i].path[0] = '\0';
+    }
+    app->v4l2_lock_count = 0;
+}
+
+/* Claims V4L2 streaming queue ownership (VIDIOC_REQBUFS without VIDIOC_STREAMON)
+ * on every video capture node so other processes receive -EBUSY without lighting
+ * the webcam hardware LED. Returns true if any capture node was still busy. */
+static bool acquire_v4l2_locks(App *app) {
+    if (!app) return false;
+    DIR *dir = opendir("/dev");
+    if (!dir) return false;
+
+    bool any_busy = false;
+    struct dirent *ent;
+    while ((ent = readdir(dir)) != NULL && app->v4l2_lock_count < MAX_V4L2_LOCKS) {
+        if (!is_video_dev_name(ent->d_name)) continue;
+        char path[320];
+        snprintf(path, sizeof(path), "/dev/%s", ent->d_name);
+        if (v4l2_lock_holds_path(app, path) || v4l2_path_is_skipped(app, path)) continue;
+
+        int fd = open(path, O_RDWR | O_NONBLOCK | O_CLOEXEC);
+        if (fd < 0) {
+            if (errno == EBUSY) any_busy = true;
+            continue;
+        }
+
+        struct v4l2_capability cap;
+        memset(&cap, 0, sizeof(cap));
+        if (ioctl(fd, VIDIOC_QUERYCAP, &cap) < 0) {
+            close(fd);
+            v4l2_mark_path_skipped(app, path);
+            continue;
+        }
+        uint32_t caps = (cap.capabilities & V4L2_CAP_DEVICE_CAPS)
+                      ? cap.device_caps
+                      : cap.capabilities;
+        uint32_t buf_type = 0;
+        if (caps & V4L2_CAP_VIDEO_CAPTURE) {
+            buf_type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+        } else if (caps & V4L2_CAP_VIDEO_CAPTURE_MPLANE) {
+            buf_type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
+        } else {
+            /* Skip metadata/output nodes (/dev/video1, /dev/video3, etc.) */
+            close(fd);
+            v4l2_mark_path_skipped(app, path);
+            continue;
+        }
+
+        uint32_t prio = V4L2_PRIORITY_RECORD;
+        (void)ioctl(fd, VIDIOC_S_PRIORITY, &prio);
+
+        struct v4l2_requestbuffers req;
+        memset(&req, 0, sizeof(req));
+        req.count = 1;
+        req.type = buf_type;
+        req.memory = V4L2_MEMORY_MMAP;
+        if (ioctl(fd, VIDIOC_REQBUFS, &req) == 0) {
+            V4l2Lock *slot = &app->v4l2_locks[app->v4l2_lock_count++];
+            slot->fd = fd;
+            snprintf(slot->path, sizeof(slot->path), "%s", path);
+        } else {
+            if (errno == EBUSY) any_busy = true;
+            close(fd);
+        }
+    }
+    closedir(dir);
+    app->v4l2_needs_lock = any_busy;
+    return any_busy;
+}
+
+static void start_v4l2_lock_capture(App *app) {
+    if (!app) return;
+    app->v4l2_skip_count = 0;
+    bool busy = acquire_v4l2_locks(app);
+    if (busy) {
+        app->v4l2_retry_remaining = V4L2_RETRY_MAX;
+        arm_timer_ms(app, app->v4l2_retry_timer, V4L2_RETRY_MS);
+    } else {
+        app->v4l2_retry_remaining = 0;
+        arm_timer_ms(app, app->v4l2_retry_timer, 0);
+    }
+}
+
+static void on_v4l2_retry_timer(void *data, uint64_t expirations) {
+    (void)expirations;
+    App *app = (App *)data;
+    if (!app || app->quitting) return;
+    if (!app->camera_blocked && !app->camera_kill_guard) {
+        app->v4l2_retry_remaining = 0;
+        return;
+    }
+    bool busy = acquire_v4l2_locks(app);
+    if (busy && app->v4l2_retry_remaining > 0) {
+        app->v4l2_retry_remaining--;
+        arm_timer_ms(app, app->v4l2_retry_timer, V4L2_RETRY_MS);
+    } else {
+        app->v4l2_retry_remaining = 0;
+        scan_v4l2_proc_holders(app);
+        emit_privacy_snapshot(app, false);
+    }
+}
+
+static void on_kill_guard_timer(void *data, uint64_t expirations) {
+    (void)expirations;
+    App *app = (App *)data;
+    if (!app || app->quitting) return;
+    app->camera_kill_guard = false;
+    if (!app->camera_blocked) {
+        release_v4l2_locks(app);
+    }
+    scan_v4l2_proc_holders(app);
+    emit_privacy_snapshot(app, true);
+}
+
+static void terminate_safe_v4l2_helpers(App *app) {
+    if (!app) return;
+    scan_v4l2_proc_holders(app);
+    for (V4l2Holder *h = app->v4l2_holders; h; h = h->next) {
+        if (h->is_video_capture_helper && h->pid > 1) {
+            (void)kill(h->pid, SIGTERM);
+        }
+    }
+}
 
 static void set_kind_blocked(App *app, VideoNodeKind kind, bool blocked) {
     if (!app) return;
     if (kind == NODE_KIND_CAMERA) {
         app->camera_blocked = blocked;
+        app->camera_kill_guard = false;
+        arm_timer_ms(app, app->kill_guard_timer, 0);
     } else if (kind == NODE_KIND_SCREEN) {
         app->screen_blocked = blocked;
     } else {
@@ -525,7 +730,15 @@ static void set_kind_blocked(App *app, VideoNodeKind kind, bool blocked) {
             (void)enforce_block_on_link(app, l);
             l = next;
         }
+        if (kind == NODE_KIND_CAMERA) {
+            terminate_safe_v4l2_helpers(app);
+            start_v4l2_lock_capture(app);
+            scan_v4l2_proc_holders(app);
+        }
     } else {
+        if (kind == NODE_KIND_CAMERA) {
+            release_v4l2_locks(app);
+        }
         BlockedLink **pp = &app->blocked_links;
         while (*pp) {
             BlockedLink *bl = *pp;
@@ -850,8 +1063,8 @@ static void emit_privacy_snapshot(App *app, bool force) {
                              h->app_id, NULL);
     }
 
-    bool camera_can_block = camera_pw_active || app->camera_blocked;
-    bool camera_can_kill = camera_pw_active || app->camera_blocked || any_v4l2_killable;
+    bool camera_can_block = camera_pw_active || any_v4l2_killable || app->camera_blocked;
+    bool camera_can_kill = camera_pw_active || any_v4l2_killable || app->camera_blocked;
     bool screen_can_block = screen_pw_active || app->screen_blocked;
 
     char *buf = NULL;
@@ -1067,8 +1280,8 @@ static void on_registry_global(void *data, uint32_t id, uint32_t permissions,
         pw_proxy_add_object_listener(proxy, &node->node_listener, &g_node_events, node);
         pw_proxy_add_listener(proxy, &node->proxy_listener, &g_node_proxy_events, node);
 
-        /* Enforce active camera/screen pause if links arrived before this node */
-        if (app->camera_blocked || app->screen_blocked) {
+        /* Enforce active camera/screen pause or kill-guard if links arrived before this node */
+        if (app->camera_blocked || app->camera_kill_guard || app->screen_blocked) {
             VideoLink *l = app->links;
             while (l) {
                 VideoLink *next = l->next;
@@ -1183,6 +1396,7 @@ static void on_signal(void *data, int signal_number) {
 static void kill_camera_shares(App *app) {
     if (!app) return;
     app->camera_blocked = false;
+    app->camera_kill_guard = true;
 
     /* 1. Terminate active PipeWire camera links AND their consumer Stream/Input/Video nodes */
     if (app->registry) {
@@ -1218,12 +1432,12 @@ static void kill_camera_shares(App *app) {
         }
     }
 
-    /* 3. Terminate safe isolated Chromium/Electron V4L2 video capture utility subprocesses */
-    for (V4l2Holder *h = app->v4l2_holders; h; h = h->next) {
-        if (h->is_video_capture_helper && h->pid > 1) {
-            (void)kill(h->pid, SIGTERM);
-        }
-    }
+    /* 3. Terminate safe isolated Chromium/Electron V4L2 video capture utility subprocesses
+     *    and immediately claim the V4L2 capture queue lock for 3s so browser auto-respawn
+     *    hits -EBUSY and cleanly ends the tab's MediaStreamTrack instead of restarting capture. */
+    terminate_safe_v4l2_helpers(app);
+    start_v4l2_lock_capture(app);
+    arm_timer_ms(app, app->kill_guard_timer, KILL_GUARD_MS);
 
     scan_v4l2_proc_holders(app);
     emit_privacy_snapshot(app, true);
@@ -1278,6 +1492,9 @@ static void on_inotify_io(void *data, int fd, uint32_t mask) {
                     snprintf(dev_path, sizeof(dev_path), "/dev/%s", ev->name);
                     (void)inotify_add_watch(app->inotify_fd, dev_path,
                                             IN_OPEN | IN_CLOSE | IN_ATTRIB | IN_DELETE_SELF);
+                    if (app->camera_blocked || app->camera_kill_guard) {
+                        app->v4l2_needs_lock = true;
+                    }
                     need_scan = true;
                 }
             } else if (ev->mask & (IN_OPEN | IN_CLOSE | IN_DELETE_SELF)) {
@@ -1288,6 +1505,13 @@ static void on_inotify_io(void *data, int fd, uint32_t mask) {
     }
 
     if (need_scan) {
+        /* Grab V4L2 queue lock the instant a terminated capture helper closes /dev/video* */
+        if ((app->camera_blocked || app->camera_kill_guard) && app->v4l2_needs_lock) {
+            if (!acquire_v4l2_locks(app)) {
+                app->v4l2_retry_remaining = 0;
+                arm_timer_ms(app, app->v4l2_retry_timer, 0);
+            }
+        }
         scan_v4l2_proc_holders(app);
         schedule_emit(app);
     }
@@ -1354,6 +1578,8 @@ int main(int argc, char *argv[]) {
     app.sigterm_src = pw_loop_add_signal(app.pwloop, SIGTERM, on_signal, &app);
     app.sigint_src = pw_loop_add_signal(app.pwloop, SIGINT, on_signal, &app);
     app.debounce_timer = pw_loop_add_timer(app.pwloop, on_debounce_timer, &app);
+    app.v4l2_retry_timer = pw_loop_add_timer(app.pwloop, on_v4l2_retry_timer, &app);
+    app.kill_guard_timer = pw_loop_add_timer(app.pwloop, on_kill_guard_timer, &app);
 
     app.inotify_fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
     if (app.inotify_fd >= 0) {
@@ -1438,10 +1664,13 @@ cleanup:
     if (app.context) pw_context_destroy(app.context);
     if (app.inotify_src) pw_loop_destroy_source(app.pwloop, app.inotify_src);
     if (app.inotify_fd >= 0) close(app.inotify_fd);
+    release_v4l2_locks(&app);
     free_all_blocked_links(&app);
     free_v4l2_holders(&app);
     if (app.stdin_src) pw_loop_destroy_source(app.pwloop, app.stdin_src);
     if (app.debounce_timer) pw_loop_destroy_source(app.pwloop, app.debounce_timer);
+    if (app.v4l2_retry_timer) pw_loop_destroy_source(app.pwloop, app.v4l2_retry_timer);
+    if (app.kill_guard_timer) pw_loop_destroy_source(app.pwloop, app.kill_guard_timer);
     if (app.sigterm_src) pw_loop_destroy_source(app.pwloop, app.sigterm_src);
     if (app.sigint_src) pw_loop_destroy_source(app.pwloop, app.sigint_src);
     free(app.last_json);

@@ -22,7 +22,7 @@ import type {
 	HardwareSeverity,
 	PowerProfileHold,
 	PowerProfileId
-} from '#modules/rog-z13/types';
+} from './types.ts';
 import {
 	callDbusMethod,
 	createDbusProxy,
@@ -37,7 +37,7 @@ import {
 } from '#gtk';
 import { fileExistsSync } from '#host/env';
 import { HOST_API_VERSION, type ModuleBehavior, type ModuleContext } from '#host';
-import { listDirectoryNames, writeTextFileAsync } from './util.ts';
+import { listDirectoryNames, writeTextFileAsync } from '#host/native';
 
 const POWER_PROFILE_TARGETS = [
 	{

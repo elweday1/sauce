@@ -2,7 +2,7 @@
 	/**
 	 * Uniform Audio Slider ControlTile (`src/modules/applets/audio/AudioTile.svelte`).
 	 */
-	import type { AudioContract } from '#modules/pipewire/types';
+	import type { AudioContract } from './deps.types.ts';
 	import { animatePopover, setup } from '#gtk';
 	import type { ModuleContext } from '#host/types';
 	import { ControlTile, truncate } from '#ui';

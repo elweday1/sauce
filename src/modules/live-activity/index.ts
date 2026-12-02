@@ -1,4 +1,4 @@
-import type { CalendarContract } from '#modules/calendar/types';
+import type { CalendarContract } from './deps.types.ts';
 import { execAsync, getGI } from '#gtk';
 import type { ModuleBehavior, ModuleContext } from '#host';
 

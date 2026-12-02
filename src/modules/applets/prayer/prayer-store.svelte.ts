@@ -11,9 +11,9 @@
  *   with timeout & `Gio.Cancellable`, exposing both 7-day rolling `days` and full-month `daysByDateKey`.
  */
 
-import type { LocationContract } from '#modules/geoclue/types';
-import type { SessionContract } from '#modules/logind-idle/types';
-import { execAsync, getGI } from '#gtk';
+import type { LocationContract } from './deps.types.ts';
+import type { SessionContract } from './deps.types.ts';
+import { fetchJsonAsync, getGI } from '#gtk';
 import { createShellStore } from '#host/state-store';
 import { formatCountdown, formatTime12H } from '#ui';
 
@@ -291,7 +291,6 @@ export class PrayerAppletStore {
 	#revision = $state(0);
 
 	#diskStore: ReturnType<typeof createShellStore<PersistedPrayerState>> | null = null;
-	#soupSession: any = null;
 	#inFlightCancellable: any = null;
 	#glibTimerId: number | null = null;
 	#fallbackTimer: ReturnType<typeof setTimeout> | null = null;
@@ -566,7 +565,6 @@ export class PrayerAppletStore {
 		this.#requestedMonths.clear();
 		this.#clearTimer();
 		this.#cancelInFlight();
-		this.#soupSession = null;
 		this.#diskStore?.destroy();
 		this.#diskStore = null;
 	}
@@ -782,57 +780,16 @@ export class PrayerAppletStore {
 
 	async #fetchJsonWithSoup(url: string, timeoutSec = 8, trackCancellable = true): Promise<any> {
 		if (trackCancellable) this.#cancelInFlight();
-		const Soup = getGI('Soup', '3.0');
 		const Gio = getGI('Gio', '2.0');
-		const GLib = getGI('GLib', '2.0');
-
-		if (Soup?.Session && Soup?.Message && GLib) {
-			if (!this.#soupSession) {
-				this.#soupSession = new Soup.Session({ timeout: timeoutSec });
+		const cancellable = Gio?.Cancellable ? new Gio.Cancellable() : null;
+		if (trackCancellable) this.#inFlightCancellable = cancellable;
+		try {
+			return await fetchJsonAsync(url, { timeoutSec, cancellable });
+		} finally {
+			if (trackCancellable && this.#inFlightCancellable === cancellable) {
+				this.#inFlightCancellable = null;
 			}
-			const session = this.#soupSession;
-			session.timeout = timeoutSec;
-			const cancellable = Gio?.Cancellable ? new Gio.Cancellable() : null;
-			if (trackCancellable) this.#inFlightCancellable = cancellable;
-
-			return new Promise<any>((resolve, reject) => {
-				try {
-					const msg = Soup.Message.new('GET', url);
-					if (!msg) {
-						reject(new Error('Invalid Aladhan URL'));
-						return;
-					}
-					session.send_and_read_async(
-						msg,
-						GLib.PRIORITY_DEFAULT ?? 0,
-						cancellable,
-						(_s: any, res: any) => {
-							if (trackCancellable && this.#inFlightCancellable === cancellable) {
-								this.#inFlightCancellable = null;
-							}
-							try {
-								const bytes = session.send_and_read_finish(res);
-								const httpStatus = msg.get_status?.() ?? 200;
-								if (httpStatus < 200 || httpStatus >= 300) {
-									reject(new Error(`Aladhan API returned HTTP ${httpStatus}`));
-									return;
-								}
-								const data = bytes?.get_data?.();
-								const text = data ? new TextDecoder('utf-8').decode(data) : '';
-								resolve(JSON.parse(text));
-							} catch (err) {
-								reject(err);
-							}
-						}
-					);
-				} catch (err) {
-					reject(err);
-				}
-			});
 		}
-
-		const raw = await execAsync(['curl', '-fsS', '--max-time', String(timeoutSec), url]);
-		return JSON.parse(raw);
 	}
 
 	async #fetchMonthIntoCache(

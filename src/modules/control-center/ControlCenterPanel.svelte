@@ -28,9 +28,9 @@
 		swipeTracker
 	} from '#gtk';
 	import type { ActiveModuleHandle, ModuleContext, PresentationMode } from '#host';
-	import type { CompositorContract } from '#modules/niri/types';
-	import type { InputModeContract } from '#modules/tablet-sensors/types';
-	import type { NotificationsContract } from '#modules/notifications-daemon/types';
+	import type { CompositorContract } from './deps.types.ts';
+	import type { InputModeContract } from './deps.types.ts';
+	import type { NotificationsContract } from './deps.types.ts';
 	import {
 		A11yQuickPanel,
 		ContextMenu,

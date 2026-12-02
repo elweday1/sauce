@@ -2,9 +2,9 @@
 	/**
 	 * Uniform Battery ControlTile (`src/modules/applets/battery/BatteryTile.svelte`).
 	 */
-	import type { BatteryContract } from '#modules/upower/types';
-	import type { HardwareContract } from '#modules/rog-z13/types';
-	import type { SessionContract } from '#modules/logind-idle/types';
+	import type { BatteryContract } from './deps.types.ts';
+	import type { HardwareContract } from './deps.types.ts';
+	import type { SessionContract } from './deps.types.ts';
 	import { animatePopover, setup } from '#gtk';
 	import type { ModuleContext } from '#host/types';
 	import { ControlTile } from '#ui';

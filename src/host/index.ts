@@ -1258,7 +1258,9 @@ export {
 	type HostThemeManagerOptions,
 	type ThemeSnapshot,
 	type ThemeStyleInfo,
-	type ThemeSyncPayload
+	type ThemeSyncContext,
+	type ThemeSyncPayload,
+	type ThemeSyncTarget
 } from './theme-manager.ts';
 
 export {

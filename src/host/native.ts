@@ -1,5 +1,5 @@
 /**
- * Shared hardened helpers for Self-contained module runtime helpers (`local module helpers`).
+ * Shared Layer-1 native binary & NDJSON daemon helpers (`#host/native`).
  *
  * Design invariants:
  * - ZERO import-time side effects (no timers, no sockets, no subprocesses at module load).
@@ -9,7 +9,7 @@
  */
 
 import { getGI, SignalScope } from '#gtk';
-import { getEnv, getHomeDir, isExecutableSync, normalizePosixPath } from '#host/env';
+import { getEnv, getHomeDir, isExecutableSync, normalizePosixPath } from './env.ts';
 
 /** Result returned by {@link execWithStdin}. */
 export interface ExecResult {
@@ -135,8 +135,7 @@ export function createCleanSubprocessLauncher(flags: number): any | null {
 }
 
 /**
- * Locates a compiled native shell helper binary (e.g. `'shell-audio'`, `'shell-pam'`,
- * `'shell-clipboard'`, `'shell-wayland'`) without relying on `$PATH`.
+ * Locates a compiled native shell helper binary (e.g. a module-declared native helper) without relying on `$PATH`.
  *
  * Search order:
  * 1. Relative to `imports.system.programPath` (`dist/native/<name>`, `../dist/native/<name>`, etc.)
@@ -1026,6 +1025,73 @@ export function writeTextFileAsync(
 			);
 		} catch {
 			resolve(false);
+		}
+	});
+}
+
+
+/** Safely removes a GLib main-loop source ID if non-null. */
+export function removeGlibSource(id: number | null): void {
+	if (id === null) return;
+	const GLib = getGI('GLib', '2.0');
+	try {
+		if (GLib?.Source?.remove) GLib.Source.remove(id);
+		else GLib?.source_remove?.(id);
+	} catch {
+		// ignore
+	}
+}
+
+/** Asynchronously enumerates directory entry names via `Gio.File` without blocking the main loop. */
+export async function listDirNamesAsync(dirPath: string): Promise<string[]> {
+	const Gio = getGI('Gio', '2.0');
+	const GLib = getGI('GLib', '2.0');
+	if (!Gio?.File?.new_for_path) return [];
+
+	return new Promise<string[]>((resolve) => {
+		try {
+			const dir = Gio.File.new_for_path(dirPath);
+			dir.enumerate_children_async(
+				'standard::name',
+				Gio.FileQueryInfoFlags?.NONE ?? 0,
+				GLib?.PRIORITY_DEFAULT_IDLE ?? 200,
+				null,
+				(f: any, res: any) => {
+					try {
+						const en = f.enumerate_children_finish(res);
+						const out: string[] = [];
+						const nextBatch = () => {
+							en.next_files_async(
+								64,
+								GLib?.PRIORITY_DEFAULT_IDLE ?? 200,
+								null,
+								(e2: any, r2: any) => {
+									try {
+										const list = e2.next_files_finish(r2);
+										if (!list || list.length === 0) {
+											try { e2.close?.(null); } catch { /* ignore */ }
+											resolve(out);
+											return;
+										}
+										for (const info of list) {
+											const name = info?.get_name?.();
+											if (typeof name === 'string') out.push(name);
+										}
+										nextBatch();
+									} catch {
+										resolve(out);
+									}
+								}
+							);
+						};
+						nextBatch();
+					} catch {
+						resolve([]);
+					}
+				}
+			);
+		} catch {
+			resolve([]);
 		}
 	});
 }

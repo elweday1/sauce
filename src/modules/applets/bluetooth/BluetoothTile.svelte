@@ -2,7 +2,7 @@
 	/**
 	 * Uniform Bluetooth Split ControlTile (`src/modules/applets/bluetooth/BluetoothTile.svelte`).
 	 */
-	import type { BluetoothContract } from '#modules/bluez/types';
+	import type { BluetoothContract } from './deps.types.ts';
 	import { animatePopover, setup } from '#gtk';
 	import type { ModuleContext } from '#host/types';
 	import { ControlTile, truncate } from '#ui';

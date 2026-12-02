@@ -3,7 +3,7 @@
 	 * Uniform Microphone / Audio Input Slider ControlTile
 	 * (`src/modules/applets/audio-input/AudioInputTile.svelte`).
 	 */
-	import type { AudioContract } from '#modules/pipewire/types';
+	import type { AudioContract } from './deps.types.ts';
 	import { animatePopover, setup } from '#gtk';
 	import type { ModuleContext } from '#host';
 	import { ControlTile, truncate } from '#ui';

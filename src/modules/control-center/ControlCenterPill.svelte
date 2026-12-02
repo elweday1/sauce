@@ -10,12 +10,12 @@
 	 */
 	import { getGI, setup, SignalScope } from '#gtk';
 	import type { ModuleContext } from '#host';
-	import type { AudioContract } from '#modules/pipewire/types';
-	import type { BluetoothContract } from '#modules/bluez/types';
-	import type { NetworkContract } from '#modules/nm/types';
-	import type { NightLightContract } from '#modules/gamma/types';
-	import type { NotificationsContract } from '#modules/notifications-daemon/types';
-	import type { SessionContract } from '#modules/logind-idle/types';
+	import type { AudioContract } from './deps.types.ts';
+	import type { BluetoothContract } from './deps.types.ts';
+	import type { NetworkContract } from './deps.types.ts';
+	import type { NightLightContract } from './deps.types.ts';
+	import type { NotificationsContract } from './deps.types.ts';
+	import type { SessionContract } from './deps.types.ts';
 	import {
 		ContextMenu,
 		contextMenuTrigger,
