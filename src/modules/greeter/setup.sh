@@ -1,0 +1,256 @@
+#!/usr/bin/env bash
+# Self-contained, hardened setup hook for the optional `greeter` module.
+# Invoked generically via:
+#   shell module setup greeter [install [user] | uninstall]
+set -euo pipefail
+
+MODULE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="${SHELL_ROOT:-$(cd "$MODULE_DIR/../../.." && pwd)}"
+
+ACTION="${1:-install}"
+if [[ "$ACTION" == "install" || "$ACTION" == "uninstall" ]]; then
+  shift || true
+else
+  ACTION="install"
+fi
+
+if [[ "${EUID:-$(id -u)}" -ne 0 ]]; then
+  echo "[greeter] Root privileges required. Run via: shell module setup greeter $ACTION $*" >&2
+  exit 1
+fi
+
+if [[ "$ACTION" == "uninstall" ]]; then
+  echo "[greeter] Removing greetd integration..."
+  if [[ -f /etc/greetd/config.toml.bak-shell ]]; then
+    mv -f /etc/greetd/config.toml.bak-shell /etc/greetd/config.toml
+    chmod 644 /etc/greetd/config.toml
+    echo "[greeter] Restored previous /etc/greetd/config.toml from backup."
+  else
+    echo "[greeter] Note: /etc/greetd/config.toml.bak-shell not found; leaving /etc/greetd/config.toml untouched."
+  fi
+  rm -f /etc/greetd/shell-niri.kdl /usr/share/wayland-sessions/shell-niri.desktop
+  if [[ -L /usr/local/bin/shell-greeter ]]; then
+    rm -f /usr/local/bin/shell-greeter
+  fi
+  if [[ -L /usr/local/bin/shell ]] && [[ "$(readlink /usr/local/bin/shell)" == /usr/local/lib/shell/* ]]; then
+    rm -f /usr/local/bin/shell
+  fi
+  rm -rf /usr/local/lib/shell /var/cache/shell-greeter
+  echo "[greeter] Uninstalled cleanly."
+  exit 0
+fi
+
+TARGET_USER="${1:-${SUDO_USER:-}}"
+if [[ -n "$TARGET_USER" ]]; then
+  if [[ "$TARGET_USER" == "root" ]] || [[ ! "$TARGET_USER" =~ ^[a-z_][a-z0-9_-]*\$?$ ]]; then
+    echo "[greeter] Ignoring invalid or privileged target user: $TARGET_USER" >&2
+    TARGET_USER=""
+  fi
+fi
+
+TARGET_HOME=""
+if [[ -n "$TARGET_USER" ]]; then
+  TARGET_HOME="$(getent passwd -- "$TARGET_USER" | cut -d: -f6 || true)"
+fi
+
+if [[ ! -f "$ROOT/dist/greeter.js" && ! -f "$ROOT/dist/shell.js" ]]; then
+  echo "[greeter] Built bundles missing — run 'shell build' first." >&2
+  exit 1
+fi
+
+SHELL_EXE="${SHELL_BIN:-$ROOT/dist/shell}"
+if [[ ! -x "$SHELL_EXE" && -x "$ROOT/bin/shell" ]]; then
+  SHELL_EXE="$ROOT/bin/shell"
+fi
+if [[ ! -x "$SHELL_EXE" ]]; then
+  echo "[greeter] Compiled 'shell' binary missing ($SHELL_EXE) — run 'shell build' first." >&2
+  exit 1
+fi
+
+echo "[greeter] Installing root-owned isolated greeter runtime into /usr/local/lib/shell ..."
+rm -rf /usr/local/lib/shell
+install -dm755 \
+  /usr/local/lib/shell/dist/native \
+  /usr/local/lib/shell/dist/chunks \
+  /usr/local/lib/shell/bin \
+  /usr/local/lib/shell/assets/fonts
+
+for f in greeter.js shell.js manifest.json; do
+  if [[ -f "$ROOT/dist/$f" ]]; then
+    install -m644 "$ROOT/dist/$f" "/usr/local/lib/shell/dist/$f"
+  fi
+done
+
+if [[ -d "$ROOT/dist/chunks" ]]; then
+  # Never use `cp -a` (preserves unprivileged ownership -> greeter LPE!)
+  cp -rL --no-preserve=ownership,mode "$ROOT/dist/chunks/." /usr/local/lib/shell/dist/chunks/
+fi
+
+install -m755 "$SHELL_EXE" /usr/local/lib/shell/bin/shell
+
+# Clean up any legacy /usr/local/bin/shell symlink so we NEVER shadow /usr/bin/shell!
+if [[ -L /usr/local/bin/shell ]] && [[ "$(readlink /usr/local/bin/shell)" == /usr/local/lib/shell/* ]]; then
+  rm -f /usr/local/bin/shell
+fi
+if [[ -L /usr/local/bin/shell-greeter ]]; then
+  rm -f /usr/local/bin/shell-greeter
+fi
+
+if [[ -f "$ROOT/dist/native/libwayland_blur.so" ]]; then
+  install -m755 "$ROOT/dist/native/libwayland_blur.so" /usr/local/lib/shell/dist/native/libwayland_blur.so
+fi
+if [[ -d "$ROOT/assets/fonts" ]]; then
+  cp -rL --no-preserve=ownership,mode "$ROOT/assets/fonts/." /usr/local/lib/shell/assets/fonts/
+fi
+
+# Strictly root-owned & non-writable by non-root across the entire isolated tree
+chown -R root:root /usr/local/lib/shell
+chmod -R a+rX,go-w /usr/local/lib/shell
+chmod 755 /usr/local/lib/shell/bin/shell
+
+# Run untrusted user reads strictly with dropped privileges (never read user paths as root!)
+run_as_target() {
+  if command -v runuser >/dev/null 2>&1; then
+    runuser -u "$TARGET_USER" -- "$@"
+  else
+    su -s /bin/sh -c 'exec "$@"' -- "$TARGET_USER" sh "$@"
+  fi
+}
+
+is_valid_image_magic() {
+  # Pure POSIX `od` magic-byte verification (zero Node dependency!)
+  local hex
+  hex="$(od -An -tx1 -N16 "$1" 2>/dev/null | tr -d ' \n' || true)"
+  [[ ${#hex} -ge 8 ]] || return 1
+  case "$hex" in
+    89504e470d0a1a0a*) return 0 ;; # PNG
+    ffd8ff*)           return 0 ;; # JPEG
+    52494646????????57454250*) return 0 ;; # WEBP
+    474946383761*|474946383961*) return 0 ;; # GIF
+    424d*)             return 0 ;; # BMP
+    ????????66747970*) return 0 ;; # AVIF/HEIF/ISOBMFF
+    ff0a*|0000000c4a584c20*) return 0 ;; # JXL
+    49492a00*|4d4d002a*) return 0 ;; # TIFF
+  esac
+  return 1
+}
+
+# Sync user's active wallpaper & theme style into /var/cache/shell-greeter/ for zero-flash handoff
+install -dm755 /var/cache/shell-greeter
+if [[ -n "$TARGET_USER" && -n "$TARGET_HOME" && -d "$TARGET_HOME" ]] && id -u -- "$TARGET_USER" >/dev/null 2>&1; then
+  WP_STATE="$TARGET_HOME/.local/state/shell/wallpaper_state.json"
+  if run_as_target sh -c 'test ! -L "$1" && test -f "$1" && test -r "$1"' -- "$WP_STATE"; then
+    WP_PATH="$(run_as_target gjs -m -e '
+      import GLib from "gi://GLib?version=2.0";
+      const p = ARGV[0];
+      const [ok, bytes] = GLib.file_get_contents(p);
+      if (ok && bytes) {
+        const d = JSON.parse(new TextDecoder().decode(bytes));
+        const o = d.data || d;
+        const wp = o.currentPath || o.path || "";
+        if (typeof wp === "string") print(wp);
+      }
+    ' "$WP_STATE" 2>/dev/null | head -n1 || true)"
+    WP_EXT_LOWER="${WP_PATH##*.}"
+    WP_EXT_LOWER="${WP_EXT_LOWER,,}"
+    if [[ -n "$WP_PATH" && "$WP_PATH" == /* && "$WP_PATH" != *$'\n'* && "$WP_PATH" != *$'\r'* ]] &&
+       [[ "$WP_EXT_LOWER" =~ ^(png|jpe?g|webp|bmp|gif|avif|jxl|tiff?)$ ]] &&
+       run_as_target sh -c 'test ! -L "$1" && test -f "$1" && test -r "$1"' -- "$WP_PATH"; then
+      WP_MIME_OK=1
+      if command -v file >/dev/null 2>&1; then
+        WP_MIME="$(run_as_target file --brief --mime-type -- "$WP_PATH" 2>/dev/null || true)"
+        if [[ "$WP_MIME" != image/* ]]; then
+          WP_MIME_OK=0
+        fi
+      fi
+      if [[ "$WP_MIME_OK" -eq 1 ]]; then
+        TMP_WP="$(mktemp /var/cache/shell-greeter/.wallpaper.XXXXXX)"
+        # Bounded 64 MiB read strictly with dropped privileges (no pipefail SIGPIPE!)
+        if run_as_target head -c 67108865 -- "$WP_PATH" > "$TMP_WP" 2>/dev/null; then
+          WP_BYTES="$(wc -c < "$TMP_WP" | tr -d '[:space:]')"
+          if [[ "$WP_BYTES" -gt 0 && "$WP_BYTES" -le 67108864 ]] && is_valid_image_magic "$TMP_WP"; then
+            chown root:root "$TMP_WP"
+            chmod 644 "$TMP_WP"
+            mv -f "$TMP_WP" /var/cache/shell-greeter/wallpaper
+            echo "[greeter] Synced wallpaper: $WP_PATH"
+          else
+            rm -f "$TMP_WP"
+            echo "[greeter] Skipping wallpaper (failed image validation or >64 MiB): $WP_PATH" >&2
+          fi
+        else
+          rm -f "$TMP_WP"
+          echo "[greeter] Skipping wallpaper (unreadable by $TARGET_USER): $WP_PATH" >&2
+        fi
+      else
+        echo "[greeter] Skipping wallpaper (invalid MIME type): $WP_PATH" >&2
+      fi
+    elif [[ -n "$WP_PATH" ]]; then
+      echo "[greeter] Skipping wallpaper (must be a non-symlink regular image file readable by $TARGET_USER): $WP_PATH" >&2
+    fi
+  fi
+
+  THEME_STATE="$TARGET_HOME/.local/state/shell/theme_state.json"
+  if run_as_target sh -c 'test ! -L "$1" && test -f "$1" && test -r "$1"' -- "$THEME_STATE"; then
+    STYLE="$(run_as_target gjs -m -e '
+      import GLib from "gi://GLib?version=2.0";
+      const [ok, bytes] = GLib.file_get_contents(ARGV[0]);
+      if (ok && bytes) {
+        const d = JSON.parse(new TextDecoder().decode(bytes));
+        const o = d.data || d;
+        const s = o.style || "glass";
+        if (typeof s === "string") print(s);
+      }
+    ' "$THEME_STATE" 2>/dev/null | head -n1 || true)"
+    if [[ ! "$STYLE" =~ ^[A-Za-z0-9_-]{1,64}$ ]]; then
+      STYLE="glass"
+    fi
+    TMP_STYLE="$(mktemp /var/cache/shell-greeter/.style.XXXXXX)"
+    printf '%s\n' "$STYLE" > "$TMP_STYLE"
+    chown root:root "$TMP_STYLE"
+    chmod 644 "$TMP_STYLE"
+    mv -f "$TMP_STYLE" /var/cache/shell-greeter/style
+    echo "[greeter] Synced theme style: $STYLE"
+  fi
+fi
+
+# Install Wayland session entry (strict single-line Exec validation)
+install -dm755 /usr/share/wayland-sessions
+SESSION_EXEC="${SHELL_SESSION_EXEC:-niri-session}"
+if [[ "$SESSION_EXEC" == *$'\n'* || "$SESSION_EXEC" == *$'\r'* || -z "$SESSION_EXEC" ]]; then
+  echo "[greeter] Invalid SHELL_SESSION_EXEC (newlines/empty disallowed)" >&2
+  exit 1
+fi
+cat > /usr/share/wayland-sessions/shell-niri.desktop <<EOF
+[Desktop Entry]
+Name=Shell on Niri
+Comment=Modular GTK4 + Wayland Desktop Suite on Niri
+Exec=$SESSION_EXEC
+Type=Application
+DesktopNames=niri
+EOF
+chmod 644 /usr/share/wayland-sessions/shell-niri.desktop
+
+NIRI_CFG="$MODULE_DIR/niri.kdl"
+[[ -f "$NIRI_CFG" ]] || NIRI_CFG="$ROOT/dist/modules/greeter/niri.kdl"
+
+install -dm755 /etc/greetd
+install -m644 "$NIRI_CFG" /etc/greetd/shell-niri.kdl
+/usr/bin/niri validate -c /etc/greetd/shell-niri.kdl
+
+if [[ -f /etc/greetd/config.toml && ! -f /etc/greetd/config.toml.bak-shell ]]; then
+  cp -p /etc/greetd/config.toml /etc/greetd/config.toml.bak-shell
+  echo "[greeter] Backed up previous config to /etc/greetd/config.toml.bak-shell"
+fi
+
+cat > /etc/greetd/config.toml <<'EOF'
+[terminal]
+vt = 1
+
+[default_session]
+command = "/usr/bin/niri -c /etc/greetd/shell-niri.kdl -- /usr/local/lib/shell/bin/shell greeter"
+user = "greeter"
+EOF
+
+chmod 644 /etc/greetd/config.toml
+echo "[greeter] Installed cleanly! Next boot will launch isolated '/usr/local/lib/shell/bin/shell greeter'."
+echo "          Rollback anytime: shell module setup greeter uninstall"

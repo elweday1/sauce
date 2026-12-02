@@ -21,7 +21,7 @@ async function loadTs(relPath) {
 }
 
 test('8. Smart device classifier assigns accurate Material icons across BT, audio, HID, and BLE devices', async () => {
-	const { classifyDevice, batteryLevelIcon, wifiFrequencyToBand } = await loadTs('src/lib/device-icons.ts');
+	const { classifyDevice, batteryLevelIcon, wifiFrequencyToBand } = await loadTs('src/ui/lib/device-icons.ts');
 
 	// Product fingerprints (real-world devices)
 	assert.equal(classifyDevice({ name: 'WH-1000XM6', iconHint: 'audio-headset', deviceClass: 0x240404 }).icon, 'headphones');

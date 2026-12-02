@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "mode": "minimal",
+  "theme": {
+    "style": "glass",
+    "mode": "dark"
+  },
+  "modules": {
+    "lock": {
+      "enabled": true,
+      "options": {
+        "showClock": true,
+        "showAvatar": true,
+        "fingerprint": true
+      }
+    }
+  }
+}

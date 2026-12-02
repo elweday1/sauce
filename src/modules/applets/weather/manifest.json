@@ -1,0 +1,12 @@
+{
+  "id": "weather",
+  "meta": {
+    "label": "Weather",
+    "icon": "partly_cloudy_day",
+    "description": "Open-Meteo weather forecast with persisted units, Soup.Session & metered-network awareness",
+    "defaultSection": "center"
+  },
+  "optional": {
+    "capabilities": ["location", "session", "network", "calendar"]
+  }
+}

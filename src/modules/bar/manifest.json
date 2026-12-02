@@ -1,0 +1,11 @@
+{
+  "id": "bar",
+  "meta": {
+    "label": "Shell Bar",
+    "icon": "toolbar",
+    "description": "Adaptive multi-edge desktop bar with shared lazy popover host"
+  },
+  "optional": {
+    "capabilities": ["compositor", "input-mode", "session"]
+  }
+}

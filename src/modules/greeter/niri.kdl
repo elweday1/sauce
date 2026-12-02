@@ -1,0 +1,21 @@
+// Minimal, hardware-agnostic Niri compositor config for `shell-greeter` under greetd
+hotkey-overlay {
+    skip-at-startup
+}
+
+gestures {
+    hot-corners {
+        off
+    }
+}
+
+layout {
+    background-color "#101218"
+}
+
+layer-rule {
+    match namespace="^shell-"
+    background-effect {
+        xray false
+    }
+}

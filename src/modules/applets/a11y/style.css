@@ -1,0 +1,11 @@
+/* Accessibility Module (src/modules/applets/a11y/style.css) */
+
+button.a11y-pill.active {
+	background-color: var(--shell-pill-active-bg);
+	border-color: var(--shell-secondary);
+}
+
+.a11y-portal-hint {
+	padding: 0 4px;
+	font-size: var(--shell-text-xs);
+}

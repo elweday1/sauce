@@ -1,0 +1,12 @@
+{
+  "id": "workspaces",
+  "meta": {
+    "label": "Workspaces",
+    "icon": "workspaces",
+    "description": "Per-monitor workspaces, grouped application dock, and window management",
+    "defaultSection": "start"
+  },
+  "requires": {
+    "capabilities": ["compositor"]
+  }
+}

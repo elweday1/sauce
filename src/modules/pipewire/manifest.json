@@ -1,0 +1,36 @@
+{
+  "id": "pipewire",
+  "provides": "audio",
+  "priority": 100,
+  "optional": {
+    "binaries": [
+      {
+        "bin": "wpctl",
+        "purpose": "PipeWire CLI fallback when native shell-audio helper is absent",
+        "fallback": "Uses compiled native dist/native/shell-audio helper"
+      },
+      {
+        "bin": "pactl",
+        "purpose": "Mono Audio downmix module management",
+        "fallback": "Mono Audio downmix disabled"
+      }
+    ]
+  },
+  "build": {
+    "native": [
+      {
+        "name": "shell-audio",
+        "sources": ["native/shell_audio.c"],
+        "pkgConfig": ["libpulse"],
+        "libs": ["-lm"]
+      },
+      {
+        "name": "shell-pw-privacy",
+        "sources": ["native/shell_pw_privacy.c"],
+        "pkgConfig": ["libpipewire-0.3"],
+        "optional": true,
+        "description": "Zero-idle-CPU native PipeWire camera and screen-share privacy monitor"
+      }
+    ]
+  }
+}

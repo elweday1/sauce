@@ -1,0 +1,13 @@
+{
+  "id": "a11y",
+  "meta": {
+    "label": "Accessibility",
+    "icon": "accessibility_new",
+    "description": "High contrast, reduced motion/transparency, text scale, Orca, OSK, and Portal sync",
+    "defaultSpan": 4,
+    "defaultSection": "end"
+  },
+  "optional": {
+    "capabilities": ["portal", "input-mode", "audio"]
+  }
+}

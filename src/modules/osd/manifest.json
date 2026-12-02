@@ -1,0 +1,19 @@
+{
+  "id": "osd",
+  "meta": {
+    "label": "On-Screen Display",
+    "icon": "tune",
+    "description": "Reactive OSD overlay for volume, brightness, media, audio output, keyboard backlight, power profiles, and layouts"
+  },
+  "optional": {
+    "capabilities": [
+      "audio",
+      "brightness",
+      "media",
+      "hardware",
+      "compositor",
+      "network",
+      "input-mode"
+    ]
+  }
+}

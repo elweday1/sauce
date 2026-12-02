@@ -1,0 +1,143 @@
+{
+  "schemaVersion": 1,
+  "mode": "desktop",
+  "theme": {
+    "style": "glass",
+    "mode": "dark",
+    "reduceMotion": false,
+    "reduceTransparency": false,
+    "highContrast": false,
+    "animationScale": 1
+  },
+  "modules": {
+    "logind-idle": {
+      "enabled": true,
+      "options": {
+        "dimTimeout": 240,
+        "lockTimeout": 300,
+        "dpmsTimeout": 420,
+        "suspendTimeout": 900,
+        "lockBeforeSuspend": true
+      }
+    },
+    "bar": {
+      "enabled": true,
+      "options": {
+        "position": "top",
+        "height": 36,
+        "spacing": 4,
+        "floating": true,
+        "margin": 6,
+        "defloatOnMaximize": true,
+        "adaptiveOpacity": false,
+        "start": ["launcher-btn", "workspaces", "media"],
+        "center": ["dash", "live-activity"],
+        "end": ["weather", "bg-apps", "tray", "keyboard", "sysmon", "notifications", "battery", "control-center", "privacy"]
+      }
+    },
+    "control-center": {
+      "enabled": true,
+      "options": {
+        "tiles": ["displays", "audio", "audio-input", "battery", "bluetooth", "wifi", "disk", "color-picker", "capture", "clipboard", "wallpaper", "dark-mode", "night-light", "keep-awake", "dnd", "display-profiles", "auto-rotate", "a11y"]
+      }
+    },
+    "dash": {
+      "enabled": true,
+      "options": {
+        "tabs": ["calendar", "timer", "stopwatch"]
+      }
+    },
+    "prayer": { "enabled": true, "options": {} },
+    "media": {
+      "enabled": true,
+      "options": {
+        "visualizer": true,
+        "lyrics": true
+      }
+    },
+    "notifications": {
+      "enabled": true,
+      "options": {
+        "timeoutMs": 5000,
+        "maxPopups": 4,
+        "privacyMode": false
+      }
+    },
+    "osd": {
+      "enabled": true,
+      "options": {
+        "timeoutMs": 1600,
+        "volumeStep": 5,
+        "brightnessStep": 5
+      }
+    },
+    "polkit": { "enabled": true, "options": {} },
+    "wallpaper": {
+      "enabled": true,
+      "options": {
+        "engine": "auto",
+        "autoTheme": true
+      }
+    },
+    "capture": {
+      "enabled": true,
+      "options": {
+        "screenshotsDir": "~/Pictures/Screenshots",
+        "recordingsDir": "~/Videos/Recordings",
+        "recorder": "auto",
+        "ocrLang": "eng"
+      }
+    },
+    "powermenu": { "enabled": true, "options": {} },
+    "launcher": {
+      "enabled": true,
+      "options": {
+        "maxResults": 12
+      }
+    },
+    "window-switcher": { "enabled": true, "options": {} },
+    "keybinds-hud": { "enabled": true, "options": {} },
+    "live-activity": { "enabled": true, "options": {} },
+    "dock": {
+      "enabled": true,
+      "options": {
+        "position": "bottom",
+        "visibility": "dodge-windows",
+        "iconSize": 44
+      }
+    },
+    "a11y": { "enabled": true, "options": {} },
+    "bg-apps": { "enabled": true, "options": {} }
+  },
+  "profiles": {
+    "tablet": {
+      "theme": {
+        "fontSize": 14,
+        "radius": 14
+      },
+      "modules": {
+        "bar": {
+          "enabled": true,
+          "options": { "height": 44 }
+        }
+      }
+    },
+    "battery": {
+      "theme": {
+        "reduceMotion": true,
+        "animationScale": 0
+      },
+      "modules": {
+        "logind-idle": {
+          "enabled": true,
+          "options": {
+            "lockTimeout": 180,
+            "dpmsTimeout": 240,
+            "suspendTimeout": 600
+          }
+        }
+      }
+    }
+  },
+  "hooks": {}
+}

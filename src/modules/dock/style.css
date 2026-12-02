@@ -1,0 +1,352 @@
+/* ============================================================================
+   SMOOTH WAYLAND APP DOCK MODULE STYLES (src/modules/dock/style.css)
+   - Static `<button.dock-item>` hitboxes + `can-target={false}` `.dock-icon-visual`
+     transforms = mathematically zero enter/leave hover jitter.
+   - Critically damped Material 3 easing (`cubic-bezier(0.2, 0, 0, 1)`) everywhere.
+   - Native Wayland frosted blur (`blur-target`) tracks GTK4 `<revealer>` 1:1.
+   - 100% GTK 4.22.5 valid, Layer-1 semantic tokens, ZERO `outline: none`.
+   ============================================================================ */
+
+window.shell-dock-window,
+window.dock-edge-hotspot {
+	background-color: transparent;
+	background-image: none;
+	border: none;
+	box-shadow: none;
+}
+
+.dock-edge-hotspot-zone {
+	background-color: rgba(0, 0, 0, 0.004);
+}
+
+.dock-viewport,
+.dock-revealer {
+	background-color: transparent;
+}
+
+/* Headroom inside revealer so Gaussian-magnified & lifted icons never clip */
+.dock-stage {
+	padding: 14px 14px 2px 14px;
+}
+
+.dock-stage.dock-pos-left {
+	padding: 14px 14px 14px 2px;
+}
+
+.dock-stage.dock-pos-right {
+	padding: 14px 2px 14px 14px;
+}
+
+/* ==================== FROSTED DOCK CAPSULE ==================== */
+
+.shell-dock-surface {
+	padding: 6px 9px;
+	border-radius: var(--shell-radius-modal, 20px);
+	background-color: var(--shell-glass-bar);
+	background-image: var(--shell-glass-sheen);
+	border: 1px solid var(--shell-border-strong);
+	box-shadow: none;
+}
+
+.shell-dock-surface.vertical {
+	padding: 9px 6px;
+}
+
+/* ==================== ZERO-JITTER DOCK ITEMS ==================== */
+
+@keyframes dock-launch-hop {
+	0% {
+		transform: translateY(0px) scale(1);
+	}
+	32% {
+		transform: translateY(-10px) scale(1.14);
+	}
+	68% {
+		transform: translateY(-1px) scale(0.98);
+	}
+	100% {
+		transform: translateY(0px) scale(1);
+	}
+}
+
+@keyframes dock-urgent-pulse {
+	0%, 100% {
+		transform: translateY(0px) scale(1);
+	}
+	50% {
+		transform: translateY(-4px) scale(1.06);
+	}
+}
+
+/* Hit-tested button stays 100% spatially stationary — ZERO transform here! */
+button.dock-item {
+	min-width: 48px;
+	min-height: 48px;
+	padding: 5px;
+	border-radius: var(--shell-radius-control, 13px);
+	background-color: transparent;
+	background-image: none;
+	border: 1px solid transparent;
+	box-shadow: none;
+	transition:
+		background-color 140ms cubic-bezier(0.2, 0, 0, 1),
+		border-color 140ms ease;
+}
+
+button.dock-item:hover,
+button.dock-item.mag-0 {
+	background-color: var(--shell-pill-hover-bg);
+	border-color: var(--shell-pill-hover-border);
+}
+
+button.dock-item.focused {
+	background-color: var(--shell-pill-active-bg);
+	border-color: color-mix(in srgb, var(--shell-secondary) 48%, transparent);
+}
+
+button.dock-item.urgent {
+	border-color: color-mix(in srgb, var(--shell-warn) 72%, transparent);
+}
+
+button.dock-item.dnd-drop-over {
+	background-color: color-mix(in srgb, var(--shell-primary) 26%, transparent);
+	border-color: var(--shell-secondary);
+}
+
+button.dock-item.dnd-drop-over .dock-icon-visual {
+	transform: scale(1.12);
+}
+
+/* Spring drag-to-reorder & drag-off unpin states */
+.dock-pinned-slot.dragging {
+	opacity: 0;
+}
+
+.dock-drop-shadow {
+	border-radius: var(--shell-radius-control, 13px);
+	border: 1.5px dashed color-mix(in srgb, var(--shell-secondary) 62%, transparent);
+	background-color: color-mix(in srgb, var(--shell-primary) 16%, transparent);
+}
+
+.dock-drag-overlay {
+	border-radius: var(--shell-radius-control, 12px);
+	background-color: color-mix(in srgb, var(--shell-surface-elevated) 86%, var(--shell-primary) 14%);
+	border: 1.5px solid color-mix(in srgb, var(--shell-secondary) 76%, transparent);
+	box-shadow: none;
+}
+
+.dock-drag-overlay.unpin-hint {
+	background-color: var(--shell-danger-bg);
+	border-color: var(--shell-danger);
+	opacity: 0.72;
+}
+
+/* Visually animated icon layer (`Gtk.Fixed` + GPU `Gsk.Transform` drives hover wave!) */
+.dock-icon-visual {
+	transform: none;
+	transition: none;
+}
+
+button.dock-item:active .dock-icon-visual {
+	transform: scale(0.93);
+	transition: transform 70ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+button.dock-item.launching .dock-icon-visual {
+	animation: dock-launch-hop 420ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+button.dock-item.urgent .dock-icon-visual {
+	animation: dock-urgent-pulse 1500ms ease-in-out 3;
+}
+
+/* ==================== RUNNING INDICATOR DOTS & SEPARATOR ==================== */
+
+.dock-dots {
+	min-height: 5px;
+	min-width: 5px;
+}
+
+.dock-dot {
+	min-width: 5px;
+	min-height: 5px;
+	border-radius: var(--shell-radius-chip);
+	background-color: var(--shell-fg-muted);
+	transition:
+		background-color 160ms ease,
+		min-width 180ms cubic-bezier(0.2, 0, 0, 1),
+		min-height 180ms cubic-bezier(0.2, 0, 0, 1),
+		box-shadow 160ms ease;
+}
+
+.dock-dot.focused {
+	background-color: var(--shell-primary);
+	box-shadow: 0 0 8px color-mix(in srgb, var(--shell-primary) 65%, transparent);
+}
+
+.dock-dots.horizontal .dock-dot.focused {
+	min-width: 14px;
+}
+
+.dock-dots.vertical .dock-dot.focused {
+	min-height: 14px;
+}
+
+.dock-urgent-badge {
+	min-width: 9px;
+	min-height: 9px;
+	margin-top: 2px;
+	margin-right: 2px;
+	border-radius: var(--shell-radius-chip);
+	background-color: var(--shell-warn);
+	border: 1px solid var(--shell-surface-solid);
+}
+
+.dock-count-badge {
+	min-width: 16px;
+	min-height: 16px;
+	padding: 0 4px;
+	margin-top: 1px;
+	margin-right: 1px;
+	border-radius: var(--shell-radius-chip);
+	background-color: var(--shell-error);
+	color: var(--shell-on-danger);
+	border: 1px solid var(--shell-surface-solid);
+	font-size: var(--shell-text-xs);
+	font-weight: 700;
+}
+
+progressbar.dock-progress-bar {
+	margin: 0 4px 5px 4px;
+}
+
+progressbar.dock-progress-bar trough {
+	min-height: 4px;
+	border-radius: var(--shell-radius-track);
+	background-color: var(--shell-well-bg);
+	border: 1px solid var(--shell-border);
+}
+
+progressbar.dock-progress-bar progress {
+	min-height: 4px;
+	border-radius: var(--shell-radius-track);
+	background-color: var(--shell-secondary);
+}
+
+separator.dock-separator {
+	background-color: var(--shell-border-strong);
+	min-width: 1px;
+	min-height: 1px;
+	margin: 6px 2px;
+}
+
+.shell-dock-surface.vertical separator.dock-separator {
+	margin: 2px 6px;
+}
+
+.tablet-mode button.dock-item {
+	min-width: 54px;
+	min-height: 54px;
+}
+
+/* ==================== LIVE HOVER WINDOW PREVIEW POPOVER ==================== */
+
+popover.dock-preview-popover > contents {
+	padding: 5px;
+	border-radius: 16px;
+	background-color: var(--shell-glass-popover, var(--shell-glass-bar));
+	background-image: var(--shell-glass-sheen);
+	border: 1px solid var(--shell-glass-border, var(--shell-border-strong));
+	box-shadow: none;
+	color: var(--shell-fg);
+}
+
+button.dock-preview-btn {
+	padding: 0;
+	border-radius: 11px;
+	background-color: transparent;
+	background-image: none;
+	border: 1.5px solid transparent;
+	box-shadow: none;
+	transition:
+		border-color 140ms ease,
+		transform 120ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+button.dock-preview-btn:hover {
+	border-color: var(--shell-border-strong);
+}
+
+button.dock-preview-btn.focused {
+	border-color: color-mix(in srgb, var(--shell-secondary) 82%, transparent);
+}
+
+button.dock-preview-btn:active {
+	transform: scale(0.985);
+}
+
+.dock-preview-frame,
+.dock-preview-thumb {
+	border-radius: 10px;
+	background-color: var(--shell-well-bg);
+	border: none;
+}
+
+.dock-preview-fallback {
+	background-color: var(--shell-tint-1);
+}
+
+.dock-preview-caption {
+	padding: 14px 7px 5px 7px;
+	background-image: linear-gradient(
+		to top,
+		rgba(8, 10, 16, 0.86) 0%,
+		rgba(8, 10, 16, 0.48) 60%,
+		rgba(8, 10, 16, 0.0) 100%
+	);
+}
+
+.dock-preview-focus-dot {
+	min-width: 5px;
+	min-height: 5px;
+	border-radius: 999px;
+	background-color: var(--shell-secondary);
+}
+
+.dock-preview-title {
+	font-size: var(--shell-text-xs, 11px);
+	font-weight: 600;
+	color: #ffffff;
+	text-shadow: 0 1px 2px rgba(0, 0, 0, 0.72);
+}
+
+button.dock-preview-close {
+	min-width: 20px;
+	min-height: 20px;
+	padding: 0;
+	border-radius: 999px;
+	background-color: rgba(12, 14, 20, 0.68);
+	background-image: none;
+	border: 1px solid rgba(255, 255, 255, 0.16);
+	color: #ffffff;
+	box-shadow: none;
+	transition:
+		background-color 120ms ease,
+		border-color 120ms ease;
+}
+
+button.dock-preview-close:hover {
+	background-color: var(--shell-danger);
+	border-color: rgba(255, 255, 255, 0.28);
+	color: var(--shell-on-danger);
+}
+
+/* Respect Reduced Motion strictly */
+.reduce-motion button.dock-item,
+.reduce-motion .dock-icon-visual,
+.reduce-motion .dock-dot,
+.reduce-motion button.dock-preview-btn {
+	transition: none;
+	animation: none;
+	transform: none;
+}

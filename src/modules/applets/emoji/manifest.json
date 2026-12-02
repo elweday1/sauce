@@ -1,0 +1,9 @@
+{
+  "id": "emoji",
+  "meta": {
+    "label": "Emoji & Symbols",
+    "icon": "mood",
+    "description": "Searchable 220+ Emoji, NerdFont, and Material Symbols picker with recent history",
+    "defaultSection": "end"
+  }
+}

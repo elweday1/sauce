@@ -1,0 +1,95 @@
+/* Live Activity / Dynamic Island Capsule Module (src/modules/live-activity/style.css) */
+
+.la-capsule {
+	padding: 2px 6px;
+	border-radius: var(--shell-radius-chip);
+	background-color: var(--shell-pill-bg);
+	border: 1px solid var(--shell-border-strong);
+	transition:
+		background-color var(--shell-dur-med) ease,
+		border-color var(--shell-dur-med) ease;
+}
+
+.la-capsule.la-danger {
+	background-color: var(--shell-danger-bg);
+	border-color: var(--shell-danger);
+}
+
+.la-capsule.la-cast,
+.la-capsule.la-purple {
+	background-color: color-mix(in srgb, var(--shell-primary) 24%, transparent);
+	border-color: color-mix(in srgb, var(--shell-secondary) 62%, transparent);
+}
+
+.la-capsule.la-info {
+	background-color: var(--shell-info-bg);
+	border-color: var(--shell-info);
+}
+
+.la-capsule.la-warn {
+	background-color: var(--shell-warn-bg);
+	border-color: var(--shell-warn);
+}
+
+.la-capsule.la-accent {
+	background-color: var(--shell-pill-active-bg);
+	border-color: var(--shell-secondary);
+}
+
+button.la-trigger,
+menubutton.la-trigger > button {
+	padding: 2px 6px;
+	min-height: 24px;
+	background-color: transparent;
+	background-image: none;
+	border: none;
+	box-shadow: none;
+	color: var(--shell-fg);
+}
+
+.la-title {
+	font-weight: 600;
+	font-size: var(--shell-text-sm);
+	color: var(--shell-fg);
+}
+
+.la-badge {
+	padding: 1px 6px;
+	border-radius: var(--shell-radius-chip);
+	background-color: var(--shell-well-bg);
+	color: var(--shell-fg);
+	font-size: var(--shell-text-xs);
+	font-weight: 700;
+}
+
+button.la-quick-join {
+	min-height: 22px;
+	padding: 0 9px;
+	border-radius: var(--shell-radius-chip);
+	background-color: var(--shell-primary);
+	background-image: none;
+	border: none;
+	box-shadow: none;
+	color: var(--shell-on-primary);
+	font-size: var(--shell-text-xs);
+	font-weight: 700;
+}
+
+button.la-quick-join:hover {
+	background-color: var(--shell-secondary);
+	color: var(--shell-on-secondary);
+}
+
+.la-card-title {
+	font-weight: 600;
+	color: var(--shell-fg);
+}
+
+.la-card-danger {
+	border-color: var(--shell-danger);
+}
+
+.la-cast-icon,
+.la-purple-icon {
+	color: var(--shell-secondary);
+}

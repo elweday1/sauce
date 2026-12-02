@@ -1,0 +1,141 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://shell.local/schemas/module-manifest.schema.json",
+  "title": "Shell Module Manifest",
+  "description": "Declarative static metadata, dependencies, and build artifacts for a shell module.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9._-]*$"
+    },
+    "apiVersion": {
+      "type": "integer",
+      "const": 1,
+      "default": 1
+    },
+    "meta": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["label"],
+      "properties": {
+        "label": { "type": "string", "minLength": 1 },
+        "icon": { "type": "string" },
+        "description": { "type": "string" },
+        "defaultSpan": { "type": "integer", "minimum": 1, "maximum": 12 },
+        "defaultSection": { "type": "string", "enum": ["start", "center", "end"] }
+      }
+    },
+    "provides": {
+      "oneOf": [
+        { "type": "string", "minLength": 1 },
+        { "type": "array", "items": { "type": "string", "minLength": 1 }, "minItems": 1 }
+      ]
+    },
+    "priority": { "type": "number" },
+    "requires": { "$ref": "#/$defs/dependencyGroup" },
+    "optional": { "$ref": "#/$defs/dependencyGroup" },
+    "build": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "entry": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["source"],
+          "properties": {
+            "name": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]*$" },
+            "source": { "type": "string", "minLength": 1 },
+            "args": { "type": "array", "items": { "type": "string" } },
+            "blurRadius": { "type": "number", "minimum": 0 },
+            "env": { "type": "object", "additionalProperties": { "type": "string" } },
+            "demoEnv": { "type": "object", "additionalProperties": { "type": "string" } }
+          }
+        },
+        "setup": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["script"],
+          "properties": {
+            "script": { "type": "string", "minLength": 1 },
+            "needsRoot": { "type": "boolean" },
+            "actions": { "type": "array", "items": { "type": "string" } },
+            "description": { "type": "string" }
+          }
+        },
+        "native": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "sources"],
+            "properties": {
+              "name": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]*$" },
+              "sources": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+              "protocols": { "type": "array", "items": { "type": "string" } },
+              "localProtocols": { "type": "array", "items": { "type": "string" } },
+              "pkgConfig": { "type": "array", "items": { "type": "string" } },
+              "libs": { "type": "array", "items": { "type": "string" } },
+              "cflags": { "type": "array", "items": { "type": "string" } },
+              "shared": { "type": "boolean" },
+              "optional": { "type": "boolean" },
+              "description": { "type": "string" }
+            }
+          }
+        },
+        "assets": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "dependencyGroup": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "capabilities": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "binaries": {
+          "type": "array",
+          "items": {
+            "oneOf": [
+              { "type": "string", "minLength": 1 },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["bin"],
+                "properties": {
+                  "bin": { "type": "string", "minLength": 1 },
+                  "alternatives": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+                  "purpose": { "type": "string" },
+                  "fallback": { "type": "string" }
+                }
+              }
+            ]
+          }
+        },
+        "dbus": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "bus", "service"],
+            "properties": {
+              "id": { "type": "string" },
+              "name": { "type": "string", "minLength": 1 },
+              "bus": { "type": "string", "enum": ["system", "session"] },
+              "service": { "type": "string", "minLength": 1 },
+              "purpose": { "type": "string" }
+            }
+          }
+        }
+      }
+    }
+  }
+}

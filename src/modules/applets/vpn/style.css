@@ -1,0 +1,12 @@
+/* VPN Module (src/modules/applets/vpn/style.css) */
+
+.vpn-name {
+	font-weight: 600;
+	color: var(--shell-fg);
+}
+
+button.vpn-disconnect-all {
+	min-height: 28px;
+	padding: 0 10px;
+	font-size: var(--shell-text-sm);
+}

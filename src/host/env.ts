@@ -1,0 +1,335 @@
+/**
+ * Minimal dual-runtime (GJS + Node.js) platform helpers for Layer-1 Host Runtime.
+ *
+ * ZERO desktop features, ZERO D-Bus daemons, ZERO static `gi://` or `node:*` imports.
+ * Every helper degrades cleanly in headless Node unit tests and in GJS bundles.
+ */
+
+const SHELL_RUNTIME_KEY = '__SHELL_RUNTIME__';
+
+/**
+ * Safely retrieves a GObject Introspection namespace if running in GJS (or via the
+ * shared runtime bridge), returning `null` in Node.js or when the typelib is absent.
+ */
+export function getHostGI(name: string, version?: string): any | null {
+	const g = globalThis as Record<string, any>;
+
+	// Prefer the shared runtime bridge if installed by the host entry point
+	const bridgeGetGI = g[SHELL_RUNTIME_KEY]?.gtk?.getGI;
+	if (typeof bridgeGetGI === 'function') {
+		try {
+			const mod = bridgeGetGI(name, version);
+			if (mod) return mod;
+		} catch {
+			// Fall through to global imports.gi
+		}
+	}
+
+	const importsObj = g.imports;
+	if (!importsObj?.gi) {
+		return null;
+	}
+
+	try {
+		if (version && importsObj.gi.versions && !importsObj.gi.versions[name]) {
+			importsObj.gi.versions[name] = version;
+		}
+		return importsObj.gi[name] ?? null;
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * Safely retrieves a Node.js built-in module without creating a static bundler dependency
+ * (so `esbuild` targeting GJS with `platform: 'neutral'` never attempts to bundle `node:*`).
+ */
+export function getNodeBuiltin<T = any>(specifier: string): T | null {
+	const proc = (globalThis as Record<string, any>).process;
+	if (typeof proc?.getBuiltinModule === 'function') {
+		try {
+			return (proc.getBuiltinModule(specifier) as T) ?? null;
+		} catch {
+			return null;
+		}
+	}
+	return null;
+}
+
+/**
+ * Performs an indirect dynamic `import()` that esbuild will not rewrite or fail to resolve
+ * statically at bundle time (used for runtime `file://` module/provider loading).
+ */
+export function dynamicImport(specifier: string): Promise<any> {
+	// Variable specifier prevents static bundler resolution while staying valid ESM in GJS & Node.
+	const target = String(specifier);
+	return import(/* @vite-ignore */ target);
+}
+
+/**
+ * Reads an environment variable in either GJS (`GLib.getenv`) or Node.js (`process.env`).
+ */
+export function getEnv(key: string): string | undefined {
+	const GLib = getHostGI('GLib', '2.0');
+	if (GLib && typeof GLib.getenv === 'function') {
+		try {
+			const val = GLib.getenv(key);
+			return val === null || val === undefined ? undefined : String(val);
+		} catch {
+			// Fall through
+		}
+	}
+	const proc = (globalThis as Record<string, any>).process;
+	const val = proc?.env?.[key];
+	return typeof val === 'string' ? val : undefined;
+}
+
+/**
+ * Returns the user's home directory path.
+ */
+export function getHomeDir(): string {
+	const GLib = getHostGI('GLib', '2.0');
+	if (GLib && typeof GLib.get_home_dir === 'function') {
+		try {
+			const dir = GLib.get_home_dir();
+			if (dir) return String(dir);
+		} catch {
+			// Fall through
+		}
+	}
+	return getEnv('HOME') ?? '/home';
+}
+
+/**
+ * Returns the XDG user config directory (`$XDG_CONFIG_HOME` or `~/.config`).
+ */
+export function getUserConfigDir(): string {
+	const GLib = getHostGI('GLib', '2.0');
+	if (GLib && typeof GLib.get_user_config_dir === 'function') {
+		try {
+			const dir = GLib.get_user_config_dir();
+			if (dir) return String(dir);
+		} catch {
+			// Fall through
+		}
+	}
+	return getEnv('XDG_CONFIG_HOME') ?? `${getHomeDir()}/.config`;
+}
+
+/**
+ * Returns the XDG user runtime directory (`GLib.get_user_runtime_dir()` or `$XDG_RUNTIME_DIR`).
+ */
+export function getUserRuntimeDir(): string | undefined {
+	const GLib = getHostGI('GLib', '2.0');
+	if (GLib && typeof GLib.get_user_runtime_dir === 'function') {
+		try {
+			const dir = GLib.get_user_runtime_dir();
+			if (dir) return String(dir);
+		} catch {
+			// Fall through
+		}
+	}
+	return getEnv('XDG_RUNTIME_DIR');
+}
+
+/**
+ * Synchronously reads a UTF-8 text file in GJS or Node.js, returning `null` if missing/unreadable.
+ */
+export function readTextFileSync(filePath: string): string | null {
+	const GLib = getHostGI('GLib', '2.0');
+	if (GLib && typeof GLib.file_get_contents === 'function') {
+		try {
+			const [ok, bytes] = GLib.file_get_contents(filePath);
+			if (!ok || !bytes) return null;
+			return new TextDecoder('utf-8').decode(bytes);
+		} catch {
+			return null;
+		}
+	}
+
+	const fs = getNodeBuiltin<typeof import('node:fs')>('node:fs');
+	if (fs) {
+		try {
+			return fs.readFileSync(filePath, 'utf8');
+		} catch {
+			return null;
+		}
+	}
+
+	return null;
+}
+
+/**
+ * Synchronously checks whether a filesystem path exists.
+ */
+export function fileExistsSync(filePath: string): boolean {
+	const GLib = getHostGI('GLib', '2.0');
+	if (GLib && typeof GLib.file_test === 'function') {
+		try {
+			return Boolean(GLib.file_test(filePath, GLib.FileTest.EXISTS));
+		} catch {
+			return false;
+		}
+	}
+
+	const fs = getNodeBuiltin<typeof import('node:fs')>('node:fs');
+	if (fs) {
+		try {
+			return fs.existsSync(filePath);
+		} catch {
+			return false;
+		}
+	}
+
+	return false;
+}
+
+/**
+ * Synchronously checks whether a filesystem path exists and is executable.
+ */
+export function isExecutableSync(filePath: string): boolean {
+	const GLib = getHostGI('GLib', '2.0');
+	if (GLib && typeof GLib.file_test === 'function') {
+		try {
+			return Boolean(
+				GLib.file_test(filePath, GLib.FileTest.IS_EXECUTABLE) &&
+					!GLib.file_test(filePath, GLib.FileTest.IS_DIR)
+			);
+		} catch {
+			return false;
+		}
+	}
+
+	const fs = getNodeBuiltin<typeof import('node:fs')>('node:fs');
+	if (fs) {
+		try {
+			const st = fs.statSync(filePath);
+			if (st.isDirectory()) return false;
+			fs.accessSync(filePath, fs.constants.X_OK);
+			return true;
+		} catch {
+			return false;
+		}
+	}
+
+	return false;
+}
+
+/**
+ * Returns the POSIX permission bits (`mode & 0o777`) for a file/socket, or `null` if unavailable.
+ */
+export function statModeSync(filePath: string): number | null {
+	const Gio = getHostGI('Gio', '2.0');
+	if (Gio?.File) {
+		try {
+			const file = Gio.File.new_for_path(filePath);
+			if (!file.query_exists(null)) return null;
+			const info = file.query_info('unix::mode', Gio.FileQueryInfoFlags.NONE, null);
+			const mode = info.get_attribute_uint32('unix::mode');
+			return typeof mode === 'number' ? mode & 0o777 : null;
+		} catch {
+			return null;
+		}
+	}
+
+	const fs = getNodeBuiltin<typeof import('node:fs')>('node:fs');
+	if (fs) {
+		try {
+			const st = fs.statSync(filePath);
+			return st.mode & 0o777;
+		} catch {
+			return null;
+		}
+	}
+
+	return null;
+}
+
+/**
+ * Searches `$PATH` for an executable binary, returning its absolute path or `null`.
+ */
+export function findProgramInPathSync(name: string): string | null {
+	if (!name) return null;
+	if (name.includes('/')) {
+		return isExecutableSync(name) ? name : null;
+	}
+
+	const GLib = getHostGI('GLib', '2.0');
+	if (GLib && typeof GLib.find_program_in_path === 'function') {
+		try {
+			const found = GLib.find_program_in_path(name);
+			return found ? String(found) : null;
+		} catch {
+			// Fall through
+		}
+	}
+
+	const pathEnv = getEnv('PATH') ?? '';
+	for (const dir of pathEnv.split(':')) {
+		if (!dir) continue;
+		const candidate = `${dir.replace(/\/+$/, '')}/${name}`;
+		if (isExecutableSync(candidate)) return candidate;
+	}
+	return null;
+}
+
+/**
+ * Expands a leading `~` or `~/` using `homeDir`.
+ */
+export function expandTilde(input: string, homeDir = getHomeDir()): string {
+	if (!input) return input;
+	if (input === '~') return homeDir;
+	if (input.startsWith('~/')) return `${homeDir.replace(/\/+$/, '')}/${input.slice(2)}`;
+	return input;
+}
+
+/**
+ * Normalizes POSIX path segments (resolving `.` and `..` without touching the filesystem).
+ */
+export function normalizePosixPath(input: string): string {
+	const isAbs = input.startsWith('/');
+	const parts = input.split('/');
+	const stack: string[] = [];
+	for (const part of parts) {
+		if (!part || part === '.') continue;
+		if (part === '..') {
+			if (stack.length > 0 && stack[stack.length - 1] !== '..') {
+				stack.pop();
+			} else if (!isAbs) {
+				stack.push('..');
+			}
+		} else {
+			stack.push(part);
+		}
+	}
+	const joined = stack.join('/');
+	return isAbs ? `/${joined}` : joined || '.';
+}
+
+/**
+ * Resolves `target` relative to `baseFile` (with `~` expansion).
+ */
+export function resolveRelativePath(
+	baseFile: string,
+	target: string,
+	homeDir = getHomeDir()
+): string {
+	const expanded = expandTilde(target, homeDir);
+	if (expanded.startsWith('/')) return normalizePosixPath(expanded);
+	const slash = baseFile.lastIndexOf('/');
+	const dir = slash >= 0 ? baseFile.slice(0, slash) : '.';
+	return normalizePosixPath(`${dir}/${expanded}`);
+}
+
+/**
+ * Converts a local filesystem path into a `file://` URL suitable for ESM dynamic `import()`.
+ */
+export function toFileUrl(filePath: string): string {
+	if (filePath.startsWith('file://')) return filePath;
+	const normalized = normalizePosixPath(filePath);
+	const encoded = normalized
+		.split('/')
+		.map((seg) => encodeURIComponent(seg))
+		.join('/');
+	return normalized.startsWith('/') ? `file://${encoded}` : `file:///${encoded}`;
+}

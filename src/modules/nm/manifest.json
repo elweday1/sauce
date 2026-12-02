@@ -1,0 +1,17 @@
+{
+  "id": "nm",
+  "provides": "network",
+  "priority": 50,
+  "optional": {
+    "capabilities": ["bluetooth"],
+    "dbus": [
+      {
+        "id": "daemon.networkmanager",
+        "name": "NetworkManager",
+        "bus": "system",
+        "service": "org.freedesktop.NetworkManager",
+        "purpose": "Wi-Fi, Ethernet, VPN, and WWAN management"
+      }
+    ]
+  }
+}

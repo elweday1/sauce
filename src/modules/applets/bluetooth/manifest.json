@@ -1,0 +1,13 @@
+{
+  "id": "bluetooth",
+  "meta": {
+    "label": "Bluetooth",
+    "icon": "bluetooth",
+    "description": "Bluetooth adapter, device connections, battery levels & live Agent1 pairing",
+    "defaultSpan": 4,
+    "defaultSection": "end"
+  },
+  "requires": {
+    "capabilities": ["bluetooth"]
+  }
+}

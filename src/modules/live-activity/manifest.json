@@ -1,0 +1,12 @@
+{
+  "id": "live-activity",
+  "meta": {
+    "label": "Live Activity",
+    "icon": "dynamic_feed",
+    "description": "Dynamic Island capsule for screen recording, Dynamic Cast, timers, upcoming meetings, and privacy",
+    "defaultSection": "center"
+  },
+  "optional": {
+    "capabilities": ["audio", "compositor", "calendar", "media"]
+  }
+}

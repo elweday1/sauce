@@ -1,0 +1,12 @@
+{
+  "id": "launcher-btn",
+  "meta": {
+    "label": "App Launcher",
+    "icon": "apps",
+    "description": "9-dot App Launcher bar trigger with quick tools, theme switcher, and session menu",
+    "defaultSection": "start"
+  },
+  "optional": {
+    "capabilities": ["compositor"]
+  }
+}

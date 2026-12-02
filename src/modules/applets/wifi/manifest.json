@@ -1,0 +1,16 @@
+{
+  "id": "wifi",
+  "meta": {
+    "label": "Wi-Fi",
+    "icon": "wifi",
+    "description": "Wireless networks, WPA3/Enterprise/Hidden join, QR sharing, hotspot & captive portal",
+    "defaultSpan": 4,
+    "defaultSection": "end"
+  },
+  "requires": {
+    "capabilities": ["network"]
+  },
+  "optional": {
+    "capabilities": ["input-mode"]
+  }
+}

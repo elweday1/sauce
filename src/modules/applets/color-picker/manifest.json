@@ -1,0 +1,12 @@
+{
+  "id": "color-picker",
+  "meta": {
+    "label": "Color Picker",
+    "icon": "colorize",
+    "description": "Screen eyedropper with HEX/RGB/HSL/OKLCH copy, history, and WCAG contrast checker",
+    "defaultSpan": 4
+  },
+  "optional": {
+    "capabilities": ["portal", "compositor"]
+  }
+}

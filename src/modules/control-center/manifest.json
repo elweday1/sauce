@@ -1,0 +1,22 @@
+{
+  "id": "control-center",
+  "meta": {
+    "label": "Control Center",
+    "icon": "tune",
+    "description": "Customizable 8-column quick settings grid with lazy subpage stack",
+    "defaultSection": "end"
+  },
+  "optional": {
+    "capabilities": [
+      "compositor",
+      "network",
+      "bluetooth",
+      "audio",
+      "battery",
+      "night-light",
+      "session",
+      "notifications",
+      "input-mode"
+    ]
+  }
+}

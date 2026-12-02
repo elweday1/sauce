@@ -1,0 +1,779 @@
+/* ============================================================================
+   STANDALONE NOTIFICATIONS MODULE CSS (src/modules/notifications/style.css)
+   Popups, history center, grouped stacks, countdown timer hairlines, and sleek
+   compact top-bar notification pill matching docs/themes.png.
+   100% GTK 4.22.5 valid, ZERO `outline: none`.
+   ============================================================================ */
+
+window.shell-notif-popups-window,
+window.shell-notif-center-window {
+	background-color: transparent;
+	background-image: none;
+	border: none;
+	box-shadow: none;
+	color: var(--shell-fg);
+	font-family: var(--shell-font);
+}
+
+.np-window-pad {
+	padding: 20px 22px 32px 28px;
+	background-color: transparent;
+}
+
+.np-standalone-shell {
+	padding: 14px;
+	border-radius: var(--shell-radius-popover);
+	background-color: var(--shell-glass-modal);
+	background-image: var(--shell-modal-sheen);
+	border: 1px solid var(--shell-border-strong);
+	box-shadow: var(--shell-shadow-modal);
+}
+
+/* === Compact Bar Notification Pill & Badges === */
+button.shell-pill.notif-bar-pill,
+menubutton.shell-pill.notif-bar-pill > button {
+	min-height: 29px;
+	padding: 0 8px;
+}
+
+button.shell-pill.notif-bar-pill.icon-only,
+menubutton.shell-pill.notif-bar-pill.icon-only > button {
+	min-width: 29px;
+	min-height: 29px;
+	padding: 0;
+}
+
+.notif-bell-badge {
+	min-width: 7px;
+	min-height: 7px;
+	border-radius: 999px;
+	background-color: var(--shell-danger);
+	border: 1px solid var(--shell-surface);
+}
+
+.notif-pill-count {
+	min-width: 15px;
+	min-height: 15px;
+	padding: 0 5px;
+	border-radius: 999px;
+	background-color: var(--shell-primary);
+	color: var(--shell-on-primary);
+	font-size: var(--shell-text-xs);
+	font-weight: 800;
+}
+
+.notif-pill-count.muted {
+	background-color: var(--shell-tint-3);
+	color: var(--shell-fg);
+}
+
+.notif-pill-mode-lbl {
+	font-size: var(--shell-text-xs);
+	font-weight: 700;
+	color: var(--shell-secondary);
+}
+
+/* === Popup Entrance, Swipe & Exit Motion === */
+.np-group-slot,
+.np-tail-slot,
+.np-overflow-pill {
+	transform: translateX(0px) scale(1);
+	opacity: 1;
+	transition:
+		transform 230ms cubic-bezier(0.16, 1, 0.3, 1),
+		opacity 190ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.np-group-slot.np-enter,
+.np-overflow-pill.np-enter {
+	transform: translateX(28px) scale(0.96);
+}
+
+.np-group-slot.closing,
+.np-tail-slot.closing {
+	transform: translateX(22px) scale(0.96);
+	opacity: 0;
+	transition:
+		transform 190ms cubic-bezier(0.4, 0, 1, 1),
+		opacity 160ms cubic-bezier(0.4, 0, 1, 1);
+}
+
+/* === Toast Popup Cards === */
+.np-card {
+	border-radius: var(--shell-radius-popover);
+	background-color: var(--shell-glass-modal);
+	background-image: var(--shell-modal-sheen);
+	border: 1px solid color-mix(in srgb, var(--shell-border-strong) 90%, var(--shell-tint-2));
+	box-shadow: var(--shell-shadow-popover);
+	transition:
+		border-color var(--shell-dur-med) cubic-bezier(0.2, 0, 0, 1),
+		border-radius var(--shell-dur-med) cubic-bezier(0.2, 0, 0, 1),
+		background-color var(--shell-dur-med) cubic-bezier(0.2, 0, 0, 1);
+}
+
+.np-card.group-first { border-radius: 17px 17px 7px 7px; }
+.np-card.group-mid { border-radius: 7px; }
+.np-card.group-last { border-radius: 7px 7px 17px 17px; }
+
+.np-card:hover {
+	border-color: color-mix(in srgb, var(--shell-secondary) 40%, var(--shell-border-strong));
+	box-shadow: 0 6px 16px rgba(0, 0, 0, 0.38), inset 0 1px 0 var(--shell-tint-4);
+}
+
+.np-card.swiping,
+.np-group-slot.swiping .np-card {
+	box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2), inset 0 1px 0 var(--shell-tint-3);
+}
+
+.np-card.critical {
+	border-color: color-mix(in srgb, var(--shell-error) 72%, transparent);
+	background-color: color-mix(in srgb, var(--shell-error) 10%, var(--shell-glass-modal));
+}
+
+.np-body-pad {
+	padding: 12px 14px 10px 14px;
+}
+
+button.np-card-hit,
+button.notif-card-hit,
+button.np-stack-peek-btn,
+button.np-overflow-hit {
+	padding: 0;
+	margin: 0;
+	min-width: 0;
+	min-height: 0;
+	border: none;
+	background-color: transparent;
+	background-image: none;
+	box-shadow: none;
+	color: inherit;
+	border-radius: 8px;
+}
+
+button.np-card-hit:hover,
+button.notif-card-hit:hover,
+button.np-stack-peek-btn:hover,
+button.np-overflow-hit:hover {
+	background-color: transparent;
+}
+
+.np-avatar {
+	min-width: 36px;
+	min-height: 36px;
+	padding: 0;
+	border-radius: 999px;
+	background-color: var(--shell-tint-2);
+	border: 1px solid var(--shell-border);
+	box-shadow: inset 0 1px 0 var(--shell-tint-2);
+}
+
+.np-avatar.tinted {
+	background-color: color-mix(in srgb, var(--shell-primary) 22%, var(--shell-tint-1));
+	border-color: color-mix(in srgb, var(--shell-secondary) 26%, var(--shell-tint-1));
+}
+
+.np-avatar.critical {
+	background-color: color-mix(in srgb, var(--shell-error) 24%, transparent);
+	border-color: color-mix(in srgb, var(--shell-error) 48%, transparent);
+}
+
+.np-monogram-letter {
+	color: var(--shell-secondary);
+	font-weight: 700;
+	font-size: var(--shell-text-lg);
+}
+
+.np-app {
+	font-size: var(--shell-text-sm);
+	font-weight: 600;
+	letter-spacing: 0.15px;
+	color: var(--shell-secondary);
+}
+
+.np-time {
+	font-size: var(--shell-text-xs);
+	color: var(--shell-fg-muted);
+	opacity: 0.85;
+}
+
+.np-urgent-pill {
+	font-size: var(--shell-text-xs);
+	font-weight: 800;
+	padding: 1px 6px;
+	border-radius: 999px;
+	background-color: var(--shell-danger-bg);
+	border: 1px solid color-mix(in srgb, var(--shell-danger) 48%, transparent);
+	color: var(--shell-danger);
+	letter-spacing: 0.4px;
+}
+
+.np-paused-pill {
+	font-size: var(--shell-text-xs);
+	font-weight: 700;
+	padding: 1px 6px;
+	border-radius: 999px;
+	background-color: var(--shell-pill-active-bg);
+	color: var(--shell-secondary);
+	letter-spacing: 0.3px;
+}
+
+.np-summary {
+	font-size: var(--shell-text-lg);
+	font-weight: 700;
+	color: var(--shell-fg);
+}
+
+.np-body {
+	font-size: var(--shell-text-md);
+	color: color-mix(in srgb, var(--shell-fg) 74%, var(--shell-fg-muted));
+}
+
+.np-thumb-drag {
+	border-radius: 10px;
+	border: 1px solid var(--shell-border);
+}
+
+button.np-stack-toggle {
+	min-height: 24px;
+	padding: 0 5px;
+	border-radius: 999px;
+	background-color: transparent;
+	background-image: none;
+	border: 1px solid transparent;
+	box-shadow: none;
+	color: var(--shell-fg-muted);
+	transition: background-color 120ms ease, color 120ms ease;
+}
+
+button.np-stack-toggle:hover {
+	background-color: var(--shell-tint-2);
+	color: var(--shell-fg);
+}
+
+.np-stack-badge,
+.notif-expand-indicator {
+	padding: 0 2px;
+}
+
+.np-count-pill,
+.notif-count-pill {
+	padding: 1px 6px;
+	border-radius: 999px;
+	background-color: color-mix(in srgb, var(--shell-primary) 26%, transparent);
+	color: var(--shell-secondary);
+	font-size: var(--shell-text-xs);
+	font-weight: 700;
+	transition: background-color 180ms ease, color 180ms ease;
+}
+
+.np-count-pill.expanded,
+.notif-count-pill.expanded {
+	background-color: var(--shell-primary);
+	color: var(--shell-on-primary);
+}
+
+.np-chevron,
+.notif-chevron {
+	color: var(--shell-fg-muted);
+	transform: rotate(0deg);
+	transition: transform 220ms cubic-bezier(0.16, 1, 0.3, 1), color 160ms ease;
+}
+
+.np-chevron.expanded,
+.notif-chevron.expanded {
+	color: var(--shell-secondary);
+	transform: rotate(180deg);
+}
+
+.np-card.interactive:hover .np-chevron,
+.notif-card.interactive:hover .notif-chevron {
+	color: var(--shell-fg);
+}
+
+button.np-close-btn {
+	min-width: 24px;
+	min-height: 24px;
+	padding: 0;
+	border-radius: 999px;
+	background-color: transparent;
+	background-image: none;
+	border: 1px solid transparent;
+	box-shadow: none;
+	color: var(--shell-fg-muted);
+	opacity: 0.74;
+	transition:
+		background-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
+		color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
+		opacity var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
+		transform 95ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.np-card:hover button.np-close-btn,
+.np-overflow-pill:hover button.np-close-btn {
+	opacity: 0.96;
+	background-color: var(--shell-tint-1);
+}
+
+button.np-close-btn:hover {
+	opacity: 1;
+	background-color: var(--shell-tint-3);
+	color: var(--shell-fg);
+}
+
+button.np-close-btn:active {
+	transform: scale(0.9);
+}
+
+/* Layered Frosted-Glass Stacked Deck Peek Strips */
+.np-stack-peek,
+.notif-stack-peek {
+	min-height: 7px;
+	margin: 0 12px;
+	border-radius: 0 0 12px 12px;
+	background-color: color-mix(in srgb, var(--shell-surface-variant) 72%, var(--shell-tint-1));
+	border-left: 1px solid color-mix(in srgb, var(--shell-border-strong) 82%, transparent);
+	border-right: 1px solid color-mix(in srgb, var(--shell-border-strong) 82%, transparent);
+	border-bottom: 1px solid color-mix(in srgb, var(--shell-border-strong) 82%, transparent);
+	transition: background-color 160ms ease, border-color 160ms ease;
+}
+
+.np-stack-peek-2,
+.notif-stack-peek-2 {
+	min-height: 5px;
+	margin: 0 24px;
+	border-radius: 0 0 10px 10px;
+	background-color: color-mix(in srgb, var(--shell-surface-variant) 46%, var(--shell-tint-1));
+	border-left: 1px solid color-mix(in srgb, var(--shell-border) 78%, transparent);
+	border-right: 1px solid color-mix(in srgb, var(--shell-border) 78%, transparent);
+	border-bottom: 1px solid color-mix(in srgb, var(--shell-border) 78%, transparent);
+}
+
+.np-group-slot:hover .np-stack-peek,
+.notif-group-wrap:hover .notif-stack-peek {
+	background-color: color-mix(in srgb, var(--shell-card-hover) 84%, var(--shell-tint-1));
+	border-color: color-mix(in srgb, var(--shell-secondary) 30%, var(--shell-border-strong));
+}
+
+.np-overflow-pill {
+	padding: 7px 9px 7px 14px;
+	border-radius: 999px;
+	background-color: var(--shell-glass-modal);
+	background-image: var(--shell-modal-sheen);
+	border: 1px solid color-mix(in srgb, var(--shell-border-strong) 90%, var(--shell-tint-1));
+	box-shadow: 0 5px 14px rgba(0, 0, 0, 0.28), inset 0 1px 0 var(--shell-tint-3);
+	transition:
+		border-color 160ms cubic-bezier(0.2, 0, 0, 1),
+		background-color 160ms cubic-bezier(0.2, 0, 0, 1),
+		transform 230ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.np-overflow-pill:hover {
+	border-color: color-mix(in srgb, var(--shell-secondary) 44%, var(--shell-border-strong));
+}
+
+.np-overflow-label {
+	font-size: var(--shell-text-sm);
+	font-weight: 600;
+	color: var(--shell-fg);
+}
+
+.np-overflow-arrow {
+	color: var(--shell-fg-muted);
+	opacity: 0.72;
+	transition: opacity 140ms ease, color 140ms ease;
+}
+
+.np-overflow-pill:hover .np-overflow-arrow {
+	opacity: 1;
+	color: var(--shell-secondary);
+}
+
+/* === Countdown Timer Hairline, Progress, Reply & Actions === */
+progressbar.np-timer-bar {
+	margin: 0 16px 5px 16px;
+	min-height: 2.5px;
+}
+
+progressbar.np-timer-bar trough {
+	min-height: 2.5px;
+	border-radius: var(--shell-radius-track);
+	background-color: var(--shell-trough-bg);
+	border: none;
+}
+
+progressbar.np-timer-bar progress {
+	min-height: 2.5px;
+	border-radius: var(--shell-radius-track);
+	background-image: linear-gradient(90deg, var(--shell-primary), var(--shell-secondary));
+	border: none;
+	opacity: 0.65;
+	transition: opacity 160ms ease;
+}
+
+progressbar.np-timer-bar.paused progress {
+	opacity: 0.96;
+}
+
+progressbar.np-timer-bar.critical progress {
+	background-image: none;
+	background-color: var(--shell-error);
+	opacity: 0.88;
+}
+
+progressbar.np-value-bar {
+	min-height: 5px;
+}
+
+progressbar.np-value-bar trough {
+	min-height: 5px;
+	border-radius: var(--shell-radius-track);
+	background-color: var(--shell-trough-bg);
+}
+
+progressbar.np-value-bar progress {
+	min-height: 5px;
+	border-radius: var(--shell-radius-track);
+	background-image: linear-gradient(90deg, var(--shell-primary), var(--shell-secondary));
+}
+
+.np-reply-row,
+.notif-reply-row {
+	margin-top: 3px;
+}
+
+entry.np-reply-input,
+entry.notif-reply-input {
+	min-height: 31px;
+	padding: 0 11px;
+	border-radius: 999px;
+	background-color: var(--shell-well-bg);
+	border: 1px solid var(--shell-border);
+	color: var(--shell-fg);
+	font-size: var(--shell-text-md);
+	transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+entry.np-reply-input:focus-within,
+entry.notif-reply-input:focus-within {
+	border-color: var(--shell-focus-ring);
+	outline: 2px solid var(--shell-focus-ring);
+	outline-offset: 1px;
+}
+
+button.np-reply-send,
+button.notif-reply-send {
+	min-width: 31px;
+	min-height: 31px;
+	padding: 0;
+	border-radius: 999px;
+	background-color: var(--shell-primary);
+	background-image: none;
+	border: none;
+	color: var(--shell-on-primary);
+	transition:
+		background-color var(--shell-dur-fast) ease,
+		transform 95ms cubic-bezier(0.2, 0, 0, 1),
+		opacity var(--shell-dur-fast) ease;
+}
+
+button.np-reply-send:hover,
+button.notif-reply-send:hover {
+	background-color: var(--shell-secondary);
+	color: var(--shell-on-secondary);
+}
+
+button.np-reply-send:active,
+button.notif-reply-send:active {
+	transform: scale(0.92);
+}
+
+button.np-reply-send:disabled,
+button.notif-reply-send:disabled {
+	opacity: 0.4;
+}
+
+button.np-action-btn,
+button.notif-action-btn {
+	min-height: 28px;
+	min-width: 0;
+	padding: 0 11px;
+	border-radius: 999px;
+	background-color: var(--shell-tint-2);
+	background-image: none;
+	border: 1px solid var(--shell-tint-2);
+	color: var(--shell-fg);
+	font-size: var(--shell-text-sm);
+	font-weight: 600;
+	transition:
+		background-color 140ms cubic-bezier(0.2, 0, 0, 1),
+		border-color 140ms cubic-bezier(0.2, 0, 0, 1),
+		color 140ms ease,
+		transform 95ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+button.np-action-btn:hover,
+button.notif-action-btn:hover {
+	background-color: color-mix(in srgb, var(--shell-primary) 40%, transparent);
+	border-color: color-mix(in srgb, var(--shell-secondary) 48%, transparent);
+	color: var(--shell-fg);
+}
+
+button.np-action-btn:active,
+button.notif-action-btn:active {
+	transform: scale(0.96);
+}
+
+button.notif-action-btn.muted {
+	background-color: transparent;
+	border-color: transparent;
+	color: var(--shell-fg-muted);
+}
+
+button.notif-action-btn.muted:hover {
+	background-color: var(--shell-tint-2);
+	color: var(--shell-fg);
+}
+
+/* === History Center Cards & Controls === */
+.notif-card {
+	background-color: var(--shell-card-bg);
+	border: 1px solid var(--shell-border);
+	border-radius: 6px;
+	padding: 11px 12px;
+	box-shadow: inset 0 1px 0 var(--shell-tint-1);
+	transition:
+		background-color 150ms cubic-bezier(0.2, 0, 0, 1),
+		border-color 150ms cubic-bezier(0.2, 0, 0, 1),
+		border-radius 200ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.notif-card.single { border-radius: 14px; }
+.notif-card.group-first { border-radius: 14px 14px 5px 5px; }
+.notif-card.group-mid { border-radius: 5px; }
+.notif-card.group-last { border-radius: 5px 5px 14px 14px; }
+
+.notif-card:hover {
+	background-color: var(--shell-card-hover);
+	border-color: var(--shell-tint-3);
+}
+
+.notif-card.interactive:active {
+	background-color: color-mix(in srgb, var(--shell-primary) 16%, var(--shell-card-hover));
+}
+
+.notif-card.critical {
+	border-color: color-mix(in srgb, var(--shell-error) 56%, var(--shell-border));
+	background-color: color-mix(in srgb, var(--shell-error) 10%, var(--shell-card-bg));
+}
+
+.notif-group-wrap,
+.notif-item-wrap {
+	opacity: 1;
+	transform: scale(1);
+	transition:
+		opacity 170ms cubic-bezier(0.4, 0, 1, 1),
+		transform 180ms cubic-bezier(0.4, 0, 1, 1);
+}
+
+.notif-group-wrap.closing,
+.notif-item-wrap.closing {
+	opacity: 0;
+	transform: scale(0.97);
+}
+
+.notif-card button.notif-dismiss {
+	opacity: 0.74;
+	transition:
+		opacity var(--shell-dur-fast) ease,
+		background-color var(--shell-dur-fast) ease,
+		transform 95ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.notif-card:hover button.notif-dismiss {
+	opacity: 1;
+}
+
+.notif-critical-bar {
+	min-width: 3px;
+	border-radius: 999px;
+	background-color: var(--shell-error);
+}
+
+.notif-avatar {
+	min-width: 34px;
+	min-height: 34px;
+	padding: 0;
+	border-radius: 999px;
+	background-color: var(--shell-tint-2);
+	border: 1px solid var(--shell-tint-2);
+}
+
+.notif-avatar.monogram {
+	background-color: color-mix(in srgb, var(--shell-primary) 26%, transparent);
+	border-color: color-mix(in srgb, var(--shell-secondary) 28%, transparent);
+}
+
+.notif-monogram-letter {
+	color: var(--shell-secondary);
+	font-weight: 700;
+	font-size: var(--shell-text-lg);
+}
+
+.notif-app {
+	font-size: var(--shell-text-sm);
+	font-weight: 700;
+	color: var(--shell-secondary);
+}
+
+.notif-summary {
+	font-weight: 600;
+	font-size: var(--shell-text-md);
+	color: var(--shell-fg);
+}
+
+.notif-body {
+	font-size: var(--shell-text-sm);
+	color: var(--shell-fg-muted);
+}
+
+.notif-empty {
+	padding: 36px 18px;
+}
+
+.notif-group-header {
+	padding: 2px 4px 4px 6px;
+}
+
+.notif-group-title {
+	font-size: var(--shell-text-md);
+	font-weight: 700;
+	color: var(--shell-secondary);
+}
+
+.notif-group-footer {
+	padding: 6px 10px;
+}
+
+button.notif-more-btn {
+	padding: 2px 4px;
+	min-height: 24px;
+	border-radius: 8px;
+	background-color: transparent;
+	background-image: none;
+	border: none;
+	box-shadow: none;
+	transition: background-color 140ms ease;
+}
+
+button.notif-more-btn:hover {
+	background-color: var(--shell-tint-2);
+}
+
+button.notif-footer-btn {
+	min-width: 38px;
+	min-height: 38px;
+	padding: 0;
+	border-radius: 999px;
+	background-color: var(--shell-card-bg);
+	background-image: none;
+	border: 1px solid var(--shell-border);
+	color: var(--shell-fg);
+	transition: background-color 140ms ease, border-color 140ms ease, transform 95ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+button.notif-footer-btn:hover {
+	background-color: var(--shell-card-hover);
+}
+
+button.notif-footer-btn:active {
+	transform: scale(0.97);
+}
+
+button.notif-footer-btn.active {
+	background-color: color-mix(in srgb, var(--shell-primary) 34%, transparent);
+	border-color: color-mix(in srgb, var(--shell-secondary) 42%, transparent);
+	color: var(--shell-secondary);
+}
+
+button.notif-clear-btn {
+	min-height: 38px;
+	padding: 0 14px;
+	border-radius: 999px;
+	background-color: color-mix(in srgb, var(--shell-primary) 28%, transparent);
+	background-image: none;
+	border: 1px solid color-mix(in srgb, var(--shell-secondary) 22%, transparent);
+	color: var(--shell-fg);
+	font-weight: 600;
+	font-size: var(--shell-text-md);
+	transition: background-color 140ms ease, transform 95ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+button.notif-clear-btn:hover {
+	background-color: color-mix(in srgb, var(--shell-primary) 44%, transparent);
+}
+
+button.notif-clear-btn:active {
+	transform: scale(0.97);
+}
+
+button.notif-clear-btn:disabled {
+	opacity: 0.42;
+}
+
+.notif-dnd-banner {
+	background-color: color-mix(in srgb, var(--shell-primary) 18%, var(--shell-card-bg));
+	border-color: color-mix(in srgb, var(--shell-secondary) 36%, var(--shell-border));
+	padding: 9px 11px;
+}
+
+button.np-mini-btn {
+	min-width: 26px;
+	min-height: 26px;
+	background-color: transparent;
+	border-color: transparent;
+}
+
+button.np-mini-btn:hover {
+	background-color: var(--shell-tint-2);
+}
+
+/* Tablet touch targets (>= 44px) */
+.tablet-mode button.np-close-btn,
+.tablet-mode button.np-reply-send,
+.tablet-mode button.np-stack-toggle,
+.tablet-mode button.np-mini-btn {
+	min-width: 44px;
+	min-height: 44px;
+}
+
+.tablet-mode button.np-action-btn,
+.tablet-mode entry.np-reply-input {
+	min-height: 44px;
+}
+
+/* Depth-scaled notification stack that unfurls smoothly on hover */
+.np-group-slot {
+	transition:
+		transform 240ms cubic-bezier(0.22, 1, 0.36, 1),
+		opacity 200ms ease;
+}
+
+.np-window-pad:not(.np-stack-unfurled) .np-group-slot.np-depth-1:not(.swiping) {
+	transform: translateY(-6px) scale(0.965);
+	opacity: 0.92;
+}
+
+.np-window-pad:not(.np-stack-unfurled) .np-group-slot.np-depth-2:not(.swiping) {
+	transform: translateY(-14px) scale(0.93);
+	opacity: 0.82;
+}
+
+.reduce-motion .np-group-slot,
+.reduce-motion .np-tail-slot,
+.reduce-motion .np-overflow-pill,
+.reduce-motion .notif-group-wrap,
+.reduce-motion .notif-item-wrap {
+	transition: none;
+	transform: none;
+	opacity: 1;
+}

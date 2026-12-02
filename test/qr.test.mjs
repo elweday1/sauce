@@ -16,7 +16,7 @@ async function loadTsModule(entryPath) {
 }
 
 test('9. Pure-TS QR encoder builds valid ISO-18004 matrices and escapes Wi-Fi payloads', async () => {
-	const { generateQrMatrix, buildWifiQrString } = await loadTsModule('src/lib/qr.ts');
+	const { generateQrMatrix, buildWifiQrString } = await loadTsModule('src/ui/lib/qr.ts');
 
 	const payload = buildWifiQrString('Glide_Resident', 'My;Pass:Word', 'WPA2');
 	assert.equal(payload, 'WIFI:T:WPA;S:Glide_Resident;P:My\\;Pass\\:Word;;');

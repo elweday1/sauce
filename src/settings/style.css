@@ -1,0 +1,446 @@
+/* ============================================================================
+   Android 15/16 Material 3 Expressive + Liquid Glass Settings Window
+   Uses strictly real design tokens from src/styles/tokens.css & glass.css.
+   ============================================================================ */
+
+window.shell-settings-window {
+	background-color: var(--shell-bg);
+	color: var(--shell-fg);
+	border-radius: var(--shell-radius-modal);
+	border: 1px solid var(--shell-border-strong);
+	box-shadow: var(--shell-shadow-modal);
+}
+
+.m3-settings-shell {
+	background-color: transparent;
+}
+
+/* === Left Navigation Rail === */
+.m3-settings-rail {
+	background-color: var(--shell-surface);
+	border-right: 1px solid var(--shell-border);
+	padding: 18px 12px 16px 12px;
+}
+
+.m3-rail-header {
+	padding: 2px 6px 12px 8px;
+}
+
+.m3-rail-title {
+	font-size: calc(var(--shell-font-size) * 1.55);
+	font-weight: 700;
+	color: var(--shell-fg);
+}
+
+.m3-rail-search {
+	min-height: 40px;
+	border-radius: 999px;
+	padding: 0 14px;
+	background-color: var(--shell-card-bg);
+	border: 1px solid var(--shell-border);
+	color: var(--shell-fg);
+	box-shadow: inset 0 1px 0 var(--shell-tint-1);
+	margin-bottom: 12px;
+	transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.m3-rail-search:focus-within {
+	background-color: var(--shell-card-hover);
+	border-color: var(--shell-secondary);
+}
+
+.m3-cat-heading {
+	font-size: var(--shell-text-xs);
+	font-weight: 700;
+	letter-spacing: 0.6px;
+	color: var(--shell-fg-muted);
+	padding: 12px 10px 6px 10px;
+}
+
+/* === Subtle Material 3 Tonal Category Badges (soft hints of color) === */
+.m3-cat-badge {
+	min-width: 34px;
+	min-height: 34px;
+	border-radius: 999px;
+	padding: 0;
+	border: 1px solid transparent;
+}
+
+.m3-cat-badge-lg {
+	min-width: 44px;
+	min-height: 44px;
+	border-radius: 999px;
+	padding: 0;
+	border: 1px solid transparent;
+}
+
+.m3-cat-blue {
+	background-color: color-mix(in srgb, var(--shell-info) 16%, transparent);
+	border-color: color-mix(in srgb, var(--shell-info) 32%, transparent);
+	color: var(--shell-info);
+}
+.m3-cat-violet {
+	background-color: color-mix(in srgb, var(--shell-cap-lens) 16%, transparent);
+	border-color: color-mix(in srgb, var(--shell-cap-lens) 32%, transparent);
+	color: var(--shell-cap-lens);
+}
+.m3-cat-teal {
+	background-color: color-mix(in srgb, var(--shell-cap-ocr) 16%, transparent);
+	border-color: color-mix(in srgb, var(--shell-cap-ocr) 32%, transparent);
+	color: var(--shell-cap-ocr);
+}
+.m3-cat-amber {
+	background-color: color-mix(in srgb, var(--shell-warn) 16%, transparent);
+	border-color: color-mix(in srgb, var(--shell-warn) 32%, transparent);
+	color: var(--shell-warn);
+}
+.m3-cat-green {
+	background-color: color-mix(in srgb, var(--shell-success) 16%, transparent);
+	border-color: color-mix(in srgb, var(--shell-success) 32%, transparent);
+	color: var(--shell-success);
+}
+.m3-cat-indigo {
+	background-color: color-mix(in srgb, var(--shell-primary) 18%, transparent);
+	border-color: color-mix(in srgb, var(--shell-secondary) 32%, transparent);
+	color: var(--shell-secondary);
+}
+.m3-cat-slate {
+	background-color: var(--shell-tint-2);
+	border-color: var(--shell-border-strong);
+	color: var(--shell-fg-muted);
+}
+
+/* === Sidebar Navigation Items (Material 3 Pill Indicator) === */
+.m3-rail-group {
+	margin-bottom: 4px;
+}
+
+button.m3-nav-item {
+	background-color: transparent;
+	border: 1px solid transparent;
+	border-radius: 16px;
+	padding: 9px 11px;
+	transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+button.m3-nav-item:hover {
+	background-color: var(--shell-card-bg);
+}
+
+button.m3-nav-item.active {
+	background-color: var(--shell-pill-active-bg);
+	border-color: var(--shell-border-strong);
+	box-shadow: inset 0 1px 0 var(--shell-tint-3);
+}
+
+.m3-nav-title {
+	font-size: var(--shell-text-md);
+	font-weight: 600;
+	color: var(--shell-fg);
+}
+
+.m3-nav-sub {
+	font-size: var(--shell-text-xs);
+	color: var(--shell-fg-muted);
+}
+
+/* === Right Detail Pane === */
+.m3-detail-scroll {
+	background-color: transparent;
+}
+
+.m3-detail-body {
+	padding: 20px 24px 32px 24px;
+}
+
+window.shell-settings-window.compact .m3-settings-rail {
+	border-right: none;
+	padding: 14px 12px 16px 12px;
+}
+
+window.shell-settings-window.compact .m3-detail-body {
+	padding: 14px 14px 24px 14px;
+}
+
+.m3-segmented-flow {
+	padding-top: 2px;
+}
+
+button.m3-seg-chip {
+	background-color: var(--shell-well-bg);
+	border: 1px solid var(--shell-border);
+	padding: 6px 12px;
+}
+
+.m3-detail-topbar {
+	margin-bottom: 6px;
+}
+
+button.m3-win-close {
+	min-width: 32px;
+	min-height: 32px;
+	padding: 0;
+	border-radius: 999px;
+	background-color: var(--shell-pill-bg);
+	border: 1px solid var(--shell-border);
+	color: var(--shell-fg-muted);
+	transition: background-color 130ms ease, color 130ms ease;
+}
+
+button.m3-win-close:hover {
+	background-color: var(--shell-danger-bg);
+	color: var(--shell-danger);
+	border-color: var(--shell-danger);
+}
+
+.m3-page-hero {
+	padding: 4px 4px 18px 4px;
+	margin-bottom: 6px;
+	border-bottom: 1px solid var(--shell-border);
+}
+
+.m3-page-crumb {
+	font-size: var(--shell-text-xs);
+	font-weight: 700;
+	letter-spacing: 0.5px;
+	color: var(--shell-secondary);
+}
+
+.m3-page-title {
+	font-size: calc(var(--shell-font-size) * 1.85);
+	font-weight: 700;
+	color: var(--shell-fg);
+}
+
+.m3-page-desc {
+	font-size: var(--shell-text-sm);
+	color: var(--shell-fg-muted);
+}
+
+/* === Android 16 Material 3 Expressive Segmented Preference Cards === */
+.m3-group-section {
+	margin-top: 6px;
+	margin-bottom: 4px;
+}
+
+.m3-group-title {
+	font-size: var(--shell-text-xs);
+	font-weight: 700;
+	letter-spacing: 0.55px;
+	color: var(--shell-secondary);
+	padding: 4px 12px 7px 12px;
+}
+
+.m3-pref-row {
+	background-color: var(--shell-card-bg);
+	border: 1px solid var(--shell-border);
+	box-shadow: inset 0 1px 0 var(--shell-tint-1);
+	padding: 14px 18px;
+	transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.m3-pref-row:hover {
+	background-color: var(--shell-card-hover);
+}
+
+.m3-pref-row.pos-single {
+	border-radius: 20px;
+}
+
+.m3-pref-row.pos-first {
+	border-radius: 20px 20px 5px 5px;
+}
+
+.m3-pref-row.pos-middle {
+	border-radius: 5px;
+}
+
+.m3-pref-row.pos-last {
+	border-radius: 5px 5px 20px 20px;
+}
+
+.m3-pref-row.highlighted {
+	border-color: var(--shell-secondary);
+	background-color: var(--shell-pill-active-bg);
+}
+
+.m3-pref-icon-well {
+	min-width: 32px;
+	min-height: 32px;
+	border-radius: 10px;
+	background-color: var(--shell-tint-1);
+	color: var(--shell-fg-subtle);
+}
+
+.m3-pref-title {
+	font-size: var(--shell-text-md);
+	font-weight: 600;
+	color: var(--shell-fg);
+}
+
+.m3-pref-desc {
+	font-size: var(--shell-text-xs);
+	color: var(--shell-fg-muted);
+}
+
+.m3-pref-value {
+	font-family: var(--shell-mono-font);
+	font-size: var(--shell-text-sm);
+	font-weight: 600;
+	color: var(--shell-secondary);
+	background-color: var(--shell-well-bg);
+	border: 1px solid var(--shell-border);
+	border-radius: 999px;
+	padding: 3px 10px;
+	min-width: 44px;
+}
+
+/* === Custom Panel Container Card === */
+.m3-pane-card {
+	background-color: var(--shell-card-bg);
+	border: 1px solid var(--shell-border);
+	border-radius: 20px;
+	box-shadow: inset 0 1px 0 var(--shell-tint-2);
+	padding: 18px 20px;
+}
+
+/* === Material 3 Controls Inside Settings === */
+window.shell-settings-window switch {
+	min-width: 48px;
+	min-height: 28px;
+	border-radius: 999px;
+	background-color: var(--shell-trough-bg);
+	border: 1px solid var(--shell-border-strong);
+	transition: background-color 160ms ease, border-color 160ms ease;
+}
+
+window.shell-settings-window switch:checked {
+	background-color: var(--shell-primary);
+	border-color: var(--shell-secondary);
+}
+
+window.shell-settings-window switch slider {
+	min-width: 22px;
+	min-height: 22px;
+	margin: 2px;
+	border-radius: 999px;
+	background-color: #ffffff;
+	box-shadow: 0 1px 4px rgba(0, 0, 0, 0.32);
+}
+
+.m3-segmented {
+	background-color: var(--shell-well-bg);
+	border: 1px solid var(--shell-border);
+	border-radius: 999px;
+	padding: 3px;
+}
+
+button.m3-seg-btn {
+	background-color: transparent;
+	border: 1px solid transparent;
+	border-radius: 999px;
+	padding: 5px 12px;
+	min-height: 28px;
+	color: var(--shell-fg-muted);
+	font-size: var(--shell-text-xs);
+	font-weight: 600;
+	transition: background-color 140ms ease, color 140ms ease;
+}
+
+button.m3-seg-btn:hover {
+	color: var(--shell-fg);
+	background-color: var(--shell-tint-1);
+}
+
+button.m3-seg-btn.active {
+	background-color: var(--shell-pill-active-bg);
+	border-color: var(--shell-border-strong);
+	color: var(--shell-fg);
+	box-shadow: inset 0 1px 0 var(--shell-tint-3);
+}
+
+entry.m3-entry {
+	min-height: 36px;
+	border-radius: 12px;
+	padding: 0 12px;
+	background-color: var(--shell-well-bg);
+	border: 1px solid var(--shell-border);
+	color: var(--shell-fg);
+}
+
+entry.m3-entry:focus-within {
+	border-color: var(--shell-secondary);
+}
+
+button.m3-reset-btn {
+	min-width: 30px;
+	min-height: 30px;
+	padding: 0;
+	border-radius: 999px;
+	background-color: var(--shell-pill-bg);
+	border: 1px solid var(--shell-border);
+	color: var(--shell-fg-muted);
+	transition: background-color 130ms ease, color 130ms ease;
+}
+
+button.m3-reset-btn:hover {
+	background-color: var(--shell-pill-hover-bg);
+	color: var(--shell-fg);
+}
+
+button.m3-swatch-btn {
+	min-width: 28px;
+	min-height: 28px;
+	padding: 0;
+	border-radius: 999px;
+	border: 2px solid transparent;
+	box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 1px 4px rgba(0, 0, 0, 0.25);
+	transition: border-color 130ms ease;
+}
+
+button.m3-swatch-btn.active {
+	border-color: var(--shell-fg);
+}
+
+.m3-source-pill {
+	font-size: var(--shell-text-xs);
+	font-weight: 600;
+	padding: 2px 8px;
+	border-radius: 999px;
+	background-color: var(--shell-well-bg);
+	border: 1px solid var(--shell-border);
+	color: var(--shell-fg-muted);
+}
+
+.m3-empty-state {
+	padding: 40px 24px;
+	color: var(--shell-fg-muted);
+}
+
+.tablet-mode button.m3-nav-item,
+.tablet-mode button.m3-reset-btn,
+.tablet-mode button.m3-seg-btn,
+.tablet-mode button.m3-win-close {
+	min-height: 44px;
+}
+
+.tablet-mode button.m3-reset-btn,
+.tablet-mode button.m3-win-close {
+	min-width: 44px;
+}
+
+.reduce-motion .m3-rail-search,
+.reduce-motion button.m3-nav-item,
+.reduce-motion .m3-pref-row,
+.reduce-motion button.m3-seg-btn,
+.reduce-motion button.m3-reset-btn,
+.reduce-motion button.m3-win-close,
+.reduce-motion button.m3-swatch-btn,
+.reduce-motion window.shell-settings-window switch {
+	transition: none;
+}
+
+.high-contrast button.m3-nav-item.active,
+.high-contrast button.m3-seg-btn.active {
+	border: 2px solid var(--shell-primary);
+}

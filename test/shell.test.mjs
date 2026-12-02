@@ -4,6 +4,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import esbuild from 'esbuild';
 
+import { HostIpcRouter } from '../src/host/ipc-router.ts';
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 
@@ -21,13 +23,15 @@ async function loadTsModule(relPath) {
 			{
 				name: 'stub-svelte-gjs',
 				setup(build) {
-					build.onResolve({ filter: /^svelte-gjs$/ }, () => ({
+					build.onResolve({ filter: /^(?:svelte-gjs|#gtk)$/ }, () => ({
 						path: 'svelte-gjs-stub',
 						namespace: 'stub'
 					}));
 					build.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({
 						contents: `
 							export const getGI = () => null;
+							export const getCacheDir = () => '/tmp';
+							export const getStateDir = () => '/tmp';
 							export const readFileText = () => null;
 							export const execAsync = async () => '';
 							export const copyToClipboard = () => {};
@@ -52,7 +56,7 @@ test('1. Shell lyrics engine (LRC, enhanced karaoke, BetterLyrics TTML, LyricsPl
 		prepareLyricGroups,
 		buildLyricsItems,
 		computePartFillRatio
-	} = await loadTsModule('src/shell/lib/lyrics.ts');
+	} = await loadTsModule('src/modules/applets/media/lyrics.ts');
 
 	const norm = normalizeTrackQuery({
 		title: 'J. Cole - Wet Dreamz (Official Music Video)',
@@ -119,7 +123,7 @@ test('1. Shell lyrics engine (LRC, enhanced karaoke, BetterLyrics TTML, LyricsPl
 
 test('2. Shell UPower battery history parsing & suspend gap segmentation', async () => {
 	const { parseGdbusHistoryOutput, segmentBatterySamples } = await loadTsModule(
-		'src/shell/lib/battery-history.ts'
+		'src/modules/applets/battery/battery-history.ts'
 	);
 
 	const samples = parseGdbusHistoryOutput(
@@ -132,50 +136,94 @@ test('2. Shell UPower battery history parsing & suspend gap segmentation', async
 	assert.equal(gaps.length, 1);
 });
 
-test('3. Shell IPC dispatcher routes commands, lists targets, and validates errors', async () => {
-	const { createIpcDispatcher } = await loadTsModule('src/ipc/dispatcher.ts');
+test('3. HostIpcRouter routes commands, preserves JSON-RPC ids, broadcasts pub-sub, and validates errors', async () => {
+	const router = new HostIpcRouter();
 
 	let volume = 50;
 	let locked = false;
 
-	const dispatcher = createIpcDispatcher({
-		shell: {
-			ping: () => 'pong'
+	const disposeAudio = router.registerTarget('audio', {
+		increment: (step = '5') => {
+			volume += Number(step);
+			return { volume };
 		},
-		audio: {
-			increment: (step = '5') => {
-				volume += Number(step);
-				return { volume };
-			},
-			status: () => ({ volume })
-		},
-		lock: {
-			lock: () => {
-				locked = true;
-				return { locked };
-			},
-			isLocked: () => locked
-		}
+		status: () => ({ volume })
 	});
 
-	const listed = dispatcher.list();
-	assert.deepEqual(Object.keys(listed), ['audio', 'lock', 'shell']);
+	router.registerTarget('lock', {
+		lock: () => {
+			locked = true;
+			return { locked };
+		},
+		status: () => ({ locked })
+	});
+
+	router.registerHostBuiltins({
+		status: () => ({ running: true, mode: 'desktop' }),
+		modules: () => ['audio', 'lock'],
+		reload: (id) => ({ reloaded: id }),
+		enable: (id) => ({ enabled: id }),
+		disable: (id) => ({ disabled: id }),
+		doctor: () => ({ ok: true, timestamp: '2026-01-01T00:00:00Z', summary: { ok: 1, warn: 0, fail: 0, info: 0 }, checks: [] })
+	});
+
+	const listed = router.listTargets();
+	assert.deepEqual(Object.keys(listed), ['audio', 'host', 'lock']);
 	assert.deepEqual(listed.audio, ['increment', 'status']);
+	assert.ok(listed.host.includes('doctor') && listed.host.includes('status'));
 
-	const ping = await dispatcher.dispatch({ target: 'shell', fn: 'ping' });
-	assert.deepEqual(ping, { ok: true, result: 'pong' });
+	const ping = await router.dispatch({ id: 'p1', op: 'ping' });
+	assert.deepEqual(ping, { id: 'p1', ok: true, result: { pong: true } });
 
-	const inc = await dispatcher.dispatch({ target: 'audio', fn: 'increment', args: ['12'] });
-	assert.deepEqual(inc, { ok: true, result: { volume: 62 } });
+	const inc = await router.dispatch({ id: 10, target: 'audio', fn: 'increment', args: ['12'] });
+	assert.deepEqual(inc, { id: 10, ok: true, result: { volume: 62 } });
 
-	const lockResp = await dispatcher.dispatch({ target: 'lock', fn: 'lock' });
-	assert.deepEqual(lockResp, { ok: true, result: { locked: true } });
+	// Dotted JSON-RPC method dispatch
+	const dotted = await router.dispatch({ id: 11, method: 'audio.status' });
+	assert.deepEqual(dotted, { id: 11, ok: true, result: { volume: 62 } });
 
-	const badTarget = await dispatcher.dispatch({ target: 'nope', fn: 'run' });
+	// Raw JSON string dispatch
+	const lockResp = await router.dispatch(JSON.stringify({ id: 12, target: 'lock', fn: 'lock' }));
+	assert.deepEqual(lockResp, { id: 12, ok: true, result: { locked: true } });
+
+	// Host builtin target
+	const hostStatus = await router.dispatch({ id: 13, target: 'host', fn: 'status' });
+	assert.deepEqual(hostStatus, { id: 13, ok: true, result: { running: true, mode: 'desktop' } });
+
+	// Pub-sub topic + wildcard subscription
+	const received = [];
+	const unsubExact = router.subscribe('audio:changed', (frame) => received.push(['exact', frame.event, frame.data]));
+	const unsubAll = router.subscribe('*', (frame) => received.push(['wild', frame.event, frame.data]));
+	const delivered = router.broadcast('audio:changed', { volume: 62 });
+	assert.equal(delivered, 2);
+	assert.deepEqual(received, [
+		['exact', 'audio:changed', { volume: 62 }],
+		['wild', 'audio:changed', { volume: 62 }]
+	]);
+	unsubExact();
+	unsubAll();
+
+	// Error handling & security policy
+	const badTarget = await router.dispatch({ id: 14, target: 'nope', fn: 'run' });
 	assert.equal(badTarget.ok, false);
-	assert.match(badTarget.error, /Unknown target/);
+	assert.equal(badTarget.id, 14);
+	assert.equal(badTarget.code, 'UNKNOWN_TARGET');
+	assert.match(badTarget.error, /Unknown IPC target/);
 
-	const badFn = await dispatcher.dispatch({ target: 'audio', fn: 'fly' });
+	const badFn = await router.dispatch({ id: 15, target: 'audio', fn: 'fly' });
 	assert.equal(badFn.ok, false);
-	assert.match(badFn.error, /Unknown function/);
+	assert.equal(badFn.code, 'UNKNOWN_METHOD');
+	assert.match(badFn.error, /Unknown method/);
+
+	const badJson = await router.dispatch('{not-json');
+	assert.equal(badJson.ok, false);
+	assert.equal(badJson.code, 'BAD_REQUEST');
+
+	const forbidden = await router.dispatch({ id: 16, target: 'lock', fn: 'unlock' });
+	assert.equal(forbidden.ok, false);
+	assert.equal(forbidden.code, 'FORBIDDEN');
+
+	// Disposer cleanly unregisters target
+	disposeAudio();
+	assert.equal(router.hasTarget('audio'), false);
 });

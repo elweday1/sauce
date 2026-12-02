@@ -1,0 +1,704 @@
+/* ============================================================================
+   SLEEK ANIMATED LOCKSCREEN MODULE CSS (src/modules/lock/style.css)
+   - Zero `@keyframes ... forwards` interference: pure VSync-gated CSS transitions
+     driven by `.phase-enter` -> `.phase-shown` -> `.phase-exit` after `map`.
+   - Architectural 13px unified segmented password input bar merging input field,
+     show/hide password, on-screen keyboard, and distinct primary unlock action.
+   - 100% GTK 4.22.5 valid, ZERO `outline: none`.
+   ============================================================================ */
+
+window.shell-lock-window,
+window.lock-window {
+	background-color: transparent;
+	background-image: none;
+	border: none;
+	box-shadow: none;
+	color: #ffffff;
+	font-family: var(--shell-font);
+}
+
+.lock-scrim,
+.lock-root {
+	background-image: none;
+	padding: 22px 28px;
+}
+
+/* ==================== VSYNC ENTER / SHOWN / EXIT CHOREOGRAPHY ==================== */
+
+.lock-backdrop-wrap {
+	opacity: 1;
+	transform: scale(1);
+	transition:
+		opacity 320ms cubic-bezier(0.2, 0, 0, 1) 0ms,
+		transform 420ms cubic-bezier(0.16, 1, 0.3, 1) 0ms;
+}
+
+.lock-topbar {
+	min-height: 36px;
+	opacity: 1;
+	transform: translateY(0px);
+	transition:
+		opacity 280ms cubic-bezier(0.2, 0, 0, 1) 70ms,
+		transform 340ms cubic-bezier(0.16, 1, 0.3, 1) 70ms;
+}
+
+.lock-hero-clock {
+	opacity: 1;
+	transform: translateY(0px) scale(1);
+	transition:
+		opacity 320ms cubic-bezier(0.2, 0, 0, 1) 35ms,
+		transform 400ms cubic-bezier(0.16, 1, 0.3, 1) 35ms;
+}
+
+.lock-auth-stack {
+	opacity: 1;
+	transform: translateY(0px) scale(1);
+	transition:
+		opacity 320ms cubic-bezier(0.2, 0, 0, 1) 85ms,
+		transform 420ms cubic-bezier(0.16, 1, 0.3, 1) 85ms;
+}
+
+.lock-a11y-card {
+	padding: 14px 16px;
+	border-radius: 14px;
+	background-color: rgba(16, 18, 26, 0.62);
+	background-image: var(--shell-modal-sheen);
+	border: 1px solid rgba(255, 255, 255, 0.16);
+	box-shadow: 0 24px 64px rgba(0, 0, 0, 0.48);
+	opacity: 1;
+	transform: translateY(0px) scale(1);
+	transition:
+		opacity 260ms cubic-bezier(0.2, 0, 0, 1) 0ms,
+		transform 320ms cubic-bezier(0.16, 1, 0.3, 1) 0ms;
+}
+
+.lock-media-card {
+	padding: 10px 13px;
+	border-radius: 14px;
+	background-color: rgba(14, 16, 22, 0.42);
+	background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.08) 0%, rgba(255, 255, 255, 0) 100%);
+	border: 1px solid rgba(255, 255, 255, 0.15);
+	box-shadow: 0 12px 32px rgba(0, 0, 0, 0.3);
+	opacity: 1;
+	transform: translateY(0px) scale(1);
+	transition:
+		opacity 300ms cubic-bezier(0.2, 0, 0, 1) 125ms,
+		transform 380ms cubic-bezier(0.16, 1, 0.3, 1) 125ms;
+}
+
+.lock-notifs-pill {
+	padding: 6px 14px;
+	border-radius: 11px;
+	background-color: rgba(14, 16, 22, 0.38);
+	background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.07) 0%, rgba(255, 255, 255, 0) 100%);
+	border: 1px solid rgba(255, 255, 255, 0.14);
+	box-shadow: 0 8px 22px rgba(0, 0, 0, 0.24);
+	opacity: 1;
+	transform: translateY(0px);
+	transition:
+		opacity 280ms cubic-bezier(0.2, 0, 0, 1) 150ms,
+		transform 360ms cubic-bezier(0.16, 1, 0.3, 1) 150ms;
+}
+
+.lock-bottombar {
+	padding-bottom: 2px;
+	opacity: 1;
+	transform: translateY(0px);
+	transition:
+		opacity 280ms cubic-bezier(0.2, 0, 0, 1) 105ms,
+		transform 340ms cubic-bezier(0.16, 1, 0.3, 1) 105ms;
+}
+
+/* Initial pre-entry frame (stage opacity is driven 0.01 -> 1.0 via VSync tick callback;
+   keeping non-zero alpha guarantees GTK4 uploads & transforms smoothly on frame 2!) */
+.lock-stage.phase-enter .lock-backdrop-wrap {
+	opacity: 1;
+	transform: scale(1.06);
+	transition: none;
+}
+
+.lock-stage.phase-enter .lock-topbar {
+	opacity: 0.01;
+	transform: translateY(-10px);
+	transition: none;
+}
+
+.lock-stage.phase-enter .lock-hero-clock {
+	opacity: 0.01;
+	transform: translateY(-22px) scale(0.96);
+	transition: none;
+}
+
+.lock-stage.phase-enter .lock-auth-stack,
+.lock-stage.phase-enter .lock-a11y-card {
+	opacity: 0.01;
+	transform: translateY(20px) scale(0.95);
+	transition: none;
+}
+
+.lock-stage.phase-enter .lock-media-card {
+	opacity: 0.01;
+	transform: translateY(24px) scale(0.96);
+	transition: none;
+}
+
+.lock-stage.phase-enter .lock-notifs-pill {
+	opacity: 0.01;
+	transform: translateY(16px);
+	transition: none;
+}
+
+.lock-stage.phase-enter .lock-bottombar {
+	opacity: 0.01;
+	transform: translateY(14px);
+	transition: none;
+}
+
+/* Crisp synchronized exit transition (unlock / preview dismiss) */
+.lock-stage.phase-exit .lock-backdrop-wrap {
+	opacity: 0;
+	transform: scale(1.045);
+	transition:
+		opacity 220ms cubic-bezier(0.4, 0, 1, 1) 0ms,
+		transform 230ms cubic-bezier(0.4, 0, 1, 1) 0ms;
+}
+
+.lock-stage.phase-exit .lock-topbar {
+	opacity: 0;
+	transform: translateY(-10px);
+	transition:
+		opacity 160ms ease-in 0ms,
+		transform 180ms ease-in 0ms;
+}
+
+.lock-stage.phase-exit .lock-hero-clock {
+	opacity: 0;
+	transform: translateY(-18px) scale(0.96);
+	transition:
+		opacity 180ms ease-in 0ms,
+		transform 200ms cubic-bezier(0.4, 0, 1, 1) 0ms;
+}
+
+.lock-stage.phase-exit .lock-auth-stack,
+.lock-stage.phase-exit .lock-a11y-card {
+	opacity: 0;
+	transform: translateY(14px) scale(0.95);
+	transition:
+		opacity 170ms ease-in 0ms,
+		transform 190ms cubic-bezier(0.4, 0, 1, 1) 0ms;
+}
+
+.lock-stage.phase-exit .lock-media-card {
+	opacity: 0;
+	transform: translateY(14px) scale(0.96);
+	transition:
+		opacity 150ms ease-in 0ms,
+		transform 170ms ease-in 0ms;
+}
+
+.lock-stage.phase-exit .lock-notifs-pill {
+	opacity: 0;
+	transform: translateY(10px);
+	transition:
+		opacity 140ms ease-in 0ms,
+		transform 160ms ease-in 0ms;
+}
+
+.lock-stage.phase-exit .lock-bottombar {
+	opacity: 0;
+	transform: translateY(12px);
+	transition:
+		opacity 160ms ease-in 0ms,
+		transform 180ms ease-in 0ms;
+}
+
+/* ==================== WHISPER TOP CHROME ==================== */
+
+.lock-pill {
+	min-height: 32px;
+	padding: 3px 12px;
+	border-radius: 10px;
+	background-color: rgba(14, 16, 22, 0.38);
+	background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.08) 0%, rgba(255, 255, 255, 0) 100%);
+	border: 1px solid rgba(255, 255, 255, 0.14);
+	box-shadow: 0 6px 20px rgba(0, 0, 0, 0.24);
+}
+
+.lock-pill.compact {
+	padding: 3px 10px;
+}
+
+.lock-status-pill {
+	padding: 3px 12px;
+}
+
+button.lock-circle-btn {
+	min-width: 34px;
+	min-height: 34px;
+	padding: 0;
+	border-radius: 10px;
+	background-color: rgba(14, 16, 22, 0.38);
+	background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.08) 0%, rgba(255, 255, 255, 0) 100%);
+	border: 1px solid rgba(255, 255, 255, 0.14);
+	color: rgba(255, 255, 255, 0.92);
+	box-shadow: 0 6px 20px rgba(0, 0, 0, 0.24);
+	transition:
+		background-color 140ms ease,
+		border-color 140ms ease,
+		transform 100ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+button.lock-circle-btn:hover,
+button.lock-circle-btn.active {
+	background-color: color-mix(in srgb, var(--shell-primary) 42%, rgba(14, 16, 22, 0.5));
+	border-color: color-mix(in srgb, var(--shell-secondary) 55%, transparent);
+	color: #ffffff;
+}
+
+button.lock-circle-btn:active {
+	transform: scale(0.94);
+}
+
+button.lock-preview-chip {
+	background-color: color-mix(in srgb, var(--shell-primary) 38%, rgba(14, 16, 22, 0.45));
+	border-color: color-mix(in srgb, var(--shell-secondary) 52%, transparent);
+	color: #ffffff;
+	transition: background-color 130ms ease;
+}
+
+button.lock-preview-chip:hover {
+	background-color: color-mix(in srgb, var(--shell-primary) 58%, rgba(14, 16, 22, 0.5));
+}
+
+.lock-preview-label {
+	font-size: var(--shell-text-sm);
+	font-weight: 700;
+	color: #ffffff;
+}
+
+.lock-pill-text {
+	font-size: var(--shell-text-sm);
+	font-weight: 700;
+	color: rgba(255, 255, 255, 0.95);
+}
+
+.lock-pill-sub {
+	font-size: var(--shell-text-sm);
+	font-weight: 600;
+	color: rgba(255, 255, 255, 0.84);
+}
+
+/* ==================== HERO CLOCK ==================== */
+
+.lock-clock {
+	font-size: calc(var(--shell-font-size) * 7.6);
+	font-weight: 700;
+	letter-spacing: -3px;
+	color: #ffffff;
+	text-shadow: 0 10px 36px rgba(0, 0, 0, 0.42);
+}
+
+.lock-date {
+	font-size: var(--shell-text-xl);
+	font-weight: 600;
+	letter-spacing: 0.2px;
+	color: rgba(255, 255, 255, 0.9);
+	text-shadow: 0 2px 14px rgba(0, 0, 0, 0.45);
+}
+
+/* ==================== BORDERLESS FLOATING IDENTITY ==================== */
+
+.lock-avatar {
+	min-width: 68px;
+	min-height: 68px;
+	border-radius: 999px;
+	background-color: rgba(18, 22, 32, 0.48);
+	background-image: linear-gradient(
+		135deg,
+		color-mix(in srgb, var(--shell-primary) 54%, rgba(20, 24, 34, 0.5)),
+		color-mix(in srgb, var(--shell-secondary) 28%, rgba(14, 18, 26, 0.5))
+	);
+	border: 1.5px solid rgba(255, 255, 255, 0.28);
+	box-shadow: 0 12px 32px rgba(0, 0, 0, 0.36);
+}
+
+.lock-avatar-img {
+	border-radius: 999px;
+	border: 1.5px solid rgba(255, 255, 255, 0.32);
+	box-shadow: 0 12px 32px rgba(0, 0, 0, 0.38);
+}
+
+.lock-avatar-text {
+	font-size: calc(var(--shell-font-size) * 1.85);
+	font-weight: 700;
+	color: #ffffff;
+}
+
+.lock-user-name {
+	font-size: var(--shell-text-xl);
+	font-weight: 700;
+	color: #ffffff;
+	text-shadow: 0 2px 14px rgba(0, 0, 0, 0.48);
+}
+
+button.lock-fprint-btn,
+button.lock-status-btn {
+	min-width: 28px;
+	min-height: 28px;
+	padding: 2px 6px;
+	border-radius: 999px;
+	background-color: transparent;
+	background-image: none;
+	border: 1px solid transparent;
+	box-shadow: none;
+	color: inherit;
+	transition: background-color 120ms ease;
+}
+
+button.lock-fprint-btn:hover,
+button.lock-status-btn:hover {
+	background-color: rgba(255, 255, 255, 0.14);
+}
+
+.lock-status-sub {
+	font-size: var(--shell-text-md);
+	font-weight: 600;
+	color: rgba(240, 244, 252, 0.88);
+	text-shadow: 0 1px 10px rgba(0, 0, 0, 0.5);
+}
+
+/* ==================== UNIFIED SEGMENTED PASSWORD INPUT BAR ==================== */
+
+.lock-auth-bar {
+	min-height: 46px;
+	padding: 0;
+	border-radius: 13px;
+	background-color: rgba(12, 15, 22, 0.54);
+	background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.08) 0%, rgba(255, 255, 255, 0.01) 100%);
+	border: 1px solid rgba(255, 255, 255, 0.22);
+	box-shadow:
+		0 14px 36px rgba(0, 0, 0, 0.36),
+		inset 0 1px 0 rgba(255, 255, 255, 0.14);
+	transition:
+		border-color 150ms ease,
+		background-color 150ms ease,
+		box-shadow 150ms ease;
+}
+
+.lock-auth-bar:focus-within {
+	background-color: rgba(10, 13, 20, 0.66);
+	border-color: var(--shell-focus-ring);
+	box-shadow:
+		0 14px 40px rgba(0, 0, 0, 0.44),
+		0 0 0 2px color-mix(in srgb, var(--shell-focus-ring) 42%, transparent);
+}
+
+.lock-auth-bar.has-error {
+	border-color: color-mix(in srgb, var(--shell-error) 82%, transparent);
+	box-shadow:
+		0 14px 36px rgba(0, 0, 0, 0.4),
+		0 0 0 2px color-mix(in srgb, var(--shell-error) 36%, transparent);
+}
+
+.lock-input-zone {
+	padding: 0 12px 0 14px;
+	border-radius: 12px 0 0 12px;
+	background-color: rgba(4, 6, 11, 0.26);
+}
+
+.lock-input-icon {
+	color: rgba(255, 255, 255, 0.52);
+}
+
+.lock-auth-bar:focus-within .lock-input-icon {
+	color: var(--shell-secondary);
+}
+
+entry.lock-entry.masked-shapes,
+entry.lock-entry.masked-shapes > text {
+	color: transparent;
+	caret-color: transparent;
+}
+
+entry.lock-entry,
+entry.lock-entry:focus,
+entry.lock-entry:focus-within {
+	min-height: 44px;
+	padding: 0 2px;
+	background-color: transparent;
+	background-image: none;
+	border: none;
+	box-shadow: none;
+	outline-color: transparent;
+	color: #ffffff;
+	font-size: var(--shell-text-lg);
+	caret-color: var(--shell-secondary);
+}
+
+.lock-auth-divider {
+	min-width: 1px;
+	background-color: rgba(255, 255, 255, 0.12);
+}
+
+button.lock-util-btn {
+	min-width: 40px;
+	min-height: 44px;
+	padding: 0;
+	border-radius: 0;
+	background-color: rgba(255, 255, 255, 0.03);
+	background-image: none;
+	border: none;
+	box-shadow: none;
+	color: rgba(255, 255, 255, 0.78);
+	transition:
+		background-color 130ms ease,
+		color 130ms ease;
+}
+
+button.lock-util-btn:hover {
+	background-color: rgba(255, 255, 255, 0.13);
+	color: #ffffff;
+}
+
+button.lock-util-btn:active {
+	background-color: rgba(255, 255, 255, 0.2);
+}
+
+button.lock-util-btn.active {
+	background-color: color-mix(in srgb, var(--shell-primary) 34%, rgba(255, 255, 255, 0.06));
+	color: #ffffff;
+}
+
+button.lock-submit-seg {
+	min-width: 50px;
+	min-height: 44px;
+	padding: 0;
+	border-radius: 0 12px 12px 0;
+	background-color: var(--shell-secondary);
+	background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.22) 0%, rgba(255, 255, 255, 0) 100%);
+	border: none;
+	border-left: 1px solid color-mix(in srgb, var(--shell-secondary) 65%, white);
+	box-shadow: none;
+	color: var(--shell-on-secondary);
+	transition:
+		background-color 130ms ease,
+		opacity 130ms ease;
+}
+
+button.lock-submit-seg:hover {
+	background-color: color-mix(in srgb, var(--shell-secondary) 86%, white);
+}
+
+button.lock-submit-seg:active {
+	opacity: 0.84;
+}
+
+.lock-error-pill {
+	padding: 6px 14px;
+	border-radius: 10px;
+	background-color: color-mix(in srgb, var(--shell-error) 32%, rgba(18, 12, 14, 0.55));
+	border: 1px solid color-mix(in srgb, var(--shell-error) 64%, transparent);
+	color: #ffb4b8;
+}
+
+.lock-error-text {
+	font-size: var(--shell-text-sm);
+	font-weight: 600;
+	color: #ffd6d8;
+}
+
+/* ==================== SLIM MEDIA CAPSULE & NOTIFICATION PILL ==================== */
+
+.lock-media-title {
+	font-size: var(--shell-text-md);
+	font-weight: 700;
+	color: #ffffff;
+}
+
+.lock-media-artist {
+	font-size: var(--shell-text-sm);
+	color: rgba(226, 232, 240, 0.78);
+}
+
+button.lock-media-btn {
+	min-width: 30px;
+	min-height: 30px;
+	padding: 0;
+	border-radius: 9px;
+	background-color: rgba(255, 255, 255, 0.11);
+	background-image: none;
+	border: none;
+	color: #ffffff;
+	transition:
+		background-color 120ms ease,
+		transform 95ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+button.lock-media-btn:hover {
+	background-color: rgba(255, 255, 255, 0.22);
+}
+
+button.lock-media-btn:active {
+	transform: scale(0.94);
+}
+
+button.lock-media-btn.primary {
+	background-color: var(--shell-secondary);
+	color: var(--shell-on-secondary);
+}
+
+progressbar.lock-media-progress trough {
+	min-height: 2.5px;
+	border-radius: var(--shell-radius-track);
+	background-color: rgba(255, 255, 255, 0.18);
+}
+
+progressbar.lock-media-progress progress {
+	min-height: 2.5px;
+	border-radius: var(--shell-radius-track);
+	background-image: linear-gradient(90deg, var(--shell-primary), var(--shell-secondary));
+}
+
+/* ==================== BOTTOM POWER DOCK ==================== */
+
+.lock-power-dock {
+	padding: 4px;
+	border-radius: 13px;
+	background-color: rgba(14, 16, 22, 0.38);
+	background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.08) 0%, rgba(255, 255, 255, 0) 100%);
+	border: 1px solid rgba(255, 255, 255, 0.14);
+	box-shadow: 0 8px 26px rgba(0, 0, 0, 0.28);
+}
+
+button.lock-power-btn {
+	min-height: 30px;
+	padding: 2px 13px;
+	border-radius: 9px;
+	background-color: transparent;
+	background-image: none;
+	border: 1px solid transparent;
+	color: rgba(255, 255, 255, 0.9);
+	font-size: var(--shell-text-sm);
+	font-weight: 600;
+	transition:
+		background-color 120ms ease,
+		border-color 120ms ease,
+		transform 95ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+button.lock-power-btn:hover {
+	background-color: rgba(255, 255, 255, 0.14);
+	color: #ffffff;
+}
+
+button.lock-power-btn:active {
+	transform: scale(0.96);
+}
+
+button.lock-power-btn.armed {
+	background-color: color-mix(in srgb, var(--shell-primary) 46%, transparent);
+	border-color: var(--shell-secondary);
+}
+
+button.lock-power-btn.danger:hover,
+button.lock-power-btn.danger.armed {
+	background-color: color-mix(in srgb, var(--shell-error) 42%, transparent);
+	border-color: color-mix(in srgb, var(--shell-error) 72%, transparent);
+	color: #ffffff;
+}
+
+.lock-confirm-pill {
+	padding: 6px 14px;
+	border-radius: 10px;
+	background-color: color-mix(in srgb, var(--shell-warning) 34%, rgba(16, 18, 26, 0.5));
+	border: 1px solid color-mix(in srgb, var(--shell-warning) 68%, transparent);
+	color: #ffffff;
+	font-size: var(--shell-text-sm);
+	font-weight: 600;
+}
+
+button.lock-kbd-btn {
+	background-color: rgba(14, 16, 22, 0.38);
+	background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.08) 0%, rgba(255, 255, 255, 0) 100%);
+	border: 1px solid rgba(255, 255, 255, 0.14);
+	color: #ffffff;
+	transition:
+		background-color 120ms ease,
+		border-color 120ms ease;
+}
+
+button.lock-kbd-btn:hover,
+button.lock-kbd-btn.active {
+	background-color: color-mix(in srgb, var(--shell-primary) 42%, rgba(14, 16, 22, 0.5));
+	border-color: color-mix(in srgb, var(--shell-secondary) 54%, transparent);
+}
+
+.lock-caps-badge {
+	padding: 2px 6px;
+	border-radius: 6px;
+	background-color: color-mix(in srgb, var(--shell-warning) 36%, transparent);
+	border: 1px solid color-mix(in srgb, var(--shell-warning) 65%, transparent);
+	color: #ffe7a8;
+	font-size: var(--shell-text-xs);
+	font-weight: 800;
+}
+
+@keyframes shell-dpms-blackout {
+	0% {
+		opacity: 0;
+	}
+	100% {
+		opacity: 0.96;
+	}
+}
+
+.lock-dpms-fade,
+button.lock-dpms-fade {
+	background-color: #000000;
+	background-image: none;
+	border: none;
+	border-radius: 0;
+	box-shadow: none;
+	animation: shell-dpms-blackout 1800ms ease-out forwards;
+}
+
+/* Tablet touch targets (>= 44px) */
+.tablet-mode button.lock-circle-btn,
+.tablet-mode button.lock-media-btn,
+.tablet-mode button.lock-util-btn,
+.tablet-mode button.lock-fprint-btn {
+	min-width: 44px;
+	min-height: 44px;
+}
+
+.tablet-mode button.lock-submit-seg {
+	min-width: 54px;
+	min-height: 44px;
+}
+
+.tablet-mode button.lock-power-btn,
+.tablet-mode button.lock-kbd-btn,
+.tablet-mode button.lock-preview-chip,
+.tablet-mode button.lock-status-btn,
+.tablet-mode .lock-notifs-pill,
+.tablet-mode .lock-pill {
+	min-height: 44px;
+}
+
+.tablet-mode button.lock-power-btn {
+	padding: 4px 16px;
+}
+
+/* Reduced motion compliance */
+.reduce-motion .lock-backdrop-wrap,
+.reduce-motion .lock-topbar,
+.reduce-motion .lock-hero-clock,
+.reduce-motion .lock-auth-stack,
+.reduce-motion .lock-a11y-card,
+.reduce-motion .lock-media-card,
+.reduce-motion .lock-notifs-pill,
+.reduce-motion .lock-bottombar {
+	animation: none;
+	transition: none;
+	transform: none;
+}

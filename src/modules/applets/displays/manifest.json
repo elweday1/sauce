@@ -1,0 +1,23 @@
+{
+  "id": "displays",
+  "meta": {
+    "label": "Displays",
+    "icon": "brightness_high",
+    "description": "Internal & DDC/CI brightness, ALS auto-brightness, Night Light & compositor output modes",
+    "defaultSpan": 4,
+    "defaultSection": "end"
+  },
+  "requires": {
+    "capabilities": ["brightness"]
+  },
+  "optional": {
+    "capabilities": ["compositor", "night-light", "input-mode"],
+    "binaries": [
+      {
+        "bin": "ddcutil",
+        "purpose": "external monitor DDC/CI brightness control over I2C",
+        "fallback": "External monitor DDC/CI brightness and Re-probe External button are hidden"
+      }
+    ]
+  }
+}

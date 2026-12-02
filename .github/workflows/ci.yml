@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  js-checks:
+    name: JS/TS, ESLint, Svelte, Shell Rules & Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build JS bundles
+        run: node tools/cli.mjs build --only-js
+
+      - name: Run TypeScript, ESLint (zero warnings), Svelte, Shell linter & Node tests
+        run: node tools/cli.mjs check --only ts,eslint,svelte,shell,test
+
+  native-and-css:
+    name: Native C11 Core, Wayland Helpers & GTK4 CSS Validation
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:base-devel
+    steps:
+      - name: Install Arch Linux build & GTK4/GJS dependencies
+        run: |
+          pacman -Syu --noconfirm --needed \
+            git nodejs npm gcc pkgconf wayland wayland-protocols \
+            gtk4 pam pipewire libpulse glib2 gjs
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build core C11 binary, libwayland_blur.so & all 9 native helpers
+        run: node tools/cli.mjs build --only-native
+
+      - name: Validate all 44 GTK4 CSS stylesheets with real Gtk.CssProvider
+        run: node tools/cli.mjs check --only css

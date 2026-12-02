@@ -1,0 +1,917 @@
+/* ============================================================================
+   ACCESSIBILITY, ADAPTIVE DISPLAY & RTL LAYER (src/styles/a11y.css)
+   GTK 4.20-4.22 native @media queries + explicit shell root/window classes:
+   1. Reduced Motion       (.reduce-motion & @media (prefers-reduced-motion: reduce))
+   2. Reduced Transparency (.reduce-transparency -> solid opaque fallback)
+   3. High Contrast        (.high-contrast & @media (prefers-contrast: more) -> WCAG AAA >= 7:1)
+   4. Differentiate w/o Color (.diff-no-color -> shape & border-pattern status cues)
+   5. Tablet / Touch Mode  (.tablet-mode -> >= 44px hit targets globally across ALL windows)
+   6. Multi-Monitor & Bar  (.inactive-output dimming & .defloated docked bar)
+   7. Logical RTL Mirror   (:dir(rtl) native GTK4 RTL mirroring)
+   ============================================================================ */
+
+/* ============================================================================
+   1. REDUCED MOTION (.reduce-motion & GTK 4.22 prefers-reduced-motion)
+   ============================================================================ */
+
+window.reduce-motion,
+.reduce-motion {
+	--shell-anim-scale: 0;
+	--shell-dur-fast: 0ms;
+	--shell-dur-med: 0ms;
+}
+
+window.reduce-motion *,
+.reduce-motion * {
+	animation: none;
+	animation-duration: 0ms;
+	transition-duration: 0ms;
+}
+
+window.reduce-motion .shell-bar-surface,
+.reduce-motion .shell-bar-surface,
+window.reduce-motion .shell-spin,
+.reduce-motion .shell-spin,
+window.reduce-motion .pm-dialog,
+.reduce-motion .pm-dialog,
+window.reduce-motion .wp-modal-dialog,
+.reduce-motion .wp-modal-dialog,
+window.reduce-motion .osd-meter-pill,
+.reduce-motion .osd-meter-pill,
+window.reduce-motion .osd-media-capsule,
+.reduce-motion .osd-media-capsule,
+window.reduce-motion button.toast-pill,
+.reduce-motion button.toast-pill,
+window.reduce-motion .shell-toast,
+.reduce-motion .shell-toast,
+window.reduce-motion .cap-dock,
+.reduce-motion .cap-dock,
+window.reduce-motion .lock-dpms-fade,
+.reduce-motion .lock-dpms-fade {
+	animation: none;
+	animation-duration: 0ms;
+}
+
+window.reduce-motion popover.shell-popover > contents,
+window.reduce-motion popover.shell-popover.pop-hidden > contents,
+window.reduce-motion popover.shell-popover.pop-closing > contents,
+.reduce-motion popover.shell-popover > contents,
+.reduce-motion popover.shell-popover.pop-hidden > contents,
+.reduce-motion popover.shell-popover.pop-closing > contents,
+window.reduce-motion .np-group-slot,
+window.reduce-motion .np-tail-slot,
+window.reduce-motion .np-overflow-pill,
+window.reduce-motion .np-group-slot.np-enter,
+window.reduce-motion .np-overflow-pill.np-enter,
+window.reduce-motion button:active,
+.reduce-motion button:active {
+	transform: none;
+	transition-duration: 0ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	:root {
+		--shell-anim-scale: 0;
+		--shell-dur-fast: 0ms;
+		--shell-dur-med: 0ms;
+	}
+
+	* {
+		animation: none;
+		animation-duration: 0ms;
+		transition-duration: 0ms;
+	}
+
+	.shell-bar-surface,
+	.shell-spin,
+	.pm-dialog,
+	.wp-modal-dialog,
+	.osd-meter-pill,
+	.osd-media-capsule,
+	button.toast-pill,
+	.shell-toast,
+	.cap-dock,
+	.lock-dpms-fade {
+		animation: none;
+		animation-duration: 0ms;
+	}
+
+	popover.shell-popover > contents,
+	popover.shell-popover.pop-hidden > contents,
+	popover.shell-popover.pop-closing > contents,
+	.np-group-slot,
+	.np-tail-slot,
+	.np-overflow-pill,
+	.np-group-slot.np-enter,
+	.np-overflow-pill.np-enter,
+	button:active {
+		transform: none;
+		transition-duration: 0ms;
+	}
+}
+
+/* ============================================================================
+   2. REDUCED TRANSPARENCY (.reduce-transparency -> solid opaque surfaces)
+   ============================================================================ */
+
+window.reduce-transparency,
+.reduce-transparency {
+	--shell-surface: var(--shell-surface-solid);
+	--shell-surface-popover: var(--shell-surface-solid);
+	--shell-glass-bar: var(--shell-surface-solid);
+	--shell-glass-popover: var(--shell-surface-solid);
+	--shell-glass-modal: var(--shell-surface-solid);
+	--shell-glass-sheen: none;
+	--shell-modal-sheen: none;
+}
+
+window.reduce-transparency .shell-bar-surface,
+.reduce-transparency .shell-bar-surface,
+.shell-bar-surface.reduce-transparency,
+window.reduce-transparency popover.shell-popover > contents,
+.reduce-transparency popover.shell-popover > contents,
+popover.shell-popover.reduce-transparency > contents,
+window.reduce-transparency popover.shell-popover > arrow,
+.reduce-transparency popover.shell-popover > arrow,
+window.reduce-transparency tooltip.background,
+.reduce-transparency tooltip.background,
+window.reduce-transparency .np-card,
+.reduce-transparency .np-card,
+window.reduce-transparency .np-overflow-pill,
+.reduce-transparency .np-overflow-pill,
+window.reduce-transparency .np-stack-peek,
+.reduce-transparency .np-stack-peek,
+window.reduce-transparency .np-stack-peek-2,
+.reduce-transparency .np-stack-peek-2,
+window.reduce-transparency .pm-dialog,
+.reduce-transparency .pm-dialog,
+window.reduce-transparency .pk-compact-dialog,
+.reduce-transparency .pk-compact-dialog,
+window.reduce-transparency .wp-modal-dialog,
+.reduce-transparency .wp-modal-dialog,
+window.reduce-transparency .osd-meter-pill,
+.reduce-transparency .osd-meter-pill,
+window.reduce-transparency .osd-media-fallback-bg,
+.reduce-transparency .osd-media-fallback-bg,
+window.reduce-transparency button.toast-pill,
+.reduce-transparency button.toast-pill,
+window.reduce-transparency .shell-toast,
+.reduce-transparency .shell-toast,
+window.reduce-transparency .cap-dock,
+.reduce-transparency .cap-dock,
+window.reduce-transparency .cap-window-callout,
+.reduce-transparency .cap-window-callout,
+window.reduce-transparency .cc-resize-ghost,
+.reduce-transparency .cc-resize-ghost,
+window.reduce-transparency .cc-drag-overlay,
+.reduce-transparency .cc-drag-overlay {
+	background-color: var(--shell-surface-solid);
+	background-image: none;
+	border: 1px solid var(--shell-border-strong);
+}
+
+/* Lockscreen / Greeter & media scrim cards switch to solid polarity-adaptive opaque surfaces */
+window.reduce-transparency .lock-auth-card,
+.reduce-transparency .lock-auth-card,
+window.reduce-transparency .lock-pill,
+.reduce-transparency .lock-pill,
+window.reduce-transparency .lock-media-card,
+.reduce-transparency .lock-media-card,
+window.reduce-transparency .lock-power-dock,
+.reduce-transparency .lock-power-dock,
+window.reduce-transparency .lock-notifs-card,
+.reduce-transparency .lock-notifs-card,
+window.reduce-transparency button.lock-kbd-btn,
+.reduce-transparency button.lock-kbd-btn,
+window.reduce-transparency .mp-tint-layer,
+.reduce-transparency .mp-tint-layer,
+window.reduce-transparency .media-cover-sheet,
+.reduce-transparency .media-cover-sheet,
+window.reduce-transparency .osd-media-scrim,
+.reduce-transparency .osd-media-scrim {
+	background-color: var(--shell-surface-solid);
+	background-image: none;
+	border: 1px solid var(--shell-border-strong);
+	color: var(--shell-fg);
+}
+
+window.reduce-transparency .lock-user-name,
+.reduce-transparency .lock-user-name,
+window.reduce-transparency .lock-pill-text,
+.reduce-transparency .lock-pill-text,
+window.reduce-transparency .lock-media-title,
+.reduce-transparency .lock-media-title,
+window.reduce-transparency .media-cover-title,
+.reduce-transparency .media-cover-title,
+window.reduce-transparency .osd-media-title,
+.reduce-transparency .osd-media-title,
+window.reduce-transparency button.mp-hdr-icon-btn,
+.reduce-transparency button.mp-hdr-icon-btn {
+	color: var(--shell-fg);
+	text-shadow: none;
+}
+
+window.reduce-transparency .lock-user-sub,
+.reduce-transparency .lock-user-sub,
+window.reduce-transparency .media-cover-artist,
+.reduce-transparency .media-cover-artist,
+window.reduce-transparency .osd-media-sub,
+.reduce-transparency .osd-media-sub {
+	color: var(--shell-fg-muted);
+	text-shadow: none;
+}
+
+/* ============================================================================
+   3. HIGH CONTRAST (.high-contrast & GTK 4.20 prefers-contrast: more)
+   Enforces WCAG 2.1 AAA (>= 7:1) pairs, solid opaque surfaces, 2px borders,
+   and 3px high-contrast focus rings.
+   ============================================================================ */
+
+window.high-contrast,
+.high-contrast {
+	--shell-bg: #000000;
+	--shell-surface: #000000;
+	--shell-surface-elevated: #0a0a0a;
+	--shell-surface-popover: #000000;
+	--shell-surface-solid: #000000;
+	--shell-surface-container: #0a0a0a;
+	--shell-surface-high: #121212;
+	--shell-surface-variant: #0a0a0a;
+	--shell-well-bg: #000000;
+	--shell-scrim: rgba(0, 0, 0, 0.84);
+	--shell-trough-bg: #333333;
+
+	--shell-glass-bar: #000000;
+	--shell-glass-popover: #000000;
+	--shell-glass-modal: #000000;
+	--shell-pill-bg: #0a0a0a;
+	--shell-pill-hover-bg: #1c1c1c;
+	--shell-pill-hover-border: #ffffff;
+	--shell-pill-active-bg: #001d29;
+	--shell-card-bg: #0a0a0a;
+	--shell-card-hover: #1a1a1a;
+	--shell-glass-sheen: none;
+	--shell-modal-sheen: none;
+
+	--shell-fg: #ffffff;
+	--shell-fg-muted: #e5e5e5;
+	--shell-fg-subtle: #d4d4d4;
+	--shell-on-primary: #000000;
+	--shell-on-secondary: #000000;
+	--shell-on-danger: #000000;
+
+	--shell-tint-1: #141414;
+	--shell-tint-2: #1f1f1f;
+	--shell-tint-3: #2e2e2e;
+	--shell-tint-4: #4d4d4d;
+	--shell-tint-5: #d4d4d4;
+
+	--shell-primary: #ffe600;
+	--shell-primary-container: #262200;
+	--shell-secondary: #70e1ff;
+	--shell-focus-ring: #ffe600;
+
+	--shell-warn: #ffe600;
+	--shell-warn-bg: #1c1800;
+	--shell-warning: #ffe600;
+
+	--shell-danger: #ff7a8a;
+	--shell-danger-bg: #240409;
+	--shell-error: #ff7a8a;
+
+	--shell-success: #66ffaa;
+	--shell-success-bg: #002211;
+
+	--shell-info: #70e1ff;
+	--shell-info-bg: #001d29;
+
+	--shell-cap-record: #ff7a8a;
+	--shell-cap-record-bg: #240409;
+	--shell-cap-ocr: #70e1ff;
+	--shell-cap-ocr-bg: #001d29;
+	--shell-cap-lens: #d9b8ff;
+	--shell-cap-lens-bg: #1c0d33;
+
+	--shell-border: #ffffff;
+	--shell-border-strong: #ffffff;
+	--shell-outline: #ffffff;
+}
+
+window.high-contrast .shell-bar-surface,
+.high-contrast .shell-bar-surface,
+window.high-contrast popover.shell-popover > contents,
+.high-contrast popover.shell-popover > contents,
+window.high-contrast .shell-card,
+.high-contrast .shell-card,
+window.high-contrast box.shell-pill,
+window.high-contrast button.shell-pill,
+window.high-contrast menubutton.shell-pill > button,
+.high-contrast box.shell-pill,
+.high-contrast button.shell-pill,
+.high-contrast menubutton.shell-pill > button,
+window.high-contrast button.shell-btn,
+window.high-contrast button.shell-chip,
+window.high-contrast button.shell-icon-btn,
+window.high-contrast .cc-unified-tile,
+window.high-contrast button.cc-unified-tile,
+window.high-contrast .tile,
+window.high-contrast button.tile,
+window.high-contrast .np-card,
+window.high-contrast .np-standalone-shell,
+window.high-contrast .np-overflow-pill,
+window.high-contrast .notif-card,
+window.high-contrast .shell-dock-surface,
+window.high-contrast .lnch-dialog,
+window.high-contrast .ws-dialog,
+window.high-contrast .kh-dialog,
+window.high-contrast .pm-dialog,
+window.high-contrast .pk-compact-dialog,
+window.high-contrast .wp-modal-dialog,
+window.high-contrast .m3-pref-row,
+window.high-contrast .m3-pane-card,
+window.high-contrast .lock-auth-card,
+window.high-contrast .lock-a11y-card,
+window.high-contrast .lock-pill,
+window.high-contrast .lock-media-card,
+window.high-contrast .lock-power-dock,
+window.high-contrast .lock-notifs-pill,
+window.high-contrast .osd-meter-pill,
+window.high-contrast button.toast-pill,
+window.high-contrast .shell-toast,
+window.high-contrast .cap-dock,
+window.high-contrast entry,
+window.high-contrast searchentry {
+	background-color: var(--shell-surface-solid);
+	background-image: none;
+	border: 2px solid #ffffff;
+	box-shadow: none;
+}
+
+window.high-contrast button:focus-visible,
+window.high-contrast menubutton > button:focus-visible,
+window.high-contrast entry:focus-visible,
+window.high-contrast entry:focus-within,
+window.high-contrast searchentry:focus-visible,
+window.high-contrast searchentry:focus-within,
+.high-contrast button:focus-visible,
+.high-contrast menubutton > button:focus-visible,
+.high-contrast entry:focus-visible,
+.high-contrast entry:focus-within,
+.high-contrast searchentry:focus-visible,
+.high-contrast searchentry:focus-within {
+	outline: 3px solid #ffe600;
+	outline-offset: 2px;
+}
+
+window.high-contrast button.notif-dismiss,
+window.high-contrast button.np-close-btn,
+window.high-contrast button.sp-quick-btn,
+window.high-contrast button.sp-expand-btn,
+.high-contrast button.notif-dismiss,
+.high-contrast button.np-close-btn,
+.high-contrast button.sp-quick-btn,
+.high-contrast button.sp-expand-btn {
+	opacity: 1;
+}
+
+@media (prefers-contrast: more) {
+	:root {
+		--shell-bg: #000000;
+		--shell-surface: #000000;
+		--shell-surface-elevated: #0a0a0a;
+		--shell-surface-popover: #000000;
+		--shell-surface-solid: #000000;
+		--shell-surface-container: #0a0a0a;
+		--shell-surface-high: #121212;
+		--shell-surface-variant: #0a0a0a;
+		--shell-well-bg: #000000;
+		--shell-scrim: rgba(0, 0, 0, 0.84);
+		--shell-trough-bg: #333333;
+
+		--shell-glass-bar: #000000;
+		--shell-glass-popover: #000000;
+		--shell-glass-modal: #000000;
+		--shell-pill-bg: #0a0a0a;
+		--shell-pill-hover-bg: #1c1c1c;
+		--shell-pill-hover-border: #ffffff;
+		--shell-pill-active-bg: #001d29;
+		--shell-card-bg: #0a0a0a;
+		--shell-card-hover: #1a1a1a;
+		--shell-glass-sheen: none;
+		--shell-modal-sheen: none;
+
+		--shell-fg: #ffffff;
+		--shell-fg-muted: #e5e5e5;
+		--shell-fg-subtle: #d4d4d4;
+		--shell-on-primary: #000000;
+		--shell-on-secondary: #000000;
+		--shell-on-danger: #000000;
+
+		--shell-tint-1: #141414;
+		--shell-tint-2: #1f1f1f;
+		--shell-tint-3: #2e2e2e;
+		--shell-tint-4: #4d4d4d;
+		--shell-tint-5: #d4d4d4;
+
+		--shell-primary: #ffe600;
+		--shell-primary-container: #262200;
+		--shell-secondary: #70e1ff;
+		--shell-focus-ring: #ffe600;
+
+		--shell-warn: #ffe600;
+		--shell-warn-bg: #1c1800;
+		--shell-warning: #ffe600;
+
+		--shell-danger: #ff7a8a;
+		--shell-danger-bg: #240409;
+		--shell-error: #ff7a8a;
+
+		--shell-success: #66ffaa;
+		--shell-success-bg: #002211;
+
+		--shell-info: #70e1ff;
+		--shell-info-bg: #001d29;
+
+		--shell-cap-record: #ff7a8a;
+		--shell-cap-record-bg: #240409;
+		--shell-cap-ocr: #70e1ff;
+		--shell-cap-ocr-bg: #001d29;
+		--shell-cap-lens: #d9b8ff;
+		--shell-cap-lens-bg: #1c0d33;
+
+		--shell-border: #ffffff;
+		--shell-border-strong: #ffffff;
+		--shell-outline: #ffffff;
+	}
+
+	.shell-bar-surface,
+	popover.shell-popover > contents,
+	.shell-card,
+	box.shell-pill,
+	button.shell-pill,
+	menubutton.shell-pill > button,
+	button.shell-btn,
+	button.shell-chip,
+	button.shell-icon-btn,
+	.cc-unified-tile,
+	button.cc-unified-tile,
+	.tile,
+	button.tile,
+	.np-card,
+	.notif-card,
+	.pm-dialog,
+	.pk-compact-dialog,
+	.wp-modal-dialog,
+	.lock-auth-card,
+	.lock-pill,
+	.lock-media-card,
+	.lock-power-dock,
+	.lock-notifs-card,
+	.osd-meter-pill,
+	button.toast-pill,
+	.shell-toast,
+	.cap-dock,
+	entry,
+	searchentry {
+		background-color: var(--shell-surface-solid);
+		background-image: none;
+		border: 2px solid #ffffff;
+		box-shadow: none;
+	}
+
+	button:focus-visible,
+	menubutton > button:focus-visible,
+	entry:focus-visible,
+	entry:focus-within,
+	searchentry:focus-visible,
+	searchentry:focus-within {
+		outline: 3px solid #ffe600;
+		outline-offset: 2px;
+	}
+
+	button.notif-dismiss,
+	button.np-close-btn,
+	button.sp-quick-btn,
+	button.sp-expand-btn {
+		opacity: 1;
+	}
+}
+
+/* ============================================================================
+   4. DIFFERENTIATE WITHOUT COLOR (.diff-no-color)
+   Adds shape, border-style, and weight cues to every status badge & dot.
+   ============================================================================ */
+
+.diff-no-color .shell-badge.warn,
+.diff-no-color .shell-reboot-banner,
+.diff-no-color button.toast-pill.warn,
+.diff-no-color .shell-toast.warn,
+.diff-no-color .lock-caps-badge,
+.diff-no-color .lock-confirm-pill,
+.diff-no-color box.shell-pill.warn,
+.diff-no-color menubutton.shell-pill.warn > button {
+	border: 2px dashed var(--shell-warn);
+}
+
+.diff-no-color .sp-health-dot.warn {
+	border-radius: 2px;
+	border: 2px dashed var(--shell-fg);
+	min-width: 11px;
+	min-height: 11px;
+}
+
+.diff-no-color .shell-badge.danger,
+.diff-no-color .shell-badge.error,
+.diff-no-color .np-urgent-pill,
+.diff-no-color .np-card.critical,
+.diff-no-color .notif-card.critical,
+.diff-no-color button.toast-pill.error,
+.diff-no-color .shell-toast.error,
+.diff-no-color .shell-toast.danger,
+.diff-no-color box.shell-pill.danger,
+.diff-no-color menubutton.shell-pill.danger > button,
+.diff-no-color box.shell-pill.ws-group.urgent,
+.diff-no-color button.shell-pill.ws-empty-pill.urgent,
+.diff-no-color button.ws-app-chip.urgent,
+.diff-no-color .osd-meter-pill.danger,
+.diff-no-color .cc-bat-pill.low,
+.diff-no-color .lock-error-pill,
+.diff-no-color button.rec-pill,
+.diff-no-color button.shell-err-pill {
+	border: 3px double var(--shell-danger);
+}
+
+.diff-no-color .sp-health-dot.danger,
+.diff-no-color .notif-unread-dot,
+.diff-no-color .notif-bell-badge {
+	border-radius: 0px;
+	border: 2px solid var(--shell-fg);
+	min-width: 10px;
+	min-height: 10px;
+}
+
+.diff-no-color .shell-badge.success,
+.diff-no-color .shell-toast.success {
+	border: 2px solid var(--shell-success);
+}
+
+.diff-no-color .sp-health-dot {
+	border: 2px solid var(--shell-fg);
+}
+
+.diff-no-color button.shell-chip.on,
+.diff-no-color button.shell-seg-btn.on,
+.diff-no-color button.shell-icon-btn.on,
+.diff-no-color button.tile.active,
+.diff-no-color button.cap-seg-btn.active,
+.diff-no-color button.cap-tool-btn.on,
+.diff-no-color button.cap-pill-opt.on,
+.diff-no-color .shell-list-btn.selected,
+.diff-no-color button.ws-app-chip.focused {
+	border: 2px solid currentColor;
+	box-shadow: inset 0 -2px 0 currentColor;
+}
+
+/* ============================================================================
+   5. TABLET / TOUCH MODE (.tablet-mode — >= 44px minimum touch targets globally)
+   Applies across ALL windows: bar, popovers, lockscreen, greeter, notifications,
+   powermenu, polkit, capture toolbar, wallpaper modal, and toasts.
+   ============================================================================ */
+
+/* Bar pills & workspace controls */
+.tablet-mode box.shell-pill,
+.tablet-mode button.shell-pill,
+.tablet-mode menubutton.shell-pill > button,
+.tablet-mode button.shell-pill.kbd-layout-pill,
+.tablet-mode button.shell-pill.ws-empty-pill,
+.tablet-mode button.shell-pill.ws-overflow-btn {
+	min-height: 44px;
+	padding-left: 12px;
+	padding-right: 12px;
+}
+
+.tablet-mode box.shell-pill.icon-only,
+.tablet-mode button.shell-pill.icon-only,
+.tablet-mode menubutton.shell-pill.icon-only > button {
+	min-width: 44px;
+	min-height: 44px;
+	padding: 0;
+}
+
+.tablet-mode button.ws-idx-btn,
+.tablet-mode button.ws-app-chip,
+.tablet-mode button.ws-pop-ws-btn {
+	min-width: 44px;
+	min-height: 44px;
+	padding: 0 8px;
+}
+
+/* Tray buttons */
+.tablet-mode button.tray-btn,
+.tablet-mode menubutton.tray-overflow-btn > button,
+.tablet-mode button.tray-grid-btn {
+	min-width: 44px;
+	min-height: 44px;
+}
+
+/* Core primitives & popover controls */
+.tablet-mode button.shell-btn,
+.tablet-mode button.shell-chip,
+.tablet-mode button.shell-chip.sm,
+.tablet-mode button.shell-seg-btn,
+.tablet-mode button.shell-tile,
+.tablet-mode button.shell-dock-action,
+.tablet-mode button.shell-ctx-item,
+.tablet-mode .shell-list-btn,
+.tablet-mode button.sysmon-sort-col,
+.tablet-mode button.wp-chip,
+.tablet-mode button.wp-folder-chip,
+.tablet-mode button.sp-cmd-box,
+.tablet-mode button.shell-err-pill {
+	min-height: 44px;
+	padding-left: 14px;
+	padding-right: 14px;
+}
+
+.tablet-mode button.shell-icon-btn,
+.tablet-mode button.shell-icon-btn.sm,
+.tablet-mode button.shell-micro-btn,
+.tablet-mode button.bar-edit-nudge,
+.tablet-mode button.cc-icon-circle,
+.tablet-mode .cc-icon-circle,
+.tablet-mode button.tile-icon-circle,
+.tablet-mode .tile-icon-circle,
+.tablet-mode button.cc-edit-remove,
+.tablet-mode button.wp-icon-btn,
+.tablet-mode button.wp-modal-close,
+.tablet-mode button.sp-expand-btn,
+.tablet-mode button.sp-quick-btn,
+.tablet-mode popover.shell-popover calendar > header > button,
+.tablet-mode popover.shell-popover calendar > grid > label.day-number {
+	min-width: 44px;
+	min-height: 44px;
+}
+
+.tablet-mode button.cc-unified-tile,
+.tablet-mode .cc-unified-tile,
+.tablet-mode button.tile,
+.tablet-mode .tile,
+.tablet-mode button.cc-meta-pill,
+.tablet-mode button.sp-tile {
+	min-height: 48px;
+}
+
+/* Media controls (bar, bento, compact, cover-as-UI) */
+.tablet-mode button.media-bar-nav-btn,
+.tablet-mode button.media-bar-play-btn,
+.tablet-mode button.media-nav-btn,
+.tablet-mode button.media-play-btn,
+.tablet-mode button.media-opt-btn,
+.tablet-mode button.mp-hdr-icon-btn,
+.tablet-mode button.mp-ghost-btn,
+.tablet-mode button.mp-play-btn,
+.tablet-mode button.mp-mini-icon-btn,
+.tablet-mode button.media-cover-icon-btn,
+.tablet-mode button.media-cover-ghost-btn,
+.tablet-mode button.media-cover-play-btn {
+	min-width: 44px;
+	min-height: 44px;
+}
+
+.tablet-mode button.mp-lyric-teaser,
+.tablet-mode button.media-cover-pill {
+	min-height: 44px;
+}
+
+/* Notifications & Toast overlays */
+.tablet-mode button.notif-dismiss,
+.tablet-mode button.notif-reply-send,
+.tablet-mode button.notif-footer-btn,
+.tablet-mode button.np-close-btn,
+.tablet-mode button.np-reply-send {
+	min-width: 44px;
+	min-height: 44px;
+}
+
+.tablet-mode button.notif-action-btn,
+.tablet-mode button.notif-more-btn,
+.tablet-mode button.notif-clear-btn,
+.tablet-mode button.np-action-btn,
+.tablet-mode button.toast-pill,
+.tablet-mode button.shell-toast {
+	min-height: 44px;
+}
+
+/* Entries & Search inputs */
+.tablet-mode entry,
+.tablet-mode searchentry,
+.tablet-mode popover.shell-popover entry,
+.tablet-mode popover.shell-popover searchentry,
+.tablet-mode entry.notif-reply-input,
+.tablet-mode entry.np-reply-input,
+.tablet-mode entry.pk-entry,
+.tablet-mode entry.lock-entry {
+	min-height: 44px;
+}
+
+/* Power Menu, Polkit, Lockscreen & Greeter */
+.tablet-mode button.pm-card,
+.tablet-mode button.pm-confirm-cancel,
+.tablet-mode button.pm-confirm-go,
+.tablet-mode button.lock-preview-chip,
+.tablet-mode button.lock-power-btn,
+.tablet-mode button.lock-kbd-btn {
+	min-height: 44px;
+}
+
+.tablet-mode button.pk-close-btn,
+.tablet-mode button.pk-eye-btn,
+.tablet-mode button.pk-submit-btn,
+.tablet-mode button.lock-input-btn,
+.tablet-mode button.lock-submit-btn,
+.tablet-mode button.lock-media-btn {
+	min-width: 44px;
+	min-height: 44px;
+}
+
+/* Capture Toolbar */
+.tablet-mode button.cap-seg-btn,
+.tablet-mode button.cap-pill-opt,
+.tablet-mode button.cap-go-btn {
+	min-height: 44px;
+	padding-left: 14px;
+	padding-right: 14px;
+}
+
+.tablet-mode button.cap-tool-btn,
+.tablet-mode button.cap-close-btn {
+	min-width: 44px;
+	min-height: 44px;
+}
+
+/* Sliders (GTK scale + Cairo MaterialSlider containers) */
+.tablet-mode scale {
+	min-height: 44px;
+}
+
+.tablet-mode scale trough {
+	min-height: 12px;
+}
+
+.tablet-mode scale slider {
+	min-width: 44px;
+	min-height: 44px;
+}
+
+.tablet-mode .cc-slider-card,
+.tablet-mode .shell-slider {
+	min-height: 48px;
+}
+
+.tablet-mode .cc-slider-card drawingarea,
+.tablet-mode .shell-slider drawingarea {
+	min-height: 44px;
+}
+
+/* ============================================================================
+   6. MULTI-MONITOR & BAR POLISH (.inactive-output & .defloated)
+   ============================================================================ */
+
+/* macOS-style subtle dimming for bars on non-focused monitors */
+window.shell-bar-window.inactive-output .shell-bar-surface,
+.shell-bar-surface.inactive-output {
+	opacity: 0.78;
+	transition: opacity 120ms ease;
+}
+
+window.shell-bar-window.inactive-output box.shell-pill.active,
+window.shell-bar-window.inactive-output button.shell-pill.active,
+.shell-bar-surface.inactive-output box.shell-pill.active,
+.shell-bar-surface.inactive-output button.shell-pill.active {
+	opacity: 0.86;
+}
+
+/* KDE Plasma 6 pattern: flush-to-edge defloated bar when a window maximizes.
+   Keep background-color/image inherited from `.shell-bar-surface` (`--shell-glass-bar`)
+   so native Wayland blur stays intact in defloated state (reduce-transparency and
+   high-contrast layers still force `--shell-glass-bar: var(--shell-surface-solid)`). */
+window.shell-bar-window.defloated .shell-bar-surface,
+.shell-bar-surface.defloated {
+	margin: 0;
+	border-radius: 0px;
+	box-shadow: none;
+}
+
+/* ============================================================================
+   7. LOGICAL RTL SUPPORT (:dir(rtl) native GTK 4.22 mirroring)
+   GTK4 does not support CSS logical properties (margin-inline-start, etc.);
+   :dir(rtl) mirrors every asymmetric margin, padding, corner radius, and motion.
+   ============================================================================ */
+
+.clock-timer-badge:dir(rtl) {
+	margin-left: 0;
+	margin-right: 5px;
+}
+
+.ws-sep:dir(rtl) {
+	margin: 0 1px 0 2px;
+}
+
+button.ws-app-chip.focused:dir(rtl) {
+	padding: 0 4px 0 6px;
+}
+
+box.media-pill:dir(rtl) {
+	padding: 0 7px 0 5px;
+}
+
+.media-transport-strip:dir(rtl) {
+	margin-left: 0;
+	margin-right: 2px;
+}
+
+.cc-tile-body-plain:dir(rtl) {
+	padding: 2px 2px 2px 4px;
+}
+
+.cc-slider-card:dir(rtl) {
+	padding: 6px 8px 6px 10px;
+}
+
+.rtl-flip:dir(rtl) {
+	transform: scaleX(-1);
+}
+
+.cc-unified-tile.cc-interactive:hover .cc-chevron:dir(rtl),
+button.cc-unified-tile:hover .cc-chevron:dir(rtl),
+.tile.interactive:hover .tile-chevron:dir(rtl) {
+	transform: translateX(-2px);
+}
+
+.cc-unified-tile.cc-interactive:hover .cc-chevron.rtl-flip:dir(rtl),
+button.cc-unified-tile:hover .cc-chevron.rtl-flip:dir(rtl),
+.tile.interactive:hover .tile-chevron.rtl-flip:dir(rtl) {
+	transform: translateX(-2px) scaleX(-1);
+}
+
+button.cc-edit-remove:dir(rtl) {
+	margin: 3px 3px 0 0;
+}
+
+.cc-resize-handle-zone:dir(rtl) {
+	padding-right: 0;
+	padding-left: 3px;
+	border-radius: 12px 0 0 12px;
+}
+
+.cc-tile-wrap.compact .cc-resize-handle-zone:dir(rtl) {
+	padding-right: 0;
+	padding-left: 2px;
+}
+
+.cc-resize-ghost:dir(rtl) {
+	padding: 0 8px 0 0;
+}
+
+.tile-full:dir(rtl) {
+	padding: 0 9px 0 11px;
+}
+
+.tile-value:dir(rtl) {
+	margin-left: 0;
+	margin-right: 6px;
+}
+
+.notif-group-header:dir(rtl) {
+	padding: 2px 6px 4px 4px;
+}
+
+.sp-members-list:dir(rtl) {
+	padding: 4px 44px 6px 8px;
+}
+
+.osd-media-scrim:dir(rtl) {
+	padding: 10px 11px 10px 13px;
+}
+
+.np-window-pad:dir(rtl) {
+	padding: 20px 28px 32px 22px;
+}
+
+.np-group-slot.np-enter:dir(rtl),
+.np-overflow-pill.np-enter:dir(rtl) {
+	transform: translateX(-28px) scale(0.96);
+}
+
+.np-group-slot.closing:dir(rtl),
+.np-tail-slot.closing:dir(rtl) {
+	transform: translateX(-22px) scale(0.96);
+}
+
+.np-overflow-pill:dir(rtl) {
+	padding: 7px 14px 7px 9px;
+}
+
+.cap-mode-badge:dir(rtl) {
+	padding: 0 2px 0 4px;
+}

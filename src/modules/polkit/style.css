@@ -1,0 +1,307 @@
+/* ============================================================================
+   STANDALONE POLKIT MODULE CSS (src/modules/polkit/style.css)
+   100% GTK 4.22.5 valid CSS using semantic --shell-* tokens across all 6 themes.
+   ============================================================================ */
+
+window.shell-polkit-window {
+	background-color: transparent;
+	background-image: none;
+	border: none;
+	box-shadow: none;
+	color: var(--shell-fg);
+	font-family: var(--shell-font);
+}
+
+.pm-backdrop,
+button.pm-backdrop,
+button.pm-backdrop:hover,
+button.pm-backdrop:active {
+	background-color: var(--shell-scrim);
+	background-image: none;
+	border: none;
+	border-radius: 0;
+	box-shadow: none;
+	padding: 0;
+	margin: 0;
+	opacity: 0;
+	transition: opacity 180ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+button.pm-backdrop.entered {
+	opacity: 1;
+}
+
+button.pm-backdrop.exiting {
+	opacity: 0;
+	transition: opacity 130ms cubic-bezier(0.4, 0, 1, 1);
+}
+
+.pk-compact-dialog {
+	padding: 15px 17px;
+	border-radius: var(--shell-radius-modal);
+	background-color: var(--shell-glass-modal);
+	background-image: var(--shell-modal-sheen);
+	border: 1px solid var(--shell-border-strong);
+	box-shadow: var(--shell-shadow-modal);
+	opacity: 0;
+	transform: translateY(10px) scale(0.96);
+	transition:
+		opacity 180ms cubic-bezier(0.2, 0, 0, 1),
+		transform 240ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.pk-compact-dialog.entered {
+	opacity: 1;
+	transform: translateY(0) scale(1);
+}
+
+/* Pure opacity fade on exit so wayland_blur keeps a static region with zero per-frame rect churn */
+.pk-compact-dialog.exiting {
+	opacity: 0;
+	transform: translateY(0) scale(1);
+	transition: opacity 125ms cubic-bezier(0.4, 0, 1, 1);
+}
+
+.reduce-motion button.pm-backdrop,
+.reduce-motion .pk-compact-dialog,
+.reduce-motion .pk-compact-dialog.exiting {
+	transition: none;
+	animation: none;
+	transform: none;
+	opacity: 1;
+}
+
+.pk-hero-icon {
+	color: var(--shell-secondary);
+}
+
+.pk-title {
+	font-size: var(--shell-text-lg);
+	font-weight: 700;
+	color: var(--shell-fg);
+}
+
+.pk-message {
+	font-size: var(--shell-text-md);
+	font-weight: 500;
+	color: var(--shell-fg);
+}
+
+.pk-user-sub {
+	font-size: var(--shell-text-sm);
+	font-weight: 500;
+	color: var(--shell-fg-muted);
+}
+
+button.pk-user-picker {
+	min-height: 22px;
+	padding: 1px 6px;
+	border-radius: var(--shell-radius-xs);
+	background-color: var(--shell-tint-1);
+	background-image: none;
+	border: 1px solid var(--shell-border);
+	color: var(--shell-fg-muted);
+	transition: background-color 120ms ease, color 120ms ease;
+}
+
+button.pk-user-picker:hover {
+	background-color: var(--shell-tint-2);
+	color: var(--shell-fg);
+}
+
+button.pk-close-btn {
+	min-width: 28px;
+	min-height: 28px;
+	padding: 0;
+	border-radius: 999px;
+	background-color: var(--shell-tint-1);
+	background-image: none;
+	border: 1px solid transparent;
+	color: var(--shell-fg-muted);
+	transition: background-color 120ms ease, color 120ms ease;
+}
+
+button.pk-close-btn:hover,
+button.pk-close-btn.active {
+	background-color: var(--shell-tint-3);
+	color: var(--shell-fg);
+}
+
+.pk-desc {
+	font-size: var(--shell-text-md);
+	color: var(--shell-fg);
+}
+
+.pk-details-box {
+	padding: 8px 10px;
+	border-radius: var(--shell-radius-control);
+	background-color: var(--shell-well-bg);
+	border: 1px solid var(--shell-border);
+}
+
+.pk-cmd-text {
+	font-family: var(--shell-mono-font);
+	font-size: var(--shell-text-sm);
+	font-weight: 600;
+	color: var(--shell-secondary);
+}
+
+.pk-action-id {
+	font-family: var(--shell-mono-font);
+	font-size: var(--shell-text-xs);
+	color: var(--shell-fg-muted);
+}
+
+button.pk-details-toggle {
+	min-height: 22px;
+	padding: 0 7px;
+	border-radius: 999px;
+	background-color: transparent;
+	background-image: none;
+	border: 1px solid transparent;
+	color: var(--shell-secondary);
+	font-size: var(--shell-text-xs);
+	font-weight: 600;
+	transition: background-color 120ms ease;
+}
+
+button.pk-details-toggle:hover {
+	background-color: var(--shell-tint-2);
+}
+
+.pk-detail-key {
+	font-size: var(--shell-text-xs);
+	font-weight: 700;
+	color: var(--shell-fg-muted);
+}
+
+.pk-detail-val {
+	font-family: var(--shell-mono-font);
+	font-size: var(--shell-text-xs);
+	color: var(--shell-fg);
+}
+
+.pk-info-pill {
+	padding: 6px 10px;
+	border-radius: var(--shell-radius-control);
+	background-color: var(--shell-info-bg);
+	border: 1px solid color-mix(in srgb, var(--shell-info) 46%, transparent);
+}
+
+.pk-info-text {
+	font-size: var(--shell-text-sm);
+	color: var(--shell-fg);
+}
+
+.pk-input-row {
+	padding: 4px 5px;
+	border-radius: var(--shell-radius-control);
+	background-color: var(--shell-well-bg);
+	border: 1px solid var(--shell-border);
+	transition: border-color 120ms ease;
+}
+
+.pk-input-row:focus-within {
+	border-color: var(--shell-focus-ring);
+	outline: 2px solid var(--shell-focus-ring);
+	outline-offset: 1px;
+}
+
+entry.pk-entry.masked-shapes,
+entry.pk-entry.masked-shapes > text {
+	color: transparent;
+	caret-color: transparent;
+}
+
+entry.pk-entry,
+entry.pk-entry:focus,
+entry.pk-entry:focus-within {
+	min-height: 34px;
+	padding: 0 9px;
+	background-color: transparent;
+	background-image: none;
+	border: none;
+	box-shadow: none;
+	font-size: var(--shell-text-lg);
+	font-weight: 500;
+	color: var(--shell-fg);
+	caret-color: var(--shell-secondary);
+}
+
+.pk-caps-badge {
+	padding: 2px 6px;
+	border-radius: var(--shell-radius-xs);
+	background-color: var(--shell-warn-bg);
+	border: 1px solid color-mix(in srgb, var(--shell-warn) 56%, transparent);
+	color: var(--shell-warn);
+	font-size: var(--shell-text-xs);
+	font-weight: 800;
+}
+
+button.pk-eye-btn {
+	min-width: 32px;
+	min-height: 32px;
+	padding: 0;
+	border-radius: var(--shell-radius-pill);
+	background-color: transparent;
+	background-image: none;
+	border: none;
+	color: var(--shell-fg-muted);
+	transition: background-color 120ms ease, color 120ms ease;
+}
+
+button.pk-eye-btn:hover {
+	background-color: var(--shell-tint-2);
+	color: var(--shell-fg);
+}
+
+button.pk-submit-btn {
+	min-width: 34px;
+	min-height: 34px;
+	padding: 0;
+	border-radius: var(--shell-radius-pill);
+	background-color: var(--shell-secondary);
+	background-image: none;
+	border: none;
+	color: var(--shell-on-secondary);
+	transition:
+		background-color var(--shell-dur-fast) ease,
+		color var(--shell-dur-fast) ease,
+		transform 95ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+button.pk-submit-btn:hover {
+	background-color: var(--shell-primary);
+	color: var(--shell-on-primary);
+}
+
+button.pk-submit-btn:active {
+	transform: scale(0.95);
+}
+
+.pk-error-pill {
+	padding: 7px 11px;
+	border-radius: var(--shell-radius-control);
+	background-color: var(--shell-danger-bg);
+	border: 1px solid color-mix(in srgb, var(--shell-danger) 56%, transparent);
+	color: var(--shell-danger);
+}
+
+.pk-error-text {
+	font-size: var(--shell-text-sm);
+	font-weight: 600;
+	color: var(--shell-danger);
+}
+
+/* Tablet touch targets (>= 44px) */
+.tablet-mode button.pk-close-btn,
+.tablet-mode button.pk-eye-btn,
+.tablet-mode button.pk-submit-btn {
+	min-width: 44px;
+	min-height: 44px;
+}
+
+.tablet-mode button.pk-user-picker,
+.tablet-mode button.pk-details-toggle {
+	min-height: 44px;
+}

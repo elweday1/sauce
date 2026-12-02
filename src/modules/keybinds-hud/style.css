@@ -1,0 +1,115 @@
+/* Keybinds Cheat Sheet HUD Module (src/modules/keybinds-hud/style.css) */
+
+window.kh-window {
+	background-color: transparent;
+}
+
+button.kh-scrim {
+	background-color: var(--shell-scrim);
+	background-image: none;
+	border: none;
+	border-radius: 0;
+	box-shadow: none;
+	opacity: 0;
+	transition: opacity 180ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+button.kh-scrim.entered {
+	opacity: 1;
+}
+
+button.kh-scrim.exiting {
+	opacity: 0;
+	transition: opacity 130ms cubic-bezier(0.4, 0, 1, 1);
+}
+
+.kh-dialog {
+	padding: 16px;
+	border-radius: var(--shell-radius-modal);
+	background-color: var(--shell-glass-modal);
+	background-image: var(--shell-modal-sheen);
+	border: 1px solid var(--shell-border-strong);
+	box-shadow: var(--shell-shadow-modal);
+	color: var(--shell-fg);
+	opacity: 0;
+	transform: translateY(10px) scale(0.96);
+	transition:
+		opacity 180ms cubic-bezier(0.2, 0, 0, 1),
+		transform 240ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.kh-dialog.entered {
+	opacity: 1;
+	transform: translateY(0) scale(1);
+}
+
+/* Pure opacity fade on exit so wayland_blur keeps a static region with zero per-frame rect churn */
+.kh-dialog.exiting {
+	opacity: 0;
+	transform: translateY(0) scale(1);
+	transition: opacity 125ms cubic-bezier(0.4, 0, 1, 1);
+}
+
+.reduce-motion button.kh-scrim,
+.reduce-motion .kh-dialog,
+.reduce-motion .kh-dialog.exiting {
+	transition: none;
+	animation: none;
+	transform: none;
+	opacity: 1;
+}
+
+.kh-icon-badge {
+	border-radius: var(--shell-radius-control);
+	background-color: var(--shell-pill-active-bg);
+	border: 1px solid var(--shell-border);
+}
+
+button.kh-bind-btn {
+	padding: 7px 9px;
+	border-radius: var(--shell-radius-control);
+	background-color: var(--shell-well-bg);
+	background-image: none;
+	border: 1px solid var(--shell-border);
+	box-shadow: none;
+	color: var(--shell-fg);
+	transition:
+		background-color var(--shell-dur-fast) ease,
+		border-color var(--shell-dur-fast) ease;
+}
+
+button.kh-bind-btn:hover {
+	background-color: var(--shell-card-hover);
+	border-color: var(--shell-border-strong);
+}
+
+.kh-desc {
+	font-weight: 600;
+	font-size: var(--shell-text-sm);
+	color: var(--shell-fg);
+}
+
+.kh-action-mono {
+	font-family: var(--shell-mono-font);
+	font-size: var(--shell-text-xs);
+}
+
+.kh-keycap {
+	padding: 2px 6px;
+	border-radius: var(--shell-radius-xs);
+	background-color: var(--shell-surface-high);
+	border: 1px solid var(--shell-border-strong);
+	color: var(--shell-secondary);
+	font-family: var(--shell-mono-font);
+	font-size: var(--shell-text-xs);
+	font-weight: 700;
+}
+
+.kh-footer {
+	padding: 6px 4px 0 4px;
+	border-top: 1px solid var(--shell-border);
+}
+
+.tablet-mode button.kh-bind-btn {
+	min-height: 44px;
+}

@@ -1,0 +1,16 @@
+{
+  "id": "bluez",
+  "provides": "bluetooth",
+  "priority": 50,
+  "optional": {
+    "dbus": [
+      {
+        "id": "daemon.bluez",
+        "name": "BlueZ",
+        "bus": "system",
+        "service": "org.bluez",
+        "purpose": "Bluetooth device discovery and audio/HID pairing"
+      }
+    ]
+  }
+}

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import esbuild from 'esbuild';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -9,7 +9,7 @@ const REPO_ROOT = path.resolve(__dirname, '..');
 
 async function loadDockLib() {
 	const out = await esbuild.build({
-		entryPoints: [path.join(REPO_ROOT, 'src/lib/workspace-dock.ts')],
+		entryPoints: [path.join(REPO_ROOT, 'src/modules/applets/workspaces/workspace-dock.ts')],
 		bundle: true,
 		write: false,
 		format: 'esm',

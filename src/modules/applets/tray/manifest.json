@@ -1,0 +1,9 @@
+{
+  "id": "tray",
+  "meta": {
+    "label": "System Tray",
+    "icon": "apps",
+    "description": "StatusNotifierItem tray icons with 3-tier visible/hidden/disabled overflow",
+    "defaultSection": "end"
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "id": "polkit",
+  "meta": {
+    "label": "Polkit Agent",
+    "icon": "shield_lock",
+    "description": "Native PolicyKit1 authentication agent with details transparency, multi-admin picker, and 30s timeout"
+  },
+  "optional": {
+    "capabilities": ["session", "input-mode"],
+    "dbus": [
+      {
+        "id": "daemon.polkitd",
+        "name": "polkitd",
+        "bus": "system",
+        "service": "org.freedesktop.PolicyKit1",
+        "purpose": "privilege authentication agent prompts"
+      }
+    ]
+  }
+}

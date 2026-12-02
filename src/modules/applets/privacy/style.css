@@ -1,0 +1,153 @@
+/* Privacy Indicators Module (src/modules/applets/privacy/style.css) */
+
+button.priv-pill {
+	min-height: 28px;
+	padding: 0 8px;
+}
+
+button.priv-pill.icon-only {
+	min-width: 28px;
+	min-height: 28px;
+	padding: 0;
+}
+
+.priv-mic-icon {
+	color: #fb923c;
+}
+
+.priv-cam-icon {
+	color: #4ade80;
+}
+
+.priv-screen-icon {
+	color: #c084fc;
+}
+
+.priv-badge-icon {
+	border-radius: 999px;
+	background-color: var(--shell-tint-2);
+	border: 1px solid var(--shell-border);
+}
+
+.priv-mic-bg {
+	background-color: rgba(251, 146, 60, 0.18);
+	border-color: rgba(251, 146, 60, 0.38);
+}
+
+.priv-cam-bg {
+	background-color: rgba(74, 222, 128, 0.18);
+	border-color: rgba(74, 222, 128, 0.38);
+}
+
+.priv-screen-bg {
+	background-color: rgba(192, 132, 252, 0.18);
+	border-color: rgba(192, 132, 252, 0.38);
+}
+
+.priv-loc-bg {
+	background-color: color-mix(in srgb, var(--shell-primary) 18%, transparent);
+	border-color: color-mix(in srgb, var(--shell-primary) 38%, transparent);
+}
+
+.priv-row-title {
+	font-size: var(--shell-text-sm);
+	font-weight: 600;
+	color: var(--shell-fg);
+}
+
+.priv-sub-row {
+	padding: 3px 6px 3px 8px;
+	border-radius: var(--shell-radius-xs);
+	background-color: var(--shell-well-bg);
+	border: 1px solid var(--shell-border);
+}
+
+button.priv-mini-btn {
+	min-height: 20px;
+	min-width: 0;
+	padding: 0 7px;
+	border-radius: var(--shell-radius-pill);
+	background-color: var(--shell-tint-1);
+	background-image: none;
+	border: 1px solid var(--shell-border);
+	box-shadow: none;
+	color: var(--shell-fg-muted);
+	font-size: 11px;
+	font-weight: 600;
+	transition:
+		background-color var(--shell-dur-fast) ease,
+		border-color var(--shell-dur-fast) ease,
+		color var(--shell-dur-fast) ease;
+}
+
+button.priv-mini-btn:hover {
+	background-color: var(--shell-tint-2);
+	border-color: var(--shell-border-strong);
+	color: var(--shell-fg);
+}
+
+button.priv-mini-btn.on {
+	background-color: var(--shell-pill-active-bg);
+	border-color: color-mix(in srgb, var(--shell-secondary) 48%, transparent);
+	color: var(--shell-secondary);
+}
+
+button.priv-mini-btn.danger {
+	color: var(--shell-danger);
+}
+
+button.priv-mini-btn.danger:hover {
+	background-color: var(--shell-danger-bg);
+	border-color: color-mix(in srgb, var(--shell-danger) 50%, transparent);
+}
+
+button.priv-stop-chip {
+	min-height: 24px;
+	min-width: 0;
+	padding: 0 9px;
+	border-radius: var(--shell-radius-pill);
+	background-color: var(--shell-danger-bg);
+	background-image: none;
+	border: 1px solid color-mix(in srgb, var(--shell-danger) 42%, transparent);
+	box-shadow: none;
+	color: var(--shell-danger);
+	font-size: var(--shell-text-xs);
+	font-weight: 600;
+	transition:
+		background-color var(--shell-dur-fast) ease,
+		border-color var(--shell-dur-fast) ease;
+}
+
+button.priv-stop-chip:hover {
+	background-color: color-mix(in srgb, var(--shell-danger) 24%, transparent);
+	border-color: color-mix(in srgb, var(--shell-danger) 62%, transparent);
+}
+
+button.priv-cast-btn {
+	min-height: 26px;
+	min-width: 0;
+	padding: 0 5px;
+	border-radius: var(--shell-radius-pill);
+	background-color: var(--shell-tint-1);
+	background-image: none;
+	border: 1px solid var(--shell-border);
+	box-shadow: none;
+	color: var(--shell-fg);
+	font-size: 11px;
+	font-weight: 600;
+	transition:
+		background-color var(--shell-dur-fast) ease,
+		border-color var(--shell-dur-fast) ease,
+		color var(--shell-dur-fast) ease;
+}
+
+button.priv-cast-btn:hover {
+	background-color: var(--shell-card-hover);
+	border-color: var(--shell-border-strong);
+}
+
+button.priv-cast-btn.on {
+	background-color: var(--shell-pill-active-bg);
+	border-color: color-mix(in srgb, var(--shell-secondary) 48%, transparent);
+	color: var(--shell-secondary);
+}

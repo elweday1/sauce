@@ -1,0 +1,194 @@
+/* ============================================================================
+   STANDALONE OSD MODULE CSS (src/modules/osd/style.css)
+   100% GTK 4.22.5 valid CSS using semantic --shell-* tokens across all 6 themes.
+   ============================================================================ */
+
+window.shell-osd-window {
+	background-color: transparent;
+	background-image: none;
+	border: none;
+	box-shadow: none;
+	color: var(--shell-fg);
+	font-family: var(--shell-font);
+}
+
+.osd-revealer,
+.osd-window-pad {
+	background-color: transparent;
+}
+
+.osd-window-pad {
+	padding: 16px 24px 12px 24px;
+}
+
+.osd-meter-pill {
+	padding: 11px 16px;
+	border-radius: var(--shell-radius-chip);
+	background-color: var(--shell-glass-modal);
+	background-image: var(--shell-modal-sheen);
+	border: 1px solid var(--shell-border-strong);
+	box-shadow: none;
+	opacity: 0;
+	transform: scale(0.95);
+	transition:
+		opacity 190ms cubic-bezier(0.2, 0, 0, 1),
+		transform 210ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.osd-meter-pill.danger {
+	border-color: color-mix(in srgb, var(--shell-error) 58%, transparent);
+}
+
+.osd-media-capsule {
+	border-radius: var(--shell-radius-popover);
+	border: 1px solid var(--shell-border-strong);
+	box-shadow: none;
+	opacity: 0;
+	transform: scale(0.95);
+	transition:
+		opacity 190ms cubic-bezier(0.2, 0, 0, 1),
+		transform 210ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.osd-window-pad.revealed .osd-meter-pill,
+.osd-window-pad.revealed .osd-media-capsule {
+	opacity: 1;
+	transform: scale(1);
+}
+
+.osd-meter-pill.exiting,
+.osd-media-capsule.exiting {
+	opacity: 0;
+	transform: scale(0.95);
+	transition:
+		opacity 150ms cubic-bezier(0.4, 0, 1, 1),
+		transform 170ms cubic-bezier(0.4, 0, 1, 1);
+}
+
+.reduce-motion .osd-meter-pill,
+.reduce-motion .osd-media-capsule,
+.reduce-motion .osd-meter-pill.exiting,
+.reduce-motion .osd-media-capsule.exiting {
+	transition: none;
+	transform: none;
+	opacity: 1;
+}
+
+.osd-media-fallback-bg {
+	border-radius: var(--shell-radius-popover);
+	background-color: var(--shell-glass-modal);
+	background-image: var(--shell-modal-sheen);
+}
+
+.osd-media-scrim {
+	padding: 10px 13px 10px 11px;
+	border-radius: var(--shell-radius-popover);
+	background-color: transparent;
+}
+
+.osd-media-scrim.has-art {
+	background-color: color-mix(in srgb, var(--shell-surface-solid) 68%, transparent);
+}
+
+.osd-media-art {
+	border-radius: var(--shell-radius-pill);
+	border: 1px solid var(--shell-border-strong);
+	box-shadow: var(--shell-shadow-bar);
+}
+
+.osd-media-title {
+	font-size: var(--shell-text-md);
+	font-weight: 700;
+	color: var(--shell-fg);
+}
+
+.osd-media-sub {
+	font-size: var(--shell-text-sm);
+	color: var(--shell-fg-muted);
+}
+
+.osd-media-glyph {
+	min-width: 32px;
+	min-height: 32px;
+	border-radius: 999px;
+	background-color: var(--shell-pill-bg);
+	border: 1px solid var(--shell-border-strong);
+	color: var(--shell-fg);
+}
+
+.osd-media-glyph.paused {
+	background-color: var(--shell-card-bg);
+	color: var(--shell-fg-muted);
+}
+
+.osd-label {
+	font-size: 12.5px;
+	font-weight: 600;
+	color: var(--shell-fg);
+}
+
+.osd-value {
+	font-size: 11.5px;
+	font-weight: 600;
+	color: var(--shell-fg-muted);
+}
+
+progressbar.osd-progress {
+	min-height: 6px;
+}
+
+progressbar.osd-progress trough {
+	min-height: 6px;
+	border-radius: var(--shell-radius-track);
+	background-color: var(--shell-trough-bg);
+	border: none;
+}
+
+progressbar.osd-progress progress {
+	min-height: 6px;
+	border-radius: var(--shell-radius-track);
+	background-image: linear-gradient(90deg, var(--shell-primary), var(--shell-secondary));
+	border: none;
+}
+
+progressbar.osd-progress.danger progress {
+	background-image: none;
+	background-color: var(--shell-error);
+}
+
+/* Hearing accessibility: brief accent-border screen flash on critical notifications */
+window.shell-visual-flash-window {
+	background-color: transparent;
+	background-image: none;
+	border: none;
+	box-shadow: none;
+}
+
+@keyframes shell-visual-flash {
+	0% {
+		opacity: 0;
+	}
+	25% {
+		opacity: 0.95;
+	}
+	100% {
+		opacity: 0;
+	}
+}
+
+.osd-visual-flash-border {
+	background-color: transparent;
+	border: 6px solid var(--shell-secondary);
+	box-shadow: inset 0 0 28px color-mix(in srgb, var(--shell-secondary) 45%, transparent);
+	animation: shell-visual-flash 280ms ease-out forwards;
+}
+
+.osd-visual-flash-border.danger {
+	border-color: var(--shell-error);
+	box-shadow: inset 0 0 28px color-mix(in srgb, var(--shell-error) 50%, transparent);
+}
+
+.reduce-motion .osd-visual-flash-border {
+	animation: none;
+	opacity: 0.85;
+}

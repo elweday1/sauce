@@ -1,0 +1,476 @@
+/* ============================================================================
+   MEDIA APPLET STYLES (src/modules/applets/media/style.css)
+   Matches docs/themes.png bar pill (single outer pill + circular accent play
+   button) and edge-to-edge album-art media popover.
+   100% GTK 4.22.5 valid, ZERO `outline: none`.
+   ============================================================================ */
+
+.media-panel-standalone {
+	padding: 14px;
+}
+
+/* === Top Bar Media Pill (outer box.shell-pill paints the single pill frame) === */
+box.shell-pill.media-applet-pill,
+box.media-pill {
+	min-height: 28px;
+	padding: 0 4px 0 7px;
+	transition:
+		background-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
+		border-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1);
+}
+
+box.shell-pill.media-applet-pill:hover,
+box.media-pill:hover {
+	background-color: var(--shell-pill-hover-bg);
+	border-color: var(--shell-pill-hover-border);
+}
+
+box.shell-pill.media-applet-pill.open,
+box.media-pill.open {
+	background-color: var(--shell-pill-active-bg);
+	border-color: color-mix(in srgb, var(--shell-primary) 55%, transparent);
+}
+
+/* Transparent borderless inner button so ONLY outer box.shell-pill paints the pill */
+button.media-pill-main-btn {
+	min-width: 0;
+	min-height: 0;
+	padding: 0 2px;
+	margin: 0;
+	border-radius: var(--shell-radius-xs);
+	background-color: transparent;
+	background-image: none;
+	border: none;
+	box-shadow: none;
+	color: var(--shell-fg);
+	transition: background-color 120ms ease;
+}
+
+button.media-pill-main-btn:hover {
+	background-color: transparent;
+}
+
+.media-info-strip {
+	padding: 0 2px;
+}
+
+.media-pill-summary,
+.media-summary {
+	font-weight: 500;
+	color: var(--shell-fg);
+}
+
+.media-transport-strip {
+	margin-left: 2px;
+}
+
+button.media-bar-nav-btn {
+	min-width: 20px;
+	min-height: 20px;
+	padding: 0;
+	margin: 0;
+	border-radius: var(--shell-radius-xs);
+	background-color: transparent;
+	background-image: none;
+	border: none;
+	box-shadow: none;
+	color: var(--shell-fg-muted);
+	transition:
+		background-color var(--shell-dur-fast) ease,
+		color var(--shell-dur-fast) ease,
+		transform 95ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+button.media-bar-nav-btn:hover {
+	background-color: var(--shell-tint-2);
+	color: var(--shell-fg);
+}
+
+button.media-bar-nav-btn:active {
+	transform: scale(0.92);
+}
+
+button.media-bar-vis-btn {
+	min-width: 28px;
+	min-height: 22px;
+	padding: 0 4px;
+	margin: 0;
+	border-radius: 999px;
+	background-color: transparent;
+	background-image: none;
+	border: none;
+	box-shadow: none;
+	transition:
+		background-color var(--shell-dur-fast) ease,
+		transform 95ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+button.media-bar-vis-btn:hover {
+	background-color: var(--shell-tint-2);
+}
+
+button.media-bar-vis-btn:active {
+	transform: scale(0.92);
+}
+
+button.media-bar-play-btn {
+	min-width: 22px;
+	min-height: 22px;
+	padding: 0;
+	margin: 0;
+	border-radius: 999px;
+	background-color: var(--shell-tint-3);
+	background-image: none;
+	color: var(--shell-fg);
+	border: none;
+	box-shadow: none;
+	transition:
+		border-radius var(--shell-dur-fast) ease,
+		background-color var(--shell-dur-fast) ease,
+		color var(--shell-dur-fast) ease,
+		transform 95ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+button.media-bar-play-btn.playing {
+	border-radius: 999px;
+	background-color: var(--shell-primary);
+	color: var(--shell-on-primary);
+}
+
+button.media-bar-play-btn:hover {
+	background-color: var(--shell-secondary);
+	color: var(--shell-on-secondary);
+}
+
+button.media-bar-play-btn:active {
+	transform: scale(0.92);
+}
+
+.media-bar-cover {
+	border-radius: 5px;
+}
+
+.media-empty-state {
+	padding: 22px 16px;
+}
+
+/* === Edge-to-Edge Album-Art Media Popover (Zero Double Frame) === */
+popover.media-applet-popover > contents,
+popover.media-popover > contents {
+	padding: 0;
+}
+
+.mp-card {
+	border-radius: 15px;
+	border: none;
+}
+
+.mp-tint-layer {
+	border-radius: 15px;
+	background-color: rgba(14, 16, 22, 0.54);
+	background-image: linear-gradient(
+		180deg,
+		rgba(18, 20, 28, 0.24) 0%,
+		rgba(12, 14, 20, 0.52) 55%,
+		rgba(10, 12, 17, 0.78) 100%
+	);
+}
+
+.mp-header {
+	padding: 14px 14px 8px 14px;
+}
+
+.mp-art-thumb {
+	border-radius: 9px;
+	border: 1px solid var(--shell-tint-3);
+	box-shadow: 0 4px 12px rgba(0, 0, 0, 0.34);
+}
+
+button.mp-hdr-icon-btn {
+	min-width: 28px;
+	min-height: 28px;
+	padding: 0;
+	border-radius: 999px;
+	background-color: transparent;
+	background-image: none;
+	border: none;
+	box-shadow: none;
+	color: rgba(255, 255, 255, 0.86);
+	transition:
+		background-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
+		color var(--shell-dur-fast) ease,
+		transform 95ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+button.mp-hdr-icon-btn:hover {
+	background-color: rgba(255, 255, 255, 0.16);
+	color: #ffffff;
+}
+
+button.mp-hdr-icon-btn:active {
+	transform: scale(0.92);
+}
+
+button.mp-hdr-icon-btn.on {
+	color: var(--shell-secondary);
+	background-color: color-mix(in srgb, var(--shell-primary) 28%, rgba(255, 255, 255, 0.12));
+}
+
+.mp-title {
+	font-size: var(--shell-text-lg);
+	font-weight: 700;
+	color: #ffffff;
+	text-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+}
+
+.mp-artist {
+	font-size: var(--shell-text-sm);
+	color: rgba(255, 255, 255, 0.86);
+	text-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
+}
+
+.mp-time {
+	font-size: var(--shell-text-xs);
+	color: rgba(255, 255, 255, 0.84);
+}
+
+button.mp-lyric-teaser {
+	margin: 2px 14px 4px 14px;
+	padding: 5px 10px;
+	min-height: 28px;
+	border-radius: 10px;
+	background-color: var(--shell-tint-2);
+	background-image: none;
+	border: 1px solid var(--shell-tint-2);
+	box-shadow: none;
+	color: rgba(255, 255, 255, 0.88);
+	transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+button.mp-lyric-teaser:hover {
+	background-color: var(--shell-tint-3);
+	border-color: var(--shell-tint-3);
+}
+
+.mp-lyrics-stage {
+	margin: 4px 0 4px 0;
+	background-color: transparent;
+}
+
+.mp-deck {
+	padding: 6px 14px 14px 14px;
+}
+
+button.mp-ghost-btn {
+	min-width: 28px;
+	min-height: 28px;
+	padding: 0;
+	border-radius: 999px;
+	background-color: transparent;
+	background-image: none;
+	border: none;
+	box-shadow: none;
+	color: rgba(255, 255, 255, 0.82);
+	transition:
+		background-color 140ms cubic-bezier(0.2, 0, 0, 1),
+		color 140ms ease,
+		transform 95ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+button.mp-ghost-btn:hover {
+	background-color: var(--shell-tint-3);
+	color: #ffffff;
+}
+
+button.mp-ghost-btn:active {
+	transform: scale(0.92);
+}
+
+button.mp-ghost-btn.on {
+	color: var(--shell-secondary);
+	background-color: color-mix(in srgb, var(--shell-primary) 28%, var(--shell-tint-2));
+}
+
+button.mp-play-btn {
+	min-width: 38px;
+	min-height: 38px;
+	padding: 0;
+	border-radius: 13px;
+	background-color: rgba(255, 255, 255, 0.94);
+	background-image: none;
+	border: none;
+	box-shadow: none;
+	color: #14161c;
+	transition:
+		border-radius 180ms cubic-bezier(0.16, 1, 0.3, 1),
+		background-color 140ms ease,
+		transform 95ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+button.mp-play-btn.playing {
+	border-radius: 999px;
+}
+
+button.mp-play-btn:hover {
+	background-color: #ffffff;
+}
+
+button.mp-play-btn:active {
+	transform: scale(0.93);
+}
+
+button.mp-mini-icon-btn {
+	min-width: 26px;
+	min-height: 26px;
+	padding: 0;
+	border-radius: 999px;
+	background-color: rgba(14, 16, 22, 0.56);
+	background-image: none;
+	border: 1px solid var(--shell-tint-3);
+	box-shadow: none;
+	color: rgba(255, 255, 255, 0.88);
+	transition: background-color 140ms ease, color 140ms ease;
+}
+
+button.mp-mini-icon-btn:hover {
+	background-color: rgba(30, 34, 46, 0.82);
+	color: #ffffff;
+}
+
+.mp-sheet {
+	padding: 10px 12px 12px 12px;
+}
+
+/* === Extended Bento & Cover-as-UI Media Primitives === */
+.media-art-frame {
+	border-radius: 14px;
+	border: 1px solid var(--shell-tint-2);
+	background-color: var(--shell-tint-1);
+}
+
+.media-art-hero {
+	border-radius: 13px;
+}
+
+.media-art-placeholder {
+	background-image: linear-gradient(145deg, color-mix(in srgb, var(--shell-primary) 24%, transparent), var(--shell-tint-1));
+	border-radius: 13px;
+}
+
+.media-lyrics-stage {
+	background-color: var(--shell-tint-1);
+	border-radius: 13px;
+}
+
+button.media-lyrics-src-btn {
+	background-color: var(--shell-surface-elevated);
+	border: 1px solid var(--shell-border-strong);
+	color: var(--shell-fg);
+}
+
+button.media-lyrics-src-btn:hover {
+	background-color: color-mix(in srgb, var(--shell-primary) 45%, transparent);
+}
+
+.media-title {
+	font-size: calc(var(--shell-font-size) * 1.25);
+	font-weight: 700;
+	color: var(--shell-fg);
+}
+
+button.media-nav-btn {
+	min-width: 34px;
+	min-height: 34px;
+	padding: 0;
+	border-radius: 10px;
+	background-color: var(--shell-tint-1);
+	background-image: none;
+	border: 1px solid var(--shell-tint-2);
+	color: var(--shell-fg);
+	transition: background-color 120ms ease;
+}
+
+button.media-nav-btn:hover {
+	background-color: var(--shell-tint-3);
+}
+
+button.media-play-btn {
+	min-width: 48px;
+	min-height: 38px;
+	padding: 0;
+	border-radius: 12px;
+	background-color: var(--shell-primary);
+	background-image: none;
+	color: var(--shell-on-primary);
+	border: 1px solid color-mix(in srgb, var(--shell-secondary) 28%, transparent);
+	transition: border-radius 180ms ease, background-color 120ms ease;
+}
+
+button.media-play-btn.playing {
+	border-radius: 19px;
+	background-color: var(--shell-secondary);
+	color: var(--shell-on-secondary);
+}
+
+button.media-play-btn:hover {
+	background-color: var(--shell-secondary);
+	color: var(--shell-on-secondary);
+}
+
+.media-opt-group {
+	padding: 3px;
+	border-radius: 999px;
+	background-color: var(--shell-well-bg);
+	border: 1px solid var(--shell-tint-1);
+}
+
+button.media-opt-btn {
+	min-width: 34px;
+	min-height: 28px;
+	padding: 0;
+	border-radius: 999px;
+	background-color: transparent;
+	background-image: none;
+	border: none;
+	color: var(--shell-fg-muted);
+	transition: background-color 120ms ease, color 120ms ease;
+}
+
+button.media-opt-btn:hover {
+	background-color: var(--shell-tint-2);
+	color: var(--shell-fg);
+}
+
+button.media-opt-btn.on {
+	background-color: var(--shell-primary);
+	color: var(--shell-on-primary);
+}
+
+.media-cover-ui-card {
+	border-radius: 12px;
+	border: 1px solid var(--shell-tint-3);
+}
+
+.media-cover-title {
+	font-size: var(--shell-text-lg);
+	font-weight: 700;
+	color: #ffffff;
+	text-shadow: 0 1px 6px rgba(0, 0, 0, 0.55);
+}
+
+.media-cover-artist {
+	font-size: var(--shell-text-sm);
+	color: rgba(255, 255, 255, 0.86);
+	text-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+}
+
+.media-cover-sheet {
+	background-color: rgba(18, 20, 26, 0.74);
+	border: 1px solid rgba(255, 255, 255, 0.1);
+	border-radius: 10px;
+	padding: 10px;
+}
+
+.media-lyrics-panel {
+	border-radius: 12px;
+}

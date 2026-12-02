@@ -1,0 +1,159 @@
+<script module lang="ts">
+	export { evictBlurCache, preloadBlurredBackdrop } from '../lib/blurred-backdrop-cache.ts';
+</script>
+
+<script lang="ts">
+	/**
+	 * Async Gaussian-Blurred Wallpaper Backdrop (`src/ui/BlurredBackdrop.svelte`).
+	 *
+	 * - Uses ESM `import Cairo from 'cairo'` and shared LRU cache (`blurred-backdrop-cache.ts`).
+	 * - Decodes wallpapers asynchronously via `Gio.File.read_async` +
+	 *   `GdkPixbuf.Pixbuf.new_from_stream_at_scale_async` with zero main-thread stutter.
+	 */
+	import Cairo from 'cairo';
+	import { getGI, setup } from '#gtk';
+	import {
+		blurCacheKey,
+		loadBlurredPixbufAsync,
+		peekBlurCache
+	} from '../lib/blurred-backdrop-cache.ts';
+
+	let {
+		file = '',
+		path = '',
+		width = 1707,
+		height = 1067,
+		blurRadius = 6,
+		dim = 0.34,
+		vignette = true
+	}: {
+		file?: string;
+		path?: string;
+		width?: number;
+		height?: number;
+		blurRadius?: number;
+		dim?: number;
+		vignette?: boolean;
+	} = $props();
+
+	const resolvedFile = $derived(file || path || '');
+
+	let area: any = null;
+	let displayPb: any = null;
+	let requestedKey = '';
+	let loadSeq = 0;
+
+	function ensureLoaded(srcPath: string, w: number, h: number, radius: number) {
+		if (!srcPath || w <= 0 || h <= 0) return;
+		const key = blurCacheKey(srcPath, w, h, radius);
+		const syncHit = peekBlurCache(key);
+		if (syncHit) {
+			displayPb = syncHit;
+			requestedKey = key;
+			return;
+		}
+		if (key === requestedKey) return;
+		requestedKey = key;
+		const seq = ++loadSeq;
+
+		void loadBlurredPixbufAsync(srcPath, w, h, radius).then((pb) => {
+			if (seq !== loadSeq || !area) return;
+			if (pb) {
+				displayPb = pb;
+				area.queue_draw?.();
+			}
+		});
+	}
+
+	function draw(_w: any, cr: any, allocW: number, allocH: number) {
+		const Gdk = getGI('Gdk', '4.0');
+		const w = Math.max(1, Math.round(allocW));
+		const h = Math.max(1, Math.round(allocH));
+
+		if (resolvedFile) {
+			ensureLoaded(resolvedFile, w, h, blurRadius);
+		}
+		const pb = displayPb;
+
+		if (pb && typeof Gdk?.cairo_set_source_pixbuf === 'function') {
+			const pw = Math.max(1, Number(pb.get_width?.() ?? w));
+			const ph = Math.max(1, Number(pb.get_height?.() ?? h));
+			cr.save();
+			cr.scale(w / pw, h / ph);
+			Gdk.cairo_set_source_pixbuf(cr, pb, 0, 0);
+			const pat = cr.getSource?.();
+			if (pat && typeof pat.setFilter === 'function') {
+				// Cairo.Filter.BILINEAR = 4
+				try {
+					pat.setFilter(4);
+				} catch {
+					// ignore
+				}
+			}
+			cr.paint();
+			cr.restore();
+		} else {
+			cr.setSourceRGBA(0.07, 0.08, 0.11, 1);
+			cr.paint();
+		}
+
+		if (dim > 0) {
+			cr.setSourceRGBA(0.04, 0.05, 0.08, Math.max(0, Math.min(0.85, dim)));
+			cr.paint();
+		}
+
+		if (vignette) {
+			try {
+				const RadialGradient = (Cairo as any)?.RadialGradient;
+				if (typeof RadialGradient === 'function') {
+					const cx = w * 0.5;
+					const cy = h * 0.46;
+					const innerR = Math.min(w, h) * 0.22;
+					const outerR = Math.hypot(w, h) * 0.58;
+					const grad = new RadialGradient(cx, cy, innerR, cx, cy, outerR);
+					grad.addColorStopRGBA(0, 0.03, 0.04, 0.07, 0.0);
+					grad.addColorStopRGBA(0.65, 0.03, 0.04, 0.07, 0.18);
+					grad.addColorStopRGBA(1, 0.02, 0.025, 0.045, 0.48);
+					cr.setSource(grad);
+					cr.paint();
+				}
+			} catch {
+				// ignore if RadialGradient unavailable
+			}
+		}
+	}
+
+	const attachCanvas = setup((widget: any) => {
+		area = widget;
+		widget.set_draw_func?.(draw);
+		return () => {
+			loadSeq++;
+			widget.set_draw_func?.(null);
+			area = null;
+			displayPb = null;
+			requestedKey = '';
+		};
+	});
+
+	$effect(() => {
+		const src = resolvedFile;
+		void blurRadius;
+		void dim;
+		void vignette;
+		if (!src) {
+			loadSeq++;
+			displayPb = null;
+			requestedKey = '';
+		}
+		area?.queue_draw?.();
+	});
+</script>
+
+<drawingarea
+	{@attach attachCanvas}
+	accessible-role="presentation"
+	width-request={width}
+	height-request={height}
+	hexpand
+	vexpand
+/>

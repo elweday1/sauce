@@ -1,0 +1,27 @@
+{
+  "id": "logind-idle",
+  "provides": "session",
+  "priority": 50,
+  "optional": {
+    "capabilities": ["compositor"],
+    "dbus": [
+      {
+        "id": "daemon.logind",
+        "name": "systemd-logind",
+        "bus": "system",
+        "service": "org.freedesktop.login1",
+        "purpose": "session lock/sleep signals and power actions"
+      }
+    ]
+  },
+  "build": {
+    "native": [
+      {
+        "name": "shell-idle",
+        "sources": ["native/shell_idle.c"],
+        "protocols": ["staging/ext-idle-notify/ext-idle-notify-v1.xml"],
+        "pkgConfig": ["wayland-client"]
+      }
+    ]
+  }
+}

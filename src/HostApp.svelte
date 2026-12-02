@@ -1,0 +1,250 @@
+<script lang="ts">
+	/**
+	 * Layer-1 Dynamic Overlay Surface Host (`HostApp.svelte`).
+	 *
+	 * 100% opaque to all modules and providers:
+	 * - Renders ONLY the `surfaces.overlay` components of active modules in `ShellHost`.
+	 * - Resolves the active monitor strictly via `host.activeMonitorConnector` (updated by
+	 *   any provider emitting `host:active-monitor`), with zero provider key lookups.
+	 */
+	import { onMount } from 'svelte';
+	import { getGI, MonitorQuery } from '#gtk';
+	import type { ActiveModuleHandle, ShellHost } from '#host';
+	import { ShellBoundary } from '#ui';
+
+	let {
+		app,
+		host,
+		onShutdown
+	}: {
+		app: any;
+		host: ShellHost;
+		onShutdown?: () => void;
+	} = $props();
+
+	interface MountedOverlay {
+		readonly id: string;
+		readonly revision: number;
+		readonly handle: ActiveModuleHandle;
+		readonly component: any;
+	}
+
+	const monitorQuery = new MonitorQuery();
+	const monitorSnapshots = $derived(monitorQuery.current);
+	let activeConnector = $state<string | null>(null);
+
+	const activeMonitor = $derived.by(() => {
+		if (activeConnector && monitorSnapshots.length > 1) {
+			const match = monitorSnapshots.find((m) => m.connector === activeConnector);
+			if (match) return match.monitor;
+		}
+		return monitorSnapshots[0]?.monitor ?? null;
+	});
+
+	let overlays = $state<MountedOverlay[]>([]);
+	let revisions = new Map<string, number>();
+	let syncGeneration = 0;
+
+	// Lazy host-owned Settings window (0 KB parsed until first opened)
+	let settingsOpen = $state(false);
+	let settingsPage = $state<string | null>(null);
+	let settingsAnchor = $state<string | null>(null);
+	let SettingsWindowComp = $state<any>(null);
+	let settingsCssLoaded = false;
+
+	async function openSettingsWindow(page?: string, anchor?: string): Promise<void> {
+		settingsPage = page ?? null;
+		settingsAnchor = anchor ?? null;
+		if (!settingsCssLoaded) {
+			try {
+				const cssMod = await import('./settings/style.css');
+				if (cssMod?.default) {
+					host.css.registerModuleCss('host-settings', cssMod.default);
+					settingsCssLoaded = true;
+				}
+			} catch (err) {
+				console.error('[shell] Failed loading settings CSS:', err);
+			}
+		}
+		if (!SettingsWindowComp) {
+			try {
+				const mod = await import('./settings/SettingsWindow.svelte');
+				SettingsWindowComp = mod?.default ?? mod;
+			} catch (err) {
+				console.error('[shell] Failed loading SettingsWindow:', err);
+				return;
+			}
+		}
+		settingsOpen = true;
+	}
+
+	const PRIORITY_OVERLAY_IDS = new Set(['wallpaper', 'bar', 'dock']);
+	let staggerTimerId: number | ReturnType<typeof setTimeout> | null = null;
+
+	function clearStaggerTimer(): void {
+		if (staggerTimerId === null) return;
+		const id = staggerTimerId;
+		staggerTimerId = null;
+		const GLib = getGI('GLib', '2.0');
+		if (GLib?.source_remove && typeof id === 'number') {
+			try {
+				GLib.source_remove(id);
+			} catch {
+				// ignore
+			}
+		} else {
+			clearTimeout(id as ReturnType<typeof setTimeout>);
+		}
+	}
+
+	async function syncOverlays(reloadedId?: string): Promise<void> {
+		const gen = ++syncGeneration;
+		clearStaggerTimer();
+		if (reloadedId) {
+			revisions.set(reloadedId, (revisions.get(reloadedId) ?? 0) + 1);
+		}
+
+		const active = host.getActiveModules();
+		const overlayHandles = active.filter((h) => typeof h.surfaces.overlay === 'function');
+
+		// Load all overlay JS chunks in parallel (no sequential await waterfall)
+		const settled = await Promise.all(
+			overlayHandles.map(async (handle) => {
+				try {
+					const loaded = await handle.surfaces.overlay!();
+					const component = loaded?.default ?? loaded;
+					if (!component) return null;
+					return {
+						id: handle.id,
+						revision: revisions.get(handle.id) ?? 0,
+						handle,
+						component
+					} satisfies MountedOverlay;
+				} catch (err) {
+					console.error(`[shell] Failed loading overlay surface for module "${handle.id}":`, err);
+					return null;
+				}
+			})
+		);
+
+		if (gen !== syncGeneration) return;
+		const allNext = settled.filter((x): x is MountedOverlay => x !== null);
+
+		// On initial boot (no overlays mounted yet), mount visible desktop chrome first
+		// (wallpaper, bar, dock), then stagger hidden on-demand overlays in small idle batches
+		// so the main loop never stalls during boot!
+		if (overlays.length === 0 && allNext.length > 4) {
+			const priority = allNext.filter((o) => PRIORITY_OVERLAY_IDS.has(o.id));
+			const deferred = allNext.filter((o) => !PRIORITY_OVERLAY_IDS.has(o.id));
+			overlays = priority;
+			if (deferred.length === 0) return;
+
+			const GLib = getGI('GLib', '2.0');
+			let cursor = 0;
+			const mountNextBatch = () => {
+				if (gen !== syncGeneration) return;
+				const slice = deferred.slice(cursor, cursor + 2);
+				cursor += slice.length;
+				if (slice.length > 0) {
+					overlays = [...overlays, ...slice];
+				}
+				if (cursor < deferred.length) {
+					if (GLib?.timeout_add) {
+						staggerTimerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT_IDLE ?? 200, 24, () => {
+							staggerTimerId = null;
+							mountNextBatch();
+							return GLib.SOURCE_REMOVE ?? false;
+						});
+					} else {
+						staggerTimerId = setTimeout(() => {
+							staggerTimerId = null;
+							mountNextBatch();
+						}, 24);
+					}
+				}
+			};
+
+			if (GLib?.timeout_add) {
+				staggerTimerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT_IDLE ?? 200, 32, () => {
+					staggerTimerId = null;
+					mountNextBatch();
+					return GLib.SOURCE_REMOVE ?? false;
+				});
+			} else {
+				staggerTimerId = setTimeout(() => {
+					staggerTimerId = null;
+					mountNextBatch();
+				}, 32);
+			}
+			return;
+		}
+
+		overlays = allNext;
+	}
+
+	onMount(() => {
+		activeConnector = host.activeMonitorConnector;
+		const unsubs = [
+			host.on('host:started', () => void syncOverlays()),
+			host.on('host:module-enabled', () => void syncOverlays()),
+			host.on('host:module-disabled', () => void syncOverlays()),
+			host.on('host:config-applied', () => void syncOverlays()),
+			host.on('host:module-reloaded', (payload: any) => void syncOverlays(payload?.id)),
+			host.on('host:active-monitor', (payload) => {
+				activeConnector = payload?.connector ?? null;
+			}),
+			host.on('host:settings-open', (payload) => {
+				void openSettingsWindow(payload?.page, payload?.anchor);
+			})
+		];
+
+		// `host:started` already triggers `syncOverlays()` — avoid running it twice on boot
+		void host.start().catch((err) => {
+			console.error('[shell] ShellHost failed to start:', err);
+			try {
+				if (typeof app?.quit === 'function') {
+					app.quit();
+				} else {
+					getGI('Gio', '2.0')?.Application?.get_default?.()?.quit?.();
+				}
+			} catch {
+				// ignore quit failures during fatal boot abort
+			}
+		});
+
+		return () => {
+			clearStaggerTimer();
+			for (const unsub of unsubs) unsub();
+			onShutdown?.();
+			void host.stop();
+		};
+	});
+</script>
+
+{#each overlays as item (`${item.id}:${item.revision}`)}
+	{@const OverlayComponent = item.component}
+	<ShellBoundary name={item.id} variant="overlay" monitor={activeMonitor}>
+		<OverlayComponent
+			{app}
+			{host}
+			handle={item.handle}
+			ctx={item.handle.ctx}
+			config={item.handle.config}
+			monitor={activeMonitor}
+		/>
+	</ShellBoundary>
+{/each}
+
+{#if SettingsWindowComp && settingsOpen}
+	<ShellBoundary name="settings" variant="overlay" monitor={activeMonitor}>
+		<SettingsWindowComp
+			{host}
+			open={settingsOpen}
+			initialPage={settingsPage}
+			initialAnchor={settingsAnchor}
+			onClose={() => {
+				settingsOpen = false;
+			}}
+		/>
+	</ShellBoundary>
+{/if}

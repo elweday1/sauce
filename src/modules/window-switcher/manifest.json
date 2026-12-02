@@ -1,0 +1,28 @@
+{
+  "id": "window-switcher",
+  "provides": "window-thumbs",
+  "meta": {
+    "label": "Window Switcher",
+    "icon": "view_carousel",
+    "description": "Fast Alt+Tab keyboard/mouse window switcher across all workspaces with live Wayland thumbnails"
+  },
+  "requires": {
+    "capabilities": ["compositor"]
+  },
+  "build": {
+    "native": [
+      {
+        "name": "shell-thumbs",
+        "sources": ["native/shell_thumbs.c"],
+        "protocols": [
+          "staging/ext-foreign-toplevel-list/ext-foreign-toplevel-list-v1.xml",
+          "staging/ext-image-capture-source/ext-image-capture-source-v1.xml",
+          "staging/ext-image-copy-capture/ext-image-copy-capture-v1.xml"
+        ],
+        "pkgConfig": ["wayland-client"],
+        "optional": true,
+        "description": "Silent, zero-clipboard Wayland ext-image-copy-capture-v1 live window thumbnail helper"
+      }
+    ]
+  }
+}

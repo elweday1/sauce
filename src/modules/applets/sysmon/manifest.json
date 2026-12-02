@@ -1,0 +1,19 @@
+{
+  "id": "sysmon",
+  "meta": {
+    "label": "System Monitor",
+    "icon": "monitoring",
+    "description": "Zero-subprocess /proc & /sys sparklines and accessible grouped process monitor",
+    "defaultSection": "end"
+  },
+  "optional": {
+    "capabilities": ["session"],
+    "binaries": [
+      {
+        "bin": "dgop",
+        "purpose": "cursor-tracked CPU, temperature, disk/net rates, and PSS/RSS process metrics",
+        "fallback": "System Monitor falls back to lightweight /proc + ps telemetry"
+      }
+    ]
+  }
+}

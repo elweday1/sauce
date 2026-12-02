@@ -1,0 +1,13 @@
+{
+  "id": "bg-apps",
+  "meta": {
+    "label": "Background Apps",
+    "icon": "deployed_code",
+    "description": "GNOME 48 Background Apps Monitor listing headless portal/Flatpak apps with 1-click Kill",
+    "defaultSpan": 4,
+    "defaultSection": "end"
+  },
+  "requires": {
+    "capabilities": ["portal"]
+  }
+}

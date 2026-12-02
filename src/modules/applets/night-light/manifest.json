@@ -1,0 +1,12 @@
+{
+  "id": "night-light",
+  "meta": {
+    "label": "Night Light",
+    "icon": "nightlight",
+    "description": "Quick warm color temperature filter toggle with Displays settings shortcut",
+    "defaultSpan": 1
+  },
+  "requires": {
+    "capabilities": ["night-light"]
+  }
+}

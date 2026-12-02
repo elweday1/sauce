@@ -1,0 +1,11 @@
+{
+  "id": "keybinds-hud",
+  "meta": {
+    "label": "Keybinds Cheat Sheet",
+    "icon": "keyboard_command_key",
+    "description": "Searchable live compositor (Niri) + shell keybind cheat sheet overlay (Mod+/)"
+  },
+  "optional": {
+    "capabilities": ["compositor"]
+  }
+}

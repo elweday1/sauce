@@ -1,8 +1,10 @@
 # shell
 
-A native GTK4 + Wayland desktop shell built with **Svelte 5** on [`svelte-gjs`](../svelte-gjs).
+A modular, native **GTK 4 + Wayland desktop suite** built with **Svelte 5**, **GJS**, and a small modular **C core** — unified around a single opaque concept (**modules**) with zero Node.js required at runtime.
 
-Code-first, CSS-driven, zero settings-GUI bloat — every theme is pure GTK4 CSS hot-swapped live with zero restarts.
+Use **any single module standalone** (e.g., `shell --only notifications`, `shell lock`, `shell greeter` — zero hidden background daemons, zero D-Bus turf wars), or compose them via `config.kdl` into a cohesive desktop.
+
+Read the guiding principles in **[docs/PHILOSOPHY.md](docs/PHILOSOPHY.md)** and the audit checklist in **[docs/AUDIT_CHECKLIST.md](docs/AUDIT_CHECKLIST.md)**.
 
 ![just css.](docs/themes.png)
 
@@ -10,93 +12,72 @@ Code-first, CSS-driven, zero settings-GUI bloat — every theme is pure GTK4 CSS
 
 ---
 
+## Architecture (Opaque 1-Concept Module Design)
+
+```text
+core/                # Modular native C core (main, launch, ipc, manifest, setup, json, common) -> dist/shell
+tools/               # Incremental manifest-driven dev toolchain (build, check, lint-shell, install, cli)
+presets/             # desktop.kdl, minimal-bar.kdl, notifications-only.kdl, lock-only.kdl
+src/
+├── main.ts          # ~20-line opaque desktop entrypoint
+├── HostApp.svelte   # Opaque overlay surface host
+├── gtk/             # Layer 0: Svelte 5 <-> GTK 4.22 / Wayland / GSK / motion / storage + gtk/blur/wayland_blur.c
+├── host/            # Layer 1: 100% opaque host runtime (boot, config, acyclic DAG registry, css, ipc, checker, theme, hooks, state-store)
+├── ui/              # Generic accessible GTK 4 primitives (`components/`) & shared UI libs (`lib/`)
+├── modules/         # All modules as peers: UI surfaces, containers, applets & headless capability modules (`<id>/manifest.json`)
+└── styles/          # OKLCH WCAG 2.1 AA/AAA tokens, primitives, a11y rules & unified Glass stylesheet (dark/light/HC)
+```
+
+---
+
 ## Highlights
 
-- **Pure CSS Theming** — One parameterized `base.css` + tiny (~25–140 line) theme skins (`glass`, `monolith`, `paper`, `phosphor`, `aurora`). Drop any `.css` file into `~/.config/shell/themes/` and it auto-discovers and hot-reloads instantly.
-- **Direct Native IPC** — Speaks directly to `$NIRI_SOCKET` over Unix domain sockets (event stream + actions), uses native `libsoup 3.0` for HTTP, and compiles tiny C helpers for `ext-idle-notify-v1`, `zwlr_gamma_control_manager_v1`, PAM (`libpam`), and a ~1.5ms `shell-ipc` CLI.
-- **Spring-Physics Control Center** — Drag-and-drop reordering & live tile resizing (`1/8` to `8/8` spans), unified Display & brightness tile, Wi-Fi / Bluetooth / VPN / Disk subpages, and a **Per-App Volume Mixer** (`pactl` sink-inputs + output routing).
-- **Typed Hook / Event Bus** — React to `fullscreen`, `resume`, `suspend`, `theme-changed`, `monitor-hotplug`, `lock`, and `unlock` events via built-in hooks (e.g., automatic quiet mode during fullscreen, post-sleep re-sync) or `on "<event>" { run ... }` rules in `config.kdl`.
-- **Laptop & Hardware Polish** — UPower battery telemetry & history sparkline, power profiles, auto-detected `z13ctl` hardware panel (APU temp, fan RPM, TDP, 80%↔100% charge cap), and atomic `ext-session-lock-v1` + `systemd-logind` lockscreen with `fprintd` fingerprint support.
-- **Rich Top Bar** — Niri Workspace Dock, Cover-as-UI media pill with live synced karaoke lyrics & visualizer, Dash (`Home`, `Calendar`, `Media`, `Walls`), Prayer times, Weather, System Tray (`StatusNotifierWatcher` + `dbusmenu`), System Monitor, Notification Center (grouped + inline reply), and Privacy indicator.
+- **Single Native C Binary (`dist/shell`)** — Zero bash wrappers, zero Node at runtime. Handles GJS runtime launch (`LD_PRELOAD` + atomic `0600` fontconfig), dynamic `dist/manifest.json` entry discovery, ~1 ms Unix-socket IPC (`--timeout`, `--socket`, `--json`, `--raw`, TTY pretty output), zero-Node `module setup` elevation (`sudo`/`pkexec`), systemd controls, and dev delegation to `tools/cli.mjs`.
+- **One Concept Only: Everything Is a Module** — Single-consumer backends live inside their owning module (`lock`, `launcher`, `disk`, `tray`). Shared or swappable backends (`niri`, `wayland-generic`, `pipewire`, `bluez`, `nm`, `upower`, `mpris`, `logind-idle`, `rog-z13`, `standard-linux`, etc.) are headless peer modules directly in `src/modules/<id>/` declaring `provides: '<capability>'`. One unified acyclic DAG resolves dependencies cleanly and rejects circular dependencies both statically and at runtime.
+- **100% Black-Box Manifest-First Modules** — Every module declares all static metadata, structured dependencies (`requires` / `optional` `{ capabilities, binaries, dbus }`), and owned `build` artifacts (`native`, `entry`, `setup`, `assets`) in a local `manifest.json` (`schemas/module-manifest.schema.json`), while `index.ts` exports only executable `ModuleBehavior`. Zero central module list (`#modules/catalog` is generated virtually at build time). Core knows zero module names.
+- **Unified Quality & Health Checker (`shell check`)** — Combines live/offline system, config, security & active-module binary health with TypeScript (`tsc`), ESLint 9 + Svelte 5 runes/async linting, `svelte-check`, real GTK 4.22 `Gtk.CssProvider` validation, custom GJS/Security/Opaque-Boundary/Cycle enforcement (`tools/lint-shell.mjs`), and unit tests.
+- **Git-Friendly User Extensions** — Drop custom themes or modules (UI or headless capability modules, including their own `manifest.json` native C helpers!) into `~/.config/shell/{themes,modules}/` and compile via `shell module build <path>`.
 
 ---
 
 ## Quick Start
 
-### Build & Install
+### Build, Check & Install
 
 ```bash
 npm install
-./scripts/install.sh
-systemctl --user restart shell.service
+npm run build                    # Incremental manifest-driven build -> dist/shell + bundles + native helpers
+./dist/shell check --all         # System + TS + ESLint/Svelte 5 + svelte-check + GTK4 CSS + opaque/cycle lint + tests
+./dist/shell install --no-build  # Symlinks ~/.local/bin/shell -> dist/shell + systemd unit + presets
 ```
 
-Include `~/.config/niri/shell/shell.kdl` in `~/.config/niri/config.kdl` for Niri blur rules and keybinds.
-
-### Arch Linux
+### Unified `shell` Commands
 
 ```bash
-makepkg -si
-systemctl --user enable --now shell.service
-```
+# Runtime (dynamic manifest entries)
+shell                                          # Launch desktop shell (default)
+shell --config presets/minimal-bar.kdl         # Minimal bar only
+shell --only notifications                     # Standalone notification daemon (0 unrelated modules)
+shell <entry> [demo]                           # Run any manifest-declared isolated entry (e.g. lock, greeter)
 
----
+# Native C IPC (~1 ms)
+shell status [--json]                          # Live runtime status
+shell ping                                     # Ping running shell daemon
+shell list [--json]                            # List active IPC targets & methods
+shell subscribe [topic...]                     # Stream real-time NDJSON host events
+shell call <target> <method> [args...]         # Invoke any module IPC method
 
-## Configuration (`~/.config/shell/config.kdl`)
+# Unified Checker (Health + Lint + Types + Tests)
+shell check [--json]                           # Live or offline system, security, config & active binary health
+shell check --all [--live]                     # Full quality & health gate
+shell check --only ts,eslint,svelte,css,shell  # Run selected check stages
+shell module check <id-or-path>                # Scoped lint & CSS check on any module (UI or headless)
 
-Minimal, human-readable KDL — everything has sane defaults so an empty config works out of the box:
-
-```kdl
-theme {
-    style "glass"          // glass | monolith | paper | phosphor | aurora | <custom>
-    // accent "#8ab4f8"
-    // font "Inter"
-    // font-size 13
-    // radius 16
-}
-
-bar {
-    height 34
-    margins 6
-}
-
-on "fullscreen" {
-    // Runs whenever fullscreen state changes ($SHELL_EVENT, $SHELL_ACTIVE, $SHELL_APP_ID)
-    run "notify-send" "Fullscreen" "$SHELL_ACTIVE"
-}
-
-on "theme-changed" {
-    run "my-terminal-sync" "$SHELL_STYLE"
-}
-```
-
-### Custom CSS Themes
-
-Export the current starter stylesheet and tweak it live:
-
-```bash
-shell-ipc call theme export my-theme
-$EDITOR ~/.config/shell/themes/my-theme.css
-shell-ipc call theme style my-theme
-```
-
-Every save hot-reloads in place.
-
----
-
-## IPC Reference (`shell-ipc`)
-
-```bash
-shell-ipc list                              # List all IPC targets
-shell-ipc status                            # Live runtime status JSON
-shell-ipc call theme style paper            # Live-switch CSS skin
-shell-ipc call theme export custom          # Export starter skin to ~/.config/shell/themes/
-shell-ipc call hooks list                   # Inspect registered & config.kdl hooks
-shell-ipc call control-center toggle        # Toggle Control Center
-shell-ipc call dash toggle wallpaper        # Open Dash to Wallpapers tab
-shell-ipc call notifications toggle         # Toggle Notification Center
-shell-ipc call audio increment 5            # Adjust volume + OSD
-shell-ipc call brightness increment 5       # Adjust backlight + OSD
-shell-ipc call lock demo                    # Safe Esc-dismissible lockscreen preview
-shell-ipc call lock lock                    # Real ext-session-lock-v1 lock
+# Modules & Service
+shell module list                              # List active modules & provided capabilities
+shell module enable|disable|reload <id>        # Hot-swap modules live via IPC
+shell module build <path> [outfile]            # Compile a user module (+ any manifest native C helper)
+shell module setup [id] [action] [args...]     # Run a module's self-contained setup hook (auto sudo/pkexec)
+shell build [--dev] [--force] [--from-config]  # Incremental build
+shell restart | shell logs [-f]                # Systemd user service helpers
 ```

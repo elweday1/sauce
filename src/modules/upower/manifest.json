@@ -1,0 +1,16 @@
+{
+  "id": "upower",
+  "provides": "battery",
+  "priority": 60,
+  "optional": {
+    "dbus": [
+      {
+        "id": "daemon.upower",
+        "name": "UPower",
+        "bus": "system",
+        "service": "org.freedesktop.UPower",
+        "purpose": "battery telemetry and peripheral power levels"
+      }
+    ]
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "mode": "minimal",
+  "theme": {
+    "style": "glass",
+    "mode": "dark"
+  },
+  "modules": {
+    "bar": {
+      "enabled": true,
+      "options": {
+        "position": "top",
+        "height": 34,
+        "floating": true,
+        "start": ["workspaces"],
+        "center": ["clock"],
+        "end": ["tray", "battery"]
+      }
+    }
+  }
+}

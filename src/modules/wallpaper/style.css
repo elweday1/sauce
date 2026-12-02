@@ -1,0 +1,227 @@
+/* ============================================================================
+   STANDALONE WALLPAPER MODULE CSS (src/modules/wallpaper/style.css)
+   100% GTK 4.22.5 valid CSS using semantic --shell-* tokens across all 6 themes.
+   ============================================================================ */
+
+window.shell-wallpapers-window {
+	background-color: transparent;
+	background-image: none;
+	border: none;
+	box-shadow: none;
+	color: var(--shell-fg);
+	font-family: var(--shell-font);
+}
+
+window.shell-wallpaper-window {
+	background-color: #0b0c10;
+	background-image: none;
+	border: none;
+	box-shadow: none;
+}
+
+button.wp-backdrop-dismiss,
+button.wp-backdrop-dismiss:hover,
+button.wp-backdrop-dismiss:active {
+	background-color: var(--shell-scrim);
+	background-image: none;
+	border: none;
+	border-radius: 0;
+	box-shadow: none;
+	padding: 0;
+	margin: 0;
+	opacity: 0;
+	transition: opacity 180ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+button.wp-backdrop-dismiss.entered {
+	opacity: 1;
+}
+
+button.wp-backdrop-dismiss.exiting {
+	opacity: 0;
+	transition: opacity 130ms cubic-bezier(0.4, 0, 1, 1);
+}
+
+.wp-modal-dialog {
+	padding: 15px 17px;
+	border-radius: var(--shell-radius-modal);
+	background-color: var(--shell-glass-modal);
+	background-image: var(--shell-modal-sheen);
+	border: 1px solid var(--shell-border-strong);
+	box-shadow: var(--shell-shadow-modal);
+	opacity: 0;
+	transform: translateY(10px) scale(0.96);
+	transition:
+		opacity 180ms cubic-bezier(0.2, 0, 0, 1),
+		transform 240ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.wp-modal-dialog.entered {
+	opacity: 1;
+	transform: translateY(0) scale(1);
+}
+
+/* Pure opacity fade on exit so wayland_blur keeps a static region with zero per-frame rect churn */
+.wp-modal-dialog.exiting {
+	opacity: 0;
+	transform: translateY(0) scale(1);
+	transition: opacity 125ms cubic-bezier(0.4, 0, 1, 1);
+}
+
+.reduce-motion button.wp-backdrop-dismiss,
+.reduce-motion .wp-modal-dialog,
+.reduce-motion .wp-modal-dialog.exiting {
+	transition: none;
+	animation: none;
+	transform: none;
+	opacity: 1;
+}
+
+.wp-modal-title {
+	font-size: var(--shell-text-lg);
+	font-weight: 700;
+	color: var(--shell-fg);
+}
+
+.wp-modal-sub {
+	font-size: var(--shell-text-sm);
+	color: var(--shell-fg-muted);
+	margin-top: -1px;
+}
+
+button.wp-modal-close {
+	min-width: 28px;
+	min-height: 28px;
+	padding: 0;
+	border-radius: 999px;
+	background-color: var(--shell-tint-1);
+	background-image: none;
+	border: 1px solid transparent;
+	color: var(--shell-fg-muted);
+	transition: background-color 120ms ease, color 120ms ease;
+}
+
+button.wp-modal-close:hover {
+	background-color: var(--shell-tint-3);
+	color: var(--shell-fg);
+}
+
+searchentry.wp-search {
+	min-height: 30px;
+	border-radius: var(--shell-radius-pill);
+	padding: 0 8px;
+	background-color: var(--shell-well-bg);
+	border: 1px solid var(--shell-border);
+	color: var(--shell-fg);
+	font-size: var(--shell-text-sm);
+}
+
+button.wp-icon-btn {
+	min-width: 30px;
+	min-height: 30px;
+	padding: 0;
+	border-radius: var(--shell-radius-pill);
+	background-color: var(--shell-card-bg);
+	background-image: none;
+	border: 1px solid var(--shell-border);
+	color: var(--shell-fg);
+	transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+button.wp-icon-btn:hover {
+	background-color: var(--shell-card-hover);
+	border-color: var(--shell-border-strong);
+}
+
+button.wp-chip {
+	min-height: 26px;
+	padding: 2px 10px;
+	border-radius: var(--shell-radius-chip);
+	background-color: var(--shell-card-bg);
+	background-image: none;
+	border: 1px solid var(--shell-border);
+	color: var(--shell-fg-muted);
+	font-size: var(--shell-text-xs);
+	font-weight: 600;
+	transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+button.wp-chip:hover {
+	background-color: var(--shell-card-hover);
+	color: var(--shell-fg);
+}
+
+button.wp-chip.active {
+	background-color: color-mix(in srgb, var(--shell-primary) 34%, transparent);
+	border-color: color-mix(in srgb, var(--shell-secondary) 44%, transparent);
+	color: var(--shell-fg);
+}
+
+button.wp-folder-chip {
+	min-height: 24px;
+	padding: 1px 8px;
+	border-radius: var(--shell-radius-xs);
+	background-color: var(--shell-tint-1);
+	background-image: none;
+	border: 1px solid transparent;
+	color: var(--shell-fg-muted);
+	font-size: var(--shell-text-xs);
+	transition: background-color 120ms ease, color 120ms ease;
+}
+
+button.wp-folder-chip:hover {
+	background-color: var(--shell-tint-2);
+	color: var(--shell-fg);
+}
+
+button.wp-folder-chip.active {
+	background-color: color-mix(in srgb, var(--shell-primary) 28%, transparent);
+	border-color: color-mix(in srgb, var(--shell-secondary) 36%, transparent);
+	color: var(--shell-fg);
+	font-weight: 600;
+}
+
+.wp-chip-lbl {
+	font-size: var(--shell-text-xs);
+	font-weight: 600;
+}
+
+button.wp-card {
+	padding: 0;
+	margin: 0;
+	border-radius: var(--shell-radius-control);
+	background-color: var(--shell-well-bg);
+	background-image: none;
+	border: 2px solid var(--shell-tint-2);
+	box-shadow: none;
+	transition: border-color 120ms ease, transform 95ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+button.wp-card:hover {
+	border-color: var(--shell-tint-5);
+}
+
+button.wp-card.active {
+	border-color: var(--shell-secondary);
+	box-shadow: 0 0 0 1px color-mix(in srgb, var(--shell-secondary) 35%, transparent);
+}
+
+button.wp-card:active {
+	transform: scale(0.98);
+}
+
+.wp-active-badge {
+	min-width: 22px;
+	min-height: 22px;
+	border-radius: 999px;
+	background-color: var(--shell-secondary);
+	color: var(--shell-on-secondary);
+	box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+}
+
+.wp-card-name {
+	font-size: var(--shell-text-xs);
+	font-weight: 600;
+	color: rgba(255, 255, 255, 0.94);
+	text-shadow: 0 1px 4px rgba(0, 0, 0, 0.72);
+}

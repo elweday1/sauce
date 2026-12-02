@@ -1,0 +1,15 @@
+{
+  "id": "brightness",
+  "provides": "brightness",
+  "priority": 50,
+  "optional": {
+    "capabilities": ["input-mode", "session"],
+    "binaries": [
+      {
+        "bin": "ddcutil",
+        "purpose": "external monitor DDC/CI brightness over I2C",
+        "fallback": "Internal backlight still works; external DDC/CI disabled"
+      }
+    ]
+  }
+}

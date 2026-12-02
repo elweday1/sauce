@@ -1,0 +1,13 @@
+{
+  "id": "focus-mode",
+  "meta": {
+    "label": "Focus Mode",
+    "icon": "do_not_disturb_on",
+    "description": "Named Focus Modes (DND, Work, Gaming, Presentation, Sleep) with timed presets",
+    "defaultSpan": 4,
+    "defaultSection": "end"
+  },
+  "requires": {
+    "capabilities": ["notifications"]
+  }
+}

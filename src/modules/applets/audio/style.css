@@ -1,0 +1,34 @@
+/* Audio Applet Scoped Styles (GTK4-safe) */
+
+.audio-panel-standalone {
+	padding: 14px;
+}
+
+.audio-pill-pct {
+	font-size: var(--shell-text-sm);
+	font-weight: 600;
+}
+
+.audio-mono-tag {
+	padding: 1px 5px;
+	font-size: var(--shell-text-xs);
+}
+
+.audio-slider-card {
+	padding: 10px 12px;
+}
+
+.audio-overdrive-warn {
+	padding: 6px 8px;
+	border-radius: var(--shell-radius-xs);
+	background-color: var(--shell-warn-bg);
+	border: 1px solid color-mix(in srgb, var(--shell-warn) 55%, transparent);
+}
+
+.audio-empty-state {
+	padding: 18px 14px;
+}
+
+.audio-stream-item {
+	padding-bottom: 4px;
+}

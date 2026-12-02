@@ -1,0 +1,12 @@
+{
+  "id": "vpn",
+  "meta": {
+    "label": "VPN",
+    "icon": "vpn_key",
+    "description": "Toggleable VPN, WireGuard, and Tailscale tunnels with Disconnect All",
+    "defaultSpan": 4
+  },
+  "requires": {
+    "capabilities": ["network"]
+  }
+}

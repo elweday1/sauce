@@ -1,19 +1,25 @@
-.PHONY: build test install restart visual-check clean
+.PHONY: build test install uninstall restart check lint clean
 
 build:
-	npm run build
+	node tools/cli.mjs build
 
 test:
 	npm test
 
-install: build
-	./scripts/install.sh
+lint:
+	node tools/cli.mjs check --only eslint,css,shell
+
+check:
+	node tools/cli.mjs check --all
+
+install:
+	node tools/cli.mjs install
+
+uninstall:
+	node tools/cli.mjs uninstall
 
 restart: build
-	systemctl --user restart shell.service
-
-visual-check:
-	node scripts/visual-check.mjs
+	./dist/shell restart
 
 clean:
 	rm -rf dist

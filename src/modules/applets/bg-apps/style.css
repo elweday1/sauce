@@ -1,0 +1,29 @@
+/* Background Apps Monitor Module (src/modules/applets/bg-apps/style.css) */
+
+.bgapps-count {
+	font-weight: 700;
+	font-size: var(--shell-text-sm);
+}
+
+.bgapps-row {
+	padding: 6px 8px;
+	border-radius: var(--shell-radius-control);
+	background-color: var(--shell-well-bg);
+	border: 1px solid var(--shell-border);
+}
+
+.bgapps-avatar {
+	border-radius: var(--shell-radius-icon);
+	background-color: var(--shell-tint-1);
+}
+
+.bgapps-name {
+	font-weight: 600;
+	color: var(--shell-fg);
+}
+
+button.bgapps-kill-btn {
+	min-height: 28px;
+	padding: 0 9px;
+	font-size: var(--shell-text-sm);
+}

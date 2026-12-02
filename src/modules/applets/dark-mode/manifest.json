@@ -1,0 +1,12 @@
+{
+  "id": "dark-mode",
+  "meta": {
+    "label": "Dark Mode",
+    "icon": "dark_mode",
+    "description": "Toggle between dark and light desktop themes with XDG portal color-scheme sync",
+    "defaultSpan": 1
+  },
+  "optional": {
+    "capabilities": ["portal"]
+  }
+}

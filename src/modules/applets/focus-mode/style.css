@@ -1,0 +1,41 @@
+/* Focus Modes Module (src/modules/applets/focus-mode/style.css) */
+
+button.fm-pill.active {
+	background-color: var(--shell-pill-active-bg);
+	border-color: var(--shell-secondary);
+}
+
+.fm-badge-lbl {
+	font-weight: 600;
+	font-size: var(--shell-text-sm);
+	color: var(--shell-secondary);
+}
+
+.fm-rem-lbl {
+	font-size: var(--shell-text-xs);
+}
+
+button.fm-dur-btn {
+	min-height: 28px;
+	padding: 0 6px;
+}
+
+button.fm-mode-row {
+	padding: 6px 8px;
+}
+
+.fm-mode-icon {
+	border-radius: var(--shell-radius-icon);
+	background-color: var(--shell-tint-1);
+	border: 1px solid var(--shell-border);
+}
+
+.fm-mode-icon.on {
+	background-color: var(--shell-pill-active-bg);
+	border-color: var(--shell-secondary);
+}
+
+.fm-mode-title {
+	font-weight: 600;
+	color: var(--shell-fg);
+}

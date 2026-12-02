@@ -1,5 +1,5 @@
 // Drop-in Niri integration for `shell`
-// Include in ~/.config/niri/config.kdl after running `./scripts/install.sh`:
+// Include in ~/.config/niri/config.kdl after running `shell install`:
 //   include "shell/shell.kdl"
 
 // 1. Place pre-blurred wallpaper inside Niri Overview backdrop
@@ -8,72 +8,196 @@ layer-rule {
     place-within-backdrop true
 }
 
-// 2. Crisp frosted-glass blur on bar, popovers, OSD & power menu
+// 2. Material 3 Expressive Tonal Optics (`m3-glass.glsl`) on bar, dock, popovers, OSD & modals
 layer-rule {
     match namespace="^shell-"
     background-effect {
         xray false
+        blur true
+        saturation 1.46
+        noise 0.011
+        shader path="~/.config/niri/shaders/m3-glass.glsl" pad=24.0 {
+            param "frost" 0.94
+            param "refraction" 1.80
+            param "bezel" 8.0
+            param "dispersion" 0.52
+            param "specular" 0.96
+            param "caustic_bleed" 0.42
+            param "rim_clear" 0.94
+            param "tint" "#161c2856"
+            param "accent" "#bccbe9ff"
+            param "light_mode" 0.0
+        }
+    }
+    popups {
+        background-effect {
+            xray false
+            blur true
+            saturation 1.44
+            noise 0.011
+            shader path="~/.config/niri/shaders/m3-glass.glsl" pad=26.0 {
+                param "frost" 0.98
+                param "refraction" 1.92
+                param "bezel" 9.0
+                param "dispersion" 0.56
+                param "specular" 0.98
+                param "caustic_bleed" 0.46
+                param "rim_clear" 0.95
+                param "tint" "#161c2874"
+                param "accent" "#bccbe9ff"
+                param "light_mode" 0.0
+            }
+        }
     }
 }
 
-// 3. Keybinds using native `shell-ipc` (~1.5ms C binary in ~/.local/bin/shell-ipc)
+// 2b. Elevation 3: Spotlight Launcher, Power Menu, Polkit, Wallpaper, Keybinds & Window Switcher Modals
+layer-rule {
+    match namespace="^shell-(launcher|powermenu|polkit|wallpaper|window-switcher|keybinds)"
+    background-effect {
+        shader pad=26.0 {
+            param "frost" 0.99
+            param "refraction" 1.85
+            param "bezel" 9.5
+            param "dispersion" 0.50
+            param "specular" 0.94
+            param "caustic_bleed" 0.38
+            param "rim_clear" 0.94
+            param "tint" "#14192484"
+        }
+    }
+}
+
+// 2c. Shell Settings window frosted glass
+window-rule {
+    match app-id="^dev\\.shell\\.Desktop$"
+    background-effect {
+        xray false
+        blur true
+        saturation 1.44
+        noise 0.011
+        shader path="~/.config/niri/shaders/m3-glass.glsl" pad=24.0 {
+            param "frost" 0.98
+            param "refraction" 1.80
+            param "bezel" 9.0
+            param "dispersion" 0.48
+            param "specular" 0.92
+            param "caustic_bleed" 0.36
+            param "rim_clear" 0.94
+            param "tint" "#14192480"
+            param "accent" "#bccbe9ff"
+            param "light_mode" 0.0
+        }
+    }
+}
+
+// 3. Privacy shield: hide sensitive overlays from screen shares & recordings
+layer-rule {
+    match namespace="^shell-(bar|notifications|polkit|launcher|clipboard|capture)$"
+    block-out-from "screencast"
+}
+
+// Disable Niri built-in switcher so Alt+Tab / Mod+Tab use Shell's live-preview switcher
+recent-windows {
+    off
+}
+
+// 4. Keybinds using unified `shell` CLI (dispatches directly to native C IPC client)
 binds {
-    // Lockscreen & Power Menu
-    Mod+Alt+L hotkey-overlay-title="Shell: Lock Screen" {
-        spawn "shell-ipc" "call" "lock" "lock";
+    // Launcher, Window Switcher, Bar/Dock Keyboard Reachability & Keybind Cheat Sheet
+    Mod+Space hotkey-overlay-title="Shell: Unified Launcher" {
+        spawn "shell" "call" "launcher" "toggle";
     }
-    Mod+Shift+L hotkey-overlay-title="Shell: Lock & Display Off" {
-        spawn "shell-ipc" "call" "lock" "lockAndOutputsOff";
+    Alt+Tab repeat=false hotkey-overlay-title="Shell: Next Window" {
+        spawn "shell" "call" "window-switcher" "next";
     }
-    Ctrl+Alt+Delete hotkey-overlay-title="Shell: Power Menu" {
-        spawn "shell-ipc" "call" "powermenu" "toggle";
+    Alt+Shift+Tab repeat=false hotkey-overlay-title="Shell: Previous Window" {
+        spawn "shell" "call" "window-switcher" "prev";
+    }
+    Mod+Tab repeat=false hotkey-overlay-title="Shell: Next Window" {
+        spawn "shell" "call" "window-switcher" "next";
+    }
+    Mod+Shift+Tab repeat=false hotkey-overlay-title="Shell: Previous Window" {
+        spawn "shell" "call" "window-switcher" "prev";
+    }
+    Mod+Alt+Tab hotkey-overlay-title="Shell: Focus Top Bar" {
+        spawn "shell" "call" "bar" "focus";
+    }
+    Mod+Alt+D hotkey-overlay-title="Shell: Focus Dock" {
+        spawn "shell" "call" "dock" "focus";
+    }
+    Mod+Slash hotkey-overlay-title="Shell: Keybind Cheat Sheet" {
+        spawn "shell" "call" "keybinds-hud" "toggle";
+    }
+    Mod+Comma hotkey-overlay-title="Shell: Settings" {
+        spawn "shell" "settings";
     }
 
-    // Dash, Media, Wallpapers, Notifications, Control Center, Processes
+    // Lockscreen & Power Menu
+    Mod+Alt+L hotkey-overlay-title="Shell: Lock Screen" {
+        spawn "loginctl" "lock-session";
+    }
+    Ctrl+Alt+Delete hotkey-overlay-title="Shell: Power Menu" {
+        spawn "shell" "call" "powermenu" "toggle";
+    }
+
+    // Dash, Wallpapers, Notifications, Control Center, Capture, System Monitor & Accessibility
     Mod+N hotkey-overlay-title="Shell: Media" {
-        spawn "shell-ipc" "call" "dash" "open" "media";
+        spawn "shell" "call" "dash" "open" "media";
     }
     Mod+Y hotkey-overlay-title="Shell: Wallpapers" {
-        spawn "shell-ipc" "call" "dash" "toggle" "wallpaper";
+        spawn "shell" "call" "wallpaper" "open";
     }
     Mod+Shift+N hotkey-overlay-title="Shell: Notifications" {
-        spawn "shell-ipc" "call" "notifications" "toggle";
+        spawn "shell" "call" "notifications" "toggle";
     }
     Mod+Shift+C hotkey-overlay-title="Shell: Control Center" {
-        spawn "shell-ipc" "call" "control-center" "toggle";
+        spawn "shell" "call" "control-center" "toggle";
+    }
+    Mod+Shift+S hotkey-overlay-title="Shell: Screenshot & Capture" {
+        spawn "shell" "call" "capture" "region";
+    }
+    Mod+V hotkey-overlay-title="Shell: Clipboard History" {
+        spawn "shell" "call" "bar" "open" "clipboard";
+    }
+    Mod+Period hotkey-overlay-title="Shell: Emoji & Symbols" {
+        spawn "shell" "call" "bar" "open" "emoji";
+    }
+    Mod+Alt+A hotkey-overlay-title="Shell: Accessibility Panel" {
+        spawn "shell" "call" "bar" "open" "a11y";
     }
     Ctrl+Shift+Escape hotkey-overlay-title="Shell: System Monitor" {
-        spawn "shell-ipc" "call" "processlist" "toggle";
+        spawn "shell" "call" "bar" "open" "sysmon";
     }
 
     // Audio & Brightness (active even while locked)
     XF86AudioRaiseVolume allow-when-locked=true {
-        spawn "shell-ipc" "call" "audio" "increment" "5";
+        spawn "shell" "call" "audio" "increment" "5";
     }
     XF86AudioLowerVolume allow-when-locked=true {
-        spawn "shell-ipc" "call" "audio" "decrement" "5";
+        spawn "shell" "call" "audio" "decrement" "5";
     }
     XF86AudioMute allow-when-locked=true {
-        spawn "shell-ipc" "call" "audio" "mute";
+        spawn "shell" "call" "audio" "mute" "toggle";
     }
     XF86AudioMicMute allow-when-locked=true {
-        spawn "shell-ipc" "call" "mic" "mute";
+        spawn "shell" "call" "audio" "mic-mute" "toggle";
     }
     XF86MonBrightnessUp allow-when-locked=true {
-        spawn "shell-ipc" "call" "brightness" "increment" "5";
+        spawn "shell" "call" "displays" "increment" "5";
     }
     XF86MonBrightnessDown allow-when-locked=true {
-        spawn "shell-ipc" "call" "brightness" "decrement" "5";
+        spawn "shell" "call" "displays" "decrement" "5";
     }
 
     // Media transport keys (active while locked)
     XF86AudioPlay allow-when-locked=true {
-        spawn "shell-ipc" "call" "mpris" "playPause";
+        spawn "shell" "call" "media" "play-pause";
     }
     XF86AudioNext allow-when-locked=true {
-        spawn "shell-ipc" "call" "mpris" "next";
+        spawn "shell" "call" "media" "next";
     }
     XF86AudioPrev allow-when-locked=true {
-        spawn "shell-ipc" "call" "mpris" "previous";
+        spawn "shell" "call" "media" "prev";
     }
 }

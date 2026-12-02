@@ -1,0 +1,42 @@
+{
+  "id": "greeter",
+  "meta": {
+    "label": "Greeter",
+    "icon": "login",
+    "description": "Async greetd Wayland boot greeter with session picker, OSK, and A11y controls"
+  },
+  "optional": {
+    "capabilities": ["input-mode", "portal"],
+    "binaries": [
+      {
+        "bin": "greetd",
+        "purpose": "System login daemon hosting the greeter"
+      },
+      {
+        "bin": "niri",
+        "purpose": "Wayland compositor session for greeter UI"
+      }
+    ]
+  },
+  "build": {
+    "entry": {
+      "name": "greeter",
+      "source": "entry.ts",
+      "args": ["--only", "greeter"],
+      "blurRadius": 18,
+      "env": {
+        "SHELL_GREETER": "1"
+      },
+      "demoEnv": {
+        "SHELL_GREETER_DEMO": "1"
+      }
+    },
+    "setup": {
+      "script": "setup.sh",
+      "needsRoot": true,
+      "actions": ["install", "uninstall"],
+      "description": "Install or uninstall isolated greetd Wayland boot login session"
+    },
+    "assets": ["niri.kdl"]
+  }
+}

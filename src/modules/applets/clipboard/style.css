@@ -1,0 +1,19 @@
+/* Clipboard Applet Scoped Styles (GTK4-safe) */
+
+.clip-panel-standalone {
+	padding: 14px;
+}
+
+.clip-pill-count {
+	font-size: var(--shell-text-sm);
+	font-weight: 600;
+}
+
+.clip-confirm-card {
+	background-color: var(--shell-danger-bg);
+	border: 1px solid color-mix(in srgb, var(--shell-danger) 55%, transparent);
+}
+
+.clip-empty-state {
+	padding: 20px 14px;
+}

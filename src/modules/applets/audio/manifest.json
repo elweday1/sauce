@@ -1,0 +1,22 @@
+{
+  "id": "audio",
+  "meta": {
+    "label": "Audio",
+    "icon": "volume_up",
+    "description": "Output sinks, input microphones, per-app mixer, mono downmix & volume overdrive",
+    "defaultSpan": 4,
+    "defaultSection": "end"
+  },
+  "requires": {
+    "capabilities": ["audio"]
+  },
+  "optional": {
+    "binaries": [
+      {
+        "bin": "pactl",
+        "purpose": "Mono Audio downmix module management",
+        "fallback": "Mono Audio downmix button is hidden"
+      }
+    ]
+  }
+}

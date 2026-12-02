@@ -1,0 +1,35 @@
+{
+  "id": "lock",
+  "meta": {
+    "label": "Lock Screen",
+    "icon": "shield_lock",
+    "description": "Hardened ext-session-lock-v1 lockscreen with PAM, Fprintd, OSK, and A11y controls"
+  },
+  "optional": {
+    "capabilities": [
+      "session",
+      "media",
+      "battery",
+      "network",
+      "notifications",
+      "input-mode",
+      "portal",
+      "compositor"
+    ]
+  },
+  "build": {
+    "entry": {
+      "name": "lock",
+      "source": "entry.ts",
+      "args": ["--only", "lock"],
+      "blurRadius": 18
+    },
+    "native": [
+      {
+        "name": "shell-pam",
+        "sources": ["native/shell_pam.c"],
+        "libs": ["-ldl"]
+      }
+    ]
+  }
+}

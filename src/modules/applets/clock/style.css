@@ -1,0 +1,25 @@
+/* Clock Applet Scoped Styles (GTK4-safe) */
+
+.clock-pill-time {
+	font-weight: 700;
+}
+
+.clock-pill-date {
+	color: var(--shell-fg-muted);
+}
+
+.clock-dot-sep {
+	color: var(--shell-fg-subtle);
+	font-size: var(--shell-text-xs);
+}
+
+button.clock-meeting-chip {
+	background-color: var(--shell-pill-active-bg);
+	border: 1px solid color-mix(in srgb, var(--shell-secondary) 48%, transparent);
+}
+
+.clock-meeting-lbl {
+	font-size: var(--shell-text-sm);
+	font-weight: 600;
+	color: var(--shell-secondary);
+}

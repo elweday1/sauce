@@ -4,39 +4,40 @@ import esbuild from 'esbuild';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
-test('4. Perceptual wallpaper palette extractor derives balanced hex accents from pixel buffers', async () => {
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const root = path.resolve(__dirname, '..');
+
+test('4. Perceptual wallpaper palette extractor derives balanced hex accents using in-repo gtk/theme engine', async () => {
 	const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'shell-palette-'));
 	const outFile = path.join(tmpDir, 'palette.mjs');
 	await esbuild.build({
-		entryPoints: [path.resolve('src/lib/palette-extract.ts')],
+		entryPoints: [path.join(root, 'src', 'ui', 'lib', 'palette-extract.ts')],
 		outfile: outFile,
 		bundle: true,
 		format: 'esm',
 		platform: 'node',
-		plugins: [{
-			name: 'stub-svelte-gjs',
-			setup(build) {
-				build.onResolve({ filter: /^svelte-gjs$/ }, () => ({
-					path: 'svelte-gjs',
-					namespace: 'stub'
-				}));
-				build.onResolve({ filter: /^svelte-gjs\/theme$/ }, () => ({
-					path: path.resolve('../svelte-gjs/dist/theme/index.js')
-				}));
-				build.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({
-					contents: 'export const getGI = () => null;',
-					loader: 'js'
-				}));
+		external: ['gi://*'],
+		plugins: [
+			{
+				name: 'resolve-in-repo-gtk',
+				setup(build) {
+					build.onResolve({ filter: /^svelte-gjs$/ }, () => ({
+						path: path.join(root, 'src', 'gtk', 'index.ts')
+					}));
+					build.onResolve({ filter: /^svelte-gjs\/(.+)$/ }, (args) => ({
+						path: path.join(root, 'src', 'gtk', args.path.slice('svelte-gjs/'.length), 'index.ts')
+					}));
+				}
 			}
-		}]
+		]
 	});
 
 	try {
 		const mod = await import(pathToFileURL(outFile).href);
 		const [h, s, l] = mod.rgbToHsl(220, 60, 60);
-		assert.ok(h >= 0 && h <= 10 || h >= 350);
+		assert.ok((h >= 0 && h <= 10) || h >= 350);
 		assert.ok(s > 0.6);
 		assert.ok(l > 0.45 && l < 0.65);
 
@@ -58,6 +59,7 @@ test('4. Perceptual wallpaper palette extractor derives balanced hex accents fro
 		assert.match(patch.primary, /^#[0-9a-f]{6}$/);
 		assert.match(patch.secondary, /^#[0-9a-f]{6}$/);
 		assert.match(patch.primaryContainer, /^#[0-9a-f]{6}$/);
+		assert.equal(patch.info, patch.primary);
 
 		// Pure gray buffer returns null gracefully
 		const gray = new Uint8Array(w * hPx * 3).fill(128);

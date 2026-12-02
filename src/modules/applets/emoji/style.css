@@ -1,0 +1,30 @@
+/* Emoji & Symbols Picker Module (src/modules/applets/emoji/style.css) */
+
+button.em-cat-btn {
+	min-height: 26px;
+	padding: 0 9px;
+}
+
+button.em-cell-btn {
+	min-width: 42px;
+	min-height: 38px;
+	padding: 4px;
+	border-radius: var(--shell-radius-control);
+	background-color: transparent;
+	background-image: none;
+	border: 1px solid transparent;
+	box-shadow: none;
+	color: var(--shell-fg);
+	transition:
+		background-color var(--shell-dur-fast) ease,
+		border-color var(--shell-dur-fast) ease;
+}
+
+button.em-cell-btn:hover {
+	background-color: var(--shell-card-hover);
+	border-color: var(--shell-border-strong);
+}
+
+.em-glyph {
+	font-size: 19px;
+}

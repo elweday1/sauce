@@ -1,0 +1,12 @@
+{
+  "id": "keep-awake",
+  "meta": {
+    "label": "Keep Awake",
+    "icon": "coffee",
+    "description": "Prevent display dimming, automatic lock, and idle suspend",
+    "defaultSpan": 1
+  },
+  "requires": {
+    "capabilities": ["session"]
+  }
+}

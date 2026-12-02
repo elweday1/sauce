@@ -1,0 +1,12 @@
+{
+  "id": "auto-rotate",
+  "meta": {
+    "label": "Auto-Rotate",
+    "icon": "screen_rotation",
+    "description": "Quick automatic screen rotation toggle for accelerometer-equipped devices",
+    "defaultSpan": 1
+  },
+  "requires": {
+    "capabilities": ["input-mode"]
+  }
+}

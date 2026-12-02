@@ -1,0 +1,17 @@
+{
+  "id": "rog-z13",
+  "provides": "hardware",
+  "priority": 100,
+  "requires": {
+    "binaries": [
+      {
+        "bin": "z13ctl",
+        "purpose": "ASUS ROG Flow Z13 APU telemetry, fan RPM, charge limit, and armoury flags",
+        "fallback": "Falls back to universal Linux UPower/sysfs hardware provider"
+      }
+    ]
+  },
+  "optional": {
+    "capabilities": ["session"]
+  }
+}

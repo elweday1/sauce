@@ -1,0 +1,15 @@
+{
+  "id": "notifications",
+  "meta": {
+    "label": "Notifications",
+    "icon": "notifications",
+    "description": "Desktop notification toasts, notification center, Focus Modes, and Do Not Disturb",
+    "defaultSection": "end"
+  },
+  "requires": {
+    "capabilities": ["notifications"]
+  },
+  "optional": {
+    "capabilities": ["compositor", "session", "input-mode"]
+  }
+}

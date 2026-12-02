@@ -1,0 +1,12 @@
+{
+  "id": "prayer",
+  "meta": {
+    "label": "Prayer Times",
+    "icon": "mosque",
+    "description": "Hijri date, full-month Aladhan prayer schedule & next-prayer countdown",
+    "defaultSection": "center"
+  },
+  "optional": {
+    "capabilities": ["location", "session", "notifications", "calendar"]
+  }
+}

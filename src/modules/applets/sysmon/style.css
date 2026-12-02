@@ -1,0 +1,425 @@
+/* ============================================================================
+   SYSTEM MONITOR / PULSE MODULE STYLES (src/modules/applets/sysmon/style.css)
+   Matches handcrafted telemetry tile cards, process rows, avatars & drawers
+   from base.css across all 6 themes (supports both .sm-* and .sp-* selectors).
+   100% GTK 4.22.5 valid, ZERO `outline: none`.
+   ============================================================================ */
+
+.sp-health-dot {
+	min-width: 9px;
+	min-height: 9px;
+	border-radius: 999px;
+	background-color: var(--shell-success);
+}
+
+.sp-health-dot.warn {
+	background-color: var(--shell-warn);
+}
+
+.sp-health-dot.danger {
+	background-color: var(--shell-danger);
+}
+
+button.sm-tile,
+button.sp-tile {
+	padding: 9px 10px 7px 10px;
+	border-radius: var(--shell-radius-card);
+	background-color: var(--shell-card-bg);
+	background-image: none;
+	border: 1px solid var(--shell-border);
+	color: var(--shell-fg);
+	box-shadow: inset 0 1px 0 var(--shell-tint-1);
+	transition:
+		background-color 150ms cubic-bezier(0.2, 0, 0, 1),
+		border-color 150ms cubic-bezier(0.2, 0, 0, 1),
+		transform 100ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+button.sm-tile:hover,
+button.sp-tile:hover {
+	background-color: var(--shell-card-hover);
+	border-color: var(--shell-tint-3);
+}
+
+button.sm-tile:active,
+button.sp-tile:active {
+	transform: scale(0.98);
+}
+
+button.sm-tile.selected,
+button.sp-tile.selected {
+	background-color: color-mix(in srgb, var(--shell-primary) 24%, var(--shell-card-bg));
+	border-color: color-mix(in srgb, var(--shell-secondary) 48%, transparent);
+	box-shadow: inset 0 1px 0 var(--shell-tint-3);
+}
+
+.sm-tile-label,
+.sp-tile-label {
+	font-size: var(--shell-text-xs);
+	font-weight: 700;
+	letter-spacing: 0.3px;
+	color: var(--shell-fg-muted);
+}
+
+.sm-tile-badge,
+.sp-tile-badge {
+	font-size: var(--shell-text-xs);
+	font-weight: 600;
+	color: var(--shell-fg-muted);
+	opacity: 0.85;
+}
+
+.sm-tile-val,
+.sp-tile-val {
+	font-size: var(--shell-text-lg);
+	font-weight: 700;
+	color: var(--shell-fg);
+}
+
+.sp-focus-bar {
+	padding: 8px 12px;
+	border-radius: var(--shell-radius-control);
+	background-color: color-mix(in srgb, var(--shell-surface-variant) 58%, transparent);
+	border: 1px solid var(--shell-border);
+}
+
+.sp-focus-title {
+	font-size: var(--shell-text-sm);
+	font-weight: 700;
+	color: var(--shell-secondary);
+}
+
+progressbar.sp-meter {
+	min-height: 5px;
+}
+
+progressbar.sp-meter trough {
+	min-height: 5px;
+	border-radius: var(--shell-radius-track);
+	background-color: var(--shell-trough-bg);
+	border: none;
+}
+
+progressbar.sp-meter progress {
+	min-height: 5px;
+	border-radius: var(--shell-radius-track);
+	background-image: linear-gradient(90deg, var(--shell-primary), var(--shell-secondary));
+	border: none;
+}
+
+progressbar.sp-meter.warn progress {
+	background-image: none;
+	background-color: var(--shell-warn);
+}
+
+progressbar.sp-meter.danger progress {
+	background-image: none;
+	background-color: var(--shell-error);
+}
+
+progressbar.sp-meter.gpu progress {
+	background-image: none;
+	background-color: var(--shell-cap-lens);
+}
+
+progressbar.sp-meter.disk progress {
+	background-image: none;
+	background-color: var(--shell-success);
+}
+
+progressbar.sp-meter.net progress {
+	background-image: none;
+	background-color: var(--shell-info);
+}
+
+searchentry.sp-search {
+	min-height: 32px;
+	border-radius: 999px;
+	padding: 0 12px;
+}
+
+.sm-danger-confirm {
+	padding: 8px 10px;
+	border-radius: var(--shell-radius-control);
+	background-color: var(--shell-danger-bg);
+	border: 1px solid var(--shell-danger);
+}
+
+.sm-confirm-text {
+	font-weight: 600;
+	color: var(--shell-fg);
+}
+
+.sm-list-shell,
+.sp-list-shell {
+	padding: 6px 8px 8px 8px;
+	border-radius: var(--shell-radius-card);
+	background-color: color-mix(in srgb, var(--shell-card-bg) 72%, transparent);
+	border: 1px solid var(--shell-border);
+}
+
+.sm-col-header,
+.sp-col-header {
+	padding: 3px 9px 7px 9px;
+	border-bottom: 1px solid var(--shell-border);
+}
+
+button.sm-sort-col,
+button.sysmon-sort-col {
+	min-height: 22px;
+	min-width: 0;
+	padding: 2px 4px;
+	border-radius: var(--shell-radius-xs);
+	background-color: transparent;
+	background-image: none;
+	border: none;
+	box-shadow: none;
+	color: var(--shell-fg-muted);
+	font-size: var(--shell-text-sm);
+	font-weight: 600;
+	transition: color 120ms ease, background-color 120ms ease;
+}
+
+button.sm-sort-col:hover,
+button.sysmon-sort-col:hover {
+	background-color: var(--shell-tint-2);
+	color: var(--shell-fg);
+}
+
+button.sm-sort-col.sorted,
+button.sysmon-sort-col.sorted {
+	color: var(--shell-secondary);
+}
+
+.sm-row,
+.sp-row {
+	border-radius: var(--shell-radius-control);
+	background-color: color-mix(in srgb, var(--shell-surface-variant) 42%, transparent);
+	border: 1px solid var(--shell-tint-1);
+	transition:
+		background-color 140ms cubic-bezier(0.2, 0, 0, 1),
+		border-color 140ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.sm-row:hover,
+.sp-row:hover {
+	background-color: var(--shell-card-hover);
+	border-color: var(--shell-border-strong);
+}
+
+.sm-row.expanded,
+.sp-row.expanded {
+	background-color: color-mix(in srgb, var(--shell-primary) 16%, var(--shell-card-bg));
+	border-color: color-mix(in srgb, var(--shell-secondary) 34%, transparent);
+}
+
+.sm-row.paused,
+.sp-row.paused {
+	opacity: 0.62;
+}
+
+.sm-row-main,
+.sp-row-main {
+	padding: 4px 6px;
+}
+
+button.sm-row-btn {
+	padding: 3px 4px;
+	border-radius: var(--shell-radius-xs);
+	background-color: transparent;
+	background-image: none;
+	border: none;
+	box-shadow: none;
+	color: var(--shell-fg);
+	transition: background-color 120ms ease;
+}
+
+button.sm-row-btn:hover {
+	background-color: transparent;
+}
+
+.sm-proc-avatar,
+.sp-proc-avatar {
+	min-width: 28px;
+	min-height: 28px;
+	padding: 0;
+	border-radius: var(--shell-radius-icon);
+	background-color: var(--shell-tint-1);
+	border: 1px solid var(--shell-tint-2);
+}
+
+.sm-proc-name,
+.sp-proc-name {
+	font-size: var(--shell-text-md);
+	font-weight: 600;
+	color: var(--shell-fg);
+}
+
+button.sp-expand-btn {
+	min-width: 20px;
+	min-height: 20px;
+	padding: 0;
+	border-radius: 999px;
+	background-color: transparent;
+	background-image: none;
+	border: none;
+	color: var(--shell-fg-muted);
+	opacity: 0.65;
+	transition: background-color 130ms ease, color 130ms ease, opacity 130ms ease;
+}
+
+button.sp-expand-btn:hover,
+button.sp-expand-btn.open {
+	opacity: 1;
+	background-color: var(--shell-tint-2);
+	color: var(--shell-secondary);
+}
+
+.sp-chevron {
+	transform: rotate(0deg);
+	transition: transform 200ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.sp-chevron.open {
+	transform: rotate(180deg);
+}
+
+.sm-metric,
+.sp-metric {
+	font-size: var(--shell-text-md);
+	font-weight: 600;
+}
+
+.sm-metric-ram,
+.sp-metric-ram {
+	font-size: var(--shell-text-md);
+	font-weight: 700;
+}
+
+button.sm-quick-btn,
+button.sp-quick-btn {
+	min-width: 24px;
+	min-height: 24px;
+	padding: 0;
+	border-radius: 999px;
+	background-color: transparent;
+	background-image: none;
+	border: 1px solid transparent;
+	box-shadow: none;
+	color: var(--shell-fg-muted);
+	opacity: 0.74;
+	transition:
+		opacity var(--shell-dur-fast) ease,
+		background-color var(--shell-dur-fast) ease,
+		color var(--shell-dur-fast) ease,
+		transform 95ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.sm-row:hover button.sm-quick-btn,
+.sp-row:hover button.sp-quick-btn,
+.sp-member-row:hover button.sp-quick-btn {
+	opacity: 0.96;
+}
+
+button.sm-quick-btn:hover,
+button.sp-quick-btn:hover {
+	opacity: 1;
+	background-color: var(--shell-tint-3);
+	color: var(--shell-fg);
+}
+
+button.sm-quick-btn.danger:hover,
+button.sp-quick-btn.danger:hover {
+	background-color: var(--shell-danger-bg);
+	color: var(--shell-danger);
+}
+
+button.sm-quick-btn:active,
+button.sp-quick-btn:active {
+	transform: scale(0.9);
+}
+
+.sm-detail,
+.sp-detail {
+	padding: 9px 10px 10px 10px;
+	border-top: 1px solid var(--shell-border);
+	background-color: var(--shell-well-bg);
+	border-radius: 0 0 9px 9px;
+}
+
+button.sm-cmd-box,
+button.sp-cmd-box {
+	padding: 6px 9px;
+	border-radius: var(--shell-radius-xs);
+	background-color: var(--shell-well-bg);
+	background-image: none;
+	border: 1px solid var(--shell-border);
+	box-shadow: none;
+	color: var(--shell-fg-muted);
+	transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+button.sm-cmd-box:hover,
+button.sp-cmd-box:hover {
+	background-color: var(--shell-card-hover);
+	border-color: var(--shell-border-strong);
+}
+
+.sm-proc-cmd,
+.sysmon-proc-cmd {
+	font-family: var(--shell-mono-font);
+	font-size: var(--shell-text-xs);
+	color: var(--shell-fg-muted);
+}
+
+.sp-stat-pill {
+	padding: 2px 7px;
+	border-radius: var(--shell-radius-chip);
+	background-color: var(--shell-tint-1);
+	color: var(--shell-fg-muted);
+	font-size: var(--shell-text-xs);
+	font-weight: 600;
+}
+
+button.sm-action-btn {
+	min-height: 28px;
+	padding: 0 10px;
+	font-size: var(--shell-text-sm);
+}
+
+button.sp-danger-chip:hover {
+	background-color: var(--shell-danger-bg);
+	border-color: color-mix(in srgb, var(--shell-danger) 50%, transparent);
+	color: var(--shell-danger);
+}
+
+.sm-members-list,
+.sp-members-list {
+	padding: 4px 8px 6px 40px;
+	border-top: 1px solid var(--shell-tint-1);
+	background-color: var(--shell-well-bg);
+	border-radius: 0 0 9px 9px;
+}
+
+.sp-member-row {
+	padding: 4px 0;
+	border-radius: var(--shell-radius-xs);
+	transition: background-color 120ms ease;
+}
+
+.sp-member-row:hover {
+	background-color: var(--shell-tint-1);
+}
+
+/* Tablet touch targets (>= 44px) */
+.tablet-mode button.sm-tile,
+.tablet-mode button.sm-sort-col,
+.tablet-mode button.sm-cmd-box,
+.tablet-mode button.sm-action-btn {
+	min-height: 44px;
+}
+
+.tablet-mode button.sm-quick-btn {
+	min-width: 44px;
+	min-height: 44px;
+}

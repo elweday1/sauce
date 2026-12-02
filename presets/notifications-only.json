@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "mode": "minimal",
+  "theme": {
+    "style": "glass",
+    "mode": "dark"
+  },
+  "modules": {
+    "notifications": {
+      "enabled": true,
+      "options": {
+        "timeoutMs": 5000,
+        "maxPopups": 4
+      }
+    }
+  }
+}

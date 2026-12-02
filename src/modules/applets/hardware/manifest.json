@@ -1,0 +1,12 @@
+{
+  "id": "hardware",
+  "meta": {
+    "label": "Hardware",
+    "icon": "deployed_code",
+    "description": "Generic hardware telemetry, power profiles & charge-limit indicator",
+    "defaultSection": "end"
+  },
+  "requires": {
+    "capabilities": ["hardware"]
+  }
+}

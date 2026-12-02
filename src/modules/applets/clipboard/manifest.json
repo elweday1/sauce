@@ -1,0 +1,13 @@
+{
+  "id": "clipboard",
+  "meta": {
+    "label": "Clipboard",
+    "icon": "content_paste",
+    "description": "Searchable clipboard history with pinning, image thumbnails & 1-click QR preview",
+    "defaultSpan": 4,
+    "defaultSection": "end"
+  },
+  "requires": {
+    "capabilities": ["clipboard"]
+  }
+}

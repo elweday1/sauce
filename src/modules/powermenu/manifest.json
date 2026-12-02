@@ -1,0 +1,11 @@
+{
+  "id": "powermenu",
+  "meta": {
+    "label": "Power Menu",
+    "icon": "power_settings_new",
+    "description": "Accessible floating power actions dock with mnemonics and async logind D-Bus execution"
+  },
+  "optional": {
+    "capabilities": ["session", "compositor", "input-mode"]
+  }
+}

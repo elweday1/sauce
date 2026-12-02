@@ -20,7 +20,7 @@ test('5. Control Center spatial drop solver is idempotent (zero ping-pong) acros
 	const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'shell-cc-grid-'));
 	const outFile = path.join(tmpDir, 'cc-grid-math.mjs');
 	await esbuild.build({
-		entryPoints: [path.resolve('src/lib/cc-grid-math.ts')],
+		entryPoints: [path.resolve('src/modules/control-center/grid-math.ts')],
 		outfile: outFile,
 		bundle: true,
 		format: 'esm',

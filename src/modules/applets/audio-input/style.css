@@ -1,0 +1,13 @@
+/* Audio Input Applet Scoped Styles (GTK4-safe) */
+
+.audio-input-panel-standalone {
+	padding: 14px;
+}
+
+.audio-input-slider-card {
+	padding: 10px 12px;
+}
+
+.audio-input-empty {
+	padding: 16px 12px;
+}

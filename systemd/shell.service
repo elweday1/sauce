@@ -1,15 +1,27 @@
 [Unit]
-Description=Native GTK4 + Wayland Desktop Shell
+Description=Modular GTK4 + Wayland Desktop Suite
 PartOf=graphical-session.target
 After=graphical-session.target
 Requisite=graphical-session.target
+StartLimitIntervalSec=60
+StartLimitBurst=10
 
 [Service]
-Type=simple
+Type=notify
+Environment=GSK_RENDERER=gl
 ExecStart=%h/.local/bin/shell
 Restart=on-failure
 RestartSec=1
+WatchdogSec=30
+TimeoutStartSec=20
 TimeoutStopSec=5
+# Dock-launched desktop apps escape into app.slice via `systemd-run --user --scope --slice=app.slice`,
+# so KillMode and memory limits below apply strictly to the shell process and its internal helpers.
+KillMode=mixed
+LimitCORE=0
+MemoryHigh=512M
+MemoryMax=1G
+OOMScoreAdjust=-500
 Slice=session.slice
 
 [Install]

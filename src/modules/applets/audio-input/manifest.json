@@ -1,0 +1,12 @@
+{
+  "id": "audio-input",
+  "meta": {
+    "label": "Microphone",
+    "icon": "mic",
+    "description": "Microphone input gain slider, source selector, mute & live recording apps",
+    "defaultSpan": 4
+  },
+  "requires": {
+    "capabilities": ["audio"]
+  }
+}

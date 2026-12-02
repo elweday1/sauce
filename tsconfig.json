@@ -8,7 +8,19 @@
     "noEmit": true,
     "allowImportingTsExtensions": true,
     "isolatedModules": true,
-    "types": ["node"]
+    "types": ["node"],
+    "paths": {
+      "#gtk": ["./src/gtk/index.ts"],
+      "#gtk/*": ["./src/gtk/*/index.ts"],
+      "#host": ["./src/host/index.ts"],
+      "#host/*": ["./src/host/*.ts"],
+      "#modules/*": ["./src/modules/*"],
+      "#modules/*/types": ["./src/modules/*/types.ts"],
+      "#ui": ["./src/ui/index.ts"],
+      "#ui/*": ["./src/ui/*"],
+      "svelte-gjs": ["./src/gtk/index.ts"],
+      "svelte-gjs/*": ["./src/gtk/*/index.ts"]
+    }
   },
-  "include": ["src/**/*.ts", "scripts/**/*.mjs", "test/**/*.mjs"]
+  "include": ["src/**/*.ts", "tools/**/*.mjs", "test/**/*.mjs"]
 }

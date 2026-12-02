@@ -1,0 +1,40 @@
+{
+  "id": "capture",
+  "meta": {
+    "label": "Capture",
+    "icon": "screenshot_region",
+    "description": "Hardened multi-monitor screenshot, screen recorder, OCR, QR scanner, and Visual Lens",
+    "defaultSpan": 1
+  },
+  "requires": {
+    "binaries": [
+      {
+        "bin": "grim",
+        "purpose": "Wayland screen and region capture",
+        "fallback": "Screenshot capture is unavailable"
+      }
+    ]
+  },
+  "optional": {
+    "capabilities": ["compositor", "audio", "input-mode"],
+    "binaries": [
+      {
+        "bin": "satty",
+        "alternatives": ["swappy"],
+        "purpose": "interactive screenshot annotation editor",
+        "fallback": "Annotate after capture option is hidden"
+      },
+      {
+        "bin": "tesseract",
+        "purpose": "local on-device OCR text extraction",
+        "fallback": "OCR capture falls back to unavailable notice"
+      },
+      {
+        "bin": "gpu-screen-recorder",
+        "alternatives": ["wf-recorder"],
+        "purpose": "Wayland video recording",
+        "fallback": "Screen recording is unavailable"
+      }
+    ]
+  }
+}

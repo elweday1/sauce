@@ -1,0 +1,49 @@
+/* ============================================================================
+   WEATHER APPLET STYLES (src/modules/applets/weather/style.css)
+   Matches base.css forecast strips & gradient temperature range bars.
+   100% GTK 4.22.5 valid, ZERO `outline: none`.
+   ============================================================================ */
+
+.weather-panel-standalone {
+	padding: 14px;
+}
+
+.weather-pill-temp {
+	font-size: var(--shell-text-sm);
+	font-weight: 600;
+}
+
+.weather-status-banner {
+	background-color: var(--shell-warn-bg);
+	border: 1px solid color-mix(in srgb, var(--shell-warn) 60%, transparent);
+}
+
+.weather-hour-col,
+.weather-forecast-col {
+	padding: 6px 4px;
+	border-radius: var(--shell-radius-inner);
+}
+
+.weather-hour-col.now,
+.weather-forecast-col.now {
+	background-color: color-mix(in srgb, var(--shell-primary) 24%, transparent);
+}
+
+.weather-temp-track,
+.weather-temp-track {
+	min-width: 56px;
+	min-height: 5px;
+	border-radius: var(--shell-radius-track);
+	background-color: var(--shell-trough-bg);
+}
+
+.weather-temp-fill,
+.weather-temp-fill {
+	min-height: 5px;
+	border-radius: var(--shell-radius-track);
+	background-image: linear-gradient(90deg, var(--shell-primary), var(--shell-secondary));
+}
+
+.weather-loading-card {
+	padding: 20px 14px;
+}

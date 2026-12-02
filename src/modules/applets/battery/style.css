@@ -1,0 +1,55 @@
+/* Battery & Power Applet Scoped Styles (GTK4-safe) */
+
+.bat-panel-standalone {
+	padding: 14px;
+}
+
+.bat-pill-pct {
+	font-size: var(--shell-text-sm);
+	font-weight: 600;
+}
+
+.bat-pill-watts {
+	font-size: var(--shell-text-xs);
+}
+
+.bat-inhibitor-row {
+	padding: 2px 0;
+}
+
+.bat-warn-note {
+	padding: 6px 8px;
+	border-radius: var(--shell-radius-xs);
+	background-color: var(--shell-warn-bg);
+	border: 1px solid color-mix(in srgb, var(--shell-warn) 55%, transparent);
+}
+
+button.bat-details-nav {
+	padding: 9px 10px;
+	border-radius: var(--shell-radius-card);
+	background-color: var(--shell-card-bg);
+	border: 1px solid var(--shell-border);
+	transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+button.bat-details-nav:hover {
+	background-color: var(--shell-card-hover);
+	border-color: var(--shell-border-strong);
+}
+
+.bat-sensor-cell {
+	padding: 7px 8px;
+	border-radius: var(--shell-radius-pill);
+	background-color: var(--shell-tint-1);
+	border: 1px solid transparent;
+}
+
+.bat-sensor-cell.warn {
+	border-color: color-mix(in srgb, var(--shell-warn) 55%, transparent);
+	background-color: var(--shell-warn-bg);
+}
+
+.bat-sensor-cell.danger {
+	border-color: color-mix(in srgb, var(--shell-danger) 65%, transparent);
+	background-color: var(--shell-danger-bg);
+}

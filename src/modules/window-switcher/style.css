@@ -1,0 +1,178 @@
+/* Window Switcher Module (src/modules/window-switcher/style.css)
+ * Chromeless M3 Expressive frosted glass live-preview card carousel / grid.
+ */
+
+window.ws-window {
+	background-color: transparent;
+}
+
+button.ws-dismiss-layer,
+button.ws-dismiss-layer:hover,
+button.ws-dismiss-layer:active {
+	background-color: transparent;
+	background-image: none;
+	border: none;
+	border-radius: 0;
+	box-shadow: none;
+}
+
+.ws-dialog {
+	padding: 10px;
+	border-radius: var(--shell-radius-modal);
+	background-color: var(--shell-glass-modal);
+	background-image: var(--shell-modal-sheen);
+	border: 1px solid var(--shell-glass-border, var(--shell-border-strong));
+	box-shadow: none;
+	color: var(--shell-fg);
+	opacity: 0;
+	transform: translateY(10px) scale(0.96);
+	transition:
+		opacity 180ms cubic-bezier(0.2, 0, 0, 1),
+		transform 240ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.ws-dialog.entered {
+	opacity: 1;
+	transform: translateY(0) scale(1);
+}
+
+/* Pure opacity fade on close (no transform scale) so wayland_blur keeps a static region with zero per-frame rect churn */
+.ws-dialog.closing {
+	opacity: 0;
+	transform: translateY(0) scale(1);
+	transition: opacity 55ms cubic-bezier(0.4, 0, 1, 1);
+}
+
+.reduce-motion .ws-dialog {
+	transition: none;
+	transform: none;
+	opacity: 1;
+}
+
+/* Concentric card inside 22px modal (padding 10px -> card 14px -> padding 6px -> thumb 8px) */
+button.ws-card-btn {
+	padding: 6px;
+	border-radius: 14px;
+	background-color: var(--shell-tint-1);
+	background-image: none;
+	border: 1.5px solid transparent;
+	box-shadow: none;
+	color: var(--shell-fg);
+	transition:
+		background-color 120ms ease,
+		border-color 120ms ease;
+}
+
+button.ws-card-btn:hover {
+	background-color: var(--shell-tint-2);
+	border-color: var(--shell-border-strong);
+}
+
+button.ws-card-btn.selected {
+	background-color: color-mix(in srgb, var(--shell-secondary) 16%, var(--shell-tint-2));
+	border-color: var(--shell-secondary);
+}
+
+.ws-preview-wrap {
+	border-radius: 8px;
+	background-color: var(--shell-well-bg);
+}
+
+.ws-thumb-frame {
+	border-radius: 8px;
+	background-color: var(--shell-well-bg);
+}
+
+.ws-pill-badge {
+	padding: 2px 6px;
+	border-radius: var(--shell-radius-chip);
+	background-color: rgba(12, 15, 22, 0.72);
+	border: 1px solid rgba(255, 255, 255, 0.14);
+	color: #f4f7fb;
+	font-size: 10px;
+	font-weight: 700;
+}
+
+.ws-pill-badge.info {
+	background-color: color-mix(in srgb, var(--shell-info) 28%, rgba(12, 15, 22, 0.78));
+}
+
+.ws-pill-badge.accent {
+	background-color: color-mix(in srgb, var(--shell-primary) 42%, rgba(12, 15, 22, 0.78));
+}
+
+.ws-pill-badge.warn {
+	background-color: color-mix(in srgb, var(--shell-warn) 38%, rgba(12, 15, 22, 0.82));
+}
+
+.ws-card-meta {
+	padding: 1px 4px 2px 3px;
+}
+
+.ws-card-icon {
+	border-radius: 6px;
+}
+
+.ws-win-title {
+	font-size: var(--shell-text-sm);
+	font-weight: 600;
+	color: var(--shell-fg);
+}
+
+.ws-win-app {
+	font-size: var(--shell-text-xs);
+	color: var(--shell-fg-muted);
+}
+
+.ws-focus-dot {
+	min-width: 6px;
+	min-height: 6px;
+	border-radius: 999px;
+	background-color: var(--shell-secondary);
+}
+
+button.ws-close-pill {
+	min-width: 22px;
+	min-height: 22px;
+	padding: 0;
+	border-radius: 999px;
+	background-color: rgba(12, 15, 22, 0.72);
+	background-image: none;
+	border: 1px solid rgba(255, 255, 255, 0.16);
+	color: #ffffff;
+	box-shadow: none;
+	opacity: 0;
+	transition:
+		opacity 120ms ease,
+		background-color 120ms ease,
+		border-color 120ms ease;
+}
+
+.ws-card:hover button.ws-close-pill,
+.ws-card.selected button.ws-close-pill,
+button.ws-close-pill:focus-visible {
+	opacity: 1;
+}
+
+button.ws-close-pill:hover {
+	background-color: var(--shell-danger);
+	border-color: rgba(255, 255, 255, 0.28);
+	color: var(--shell-on-danger);
+}
+
+.high-contrast .ws-dialog {
+	border: 2px solid var(--shell-border-strong);
+	background-color: var(--shell-surface-solid);
+	background-image: none;
+}
+
+.high-contrast button.ws-card-btn.selected {
+	border: 2px solid var(--shell-primary);
+}
+
+/* Tablet touch targets (>= 44px) */
+.tablet-mode button.ws-close-pill {
+	min-width: 36px;
+	min-height: 36px;
+	opacity: 0.9;
+}

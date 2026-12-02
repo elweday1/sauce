@@ -1,0 +1,12 @@
+{
+  "id": "clock",
+  "meta": {
+    "label": "Clock",
+    "icon": "schedule",
+    "description": "Minute-aligned shared singleton clock with calendar agenda and 1-click meeting join",
+    "defaultSection": "center"
+  },
+  "optional": {
+    "capabilities": ["calendar", "session"]
+  }
+}

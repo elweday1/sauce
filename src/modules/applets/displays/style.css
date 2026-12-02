@@ -1,0 +1,48 @@
+/* Displays & Night Light Applet Scoped Styles (GTK4-safe) */
+
+.disp-panel-standalone {
+	padding: 14px;
+}
+
+.disp-hdr-conflict {
+	padding: 6px 8px;
+	border-radius: var(--shell-radius-xs);
+	background-color: var(--shell-warn-bg);
+	border: 1px solid color-mix(in srgb, var(--shell-warn) 65%, transparent);
+}
+
+.disp-quick-strip {
+	margin-top: 2px;
+}
+
+.disp-nl-card {
+	padding: 8px 10px;
+}
+
+.disp-nl-reveal {
+	margin-top: 8px;
+	padding-top: 8px;
+	border-top: 1px solid var(--shell-border);
+}
+
+button.disp-monitor-row {
+	padding: 9px 10px;
+	border-radius: var(--shell-radius-card);
+	background-color: var(--shell-card-bg);
+	border: 1px solid var(--shell-border);
+	transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+button.disp-monitor-row:hover {
+	background-color: var(--shell-card-hover);
+	border-color: var(--shell-border-strong);
+}
+
+.disp-mode-grid {
+	margin-top: 2px;
+}
+
+button.disp-preset-chip {
+	min-height: 28px;
+	padding: 3px 9px;
+}

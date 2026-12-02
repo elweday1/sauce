@@ -1,0 +1,17 @@
+{
+  "id": "xdg-portal",
+  "provides": "portal",
+  "priority": 50,
+  "optional": {
+    "capabilities": ["compositor"],
+    "dbus": [
+      {
+        "id": "daemon.xdg-desktop-portal",
+        "name": "xdg-desktop-portal",
+        "bus": "session",
+        "service": "org.freedesktop.portal.Desktop",
+        "purpose": "color-scheme preference, background apps, and screenshots"
+      }
+    ]
+  }
+}

@@ -1,0 +1,92 @@
+/* ============================================================================
+   SYSTEM TRAY APPLET STYLES (src/modules/applets/tray/style.css)
+   Matches docs/themes.png compact 29px pill with transparent borderless icons.
+   100% GTK 4.22.5 valid, ZERO `outline: none`.
+   ============================================================================ */
+
+box.shell-pill.tray-pill,
+box.tray-pill {
+	padding: 0 6px;
+}
+
+menubutton.tray-overflow-btn,
+menubutton.tray-overflow-btn {
+	background-color: transparent;
+	background-image: none;
+	border: none;
+	box-shadow: none;
+	padding: 0;
+	margin: 0;
+	min-width: 0;
+	min-height: 0;
+}
+
+button.tray-item-btn,
+menubutton.tray-overflow-btn > button,
+button.tray-btn,
+menubutton.tray-overflow-btn > button {
+	min-width: 24px;
+	min-height: 24px;
+	padding: 0;
+	border-radius: 999px;
+	background-color: transparent;
+	background-image: none;
+	border: none;
+	box-shadow: none;
+	color: var(--shell-fg);
+	transition: background-color 140ms ease;
+}
+
+button.tray-item-btn:hover,
+menubutton.tray-overflow-btn > button:hover,
+button.tray-btn:hover,
+menubutton.tray-overflow-btn > button:hover {
+	background-color: var(--shell-tint-3);
+}
+
+popover.tray-overflow-popover > contents,
+popover.tray-overflow-popover > contents {
+	padding: 8px;
+	border-radius: var(--shell-radius-card);
+}
+
+button.tray-grid-btn,
+button.tray-grid-btn {
+	min-width: 34px;
+	min-height: 34px;
+	padding: 0;
+	border-radius: 999px;
+	background-color: transparent;
+	background-image: none;
+	border: none;
+	box-shadow: none;
+	color: var(--shell-fg);
+	transition: background-color 140ms ease;
+}
+
+button.tray-grid-btn:hover,
+button.tray-grid-btn:hover {
+	background-color: var(--shell-tint-3);
+}
+
+.tray-mgr-row {
+	padding: 2px;
+	border-radius: var(--shell-radius-control);
+}
+
+button.tray-mgr-main {
+	padding: 5px 7px;
+}
+
+button.tray-tier-btn {
+	min-width: 28px;
+	min-height: 28px;
+}
+
+/* Tablet touch targets (>= 44px) */
+.tablet-mode button.tray-item-btn,
+.tablet-mode menubutton.tray-overflow-btn > button,
+.tablet-mode button.tray-grid-btn {
+	min-width: 44px;
+	min-height: 44px;
+}

@@ -1,0 +1,189 @@
+/* ============================================================================
+   WORKSPACES & WINDOW DOCK APPLET STYLES (src/modules/applets/workspaces/style.css)
+   Matches native .shell-pill geometry with zero nested borders across all 6 themes.
+   100% GTK 4.22.5 valid, ZERO `outline: none`.
+   ============================================================================ */
+
+.ws-pill {
+	padding: 0 7px;
+}
+
+.ws-dock,
+.ws-applet-dock {
+	padding: 0;
+}
+
+.ws-panel-standalone {
+	padding: 14px;
+}
+
+box.shell-pill.ws-group {
+	padding: 0 4px;
+}
+
+box.shell-pill.ws-group.urgent,
+button.shell-pill.ws-empty-pill.urgent {
+	border-color: color-mix(in srgb, var(--shell-error) 75%, transparent);
+	background-color: color-mix(in srgb, var(--shell-error) 18%, var(--shell-pill-bg));
+}
+
+button.shell-pill.ws-empty-pill,
+button.shell-pill.ws-overflow-btn {
+	color: var(--shell-fg-muted);
+}
+
+button.ws-idx-btn {
+	min-width: 0;
+	min-height: 21px;
+	padding: 0 4px;
+	border-radius: var(--shell-radius-xs);
+	background-color: transparent;
+	background-image: none;
+	border: none;
+	box-shadow: none;
+	color: var(--shell-fg-muted);
+	transition:
+		background-color var(--shell-dur-fast) ease,
+		color var(--shell-dur-fast) ease,
+		transform 95ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+button.ws-idx-btn:hover {
+	background-color: var(--shell-tint-2);
+	color: var(--shell-fg);
+}
+
+button.ws-idx-btn:active {
+	transform: scale(0.92);
+}
+
+button.ws-idx-btn.active {
+	color: var(--shell-secondary);
+	font-weight: 700;
+}
+
+.ws-idx-label {
+	font-size: var(--shell-text-sm);
+	font-weight: 700;
+	color: var(--shell-fg-muted);
+}
+
+.ws-idx-label.active {
+	color: var(--shell-secondary);
+}
+
+.ws-sep {
+	min-width: 1px;
+	min-height: 12px;
+	margin: 0 2px 0 1px;
+	background-color: var(--shell-tint-3);
+}
+
+button.ws-app-chip {
+	min-width: 0;
+	min-height: 22px;
+	padding: 0 3px;
+	border-radius: var(--shell-radius-xs);
+	background-color: transparent;
+	background-image: none;
+	border: none;
+	box-shadow: none;
+	color: var(--shell-fg);
+	transition:
+		background-color var(--shell-dur-fast) ease,
+		color var(--shell-dur-fast) ease,
+		transform 95ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+button.ws-app-chip:hover {
+	background-color: var(--shell-tint-2);
+}
+
+button.ws-app-chip:active {
+	transform: scale(0.92);
+}
+
+button.ws-app-chip.focused {
+	padding: 0 6px 0 4px;
+	background-color: var(--shell-tint-3);
+}
+
+button.ws-app-chip.focused:hover {
+	background-color: var(--shell-tint-3);
+}
+
+button.ws-app-chip.urgent {
+	background-color: var(--shell-danger-bg);
+}
+
+.ws-focused-app,
+.ws-focused-app {
+	font-size: var(--shell-text-sm);
+	font-weight: 600;
+	color: var(--shell-fg);
+}
+
+.ws-focused-title {
+	color: var(--shell-fg-muted);
+}
+
+.ws-count-badge {
+	font-size: calc(var(--shell-font-size) * 0.67);
+	font-weight: 800;
+	min-width: 0;
+	min-height: 0;
+	padding: 0 3px;
+	border-radius: 999px;
+	color: var(--shell-fg);
+	background-color: var(--shell-surface);
+	border: 1px solid var(--shell-border-strong);
+}
+
+.ws-count-badge.focused {
+	background-color: var(--shell-secondary);
+	border-color: var(--shell-surface);
+	color: var(--shell-on-secondary);
+}
+
+.ws-float-dot {
+	min-width: 4px;
+	min-height: 4px;
+	border-radius: 999px;
+	background-color: var(--shell-secondary);
+}
+
+.ws-urgent-tag {
+	padding: 0 4px;
+	border-radius: var(--shell-radius-chip);
+	background-color: var(--shell-danger-bg);
+	border: 1px solid var(--shell-danger);
+}
+
+.ws-urgent-text {
+	font-size: var(--shell-text-xs);
+	font-weight: 800;
+	color: var(--shell-danger);
+}
+
+.ws-pop-group.active {
+	border-color: color-mix(in srgb, var(--shell-primary) 48%, transparent);
+}
+
+.ws-pop-group.urgent {
+	border: 2px solid var(--shell-danger);
+}
+
+button.ws-pop-ws-btn {
+	padding: 2px 4px;
+	border-radius: var(--shell-radius-xs);
+	background-color: transparent;
+	background-image: none;
+	border: none;
+	box-shadow: none;
+	color: var(--shell-fg);
+	transition: background-color 120ms ease;
+}
+
+button.ws-pop-ws-btn:hover {
+	background-color: var(--shell-tint-2);
+}

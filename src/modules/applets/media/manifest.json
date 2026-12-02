@@ -1,0 +1,23 @@
+{
+  "id": "media",
+  "meta": {
+    "label": "Media",
+    "icon": "music_note",
+    "description": "MPRIS2 playback controls, album cover player, synchronized lyrics & audio output switch",
+    "defaultSpan": 4,
+    "defaultSection": "center"
+  },
+  "requires": {
+    "capabilities": ["media"]
+  },
+  "optional": {
+    "capabilities": ["audio", "session"],
+    "binaries": [
+      {
+        "bin": "cava",
+        "purpose": "real-time PipeWire/PulseAudio FFT spectrum visualizer in the Media bar pill",
+        "fallback": "Media pill shows a play/pause button at the end instead of audio bars"
+      }
+    ]
+  }
+}

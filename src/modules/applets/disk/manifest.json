@@ -1,0 +1,9 @@
+{
+  "id": "disk",
+  "meta": {
+    "label": "Storage & Drives",
+    "icon": "hard_drive",
+    "description": "Removable drives, LUKS encrypted volume unlock, and zero-df mount gauges",
+    "defaultSpan": 4
+  }
+}

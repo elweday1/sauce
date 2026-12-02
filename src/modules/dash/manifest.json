@@ -1,0 +1,12 @@
+{
+  "id": "dash",
+  "meta": {
+    "label": "Dash & Clock",
+    "icon": "schedule",
+    "description": "2D customizable dashboard with Month/Week/Day calendar, pluggable sources, timers & world clocks",
+    "defaultSection": "center"
+  },
+  "optional": {
+    "capabilities": ["calendar", "session", "notifications", "battery", "media"]
+  }
+}

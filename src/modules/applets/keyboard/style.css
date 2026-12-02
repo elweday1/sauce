@@ -1,0 +1,14 @@
+/* Keyboard Layout Module (src/modules/applets/keyboard/style.css) */
+
+button.kbd-pill {
+	min-height: 28px;
+	min-width: 28px;
+	padding: 0 8px;
+}
+
+.kbd-code {
+	font-weight: 700;
+	font-size: var(--shell-text-sm);
+	letter-spacing: 0.4px;
+	color: var(--shell-fg);
+}

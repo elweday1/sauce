@@ -1,0 +1,33 @@
+/* Storage & Disk Module (src/modules/applets/disk/style.css) */
+
+.disk-luks-drawer {
+	padding: 8px 10px;
+	margin-top: 2px;
+	border-radius: var(--shell-radius-control);
+	background-color: var(--shell-well-bg);
+	border: 1px solid var(--shell-border);
+}
+
+.disk-error-lbl {
+	font-size: var(--shell-text-sm);
+}
+
+progressbar.disk-progress trough {
+	min-height: 6px;
+	border-radius: var(--shell-radius-track);
+	background-color: var(--shell-trough-bg);
+}
+
+progressbar.disk-progress progress {
+	min-height: 6px;
+	border-radius: var(--shell-radius-track);
+	background-color: var(--shell-primary);
+}
+
+progressbar.disk-progress.warn progress {
+	background-color: var(--shell-warn);
+}
+
+progressbar.disk-progress.danger progress {
+	background-color: var(--shell-danger);
+}

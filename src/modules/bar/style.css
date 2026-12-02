@@ -1,0 +1,234 @@
+/* ============================================================================
+   BAR HOST CONTAINER MODULE STYLES (src/modules/bar/style.css)
+   100% GTK 4.22.5 valid CSS using Layer-1 semantic design tokens.
+   Matches docs/themes.png floating bar polish across all 6 themes.
+   ============================================================================ */
+
+window.shell-bar-window,
+window.shell-bar-popout-window,
+window.bar-edge-hotspot,
+window.bar-toast-window {
+	background-color: transparent;
+	background-image: none;
+	border: none;
+	box-shadow: none;
+	color: var(--shell-fg);
+	font-family: var(--shell-font);
+	font-weight: var(--shell-font-weight);
+	font-size: var(--shell-font-size);
+}
+
+.bar-popout-stage,
+.bar-popout-fixed {
+	background-color: transparent;
+}
+
+.bar-popout-card {
+	background-color: var(--shell-surface-popover);
+	background-image: var(--shell-glass-sheen);
+	color: var(--shell-fg);
+	border: 1px solid var(--shell-border-strong);
+	border-radius: var(--shell-radius-popover);
+	padding: 14px;
+	box-shadow: var(--shell-shadow-popover);
+	font-family: var(--shell-font);
+	font-size: var(--shell-font-size);
+}
+
+.bar-edge-hotspot-zone {
+	background-color: transparent;
+}
+
+@keyframes shell-bar-enter {
+	0% {
+		opacity: 0;
+		transform: translateY(-10px) scale(0.99);
+	}
+	100% {
+		opacity: 1;
+		transform: translateY(0px) scale(1);
+	}
+}
+
+.shell-bar-surface {
+	margin: 0;
+	padding: var(--shell-bar-pad-y, 4px) 6px;
+	min-height: 31px;
+	border-radius: var(--shell-radius-bar, 13px);
+	background-color: var(--shell-glass-bar);
+	background-image: var(--shell-glass-sheen);
+	border: 1px solid var(--shell-border-strong);
+	box-shadow: var(--shell-shadow-bar);
+	animation: shell-bar-enter 280ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+	/* Only animate horizontal inset margins & corners so top/bottom exclusive-zone height never
+	   thrashes across 40 intermediate compositor resizes during maximize/unmaximize swaps. */
+	transition:
+		margin-left 220ms cubic-bezier(0.22, 1, 0.36, 1),
+		margin-right 220ms cubic-bezier(0.22, 1, 0.36, 1),
+		padding 220ms cubic-bezier(0.22, 1, 0.36, 1),
+		border-radius 220ms cubic-bezier(0.22, 1, 0.36, 1),
+		border-color 200ms ease,
+		background-color 200ms ease,
+		box-shadow 220ms ease,
+		opacity var(--shell-dur-med) ease;
+}
+
+/* Animated CSS floating inset used when `defloat-on-maximize #true` so floating <-> edge-to-edge morphs smoothly! */
+.shell-bar-surface.floating-inset.bar-pos-top {
+	margin: 6px 6px 0px 6px;
+}
+
+.shell-bar-surface.floating-inset.bar-pos-bottom {
+	margin: 0px 6px 6px 6px;
+}
+
+.shell-bar-surface.floating-inset.bar-pos-left {
+	margin: 6px 0px 6px 6px;
+}
+
+.shell-bar-surface.floating-inset.bar-pos-right {
+	margin: 6px 6px 6px 0px;
+}
+
+/* Vertical bar placement (left / right edges) */
+.shell-bar-surface.vertical {
+	padding: 6px var(--shell-bar-pad-y, 4px);
+	min-width: 36px;
+	min-height: 0;
+}
+
+/* KDE Plasma 6 style de-floating when a window is maximized or tiled on this output.
+   Preserves frosted glass translucency (`--shell-glass-bar`) so Wayland backdrop blur stays
+   intact while docking flush to edges (`border-radius: 0px`). Higher opacity is opt-in via
+   `.adaptive-opaque` (`adaptive-opacity #true`) or `reduce-transparency`. */
+.shell-bar-surface.defloated {
+	margin: 0;
+	border-radius: 0px;
+	border-left: none;
+	border-right: none;
+	border-top: none;
+	border-bottom: 1px solid var(--shell-border-strong);
+	background-color: var(--shell-glass-bar);
+	background-image: var(--shell-glass-sheen);
+	box-shadow: none;
+}
+
+.shell-bar-surface.defloated.bar-pos-bottom {
+	border-top: 1px solid var(--shell-border-strong);
+	border-bottom: none;
+}
+
+.shell-bar-surface.defloated.bar-pos-left {
+	border-top: none;
+	border-bottom: none;
+	border-right: 1px solid var(--shell-border-strong);
+}
+
+.shell-bar-surface.defloated.bar-pos-right {
+	border-top: none;
+	border-bottom: none;
+	border-left: 1px solid var(--shell-border-strong);
+}
+
+/* Adaptive higher opacity when tiled/maximized windows sit underneath */
+.shell-bar-surface.adaptive-opaque {
+	background-color: color-mix(in srgb, var(--shell-surface-solid) 94%, transparent);
+	border-color: var(--shell-border);
+}
+
+/* Adaptive higher contrast backdrop when bright wallpaper sits behind the top bar (opt-in via adaptive-opacity #true) */
+window.shell-bar-window.light-wallpaper .shell-bar-surface {
+	background-color: color-mix(in srgb, var(--shell-surface-solid) 90%, transparent);
+	border-color: var(--shell-border-strong);
+}
+
+/* macOS active-monitor dimming on unfocused secondary displays */
+.shell-bar-surface.inactive-output {
+	opacity: 0.78;
+}
+
+.shell-bar-surface.inactive-output:hover {
+	opacity: 0.96;
+}
+
+/* Notch safe-area transparent spacer */
+.bar-notch-cutout {
+	background-color: transparent;
+}
+
+/* Pill wrapper & fallback pill button */
+.bar-pill-slot.active > button.shell-pill,
+button.bar-fallback-pill.active {
+	background-color: var(--shell-pill-active-bg);
+	border-color: color-mix(in srgb, var(--shell-secondary) 48%, transparent);
+}
+
+button.bar-fallback-pill {
+	min-height: 28px;
+	padding: 0 9px;
+	border-radius: var(--shell-radius-pill);
+	background-color: var(--shell-pill-bg);
+	background-image: none;
+	color: var(--shell-fg);
+	border: 1px solid var(--shell-tint-1);
+	box-shadow: inset 0 1px 0 var(--shell-tint-1);
+	transition:
+		background-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
+		border-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1);
+}
+
+button.bar-fallback-pill:hover {
+	background-color: var(--shell-pill-hover-bg);
+	border-color: var(--shell-pill-hover-border);
+}
+
+/* Top Bar Edit Mode (1D Drag-and-Drop via createSortableList + Keyboard Reorder) */
+.bar-edit-slot {
+	padding: 0 4px;
+	border-radius: var(--shell-radius-control);
+	border: 1px dashed color-mix(in srgb, var(--shell-primary) 72%, transparent);
+	background-color: color-mix(in srgb, var(--shell-primary) 12%, transparent);
+	transition: opacity var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease;
+}
+
+.bar-edit-slot.dragging {
+	opacity: 0.25;
+}
+
+.bar-edit-grip {
+	color: var(--shell-fg-muted);
+}
+
+.bar-edit-drop-shadow {
+	border-radius: var(--shell-radius-control);
+	border: 1.5px dashed color-mix(in srgb, var(--shell-secondary) 75%, transparent);
+	background-color: color-mix(in srgb, var(--shell-primary) 18%, transparent);
+}
+
+.bar-edit-floating-card {
+	padding: 3px 10px;
+	border-radius: var(--shell-radius-control);
+	background-color: var(--shell-glass-popover);
+	border: 1px solid color-mix(in srgb, var(--shell-secondary) 65%, transparent);
+	box-shadow: var(--shell-shadow-popover);
+	color: var(--shell-fg);
+}
+
+.bar-edit-controls {
+	padding: 2px 6px;
+	border-radius: var(--shell-radius-chip);
+	background-color: color-mix(in srgb, var(--shell-bg) 88%, var(--shell-primary) 12%);
+	border: 1px solid color-mix(in srgb, var(--shell-primary) 65%, transparent);
+}
+
+/* Shared lazy popover loading state */
+.bar-popover-loading {
+	padding: 18px 20px;
+}
+
+/* Tablet touch targets (>= 44px) */
+.tablet-mode button.bar-fallback-pill,
+.tablet-mode button.bar-edit-more-btn {
+	min-height: 44px;
+	min-width: 44px;
+}

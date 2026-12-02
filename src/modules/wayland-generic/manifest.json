@@ -1,0 +1,19 @@
+{
+  "id": "wayland-generic",
+  "provides": "compositor",
+  "priority": 10,
+  "build": {
+    "native": [
+      {
+        "name": "shell-wayland",
+        "sources": ["native/shell_wayland.c"],
+        "protocols": [
+          "staging/ext-workspace/ext-workspace-v1.xml",
+          "staging/ext-foreign-toplevel-list/ext-foreign-toplevel-list-v1.xml",
+          "unstable/xdg-output/xdg-output-unstable-v1.xml"
+        ],
+        "pkgConfig": ["wayland-client"]
+      }
+    ]
+  }
+}

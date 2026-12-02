@@ -1,0 +1,43 @@
+/* Bluetooth Applet Scoped Styles (GTK4-safe) */
+
+.bt-panel-standalone {
+	padding: 14px;
+}
+
+.bt-pill-lbl {
+	font-size: var(--shell-text-sm);
+	font-weight: 600;
+}
+
+.bt-pill-bat,
+.bt-bat-lbl {
+	font-size: var(--shell-text-xs);
+	font-weight: 600;
+}
+
+.bt-empty-state {
+	padding: 18px 14px;
+}
+
+.bt-pairing-banner {
+	background-color: var(--shell-warn-bg);
+	border: 2px solid color-mix(in srgb, var(--shell-warn) 72%, transparent);
+}
+
+.bt-passkey-code {
+	font-family: var(--shell-mono-font);
+	font-size: var(--shell-text-xl);
+	font-weight: 700;
+	letter-spacing: 3px;
+	color: var(--shell-fg);
+}
+
+.bt-error-banner,
+.bt-confirm-card {
+	background-color: var(--shell-danger-bg);
+	border: 1px solid color-mix(in srgb, var(--shell-danger) 55%, transparent);
+}
+
+.bt-hero-card {
+	border-color: color-mix(in srgb, var(--shell-secondary) 35%, transparent);
+}

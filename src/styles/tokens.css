@@ -1,0 +1,164 @@
+/* ============================================================================
+   SEMANTIC DESIGN TOKEN LAYER (src/styles/tokens.css)
+   Foundation :root tokens & Libadwaita @define-color defaults matching the
+   original liquid frosted-glass shell palette (slate-steel primary with crisp
+   white icons, airy ice-blue secondary, Adwaita Mono 12px weight 400, true
+   translucent glass alphas over libwayland_blur.so).
+   All default token pairs are verified WCAG 2.1 AA (>= 4.5:1).
+   ============================================================================ */
+
+/* === Libadwaita / GTK4 Named Color Compatibility === */
+@define-color accent_color #bbd1e5;
+@define-color accent_bg_color #5b6f82;
+@define-color accent_fg_color #ffffff;
+@define-color window_bg_color #222226;
+@define-color window_fg_color #ffffff;
+@define-color view_bg_color #1c1c20;
+@define-color view_fg_color #ffffff;
+@define-color popover_bg_color rgba(34, 34, 38, 0.54);
+@define-color popover_fg_color #ffffff;
+@define-color card_bg_color rgba(255, 255, 255, 0.058);
+@define-color card_fg_color #ffffff;
+@define-color error_color #c01c28;
+@define-color warning_color #f5c211;
+@define-color success_color #8be0a4;
+
+/* === Shell-Namespaced Cairo Color Symbols (immune to external ~/.config/gtk-4.0/gtk.css) === */
+@define-color shell_primary #5b6f82;
+@define-color shell_secondary #bbd1e5;
+@define-color shell_primary_container #2e2e32;
+@define-color shell_error #c01c28;
+@define-color shell_warning #f5c211;
+@define-color shell_success #8be0a4;
+
+:root {
+	/* === Libadwaita Standard CSS Custom Properties === */
+	--accent-color: #bbd1e5;
+	--accent-bg-color: #5b6f82;
+	--accent-fg-color: #ffffff;
+	--window-bg-color: #222226;
+	--window-fg-color: #ffffff;
+	--view-bg-color: #1c1c20;
+	--view-fg-color: #ffffff;
+	--popover-bg-color: rgba(34, 34, 38, 0.54);
+	--popover-fg-color: #ffffff;
+	--card-bg-color: rgba(255, 255, 255, 0.058);
+	--card-fg-color: #ffffff;
+	--error-bg-color: #c01c28;
+	--warning-bg-color: #f5c211;
+	--success-bg-color: #8be0a4;
+
+	/* === Surfaces === */
+	--shell-bg: #1c1c20;
+	--shell-surface: #222226;
+	--shell-surface-elevated: #2e2e32;
+	--shell-surface-solid: #222226;
+	--shell-surface-container: #28282c;
+	--shell-surface-high: #2e2e32;
+	--shell-surface-variant: #2e2e32;
+	--shell-well-bg: rgba(0, 0, 0, 0.28);
+	--shell-scrim: rgba(0, 0, 0, 0.42);
+	--shell-trough-bg: rgba(255, 255, 255, 0.16);
+
+	/* Elevation & Material 3 Expressive Tonal Optics surface tokens (paired with Niri m3-glass.glsl) */
+	--shell-glass-bar: rgba(18, 22, 30, 0.14);
+	--shell-glass-popover: rgba(18, 22, 32, 0.22);
+	--shell-surface-popover: var(--shell-glass-popover);
+	--shell-glass-modal: rgba(16, 20, 29, 0.28);
+	--shell-glass-border: transparent;
+	--shell-pill-bg: rgba(255, 255, 255, 0.058);
+	--shell-pill-hover-bg: rgba(255, 255, 255, 0.125);
+	--shell-pill-hover-border: rgba(255, 255, 255, 0.20);
+	--shell-pill-active-bg: color-mix(in srgb, var(--shell-primary) 42%, rgba(255, 255, 255, 0.08));
+	--shell-card-bg: rgba(255, 255, 255, 0.068);
+	--shell-card-hover: rgba(255, 255, 255, 0.12);
+	--shell-glass-sheen: linear-gradient(155deg, rgba(255, 255, 255, 0.035) 0%, rgba(255, 255, 255, 0.0) 26%, rgba(255, 255, 255, 0.0) 78%, rgba(255, 255, 255, 0.015) 100%);
+	--shell-modal-sheen: linear-gradient(155deg, rgba(255, 255, 255, 0.048) 0%, rgba(255, 255, 255, 0.0) 28%, rgba(0, 0, 0, 0.02) 74%, rgba(255, 255, 255, 0.02) 100%);
+
+	/* === Foregrounds (all >= 4.5:1 AA on surfaces) === */
+	--shell-fg: #ffffff;
+	--shell-fg-muted: #bababa;
+	--shell-fg-subtle: rgba(255, 255, 255, 0.72);
+	--shell-on-primary: #ffffff;
+	--shell-on-secondary: #141820;
+	--shell-on-danger: #ffffff;
+
+	/* Polarity-adaptive overlay tints (--shell-tint-5 kept >= 4.5:1 AA) */
+	--shell-tint-1: rgba(255, 255, 255, 0.05);
+	--shell-tint-2: rgba(255, 255, 255, 0.085);
+	--shell-tint-3: rgba(255, 255, 255, 0.14);
+	--shell-tint-4: rgba(255, 255, 255, 0.24);
+	--shell-tint-5: rgba(255, 255, 255, 0.74);
+
+	/* === Semantic Accents & Statuses === */
+	--shell-primary: #5b6f82;
+	--shell-primary-container: #2e2e32;
+	--shell-secondary: #bbd1e5;
+	--shell-focus-ring: #bbd1e5;
+
+	--shell-warn: #ffd166;
+	--shell-warn-bg: rgba(245, 194, 17, 0.20);
+	--shell-warning: #f5c211;
+
+	--shell-danger: #ff8e96;
+	--shell-danger-bg: rgba(192, 28, 40, 0.24);
+	--shell-error: #c01c28;
+
+	--shell-success: #8be0a4;
+	--shell-success-bg: rgba(51, 209, 122, 0.20);
+
+	--shell-info: #bbd1e5;
+	--shell-info-bg: rgba(111, 131, 150, 0.24);
+
+	/* Semantic icon aliases */
+	--shell-icon-warn: var(--shell-warn);
+	--shell-icon-danger: var(--shell-danger);
+	--shell-icon-good: var(--shell-success);
+
+	/* === Capture Mode Semantic Tokens === */
+	--shell-cap-record: #ff8e96;
+	--shell-cap-record-bg: rgba(192, 28, 40, 0.24);
+	--shell-cap-ocr: #67e8f9;
+	--shell-cap-ocr-bg: rgba(6, 182, 212, 0.20);
+	--shell-cap-lens: #c4b5fd;
+	--shell-cap-lens-bg: rgba(139, 92, 246, 0.22);
+
+	/* === Borders & Concentric Material 3 Expressive Geometry === */
+	--shell-border: rgba(255, 255, 255, 0.085);
+	--shell-border-strong: rgba(255, 255, 255, 0.15);
+	--shell-outline: #6f8396;
+
+	--shell-radius: 16px;
+	--shell-radius-inner: calc(max(0px, var(--shell-radius) - 5px));
+	--shell-radius-bar: 16px;
+	--shell-radius-popover: 24px;
+	--shell-radius-modal: 26px;
+	--shell-radius-card: 16px;
+	--shell-radius-control: 12px;
+	--shell-radius-pill: 11px;
+	--shell-radius-xs: 8px;
+	--shell-radius-chip: 999px;
+	--shell-radius-icon: 999px;
+	--shell-radius-track: 999px;
+
+	--shell-shadow-bar: 0 8px 26px rgba(0, 0, 0, 0.32), 0 1px 4px rgba(0, 0, 0, 0.22);
+	--shell-shadow-popover: 0 20px 52px rgba(0, 0, 0, 0.48), 0 4px 14px rgba(0, 0, 0, 0.28);
+	--shell-shadow-modal: 0 32px 84px rgba(0, 0, 0, 0.62), 0 6px 20px rgba(0, 0, 0, 0.32);
+
+	/* === Typography Scale (proportional UI sans + international/emoji fallbacks; mono reserved for readouts) === */
+	--shell-font: "Adwaita Sans", "Inter", "Noto Sans", "Noto Sans Arabic", "Noto Sans CJK SC", "Noto Color Emoji", sans-serif;
+	--shell-mono-font: "Adwaita Mono", monospace;
+	--shell-font-weight: 400;
+	--shell-font-size: 12px;
+	--shell-text-xs: calc(var(--shell-font-size) * 0.84);
+	--shell-text-sm: calc(var(--shell-font-size) * 0.92);
+	--shell-text-md: var(--shell-font-size);
+	--shell-text-lg: calc(var(--shell-font-size) * 1.18);
+	--shell-text-xl: calc(var(--shell-font-size) * 1.45);
+	--shell-bar-pad-y: 4px;
+
+	/* === Motion Scale (zeroed by .reduce-motion / prefers-reduced-motion) === */
+	--shell-anim-scale: 1;
+	--shell-dur-fast: calc(130ms * var(--shell-anim-scale));
+	--shell-dur-med: calc(200ms * var(--shell-anim-scale));
+}

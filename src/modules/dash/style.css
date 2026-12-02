@@ -1,0 +1,1228 @@
+/* ============================================================================
+   DASH 2D CUSTOMIZABLE DASHBOARD & FULL CALENDAR STYLES (src/modules/dash/style.css)
+   Refined frosted-glass edit mode (2-axis right/bottom/corner handles, no Pin),
+   Month / Week / Day Calendar, Sources & Display drawer, and Inline Event Editor.
+   100% GTK 4.22.5 valid, Layer-1 semantic tokens, ZERO `outline: none`.
+   ============================================================================ */
+
+/* ==================== BAR PILL & ROOT ==================== */
+
+.dash-panel-root {
+	min-width: 360px;
+}
+
+.dash-panel-root.standalone {
+	padding: 12px;
+}
+
+.dash-vert-time {
+	font-size: var(--shell-text-sm);
+	font-weight: 700;
+	line-height: 1.05;
+}
+
+.dash-pill-badge {
+	padding: 1px 7px;
+	margin-left: 4px;
+	border-radius: var(--shell-radius-chip);
+	font-size: var(--shell-text-xs);
+	font-weight: 700;
+	color: var(--shell-secondary);
+	background-color: var(--shell-pill-active-bg);
+}
+
+.dash-pill-badge.meeting {
+	background-color: var(--shell-info-bg);
+	color: var(--shell-info);
+}
+
+/* ==================== MODERN CC-PARITY HEADER BAR ==================== */
+
+.dash-header-bar {
+	min-height: 40px;
+	padding: 0 2px 2px 2px;
+	margin: 0;
+	background-color: transparent;
+	background-image: none;
+	border: none;
+	box-shadow: none;
+}
+
+.dash-header-badge {
+	min-width: 40px;
+	min-height: 40px;
+	padding: 0;
+	border-radius: 999px;
+	background-color: color-mix(in srgb, var(--shell-primary) 16%, var(--shell-tint-2));
+	border: 1px solid color-mix(in srgb, var(--shell-primary) 28%, var(--shell-tint-3));
+}
+
+.dash-header-badge.editing {
+	background-color: color-mix(in srgb, var(--shell-primary) 22%, var(--shell-tint-2));
+	border-color: color-mix(in srgb, var(--shell-primary) 42%, transparent);
+}
+
+button.dash-quick-pill {
+	min-height: 30px;
+	min-width: 0;
+	padding: 0 10px;
+	border-radius: var(--shell-radius-chip);
+	background-color: var(--shell-tint-1);
+	background-image: none;
+	border: 1px solid var(--shell-border);
+	box-shadow: none;
+	color: var(--shell-fg-muted);
+	font-size: var(--shell-text-xs);
+	font-weight: 600;
+	transition:
+		background-color var(--shell-dur-fast) ease,
+		border-color var(--shell-dur-fast) ease,
+		color var(--shell-dur-fast) ease;
+}
+
+button.dash-quick-pill:hover {
+	background-color: var(--shell-card-hover);
+	border-color: color-mix(in srgb, var(--shell-secondary) 38%, transparent);
+	color: var(--shell-fg);
+}
+
+button.dash-quick-pill.active {
+	background-color: var(--shell-pill-active-bg);
+	border-color: color-mix(in srgb, var(--shell-secondary) 46%, transparent);
+	color: var(--shell-secondary);
+}
+
+.dash-subpage-wrap {
+	min-height: 360px;
+}
+
+/* ==================== DASHBOARD WIDGET CARDS ==================== */
+
+.dash-widget-card {
+	padding: 10px 12px;
+}
+
+.dash-card-title {
+	font-size: var(--shell-text-md);
+	font-weight: 700;
+	color: var(--shell-fg);
+}
+
+.dash-clock-card {
+	padding: 9px 14px;
+}
+
+.dash-hero-time {
+	font-size: calc(var(--shell-font-size) * 1.85);
+	font-weight: 700;
+	color: var(--shell-fg);
+	letter-spacing: -0.4px;
+	line-height: 1.05;
+}
+
+.dash-subdate-lbl {
+	font-size: var(--shell-text-xs);
+	font-weight: 600;
+}
+
+.dash-wc-chip {
+	padding: 6px 9px;
+	border-radius: var(--shell-radius-control);
+	background-color: var(--shell-tint-1);
+	border: 1px solid var(--shell-border);
+}
+
+.dash-wc-city {
+	font-size: var(--shell-text-sm);
+	font-weight: 600;
+	color: var(--shell-fg);
+}
+
+.dash-wc-meta {
+	font-size: var(--shell-text-xs);
+	color: var(--shell-fg-muted);
+}
+
+.dash-wc-time {
+	font-size: var(--shell-text-md);
+	font-weight: 700;
+	color: var(--shell-secondary);
+}
+
+.dash-glance-card {
+	padding: 9px 12px;
+}
+
+.dash-glance-val {
+	font-size: var(--shell-text-lg);
+	font-weight: 700;
+	color: var(--shell-fg);
+	line-height: 1.1;
+}
+
+.dash-glance-sub {
+	font-size: var(--shell-text-xs);
+	color: var(--shell-fg-muted);
+}
+
+.dash-mini-badge {
+	font-size: var(--shell-text-xs);
+	font-weight: 700;
+	color: var(--shell-fg-muted);
+}
+
+.dash-featured-widget {
+	padding: 10px 12px;
+}
+
+.dash-featured-title {
+	font-size: var(--shell-text-md);
+	font-weight: 700;
+	color: var(--shell-fg);
+}
+
+.dash-timer-readout {
+	font-size: calc(var(--shell-font-size) * 1.9);
+	font-weight: 700;
+	color: var(--shell-fg);
+	letter-spacing: -0.4px;
+	line-height: 1.05;
+}
+
+button.dash-compact-btn {
+	min-height: 26px;
+	padding: 0 11px;
+}
+
+.dash-lap-row {
+	padding: 3px 6px;
+	border-radius: var(--shell-radius-xs);
+	background-color: var(--shell-tint-1);
+	font-size: var(--shell-text-xs);
+}
+
+.dash-media-card {
+	padding: 10px 12px;
+}
+
+/* ==================== 2D FROSTED EDIT MODE & HANDLES (NO PIN) ==================== */
+
+.dash-tile-wrap {
+	border-radius: var(--shell-radius-card);
+	transition: opacity 140ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.dash-tile-wrap.editing .dash-tile-content {
+	opacity: 0.78;
+	transition: opacity 130ms ease;
+}
+
+.dash-tile-wrap.editing:hover .dash-tile-content,
+.dash-tile-wrap.selected .dash-tile-content {
+	opacity: 0.94;
+}
+
+.dash-edit-overlay {
+	border-radius: var(--shell-radius-card);
+	border: 1px solid color-mix(in srgb, var(--shell-fg) 16%, transparent);
+	background-color: color-mix(in srgb, var(--shell-fg) 2%, transparent);
+	transition:
+		border-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
+		background-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
+		box-shadow var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1);
+}
+
+.dash-edit-overlay:hover {
+	border-color: color-mix(in srgb, var(--shell-secondary) 48%, transparent);
+	background-color: color-mix(in srgb, var(--shell-primary) 7%, transparent);
+}
+
+.dash-tile-wrap.selected .dash-edit-overlay {
+	border: 1.5px solid color-mix(in srgb, var(--shell-secondary) 80%, transparent);
+	background-color: color-mix(in srgb, var(--shell-primary) 10%, transparent);
+	box-shadow: inset 0 1px 0 var(--shell-tint-3);
+}
+
+.dash-tile-wrap.resizing .dash-edit-overlay {
+	border: 1.5px solid var(--shell-secondary);
+	background-color: color-mix(in srgb, var(--shell-primary) 16%, transparent);
+	box-shadow: var(--shell-shadow-popover);
+}
+
+/* Hover Micro-Remove Capsule (CC-parity tokens, NO Pin button) */
+.dash-edit-capsule {
+	padding: 2px 3px;
+	border-radius: 999px;
+	background-color: color-mix(in srgb, var(--shell-surface-elevated) 84%, transparent);
+	border: 1px solid var(--shell-border-strong);
+	box-shadow: var(--shell-shadow-bar);
+	opacity: 0.38;
+	transition:
+		opacity var(--shell-dur-fast) ease,
+		background-color var(--shell-dur-fast) ease,
+		border-color var(--shell-dur-fast) ease;
+}
+
+.dash-edit-overlay:hover .dash-edit-capsule,
+.dash-tile-wrap.selected .dash-edit-capsule {
+	opacity: 1;
+	background-color: var(--shell-surface-solid);
+	border-color: var(--shell-border-strong);
+}
+
+button.dash-edit-remove {
+	min-width: 20px;
+	min-height: 20px;
+	padding: 0;
+	margin: 0;
+	border-radius: 999px;
+	background-color: transparent;
+	background-image: none;
+	color: var(--shell-fg-muted);
+	border: none;
+	box-shadow: none;
+	transition:
+		background-color var(--shell-dur-fast) ease,
+		color var(--shell-dur-fast) ease,
+		transform 100ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+button.dash-edit-remove:hover {
+	background-color: color-mix(in srgb, var(--shell-error) 88%, transparent);
+	color: var(--shell-on-danger);
+	transform: scale(1.06);
+}
+
+/* 2-Axis Whisper-Thin Resize Handles: Right Edge (X) */
+.dash-resize-x {
+	min-width: 16px;
+	padding-right: 4px;
+	border-radius: 0 var(--shell-radius-card) var(--shell-radius-card) 0;
+	background-color: transparent;
+}
+
+.dash-resize-pill-x {
+	min-width: 2px;
+	min-height: 20px;
+	border-radius: 999px;
+	background-color: color-mix(in srgb, var(--shell-fg) 30%, transparent);
+	opacity: 0.68;
+	transition:
+		min-width var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
+		min-height var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
+		opacity var(--shell-dur-fast) ease,
+		background-color var(--shell-dur-fast) ease;
+}
+
+.dash-tile-wrap.selected .dash-resize-pill-x,
+.dash-edit-overlay:hover .dash-resize-pill-x {
+	opacity: 0.92;
+	min-width: 3px;
+	min-height: 24px;
+	background-color: color-mix(in srgb, var(--shell-secondary) 84%, transparent);
+}
+
+.dash-resize-x:hover .dash-resize-pill-x,
+.dash-resize-pill-x.active {
+	opacity: 1;
+	min-width: 3.5px;
+	min-height: 30px;
+	background-color: var(--shell-secondary);
+}
+
+/* 2-Axis Whisper-Thin Resize Handles: Bottom Edge (Y) */
+.dash-resize-y {
+	min-height: 15px;
+	padding-bottom: 4px;
+	border-radius: 0 0 var(--shell-radius-card) var(--shell-radius-card);
+	background-color: transparent;
+}
+
+.dash-resize-pill-y {
+	min-width: 24px;
+	min-height: 2px;
+	border-radius: 999px;
+	background-color: color-mix(in srgb, var(--shell-fg) 30%, transparent);
+	opacity: 0.68;
+	transition:
+		min-width var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
+		min-height var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
+		opacity var(--shell-dur-fast) ease,
+		background-color var(--shell-dur-fast) ease;
+}
+
+.dash-tile-wrap.selected .dash-resize-pill-y,
+.dash-edit-overlay:hover .dash-resize-pill-y {
+	opacity: 0.92;
+	min-width: 28px;
+	min-height: 3px;
+	background-color: color-mix(in srgb, var(--shell-secondary) 84%, transparent);
+}
+
+.dash-resize-y:hover .dash-resize-pill-y,
+.dash-resize-pill-y.active {
+	opacity: 1;
+	min-width: 34px;
+	min-height: 3.5px;
+	background-color: var(--shell-secondary);
+}
+
+/* 2-Axis Bottom-Right Corner L-Grip (XY) */
+.dash-resize-xy {
+	min-width: 18px;
+	min-height: 18px;
+	padding: 0 4px 4px 0;
+	border-radius: 0 0 var(--shell-radius-card) 0;
+	background-color: transparent;
+}
+
+.dash-resize-corner-grip {
+	min-width: 9px;
+	min-height: 9px;
+	border-right: 2px solid color-mix(in srgb, var(--shell-fg) 38%, transparent);
+	border-bottom: 2px solid color-mix(in srgb, var(--shell-fg) 38%, transparent);
+	border-radius: 0 0 6px 0;
+	opacity: 0.72;
+	transition:
+		min-width var(--shell-dur-fast) ease,
+		min-height var(--shell-dur-fast) ease,
+		border-color var(--shell-dur-fast) ease,
+		opacity var(--shell-dur-fast) ease;
+}
+
+.dash-tile-wrap.selected .dash-resize-corner-grip,
+.dash-edit-overlay:hover .dash-resize-corner-grip {
+	opacity: 0.96;
+	border-right-color: color-mix(in srgb, var(--shell-secondary) 84%, transparent);
+	border-bottom-color: color-mix(in srgb, var(--shell-secondary) 84%, transparent);
+}
+
+.dash-resize-xy:hover .dash-resize-corner-grip {
+	opacity: 1;
+	min-width: 11px;
+	min-height: 11px;
+	border-right-width: 2.5px;
+	border-bottom-width: 2.5px;
+	border-right-color: var(--shell-secondary);
+	border-bottom-color: var(--shell-secondary);
+}
+
+/* Hide underlying tile cleanly while lifted or resizing */
+.dash-tile-wrap.dragging .dash-tile-content,
+.dash-tile-wrap.dragging .dash-edit-overlay,
+.dash-tile-wrap.resizing .dash-tile-content,
+.dash-tile-wrap.resizing .dash-edit-overlay {
+	opacity: 0;
+}
+
+/* Transparent Dotted Drop Silhouette, Neutral 2D Resize Ghost & Lifted Card (CC-parity) */
+.dash-drop-shadow {
+	border-radius: var(--shell-radius-card);
+	border: 1.5px dotted color-mix(in srgb, var(--shell-fg) 38%, transparent);
+	background-color: transparent;
+	box-shadow: none;
+}
+
+.dash-resize-ghost {
+	padding: 8px;
+	border-radius: var(--shell-radius-card);
+	background-color: var(--shell-card-bg);
+	border: 1px solid color-mix(in srgb, var(--shell-fg) 26%, transparent);
+	box-shadow:
+		0 10px 26px rgba(0, 0, 0, 0.36),
+		inset 0 1px 0 var(--shell-tint-1);
+}
+
+.dash-resize-hud {
+	padding: 2px 9px;
+	border-radius: var(--shell-radius-chip);
+	font-size: var(--shell-text-sm);
+	font-weight: 700;
+	background-color: color-mix(in srgb, var(--shell-surface-solid) 92%, transparent);
+	color: var(--shell-secondary);
+	border: 1px solid color-mix(in srgb, var(--shell-secondary) 48%, transparent);
+}
+
+.dash-drag-overlay {
+	border-radius: var(--shell-radius-card);
+	background-color: transparent;
+	border: none;
+	box-shadow: 0 12px 28px rgba(0, 0, 0, 0.38);
+	transition: box-shadow 120ms ease;
+}
+
+.dash-drag-overlay.settling {
+	box-shadow: 0 4px 12px rgba(0, 0, 0, 0.22);
+}
+
+/* ==================== FULL MONTH / WEEK / DAY CALENDAR WIDGET ==================== */
+
+.cal-widget-root {
+	padding: 10px 12px;
+}
+
+.cal-header-bar,
+.cal-drawer-hdr {
+	min-height: 28px;
+}
+
+button.cal-hdr-icon-btn {
+	min-width: 26px;
+	min-height: 26px;
+	padding: 0;
+	border-radius: var(--shell-radius-pill);
+	background-color: transparent;
+	background-image: none;
+	border: 1px solid transparent;
+	box-shadow: none;
+	color: var(--shell-fg-muted);
+	transition:
+		background-color var(--shell-dur-fast) ease,
+		color var(--shell-dur-fast) ease,
+		border-color var(--shell-dur-fast) ease;
+}
+
+button.cal-hdr-icon-btn:hover {
+	background-color: var(--shell-tint-2);
+	border-color: var(--shell-border);
+	color: var(--shell-fg);
+}
+
+button.cal-hdr-icon-btn:disabled {
+	opacity: 0.36;
+}
+
+button.cal-title-btn {
+	min-height: 26px;
+	min-width: 0;
+	padding: 0 6px;
+	border-radius: var(--shell-radius-xs);
+	background-color: transparent;
+	background-image: none;
+	border: none;
+	box-shadow: none;
+	color: var(--shell-fg);
+	transition: background-color var(--shell-dur-fast) ease;
+}
+
+button.cal-title-btn:hover {
+	background-color: var(--shell-tint-2);
+}
+
+.cal-header-title {
+	font-size: var(--shell-text-md);
+	font-weight: 700;
+	color: var(--shell-fg);
+}
+
+button.cal-today-chip {
+	min-height: 22px;
+	min-width: 0;
+	padding: 0 7px;
+	border-radius: var(--shell-radius-chip);
+	background-color: var(--shell-pill-active-bg);
+	background-image: none;
+	border: 1px solid color-mix(in srgb, var(--shell-secondary) 42%, transparent);
+	box-shadow: none;
+	color: var(--shell-secondary);
+	font-size: var(--shell-text-xs);
+	font-weight: 700;
+	transition: background-color var(--shell-dur-fast) ease;
+}
+
+button.cal-today-chip:hover {
+	background-color: var(--shell-primary);
+	color: var(--shell-on-primary);
+}
+
+/* Compact Segmented Month | Week | Day Switcher (concentric 12px outer -> 10px inner) */
+.cal-view-switch {
+	padding: 2px;
+	border-radius: var(--shell-radius-pill);
+	background-color: var(--shell-well-bg);
+	border: 1px solid var(--shell-border);
+}
+
+button.cal-seg-btn {
+	min-height: 22px;
+	min-width: 0;
+	padding: 0 7px;
+	border-radius: 10px;
+	background-color: transparent;
+	background-image: none;
+	border: 1px solid transparent;
+	box-shadow: none;
+	color: var(--shell-fg-muted);
+	font-size: var(--shell-text-xs);
+	font-weight: 600;
+	transition:
+		background-color var(--shell-dur-fast) ease,
+		color var(--shell-dur-fast) ease;
+}
+
+button.cal-seg-btn:hover {
+	background-color: var(--shell-tint-2);
+	color: var(--shell-fg);
+}
+
+button.cal-seg-btn.on {
+	background-color: var(--shell-primary);
+	color: var(--shell-on-primary);
+	border-color: var(--shell-tint-3);
+	font-weight: 700;
+}
+
+/* ==================== MONTH VIEW GRID ==================== */
+
+.cal-weekday-lbl {
+	font-size: var(--shell-text-xs);
+	font-weight: 700;
+	color: var(--shell-fg-muted);
+	padding: 1px 0;
+}
+
+.cal-weekday-lbl.weekend {
+	color: var(--shell-fg-subtle);
+}
+
+button.cal-day-cell {
+	min-width: 0;
+	min-height: 40px;
+	padding: 3px 5px;
+	border-radius: var(--shell-radius-control);
+	background-color: var(--shell-tint-1);
+	background-image: none;
+	border: 1px solid transparent;
+	box-shadow: none;
+	color: var(--shell-fg);
+	transition:
+		background-color var(--shell-dur-fast) ease,
+		border-color var(--shell-dur-fast) ease;
+}
+
+.cal-widget-root.tier-mid button.cal-day-cell {
+	min-height: 30px;
+	padding: 2px 4px;
+}
+
+.cal-widget-root.tier-compact button.cal-day-cell {
+	min-height: 24px;
+	padding: 2px 3px;
+}
+
+button.cal-day-cell:hover {
+	background-color: var(--shell-card-hover);
+	border-color: var(--shell-border-strong);
+}
+
+button.cal-day-cell.other-month {
+	background-color: transparent;
+	opacity: 0.45;
+}
+
+button.cal-day-cell.other-month:hover {
+	opacity: 0.78;
+}
+
+button.cal-day-cell.selected {
+	background-color: color-mix(in srgb, var(--shell-primary) 24%, transparent);
+	border-color: color-mix(in srgb, var(--shell-secondary) 62%, transparent);
+}
+
+button.cal-day-cell.today {
+	border-color: color-mix(in srgb, var(--shell-secondary) 48%, transparent);
+}
+
+.cal-day-num {
+	font-size: var(--shell-text-sm);
+	font-weight: 600;
+	color: var(--shell-fg);
+	padding: 0 3px;
+	border-radius: 999px;
+}
+
+.cal-day-num.today {
+	background-color: var(--shell-primary);
+	color: var(--shell-on-primary);
+	font-weight: 700;
+	padding: 0 5px;
+}
+
+.cal-corner-badge {
+	opacity: 0.92;
+}
+
+.cal-corner-icon {
+	color: var(--shell-secondary);
+}
+
+.cal-corner-lbl {
+	font-size: var(--shell-text-xs);
+	font-weight: 600;
+	color: var(--shell-fg-muted);
+}
+
+.cal-sublabel-lbl {
+	font-size: var(--shell-text-xs);
+	color: var(--shell-secondary);
+	opacity: 0.88;
+}
+
+.cal-dots-row {
+	min-height: 5px;
+}
+
+.cal-event-dot {
+	min-width: 5px;
+	min-height: 5px;
+	border-radius: 999px;
+	background-color: var(--shell-secondary);
+}
+
+/* ==================== MONTH SELECTED DAY AGENDA STRIP ==================== */
+
+.cal-agenda-strip {
+	padding-top: 6px;
+	border-top: 1px solid var(--shell-border);
+}
+
+.cal-agenda-date {
+	font-size: var(--shell-text-sm);
+	font-weight: 700;
+	color: var(--shell-fg);
+}
+
+.cal-dec-mini-pill {
+	padding: 1px 6px;
+	border-radius: var(--shell-radius-chip);
+	background-color: var(--shell-tint-1);
+	border: 1px solid var(--shell-border);
+}
+
+.cal-dec-mini-txt {
+	font-size: var(--shell-text-xs);
+	color: var(--shell-fg-muted);
+}
+
+button.cal-link-btn {
+	min-height: 20px;
+	min-width: 0;
+	padding: 0 6px;
+	border-radius: var(--shell-radius-xs);
+	background-color: transparent;
+	background-image: none;
+	border: none;
+	box-shadow: none;
+	color: var(--shell-secondary);
+	font-size: var(--shell-text-xs);
+	font-weight: 700;
+}
+
+button.cal-link-btn:hover {
+	background-color: var(--shell-tint-2);
+}
+
+.cal-agenda-empty {
+	padding: 4px 2px;
+}
+
+.cal-agenda-item {
+	padding: 4px 6px;
+	border-radius: var(--shell-radius-xs);
+	background-color: var(--shell-tint-1);
+}
+
+.cal-agenda-time {
+	font-size: var(--shell-text-xs);
+	font-weight: 600;
+	color: var(--shell-fg-muted);
+}
+
+.cal-agenda-title {
+	font-size: var(--shell-text-sm);
+	font-weight: 600;
+	color: var(--shell-fg);
+}
+
+button.cal-join-pill {
+	min-height: 22px;
+	min-width: 0;
+	padding: 0 8px;
+	border-radius: var(--shell-radius-chip);
+	background-color: var(--shell-primary);
+	background-image: none;
+	border: 1px solid var(--shell-tint-3);
+	box-shadow: none;
+	color: var(--shell-on-primary);
+	font-size: var(--shell-text-xs);
+	font-weight: 700;
+}
+
+button.cal-join-pill:hover {
+	background-color: var(--shell-secondary);
+	color: var(--shell-on-secondary);
+}
+
+/* ==================== WEEK VIEW ==================== */
+
+button.cal-week-col-hdr {
+	min-width: 0;
+	min-height: 44px;
+	padding: 4px 2px;
+	border-radius: var(--shell-radius-pill);
+	background-color: var(--shell-tint-1);
+	background-image: none;
+	border: 1px solid transparent;
+	box-shadow: none;
+	color: var(--shell-fg);
+	transition:
+		background-color var(--shell-dur-fast) ease,
+		border-color var(--shell-dur-fast) ease;
+}
+
+button.cal-week-col-hdr:hover {
+	background-color: var(--shell-card-hover);
+	border-color: var(--shell-border-strong);
+}
+
+button.cal-week-col-hdr.selected {
+	background-color: color-mix(in srgb, var(--shell-primary) 24%, transparent);
+	border-color: color-mix(in srgb, var(--shell-secondary) 60%, transparent);
+}
+
+.cal-week-dow {
+	font-size: var(--shell-text-xs);
+	font-weight: 600;
+	color: var(--shell-fg-muted);
+}
+
+.cal-week-num {
+	font-size: var(--shell-text-md);
+	font-weight: 700;
+	color: var(--shell-fg);
+	padding: 0 5px;
+	border-radius: 999px;
+}
+
+.cal-week-num.today {
+	background-color: var(--shell-primary);
+	color: var(--shell-on-primary);
+}
+
+.cal-week-body {
+	padding-top: 2px;
+}
+
+.cal-week-col {
+	min-height: 120px;
+	padding: 3px;
+	border-radius: var(--shell-radius-pill);
+	background-color: var(--shell-tint-1);
+	border: 1px solid transparent;
+}
+
+.cal-week-col.selected {
+	border-color: color-mix(in srgb, var(--shell-secondary) 32%, transparent);
+	background-color: color-mix(in srgb, var(--shell-primary) 9%, var(--shell-tint-1));
+}
+
+button.cal-week-chip {
+	min-width: 0;
+	min-height: 0;
+	padding: 3px 4px;
+	border-radius: var(--shell-radius-xs);
+	background-color: var(--shell-card-bg);
+	background-image: none;
+	border: 1px solid var(--shell-border);
+	box-shadow: none;
+	color: var(--shell-fg);
+	transition: background-color var(--shell-dur-fast) ease;
+}
+
+button.cal-week-chip:hover {
+	background-color: var(--shell-card-hover);
+}
+
+button.cal-week-chip.allday {
+	background-color: color-mix(in srgb, var(--shell-primary) 18%, var(--shell-card-bg));
+}
+
+button.cal-week-chip.marker {
+	background-color: transparent;
+	border-color: var(--shell-tint-1);
+}
+
+.cal-week-chip-time {
+	font-size: var(--shell-text-xs);
+	font-weight: 600;
+	color: var(--shell-fg-muted);
+}
+
+.cal-week-chip-title {
+	font-size: var(--shell-text-xs);
+	font-weight: 600;
+	color: var(--shell-fg);
+}
+
+button.cal-week-quick-add {
+	min-width: 0;
+	min-height: 24px;
+	padding: 0;
+	border-radius: var(--shell-radius-xs);
+	background-color: transparent;
+	background-image: none;
+	border: 1px dashed var(--shell-border);
+	box-shadow: none;
+	opacity: 0.55;
+}
+
+button.cal-week-quick-add:hover {
+	opacity: 1;
+	background-color: var(--shell-tint-2);
+}
+
+/* ==================== DAY VIEW ==================== */
+
+.cal-day-hdr {
+	padding-bottom: 4px;
+	border-bottom: 1px solid var(--shell-border);
+}
+
+.cal-day-full-date {
+	font-size: var(--shell-text-md);
+	font-weight: 700;
+	color: var(--shell-fg);
+}
+
+.cal-dec-chip {
+	padding: 4px 8px;
+	border-radius: var(--shell-radius-pill);
+	background-color: var(--shell-tint-1);
+	border: 1px solid var(--shell-border);
+}
+
+.cal-dec-chip-title {
+	font-size: var(--shell-text-xs);
+	font-weight: 700;
+	color: var(--shell-fg);
+}
+
+.cal-dec-chip-detail {
+	font-size: var(--shell-text-xs);
+	color: var(--shell-fg-muted);
+}
+
+.cal-scroll-body {
+	padding: 2px 2px 4px 0;
+}
+
+/* Declarative Featured Card (used in both Day View & Featured Dashboard Widget) */
+.cal-featured-card {
+	padding: 8px 10px;
+	border-radius: var(--shell-radius-control);
+	background-color: var(--shell-tint-1);
+	border: 1px solid var(--shell-border);
+}
+
+.cal-featured-card.accent {
+	background-color: color-mix(in srgb, var(--shell-primary) 20%, transparent);
+	border-color: color-mix(in srgb, var(--shell-secondary) 36%, transparent);
+}
+
+.cal-featured-title {
+	font-size: var(--shell-text-md);
+	font-weight: 700;
+	color: var(--shell-fg);
+}
+
+button.cal-card-action-btn {
+	min-width: 24px;
+	min-height: 24px;
+	padding: 0 6px;
+	border-radius: var(--shell-radius-pill);
+	background-color: var(--shell-tint-2);
+	background-image: none;
+	border: 1px solid var(--shell-border);
+	box-shadow: none;
+	color: var(--shell-fg);
+	font-size: var(--shell-text-xs);
+	font-weight: 700;
+}
+
+button.cal-card-action-btn:hover {
+	background-color: var(--shell-tint-3);
+	border-color: color-mix(in srgb, var(--shell-secondary) 44%, transparent);
+}
+
+.cal-featured-rows {
+	padding-top: 2px;
+}
+
+button.cal-featured-row {
+	min-height: 26px;
+	padding: 3px 8px;
+	border-radius: var(--shell-radius-xs);
+	background-color: transparent;
+	background-image: none;
+	border: 1px solid transparent;
+	box-shadow: none;
+	color: var(--shell-fg);
+	font-size: var(--shell-text-sm);
+	transition:
+		background-color var(--shell-dur-fast) ease,
+		border-color var(--shell-dur-fast) ease;
+}
+
+button.cal-featured-row:hover {
+	background-color: var(--shell-tint-2);
+}
+
+button.cal-featured-row.highlighted {
+	background-color: color-mix(in srgb, var(--shell-primary) 24%, transparent);
+	border-color: color-mix(in srgb, var(--shell-secondary) 38%, transparent);
+	color: var(--shell-secondary);
+	font-weight: 700;
+}
+
+/* All-Day & Timeline Items */
+.cal-allday-card {
+	padding: 6px 9px;
+	border-radius: var(--shell-radius-pill);
+	background-color: color-mix(in srgb, var(--shell-primary) 16%, var(--shell-card-bg));
+	border: 1px solid var(--shell-border);
+}
+
+.cal-event-title {
+	font-size: var(--shell-text-md);
+	font-weight: 600;
+	color: var(--shell-fg);
+}
+
+.cal-now-bar {
+	padding: 2px 0;
+}
+
+.cal-now-dot {
+	min-width: 7px;
+	min-height: 7px;
+	border-radius: 999px;
+	background-color: var(--shell-secondary);
+}
+
+.cal-now-lbl {
+	font-size: var(--shell-text-xs);
+	font-weight: 700;
+	color: var(--shell-secondary);
+}
+
+.cal-now-line {
+	min-height: 1px;
+	background-color: color-mix(in srgb, var(--shell-secondary) 45%, transparent);
+}
+
+.cal-timeline-marker {
+	padding: 3px 8px;
+	border-radius: var(--shell-radius-xs);
+	background-color: var(--shell-tint-1);
+	border: 1px solid transparent;
+}
+
+.cal-marker-time {
+	font-size: var(--shell-text-xs);
+	font-weight: 600;
+	color: var(--shell-fg-muted);
+}
+
+.cal-marker-title {
+	font-size: var(--shell-text-sm);
+	font-weight: 500;
+	color: var(--shell-fg);
+}
+
+.cal-timeline-block {
+	padding: 7px 10px;
+	border-radius: var(--shell-radius-pill);
+	background-color: var(--shell-card-bg);
+	border: 1px solid var(--shell-border);
+}
+
+.cal-block-time {
+	font-size: var(--shell-text-xs);
+	font-weight: 700;
+	color: var(--shell-secondary);
+}
+
+/* ==================== SOURCES & CUSTOMIZE DRAWER ==================== */
+
+.cal-source-card {
+	padding: 8px 10px;
+	border-radius: var(--shell-radius-control);
+	background-color: var(--shell-tint-1);
+	border: 1px solid var(--shell-border);
+}
+
+.cal-source-card.disabled {
+	opacity: 0.62;
+}
+
+.cal-color-dot {
+	min-width: 7px;
+	min-height: 7px;
+	border-radius: 999px;
+	background-color: var(--shell-secondary);
+}
+
+.cal-color-dot.lg {
+	min-width: 9px;
+	min-height: 9px;
+}
+
+.cal-source-name {
+	font-size: var(--shell-text-md);
+	font-weight: 700;
+	color: var(--shell-fg);
+}
+
+.cal-source-meta {
+	font-size: var(--shell-text-xs);
+	color: var(--shell-fg-muted);
+}
+
+button.cal-toggle-pill {
+	min-width: 42px;
+	min-height: 24px;
+	padding: 0 9px;
+	border-radius: var(--shell-radius-chip);
+	background-color: var(--shell-well-bg);
+	background-image: none;
+	border: 1px solid var(--shell-border);
+	box-shadow: none;
+	color: var(--shell-fg-muted);
+	font-size: var(--shell-text-xs);
+	font-weight: 700;
+}
+
+button.cal-toggle-pill.on {
+	background-color: var(--shell-primary);
+	border-color: var(--shell-tint-3);
+	color: var(--shell-on-primary);
+}
+
+.cal-swatch-row {
+	padding-top: 2px;
+}
+
+.cal-micro-lbl {
+	font-size: var(--shell-text-xs);
+	font-weight: 600;
+	color: var(--shell-fg-muted);
+}
+
+button.cal-swatch-btn {
+	min-width: 18px;
+	min-height: 18px;
+	padding: 0;
+	border-radius: 999px;
+	background-image: none;
+	border: 1.5px solid transparent;
+	box-shadow: none;
+}
+
+button.cal-swatch-btn.selected {
+	border-color: var(--shell-fg);
+	box-shadow: 0 0 0 1px var(--shell-surface-solid);
+}
+
+.cal-swatch-check {
+	color: #141820;
+}
+
+button.cal-cap-chip {
+	min-height: 24px;
+	min-width: 0;
+	padding: 0 8px;
+	border-radius: var(--shell-radius-chip);
+	background-color: var(--shell-well-bg);
+	background-image: none;
+	border: 1px solid var(--shell-border);
+	box-shadow: none;
+	color: var(--shell-fg-muted);
+	font-size: var(--shell-text-xs);
+	font-weight: 600;
+}
+
+button.cal-cap-chip:hover {
+	background-color: var(--shell-card-hover);
+	color: var(--shell-fg);
+}
+
+button.cal-cap-chip.on {
+	background-color: var(--shell-pill-active-bg);
+	border-color: color-mix(in srgb, var(--shell-secondary) 48%, transparent);
+	color: var(--shell-secondary);
+}
+
+button.cal-compact-chip {
+	min-height: 24px;
+	padding: 0 10px;
+	font-size: var(--shell-text-xs);
+}
+
+/* ==================== INLINE EVENT EDITOR SHEET ==================== */
+
+.cal-editor-error {
+	padding: 6px 9px;
+	border-radius: var(--shell-radius-pill);
+	background-color: var(--shell-danger-bg);
+	border: 1px solid color-mix(in srgb, var(--shell-danger) 55%, transparent);
+}
+
+.cal-error-text {
+	font-size: var(--shell-text-xs);
+	font-weight: 600;
+	color: var(--shell-danger);
+}
+
+.cal-field-lbl {
+	font-size: var(--shell-text-xs);
+	font-weight: 700;
+	color: var(--shell-fg-muted);
+}
+
+entry.cal-entry-sm {
+	min-height: 30px;
+	padding: 0 9px;
+	font-size: var(--shell-text-sm);
+}
+
+button.cal-allday-toggle {
+	min-height: 30px;
+	padding: 0 11px;
+}
+
+.cal-editor-footer {
+	padding-top: 6px;
+	border-top: 1px solid var(--shell-border);
+}
+
+button.cal-btn-sm {
+	min-height: 28px;
+	padding: 0 12px;
+	font-size: var(--shell-text-sm);
+}
+
+.cal-empty-card {
+	padding: 20px 12px;
+}
+
+/* ==================== TABLET TOUCH TARGETS ==================== */
+
+.tablet-mode button.dash-edit-remove {
+	min-width: 44px;
+	min-height: 44px;
+}
+
+.tablet-mode button.cal-hdr-icon-btn {
+	min-width: 44px;
+	min-height: 44px;
+}

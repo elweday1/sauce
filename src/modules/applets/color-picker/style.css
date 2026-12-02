@@ -1,0 +1,60 @@
+/* Color Picker Module (src/modules/applets/color-picker/style.css) */
+
+button.cp-pick-btn {
+	min-height: 30px;
+	padding: 0 11px;
+}
+
+entry.cp-hex-entry {
+	font-family: var(--shell-mono-font);
+	font-weight: 600;
+}
+
+button.cp-fmt-row {
+	padding: 5px 8px;
+}
+
+.cp-fmt-tag {
+	min-width: 46px;
+}
+
+.cp-fmt-val {
+	font-family: var(--shell-mono-font);
+	font-size: var(--shell-text-sm);
+	color: var(--shell-fg);
+}
+
+.cp-wcag-box {
+	padding: 8px 10px;
+	border-radius: var(--shell-radius-control);
+	background-color: var(--shell-well-bg);
+	border: 1px solid var(--shell-border);
+}
+
+.cp-wcag-target {
+	font-size: var(--shell-text-sm);
+	font-weight: 600;
+	color: var(--shell-fg-muted);
+}
+
+.cp-wcag-ratio {
+	font-weight: 700;
+	color: var(--shell-fg);
+}
+
+button.cp-swatch-btn {
+	padding: 3px;
+	border-radius: var(--shell-radius-xs);
+	background-color: transparent;
+	background-image: none;
+	border: 2px solid transparent;
+	box-shadow: none;
+}
+
+button.cp-swatch-btn:hover {
+	border-color: var(--shell-border-strong);
+}
+
+button.cp-swatch-btn.selected {
+	border-color: var(--shell-focus-ring);
+}

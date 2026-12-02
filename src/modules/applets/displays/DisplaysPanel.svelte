@@ -1,0 +1,1029 @@
+<script lang="ts">
+	/**
+	 * Clean Progressive-Disclosure Displays, Brightness & Night Light Panel
+	 * (`src/modules/applets/displays/DisplaysPanel.svelte`).
+	 *
+	 * - Page 1 (Main): Brightness sliders + compact quick toggles (ALS / Auto-Rotate),
+	 *   whisper-compact Night Light toggle row (expands Kelvin slider + schedule ONLY when enabled),
+	 *   and airy clickable Monitor summary cards.
+	 * - Page 2 (Monitor Details, with Back button): Dedicated spacious layout for Refresh Rate / Modes,
+	 *   Display Scale presets + fine stepper, Orientation, Adaptive Sync (VRR), and Display Power.
+	 * - Gracefully hides DDC/CI Re-probe action when `ddcutil` is not installed (`hasBinary('ddcutil')`).
+	 */
+	import type { BrightnessContract, BrightnessDisplay } from '#modules/brightness/types';
+	import type { CompositorContract, OutputInfo, OutputMode, OutputTransform } from '#modules/niri/types';
+	import type { InputModeContract } from '#modules/tablet-sensors/types';
+	import type { NightLightContract, NightLightScheduleMode } from '#modules/gamma/types';
+	import { hasBinary } from '#host';
+	import type { ModuleContext, PresentationMode } from '#host/types';
+	import {
+		MatIcon,
+		MaterialSlider,
+		PopoverHeader,
+		SegmentedControl,
+		type SegmentOption
+	} from '#ui';
+	import {
+		brightnessIcon,
+		formatTransformLabel,
+		getDisplaysContext,
+		type DisplaysConfig
+	} from './index.ts';
+
+	let {
+		ctx,
+		host,
+		config,
+		presentation = 'popover',
+		onBack,
+		onback
+	}: {
+		ctx?: ModuleContext<DisplaysConfig> | null;
+		host?: { registry?: { useOptional<T>(token: any): T | undefined } } | null;
+		config?: Partial<DisplaysConfig>;
+		presentation?: PresentationMode;
+		onBack?: () => void;
+		onback?: () => void;
+		onClose?: () => void;
+		onclose?: () => void;
+	} = $props();
+
+	const resolvedCtx = $derived(ctx ?? getDisplaysContext());
+	const mergedConfig = $derived<DisplaysConfig>({
+		ddcDebounceMs: 500,
+		...(resolvedCtx?.config ?? {}),
+		...(config ?? {})
+	});
+	const brightness = $derived<BrightnessContract | undefined>(
+		resolvedCtx?.useOptional<BrightnessContract>('brightness') ?? host?.registry?.useOptional<BrightnessContract>('brightness')
+	);
+	const compositor = $derived<CompositorContract | undefined>(
+		resolvedCtx?.useOptional<CompositorContract>('compositor') ?? host?.registry?.useOptional<CompositorContract>('compositor')
+	);
+	const nightLight = $derived<NightLightContract | undefined>(
+		resolvedCtx?.useOptional<NightLightContract>('night-light') ?? host?.registry?.useOptional<NightLightContract>('night-light')
+	);
+	const inputMode = $derived<InputModeContract | undefined>(
+		resolvedCtx?.useOptional<InputModeContract>('input-mode') ?? host?.registry?.useOptional<InputModeContract>('input-mode')
+	);
+	const handleBack = $derived(onBack ?? onback);
+	const hasDdcutil = hasBinary('ddcutil');
+
+	type VrrMode = 'off' | 'on-demand' | 'on';
+
+	interface ResolutionGroup {
+		readonly key: string;
+		readonly width: number;
+		readonly height: number;
+		readonly rates: OutputMode[];
+		readonly isCurrent: boolean;
+	}
+
+	let probingExternal = $state(false);
+	let ddcPreview = $state<Record<string, number>>({});
+	let nightLightExpanded = $state(false);
+	let activeMonitorName = $state<string | null>(null);
+	let selectedResolutionKey = $state<string | null>(null);
+	let vrrModeByOutput = $state<Record<string, VrrMode>>({});
+	const ddcTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+	interface PendingDisplayChange {
+		readonly outputName: string;
+		readonly modeWidth: number;
+		readonly modeHeight: number;
+		readonly refreshHz: number;
+		readonly scale: number;
+		readonly transform: OutputTransform;
+	}
+
+	let pendingConfirm = $state<PendingDisplayChange | null>(null);
+	let confirmSecondsLeft = $state<number>(0);
+	let confirmTickTimer: ReturnType<typeof setInterval> | null = null;
+
+	function clearConfirmationTimer() {
+		if (confirmTickTimer !== null) {
+			clearInterval(confirmTickTimer);
+			confirmTickTimer = null;
+		}
+	}
+
+	function confirmDisplayChanges() {
+		clearConfirmationTimer();
+		pendingConfirm = null;
+		confirmSecondsLeft = 0;
+	}
+
+	async function revertDisplayChanges() {
+		const snap = pendingConfirm;
+		clearConfirmationTimer();
+		pendingConfirm = null;
+		confirmSecondsLeft = 0;
+		if (!snap || !compositor?.outputConfig) return;
+		const cfg = compositor.outputConfig;
+		try {
+			await cfg.setMode(snap.outputName, snap.modeWidth, snap.modeHeight, snap.refreshHz);
+		} catch {
+			// ignore
+		}
+		try {
+			await cfg.setScale(snap.outputName, snap.scale);
+		} catch {
+			// ignore
+		}
+		try {
+			await cfg.setTransform(snap.outputName, snap.transform);
+		} catch {
+			// ignore
+		}
+	}
+
+	function armDisplayConfirmation(out: OutputInfo) {
+		if (!pendingConfirm || pendingConfirm.outputName !== out.name) {
+			const curMode =
+				out.modes.find((m) => isModeCurrentForOutput(m, out)) ??
+				out.modes.find((m) => m.current) ??
+				out.modes.find((m) => m.preferred) ??
+				out.modes[0];
+			const scale = out.scale > 0 ? out.scale : 1;
+			const rotated = isRotatedTransform(out.transform);
+			const fallbackW = Math.round((rotated ? out.height : out.width) * scale);
+			const fallbackH = Math.round((rotated ? out.width : out.height) * scale);
+			pendingConfirm = {
+				outputName: out.name,
+				modeWidth: curMode?.width ?? fallbackW,
+				modeHeight: curMode?.height ?? fallbackH,
+				refreshHz: curMode?.refreshHz ?? out.refreshHz,
+				scale: out.scale,
+				transform: out.transform
+			};
+		}
+		clearConfirmationTimer();
+		confirmSecondsLeft = 15;
+		confirmTickTimer = setInterval(() => {
+			if (confirmSecondsLeft <= 1) {
+				void revertDisplayChanges();
+			} else {
+				confirmSecondsLeft -= 1;
+			}
+		}, 1000);
+	}
+
+	function applyOutputModeWithConfirm(out: OutputInfo, width: number, height: number, refreshHz?: number) {
+		if (!compositor?.outputConfig) return;
+		armDisplayConfirmation(out);
+		void compositor.outputConfig.setMode(out.name, width, height, refreshHz);
+	}
+
+	function applyOutputScaleWithConfirm(out: OutputInfo, nextScale: number) {
+		if (!compositor?.outputConfig) return;
+		if (Math.abs(out.scale - nextScale) < 0.005) return;
+		armDisplayConfirmation(out);
+		void compositor.outputConfig.setScale(out.name, nextScale);
+	}
+
+	function applyOutputTransformWithConfirm(out: OutputInfo, nextTransform: OutputTransform) {
+		if (!compositor?.outputConfig) return;
+		if (out.transform === nextTransform) return;
+		armDisplayConfirmation(out);
+		void compositor.outputConfig.setTransform(out.name, nextTransform);
+	}
+
+	// Reset selected resolution whenever switching monitor detail subpage
+	let lastMonitorName: string | null = null;
+	$effect(() => {
+		if (activeMonitorName !== lastMonitorName) {
+			lastMonitorName = activeMonitorName;
+			selectedResolutionKey = null;
+		}
+	});
+
+	// Collapse Night Light drawer automatically whenever Night Light is turned off
+	$effect(() => {
+		if (!nightLight?.enabled) {
+			nightLightExpanded = false;
+		}
+	});
+
+	// Clear pending 500ms DDC debounce timers cleanly on unmount; if a 15s display change
+	// confirmation was still pending when the popover closed/unmounted, revert safely!
+	$effect(() => {
+		return () => {
+			for (const timer of ddcTimers.values()) clearTimeout(timer);
+			ddcTimers.clear();
+			if (pendingConfirm) {
+				void revertDisplayChanges();
+			} else {
+				clearConfirmationTimer();
+			}
+		};
+	});
+
+	const SCHEDULE_OPTIONS: Array<SegmentOption<NightLightScheduleMode>> = [
+		{ id: 'manual', label: 'Manual', icon: 'tune' },
+		{ id: 'sunset', label: 'Sunset', icon: 'wb_twilight' },
+		{ id: 'custom', label: 'Custom', icon: 'schedule' }
+	];
+
+	const ROTATION_OPTIONS: Array<SegmentOption<OutputTransform>> = [
+		{ id: 'normal', label: '0°' },
+		{ id: '90', label: '90°' },
+		{ id: '180', label: '180°' },
+		{ id: '270', label: '270°' }
+	];
+
+	const VRR_OPTIONS: Array<SegmentOption<VrrMode>> = [
+		{ id: 'off', label: 'Off' },
+		{ id: 'on-demand', label: 'On Demand' },
+		{ id: 'on', label: 'On' }
+	];
+
+	const SCALE_PRESETS = [1.0, 1.25, 1.5, 1.75, 2.0] as const;
+
+	const selectedOutput = $derived<OutputInfo | null>(
+		activeMonitorName
+			? (compositor?.outputs.find((o) => o.name === activeMonitorName) ?? null)
+			: null
+	);
+
+	function displaySliderValue(disp: BrightnessDisplay): number {
+		if (disp.kind === 'ddc' && disp.id in ddcPreview) {
+			return ddcPreview[disp.id];
+		}
+		return Math.round(disp.percent);
+	}
+
+	function handleBrightnessInput(disp: BrightnessDisplay, nextVal: number) {
+		if (!brightness) return;
+		const rounded = Math.max(1, Math.min(100, Math.round(nextVal)));
+		if (disp.kind === 'internal') {
+			void brightness.setDisplay(disp.id, rounded);
+			return;
+		}
+		ddcPreview = { ...ddcPreview, [disp.id]: rounded };
+		const prev = ddcTimers.get(disp.id);
+		if (prev) clearTimeout(prev);
+		const delay = mergedConfig.ddcDebounceMs ?? 500;
+		const timer = setTimeout(() => {
+			ddcTimers.delete(disp.id);
+			const commitVal = ddcPreview[disp.id];
+			if (commitVal !== undefined) {
+				void brightness.setDisplay(disp.id, commitVal).finally(() => {
+					const copy = { ...ddcPreview };
+					delete copy[disp.id];
+					ddcPreview = copy;
+				});
+			}
+		}, delay);
+		ddcTimers.set(disp.id, timer);
+	}
+
+	function handleBrightnessCommit(disp: BrightnessDisplay, finalVal: number) {
+		if (!brightness || disp.kind !== 'ddc') return;
+		const prev = ddcTimers.get(disp.id);
+		if (prev) {
+			clearTimeout(prev);
+			ddcTimers.delete(disp.id);
+		}
+		const rounded = Math.max(1, Math.min(100, Math.round(finalVal)));
+		ddcPreview = { ...ddcPreview, [disp.id]: rounded };
+		void brightness.setDisplay(disp.id, rounded).finally(() => {
+			const copy = { ...ddcPreview };
+			delete copy[disp.id];
+			ddcPreview = copy;
+		});
+	}
+
+	async function reprobeExternal() {
+		if (!brightness || probingExternal) return;
+		probingExternal = true;
+		try {
+			await brightness.reprobeExternal?.();
+		} finally {
+			probingExternal = false;
+		}
+	}
+
+	const enabledOutputCount = $derived(
+		(compositor?.outputs ?? []).filter((o) => o.enabled !== false).length
+	);
+
+	function isRotatedTransform(transform: OutputTransform): boolean {
+		return (
+			transform === '90' ||
+			transform === '270' ||
+			transform === 'flipped-90' ||
+			transform === 'flipped-270'
+		);
+	}
+
+	function isModeCurrentForOutput(mode: OutputMode, out: OutputInfo): boolean {
+		if (mode.current) return true;
+		if (Math.abs(mode.refreshHz - out.refreshHz) >= 1) return false;
+		const scale = out.scale > 0 ? out.scale : 1;
+		const rotated = isRotatedTransform(out.transform);
+		const physW = rotated ? mode.height : mode.width;
+		const physH = rotated ? mode.width : mode.height;
+		return (
+			Math.abs(Math.round(physW / scale) - out.width) <= 2 &&
+			Math.abs(Math.round(physH / scale) - out.height) <= 2
+		);
+	}
+
+	function groupModesByResolution(out: OutputInfo): ResolutionGroup[] {
+		const map = new Map<string, { width: number; height: number; rates: OutputMode[]; isCurrent: boolean }>();
+		for (const m of out.modes) {
+			if (m.width <= 0 || m.height <= 0) continue;
+			const key = `${m.width}x${m.height}`;
+			let grp = map.get(key);
+			if (!grp) {
+				grp = { width: m.width, height: m.height, rates: [], isCurrent: false };
+				map.set(key, grp);
+			}
+			const isCur = isModeCurrentForOutput(m, out);
+			if (isCur) grp.isCurrent = true;
+			const rateKey = Math.round(m.refreshHz * 100);
+			const existingIdx = grp.rates.findIndex((r) => Math.round(r.refreshHz * 100) === rateKey);
+			if (existingIdx < 0) {
+				grp.rates.push(m);
+			} else if (isCur && !grp.rates[existingIdx].current) {
+				grp.rates[existingIdx] = m;
+			}
+		}
+
+		const groups: ResolutionGroup[] = [];
+		for (const [key, grp] of map.entries()) {
+			grp.rates.sort((a, b) => b.refreshHz - a.refreshHz);
+			groups.push({
+				key,
+				width: grp.width,
+				height: grp.height,
+				rates: grp.rates,
+				isCurrent: grp.isCurrent
+			});
+		}
+		groups.sort((a, b) => b.width * b.height - a.width * a.height || b.width - a.width);
+		return groups;
+	}
+
+	function formatRefreshLabel(mode: OutputMode, groupRates: readonly OutputMode[]): string {
+		const rounded = Math.round(mode.refreshHz);
+		const duplicatesRounded = groupRates.filter((r) => Math.round(r.refreshHz) === rounded).length > 1;
+		return duplicatesRounded ? `${mode.refreshHz.toFixed(2)} Hz` : `${rounded} Hz`;
+	}
+
+	function resolveVrrMode(out: OutputInfo): VrrMode {
+		const tracked = vrrModeByOutput[out.name];
+		if (tracked === 'on-demand') return 'on-demand';
+		if (out.vrrEnabled) return 'on';
+		return tracked ?? 'off';
+	}
+
+	function applyVrrMode(out: OutputInfo, mode: VrrMode) {
+		if (!compositor?.outputConfig) return;
+		vrrModeByOutput = { ...vrrModeByOutput, [out.name]: mode };
+		if (mode === 'off') {
+			void compositor.outputConfig.setVrr(out.name, false, false);
+		} else if (mode === 'on-demand') {
+			void compositor.outputConfig.setVrr(out.name, true, true);
+		} else {
+			void compositor.outputConfig.setVrr(out.name, true, false);
+		}
+	}
+
+	function formatScale(scale: number): string {
+		return Number.isInteger(scale) ? `${scale}×` : `${+scale.toFixed(2)}×`;
+	}
+
+	function scheduleLabel(mode: NightLightScheduleMode): string {
+		if (mode === 'sunset') return 'Sunset';
+		if (mode === 'custom') return 'Custom';
+		return 'Manual';
+	}
+</script>
+
+<box
+	class="disp-panel disp-panel-{presentation}"
+	orientation="vertical"
+	spacing={8}
+	width-request={presentation === 'popover' ? 356 : undefined}
+	hexpand={presentation !== 'popover'}
+	vexpand={presentation !== 'popover'}
+	accessible-role="region"
+	aria-label="Displays, Brightness, and Night Light"
+>
+	{#if selectedOutput && compositor?.outputConfig}
+		{@const out = selectedOutput}
+		{@const outCfg = compositor.outputConfig}
+		{@const isEnabled = out.enabled !== false}
+		{@const resGroups = groupModesByResolution(out)}
+		{@const activeResGroup =
+			(selectedResolutionKey ? resGroups.find((g) => g.key === selectedResolutionKey) : null) ??
+			resGroups.find((g) => g.isCurrent) ??
+			resGroups[0] ??
+			null}
+		{@const activeVrrMode = resolveVrrMode(out)}
+
+		<!-- PAGE 2: CLEAN MONITOR DETAILS SUBPAGE -->
+		<PopoverHeader
+			title={out.name}
+			subtitle={`${out.width}×${out.height} · ${Math.round(out.refreshHz)}Hz${out.model ? ` · ${out.model}` : ''}`}
+			icon={out.name.startsWith('eDP') ? 'laptop_mac' : 'monitor'}
+			showBack={true}
+			onback={() => (activeMonitorName = null)}
+		>
+			{#snippet actions()}
+				{#if outCfg.setEnabled}
+					<button
+						class="shell-chip sm"
+						class:on={isEnabled}
+						disabled={isEnabled && enabledOutputCount <= 1}
+						focusable
+						aria-pressed={isEnabled}
+						aria-label={isEnabled ? `Disable ${out.name}` : `Enable ${out.name}`}
+						onclick={() => void outCfg.setEnabled?.(out.name, !isEnabled)}
+					>
+						{isEnabled ? 'On' : 'Off'}
+					</button>
+				{/if}
+			{/snippet}
+		</PopoverHeader>
+
+		<scrolledwindow
+			vexpand={presentation !== 'popover'}
+			min-content-height={presentation === 'subpage' ? 250 : undefined}
+			max-content-height={presentation === 'subpage' ? 420 : presentation === 'popover' ? 420 : undefined}
+			propagate-natural-height={presentation === 'popover' || presentation === 'subpage'}
+			vscrollbar-policy="automatic"
+			hscrollbar-policy="never"
+		>
+			<box orientation="vertical" spacing={10} valign="start">
+				{#if pendingConfirm && pendingConfirm.outputName === out.name}
+					<box
+						class="shell-card accent compact disp-confirm-banner"
+						orientation="vertical"
+						spacing={8}
+						accessible-role="alert-dialog"
+						aria-label="Keep display settings confirmation"
+					>
+						<box spacing={8} valign="center">
+							<MatIcon name="timer" size={17} class="shell-warn-icon" />
+							<box orientation="vertical" spacing={1} hexpand>
+								<label xalign={0} class="shell-pop-title">Keep these display settings?</label>
+								<label xalign={0} class="shell-pop-sub shell-num">
+									Reverting in {confirmSecondsLeft} s
+								</label>
+							</box>
+						</box>
+						<box spacing={6} halign="end">
+							<button
+								class="shell-chip sm"
+								focusable
+								aria-label="Revert display settings now"
+								onclick={() => void revertDisplayChanges()}
+							>
+								Revert
+							</button>
+							<button
+								class="shell-btn primary"
+								focusable
+								aria-label="Keep current display settings"
+								onclick={confirmDisplayChanges}
+							>
+								Keep Changes
+							</button>
+						</box>
+					</box>
+				{/if}
+
+				{#if isEnabled}
+					<!-- RESOLUTION & REFRESH RATE (Grouped, ALL modes reachable) -->
+					{#if resGroups.length > 0 && activeResGroup}
+						{#if resGroups.length > 1}
+							<box orientation="vertical" spacing={5}>
+								<label xalign={0} class="shell-section-label">RESOLUTION ({resGroups.length})</label>
+								<box class="shell-card" orientation="vertical" spacing={6}>
+									<grid class="disp-mode-grid" column-homogeneous column-spacing={5} row-spacing={5}>
+										{#each resGroups as grp, idx (grp.key)}
+											{@const isSel = activeResGroup.key === grp.key}
+											<button
+												col={idx % 2}
+												row={Math.floor(idx / 2)}
+												class="shell-chip sm disp-preset-chip"
+												class:on={isSel}
+												hexpand
+												focusable
+												aria-pressed={isSel}
+												aria-label={`Select resolution ${grp.width} by ${grp.height}`}
+												tooltip={`${grp.width}×${grp.height} (${grp.rates.length} refresh rate${grp.rates.length === 1 ? '' : 's'})`}
+												onclick={() => {
+													selectedResolutionKey = grp.key;
+													const preferredRate =
+														grp.rates.find((r) => Math.abs(r.refreshHz - out.refreshHz) < 1) ??
+														grp.rates.find((r) => r.preferred) ??
+														grp.rates[0];
+													if (preferredRate) {
+														applyOutputModeWithConfirm(
+															out,
+															preferredRate.width,
+															preferredRate.height,
+															preferredRate.refreshHz
+														);
+													}
+												}}
+											>
+												{grp.width}×{grp.height}
+											</button>
+										{/each}
+									</grid>
+								</box>
+							</box>
+						{/if}
+
+						<box orientation="vertical" spacing={5}>
+							<label xalign={0} class="shell-section-label">
+								REFRESH RATE · {activeResGroup.width}×{activeResGroup.height}
+							</label>
+							<box class="shell-card" orientation="vertical" spacing={6}>
+								<grid class="disp-mode-grid" column-homogeneous column-spacing={5} row-spacing={5}>
+									{#each activeResGroup.rates as mode, idx (`${mode.width}x${mode.height}@${Math.round(mode.refreshHz * 100)}`)}
+										{@const isCur = isModeCurrentForOutput(mode, out)}
+										{@const cols = Math.min(3, Math.max(1, activeResGroup.rates.length))}
+										<button
+											col={idx % cols}
+											row={Math.floor(idx / cols)}
+											class="shell-chip sm disp-preset-chip"
+											class:on={isCur}
+											hexpand
+											focusable
+											aria-pressed={isCur}
+											aria-label={`Set ${out.name} refresh rate to ${formatRefreshLabel(mode, activeResGroup.rates)} at ${mode.width} by ${mode.height}`}
+											tooltip={`${mode.width}×${mode.height} @ ${mode.refreshHz}Hz`}
+											onclick={() =>
+												applyOutputModeWithConfirm(out, mode.width, mode.height, mode.refreshHz)}
+										>
+											{formatRefreshLabel(mode, activeResGroup.rates)}
+										</button>
+									{/each}
+								</grid>
+							</box>
+						</box>
+					{/if}
+
+					<!-- DISPLAY SCALE -->
+					<box orientation="vertical" spacing={5}>
+						<label xalign={0} class="shell-section-label">DISPLAY SCALE</label>
+						<box class="shell-card" orientation="vertical" spacing={8}>
+							<centerbox>
+								<label type="start" class="shell-pop-sub">Logical Scale</label>
+								<box type="end" spacing={5} valign="center">
+									<button
+										class="shell-icon-btn sm"
+										focusable
+										disabled={out.scale <= 0.5}
+										aria-label={`Decrease scale of ${out.name}`}
+										onclick={() =>
+											applyOutputScaleWithConfirm(
+												out,
+												Math.max(0.5, Math.round((out.scale - 0.25) * 100) / 100)
+											)}
+									>
+										<MatIcon name="remove" size={14} />
+									</button>
+									<label width-request={44} xalign={0.5} class="shell-num">
+										{out.scale.toFixed(2)}×
+									</label>
+									<button
+										class="shell-icon-btn sm"
+										focusable
+										disabled={out.scale >= 3.0}
+										aria-label={`Increase scale of ${out.name}`}
+										onclick={() =>
+											applyOutputScaleWithConfirm(
+												out,
+												Math.min(3.0, Math.round((out.scale + 0.25) * 100) / 100)
+											)}
+									>
+										<MatIcon name="add" size={14} />
+									</button>
+								</box>
+							</centerbox>
+
+							<box spacing={4} homogeneous>
+								{#each SCALE_PRESETS as preset (preset)}
+									{@const active = Math.abs(out.scale - preset) < 0.03}
+									<button
+										class="shell-chip sm"
+										class:on={active}
+										focusable
+										aria-pressed={active}
+										aria-label={`Set scale to ${formatScale(preset)}`}
+										onclick={() => applyOutputScaleWithConfirm(out, preset)}
+									>
+										{formatScale(preset)}
+									</button>
+								{/each}
+							</box>
+						</box>
+					</box>
+
+					<!-- ORIENTATION -->
+					<box orientation="vertical" spacing={5}>
+						<label xalign={0} class="shell-section-label">ORIENTATION</label>
+						<SegmentedControl
+							label={`Orientation for ${out.name}`}
+							options={ROTATION_OPTIONS}
+							value={out.transform}
+							onchange={(rot: OutputTransform) => applyOutputTransformWithConfirm(out, rot)}
+						/>
+					</box>
+
+					<!-- ADAPTIVE SYNC (VRR: Off / On Demand / On) -->
+					{#if out.vrrSupported}
+						<box orientation="vertical" spacing={5}>
+							<label xalign={0} class="shell-section-label">ADAPTIVE SYNC (VRR)</label>
+							<box class="shell-card" orientation="vertical" spacing={8}>
+								<box spacing={8} valign="center">
+									<box
+										class="cc-device-avatar"
+										class:on={activeVrrMode !== 'off'}
+										width-request={28}
+										height-request={28}
+										hexpand={false}
+										vexpand={false}
+										halign="center"
+										valign="center"
+									>
+										<MatIcon
+											name="sync"
+											size={15}
+											center
+											class={activeVrrMode !== 'off' ? '' : 'shell-muted'}
+										/>
+									</box>
+									<box orientation="vertical" spacing={0} hexpand valign="center">
+										<label xalign={0}>Variable Refresh Rate</label>
+										<label xalign={0} class="shell-pop-sub">
+											{activeVrrMode === 'on-demand'
+												? 'Active automatically for fullscreen apps'
+												: activeVrrMode === 'on'
+													? 'Always match refresh rate to frame output'
+													: 'Fixed display refresh rate'}
+										</label>
+									</box>
+								</box>
+								<SegmentedControl
+									label={`Adaptive Sync mode for ${out.name}`}
+									options={VRR_OPTIONS}
+									value={activeVrrMode}
+									onchange={(mode: VrrMode) => applyVrrMode(out, mode)}
+								/>
+							</box>
+						</box>
+					{/if}
+				{:else}
+					<box class="shell-card" orientation="vertical" spacing={6} halign="center" margin={14}>
+						<MatIcon name="desktop_access_disabled" size={24} class="shell-muted" />
+						<label class="shell-pop-sub">{out.name} is disabled</label>
+					</box>
+				{/if}
+			</box>
+		</scrolledwindow>
+	{:else}
+		<!-- PAGE 1: CLEAN UNCLUTTERED DISPLAYS OVERVIEW -->
+		<PopoverHeader
+			title="Displays"
+			subtitle={brightness
+				? `${Math.round(brightness.primaryPercent)}%${nightLight?.enabled ? ` · ${nightLight.kelvin}K` : ''}`
+				: 'Unavailable'}
+			icon="brightness_high"
+			showBack={Boolean(handleBack)}
+			onback={handleBack}
+		>
+			{#snippet actions()}
+				{#if brightness && hasDdcutil}
+					<button
+						class="shell-icon-btn sm"
+						disabled={probingExternal}
+						focusable
+						aria-label="Re-probe external DDC/CI displays"
+						tooltip={probingExternal ? 'Probing external monitors…' : 'Re-probe external DDC/CI monitors'}
+						onclick={() => void reprobeExternal()}
+					>
+						<MatIcon name="refresh" size={15} class={probingExternal ? 'shell-spin' : ''} />
+					</button>
+				{/if}
+			{/snippet}
+		</PopoverHeader>
+
+		{#if !brightness}
+			<box class="shell-card" orientation="vertical" spacing={6} halign="center" margin={14}>
+				<MatIcon name="brightness_low" size={24} class="shell-muted" />
+				<label class="shell-pop-sub">No brightness provider connected</label>
+			</box>
+		{:else}
+			<scrolledwindow
+				vexpand={presentation !== 'popover'}
+				min-content-height={presentation === 'subpage' ? 250 : undefined}
+				max-content-height={presentation === 'subpage' ? 420 : presentation === 'popover' ? 420 : undefined}
+				propagate-natural-height={presentation === 'popover' || presentation === 'subpage'}
+				vscrollbar-policy="automatic"
+				hscrollbar-policy="never"
+			>
+				<!-- BRIGHTNESS CARD -->
+				<box orientation="vertical" spacing={8} valign="start">
+					{#if pendingConfirm}
+						<box
+							class="shell-card accent compact disp-confirm-banner"
+							orientation="vertical"
+							spacing={8}
+							accessible-role="alert-dialog"
+							aria-label="Keep display settings confirmation"
+						>
+							<box spacing={8} valign="center">
+								<MatIcon name="timer" size={17} class="shell-warn-icon" />
+								<box orientation="vertical" spacing={1} hexpand>
+									<label xalign={0} class="shell-pop-title">Keep these display settings?</label>
+									<label xalign={0} class="shell-pop-sub shell-num">
+										Reverting in {confirmSecondsLeft} s
+									</label>
+								</box>
+							</box>
+							<box spacing={6} halign="end">
+								<button
+									class="shell-chip sm"
+									focusable
+									aria-label="Revert display settings now"
+									onclick={() => void revertDisplayChanges()}
+								>
+									Revert
+								</button>
+								<button
+									class="shell-btn primary"
+									focusable
+									aria-label="Keep current display settings"
+									onclick={confirmDisplayChanges}
+								>
+									Keep Changes
+								</button>
+							</box>
+						</box>
+					{/if}
+
+					<!-- BRIGHTNESS CARD -->
+					<box class="shell-card" orientation="vertical" spacing={8}>
+						{#each brightness.displays as disp (disp.id)}
+							{@const val = displaySliderValue(disp)}
+							<box orientation="vertical" spacing={4}>
+								<centerbox>
+									<box type="start" spacing={6} valign="center">
+										<MatIcon
+											name={disp.kind === 'internal' ? 'laptop_mac' : 'monitor'}
+											size={15}
+											class="shell-primary-icon"
+										/>
+										<label xalign={0} ellipsize="end" max-width-chars={20}>{disp.name}</label>
+										{#if disp.kind === 'ddc'}
+											<label class="shell-badge">DDC</label>
+										{/if}
+									</box>
+									<label type="end" class="shell-pop-sub shell-num">{val}%</label>
+								</centerbox>
+								<box spacing={8} valign="center">
+									<MatIcon name={brightnessIcon(val)} size={15} class="shell-muted" />
+									<MaterialSlider
+										size="sm"
+										label={`${disp.name} brightness`}
+										valueText={`${val}%`}
+										min={disp.kind === 'internal' ? 5 : 0}
+										max={100}
+										step={1}
+										wheelStep={5}
+										value={val}
+										oninput={(v: number) => handleBrightnessInput(disp, v)}
+										onchange={(v: number) => handleBrightnessCommit(disp, v)}
+									/>
+								</box>
+							</box>
+						{/each}
+
+						{#if brightness.displays.length === 0}
+							<label class="shell-pop-sub" halign="center">No controllable backlights found</label>
+						{/if}
+
+						<!-- Compact 1-row quick toggles (ALS Auto-Brightness + Auto-Rotate) -->
+						<box class="disp-quick-strip" spacing={6} homogeneous>
+							<button
+								class="shell-chip sm"
+								class:on={brightness.autoBrightness}
+								focusable
+								aria-pressed={brightness.autoBrightness}
+								aria-label="Toggle ALS automatic brightness"
+								tooltip={inputMode?.ambientLux !== null && inputMode?.ambientLux !== undefined
+									? `Ambient light: ${Math.round(inputMode.ambientLux)} lux`
+									: 'Automatic brightness (ALS)'}
+								onclick={() => void brightness.setAutoBrightness?.(!brightness.autoBrightness)}
+							>
+								<box spacing={5} halign="center" valign="center">
+									<MatIcon name="brightness_auto" size={14} />
+									<label>Auto-Bright</label>
+								</box>
+							</button>
+
+							{#if inputMode}
+								<button
+									class="shell-chip sm"
+									class:on={inputMode.autoRotate}
+									focusable
+									aria-pressed={inputMode.autoRotate}
+									aria-label="Toggle automatic screen rotation"
+									tooltip={`Orientation: ${inputMode.orientation}`}
+									onclick={() => void inputMode.setAutoRotate?.(!inputMode.autoRotate)}
+								>
+									<box spacing={5} halign="center" valign="center">
+										<MatIcon
+											name={inputMode.autoRotate ? 'screen_rotation' : 'screen_lock_rotation'}
+											size={14}
+										/>
+										<label>Auto-Rotate</label>
+									</box>
+								</button>
+							{/if}
+						</box>
+					</box>
+
+					<!-- COMPACT COLLAPSIBLE NIGHT LIGHT ROW (Slider reveals underneath ONLY when enabled & expanded!) -->
+					{#if nightLight}
+						<box class="shell-card disp-nl-card" orientation="vertical" spacing={0}>
+							<centerbox>
+								<box type="start" spacing={9} valign="center">
+									<box
+										class="cc-device-avatar"
+										class:on={nightLight.enabled}
+										width-request={28}
+										height-request={28}
+										hexpand={false}
+										vexpand={false}
+										halign="center"
+										valign="center"
+									>
+										<MatIcon
+											name="nightlight"
+											size={15}
+											center
+											class={nightLight.enabled ? '' : 'shell-muted'}
+										/>
+									</box>
+									<box orientation="vertical" spacing={0} valign="center">
+										<label xalign={0}>Night Light</label>
+										<label xalign={0} class="shell-pop-sub shell-num">
+											{nightLight.enabled
+												? `${nightLight.kelvin}K · ${scheduleLabel(nightLight.scheduleMode)}`
+												: 'Off'}
+										</label>
+									</box>
+								</box>
+								<box type="end" spacing={4} valign="center">
+									{#if nightLight.enabled}
+										<button
+											class="shell-icon-btn sm"
+											focusable
+											aria-expanded={nightLightExpanded}
+											aria-label={nightLightExpanded ? 'Collapse Night Light settings' : 'Adjust Night Light warmth'}
+											tooltip={nightLightExpanded ? 'Hide warmth slider' : 'Adjust warmth & schedule'}
+											onclick={() => (nightLightExpanded = !nightLightExpanded)}
+										>
+											<MatIcon name={nightLightExpanded ? 'expand_less' : 'expand_more'} size={16} />
+										</button>
+									{/if}
+									<button
+										class="shell-chip sm"
+										class:on={nightLight.enabled}
+										focusable
+										aria-pressed={nightLight.enabled}
+										aria-label={nightLight.enabled ? 'Disable Night Light' : 'Enable Night Light'}
+										onclick={() => {
+											const next = !nightLight.enabled;
+											void nightLight.setEnabled(next);
+											if (!next) nightLightExpanded = false;
+										}}
+									>
+										{nightLight.enabled ? 'On' : 'Off'}
+									</button>
+								</box>
+							</centerbox>
+
+							<revealer
+								reveal-child={nightLight.enabled && nightLightExpanded}
+								transition-type="slide-down"
+								transition-duration={160}
+							>
+								{#if nightLight.enabled && nightLightExpanded}
+									<box class="disp-nl-reveal" orientation="vertical" spacing={8}>
+										{#if nightLight.hdrConflict}
+											<box class="disp-hdr-conflict" spacing={7} valign="center" accessible-role="status">
+												<MatIcon name="warning" size={14} class="shell-warn-icon" />
+												<label xalign={0} hexpand wrap class="shell-pop-sub">
+													HDR display active — gamma warmth may be limited.
+												</label>
+											</box>
+										{/if}
+
+										<box spacing={8} valign="center">
+											<MatIcon name="wb_incandescent" size={15} class="shell-warn-icon" />
+											<MaterialSlider
+												size="sm"
+												label="Night Light color temperature in Kelvin"
+												valueText={`${nightLight.kelvin} Kelvin`}
+												min={2500}
+												max={6500}
+												step={100}
+												wheelStep={200}
+												value={nightLight.kelvin}
+												oninput={(k: number) => void nightLight.setKelvin(Math.round(k))}
+											/>
+											<label width-request={44} xalign={1} class="shell-pop-sub shell-num">
+												{nightLight.kelvin}K
+											</label>
+										</box>
+
+										<SegmentedControl
+											label="Night Light schedule mode"
+											options={SCHEDULE_OPTIONS}
+											value={nightLight.scheduleMode}
+											onchange={(mode: NightLightScheduleMode) =>
+												void nightLight.setSchedule?.({
+													mode,
+													dayKelvin: nightLight.dayKelvin,
+													nightKelvin: nightLight.nightKelvin
+												})}
+										/>
+									</box>
+								{/if}
+							</revealer>
+						</box>
+					{/if}
+
+					<!-- MONITORS LIST (Clean clickable summary rows -> Page 2 Monitor Details!) -->
+					{#if compositor && compositor.outputs.length > 0}
+						<box orientation="vertical" spacing={5}>
+							<label xalign={0} class="shell-section-label">
+								MONITORS ({compositor.outputs.length})
+							</label>
+							{#each compositor.outputs as out (out.name)}
+								{@const isEnabled = out.enabled !== false}
+								<button
+									class="disp-monitor-row"
+									hexpand
+									focusable
+									disabled={!compositor.outputConfig}
+									aria-label={`Configure monitor ${out.name}, ${out.width} by ${out.height} at ${Math.round(out.refreshHz)} Hz, scale ${formatScale(out.scale)}`}
+									tooltip={compositor.outputConfig ? `Configure ${out.name} resolution, refresh, scale & VRR` : out.model || out.name}
+									onclick={() => {
+										if (compositor.outputConfig) activeMonitorName = out.name;
+									}}
+								>
+									<box spacing={9} hexpand valign="center">
+										<box
+											class="cc-device-avatar"
+											class:on={isEnabled && out.focused}
+											width-request={30}
+											height-request={30}
+											hexpand={false}
+											vexpand={false}
+											halign="center"
+											valign="center"
+										>
+											<MatIcon
+												name={out.name.startsWith('eDP') ? 'laptop_mac' : 'monitor'}
+												size={15}
+												center
+												class={isEnabled ? '' : 'shell-muted'}
+											/>
+										</box>
+										<box orientation="vertical" spacing={1} hexpand valign="center">
+											<box spacing={6} valign="center">
+												<label xalign={0} class="shell-pop-title">{out.name}</label>
+												{#if out.vrrEnabled}
+													<label class="shell-badge accent">VRR</label>
+												{/if}
+												{#if !isEnabled}
+													<label class="shell-badge">Off</label>
+												{/if}
+											</box>
+											<label xalign={0} class="shell-pop-sub shell-num" ellipsize="end">
+												{out.width}×{out.height} · {Math.round(out.refreshHz)}Hz · {formatScale(out.scale)}{out.transform !== 'normal' ? ` · ${formatTransformLabel(out.transform)}` : ''}
+											</label>
+										</box>
+										{#if compositor.outputConfig}
+											<MatIcon name="chevron_right" size={16} class="shell-muted" />
+										{/if}
+									</box>
+								</button>
+							{/each}
+						</box>
+					{/if}
+				</box>
+			</scrolledwindow>
+		{/if}
+	{/if}
+</box>

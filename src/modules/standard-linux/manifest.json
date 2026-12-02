@@ -1,0 +1,14 @@
+{
+  "id": "standard-linux",
+  "provides": "hardware",
+  "priority": 10,
+  "optional": {
+    "binaries": [
+      {
+        "bin": "brightnessctl",
+        "purpose": "fallback keyboard LED brightness writer when UPower/sysfs is read-only",
+        "fallback": "Uses UPower D-Bus and direct sysfs LED writes"
+      }
+    ]
+  }
+}

@@ -1,0 +1,40 @@
+/* Wi-Fi Applet Scoped Styles (GTK4-safe) */
+
+.wifi-panel-standalone {
+	padding: 14px;
+}
+
+.wifi-pill-ssid {
+	font-size: var(--shell-text-sm);
+	font-weight: 600;
+}
+
+.wifi-pill-flag {
+	padding: 1px 6px;
+}
+
+.wifi-empty-state {
+	padding: 18px 14px;
+}
+
+.wifi-error-banner {
+	background-color: var(--shell-danger-bg);
+	border: 1px solid color-mix(in srgb, var(--shell-danger) 55%, transparent);
+}
+
+.wifi-portal-banner {
+	border: 1px solid color-mix(in srgb, var(--shell-warn) 60%, transparent);
+}
+
+.wifi-confirm-card {
+	background-color: var(--shell-danger-bg);
+	border: 1px solid color-mix(in srgb, var(--shell-danger) 55%, transparent);
+}
+
+.wifi-join-drawer {
+	border-color: color-mix(in srgb, var(--shell-secondary) 45%, transparent);
+}
+
+.wifi-hero-card {
+	border-color: color-mix(in srgb, var(--shell-secondary) 35%, transparent);
+}

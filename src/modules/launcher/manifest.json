@@ -1,0 +1,31 @@
+{
+  "id": "launcher",
+  "meta": {
+    "label": "Launcher",
+    "icon": "search",
+    "description": "Universal Raycast & Vicinae-compatible launcher with React extension runtime, GNOME SearchProvider2, KRunner, Rofi modes, and Script Commands"
+  },
+  "optional": {
+    "capabilities": [
+      "compositor",
+      "clipboard",
+      "input-mode",
+      "network",
+      "night-light",
+      "notifications",
+      "session"
+    ],
+    "binaries": [
+      {
+        "bin": "node",
+        "purpose": "Runs Raycast (@raycast/api) and Vicinae (@vicinae/api) TypeScript/React extensions on demand",
+        "fallback": "Built-in native providers, GNOME SearchProvider2, KRunner, Rofi modes, and Script Commands remain fully available"
+      }
+    ]
+  },
+  "build": {
+    "assets": [
+      "runtime/extension-host.mjs"
+    ]
+  }
+}

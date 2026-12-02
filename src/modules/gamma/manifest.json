@@ -1,0 +1,19 @@
+{
+  "id": "gamma",
+  "provides": "night-light",
+  "priority": 60,
+  "optional": {
+    "capabilities": ["session", "location"]
+  },
+  "build": {
+    "native": [
+      {
+        "name": "shell-gamma",
+        "sources": ["native/shell_gamma.c"],
+        "localProtocols": ["native/wlr-gamma-control-unstable-v1.xml"],
+        "pkgConfig": ["wayland-client"],
+        "libs": ["-lm"]
+      }
+    ]
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "id": "niri",
+  "provides": "compositor",
+  "priority": 100,
+  "optional": {
+    "binaries": [
+      {
+        "bin": "niri",
+        "purpose": "Niri compositor workspace, output, cast, and touchpad integration",
+        "fallback": "Falls back to generic Wayland compositor support"
+      }
+    ]
+  }
+}

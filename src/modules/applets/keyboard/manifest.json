@@ -1,0 +1,12 @@
+{
+  "id": "keyboard",
+  "meta": {
+    "label": "Keyboard Layout",
+    "icon": "keyboard",
+    "description": "Current XKB keyboard layout indicator with click, scroll, and keyboard cycling",
+    "defaultSection": "end"
+  },
+  "requires": {
+    "capabilities": ["compositor"]
+  }
+}

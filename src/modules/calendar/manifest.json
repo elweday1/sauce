@@ -1,0 +1,14 @@
+{
+  "id": "calendar",
+  "provides": "calendar",
+  "priority": 50,
+  "optional": {
+    "binaries": [
+      {
+        "bin": "khal",
+        "purpose": "ingest events from khal / vdirsyncer CalDAV calendars",
+        "fallback": "Pure-TS RFC 5545 .ics parser & local writable calendar remain fully functional"
+      }
+    ]
+  }
+}

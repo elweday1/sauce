@@ -1,0 +1,20 @@
+{
+  "id": "wallpaper",
+  "meta": {
+    "label": "Wallpaper",
+    "icon": "wallpaper",
+    "description": "Per-monitor wallpaper manager, Niri overview backdrop, and top-strip luminance sampler",
+    "defaultSpan": 1
+  },
+  "optional": {
+    "capabilities": ["compositor", "input-mode"],
+    "binaries": [
+      {
+        "bin": "swww",
+        "alternatives": ["awww", "swaybg", "hyprpaper"],
+        "purpose": "animated or compositor-managed wallpaper transitions",
+        "fallback": "Uses native GTK4 layer-shell wallpaper surface"
+      }
+    ]
+  }
+}

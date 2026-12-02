@@ -1,0 +1,366 @@
+import { execAsync } from '#gtk';
+import { spawnInAppScope } from './app-scope.ts';
+import { defineSettings, owned, type ModuleBehavior, type ModuleContext } from '#host';
+import { createLauncherController, type LauncherController } from './controller.svelte.ts';
+import type { LauncherContract, SearchCategory } from './types.ts';
+import { createUnifiedLauncher } from './unified.svelte.ts';
+
+export * from './ir.ts';
+export type {
+	LauncherContract,
+	LauncherService,
+	SearchCategory,
+	SearchProvider,
+	SearchResult
+} from './types.ts';
+export {
+	createUnifiedLauncher,
+	evaluateMathOrUnit,
+	fuzzyScore,
+	type CalcEvaluation
+} from './unified.svelte.ts';
+export type { LauncherController } from './controller.svelte.ts';
+
+export type LauncherTabId = 'all' | 'app' | 'extension' | 'clipboard' | 'emoji';
+
+export interface LauncherModuleConfig {
+	maxResults?: number;
+	compactMode?: boolean;
+	showFooter?: boolean;
+	position?: 'center' | 'top';
+	width?: number;
+	height?: number;
+	escapeBehavior?: 'close_window' | 'navigate_back';
+	wrapNavigation?: boolean;
+	externalCommand?: string | string[];
+	command?: string | string[];
+	gnomeSearch?: boolean;
+	'gnome-search'?: boolean;
+}
+
+export interface LauncherOverlayState {
+	open: boolean;
+	tab: LauncherTabId;
+	openSeq: number;
+}
+
+export const LAUNCHER_TABS: ReadonlyArray<{
+	id: LauncherTabId;
+	label: string;
+	icon: string;
+	shortcut: string;
+	category?: SearchCategory;
+}> = Object.freeze([
+	{ id: 'all', label: 'All', icon: 'search', shortcut: 'Ctrl+1' },
+	{ id: 'app', label: 'Apps', icon: 'apps', shortcut: 'Ctrl+2', category: 'app' },
+	{ id: 'extension', label: 'Extensions', icon: 'extension', shortcut: 'Ctrl+3', category: 'extension' },
+	{ id: 'clipboard', label: 'Clipboard', icon: 'content_paste', shortcut: 'Ctrl+4', category: 'clipboard' },
+	{ id: 'emoji', label: 'Emoji', icon: 'mood', shortcut: 'Ctrl+5', category: 'emoji' }
+]);
+
+let activeCtx: ModuleContext<LauncherModuleConfig> | null = null;
+let activeLauncher: LauncherContract | null = null;
+let activeController: LauncherController | null = null;
+let state: LauncherOverlayState = { open: false, tab: 'all', openSeq: 0 };
+const listeners = new Set<(next: LauncherOverlayState) => void>();
+
+function notify(): void {
+	const snap = { ...state };
+	for (const cb of [...listeners]) {
+		try {
+			cb(snap);
+		} catch {
+			// isolate listener errors
+		}
+	}
+	activeCtx?.emit('launcher:state', snap);
+}
+
+/** Normalizes a CLI/IPC category name into a canonical {@link LauncherTabId}. */
+export function normalizeLauncherTab(raw?: string): LauncherTabId {
+	const key = String(raw ?? '').trim().toLowerCase();
+	if (key === 'app' || key === 'apps' || key === 'applications') return 'app';
+	if (key === 'ext' || key === 'extension' || key === 'extensions' || key === 'window' || key === 'windows') {
+		return 'extension';
+	}
+	if (key === 'clipboard' || key === 'clip') return 'clipboard';
+	if (key === 'emoji' || key === 'emojis' || key === 'symbols') return 'emoji';
+	return 'all';
+}
+
+/** Returns the active module context while launcher is started. */
+export function getLauncherContext(): ModuleContext<LauncherModuleConfig> | null {
+	return activeCtx;
+}
+
+/** Returns the active launcher backend service while launcher is started. */
+export function getLauncherService(): LauncherContract | null {
+	return activeLauncher;
+}
+
+/** Returns the active universal launcher controller (navigation stack + extension runtime). */
+export function getLauncherController(): LauncherController | null {
+	return activeController;
+}
+
+/** Returns the current launcher overlay state snapshot. */
+export function getLauncherState(): LauncherOverlayState {
+	return { ...state };
+}
+
+/** Subscribes to launcher open/tab transitions. */
+export function subscribeLauncherState(cb: (next: LauncherOverlayState) => void): () => void {
+	listeners.add(cb);
+	return () => {
+		listeners.delete(cb);
+	};
+}
+
+function getExternalLauncherCommand(config?: LauncherModuleConfig): string | string[] | null {
+	const cmd = config?.externalCommand ?? config?.command;
+	if (!cmd) return null;
+	if (typeof cmd === 'string' && cmd.trim()) return cmd.trim();
+	if (Array.isArray(cmd) && cmd.length > 0) return cmd;
+	return null;
+}
+
+/** Opens the built-in launcher overlay OR delegates to configured external launcher. */
+export async function openLauncher(
+	category?: string
+): Promise<{ open: boolean; external: boolean; tab: LauncherTabId }> {
+	const extCmd = getExternalLauncherCommand(activeCtx?.config);
+	const tab = normalizeLauncherTab(category);
+	if (extCmd) {
+		if (!spawnInAppScope('external-launcher', extCmd)) {
+			void execAsync(extCmd).catch(() => {});
+		}
+		return { open: true, external: true, tab };
+	}
+	state = { open: true, tab, openSeq: state.openSeq + 1 };
+	notify();
+	return { open: true, external: false, tab };
+}
+
+/** Closes the launcher overlay. */
+export function closeLauncher(): { open: boolean } {
+	if (!state.open) return { open: false };
+	activeController?.popToRoot();
+	state = { ...state, open: false };
+	notify();
+	return { open: false };
+}
+
+/** Sets the active launcher category tab while open. */
+export function setLauncherTab(tab: LauncherTabId): void {
+	if (state.tab === tab) return;
+	state = { ...state, tab };
+	notify();
+}
+
+/** Toggles the launcher overlay (or switches category if already open on a different tab). */
+export async function toggleLauncher(
+	category?: string
+): Promise<{ open: boolean; external: boolean; tab: LauncherTabId }> {
+	const extCmd = getExternalLauncherCommand(activeCtx?.config);
+	const targetTab = category !== undefined ? normalizeLauncherTab(category) : state.tab;
+	if (extCmd) {
+		if (!spawnInAppScope('external-launcher', extCmd)) {
+			void execAsync(extCmd).catch(() => {});
+		}
+		return { open: true, external: true, tab: targetTab };
+	}
+	if (state.open && (category === undefined || state.tab === targetTab)) {
+		closeLauncher();
+		return { open: false, external: false, tab: state.tab };
+	}
+	return openLauncher(category ?? 'all');
+}
+
+export const launcherModule: ModuleBehavior<LauncherModuleConfig> = {
+	async start(ctx) {
+		activeCtx = ctx;
+		const override = ctx.useOptional<LauncherContract>('launcher');
+		const owned = override ? null : createUnifiedLauncher(ctx);
+		if (owned) {
+			try {
+				await owned.start();
+			} catch (err) {
+				owned.stop();
+				activeCtx = null;
+				throw err;
+			}
+		}
+		const resolved = override ?? owned;
+		activeLauncher = resolved;
+
+		if (resolved) {
+			activeController = createLauncherController({
+				ctx,
+				launcher: resolved,
+				onCloseLauncher: () => {
+					closeLauncher();
+				}
+			});
+		}
+
+		const offOpen = ctx.on('launcher:open', (payload: any) => {
+			void openLauncher(typeof payload === 'string' ? payload : payload?.category);
+		});
+		const offClose = ctx.on('launcher:close', () => {
+			closeLauncher();
+		});
+		const offCloseAll = ctx.on('surface:close-all', () => {
+			closeLauncher();
+		});
+		const offToggle = ctx.on('launcher:toggle', (payload: any) => {
+			void toggleLauncher(typeof payload === 'string' ? payload : payload?.category);
+		});
+		return () => {
+			offOpen();
+			offClose();
+			offCloseAll();
+			offToggle();
+			state = { open: false, tab: 'all', openSeq: 0 };
+			listeners.clear();
+			activeController?.stop();
+			activeController = null;
+			if (owned) {
+				owned.stop();
+			}
+			if (activeLauncher === resolved) activeLauncher = null;
+			if (activeCtx === ctx) activeCtx = null;
+		};
+	},
+	surfaces: {
+		overlay: () => import('./LauncherOverlay.svelte').then((m) => m.default)
+	},
+	style: () => import('./style.css').then((m) => m.default),
+	settings: defineSettings({
+		moduleId: 'launcher',
+		page: 'workspace/launcher',
+		pages: [
+			{
+				id: 'workspace/launcher',
+				category: 'workspace',
+				label: 'Launcher',
+				description: 'Compact mini mode, footer bar, window size, and navigation',
+				icon: 'search',
+				order: 25
+			}
+		],
+		groups: [
+			{
+				id: 'launcher-layout',
+				page: 'workspace/launcher',
+				title: 'Layout & Chrome',
+				order: 10,
+				fields: [
+					owned.toggle('compactMode', true, {
+						label: 'Compact Mini Mode',
+						description: 'Show only the 60px search bar when root search is empty',
+						icon: 'compress',
+						keywords: ['launcher', 'compact', 'mini', 'vicinae']
+					}),
+					owned.toggle('showFooter', false, {
+						label: 'Show Footer Bar',
+						description: 'Display the bottom status bar with primary action and Ctrl+K actions hint',
+						icon: 'dock_to_bottom',
+						keywords: ['launcher', 'footer', 'status', 'actions']
+					}),
+					owned.select(
+						'position',
+						'top',
+						[
+							{ value: 'top', label: 'Top' },
+							{ value: 'center', label: 'Center' }
+						],
+						{
+							label: 'Screen Position',
+							description: 'Vertical alignment of the launcher overlay on screen',
+							icon: 'align_vertical_center',
+							keywords: ['launcher', 'center', 'top', 'position']
+						}
+					),
+					owned.slider('width', 770, {
+						label: 'Window Width',
+						description: 'Preferred width of the launcher dialog',
+						icon: 'width',
+						min: 520,
+						max: 1100,
+						step: 10,
+						unit: 'px',
+						keywords: ['launcher', 'width', 'size']
+					}),
+					owned.slider('height', 480, {
+						label: 'Expanded Height',
+						description: 'Height of the launcher when showing results or views',
+						icon: 'height',
+						min: 320,
+						max: 760,
+						step: 20,
+						unit: 'px',
+						keywords: ['launcher', 'height', 'size']
+					})
+				]
+			},
+			{
+				id: 'launcher-behavior',
+				page: 'workspace/launcher',
+				title: 'Navigation & Search',
+				order: 20,
+				fields: [
+					owned.select(
+						'escapeBehavior',
+						'close_window',
+						[
+							{ value: 'close_window', label: 'Close Launcher' },
+							{ value: 'navigate_back', label: 'Navigate Back' }
+						],
+						{
+							label: 'Escape Key Behavior',
+							description: 'Action taken when pressing Escape inside a pushed view',
+							icon: 'keyboard_return',
+							keywords: ['launcher', 'escape', 'back', 'close']
+						}
+					),
+					owned.toggle('wrapNavigation', true, {
+						label: 'Wrap Navigation',
+						description: 'Loop selection from the last item back to the first',
+						icon: 'loop',
+						keywords: ['launcher', 'wrap', 'navigation', 'loop']
+					}),
+					owned.slider('maxResults', 32, {
+						label: 'Max Root Results',
+						description: 'Maximum number of results displayed in root search',
+						icon: 'format_list_numbered',
+						min: 8,
+						max: 64,
+						step: 4,
+						keywords: ['launcher', 'results', 'limit']
+					})
+				]
+			}
+		]
+	}),
+	ipc() {
+		return {
+			toggle: (category?: string) => toggleLauncher(category),
+			open: (category?: string) => openLauncher(category),
+			close: () => closeLauncher(),
+			launchCommand: async (key: string, fallbackText?: string) => {
+				if (state.open && activeController?.activeFrame) {
+					closeLauncher();
+					return true;
+				}
+				await openLauncher('all');
+				return (await activeController?.launchCommandByKey(key, fallbackText)) ?? false;
+			},
+			refresh: () => {
+				activeController?.refreshAll();
+				return { ok: true };
+			}
+		};
+	}
+};
+
+export default launcherModule;

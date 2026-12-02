@@ -1,0 +1,16 @@
+{
+  "id": "battery",
+  "meta": {
+    "label": "Battery & Power",
+    "icon": "battery_full",
+    "description": "Battery telemetry, history chart, peripherals, sleep inhibitors, energy culprits & hardware controls",
+    "defaultSpan": 4,
+    "defaultSection": "end"
+  },
+  "requires": {
+    "capabilities": ["battery"]
+  },
+  "optional": {
+    "capabilities": ["hardware", "session", "brightness"]
+  }
+}
