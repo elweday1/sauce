@@ -1,0 +1,27 @@
+# clipboard-daemon
+
+Headless `clipboard` capability provider running the native Wayland `ext-data-control-v1` helper (`dist/native/clipboard`) with `x-kde-passwordManagerHint` privacy filtering, `0600` PNG cache, and persisted pins.
+
+**Kind:** Capability Provider · **Provides:** `clipboard` (priority 100)
+
+## Usage
+
+Auto-resolved whenever an enabled module requests the `clipboard` capability.
+
+To force or disable this provider in `~/.config/shell/settings.json`:
+
+```json
+{ "modules": { "clipboard-daemon": { "enabled": true } } }
+```
+
+## Dependencies
+
+- **Native helper:** `dist/native/clipboard` (`native/shell_clipboard.c`)
+
+## Files
+
+- `deps.types.ts`
+- `index.svelte.ts`
+- `manifest.json`
+- `native/shell_clipboard.c`
+- `types.ts`
