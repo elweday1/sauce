@@ -1,6 +1,6 @@
-# Shell Architecture & Design Philosophy
+# Architecture & Design Philosophy
 
-`shell` is a modular, native **GTK 4 + Wayland desktop suite** built on Svelte 5, GJS, and a small modular C core. Every technical decision in this repository flows from six core principles. If a proposed change conflicts with these principles, the change should be redesigned until it fits.
+`sauce` is a modular, native **GTK 4 + Wayland desktop suite** built on Svelte 5, GJS, and a small modular C11 core. Every technical decision in this repository flows from six core principles. If a proposed change conflicts with these principles, the change should be redesigned until it fits.
 
 ---
 
@@ -10,9 +10,9 @@ Each layer owns exactly one responsibility and stays out of the others:
 
 | Concern | Owner | Never Put Here |
 | --- | --- | --- |
-| Window management, layouts, keybinds | The Wayland compositor (Niri, Sway, Hyprland, etc.) | Hardcoded compositor keybinds or tiling logic inside shell UI |
-| Visual appearance & theme variants | CSS (`theme { styles-dir "..." }` in `config.kdl`, unified dark/light/HC stylesheet) | Hardcoded build-system CSS paths or duplicated per-variant theme files |
-| Composition & runtime behavior | `config.kdl` (what modules run and how they are arranged) | Runtime UI mutations overwriting user config |
+| Window management, layouts, keybinds | The Wayland compositor (Niri, Sway, Hyprland, etc.) | Hardcoded compositor keybinds or tiling logic inside UI views |
+| Visual appearance & theme variants | CSS (`theme.stylesDir` in `settings.json`, unified dark/light/HC stylesheet) | Hardcoded build-system CSS paths or duplicated per-variant theme files |
+| Composition & runtime behavior | `settings.json` (what modules run and how they are arranged) | Runtime UI mutations corrupting user config |
 | Interactive user state | `$XDG_STATE_HOME/shell/` via `#host/state-store` (tile layouts, pins, DND, prefs) | Hardcoded defaults mixed with user edits |
 | Reactive UI structure | Svelte 5 + native GTK 4 widgets | D-Bus polling loops or shell-out business logic inside views |
 

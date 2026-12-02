@@ -530,7 +530,7 @@ class GammaNightLightProvider implements NightLightContract {
 	}
 
 	#spawnGammaDaemon(initialKelvin: number, seq: number): void {
-		const bin = findNativeBinary('shell-gamma');
+		const bin = findNativeBinary('gamma');
 		const Gio = getGI('Gio', '2.0');
 		const GLib = getGI('GLib', '2.0');
 		if (!bin || !Gio?.SubprocessLauncher || !Gio?.DataInputStream) return;
@@ -737,7 +737,7 @@ class GammaNightLightProvider implements NightLightContract {
 }
 
 function probeGammaAvailable(): boolean {
-	return findNativeBinary('shell-gamma') !== null;
+	return findNativeBinary('gamma') !== null;
 }
 
 export const gammaModule: ModuleBehavior = {

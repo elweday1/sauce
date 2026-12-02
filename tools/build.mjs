@@ -216,7 +216,7 @@ function parseBuildArgs(args) {
 				opts.fromConfig = next;
 				i++;
 			} else {
-				opts.fromConfig = path.join(os.homedir(), '.config', 'shell', 'config.kdl');
+				opts.fromConfig = path.join(os.homedir(), '.config', 'shell', 'settings.json');
 			}
 		} else if (a.startsWith('--from-config=')) {
 			opts.fromConfig = a.slice('--from-config='.length);
@@ -406,19 +406,31 @@ export async function cmdBuild(rawArgs = []) {
 			.filter((f) => f.endsWith('.h'))
 			.map((f) => path.join(coreDir, f));
 
+		const pkgJson = JSON.parse(await fs.readFile(path.join(ROOT, 'package.json'), 'utf8'));
+		const pkgVersion =
+			typeof pkgJson.version === 'string' && /^[0-9A-Za-z.+-]+$/.test(pkgJson.version)
+				? pkgJson.version
+				: '0.2.0';
+
 		const blurSource = path.join(ROOT, 'src', 'gtk', 'blur', 'wayland_blur.c');
 
 		const nativeJobs = [
 			ctx.compileC({
-				label: 'dist/shell (core C entrypoint & IPC)',
-				outputPath: path.join(distDir, 'shell'),
-				inputFiles: [...coreCSources, ...coreHeaders, path.join(coreDir, 'Makefile')],
+				label: 'dist/sauce (core C entrypoint & IPC)',
+				outputPath: path.join(distDir, 'sauce'),
+				inputFiles: [
+					...coreCSources,
+					...coreHeaders,
+					path.join(coreDir, 'Makefile'),
+					path.join(ROOT, 'package.json')
+				],
 				gccArgs: [
 					...coreCflags,
+					`-DSAUCE_VERSION="${pkgVersion}"`,
 					`-I${coreDir}`,
 					...coreCSources,
 					'-o',
-					path.join(distDir, 'shell')
+					path.join(distDir, 'sauce')
 				]
 			}),
 			ctx.compileC({

@@ -1,12 +1,13 @@
 /*
- * Native C Core Entrypoint, Runtime Launcher, Manifest Loader & IPC Client for `shell`.
+ * Native C11 Core Entrypoint, Runtime Launcher, Manifest Loader & IPC Client for `sauce`.
  *
- * - Launches the desktop shell and any manifest-declared isolated `<entry>` dynamically
- *   via `dist/manifest.json` with zero hardcoded module or provider names.
+ * - Launches the desktop suite and any manifest-declared isolated `<entry>` dynamically
+ *   via `dist/manifest.json` with zero hardcoded module names.
  * - Fast Unix domain socket IPC client with bounded JSON parsing, timeouts, TTY pretty
  *   reports, and NDJSON event streaming (`subscribe`).
- * - Unified `shell check` (live IPC, offline GJS fallback, and dev toolchain delegation).
- * - Zero-Node `shell module setup` runner with ID validation and `sudo`/`pkexec` elevation.
+ * - Pure-C `sauce init` first-run preset scaffolder and `sauce --version`.
+ * - Unified `sauce check` (live IPC, offline GJS fallback, and dev toolchain delegation).
+ * - Zero-Node `sauce module setup` runner with ID validation and `sudo`/`pkexec` elevation.
  * - Systemd user service controls (`service`, `restart`, `logs`) and dev tools delegation.
  */
 
@@ -17,18 +18,24 @@
 #include "setup.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
+
+#ifndef SAUCE_VERSION
+#define SAUCE_VERSION "0.2.0"
+#endif
 
 static int exec_dev_tools(const char *root, int argc, char **argv) {
     char cli_path[PATH_MAX] = "";
     if (!join_path(cli_path, sizeof(cli_path), root, "tools/cli.mjs") ||
         !file_exists(cli_path)) {
         fprintf(stderr,
-                "[shell] Dev tooling (%s) is not installed in this packaged runtime.\n"
+                "[sauce] Dev tooling (%s) is not installed in this packaged runtime.\n"
                 "        Run build/lint/install commands from a source checkout.\n",
                 cli_path);
         return 1;
@@ -44,7 +51,7 @@ static int exec_dev_tools(const char *root, int argc, char **argv) {
     exec_args[n] = NULL;
 
     execvp("node", exec_args);
-    fprintf(stderr, "[shell] Failed to exec node for dev tooling: %s\n", strerror(errno));
+    fprintf(stderr, "[sauce] Failed to exec node for dev tooling: %s\n", strerror(errno));
     return 127;
 }
 
@@ -54,7 +61,7 @@ static int exec_journalctl_logs(int argc, char **argv) {
     jargs[n++] = "journalctl";
     jargs[n++] = "--user";
     jargs[n++] = "-u";
-    jargs[n++] = "shell.service";
+    jargs[n++] = "sauce.service";
     if (argc == 0) {
         jargs[n++] = "-n";
         jargs[n++] = "80";
@@ -66,40 +73,173 @@ static int exec_journalctl_logs(int argc, char **argv) {
     }
     jargs[n] = NULL;
     execvp("journalctl", jargs);
-    fprintf(stderr, "[shell] Failed to exec journalctl: %s\n", strerror(errno));
+    fprintf(stderr, "[sauce] Failed to exec journalctl: %s\n", strerror(errno));
     return 127;
 }
 
+static bool mkdir_p_mode(const char *dir, mode_t mode) {
+    if (!dir || !*dir || strlen(dir) >= PATH_MAX) return false;
+    char tmp[PATH_MAX];
+    snprintf(tmp, sizeof(tmp), "%s", dir);
+    for (char *p = tmp + 1; *p; p++) {
+        if (*p == '/') {
+            *p = '\0';
+            if (mkdir(tmp, 0755) != 0 && errno != EEXIST) return false;
+            *p = '/';
+        }
+    }
+    if (mkdir(tmp, mode) != 0 && errno != EEXIST) return false;
+    return true;
+}
+
+static int handle_init_command(const char *root, int argc, char **argv) {
+    const char *preset = "desktop";
+    bool force = false;
+
+    for (int i = 0; i < argc; i++) {
+        if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
+            printf("Usage: sauce init [--preset desktop|minimal-bar|notifications-only|lock-only] [--force]\n\n"
+                   "Writes a starter settings.json into your user config directory.\n");
+            return 0;
+        }
+        if (strcmp(argv[i], "--force") == 0 || strcmp(argv[i], "-f") == 0) {
+            force = true;
+        } else if (strcmp(argv[i], "--preset") == 0 && i + 1 < argc) {
+            preset = argv[++i];
+        } else if (strncmp(argv[i], "--preset=", 9) == 0) {
+            preset = argv[i] + 9;
+        } else {
+            fprintf(stderr, "[sauce] Unknown init option: \"%s\"\n", argv[i]);
+            return 2;
+        }
+    }
+
+    if (!is_valid_id(preset)) {
+        fprintf(stderr, "[sauce] Invalid preset name: \"%s\"\n", preset);
+        return 2;
+    }
+
+    char rel_preset[128];
+    snprintf(rel_preset, sizeof(rel_preset), "presets/%s.json", preset);
+
+    char src_path[PATH_MAX] = "";
+    const char *search_bases[] = {
+        root,
+        "/usr/share/sauce",
+        "/usr/local/share/sauce"
+    };
+    bool found = false;
+    for (size_t i = 0; i < sizeof(search_bases) / sizeof(search_bases[0]); i++) {
+        if (join_path(src_path, sizeof(src_path), search_bases[i], rel_preset) &&
+            file_exists(src_path)) {
+            found = true;
+            break;
+        }
+    }
+    if (!found) {
+        fprintf(stderr, "[sauce] Preset \"%s\" not found (expected desktop, minimal-bar, notifications-only, or lock-only).\n",
+                preset);
+        return 1;
+    }
+
+    char *content = read_file_capped(src_path, MAX_MANIFEST_BYTES);
+    if (!content) {
+        fprintf(stderr, "[sauce] Failed to read preset file: %s\n", src_path);
+        return 1;
+    }
+
+    char cfg_dir[PATH_MAX];
+    get_user_config_dir(cfg_dir, sizeof(cfg_dir));
+    if (!mkdir_p_mode(cfg_dir, 0700)) {
+        fprintf(stderr, "[sauce] Failed to create config directory: %s (%s)\n", cfg_dir, strerror(errno));
+        free(content);
+        return 1;
+    }
+
+    char dst_path[PATH_MAX];
+    char tmp_path[PATH_MAX];
+    if (!join_path(dst_path, sizeof(dst_path), cfg_dir, "settings.json") ||
+        !join_path(tmp_path, sizeof(tmp_path), cfg_dir, ".settings.json.init.tmp")) {
+        fprintf(stderr, "[sauce] Config path exceeds PATH_MAX\n");
+        free(content);
+        return 1;
+    }
+
+    if (file_exists(dst_path) && !force) {
+        fprintf(stderr, "[sauce] Config already exists: %s (pass --force to overwrite)\n", dst_path);
+        free(content);
+        return 1;
+    }
+
+    (void)unlink(tmp_path);
+    int fd = open(tmp_path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+    if (fd < 0) {
+        fprintf(stderr, "[sauce] Failed creating temp config %s: %s\n", tmp_path, strerror(errno));
+        free(content);
+        return 1;
+    }
+    (void)fchmod(fd, 0600);
+
+    size_t len = strlen(content);
+    size_t off = 0;
+    bool write_ok = true;
+    while (off < len) {
+        ssize_t w = write(fd, content + off, len - off);
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            write_ok = false;
+            break;
+        }
+        off += (size_t)w;
+    }
+    bool close_ok = (close(fd) == 0);
+    free(content);
+
+    if (!write_ok || !close_ok || rename(tmp_path, dst_path) != 0) {
+        (void)unlink(tmp_path);
+        fprintf(stderr, "[sauce] Failed writing %s: %s\n", dst_path, strerror(errno));
+        return 1;
+    }
+
+    printf("[sauce] Initialized %s from preset \"%s\"\n", dst_path, preset);
+    printf("        Start with: sauce  (or systemctl --user enable --now sauce.service)\n");
+    return 0;
+}
+
 static void print_help(const char *manifest_json) {
-    printf("shell — Modular GTK 4 + Wayland Desktop Suite\n\n"
+    printf("sauce %s — Modular Desktop Suite for Wayland\n\n"
            "Runtime:\n"
-           "  shell [run] [flags...]                     Start the desktop shell (default)\n"
-           "  shell <entry> [demo] [flags...]            Start any manifest-declared isolated entry\n");
+           "  sauce [run] [flags...]                     Start the desktop suite (default)\n"
+           "  sauce <entry> [demo] [flags...]            Start any manifest-declared isolated entry\n",
+           SAUCE_VERSION);
     print_manifest_entries(manifest_json);
 
-    printf("\nIPC (native C client, ~1 ms):\n"
-           "  shell call <target> <method> [args...]     Invoke a live module IPC method\n"
-           "  shell settings [page[#anchor]]             Open the Android Material 3 Settings window\n"
-           "  shell list [--json]                        List active IPC targets and methods\n"
-           "  shell status [--json]                      Show live shell runtime status\n"
-           "  shell ping                                 Ping the running shell daemon\n"
-           "  shell subscribe [topic...]                 Stream live NDJSON host events\n"
+    printf("\nSetup & Diagnostics:\n"
+           "  sauce init [--preset <name>] [--force]     Write starter settings.json (desktop|minimal-bar|notifications-only|lock-only)\n"
+           "  sauce --version | -V                       Print version\n"
+           "\nIPC (native C client, ~1 ms):\n"
+           "  sauce call <target> <method> [args...]     Invoke a live module IPC method\n"
+           "  sauce settings [page[#anchor]]             Open the Settings window\n"
+           "  sauce list [--json]                        List active IPC targets and methods\n"
+           "  sauce status [--json]                      Show live runtime status\n"
+           "  sauce ping                                 Ping the running daemon\n"
+           "  sauce subscribe [topic...]                 Stream live NDJSON host events\n"
            "  Flags: --timeout <ms>  --socket <path>  --json  --raw\n"
            "\nHealth, Lint & Verification (unified checker):\n"
-           "  shell check [--json]                       System, daemon, config & module binary health\n"
-           "  shell check --all [--live]                 Full gate: system + TS + Svelte 5 + CSS + GJS/Security + tests\n"
-           "  shell check --only <list> [path...]        Run subset: system,ts,svelte,eslint,css,shell,test\n"
-           "  shell module check <path-or-id>            Run scoped health & lint checks on one module\n"
+           "  sauce check [--json]                       System, daemon, config & module binary health\n"
+           "  sauce check --all [--live]                 Full gate: system + TS + Svelte 5 + CSS + GJS/Security + tests\n"
+           "  sauce check --only <list> [path...]        Run subset: system,ts,svelte,eslint,css,shell,test\n"
+           "  sauce module check <path-or-id>            Run scoped health & lint checks on one module\n"
            "\nModules:\n"
-           "  shell module list                          List active modules & provided capabilities\n"
-           "  shell module enable|disable|reload <id>    Mutate running modules live via IPC\n"
-           "  shell module setup [id] [action] [args...] Run a module's self-contained setup hook\n"
-           "  shell module init <id>                     Scaffold a new user module in ~/.config/shell/modules/<id>\n"
-           "  shell module build <path> [outfile]        Compile a user module (+ any native C helper)\n"
+           "  sauce module list                          List active modules & provided capabilities\n"
+           "  sauce module enable|disable|reload <id>    Mutate running modules live via IPC\n"
+           "  sauce module setup [id] [action] [args...] Run a module's self-contained setup hook\n"
+           "  sauce module init <id>                     Scaffold a new user module\n"
+           "  sauce module build <path> [outfile]        Compile a user module (+ any native C helper)\n"
            "\nBuild & Service:\n"
-           "  shell build [--dev] [--force] [--only-js|--only-native] [--from-config [path]]\n"
-           "  shell install [--no-build] | shell uninstall\n"
-           "  shell service <start|stop|restart|status|logs>   (shortcuts: `shell restart`, `shell logs`)\n");
+           "  sauce build [--dev] [--force] [--only-js|--only-native] [--from-config [path]]\n"
+           "  sauce install [--no-build] | sauce uninstall\n"
+           "  sauce service <start|stop|restart|status|logs>   (shortcuts: `sauce restart`, `sauce logs`)\n");
 }
 
 static bool check_needs_dev_tools(int argc, char **argv) {
@@ -121,7 +261,7 @@ static bool check_needs_dev_tools(int argc, char **argv) {
             strcmp(a, "all") == 0) {
             return true;
         }
-        /* Non-flag path argument (e.g. `shell check src/modules/<module-id>`) */
+        /* Non-flag path argument (e.g. `sauce check src/modules/<module-id>`) */
         if (a[0] != '-' && strcmp(a, "system") != 0) {
             return true;
         }
@@ -131,7 +271,7 @@ static bool check_needs_dev_tools(int argc, char **argv) {
 
 static int handle_ipc_subcommand(IpcOpts *opts, int argc, char **argv) {
     if (argc < 1) {
-        fprintf(stderr, "Usage: shell ipc <call|list|status|ping|subscribe> [args...]\n");
+        fprintf(stderr, "Usage: sauce ipc <call|list|status|ping|subscribe> [args...]\n");
         return 2;
     }
     char *pos[MAX_ARGS_CAP];
@@ -149,7 +289,7 @@ static int handle_ipc_subcommand(IpcOpts *opts, int argc, char **argv) {
         return ipc_call_target(opts, pos[0], pos[1], npos - 2, pos + 2, PRETTY_NONE, NULL);
     if (npos >= 1)
         return ipc_call_target(opts, sub_cmd, pos[0], npos - 1, pos + 1, PRETTY_NONE, NULL);
-    fprintf(stderr, "Usage: shell ipc <call|list|status|ping|subscribe> [args...]\n");
+    fprintf(stderr, "Usage: sauce ipc <call|list|status|ping|subscribe> [args...]\n");
     return 2;
 }
 
@@ -160,7 +300,7 @@ static int handle_module_command(const char *manifest_json,
                                  int argc,
                                  char **argv) {
     if (argc < 2 || strcmp(argv[1], "-h") == 0 || strcmp(argv[1], "--help") == 0) {
-        printf("Usage: shell module <list|enable|disable|reload|setup|init|build|check> [args...]\n");
+        printf("Usage: sauce module <list|enable|disable|reload|setup|init|build|check> [args...]\n");
         return 0;
     }
     const char *sub = argv[1];
@@ -173,7 +313,7 @@ static int handle_module_command(const char *manifest_json,
     if (strcmp(sub, "enable") == 0 || strcmp(sub, "disable") == 0 || strcmp(sub, "reload") == 0) {
         int npos = parse_ipc_flags(argc - 2, argv + 2, opts, pos, MAX_ARGS_CAP);
         if (npos < 1) {
-            fprintf(stderr, "Usage: shell module %s <module-id>\n", sub);
+            fprintf(stderr, "Usage: sauce module %s <module-id>\n", sub);
             return 2;
         }
         return ipc_call_target(opts, "host", sub, npos, pos, PRETTY_NONE, NULL);
@@ -183,7 +323,7 @@ static int handle_module_command(const char *manifest_json,
     }
     if (strcmp(sub, "install") == 0 || strcmp(sub, "uninstall") == 0) {
         if (argc < 3) {
-            fprintf(stderr, "Usage: shell module %s <module-id> [args...]\n", sub);
+            fprintf(stderr, "Usage: sauce module %s <module-id> [args...]\n", sub);
             return 2;
         }
         char *sargs[MAX_ARGS_CAP];
@@ -196,13 +336,13 @@ static int handle_module_command(const char *manifest_json,
     if (strcmp(sub, "init") == 0 || strcmp(sub, "build") == 0 || strcmp(sub, "check") == 0) {
         return exec_dev_tools(root, argc, argv);
     }
-    fprintf(stderr, "[shell] Unknown module subcommand: \"%s\"\n", sub);
+    fprintf(stderr, "[sauce] Unknown module subcommand: \"%s\"\n", sub);
     return 2;
 }
 
 static int handle_service_command(int argc, char **argv) {
     if (argc < 1) {
-        fprintf(stderr, "Usage: shell service <start|stop|restart|status|logs> [args...]\n");
+        fprintf(stderr, "Usage: sauce service <start|stop|restart|status|logs> [args...]\n");
         return 2;
     }
     const char *sub = argv[0];
@@ -216,14 +356,14 @@ static int handle_service_command(int argc, char **argv) {
         sargs[n++] = "systemctl";
         sargs[n++] = "--user";
         sargs[n++] = (char *)sub;
-        sargs[n++] = "shell.service";
+        sargs[n++] = "sauce.service";
         for (int i = 1; i < argc && n < MAX_ARGS_CAP - 1; i++) sargs[n++] = argv[i];
         sargs[n] = NULL;
         execvp("systemctl", sargs);
-        fprintf(stderr, "[shell] Failed to exec systemctl: %s\n", strerror(errno));
+        fprintf(stderr, "[sauce] Failed to exec systemctl: %s\n", strerror(errno));
         return 127;
     }
-    fprintf(stderr, "[shell] Unknown service subcommand: \"%s\"\n", sub);
+    fprintf(stderr, "[sauce] Unknown service subcommand: \"%s\"\n", sub);
     return 2;
 }
 
@@ -231,7 +371,7 @@ int main(int argc, char **argv) {
     char root[PATH_MAX];
     char exe_path[PATH_MAX];
     if (!resolve_shell_root(root, sizeof(root), exe_path, sizeof(exe_path))) {
-        fprintf(stderr, "[shell] Unable to resolve installation root from /proc/self/exe\n");
+        fprintf(stderr, "[sauce] Unable to resolve installation root from /proc/self/exe\n");
         return 1;
     }
 
@@ -245,6 +385,9 @@ int main(int argc, char **argv) {
     if (argc < 2 || argv[1][0] == '-') {
         if (argc >= 2 && (strcmp(argv[1], "-h") == 0 || strcmp(argv[1], "--help") == 0)) {
             print_help(manifest_json);
+            rc = 0;
+        } else if (argc >= 2 && (strcmp(argv[1], "-V") == 0 || strcmp(argv[1], "--version") == 0)) {
+            printf("sauce %s\n", SAUCE_VERSION);
             rc = 0;
         } else {
             rc = launch_gjs_bundle(root, "dist/shell.js", 13, NULL, NULL, NULL, argc - 1, argv + 1);
@@ -260,6 +403,11 @@ int main(int argc, char **argv) {
     if (strcmp(cmd, "help") == 0) {
         print_help(manifest_json);
         rc = 0;
+    } else if (strcmp(cmd, "version") == 0) {
+        printf("sauce %s\n", SAUCE_VERSION);
+        rc = 0;
+    } else if (strcmp(cmd, "init") == 0) {
+        rc = handle_init_command(root, argc - 2, argv + 2);
     } else if (strcmp(cmd, "run") == 0) {
         ManifestEntry entry;
         if (argc >= 3 && argv[2][0] != '-' && find_manifest_entry(manifest_json, argv[2], &entry)) {
@@ -285,7 +433,7 @@ int main(int argc, char **argv) {
     } else if (strcmp(cmd, "call") == 0) {
         int npos = parse_ipc_flags(argc - 2, argv + 2, &ipc_opts, pos, MAX_ARGS_CAP);
         if (npos < 2) {
-            fprintf(stderr, "Usage: shell call [--timeout ms] [--socket path] [--json] <target> <method> [args...]\n");
+            fprintf(stderr, "Usage: sauce call [--timeout ms] [--socket path] [--json] <target> <method> [args...]\n");
             rc = 2;
         } else {
             rc = ipc_call_target(&ipc_opts, pos[0], pos[1], npos - 2, pos + 2, PRETTY_NONE, NULL);
@@ -318,8 +466,8 @@ int main(int argc, char **argv) {
         return handle_service_command(argc - 2, argv + 2);
     } else if (strcmp(cmd, "restart") == 0) {
         free(manifest_json);
-        execlp("systemctl", "systemctl", "--user", "restart", "shell.service", (char *)NULL);
-        fprintf(stderr, "[shell] Failed to exec systemctl: %s\n", strerror(errno));
+        execlp("systemctl", "systemctl", "--user", "restart", "sauce.service", (char *)NULL);
+        fprintf(stderr, "[sauce] Failed to exec systemctl: %s\n", strerror(errno));
         return 127;
     } else if (strcmp(cmd, "logs") == 0) {
         free(manifest_json);
@@ -350,7 +498,7 @@ int main(int argc, char **argv) {
                                    argc - 2, argv + 2);
             free_manifest_entry(&dyn_entry);
         } else {
-            fprintf(stderr, "[shell] Unknown command: \"%s\". Run 'shell help' for usage.\n", cmd);
+            fprintf(stderr, "[sauce] Unknown command: \"%s\". Run 'sauce help' for usage.\n", cmd);
             rc = 2;
         }
     }

@@ -186,14 +186,21 @@ export function findNativeBinary(name: string): string | null {
 		typeof GLib?.get_user_config_dir === 'function'
 			? String(GLib.get_user_config_dir())
 			: getEnv('XDG_CONFIG_HOME') || `${getHomeDir()}/.config`;
+	pushCandidate(`${userConfigDir}/sauce/native/${name}`);
 	pushCandidate(`${userConfigDir}/shell/native/${name}`);
 
 	const userDataDir =
 		typeof GLib?.get_user_data_dir === 'function'
 			? String(GLib.get_user_data_dir())
 			: getEnv('XDG_DATA_HOME') || `${getHomeDir()}/.local/share`;
+	pushCandidate(`${userDataDir}/sauce/native/${name}`);
 	pushCandidate(`${userDataDir}/shell/native/${name}`);
+	pushCandidate(`${getHomeDir()}/.local/share/sauce/native/${name}`);
 	pushCandidate(`${getHomeDir()}/.local/share/shell/native/${name}`);
+	pushCandidate(`/usr/local/lib/sauce/dist/native/${name}`);
+	pushCandidate(`/usr/local/lib/sauce/native/${name}`);
+	pushCandidate(`/usr/lib/sauce/dist/native/${name}`);
+	pushCandidate(`/usr/lib/sauce/native/${name}`);
 	pushCandidate(`/usr/local/lib/shell/dist/native/${name}`);
 	pushCandidate(`/usr/local/lib/shell/native/${name}`);
 	pushCandidate(`/usr/lib/shell/dist/native/${name}`);

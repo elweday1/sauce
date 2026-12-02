@@ -1,0 +1,53 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release-linux-x86_64:
+    name: Build & Publish Linux x86_64 Release Tarball
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:base-devel
+    steps:
+      - name: Install build dependencies
+        run: |
+          pacman -Syu --noconfirm --needed \
+            git nodejs npm gcc make pkgconf wayland wayland-protocols libxkbcommon \
+            gtk4 pam pipewire libpulse glib2 gjs tar gzip coreutils
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install JS build dependencies
+        run: npm ci
+
+      - name: Build sauce bundles & native C11 targets
+        run: node tools/cli.mjs build
+
+      - name: Run CSS & GJS smoke verification
+        run: |
+          node tools/cli.mjs check --only css
+          node --test test/gjs-smoke.test.mjs
+
+      - name: Stage release tarball and SHA256SUMS
+        run: |
+          VERSION="${GITHUB_REF_NAME}"
+          STAGE="release/sauce-${VERSION}-linux-x86_64"
+          mkdir -p "$STAGE"
+          make PREFIX=/usr DESTDIR="$PWD/$STAGE" install-system
+          tar -C release -czf "sauce-${VERSION}-linux-x86_64.tar.gz" "sauce-${VERSION}-linux-x86_64"
+          sha256sum "sauce-${VERSION}-linux-x86_64.tar.gz" > SHA256SUMS
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            sauce-*-linux-x86_64.tar.gz
+            SHA256SUMS

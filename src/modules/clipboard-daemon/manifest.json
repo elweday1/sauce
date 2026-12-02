@@ -5,7 +5,7 @@
   "build": {
     "native": [
       {
-        "name": "shell-clipboard",
+        "name": "clipboard",
         "sources": ["native/shell_clipboard.c"],
         "protocols": ["staging/ext-data-control/ext-data-control-v1.xml"],
         "pkgConfig": ["wayland-client"]

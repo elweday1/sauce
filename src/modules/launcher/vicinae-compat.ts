@@ -77,8 +77,8 @@ export const DEFAULT_VICINAE_SETTINGS: VicinaeSettings = {
 			enabled: true
 		}
 	},
-	favorites: ['@nasser/web:search', 'clipboard:history'],
-	fallbacks: ['@nasser/web:search', 'files:search'],
+	favorites: ['clipboard:history'],
+	fallbacks: ['files:search'],
 	providers: {
 		'browser-extension': { enabled: false },
 		calculator: { enabled: false },

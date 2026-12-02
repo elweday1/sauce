@@ -1,11 +1,26 @@
 {
-  "name": "shell",
+  "name": "sauce",
   "version": "0.2.0",
   "type": "module",
   "private": true,
-  "description": "Modular GTK 4 + Wayland desktop suite built on Svelte 5, GJS, and native C core",
+  "license": "MIT",
+  "description": "Modular desktop suite for Wayland built with GTK 4, Svelte 5, GJS, and a native C11 core",
+  "homepage": "https://github.com/elweday1/sauce",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/elweday1/sauce.git"
+  },
+  "keywords": [
+    "wayland",
+    "desktop-shell",
+    "gtk4",
+    "svelte",
+    "gjs",
+    "niri",
+    "linux"
+  ],
   "bin": {
-    "shell": "./dist/shell"
+    "sauce": "./dist/sauce"
   },
   "scripts": {
     "build": "node tools/cli.mjs build",
@@ -15,7 +30,7 @@
     "lint": "eslint src tools",
     "typecheck": "tsc --noEmit",
     "test": "node --test test/*.test.mjs",
-    "start": "./dist/shell"
+    "start": "./dist/sauce"
   },
   "dependencies": {
     "svelte": "^5.59.0"

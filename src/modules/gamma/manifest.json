@@ -8,7 +8,7 @@
   "build": {
     "native": [
       {
-        "name": "shell-gamma",
+        "name": "gamma",
         "sources": ["native/shell_gamma.c"],
         "localProtocols": ["native/wlr-gamma-control-unstable-v1.xml"],
         "pkgConfig": ["wayland-client"],

@@ -782,6 +782,7 @@ static bool is_ignored_v4l2_daemon(const char *name) {
            str_eq_ci(name, "wireplumber") ||
            str_eq_ci(name, "pipewire-pulse") ||
            str_eq_ci(name, "pipewire-media-session") ||
+           str_eq_ci(name, "pw-privacy") ||
            str_eq_ci(name, "shell-pw-privacy") ||
            str_eq_ci(name, "systemd-udevd") ||
            str_eq_ci(name, "udevadm");
@@ -1608,7 +1609,7 @@ int main(int argc, char *argv[]) {
     }
 
     struct pw_properties *conn_props = pw_properties_new(
-        PW_KEY_APP_NAME, "shell-pw-privacy",
+        PW_KEY_APP_NAME, "pw-privacy",
         PW_KEY_APP_ID, "org.shell.pw-privacy",
         NULL);
     app.core = pw_context_connect(app.context, conn_props, 0);

@@ -1,5 +1,5 @@
 [Unit]
-Description=Isolated Wayland Session Lockscreen (shell-lock)
+Description=sauce — Isolated Wayland Session Lockscreen
 PartOf=graphical-session.target
 After=graphical-session.target
 Requisite=graphical-session.target
@@ -7,7 +7,7 @@ StartLimitIntervalSec=0
 
 [Service]
 Type=notify
-ExecStart=%h/.local/bin/shell lock
+ExecStart=%h/.local/bin/sauce lock
 Restart=always
 RestartSec=0
 WatchdogSec=30

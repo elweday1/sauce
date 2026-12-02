@@ -26,7 +26,7 @@
     },
     "native": [
       {
-        "name": "shell-pam",
+        "name": "pam",
         "sources": ["native/shell_pam.c"],
         "libs": ["-ldl"]
       }

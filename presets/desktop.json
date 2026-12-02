@@ -47,7 +47,7 @@
         "tabs": ["calendar", "timer", "stopwatch"]
       }
     },
-    "prayer": { "enabled": true, "options": {} },
+    "prayer": { "enabled": false, "options": {} },
     "media": {
       "enabled": true,
       "options": {

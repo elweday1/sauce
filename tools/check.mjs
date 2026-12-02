@@ -60,16 +60,16 @@ function localBin(name) {
 }
 
 async function runLiveVisualGate() {
-	const outDir = await fs.mkdtemp(path.join(os.tmpdir(), 'shell-live-check-'));
-	const shellBin = path.join(ROOT, 'dist', 'shell');
-	if (!fsSync.existsSync(shellBin)) {
-		return { ok: false, summary: 'dist/shell not built (run `shell build` first)', detail: '' };
+	const outDir = await fs.mkdtemp(path.join(os.tmpdir(), 'sauce-live-check-'));
+	const cliBin = path.join(ROOT, 'dist', 'sauce');
+	if (!fsSync.existsSync(cliBin)) {
+		return { ok: false, summary: 'dist/sauce not built (run `sauce build` first)', detail: '' };
 	}
 
 	const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 	const run = (cmd, cmdArgs) =>
 		execFileSync(cmd, cmdArgs, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-	const ipc = (...a) => run(shellBin, a);
+	const ipc = (...a) => run(cliBin, a);
 	const ipcJson = (...a) => JSON.parse(ipc(...a));
 
 	const checks = [];
@@ -77,8 +77,15 @@ async function runLiveVisualGate() {
 
 	try {
 		const startedAt = `@${Math.floor(Date.now() / 1000)}`;
-		const active = run('systemctl', ['--user', 'is-active', 'shell.service']);
-		assertGate('systemd-active', active === 'active', `shell.service=${active}`);
+		let serviceName = 'sauce.service';
+		let active = 'inactive';
+		try {
+			active = run('systemctl', ['--user', 'is-active', serviceName]);
+		} catch {
+			serviceName = 'shell.service';
+			active = run('systemctl', ['--user', 'is-active', serviceName]);
+		}
+		assertGate('systemd-active', active === 'active', `${serviceName}=${active}`);
 
 		const targets = ipcJson('list', '--json');
 		assertGate('ipc-targets', Boolean(targets.host), `${Object.keys(targets).length} targets`);
@@ -97,7 +104,7 @@ async function runLiveVisualGate() {
 			JSON.stringify(sysCheck.summary)
 		);
 
-		const pid = Number(run('systemctl', ['--user', 'show', '-p', 'MainPID', '--value', 'shell.service']));
+		const pid = Number(run('systemctl', ['--user', 'show', '-p', 'MainPID', '--value', serviceName]));
 		const hz = Number(run('getconf', ['CLK_TCK'])) || 100;
 		const readTicks = () => {
 			const raw = fsSync.readFileSync(`/proc/${pid}/stat`, 'utf8');
@@ -110,7 +117,7 @@ async function runLiveVisualGate() {
 		const cpuPct = +(((t2 - t1) / (3.0 * hz)) * 100).toFixed(2);
 		assertGate('idle-cpu-budget', cpuPct <= 3.5, `${cpuPct}% (budget <= 3.5%)`);
 
-		const journal = run('journalctl', ['--user', '-u', 'shell.service', '--since', startedAt, '--no-pager']);
+		const journal = run('journalctl', ['--user', '-u', serviceName, '--since', startedAt, '--no-pager']);
 		const warnings = journal
 			.split('\n')
 			.filter((l) => /CRITICAL|WARNING|assertion .* failed|invalid \(NULL\)|JS ERROR|TypeError|ReferenceError/.test(l));
@@ -202,9 +209,9 @@ export async function cmdCheck(rawArgs = [], scopeOverride = null) {
 		const t0 = performance.now();
 
 		if (stage === 'system') {
-			const bin = path.join(ROOT, 'dist', 'shell');
+			const bin = path.join(ROOT, 'dist', 'sauce');
 			if (!fsSync.existsSync(bin)) {
-				record('system', false, performance.now() - t0, 'dist/shell not built — run `shell build`');
+				record('system', false, performance.now() - t0, 'dist/sauce not built — run `sauce build`');
 			} else {
 				const res = await runSubprocess(bin, ['check', '--json']);
 				let summary = res.code === 0 ? 'system healthy' : 'system check failed';

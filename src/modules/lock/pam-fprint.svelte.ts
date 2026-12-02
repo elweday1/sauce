@@ -837,12 +837,12 @@ class PamFprintAuth implements AuthService {
 			return { done: true, ok: false, message: 'Enter your password to unlock' };
 		}
 
-		const pamBin = findNativeBinary('shell-pam');
+		const pamBin = findNativeBinary('pam');
 		if (!pamBin) {
 			if (!this.#warnedMissingPam) {
 				this.#warnedMissingPam = true;
 				console.error(
-					'[shell:lock] Hardened PAM helper "dist/native/shell-pam" not found; refusing insecure fallback.'
+					'[lock] Hardened PAM helper "dist/native/pam" not found; refusing insecure fallback.'
 				);
 			}
 			const message = 'PAM authentication helper unavailable';

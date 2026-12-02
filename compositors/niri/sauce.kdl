@@ -1,0 +1,153 @@
+// Drop-in Niri integration for `sauce` (Modular Desktop Suite for Wayland)
+// Works out of the box on upstream Niri v26.04+ (and on https://github.com/elweday1/niri
+// for optional custom Liquid Glass backdrop/surface shaders and popup animations).
+//
+// Include from ~/.config/niri/config.kdl after running `sauce install`:
+//   include "sauce/sauce.kdl"
+
+// 1. Place pre-blurred wallpaper inside Niri Overview backdrop
+layer-rule {
+    match namespace="^shell:blurwallpaper$"
+    place-within-backdrop true
+}
+
+// 2. Native Wayland backdrop blur on bar, dock, popovers, OSD & modals
+layer-rule {
+    match namespace="^shell-"
+    background-effect {
+        xray false
+        blur true
+        saturation 1.38
+        noise 0.002
+    }
+    popups {
+        background-effect {
+            xray false
+            blur true
+            saturation 1.36
+            noise 0.002
+        }
+    }
+}
+
+// 2b. Settings window backdrop blur
+window-rule {
+    match app-id="^dev\\.shell\\.Desktop$"
+    background-effect {
+        xray false
+        blur true
+        saturation 1.36
+        noise 0.002
+    }
+}
+
+// 3. Privacy shield: hide sensitive overlays from screen shares & recordings
+layer-rule {
+    match namespace="^shell-(bar|notifications|polkit|launcher|clipboard|capture)$"
+    block-out-from "screencast"
+}
+
+// Disable Niri built-in switcher so Alt+Tab / Mod+Tab use the live-preview switcher
+recent-windows {
+    off
+}
+
+// 4. Keybinds using the unified `sauce` CLI (native C11 IPC client, ~1 ms)
+binds {
+    // Launcher, Window Switcher, Bar/Dock Keyboard Reachability & Keybind Cheat Sheet
+    Mod+Space hotkey-overlay-title="Sauce: Unified Launcher" {
+        spawn "sauce" "call" "launcher" "toggle";
+    }
+    Alt+Tab repeat=false hotkey-overlay-title="Sauce: Next Window" {
+        spawn "sauce" "call" "window-switcher" "next";
+    }
+    Alt+Shift+Tab repeat=false hotkey-overlay-title="Sauce: Previous Window" {
+        spawn "sauce" "call" "window-switcher" "prev";
+    }
+    Mod+Tab repeat=false hotkey-overlay-title="Sauce: Next Window" {
+        spawn "sauce" "call" "window-switcher" "next";
+    }
+    Mod+Shift+Tab repeat=false hotkey-overlay-title="Sauce: Previous Window" {
+        spawn "sauce" "call" "window-switcher" "prev";
+    }
+    Mod+Alt+Tab hotkey-overlay-title="Sauce: Focus Top Bar" {
+        spawn "sauce" "call" "bar" "focus";
+    }
+    Mod+Alt+D hotkey-overlay-title="Sauce: Focus Dock" {
+        spawn "sauce" "call" "dock" "focus";
+    }
+    Mod+Slash hotkey-overlay-title="Sauce: Keybind Cheat Sheet" {
+        spawn "sauce" "call" "keybinds-hud" "toggle";
+    }
+    Mod+Comma hotkey-overlay-title="Sauce: Settings" {
+        spawn "sauce" "settings";
+    }
+
+    // Lockscreen & Power Menu
+    Mod+Alt+L hotkey-overlay-title="Sauce: Lock Screen" {
+        spawn "loginctl" "lock-session";
+    }
+    Ctrl+Alt+Delete hotkey-overlay-title="Sauce: Power Menu" {
+        spawn "sauce" "call" "powermenu" "toggle";
+    }
+
+    // Dash, Wallpapers, Notifications, Control Center, Capture, System Monitor & Accessibility
+    Mod+N hotkey-overlay-title="Sauce: Media" {
+        spawn "sauce" "call" "dash" "open" "media";
+    }
+    Mod+Y hotkey-overlay-title="Sauce: Wallpapers" {
+        spawn "sauce" "call" "wallpaper" "open";
+    }
+    Mod+Shift+N hotkey-overlay-title="Sauce: Notifications" {
+        spawn "sauce" "call" "notifications" "toggle";
+    }
+    Mod+Shift+C hotkey-overlay-title="Sauce: Control Center" {
+        spawn "sauce" "call" "control-center" "toggle";
+    }
+    Mod+Shift+S hotkey-overlay-title="Sauce: Screenshot & Capture" {
+        spawn "sauce" "call" "capture" "region";
+    }
+    Mod+V hotkey-overlay-title="Sauce: Clipboard History" {
+        spawn "sauce" "call" "bar" "open" "clipboard";
+    }
+    Mod+Period hotkey-overlay-title="Sauce: Emoji & Symbols" {
+        spawn "sauce" "call" "bar" "open" "emoji";
+    }
+    Mod+Alt+A hotkey-overlay-title="Sauce: Accessibility Panel" {
+        spawn "sauce" "call" "bar" "open" "a11y";
+    }
+    Ctrl+Shift+Escape hotkey-overlay-title="Sauce: System Monitor" {
+        spawn "sauce" "call" "bar" "open" "sysmon";
+    }
+
+    // Audio & Brightness (active even while locked)
+    XF86AudioRaiseVolume allow-when-locked=true {
+        spawn "sauce" "call" "audio" "increment" "5";
+    }
+    XF86AudioLowerVolume allow-when-locked=true {
+        spawn "sauce" "call" "audio" "decrement" "5";
+    }
+    XF86AudioMute allow-when-locked=true {
+        spawn "sauce" "call" "audio" "mute" "toggle";
+    }
+    XF86AudioMicMute allow-when-locked=true {
+        spawn "sauce" "call" "audio" "mic-mute" "toggle";
+    }
+    XF86MonBrightnessUp allow-when-locked=true {
+        spawn "sauce" "call" "displays" "increment" "5";
+    }
+    XF86MonBrightnessDown allow-when-locked=true {
+        spawn "sauce" "call" "displays" "decrement" "5";
+    }
+
+    // Media transport keys (active while locked)
+    XF86AudioPlay allow-when-locked=true {
+        spawn "sauce" "call" "media" "play-pause";
+    }
+    XF86AudioNext allow-when-locked=true {
+        spawn "sauce" "call" "media" "next";
+    }
+    XF86AudioPrev allow-when-locked=true {
+        spawn "sauce" "call" "media" "prev";
+    }
+}

@@ -6,8 +6,8 @@
     "binaries": [
       {
         "bin": "wpctl",
-        "purpose": "PipeWire CLI fallback when native shell-audio helper is absent",
-        "fallback": "Uses compiled native dist/native/shell-audio helper"
+        "purpose": "PipeWire CLI fallback when native audio helper is absent",
+        "fallback": "Uses compiled native dist/native/audio helper"
       },
       {
         "bin": "pactl",
@@ -19,13 +19,13 @@
   "build": {
     "native": [
       {
-        "name": "shell-audio",
+        "name": "audio",
         "sources": ["native/shell_audio.c"],
         "pkgConfig": ["libpulse"],
         "libs": ["-lm"]
       },
       {
-        "name": "shell-pw-privacy",
+        "name": "pw-privacy",
         "sources": ["native/shell_pw_privacy.c"],
         "pkgConfig": ["libpipewire-0.3"],
         "optional": true,

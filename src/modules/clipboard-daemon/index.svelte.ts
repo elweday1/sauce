@@ -333,7 +333,7 @@ class NativeClipboardProvider implements ClipboardContract {
 			: [];
 		this.#rebuildEntries();
 
-		const nativeBin = findNativeBinary('shell-clipboard');
+		const nativeBin = findNativeBinary('clipboard');
 		if (nativeBin) {
 			this.#usingNativeDaemon = true;
 			this.#daemon = spawnNdjsonDaemon({
@@ -723,7 +723,7 @@ class NativeClipboardProvider implements ClipboardContract {
 /** Headless module for native Wayland clipboard history (`provides: 'clipboard'`). */
 export const clipboardDaemonModule: ModuleBehavior = {
 	probe(): boolean {
-		return findNativeBinary('shell-clipboard') !== null || findProgramInPathSync('cliphist') !== null;
+		return findNativeBinary('clipboard') !== null || findProgramInPathSync('cliphist') !== null;
 	},
 
 	async start(ctx: ModuleContext) {

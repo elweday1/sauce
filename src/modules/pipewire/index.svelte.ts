@@ -405,7 +405,7 @@ class PipeWireAudioProvider implements AudioContract {
 		this.#rnnoisePluginPath = rnnoisePath;
 		this.noiseSuppressionAvailable = rnnoisePath !== null;
 
-		const audioBin = findNativeBinary('shell-audio');
+		const audioBin = findNativeBinary('audio');
 		if (audioBin) {
 			this.#usingNativeDaemon = true;
 			this.nativeHelperAvailable = true;
@@ -429,7 +429,7 @@ class PipeWireAudioProvider implements AudioContract {
 		const videoPrivacyDisabled =
 			this.#ctx.config.videoPrivacy === false || this.#ctx.config['video-privacy'] === false;
 		if (!videoPrivacyDisabled) {
-			const pwPrivacyBin = findNativeBinary('shell-pw-privacy');
+			const pwPrivacyBin = findNativeBinary('pw-privacy');
 			if (pwPrivacyBin) {
 				this.#startNativeVideoPrivacyWatcher(pwPrivacyBin);
 			} else if (
@@ -1598,7 +1598,7 @@ class PipeWireAudioProvider implements AudioContract {
 /** Headless module for PipeWire / PulseAudio audio & privacy (`provides: 'audio'`). */
 export const pipewireModule: ModuleBehavior = {
 	probe(): boolean {
-		return findNativeBinary('shell-audio') !== null || findProgramInPathSync('wpctl') !== null;
+		return findNativeBinary('audio') !== null || findProgramInPathSync('wpctl') !== null;
 	},
 
 	async start(ctx: ModuleContext) {

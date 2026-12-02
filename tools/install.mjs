@@ -1,9 +1,9 @@
 /**
  * User Installation & Uninstallation (`tools/install.mjs`).
  *
- * Installs the single compiled native C CLI (`dist/shell`) to `~/.local/bin/shell`,
- * cleans up legacy split symlinks, copies presets, Niri bindings, and systemd user unit.
- * Never hardcodes optional modules like `greeter` — users opt in via `shell module setup <id>`.
+ * Installs the single compiled native C11 CLI (`dist/sauce`) to `~/.local/bin/sauce`,
+ * cleans up legacy split symlinks, copies presets, compositor configs, and systemd user units.
+ * Never hardcodes optional modules like `greeter` — users opt in via `sauce module setup <id>`.
  */
 
 import fsSync from 'node:fs';
@@ -21,13 +21,13 @@ function commandExists(cmd) {
 export async function cmdInstall(args = []) {
 	const noBuild = args.includes('--no-build');
 	if (!noBuild) {
-		console.log('[shell] Building code-split bundles & native C targets...');
+		console.log('[sauce] Building code-split bundles & native C targets...');
 		await cmdBuild([]);
 	}
 
-	const binSrc = path.join(ROOT, 'dist', 'shell');
+	const binSrc = path.join(ROOT, 'dist', 'sauce');
 	if (!fsSync.existsSync(binSrc)) {
-		throw new Error(`[shell] Compiled binary missing (${binSrc}). Run 'shell build' first.`);
+		throw new Error(`[sauce] Compiled binary missing (${binSrc}). Run 'sauce build' first.`);
 	}
 
 	const home = os.homedir();
@@ -45,7 +45,7 @@ export async function cmdInstall(args = []) {
 		await fs.mkdir(d, { recursive: true });
 	}
 
-	const binDst = path.join(localBin, 'shell');
+	const binDst = path.join(localBin, 'sauce');
 	await fs.chmod(binSrc, 0o755);
 	await fs.rm(binDst, { force: true });
 	await fs.symlink(binSrc, binDst);
@@ -82,40 +82,41 @@ export async function cmdInstall(args = []) {
 		});
 	}
 
-	const niriShellSrc = path.join(ROOT, 'compositors', 'niri', 'shell.kdl');
+	const niriSrc = path.join(ROOT, 'compositors', 'niri', 'sauce.kdl');
 	const niriConfigDir = path.join(home, '.config', 'niri');
 	let installedNiri = false;
-	if (fsSync.existsSync(niriShellSrc) && (commandExists('niri') || fsSync.existsSync(niriConfigDir))) {
-		await fs.mkdir(path.join(niriConfigDir, 'shell'), { recursive: true });
-		await fs.copyFile(niriShellSrc, path.join(niriConfigDir, 'shell', 'shell.kdl'));
+	if (fsSync.existsSync(niriSrc) && (commandExists('niri') || fsSync.existsSync(niriConfigDir))) {
+		await fs.mkdir(path.join(niriConfigDir, 'sauce'), { recursive: true });
+		await fs.copyFile(niriSrc, path.join(niriConfigDir, 'sauce', 'sauce.kdl'));
 		installedNiri = true;
 	}
 	await fs.copyFile(
-		path.join(ROOT, 'systemd', 'shell.service'),
-		path.join(home, '.config', 'systemd', 'user', 'shell.service')
+		path.join(ROOT, 'systemd', 'sauce.service'),
+		path.join(home, '.config', 'systemd', 'user', 'sauce.service')
 	);
 	await fs.copyFile(
-		path.join(ROOT, 'systemd', 'shell-lock.service'),
-		path.join(home, '.config', 'systemd', 'user', 'shell-lock.service')
+		path.join(ROOT, 'systemd', 'sauce-lock.service'),
+		path.join(home, '.config', 'systemd', 'user', 'sauce-lock.service')
 	);
 
 	if (commandExists('systemctl')) {
 		spawnSync('systemctl', ['--user', 'daemon-reload'], { stdio: 'inherit' });
-		spawnSync('systemctl', ['--user', 'enable', 'shell.service', 'shell-lock.service'], {
+		spawnSync('systemctl', ['--user', 'enable', 'sauce.service', 'sauce-lock.service'], {
 			stdio: 'inherit'
 		});
 	}
 
-	console.log('[shell] Installed native CLI (~/.local/bin/shell -> dist/shell),');
+	console.log('[sauce] Installed native CLI (~/.local/bin/sauce -> dist/sauce),');
 	console.log(
-		'        systemd units (~/.config/systemd/user/shell.service, shell-lock.service),'
+		'        systemd units (~/.config/systemd/user/sauce.service, sauce-lock.service),'
 	);
 	console.log('        presets (~/.config/shell/presets/*.json),');
 	console.log('        compositor configs (~/.config/shell/compositors/),');
 	if (installedNiri) {
-		console.log('        and Niri binds (~/.config/niri/shell/shell.kdl).');
+		console.log('        and Niri binds (~/.config/niri/sauce/sauce.kdl).');
 	}
-	console.log('        List optional module setups anytime: `shell module setup list`');
+	console.log('        Initialize starter config: `sauce init`');
+	console.log('        List optional module setups: `sauce module setup list`');
 }
 
 export async function cmdUninstall() {
@@ -123,27 +124,29 @@ export async function cmdUninstall() {
 	if (commandExists('systemctl')) {
 		spawnSync(
 			'systemctl',
-			['--user', 'disable', '--now', 'shell.service', 'shell-lock.service'],
+			['--user', 'disable', '--now', 'sauce.service', 'sauce-lock.service'],
 			{ stdio: 'ignore' }
 		);
 	}
 
-	const linkPath = path.join(home, '.local', 'bin', 'shell');
-	try {
-		const target = await fs.readlink(linkPath);
-		if (target.startsWith(ROOT)) {
-			await fs.rm(linkPath, { force: true });
+	for (const binName of ['sauce', 'shell']) {
+		const linkPath = path.join(home, '.local', 'bin', binName);
+		try {
+			const target = await fs.readlink(linkPath);
+			if (target.startsWith(ROOT)) {
+				await fs.rm(linkPath, { force: true });
+			}
+		} catch {
+			// ignore
 		}
-	} catch {
-		// ignore
 	}
 
-	await fs.rm(path.join(home, '.config', 'systemd', 'user', 'shell.service'), { force: true });
-	await fs.rm(path.join(home, '.config', 'systemd', 'user', 'shell-lock.service'), {
+	await fs.rm(path.join(home, '.config', 'systemd', 'user', 'sauce.service'), { force: true });
+	await fs.rm(path.join(home, '.config', 'systemd', 'user', 'sauce-lock.service'), {
 		force: true
 	});
 	if (commandExists('systemctl')) {
 		spawnSync('systemctl', ['--user', 'daemon-reload'], { stdio: 'ignore' });
 	}
-	console.log('[shell] Uninstalled user CLI symlink and systemd service cleanly.');
+	console.log('[sauce] Uninstalled user CLI symlink and systemd units cleanly.');
 }

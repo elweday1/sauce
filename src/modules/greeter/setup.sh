@@ -54,16 +54,22 @@ if [[ -n "$TARGET_USER" ]]; then
 fi
 
 if [[ ! -f "$ROOT/dist/greeter.js" && ! -f "$ROOT/dist/shell.js" ]]; then
-  echo "[greeter] Built bundles missing — run 'shell build' first." >&2
+  echo "[greeter] Built bundles missing — run 'sauce build' first." >&2
   exit 1
 fi
 
-SHELL_EXE="${SHELL_BIN:-$ROOT/dist/shell}"
+SHELL_EXE="${SHELL_BIN:-$ROOT/dist/sauce}"
+if [[ ! -x "$SHELL_EXE" && -x "$ROOT/bin/sauce" ]]; then
+  SHELL_EXE="$ROOT/bin/sauce"
+fi
+if [[ ! -x "$SHELL_EXE" && -x "$ROOT/dist/shell" ]]; then
+  SHELL_EXE="$ROOT/dist/shell"
+fi
 if [[ ! -x "$SHELL_EXE" && -x "$ROOT/bin/shell" ]]; then
   SHELL_EXE="$ROOT/bin/shell"
 fi
 if [[ ! -x "$SHELL_EXE" ]]; then
-  echo "[greeter] Compiled 'shell' binary missing ($SHELL_EXE) — run 'shell build' first." >&2
+  echo "[greeter] Compiled 'sauce' binary missing ($SHELL_EXE) — run 'sauce build' first." >&2
   exit 1
 fi
 
@@ -99,8 +105,10 @@ fi
 if [[ -f "$ROOT/dist/native/libwayland_blur.so" ]]; then
   install -m755 "$ROOT/dist/native/libwayland_blur.so" /usr/local/lib/shell/dist/native/libwayland_blur.so
 fi
-if [[ -f "$ROOT/dist/native/shell-wayland" ]]; then
-  install -m755 "$ROOT/dist/native/shell-wayland" /usr/local/lib/shell/dist/native/shell-wayland
+if [[ -f "$ROOT/dist/native/wayland" ]]; then
+  install -m755 "$ROOT/dist/native/wayland" /usr/local/lib/shell/dist/native/wayland
+elif [[ -f "$ROOT/dist/native/shell-wayland" ]]; then
+  install -m755 "$ROOT/dist/native/shell-wayland" /usr/local/lib/shell/dist/native/wayland
 fi
 if [[ -d "$ROOT/assets/fonts" ]]; then
   cp -rL --no-preserve=ownership,mode "$ROOT/assets/fonts/." /usr/local/lib/shell/assets/fonts/

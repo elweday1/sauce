@@ -478,7 +478,12 @@ export async function runShellLinter(targets = [], opts = {}) {
 
 		if (isCoreLayer) {
 			for (const helper of helperNames) {
-				const re = new RegExp(`\\b${helper.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`);
+				const esc = helper.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+				// Match concrete native helper references (paths or lookup calls), avoiding
+				// false positives on generic English/API words like "audio", "idle", or "wayland".
+				const re = new RegExp(
+					`(?:dist/native/${esc}\\b|native/${esc}['"\`]|findNative(?:Binary|Helper)\\s*\\(\\s*['"\`]${esc}['"\`])`
+				);
 				const match = re.exec(codeOnly);
 				if (match) {
 					issues.push({

@@ -17,7 +17,7 @@
   "build": {
     "native": [
       {
-        "name": "shell-idle",
+        "name": "idle",
         "sources": ["native/shell_idle.c"],
         "protocols": ["staging/ext-idle-notify/ext-idle-notify-v1.xml"],
         "pkgConfig": ["wayland-client"]

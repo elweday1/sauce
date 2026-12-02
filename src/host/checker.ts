@@ -211,6 +211,8 @@ function detectProjectRoot(fileExists: (p: string) => boolean): string {
 				fileExists(`${parent}/dist/manifest.json`) ||
 				fileExists(`${parent}/package.json`) ||
 				dir.endsWith('/dist') ||
+				fileExists(`${parent}/dist/sauce`) ||
+				fileExists(`${parent}/bin/sauce`) ||
 				fileExists(`${parent}/dist/shell`) ||
 				fileExists(`${parent}/bin/shell`)
 			) {
@@ -355,17 +357,23 @@ export async function runHostChecker(opts: HostCheckerOptions = {}): Promise<Doc
 				: 'Install gtk4-layer-shell so layer-shell surfaces can anchor properly.'
 	});
 
-	const cliCandidates = [`${projectRoot}/dist/shell`, `${projectRoot}/bin/shell`];
-	const foundCliPath = cliCandidates.find((p) => isExec(p)) ?? findProgram('shell');
+	const cliCandidates = [
+		`${projectRoot}/dist/sauce`,
+		`${projectRoot}/bin/sauce`,
+		`${projectRoot}/dist/shell`,
+		`${projectRoot}/bin/shell`
+	];
+	const foundCliPath =
+		cliCandidates.find((p) => isExec(p)) ?? findProgram('sauce') ?? findProgram('shell');
 	checks.push({
-		id: 'native.shell-cli',
+		id: 'native.cli',
 		category: 'native',
-		name: 'shell CLI (native C)',
+		name: 'sauce CLI (native C)',
 		status: foundCliPath ? 'ok' : 'warn',
 		message: foundCliPath
 			? `Unified native CLI present (${foundCliPath})`
-			: `Native shell CLI not built at ${cliCandidates[0]}`,
-		hint: foundCliPath ? undefined : 'Run `npm run build` to compile dist/shell.'
+			: `Native CLI not built at ${cliCandidates[0]}`,
+		hint: foundCliPath ? undefined : 'Run `npm run build` to compile dist/sauce.'
 	});
 
 	const blurCandidates = [

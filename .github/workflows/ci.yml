@@ -41,7 +41,7 @@ jobs:
       - name: Install Arch Linux build & GTK4/GJS dependencies
         run: |
           pacman -Syu --noconfirm --needed \
-            git nodejs npm gcc pkgconf wayland wayland-protocols \
+            git nodejs npm gcc make pkgconf wayland wayland-protocols libxkbcommon \
             gtk4 pam pipewire libpulse glib2 gjs
 
       - name: Checkout
@@ -50,10 +50,17 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Build core C11 binary, JS bundles, libwayland_blur.so & all 9 native helpers
+      - name: Build core C11 binary (dist/sauce), JS bundles, libwayland_blur.so & all 9 native helpers
         run: node tools/cli.mjs build
 
-      - name: Validate all 44 GTK4 CSS stylesheets with real Gtk.CssProvider
+      - name: Verify CLI version & system staging install
+        run: |
+          ./dist/sauce --version
+          make PREFIX=/usr DESTDIR=/tmp/sauce-stage install-system
+          test -x /tmp/sauce-stage/usr/lib/sauce/bin/sauce
+          test -L /tmp/sauce-stage/usr/bin/sauce
+
+      - name: Validate all GTK4 CSS stylesheets with real Gtk.CssProvider
         run: node tools/cli.mjs check --only css
 
       - name: Run GJS SpiderMonkey module & GTK4 invariant smoke tests

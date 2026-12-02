@@ -125,11 +125,11 @@ test('17. Zero PAM bypass, zero bash-injection, zero /tmp secrets, zero Ctrl+Q s
 	);
 
 	// 8. Verify systemd units disable core dumps and isolate lockscreen
-	const shellUnit = fs.readFileSync(path.join(root, 'systemd', 'shell.service'), 'utf8');
-	const lockUnit = fs.readFileSync(path.join(root, 'systemd', 'shell-lock.service'), 'utf8');
-	assert.match(shellUnit, /^LimitCORE=0$/m, 'systemd/shell.service must set LimitCORE=0');
-	assert.match(lockUnit, /^LimitCORE=0$/m, 'systemd/shell-lock.service must set LimitCORE=0');
-	assert.match(lockUnit, /^Restart=always$/m, 'systemd/shell-lock.service must set Restart=always');
+	const shellUnit = fs.readFileSync(path.join(root, 'systemd', 'sauce.service'), 'utf8');
+	const lockUnit = fs.readFileSync(path.join(root, 'systemd', 'sauce-lock.service'), 'utf8');
+	assert.match(shellUnit, /^LimitCORE=0$/m, 'systemd/sauce.service must set LimitCORE=0');
+	assert.match(lockUnit, /^LimitCORE=0$/m, 'systemd/sauce-lock.service must set LimitCORE=0');
+	assert.match(lockUnit, /^Restart=always$/m, 'systemd/sauce-lock.service must set Restart=always');
 });
 
 test('18. Unified launcher calculator evaluates math & units safely without eval()', async () => {

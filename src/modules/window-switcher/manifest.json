@@ -12,7 +12,7 @@
   "build": {
     "native": [
       {
-        "name": "shell-thumbs",
+        "name": "thumbs",
         "sources": ["native/shell_thumbs.c"],
         "protocols": [
           "staging/ext-foreign-toplevel-list/ext-foreign-toplevel-list-v1.xml",

@@ -1,8 +1,9 @@
 CC      ?= cc
+VERSION ?= 0.2.0
 CFLAGS  ?= -O2 -Wall -Wextra -Werror -std=c11 -D_POSIX_C_SOURCE=200809L
 LDFLAGS ?=
 
-TARGET  := ../dist/shell
+TARGET  := ../dist/sauce
 OBJ_DIR := ../dist/obj/core
 
 SRCS    := common.c json.c manifest.c ipc.c launch.c setup.c main.c
@@ -14,10 +15,10 @@ OBJS    := $(addprefix $(OBJ_DIR)/,$(SRCS:.c=.o))
 all: $(TARGET)
 
 $(TARGET): $(OBJS) | ../dist
-	$(CC) $(CFLAGS) -o $@ $(OBJS) $(LDFLAGS)
+	$(CC) $(CFLAGS) -DSAUCE_VERSION=\"$(VERSION)\" -o $@ $(OBJS) $(LDFLAGS)
 
 $(OBJ_DIR)/%.o: %.c $(HDRS) | $(OBJ_DIR)
-	$(CC) $(CFLAGS) -c -o $@ $<
+	$(CC) $(CFLAGS) -DSAUCE_VERSION=\"$(VERSION)\" -c -o $@ $<
 
 ../dist $(OBJ_DIR):
 	mkdir -p $@

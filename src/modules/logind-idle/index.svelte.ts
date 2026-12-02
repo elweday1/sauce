@@ -1427,7 +1427,7 @@ class LogindIdleSessionProvider implements SessionContract {
 			return;
 		}
 
-		const bin = findNativeBinary('shell-idle');
+		const bin = findNativeBinary('idle');
 		const Gio = getGI('Gio', '2.0');
 		const GLib = getGI('GLib', '2.0');
 		if (!bin || !Gio?.SubprocessLauncher || !Gio?.DataInputStream) return;

@@ -628,7 +628,7 @@ class TabletSensorsInputProvider implements InputModeContract {
 
 	#startEvdevSwitchMonitor(seq: number): boolean {
 		this.#stopEvdevSwitchMonitor();
-		const bin = findNativeBinary('shell-tablet-switch');
+		const bin = findNativeBinary('tablet-switch');
 		const Gio = getGI('Gio', '2.0');
 		const GLib = getGI('GLib', '2.0');
 		if (!bin || !Gio?.SubprocessLauncher || !Gio?.DataInputStream) {

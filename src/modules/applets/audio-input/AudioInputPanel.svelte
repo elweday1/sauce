@@ -121,7 +121,7 @@
 			<box class="shell-card accent compact" spacing={8} valign="center" accessible-role="status">
 				<MatIcon name="warning" size={16} class="shell-warn-icon" />
 				<label xalign={0} hexpand wrap class="shell-pop-sub">
-					Native audio helper missing — using basic wpctl fallback (build shell-audio for input lists &amp; live mic meter).
+					Native audio helper missing — using basic wpctl fallback (build dist/native/audio for input lists &amp; live mic meter).
 				</label>
 			</box>
 		{/if}

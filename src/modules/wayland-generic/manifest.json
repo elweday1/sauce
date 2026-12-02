@@ -5,7 +5,7 @@
   "build": {
     "native": [
       {
-        "name": "shell-wayland",
+        "name": "wayland",
         "sources": ["native/shell_wayland.c"],
         "protocols": [
           "staging/ext-workspace/ext-workspace-v1.xml",

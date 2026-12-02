@@ -150,7 +150,7 @@ class WindowThumbsService implements WindowThumbsContract {
 			return false;
 		}
 
-		const binPath = findNativeHelper('shell-thumbs');
+		const binPath = findNativeHelper('thumbs');
 		if (!binPath) {
 			this.available = false;
 			return false;

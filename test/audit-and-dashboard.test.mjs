@@ -222,7 +222,7 @@ test('27. Modular core/ C entrypoint, tools/ toolchain, module-owned native C, o
 
 test('28. Compositor-independence invariants: zero direct Niri runtime calls outside modules/niri', async () => {
 	assert.equal(fs.existsSync(path.join(ROOT, 'niri')), false, 'top-level niri/ must be under compositors/niri/');
-	assert.equal(fs.existsSync(path.join(ROOT, 'compositors/niri/shell.kdl')), true);
+	assert.equal(fs.existsSync(path.join(ROOT, 'compositors/niri/sauce.kdl')), true);
 
 	// Greeter never shells out to `niri` or reads `NIRI_SOCKET` directly
 	for (const rel of ['src/modules/greeter/entry.ts', 'src/modules/greeter/GreeterView.svelte', 'src/modules/greeter/greeter-client.ts']) {

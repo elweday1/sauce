@@ -25,7 +25,7 @@
   "build": {
     "native": [
       {
-        "name": "shell-tablet-switch",
+        "name": "tablet-switch",
         "sources": ["native/shell_tablet_switch.c"],
         "description": "Zero-idle-CPU Linux evdev SW_TABLET_MODE hinge monitor"
       }

@@ -15,14 +15,14 @@ import { cmdCheck, resolveScopedTarget } from './check.mjs';
 import { cmdInstall, cmdUninstall } from './install.mjs';
 
 function fail(message, code = 1) {
-	console.error(`[shell] ${message}`);
+	console.error(`[sauce] ${message}`);
 	process.exit(code);
 }
 
 async function cmdInitUserModule(args) {
 	const rawId = args[0]?.trim();
 	if (!rawId || !/^[a-z][a-z0-9-]{0,31}$/.test(rawId)) {
-		fail('Usage: shell module init <module-id>  (lowercase letters, digits, hyphens; starts with a letter)', 2);
+		fail('Usage: sauce module init <module-id>  (lowercase letters, digits, hyphens; starts with a letter)', 2);
 	}
 	const cfgHome = process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config');
 	const targetDir = path.join(cfgHome, 'shell', 'modules', rawId);
@@ -80,8 +80,8 @@ export default {
 </box>
 `
 	);
-	console.log(`[shell] Created user module scaffold at ${targetDir}`);
-	console.log(`        Build with: shell module build ${targetDir}`);
+	console.log(`[sauce] Created user module scaffold at ${targetDir}`);
+	console.log(`        Build with: sauce module build ${targetDir}`);
 }
 
 const [cmd, ...rest] = process.argv.slice(2);
@@ -118,7 +118,7 @@ try {
 			break;
 		}
 		default:
-			fail(`Unknown dev tooling command: "${cmd ?? ''}". Run 'shell help' for usage.`, 2);
+			fail(`Unknown dev tooling command: "${cmd ?? ''}". Run 'sauce help' for usage.`, 2);
 	}
 } catch (err) {
 	fail(err instanceof Error ? err.message : String(err), 1);

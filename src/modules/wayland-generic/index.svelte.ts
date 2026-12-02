@@ -334,7 +334,7 @@ class WaylandGenericCompositorProvider implements CompositorContract {
 		// Hydrate fallback XKB layout list from systemd-localed until wl_keyboard keymap arrives
 		void this.#hydrateLocale1Layouts();
 
-		const bin = findNativeBinary('shell-wayland');
+		const bin = findNativeBinary('wayland');
 		if (!bin) return;
 
 		this.#daemon = spawnNdjsonDaemon({
@@ -648,7 +648,7 @@ export const waylandGenericModule: ModuleBehavior = {
 	probe(): boolean {
 		const display = getEnv('WAYLAND_DISPLAY');
 		if (!display || !display.trim()) return false;
-		return findNativeBinary('shell-wayland') !== null;
+		return findNativeBinary('wayland') !== null;
 	},
 
 	async start(ctx: ModuleContext) {

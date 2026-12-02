@@ -266,13 +266,7 @@ export function createLauncherController(opts: {
 	}
 
 	function resolveExtensionCommandWithAlias(key: string) {
-		const direct = extensionRuntime.findCommandByKey(key);
-		if (direct) return direct;
-		if (key.includes('google-search')) {
-			const webFallback = extensionRuntime.findCommandByKey('@nasser/web:search');
-			if (webFallback) return webFallback;
-		}
-		return null;
+		return extensionRuntime.findCommandByKey(key) ?? null;
 	}
 
 	function isFavoriteItem(item: SearchResult): boolean {
