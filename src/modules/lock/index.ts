@@ -5,6 +5,7 @@
  * Security invariant: IPC exposes ONLY `lock`, `demo`, `status` — NEVER `unlock` or `forceReset`!
  */
 
+import { getGI } from '#gtk';
 import { defineSettings, owned, type ModuleBehavior, type ModuleContext } from '#host';
 import type { AuthContract } from './auth-types.ts';
 import { lockController } from './controller.svelte.ts';
@@ -93,6 +94,10 @@ export const lockModule: ModuleBehavior = {
 
 		const auth = overrideAuth ?? ownedAuth;
 		const unbind = lockController.bindContext(ctx, auth);
+
+		if (String(getGI('GLib', '2.0')?.getenv?.('SHELL_LOCK_DEMO') ?? '') === '1') {
+			lockController.openDemo();
+		}
 
 		return async () => {
 			unbind();

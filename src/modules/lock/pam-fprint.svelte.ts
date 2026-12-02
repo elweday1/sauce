@@ -1059,10 +1059,11 @@ class PamFprintAuth implements AuthService {
 }
 
 const PAM_SERVICE_PATHS = [
+	'/etc/pam.d/sauce',
 	'/etc/pam.d/shell',
-	'/etc/pam.d/login',
 	'/etc/pam.d/system-auth',
-	'/etc/pam.d/common-auth'
+	'/etc/pam.d/common-auth',
+	'/etc/pam.d/login'
 ] as const;
 
 /** Health check for PAM service configuration, wired onto `lockModule.check`. */
@@ -1079,7 +1080,7 @@ export function checkPamService(): readonly DoctorCheck[] {
 				: 'No standard PAM service file found under /etc/pam.d/',
 			hint: pamService
 				? undefined
-				: 'Install /etc/pam.d/shell (or ensure /etc/pam.d/login exists) for password auth.'
+				: 'Install /etc/pam.d/sauce (or ensure /etc/pam.d/system-auth exists) for password auth.'
 		}
 	];
 }

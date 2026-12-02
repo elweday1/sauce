@@ -577,6 +577,7 @@ class LockModuleController {
 		}
 
 		const wasLocked = this.mode === 'locked';
+		const wasPreview = this.mode === 'preview';
 		this.unlocking = false;
 		this.monitors = [];
 		this.activeMonitorKey = '';
@@ -598,6 +599,15 @@ class LockModuleController {
 		this.ctx?.setProtected(false);
 		if (wasLocked) {
 			this.ctx?.emit('lock:released', { timestamp: Date.now() });
+		}
+		if (wasPreview && String(getGI('GLib', '2.0')?.getenv?.('SHELL_LOCK_DEMO') ?? '') === '1') {
+			try {
+				const Gtk = getGI('Gtk', '4.0');
+				const Gio = getGI('Gio', '2.0');
+				(Gtk?.Application?.get_default?.() ?? Gio?.Application?.get_default?.())?.quit?.();
+			} catch {
+				// ignore
+			}
 		}
 	}
 

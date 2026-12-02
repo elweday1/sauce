@@ -312,6 +312,7 @@ static int pam_conv_cb(int num_msg, const struct pam_message **msg,
 }
 
 static const char *resolve_default_service(void) {
+    if (access("/etc/pam.d/sauce", R_OK) == 0) return "sauce";
     if (access("/etc/pam.d/shell", R_OK) == 0) return "shell";
     if (access("/etc/pam.d/system-auth", R_OK) == 0) return "system-auth";
     if (access("/etc/pam.d/common-auth", R_OK) == 0) return "common-auth";
@@ -323,7 +324,7 @@ int main(int argc, char **argv) {
     (void)prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
 
     if (argc < 2 || !argv[1] || !argv[1][0]) {
-        emit_json_result(false, 2, "Usage: shell-pam <username> [pam_service]");
+        emit_json_result(false, 2, "Usage: pam <username> [pam_service]");
         return 2;
     }
 

@@ -130,6 +130,22 @@ test('17. Zero PAM bypass, zero bash-injection, zero /tmp secrets, zero Ctrl+Q s
 	assert.match(shellUnit, /^LimitCORE=0$/m, 'systemd/sauce.service must set LimitCORE=0');
 	assert.match(lockUnit, /^LimitCORE=0$/m, 'systemd/sauce-lock.service must set LimitCORE=0');
 	assert.match(lockUnit, /^Restart=always$/m, 'systemd/sauce-lock.service must set Restart=always');
+
+	// 9. Verify isolated lockscreen entry excludes singleton notifications-daemon (avoids D-Bus hijacking)
+	const lockEntrySrc = fs
+		.readFileSync(path.join(root, 'src', 'modules', 'lock', 'entry.ts'), 'utf8')
+		.replace(/\/\*[\s\S]*?\*\//g, '')
+		.replace(/\/\/.*$/gm, '');
+	assert.match(
+		lockEntrySrc,
+		/notifications-daemon/,
+		'src/modules/lock/entry.ts must exclude notifications-daemon from isolated lock process'
+	);
+	assert.match(
+		lockEntrySrc,
+		/allowedIpcEndpoints/,
+		'src/modules/lock/entry.ts must enforce allowedIpcEndpoints on shell-lock.sock'
+	);
 });
 
 test('18. Unified launcher calculator evaluates math & units safely without eval()', async () => {

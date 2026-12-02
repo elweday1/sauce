@@ -21,8 +21,11 @@
     "entry": {
       "name": "lock",
       "source": "entry.ts",
-      "args": ["--only", "lock"],
-      "blurRadius": 18
+      "args": ["--only", "lock", "--without", "notifications-daemon,pipewire,bluez"],
+      "blurRadius": 18,
+      "demoEnv": {
+        "SHELL_LOCK_DEMO": "1"
+      }
     },
     "native": [
       {

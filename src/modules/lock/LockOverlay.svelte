@@ -949,7 +949,7 @@
 										</box>
 									</button>
 								{/if}
-								{#if session}
+								{#if session || lockController.isPreview}
 									<button
 										class="lock-power-btn"
 										class:armed={confirmPower === 'suspend'}
