@@ -68,7 +68,7 @@ export function attachChildWidget(
 
 	switch (kind) {
 		case 'root': {
-			// Virtual root: top-level Gtk.Window / Adw.Window / Astal.Window children
+			// Virtual root: top-level Gtk.Window / Adw.Window children
 			if (parentNode.app && typeof childWidget.set_application === 'function') {
 				if (!childWidget.application) {
 					childWidget.set_application(parentNode.app);

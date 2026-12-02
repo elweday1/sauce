@@ -1,5 +1,5 @@
 /**
- * Svelte 5 Custom Renderer (`svelte/renderer`) for GJS + GTK4 + Libadwaita + Astal.
+ * Svelte 5 Custom Renderer (`svelte/renderer`) for GJS + GTK4 + Libadwaita.
  *
  * Implements the full `Renderer` specification with:
  * - Doubly-linked shadow tree for O(1) traversal and comment/whitespace anchor accuracy

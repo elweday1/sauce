@@ -374,18 +374,6 @@ function parseEdges(value: EdgeName | EdgeName[] | string | null | undefined): S
 export function applyLayerShellProp(win: GtkWidgetLike, snakeKey: string, value: any): boolean {
 	if (!LAYER_SHELL_PROPS.has(snakeKey)) return false;
 
-	// If this widget is an Astal.Window which natively owns these properties, let it handle them
-	if (snakeKey in win && !('gtk4_layer_shell' in win)) {
-		try {
-			// Check if native Astal property accepts it directly
-			if (win.constructor?.name?.includes('Astal')) {
-				return false;
-			}
-		} catch {
-			// proceed with Gtk4LayerShell
-		}
-	}
-
 	const ls = ensureLayerShellWindow(win);
 	if (!ls) {
 		// Record metadata cleanly when running in X11/headless test environments

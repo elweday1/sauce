@@ -1,5 +1,5 @@
 /**
- * Svelte 5 reactive bridges for GObject, Gio, GLib, and Astal services.
+ * Svelte 5 reactive bridges for GObject, Gio, and GLib services.
  *
  * All primitives are built on `createSubscriber` from `svelte/reactivity`, meaning
  * GObject signals, GLib timers, file monitors, and subprocesses are lazily started
@@ -128,8 +128,8 @@ export function gsignal<T>(
 }
 
 /**
- * Turns any `Gio.ListModel` (such as `Gdk.Display.get_monitors()`, `Gtk.StringList`,
- * or Astal list models) into a lazy Svelte 5 reactive JS array synced to `items-changed`.
+ * Turns any `Gio.ListModel` (such as `Gdk.Display.get_monitors()` or `Gtk.StringList`)
+ * into a lazy Svelte 5 reactive JS array synced to `items-changed`.
  */
 export function glist<T = any>(model: any): ReactiveBox<T[]> {
 	const readAll = (): T[] => {

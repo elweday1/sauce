@@ -38,7 +38,7 @@ export interface MountedGtkApp<Exports = Record<string, any>> {
 
 /**
  * Mounts a Svelte 5 component into either a virtual application root (supporting one or more
- * top-level `<window>` / `<adw-applicationwindow>` / `<astal-window>` elements) or any existing GTK widget.
+ * top-level `<window>` / `<adw-applicationwindow>` elements) or any existing GTK widget.
  */
 export function mountGtk<
 	Props extends Record<string, any> = Record<string, any>,

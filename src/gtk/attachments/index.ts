@@ -31,7 +31,7 @@ export function ref<T = GtkWidgetLike>(setter: (widget: T | null) => void): GtkA
 }
 
 /**
- * AGS/Astal-style `setup` attachment giving direct access to the native GTK widget.
+ * Widget `setup` attachment giving direct access to the native GTK widget.
  * If `fn` returns a cleanup function, it is called automatically on unmount.
  */
 export function setup<T = GtkWidgetLike>(

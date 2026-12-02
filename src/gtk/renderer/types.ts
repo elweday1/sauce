@@ -72,7 +72,7 @@ export type ContainerKind =
 	| 'leaf';
 
 /**
- * Widget registry entry for creating and configuring a GTK4/Adw/Astal widget by tag name.
+ * Widget registry entry for creating and configuring a GTK4/Adw widget by tag name.
  */
 export interface WidgetDefinition {
 	/** Factory creating the underlying GTK widget instance. */

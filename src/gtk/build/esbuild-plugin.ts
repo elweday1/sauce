@@ -221,7 +221,6 @@ export function svelteGjsPlugin(options: SvelteGjsPluginOptions = {}): Plugin {
 		'': path.join(gtkRoot, 'index.ts'),
 		renderer: path.join(gtkRoot, 'renderer', 'index.ts'),
 		css: path.join(gtkRoot, 'css', 'index.ts'),
-		astal: path.join(gtkRoot, 'astal', 'index.ts'),
 		motion: path.join(gtkRoot, 'motion', 'index.ts'),
 		dnd: path.join(gtkRoot, 'dnd', 'index.ts'),
 		dbus: path.join(gtkRoot, 'dbus', 'index.ts'),

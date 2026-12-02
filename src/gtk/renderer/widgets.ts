@@ -1,7 +1,7 @@
 /**
- * Extensible GTK4 + Libadwaita + Astal + Custom GObject Widget Registry.
+ * Extensible GTK4 + Libadwaita + Custom GObject Widget Registry.
  *
- * Maps Svelte tag names (e.g. `<box>`, `<button>`, `<adw-actionrow>`, `<astal-window>`,
+ * Maps Svelte tag names (e.g. `<box>`, `<button>`, `<adw-actionrow>`,
  * or any user-registered widget) to widget factories, container strategies, and text modes.
  */
 
@@ -74,7 +74,7 @@ function findClassInNamespace(ns: any, suffix: string): any | null {
 }
 
 interface BuiltinSpec {
-	ns: 'Gtk' | 'Adw' | 'Astal';
+	ns: 'Gtk' | 'Adw';
 	className: string;
 	container: ContainerKind;
 	textMode?: 'label' | 'markup' | 'buffer' | 'none';
@@ -235,18 +235,12 @@ const BUILTIN_WIDGETS: Record<string, BuiltinSpec> = {
 	'adw-split-button': { ns: 'Adw', className: 'SplitButton', container: 'menubutton', textMode: 'label' },
 	'adw-buttoncontent': { ns: 'Adw', className: 'ButtonContent', container: 'leaf' },
 	'adw-windowtitle': { ns: 'Adw', className: 'WindowTitle', container: 'leaf' },
-	'adw-spinner': { ns: 'Adw', className: 'Spinner', container: 'leaf' },
-
-	// === Astal (libastal-4) ===
-	'astal-window': { ns: 'Astal', className: 'Window', container: 'window', isWindow: true },
-	'astal-box': { ns: 'Astal', className: 'Box', container: 'box' },
-	'astal-slider': { ns: 'Astal', className: 'Slider', container: 'leaf' }
+	'adw-spinner': { ns: 'Adw', className: 'Spinner', container: 'leaf' }
 };
 
-function getNamespaceForSpec(ns: 'Gtk' | 'Adw' | 'Astal'): any {
+function getNamespaceForSpec(ns: 'Gtk' | 'Adw'): any {
 	if (ns === 'Gtk') return getGI('Gtk', '4.0');
-	if (ns === 'Adw') return getGI('Adw', '1');
-	return getGI('Astal', '4.0') ?? getGI('Astal');
+	return getGI('Adw', '1');
 }
 
 function inferContainerKind(ctor: any): ContainerKind {
@@ -275,7 +269,7 @@ export function resolveWidgetDefinition(tagName: string): WidgetDefinition {
 	const cached = resolvedDefinitionCache.get(key);
 	if (cached) return cached;
 
-	// 3. Built-in GTK4 / Adw / Astal definitions
+	// 3. Built-in GTK4 / Adw definitions
 	const builtin = BUILTIN_WIDGETS[key];
 	if (builtin) {
 		const def: WidgetDefinition = {
@@ -286,11 +280,6 @@ export function resolveWidgetDefinition(tagName: string): WidgetDefinition {
 			create: () => {
 				const mod = getNamespaceForSpec(builtin.ns);
 				if (!mod) {
-					// Graceful fallback for `astal-window` -> `Gtk.Window` if Astal-4.0 typelib isn't installed
-					if (builtin.ns === 'Astal' && builtin.className === 'Window') {
-						const Gtk = getGI('Gtk', '4.0');
-						if (Gtk?.Window) return new Gtk.Window();
-					}
 					throw new Error(
 						`[svelte-gjs] Cannot create <${tagName}>: GI namespace "${builtin.ns}" is not loaded.`
 					);
@@ -340,9 +329,7 @@ export function resolveWidgetDefinition(tagName: string): WidgetDefinition {
 				? getGI('Gtk', '4.0')
 				: prefix === 'adw'
 					? getGI('Adw', '1')
-					: prefix === 'astal'
-						? (getGI('Astal', '4.0') ?? getGI('Astal'))
-						: null);
+					: null);
 		const Ctor = findClassInNamespace(mod, suffix);
 		if (Ctor) {
 			const def: WidgetDefinition = {

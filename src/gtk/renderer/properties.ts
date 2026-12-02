@@ -521,7 +521,7 @@ export function setGtkProperty(node: GtkElementNode, rawKey: string, value: any)
 		}
 	}
 
-	// 4. AGS/Astal-style inline `setup={(widget) => () => cleanup()}`
+	// 4. Inline `setup={(widget) => () => cleanup()}` hook
 	if (rawKey === 'setup') {
 		if (typeof value === 'function' && !node.setupRan) {
 			node.setupRan = true;

@@ -1,5 +1,5 @@
 /**
- * svelte-gjs — Full-featured Svelte 5 Custom Renderer for GJS, GTK4, Libadwaita, Gtk4LayerShell & libastal.
+ * svelte-gjs — Full-featured Svelte 5 Custom Renderer for GJS, GTK4, Libadwaita & Gtk4LayerShell.
  */
 
 export { installPolyfills, createGtkMatchMedia, registerFrameClockWindow } from './runtime/polyfills.js';
@@ -108,22 +108,6 @@ export {
 	type MonitorSnapshot,
 	type SeatCapabilitiesSnapshot
 } from './reactivity/desktop.js';
-
-export {
-	loadAstal,
-	getAstalService,
-	astalBinding,
-	astalReactive,
-	createMonitors,
-	createClock,
-	createSystemStats,
-	createBattery,
-	createAudio,
-	type AstalModuleName,
-	type SystemStats,
-	type BatteryState,
-	type AudioState
-} from './astal/index.js';
 
 export {
 	layerShell,

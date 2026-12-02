@@ -1027,52 +1027,6 @@ export interface GtkElementsMap {
 	"adw-spinner": GtkCommonAttributes & {
 		"spinning"?: boolean;
 	};
-	"astal-window": GtkCommonAttributes & GtkLayerShellAttributes & {
-		"application"?: any;
-		"child"?: any;
-		"decorated"?: boolean;
-		"default-height"?: number;
-		"default-widget"?: any;
-		"default-width"?: number;
-		"deletable"?: boolean;
-		"destroy-with-parent"?: boolean;
-		"display"?: any;
-		"focus-visible"?: boolean;
-		"focus-widget"?: any;
-		"fullscreened"?: boolean;
-		"gravity"?: any;
-		"handle-menubar-accel"?: boolean;
-		"hide-on-close"?: boolean;
-		"icon-name"?: string;
-		"is-active"?: boolean;
-		"maximized"?: boolean;
-		"mnemonics-visible"?: boolean;
-		"modal"?: boolean;
-		"resizable"?: boolean;
-		"startup-id"?: string;
-		"suspended"?: boolean;
-		"title"?: string;
-		"titlebar"?: any;
-		"transient-for"?: any;
-	};
-	"astal-box": GtkCommonAttributes & {
-		"baseline-child"?: number;
-		"baseline-position"?: any;
-		"homogeneous"?: boolean;
-		"spacing"?: number;
-	};
-	"astal-slider": GtkCommonAttributes & {
-		"digits"?: number;
-		"draw-value"?: boolean;
-		"has-origin"?: boolean;
-		"value-pos"?: string | number;
-		"adjustment"?: any;
-		"fill-level"?: number;
-		"inverted"?: boolean;
-		"restrict-to-fill-level"?: boolean;
-		"round-digits"?: number;
-		"show-fill-level"?: boolean;
-	};
 }
 
 declare module 'svelte/elements' {
