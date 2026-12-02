@@ -104,13 +104,13 @@ binds {
     Mod+Shift+C hotkey-overlay-title="Sauce: Control Center" {
         spawn "sauce" "call" "control-center" "toggle";
     }
-    Mod+Shift+S hotkey-overlay-title="Sauce: Screenshot & Capture" {
+    Mod+Shift+S hotkey-overlay-title="Sauce: Screenshot &amp; Capture" {
         spawn "sauce" "call" "capture" "region";
     }
     Mod+V hotkey-overlay-title="Sauce: Clipboard History" {
         spawn "sauce" "call" "bar" "open" "clipboard";
     }
-    Mod+Period hotkey-overlay-title="Sauce: Emoji & Symbols" {
+    Mod+Period hotkey-overlay-title="Sauce: Emoji &amp; Symbols" {
         spawn "sauce" "call" "bar" "open" "emoji";
     }
     Mod+Alt+A hotkey-overlay-title="Sauce: Accessibility Panel" {
