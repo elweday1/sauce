@@ -80,8 +80,8 @@ menubutton.shell-pill.notif-bar-pill.icon-only > button {
 	transform: translateX(0px) scale(1);
 	opacity: 1;
 	transition:
-		transform 230ms cubic-bezier(0.16, 1, 0.3, 1),
-		opacity 190ms cubic-bezier(0.2, 0, 0, 1);
+		transform calc(230ms * var(--shell-anim-scale)) cubic-bezier(0.16, 1, 0.3, 1),
+		opacity calc(190ms * var(--shell-anim-scale)) cubic-bezier(0.2, 0, 0, 1);
 }
 
 .np-group-slot.np-enter,
@@ -94,8 +94,8 @@ menubutton.shell-pill.notif-bar-pill.icon-only > button {
 	transform: translateX(22px) scale(0.96);
 	opacity: 0;
 	transition:
-		transform 190ms cubic-bezier(0.4, 0, 1, 1),
-		opacity 160ms cubic-bezier(0.4, 0, 1, 1);
+		transform calc(190ms * var(--shell-anim-scale)) cubic-bezier(0.4, 0, 1, 1),
+		opacity calc(160ms * var(--shell-anim-scale)) cubic-bezier(0.4, 0, 1, 1);
 }
 
 /* === Toast Popup Cards === */

@@ -1,7 +1,7 @@
 <script lang="ts">
 	import type { InputModeContract } from './deps.types.ts';
 	import type { DriveHealthInfo, StorageContract, StorageDrive, StorageMount } from './types.ts';
-	import { announce, copyToClipboard, setup } from '#gtk';
+	import { announce, copyToClipboard, scaleDuration, setup } from '#gtk';
 	import type { ModuleContext, PresentationMode } from '#host';
 	import { ActionRow, MatIcon, PopoverHeader, truncate } from '#ui';
 	import {
@@ -368,7 +368,7 @@
 								<revealer
 									reveal-child={isUnlockOpen}
 									transition-type="slide-down"
-									transition-duration={180}
+									transition-duration={scaleDuration(180)}
 								>
 									<box class="disk-luks-drawer" orientation="vertical" spacing={6}>
 										<label xalign={0} class="shell-pop-sub">

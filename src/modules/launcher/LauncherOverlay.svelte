@@ -21,12 +21,11 @@
 		copyToClipboard,
 		focusTrap,
 		getGI,
-		isReducedMotion,
-		setup,
-		SignalScope
+		scaleDuration,
+		setup
 	} from '#gtk';
 	import type { ModuleContext } from '#host';
-	import { applyA11yToWindow, MatIcon } from '#ui';
+	import { createModalTransition, MatIcon } from '#ui';
 	import { resolveIRColor } from './icons.ts';
 	import {
 		flattenActionPanel,
@@ -170,9 +169,6 @@
 	let windowVisible = $state(false);
 	let entered = $state(false);
 	let closing = $state(false);
-	let closeAnimTimer: ReturnType<typeof setTimeout> | null = null;
-	let closeBlurTimer: ReturnType<typeof setTimeout> | null = null;
-	let enterAnimTimer: ReturnType<typeof setTimeout> | null = null;
 	let throttleTimer: ReturnType<typeof setTimeout> | null = null;
 	let query = $state('');
 	let viewSearchText = $state('');
@@ -420,146 +416,69 @@
 		return unsub;
 	});
 
-	$effect(() => {
-		const open = isOpen;
-		const seq = overlayState.openSeq;
-		void seq;
-		if (closeAnimTimer) {
-			clearTimeout(closeAnimTimer);
-			closeAnimTimer = null;
-		}
-		if (closeBlurTimer) {
-			clearTimeout(closeBlurTimer);
-			closeBlurTimer = null;
-		}
-		if (enterAnimTimer) {
-			clearTimeout(enterAnimTimer);
-			enterAnimTimer = null;
-		}
-		if (open) {
-			const wasVisible = windowVisible;
-			closing = false;
-			dialogWidget?.set_opacity?.(1);
-			query = '';
-			viewSearchText = '';
-			expandedFromCompact = false;
-			selectedIndex = 0;
-			actionPanelOpen = false;
-			dropdownOpen = false;
-			pendingArgsItem = null;
-			pendingArgs = {};
-			if (isReducedMotion() || wasVisible) {
-				windowVisible = true;
-				entered = true;
-				queueMicrotask(() => {
-					searchWidget?.grab_focus?.();
-					if (dialogWidget) announce(dialogWidget, 'Launcher opened', 'medium');
-				});
-			} else {
-				// Mount closed; `attachLauncherWindow` waits for Wayland `'map'` + frame tick to glide in!
-				entered = false;
-				windowVisible = true;
-			}
-		} else {
-			queryGen++;
-			actionPanelOpen = false;
-			dropdownOpen = false;
-			pendingArgsItem = null;
-			if (windowVisible) {
-				if (isReducedMotion()) {
-					entered = false;
-					closing = false;
-					windowVisible = false;
-					results = [];
-					expandedFromCompact = false;
-				} else {
-					entered = false;
-					closing = true;
-					// Clear Wayland blur seamlessly right as CSS fade nears 0 so no ghost glass remains
-					closeBlurTimer = setTimeout(() => {
-						closeBlurTimer = null;
-						if (closing) dialogWidget?.set_opacity?.(0);
-					}, 120);
-					closeAnimTimer = setTimeout(() => {
-						closeAnimTimer = null;
-						windowVisible = false;
-						closing = false;
-						results = [];
-						expandedFromCompact = false;
-					}, 155);
-				}
-			} else {
+	const modalTransition = createModalTransition(
+		{
+			getOpen: () => isOpen,
+			setWindowVisible: (v) => {
+				windowVisible = v;
+			},
+			getWindowVisible: () => windowVisible,
+			setEntered: (v) => {
+				entered = v;
+			},
+			setClosing: (v) => {
+				closing = v;
+			},
+			getClosing: () => closing
+		},
+		{
+			enterDurationMs: 185,
+			exitDurationMs: 145,
+			blurFadeMs: 115,
+			onEntered: () => {
+				searchWidget?.grab_focus?.();
+				if (dialogWidget) announce(dialogWidget, 'Launcher opened', 'medium');
+			},
+			onHidden: () => {
 				results = [];
 				expandedFromCompact = false;
 			}
 		}
+	);
+
+	$effect(() => {
+		const open = isOpen;
+		const seq = overlayState.openSeq;
+		void seq;
+		untrack(() => {
+			if (open) {
+				query = '';
+				viewSearchText = '';
+				expandedFromCompact = false;
+				selectedIndex = 0;
+				actionPanelOpen = false;
+				dropdownOpen = false;
+				pendingArgsItem = null;
+				pendingArgs = {};
+				modalTransition.syncOpen(true);
+				// Focus search entry immediately so keystrokes typed during the entrance glide are never lost
+				queueMicrotask(() => searchWidget?.grab_focus?.());
+			} else {
+				queryGen++;
+				actionPanelOpen = false;
+				dropdownOpen = false;
+				pendingArgsItem = null;
+				if (!windowVisible) {
+					results = [];
+					expandedFromCompact = false;
+				}
+				modalTransition.syncOpen(false);
+			}
+		});
 	});
 
-	/** Triggers Launcher entrance strictly after Wayland `'map'` + frame paint so CSS glide/scale always plays at 180Hz. */
-	const attachLauncherWindow = setup((win: any) => {
-		applyA11yToWindow(win);
-		const GLib = getGI('GLib', '2.0');
-		const scope = new SignalScope();
-		let tickId: number | null = null;
-		let started = false;
-
-		const clearTick = () => {
-			if (tickId !== null) {
-				const id = tickId;
-				tickId = null;
-				try {
-					win.remove_tick_callback?.(id);
-				} catch {
-					// ignore
-				}
-			}
-			if (enterAnimTimer) {
-				clearTimeout(enterAnimTimer);
-				enterAnimTimer = null;
-			}
-		};
-
-		const commitEnter = () => {
-			clearTick();
-			if (!isOpen) return;
-			dialogWidget?.set_opacity?.(1);
-			entered = true;
-			searchWidget?.grab_focus?.();
-			if (dialogWidget) {
-				announce(dialogWidget, 'Launcher opened', 'medium');
-			}
-		};
-
-		const scheduleEnter = () => {
-			if (started) return;
-			started = true;
-			// Focus search entry immediately so keystrokes typed during the entrance glide are never lost
-			queueMicrotask(() => searchWidget?.grab_focus?.());
-			if (isReducedMotion()) {
-				commitEnter();
-				return;
-			}
-			if (typeof win.add_tick_callback === 'function') {
-				let frames = 0;
-				win.queue_draw?.();
-				tickId = win.add_tick_callback(() => {
-					frames += 1;
-					if (frames >= 2) {
-						tickId = null;
-						commitEnter();
-						return GLib?.SOURCE_REMOVE ?? false;
-					}
-					win.queue_draw?.();
-					return GLib?.SOURCE_CONTINUE ?? true;
-				});
-			}
-			enterAnimTimer = setTimeout(commitEnter, 45);
-		};
-
-		scope.connect(win, 'map', scheduleEnter);
-		if (win.get_mapped?.()) scheduleEnter();
-		scope.add(clearTick);
-		return () => scope.dispose();
+	$effect(() => {
+		return () => modalTransition.dispose();
 	});
 
 	// Reset state ONLY when the active frame ID actually changes — NEVER on extension re-renders!
@@ -1068,7 +987,7 @@
 	{monitor}
 	visible={true}
 	title="Launcher"
-	{@attach attachLauncherWindow}
+	{@attach modalTransition.attachWindow}
 	onkeydown={handleKeyDown}
 >
 	<overlay hexpand={true} vexpand={true}>
@@ -1096,6 +1015,7 @@
 			valign={screenPosition === 'center' ? 'center' : 'start'}
 			margin-top={screenPosition === 'center' ? 0 : isTablet ? 40 : 120}
 			width-request={dialogWidth}
+			{@attach modalTransition.attachDialog}
 			{@attach setup((w) => {
 				dialogWidget = w;
 				return () => {
@@ -1217,7 +1137,7 @@
 
 			<revealer
 				transition-type="slide-down"
-				transition-duration={130}
+				transition-duration={scaleDuration(130)}
 				reveal-child={!isCompacted}
 				hexpand={true}
 			>
@@ -1662,7 +1582,7 @@
 		>
 			<revealer
 				transition-type="slide-up"
-				transition-duration={150}
+				transition-duration={scaleDuration(150)}
 				reveal-child={actionPanelOpen && !isCompacted}
 				hexpand={true}
 				vexpand={true}

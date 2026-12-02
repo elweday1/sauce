@@ -29,8 +29,8 @@ window.lock-window {
 	opacity: 1;
 	transform: scale(1);
 	transition:
-		opacity 320ms cubic-bezier(0.2, 0, 0, 1) 0ms,
-		transform 420ms cubic-bezier(0.16, 1, 0.3, 1) 0ms;
+		opacity calc(320ms * var(--shell-anim-scale)) cubic-bezier(0.2, 0, 0, 1) 0ms,
+		transform calc(420ms * var(--shell-anim-scale)) cubic-bezier(0.16, 1, 0.3, 1) 0ms;
 }
 
 .lock-topbar {
@@ -38,24 +38,24 @@ window.lock-window {
 	opacity: 1;
 	transform: translateY(0px);
 	transition:
-		opacity 280ms cubic-bezier(0.2, 0, 0, 1) 70ms,
-		transform 340ms cubic-bezier(0.16, 1, 0.3, 1) 70ms;
+		opacity calc(280ms * var(--shell-anim-scale)) cubic-bezier(0.2, 0, 0, 1) calc(70ms * var(--shell-anim-scale)),
+		transform calc(340ms * var(--shell-anim-scale)) cubic-bezier(0.16, 1, 0.3, 1) calc(70ms * var(--shell-anim-scale));
 }
 
 .lock-hero-clock {
 	opacity: 1;
 	transform: translateY(0px) scale(1);
 	transition:
-		opacity 320ms cubic-bezier(0.2, 0, 0, 1) 35ms,
-		transform 400ms cubic-bezier(0.16, 1, 0.3, 1) 35ms;
+		opacity calc(320ms * var(--shell-anim-scale)) cubic-bezier(0.2, 0, 0, 1) calc(35ms * var(--shell-anim-scale)),
+		transform calc(400ms * var(--shell-anim-scale)) cubic-bezier(0.16, 1, 0.3, 1) calc(35ms * var(--shell-anim-scale));
 }
 
 .lock-auth-stack {
 	opacity: 1;
 	transform: translateY(0px) scale(1);
 	transition:
-		opacity 320ms cubic-bezier(0.2, 0, 0, 1) 85ms,
-		transform 420ms cubic-bezier(0.16, 1, 0.3, 1) 85ms;
+		opacity calc(320ms * var(--shell-anim-scale)) cubic-bezier(0.2, 0, 0, 1) calc(85ms * var(--shell-anim-scale)),
+		transform calc(420ms * var(--shell-anim-scale)) cubic-bezier(0.16, 1, 0.3, 1) calc(85ms * var(--shell-anim-scale));
 }
 
 .lock-a11y-card {
@@ -68,8 +68,8 @@ window.lock-window {
 	opacity: 1;
 	transform: translateY(0px) scale(1);
 	transition:
-		opacity 260ms cubic-bezier(0.2, 0, 0, 1) 0ms,
-		transform 320ms cubic-bezier(0.16, 1, 0.3, 1) 0ms;
+		opacity calc(260ms * var(--shell-anim-scale)) cubic-bezier(0.2, 0, 0, 1) 0ms,
+		transform calc(320ms * var(--shell-anim-scale)) cubic-bezier(0.16, 1, 0.3, 1) 0ms;
 }
 
 .lock-media-card {
@@ -82,8 +82,8 @@ window.lock-window {
 	opacity: 1;
 	transform: translateY(0px) scale(1);
 	transition:
-		opacity 300ms cubic-bezier(0.2, 0, 0, 1) 125ms,
-		transform 380ms cubic-bezier(0.16, 1, 0.3, 1) 125ms;
+		opacity calc(300ms * var(--shell-anim-scale)) cubic-bezier(0.2, 0, 0, 1) calc(125ms * var(--shell-anim-scale)),
+		transform calc(380ms * var(--shell-anim-scale)) cubic-bezier(0.16, 1, 0.3, 1) calc(125ms * var(--shell-anim-scale));
 }
 
 .lock-notifs-pill {
@@ -96,8 +96,8 @@ window.lock-window {
 	opacity: 1;
 	transform: translateY(0px);
 	transition:
-		opacity 280ms cubic-bezier(0.2, 0, 0, 1) 150ms,
-		transform 360ms cubic-bezier(0.16, 1, 0.3, 1) 150ms;
+		opacity calc(280ms * var(--shell-anim-scale)) cubic-bezier(0.2, 0, 0, 1) calc(150ms * var(--shell-anim-scale)),
+		transform calc(360ms * var(--shell-anim-scale)) cubic-bezier(0.16, 1, 0.3, 1) calc(150ms * var(--shell-anim-scale));
 }
 
 .lock-bottombar {
@@ -105,8 +105,8 @@ window.lock-window {
 	opacity: 1;
 	transform: translateY(0px);
 	transition:
-		opacity 280ms cubic-bezier(0.2, 0, 0, 1) 105ms,
-		transform 340ms cubic-bezier(0.16, 1, 0.3, 1) 105ms;
+		opacity calc(280ms * var(--shell-anim-scale)) cubic-bezier(0.2, 0, 0, 1) calc(105ms * var(--shell-anim-scale)),
+		transform calc(340ms * var(--shell-anim-scale)) cubic-bezier(0.16, 1, 0.3, 1) calc(105ms * var(--shell-anim-scale));
 }
 
 /* Initial pre-entry frame (stage opacity is driven 0.01 -> 1.0 via VSync tick callback;
@@ -159,24 +159,24 @@ window.lock-window {
 	opacity: 0;
 	transform: scale(1.045);
 	transition:
-		opacity 220ms cubic-bezier(0.4, 0, 1, 1) 0ms,
-		transform 230ms cubic-bezier(0.4, 0, 1, 1) 0ms;
+		opacity calc(220ms * var(--shell-anim-scale)) cubic-bezier(0.4, 0, 1, 1) 0ms,
+		transform calc(230ms * var(--shell-anim-scale)) cubic-bezier(0.4, 0, 1, 1) 0ms;
 }
 
 .lock-stage.phase-exit .lock-topbar {
 	opacity: 0;
 	transform: translateY(-10px);
 	transition:
-		opacity 160ms ease-in 0ms,
-		transform 180ms ease-in 0ms;
+		opacity calc(160ms * var(--shell-anim-scale)) ease-in 0ms,
+		transform calc(180ms * var(--shell-anim-scale)) ease-in 0ms;
 }
 
 .lock-stage.phase-exit .lock-hero-clock {
 	opacity: 0;
 	transform: translateY(-18px) scale(0.96);
 	transition:
-		opacity 180ms ease-in 0ms,
-		transform 200ms cubic-bezier(0.4, 0, 1, 1) 0ms;
+		opacity calc(180ms * var(--shell-anim-scale)) ease-in 0ms,
+		transform calc(200ms * var(--shell-anim-scale)) cubic-bezier(0.4, 0, 1, 1) 0ms;
 }
 
 .lock-stage.phase-exit .lock-auth-stack,
@@ -184,32 +184,32 @@ window.lock-window {
 	opacity: 0;
 	transform: translateY(14px) scale(0.95);
 	transition:
-		opacity 170ms ease-in 0ms,
-		transform 190ms cubic-bezier(0.4, 0, 1, 1) 0ms;
+		opacity calc(170ms * var(--shell-anim-scale)) ease-in 0ms,
+		transform calc(190ms * var(--shell-anim-scale)) cubic-bezier(0.4, 0, 1, 1) 0ms;
 }
 
 .lock-stage.phase-exit .lock-media-card {
 	opacity: 0;
 	transform: translateY(14px) scale(0.96);
 	transition:
-		opacity 150ms ease-in 0ms,
-		transform 170ms ease-in 0ms;
+		opacity calc(150ms * var(--shell-anim-scale)) ease-in 0ms,
+		transform calc(170ms * var(--shell-anim-scale)) ease-in 0ms;
 }
 
 .lock-stage.phase-exit .lock-notifs-pill {
 	opacity: 0;
 	transform: translateY(10px);
 	transition:
-		opacity 140ms ease-in 0ms,
-		transform 160ms ease-in 0ms;
+		opacity calc(140ms * var(--shell-anim-scale)) ease-in 0ms,
+		transform calc(160ms * var(--shell-anim-scale)) ease-in 0ms;
 }
 
 .lock-stage.phase-exit .lock-bottombar {
 	opacity: 0;
 	transform: translateY(12px);
 	transition:
-		opacity 160ms ease-in 0ms,
-		transform 180ms ease-in 0ms;
+		opacity calc(160ms * var(--shell-anim-scale)) ease-in 0ms,
+		transform calc(180ms * var(--shell-anim-scale)) ease-in 0ms;
 }
 
 /* ==================== WHISPER TOP CHROME ==================== */
@@ -243,9 +243,9 @@ button.lock-circle-btn {
 	color: rgba(255, 255, 255, 0.92);
 	box-shadow: 0 6px 20px rgba(0, 0, 0, 0.24);
 	transition:
-		background-color 140ms ease,
-		border-color 140ms ease,
-		transform 100ms cubic-bezier(0.2, 0, 0, 1);
+		background-color var(--shell-dur-fast) ease,
+		border-color var(--shell-dur-fast) ease,
+		transform var(--shell-dur-micro) cubic-bezier(0.2, 0, 0, 1);
 }
 
 button.lock-circle-btn:hover,
@@ -263,7 +263,7 @@ button.lock-preview-chip {
 	background-color: color-mix(in srgb, var(--shell-primary) 38%, rgba(14, 16, 22, 0.45));
 	border-color: color-mix(in srgb, var(--shell-secondary) 52%, transparent);
 	color: #ffffff;
-	transition: background-color 130ms ease;
+	transition: background-color var(--shell-dur-fast) ease;
 }
 
 button.lock-preview-chip:hover {
@@ -352,7 +352,7 @@ button.lock-status-btn {
 	border: 1px solid transparent;
 	box-shadow: none;
 	color: inherit;
-	transition: background-color 120ms ease;
+	transition: background-color var(--shell-dur-fast) ease;
 }
 
 button.lock-fprint-btn:hover,
@@ -380,9 +380,9 @@ button.lock-status-btn:hover {
 		0 14px 36px rgba(0, 0, 0, 0.36),
 		inset 0 1px 0 rgba(255, 255, 255, 0.14);
 	transition:
-		border-color 150ms ease,
-		background-color 150ms ease,
-		box-shadow 150ms ease;
+		border-color var(--shell-dur-fast) ease,
+		background-color var(--shell-dur-fast) ease,
+		box-shadow var(--shell-dur-fast) ease;
 }
 
 .lock-auth-bar:focus-within {
@@ -451,8 +451,8 @@ button.lock-util-btn {
 	box-shadow: none;
 	color: rgba(255, 255, 255, 0.78);
 	transition:
-		background-color 130ms ease,
-		color 130ms ease;
+		background-color var(--shell-dur-fast) ease,
+		color var(--shell-dur-fast) ease;
 }
 
 button.lock-util-btn:hover {
@@ -481,8 +481,8 @@ button.lock-submit-seg {
 	box-shadow: none;
 	color: var(--shell-on-secondary);
 	transition:
-		background-color 130ms ease,
-		opacity 130ms ease;
+		background-color var(--shell-dur-fast) ease,
+		opacity var(--shell-dur-fast) ease;
 }
 
 button.lock-submit-seg:hover {
@@ -530,8 +530,8 @@ button.lock-media-btn {
 	border: none;
 	color: #ffffff;
 	transition:
-		background-color 120ms ease,
-		transform 95ms cubic-bezier(0.2, 0, 0, 1);
+		background-color var(--shell-dur-fast) ease,
+		transform var(--shell-dur-micro) cubic-bezier(0.2, 0, 0, 1);
 }
 
 button.lock-media-btn:hover {
@@ -581,9 +581,9 @@ button.lock-power-btn {
 	font-size: var(--shell-text-sm);
 	font-weight: 600;
 	transition:
-		background-color 120ms ease,
-		border-color 120ms ease,
-		transform 95ms cubic-bezier(0.2, 0, 0, 1);
+		background-color var(--shell-dur-fast) ease,
+		border-color var(--shell-dur-fast) ease,
+		transform var(--shell-dur-micro) cubic-bezier(0.2, 0, 0, 1);
 }
 
 button.lock-power-btn:hover {
@@ -623,8 +623,8 @@ button.lock-kbd-btn {
 	border: 1px solid rgba(255, 255, 255, 0.14);
 	color: #ffffff;
 	transition:
-		background-color 120ms ease,
-		border-color 120ms ease;
+		background-color var(--shell-dur-fast) ease,
+		border-color var(--shell-dur-fast) ease;
 }
 
 button.lock-kbd-btn:hover,

@@ -14,6 +14,7 @@
 	import type { CompositorContract, OutputInfo, OutputMode, OutputTransform } from './deps.types.ts';
 	import type { InputModeContract } from './deps.types.ts';
 	import type { NightLightContract, NightLightScheduleMode } from './deps.types.ts';
+	import { scaleDuration } from '#gtk';
 	import { hasBinary } from '#host';
 	import type { ModuleContext, PresentationMode } from '#host/types';
 	import {
@@ -925,50 +926,48 @@
 							<revealer
 								reveal-child={nightLight.enabled && nightLightExpanded}
 								transition-type="slide-down"
-								transition-duration={160}
+								transition-duration={scaleDuration(170)}
 							>
-								{#if nightLight.enabled && nightLightExpanded}
-									<box class="disp-nl-reveal" orientation="vertical" spacing={8}>
-										{#if nightLight.hdrConflict}
-											<box class="disp-hdr-conflict" spacing={7} valign="center" accessible-role="status">
-												<MatIcon name="warning" size={14} class="shell-warn-icon" />
-												<label xalign={0} hexpand wrap class="shell-pop-sub">
-													HDR display active — gamma warmth may be limited.
-												</label>
-											</box>
-										{/if}
-
-										<box spacing={8} valign="center">
-											<MatIcon name="wb_incandescent" size={15} class="shell-warn-icon" />
-											<MaterialSlider
-												size="sm"
-												label="Night Light color temperature in Kelvin"
-												valueText={`${nightLight.kelvin} Kelvin`}
-												min={2500}
-												max={6500}
-												step={100}
-												wheelStep={200}
-												value={nightLight.kelvin}
-												oninput={(k: number) => void nightLight.setKelvin(Math.round(k))}
-											/>
-											<label width-request={44} xalign={1} class="shell-pop-sub shell-num">
-												{nightLight.kelvin}K
+								<box class="disp-nl-reveal" orientation="vertical" spacing={8}>
+									{#if nightLight.hdrConflict}
+										<box class="disp-hdr-conflict" spacing={7} valign="center" accessible-role="status">
+											<MatIcon name="warning" size={14} class="shell-warn-icon" />
+											<label xalign={0} hexpand wrap class="shell-pop-sub">
+												HDR display active — gamma warmth may be limited.
 											</label>
 										</box>
+									{/if}
 
-										<SegmentedControl
-											label="Night Light schedule mode"
-											options={SCHEDULE_OPTIONS}
-											value={nightLight.scheduleMode}
-											onchange={(mode: NightLightScheduleMode) =>
-												void nightLight.setSchedule?.({
-													mode,
-													dayKelvin: nightLight.dayKelvin,
-													nightKelvin: nightLight.nightKelvin
-												})}
+									<box spacing={8} valign="center">
+										<MatIcon name="wb_incandescent" size={15} class="shell-warn-icon" />
+										<MaterialSlider
+											size="sm"
+											label="Night Light color temperature in Kelvin"
+											valueText={`${nightLight.kelvin} Kelvin`}
+											min={2500}
+											max={6500}
+											step={100}
+											wheelStep={200}
+											value={nightLight.kelvin}
+											oninput={(k: number) => void nightLight.setKelvin(Math.round(k))}
 										/>
+										<label width-request={44} xalign={1} class="shell-pop-sub shell-num">
+											{nightLight.kelvin}K
+										</label>
 									</box>
-								{/if}
+
+									<SegmentedControl
+										label="Night Light schedule mode"
+										options={SCHEDULE_OPTIONS}
+										value={nightLight.scheduleMode}
+										onchange={(mode: NightLightScheduleMode) =>
+											void nightLight.setSchedule?.({
+												mode,
+												dayKelvin: nightLight.dayKelvin,
+												nightKelvin: nightLight.nightKelvin
+											})}
+									/>
+								</box>
 							</revealer>
 						</box>
 					{/if}

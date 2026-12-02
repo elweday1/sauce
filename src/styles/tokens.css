@@ -159,6 +159,9 @@
 
 	/* === Motion Scale (zeroed by .reduce-motion / prefers-reduced-motion) === */
 	--shell-anim-scale: 1;
+	--shell-dur-micro: calc(95ms * var(--shell-anim-scale));
 	--shell-dur-fast: calc(130ms * var(--shell-anim-scale));
 	--shell-dur-med: calc(200ms * var(--shell-anim-scale));
+	--shell-dur-slow: calc(280ms * var(--shell-anim-scale));
+	--shell-dur-exit: calc(135ms * var(--shell-anim-scale));
 }

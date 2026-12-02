@@ -23,6 +23,7 @@
 		isReducedMotion,
 		MonitorQuery,
 		rovingTabIndex,
+		scaleDuration,
 		setup,
 		shortcut,
 		SignalScope,
@@ -164,7 +165,7 @@
 
 	function scheduleBarUnmount(monitorKey: string): void {
 		cancelUnmountTimer(monitorKey);
-		const delay = isReducedMotion() ? 0 : 230;
+		const delay = scaleDuration(230);
 		const finish = () => {
 			unmountTimers.delete(monitorKey);
 			mountedByMonitor = { ...mountedByMonitor, [monitorKey]: false };
@@ -1409,7 +1410,7 @@
 			<revealer
 				class="bar-revealer"
 				transition-type={barRevealTransition}
-				transition-duration={isReducedMotion() ? 0 : 210}
+				transition-duration={scaleDuration(210)}
 				reveal-child={isBarRevealerOpen}
 			>
 			<centerbox

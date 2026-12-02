@@ -886,12 +886,23 @@ export async function bootShellHost(options: BootShellOptions): Promise<void> {
 
 	const unsubSettingChanged = host.on('host:setting-changed', (ev) => {
 		if (ev.moduleId === 'theme') {
-			if (ev.key === 'reduceMotion' || ev.key === 'reduceTransparency' || ev.key === 'highContrast') {
+			if (
+				ev.key === 'reduceMotion' ||
+				ev.key === 'animationScale' ||
+				ev.key === 'reduceTransparency' ||
+				ev.key === 'highContrast'
+			) {
 				try {
 					const store = getA11yStore();
+					const cfgScale =
+						typeof host.config.theme.animationScale === 'number' &&
+						Number.isFinite(host.config.theme.animationScale)
+							? Math.max(0, Math.min(5, host.config.theme.animationScale))
+							: store.current.animationSpeed;
 					const nextState = {
 						...store.current,
-						reduceMotion: host.config.theme.reduceMotion,
+						reduceMotion: host.config.theme.reduceMotion || cfgScale <= 0,
+						animationSpeed: host.config.theme.reduceMotion ? 0 : cfgScale,
 						reduceTransparency: host.config.theme.reduceTransparency,
 						highContrast: host.config.theme.highContrast
 					};
@@ -926,7 +937,22 @@ export async function bootShellHost(options: BootShellOptions): Promise<void> {
 	let readyNotified = false;
 	const unsubStarted = host.on('host:started', () => {
 		try {
-			applyPersistedA11yOnStartup({ baseFontSizePx: host.config.theme.fontSize });
+			const persisted = applyPersistedA11yOnStartup({ baseFontSizePx: host.config.theme.fontSize });
+			const cfgTheme = host.config.theme;
+			const cfgScale =
+				typeof cfgTheme.animationScale === 'number' && Number.isFinite(cfgTheme.animationScale)
+					? Math.max(0, Math.min(5, cfgTheme.animationScale))
+					: 1;
+			if (
+				(cfgTheme.reduceMotion && !persisted.reduceMotion) ||
+				(Math.abs(cfgScale - 1) > 0.01 && Math.abs(persisted.animationSpeed - 1) <= 0.01)
+			) {
+				applyA11yGlobally({
+					...persisted,
+					reduceMotion: persisted.reduceMotion || cfgTheme.reduceMotion || cfgScale <= 0,
+					animationSpeed: cfgTheme.reduceMotion ? 0 : cfgScale
+				});
+			}
 		} catch (err) {
 			console.warn('[shell] Failed to apply persisted A11y settings on startup:', err);
 		}

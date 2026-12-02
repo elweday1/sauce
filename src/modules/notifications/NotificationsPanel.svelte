@@ -14,6 +14,7 @@
 		copyToClipboard,
 		getGI,
 		nativeDragSource,
+		scaleDuration,
 		setup,
 		swipeToDismiss
 	} from '#gtk';
@@ -76,6 +77,9 @@
 	let searchQuery = $state('');
 	let groupLimit = $state(24);
 	let expandedGroups = $state<Record<string, boolean>>({});
+	let mountedGroups = $state<Record<string, boolean>>({});
+	const expandGroupTimers = new Map<string, ReturnType<typeof setTimeout>>();
+	const collapseGroupTimers = new Map<string, ReturnType<typeof setTimeout>>();
 	let expandedMsgs = $state<Record<string, boolean>>({});
 	let replyDrafts = $state<Record<string, string>>({});
 	let dndMenu: ContextMenuApi | null = null;
@@ -142,7 +146,24 @@
 				}
 				expandedGroups = next;
 			}
+			const mountedKeys = Object.keys(mountedGroups);
+			if (mountedKeys.some((k) => !liveGroupKeys.has(k))) {
+				const next: Record<string, boolean> = {};
+				for (const k of mountedKeys) {
+					if (liveGroupKeys.has(k)) next[k] = mountedGroups[k];
+				}
+				mountedGroups = next;
+			}
 		});
+	});
+
+	$effect(() => {
+		return () => {
+			for (const t of expandGroupTimers.values()) clearTimeout(t);
+			expandGroupTimers.clear();
+			for (const t of collapseGroupTimers.values()) clearTimeout(t);
+			collapseGroupTimers.clear();
+		};
 	});
 	const activeFocusMeta = $derived(getFocusModeMeta(focusMode));
 	const dndRemainingText = $derived(formatRemainingMs(dndUntilMs));
@@ -241,7 +262,49 @@
 	}
 
 	function toggleGroup(key: string): void {
-		expandedGroups = { ...expandedGroups, [key]: !expandedGroups[key] };
+		const pendingExpand = expandGroupTimers.get(key);
+		if (pendingExpand) {
+			clearTimeout(pendingExpand);
+			expandGroupTimers.delete(key);
+		}
+		const pendingCollapse = collapseGroupTimers.get(key);
+		if (pendingCollapse) {
+			clearTimeout(pendingCollapse);
+			collapseGroupTimers.delete(key);
+		}
+		const isOpen = Boolean(expandedGroups[key]) || Boolean(pendingExpand);
+		const animMs = scaleDuration(190);
+		if (!isOpen) {
+			mountedGroups = { ...mountedGroups, [key]: true };
+			if (animMs <= 0) {
+				expandedGroups = { ...expandedGroups, [key]: true };
+			} else {
+				const t = setTimeout(() => {
+					expandGroupTimers.delete(key);
+					if (mountedGroups[key]) {
+						expandedGroups = { ...expandedGroups, [key]: true };
+					}
+				}, 16);
+				expandGroupTimers.set(key, t);
+			}
+		} else {
+			expandedGroups = { ...expandedGroups, [key]: false };
+			if (animMs <= 0) {
+				const next = { ...mountedGroups };
+				delete next[key];
+				mountedGroups = next;
+			} else {
+				const t = setTimeout(() => {
+					collapseGroupTimers.delete(key);
+					if (!expandedGroups[key]) {
+						const next = { ...mountedGroups };
+						delete next[key];
+						mountedGroups = next;
+					}
+				}, animMs + 25);
+				collapseGroupTimers.set(key, t);
+			}
+		}
 	}
 
 	function toggleMsg(id: string): void {
@@ -649,7 +712,7 @@
 >
 	<stack
 		transition-type="slide-left-right"
-		transition-duration={200}
+		transition-duration={scaleDuration(200)}
 		vhomogeneous={false}
 		hhomogeneous={true}
 		visible-child-name={page}
@@ -873,7 +936,7 @@
 									<revealer
 										reveal-child={!isGroupExpanded}
 										transition-type="slide-up"
-										transition-duration={180}
+										transition-duration={scaleDuration(180)}
 									>
 										<button
 											class="np-stack-peek-btn"
@@ -890,29 +953,35 @@
 										</button>
 									</revealer>
 
-									{#if isGroupExpanded}
-										<box orientation="vertical" spacing={2} margin-top={2}>
-											{#each group.items.slice(1) as item, idx (item.id)}
-												{@render historyCard(
-													item,
-													group,
-													idx === group.items.length - 2 ? 'group-last' : 'group-mid',
-													false,
-													true
-												)}
-											{/each}
-											<box halign="end" margin-top={2}>
-												<button
-													class="notif-action-btn muted"
-													focusable
-													aria-label={`Clear all ${group.count} notifications from ${group.appName}`}
-													onclick={() => clearGroup(group)}
-												>
-													Clear all {group.count} from {truncate(group.appName, 14)}
-												</button>
+									<revealer
+										reveal-child={isGroupExpanded}
+										transition-type="slide-down"
+										transition-duration={scaleDuration(190)}
+									>
+										{#if mountedGroups[group.key]}
+											<box orientation="vertical" spacing={2} margin-top={2}>
+												{#each group.items.slice(1) as item, idx (item.id)}
+													{@render historyCard(
+														item,
+														group,
+														idx === group.items.length - 2 ? 'group-last' : 'group-mid',
+														false,
+														true
+													)}
+												{/each}
+												<box halign="end" margin-top={2}>
+													<button
+														class="notif-action-btn muted"
+														focusable
+														aria-label={`Clear all ${group.count} notifications from ${group.appName}`}
+														onclick={() => clearGroup(group)}
+													>
+														Clear all {group.count} from {truncate(group.appName, 14)}
+													</button>
+												</box>
 											</box>
-										</box>
-									{/if}
+										{/if}
+									</revealer>
 								{/if}
 							</box>
 						{/each}

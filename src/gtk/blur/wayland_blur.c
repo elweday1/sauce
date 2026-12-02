@@ -409,15 +409,24 @@ static gboolean on_display_class_idle(gpointer user_data) {
     gboolean missing = compositor_blur_missing(st);
     gboolean has_alpha = st->alpha_manager != NULL;
     GListModel *toplevels = gtk_window_get_toplevels();
-    if (!toplevels) return G_SOURCE_REMOVE;
-    guint n = g_list_model_get_n_items(toplevels);
-    for (guint i = 0; i < n; i++) {
-        gpointer item = g_list_model_get_item(toplevels, i);
-        if (GTK_IS_WINDOW(item) && gtk_widget_get_display(GTK_WIDGET(item)) == st->gdk_display) {
-            sync_window_fallback_class(GTK_WIDGET(item), missing);
-            sync_window_alpha_class(GTK_WIDGET(item), has_alpha);
+    if (toplevels) {
+        guint n = g_list_model_get_n_items(toplevels);
+        for (guint i = 0; i < n; i++) {
+            gpointer item = g_list_model_get_item(toplevels, i);
+            if (GTK_IS_WINDOW(item) && gtk_widget_get_display(GTK_WIDGET(item)) == st->gdk_display) {
+                sync_window_fallback_class(GTK_WIDGET(item), missing);
+                sync_window_alpha_class(GTK_WIDGET(item), has_alpha);
+            }
+            if (item) g_object_unref(item);
         }
-        if (item) g_object_unref(item);
+    }
+    if (st->surfaces) {
+        for (guint i = 0; i < st->surfaces->len; i++) {
+            BlurSurfaceState *bs = (BlurSurfaceState *)g_ptr_array_index(st->surfaces, i);
+            if (bs && bs->widget && GTK_IS_POPOVER(bs->widget)) {
+                sync_window_alpha_class(bs->widget, has_alpha);
+            }
+        }
     }
     return G_SOURCE_REMOVE;
 }
@@ -1259,8 +1268,13 @@ static void sync_surface_alpha(BlurSurfaceState *bs) {
     BlurDisplayState *dst = bs->display_state;
     if (!dst || !dst->alpha_manager) return;
 
-    if (!bs->alpha_driver && GTK_IS_WINDOW(bs->widget)) {
-        GtkWidget *root = gtk_window_get_child(GTK_WINDOW(bs->widget));
+    if (!bs->alpha_driver) {
+        GtkWidget *root = NULL;
+        if (GTK_IS_WINDOW(bs->widget)) {
+            root = gtk_window_get_child(GTK_WINDOW(bs->widget));
+        } else if (GTK_IS_POPOVER(bs->widget)) {
+            root = gtk_popover_get_child(GTK_POPOVER(bs->widget));
+        }
         GtkWidget *found = find_alpha_driver_recursive(root, 0);
         if (found) {
             bs->alpha_driver = found;
@@ -1498,16 +1512,14 @@ static gboolean on_widget_map_emission(GSignalInvocationHint *ihint,
     (void)data;
     if (n_param_values >= 1 && G_VALUE_HOLDS_OBJECT(&param_values[0])) {
         GObject *obj = g_value_get_object(&param_values[0]);
-        if (GTK_IS_WINDOW(obj)) {
+        if (GTK_IS_WINDOW(obj) || GTK_IS_POPOVER(obj)) {
             BlurDisplayState *st = get_blur_display_state(gtk_widget_get_display(GTK_WIDGET(obj)));
-            if (compositor_blur_missing(st)) {
+            if (GTK_IS_WINDOW(obj) && compositor_blur_missing(st)) {
                 sync_window_fallback_class(GTK_WIDGET(obj), TRUE);
             }
             if (st && st->alpha_manager) {
                 sync_window_alpha_class(GTK_WIDGET(obj), TRUE);
             }
-        }
-        if (GTK_IS_WINDOW(obj) || GTK_IS_POPOVER(obj)) {
             if (!g_object_get_data(obj, "svelte-gjs-blur-after-hooked")) {
                 g_object_set_data(obj, "svelte-gjs-blur-after-hooked", GINT_TO_POINTER(1));
                 g_signal_connect_after(obj, "map", G_CALLBACK(on_widget_mapped_after), NULL);

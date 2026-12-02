@@ -17,8 +17,11 @@
 window.reduce-motion,
 .reduce-motion {
 	--shell-anim-scale: 0;
+	--shell-dur-micro: 0ms;
 	--shell-dur-fast: 0ms;
 	--shell-dur-med: 0ms;
+	--shell-dur-slow: 0ms;
+	--shell-dur-exit: 0ms;
 }
 
 window.reduce-motion *,
@@ -63,6 +66,7 @@ window.reduce-motion .np-tail-slot,
 window.reduce-motion .np-overflow-pill,
 window.reduce-motion .np-group-slot.np-enter,
 window.reduce-motion .np-overflow-pill.np-enter,
+window.reduce-motion .shell-toast.shell-toast-enter,
 window.reduce-motion button:active,
 .reduce-motion button:active {
 	transform: none;
@@ -72,8 +76,11 @@ window.reduce-motion button:active,
 @media (prefers-reduced-motion: reduce) {
 	:root {
 		--shell-anim-scale: 0;
+		--shell-dur-micro: 0ms;
 		--shell-dur-fast: 0ms;
 		--shell-dur-med: 0ms;
+		--shell-dur-slow: 0ms;
+		--shell-dur-exit: 0ms;
 	}
 
 	* {
@@ -104,6 +111,7 @@ window.reduce-motion button:active,
 	.np-overflow-pill,
 	.np-group-slot.np-enter,
 	.np-overflow-pill.np-enter,
+	.shell-toast.shell-toast-enter,
 	button:active {
 		transform: none;
 		transition-duration: 0ms;

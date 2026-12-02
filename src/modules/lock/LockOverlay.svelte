@@ -9,7 +9,16 @@
 	 * - Wide, uncluttered pill password input with external circular Eye & Unlock buttons to the right.
 	 * - Uses `createSessionLock()` (`ext-session-lock-v1`), `shell-pam`, `fprintd`, OSK, and A11y panel.
 	 */
-	import { announce, focusTrap, getGI, isReducedMotion, setup, shortcut, SignalScope } from '#gtk';
+	import {
+		announce,
+		focusTrap,
+		getGI,
+		isReducedMotion,
+		scaleDuration,
+		setup,
+		shortcut,
+		SignalScope
+	} from '#gtk';
 	import type { ModuleContext } from '#host';
 	import {
 		A11yQuickPanel,
@@ -352,7 +361,11 @@
 					return;
 				}
 
-				const DURATION_MS = 340;
+				const DURATION_MS = scaleDuration(340);
+				if (DURATION_MS <= 0) {
+					finishInstant();
+					return;
+				}
 				let phaseStep = 0;
 				let startUs = 0;
 				stage.queue_draw?.();

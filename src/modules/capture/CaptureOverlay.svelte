@@ -11,6 +11,7 @@
 		focusTrap,
 		getGI,
 		isReducedMotion,
+		scaleDuration,
 		MonitorQuery,
 		nativeDragSource,
 		setup,
@@ -540,7 +541,13 @@
 				dockExiting = false;
 				dockMounted = true;
 			} else if (dockMounted) {
-				if (isReducedMotion() || captureEngine.countdownRemaining > 0 || captureEngine.recording) {
+				const exitMs = scaleDuration(115);
+				if (
+					isReducedMotion() ||
+					exitMs <= 0 ||
+					captureEngine.countdownRemaining > 0 ||
+					captureEngine.recording
+				) {
 					if (dockExitTimer !== null) {
 						clearTimeout(dockExitTimer);
 						dockExitTimer = null;
@@ -556,7 +563,7 @@
 								dockExiting = false;
 								dockMounted = false;
 							}
-						}, 115);
+						}, exitMs);
 					}
 				}
 			}
@@ -574,7 +581,8 @@
 				thumbExiting = false;
 				renderedThumb = next;
 			} else if (renderedThumb) {
-				if (isReducedMotion()) {
+				const exitMs = scaleDuration(145);
+				if (isReducedMotion() || exitMs <= 0) {
 					if (thumbExitTimer !== null) {
 						clearTimeout(thumbExitTimer);
 						thumbExitTimer = null;
@@ -590,7 +598,7 @@
 								thumbExiting = false;
 								renderedThumb = null;
 							}
-						}, 145);
+						}, exitMs);
 					}
 				}
 			}

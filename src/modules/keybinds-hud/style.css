@@ -11,7 +11,7 @@ button.kh-scrim {
 	border-radius: 0;
 	box-shadow: none;
 	opacity: 0;
-	transition: opacity 180ms cubic-bezier(0.2, 0, 0, 1);
+	transition: opacity calc(180ms * var(--shell-anim-scale)) cubic-bezier(0.2, 0, 0, 1);
 }
 
 button.kh-scrim.entered {
@@ -20,7 +20,7 @@ button.kh-scrim.entered {
 
 button.kh-scrim.exiting {
 	opacity: 0;
-	transition: opacity 130ms cubic-bezier(0.4, 0, 1, 1);
+	transition: opacity calc(130ms * var(--shell-anim-scale)) cubic-bezier(0.4, 0, 1, 1);
 }
 
 .kh-dialog {
@@ -34,8 +34,8 @@ button.kh-scrim.exiting {
 	opacity: 0;
 	transform: translateY(10px) scale(0.96);
 	transition:
-		opacity 180ms cubic-bezier(0.2, 0, 0, 1),
-		transform 240ms cubic-bezier(0.16, 1, 0.3, 1);
+		opacity calc(180ms * var(--shell-anim-scale)) cubic-bezier(0.2, 0, 0, 1),
+		transform calc(240ms * var(--shell-anim-scale)) cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .kh-dialog.entered {
@@ -47,7 +47,7 @@ button.kh-scrim.exiting {
 .kh-dialog.exiting {
 	opacity: 0;
 	transform: translateY(0) scale(1);
-	transition: opacity 125ms cubic-bezier(0.4, 0, 1, 1);
+	transition: opacity calc(125ms * var(--shell-anim-scale)) cubic-bezier(0.4, 0, 1, 1);
 }
 
 .reduce-motion button.kh-scrim,

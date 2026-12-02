@@ -24,7 +24,7 @@ button.pm-backdrop:active {
 	padding: 0;
 	margin: 0;
 	opacity: 0;
-	transition: opacity 180ms cubic-bezier(0.2, 0, 0, 1);
+	transition: opacity calc(180ms * var(--shell-anim-scale)) cubic-bezier(0.2, 0, 0, 1);
 }
 
 button.pm-backdrop.entered {
@@ -33,7 +33,7 @@ button.pm-backdrop.entered {
 
 button.pm-backdrop.exiting {
 	opacity: 0;
-	transition: opacity 130ms cubic-bezier(0.4, 0, 1, 1);
+	transition: opacity calc(130ms * var(--shell-anim-scale)) cubic-bezier(0.4, 0, 1, 1);
 }
 
 .pm-dialog {
@@ -46,8 +46,8 @@ button.pm-backdrop.exiting {
 	opacity: 0;
 	transform: translateY(10px) scale(0.96);
 	transition:
-		opacity 180ms cubic-bezier(0.2, 0, 0, 1),
-		transform 240ms cubic-bezier(0.16, 1, 0.3, 1);
+		opacity calc(180ms * var(--shell-anim-scale)) cubic-bezier(0.2, 0, 0, 1),
+		transform calc(240ms * var(--shell-anim-scale)) cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .pm-dialog.entered {
@@ -59,7 +59,7 @@ button.pm-backdrop.exiting {
 .pm-dialog.exiting {
 	opacity: 0;
 	transform: translateY(0) scale(1);
-	transition: opacity 125ms cubic-bezier(0.4, 0, 1, 1);
+	transition: opacity calc(125ms * var(--shell-anim-scale)) cubic-bezier(0.4, 0, 1, 1);
 }
 
 .reduce-motion button.pm-backdrop,
@@ -96,7 +96,7 @@ button.pm-card {
 		background-color var(--shell-dur-fast) ease,
 		border-color var(--shell-dur-fast) ease,
 		color var(--shell-dur-fast) ease,
-		transform 95ms cubic-bezier(0.2, 0, 0, 1);
+		transform var(--shell-dur-micro) cubic-bezier(0.2, 0, 0, 1);
 }
 
 button.pm-card:hover {
@@ -168,9 +168,9 @@ button.pm-confirm-cancel {
 	font-size: var(--shell-text-sm);
 	font-weight: 600;
 	transition:
-		background-color 120ms ease,
-		border-color 120ms ease,
-		transform 95ms cubic-bezier(0.2, 0, 0, 1);
+		background-color var(--shell-dur-fast) ease,
+		border-color var(--shell-dur-fast) ease,
+		transform var(--shell-dur-micro) cubic-bezier(0.2, 0, 0, 1);
 }
 
 button.pm-confirm-cancel:hover {
@@ -193,7 +193,7 @@ button.pm-confirm-go {
 	color: var(--shell-on-secondary);
 	font-size: var(--shell-text-sm);
 	font-weight: 700;
-	transition: opacity 120ms ease, transform 95ms cubic-bezier(0.2, 0, 0, 1);
+	transition: opacity var(--shell-dur-fast) ease, transform var(--shell-dur-micro) cubic-bezier(0.2, 0, 0, 1);
 }
 
 button.pm-confirm-go:hover {

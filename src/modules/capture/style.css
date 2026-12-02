@@ -64,19 +64,19 @@ window.shell-capture-window {
 	background-image: var(--shell-modal-sheen);
 	border: 1px solid var(--shell-border-strong);
 	box-shadow: 0 8px 22px rgba(0, 0, 0, 0.42), inset 0 1px 0 var(--shell-tint-3);
-	animation: cap-dock-enter 105ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+	animation: cap-dock-enter calc(105ms * var(--shell-anim-scale)) cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
 .cap-dock.exiting {
-	animation: cap-dock-exit 110ms cubic-bezier(0.4, 0, 1, 1) forwards;
+	animation: cap-dock-exit calc(110ms * var(--shell-anim-scale)) cubic-bezier(0.4, 0, 1, 1) forwards;
 }
 
 .cap-thumb-card {
-	animation: cap-thumb-enter 160ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+	animation: cap-thumb-enter calc(160ms * var(--shell-anim-scale)) cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
 .cap-thumb-card.exiting {
-	animation: cap-thumb-exit 140ms cubic-bezier(0.4, 0, 1, 1) forwards;
+	animation: cap-thumb-exit calc(140ms * var(--shell-anim-scale)) cubic-bezier(0.4, 0, 1, 1) forwards;
 }
 
 .reduce-motion .cap-dock,
@@ -182,9 +182,9 @@ button.cap-delay-btn {
 	font-size: var(--shell-text-sm);
 	font-weight: 600;
 	transition:
-		background-color 140ms cubic-bezier(0.2, 0, 0, 1),
-		color 140ms ease,
-		border-color 140ms ease;
+		background-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
+		color var(--shell-dur-fast) ease,
+		border-color var(--shell-dur-fast) ease;
 }
 
 button.cap-delay-btn {
@@ -215,10 +215,10 @@ button.cap-tool-btn {
 	border: 1px solid var(--shell-tint-2);
 	color: var(--shell-fg-muted);
 	transition:
-		background-color 140ms ease,
-		border-color 140ms ease,
-		color 140ms ease,
-		transform 95ms cubic-bezier(0.2, 0, 0, 1);
+		background-color var(--shell-dur-fast) ease,
+		border-color var(--shell-dur-fast) ease,
+		color var(--shell-dur-fast) ease,
+		transform var(--shell-dur-micro) cubic-bezier(0.2, 0, 0, 1);
 }
 
 button.cap-tool-btn:hover {
@@ -246,7 +246,7 @@ button.cap-pill-opt {
 	color: var(--shell-fg-muted);
 	font-size: var(--shell-text-sm);
 	font-weight: 600;
-	transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+	transition: background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease, color var(--shell-dur-fast) ease;
 }
 
 button.cap-pill-opt:hover {
@@ -271,9 +271,9 @@ button.cap-go-btn {
 	font-size: var(--shell-text-md);
 	font-weight: 700;
 	transition:
-		background-color 140ms ease,
-		color 140ms ease,
-		transform 95ms cubic-bezier(0.2, 0, 0, 1);
+		background-color var(--shell-dur-fast) ease,
+		color var(--shell-dur-fast) ease,
+		transform var(--shell-dur-micro) cubic-bezier(0.2, 0, 0, 1);
 }
 
 button.cap-go-btn:hover {
@@ -306,9 +306,9 @@ button.cap-close-btn {
 	border: 1px solid transparent;
 	color: var(--shell-fg-muted);
 	transition:
-		background-color 140ms ease,
-		color 140ms ease,
-		transform 95ms cubic-bezier(0.2, 0, 0, 1);
+		background-color var(--shell-dur-fast) ease,
+		color var(--shell-dur-fast) ease,
+		transform var(--shell-dur-micro) cubic-bezier(0.2, 0, 0, 1);
 }
 
 button.cap-close-btn:hover {
@@ -406,7 +406,6 @@ button.cap-rec-pill {
 	background-image: var(--shell-modal-sheen);
 	border: 1px solid var(--shell-border-strong);
 	box-shadow: var(--shell-shadow-modal);
-	animation: cap-dock-enter 160ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
 .cap-thumb-drag-frame {
@@ -422,7 +421,7 @@ button.cap-thumb-act {
 	background-image: none;
 	border: 1px solid var(--shell-border);
 	color: var(--shell-fg);
-	transition: background-color 120ms ease, border-color 120ms ease;
+	transition: background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease;
 }
 
 button.cap-thumb-act:hover {

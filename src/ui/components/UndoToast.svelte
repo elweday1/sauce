@@ -8,6 +8,7 @@
 	 * - Escape key dismissal + explicit accessible dismiss button (`aria-label="Dismiss"`).
 	 */
 	import {
+		animateMount,
 		announce,
 		getGI,
 		setup,
@@ -120,6 +121,7 @@
 
 <box
 	{@attach attachToast}
+	{@attach animateMount({ fromClass: 'shell-toast-enter', once: true, stiffness: 360, damping: 28 })}
 	{@attach swipeToDismiss({
 		direction: 'both',
 		threshold: 72,

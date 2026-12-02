@@ -7,7 +7,7 @@
 	 * - Exposes `aria-label` and `aria-valuenow` reflecting entered character count.
 	 */
 	import Cairo from 'cairo';
-	import { createWidgetAnimator, isReducedMotion, setup } from '#gtk';
+	import { createWidgetAnimator, isReducedMotion, scaleSpringDt, setup } from '#gtk';
 	import { sampleWidgetPalette, type Rgb01 } from '../lib/cairo-colors.ts';
 
 	let {
@@ -48,11 +48,12 @@
 				}
 				return false;
 			}
+			const sdt = scaleSpringDt(dt);
 			let moving = false;
 			for (let i = 0; i < scales.length; i++) {
 				const f = -320 * (scales[i] - 1) - 22 * vels[i];
-				vels[i] += f * dt;
-				scales[i] += vels[i] * dt;
+				vels[i] += f * sdt;
+				scales[i] += vels[i] * sdt;
 				if (Math.abs(scales[i] - 1) > 0.008 || Math.abs(vels[i]) > 0.02) {
 					moving = true;
 				} else {

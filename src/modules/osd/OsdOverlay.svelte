@@ -9,7 +9,16 @@
 	 * - Announces live changes to Orca / AT-SPI2 via `announce(widget, text, 'medium')`.
 	 */
 	import { untrack } from 'svelte';
-	import { announce, blurTarget, getGI, isReducedMotion, liquidMeterBar, setup, SignalScope } from '#gtk';
+	import {
+		announce,
+		blurTarget,
+		getGI,
+		isReducedMotion,
+		liquidMeterBar,
+		scaleDuration,
+		setup,
+		SignalScope
+	} from '#gtk';
 	import type { ModuleContext } from '#host';
 	import { applyA11yToWindow, CoverImage, MatIcon, passthroughInputRegion } from '#ui';
 	import { osdStore } from './state.svelte.ts';
@@ -58,7 +67,8 @@
 					revealOpen = true;
 				}
 			} else if (mounted) {
-				if (isReducedMotion()) {
+				const exitMs = scaleDuration(220);
+				if (isReducedMotion() || exitMs <= 0) {
 					if (exitTimer !== null) {
 						clearTimeout(exitTimer);
 						exitTimer = null;
@@ -76,7 +86,7 @@
 								exiting = false;
 								mounted = false;
 							}
-						}, 220);
+						}, exitMs);
 					}
 				}
 			}
@@ -402,7 +412,7 @@
 		<revealer
 			class="osd-revealer"
 			transition-type="slide-up"
-			transition-duration={isReducedMotion() ? 0 : 210}
+			transition-duration={scaleDuration(210)}
 			reveal-child={revealOpen}
 			valign="end"
 			halign="center"

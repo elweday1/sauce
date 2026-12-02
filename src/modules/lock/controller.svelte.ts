@@ -23,6 +23,7 @@ import {
 	getMonitors,
 	getStateDir,
 	isReducedMotion,
+	scaleDuration,
 	isSessionLockSupported,
 	readFileTextAsync,
 	type SessionLockController
@@ -784,7 +785,8 @@ class LockModuleController {
 
 	closeDemo(): void {
 		if (this.mode !== 'preview' || this.unlocking) return;
-		if (isReducedMotion()) {
+		const exitMs = scaleDuration(250);
+		if (isReducedMotion() || exitMs <= 0) {
 			this.#cleanupLockInstance();
 			return;
 		}
@@ -794,7 +796,7 @@ class LockModuleController {
 			if (this.mode === 'preview') {
 				this.#cleanupLockInstance();
 			}
-		}, 250);
+		}, exitMs);
 	}
 
 	#performUnlock(): void {
@@ -816,12 +818,13 @@ class LockModuleController {
 			}
 			this.#cleanupLockInstance();
 		};
-		if (isReducedMotion()) {
+		const exitMs = scaleDuration(240);
+		if (isReducedMotion() || exitMs <= 0) {
 			finishUnlock();
 			return;
 		}
 		this.unlocking = true;
-		this.#unlockAnimTimer = setTimeout(finishUnlock, 240);
+		this.#unlockAnimTimer = setTimeout(finishUnlock, exitMs);
 	}
 
 	setPasswordBuffer(next: string): void {

@@ -10,7 +10,7 @@
  * 3. Respects `isReducedMotion()` strictly (instant open/close when reduced motion is active).
  */
 
-import { getGI, isReducedMotion, setup, SignalScope } from '#gtk';
+import { easings, getGI, isReducedMotion, scaleDuration, setup, SignalScope } from '#gtk';
 import { applyA11yToWindow } from './a11y-state.ts';
 
 export interface ModalTransitionOptions {
@@ -87,20 +87,25 @@ export function createModalTransition(
 	function animateCompositorAlpha(from: number, to: number, durationMs: number, easeIn: boolean) {
 		stopAlphaTick();
 		if (!alphaDriver || !windowWidget) return;
-		if (durationMs <= 0 || isReducedMotion() || typeof windowWidget.add_tick_callback !== 'function') {
+		const scaledMs = scaleDuration(durationMs);
+		if (scaledMs <= 0 || isReducedMotion() || typeof windowWidget.add_tick_callback !== 'function') {
 			setDriverAlpha(to);
 			return;
 		}
 		const GLib = getGI('GLib', '2.0');
-		const startMs = Date.now();
+		let startUs = 0;
 		setDriverAlpha(from);
-		alphaTickId = windowWidget.add_tick_callback(() => {
+		alphaTickId = windowWidget.add_tick_callback((_w: any, clock: any) => {
 			if (!alphaDriver || !windowWidget) {
 				alphaTickId = null;
 				return GLib?.SOURCE_REMOVE ?? false;
 			}
-			const t = Math.max(0, Math.min(1, (Date.now() - startMs) / durationMs));
-			const eased = easeIn ? t * t * t : 1 - (1 - t) * (1 - t) * (1 - t);
+			const nowUs =
+				clock?.get_frame_time?.() ?? (GLib?.get_monotonic_time?.() ?? performance.now() * 1000);
+			if (startUs === 0) startUs = nowUs;
+			const elapsedMs = Math.max(0, (nowUs - startUs) / 1000);
+			const t = Math.max(0, Math.min(1, elapsedMs / scaledMs));
+			const eased = easeIn ? t * t * t : easings.expressiveStandard(t);
 			setDriverAlpha(from + (to - from) * eased);
 			if (t >= 1) {
 				alphaTickId = null;
@@ -140,7 +145,9 @@ export function createModalTransition(
 				callbacks.setWindowVisible(true);
 				callbacks.setEntered(true);
 				if (alphaDriver) {
-					animateCompositorAlpha(isReducedMotion() ? 1 : currentAlpha, 1, enterDurationMs, false);
+					const remFraction = Math.max(0.2, 1 - currentAlpha);
+					const revEnterMs = Math.max(40, Math.round(enterDurationMs * remFraction));
+					animateCompositorAlpha(isReducedMotion() ? 1 : currentAlpha, 1, revEnterMs, false);
 				}
 				queueMicrotask(() => options.onEntered?.());
 			} else {
@@ -148,7 +155,9 @@ export function createModalTransition(
 				callbacks.setWindowVisible(true);
 			}
 		} else if (callbacks.getWindowVisible()) {
-			if (isReducedMotion()) {
+			const scaledExitMs = scaleDuration(exitDurationMs);
+			const scaledBlurMs = scaleDuration(blurFadeMs);
+			if (isReducedMotion() || scaledExitMs <= 0) {
 				callbacks.setEntered(false);
 				callbacks.setClosing(false);
 				callbacks.setWindowVisible(false);
@@ -158,7 +167,18 @@ export function createModalTransition(
 				callbacks.setClosing(true);
 				if (alphaDriver) {
 					// Smooth GPU-synchronized surface + m3-glass.glsl fade via wp_alpha_modifier_v1
-					animateCompositorAlpha(currentAlpha > 0 ? currentAlpha : 1, 0, exitDurationMs, true);
+					const startA = currentAlpha > 0 ? currentAlpha : 1;
+					const remFraction = Math.max(0.25, startA);
+					const propExitBase = Math.max(35, Math.round(exitDurationMs * remFraction));
+					const propExitScaled = scaleDuration(propExitBase);
+					animateCompositorAlpha(startA, 0, propExitBase, true);
+					closeAnimTimer = setTimeout(() => {
+						closeAnimTimer = null;
+						stopAlphaTick();
+						callbacks.setWindowVisible(false);
+						callbacks.setClosing(false);
+						options.onHidden?.();
+					}, propExitScaled);
 				} else {
 					closeBlurTimer = setTimeout(() => {
 						closeBlurTimer = null;
@@ -169,15 +189,15 @@ export function createModalTransition(
 								// ignore
 							}
 						}
-					}, blurFadeMs);
+					}, scaledBlurMs);
+					closeAnimTimer = setTimeout(() => {
+						closeAnimTimer = null;
+						stopAlphaTick();
+						callbacks.setWindowVisible(false);
+						callbacks.setClosing(false);
+						options.onHidden?.();
+					}, scaledExitMs);
 				}
-				closeAnimTimer = setTimeout(() => {
-					closeAnimTimer = null;
-					stopAlphaTick();
-					callbacks.setWindowVisible(false);
-					callbacks.setClosing(false);
-					options.onHidden?.();
-				}, exitDurationMs);
 			}
 		}
 	}

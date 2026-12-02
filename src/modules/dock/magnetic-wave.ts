@@ -12,6 +12,7 @@ import {
 	getGI,
 	getRefreshRateDt,
 	isReducedMotion,
+	scaleSpringDt,
 	stepSpring,
 	type SpringPhysics,
 	type SpringState
@@ -132,11 +133,11 @@ export class MagneticDockWave {
 		this.ensureTick();
 	}
 
-	triggerBounce(key: string): void {
+	triggerBounce(key: string, strong = false): void {
 		if (this.disposed || isReducedMotion()) return;
 		const item = this.items.get(key);
 		if (!item) return;
-		item.bounce.velocity = -170;
+		item.bounce.velocity = strong ? -265 : -135;
 		this.ensureTick();
 	}
 
@@ -245,11 +246,12 @@ export class MagneticDockWave {
 				return GLib?.SOURCE_REMOVE ?? false;
 			}
 			const nowUs = clock?.get_frame_time?.() ?? 0;
-			const dt =
+			const rawDt =
 				this.lastUs > 0 && nowUs > this.lastUs
 					? Math.min(0.04, Math.max(0.001, (nowUs - this.lastUs) / 1_000_000))
 					: getRefreshRateDt(clock, nowUs, 0.016);
 			this.lastUs = nowUs;
+			const dt = scaleSpringDt(rawDt);
 
 			let anyMoving = false;
 			for (const item of this.items.values()) {

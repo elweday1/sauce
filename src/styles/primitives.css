@@ -134,7 +134,7 @@ scrollbar slider {
 	min-height: 24px;
 	border-radius: 999px;
 	background-color: var(--shell-tint-3);
-	transition: background-color 150ms ease;
+	transition: background-color var(--shell-dur-fast) ease;
 }
 
 scrollbar:hover slider {
@@ -215,7 +215,7 @@ popover.shell-popover calendar > grid > label.day-name {
 popover.shell-popover calendar > grid > label.day-number {
 	border-radius: var(--shell-radius-xs);
 	padding: 5px 4px;
-	transition: background-color 120ms ease;
+	transition: background-color var(--shell-dur-fast) ease;
 }
 
 popover.shell-popover calendar > grid > label.day-number:hover {
@@ -282,7 +282,7 @@ menubutton.shell-pill > button {
 		background-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
 		border-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
 		color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
-		transform 95ms cubic-bezier(0.2, 0, 0, 1);
+		transform var(--shell-dur-micro) cubic-bezier(0.2, 0, 0, 1);
 }
 
 box.shell-pill.icon-only,
@@ -354,7 +354,7 @@ button.shell-micro-btn {
 	transition:
 		background-color var(--shell-dur-fast) ease,
 		color var(--shell-dur-fast) ease,
-		transform 95ms cubic-bezier(0.2, 0, 0, 1);
+		transform var(--shell-dur-micro) cubic-bezier(0.2, 0, 0, 1);
 }
 
 button.shell-micro-btn:hover {
@@ -424,7 +424,7 @@ popover.shell-popover > contents {
 	margin: 7px 14px 20px 14px;
 	transform-origin: 50% 0%;
 	transform: translateY(0px) scale(1);
-	transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+	transition: transform var(--shell-dur-med) cubic-bezier(0.22, 1, 0.36, 1);
 	background-color: var(--shell-surface-popover);
 	background-image: var(--shell-glass-sheen);
 	color: var(--shell-fg);
@@ -436,13 +436,49 @@ popover.shell-popover > contents {
 	font-size: var(--shell-font-size);
 }
 
+popover.shell-popover.pop-from-bottom > contents {
+	transform-origin: 50% 100%;
+}
+
+popover.shell-popover.pop-from-left > contents {
+	transform-origin: 0% 50%;
+}
+
+popover.shell-popover.pop-from-right > contents {
+	transform-origin: 100% 50%;
+}
+
 popover.shell-popover.pop-hidden > contents {
-	transform: translateY(-5px) scale(0.978);
+	transform: translateY(-6px) scale(0.974);
+}
+
+popover.shell-popover.pop-from-bottom.pop-hidden > contents {
+	transform: translateY(6px) scale(0.974);
+}
+
+popover.shell-popover.pop-from-left.pop-hidden > contents {
+	transform: translateX(-6px) scale(0.974);
+}
+
+popover.shell-popover.pop-from-right.pop-hidden > contents {
+	transform: translateX(6px) scale(0.974);
 }
 
 popover.shell-popover.pop-closing > contents {
-	transition: transform 115ms cubic-bezier(0.4, 0, 1, 1);
+	transition: transform var(--shell-dur-exit) cubic-bezier(0.4, 0, 1, 1);
 	transform: translateY(-4px) scale(0.982);
+}
+
+popover.shell-popover.pop-from-bottom.pop-closing > contents {
+	transform: translateY(4px) scale(0.982);
+}
+
+popover.shell-popover.pop-from-left.pop-closing > contents {
+	transform: translateX(-4px) scale(0.982);
+}
+
+popover.shell-popover.pop-from-right.pop-closing > contents {
+	transform: translateX(4px) scale(0.982);
 }
 
 popover.shell-popover > arrow {
@@ -500,7 +536,7 @@ button.shell-seg-btn {
 		background-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
 		color var(--shell-dur-fast) ease,
 		border-color var(--shell-dur-fast) ease,
-		transform 95ms cubic-bezier(0.2, 0, 0, 1);
+		transform var(--shell-dur-micro) cubic-bezier(0.2, 0, 0, 1);
 }
 
 button.shell-seg-btn:hover {
@@ -542,7 +578,7 @@ separator.shell-divider {
 	padding: 7px 10px;
 	border-radius: var(--shell-radius-control);
 	border: 1px solid transparent;
-	transition: background-color 120ms ease, border-color 120ms ease;
+	transition: background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease;
 }
 
 .shell-row.current {
@@ -594,7 +630,7 @@ button.shell-tile {
 		background-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
 		border-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
 		color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
-		transform 95ms cubic-bezier(0.2, 0, 0, 1);
+		transform var(--shell-dur-micro) cubic-bezier(0.2, 0, 0, 1);
 }
 
 button.shell-tile:hover {
@@ -624,7 +660,7 @@ button.shell-dock-action {
 	transition:
 		background-color var(--shell-dur-fast) ease,
 		border-color var(--shell-dur-fast) ease,
-		transform 95ms cubic-bezier(0.2, 0, 0, 1);
+		transform var(--shell-dur-micro) cubic-bezier(0.2, 0, 0, 1);
 }
 
 button.shell-dock-action:hover {
@@ -660,7 +696,7 @@ button.shell-btn {
 		background-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
 		border-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
 		color var(--shell-dur-fast) ease,
-		transform 95ms cubic-bezier(0.2, 0, 0, 1);
+		transform var(--shell-dur-micro) cubic-bezier(0.2, 0, 0, 1);
 }
 
 button.shell-btn:hover {
@@ -731,7 +767,7 @@ button.shell-icon-btn {
 		background-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
 		border-color var(--shell-dur-fast) ease,
 		color var(--shell-dur-fast) ease,
-		transform 95ms cubic-bezier(0.2, 0, 0, 1);
+		transform var(--shell-dur-micro) cubic-bezier(0.2, 0, 0, 1);
 }
 
 button.shell-icon-btn.sm {
@@ -789,7 +825,7 @@ button.shell-chip {
 		background-color var(--shell-dur-fast) ease,
 		color var(--shell-dur-fast) ease,
 		border-color var(--shell-dur-fast) ease,
-		transform 95ms cubic-bezier(0.2, 0, 0, 1);
+		transform var(--shell-dur-micro) cubic-bezier(0.2, 0, 0, 1);
 }
 
 button.shell-chip.sm {
@@ -894,7 +930,7 @@ button.shell-ctx-item {
 	transition:
 		background-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
 		color var(--shell-dur-fast) ease,
-		transform 95ms cubic-bezier(0.2, 0, 0, 1);
+		transform var(--shell-dur-micro) cubic-bezier(0.2, 0, 0, 1);
 }
 
 button.shell-ctx-item:active {
@@ -952,7 +988,7 @@ button.cc-unified-tile {
 	transition:
 		background-color var(--shell-dur-fast) ease,
 		border-color var(--shell-dur-fast) ease,
-		border-radius 220ms cubic-bezier(0.2, 0.9, 0.25, 1.15);
+		border-radius calc(220ms * var(--shell-anim-scale)) cubic-bezier(0.2, 0.9, 0.25, 1.15);
 }
 
 .cc-unified-tile.cc-interactive:hover,
@@ -986,10 +1022,10 @@ button.cc-icon-circle {
 	border: 1px solid var(--shell-tint-1);
 	box-shadow: none;
 	transition:
-		background-color 150ms ease,
-		color 150ms ease,
-		border-color 150ms ease,
-		transform 95ms cubic-bezier(0.2, 0, 0, 1);
+		background-color var(--shell-dur-fast) ease,
+		color var(--shell-dur-fast) ease,
+		border-color var(--shell-dur-fast) ease,
+		transform var(--shell-dur-micro) cubic-bezier(0.2, 0, 0, 1);
 }
 
 button.cc-icon-circle:hover {
@@ -1064,7 +1100,7 @@ button.cc-mini-tile {
 .cc-entry-row {
 	border-radius: var(--shell-radius-control);
 	border: 1px solid transparent;
-	transition: background-color 120ms ease, border-color 120ms ease;
+	transition: background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease;
 }
 
 .cc-entry-row:hover {
@@ -1153,7 +1189,7 @@ button.cc-meta-pill {
 	transition:
 		background-color var(--shell-dur-fast) ease,
 		border-color var(--shell-dur-fast) ease,
-		transform 95ms cubic-bezier(0.2, 0, 0, 1);
+		transform var(--shell-dur-micro) cubic-bezier(0.2, 0, 0, 1);
 }
 
 button.cc-meta-pill.clickable:hover {
@@ -1192,8 +1228,8 @@ button.tile {
 	transition:
 		background-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
 		border-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
-		border-radius 220ms cubic-bezier(0.2, 0.9, 0.25, 1.15),
-		transform 95ms cubic-bezier(0.2, 0, 0, 1);
+		border-radius calc(220ms * var(--shell-anim-scale)) cubic-bezier(0.2, 0.9, 0.25, 1.15),
+		transform var(--shell-dur-micro) cubic-bezier(0.2, 0, 0, 1);
 }
 
 .tile-full {
@@ -1259,9 +1295,9 @@ button.tile-icon-circle {
 	border: 1px solid var(--shell-tint-2);
 	box-shadow: none;
 	transition:
-		background-color 140ms ease,
-		border-color 140ms ease,
-		transform 90ms ease;
+		background-color var(--shell-dur-fast) ease,
+		border-color var(--shell-dur-fast) ease,
+		transform var(--shell-dur-micro) ease;
 }
 
 button.tile-icon-circle:hover {
@@ -1342,11 +1378,16 @@ button.toast-pill {
 	transition:
 		background-color var(--shell-dur-fast) ease,
 		border-color var(--shell-dur-fast) ease,
-		transform 95ms cubic-bezier(0.2, 0, 0, 1);
+		transform var(--shell-dur-med) cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.shell-toast.shell-toast-enter {
+	transform: translateY(10px) scale(0.96);
 }
 
 button.shell-toast:active,
 button.toast-pill:active {
+	transition: transform var(--shell-dur-micro) cubic-bezier(0.2, 0, 0, 1);
 	transform: scale(0.97);
 }
 
@@ -1506,7 +1547,10 @@ searchentry.shell-entry:disabled {
 
 /* When Niri wp_alpha_modifier_v1 drives whole-surface + m3-glass alpha on GPU, keep GTK child
    alpha at 1.0 so surface pixels and frosted backdrop crossfade linearly (zero alpha² dimming). */
-window.compositor-alpha-driven .compositor-alpha-surface {
+window.compositor-alpha-driven .compositor-alpha-surface,
+window.compositor-alpha-driven .compositor-alpha-surface.entered,
+window.compositor-alpha-driven .compositor-alpha-surface.exiting,
+window.compositor-alpha-driven .compositor-alpha-surface.closing {
 	opacity: 1;
 }
 

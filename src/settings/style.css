@@ -41,7 +41,7 @@ window.shell-settings-window {
 	color: var(--shell-fg);
 	box-shadow: inset 0 1px 0 var(--shell-tint-1);
 	margin-bottom: 12px;
-	transition: background-color 140ms ease, border-color 140ms ease;
+	transition: background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease;
 }
 
 .m3-rail-search:focus-within {
@@ -120,7 +120,7 @@ button.m3-nav-item {
 	border: 1px solid transparent;
 	border-radius: 16px;
 	padding: 9px 11px;
-	transition: background-color 140ms ease, border-color 140ms ease;
+	transition: background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease;
 }
 
 button.m3-nav-item:hover {
@@ -184,7 +184,7 @@ button.m3-win-close {
 	background-color: var(--shell-pill-bg);
 	border: 1px solid var(--shell-border);
 	color: var(--shell-fg-muted);
-	transition: background-color 130ms ease, color 130ms ease;
+	transition: background-color var(--shell-dur-fast) ease, color var(--shell-dur-fast) ease;
 }
 
 button.m3-win-close:hover {
@@ -236,7 +236,7 @@ button.m3-win-close:hover {
 	border: 1px solid var(--shell-border);
 	box-shadow: inset 0 1px 0 var(--shell-tint-1);
 	padding: 14px 18px;
-	transition: background-color 140ms ease, border-color 140ms ease;
+	transition: background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease;
 }
 
 .m3-pref-row:hover {
@@ -311,7 +311,7 @@ window.shell-settings-window switch {
 	border-radius: 999px;
 	background-color: var(--shell-trough-bg);
 	border: 1px solid var(--shell-border-strong);
-	transition: background-color 160ms ease, border-color 160ms ease;
+	transition: background-color calc(160ms * var(--shell-anim-scale)) ease, border-color calc(160ms * var(--shell-anim-scale)) ease;
 }
 
 window.shell-settings-window switch:checked {
@@ -344,7 +344,7 @@ button.m3-seg-btn {
 	color: var(--shell-fg-muted);
 	font-size: var(--shell-text-xs);
 	font-weight: 600;
-	transition: background-color 140ms ease, color 140ms ease;
+	transition: background-color var(--shell-dur-fast) ease, color var(--shell-dur-fast) ease;
 }
 
 button.m3-seg-btn:hover {
@@ -380,7 +380,7 @@ button.m3-reset-btn {
 	background-color: var(--shell-pill-bg);
 	border: 1px solid var(--shell-border);
 	color: var(--shell-fg-muted);
-	transition: background-color 130ms ease, color 130ms ease;
+	transition: background-color var(--shell-dur-fast) ease, color var(--shell-dur-fast) ease;
 }
 
 button.m3-reset-btn:hover {
@@ -395,7 +395,7 @@ button.m3-swatch-btn {
 	border-radius: 999px;
 	border: 2px solid transparent;
 	box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 1px 4px rgba(0, 0, 0, 0.25);
-	transition: border-color 130ms ease;
+	transition: border-color var(--shell-dur-fast) ease;
 }
 
 button.m3-swatch-btn.active {

@@ -66,8 +66,8 @@ button.lnch-scrim {
 	opacity: 0;
 	transform: translateY(-14px) scale(0.955);
 	transition:
-		opacity 195ms cubic-bezier(0.2, 0, 0, 1),
-		transform 220ms cubic-bezier(0.2, 0, 0, 1);
+		opacity calc(185ms * var(--shell-anim-scale)) cubic-bezier(0.2, 0, 0, 1),
+		transform calc(220ms * var(--shell-anim-scale)) cubic-bezier(0.2, 0, 0, 1);
 }
 
 .lnch-dialog.entered {
@@ -79,7 +79,7 @@ button.lnch-scrim {
 .lnch-dialog.closing {
 	opacity: 0;
 	transform: translateY(0) scale(1);
-	transition: opacity 125ms cubic-bezier(0.4, 0, 1, 1);
+	transition: opacity calc(125ms * var(--shell-anim-scale)) cubic-bezier(0.4, 0, 1, 1);
 }
 
 .reduce-motion .lnch-dialog,
@@ -106,7 +106,7 @@ window.lnch-window scrollbar slider {
 	min-height: 28px;
 	border-radius: 999px;
 	background-color: rgba(231, 229, 228, 0.14);
-	transition: background-color 120ms ease;
+	transition: background-color var(--shell-dur-fast) ease;
 }
 
 window.lnch-window scrollbar slider:hover {
@@ -193,9 +193,9 @@ window.lnch-window button.lnch-icon-btn {
 	outline-color: transparent;
 	color: rgba(231, 229, 228, 0.72);
 	transition:
-		background-color 110ms ease,
-		border-color 110ms ease,
-		color 110ms ease;
+		background-color var(--shell-dur-fast) ease,
+		border-color var(--shell-dur-fast) ease,
+		color var(--shell-dur-fast) ease;
 }
 
 window.lnch-window button.lnch-icon-btn:hover {
@@ -217,8 +217,8 @@ window.lnch-window button.lnch-dd-trigger {
 	outline-color: transparent;
 	color: #e7e5e4;
 	transition:
-		background-color 110ms ease,
-		border-color 110ms ease;
+		background-color var(--shell-dur-fast) ease,
+		border-color var(--shell-dur-fast) ease;
 }
 
 window.lnch-window button.lnch-dd-trigger:hover,
@@ -238,13 +238,13 @@ window.lnch-window button.lnch-dd-trigger.active {
 	background-color: rgba(20, 21, 26, 0.96);
 	border: 1px solid rgba(255, 255, 255, 0.14);
 	box-shadow: 0 16px 44px rgba(0, 0, 0, 0.65);
-	animation: lnch-pop-in 120ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+	animation: lnch-pop-in var(--shell-dur-fast) cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
 /* Vicinae 1px HorizontalLoadingBar divider */
 .lnch-loading-bar {
 	background-color: rgba(255, 255, 255, 0.08);
-	transition: background-color 150ms ease;
+	transition: background-color var(--shell-dur-fast) ease;
 }
 
 .lnch-loading-bar.loading {
@@ -271,8 +271,8 @@ window.lnch-window entry.lnch-form-entry {
 	color: #e7e5e4;
 	caret-color: #b8944e;
 	transition:
-		border-color 120ms ease,
-		background-color 120ms ease;
+		border-color var(--shell-dur-fast) ease,
+		background-color var(--shell-dur-fast) ease;
 }
 
 window.lnch-window entry.lnch-arg-input:focus-within,
@@ -295,8 +295,8 @@ window.lnch-window button.lnch-tab-btn {
 	outline-color: transparent;
 	color: rgba(231, 229, 228, 0.74);
 	transition:
-		background-color 110ms ease,
-		color 110ms ease;
+		background-color var(--shell-dur-fast) ease,
+		color var(--shell-dur-fast) ease;
 }
 
 window.lnch-window button.lnch-tab-btn:hover {
@@ -341,8 +341,8 @@ window.lnch-window button.lnch-result-btn {
 	outline-color: transparent;
 	color: #e7e5e4;
 	transition:
-		background-color 90ms cubic-bezier(0.22, 1, 0.36, 1),
-		border-color 90ms ease;
+		background-color var(--shell-dur-micro) cubic-bezier(0.22, 1, 0.36, 1),
+		border-color var(--shell-dur-micro) ease;
 }
 
 window.lnch-window button.lnch-result-btn:hover {
@@ -509,8 +509,8 @@ window.lnch-window button.lnch-grid-tile {
 	outline-color: transparent;
 	color: #e7e5e4;
 	transition:
-		background-color 110ms ease,
-		border-color 110ms ease;
+		background-color var(--shell-dur-fast) ease,
+		border-color var(--shell-dur-fast) ease;
 }
 
 window.lnch-window button.lnch-grid-tile:hover {
@@ -583,8 +583,8 @@ window.lnch-window button.lnch-footer-btn {
 	outline-color: transparent;
 	color: rgba(231, 229, 228, 0.6);
 	transition:
-		background-color 110ms ease,
-		color 110ms ease;
+		background-color var(--shell-dur-fast) ease,
+		color var(--shell-dur-fast) ease;
 }
 
 window.lnch-window button.lnch-footer-btn.primary {
@@ -633,7 +633,7 @@ window.lnch-window button.lnch-footer-btn.active {
 	border: 1px solid rgba(255, 255, 255, 0.14);
 	box-shadow: 0 16px 44px rgba(0, 0, 0, 0.68);
 	color: #e7e5e4;
-	animation: lnch-pop-in 130ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+	animation: lnch-pop-in var(--shell-dur-fast) cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
 .lnch-action-header {
@@ -670,7 +670,7 @@ window.lnch-window button.lnch-action-row {
 	outline-width: 0px;
 	outline-color: transparent;
 	color: #e7e5e4;
-	transition: background-color 90ms ease;
+	transition: background-color var(--shell-dur-micro) ease;
 }
 
 window.lnch-window button.lnch-action-row.selected,
@@ -694,7 +694,7 @@ window.lnch-window button.lnch-action-row.destructive {
 	background-color: rgba(20, 21, 26, 0.97);
 	border: 1px solid rgba(255, 255, 255, 0.14);
 	box-shadow: 0 18px 48px rgba(0, 0, 0, 0.68);
-	animation: lnch-pop-in 140ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+	animation: lnch-pop-in calc(140ms * var(--shell-anim-scale)) cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
 .lnch-alert-title {
@@ -709,7 +709,7 @@ window.lnch-window button.lnch-action-row.destructive {
 	background-color: rgba(20, 21, 26, 0.95);
 	border: 1px solid rgba(255, 255, 255, 0.14);
 	box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
-	animation: lnch-pop-in 140ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+	animation: lnch-pop-in calc(140ms * var(--shell-anim-scale)) cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
 .lnch-hud-label {

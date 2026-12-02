@@ -48,6 +48,40 @@ export function isReducedMotion(): boolean {
 	}
 }
 
+/**
+ * Returns the live animation duration multiplier (`0` under reduced motion, `1` normal,
+ * `< 1` snappier, `> 1` slower).
+ */
+export function getAnimationScale(): number {
+	if (isReducedMotion()) return 0;
+	const factor = Number(desktopStyle.animationDurationFactor);
+	if (!Number.isFinite(factor) || factor <= 0) return 0;
+	return Math.max(0.05, Math.min(5, factor));
+}
+
+/**
+ * Scales an animation/transition duration (ms) by the live `animationDurationFactor`,
+ * returning `0` when reduced motion is active.
+ */
+export function scaleDuration(ms: number): number {
+	if (!Number.isFinite(ms) || ms <= 0) return 0;
+	const scale = getAnimationScale();
+	if (scale <= 0) return 0;
+	return Math.max(1, Math.round(ms * scale));
+}
+
+/**
+ * Scales frame `dt` (seconds) inversely by the live `animationDurationFactor` so
+ * spring physics stay time-synchronized with CSS `--shell-anim-scale` and `<revealer>`
+ * durations while staying within `stepSpring`'s sub-stepped stability envelope.
+ */
+export function scaleSpringDt(dt: number): number {
+	if (!Number.isFinite(dt) || dt <= 0) return 0;
+	const scale = getAnimationScale();
+	if (scale <= 0) return 0.1;
+	return Math.min(0.1, Math.max(0.0005, dt / scale));
+}
+
 export type EasingFn = (t: number) => number;
 
 /** Cubic-bezier solver (Newton-Raphson + bisection fallback) for Material 3 Expressive curves. */
@@ -293,7 +327,7 @@ export class SpringValue {
 					: Math.min(0.05, Math.max(0.001, (now - this._lastTime) / 1000));
 			this._lastTime = now;
 
-			const moving = stepSpring(this._state, this._target, dt, this._physics);
+			const moving = stepSpring(this._state, this._target, scaleSpringDt(dt), this._physics);
 			this._notify?.();
 
 			if (moving && this._notify) {
@@ -398,7 +432,8 @@ export class TweenValue {
 				return;
 			}
 			const elapsed = now - this._startTime;
-			const rawT = this._duration <= 0 ? 1 : Math.min(1, Math.max(0, elapsed / this._duration));
+			const scaledDur = scaleDuration(this._duration);
+			const rawT = scaledDur <= 0 ? 1 : Math.min(1, Math.max(0, elapsed / scaledDur));
 			const eased = this._easing(rawT);
 			this._current = this._from + (this._target - this._from) * eased;
 			this._notify?.();
@@ -563,12 +598,102 @@ export function animatePopover(
 		let deferredMapDispose: (() => void) | null = null;
 		let rootScope: SignalScope | null = null;
 		let isClosing = false;
-		const springState: SpringState = { value: 0.18, velocity: 0 };
+		let alphaDriver: any = null;
+		let alphaParent: any = null;
+		let alphaViaOverlay = false;
+		const springState: SpringState = { value: 0.16, velocity: 0 };
 		const origPopdown = typeof widget.popdown === 'function' ? widget.popdown.bind(widget) : null;
+		const origPopup = typeof widget.popup === 'function' ? widget.popup.bind(widget) : null;
+
+		const DIR_CLASSES = ['pop-from-top', 'pop-from-bottom', 'pop-from-left', 'pop-from-right'] as const;
+
+		function syncDirectionClass() {
+			if (typeof widget.get_position !== 'function') return;
+			try {
+				const pos = widget.get_position();
+				const Pos = Gtk?.PositionType;
+				const active =
+					pos === (Pos?.TOP ?? 2)
+						? 'pop-from-bottom'
+						: pos === (Pos?.RIGHT ?? 1)
+							? 'pop-from-left'
+							: pos === (Pos?.LEFT ?? 0)
+								? 'pop-from-right'
+								: 'pop-from-top';
+				for (const cls of DIR_CLASSES) {
+					if (cls === active) widget.add_css_class?.(cls);
+					else widget.remove_css_class?.(cls);
+				}
+			} catch {
+				// ignore mock widgets
+			}
+		}
+
+		function ensureAlphaDriver(): boolean {
+			if (alphaDriver) return true;
+			if (isReducedMotion() || !Gtk?.Box || !widget.has_css_class?.('compositor-alpha')) return false;
+			const child = widget.get_child?.();
+			if (!child) return false;
+			const canOverlay = typeof child.add_overlay === 'function';
+			const canAppend = !canOverlay && typeof child.append === 'function';
+			if (!canOverlay && !canAppend) return false;
+			try {
+				const driver = new Gtk.Box();
+				driver.add_css_class?.('blur-alpha-driver');
+				driver.set_visible?.(false);
+				driver.set_can_target?.(false);
+				driver.set_opacity?.(1);
+				if (canOverlay) {
+					child.add_overlay(driver);
+					alphaViaOverlay = true;
+				} else {
+					child.append(driver);
+					alphaViaOverlay = false;
+				}
+				alphaDriver = driver;
+				alphaParent = child;
+				widget.add_css_class?.('compositor-alpha-driven');
+				widget.set_opacity?.(1);
+				return true;
+			} catch {
+				return false;
+			}
+		}
+
+		function teardownAlphaDriver() {
+			if (alphaDriver && alphaParent) {
+				try {
+					if (typeof alphaDriver.get_parent !== 'function' || alphaDriver.get_parent() === alphaParent) {
+						if (alphaViaOverlay) alphaParent.remove_overlay?.(alphaDriver);
+						else alphaParent.remove?.(alphaDriver);
+					}
+				} catch {
+					// ignore
+				}
+			}
+			alphaDriver = null;
+			alphaParent = null;
+			alphaViaOverlay = false;
+			widget.remove_css_class?.('compositor-alpha-driven');
+		}
 
 		function applyOpacityFrame(t: number) {
-			const clampedOp = Math.max(0.01, Math.min(1, t));
-			widget.set_opacity?.(clampedOp);
+			if (alphaDriver) {
+				const clampedOp = Math.max(0, Math.min(1, t));
+				alphaDriver.set_opacity?.(clampedOp);
+				widget.set_opacity?.(1);
+				widget.queue_draw?.();
+			} else {
+				const clampedOp = Math.max(0.01, Math.min(1, t));
+				widget.set_opacity?.(clampedOp);
+			}
+		}
+
+		function getCurrentOpacity(): number {
+			if (alphaDriver && typeof alphaDriver.get_opacity === 'function') {
+				return Number(alphaDriver.get_opacity());
+			}
+			return typeof widget.get_opacity === 'function' ? Number(widget.get_opacity()) : 1;
 		}
 
 		function stopAnim() {
@@ -604,7 +729,7 @@ export function animatePopover(
 			stopAnim();
 			unhookRootOutsideClick();
 			isClosing = false;
-			springState.value = 0.18;
+			springState.value = alphaDriver ? 0.02 : 0.16;
 			springState.velocity = 0;
 			widget.remove_css_class?.(openClass);
 			widget.remove_css_class?.(closeClass);
@@ -612,6 +737,7 @@ export function animatePopover(
 			widget.remove_css_class?.('no-blur');
 			widget.add_css_class?.(hiddenClass);
 			widget.set_opacity?.(1);
+			if (alphaDriver) alphaDriver.set_opacity?.(1);
 			if (typeof widget.set_can_target === 'function') {
 				widget.set_can_target(true);
 			}
@@ -643,13 +769,13 @@ export function animatePopover(
 						return true;
 					}
 				}
-				const dt =
+				const rawDt =
 					lastUs === 0
 						? getRefreshRateDt(clock, nowUs, 0.016)
 						: Math.min(0.04, Math.max(0.001, (nowUs - lastUs) / 1_000_000));
 				lastUs = nowUs;
 
-				const moving = stepSpring(springState, target, dt, physics);
+				const moving = stepSpring(springState, target, scaleSpringDt(rawDt), physics);
 				applyOpacityFrame(springState.value);
 				if (!moving) {
 					widget.remove_css_class?.('pop-animating');
@@ -690,12 +816,13 @@ export function animatePopover(
 			});
 		}
 
-		function startOpenAnimation() {
+		function startOpenAnimation(fromCurrent = false) {
 			stopAnim();
 			isClosing = false;
+			syncDirectionClass();
+			const hasCompositorAlpha = ensureAlphaDriver();
 			widget.remove_css_class?.(closeClass);
 			widget.remove_css_class?.('no-blur');
-			widget.add_css_class?.(hiddenClass);
 			if (typeof widget.set_can_target === 'function') {
 				widget.set_can_target(true);
 			}
@@ -706,13 +833,28 @@ export function animatePopover(
 				widget.remove_css_class?.(hiddenClass);
 				widget.remove_css_class?.('pop-animating');
 				widget.add_css_class?.(openClass);
-				widget.set_opacity?.(1);
+				applyOpacityFrame(1);
 				return;
 			}
 
-			springState.value = 0.18;
+			if (fromCurrent) {
+				// Interruptible mid-flight reversal from closing -> open!
+				widget.remove_css_class?.(hiddenClass);
+				widget.add_css_class?.(openClass);
+				springState.value = Math.max(0.02, Math.min(1, getCurrentOpacity()));
+				springState.velocity = Math.max(0, springState.velocity);
+				driveOpacitySpring(1, openPhysics, null, () => {
+					applyOpacityFrame(1);
+				});
+				return;
+			}
+
+			widget.add_css_class?.(hiddenClass);
+			const initOp = hasCompositorAlpha ? 0.02 : 0.16;
+			const frame1Op = hasCompositorAlpha ? 0.08 : 0.24;
+			springState.value = initOp;
 			springState.velocity = 0;
-			widget.set_opacity?.(0.18);
+			applyOpacityFrame(initOp);
 
 			driveOpacitySpring(
 				1,
@@ -720,13 +862,25 @@ export function animatePopover(
 				() => {
 					widget.remove_css_class?.(hiddenClass);
 					widget.add_css_class?.(openClass);
-					springState.value = 0.25;
-					widget.set_opacity?.(0.25);
+					springState.value = frame1Op;
+					applyOpacityFrame(frame1Op);
 				},
 				() => {
-					widget.set_opacity?.(1);
+					applyOpacityFrame(1);
 				}
 			);
+		}
+
+		function animatedPopup() {
+			if (!origPopup) return;
+			syncDirectionClass();
+			if (isClosing && widget.get_visible?.() && widget.get_mapped?.()) {
+				hookParentMenuButton();
+				hookRootOutsideClick();
+				startOpenAnimation(true);
+				return;
+			}
+			origPopup();
 		}
 
 		function animatedPopdown() {
@@ -759,7 +913,7 @@ export function animatePopover(
 				widget.set_can_target(false);
 			}
 
-			const currentOpacity = typeof widget.get_opacity === 'function' ? widget.get_opacity() : 1;
+			const currentOpacity = getCurrentOpacity();
 			springState.value = Math.max(0.02, Math.min(1, currentOpacity));
 			springState.velocity = Math.min(0, springState.velocity);
 
@@ -768,7 +922,6 @@ export function animatePopover(
 				fallbackTimerDispose = null;
 				isClosing = false;
 				widget.remove_css_class?.(closeClass);
-				widget.set_opacity?.(1);
 				if (typeof widget.set_can_target === 'function') {
 					widget.set_can_target(true);
 				}
@@ -779,6 +932,17 @@ export function animatePopover(
 						// ignore
 					}
 				}
+				widget.set_opacity?.(1);
+				if (alphaDriver) alphaDriver.set_opacity?.(1);
+			});
+		}
+
+		if (origPopup) {
+			widget.__svelteOrigPopup = origPopup;
+			widget.popup = animatedPopup;
+			scope.add(() => {
+				widget.popup = origPopup;
+				delete widget.__svelteOrigPopup;
 			});
 		}
 
@@ -897,6 +1061,7 @@ export function animatePopover(
 		return () => {
 			stopAnim();
 			unhookRootOutsideClick();
+			teardownAlphaDriver();
 			scope.dispose();
 		};
 	};
@@ -1021,7 +1186,7 @@ export function animateMount(
 					firstFrame = false;
 					if (fromClass) widget.remove_css_class?.(fromClass);
 				}
-				const moving = stepSpring(springState, 1, dt, physics);
+				const moving = stepSpring(springState, 1, scaleSpringDt(dt), physics);
 				const clamped = Math.max(0.01, Math.min(1, springState.value));
 				widget.set_opacity(clamped);
 

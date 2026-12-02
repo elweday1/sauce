@@ -178,8 +178,11 @@ export function buildThemeOverrideCss(theme: Partial<HostThemeConfig>): string {
 		vars.push(`\t--shell-animation-scale: ${effectiveAnimScale};`);
 	}
 	if (theme.reduceMotion) {
+		vars.push('\t--shell-dur-micro: 0ms;');
 		vars.push('\t--shell-dur-fast: 0ms;');
 		vars.push('\t--shell-dur-med: 0ms;');
+		vars.push('\t--shell-dur-slow: 0ms;');
+		vars.push('\t--shell-dur-exit: 0ms;');
 	}
 
 	if (theme.reduceTransparency) {

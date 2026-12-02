@@ -17,9 +17,12 @@
 	 * - Keeps LRU panel warm cache (`MAX_KEPT_PANELS`) and idle eviction (`idleUnmountMs`).
 	 */
 	import {
+		animatePopover,
 		collectFocusableChildren,
 		focusTrap,
 		getGI,
+		isReducedMotion,
+		scaleDuration,
 		setup,
 		SignalScope
 	} from '#gtk';
@@ -289,8 +292,20 @@
 		}
 	}
 
-	function syncStackChild(submoduleId: string): void {
+	function syncStackChild(submoduleId: string, crossfade: boolean): void {
 		if (!stackWidget || typeof stackWidget.set_visible_child_name !== 'function') return;
+		const applyVisible = () => {
+			const Gtk = getGI('Gtk', '4.0');
+			const trans =
+				crossfade && !isReducedMotion()
+					? (Gtk?.StackTransitionType?.CROSSFADE ?? 1)
+					: (Gtk?.StackTransitionType?.NONE ?? 0);
+			if (typeof stackWidget.set_visible_child_full === 'function') {
+				stackWidget.set_visible_child_full(submoduleId, trans);
+			} else {
+				stackWidget.set_visible_child_name(submoduleId);
+			}
+		};
 		try {
 			if (
 				typeof stackWidget.get_child_by_name === 'function' &&
@@ -306,7 +321,7 @@
 							typeof stackWidget.get_child_by_name !== 'function' ||
 							stackWidget.get_child_by_name(submoduleId)
 						) {
-							stackWidget.set_visible_child_name(submoduleId);
+							applyVisible();
 						}
 					} catch {
 						// ignore
@@ -314,7 +329,7 @@
 				});
 				return;
 			}
-			stackWidget.set_visible_child_name(submoduleId);
+			applyVisible();
 		} catch {
 			// ignore
 		}
@@ -323,7 +338,7 @@
 	function presentPopover(submoduleId: string, wasAlreadyOpen: boolean): void {
 		if (!popoverWidget) return;
 
-		syncStackChild(submoduleId);
+		syncStackChild(submoduleId, wasAlreadyOpen);
 
 		applyPopoverAnchor(submoduleId);
 
@@ -629,6 +644,7 @@
 			}
 		};
 	});
+	const attachSharedPopoverAnim = animatePopover({ openDurationMs: 185, closeDurationMs: 120 });
 	const attachPopoverFocusTrap = focusTrap({
 		autoFocus: true,
 		restoreFocus: true,
@@ -639,6 +655,7 @@
 
 {#if mountedPanelId || keptPanels.length > 0}
 	<popover
+		{@attach attachSharedPopoverAnim}
 		{@attach attachPopover}
 		{@attach attachPopoverFocusTrap}
 		class={[
@@ -676,6 +693,7 @@
 					hhomogeneous={false}
 					vhomogeneous={false}
 					transition-type="none"
+					transition-duration={scaleDuration(120)}
 					visible-child-name={mountedPanelId ?? keptPanels[0]?.id ?? ''}
 				>
 					{#each keptPanels as entry (entry.id)}

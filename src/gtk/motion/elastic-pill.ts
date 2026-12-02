@@ -8,7 +8,14 @@
 
 import { getGI } from '../runtime/gi.js';
 import type { GtkElementNode } from '../renderer/nodes.js';
-import { isReducedMotion, stepSpring, type SpringPhysics, type SpringState } from './index.js';
+import {
+	getRefreshRateDt,
+	isReducedMotion,
+	scaleSpringDt,
+	stepSpring,
+	type SpringPhysics,
+	type SpringState
+} from './index.js';
 
 export interface ElasticTabIndicatorOptions {
 	/** Reactive getter returning the currently active tab index (0-based, or -1 if none). */
@@ -176,11 +183,12 @@ function getElasticPillWidgetClass(): any {
 				this._lastUs = 0;
 				this._tickId = this.add_tick_callback((_w: any, clock: any) => {
 					const us = clock?.get_frame_time?.() ?? 0;
-					const dt =
+					const rawDt =
 						this._lastUs > 0 && us > this._lastUs
 							? Math.min(0.04, (us - this._lastUs) / 1_000_000)
-							: 1 / 60;
+							: getRefreshRateDt(clock, us, 1 / 60);
 					this._lastUs = us;
+					const dt = scaleSpringDt(rawDt);
 
 					const m1 = stepSpring(this._left, this._leftTarget, dt, this._leftPhys);
 					const m2 = stepSpring(this._right, this._rightTarget, dt, this._rightPhys);
@@ -196,6 +204,12 @@ function getElasticPillWidgetClass(): any {
 
 			vfunc_unmap(): void {
 				this._stopTick();
+				if (this._initialized && this._activeIdx >= 0) {
+					this._left.value = this._leftTarget;
+					this._left.velocity = 0;
+					this._right.value = this._rightTarget;
+					this._right.velocity = 0;
+				}
 				super.vfunc_unmap();
 			}
 

@@ -11,6 +11,7 @@
 	 */
 	import { untrack } from 'svelte';
 	import {
+		animatePopover,
 		announce,
 		collectFocusableChildren,
 		createSortableList,
@@ -19,6 +20,7 @@
 		MonitorQuery,
 		nativeDropTarget,
 		rovingTabIndex,
+		scaleDuration,
 		setup,
 		SignalScope
 	} from '#gtk';
@@ -145,6 +147,7 @@
 	// Memoized stable Svelte `{@attach}` callbacks so reactive window-focus / thumbnail updates
 	// NEVER tear down and re-mount controllers, hover timers, drop targets, or wave hooks!
 	const dockWindowAttachments = new Map<string, ReturnType<typeof setup>>();
+	const attachPreviewPopAnim = animatePopover({ openDurationMs: 165, closeDurationMs: 110 });
 	const dockPresenceAttachments = new Map<string, ReturnType<typeof setup>>();
 	const edgeHotspotAttachments = new Map<string, ReturnType<typeof setup>>();
 	const previewPopoverAttachments = new Map<string, ReturnType<typeof setup>>();
@@ -405,7 +408,7 @@
 										revealOpenByMonitor = { ...revealOpenByMonitor, [monKey]: false };
 										hoveredIndexByMonitor = { ...hoveredIndexByMonitor, [monKey]: -1 };
 									}
-								}, 235)
+								}, scaleDuration(235))
 							);
 						}
 					}
@@ -466,10 +469,11 @@
 	function triggerLaunchHop(entry: DockAppEntry): void {
 		if (isReducedMotion()) return;
 		const key = entry.key;
+		const isFreshLaunch = entry.runningCount === 0;
 		for (const wave of magneticWaves.values()) {
-			wave.triggerBounce(key);
+			wave.triggerBounce(key, isFreshLaunch);
 		}
-		if (entry.runningCount > 0) return;
+		if (!isFreshLaunch) return;
 		const prev = animTimers.get(key);
 		if (prev) clearTimeout(prev);
 
@@ -481,7 +485,7 @@
 				const copy = { ...launchingKeys };
 				delete copy[key];
 				launchingKeys = copy;
-			}, 440)
+			}, scaleDuration(440))
 		);
 	}
 
@@ -1223,6 +1227,7 @@
 				autohide={false}
 				has-arrow={false}
 				position={cfg.position === 'left' ? 'right' : cfg.position === 'right' ? 'left' : 'top'}
+				{@attach attachPreviewPopAnim}
 				{@attach attachPreviewPopover(monKey)}
 			>
 				<box
@@ -1485,7 +1490,7 @@
 				<revealer
 					class="dock-revealer"
 					transition-type={revealTransitionType}
-					transition-duration={isReducedMotion() ? 0 : 210}
+					transition-duration={scaleDuration(210)}
 					reveal-child={isRevealerOpen}
 					halign={cfg.position === 'left' ? 'start' : cfg.position === 'right' ? 'end' : 'center'}
 					valign={cfg.position === 'bottom' ? 'end' : 'center'}

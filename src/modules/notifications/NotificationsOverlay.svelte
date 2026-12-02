@@ -20,6 +20,7 @@
 		isReducedMotion,
 		MonitorQuery,
 		nativeDragSource,
+		scaleDuration,
 		setup,
 		shortcut,
 		swipeToDismiss
@@ -754,7 +755,7 @@
 						<revealer
 							reveal-child={!isGroupExpanded}
 							transition-type="slide-up"
-							transition-duration={180}
+							transition-duration={scaleDuration(180)}
 						>
 							<button
 								class="np-stack-peek-btn"
@@ -774,24 +775,22 @@
 						<revealer
 							reveal-child={isGroupExpanded}
 							transition-type="slide-down"
-							transition-duration={210}
+							transition-duration={scaleDuration(210)}
 						>
-							{#if isGroupExpanded}
-								<box orientation="vertical" spacing={3} margin-top={3}>
-									{#each tailItems as tailItem, idx (tailItem.id)}
-										<box class="np-tail-slot" orientation="vertical">
-											{@render popupCard(
-												tailItem,
-												group,
-												idx === tailItems.length - 1 ? 'group-last' : 'group-mid',
-												false,
-												isGroupExpanded,
-												true
-											)}
-										</box>
-									{/each}
-								</box>
-							{/if}
+							<box orientation="vertical" spacing={3} margin-top={3}>
+								{#each tailItems as tailItem, idx (tailItem.id)}
+									<box class="np-tail-slot" orientation="vertical">
+										{@render popupCard(
+											tailItem,
+											group,
+											idx === tailItems.length - 1 ? 'group-last' : 'group-mid',
+											false,
+											isGroupExpanded,
+											true
+										)}
+									</box>
+								{/each}
+							</box>
 						</revealer>
 					{/if}
 				</box>

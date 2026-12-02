@@ -359,7 +359,7 @@ export class StyleQuery {
 	}
 
 	set animationDurationFactor(value: number) {
-		const clamped = Number.isFinite(value) ? Math.max(0, Math.min(2, value)) : 1.0;
+		const clamped = Number.isFinite(value) ? Math.max(0, Math.min(5, value)) : 1.0;
 		if (this._animationDurationFactor === clamped) return;
 		this._animationDurationFactor = clamped;
 		this._notify?.();
@@ -375,7 +375,7 @@ export class StyleQuery {
 	}
 
 	get reducedMotion(): boolean {
-		return !this.enableAnimations;
+		return !this.enableAnimations || this._animationDurationFactor <= 0;
 	}
 
 	get themeName(): string {

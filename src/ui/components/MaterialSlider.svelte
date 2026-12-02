@@ -14,6 +14,7 @@
 	import { getGI, isReducedMotion, setup, SignalScope } from '#gtk';
 	import {
 		getRefreshRateDt,
+		scaleSpringDt,
 		stepSpring,
 		type SpringPhysics,
 		type SpringState
@@ -483,11 +484,12 @@
 				return GLib?.SOURCE_REMOVE ?? false;
 			}
 			const nowUs = clock?.get_frame_time?.() ?? (GLib?.get_monotonic_time?.() ?? Date.now() * 1000);
-			const dt =
+			const rawDt =
 				lastUs === 0
 					? Math.min(0.05, getRefreshRateDt(clock, nowUs, 0.016))
 					: Math.min(0.05, Math.max(0.001, (nowUs - lastUs) / 1_000_000));
 			lastUs = nowUs;
+			const dt = scaleSpringDt(rawDt);
 
 			let moving = false;
 

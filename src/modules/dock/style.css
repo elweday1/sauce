@@ -54,21 +54,6 @@ window.dock-edge-hotspot {
 
 /* ==================== ZERO-JITTER DOCK ITEMS ==================== */
 
-@keyframes dock-launch-hop {
-	0% {
-		transform: translateY(0px) scale(1);
-	}
-	32% {
-		transform: translateY(-10px) scale(1.14);
-	}
-	68% {
-		transform: translateY(-1px) scale(0.98);
-	}
-	100% {
-		transform: translateY(0px) scale(1);
-	}
-}
-
 @keyframes dock-urgent-pulse {
 	0%, 100% {
 		transform: translateY(0px) scale(1);
@@ -89,8 +74,8 @@ button.dock-item {
 	border: 1px solid transparent;
 	box-shadow: none;
 	transition:
-		background-color 140ms cubic-bezier(0.2, 0, 0, 1),
-		border-color 140ms ease;
+		background-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
+		border-color var(--shell-dur-fast) ease;
 }
 
 button.dock-item:hover,
@@ -149,15 +134,12 @@ button.dock-item.dnd-drop-over .dock-icon-visual {
 
 button.dock-item:active .dock-icon-visual {
 	transform: scale(0.93);
-	transition: transform 70ms cubic-bezier(0.2, 0, 0, 1);
+	transition: transform var(--shell-dur-micro) cubic-bezier(0.2, 0, 0, 1);
 }
 
-button.dock-item.launching .dock-icon-visual {
-	animation: dock-launch-hop 420ms cubic-bezier(0.2, 0, 0, 1);
-}
-
+/* Launch hop is driven on GPU via MagneticDockWave Gsk.Transform (zero competing CSS bounce) */
 button.dock-item.urgent .dock-icon-visual {
-	animation: dock-urgent-pulse 1500ms ease-in-out 3;
+	animation: dock-urgent-pulse calc(1500ms * var(--shell-anim-scale)) ease-in-out 3;
 }
 
 /* ==================== RUNNING INDICATOR DOTS & SEPARATOR ==================== */
@@ -173,10 +155,10 @@ button.dock-item.urgent .dock-icon-visual {
 	border-radius: var(--shell-radius-chip);
 	background-color: var(--shell-fg-muted);
 	transition:
-		background-color 160ms ease,
-		min-width 180ms cubic-bezier(0.2, 0, 0, 1),
-		min-height 180ms cubic-bezier(0.2, 0, 0, 1),
-		box-shadow 160ms ease;
+		background-color var(--shell-dur-fast) ease,
+		min-width var(--shell-dur-med) cubic-bezier(0.2, 0, 0, 1),
+		min-height var(--shell-dur-med) cubic-bezier(0.2, 0, 0, 1),
+		box-shadow var(--shell-dur-fast) ease;
 }
 
 .dock-dot.focused {
@@ -269,8 +251,8 @@ button.dock-preview-btn {
 	border: 1.5px solid transparent;
 	box-shadow: none;
 	transition:
-		border-color 140ms ease,
-		transform 120ms cubic-bezier(0.2, 0, 0, 1);
+		border-color var(--shell-dur-fast) ease,
+		transform var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1);
 }
 
 button.dock-preview-btn:hover {
@@ -331,8 +313,8 @@ button.dock-preview-close {
 	color: #ffffff;
 	box-shadow: none;
 	transition:
-		background-color 120ms ease,
-		border-color 120ms ease;
+		background-color var(--shell-dur-fast) ease,
+		border-color var(--shell-dur-fast) ease;
 }
 
 button.dock-preview-close:hover {

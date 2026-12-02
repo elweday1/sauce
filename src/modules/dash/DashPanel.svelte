@@ -15,7 +15,7 @@
 		copyToClipboard,
 		createSortableGrid,
 		getGI,
-		isReducedMotion,
+		scaleDuration,
 		setup,
 		SignalScope,
 		swipeTracker
@@ -139,7 +139,7 @@
 		if (next !== null) {
 			renderedSubpage = next;
 		} else if (renderedSubpage !== null) {
-			const delay = isReducedMotion() ? 0 : 220;
+			const delay = scaleDuration(220);
 			if (delay === 0) {
 				renderedSubpage = null;
 			} else {
@@ -1614,7 +1614,7 @@
 	<stack
 		class="dash-subpage-stack"
 		transition-type="slide-left-right"
-		transition-duration={isReducedMotion() ? 0 : 210}
+		transition-duration={scaleDuration(210)}
 		vhomogeneous={false}
 		hhomogeneous={true}
 		interpolate-size={true}

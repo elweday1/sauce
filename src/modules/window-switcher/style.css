@@ -27,8 +27,8 @@ button.ws-dismiss-layer:active {
 	opacity: 0;
 	transform: translateY(10px) scale(0.96);
 	transition:
-		opacity 180ms cubic-bezier(0.2, 0, 0, 1),
-		transform 240ms cubic-bezier(0.16, 1, 0.3, 1);
+		opacity calc(180ms * var(--shell-anim-scale)) cubic-bezier(0.2, 0, 0, 1),
+		transform calc(240ms * var(--shell-anim-scale)) cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .ws-dialog.entered {
@@ -40,7 +40,7 @@ button.ws-dismiss-layer:active {
 .ws-dialog.closing {
 	opacity: 0;
 	transform: translateY(0) scale(1);
-	transition: opacity 55ms cubic-bezier(0.4, 0, 1, 1);
+	transition: opacity calc(55ms * var(--shell-anim-scale)) cubic-bezier(0.4, 0, 1, 1);
 }
 
 .reduce-motion .ws-dialog {
@@ -59,8 +59,8 @@ button.ws-card-btn {
 	box-shadow: none;
 	color: var(--shell-fg);
 	transition:
-		background-color 120ms ease,
-		border-color 120ms ease;
+		background-color var(--shell-dur-fast) ease,
+		border-color var(--shell-dur-fast) ease;
 }
 
 button.ws-card-btn:hover {
@@ -143,9 +143,9 @@ button.ws-close-pill {
 	box-shadow: none;
 	opacity: 0;
 	transition:
-		opacity 120ms ease,
-		background-color 120ms ease,
-		border-color 120ms ease;
+		opacity var(--shell-dur-fast) ease,
+		background-color var(--shell-dur-fast) ease,
+		border-color var(--shell-dur-fast) ease;
 }
 
 .ws-card:hover button.ws-close-pill,

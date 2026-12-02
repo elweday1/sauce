@@ -59,17 +59,17 @@ window.bar-toast-window {
 	background-image: var(--shell-glass-sheen);
 	border: 1px solid var(--shell-border-strong);
 	box-shadow: var(--shell-shadow-bar);
-	animation: shell-bar-enter 280ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+	animation: shell-bar-enter var(--shell-dur-slow) cubic-bezier(0.16, 1, 0.3, 1) forwards;
 	/* Only animate horizontal inset margins & corners so top/bottom exclusive-zone height never
 	   thrashes across 40 intermediate compositor resizes during maximize/unmaximize swaps. */
 	transition:
-		margin-left 220ms cubic-bezier(0.22, 1, 0.36, 1),
-		margin-right 220ms cubic-bezier(0.22, 1, 0.36, 1),
-		padding 220ms cubic-bezier(0.22, 1, 0.36, 1),
-		border-radius 220ms cubic-bezier(0.22, 1, 0.36, 1),
-		border-color 200ms ease,
-		background-color 200ms ease,
-		box-shadow 220ms ease,
+		margin-left var(--shell-dur-med) cubic-bezier(0.22, 1, 0.36, 1),
+		margin-right var(--shell-dur-med) cubic-bezier(0.22, 1, 0.36, 1),
+		padding var(--shell-dur-med) cubic-bezier(0.22, 1, 0.36, 1),
+		border-radius var(--shell-dur-med) cubic-bezier(0.22, 1, 0.36, 1),
+		border-color var(--shell-dur-med) ease,
+		background-color var(--shell-dur-med) ease,
+		box-shadow var(--shell-dur-med) ease,
 		opacity var(--shell-dur-med) ease;
 }
 

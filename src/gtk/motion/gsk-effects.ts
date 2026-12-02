@@ -12,7 +12,14 @@
 import { getGI } from '../runtime/gi.js';
 import { SignalScope } from '../runtime/signal-scope.js';
 import type { GtkElementNode } from '../renderer/nodes.js';
-import { getRefreshRateDt, isReducedMotion, stepSpring, type SpringPhysics, type SpringState } from './index.js';
+import {
+	getRefreshRateDt,
+	isReducedMotion,
+	scaleSpringDt,
+	stepSpring,
+	type SpringPhysics,
+	type SpringState
+} from './index.js';
 
 const FAST_EDGE: SpringPhysics = { stiffness: 460, damping: 27, posEps: 0.25, velEps: 1.5 };
 const SLOW_EDGE: SpringPhysics = { stiffness: 175, damping: 21, posEps: 0.25, velEps: 1.5 };
@@ -143,10 +150,11 @@ function getElasticBoundsClass(): any {
 				this._lastUs = 0;
 				this._tickId = this.add_tick_callback((_w: any, clock: any) => {
 					const us = clock?.get_frame_time?.() ?? 0;
-					const dt =
+					const dt = scaleSpringDt(
 						this._lastUs > 0 && us > this._lastUs
 							? Math.min(0.04, (us - this._lastUs) / 1_000_000)
-							: getRefreshRateDt(clock, us, 0.016);
+							: getRefreshRateDt(clock, us, 0.016)
+					);
 					this._lastUs = us;
 					const m1 = stepSpring(this._left, this._leftTarget, dt, this._leftPhys);
 					const m2 = stepSpring(this._right, this._rightTarget, dt, this._rightPhys);
@@ -161,6 +169,12 @@ function getElasticBoundsClass(): any {
 
 			vfunc_unmap(): void {
 				this._stopTick();
+				if (this._initialized) {
+					this._left.value = this._leftTarget;
+					this._left.velocity = 0;
+					this._right.value = this._rightTarget;
+					this._right.velocity = 0;
+				}
 				super.vfunc_unmap();
 			}
 
@@ -365,10 +379,11 @@ function getSpotlightClass(): any {
 				this._lastUs = 0;
 				this._tickId = this.add_tick_callback((_w: any, clock: any) => {
 					const us = clock?.get_frame_time?.() ?? 0;
-					const dt =
+					const dt = scaleSpringDt(
 						this._lastUs > 0 && us > this._lastUs
 							? Math.min(0.04, (us - this._lastUs) / 1_000_000)
-							: getRefreshRateDt(clock, us, 0.016);
+							: getRefreshRateDt(clock, us, 0.016)
+					);
 					this._lastUs = us;
 					const m1 = stepSpring(this._x, this._tx, dt, SMOOTH_SPRING);
 					const m2 = stepSpring(this._y, this._ty, dt, SMOOTH_SPRING);
@@ -538,10 +553,11 @@ function getLiquidMeterClass(): any {
 				this._lastUs = 0;
 				this._tickId = this.add_tick_callback((_w: any, clock: any) => {
 					const us = clock?.get_frame_time?.() ?? 0;
-					const dt =
+					const dt = scaleSpringDt(
 						this._lastUs > 0 && us > this._lastUs
 							? Math.min(0.04, (us - this._lastUs) / 1_000_000)
-							: getRefreshRateDt(clock, us, 0.016);
+							: getRefreshRateDt(clock, us, 0.016)
+					);
 					this._lastUs = us;
 					const m1 = stepSpring(this._frac, this._target, dt, LIQUID_BAR_SPRING);
 					const m2 = stepSpring(this._glow, this._glowTarget, dt, SMOOTH_SPRING);
@@ -556,6 +572,12 @@ function getLiquidMeterClass(): any {
 
 			vfunc_unmap(): void {
 				this._stopTick();
+				if (this._initialized) {
+					this._frac.value = this._target;
+					this._frac.velocity = 0;
+					this._glow.value = this._glowTarget;
+					this._glow.velocity = 0;
+				}
 				super.vfunc_unmap();
 			}
 
@@ -747,10 +769,11 @@ function getWavySeekbarClass(): any {
 				this._lastUs = 0;
 				this._tickId = this.add_tick_callback((_w: any, clock: any) => {
 					const us = clock?.get_frame_time?.() ?? 0;
-					const dt =
+					const dt = scaleSpringDt(
 						this._lastUs > 0 && us > this._lastUs
 							? Math.min(0.04, (us - this._lastUs) / 1_000_000)
-							: getRefreshRateDt(clock, us, 0.016);
+							: getRefreshRateDt(clock, us, 0.016)
+					);
 					this._lastUs = us;
 					if (this._playing) this._phase += dt * 4.4;
 					const m1 = stepSpring(this._prog, this._progTarget, dt, LIQUID_BAR_SPRING);
@@ -766,6 +789,10 @@ function getWavySeekbarClass(): any {
 
 			vfunc_unmap(): void {
 				this._stopTick();
+				this._prog.value = this._progTarget;
+				this._prog.velocity = 0;
+				this._amp.value = this._ampTarget;
+				this._amp.velocity = 0;
 				super.vfunc_unmap();
 			}
 
