@@ -43,11 +43,14 @@
 #include <wayland-client.h>
 
 #include "ext-background-effect-v1-client-protocol.h"
+#include "alpha-modifier-v1-client-protocol.h"
 
 #define MAX_BLUR_RECTS_HARD_CAP 4096
 #define BLUR_RECT_STACK_CAP     16
 #define RADIUS_TOKEN_TTL_US     10000000 /* re-probe theme radius tokens at most once per 10s */
 #define NO_BLUR_CLASS           "no-compositor-blur"
+#define COMPOSITOR_ALPHA_CLASS  "compositor-alpha"
+#define ALPHA_DRIVER_CLASS      "blur-alpha-driver"
 
 typedef struct {
     int x;
@@ -92,6 +95,8 @@ typedef struct {
     uint32_t compositor_id;
     struct ext_background_effect_manager_v1 *blur_manager;
     uint32_t blur_manager_id;
+    struct wp_alpha_modifier_v1 *alpha_manager;
+    uint32_t alpha_manager_id;
     gboolean supports_blur;
     gboolean caps_known; /* registry + manager capabilities fully received */
     struct wl_callback *sync_cb;
@@ -115,6 +120,10 @@ struct _BlurSurfaceState {
     GdkFrameClock *frame_clock;
     gulong clock_handler_id;
     struct ext_background_effect_surface_v1 *effect;
+    struct wp_alpha_modifier_surface_v1 *alpha_surface;
+    GtkWidget *alpha_driver; /* Optional invisible .blur-alpha-driver widget (weak-referenced) */
+    uint32_t last_alpha_u32;
+    gboolean has_alpha_synced;
     gboolean scanned_once;
     gboolean has_blur_targets;
     gboolean has_synced;
@@ -307,6 +316,18 @@ static void destroy_all_display_effects(BlurDisplayState *st) {
     }
 }
 
+static void destroy_all_display_alpha(BlurDisplayState *st) {
+    if (!st || !st->surfaces) return;
+    for (guint i = 0; i < st->surfaces->len; i++) {
+        BlurSurfaceState *bs = (BlurSurfaceState *)g_ptr_array_index(st->surfaces, i);
+        if (bs && bs->alpha_surface) {
+            wp_alpha_modifier_surface_v1_destroy(bs->alpha_surface);
+            bs->alpha_surface = NULL;
+            bs->has_alpha_synced = FALSE;
+        }
+    }
+}
+
 static gboolean compositor_blur_missing(const BlurDisplayState *st) {
     return st && st->caps_known && !st->supports_blur;
 }
@@ -317,6 +338,15 @@ static void sync_window_fallback_class(GtkWidget *win, gboolean missing) {
         gtk_widget_add_css_class(win, NO_BLUR_CLASS);
     } else {
         gtk_widget_remove_css_class(win, NO_BLUR_CLASS);
+    }
+}
+
+static void sync_window_alpha_class(GtkWidget *win, gboolean supported) {
+    if (supported == gtk_widget_has_css_class(win, COMPOSITOR_ALPHA_CLASS)) return;
+    if (supported) {
+        gtk_widget_add_css_class(win, COMPOSITOR_ALPHA_CLASS);
+    } else {
+        gtk_widget_remove_css_class(win, COMPOSITOR_ALPHA_CLASS);
     }
 }
 
@@ -377,6 +407,7 @@ static gboolean on_display_class_idle(gpointer user_data) {
     BlurDisplayState *st = (BlurDisplayState *)user_data;
     st->class_idle_id = 0;
     gboolean missing = compositor_blur_missing(st);
+    gboolean has_alpha = st->alpha_manager != NULL;
     GListModel *toplevels = gtk_window_get_toplevels();
     if (!toplevels) return G_SOURCE_REMOVE;
     guint n = g_list_model_get_n_items(toplevels);
@@ -384,6 +415,7 @@ static gboolean on_display_class_idle(gpointer user_data) {
         gpointer item = g_list_model_get_item(toplevels, i);
         if (GTK_IS_WINDOW(item) && gtk_widget_get_display(GTK_WIDGET(item)) == st->gdk_display) {
             sync_window_fallback_class(GTK_WIDGET(item), missing);
+            sync_window_alpha_class(GTK_WIDGET(item), has_alpha);
         }
         if (item) g_object_unref(item);
     }
@@ -468,6 +500,11 @@ static void registry_global(void *data,
         if (st->wl_display) {
             (void)wl_display_flush(st->wl_display);
         }
+    } else if (strcmp(interface, wp_alpha_modifier_v1_interface.name) == 0 && !st->alpha_manager) {
+        st->alpha_manager = (struct wp_alpha_modifier_v1 *)wl_registry_bind(
+            registry, name, &wp_alpha_modifier_v1_interface, 1);
+        st->alpha_manager_id = name;
+        schedule_display_class_update(st);
     }
 }
 
@@ -484,6 +521,14 @@ static void registry_global_remove(void *data, struct wl_registry *registry, uin
             st->blur_manager = NULL;
         }
         st->blur_manager_id = 0;
+        schedule_display_class_update(st);
+    } else if (name == st->alpha_manager_id) {
+        destroy_all_display_alpha(st);
+        if (st->alpha_manager) {
+            wp_alpha_modifier_v1_destroy(st->alpha_manager);
+            st->alpha_manager = NULL;
+        }
+        st->alpha_manager_id = 0;
         schedule_display_class_update(st);
     } else if (name == st->compositor_id) {
         if (st->compositor) {
@@ -536,13 +581,22 @@ static void on_gdk_display_closed(GdkDisplay *display, gboolean is_error, gpoint
                 ext_background_effect_surface_v1_destroy(bs->effect);
                 bs->effect = NULL;
             }
+            if (bs->alpha_surface) {
+                wp_alpha_modifier_surface_v1_destroy(bs->alpha_surface);
+                bs->alpha_surface = NULL;
+            }
             bs->display_state = NULL;
             bs->has_synced = FALSE;
+            bs->has_alpha_synced = FALSE;
         }
         g_ptr_array_free(st->surfaces, TRUE);
         st->surfaces = NULL;
     }
 
+    if (st->alpha_manager) {
+        wp_alpha_modifier_v1_destroy(st->alpha_manager);
+        st->alpha_manager = NULL;
+    }
     if (st->blur_manager) {
         ext_background_effect_manager_v1_destroy(st->blur_manager);
         st->blur_manager = NULL;
@@ -1180,16 +1234,82 @@ static void on_surface_layout(GdkSurface *surface, int width, int height, gpoint
     }
 }
 
+static void detach_alpha_driver(BlurSurfaceState *bs) {
+    if (!bs || !bs->alpha_driver) return;
+    g_object_remove_weak_pointer(G_OBJECT(bs->alpha_driver), (gpointer *)&bs->alpha_driver);
+    bs->alpha_driver = NULL;
+}
+
+static GtkWidget *find_alpha_driver_recursive(GtkWidget *node, int depth) {
+    if (!node || depth > 4) return NULL;
+    if (gtk_widget_has_css_class(node, ALPHA_DRIVER_CLASS)) {
+        return node;
+    }
+    GtkWidget *child = gtk_widget_get_first_child(node);
+    while (child) {
+        GtkWidget *found = find_alpha_driver_recursive(child, depth + 1);
+        if (found) return found;
+        child = gtk_widget_get_next_sibling(child);
+    }
+    return NULL;
+}
+
+static void sync_surface_alpha(BlurSurfaceState *bs) {
+    if (!bs || !bs->widget || !bs->gdk_surface) return;
+    BlurDisplayState *dst = bs->display_state;
+    if (!dst || !dst->alpha_manager) return;
+
+    if (!bs->alpha_driver && GTK_IS_WINDOW(bs->widget)) {
+        GtkWidget *root = gtk_window_get_child(GTK_WINDOW(bs->widget));
+        GtkWidget *found = find_alpha_driver_recursive(root, 0);
+        if (found) {
+            bs->alpha_driver = found;
+            g_object_add_weak_pointer(G_OBJECT(found), (gpointer *)&bs->alpha_driver);
+        }
+    }
+
+    if (!bs->alpha_driver) {
+        if (bs->alpha_surface && (!bs->has_alpha_synced || bs->last_alpha_u32 != UINT32_MAX)) {
+            wp_alpha_modifier_surface_v1_set_multiplier(bs->alpha_surface, UINT32_MAX);
+            bs->last_alpha_u32 = UINT32_MAX;
+            bs->has_alpha_synced = TRUE;
+        }
+        return;
+    }
+
+    double a = gtk_widget_get_opacity(bs->alpha_driver);
+    if (a < 0.0) a = 0.0;
+    if (a > 1.0) a = 1.0;
+    uint32_t factor = (uint32_t)llround(a * (double)UINT32_MAX);
+
+    if (!bs->alpha_surface) {
+        struct wl_surface *wl_surf = gdk_wayland_surface_get_wl_surface(bs->gdk_surface);
+        if (!wl_surf) return;
+        bs->alpha_surface = wp_alpha_modifier_v1_get_surface(dst->alpha_manager, wl_surf);
+        if (!bs->alpha_surface) return;
+    }
+
+    if (!bs->has_alpha_synced || factor != bs->last_alpha_u32) {
+        wp_alpha_modifier_surface_v1_set_multiplier(bs->alpha_surface, factor);
+        bs->last_alpha_u32 = factor;
+        bs->has_alpha_synced = TRUE;
+    }
+}
+
 static void on_frame_clock_layout(GdkFrameClock *clock, gpointer user_data) {
     (void)clock;
     BlurSurfaceState *bs = (BlurSurfaceState *)user_data;
-    if (!bs || !bs->widget || !bs->gdk_surface || bs->widget_no_blur) return;
+    if (!bs || !bs->widget || !bs->gdk_surface) return;
 
     gboolean mapped = gtk_widget_get_mapped(bs->widget);
     if (!mapped) {
         bs->last_mapped = FALSE;
         return;
     }
+
+    /* Always synchronize compositor-level wp_alpha_modifier_v1 before GTK commits wl_surface */
+    sync_surface_alpha(bs);
+    if (bs->widget_no_blur) return;
 
     int sw = gdk_surface_get_width(bs->gdk_surface);
     int sh = gdk_surface_get_height(bs->gdk_surface);
@@ -1241,6 +1361,7 @@ static void free_blur_surface_state(gpointer data) {
     }
 
     detach_painted_widget(bs);
+    detach_alpha_driver(bs);
 
     if (bs->widget) {
         if (bs->widget_css_handler_id != 0 &&
@@ -1266,6 +1387,10 @@ static void free_blur_surface_state(gpointer data) {
     if (bs->effect) {
         ext_background_effect_surface_v1_destroy(bs->effect);
         bs->effect = NULL;
+    }
+    if (bs->alpha_surface) {
+        wp_alpha_modifier_surface_v1_destroy(bs->alpha_surface);
+        bs->alpha_surface = NULL;
     }
 
     g_free(bs);
@@ -1357,6 +1482,7 @@ static void attach_blur_to_widget(GtkWidget *w) {
         sync_blur_region(bs, FALSE, FALSE, TRUE);
         schedule_sync(bs);
     }
+    sync_surface_alpha(bs);
 }
 
 static void on_widget_mapped_after(GtkWidget *w, gpointer user_data) {
@@ -1376,6 +1502,9 @@ static gboolean on_widget_map_emission(GSignalInvocationHint *ihint,
             BlurDisplayState *st = get_blur_display_state(gtk_widget_get_display(GTK_WIDGET(obj)));
             if (compositor_blur_missing(st)) {
                 sync_window_fallback_class(GTK_WIDGET(obj), TRUE);
+            }
+            if (st && st->alpha_manager) {
+                sync_window_alpha_class(GTK_WIDGET(obj), TRUE);
             }
         }
         if (GTK_IS_WINDOW(obj) || GTK_IS_POPOVER(obj)) {

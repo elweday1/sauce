@@ -17,7 +17,7 @@ Read the guiding principles in **[docs/PHILOSOPHY.md](docs/PHILOSOPHY.md)** and 
 ```text
 core/                # Modular native C core (main, launch, ipc, manifest, setup, json, common) -> dist/shell
 tools/               # Incremental manifest-driven dev toolchain (build, check, lint-shell, install, cli)
-presets/             # desktop.kdl, minimal-bar.kdl, notifications-only.kdl, lock-only.kdl
+presets/             # desktop.json, minimal-bar.json, notifications-only.json, lock-only.json
 src/
 ├── main.ts          # ~20-line opaque desktop entrypoint
 ├── HostApp.svelte   # Opaque overlay surface host
@@ -56,7 +56,7 @@ npm run build                    # Incremental manifest-driven build -> dist/she
 ```bash
 # Runtime (dynamic manifest entries)
 shell                                          # Launch desktop shell (default)
-shell --config presets/minimal-bar.kdl         # Minimal bar only
+shell --config presets/minimal-bar.json        # Minimal bar only
 shell --only notifications                     # Standalone notification daemon (0 unrelated modules)
 shell <entry> [demo]                           # Run any manifest-declared isolated entry (e.g. lock, greeter)
 

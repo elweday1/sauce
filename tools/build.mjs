@@ -381,9 +381,12 @@ export async function cmdBuild(rawArgs = []) {
 
 	if (!opts.onlyJs) {
 		const wpDir = await ctx.waylandProtocolsDir();
-		const [blurProto, gtkWlCflags, gtkWlLibs] = await Promise.all([
+		const [blurProto, alphaProto, gtkWlCflags, gtkWlLibs] = await Promise.all([
 			ctx.generateWaylandProtocol(
 				path.join(wpDir, 'staging', 'ext-background-effect', 'ext-background-effect-v1.xml')
+			),
+			ctx.generateWaylandProtocol(
+				path.join(wpDir, 'staging', 'alpha-modifier', 'alpha-modifier-v1.xml')
 			),
 			ctx.pkgFlags('--cflags', ['gtk4', 'wayland-client']),
 			ctx.pkgFlags('--libs', ['gtk4', 'wayland-client'])
@@ -419,9 +422,17 @@ export async function cmdBuild(rawArgs = []) {
 				]
 			}),
 			ctx.compileC({
-				label: 'dist/native/libwayland_blur.so (GTK Wayland blur)',
+				label: 'dist/native/libwayland_blur.so (GTK Wayland blur + alpha)',
 				outputPath: path.join(nativeOut, 'libwayland_blur.so'),
-				inputFiles: [blurSource, blurProto.xmlPath, blurProto.hdr, blurProto.src],
+				inputFiles: [
+					blurSource,
+					blurProto.xmlPath,
+					blurProto.hdr,
+					blurProto.src,
+					alphaProto.xmlPath,
+					alphaProto.hdr,
+					alphaProto.src
+				],
 				gccArgs: [
 					'-shared',
 					'-fPIC',
@@ -429,6 +440,7 @@ export async function cmdBuild(rawArgs = []) {
 					...gtkWlCflags,
 					blurSource,
 					blurProto.src,
+					alphaProto.src,
 					'-o',
 					path.join(nativeOut, 'libwayland_blur.so'),
 					...gtkWlLibs,

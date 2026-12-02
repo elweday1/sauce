@@ -1504,6 +1504,12 @@ searchentry.shell-entry:disabled {
 	min-width: var(--shell-radius-chip, 999px);
 }
 
+/* When Niri wp_alpha_modifier_v1 drives whole-surface + m3-glass alpha on GPU, keep GTK child
+   alpha at 1.0 so surface pixels and frosted backdrop crossfade linearly (zero alpha² dimming). */
+window.compositor-alpha-driven .compositor-alpha-surface {
+	opacity: 1;
+}
+
 /* === Universal Crisp Keyboard Focus Ring (NEVER outline: none!) === */
 button:focus-visible,
 menubutton > button:focus-visible,

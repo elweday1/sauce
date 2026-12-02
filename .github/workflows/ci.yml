@@ -50,8 +50,11 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Build core C11 binary, libwayland_blur.so & all 9 native helpers
-        run: node tools/cli.mjs build --only-native
+      - name: Build core C11 binary, JS bundles, libwayland_blur.so & all 9 native helpers
+        run: node tools/cli.mjs build
 
       - name: Validate all 44 GTK4 CSS stylesheets with real Gtk.CssProvider
         run: node tools/cli.mjs check --only css
+
+      - name: Run GJS SpiderMonkey module & GTK4 invariant smoke tests
+        run: node --test test/gjs-smoke.test.mjs
