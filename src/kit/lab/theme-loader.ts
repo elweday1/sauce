@@ -13,19 +13,15 @@ import minimalManifest from '../../../presets/style/themes/minimal/theme.json';
 import brutalistManifest from '../../../presets/style/themes/brutalist/theme.json';
 import expressiveManifest from '../../../presets/style/themes/expressive/theme.json';
 import adwaitaManifest from '../../../presets/style/themes/adwaita/theme.json';
-import editorialManifest from '../../../presets/style/themes/editorial/theme.json';
-import phosphorManifest from '../../../presets/style/themes/phosphor/theme.json';
 
-export type LabThemeId = 'glass' | 'minimal' | 'brutalist' | 'expressive' | 'adwaita' | 'editorial' | 'phosphor';
+export type LabThemeId = 'glass' | 'minimal' | 'brutalist' | 'expressive' | 'adwaita';
 
 export const LAB_THEME_OPTIONS: Array<{ value: LabThemeId; label: string; blurDefault: boolean }> = [
 	{ value: 'glass', label: 'Liquid Glass', blurDefault: true },
 	{ value: 'minimal', label: 'Zen Monochrome', blurDefault: false },
 	{ value: 'brutalist', label: 'Swiss Brutalist', blurDefault: false },
 	{ value: 'expressive', label: 'M3 Expressive', blurDefault: true },
-	{ value: 'adwaita', label: 'Adwaita Sleek', blurDefault: true },
-	{ value: 'editorial', label: 'Editorial Ink', blurDefault: false },
-	{ value: 'phosphor', label: 'CRT Phosphor', blurDefault: false }
+	{ value: 'adwaita', label: 'Adwaita Sleek', blurDefault: true }
 ];
 
 const MANIFESTS: Record<LabThemeId, ThemeManifest> = {
@@ -33,9 +29,7 @@ const MANIFESTS: Record<LabThemeId, ThemeManifest> = {
 	minimal: minimalManifest as ThemeManifest,
 	brutalist: brutalistManifest as ThemeManifest,
 	expressive: expressiveManifest as ThemeManifest,
-	adwaita: adwaitaManifest as ThemeManifest,
-	editorial: editorialManifest as ThemeManifest,
-	phosphor: phosphorManifest as ThemeManifest
+	adwaita: adwaitaManifest as ThemeManifest
 };
 
 const DEFAULT_DARK_PALETTE = {

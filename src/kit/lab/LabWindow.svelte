@@ -67,7 +67,7 @@
 			icon: 'palette',
 			shortcut: 'Ctrl+T',
 			action: () => {
-				const order: LabThemeId[] = ['glass', 'minimal', 'brutalist', 'expressive', 'adwaita', 'editorial', 'phosphor'];
+				const order: LabThemeId[] = ['glass', 'minimal', 'brutalist', 'expressive', 'adwaita'];
 				const next = order[(order.indexOf(labState.themeId) + 1) % order.length];
 				labState.setTheme(next);
 				labState.showToast(`Theme -> ${labState.appliedTheme.label}`);

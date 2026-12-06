@@ -771,7 +771,7 @@ export async function bootShellHost(options: BootShellOptions): Promise<void> {
 					title: 'Theme & Style',
 					order: 1,
 					searchEntries: [
-						{ id: 'theme-preset', title: 'Theme Preset & Color Mode', description: 'Switch saved presets and Dark/Light polarity', keywords: ['theme', 'preset', 'dark', 'light', 'mode', 'style', 'glass', 'adwaita', 'brutalist', 'minimal', 'expressive', 'editorial', 'phosphor'] },
+						{ id: 'theme-preset', title: 'Theme Preset & Color Mode', description: 'Switch saved presets and Dark/Light polarity', keywords: ['theme', 'preset', 'dark', 'light', 'mode', 'style', 'glass', 'adwaita', 'brutalist', 'minimal', 'expressive'] },
 						{ id: 'surface-finish', title: 'Surface Finish, Blur & Opacity', description: 'Glass, matte, tonal, or flat surfaces and backdrop blur', keywords: ['surface', 'blur', 'opacity', 'transparency', 'glass', 'matte', 'flat'] },
 						{ id: 'accent-color', title: 'Accent Color & Dynamic Wallpaper Palette', description: 'Static accent color or dynamic OKLCH wallpaper palette', keywords: ['accent', 'color', 'primary', 'palette', 'wallpaper', 'oklch', 'matugen', 'scheme'] },
 						{ id: 'geometry-controls', title: 'Corner Style, Radius, Borders & Controls', description: 'Corner geometry, border width, sliders, meters, tabs, and density', keywords: ['corner', 'radius', 'sharp', 'rounded', 'border', 'stroke', 'slider', 'meter', 'density', 'elevation'] },
