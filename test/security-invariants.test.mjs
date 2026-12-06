@@ -91,7 +91,7 @@ test('17. Zero PAM bypass, zero bash-injection, zero /tmp secrets, zero Ctrl+Q s
 		}
 
 		// 5. No blocking D-Bus call_sync in session/battery modules
-		if (rel.startsWith('src/modules/logind-idle/') || rel.startsWith('src/modules/upower/')) {
+		if (rel.startsWith('src/modules/logind-idle/') || rel.startsWith('src/modules/battery/')) {
 			assert.equal(
 				/\.call_sync\s*\(|call_with_unix_fd_list_sync/.test(text),
 				false,
@@ -131,15 +131,20 @@ test('17. Zero PAM bypass, zero bash-injection, zero /tmp secrets, zero Ctrl+Q s
 	assert.match(lockUnit, /^LimitCORE=0$/m, 'systemd/sauce-lock.service must set LimitCORE=0');
 	assert.match(lockUnit, /^Restart=always$/m, 'systemd/sauce-lock.service must set Restart=always');
 
-	// 9. Verify isolated lockscreen entry excludes singleton notifications-daemon (avoids D-Bus hijacking)
+	// 9. Verify isolated lockscreen entry excludes singleton notifications & audio (avoids D-Bus hijacking & duplicate OSD)
 	const lockEntrySrc = fs
 		.readFileSync(path.join(root, 'src', 'modules', 'lock', 'entry.ts'), 'utf8')
 		.replace(/\/\*[\s\S]*?\*\//g, '')
 		.replace(/\/\/.*$/gm, '');
 	assert.match(
 		lockEntrySrc,
-		/notifications-daemon/,
-		'src/modules/lock/entry.ts must exclude notifications-daemon from isolated lock process'
+		/\bnotifications\b/,
+		'src/modules/lock/entry.ts must exclude notifications from isolated lock process'
+	);
+	assert.match(
+		lockEntrySrc,
+		/\baudio\b/,
+		'src/modules/lock/entry.ts must exclude audio from isolated lock process'
 	);
 	assert.match(
 		lockEntrySrc,
@@ -176,8 +181,43 @@ test('18. Unified launcher calculator evaluates math & units safely without eval
 						namespace: 'stub'
 					}));
 					b.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({
-						contents:
-							'export const getGI=()=>null; export const execAsync=async()=>""; export const copyToClipboard=async()=>{}; export const monitorFile=()=>()=>{}; export class SignalScope{connect(){} add(){} dispose(){}} export const callDbusMethod=async()=>null; export const getDbusConnection=()=>null; export const packVariant=(_t,v)=>v; export const unpackVariant=(v)=>v; export const readFileTextAsync=async()=>null;',
+						contents: `
+							export const getGI = () => null;
+							export const isGjsEnvironment = () => false;
+							export const execAsync = async () => '';
+							export const copyToClipboard = async () => {};
+							export const monitorFile = () => () => {};
+							export class SignalScope { connect() {} add() {} timeout() { return () => {}; } dispose() {} }
+							export const callDbusMethod = async () => null;
+							export const getDbusConnection = () => null;
+							export const buildInterfaceXml = () => '<node/>';
+							export const packVariant = (_t, v) => v;
+							export const unpackVariant = (v) => v;
+							export const getDbusProperty = async () => null;
+							export const setDbusProperty = async () => {};
+							export const getAllDbusProperties = async () => ({});
+							export const watchDbusName = () => () => {};
+							export const watchObjectManager = () => () => {};
+							export const createDbusProxy = () => ({});
+							export const exportDbusService = () => ({ emitSignal() {}, notifyPropertiesChanged() {}, unexport() {} });
+							export const announce = () => {};
+							export const desktopStyle = { reducedMotion: false, highContrast: false };
+							export const getApp = () => null;
+							export const getMonitors = () => [];
+							export const isReducedMotion = () => false;
+							export class MonitorQuery {}
+							export const readClipboardText = async () => null;
+							export const watchClipboard = () => () => {};
+							export const getCacheDir = () => '/tmp';
+							export const getConfigDir = () => '/tmp';
+							export const getDataDir = () => '/tmp';
+							export const getStateDir = () => '/tmp';
+							export const createSchemaStore = (_id, def = {}) => ({ load: () => def, save() {} });
+							export class JsonStore {}
+							export class KeyringStore {}
+							export const writeJsonAtomicAsync = async () => {};
+							export const readFileTextAsync = async () => null;
+						`,
 						loader: 'js'
 					}));
 				}

@@ -28,11 +28,37 @@ async function loadTsModule(relPath) {
 					build.onLoad({ filter: /.*/, namespace: 'shell-mock' }, () => ({
 						contents: `
 							export const getGI = () => null;
+							export const isGjsEnvironment = () => false;
 							export const execAsync = async () => '';
 							export const copyToClipboard = async () => {};
 							export const getDbusConnection = () => null;
-							export const packVariant = () => null;
-							export const unpackVariant = () => null;
+							export const buildInterfaceXml = () => '<node/>';
+							export const packVariant = (_s, v) => v;
+							export const unpackVariant = (v) => v;
+							export const callDbusMethod = async () => null;
+							export const getDbusProperty = async () => null;
+							export const setDbusProperty = async () => {};
+							export const getAllDbusProperties = async () => ({});
+							export const watchDbusName = () => () => {};
+							export const watchObjectManager = () => () => {};
+							export const createDbusProxy = () => ({});
+							export const exportDbusService = () => ({ emitSignal() {}, notifyPropertiesChanged() {}, unexport() {} });
+							export const announce = () => {};
+							export const desktopStyle = { reducedMotion: false, highContrast: false };
+							export const getApp = () => null;
+							export const getMonitors = () => [];
+							export const isReducedMotion = () => false;
+							export class MonitorQuery {}
+							export const readClipboardText = async () => null;
+							export const watchClipboard = () => () => {};
+							export const getCacheDir = () => '/tmp';
+							export const getConfigDir = () => '/tmp';
+							export const getDataDir = () => '/tmp';
+							export const getStateDir = () => '/tmp';
+							export const createSchemaStore = (_id, def = {}) => ({ load: () => def, save() {} });
+							export class JsonStore {}
+							export class KeyringStore {}
+							export const writeJsonAtomicAsync = async () => {};
 							export const createShellStore = (_file, def = {}) => ({
 								load: () => def,
 								save: () => {},

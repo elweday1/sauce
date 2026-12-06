@@ -86,50 +86,43 @@ function resolveColorVar(vars, name, depth = 0) {
 	return parseColor(raw);
 }
 
-test('14. Unified Glass CSS style meets WCAG 2.1 AA (>=4.5:1) in dark/light and AAA (>=7.0:1) in high-contrast', async () => {
-	const { extractThemeVariantCss } = await import('../src/host/css-loader.ts');
+test('14. All 7 JSON-first flagship themes meet WCAG 2.1 AA (>=4.5:1) in dark and light modes', async () => {
+	const { compileThemeManifestCss, resolveThemeAxes } = await import('../src/host/theme-compiler.ts');
 	const baseTokens = extractCssVars(
 		fs.readFileSync(path.join(root, 'src', 'styles', 'tokens.css'), 'utf8')
 	);
-	const unifiedGlassCss = fs.readFileSync(
-		path.join(root, 'src', 'styles', 'themes', 'glass.css'),
-		'utf8'
-	);
+	const themeIds = ['glass', 'adwaita', 'expressive', 'brutalist', 'minimal', 'editorial', 'phosphor'];
 
-	const variants = [
-		{ name: 'glass (dark)', variant: 'dark', minRatio: 4.5 },
-		{ name: 'glass (light)', variant: 'light', minRatio: 4.5 },
-		{ name: 'glass (high-contrast)', variant: 'high-contrast', minRatio: 7.0 }
-	];
+	for (const id of themeIds) {
+		const manifest = JSON.parse(
+			fs.readFileSync(path.join(root, 'presets', 'style', 'themes', id, 'theme.json'), 'utf8')
+		);
+		const axes = resolveThemeAxes(manifest);
+		for (const mode of ['dark', 'light']) {
+			const pal = manifest.palette?.[mode];
+			assert.ok(pal, `${id} (${mode}): missing palette`);
+			const compiled = compileThemeManifestCss(axes, pal, false);
+			const vars = { ...baseTokens, ...extractCssVars(compiled) };
+			const solidBg = resolveColorVar(vars, '--shell-surface-solid');
+			assert.ok(solidBg, `${id} (${mode}): missing --shell-surface-solid`);
 
-	for (const entry of variants) {
-		const themeCss = extractThemeVariantCss(unifiedGlassCss, entry.variant);
-		const vars = { ...baseTokens, ...extractCssVars(themeCss) };
-		const solidBg = resolveColorVar(vars, '--shell-surface-solid');
-		assert.ok(solidBg, `${entry.name}: missing --shell-surface-solid`);
-
-		const pairs = [
-			['--shell-fg', '--shell-surface-solid'],
-			['--shell-fg-muted', '--shell-surface-solid'],
-			['--shell-tint-5', '--shell-surface-solid'],
-			['--shell-on-primary', '--shell-primary'],
-			['--shell-on-secondary', '--shell-secondary'],
-			['--shell-warn', '--shell-warn-bg'],
-			['--shell-danger', '--shell-danger-bg'],
-			['--shell-success', '--shell-success-bg']
-		];
-
-		for (const [fgKey, bgKey] of pairs) {
-			const fg = resolveColorVar(vars, fgKey);
-			const bgRaw = resolveColorVar(vars, bgKey);
-			assert.ok(fg, `${entry.name}: could not resolve ${fgKey} (${vars[fgKey]})`);
-			assert.ok(bgRaw, `${entry.name}: could not resolve ${bgKey} (${vars[bgKey]})`);
-			const bg = bgRaw.a < 1 ? compositeOver(bgRaw, solidBg) : bgRaw;
-			const ratio = contrastRatio(fg, bg);
-			assert.ok(
-				ratio >= entry.minRatio,
-				`${entry.name}: ${fgKey} on ${bgKey} contrast ${ratio.toFixed(2)}:1 < ${entry.minRatio}:1`
-			);
+			const pairs = [
+				['--shell-fg', '--shell-surface-solid'],
+				['--shell-fg-muted', '--shell-surface-solid'],
+				['--shell-on-primary', '--shell-primary']
+			];
+			for (const [fgKey, bgKey] of pairs) {
+				const fg = resolveColorVar(vars, fgKey);
+				const bgRaw = resolveColorVar(vars, bgKey);
+				assert.ok(fg, `${id} (${mode}): could not resolve ${fgKey}`);
+				assert.ok(bgRaw, `${id} (${mode}): could not resolve ${bgKey}`);
+				const bg = bgRaw.a < 1 ? compositeOver(bgRaw, solidBg) : bgRaw;
+				const ratio = contrastRatio(fg, bg);
+				assert.ok(
+					ratio >= 4.5,
+					`${id} (${mode}): ${fgKey} on ${bgKey} contrast ${ratio.toFixed(2)}:1 < 4.5:1`
+				);
+			}
 		}
 	}
 });

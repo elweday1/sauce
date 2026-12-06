@@ -14,6 +14,9 @@ const {
 	computeGridDropIndex,
 	computeMagneticResize2D
 } = await import(path.join(ROOT, 'src/gtk/dnd/layout-math.ts'));
+const { computeFitRect, renderAnnotationsToCairo } = await import(
+	path.join(ROOT, 'src/modules/capture/annotate.ts')
+);
 
 test('22. P0 Lock IPC protection blocks host.disable("lock") and honors strict allowlists', async () => {
 	const router = new HostIpcRouter();
@@ -155,6 +158,89 @@ test('25. 2D DnD grid packing, zero-ping-pong drop solver, and 2-axis magnetic r
 	});
 	assert.equal(resized.snappedSpan, 6);
 	assert.equal(resized.snappedRowSpan, 4);
+
+	// Control Center 8-column exact cell geometry: free integer steps (4x2 -> 3x2 -> 2x2, 4x1 -> 5x1, 6x1 -> 7x1)
+	const ccSpanToW = (sp) => sp * 60 - 8;
+	const ccRowToH = (rs) => rs * 60 - 8;
+	const ccAllSpans = [1, 2, 3, 4, 5, 6, 7, 8];
+	const ccAllRows = [1, 2, 3, 4];
+
+	const res3x2 = computeMagneticResize2D({
+		rawWidthPx: 175,
+		rawHeightPx: 112,
+		allowedSpans: ccAllSpans,
+		allowedRowSpans: ccAllRows,
+		spanToWidth: ccSpanToW,
+		rowSpanToHeight: ccRowToH,
+		maxWidthPx: 472,
+		currentSpan: 4,
+		currentRowSpan: 2
+	});
+	assert.equal(res3x2.snappedSpan, 3);
+	assert.equal(res3x2.snappedRowSpan, 2);
+
+	const res2x2 = computeMagneticResize2D({
+		rawWidthPx: 114,
+		rawHeightPx: 112,
+		allowedSpans: ccAllSpans,
+		allowedRowSpans: ccAllRows,
+		spanToWidth: ccSpanToW,
+		rowSpanToHeight: ccRowToH,
+		maxWidthPx: 472,
+		currentSpan: 3,
+		currentRowSpan: 2
+	});
+	assert.equal(res2x2.snappedSpan, 2);
+	assert.equal(res2x2.snappedRowSpan, 2);
+
+	const res5x1 = computeMagneticResize2D({
+		rawWidthPx: 294,
+		rawHeightPx: 52,
+		allowedSpans: ccAllSpans,
+		allowedRowSpans: ccAllRows,
+		spanToWidth: ccSpanToW,
+		rowSpanToHeight: ccRowToH,
+		maxWidthPx: 472,
+		currentSpan: 4,
+		currentRowSpan: 1
+	});
+	assert.equal(res5x1.snappedSpan, 5);
+	assert.equal(res5x1.snappedRowSpan, 1);
+
+	const res7x1 = computeMagneticResize2D({
+		rawWidthPx: 414,
+		rawHeightPx: 52,
+		allowedSpans: ccAllSpans,
+		allowedRowSpans: ccAllRows,
+		spanToWidth: ccSpanToW,
+		rowSpanToHeight: ccRowToH,
+		maxWidthPx: 472,
+		currentSpan: 6,
+		currentRowSpan: 1
+	});
+	assert.equal(res7x1.snappedSpan, 7);
+	assert.equal(res7x1.snappedRowSpan, 1);
+
+	// 2D containment-first drop targeting + zero ping-pong on mixed 8-col Control Center grid
+	const ccItems = [
+		{ id: 'media', span: 3, rowSpan: 2 },
+		{ id: 'wifi', span: 3, rowSpan: 1 },
+		{ id: 'audio', span: 1, rowSpan: 3 },
+		{ id: 'bt', span: 1, rowSpan: 1 },
+		{ id: 'b1', span: 2, rowSpan: 2 },
+		{ id: 't1', span: 1, rowSpan: 1 }
+	];
+	const ccSlotToRect = (slot) => ({
+		x: slot.col * 60,
+		y: slot.row * 60,
+		w: ccSpanToW(slot.colspan),
+		h: ccRowToH(slot.rowspan ?? 1)
+	});
+	const dropIdxTopLeft = computeGridDropIndex(ccItems, 't1', 26, 26, 8, ccSlotToRect, 4);
+	assert.equal(dropIdxTopLeft, 0);
+	const moved = ccItems.filter((i) => i.id !== 't1');
+	moved.splice(dropIdxTopLeft, 0, ccItems[5]);
+	assert.equal(computeGridDropIndex(moved, 't1', 26, 26, 8, ccSlotToRect, 4), dropIdxTopLeft);
 });
 
 test('26. Calendar module and Dash module have zero coupling to prayer or weather modules', () => {
@@ -203,19 +289,19 @@ test('27. Modular core/ C entrypoint, tools/ toolchain, module-owned native C, o
 	assert.equal(fs.existsSync(path.join(ROOT, 'schemas/module-manifest.schema.json')), true);
 	const { discoverManifests } = await import(path.join(ROOT, 'tools/manifest.mjs'));
 	const manifests = await discoverManifests(ROOT);
-	assert.equal(manifests.length, 63, `Expected 63 module manifests, found ${manifests.length}`);
+	assert.equal(manifests.length, 53, `Expected 53 module manifests, found ${manifests.length}`);
 	assert.ok(manifests.some((m) => m.entry?.name === 'greeter' && m.setup?.needsRoot === true));
 	assert.ok(manifests.some((m) => m.entry?.name === 'lock'));
-	assert.equal(manifests.flatMap((m) => m.native).length, 9);
+	assert.equal(manifests.flatMap((m) => m.native).length, 8);
 
 	// src/ui/ is cleanly split into components/ and lib/ (only index.ts at root)
 	assert.deepEqual(fs.readdirSync(path.join(ROOT, 'src/ui')).sort(), ['components', 'index.ts', 'lib']);
 
 	// Module-owned libs & optional module setup live inside their owning modules
 	assert.equal(fs.existsSync(path.join(ROOT, 'src/host/state-store.ts')), true);
-	assert.equal(fs.existsSync(path.join(ROOT, 'src/modules/applets/media/lyrics.ts')), true);
-	assert.equal(fs.existsSync(path.join(ROOT, 'src/modules/applets/media/art-accent.ts')), true);
-	assert.equal(fs.existsSync(path.join(ROOT, 'src/modules/applets/battery/battery-history.ts')), true);
+	assert.equal(fs.existsSync(path.join(ROOT, 'src/modules/media/lyrics.ts')), true);
+	assert.equal(fs.existsSync(path.join(ROOT, 'src/modules/media/art-accent.ts')), true);
+	assert.equal(fs.existsSync(path.join(ROOT, 'src/modules/battery/battery-history.ts')), true);
 	assert.equal(fs.existsSync(path.join(ROOT, 'src/modules/greeter/setup.sh')), true);
 	assert.equal(fs.existsSync(path.join(ROOT, 'src/modules/greeter/niri.kdl')), true);
 });
@@ -236,16 +322,6 @@ test('28. Compositor-independence invariants: zero direct Niri runtime calls out
 	);
 	assert.equal((kbManifest.requires?.capabilities ?? []).includes('compositor'), false);
 	assert.equal((kbManifest.optional?.capabilities ?? []).includes('compositor'), true);
-
-	// wayland-generic native daemon declares wlr-foreign-toplevel-management + output + power + xkbcommon
-	const wgManifest = JSON.parse(
-		fs.readFileSync(path.join(ROOT, 'src/modules/wayland-generic/manifest.json'), 'utf8')
-	);
-	const wgNative = wgManifest.build?.native?.[0];
-	assert.ok(wgNative?.localProtocols?.includes('native/wlr-foreign-toplevel-management-unstable-v1.xml'));
-	assert.ok(wgNative?.localProtocols?.includes('native/wlr-output-management-unstable-v1.xml'));
-	assert.ok(wgNative?.localProtocols?.includes('native/wlr-output-power-management-unstable-v1.xml'));
-	assert.ok(wgNative?.pkgConfig?.includes('xkbcommon'));
 });
 
 test('29. Wave 2 hardening: opaque host, local deps.types, shared native/HTTP, zero CLI bloat & portal capture', async () => {
@@ -261,8 +337,7 @@ test('29. Wave 2 hardening: opaque host, local deps.types, shared native/HTTP, z
 		'logind-idle',
 		'niri',
 		'rog-z13',
-		'standard-linux',
-		'wayland-generic'
+		'standard-linux'
 	]) {
 		assert.equal(
 			fs.existsSync(path.join(ROOT, 'src/modules', mod, 'util.ts')),
@@ -284,15 +359,15 @@ test('29. Wave 2 hardening: opaque host, local deps.types, shared native/HTTP, z
 	}
 
 	// 4. Battery history uses native async UPower D-Bus (zero upower/gdbus subprocess forks)
-	const batHist = fs.readFileSync(path.join(ROOT, 'src/modules/applets/battery/battery-history.ts'), 'utf8');
+	const batHist = fs.readFileSync(path.join(ROOT, 'src/modules/battery/battery-history.ts'), 'utf8');
 	assert.equal(/execAsync\(\s*\[\s*['"](?:upower|gdbus)['"]/.test(batHist), false);
 
 	// 5. Optional capabilities & binaries: displays, privacy, capture
 	const displaysManifest = JSON.parse(
-		fs.readFileSync(path.join(ROOT, 'src/modules/applets/displays/manifest.json'), 'utf8')
+		fs.readFileSync(path.join(ROOT, 'src/modules/displays/manifest.json'), 'utf8')
 	);
 	assert.equal((displaysManifest.requires?.capabilities ?? []).length, 0);
-	assert.equal((displaysManifest.optional?.capabilities ?? []).includes('brightness'), true);
+	assert.equal(displaysManifest.provides, 'brightness');
 
 	const privacyManifest = JSON.parse(
 		fs.readFileSync(path.join(ROOT, 'src/modules/applets/privacy/manifest.json'), 'utf8')
@@ -314,5 +389,108 @@ test('29. Wave 2 hardening: opaque host, local deps.types, shared native/HTTP, z
 		false,
 		'src/host/theme-manager.ts must not hardcode third-party app sync formats'
 	);
-	assert.equal(fs.existsSync(path.join(ROOT, 'src/ui/lib/theme-sync-targets.ts')), true);
+	assert.equal(fs.existsSync(path.join(ROOT, 'src/host/template-engine.ts')), false);
+	assert.equal(fs.existsSync(path.join(ROOT, 'src/styles/themes')), false);
+	assert.equal(fs.existsSync(path.join(ROOT, 'presets/style/themes')), true);
+});
+
+test('30. Capture annotation fit rect and Cairo renderer support all 7 tools without GTK', () => {
+	const fit = computeFitRect(1280, 720, 1920, 1080);
+	assert.ok(fit.w > 0 && fit.h > 0 && fit.scale > 0);
+	assert.ok(Math.abs(fit.w / fit.h - 16 / 9) < 0.02);
+	assert.ok(fit.y >= 36 && fit.y + fit.h <= 720 - 104 + 1);
+
+	const portrait = computeFitRect(900, 1000, 500, 1000);
+	assert.ok(Math.abs(portrait.w / portrait.h - 0.5) < 0.02);
+
+	let strokeCount = 0;
+	let fillCount = 0;
+	let arcCount = 0;
+	let clipCount = 0;
+	let saveDepth = 0;
+	let maxSaveDepth = 0;
+	const drawnTexts = [];
+
+	const mockCr = {
+		save() {
+			saveDepth++;
+			if (saveDepth > maxSaveDepth) maxSaveDepth = saveDepth;
+		},
+		restore() {
+			saveDepth--;
+		},
+		newPath() {},
+		newSubPath() {},
+		closePath() {},
+		moveTo() {},
+		lineTo() {},
+		rectangle() {},
+		translate() {},
+		scale() {},
+		clip() {
+			clipCount++;
+		},
+		arc() {
+			arcCount++;
+		},
+		setSourceRGBA() {},
+		setLineWidth() {},
+		setLineCap() {},
+		setLineJoin() {},
+		stroke() {
+			strokeCount++;
+		},
+		fill() {
+			fillCount++;
+		}
+	};
+
+	const items = [
+		{ id: 1, tool: 'arrow', color: [1, 0.2, 0.2, 1], strokeWidth: 5, x1: 40, y1: 40, x2: 200, y2: 140 },
+		{
+			id: 2,
+			tool: 'pen',
+			color: [0.2, 0.8, 0.4, 1],
+			strokeWidth: 3,
+			points: [
+				{ x: 10, y: 10 },
+				{ x: 30, y: 25 },
+				{ x: 55, y: 15 }
+			]
+		},
+		{
+			id: 3,
+			tool: 'highlighter',
+			color: [1, 0.9, 0.1, 1],
+			strokeWidth: 5,
+			points: [{ x: 100, y: 100 }, { x: 220, y: 100 }]
+		},
+		{ id: 4, tool: 'rect', color: [0.2, 0.7, 0.9, 1], strokeWidth: 4, x1: 60, y1: 60, x2: 260, y2: 180 },
+		{ id: 5, tool: 'ellipse', color: [1, 1, 1, 1], strokeWidth: 4, x1: 300, y1: 80, x2: 460, y2: 220 },
+		{ id: 6, tool: 'redact', color: [0, 0, 0, 1], strokeWidth: 5, x1: 80, y1: 240, x2: 240, y2: 320 },
+		{ id: 7, tool: 'text', color: [1, 0.6, 0.1, 1], strokeWidth: 5, x1: 120, y1: 360, text: 'LOOK HERE' },
+		{ id: 8, tool: 'callout', color: [1, 0.27, 0.23, 1], strokeWidth: 5, x1: 360, y1: 280, calloutNumber: 1 }
+	];
+
+	renderAnnotationsToCairo(
+		mockCr,
+		items,
+		800,
+		600,
+		(_cr, text, x, y) => {
+			drawnTexts.push({ text, x, y });
+			return { width: text.length * 8, height: 18 };
+		},
+		(_cr, text) => ({ width: text.length * 8, height: 18 })
+	);
+
+	assert.equal(saveDepth, 0);
+	assert.ok(maxSaveDepth >= 2);
+	assert.ok(clipCount >= 2);
+	assert.ok(strokeCount >= 8);
+	assert.ok(fillCount >= 5);
+	assert.ok(arcCount >= 7);
+	assert.equal(drawnTexts.length, 2);
+	assert.equal(drawnTexts[0].text, 'LOOK HERE');
+	assert.equal(drawnTexts[1].text, '1');
 });

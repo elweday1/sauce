@@ -30,8 +30,36 @@ async function loadTsModule(relPath) {
 					build.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({
 						contents: `
 							export const getGI = () => null;
+							export const isGjsEnvironment = () => false;
+							export const getDbusConnection = () => null;
+							export const buildInterfaceXml = () => '<node/>';
+							export const packVariant = (_s, v) => v;
+							export const unpackVariant = (v) => v;
+							export const callDbusMethod = async () => null;
+							export const getDbusProperty = async () => null;
+							export const setDbusProperty = async () => {};
+							export const getAllDbusProperties = async () => ({});
+							export const watchDbusName = () => () => {};
+							export const watchObjectManager = () => () => {};
+							export const createDbusProxy = () => ({});
+							export const exportDbusService = () => ({ emitSignal() {}, notifyPropertiesChanged() {}, unexport() {} });
+							export const announce = () => {};
+							export const desktopStyle = { reducedMotion: false, highContrast: false };
+							export const getApp = () => null;
+							export const getMonitors = () => [];
+							export const isReducedMotion = () => false;
+							export class MonitorQuery {}
+							export const readClipboardText = async () => null;
+							export const watchClipboard = () => () => {};
+							export class SignalScope { connect() {} add() {} timeout() { return () => {}; } dispose() {} }
 							export const getCacheDir = () => '/tmp';
+							export const getConfigDir = () => '/tmp';
+							export const getDataDir = () => '/tmp';
 							export const getStateDir = () => '/tmp';
+							export const createSchemaStore = (_id, def = {}) => ({ load: () => def, save() {} });
+							export class JsonStore {}
+							export class KeyringStore {}
+							export const writeJsonAtomicAsync = async () => {};
 							export const readFileText = () => null;
 							export const execAsync = async () => '';
 							export const copyToClipboard = () => {};
@@ -56,7 +84,7 @@ test('1. Shell lyrics engine (LRC, enhanced karaoke, BetterLyrics TTML, LyricsPl
 		prepareLyricGroups,
 		buildLyricsItems,
 		computePartFillRatio
-	} = await loadTsModule('src/modules/applets/media/lyrics.ts');
+	} = await loadTsModule('src/modules/media/lyrics.ts');
 
 	const norm = normalizeTrackQuery({
 		title: 'J. Cole - Wet Dreamz (Official Music Video)',
@@ -123,7 +151,7 @@ test('1. Shell lyrics engine (LRC, enhanced karaoke, BetterLyrics TTML, LyricsPl
 
 test('2. Shell UPower battery history parsing & suspend gap segmentation', async () => {
 	const { parseGdbusHistoryOutput, segmentBatterySamples } = await loadTsModule(
-		'src/modules/applets/battery/battery-history.ts'
+		'src/modules/battery/battery-history.ts'
 	);
 
 	const samples = parseGdbusHistoryOutput(

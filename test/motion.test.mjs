@@ -420,6 +420,72 @@ test('M2. animatePopover supports directional classes, interruptible mid-flight 
 	}
 });
 
+test('M2b. animatePopover({ compositorDriven: true }) delegates xdg_popup animations to compositor shaders', async () => {
+	const mod = await loadMotionBundle();
+	const { desktopStyle, animatePopover, resetGINamespaces } = mod;
+	const { Gtk } = registerMockGI(mod);
+
+	try {
+		desktopStyle.animationDurationFactor = 1.0;
+
+		const position = Gtk.PositionType.TOP;
+		let origPopdownCalls = 0;
+		let origPopupCalls = 0;
+		const childBox = createMockWidget({ add_overlay: undefined, remove_overlay: undefined });
+		const popover = createMockWidget({
+			get_position: () => position,
+			get_child: () => childBox,
+			get_root: () => null,
+			popup() {
+				origPopupCalls += 1;
+				popover.set_mapped(true);
+				popover.emit('map');
+			},
+			popdown() {
+				origPopdownCalls += 1;
+				popover.set_mapped(false);
+				popover.emit('unmap');
+			}
+		});
+		popover.add_css_class('compositor-alpha');
+		popover.add_css_class('pop-hidden');
+
+		const detach = animatePopover({
+			openDurationMs: 185,
+			closeDurationMs: 120,
+			compositorDriven: true
+		})({ widget: popover });
+		assert.equal(typeof detach, 'function');
+
+		// Attach clears .pop-hidden immediately and keeps full opacity 1.0
+		assert.equal(popover.has_css_class('pop-hidden'), false);
+		assert.equal(popover.get_opacity(), 1);
+		assert.equal(popover.has_css_class('compositor-alpha-driven'), false);
+
+		// popup() sets directional class + pop-open without injecting blur-alpha-driver
+		popover.popup();
+		assert.equal(origPopupCalls, 1);
+		assert.equal(popover.has_css_class('pop-from-bottom'), true);
+		assert.equal(popover.has_css_class('pop-open'), true);
+		assert.equal(popover.has_css_class('pop-hidden'), false);
+		assert.equal(popover.has_css_class('pop-animating'), false);
+		assert.equal(popover.get_opacity(), 1);
+		assert.equal(childBox._children.length, 0);
+
+		// popdown() calls origPopdown() synchronously with zero close delay or .pop-closing
+		popover.popdown();
+		assert.equal(origPopdownCalls, 1);
+		assert.equal(popover.has_css_class('pop-closing'), false);
+		assert.equal(popover.has_css_class('pop-hidden'), false);
+		assert.equal(popover.get_opacity(), 1);
+
+		detach();
+	} finally {
+		resetGINamespaces();
+		desktopStyle.animationDurationFactor = 1.0;
+	}
+});
+
 test('M3. createModalTransition uses monotonic VSync clock, scales durations, and reverses cleanly mid-close', async () => {
 	const mod = await loadMotionBundle();
 	const { desktopStyle, createModalTransition, resetGINamespaces } = mod;
@@ -564,7 +630,7 @@ test('M4. Source and CSS motion polish invariants hold across all core surfaces'
 		notifOverlay,
 		/<revealer\b[^>]*reveal-child=\{isGroupExpanded\}[^>]*>\s*\{#if\s+isGroupExpanded\}/s
 	);
-	const displaysPanel = read('src/modules/applets/displays/DisplaysPanel.svelte');
+	const displaysPanel = read('src/modules/displays/DisplaysPanel.svelte');
 	assert.doesNotMatch(
 		displaysPanel,
 		/<revealer\b[^>]*reveal-child=\{nightLight\.enabled && nightLightExpanded\}[^>]*>\s*\{#if\s+nightLight\.enabled && nightLightExpanded\}/s

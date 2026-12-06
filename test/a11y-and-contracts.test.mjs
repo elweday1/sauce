@@ -48,19 +48,19 @@ test('19. Accessibility & Svelte component hygiene across src/ui/ and src/module
 		);
 	}
 
-	const matIcon = fs.readFileSync(path.join(root, 'src', 'ui', 'components', 'MatIcon.svelte'), 'utf8');
+	const matIcon = fs.readFileSync(path.join(root, 'src', 'ui', 'components', 'Icon.svelte'), 'utf8');
 	assert.match(matIcon, /accessible-role/);
 	assert.match(matIcon, /presentation/);
 
 	const slider = fs.readFileSync(
-		path.join(root, 'src', 'ui', 'components', 'MaterialSlider.svelte'),
+		path.join(root, 'src', 'ui', 'components', 'Slider.svelte'),
 		'utf8'
 	);
 	assert.match(slider, /accessible-role="slider"/);
 	assert.match(slider, /focusable/);
 
 	const seekbar = fs.readFileSync(
-		path.join(root, 'src', 'modules', 'applets', 'media', 'WavySeekbar.svelte'),
+		path.join(root, 'src', 'modules', 'media', 'MediaSeekbar.svelte'),
 		'utf8'
 	);
 	assert.match(seekbar, /accessible-role="slider"/);
@@ -116,7 +116,7 @@ test('20. Strict clean-architecture layer boundaries & manifest-first 1-concept 
 	}
 });
 
-test('21. Complete auto-discovered manifest catalog (63 modules across 17 shared capabilities)', async () => {
+test('21. Complete auto-discovered manifest catalog (53 modules across 17 shared capabilities)', async () => {
 	const manifests = await discoverManifests(root);
 	const serviceCaps = new Set();
 	for (const m of manifests) {
@@ -126,7 +126,7 @@ test('21. Complete auto-discovered manifest catalog (63 modules across 17 shared
 	assert.equal(serviceCaps.size, 17, `Expected 17 shared capabilities, found ${serviceCaps.size}`);
 	assert.equal(
 		manifests.length,
-		63,
-		`Expected 63 manifest-backed modules (45 UI + 18 headless), found ${manifests.length}`
+		53,
+		`Expected 53 manifest-backed modules (downloads & sounds migrated to runtime hooks), found ${manifests.length}`
 	);
 });

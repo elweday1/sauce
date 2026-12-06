@@ -434,19 +434,19 @@ test('13c. Runtime bridge resolves #ui/* subpaths cleanly and enforces ABI/versi
 		return mod.exports;
 	};
 
-	const fakeIcon = { name: 'MatIconComponent' };
+	const fakeIcon = { name: 'IconComponent' };
 	const fakeFormat = () => '12:00 PM';
 	const validRt = {
 		bridgeVersion: SHELL_RUNTIME_BRIDGE_VERSION,
 		abiStamp: SHELL_RUNTIME_ABI_STAMP,
-		'#ui': { MatIcon: fakeIcon, formatTime12H: fakeFormat },
+		'#ui': { Icon: fakeIcon, formatTime12H: fakeFormat },
 		'#gtk': { ok: true }
 	};
 
 	// #ui/components/*.svelte resolves cleanly through the #ui barrel
-	const iconMod = runBridge('#ui/components/MatIcon.svelte', validRt);
+	const iconMod = runBridge('#ui/components/Icon.svelte', validRt);
 	assert.equal(iconMod.default, fakeIcon);
-	assert.equal(iconMod.MatIcon, fakeIcon);
+	assert.equal(iconMod.Icon, fakeIcon);
 
 	// #ui/lib/* re-exported helpers resolve through #ui
 	const fmtMod = runBridge('#ui/lib/format', validRt);
@@ -500,26 +500,33 @@ test('13d. OKLCH wallpaper palette extraction supports both dark glass & light g
 				customPatch: patch
 			})
 		);
+		const themesDir = path.join(tmpDir, 'themes');
+		fs.mkdirSync(themesDir, { recursive: true });
+		fs.writeFileSync(
+			path.join(themesDir, 'glass.css'),
+			'/* @theme-label Glass\n * @dynamic-palette\n */\n:root { --shell-primary: #5b6f82; }\n/* @variant light */\n:root { --shell-primary: #2563eb; }\n'
+		);
 		const cfg = parseHostConfig({ mode: 'minimal', theme: { style: 'glass' } }).config;
 		const host = new ShellHost({ config: cfg, css: new HostCssLoader() });
 		const mgr = new HostThemeManager({
 			host,
-			builtinThemes: {
-				glass: async () => ':root { --shell-primary: #5b6f82; }\n/* @variant light */\n:root { --shell-primary: #2563eb; }\n'
-			},
 			mode: 'minimal',
-			themesDir: path.join(tmpDir, 'themes'),
+			themesDir,
 			statePath
 		});
 		await mgr.start();
-		assert.equal(mgr.style, 'glass-light');
+		assert.equal(mgr.style, 'glass');
+		assert.equal(mgr.isLight, true);
+		assert.equal(mgr.getSnapshot().mode, 'light');
 		assert.equal(mgr.getSnapshot().primary, patch.light.primary);
 		assert.ok(
 			host.css.getLayer('theme:tokens')?.css.includes(patch.light.primary),
-			'glass-light dynamic wallpaper accent must apply at theme:tokens layer above glass.css'
+			'light mode dynamic wallpaper accent must apply at theme:tokens layer above glass.css'
 		);
 
-		await mgr.setStyle('glass', false);
+		await mgr.setDarkMode(true, false);
+		assert.equal(mgr.style, 'glass');
+		assert.equal(mgr.isLight, false);
 		assert.equal(mgr.getSnapshot().primary, patch.primary);
 		const mode = fs.statSync(statePath).mode & 0o777;
 		assert.equal(mode, 0o600, `theme_state.json must have 0600 permissions, got 0${mode.toString(8)}`);
@@ -802,4 +809,132 @@ test('13h. SettingsRegistry merges multi-module pages, mirrors alsoIn without du
 
 	unregA();
 	assert.ok(!reg.getResolvedPages().some((p) => p.page.id === 'look-and-feel/animations'));
+});
+
+test('16. Unified ctx.on(topic, (data, ev), { hook }) lifecycle, ev.next threading, retain replay, and sensitive IPC guard', async () => {
+	const loader = new ModuleLoader();
+	let producerCtx = null;
+	let consumerCtx = null;
+	let emitToast = null;
+	let emitPreview = null;
+	let emitPrompt = null;
+
+	loader.registerBuiltinModule('producer', {
+		manifest: { id: 'producer', apiVersion: 1 },
+		load: async () => ({
+			start(ctx) {
+				producerCtx = ctx;
+				emitToast = ctx.register('toast', { source: 'audio:volume', label: 'Volume', singleton: true });
+				emitPreview = ctx.register('preview', { source: 'capture:preview', label: 'Preview', retain: true });
+				emitPrompt = ctx.register('prompt', { source: 'polkit', label: 'Auth', retain: true, sensitive: true });
+			}
+		})
+	});
+	loader.registerBuiltinModule('consumer', {
+		manifest: { id: 'consumer', apiVersion: 1 },
+		load: async () => ({
+			start(ctx) {
+				consumerCtx = ctx;
+			}
+		})
+	});
+
+	const host = new ShellHost({
+		config: parseHostConfig({ mode: 'minimal', modules: { producer: true, consumer: true } }).config,
+		loader,
+		onError: () => {}
+	});
+	await host.start();
+
+	// 1. Pre-dispatch hook (`{ hook: true }`) can cancel before any normal `on()` subscriber runs
+	let hookBlocked = true;
+	const seenToast = [];
+	const unhook = consumerCtx.on(
+		'toast',
+		(_data, ev) => {
+			if (hookBlocked && ev.source === 'audio:volume') {
+				ev.cancel('silenced');
+			}
+		},
+		{ hook: true }
+	);
+	consumerCtx.on('toast', (_data, ev) => {
+		seenToast.push(ev);
+	});
+
+	const blocked = emitToast({ value: 40 });
+	assert.equal(blocked.cancelled, true);
+	assert.equal(blocked.disposed, true);
+	assert.equal(seenToast.length, 0);
+
+	// 2. Allowed handle supports in-place emit(patch) + singleton replacement
+	hookBlocked = false;
+	const updates = [];
+	const disposedIds = [];
+	consumerCtx.on('toast', (_data, ev) => {
+		ev.onUpdate((data) => updates.push(data.value));
+		ev.onDispose((reason) => disposedIds.push(`${ev.id}:${reason}`));
+	});
+
+	const h1 = emitToast({ value: 50 });
+	assert.equal(h1.disposed, false);
+	h1.emit({ value: 65 });
+	assert.deepEqual(updates, [65]);
+
+	const h2 = emitToast({ value: 70 });
+	assert.equal(h1.disposed, true, 'singleton emitter disposes previous handle');
+	assert.ok(disposedIds.includes(`${h1.id}:replaced`));
+	assert.equal(h2.disposed, false);
+	h2.dispose('timeout');
+	assert.equal(h2.disposed, true);
+	unhook();
+
+	// 3. Retained handle replays to late subscribers and supports replace-on-chain ev.next()
+	const prev = emitPreview({ title: 'Screenshot' });
+	const replayed = [];
+	consumerCtx.on('preview', (data) => {
+		replayed.push(data.title);
+	});
+	assert.deepEqual(replayed, ['Screenshot'], 'late on() replays active retained handles');
+	assert.equal(host.getActiveEvents('preview').length, 1);
+
+	const toasts = [];
+	consumerCtx.on('toast', (data, ev) => {
+		toasts.push({ id: ev.id, threadId: ev.threadId, parentId: ev.parentId, title: data.title });
+	});
+	const chained = prev.next(emitToast, { title: 'Copied!' });
+	assert.equal(prev.disposed, true, 'ev.next() disposes predecessor');
+	assert.equal(chained.threadId, prev.threadId, 'ev.next() preserves threadId');
+	assert.equal(chained.parentId, prev.id, 'ev.next() links parentId');
+	assert.equal(host.getActiveEvents('preview').length, 0);
+	assert.equal(toasts[0]?.threadId, prev.threadId);
+
+	// 4. `sensitive: true` delivers to internal `on()` subscribers but NEVER mirrors to `ipc.broadcast`
+	const broadcasted = [];
+	const origBroadcast = host.ipc.broadcast.bind(host.ipc);
+	host.ipc.broadcast = (topic, payload) => {
+		broadcasted.push(topic);
+		return origBroadcast(topic, payload);
+	};
+	const receivedPrompts = [];
+	consumerCtx.on('prompt', (data) => receivedPrompts.push(data.title));
+	const pHandle = emitPrompt({ title: 'Sudo Auth' });
+	assert.deepEqual(receivedPrompts, ['Sudo Auth']);
+	assert.ok(!broadcasted.includes('prompt'), 'sensitive events must never mirror to ipc.broadcast');
+	pHandle.dispose();
+
+	// 5. Stopping the producer module auto-disposes its retained handles
+	const livePrev = emitPreview({ title: 'Still Open' });
+	let disposeReason = null;
+	livePrev.onDispose((r) => {
+		disposeReason = r;
+	});
+	assert.equal(host.getActiveEvents('preview').length, 1);
+	await host.getActiveModule('producer').stop();
+	assert.equal(livePrev.disposed, true);
+	assert.equal(disposeReason, 'module-stopped');
+	assert.equal(host.getActiveEvents('preview').length, 0);
+	assert.ok(producerCtx);
+
+	await host.stop();
 });

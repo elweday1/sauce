@@ -28,7 +28,7 @@ test('8. JSON settings parser, presets, profiles, hooks, serialization & CLI ove
 	assert.deepEqual(emptyRes.config.modules, {});
 
 	const presets = [
-		{ file: 'desktop.json', mode: 'desktop', mustInclude: ['bar', 'control-center', 'dash', 'notifications', 'osd', 'polkit', 'wallpaper', 'capture', 'powermenu'] },
+		{ file: 'desktop.json', mode: 'desktop', mustInclude: ['bar', 'control-center', 'dash', 'notifications', 'polkit', 'wallpaper', 'capture', 'powermenu'] },
 		{ file: 'minimal-bar.json', mode: 'minimal', mustInclude: ['bar'] },
 		{ file: 'notifications-only.json', mode: 'minimal', mustInclude: ['notifications'] },
 		{ file: 'lock-only.json', mode: 'minimal', mustInclude: ['lock'] }
