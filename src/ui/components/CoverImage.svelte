@@ -9,7 +9,7 @@
 	 * - Never uses `Gtk.Picture` (preventing unconstrained bar/popover natural-size blowups).
 	 */
 	import Cairo from 'cairo';
-	import { getGI, setup } from '#gtk';
+	import { desktopStyle, getGI, setup } from '#gtk';
 	import { requestThumbnail } from '../lib/thumbnail-cache.ts';
 
 	let {
@@ -17,7 +17,7 @@
 		path = null,
 		width = 18,
 		height = 18,
-		radius = 4,
+		radius = undefined,
 		scrim = 'none',
 		blur = 0,
 		hexpand = false,
@@ -47,8 +47,13 @@
 	let loadedPixbuf: any = null;
 	let loadSeq = 0;
 	let activeCancellable: any = null;
+	let resizeDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 
 	function cancelActiveLoad() {
+		if (resizeDebounceTimer !== null) {
+			clearTimeout(resizeDebounceTimer);
+			resizeDebounceTimer = null;
+		}
 		if (!activeCancellable) return;
 		const c = activeCancellable;
 		activeCancellable = null;
@@ -59,7 +64,12 @@
 		}
 	}
 
-	function triggerAsyncLoad(srcPath: string, targetW: number, targetH: number, blurAmt: number) {
+	function quantizeSize(px: number, step: number, maxPx: number): number {
+		const clamped = Math.max(step, Math.min(maxPx, Math.round(px)));
+		return Math.max(step, Math.round(clamped / step) * step);
+	}
+
+	function runAsyncLoad(srcPath: string, targetW: number, targetH: number, blurAmt: number) {
 		const key = `${srcPath}@${targetW}x${targetH}@b${blurAmt}`;
 		if (key === requestedKey || key === loadedKey) return;
 		cancelActiveLoad();
@@ -73,15 +83,38 @@
 			crop: true,
 			blur: blurAmt,
 			cancellable
-		}).then((pb) => {
-			if (activeCancellable === cancellable) {
-				activeCancellable = null;
-			}
-			if (seq !== loadSeq || !area) return;
-			loadedKey = key;
-			loadedPixbuf = pb;
-			area.queue_draw?.();
-		});
+		})
+			.then((pb) => {
+				if (activeCancellable === cancellable) {
+					activeCancellable = null;
+				}
+				if (seq !== loadSeq || !area) return;
+				loadedKey = key;
+				loadedPixbuf = pb;
+				area.queue_draw?.();
+			})
+			.catch(() => {
+				if (activeCancellable === cancellable) {
+					activeCancellable = null;
+				}
+			});
+	}
+
+	function triggerAsyncLoad(srcPath: string, targetW: number, targetH: number, blurAmt: number) {
+		const key = `${srcPath}@${targetW}x${targetH}@b${blurAmt}`;
+		if (key === requestedKey || key === loadedKey) return;
+		// Load immediately on initial mount (no pixbuf yet); debounce live window/stack resize storms by 60ms.
+		if (!loadedPixbuf || !loadedKey.startsWith(`${srcPath}@`)) {
+			runAsyncLoad(srcPath, targetW, targetH, blurAmt);
+			return;
+		}
+		if (resizeDebounceTimer !== null) {
+			clearTimeout(resizeDebounceTimer);
+		}
+		resizeDebounceTimer = setTimeout(() => {
+			resizeDebounceTimer = null;
+			runAsyncLoad(srcPath, targetW, targetH, blurAmt);
+		}, 60);
 	}
 
 	function roundedRect(cr: any, x: number, y: number, w: number, h: number, r: number) {
@@ -95,80 +128,102 @@
 	}
 
 	function draw(widget: any, cr: any, allocW: number, allocH: number) {
-		const Gdk = getGI('Gdk', '4.0');
-		const w = Math.max(1, Math.round(allocW));
-		const h = Math.max(1, Math.round(allocH));
-		const rawScale =
-			widget?.get_native?.()?.get_surface?.()?.get_scale?.() ??
-			widget?.get_scale_factor?.() ??
-			1;
-		const scale = Number.isFinite(rawScale) && rawScale > 0 ? rawScale : 1;
-		const maxEdge = Math.max(w, h);
-		const effScale = maxEdge * scale > 2560 ? Math.max(1, 2560 / maxEdge) : scale;
-		const targetW = Math.max(1, Math.round(w * effScale));
-		const targetH = Math.max(1, Math.round(h * effScale));
+		try {
+			const Gdk = getGI('Gdk', '4.0');
+			const w = Math.max(1, Math.round(allocW));
+			const h = Math.max(1, Math.round(allocH));
+			const rawScale =
+				widget?.get_native?.()?.get_surface?.()?.get_scale?.() ??
+				widget?.get_scale_factor?.() ??
+				1;
+			const scale = Number.isFinite(rawScale) && rawScale > 0 ? rawScale : 1;
+			const maxEdge = Math.max(w, h);
+			const effScale = maxEdge * scale > 2560 ? Math.max(1, 2560 / maxEdge) : scale;
+			// When blurred, decode once at compact quantized prop dimensions (<= 240px) so stack/revealer
+			// transitions never trigger per-frame glycin decode storms.
+			const targetW =
+				blur > 0
+					? quantizeSize(Math.max(width, 64), 32, 240)
+					: quantizeSize(Math.round(w * effScale), 16, 2560);
+			const targetH =
+				blur > 0
+					? quantizeSize(Math.max(height, 64), 32, 240)
+					: quantizeSize(Math.round(h * effScale), 16, 2560);
 
-		cr.save();
-		roundedRect(cr, 0, 0, w, h, radius);
-		cr.clip();
+			const corner = desktopStyle.getToken<string>('shape.corner', 'rounded');
+			const shapeRadius = desktopStyle.getToken<number>('shape.radius', 12);
+			const baseRadius = radius ?? shapeRadius;
+			const effectiveRadius =
+				corner === 'sharp'
+					? 0
+					: corner === 'crisp'
+						? Math.min(baseRadius, Math.max(2, Math.min(4, shapeRadius)))
+						: baseRadius;
 
-		if (resolvedFile) {
-			const desiredKey = `${resolvedFile}@${targetW}x${targetH}@b${blur}`;
-			if (desiredKey !== loadedKey) {
-				triggerAsyncLoad(resolvedFile, targetW, targetH, blur);
-			}
-			const pb = loadedPixbuf;
-			if (pb && typeof Gdk?.cairo_set_source_pixbuf === 'function') {
-				const pw = Math.max(1, Number(pb.get_width?.() ?? targetW));
-				const ph = Math.max(1, Number(pb.get_height?.() ?? targetH));
-				cr.save();
-				cr.scale(w / pw, h / ph);
-				Gdk.cairo_set_source_pixbuf(cr, pb, 0, 0);
-				const pat = cr.getSource?.();
-				if (pat && typeof pat.setFilter === 'function') {
-					try {
-						// Cairo.Filter.BEST = 2 for crisp HiDPI cover-art scaling
-						pat.setFilter((Cairo as any)?.Filter?.BEST ?? 2);
-					} catch {
-						// ignore
-					}
+			cr.save();
+			roundedRect(cr, 0, 0, w, h, effectiveRadius);
+			cr.clip();
+
+			if (resolvedFile) {
+				const desiredKey = `${resolvedFile}@${targetW}x${targetH}@b${blur}`;
+				if (desiredKey !== loadedKey) {
+					triggerAsyncLoad(resolvedFile, targetW, targetH, blur);
 				}
-				cr.paint();
-				cr.restore();
+				const pb = loadedPixbuf;
+				if (pb && typeof Gdk?.cairo_set_source_pixbuf === 'function') {
+					const pw = Math.max(1, Number(pb.get_width?.() ?? targetW));
+					const ph = Math.max(1, Number(pb.get_height?.() ?? targetH));
+					cr.save();
+					cr.scale(w / pw, h / ph);
+					Gdk.cairo_set_source_pixbuf(cr, pb, 0, 0);
+					const pat = cr.getSource?.();
+					if (pat && typeof pat.setFilter === 'function') {
+						try {
+							// Cairo.Filter.BEST = 2 for crisp HiDPI cover-art scaling
+							pat.setFilter((Cairo as any)?.Filter?.BEST ?? 2);
+						} catch {
+							// ignore
+						}
+					}
+					cr.paint();
+					cr.restore();
+				} else {
+					cr.setSourceRGBA(0.16, 0.18, 0.23, 0.9);
+					cr.paint();
+				}
 			} else {
 				cr.setSourceRGBA(0.16, 0.18, 0.23, 0.9);
 				cr.paint();
 			}
-		} else {
-			cr.setSourceRGBA(0.16, 0.18, 0.23, 0.9);
-			cr.paint();
-		}
 
-		// Optional smooth vertical gradient scrim for Cover-as-UI legibility
-		if (scrim === 'bottom') {
-			try {
-				const grad = new Cairo.LinearGradient(0, 0, 0, h);
-				grad.addColorStopRGBA(0.0, 0.04, 0.05, 0.08, 0.24);
-				grad.addColorStopRGBA(0.28, 0.04, 0.05, 0.08, 0.04);
-				grad.addColorStopRGBA(0.52, 0.05, 0.06, 0.09, 0.42);
-				grad.addColorStopRGBA(0.76, 0.05, 0.06, 0.09, 0.78);
-				grad.addColorStopRGBA(1.0, 0.05, 0.06, 0.09, 0.92);
-				cr.setSource(grad);
+			// Optional smooth vertical gradient scrim for Cover-as-UI legibility
+			if (scrim === 'bottom') {
+				try {
+					const grad = new Cairo.LinearGradient(0, 0, 0, h);
+					grad.addColorStopRGBA(0.0, 0.04, 0.05, 0.08, 0.24);
+					grad.addColorStopRGBA(0.28, 0.04, 0.05, 0.08, 0.04);
+					grad.addColorStopRGBA(0.52, 0.05, 0.06, 0.09, 0.42);
+					grad.addColorStopRGBA(0.76, 0.05, 0.06, 0.09, 0.78);
+					grad.addColorStopRGBA(1.0, 0.05, 0.06, 0.09, 0.92);
+					cr.setSource(grad);
+					cr.paint();
+				} catch {
+					cr.setSourceRGBA(0.05, 0.06, 0.09, 0.45);
+					cr.rectangle(0, h * 0.42, w, h * 0.58);
+					cr.fill();
+					cr.setSourceRGBA(0.05, 0.06, 0.09, 0.55);
+					cr.rectangle(0, h * 0.62, w, h * 0.38);
+					cr.fill();
+				}
+			} else if (scrim === 'full') {
+				cr.setSourceRGBA(0.05, 0.06, 0.09, 0.54);
 				cr.paint();
-			} catch {
-				cr.setSourceRGBA(0.05, 0.06, 0.09, 0.45);
-				cr.rectangle(0, h * 0.42, w, h * 0.58);
-				cr.fill();
-				cr.setSourceRGBA(0.05, 0.06, 0.09, 0.55);
-				cr.rectangle(0, h * 0.62, w, h * 0.38);
-				cr.fill();
 			}
-		} else if (scrim === 'full') {
-			cr.setSourceRGBA(0.05, 0.06, 0.09, 0.54);
-			cr.paint();
-		}
 
-		cr.restore();
+			cr.restore();
+		} catch (err) {
+			console.error('[CoverImage] draw error:', err);
+		}
 	}
 
 	const attachCanvas = setup((widget: any) => {
@@ -197,6 +252,7 @@
 		const b = blur;
 		void radius;
 		void scrim;
+		void desktopStyle.themeRevision;
 		const sourceChanged = src !== lastSrc || w !== lastW || h !== lastH || b !== lastBlur;
 		lastSrc = src;
 		lastW = w;

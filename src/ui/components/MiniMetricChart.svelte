@@ -7,7 +7,7 @@
 	 *   on dark glass, `paper` light theme, and `high-contrast` AAA.
 	 */
 	import Cairo from 'cairo';
-	import { setup } from '#gtk';
+	import { desktopStyle, setup } from '#gtk';
 	import { sampleWidgetPalette, type Rgb01 } from '../lib/cairo-colors.ts';
 
 	let {
@@ -55,13 +55,22 @@
 			});
 		}
 
+		const corner = desktopStyle.getToken<string>('shape.corner', 'rounded');
+		const glowAmt = desktopStyle.getToken<number>('material.glow', 0.25);
+
 		const traceCurve = () => {
 			cr.moveTo(pts[0].x, pts[0].y);
-			for (let i = 0; i < n - 1; i++) {
-				const p0 = pts[i];
-				const p1 = pts[i + 1];
-				const midX = (p0.x + p1.x) * 0.5;
-				cr.curveTo(midX, p0.y, midX, p1.y, p1.x, p1.y);
+			if (corner === 'sharp' || corner === 'crisp') {
+				for (let i = 1; i < n; i++) {
+					cr.lineTo(pts[i].x, pts[i].y);
+				}
+			} else {
+				for (let i = 0; i < n - 1; i++) {
+					const p0 = pts[i];
+					const p1 = pts[i + 1];
+					const midX = (p0.x + p1.x) * 0.5;
+					cr.curveTo(midX, p0.y, midX, p1.y, p1.x, p1.y);
+				}
 			}
 		};
 
@@ -97,15 +106,21 @@
 		cr.setLineWidth(pal.highContrast ? 2.1 : 1.65);
 		cr.stroke();
 
-		// Glowing live tip dot at latest sample
+		// Live tip dot at latest sample
 		const last = pts[n - 1];
-		cr.newSubPath();
-		cr.arc(last.x, last.y, 4.2, 0, Math.PI * 2);
-		cr.setSourceRGBA(r, g, b, 0.28);
-		cr.fill();
+		if (glowAmt > 0.05) {
+			cr.newSubPath();
+			cr.arc(last.x, last.y, 4.2, 0, Math.PI * 2);
+			cr.setSourceRGBA(r, g, b, 0.28);
+			cr.fill();
+		}
 
 		cr.newSubPath();
-		cr.arc(last.x, last.y, 2.2, 0, Math.PI * 2);
+		if (corner === 'sharp') {
+			cr.rectangle(last.x - 2, last.y - 2, 4, 4);
+		} else {
+			cr.arc(last.x, last.y, 2.2, 0, Math.PI * 2);
+		}
 		cr.setSourceRGBA(r, g, b, 1.0);
 		cr.fill();
 
@@ -125,6 +140,7 @@
 		void values;
 		void maximum;
 		void color;
+		void desktopStyle.themeRevision;
 		area?.queue_draw?.();
 	});
 </script>

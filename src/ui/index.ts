@@ -12,24 +12,53 @@
 // === Shared UI Components (`src/ui/components/*`) ===
 export { default as A11yQuickPanel } from './components/A11yQuickPanel.svelte';
 export { default as ActionRow } from './components/ActionRow.svelte';
+export { default as AuthScreen } from './components/AuthScreen.svelte';
 export { default as BlurredBackdrop } from './components/BlurredBackdrop.svelte';
+export { default as ConfirmBanner } from './components/ConfirmBanner.svelte';
 export { default as ContextMenu } from './components/ContextMenu.svelte';
 export { default as ControlTile } from './components/ControlTile.svelte';
 export { default as CoverImage } from './components/CoverImage.svelte';
 export { default as DBusMenuPopover } from './components/DBusMenuPopover.svelte';
+export { default as Icon } from './components/Icon.svelte';
 export { default as LiveThumbFrame } from './components/LiveThumbFrame.svelte';
-export { default as MatIcon } from './components/MatIcon.svelte';
-export { default as MaterialSlider } from './components/MaterialSlider.svelte';
+export { default as MatIcon } from './components/Icon.svelte';
 export { default as MiniMetricChart } from './components/MiniMetricChart.svelte';
-export { default as PasswordShapes } from './components/PasswordShapes.svelte';
+export { default as PasswordIndicator } from './components/PasswordIndicator.svelte';
 export { default as PopoverHeader } from './components/PopoverHeader.svelte';
 export { default as RadialGauge } from './components/RadialGauge.svelte';
 export { default as SegmentedControl } from './components/SegmentedControl.svelte';
+export { default as SelectBox } from './components/SelectBox.svelte';
+export { default as ComboBox } from './components/SelectBox.svelte';
+export type { SelectBoxOption } from './lib/types.ts';
+export { default as SettingExpanderRow } from './components/SettingExpanderRow.svelte';
+export { default as SettingGroup } from './components/SettingGroup.svelte';
+export { default as SettingRow } from './components/SettingRow.svelte';
+export { default as SettingSelectRow } from './components/SettingSelectRow.svelte';
+export { default as SettingSwitchRow } from './components/SettingSwitchRow.svelte';
 export { default as ShellBoundary } from './components/ShellBoundary.svelte';
+export { default as Slider } from './components/Slider.svelte';
 export { default as TrayIcon } from './components/TrayIcon.svelte';
 export { default as UndoToast } from './components/UndoToast.svelte';
 
 // === Shared UI Libraries & Types (`src/ui/lib/*`) ===
+export {
+	createRetainedValue,
+	createRetainedList,
+	type RetainedValueStore,
+	type RetainedListStore
+} from './lib/bus-state.svelte.ts';
+
+export {
+	createHardwareBusClient,
+	type HardwareBusClient
+} from './lib/hardware-bus.svelte.ts';
+
+export {
+	createWmBusClient,
+	getSharedWmBusClient,
+	type WmBusClient
+} from './lib/wm-bus.svelte.ts';
+
 export {
 	applyA11yGlobally,
 	applyA11yToWindow,
@@ -38,10 +67,16 @@ export {
 	setA11yBaseFontSize
 } from './lib/a11y-state.ts';
 
-export { evictBlurCache, preloadBlurredBackdrop } from './lib/blurred-backdrop-cache.ts';
+export {
+	evictBlurCache,
+	loadBlurredTextureAsync,
+	peekBlurTextureCache,
+	preloadBlurredBackdrop
+} from './lib/blurred-backdrop-cache.ts';
 
 export {
 	requestThumbnail,
+	requestThumbnailImage,
 	evictThumbnailCache,
 	getThumbnailCacheDir,
 	getThumbnailCacheStats,
@@ -108,7 +143,10 @@ export type {
 	DBusMenuEntryLike,
 	DBusMenuTrayItemLike,
 	OskControllerLike,
+	AuthScreenMonitor,
+	AuthScreenGlassContext,
 	ControlTileSlider,
+	ControlTileMeter,
 	ControlTileSpec,
 	UndoToastLevel,
 	UndoToastItem,
@@ -126,13 +164,71 @@ export {
 	type DeviceSignalInput
 } from './lib/device-icons.ts';
 
-// === Pluggable External App Theme Sync Targets ===
+// === Shared Auth Screen Stylesheet (Lock + Greeter) ===
+export { default as authScreenCss } from './lib/auth-screen.css';
+
+// === Promoted Kit Primitives (Zero-GTK, W3C Events) ===
 export {
-	createDefaultThemeSyncTargets,
-	gtkThemeSyncTarget,
-	kittyThemeSyncTarget,
-	ghosttyThemeSyncTarget,
-	footThemeSyncTarget,
-	qt6ctThemeSyncTarget,
-	kdeGlobalsThemeSyncTarget
-} from './lib/theme-sync-targets.ts';
+	KitButton as Button,
+	KitSwitch as Switch,
+	KitSelect as Select,
+	KitRow as Row,
+	KitGroup as Group,
+	KitSegmented as Segmented,
+	KitInput as Input,
+	KitTabs as Tabs,
+	KitGauge as Gauge,
+	KitSparkline as Sparkline,
+	KitTile as Tile,
+	KitToast as Toast,
+	KitCanvas as Canvas,
+	KitPopover as Popover,
+	LayerPopover,
+	LayerSurface,
+	PopoverHost,
+	kitCss,
+	KitButton,
+	KitSwitch,
+	KitSlider,
+	KitRow,
+	KitGroup,
+	KitSegmented,
+	KitSelect,
+	KitInput,
+	KitTabs,
+	KitGauge,
+	KitSparkline,
+	KitTile,
+	KitContextMenu,
+	KitToast,
+	KitIcon,
+	KitCanvas,
+	KitPopover,
+	type SegmentedOption,
+	type SelectOption,
+	type KitCanvasDrawContext,
+	type KitTabItem,
+	type KitMenuItem,
+	computeLayerWindowOrigin,
+	computeAnchoredPosition,
+	getMonitorWorkarea,
+	getLayerWindowRect,
+	resolveTriggerRect,
+	measureNaturalSize,
+	type Rect,
+	type AnchorPlacement,
+	type LayerWindowAnchors,
+	type LayerWindowMargins,
+	type LayerWindowMetrics,
+	type AnchorComputeOptions,
+	type ComputedAnchorPosition,
+	applyEmptyInputRegion,
+	applyScrimWithHoles,
+	clearInputRegion,
+	POPOVER_HOST_KEY,
+	createPopoverCoordinator,
+	type PopoverHostContext,
+	type PopoverTelemetry,
+	type ScrimRequest,
+	type WindowPortalEntry
+} from '../kit/index.ts';

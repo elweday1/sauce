@@ -32,21 +32,62 @@ import {
 	readTextFileSync
 } from './env.ts';
 import type { ShellHost } from './index.ts';
+import {
+	buildDesignTokenMap,
+	compileThemeManifestCss,
+	deepMergeManifest,
+	resolveInheritedManifest,
+	resolveThemeAxes,
+	type ThemeManifest,
+	type ThemeMode
+} from './theme-compiler.ts';
 
 // =============================================================================
 // Public Types
 // =============================================================================
+
+export type { ResolvedThemeAxes, ThemeAxisKey, ThemeManifest, ThemeMode } from './theme-compiler.ts';
+
+export interface ThemeSwatches {
+	bg: string;
+	surface: string;
+	card: string;
+	primary: string;
+	secondary: string;
+	fg: string;
+}
 
 export interface ThemeStyleInfo {
 	id: string;
 	label: string;
 	description: string;
 	custom: boolean;
+	modes: readonly ThemeMode[];
 	isLight: boolean;
+	opaque?: boolean;
+	opacity?: number;
+	blur?: boolean;
+	font?: string;
+	monoFont?: string;
+	radius?: number;
+	animationScale?: number;
+	paletteScheme?: string;
+	wallpaperPath?: string;
+	dynamicPalette?: boolean;
+	baseStyle?: string;
+	themeDir?: string;
+	filePath?: string;
+	manifestPath?: string;
+	manifest?: ThemeManifest;
+	assets?: Record<string, string>;
+	swatches?: ThemeSwatches;
+	lightSwatches?: ThemeSwatches;
 }
 
 export interface ThemeSnapshot {
 	style: string;
+	mode: ThemeMode;
+	modes: readonly ThemeMode[];
 	label: string;
 	isLight: boolean;
 	primary: string;
@@ -55,6 +96,7 @@ export interface ThemeSnapshot {
 	externalAppSync: boolean;
 	extracted: boolean;
 	themesDir: string;
+	manifest?: ThemeManifest;
 	available: readonly ThemeStyleInfo[];
 }
 
@@ -110,10 +152,10 @@ export interface ThemeSyncTarget {
 
 export interface HostThemeManagerOptions {
 	host: ShellHost;
-	builtinThemes: Record<string, () => Promise<string>>;
+	builtinThemes?: Record<string, () => Promise<string>>;
 	mode: HostMode;
 	initialAutoWallpaperTheme?: boolean;
-	/** Optional override for custom themes directory (defaults to `~/.config/shell/themes`). */
+	/** Optional override for user themes directory (defaults to `~/.config/sauce/style/themes`). */
 	themesDir?: string;
 	/** Optional override for persisted state file (defaults to `~/.local/state/shell/theme_state.json`). */
 	statePath?: string;
@@ -146,15 +188,39 @@ interface InternalStyleMeta {
 	readonly id: string;
 	readonly label: string;
 	readonly description: string;
+	readonly modes: readonly ThemeMode[];
 	readonly isLight: boolean;
+	readonly opaque?: boolean;
+	readonly opacity?: number;
+	readonly blur?: boolean;
+	readonly blurRadius?: number;
+	readonly blurNoise?: number;
+	readonly blurSaturation?: number;
+	readonly font?: string;
+	readonly monoFont?: string;
+	readonly fontSize?: number;
+	readonly radius?: number;
+	readonly animationScale?: number;
+	readonly reduceMotion?: boolean;
+	readonly paletteScheme?: string;
+	readonly wallpaperPath?: string;
+	readonly dynamicPalette?: boolean;
+	readonly baseStyle?: string;
 	readonly custom: boolean;
+	readonly themeDir?: string;
 	readonly filePath?: string;
+	readonly manifestPath?: string;
+	readonly manifest?: ThemeManifest;
+	readonly tokens?: Record<string, unknown>;
+	readonly assets?: Record<string, string>;
 	readonly css?: string;
 	readonly paletteOverride?: Partial<PaletteTokens>;
+	readonly lightPaletteOverride?: Partial<PaletteTokens>;
 }
 
 interface PersistedThemeState {
 	style: string;
+	mode?: ThemeMode;
 	lastDarkStyle: string;
 	autoWallpaperTheme: boolean;
 	externalAppSync?: boolean;
@@ -162,7 +228,7 @@ interface PersistedThemeState {
 }
 
 // =============================================================================
-// Built-In Skin Catalog (`glass`, `glass-light`, `high-contrast` + custom CSS)
+// Baseline Fallback Palette (used only if ~/.config/sauce/style/themes is empty)
 // =============================================================================
 
 const SAFE_STYLE_ID_RE = /^[a-zA-Z0-9._-]+$/;
@@ -185,63 +251,16 @@ const DEFAULT_GLASS_PALETTE: PaletteTokens = {
 	info: '#bbd1e5'
 };
 
-export const BUILTIN_THEME_META: Readonly<Record<string, Omit<InternalStyleMeta, 'custom'>>> =
-	Object.freeze({
-		glass: {
-			id: 'glass',
-			label: 'Glass',
-			description: 'Liquid Frosted Glass',
-			isLight: false
-		},
-		'glass-light': {
-			id: 'glass-light',
-			label: 'Glass Light',
-			description: 'Daylight Frosted Glass (Light)',
-			isLight: true,
-			paletteOverride: {
-				primary: '#1f56b8',
-				onPrimary: '#ffffff',
-				primaryContainer: '#dce7fa',
-				secondary: '#174494',
-				surface: '#f5f7fb',
-				surfaceText: '#14171f',
-				surfaceVariant: '#e8edf5',
-				surfaceVariantText: '#444b5a',
-				background: '#eef2f8',
-				outline: '#bcc4d4',
-				surfaceContainer: '#edf1f7',
-				surfaceContainerHigh: '#e2e8f2',
-				error: '#b91c1c',
-				warning: '#9a5200',
-				info: '#1f56b8'
-			}
-		},
-		'high-contrast': {
-			id: 'high-contrast',
-			label: 'High Contrast',
-			description: 'WCAG AAA High Contrast',
-			isLight: false,
-			paletteOverride: {
-				primary: '#ffe600',
-				onPrimary: '#000000',
-				primaryContainer: '#262200',
-				secondary: '#70e1ff',
-				surface: '#000000',
-				surfaceText: '#ffffff',
-				surfaceVariant: '#0a0a0a',
-				surfaceVariantText: '#e5e5e5',
-				background: '#000000',
-				outline: '#ffffff',
-				surfaceContainer: '#0a0a0a',
-				surfaceContainerHigh: '#141414',
-				error: '#ff7a8a',
-				warning: '#ffe600',
-				info: '#70e1ff'
-			}
-		}
-	});
-
-const BUILTIN_STYLE_ORDER: readonly string[] = ['glass', 'glass-light', 'high-contrast'];
+const FALLBACK_THEME_META: InternalStyleMeta = {
+	id: 'default',
+	label: 'Default',
+	description: 'Baseline fallback tokens (add themes in ~/.config/sauce/style/themes)',
+	modes: ['dark', 'light'],
+	isLight: false,
+	opaque: false,
+	dynamicPalette: true,
+	custom: false
+};
 
 // =============================================================================
 // Perceptual OKLCH Color Math & WCAG 2.1 AA Guardrails
@@ -476,29 +495,72 @@ function pickReadableOnColor(bgHex: string, darkFg = '#0b1018', lightFg = '#ffff
 	return contrastRatio(bgHex, darkFg) >= contrastRatio(bgHex, lightFg) ? darkFg : lightFg;
 }
 
-function isLightHex(hex: string): boolean {
-	const { r, g, b } = hexToRgb(hex);
-	const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-	return lum > 0.62;
+function resolveSchemeChroma(
+	chroma: number,
+	scheme: string,
+	isLight: boolean
+): { pChroma: number; sChroma: number; containerChroma: number } {
+	const clean = (scheme || 'tonal-spot').trim().toLowerCase();
+	if (clean === 'monochrome') {
+		return { pChroma: 0.01, sChroma: 0.012, containerChroma: 0.008 };
+	}
+	if (clean === 'vibrant' || clean === 'expressive') {
+		const boost = clean === 'vibrant' ? 2.2 : 1.7;
+		return isLight
+			? {
+					pChroma: clamp(chroma * boost, 0.18, 0.27),
+					sChroma: clamp(chroma * (boost - 0.25), 0.16, 0.24),
+					containerChroma: clamp(chroma * 0.55, 0.05, 0.11)
+				}
+			: {
+					pChroma: clamp(chroma * boost, 0.19, 0.27),
+					sChroma: clamp(chroma * (boost - 0.3), 0.17, 0.25),
+					containerChroma: clamp(chroma * 0.9, 0.08, 0.15)
+				};
+	}
+	if (clean === 'fidelity') {
+		return {
+			pChroma: clamp(chroma * 1.0, 0.08, 0.22),
+			sChroma: clamp(chroma * 0.9, 0.07, 0.19),
+			containerChroma: clamp(chroma * 0.42, 0.03, 0.08)
+		};
+	}
+	// Default: `tonal-spot` balanced glass chroma
+	return isLight
+		? {
+				pChroma: clamp(chroma * 1.0, 0.09, 0.19),
+				sChroma: clamp(chroma * 0.9, 0.08, 0.17),
+				containerChroma: clamp(chroma * 0.32, 0.025, 0.06)
+			}
+		: {
+				pChroma: clamp(chroma * 0.88, 0.075, 0.17),
+				sChroma: clamp(chroma * 0.82, 0.065, 0.15),
+				containerChroma: clamp(chroma * 0.36, 0.03, 0.075)
+			};
 }
 
 /**
  * Derives WCAG 2.1 AA-verified Dark Mode (`glass`) accent tokens in perceptual OKLCH space.
  */
-function deriveDarkTokensFromOklch(hue: number, chroma: number): ExtractedPaletteVariant {
+function deriveDarkTokensFromOklch(
+	hue: number,
+	chroma: number,
+	scheme = 'tonal-spot'
+): ExtractedPaletteVariant {
 	const h = ((hue % 360) + 360) % 360;
-	const c = clamp(chroma, 0.04, 0.22);
+	const c = clamp(chroma, 0.04, 0.24);
+	const { pChroma, sChroma, containerChroma } = resolveSchemeChroma(c, scheme, false);
+	const isVibrant = scheme === 'vibrant' || scheme === 'expressive';
 
-	// Calm frosted-glass primary dark enough for crisp #ffffff glyphs (>= 4.6:1 WCAG AA)
-	const rawPrimary = oklchToHex(0.50, clamp(c * 0.52, 0.04, 0.11), h);
-	const primary = ensureContrast(rawPrimary, '#ffffff', 4.6);
+	const rawPrimary = oklchToHex(isVibrant ? 0.60 : 0.58, pChroma, h);
+	const preferredInk = pickReadableOnColor(rawPrimary, '#0b1018', '#ffffff');
+	const primary = ensureContrast(rawPrimary, preferredInk, 4.6);
+	const onPrimary = pickReadableOnColor(primary, '#0b1018', '#ffffff');
 
-	// Airy ice-tinted secondary highlight (>= 4.5:1 on elevated dark glass #2e2e32)
-	const rawSecondary = oklchToHex(0.84, clamp(c * 0.58, 0.045, 0.12), (h + 10) % 360);
+	const rawSecondary = oklchToHex(isVibrant ? 0.74 : 0.82, sChroma, (h + 12) % 360);
 	const secondary = ensureContrast(rawSecondary, '#2e2e32', 4.5);
 
-	const primaryContainer = oklchToHex(0.28, clamp(c * 0.28, 0.02, 0.06), h);
-	const onPrimary = pickReadableOnColor(primary, '#0b1018', '#ffffff');
+	const primaryContainer = oklchToHex(0.31, containerChroma, h);
 
 	return {
 		primary,
@@ -511,20 +573,25 @@ function deriveDarkTokensFromOklch(hue: number, chroma: number): ExtractedPalett
 
 /**
  * Derives WCAG 2.1 AA-verified Light Mode (`glass-light`) accent tokens in perceptual OKLCH space.
- * Enforces >= 4.6:1 contrast against elevated daylight glass (`#e2e8f2`), which simultaneously
- * guarantees >= 5.7:1 contrast for `#ffffff` glyphs on primary interactive controls.
+ * Enforces >= 4.6:1 contrast against elevated daylight glass (`#e2e8f2`).
  */
-function deriveLightTokensFromOklch(hue: number, chroma: number): ExtractedPaletteVariant {
+function deriveLightTokensFromOklch(
+	hue: number,
+	chroma: number,
+	scheme = 'tonal-spot'
+): ExtractedPaletteVariant {
 	const h = ((hue % 360) + 360) % 360;
-	const c = clamp(chroma, 0.06, 0.22);
+	const c = clamp(chroma, 0.06, 0.24);
+	const { pChroma, sChroma, containerChroma } = resolveSchemeChroma(c, scheme, true);
+	const isVibrant = scheme === 'vibrant' || scheme === 'expressive';
 
-	const rawPrimary = oklchToHex(0.46, clamp(c * 0.92, 0.075, 0.18), h);
+	const rawPrimary = oklchToHex(isVibrant ? 0.48 : 0.46, pChroma, h);
 	const primary = ensureContrast(rawPrimary, '#e2e8f2', 4.6);
 
-	const rawSecondary = oklchToHex(0.40, clamp(c * 0.84, 0.065, 0.16), (h + 12) % 360);
+	const rawSecondary = oklchToHex(isVibrant ? 0.42 : 0.40, sChroma, (h + 12) % 360);
 	const secondary = ensureContrast(rawSecondary, '#e2e8f2', 4.8);
 
-	const primaryContainer = oklchToHex(0.92, clamp(c * 0.26, 0.02, 0.055), h);
+	const primaryContainer = oklchToHex(0.92, containerChroma, h);
 	const onPrimary = pickReadableOnColor(primary, '#14171f', '#ffffff');
 
 	return {
@@ -536,16 +603,39 @@ function deriveLightTokensFromOklch(hue: number, chroma: number): ExtractedPalet
 	};
 }
 
-function deriveLightTokensFromPatch(patch: ExtractedPalettePatch): ExtractedPaletteVariant {
-	if (patch.light && typeof patch.light.primary === 'string') {
-		return patch.light;
+function deriveTokensFromPatch(
+	patch: ExtractedPalettePatch,
+	isLight: boolean,
+	scheme: string
+): ExtractedPaletteVariant {
+	const cleanScheme = (scheme || 'tonal-spot').trim().toLowerCase();
+	if (cleanScheme === 'tonal-spot') {
+		if (isLight && patch.light && typeof patch.light.primary === 'string') {
+			return patch.light;
+		}
+		if (!isLight) {
+			return {
+				primary: patch.primary,
+				onPrimary: patch.onPrimary,
+				secondary: patch.secondary,
+				primaryContainer: patch.primaryContainer,
+				info: patch.info
+			};
+		}
+	}
+	if (typeof patch.hue === 'number' && Number.isFinite(patch.hue) && typeof patch.chroma === 'number' && Number.isFinite(patch.chroma)) {
+		return isLight
+			? deriveLightTokensFromOklch(patch.hue, patch.chroma, cleanScheme)
+			: deriveDarkTokensFromOklch(patch.hue, patch.chroma, cleanScheme);
 	}
 	const seed = hexToOklch(patch.primary);
 	const hue = Number.isFinite(patch.hue) && seed.c < 0.02 ? patch.hue : seed.h;
 	const chroma = typeof patch.chroma === 'number' && Number.isFinite(patch.chroma)
 		? patch.chroma
 		: Math.max(0.11, seed.c * 1.4);
-	return deriveLightTokensFromOklch(hue, chroma);
+	return isLight
+		? deriveLightTokensFromOklch(hue, chroma, cleanScheme)
+		: deriveDarkTokensFromOklch(hue, chroma, cleanScheme);
 }
 
 /**
@@ -877,16 +967,34 @@ function titleCaseStyle(id: string): string {
 		.join(' ');
 }
 
-function parseCustomStyleMeta(id: string, filePath: string, css: string): InternalStyleMeta {
-	// If a custom CSS file contains multi-variant `@variant` sections (e.g. exported `glass.css`),
-	// inspect the section corresponding to `id` so later variants do not skew base polarity/tokens.
-	const inspectedCss = /\/\*\s*@variant\s+[a-z0-9_-]+\s*\*\//i.test(css)
-		? extractThemeVariantCss(
-				css,
-				id === 'glass-light' ? 'light' : id === 'high-contrast' ? 'high-contrast' : 'dark'
-			)
-		: css;
+function resolveThemeAssetPath(themeDir: string | undefined, rawPath: string | undefined): string | undefined {
+	const clean = (rawPath ?? '').trim();
+	if (!clean) return undefined;
+	if (clean.startsWith('~/')) {
+		return `${getHomeDir().replace(/\/+$/, '')}/${clean.slice(2)}`;
+	}
+	if (clean.startsWith('/')) return clean;
+	if (themeDir) return `${themeDir.replace(/\/+$/, '')}/${clean.replace(/^\.\//, '')}`;
+	return clean;
+}
 
+function parseThemeManifest(themeDir: string | undefined): {
+	manifest: ThemeManifest | null;
+	manifestPath?: string;
+} {
+	if (!themeDir) return { manifest: null };
+	const manifestPath = `${themeDir}/theme.json`;
+	if (!fileExistsSync(manifestPath)) return { manifest: null };
+	const parsed = readJsonFileSync<ThemeManifest>(manifestPath);
+	if (!parsed || typeof parsed !== 'object') return { manifest: null, manifestPath };
+	return { manifest: parsed, manifestPath };
+}
+
+function extractPaletteFromCss(css: string, variant: 'dark' | 'light'): Partial<PaletteTokens> {
+	if (!css) return {};
+	const inspectedCss = /\/\*\s*@variant\s+[a-z0-9_-]+\s*\*\//i.test(css)
+		? extractThemeVariantCss(css, variant)
+		: css;
 	const grabHex = (token: string): string | undefined => {
 		const re = new RegExp(`${token}\\s*:\\s*(#[0-9a-fA-F]{6})\\b`, 'g');
 		let last: string | undefined;
@@ -896,52 +1004,174 @@ function parseCustomStyleMeta(id: string, filePath: string, css: string): Intern
 		}
 		return last;
 	};
-	const primary = grabHex('--shell-primary');
+	const primary = grabHex('--shell-primary') ?? grabHex('--shell-accent');
+	const onPrimary = grabHex('--shell-on-primary');
+	const primaryContainer = grabHex('--shell-primary-container');
 	const secondary = grabHex('--shell-secondary');
-	const surface = grabHex('--shell-surface');
+	const surface = grabHex('--shell-surface') ?? grabHex('--shell-window-bg');
+	const surfaceVariant = grabHex('--shell-surface-card') ?? grabHex('--shell-sidebar-bg');
 	const surfaceText = grabHex('--shell-fg');
 	const surfaceVariantText = grabHex('--shell-fg-muted');
-	const background = grabHex('--shell-bg');
-	const outline = grabHex('--shell-outline') ?? grabHex('--shell-border');
+	const background = grabHex('--shell-bg') ?? grabHex('--shell-window-bg') ?? surface;
+	const outline = grabHex('--shell-outline') ?? grabHex('--shell-border-strong') ?? grabHex('--shell-border');
+	const error = grabHex('--shell-error');
+	const warning = grabHex('--shell-warning');
+	const info = grabHex('--shell-info');
 
-	const isLight =
-		/@theme-light\b/i.test(inspectedCss) || (surface ? isLightHex(surface) : false);
-	const labelMatch = inspectedCss.match(/@theme-label\s+([^\n*]+)/i);
-	const descMatch = inspectedCss.match(/@theme-description\s+([^\n*]+)/i);
-
-	const paletteOverride: Partial<PaletteTokens> = {};
+	const out: Partial<PaletteTokens> = {};
 	if (primary) {
-		paletteOverride.primary = primary;
-		paletteOverride.onPrimary = pickReadableOnColor(primary, '#0b1018', '#ffffff');
+		out.primary = primary;
+		out.onPrimary = onPrimary ?? pickReadableOnColor(primary, '#0b1018', '#ffffff');
 	}
-	if (secondary) paletteOverride.secondary = secondary;
-	if (surface) paletteOverride.surface = surface;
-	if (surfaceText) paletteOverride.surfaceText = surfaceText;
-	if (surfaceVariantText) paletteOverride.surfaceVariantText = surfaceVariantText;
-	if (background) paletteOverride.background = background;
-	if (outline) paletteOverride.outline = outline;
+	if (primaryContainer) out.primaryContainer = primaryContainer;
+	if (secondary) out.secondary = secondary;
+	if (surface) out.surface = surface;
+	if (surfaceVariant) out.surfaceVariant = surfaceVariant;
+	if (surfaceText) out.surfaceText = surfaceText;
+	if (surfaceVariantText) out.surfaceVariantText = surfaceVariantText;
+	if (background) out.background = background;
+	if (outline) out.outline = outline;
+	if (error) out.error = error;
+	if (warning) out.warning = warning;
+	if (info) out.info = info;
+	return out;
+}
+
+function manifestPaletteToTokens(
+	p: NonNullable<ThemeManifest['palette']>['dark'] | undefined
+): Partial<PaletteTokens> {
+	if (!p || typeof p !== 'object') return {};
+	const out: Partial<PaletteTokens> = {};
+	if (p.primary) {
+		out.primary = p.primary;
+		out.onPrimary = p.onPrimary ?? pickReadableOnColor(p.primary, '#0b1018', '#ffffff');
+	}
+	if (p.primaryContainer) out.primaryContainer = p.primaryContainer;
+	if (p.secondary) out.secondary = p.secondary;
+	if (p.surface) out.surface = p.surface;
+	if (p.card) out.surfaceVariant = p.card;
+	if (p.fg) out.surfaceText = p.fg;
+	if (p.muted) out.surfaceVariantText = p.muted;
+	if (p.bg) out.background = p.bg;
+	if (p.border) out.outline = p.border;
+	if (p.error) out.error = p.error;
+	if (p.warning) out.warning = p.warning;
+	if (p.info) out.info = p.info;
+	return out;
+}
+
+function parseCustomStyleMeta(
+	id: string,
+	filePath: string | undefined,
+	css: string,
+	opts?: {
+		themeDir?: string;
+		manifest?: ThemeManifest | null;
+		manifestPath?: string;
+	}
+): InternalStyleMeta {
+	const manifest = opts?.manifest ?? null;
+	const axes = resolveThemeAxes(manifest);
+
+	const hasCssLightVariant = /\/\*\s*@variant\s+light\s*\*\//i.test(css);
+	const cssDarkPal = extractPaletteFromCss(css, 'dark');
+	const cssLightPal = hasCssLightVariant ? extractPaletteFromCss(css, 'light') : {};
+	const darkPal = { ...cssDarkPal, ...manifestPaletteToTokens(manifest?.palette?.dark) };
+	const lightPal = { ...cssLightPal, ...manifestPaletteToTokens(manifest?.palette?.light) };
+
+	let modes: ThemeMode[];
+	if (Array.isArray(manifest?.modes) && manifest.modes.length > 0) {
+		const valid = manifest.modes.filter((m): m is ThemeMode => m === 'dark' || m === 'light');
+		modes = valid.length > 0 ? Array.from(new Set(valid)) : ['dark'];
+	} else if (hasCssLightVariant || (manifest?.palette?.dark && manifest?.palette?.light)) {
+		modes = ['dark', 'light'];
+	} else if (/@theme-light\b/i.test(css) || (manifest?.palette?.light && !manifest?.palette?.dark)) {
+		modes = ['light'];
+	} else {
+		modes = ['dark'];
+	}
+
+	const isLightOnly = modes.length === 1 && modes[0] === 'light';
+	const opaque =
+		manifest?.material?.finish !== undefined
+			? axes.material.opaque
+			: /@theme-opaque\b/i.test(css);
+	const opacity = manifest?.material?.opacity !== undefined ? axes.material.opacity : opaque ? 1 : 0.65;
+	const blur = manifest?.material?.blur?.enabled !== undefined ? axes.material.blur.enabled : !opaque;
+	const dynamicPalette =
+		typeof manifest?.wallpaper?.dynamic === 'boolean'
+			? manifest.wallpaper.dynamic
+			: /@dynamic-palette\b/i.test(css) && !/@static-palette\b/i.test(css);
+
+	const labelMatch = css.match(/@theme-label\s+([^\n*]+)/i);
+	const descMatch = css.match(/@theme-description\s+([^\n*]+)/i);
+	const label = manifest?.label?.trim() || labelMatch?.[1]?.trim() || titleCaseStyle(id);
+	const description = manifest?.description?.trim() || descMatch?.[1]?.trim() || 'User theme';
+
+	const resolvedAssets: Record<string, string> = {};
+	if (manifest?.assets && typeof manifest.assets === 'object') {
+		for (const [k, v] of Object.entries(manifest.assets)) {
+			const resolved = resolveThemeAssetPath(opts?.themeDir, v);
+			if (resolved) resolvedAssets[k] = resolved;
+		}
+	}
+
+	const wallpaperPath = resolveThemeAssetPath(opts?.themeDir, manifest?.wallpaper?.path);
 
 	return {
 		id,
-		label: labelMatch?.[1]?.trim() || titleCaseStyle(id),
-		description: descMatch?.[1]?.trim() || 'Custom CSS theme',
-		isLight,
+		label,
+		description,
+		modes,
+		isLight: isLightOnly,
+		opaque,
+		opacity,
+		blur,
+		blurRadius: axes.material.blur.radius,
+		blurNoise: axes.material.blur.noise,
+		blurSaturation: axes.material.blur.saturation,
+		font: axes.typography.sans,
+		monoFont: axes.typography.mono,
+		fontSize: axes.typography.size,
+		radius: axes.shape.radius,
+		animationScale: axes.motion.scale,
+		reduceMotion: axes.motion.reduceMotion,
+		...(manifest?.wallpaper?.scheme ? { paletteScheme: manifest.wallpaper.scheme } : {}),
+		...(wallpaperPath ? { wallpaperPath } : {}),
+		dynamicPalette,
 		custom: true,
-		filePath,
+		...(opts?.themeDir ? { themeDir: opts.themeDir } : {}),
+		...(filePath ? { filePath } : {}),
+		...(opts?.manifestPath ? { manifestPath: opts.manifestPath } : {}),
+		...(manifest ? { manifest } : {}),
+		tokens: buildDesignTokenMap(axes, manifest?.overrides),
+		...(Object.keys(resolvedAssets).length > 0 ? { assets: resolvedAssets } : {}),
 		css,
-		paletteOverride: Object.keys(paletteOverride).length > 0 ? paletteOverride : undefined
+		paletteOverride: Object.keys(darkPal).length > 0 ? darkPal : undefined,
+		lightPaletteOverride: Object.keys(lightPal).length > 0 ? lightPal : undefined
 	};
 }
 
-function scanCustomThemesDir(themesDir: string): Record<string, InternalStyleMeta> {
-	const result: Record<string, InternalStyleMeta> = {};
-	if (!themesDir || !fileExistsSync(themesDir)) return result;
+function registerThemeEntry(
+	id: string,
+	fullPath: string | undefined,
+	css: string,
+	result: Record<string, InternalStyleMeta>,
+	themeDir?: string
+): void {
+	const { manifest, manifestPath } = parseThemeManifest(themeDir);
+	if (!manifest && !css.trim()) return;
+	result[id] = parseCustomStyleMeta(id, fullPath, css, { themeDir, manifest, manifestPath });
+}
+
+function scanSingleThemesDir(themesDir: string, result: Record<string, InternalStyleMeta>): void {
+	if (!themesDir || !fileExistsSync(themesDir)) return;
 
 	const Gio = getHostGI('Gio', '2.0');
 	if (Gio?.File) {
 		try {
 			const dir = Gio.File.new_for_path(themesDir);
-			if (!dir.query_exists(null)) return result;
+			if (!dir.query_exists(null)) return;
 			const enumerator = dir.enumerate_children(
 				'standard::name,standard::type',
 				Gio.FileQueryInfoFlags.NONE,
@@ -950,40 +1180,63 @@ function scanCustomThemesDir(themesDir: string): Record<string, InternalStyleMet
 			let info: any;
 			while ((info = enumerator.next_file(null)) !== null) {
 				const name = String(info.get_name?.() ?? '');
+				const ftype = info.get_file_type?.();
+				if (ftype === (Gio.FileType?.DIRECTORY ?? 2)) {
+					const id = name.trim();
+					if (!id || id === '.' || id === '..' || !SAFE_STYLE_ID_RE.test(id)) continue;
+					const themeDir = `${themesDir}/${id}`;
+					const fullPath = `${themeDir}/theme.css`;
+					const css = readTextFileSync(fullPath) ?? '';
+					registerThemeEntry(id, fileExistsSync(fullPath) ? fullPath : undefined, css, result, themeDir);
+					continue;
+				}
 				if (!name.endsWith('.css')) continue;
 				const id = name.slice(0, -4).trim();
 				if (!id || id === '.' || id === '..' || !SAFE_STYLE_ID_RE.test(id)) continue;
 				const fullPath = `${themesDir}/${name}`;
 				const css = readTextFileSync(fullPath);
 				if (css && css.trim().length > 0) {
-					result[id] = parseCustomStyleMeta(id, fullPath, css);
+					registerThemeEntry(id, fullPath, css, result);
 				}
 			}
 			enumerator.close(null);
-			return result;
+			return;
 		} catch {
-			return result;
+			return;
 		}
 	}
 
 	const fs = getNodeBuiltin<typeof import('node:fs')>('node:fs');
 	if (fs) {
 		try {
-			for (const entry of fs.readdirSync(themesDir)) {
-				if (!entry.endsWith('.css')) continue;
-				const id = entry.slice(0, -4).trim();
+			for (const entry of fs.readdirSync(themesDir, { withFileTypes: true })) {
+				if (entry.isDirectory()) {
+					const id = entry.name.trim();
+					if (!id || id === '.' || id === '..' || !SAFE_STYLE_ID_RE.test(id)) continue;
+					const themeDir = `${themesDir}/${id}`;
+					const fullPath = `${themeDir}/theme.css`;
+					const css = readTextFileSync(fullPath) ?? '';
+					registerThemeEntry(id, fileExistsSync(fullPath) ? fullPath : undefined, css, result, themeDir);
+					continue;
+				}
+				if (!entry.name.endsWith('.css')) continue;
+				const id = entry.name.slice(0, -4).trim();
 				if (!id || id === '.' || id === '..' || !SAFE_STYLE_ID_RE.test(id)) continue;
-				const fullPath = `${themesDir}/${entry}`;
+				const fullPath = `${themesDir}/${entry.name}`;
 				const css = readTextFileSync(fullPath);
 				if (css && css.trim().length > 0) {
-					result[id] = parseCustomStyleMeta(id, fullPath, css);
+					registerThemeEntry(id, fullPath, css, result);
 				}
 			}
 		} catch {
 			// Ignore unreadable directory
 		}
 	}
+}
 
+function scanCustomThemesDir(themesDir: string): Record<string, InternalStyleMeta> {
+	const result: Record<string, InternalStyleMeta> = {};
+	scanSingleThemesDir(themesDir, result);
 	return result;
 }
 
@@ -1106,7 +1359,9 @@ export class HostThemeManager {
 	private readonly onWarn: (message: string) => void;
 
 	private activeStyle = 'glass';
+	private activeMode: ThemeMode = 'dark';
 	private lastDarkStyle = 'glass';
+	private liveManifestPatch: Partial<ThemeManifest> | null = null;
 	private autoWallpaperTheme = false;
 	private _externalAppSync = false;
 	private extractedPatch: ExtractedPalettePatch | null = null;
@@ -1124,15 +1379,22 @@ export class HostThemeManager {
 	private syncCancellable: any = null;
 	private persistingState = false;
 	private pendingStateJson: string | null = null;
+	private lastSelfWriteMs = 0;
 	private dirMonitorCleanup: (() => void) | null = null;
+	private stateMonitorCleanup: (() => void) | null = null;
+	private toplevelsMonitorCleanup: (() => void) | null = null;
+	private lastOpaqueState = false;
+	private readonly blurDisabledWindows = new WeakSet<object>();
 	private reloadTimerId: number | ReturnType<typeof setTimeout> | null = null;
 	private reloadTimerIsGlib = false;
+	private stateReloadTimerId: number | ReturnType<typeof setTimeout> | null = null;
+	private stateReloadTimerIsGlib = false;
 	private readonly unsubs: Array<() => void> = [];
 	private readonly syncTargets = new Map<string, ThemeSyncTarget>();
 
 	constructor(options: HostThemeManagerOptions) {
 		this.host = options.host;
-		this.builtinThemes = options.builtinThemes;
+		this.builtinThemes = options.builtinThemes ?? {};
 		this.mode = options.mode;
 		this.initialAutoWallpaperTheme = Boolean(options.initialAutoWallpaperTheme);
 		this.syncOnStart = Boolean(options.syncOnStart);
@@ -1144,8 +1406,9 @@ export class HostThemeManager {
 			}
 		}
 
+		const cfgRoot = getUserConfigDir().replace(/\/+$/, '');
 		this.themesDir = (
-			options.themesDir ?? `${getUserConfigDir().replace(/\/+$/, '')}/shell/themes`
+			options.themesDir ?? `${cfgRoot}/sauce/style/themes`
 		).replace(/\/+$/, '');
 		this.statePath =
 			options.statePath ?? `${getUserStateDir().replace(/\/+$/, '')}/shell/theme_state.json`;
@@ -1164,7 +1427,13 @@ export class HostThemeManager {
 	}
 
 	get isLight(): boolean {
-		return Boolean(this.resolveMeta(this.activeStyle).isLight);
+		const meta = this.resolveMeta(this.activeStyle);
+		if (meta.modes.length === 1) return meta.modes[0] === 'light';
+		return this.activeMode === 'light';
+	}
+
+	get polarity(): ThemeMode {
+		return this.isLight ? 'light' : 'dark';
 	}
 
 	get externalAppSync(): boolean {
@@ -1179,8 +1448,11 @@ export class HostThemeManager {
 		// 1. Discover any custom CSS themes already present (no directory creation in minimal mode!)
 		this.customStyles = scanCustomThemesDir(this.themesDir);
 
-		// 2. Read persisted state once on start (zero writes, zero subprocesses; supports legacy wrapped format)
-		const rawSaved = readJsonFileSync<Record<string, any>>(this.statePath);
+		// 2. Read persisted state once on start (zero writes, zero subprocesses; supports legacy wrapped format
+		//    and falls back to `/var/cache/shell-greeter/theme_state.json` when running as the greetd user).
+		const rawSaved =
+			readJsonFileSync<Record<string, any>>(this.statePath) ??
+			readJsonFileSync<Record<string, any>>('/var/cache/shell-greeter/theme_state.json');
 		const saved = (
 			rawSaved && typeof rawSaved.data === 'object' && rawSaved.data !== null
 				? rawSaved.data
@@ -1197,54 +1469,8 @@ export class HostThemeManager {
 		if (saved?.lastDarkStyle && this.hasStyle(saved.lastDarkStyle) && !this.resolveMeta(saved.lastDarkStyle).isLight) {
 			this.lastDarkStyle = saved.lastDarkStyle;
 		}
-		if (saved?.customPatch && typeof saved.customPatch.primary === 'string') {
-			const savedLight =
-				saved.customPatch.light && typeof saved.customPatch.light.primary === 'string'
-					? {
-							primary: saved.customPatch.light.primary,
-							onPrimary:
-								typeof saved.customPatch.light.onPrimary === 'string'
-									? saved.customPatch.light.onPrimary
-									: pickReadableOnColor(saved.customPatch.light.primary, '#14171f', '#ffffff'),
-							secondary:
-								typeof saved.customPatch.light.secondary === 'string'
-									? saved.customPatch.light.secondary
-									: saved.customPatch.light.primary,
-							primaryContainer:
-								typeof saved.customPatch.light.primaryContainer === 'string'
-									? saved.customPatch.light.primaryContainer
-									: '#dce7fa',
-							info:
-								typeof saved.customPatch.light.info === 'string'
-									? saved.customPatch.light.info
-									: saved.customPatch.light.primary
-						}
-					: undefined;
-			this.extractedPatch = {
-				hue: Number(saved.customPatch.hue) || 0,
-				...(typeof saved.customPatch.chroma === 'number' &&
-				Number.isFinite(saved.customPatch.chroma)
-					? { chroma: saved.customPatch.chroma }
-					: {}),
-				primary: saved.customPatch.primary,
-				onPrimary:
-					typeof saved.customPatch.onPrimary === 'string'
-						? saved.customPatch.onPrimary
-						: pickReadableOnColor(saved.customPatch.primary, '#0b1018', '#ffffff'),
-				secondary:
-					typeof saved.customPatch.secondary === 'string'
-						? saved.customPatch.secondary
-						: saved.customPatch.primary,
-				primaryContainer:
-					typeof saved.customPatch.primaryContainer === 'string'
-						? saved.customPatch.primaryContainer
-						: '#223042',
-				info:
-					typeof saved.customPatch.info === 'string'
-						? saved.customPatch.info
-						: saved.customPatch.primary,
-				...(savedLight ? { light: savedLight } : {})
-			};
+		if (saved?.customPatch) {
+			this.extractedPatch = this.parseSavedPatch(saved.customPatch);
 		}
 
 		// Optional external cached palette (read-only)
@@ -1259,16 +1485,32 @@ export class HostThemeManager {
 
 		if (envStyle && this.hasStyle(envStyle)) {
 			this.activeStyle = envStyle;
+			this.activeMode = this.lastConfigMode;
 		} else if (cfgTheme.highContrast && this.lastConfigStyle === 'glass') {
 			this.activeStyle = 'high-contrast';
+			this.activeMode = 'dark';
 		} else if (this.lastConfigStyle !== 'glass' && this.hasStyle(this.lastConfigStyle)) {
 			this.activeStyle = this.lastConfigStyle;
-		} else if (this.lastConfigMode === 'light') {
-			this.activeStyle = this.findPreferredLightStyle();
-		} else if (saved?.style && this.hasStyle(saved.style)) {
-			this.activeStyle = saved.style;
+			this.activeMode = this.lastConfigMode;
+		} else if (saved?.style) {
+			let savedId = String(saved.style);
+			let savedMode: ThemeMode = saved.mode === 'light' ? 'light' : 'dark';
+			if (!this.hasStyle(savedId) && savedId.endsWith('-light') && savedId.length > 6) {
+				const base = savedId.slice(0, -6);
+				if (this.hasStyle(base)) {
+					savedId = base;
+					savedMode = 'light';
+				}
+			}
+			this.activeStyle = this.hasStyle(savedId) ? savedId : (this.getAllStyleIds()[0] ?? 'glass');
+			this.activeMode = savedMode;
 		} else {
-			this.activeStyle = 'glass';
+			this.activeStyle = this.hasStyle('glass') ? 'glass' : (this.getAllStyleIds()[0] ?? 'glass');
+			this.activeMode = this.lastConfigMode;
+		}
+		const activeModes = this.resolveMeta(this.activeStyle).modes;
+		if (!activeModes.includes(this.activeMode)) {
+			this.activeMode = activeModes[0] ?? 'dark';
 		}
 
 		if (!this.resolveMeta(this.activeStyle).isLight) {
@@ -1282,12 +1524,15 @@ export class HostThemeManager {
 
 		// 5. Apply active theme CSS & dynamic palette layer
 		await this.applyActiveThemeCss();
-		this.publishSnapshot();
+		this.watchToplevelWindowsForBlur();
+		const initialSnapshot = this.publishSnapshot();
+		this.emitThemeChanged(initialSnapshot, false);
 
-		// 6. Watch custom themes directory (in desktop mode, or if themesDir already exists)
+		// 6. Watch custom themes directory & persisted theme_state.json for cross-process sync (e.g. sauce-lock)
 		if (this.mode === 'desktop' || fileExistsSync(this.themesDir)) {
 			this.watchThemesDir(this.mode === 'desktop');
 		}
+		this.watchStateFile();
 
 		// 7. Only sync system theme files on start if explicitly requested in desktop mode
 		if (this.mode === 'desktop' && (this.syncOnStart || this._externalAppSync)) {
@@ -1295,34 +1540,66 @@ export class HostThemeManager {
 		}
 	}
 
+	/** Returns the effective manifest for the active theme (resolving cross-preset `inherit` + unsaved live Studio patch). */
+	private getEffectiveManifest(meta: InternalStyleMeta): ThemeManifest {
+		const rawBase: ThemeManifest = meta.manifest ?? {
+			label: meta.label,
+			description: meta.description,
+			modes: [...meta.modes],
+			material: {
+				finish: meta.opaque ? 'flat' : 'glass',
+				opacity: meta.opacity ?? (meta.opaque ? 1 : 0.65),
+				blur: { enabled: meta.blur ?? !meta.opaque }
+			}
+		};
+		const withPatch =
+			meta.id === this.activeStyle && this.liveManifestPatch
+				? deepMergeManifest(rawBase, this.liveManifestPatch)
+				: rawBase;
+		return resolveInheritedManifest(withPatch, (refId) => this.customStyles[refId]?.manifest);
+	}
+
 	/** Returns an immutable snapshot of current theme state and available skins. */
 	getSnapshot(): ThemeSnapshot {
 		const meta = this.resolveMeta(this.activeStyle);
 		const palette = this.computeEffectivePalette();
+		const manifest = this.getEffectiveManifest(meta);
 		return {
 			style: this.activeStyle,
-			label: meta.label,
-			isLight: Boolean(meta.isLight),
+			mode: this.polarity,
+			modes: meta.modes,
+			label: manifest.label?.trim() || meta.label,
+			isLight: this.isLight,
 			primary: palette.primary,
 			secondary: palette.secondary,
 			autoWallpaperTheme: this.autoWallpaperTheme,
 			externalAppSync: this._externalAppSync,
 			extracted: Boolean(this.extractedPatch),
 			themesDir: this.themesDir,
+			manifest,
 			available: this.getAvailableStyles()
 		};
 	}
 
-	/** Switches to `style` (built-in or custom `~/.config/shell/themes/<style>.css`), persists, and syncs system apps. */
+	/** Switches to `style` (supports legacy `<id>-light` aliases cleanly without duplicating themes). */
 	async setStyle(style: string, notify = true): Promise<string> {
-		const clean = style.trim();
+		let clean = style.trim();
+		let forcedMode: ThemeMode | null = null;
 		if (!clean || !SAFE_STYLE_ID_RE.test(clean)) {
 			throw new Error(`Invalid style name "${style}".`);
 		}
 
-		// On-demand rescan in case the user just dropped a new CSS file into themesDir
+		// On-demand rescan in case the user just dropped a new theme into themesDir
 		if (!this.hasStyle(clean)) {
 			this.customStyles = scanCustomThemesDir(this.themesDir);
+		}
+		// Transparently handle legacy `<id>-light` aliases (e.g. `brutalist-light` -> style `brutalist`, mode `light`)
+		if (!this.hasStyle(clean) && clean.endsWith('-light') && clean.length > 6) {
+			const base = clean.slice(0, -6);
+			if (this.hasStyle(base)) {
+				clean = base;
+				forcedMode = 'light';
+			}
 		}
 		if (!this.hasStyle(clean)) {
 			throw new Error(
@@ -1330,13 +1607,24 @@ export class HostThemeManager {
 			);
 		}
 
+		const meta = this.resolveMeta(clean);
 		const prevStyle = this.activeStyle;
-		const changed = prevStyle !== clean;
+		const prevMode = this.polarity;
 		this.activeStyle = clean;
-		if (!this.resolveMeta(clean).isLight) {
+		this.liveManifestPatch = null;
+
+		const desiredMode: ThemeMode = forcedMode ?? this.activeMode;
+		if (meta.modes.includes(desiredMode)) {
+			this.activeMode = desiredMode;
+		} else {
+			this.activeMode = meta.modes[0] ?? 'dark';
+		}
+
+		if (this.activeMode === 'dark') {
 			this.lastDarkStyle = clean;
 		}
 
+		const changed = prevStyle !== this.activeStyle || prevMode !== this.polarity;
 		await this.applyActiveThemeCss();
 		await this.persistState();
 		const snapshot = this.publishSnapshot();
@@ -1346,43 +1634,155 @@ export class HostThemeManager {
 		return this.activeStyle;
 	}
 
-	/** Cycles through all available styles (built-in + custom). */
+	/** Cycles through all available themes. */
 	async cycleStyle(notify = true): Promise<string> {
 		const ids = this.getAllStyleIds();
 		if (ids.length === 0) return this.activeStyle;
 		const idx = ids.indexOf(this.activeStyle);
-		const next = ids[(idx + 1) % ids.length] ?? 'glass';
+		const next = ids[(idx + 1) % ids.length] ?? ids[0];
 		return this.setStyle(next, notify);
 	}
 
-	/** Toggles cleanly between light (`glass-light`) and the last active dark skin (`lastDarkStyle`). */
+	/** Toggles cleanly between light and dark polarity on the active theme (if supported). */
 	async toggleDarkMode(notify = true): Promise<string> {
 		return this.setDarkMode(this.isLight, notify);
 	}
 
-	/** Explicitly selects dark (`true`) or light (`false`) mode and syncs system apps & portal color-scheme. */
+	/** Explicitly selects dark (`true`) or light (`false`) polarity on the active theme. */
 	async setDarkMode(dark: boolean, notify = true): Promise<string> {
-		if (dark) {
-			const target =
-				this.lastDarkStyle &&
-				this.hasStyle(this.lastDarkStyle) &&
-				!this.resolveMeta(this.lastDarkStyle).isLight
-					? this.lastDarkStyle
-					: 'glass';
-			if (this.isLight || this.activeStyle !== target) {
-				return this.setStyle(target, notify);
-			}
+		const desired: ThemeMode = dark ? 'dark' : 'light';
+		const meta = this.resolveMeta(this.activeStyle);
+		if (!meta.modes.includes(desired)) {
+			// Single-mode theme (dark-only or light-only): stay on its supported polarity
+			this.activeMode = meta.modes[0] ?? 'dark';
 			this.syncSystemTheme(true);
 			return this.activeStyle;
 		}
-
-		if (!this.isLight) {
+		const changed = this.activeMode !== desired;
+		this.activeMode = desired;
+		if (desired === 'dark') {
 			this.lastDarkStyle = this.activeStyle;
-			const lightTarget = this.findPreferredLightStyle();
-			return this.setStyle(lightTarget, notify);
 		}
+		await this.applyActiveThemeCss();
+		await this.persistState();
+		const snapshot = this.publishSnapshot();
 		this.syncSystemTheme(true);
+		this.emitThemeChanged(snapshot, notify && changed);
 		return this.activeStyle;
+	}
+
+	/** Applies a live in-memory ThemeManifest patch (Theme Studio mix & match preview). */
+	async patchActiveManifest(patch: Partial<ThemeManifest>): Promise<ThemeSnapshot> {
+		this.liveManifestPatch = this.liveManifestPatch
+			? deepMergeManifest(this.liveManifestPatch, patch)
+			: patch;
+		await this.applyActiveThemeCss();
+		const snapshot = this.publishSnapshot();
+		this.syncSystemTheme(false);
+		this.emitThemeChanged(snapshot, false);
+		return snapshot;
+	}
+
+	/** Saves the active (or specified) theme's `theme.json` to `~/.config/sauce/style/themes/<id>/theme.json`. */
+	async saveManifest(targetId?: string, explicitManifest?: ThemeManifest): Promise<{ id: string; file: string }> {
+		const id = (targetId?.trim() || this.activeStyle).replace(/[^a-zA-Z0-9._-]/g, '-');
+		if (!id || id === '.' || id === '..') {
+			throw new Error(`Invalid theme id "${targetId ?? ''}".`);
+		}
+		const meta = this.resolveMeta(this.activeStyle);
+		const manifest = explicitManifest ?? this.getEffectiveManifest(meta);
+		const themeDir = `${this.themesDir}/${id}`;
+		const outPath = `${themeDir}/theme.json`;
+		const ok = await writeTextFileAsync(outPath, JSON.stringify(manifest, null, 2) + '\n');
+		if (!ok) {
+			throw new Error(`Failed to write theme manifest to "${outPath}".`);
+		}
+		this.liveManifestPatch = null;
+		this.customStyles = scanCustomThemesDir(this.themesDir);
+		if (this.activeStyle !== id) {
+			this.activeStyle = id;
+		}
+		await this.applyActiveThemeCss();
+		await this.persistState();
+		const snapshot = this.publishSnapshot();
+		this.syncSystemTheme(true);
+		this.emitThemeChanged(snapshot, true);
+		return { id, file: outPath };
+	}
+
+	/** Creates a brand-new JSON-first Theme Pack (`theme.json` + optional `assets/`) and activates it. */
+	async createTheme(newId: string, manifest?: ThemeManifest): Promise<{ id: string; file: string }> {
+		const cleanId = newId.trim().toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '');
+		if (!cleanId || !SAFE_STYLE_ID_RE.test(cleanId)) {
+			throw new Error(`Invalid theme name "${newId}".`);
+		}
+		const meta = this.resolveMeta(this.activeStyle);
+		const base = this.getEffectiveManifest(meta);
+		const nextManifest: ThemeManifest = {
+			...base,
+			...(manifest ?? {}),
+			label: manifest?.label?.trim() || titleCaseStyle(cleanId),
+			description: manifest?.description?.trim() || base.description || 'Custom Sauce Theme'
+		};
+		return this.saveManifest(cleanId, nextManifest);
+	}
+
+	/** Deletes a custom theme directory/file from `~/.config/sauce/style/themes/`. */
+	async deleteTheme(targetId: string): Promise<{ deleted: boolean; active: string }> {
+		const id = targetId.trim();
+		if (!id || !SAFE_STYLE_ID_RE.test(id)) {
+			throw new Error(`Invalid theme id "${targetId}".`);
+		}
+		const fsMod = getNodeBuiltin<typeof import('node:fs')>('fs');
+		const Gio = getHostGI('Gio', '2.0');
+		const dirPath = `${this.themesDir}/${id}`;
+		const cssPath = `${this.themesDir}/${id}.css`;
+		let removed = false;
+		if (fsMod) {
+			if (fsMod.existsSync(dirPath)) {
+				fsMod.rmSync(dirPath, { recursive: true, force: true });
+				removed = true;
+			}
+			if (fsMod.existsSync(cssPath)) {
+				fsMod.rmSync(cssPath, { force: true });
+				removed = true;
+			}
+		} else if (Gio?.File) {
+			const delTree = (p: string) => {
+				try {
+					const f = Gio.File.new_for_path(p);
+					if (!f.query_exists(null)) return false;
+					const info = f.query_info('standard::type', Gio.FileQueryInfoFlags.NONE, null);
+					if (info.get_file_type() === Gio.FileType.DIRECTORY) {
+						const en = f.enumerate_children('standard::name', Gio.FileQueryInfoFlags.NONE, null);
+						let child: any;
+						while ((child = en.next_file(null)) !== null) {
+							delTree(`${p}/${child.get_name()}`);
+						}
+						en.close(null);
+					}
+					f.delete(null);
+					return true;
+				} catch {
+					return false;
+				}
+			};
+			removed = delTree(dirPath) || delTree(cssPath);
+		}
+		this.customStyles = scanCustomThemesDir(this.themesDir);
+		if (this.activeStyle === id || !this.hasStyle(this.activeStyle)) {
+			const fallback = this.getAllStyleIds()[0] ?? 'glass';
+			this.activeStyle = fallback;
+			this.liveManifestPatch = null;
+			await this.applyActiveThemeCss();
+			await this.persistState();
+			const snap = this.publishSnapshot();
+			this.syncSystemTheme(true);
+			this.emitThemeChanged(snap, true);
+		} else {
+			this.publishSnapshot();
+		}
+		return { deleted: removed, active: this.activeStyle };
 	}
 
 	/** Rescans `~/.config/shell/themes/*.css` + `~/.config/shell/styles/*.css` and hot-reloads live. */
@@ -1442,26 +1842,23 @@ export class HostThemeManager {
 
 		let cssText = this.customStyles[cleanSource]?.css ?? '';
 		if (!cssText) {
-			const loader =
-				this.builtinThemes[cleanSource] ??
-				(cleanSource === 'glass-light' || cleanSource === 'high-contrast'
-					? this.builtinThemes.glass
-					: undefined);
+			const baseId = this.getThemeFamily(cleanSource);
+			const loader = this.builtinThemes[cleanSource] ?? this.builtinThemes[baseId];
 			if (!loader) {
 				throw new Error(`No stylesheet source available for "${cleanSource}".`);
 			}
 			const rawCss = await loader();
-			if (cleanSource === 'glass-light') {
-				const extracted = extractThemeVariantCss(rawCss, 'light');
-				cssText = /@theme-light\b/i.test(extracted)
-					? extracted
-					: `/* @theme-light */\n/* @theme-label Glass Light */\n${extracted}`;
-			} else if (cleanSource === 'high-contrast') {
+			if (cleanSource === 'high-contrast') {
 				const extracted = extractThemeVariantCss(rawCss, 'high-contrast');
 				cssText = /@theme-label\b/i.test(extracted)
 					? extracted
 					: `/* @theme-label High Contrast */\n${extracted}`;
-			} else if (cleanSource === 'glass' && safeName !== 'glass') {
+			} else if (cleanSource.endsWith('-light')) {
+				const extracted = extractThemeVariantCss(rawCss, 'light');
+				cssText = /@theme-light\b/i.test(extracted)
+					? extracted
+					: `/* @theme-light */\n/* @theme-label ${titleCaseStyle(cleanSource)} */\n${extracted}`;
+			} else if (safeName !== cleanSource) {
 				cssText = extractThemeVariantCss(rawCss, 'dark');
 			} else {
 				cssText = rawCss;
@@ -1604,6 +2001,7 @@ export class HostThemeManager {
 		this.started = false;
 
 		this.clearReloadTimer();
+		this.clearStateReloadTimer();
 		try {
 			this.extractCancellable?.cancel?.();
 		} catch {
@@ -1620,6 +2018,10 @@ export class HostThemeManager {
 
 		this.dirMonitorCleanup?.();
 		this.dirMonitorCleanup = null;
+		this.stateMonitorCleanup?.();
+		this.stateMonitorCleanup = null;
+		this.toplevelsMonitorCleanup?.();
+		this.toplevelsMonitorCleanup = null;
 
 		while (this.unsubs.length > 0) {
 			const off = this.unsubs.pop()!;
@@ -1636,80 +2038,141 @@ export class HostThemeManager {
 	// =========================================================================
 
 	private getAllStyleIds(): string[] {
-		const builtin = BUILTIN_STYLE_ORDER.filter(
-			(id) => Boolean(BUILTIN_THEME_META[id]) || Boolean(this.builtinThemes[id])
-		);
-		const builtinSet = new Set(builtin);
-		const custom = Object.keys(this.customStyles)
-			.filter((id) => !builtinSet.has(id))
-			.sort();
-		return [...builtin, ...custom];
+		const seen = new Set<string>();
+		const out: string[] = [];
+		const add = (id: string) => {
+			if (!seen.has(id)) {
+				seen.add(id);
+				out.push(id);
+			}
+		};
+		for (const id of Object.keys(this.customStyles).sort()) {
+			add(id);
+		}
+		for (const id of Object.keys(this.builtinThemes).sort()) {
+			add(id);
+		}
+		return out;
 	}
 
 	private getAvailableStyles(): ThemeStyleInfo[] {
 		return this.getAllStyleIds().map((id) => {
 			const meta = this.resolveMeta(id);
+			const manifest = this.getEffectiveManifest(meta);
+			const axes = resolveThemeAxes(manifest);
+			const darkPal = { ...DEFAULT_GLASS_PALETTE, ...(meta.paletteOverride ?? {}) };
+			const lightPal = meta.lightPaletteOverride
+				? { ...DEFAULT_GLASS_PALETTE, ...meta.lightPaletteOverride }
+				: null;
 			return {
 				id: meta.id,
-				label: meta.label,
-				description: meta.description,
+				label: manifest.label?.trim() || meta.label,
+				description: manifest.description?.trim() || meta.description,
 				custom: Boolean(meta.custom),
-				isLight: Boolean(meta.isLight)
+				modes: meta.modes,
+				isLight: meta.modes.length === 1 && meta.modes[0] === 'light',
+				opaque: axes.material.opaque,
+				opacity: axes.material.opacity,
+				blur: axes.material.blur.enabled,
+				font: axes.typography.sans,
+				monoFont: axes.typography.mono,
+				radius: axes.shape.radius,
+				animationScale: axes.motion.scale,
+				...(meta.paletteScheme ? { paletteScheme: meta.paletteScheme } : {}),
+				...(meta.wallpaperPath ? { wallpaperPath: meta.wallpaperPath } : {}),
+				dynamicPalette: Boolean(meta.dynamicPalette),
+				...(meta.themeDir ? { themeDir: meta.themeDir } : {}),
+				...(meta.filePath ? { filePath: meta.filePath } : {}),
+				...(meta.manifestPath ? { manifestPath: meta.manifestPath } : {}),
+				manifest,
+				...(meta.assets ? { assets: meta.assets } : {}),
+				swatches: {
+					bg: darkPal.background,
+					surface: darkPal.surface,
+					card: darkPal.surfaceVariant,
+					primary: darkPal.primary,
+					secondary: darkPal.secondary,
+					fg: darkPal.surfaceText
+				},
+				...(lightPal
+					? {
+							lightSwatches: {
+								bg: lightPal.background,
+								surface: lightPal.surface,
+								card: lightPal.surfaceVariant,
+								primary: lightPal.primary,
+								secondary: lightPal.secondary,
+								fg: lightPal.surfaceText
+							}
+						}
+					: {})
 			};
 		});
 	}
 
 	private hasStyle(id: string): boolean {
-		return Boolean(
-			this.customStyles[id] || BUILTIN_THEME_META[id] || this.builtinThemes[id]
-		);
+		return Boolean(this.customStyles[id] || this.builtinThemes[id]);
 	}
 
 	private resolveMeta(id: string): InternalStyleMeta {
 		if (this.customStyles[id]) return this.customStyles[id];
-		if (BUILTIN_THEME_META[id]) {
-			return { ...BUILTIN_THEME_META[id], custom: false };
-		}
 		if (this.builtinThemes[id]) {
 			return {
 				id,
 				label: titleCaseStyle(id),
-				description: 'Built-in CSS theme',
-				isLight: false,
+				description: 'Registered CSS theme',
+				modes: ['dark', 'light'],
+				isLight: id.endsWith('-light'),
 				custom: false
 			};
 		}
-		return { ...BUILTIN_THEME_META.glass, custom: false };
+		return FALLBACK_THEME_META;
 	}
 
-	private findPreferredLightStyle(): string {
-		if (this.hasStyle('glass-light') && this.resolveMeta('glass-light').isLight) {
-			return 'glass-light';
+	private getThemeFamily(styleId: string): string {
+		const meta = this.customStyles[styleId];
+		if (meta?.baseStyle) return meta.baseStyle;
+		if (styleId.endsWith('-light') && styleId.length > 6) {
+			return styleId.slice(0, -6);
+		}
+		return styleId;
+	}
+
+	private findPreferredLightStyle(forStyle?: string): string {
+		const family = forStyle ? this.getThemeFamily(forStyle) : '';
+		if (family) {
+			const familyLight = `${family}-light`;
+			if (this.hasStyle(familyLight) && this.resolveMeta(familyLight).isLight) {
+				return familyLight;
+			}
 		}
 		for (const id of this.getAllStyleIds()) {
 			if (this.resolveMeta(id).isLight) return id;
 		}
-		return 'glass-light';
+		return this.activeStyle;
 	}
 
 	private supportsDynamicWallpaperPalette(): boolean {
-		if (this.activeStyle === 'glass') {
-			const customCss = this.customStyles.glass?.css ?? '';
-			return !/@static-palette\b/i.test(customCss);
-		}
-		if (this.activeStyle === 'glass-light') {
-			const customCss = this.customStyles['glass-light']?.css ?? '';
-			return !/@static-palette\b/i.test(customCss);
+		const meta = this.resolveMeta(this.activeStyle);
+		if (meta.dynamicPalette) {
+			const css = meta.css ?? '';
+			return !/@static-palette\b/i.test(css);
 		}
 		return false;
 	}
 
 	private computeEffectivePalette(): PaletteTokens {
 		const meta = this.resolveMeta(this.activeStyle);
+		const isLight = this.isLight;
+		const manifest = this.getEffectiveManifest(meta);
+		const manifestPal = manifestPaletteToTokens(isLight ? manifest.palette?.light : manifest.palette?.dark);
+		const baseOverride = isLight
+			? (meta.lightPaletteOverride ?? meta.paletteOverride)
+			: meta.paletteOverride;
 		let palette: PaletteTokens;
 
-		if (meta.paletteOverride) {
-			palette = { ...DEFAULT_GLASS_PALETTE, ...meta.paletteOverride };
+		if (baseOverride || Object.keys(manifestPal).length > 0) {
+			palette = { ...DEFAULT_GLASS_PALETTE, ...(baseOverride ?? {}), ...manifestPal };
 		} else {
 			palette = {
 				...DEFAULT_GLASS_PALETTE,
@@ -1718,26 +2181,16 @@ export class HostThemeManager {
 		}
 
 		if (this.supportsDynamicWallpaperPalette() && this.extractedPatch) {
-			if (meta.isLight) {
-				const light = deriveLightTokensFromPatch(this.extractedPatch);
-				palette = {
-					...palette,
-					primary: light.primary,
-					onPrimary: light.onPrimary,
-					secondary: light.secondary,
-					primaryContainer: light.primaryContainer,
-					info: light.info
-				};
-			} else {
-				palette = {
-					...palette,
-					primary: this.extractedPatch.primary,
-					onPrimary: this.extractedPatch.onPrimary,
-					secondary: this.extractedPatch.secondary,
-					primaryContainer: this.extractedPatch.primaryContainer,
-					info: this.extractedPatch.info
-				};
-			}
+			const wpScheme = manifest.wallpaper?.scheme?.trim() || meta.paletteScheme || 'tonal-spot';
+			const derived = deriveTokensFromPatch(this.extractedPatch, isLight, wpScheme);
+			palette = {
+				...palette,
+				primary: derived.primary,
+				onPrimary: derived.onPrimary,
+				secondary: derived.secondary,
+				primaryContainer: derived.primaryContainer,
+				info: derived.info
+			};
 		}
 
 		// Respect explicit config.kdl accent/secondary overrides
@@ -1765,31 +2218,125 @@ export class HostThemeManager {
 	private async applyActiveThemeCss(): Promise<void> {
 		const cfgTheme = this.host.config.theme;
 		const activeMeta = this.resolveMeta(this.activeStyle);
+		const manifest = this.getEffectiveManifest(activeMeta);
+		const axes = resolveThemeAxes(manifest);
+		const isLight = this.isLight;
+		const palette = this.computeEffectivePalette();
 		const applyLightWallpaperTokens =
-			activeMeta.isLight &&
+			isLight &&
 			this.supportsDynamicWallpaperPalette() &&
 			this.extractedPatch !== null;
-		const dynamicPalette = applyLightWallpaperTokens ? this.computeEffectivePalette() : null;
+		const dynamicPalette = applyLightWallpaperTokens ? palette : null;
 
-		// Keep mode and highContrast aligned with the active style so HostCssLoader's
-		// auto-redirects do not override explicit user switches between glass/glass-light/high-contrast.
-		// For `glass-light`, also feed dynamic wallpaper accents through `theme:tokens` (priority 640)
-		// so they cleanly override `@variant light`'s static accents in `glass.css` (priority 620).
+		const hasCustomCss = Boolean(activeMeta.css && activeMeta.css.trim().length > 0);
+		const compiledCss = compileThemeManifestCss(
+			axes,
+			{
+				bg: palette.background,
+				surface: palette.surface,
+				card: palette.surfaceVariant,
+				fg: palette.surfaceText,
+				muted: palette.surfaceVariantText,
+				primary: palette.primary,
+				onPrimary: palette.onPrimary,
+				primaryContainer: palette.primaryContainer,
+				secondary: palette.secondary,
+				border: palette.outline,
+				error: palette.error,
+				warning: palette.warning,
+				info: palette.info
+			},
+			hasCustomCss
+		);
+		this.host.css.setManifestThemeCss(compiledCss);
+
 		const effectiveTheme: HostThemeConfig = {
 			...cfgTheme,
 			style: this.activeStyle,
-			mode: activeMeta.isLight ? 'light' : 'dark',
+			mode: isLight ? 'light' : 'dark',
 			highContrast:
-				this.activeStyle === 'high-contrast'
-					? true
-					: this.activeStyle === 'glass' || this.activeStyle === 'glass-light'
-						? false
-						: cfgTheme.highContrast,
+				this.activeStyle === 'high-contrast' ? true : cfgTheme.highContrast,
+			...(axes.typography.sans && !cfgTheme.font ? { font: axes.typography.sans } : {}),
+			...(typeof axes.motion.scale === 'number'
+				? { animationScale: axes.motion.scale }
+				: {}),
+			...(typeof axes.motion.reduceMotion === 'boolean'
+				? { reduceMotion: axes.motion.reduceMotion }
+				: {}),
 			...(dynamicPalette && !cfgTheme.accent ? { accent: dynamicPalette.primary } : {}),
 			...(dynamicPalette && !cfgTheme.secondary ? { secondary: dynamicPalette.secondary } : {})
 		};
 		await this.host.css.applyTheme(effectiveTheme);
 		this.applyDynamicPaletteLayer();
+		const disableBlur = axes.material.opaque || !axes.material.blur.enabled;
+		this.syncWindowBlurState(disableBlur);
+	}
+
+	/**
+	 * Toggles `.no-blur` and `.theme-opaque` across all GTK4 toplevel windows when an
+	 * opaque (non-glass) theme is active so `libwayland_blur.so` detaches compositor blur
+	 * cleanly (zero ghost blur halos or double borders) and re-engages blur on Glass themes.
+	 */
+	private syncWindowBlurState(opaque: boolean): void {
+		this.lastOpaqueState = opaque;
+		const Gtk = getHostGI('Gtk', '4.0');
+		const toplevels = Gtk?.Window?.get_toplevels?.() ?? Gtk?.Window?.list_toplevels?.();
+		if (!toplevels || typeof toplevels.get_n_items !== 'function') return;
+
+		try {
+			const count = toplevels.get_n_items();
+			for (let i = 0; i < count; i++) {
+				const win = toplevels.get_item?.(i);
+				if (!win || typeof win !== 'object') continue;
+				this.applyBlurClassToWindow(win, opaque);
+			}
+		} catch {
+			// Ignore when running headless or during teardown
+		}
+	}
+
+	private applyBlurClassToWindow(win: any, opaque: boolean): void {
+		try {
+			if (opaque) {
+				win.add_css_class?.('theme-opaque');
+				if (!win.has_css_class?.('no-blur')) {
+					win.add_css_class?.('no-blur');
+					this.blurDisabledWindows.add(win);
+				}
+				win.queue_draw?.();
+			} else {
+				win.remove_css_class?.('theme-opaque');
+				if (this.blurDisabledWindows.has(win)) {
+					win.remove_css_class?.('no-blur');
+					this.blurDisabledWindows.delete(win);
+				}
+				win.queue_draw?.();
+			}
+		} catch {
+			// Ignore destroyed window
+		}
+	}
+
+	private watchToplevelWindowsForBlur(): void {
+		if (this.toplevelsMonitorCleanup || this.disposed) return;
+		const Gtk = getHostGI('Gtk', '4.0');
+		const toplevels = Gtk?.Window?.get_toplevels?.();
+		if (!toplevels || typeof toplevels.connect !== 'function') return;
+		try {
+			const sigId = toplevels.connect('items-changed', () => {
+				if (this.disposed) return;
+				this.syncWindowBlurState(this.lastOpaqueState);
+			});
+			this.toplevelsMonitorCleanup = () => {
+				try {
+					toplevels.disconnect(sigId);
+				} catch {
+					// Ignore
+				}
+			};
+		} catch {
+			// Optional in headless mode
+		}
 	}
 
 	private applyDynamicPaletteLayer(): void {
@@ -1821,6 +2368,7 @@ export class HostThemeManager {
 	private persistState(): Promise<void> {
 		const state: PersistedThemeState = {
 			style: this.activeStyle,
+			mode: this.polarity,
 			lastDarkStyle: this.lastDarkStyle,
 			autoWallpaperTheme: this.autoWallpaperTheme,
 			externalAppSync: this._externalAppSync,
@@ -1839,8 +2387,10 @@ export class HostThemeManager {
 
 		const flushQueue = async (payload: string): Promise<void> => {
 			this.persistingState = true;
+			this.lastSelfWriteMs = Date.now();
 			try {
 				await writeTextFileAsync(this.statePath, payload, { private: true });
+				this.lastSelfWriteMs = Date.now();
 			} finally {
 				this.persistingState = false;
 			}
@@ -1939,24 +2489,119 @@ export class HostThemeManager {
 			this.lastSyncedColorScheme = nextScheme;
 			syncSystemColorScheme(nextScheme);
 		}
+
+		// Sync theme-declared GTK icon theme, cursor theme, and cursor size (when specified on theme.json)
+		const meta = this.resolveMeta(this.activeStyle);
+		const manifest = this.getEffectiveManifest(meta);
+		const iconCfg = manifest.icons;
+		if (iconCfg && (iconCfg.gtkTheme || iconCfg.cursorTheme || typeof iconCfg.cursorSize === 'number')) {
+			try {
+				const source = Gio?.SettingsSchemaSource?.get_default?.();
+				const schema = source ? source.lookup('org.gnome.desktop.interface', true) : null;
+				if (schema && Gio?.Settings) {
+					const settings = new Gio.Settings({ settings_schema: schema });
+					if (iconCfg.gtkTheme) settings.set_string('icon-theme', iconCfg.gtkTheme);
+					if (iconCfg.cursorTheme) settings.set_string('cursor-theme', iconCfg.cursorTheme);
+					if (typeof iconCfg.cursorSize === 'number' && iconCfg.cursorSize >= 16) {
+						settings.set_int('cursor-size', Math.round(iconCfg.cursorSize));
+					}
+				}
+			} catch {
+				// Ignore in headless/non-GNOME environments
+			}
+			if (iconCfg.cursorTheme || typeof iconCfg.cursorSize === 'number') {
+				this.host.emit('compositor:set-cursor', {
+					...(iconCfg.cursorTheme ? { theme: iconCfg.cursorTheme } : {}),
+					...(typeof iconCfg.cursorSize === 'number' ? { size: Math.round(iconCfg.cursorSize) } : {})
+				});
+			}
+		}
 	}
 
 	private emitThemeChanged(snapshot: ThemeSnapshot, notify: boolean): void {
+		const meta = this.resolveMeta(this.activeStyle);
+		const manifest = this.getEffectiveManifest(meta);
+		const axes = resolveThemeAxes(manifest);
 		const palette = this.computeEffectivePalette();
+		const cfgAccent = this.host.config.theme.accent?.trim();
+		const cfgSecondary = this.host.config.theme.secondary?.trim();
+		const wallpaper = meta.wallpaperPath && fileExistsSync(meta.wallpaperPath)
+			? meta.wallpaperPath
+			: this.resolveCurrentWallpaperPath();
+		const opaque = axes.material.opaque;
+		const opacity = axes.material.opacity;
+		const blur = axes.material.blur.enabled;
+		const font = axes.typography.sans;
+		const monoFont = axes.typography.mono;
+		const fontSize = axes.typography.size;
+		const radius = axes.shape.radius;
+		const animationScale = axes.motion.scale;
+		const reduceMotion = axes.motion.reduceMotion || Boolean(this.host.config.theme.reduceMotion);
+		const tokens = buildDesignTokenMap(axes, manifest.overrides);
+		const wpDynamic =
+			typeof manifest.wallpaper?.dynamic === 'boolean'
+				? manifest.wallpaper.dynamic
+				: Boolean(meta.dynamicPalette);
+		const wpScheme = manifest.wallpaper?.scheme?.trim() || meta.paletteScheme || 'tonal-spot';
+
 		const eventPayload = {
 			style: snapshot.style,
+			mode: snapshot.mode,
+			modes: snapshot.modes,
 			label: snapshot.label,
-			primary: snapshot.primary,
-			secondary: snapshot.secondary,
+			themeDir: meta.themeDir ?? this.themesDir,
+			primary: cfgAccent || snapshot.primary,
+			secondary: cfgSecondary || cfgAccent || snapshot.secondary,
+			radius,
+			font,
+			monoFont,
+			fontSize,
 			isLight: snapshot.isLight,
+			opaque,
+			opacity,
+			blur,
+			surface: {
+				finish: axes.material.finish,
+				opaque,
+				opacity,
+				blur,
+				blurRadius: axes.material.blur.radius,
+				blurNoise: axes.material.blur.noise,
+				blurSaturation: axes.material.blur.saturation
+			},
+			typography: { font, monoFont, fontSize },
+			geometry: {
+				radius,
+				corner: axes.shape.corner,
+				strokeWidth: axes.stroke.width,
+				elevation: axes.chrome.elevation,
+				topology: axes.chrome.topology
+			},
+			motion: { animationScale, reduceMotion, feel: axes.motion.feel },
+			icons: axes.icons,
+			tokens,
+			manifest,
+			wallpaper,
+			wallpaperConfig: {
+				path: meta.wallpaperPath ?? '',
+				dynamic: wpDynamic,
+				scheme: wpScheme
+			},
+			assets: meta.assets ?? {},
 			palette: {
-				primary: palette.primary,
-				secondary: palette.secondary,
+				primary: cfgAccent || palette.primary,
+				onPrimary: palette.onPrimary,
+				primaryContainer: palette.primaryContainer,
+				secondary: cfgSecondary || cfgAccent || palette.secondary,
 				background: palette.background,
 				surface: palette.surface,
+				surfaceVariant: palette.surfaceVariant,
 				outline: palette.outline,
 				surfaceText: palette.surfaceText,
-				surfaceVariantText: palette.surfaceVariantText
+				surfaceVariantText: palette.surfaceVariantText,
+				error: palette.error,
+				warning: palette.warning,
+				info: palette.info
 			},
 			autoWallpaperTheme: snapshot.autoWallpaperTheme,
 			extracted: snapshot.extracted,
@@ -1965,6 +2610,9 @@ export class HostThemeManager {
 		};
 		this.host.emit('host:theme-changed', eventPayload);
 		this.host.emit('theme:changed', eventPayload);
+		if (notify && meta.wallpaperPath && fileExistsSync(meta.wallpaperPath)) {
+			this.host.emit('wallpaper:set', { path: meta.wallpaperPath });
+		}
 	}
 
 	private resolveCurrentWallpaperPath(): string {
@@ -2050,7 +2698,10 @@ export class HostThemeManager {
 						}
 						const f1 = String(file?.get_basename?.() ?? '');
 						const f2 = String(otherFile?.get_basename?.() ?? '');
-						if ((f1 && f1.endsWith('.css')) || (f2 && f2.endsWith('.css'))) {
+						if (
+							(f1 && (f1.endsWith('.css') || f1 === 'theme.json')) ||
+							(f2 && (f2.endsWith('.css') || f2 === 'theme.json'))
+						) {
 							this.scheduleCustomThemesReload();
 						}
 					}
@@ -2083,6 +2734,176 @@ export class HostThemeManager {
 			this.dirMonitorCleanup = () => {
 				for (const fn of cleanups) fn();
 			};
+		}
+	}
+
+	private parseSavedPatch(raw: unknown): ExtractedPalettePatch | null {
+		if (!raw || typeof raw !== 'object') return null;
+		const p = raw as Record<string, any>;
+		if (typeof p.primary !== 'string') return null;
+		const savedLight =
+			p.light && typeof p.light.primary === 'string'
+				? {
+						primary: p.light.primary,
+						onPrimary:
+							typeof p.light.onPrimary === 'string'
+								? p.light.onPrimary
+								: pickReadableOnColor(p.light.primary, '#14171f', '#ffffff'),
+						secondary:
+							typeof p.light.secondary === 'string' ? p.light.secondary : p.light.primary,
+						primaryContainer:
+							typeof p.light.primaryContainer === 'string'
+								? p.light.primaryContainer
+								: '#dce7fa',
+						info: typeof p.light.info === 'string' ? p.light.info : p.light.primary
+					}
+				: undefined;
+		return {
+			hue: Number(p.hue) || 0,
+			...(typeof p.chroma === 'number' && Number.isFinite(p.chroma) ? { chroma: p.chroma } : {}),
+			primary: p.primary,
+			onPrimary:
+				typeof p.onPrimary === 'string'
+					? p.onPrimary
+					: pickReadableOnColor(p.primary, '#0b1018', '#ffffff'),
+			secondary: typeof p.secondary === 'string' ? p.secondary : p.primary,
+			primaryContainer:
+				typeof p.primaryContainer === 'string' ? p.primaryContainer : '#223042',
+			info: typeof p.info === 'string' ? p.info : p.primary,
+			...(savedLight ? { light: savedLight } : {})
+		};
+	}
+
+	private clearStateReloadTimer(): void {
+		if (this.stateReloadTimerId === null) return;
+		if (this.stateReloadTimerIsGlib) {
+			try {
+				getHostGI('GLib', '2.0')?.Source?.remove?.(this.stateReloadTimerId);
+			} catch {
+				// Ignore
+			}
+		} else {
+			clearTimeout(this.stateReloadTimerId as ReturnType<typeof setTimeout>);
+		}
+		this.stateReloadTimerId = null;
+		this.stateReloadTimerIsGlib = false;
+	}
+
+	private scheduleStateReload(): void {
+		if (this.disposed || this.persistingState || Date.now() - this.lastSelfWriteMs < 500) return;
+		this.clearStateReloadTimer();
+		const GLib = getHostGI('GLib', '2.0');
+		if (GLib && typeof GLib.timeout_add === 'function') {
+			this.stateReloadTimerIsGlib = true;
+			this.stateReloadTimerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT_IDLE ?? 200, 160, () => {
+				this.stateReloadTimerId = null;
+				this.stateReloadTimerIsGlib = false;
+				if (!this.disposed) {
+					void this.reloadPersistedState().catch(() => {});
+				}
+				return GLib.SOURCE_REMOVE ?? false;
+			});
+			return;
+		}
+		this.stateReloadTimerIsGlib = false;
+		this.stateReloadTimerId = setTimeout(() => {
+			this.stateReloadTimerId = null;
+			if (!this.disposed) {
+				void this.reloadPersistedState().catch(() => {});
+			}
+		}, 160);
+	}
+
+	private async reloadPersistedState(): Promise<void> {
+		if (this.disposed || this.persistingState || Date.now() - this.lastSelfWriteMs < 500) return;
+		const rawSaved = readJsonFileSync<Record<string, any>>(this.statePath);
+		const saved = (
+			rawSaved && typeof rawSaved.data === 'object' && rawSaved.data !== null
+				? rawSaved.data
+				: rawSaved
+		) as Partial<PersistedThemeState> | null;
+		if (!saved) return;
+
+		let changed = false;
+		if (typeof saved.autoWallpaperTheme === 'boolean' && saved.autoWallpaperTheme !== this.autoWallpaperTheme) {
+			this.autoWallpaperTheme = saved.autoWallpaperTheme;
+			changed = true;
+		}
+		if (
+			saved.lastDarkStyle &&
+			this.hasStyle(saved.lastDarkStyle) &&
+			!this.resolveMeta(saved.lastDarkStyle).isLight &&
+			saved.lastDarkStyle !== this.lastDarkStyle
+		) {
+			this.lastDarkStyle = saved.lastDarkStyle;
+		}
+
+		const nextPatch = saved.customPatch ? this.parseSavedPatch(saved.customPatch) : null;
+		if (JSON.stringify(nextPatch) !== JSON.stringify(this.extractedPatch)) {
+			this.extractedPatch = nextPatch;
+			changed = true;
+		}
+
+		const envStyle = getEnv('SHELL_THEME_STYLE')?.trim();
+		if (!envStyle && saved.style && saved.style !== this.activeStyle) {
+			if (!this.hasStyle(saved.style)) {
+				this.customStyles = scanCustomThemesDir(this.themesDir);
+			}
+			if (this.hasStyle(saved.style)) {
+				this.activeStyle = saved.style;
+				changed = true;
+			}
+		}
+
+		if (!changed) return;
+		await this.applyActiveThemeCss();
+		const snapshot = this.publishSnapshot();
+		this.emitThemeChanged(snapshot, false);
+	}
+
+	private watchStateFile(): void {
+		if (this.stateMonitorCleanup || this.disposed || !this.statePath) return;
+		const Gio = getHostGI('Gio', '2.0');
+		if (!Gio?.File) return;
+		const lastSlash = this.statePath.lastIndexOf('/');
+		if (lastSlash <= 0) return;
+		const dirPath = this.statePath.slice(0, lastSlash);
+		const targetBase = this.statePath.slice(lastSlash + 1);
+		if (!dirPath || !targetBase) return;
+
+		try {
+			const dir = Gio.File.new_for_path(dirPath);
+			if (!dir.query_exists(null)) return;
+			const monitor = dir.monitor_directory(Gio.FileMonitorFlags.NONE, null);
+			const sigId = monitor.connect(
+				'changed',
+				(_mon: any, file: any, otherFile: any, eventType: number) => {
+					if (
+						eventType !== Gio.FileMonitorEvent.CHANGES_DONE_HINT &&
+						eventType !== Gio.FileMonitorEvent.CREATED &&
+						eventType !== Gio.FileMonitorEvent.MOVED_IN &&
+						eventType !== Gio.FileMonitorEvent.RENAMED &&
+						eventType !== Gio.FileMonitorEvent.CHANGED
+					) {
+						return;
+					}
+					const f1 = String(file?.get_basename?.() ?? '');
+					const f2 = String(otherFile?.get_basename?.() ?? '');
+					if (f1 === targetBase || f2 === targetBase) {
+						this.scheduleStateReload();
+					}
+				}
+			);
+			this.stateMonitorCleanup = () => {
+				try {
+					monitor.disconnect(sigId);
+					monitor.cancel();
+				} catch {
+					// Ignore
+				}
+			};
+		} catch {
+			// Optional cross-process state sync
 		}
 	}
 
@@ -2178,8 +2999,10 @@ export class HostThemeManager {
 
 				if (styleChanged) {
 					const target =
-						nextCfgStyle === 'glass' && nextCfgMode === 'light'
-							? this.findPreferredLightStyle()
+						nextCfgMode === 'light' &&
+						this.hasStyle(nextCfgStyle) &&
+						!this.resolveMeta(nextCfgStyle).isLight
+							? this.findPreferredLightStyle(nextCfgStyle)
 							: nextCfgStyle;
 					if (this.hasStyle(target) && target !== this.activeStyle) {
 						void this.setStyle(target, false).catch((err) => {
@@ -2243,8 +3066,39 @@ export class HostThemeManager {
 			},
 
 			reload: async () => {
+				this.liveManifestPatch = null;
 				const customThemes = await this.reloadCustomThemes(true);
-				return { active: this.activeStyle, customThemes };
+				return { active: this.activeStyle, mode: this.polarity, customThemes };
+			},
+
+			patch: async (patchJson?: string) => {
+				const raw = typeof patchJson === 'string' ? JSON.parse(patchJson) : patchJson;
+				if (!raw || typeof raw !== 'object') {
+					throw new Error('theme.patch requires a JSON object.');
+				}
+				return this.patchActiveManifest(raw as Partial<ThemeManifest>);
+			},
+
+			save: async (targetId?: string, manifestJson?: string) => {
+				const explicit =
+					typeof manifestJson === 'string' && manifestJson.trim()
+						? (JSON.parse(manifestJson) as ThemeManifest)
+						: undefined;
+				return this.saveManifest(targetId, explicit);
+			},
+
+			create: async (newId?: string, manifestJson?: string) => {
+				if (!newId?.trim()) throw new Error('theme.create requires a theme name.');
+				const explicit =
+					typeof manifestJson === 'string' && manifestJson.trim()
+						? (JSON.parse(manifestJson) as ThemeManifest)
+						: undefined;
+				return this.createTheme(newId, explicit);
+			},
+
+			delete: async (targetId?: string) => {
+				if (!targetId?.trim()) throw new Error('theme.delete requires a theme id.');
+				return this.deleteTheme(targetId);
 			},
 
 			extract: async (path?: string) => {

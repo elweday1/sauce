@@ -15,6 +15,7 @@
  */
 
 import Gtk from 'gi://Gtk?version=4.0';
+import Adw from 'gi://Adw?version=1';
 import Gdk from 'gi://Gdk?version=4.0';
 import Gsk from 'gi://Gsk?version=4.0';
 import GObject from 'gi://GObject?version=2.0';
@@ -31,10 +32,11 @@ import Soup from 'gi://Soup?version=3.0';
 
 import { registerGINamespace } from '../gtk/runtime/gi.ts';
 import { runApp } from '../gtk/app.ts';
+import { desktopStyle } from '../gtk/reactivity/desktop.ts';
 import { sanitizePreloadEnv } from '../gtk/layer-shell/index.ts';
 import { createIpcServer, defaultRuntimeSocketPath, type IpcServer } from '../gtk/ipc/index.ts';
 import { SignalScope } from '../gtk/runtime/signal-scope.ts';
-import { writeJsonAtomicAsync } from '../gtk/storage/index.ts';
+import { writeJsonAtomicAsync } from '../sys/storage.ts';
 import {
 	applyA11yGlobally,
 	applyPersistedA11yOnStartup,
@@ -42,7 +44,6 @@ import {
 	setA11yBaseFontSize
 } from '../ui/lib/a11y-state.ts';
 import { evictThumbnailCache } from '../ui/lib/thumbnail-cache.ts';
-import { createDefaultThemeSyncTargets } from '../ui/lib/theme-sync-targets.ts';
 import * as HostModule from './index.ts';
 
 import tokensCss from '../styles/tokens.css';
@@ -99,7 +100,23 @@ function ensureRuntimeBridge(): Promise<void> {
 			HostStateStore,
 			HostBinaries,
 			HostNative,
-			UiRuntime
+			SysRuntime,
+			SysFs,
+			SysProcess,
+			SysDesktop,
+			SysDbus,
+			SysSocket,
+			SysStorage,
+			SysDialog,
+			UiRuntime,
+			UiImage,
+			UiMotion,
+			UiCanvasText,
+			UiTheme,
+			UiGestures,
+			UiA11y,
+			UiSurface,
+			KitRuntime
 		] = await Promise.all([
 			import('svelte'),
 			// eslint-disable-next-line svelte/no-svelte-internal -- host runtime bridge exposes Svelte 5 internal client to user modules
@@ -124,7 +141,23 @@ function ensureRuntimeBridge(): Promise<void> {
 			import('./state-store.ts'),
 			import('./binaries.ts'),
 			import('./native.ts'),
-			import('../ui/index.ts')
+			import('../sys/index.ts'),
+			import('../sys/fs.ts'),
+			import('../sys/process.ts'),
+			import('../sys/desktop.ts'),
+			import('../sys/dbus.ts'),
+			import('../sys/socket.ts'),
+			import('../sys/storage.ts'),
+			import('../sys/dialog.ts'),
+			import('../ui/index.ts'),
+			import('../ui/lib/image.ts'),
+			import('../ui/lib/motion.ts'),
+			import('../ui/lib/canvas-text.ts'),
+			import('../ui/lib/theme.ts'),
+			import('../ui/lib/gestures.ts'),
+			import('../ui/lib/a11y.ts'),
+			import('../ui/lib/surface.ts'),
+			import('../kit/index.ts')
 		]);
 
 		const canonicalBridge: Record<HostModule.ShellRuntimeBridgeSpecifier, unknown> = {
@@ -151,7 +184,23 @@ function ensureRuntimeBridge(): Promise<void> {
 			'#host/state-store': HostStateStore,
 			'#host/binaries': HostBinaries,
 			'#host/native': HostNative,
-			'#ui': UiRuntime
+			'#sys': SysRuntime,
+			'#sys/fs': SysFs,
+			'#sys/process': SysProcess,
+			'#sys/desktop': SysDesktop,
+			'#sys/dbus': SysDbus,
+			'#sys/socket': SysSocket,
+			'#sys/storage': SysStorage,
+			'#sys/dialog': SysDialog,
+			'#ui': UiRuntime,
+			'#ui/image': UiImage,
+			'#ui/motion': UiMotion,
+			'#ui/canvas-text': UiCanvasText,
+			'#ui/theme': UiTheme,
+			'#ui/gestures': UiGestures,
+			'#ui/a11y': UiA11y,
+			'#ui/surface': UiSurface,
+			'#kit': KitRuntime
 		};
 		installRuntimeBridge({
 			...canonicalBridge,
@@ -160,7 +209,9 @@ function ensureRuntimeBridge(): Promise<void> {
 			abiStamp: HostModule.SHELL_RUNTIME_ABI_STAMP,
 			gtk: GtkRuntime,
 			host: HostModule,
+			sys: SysRuntime,
 			ui: UiRuntime,
+			kit: KitRuntime,
 			'svelte-gjs': GtkRuntime,
 			'svelte-gjs/renderer': GtkRenderer,
 			'svelte-gjs/css': GtkCss,
@@ -198,6 +249,7 @@ export interface BootShellOptions {
 
 function registerCoreGINamespaces(): void {
 	registerGINamespace('Gtk', Gtk);
+	registerGINamespace('Adw', Adw);
 	registerGINamespace('Gdk', Gdk);
 	registerGINamespace('Gsk', Gsk);
 	registerGINamespace('GObject', GObject);
@@ -211,13 +263,6 @@ function registerCoreGINamespaces(): void {
 	registerGINamespace('Gtk4LayerShell', Gtk4LayerShell);
 	registerGINamespace('Gtk4SessionLock', Gtk4SessionLock);
 	registerGINamespace('Soup', Soup);
-}
-
-/** Lazy built-in theme loader — unified Glass stylesheet (dark, light, and high-contrast). */
-export function createBuiltinThemeLoaders(): Record<string, () => Promise<string>> {
-	return {
-		glass: () => import('../styles/themes/glass.css').then((m) => m.default)
-	};
 }
 
 function sendSdNotify(state: string): boolean {
@@ -566,8 +611,6 @@ export async function bootShellHost(options: BootShellOptions): Promise<void> {
 	});
 	options.registerLoaders(loader);
 
-	const builtinThemes = createBuiltinThemeLoaders();
-
 	let shippedStylesDir: string | undefined;
 	if (typeof import.meta?.url === 'string' && import.meta.url.startsWith('file://')) {
 		try {
@@ -590,7 +633,6 @@ export async function bootShellHost(options: BootShellOptions): Promise<void> {
 			a11y: a11yCss
 		},
 		cssOptions: {
-			builtinThemes,
 			configuredStylesDir: config.theme.stylesDir ?? undefined,
 			shippedStylesDir
 		},
@@ -607,9 +649,7 @@ export async function bootShellHost(options: BootShellOptions): Promise<void> {
 
 	const themeManager = new HostThemeManager({
 		host,
-		builtinThemes,
-		mode: config.mode,
-		syncTargets: createDefaultThemeSyncTargets()
+		mode: config.mode
 	});
 	const hooksRunner = new HostHooksRunner({ host });
 	hooksRunner.start();
@@ -714,127 +754,64 @@ export async function bootShellHost(options: BootShellOptions): Promise<void> {
 		HostModule.defineSettings({
 			moduleId: 'theme',
 			page: 'look-and-feel/theme',
+			pages: [
+				{
+					id: 'look-and-feel/theme',
+					category: 'look-and-feel',
+					label: 'Theme & Style',
+					description: 'Theme presets, dark/light polarity, surface material, typography, icons, cursors, and motion',
+					icon: 'palette',
+					order: 10
+				}
+			],
+			panes: [
+				{
+					id: 'theme-search-index',
+					page: 'look-and-feel/theme',
+					title: 'Theme & Style',
+					order: 1,
+					searchEntries: [
+						{ id: 'theme-preset', title: 'Theme Preset & Color Mode', description: 'Switch saved presets and Dark/Light polarity', keywords: ['theme', 'preset', 'dark', 'light', 'mode', 'style', 'glass', 'adwaita', 'brutalist', 'minimal', 'expressive', 'editorial', 'phosphor'] },
+						{ id: 'surface-finish', title: 'Surface Finish, Blur & Opacity', description: 'Glass, matte, tonal, or flat surfaces and backdrop blur', keywords: ['surface', 'blur', 'opacity', 'transparency', 'glass', 'matte', 'flat'] },
+						{ id: 'accent-color', title: 'Accent Color & Dynamic Wallpaper Palette', description: 'Static accent color or dynamic OKLCH wallpaper palette', keywords: ['accent', 'color', 'primary', 'palette', 'wallpaper', 'oklch', 'matugen', 'scheme'] },
+						{ id: 'geometry-controls', title: 'Corner Style, Radius, Borders & Controls', description: 'Corner geometry, border width, sliders, meters, tabs, and density', keywords: ['corner', 'radius', 'sharp', 'rounded', 'border', 'stroke', 'slider', 'meter', 'density', 'elevation'] },
+						{ id: 'typography', title: 'Interface & Monospace Fonts', description: 'System UI typeface, monospace font, and base font size', keywords: ['font', 'typeface', 'typography', 'sans', 'monospace', 'size'] },
+						{ id: 'icons-cursors', title: 'Icon Theme, Cursor Theme & Cursor Size', description: 'XDG icon pack, pointer cursor theme/size, and shell glyph style', keywords: ['icon', 'icons', 'cursor', 'pointer', 'mouse', 'xcursor', 'glyph', 'weight'] },
+						{ id: 'motion-feel', title: 'Motion Feel & Animation Speed', description: 'Spring physics (instant, snappy, smooth, bouncy) and animation speed', keywords: ['motion', 'animation', 'spring', 'speed', 'bouncy', 'instant'] }
+					],
+					load: () => Promise.resolve({ default: () => null })
+				}
+			],
 			pageSummary: () => {
-				const t = host.config.theme;
-				const modeLabel = t.mode === 'light' ? 'Light' : 'Dark';
-				return `${t.style} · ${modeLabel}${t.font ? ` · ${t.font}` : ''}`;
+				const snap = themeManager.getSnapshot();
+				const modeLabel = snap.isLight ? 'Light' : 'Dark';
+				const font = snap.manifest?.typography?.sans;
+				return `${snap.label || snap.style} · ${modeLabel}${font ? ` · ${font}` : ''}`;
 			},
 			groups: [
 				{
-					id: 'appearance',
-					page: 'look-and-feel/theme',
-					title: 'Appearance & Glass',
-					order: 10,
+					id: 'accessibility-visual',
+					page: 'accessibility/vision',
+					title: 'Visual & Motion Overrides',
+					order: 20,
 					fields: [
-						HostModule.owned.select(
-							'mode',
-							'dark',
-							[
-								{ value: 'dark', label: 'Dark' },
-								{ value: 'light', label: 'Light' }
-							],
-							{
-								label: 'Color Polarity',
-								description: 'Switch between dark and light frosted glass surfaces',
-								icon: 'dark_mode',
-								keywords: ['dark', 'light', 'polarity', 'theme', 'daylight'],
-								set: async (next) => {
-									await themeManager.setDarkMode(next !== 'light');
-								}
-							}
-						),
-						HostModule.owned.color('accent', '#60a5fa', {
-							label: 'Accent Color',
-							description: 'Override dynamic OKLCH accent color (clear to follow wallpaper)',
-							icon: 'palette',
-							keywords: ['accent', 'color', 'primary', 'oklch', 'tint']
-						}),
-						HostModule.owned.slider('radius', 14, {
-							label: 'Corner Radius',
-							description: 'Base rounding for windows, popovers, cards, and pills',
-							icon: 'rounded_corner',
-							min: 0,
-							max: 24,
-							step: 1,
-							unit: 'px',
-							keywords: ['radius', 'corners', 'rounded', 'sharp']
-						}),
 						HostModule.owned.toggle('reduceTransparency', false, {
 							label: 'Reduce Transparency',
 							description: 'Use higher-opacity opaque surfaces instead of frosted glass',
 							icon: 'opacity',
-							keywords: ['transparency', 'blur', 'glass', 'opaque', 'accessibility'],
-							alsoIn: ['accessibility/vision']
+							keywords: ['transparency', 'blur', 'glass', 'opaque', 'accessibility']
 						}),
 						HostModule.owned.toggle('highContrast', false, {
 							label: 'High Contrast (WCAG AAA)',
 							description: 'Maximum foreground/background contrast with crisp borders and focus rings',
 							icon: 'contrast',
-							keywords: ['contrast', 'wcag', 'aaa', 'accessibility'],
-							alsoIn: ['accessibility/vision']
+							keywords: ['contrast', 'wcag', 'aaa', 'accessibility']
 						}),
-						HostModule.owned.toggle('syncExternalApps', false, {
-							label: 'Sync External Apps (GTK & Qt)',
-							description:
-								'Auto-wire GTK 3/4 CSS imports and generate Qt/KDE palette files from the active theme',
-							icon: 'sync',
-							keywords: ['gtk', 'qt', 'kde', 'kdeglobals', 'external', 'sync', 'apps'],
-							get: () => themeManager.externalAppSync,
-							set: async (next) => {
-								await themeManager.setExternalAppSync(Boolean(next));
-							}
-						})
-					]
-				},
-				{
-					id: 'typography',
-					page: 'look-and-feel/theme',
-					title: 'Typography',
-					order: 20,
-					fields: [
-						HostModule.owned.font('font', 'Adwaita Sans', {
-							label: 'Interface Font',
-							description: 'Primary proportional UI typeface across all surfaces',
-							icon: 'font_download',
-							placeholder: 'Adwaita Sans',
-							keywords: ['font', 'typeface', 'typography', 'sans']
-						}),
-						HostModule.owned.slider('fontSize', 12, {
-							label: 'Base Font Size',
-							description: 'Global UI text scale anchor across all shell surfaces',
-							icon: 'format_size',
-							min: 10,
-							max: 20,
-							step: 1,
-							unit: 'px',
-							keywords: ['font', 'size', 'text', 'scale', 'accessibility'],
-							alsoIn: ['accessibility/vision']
-						})
-					]
-				},
-				{
-					id: 'motion',
-					page: 'look-and-feel/animations',
-					title: 'Motion & Animations',
-					order: 10,
-					fields: [
 						HostModule.owned.toggle('reduceMotion', false, {
 							label: 'Reduce Motion',
 							description: 'Disable springs, slides, and non-essential UI animations globally',
 							icon: 'motion_photos_off',
-							keywords: ['motion', 'animation', 'reduce', 'accessibility'],
-							alsoIn: ['accessibility/vision']
-						}),
-						HostModule.owned.slider('animationScale', 1, {
-							label: 'Animation Speed Scale',
-							description: 'Multiply animation durations (0 = instant, 1 = normal, 2 = slow)',
-							icon: 'speed',
-							min: 0,
-							max: 2,
-							step: 0.1,
-							unit: 'x',
-							keywords: ['animation', 'speed', 'duration', 'spring'],
-							disabled: (vals) => Boolean(vals.reduceMotion)
+							keywords: ['motion', 'animation', 'reduce', 'accessibility']
 						})
 					]
 				}
@@ -908,6 +885,22 @@ export async function bootShellHost(options: BootShellOptions): Promise<void> {
 					};
 					store.set(nextState);
 					applyA11yGlobally(nextState);
+					if (ev.key === 'reduceMotion' || ev.key === 'animationScale') {
+						// Sync GtkSettings `gtk-enable-animations` for internal GTK4 widgets
+						try {
+							const gtkSettings = Gtk.Settings?.get_default?.();
+							if (gtkSettings) {
+								gtkSettings.gtk_enable_animations = !nextState.reduceMotion;
+							}
+						} catch {
+							// ignore
+						}
+						// Sync compositor animations (`niri-cfg animations set`)
+						host.emit('compositor:set-animations', {
+							off: nextState.reduceMotion,
+							slowdown: nextState.reduceMotion ? 1 : cfgScale
+						});
+					}
 				} catch {
 					// ignore
 				}
@@ -925,11 +918,69 @@ export async function bootShellHost(options: BootShellOptions): Promise<void> {
 				void host.css.applyTheme(host.config.theme).catch((err) => {
 					console.warn('[shell] Failed live-applying theme setting:', err);
 				});
+				if (
+					ev.key === 'accent' ||
+					ev.key === 'secondary' ||
+					ev.key === 'radius' ||
+					ev.key === 'style' ||
+					ev.key === 'mode'
+				) {
+					host.emit('compositor:sync-theme', {
+						style: host.config.theme.style,
+						primary: host.config.theme.accent || undefined,
+						secondary: host.config.theme.secondary || host.config.theme.accent || undefined,
+						radius: host.config.theme.radius ?? undefined,
+						isLight:
+							themeManager.isLight ||
+							host.config.theme.mode === 'light' ||
+							host.config.theme.style.endsWith('-light')
+					});
+				}
 			}, 90);
 		}
 		schedulePersistSettings();
 	});
 	lifecycleScope.add(unsubSettingChanged);
+	lifecycleScope.add(
+		host.on('xdg:typography', (payload: { font?: string; monoFont?: string; fontSize?: number } | null) => {
+			if (!payload) return;
+			let changed = false;
+			if (typeof payload.font === 'string' && payload.font.trim() && payload.font !== host.config.theme.font) {
+				host.config.theme.font = payload.font.trim();
+				changed = true;
+			}
+			if (
+				typeof payload.monoFont === 'string' &&
+				payload.monoFont.trim() &&
+				(host.config.theme as any).monoFont !== payload.monoFont.trim()
+			) {
+				(host.config.theme as any).monoFont = payload.monoFont.trim();
+				changed = true;
+			}
+			if (
+				typeof payload.fontSize === 'number' &&
+				Number.isFinite(payload.fontSize) &&
+				payload.fontSize !== host.config.theme.fontSize
+			) {
+				host.config.theme.fontSize = payload.fontSize;
+				changed = true;
+				try {
+					setA11yBaseFontSize(host.config.theme.fontSize);
+				} catch {
+					// ignore
+				}
+			}
+			if (changed) {
+				if (themeApplyTimer) clearTimeout(themeApplyTimer);
+				themeApplyTimer = setTimeout(() => {
+					themeApplyTimer = null;
+					void host.css.applyTheme(host.config.theme).catch((err) => {
+						console.warn('[shell] Failed live-applying XDG typography:', err);
+					});
+				}, 60);
+			}
+		})
+	);
 	lifecycleScope.add(host.on('host:module-enabled', schedulePersistSettings));
 	lifecycleScope.add(host.on('host:module-disabled', schedulePersistSettings));
 
@@ -998,10 +1049,52 @@ export async function bootShellHost(options: BootShellOptions): Promise<void> {
 
 	const bundledFontsDir = getBundledFontsDir();
 
-	// 9. Launch GTK4 Application hosting only the active modules' overlay surfaces
+	// Sync Libadwaita StyleManager dark/light polarity with shell theme
+	const syncAdwColorScheme = () => {
+		try {
+			const mgr = Adw?.StyleManager?.get_default?.();
+			if (mgr && Adw?.ColorScheme) {
+				mgr.set_color_scheme(
+					themeManager.isLight || host.config.theme.mode === 'light'
+						? Adw.ColorScheme.FORCE_LIGHT
+						: Adw.ColorScheme.FORCE_DARK
+				);
+			}
+		} catch {
+			// ignore when running headless without Adw
+		}
+	};
+	lifecycleScope.add(
+		host.on('host:theme-changed', (ev: any) => {
+			syncAdwColorScheme();
+			if (ev && typeof ev === 'object' && ev.tokens && typeof ev.tokens === 'object') {
+				desktopStyle.setThemeTokens(ev.tokens as Record<string, unknown>);
+			} else {
+				desktopStyle.setThemeTokens({});
+			}
+			const mot = ev?.motion;
+			if (mot && typeof mot === 'object') {
+				const isInstant = Boolean(mot.reduceMotion) || mot.feel === 'instant' || Number(mot.animationScale) <= 0;
+				const scale = isInstant
+					? 0
+					: typeof mot.animationScale === 'number'
+						? mot.animationScale
+						: 1.0;
+				desktopStyle.animationDurationFactor = scale;
+				host.emit('compositor:set-animations', {
+					off: isInstant,
+					slowdown: scale
+				});
+			}
+		})
+	);
+	lifecycleScope.add(host.on('host:started', syncAdwColorScheme));
+
+	// 9. Launch GTK4/Libadwaita Application hosting only the active modules' overlay surfaces
 	runApp(HostApp, {
 		applicationId: options.applicationId,
 		flags: Gio.ApplicationFlags.NON_UNIQUE,
+		adwaita: true,
 		hold: true,
 		layerShell: true,
 		blur: !config.theme.reduceTransparency,

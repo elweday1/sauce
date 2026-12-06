@@ -10,6 +10,7 @@
  */
 
 import { getCacheDir, getGI } from '#gtk';
+import { wrapImageHandle, type ImageHandle } from './image.ts';
 
 export interface ThumbnailRequestOptions {
 	/** Aspect-fill center crop to exact `(width, height)` dimensions (default `false` = aspect-fit). */
@@ -18,6 +19,8 @@ export interface ThumbnailRequestOptions {
 	blur?: number;
 	/** Optional `Gio.Cancellable` to abort an in-flight decode. */
 	cancellable?: any;
+	/** Optional standard `AbortSignal` to abort an in-flight decode. */
+	signal?: AbortSignal;
 }
 
 export interface ThumbnailCacheStats {
@@ -517,31 +520,6 @@ function writeDiskThumbnailAsync(
 			});
 			return;
 		}
-
-		// Fallback for environments without save_to_streamv_async / replace_async
-		if (!GLib?.Bytes || typeof pixbuf.save_to_bufferv !== 'function') return;
-		const res = pixbuf.save_to_bufferv('png', [], []);
-		const ok = Array.isArray(res) ? Boolean(res[0]) : false;
-		const bytes = Array.isArray(res) ? res[1] : null;
-		if (!ok || !bytes) return;
-
-		if (typeof outFile.replace_contents_bytes_async === 'function') {
-			outFile.replace_contents_bytes_async(
-				new GLib.Bytes(bytes),
-				null,
-				false,
-				flags,
-				null,
-				(f: any, asyncRes: any) => {
-					try {
-						f.replace_contents_finish?.(asyncRes);
-						scheduleDiskCacheEviction(Gio, GLib, cacheDir);
-					} catch {
-						// best-effort disk cache write
-					}
-				}
-			);
-		}
 	} catch {
 		// ignore best-effort disk write errors
 	}
@@ -552,14 +530,20 @@ function writeDiskThumbnailAsync(
  * Cancelling caller A resolves caller A with `null` immediately without aborting caller B;
  * the underlying shared worker is cancelled ONLY when every waiting caller has cancelled.
  */
-function awaitInFlightJob(job: InFlightJob, callerCancellable: any): Promise<any | null> {
-	if (callerCancellable?.is_cancelled?.()) {
+function awaitInFlightJob(
+	job: InFlightJob,
+	callerCancellable: any,
+	signal?: AbortSignal
+): Promise<any | null> {
+	if (signal?.aborted || callerCancellable?.is_cancelled?.()) {
 		return Promise.resolve(null);
 	}
 	const token = Symbol('thumb-waiter');
 	job.waiters.add(token);
 
-	if (!callerCancellable || typeof callerCancellable.connect !== 'function') {
+	const hasCancellable = Boolean(callerCancellable && typeof callerCancellable.connect === 'function');
+	const hasSignal = Boolean(signal);
+	if (!hasCancellable && !hasSignal) {
 		return job.promise.finally(() => {
 			job.waiters.delete(token);
 		});
@@ -571,6 +555,9 @@ function awaitInFlightJob(job: InFlightJob, callerCancellable: any): Promise<any
 
 		const cleanup = () => {
 			job.waiters.delete(token);
+			if (hasSignal) {
+				signal?.removeEventListener('abort', onCancel);
+			}
 			if (sigId !== null) {
 				try {
 					callerCancellable.disconnect?.(sigId);
@@ -595,13 +582,18 @@ function awaitInFlightJob(job: InFlightJob, callerCancellable: any): Promise<any
 			resolve(null);
 		};
 
-		try {
-			sigId = callerCancellable.connect(onCancel);
-		} catch {
-			sigId = null;
+		if (hasSignal) {
+			signal!.addEventListener('abort', onCancel, { once: true });
+		}
+		if (hasCancellable) {
+			try {
+				sigId = callerCancellable.connect(onCancel);
+			} catch {
+				sigId = null;
+			}
 		}
 
-		if (callerCancellable.is_cancelled?.()) {
+		if (signal?.aborted || callerCancellable?.is_cancelled?.()) {
 			onCancel();
 			return;
 		}
@@ -634,7 +626,7 @@ export async function requestThumbnail(
 	options: ThumbnailRequestOptions = {}
 ): Promise<any | null> {
 	const callerCancellable = options.cancellable ?? null;
-	if (callerCancellable?.is_cancelled?.()) return null;
+	if (options.signal?.aborted || callerCancellable?.is_cancelled?.()) return null;
 
 	const normalized = normalizeFilePath(filePath);
 	const targetW = Math.max(1, Math.round(width));
@@ -650,7 +642,7 @@ export async function requestThumbnail(
 
 	const existing = inFlight.get(baseKey);
 	if (existing) {
-		return awaitInFlightJob(existing, callerCancellable);
+		return awaitInFlightJob(existing, callerCancellable, options.signal);
 	}
 
 	const Gio = getGI('Gio', '2.0');
@@ -726,7 +718,20 @@ export async function requestThumbnail(
 		waiters: new Set()
 	};
 	inFlight.set(baseKey, job);
-	return awaitInFlightJob(job, callerCancellable);
+	return awaitInFlightJob(job, callerCancellable, options.signal);
+}
+
+/**
+ * Typed `#ui/image` wrapper around `requestThumbnail` returning an opaque `ImageHandle`.
+ */
+export async function requestThumbnailImage(
+	filePath: string,
+	width: number,
+	height: number,
+	options: ThumbnailRequestOptions = {}
+): Promise<ImageHandle | null> {
+	const pb = await requestThumbnail(filePath, width, height, options);
+	return pb ? wrapImageHandle(pb) : null;
 }
 
 /**

@@ -9,8 +9,9 @@
 	 *   supersampled trilinear downscaling (`content-fit="cover"`).
 	 * - Updates the paintable in-place via `$effect` with zero widget teardown or flicker.
 	 */
-	import { setup } from '#gtk';
-	import MatIcon from './MatIcon.svelte';
+	import { setup } from '../lib/surface.ts';
+	import { unwrapPaintableHandle } from '../lib/image.ts';
+	import MatIcon from './Icon.svelte';
 
 	let {
 		texture = null,
@@ -35,10 +36,18 @@
 	let picWidget: any = null;
 	let lastPaintable: any = null;
 
+	function resolveNativePaintable(value: any): any {
+		if (!value) return null;
+		if (typeof value === 'object') {
+			return unwrapPaintableHandle(value) ?? value;
+		}
+		return value;
+	}
+
 	const attachPicture = setup((w: any) => {
 		picWidget = w;
-		const initial = texture ?? null;
-		lastPaintable = initial;
+		const initial = resolveNativePaintable(texture);
+		lastPaintable = texture ?? null;
 		try {
 			w.set_paintable?.(initial);
 		} catch {
@@ -62,7 +71,7 @@
 		if (!picWidget || tex === lastPaintable) return;
 		lastPaintable = tex;
 		try {
-			picWidget.set_paintable?.(tex);
+			picWidget.set_paintable?.(resolveNativePaintable(tex));
 		} catch {
 			// ignore headless
 		}

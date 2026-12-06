@@ -18,7 +18,7 @@
 		setup,
 		SignalScope
 	} from '#gtk';
-	import MatIcon from './MatIcon.svelte';
+	import MatIcon from './Icon.svelte';
 	import { truncate } from '../lib/format.ts';
 	import type {
 		DBusMenuApi,

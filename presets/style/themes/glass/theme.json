@@ -1,0 +1,102 @@
+{
+  "label": "Liquid Glass",
+  "description": "Frosted translucent glass with specular rims, soft glow, and dynamic wallpaper OKLCH accents",
+  "modes": [
+    "dark",
+    "light"
+  ],
+  "material": {
+    "finish": "glass",
+    "opacity": 0.42,
+    "blur": {
+      "enabled": true,
+      "radius": 16,
+      "noise": 0.015,
+      "saturation": 1.8
+    },
+    "sheen": 0.8,
+    "glow": 0.5
+  },
+  "shape": {
+    "corner": "rounded",
+    "radius": 24,
+    "cap": "round"
+  },
+  "stroke": {
+    "width": 1,
+    "emphasis": "hairline"
+  },
+  "indicator": {
+    "form": "capsule",
+    "thickness": 14,
+    "handle": "none",
+    "stops": false
+  },
+  "emphasis": {
+    "active": "fill",
+    "contentTint": true,
+    "chromaticBadges": true
+  },
+  "density": {
+    "scale": "comfortable",
+    "gap": 10,
+    "pad": 16
+  },
+  "typography": {
+    "sans": "Adwaita Sans",
+    "mono": "Adwaita Mono",
+    "size": 13,
+    "scaleRatio": 1.15,
+    "headers": "normal"
+  },
+  "motion": {
+    "scale": 1,
+    "feel": "smooth",
+    "reduceMotion": false
+  },
+  "icons": {
+    "family": "rounded",
+    "weight": 400,
+    "fill": "auto"
+  },
+  "chrome": {
+    "elevation": "glass-rim",
+    "topology": "floating"
+  },
+  "wallpaper": {
+    "dynamic": true,
+    "scheme": "vibrant"
+  },
+  "palette": {
+    "dark": {
+      "bg": "#12151c",
+      "surface": "#191d26",
+      "card": "#222733",
+      "fg": "#f3f6fc",
+      "muted": "#9aa5b8",
+      "primary": "#6ea8fe",
+      "onPrimary": "#0b1018",
+      "primaryContainer": "#233654",
+      "secondary": "#9ec5fe",
+      "border": "#3b4659",
+      "error": "#f87171",
+      "warning": "#fbbf24",
+      "info": "#38bdf8"
+    },
+    "light": {
+      "bg": "#eef2f8",
+      "surface": "#f6f8fc",
+      "card": "#ffffff",
+      "fg": "#141821",
+      "muted": "#4b5568",
+      "primary": "#2563eb",
+      "onPrimary": "#ffffff",
+      "primaryContainer": "#dbeafe",
+      "secondary": "#3b82f6",
+      "border": "#c5cfdf",
+      "error": "#dc2626",
+      "warning": "#d97706",
+      "info": "#0284c7"
+    }
+  }
+}

@@ -288,6 +288,9 @@ export function createSessionLock(callbacks: SessionLockCallbacks = {}): Session
 		},
 		assignWindow(window: GtkWidgetLike | any, monitor: any): boolean {
 			if (!instance?.assign_window_to_monitor || !window || !monitor) return false;
+			if (typeof window.in_destruction === 'function' && window.in_destruction()) return false;
+			const existing = assignedWindows.get(monitor);
+			if (existing?.window === window) return true;
 			try {
 				instance.assign_window_to_monitor(window, monitor);
 				if (!trackedMonitors.has(monitor)) {

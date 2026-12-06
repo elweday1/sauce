@@ -73,13 +73,40 @@ export interface DBusMenuBackendLike {
 	setItemVisibility?(itemId: string, visibility: 'visible' | 'hidden' | 'disabled'): Promise<void> | void;
 }
 
-/** Structural interface for an optional on-screen keyboard controller passed to `A11yQuickPanel`. */
+/** Structural interface for an optional on-screen keyboard controller passed to `A11yQuickPanel` / `AuthScreen`. */
 export interface OskControllerLike {
 	readonly oskAvailable: boolean;
 	readonly oskVisible: boolean;
 	readonly oskBackend?: string | null;
+	showOsk?(): Promise<void> | void;
 	toggleOsk?(): Promise<void> | void;
 	setOskVisible?(visible: boolean): Promise<void> | void;
+}
+
+/** Monitor descriptor passed to the shared `AuthScreen` component (`lock` + `greeter`). */
+export interface AuthScreenMonitor {
+	readonly key: string;
+	readonly monitor: any;
+	readonly width: number;
+	readonly height: number;
+	readonly wallpaperPath: string;
+}
+
+/** Shared frosted GPU glass context passed to `AuthScreen` snippet slots (`topStart`, `beforeCapsule`, `afterAuth`). */
+export interface AuthScreenGlassContext {
+	readonly stage: any;
+	readonly texture: any;
+	readonly monitorKey: string;
+}
+
+export interface SelectBoxOption {
+	readonly value: string;
+	readonly label: string;
+	readonly subtitle?: string;
+	readonly icon?: string;
+	readonly group?: string;
+	/** Optional Pango font family name to render the option label in its own typeface. */
+	readonly previewFont?: string;
 }
 
 export interface ControlTileSlider {
@@ -97,6 +124,13 @@ export interface ControlTileSlider {
 	onchange?: (val: number) => void;
 }
 
+export interface ControlTileMeter {
+	value: number;
+	max?: number;
+	label?: string;
+	tone?: 'primary' | 'success' | 'warning' | 'error';
+}
+
 export interface ControlTileSpec {
 	icon: string;
 	iconFilled?: boolean;
@@ -109,6 +143,7 @@ export interface ControlTileSpec {
 	tooltip?: string;
 	actionTooltip?: string;
 	slider?: ControlTileSlider | null;
+	meter?: ControlTileMeter | null;
 	onAction?: () => void;
 	onExpand?: () => void;
 }

@@ -236,7 +236,7 @@ export class ModuleLoader {
 		this.onWarn = options.onWarn ?? ((msg) => console.warn(`[shell-host] ${msg}`));
 	}
 
-	registerBuiltinModule(
+	registerModule(
 		id: string,
 		loaderOrReg: BuiltinModuleLoaderFn | BuiltinModuleRegistration,
 		meta?: { manifest?: ModuleManifest; provides?: ServiceKey | readonly ServiceKey[]; priority?: number }
@@ -269,28 +269,64 @@ export class ModuleLoader {
 		}
 	}
 
-	registerBuiltinModules(
+	registerModules(
 		map: Record<string, BuiltinModuleLoaderFn | BuiltinModuleRegistration>
 	): void {
 		for (const [id, entry] of Object.entries(map)) {
-			this.registerBuiltinModule(id, entry);
+			this.registerModule(id, entry);
 		}
 	}
 
-	hasBuiltinModule(id: string): boolean {
+	hasModule(id: string): boolean {
 		return this.builtinModules.has(id);
 	}
 
-	getBuiltinManifest(id: string): ModuleManifest | undefined {
+	getManifest(id: string): ModuleManifest | undefined {
 		return this.builtinModules.get(id)?.manifest;
 	}
 
-	getBuiltinProvides(id: string): readonly string[] {
+	getProvides(id: string): readonly string[] {
 		return this.builtinModules.get(id)?.provides ?? [];
 	}
 
-	listBuiltinModules(): string[] {
+	listRegisteredModules(): string[] {
 		return [...this.builtinModules.keys()].sort();
+	}
+
+	/** @deprecated Use `registerModule` — all modules are replaceable. */
+	registerBuiltinModule(
+		id: string,
+		loaderOrReg: BuiltinModuleLoaderFn | BuiltinModuleRegistration,
+		meta?: { manifest?: ModuleManifest; provides?: ServiceKey | readonly ServiceKey[]; priority?: number }
+	): void {
+		this.registerModule(id, loaderOrReg, meta);
+	}
+
+	/** @deprecated Use `registerModules` — all modules are replaceable. */
+	registerBuiltinModules(
+		map: Record<string, BuiltinModuleLoaderFn | BuiltinModuleRegistration>
+	): void {
+		this.registerModules(map);
+	}
+
+	/** @deprecated Use `hasModule`. */
+	hasBuiltinModule(id: string): boolean {
+		return this.hasModule(id);
+	}
+
+	/** @deprecated Use `getManifest`. */
+	getBuiltinManifest(id: string): ModuleManifest | undefined {
+		return this.getManifest(id);
+	}
+
+	/** @deprecated Use `getProvides`. */
+	getBuiltinProvides(id: string): readonly string[] {
+		return this.getProvides(id);
+	}
+
+	/** @deprecated Use `listRegisteredModules`. */
+	listBuiltinModules(): string[] {
+		return this.listRegisteredModules();
 	}
 
 	getUserModulePath(id: string): string {

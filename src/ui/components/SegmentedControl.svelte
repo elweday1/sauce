@@ -10,7 +10,7 @@
 	 *   `aria-selected` on each button.
 	 */
 	import { elasticTabIndicator, rovingTabIndex } from '#gtk';
-	import MatIcon from './MatIcon.svelte';
+	import MatIcon from './Icon.svelte';
 	import type { SegmentOption } from '../lib/types.ts';
 
 	export type { SegmentOption };
@@ -37,8 +37,7 @@
 	{@attach elasticTabIndicator({
 		getIndex: () => activeIndex,
 		getCount: () => options.length,
-		gap: 3,
-		radius: 8
+		gap: 3
 	})}
 >
 	<grid

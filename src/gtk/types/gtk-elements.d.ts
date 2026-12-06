@@ -5,6 +5,15 @@
 
 import type { ClassValue } from 'svelte/elements';
 import type { LayerName, EdgeName, ExclusivityMode, KeyboardMode } from '../layer-shell/index.js';
+import type {
+	ContextMenuEvent,
+	FocusEvent as W3CFocusEvent,
+	KeyboardEvent as W3CKeyboardEvent,
+	MouseEvent as W3CMouseEvent,
+	PointerEvent as W3CPointerEvent,
+	ResizeEvent,
+	WheelEvent as W3CWheelEvent
+} from '../renderer/w3c-events.js';
 
 export interface GtkCommonAttributes {
 	class?: ClassValue;
@@ -26,6 +35,26 @@ export interface GtkCommonAttributes {
 	"margin-bottom"?: number;
 	"margin-start"?: number;
 	"margin-end"?: number;
+	"margin-x"?: number;
+	"margin-y"?: number;
+	cursor?: string;
+	"accessible-role"?: string;
+	"aria-label"?: string;
+	"aria-labelledby"?: string;
+	"aria-describedby"?: string;
+	"aria-checked"?: boolean;
+	"aria-selected"?: boolean;
+	"aria-expanded"?: boolean;
+	"aria-valuenow"?: number;
+	"aria-valuemin"?: number;
+	"aria-valuemax"?: number;
+	"aria-valuetext"?: string;
+	"aria-live"?: "off" | "polite" | "assertive";
+	"aria-pressed"?: boolean;
+	"aria-hidden"?: boolean;
+	"aria-disabled"?: boolean;
+	"aria-controls"?: string;
+	orientation?: "horizontal" | "vertical" | number;
 	"focusable"?: boolean;
 	"can-focus"?: boolean;
 	"can-target"?: boolean;
@@ -42,23 +71,55 @@ export interface GtkCommonAttributes {
 	"stack-title"?: string;
 	"stack-icon"?: string;
 	"tab-label"?: string;
-	// Synthetic svelte-gjs event handlers
-	onclick?: (widget?: any) => void;
-	onrightclick?: (info: { x: number; y: number; widget: any }) => void;
+	// W3C / DOM normalized event handlers + legacy aliases
+	onclick?: (event: W3CMouseEvent) => void;
+	ondblclick?: (event: W3CMouseEvent) => void;
+	oncontextmenu?: (event: ContextMenuEvent) => void;
+	oncontextmenucapture?: (event: ContextMenuEvent) => void;
+	onpointerdown?: (event: W3CPointerEvent) => void;
+	onpointerdowncapture?: (event: W3CPointerEvent) => void;
+	onpointerup?: (event: W3CPointerEvent) => void;
+	onpointerupcapture?: (event: W3CPointerEvent) => void;
+	onpointermove?: (event: W3CPointerEvent) => void;
+	onpointermovecapture?: (event: W3CPointerEvent) => void;
+	onpointerenter?: (event: W3CPointerEvent) => void;
+	onpointerentercapture?: (event: W3CPointerEvent) => void;
+	onpointerleave?: (event: W3CPointerEvent) => void;
+	onpointerleavecapture?: (event: W3CPointerEvent) => void;
+	onpointercancel?: (event: W3CPointerEvent) => void;
+	onpointercancelcapture?: (event: W3CPointerEvent) => void;
+	onmiddleclick?: (event: W3CPointerEvent) => void;
+	onmouseenter?: (event: W3CPointerEvent) => void;
+	onmouseleave?: (event: W3CPointerEvent) => void;
+	onmousemove?: (event: W3CPointerEvent) => void;
+	onkeydown?: (event: W3CKeyboardEvent) => boolean | void;
+	onkeydowncapture?: (event: W3CKeyboardEvent) => boolean | void;
+	onkeyup?: (event: W3CKeyboardEvent) => void;
+	onkeyupcapture?: (event: W3CKeyboardEvent) => void;
+	onwheel?: (event: W3CWheelEvent) => boolean | void;
+	onwheelcapture?: (event: W3CWheelEvent) => boolean | void;
+	onscroll?: (event: W3CWheelEvent) => boolean | void;
+	onscrollcapture?: (event: W3CWheelEvent) => boolean | void;
+	onfocuscapture?: () => void;
+	onblurcapture?: () => void;
+	onfocus?: (event: W3CFocusEvent) => void;
+	onblur?: (event: W3CFocusEvent) => void;
+	onresize?: (event: ResizeEvent) => void;
+	onrightclick?: (info: ContextMenuEvent) => void;
 	onmiddleclick?: (info: { x: number; y: number; widget: any }) => void;
-	oninput?: (value: string, widget: any) => void;
+	onclicked?: (event: W3CMouseEvent) => void;
+	ontoggled?: (widget: any) => void;
+	onclosed?: (widget: any) => void;
+	"onclose-request"?: (widget: any) => boolean | void;
+	"onvalue-changed"?: (widget: any) => void;
+	oninput?: (value: any, widget?: any) => void;
 	onchanged?: (widget: any) => void;
 	onactivate?: (widget: any) => void;
-	onscroll?: (info: { dx: number; dy: number; widget: any }) => void;
-	onpointerenter?: (info: { x: number; y: number; widget: any }) => void;
-	onpointerleave?: (widget: any) => void;
-	onpointermotion?: (info: { x: number; y: number; widget: any }) => void;
-	onkeydown?: (info: { keyval: number; keycode: number; state: number; widget: any }) => boolean | void;
-	onkeyup?: (info: { keyval: number; keycode: number; state: number; widget: any }) => void;
 	onmap?: (widget: any) => void;
 	onunmap?: (widget: any) => void;
 	onshow?: (widget: any) => void;
 	onhide?: (widget: any) => void;
+	// TODO(M4): remove once gen-types.mjs emits GIR interface props (e.g. GtkOrientable) and legacy modules migrate off HTML-colliding props.
 	[prop: string]: any;
 }
 
@@ -77,19 +138,14 @@ export interface GtkLayerShellAttributes {
 
 export interface GtkElementsMap {
 	"window": GtkCommonAttributes & GtkLayerShellAttributes & {
-		"application"?: any;
 		"child"?: any;
 		"decorated"?: boolean;
 		"default-height"?: number;
-		"default-widget"?: any;
 		"default-width"?: number;
 		"deletable"?: boolean;
 		"destroy-with-parent"?: boolean;
-		"display"?: any;
 		"focus-visible"?: boolean;
-		"focus-widget"?: any;
 		"fullscreened"?: boolean;
-		"gravity"?: any;
 		"handle-menubar-accel"?: boolean;
 		"hide-on-close"?: boolean;
 		"icon-name"?: string;
@@ -101,8 +157,6 @@ export interface GtkElementsMap {
 		"startup-id"?: string;
 		"suspended"?: boolean;
 		"title"?: string;
-		"titlebar"?: any;
-		"transient-for"?: any;
 	};
 	"applicationwindow": GtkCommonAttributes & GtkLayerShellAttributes & {
 		"show-menubar"?: boolean;
@@ -964,19 +1018,14 @@ export interface GtkElementsMap {
 	"adw-navigation-page": GtkCommonAttributes;
 	"adw-dialog": GtkCommonAttributes & {
 		"use-header-bar"?: number;
-		"application"?: any;
 		"child"?: any;
 		"decorated"?: boolean;
 		"default-height"?: number;
-		"default-widget"?: any;
 		"default-width"?: number;
 		"deletable"?: boolean;
 		"destroy-with-parent"?: boolean;
-		"display"?: any;
 		"focus-visible"?: boolean;
-		"focus-widget"?: any;
 		"fullscreened"?: boolean;
-		"gravity"?: any;
 		"handle-menubar-accel"?: boolean;
 		"hide-on-close"?: boolean;
 		"icon-name"?: string;
@@ -988,8 +1037,6 @@ export interface GtkElementsMap {
 		"startup-id"?: string;
 		"suspended"?: boolean;
 		"title"?: string;
-		"titlebar"?: any;
-		"transient-for"?: any;
 	};
 	"adw-alert-dialog": GtkCommonAttributes & {
 		"buttons"?: string;

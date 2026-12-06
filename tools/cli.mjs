@@ -13,6 +13,7 @@ import path from 'node:path';
 import { cmdBuild, cmdBuildUserTarget } from './build.mjs';
 import { cmdCheck, resolveScopedTarget } from './check.mjs';
 import { cmdInstall, cmdUninstall } from './install.mjs';
+import { cmdSetup } from './setup.mjs';
 
 function fail(message, code = 1) {
 	console.error(`[sauce] ${message}`);
@@ -96,6 +97,9 @@ try {
 			break;
 		case 'uninstall':
 			await cmdUninstall();
+			break;
+		case 'setup':
+			await cmdSetup(rest);
 			break;
 		case 'check': {
 			const rc = await cmdCheck(rest);

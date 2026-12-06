@@ -1,9 +1,9 @@
 /**
  * Shared state persistence & pin-ordering utilities in core `#host`.
- * Powered by `#gtk/storage` (`getStateDir`, atomic `JsonStore`).
+ * Powered by `#sys/storage` (`getStateDir`, atomic `JsonStore`, `writeJsonAtomicAsync`).
  */
 
-import { getStateDir, JsonStore, writeJsonAtomicAsync } from '../gtk/storage/index.ts';
+import { getStateDir, JsonStore, writeJsonAtomicAsync } from '#sys/storage';
 
 export function getShellStatePath(filename: string): string {
 	return `${getStateDir('shell')}/${filename}`;

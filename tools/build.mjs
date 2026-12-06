@@ -239,26 +239,47 @@ export function createModuleCatalogPlugin(manifests) {
 				namespace: NAMESPACE
 			}));
 
-			build.onLoad({ filter: /.*/, namespace: NAMESPACE }, () => {
+			build.onLoad({ filter: /.*/, namespace: NAMESPACE }, async () => {
 				const entries = [];
 				const ids = [];
 				for (const m of manifests) {
 					if (!m.behaviorFileAbs) continue;
 					const relImport = `./${path.relative(ROOT, m.behaviorFileAbs).replace(/\\/g, '/')}`;
 					ids.push(m.id);
+					const detectedSurfaces = [];
+					try {
+						const srcText = await fs.readFile(m.behaviorFileAbs, 'utf8');
+						const surfMatch = srcText.match(/\bsurfaces\s*:\s*\{([\s\S]*?)\}/);
+						if (surfMatch) {
+							for (const key of ['inline', 'pill', 'card', 'tile', 'detail', 'panel', 'overlay']) {
+								if (new RegExp(`\\b${key}\\s*:`).test(surfMatch[1])) {
+									detectedSurfaces.push(key);
+								}
+							}
+						}
+					} catch {
+						// ignore
+					}
+					const runtimeManifest =
+						detectedSurfaces.length > 0
+							? { ...m.runtimeManifest, declaredSurfaces: detectedSurfaces }
+							: m.runtimeManifest;
 					entries.push(
 						`\t${JSON.stringify(m.id)}: {\n` +
-							`\t\tmanifest: ${JSON.stringify(m.runtimeManifest)},\n` +
+							`\t\tmanifest: ${JSON.stringify(runtimeManifest)},\n` +
 							`\t\tload: () => import(${JSON.stringify(relImport)}).then((m) => m.default)\n` +
 							`\t}`
 					);
 				}
 				const contents =
-					`export const BUILTIN_MODULES = Object.freeze({\n${entries.join(',\n')}\n});\n` +
-					`export const BUILTIN_MODULE_IDS = Object.freeze(${JSON.stringify(ids.sort())});\n` +
-					`export function registerBuiltinModules(loader) {\n` +
-					`\tloader.registerBuiltinModules(BUILTIN_MODULES);\n` +
-					`}\n`;
+					`export const REGISTERED_MODULES = Object.freeze({\n${entries.join(',\n')}\n});\n` +
+					`export const REGISTERED_MODULE_IDS = Object.freeze(${JSON.stringify(ids.sort())});\n` +
+					`export const BUILTIN_MODULES = REGISTERED_MODULES;\n` +
+					`export const BUILTIN_MODULE_IDS = REGISTERED_MODULE_IDS;\n` +
+					`export function registerModules(loader) {\n` +
+					`\tloader.registerModules(REGISTERED_MODULES);\n` +
+					`}\n` +
+					`export const registerBuiltinModules = registerModules;\n`;
 				return {
 					contents,
 					loader: 'js',

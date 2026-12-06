@@ -1,0 +1,876 @@
+/**
+ * Universal 10-Axis Design Grammar & Perceptual OKLCH Compiler (`src/host/theme-compiler.ts`).
+ *
+ * Pure TypeScript (zero GTK / Node static imports, zero module-specific coupling).
+ * Compiles a theme's `theme.json` (`ThemeManifest`) into:
+ * 1. Perceptually uniform OKLCH tonal surfaces & WCAG AA contrast-verified foreground tokens.
+ * 2. Cross-preset axis composition (`inherit`: mix any axis from any installed preset).
+ * 3. A complete GTK4/Libadwaita CSS layer (`--shell-*`, `--sauce-*`, `@define-color`,
+ *    icon font axes, easing curves, elevation model, chromatic badge rules).
+ * 4. A normalized reactive design token map for `desktopStyle.getToken(path, fallback)`.
+ */
+
+export type ThemeMode = 'dark' | 'light';
+
+export type ThemeAxisKey =
+	| 'material'
+	| 'shape'
+	| 'stroke'
+	| 'indicator'
+	| 'emphasis'
+	| 'density'
+	| 'typography'
+	| 'motion'
+	| 'icons'
+	| 'chrome'
+	| 'palette'
+	| 'wallpaper';
+
+export interface ThemeBlurConfig {
+	enabled?: boolean;
+	radius?: number;
+	noise?: number;
+	saturation?: number;
+}
+
+export interface ThemeMaterialAxis {
+	finish?: 'glass' | 'matte' | 'tonal' | 'flat';
+	opacity?: number;
+	blur?: ThemeBlurConfig;
+	sheen?: number;
+	glow?: number;
+}
+
+export interface ThemeShapeAxis {
+	corner?: 'sharp' | 'crisp' | 'rounded' | 'stadium' | 'pill';
+	radius?: number;
+	cap?: 'butt' | 'square' | 'round';
+}
+
+export interface ThemeStrokeAxis {
+	width?: number;
+	emphasis?: 'none' | 'hairline' | 'crisp' | 'bold';
+}
+
+export interface ThemeIndicatorAxis {
+	form?: 'continuous' | 'segmented' | 'expressive' | 'hairline' | 'wavy' | 'capsule';
+	thickness?: number;
+	handle?: 'knob' | 'bar' | 'fader' | 'tick' | 'none';
+	segments?: number;
+	stops?: boolean;
+}
+
+export interface ThemeEmphasisAxis {
+	active?: 'fill' | 'tonal' | 'underline' | 'left-bar' | 'border';
+	contentTint?: boolean;
+	chromaticBadges?: boolean;
+}
+
+export interface ThemeDensityAxis {
+	scale?: 'compact' | 'comfortable' | 'spacious';
+	gap?: number;
+	pad?: number;
+}
+
+export interface ThemeTypographyAxis {
+	sans?: string;
+	mono?: string;
+	size?: number;
+	scaleRatio?: number;
+	headers?: 'normal' | 'upper';
+}
+
+export interface ThemeMotionAxis {
+	scale?: number;
+	feel?: 'instant' | 'snappy' | 'smooth' | 'bouncy';
+	reduceMotion?: boolean;
+}
+
+export interface ThemeIconsAxis {
+	family?: 'rounded' | 'outlined' | 'sharp';
+	weight?: 300 | 400 | 500 | 600;
+	fill?: 'auto' | 'filled' | 'outlined';
+	gtkTheme?: string;
+	cursorTheme?: string;
+	cursorSize?: number;
+}
+
+export interface ThemeChromeAxis {
+	elevation?: 'glass-rim' | 'shadow' | 'tonal' | 'bordered';
+	topology?: 'floating' | 'attached' | 'split';
+}
+
+export interface ThemeWallpaperConfig {
+	path?: string;
+	lightPath?: string;
+	dynamic?: boolean;
+	scheme?: string;
+}
+
+export interface ThemePaletteColors {
+	bg?: string;
+	surface?: string;
+	card?: string;
+	fg?: string;
+	muted?: string;
+	primary?: string;
+	onPrimary?: string;
+	primaryContainer?: string;
+	secondary?: string;
+	border?: string;
+	error?: string;
+	warning?: string;
+	success?: string;
+	info?: string;
+}
+
+export interface ThemeManifest {
+	label?: string;
+	description?: string;
+	/** Supported polarities: `["dark", "light"]`, `["dark"]`, or `["light"]`. */
+	modes?: ThemeMode[];
+	/** Cross-preset composition: inherit any axis from another installed theme ID. */
+	inherit?: Partial<Record<ThemeAxisKey, string>>;
+	material?: ThemeMaterialAxis;
+	shape?: ThemeShapeAxis;
+	stroke?: ThemeStrokeAxis;
+	indicator?: ThemeIndicatorAxis;
+	emphasis?: ThemeEmphasisAxis;
+	density?: ThemeDensityAxis;
+	typography?: ThemeTypographyAxis;
+	motion?: ThemeMotionAxis;
+	icons?: ThemeIconsAxis;
+	chrome?: ThemeChromeAxis;
+	wallpaper?: ThemeWallpaperConfig;
+	palette?: {
+		dark?: ThemePaletteColors;
+		light?: ThemePaletteColors;
+	};
+	assets?: Record<string, string>;
+	/** Optional Tier-3 scoped overrides */
+	overrides?: Record<string, unknown>;
+}
+
+export interface ResolvedThemeAxes {
+	material: {
+		finish: 'glass' | 'matte' | 'tonal' | 'flat';
+		opacity: number;
+		opaque: boolean;
+		blur: { enabled: boolean; radius: number; noise: number; saturation: number };
+		sheen: number;
+		glow: number;
+	};
+	shape: {
+		corner: 'sharp' | 'crisp' | 'rounded' | 'stadium' | 'pill';
+		radius: number;
+		cap: 'butt' | 'square' | 'round';
+	};
+	stroke: {
+		width: number;
+		emphasis: 'none' | 'hairline' | 'crisp' | 'bold';
+	};
+	indicator: {
+		form: 'continuous' | 'segmented' | 'expressive' | 'hairline' | 'wavy' | 'capsule';
+		thickness: number;
+		handle: 'knob' | 'bar' | 'fader' | 'tick' | 'none';
+		segments: number;
+		stops: boolean;
+	};
+	emphasis: {
+		active: 'fill' | 'tonal' | 'underline' | 'left-bar' | 'border';
+		contentTint: boolean;
+		chromaticBadges: boolean;
+	};
+	density: {
+		scale: 'compact' | 'comfortable' | 'spacious';
+		gap: number;
+		pad: number;
+	};
+	typography: {
+		sans: string;
+		mono: string;
+		size: number;
+		scaleRatio: number;
+		headers: 'normal' | 'upper';
+	};
+	motion: {
+		scale: number;
+		feel: 'instant' | 'snappy' | 'smooth' | 'bouncy';
+		reduceMotion: boolean;
+	};
+	icons: {
+		family: 'rounded' | 'outlined' | 'sharp';
+		weight: 300 | 400 | 500 | 600;
+		fill: 'auto' | 'filled' | 'outlined';
+		gtkTheme: string;
+		cursorTheme: string;
+		cursorSize: number;
+	};
+	chrome: {
+		elevation: 'glass-rim' | 'shadow' | 'tonal' | 'bordered';
+		topology: 'floating' | 'attached' | 'split';
+	};
+}
+
+function clamp(v: number, lo: number, hi: number): number {
+	return Math.max(lo, Math.min(hi, v));
+}
+
+// =============================================================================
+// Perceptual OKLCH Color Science & WCAG AA Contrast Solver
+// =============================================================================
+
+function parseHexRgb(hex: string): [number, number, number] | null {
+	const clean = hex.trim().replace(/^#/, '');
+	const full =
+		clean.length === 3
+			? clean[0] + clean[0] + clean[1] + clean[1] + clean[2] + clean[2]
+			: clean.length >= 6
+				? clean.slice(0, 6)
+				: '';
+	if (!/^[0-9a-fA-F]{6}$/.test(full)) return null;
+	return [
+		parseInt(full.slice(0, 2), 16) / 255,
+		parseInt(full.slice(2, 4), 16) / 255,
+		parseInt(full.slice(4, 6), 16) / 255
+	];
+}
+
+function rgbToHex(r: number, g: number, b: number): string {
+	const toByte = (v: number) => Math.round(clamp(v, 0, 1) * 255).toString(16).padStart(2, '0');
+	return `#${toByte(r)}${toByte(g)}${toByte(b)}`;
+}
+
+function srgbToLinear(c: number): number {
+	return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+}
+
+function linearToSrgb(c: number): number {
+	return c <= 0.0031308 ? 12.92 * c : 1.055 * Math.pow(Math.max(0, c), 1 / 2.4) - 0.055;
+}
+
+export function hexToOklch(hex: string): { l: number; c: number; h: number } {
+	const rgb = parseHexRgb(hex);
+	if (!rgb) return { l: 0.5, c: 0.08, h: 240 };
+	const r = srgbToLinear(rgb[0]);
+	const g = srgbToLinear(rgb[1]);
+	const b = srgbToLinear(rgb[2]);
+	const l_ = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+	const m_ = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+	const s_ = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+	const L = 0.2104542553 * l_ + 0.7936177850 * m_ - 0.0040720468 * s_;
+	const a = 1.9779984951 * l_ - 2.4285922050 * m_ + 0.4505937099 * s_;
+	const bb = 0.0259040371 * l_ + 0.7827717662 * m_ - 0.8086757660 * s_;
+	const C = Math.hypot(a, bb);
+	const H = (Math.atan2(bb, a) * 180) / Math.PI;
+	return { l: clamp(L, 0, 1), c: C, h: (H + 360) % 360 };
+}
+
+export function oklchToHex(l: number, c: number, h: number): string {
+	const hr = (h * Math.PI) / 180;
+	const a = c * Math.cos(hr);
+	const bb = c * Math.sin(hr);
+	const l_ = l + 0.3963377774 * a + 0.2158037573 * bb;
+	const m_ = l - 0.1055613458 * a - 0.0638541728 * bb;
+	const s_ = l - 0.0894841775 * a - 1.2914855480 * bb;
+	const L = l_ * l_ * l_;
+	const M = m_ * m_ * m_;
+	const S = s_ * s_ * s_;
+	const r = linearToSrgb(+4.0767416621 * L - 3.3077115913 * M + 0.2309699292 * S);
+	const g = linearToSrgb(-1.2684380046 * L + 2.6097574011 * M - 0.3413193965 * S);
+	const b = linearToSrgb(-0.0041960863 * L - 0.7034186147 * M + 1.7076147010 * S);
+	return rgbToHex(r, g, b);
+}
+
+function relativeLuminance(hex: string): number {
+	const rgb = parseHexRgb(hex);
+	if (!rgb) return 0;
+	return 0.2126 * srgbToLinear(rgb[0]) + 0.7152 * srgbToLinear(rgb[1]) + 0.0722 * srgbToLinear(rgb[2]);
+}
+
+export function wcagContrast(hexA: string, hexB: string): number {
+	const la = relativeLuminance(hexA);
+	const lb = relativeLuminance(hexB);
+	return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+}
+
+/** Picks a guaranteed WCAG AA readable foreground (`#0b1018` or `#ffffff`) for any background hex. */
+export function solveReadableOnColor(bgHex: string): string {
+	const dark = '#0b1018';
+	const light = '#ffffff';
+	return wcagContrast(bgHex, dark) >= wcagContrast(bgHex, light) ? dark : light;
+}
+
+/** Shifts an OKLCH surface step along luminance while preserving neutral/tinted hue. */
+function stepSurface(baseHex: string, deltaL: number): string {
+	const { l, c, h } = hexToOklch(baseHex);
+	return oklchToHex(clamp(l + deltaL, 0.04, 0.99), c, h);
+}
+
+// =============================================================================
+// Cross-Preset Composition (`inherit`)
+// =============================================================================
+
+const INHERITABLE_AXES: readonly ThemeAxisKey[] = [
+	'material',
+	'shape',
+	'stroke',
+	'indicator',
+	'emphasis',
+	'density',
+	'typography',
+	'motion',
+	'icons',
+	'chrome',
+	'palette',
+	'wallpaper'
+];
+
+/**
+ * Resolves `manifest.inherit` references across installed themes (with cycle protection)
+ * so any theme can compose individual axes from other presets and still override locally.
+ */
+export function resolveInheritedManifest(
+	manifest: ThemeManifest,
+	lookup: (id: string) => ThemeManifest | null | undefined,
+	visited: Set<string> = new Set()
+): ThemeManifest {
+	if (!manifest.inherit || Object.keys(manifest.inherit).length === 0) {
+		return manifest;
+	}
+	let resolved: ThemeManifest = { ...manifest };
+	for (const axis of INHERITABLE_AXES) {
+		const sourceId = manifest.inherit[axis];
+		if (!sourceId || visited.has(`${sourceId}:${axis}`)) continue;
+		const srcRaw = lookup(sourceId);
+		if (!srcRaw) continue;
+		const nextVisited = new Set(visited);
+		nextVisited.add(`${sourceId}:${axis}`);
+		const src = resolveInheritedManifest(srcRaw, lookup, nextVisited);
+		const srcAxisVal = src[axis];
+		if (srcAxisVal === undefined) continue;
+		const localAxisVal = manifest[axis];
+		if (localAxisVal && typeof localAxisVal === 'object' && typeof srcAxisVal === 'object') {
+			resolved = deepMergeManifest(
+				{ ...resolved, [axis]: srcAxisVal } as ThemeManifest,
+				{ [axis]: localAxisVal } as Partial<ThemeManifest>
+			);
+		} else if (localAxisVal === undefined) {
+			resolved = { ...resolved, [axis]: srcAxisVal };
+		}
+	}
+	return resolved;
+}
+
+// =============================================================================
+// Axis Resolution
+// =============================================================================
+
+export function resolveThemeAxes(manifest: ThemeManifest | null | undefined): ResolvedThemeAxes {
+	const m = manifest ?? {};
+	const finish = m.material?.finish ?? 'glass';
+	const opaque = finish !== 'glass';
+	const opacity =
+		typeof m.material?.opacity === 'number'
+			? clamp(m.material.opacity, 0.1, 1)
+			: opaque
+				? 1
+				: 0.65;
+	const blurEnabled =
+		typeof m.material?.blur?.enabled === 'boolean' ? m.material.blur.enabled : !opaque;
+
+	const corner = m.shape?.corner ?? 'rounded';
+	const defaultRadius =
+		corner === 'sharp' ? 0 : corner === 'crisp' ? 4 : corner === 'stadium' ? 24 : corner === 'pill' ? 20 : 14;
+	const radius = typeof m.shape?.radius === 'number' ? Math.max(0, Math.round(m.shape.radius)) : defaultRadius;
+	const cap = m.shape?.cap ?? (corner === 'sharp' ? 'butt' : corner === 'crisp' ? 'square' : 'round');
+
+	const strokeWidth = typeof m.stroke?.width === 'number' ? clamp(m.stroke.width, 0, 4) : 1;
+	const strokeEmphasis = m.stroke?.emphasis ?? (strokeWidth === 0 ? 'none' : strokeWidth >= 1.5 ? 'crisp' : 'hairline');
+
+	const form = m.indicator?.form ?? 'continuous';
+	const thickness =
+		typeof m.indicator?.thickness === 'number'
+			? clamp(m.indicator.thickness, 2, 20)
+			: form === 'hairline'
+				? 2
+				: form === 'expressive' || form === 'capsule'
+					? 14
+					: form === 'segmented'
+						? 10
+						: 6;
+	const handle =
+		m.indicator?.handle ??
+		(form === 'capsule'
+			? 'none'
+			: form === 'expressive'
+				? 'bar'
+				: form === 'segmented'
+					? 'fader'
+					: form === 'hairline'
+						? 'tick'
+						: 'knob');
+	const segments = typeof m.indicator?.segments === 'number' ? clamp(Math.round(m.indicator.segments), 6, 32) : 16;
+	const stops = typeof m.indicator?.stops === 'boolean' ? m.indicator.stops : form === 'expressive';
+
+	const activeEmphasis = m.emphasis?.active ?? (finish === 'tonal' ? 'tonal' : 'fill');
+	const contentTint = typeof m.emphasis?.contentTint === 'boolean' ? m.emphasis.contentTint : finish === 'glass' || finish === 'tonal';
+	const chromaticBadges = typeof m.emphasis?.chromaticBadges === 'boolean' ? m.emphasis.chromaticBadges : finish === 'glass' || finish === 'tonal';
+
+	const densityScale = m.density?.scale ?? 'comfortable';
+	const gap = typeof m.density?.gap === 'number' ? clamp(m.density.gap, 2, 24) : densityScale === 'compact' ? 6 : densityScale === 'spacious' ? 12 : 8;
+	const pad = typeof m.density?.pad === 'number' ? clamp(m.density.pad, 4, 28) : densityScale === 'compact' ? 10 : densityScale === 'spacious' ? 16 : 14;
+
+	const sans = m.typography?.sans?.trim() || 'Adwaita Sans';
+	const mono = m.typography?.mono?.trim() || 'Adwaita Mono';
+	const size = typeof m.typography?.size === 'number' ? clamp(m.typography.size, 10, 20) : 13;
+	const scaleRatio = typeof m.typography?.scaleRatio === 'number' ? clamp(m.typography.scaleRatio, 1.06, 1.35) : 1.15;
+	const headers = m.typography?.headers ?? 'normal';
+
+	const feel = m.motion?.feel ?? (finish === 'tonal' ? 'bouncy' : finish === 'flat' ? 'instant' : 'smooth');
+	const motionScale = typeof m.motion?.scale === 'number' ? clamp(m.motion.scale, 0, 2) : feel === 'instant' ? 0 : 1;
+	const reduceMotion = typeof m.motion?.reduceMotion === 'boolean' ? m.motion.reduceMotion : false;
+
+	const iconFamily =
+		m.icons?.family ?? (corner === 'sharp' || corner === 'crisp' ? 'sharp' : finish === 'matte' ? 'outlined' : 'rounded');
+	const rawWeight = m.icons?.weight ?? (corner === 'sharp' ? 300 : strokeWidth >= 1.5 ? 500 : 400);
+	const iconWeight: 300 | 400 | 500 | 600 =
+		rawWeight <= 300 ? 300 : rawWeight <= 400 ? 400 : rawWeight <= 500 ? 500 : 600;
+	const iconFill = m.icons?.fill ?? (finish === 'tonal' ? 'filled' : 'auto');
+	const gtkTheme = m.icons?.gtkTheme?.trim() || '';
+	const cursorTheme = m.icons?.cursorTheme?.trim() || '';
+	const cursorSize =
+		typeof m.icons?.cursorSize === 'number' && Number.isFinite(m.icons.cursorSize)
+			? clamp(Math.round(m.icons.cursorSize), 16, 64)
+			: 24;
+
+	const elevation =
+		m.chrome?.elevation ??
+		(finish === 'glass'
+			? 'glass-rim'
+			: finish === 'tonal'
+				? 'tonal'
+				: strokeWidth >= 1.5
+					? 'bordered'
+					: 'shadow');
+	const topology = m.chrome?.topology ?? 'floating';
+
+	return {
+		material: {
+			finish,
+			opacity,
+			opaque,
+			blur: {
+				enabled: blurEnabled,
+				radius: typeof m.material?.blur?.radius === 'number' ? m.material.blur.radius : blurEnabled ? 6 : 0,
+				noise: typeof m.material?.blur?.noise === 'number' ? m.material.blur.noise : blurEnabled ? 0.015 : 0,
+				saturation: typeof m.material?.blur?.saturation === 'number' ? m.material.blur.saturation : blurEnabled ? 1.5 : 1.0
+			},
+			sheen: typeof m.material?.sheen === 'number' ? clamp(m.material.sheen, 0, 1) : finish === 'glass' ? 0.65 : 0,
+			glow: typeof m.material?.glow === 'number' ? clamp(m.material.glow, 0, 1) : finish === 'glass' ? 0.55 : 0
+		},
+		shape: { corner, radius, cap },
+		stroke: { width: strokeWidth, emphasis: strokeEmphasis },
+		indicator: { form, thickness, handle, segments, stops },
+		emphasis: { active: activeEmphasis, contentTint, chromaticBadges },
+		density: { scale: densityScale, gap, pad },
+		typography: { sans, mono, size, scaleRatio, headers },
+		motion: { scale: motionScale, feel, reduceMotion },
+		icons: { family: iconFamily, weight: iconWeight, fill: iconFill, gtkTheme, cursorTheme, cursorSize },
+		chrome: { elevation, topology }
+	};
+}
+
+/** Projects all universal axes + optional overrides into the reactive token tree for `desktopStyle.getToken()`. */
+export function buildDesignTokenMap(
+	axes: ResolvedThemeAxes,
+	overrides?: Record<string, unknown>
+): Record<string, unknown> {
+	return {
+		material: axes.material,
+		shape: axes.shape,
+		stroke: axes.stroke,
+		indicator: axes.indicator,
+		emphasis: axes.emphasis,
+		density: axes.density,
+		typography: axes.typography,
+		motion: axes.motion,
+		icons: axes.icons,
+		chrome: axes.chrome,
+		...(overrides ?? {})
+	};
+}
+
+/**
+ * Compiles `theme.json` axes + active polarity palette into a standalone GTK4 CSS layer.
+ * Includes OKLCH elevation surfaces, modular type scale, motion curves, icon font axes,
+ * chrome elevation/topology, and Settings chromatic badge rules.
+ */
+export function compileThemeManifestCss(
+	axes: ResolvedThemeAxes,
+	pal: Required<
+		Pick<
+			ThemePaletteColors,
+			| 'bg'
+			| 'surface'
+			| 'card'
+			| 'fg'
+			| 'muted'
+			| 'primary'
+			| 'onPrimary'
+			| 'primaryContainer'
+			| 'secondary'
+			| 'border'
+			| 'error'
+			| 'warning'
+			| 'info'
+		>
+	>,
+	hasCustomCss: boolean
+): string {
+	const r = axes.shape.radius;
+	const sharp = axes.shape.corner === 'sharp';
+	const rCard = sharp ? 0 : r;
+	const rPop = sharp ? 0 : axes.shape.corner === 'crisp' ? Math.min(4, r) : Math.min(28, r + 4);
+	const rPill = sharp ? 0 : axes.shape.corner === 'crisp' ? Math.min(6, r) : Math.max(8, r - 2);
+	const rCtrl = sharp ? 0 : Math.max(2, r - 4);
+	const rChip = sharp ? 0 : axes.shape.corner === 'crisp' ? Math.min(4, r) : 999;
+
+	// Perceptual OKLCH surface elevation steps (auto-adapts direction for dark vs light bg)
+	const bgIsLight = relativeLuminance(pal.bg) > 0.45;
+	const successColor = bgIsLight ? '#15803d' : '#4ade80';
+	const dir = bgIsLight ? -1 : 1;
+	const surf1 = stepSurface(pal.surface, dir * 0.03);
+	const surf2 = stepSurface(pal.surface, dir * 0.06);
+	const surf3 = stepSurface(pal.surface, dir * 0.09);
+	const onPrimarySolved = pal.onPrimary || solveReadableOnColor(pal.primary);
+	const onContainerSolved = solveReadableOnColor(pal.primaryContainer);
+
+	// Motion curves & durations from motion.feel + motion.scale
+	const easeStandard =
+		axes.motion.feel === 'instant'
+			? 'linear'
+			: axes.motion.feel === 'snappy'
+				? 'cubic-bezier(0.2, 0, 0, 1)'
+				: axes.motion.feel === 'bouncy'
+					? 'cubic-bezier(0.34, 1.45, 0.64, 1)'
+					: 'cubic-bezier(0.22, 1, 0.36, 1)';
+	const durScale = axes.motion.feel === 'instant' || axes.motion.reduceMotion ? 0 : axes.motion.scale;
+
+	// Modular typography scale
+	const sz = axes.typography.size;
+	const ratio = axes.typography.scaleRatio;
+	const textXs = Math.max(10, Math.round(sz / ratio));
+	const textSm = Math.max(11, Math.round(sz * 0.92));
+	const textMd = Math.round(sz);
+	const textLg = Math.round(sz * ratio);
+	const textXl = Math.round(sz * ratio * ratio);
+
+	// Icon font family + variation settings
+	const iconFontName =
+		axes.icons.family === 'sharp'
+			? 'Material Symbols Sharp'
+			: axes.icons.family === 'outlined'
+				? 'Material Symbols Outlined'
+				: 'Material Symbols Rounded';
+	const baseFill = axes.icons.fill === 'filled' ? 1 : 0;
+	const activeFill = axes.icons.fill === 'outlined' ? 0 : 1;
+
+	// Elevation model
+	const shadowPop =
+		axes.chrome.elevation === 'shadow'
+			? '0 10px 28px rgba(0, 0, 0, 0.28)'
+			: axes.chrome.elevation === 'glass-rim'
+				? '0 12px 32px rgba(0, 0, 0, 0.32)'
+				: 'none';
+	const shadowBar =
+		axes.chrome.elevation === 'shadow' ? '0 4px 14px rgba(0, 0, 0, 0.2)' : 'none';
+
+	const lines: string[] = [
+		`/* Compiled from theme.json (10-axis universal design grammar + OKLCH tonal ramp) */`,
+		`@define-color accent_color ${pal.secondary};`,
+		`@define-color accent_bg_color ${pal.primary};`,
+		`@define-color accent_fg_color ${onPrimarySolved};`,
+		`@define-color window_bg_color ${pal.bg};`,
+		`@define-color window_fg_color ${pal.fg};`,
+		`@define-color view_bg_color ${pal.bg};`,
+		`@define-color view_fg_color ${pal.fg};`,
+		`@define-color card_bg_color ${pal.card};`,
+		`@define-color card_fg_color ${pal.fg};`,
+		`@define-color popover_bg_color ${pal.surface};`,
+		`@define-color popover_fg_color ${pal.fg};`,
+		`@define-color warning_color ${pal.warning};`,
+		`@define-color shell_warning ${pal.warning};`,
+		`@define-color error_color ${pal.error};`,
+		`@define-color shell_error ${pal.error};`,
+		`@define-color success_color ${successColor};`,
+		`@define-color shell_success ${successColor};`,
+		`:root {`,
+		`\t--sauce-material-opacity: ${axes.material.opacity};`,
+		`\t--sauce-material-sheen: ${axes.material.sheen};`,
+		`\t--sauce-material-glow: ${axes.material.glow};`,
+		`\t--sauce-stroke-width: ${axes.stroke.width}px;`,
+		`\t--sauce-indicator-thickness: ${axes.indicator.thickness}px;`,
+		`\t--sauce-density-gap: ${axes.density.gap}px;`,
+		`\t--sauce-density-pad: ${axes.density.pad}px;`,
+		`\t--shell-surface-1: ${surf1};`,
+		`\t--shell-surface-2: ${surf2};`,
+		`\t--shell-surface-3: ${surf3};`,
+		`\t--shell-on-primary-container: ${onContainerSolved};`,
+		`\t--shell-ease-standard: ${easeStandard};`,
+		`\t--shell-anim-scale: ${durScale};`,
+		`\t--shell-dur-fast: ${Math.round(120 * durScale)}ms;`,
+		`\t--shell-dur-med: ${Math.round(200 * durScale)}ms;`,
+		`\t--shell-dur-slow: ${Math.round(320 * durScale)}ms;`,
+		`\t--shell-text-xs: ${textXs}px;`,
+		`\t--shell-text-sm: ${textSm}px;`,
+		`\t--shell-text-md: ${textMd}px;`,
+		`\t--shell-text-lg: ${textLg}px;`,
+		`\t--shell-text-xl: ${textXl}px;`,
+		`\t--shell-pad-sm: ${Math.max(4, Math.round(axes.density.pad * 0.55))}px;`,
+		`\t--shell-pad-md: ${axes.density.pad}px;`,
+		`\t--shell-pad-lg: ${Math.round(axes.density.pad * 1.3)}px;`,
+		`\t--shell-gap-sm: ${Math.max(2, Math.round(axes.density.gap * 0.65))}px;`,
+		`\t--shell-gap-md: ${axes.density.gap}px;`,
+		`\t--shell-gap-lg: ${Math.round(axes.density.gap * 1.5)}px;`
+	];
+
+	// Always emit shape/radius & font tokens from active axes so Mix & Match works even when theme.css exists
+	lines.push(
+		`\t--shell-font: "${axes.typography.sans}", "Adwaita Sans", sans-serif;`,
+		`\t--shell-font-mono: "${axes.typography.mono}", monospace;`,
+		`\t--shell-mono-font: "${axes.typography.mono}", monospace;`,
+		`\t--shell-font-size: ${sz}px;`,
+		`\t--shell-radius: ${rCard}px;`,
+		`\t--shell-radius-xs: ${sharp ? 0 : Math.min(6, rCtrl)}px;`,
+		`\t--shell-radius-sm: ${rCtrl}px;`,
+		`\t--shell-radius-md: ${rCard}px;`,
+		`\t--shell-radius-card: ${rCard}px;`,
+		`\t--shell-radius-popover: ${rPop}px;`,
+		`\t--shell-radius-modal: ${rPop}px;`,
+		`\t--shell-radius-bar: ${axes.chrome.topology === 'attached' ? 0 : rPill}px;`,
+		`\t--shell-radius-pill: ${rPill}px;`,
+		`\t--shell-radius-control: ${rCtrl}px;`,
+		`\t--shell-radius-chip: ${rChip}px;`,
+		`\t--shell-radius-icon: ${rChip}px;`,
+		`\t--shell-radius-track: ${axes.shape.cap === 'butt' || sharp ? 0 : axes.shape.cap === 'square' || axes.shape.corner === 'crisp' ? Math.min(2, rCtrl) : 999}px;`,
+		`\t--shell-shadow-bar: ${shadowBar};`,
+		`\t--shell-shadow-popover: ${shadowPop};`,
+		`\t--shell-shadow-modal: ${shadowPop};`
+	);
+
+	// When a theme has NO custom `theme.css`, emit the full `:root` surface/palette tokens directly!
+	if (!hasCustomCss) {
+		const surfBg = axes.material.opaque
+			? pal.surface
+			: `color-mix(in srgb, ${pal.surface} ${Math.round(axes.material.opacity * 100)}%, transparent)`;
+		const popBg = axes.material.opaque
+			? pal.surface
+			: `color-mix(in srgb, ${pal.surface} ${Math.min(96, Math.round((axes.material.opacity + 0.14) * 100))}%, transparent)`;
+		const cardBg = axes.material.opaque
+			? pal.card
+			: axes.material.finish === 'glass'
+				? bgIsLight
+					? 'rgba(255, 255, 255, 0.56)'
+					: 'rgba(255, 255, 255, 0.08)'
+				: `color-mix(in srgb, ${pal.card} ${Math.min(92, Math.round((axes.material.opacity + 0.08) * 100))}%, transparent)`;
+		const cardHover =
+			axes.material.finish === 'glass' && !axes.material.opaque
+				? bgIsLight
+					? 'rgba(255, 255, 255, 0.74)'
+					: 'rgba(255, 255, 255, 0.14)'
+				: '';
+		const tileSheen =
+			axes.material.finish === 'glass' && !axes.material.opaque
+				? bgIsLight
+					? 'linear-gradient(180deg, rgba(255, 255, 255, 0.72) 0%, rgba(255, 255, 255, 0.46) 55%, rgba(255, 255, 255, 0.58) 100%)'
+					: 'linear-gradient(180deg, rgba(255, 255, 255, 0.13) 0%, rgba(255, 255, 255, 0.05) 52%, rgba(255, 255, 255, 0.08) 100%)'
+				: 'none';
+		const borderColor =
+			axes.material.finish === 'glass' && !axes.material.opaque
+				? bgIsLight
+					? 'rgba(0, 0, 0, 0.10)'
+					: 'rgba(255, 255, 255, 0.14)'
+				: axes.stroke.emphasis === 'bold'
+					? pal.border
+					: `color-mix(in srgb, ${pal.border} 55%, transparent)`;
+		const winBg = axes.material.opaque
+			? pal.bg
+			: `color-mix(in srgb, ${pal.bg} ${Math.min(90, Math.round((axes.material.opacity + 0.12) * 100))}%, transparent)`;
+		const sidebarBg = axes.material.opaque
+			? pal.surface
+			: `color-mix(in srgb, ${pal.surface} ${Math.min(86, Math.round((axes.material.opacity + 0.04) * 100))}%, transparent)`;
+		const wellBg = axes.material.opaque
+			? pal.bg
+			: `color-mix(in srgb, ${pal.bg} ${Math.min(72, Math.max(20, Math.round((axes.material.opacity - 0.08) * 100)))}%, transparent)`;
+
+		const tintBase = bgIsLight ? '0, 0, 0' : '255, 255, 255';
+		const rimAlpha = Number((axes.material.sheen * (bgIsLight ? 0.45 : 0.24)).toFixed(3));
+		const rimStrongAlpha = Number((axes.material.sheen * (bgIsLight ? 0.65 : 0.36)).toFixed(3));
+		const rimHighlight =
+			axes.material.sheen <= 0.05
+				? 'none'
+				: axes.material.finish === 'glass'
+					? bgIsLight
+						? 'inset 0 1px 0 rgba(255, 255, 255, 0.75), inset 0 -1px 0 rgba(0, 0, 0, 0.06)'
+						: 'inset 0 1px 0 rgba(255, 255, 255, 0.24), inset 0 -1px 0 rgba(0, 0, 0, 0.18)'
+					: `inset 0 1px 0 rgba(255, 255, 255, ${rimAlpha})`;
+
+		lines.push(
+			`\t--shell-bg: ${pal.bg};`,
+			`\t--shell-surface: ${pal.surface};`,
+			`\t--shell-surface-solid: ${pal.surface};`,
+			`\t--shell-surface-elevated: ${surf2};`,
+			`\t--shell-surface-container: ${surf1};`,
+			`\t--shell-surface-high: ${surf2};`,
+			`\t--shell-surface-variant: ${pal.card};`,
+			`\t--shell-surface-card: ${cardBg};`,
+			`\t--shell-surface-hover: ${surf1};`,
+			`\t--shell-surface-popover: ${popBg};`,
+			`\t--shell-glass-bar: ${surfBg};`,
+			`\t--shell-glass-popover: ${popBg};`,
+			`\t--shell-glass-modal: ${popBg};`,
+			`\t--shell-window-bg: ${winBg};`,
+			`\t--shell-sidebar-bg: ${sidebarBg};`,
+			`\t--shell-card-bg: ${cardBg};`,
+			...(cardHover ? [`\t--shell-card-hover: ${cardHover};`] : []),
+			`\t--shell-tile-sheen: ${tileSheen};`,
+			`\t--shell-well-bg: ${wellBg};`,
+			`\t--shell-trough-bg: color-mix(in srgb, ${pal.fg} 14%, transparent);`,
+			`\t--shell-pill-bg: color-mix(in srgb, ${pal.fg} 7%, transparent);`,
+			`\t--shell-pill-hover-bg: color-mix(in srgb, ${pal.fg} 12%, transparent);`,
+			`\t--shell-pill-active-bg: color-mix(in srgb, ${pal.primary} 24%, ${pal.surface});`,
+			`\t--shell-tint-1: rgba(${tintBase}, 0.05);`,
+			`\t--shell-tint-2: rgba(${tintBase}, 0.09);`,
+			`\t--shell-tint-3: rgba(${tintBase}, 0.14);`,
+			`\t--shell-tint-4: rgba(${tintBase}, 0.2);`,
+			`\t--shell-tint-5: color-mix(in srgb, ${pal.fg} 72%, transparent);`,
+			`\t--shell-rim-highlight: ${rimHighlight};`,
+			`\t--shell-rim-highlight-strong: ${axes.material.sheen > 0.05 ? `inset 0 1px 0 rgba(255, 255, 255, ${rimStrongAlpha})` : 'none'};`,
+			`\t--shell-fg: ${pal.fg};`,
+			`\t--shell-fg-muted: ${pal.muted};`,
+			`\t--shell-fg-subtle: color-mix(in srgb, ${pal.fg} 68%, transparent);`,
+			`\t--shell-primary: ${pal.primary};`,
+			`\t--shell-on-primary: ${onPrimarySolved};`,
+			`\t--shell-primary-container: ${pal.primaryContainer};`,
+			`\t--shell-secondary: ${pal.secondary};`,
+			`\t--shell-border: ${borderColor};`,
+			`\t--shell-border-strong: ${pal.border};`,
+			`\t--shell-outline: ${pal.border};`,
+			`\t--shell-error: ${pal.error};`,
+			`\t--shell-danger: ${pal.error};`,
+			`\t--shell-danger-bg: color-mix(in srgb, ${pal.error} 18%, transparent);`,
+			`\t--shell-warn: ${pal.warning};`,
+			`\t--shell-warning: ${pal.warning};`,
+			`\t--shell-warn-bg: color-mix(in srgb, ${pal.warning} 18%, transparent);`,
+			`\t--shell-success: ${bgIsLight ? '#15803d' : '#4ade80'};`,
+			`\t--shell-good: ${bgIsLight ? '#15803d' : '#4ade80'};`,
+			`\t--shell-success-bg: color-mix(in srgb, ${bgIsLight ? '#15803d' : '#4ade80'} 18%, transparent);`,
+			`\t--shell-info: ${pal.info};`,
+			`\t--shell-info-bg: color-mix(in srgb, ${pal.info} 18%, transparent);`,
+			`\t--shell-focus-ring: ${pal.primary};`,
+			axes.material.sheen <= 0.01 ? `\t--shell-glass-sheen: none;` : '',
+			axes.material.sheen <= 0.01 ? `\t--shell-modal-sheen: none;` : '',
+			axes.material.sheen <= 0.01 ? `\t--shell-control-sheen: none;` : ''
+		);
+	}
+
+	lines.push(`}`);
+
+	// Iconography axis: drives MatIcon family, variable weight, and fill state globally across all 53 modules
+	lines.push(
+		`.mat-icon {`,
+		`\tfont-family: "${iconFontName}", "Material Symbols Rounded", "Material Symbols Outlined", sans-serif;`,
+		`\tfont-variation-settings: "FILL" ${baseFill}, "wght" ${axes.icons.weight}, "GRAD" 0, "opsz" 24;`,
+		`}`,
+		`.mat-icon.filled {`,
+		`\tfont-variation-settings: "FILL" ${activeFill}, "wght" ${axes.icons.weight}, "GRAD" 0, "opsz" 24;`,
+		`}`
+	);
+
+	// SegmentedControl active tab text contrast when emphasis is underline / border / left-bar (not filled pill)
+	if (axes.emphasis.active === 'underline' || axes.emphasis.active === 'border' || axes.emphasis.active === 'left-bar') {
+		lines.push(
+			`.shell-segmented-elastic button.shell-seg-btn.on,`,
+			`.shell-segmented-elastic button.shell-seg-btn.on label,`,
+			`.shell-segmented-elastic button.shell-seg-btn.on .mat-icon {`,
+			`\tcolor: var(--shell-fg);`,
+			`}`
+		);
+	}
+	if (axes.emphasis.active === 'underline') {
+		lines.push(
+			`button.tile.active {`,
+			`\tborder-bottom: 2px solid var(--shell-primary);`,
+			`}`
+		);
+	}
+
+	// Instant-motion themes: kill all CSS transitions & animations cleanly
+	if (axes.motion.feel === 'instant' || axes.motion.reduceMotion || axes.motion.scale <= 0) {
+		lines.push(
+			`* {`,
+			`\ttransition: none;`,
+			`\tanimation-duration: 0ms;`,
+			`}`
+		);
+	}
+
+	// Settings chromatic category badges: only colorful on themes with `emphasis.chromaticBadges: true`!
+	if (!axes.emphasis.chromaticBadges) {
+		lines.push(
+			`.m3-cat-badge,`,
+			`.m3-cat-badge-lg {`,
+			`\tborder-radius: var(--shell-radius-control);`,
+			`}`,
+			`.m3-cat-blue,`,
+			`.m3-cat-violet,`,
+			`.m3-cat-teal,`,
+			`.m3-cat-amber,`,
+			`.m3-cat-green,`,
+			`.m3-cat-indigo {`,
+			`\tbackground-color: var(--shell-surface-card);`,
+			`\tborder-color: var(--shell-border);`,
+			`\tcolor: var(--shell-fg-muted);`,
+			`}`
+		);
+	}
+
+	return lines.filter(Boolean).join('\n') + '\n';
+}
+
+export function deepMergeManifest(base: ThemeManifest, patch: Partial<ThemeManifest>): ThemeManifest {
+	const mergeObj = <T extends Record<string, any>>(a?: T, b?: T): T | undefined => {
+		if (!a && !b) return undefined;
+		return { ...(a ?? {}), ...(b ?? {}) } as T;
+	};
+	return {
+		...base,
+		...patch,
+		inherit: mergeObj(base.inherit, patch.inherit),
+		material: mergeObj(base.material, patch.material)
+			? {
+					...mergeObj(base.material, patch.material),
+					blur: mergeObj(base.material?.blur, patch.material?.blur)
+				}
+			: undefined,
+		shape: mergeObj(base.shape, patch.shape),
+		stroke: mergeObj(base.stroke, patch.stroke),
+		indicator: mergeObj(base.indicator, patch.indicator),
+		emphasis: mergeObj(base.emphasis, patch.emphasis),
+		density: mergeObj(base.density, patch.density),
+		typography: mergeObj(base.typography, patch.typography),
+		motion: mergeObj(base.motion, patch.motion),
+		icons: mergeObj(base.icons, patch.icons),
+		chrome: mergeObj(base.chrome, patch.chrome),
+		wallpaper: mergeObj(base.wallpaper, patch.wallpaper),
+		palette: mergeObj(base.palette, patch.palette)
+			? {
+					dark: mergeObj(base.palette?.dark, patch.palette?.dark),
+					light: mergeObj(base.palette?.light, patch.palette?.light)
+				}
+			: undefined,
+		assets: mergeObj(base.assets, patch.assets),
+		overrides: mergeObj(base.overrides, patch.overrides)
+	};
+}

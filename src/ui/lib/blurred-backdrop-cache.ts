@@ -9,11 +9,13 @@ import { getGI } from '#gtk';
 
 const MAX_BLUR_CACHE_ENTRIES = 8;
 const blurCache = new Map<string, any>();
+const textureCache = new Map<string, any>();
 const inFlightBlur = new Map<string, Promise<any | null>>();
 
-/** Evicts all cached blurred wallpaper backdrops (callable on memory pressure). */
+/** Evicts all cached blurred wallpaper backdrops & GPU textures (callable on memory pressure). */
 export function evictBlurCache(): void {
 	blurCache.clear();
+	textureCache.clear();
 }
 
 export function blurCacheKey(
@@ -299,4 +301,54 @@ export function preloadBlurredBackdrop(
 ): void {
 	if (!filePath || targetW <= 0 || targetH <= 0) return;
 	void loadBlurredPixbufAsync(filePath, targetW, targetH, blurRadius);
+}
+
+export function peekBlurTextureCache(
+	filePath: string,
+	targetW: number,
+	targetH: number,
+	blurRadius = 14
+): any | null {
+	if (!filePath || targetW <= 0 || targetH <= 0) return null;
+	const key = blurCacheKey(filePath, targetW, targetH, blurRadius);
+	if (!textureCache.has(key)) return null;
+	const tex = textureCache.get(key);
+	textureCache.delete(key);
+	textureCache.set(key, tex);
+	return tex;
+}
+
+/**
+ * Loads (or returns cached) a pre-blurred GPU `Gdk.Texture` for real-time screen-aligned
+ * Liquid Glass refraction cards on fullscreen lockscreen / greeter surfaces.
+ */
+export async function loadBlurredTextureAsync(
+	filePath: string,
+	targetW: number,
+	targetH: number,
+	blurRadius = 14
+): Promise<any | null> {
+	if (!filePath || targetW <= 0 || targetH <= 0) return null;
+	const key = blurCacheKey(filePath, targetW, targetH, blurRadius);
+	const cached = peekBlurTextureCache(filePath, targetW, targetH, blurRadius);
+	if (cached) return cached;
+
+	const pb = await loadBlurredPixbufAsync(filePath, targetW, targetH, blurRadius);
+	if (!pb) return null;
+	const Gdk = getGI('Gdk', '4.0');
+	if (!Gdk?.Texture?.new_for_pixbuf) return null;
+	try {
+		const tex = Gdk.Texture.new_for_pixbuf(pb);
+		if (!tex) return null;
+		if (textureCache.has(key)) textureCache.delete(key);
+		while (textureCache.size >= MAX_BLUR_CACHE_ENTRIES) {
+			const oldest = textureCache.keys().next().value;
+			if (oldest === undefined) break;
+			textureCache.delete(oldest);
+		}
+		textureCache.set(key, tex);
+		return tex;
+	} catch {
+		return null;
+	}
 }

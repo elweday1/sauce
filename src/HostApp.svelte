@@ -47,14 +47,17 @@
 
 	// Lazy host-owned Settings window (0 KB parsed until first opened)
 	let settingsOpen = $state(false);
+	let settingsOpenSeq = $state(0);
 	let settingsPage = $state<string | null>(null);
 	let settingsAnchor = $state<string | null>(null);
+	let settingsSearch = $state<string | null>(null);
 	let SettingsWindowComp = $state<any>(null);
 	let settingsCssLoaded = false;
 
-	async function openSettingsWindow(page?: string, anchor?: string): Promise<void> {
+	async function openSettingsWindow(page?: string, anchor?: string, search?: string): Promise<void> {
 		settingsPage = page ?? null;
 		settingsAnchor = anchor ?? null;
+		settingsSearch = search ?? null;
 		if (!settingsCssLoaded) {
 			try {
 				const cssMod = await import('./settings/style.css');
@@ -75,6 +78,7 @@
 				return;
 			}
 		}
+		settingsOpenSeq += 1;
 		settingsOpen = true;
 	}
 
@@ -194,7 +198,7 @@
 				activeConnector = payload?.connector ?? null;
 			}),
 			host.on('host:settings-open', (payload) => {
-				void openSettingsWindow(payload?.page, payload?.anchor);
+				void openSettingsWindow(payload?.page, payload?.anchor, payload?.search);
 			})
 		];
 
@@ -223,7 +227,14 @@
 
 {#each overlays as item (`${item.id}:${item.revision}`)}
 	{@const OverlayComponent = item.component}
-	<ShellBoundary name={item.id} variant="overlay" monitor={activeMonitor}>
+	<ShellBoundary
+		name={item.id}
+		variant="overlay"
+		monitor={activeMonitor}
+		onerror={(err) => {
+			void host.quarantineModule(item.id, err, 'render');
+		}}
+	>
 		<OverlayComponent
 			{app}
 			{host}
@@ -240,8 +251,10 @@
 		<SettingsWindowComp
 			{host}
 			open={settingsOpen}
+			openSeq={settingsOpenSeq}
 			initialPage={settingsPage}
 			initialAnchor={settingsAnchor}
+			initialSearch={settingsSearch}
 			onClose={() => {
 				settingsOpen = false;
 			}}

@@ -47,7 +47,23 @@ export const SHELL_RUNTIME_BRIDGE_SPECIFIERS = [
 	'#host/state-store',
 	'#host/binaries',
 	'#host/native',
-	'#ui'
+	'#sys',
+	'#sys/fs',
+	'#sys/process',
+	'#sys/desktop',
+	'#sys/dbus',
+	'#sys/socket',
+	'#sys/storage',
+	'#sys/dialog',
+	'#ui',
+	'#ui/image',
+	'#ui/motion',
+	'#ui/canvas-text',
+	'#ui/theme',
+	'#ui/gestures',
+	'#ui/a11y',
+	'#ui/surface',
+	'#kit'
 ] as const;
 
 export type ShellRuntimeBridgeSpecifier = (typeof SHELL_RUNTIME_BRIDGE_SPECIFIERS)[number];
@@ -69,7 +85,7 @@ const UI_BRIDGED_LIB_SET = new Set<string>(SHELL_UI_BRIDGED_LIB_SUBPATHS);
 
 /** Regex matching every bare or subpath specifier redirected to `globalThis.__SHELL_RUNTIME__`. */
 export const SHELL_RUNTIME_BRIDGE_RE =
-	/^(?:svelte(?:\/.*)?|#gtk(?:\/.*)?|svelte-gjs(?:\/.*)?|#host(?:\/.*)?|#ui(?:\/.*)?)$/;
+	/^(?:svelte(?:\/.*)?|#gtk(?:\/.*)?|svelte-gjs(?:\/.*)?|#host(?:\/.*)?|#sys(?:\/.*)?|#kit(?:\/.*)?|#ui(?:\/.*)?)$/;
 
 /** Normalizes legacy `svelte-gjs*` specifiers to their canonical `#gtk*` key. */
 export function canonicalizeBridgeSpecifier(specifier: string): {
@@ -196,6 +212,14 @@ export function buildRuntimeBridgeModuleCode(
 		const sub = canonical.slice('#host/'.length);
 		const parts = sub.split('/');
 		fallbacks.push(`rt.host${parts.map((p) => `?.[${JSON.stringify(p)}]`).join('')}`);
+	} else if (canonical === '#sys') {
+		fallbacks.push('rt.sys');
+	} else if (canonical.startsWith('#sys/')) {
+		const sub = canonical.slice('#sys/'.length);
+		const parts = sub.split('/');
+		fallbacks.push(`rt.sys${parts.map((p) => `?.[${JSON.stringify(p)}]`).join('')}`);
+	} else if (canonical === '#kit') {
+		fallbacks.push('rt.kit');
 	} else if (canonical === '#ui') {
 		fallbacks.push('rt.ui');
 	}

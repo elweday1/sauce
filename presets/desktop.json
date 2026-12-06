@@ -31,14 +31,14 @@
         "defloatOnMaximize": true,
         "adaptiveOpacity": false,
         "start": ["launcher-btn", "workspaces", "media"],
-        "center": ["dash", "live-activity"],
+        "center": ["dash"],
         "end": ["weather", "bg-apps", "tray", "keyboard", "sysmon", "notifications", "battery", "control-center", "privacy"]
       }
     },
     "control-center": {
       "enabled": true,
       "options": {
-        "tiles": ["displays", "audio", "audio-input", "battery", "bluetooth", "wifi", "disk", "color-picker", "capture", "clipboard", "wallpaper", "dark-mode", "night-light", "keep-awake", "dnd", "display-profiles", "auto-rotate", "a11y"]
+        "tiles": ["displays", "audio", "audio-input", "battery", "bluetooth", "wifi", "disk", "color-picker", "capture", "wallpaper", "dark-mode", "night-light", "keep-awake", "dnd", "display-profiles", "auto-rotate", "a11y"]
       }
     },
     "dash": {
@@ -59,16 +59,9 @@
       "enabled": true,
       "options": {
         "timeoutMs": 5000,
+        "osdTimeoutMs": 1600,
         "maxPopups": 4,
         "privacyMode": false
-      }
-    },
-    "osd": {
-      "enabled": true,
-      "options": {
-        "timeoutMs": 1600,
-        "volumeStep": 5,
-        "brightnessStep": 5
       }
     },
     "polkit": { "enabled": true, "options": {} },
@@ -97,7 +90,9 @@
     },
     "window-switcher": { "enabled": true, "options": {} },
     "keybinds-hud": { "enabled": true, "options": {} },
-    "live-activity": { "enabled": true, "options": {} },
+    "notes": { "enabled": true, "options": {} },
+    "software-depot": { "enabled": true, "options": {} },
+    "xdg": { "enabled": true, "options": {} },
     "dock": {
       "enabled": true,
       "options": {

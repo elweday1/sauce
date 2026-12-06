@@ -441,6 +441,34 @@ int main(int argc, char **argv) {
     } else if (strcmp(cmd, "subscribe") == 0) {
         int npos = parse_ipc_flags(argc - 2, argv + 2, &ipc_opts, pos, MAX_ARGS_CAP);
         rc = ipc_subscribe_topics(&ipc_opts, npos, pos);
+    } else if (strcmp(cmd, "events") == 0) {
+        int npos = parse_ipc_flags(argc - 2, argv + 2, &ipc_opts, pos, MAX_ARGS_CAP);
+        if (npos < 1) {
+            fprintf(stderr, "Usage: sauce events <emit|request|list|watch> [topic] [json]\n");
+            rc = 2;
+        } else if (strcmp(pos[0], "watch") == 0) {
+            rc = ipc_subscribe_topics(&ipc_opts, npos - 1, pos + 1);
+        } else if (strcmp(pos[0], "list") == 0) {
+            rc = ipc_call_target(&ipc_opts, "events", "list", 0, NULL, PRETTY_NONE, NULL);
+        } else if (strcmp(pos[0], "emit") == 0) {
+            if (npos < 2) {
+                fprintf(stderr, "Usage: sauce events emit <topic> [json]\n");
+                rc = 2;
+            } else {
+                rc = ipc_call_target(&ipc_opts, "events", "emit", npos - 1, pos + 1, PRETTY_NONE, NULL);
+            }
+        } else if (strcmp(pos[0], "request") == 0) {
+            if (npos < 2) {
+                fprintf(stderr, "Usage: sauce events request [--timeout ms] <topic> [json]\n");
+                rc = 2;
+            } else {
+                if (ipc_opts.timeout_ms == 5000) ipc_opts.timeout_ms = 60000;
+                rc = ipc_call_target(&ipc_opts, "events", "request", npos - 1, pos + 1, PRETTY_NONE, NULL);
+            }
+        } else {
+            fprintf(stderr, "Unknown events subcommand: \"%s\". Try: emit, request, list, watch.\n", pos[0]);
+            rc = 2;
+        }
     } else if (strcmp(cmd, "ipc") == 0) {
         rc = handle_ipc_subcommand(&ipc_opts, argc - 2, argv + 2);
     } else if (strcmp(cmd, "check") == 0 || strcmp(cmd, "doctor") == 0) {

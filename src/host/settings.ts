@@ -44,42 +44,17 @@ export interface SettingsPageDef {
 export const DEFAULT_SETTINGS_CATEGORIES: readonly SettingsCategoryDef[] = [
 	{ id: 'connectivity', label: 'Connectivity', icon: 'wifi', color: 'blue', order: 10 },
 	{ id: 'look-and-feel', label: 'Look & Feel', icon: 'palette', color: 'violet', order: 20 },
-	{ id: 'workspace', label: 'Workspace', icon: 'space_dashboard', color: 'teal', order: 30 },
-	{ id: 'hardware', label: 'Hardware & Display', icon: 'devices', color: 'amber', order: 40 },
-	{ id: 'security-privacy', label: 'Security & Privacy', icon: 'shield_lock', color: 'green', order: 50 },
+	{ id: 'workspace', label: 'Desktop & Shell', icon: 'space_dashboard', color: 'teal', order: 30 },
+	{ id: 'hardware', label: 'Devices & Power', icon: 'devices', color: 'amber', order: 40 },
+	{ id: 'security-privacy', label: 'Privacy & Security', icon: 'shield_lock', color: 'green', order: 50 },
 	{ id: 'accessibility', label: 'Accessibility', icon: 'accessibility_new', color: 'indigo', order: 60 },
 	{ id: 'system', label: 'System', icon: 'settings', color: 'slate', order: 70 }
 ] as const;
 
-/** Canonical Level-2 Pages. Empty pages (no registered groups/panes) automatically hide. */
+/** Host-owned system pages ONLY. All desktop/module pages are self-registered by their owning modules. */
 export const DEFAULT_SETTINGS_PAGES: readonly SettingsPageDef[] = [
-	// Connectivity
-	{ id: 'connectivity/wifi', category: 'connectivity', label: 'Wi-Fi & Network', description: 'Wireless networks, hidden SSIDs, VPN, hotspot, and enterprise 802.1X', icon: 'wifi', order: 10 },
-	{ id: 'connectivity/bluetooth', category: 'connectivity', label: 'Bluetooth', description: 'Paired devices, adapters, discoverability, and trust controls', icon: 'bluetooth', order: 20 },
-	// Look & Feel
-	{ id: 'look-and-feel/theme', category: 'look-and-feel', label: 'Theme & Style', description: 'Glass polarity, OKLCH accents, typography, and corner radius', icon: 'palette', order: 10 },
-	{ id: 'look-and-feel/wallpaper', category: 'look-and-feel', label: 'Wallpaper', description: 'Per-monitor wallpapers, auto-accent extraction, and backdrop engine', icon: 'wallpaper', order: 20 },
-	{ id: 'look-and-feel/animations', category: 'look-and-feel', label: 'Animations & Motion', description: 'Motion speed, reduced motion, and window transitions', icon: 'animation', order: 30 },
-	// Workspace
-	{ id: 'workspace/bar', category: 'workspace', label: 'Top Bar', description: 'Position, floating glass, auto-hide, and adaptive opacity', icon: 'web_asset', order: 10 },
-	{ id: 'workspace/dock', category: 'workspace', label: 'Dock', description: 'Edge placement, dodge-windows, icon size, and magnification', icon: 'dock_to_bottom', order: 20 },
-	{ id: 'workspace/control-center', category: 'workspace', label: 'Control Center & Dash', description: 'Quick tiles, dashboard widgets, and calendar preferences', icon: 'tune', order: 30 },
-	{ id: 'workspace/notifications', category: 'workspace', label: 'Notifications & Focus', description: 'Popup timeouts, sounds, focus modes, and privacy masking', icon: 'notifications', order: 40 },
-	{ id: 'workspace/capture', category: 'workspace', label: 'Capture & OSD', description: 'Screenshot/recording folders, OCR language, and OSD steps', icon: 'screenshot_region', order: 50 },
-	// Hardware & Display
-	{ id: 'hardware/displays', category: 'hardware', label: 'Displays & Night Light', description: 'Resolution, refresh rate, scale, VRR, Night Light, and brightness', icon: 'monitor', order: 10 },
-	{ id: 'hardware/sound', category: 'hardware', label: 'Sound', description: 'Output/input devices, card profiles, codecs, and microphone', icon: 'volume_up', order: 20 },
-	{ id: 'hardware/power', category: 'hardware', label: 'Power & Idle', description: 'AC/Battery idle timers, lock-before-suspend, and charge limits', icon: 'battery_charging_full', order: 30 },
-	{ id: 'hardware/storage', category: 'hardware', label: 'Storage', description: 'Removable drives, LUKS unlock, SMART health, and network mounts', icon: 'hard_drive', order: 40 },
-	{ id: 'hardware/input', category: 'hardware', label: 'Input & Tablet', description: 'Keyboard layouts, 2-in-1 tablet mode, auto-rotate, and OSK', icon: 'keyboard', order: 50 },
-	// Security & Privacy
-	{ id: 'security-privacy/screen-security', category: 'security-privacy', label: 'Screen Security', description: 'Fingerprint unlock, session security, and authentication controls', icon: 'shield_lock', order: 10 },
-	{ id: 'security-privacy/privacy', category: 'security-privacy', label: 'Privacy & Clipboard', description: 'Camera, microphone, location indicators, and clipboard history', icon: 'verified_user', order: 20 },
-	// Accessibility
-	{ id: 'accessibility/vision', category: 'accessibility', label: 'Vision, Hearing & Touch', description: 'High contrast, text scale, screen reader, mono audio, and touch targets', icon: 'accessibility_new', order: 10 },
-	// System
-	{ id: 'system/modules', category: 'system', label: 'Modules & Profiles', description: 'Enable or disable shell modules, switch profiles, and inspect hooks', icon: 'extension', order: 10 },
-	{ id: 'system/about', category: 'system', label: 'About & Diagnostics', description: 'Runtime health, active capabilities, and system checks', icon: 'info', order: 20 }
+	{ id: 'system/modules', category: 'system', label: 'Modules & Profiles', description: 'Switch config profiles, toggle modules, inspect isolation, and recover faults', icon: 'extension', order: 25 },
+	{ id: 'system/about', category: 'system', label: 'About & Diagnostics', description: 'Device hardware, OS specs, runtime health, and live module dependency graph', icon: 'info', order: 30 }
 ] as const;
 
 export type SettingFieldKind = 'toggle' | 'slider' | 'number' | 'select' | 'text' | 'color' | 'font' | 'path' | 'action';
@@ -139,6 +114,8 @@ export interface SettingsCustomPane {
 	readonly title?: string;
 	/** Optional setting keys covered by this pane (suppresses duplicate auto-rendered rows). */
 	readonly covers?: readonly string[];
+	/** When true, renders without an outer card wrapper (for panes using native `adw-preferencesgroup`). */
+	readonly seamless?: boolean;
 	readonly searchEntries?: readonly SettingsSearchEntry[];
 	readonly load: () => Promise<{ default: any } | any>;
 }
@@ -414,6 +391,30 @@ export class SettingsRegistry {
 					groupsByPage.set(targetPage, arr);
 				}
 			}
+		}
+
+		// Auto-synthesize fallback page metadata for any `category/slug` targeted by a module
+		// that did not explicitly declare a `pages` entry (zero hardcoded module pages in host).
+		const referencedPageIds = new Set<string>([...panesByPage.keys(), ...groupsByPage.keys()]);
+		for (const pageId of referencedPageIds) {
+			if (pages.has(pageId)) continue;
+			const slashIdx = pageId.indexOf('/');
+			const catId = slashIdx > 0 ? pageId.slice(0, slashIdx) : 'system';
+			const slug = slashIdx > 0 ? pageId.slice(slashIdx + 1) : pageId;
+			const cat = cats.get(catId) ?? DEFAULT_SETTINGS_CATEGORIES[DEFAULT_SETTINGS_CATEGORIES.length - 1]!;
+			const label = slug
+				.split(/[-_]+/)
+				.filter(Boolean)
+				.map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+				.join(' ');
+			pages.set(pageId, {
+				id: pageId,
+				category: cat.id,
+				label: label || pageId,
+				description: '',
+				icon: cat.icon,
+				order: 90
+			});
 		}
 
 		const resolved: ResolvedSettingsPage[] = [];

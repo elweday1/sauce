@@ -1,27 +1,41 @@
 <script module lang="ts">
-	import { getGI } from '#gtk';
+	import {
+		drawImageToCairo,
+		getImageSize,
+		scaleImage,
+		unwrapImageHandle,
+		wrapImageHandle,
+		type ImageHandle
+	} from '../lib/image.ts';
 
-	/**
-	 * Module-level WeakMap caching scaled `GdkPixbuf` instances per `(sourcePixbuf, targetPx)`.
-	 * Eliminates per-frame `pixbuf.scale_simple()` allocations while letting GC reclaim entries
-	 * automatically once a tray item updates or leaves the bar.
-	 */
-	const scaledPixbufCache = new WeakMap<object, Map<number, any>>();
+	const legacyImageCache = new WeakMap<object, ImageHandle>();
+	const scaledPixbufCache = new WeakMap<object, Map<number, ImageHandle>>();
 
 	/** Shared bounded LRU cache for file-backed tray icons keyed by `${file}@${targetPx}`. */
 	const MAX_FILE_ICON_CACHE = 64;
-	const fileIconCache = new Map<string, any>();
+	const fileIconCache = new Map<string, ImageHandle>();
 
-	function getScaledFromPixbuf(src: any, targetPx: number): any {
-		if (!src || typeof src !== 'object' || targetPx <= 0) return null;
+	function toImageHandle(raw: unknown): ImageHandle | null {
+		if (!raw || typeof raw !== 'object') return null;
+		if (unwrapImageHandle(raw as ImageHandle)) return raw as ImageHandle;
+		let wrapped = legacyImageCache.get(raw);
+		if (!wrapped) {
+			wrapped = wrapImageHandle(raw);
+			legacyImageCache.set(raw, wrapped);
+		}
+		return wrapped;
+	}
+
+	function getScaledFromPixbuf(raw: any, targetPx: number): ImageHandle | null {
+		if (!raw || typeof raw !== 'object' || targetPx <= 0) return null;
+		const src = toImageHandle(raw);
+		if (!src) return null;
 		let bySize = scaledPixbufCache.get(src);
 		if (bySize?.has(targetPx)) {
-			return bySize.get(targetPx);
+			return bySize.get(targetPx) ?? null;
 		}
 		try {
-			const GdkPixbuf = getGI('GdkPixbuf', '2.0');
-			const sw = Number(src.get_width?.() ?? 0);
-			const sh = Number(src.get_height?.() ?? 0);
+			const { width: sw, height: sh } = getImageSize(src);
 			if (sw <= 0 || sh <= 0) return null;
 
 			let result = src;
@@ -29,11 +43,10 @@
 				const scale = Math.min(targetPx / sw, targetPx / sh);
 				const outW = Math.max(1, Math.round(sw * scale));
 				const outH = Math.max(1, Math.round(sh * scale));
-				result =
-					src.scale_simple?.(outW, outH, GdkPixbuf?.InterpType?.BILINEAR ?? 2) ?? src;
+				result = scaleImage(src, outW, outH, { fit: 'fill' });
 			}
 			if (!bySize) {
-				bySize = new Map<number, any>();
+				bySize = new Map<number, ImageHandle>();
 				scaledPixbufCache.set(src, bySize);
 			}
 			if (bySize.size >= 8) {
@@ -47,15 +60,15 @@
 		}
 	}
 
-	function peekFileIcon(key: string): any | null {
+	function peekFileIcon(key: string): ImageHandle | null {
 		if (!fileIconCache.has(key)) return null;
-		const pb = fileIconCache.get(key);
+		const pb = fileIconCache.get(key) ?? null;
 		fileIconCache.delete(key);
-		fileIconCache.set(key, pb);
+		if (pb) fileIconCache.set(key, pb);
 		return pb;
 	}
 
-	function putFileIcon(key: string, pb: any): void {
+	function putFileIcon(key: string, pb: ImageHandle): void {
 		if (fileIconCache.has(key)) fileIconCache.delete(key);
 		while (fileIconCache.size >= MAX_FILE_ICON_CACHE) {
 			const oldest = fileIconCache.keys().next().value;
@@ -76,9 +89,9 @@
 	 * - Accessible: `accessible-role={label ? 'img' : 'presentation'}` so decorative tray icons
 	 *   never speak duplicate labels inside already-labeled tray buttons.
 	 */
-	import { setup } from '#gtk';
-	import MatIcon from './MatIcon.svelte';
-	import { requestThumbnail } from '../lib/thumbnail-cache.ts';
+	import { setup } from '../lib/surface.ts';
+	import MatIcon from './Icon.svelte';
+	import { requestThumbnailImage } from '../lib/thumbnail-cache.ts';
 
 	let {
 		pixbuf = null,
@@ -103,7 +116,7 @@
 	let area: any = null;
 	let loadedFileKey = '';
 	let requestedFileKey = '';
-	let loadedFilePb: any = null;
+	let loadedFilePb: ImageHandle | null = null;
 	let loadSeq = 0;
 
 	function ensureFileLoaded(filePath: string, targetPx: number) {
@@ -119,7 +132,7 @@
 		requestedFileKey = key;
 		const seq = ++loadSeq;
 
-		void requestThumbnail(filePath, targetPx, targetPx, { crop: false }).then((pb) => {
+		void requestThumbnailImage(filePath, targetPx, targetPx, { crop: false }).then((pb) => {
 			if (pb) putFileIcon(key, pb);
 			if (seq !== loadSeq || !area) return;
 			loadedFileKey = key;
@@ -139,14 +152,11 @@
 	}
 
 	function draw(widget: any, cr: any, allocW: number, allocH: number) {
-		const Gdk = getGI('Gdk', '4.0');
-		if (typeof Gdk?.cairo_set_source_pixbuf !== 'function') return;
-
 		const dpr = Math.max(1, Math.ceil(widget?.get_scale_factor?.() || 1));
 		const logicalTarget = Math.max(1, Math.round(Math.min(allocW, allocH)));
 		const targetPx = logicalTarget * dpr;
 
-		let pb: any = null;
+		let pb: ImageHandle | null = null;
 		if (pixbuf) {
 			pb = getScaledFromPixbuf(pixbuf, targetPx);
 		} else if (file) {
@@ -158,8 +168,9 @@
 		}
 		if (!pb) return;
 
-		const pw = Math.max(1, Number(pb.get_width?.() ?? targetPx));
-		const ph = Math.max(1, Number(pb.get_height?.() ?? targetPx));
+		const sz = getImageSize(pb);
+		const pw = Math.max(1, sz.width || targetPx);
+		const ph = Math.max(1, sz.height || targetPx);
 		const drawW = pw / dpr;
 		const drawH = ph / dpr;
 		const ox = Math.floor((allocW - drawW) / 2);
@@ -172,8 +183,7 @@
 		}
 		cr.translate(ox, oy);
 		cr.scale(1 / dpr, 1 / dpr);
-		Gdk.cairo_set_source_pixbuf(cr, pb, 0, 0);
-		cr.paint();
+		drawImageToCairo(cr, pb, 0, 0);
 		cr.restore();
 	}
 

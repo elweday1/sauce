@@ -174,6 +174,34 @@ class PolyfillAbortSignal {
 		}, ms);
 		return signal;
 	}
+
+	static any(signals: Iterable<PolyfillAbortSignal>): PolyfillAbortSignal {
+		const composite = new PolyfillAbortSignal();
+		const list = Array.from(signals);
+		for (const sig of list) {
+			if (sig?.aborted) {
+				composite._trigger(sig.reason);
+				return composite;
+			}
+		}
+		const listeners: Array<{ sig: PolyfillAbortSignal; fn: () => void }> = [];
+		const cleanup = () => {
+			for (const entry of listeners) {
+				entry.sig.removeEventListener('abort', entry.fn);
+			}
+			listeners.length = 0;
+		};
+		for (const sig of list) {
+			if (!sig || typeof sig.addEventListener !== 'function') continue;
+			const onAbort = () => {
+				cleanup();
+				composite._trigger(sig.reason);
+			};
+			listeners.push({ sig, fn: onAbort });
+			sig.addEventListener('abort', onAbort, { once: true });
+		}
+		return composite;
+	}
 }
 
 class PolyfillAbortController {
@@ -860,6 +888,327 @@ export function installPolyfills(glibOverride?: GLibLike): void {
 	if (typeof g.matchMedia !== 'function') {
 		g.matchMedia = createGtkMatchMedia;
 	}
+
+	// 9. W3C Headers, Response & fetch() (backed by libsoup 3.0 in GJS; Node keeps native fetch)
+	if (typeof g.Headers === 'undefined') {
+		g.Headers = PolyfillHeaders;
+	}
+	if (typeof g.Response === 'undefined') {
+		g.Response = PolyfillResponse;
+	}
+	if (typeof g.fetch !== 'function') {
+		g.fetch = createSoupFetch();
+	}
+
+	// 10. Web Crypto `crypto.getRandomValues()` (backed by /dev/urandom in GJS; Node keeps native crypto)
+	if (!g.crypto || typeof g.crypto.getRandomValues !== 'function') {
+		const cryptoObj = g.crypto && typeof g.crypto === 'object' ? g.crypto : {};
+		cryptoObj.getRandomValues = function getRandomValues<T extends ArrayBufferView>(typedArray: T): T {
+			const bytes = new Uint8Array(typedArray.buffer, typedArray.byteOffset, typedArray.byteLength);
+			if (bytes.length === 0) return typedArray;
+			const Gio = getGI('Gio', '2.0');
+			if (Gio?.File?.new_for_path) {
+				let stream: any = null;
+				try {
+					stream = Gio.File.new_for_path('/dev/urandom').read(null);
+					let filled = 0;
+					while (filled < bytes.length) {
+						const gbytes = stream.read_bytes(bytes.length - filled, null);
+						const raw =
+							typeof gbytes?.get_data === 'function'
+								? gbytes.get_data()
+								: typeof gbytes?.toArray === 'function'
+									? gbytes.toArray()
+									: null;
+						if (!raw || raw.length === 0) break;
+						const chunk = raw instanceof Uint8Array ? raw : Uint8Array.from(raw);
+						const take = Math.min(chunk.length, bytes.length - filled);
+						bytes.set(chunk.subarray(0, take), filled);
+						filled += take;
+					}
+					if (filled === bytes.length) return typedArray;
+				} catch {
+					// fall through to pseudo-random fallback if /dev/urandom unavailable
+				} finally {
+					try {
+						stream?.close?.(null);
+					} catch {
+						// ignore
+					}
+				}
+			}
+			for (let i = 0; i < bytes.length; i++) {
+				bytes[i] = Math.floor(Math.random() * 256);
+			}
+			return typedArray;
+		};
+		g.crypto = cryptoObj;
+	}
+}
+
+class PolyfillHeaders {
+	#map = new Map<string, string>();
+
+	constructor(init?: Record<string, string> | Iterable<readonly [string, string]> | PolyfillHeaders) {
+		if (!init) return;
+		if (init instanceof PolyfillHeaders || typeof (init as any).forEach === 'function') {
+			(init as PolyfillHeaders).forEach((v, k) => this.append(k, v));
+		} else if (Symbol.iterator in Object(init)) {
+			for (const [k, v] of init as Iterable<readonly [string, string]>) {
+				this.append(k, v);
+			}
+		} else {
+			for (const [k, v] of Object.entries(init)) {
+				this.append(k, v);
+			}
+		}
+	}
+
+	get(name: string): string | null {
+		return this.#map.get(String(name).toLowerCase()) ?? null;
+	}
+
+	has(name: string): boolean {
+		return this.#map.has(String(name).toLowerCase());
+	}
+
+	set(name: string, value: string): void {
+		this.#map.set(String(name).toLowerCase(), String(value));
+	}
+
+	append(name: string, value: string): void {
+		const key = String(name).toLowerCase();
+		const prev = this.#map.get(key);
+		this.#map.set(key, prev !== undefined ? `${prev}, ${String(value)}` : String(value));
+	}
+
+	delete(name: string): void {
+		this.#map.delete(String(name).toLowerCase());
+	}
+
+	forEach(cb: (value: string, key: string, parent: PolyfillHeaders) => void, thisArg?: unknown): void {
+		for (const [k, v] of this.#map.entries()) {
+			cb.call(thisArg, v, k, this);
+		}
+	}
+
+	entries(): IterableIterator<[string, string]> {
+		return this.#map.entries();
+	}
+
+	keys(): IterableIterator<string> {
+		return this.#map.keys();
+	}
+
+	values(): IterableIterator<string> {
+		return this.#map.values();
+	}
+
+	[Symbol.iterator](): IterableIterator<[string, string]> {
+		return this.#map.entries();
+	}
+}
+
+class PolyfillResponse {
+	readonly status: number;
+	readonly statusText: string;
+	readonly ok: boolean;
+	readonly headers: PolyfillHeaders;
+	readonly url: string;
+	#bodyBytes: Uint8Array;
+	#bodyUsed = false;
+
+	constructor(
+		body: Uint8Array | string = new Uint8Array(0),
+		init: {
+			status?: number;
+			statusText?: string;
+			headers?: PolyfillHeaders | Record<string, string>;
+			url?: string;
+		} = {}
+	) {
+		this.status = init.status ?? 200;
+		this.statusText = init.statusText ?? '';
+		this.ok = this.status >= 200 && this.status < 300;
+		this.headers =
+			init.headers instanceof PolyfillHeaders ? init.headers : new PolyfillHeaders(init.headers);
+		this.url = init.url ?? '';
+		this.#bodyBytes =
+			body instanceof Uint8Array ? body : new TextEncoder().encode(String(body));
+	}
+
+	get bodyUsed(): boolean {
+		return this.#bodyUsed;
+	}
+
+	#consumeBytes(): Uint8Array {
+		if (this.#bodyUsed) {
+			throw new TypeError('Body has already been read');
+		}
+		this.#bodyUsed = true;
+		return this.#bodyBytes;
+	}
+
+	async arrayBuffer(): Promise<ArrayBuffer> {
+		const bytes = this.#consumeBytes();
+		return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+	}
+
+	async bytes(): Promise<Uint8Array> {
+		return this.#consumeBytes().slice();
+	}
+
+	async text(): Promise<string> {
+		return new TextDecoder('utf-8').decode(this.#consumeBytes());
+	}
+
+	async json(): Promise<any> {
+		return JSON.parse(await this.text());
+	}
+}
+
+let cachedSoupSession: any = null;
+
+function createSoupFetch(): (input: unknown, init?: Record<string, any>) => Promise<PolyfillResponse> {
+	return (input: unknown, init: Record<string, any> = {}): Promise<PolyfillResponse> => {
+		const rawUrl =
+			typeof input === 'string'
+				? input
+				: input && typeof (input as any).url === 'string'
+					? (input as any).url
+					: String(input ?? '');
+		const trimmedUrl = rawUrl.trim();
+		if (!trimmedUrl.startsWith('http://') && !trimmedUrl.startsWith('https://')) {
+			return Promise.reject(
+				new TypeError(`Fetch URL scheme must be http: or https: (got "${trimmedUrl.slice(0, 64)}")`)
+			);
+		}
+
+		const signal = init?.signal as PolyfillAbortSignal | undefined;
+		if (signal?.aborted) {
+			const err = new Error('The operation was aborted.');
+			err.name = 'AbortError';
+			return Promise.reject(err);
+		}
+
+		const Soup = getGI('Soup', '3.0');
+		const Gio = getGI('Gio', '2.0');
+		const GLib = getGI('GLib', '2.0');
+		if (!Soup?.Session || !Soup?.Message || !GLib) {
+			return Promise.reject(new Error('libsoup 3.0 unavailable for fetch()'));
+		}
+
+		if (!cachedSoupSession) {
+			cachedSoupSession = new Soup.Session();
+		}
+
+		const method = String(init?.method ?? 'GET').toUpperCase();
+		const msg = Soup.Message.new(method, trimmedUrl);
+		if (!msg) {
+			return Promise.reject(new TypeError(`Invalid fetch URL: ${trimmedUrl}`));
+		}
+
+		const reqHeaders = init?.headers
+			? init.headers instanceof PolyfillHeaders
+				? init.headers
+				: new PolyfillHeaders(init.headers)
+			: null;
+		if (reqHeaders && msg.request_headers) {
+			reqHeaders.forEach((v, k) => {
+				msg.request_headers.replace?.(k, v) ?? msg.request_headers.append?.(k, v);
+			});
+		}
+
+		if (init?.body !== undefined && init.body !== null && GLib.Bytes) {
+			const rawBytes =
+				init.body instanceof Uint8Array
+					? init.body
+					: init.body instanceof ArrayBuffer
+						? new Uint8Array(init.body)
+						: new TextEncoder().encode(String(init.body));
+			const ctype = reqHeaders?.get('content-type') ?? 'text/plain;charset=utf-8';
+			msg.set_request_body_from_bytes?.(ctype, new GLib.Bytes(rawBytes));
+		}
+
+		const cancellable = Gio?.Cancellable ? new Gio.Cancellable() : null;
+		return new Promise<PolyfillResponse>((resolve, reject) => {
+			let settled = false;
+			const cleanup = () => {
+				signal?.removeEventListener?.('abort', onAbort);
+			};
+			const onAbort = () => {
+				if (settled) return;
+				settled = true;
+				cleanup();
+				try {
+					cancellable?.cancel?.();
+				} catch {
+					// ignore
+				}
+				const err = new Error('The operation was aborted.');
+				err.name = 'AbortError';
+				reject(err);
+			};
+			signal?.addEventListener?.('abort', onAbort, { once: true });
+
+			try {
+				cachedSoupSession.send_and_read_async(
+					msg,
+					GLib.PRIORITY_DEFAULT ?? 0,
+					cancellable,
+					(sess: any, res: any) => {
+						if (settled) return;
+						cleanup();
+						if (signal?.aborted) {
+							const err = new Error('The operation was aborted.');
+							err.name = 'AbortError';
+							reject(err);
+							return;
+						}
+						try {
+							const gbytes = sess.send_and_read_finish(res);
+							settled = true;
+							const status = Number(msg.get_status?.() ?? msg.status_code ?? 0) || 200;
+							const statusText = String(msg.get_reason_phrase?.() ?? '');
+							const resHeaders = new PolyfillHeaders();
+							msg.get_response_headers?.()?.foreach?.((k: string, v: string) => {
+								resHeaders.append(k, v);
+							});
+							let bytes: Uint8Array = new Uint8Array(0);
+							if (gbytes) {
+								if (gbytes instanceof Uint8Array) bytes = new Uint8Array(gbytes);
+								else if (typeof gbytes.toArray === 'function') {
+									const a = gbytes.toArray();
+									bytes = new Uint8Array(a);
+								} else if (typeof gbytes.get_data === 'function') {
+									const a = gbytes.get_data();
+									bytes = new Uint8Array(a ?? []);
+								}
+							}
+							const finalUrl = String(msg.get_uri?.()?.to_string?.() ?? trimmedUrl);
+							resolve(
+								new PolyfillResponse(bytes, {
+									status,
+									statusText,
+									headers: resHeaders,
+									url: finalUrl
+								})
+							);
+						} catch (err) {
+							settled = true;
+							reject(err instanceof Error ? err : new Error(String(err)));
+						}
+					}
+				);
+			} catch (err) {
+				if (!settled) {
+					settled = true;
+					cleanup();
+					reject(err instanceof Error ? err : new Error(String(err)));
+				}
+			}
+		});
+	};
 }
 
 function tryGetGioSettings(schemaId: string): { settings: any; schema: any } | null {

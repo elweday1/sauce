@@ -239,7 +239,9 @@ export function svelteGjsPlugin(options: SvelteGjsPluginOptions = {}): Plugin {
 	const SRC_ALIAS_DIRS: Record<string, string> = {
 		'#gtk': gtkRoot,
 		'#host': path.join(srcRoot, 'host'),
+		'#kit': path.join(srcRoot, 'kit'),
 		'#modules': path.join(srcRoot, 'modules'),
+		'#sys': path.join(srcRoot, 'sys'),
 		'#ui': path.join(srcRoot, 'ui')
 	};
 
@@ -267,9 +269,9 @@ export function svelteGjsPlugin(options: SvelteGjsPluginOptions = {}): Plugin {
 				return resolved ? { path: resolved } : null;
 			});
 
-			// Resolve merged single-repo `#gtk`, `#host`, `#modules`, `#ui` aliases
+			// Resolve merged single-repo `#gtk`, `#host`, `#kit`, `#modules`, `#sys`, `#ui` aliases
 			build.onResolve(
-				{ filter: /^#(gtk|host|modules|ui)(\/.*)?$/ },
+				{ filter: /^#(gtk|host|kit|modules|sys|ui)(\/.*)?$/ },
 				async (args) => {
 					const slash = args.path.indexOf('/');
 					const prefix = slash === -1 ? args.path : args.path.slice(0, slash);
@@ -280,7 +282,10 @@ export function svelteGjsPlugin(options: SvelteGjsPluginOptions = {}): Plugin {
 					}
 					const baseDir = SRC_ALIAS_DIRS[prefix];
 					if (!baseDir) return null;
-					const resolved = await resolveAliasFile(baseDir, sub);
+					let resolved = await resolveAliasFile(baseDir, sub);
+					if (!resolved && prefix === '#ui') {
+						resolved = await resolveAliasFile(path.join(baseDir, 'lib'), sub);
+					}
 					return resolved ? { path: resolved } : null;
 				}
 			);

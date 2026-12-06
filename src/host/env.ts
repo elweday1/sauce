@@ -85,6 +85,27 @@ export function getEnv(key: string): string | undefined {
 }
 
 /**
+ * Sets an environment variable in either GJS (`GLib.setenv`) or Node.js (`process.env`).
+ */
+export function setEnv(key: string, value: string, overwrite = true): boolean {
+	const GLib = getHostGI('GLib', '2.0');
+	if (GLib && typeof GLib.setenv === 'function') {
+		try {
+			return Boolean(GLib.setenv(key, value, overwrite));
+		} catch {
+			return false;
+		}
+	}
+	const proc = (globalThis as Record<string, any>).process;
+	if (proc?.env && typeof proc.env === 'object') {
+		if (!overwrite && proc.env[key] !== undefined) return false;
+		proc.env[key] = String(value);
+		return true;
+	}
+	return false;
+}
+
+/**
  * Returns the user's home directory path.
  */
 export function getHomeDir(): string {

@@ -25,6 +25,8 @@
   "scripts": {
     "build": "node tools/cli.mjs build",
     "build:dev": "node tools/cli.mjs build --dev",
+    "build:kit-lab": "node tools/build-kit-lab.mjs",
+    "lab:kit": "node tools/build-kit-lab.mjs && LD_PRELOAD=/lib64/libgtk4-layer-shell.so:${PWD}/dist/native/libwayland_blur.so gjs -m dist/kit-lab.mjs",
     "install:user": "node tools/cli.mjs install",
     "check": "node tools/cli.mjs check --all",
     "lint": "eslint src tools",
@@ -33,6 +35,7 @@
     "start": "./dist/sauce"
   },
   "dependencies": {
+    "@floating-ui/core": "^1.8.0",
     "svelte": "^5.59.0"
   },
   "devDependencies": {

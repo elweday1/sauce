@@ -175,6 +175,7 @@ export {
 	specularSpotlight,
 	liquidMeterBar,
 	wavySeekbar,
+	liquidGlassBackdrop,
 	createWidgetAnimator,
 	cubicBezier,
 	easings,
@@ -189,6 +190,7 @@ export {
 	type SpecularSpotlightOptions,
 	type LiquidMeterOptions,
 	type WavySeekbarOptions,
+	type LiquidGlassBackdropOptions,
 	type WidgetAnimator,
 	type WidgetAnimatorOptions
 } from './motion/index.js';
@@ -364,6 +366,7 @@ export {
 	JsonStore,
 	KeyringStore,
 	createSchemaStore,
+	writeJsonAtomicAsync,
 	type StorageFsAdapter,
 	type JsonStoreOptions,
 	type KeyringStoreOptions,

@@ -10,6 +10,22 @@
 #include <string.h>
 #include <unistd.h>
 
+extern char **environ;
+
+static int is_safe_shell_env_name(const char *entry, size_t *name_len_out) {
+    if (!entry || strncmp(entry, "SHELL_", 6) != 0) return 0;
+    const char *eq = strchr(entry, '=');
+    if (!eq || eq == entry) return 0;
+    size_t len = (size_t)(eq - entry);
+    if (len == 9 && strncmp(entry, "SHELL_BIN", 9) == 0) return 0;
+    for (size_t i = 0; i < len; i++) {
+        char c = entry[i];
+        if (!((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_')) return 0;
+    }
+    if (name_len_out) *name_len_out = len;
+    return 1;
+}
+
 int run_module_setup(const char *manifest_json,
                      const char *root,
                      const char *exe_path,
@@ -50,38 +66,41 @@ int run_module_setup(const char *manifest_json,
     int n = 0;
 
     char env_user[256];
-    char env_root[PATH_MAX + 32];
-    char env_mdir[PATH_MAX + 32];
-    char env_cdir[PATH_MAX + 32];
-    char env_sexec[1024];
+    char preserve_arg[4096];
 
     if (setup.needs_root && geteuid() != 0) {
         struct passwd *pw = getpwuid(getuid());
         const char *real_user = (pw && pw->pw_name) ? pw->pw_name : "";
-        const char *session_exec = getenv("SHELL_SESSION_EXEC");
         unsetenv("SHELL_BIN");
 
         if (isatty(STDIN_FILENO)) {
+            size_t pos = (size_t)snprintf(preserve_arg, sizeof(preserve_arg), "--preserve-env=");
+            int count = 0;
+            for (char **ep = environ; ep && *ep; ep++) {
+                size_t nlen = 0;
+                if (!is_safe_shell_env_name(*ep, &nlen)) continue;
+                if (pos + nlen + 2 >= sizeof(preserve_arg)) break;
+                if (count > 0) preserve_arg[pos++] = ',';
+                memcpy(preserve_arg + pos, *ep, nlen);
+                pos += nlen;
+                preserve_arg[pos] = '\0';
+                count++;
+            }
+
             exec_args[n++] = "sudo";
-            exec_args[n++] = "--preserve-env=SHELL_ROOT,SHELL_MODULE_DIR,SHELL_CONFIG_DIR,SHELL_SESSION_EXEC";
+            if (count > 0) exec_args[n++] = preserve_arg;
             exec_args[n++] = "--";
             exec_args[n++] = "bash";
             exec_args[n++] = setup.script;
         } else {
             snprintf(env_user, sizeof(env_user), "SUDO_USER=%s", real_user);
-            snprintf(env_root, sizeof(env_root), "SHELL_ROOT=%s", root);
-            snprintf(env_mdir, sizeof(env_mdir), "SHELL_MODULE_DIR=%s", mod_dir);
-            snprintf(env_cdir, sizeof(env_cdir), "SHELL_CONFIG_DIR=%s", cfg_dir);
 
             exec_args[n++] = "pkexec";
             exec_args[n++] = "env";
             if (*real_user) exec_args[n++] = env_user;
-            exec_args[n++] = env_root;
-            exec_args[n++] = env_mdir;
-            exec_args[n++] = env_cdir;
-            if (session_exec && *session_exec) {
-                snprintf(env_sexec, sizeof(env_sexec), "SHELL_SESSION_EXEC=%s", session_exec);
-                exec_args[n++] = env_sexec;
+            for (char **ep = environ; ep && *ep && n < MAX_ARGS_CAP - 4; ep++) {
+                if (!is_safe_shell_env_name(*ep, NULL)) continue;
+                exec_args[n++] = *ep;
             }
             exec_args[n++] = "bash";
             exec_args[n++] = setup.script;

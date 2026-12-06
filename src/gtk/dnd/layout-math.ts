@@ -375,13 +375,13 @@ function scoreGridCandidate(
 	const rcx = r.x + r.w * 0.5;
 	const rcy = r.y + r.h * 0.5;
 
-	// Row-first spatial scoring: staying inside a row's vertical band strongly prefers that row
-	// (so dragging into empty space at the end of a row drops there instead of jumping rows),
-	// while horizontal center distance smoothly picks the exact column within that row.
+	// Containment-first 2D spatial scoring: being inside a slot's X/Y bounds strongly dominates
+	// over centers of neighboring narrow tiles, with row band and center distances breaking ties.
+	const dxEdge = targetX < r.x ? r.x - targetX : targetX > r.x + r.w ? targetX - (r.x + r.w) : 0;
 	const dyEdge = targetY < r.y ? r.y - targetY : targetY > r.y + r.h ? targetY - (r.y + r.h) : 0;
 	const dyCenter = Math.abs(targetY - rcy);
 	const dxCenter = Math.abs(targetX - rcx);
-	return dyEdge * 5.0 + dyCenter * 0.35 + dxCenter * 0.55;
+	return dyEdge * 4.5 + dxEdge * 2.5 + dyCenter * 0.25 + dxCenter * 0.25;
 }
 
 /**
@@ -553,7 +553,7 @@ export function computeMagneticResize(
 	maxWidthPx: number,
 	currentSpan?: number
 ): MagneticResizeResult {
-	const spans = allowedSpans.length > 0 ? allowedSpans : [1, 2, 4, 8];
+	const spans = allowedSpans.length > 0 ? allowedSpans : [1, 2, 3, 4, 5, 6, 7, 8];
 	const minW = spanToWidth(spans[0]);
 	const maxW = Math.min(maxWidthPx, spanToWidth(spans[spans.length - 1]));
 
@@ -590,7 +590,8 @@ export function computeMagneticResize(
 	) {
 		const curW = spanToWidth(currentSpan);
 		const midpoint = (curW + bestSnapW) * 0.5;
-		const hysteresisPx = 8;
+		const step = Math.abs(bestSnapW - curW);
+		const hysteresisPx = Math.min(5, step * 0.1);
 		if (
 			(bestSnapW > curW && clampedForSnap < midpoint + hysteresisPx) ||
 			(bestSnapW < curW && clampedForSnap > midpoint - hysteresisPx)
@@ -600,11 +601,11 @@ export function computeMagneticResize(
 		}
 	}
 
-	// Fluid direct follow with gentle magnetic gravity near snap points (never feels stuck!)
+	// Fluid direct follow with subtle detent gravity (tracks cursor crisply without sluggish lag)
 	const delta = elasticW - bestSnapW;
 	const sign = delta < 0 ? -1 : 1;
 	const mag = Math.abs(delta);
-	const fluidPull = sign * Math.min(mag, Math.pow(mag, 0.9) * 0.84);
+	const fluidPull = sign * Math.min(mag, mag * 0.92);
 	const displayWidthPx = Math.max(minW - 6, Math.min(maxWidthPx, bestSnapW + fluidPull));
 
 	return { displayWidthPx, snappedSpan: bestSpan, snapWidthPx: bestSnapW };
@@ -628,7 +629,7 @@ export function computeMagneticResize2D(
 	options: MagneticResize2DOptions
 ): MagneticResize2DResult {
 	const xSpans = ensureSortedAscending(
-		options.allowedSpans.length > 0 ? options.allowedSpans : [1, 2, 4, 8]
+		options.allowedSpans.length > 0 ? options.allowedSpans : [1, 2, 3, 4, 5, 6, 7, 8]
 	);
 	const ySpans = ensureSortedAscending(
 		options.allowedRowSpans.length > 0 ? options.allowedRowSpans : [1]

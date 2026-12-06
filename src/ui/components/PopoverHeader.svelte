@@ -6,7 +6,7 @@
 	 * - Title renders with `accessible-role="heading"` and `aria-level={2}` for screen readers.
 	 */
 	import type { Snippet } from 'svelte';
-	import MatIcon from './MatIcon.svelte';
+	import MatIcon from './Icon.svelte';
 
 	let {
 		title,

@@ -392,7 +392,7 @@ export async function resolveModuleGraph(
 		// Priority A: Enabled user-configured modules declaring this capability
 		for (const [modId, entry] of Object.entries(config.modules)) {
 			if (!entry?.enabled) continue;
-			const knownProvides = loader.getBuiltinProvides(modId);
+			const knownProvides = loader.getProvides(modId);
 			if (knownProvides.includes(cap) || entry.from) {
 				const matched = await tryCandidate(modId, entry.from);
 				if (matched) return matched;

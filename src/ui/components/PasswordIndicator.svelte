@@ -1,13 +1,13 @@
 <script lang="ts">
 	/**
-	 * Accessible Material 3 Expressive Password Shapes (`src/ui/PasswordShapes.svelte`).
+	 * Accessible Material 3 Expressive Password Shapes (`src/ui/PasswordIndicator.svelte`).
 	 *
 	 * - Uses ESM `import Cairo from 'cairo'` and `isReducedMotion()` from `#gtk`.
 	 * - Theme-adaptive accent colors sampled from GTK4 widget styles (zero service coupling!).
 	 * - Exposes `aria-label` and `aria-valuenow` reflecting entered character count.
 	 */
 	import Cairo from 'cairo';
-	import { createWidgetAnimator, isReducedMotion, scaleSpringDt, setup } from '#gtk';
+	import { createWidgetAnimator, desktopStyle, isReducedMotion, scaleSpringDt, setup } from '#gtk';
 	import { sampleWidgetPalette, type Rgb01 } from '../lib/cairo-colors.ts';
 
 	let {
@@ -160,13 +160,20 @@
 		const startIdx = Math.max(0, safeCount - maxVisible);
 		const cy = height / 2;
 
+		const corner = desktopStyle.getToken<string>('shape.corner', 'rounded');
+		const indicatorForm = desktopStyle.getToken<string>('indicator.form', 'continuous');
+		const motionFeel = desktopStyle.getToken<string>('motion.feel', 'smooth');
+		const useExpressiveShapes =
+			indicatorForm === 'expressive' || indicatorForm === 'wavy';
+		const useSharpSquares = corner === 'sharp' || corner === 'crisp';
+
 		for (let i = startIdx; i < safeCount; i++) {
 			const visPos = i - startIdx;
 			const cx = padLeft + visPos * step + radius;
-			const sc = isReducedMotion() ? 1 : Math.max(0.15, scales[i] ?? 1);
+			const sc = isReducedMotion() || motionFeel === 'instant' ? 1 : Math.max(0.15, scales[i] ?? 1);
 			const kind = i % 6;
 
-			const mix = (i % 3) * 0.18;
+			const mix = useSharpSquares ? 0 : (i % 3) * 0.18;
 			const crR = r1 * (1 - mix) + Math.min(1, r2 * 1.18) * mix;
 			const crG = g1 * (1 - mix) + Math.min(1, g2 * 1.18) * mix;
 			const crB = b1 * (1 - mix) + Math.min(1, b2 * 1.18) * mix;
@@ -183,12 +190,20 @@
 				cr.setSourceRGBA(crR, crG, crB, 0.96);
 			}
 
-			if (kind === 0) drawClover(cr, radius);
-			else if (kind === 1) drawSoftDiamond(cr, radius);
-			else if (kind === 2) drawPill(cr, radius);
-			else if (kind === 3) drawSparkle(cr, radius);
-			else if (kind === 4) drawRoundedTri(cr, radius);
-			else drawSoftHex(cr, radius);
+			if (useSharpSquares) {
+				const sz = radius * 1.5;
+				cr.rectangle(-sz / 2, -sz / 2, sz, sz);
+				cr.fill();
+			} else if (useExpressiveShapes) {
+				if (kind === 0) drawClover(cr, radius);
+				else if (kind === 1) drawSoftDiamond(cr, radius);
+				else if (kind === 2) drawPill(cr, radius);
+				else if (kind === 3) drawSparkle(cr, radius);
+				else if (kind === 4) drawRoundedTri(cr, radius);
+				else drawSoftHex(cr, radius);
+			} else {
+				drawPill(cr, radius);
+			}
 
 			cr.restore();
 		}
@@ -220,6 +235,7 @@
 		}
 		void visible;
 		void accentRgb;
+		void desktopStyle.themeRevision;
 		area?.queue_draw?.();
 	});
 </script>

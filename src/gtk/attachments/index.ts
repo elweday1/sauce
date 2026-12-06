@@ -8,6 +8,7 @@
 
 import { untrack } from 'svelte';
 import { getGI } from '../runtime/gi.js';
+import { desktopStyle } from '../reactivity/desktop.js';
 import { connectManaged, SignalScope } from '../runtime/signal-scope.js';
 import { toKebabCase, toSnakeCase } from '../renderer/properties.js';
 import type { GtkElementNode } from '../renderer/nodes.js';
@@ -71,7 +72,7 @@ export function controller(ctrl: any): GtkAttachment {
 export function shortcut(
 	triggerString: string,
 	callback: (widget: GtkWidgetLike) => boolean | void,
-	options?: { scope?: 'local' | 'managed' | 'global' }
+	options?: { scope?: 'local' | 'managed' | 'global'; phase?: 'capture' | 'bubble' | 'target' }
 ): GtkAttachment {
 	return (node: GtkElementNode) => {
 		const Gtk = getGI('Gtk', '4.0');
@@ -79,10 +80,20 @@ export function shortcut(
 		if (!Gtk?.ShortcutController || !widget?.add_controller) return;
 
 		const ctrl = new Gtk.ShortcutController();
-		if (options?.scope && Gtk.ShortcutScope) {
-			const scopeKey = options.scope.toUpperCase();
+		const isEscape = triggerString === 'Escape';
+		const resolvedScope = options?.scope ?? (isEscape ? 'managed' : undefined);
+		const resolvedPhase = options?.phase ?? (isEscape ? 'capture' : undefined);
+
+		if (resolvedScope && Gtk.ShortcutScope) {
+			const scopeKey = resolvedScope.toUpperCase();
 			if (scopeKey in Gtk.ShortcutScope) {
 				ctrl.set_scope(Gtk.ShortcutScope[scopeKey]);
+			}
+		}
+		if (resolvedPhase && Gtk.PropagationPhase) {
+			const phaseKey = resolvedPhase.toUpperCase();
+			if (phaseKey in Gtk.PropagationPhase) {
+				ctrl.set_propagation_phase?.(Gtk.PropagationPhase[phaseKey]);
 			}
 		}
 
@@ -277,12 +288,22 @@ export function blurTarget(
 	return (node: GtkElementNode) => {
 		const widget: any = node?.widget ?? node;
 		if (!widget?.add_css_class) return;
+		void desktopStyle.themeRevision;
+		const blurEnabled = desktopStyle.getToken<boolean>('material.blur.enabled', true);
 		const rClass = radius !== undefined ? `blur-r-${radius}` : null;
-		widget.add_css_class('blur-target');
-		if (rClass) widget.add_css_class(rClass);
+		if (blurEnabled) {
+			widget.remove_css_class?.('no-blur');
+			widget.add_css_class('blur-target');
+			if (rClass) widget.add_css_class(rClass);
+		} else {
+			widget.remove_css_class?.('blur-target');
+			if (rClass) widget.remove_css_class?.(rClass);
+			widget.add_css_class?.('no-blur');
+		}
 		return () => {
 			try {
 				widget.remove_css_class?.('blur-target');
+				widget.remove_css_class?.('no-blur');
 				if (rClass) widget.remove_css_class?.(rClass);
 			} catch {
 				// ignore

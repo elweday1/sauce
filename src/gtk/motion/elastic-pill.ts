@@ -7,6 +7,7 @@
  */
 
 import { getGI } from '../runtime/gi.js';
+import { desktopStyle } from '../reactivity/desktop.js';
 import type { GtkElementNode } from '../renderer/nodes.js';
 import {
 	getRefreshRateDt,
@@ -38,6 +39,20 @@ const FAST_EDGE: SpringPhysics = {
 const SLOW_EDGE: SpringPhysics = {
 	stiffness: 175,
 	damping: 20,
+	posEps: 0.002,
+	velEps: 0.01
+};
+
+const SNAPPY_EDGE: SpringPhysics = {
+	stiffness: 560,
+	damping: 40,
+	posEps: 0.002,
+	velEps: 0.01
+};
+
+const SMOOTH_EDGE: SpringPhysics = {
+	stiffness: 320,
+	damping: 29,
 	posEps: 0.002,
 	velEps: 0.01
 };
@@ -133,7 +148,8 @@ function getElasticPillWidgetClass(): any {
 					return;
 				}
 
-				if (!this._initialized || isReducedMotion()) {
+				const motionFeel = desktopStyle.getToken<string>('motion.feel', 'bouncy');
+				if (!this._initialized || isReducedMotion() || motionFeel === 'instant') {
 					this._initialized = true;
 					this._activeIdx = safeIdx;
 					this._left.value = safeIdx;
@@ -156,7 +172,13 @@ function getElasticPillWidgetClass(): any {
 				this._leftTarget = safeIdx;
 				this._rightTarget = safeIdx + 1;
 
-				if (goingRight) {
+				if (motionFeel === 'snappy') {
+					this._leftPhys = SNAPPY_EDGE;
+					this._rightPhys = SNAPPY_EDGE;
+				} else if (motionFeel === 'smooth') {
+					this._leftPhys = SMOOTH_EDGE;
+					this._rightPhys = SMOOTH_EDGE;
+				} else if (goingRight) {
 					this._rightPhys = FAST_EDGE;
 					this._leftPhys = SLOW_EDGE;
 				} else {
@@ -224,10 +246,19 @@ function getElasticPillWidgetClass(): any {
 				const slotW = (aw - totalGap) / this._count;
 				if (slotW <= 2) return;
 
+				const motionFeel = desktopStyle.getToken<string>('motion.feel', 'bouncy');
+				const corner = desktopStyle.getToken<string>('shape.corner', 'rounded');
+				const shapeRadius = desktopStyle.getToken<number>('shape.radius', 12);
+				const activeEmphasis = desktopStyle.getToken<string>('emphasis.active', 'fill');
+				const glowAmt = desktopStyle.getToken<number>('material.glow', 0.25);
+				const sheenAmt = desktopStyle.getToken<number>('material.sheen', 0.2);
+				const strokeW = desktopStyle.getToken<number>('stroke.width', 1);
+
 				const l = Math.min(this._left.value, this._right.value - 0.35);
 				const r = Math.max(this._right.value, l + 0.35);
 				const stretch = Math.max(0, r - l - 1.0);
-				const squash = Math.min(stretch * 2.2, Math.max(0, ah * 0.16));
+				const squashScale = motionFeel === 'bouncy' ? 1.0 : motionFeel === 'smooth' ? 0.35 : 0;
+				const squash = Math.min(stretch * 2.2 * squashScale, Math.max(0, ah * 0.16));
 
 				const x = l * (slotW + gap);
 				const rightX = (r - 1) * (slotW + gap) + slotW;
@@ -235,12 +266,13 @@ function getElasticPillWidgetClass(): any {
 				const py = squash * 0.5;
 				const ph = Math.max(8, ah - squash);
 				const rad =
-					this._radiusOverride > 0
-						? Math.min(this._radiusOverride, pw * 0.5, ph * 0.5)
-						: Math.min(ph * 0.5, pw * 0.5);
-
-				this._rect.init(x, py, pw, ph);
-				this._rr.init_from_rect(this._rect, rad);
+					corner === 'sharp'
+						? 0
+						: corner === 'crisp'
+							? Math.min(Math.max(0, shapeRadius), 4, pw * 0.5, ph * 0.5)
+							: this._radiusOverride > 0
+								? Math.min(this._radiusOverride, pw * 0.5, ph * 0.5)
+								: Math.min(ph * 0.5, pw * 0.5);
 
 				/* Theme-aware accent color from CSS `color` on `.shell-elastic-pill-gpu` */
 				let ar = 0.38;
@@ -274,20 +306,63 @@ function getElasticPillWidgetClass(): any {
 					this._gradStops[1].color = this._botCol;
 				}
 
-				snapshot.append_outset_shadow(this._rr, this._glowCol, 0, 1, 0, 3);
+				if (activeEmphasis === 'underline') {
+					const barH = Math.max(2, Math.min(3, strokeW + 1.2));
+					this._rect.init(x, ah - barH, pw, barH);
+					snapshot.append_color(this._topCol, this._rect);
+					return;
+				}
+
+				if (activeEmphasis === 'left-bar') {
+					const barW = Math.max(2.5, Math.min(4, strokeW + 1.5));
+					this._rect.init(x, py, pw, ph);
+					this._rr.init_from_rect(this._rect, rad);
+					snapshot.push_rounded_clip(this._rr);
+					snapshot.append_color(new Gdk.RGBA({ red: ar, green: ag, blue: ab, alpha: 0.14 }), this._rect);
+					snapshot.pop();
+					this._rect.init(x, py + 3, barW, Math.max(4, ph - 6));
+					snapshot.append_color(this._topCol, this._rect);
+					return;
+				}
+
+				if (activeEmphasis === 'border') {
+					this._rect.init(x, py, pw, ph);
+					this._rr.init_from_rect(this._rect, rad);
+					snapshot.push_rounded_clip(this._rr);
+					snapshot.append_color(new Gdk.RGBA({ red: ar, green: ag, blue: ab, alpha: 0.16 }), this._rect);
+					snapshot.pop();
+					if (Gsk.PathBuilder && Gsk.Stroke) {
+						const pb = new Gsk.PathBuilder();
+						pb.add_rounded_rect(this._rr);
+						snapshot.append_stroke(pb.to_path(), new Gsk.Stroke(Math.max(1.5, strokeW)), this._topCol);
+					}
+					return;
+				}
+
+				this._rect.init(x, py, pw, ph);
+				this._rr.init_from_rect(this._rect, rad);
+
+				if (glowAmt > 0.05 && activeEmphasis === 'fill') {
+					this._glowCol.alpha = Math.min(0.32, glowAmt * 0.55);
+					snapshot.append_outset_shadow(this._rr, this._glowCol, 0, 1, 0, 3);
+				}
 
 				snapshot.push_rounded_clip(this._rr);
-				this._p0.init(x, py);
-				this._p1.init(x, py + ph);
-				snapshot.append_linear_gradient(this._rect, this._p0, this._p1, this._gradStops);
-
-				/* Subtle top inner specular sheen */
-				this._sheenRect.init(x, py, pw, Math.max(1, ph * 0.5));
-				this._sp1.init(x, py + ph * 0.5);
-				snapshot.append_linear_gradient(this._sheenRect, this._p0, this._sp1, this._sheenStops);
+				if (activeEmphasis === 'tonal') {
+					snapshot.append_color(this._topCol, this._rect);
+				} else {
+					this._p0.init(x, py);
+					this._p1.init(x, py + ph);
+					snapshot.append_linear_gradient(this._rect, this._p0, this._p1, this._gradStops);
+					if (sheenAmt > 0.05) {
+						this._sheenRect.init(x, py, pw, Math.max(1, ph * 0.5));
+						this._sp1.init(x, py + ph * 0.5);
+						snapshot.append_linear_gradient(this._sheenRect, this._p0, this._sp1, this._sheenStops);
+					}
+				}
 				snapshot.pop();
 
-				if (Gsk.PathBuilder && this._stroke) {
+				if (Gsk.PathBuilder && this._stroke && sheenAmt > 0.05 && activeEmphasis === 'fill') {
 					const pb = new Gsk.PathBuilder();
 					pb.add_rounded_rect(this._rr);
 					snapshot.append_stroke(pb.to_path(), this._stroke, this._borderCol);
@@ -329,6 +404,7 @@ export function elasticTabIndicator(
 			}
 		}
 
+		void desktopStyle.themeRevision;
 		const idx = options.getIndex();
 		const count = options.getCount();
 		indicator.configure(idx, count, options.gap ?? 3, options.radius ?? 0);

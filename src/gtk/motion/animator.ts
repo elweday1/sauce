@@ -188,9 +188,15 @@ export function createWidgetAnimator(
 				: Math.min(maxDt, Math.max(0.001, (nowUs - lastUs) / 1_000_000));
 		lastUs = nowUs;
 
-		const keepGoing = step(dt, nowUs / 1_000_000, w);
-		if (autoDraw) w.queue_draw?.();
-		return keepGoing;
+		try {
+			const keepGoing = Boolean(step(dt, nowUs / 1_000_000, w));
+			if (autoDraw) w.queue_draw?.();
+			return keepGoing;
+		} catch (err) {
+			console.error('[motion/animator] Tick callback error (stopping animator):', err);
+			stop();
+			return false;
+		}
 	}
 
 	function startLoop() {

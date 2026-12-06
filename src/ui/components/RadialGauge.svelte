@@ -10,7 +10,7 @@
 	 * - Sleeps at 0.0% CPU once settled.
 	 */
 	import Cairo from 'cairo';
-	import { getGI, isReducedMotion, setup, SignalScope } from '#gtk';
+	import { desktopStyle, getGI, isReducedMotion, setup, SignalScope } from '#gtk';
 	import { sampleWidgetPalette, type Rgb01 } from '../lib/cairo-colors.ts';
 
 	let {
@@ -63,14 +63,21 @@
 		cr.stroke();
 		cr.restore();
 
+		const shapeCap = desktopStyle.getToken<string>('shape.cap', 'round');
+		const glowAmt = desktopStyle.getToken<number>('material.glow', 0.25);
+		const monoFont = desktopStyle.getToken<string>('typography.mono', 'Adwaita Mono');
+		const cairoCap = shapeCap === 'butt' ? 0 : shapeCap === 'square' ? 2 : 1;
+
 		// Active arc + subtle outer glow
 		if (clamped > 0.5) {
 			cr.save();
-			cr.setLineCap(1); // ROUND
-			cr.arc(cx, cy, rad, startAngle, endAngle);
-			cr.setSourceRGBA(ar, ag, ab, pal.highContrast ? 0.34 : 0.22);
-			cr.setLineWidth(stroke + 5);
-			cr.stroke();
+			cr.setLineCap(cairoCap);
+			if (glowAmt > 0.05) {
+				cr.arc(cx, cy, rad, startAngle, endAngle);
+				cr.setSourceRGBA(ar, ag, ab, pal.highContrast ? 0.34 : Math.min(0.28, glowAmt * 0.75));
+				cr.setLineWidth(stroke + 5);
+				cr.stroke();
+			}
 
 			cr.arc(cx, cy, rad, startAngle, endAngle);
 			try {
@@ -84,23 +91,25 @@
 			cr.setLineWidth(stroke);
 			cr.stroke();
 
-			// Crisp tip highlight (dark dot against bright yellow tip in high-contrast mode)
-			const tx = cx + Math.cos(endAngle) * rad;
-			const ty = cy + Math.sin(endAngle) * rad;
-			cr.newSubPath();
-			cr.arc(tx, ty, stroke * 0.34, 0, Math.PI * 2);
-			if (pal.highContrast) {
-				cr.setSourceRGBA(0, 0, 0, 0.95);
-			} else {
-				cr.setSourceRGBA(pal.isLight ? 1 : fgR, pal.isLight ? 1 : fgG, pal.isLight ? 1 : fgB, 0.9);
+			// Crisp tip highlight (only when rounded cap)
+			if (cairoCap === 1) {
+				const tx = cx + Math.cos(endAngle) * rad;
+				const ty = cy + Math.sin(endAngle) * rad;
+				cr.newSubPath();
+				cr.arc(tx, ty, stroke * 0.34, 0, Math.PI * 2);
+				if (pal.highContrast) {
+					cr.setSourceRGBA(0, 0, 0, 0.95);
+				} else {
+					cr.setSourceRGBA(pal.isLight ? 1 : fgR, pal.isLight ? 1 : fgG, pal.isLight ? 1 : fgB, 0.9);
+				}
+				cr.fill();
 			}
-			cr.fill();
 			cr.restore();
 		}
 
 		// Centered value text
 		cr.save();
-		cr.selectFontFace('Adwaita Mono', 0, 1);
+		cr.selectFontFace(monoFont, 0, 1);
 		const mainText = `${Math.round(clamped)}%`;
 		const fontSize = size * 0.22;
 		cr.setFontSize(fontSize);
@@ -110,7 +119,7 @@
 		cr.showText(mainText);
 
 		if (label) {
-			cr.selectFontFace('Adwaita Mono', 0, 0);
+			cr.selectFontFace(monoFont, 0, 0);
 			cr.setFontSize(size * 0.135);
 			const lext = cr.textExtents(label);
 			cr.setSourceRGBA(fgR, fgG, fgB, pal.highContrast ? 0.94 : 0.76);
@@ -202,6 +211,7 @@
 		const tk = triggerKey;
 		void clampedValue;
 		void color;
+		void desktopStyle.themeRevision;
 		if (tk !== lastTrigger) {
 			lastTrigger = tk;
 			if (!isReducedMotion()) {

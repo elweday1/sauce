@@ -10,11 +10,46 @@
  */
 
 import type { HostHookEntry } from './config.ts';
-import { getHostGI, getNodeBuiltin } from './env.ts';
+import { getHostGI, getNodeBuiltin, getUserConfigDir } from './env.ts';
 import type { ShellHost } from './index.ts';
+import type { EventHandle } from './types.ts';
+
+export interface SauceHookApi {
+	emit(topic: string, data?: Record<string, unknown>): EventHandle<any>;
+	request<T = unknown>(
+		topic: string,
+		data?: Record<string, unknown>,
+		timeoutMs?: number
+	): Promise<T>;
+	call(target: string, method: string, ...args: unknown[]): Promise<unknown>;
+	exec(
+		argv: string[],
+		opts?: { timeoutMs?: number; env?: Record<string, string> }
+	): Promise<HookExecutionResult>;
+	log(...args: unknown[]): void;
+}
+
+export interface SauceJsHookDefinition {
+	readonly name?: string;
+	readonly on: string | readonly string[];
+	readonly debounce?: number;
+	readonly run: (payload: any, sauce: SauceHookApi) => void | Promise<void>;
+	readonly dispose?: () => void;
+}
+
+export interface LoadedJsHookInfo {
+	readonly file: string;
+	readonly name: string;
+	readonly events: readonly string[];
+	readonly debounceMs?: number;
+}
 
 export interface HostHooksRunnerOptions {
 	host: ShellHost;
+	/** Directory containing user runtime `.mjs` hooks (defaults to `~/.config/sauce/hooks`). */
+	hooksDir?: string;
+	/** Watch `hooksDir` for live hot-reload via `Gio.FileMonitor` (default `true`). */
+	watchHooksDir?: boolean;
 	maxConcurrency?: number;
 	defaultTimeoutMs?: number;
 	executor?: HookCommandExecutor;
@@ -295,9 +330,11 @@ function createDefaultExecutor(
 	};
 }
 
-/** Opaque Layer-1 event hooks runner bound to `host.config.hooks`. */
+/** Opaque Layer-1 event hooks runner bound to `host.config.hooks` and `~/.config/sauce/hooks/*.mjs`. */
 export class HostHooksRunner {
 	private readonly host: ShellHost;
+	private readonly hooksDir: string;
+	private readonly watchHooksDir: boolean;
 	private readonly maxConcurrency: number;
 	private readonly defaultTimeoutMs: number;
 	private readonly onWarn: (msg: string) => void;
@@ -306,6 +343,12 @@ export class HostHooksRunner {
 
 	private hooksMap: Record<string, HostHookEntry[]> = {};
 	private readonly eventUnsubs = new Map<string, () => void>();
+	private readonly jsHookUnsubs: Array<() => void> = [];
+	private readonly jsHookDisposers: Array<() => void> = [];
+	private loadedJsHooks: LoadedJsHookInfo[] = [];
+	private hooksMonitorCleanup: (() => void) | null = null;
+	private jsReloadTimer: TimerHandle | null = null;
+	private jsReloadSeq = 0;
 	private readonly unsubs: Array<() => void> = [];
 	private readonly debounceTimers = new Map<string, TimerHandle>();
 	private readonly activeProcs = new Set<ActiveHookProcess>();
@@ -316,6 +359,9 @@ export class HostHooksRunner {
 
 	constructor(options: HostHooksRunnerOptions) {
 		this.host = options.host;
+		this.hooksDir =
+			options.hooksDir ?? `${getUserConfigDir().replace(/\/+$/, '')}/sauce/hooks`;
+		this.watchHooksDir = options.watchHooksDir !== false;
 		this.maxConcurrency = Math.max(1, options.maxConcurrency ?? DEFAULT_MAX_CONCURRENCY);
 		this.defaultTimeoutMs = Math.max(0, options.defaultTimeoutMs ?? DEFAULT_TIMEOUT_MS);
 		this.onWarn = options.onWarn ?? ((msg) => console.warn(`[shell-hooks] ${msg}`));
@@ -333,12 +379,21 @@ export class HostHooksRunner {
 			})
 		);
 		this.registerIpc();
+		void this.reloadJsHooks();
+		if (this.watchHooksDir) {
+			this.startHooksDirWatcher();
+		}
 	}
 
 	dispose(): void {
 		if (this.disposed) return;
 		this.disposed = true;
 		this.started = false;
+		this.jsReloadTimer?.cancel();
+		this.jsReloadTimer = null;
+		this.hooksMonitorCleanup?.();
+		this.hooksMonitorCleanup = null;
+		this.clearJsHooks();
 		for (const unsub of this.unsubs) unsub();
 		this.unsubs.length = 0;
 		for (const off of this.eventUnsubs.values()) off();
@@ -348,6 +403,223 @@ export class HostHooksRunner {
 		this.pendingQueue.length = 0;
 		for (const proc of [...this.activeProcs]) proc.kill();
 		this.activeProcs.clear();
+	}
+
+	listJsHooks(): readonly LoadedJsHookInfo[] {
+		return this.loadedJsHooks;
+	}
+
+	private clearJsHooks(): void {
+		for (const off of this.jsHookUnsubs) {
+			try {
+				off();
+			} catch {
+				// ignore
+			}
+		}
+		this.jsHookUnsubs.length = 0;
+		for (const disposeFn of this.jsHookDisposers) {
+			try {
+				disposeFn();
+			} catch (err) {
+				this.onError('JS hook dispose error', err);
+			}
+		}
+		this.jsHookDisposers.length = 0;
+		this.loadedJsHooks = [];
+	}
+
+	private createHookApi(hookLabel: string): SauceHookApi {
+		return {
+			emit: (topic, data) => {
+				const clean = String(topic ?? '').trim();
+				if (!clean) throw new Error('sauce.emit requires a non-empty topic');
+				const payload =
+					data && typeof data === 'object'
+						? { source: `hook:${hookLabel}`, ...data }
+						: { source: `hook:${hookLabel}` };
+				return this.host.emit(clean, payload);
+			},
+			request: async <T = unknown>(
+				topic: string,
+				data?: Record<string, unknown>,
+				timeoutMs = 60_000
+			): Promise<T> => {
+				const clean = String(topic ?? '').trim();
+				if (!clean) throw new Error('sauce.request requires a non-empty topic');
+				const payload =
+					data && typeof data === 'object'
+						? { source: `hook:${hookLabel}`, ...data }
+						: { source: `hook:${hookLabel}` };
+				return await this.host.request<T>(clean, payload, timeoutMs);
+			},
+			call: async (target, method, ...args) => {
+				const res = await this.host.ipc.dispatch({ target, method, args });
+				if (!res.ok) throw new Error(res.error ?? `IPC call ${target}.${method} failed`);
+				return res.result;
+			},
+			exec: (argv, opts) => {
+				const timeoutMs = opts?.timeoutMs ?? this.defaultTimeoutMs;
+				return this.executor(argv, opts?.env ?? {}, timeoutMs);
+			},
+			log: (...args) => {
+				console.log(`[sauce-hook:${hookLabel}]`, ...args);
+			}
+		};
+	}
+
+	private scanJsHooksInDir(dirPath: string): Array<{ name: string; fullPath: string; mtime: number }> {
+		const out: Array<{ name: string; fullPath: string; mtime: number }> = [];
+		const Gio = getHostGI('Gio', '2.0');
+		if (Gio?.File?.new_for_path) {
+			try {
+				const dir = Gio.File.new_for_path(dirPath);
+				if (!dir.query_exists(null)) return out;
+				const iter = dir.enumerate_children(
+					'standard::name,standard::type,time::modified',
+					Gio.FileQueryInfoFlags?.NONE ?? 0,
+					null
+				);
+				let info: any;
+				while ((info = iter.next_file(null)) !== null) {
+					const name = String(info.get_name?.() ?? '');
+					if (!name.endsWith('.mjs')) continue;
+					const fullPath = `${dirPath}/${name}`;
+					const mtime = Number(info.get_attribute_uint64?.('time::modified') ?? Date.now());
+					out.push({ name, fullPath, mtime });
+				}
+				iter.close?.(null);
+			} catch {
+				// Directory unreadable or absent
+			}
+			return out;
+		}
+
+		const fsMod = getNodeBuiltin('fs') as typeof import('node:fs') | null;
+		if (fsMod) {
+			try {
+				if (!fsMod.existsSync(dirPath)) return out;
+				for (const entry of fsMod.readdirSync(dirPath)) {
+					if (!entry.endsWith('.mjs')) continue;
+					const fullPath = `${dirPath}/${entry}`;
+					const st = fsMod.statSync(fullPath);
+					if (!st.isFile()) continue;
+					out.push({ name: entry, fullPath, mtime: Math.trunc(st.mtimeMs) });
+				}
+			} catch {
+				// Ignore
+			}
+		}
+		return out;
+	}
+
+	private discoverJsHookFiles(): Array<{ name: string; fullPath: string; mtime: number }> {
+		return this.scanJsHooksInDir(this.hooksDir).sort((a, b) => a.name.localeCompare(b.name));
+	}
+
+	async reloadJsHooks(): Promise<LoadedJsHookInfo[]> {
+		const seq = ++this.jsReloadSeq;
+		this.clearJsHooks();
+		if (this.disposed) return [];
+
+		const files = this.discoverJsHookFiles();
+		const loaded: LoadedJsHookInfo[] = [];
+
+		for (const file of files) {
+			if (this.disposed || seq !== this.jsReloadSeq) return [];
+			try {
+				const url = `file://${encodeURI(file.fullPath)}?t=${file.mtime}_${seq}`;
+				const mod = (await import(url)) as { default?: unknown };
+				if (this.disposed || seq !== this.jsReloadSeq) return [];
+
+				const raw = mod?.default;
+				const defs = (Array.isArray(raw) ? raw : raw ? [raw] : []) as SauceJsHookDefinition[];
+				defs.forEach((def, idx) => {
+					if (!def || typeof def.run !== 'function') return;
+					const events = (Array.isArray(def.on) ? def.on : [def.on])
+						.map((e) => String(e ?? '').trim())
+						.filter(Boolean);
+					if (events.length === 0) return;
+
+					const label = def.name?.trim() || file.name.replace(/\.mjs$/, '');
+					const api = this.createHookApi(label);
+					const debounceMs =
+						typeof def.debounce === 'number' && Number.isFinite(def.debounce) && def.debounce > 0
+							? def.debounce
+							: 0;
+
+					for (const ev of events) {
+						const key = `js:${file.name}#${idx}:${ev}`;
+						const invoke = (payload: unknown) => {
+							if (this.disposed) return;
+							void Promise.resolve()
+								.then(() => def.run(payload, api))
+								.catch((err) => {
+									this.onError(`JS hook "${label}" (${file.name}) failed on "${ev}"`, err);
+								});
+						};
+						const off = this.host.on(ev, (payload) => {
+							if (debounceMs > 0) {
+								this.debounceTimers.get(key)?.cancel();
+								const timer = scheduleTimer(debounceMs, () => {
+									this.debounceTimers.delete(key);
+									invoke(payload);
+								});
+								this.debounceTimers.set(key, timer);
+							} else {
+								invoke(payload);
+							}
+						});
+						this.jsHookUnsubs.push(off);
+					}
+
+					if (typeof def.dispose === 'function') {
+						this.jsHookDisposers.push(def.dispose);
+					}
+					loaded.push({
+						file: file.name,
+						name: label,
+						events,
+						...(debounceMs > 0 ? { debounceMs } : {})
+					});
+				});
+			} catch (err) {
+				this.onError(`Failed loading JS hook "${file.name}"`, err);
+			}
+		}
+
+		this.loadedJsHooks = loaded;
+		return loaded;
+	}
+
+	private startHooksDirWatcher(): void {
+		const Gio = getHostGI('Gio', '2.0');
+		if (!Gio?.File?.new_for_path) return;
+		try {
+			const dir = Gio.File.new_for_path(this.hooksDir);
+			if (!dir.query_exists(null)) return;
+			const monitor = dir.monitor_directory(Gio.FileMonitorFlags?.NONE ?? 0, null);
+			const sigId = monitor.connect('changed', (_m: any, file: any) => {
+				if (this.disposed) return;
+				const name = String(file?.get_basename?.() ?? '');
+				if (name && !name.endsWith('.mjs')) return;
+				this.jsReloadTimer?.cancel();
+				this.jsReloadTimer = scheduleTimer(250, () => {
+					this.jsReloadTimer = null;
+					void this.reloadJsHooks();
+				});
+			});
+			this.hooksMonitorCleanup = () => {
+				try {
+					monitor.disconnect?.(sigId);
+					monitor.cancel?.();
+				} catch {
+					// ignore
+				}
+			};
+		} catch {
+			// FileMonitor unavailable
+		}
 	}
 
 	list(): Record<string, { commands: string[][]; timeoutMs?: number; debounceMs?: number }[]> {
@@ -491,7 +763,15 @@ export class HostHooksRunner {
 
 	private registerIpc(): void {
 		const disposeIpc = this.host.ipc.registerTarget('hooks', {
-			list: () => this.list(),
+			list: () => ({
+				config: this.list(),
+				js: this.listJsHooks(),
+				hooksDir: this.hooksDir
+			}),
+			reload: async () => {
+				const loaded = await this.reloadJsHooks();
+				return { ok: true, count: loaded.length, hooks: loaded };
+			},
 			emit: (eventName?: string, rawPayload?: string) => {
 				const clean = (eventName ?? '').trim();
 				if (!clean) {

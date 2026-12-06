@@ -24,11 +24,13 @@ const ALLOWED_TOP_KEYS = new Set([
 	'$schema',
 	'id',
 	'apiVersion',
+	'kind',
 	'meta',
 	'provides',
 	'priority',
 	'requires',
 	'optional',
+	'process',
 	'build'
 ]);
 const ALLOWED_DEP_KEYS = new Set(['capabilities', 'binaries', 'dbus']);
@@ -270,6 +272,18 @@ export async function loadManifestFile(manifestPath, rootDir = ROOT) {
 
 	const behaviorFileAbs = findModuleBehaviorFile(dir);
 
+	const processSpec =
+		parsed.process && typeof parsed.process === 'object' && !Array.isArray(parsed.process)
+			? {
+					...(parsed.process.isolation === 'isolated' || parsed.process.isolation === 'shared'
+						? { isolation: parsed.process.isolation }
+						: {}),
+					...(parsed.process.onFault === 'quarantine' || parsed.process.onFault === 'protect'
+						? { onFault: parsed.process.onFault }
+						: {})
+				}
+			: undefined;
+
 	/** Clean serializable `ModuleManifest` embedded into the virtual `#modules/catalog`. */
 	const runtimeManifest = {
 		id,
@@ -279,6 +293,7 @@ export async function loadManifestFile(manifestPath, rootDir = ROOT) {
 		...(priority !== undefined ? { priority } : {}),
 		...(requires ? { requires } : {}),
 		...(optional ? { optional } : {}),
+		...(processSpec && Object.keys(processSpec).length > 0 ? { process: processSpec } : {}),
 		...(setup ? { build: { setup: { script: setup.script, needsRoot: setup.needsRoot, actions: setup.actions, description: setup.description } } } : {})
 	};
 

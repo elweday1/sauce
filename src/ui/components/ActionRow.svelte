@@ -9,7 +9,7 @@
 	import type { Snippet } from 'svelte';
 	import ContextMenu from './ContextMenu.svelte';
 	import { contextMenuTrigger } from '../lib/context-menu-trigger.ts';
-	import MatIcon from './MatIcon.svelte';
+	import MatIcon from './Icon.svelte';
 	import type { ContextMenuApi, ContextMenuItem } from '../lib/types.ts';
 
 	let {

@@ -1310,7 +1310,7 @@ export function createSortableGrid<TId extends string = string>(
 				const allowX = axis === 'x' || axis === 'xy';
 				const allowY = axis === 'y' || axis === 'xy';
 
-				const verticalAbortLimit = Math.max(120, rowHeight * 2.5);
+				const verticalAbortLimit = Math.max(200, rowHeight * 4);
 				const horizAbortLimit = Math.max(220, fixedWidth * 0.85);
 				const nowOutOfBounds =
 					axis === 'x'
@@ -1598,11 +1598,9 @@ export function createSortableGrid<TId extends string = string>(
 			}
 
 			if (!overTrash && !dragOutsideGrid) {
-				// Compute preview drop slot WITHOUT mutating items (zero gesture cancel, clear confirmation shadow!)
-				const cardCx = fx + dragCardW * 0.5;
-				const cardCy = fy + dragCardH * 0.5;
-				const queryX = Math.max(0, Math.min(fixedWidth, cardCx * 0.65 + px * 0.35));
-				const queryY = Math.max(0, Math.min(gridH, cardCy * 0.65 + py * 0.35));
+				// Compute preview drop slot directly from clamped pointer coordinates
+				const queryX = Math.max(0, Math.min(fixedWidth, px));
+				const queryY = Math.max(0, Math.min(gridH, py));
 				const nextIdx = computeGridDropIndex(
 					options.getItems(),
 					draggingId,
@@ -1610,7 +1608,7 @@ export function createSortableGrid<TId extends string = string>(
 					queryY,
 					cols,
 					slotToRect,
-					7
+					4
 				);
 				if (nextIdx >= 0 && nextIdx !== previewMoveIdx) {
 					previewMoveIdx = nextIdx;
@@ -1636,7 +1634,7 @@ export function createSortableGrid<TId extends string = string>(
 				const finalSpan = previewResizeSpan;
 				const finalRowSpan = previewResizeRowSpan;
 				const axisAtEnd = activeResizeAxis ?? 'x';
-				const verticalAbortLimit = Math.max(120, rowHeight * 2.5);
+				const verticalAbortLimit = Math.max(200, rowHeight * 4);
 				const endOutVert =
 					axisAtEnd === 'x' &&
 					typeof endDy === 'number' &&

@@ -94,7 +94,7 @@ tooltip.csd {
 	background-image: var(--shell-glass-sheen);
 	color: var(--shell-fg);
 	border: 1px solid var(--shell-glass-border, transparent);
-	border-radius: 10px;
+	border-radius: var(--shell-radius-pill);
 	box-shadow: none;
 	font-family: var(--shell-font);
 	font-size: var(--shell-text-xs, 11.5px);
@@ -132,7 +132,7 @@ scrollbar trough {
 scrollbar slider {
 	min-width: 4px;
 	min-height: 24px;
-	border-radius: 999px;
+	border-radius: var(--shell-radius-chip);
 	background-color: var(--shell-tint-3);
 	transition: background-color var(--shell-dur-fast) ease;
 }
@@ -247,7 +247,7 @@ popover.shell-popover calendar > grid > label.day-number.other-month {
 .shell-legend-dot {
 	min-width: 8px;
 	min-height: 8px;
-	border-radius: 999px;
+	border-radius: var(--shell-radius-chip);
 }
 
 .shell-legend-dot.ram { background-color: var(--shell-secondary); }
@@ -277,7 +277,7 @@ menubutton.shell-pill > button {
 	background-image: none;
 	color: var(--shell-fg);
 	border: 1px solid var(--shell-tint-1);
-	box-shadow: inset 0 1px 0 var(--shell-tint-1);
+	box-shadow: var(--shell-rim-highlight);
 	transition:
 		background-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
 		border-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
@@ -314,7 +314,7 @@ button.shell-pill.active,
 menubutton.shell-pill > button:checked {
 	background-color: var(--shell-pill-active-bg);
 	border-color: color-mix(in srgb, var(--shell-secondary) 48%, transparent);
-	box-shadow: inset 0 1px 0 var(--shell-tint-3);
+	box-shadow: var(--shell-rim-highlight-strong);
 }
 
 box.shell-pill.accent,
@@ -345,7 +345,7 @@ button.shell-micro-btn {
 	min-width: 22px;
 	min-height: 22px;
 	padding: 0;
-	border-radius: 999px;
+	border-radius: var(--shell-radius-chip);
 	background-color: transparent;
 	background-image: none;
 	border: none;
@@ -415,12 +415,21 @@ button.shell-micro-btn.danger:hover {
 .notif-unread-dot {
 	min-width: 7px;
 	min-height: 7px;
-	border-radius: 999px;
+	border-radius: var(--shell-radius-chip);
 	background-color: var(--shell-error);
 }
 
 /* === Popover Container & GPU Transitions (.shell-popover) === */
-popover.shell-popover > contents {
+popover.shell-popover,
+popover.shell-popover.background {
+	background-color: transparent;
+	background-image: none;
+	border: none;
+	box-shadow: none;
+}
+
+popover.shell-popover > contents,
+popover.shell-popover.background > contents {
 	margin: 7px 14px 20px 14px;
 	transform-origin: 50% 0%;
 	transform: translateY(0px) scale(1);
@@ -493,7 +502,7 @@ popover.shell-popover > arrow {
 	border-radius: var(--shell-radius-card);
 	padding: 11px 13px;
 	border: 1px solid var(--shell-border);
-	box-shadow: inset 0 1px 0 var(--shell-tint-1);
+	box-shadow: var(--shell-rim-highlight);
 }
 
 .shell-card.compact {
@@ -515,16 +524,16 @@ popover.shell-popover > arrow {
 /* === Unified Segmented Control Track === */
 .shell-segmented {
 	background-color: var(--shell-well-bg);
-	border: 1px solid var(--shell-tint-1);
+	border: var(--sauce-stroke-width, 1px) solid var(--shell-border);
 	border-radius: var(--shell-radius-control);
 	padding: 3px;
-	box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.22);
+	box-shadow: none;
 }
 
 button.shell-seg-btn {
 	min-height: 29px;
 	padding: 4px 10px;
-	border-radius: calc(var(--shell-radius-control) - 4px);
+	border-radius: calc(max(0px, var(--shell-radius-control) - 4px));
 	background-color: transparent;
 	background-image: none;
 	color: var(--shell-fg-muted);
@@ -546,7 +555,7 @@ button.shell-seg-btn:hover {
 
 button.shell-seg-btn.on {
 	background-color: var(--shell-primary);
-	background-image: linear-gradient(180deg, var(--shell-tint-3) 0%, rgba(255, 255, 255, 0.0) 100%);
+	background-image: var(--shell-control-sheen);
 	color: var(--shell-on-primary);
 	border-color: var(--shell-tint-3);
 	font-weight: 700;
@@ -565,6 +574,11 @@ button.shell-seg-btn.on {
 	background-image: none;
 	border-color: transparent;
 	box-shadow: none;
+	color: var(--shell-on-primary);
+}
+
+.shell-segmented-elastic button.shell-seg-btn.on label,
+.shell-segmented-elastic button.shell-seg-btn.on .mat-icon {
 	color: var(--shell-on-primary);
 }
 
@@ -792,7 +806,7 @@ button.shell-icon-btn:disabled {
 
 button.shell-icon-btn.on {
 	background-color: var(--shell-primary);
-	background-image: linear-gradient(180deg, var(--shell-tint-3) 0%, rgba(255, 255, 255, 0.0) 100%);
+	background-image: var(--shell-control-sheen);
 	color: var(--shell-on-primary);
 	border-color: var(--shell-tint-3);
 }
@@ -848,13 +862,23 @@ button.shell-chip:disabled {
 
 button.shell-chip.on {
 	background-color: var(--shell-primary);
-	background-image: linear-gradient(180deg, var(--shell-tint-3) 0%, rgba(255, 255, 255, 0.0) 100%);
+	background-image: var(--shell-control-sheen);
 	color: var(--shell-on-primary);
 	border-color: var(--shell-tint-3);
 }
 
+button.shell-chip.on label,
+button.shell-chip.on .mat-icon {
+	color: var(--shell-on-primary);
+}
+
 button.shell-chip.on:hover {
 	background-color: var(--shell-secondary);
+	color: var(--shell-on-secondary);
+}
+
+button.shell-chip.on:hover label,
+button.shell-chip.on:hover .mat-icon {
 	color: var(--shell-on-secondary);
 }
 
@@ -923,6 +947,199 @@ popover.shell-ctx-popover > contents,
 	border-radius: var(--shell-radius-card);
 }
 
+button.shell-select-btn {
+	min-height: 36px;
+	padding: 6px 10px 6px 13px;
+	border-radius: var(--shell-radius-sm, 10px);
+	background-color: var(--shell-tint-1);
+	border: 1px solid var(--shell-border);
+	color: var(--shell-fg);
+	font-size: 0.92em;
+	font-weight: 500;
+	transition: background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease;
+}
+
+button.shell-select-btn:hover,
+button.shell-select-btn.open {
+	background-color: var(--shell-tint-2);
+	border-color: var(--shell-primary);
+}
+
+.shell-combobox-field {
+	min-height: 36px;
+	padding: 2px 6px 2px 10px;
+	border-radius: var(--shell-radius-sm, 10px);
+	background-color: var(--shell-tint-1);
+	border: 1px solid var(--shell-border);
+	transition: background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease;
+}
+
+.shell-combobox-field.open {
+	border-color: var(--shell-primary);
+	background-color: var(--shell-tint-2);
+}
+
+entry.shell-combobox-input {
+	background: transparent;
+	border: none;
+	box-shadow: none;
+	min-height: 30px;
+	min-width: 150px;
+}
+
+button.shell-select-clear,
+button.shell-select-chevron-btn {
+	min-width: 26px;
+	min-height: 26px;
+	padding: 2px;
+	border-radius: var(--shell-radius-chip);
+	background: transparent;
+	border: none;
+}
+
+button.shell-select-clear:hover,
+button.shell-select-chevron-btn:hover {
+	background-color: var(--shell-tint-2);
+}
+
+button.shell-select-item {
+	min-height: 36px;
+	padding: 6px 10px;
+}
+
+button.shell-select-item.highlighted {
+	background-color: var(--shell-tint-2);
+}
+
+button.shell-select-item.active {
+	background-color: var(--shell-primary-soft, rgba(96, 165, 250, 0.16));
+	color: var(--shell-fg);
+	font-weight: 600;
+}
+
+.shell-select-group-hdr {
+	font-size: 0.72em;
+	font-weight: 700;
+	letter-spacing: 0.08em;
+	color: var(--shell-fg-muted);
+	padding: 8px 10px 3px 10px;
+}
+
+.shell-select-count {
+	font-size: 0.78em;
+	padding-right: 4px;
+}
+
+.shell-select-empty {
+	padding: 16px 10px;
+}
+
+/* ── Sauce Glass skin over Libadwaita 1.9 behavioral widgets (zero GNOME grey chrome) ── */
+preferencesgroup > box > box > label.heading {
+	font-size: 0.78em;
+	font-weight: 700;
+	letter-spacing: 0.08em;
+	text-transform: uppercase;
+	color: var(--shell-fg-muted);
+}
+
+preferencesgroup > box > box > label.description {
+	font-size: 0.86em;
+	color: var(--shell-fg-muted);
+}
+
+list.boxed-list {
+	background-color: transparent;
+	border-radius: var(--shell-radius-card, 14px);
+	border: 1px solid var(--shell-border);
+	box-shadow: none;
+}
+
+list.boxed-list > row {
+	background-color: var(--shell-tint-1);
+	color: var(--shell-fg);
+	border-bottom: 1px solid var(--shell-border);
+	transition: background-color var(--shell-dur-fast) ease;
+}
+
+list.boxed-list > row:first-child {
+	border-top-left-radius: var(--shell-radius-card, 14px);
+	border-top-right-radius: var(--shell-radius-card, 14px);
+}
+
+list.boxed-list > row:last-child {
+	border-bottom-left-radius: var(--shell-radius-card, 14px);
+	border-bottom-right-radius: var(--shell-radius-card, 14px);
+	border-bottom: none;
+}
+
+list.boxed-list > row.activatable:hover {
+	background-color: var(--shell-tint-2);
+}
+
+list.boxed-list > row.expander {
+	background-color: transparent;
+}
+
+list.boxed-list > row.expander row.header {
+	background-color: var(--shell-tint-1);
+	color: var(--shell-fg);
+}
+
+list.boxed-list > row.expander list.nested {
+	background-color: transparent;
+}
+
+list.boxed-list > row.expander list.nested > row {
+	background-color: color-mix(in srgb, var(--shell-tint-1) 60%, transparent);
+	border-top: 1px solid var(--shell-border);
+	border-bottom: none;
+}
+
+scrolledwindow,
+scrolledwindow > viewport {
+	background-color: transparent;
+}
+
+list.boxed-list > row label.title {
+	font-weight: 500;
+	color: var(--shell-fg);
+}
+
+list.boxed-list > row label.subtitle {
+	font-size: 0.86em;
+	color: var(--shell-fg-muted);
+}
+
+dropdown.shell-native-dropdown > button {
+	min-height: 34px;
+	padding: 4px 10px 4px 12px;
+	border-radius: var(--shell-radius-sm, 10px);
+	background-color: var(--shell-tint-1);
+	border: 1px solid var(--shell-border);
+	color: var(--shell-fg);
+	box-shadow: none;
+}
+
+dropdown.shell-native-dropdown > button:hover {
+	background-color: var(--shell-tint-2);
+	border-color: var(--shell-primary);
+}
+
+banner > revealer > widget {
+	background-color: var(--shell-primary-soft, rgba(96, 165, 250, 0.16));
+	color: var(--shell-fg);
+	border-bottom: 1px solid var(--shell-border);
+}
+
+statuspage {
+	color: var(--shell-fg);
+}
+
+statuspage label.description {
+	color: var(--shell-fg-muted);
+}
+
 button.shell-ctx-item {
 	padding: 6px 10px;
 	border-radius: var(--shell-radius-xs);
@@ -957,13 +1174,13 @@ separator.shell-ctx-sep {
 .shell-menu-toggle {
 	min-width: 14px;
 	min-height: 14px;
-	border-radius: 4px;
+	border-radius: var(--shell-radius-control);
 	border: 1px solid color-mix(in srgb, var(--shell-outline) 85%, transparent);
 	background-color: transparent;
 }
 
 .shell-menu-toggle.radio {
-	border-radius: 999px;
+	border-radius: var(--shell-radius-chip);
 }
 
 .shell-menu-toggle.checked {
@@ -979,7 +1196,7 @@ separator.shell-ctx-sep {
 button.cc-unified-tile {
 	background-color: var(--shell-card-bg);
 	background-image: none;
-	box-shadow: inset 0 1px 0 var(--shell-tint-1);
+	box-shadow: var(--shell-rim-highlight);
 	color: var(--shell-fg);
 	border-radius: var(--shell-radius-card);
 	padding: 6px 9px;
@@ -995,19 +1212,19 @@ button.cc-unified-tile {
 button.cc-unified-tile:hover {
 	background-color: var(--shell-card-hover);
 	border-color: var(--shell-tint-4);
-	box-shadow: inset 0 1px 0 var(--shell-tint-3);
+	box-shadow: var(--shell-rim-highlight-strong);
 }
 
 .cc-unified-tile.active-tint {
-	background-color: color-mix(in srgb, var(--shell-primary) 24%, transparent);
-	border-color: color-mix(in srgb, var(--shell-secondary) 34%, transparent);
-	box-shadow: inset 0 1px 0 var(--shell-tint-3);
+	background-color: var(--shell-surface-card);
+	border-color: var(--shell-border);
+	box-shadow: var(--shell-rim-highlight);
 }
 
 .cc-unified-tile.active-tint.cc-interactive:hover,
 button.cc-unified-tile.active-tint:hover {
-	background-color: color-mix(in srgb, var(--shell-primary) 34%, transparent);
-	border-color: color-mix(in srgb, var(--shell-secondary) 48%, transparent);
+	background-color: var(--shell-card-hover);
+	border-color: var(--shell-tint-4);
 }
 
 .cc-icon-circle,
@@ -1040,7 +1257,7 @@ button.cc-icon-circle:active {
 .cc-icon-circle.on,
 button.cc-icon-circle.on {
 	background-color: var(--shell-primary);
-	background-image: linear-gradient(180deg, var(--shell-tint-3) 0%, rgba(255, 255, 255, 0.0) 100%);
+	background-image: var(--shell-control-sheen);
 	border-color: var(--shell-tint-4);
 	color: var(--shell-on-primary);
 	box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
@@ -1145,7 +1362,7 @@ button.cc-mini-tile {
 
 .cc-device-avatar.on {
 	background-color: var(--shell-primary);
-	background-image: linear-gradient(180deg, var(--shell-tint-3) 0%, rgba(255, 255, 255, 0.0) 100%);
+	background-image: var(--shell-control-sheen);
 	border-color: var(--shell-tint-4);
 	color: var(--shell-on-primary);
 	box-shadow: 0 2px 8px rgba(0, 0, 0, 0.26);
@@ -1220,11 +1437,11 @@ button.cc-meta-pill:active {
 .tile,
 button.tile {
 	background-color: var(--shell-card-bg);
-	background-image: none;
+	background-image: var(--shell-tile-sheen, none);
 	color: var(--shell-fg);
 	border-radius: var(--shell-radius-card);
 	border: 1px solid var(--shell-border);
-	box-shadow: inset 0 1px 0 var(--shell-tint-1);
+	box-shadow: var(--shell-rim-highlight);
 	transition:
 		background-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
 		border-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
@@ -1234,49 +1451,66 @@ button.tile {
 
 .tile-full {
 	padding: 0 11px 0 9px;
-	min-height: 54px;
+	min-height: 48px;
+}
+
+.tile-overlay-host {
+	background-color: transparent;
+	background-image: none;
+	border: none;
+	box-shadow: none;
+}
+
+drawingarea.shell-slider {
+	background-color: transparent;
+	background-image: none;
+	border: none;
+	box-shadow: none;
 }
 
 button.tile-slot-1 {
 	padding: 0;
 	min-width: 0;
-	min-height: 54px;
+	min-height: 48px;
+	border-radius: var(--shell-radius-icon);
+	color: var(--shell-fg-muted);
 }
 
 button.tile-slot-2 {
 	padding: 0 10px;
 	min-width: 0;
-	min-height: 54px;
+	min-height: 48px;
 }
 
 .tile.interactive:hover,
 button.tile:hover {
 	background-color: var(--shell-card-hover);
 	border-color: var(--shell-tint-4);
-	box-shadow: inset 0 1px 0 var(--shell-tint-3);
+	box-shadow: var(--shell-rim-highlight-strong);
 }
 
 .tile.active-tint {
-	background-color: color-mix(in srgb, var(--shell-primary) 22%, transparent);
-	border-color: color-mix(in srgb, var(--shell-secondary) 32%, transparent);
-	box-shadow: inset 0 1px 0 var(--shell-tint-3);
+	background-color: var(--shell-surface-card);
+	border-color: var(--shell-border);
+	box-shadow: var(--shell-rim-highlight);
 }
 
 .tile.active-tint.interactive:hover,
 button.tile.active-tint:hover {
-	background-color: color-mix(in srgb, var(--shell-primary) 32%, transparent);
-	border-color: color-mix(in srgb, var(--shell-secondary) 46%, transparent);
+	background-color: var(--shell-card-hover);
+	border-color: var(--shell-tint-4);
 }
 
 button.tile.active {
-	background-color: var(--shell-primary);
-	background-image: linear-gradient(180deg, var(--shell-tint-3) 0%, rgba(255, 255, 255, 0.0) 100%);
-	border-color: color-mix(in srgb, var(--shell-secondary) 42%, transparent);
-	color: var(--shell-on-primary);
+	background-color: var(--shell-card-bg);
+	background-image: var(--shell-tile-sheen, none);
+	border-color: color-mix(in srgb, var(--shell-primary) 42%, var(--shell-border));
+	color: var(--shell-primary);
 }
 
 button.tile.active:hover {
-	background-color: color-mix(in srgb, var(--shell-primary) 88%, white);
+	background-color: var(--shell-card-hover);
+	border-color: color-mix(in srgb, var(--shell-primary) 58%, var(--shell-border));
 }
 
 button.tile:active {
@@ -1291,8 +1525,8 @@ button.tile-icon-circle {
 	border-radius: var(--shell-radius-icon);
 	background-color: var(--shell-tint-2);
 	background-image: none;
-	color: var(--shell-fg);
-	border: 1px solid var(--shell-tint-2);
+	color: var(--shell-fg-muted);
+	border: 1px solid transparent;
 	box-shadow: none;
 	transition:
 		background-color var(--shell-dur-fast) ease,
@@ -1311,15 +1545,16 @@ button.tile-icon-circle:active {
 
 .tile-icon-circle.on,
 button.tile-icon-circle.on {
-	background-color: var(--shell-primary);
-	background-image: linear-gradient(180deg, var(--shell-tint-3) 0%, rgba(255, 255, 255, 0.0) 100%);
-	border-color: var(--shell-tint-4);
-	color: var(--shell-on-primary);
-	box-shadow: 0 2px 8px rgba(0, 0, 0, 0.24);
+	background-color: var(--shell-tint-2);
+	background-image: none;
+	border-color: transparent;
+	color: var(--shell-primary);
+	box-shadow: none;
 }
 
 button.tile-icon-circle.on:hover {
-	background-color: color-mix(in srgb, var(--shell-primary) 88%, white);
+	background-color: var(--shell-tint-4);
+	border-color: transparent;
 }
 
 .tile-title {
@@ -1525,6 +1760,10 @@ searchentry.shell-entry:disabled {
 	min-width: var(--shell-radius-bar, 16px);
 }
 
+.shell-blur-radius-probe.blur-r-pill {
+	min-width: var(--shell-radius-pill, 16px);
+}
+
 .shell-blur-radius-probe.blur-r-popover {
 	min-width: var(--shell-radius-popover, 24px);
 }
@@ -1541,10 +1780,6 @@ searchentry.shell-entry:disabled {
 	min-width: var(--shell-radius-control, 12px);
 }
 
-.shell-blur-radius-probe.blur-r-pill {
-	min-width: var(--shell-radius-chip, 999px);
-}
-
 /* When Niri wp_alpha_modifier_v1 drives whole-surface + m3-glass alpha on GPU, keep GTK child
    alpha at 1.0 so surface pixels and frosted backdrop crossfade linearly (zero alpha² dimming). */
 window.compositor-alpha-driven .compositor-alpha-surface,
@@ -1552,6 +1787,40 @@ window.compositor-alpha-driven .compositor-alpha-surface.entered,
 window.compositor-alpha-driven .compositor-alpha-surface.exiting,
 window.compositor-alpha-driven .compositor-alpha-surface.closing {
 	opacity: 1;
+}
+
+/* === Universal Themed Switches (Popovers & Overlays) === */
+popover.shell-popover switch,
+.shell-card switch {
+	min-width: 44px;
+	min-height: 24px;
+	border-radius: var(--shell-radius-chip);
+	background-color: var(--shell-trough-bg);
+	border: var(--sauce-stroke-width, 1px) solid var(--shell-border-strong);
+	transition:
+		background-color var(--shell-dur-fast) ease,
+		border-color var(--shell-dur-fast) ease;
+}
+
+popover.shell-popover switch:checked,
+.shell-card switch:checked {
+	background-color: var(--shell-primary);
+	border-color: var(--shell-primary);
+}
+
+popover.shell-popover switch > slider,
+.shell-card switch > slider {
+	min-width: 18px;
+	min-height: 18px;
+	margin: 2px;
+	border-radius: var(--shell-radius-chip);
+	background-color: #ffffff;
+	box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+}
+
+popover.shell-popover switch:checked > slider,
+.shell-card switch:checked > slider {
+	background-color: var(--shell-on-primary);
 }
 
 /* === Universal Crisp Keyboard Focus Ring (NEVER outline: none!) === */
@@ -1575,4 +1844,101 @@ entry:focus-within,
 searchentry:focus-within {
 	outline: 2px solid var(--shell-focus-ring);
 	outline-offset: 1px;
+}
+
+/* === Core UI Preference Primitives (SettingGroup, SettingRow, ConfirmBanner) === */
+.shell-setting-group-header {
+	padding: 0 4px;
+}
+
+.shell-setting-group-title {
+	font-size: var(--shell-text-sm);
+	font-weight: 700;
+	color: var(--shell-fg);
+}
+
+.shell-setting-group-desc {
+	font-size: var(--shell-text-xs);
+	color: var(--shell-fg-muted);
+}
+
+.shell-setting-group-card {
+	background-color: var(--shell-surface-card);
+	border: var(--sauce-stroke-width, 1px) solid var(--shell-border);
+	border-radius: var(--shell-radius-card);
+	padding: 4px 0;
+}
+
+.shell-setting-row {
+	padding: 10px 14px;
+	min-height: 40px;
+}
+
+.shell-setting-row.disabled {
+	opacity: 0.48;
+}
+
+.shell-setting-row-icon {
+	color: var(--shell-fg-muted);
+}
+
+.shell-setting-row-title {
+	font-size: var(--shell-text-md);
+	font-weight: 600;
+	color: var(--shell-fg);
+}
+
+.shell-setting-row-desc {
+	font-size: var(--shell-text-xs);
+	color: var(--shell-fg-muted);
+}
+
+.shell-confirm-banner {
+	padding: 12px 14px;
+	border-radius: var(--shell-radius-card);
+	background-color: var(--shell-surface-card);
+	border: var(--sauce-stroke-width, 1px) solid var(--shell-border-strong);
+}
+
+.shell-confirm-banner.tone-warn {
+	border-color: var(--shell-warn);
+	background-color: color-mix(in srgb, var(--shell-warn) 10%, var(--shell-surface-card));
+}
+
+.shell-confirm-banner.tone-danger {
+	border-color: var(--shell-error);
+	background-color: color-mix(in srgb, var(--shell-error) 10%, var(--shell-surface-card));
+}
+
+.shell-confirm-title {
+	font-size: var(--shell-text-sm);
+	font-weight: 700;
+	color: var(--shell-fg);
+}
+
+.shell-confirm-msg {
+	font-size: var(--shell-text-xs);
+	color: var(--shell-fg-muted);
+}
+
+button.shell-confirm-btn {
+	background-color: var(--shell-surface);
+	color: var(--shell-fg);
+	border: var(--sauce-stroke-width, 1px) solid var(--shell-border);
+	border-radius: var(--shell-radius-control);
+	padding: 5px 12px;
+	font-size: var(--shell-text-xs);
+	font-weight: 600;
+	transition: background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease;
+}
+
+button.shell-confirm-btn:hover {
+	background-color: var(--shell-surface-hover);
+	border-color: var(--shell-border-strong);
+}
+
+button.shell-confirm-btn.primary {
+	background-color: var(--shell-primary);
+	color: var(--shell-on-primary);
+	border-color: var(--shell-primary);
 }

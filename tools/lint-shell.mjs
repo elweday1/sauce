@@ -86,6 +86,55 @@ function stripComments(source) {
 }
 
 /**
+ * Extracts balanced `(...)` call bodies starting at `openParenIdx` (the index of `(`).
+ * Returns `{ body, end }` or `null` if unbalanced.
+ */
+function extractBalancedParens(code, openParenIdx) {
+	if (code[openParenIdx] !== '(') return null;
+	let depth = 0;
+	let quote = null;
+	for (let i = openParenIdx; i < code.length; i++) {
+		const ch = code[i];
+		if (quote) {
+			if (ch === '\\') {
+				i++;
+				continue;
+			}
+			if (ch === quote) quote = null;
+			continue;
+		}
+		if (ch === "'" || ch === '"' || ch === '`') {
+			quote = ch;
+			continue;
+		}
+		if (ch === '(') depth++;
+		else if (ch === ')') {
+			depth--;
+			if (depth === 0) {
+				return { body: code.slice(openParenIdx + 1, i), end: i };
+			}
+		}
+	}
+	return null;
+}
+
+/**
+ * Returns true if `syncIdx` (offset inside `effectBody`) lies inside an `untrack(...)` call.
+ */
+function isInsideUntrack(effectBody, syncIdx) {
+	const untrackRe = /\buntrack\s*\(/g;
+	let um;
+	while ((um = untrackRe.exec(effectBody)) !== null) {
+		const openIdx = effectBody.indexOf('(', um.index);
+		const span = extractBalancedParens(effectBody, openIdx);
+		if (span && syncIdx > openIdx && syncIdx < span.end) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/**
  * Statically validates EVERY module under `src/modules/` directly from `manifest.json`:
  * 1. Every directory containing `index.{ts,svelte.ts}` has a valid `manifest.json`.
  * 2. Strict 3-color DFS cycle detection across `provides` / `requires.capabilities` / `optional.capabilities`.
@@ -95,6 +144,38 @@ async function checkManifestsAndCycles(manifests) {
 	const issues = [];
 
 	// 1. Ensure every module directory with an index entry has a manifest.json
+	const DOMAIN_CAPS_FORBIDDEN_IN_UI_HOSTS = new Set([
+		'audio',
+		'network',
+		'bluetooth',
+		'brightness',
+		'media',
+		'battery',
+		'night-light',
+		'hardware',
+		'location',
+		'calendar',
+		'vpn'
+	]);
+	for (const mf of manifests) {
+		if (mf.manifest?.kind === 'ui-host') {
+			const caps = [
+				...(mf.manifest.requires?.capabilities ?? []),
+				...(mf.manifest.optional?.capabilities ?? [])
+			];
+			const bad = caps.filter((c) => DOMAIN_CAPS_FORBIDDEN_IN_UI_HOSTS.has(c));
+			if (bad.length > 0) {
+				issues.push({
+					severity: 'error',
+					rule: 'architecture/ui-host-no-domain-caps',
+					file: path.relative(ROOT, path.join(mf.dir, 'manifest.json')).replace(/\\/g, '/'),
+					line: 1,
+					message: `UI host "${mf.id}" ("kind": "ui-host") must not depend on domain capabilities: ${bad.join(', ')}. Domain modules should push via ui:* events or plug in via surfaces.`
+				});
+			}
+		}
+	}
+
 	const modEntries = await walkFiles(
 		path.join(ROOT, 'src', 'modules'),
 		(f) => /\/index(\.svelte)?\.ts$/.test(f) && path.relative(ROOT, f) !== 'src/modules/index.ts'
@@ -217,6 +298,85 @@ export async function validateGtkCssFiles(cssFiles) {
 				line: lineNumberAt(text, m.index),
 				message: 'Avoid `outline: none` in GTK4 CSS; preserve keyboard focus visibility.'
 			});
+		}
+
+		// Themability rule: never hardcode glass-only visuals outside tokens/theme skins.
+		const isThemeSkin =
+			rel === 'src/styles/tokens.css' ||
+			rel === 'src/styles/a11y.css' ||
+			rel.startsWith('presets/style/themes/');
+		if (!isThemeSkin) {
+			const glassChecks = [
+				{
+					re: /linear-gradient\([^;]*rgba\(\s*255\s*,\s*255\s*,\s*255\s*,/gi,
+					msg: 'Hardcoded glass specular gradient; use `var(--shell-control-sheen)`, `var(--shell-glass-sheen)`, or `var(--shell-modal-sheen)` so non-glass themes can disable it.'
+				},
+				{
+					re: /\binset\s+0\s+1px\s+0\s+rgba\(\s*255\s*,\s*255\s*,\s*255\s*,/gi,
+					msg: 'Hardcoded white glass rim highlight; use `var(--shell-rim-highlight)` or `var(--shell-rim-highlight-strong)` so non-glass themes can disable it.'
+				},
+				{
+					re: /\bbackground-color\s*:\s*rgba\(\s*(?:18\s*,\s*22\s*,\s*3[02]|20\s*,\s*24\s*,\s*34)\s*,/gi,
+					msg: 'Hardcoded dark glass surface; use a semantic surface token (`var(--shell-glass-bar)`, `var(--shell-surface-popover)`, `var(--shell-glass-modal)`, `var(--shell-card-bg)`).'
+				}
+			];
+			for (const check of glassChecks) {
+				let gm;
+				while ((gm = check.re.exec(cleaned)) !== null) {
+					issues.push({
+						severity: 'error',
+						rule: 'theme/no-hardcoded-glass',
+						file: rel,
+						line: lineNumberAt(text, gm.index),
+						message: check.msg
+					});
+				}
+			}
+
+			// Enforce theme-driven geometry & motion (zero hardcoded radii or unscaled ms transitions)
+			const isA11yFile = rel.endsWith('src/styles/a11y.css');
+			if (!isA11yFile) {
+				const radiusRe = /\bborder-radius\s*:\s*([^;]+);/gi;
+				let rm;
+				while ((rm = radiusRe.exec(cleaned)) !== null) {
+					const val = rm[1].trim();
+					if (val.includes('calc(') && /calc\([^;]*\s-\s/.test(val) && !val.includes('max(')) {
+						issues.push({
+							severity: 'error',
+							rule: 'theme/no-unclamped-radius-calc',
+							file: rel,
+							line: lineNumberAt(text, rm.index),
+							message: `Unclamped border-radius subtraction "${val}" goes negative on 0px/2px themes (causing almond/eye artifacts in GTK4); wrap in calc(max(0px, ...)).`
+						});
+					}
+					if (val.includes('var(') || /^(?:0(?:px)?\s*)+$/.test(val) || val === 'inherit' || val === 'initial') {
+						continue;
+					}
+					issues.push({
+						severity: 'error',
+						rule: 'theme/no-hardcoded-radius',
+						file: rel,
+						line: lineNumberAt(text, rm.index),
+						message: `Hardcoded border-radius "${val}"; use a semantic radius token (var(--shell-radius-card|pill|control|chip)) so sharp/crisp/rounded themes apply everywhere.`
+					});
+				}
+
+				const transRe = /\btransition\s*:\s*([^;]+);/gi;
+				let tm;
+				while ((tm = transRe.exec(cleaned)) !== null) {
+					const val = tm[1].trim();
+					if (val.includes('var(--shell-dur') || val.includes('var(--shell-anim')) continue;
+					if (/\b\d+ms\b/.test(val)) {
+						issues.push({
+							severity: 'error',
+							rule: 'theme/no-unscaled-transition',
+							file: rel,
+							line: lineNumberAt(text, tm.index),
+							message: `Unscaled literal transition "${val}"; use var(--shell-dur-fast|med|slow) or var(--shell-anim-scale) so instant/reduced-motion themes work.`
+						});
+					}
+				}
+			}
 		}
 	}
 
@@ -553,6 +713,57 @@ export async function runShellLinter(targets = [], opts = {}) {
 						message: 'GTK4 `<box>` has no `onclick` signal — use `<button>` or a click gesture attachment.'
 					});
 				}
+
+				const bubbleSpaceRe = /\bshortcut\s*\(\s*['"](?:space|Return|KP_Enter)['"]/g;
+				while ((m = bubbleSpaceRe.exec(codeOnly)) !== null) {
+					issues.push({
+						severity: 'error',
+						rule: 'gtk4/no-bubble-space-shortcut',
+						file: rel,
+						line: lineNumberAt(text, m.index),
+						message:
+							'Avoid bubble-phase `shortcut(\'space\'|\'Return\')` — focused GTK4 buttons swallow Space/Return; use a CAPTURE-phase `Gtk.EventControllerKey`.'
+					});
+				}
+			}
+
+			// Svelte 5 `$effect` calling `*.syncOpen(...)` without `untrack(...)` subscribes to
+			// `mounted`/`windowVisible` read inside `syncOpen`, causing double-fires & broken transitions.
+			if (/\.(svelte|svelte\.ts)$/.test(rel)) {
+				const effectRe = /\$effect\s*\(/g;
+				while ((m = effectRe.exec(codeOnly)) !== null) {
+					const openIdx = codeOnly.indexOf('(', m.index);
+					const span = extractBalancedParens(codeOnly, openIdx);
+					if (!span) continue;
+					const syncRe = /\.syncOpen\s*\(/g;
+					let sm;
+					while ((sm = syncRe.exec(span.body)) !== null) {
+						if (!isInsideUntrack(span.body, sm.index)) {
+							issues.push({
+								severity: 'error',
+								rule: 'svelte/no-untracked-modal-sync',
+								file: rel,
+								line: lineNumberAt(text, openIdx + 1 + sm.index),
+								message:
+									'`*.syncOpen(...)` inside `$effect` must be wrapped in `untrack(...)` so reading/writing `mounted` does not re-trigger the effect.'
+							});
+						}
+					}
+				}
+			}
+
+			// In GJS/Wayland, passing a raw Gio.File to `Gdk.ContentProvider.new_for_value(...)`
+			// breaks Wayland file DnD; use `text/uri-list` bytes + boxed `GObject.Value`.
+			const rawGfileDnDRe = /ContentProvider\.new_for_value\s*\(\s*(?:gfiles\s*\[|Gio\.File\.new_for_)/g;
+			while ((m = rawGfileDnDRe.exec(codeOnly)) !== null) {
+				issues.push({
+					severity: 'error',
+					rule: 'gjs/no-raw-gfile-content-provider',
+					file: rel,
+					line: lineNumberAt(text, m.index),
+					message:
+						'Do not pass raw `Gio.File` to `Gdk.ContentProvider.new_for_value()`; export `text/uri-list` bytes + boxed `GObject.Value` union for Wayland DnD.'
+				});
 			}
 
 			if (layer === 'host' || layer === 'modules') {
@@ -604,6 +815,21 @@ export async function runShellLinter(targets = [], opts = {}) {
 					line: lineNumberAt(text, m.index),
 					message: 'Dynamic `eval()` / `new Function()` is forbidden.'
 				});
+			}
+
+			// 6b. DnD controller API guard (`createSortableList` / `createDndContext` expose `getState()` / `cancel()`, not `.state` or `.dispose()`)
+			if (/\b(?:createSortableList|createDndContext)\s*[<(]/.test(codeOnly)) {
+				const badDndRe = /\b[a-zA-Z_$][\w$]*\.state\.(?:activeDragId|activeId|overId|previewIndex)\b/g;
+				while ((m = badDndRe.exec(codeOnly)) !== null) {
+					issues.push({
+						severity: 'error',
+						rule: 'dnd/no-nonexistent-controller-state',
+						file: rel,
+						line: lineNumberAt(text, m.index),
+						message:
+							'`createSortableList` / `createDndContext` do not have a `.state` property; use `getState()` or `$state` updated in `onDragStart` / `onDragOver` / `onDragEnd`.'
+					});
+				}
 			}
 
 			const tmpPredictRe = /['"`]\/tmp\/shell-[a-z0-9._-]+['"`]/gi;

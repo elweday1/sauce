@@ -200,12 +200,35 @@ export function openUriInAppScope(target: string): void {
 	}
 }
 
+function resolveDesktopAppInfo(appId: string, provided?: any): any | null {
+	if (provided) return provided;
+	const clean = String(appId ?? '').trim();
+	if (!clean) return null;
+	const GioUnix = getGI('GioUnix', '2.0');
+	const Gio = getGI('Gio', '2.0');
+	const Ctor = GioUnix?.DesktopAppInfo ?? Gio?.DesktopAppInfo;
+	if (!Ctor?.new) return null;
+	const candidates = clean.endsWith('.desktop')
+		? [clean]
+		: [clean, `${clean}.desktop`, `${clean.toLowerCase()}.desktop`];
+	for (const cand of candidates) {
+		try {
+			const info = Ctor.new(cand);
+			if (info) return info;
+		} catch {
+			// try next candidate
+		}
+	}
+	return null;
+}
+
 /**
  * Launches a desktop application (or specific `.desktop` action) detached inside `app.slice`.
  * Falls back to `Gio.AppInfo.launch` / `launch_action` only when `systemd-run` is unavailable.
  */
 export function launchDesktopApp(options: DesktopLaunchOptions): boolean {
-	const { appId, appInfo, actionId, fallbackExec } = options;
+	const { appId, actionId, fallbackExec } = options;
+	const appInfo = resolveDesktopAppInfo(appId, options.appInfo);
 	const cleanFiles = (options.files ?? []).map((f) => String(f ?? '').trim()).filter(Boolean);
 	const GLib = getGI('GLib', '2.0');
 	const Gio = getGI('Gio', '2.0');

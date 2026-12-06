@@ -10,19 +10,21 @@
 	import type { Snippet } from 'svelte';
 	import { announce, blurTarget, setup } from '#gtk';
 	import { applyA11yToWindow } from '../lib/a11y-state.ts';
-	import MatIcon from './MatIcon.svelte';
+	import MatIcon from './Icon.svelte';
 
 	let {
 		name,
 		variant = 'pill',
 		monitor = null,
 		onerror,
+		onBack,
 		children
 	}: {
 		name: string;
 		variant?: 'pill' | 'overlay' | 'card';
 		monitor?: any;
 		onerror?: (err: unknown) => void;
+		onBack?: () => void;
 		children: Snippet;
 	} = $props();
 
@@ -171,18 +173,32 @@
 						</label>
 					</box>
 				</box>
-				<button
-					class="shell-btn primary"
-					halign="end"
-					focusable
-					aria-label={`Retry ${name}`}
-					onclick={() => handleRetry(reset)}
-				>
-					<box spacing={6} valign="center">
-						<MatIcon name="refresh" size={15} />
-						<label>Retry</label>
-					</box>
-				</button>
+				<box spacing={6} halign="end" valign="center">
+					{#if onBack}
+						<button
+							class="shell-btn ghost"
+							focusable
+							aria-label={`Go back from ${name}`}
+							onclick={() => onBack?.()}
+						>
+							<box spacing={6} valign="center">
+								<MatIcon name="arrow_back" size={15} />
+								<label>Back</label>
+							</box>
+						</button>
+					{/if}
+					<button
+						class="shell-btn primary"
+						focusable
+						aria-label={`Retry ${name}`}
+						onclick={() => handleRetry(reset)}
+					>
+						<box spacing={6} valign="center">
+							<MatIcon name="refresh" size={15} />
+							<label>Retry</label>
+						</box>
+					</button>
+				</box>
 			</box>
 		{/if}
 	{/snippet}

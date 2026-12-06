@@ -1,0 +1,103 @@
+{
+  "label": "Swiss Brutalist",
+  "description": "Industrial hardware aesthetic with 2px crisp borders, segmented LED meters, fader caps, and Signal Orange",
+  "modes": [
+    "dark",
+    "light"
+  ],
+  "material": {
+    "finish": "flat",
+    "opacity": 1,
+    "blur": {
+      "enabled": false,
+      "radius": 0,
+      "noise": 0,
+      "saturation": 1
+    },
+    "sheen": 0,
+    "glow": 0
+  },
+  "shape": {
+    "corner": "crisp",
+    "radius": 2,
+    "cap": "square"
+  },
+  "stroke": {
+    "width": 2,
+    "emphasis": "bold"
+  },
+  "indicator": {
+    "form": "segmented",
+    "thickness": 10,
+    "handle": "fader",
+    "segments": 16,
+    "stops": false
+  },
+  "emphasis": {
+    "active": "border",
+    "contentTint": false,
+    "chromaticBadges": false
+  },
+  "density": {
+    "scale": "compact",
+    "gap": 6,
+    "pad": 10
+  },
+  "typography": {
+    "sans": "Space Grotesk",
+    "mono": "JetBrains Mono",
+    "size": 13,
+    "scaleRatio": 1.12,
+    "headers": "upper"
+  },
+  "motion": {
+    "scale": 0.55,
+    "feel": "snappy",
+    "reduceMotion": false
+  },
+  "icons": {
+    "family": "sharp",
+    "weight": 600,
+    "fill": "auto"
+  },
+  "chrome": {
+    "elevation": "bordered",
+    "topology": "attached"
+  },
+  "wallpaper": {
+    "dynamic": false,
+    "scheme": "fidelity"
+  },
+  "palette": {
+    "dark": {
+      "bg": "#0a0a0c",
+      "surface": "#111114",
+      "card": "#18181c",
+      "fg": "#f4f4f0",
+      "muted": "#9a9aa2",
+      "primary": "#ff4d00",
+      "onPrimary": "#0b1018",
+      "primaryContainer": "#3d1808",
+      "secondary": "#ff7a3d",
+      "border": "#34343c",
+      "error": "#ff3b30",
+      "warning": "#ffcc00",
+      "info": "#00c2ff"
+    },
+    "light": {
+      "bg": "#e9e5dc",
+      "surface": "#f3f0e8",
+      "card": "#faf8f3",
+      "fg": "#111114",
+      "muted": "#4d4c48",
+      "primary": "#c23200",
+      "onPrimary": "#ffffff",
+      "primaryContainer": "#ffd8c7",
+      "secondary": "#b82e00",
+      "border": "#26262a",
+      "error": "#c81e1e",
+      "warning": "#b45309",
+      "info": "#0369a1"
+    }
+  }
+}

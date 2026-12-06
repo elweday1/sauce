@@ -1,0 +1,102 @@
+{
+  "label": "GNOME Adwaita",
+  "description": "Clean native matte Libadwaita surfaces, crisp shadows, outlined glyphs, and classic Adwaita Blue",
+  "modes": [
+    "dark",
+    "light"
+  ],
+  "material": {
+    "finish": "matte",
+    "opacity": 1,
+    "blur": {
+      "enabled": false,
+      "radius": 0,
+      "noise": 0,
+      "saturation": 1
+    },
+    "sheen": 0,
+    "glow": 0
+  },
+  "shape": {
+    "corner": "rounded",
+    "radius": 12,
+    "cap": "round"
+  },
+  "stroke": {
+    "width": 1,
+    "emphasis": "hairline"
+  },
+  "indicator": {
+    "form": "continuous",
+    "thickness": 4,
+    "handle": "knob",
+    "stops": false
+  },
+  "emphasis": {
+    "active": "tonal",
+    "contentTint": false,
+    "chromaticBadges": false
+  },
+  "density": {
+    "scale": "comfortable",
+    "gap": 8,
+    "pad": 14
+  },
+  "typography": {
+    "sans": "Adwaita Sans",
+    "mono": "Adwaita Mono",
+    "size": 13,
+    "scaleRatio": 1.14,
+    "headers": "normal"
+  },
+  "motion": {
+    "scale": 0.85,
+    "feel": "snappy",
+    "reduceMotion": false
+  },
+  "icons": {
+    "family": "outlined",
+    "weight": 400,
+    "fill": "auto"
+  },
+  "chrome": {
+    "elevation": "shadow",
+    "topology": "floating"
+  },
+  "wallpaper": {
+    "dynamic": false,
+    "scheme": "tonal-spot"
+  },
+  "palette": {
+    "dark": {
+      "bg": "#1e1e1e",
+      "surface": "#242424",
+      "card": "#303030",
+      "fg": "#ffffff",
+      "muted": "#b0b0b0",
+      "primary": "#1c71d8",
+      "onPrimary": "#ffffff",
+      "primaryContainer": "#1f3a5f",
+      "secondary": "#78aeed",
+      "border": "#454545",
+      "error": "#ff7b63",
+      "warning": "#f8e45c",
+      "info": "#78aeed"
+    },
+    "light": {
+      "bg": "#f6f5f4",
+      "surface": "#fafafa",
+      "card": "#ffffff",
+      "fg": "#2e3436",
+      "muted": "#5e5c64",
+      "primary": "#1c71d8",
+      "onPrimary": "#ffffff",
+      "primaryContainer": "#d6e6fb",
+      "secondary": "#3584e4",
+      "border": "#d5d3cf",
+      "error": "#c01c28",
+      "warning": "#ae7b03",
+      "info": "#1c71d8"
+    }
+  }
+}

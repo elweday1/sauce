@@ -149,8 +149,8 @@
 	 */
 	import { announce, setup } from '#gtk';
 	import type { OskControllerLike } from '../lib/types.ts';
-	import MatIcon from './MatIcon.svelte';
-	import MaterialSlider from './MaterialSlider.svelte';
+	import MatIcon from './Icon.svelte';
+	import Slider from './Slider.svelte';
 	import PopoverHeader from './PopoverHeader.svelte';
 
 	let {
@@ -622,7 +622,7 @@
 				</box>
 				<label type="end" class="shell-pop-sub shell-num">{textScale.toFixed(1)}×</label>
 			</centerbox>
-			<MaterialSlider
+			<Slider
 				size="sm"
 				label="Text size scale"
 				valueText={`${textScale.toFixed(1)}x`}
@@ -646,7 +646,7 @@
 					{animationSpeed <= 0 ? 'Off' : `${animationSpeed.toFixed(1)}×`}
 				</label>
 			</centerbox>
-			<MaterialSlider
+			<Slider
 				size="sm"
 				label="Animation speed scale"
 				valueText={animationSpeed <= 0 ? 'Off' : `${animationSpeed.toFixed(1)}x`}

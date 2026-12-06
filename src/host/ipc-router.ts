@@ -8,7 +8,12 @@
  * - Pure TypeScript with zero GJS/socket coupling; integrates cleanly with Unix socket servers.
  */
 
-import type { DoctorReport, IpcHandlerMap } from './types.ts';
+import type {
+	DoctorReport,
+	IpcActionDescriptor,
+	IpcActionMetaMap,
+	IpcHandlerMap
+} from './types.ts';
 
 /** Standard IPC request payload (supports both `{ target, fn, args }` and JSON-RPC `{ id, target, method, params }`). */
 export interface HostIpcRequest {
@@ -75,8 +80,36 @@ function isForbiddenEndpoint(_target: string, method: string): boolean {
 /**
  * Dynamic IPC target router and topic pub-sub broadcaster for the Layer-1 Host Runtime.
  */
+const NON_BINDABLE_METHODS = new Set([
+	'status',
+	'list',
+	'help',
+	'ping',
+	'version',
+	'inspect',
+	'get',
+	'info',
+	'sources',
+	'fonts',
+	'check'
+]);
+
+function humanizeIpcAction(target: string, method: string): string {
+	const cleanTarget = target.split('/').pop() ?? target;
+	const tLabel = cleanTarget
+		.replace(/[-_]+/g, ' ')
+		.replace(/\b\w/g, (c) => c.toUpperCase());
+	const mLabel = method
+		.replace(/([a-z])([A-Z])/g, '$1 $2')
+		.replace(/[-_]+/g, ' ')
+		.replace(/\b\w/g, (c) => c.toUpperCase());
+	return `${tLabel}: ${mLabel}`;
+}
+
 export class HostIpcRouter {
 	private readonly targets = new Map<string, IpcHandlerMap>();
+	private readonly targetMeta = new Map<string, IpcActionMetaMap>();
+	private readonly listeners = new Set<() => void>();
 	private readonly subscribers = new Map<string, Set<(frame: HostIpcEventFrame) => void>>();
 	private externalBroadcaster: ((topic: string, data: unknown) => number) | null = null;
 	private moduleProtectionGuard: ((id: string, op: 'disable' | 'reload') => boolean) | null = null;
@@ -142,7 +175,7 @@ export class HostIpcRouter {
 	 * Throws immediately if any handler violates host security invariants (e.g. `lock.unlock`).
 	 * Returns a disposer function that removes this target cleanly.
 	 */
-	registerTarget(target: string, handlers: IpcHandlerMap): () => void {
+	registerTarget(target: string, handlers: IpcHandlerMap, meta?: IpcActionMetaMap): () => void {
 		const cleanTarget = target.trim();
 		if (!cleanTarget) {
 			throw new Error('IPC target name must be a non-empty string.');
@@ -161,16 +194,70 @@ export class HostIpcRouter {
 		}
 
 		this.targets.set(cleanTarget, safeHandlers);
+		if (meta) this.targetMeta.set(cleanTarget, meta);
+		else this.targetMeta.delete(cleanTarget);
+		this.notifyListeners();
+
 		return () => {
 			if (this.targets.get(cleanTarget) === safeHandlers) {
 				this.targets.delete(cleanTarget);
+				this.targetMeta.delete(cleanTarget);
+				this.notifyListeners();
 			}
 		};
 	}
 
 	/** Removes `target` from the IPC routing table. */
 	unregisterTarget(target: string): void {
-		this.targets.delete(target);
+		const deleted = this.targets.delete(target);
+		this.targetMeta.delete(target);
+		if (deleted) this.notifyListeners();
+	}
+
+	/** Subscribes to IPC target registry changes (register / unregister). */
+	onTargetsChanged(listener: () => void): () => void {
+		this.listeners.add(listener);
+		return () => {
+			this.listeners.delete(listener);
+		};
+	}
+
+	private notifyListeners(): void {
+		for (const fn of this.listeners) {
+			try {
+				fn();
+			} catch {
+				// ignore listener errors
+			}
+		}
+	}
+
+	/** Returns rich, discoverable IPC action descriptors for every active target & method. */
+	listActions(): IpcActionDescriptor[] {
+		const out: IpcActionDescriptor[] = [];
+		for (const target of [...this.targets.keys()].sort()) {
+			if (target === 'host' || target === 'config' || target === 'hooks') continue;
+			const handlers = this.targets.get(target)!;
+			const metaMap = this.targetMeta.get(target);
+			for (const method of Object.keys(handlers).sort()) {
+				if (!this.isEndpointAllowed(target, method)) continue;
+				const meta = metaMap?.[method];
+				const bindable =
+					typeof meta?.bindable === 'boolean'
+						? meta.bindable
+						: !NON_BINDABLE_METHODS.has(method.toLowerCase());
+				out.push({
+					target,
+					method,
+					command: `sauce call ${target} ${method}`,
+					label: meta?.label || humanizeIpcAction(target, method),
+					...(meta?.description ? { description: meta.description } : {}),
+					...(meta?.argsHint ? { argsHint: meta.argsHint } : {}),
+					bindable
+				});
+			}
+		}
+		return out;
 	}
 
 	/** Returns `true` if `target` is currently registered (and has at least one allowed method). */

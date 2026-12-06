@@ -9,6 +9,8 @@
  */
 
 import { getGI, SignalScope } from '#gtk';
+import { listDir as sysListDir, listDirSync as sysListDirSync, writeText as sysWriteText } from '#sys/fs';
+import { exec as sysExec, spawn as sysSpawn, type ChildProcess } from '#sys/process';
 import { getEnv, getHomeDir, isExecutableSync, normalizePosixPath } from './env.ts';
 
 /** Result returned by {@link execWithStdin}. */
@@ -103,6 +105,7 @@ export function decodeBytesUtf8(bytes: any): string {
 }
 
 /**
+ * @deprecated Use `#sys/process` instead (retained for legacy M4 callers).
  * Creates a `Gio.SubprocessLauncher` with internal `svelte-gjs` preload shims removed
  * from `LD_PRELOAD` so helper binaries and CLI tools inherit a clean dynamic loader env.
  */
@@ -228,6 +231,7 @@ export function computeBackoffMs(
 }
 
 /**
+ * @deprecated Use `#sys/process` / `#sys/socket` instead (retained for legacy M4 callers).
  * Writes a complete `Uint8Array` asynchronously to a `Gio.OutputStream` without
  * blocking the GTK4 main loop, looping cleanly over partial writes.
  */
@@ -297,6 +301,7 @@ export function writeBytesAsync(
 }
 
 /**
+ * @deprecated Use `#sys/socket` instead (retained for legacy M4 callers).
  * Writes a single UTF-8 line asynchronously to a `Gio.OutputStream` and flushes it
  * asynchronously (zero blocking I/O on the GTK4 main loop).
  */
@@ -406,115 +411,89 @@ function terminateSubprocessGracefully(
 	return cancelEscalation;
 }
 
+function bridgeLegacyCancellable(cancellable: any): {
+	signal?: AbortSignal;
+	dispose(): void;
+} {
+	if (!cancellable) return { dispose: () => {} };
+	if (typeof AbortSignal !== 'undefined' && cancellable instanceof AbortSignal) {
+		return { signal: cancellable, dispose: () => {} };
+	}
+	const ac = new AbortController();
+	if (typeof cancellable.is_cancelled === 'function' && cancellable.is_cancelled()) {
+		ac.abort();
+		return { signal: ac.signal, dispose: () => {} };
+	}
+	let sigId: number | null = null;
+	if (typeof cancellable.connect === 'function') {
+		try {
+			sigId = cancellable.connect(() => ac.abort());
+		} catch {
+			// ignore
+		}
+	}
+	return {
+		signal: ac.signal,
+		dispose() {
+			if (sigId !== null) {
+				const id = sigId;
+				sigId = null;
+				try {
+					cancellable.disconnect?.(id);
+				} catch {
+					// ignore
+				}
+			}
+		}
+	};
+}
+
 /**
- * Runs a subprocess asynchronously with UTF-8 stdin piped via `STDIN_PIPE` (100% binary &
- * NUL-byte safe via `communicate_async`, zero shell invocation, zero command injection).
+ * Runs a subprocess asynchronously with UTF-8 stdin piped via `#sys/process` (binary &
+ * NUL-byte safe via `Uint8Array` stdin, zero shell invocation, zero command injection).
  */
-export function execWithStdin(
+export async function execWithStdin(
 	argv: readonly string[],
 	stdinText: string,
 	options: ExecWithStdinOptions = {}
 ): Promise<ExecResult> {
-	return new Promise<ExecResult>((resolve) => {
-		const Gio = getGI('Gio', '2.0');
-		const GLib = getGI('GLib', '2.0');
-		if (!Gio?.SubprocessLauncher || !GLib?.Bytes || argv.length === 0) {
-			resolve({
-				ok: false,
-				stdout: '',
-				stderr: 'Gio.SubprocessLauncher unavailable or empty argv',
-				exitStatus: null
-			});
-			return;
-		}
-
-		const flags =
-			Gio.SubprocessFlags.STDIN_PIPE |
-			Gio.SubprocessFlags.STDOUT_PIPE |
-			Gio.SubprocessFlags.STDERR_PIPE;
-
-		const launcher = createCleanSubprocessLauncher(flags);
-		if (!launcher) {
-			resolve({ ok: false, stdout: '', stderr: 'Failed to create SubprocessLauncher', exitStatus: null });
-			return;
-		}
-
-		const cancellable = options.cancellable ?? (Gio.Cancellable ? new Gio.Cancellable() : null);
-		const timerScope = new SignalScope();
-		let settled = false;
-		let proc: any = null;
-
-		const finish = (result: ExecResult) => {
-			if (settled) return;
-			settled = true;
-			timerScope.dispose();
-			resolve(result);
+	if (argv.length === 0) {
+		return {
+			ok: false,
+			stdout: '',
+			stderr: 'Empty argv',
+			exitStatus: null
 		};
+	}
 
-		try {
-			proc = launcher.spawnv([...argv]);
-		} catch (err) {
-			finish({
-				ok: false,
-				stdout: '',
-				stderr: err instanceof Error ? err.message : String(err),
-				exitStatus: null
-			});
-			return;
-		}
-
-		if (options.timeoutMs && options.timeoutMs > 0) {
-			timerScope.timeout(options.timeoutMs, () => {
-				if (settled) return false;
-				try {
-					cancellable?.cancel?.();
-				} catch {
-					// ignore
-				}
-				terminateSubprocessGracefully(proc, () => settled, 250);
-				finish({
-					ok: false,
-					stdout: '',
-					stderr: `Command timed out after ${options.timeoutMs}ms`,
-					exitStatus: null
-				});
-				return false;
-			});
-		}
-
-		try {
-			const encoded = new TextEncoder().encode(stdinText);
-			const inputBytes = new GLib.Bytes(encoded);
-			proc.communicate_async(inputBytes, cancellable, (p: any, res: any) => {
-				try {
-					const [, stdoutBytes, stderrBytes] = p.communicate_finish(res);
-					const stdout = decodeBytesUtf8(stdoutBytes);
-					const stderr = decodeBytesUtf8(stderrBytes);
-					const ok = Boolean(p.get_successful?.());
-					const exitStatus = p.get_if_exited?.() ? Number(p.get_exit_status?.() ?? 0) : null;
-					finish({ ok, stdout, stderr, exitStatus });
-				} catch (err) {
-					finish({
-						ok: false,
-						stdout: '',
-						stderr: err instanceof Error ? err.message : String(err),
-						exitStatus: null
-					});
-				}
-			});
-		} catch (err) {
-			terminateSubprocessGracefully(proc, () => settled, 250);
-			finish({
-				ok: false,
-				stdout: '',
-				stderr: err instanceof Error ? err.message : String(err),
-				exitStatus: null
-			});
-		}
-	});
+	const { signal, dispose } = bridgeLegacyCancellable(options.cancellable);
+	try {
+		const encoded = new TextEncoder().encode(stdinText);
+		const res = await sysExec(argv, {
+			stdin: encoded,
+			timeoutMs: options.timeoutMs,
+			signal
+		});
+		return {
+			ok: res.ok,
+			stdout: res.stdout,
+			stderr: res.stderr,
+			exitStatus: Number.isFinite(res.code) && res.code >= 0 ? res.code : null
+		};
+	} catch (err) {
+		return {
+			ok: false,
+			stdout: '',
+			stderr: err instanceof Error ? err.message : String(err),
+			exitStatus: null
+		};
+	} finally {
+		dispose();
+	}
 }
 
 /**
+ * @deprecated Use `#sys/process` instead (retained for legacy M4 callers).
  * Runs a subprocess with optional binary `Uint8Array` stdin and returns raw binary stdout
  * (used for safe zero-shell binary clipboard pipelines like `cliphist decode` -> `wl-copy`).
  */
@@ -609,16 +588,14 @@ export function execBinaryWithStdin(
 }
 
 /**
- * Spawns a persistent NDJSON (or raw line-delimited) native helper daemon with:
- * - Async `Gio.DataInputStream.read_line_async` reading with `Gio.Cancellable`
- * - Async FIFO queued stdin writes (`write_bytes_async`, NEVER blocks GTK main loop)
+ * Supervises a persistent external NDJSON helper daemon over `#sys/process` (`ChildProcess`) with:
+ * - Sanitized subprocess env (`LD_PRELOAD` preload shims removed)
+ * - Bounded async stdin command queue
+ * - Malformed-line fault tolerance and isolated message callbacks
  * - Exponential backoff auto-restart with jitter and stability reset
- * - Graceful `quit\n` + `SIGTERM` -> `force_exit()` teardown managed by `SignalScope`
+ * - Graceful `quit\n` + `SIGTERM` -> `SIGKILL` teardown
  */
 export function spawnNdjsonDaemon(options: NdjsonDaemonOptions): NdjsonDaemonHandle {
-	const Gio = getGI('Gio', '2.0');
-	const GLib = getGI('GLib', '2.0');
-
 	const maxRestarts = options.maxRestarts ?? Infinity;
 	const initialBackoffMs = options.initialBackoffMs ?? 500;
 	const maxBackoffMs = options.maxBackoffMs ?? 8000;
@@ -627,132 +604,113 @@ export function spawnNdjsonDaemon(options: NdjsonDaemonOptions): NdjsonDaemonHan
 	const quitCommand = options.quitCommand === undefined ? 'quit' : options.quitCommand;
 	const rawLines = Boolean(options.rawLines);
 
-	const scope = new SignalScope();
 	let stopped = false;
 	let running = false;
 	let restartAttempt = 0;
-	let cancelRestartTimer: (() => void) | null = null;
+	let restartTimer: ReturnType<typeof setTimeout> | null = null;
 
 	// Per-process instance state
-	let proc: any = null;
+	let child: ChildProcess | null = null;
 	let procExited = false;
 	let spawnedAt = 0;
-	let stdoutStream: any = null;
-	let stdinStream: any = null;
-	let readCancellable: any = null;
-	let writeCancellable: any = null;
 	let writeQueue: Uint8Array[] = [];
 	let writeInFlight = false;
-	let cancelKillEscalation: (() => void) | null = null;
+	let killTimer: ReturnType<typeof setTimeout> | null = null;
 	let instanceSeq = 0;
 
 	const clearRestartTimer = () => {
-		if (cancelRestartTimer) {
-			cancelRestartTimer();
-			cancelRestartTimer = null;
+		if (restartTimer !== null) {
+			clearTimeout(restartTimer);
+			restartTimer = null;
 		}
 	};
 
-	const closeStreamSafe = (stream: any) => {
-		if (!stream) return;
-		try {
-			if (!stream.is_closed?.()) {
-				stream.close(null);
-			}
-		} catch {
-			// ignore
+	const clearKillTimer = () => {
+		if (killTimer !== null) {
+			clearTimeout(killTimer);
+			killTimer = null;
 		}
 	};
 
 	const pumpWriteQueue = () => {
-		if (writeInFlight || !stdinStream || writeQueue.length === 0) return;
-		const stream = stdinStream;
-		const cancellable = writeCancellable;
+		if (writeInFlight || !child || writeQueue.length === 0) return;
+		const targetChild = child;
 		const chunk = writeQueue.shift()!;
 		writeInFlight = true;
 
-		writeBytesAsync(stream, chunk, cancellable)
+		targetChild
+			.writeStdin(chunk)
 			.then(() => {
 				writeInFlight = false;
-				if (stdinStream === stream && writeQueue.length > 0) {
+				if (child === targetChild && writeQueue.length > 0) {
 					pumpWriteQueue();
 				}
 			})
 			.catch(() => {
 				writeInFlight = false;
-				// Drop remaining queued writes for a broken pipe
-				if (stdinStream === stream) {
+				if (child === targetChild) {
 					writeQueue = [];
 				}
 			});
 	};
 
-	const teardownCurrentProcess = (sendQuit: boolean) => {
-		const targetProc = proc;
-		const targetStdin = stdinStream;
-		const targetStdout = stdoutStream;
-		const targetReadCancel = readCancellable;
-		const targetWriteCancel = writeCancellable;
-		const wasExited = () => procExited;
-
-		proc = null;
-		stdinStream = null;
-		stdoutStream = null;
-		readCancellable = null;
-		writeCancellable = null;
-		writeQueue = [];
-		writeInFlight = false;
-		running = false;
-
+	const terminateChild = (targetChild: ChildProcess, isExited: () => boolean) => {
+		if (isExited()) return;
 		try {
-			targetReadCancel?.cancel?.();
+			targetChild.kill('SIGTERM');
 		} catch {
 			// ignore
 		}
+		clearKillTimer();
+		killTimer = setTimeout(() => {
+			killTimer = null;
+			if (!isExited()) {
+				try {
+					targetChild.kill('SIGKILL');
+				} catch {
+					// ignore
+				}
+			}
+		}, 250);
+	};
 
-		if (sendQuit && quitCommand !== null && targetStdin && !wasExited()) {
-			// Best-effort non-blocking quit\n with a 150ms safety guard so a frozen stdin pipe never stalls SIGTERM
+	const teardownCurrentProcess = (sendQuit: boolean) => {
+		const targetChild = child;
+		const wasExited = () => procExited;
+
+		child = null;
+		writeQueue = [];
+		writeInFlight = false;
+		running = false;
+		if (!targetChild) return;
+
+		if (sendQuit && quitCommand !== null && attachStdin && !wasExited()) {
 			const quitBytes = new TextEncoder().encode(`${quitCommand}\n`);
-			const quitCancel = Gio?.Cancellable ? new Gio.Cancellable() : null;
 			let finishedQuit = false;
 			const finalizeQuit = () => {
 				if (finishedQuit) return;
 				finishedQuit = true;
-				try {
-					quitCancel?.cancel?.();
-				} catch {
-					// ignore
-				}
-				closeStreamSafe(targetStdin);
-				if (targetProc && !wasExited()) {
-					cancelKillEscalation = terminateSubprocessGracefully(targetProc, wasExited, 500);
-				}
+				void targetChild.closeStdin().catch(() => {});
+				terminateChild(targetChild, wasExited);
 			};
 			const safetyTimer = setTimeout(finalizeQuit, 150);
-			writeBytesAsync(targetStdin, quitBytes, quitCancel)
+			targetChild
+				.writeStdin(quitBytes)
 				.catch(() => {})
 				.finally(() => {
 					clearTimeout(safetyTimer);
 					finalizeQuit();
 				});
 		} else {
-			try {
-				targetWriteCancel?.cancel?.();
-			} catch {
-				// ignore
-			}
-			closeStreamSafe(targetStdin);
-			if (targetProc && !wasExited()) {
-				cancelKillEscalation = terminateSubprocessGracefully(targetProc, wasExited, 500);
-			}
+			void targetChild.closeStdin().catch(() => {});
+			terminateChild(targetChild, wasExited);
 		}
-
-		closeStreamSafe(targetStdout);
 	};
 
 	const handleProcessEnded = (seq: number, status: number | null) => {
 		if (seq !== instanceSeq) return;
 		running = false;
+		clearKillTimer();
 
 		if (stopped) {
 			options.onExit?.({
@@ -764,16 +722,9 @@ export function spawnNdjsonDaemon(options: NdjsonDaemonOptions): NdjsonDaemonHan
 			return;
 		}
 
-		// Clean up streams for the exited process
-		const oldStdout = stdoutStream;
-		const oldStdin = stdinStream;
-		stdoutStream = null;
-		stdinStream = null;
-		proc = null;
+		child = null;
 		writeQueue = [];
 		writeInFlight = false;
-		closeStreamSafe(oldStdout);
-		closeStreamSafe(oldStdin);
 
 		if (spawnedAt > 0 && Date.now() - spawnedAt >= stableResetMs) {
 			restartAttempt = 0;
@@ -792,15 +743,14 @@ export function spawnNdjsonDaemon(options: NdjsonDaemonOptions): NdjsonDaemonHan
 		const delay = computeBackoffMs(restartAttempt, initialBackoffMs, maxBackoffMs);
 		restartAttempt += 1;
 		clearRestartTimer();
-		cancelRestartTimer = scope.timeout(delay, () => {
-			cancelRestartTimer = null;
+		restartTimer = setTimeout(() => {
+			restartTimer = null;
 			if (!stopped) spawnNow();
-			return false;
-		});
+		}, delay);
 	};
 
 	const spawnNow = () => {
-		if (stopped || !Gio?.SubprocessLauncher || !Gio?.DataInputStream || !GLib) return;
+		if (stopped) return;
 
 		clearRestartTimer();
 		const seq = ++instanceSeq;
@@ -813,110 +763,59 @@ export function spawnNdjsonDaemon(options: NdjsonDaemonOptions): NdjsonDaemonHan
 			handleProcessEnded(seq, status);
 		};
 
-		const flags =
-			(attachStdin ? Gio.SubprocessFlags.STDIN_PIPE : 0) |
-			Gio.SubprocessFlags.STDOUT_PIPE |
-			Gio.SubprocessFlags.STDERR_SILENCE;
-
-		const launcher = createCleanSubprocessLauncher(flags);
-		if (!launcher) {
+		let currentChild: ChildProcess;
+		try {
+			currentChild = sysSpawn(options.argv);
+		} catch {
 			notifyEnded(null);
 			return;
 		}
 
-		try {
-			const child = launcher.spawnv([...options.argv]);
-			proc = child;
-			running = true;
-			spawnedAt = Date.now();
-			readCancellable = Gio.Cancellable ? new Gio.Cancellable() : null;
-			writeCancellable = Gio.Cancellable ? new Gio.Cancellable() : null;
-			stdinStream = attachStdin ? child.get_stdin_pipe?.() ?? null : null;
-			stdoutStream = new Gio.DataInputStream({
-				base_stream: child.get_stdout_pipe(),
-				close_base_stream: true
-			});
+		child = currentChild;
+		running = true;
+		spawnedAt = Date.now();
+		options.onStart?.(restartAttempt);
 
-			const currentStdout = stdoutStream;
-			const currentReadCancel = readCancellable;
-			const readPriority = options.readPriority ?? GLib.PRIORITY_DEFAULT_IDLE ?? 200;
+		if (!attachStdin) {
+			void currentChild.closeStdin().catch(() => {});
+		} else if (writeQueue.length > 0) {
+			pumpWriteQueue();
+		}
 
-			options.onStart?.(restartAttempt);
-
-			if (typeof child.wait_async === 'function') {
-				try {
-					child.wait_async(null, (p: any, res: any) => {
-						let status: number | null = null;
+		const drainStdout = (async () => {
+			try {
+				for await (const line of currentChild.stdoutLines) {
+					if (stopped || seq !== instanceSeq || child !== currentChild) break;
+					if (rawLines) {
 						try {
-							p.wait_finish?.(res);
-							if (p.get_if_exited?.()) {
-								status = Number(p.get_exit_status?.() ?? 0);
-							}
+							options.onMessage(line, line);
 						} catch {
-							// ignore
+							// isolate consumer errors
 						}
-						if (seq === instanceSeq) {
-							procExited = true;
-							cancelKillEscalation?.();
-							cancelKillEscalation = null;
-							notifyEnded(status);
-						}
-					});
-				} catch {
-					// ignore
-				}
-			}
-
-			const readNext = () => {
-				if (stopped || seq !== instanceSeq || stdoutStream !== currentStdout) return;
-				currentStdout.read_line_async(readPriority, currentReadCancel, (stream: any, res: any) => {
-					if (stopped || seq !== instanceSeq || stdoutStream !== currentStdout) return;
-					try {
-						let line: string | null = null;
-						if (typeof stream.read_line_finish_utf8 === 'function') {
-							const [str] = stream.read_line_finish_utf8(res);
-							line = str;
-						} else {
-							const [rawBytes] = stream.read_line_finish(res);
-							line = rawBytes ? new TextDecoder('utf-8').decode(rawBytes) : null;
-						}
-
-						if (line === null || line === undefined) {
-							notifyEnded(null);
-							return;
-						}
-
-						if (rawLines) {
-							try {
-								options.onMessage(line, line);
-							} catch {
-								// isolate consumer errors
-							}
-						} else if (line.trim().length > 0) {
-							try {
-								const parsed = JSON.parse(line);
-								options.onMessage(parsed, line);
-							} catch {
-								// ignore malformed partial/non-JSON lines
-							}
-						}
-
-						readNext();
-					} catch {
-						if (!stopped && seq === instanceSeq) {
-							notifyEnded(null);
+					} else if (line.trim().length > 0) {
+						try {
+							const parsed = JSON.parse(line);
+							options.onMessage(parsed, line);
+						} catch {
+							// ignore malformed partial/non-JSON lines
 						}
 					}
-				});
-			};
-
-			readNext();
-			if (writeQueue.length > 0) {
-				pumpWriteQueue();
+				}
+			} catch {
+				// ignore stream close errors
 			}
-		} catch {
-			notifyEnded(null);
-		}
+		})();
+
+		void currentChild.exited.then(async (exitRes) => {
+			procExited = true;
+			clearKillTimer();
+			await Promise.race([
+				drainStdout,
+				new Promise<void>((r) => setTimeout(r, 50))
+			]);
+			const status = Number.isFinite(exitRes.code) && exitRes.code >= 0 ? exitRes.code : null;
+			notifyEnded(status);
+		});
 	};
 
 	spawnNow();
@@ -950,7 +849,6 @@ export function spawnNdjsonDaemon(options: NdjsonDaemonOptions): NdjsonDaemonHan
 			stopped = true;
 			clearRestartTimer();
 			teardownCurrentProcess(true);
-			scope.dispose();
 		}
 	};
 }
@@ -959,85 +857,37 @@ export function spawnNdjsonDaemon(options: NdjsonDaemonOptions): NdjsonDaemonHan
  * Lists directory entry names in `dirPath` without throwing if the directory is missing.
  */
 export function listDirectoryNames(dirPath: string): string[] {
-	const GLib = getGI('GLib', '2.0');
-	if (GLib?.Dir?.open) {
-		try {
-			const dir = GLib.Dir.open(dirPath, 0);
-			const names: string[] = [];
-			let entry: string | null;
-			while ((entry = dir.read_name()) !== null) {
-				names.push(entry);
-			}
-			dir.close?.();
-			return names;
-		} catch {
-			return [];
-		}
+	try {
+		return sysListDirSync(dirPath).map((entry) => entry.name);
+	} catch {
+		return [];
 	}
-	return [];
 }
 
 /**
- * Writes a short UTF-8 string (such as a sysfs attribute) asynchronously via `Gio.File`
+ * Writes a short UTF-8 string (such as a sysfs attribute) asynchronously via `#sys/fs`
  * without blocking the GTK4 main loop.
  */
-export function writeTextFileAsync(
+export async function writeTextFileAsync(
 	filePath: string,
 	content: string,
 	cancellable: any = null
 ): Promise<boolean> {
-	const Gio = getGI('Gio', '2.0');
-	const GLib = getGI('GLib', '2.0');
-	if (!Gio?.File || !GLib?.Bytes) {
-		return Promise.resolve(false);
+	const { signal, dispose } = bridgeLegacyCancellable(cancellable);
+	try {
+		await sysWriteText(filePath, content, { atomic: false, signal });
+		return true;
+	} catch {
+		return false;
+	} finally {
+		dispose();
 	}
-
-	return new Promise<boolean>((resolve) => {
-		try {
-			const file = Gio.File.new_for_path(filePath);
-			const bytes = new TextEncoder().encode(content);
-			// Sysfs attributes do not support atomic rename-replace; open and write directly
-			file.replace_async(
-				null,
-				false,
-				Gio.FileCreateFlags?.NONE ?? 0,
-				GLib.PRIORITY_DEFAULT ?? 0,
-				cancellable,
-				(f: any, res: any) => {
-					let outStream: any = null;
-					try {
-						outStream = f.replace_finish(res);
-					} catch {
-						resolve(false);
-						return;
-					}
-					writeBytesAsync(outStream, bytes, cancellable)
-						.then(() => {
-							try {
-								outStream.close(null);
-							} catch {
-								// ignore
-							}
-							resolve(true);
-						})
-						.catch(() => {
-							try {
-								outStream.close(null);
-							} catch {
-								// ignore
-							}
-							resolve(false);
-						});
-				}
-			);
-		} catch {
-			resolve(false);
-		}
-	});
 }
 
-
-/** Safely removes a GLib main-loop source ID if non-null. */
+/**
+ * @deprecated Prefer timer cleanup functions returned by `setTimeout` / `#sys/desktop` (retained for legacy M4 callers).
+ * Safely removes a GLib main-loop source ID if non-null.
+ */
 export function removeGlibSource(id: number | null): void {
 	if (id === null) return;
 	const GLib = getGI('GLib', '2.0');
@@ -1049,56 +899,12 @@ export function removeGlibSource(id: number | null): void {
 	}
 }
 
-/** Asynchronously enumerates directory entry names via `Gio.File` without blocking the main loop. */
+/** Asynchronously enumerates directory entry names via `#sys/fs` without blocking the main loop. */
 export async function listDirNamesAsync(dirPath: string): Promise<string[]> {
-	const Gio = getGI('Gio', '2.0');
-	const GLib = getGI('GLib', '2.0');
-	if (!Gio?.File?.new_for_path) return [];
-
-	return new Promise<string[]>((resolve) => {
-		try {
-			const dir = Gio.File.new_for_path(dirPath);
-			dir.enumerate_children_async(
-				'standard::name',
-				Gio.FileQueryInfoFlags?.NONE ?? 0,
-				GLib?.PRIORITY_DEFAULT_IDLE ?? 200,
-				null,
-				(f: any, res: any) => {
-					try {
-						const en = f.enumerate_children_finish(res);
-						const out: string[] = [];
-						const nextBatch = () => {
-							en.next_files_async(
-								64,
-								GLib?.PRIORITY_DEFAULT_IDLE ?? 200,
-								null,
-								(e2: any, r2: any) => {
-									try {
-										const list = e2.next_files_finish(r2);
-										if (!list || list.length === 0) {
-											try { e2.close?.(null); } catch { /* ignore */ }
-											resolve(out);
-											return;
-										}
-										for (const info of list) {
-											const name = info?.get_name?.();
-											if (typeof name === 'string') out.push(name);
-										}
-										nextBatch();
-									} catch {
-										resolve(out);
-									}
-								}
-							);
-						};
-						nextBatch();
-					} catch {
-						resolve([]);
-					}
-				}
-			);
-		} catch {
-			resolve([]);
-		}
-	});
+	try {
+		const entries = await sysListDir(dirPath);
+		return entries.map((entry) => entry.name);
+	} catch {
+		return [];
+	}
 }

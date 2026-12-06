@@ -108,6 +108,21 @@ export function normalizeGtkCss(css: string): string {
 	return css.replace(/:where\((\.svelte-[a-z0-9_-]+)\)/gi, '$1');
 }
 
+function pickReadableHexForeground(hex: string): string {
+	const clean = hex.trim().replace(/^#/, '');
+	const full =
+		clean.length === 3
+			? clean[0] + clean[0] + clean[1] + clean[1] + clean[2] + clean[2]
+			: clean;
+	if (!/^[0-9a-fA-F]{6}$/.test(full)) return '#ffffff';
+	const r = parseInt(full.slice(0, 2), 16) / 255;
+	const g = parseInt(full.slice(2, 4), 16) / 255;
+	const b = parseInt(full.slice(4, 6), 16) / 255;
+	const lin = (c: number) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+	const lum = 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+	return lum > 0.42 ? '#0b1018' : '#ffffff';
+}
+
 /**
  * Generates dynamic `:root` CSS custom property overrides from {@link HostThemeConfig}.
  */
@@ -116,7 +131,9 @@ export function buildThemeOverrideCss(theme: Partial<HostThemeConfig>): string {
 	const vars: string[] = [];
 
 	if (theme.accent) {
+		const onPrimary = pickReadableHexForeground(theme.accent);
 		defines.push(`@define-color accent_bg_color ${theme.accent};`);
+		defines.push(`@define-color accent_fg_color ${onPrimary};`);
 		defines.push(`@define-color shell_primary ${theme.accent};`);
 		if (!theme.secondary) {
 			defines.push(`@define-color accent_color ${theme.accent};`);
@@ -124,16 +141,25 @@ export function buildThemeOverrideCss(theme: Partial<HostThemeConfig>): string {
 		}
 		vars.push(`\t--shell-accent: ${theme.accent};`);
 		vars.push(`\t--shell-primary: ${theme.accent};`);
+		vars.push(`\t--shell-on-primary: ${onPrimary};`);
 		vars.push(`\t--accent-bg-color: ${theme.accent};`);
+		vars.push(`\t--accent-fg-color: ${onPrimary};`);
+		vars.push(`\t--shell-pill-active-bg: color-mix(in srgb, ${theme.accent} 42%, rgba(255, 255, 255, 0.08));`);
 		if (!theme.secondary) {
+			vars.push(`\t--shell-secondary: ${theme.accent};`);
+			vars.push(`\t--shell-on-secondary: ${onPrimary};`);
 			vars.push(`\t--accent-color: ${theme.accent};`);
+			vars.push(`\t--shell-focus-ring: ${theme.accent};`);
 		}
 	}
 	if (theme.secondary) {
+		const onSecondary = pickReadableHexForeground(theme.secondary);
 		defines.push(`@define-color accent_color ${theme.secondary};`);
 		defines.push(`@define-color shell_secondary ${theme.secondary};`);
 		vars.push(`\t--shell-secondary: ${theme.secondary};`);
+		vars.push(`\t--shell-on-secondary: ${onSecondary};`);
 		vars.push(`\t--accent-color: ${theme.secondary};`);
+		vars.push(`\t--shell-focus-ring: ${theme.secondary};`);
 	}
 	if (theme.font) {
 		const escaped = theme.font.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
@@ -392,9 +418,9 @@ export class HostCssLoader {
 			this.backend = options.backend ?? createDefaultCssBackend();
 		}
 
-		const cfgRoot = `${getUserConfigDir().replace(/\/+$/, '')}/shell`;
+		const cfgRoot = `${getUserConfigDir().replace(/\/+$/, '')}/sauce/style`;
 		this.userThemesDir = (options.userThemesDir ?? `${cfgRoot}/themes`).replace(/\/+$/, '');
-		this.userStylesDir = (options.userStylesDir ?? `${cfgRoot}/styles`).replace(/\/+$/, '');
+		this.userStylesDir = (options.userStylesDir ?? cfgRoot).replace(/\/+$/, '');
 		this.configuredStylesDir = options.configuredStylesDir
 			? options.configuredStylesDir.replace(/\/+$/, '')
 			: null;
@@ -552,6 +578,19 @@ export class HostCssLoader {
 	}
 
 	/**
+	 * Applies or removes the auto-compiled JSON theme manifest CSS layer (`theme:manifest`).
+	 * Runs just below optional `theme.css` (`HOST_CSS_PRIORITY.THEME - 5`) so `theme.json`
+	 * themes work 100% standalone while optional `theme.css` overrides cleanly.
+	 */
+	setManifestThemeCss(css: string | null): void {
+		if (!css || !css.trim()) {
+			this.removeLayer('theme:manifest');
+			return;
+		}
+		this.applyLayer('theme:manifest', css, HOST_CSS_PRIORITY.THEME - 5);
+	}
+
+	/**
 	 * Applies the active theme stylesheet (checking `theme.stylesDir`, `~/.config/shell/themes/<style>.css`,
 	 * optional on-disk fallback, then built-in unified `glass`), slicing the requested polarity/contrast
 	 * variant (`dark` | `light` | `high-contrast`), plus dynamic `:root` token overrides & user `theme.css`.
@@ -585,9 +624,11 @@ export class HostCssLoader {
 				if (cfgThemeA !== null) rawThemeCss = cfgThemeA;
 				else if (cfgThemeB !== null) rawThemeCss = cfgThemeB;
 			}
-			// 2. Default userland `~/.config/shell/themes/<style>.css`
+			// 2. Default userland `~/.config/sauce/style/themes/<style>.css` or `<style>/theme.css`
 			if (!rawThemeCss) {
-				const userCss = this.readFile(`${this.userThemesDir}/${baseStyle}.css`);
+				const userCss =
+					this.readFile(`${this.userThemesDir}/${baseStyle}.css`) ??
+					this.readFile(`${this.userThemesDir}/${baseStyle}/theme.css`);
 				if (userCss !== null) rawThemeCss = userCss;
 			}
 			// 3. Optional on-disk fallback

@@ -1,0 +1,103 @@
+{
+  "label": "CRT Phosphor",
+  "description": "Sharp monospace cathode terminal aesthetic with high-density 20-segment phosphor meters and crisp hairline frames",
+  "modes": [
+    "dark",
+    "light"
+  ],
+  "material": {
+    "finish": "flat",
+    "opacity": 0.96,
+    "blur": {
+      "enabled": false,
+      "radius": 0,
+      "noise": 0,
+      "saturation": 1
+    },
+    "sheen": 0,
+    "glow": 0.35
+  },
+  "shape": {
+    "corner": "sharp",
+    "radius": 0,
+    "cap": "square"
+  },
+  "stroke": {
+    "width": 1,
+    "emphasis": "crisp"
+  },
+  "indicator": {
+    "form": "segmented",
+    "thickness": 8,
+    "handle": "tick",
+    "segments": 20,
+    "stops": false
+  },
+  "emphasis": {
+    "active": "border",
+    "contentTint": true,
+    "chromaticBadges": false
+  },
+  "density": {
+    "scale": "compact",
+    "gap": 6,
+    "pad": 12
+  },
+  "typography": {
+    "sans": "JetBrains Mono",
+    "mono": "JetBrains Mono",
+    "size": 12,
+    "scaleRatio": 1.1,
+    "headers": "upper"
+  },
+  "motion": {
+    "scale": 0.35,
+    "feel": "snappy",
+    "reduceMotion": false
+  },
+  "icons": {
+    "family": "sharp",
+    "weight": 500,
+    "fill": "outlined"
+  },
+  "chrome": {
+    "elevation": "bordered",
+    "topology": "attached"
+  },
+  "wallpaper": {
+    "dynamic": false,
+    "scheme": "fidelity"
+  },
+  "palette": {
+    "dark": {
+      "bg": "#050a07",
+      "surface": "#0a130d",
+      "card": "#101d14",
+      "fg": "#dfffe8",
+      "muted": "#7cb88e",
+      "primary": "#34f575",
+      "onPrimary": "#041008",
+      "primaryContainer": "#103a1e",
+      "secondary": "#1fd15e",
+      "border": "#1f3d28",
+      "error": "#ff5c5c",
+      "warning": "#f5c542",
+      "info": "#38bdf8"
+    },
+    "light": {
+      "bg": "#e7f0e9",
+      "surface": "#f1f7f2",
+      "card": "#fafdfa",
+      "fg": "#0b1c11",
+      "muted": "#3c5c46",
+      "primary": "#0b6e32",
+      "onPrimary": "#ffffff",
+      "primaryContainer": "#cde8d6",
+      "secondary": "#148040",
+      "border": "#b8cfb8",
+      "error": "#c81e1e",
+      "warning": "#9a6700",
+      "info": "#0369a1"
+    }
+  }
+}

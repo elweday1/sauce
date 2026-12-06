@@ -1,0 +1,102 @@
+{
+  "label": "Material Expressive",
+  "description": "Playful tonal surfaces, stadium geometry, wavy seekbars, chunky bar sliders, and bouncy springs",
+  "modes": [
+    "dark",
+    "light"
+  ],
+  "material": {
+    "finish": "tonal",
+    "opacity": 1,
+    "blur": {
+      "enabled": false,
+      "radius": 0,
+      "noise": 0,
+      "saturation": 1
+    },
+    "sheen": 0,
+    "glow": 0.15
+  },
+  "shape": {
+    "corner": "stadium",
+    "radius": 22,
+    "cap": "round"
+  },
+  "stroke": {
+    "width": 1,
+    "emphasis": "hairline"
+  },
+  "indicator": {
+    "form": "wavy",
+    "thickness": 14,
+    "handle": "bar",
+    "stops": true
+  },
+  "emphasis": {
+    "active": "tonal",
+    "contentTint": true,
+    "chromaticBadges": true
+  },
+  "density": {
+    "scale": "spacious",
+    "gap": 10,
+    "pad": 16
+  },
+  "typography": {
+    "sans": "Inter",
+    "mono": "JetBrains Mono",
+    "size": 13,
+    "scaleRatio": 1.18,
+    "headers": "normal"
+  },
+  "motion": {
+    "scale": 1.15,
+    "feel": "bouncy",
+    "reduceMotion": false
+  },
+  "icons": {
+    "family": "rounded",
+    "weight": 500,
+    "fill": "filled"
+  },
+  "chrome": {
+    "elevation": "tonal",
+    "topology": "floating"
+  },
+  "wallpaper": {
+    "dynamic": true,
+    "scheme": "vibrant"
+  },
+  "palette": {
+    "dark": {
+      "bg": "#141218",
+      "surface": "#1d1b20",
+      "card": "#2b2930",
+      "fg": "#e6e0e9",
+      "muted": "#cac4d0",
+      "primary": "#d0bcff",
+      "onPrimary": "#381e72",
+      "primaryContainer": "#4f378b",
+      "secondary": "#ccc2dc",
+      "border": "#49454f",
+      "error": "#f2b8b5",
+      "warning": "#f6d32d",
+      "info": "#a8c7fa"
+    },
+    "light": {
+      "bg": "#fef7ff",
+      "surface": "#f7f2fa",
+      "card": "#f3edf7",
+      "fg": "#1d1b20",
+      "muted": "#49454f",
+      "primary": "#6750a4",
+      "onPrimary": "#ffffff",
+      "primaryContainer": "#eaddff",
+      "secondary": "#625b71",
+      "border": "#cac4d0",
+      "error": "#b3261e",
+      "warning": "#b26a00",
+      "info": "#0b57d0"
+    }
+  }
+}

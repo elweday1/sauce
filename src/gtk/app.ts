@@ -104,10 +104,24 @@ export function mountGtk<
 
 /**
  * Returns the active `Gtk.Application` / `Adw.Application` inside any Svelte component
- * mounted via `runApp()` or `mountGtk({ app })`.
+ * mounted via `runApp()` or `mountGtk({ app })`, or falls back to `Gio.Application.get_default()`
+ * when called outside a Svelte component lifecycle (e.g. module `start()` hooks or async callbacks).
  */
 export function getApp<T = any>(): T | undefined {
-	return getContext<T>(APP_CONTEXT_KEY);
+	try {
+		const ctxApp = getContext<T>(APP_CONTEXT_KEY);
+		if (ctxApp !== undefined) return ctxApp;
+	} catch {
+		// Outside Svelte component render/mount context — fall back to Gio default app
+	}
+	try {
+		const Gio = getGI('Gio', '2.0');
+		const defApp = Gio?.Application?.get_default?.();
+		if (defApp) return defApp as T;
+	} catch {
+		// ignore outside GJS
+	}
+	return undefined;
 }
 
 export interface RunAppOptions<Props extends Record<string, any> = Record<string, any>> {

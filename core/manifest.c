@@ -169,7 +169,7 @@ bool find_manifest_setup(const char *manifest_json, const char *root, const char
 
 void list_available_setups(const char *manifest_json, const char *root) {
     (void)root;
-    printf("Usage: shell module setup <module-id> [action] [args...]\n\n");
+    printf("Usage: sauce module setup <module-id> [action] [args...]\n\n");
     printf("Modules with setup hooks:\n");
     bool any = false;
 

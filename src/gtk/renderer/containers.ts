@@ -75,9 +75,12 @@ export function attachChildWidget(
 				}
 			}
 			// Auto-present top-level windows unless user explicitly set visible={false}
+			// Guard in_destruction() to prevent Wayland Error 71 ("window shown after destroyed").
 			const explicitVisible =
 				childNode.nodeType === 'element' ? childNode.explicitVisible : undefined;
-			if (explicitVisible !== false && typeof childWidget.present === 'function') {
+			const destroying =
+				typeof childWidget.in_destruction === 'function' && Boolean(childWidget.in_destruction());
+			if (!destroying && explicitVisible !== false && typeof childWidget.present === 'function') {
 				childWidget.present();
 			}
 			return;
@@ -400,10 +403,13 @@ export function detachChildWidget(
 
 		switch (kind) {
 			case 'root': {
-				if (typeof childWidget.close === 'function') {
-					childWidget.close();
-				} else if (typeof childWidget.destroy === 'function') {
+				if (typeof childWidget.in_destruction === 'function' && childWidget.in_destruction()) {
+					return;
+				}
+				if (typeof childWidget.destroy === 'function') {
 					childWidget.destroy();
+				} else if (typeof childWidget.close === 'function') {
+					childWidget.close();
 				}
 				return;
 			}

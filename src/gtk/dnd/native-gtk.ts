@@ -177,43 +177,139 @@ export function nativeDragSource(options: NativeDragSourceOptions): GtkAttachmen
 		const Gtk = getGI('Gtk', '4.0');
 		const Gdk = getGI('Gdk', '4.0');
 		const Gio = getGI('Gio', '2.0');
+		const GLib = getGI('GLib', '2.0');
+		const GObject = getGI('GObject', '2.0');
 		if (!Gtk?.DragSource || !Gdk) return;
 
 		const scope = new SignalScope();
 		const source = new Gtk.DragSource();
 		source.set_actions(resolveGdkAction(Gdk, options.action ?? 'copy'));
+		source.set_propagation_phase?.(Gtk.PropagationPhase.CAPTURE);
+
+		let lastDraggedFiles: string[] = [];
 
 		scope.connect(source, 'prepare', () => {
-			const files = options.getFiles?.() ?? [];
+			const files = (options.getFiles?.() ?? []).filter((p): p is string => Boolean(p && p.trim()));
+			lastDraggedFiles = files;
+
 			if (files.length > 0 && Gio?.File && Gdk.ContentProvider) {
-				try {
-					const gfiles = files.map((p) =>
-						p.startsWith('file://') ? Gio.File.new_for_uri(p) : Gio.File.new_for_path(p)
-					);
-					if (gfiles.length === 1 && typeof Gdk.ContentProvider.new_for_value === 'function') {
-						return Gdk.ContentProvider.new_for_value(gfiles[0]);
+				const providers: any[] = [];
+				const gfiles = files.map((p) =>
+					p.startsWith('file://') ? Gio.File.new_for_uri(p) : Gio.File.new_for_path(p)
+				);
+
+				// 1. text/uri-list — universally accepted by Wayland/Electron/Chromium/Firefox/Nautilus
+				if (GLib?.Bytes && typeof Gdk.ContentProvider.new_for_bytes === 'function') {
+					try {
+						const uriList = `${gfiles.map((f) => f.get_uri()).join('\r\n')}\r\n`;
+						const encoded = new TextEncoder().encode(uriList);
+						const pUri = Gdk.ContentProvider.new_for_bytes('text/uri-list', GLib.Bytes.new(encoded));
+						if (pUri) providers.push(pUri);
+					} catch {
+						// ignore
 					}
-					if (Gdk.FileList?.new_from_array && typeof Gdk.ContentProvider.new_for_value === 'function') {
-						return Gdk.ContentProvider.new_for_value(Gdk.FileList.new_from_array(gfiles));
-					}
-				} catch {
-					// fall through to text/uri-list
 				}
+
+				// 2. Raw image MIME bytes for single image files (PNG/JPEG/WebP)
+				if (
+					files.length === 1 &&
+					GLib?.file_get_contents &&
+					GLib?.Bytes &&
+					typeof Gdk.ContentProvider.new_for_bytes === 'function'
+				) {
+					const path = gfiles[0]?.get_path?.() ?? '';
+					const lower = path.toLowerCase();
+					const mime = lower.endsWith('.png')
+						? 'image/png'
+						: lower.endsWith('.jpg') || lower.endsWith('.jpeg')
+							? 'image/jpeg'
+							: lower.endsWith('.webp')
+								? 'image/webp'
+								: null;
+					if (mime && path) {
+						try {
+							const [ok, contents] = GLib.file_get_contents(path);
+							if (ok && contents && contents.length > 0 && contents.length <= 25 * 1024 * 1024) {
+								const pImg = Gdk.ContentProvider.new_for_bytes(mime, GLib.Bytes.new(contents));
+								if (pImg) providers.push(pImg);
+							}
+						} catch {
+							// ignore
+						}
+					}
+				}
+
+				// 3. Native GTK4 GFile / GdkFileList boxed GObject.Value for GTK4 drop targets
+				if (GObject?.Value && typeof Gdk.ContentProvider.new_for_value === 'function') {
+					try {
+						if (gfiles.length === 1 && Gio.File.$gtype) {
+							const val = new GObject.Value();
+							val.init(Gio.File.$gtype);
+							val.set_object(gfiles[0]);
+							const pFile = Gdk.ContentProvider.new_for_value(val);
+							if (pFile) providers.push(pFile);
+						} else if (Gdk.FileList?.new_from_array && Gdk.FileList.$gtype) {
+							const val = new GObject.Value();
+							val.init(Gdk.FileList.$gtype);
+							val.set_boxed(Gdk.FileList.new_from_array(gfiles));
+							const pList = Gdk.ContentProvider.new_for_value(val);
+							if (pList) providers.push(pList);
+						}
+					} catch {
+						// ignore — text/uri-list & image/* providers still cover all apps
+					}
+				}
+
+				if (providers.length === 1) return providers[0];
+				if (providers.length > 1 && typeof Gdk.ContentProvider.new_union === 'function') {
+					try {
+						return Gdk.ContentProvider.new_union(providers);
+					} catch {
+						return providers[0];
+					}
+				}
+				if (providers.length > 0) return providers[0];
 			}
 
 			const text = options.getText?.();
-			if (typeof text === 'string' && text.length > 0 && Gdk.ContentProvider?.new_for_value) {
-				try {
-					return Gdk.ContentProvider.new_for_value(text);
-				} catch {
-					return null;
+			if (typeof text === 'string' && text.length > 0 && Gdk.ContentProvider) {
+				if (GLib?.Bytes && typeof Gdk.ContentProvider.new_for_bytes === 'function') {
+					try {
+						const encoded = new TextEncoder().encode(text);
+						return Gdk.ContentProvider.new_for_bytes('text/plain;charset=utf-8', GLib.Bytes.new(encoded));
+					} catch {
+						// fall through
+					}
+				}
+				if (typeof Gdk.ContentProvider.new_for_value === 'function') {
+					try {
+						return Gdk.ContentProvider.new_for_value(text);
+					} catch {
+						return null;
+					}
 				}
 			}
 			return null;
 		});
 
 		scope.connect(source, 'drag-begin', () => {
-			if (options.iconName && Gtk.IconTheme) {
+			let iconSet = false;
+			// Use live widget paintable (e.g. crisp screenshot thumbnail) when dragging an image file
+			if (lastDraggedFiles.length === 1 && Gtk.WidgetPaintable) {
+				const lower = lastDraggedFiles[0].toLowerCase();
+				if (lower.endsWith('.png') || lower.endsWith('.jpg') || lower.endsWith('.jpeg') || lower.endsWith('.webp')) {
+					try {
+						const paintable = Gtk.WidgetPaintable.new(widget);
+						if (paintable) {
+							source.set_icon(paintable, 24, 24);
+							iconSet = true;
+						}
+					} catch {
+						// fall back to iconName
+					}
+				}
+			}
+			if (!iconSet && options.iconName && Gtk.IconTheme) {
 				try {
 					const display = widget.get_display?.() ?? Gdk.Display.get_default?.();
 					const theme = display ? Gtk.IconTheme.get_for_display(display) : null;

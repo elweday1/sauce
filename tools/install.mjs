@@ -100,6 +100,21 @@ export async function cmdInstall(args = []) {
 	);
 
 	if (commandExists('systemctl')) {
+		// Clean up legacy pre-rename systemd user units so they never fail or conflict with sauce*.service
+		const legacyUnits = ['shell.service', 'shell-lock.service'];
+		const systemdDir = path.join(home, '.config', 'systemd', 'user');
+		let cleanedLegacy = false;
+		for (const unit of legacyUnits) {
+			const unitPath = path.join(systemdDir, unit);
+			if (fsSync.existsSync(unitPath)) {
+				spawnSync('systemctl', ['--user', 'disable', '--now', unit], { stdio: 'ignore' });
+				await fs.rm(unitPath, { force: true });
+				cleanedLegacy = true;
+			}
+		}
+		if (cleanedLegacy) {
+			spawnSync('systemctl', ['--user', 'reset-failed', ...legacyUnits], { stdio: 'ignore' });
+		}
 		spawnSync('systemctl', ['--user', 'daemon-reload'], { stdio: 'inherit' });
 		spawnSync('systemctl', ['--user', 'enable', 'sauce.service', 'sauce-lock.service'], {
 			stdio: 'inherit'

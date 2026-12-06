@@ -41,6 +41,9 @@ const caf: CafFn = (id) => {
  */
 export function isReducedMotion(): boolean {
 	if (desktopStyle.reducedMotion) return true;
+	const factor = Number(desktopStyle.animationDurationFactor);
+	if (Number.isFinite(factor) && factor <= 0) return true;
+	if (desktopStyle.getToken<string>('motion.feel', 'smooth') === 'instant') return true;
 	try {
 		return Boolean((globalThis as any).matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
 	} catch {
@@ -546,6 +549,23 @@ export interface AnimatePopoverOptions {
 	openDurationMs?: number;
 	/** Exit animation duration in ms before unmapping (default `125`). */
 	closeDurationMs?: number;
+	/**
+	 * When `true`, delegate popover open/close transitions to the Wayland compositor's
+	 * native `xdg_popup` shader hooks (`popup-open` / `popup-close`) instead of running
+	 * client-side opacity/scale springs or delaying `popdown()`. Defaults to auto-detecting
+	 * Niri via `NIRI_SOCKET`. Set to `false` to force client-side springs.
+	 */
+	compositorDriven?: boolean;
+}
+
+function isCompositorPopupDriven(GLib: any, opts: AnimatePopoverOptions): boolean {
+	if (opts.compositorDriven === true) return true;
+	if (opts.compositorDriven === false) return false;
+	try {
+		return Boolean(GLib?.getenv?.('NIRI_SOCKET'));
+	} catch {
+		return false;
+	}
 }
 
 function monotonicNowUs(GLib: any, clock?: any): number {
@@ -581,29 +601,7 @@ export function animatePopover(
 		const Gtk = getGI('Gtk', '4.0');
 		const Gdk = getGI('Gdk', '4.0');
 		const scope = new SignalScope();
-
-		const openPhysics: SpringPhysics = {
-			...springFromDurationBounce(Math.max(0.05, openDurationMs / 1000), 0.12),
-			posEps: 0.005,
-			velEps: 0.05
-		};
-		const closePhysics: SpringPhysics = {
-			...springFromDurationBounce(Math.max(0.05, closeDurationMs / 1000), -0.08),
-			posEps: 0.012,
-			velEps: 0.1
-		};
-
-		let animTickId: number | null = null;
-		let fallbackTimerDispose: (() => void) | null = null;
-		let deferredMapDispose: (() => void) | null = null;
-		let rootScope: SignalScope | null = null;
-		let isClosing = false;
-		let alphaDriver: any = null;
-		let alphaParent: any = null;
-		let alphaViaOverlay = false;
-		const springState: SpringState = { value: 0.16, velocity: 0 };
-		const origPopdown = typeof widget.popdown === 'function' ? widget.popdown.bind(widget) : null;
-		const origPopup = typeof widget.popup === 'function' ? widget.popup.bind(widget) : null;
+		const compositorDriven = isCompositorPopupDriven(GLib, opts);
 
 		const DIR_CLASSES = ['pop-from-top', 'pop-from-bottom', 'pop-from-left', 'pop-from-right'] as const;
 
@@ -629,9 +627,111 @@ export function animatePopover(
 			}
 		}
 
+		function syncNoBlur() {
+			if (desktopStyle.getToken<boolean>('material.blur.enabled', true)) {
+				widget.remove_css_class?.('no-blur');
+			} else {
+				widget.add_css_class?.('no-blur');
+			}
+		}
+
+		const origPopdown = typeof widget.popdown === 'function' ? widget.popdown.bind(widget) : null;
+		const origPopup = typeof widget.popup === 'function' ? widget.popup.bind(widget) : null;
+
+		if (compositorDriven) {
+			const syncCompositorReady = () => {
+				syncDirectionClass();
+				syncNoBlur();
+				widget.remove_css_class?.(hiddenClass);
+				widget.remove_css_class?.(closeClass);
+				widget.remove_css_class?.('pop-animating');
+				widget.remove_css_class?.('compositor-alpha-driven');
+				widget.set_opacity?.(1);
+				widget.set_can_target?.(true);
+			};
+
+			const syncCompositorOpen = () => {
+				syncCompositorReady();
+				widget.add_css_class?.(openClass);
+			};
+
+			const syncCompositorClosed = () => {
+				syncNoBlur();
+				widget.remove_css_class?.(openClass);
+				widget.remove_css_class?.(closeClass);
+				widget.remove_css_class?.(hiddenClass);
+				widget.remove_css_class?.('pop-animating');
+				widget.set_opacity?.(1);
+				widget.set_can_target?.(true);
+			};
+
+			if (origPopup) {
+				widget.__svelteOrigPopup = origPopup;
+				widget.popup = () => {
+					syncCompositorOpen();
+					origPopup();
+				};
+				scope.add(() => {
+					widget.popup = origPopup;
+					delete widget.__svelteOrigPopup;
+				});
+			}
+
+			if (origPopdown) {
+				widget.__svelteOrigPopdown = origPopdown;
+				widget.popdown = () => {
+					origPopdown();
+				};
+				scope.add(() => {
+					widget.popdown = origPopdown;
+					delete widget.__svelteOrigPopdown;
+				});
+			}
+
+			scope.connect(widget, 'map', syncCompositorOpen);
+			scope.connect(widget, 'hide', syncCompositorClosed);
+			scope.connect(widget, 'unmap', syncCompositorClosed);
+			scope.connect(widget, 'closed', syncCompositorClosed);
+
+			syncCompositorReady();
+
+			return () => {
+				scope.dispose();
+			};
+		}
+
+		const openPhysics: SpringPhysics = {
+			...springFromDurationBounce(Math.max(0.05, openDurationMs / 1000), 0.12),
+			posEps: 0.005,
+			velEps: 0.05
+		};
+		const closePhysics: SpringPhysics = {
+			...springFromDurationBounce(Math.max(0.05, closeDurationMs / 1000), -0.08),
+			posEps: 0.012,
+			velEps: 0.1
+		};
+
+		let animTickId: number | null = null;
+		let fallbackTimerDispose: (() => void) | null = null;
+		let deferredMapDispose: (() => void) | null = null;
+		let rootScope: SignalScope | null = null;
+		let isClosing = false;
+		let alphaDriver: any = null;
+		let alphaParent: any = null;
+		let alphaViaOverlay = false;
+		const springState: SpringState = { value: 0.16, velocity: 0 };
+
+		function isInstantPopover(): boolean {
+			return (
+				isReducedMotion() ||
+				getAnimationScale() <= 0 ||
+				desktopStyle.getToken<string>('motion.feel', 'smooth') === 'instant'
+			);
+		}
+
 		function ensureAlphaDriver(): boolean {
 			if (alphaDriver) return true;
-			if (isReducedMotion() || !Gtk?.Box || !widget.has_css_class?.('compositor-alpha')) return false;
+			if (isInstantPopover() || !Gtk?.Box || !widget.has_css_class?.('compositor-alpha')) return false;
 			const child = widget.get_child?.();
 			if (!child) return false;
 			const canOverlay = typeof child.add_overlay === 'function';
@@ -734,7 +834,7 @@ export function animatePopover(
 			widget.remove_css_class?.(openClass);
 			widget.remove_css_class?.(closeClass);
 			widget.remove_css_class?.('pop-animating');
-			widget.remove_css_class?.('no-blur');
+			syncNoBlur();
 			widget.add_css_class?.(hiddenClass);
 			widget.set_opacity?.(1);
 			if (alphaDriver) alphaDriver.set_opacity?.(1);
@@ -822,12 +922,12 @@ export function animatePopover(
 			syncDirectionClass();
 			const hasCompositorAlpha = ensureAlphaDriver();
 			widget.remove_css_class?.(closeClass);
-			widget.remove_css_class?.('no-blur');
+			syncNoBlur();
 			if (typeof widget.set_can_target === 'function') {
 				widget.set_can_target(true);
 			}
 
-			if (openDurationMs <= 0 || isReducedMotion()) {
+			if (openDurationMs <= 0 || isInstantPopover()) {
 				springState.value = 1;
 				springState.velocity = 0;
 				widget.remove_css_class?.(hiddenClass);
@@ -874,6 +974,19 @@ export function animatePopover(
 		function animatedPopup() {
 			if (!origPopup) return;
 			syncDirectionClass();
+			if (openDurationMs <= 0 || isInstantPopover()) {
+				stopAnim();
+				isClosing = false;
+				springState.value = 1;
+				springState.velocity = 0;
+				widget.remove_css_class?.(hiddenClass);
+				widget.remove_css_class?.(closeClass);
+				widget.remove_css_class?.('pop-animating');
+				widget.add_css_class?.(openClass);
+				syncNoBlur();
+				widget.set_opacity?.(1);
+				if (alphaDriver) alphaDriver.set_opacity?.(1);
+			}
 			if (isClosing && widget.get_visible?.() && widget.get_mapped?.()) {
 				hookParentMenuButton();
 				hookRootOutsideClick();
@@ -890,7 +1003,7 @@ export function animatePopover(
 				!widget.get_parent?.() ||
 				!widget.get_mapped?.() ||
 				closeDurationMs <= 0 ||
-				isReducedMotion()
+				isInstantPopover()
 			) {
 				resetClosedState();
 				if (widget.get_visible?.() && widget.get_parent?.()) {
@@ -973,6 +1086,7 @@ export function animatePopover(
 		// Intercept outside-clicks on the parent window while mapped so autohide closes animate too
 		function hookRootOutsideClick() {
 			unhookRootOutsideClick();
+			if (isInstantPopover()) return;
 			if (!Gtk?.GestureClick) return;
 			const autohide = typeof widget.get_autohide === 'function' ? widget.get_autohide() : true;
 			if (!autohide) return;
@@ -1000,6 +1114,15 @@ export function animatePopover(
 							const rw = rect.size?.width ?? 0;
 							const rh = rect.size?.height ?? 0;
 							if (x >= rx && x <= rx + rw && y >= ry && y <= ry + rh) return;
+						}
+					}
+					if (typeof root.pick === 'function') {
+						let target = root.pick(x, y, Gtk?.PickFlags?.DEFAULT ?? 0);
+						for (let depth = 0; depth < 6 && target; depth += 1) {
+							if (target.has_css_class?.('shell-pill')) {
+								return;
+							}
+							target = target.get_parent?.();
 						}
 					}
 				} catch {
@@ -1081,9 +1204,11 @@ export {
 	specularSpotlight,
 	liquidMeterBar,
 	wavySeekbar,
+	liquidGlassBackdrop,
 	type SpecularSpotlightOptions,
 	type LiquidMeterOptions,
-	type WavySeekbarOptions
+	type WavySeekbarOptions,
+	type LiquidGlassBackdropOptions
 } from './gsk-effects.js';
 
 export interface AnimateMountOptions {

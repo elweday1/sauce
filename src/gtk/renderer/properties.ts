@@ -719,6 +719,9 @@ export function setGtkProperty(node: GtkElementNode, rawKey: string, value: any)
 	if (snakeKey === 'visible') {
 		const vis = coerceBoolAttr(value);
 		node.explicitVisible = vis;
+		if (typeof widget.in_destruction === 'function' && widget.in_destruction()) {
+			return;
+		}
 		if (typeof widget.set_visible === 'function') {
 			widget.set_visible(vis);
 		} else {
@@ -895,6 +898,21 @@ function applyWidgetSpecificProperty(
 		return true;
 	}
 
+	// Revealer: prevent GTK4 GtkRevealer stalls when transition-duration === 0 (instant motion).
+	// NOTE: Switching to Gtk.RevealerTransitionType.NONE causes GTK4 GtkRevealer to still reserve
+	// its child's full height-request when reveal_child=false (e.g. Launcher compact mode).
+	// Clamping to 1ms preserves exact collapse geometry while snapping instantaneously in 1 frame.
+	if (tag === 'revealer' && snakeKey === 'transition_duration') {
+		const raw = Math.round(Number(value) || 0);
+		const dur = raw <= 0 ? 1 : raw;
+		if (typeof widget.set_transition_duration === 'function') {
+			widget.set_transition_duration(dur);
+		} else {
+			widget.transition_duration = dur;
+		}
+		return true;
+	}
+
 	// ProgressBar: value alias for fraction
 	if (tag === 'progressbar' && (snakeKey === 'value' || snakeKey === 'fraction')) {
 		const frac = Math.max(0, Math.min(1, Number(value) || 0));
@@ -937,30 +955,126 @@ function applyWidgetSpecificProperty(
 		return true;
 	}
 
+	// Adw rows/groups: escape bare `&` in plain-text title/subtitle (Adw parses Pango markup by default)
+	if (
+		tag.startsWith('adw-') &&
+		(snakeKey === 'title' || snakeKey === 'subtitle' || snakeKey === 'description') &&
+		typeof value === 'string' &&
+		value.includes('&')
+	) {
+		const escaped = value.replace(/&(?!amp;|lt;|gt;|quot;|apos;|#\d+;|#x[0-9a-fA-F]+;)/g, '&amp;');
+		const setter = `set_${snakeKey}`;
+		if (typeof widget[setter] === 'function') {
+			widget[setter](escaped);
+			return true;
+		}
+		widget[snakeKey] = escaped;
+		return true;
+	}
+
+	// Adw.SwitchRow / Adw.SpinRow / Adw.EntryRow: guard programmatic sync against notify loops
+	if (tag === 'adw-switchrow' && snakeKey === 'active') {
+		const next = Boolean(value);
+		const cur = typeof widget.get_active === 'function' ? Boolean(widget.get_active()) : Boolean(widget.active);
+		if (cur !== next) {
+			(widget as any).__sauceUpdatingModel = true;
+			try {
+				if (typeof widget.set_active === 'function') widget.set_active(next);
+				else widget.active = next;
+			} finally {
+				(widget as any).__sauceUpdatingModel = false;
+			}
+		}
+		return true;
+	}
+	if (tag === 'adw-spinrow' && snakeKey === 'value') {
+		const next = Number(value);
+		if (!Number.isNaN(next)) {
+			const cur = typeof widget.get_value === 'function' ? Number(widget.get_value()) : Number(widget.value);
+			if (Math.abs(cur - next) > 1e-9) {
+				(widget as any).__sauceUpdatingModel = true;
+				try {
+					if (typeof widget.set_value === 'function') widget.set_value(next);
+					else widget.value = next;
+				} finally {
+					(widget as any).__sauceUpdatingModel = false;
+				}
+			}
+		}
+		return true;
+	}
+	if (tag === 'adw-entryrow' && snakeKey === 'text') {
+		const next = String(value ?? '');
+		const cur = typeof widget.get_text === 'function' ? String(widget.get_text() ?? '') : String(widget.text ?? '');
+		if (cur !== next) {
+			(widget as any).__sauceUpdatingModel = true;
+			try {
+				if (typeof widget.set_text === 'function') widget.set_text(next);
+				else widget.text = next;
+			} finally {
+				(widget as any).__sauceUpdatingModel = false;
+			}
+		}
+		return true;
+	}
+
 	// DropDown / Adw.ComboRow: `items={['One', 'Two']}` shorthand + `selected-index` / `index`
 	if (tag === 'dropdown' || tag === 'adw-comborow') {
 		if (snakeKey === 'items') {
 			const Gtk = getGI('Gtk', '4.0');
 			const list = Array.isArray(value) ? value.map(String) : [];
-			if (Gtk?.StringList) {
-				const model = Gtk.StringList.new(list);
-				if (typeof widget.set_model === 'function') {
-					widget.set_model(model);
+			const prevItems = (widget as any).__sauceItems as string[] | undefined;
+			if (
+				prevItems &&
+				prevItems.length === list.length &&
+				prevItems.every((s, i) => s === list[i])
+			) {
+				return true;
+			}
+			(widget as any).__sauceItems = list;
+			const prevSelected =
+				typeof widget.get_selected === 'function' ? Number(widget.get_selected()) : 0;
+			(widget as any).__sauceUpdatingModel = true;
+			try {
+				if (Gtk?.StringList) {
+					const model = Gtk.StringList.new(list);
+					if (typeof widget.set_model === 'function') {
+						widget.set_model(model);
+					} else {
+						widget.model = model;
+					}
 				} else {
-					widget.model = model;
+					widget.items = list;
 				}
-			} else {
-				widget.items = list;
+				if (
+					!Number.isNaN(prevSelected) &&
+					prevSelected >= 0 &&
+					prevSelected < list.length &&
+					typeof widget.set_selected === 'function'
+				) {
+					widget.set_selected(prevSelected);
+				}
+			} finally {
+				(widget as any).__sauceUpdatingModel = false;
 			}
 			return true;
 		}
 		if (snakeKey === 'selected_index' || snakeKey === 'active_index' || snakeKey === 'index') {
 			const idx = Number(value);
 			if (!Number.isNaN(idx)) {
-				if (typeof widget.set_selected === 'function') {
-					widget.set_selected(idx);
-				} else {
-					widget.selected = idx;
+				const cur =
+					typeof widget.get_selected === 'function' ? Number(widget.get_selected()) : -1;
+				if (cur !== idx) {
+					(widget as any).__sauceUpdatingModel = true;
+					try {
+						if (typeof widget.set_selected === 'function') {
+							widget.set_selected(idx);
+						} else {
+							widget.selected = idx;
+						}
+					} finally {
+						(widget as any).__sauceUpdatingModel = false;
+					}
 				}
 			}
 			return true;

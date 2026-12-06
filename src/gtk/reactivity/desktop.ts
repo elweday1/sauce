@@ -388,6 +388,45 @@ export class StyleQuery {
 		return String(this._gtkSettings()?.gtk_icon_theme_name ?? '');
 	}
 
+	private _themeTokens: Record<string, unknown> = {};
+	private _themeRevision = 0;
+
+	get themeRevision(): number {
+		this._subscribe();
+		return this._themeRevision;
+	}
+
+	/**
+	 * Reads any generic dot-delimited design token published by the active theme
+	 * (e.g. `desktopStyle.getToken('slider.style', 'pill')`). Reactive via Svelte 5
+	 * `createSubscriber` — redraws automatically when the active theme changes.
+	 */
+	getToken<T>(path: string, fallback: T): T {
+		this._subscribe();
+		if (!path) return fallback;
+		if (path in this._themeTokens) {
+			const direct = this._themeTokens[path];
+			return direct === undefined || direct === null ? fallback : (direct as T);
+		}
+		const parts = path.split('.');
+		let cur: any = this._themeTokens;
+		for (const part of parts) {
+			if (cur && typeof cur === 'object' && part in cur) {
+				cur = cur[part];
+			} else {
+				return fallback;
+			}
+		}
+		return cur === undefined || cur === null ? fallback : (cur as T);
+	}
+
+	/** Updates the active theme's opaque design token map and notifies all subscribers. */
+	setThemeTokens(tokens: Record<string, unknown>): void {
+		this._themeTokens = tokens && typeof tokens === 'object' ? tokens : {};
+		this._themeRevision += 1;
+		this._notify?.();
+	}
+
 	get fontName(): string {
 		this._subscribe();
 		return String(this._gtkSettings()?.gtk_font_name ?? '');

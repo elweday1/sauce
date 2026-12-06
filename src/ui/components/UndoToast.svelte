@@ -16,7 +16,7 @@
 		swipeToDismiss,
 		type AnnouncementPriority
 	} from '#gtk';
-	import MatIcon from './MatIcon.svelte';
+	import MatIcon from './Icon.svelte';
 	import type { UndoToastLevel } from '../lib/types.ts';
 
 	let {

@@ -110,6 +110,7 @@ struct _BlurSurfaceState {
     BlurDisplayState *display_state;
     GtkWidget *widget; /* GtkWindow or GtkPopover (weak-referenced) */
     gulong widget_css_handler_id;
+    gulong widget_unmap_handler_id;
     CachedRadius widget_radius;
     gboolean widget_no_blur;
     GtkWidget *painted_widget; /* Default-mode painted child (weak-referenced) */
@@ -120,7 +121,9 @@ struct _BlurSurfaceState {
     GdkFrameClock *frame_clock;
     gulong clock_handler_id;
     struct ext_background_effect_surface_v1 *effect;
+    struct wl_surface *effect_wl_surface;
     struct wp_alpha_modifier_surface_v1 *alpha_surface;
+    struct wl_surface *alpha_wl_surface;
     GtkWidget *alpha_driver; /* Optional invisible .blur-alpha-driver widget (weak-referenced) */
     uint32_t last_alpha_u32;
     gboolean has_alpha_synced;
@@ -304,15 +307,32 @@ static int resolve_cached_radius(GtkWidget *w,
     return fallback;
 }
 
+static void reset_surface_effect(BlurSurfaceState *bs) {
+    if (!bs) return;
+    if (bs->effect) {
+        ext_background_effect_surface_v1_destroy(bs->effect);
+        bs->effect = NULL;
+    }
+    bs->effect_wl_surface = NULL;
+    bs->has_synced = FALSE;
+}
+
+static void reset_surface_alpha(BlurSurfaceState *bs) {
+    if (!bs) return;
+    if (bs->alpha_surface) {
+        wp_alpha_modifier_surface_v1_destroy(bs->alpha_surface);
+        bs->alpha_surface = NULL;
+    }
+    bs->alpha_wl_surface = NULL;
+    bs->has_alpha_synced = FALSE;
+    bs->last_alpha_u32 = UINT32_MAX;
+}
+
 static void destroy_all_display_effects(BlurDisplayState *st) {
     if (!st || !st->surfaces) return;
     for (guint i = 0; i < st->surfaces->len; i++) {
         BlurSurfaceState *bs = (BlurSurfaceState *)g_ptr_array_index(st->surfaces, i);
-        if (bs && bs->effect) {
-            ext_background_effect_surface_v1_destroy(bs->effect);
-            bs->effect = NULL;
-            bs->has_synced = FALSE;
-        }
+        reset_surface_effect(bs);
     }
 }
 
@@ -320,11 +340,7 @@ static void destroy_all_display_alpha(BlurDisplayState *st) {
     if (!st || !st->surfaces) return;
     for (guint i = 0; i < st->surfaces->len; i++) {
         BlurSurfaceState *bs = (BlurSurfaceState *)g_ptr_array_index(st->surfaces, i);
-        if (bs && bs->alpha_surface) {
-            wp_alpha_modifier_surface_v1_destroy(bs->alpha_surface);
-            bs->alpha_surface = NULL;
-            bs->has_alpha_synced = FALSE;
-        }
+        reset_surface_alpha(bs);
     }
 }
 
@@ -586,17 +602,9 @@ static void on_gdk_display_closed(GdkDisplay *display, gboolean is_error, gpoint
         for (guint i = 0; i < st->surfaces->len; i++) {
             BlurSurfaceState *bs = (BlurSurfaceState *)g_ptr_array_index(st->surfaces, i);
             if (!bs) continue;
-            if (bs->effect) {
-                ext_background_effect_surface_v1_destroy(bs->effect);
-                bs->effect = NULL;
-            }
-            if (bs->alpha_surface) {
-                wp_alpha_modifier_surface_v1_destroy(bs->alpha_surface);
-                bs->alpha_surface = NULL;
-            }
+            reset_surface_effect(bs);
+            reset_surface_alpha(bs);
             bs->display_state = NULL;
-            bs->has_synced = FALSE;
-            bs->has_alpha_synced = FALSE;
         }
         g_ptr_array_free(st->surfaces, TRUE);
         st->surfaces = NULL;
@@ -957,6 +965,21 @@ static gboolean compute_cached_target_rects(BlurSurfaceState *bs,
 /**
  * Computes all surface-space rounded blur rectangles for a GtkWindow or GtkPopover.
  */
+static gboolean widget_has_no_blur(GtkWidget *w) {
+    if (!w) return FALSE;
+    if (gtk_widget_has_css_class(w, "no-blur") || gtk_widget_has_css_class(w, "theme-opaque")) {
+        return TRUE;
+    }
+    if (GTK_IS_POPOVER(w)) {
+        GtkWidget *anc = gtk_widget_get_ancestor(w, GTK_TYPE_WINDOW);
+        if (anc && (gtk_widget_has_css_class(anc, "no-blur") ||
+                    gtk_widget_has_css_class(anc, "theme-opaque"))) {
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
 static gboolean compute_blur_rects(BlurSurfaceState *bs,
                                    BlurRectList *rects,
                                    gboolean allow_fast_cache,
@@ -976,8 +999,9 @@ static gboolean compute_blur_rects(BlurSurfaceState *bs,
     if (!native_widget || !GTK_IS_NATIVE(native_widget)) return FALSE;
     gtk_native_get_surface_transform(GTK_NATIVE(native_widget), &tx, &ty);
 
-    /* Explicit `.blur-target` mode: ONLY blur marked descendants */
-    if (GTK_IS_WINDOW(native_widget) && (!bs->scanned_once || bs->has_blur_targets || bs->dirty)) {
+    /* Explicit `.blur-target` mode: ONLY blur marked descendants (works on both GtkWindow and GtkPopover) */
+    if ((GTK_IS_WINDOW(native_widget) || GTK_IS_POPOVER(native_widget)) &&
+        (!bs->scanned_once || bs->has_blur_targets || bs->dirty)) {
         if (allow_fast_cache && bs->scanned_once && bs->has_blur_targets && !bs->dirty &&
             bs->cached_target_count > 0) {
             gboolean ready = FALSE;
@@ -988,7 +1012,9 @@ static gboolean compute_blur_rects(BlurSurfaceState *bs,
             rects->count = 0;
         }
 
-        GtkWidget *root = gtk_window_get_child(GTK_WINDOW(native_widget));
+        GtkWidget *root = GTK_IS_WINDOW(native_widget)
+            ? gtk_window_get_child(GTK_WINDOW(native_widget))
+            : gtk_popover_get_child(GTK_POPOVER(native_widget));
         for (size_t i = 0; i < bs->cached_target_count; i++) {
             if (bs->cached_targets[i]) bs->cached_targets[i]->seen_in_scan = FALSE;
         }
@@ -1071,7 +1097,22 @@ static gboolean compute_blur_rects(BlurSurfaceState *bs,
 
 static gboolean ensure_surface_effect(BlurSurfaceState *bs) {
     if (!bs || !bs->widget || !bs->gdk_surface || bs->widget_no_blur) return FALSE;
-    if (bs->effect) return TRUE;
+    if (!gtk_widget_get_mapped(bs->widget)) {
+        reset_surface_effect(bs);
+        return FALSE;
+    }
+
+    struct wl_surface *wl_surf = gdk_wayland_surface_get_wl_surface(bs->gdk_surface);
+    if (!wl_surf) {
+        reset_surface_effect(bs);
+        return FALSE;
+    }
+
+    if (bs->effect) {
+        if (bs->effect_wl_surface == wl_surf) return TRUE;
+        /* GTK4 recreated the underlying wl_surface across unmap/remap — drop the inert proxy! */
+        reset_surface_effect(bs);
+    }
 
     BlurDisplayState *dst = bs->display_state;
     if (!dst) {
@@ -1088,11 +1129,10 @@ static gboolean ensure_surface_effect(BlurSurfaceState *bs) {
         return FALSE;
     }
 
-    struct wl_surface *wl_surf = gdk_wayland_surface_get_wl_surface(bs->gdk_surface);
-    if (!wl_surf) return FALSE;
-
     bs->effect = ext_background_effect_manager_v1_get_background_effect(dst->blur_manager, wl_surf);
-    return bs->effect != NULL;
+    if (!bs->effect) return FALSE;
+    bs->effect_wl_surface = wl_surf;
+    return TRUE;
 }
 
 static void sync_blur_region(BlurSurfaceState *bs,
@@ -1100,13 +1140,12 @@ static void sync_blur_region(BlurSurfaceState *bs,
                              gboolean request_gtk_draw_if_changed,
                              gboolean allow_probe) {
     if (!bs || !bs->widget || !bs->gdk_surface || bs->widget_no_blur) return;
-    if (!ensure_surface_effect(bs)) return;
-
     gboolean mapped = gtk_widget_get_mapped(bs->widget);
     if (!mapped) {
         bs->last_mapped = FALSE;
         return;
     }
+    if (!ensure_surface_effect(bs)) return;
 
     int sw = gdk_surface_get_width(bs->gdk_surface);
     int sh = gdk_surface_get_height(bs->gdk_surface);
@@ -1208,14 +1247,11 @@ static void on_widget_css_classes_changed(GObject *obj, GParamSpec *pspec, gpoin
     if (!bs || !w) return;
 
     bs->widget_radius.valid = FALSE;
-    gboolean now_no_blur = gtk_widget_has_css_class(w, "no-blur");
+    gboolean now_no_blur = widget_has_no_blur(w);
     if (now_no_blur) {
         bs->widget_no_blur = TRUE;
         if (bs->effect) {
-            ext_background_effect_surface_v1_set_blur_region(bs->effect, NULL);
-            ext_background_effect_surface_v1_destroy(bs->effect);
-            bs->effect = NULL;
-            bs->has_synced = FALSE;
+            reset_surface_effect(bs);
             gtk_widget_queue_draw(w);
         }
         return;
@@ -1229,14 +1265,22 @@ static void on_widget_css_classes_changed(GObject *obj, GParamSpec *pspec, gpoin
 static void on_surface_layout(GdkSurface *surface, int width, int height, gpointer user_data) {
     (void)surface;
     BlurSurfaceState *bs = (BlurSurfaceState *)user_data;
-    if (!bs || !bs->widget || bs->widget_no_blur) return;
+    if (!bs || !bs->widget) return;
+    gboolean now_no_blur = widget_has_no_blur(bs->widget);
+    if (now_no_blur) {
+        bs->widget_no_blur = TRUE;
+        if (bs->effect) reset_surface_effect(bs);
+        return;
+    }
+    if (bs->widget_no_blur) {
+        bs->widget_no_blur = FALSE;
+        bs->dirty = TRUE;
+    }
     gboolean size_changed = (width != bs->last_surf_w || height != bs->last_surf_h);
     if (size_changed) {
         bs->dirty = TRUE;
-    } else if (bs->has_synced && !bs->has_blur_targets && !bs->dirty) {
-        /* Surface dimensions unchanged and no dynamic `.blur-target` children: skip full tree walks */
-        return;
     }
+    /* Always re-check painted/target bounds on layout (memcmp skips Wayland IPC if unchanged) */
     sync_blur_region(bs, !bs->dirty, FALSE, FALSE);
     if (size_changed || !bs->has_synced) {
         schedule_sync(bs);
@@ -1263,10 +1307,38 @@ static GtkWidget *find_alpha_driver_recursive(GtkWidget *node, int depth) {
     return NULL;
 }
 
+static void on_widget_unmap(GtkWidget *w, gpointer user_data) {
+    (void)w;
+    BlurSurfaceState *bs = (BlurSurfaceState *)user_data;
+    if (!bs) return;
+    /* Destroy Wayland surface-extension proxies BEFORE GTK4 destroys wl_surface on unmap,
+     * preventing fatal Wayland Error 71 (no_surface / surface_destroyed) on remap or teardown. */
+    reset_surface_effect(bs);
+    reset_surface_alpha(bs);
+    bs->last_mapped = FALSE;
+    bs->dirty = TRUE;
+}
+
 static void sync_surface_alpha(BlurSurfaceState *bs) {
     if (!bs || !bs->widget || !bs->gdk_surface) return;
     BlurDisplayState *dst = bs->display_state;
     if (!dst || !dst->alpha_manager) return;
+
+    if (!gtk_widget_get_mapped(bs->widget)) {
+        reset_surface_alpha(bs);
+        return;
+    }
+
+    struct wl_surface *wl_surf = gdk_wayland_surface_get_wl_surface(bs->gdk_surface);
+    if (!wl_surf) {
+        reset_surface_alpha(bs);
+        return;
+    }
+
+    if (bs->alpha_surface && bs->alpha_wl_surface != wl_surf) {
+        /* GTK4 recreated wl_surface across unmap/remap — drop the inert alpha proxy! */
+        reset_surface_alpha(bs);
+    }
 
     if (!bs->alpha_driver) {
         GtkWidget *root = NULL;
@@ -1283,10 +1355,9 @@ static void sync_surface_alpha(BlurSurfaceState *bs) {
     }
 
     if (!bs->alpha_driver) {
-        if (bs->alpha_surface && (!bs->has_alpha_synced || bs->last_alpha_u32 != UINT32_MAX)) {
-            wp_alpha_modifier_surface_v1_set_multiplier(bs->alpha_surface, UINT32_MAX);
-            bs->last_alpha_u32 = UINT32_MAX;
-            bs->has_alpha_synced = TRUE;
+        if (bs->alpha_surface) {
+            /* Destroying wp_alpha_modifier_surface_v1 restores multiplier=1.0 per protocol spec */
+            reset_surface_alpha(bs);
         }
         return;
     }
@@ -1297,10 +1368,9 @@ static void sync_surface_alpha(BlurSurfaceState *bs) {
     uint32_t factor = (uint32_t)llround(a * (double)UINT32_MAX);
 
     if (!bs->alpha_surface) {
-        struct wl_surface *wl_surf = gdk_wayland_surface_get_wl_surface(bs->gdk_surface);
-        if (!wl_surf) return;
         bs->alpha_surface = wp_alpha_modifier_v1_get_surface(dst->alpha_manager, wl_surf);
         if (!bs->alpha_surface) return;
+        bs->alpha_wl_surface = wl_surf;
     }
 
     if (!bs->has_alpha_synced || factor != bs->last_alpha_u32) {
@@ -1323,16 +1393,26 @@ static void on_frame_clock_layout(GdkFrameClock *clock, gpointer user_data) {
 
     /* Always synchronize compositor-level wp_alpha_modifier_v1 before GTK commits wl_surface */
     sync_surface_alpha(bs);
-    if (bs->widget_no_blur) return;
+    gboolean now_no_blur = widget_has_no_blur(bs->widget);
+    if (now_no_blur) {
+        if (!bs->widget_no_blur || bs->effect) {
+            bs->widget_no_blur = TRUE;
+            reset_surface_effect(bs);
+        }
+        return;
+    }
+    if (bs->widget_no_blur) {
+        bs->widget_no_blur = FALSE;
+        bs->dirty = TRUE;
+    }
 
     int sw = gdk_surface_get_width(bs->gdk_surface);
     int sh = gdk_surface_get_height(bs->gdk_surface);
     gboolean geom_changed = (sw != bs->last_surf_w || sh != bs->last_surf_h || !bs->last_mapped);
-    gboolean popover_anim =
-        GTK_IS_POPOVER(bs->widget) && gtk_widget_has_css_class(bs->widget, "pop-animating");
+    gboolean is_popover = GTK_IS_POPOVER(bs->widget);
 
-    /* Skip completely when not dirty, not animating a popover, and not using `.blur-target` mode */
-    if (!bs->has_blur_targets && !bs->dirty && !geom_changed && !popover_anim) {
+    /* Always keep popovers and `.blur-target` windows pixel-synced (memcmp avoids redundant IPC) */
+    if (!is_popover && !bs->has_blur_targets && !bs->dirty && !geom_changed) {
         return;
     }
 
@@ -1383,10 +1463,16 @@ static void free_blur_surface_state(gpointer data) {
             g_signal_handler_is_connected(bs->widget, bs->widget_css_handler_id)) {
             g_signal_handler_disconnect(bs->widget, bs->widget_css_handler_id);
         }
+        if (bs->widget_unmap_handler_id != 0 &&
+            G_IS_OBJECT(bs->widget) &&
+            g_signal_handler_is_connected(bs->widget, bs->widget_unmap_handler_id)) {
+            g_signal_handler_disconnect(bs->widget, bs->widget_unmap_handler_id);
+        }
         g_object_remove_weak_pointer(G_OBJECT(bs->widget), (gpointer *)&bs->widget);
         bs->widget = NULL;
     }
     bs->widget_css_handler_id = 0;
+    bs->widget_unmap_handler_id = 0;
 
     clear_cached_targets(bs);
     g_free(bs->cached_targets);
@@ -1398,14 +1484,8 @@ static void free_blur_surface_state(gpointer data) {
     bs->last_count = 0;
     bs->last_cap = 0;
 
-    if (bs->effect) {
-        ext_background_effect_surface_v1_destroy(bs->effect);
-        bs->effect = NULL;
-    }
-    if (bs->alpha_surface) {
-        wp_alpha_modifier_surface_v1_destroy(bs->alpha_surface);
-        bs->alpha_surface = NULL;
-    }
+    reset_surface_effect(bs);
+    reset_surface_alpha(bs);
 
     g_free(bs);
 }
@@ -1413,7 +1493,7 @@ static void free_blur_surface_state(gpointer data) {
 static void attach_blur_to_widget(GtkWidget *w) {
     if (!w || !GTK_IS_NATIVE(w) || (!GTK_IS_WINDOW(w) && !GTK_IS_POPOVER(w))) return;
 
-    gboolean is_no_blur = gtk_widget_has_css_class(w, "no-blur");
+    gboolean is_no_blur = widget_has_no_blur(w);
 
     GdkSurface *surface = gtk_native_get_surface(GTK_NATIVE(w));
     if (!surface || !GDK_IS_WAYLAND_SURFACE(surface)) return;
@@ -1430,12 +1510,7 @@ static void attach_blur_to_widget(GtkWidget *w) {
             }
         }
         if (is_no_blur) {
-            if (existing->effect) {
-                ext_background_effect_surface_v1_set_blur_region(existing->effect, NULL);
-                ext_background_effect_surface_v1_destroy(existing->effect);
-                existing->effect = NULL;
-                existing->has_synced = FALSE;
-            }
+            reset_surface_effect(existing);
             return;
         }
         existing->scanned_once = FALSE;
@@ -1467,6 +1542,8 @@ static void attach_blur_to_widget(GtkWidget *w) {
     g_object_add_weak_pointer(G_OBJECT(w), (gpointer *)&bs->widget);
     bs->widget_css_handler_id = g_signal_connect(
         w, "notify::css-classes", G_CALLBACK(on_widget_css_classes_changed), bs);
+    bs->widget_unmap_handler_id = g_signal_connect(
+        w, "unmap", G_CALLBACK(on_widget_unmap), bs);
     bs->gdk_surface = surface;
     const char *w_css_name = gtk_widget_get_css_name(w);
     gboolean is_tooltip = (w_css_name && strcmp(w_css_name, "tooltip") == 0);

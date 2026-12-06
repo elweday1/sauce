@@ -23,7 +23,7 @@
 		setup,
 		SignalScope
 	} from '#gtk';
-	import MatIcon from './MatIcon.svelte';
+	import MatIcon from './Icon.svelte';
 	import type { ContextMenuApi, ContextMenuItem } from '../lib/types.ts';
 
 	export type { ContextMenuApi, ContextMenuItem };

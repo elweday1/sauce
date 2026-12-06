@@ -10,6 +10,7 @@
  */
 
 import { getGI } from '../runtime/gi.js';
+import { desktopStyle } from '../reactivity/desktop.js';
 import { SignalScope } from '../runtime/signal-scope.js';
 import type { GtkElementNode } from '../renderer/nodes.js';
 import {
@@ -182,26 +183,55 @@ function getElasticBoundsClass(): any {
 				if (!this._visible) return;
 				const ah = this.get_height();
 				if (ah < 6) return;
+				const motionFeel = desktopStyle.getToken<string>('motion.feel', 'bouncy');
+				const corner = desktopStyle.getToken<string>('shape.corner', 'rounded');
+				const shapeRadius = desktopStyle.getToken<number>('shape.radius', 12);
+				const activeEmphasis = desktopStyle.getToken<string>('emphasis.active', 'fill');
+				const glowAmt = desktopStyle.getToken<number>('material.glow', 0.25);
+				const strokeW = desktopStyle.getToken<number>('stroke.width', 1);
+
 				const x0 = Math.min(this._left.value, this._right.value - 8);
 				const x1 = Math.max(this._right.value, x0 + 8);
 				const pw = x1 - x0;
 				const targetW = Math.max(8, this._rightTarget - this._leftTarget);
 				const stretchRatio = Math.max(0, (pw - targetW) / Math.max(24, targetW));
-				const squash = Math.min(stretchRatio * 3.2, ah * 0.14);
+				const squashScale = motionFeel === 'bouncy' ? 1 : motionFeel === 'smooth' ? 0.35 : 0;
+				const squash = Math.min(stretchRatio * 3.2 * squashScale, ah * 0.14);
 				const py = squash * 0.5;
 				const ph = Math.max(8, ah - squash);
 				const rad =
-					this._radius > 0
-						? Math.min(this._radius, pw * 0.5, ph * 0.5)
-						: Math.min(ph * 0.5, pw * 0.5);
+					corner === 'sharp'
+						? 0
+						: corner === 'crisp'
+							? Math.min(Math.max(0, shapeRadius), 4, pw * 0.5, ph * 0.5)
+							: this._radius > 0
+								? Math.min(this._radius, pw * 0.5, ph * 0.5)
+								: Math.min(ph * 0.5, pw * 0.5);
 
+				const [ar, ag, ab] = readThemeRgb(this);
 				const rect = new Graphene.Rect();
+
+				if (activeEmphasis === 'underline') {
+					const barH = Math.max(2, Math.min(3, strokeW + 1));
+					rect.init(x0, ah - barH, pw, barH);
+					snapshot.append_color(new Gdk.RGBA({ red: ar, green: ag, blue: ab, alpha: 0.95 }), rect);
+					return;
+				}
+
 				rect.init(x0, py, pw, ph);
 				const rr = new Gsk.RoundedRect();
 				rr.init_from_rect(rect, rad);
-				const [ar, ag, ab] = readThemeRgb(this);
 
-				snapshot.append_outset_shadow(rr, new Gdk.RGBA({ red: ar, green: ag, blue: ab, alpha: 0.3 }), 0, 1, 0, 8);
+				if (glowAmt > 0.05 && activeEmphasis === 'fill') {
+					snapshot.append_outset_shadow(
+						rr,
+						new Gdk.RGBA({ red: ar, green: ag, blue: ab, alpha: Math.min(0.35, glowAmt * 0.8) }),
+						0,
+						1,
+						0,
+						8
+					);
+				}
 				snapshot.push_rounded_clip(rr);
 				const p0 = new Graphene.Point();
 				p0.init(x0, py);
@@ -213,13 +243,13 @@ function getElasticBoundsClass(): any {
 				]);
 				snapshot.pop();
 
-				if (Gsk.PathBuilder && Gsk.Stroke) {
+				if (Gsk.PathBuilder && Gsk.Stroke && (activeEmphasis === 'border' || glowAmt > 0.05)) {
 					const pb = new Gsk.PathBuilder();
 					pb.add_rounded_rect(rr);
 					snapshot.append_stroke(
 						pb.to_path(),
-						new Gsk.Stroke(1.2),
-						new Gdk.RGBA({ red: ar, green: ag, blue: ab, alpha: 0.62 })
+						new Gsk.Stroke(activeEmphasis === 'border' ? Math.max(1.5, strokeW) : 1.2),
+						new Gdk.RGBA({ red: ar, green: ag, blue: ab, alpha: activeEmphasis === 'border' ? 0.92 : 0.62 })
 					);
 				}
 			}
@@ -251,6 +281,7 @@ export function elasticBoundsIndicator(
 			}
 		}
 
+		void desktopStyle.themeRevision;
 		const activeKey = options.getActiveKey();
 		if (!activeKey) {
 			indicator.hideIndicator();
@@ -405,6 +436,8 @@ function getSpotlightClass(): any {
 			}
 
 			vfunc_snapshot(snapshot: any): void {
+				const sheen = desktopStyle.getToken<number>('material.sheen', 0.2);
+				if (sheen < 0.05) return;
 				const a = this._alpha.value;
 				if (a < 0.005) return;
 				const aw = this.get_width();
@@ -586,10 +619,74 @@ function getLiquidMeterClass(): any {
 				const ah = this.get_height();
 				if (aw < 12 || ah < 6) return;
 
-				const velSquash = Math.min(2.2, Math.abs(this._frac.velocity) * 0.45);
-				const barH = Math.max(6, Math.min(8, ah - 4) - velSquash * 0.4);
+				const form = desktopStyle.getToken<string>('indicator.form', 'continuous');
+				const thickness = desktopStyle.getToken<number>('indicator.thickness', 8);
+				const segments = desktopStyle.getToken<number>('indicator.segments', 16);
+				const stops = desktopStyle.getToken<boolean>('indicator.stops', false);
+				const corner = desktopStyle.getToken<string>('shape.corner', 'rounded');
+				const shapeRadius = desktopStyle.getToken<number>('shape.radius', 12);
+				const finish = desktopStyle.getToken<string>('material.finish', 'glass');
+				const glowAmt = desktopStyle.getToken<number>('material.glow', 0.3);
+
+				const f = Math.max(0, Math.min(1, this._frac.value));
+				const [ar, ag, ab] = this._danger
+					? [0.96, 0.32, 0.42]
+					: readThemeRgb(this, [0.35, 0.68, 0.98]);
+
+				/* Variant 1: Segmented Industrial LED Meter */
+				if (form === 'segmented') {
+					const segCount = Math.max(6, Math.min(32, Number(segments) || 16));
+					const gap = 3;
+					const barH = Math.max(8, Math.min(thickness, ah - 2));
+					const by = (ah - barH) * 0.5;
+					const segW = Math.max(3, (aw - gap * (segCount - 1)) / segCount);
+					const lit = Math.round(f * segCount);
+					const rad = corner === 'sharp' ? 0 : Math.min(2, shapeRadius);
+					for (let i = 0; i < segCount; i++) {
+						const sx = i * (segW + gap);
+						const rect = new Graphene.Rect();
+						rect.init(sx, by, segW, barH);
+						const rr = new Gsk.RoundedRect();
+						rr.init_from_rect(rect, rad);
+						snapshot.push_rounded_clip(rr);
+						if (i < lit) {
+							snapshot.append_color(new Gdk.RGBA({ red: ar, green: ag, blue: ab, alpha: 1.0 }), rect);
+						} else {
+							snapshot.append_color(new Gdk.RGBA({ red: 0.5, green: 0.5, blue: 0.54, alpha: 0.24 }), rect);
+						}
+						snapshot.pop();
+					}
+					return;
+				}
+
+				/* Variant 2: Hairline Minimal Meter (0px corners, razor thin) */
+				if (form === 'hairline') {
+					const barH = Math.max(2, Math.min(thickness, 4, ah - 2));
+					const by = (ah - barH) * 0.5;
+					const trackRect = new Graphene.Rect();
+					trackRect.init(0, by, aw, barH);
+					snapshot.append_color(new Gdk.RGBA({ red: 0.55, green: 0.55, blue: 0.6, alpha: 0.25 }), trackRect);
+					const fw = aw * f;
+					if (fw > 0.5) {
+						const fillRect = new Graphene.Rect();
+						fillRect.init(0, by, fw, barH);
+						snapshot.append_color(new Gdk.RGBA({ red: ar, green: ag, blue: ab, alpha: 1.0 }), fillRect);
+					}
+					return;
+				}
+
+				/* Variant 3: Expressive Chunky Pill / Matte Solid Pill / Glass Liquid */
+				const isExpressive = form === 'expressive' || form === 'wavy';
+				const isLiquid = finish === 'glass' && glowAmt > 0.08 && !isExpressive;
+				const velSquash = isLiquid ? Math.min(2.2, Math.abs(this._frac.velocity) * 0.45) : 0;
+				const barH = Math.max(4, Math.min(thickness, ah - 2) - velSquash * 0.4);
 				const by = (ah - barH) * 0.5;
-				const rad = barH * 0.5;
+				const rad =
+					corner === 'sharp'
+						? 0
+						: corner === 'crisp'
+							? Math.min(shapeRadius, barH * 0.5)
+							: barH * 0.5;
 
 				/* Recessed track */
 				const trackRect = new Graphene.Rect();
@@ -597,48 +694,68 @@ function getLiquidMeterClass(): any {
 				const trackRR = new Gsk.RoundedRect();
 				trackRR.init_from_rect(trackRect, rad);
 				snapshot.push_rounded_clip(trackRR);
-				snapshot.append_color(new Gdk.RGBA({ red: 1, green: 1, blue: 1, alpha: 0.14 }), trackRect);
+				snapshot.append_color(
+					new Gdk.RGBA({
+						red: isExpressive ? ar : 0.6,
+						green: isExpressive ? ag : 0.6,
+						blue: isExpressive ? ab : 0.65,
+						alpha: isExpressive ? 0.22 : 0.18
+					}),
+					trackRect
+				);
 				snapshot.pop();
 
-				/* Liquid spring fill */
-				const f = Math.max(0, Math.min(1, this._frac.value));
 				const fw = f > 0.005 ? Math.max(barH, aw * f) : 0;
-				const [ar, ag, ab] = this._danger
-					? [0.96, 0.32, 0.42]
-					: readThemeRgb(this, [0.35, 0.68, 0.98]);
-
 				if (fw > 0.5) {
 					const fillRect = new Graphene.Rect();
 					fillRect.init(0, by, fw, barH);
 					const fillRR = new Gsk.RoundedRect();
 					fillRR.init_from_rect(fillRect, rad);
 
-					const glowA = 0.25 + this._glow.value * 0.45;
-					snapshot.append_outset_shadow(
-						fillRR,
-						new Gdk.RGBA({ red: ar, green: ag, blue: ab, alpha: glowA }),
-						0,
-						0,
-						1,
-						7
-					);
-					snapshot.push_rounded_clip(fillRR);
-					const p0 = new Graphene.Point();
-					p0.init(0, by);
-					const p1 = new Graphene.Point();
-					p1.init(fw, by);
-					snapshot.append_linear_gradient(fillRect, p0, p1, [
-						new Gsk.ColorStop({ offset: 0, color: new Gdk.RGBA({ red: ar, green: ag, blue: ab, alpha: 0.88 }) }),
-						new Gsk.ColorStop({
-							offset: 1,
-							color: new Gdk.RGBA({
-								red: Math.min(1, ar + 0.18),
-								green: Math.min(1, ag + 0.18),
-								blue: Math.min(1, ab + 0.18),
-								alpha: 1
+					if (isLiquid) {
+						const glowA = Math.min(0.75, glowAmt * (0.6 + this._glow.value * 0.8));
+						snapshot.append_outset_shadow(
+							fillRR,
+							new Gdk.RGBA({ red: ar, green: ag, blue: ab, alpha: glowA }),
+							0,
+							0,
+							1,
+							7
+						);
+						snapshot.push_rounded_clip(fillRR);
+						const p0 = new Graphene.Point();
+						p0.init(0, by);
+						const p1 = new Graphene.Point();
+						p1.init(fw, by);
+						snapshot.append_linear_gradient(fillRect, p0, p1, [
+							new Gsk.ColorStop({ offset: 0, color: new Gdk.RGBA({ red: ar, green: ag, blue: ab, alpha: 0.88 }) }),
+							new Gsk.ColorStop({
+								offset: 1,
+								color: new Gdk.RGBA({
+									red: Math.min(1, ar + 0.18),
+									green: Math.min(1, ag + 0.18),
+									blue: Math.min(1, ab + 0.18),
+									alpha: 1
+								})
 							})
-						})
-					]);
+						]);
+						snapshot.pop();
+					} else {
+						snapshot.push_rounded_clip(fillRR);
+						snapshot.append_color(new Gdk.RGBA({ red: ar, green: ag, blue: ab, alpha: 1.0 }), fillRect);
+						snapshot.pop();
+					}
+				}
+
+				/* Expressive trailing stop dot */
+				if (stops && aw - fw > barH) {
+					const dotSize = 3.5;
+					const dotRect = new Graphene.Rect();
+					dotRect.init(aw - barH * 0.5 - dotSize * 0.5, ah * 0.5 - dotSize * 0.5, dotSize, dotSize);
+					const dotRR = new Gsk.RoundedRect();
+					dotRR.init_from_rect(dotRect, dotSize * 0.5);
+					snapshot.push_rounded_clip(dotRR);
+					snapshot.append_color(new Gdk.RGBA({ red: ar, green: ag, blue: ab, alpha: 0.85 }), dotRect);
 					snapshot.pop();
 				}
 
@@ -670,6 +787,7 @@ export function liquidMeterBar(
 			box.__shellLiquidMeter = meter;
 			box.append(meter);
 		}
+		void desktopStyle.themeRevision;
 		meter.update(
 			options.getFraction(),
 			Boolean(options.getDanger?.()),
@@ -1200,5 +1318,267 @@ export function islandIridescentRim(
 			overlay.set_measure_overlay?.(rim, false);
 		}
 		rim.setActive(getActive());
+	};
+}
+
+/* ============================================================================
+ * 7. GPU Liquid Glass Backdrop (Lockscreen / Greeter over Wallpaper)
+ *    Screen-aligned frosted wallpaper refraction + dual-lobe Fresnel specular
+ *    rim matching Niri's `m3-glass.glsl` + `glass.css` across Dark & Light.
+ * ============================================================================ */
+
+export interface LiquidGlassBackdropOptions {
+	/** Fullscreen stage widget whose coordinate space matches the backdrop texture. */
+	getStage: () => any;
+	/** Pre-blurred `Gdk.Texture` for the stage (or `null` while loading). */
+	getTexture: () => any;
+	/** Corner radius in logical px (`>= 999` produces a full stadium pill / circle). */
+	radius: number;
+	/** Surface elevation tint matching `glass.css` tokens (default `'card'`). */
+	surface?: 'pill' | 'card' | 'modal';
+	/** Optional explicit light-mode override (auto-detects from live `--shell-fg` luma if omitted). */
+	isLight?: () => boolean;
+}
+
+let cachedLiquidGlassClass: any = null;
+
+function getLiquidGlassClass(): any {
+	if (cachedLiquidGlassClass) return cachedLiquidGlassClass;
+	const GObject = getGI('GObject', '2.0');
+	const Gtk = getGI('Gtk', '4.0');
+	const Gsk = getGI('Gsk', '4.0');
+	const Gdk = getGI('Gdk', '4.0');
+	const Graphene = getGI('Graphene', '1.0');
+	if (!GObject?.registerClass || !Gtk?.Widget || !Gsk?.RoundedRect || !Graphene?.Rect || !Gdk?.RGBA) {
+		return null;
+	}
+
+	cachedLiquidGlassClass = GObject.registerClass(
+		{ GTypeName: 'ShellGskLiquidGlass' },
+		class extends Gtk.Widget {
+			private _getStage: (() => any) | null = null;
+			private _getTexture: (() => any) | null = null;
+			private _isLight: (() => boolean) | null = null;
+			private _radius = 24;
+			private _surface: 'pill' | 'card' | 'modal' = 'card';
+
+			constructor(params?: Record<string, unknown>) {
+				super(params as any);
+				this.set_can_target?.(false);
+				this.set_focusable?.(false);
+				this.set_hexpand?.(false);
+				this.set_vexpand?.(false);
+				this.set_halign?.(Gtk.Align?.FILL ?? 0);
+				this.set_valign?.(Gtk.Align?.FILL ?? 0);
+				this.add_css_class?.('shell-liquid-glass-gpu');
+			}
+
+			setConfig(opts: LiquidGlassBackdropOptions): void {
+				this._getStage = opts.getStage;
+				this._getTexture = opts.getTexture;
+				this._isLight = opts.isLight ?? null;
+				this._radius = opts.radius;
+				this._surface = opts.surface ?? 'card';
+				this.queue_draw();
+			}
+
+			vfunc_snapshot(snapshot: any): void {
+				const aw = this.get_width();
+				const ah = this.get_height();
+				if (aw < 4 || ah < 4) return;
+
+				const root = this.get_root?.();
+				if (
+					root?.has_css_class?.('high-contrast') ||
+					root?.has_css_class?.('reduce-transparency') ||
+					desktopStyle.getToken<string>('material.finish', 'glass') !== 'glass' ||
+					!desktopStyle.getToken<boolean>('material.blur.enabled', true)
+				) {
+					return;
+				}
+
+				const rad =
+					this._radius >= 999
+						? Math.min(aw, ah) * 0.5
+						: Math.min(this._radius, aw * 0.5, ah * 0.5);
+
+				let isLight: boolean;
+				if (this._isLight) {
+					isLight = Boolean(this._isLight());
+				} else {
+					const [fr, fg, fb] = readThemeRgb(this, [1, 1, 1]);
+					isLight = 0.2126 * fr + 0.7152 * fg + 0.0722 * fb < 0.45;
+				}
+
+				const rect = new Graphene.Rect();
+				rect.init(0, 0, aw, ah);
+				const rr = new Gsk.RoundedRect();
+				rr.init_from_rect(rect, rad);
+
+				snapshot.push_rounded_clip(rr);
+
+				// 1. Pixel-aligned frosted wallpaper texture behind this surface
+				const stage = this._getStage?.() ?? null;
+				const tex = this._getTexture?.() ?? null;
+				if (tex && stage && typeof this.compute_bounds === 'function') {
+					try {
+						const stageW = Number(stage.get_width?.() ?? 0);
+						const stageH = Number(stage.get_height?.() ?? 0);
+						if (stageW > 0 && stageH > 0) {
+							const res = this.compute_bounds(stage);
+							const ok = Array.isArray(res) ? res[0] : false;
+							const bounds = Array.isArray(res) ? res[1] : null;
+							if (ok && bounds?.origin) {
+								const texRect = new Graphene.Rect();
+								texRect.init(-bounds.origin.x, -bounds.origin.y, stageW, stageH);
+								snapshot.append_texture(tex, texRect);
+							}
+						}
+					} catch {
+						// fallback cleanly to translucent veil
+					}
+				}
+
+				// 2. Tonal Liquid Glass veil matching glass.css Dark / Light tokens
+				const veilAlpha = isLight
+					? this._surface === 'modal'
+						? 0.56
+						: this._surface === 'card'
+							? 0.48
+							: 0.42
+					: this._surface === 'modal'
+						? 0.34
+						: this._surface === 'card'
+							? 0.26
+							: 0.20;
+				const veil = isLight
+					? new Gdk.RGBA({ red: 0.975, green: 0.985, blue: 1.0, alpha: veilAlpha })
+					: new Gdk.RGBA({ red: 0.07, green: 0.086, blue: 0.125, alpha: veilAlpha });
+				snapshot.append_color(veil, rect);
+
+				// 3. Overhead convex glass arc sheen (matching m3-glass.glsl top_arc)
+				const arcH = Math.min(ah * 0.5, 32);
+				const arcRect = new Graphene.Rect();
+				arcRect.init(0, 0, aw, arcH);
+				const topP = new Graphene.Point();
+				topP.init(0, 0);
+				const botP = new Graphene.Point();
+				botP.init(0, arcH);
+				snapshot.append_linear_gradient(arcRect, topP, botP, [
+					new Gsk.ColorStop({
+						offset: 0,
+						color: new Gdk.RGBA({ red: 1, green: 1, blue: 1, alpha: isLight ? 0.28 : 0.095 })
+					}),
+					new Gsk.ColorStop({
+						offset: 1,
+						color: new Gdk.RGBA({ red: 1, green: 1, blue: 1, alpha: 0 })
+					})
+				]);
+
+				snapshot.pop();
+
+				// 4. Signature Apple Liquid Glass dual-lobe 45° Schlick Fresnel specular rim
+				if (Gsk.PathBuilder && Gsk.Stroke && typeof snapshot.push_stroke === 'function') {
+					const pTL = new Graphene.Point();
+					pTL.init(0, 0);
+					const pBR = new Graphene.Point();
+					pBR.init(aw, ah);
+
+					const outerRect = new Graphene.Rect();
+					outerRect.init(0.6, 0.6, Math.max(1, aw - 1.2), Math.max(1, ah - 1.2));
+					const outerRr = new Gsk.RoundedRect();
+					outerRr.init_from_rect(outerRect, Math.max(0, rad - 0.6));
+					const outerPb = new Gsk.PathBuilder();
+					outerPb.add_rounded_rect(outerRr);
+
+					if (isLight) {
+						snapshot.append_stroke(
+							outerPb.to_path(),
+							new Gsk.Stroke(1.0),
+							new Gdk.RGBA({ red: 0.08, green: 0.095, blue: 0.13, alpha: 0.12 })
+						);
+					}
+
+					snapshot.push_stroke(outerPb.to_path(), new Gsk.Stroke(1.15));
+					snapshot.append_linear_gradient(rect, pTL, pBR, [
+						new Gsk.ColorStop({
+							offset: 0,
+							color: new Gdk.RGBA({ red: 1, green: 1, blue: 1, alpha: isLight ? 0.86 : 0.46 })
+						}),
+						new Gsk.ColorStop({
+							offset: 0.3,
+							color: new Gdk.RGBA({ red: 1, green: 1, blue: 1, alpha: isLight ? 0.26 : 0.10 })
+						}),
+						new Gsk.ColorStop({
+							offset: 0.68,
+							color: new Gdk.RGBA({ red: 1, green: 1, blue: 1, alpha: isLight ? 0.20 : 0.075 })
+						}),
+						new Gsk.ColorStop({
+							offset: 1,
+							color: new Gdk.RGBA({ red: 1, green: 1, blue: 1, alpha: isLight ? 0.62 : 0.28 })
+						})
+					]);
+					snapshot.pop();
+
+					// Soft secondary inner back-wall reflection (~2px inside)
+					if (aw > 18 && ah > 18) {
+						const innerRect = new Graphene.Rect();
+						innerRect.init(1.8, 1.8, Math.max(1, aw - 3.6), Math.max(1, ah - 3.6));
+						const innerRr = new Gsk.RoundedRect();
+						innerRr.init_from_rect(innerRect, Math.max(0, rad - 1.8));
+						const innerPb = new Gsk.PathBuilder();
+						innerPb.add_rounded_rect(innerRr);
+						snapshot.push_stroke(innerPb.to_path(), new Gsk.Stroke(1.0));
+						snapshot.append_linear_gradient(rect, pTL, pBR, [
+							new Gsk.ColorStop({
+								offset: 0,
+								color: new Gdk.RGBA({ red: 1, green: 1, blue: 1, alpha: isLight ? 0.32 : 0.13 })
+							}),
+							new Gsk.ColorStop({
+								offset: 0.45,
+								color: new Gdk.RGBA({ red: 1, green: 1, blue: 1, alpha: 0 })
+							}),
+							new Gsk.ColorStop({
+								offset: 1,
+								color: new Gdk.RGBA({ red: 1, green: 1, blue: 1, alpha: isLight ? 0.18 : 0.065 })
+							})
+						]);
+						snapshot.pop();
+					}
+				}
+			}
+		}
+	);
+	return cachedLiquidGlassClass;
+}
+
+/**
+ * Attaches a pure-GPU Liquid Glass backdrop (`ShellGskLiquidGlass`) as the base child
+ * of a `<overlay>` widget so every lockscreen/greeter capsule & card renders pixel-aligned
+ * frosted wallpaper refraction + dual-lobe Fresnel specular rim behind its overlay content.
+ */
+export function liquidGlassBackdrop(
+	options: LiquidGlassBackdropOptions
+): (node: GtkElementNode) => void | (() => void) {
+	return (node: GtkElementNode) => {
+		const overlay: any = node?.widget ?? node;
+		if (!overlay || typeof overlay.set_child !== 'function') return;
+		const Cls = getLiquidGlassClass();
+		if (!Cls) return;
+
+		let glass: any = overlay.__shellLiquidGlass ?? null;
+		if (!glass) {
+			glass = new Cls();
+			overlay.__shellLiquidGlass = glass;
+			overlay.set_child(glass);
+		}
+		let child = overlay.get_first_child?.();
+		while (child) {
+			if (child !== glass && typeof overlay.set_measure_overlay === 'function') {
+				overlay.set_measure_overlay(child, true);
+			}
+			child = child.get_next_sibling?.();
+		}
+		glass.setConfig(options);
 	};
 }

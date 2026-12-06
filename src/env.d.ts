@@ -49,6 +49,9 @@ declare module 'svelte/internal/client';
 
 declare module '#modules/catalog' {
 	import type { ModuleLoader } from '#host';
+	export function registerModules(
+		loader: Pick<ModuleLoader, 'registerModule' | 'registerModules'>
+	): void;
 	export function registerBuiltinModules(
 		loader: Pick<ModuleLoader, 'registerBuiltinModule' | 'registerBuiltinModules'>
 	): void;

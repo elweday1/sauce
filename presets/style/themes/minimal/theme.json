@@ -1,0 +1,102 @@
+{
+  "label": "Zen Monochrome",
+  "description": "Zero-radius razor-sharp minimalism with hairline controls, underline tabs, thin sharp icons, and instant motion",
+  "modes": [
+    "dark",
+    "light"
+  ],
+  "material": {
+    "finish": "flat",
+    "opacity": 1,
+    "blur": {
+      "enabled": false,
+      "radius": 0,
+      "noise": 0,
+      "saturation": 1
+    },
+    "sheen": 0,
+    "glow": 0
+  },
+  "shape": {
+    "corner": "sharp",
+    "radius": 0,
+    "cap": "butt"
+  },
+  "stroke": {
+    "width": 1,
+    "emphasis": "hairline"
+  },
+  "indicator": {
+    "form": "hairline",
+    "thickness": 2,
+    "handle": "tick",
+    "stops": false
+  },
+  "emphasis": {
+    "active": "underline",
+    "contentTint": false,
+    "chromaticBadges": false
+  },
+  "density": {
+    "scale": "spacious",
+    "gap": 8,
+    "pad": 16
+  },
+  "typography": {
+    "sans": "IBM Plex Sans",
+    "mono": "JetBrains Mono",
+    "size": 13,
+    "scaleRatio": 1.12,
+    "headers": "upper"
+  },
+  "motion": {
+    "scale": 0,
+    "feel": "instant",
+    "reduceMotion": false
+  },
+  "icons": {
+    "family": "sharp",
+    "weight": 300,
+    "fill": "outlined"
+  },
+  "chrome": {
+    "elevation": "bordered",
+    "topology": "attached"
+  },
+  "wallpaper": {
+    "dynamic": false,
+    "scheme": "monochrome"
+  },
+  "palette": {
+    "dark": {
+      "bg": "#050506",
+      "surface": "#0a0a0c",
+      "card": "#0f0f12",
+      "fg": "#f4f4f5",
+      "muted": "#8e8e96",
+      "primary": "#ffffff",
+      "onPrimary": "#050506",
+      "primaryContainer": "#1f1f24",
+      "secondary": "#d4d4d8",
+      "border": "#26262b",
+      "error": "#ef4444",
+      "warning": "#eab308",
+      "info": "#a1a1aa"
+    },
+    "light": {
+      "bg": "#f5f4f0",
+      "surface": "#faf9f5",
+      "card": "#ffffff",
+      "fg": "#0e0e10",
+      "muted": "#575652",
+      "primary": "#0e0e10",
+      "onPrimary": "#faf9f5",
+      "primaryContainer": "#e6e4dc",
+      "secondary": "#2b2b2e",
+      "border": "#d6d4cc",
+      "error": "#dc2626",
+      "warning": "#ca8a04",
+      "info": "#52525b"
+    }
+  }
+}

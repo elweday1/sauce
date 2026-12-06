@@ -8,13 +8,13 @@
 
 import desktopPreset from '../presets/desktop.json';
 import { bootShellHost } from './host/boot.ts';
-import { registerBuiltinModules } from '#modules/catalog';
+import { registerModules } from '#modules/catalog';
 
 void bootShellHost({
 	applicationId: 'dev.shell.Desktop',
 	socketName: 'shell',
 	defaultPresetConfig: desktopPreset,
 	registerLoaders(loader) {
-		registerBuiltinModules(loader);
+		registerModules(loader);
 	}
 });
