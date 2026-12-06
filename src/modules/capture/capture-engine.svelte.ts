@@ -16,12 +16,39 @@
  * - 5-second floating draggable post-capture thumbnail with Copy, Annotate, OCR, QR, and Save actions.
  */
 
-import type { AudioContract } from './deps.types.ts';
-import type { CompositorContract } from './deps.types.ts';
-import type { InputModeContract } from './deps.types.ts';
-import type { PortalContract } from './deps.types.ts';
-import { copyToClipboard, execAsync, getGI, postMultipartAsync } from '#gtk';
-import { hasBinary, type ModuleContext } from '#host';
+import type {
+	AudioContract,
+	CompositorContract,
+	InputModeContract,
+	PortalContract
+} from './deps.types.ts';
+import { hasBinary, type EventEmitter, type EventHandle, type ModuleContext } from '#host';
+import { clipboard, env, monitors, paths } from '#sys/desktop';
+import { chmod, copy, exists, listDir, mkdir, readBytes, remove, stat, writeBytes } from '#sys/fs';
+import { exec, launchDetached, spawn, type ChildProcess } from '#sys/process';
+import {
+	compositeImageToPng,
+	cropImage,
+	getImageSize,
+	loadImage,
+	loadPaintable,
+	releaseImage,
+	saveImagePng,
+	type ImageHandle,
+	type PaintableHandle
+} from '#ui/image';
+import { drawCanvasText, measureCanvasText } from '#ui/canvas-text';
+import { renderAnnotationsToCairo, type AnnotationItem } from './annotate.ts';
+
+async function execAsync(argv: string[]): Promise<string> {
+	const res = await exec(argv);
+	if (res.code !== 0) {
+		throw new Error(
+			res.stderr.trim() || `${argv[0] ?? 'command'} exited with status ${res.code}`
+		);
+	}
+	return res.stdout;
+}
 
 export type CaptureMode = 'screenshot' | 'record' | 'ocr' | 'qr' | 'lens';
 export type CaptureScope = 'region' | 'screen' | 'window';
@@ -42,7 +69,7 @@ export interface CaptureOutputInfo {
 	readonly logicalH: number;
 	readonly scale: number;
 	readonly frozenPath: string | null;
-	readonly frozenTexture: any | null;
+	readonly frozenTexture: PaintableHandle | null;
 }
 
 export interface CaptureThumbnailToast {
@@ -79,22 +106,12 @@ function timestampSlug(): string {
 }
 
 function getHomeDir(): string {
-	try {
-		const GLib = getGI('GLib', '2.0');
-		const h = GLib?.get_home_dir?.() || GLib?.getenv?.('HOME');
-		if (h) return String(h);
-	} catch {
-		// fall through
-	}
-	return '.';
+	return paths.home() || '.';
 }
 
-function setUnixMode(filePath: string, mode: number): void {
+async function setUnixModeAsync(filePath: string, mode: number): Promise<void> {
 	try {
-		const Gio = getGI('Gio', '2.0');
-		if (!Gio?.File) return;
-		const f = Gio.File.new_for_path(filePath);
-		f.set_attribute_uint32?.('unix::mode', mode, Gio.FileQueryInfoFlags?.NONE ?? 0, null);
+		await chmod(filePath, mode);
 	} catch {
 		// ignore on unsupported filesystems
 	}
@@ -104,26 +121,24 @@ function setUnixMode(filePath: string, mode: number): void {
  * Ensures the strictly private (`0700`) runtime temp directory exists under `$XDG_RUNTIME_DIR`.
  * NEVER uses world-readable `/tmp`!
  */
-function ensurePrivateRuntimeCaptureDir(): string {
-	const GLib = getGI('GLib', '2.0');
+async function ensurePrivateRuntimeCaptureDirAsync(): Promise<string> {
 	const runtimeBase =
-		(typeof GLib?.get_user_runtime_dir === 'function' ? String(GLib.get_user_runtime_dir()) : '') ||
-		(typeof GLib?.getenv === 'function' ? String(GLib.getenv('XDG_RUNTIME_DIR') || '') : '') ||
-		(typeof GLib?.get_user_cache_dir === 'function' ? String(GLib.get_user_cache_dir()) : '') ||
+		paths.runtime() ||
+		env.get('XDG_RUNTIME_DIR') ||
+		paths.cache() ||
 		`${getHomeDir()}/.cache`;
 	const dir = `${runtimeBase.replace(/\/+$/, '')}/shell/capture`;
 	try {
-		GLib?.mkdir_with_parents?.(dir, 0o700);
-		setUnixMode(dir, 0o700);
+		await mkdir(dir, { recursive: true, mode: 0o700 });
 	} catch {
 		// ignore
 	}
 	return dir;
 }
 
-function ensureUserMediaDir(dir: string): void {
+async function ensureUserMediaDir(dir: string): Promise<void> {
 	try {
-		getGI('GLib', '2.0')?.mkdir_with_parents?.(dir, 0o755);
+		await mkdir(dir, { recursive: true });
 	} catch {
 		// ignore
 	}
@@ -131,22 +146,12 @@ function ensureUserMediaDir(dir: string): void {
 
 function unlinkSafe(path: string | null | undefined): void {
 	if (!path) return;
-	try {
-		getGI('GLib', '2.0')?.unlink?.(path);
-	} catch {
-		// ignore
-	}
+	void remove(path).catch(() => {});
 }
 
 function spawnDetached(argv: string[]): boolean {
 	try {
-		const Gio = getGI('Gio', '2.0');
-		if (!Gio?.Subprocess) return false;
-		const proc = new Gio.Subprocess({
-			argv,
-			flags: Gio.SubprocessFlags.STDOUT_SILENCE | Gio.SubprocessFlags.STDERR_SILENCE
-		});
-		proc.init(null);
+		launchDetached(argv);
 		return true;
 	} catch {
 		return false;
@@ -154,108 +159,118 @@ function spawnDetached(argv: string[]): boolean {
 }
 
 /**
- * Pipes raw bytes directly into `wl-copy` via `Gio.Subprocess` STDIN_PIPE — ZERO `bash -c`!
+ * Pipes raw bytes directly into `wl-copy` via `#sys/process` STDIN pipe — ZERO `bash -c`!
  */
 function pipeBytesToWlCopy(mimeType: string, bytes: Uint8Array): boolean {
-	const Gio = getGI('Gio', '2.0');
-	const GLib = getGI('GLib', '2.0');
-	if (!Gio?.Subprocess || !GLib?.Bytes || !hasBinary('wl-copy')) return false;
-
+	if (!hasBinary('wl-copy')) return false;
 	try {
-		const proc = new Gio.Subprocess({
-			argv: ['wl-copy', '--type', mimeType],
-			flags:
-				Gio.SubprocessFlags.STDIN_PIPE |
-				Gio.SubprocessFlags.STDOUT_SILENCE |
-				Gio.SubprocessFlags.STDERR_SILENCE
+		const proc = spawn(['wl-copy', '--type', mimeType], {
+			stdout: 'ignore',
+			stderr: 'ignore'
 		});
-		proc.init(null);
-		const stdin = proc.get_stdin_pipe();
-		if (!stdin) return false;
-
-		const priority = GLib.PRIORITY_DEFAULT ?? 0;
-		const gbytes = GLib.Bytes.new ? GLib.Bytes.new(bytes) : new GLib.Bytes(bytes);
-
-		const writeRemaining = (remaining: any) => {
-			stdin.write_bytes_async(remaining, priority, null, (src: any, res: any) => {
-				try {
-					const written = Number(src.write_bytes_finish(res));
-					const total = Number(remaining.get_size?.() ?? 0);
-					if (written > 0 && written < total) {
-						const rest = remaining.new_from_bytes?.(written, total - written);
-						if (rest) {
-							writeRemaining(rest);
-							return;
-						}
-					}
-				} catch {
-					// ignore
+		void (async () => {
+			try {
+				const CHUNK = 32 * 1024;
+				for (let offset = 0; offset < bytes.byteLength; offset += CHUNK) {
+					await proc.writeStdin(
+						bytes.slice(offset, Math.min(bytes.byteLength, offset + CHUNK))
+					);
 				}
-				try {
-					src.close_async?.(priority, null, (s: any, cr: any) => {
-						try {
-							s.close_finish?.(cr);
-						} catch {
-							// ignore
-						}
-					});
-				} catch {
-					// ignore
-				}
-			});
-		};
-		writeRemaining(gbytes);
+			} catch {
+				// ignore
+			} finally {
+				await proc.closeStdin();
+			}
+		})();
 		return true;
 	} catch {
 		return false;
 	}
 }
 
-function readFileBytesAsync(filePath: string): Promise<Uint8Array | null> {
-	const Gio = getGI('Gio', '2.0');
-	if (!Gio?.File) return Promise.resolve(null);
-	return new Promise((resolve) => {
-		try {
-			const file = Gio.File.new_for_path(filePath);
-			file.load_contents_async(null, (src: any, res: any) => {
-				try {
-					const [ok, contents] = src.load_contents_finish(res);
-					resolve(ok && contents ? (contents as Uint8Array) : null);
-				} catch {
-					resolve(null);
-				}
-			});
-		} catch {
-			resolve(null);
-		}
-	});
+async function readFileBytesAsync(filePath: string): Promise<Uint8Array | null> {
+	try {
+		return await readBytes(filePath);
+	} catch {
+		return null;
+	}
 }
 
 async function copyPngFileToClipboard(filePath: string): Promise<boolean> {
 	const bytes = await readFileBytesAsync(filePath);
 	if (!bytes || bytes.length === 0) return false;
-	return pipeBytesToWlCopy('image/png', bytes);
+	if (pipeBytesToWlCopy('image/png', bytes)) return true;
+	return clipboard.writeBytes?.('image/png', bytes) ?? false;
 }
 
 function copyTextDirect(text: string): void {
 	const bytes = new TextEncoder().encode(text);
 	if (!pipeBytesToWlCopy('text/plain;charset=utf-8', bytes)) {
-		copyToClipboard(text);
+		clipboard.writeText(text);
 	}
 }
 
+async function postMultipartFormAsync(
+	url: string,
+	parts: Array<{ name: string; value?: string; filePath?: string; contentType?: string }>,
+	timeoutSec = 8
+): Promise<string> {
+	const boundary = `----SauceCapture${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+	const encoder = new TextEncoder();
+	const chunks: Uint8Array[] = [];
+
+	for (const part of parts) {
+		if (part.filePath) {
+			const fileBytes = await readFileBytesAsync(part.filePath);
+			if (!fileBytes) throw new Error(`Cannot read file for upload: ${part.filePath}`);
+			const filename = (part.filePath.split('/').pop() || 'upload.png').replace(/["\r\n]/g, '_');
+			const ctype = part.contentType || 'application/octet-stream';
+			const header =
+				`--${boundary}\r\n` +
+				`Content-Disposition: form-data; name="${part.name}"; filename="${filename}"\r\n` +
+				`Content-Type: ${ctype}\r\n\r\n`;
+			chunks.push(encoder.encode(header), fileBytes, encoder.encode('\r\n'));
+		} else {
+			const header =
+				`--${boundary}\r\n` +
+				`Content-Disposition: form-data; name="${part.name}"\r\n\r\n` +
+				`${part.value ?? ''}\r\n`;
+			chunks.push(encoder.encode(header));
+		}
+	}
+	chunks.push(encoder.encode(`--${boundary}--\r\n`));
+
+	let totalLen = 0;
+	for (const chunk of chunks) totalLen += chunk.byteLength;
+	const body = new Uint8Array(totalLen);
+	let offset = 0;
+	for (const chunk of chunks) {
+		body.set(chunk, offset);
+		offset += chunk.byteLength;
+	}
+
+	const resp = await fetch(url, {
+		method: 'POST',
+		headers: { 'Content-Type': `multipart/form-data; boundary=${boundary}` },
+		body,
+		signal: AbortSignal.timeout(timeoutSec * 1000)
+	});
+	if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+	return await resp.text();
+}
+
 /**
- * Native `libsoup 3.0` multipart uploads (`Soup.Multipart`, ZERO `curl` or shell interpreter!).
+ * Web `fetch()` multipart uploads (backed by libsoup 3.0 in GJS; ZERO `curl` or shell interpreter!).
  * Invoked ONLY after the user clicks "Upload & Search" in the explicit Lens consent modal.
  */
 async function uploadCropViaHttp(filePath: string): Promise<string> {
 	// Host 1: uguu.se
 	try {
 		const out = (
-			await postMultipartAsync(
+			await postMultipartFormAsync(
 				'https://uguu.se/upload?output=text',
 				[{ name: 'files[]', filePath, contentType: 'image/png' }],
-				{ timeoutSec: 8 }
+				8
 			)
 		).trim();
 		if (out.startsWith('https://') || out.startsWith('http://')) return out;
@@ -266,14 +281,14 @@ async function uploadCropViaHttp(filePath: string): Promise<string> {
 	// Host 2: litterbox (1h ephemeral)
 	try {
 		const out = (
-			await postMultipartAsync(
+			await postMultipartFormAsync(
 				'https://litterbox.catbox.moe/resources/internals/api.php',
 				[
 					{ name: 'reqtype', value: 'fileupload' },
 					{ name: 'time', value: '1h' },
 					{ name: 'fileToUpload', filePath, contentType: 'image/png' }
 				],
-				{ timeoutSec: 8 }
+				8
 			)
 		).trim();
 		if (out.startsWith('https://') || out.startsWith('http://')) return out;
@@ -284,10 +299,10 @@ async function uploadCropViaHttp(filePath: string): Promise<string> {
 	// Host 3: tmpfiles.org
 	try {
 		const rawJson = (
-			await postMultipartAsync(
+			await postMultipartFormAsync(
 				'https://tmpfiles.org/api/v1/upload',
 				[{ name: 'file', filePath, contentType: 'image/png' }],
-				{ timeoutSec: 8 }
+				8
 			)
 		).trim();
 		const parsed = JSON.parse(rawJson) as { data?: { url?: string } };
@@ -307,22 +322,16 @@ function collectOutputsFromGdk(compositor?: CompositorContract): CaptureOutputIn
 	const compByName = new Map((compositor?.outputs ?? []).map((o) => [o.name, o]));
 
 	try {
-		const Gdk = getGI('Gdk', '4.0');
-		const list = Gdk?.Display?.get_default?.()?.get_monitors?.();
-		const n = Number(list?.get_n_items?.() ?? 0);
-		for (let i = 0; i < n; i++) {
-			const mon = list.get_item(i);
-			if (!mon) continue;
-			const connector = String(mon.get_connector?.() ?? '');
-			const geo = mon.get_geometry?.();
+		for (const mon of monitors.all) {
+			const connector = String(mon.connector ?? '');
 			const comp = connector ? compByName.get(connector) : undefined;
-			const scale = Number(comp?.scale ?? mon.get_scale?.() ?? mon.get_scale_factor?.() ?? 1) || 1;
+			const scale = Number(comp?.scale ?? mon.scaleFactor ?? 1) || 1;
 			out.push({
 				connector,
-				logicalX: Number(comp?.x ?? geo?.x ?? 0) || 0,
-				logicalY: Number(comp?.y ?? geo?.y ?? 0) || 0,
-				logicalW: Number(comp?.width ?? geo?.width ?? 1920) || 1920,
-				logicalH: Number(comp?.height ?? geo?.height ?? 1080) || 1080,
+				logicalX: Number(comp?.x ?? mon.geometry.x ?? 0) || 0,
+				logicalY: Number(comp?.y ?? mon.geometry.y ?? 0) || 0,
+				logicalW: Number(comp?.width ?? mon.geometry.width ?? 1920) || 1920,
+				logicalH: Number(comp?.height ?? mon.geometry.height ?? 1080) || 1080,
 				scale,
 				frozenPath: null,
 				frozenTexture: null
@@ -404,25 +413,77 @@ class CaptureModuleEngine {
 		return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 	});
 
-	#recProc: any = null;
+	#recProc: ChildProcess | null = null;
 	#recBin: 'gpu-screen-recorder' | 'wf-recorder' = 'gpu-screen-recorder';
 	#recTimer: ReturnType<typeof setInterval> | null = null;
 	#countdownTimer: ReturnType<typeof setInterval> | null = null;
+	#delayTimer: ReturnType<typeof setTimeout> | null = null;
 	#countdownCancel: (() => void) | null = null;
 	#thumbTimer: ReturnType<typeof setTimeout> | null = null;
 	#feedbackTimer: ReturnType<typeof setTimeout> | null = null;
 	#opening = false;
+	#openGen = 0;
 	#seq = 0;
+	#emitPreview: EventEmitter | null = null;
+	#emitToast: EventEmitter | null = null;
+	#emitActivity: EventEmitter | null = null;
+	#emitIdleInhibit: EventEmitter | null = null;
+	#previewHandle: EventHandle | null = null;
+	#toastHandle: EventHandle | null = null;
+	#recActivityHandle: EventHandle | null = null;
+	#recInhibitHandle: EventHandle | null = null;
 
 	bindContext(ctx: ModuleContext): () => void {
 		this.ctx = ctx;
-		ensurePrivateRuntimeCaptureDir();
+		void ensurePrivateRuntimeCaptureDirAsync();
+		this.#emitPreview =
+			ctx.register?.('preview', {
+				id: 'capture-thumb',
+				label: 'Screenshot Preview',
+				icon: 'photo_camera',
+				retain: true,
+				singleton: true
+			}) ?? null;
+		this.#emitToast =
+			ctx.register?.('toast', {
+				id: 'capture-feedback',
+				label: 'Capture Feedback',
+				icon: 'content_copy',
+				singleton: true
+			}) ?? null;
+		this.#emitActivity =
+			ctx.register?.('activity', {
+				id: 'capture-recording',
+				label: 'Screen Recording',
+				icon: 'radio_button_checked',
+				retain: true,
+				singleton: true
+			}) ?? null;
+		this.#emitIdleInhibit =
+			ctx.register?.('idle-inhibit', {
+				id: 'capture-recording-inhibit',
+				label: 'Screen Recording Idle Inhibit',
+				retain: true,
+				singleton: true
+			}) ?? null;
 		return () => {
+			this.#openGen += 1;
 			this.closeToolbar();
 			this.cancelCountdown();
 			this.cancelLensConfirm();
 			this.dismissThumbnail();
 			this.#clearFeedbackTimer();
+			this.feedback = null;
+			this.#toastHandle?.dispose('module-stopped');
+			this.#toastHandle = null;
+			this.#recInhibitHandle?.dispose('module-stopped');
+			this.#recInhibitHandle = null;
+			this.#recActivityHandle?.dispose('module-stopped');
+			this.#recActivityHandle = null;
+			this.#emitPreview = null;
+			this.#emitToast = null;
+			this.#emitActivity = null;
+			this.#emitIdleInhibit = null;
 			if (this.recording) this.stopRecording();
 			if (this.ctx === ctx) this.ctx = null;
 		};
@@ -446,50 +507,17 @@ class CaptureModuleEngine {
 
 	async #copyFileAsync(srcPath: string, destPath: string, privateMode = false): Promise<boolean> {
 		if (srcPath === destPath) {
-			if (privateMode) setUnixMode(destPath, 0o600);
+			if (privateMode) await setUnixModeAsync(destPath, 0o600);
 			return true;
 		}
-		const Gio = getGI('Gio', '2.0');
-		const GLib = getGI('GLib', '2.0');
 		try {
-			const srcFile = Gio?.File?.new_for_path?.(srcPath);
-			const dstFile = Gio?.File?.new_for_path?.(destPath);
-			if (!srcFile || !dstFile) return false;
-			const flags = Gio.FileCopyFlags?.OVERWRITE ?? 1;
-			const priority = GLib?.PRIORITY_DEFAULT ?? 0;
-			if (typeof srcFile.copy_async === 'function') {
-				await new Promise<void>((resolve, reject) => {
-					srcFile.copy_async(dstFile, flags, priority, null, null, (src: any, res: any) => {
-						try {
-							src.copy_finish(res);
-							resolve();
-						} catch (err) {
-							reject(err);
-						}
-					});
-				});
-			} else {
+			if (privateMode) {
 				const bytes = await readFileBytesAsync(srcPath);
 				if (!bytes) return false;
-				await new Promise<void>((resolve, reject) => {
-					dstFile.replace_contents_bytes_async(
-						GLib?.Bytes?.new ? GLib.Bytes.new(bytes) : new GLib.Bytes(bytes),
-						null,
-						false,
-						Gio.FileCreateFlags?.REPLACE_DESTINATION ?? 2,
-						null,
-						(dst: any, res: any) => {
-							try {
-								dst.replace_contents_finish(res);
-								resolve();
-							} catch (err) {
-								reject(err);
-							}
-						}
-					);
-				});
+				await writeBytes(destPath, bytes, { mode: 0o600 });
+			} else {
+				await copy(srcPath, destPath, { overwrite: true });
 			}
-			if (privateMode) setUnixMode(destPath, 0o600);
 			return true;
 		} catch {
 			return false;
@@ -512,7 +540,7 @@ class CaptureModuleEngine {
 		}
 	}
 
-	async #captureViaPortalMode(targetMode: CaptureMode, annotate: boolean): Promise<void> {
+	async #captureViaPortalMode(targetMode: CaptureMode): Promise<void> {
 		const portal = this.getPortal();
 		if (!portal?.screenshot) {
 			this.notify(
@@ -523,15 +551,11 @@ class CaptureModuleEngine {
 			return;
 		}
 		if (targetMode === 'screenshot') {
-			const dir = this.#screenshotsDir();
-			const file = `${dir}/screenshot_${timestampSlug()}${annotate ? '_edit' : ''}.png`;
+			const dir = await this.#screenshotsDir();
+			const file = `${dir}/screenshot_${timestampSlug()}.png`;
 			const ok = await this.#captureViaPortalToFile(file, true, false);
 			if (!ok) return;
 			await copyPngFileToClipboard(file);
-			if (annotate) {
-				this.openAnnotationEditor(file);
-				return;
-			}
 			this.showThumbnail(
 				file,
 				'Screenshot Saved',
@@ -541,7 +565,7 @@ class CaptureModuleEngine {
 			return;
 		}
 		if (targetMode === 'ocr' || targetMode === 'qr') {
-			const privDir = ensurePrivateRuntimeCaptureDir();
+			const privDir = await ensurePrivateRuntimeCaptureDirAsync();
 			const tmpImg = `${privDir}/${targetMode}-${Date.now()}-${++this.#seq}.png`;
 			try {
 				const ok = await this.#captureViaPortalToFile(tmpImg, true, true);
@@ -554,7 +578,7 @@ class CaptureModuleEngine {
 			return;
 		}
 		if (targetMode === 'lens') {
-			const privDir = ensurePrivateRuntimeCaptureDir();
+			const privDir = await ensurePrivateRuntimeCaptureDirAsync();
 			const cropPath = `${privDir}/lens-${Date.now()}-${++this.#seq}.png`;
 			const ok = await this.#captureViaPortalToFile(cropPath, true, true);
 			if (!ok) {
@@ -563,15 +587,16 @@ class CaptureModuleEngine {
 			}
 			let width = 0;
 			let height = 0;
+			let img: ImageHandle | null = null;
 			try {
-				const GdkPixbuf = getGI('GdkPixbuf', '2.0');
-				const info = GdkPixbuf?.Pixbuf?.get_file_info?.(cropPath);
-				if (Array.isArray(info) && info.length >= 3) {
-					width = Number(info[1]) || 0;
-					height = Number(info[2]) || 0;
-				}
+				img = await loadImage(cropPath);
+				const size = getImageSize(img);
+				width = size.width;
+				height = size.height;
 			} catch {
 				// ignore
+			} finally {
+				if (img) releaseImage(img);
 			}
 			this.lensConfirm = { cropPath, width, height, uploading: false, error: '' };
 		}
@@ -593,21 +618,21 @@ class CaptureModuleEngine {
 		);
 	}
 
-	#screenshotsDir(): string {
+	async #screenshotsDir(): Promise<string> {
 		const cfg = this.ctx?.config as Record<string, unknown> | undefined;
 		const raw = cfg?.screenshotsDir ?? cfg?.['screenshots-dir'];
 		const cfgDir = typeof raw === 'string' ? raw : '';
 		const dir = cfgDir ? cfgDir.replace(/^~(?=\/|$)/, getHomeDir()) : `${getHomeDir()}/Pictures/Screenshots`;
-		ensureUserMediaDir(dir);
+		await ensureUserMediaDir(dir);
 		return dir;
 	}
 
-	#recordingsDir(): string {
+	async #recordingsDir(): Promise<string> {
 		const cfg = this.ctx?.config as Record<string, unknown> | undefined;
 		const raw = cfg?.recordingsDir ?? cfg?.['recordings-dir'];
 		const cfgDir = typeof raw === 'string' ? raw : '';
 		const dir = cfgDir ? cfgDir.replace(/^~(?=\/|$)/, getHomeDir()) : `${getHomeDir()}/Videos/Recordings`;
-		ensureUserMediaDir(dir);
+		await ensureUserMediaDir(dir);
 		return dir;
 	}
 
@@ -635,6 +660,13 @@ class CaptureModuleEngine {
 	notify(level: CaptureFeedbackBanner['level'], title: string, body = '', durationMs = 3200): void {
 		this.#clearFeedbackTimer();
 		this.feedback = { id: ++this.#seq, level, title, body };
+		this.#toastHandle =
+			this.#emitToast?.({
+				level,
+				title,
+				body,
+				durationMs
+			}) ?? null;
 		this.#feedbackTimer = setTimeout(() => {
 			this.#feedbackTimer = null;
 			this.feedback = null;
@@ -644,6 +676,15 @@ class CaptureModuleEngine {
 	dismissFeedback(): void {
 		this.#clearFeedbackTimer();
 		this.feedback = null;
+		this.#toastHandle?.dispose('dismissed');
+		this.#toastHandle = null;
+	}
+
+	#setThumbStatus(statusNote: string): void {
+		if (this.thumbnail) {
+			this.thumbnail = { ...this.thumbnail, statusNote };
+		}
+		this.#previewHandle?.emit({ statusNote });
 	}
 
 	#clearThumbTimer(): void {
@@ -665,15 +706,71 @@ class CaptureModuleEngine {
 	showThumbnail(path: string, label: string, detail: string, savedToLibrary: boolean): void {
 		this.#clearThumbTimer();
 		this.thumbnailHovered = false;
+		const id = ++this.#seq;
 		this.thumbnail = {
-			id: ++this.#seq,
+			id,
 			path,
 			savedToLibrary,
 			label,
 			detail,
 			statusNote: ''
 		};
-		this.#armThumbTimer();
+		const actions = [
+			{
+				id: 'copy',
+				label: 'Copy',
+				icon: 'content_copy',
+				tooltip: 'Copy image to clipboard',
+				primary: true,
+				onActivate: () => void this.copyThumbnailToClipboard()
+			},
+			{
+				id: 'ocr',
+				label: 'OCR',
+				icon: 'document_scanner',
+				tooltip: 'OCR Text',
+				onActivate: () => void this.runOcrOnImageFile(this.thumbnail?.path ?? path)
+			},
+			{
+				id: 'qr',
+				label: 'QR',
+				icon: 'qr_code_scanner',
+				tooltip: 'Scan QR',
+				onActivate: () => void this.runQrOnImageFile(this.thumbnail?.path ?? path)
+			},
+			{
+				id: 'save',
+				label: 'Save',
+				icon: 'save',
+				tooltip: 'Save copy',
+				onActivate: () => void this.saveThumbnailCopy()
+			}
+		];
+		const handle = this.#emitPreview?.({
+			title: label,
+			detail,
+			durationMs: THUMBNAIL_DURATION_MS,
+			media: {
+				path,
+				draggable: true,
+				tooltip: 'Drag screenshot into any app'
+			},
+			actions
+		});
+		this.#previewHandle = handle ?? null;
+		if (handle) {
+			handle.onDispose(() => {
+				if (this.#previewHandle === handle) this.#previewHandle = null;
+				if (this.thumbnail?.id === id) {
+					const old = this.thumbnail;
+					this.thumbnail = null;
+					this.thumbnailHovered = false;
+					if (!old.savedToLibrary) unlinkSafe(old.path);
+				}
+			});
+		} else {
+			this.#armThumbTimer();
+		}
 	}
 
 	setThumbnailHovered(hovered: boolean): void {
@@ -687,6 +784,9 @@ class CaptureModuleEngine {
 		const old = this.thumbnail;
 		this.thumbnail = null;
 		this.thumbnailHovered = false;
+		const h = this.#previewHandle;
+		this.#previewHandle = null;
+		h?.dispose('dismissed');
 		if (old && !old.savedToLibrary) {
 			unlinkSafe(old.path);
 		}
@@ -723,6 +823,7 @@ class CaptureModuleEngine {
 		}
 		if (this.#opening) return;
 		this.#opening = true;
+		const gen = ++this.#openGen;
 
 		try {
 			this.toolbarOpen = false;
@@ -748,10 +849,7 @@ class CaptureModuleEngine {
 				compositor?.focusedOutput?.name || baseOutputs[0]?.connector || '';
 
 			if (targetMode !== 'record' && hasBinary('grim')) {
-				const privDir = ensurePrivateRuntimeCaptureDir();
-				const Gio = getGI('Gio', '2.0');
-				const Gdk = getGI('Gdk', '4.0');
-				const GLib = getGI('GLib', '2.0');
+				const privDir = await ensurePrivateRuntimeCaptureDirAsync();
 				const stamp = `${Date.now()}-${++this.#seq}`;
 
 				const capturedOutputs = await Promise.all(
@@ -763,35 +861,9 @@ class CaptureModuleEngine {
 							: ['grim', '-l', '0', freezePath];
 						try {
 							await execAsync(argv);
-							setUnixMode(freezePath, 0o600);
-							if (GLib?.file_test?.(freezePath, GLib.FileTest.IS_REGULAR)) {
-								let tex: any = null;
-								try {
-									if (Gio?.File?.new_for_path && Gdk?.Texture?.new_from_bytes) {
-										const f = Gio.File.new_for_path(freezePath);
-										if (typeof f.load_bytes_async === 'function') {
-											tex = await new Promise<any | null>((resolve) => {
-												try {
-													f.load_bytes_async(null, (srcFile: any, res: any) => {
-														try {
-															const [bytes] = srcFile.load_bytes_finish(res);
-															resolve(bytes ? (Gdk.Texture.new_from_bytes(bytes) ?? null) : null);
-														} catch {
-															resolve(null);
-														}
-													});
-												} catch {
-													resolve(null);
-												}
-											});
-										}
-									}
-									if (!tex && Gdk?.Texture?.new_from_filename) {
-										tex = Gdk.Texture.new_from_filename(freezePath) ?? null;
-									}
-								} catch {
-									tex = null;
-								}
+							await setUnixModeAsync(freezePath, 0o600);
+							if (await exists(freezePath)) {
+								const tex = await loadPaintable(freezePath).catch(() => null);
 								return { ...out, frozenPath: freezePath, frozenTexture: tex };
 							}
 						} catch {
@@ -800,13 +872,19 @@ class CaptureModuleEngine {
 						return out;
 					})
 				);
+				if (gen !== this.#openGen) {
+					for (const o of capturedOutputs) {
+						if (o.frozenPath) unlinkSafe(o.frozenPath);
+					}
+					return;
+				}
 				const anyFrozen = capturedOutputs.some((o) => Boolean(o.frozenPath));
 				if (
 					!anyFrozen &&
 					!(targetMode === 'screenshot' && this.scope === 'window' && compositor?.windowCapture?.pickWindow) &&
 					this.getPortal()?.screenshot
 				) {
-					await this.#captureViaPortalMode(targetMode, this.annotateAfter);
+					await this.#captureViaPortalMode(targetMode);
 					return;
 				}
 				this.outputs = capturedOutputs;
@@ -819,12 +897,16 @@ class CaptureModuleEngine {
 					await this.captureWindowDirect(this.annotateAfter);
 					return;
 				}
-				await this.#captureViaPortalMode(targetMode, this.annotateAfter);
+				await this.#captureViaPortalMode(targetMode);
 				return;
 			} else {
 				this.outputs = baseOutputs;
 			}
 
+			if (gen !== this.#openGen) {
+				this.#clearFrozenOutputs(true);
+				return;
+			}
 			this.toolbarOpen = true;
 		} finally {
 			this.#opening = false;
@@ -832,6 +914,7 @@ class CaptureModuleEngine {
 	}
 
 	closeToolbar(): void {
+		this.#openGen += 1;
 		this.toolbarOpen = false;
 		this.#clearFrozenOutputs(true);
 	}
@@ -841,6 +924,10 @@ class CaptureModuleEngine {
 			clearInterval(this.#countdownTimer);
 			this.#countdownTimer = null;
 		}
+		if (this.#delayTimer !== null) {
+			clearTimeout(this.#delayTimer);
+			this.#delayTimer = null;
+		}
 		this.countdownRemaining = 0;
 		const cb = this.#countdownCancel;
 		this.#countdownCancel = null;
@@ -848,10 +935,25 @@ class CaptureModuleEngine {
 	}
 
 	#runCountdown(seconds: CaptureDelay): Promise<boolean> {
-		if (seconds <= 0) {
-			return new Promise((resolve) => setTimeout(() => resolve(true), 120));
-		}
 		this.cancelCountdown();
+		if (seconds <= 0) {
+			return new Promise<boolean>((resolve) => {
+				let settled = false;
+				this.#countdownCancel = () => {
+					if (settled) return;
+					settled = true;
+					resolve(false);
+				};
+				this.#delayTimer = setTimeout(() => {
+					this.#delayTimer = null;
+					this.#countdownCancel = null;
+					if (!settled) {
+						settled = true;
+						resolve(true);
+					}
+				}, 120);
+			});
+		}
 		this.countdownRemaining = seconds;
 		return new Promise<boolean>((resolve) => {
 			let settled = false;
@@ -879,88 +981,74 @@ class CaptureModuleEngine {
 		});
 	}
 
+	async #compositeOntoImage(
+		img: ImageHandle,
+		destPath: string,
+		rect: CaptureRect,
+		canvasW: number,
+		canvasH: number,
+		annotations: readonly AnnotationItem[],
+		privateMode: boolean
+	): Promise<void> {
+		await compositeImageToPng(
+			img,
+			destPath,
+			(cr, cw, ch) => {
+				const scaleX = cw / Math.max(1, rect.w);
+				const scaleY = ch / Math.max(1, rect.h);
+				cr.save?.();
+				try {
+					cr.scale?.(scaleX, scaleY);
+					cr.translate?.(-rect.x, -rect.y);
+					renderAnnotationsToCairo(
+						cr,
+						annotations,
+						canvasW,
+						canvasH,
+						drawCanvasText,
+						measureCanvasText
+					);
+				} finally {
+					cr.restore?.();
+				}
+			},
+			privateMode ? { mode: 0o600 } : undefined
+		);
+	}
+
+	async #compositeFileAnnotations(
+		file: string,
+		rect: CaptureRect,
+		canvasW: number,
+		canvasH: number,
+		annotations: readonly AnnotationItem[]
+	): Promise<void> {
+		if (annotations.length === 0) return;
+		let img: ImageHandle | null = null;
+		try {
+			img = await loadImage(file);
+			await this.#compositeOntoImage(img, file, rect, canvasW, canvasH, annotations, false);
+		} catch {
+			// Keep unannotated image if compositing fails
+		} finally {
+			if (img) releaseImage(img);
+		}
+	}
+
 	async #cropFrozenToFile(
 		freezePath: string,
 		rect: CaptureRect,
 		canvasW: number,
 		canvasH: number,
 		destPath: string,
-		privateMode: boolean
+		privateMode: boolean,
+		annotations: readonly AnnotationItem[] = []
 	): Promise<boolean> {
-		const Gio = getGI('Gio', '2.0');
-		const GLib = getGI('GLib', '2.0');
-		const GdkPixbuf = getGI('GdkPixbuf', '2.0');
-		if (!GdkPixbuf?.Pixbuf) return false;
-		const priority = GLib?.PRIORITY_DEFAULT ?? 0;
-
-		const closeStream = (stream: any) => {
-			if (!stream) return;
-			try {
-				if (typeof stream.close_async === 'function') {
-					stream.close_async(priority, null, (s: any, res: any) => {
-						try {
-							s.close_finish?.(res);
-						} catch {
-							// ignore
-						}
-					});
-				} else {
-					stream.close?.(null);
-				}
-			} catch {
-				// ignore
-			}
-		};
-
+		let src: ImageHandle | null = null;
+		let sub: ImageHandle | null = null;
 		try {
-			let src: any = null;
-			if (
-				Gio?.File?.new_for_path &&
-				typeof GdkPixbuf.Pixbuf.new_from_stream_async === 'function'
-			) {
-				const srcFile = Gio.File.new_for_path(freezePath);
-				if (typeof srcFile.read_async === 'function') {
-					const inStream = await new Promise<any | null>((resolve) => {
-						try {
-							srcFile.read_async(priority, null, (f: any, res: any) => {
-								try {
-									resolve(f.read_finish(res) ?? null);
-								} catch {
-									resolve(null);
-								}
-							});
-						} catch {
-							resolve(null);
-						}
-					});
-					if (inStream) {
-						try {
-							src = await new Promise<any | null>((resolve) => {
-								try {
-									GdkPixbuf.Pixbuf.new_from_stream_async(inStream, null, (_s: any, res: any) => {
-										try {
-											resolve(GdkPixbuf.Pixbuf.new_from_stream_finish(res) ?? null);
-										} catch {
-											resolve(null);
-										}
-									});
-								} catch {
-									resolve(null);
-								}
-							});
-						} finally {
-							closeStream(inStream);
-						}
-					}
-				}
-			}
-			if (!src && typeof GdkPixbuf.Pixbuf.new_from_file === 'function') {
-				src = GdkPixbuf.Pixbuf.new_from_file(freezePath);
-			}
-			if (!src) return false;
-
-			const imgW = Number(src.get_width());
-			const imgH = Number(src.get_height());
+			src = await loadImage(freezePath);
+			const { width: imgW, height: imgH } = getImageSize(src);
 			if (imgW <= 0 || imgH <= 0 || canvasW <= 0 || canvasH <= 0) return false;
 
 			const sx = imgW / canvasW;
@@ -970,64 +1058,23 @@ class CaptureModuleEngine {
 			const pw = Math.max(1, Math.min(imgW - px, Math.round(rect.w * sx)));
 			const ph = Math.max(1, Math.min(imgH - py, Math.round(rect.h * sy)));
 
-			const sub = src.new_subpixbuf(px, py, pw, ph);
-			if (!sub) return false;
-
-			if (
-				Gio?.File?.new_for_path &&
-				typeof sub.save_to_streamv_async === 'function'
-			) {
-				const dstFile = Gio.File.new_for_path(destPath);
-				if (typeof dstFile.replace_async === 'function') {
-					const flags =
-						(privateMode ? (Gio.FileCreateFlags?.PRIVATE ?? 1) : (Gio.FileCreateFlags?.NONE ?? 0)) |
-						(Gio.FileCreateFlags?.REPLACE_DESTINATION ?? 2);
-					const outStream = await new Promise<any | null>((resolve) => {
-						try {
-							dstFile.replace_async(null, false, flags, priority, null, (f: any, res: any) => {
-								try {
-									resolve(f.replace_finish(res) ?? null);
-								} catch {
-									resolve(null);
-								}
-							});
-						} catch {
-							resolve(null);
-						}
-					});
-					if (outStream) {
-						try {
-							const saved = await new Promise<boolean>((resolve) => {
-								try {
-									sub.save_to_streamv_async(outStream, 'png', [], [], null, (_pb: any, res: any) => {
-										try {
-											GdkPixbuf.Pixbuf.save_to_stream_finish(res);
-											resolve(true);
-										} catch {
-											resolve(false);
-										}
-									});
-								} catch {
-									resolve(false);
-								}
-							});
-							if (saved) {
-								if (privateMode) setUnixMode(destPath, 0o600);
-								return true;
-							}
-						} finally {
-							closeStream(outStream);
-						}
-					}
-				}
+			sub = cropImage(src, px, py, pw, ph);
+			if (annotations.length > 0) {
+				await this.#compositeOntoImage(sub, destPath, rect, canvasW, canvasH, annotations, privateMode);
+			} else {
+				await saveImagePng(sub, destPath, privateMode ? { mode: 0o600 } : undefined);
 			}
-
-			sub.savev(destPath, 'png', [], []);
-			if (privateMode) setUnixMode(destPath, 0o600);
 			return true;
 		} catch {
 			return false;
+		} finally {
+			if (sub) releaseImage(sub);
+			if (src) releaseImage(src);
 		}
+	}
+
+	#grimScaleArgs(out: CaptureOutputInfo | null | undefined): string[] {
+		return out && out.scale > 1 ? ['-s', String(out.scale)] : [];
 	}
 
 	#toGlobalGeom(out: CaptureOutputInfo, rect: CaptureRect): string {
@@ -1043,17 +1090,17 @@ class CaptureModuleEngine {
 		rect: CaptureRect | null,
 		canvasW: number,
 		canvasH: number,
-		forceAnnotate = false
+		annotations: readonly AnnotationItem[] = []
 	): Promise<void> {
 		const mode = this.mode;
 		const scope = this.scope;
 		const delay = this.delaySec;
-		const annotate = forceAnnotate || this.annotateAfter;
 		const targetOut = this.getOutputInfo(connector || this.activeOutputConnector);
 		const allFreezePaths = this.outputs
 			.map((o) => o.frozenPath)
 			.filter((p): p is string => Boolean(p));
 		const targetFreezePath = targetOut.frozenPath;
+		const hasAnnotations = annotations.length > 0;
 
 		// Close overlay immediately while holding frozen files until crop finishes
 		this.toolbarOpen = false;
@@ -1064,12 +1111,16 @@ class CaptureModuleEngine {
 				if (scope === 'window') {
 					const okWait = await this.#runCountdown(delay);
 					if (!okWait) return;
-					await this.captureWindowDirect(annotate);
+					await this.captureWindowDirect(this.annotateAfter);
 					return;
 				}
 
-				const dir = this.#screenshotsDir();
-				const file = `${dir}/screenshot_${timestampSlug()}${annotate ? '_edit' : ''}.png`;
+				const dir = await this.#screenshotsDir();
+				const file = `${dir}/screenshot_${timestampSlug()}.png`;
+				const isFullScreenScope = scope === 'screen' || !rect || rect.w < 4 || rect.h < 4;
+				const cropRect = isFullScreenScope
+					? { x: 0, y: 0, w: canvasW, h: canvasH }
+					: rect;
 				let captured = false;
 
 				if (delay > 0 || !targetFreezePath) {
@@ -1077,13 +1128,19 @@ class CaptureModuleEngine {
 					if (!okWait) return;
 					if (hasBinary('grim')) {
 						try {
-							if (scope === 'screen' || !rect || rect.w < 4 || rect.h < 4) {
+							if (isFullScreenScope) {
 								const argv = targetOut.connector
 									? ['grim', '-o', targetOut.connector, file]
 									: ['grim', file];
 								await execAsync(argv);
 							} else {
-								await execAsync(['grim', '-g', this.#toGlobalGeom(targetOut, rect), file]);
+								await execAsync([
+									'grim',
+									...this.#grimScaleArgs(targetOut),
+									'-g',
+									this.#toGlobalGeom(targetOut, cropRect),
+									file
+								]);
 							}
 							captured = true;
 						} catch {
@@ -1093,29 +1150,51 @@ class CaptureModuleEngine {
 					if (!captured) {
 						captured = await this.#captureViaPortalToFile(file, scope !== 'screen', false);
 					}
+					if (captured && hasAnnotations) {
+						await this.#compositeFileAnnotations(file, cropRect, canvasW, canvasH, annotations);
+					}
 				} else {
-					const cropRect =
-						scope === 'screen' || !rect || rect.w < 4 || rect.h < 4
-							? { x: 0, y: 0, w: canvasW, h: canvasH }
-							: rect;
-					captured = await this.#cropFrozenToFile(
-						targetFreezePath,
-						cropRect,
-						canvasW,
-						canvasH,
-						file,
-						false
-					);
+					if (isFullScreenScope && !hasAnnotations) {
+						try {
+							await copy(targetFreezePath, file);
+							captured = await exists(file);
+						} catch {
+							captured = false;
+						}
+					}
+					if (!captured) {
+						captured = await this.#cropFrozenToFile(
+							targetFreezePath,
+							cropRect,
+							canvasW,
+							canvasH,
+							file,
+							false,
+							annotations
+						);
+					}
 					if (!captured && hasBinary('grim')) {
 						try {
-							await execAsync(['grim', '-g', this.#toGlobalGeom(targetOut, cropRect), file]);
+							await execAsync([
+								'grim',
+								...this.#grimScaleArgs(targetOut),
+								'-g',
+								this.#toGlobalGeom(targetOut, cropRect),
+								file
+							]);
 							captured = true;
+							if (hasAnnotations) {
+								await this.#compositeFileAnnotations(file, cropRect, canvasW, canvasH, annotations);
+							}
 						} catch {
 							captured = false;
 						}
 					}
 					if (!captured) {
 						captured = await this.#captureViaPortalToFile(file, scope !== 'screen', false);
+						if (captured && hasAnnotations) {
+							await this.#compositeFileAnnotations(file, cropRect, canvasW, canvasH, annotations);
+						}
 					}
 				}
 
@@ -1129,14 +1208,13 @@ class CaptureModuleEngine {
 				}
 
 				await copyPngFileToClipboard(file);
-
-				if (annotate) {
-					this.openAnnotationEditor(file);
-					return;
-				}
 				this.showThumbnail(
 					file,
-					scope === 'screen' ? 'Screen Captured' : 'Screenshot Saved',
+					hasAnnotations
+						? 'Screenshot Annotated'
+						: scope === 'screen'
+							? 'Screen Captured'
+							: 'Screenshot Saved',
 					'Copied to clipboard · Drag to share',
 					true
 				);
@@ -1201,7 +1279,7 @@ class CaptureModuleEngine {
 				copyTextDirect(text);
 				this.notify('success', 'OCR Text Copied', text.replace(/\s+/g, ' ').slice(0, 72));
 				if (this.thumbnail && this.thumbnail.path === imgPath) {
-					this.thumbnail = { ...this.thumbnail, statusNote: 'OCR text copied to clipboard' };
+					this.#setThumbStatus('OCR text copied to clipboard');
 				}
 			} else {
 				this.notify('warn', 'OCR', 'No readable text detected');
@@ -1213,6 +1291,42 @@ class CaptureModuleEngine {
 		}
 	}
 
+	async #captureRectToPrivateFile(
+		out: CaptureOutputInfo,
+		freezePath: string | null,
+		rect: CaptureRect,
+		canvasW: number,
+		canvasH: number,
+		destPath: string
+	): Promise<boolean> {
+		let ready =
+			Boolean(freezePath) &&
+			(await this.#cropFrozenToFile(freezePath!, rect, canvasW, canvasH, destPath, true));
+		if (!ready && hasBinary('grim')) {
+			try {
+				await new Promise((r) => setTimeout(r, 120));
+				await execAsync([
+					'grim',
+					...this.#grimScaleArgs(out),
+					'-g',
+					this.#toGlobalGeom(out, rect),
+					destPath
+				]);
+				await setUnixModeAsync(destPath, 0o600);
+				ready = true;
+			} catch {
+				ready = false;
+			}
+		}
+		if (!ready) {
+			ready = await this.#captureViaPortalToFile(destPath, true, true);
+		}
+		if (!ready) {
+			this.notify('error', 'Capture Failed', 'Install grim or an XDG screenshot portal backend');
+		}
+		return ready;
+	}
+
 	async #runOcrOnRect(
 		out: CaptureOutputInfo,
 		freezePath: string | null,
@@ -1220,29 +1334,11 @@ class CaptureModuleEngine {
 		canvasW: number,
 		canvasH: number
 	): Promise<string> {
-		const privDir = ensurePrivateRuntimeCaptureDir();
+		const privDir = await ensurePrivateRuntimeCaptureDirAsync();
 		const tmpImg = `${privDir}/ocr-${Date.now()}-${++this.#seq}.png`;
 		try {
-			let ready =
-				Boolean(freezePath) &&
-				(await this.#cropFrozenToFile(freezePath!, rect, canvasW, canvasH, tmpImg, true));
-			if (!ready && hasBinary('grim')) {
-				try {
-					await new Promise((r) => setTimeout(r, 120));
-					await execAsync(['grim', '-g', this.#toGlobalGeom(out, rect), tmpImg]);
-					setUnixMode(tmpImg, 0o600);
-					ready = true;
-				} catch {
-					ready = false;
-				}
-			}
-			if (!ready) {
-				ready = await this.#captureViaPortalToFile(tmpImg, true, true);
-			}
-			if (!ready) {
-				this.notify('error', 'Capture Failed', 'Install grim or an XDG screenshot portal backend');
-				return '';
-			}
+			const ready = await this.#captureRectToPrivateFile(out, freezePath, rect, canvasW, canvasH, tmpImg);
+			if (!ready) return '';
 			return await this.runOcrOnImageFile(tmpImg);
 		} finally {
 			unlinkSafe(tmpImg);
@@ -1260,7 +1356,7 @@ class CaptureModuleEngine {
 				copyTextDirect(out);
 				this.notify('success', 'QR Code Decoded & Copied', out.slice(0, 72));
 				if (this.thumbnail && this.thumbnail.path === imgPath) {
-					this.thumbnail = { ...this.thumbnail, statusNote: `QR: ${out.slice(0, 32)}` };
+					this.#setThumbStatus(`QR: ${out.slice(0, 32)}`);
 				}
 			} else {
 				this.notify('warn', 'QR Code', 'No QR code detected');
@@ -1279,29 +1375,11 @@ class CaptureModuleEngine {
 		canvasW: number,
 		canvasH: number
 	): Promise<string> {
-		const privDir = ensurePrivateRuntimeCaptureDir();
+		const privDir = await ensurePrivateRuntimeCaptureDirAsync();
 		const tmpImg = `${privDir}/qr-${Date.now()}-${++this.#seq}.png`;
 		try {
-			let ready =
-				Boolean(freezePath) &&
-				(await this.#cropFrozenToFile(freezePath!, rect, canvasW, canvasH, tmpImg, true));
-			if (!ready && hasBinary('grim')) {
-				try {
-					await new Promise((r) => setTimeout(r, 120));
-					await execAsync(['grim', '-g', this.#toGlobalGeom(out, rect), tmpImg]);
-					setUnixMode(tmpImg, 0o600);
-					ready = true;
-				} catch {
-					ready = false;
-				}
-			}
-			if (!ready) {
-				ready = await this.#captureViaPortalToFile(tmpImg, true, true);
-			}
-			if (!ready) {
-				this.notify('error', 'Capture Failed', 'Install grim or an XDG screenshot portal backend');
-				return '';
-			}
+			const ready = await this.#captureRectToPrivateFile(out, freezePath, rect, canvasW, canvasH, tmpImg);
+			if (!ready) return '';
 			return await this.runQrOnImageFile(tmpImg);
 		} finally {
 			unlinkSafe(tmpImg);
@@ -1319,27 +1397,11 @@ class CaptureModuleEngine {
 		canvasW: number,
 		canvasH: number
 	): Promise<void> {
-		const privDir = ensurePrivateRuntimeCaptureDir();
+		const privDir = await ensurePrivateRuntimeCaptureDirAsync();
 		const cropPath = `${privDir}/lens-${Date.now()}-${++this.#seq}.png`;
-		let ready =
-			Boolean(freezePath) &&
-			(await this.#cropFrozenToFile(freezePath!, rect, canvasW, canvasH, cropPath, true));
-		if (!ready && hasBinary('grim')) {
-			try {
-				await new Promise((r) => setTimeout(r, 120));
-				await execAsync(['grim', '-g', this.#toGlobalGeom(out, rect), cropPath]);
-				setUnixMode(cropPath, 0o600);
-				ready = true;
-			} catch {
-				ready = false;
-			}
-		}
-		if (!ready) {
-			ready = await this.#captureViaPortalToFile(cropPath, true, true);
-		}
+		const ready = await this.#captureRectToPrivateFile(out, freezePath, rect, canvasW, canvasH, cropPath);
 		if (!ready) {
 			unlinkSafe(cropPath);
-			this.notify('error', 'Capture Failed', 'Install grim or an XDG screenshot portal backend');
 			return;
 		}
 		this.lensConfirm = {
@@ -1358,6 +1420,7 @@ class CaptureModuleEngine {
 		try {
 			await copyPngFileToClipboard(pending.cropPath);
 			const url = await uploadCropViaHttp(pending.cropPath);
+			if (this.lensConfirm?.cropPath !== pending.cropPath) return;
 			if (url.startsWith('http')) {
 				spawnDetached([
 					'xdg-open',
@@ -1370,55 +1433,39 @@ class CaptureModuleEngine {
 			}
 		} finally {
 			const p = pending.cropPath;
-			this.lensConfirm = null;
+			if (this.lensConfirm?.cropPath === p) {
+				this.lensConfirm = null;
+			}
 			setTimeout(() => unlinkSafe(p), 2000);
 		}
 	}
 
 	async openLensLocalOnly(): Promise<void> {
 		const pending = this.lensConfirm;
-		if (!pending) return;
+		if (!pending || pending.uploading) return;
 		await copyPngFileToClipboard(pending.cropPath);
 		spawnDetached(['xdg-open', 'https://lens.google.com/']);
 		this.notify('info', 'Copied Locally (No Upload)', 'Press Ctrl+V in Google Lens');
 		const p = pending.cropPath;
-		this.lensConfirm = null;
+		if (this.lensConfirm?.cropPath === p) {
+			this.lensConfirm = null;
+		}
 		setTimeout(() => unlinkSafe(p), 2000);
 	}
 
 	cancelLensConfirm(): void {
 		const pending = this.lensConfirm;
 		this.lensConfirm = null;
-		if (pending) unlinkSafe(pending.cropPath);
-	}
-
-	openAnnotationEditor(file: string): boolean {
-		if (hasBinary('satty')) {
-			return spawnDetached([
-				'satty',
-				'--filename',
-				file,
-				'--output-filename',
-				file,
-				'--copy-command',
-				'wl-copy',
-				'--early-exit',
-				'--save-after-copy'
-			]);
-		}
-		if (hasBinary('swappy')) {
-			return spawnDetached(['swappy', '-f', file, '-o', file]);
-		}
-		this.notify('warn', 'Annotate Unavailable', 'Install satty or swappy to annotate screenshots');
-		return false;
+		// When an upload is in flight, confirmLensUpload's finally block unlinks the crop safely.
+		if (pending && !pending.uploading) unlinkSafe(pending.cropPath);
 	}
 
 	async copyThumbnailToClipboard(): Promise<void> {
 		const t = this.thumbnail;
 		if (!t) return;
 		const ok = await copyPngFileToClipboard(t.path);
-		if (ok) {
-			this.thumbnail = { ...t, statusNote: 'Copied image to clipboard' };
+		if (ok && this.thumbnail?.id === t.id) {
+			this.#setThumbStatus('Copied image to clipboard');
 		}
 	}
 
@@ -1427,60 +1474,23 @@ class CaptureModuleEngine {
 		if (!t) return;
 		if (t.savedToLibrary) {
 			copyTextDirect(t.path);
-			this.thumbnail = { ...t, statusNote: 'Saved path copied' };
+			this.#setThumbStatus('Saved path copied');
 			return;
 		}
-		const Gio = getGI('Gio', '2.0');
-		const GLib = getGI('GLib', '2.0');
-		const dest = `${this.#screenshotsDir()}/screenshot_${timestampSlug()}.png`;
-		try {
-			const srcFile = Gio?.File?.new_for_path?.(t.path);
-			const dstFile = Gio?.File?.new_for_path?.(dest);
-			if (!srcFile || !dstFile) {
-				throw new Error('Gio.File unavailable');
-			}
-			const flags = Gio.FileCopyFlags?.OVERWRITE ?? 1;
-			const priority = GLib?.PRIORITY_DEFAULT ?? 0;
-			if (typeof srcFile.copy_async === 'function') {
-				await new Promise<void>((resolve, reject) => {
-					srcFile.copy_async(dstFile, flags, priority, null, null, (src: any, res: any) => {
-						try {
-							src.copy_finish(res);
-							resolve();
-						} catch (err) {
-							reject(err);
-						}
-					});
-				});
-			} else {
-				const bytes = await readFileBytesAsync(t.path);
-				if (!bytes) throw new Error('Could not read source thumbnail');
-				await new Promise<void>((resolve, reject) => {
-					dstFile.replace_contents_bytes_async(
-						GLib?.Bytes?.new ? GLib.Bytes.new(bytes) : new GLib.Bytes(bytes),
-						null,
-						false,
-						Gio.FileCreateFlags?.REPLACE_DESTINATION ?? 2,
-						null,
-						(dst: any, res: any) => {
-							try {
-								dst.replace_contents_finish(res);
-								resolve();
-							} catch (err) {
-								reject(err);
-							}
-						}
-					);
-				});
-			}
-			this.thumbnail = { ...t, path: dest, savedToLibrary: true, statusNote: 'Saved to Screenshots' };
-		} catch {
+		const dest = `${await this.#screenshotsDir()}/screenshot_${timestampSlug()}.png`;
+		const ok = await this.#copyFileAsync(t.path, dest, false);
+		if (!ok) {
 			this.notify('error', 'Save Failed', 'Could not save screenshot copy');
+			return;
+		}
+		if (this.thumbnail?.id === t.id) {
+			this.thumbnail = { ...t, path: dest, savedToLibrary: true, statusNote: 'Saved to Screenshots' };
+			this.#previewHandle?.emit({ statusNote: 'Saved to Screenshots' });
 		}
 	}
 
 	async captureScreenDirect(outputConnector?: string): Promise<string | null> {
-		const dir = this.#screenshotsDir();
+		const dir = await this.#screenshotsDir();
 		const file = `${dir}/screenshot_${timestampSlug()}.png`;
 		const outName = outputConnector || this.getCompositor()?.focusedOutput?.name || '';
 		let captured = false;
@@ -1510,63 +1520,21 @@ class CaptureModuleEngine {
 	}
 
 	async #findNewestScreenshotAsync(dir: string, sinceMs: number): Promise<string> {
-		const Gio = getGI('Gio', '2.0');
-		const GLib = getGI('GLib', '2.0');
-		if (!Gio?.File) return '';
-		const priority = GLib?.PRIORITY_DEFAULT ?? 0;
 		try {
-			const dirFile = Gio.File.new_for_path(dir);
-			const enumerator = await new Promise<any>((resolve, reject) => {
-				dirFile.enumerate_children_async(
-					'standard::name,time::modified',
-					Gio.FileQueryInfoFlags.NONE,
-					priority,
-					null,
-					(src: any, res: any) => {
-						try {
-							resolve(src.enumerate_children_finish(res));
-						} catch (err) {
-							reject(err);
-						}
-					}
-				);
-			});
+			const entries = await listDir(dir);
+			const pngEntries = entries.filter((entry) => entry.name.endsWith('.png'));
+			const stats = await Promise.all(
+				pngEntries.map(async (entry) => ({
+					path: entry.path,
+					mtimeMs: (await stat(entry.path).catch(() => null))?.mtimeMs ?? 0
+				}))
+			);
 			let newest = '';
 			let bestMtime = sinceMs;
-			try {
-				while (true) {
-					const batch = await new Promise<any[]>((resolve, reject) => {
-						enumerator.next_files_async(64, priority, null, (src: any, res: any) => {
-							try {
-								resolve(src.next_files_finish(res) ?? []);
-							} catch (err) {
-								reject(err);
-							}
-						});
-					});
-					if (!batch || batch.length === 0) break;
-					for (const info of batch) {
-						const n = String(info.get_name?.() ?? '');
-						if (!n.endsWith('.png')) continue;
-						const dt = info.get_modification_date_time?.();
-						const ms = dt ? Number(dt.to_unix()) * 1000 : 0;
-						if (ms >= bestMtime) {
-							bestMtime = ms;
-							newest = `${dir}/${n}`;
-						}
-					}
-				}
-			} finally {
-				try {
-					enumerator.close_async?.(priority, null, (src: any, res: any) => {
-						try {
-							src.close_finish?.(res);
-						} catch {
-							// ignore
-						}
-					});
-				} catch {
-					// ignore
+			for (const item of stats) {
+				if (item.mtimeMs >= bestMtime) {
+					bestMtime = item.mtimeMs;
+					newest = item.path;
 				}
 			}
 			return newest;
@@ -1587,20 +1555,16 @@ class CaptureModuleEngine {
 				// User cancelled interactive window pick
 				return;
 			}
-			const dir = this.#screenshotsDir();
-			const file = `${dir}/screenshot_${timestampSlug()}${annotate ? '_edit' : ''}.png`;
+			const dir = await this.#screenshotsDir();
+			const file = `${dir}/screenshot_${timestampSlug()}.png`;
 			const ok = await winCap.screenshotWindow(pickedId, file);
 			if (!ok) {
 				await this.openMode('screenshot', 'region', annotate);
 				return;
 			}
 			await copyPngFileToClipboard(file);
-			if (annotate) {
-				this.openAnnotationEditor(file);
-				return;
-			}
-			const GLib = getGI('GLib', '2.0');
-			if (GLib?.file_test?.(file, GLib.FileTest.IS_REGULAR)) {
+			const st = await stat(file).catch(() => null);
+			if (st?.kind === 'file') {
 				this.showThumbnail(
 					file,
 					'Window Captured',
@@ -1633,25 +1597,54 @@ class CaptureModuleEngine {
 		}
 	}
 
+	#formatElapsedClock(totalSec: number): string {
+		const sec = Math.max(0, Math.floor(totalSec));
+		const hrs = Math.floor(sec / 3600);
+		const mins = Math.floor((sec % 3600) / 60);
+		const s = sec % 60;
+		const mm = String(mins).padStart(2, '0');
+		const ss = String(s).padStart(2, '0');
+		return hrs > 0 ? `${hrs}:${mm}:${ss}` : `${mm}:${ss}`;
+	}
+
 	stopRecording(): boolean {
 		if (!this.recording && !this.#recProc) return false;
 		this.#clearRecTimer();
 		const savedPath = this.recordPath;
 		const elapsedSec = this.elapsedSec;
 		try {
-			this.#recProc?.send_signal?.(2);
+			this.#recProc?.kill('SIGINT');
 		} catch {
 			void execAsync(['pkill', '-INT', '-x', this.#recBin]).catch(() => {});
 		}
 		this.#recProc = null;
 		this.recording = false;
 		this.recordMode = '';
+		this.recordPath = '';
 		this.elapsedSec = 0;
+		const inhibitHandle = this.#recInhibitHandle;
+		this.#recInhibitHandle = null;
+		inhibitHandle?.dispose('recording-stopped');
+		const recHandle = this.#recActivityHandle;
+		this.#recActivityHandle = null;
 		this.ctx?.emit('capture:recording-stopped', { path: savedPath, elapsedSec });
 		this.ctx?.emit('capture:state', { recording: false });
 		if (savedPath) {
 			copyTextDirect(savedPath);
-			this.notify('success', 'Recording Saved', savedPath.replace(getHomeDir(), '~'));
+			const body = savedPath.replace(getHomeDir(), '~');
+			if (recHandle && !recHandle.disposed && this.#emitToast) {
+				this.#toastHandle = recHandle.next(this.#emitToast, {
+					level: 'success',
+					title: 'Recording Saved',
+					body,
+					durationMs: 3200
+				});
+			} else {
+				recHandle?.dispose('stopped');
+				this.notify('success', 'Recording Saved', body);
+			}
+		} else {
+			recHandle?.dispose('stopped');
 		}
 		return true;
 	}
@@ -1665,8 +1658,6 @@ class CaptureModuleEngine {
 			this.stopRecording();
 			return false;
 		}
-		const Gio = getGI('Gio', '2.0');
-		if (!Gio?.Subprocess) return false;
 
 		const hasGsr = hasBinary('gpu-screen-recorder');
 		const hasWf = hasBinary('wf-recorder');
@@ -1683,7 +1674,7 @@ class CaptureModuleEngine {
 					? hasGsr
 					: hasGsr;
 
-		const dir = this.#recordingsDir();
+		const dir = await this.#recordingsDir();
 		const filePath = `${dir}/recording_${timestampSlug()}.mp4`;
 		const geom = explicitGeom ?? '';
 
@@ -1701,7 +1692,7 @@ class CaptureModuleEngine {
 			} else {
 				argv.push('-w', outputConnector || 'screen');
 			}
-			argv.push('-f', String(this.recordFps));
+			argv.push('-f', String(this.recordFps), '-q', 'very_high', '-cr', 'full', '-tune', 'quality', '-fm', 'cfr');
 			if (this.recordAudio) argv.push('-a', 'default_output');
 			if (this.recordMic) argv.push('-a', 'default_input');
 			argv.push('-o', filePath);
@@ -1716,15 +1707,12 @@ class CaptureModuleEngine {
 				if (micNode) argv.push(`--audio=${micNode}`);
 				else argv.push('--audio');
 			}
-			argv.push('-f', filePath);
+			argv.push('-p', 'crf=18', '-f', filePath);
 		}
 
 		try {
-			const proc = new Gio.Subprocess({
-				argv,
-				flags: Gio.SubprocessFlags.STDOUT_SILENCE | Gio.SubprocessFlags.STDERR_SILENCE
-			});
-			proc.init(null);
+			const proc = spawn(argv, { stdout: 'ignore', stderr: 'ignore' });
+			void proc.closeStdin();
 			const startedAtMs = Date.now();
 			const label = mode === 'region' ? 'REC Region' : 'REC Screen';
 			this.#recProc = proc;
@@ -1732,6 +1720,29 @@ class CaptureModuleEngine {
 			this.recordMode = mode;
 			this.recordPath = filePath;
 			this.elapsedSec = 0;
+
+			const recHandle =
+				this.#emitActivity?.({
+					priority: 95,
+					text: label,
+					subtext: '00:00',
+					tone: 'danger',
+					pulse: true,
+					onStop: () => void this.stopRecording()
+				}) ?? null;
+			const inhibitHandle = this.#emitIdleInhibit?.({ reason: 'Screen recording in progress' }) ?? null;
+			this.#recInhibitHandle = inhibitHandle;
+			this.#recActivityHandle = recHandle;
+			recHandle?.onDispose(() => {
+				if (this.#recInhibitHandle === inhibitHandle) {
+					this.#recInhibitHandle = null;
+				}
+				inhibitHandle?.dispose('recording-stopped');
+				if (this.#recActivityHandle === recHandle) {
+					this.#recActivityHandle = null;
+					if (this.recording) this.stopRecording();
+				}
+			});
 
 			this.ctx?.emit('capture:recording-started', {
 				startedAtMs,
@@ -1748,9 +1759,12 @@ class CaptureModuleEngine {
 			this.#clearRecTimer();
 			this.#recTimer = setInterval(() => {
 				this.elapsedSec += 1;
+				this.#recActivityHandle?.emit({
+					subtext: this.#formatElapsedClock(this.elapsedSec)
+				});
 			}, 1000);
 
-			proc.wait_check_async(null, () => {
+			void proc.exited.then(() => {
 				if (this.#recProc === proc) {
 					const elapsedSec = this.elapsedSec;
 					const savedPath = this.recordPath;
@@ -1758,7 +1772,14 @@ class CaptureModuleEngine {
 					this.#recProc = null;
 					this.recording = false;
 					this.recordMode = '';
+					this.recordPath = '';
 					this.elapsedSec = 0;
+					const inh = this.#recInhibitHandle;
+					this.#recInhibitHandle = null;
+					inh?.dispose('process-exited');
+					const h = this.#recActivityHandle;
+					this.#recActivityHandle = null;
+					h?.dispose('process-exited');
 					this.ctx?.emit('capture:recording-stopped', { path: savedPath, elapsedSec });
 					this.ctx?.emit('capture:state', { recording: false });
 				}

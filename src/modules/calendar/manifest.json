@@ -3,6 +3,7 @@
   "provides": "calendar",
   "priority": 50,
   "optional": {
+    "capabilities": ["session"],
     "binaries": [
       {
         "bin": "khal",

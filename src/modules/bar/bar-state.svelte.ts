@@ -6,11 +6,9 @@
  * or dynamically pinned from Control Center.
  */
 
-import { getGI, getStateDir, JsonStore } from '#gtk';
+import { getStateDir, JsonStore } from '#sys/storage';
 import type { ModuleContext } from '#host';
-import type { CompositorContract } from './deps.types.ts';
-import type { InputModeContract } from './deps.types.ts';
-import type { SessionContract } from './deps.types.ts';
+import type { CompositorContract, InputModeContract, SessionContract } from './deps.types.ts';
 
 export type BarPosition = 'top' | 'bottom' | 'left' | 'right';
 export type BarVisibility = 'always' | 'auto-hide' | 'dodge-windows';
@@ -82,7 +80,6 @@ const OVERFLOW_PRIORITY: Record<string, number> = {
 	audio: 3,
 	wifi: 3,
 	bluetooth: 4,
-	'live-activity': 4,
 	'bg-apps': 5,
 	'keyboard-layout': 5,
 	tray: 5,
@@ -479,7 +476,7 @@ export class BarStateService {
 		isLight: false,
 		edidKey: null
 	});
-	#luminanceByOutput = new Map<string, boolean>();
+	#luminanceByOutput = $state<Record<string, boolean>>({});
 
 	ctx = $state.raw<ModuleContext<Record<string, unknown>> | null>(null);
 	compositor = $state.raw<CompositorContract | null>(null);
@@ -510,7 +507,6 @@ export class BarStateService {
 		this.pinnedIds = mergedPinned;
 		this.layout = reconcileLayout(persisted?.layout, parsed, mergedPinned);
 		this.#undoStack = [];
-		this.#syncAdaptiveBarWindowClasses();
 	}
 
 	setWallpaperLuminance(payload: {
@@ -529,77 +525,33 @@ export class BarStateService {
 			: null;
 		this.wallpaperLuminance = { luminance, isLight, edidKey };
 		if (edidKey) {
-			this.#luminanceByOutput.set(edidKey, isLight);
+			this.#luminanceByOutput = { ...this.#luminanceByOutput, [edidKey]: isLight };
 		}
-		this.#syncAdaptiveBarWindowClasses();
 	}
 
-	#syncAdaptiveBarWindowClasses(): void {
-		const Gtk = getGI('Gtk', '4.0');
-		if (!Gtk?.Window?.list_toplevels) return;
-		const LayerShell = getGI('Gtk4LayerShell', '1.0');
-		try {
-			const toplevels = Gtk.Window.list_toplevels();
-			const n = Number(toplevels?.get_n_items?.() ?? 0);
-			for (let i = 0; i < n; i++) {
-				const win = toplevels.get_item(i);
-				if (!win || typeof win.has_css_class !== 'function') continue;
-				if (!win.has_css_class('shell-bar-window')) continue;
-
-				if (!this.config.adaptiveOpacity) {
-					if (win.has_css_class('light-wallpaper')) {
-						win.remove_css_class('light-wallpaper');
-					}
-					continue;
-				}
-
-				let light = this.wallpaperLuminance.isLight;
-				if (this.#luminanceByOutput.size > 0 && LayerShell?.get_monitor) {
-					try {
-						const mon = LayerShell.get_monitor(win);
-						const mfr = String(mon?.get_manufacturer?.() ?? '');
-						const mdl = String(mon?.get_model?.() ?? '');
-						const conn = String(mon?.get_connector?.() ?? '');
-						const edidKey = `${mfr}:${mdl}:${conn}`;
-						if (this.#luminanceByOutput.has(edidKey)) {
-							light = Boolean(this.#luminanceByOutput.get(edidKey));
-						} else if (conn && this.#luminanceByOutput.has(conn)) {
-							light = Boolean(this.#luminanceByOutput.get(conn));
-						} else if (conn) {
-							for (const [k, v] of this.#luminanceByOutput.entries()) {
-								if (k.endsWith(`:${conn}`)) {
-									light = Boolean(v);
-									break;
-								}
-							}
-						}
-					} catch {
-						// fall back to global top-strip luminance
-					}
-				}
-
-				if (light) {
-					if (!win.has_css_class('light-wallpaper')) {
-						win.add_css_class('light-wallpaper');
-					}
-				} else if (win.has_css_class('light-wallpaper')) {
-					win.remove_css_class('light-wallpaper');
-				}
+	/** Computes adaptive `.light-wallpaper` class state per monitor declaratively for BarSurface. */
+	isLightWallpaperFor(edidKey?: string | null, connector?: string | null): boolean {
+		if (!this.config.adaptiveOpacity) return false;
+		const byOutput = this.#luminanceByOutput;
+		if (edidKey && edidKey in byOutput) return Boolean(byOutput[edidKey]);
+		if (connector) {
+			if (connector in byOutput) return Boolean(byOutput[connector]);
+			const suffix = `:${connector}`;
+			for (const [k, v] of Object.entries(byOutput)) {
+				if (k.endsWith(suffix)) return Boolean(v);
 			}
-		} catch {
-			// Ignore in headless/non-GTK test environments
 		}
+		return this.wallpaperLuminance.isLight;
 	}
 
 	teardown(): void {
 		this.editMode = false;
 		this.wallpaperLuminance = { luminance: 0, isLight: false, edidKey: null };
-		this.#luminanceByOutput.clear();
+		this.#luminanceByOutput = {};
 		const prevAdaptive = this.config.adaptiveOpacity;
 		if (prevAdaptive) {
 			this.config = { ...this.config, adaptiveOpacity: false };
 		}
-		this.#syncAdaptiveBarWindowClasses();
 		this.ctx = null;
 		this.compositor = null;
 		this.inputMode = null;

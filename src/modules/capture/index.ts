@@ -18,6 +18,16 @@ export const captureModule: ModuleBehavior = {
 	settings: defineSettings({
 		moduleId: 'capture',
 		page: 'workspace/capture',
+		pages: [
+			{
+				id: 'workspace/capture',
+				category: 'workspace',
+				label: 'Capture & OSD',
+				description: 'Screenshot/recording folders, OCR language, and OSD steps',
+				icon: 'screenshot_region',
+				order: 50
+			}
+		],
 		groups: [
 			{
 				id: 'capture-output',

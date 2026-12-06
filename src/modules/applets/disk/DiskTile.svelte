@@ -6,6 +6,7 @@
 
 	let {
 		span = 4,
+		rowSpan = 1,
 		expanded = false,
 		onExpand,
 		onexpand,
@@ -14,6 +15,7 @@
 		storage: storageProp
 	}: {
 		span?: number;
+		rowSpan?: number;
 		expanded?: boolean;
 		onExpand?: () => void;
 		onexpand?: () => void;
@@ -35,29 +37,64 @@
 		(storage?.drives ?? []).filter((d) => d.removable || (d.encrypted && !d.unlocked)).length
 	);
 	const lockedCount = $derived((storage?.drives ?? []).filter((d) => d.encrypted && !d.unlocked).length);
+	const unhealthyCount = $derived((storage?.driveHealth ?? []).filter((h) => !h.healthy).length);
 
 	const subtitle = $derived.by(() => {
-		if (lockedCount > 0) return `${lockedCount} locked · ${rootMount ? `${Math.round(rootMount.percentUsed)}%` : 'Storage'}`;
-		if (removableCount > 0) return `${removableCount} removable · ${rootMount ? `${Math.round(rootMount.percentUsed)}%` : ''}`.replace(/ · $/, '');
+		if (lockedCount > 0) {
+			return rootMount ? `${lockedCount} locked · ${Math.round(rootMount.percentUsed)}%` : `${lockedCount} locked`;
+		}
+		if (removableCount > 0) {
+			return rootMount ? `${removableCount} removable · ${Math.round(rootMount.percentUsed)}%` : `${removableCount} removable`;
+		}
+		if (unhealthyCount > 0) {
+			return `${unhealthyCount} SMART warning${unhealthyCount === 1 ? '' : 's'}`;
+		}
 		if (rootMount) return `${formatBytes(rootMount.usedBytes)} / ${formatBytes(rootMount.sizeBytes)}`;
-		return 'No mounts';
+		return storage ? 'No mounts' : 'Unavailable';
 	});
 
 	const shortTitle = $derived(rootMount ? `${Math.round(rootMount.percentUsed)}%` : 'Disk');
-	const isWarn = $derived(Boolean(rootMount && rootMount.percentUsed >= 85));
+	const isDanger = $derived(
+		unhealthyCount > 0 || Boolean(rootMount && rootMount.percentUsed >= 92)
+	);
+	const isWarn = $derived(!isDanger && Boolean(rootMount && rootMount.percentUsed >= 80));
+
+	const tileTooltip = $derived.by(() => {
+		const parts: string[] = [];
+		if (rootMount) {
+			const label = rootMount.mountPoint === '/' ? 'Root' : rootMount.mountPoint;
+			parts.push(
+				`${label}: ${formatBytes(rootMount.usedBytes)} / ${formatBytes(rootMount.sizeBytes)} (${Math.round(rootMount.percentUsed)}%)`
+			);
+		}
+		if (removableCount > 0) {
+			parts.push(`${removableCount} removable${lockedCount > 0 ? ` (${lockedCount} locked)` : ''}`);
+		}
+		if (unhealthyCount > 0) {
+			parts.push(`${unhealthyCount} SMART warning${unhealthyCount === 1 ? '' : 's'}`);
+		}
+		return parts.length > 0 ? parts.join(' · ') : 'Storage & removable drives';
+	});
 </script>
 
 <ControlTile
 	{span}
-	icon={removableCount > 0 ? 'usb' : 'hard_drive'}
-	iconClass={isWarn ? 'shell-warn-icon' : ''}
+	{rowSpan}
+	icon={unhealthyCount > 0 ? 'warning' : removableCount > 0 ? 'usb' : 'hard_drive'}
+	iconClass={isDanger ? 'shell-danger-icon' : isWarn ? 'shell-warn-icon' : ''}
 	title="Storage"
 	{shortTitle}
 	{subtitle}
 	active={removableCount > 0}
 	{expanded}
-	tooltip={rootMount
-		? `Root: ${formatBytes(rootMount.usedBytes)} / ${formatBytes(rootMount.sizeBytes)} (${Math.round(rootMount.percentUsed)}%)`
-		: 'Storage & removable drives'}
+	tooltip={tileTooltip}
+	meter={rootMount
+		? {
+				value: Math.round(rootMount.percentUsed),
+				max: 100,
+				label: `${Math.round(rootMount.percentUsed)}%`,
+				tone: isDanger ? 'error' : isWarn ? 'warning' : 'primary'
+			}
+		: null}
 	onExpand={triggerExpand}
 />

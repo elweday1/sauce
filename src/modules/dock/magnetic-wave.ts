@@ -9,14 +9,14 @@
  */
 
 import {
-	getGI,
-	getRefreshRateDt,
 	isReducedMotion,
+	onFrame,
 	scaleSpringDt,
 	stepSpring,
 	type SpringPhysics,
 	type SpringState
-} from '#gtk';
+} from '#ui/motion';
+import { setFixedChildTransform } from '#ui/surface';
 import type { DockPosition } from './dock-store.svelte.ts';
 
 interface MagneticItemState {
@@ -59,13 +59,15 @@ export class MagneticDockWave {
 	private surface: any = null;
 	private position: DockPosition = 'bottom';
 	private items = new Map<string, MagneticItemState>();
-	private tickId: number | null = null;
-	private lastUs = 0;
+	private stopFrame: (() => void) | null = null;
 	private pointerMain = -9999;
 	private inside = false;
 	private disposed = false;
 
 	attachSurface(surface: any, position: DockPosition): void {
+		if (this.surface && this.surface !== surface) {
+			this.stopTick();
+		}
 		this.surface = surface;
 		this.position = position;
 	}
@@ -75,14 +77,6 @@ export class MagneticDockWave {
 	}
 
 	registerItem(key: string, button: any, fixed: any, visual: any): () => void {
-		const Gtk = getGI('Gtk', '4.0');
-		if (fixed?.set_overflow && Gtk?.Overflow?.VISIBLE !== undefined) {
-			try {
-				fixed.set_overflow(Gtk.Overflow.VISIBLE);
-			} catch {
-				// ignore
-			}
-		}
 		const state: MagneticItemState = {
 			key,
 			button,
@@ -174,16 +168,12 @@ export class MagneticDockWave {
 	}
 
 	private applyTransforms(): void {
-		const Gsk = getGI('Gsk', '4.0');
-		const Graphene = getGI('Graphene', '1.0');
-		if (!Gsk?.Transform || !Graphene?.Point) return;
-
 		const isVert = this.position === 'left' || this.position === 'right';
 		const liftSign = this.position === 'left' ? 1 : -1;
 
 		for (const item of this.items.values()) {
 			const { fixed, visual } = item;
-			if (!fixed || !visual || typeof fixed.set_child_transform !== 'function') continue;
+			if (!fixed || !visual) continue;
 
 			const s = item.scale.value;
 			const l = item.lift.value - item.bounce.value;
@@ -193,64 +183,46 @@ export class MagneticDockWave {
 			if (atRest) {
 				if (item.hasTransform) {
 					item.hasTransform = false;
-					try {
-						fixed.set_child_transform(visual, null);
-					} catch {
-						// ignore
-					}
+					setFixedChildTransform(fixed, visual, null);
 				}
 				continue;
 			}
 
-			const vw = typeof visual.get_width === 'function' ? visual.get_width() : 44;
-			const vh = typeof visual.get_height === 'function' ? visual.get_height() : 44;
+			const vw = (typeof visual.get_width === 'function' ? visual.get_width() : 0) || 44;
+			const vh = (typeof visual.get_height === 'function' ? visual.get_height() : 0) || 44;
 			const cx = vw * 0.5;
 			const cy = vh * 0.5;
 			const tx = isVert ? liftSign * l : sp;
 			const ty = isVert ? sp : liftSign * l;
 
-			try {
-				const pTo = new Graphene.Point();
-				pTo.init(cx + tx, cy + ty);
-				const pBack = new Graphene.Point();
-				pBack.init(-cx, -cy);
-				const transform = new Gsk.Transform().translate(pTo).scale(s, s).translate(pBack);
-				fixed.set_child_transform(visual, transform);
-				item.hasTransform = true;
-			} catch {
-				// ignore
-			}
+			setFixedChildTransform(fixed, visual, {
+				x: tx,
+				y: ty,
+				scaleX: s,
+				scaleY: s,
+				originX: cx,
+				originY: cy
+			});
+			item.hasTransform = true;
 		}
 	}
 
 	private stopTick(): void {
-		if (this.tickId !== null && this.surface) {
-			const id = this.tickId;
-			this.tickId = null;
-			try {
-				this.surface.remove_tick_callback?.(id);
-			} catch {
-				// ignore
-			}
+		if (this.stopFrame) {
+			const stop = this.stopFrame;
+			this.stopFrame = null;
+			stop();
 		}
 	}
 
 	private ensureTick(): void {
-		if (this.tickId !== null || !this.surface || this.disposed) return;
+		if (this.stopFrame !== null || !this.surface || this.disposed) return;
 		if (typeof this.surface.add_tick_callback !== 'function') return;
-		const GLib = getGI('GLib', '2.0');
-		this.lastUs = 0;
-		this.tickId = this.surface.add_tick_callback((_w: any, clock: any) => {
+		this.stopFrame = onFrame(this.surface, (rawDt) => {
 			if (this.disposed) {
-				this.tickId = null;
-				return GLib?.SOURCE_REMOVE ?? false;
+				this.stopFrame = null;
+				return false;
 			}
-			const nowUs = clock?.get_frame_time?.() ?? 0;
-			const rawDt =
-				this.lastUs > 0 && nowUs > this.lastUs
-					? Math.min(0.04, Math.max(0.001, (nowUs - this.lastUs) / 1_000_000))
-					: getRefreshRateDt(clock, nowUs, 0.016);
-			this.lastUs = nowUs;
 			const dt = scaleSpringDt(rawDt);
 
 			let anyMoving = false;
@@ -263,10 +235,10 @@ export class MagneticDockWave {
 
 			this.applyTransforms();
 			if (!anyMoving) {
-				this.tickId = null;
-				return GLib?.SOURCE_REMOVE ?? false;
+				this.stopFrame = null;
+				return false;
 			}
-			return GLib?.SOURCE_CONTINUE ?? true;
+			return true;
 		});
 	}
 

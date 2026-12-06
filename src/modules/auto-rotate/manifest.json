@@ -1,0 +1,39 @@
+{
+  "id": "auto-rotate",
+  "meta": {
+    "label": "Auto-Rotate & Sensors",
+    "icon": "screen_rotation",
+    "description": "Accelerometer auto-rotation, tablet hinge detection, ambient light sensor, and OSK integration",
+    "defaultSpan": 1
+  },
+  "provides": "input-mode",
+  "priority": 50,
+  "optional": {
+    "binaries": [
+      {
+        "bin": "phosh-osk-stevia",
+        "alternatives": ["wvkbd-mobintl", "wvkbd", "maliit-keyboard"],
+        "purpose": "on-screen keyboard (OSK)",
+        "fallback": "Touch OSK disabled"
+      }
+    ],
+    "dbus": [
+      {
+        "id": "daemon.iio-sensor-proxy",
+        "name": "iio-sensor-proxy",
+        "bus": "system",
+        "service": "net.hadess.SensorProxy",
+        "purpose": "accelerometer orientation and ambient light sensor"
+      }
+    ]
+  },
+  "build": {
+    "native": [
+      {
+        "name": "tablet-switch",
+        "sources": ["native/shell_tablet_switch.c"],
+        "description": "Zero-idle-CPU Linux evdev SW_TABLET_MODE hinge monitor"
+      }
+    ]
+  }
+}

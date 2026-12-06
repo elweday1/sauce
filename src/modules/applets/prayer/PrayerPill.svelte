@@ -6,10 +6,12 @@
 	 *   non-color-only urgency indicator, and lazy `ContextMenu` + touch `longPress`.
 	 */
 	import { untrack } from 'svelte';
-	import type { LocationContract } from './deps.types.ts';
-	import type { SessionContract } from './deps.types.ts';
-	import { animatePopover, copyToClipboard, setup } from '#gtk';
-	import type { ModuleContext } from '#host/types';
+	import type { LocationContract, SessionContract } from './deps.types.ts';
+	import { clipboard } from '#sys/desktop';
+	import { announce } from '#ui/a11y';
+	import { animatePopover } from '#ui/motion';
+	import { setup, type UiElementLike } from '#ui/surface';
+	import type { ModuleContext, ServiceKey } from '#host/types';
 	import {
 		ContextMenu,
 		contextMenuTrigger,
@@ -25,31 +27,76 @@
 		ctx,
 		host,
 		config,
-		onOpenPanel
+		active = false,
+		onOpenPanel,
+		onTogglePanel
 	}: {
 		ctx?: ModuleContext<PrayerConfig> | null;
-		host?: { registry?: { useOptional<T>(token: any): T | undefined } } | null;
+		host?: { registry?: { useOptional<T>(token: ServiceKey): T | undefined } } | null;
 		config?: Partial<PrayerConfig>;
-		onOpenPanel?: () => void;
+		active?: boolean;
+		onOpenPanel?: () => boolean | void;
+		onTogglePanel?: () => boolean | void;
 	} = $props();
 
+	let cfgRev = $state(0);
 	const resolvedCtx = $derived(ctx ?? getPrayerContext());
+	const location = $derived<LocationContract | undefined>(
+		resolvedCtx?.useOptional<LocationContract>('location') ??
+			host?.registry?.useOptional<LocationContract>('location')
+	);
 	const session = $derived<SessionContract | undefined>(
-		resolvedCtx?.useOptional<SessionContract>('session') ?? host?.registry?.useOptional<SessionContract>('session')
+		resolvedCtx?.useOptional<SessionContract>('session') ??
+			host?.registry?.useOptional<SessionContract>('session')
 	);
 	const prayer = getPrayerStore();
 
+	type PopoverWidgetLike = UiElementLike & { popup?: () => void; popdown?: () => void };
+
+	let popOpen = $state(false);
+	let pillWidget: UiElementLike | null = null;
+	let popoverWidget: PopoverWidgetLike | null = null;
+	let ctxMenu: ContextMenuApi | null = null;
+
 	$effect(() => {
+		const c = resolvedCtx;
+		if (!c) return;
+		return c.on('host:setting-changed', (ev: { moduleId?: string }) => {
+			if (ev?.moduleId === 'prayer' || ev?.moduleId === 'applets/prayer' || ev?.moduleId === c.id) {
+				cfgRev += 1;
+			}
+		});
+	});
+
+	$effect(() => {
+		const c = resolvedCtx;
+		if (!c) return;
+		return c.on('surface:close-all', () => {
+			closePopover();
+			ctxMenu?.close();
+		});
+	});
+
+	$effect(() => {
+		void cfgRev;
 		const merged = { ...(resolvedCtx?.config ?? {}), ...(config ?? {}) };
 		const c = resolvedCtx;
 		const h = host;
 		untrack(() => {
 			prayer.start({
 				config: merged,
-				getLocation: () => c?.useOptional<LocationContract>('location') ?? h?.registry?.useOptional<LocationContract>('location'),
-				getSession: () => c?.useOptional<SessionContract>('session') ?? h?.registry?.useOptional<SessionContract>('session')
+				getLocation: () =>
+					c?.useOptional<LocationContract>('location') ?? h?.registry?.useOptional<LocationContract>('location'),
+				getSession: () =>
+					c?.useOptional<SessionContract>('session') ?? h?.registry?.useOptional<SessionContract>('session')
 			});
 		});
+	});
+
+	$effect(() => {
+		if (location?.lat != null && location?.lon != null) {
+			untrack(() => prayer.syncLocation());
+		}
 	});
 
 	$effect(() => {
@@ -59,15 +106,13 @@
 		});
 	});
 
-	let popOpen = $state(false);
-	let popoverWidget: any = null;
-	let ctxMenu: ContextMenuApi | null = null;
-
 	const p = $derived(prayer.current);
+	const isExpanded = $derived(Boolean(active || popOpen));
 
 	function copyTodaySchedule() {
 		const lines = p.entries.map((e) => `${e.label}: ${e.timeFormatted}`);
-		copyToClipboard(`${p.dateHijri || p.dateGreg}\n${lines.join('\n')}`);
+		clipboard.writeText(`${p.dateHijri || p.dateGreg}\n${lines.join('\n')}`);
+		if (pillWidget) announce(pillWidget, "Copied today's prayer schedule", 'medium');
 	}
 
 	const fallbackLabel = $derived.by(() => {
@@ -77,11 +122,15 @@
 		return 'Prayer';
 	});
 
-	const ariaLabel = $derived(
-		p.available
-			? `Prayer times: ${p.nextName} at ${p.nextTimeFormatted}, ${p.barName} ${p.barDeltaText}${p.isUrgent ? ', approaching soon' : ''}`
-			: `Prayer times unavailable${prayer.errorMessage ? `: ${prayer.errorMessage}` : ''}`
-	);
+	const ariaLabel = $derived.by(() => {
+		if (!p.available) {
+			return `Prayer times unavailable${prayer.errorMessage ? `: ${prayer.errorMessage}` : ''}`;
+		}
+		const timingSummary = p.isElapsed
+			? `${p.currName} (${p.barDeltaText} since adhan), next ${p.nextName} at ${p.nextTimeFormatted}`
+			: `${p.nextName} at ${p.nextTimeFormatted} (in ${p.countdownText})`;
+		return `Prayer times: ${timingSummary}${p.isUrgent ? ', approaching soon' : ''}`;
+	});
 
 	const ctxItems = $derived.by<ContextMenuItem[]>(() => [
 		{ id: 'hdr', label: p.dateHijri || 'Prayer Times', section: true },
@@ -89,14 +138,32 @@
 			id: 'fmt',
 			label: p.use12H ? 'Switch to 24-Hour Format' : 'Switch to 12-Hour Format',
 			icon: 'schedule',
-			action: () => prayer.toggle12H()
+			action: () => {
+				prayer.toggle12H();
+				if (pillWidget) {
+					announce(
+						pillWidget,
+						prayer.use12H ? 'Switched prayer times to 12-hour format' : 'Switched prayer times to 24-hour format',
+						'low'
+					);
+				}
+			}
 		},
 		{
 			id: 'icon-only',
 			label: 'Compact Icon-Only Pill',
 			icon: 'visibility',
 			checked: p.iconOnly,
-			action: () => prayer.toggleIconOnly()
+			action: () => {
+				prayer.toggleIconOnly();
+				if (pillWidget) {
+					announce(
+						pillWidget,
+						prayer.iconOnly ? 'Compact icon-only prayer pill enabled' : 'Compact icon-only prayer pill disabled',
+						'low'
+					);
+				}
+			}
 		},
 		{
 			id: 'refresh',
@@ -112,7 +179,11 @@
 						id: 'copy-next',
 						label: `Copy Next (${p.nextName} ${p.nextTimeFormatted})`,
 						icon: 'content_copy',
-						action: () => copyToClipboard(`${p.nextName} at ${p.nextTimeFormatted} (in ${p.countdownText})`)
+						action: () => {
+							const text = `${p.nextName} at ${p.nextTimeFormatted} (in ${p.countdownText})`;
+							clipboard.writeText(text);
+							if (pillWidget) announce(pillWidget, `Copied ${text}`, 'medium');
+						}
 					} satisfies ContextMenuItem,
 					{
 						id: 'copy-all',
@@ -125,9 +196,10 @@
 	]);
 
 	function handleClick() {
-		if (onOpenPanel) {
-			onOpenPanel();
-			return;
+		const delegateToggle = onTogglePanel ?? onOpenPanel;
+		if (delegateToggle) {
+			const handled = delegateToggle();
+			if (handled !== false) return;
 		}
 		if (popOpen && popoverWidget) popoverWidget.popdown?.();
 		else popOpen = true;
@@ -138,7 +210,7 @@
 		else popOpen = false;
 	}
 
-	const attachPopover = setup((widget: any) => {
+	const attachPopover = setup<PopoverWidgetLike>((widget) => {
 		popoverWidget = widget;
 		queueMicrotask(() => {
 			if (popOpen && popoverWidget === widget) widget.popup?.();
@@ -151,15 +223,22 @@
 
 <button
 	class="shell-pill prayer-pill"
+	class:icon-only={p.iconOnly}
 	class:accent={p.isUrgent}
 	class:warn={!p.available && (prayer.status === 'error' || prayer.status === 'unconfigured')}
-	class:active={popOpen}
+	class:active={isExpanded}
 	valign="center"
 	focusable
 	aria-label={ariaLabel}
-	aria-expanded={popOpen}
+	aria-expanded={isExpanded}
 	aria-haspopup={true}
-	tooltip={ariaLabel}
+	tooltip={isExpanded ? undefined : ariaLabel}
+	{@attach setup((w) => {
+		pillWidget = w;
+		return () => {
+			if (pillWidget === w) pillWidget = null;
+		};
+	})}
 	{@attach contextMenuTrigger(() => ctxMenu)}
 	onclick={handleClick}
 >

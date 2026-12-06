@@ -3,12 +3,11 @@
    Uses strictly real design tokens from src/styles/tokens.css & glass.css.
    ============================================================================ */
 
-window.shell-settings-window {
-	background-color: var(--shell-bg);
+window.shell-settings-window,
+window.shell-settings-window.background {
+	background-color: var(--shell-window-bg);
+	background-image: var(--shell-glass-sheen);
 	color: var(--shell-fg);
-	border-radius: var(--shell-radius-modal);
-	border: 1px solid var(--shell-border-strong);
-	box-shadow: var(--shell-shadow-modal);
 }
 
 .m3-settings-shell {
@@ -17,7 +16,7 @@ window.shell-settings-window {
 
 /* === Left Navigation Rail === */
 .m3-settings-rail {
-	background-color: var(--shell-surface);
+	background-color: var(--shell-sidebar-bg);
 	border-right: 1px solid var(--shell-border);
 	padding: 18px 12px 16px 12px;
 }
@@ -34,12 +33,12 @@ window.shell-settings-window {
 
 .m3-rail-search {
 	min-height: 40px;
-	border-radius: 999px;
+	border-radius: var(--shell-radius-chip);
 	padding: 0 14px;
-	background-color: var(--shell-card-bg);
+	background-color: var(--shell-well-bg);
 	border: 1px solid var(--shell-border);
 	color: var(--shell-fg);
-	box-shadow: inset 0 1px 0 var(--shell-tint-1);
+	box-shadow: var(--shell-rim-highlight);
 	margin-bottom: 12px;
 	transition: background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease;
 }
@@ -61,7 +60,7 @@ window.shell-settings-window {
 .m3-cat-badge {
 	min-width: 34px;
 	min-height: 34px;
-	border-radius: 999px;
+	border-radius: var(--shell-radius-chip);
 	padding: 0;
 	border: 1px solid transparent;
 }
@@ -69,7 +68,7 @@ window.shell-settings-window {
 .m3-cat-badge-lg {
 	min-width: 44px;
 	min-height: 44px;
-	border-radius: 999px;
+	border-radius: var(--shell-radius-chip);
 	padding: 0;
 	border: 1px solid transparent;
 }
@@ -118,7 +117,7 @@ window.shell-settings-window {
 button.m3-nav-item {
 	background-color: transparent;
 	border: 1px solid transparent;
-	border-radius: 16px;
+	border-radius: var(--shell-radius-card);
 	padding: 9px 11px;
 	transition: background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease;
 }
@@ -130,7 +129,7 @@ button.m3-nav-item:hover {
 button.m3-nav-item.active {
 	background-color: var(--shell-pill-active-bg);
 	border-color: var(--shell-border-strong);
-	box-shadow: inset 0 1px 0 var(--shell-tint-3);
+	box-shadow: var(--shell-rim-highlight-strong);
 }
 
 .m3-nav-title {
@@ -180,7 +179,7 @@ button.m3-win-close {
 	min-width: 32px;
 	min-height: 32px;
 	padding: 0;
-	border-radius: 999px;
+	border-radius: var(--shell-radius-chip);
 	background-color: var(--shell-pill-bg);
 	border: 1px solid var(--shell-border);
 	color: var(--shell-fg-muted);
@@ -193,10 +192,47 @@ button.m3-win-close:hover {
 	border-color: var(--shell-danger);
 }
 
+.m3-detail-winbar {
+	padding: 10px 12px 0px 12px;
+}
+
 .m3-page-hero {
-	padding: 4px 4px 18px 4px;
-	margin-bottom: 6px;
-	border-bottom: 1px solid var(--shell-border);
+	padding: 2px 4px 6px 4px;
+	margin-bottom: 2px;
+	border-radius: 0;
+	background-color: transparent;
+	border: none;
+	box-shadow: none;
+}
+
+button.m3-page-reset-btn {
+	min-height: 30px;
+	padding: 0 12px;
+	border-radius: var(--shell-radius-chip);
+	background-color: var(--shell-pill-bg);
+	border: 1px solid var(--shell-border);
+	color: var(--shell-fg-muted);
+	font-size: var(--shell-text-xs);
+	font-weight: 600;
+	transition: background-color var(--shell-dur-fast) ease, color var(--shell-dur-fast) ease;
+}
+
+button.m3-page-reset-btn:hover {
+	background-color: var(--shell-pill-hover-bg);
+	color: var(--shell-fg);
+}
+
+.m3-nav-alert-badge {
+	min-width: 20px;
+	min-height: 20px;
+	padding: 0 6px;
+	border-radius: var(--shell-radius-chip);
+	background-color: var(--shell-danger-bg);
+	border: 1px solid color-mix(in srgb, var(--shell-error) 55%, transparent);
+	color: var(--shell-error);
+	font-family: var(--shell-mono-font);
+	font-size: 10px;
+	font-weight: 700;
 }
 
 .m3-page-crumb {
@@ -231,35 +267,7 @@ button.m3-win-close:hover {
 	padding: 4px 12px 7px 12px;
 }
 
-.m3-pref-row {
-	background-color: var(--shell-card-bg);
-	border: 1px solid var(--shell-border);
-	box-shadow: inset 0 1px 0 var(--shell-tint-1);
-	padding: 14px 18px;
-	transition: background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease;
-}
-
-.m3-pref-row:hover {
-	background-color: var(--shell-card-hover);
-}
-
-.m3-pref-row.pos-single {
-	border-radius: 20px;
-}
-
-.m3-pref-row.pos-first {
-	border-radius: 20px 20px 5px 5px;
-}
-
-.m3-pref-row.pos-middle {
-	border-radius: 5px;
-}
-
-.m3-pref-row.pos-last {
-	border-radius: 5px 5px 20px 20px;
-}
-
-.m3-pref-row.highlighted {
+list.boxed-list > row.highlighted {
 	border-color: var(--shell-secondary);
 	background-color: var(--shell-pill-active-bg);
 }
@@ -267,7 +275,7 @@ button.m3-win-close:hover {
 .m3-pref-icon-well {
 	min-width: 32px;
 	min-height: 32px;
-	border-radius: 10px;
+	border-radius: var(--shell-radius-pill);
 	background-color: var(--shell-tint-1);
 	color: var(--shell-fg-subtle);
 }
@@ -290,25 +298,426 @@ button.m3-win-close:hover {
 	color: var(--shell-secondary);
 	background-color: var(--shell-well-bg);
 	border: 1px solid var(--shell-border);
-	border-radius: 999px;
+	border-radius: var(--shell-radius-chip);
 	padding: 3px 10px;
 	min-width: 44px;
 }
 
+/* === Keyboard Shortcut Keycap Pills & Live Recorder === */
+button.m3-keycap-btn {
+	background-color: transparent;
+	border: 1px solid transparent;
+	border-radius: var(--shell-radius-pill);
+	padding: 3px 5px;
+	transition: background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease;
+}
+
+button.m3-keycap-btn:hover {
+	background-color: var(--shell-tint-2);
+	border-color: var(--shell-border-strong);
+}
+
+button.m3-keycap-btn.recording {
+	background-color: color-mix(in srgb, var(--shell-primary) 22%, transparent);
+	border-color: var(--shell-primary);
+}
+
+.m3-keycap {
+	font-family: var(--shell-mono-font);
+	font-size: 11px;
+	font-weight: 700;
+	color: var(--shell-fg);
+	background-color: color-mix(in srgb, var(--shell-well-bg) 94%, transparent);
+	border: 1px solid var(--shell-border-strong);
+	border-bottom-width: 2px;
+	border-radius: var(--shell-radius-control);
+	box-shadow: inset 0 1px 0 var(--shell-tint-3);
+	padding: 2px 8px;
+	min-width: 24px;
+}
+
+.m3-keycap-plus {
+	font-size: 10px;
+	font-weight: 700;
+	color: var(--shell-fg-muted);
+}
+
+.m3-keycap-prompt {
+	font-size: var(--shell-text-xs);
+	font-weight: 700;
+	color: var(--shell-primary);
+	padding: 2px 8px;
+}
+
+.m3-shortcut-editor {
+	margin: 0;
+	border-radius: 0;
+	background-color: transparent;
+	border: none;
+	padding: 0;
+}
+
+.kb-studio-card {
+	padding: 16px 18px;
+	border-radius: var(--shell-radius-card);
+	background-color: var(--shell-card-bg);
+	border: 1px solid var(--shell-border);
+}
+
+button.kb-capture-stage {
+	min-height: 78px;
+	padding: 14px 18px;
+	border-radius: var(--shell-radius-control);
+	background-color: var(--shell-well-bg);
+	background-image: none;
+	border: 1.5px dashed var(--shell-border-strong);
+	box-shadow: none;
+	transition: border-color var(--shell-dur-fast) ease, background-color var(--shell-dur-fast) ease;
+}
+
+button.kb-capture-stage:hover {
+	border-color: color-mix(in srgb, var(--shell-primary) 55%, transparent);
+	background-color: color-mix(in srgb, var(--shell-primary) 6%, var(--shell-well-bg));
+}
+
+button.kb-capture-stage.recording {
+	border-style: solid;
+	border-color: var(--shell-primary);
+	background-color: color-mix(in srgb, var(--shell-primary) 12%, var(--shell-well-bg));
+}
+
+.kb-picker-scroll {
+	padding: 4px;
+	border-radius: var(--shell-radius-pill);
+	background-color: var(--shell-well-bg);
+	border: 1px solid var(--shell-border);
+}
+
+.m3-shortcut-editor entry.m3-entry {
+	min-height: 32px;
+	border-radius: var(--shell-radius-pill);
+	padding: 0 10px;
+	font-size: var(--shell-text-sm);
+}
+
+.m3-shortcut-editor button.m3-seg-btn {
+	min-height: 24px;
+	padding: 2px 10px;
+	font-size: 11px;
+}
+
+.m3-shortcut-editor button.shell-btn-primary {
+	min-height: 26px;
+	padding: 3px 12px;
+	font-size: 11px;
+}
+
+.m3-shortcut-editor switch {
+	min-width: 36px;
+	min-height: 20px;
+}
+
+.m3-shortcut-editor switch slider {
+	min-width: 14px;
+	min-height: 14px;
+	margin: 2px;
+}
+
+button.m3-shortcut-disclosure {
+	background-color: transparent;
+	border: none;
+	border-radius: var(--shell-radius-control);
+	padding: 3px 6px;
+	color: var(--shell-fg-muted);
+	font-size: var(--shell-text-xs);
+	font-weight: 600;
+}
+
+button.m3-shortcut-disclosure:hover {
+	background-color: var(--shell-tint-1);
+	color: var(--shell-fg);
+}
+
+button.m3-shortcut-delete-btn {
+	min-height: 26px;
+	padding: 3px 10px;
+	border-radius: var(--shell-radius-chip);
+	background-color: transparent;
+	border: 1px solid color-mix(in srgb, var(--shell-danger) 40%, transparent);
+	color: var(--shell-danger);
+	font-size: 11px;
+	font-weight: 600;
+}
+
+button.m3-shortcut-delete-btn:hover {
+	background-color: var(--shell-danger-bg);
+	border-color: var(--shell-danger);
+}
+
+.m3-shortcut-section-eyebrow {
+	font-size: 10px;
+	font-weight: 700;
+	letter-spacing: 0.7px;
+	color: var(--shell-fg-muted);
+}
+
+button.m3-shortcut-capture-well {
+	min-height: 34px;
+	border-radius: var(--shell-radius-pill);
+	padding: 5px 12px;
+	background-color: color-mix(in srgb, var(--shell-well-bg) 88%, transparent);
+	border: 1px solid var(--shell-border-strong);
+	transition: background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease;
+}
+
+button.m3-shortcut-capture-well:hover {
+	background-color: var(--shell-tint-2);
+	border-color: var(--shell-secondary);
+}
+
+button.m3-shortcut-capture-well.recording {
+	background-color: color-mix(in srgb, var(--shell-primary) 18%, var(--shell-well-bg));
+	border: 1.5px solid var(--shell-primary);
+}
+
+.m3-shortcut-conflict-banner {
+	background-color: color-mix(in srgb, var(--shell-warn) 14%, transparent);
+	border: 1px solid color-mix(in srgb, var(--shell-warn) 42%, transparent);
+	border-radius: var(--shell-radius-control);
+	padding: 6px 10px;
+	color: var(--shell-fg);
+}
+
+.m3-shortcut-picker-list {
+	background-color: color-mix(in srgb, var(--shell-well-bg) 76%, transparent);
+	border: 1px solid var(--shell-border);
+	border-radius: var(--shell-radius-pill);
+	padding: 6px;
+}
+
+button.m3-shortcut-pick-item {
+	background-color: transparent;
+	border: 1px solid transparent;
+	border-radius: var(--shell-radius-control);
+	padding: 5px 8px;
+	color: var(--shell-fg);
+}
+
+button.m3-shortcut-pick-item:hover {
+	background-color: var(--shell-tint-2);
+	border-color: var(--shell-border);
+}
+
+button.m3-shortcut-pick-item.selected {
+	background-color: color-mix(in srgb, var(--shell-primary) 18%, transparent);
+	border-color: color-mix(in srgb, var(--shell-primary) 45%, transparent);
+}
+
+.m3-shortcut-divider {
+	min-height: 1px;
+	background-color: var(--shell-border);
+	margin: 0;
+}
+
+.m3-shortcut-field-label {
+	font-size: var(--shell-text-xs);
+	font-weight: 600;
+	color: var(--shell-fg-muted);
+	min-width: 78px;
+}
+
+button.m3-mod-chip {
+	background-color: var(--shell-well-bg);
+	border: 1px solid var(--shell-border);
+	border-radius: var(--shell-radius-control);
+	padding: 3px 9px;
+	min-height: 26px;
+	font-family: var(--shell-mono-font);
+	font-size: 11px;
+	font-weight: 700;
+	color: var(--shell-fg-muted);
+}
+
+button.m3-mod-chip.active {
+	background-color: color-mix(in srgb, var(--shell-primary) 26%, transparent);
+	border-color: var(--shell-primary);
+	color: var(--shell-fg);
+}
+
+/* === Unified Libadwaita PreferencesGroup & Custom Pane Surface Harmonization === */
+window.shell-settings-window preferencesgroup {
+	margin-top: 2px;
+	margin-bottom: 4px;
+}
+
+window.shell-settings-window preferencesgroup > box > box > label.heading {
+	font-size: var(--shell-text-xs);
+	font-weight: 700;
+	letter-spacing: 0.6px;
+	text-transform: uppercase;
+	color: var(--shell-secondary);
+	padding-left: 4px;
+}
+
+window.shell-settings-window preferencesgroup > box > box > label.description {
+	font-size: var(--shell-text-xs);
+	color: var(--shell-fg-muted);
+	padding-left: 4px;
+}
+
+window.shell-settings-window list.boxed-list {
+	background-color: var(--shell-card-bg);
+	border: 1px solid var(--shell-border);
+	border-radius: var(--shell-radius-card);
+	box-shadow: none;
+}
+
+window.shell-settings-window list.boxed-list > row {
+	background-color: transparent;
+	border-bottom: 1px solid var(--shell-border);
+	min-height: 54px;
+}
+
+window.shell-settings-window list.boxed-list > row:first-child {
+	border-top-left-radius: var(--shell-radius-card);
+	border-top-right-radius: var(--shell-radius-card);
+}
+
+window.shell-settings-window list.boxed-list > row:last-child {
+	border-bottom-left-radius: var(--shell-radius-card);
+	border-bottom-right-radius: var(--shell-radius-card);
+	border-bottom: none;
+}
+
+window.shell-settings-window list.boxed-list > row.activatable:hover {
+	background-color: var(--shell-tint-2);
+}
+
+window.shell-settings-window list.boxed-list > row.expander row.header {
+	background-color: transparent;
+}
+
+window.shell-settings-window list.boxed-list > row label.title {
+	font-size: var(--shell-text-md);
+	font-weight: 600;
+	color: var(--shell-fg);
+}
+
+window.shell-settings-window list.boxed-list > row label.subtitle {
+	font-size: var(--shell-text-xs);
+	color: var(--shell-fg-muted);
+}
+
 /* === Custom Panel Container Card === */
+.m3-pane-seamless {
+	background-color: transparent;
+	border: none;
+	padding: 0;
+}
+
 .m3-pane-card {
 	background-color: var(--shell-card-bg);
 	border: 1px solid var(--shell-border);
-	border-radius: 20px;
-	box-shadow: inset 0 1px 0 var(--shell-tint-2);
-	padding: 18px 20px;
+	border-radius: var(--shell-radius-card);
+	box-shadow: none;
+	padding: 16px 18px;
+}
+
+window.shell-settings-window .m3-pane-card .shell-card {
+	background-color: var(--shell-well-bg);
+	border: 1px solid var(--shell-border);
+	border-radius: var(--shell-radius-control);
+}
+
+window.shell-settings-window .m3-pane-card .shell-section-title {
+	font-size: var(--shell-text-xs);
+	font-weight: 700;
+	letter-spacing: 0.6px;
+	text-transform: uppercase;
+	color: var(--shell-secondary);
+}
+
+window.shell-settings-window .m3-pane-card .shell-panel-title {
+	font-size: calc(var(--shell-font-size) * 1.15);
+	font-weight: 700;
+	color: var(--shell-fg);
+}
+
+/* === System Modules & Diagnostics Controls === */
+.m3-mod-filter-bar {
+	padding: 4px 0 6px 0;
+}
+
+.m3-iso-pill {
+	font-size: 10px;
+	font-weight: 700;
+	padding: 2px 8px;
+	border-radius: var(--shell-radius-chip);
+	background-color: color-mix(in srgb, var(--shell-info) 16%, transparent);
+	border: 1px solid color-mix(in srgb, var(--shell-info) 38%, transparent);
+	color: var(--shell-info);
+}
+
+.m3-prot-pill {
+	font-size: 10px;
+	font-weight: 700;
+	padding: 2px 8px;
+	border-radius: var(--shell-radius-chip);
+	background-color: color-mix(in srgb, var(--shell-success) 16%, transparent);
+	border: 1px solid color-mix(in srgb, var(--shell-success) 38%, transparent);
+	color: var(--shell-success);
+}
+
+.m3-fault-pill {
+	font-size: 10px;
+	font-weight: 700;
+	padding: 2px 8px;
+	border-radius: var(--shell-radius-chip);
+	background-color: var(--shell-danger-bg);
+	border: 1px solid color-mix(in srgb, var(--shell-error) 50%, transparent);
+	color: var(--shell-error);
+}
+
+button.m3-recover-btn {
+	min-height: 28px;
+	padding: 0 12px;
+	border-radius: var(--shell-radius-chip);
+	background-color: color-mix(in srgb, var(--shell-primary) 22%, transparent);
+	border: 1px solid color-mix(in srgb, var(--shell-primary) 50%, transparent);
+	color: var(--shell-fg);
+	font-size: var(--shell-text-xs);
+	font-weight: 600;
+}
+
+button.m3-recover-btn:hover {
+	background-color: color-mix(in srgb, var(--shell-primary) 34%, transparent);
+}
+
+.m3-stat-card {
+	background-color: var(--shell-card-bg);
+	border: 1px solid var(--shell-border);
+	border-radius: var(--shell-radius-card);
+	box-shadow: none;
+	padding: 14px 16px;
+}
+
+.m3-stat-num {
+	font-family: var(--shell-mono-font);
+	font-size: calc(var(--shell-font-size) * 1.6);
+	font-weight: 700;
+	color: var(--shell-fg);
+}
+
+.m3-stat-label {
+	font-size: var(--shell-text-xs);
+	color: var(--shell-fg-muted);
 }
 
 /* === Material 3 Controls Inside Settings === */
 window.shell-settings-window switch {
 	min-width: 48px;
 	min-height: 28px;
-	border-radius: 999px;
+	border-radius: var(--shell-radius-chip);
 	background-color: var(--shell-trough-bg);
 	border: 1px solid var(--shell-border-strong);
 	transition: background-color calc(160ms * var(--shell-anim-scale)) ease, border-color calc(160ms * var(--shell-anim-scale)) ease;
@@ -323,22 +732,26 @@ window.shell-settings-window switch slider {
 	min-width: 22px;
 	min-height: 22px;
 	margin: 2px;
-	border-radius: 999px;
+	border-radius: var(--shell-radius-chip);
 	background-color: #ffffff;
 	box-shadow: 0 1px 4px rgba(0, 0, 0, 0.32);
+}
+
+window.shell-settings-window switch:checked slider {
+	background-color: var(--shell-on-primary);
 }
 
 .m3-segmented {
 	background-color: var(--shell-well-bg);
 	border: 1px solid var(--shell-border);
-	border-radius: 999px;
+	border-radius: var(--shell-radius-chip);
 	padding: 3px;
 }
 
 button.m3-seg-btn {
 	background-color: transparent;
 	border: 1px solid transparent;
-	border-radius: 999px;
+	border-radius: var(--shell-radius-chip);
 	padding: 5px 12px;
 	min-height: 28px;
 	color: var(--shell-fg-muted);
@@ -353,15 +766,15 @@ button.m3-seg-btn:hover {
 }
 
 button.m3-seg-btn.active {
-	background-color: var(--shell-pill-active-bg);
-	border-color: var(--shell-border-strong);
-	color: var(--shell-fg);
-	box-shadow: inset 0 1px 0 var(--shell-tint-3);
+	background-color: var(--shell-primary);
+	border-color: var(--shell-primary);
+	color: var(--shell-on-primary);
+	box-shadow: none;
 }
 
 entry.m3-entry {
 	min-height: 36px;
-	border-radius: 12px;
+	border-radius: var(--shell-radius-pill);
 	padding: 0 12px;
 	background-color: var(--shell-well-bg);
 	border: 1px solid var(--shell-border);
@@ -376,7 +789,7 @@ button.m3-reset-btn {
 	min-width: 30px;
 	min-height: 30px;
 	padding: 0;
-	border-radius: 999px;
+	border-radius: var(--shell-radius-chip);
 	background-color: var(--shell-pill-bg);
 	border: 1px solid var(--shell-border);
 	color: var(--shell-fg-muted);
@@ -389,24 +802,44 @@ button.m3-reset-btn:hover {
 }
 
 button.m3-swatch-btn {
-	min-width: 28px;
-	min-height: 28px;
+	min-width: 26px;
+	min-height: 26px;
 	padding: 0;
-	border-radius: 999px;
-	border: 2px solid transparent;
-	box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 1px 4px rgba(0, 0, 0, 0.25);
-	transition: border-color var(--shell-dur-fast) ease;
+	border-radius: var(--shell-radius-chip);
+	background-image: none;
+	border: 2px solid var(--shell-border-strong);
+	box-shadow: var(--shell-rim-highlight-strong);
+	transition: border-color var(--shell-dur-fast) ease, transform var(--shell-dur-fast) ease;
+}
+
+button.m3-swatch-btn:hover {
+	transform: scale(1.08);
+	border-color: var(--shell-fg);
 }
 
 button.m3-swatch-btn.active {
-	border-color: var(--shell-fg);
+	border: 2px solid var(--shell-fg);
+	box-shadow: 0 0 0 2px var(--shell-surface-solid), 0 0 0 4px var(--shell-fg);
+}
+
+.m3-swatch-preview {
+	min-width: 22px;
+	min-height: 22px;
+	border-radius: var(--shell-radius-chip);
+	border: 1.5px solid var(--shell-border-strong);
+	background-color: var(--shell-primary);
+	box-shadow: var(--shell-rim-highlight-strong);
+}
+
+.m3-swatch-strip {
+	padding: 10px 16px 12px 16px;
 }
 
 .m3-source-pill {
 	font-size: var(--shell-text-xs);
 	font-weight: 600;
 	padding: 2px 8px;
-	border-radius: 999px;
+	border-radius: var(--shell-radius-chip);
 	background-color: var(--shell-well-bg);
 	border: 1px solid var(--shell-border);
 	color: var(--shell-fg-muted);
@@ -443,4 +876,354 @@ button.m3-swatch-btn.active {
 .high-contrast button.m3-nav-item.active,
 .high-contrast button.m3-seg-btn.active {
 	border: 2px solid var(--shell-primary);
+}
+
+/* ==================== BESPOKE MODERN SETTINGS CARDS (KEYBINDS / MODULES / HERO) ==================== */
+
+.kb-toolbar {
+	padding: 12px 14px;
+	border-radius: var(--shell-radius-card);
+	background-color: var(--shell-card-bg);
+	border: 1px solid var(--shell-border);
+}
+
+.kb-section-header {
+	padding: 4px 4px 2px 4px;
+}
+
+.kb-section-title {
+	font-size: var(--shell-text-sm);
+	font-weight: 700;
+	letter-spacing: 0.04em;
+	color: var(--shell-fg-muted);
+}
+
+.kb-card-list {
+	border-radius: var(--shell-radius-card);
+	background-color: var(--shell-card-bg);
+	border: 1px solid var(--shell-border);
+	padding: 6px;
+}
+
+.kb-clean-row {
+	padding: 6px 10px;
+	border-radius: var(--shell-radius-pill);
+	border: 1px solid transparent;
+	transition: background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease;
+}
+
+.kb-clean-row:hover {
+	background-color: var(--shell-pill-hover-bg);
+}
+
+.kb-clean-row.recording {
+	background-color: color-mix(in srgb, var(--shell-primary) 12%, transparent);
+	border-color: color-mix(in srgb, var(--shell-primary) 45%, transparent);
+}
+
+button.kb-row-card {
+	padding: 7px 11px;
+	border-radius: var(--shell-radius-pill);
+	background-color: transparent;
+	background-image: none;
+	border: 1px solid transparent;
+	box-shadow: none;
+	transition:
+		background-color var(--shell-dur-fast) ease,
+		border-color var(--shell-dur-fast) ease;
+}
+
+button.kb-row-card:hover {
+	background-color: var(--shell-pill-hover-bg);
+	border-color: var(--shell-border);
+}
+
+button.kb-row-card.active {
+	background-color: color-mix(in srgb, var(--shell-primary) 12%, var(--shell-card-bg));
+	border-color: color-mix(in srgb, var(--shell-primary) 42%, transparent);
+}
+
+.kb-row-title {
+	font-size: var(--shell-text-md);
+	font-weight: 600;
+	color: var(--shell-fg);
+}
+
+.kb-row-cmd {
+	font-family: var(--shell-mono-font);
+	font-size: var(--shell-text-xs);
+	color: var(--shell-fg-muted);
+}
+
+/* Modules 2-column card grid */
+.mod-grid-card {
+	padding: 13px 14px;
+	border-radius: var(--shell-radius-card);
+	background-color: var(--shell-card-bg);
+	border: 1px solid var(--shell-border);
+	transition: border-color var(--shell-dur-fast) ease, background-color var(--shell-dur-fast) ease;
+}
+
+.mod-grid-card:hover {
+	border-color: var(--shell-border-strong);
+}
+
+.mod-grid-card.fault {
+	border-color: color-mix(in srgb, var(--shell-error) 48%, transparent);
+	background-color: color-mix(in srgb, var(--shell-error) 7%, var(--shell-card-bg));
+}
+
+.mod-card-title {
+	font-size: var(--shell-text-md);
+	font-weight: 700;
+	color: var(--shell-fg);
+}
+
+.mod-card-desc {
+	font-size: var(--shell-text-xs);
+	color: var(--shell-fg-muted);
+}
+
+.mod-status-dot {
+	min-width: 8px;
+	min-height: 8px;
+	border-radius: var(--shell-radius-chip);
+	background-color: var(--shell-fg-muted);
+}
+
+.mod-status-dot.running {
+	background-color: var(--shell-good);
+}
+
+.mod-status-dot.fault {
+	background-color: var(--shell-error);
+}
+
+/* Hero metric cards (Battery, Displays, Niri Config Health) */
+.hero-metric-card {
+	padding: 16px 18px;
+	border-radius: var(--shell-radius-card);
+	background-color: var(--shell-card-bg);
+	border: 1px solid var(--shell-border);
+}
+
+.hero-metric-value {
+	font-size: 28px;
+	font-weight: 800;
+	color: var(--shell-fg);
+}
+
+.hero-metric-title {
+	font-size: var(--shell-text-md);
+	font-weight: 700;
+	color: var(--shell-fg);
+}
+
+.hero-metric-sub {
+	font-size: var(--shell-text-xs);
+	color: var(--shell-fg-muted);
+}
+
+.hero-metric-bar {
+	min-height: 8px;
+	border-radius: var(--shell-radius-chip);
+}
+
+.hero-metric-bar trough {
+	min-height: 8px;
+	border-radius: var(--shell-radius-chip);
+	background-color: var(--shell-well-bg);
+}
+
+.hero-metric-bar progress {
+	min-height: 8px;
+	border-radius: var(--shell-radius-chip);
+	background-color: var(--shell-primary);
+}
+
+/* ============================================================================
+ * Theme Studio (Userland CSS Themes in ~/.config/sauce/style/themes)
+ * ============================================================================ */
+
+.theme-studio-bar {
+	padding: 2px 0;
+}
+
+.theme-filter-pill,
+.theme-action-btn {
+	background: var(--shell-surface-card);
+	color: var(--shell-fg-muted);
+	border: 1px solid var(--shell-border);
+	border-radius: var(--shell-radius-sm);
+	padding: 5px 11px;
+	font-size: 12px;
+	font-weight: 600;
+}
+
+.theme-filter-pill:hover,
+.theme-action-btn:hover {
+	background: var(--shell-surface-hover);
+	color: var(--shell-fg);
+}
+
+.theme-filter-pill.active {
+	background: var(--shell-primary-container);
+	color: var(--shell-fg);
+	border-color: var(--shell-primary);
+}
+
+.theme-studio-status {
+	font-size: 12px;
+	color: var(--shell-fg-muted);
+	padding: 4px 8px;
+	background: var(--shell-surface-card);
+	border-radius: var(--shell-radius-sm);
+	border: 1px solid var(--shell-border);
+}
+
+.theme-empty-card {
+	padding: 16px;
+	background: var(--shell-surface-card);
+	border: 1px solid var(--shell-border);
+	border-radius: var(--shell-radius-md);
+}
+
+.theme-empty-title {
+	font-size: 14px;
+	font-weight: 700;
+	color: var(--shell-fg);
+}
+
+.theme-empty-desc {
+	font-size: 12px;
+	color: var(--shell-fg-muted);
+}
+
+.theme-card-grid > flowboxchild {
+	padding: 0;
+}
+
+.theme-card {
+	padding: 12px 14px;
+	background: var(--shell-surface-card);
+	border: 1px solid var(--shell-border);
+	border-radius: var(--shell-radius-md);
+	color: var(--shell-fg);
+}
+
+.theme-card:hover {
+	background: var(--shell-surface-hover);
+	border-color: var(--shell-border-strong);
+}
+
+.theme-card.active {
+	background: var(--shell-primary-container);
+	border-color: var(--shell-primary);
+}
+
+.theme-swatch {
+	border-radius: var(--shell-radius-control);
+	border: 1px solid var(--shell-border-strong);
+}
+
+.theme-active-badge {
+	color: var(--shell-primary);
+	font-size: 11px;
+	font-weight: 700;
+}
+
+.theme-card-title {
+	font-size: 13px;
+	font-weight: 700;
+	color: var(--shell-fg);
+}
+
+.theme-card-desc {
+	font-size: 11.5px;
+	color: var(--shell-fg-muted);
+}
+
+.theme-tag {
+	font-size: 10.5px;
+	font-weight: 600;
+	color: var(--shell-fg-muted);
+	background: var(--shell-surface);
+	border: 1px solid var(--shell-border);
+	border-radius: var(--shell-radius-sm);
+	padding: 2px 7px;
+}
+
+.theme-tag.accent {
+	color: var(--shell-primary);
+	border-color: var(--shell-primary);
+}
+
+.theme-action-btn.active,
+.theme-action-btn.primary {
+	background: var(--shell-primary-container);
+	color: var(--shell-fg);
+	border-color: var(--shell-primary);
+}
+
+.theme-mixer-card {
+	padding: 14px 16px;
+	background: var(--shell-surface-card);
+	border: 1px solid var(--shell-border);
+	border-radius: var(--shell-radius-md);
+}
+
+.theme-mixer-title {
+	font-size: 13.5px;
+	font-weight: 700;
+	color: var(--shell-fg);
+}
+
+.theme-mixer-sub {
+	font-size: 11.5px;
+	color: var(--shell-fg-muted);
+}
+
+.theme-axis-row {
+	padding: 10px 12px;
+	background: var(--shell-surface);
+	border: 1px solid var(--shell-border);
+	border-radius: var(--shell-radius-sm);
+}
+
+.theme-axis-label {
+	font-size: 11.5px;
+	font-weight: 700;
+	letter-spacing: 0.03em;
+	color: var(--shell-fg);
+}
+
+.theme-axis-meta {
+	font-size: 11.5px;
+	color: var(--shell-fg-muted);
+}
+
+button.theme-chip-btn {
+	background: var(--shell-surface-card);
+	color: var(--shell-fg-muted);
+	border: 1px solid var(--shell-border);
+	border-radius: var(--shell-radius-sm);
+	padding: 4px 10px;
+	min-height: 26px;
+	font-size: 11.5px;
+	font-weight: 600;
+}
+
+button.theme-chip-btn:hover {
+	background: var(--shell-surface-hover);
+	color: var(--shell-fg);
+}
+
+button.theme-chip-btn.active {
+	background: var(--shell-primary-container);
+	color: var(--shell-fg);
+	border-color: var(--shell-primary);
+}
+
+.theme-create-row {
+	padding-top: 4px;
 }

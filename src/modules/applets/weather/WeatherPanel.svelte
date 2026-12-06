@@ -10,7 +10,7 @@
 	import type { LocationContract } from './deps.types.ts';
 	import type { NetworkContract } from './deps.types.ts';
 	import type { SessionContract } from './deps.types.ts';
-	import type { ModuleContext, PresentationMode } from '#host/types';
+	import type { ModuleContext, PresentationMode, ServiceKey } from '#host/types';
 	import { MatIcon, PopoverHeader } from '#ui';
 	import { getWeatherContext, type WeatherConfig } from './index.ts';
 	import { getWeatherStore } from './weather-store.svelte.ts';
@@ -20,18 +20,32 @@
 		host,
 		config,
 		presentation = 'popover',
+		active = true,
 		onBack,
 		onback
 	}: {
 		ctx?: ModuleContext<WeatherConfig> | null;
-		host?: { registry?: { useOptional<T>(token: any): T | undefined } } | null;
+		host?: { registry?: { useOptional<T>(token: ServiceKey): T | undefined } } | null;
 		config?: Partial<WeatherConfig>;
 		presentation?: PresentationMode;
+		active?: boolean;
 		onBack?: () => void;
 		onback?: () => void;
 		onClose?: () => void;
 		onclose?: () => void;
 	} = $props();
+
+	let listReady = $state(false);
+	$effect(() => {
+		if (!active) {
+			listReady = false;
+			return;
+		}
+		const tid = setTimeout(() => {
+			listReady = true;
+		}, 16);
+		return () => clearTimeout(tid);
+	});
 
 	const resolvedCtx = $derived(ctx ?? getWeatherContext());
 	const handleBack = $derived(onBack ?? onback);
@@ -67,43 +81,81 @@
 		return { min: lo, max: Math.max(lo + 1, hi) };
 	});
 
-	function barGeometry(low: number, high: number): { left: number; width: number } {
-		const span = weekRange.max - weekRange.min;
-		const left = Math.round(((low - weekRange.min) / span) * 44);
-		const right = Math.round(((high - weekRange.min) / span) * 44);
-		return { left, width: Math.max(10, right - left + 12) };
+	function formatUpdatedTime(ms: number): string {
+		try {
+			return new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+		} catch {
+			return '';
+		}
 	}
 
-	const statusBanner = $derived.by<{ icon: string; title: string; body: string } | null>(() => {
+	function barGeometry(low: number, high: number): { left: number; width: number } {
+		const span = weekRange.max - weekRange.min;
+		const left = Math.max(0, Math.min(44, Math.round(((low - weekRange.min) / span) * 44)));
+		const right = Math.max(left, Math.min(44, Math.round(((high - weekRange.min) / span) * 44)));
+		const width = Math.max(10, Math.min(56 - left, right - left + 12));
+		return { left, width };
+	}
+
+	const statusBanner = $derived.by<{
+		icon: string;
+		title: string;
+		body: string;
+		tone: 'warn' | 'error' | 'info';
+		actionLabel: string;
+	} | null>(() => {
 		if (weather.status === 'offline') {
 			return {
 				icon: 'cloud_off',
 				title: 'Weather Offline',
-				body: weather.errorMessage || 'Connect to the internet or click Retry to fetch the forecast.'
+				body: weather.errorMessage || 'Connect to the internet or click Retry to fetch the forecast.',
+				tone: 'warn',
+				actionLabel: 'Retry'
 			};
 		}
 		if (weather.status === 'unconfigured') {
 			return {
 				icon: 'location_off',
 				title: 'Location Not Configured',
-				body: weather.errorMessage || 'Enable the location provider or configure coordinates in config.kdl.'
+				body: weather.errorMessage || 'Enable the location provider or configure coordinates in config.kdl.',
+				tone: 'warn',
+				actionLabel: 'Retry'
 			};
 		}
 		if (weather.status === 'error' || weather.errorMessage) {
 			return {
 				icon: 'error_outline',
 				title: snap ? 'Using Cached Forecast' : 'Weather Unavailable',
-				body: weather.errorMessage || 'Could not reach Open-Meteo.'
+				body: weather.errorMessage || 'Could not reach Open-Meteo.',
+				tone: snap ? 'warn' : 'error',
+				actionLabel: 'Retry'
 			};
 		}
 		if (weather.pausedReason) {
 			return {
 				icon: 'data_saver_on',
 				title: 'Auto-Refresh Paused',
-				body: weather.pausedReason
+				body: weather.pausedReason,
+				tone: 'info',
+				actionLabel: 'Fetch'
 			};
 		}
 		return null;
+	});
+
+	const headerSubtitle = $derived.by(() => {
+		if (snap) {
+			if (weather.refreshing) return `${snap.location} · Updating…`;
+			const updated = formatUpdatedTime(snap.fetchedAtMs);
+			return updated ? `${snap.location} · ${updated}` : snap.location;
+		}
+		return weather.refreshing ? 'Updating forecast…' : 'Forecast unavailable';
+	});
+
+	const refreshTooltip = $derived.by(() => {
+		if (!snap) return 'Refresh Weather';
+		const updated = formatUpdatedTime(snap.fetchedAtMs);
+		return updated ? `Refresh Weather (Updated ${updated})` : 'Refresh Weather';
 	});
 </script>
 
@@ -119,7 +171,7 @@
 >
 	<PopoverHeader
 		title={snap ? `${weather.formatTemp(snap.tempC)} · ${snap.condition}` : 'Weather'}
-		subtitle={snap?.location || (weather.refreshing ? 'Updating forecast…' : 'Forecast unavailable')}
+		subtitle={headerSubtitle}
 		icon={snap?.iconName || 'partly_cloudy_day'}
 		showBack={Boolean(handleBack)}
 		onback={handleBack}
@@ -139,7 +191,7 @@
 				focusable
 				disabled={weather.refreshing}
 				aria-label="Refresh weather forecast"
-				tooltip="Refresh Weather"
+				tooltip={refreshTooltip}
 				onclick={() => void weather.refresh(true)}
 			>
 				<MatIcon name="refresh" size={15} class={weather.refreshing ? 'shell-spin' : ''} />
@@ -149,8 +201,23 @@
 
 	<!-- EXPLICIT OFFLINE / UNCONFIGURED / ERROR BANNER WITH 1-CLICK RETRY -->
 	{#if statusBanner}
-		<box class="shell-card compact weather-status-banner" spacing={8} valign="center" accessible-role="alert">
-			<MatIcon name={statusBanner.icon} size={18} class="shell-warn-icon" />
+		<box
+			class="shell-card compact weather-status-banner"
+			class:error={statusBanner.tone === 'error'}
+			class:info={statusBanner.tone === 'info'}
+			spacing={8}
+			valign="center"
+			accessible-role={statusBanner.tone === 'info' ? 'status' : 'alert'}
+		>
+			<MatIcon
+				name={statusBanner.icon}
+				size={18}
+				class={statusBanner.tone === 'error'
+					? 'shell-danger-icon'
+					: statusBanner.tone === 'info'
+						? 'shell-primary-icon'
+						: 'shell-warn-icon'}
+			/>
 			<box orientation="vertical" spacing={1} hexpand>
 				<label xalign={0} class="shell-pop-title">{statusBanner.title}</label>
 				<label xalign={0} wrap class="shell-pop-sub">{statusBanner.body}</label>
@@ -159,10 +226,10 @@
 				class="shell-btn primary"
 				focusable
 				disabled={weather.refreshing}
-				aria-label="Retry fetching weather"
+				aria-label={`${statusBanner.actionLabel} fetching weather`}
 				onclick={() => void weather.refresh(true)}
 			>
-				{weather.refreshing ? '…' : 'Retry'}
+				{weather.refreshing ? '…' : statusBanner.actionLabel}
 			</button>
 		</box>
 	{/if}
@@ -206,12 +273,18 @@
 					</box>
 					<label xalign={0} class="shell-num">{snap.precipProb !== null ? `${snap.precipProb}%` : '--'}</label>
 				</box>
-				<box col={2} row={1} orientation="vertical" spacing={2}>
+				<box
+					col={2}
+					row={1}
+					orientation="vertical"
+					spacing={2}
+					tooltip={snap.sunrise && snap.sunset ? `Sunrise ${snap.sunrise} · Sunset ${snap.sunset}` : 'Daylight hours'}
+				>
 					<box spacing={4} valign="center">
 						<MatIcon name="wb_twilight" size={13} class="shell-warn-icon" />
 						<label class="shell-pop-sub">Daylight</label>
 					</box>
-					<label xalign={0} class="shell-pop-sub shell-num">
+					<label xalign={0} ellipsize="end" class="shell-pop-sub shell-num">
 						{snap.sunrise && snap.sunset ? `${snap.sunrise}–${snap.sunset}` : '--'}
 					</label>
 				</box>
@@ -219,10 +292,17 @@
 		</box>
 
 		<!-- 6-HOUR FORECAST STRIP -->
-		{#if snap.hourly.length > 0}
+		{#if listReady && snap.hourly.length > 0}
 			<box class="shell-card compact" spacing={2} homogeneous>
-				{#each snap.hourly as pt, idx (pt.hourLabel)}
-					<box class="weather-hour-col" class:now={idx === 0} orientation="vertical" spacing={4} halign="fill">
+				{#each snap.hourly as pt, idx (`${idx}:${pt.hourLabel}`)}
+					<box
+						class="weather-hour-col"
+						class:now={idx === 0}
+						orientation="vertical"
+						spacing={4}
+						halign="fill"
+						tooltip={`${pt.hourLabel}: ${weather.formatTemp(pt.tempC, true)}`}
+					>
 						<label class="shell-pop-sub shell-num" class:shell-accent-text={idx === 0} halign="center">
 							{pt.hourLabel}
 						</label>
@@ -234,27 +314,28 @@
 		{/if}
 
 		<!-- 4-DAY FORECAST WITH TEMPERATURE RANGE BARS -->
-		{#if panelDaily.length > 0}
+		{#if listReady && panelDaily.length > 0}
 			<box class="shell-card" orientation="vertical" spacing={7}>
-				{#each panelDaily as d (d.dateKey ?? d.dayLabel)}
+				{#each panelDaily as d, idx (d.dateKey || `${idx}:${d.dayLabel}`)}
 					{@const range = barGeometry(d.lowC, d.highC)}
-					<centerbox>
+					{@const dayTip = `${d.dayLabel}${d.condition ? ` · ${d.condition}` : ''} · High ${weather.formatTemp(d.highC, true)}, Low ${weather.formatTemp(d.lowC, true)}${d.precipProb != null ? ` · Rain ${d.precipProb}%` : ''}`}
+					<centerbox tooltip={dayTip}>
 						<box type="start" spacing={8} valign="center" width-request={88}>
 							<MatIcon name={d.iconName} size={16} class="shell-primary-icon" />
-							<label xalign={0}>{d.dayLabel}</label>
+							<label xalign={0} ellipsize="end">{d.dayLabel}</label>
 						</box>
 						<box type="end" spacing={8} valign="center">
-							<label width-request={26} xalign={1} class="shell-pop-sub shell-num">
+							<label width-request={32} xalign={1} class="shell-pop-sub shell-num">
 								{weather.formatTemp(d.lowC)}
 							</label>
-							<box class="weather-temp-track" valign="center" width-request={58}>
+							<box class="weather-temp-track" valign="center" width-request={56}>
 								<box
 									class="weather-temp-fill"
 									margin-start={range.left}
 									width-request={range.width}
 								/>
 							</box>
-							<label width-request={26} xalign={1} class="shell-num">
+							<label width-request={32} xalign={1} class="shell-num">
 								{weather.formatTemp(d.highC)}
 							</label>
 						</box>
@@ -266,6 +347,20 @@
 		<box class="shell-card weather-loading-card" orientation="vertical" spacing={8} halign="fill">
 			<MatIcon name="partly_cloudy_day" size={26} class="shell-primary-icon" />
 			<label class="shell-pop-sub" halign="center">Fetching live weather forecast…</label>
+		</box>
+	{:else if !statusBanner}
+		<box class="shell-card weather-empty-card" orientation="vertical" spacing={10} halign="fill">
+			<MatIcon name="partly_cloudy_day" size={26} class="shell-muted" />
+			<label class="shell-pop-sub" halign="center">No forecast data loaded yet.</label>
+			<button
+				class="shell-btn primary"
+				halign="center"
+				focusable
+				aria-label="Fetch weather forecast"
+				onclick={() => void weather.refresh(true)}
+			>
+				Fetch Forecast
+			</button>
 		</box>
 	{/if}
 </box>

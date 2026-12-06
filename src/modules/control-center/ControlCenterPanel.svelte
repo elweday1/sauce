@@ -1,10 +1,15 @@
 <script module lang="ts">
+	import type { Component } from 'svelte';
+
 	/** Module-level caches of lazy-loaded tile & subpage components so opening/navigating never flashes or stalls. */
-	const subpageComponentCache = new Map<string, any>();
-	const tileComponentCache = new Map<string, any>();
+	const subpageComponentCache = new Map<string, Component<any>>();
+	const tileComponentCache = new Map<string, Component<any>>();
+	/** Cached user avatar path (`undefined` = unresolved, `null` = none found) to avoid sync filesystem/D-Bus probes on remount. */
+	let cachedUserAvatarPath: string | null | undefined = undefined;
 </script>
 
 <script lang="ts">
+	/* global AbortController, AbortSignal */
 	/**
 	 * Modular Control Center Panel (`src/modules/control-center/ControlCenterPanel.svelte`).
 	 *
@@ -16,17 +21,21 @@
 	 *   (pops subpage -> exits edit mode -> closes CC on root), and horizontal swipe-right-to-go-back!
 	 * - Edit Mode with Drag & Resize, **Pin to Bar** toggle, Add Tile, Undo, and Reset.
 	 */
-	import { untrack } from 'svelte';
+	import { onDestroy, untrack } from 'svelte';
+	import { call, getProp, t } from '#sys/dbus';
+	import { env, paths } from '#sys/desktop';
+	import { readText, stat } from '#sys/fs';
+	import { announce } from '#ui/a11y';
+	import { createSortableGrid, swipeTracker } from '#ui/gestures';
+	import { scaleDuration } from '#ui/motion';
 	import {
-		announce,
-		createSortableGrid,
-		getGI,
-		scaleDuration,
-		readFileTextAsync,
-		setup,
-		SignalScope,
-		swipeTracker
-	} from '#gtk';
+		isFocusedEditable,
+		isPointerInsideButton,
+		isWidgetRtl,
+		pickWidgetHasClass,
+		ref,
+		setup
+	} from '#ui/surface';
 	import type { ActiveModuleHandle, ModuleContext, PresentationMode } from '#host';
 	import type { CompositorContract } from './deps.types.ts';
 	import type { InputModeContract } from './deps.types.ts';
@@ -43,17 +52,20 @@
 		ShellBoundary,
 		UndoToast,
 		type ContextMenuApi,
-		type ContextMenuItem
+		type ContextMenuItem,
+		getSharedWmBusClient
 	} from '#ui';
 	import {
+		ADD_SUBPAGE_ID,
 		CC_GRID_COLS,
 		ccGrid,
 		computeResponsiveGridWidth,
+		type CcTileRowSpan,
 		type CcTileSpan
 	} from './cc-grid.svelte.ts';
 
-	const ADD_SUBPAGE_ID = '__add__';
-	const TILE_HEIGHT = 56;
+	const TILE_HEIGHT = 52;
+	const ROW_GAP = 8;
 
 	function resolveCompositorName(comp: CompositorContract | null | undefined): string {
 		if (!comp) return 'wayland';
@@ -88,7 +100,7 @@
 
 	const activeCtx = $derived(ctx ?? ccGrid.ctx);
 	const compositor = $derived(
-		activeCtx?.useOptional<CompositorContract>('compositor') ?? ccGrid.compositor
+		(getSharedWmBusClient(activeCtx) as unknown as CompositorContract | undefined) ?? ccGrid.compositor
 	);
 	const compositorName = $derived(resolveCompositorName(compositor));
 	const inputMode = $derived(
@@ -99,114 +111,104 @@
 	);
 	const gridWidth = $derived(computeResponsiveGridWidth(monitorWidth, ccGrid.config.maxWidth));
 
-	const GLib = getGI('GLib', '2.0');
-	const Gio = getGI('Gio', '2.0');
-	const username = GLib?.get_user_name?.() ?? 'user';
-	const hostname = GLib?.get_host_name?.() ?? 'wayland';
-	const homeDir = GLib?.get_home_dir?.() ?? '';
+	const username = env.user || 'user';
+	const hostname = env.host || 'wayland';
+	const homeDir = paths.home();
 	let uptimeMinutes = $state(0);
 	let uptimeLoaded = $state(false);
-	let userAvatarPath = $state<string | null>(null);
+	let userAvatarPath = $state<string | null>(cachedUserAvatarPath ?? null);
 	const headerSubtitle = $derived(
 		uptimeLoaded ? `${compositorName} · up ${formatUptime(uptimeMinutes)}` : compositorName
 	);
 
-	function existingAvatarFile(path: string | null | undefined): string | null {
-		const trimmed = typeof path === 'string' ? path.trim() : '';
+	async function existingAvatarFile(
+		filePath: string | null | undefined,
+		signal?: AbortSignal
+	): Promise<string | null> {
+		const trimmed = typeof filePath === 'string' ? filePath.trim() : '';
 		if (!trimmed) return null;
 		try {
-			if (GLib?.file_test?.(trimmed, GLib.FileTest.IS_REGULAR)) return trimmed;
+			const info = await stat(trimmed, { signal });
+			if (info?.kind === 'file') return trimmed;
 		} catch {
 			// ignore
 		}
 		return null;
 	}
 
-	// Resolve user profile photo once on mount (AccountsService D-Bus + standard Linux ~/.face paths)
+	// Resolve user profile photo once per session when panel becomes active (AccountsService D-Bus + standard Linux ~/.face paths)
 	$effect(() => {
-		let cancelled = false;
-		const localCandidates = [
-			homeDir ? `${homeDir}/.face` : '',
-			homeDir ? `${homeDir}/.face.icon` : '',
-			`/var/lib/AccountsService/icons/${username}`
-		];
-		for (const candidate of localCandidates) {
-			const found = existingAvatarFile(candidate);
-			if (found) {
-				userAvatarPath = found;
-				return;
-			}
+		if (!active) return;
+		if (cachedUserAvatarPath !== undefined) {
+			userAvatarPath = cachedUserAvatarPath;
+			return;
 		}
-		// Fallback: query org.freedesktop.Accounts asynchronously for custom IconFile path
-		if (Gio?.DBus?.system && GLib?.Variant) {
+		let cancelled = false;
+		const ac = new AbortController();
+
+		void (async () => {
+			const localCandidates = [
+				homeDir ? `${homeDir}/.face` : '',
+				homeDir ? `${homeDir}/.face.icon` : '',
+				`/var/lib/AccountsService/icons/${username}`
+			];
+			for (const candidate of localCandidates) {
+				if (cancelled) return;
+				const found = await existingAvatarFile(candidate, ac.signal);
+				if (cancelled) return;
+				if (found) {
+					cachedUserAvatarPath = found;
+					userAvatarPath = found;
+					return;
+				}
+			}
+			cachedUserAvatarPath = null;
+			// Fallback: query org.freedesktop.Accounts asynchronously for custom IconFile path
 			try {
-				const uid =
-					typeof (globalThis as any).imports?.gi?.GLib?.get_uid === 'function'
-						? (globalThis as any).imports.gi.GLib.get_uid()
-						: null;
-				const callAccounts = (userPath: string) => {
-					Gio.DBus.system.call(
-						'org.freedesktop.Accounts',
-						userPath,
-						'org.freedesktop.DBus.Properties',
-						'Get',
-						new GLib.Variant('(ss)', ['org.freedesktop.Accounts.User', 'IconFile']),
-						null,
-						Gio.DBusCallFlags.NONE,
-						1200,
-						null,
-						(conn: any, res: any) => {
-							if (cancelled) return;
-							try {
-								const reply = conn.call_finish(res);
-								const inner = reply?.deepUnpack?.()?.[0];
-								const iconPath =
-									typeof inner === 'string'
-										? inner
-										: typeof inner?.deepUnpack === 'function'
-											? String(inner.deepUnpack())
-											: '';
-								const valid = existingAvatarFile(iconPath);
-								if (valid) userAvatarPath = valid;
-							} catch {
-								// AccountsService unavailable or no custom avatar
-							}
-						}
-					);
-				};
-				if (uid !== null) {
-					callAccounts(`/org/freedesktop/Accounts/User${uid}`);
-				} else {
-					Gio.DBus.system.call(
-						'org.freedesktop.Accounts',
-						'/org/freedesktop/Accounts',
-						'org.freedesktop.Accounts',
-						'FindUserByName',
-						new GLib.Variant('(s)', [username]),
-						null,
-						Gio.DBusCallFlags.NONE,
-						1200,
-						null,
-						(conn: any, res: any) => {
-							if (cancelled) return;
-							try {
-								const reply = conn.call_finish(res);
-								const objPath = String(reply?.deepUnpack?.()?.[0] ?? '');
-								if (objPath.startsWith('/org/freedesktop/Accounts/')) {
-									callAccounts(objPath);
-								}
-							} catch {
-								// ignore
-							}
-						}
-					);
+				const objPath = await call<string>(
+					{
+						bus: 'system',
+						name: 'org.freedesktop.Accounts',
+						path: '/org/freedesktop/Accounts',
+						iface: 'org.freedesktop.Accounts'
+					},
+					'FindUserByName',
+					[username],
+					[t.str],
+					AbortSignal.any([ac.signal, AbortSignal.timeout(1200)])
+				);
+				if (
+					cancelled ||
+					typeof objPath !== 'string' ||
+					!objPath.startsWith('/org/freedesktop/Accounts/')
+				) {
+					return;
+				}
+				const iconPath = await getProp<unknown>(
+					{
+						bus: 'system',
+						name: 'org.freedesktop.Accounts',
+						path: objPath,
+						iface: 'org.freedesktop.Accounts.User'
+					},
+					'IconFile',
+					AbortSignal.any([ac.signal, AbortSignal.timeout(1200)])
+				);
+				if (cancelled) return;
+				const valid = await existingAvatarFile(typeof iconPath === 'string' ? iconPath : '', ac.signal);
+				if (cancelled) return;
+				if (valid) {
+					cachedUserAvatarPath = valid;
+					userAvatarPath = valid;
 				}
 			} catch {
-				// ignore
+				// AccountsService unavailable or no custom avatar
 			}
-		}
+		})();
+
 		return () => {
 			cancelled = true;
+			ac.abort();
 		};
 	});
 
@@ -247,7 +249,7 @@
 	$effect(() => {
 		if (!active) return;
 		let cancelled = false;
-		void readFileTextAsync('/proc/uptime')
+		void readText('/proc/uptime')
 			.then((txt) => {
 				if (cancelled || !txt) return;
 				const secs = parseFloat(txt.trim().split(/\s+/)[0] ?? '0');
@@ -265,11 +267,17 @@
 	});
 
 	// Seed from module-level tile cache (persists across popover unmounts) + single-batch reactive update
-	const initialTiles: Record<string, any> = {};
+	const initialTiles: Record<string, Component<any>> = {};
 	for (const [k, v] of tileComponentCache) initialTiles[k] = v;
-	let loadedTiles = $state<Record<string, any>>(initialTiles);
+	let loadedTiles = $state.raw<Record<string, Component<any>>>(initialTiles);
 	const tileLoading = new Set<string>();
 	const tileFailed = new Set<string>();
+	let destroyed = false;
+
+	onDestroy(() => {
+		destroyed = true;
+		tileCtxMenus.clear();
+	});
 
 	function resolveHandle(id: string): ActiveModuleHandle | undefined {
 		const c = activeCtx;
@@ -309,7 +317,7 @@
 				hasCachedHits = true;
 				continue;
 			}
-			const loader = resolveHandle(id)?.surfaces?.tile;
+			const loader = resolveHandle(id)?.surfaces?.card ?? resolveHandle(id)?.surfaces?.tile;
 			if (!loader) continue;
 			tileLoading.add(id);
 			missing.push({ id, loader });
@@ -346,79 +354,11 @@
 					any = true;
 				}
 			}
-			if (any) {
+			if (any && !destroyed) {
 				loadedTiles = { ...untrack(() => loadedTiles), ...batch };
 			}
 		});
 	});
-
-	// TRUE LAZY SUBPAGE LOADER: loads ONLY the single active subpage, clearing when returning to root
-	let activeSubpageComp = $state.raw<any>(null);
-	let subpageLoading = $state(false);
-	let subpageError = $state<string | null>(null);
-	let subpageLoadSeq = 0;
-
-	$effect(() => {
-		const id = ccGrid.activeSubpage;
-		if (!id || id === ADD_SUBPAGE_ID) {
-			activeSubpageComp = null;
-			subpageLoading = false;
-			subpageError = null;
-			return;
-		}
-		const cached = subpageComponentCache.get(id);
-		if (cached) {
-			subpageLoadSeq += 1;
-			activeSubpageComp = cached;
-			subpageLoading = false;
-			subpageError = null;
-			return;
-		}
-		const handle = resolveHandle(id);
-		const loader = handle?.surfaces?.panel;
-		if (!loader) {
-			activeSubpageComp = null;
-			subpageLoading = false;
-			subpageError = id === 'a11y' ? null : `Module "${id}" does not provide a subpage panel.`;
-			return;
-		}
-		const seq = ++subpageLoadSeq;
-		subpageLoading = false;
-		subpageError = null;
-		activeSubpageComp = null;
-		// Only show a loading indicator if an import genuinely takes > 220ms (never flash on local chunks)
-		const loadDelayTimer = setTimeout(() => {
-			if (seq === subpageLoadSeq && ccGrid.activeSubpage === id && !activeSubpageComp && !subpageError) {
-				subpageLoading = true;
-			}
-		}, 220);
-
-		void Promise.resolve()
-			.then(() => loader())
-			.then((mod) => {
-				clearTimeout(loadDelayTimer);
-				if (seq !== subpageLoadSeq || ccGrid.activeSubpage !== id) return;
-				const comp = mod?.default ?? mod;
-				if (!comp) {
-					subpageError = `Module "${id}" panel did not export a component.`;
-				} else {
-					subpageComponentCache.set(id, comp);
-					activeSubpageComp = comp;
-				}
-				subpageLoading = false;
-			})
-			.catch((err) => {
-				clearTimeout(loadDelayTimer);
-				if (seq !== subpageLoadSeq || ccGrid.activeSubpage !== id) return;
-				subpageError = err instanceof Error ? err.message : String(err);
-				subpageLoading = false;
-			});
-		return () => clearTimeout(loadDelayTimer);
-	});
-
-	let panelRoot: any = null;
-	let subpageWrapWidget: any = null;
-	const tileCtxMenus = new Map<string, ContextMenuApi>();
 
 	// Keep the outgoing subpage mounted briefly while `<stack>` slides back to `root`
 	let renderedSubpage = $state<string | null>(null);
@@ -450,6 +390,86 @@
 			}
 		};
 	});
+
+	// TRUE LAZY SUBPAGE LOADER: tracks `renderedSubpage` so outgoing subpage stays mounted during slide-back
+	let activeSubpageComp = $state.raw<Component<any> | null>(null);
+	let subpageLoading = $state(false);
+	let subpageError = $state<string | null>(null);
+	let subpageLoadSeq = 0;
+
+	$effect(() => {
+		const id = renderedSubpage;
+		if (!id || id === ADD_SUBPAGE_ID) {
+			activeSubpageComp = null;
+			subpageLoading = false;
+			subpageError = null;
+			return;
+		}
+		const cached = subpageComponentCache.get(id);
+		if (cached) {
+			subpageLoadSeq += 1;
+			activeSubpageComp = cached;
+			subpageLoading = false;
+			subpageError = null;
+			return;
+		}
+		const handle = resolveHandle(id);
+		const loader = handle?.surfaces?.detail ?? handle?.surfaces?.panel;
+		if (!loader) {
+			activeSubpageComp = null;
+			subpageLoading = false;
+			subpageError = id === 'a11y' ? null : `Module "${id}" does not provide a subpage panel.`;
+			return;
+		}
+		const seq = ++subpageLoadSeq;
+		subpageLoading = false;
+		subpageError = null;
+		activeSubpageComp = null;
+		// Only show a loading indicator if an import genuinely takes > 220ms (never flash on local chunks)
+		const loadDelayTimer = setTimeout(() => {
+			if (seq === subpageLoadSeq && renderedSubpage === id && !activeSubpageComp && !subpageError) {
+				subpageLoading = true;
+			}
+		}, 220);
+		const loadTimeoutTimer = setTimeout(() => {
+			if (seq === subpageLoadSeq && renderedSubpage === id && !activeSubpageComp && !subpageError) {
+				subpageLoadSeq += 1;
+				subpageError = `Timed out loading "${id}" subpage.`;
+				subpageLoading = false;
+			}
+		}, 5000);
+
+		void Promise.resolve()
+			.then(() => loader())
+			.then((mod) => {
+				clearTimeout(loadDelayTimer);
+				clearTimeout(loadTimeoutTimer);
+				if (destroyed || seq !== subpageLoadSeq || renderedSubpage !== id) return;
+				const comp = mod?.default ?? mod;
+				if (!comp) {
+					subpageError = `Module "${id}" panel did not export a component.`;
+				} else {
+					subpageComponentCache.set(id, comp);
+					activeSubpageComp = comp;
+				}
+				subpageLoading = false;
+			})
+			.catch((err) => {
+				clearTimeout(loadDelayTimer);
+				clearTimeout(loadTimeoutTimer);
+				if (destroyed || seq !== subpageLoadSeq || renderedSubpage !== id) return;
+				subpageError = err instanceof Error ? err.message : String(err);
+				subpageLoading = false;
+			});
+		return () => {
+			clearTimeout(loadDelayTimer);
+			clearTimeout(loadTimeoutTimer);
+		};
+	});
+
+	let panelRoot: any = null;
+	let subpageWrapWidget: any = null;
+	const tileCtxMenus = new Map<string, ContextMenuApi>();
 
 	const attachSubpageWrap = setup((widget: any) => {
 		subpageWrapWidget = widget;
@@ -493,46 +513,31 @@
 		(onBack ?? onback ?? handleClose)();
 	}
 
-	// DnD & Fluid Resize state
+	// DnD & Fluid 2D Resize state
 	let draggingId = $state<string | null>(null);
 	let settlingDrag = $state(false);
 	let resizingId = $state<string | null>(null);
 	let settlingResize = $state(false);
 	let resizePreviewSpan = $state<number>(4);
-
-	function isPointerInsideButton(gridWidget: any, sx: number, sy: number): boolean {
-		const Gtk = getGI('Gtk', '4.0');
-		if (!Gtk || !gridWidget?.pick) return false;
-		try {
-			let cur = gridWidget.pick(sx, sy, Gtk.PickFlags.DEFAULT);
-			while (cur && cur !== gridWidget) {
-				if (cur instanceof Gtk.Button) return true;
-				cur = cur.get_parent?.();
-			}
-		} catch {
-			// ignore
-		}
-		return false;
-	}
+	let resizePreviewRowSpan = $state<number>(1);
 
 	function isPointerInsideResizeHandle(gridWidget: any, sx: number, sy: number): boolean {
-		const Gtk = getGI('Gtk', '4.0');
-		if (!Gtk || !gridWidget?.pick) return false;
-		try {
-			let cur = gridWidget.pick(sx, sy, Gtk.PickFlags.DEFAULT);
-			while (cur && cur !== gridWidget) {
-				if (
-					cur.has_css_class?.('cc-resize-handle-zone') ||
-					cur.has_css_class?.('cc-resize-pill')
-				) {
-					return true;
-				}
-				cur = cur.get_parent?.();
-			}
-		} catch {
-			// ignore
+		return pickWidgetHasClass(gridWidget, sx, sy, [
+			'cc-resize-handle-zone',
+			'cc-resize-pill',
+			'cc-resize-corner-zone',
+			'cc-resize-corner-grip'
+		]);
+	}
+
+	function detectResizeAxis(gridWidget: any, sx: number, sy: number): 'x' | 'y' | 'xy' | null {
+		if (pickWidgetHasClass(gridWidget, sx, sy, ['cc-resize-corner-zone', 'cc-resize-corner-grip'])) {
+			return 'xy';
 		}
-		return false;
+		if (pickWidgetHasClass(gridWidget, sx, sy, ['cc-resize-handle-zone', 'cc-resize-pill'])) {
+			return 'x';
+		}
+		return null;
 	}
 
 	function makeDndController(width: number) {
@@ -540,16 +545,20 @@
 			cols: CC_GRID_COLS,
 			fixedWidth: width,
 			rowHeight: TILE_HEIGHT,
-			colGap: 6,
-			rowGap: 8,
+			colGap: 8,
+			rowGap: ROW_GAP,
+			resizeAxes: 'xy',
 			resizeEdgeWidth: 26,
+			resizeBottomHeight: 22,
 			dropOutBoundsMargin: 14,
 			enabled: () => ccGrid.editMode && ccGrid.activeSubpage === null,
 			getItems: () => ccGrid.activeItems,
 			getAllowedSpans: (id) => ccGrid.getAllowedSpans(id),
+			getAllowedRowSpans: (id) => ccGrid.getAllowedRowSpans(id),
 			getSelectedId: () => ccGrid.selectedId,
 			isIgnoredTarget: isPointerInsideButton,
 			isResizeHandle: isPointerInsideResizeHandle,
+			isResizeHandleAxis: detectResizeAxis,
 			onSelect: (id) => {
 				ccGrid.selectedId = id === null ? null : ccGrid.selectedId === id ? null : id;
 			},
@@ -574,13 +583,30 @@
 				resizingId = id;
 				settlingResize = false;
 				resizePreviewSpan = initialSpan;
+				const item = ccGrid.activeItems.find((i) => i.id === id);
+				resizePreviewRowSpan = item?.rowSpan ?? 1;
+			},
+			onResizeStart2D: (id, initialSpan, initialRowSpan) => {
+				ccGrid.selectedId = id;
+				resizingId = id;
+				settlingResize = false;
+				resizePreviewSpan = initialSpan;
+				resizePreviewRowSpan = initialRowSpan;
 			},
 			onResizePreview: (_id, nextSpan) => {
 				resizePreviewSpan = nextSpan;
 			},
+			onResizePreview2D: (_id, nextSpan, nextRowSpan) => {
+				resizePreviewSpan = nextSpan;
+				resizePreviewRowSpan = nextRowSpan;
+			},
 			onResizeCommit: (id, targetSpan) => {
 				settlingResize = true;
 				ccGrid.setSpan(id, targetSpan as CcTileSpan);
+			},
+			onResizeCommit2D: (id, targetSpan, targetRowSpan) => {
+				settlingResize = true;
+				ccGrid.setSpan2D(id, targetSpan as CcTileSpan, targetRowSpan as CcTileRowSpan);
 			},
 			onResizeRelease: () => {
 				settlingResize = true;
@@ -625,101 +651,82 @@
 			if (!editing) {
 				ccGrid.selectedId = null;
 				dnd.cancel();
+				tileCtxMenus.clear();
 			}
 		});
 	});
 
-	function isFocusedEditable(widget: any): boolean {
-		const Gtk = getGI('Gtk', '4.0');
-		if (!Gtk || !widget) return false;
-		try {
-			const root = widget.get_root?.();
-			const focused = root?.get_focus?.();
-			if (!focused) return false;
-			if (Gtk.Editable && focused instanceof Gtk.Editable) return true;
-			if (Gtk.Entry && focused instanceof Gtk.Entry) return true;
-			if (Gtk.SearchEntry && focused instanceof Gtk.SearchEntry) return true;
-			if (Gtk.PasswordEntry && focused instanceof Gtk.PasswordEntry) return true;
-			if (Gtk.TextView && focused instanceof Gtk.TextView) return true;
-			if (Gtk.Text && focused instanceof Gtk.Text) return true;
-		} catch {
-			// ignore
+	const attachPanelRoot = ref((widget: any) => {
+		panelRoot = widget;
+	});
+
+	// Keyboard Navigation (`Alt+Left` / RTL `Alt+Right`, `Backspace` outside entries, `Escape` stack pop)
+	function handleKeyDownCapture(e: { key: string; altKey?: boolean; ctrlKey?: boolean }): boolean {
+		if (e.key === 'Escape') {
+			if (ccGrid.activeSubpage !== null) {
+				handleBack();
+				return true;
+			}
+			if (ccGrid.editMode) {
+				ccGrid.toggleEditMode(false);
+				resetDragState();
+				return true;
+			}
+			handleClose();
+			return true;
 		}
+
+		const backKey = isWidgetRtl(panelRoot) ? 'ArrowRight' : 'ArrowLeft';
+		if (e.altKey && e.key === backKey && ccGrid.activeSubpage !== null) {
+			handleBack();
+			return true;
+		}
+
+		if (
+			e.key === 'Backspace' &&
+			ccGrid.activeSubpage !== null &&
+			!isFocusedEditable(panelRoot)
+		) {
+			handleBack();
+			return true;
+		}
+
+		if (e.ctrlKey && (e.key === 'z' || e.key === 'Z') && ccGrid.editMode) {
+			if (ccGrid.undo()) {
+				announce(panelRoot, 'Undid Control Center change', 'medium');
+				return true;
+			}
+		}
+
 		return false;
 	}
 
-	// Keyboard Navigation (`Alt+Left` / RTL `Alt+Right`, `Backspace` outside entries, `Escape` stack pop) + Swipe-Back
-	const attachNavigation = setup((widget: any) => {
-		panelRoot = widget;
-		const Gtk = getGI('Gtk', '4.0');
-		const Gdk = getGI('Gdk', '4.0');
-		const scope = new SignalScope();
-		const isRtl = () =>
-			Boolean(Gtk?.TextDirection?.RTL !== undefined && widget?.get_direction?.() === Gtk.TextDirection.RTL);
-
-		if (Gtk?.EventControllerKey && Gdk && widget?.add_controller) {
-			const keyCtrl = new Gtk.EventControllerKey();
-			keyCtrl.set_propagation_phase?.(Gtk.PropagationPhase.CAPTURE);
-			scope.connect(
-				keyCtrl,
-				'key-pressed',
-				(_c: any, keyval: number, _keycode: number, state: number) => {
-					const altHeld = (state & (Gdk.ModifierType?.ALT_MASK ?? 8)) !== 0;
-					const ctrlHeld = (state & (Gdk.ModifierType?.CONTROL_MASK ?? 4)) !== 0;
-
-					if (keyval === Gdk.KEY_Escape) {
-						if (ccGrid.activeSubpage !== null) {
-							handleBack();
-							return true;
-						}
-						if (ccGrid.editMode) {
-							ccGrid.toggleEditMode(false);
-							resetDragState();
-							return true;
-						}
-						handleClose();
-						return true;
-					}
-
-					const backKey = isRtl() ? Gdk.KEY_Right : Gdk.KEY_Left;
-					if (altHeld && keyval === backKey && ccGrid.activeSubpage !== null) {
-						handleBack();
-						return true;
-					}
-
-					if (
-						keyval === Gdk.KEY_BackSpace &&
-						ccGrid.activeSubpage !== null &&
-						!isFocusedEditable(widget)
-					) {
-						handleBack();
-						return true;
-					}
-
-					if (ctrlHeld && (keyval === Gdk.KEY_z || keyval === Gdk.KEY_Z) && ccGrid.editMode) {
-						if (ccGrid.undo()) {
-							announce(widget, 'Undid Control Center change', 'medium');
-							return true;
-						}
-					}
-
-					return false;
-				}
-			);
-			widget.add_controller(keyCtrl);
-			scope.add(() => widget.remove_controller?.(keyCtrl));
-		}
-
-		return () => {
-			scope.dispose();
-			if (panelRoot === widget) panelRoot = null;
-		};
-	});
-
-	function buildEditTileMenu(id: string, currentSpan: number): ContextMenuItem[] {
+	function buildEditTileMenu(id: string, currentSpan: number, currentRowSpan = 1): ContextMenuItem[] {
 		const allowed = ccGrid.getAllowedSpans(id);
+		const allowedRows = ccGrid.getAllowedRowSpans(id);
 		const pinned = ccGrid.isPinnedToBar(id);
+		const presetItems: ContextMenuItem[] = [];
+		if (allowedRows.includes(2) && allowed.includes(2) && (id === 'audio' || id === 'audio-input' || id === 'displays' || id === 'brightness')) {
+			presetItems.push({
+				id: 'preset-vert-2x2',
+				label: 'Vertical Slider (2×2)',
+				icon: 'height',
+				checked: currentSpan === 2 && currentRowSpan === 2,
+				action: () => ccGrid.setSpan2D(id, 2, 2)
+			});
+		}
+		if (id === 'media' && allowedRows.includes(2) && allowed.includes(4)) {
+			presetItems.push({
+				id: 'preset-media-4x2',
+				label: 'Square Player (4×2)',
+				icon: 'crop_square',
+				checked: currentSpan === 4 && currentRowSpan === 2,
+				action: () => ccGrid.setSpan2D(id, 4, 2)
+			});
+		}
 		return [
+			...presetItems,
+			...(presetItems.length > 0 ? [{ id: 'sep-pre', label: '', separator: true }] : []),
 			...allowed.map((sp) => ({
 				id: `span-${sp}`,
 				label: `Width: ${sp}/8`,
@@ -727,6 +734,18 @@
 				checked: currentSpan === sp,
 				action: () => ccGrid.setSpan(id, sp)
 			})),
+			...(allowedRows.length > 1
+				? [
+						{ id: 'sep-row', label: '', separator: true },
+						...allowedRows.map((rs) => ({
+							id: `rspan-${rs}`,
+							label: `Height: ${rs} row${rs > 1 ? 's' : ''}`,
+							icon: 'unfold_more',
+							checked: currentRowSpan === rs,
+							action: () => ccGrid.setSpan2D(id, currentSpan, rs)
+						}))
+					]
+				: []),
 			{ id: 'sep-pin', label: '', separator: true },
 			{
 				id: 'pin-bar',
@@ -747,17 +766,22 @@
 	}
 </script>
 
-{#snippet renderTileBody(id: string, span: number)}
+{#snippet renderTileBody(id: string, span: number, rowSpan = 1)}
 	{@const handle = resolveHandle(id)}
 	{@const meta = getTileMeta(id)}
 	{@const TileComp = loadedTiles[id] ?? null}
 	{@const hasPanel =
-		Boolean(handle?.surfaces?.panel) || id === 'a11y' || id === 'display-profiles' || id === 'dnd'}
+		Boolean(handle?.surfaces?.detail ?? handle?.surfaces?.panel) || id === 'a11y' || id === 'display-profiles' || id === 'dnd'}
 
-	<ShellBoundary name={meta.label} variant="card">
+	<ShellBoundary
+		name={meta.label}
+		variant="card"
+		onerror={(err) => handle?.ctx?.reportFault?.(err, 'render')}
+	>
 		{#if ccGrid.editMode}
 			<ControlTile
 				{span}
+				{rowSpan}
 				icon={meta.icon}
 				iconFilled={false}
 				title={meta.label}
@@ -771,6 +795,7 @@
 			{@const dndOn = Boolean(notifications?.dnd)}
 			<ControlTile
 				{span}
+				{rowSpan}
 				icon="do_not_disturb_on"
 				iconFilled={dndOn}
 				title="Do Not Disturb"
@@ -786,6 +811,7 @@
 		{:else if id === 'display-profiles'}
 			<ControlTile
 				{span}
+				{rowSpan}
 				icon="desktop_windows"
 				title="Displays"
 				shortTitle="Displays"
@@ -801,7 +827,16 @@
 			<TileComp
 				ctx={activeCtx}
 				config={handle?.config ?? {}}
+				host={{
+					hostId: 'control-center',
+					orientation: 'vertical',
+					density: inputMode?.tabletMode ? 'touch' : 'normal',
+					editing: ccGrid.editMode,
+					openDetail: (target?: string) => ccGrid.openSubpage(target || id),
+					close: handleClose
+				}}
 				{span}
+				{rowSpan}
 				expanded={ccGrid.activeSubpage === id}
 				editing={ccGrid.editMode}
 				onOpenSubpage={(target?: string) => ccGrid.openSubpage(target || id)}
@@ -817,6 +852,7 @@
 		{:else}
 			<ControlTile
 				{span}
+				{rowSpan}
 				icon={meta.icon}
 				title={meta.label}
 				shortTitle={meta.label}
@@ -828,9 +864,10 @@
 {/snippet}
 
 <box
-	{@attach attachNavigation}
+	{@attach attachPanelRoot}
 	{@attach attachSwipeBack}
 	{@attach dnd.keyboard}
+	onkeydowncapture={handleKeyDownCapture}
 	class="cc-panel-root"
 	class:standalone={presentation === 'standalone'}
 	orientation="vertical"
@@ -1009,8 +1046,9 @@
 						aria-label="Open Power Menu"
 						tooltip="Power Menu"
 						onclick={() => {
+							const c = activeCtx;
 							handleClose();
-							activeCtx?.emit('powermenu:open');
+							setTimeout(() => c?.emit('powermenu:open'), 16);
 						}}
 					>
 						<MatIcon name="power_settings_new" size={15} />
@@ -1042,9 +1080,12 @@
 					{#each ccGrid.placed as item (item.id)}
 						{@const meta = getTileMeta(item.id)}
 						{@const isPinned = ccGrid.isPinnedToBar(item.id)}
+						{@const rSpan = item.rowspan ?? item.rowSpan ?? 1}
+						{@const tileH = rSpan * TILE_HEIGHT + (rSpan - 1) * ROW_GAP}
+						{@const canResizeY = ccGrid.getAllowedRowSpans(item.id).length > 1}
 						<box
 							{@attach dnd.item(item.id)}
-							height-request={TILE_HEIGHT}
+							height-request={tileH}
 							class="cc-tile-wrap"
 							class:editing={ccGrid.editMode}
 							class:compact={item.span === 1}
@@ -1054,11 +1095,13 @@
 							orientation="vertical"
 							spacing={0}
 						>
-							<ContextMenu
-								label={`${meta.label} tile options`}
-								items={buildEditTileMenu(item.id, item.span)}
-								onbind={(api) => tileCtxMenus.set(item.id, api)}
-							/>
+							{#if ccGrid.editMode}
+								<ContextMenu
+									label={`${meta.label} tile options`}
+									items={buildEditTileMenu(item.id, item.span, rSpan)}
+									onbind={(api) => tileCtxMenus.set(item.id, api)}
+								/>
+							{/if}
 							<overlay vexpand valign="fill" hexpand>
 								<box
 									class="cc-tile-content"
@@ -1068,7 +1111,7 @@
 									hexpand
 									can-target={!ccGrid.editMode}
 								>
-									{@render renderTileBody(item.id, item.span)}
+									{@render renderTileBody(item.id, item.span, rSpan)}
 								</box>
 
 								{#if ccGrid.editMode}
@@ -1079,7 +1122,7 @@
 										valign="fill"
 										hexpand
 										cursor={draggingId === item.id ? 'grabbing' : 'grab'}
-										tooltip="{meta.label} ({item.span}/8) · Drag to move · Pull right edge to resize"
+										tooltip="{meta.label} ({item.span}×{rSpan}) · Drag to move · Pull edge or corner to resize"
 										{@attach contextMenuTrigger(() => tileCtxMenus.get(item.id))}
 									>
 										<box type="child" hexpand vexpand />
@@ -1093,7 +1136,7 @@
 											halign={item.span === 1 ? 'center' : 'end'}
 											valign="start"
 											margin-top={4}
-											margin-end={item.span === 1 ? 0 : 16}
+											margin-end={item.span === 1 ? 0 : 8}
 										>
 											<button
 												class="cc-edit-pin"
@@ -1124,17 +1167,31 @@
 											</button>
 										</box>
 
-										<!-- Minimal right-edge resize grip (generous invisible hitbox, whisper-thin visual bar) -->
-										<box
-											type="overlay"
-											class="cc-resize-handle-zone"
-											valign="fill"
-											halign="end"
-											cursor="ew-resize"
-											tooltip="Drag edge to resize ({item.span}/8)"
-										>
-											<box class="cc-resize-pill" hexpand valign="center" halign="end" />
-										</box>
+										{#if canResizeY}
+											<!-- Bottom-right 2D corner grip -->
+											<box
+												type="overlay"
+												class="cc-resize-corner-zone"
+												valign="end"
+												halign="end"
+												cursor="nwse-resize"
+												tooltip="Drag corner to resize ({item.span}×{rSpan})"
+											>
+												<box class="cc-resize-corner-grip" halign="end" valign="end" />
+											</box>
+										{:else}
+											<!-- Right-edge width resize grip -->
+											<box
+												type="overlay"
+												class="cc-resize-handle-zone"
+												valign="fill"
+												halign="end"
+												cursor="ew-resize"
+												tooltip="Drag edge to resize width ({item.span}×{rSpan})"
+											>
+												<box class="cc-resize-pill" hexpand valign="center" halign="end" />
+											</box>
+										{/if}
 									</overlay>
 								{/if}
 							</overlay>
@@ -1158,10 +1215,7 @@
 										{rMeta.label}
 									</label>
 								{/if}
-								<label class="cc-resize-hud shell-num">{resizePreviewSpan}/8</label>
-							</box>
-							<box class="cc-resize-handle-zone" valign="fill" halign="end">
-								<box class="cc-resize-pill active" hexpand valign="center" halign="end" />
+								<label class="cc-resize-hud shell-num">{resizePreviewSpan}×{resizePreviewRowSpan}</label>
 							</box>
 						</box>
 					{/if}
@@ -1176,7 +1230,7 @@
 							can-target={false}
 						>
 							{#if dragItem}
-								{@render renderTileBody(dragItem.id, dragItem.span)}
+								{@render renderTileBody(dragItem.id, dragItem.span, dragItem.rowSpan ?? 1)}
 							{/if}
 						</box>
 					{/if}
@@ -1239,7 +1293,18 @@
 						<label class="shell-pop-sub">Loading {subMeta.label}…</label>
 					</box>
 				{:else if activeSubpageComp}
-					<ShellBoundary name={subMeta.label} variant="card">
+					<ShellBoundary
+						name={subMeta.label}
+						variant="card"
+						onBack={handleBack}
+						onerror={(err) => {
+							try {
+								subHandle?.ctx?.reportFault?.(err, 'render');
+							} catch {
+								// Fault reporting must never destabilize Control Center
+							}
+						}}
+					>
 						{@const SubpageComp = activeSubpageComp}
 						<SubpageComp
 							ctx={activeCtx}

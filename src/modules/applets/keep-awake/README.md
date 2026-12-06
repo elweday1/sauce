@@ -20,10 +20,11 @@ sauce module disable keep-awake
 ## Dependencies
 
 - **Requires capabilities:** `session`
+- **Optional capabilities:** `notifications`
 
 ## IPC
 
-- Target `keep-awake`: `off`, `on`, `status`, `toggle`
+- Target `keep-awake`: `off`, `on`, `status`, `toggle`, `gameModeOn`, `gameModeOff`, `gameModeToggle`
 
 ```bash
 sauce call keep-awake status
@@ -33,5 +34,6 @@ sauce call keep-awake status
 
 - `KeepAwakeTile.svelte`
 - `deps.types.ts`
+- `game-mode.svelte.ts`
 - `index.ts`
 - `manifest.json`

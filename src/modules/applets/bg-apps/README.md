@@ -23,6 +23,10 @@ sauce module disable bg-apps
 
 - **Requires capabilities:** `portal`
 
+## Options
+
+- `alwaysShowTile` (`boolean`, default `false`): Keep the Control Center tile visible even when zero background apps are running.
+
 ## IPC
 
 - Target `bg-apps`: `kill`, `list`

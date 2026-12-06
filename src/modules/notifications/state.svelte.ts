@@ -1,9 +1,12 @@
 /**
  * Module-local reactive state & pure helpers for the standalone `notifications` module.
- * Consumes ONLY `#host`, `#gtk`, and pure provider types — ZERO cross-module or provider runtime imports.
+ * Consumes ONLY `#host`, `#sys/*`, `#ui`, and pure provider types — ZERO cross-module or provider runtime imports.
  */
 
 import type { ModuleContext } from '#host';
+import { icons } from '#sys/desktop';
+import { existsSync } from '#sys/fs';
+import { getSharedWmBusClient } from '#ui';
 import type { CompositorContract } from './deps.types.ts';
 import type { InputModeContract } from './deps.types.ts';
 import type {
@@ -80,7 +83,7 @@ export const FOCUS_MODES: readonly FocusModeMeta[] = [
 		id: 'presentation',
 		label: 'Presentation',
 		shortLabel: 'Present',
-		icon: 'present_to_all',
+		icon: 'notifications_paused',
 		description: 'Suppress popups and mask sensitive content'
 	},
 	{
@@ -106,6 +109,55 @@ export function getFocusModeMeta(id: FocusModeId): FocusModeMeta {
 
 export function normAppKey(appName: string): string {
 	return (appName || '').trim().toLowerCase();
+}
+
+const iconFileCache = new Map<string, string | null>();
+const MAX_ICON_FILE_CACHE = 128;
+
+export function resolveNotificationIconFile(item: NotificationEntry): string | null {
+	const raw = (item.appIcon || '').trim();
+	if (!raw) return null;
+	const clean = raw.startsWith('file://') ? raw.slice(7) : raw;
+	if (!clean.startsWith('/')) return null;
+
+	const cached = iconFileCache.get(clean);
+	if (cached !== undefined) {
+		iconFileCache.delete(clean);
+		iconFileCache.set(clean, cached);
+		return cached;
+	}
+
+	const resolved = existsSync(clean) ? clean : null;
+	if (iconFileCache.size >= MAX_ICON_FILE_CACHE) {
+		const oldest = iconFileCache.keys().next().value;
+		if (oldest !== undefined) iconFileCache.delete(oldest);
+	}
+	iconFileCache.set(clean, resolved);
+	return resolved;
+}
+
+const iconNameCache = new Map<string, string | null>();
+const MAX_ICON_NAME_CACHE = 128;
+
+export function resolveNotificationIconName(item: NotificationEntry): string | null {
+	const raw = (item.appIcon || item.desktopEntry || '').trim();
+	if (!raw || raw.startsWith('/') || raw.startsWith('file://')) return null;
+
+	const cached = iconNameCache.get(raw);
+	if (cached !== undefined) {
+		iconNameCache.delete(raw);
+		iconNameCache.set(raw, cached);
+		return cached;
+	}
+
+	const resolved = icons.exists(raw) ? raw : null;
+
+	if (iconNameCache.size >= MAX_ICON_NAME_CACHE) {
+		const oldest = iconNameCache.keys().next().value;
+		if (oldest !== undefined) iconNameCache.delete(oldest);
+	}
+	iconNameCache.set(raw, resolved);
+	return resolved;
 }
 
 export function groupNotifications(items: readonly NotificationEntry[]): NotificationGroup[] {
@@ -258,7 +310,7 @@ class NotificationsModuleStore {
 	}
 
 	getCompositor(explicitCtx?: ModuleContext): CompositorContract | undefined {
-		return (explicitCtx ?? this.ctx)?.useOptional<CompositorContract>('compositor');
+		return getSharedWmBusClient(explicitCtx ?? this.ctx) as unknown as CompositorContract | undefined;
 	}
 
 	getSession(explicitCtx?: ModuleContext): SessionContract | undefined {

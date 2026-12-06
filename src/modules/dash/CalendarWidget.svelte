@@ -10,7 +10,9 @@
 	 *   and per-capability visibility chips) and an inline Create/Edit/Delete `.ics` Event sheet
 	 *   that never resize the parent popover.
 	 */
-	import { announce, copyToClipboard, focusOnMount, rovingTabIndex, setup } from '#gtk';
+	import { clipboard } from '#sys/desktop';
+	import { announce, focusOnMount, rovingTabIndex } from '#ui/a11y';
+	import { setup } from '#ui/surface';
 	import type {
 		CalendarContract,
 		CalendarDayDecoration,
@@ -93,7 +95,8 @@
 		format24h = true,
 		firstDayOfWeek = null,
 		inputMode = null,
-		onClose
+		onClose,
+		onRegisterEscape
 	}: {
 		calendar?: CalendarContract | null;
 		now?: Date;
@@ -103,9 +106,12 @@
 		firstDayOfWeek?: FirstDayOfWeek | null;
 		inputMode?: InputModeContract | null;
 		onClose?: () => void;
+		onRegisterEscape?: (handler: (() => boolean) | null) => void;
 	} = $props();
 
 	let rootWidget: any = null;
+	let mounted = true;
+	let copiedTimer: ReturnType<typeof setTimeout> | null = null;
 	let viewMode = $state<CalendarViewMode>('month');
 	let overlayMode = $state<CalendarOverlayMode>('none');
 	let selectedDate = $state<Date>(startOfDay(new Date()));
@@ -448,6 +454,7 @@
 		date: Date;
 		key: string;
 		dayName: string;
+		dayNarrow: string;
 		dayNum: number;
 		isToday: boolean;
 		isSelected: boolean;
@@ -477,6 +484,7 @@
 				date: d,
 				key,
 				dayName: weekdayHeaders[i]?.label ?? '',
+				dayNarrow: weekdayHeaders[i]?.narrow ?? '',
 				dayNum: d.getDate(),
 				isToday: key === todayKey,
 				isSelected: key === selectedKey,
@@ -525,10 +533,12 @@
 
 	function handleCopyFeaturedRow(row: CalendarFeaturedRow): void {
 		const text = row.copyText || `${row.label}: ${row.value}`;
-		copyToClipboard(text);
+		clipboard.writeText(text);
 		copiedRowId = row.id;
 		announce(rootWidget, `Copied ${text}`, 'medium');
-		setTimeout(() => {
+		if (copiedTimer !== null) clearTimeout(copiedTimer);
+		copiedTimer = setTimeout(() => {
+			copiedTimer = null;
 			if (copiedRowId === row.id) copiedRowId = null;
 		}, 1400);
 	}
@@ -648,17 +658,20 @@
 		try {
 			if (editingEventId && calendar.updateEvent) {
 				await calendar.updateEvent(editingEventId, payload);
+				if (!mounted) return;
 				announce(rootWidget, `Updated event ${cleanTitle}`, 'medium');
 			} else if (calendar.createEvent) {
 				await calendar.createEvent(payload);
+				if (!mounted) return;
 				announce(rootWidget, `Created event ${cleanTitle}`, 'medium');
 			}
 			selectedDate = new Date(year, month - 1, day, 0, 0, 0, 0);
 			overlayMode = 'none';
 		} catch (err) {
+			if (!mounted) return;
 			editorError = err instanceof Error ? err.message : 'Failed to save event.';
 		} finally {
-			editorSaving = false;
+			if (mounted) editorSaving = false;
 		}
 	}
 
@@ -669,20 +682,36 @@
 		editorError = null;
 		try {
 			await calendar.deleteEvent(targetId);
+			if (!mounted) return;
 			announce(rootWidget, 'Event deleted', 'medium');
 			if (overlayMode === 'editor') {
 				overlayMode = 'none';
 			}
 		} catch (err) {
+			if (!mounted) return;
 			editorError = err instanceof Error ? err.message : 'Failed to delete event.';
 		} finally {
-			editorSaving = false;
+			if (mounted) editorSaving = false;
 		}
 	}
 
 	const attachRoot = setup((widget: any) => {
+		mounted = true;
 		rootWidget = widget;
+		onRegisterEscape?.(() => {
+			if (overlayMode !== 'none') {
+				closeOverlay();
+				return true;
+			}
+			return false;
+		});
 		return () => {
+			mounted = false;
+			onRegisterEscape?.(null);
+			if (copiedTimer !== null) {
+				clearTimeout(copiedTimer);
+				copiedTimer = null;
+			}
 			if (rootWidget === widget) rootWidget = null;
 		};
 	});
@@ -1154,7 +1183,7 @@
 							class="cal-seg-btn"
 							class:on={active}
 							focusable
-							role="tab"
+							accessible-role="tab"
 							aria-selected={active}
 							aria-label={`${mode[0].toUpperCase() + mode.slice(1)} view`}
 							onclick={() => (viewMode = mode)}
@@ -1296,7 +1325,7 @@
 										day: 'numeric'
 									})}
 								</label>
-								{#each selectedDayDecorations.slice(0, compactWidth ? 1 : 2) as dec (dec.sourceId)}
+								{#each selectedDayDecorations.slice(0, compactWidth ? 1 : 2) as dec (`${dec.sourceId}:${dec.slot}`)}
 									<box class="cal-dec-mini-pill" spacing={3} valign="center" tooltip={dec.tooltip || dec.headerText}>
 										{#if dec.icon}
 											<MatIcon name={dec.icon} size={12} class="shell-primary-icon" />
@@ -1414,7 +1443,7 @@
 							onclick={() => handleWeekHeaderClick(col)}
 						>
 							<box orientation="vertical" spacing={1} halign="center">
-								<label class="cal-week-dow">{compactWidth ? col.dayName[0] : col.dayName}</label>
+								<label class="cal-week-dow">{compactWidth ? col.dayNarrow : col.dayName}</label>
 								<label class="cal-week-num shell-num" class:today={col.isToday}>
 									{col.dayNum}
 								</label>
@@ -1543,7 +1572,7 @@
 
 					{#if selectedDayDecorations.length > 0}
 						<box spacing={5} class="cal-day-dec-row">
-							{#each selectedDayDecorations as dec (dec.sourceId)}
+							{#each selectedDayDecorations as dec (`${dec.sourceId}:${dec.slot}`)}
 								<box
 									class="cal-dec-chip"
 									spacing={5}
@@ -1653,7 +1682,7 @@
 									</box>
 								</centerbox>
 
-								{#if card.progressFraction !== undefined}
+								{#if typeof card.progressFraction === 'number' && Number.isFinite(card.progressFraction)}
 									<progressbar
 										class="shell-progress"
 										fraction={Math.max(0, Math.min(1, card.progressFraction))}

@@ -8,7 +8,6 @@
 	 * - Scroll adjusts volume (`±5%`); middle-click mutes.
 	 * - Right-click & touch `longPress` open a lazy `ContextMenu`.
 	 */
-	import { getGI, setup, SignalScope } from '#gtk';
 	import type { ModuleContext } from '#host';
 	import type { AudioContract } from './deps.types.ts';
 	import type { BluetoothContract } from './deps.types.ts';
@@ -239,8 +238,8 @@
 				icon: 'dashboard_customize',
 				action: () => {
 					ccGrid.toggleEditMode(true);
-					if (onOpenPanel) onOpenPanel();
-					else activeCtx?.emit('bar:open-panel', { id: 'control-center' });
+					if (onOpenPanel) onOpenPanel('edit');
+					else activeCtx?.emit('bar:open-panel', { id: 'control-center', subpage: 'edit' });
 				}
 			},
 			{
@@ -254,22 +253,6 @@
 		return items;
 	});
 
-	const attachMiddleClick = setup((widget: any) => {
-		const Gtk = getGI('Gtk', '4.0');
-		if (!Gtk?.GestureClick || !widget?.add_controller) return;
-		const scope = new SignalScope();
-		const gesture = new Gtk.GestureClick({ button: 2 });
-		gesture.set_propagation_phase?.(Gtk.PropagationPhase.CAPTURE);
-		scope.connect(gesture, 'pressed', (g: any) => {
-			if (!audio) return;
-			g.set_state?.(Gtk.EventSequenceState?.CLAIMED ?? 1);
-			void audio.toggleMute();
-		});
-		widget.add_controller(gesture);
-		scope.add(() => widget.remove_controller?.(gesture));
-		return () => scope.dispose();
-	});
-
 	function handleToggle(): void {
 		if (onTogglePanel) onTogglePanel();
 		else activeCtx?.emit('bar:toggle-panel', { id: 'control-center' });
@@ -277,7 +260,6 @@
 </script>
 
 <button
-	{@attach attachMiddleClick}
 	{@attach contextMenuTrigger(() => ctxMenu)}
 	class="shell-pill cc-pill"
 	class:active
@@ -287,6 +269,12 @@
 	aria-haspopup="dialog"
 	tooltip={active ? undefined : 'Control Center · Scroll: Volume · Middle-click: Mute · Right-click: Quick Menu'}
 	onclick={handleToggle}
+	onpointerdowncapture={(e: { button: number; preventDefault(): void }) => {
+		if (e.button === 1 && audio) {
+			e.preventDefault();
+			void audio.toggleMute();
+		}
+	}}
 	onscroll={({ dy }: { dy: number }) => {
 		if (!audio) return;
 		if (dy < 0) void audio.adjustVolume(5);

@@ -296,6 +296,20 @@ export const EMOJI_CATALOG: readonly EmojiEntry[] = RAW_ENTRIES.map((raw, idx) =
 	isMaterialIcon: raw.m
 }));
 
+/** Pre-indexed lookup map from entry ID to {@link EmojiEntry}. */
+export const EMOJI_BY_ID: ReadonlyMap<string, EmojiEntry> = new Map(
+	EMOJI_CATALOG.map((entry) => [entry.id, entry])
+);
+
+const CATEGORY_LABEL_MAP: ReadonlyMap<EmojiCategoryId, string> = new Map(
+	EMOJI_CATEGORIES.map((cat) => [cat.id, cat.label])
+);
+
+/** Returns the human-readable label for a catalog category ID. */
+export function getCategoryLabel(category: EmojiCategoryId): string {
+	return CATEGORY_LABEL_MAP.get(category) ?? category;
+}
+
 export function searchEmojiCatalog(query: string, category: EmojiCategoryId = 'all'): EmojiEntry[] {
 	const base =
 		category === 'all' ? EMOJI_CATALOG : EMOJI_CATALOG.filter((e) => e.category === category);

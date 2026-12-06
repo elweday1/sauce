@@ -93,7 +93,7 @@ export function getFocusModeContext(): ModuleContext<FocusModeModuleConfig> | nu
 
 /** Resolves metadata for a given Focus Mode ID (supports custom KDL mode names cleanly). */
 export function getFocusModeDef(id: FocusModeId | null | undefined): FocusModeProfileDef {
-	const key = id || 'none';
+	const key = String(id ?? '').trim() || 'none';
 	const found = FOCUS_MODES.find((m) => m.id === key);
 	if (found) return found;
 	const label = key.charAt(0).toUpperCase() + key.slice(1);
@@ -108,26 +108,35 @@ export function getFocusModeDef(id: FocusModeId | null | undefined): FocusModePr
 }
 
 /** Computes milliseconds for a timed preset (`undefined` for indefinite). */
-export function resolveFocusDurationMs(preset: FocusDurationPresetId | string | undefined): number | undefined {
+export function resolveFocusDurationMs(
+	preset: FocusDurationPresetId | string | undefined,
+	nowMs = Date.now()
+): number | undefined {
 	if (!preset || preset === 'indefinite' || preset === 'manual') return undefined;
 	if (preset === '30m') return 30 * 60_000;
 	if (preset === '1h') return 60 * 60_000;
 	if (preset === '2h') return 120 * 60_000;
 	if (preset === 'tomorrow') {
-		const now = new Date();
+		const now = new Date(nowMs);
 		const target = new Date(now);
 		target.setDate(now.getDate() + 1);
 		target.setHours(8, 0, 0, 0);
 		return Math.max(60_000, target.getTime() - now.getTime());
 	}
 	const minsMatch = preset.match(/^(\d+)m$/i);
-	if (minsMatch) return Math.max(60_000, Number(minsMatch[1]) * 60_000);
+	if (minsMatch) {
+		const mins = Number(minsMatch[1]);
+		return Number.isFinite(mins) && mins > 0 ? Math.max(60_000, mins * 60_000) : undefined;
+	}
 	const hrsMatch = preset.match(/^(\d+)h$/i);
-	if (hrsMatch) return Math.max(60_000, Number(hrsMatch[1]) * 3_600_000);
+	if (hrsMatch) {
+		const hrs = Number(hrsMatch[1]);
+		return Number.isFinite(hrs) && hrs > 0 ? Math.max(60_000, hrs * 3_600_000) : undefined;
+	}
 	return undefined;
 }
 
-/** Formats remaining focus duration cleanly (`42m`, `1h 20m`, `Until 08:00`). */
+/** Formats remaining focus duration cleanly (`42m left`, `1h 20m`, `Until 08:00`). */
 export function formatFocusRemaining(untilMs: number | null | undefined, nowMs = Date.now()): string {
 	if (!untilMs || untilMs <= nowMs) return '';
 	const diffMin = Math.max(1, Math.ceil((untilMs - nowMs) / 60_000));
@@ -148,22 +157,24 @@ export async function applyFocusMode(
 	preset: FocusDurationPresetId | string = 'indefinite',
 	ctx?: ModuleContext<FocusModeModuleConfig> | null
 ): Promise<void> {
-	const def = getFocusModeDef(mode);
+	const normalized = (String(mode ?? '').trim() || 'none') as FocusModeId;
+	const def = getFocusModeDef(normalized);
 	const durationMs = def.enablesDnd ? resolveFocusDurationMs(preset) : undefined;
 
-	await notifications.setFocusMode?.(mode);
-	if (mode === 'none') {
+	await notifications.setFocusMode?.(def.id);
+	if (def.id === 'none') {
 		await notifications.setDnd(false);
 		await notifications.setPrivacyMask?.(false);
 	} else {
 		await notifications.setDnd(def.enablesDnd, durationMs);
-		if (def.masksContent) {
+		// Avoid pinning the manual privacyMask override if the daemon already enforces masking for this profile
+		if (def.masksContent && !notifications.privacyMask) {
 			await notifications.setPrivacyMask?.(true);
 		}
 	}
 
 	(ctx ?? activeCtx)?.emit('focus-mode:changed', {
-		mode,
+		mode: def.id,
 		dnd: notifications.dnd,
 		dndUntilMs: notifications.dndUntilMs
 	});
@@ -183,16 +194,20 @@ export const focusModeModule: ModuleBehavior<FocusModeModuleConfig> = {
 	},
 	style: () => import('./style.css').then((m) => m.default),
 	ipc(ctx) {
-		const notifications = ctx.use<NotificationsContract>('notifications');
+		const getNotifications = () => ctx.use<NotificationsContract>('notifications');
 		return {
-			status: () => ({
-				mode: notifications.focusMode,
-				dnd: notifications.dnd,
-				dndUntilMs: notifications.dndUntilMs,
-				privacyMask: notifications.privacyMask
-			}),
+			status: () => {
+				const notifications = getNotifications();
+				return {
+					mode: notifications.focusMode,
+					dnd: notifications.dnd,
+					dndUntilMs: notifications.dndUntilMs,
+					privacyMask: notifications.privacyMask
+				};
+			},
 			set: async (mode: string, preset?: string) => {
-				const targetMode = (mode || 'dnd') as FocusModeId;
+				const notifications = getNotifications();
+				const targetMode = (String(mode ?? '').trim() || 'dnd') as FocusModeId;
 				await applyFocusMode(notifications, targetMode, preset ?? 'indefinite', ctx);
 				return {
 					mode: notifications.focusMode,
@@ -201,10 +216,12 @@ export const focusModeModule: ModuleBehavior<FocusModeModuleConfig> = {
 				};
 			},
 			off: async () => {
+				const notifications = getNotifications();
 				await applyFocusMode(notifications, 'none', 'indefinite', ctx);
 				return { mode: 'none', dnd: false };
 			},
 			toggle: async () => {
+				const notifications = getNotifications();
 				const active = notifications.focusMode !== 'none' || notifications.dnd;
 				const next: FocusModeId = active ? 'none' : (ctx.config.defaultMode ?? 'dnd');
 				await applyFocusMode(notifications, next, 'indefinite', ctx);

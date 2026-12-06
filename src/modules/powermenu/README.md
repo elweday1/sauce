@@ -31,6 +31,7 @@ sauce call powermenu status
 
 - `PowerMenuOverlay.svelte`
 - `deps.types.ts`
+- `hold-fill.ts`
 - `index.ts`
 - `manifest.json`
 - `state.svelte.ts`

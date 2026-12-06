@@ -1,0 +1,21 @@
+{
+  "id": "xdg",
+  "meta": {
+    "label": "Desktop & XDG",
+    "icon": "apps",
+    "description": "Default applications, login autostart, XDG user dirs, system fonts, icons/cursors, and XDG Desktop Portal"
+  },
+  "provides": "portal",
+  "priority": 50,
+  "optional": {
+    "dbus": [
+      {
+        "id": "daemon.xdg-desktop-portal",
+        "name": "xdg-desktop-portal",
+        "bus": "session",
+        "service": "org.freedesktop.portal.Desktop",
+        "purpose": "color-scheme preference, background apps, and screenshots"
+      }
+    ]
+  }
+}

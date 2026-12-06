@@ -8,8 +8,18 @@
 	border: 1px solid var(--shell-border);
 }
 
+.disk-error-banner {
+	background-color: var(--shell-danger-bg);
+	border: 1px solid color-mix(in srgb, var(--shell-danger) 42%, transparent);
+}
+
 .disk-error-lbl {
 	font-size: var(--shell-text-sm);
+}
+
+.disk-health-row {
+	padding: 4px 6px;
+	border-radius: var(--shell-radius-xs);
 }
 
 progressbar.disk-progress trough {
@@ -21,13 +31,14 @@ progressbar.disk-progress trough {
 progressbar.disk-progress progress {
 	min-height: 6px;
 	border-radius: var(--shell-radius-track);
-	background-color: var(--shell-primary);
 }
 
 progressbar.disk-progress.warn progress {
+	background-image: none;
 	background-color: var(--shell-warn);
 }
 
 progressbar.disk-progress.danger progress {
+	background-image: none;
 	background-color: var(--shell-danger);
 }

@@ -23,7 +23,11 @@
 
 	const resolvedCtx = $derived(ctx ?? captureEngine.ctx);
 	const isActive = $derived(captureEngine.toolbarOpen || captureEngine.recording);
-	const subtitle = $derived(captureEngine.recording ? 'Recording…' : 'Shot · Record · OCR');
+	const subtitle = $derived(
+		captureEngine.recording
+			? `Recording ${captureEngine.elapsedFormatted}`
+			: 'Shot · Record · OCR'
+	);
 
 	function handleOpen() {
 		(onClose ?? onclose)?.();

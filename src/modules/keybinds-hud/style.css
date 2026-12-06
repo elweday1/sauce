@@ -83,6 +83,21 @@ button.kh-bind-btn:hover {
 	border-color: var(--shell-border-strong);
 }
 
+button.kh-bind-btn:active {
+	background-color: var(--shell-pill-hover-bg);
+}
+
+button.kh-bind-btn.copied {
+	background-color: var(--shell-success-bg);
+	border-color: var(--shell-success);
+}
+
+.kh-copied-label {
+	color: var(--shell-success);
+	font-weight: 600;
+	font-size: var(--shell-text-xs);
+}
+
 .kh-desc {
 	font-weight: 600;
 	font-size: var(--shell-text-sm);

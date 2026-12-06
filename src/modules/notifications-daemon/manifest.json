@@ -1,8 +1,0 @@
-{
-  "id": "notifications-daemon",
-  "provides": "notifications",
-  "priority": 50,
-  "optional": {
-    "capabilities": ["compositor", "audio"]
-  }
-}

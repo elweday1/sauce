@@ -9,8 +9,9 @@
 import type { CompositorContract } from './deps.types.ts';
 import type { InputModeContract } from './deps.types.ts';
 import type { SessionContract } from './deps.types.ts';
-import { callDbusMethod } from '#gtk';
+import { callDbusMethod } from '#sys/dbus';
 import type { ModuleContext } from '#host';
+import { getSharedWmBusClient } from '#ui';
 
 export type PowerActionId = 'lock' | 'suspend' | 'hibernate' | 'logout' | 'reboot' | 'poweroff';
 
@@ -112,7 +113,9 @@ async function callLogin1SessionMethod(method: 'Lock' | 'Terminate'): Promise<vo
 			method,
 			timeoutMs: 3000
 		});
+		return;
 	}
+	throw new Error(`Could not resolve active login1 session for ${method}`);
 }
 
 class PowerMenuStore {
@@ -130,6 +133,9 @@ class PowerMenuStore {
 	});
 	inhibitors = $state.raw<PowerInhibitorInfo[]>([]);
 	#probeSeq = 0;
+	#capabilitiesProbed = false;
+	#capabilitiesProbing = false;
+	#warmupTimer: ReturnType<typeof setTimeout> | null = null;
 
 	bindContext(ctx: ModuleContext): () => void {
 		this.ctx = ctx;
@@ -138,7 +144,19 @@ class PowerMenuStore {
 			this.busyAction = null;
 			this.errorMessage = '';
 		});
+		// Warm up static login1 capability flags once in the background after boot
+		// so opening the power menu NEVER blocks or fires 5 D-Bus/polkit calls.
+		if (!this.#capabilitiesProbed && this.#warmupTimer === null) {
+			this.#warmupTimer = setTimeout(() => {
+				this.#warmupTimer = null;
+				void this.#probeStaticCapabilitiesOnce();
+			}, 2500);
+		}
 		return () => {
+			if (this.#warmupTimer !== null) {
+				clearTimeout(this.#warmupTimer);
+				this.#warmupTimer = null;
+			}
 			unsubLock();
 			this.isOpen = false;
 			this.busyAction = null;
@@ -152,31 +170,47 @@ class PowerMenuStore {
 	}
 
 	getCompositor(explicitCtx?: ModuleContext): CompositorContract | undefined {
-		return (explicitCtx ?? this.ctx)?.useOptional<CompositorContract>('compositor');
+		return getSharedWmBusClient(explicitCtx ?? this.ctx) as unknown as CompositorContract | undefined;
 	}
 
 	getInputMode(explicitCtx?: ModuleContext): InputModeContract | undefined {
 		return (explicitCtx ?? this.ctx)?.useOptional<InputModeContract>('input-mode');
 	}
 
-	async #probeCapabilities(): Promise<void> {
-		const seq = ++this.#probeSeq;
-		const [canSuspend, canHibernate, canReboot, canPowerOff, blockInhibitors] = await Promise.all([
-			probeLogin1Can('CanSuspend'),
-			probeLogin1Can('CanHibernate'),
-			probeLogin1Can('CanReboot'),
-			probeLogin1Can('CanPowerOff'),
-			listLogin1BlockInhibitors()
-		]);
-		if (seq !== this.#probeSeq || !this.isOpen) return;
-		this.availability = {
-			...this.availability,
-			...(canSuspend !== null ? { suspend: canSuspend } : {}),
-			...(canHibernate !== null ? { hibernate: canHibernate } : {}),
-			...(canReboot !== null ? { reboot: canReboot } : {}),
-			...(canPowerOff !== null ? { poweroff: canPowerOff } : {})
-		};
-		this.inhibitors = blockInhibitors;
+	async #probeStaticCapabilitiesOnce(): Promise<void> {
+		if (this.#capabilitiesProbed || this.#capabilitiesProbing) return;
+		this.#capabilitiesProbing = true;
+		try {
+			const [canSuspend, canHibernate, canReboot, canPowerOff] = await Promise.all([
+				probeLogin1Can('CanSuspend'),
+				probeLogin1Can('CanHibernate'),
+				probeLogin1Can('CanReboot'),
+				probeLogin1Can('CanPowerOff')
+			]);
+			if (
+				canSuspend !== null ||
+				canHibernate !== null ||
+				canReboot !== null ||
+				canPowerOff !== null
+			) {
+				this.#capabilitiesProbed = true;
+			}
+			const next = {
+				...this.availability,
+				...(canSuspend !== null ? { suspend: canSuspend } : {}),
+				...(canHibernate !== null ? { hibernate: canHibernate } : {}),
+				...(canReboot !== null ? { reboot: canReboot } : {}),
+				...(canPowerOff !== null ? { poweroff: canPowerOff } : {})
+			};
+			const changed = (Object.keys(next) as PowerActionId[]).some(
+				(k) => next[k] !== this.availability[k]
+			);
+			if (changed) {
+				this.availability = next;
+			}
+		} finally {
+			this.#capabilitiesProbing = false;
+		}
 	}
 
 	getInhibitorsForAction(id: PowerActionId): PowerInhibitorInfo[] {
@@ -205,10 +239,21 @@ class PowerMenuStore {
 	}
 
 	open(): void {
+		this.#probeSeq++;
 		this.errorMessage = '';
 		this.busyAction = null;
+		this.inhibitors = [];
 		this.isOpen = true;
-		void this.#probeCapabilities();
+		if (!this.#capabilitiesProbed && !this.#capabilitiesProbing) {
+			// Defer past enter animation so opening is 100% instant
+			if (this.#warmupTimer !== null) {
+				clearTimeout(this.#warmupTimer);
+			}
+			this.#warmupTimer = setTimeout(() => {
+				this.#warmupTimer = null;
+				void this.#probeStaticCapabilitiesOnce();
+			}, 250);
+		}
 	}
 
 	close(): void {
@@ -237,6 +282,7 @@ class PowerMenuStore {
 		const activeCtx = explicitCtx ?? this.ctx;
 		const session = this.getSession(explicitCtx);
 		const compositor = this.getCompositor(explicitCtx);
+		const seq = this.#probeSeq;
 		this.errorMessage = '';
 		this.busyAction = id;
 
@@ -279,11 +325,13 @@ class PowerMenuStore {
 					else await callLogin1Manager('PowerOff');
 					break;
 			}
-			this.busyAction = null;
-			this.close();
+			if (this.busyAction === id) this.busyAction = null;
+			if (seq === this.#probeSeq) this.close();
 		} catch (err) {
-			this.busyAction = null;
-			this.errorMessage = err instanceof Error ? err.message : `Failed to execute ${id}`;
+			if (this.busyAction === id) this.busyAction = null;
+			if (seq === this.#probeSeq && this.isOpen) {
+				this.errorMessage = err instanceof Error ? err.message : `Failed to execute ${id}`;
+			}
 		}
 	}
 }

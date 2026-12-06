@@ -1,10 +1,20 @@
-import { execAsync, getGI } from '#gtk';
 import { defineSettings, type ModuleBehavior, type ModuleContext } from '#host';
 import type { StorageContract } from './types.ts';
 import { createUdisksStorage } from './udisks.svelte.ts';
 
-export type { StorageContract, StorageDrive, StorageMount, StorageService } from './types.ts';
-export { createUdisksStorage, hasUdisksService } from './udisks.svelte.ts';
+export type {
+	DriveHealthInfo,
+	StorageContract,
+	StorageDrive,
+	StorageMount,
+	StorageService
+} from './types.ts';
+export {
+	createUdisksStorage,
+	formatBytes,
+	hasUdisksService,
+	openMountPath
+} from './udisks.svelte.ts';
 
 export interface DiskModuleConfig {
 	showSystemMounts?: boolean;
@@ -23,60 +33,30 @@ export function getDiskStorage(): StorageContract | null {
 	return activeStorage;
 }
 
-/** Formats raw byte counts cleanly into human-readable GiB / MiB / TiB strings. */
-export function formatBytes(bytes: number): string {
-	if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
-	const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
-	let v = bytes;
-	let i = 0;
-	while (v >= 1024 && i < units.length - 1) {
-		v /= 1024;
-		i++;
-	}
-	return i >= 3 ? `${v.toFixed(1)} ${units[i]}` : `${Math.round(v)} ${units[i]}`;
-}
-
-/** Opens a local filesystem mount path in the user's default file manager without blocking GTK. */
-export async function openMountPath(mountPoint: string): Promise<void> {
-	if (!mountPoint) return;
-	const Gio = getGI('Gio', '2.0');
-	const uri = mountPoint.startsWith('file://') ? mountPoint : `file://${encodeURI(mountPoint)}`;
-	if (Gio?.AppInfo?.launch_default_for_uri_async) {
-		try {
-			await new Promise<void>((resolve, reject) => {
-				Gio.AppInfo.launch_default_for_uri_async(uri, null, null, (_src: any, res: any) => {
-					try {
-						Gio.AppInfo.launch_default_for_uri_finish(res);
-						resolve();
-					} catch (err) {
-						reject(err);
-					}
-				});
-			});
-			return;
-		} catch {
-			// Fall back to xdg-open
-		}
-	}
-	await execAsync(['xdg-open', mountPoint]).catch(() => {});
-}
-
 export const diskModule: ModuleBehavior<DiskModuleConfig> = {
 	async start(ctx) {
 		activeCtx = ctx;
 		const override = ctx.useOptional<StorageContract>('storage');
 		const owned = override ? null : createUdisksStorage(ctx);
+		const resolved = override ?? owned;
+		activeStorage = resolved;
+
 		if (owned) {
 			try {
 				await owned.start();
+				if (ctx.scope.disposed) {
+					owned.stop();
+					if (activeStorage === resolved) activeStorage = null;
+					if (activeCtx === ctx) activeCtx = null;
+					return;
+				}
 			} catch (err) {
 				owned.stop();
-				activeCtx = null;
+				if (activeStorage === resolved) activeStorage = null;
+				if (activeCtx === ctx) activeCtx = null;
 				throw err;
 			}
 		}
-		const resolved = override ?? owned;
-		activeStorage = resolved;
 
 		return () => {
 			if (owned) {
@@ -94,6 +74,16 @@ export const diskModule: ModuleBehavior<DiskModuleConfig> = {
 	settings: defineSettings({
 		moduleId: 'disk',
 		page: 'hardware/storage',
+		pages: [
+			{
+				id: 'hardware/storage',
+				category: 'hardware',
+				label: 'Storage',
+				description: 'Removable drives, LUKS unlock, SMART health, and network mounts',
+				icon: 'hard_drive',
+				order: 40
+			}
+		],
 		panes: [
 			{
 				id: 'disk-panel',
@@ -136,25 +126,41 @@ export const diskModule: ModuleBehavior<DiskModuleConfig> = {
 			if (!storage) throw new Error('Disk storage backend is not active');
 			return storage;
 		};
+		const requireDriveId = (id: string): string => {
+			const cleanId = String(id ?? '').trim();
+			if (!cleanId) throw new Error('Drive ID is required');
+			return cleanId;
+		};
 		return {
 			status: () => {
 				const storage = resolveStorage();
 				return {
 					drives: storage.drives,
-					mounts: storage.mounts
+					mounts: storage.mounts,
+					driveHealth: storage.driveHealth ?? []
 				};
 			},
 			mount: async (id: string) => {
-				await resolveStorage().mount(id);
-				return { mounted: id };
+				const driveId = requireDriveId(id);
+				await resolveStorage().mount(driveId);
+				return { mounted: driveId };
 			},
 			unmount: async (id: string) => {
-				await resolveStorage().unmount(id);
-				return { unmounted: id };
+				const driveId = requireDriveId(id);
+				await resolveStorage().unmount(driveId);
+				return { unmounted: driveId };
+			},
+			lock: async (id: string) => {
+				const driveId = requireDriveId(id);
+				const storage = resolveStorage();
+				if (!storage.lockLuks) throw new Error('LUKS lock is not supported by active storage backend');
+				await storage.lockLuks(driveId);
+				return { locked: driveId };
 			},
 			eject: async (id: string) => {
-				await resolveStorage().eject(id);
-				return { ejected: id };
+				const driveId = requireDriveId(id);
+				await resolveStorage().eject(driveId);
+				return { ejected: driveId };
 			}
 		};
 	}

@@ -12,42 +12,31 @@ window.shell-powermenu-window {
 	font-family: var(--shell-font);
 }
 
-.pm-backdrop,
-button.pm-backdrop,
-button.pm-backdrop:hover,
-button.pm-backdrop:active {
-	background-color: var(--shell-scrim);
+/* Completely transparent click-outside dismiss surface (no dimming backdrop) */
+button.pm-dismiss-layer,
+button.pm-dismiss-layer:hover,
+button.pm-dismiss-layer:active {
+	background-color: transparent;
 	background-image: none;
 	border: none;
 	border-radius: 0;
 	box-shadow: none;
 	padding: 0;
 	margin: 0;
-	opacity: 0;
-	transition: opacity calc(180ms * var(--shell-anim-scale)) cubic-bezier(0.2, 0, 0, 1);
-}
-
-button.pm-backdrop.entered {
-	opacity: 1;
-}
-
-button.pm-backdrop.exiting {
-	opacity: 0;
-	transition: opacity calc(130ms * var(--shell-anim-scale)) cubic-bezier(0.4, 0, 1, 1);
 }
 
 .pm-dialog {
-	padding: 10px;
+	padding: 15px 17px 17px 17px;
 	border-radius: var(--shell-radius-modal);
 	background-color: var(--shell-glass-modal);
 	background-image: var(--shell-modal-sheen);
 	border: 1px solid var(--shell-border-strong);
 	box-shadow: var(--shell-shadow-modal);
 	opacity: 0;
-	transform: translateY(10px) scale(0.96);
+	transform: translateY(8px) scale(0.97);
 	transition:
-		opacity calc(180ms * var(--shell-anim-scale)) cubic-bezier(0.2, 0, 0, 1),
-		transform calc(240ms * var(--shell-anim-scale)) cubic-bezier(0.16, 1, 0.3, 1);
+		opacity calc(150ms * var(--shell-anim-scale)) cubic-bezier(0.2, 0, 0, 1),
+		transform calc(200ms * var(--shell-anim-scale)) cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .pm-dialog.entered {
@@ -59,10 +48,9 @@ button.pm-backdrop.exiting {
 .pm-dialog.exiting {
 	opacity: 0;
 	transform: translateY(0) scale(1);
-	transition: opacity calc(125ms * var(--shell-anim-scale)) cubic-bezier(0.4, 0, 1, 1);
+	transition: opacity calc(115ms * var(--shell-anim-scale)) cubic-bezier(0.4, 0, 1, 1);
 }
 
-.reduce-motion button.pm-backdrop,
 .reduce-motion .pm-dialog,
 .reduce-motion .pm-dialog.exiting {
 	transition: none;
@@ -71,151 +59,174 @@ button.pm-backdrop.exiting {
 	opacity: 1;
 }
 
-.pm-inhibitor-banner {
-	padding: 7px 10px;
-	border-radius: var(--shell-radius-control);
-	background-color: var(--shell-warn-bg);
-	border: 1px solid color-mix(in srgb, var(--shell-warn) 48%, transparent);
+/* Header */
+.pm-header {
+	padding: 0 4px 2px 4px;
 }
 
-.pm-inhibitor-text {
+.pm-title {
+	font-size: var(--shell-text-md, 14px);
+	font-weight: 700;
+	color: var(--shell-fg);
+}
+
+.pm-subtitle {
 	font-size: var(--shell-text-xs);
-	font-weight: 600;
-	color: var(--shell-warn);
+	font-weight: 500;
+	color: var(--shell-fg-muted);
 }
 
-button.pm-card {
-	padding: 9px 5px;
-	border-radius: var(--shell-radius-card);
-	background-color: transparent;
+button.pm-close-btn {
+	padding: 0;
+	border-radius: var(--shell-radius-chip);
+	background-color: var(--shell-tint-1);
 	background-image: none;
 	border: 1px solid transparent;
+	box-shadow: none;
+	color: var(--shell-fg-muted);
+	transition:
+		background-color var(--shell-dur-fast) ease,
+		color var(--shell-dur-fast) ease;
+}
+
+button.pm-close-btn:hover {
+	background-color: var(--shell-tint-3);
+	color: var(--shell-fg);
+}
+
+button.pm-close-btn:focus-visible {
+	background-color: var(--shell-tint-3);
+	border-color: var(--shell-focus-ring);
+	color: var(--shell-fg);
+}
+
+/* Action cards — padding lives inside .pm-card-content so the GPU shader fills edge-to-edge */
+button.pm-card {
+	padding: 0;
+	border-radius: var(--shell-radius-pill);
+	background-color: var(--shell-tint-1);
+	background-image: none;
+	border: 1px solid var(--shell-border);
 	box-shadow: none;
 	color: var(--shell-fg);
 	transition:
 		background-color var(--shell-dur-fast) ease,
 		border-color var(--shell-dur-fast) ease,
-		color var(--shell-dur-fast) ease,
 		transform var(--shell-dur-micro) cubic-bezier(0.2, 0, 0, 1);
+}
+
+.pm-card-content {
+	padding: 12px 8px 10px 8px;
 }
 
 button.pm-card:hover {
 	background-color: var(--shell-tint-2);
-	border-color: var(--shell-tint-3);
+	border-color: var(--shell-border-strong);
 }
 
-button.pm-card:active {
-	transform: scale(0.97);
+button.pm-card:focus-visible {
+	background-color: var(--shell-tint-2);
+	border-color: var(--shell-focus-ring);
 }
 
-button.pm-card.armed {
-	background-color: color-mix(in srgb, var(--shell-primary) 28%, transparent);
-	border-color: var(--shell-secondary);
-	color: var(--shell-fg);
+button.pm-card:disabled {
+	opacity: 0.55;
+}
+
+button.pm-card.holding {
+	transform: scale(0.975);
+	border-color: var(--shell-primary);
+}
+
+button.pm-card.warn:hover,
+button.pm-card.warn.holding {
+	border-color: color-mix(in srgb, var(--shell-warn) 64%, transparent);
 }
 
 button.pm-card.danger:hover,
-button.pm-card.danger.armed {
-	background-color: var(--shell-danger-bg);
-	border-color: color-mix(in srgb, var(--shell-error) 68%, transparent);
+button.pm-card.danger.holding {
+	border-color: color-mix(in srgb, var(--shell-error) 76%, transparent);
+}
+
+/* Circular icon well */
+.pm-icon-well {
+	border-radius: var(--shell-radius-chip);
+	background-color: color-mix(in srgb, var(--shell-primary) 14%, var(--shell-tint-1));
+	border: 1px solid color-mix(in srgb, var(--shell-primary) 24%, transparent);
+	transition:
+		background-color var(--shell-dur-fast) ease,
+		border-color var(--shell-dur-fast) ease;
+}
+
+.pm-icon-well.warn {
+	background-color: color-mix(in srgb, var(--shell-warn) 14%, var(--shell-tint-1));
+	border-color: color-mix(in srgb, var(--shell-warn) 28%, transparent);
+}
+
+.pm-icon-well.danger {
+	background-color: color-mix(in srgb, var(--shell-error) 16%, var(--shell-tint-1));
+	border-color: color-mix(in srgb, var(--shell-error) 34%, transparent);
+}
+
+.pm-icon-well.holding {
+	background-color: var(--shell-tint-4);
+	border-color: color-mix(in srgb, var(--shell-on-primary) 42%, transparent);
+}
+
+.pm-icon-holding {
+	color: var(--shell-on-primary);
 }
 
 .pm-card-label {
-	font-size: var(--shell-text-xs);
+	font-size: 11.5px;
 	font-weight: 600;
-	color: var(--shell-fg-muted);
-}
-
-button.pm-card:hover .pm-card-label,
-button.pm-card.armed .pm-card-label {
 	color: var(--shell-fg);
 }
 
-.pm-card-key {
-	font-family: var(--shell-mono-font);
-	font-size: 9.5px;
-	font-weight: 700;
-	color: var(--shell-fg-subtle);
+button.pm-card.holding .pm-card-label {
+	color: var(--shell-on-primary);
 }
 
-.pm-confirm-bar {
-	padding: 6px 10px;
+/* Error bar (only shown if a D-Bus execution error occurs) */
+.pm-error-bar {
+	padding: 8px 12px;
 	border-radius: var(--shell-radius-control);
-	background-color: color-mix(in srgb, var(--shell-primary) 22%, transparent);
-	border: 1px solid color-mix(in srgb, var(--shell-secondary) 38%, transparent);
-}
-
-.pm-confirm-bar.danger {
 	background-color: var(--shell-danger-bg);
-	border-color: color-mix(in srgb, var(--shell-error) 64%, transparent);
+	border: 1px solid color-mix(in srgb, var(--shell-error) 64%, transparent);
 }
 
-.pm-confirm-text {
+.pm-error-text {
 	font-size: var(--shell-text-sm);
 	font-weight: 600;
 	color: var(--shell-fg);
 }
 
-button.pm-confirm-cancel {
-	min-height: 28px;
-	padding: 0 11px;
-	border-radius: var(--shell-radius-pill);
-	background-color: var(--shell-tint-2);
-	background-image: none;
-	border: 1px solid var(--shell-tint-2);
-	box-shadow: none;
-	color: var(--shell-fg);
-	font-size: var(--shell-text-sm);
-	font-weight: 600;
-	transition:
-		background-color var(--shell-dur-fast) ease,
-		border-color var(--shell-dur-fast) ease,
-		transform var(--shell-dur-micro) cubic-bezier(0.2, 0, 0, 1);
-}
-
-button.pm-confirm-cancel:hover {
-	background-color: var(--shell-tint-3);
-	border-color: var(--shell-tint-4);
-}
-
-button.pm-confirm-cancel:active {
-	transform: scale(0.97);
-}
-
-button.pm-confirm-go {
+button.pm-error-dismiss {
 	min-height: 28px;
 	padding: 0 12px;
 	border-radius: var(--shell-radius-pill);
-	background-color: var(--shell-secondary);
-	background-image: linear-gradient(180deg, var(--shell-tint-4) 0%, rgba(255, 255, 255, 0.0) 100%);
-	border: none;
-	box-shadow: 0 3px 10px rgba(0, 0, 0, 0.24);
-	color: var(--shell-on-secondary);
-	font-size: var(--shell-text-sm);
-	font-weight: 700;
-	transition: opacity var(--shell-dur-fast) ease, transform var(--shell-dur-micro) cubic-bezier(0.2, 0, 0, 1);
-}
-
-button.pm-confirm-go:hover {
-	opacity: 0.92;
-}
-
-button.pm-confirm-go:active {
-	transform: scale(0.97);
-}
-
-button.pm-confirm-go.danger {
-	background-color: var(--shell-error);
+	background-color: var(--shell-tint-2);
 	background-image: none;
-	color: var(--shell-on-danger);
+	border: 1px solid var(--shell-border);
+	box-shadow: none;
+	color: var(--shell-fg);
+	font-size: var(--shell-text-xs);
+	font-weight: 600;
+	transition:
+		background-color var(--shell-dur-fast) ease,
+		border-color var(--shell-dur-fast) ease;
 }
 
-.pm-footer {
-	padding: 4px 2px 0 2px;
+button.pm-error-dismiss:hover {
+	background-color: var(--shell-tint-3);
+	border-color: var(--shell-border-strong);
 }
 
-.tablet-mode button.pm-card,
-.tablet-mode button.pm-confirm-cancel,
-.tablet-mode button.pm-confirm-go {
+button.pm-error-dismiss:focus-visible {
+	background-color: var(--shell-tint-3);
+	border-color: var(--shell-focus-ring);
+}
+
+.tablet-mode button.pm-card {
 	min-height: 44px;
 }

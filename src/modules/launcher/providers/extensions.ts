@@ -6,17 +6,18 @@
  *   and `~/.config/shell/launcher/extensions/`.
  * - Spawns the Node.js extension host LAZILY on first extension command launch
  *   (zero idle CPU/RAM overhead when unused).
- * - Streams NDJSON asynchronously over `Gio.Subprocess` stdin/stdout pipes.
+ * - Streams NDJSON asynchronously over `#sys/process` `spawn()` stdin/stdout pipes.
  * - Bridges host APIs (`Clipboard`, `WindowManagement`, `open`, `showToast`,
  *   `showHUD`, `confirmAlert`, `openExtensionPreferences`) directly into `shell`.
  */
 
-import { copyToClipboard, getGI } from '#gtk';
+import { apps, clipboard, env, paths } from '#sys/desktop';
+import { existsSync } from '#sys/fs';
+import { spawn, which, type ChildProcess } from '#sys/process';
 import { openUriInAppScope } from '../app-scope.ts';
 import type { ModuleContext } from '#host';
 import type { ClipboardContract } from '../deps.types.ts';
 import type { CompositorContract } from '../deps.types.ts';
-import { findProgramInPathSync } from '../../../host/env.ts';
 import type {
 	IRAlertOptions,
 	IRCommandManifest,
@@ -42,6 +43,7 @@ export interface ExtensionHostCallbacks {
 	onPop(sessionId: string): void;
 	onPopToRoot(): void;
 	onToast(toast: IRToast): void;
+	onDismissToast?(id?: string): void;
 	onHud(title: string): void;
 	onCloseMainWindow(): void;
 	onOpenPreferences(view: IRFormView, title: string, icon?: string): void;
@@ -70,30 +72,16 @@ export interface ExtensionRuntimeManager {
 }
 
 function resolveExtensionHostPath(): string | null {
-	const Gio = getGI('Gio', '2.0');
-	const GLib = getGI('GLib', '2.0');
-	if (!Gio || !GLib) return null;
-
 	const candidates: string[] = [];
-	const cwd = GLib.get_current_dir?.() ?? '';
-	const home = GLib.get_home_dir?.() ?? '';
-	const exeDir = (() => {
-		try {
-			const link = GLib.file_read_link('/proc/self/exe');
-			return link ? link.slice(0, link.lastIndexOf('/')) : '';
-		} catch {
-			return '';
-		}
-	})();
+	const pwd = env.get('PWD') ?? '';
+	const home = paths.home();
 
 	// Check relative to running shell bundle / dist / source tree
-	const scriptArg = (() => {
+	const scriptDir = (() => {
 		try {
-			const raw = (globalThis as { ARGV?: string[] }).ARGV;
-			void raw;
 			const metaUrl = import.meta?.url ?? '';
 			if (metaUrl.startsWith('file://')) {
-				const p = metaUrl.slice('file://'.length);
+				const p = decodeURIComponent(metaUrl.slice('file://'.length));
 				return p.slice(0, p.lastIndexOf('/'));
 			}
 		} catch {
@@ -102,26 +90,24 @@ function resolveExtensionHostPath(): string | null {
 		return '';
 	})();
 
-	if (scriptArg) {
-		candidates.push(`${scriptArg}/modules/launcher/runtime/extension-host.mjs`);
-		candidates.push(`${scriptArg}/runtime/extension-host.mjs`);
+	if (scriptDir) {
+		candidates.push(`${scriptDir}/../runtime/extension-host.mjs`);
+		candidates.push(`${scriptDir}/modules/launcher/runtime/extension-host.mjs`);
+		candidates.push(`${scriptDir}/runtime/extension-host.mjs`);
 	}
-	if (cwd) {
-		candidates.push(`${cwd}/dist/modules/launcher/runtime/extension-host.mjs`);
-		candidates.push(`${cwd}/src/modules/launcher/runtime/extension-host.mjs`);
+	if (pwd) {
+		candidates.push(`${pwd}/dist/modules/launcher/runtime/extension-host.mjs`);
+		candidates.push(`${pwd}/src/modules/launcher/runtime/extension-host.mjs`);
 	}
 	if (home) {
 		candidates.push(`${home}/.gemini/antigravity/scratch/shell/dist/modules/launcher/runtime/extension-host.mjs`);
 		candidates.push(`${home}/.gemini/antigravity/scratch/shell/src/modules/launcher/runtime/extension-host.mjs`);
-		candidates.push(`${home}/.local/share/shell/modules/launcher/runtime/extension-host.mjs`);
-	}
-	if (exeDir) {
-		candidates.push(`${exeDir}/modules/launcher/runtime/extension-host.mjs`);
+		candidates.push(paths.data('shell', 'modules', 'launcher', 'runtime', 'extension-host.mjs'));
 	}
 
 	for (const p of candidates) {
 		try {
-			if (Gio.File.new_for_path(p).query_exists(null)) return p;
+			if (existsSync(p)) return p;
 		} catch {
 			// ignore
 		}
@@ -136,25 +122,29 @@ export function createExtensionRuntime(opts: {
 }): ExtensionRuntimeManager {
 	let extensions: IRExtensionManifest[] = discoverInstalledExtensions();
 	let vicinaeSettings: VicinaeSettings = loadVicinaeSettings();
-	let proc: any = null;
-	let stdinStream: any = null;
-	let stdoutReader: any = null;
-	let cancellable: any = null;
+	let workerChild: ChildProcess | null = null;
+	let writeChain: Promise<void> = Promise.resolve();
 	let readyPromise: Promise<boolean> | null = null;
 	let resolveReady: ((ok: boolean) => void) | null = null;
+	let readyTimer: ReturnType<typeof setTimeout> | null = null;
 	let nextSessionSeq = 1;
 	const activeSessions = new Map<string, { ext: IRExtensionManifest; cmd: IRCommandManifest }>();
 
 	function writeLine(payload: Record<string, unknown>): boolean {
-		if (!stdinStream) return false;
-		try {
-			const bytes = new TextEncoder().encode(`${JSON.stringify(payload)}\n`);
-			stdinStream.write_all(bytes, null);
-			stdinStream.flush(null);
-			return true;
-		} catch {
-			return false;
-		}
+		const target = workerChild;
+		if (!target) return false;
+		const line = `${JSON.stringify(payload)}\n`;
+		writeChain = writeChain.then(
+			() => {
+				if (workerChild !== target) return;
+				return target.writeStdin(line).catch(() => {});
+			},
+			() => {
+				if (workerChild !== target) return;
+				return target.writeStdin(line).catch(() => {});
+			}
+		);
+		return true;
 	}
 
 	function resolveExtIcon(ext: IRExtensionManifest, cmd?: IRCommandManifest): string | undefined {
@@ -164,13 +154,12 @@ export function createExtensionRuntime(opts: {
 			return raw;
 		}
 		if (/\.(png|jpg|jpeg|webp|svg|gif|ico)$/i.test(raw)) {
-			const Gio = getGI('Gio', '2.0');
 			const assetPath = `${ext.dirPath}/assets/${raw}`;
-			if (Gio?.File?.new_for_path(assetPath)?.query_exists(null)) {
+			if (existsSync(assetPath)) {
 				return assetPath;
 			}
 			const rootPath = `${ext.dirPath}/${raw}`;
-			if (Gio?.File?.new_for_path(rootPath)?.query_exists(null)) {
+			if (existsSync(rootPath)) {
 				return rootPath;
 			}
 		}
@@ -199,9 +188,6 @@ export function createExtensionRuntime(opts: {
 			};
 		});
 
-		const dirName = ext.dirPath.split('/').pop() ?? ext.name;
-		const providerKey = ext.author ? `@${ext.author}/${dirName}` : ext.id;
-
 		return {
 			type: 'form',
 			id: `prefs:${ext.id}`,
@@ -221,9 +207,7 @@ export function createExtensionRuntime(opts: {
 						}
 					}
 				]
-			},
-			// Stash providerKey in id so LauncherOverlay persists on submit
-			...(providerKey ? {} : {})
+			}
 		};
 	}
 
@@ -271,19 +255,12 @@ export function createExtensionRuntime(opts: {
 				return;
 			}
 			if (method === 'getApplications') {
-				const Gio = getGI('Gio', '2.0');
-				const apps: Array<{ name: string; path: string; bundleId?: string }> = [];
-				if (Gio) {
-					for (const app of Gio.AppInfo.get_all()) {
-						if (!app.should_show()) continue;
-						apps.push({
-							name: String(app.get_name() ?? ''),
-							path: String(app.get_executable() ?? ''),
-							bundleId: String(app.get_id() ?? '')
-						});
-					}
-				}
-				writeLine({ type: 'rpcReply', id, result: { applications: apps } });
+				const appEntries = apps.list().map((app) => ({
+					name: app.name,
+					path: app.executable,
+					bundleId: app.id
+				}));
+				writeLine({ type: 'rpcReply', id, result: { applications: appEntries } });
 				return;
 			}
 			if (method === 'getFrontmostApplication') {
@@ -314,6 +291,10 @@ export function createExtensionRuntime(opts: {
 	function handleWorkerMessage(msg: Record<string, unknown>) {
 		const type = String(msg.type ?? '');
 		if (type === 'ready') {
+			if (readyTimer) {
+				clearTimeout(readyTimer);
+				readyTimer = null;
+			}
 			resolveReady?.(true);
 			resolveReady = null;
 			return;
@@ -339,6 +320,10 @@ export function createExtensionRuntime(opts: {
 			opts.callbacks.onToast(msg.toast as IRToast);
 			return;
 		}
+		if (type === 'toastHide') {
+			opts.callbacks.onDismissToast?.(typeof msg.id === 'string' ? msg.id : undefined);
+			return;
+		}
 		if (type === 'hud') {
 			opts.callbacks.onHud(String(msg.title ?? ''));
 			return;
@@ -355,7 +340,10 @@ export function createExtensionRuntime(opts: {
 			const op = String(msg.op ?? '');
 			const text = String(msg.text ?? '');
 			if (op === 'copy' || op === 'paste') {
-				void copyToClipboard(text);
+				clipboard.writeText(text);
+			} else if (op === 'clear') {
+				const clip = opts.ctx.useOptional<ClipboardContract>('clipboard');
+				void clip?.wipe?.();
 			}
 			return;
 		}
@@ -407,52 +395,42 @@ export function createExtensionRuntime(opts: {
 		}
 	}
 
-	function readNextLine() {
-		if (!stdoutReader || !cancellable) return;
-		const GLib = getGI('GLib', '2.0');
-		const priority = GLib?.PRIORITY_DEFAULT ?? 0;
-		stdoutReader.read_line_async(priority, cancellable, (stream: any, res: any) => {
-			try {
-				const [lineBytes] = stream.read_line_finish(res);
-				if (lineBytes === null || lineBytes === undefined) {
-					// EOF — worker exited
-					cleanupWorker();
-					return;
+	async function pumpStdout(child: ChildProcess) {
+		try {
+			for await (const rawLine of child.stdoutLines) {
+				if (workerChild !== child) break;
+				const line = rawLine.trim();
+				if (!line) continue;
+				try {
+					const parsed = JSON.parse(line) as Record<string, unknown>;
+					handleWorkerMessage(parsed);
+				} catch {
+					// ignore non-JSON output
 				}
-				const line = new TextDecoder().decode(lineBytes).trim();
-				if (line) {
-					try {
-						const parsed = JSON.parse(line) as Record<string, unknown>;
-						handleWorkerMessage(parsed);
-					} catch {
-						// ignore non-JSON output
-					}
-				}
-				readNextLine();
-			} catch {
+			}
+		} catch {
+			// ignore stream error
+		} finally {
+			if (workerChild === child) {
 				cleanupWorker();
 			}
-		});
+		}
 	}
 
 	function cleanupWorker() {
-		if (cancellable) {
-			try {
-				cancellable.cancel();
-			} catch {
-				// ignore
-			}
-			cancellable = null;
+		if (readyTimer) {
+			clearTimeout(readyTimer);
+			readyTimer = null;
 		}
-		stdoutReader = null;
-		stdinStream = null;
-		if (proc) {
+		const child = workerChild;
+		workerChild = null;
+		if (child) {
+			void child.closeStdin().catch(() => {});
 			try {
-				proc.force_exit();
+				child.kill('SIGKILL');
 			} catch {
 				// ignore
 			}
-			proc = null;
 		}
 		resolveReady?.(false);
 		resolveReady = null;
@@ -461,12 +439,9 @@ export function createExtensionRuntime(opts: {
 	}
 
 	async function ensureWorker(): Promise<boolean> {
-		if (proc && readyPromise) return readyPromise;
-		const Gio = getGI('Gio', '2.0');
-		const GLib = getGI('GLib', '2.0');
-		if (!Gio || !GLib) return false;
+		if (workerChild && readyPromise) return readyPromise;
 
-		const nodeBin = findProgramInPathSync('node');
+		const nodeBin = which('node');
 		const hostPath = resolveExtensionHostPath();
 		if (!nodeBin || !hostPath) {
 			opts.callbacks.onToast({
@@ -481,27 +456,23 @@ export function createExtensionRuntime(opts: {
 		}
 
 		try {
-			const launcher = new Gio.SubprocessLauncher({
-				flags: Gio.SubprocessFlags.STDIN_PIPE | Gio.SubprocessFlags.STDOUT_PIPE
+			const child = spawn([nodeBin, hostPath], {
+				stdout: 'pipe',
+				stderr: 'ignore'
 			});
-			// Strip shell's LD_PRELOAD so Node starts cleanly
-			launcher.unsetenv('LD_PRELOAD');
-			proc = launcher.spawnv([nodeBin, hostPath]);
-			stdinStream = proc.get_stdin_pipe();
-			stdoutReader = new Gio.DataInputStream({ base_stream: proc.get_stdout_pipe() });
-			cancellable = new Gio.Cancellable();
+			workerChild = child;
 
 			readyPromise = new Promise<boolean>((resolve) => {
 				resolveReady = resolve;
-				setTimeout(() => {
+				readyTimer = setTimeout(() => {
+					readyTimer = null;
 					if (resolveReady) {
-						resolveReady(false);
-						resolveReady = null;
+						cleanupWorker();
 					}
 				}, 4000);
 			});
 
-			readNextLine();
+			void pumpStdout(child);
 			return readyPromise;
 		} catch {
 			cleanupWorker();

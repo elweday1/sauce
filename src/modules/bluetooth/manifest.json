@@ -1,0 +1,23 @@
+{
+  "id": "bluetooth",
+  "meta": {
+    "label": "Bluetooth",
+    "icon": "bluetooth",
+    "description": "Bluetooth adapter, device connections, battery levels & live Agent1 pairing",
+    "defaultSpan": 4,
+    "defaultSection": "end"
+  },
+  "provides": "bluetooth",
+  "priority": 50,
+  "optional": {
+    "dbus": [
+      {
+        "id": "daemon.bluez",
+        "name": "BlueZ",
+        "bus": "system",
+        "service": "org.bluez",
+        "purpose": "Bluetooth device discovery and audio/HID pairing"
+      }
+    ]
+  }
+}

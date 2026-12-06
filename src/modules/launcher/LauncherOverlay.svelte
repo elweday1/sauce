@@ -15,15 +15,11 @@
 	 */
 	import { untrack } from 'svelte';
 	import type { InputModeContract } from './deps.types.ts';
-	import {
-		announce,
-		blurTarget,
-		copyToClipboard,
-		focusTrap,
-		getGI,
-		scaleDuration,
-		setup
-	} from '#gtk';
+	import { clipboard, monitors, scheduleIdle } from '#sys/desktop';
+	import { announce, focusTrap } from '#ui/a11y';
+	import { isReducedMotion, scaleDuration } from '#ui/motion';
+	import { setup } from '#ui/surface';
+	import { blurTarget } from '#ui/theme';
 	import type { ModuleContext } from '#host';
 	import { createModalTransition, MatIcon } from '#ui';
 	import { resolveIRColor } from './icons.ts';
@@ -97,9 +93,18 @@
 		const off2 = c.on('host:config-applied', () => {
 			settingsRev++;
 		});
+		const off3 = c.on('launcher:clear-search', () => {
+			if (activeFrame) {
+				viewSearchText = '';
+			} else {
+				query = '';
+			}
+			syncSearchEntry('');
+		});
 		return () => {
 			off1();
 			off2();
+			off3();
 		};
 	});
 
@@ -145,10 +150,7 @@
 			Number.isFinite(cfgW) && cfgW >= 400 ? Math.round(cfgW) : (vicinaeCfg?.launcher_window.width ?? 770);
 		let monWidth = 1920;
 		try {
-			const Gdk = getGI('Gdk', '4.0');
-			const targetMon =
-				monitor ?? Gdk?.Display?.get_default?.()?.get_monitors?.()?.get_item?.(0);
-			const geom = targetMon?.get_geometry?.();
+			const geom = monitor?.get_geometry?.() ?? monitor?.geometry ?? monitors.primary?.geometry;
 			if (geom && Number(geom.width) > 0) {
 				monWidth = Number(geom.width);
 			}
@@ -190,7 +192,6 @@
 	let syncingEntryText = false;
 	let lastFrameId = 'root';
 	let lastNotifiedSelectionKey = '';
-	const resultRowWidgets = new Map<number, any>();
 
 	function syncSearchEntry(nextText: string) {
 		if (!searchWidget || typeof searchWidget.set_text !== 'function') return;
@@ -379,7 +380,7 @@
 					icon: 'CopyClipboard',
 					shortcut: { modifiers: ['ctrl'], key: 'c' },
 					onAction: () => {
-						void copyToClipboard(selectedRootItem.copyValue ?? selectedRootItem.title);
+						clipboard.writeText(selectedRootItem.copyValue ?? selectedRootItem.title);
 						controller?.showHud('Copied to Clipboard');
 					}
 				});
@@ -465,6 +466,10 @@
 				queueMicrotask(() => searchWidget?.grab_focus?.());
 			} else {
 				queryGen++;
+				if (throttleTimer) {
+					clearTimeout(throttleTimer);
+					throttleTimer = null;
+				}
 				actionPanelOpen = false;
 				dropdownOpen = false;
 				pendingArgsItem = null;
@@ -478,7 +483,13 @@
 	});
 
 	$effect(() => {
-		return () => modalTransition.dispose();
+		return () => {
+			if (throttleTimer) {
+				clearTimeout(throttleTimer);
+				throttleTimer = null;
+			}
+			modalTransition.dispose();
+		};
 	});
 
 	// Reset state ONLY when the active frame ID actually changes — NEVER on extension re-renders!
@@ -487,6 +498,10 @@
 		if (frameId === lastFrameId) return;
 		lastFrameId = frameId;
 		untrack(() => {
+			if (throttleTimer) {
+				clearTimeout(throttleTimer);
+				throttleTimer = null;
+			}
 			selectedIndex = 0;
 			actionPanelOpen = false;
 			dropdownOpen = false;
@@ -518,7 +533,21 @@
 			results = [];
 			return;
 		}
-		void runRootSearch(query);
+		const currentQuery = query;
+		// When opening directly in expanded (non-compact) mode with an empty query, yield 1 idle tick
+		// so the modal entrance glide paints Frame 1 smoothly before running the full provider query.
+		if (!entered && currentQuery.trim().length === 0 && !isReducedMotion()) {
+			let cancelled = false;
+			const cancelIdle = scheduleIdle(() => {
+				if (cancelled || !isOpen || activeFrame || isCompacted) return;
+				void runRootSearch(currentQuery);
+			});
+			return () => {
+				cancelled = true;
+				cancelIdle();
+			};
+		}
+		void runRootSearch(currentQuery);
 	});
 
 	// Notify extension host of selection changes ONLY when the selected item ID actually changes
@@ -726,23 +755,18 @@
 		return `${Math.floor(diffSec / 86400)}d`;
 	}
 
-	function matchActionShortcut(
-		action: IRAction,
-		keyval: number,
-		state: number,
-		Gdk: any
-	): boolean {
+	interface LauncherKeyEvent {
+		readonly key: string;
+		readonly ctrlKey: boolean;
+		readonly shiftKey: boolean;
+		readonly altKey: boolean;
+		readonly metaKey: boolean;
+		preventDefault(): void;
+	}
+
+	function matchActionShortcut(action: IRAction, e: LauncherKeyEvent): boolean {
 		const sc = action.shortcut;
 		if (!sc || !sc.key) return false;
-		const ctrlMask = Gdk.ModifierType?.CONTROL_MASK ?? 4;
-		const shiftMask = Gdk.ModifierType?.SHIFT_MASK ?? 1;
-		const altMask = Gdk.ModifierType?.ALT_MASK ?? 8;
-		const superMask = Gdk.ModifierType?.SUPER_MASK ?? 64;
-
-		const hasCtrl = (state & ctrlMask) !== 0;
-		const hasShift = (state & shiftMask) !== 0;
-		const hasAlt = (state & altMask) !== 0;
-		const hasSuper = (state & superMask) !== 0;
 
 		const mods = sc.modifiers ?? [];
 		const wantCtrl = mods.includes('ctrl') || mods.includes('cmd');
@@ -750,18 +774,25 @@
 		const wantAlt = mods.includes('alt') || mods.includes('opt');
 		const wantSuper = mods.includes('super');
 
-		if (hasCtrl !== wantCtrl || hasShift !== wantShift || hasAlt !== wantAlt || hasSuper !== wantSuper) {
+		if (
+			e.ctrlKey !== wantCtrl ||
+			e.shiftKey !== wantShift ||
+			e.altKey !== wantAlt ||
+			e.metaKey !== wantSuper
+		) {
 			return false;
 		}
 		if (!wantCtrl && !wantAlt && !wantSuper) return false;
 
-		const keyName = String(Gdk.keyval_name?.(keyval) ?? '').toLowerCase();
+		const key = e.key;
 		const target = sc.key.toLowerCase();
-		if (target === 'return' || target === 'enter') return keyName === 'return' || keyName === 'kp_enter';
-		if (target === 'arrowup') return keyName === 'up';
-		if (target === 'arrowdown') return keyName === 'down';
-		if (target === '.') return keyName === 'period';
-		return keyName === target;
+		if (target === 'return' || target === 'enter') return key === 'Enter';
+		if (target === 'arrowup' || target === 'up') return key === 'ArrowUp';
+		if (target === 'arrowdown' || target === 'down') return key === 'ArrowDown';
+		if (target === 'arrowleft' || target === 'left') return key === 'ArrowLeft';
+		if (target === 'arrowright' || target === 'right') return key === 'ArrowRight';
+		if (target === 'period' || target === '.') return key === '.';
+		return key.toLowerCase() === target;
 	}
 
 	function handleDropdownSelect(val: string) {
@@ -777,17 +808,18 @@
 		}
 	}
 
-	function handleKeyDown(info: { keyval: number; state: number }) {
-		const Gdk = getGI('Gdk', '4.0');
-		if (!Gdk || !isOpen) return false;
+	function handleKeyDown(e: LauncherKeyEvent) {
+		if (!isOpen) return false;
 
 		if (activeAlert) {
-			if (info.keyval === Gdk.KEY_Escape) {
+			if (e.key === 'Escape') {
 				controller?.resolveAlert(false);
+				e.preventDefault();
 				return true;
 			}
-			if (info.keyval === Gdk.KEY_Return || info.keyval === Gdk.KEY_KP_Enter) {
+			if (e.key === 'Enter') {
 				controller?.resolveAlert(true);
+				e.preventDefault();
 				return true;
 			}
 			return false;
@@ -795,12 +827,19 @@
 
 		if (actionPanelOpen) return false;
 
-		const ctrlMask = Gdk.ModifierType?.CONTROL_MASK ?? 4;
-		const isCtrl = (info.state & ctrlMask) !== 0;
+		const isCtrl = e.ctrlKey;
+		const lowerKey = e.key.toLowerCase();
 
-		if (info.keyval === Gdk.KEY_Escape) {
+		if (e.key === 'Escape') {
+			if (dropdownOpen) {
+				dropdownOpen = false;
+				queueMicrotask(() => searchWidget?.grab_focus?.());
+				e.preventDefault();
+				return true;
+			}
 			if (pendingArgsItem) {
 				pendingArgsItem = null;
+				e.preventDefault();
 				return true;
 			}
 			if (activeFrame) {
@@ -811,15 +850,17 @@
 				} else {
 					controller?.popFrame();
 				}
+				e.preventDefault();
 				return true;
 			}
 			closeLauncher();
+			e.preventDefault();
 			return true;
 		}
 
 		// Backspace on empty search inside a pushed view pops back (Vicinae behavior)
 		if (
-			info.keyval === Gdk.KEY_BackSpace &&
+			e.key === 'Backspace' &&
 			activeFrame &&
 			viewSearchText.length === 0 &&
 			activeView?.type !== 'form'
@@ -829,33 +870,37 @@
 			} else {
 				controller?.popFrame();
 			}
+			e.preventDefault();
 			return true;
 		}
 
-		if (isCtrl && (info.keyval === Gdk.KEY_k || info.keyval === Gdk.KEY_K)) {
+		if (isCtrl && lowerKey === 'k') {
 			if (currentActionPanel && flatActions.length > 0) {
 				dropdownOpen = false;
 				actionPanelOpen = !actionPanelOpen;
 			}
+			e.preventDefault();
 			return true;
 		}
 
 		// Match custom IRAction.shortcut bindings directly (e.g. Ctrl+C, Ctrl+Shift+C, Ctrl+X, Ctrl+R)
 		if (flatActions.length > 0 && controller) {
 			for (const act of flatActions) {
-				if (matchActionShortcut(act, info.keyval, info.state, Gdk)) {
+				if (matchActionShortcut(act, e)) {
 					void controller.executeAction(act, {
 						formValues,
 						sessionId: activeFrame?.sessionId
 					});
+					e.preventDefault();
 					return true;
 				}
 			}
 		}
 
-		if (isCtrl && (info.keyval === Gdk.KEY_Return || info.keyval === Gdk.KEY_KP_Enter)) {
+		if (isCtrl && e.key === 'Enter') {
 			if (activeView?.type === 'form') {
 				void triggerPrimaryAction();
+				e.preventDefault();
 				return true;
 			}
 			if (flatActions[1] && controller) {
@@ -863,6 +908,7 @@
 					formValues,
 					sessionId: activeFrame?.sessionId
 				});
+				e.preventDefault();
 				return true;
 			}
 		}
@@ -870,52 +916,51 @@
 		// Pressing Down in compact mode expands root search (Favorites + Suggestions)
 		if (
 			isCompacted &&
-			(info.keyval === Gdk.KEY_Down || (isCtrl && (info.keyval === Gdk.KEY_n || info.keyval === Gdk.KEY_N)))
+			(e.key === 'ArrowDown' || (isCtrl && lowerKey === 'n'))
 		) {
 			expandedFromCompact = true;
+			e.preventDefault();
 			return true;
 		}
 
 		if (activeView?.type === 'grid') {
 			const cols = activeView.columns ?? 5;
-			if (info.keyval === Gdk.KEY_Right) {
+			if (e.key === 'ArrowRight') {
 				moveSelection(1);
+				e.preventDefault();
 				return true;
 			}
-			if (info.keyval === Gdk.KEY_Left) {
+			if (e.key === 'ArrowLeft') {
 				moveSelection(-1);
+				e.preventDefault();
 				return true;
 			}
-			if (info.keyval === Gdk.KEY_Down) {
+			if (e.key === 'ArrowDown') {
 				moveSelection(cols);
+				e.preventDefault();
 				return true;
 			}
-			if (info.keyval === Gdk.KEY_Up) {
+			if (e.key === 'ArrowUp') {
 				moveSelection(-cols);
+				e.preventDefault();
 				return true;
 			}
 		} else if (activeView?.type !== 'form' && activeView?.type !== 'detail') {
-			if (
-				info.keyval === Gdk.KEY_Down ||
-				(isCtrl && (info.keyval === Gdk.KEY_n || info.keyval === Gdk.KEY_N))
-			) {
+			if (e.key === 'ArrowDown' || (isCtrl && lowerKey === 'n')) {
 				moveSelection(1);
+				e.preventDefault();
 				return true;
 			}
-			if (
-				info.keyval === Gdk.KEY_Up ||
-				(isCtrl && (info.keyval === Gdk.KEY_p || info.keyval === Gdk.KEY_P))
-			) {
+			if (e.key === 'ArrowUp' || (isCtrl && lowerKey === 'p')) {
 				moveSelection(-1);
+				e.preventDefault();
 				return true;
 			}
 		}
 
-		if (
-			(info.keyval === Gdk.KEY_Return || info.keyval === Gdk.KEY_KP_Enter) &&
-			activeView?.type !== 'form'
-		) {
+		if (e.key === 'Enter' && activeView?.type !== 'form') {
 			void triggerPrimaryAction();
+			e.preventDefault();
 			return true;
 		}
 
@@ -1037,6 +1082,7 @@
 					<button
 						class="lnch-icon-btn"
 						tooltip="Back"
+						aria-label="Back"
 						valign="center"
 						halign="center"
 						width-request={28}
@@ -1056,6 +1102,7 @@
 				{#if showSearchBar}
 					<entry
 						class="lnch-input"
+						aria-label={searchPlaceholder}
 						{@attach setup((w) => {
 							searchWidget = w;
 							syncSearchEntry(activeFrame ? viewSearchText : query);
@@ -1090,6 +1137,8 @@
 						class="lnch-dd-trigger"
 						class:active={dropdownOpen}
 						tooltip={searchBarAccessory.tooltip}
+						aria-label={searchBarAccessory.tooltip ?? activeDdOpt?.title ?? 'Filter'}
+						aria-expanded={dropdownOpen}
 						valign="center"
 						height-request={28}
 						onclick={() => {
@@ -1189,11 +1238,8 @@
 											<button
 												class="lnch-result-btn"
 												class:selected={flatIdx === selectedIndex}
+												aria-label={item.title}
 												hexpand={true}
-												{@attach setup((w) => {
-													resultRowWidgets.set(flatIdx, w);
-													return () => resultRowWidgets.delete(flatIdx);
-												})}
 												onclick={() => {
 													selectedIndex = flatIdx;
 													void activateRootItem(item);
@@ -1322,6 +1368,7 @@
 												<button
 													class="lnch-result-btn"
 													class:selected={flatIdx === selectedIndex}
+													aria-label={item.title}
 													hexpand={true}
 													onclick={() => {
 														selectedIndex = flatIdx;
@@ -1519,7 +1566,7 @@
 							/>
 							<label
 								class="lnch-footer-status"
-								label={activeFrame ? activeFrame.title : 'Vicinae'}
+								label={activeFrame ? activeFrame.title : 'Launcher'}
 								ellipsize="end"
 							/>
 						</box>

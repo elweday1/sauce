@@ -1,20 +1,28 @@
 <script lang="ts">
-	import type { InputModeContract } from './deps.types.ts';
-	import type { PortalContract } from './deps.types.ts';
-	import { animatePopover, announce, desktopStyle, setup } from '#gtk';
+	import type { InputModeContract, PortalContract } from './deps.types.ts';
+	import { announce } from '#ui/a11y';
+	import { animatePopover } from '#ui/motion';
+	import { setup } from '#ui/surface';
 	import type { ModuleContext } from '#host';
 	import {
 		ContextMenu,
 		contextMenuTrigger,
+		getA11yStore,
 		MatIcon,
 		type ContextMenuApi,
 		type ContextMenuItem
 	} from '#ui';
-	import { getA11yContext, type A11yModuleConfig } from './index.ts';
+	import {
+		applyA11yPatch,
+		getA11yContext,
+		getActiveA11yFeatures,
+		type A11yModuleConfig
+	} from './index.ts';
 	import A11yPanel from './A11yPanel.svelte';
 
 	let {
 		ctx,
+		config,
 		active = false,
 		onOpenPanel,
 		onTogglePanel,
@@ -22,6 +30,7 @@
 		inputMode: inputModeProp
 	}: {
 		ctx?: ModuleContext<A11yModuleConfig> | null;
+		config?: A11yModuleConfig;
 		active?: boolean;
 		onOpenPanel?: () => void;
 		onTogglePanel?: () => void;
@@ -33,21 +42,60 @@
 	const portal = $derived(portalProp ?? resolvedCtx?.useOptional<PortalContract>('portal') ?? null);
 	const inputMode = $derived(inputModeProp ?? resolvedCtx?.useOptional<InputModeContract>('input-mode') ?? null);
 	const delegateOpen = $derived(onTogglePanel ?? onOpenPanel);
-
-	const highContrast = $derived(Boolean(portal?.highContrast || desktopStyle.highContrast));
-	const reducedMotion = $derived(Boolean(portal?.reducedMotion));
-	const reducedTransparency = $derived(
-		Boolean(portal?.reducedTransparency || desktopStyle.prefersReducedTransparency)
+	const showWhenDefault = $derived(
+		(config?.showPillWhenDefault ?? resolvedCtx?.config?.showPillWhenDefault) !== false
 	);
-	const scaledText = $derived(Boolean(portal && Math.abs(portal.textScale - 1.0) > 0.01));
-	const hasActiveAssist = $derived(
-		highContrast || reducedMotion || reducedTransparency || scaledText || desktopStyle.screenReaderEnabled
+
+	const a11yStore = (() => {
+		try {
+			return getA11yStore();
+		} catch {
+			return null;
+		}
+	})();
+
+	const summary = $derived(
+		getActiveA11yFeatures({
+			portal,
+			inputMode,
+			store: a11yStore?.current ?? null
+		})
+	);
+	const highContrast = $derived(summary.highContrast);
+	const reducedMotion = $derived(summary.reducedMotion);
+	const reducedTransparency = $derived(summary.reducedTransparency);
+	const diffNoColor = $derived(summary.diffNoColor);
+	const hasActiveAssist = $derived(summary.hasAny);
+	const hasVisualOverrides = $derived(
+		highContrast ||
+			reducedMotion ||
+			reducedTransparency ||
+			diffNoColor ||
+			Math.abs(summary.textScale - 1.0) > 0.01 ||
+			Math.abs(summary.animationSpeed - 1.0) > 0.01
 	);
 
 	let ctxMenu: ContextMenuApi | null = null;
 	let pillWidget: any = null;
 	let popoverWidget: any = null;
 	let popoverOpen = $state(false);
+
+	async function toggleSetting(
+		patch: Parameters<typeof applyA11yPatch>[0],
+		announcement: string
+	): Promise<void> {
+		const updated = await applyA11yPatch(patch, resolvedCtx, portal);
+		if (!updated && portal) {
+			if (patch.highContrast !== undefined) await portal.setHighContrast?.(patch.highContrast);
+			if (patch.reduceMotion !== undefined) await portal.setReducedMotion?.(patch.reduceMotion);
+			if (patch.reduceTransparency !== undefined) {
+				await portal.setReducedTransparency?.(patch.reduceTransparency);
+			}
+			if (patch.textScale !== undefined) await portal.setTextScale?.(patch.textScale);
+			resolvedCtx?.emit('a11y:changed', patch);
+		}
+		announce(pillWidget, announcement, 'medium');
+	}
 
 	const ctxItems = $derived<ContextMenuItem[]>([
 		{ id: 'hdr', label: 'Accessibility Quick Toggles', section: true },
@@ -58,9 +106,7 @@
 			checked: highContrast,
 			action: () => {
 				const next = !highContrast;
-				void portal?.setHighContrast?.(next);
-				resolvedCtx?.emit('a11y:changed', { highContrast: next });
-				announce(pillWidget, `High contrast ${next ? 'enabled' : 'disabled'}`, 'medium');
+				void toggleSetting({ highContrast: next }, `High contrast ${next ? 'enabled' : 'disabled'}`);
 			}
 		},
 		{
@@ -70,9 +116,10 @@
 			checked: reducedMotion,
 			action: () => {
 				const next = !reducedMotion;
-				void portal?.setReducedMotion?.(next);
-				resolvedCtx?.emit('a11y:changed', { reduceMotion: next });
-				announce(pillWidget, `Reduce motion ${next ? 'enabled' : 'disabled'}`, 'medium');
+				void toggleSetting(
+					{ reduceMotion: next, animationSpeed: next ? 0 : 1.0 },
+					`Reduce motion ${next ? 'enabled' : 'disabled'}`
+				);
 			}
 		},
 		{
@@ -82,20 +129,70 @@
 			checked: reducedTransparency,
 			action: () => {
 				const next = !reducedTransparency;
-				void portal?.setReducedTransparency?.(next);
-				resolvedCtx?.emit('a11y:changed', { reduceTransparency: next });
-				announce(pillWidget, `Reduce transparency ${next ? 'enabled' : 'disabled'}`, 'medium');
+				void toggleSetting(
+					{ reduceTransparency: next },
+					`Reduce transparency ${next ? 'enabled' : 'disabled'}`
+				);
+			}
+		},
+		{
+			id: 'dnc',
+			label: 'Differentiate Without Color',
+			icon: 'shapes',
+			checked: diffNoColor,
+			action: () => {
+				const next = !diffNoColor;
+				void toggleSetting(
+					{ diffNoColor: next },
+					`Differentiate without color ${next ? 'enabled' : 'disabled'}`
+				);
 			}
 		},
 		...(inputMode?.oskAvailable
 			? [
-					{ id: 'sep', label: '', separator: true },
+					{ id: 'sep-osk', label: '', separator: true },
 					{
 						id: 'osk',
 						label: inputMode.oskVisible ? 'Hide On-Screen Keyboard' : 'Show On-Screen Keyboard',
 						icon: 'keyboard',
 						checked: inputMode.oskVisible,
-						action: () => void inputMode.toggleOsk?.()
+						action: () => {
+							const willShow = !inputMode.oskVisible;
+							void Promise.resolve(inputMode.toggleOsk?.())
+								.then(() => {
+									announce(
+										pillWidget,
+										`On-screen keyboard ${willShow ? 'shown' : 'hidden'}`,
+										'medium'
+									);
+								})
+								.catch(() => {
+									announce(pillWidget, 'Could not toggle on-screen keyboard', 'high');
+								});
+						}
+					}
+				]
+			: []),
+		...(hasVisualOverrides
+			? [
+					{ id: 'sep-reset', label: '', separator: true },
+					{
+						id: 'reset',
+						label: 'Reset Visual Settings',
+						icon: 'restart_alt',
+						action: () => {
+							void toggleSetting(
+								{
+									highContrast: false,
+									reduceTransparency: false,
+									reduceMotion: false,
+									diffNoColor: false,
+									textScale: 1.0,
+									animationSpeed: 1.0
+								},
+								'Accessibility visual settings reset to defaults'
+							);
+						}
 					}
 				]
 			: [])
@@ -128,45 +225,50 @@
 	});
 </script>
 
-<button
-	{@attach attachPill}
-	class="shell-pill icon-only a11y-pill"
-	class:active={hasActiveAssist || active || popoverOpen}
-	valign="center"
-	focusable
-	aria-label={`Accessibility quick settings${hasActiveAssist ? ', custom assistive options active' : ''}`}
-	aria-expanded={active || popoverOpen}
-	aria-haspopup={true}
-	tooltip="Accessibility settings (Right-click or long-press: Quick Toggles)"
-	onclick={handleClick}
-	{@attach contextMenuTrigger(() => ctxMenu)}
->
-	<ContextMenu items={ctxItems} label="Accessibility quick toggles" onbind={(api) => (ctxMenu = api)} />
+{#if hasActiveAssist || active || popoverOpen || showWhenDefault}
+	<button
+		{@attach attachPill}
+		class="shell-pill icon-only a11y-pill"
+		class:active={hasActiveAssist || active || popoverOpen}
+		valign="center"
+		focusable
+		aria-label={hasActiveAssist
+			? `Accessibility quick settings, active: ${summary.tags.join(', ')}`
+			: 'Accessibility quick settings'}
+		aria-expanded={active || popoverOpen}
+		aria-haspopup={true}
+		tooltip={hasActiveAssist
+			? `Accessibility: ${summary.tags.join(' · ')} (Click: Controls · Right-click: Quick Toggles)`
+			: 'Accessibility settings (Click: Controls · Right-click or long-press: Quick Toggles)'}
+		onclick={handleClick}
+		{@attach contextMenuTrigger(() => ctxMenu)}
+	>
+		<ContextMenu items={ctxItems} label="Accessibility quick toggles" onbind={(api) => (ctxMenu = api)} />
 
-	{#if popoverOpen}
-		<popover
-			{@attach animatePopover()}
-			{@attach attachPopover}
-			autohide={true}
-			class="shell-popover"
-			position="bottom"
-			has-arrow={false}
-			onclosed={() => (popoverOpen = false)}
-		>
-			<A11yPanel
-				presentation="popover"
-				ctx={resolvedCtx ?? undefined}
-				{portal}
-				{inputMode}
-			/>
-		</popover>
-	{/if}
+		{#if popoverOpen}
+			<popover
+				{@attach animatePopover()}
+				{@attach attachPopover}
+				autohide={true}
+				class="shell-popover"
+				position="bottom"
+				has-arrow={false}
+				onclosed={() => (popoverOpen = false)}
+			>
+				<A11yPanel
+					presentation="popover"
+					ctx={resolvedCtx ?? undefined}
+					{portal}
+					{inputMode}
+				/>
+			</popover>
+		{/if}
 
-	<box spacing={3} valign="center" halign="center">
 		<MatIcon
 			name="accessibility_new"
 			size={16}
+			filled={hasActiveAssist}
 			class={hasActiveAssist ? 'shell-primary-icon' : ''}
 		/>
-	</box>
-</button>
+	</button>
+{/if}

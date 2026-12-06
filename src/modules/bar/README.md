@@ -43,6 +43,7 @@ Configured under `modules.bar.options` in `~/.config/shell/settings.json` (Setti
 
 ## Files
 
+- `BarSectionsPane.svelte`
 - `BarSurface.svelte`
 - `SharedPopoverHost.svelte`
 - `bar-popouts.svelte.ts`

@@ -40,6 +40,7 @@ export function recordWindowFocus(id: number | string | null | undefined): void 
 	const key = String(id);
 	const cur = mruRankById.get(key);
 	if (cur !== undefined && cur === mruCounter) return;
+	mruRankById.delete(key);
 	mruRankById.set(key, ++mruCounter);
 	if (mruRankById.size > 256) {
 		const oldest = mruRankById.keys().next().value;
@@ -127,7 +128,7 @@ export function stepWindowSwitcher(delta: number): WindowSwitcherState {
 		const startIdx = delta >= 0 ? (count > 1 ? 1 : 0) : Math.max(0, count - 1);
 		return openWindowSwitcher(startIdx, { commitOnRelease: true });
 	}
-	const nextIdx = count > 0 ? (state.selectedIndex + delta + count) % count : 0;
+	const nextIdx = count > 0 ? (((state.selectedIndex + delta) % count) + count) % count : 0;
 	state = { ...state, selectedIndex: nextIdx };
 	notify();
 	return { ...state };
@@ -159,8 +160,11 @@ export const windowSwitcherModule: ModuleBehavior<WindowSwitcherModuleConfig> = 
 		ctx.provide<WindowThumbsContract>('window-thumbs', windowThumbsService);
 		const offOpen = ctx.on('window-switcher:open', (payload) => {
 			const idx =
-				payload && typeof payload === 'object' && typeof payload.initialIndex === 'number'
-					? payload.initialIndex
+				payload &&
+				typeof payload === 'object' &&
+				'initialIndex' in payload &&
+				typeof (payload as { initialIndex?: unknown }).initialIndex === 'number'
+					? (payload as { initialIndex: number }).initialIndex
 					: undefined;
 			openWindowSwitcher(idx);
 		});

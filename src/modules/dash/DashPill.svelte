@@ -7,7 +7,7 @@
 	 * - Adapts cleanly to vertical bars (`orientation === 'vertical'`).
 	 * - Right-click & touch `longPress` open a lazy `ContextMenu`.
 	 */
-	import { copyToClipboard, getGI, setup } from '#gtk';
+	import { clipboard } from '#sys/desktop';
 	import type { ModuleContext } from '#host';
 	import type { CalendarContract } from './deps.types.ts';
 	import {
@@ -45,9 +45,7 @@
 	// Minute-aligned clock update (or 1s ONLY when `showSeconds` is explicitly enabled)
 	$effect(() => {
 		const showSec = cfg.showSeconds;
-		const GLib = getGI('GLib', '2.0');
-		let handle: number | ReturnType<typeof setTimeout> | null = null;
-		let isGlib = false;
+		let handle: ReturnType<typeof setTimeout> | null = null;
 		let disposed = false;
 
 		const scheduleNext = () => {
@@ -58,20 +56,10 @@
 				? Math.max(250, 1000 - current.getMilliseconds())
 				: Math.max(500, (60 - current.getSeconds()) * 1000 - current.getMilliseconds() + 50);
 
-			if (GLib?.timeout_add) {
-				isGlib = true;
-				handle = GLib.timeout_add(GLib.PRIORITY_DEFAULT_IDLE ?? 200, delayMs, () => {
-					handle = null;
-					scheduleNext();
-					return GLib.SOURCE_REMOVE ?? false;
-				});
-			} else {
-				isGlib = false;
-				handle = setTimeout(() => {
-					handle = null;
-					scheduleNext();
-				}, delayMs);
-			}
+			handle = setTimeout(() => {
+				handle = null;
+				scheduleNext();
+			}, delayMs);
 		};
 
 		scheduleNext();
@@ -79,12 +67,8 @@
 		return () => {
 			disposed = true;
 			if (handle !== null) {
-				try {
-					if (isGlib) GLib?.source_remove?.(handle as number);
-					else clearTimeout(handle as ReturnType<typeof setTimeout>);
-				} catch {
-					// ignore
-				}
+				clearTimeout(handle);
+				handle = null;
 			}
 		};
 	});
@@ -136,11 +120,24 @@
 	}
 
 	const ctxItems = $derived<ContextMenuItem[]>([
+		...(dashTools.primaryActivity
+			? [
+					{
+						id: 'stop-activity',
+						label: `Stop ${dashTools.primaryActivity.data.text}`,
+						icon: 'stop_circle',
+						action: () => {
+							if (dashTools.primaryActivity) dashTools.stopActivity(dashTools.primaryActivity);
+						}
+					},
+					{ id: 'sep-act', label: '', separator: true }
+				]
+			: []),
 		{
 			id: 'copy-dt',
 			label: 'Copy Time & Date',
 			icon: 'content_copy',
-			action: () => copyToClipboard(`${timeStr} — ${fullDateStr}`)
+			action: () => clipboard.writeText(`${timeStr} — ${fullDateStr}`)
 		},
 		{ id: 'sep1', label: '', separator: true },
 		{
@@ -217,11 +214,9 @@
 		}
 	]);
 
-	const attachNone = setup(() => {});
 </script>
 
 <button
-	{@attach attachNone}
 	{@attach contextMenuTrigger(() => ctxMenu)}
 	class="shell-pill dash-pill"
 	class:active
@@ -246,7 +241,23 @@
 			<label class="shell-num">{timeStr}</label>
 			<label class="shell-dot-sep">•</label>
 			<label class="shell-num">{dateStr}</label>
-			{#if dashTools.barBadgeText}
+			{#if dashTools.primaryActivity}
+				{@const act = dashTools.primaryActivity}
+				<box
+					class={`dash-pill-badge activity tone-${act.data.tone ?? 'accent'}`}
+					class:pulse={Boolean(act.data.pulse)}
+					spacing={4}
+					valign="center"
+				>
+					{#if act.data.icon}
+						<MatIcon name={act.data.icon} size={12} />
+					{/if}
+					<label ellipsize="end" max-width-chars={16}>{act.data.text}</label>
+					{#if act.data.subtext}
+						<label class="shell-num dash-activity-sub">{act.data.subtext}</label>
+					{/if}
+				</box>
+			{:else if dashTools.barBadgeText}
 				<label class="dash-pill-badge shell-num">{dashTools.barBadgeText}</label>
 			{:else if imminentMeeting}
 				<box class="dash-pill-badge meeting" spacing={4} valign="center">

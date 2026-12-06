@@ -1,7 +1,5 @@
 /** Local self-contained capability interfaces consumed by `applets/bg-apps` (zero cross-module or host domain coupling). */
 
-
-
 // Capability: portal
 
 export type PortalColorScheme = 'default' | 'prefer-dark' | 'prefer-light';

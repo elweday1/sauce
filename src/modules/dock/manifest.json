@@ -1,5 +1,6 @@
 {
   "id": "dock",
+  "kind": "ui-host",
   "meta": {
     "label": "App Dock",
     "icon": "dock_to_bottom",

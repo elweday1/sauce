@@ -9,5 +9,9 @@
 }
 
 .audio-input-empty {
-	padding: 16px 12px;
+	padding: 18px 14px;
+}
+
+.audio-input-recorder-item {
+	padding-bottom: 4px;
 }

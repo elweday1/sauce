@@ -1,12 +1,13 @@
 /**
- * Hardened Native Wayland Clipboard History Provider (`src/providers/clipboard/native.svelte.ts`).
+ * Hardened Native Wayland Clipboard History Provider (`src/modules/clipboard-daemon/index.svelte.ts`).
  *
  * Security & architecture:
- * - Primary backend: persistent native `dist/native/shell-clipboard` (`ext-data-control-v1`)
+ * - Primary backend: persistent native `dist/native/clipboard` (`ext-data-control-v1`)
  *   with built-in `x-kde-passwordManagerHint` privacy filtering (password managers never stored)
- *   and `0700`/`0600` PNG storage in `$XDG_RUNTIME_DIR/shell/clip/`.
- * - Fallback backend (`cliphist` when `shell-clipboard` is unavailable): uses `execWithStdin`
- *   and direct `argv` arrays exclusively — ZERO `bash -lc`, 100% immune to command injection!
+ *   and `0700`/`0600` image storage in `$XDG_RUNTIME_DIR/shell/clip/`.
+ * - Fallback backend (`cliphist` when `dist/native/clipboard` is unavailable or unsupported by the
+ *   compositor): uses `execWithStdin` / `execBinaryWithStdin` and direct `argv` arrays exclusively —
+ *   ZERO `bash -lc`, 100% immune to command injection.
  * - Persistent pinned entries backed by async `JsonStore` (`~/.local/state/shell/clipboard-pins.json`),
  *   initialized lazily in `start()` and cleanly flushed/destroyed in `stop()`.
  * - ZERO import-time or constructor side effects.
@@ -18,22 +19,22 @@ import type {
 	ClipboardEntryKind
 } from './types.ts';
 import type { SessionContract } from './deps.types.ts';
-import {
-	copyToClipboard,
-	execAsync,
-	getGI,
-	getStateDir,
-	JsonStore
-} from '#gtk';
+import { clipboard } from '#sys/desktop';
+import { readBytes, remove, writeBytes } from '#sys/fs';
+import { exec, spawn, type ChildProcess } from '#sys/process';
+import { getStateDir, JsonStore } from '#sys/storage';
 import { fileExistsSync, findProgramInPathSync } from '#host/env';
-import { HOST_API_VERSION, type ModuleBehavior, type ModuleContext } from '#host';
 import {
-	createCleanSubprocessLauncher,
+	HOST_API_VERSION,
+	type DoctorCheck,
+	type ModuleBehavior,
+	type ModuleContext
+} from '#host';
+import {
 	execBinaryWithStdin,
 	execWithStdin,
 	findNativeBinary,
 	spawnNdjsonDaemon,
-	writeBytesAsync,
 	type NdjsonDaemonHandle
 } from '#host/native';
 
@@ -44,6 +45,7 @@ interface ShellClipboardItemMsg {
 	preview?: string | null;
 	text?: string | null;
 	imagePath?: string | null;
+	hash?: string | null;
 	size?: number;
 	ts?: number;
 }
@@ -60,6 +62,7 @@ interface PersistedPin {
 	preview: string;
 	text?: string;
 	imagePath?: string;
+	hash?: string;
 	size: number;
 	timestamp: number;
 }
@@ -74,9 +77,9 @@ const PASSWORD_MANAGER_HINT_MIMES = new Set([
 async function currentClipboardHasPasswordManagerHint(): Promise<boolean> {
 	if (!findProgramInPathSync('wl-paste')) return false;
 	try {
-		const raw = await execAsync(['wl-paste', '--list-types']);
-		if (!raw) return false;
-		for (const line of raw.split('\n')) {
+		const res = await exec(['wl-paste', '--list-types']);
+		if (!res.ok || !res.stdout) return false;
+		for (const line of res.stdout.split('\n')) {
 			const mime = line.trim().toLowerCase();
 			if (PASSWORD_MANAGER_HINT_MIMES.has(mime)) {
 				return true;
@@ -128,69 +131,36 @@ function mapNativeItem(raw: ShellClipboardItemMsg): ClipboardEntry {
  * Closes stdin immediately after writing so `wl-copy` forks cleanly without blocking.
  */
 async function pipeBytesToWlCopy(bytes: Uint8Array, mime?: string): Promise<boolean> {
-	const Gio = getGI('Gio', '2.0');
 	const wlCopyBin = findProgramInPathSync('wl-copy');
-	if (!Gio || !wlCopyBin) return false;
+	if (!wlCopyBin) return false;
 
-	const argv = mime ? [wlCopyBin, '--type', mime] : [wlCopyBin];
-	const flags =
-		Gio.SubprocessFlags.STDIN_PIPE |
-		Gio.SubprocessFlags.STDOUT_SILENCE |
-		Gio.SubprocessFlags.STDERR_SILENCE;
-
-	const launcher = createCleanSubprocessLauncher(flags);
-	if (!launcher) return false;
-
+	const safeMime = mime && !mime.startsWith('-') ? mime : undefined;
+	const argv = safeMime ? [wlCopyBin, '--type', safeMime] : [wlCopyBin];
+	let proc: ChildProcess | null = null;
 	try {
-		const proc = launcher.spawnv(argv);
-		proc.wait_async?.(null, () => {});
-		const stdin = proc.get_stdin_pipe?.();
-		if (!stdin) return false;
-		await writeBytesAsync(stdin, bytes);
-		try {
-			stdin.close(null);
-		} catch {
-			// ignore
-		}
+		proc = spawn(argv, { stdout: 'ignore', stderr: 'ignore' });
+		await proc.writeStdin(bytes);
 		return true;
 	} catch {
 		return false;
-	}
-}
-
-function readFileBytesAsync(filePath: string): Promise<Uint8Array | null> {
-	const Gio = getGI('Gio', '2.0');
-	if (!Gio?.File) return Promise.resolve(null);
-	return new Promise((resolve) => {
-		try {
-			const file = Gio.File.new_for_path(filePath);
-			file.load_contents_async(null, (src: any, res: any) => {
-				try {
-					const [ok, contents] = src.load_contents_finish(res);
-					resolve(ok && contents ? (contents as Uint8Array) : null);
-				} catch {
-					resolve(null);
-				}
-			});
-		} catch {
-			resolve(null);
+	} finally {
+		if (proc) {
+			await proc.closeStdin().catch(() => {});
 		}
-	});
+	}
 }
 
-function copyImageBytesViaGdk(bytes: Uint8Array, mime: string): boolean {
+async function readFileBytesAsync(filePath: string): Promise<Uint8Array | null> {
 	try {
-		const Gdk = getGI('Gdk', '4.0');
-		const GLib = getGI('GLib', '2.0');
-		const clipboard = Gdk?.Display?.get_default?.()?.get_clipboard?.();
-		if (!clipboard || !Gdk?.ContentProvider?.new_for_bytes || !GLib?.Bytes) return false;
-		const gbytes = GLib.Bytes.new ? GLib.Bytes.new(bytes) : new GLib.Bytes(bytes);
-		const provider = Gdk.ContentProvider.new_for_bytes(mime || 'image/png', gbytes);
-		clipboard.set_content(provider);
-		return true;
+		const bytes = await readBytes(filePath);
+		return bytes.byteLength > 0 ? bytes : null;
 	} catch {
-		return false;
+		return null;
 	}
+}
+
+function copyImageBytesViaDesktop(bytes: Uint8Array, mime: string): boolean {
+	return Boolean(clipboard.writeBytes?.(mime || 'image/png', bytes));
 }
 
 async function copyImageFileToClipboard(filePath: string, mime: string): Promise<boolean> {
@@ -199,7 +169,7 @@ async function copyImageFileToClipboard(filePath: string, mime: string): Promise
 	const targetMime = mime || 'image/png';
 	const ok = await pipeBytesToWlCopy(bytes, targetMime);
 	if (ok) return true;
-	return copyImageBytesViaGdk(bytes, targetMime);
+	return copyImageBytesViaDesktop(bytes, targetMime);
 }
 
 function getPinnedImagesDir(): string {
@@ -213,9 +183,6 @@ async function persistPinnedImageAsync(
 ): Promise<string> {
 	const pinsDir = getPinnedImagesDir();
 	if (srcPath.startsWith(`${pinsDir}/`)) return srcPath;
-	const Gio = getGI('Gio', '2.0');
-	const GLib = getGI('GLib', '2.0');
-	if (!Gio?.File || !GLib) return srcPath;
 	const ext = mime.includes('jpeg')
 		? 'jpg'
 		: mime.includes('webp')
@@ -225,32 +192,8 @@ async function persistPinnedImageAsync(
 				: 'png';
 	const destPath = `${pinsDir}/${pinId}.${ext}`;
 	try {
-		GLib.mkdir_with_parents?.(pinsDir, 0o700);
-		const srcFile = Gio.File.new_for_path(srcPath);
-		const dstFile = Gio.File.new_for_path(destPath);
-		const priority = GLib.PRIORITY_DEFAULT_IDLE ?? 200;
-		await new Promise<void>((resolve, reject) => {
-			srcFile.copy_async(
-				dstFile,
-				Gio.FileCopyFlags?.OVERWRITE ?? 1,
-				priority,
-				null,
-				null,
-				(s: any, res: any) => {
-					try {
-						s.copy_finish(res);
-						resolve();
-					} catch (err) {
-						reject(err);
-					}
-				}
-			);
-		});
-		try {
-			dstFile.set_attribute_uint32?.('unix::mode', 0o600, Gio.FileQueryInfoFlags?.NONE ?? 0, null);
-		} catch {
-			// non-fatal
-		}
+		const bytes = await readBytes(srcPath);
+		await writeBytes(destPath, bytes, { mkdir: true, atomic: true, mode: 0o600 });
 		return destPath;
 	} catch {
 		return srcPath;
@@ -261,11 +204,7 @@ function cleanupPinnedImageIfOwned(imagePath?: string): void {
 	if (!imagePath) return;
 	const pinsDir = `${getPinnedImagesDir()}/`;
 	if (!imagePath.startsWith(pinsDir)) return;
-	try {
-		getGI('GLib', '2.0')?.unlink?.(imagePath);
-	} catch {
-		// ignore
-	}
+	void remove(imagePath).catch(() => {});
 }
 
 class NativeClipboardProvider implements ClipboardContract {
@@ -280,16 +219,22 @@ class NativeClipboardProvider implements ClipboardContract {
 	#daemon: NdjsonDaemonHandle | null = null;
 	#pinStore: JsonStore<PersistedPin[]> | null = null;
 	#lockOverlayEngaged = false;
+	#pendingListOnUnlock = false;
 	#unsubLock: (() => void) | null = null;
 	#unsubUnlock: (() => void) | null = null;
+	#unsubClipboardWatch: (() => void) | null = null;
 
-	// Live non-pinned history from `shell-clipboard` or `cliphist`
+	// Live non-pinned history from `dist/native/clipboard` or `cliphist`
 	#history: ClipboardEntry[] = [];
 	#pins: PersistedPin[] = [];
+	#liveHashes = new Map<string, string>();
+	#pinLiveIds = new Map<string, string>();
+	#pinningInFlight = new Set<string>();
 	// Raw `cliphist list` lines indexed by entry ID for safe `execWithStdin(['cliphist', 'delete'], rawLine)`
 	#cliphistRawLines = new Map<string, string>();
 	#cliphistKnownIds = new Set<string>();
 	#cliphistHydrated = false;
+	#cliphistEpoch = 0;
 
 	constructor(ctx: ModuleContext) {
 		this.#ctx = ctx;
@@ -299,6 +244,19 @@ class NativeClipboardProvider implements ClipboardContract {
 		if (this.#lockOverlayEngaged) return true;
 		const session = this.#ctx.useOptional<SessionContract>('session');
 		return Boolean(session?.locked);
+	}
+
+	async #activateCliphistFallback(): Promise<void> {
+		if (!this.#started) return;
+		this.#usingNativeDaemon = false;
+		if (!this.#unsubClipboardWatch) {
+			this.#unsubClipboardWatch = clipboard.watch(() => {
+				if (!this.#usingNativeDaemon && this.#started) {
+					void this.refresh();
+				}
+			});
+		}
+		await this.refresh();
 	}
 
 	async start(): Promise<void> {
@@ -311,6 +269,13 @@ class NativeClipboardProvider implements ClipboardContract {
 		});
 		this.#unsubUnlock = this.#ctx.on('lock:released', () => {
 			this.#lockOverlayEngaged = false;
+			if (!this.#started || !this.#pendingListOnUnlock) return;
+			this.#pendingListOnUnlock = false;
+			if (this.#usingNativeDaemon && this.#daemon) {
+				this.#daemon.sendLine('list');
+			} else {
+				void this.refresh();
+			}
 		});
 
 		// Lazy-initialize async JsonStore for pinned items ONLY inside start()
@@ -322,15 +287,22 @@ class NativeClipboardProvider implements ClipboardContract {
 			debounceMs: 120
 		});
 		const saved = this.#pinStore.current;
-		this.#pins = Array.isArray(saved)
-			? saved
-					.filter((p) => {
-						if (!p || typeof p.id !== 'string' || typeof p.preview !== 'string') return false;
-						if (p.kind === 'image' && p.imagePath && !fileExistsSync(p.imagePath)) return false;
-						return true;
-					})
-					.slice(0, MAX_PINS)
+		const validPins = Array.isArray(saved)
+			? saved.filter((p) => {
+					if (!p || typeof p.id !== 'string' || typeof p.preview !== 'string') return false;
+					if (p.kind === 'image' && p.imagePath && !fileExistsSync(p.imagePath)) return false;
+					return true;
+				})
 			: [];
+		if (validPins.length > MAX_PINS) {
+			for (const evicted of validPins.slice(MAX_PINS)) {
+				cleanupPinnedImageIfOwned(evicted.imagePath);
+			}
+		}
+		this.#pins = validPins.slice(0, MAX_PINS);
+		if (Array.isArray(saved) && this.#pins.length !== saved.length) {
+			this.#persistPins();
+		}
 		this.#rebuildEntries();
 
 		const nativeBin = findNativeBinary('clipboard');
@@ -343,17 +315,26 @@ class NativeClipboardProvider implements ClipboardContract {
 				onMessage: (msg) => {
 					if (!this.#started || !msg || typeof msg !== 'object') return;
 					this.#handleNativeEvent(msg as ShellClipboardEventMsg);
+				},
+				onExit: (info) => {
+					// Exit code 2 means compositor does not expose wl_seat + ext_data_control_manager_v1:
+					// stop respawning and degrade cleanly to cliphist fallback.
+					if (!this.#started || info.intentional || info.status !== 2) return;
+					const oldDaemon = this.#daemon;
+					this.#daemon = null;
+					oldDaemon?.stop();
+					void this.#activateCliphistFallback();
 				}
 			});
 		} else {
-			this.#usingNativeDaemon = false;
-			await this.refresh();
+			await this.#activateCliphistFallback();
 		}
 	}
 
 	stop(): void {
 		if (!this.#started) return;
 		this.#started = false;
+		this.#cliphistEpoch++;
 
 		if (this.#unsubLock) {
 			try {
@@ -371,7 +352,17 @@ class NativeClipboardProvider implements ClipboardContract {
 			}
 			this.#unsubUnlock = null;
 		}
+		if (this.#unsubClipboardWatch) {
+			try {
+				this.#unsubClipboardWatch();
+			} catch {
+				// ignore
+			}
+			this.#unsubClipboardWatch = null;
+		}
 		this.#lockOverlayEngaged = false;
+		this.#pendingListOnUnlock = false;
+		this.#usingNativeDaemon = false;
 
 		if (this.#daemon) {
 			this.#daemon.stop();
@@ -381,6 +372,12 @@ class NativeClipboardProvider implements ClipboardContract {
 			this.#pinStore.destroy();
 			this.#pinStore = null;
 		}
+		this.#history = [];
+		this.#pins = [];
+		this.entries = [];
+		this.#liveHashes.clear();
+		this.#pinLiveIds.clear();
+		this.#pinningInFlight.clear();
 		this.#cliphistRawLines.clear();
 		this.#cliphistKnownIds.clear();
 		this.#cliphistHydrated = false;
@@ -390,6 +387,11 @@ class NativeClipboardProvider implements ClipboardContract {
 
 	#matchesPin(entry: ClipboardEntry, pin: PersistedPin): boolean {
 		if (entry.id === pin.id) return true;
+		if (this.#pinLiveIds.get(pin.id) === entry.id) return true;
+		const entryHash = this.#liveHashes.get(entry.id);
+		if (entryHash && pin.hash && entry.kind === pin.kind && entryHash === pin.hash) {
+			return true;
+		}
 		if (entry.kind === 'text' && pin.kind === 'text' && entry.text && pin.text) {
 			return entry.text === pin.text;
 		}
@@ -435,13 +437,28 @@ class NativeClipboardProvider implements ClipboardContract {
 	#handleNativeEvent(ev: ShellClipboardEventMsg): void {
 		switch (ev.event) {
 			case 'ready':
+				this.#pinLiveIds.clear();
+				this.#liveHashes.clear();
 				this.#daemon?.sendLine('list');
 				break;
 
 			case 'list': {
-				if (this.#isSessionLocked()) break;
+				if (this.#isSessionLocked()) {
+					this.#pendingListOnUnlock = true;
+					break;
+				}
+				this.#pendingListOnUnlock = false;
 				const rawList = Array.isArray(ev.items) ? ev.items : [];
-				this.#history = rawList.map(mapNativeItem).slice(0, MAX_HISTORY);
+				this.#liveHashes.clear();
+				const mapped: ClipboardEntry[] = [];
+				for (const raw of rawList.slice(0, MAX_HISTORY)) {
+					const item = mapNativeItem(raw);
+					if (typeof raw.hash === 'string' && raw.hash.length > 0) {
+						this.#liveHashes.set(item.id, raw.hash);
+					}
+					mapped.push(item);
+				}
+				this.#history = mapped;
 				this.#rebuildEntries();
 				break;
 			}
@@ -453,8 +470,18 @@ class NativeClipboardProvider implements ClipboardContract {
 					this.#daemon?.sendLine(`delete ${ev.id}`);
 					break;
 				}
-				const item = mapNativeItem(ev as ShellClipboardItemMsg);
-				this.#history = [item, ...this.#history.filter((h) => h.id !== item.id)].slice(0, MAX_HISTORY);
+				const rawItem = ev as ShellClipboardItemMsg;
+				const item = mapNativeItem(rawItem);
+				if (typeof rawItem.hash === 'string' && rawItem.hash.length > 0) {
+					this.#liveHashes.set(item.id, rawItem.hash);
+				}
+				const next = [item, ...this.#history.filter((h) => h.id !== item.id)];
+				if (next.length > MAX_HISTORY) {
+					for (const dropped of next.slice(MAX_HISTORY)) {
+						this.#liveHashes.delete(dropped.id);
+					}
+				}
+				this.#history = next.slice(0, MAX_HISTORY);
 				this.#rebuildEntries();
 				break;
 			}
@@ -474,12 +501,18 @@ class NativeClipboardProvider implements ClipboardContract {
 			case 'deleted': {
 				if (typeof ev.id !== 'number') break;
 				const did = String(ev.id);
+				this.#liveHashes.delete(did);
+				for (const [pinId, liveId] of this.#pinLiveIds) {
+					if (liveId === did) this.#pinLiveIds.delete(pinId);
+				}
 				this.#history = this.#history.filter((h) => h.id !== did);
 				this.#rebuildEntries();
 				break;
 			}
 
 			case 'wiped': {
+				this.#liveHashes.clear();
+				this.#pinLiveIds.clear();
 				this.#history = [];
 				this.#rebuildEntries();
 				break;
@@ -501,11 +534,11 @@ class NativeClipboardProvider implements ClipboardContract {
 				this.#daemon.sendLine(`set ${id}`);
 				return;
 			}
-			// Restored pinned snippet or image not yet in current daemon session: re-serve via wl-copy / GDK
+			// Restored pinned snippet or image not yet in current daemon session: re-serve via wl-copy / desktop clipboard
 			// (shell-clipboard immediately captures Wayland clipboard updates over ext-data-control-v1)
 			if (entry.kind === 'text' && typeof entry.text === 'string') {
 				const ok = await pipeBytesToWlCopy(new TextEncoder().encode(entry.text), 'text/plain;charset=utf-8');
-				if (!ok) copyToClipboard(entry.text);
+				if (!ok) clipboard.writeText(entry.text);
 			} else if (entry.kind === 'image' && entry.imagePath && fileExistsSync(entry.imagePath)) {
 				await copyImageFileToClipboard(entry.imagePath, entry.mime || 'image/png');
 			}
@@ -515,7 +548,7 @@ class NativeClipboardProvider implements ClipboardContract {
 		// Fallback: `cliphist` (zero shell!)
 		if (entry.kind === 'text' && typeof entry.text === 'string') {
 			const ok = await pipeBytesToWlCopy(new TextEncoder().encode(entry.text), 'text/plain;charset=utf-8');
-			if (!ok) copyToClipboard(entry.text);
+			if (!ok) clipboard.writeText(entry.text);
 			return;
 		}
 
@@ -531,8 +564,12 @@ class NativeClipboardProvider implements ClipboardContract {
 					decoded.stdout,
 					entry.kind === 'image' ? entry.mime : 'text/plain;charset=utf-8'
 				);
-				if (!ok && entry.kind === 'text') {
-					copyToClipboard(new TextDecoder('utf-8').decode(decoded.stdout));
+				if (!ok) {
+					if (entry.kind === 'image') {
+						copyImageBytesViaDesktop(decoded.stdout, entry.mime || 'image/png');
+					} else {
+						clipboard.writeText(new TextDecoder('utf-8').decode(decoded.stdout));
+					}
 				}
 			}
 		}
@@ -547,13 +584,21 @@ class NativeClipboardProvider implements ClipboardContract {
 			const removedPins = this.#pins.filter((p) => this.#matchesPin(entry, p) || p.id === id);
 			if (removedPins.length > 0) {
 				this.#pins = this.#pins.filter((p) => !this.#matchesPin(entry, p) && p.id !== id);
-				for (const rp of removedPins) cleanupPinnedImageIfOwned(rp.imagePath);
+				for (const rp of removedPins) {
+					this.#pinLiveIds.delete(rp.id);
+					cleanupPinnedImageIfOwned(rp.imagePath);
+				}
 				this.#persistPins();
 			}
 		}
 
 		const rawLine = this.#cliphistRawLines.get(id);
 		this.#cliphistRawLines.delete(id);
+		this.#cliphistKnownIds.delete(id);
+		this.#liveHashes.delete(id);
+		for (const [pinId, liveId] of this.#pinLiveIds) {
+			if (liveId === id) this.#pinLiveIds.delete(pinId);
+		}
 		this.#history = this.#history.filter((h) => h.id !== id);
 		this.#rebuildEntries();
 
@@ -571,7 +616,7 @@ class NativeClipboardProvider implements ClipboardContract {
 	}
 
 	async togglePin(id: string): Promise<void> {
-		if (!this.#started) return;
+		if (!this.#started || this.#pinningInFlight.has(id)) return;
 		const entry = this.entries.find((e) => e.id === id);
 		if (!entry) return;
 
@@ -579,51 +624,88 @@ class NativeClipboardProvider implements ClipboardContract {
 		if (existingIdx >= 0) {
 			const removed = this.#pins[existingIdx];
 			this.#pins = this.#pins.filter((_, i) => i !== existingIdx);
+			if (removed) this.#pinLiveIds.delete(removed.id);
 			cleanupPinnedImageIfOwned(removed?.imagePath);
 			this.#persistPins();
 			this.#rebuildEntries();
 			return;
 		}
 
-		// Ensure full text is resolved before pinning in cliphist fallback mode
-		let fullText = entry.text;
-		if (entry.kind === 'text' && fullText === undefined && !this.#usingNativeDaemon) {
-			if (findProgramInPathSync('cliphist') && /^\d+$/.test(id)) {
-				const decoded = await execWithStdin(['cliphist', 'decode', id], '', { timeoutMs: 4000 });
-				if (decoded.ok && decoded.stdout) {
-					fullText = decoded.stdout;
+		this.#pinningInFlight.add(id);
+		let persistedImagePath = entry.imagePath;
+		try {
+			// Ensure full text is resolved before pinning in cliphist fallback mode
+			let fullText = entry.text;
+			if (entry.kind === 'text' && fullText === undefined && !this.#usingNativeDaemon) {
+				if (findProgramInPathSync('cliphist') && /^\d+$/.test(id)) {
+					const decoded = await execWithStdin(['cliphist', 'decode', id], '', { timeoutMs: 4000 });
+					if (!this.#started) return;
+					if (decoded.ok && decoded.stdout) {
+						fullText = decoded.stdout;
+					}
+				}
+				if (fullText === undefined) {
+					fullText = entry.preview;
 				}
 			}
-			if (fullText === undefined) {
-				fullText = entry.preview;
+
+			const pinId = `pin-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+			if (entry.kind === 'image' && entry.imagePath && fileExistsSync(entry.imagePath)) {
+				persistedImagePath = await persistPinnedImageAsync(entry.imagePath, pinId, entry.mime);
 			}
+
+			if (!this.#started) {
+				if (persistedImagePath !== entry.imagePath) {
+					cleanupPinnedImageIfOwned(persistedImagePath);
+				}
+				return;
+			}
+
+			if (this.#pins.some((p) => this.#matchesPin(entry, p) || p.id === id)) {
+				if (persistedImagePath !== entry.imagePath) {
+					cleanupPinnedImageIfOwned(persistedImagePath);
+				}
+				return;
+			}
+
+			const entryHash = this.#liveHashes.get(id);
+			const pin: PersistedPin = {
+				id: pinId,
+				kind: entry.kind,
+				mime: entry.mime,
+				preview: entry.preview,
+				text: fullText,
+				imagePath: persistedImagePath,
+				...(entryHash ? { hash: entryHash } : {}),
+				size: entry.size,
+				timestamp: entry.timestamp
+			};
+
+			if (this.#history.some((h) => h.id === id)) {
+				this.#pinLiveIds.set(pinId, id);
+			}
+
+			const nextPins = [pin, ...this.#pins];
+			if (nextPins.length > MAX_PINS) {
+				for (const evicted of nextPins.slice(MAX_PINS)) {
+					this.#pinLiveIds.delete(evicted.id);
+					cleanupPinnedImageIfOwned(evicted.imagePath);
+				}
+			}
+			this.#pins = nextPins.slice(0, MAX_PINS);
+			this.#persistPins();
+			this.#rebuildEntries();
+		} finally {
+			this.#pinningInFlight.delete(id);
 		}
-
-		const pinId = `pin-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-		let persistedImagePath = entry.imagePath;
-		if (entry.kind === 'image' && entry.imagePath && fileExistsSync(entry.imagePath)) {
-			persistedImagePath = await persistPinnedImageAsync(entry.imagePath, pinId, entry.mime);
-		}
-
-		const pin: PersistedPin = {
-			id: pinId,
-			kind: entry.kind,
-			mime: entry.mime,
-			preview: entry.preview,
-			text: fullText,
-			imagePath: persistedImagePath,
-			size: entry.size,
-			timestamp: entry.timestamp
-		};
-
-		this.#pins = [pin, ...this.#pins].slice(0, MAX_PINS);
-		this.#persistPins();
-		this.#rebuildEntries();
 	}
 
 	async wipe(): Promise<void> {
 		if (!this.#started) return;
+		this.#cliphistEpoch++;
 		this.#history = [];
+		this.#liveHashes.clear();
+		this.#pinLiveIds.clear();
 		this.#cliphistRawLines.clear();
 		this.#cliphistKnownIds.clear();
 		this.#rebuildEntries();
@@ -634,7 +716,7 @@ class NativeClipboardProvider implements ClipboardContract {
 		}
 
 		if (findProgramInPathSync('cliphist')) {
-			await execAsync(['cliphist', 'wipe']).catch(() => {});
+			await exec(['cliphist', 'wipe']).catch(() => {});
 		}
 	}
 
@@ -650,12 +732,16 @@ class NativeClipboardProvider implements ClipboardContract {
 			return;
 		}
 
+		const epoch = ++this.#cliphistEpoch;
 		try {
-			const [isSecretOffer, out] = await Promise.all([
+			const [isSecretOffer, listRes] = await Promise.all([
 				currentClipboardHasPasswordManagerHint(),
-				execAsync(['cliphist', 'list'])
+				exec(['cliphist', 'list'])
 			]);
-			if (!this.#started) return;
+			if (!this.#started || epoch !== this.#cliphistEpoch || this.#isSessionLocked() || !listRes.ok) {
+				return;
+			}
+			const out = listRes.stdout;
 			let lines = out
 				.split('\n')
 				.map((l) => l.trimEnd())
@@ -724,6 +810,49 @@ class NativeClipboardProvider implements ClipboardContract {
 export const clipboardDaemonModule: ModuleBehavior = {
 	probe(): boolean {
 		return findNativeBinary('clipboard') !== null || findProgramInPathSync('cliphist') !== null;
+	},
+
+	check(): DoctorCheck[] {
+		const nativeBin = findNativeBinary('clipboard');
+		const cliphistBin = findProgramInPathSync('cliphist');
+		const wlCopyBin = findProgramInPathSync('wl-copy');
+
+		if (nativeBin) {
+			return [
+				{
+					id: 'module.clipboard-daemon.backend',
+					category: 'modules',
+					name: 'Clipboard Backend',
+					status: 'ok',
+					message: `Native Wayland ext-data-control helper ready (${nativeBin})`,
+					...(wlCopyBin ? {} : { detail: 'wl-copy not found; restored pins use Gdk.Clipboard' })
+				}
+			];
+		}
+
+		if (cliphistBin) {
+			return [
+				{
+					id: 'module.clipboard-daemon.backend',
+					category: 'modules',
+					name: 'Clipboard Backend',
+					status: 'info',
+					message: `Using cliphist fallback (${cliphistBin})`,
+					hint: 'Build dist/native/clipboard for native ext-data-control-v1 privacy filtering'
+				}
+			];
+		}
+
+		return [
+			{
+				id: 'module.clipboard-daemon.backend',
+				category: 'modules',
+				name: 'Clipboard Backend',
+				status: 'warn',
+				message: 'Neither dist/native/clipboard nor cliphist was found',
+				hint: 'Build the native clipboard helper or install cliphist'
+			}
+		];
 	},
 
 	async start(ctx: ModuleContext) {

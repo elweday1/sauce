@@ -7,7 +7,7 @@
 	 * - Keyboard navigation (`Up`/`Down`/`Ctrl+N`/`Ctrl+P`/`Enter`/`Esc`)
 	 * - Section headers, icons, destructive styling, and keyboard shortcut badges
 	 */
-	import { getGI, setup } from '#gtk';
+	import { setup } from '#ui/surface';
 	import { MatIcon } from '#ui';
 	import type { IRAction, IRActionPanel, IRActionSubmenu } from '../ir.ts';
 	import { formatShortcutLabel } from '../ir.ts';
@@ -102,11 +102,16 @@
 		}
 	}
 
-	function handleKeyDown(info: { keyval: number; state: number }) {
-		const Gdk = getGI('Gdk', '4.0');
-		if (!Gdk || !open) return false;
+	interface ActionPanelKeyEvent {
+		readonly key: string;
+		readonly ctrlKey: boolean;
+		preventDefault(): void;
+	}
 
-		if (info.keyval === Gdk.KEY_Escape) {
+	function handleKeyDown(e: ActionPanelKeyEvent) {
+		if (!open) return false;
+
+		if (e.key === 'Escape') {
 			if (activeSubmenu) {
 				activeSubmenu = null;
 				filterText = '';
@@ -114,32 +119,39 @@
 			} else {
 				onClose();
 			}
+			e.preventDefault();
 			return true;
 		}
-		if (info.keyval === Gdk.KEY_Down) {
+		if (e.key === 'ArrowDown') {
 			if (flatRows.length > 0) selectedIdx = (selectedIdx + 1) % flatRows.length;
+			e.preventDefault();
 			return true;
 		}
-		if (info.keyval === Gdk.KEY_Up) {
+		if (e.key === 'ArrowUp') {
 			if (flatRows.length > 0) selectedIdx = (selectedIdx - 1 + flatRows.length) % flatRows.length;
+			e.preventDefault();
 			return true;
 		}
-		if (info.keyval === Gdk.KEY_Return || info.keyval === Gdk.KEY_KP_Enter) {
+		if (e.key === 'Enter') {
 			triggerRow(flatRows[selectedIdx]);
+			e.preventDefault();
 			return true;
 		}
-		const ctrlMask = Gdk.ModifierType?.CONTROL_MASK ?? 4;
-		if ((info.state & ctrlMask) !== 0) {
-			if (info.keyval === Gdk.KEY_n || info.keyval === Gdk.KEY_N) {
+		if (e.ctrlKey) {
+			const lower = e.key.toLowerCase();
+			if (lower === 'n') {
 				if (flatRows.length > 0) selectedIdx = (selectedIdx + 1) % flatRows.length;
+				e.preventDefault();
 				return true;
 			}
-			if (info.keyval === Gdk.KEY_p || info.keyval === Gdk.KEY_P) {
+			if (lower === 'p') {
 				if (flatRows.length > 0) selectedIdx = (selectedIdx - 1 + flatRows.length) % flatRows.length;
+				e.preventDefault();
 				return true;
 			}
-			if (info.keyval === Gdk.KEY_k || info.keyval === Gdk.KEY_K) {
+			if (lower === 'k') {
 				onClose();
+				e.preventDefault();
 				return true;
 			}
 		}
@@ -162,6 +174,7 @@
 				<button
 					class="lnch-icon-btn"
 					tooltip="Back to actions"
+					aria-label="Back to actions"
 					valign="center"
 					halign="center"
 					width-request={24}
@@ -206,6 +219,7 @@
 							class="lnch-action-row"
 							class:selected={idx === selectedIdx}
 							class:destructive={row.action?.style === 'destructive'}
+							aria-label={entry?.title ?? 'Action'}
 							hexpand={true}
 							onclick={() => triggerRow(row)}
 							onpointerenter={() => {
@@ -243,6 +257,7 @@
 		<box class="lnch-action-filter-row" orientation="horizontal" spacing={6} valign="center">
 			<entry
 				class="lnch-action-filter"
+				aria-label="Filter actions"
 				{@attach setup((w) => {
 					filterEntry = w;
 					return () => {

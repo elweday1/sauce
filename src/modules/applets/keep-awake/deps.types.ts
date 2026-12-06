@@ -37,3 +37,9 @@ export interface SessionContract {
 	powerOff(): Promise<void>;
 	logout(): Promise<void>;
 }
+
+// Optional capability: notifications
+export interface NotificationsContract {
+	readonly dnd: boolean;
+	setDnd(on: boolean, durationMs?: number): Promise<void>;
+}

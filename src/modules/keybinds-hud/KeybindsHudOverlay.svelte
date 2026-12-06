@@ -1,16 +1,10 @@
 <script lang="ts">
-	import type { CompositorContract, KeybindEntry } from './deps.types.ts';
-	import type { InputModeContract } from './deps.types.ts';
-	import {
-		announce,
-		blurTarget,
-		copyToClipboard,
-		focusTrap,
-		getGI,
-		rovingTabIndex,
-		setup,
-		shortcut
-	} from '#gtk';
+	import { untrack } from 'svelte';
+	import type { CompositorContract, InputModeContract, KeybindEntry } from './deps.types.ts';
+	import { clipboard, monitors } from '#sys/desktop';
+	import { announce, focusTrap, rovingTabIndex, shortcut } from '#ui/a11y';
+	import { setup } from '#ui/surface';
+	import { blurTarget } from '#ui/theme';
 	import type { ModuleContext } from '#host';
 	import { createModalTransition, MatIcon } from '#ui';
 	import {
@@ -44,31 +38,53 @@
 		inputModeProp ?? resolvedCtx?.useOptional<InputModeContract>('input-mode') ?? null
 	);
 	const isTablet = $derived(Boolean(inputMode?.tabletMode));
-	const dialogWidth = $derived.by(() => {
+	const hasCompositorKeybinds = $derived(Boolean(compositor?.keybinds?.listKeybinds));
+
+	const monitorMetrics = $derived.by(() => {
 		let monWidth = 1920;
+		let monHeight = 1080;
 		try {
-			const Gdk = getGI('Gdk', '4.0');
-			const targetMon =
-				monitor ?? Gdk?.Display?.get_default?.()?.get_monitors?.()?.get_item?.(0);
-			const geom = targetMon?.get_geometry?.();
+			const geom = monitor?.get_geometry?.() ?? monitors.primary?.geometry;
 			if (geom && Number(geom.width) > 0) {
 				monWidth = Number(geom.width);
+			}
+			if (geom && Number(geom.height) > 0) {
+				monHeight = Number(geom.height);
 			}
 		} catch {
 			// Fallback to desktop default
 		}
-		return Math.max(280, Math.min(720, monWidth - 32));
+		return {
+			dialogWidth: Math.max(280, Math.min(720, monWidth - 32)),
+			listHeight: Math.max(220, Math.min(420, monHeight - 240))
+		};
 	});
+	const dialogWidth = $derived(monitorMetrics.dialogWidth);
+	const listHeight = $derived(monitorMetrics.listHeight);
+	const columns = $derived(dialogWidth >= 560 ? 2 : 1);
 
 	let hudState = $state(getKeybindsHudState());
 	let rawCompositorBinds = $state<KeybindEntry[]>([]);
 	let loading = $state(false);
+	let loadError = $state(false);
 	let query = $state('');
 	let selectedCategory = $state('All');
+	let copiedId = $state<string | null>(null);
+	let copiedCombo = $state<string | null>(null);
 
 	let dialogWidget: any = null;
 	let searchWidget: any = null;
 	let loadSeq = 0;
+	let copiedTimer: ReturnType<typeof setTimeout> | null = null;
+
+	function clearCopiedFeedback() {
+		if (copiedTimer !== null) {
+			clearTimeout(copiedTimer);
+			copiedTimer = null;
+		}
+		copiedId = null;
+		copiedCombo = null;
+	}
 
 	const isOpen = $derived(hudState.open);
 	let mounted = $state(false);
@@ -110,6 +126,8 @@
 		});
 		return () => {
 			unsub();
+			loadSeq++;
+			clearCopiedFeedback();
 			modalTransition.dispose();
 		};
 	});
@@ -117,12 +135,19 @@
 	$effect(() => {
 		const open = isOpen;
 		void hudState.openSeq;
-		if (open) {
-			query = '';
-			selectedCategory = 'All';
-			void loadLiveKeybinds();
-		}
-		modalTransition.syncOpen(open);
+		untrack(() => {
+			if (open) {
+				query = '';
+				selectedCategory = 'All';
+				clearCopiedFeedback();
+				void loadLiveKeybinds();
+			} else {
+				loadSeq++;
+				loading = false;
+				clearCopiedFeedback();
+			}
+			modalTransition.syncOpen(open);
+		});
 	});
 
 	const allBinds = $derived<MergedKeybindEntry[]>(mergeKeybinds(rawCompositorBinds, resolvedCtx));
@@ -133,11 +158,15 @@
 		return ['All', ...[...cats].sort((a, b) => a.localeCompare(b))];
 	});
 
+	const effectiveCategory = $derived(
+		categories.includes(selectedCategory) ? selectedCategory : 'All'
+	);
+
 	const filteredBinds = $derived.by(() => {
 		const q = query.trim().toLowerCase();
 		const tokens = q ? q.split(/\s+/).filter(Boolean) : [];
 		return allBinds.filter((b) => {
-			if (selectedCategory !== 'All' && b.category !== selectedCategory) return false;
+			if (effectiveCategory !== 'All' && b.category !== effectiveCategory) return false;
 			if (tokens.length === 0) return true;
 			const hay = `${b.combo} ${b.action} ${b.description ?? ''} ${b.category}`.toLowerCase();
 			return tokens.every((t) => hay.includes(t));
@@ -157,26 +186,47 @@
 		return [...map.entries()].sort((a, b) => a[0].localeCompare(b[0]));
 	});
 
+	const sourceStatus = $derived.by(() => {
+		if (loading) return 'Loading compositor bindings…';
+		if (loadError) return 'Compositor unavailable · Shell bindings';
+		if (hasCompositorKeybinds) return 'Live compositor + shell';
+		return 'Shell bindings';
+	});
+
 	async function loadLiveKeybinds() {
 		const seq = ++loadSeq;
 		if (!compositor?.keybinds?.listKeybinds) {
 			rawCompositorBinds = [];
+			loadError = false;
+			loading = false;
 			return;
 		}
 		loading = true;
+		loadError = false;
 		try {
 			const list = await compositor.keybinds.listKeybinds();
 			if (seq !== loadSeq) return;
 			rawCompositorBinds = Array.isArray(list) ? list : [];
 		} catch {
-			if (seq === loadSeq) rawCompositorBinds = [];
+			if (seq === loadSeq) {
+				rawCompositorBinds = [];
+				loadError = true;
+			}
 		} finally {
 			if (seq === loadSeq) loading = false;
 		}
 	}
 
 	function activateBind(bind: MergedKeybindEntry) {
-		copyToClipboard(bind.combo);
+		clipboard.writeText(bind.combo);
+		clearCopiedFeedback();
+		copiedId = bind.id;
+		copiedCombo = bind.combo;
+		copiedTimer = setTimeout(() => {
+			copiedTimer = null;
+			copiedId = null;
+			copiedCombo = null;
+		}, 1600);
 		announce(
 			dialogWidget,
 			`Copied shortcut ${bind.combo}: ${bind.description || bind.action}`,
@@ -265,7 +315,7 @@
 									Keyboard Shortcuts
 								</label>
 								<label xalign={0} class="shell-pop-sub shell-num">
-									{filteredBinds.length} of {allBinds.length} bindings{compositor?.keybinds ? ' · Live compositor + shell' : ' · Shell bindings'}
+									{filteredBinds.length} of {allBinds.length} bindings · {sourceStatus}
 								</label>
 							</box>
 						</box>
@@ -273,8 +323,13 @@
 							<button
 								class="shell-icon-btn sm"
 								focusable
+								sensitive={!loading && hasCompositorKeybinds}
 								aria-label="Reload compositor keybinds"
-								tooltip="Reload keybinds"
+								tooltip={hasCompositorKeybinds
+									? loading
+										? 'Loading keybinds…'
+										: 'Reload compositor keybinds'
+									: 'No compositor keybinds provider active'}
 								onclick={() => void loadLiveKeybinds()}
 							>
 								<MatIcon name="refresh" size={15} />
@@ -304,6 +359,7 @@
 								void inputMode.showOsk?.()?.catch(() => {});
 							}
 						}}
+						onstop-search={() => closeKeybindsHud()}
 						oninput={(v: string) => (query = v)}
 					/>
 
@@ -317,12 +373,12 @@
 							{@attach rovingTabIndex({ orientation: 'horizontal', wrap: true })}
 						>
 							{#each categories as cat (cat)}
-								{@const selected = selectedCategory === cat}
+								{@const selected = effectiveCategory === cat}
 								<button
 									class="shell-chip sm"
 									class:on={selected}
 									focusable
-									role="tab"
+									accessible-role="tab"
 									aria-selected={selected}
 									aria-label={`Category ${cat}`}
 									onclick={() => {
@@ -337,7 +393,7 @@
 					</scrolledwindow>
 
 					<!-- Categorized Keybinds List -->
-					<scrolledwindow height-request={420} vscrollbar-policy="automatic" hscrollbar-policy="never">
+					<scrolledwindow height-request={listHeight} vscrollbar-policy="automatic" hscrollbar-policy="never">
 						<box orientation="vertical" spacing={10} valign="start">
 							{#if loading && allBinds.length === 0}
 								<box spacing={8} halign="center" margin={24}>
@@ -345,9 +401,23 @@
 									<label class="shell-muted">Loading compositor keybindings…</label>
 								</box>
 							{:else if groupedBinds.length === 0}
-								<box orientation="vertical" spacing={6} halign="center" margin={28}>
+								<box orientation="vertical" spacing={8} halign="center" margin={28}>
 									<MatIcon name="search_off" size={26} class="shell-muted" />
 									<label class="shell-muted">No matching keybindings</label>
+									{#if query.trim().length > 0 || effectiveCategory !== 'All'}
+										<button
+											class="shell-chip sm"
+											focusable
+											aria-label="Clear search and category filter"
+											onclick={() => {
+												query = '';
+												selectedCategory = 'All';
+												searchWidget?.grab_focus?.();
+											}}
+										>
+											Clear filter
+										</button>
+									{/if}
 								</box>
 							{:else}
 								{#each groupedBinds as [category, binds] (category)}
@@ -360,13 +430,15 @@
 										<grid column-homogeneous column-spacing={6} row-spacing={4}>
 											{#each binds as bind, idx (bind.id)}
 												{@const caps = splitKeycaps(bind.combo)}
+												{@const isCopied = copiedId === bind.id}
 												<button
-													col={idx % 2}
-													row={Math.floor(idx / 2)}
+													col={idx % columns}
+													row={Math.floor(idx / columns)}
 													class="kh-bind-btn"
+													class:copied={isCopied}
 													focusable
 													aria-label={`${bind.combo}: ${bind.description || bind.action}${bind.allowWhenLocked ? ', available when locked' : ''}. Activate to copy shortcut.`}
-													tooltip={`${bind.action} (Click to copy "${bind.combo}")`}
+													tooltip={`${bind.action || bind.description}${bind.allowWhenLocked ? ' · Available when locked' : ''} (Click to copy "${bind.combo}")`}
 													onclick={() => activateBind(bind)}
 												>
 													<box spacing={8} valign="center" hexpand>
@@ -374,7 +446,7 @@
 															<label xalign={0} class="kh-desc" ellipsize="end" max-width-chars={28}>
 																{bind.description || bind.action}
 															</label>
-															{#if bind.description && bind.description !== bind.action}
+															{#if bind.description && bind.action && bind.description !== bind.action}
 																<label xalign={0} class="shell-pop-sub kh-action-mono" ellipsize="end" max-width-chars={32}>
 																	{bind.action}
 																</label>
@@ -400,7 +472,9 @@
 					</scrolledwindow>
 
 					<centerbox class="kh-footer">
-						<label type="start" class="shell-pop-sub">Click or press Enter on any binding to copy combo</label>
+						<label type="start" class={copiedCombo ? 'kh-copied-label' : 'shell-pop-sub'}>
+							{copiedCombo ? `Copied "${copiedCombo}" to clipboard` : 'Click or press Enter on any binding to copy combo'}
+						</label>
 						<label type="end" class="shell-pop-sub">Esc Dismiss</label>
 					</centerbox>
 				</box>

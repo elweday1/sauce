@@ -10,8 +10,10 @@
 	import type { LocationContract } from './deps.types.ts';
 	import type { NetworkContract } from './deps.types.ts';
 	import type { SessionContract } from './deps.types.ts';
-	import { animatePopover, copyToClipboard, setup } from '#gtk';
-	import type { ModuleContext } from '#host/types';
+	import { clipboard } from '#sys/desktop';
+	import { animatePopover } from '#ui/motion';
+	import { setup } from '#ui/surface';
+	import type { ModuleContext, ServiceKey } from '#host/types';
 	import {
 		ContextMenu,
 		contextMenuTrigger,
@@ -30,7 +32,7 @@
 		onOpenPanel
 	}: {
 		ctx?: ModuleContext<WeatherConfig> | null;
-		host?: { registry?: { useOptional<T>(token: any): T | undefined } } | null;
+		host?: { registry?: { useOptional<T>(token: ServiceKey): T | undefined } } | null;
 		config?: Partial<WeatherConfig>;
 		onOpenPanel?: () => void;
 	} = $props();
@@ -57,7 +59,22 @@
 	let popoverWidget: any = null;
 	let ctxMenu: ContextMenuApi | null = null;
 
+	$effect(() => {
+		const c = resolvedCtx;
+		if (!c) return;
+		return c.on('surface:close-all', () => {
+			closePopover();
+			ctxMenu?.close();
+		});
+	});
+
 	const snap = $derived(weather.snapshot);
+	const isWarnState = $derived(
+		!snap &&
+			(weather.status === 'offline' ||
+				weather.status === 'error' ||
+				weather.status === 'unconfigured')
+	);
 
 	const pillIcon = $derived.by(() => {
 		if (snap) return snap.iconName;
@@ -84,6 +101,15 @@
 		return 'Weather forecast';
 	});
 
+	const pillTooltip = $derived.by(() => {
+		if (snap) {
+			const base = `${snap.location}: ${weather.formatTemp(snap.tempC, true)}, ${snap.condition} (Feels ${weather.formatTemp(snap.feelsLikeC, true)})`;
+			const note = weather.pausedReason || weather.errorMessage;
+			return note ? `${base} · ${note}` : base;
+		}
+		return ariaLabel;
+	});
+
 	const ctxItems = $derived.by<ContextMenuItem[]>(() => [
 		{ id: 'hdr', label: snap?.location || 'Weather', section: true },
 		{
@@ -107,7 +133,7 @@
 						label: 'Copy Weather Summary',
 						icon: 'content_copy',
 						action: () =>
-							copyToClipboard(
+							clipboard.writeText(
 								`${snap.location}: ${weather.formatTemp(snap.tempC, true)}, ${snap.condition} (Feels ${weather.formatTemp(snap.feelsLikeC, true)}, Humidity ${snap.humidity}%, Wind ${snap.windKmh} km/h)`
 							)
 					} satisfies ContextMenuItem
@@ -120,7 +146,7 @@
 			onOpenPanel();
 			return;
 		}
-		if (popOpen && popoverWidget) popoverWidget.popdown?.();
+		if (popOpen) closePopover();
 		else popOpen = true;
 	}
 
@@ -142,14 +168,14 @@
 
 <button
 	class="shell-pill weather-pill"
-	class:warn={!snap && (weather.status === 'offline' || weather.status === 'error' || weather.status === 'unconfigured')}
+	class:warn={isWarnState}
 	class:active={popOpen}
 	valign="center"
 	focusable
 	aria-label={ariaLabel}
 	aria-expanded={popOpen}
 	aria-haspopup={true}
-	tooltip={ariaLabel}
+	tooltip={pillTooltip}
 	{@attach contextMenuTrigger(() => ctxMenu)}
 	onclick={handleClick}
 >
@@ -170,6 +196,7 @@
 				{host}
 				{config}
 				presentation="popover"
+				active={popOpen}
 				onClose={closePopover}
 			/>
 		</popover>
@@ -179,7 +206,7 @@
 		<MatIcon
 			name={pillIcon}
 			size={15}
-			class={!snap && weather.status !== 'loading' ? 'shell-warn-icon' : 'shell-primary-icon'}
+			class={isWarnState ? 'shell-warn-icon' : 'shell-primary-icon'}
 		/>
 		<label class="shell-num weather-pill-temp">{pillText}</label>
 	</box>

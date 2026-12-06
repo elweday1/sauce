@@ -3,17 +3,16 @@
  *
  * - ZERO import-time side effects.
  * - Persists preferences & full-month Aladhan schedule in
- *   `$XDG_STATE_HOME/shell/prayer_state.json` via `#ui/createShellStore`.
- * - Minute-aligned coalesced `GLib.timeout_add_seconds` timer (1s only while panel is mounted),
+ *   `$XDG_STATE_HOME/shell/prayer_state.json` via `#host/state-store` (`createShellStore`).
+ * - Minute-aligned coalesced `setTimeout` timer (1s only while panel is mounted),
  *   paused completely when `session?.locked || session?.dpmsOff`.
  * - Uses `LocationContract` (or explicit KDL `lat`/`lon` config) — NEVER hardcoded coordinates.
- * - Fetches full Gregorian month Aladhan schedule (`/v1/calendar/{year}/{month}`) via `Soup.Session`
- *   with timeout & `Gio.Cancellable`, exposing both 7-day rolling `days` and full-month `daysByDateKey`.
+ * - Fetches full Gregorian month Aladhan schedule (`/v1/calendar/{year}/{month}`) via `fetch()`
+ *   with timeout & `AbortController`, exposing both 7-day rolling `days` and full-month `daysByDateKey`.
  */
 
-import type { LocationContract } from './deps.types.ts';
-import type { SessionContract } from './deps.types.ts';
-import { fetchJsonAsync, getGI } from '#gtk';
+import type { LocationContract, SessionContract } from './deps.types.ts';
+import { env } from '#sys/desktop';
 import { createShellStore } from '#host/state-store';
 import { formatCountdown, formatTime12H } from '#ui';
 
@@ -79,14 +78,50 @@ export interface PrayerStoreConfig {
 	city?: string;
 }
 
+export interface AladhanHijriDate {
+	day?: string | number;
+	year?: string | number;
+	month?: { number?: number | string; en?: string; ar?: string };
+	weekday?: { en?: string; ar?: string };
+}
+
+export interface AladhanGregorianDate {
+	date?: string;
+	day?: string | number;
+	weekday?: { en?: string };
+}
+
+export interface AladhanDayRecord {
+	timings?: Record<string, string | undefined>;
+	date?: {
+		readable?: string;
+		gregorian?: AladhanGregorianDate;
+		hijri?: AladhanHijriDate;
+	};
+	meta?: {
+		timezone?: string;
+	};
+}
+
+interface AladhanCalendarResponse {
+	code?: number;
+	data?: AladhanDayRecord[];
+}
+
+const FETCH_MAX_BYTES = 8 * 1024 * 1024;
+
 interface PersistedPrayerState {
 	use12H?: boolean;
+	use12HUserSet?: boolean;
 	iconOnly?: boolean;
+	iconOnlyUserSet?: boolean;
 	fetchedLat?: number;
 	fetchedLon?: number;
 	fetchedCity?: string;
+	fetchedMethod?: number;
+	fetchedSchool?: number;
 	fetchedAtMs?: number;
-	calendarData?: any[];
+	calendarData?: AladhanDayRecord[];
 }
 
 const PRAYER_ICONS: Record<string, string> = {
@@ -157,11 +192,8 @@ const HIJRI_SHORT_MONTHS_AR: Record<number, string> = {
 };
 
 function isArabicLocale(): boolean {
-	const GLib = getGI('GLib', '2.0');
-	const readEnv = (k: string): string | undefined =>
-		GLib?.getenv?.(k) ?? (typeof process !== 'undefined' ? process.env?.[k] : undefined);
 	for (const key of ['LC_ALL', 'LC_TIME', 'LC_MESSAGES', 'LANG', 'LANGUAGE']) {
-		const raw = readEnv(key)?.trim();
+		const raw = env.get(key)?.trim();
 		if (raw) {
 			const primary = (raw.split(':')[0] ?? '').trim().toLowerCase();
 			if (primary) {
@@ -183,7 +215,7 @@ function localizePrayerName(key: string, arabic: boolean): string {
 }
 
 function formatHijriDate(
-	hijri: any,
+	hijri: AladhanHijriDate | undefined,
 	arabic: boolean
 ): { dateHijri: string; hijriMonthEn: string; hijriMonthAr: string } {
 	if (!hijri) return { dateHijri: '', hijriMonthEn: '', hijriMonthAr: '' };
@@ -200,9 +232,35 @@ function formatHijriDate(
 }
 
 const MAX_CACHED_DAYS = 140;
+const COORD_CHANGE_THRESHOLD_DEG = 0.02;
+
+function isValidCoord(val: unknown, min: number, max: number): val is number {
+	return typeof val === 'number' && Number.isFinite(val) && val >= min && val <= max;
+}
+
+function coordsDiffer(aLat: number, aLon: number, bLat: number, bLon: number): boolean {
+	return (
+		Math.abs(aLat - bLat) > COORD_CHANGE_THRESHOLD_DEG ||
+		Math.abs(aLon - bLon) > COORD_CHANGE_THRESHOLD_DEG
+	);
+}
 
 function stripTz(val: string | undefined): string {
-	return val ? (val.split(' ')[0] ?? '') : '';
+	if (!val) return '';
+	const match = val.trim().match(/^(\d{1,2}):(\d{2})/);
+	if (!match) return '';
+	return `${match[1].padStart(2, '0')}:${match[2]}`;
+}
+
+function hasRequiredTimings(timings: Record<string, string | undefined> | undefined): boolean {
+	if (!timings) return false;
+	return Boolean(
+		stripTz(timings.Fajr) &&
+			stripTz(timings.Dhuhr) &&
+			stripTz(timings.Asr) &&
+			stripTz(timings.Maghrib) &&
+			stripTz(timings.Isha)
+	);
 }
 
 function toSeconds(hhmm: string): number {
@@ -229,7 +287,7 @@ function dmyToIsoKey(dmy: string): string {
 	return `${m[3]}-${m[2]}-${m[1]}`;
 }
 
-function formatShortHijri(hijri: any, arabic = false): string {
+function formatShortHijri(hijri: AladhanHijriDate | undefined, arabic = false): string {
 	if (!hijri) return '';
 	const day = String(hijri.day ?? '').replace(/^0+/, '');
 	const monthNum = Number(hijri.month?.number);
@@ -249,17 +307,20 @@ function formatShortHijri(hijri: any, arabic = false): string {
 	return [day, shortMonth].filter(Boolean).join(' ');
 }
 
-function mergeCalendarEntries(existing: readonly any[], incoming: readonly any[]): any[] {
-	const byIso = new Map<string, any>();
+function mergeCalendarEntries(
+	existing: readonly AladhanDayRecord[],
+	incoming: readonly AladhanDayRecord[]
+): AladhanDayRecord[] {
+	const byIso = new Map<string, AladhanDayRecord>();
 	for (const item of existing) {
 		const dmy = String(item?.date?.gregorian?.date ?? '');
 		const iso = dmyToIsoKey(dmy);
-		if (iso && item?.timings) byIso.set(iso, item);
+		if (iso && hasRequiredTimings(item?.timings)) byIso.set(iso, item);
 	}
 	for (const item of incoming) {
 		const dmy = String(item?.date?.gregorian?.date ?? '');
 		const iso = dmyToIsoKey(dmy);
-		if (iso && item?.timings) byIso.set(iso, item);
+		if (iso && hasRequiredTimings(item?.timings)) byIso.set(iso, item);
 	}
 	const sorted = [...byIso.entries()]
 		.sort(([a], [b]) => a.localeCompare(b))
@@ -277,6 +338,14 @@ function determinePeriod(nowHHMM: string, t: Record<string, string>) {
 	return { curr: 'Isha', next: 'Fajr', nextTime: t.Fajr };
 }
 
+interface ScheduleMemo {
+	key: string;
+	days: PrayerDaySchedule[];
+	daysByDateKey: ReadonlyMap<string, PrayerDaySchedule>;
+	todayEntry: AladhanDayRecord | null;
+	todayTimings: Record<string, string> | null;
+}
+
 export class PrayerAppletStore {
 	status = $state<PrayerStatus>('idle');
 	refreshing = $state(false);
@@ -285,26 +354,35 @@ export class PrayerAppletStore {
 	iconOnly = $state(false);
 
 	#nowMs = $state(Date.now());
-	#calendarData = $state<any[]>([]);
+	#calendarData = $state<AladhanDayRecord[]>([]);
 	#locationLabel = $state('');
 	#panelSubscribers = $state(0);
 	#revision = $state(0);
 
 	#diskStore: ReturnType<typeof createShellStore<PersistedPrayerState>> | null = null;
-	#inFlightCancellable: any = null;
-	#glibTimerId: number | null = null;
-	#fallbackTimer: ReturnType<typeof setTimeout> | null = null;
+	#inFlightAbort: AbortController | null = null;
+	#timer: ReturnType<typeof setTimeout> | null = null;
 	#requestedMonths = new Set<string>();
+	#scheduleMemo: ScheduleMemo | null = null;
 
 	#started = false;
 	#disposed = false;
 	#paused = false;
+	#isArabic = false;
+	#use12HUserSet = false;
+	#iconOnlyUserSet = false;
+	#invalidateOnRefresh = false;
+	#refreshSeq = 0;
 	#method = 2;
 	#school = 0;
 	#notifyThresholdSec = 15 * 60;
 	#configLat: number | null = null;
 	#configLon: number | null = null;
 	#configCity: string | null = null;
+	#fetchedLat: number | null = null;
+	#fetchedLon: number | null = null;
+	#fetchedMethod: number | null = null;
+	#fetchedSchool: number | null = null;
 
 	#getLocation: () => LocationContract | undefined = () => undefined;
 	#getSession: () => SessionContract | undefined = () => undefined;
@@ -314,20 +392,37 @@ export class PrayerAppletStore {
 	}
 
 	get daysByDateKey(): ReadonlyMap<string, PrayerDaySchedule> {
-		return this.current.daysByDateKey;
+		return this.#getScheduleMemo().daysByDateKey;
 	}
 
-	get current(): PrayerSnapshot {
+	#getScheduleMemo(): ScheduleMemo {
 		const now = new Date(this.#nowMs);
 		const todayStr = formatDmy(now);
 		const data = this.#calendarData;
 		const use12H = this.use12H;
-		const iconOnly = this.iconOnly;
-		const arabic = isArabicLocale();
-		const showLiveSeconds = this.#panelSubscribers > 0;
+		const arabic = this.#isArabic;
 		const nowHHMM = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
 
-		const validEntries = data.filter((d) => Boolean(d?.timings));
+		const todayEntry =
+			data.find((e) => e?.date?.gregorian?.date === todayStr && hasRequiredTimings(e?.timings)) ?? null;
+		let todayTimings: Record<string, string> | null = null;
+		let periodKey = 'none';
+		if (todayEntry?.timings) {
+			todayTimings = {};
+			for (const key of PRAYER_ORDER) {
+				todayTimings[key] = stripTz(todayEntry.timings[key]);
+			}
+			const period = determinePeriod(nowHHMM, todayTimings);
+			periodKey = `${period.curr}:${period.next}`;
+		}
+
+		const memo = this.#scheduleMemo;
+		const cacheKey = `${use12H ? 1 : 0}:${arabic ? 1 : 0}:${todayStr}:${periodKey}`;
+		if (memo && memo.key === cacheKey && memo.todayEntry === todayEntry && this.#lastMemoData === data) {
+			return memo;
+		}
+
+		const validEntries = data.filter((d) => hasRequiredTimings(d?.timings));
 		const allDays: PrayerDaySchedule[] = [];
 		const daysByDateKey = new Map<string, PrayerDaySchedule>();
 
@@ -359,7 +454,7 @@ export class PrayerAppletStore {
 
 			const rawTimings: Record<string, string> = {};
 			for (const key of PRAYER_ORDER) {
-				rawTimings[key] = stripTz(entry.timings[key]);
+				rawTimings[key] = stripTz(entry.timings?.[key]);
 			}
 			const dayPeriod = isToday ? determinePeriod(nowHHMM, rawTimings) : null;
 
@@ -395,10 +490,31 @@ export class PrayerAppletStore {
 		const days =
 			todayIdx >= 0 ? allDays.slice(todayIdx, todayIdx + 7) : allDays.slice(0, 7);
 
-		const todayEntry =
-			validEntries.find((e) => e?.date?.gregorian?.date === todayStr) ?? null;
+		const nextMemo: ScheduleMemo = {
+			key: cacheKey,
+			days,
+			daysByDateKey,
+			todayEntry,
+			todayTimings
+		};
+		this.#lastMemoData = data;
+		this.#scheduleMemo = nextMemo;
+		return nextMemo;
+	}
 
-		if (!todayEntry?.timings) {
+	#lastMemoData: AladhanDayRecord[] | null = null;
+
+	get current(): PrayerSnapshot {
+		const now = new Date(this.#nowMs);
+		const use12H = this.use12H;
+		const iconOnly = this.iconOnly;
+		const arabic = this.#isArabic;
+		const showLiveSeconds = this.#panelSubscribers > 0;
+		const nowHHMM = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+		const memo = this.#getScheduleMemo();
+		const { days, daysByDateKey, todayEntry, todayTimings } = memo;
+
+		if (!todayEntry || !todayTimings) {
 			return {
 				available: false,
 				use12H,
@@ -424,18 +540,13 @@ export class PrayerAppletStore {
 			};
 		}
 
-		const timings: Record<string, string> = {};
-		for (const key of PRAYER_ORDER) {
-			timings[key] = stripTz(todayEntry.timings[key]);
-		}
-
-		const period = determinePeriod(nowHHMM, timings);
+		const period = determinePeriod(nowHHMM, todayTimings);
 
 		const nowSec = now.getHours() * 3600 + now.getMinutes() * 60 + now.getSeconds();
 		let diff = toSeconds(period.nextTime) - nowSec;
 		if (diff < 0) diff += 86400;
 
-		const currTimeStr = timings[period.curr] ?? timings.Fajr;
+		const currTimeStr = todayTimings[period.curr] ?? todayTimings.Fajr;
 		let elapsedSec = nowSec - toSeconds(currTimeStr);
 		if (elapsedSec < 0) elapsedSec += 86400;
 		let span = toSeconds(period.nextTime) - toSeconds(currTimeStr);
@@ -445,7 +556,7 @@ export class PrayerAppletStore {
 		const postAdhanWindow =
 			elapsedSec >= 0 &&
 			elapsedSec <= 30 * 60 &&
-			!(period.curr === 'Fajr' && nowHHMM >= timings.Sunrise);
+			!(period.curr === 'Fajr' && todayTimings.Sunrise && nowHHMM >= todayTimings.Sunrise);
 		const currName = localizePrayerName(period.curr, arabic);
 		const nextName = localizePrayerName(period.next, arabic);
 		const barName = postAdhanWindow ? currName : nextName;
@@ -454,15 +565,17 @@ export class PrayerAppletStore {
 		const hijri = todayEntry.date?.hijri;
 		const { dateHijri, hijriMonthEn, hijriMonthAr } = formatHijriDate(hijri, arabic);
 		const dateGreg = String(todayEntry.date?.readable ?? now.toDateString());
-
-		const entries: PrayerEntry[] = PRAYER_ORDER.map((key) => ({
-			label: localizePrayerName(key, arabic),
-			time24: timings[key],
-			timeFormatted: formatTime12H(timings[key], use12H),
-			iconName: PRAYER_ICONS[key] ?? 'mosque',
-			isCurrent: key === period.curr,
-			isNext: key === period.next
-		}));
+		const todaySchedule = days.find((d) => d.isToday);
+		const entries: PrayerEntry[] =
+			todaySchedule?.entries ??
+			PRAYER_ORDER.map((key) => ({
+				label: localizePrayerName(key, arabic),
+				time24: todayTimings[key],
+				timeFormatted: formatTime12H(todayTimings[key], use12H),
+				iconName: PRAYER_ICONS[key] ?? 'mosque',
+				isCurrent: key === period.curr,
+				isNext: key === period.next
+			}));
 
 		return {
 			available: true,
@@ -497,18 +610,26 @@ export class PrayerAppletStore {
 		this.#disposed = false;
 		this.#getLocation = options.getLocation;
 		this.#getSession = options.getSession;
+		this.#isArabic = isArabicLocale();
+
+		const prevMethod = this.#method;
+		const prevSchool = this.#school;
+		const prevLat = this.#configLat;
+		const prevLon = this.#configLon;
+		const prevCity = this.#configCity;
+		const prevNotifySec = this.#notifyThresholdSec;
 
 		const cfg = options.config ?? {};
 		this.#method = typeof cfg.method === 'number' && Number.isFinite(cfg.method) ? cfg.method : 2;
 		this.#school = cfg.school === 'hanafi' || cfg.school === 1 ? 1 : 0;
 		const notifyMin = Number(cfg.notifyMinutes ?? cfg['notify-minutes'] ?? 15);
 		this.#notifyThresholdSec = Number.isFinite(notifyMin) && notifyMin > 0 ? notifyMin * 60 : 900;
-		this.#configLat = typeof cfg.lat === 'number' && Number.isFinite(cfg.lat) ? cfg.lat : null;
-		this.#configLon = typeof cfg.lon === 'number' && Number.isFinite(cfg.lon) ? cfg.lon : null;
+		this.#configLat = isValidCoord(cfg.lat, -90, 90) ? cfg.lat : null;
+		this.#configLon = isValidCoord(cfg.lon, -180, 180) ? cfg.lon : null;
 		this.#configCity = typeof cfg.city === 'string' && cfg.city.trim() ? cfg.city.trim() : null;
 
-		const default12H = cfg.use12H ?? cfg['use-12h'] ?? true;
-		const defaultIconOnly = cfg.iconOnly ?? cfg['icon-only'] ?? false;
+		const default12H = Boolean(cfg.use12H ?? cfg['use-12h'] ?? true);
+		const defaultIconOnly = Boolean(cfg.iconOnly ?? cfg['icon-only'] ?? false);
 
 		if (!this.#diskStore) {
 			try {
@@ -516,18 +637,28 @@ export class PrayerAppletStore {
 				this.#diskStore = createShellStore<PersistedPrayerState>(
 					'prayer_state.json',
 					{
-						use12H: Boolean(default12H),
-						iconOnly: Boolean(defaultIconOnly),
+						use12H: default12H,
+						use12HUserSet: false,
+						iconOnly: defaultIconOnly,
+						iconOnlyUserSet: false,
 						calendarData: []
 					},
 					{ debounceMs: 250 }
 				);
 				const saved = this.#diskStore.current;
-				this.use12H = saved.use12H ?? Boolean(default12H);
-				this.iconOnly = saved.iconOnly ?? Boolean(defaultIconOnly);
+				this.#use12HUserSet = Boolean(saved.use12HUserSet);
+				this.#iconOnlyUserSet = Boolean(saved.iconOnlyUserSet);
+				this.use12H = this.#use12HUserSet && typeof saved.use12H === 'boolean' ? saved.use12H : default12H;
+				this.iconOnly =
+					this.#iconOnlyUserSet && typeof saved.iconOnly === 'boolean' ? saved.iconOnly : defaultIconOnly;
+				this.#fetchedLat = isValidCoord(saved.fetchedLat, -90, 90) ? saved.fetchedLat : null;
+				this.#fetchedLon = isValidCoord(saved.fetchedLon, -180, 180) ? saved.fetchedLon : null;
+				this.#fetchedMethod = typeof saved.fetchedMethod === 'number' ? saved.fetchedMethod : null;
+				this.#fetchedSchool = typeof saved.fetchedSchool === 'number' ? saved.fetchedSchool : null;
 				if (Array.isArray(saved.calendarData) && saved.calendarData.length > 0) {
 					this.#calendarData = saved.calendarData;
-					if (saved.fetchedCity) this.#locationLabel = saved.fetchedCity;
+					if (this.#configCity) this.#locationLabel = this.#configCity;
+					else if (saved.fetchedCity) this.#locationLabel = saved.fetchedCity;
 					const todayKey = formatDmy(new Date());
 					if (saved.calendarData.some((e) => e?.date?.gregorian?.date === todayKey)) {
 						this.status = 'ready';
@@ -535,17 +666,44 @@ export class PrayerAppletStore {
 					this.#revision += 1;
 				}
 			} catch {
-				this.use12H = Boolean(default12H);
-				this.iconOnly = Boolean(defaultIconOnly);
+				this.use12H = default12H;
+				this.iconOnly = defaultIconOnly;
 			}
+		} else {
+			if (!this.#use12HUserSet) this.use12H = default12H;
+			if (!this.#iconOnlyUserSet) this.iconOnly = defaultIconOnly;
 		}
 
-		if (this.#started) return;
+		const cacheMismatch = this.#hasCacheMismatch();
+
+		if (this.#started) {
+			const settingsChanged =
+				prevMethod !== this.#method ||
+				prevSchool !== this.#school ||
+				prevLat !== this.#configLat ||
+				prevLon !== this.#configLon;
+			if (prevCity !== this.#configCity && this.#configCity) {
+				this.#locationLabel = this.#configCity;
+				this.#revision += 1;
+			}
+			if (prevNotifySec !== this.#notifyThresholdSec) {
+				this.#revision += 1;
+			}
+			if (settingsChanged || cacheMismatch) {
+				this.#invalidateOnRefresh = true;
+				this.#requestedMonths.clear();
+				this.#scheduleMemo = null;
+				this.#revision += 1;
+				void this.refresh(false);
+			}
+			return;
+		}
+
 		this.#started = true;
 		this.#nowMs = Date.now();
 		this.#rescheduleTick();
 
-		// Refresh if today or the full current Gregorian month isn't cached yet
+		// Refresh if today or the full current Gregorian month isn't cached yet, or settings/coords changed
 		const today = new Date();
 		const todayKey = formatDmy(today);
 		const hasToday = this.#calendarData.some((e) => e?.date?.gregorian?.date === todayKey);
@@ -553,7 +711,50 @@ export class PrayerAppletStore {
 		const monthDaysCached = this.#calendarData.filter((e) =>
 			String(e?.date?.gregorian?.date ?? '').endsWith(monthSuffix)
 		).length;
-		if (!hasToday || monthDaysCached < 28) {
+		if (cacheMismatch) {
+			this.#invalidateOnRefresh = true;
+			this.#requestedMonths.clear();
+		}
+		if (cacheMismatch || !hasToday || monthDaysCached < 28) {
+			void this.refresh(false);
+		}
+	}
+
+	#hasCacheMismatch(): boolean {
+		if (this.#calendarData.length === 0) return false;
+		if (this.#fetchedMethod !== null && this.#fetchedMethod !== this.#method) return true;
+		if (this.#fetchedSchool !== null && this.#fetchedSchool !== this.#school) return true;
+		const coords = this.#resolveCoordinates(false);
+		if (
+			coords &&
+			this.#fetchedLat !== null &&
+			this.#fetchedLon !== null &&
+			coordsDiffer(coords.lat, coords.lon, this.#fetchedLat, this.#fetchedLon)
+		) {
+			return true;
+		}
+		return false;
+	}
+
+	/** Called when the optional `location` capability updates coordinates reactively. */
+	syncLocation(): void {
+		if (this.#disposed || !this.#started || this.#paused) return;
+		if (this.#configLat !== null && this.#configLon !== null) return;
+		const loc = this.#getLocation();
+		if (!loc || !isValidCoord(loc.lat, -90, 90) || !isValidCoord(loc.lon, -180, 180)) return;
+		if (loc.city && !this.#locationLabel) {
+			this.#locationLabel = loc.city;
+			this.#revision += 1;
+		}
+		const moved =
+			this.#fetchedLat !== null &&
+			this.#fetchedLon !== null &&
+			coordsDiffer(loc.lat, loc.lon, this.#fetchedLat, this.#fetchedLon);
+		if (this.status === 'unconfigured' || moved) {
+			if (moved) {
+				this.#invalidateOnRefresh = true;
+				this.#requestedMonths.clear();
+			}
 			void this.refresh(false);
 		}
 	}
@@ -563,6 +764,8 @@ export class PrayerAppletStore {
 		this.#started = false;
 		this.#panelSubscribers = 0;
 		this.#requestedMonths.clear();
+		this.#scheduleMemo = null;
+		this.#lastMemoData = null;
 		this.#clearTimer();
 		this.#cancelInFlight();
 		this.#diskStore?.destroy();
@@ -599,12 +802,14 @@ export class PrayerAppletStore {
 
 	toggle12H(): void {
 		this.use12H = !this.use12H;
+		this.#use12HUserSet = true;
 		this.#revision += 1;
 		this.#persist();
 	}
 
 	toggleIconOnly(): void {
 		this.iconOnly = !this.iconOnly;
+		this.#iconOnlyUserSet = true;
 		this.#revision += 1;
 		this.#persist();
 	}
@@ -630,7 +835,7 @@ export class PrayerAppletStore {
 		const cachedCount = this.#calendarData.filter((e) =>
 			String(e?.date?.gregorian?.date ?? '').endsWith(monthSuffix)
 		).length;
-		if (cachedCount >= 28) {
+		if (cachedCount >= 28 && !this.#invalidateOnRefresh) {
 			this.#requestedMonths.add(ymKey);
 			return;
 		}
@@ -640,6 +845,10 @@ export class PrayerAppletStore {
 
 		this.#requestedMonths.add(ymKey);
 		queueMicrotask(() => {
+			if (this.#disposed || !this.#started || this.#paused) {
+				this.#requestedMonths.delete(ymKey);
+				return;
+			}
 			void this.#fetchMonthIntoCache(year, month, coords).catch(() => {
 				this.#requestedMonths.delete(ymKey);
 			});
@@ -651,13 +860,15 @@ export class PrayerAppletStore {
 		this.#diskStore?.set({
 			...prev,
 			use12H: this.use12H,
+			use12HUserSet: this.#use12HUserSet,
 			iconOnly: this.iconOnly,
+			iconOnlyUserSet: this.#iconOnlyUserSet,
 			calendarData: this.#calendarData,
 			...extra
 		});
 	}
 
-	#resolveCoordinates(): { lat: number; lon: number; city?: string } | null {
+	#resolveCoordinates(allowPersistedFallback = true): { lat: number; lon: number; city?: string } | null {
 		if (this.#configLat !== null && this.#configLon !== null) {
 			return {
 				lat: this.#configLat,
@@ -666,27 +877,20 @@ export class PrayerAppletStore {
 			};
 		}
 		const loc = this.#getLocation();
-		if (
-			loc &&
-			loc.lat !== null &&
-			loc.lon !== null &&
-			Number.isFinite(loc.lat) &&
-			Number.isFinite(loc.lon)
-		) {
+		if (loc && isValidCoord(loc.lat, -90, 90) && isValidCoord(loc.lon, -180, 180)) {
 			return {
 				lat: loc.lat,
 				lon: loc.lon,
 				city: loc.city ?? undefined
 			};
 		}
+		if (!allowPersistedFallback) return null;
 		// Reuse previously fetched coordinates from unified state file if still available
 		const saved = this.#diskStore?.current;
 		if (
 			saved &&
-			typeof saved.fetchedLat === 'number' &&
-			typeof saved.fetchedLon === 'number' &&
-			Number.isFinite(saved.fetchedLat) &&
-			Number.isFinite(saved.fetchedLon)
+			isValidCoord(saved.fetchedLat, -90, 90) &&
+			isValidCoord(saved.fetchedLon, -180, 180)
 		) {
 			return {
 				lat: saved.fetchedLat,
@@ -707,19 +911,23 @@ export class PrayerAppletStore {
 	}
 
 	#clearTimer(): void {
-		if (this.#glibTimerId !== null) {
-			try {
-				const GLib = getGI('GLib', '2.0');
-				GLib?.Source?.remove?.(this.#glibTimerId);
-			} catch {
-				// ignore
-			}
-			this.#glibTimerId = null;
+		if (this.#timer !== null) {
+			clearTimeout(this.#timer);
+			this.#timer = null;
 		}
-		if (this.#fallbackTimer !== null) {
-			clearTimeout(this.#fallbackTimer);
-			this.#fallbackTimer = null;
+	}
+
+	#handleTick(): void {
+		if (this.#disposed || !this.#started || this.#paused) return;
+		const prevDay = formatDmy(new Date(this.#nowMs));
+		this.#nowMs = Date.now();
+		this.#revision += 1;
+		const nextDay = formatDmy(new Date(this.#nowMs));
+		if (nextDay !== prevDay) {
+			const hasDay = this.#calendarData.some((e) => e?.date?.gregorian?.date === nextDay);
+			if (!hasDay) void this.refresh(false);
 		}
+		this.#rescheduleTick();
 	}
 
 	#rescheduleTick(): void {
@@ -728,66 +936,65 @@ export class PrayerAppletStore {
 
 		const now = new Date();
 		const liveSeconds = this.#panelSubscribers > 0;
-		const delaySec = liveSeconds ? 1 : Math.max(1, 60 - now.getSeconds());
-
-		const GLib = getGI('GLib', '2.0');
-		if (GLib?.timeout_add_seconds) {
-			this.#glibTimerId = GLib.timeout_add_seconds(
-				GLib.PRIORITY_DEFAULT ?? 0,
-				delaySec,
-				() => {
-					this.#glibTimerId = null;
-					if (this.#disposed || !this.#started || this.#paused) {
-						return GLib.SOURCE_REMOVE ?? false;
-					}
-					const prevDay = formatDmy(new Date(this.#nowMs));
-					this.#nowMs = Date.now();
-					this.#revision += 1;
-					const nextDay = formatDmy(new Date(this.#nowMs));
-					if (nextDay !== prevDay) {
-						const hasDay = this.#calendarData.some((e) => e?.date?.gregorian?.date === nextDay);
-						if (!hasDay) void this.refresh(false);
-					}
-					this.#rescheduleTick();
-					return GLib.SOURCE_REMOVE ?? false;
-				}
-			);
-			return;
-		}
-
 		const delayMs = liveSeconds
 			? Math.max(50, 1000 - now.getMilliseconds())
 			: Math.max(200, (60 - now.getSeconds()) * 1000 - now.getMilliseconds());
-		this.#fallbackTimer = setTimeout(() => {
-			this.#fallbackTimer = null;
-			if (this.#disposed || !this.#started || this.#paused) return;
-			this.#nowMs = Date.now();
-			this.#revision += 1;
-			this.#rescheduleTick();
+		this.#timer = setTimeout(() => {
+			this.#timer = null;
+			this.#handleTick();
 		}, delayMs);
 	}
 
 	#cancelInFlight(): void {
-		if (this.#inFlightCancellable) {
+		if (this.#inFlightAbort) {
 			try {
-				this.#inFlightCancellable.cancel?.();
+				this.#inFlightAbort.abort();
 			} catch {
 				// ignore
 			}
-			this.#inFlightCancellable = null;
+			this.#inFlightAbort = null;
 		}
 	}
 
-	async #fetchJsonWithSoup(url: string, timeoutSec = 8, trackCancellable = true): Promise<any> {
-		if (trackCancellable) this.#cancelInFlight();
-		const Gio = getGI('Gio', '2.0');
-		const cancellable = Gio?.Cancellable ? new Gio.Cancellable() : null;
-		if (trackCancellable) this.#inFlightCancellable = cancellable;
+	async #fetchJson(
+		url: string,
+		timeoutSec = 8,
+		trackAbort = true
+	): Promise<AladhanCalendarResponse> {
+		const trimmed = String(url ?? '').trim();
+		if (!trimmed.startsWith('http://') && !trimmed.startsWith('https://')) {
+			throw new Error(`Unsupported URL scheme (only http/https allowed): ${trimmed.slice(0, 64)}`);
+		}
+		if (trackAbort) this.#cancelInFlight();
+		const ac = new AbortController();
+		if (trackAbort) this.#inFlightAbort = ac;
+		let timedOut = false;
+		const tid = setTimeout(() => {
+			timedOut = true;
+			ac.abort();
+		}, Math.max(1, timeoutSec) * 1000);
 		try {
-			return await fetchJsonAsync(url, { timeoutSec, cancellable });
+			const res = await fetch(trimmed, { signal: ac.signal });
+			if (!res.ok) {
+				throw new Error(`HTTP ${res.status || 'error'}`);
+			}
+			const buf = await res.arrayBuffer();
+			if (buf.byteLength > FETCH_MAX_BYTES) {
+				throw new Error(`HTTP response exceeded ${FETCH_MAX_BYTES} bytes`);
+			}
+			return JSON.parse(new TextDecoder('utf-8').decode(buf)) as AladhanCalendarResponse;
+		} catch (err) {
+			if (ac.signal.aborted) {
+				throw new Error(
+					timedOut ? `HTTP request timed out after ${timeoutSec}s` : 'HTTP request cancelled',
+					{ cause: err }
+				);
+			}
+			throw err;
 		} finally {
-			if (trackCancellable && this.#inFlightCancellable === cancellable) {
-				this.#inFlightCancellable = null;
+			clearTimeout(tid);
+			if (trackAbort && this.#inFlightAbort === ac) {
+				this.#inFlightAbort = null;
 			}
 		}
 	}
@@ -797,9 +1004,15 @@ export class PrayerAppletStore {
 		month: number,
 		coords: { lat: number; lon: number; city?: string }
 	): Promise<void> {
+		const reqSig = `${this.#method}:${this.#school}:${coords.lat.toFixed(3)}:${coords.lon.toFixed(3)}`;
 		const url = this.#buildMonthUrl(year, month, coords);
-		const json = await this.#fetchJsonWithSoup(url, 8, false);
+		const json = await this.#fetchJson(url, 8, false);
 		if (this.#disposed) return;
+		const curCoords = this.#resolveCoordinates();
+		const curSig = curCoords
+			? `${this.#method}:${this.#school}:${curCoords.lat.toFixed(3)}:${curCoords.lon.toFixed(3)}`
+			: '';
+		if (curSig !== reqSig) return;
 		if (json?.code !== 200 || !Array.isArray(json.data) || json.data.length === 0) return;
 
 		this.#calendarData = mergeCalendarEntries(this.#calendarData, json.data);
@@ -819,6 +1032,7 @@ export class PrayerAppletStore {
 			if (loc) {
 				try {
 					await loc.refresh();
+					if (this.#disposed) return;
 					coords = this.#resolveCoordinates();
 				} catch {
 					// continue to unconfigured handling
@@ -838,6 +1052,11 @@ export class PrayerAppletStore {
 			this.#cancelInFlight();
 		}
 
+		const seq = ++this.#refreshSeq;
+		const method = this.#method;
+		const school = this.#school;
+		if (manual) this.#requestedMonths.clear();
+
 		this.refreshing = true;
 		this.errorMessage = null;
 		if (!this.current.available) this.status = 'loading';
@@ -855,19 +1074,24 @@ export class PrayerAppletStore {
 			: null;
 
 		try {
-			const json = await this.#fetchJsonWithSoup(url, 8, true);
-			if (this.#disposed) return;
+			const json = await this.#fetchJson(url, 8, true);
+			if (this.#disposed || seq !== this.#refreshSeq) return;
 			if (json?.code !== 200 || !Array.isArray(json.data) || json.data.length === 0) {
 				throw new Error('Aladhan returned an empty prayer schedule');
 			}
 
-			let combined: any[] = json.data;
+			let combined: AladhanDayRecord[] = json.data;
 			this.#requestedMonths.add(`${year}-${String(month).padStart(2, '0')}`);
 
 			if (nextMonthUrl) {
 				try {
-					const nextJson = await this.#fetchJsonWithSoup(nextMonthUrl, 8, false);
-					if (!this.#disposed && nextJson?.code === 200 && Array.isArray(nextJson.data)) {
+					const nextJson = await this.#fetchJson(nextMonthUrl, 8, false);
+					if (
+						!this.#disposed &&
+						seq === this.#refreshSeq &&
+						nextJson?.code === 200 &&
+						Array.isArray(nextJson.data)
+					) {
 						combined = mergeCalendarEntries(combined, nextJson.data);
 						this.#requestedMonths.add(
 							`${plusSix.getFullYear()}-${String(plusSix.getMonth() + 1).padStart(2, '0')}`
@@ -878,7 +1102,15 @@ export class PrayerAppletStore {
 				}
 			}
 
-			this.#calendarData = mergeCalendarEntries(this.#calendarData, combined);
+			if (this.#disposed || seq !== this.#refreshSeq) return;
+
+			const baseData = this.#invalidateOnRefresh ? [] : this.#calendarData;
+			this.#invalidateOnRefresh = false;
+			this.#calendarData = mergeCalendarEntries(baseData, combined);
+			this.#fetchedLat = coords.lat;
+			this.#fetchedLon = coords.lon;
+			this.#fetchedMethod = method;
+			this.#fetchedSchool = school;
 			this.#locationLabel =
 				coords.city ||
 				String(
@@ -892,16 +1124,20 @@ export class PrayerAppletStore {
 				fetchedLat: coords.lat,
 				fetchedLon: coords.lon,
 				fetchedCity: this.#locationLabel,
+				fetchedMethod: method,
+				fetchedSchool: school,
 				fetchedAtMs: Date.now()
 			});
 		} catch (err) {
-			if (this.#disposed) return;
+			if (this.#disposed || seq !== this.#refreshSeq) return;
 			const msg = err instanceof Error ? err.message : 'Unable to fetch prayer schedule';
 			if (/cancelled/i.test(msg)) return;
 			this.errorMessage = msg;
 			this.status = this.current.available ? 'ready' : 'error';
 		} finally {
-			this.refreshing = false;
+			if (seq === this.#refreshSeq) {
+				this.refreshing = false;
+			}
 		}
 	}
 }

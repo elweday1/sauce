@@ -15,7 +15,7 @@ In normal sessions `lock` runs under `sauce-lock.service` (`$XDG_RUNTIME_DIR/she
 
 ## Surfaces
 
-- `overlay` → `LockOverlay.svelte`
+- `overlay` → `LockOverlay.svelte` (renders shared `#ui` `AuthScreen` + `authScreenCss`)
 
 ## Dependencies
 
@@ -43,6 +43,20 @@ Configured under `modules.lock.options` in `~/.config/shell/settings.json` (Sett
 | `showSsid` | `toggle` | `false` | Display the connected Wi-Fi SSID in the lock screen status bar |
 | `showPowerActions` | `toggle` | `true` | Allow suspend, reboot, and power off actions from the lock screen |
 
+## PAM & Keyring Unlock
+
+The lockscreen authenticates through PAM service `sauce` (falling back to `login` if `/etc/pam.d/sauce` does not exist). To unlock `gnome-keyring-daemon` automatically when unlocking the screen with your password, install `/etc/pam.d/sauce`:
+
+```text
+#%PAM-1.0
+auth       include      system-local-login
+-auth      optional     pam_gnome_keyring.so
+account    include      system-local-login
+password   include      system-local-login
+session    include      system-local-login
+-session   optional     pam_gnome_keyring.so auto_start
+```
+
 ## Files
 
 - `LockOverlay.svelte`
@@ -54,4 +68,3 @@ Configured under `modules.lock.options` in `~/.config/shell/settings.json` (Sett
 - `manifest.json`
 - `native/shell_pam.c`
 - `pam-fprint.svelte.ts`
-- `style.css`

@@ -42,6 +42,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/prctl.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -95,6 +96,7 @@ typedef struct OfferNode {
     bool has_utf8;
     bool has_text;
     bool has_utf8_string;
+    char utf8_mime[128];
     struct OfferNode *next;
 } OfferNode;
 
@@ -324,6 +326,51 @@ static const char *image_ext_for_mime(const char *mime) {
     return "png";
 }
 
+/* Replace any invalid UTF-8 byte sequences in-place with '?' so NDJSON output is always valid UTF-8. */
+static void sanitize_utf8_inplace(char *s, size_t len) {
+    unsigned char *p = (unsigned char *)s;
+    size_t i = 0;
+    while (i < len) {
+        unsigned char c = p[i];
+        if (c < 0x80) {
+            i += 1;
+        } else if (c >= 0xC2 && c <= 0xDF && i + 1 < len &&
+                   (p[i + 1] & 0xC0) == 0x80) {
+            i += 2;
+        } else if (c == 0xE0 && i + 2 < len &&
+                   p[i + 1] >= 0xA0 && p[i + 1] <= 0xBF &&
+                   (p[i + 2] & 0xC0) == 0x80) {
+            i += 3;
+        } else if (((c >= 0xE1 && c <= 0xEC) || c == 0xEE || c == 0xEF) && i + 2 < len &&
+                   (p[i + 1] & 0xC0) == 0x80 &&
+                   (p[i + 2] & 0xC0) == 0x80) {
+            i += 3;
+        } else if (c == 0xED && i + 2 < len &&
+                   p[i + 1] >= 0x80 && p[i + 1] <= 0x9F &&
+                   (p[i + 2] & 0xC0) == 0x80) {
+            i += 3;
+        } else if (c == 0xF0 && i + 3 < len &&
+                   p[i + 1] >= 0x90 && p[i + 1] <= 0xBF &&
+                   (p[i + 2] & 0xC0) == 0x80 &&
+                   (p[i + 3] & 0xC0) == 0x80) {
+            i += 4;
+        } else if (c >= 0xF1 && c <= 0xF3 && i + 3 < len &&
+                   (p[i + 1] & 0xC0) == 0x80 &&
+                   (p[i + 2] & 0xC0) == 0x80 &&
+                   (p[i + 3] & 0xC0) == 0x80) {
+            i += 4;
+        } else if (c == 0xF4 && i + 3 < len &&
+                   p[i + 1] >= 0x80 && p[i + 1] <= 0x8F &&
+                   (p[i + 2] & 0xC0) == 0x80 &&
+                   (p[i + 3] & 0xC0) == 0x80) {
+            i += 4;
+        } else {
+            p[i] = '?';
+            i += 1;
+        }
+    }
+}
+
 static void emit_item_fields(const ClipItem *it) {
     fprintf(stdout, "\"id\":%llu,\"kind\":\"%s\",\"mime\":",
             (unsigned long long)it->id,
@@ -339,7 +386,8 @@ static void emit_item_fields(const ClipItem *it) {
     }
     fputs(",\"imagePath\":", stdout);
     print_json_str(stdout, it->image_path);
-    fprintf(stdout, ",\"size\":%zu,\"ts\":%lld", it->size, (long long)it->ts_ms);
+    fprintf(stdout, ",\"hash\":\"%016llx\",\"size\":%zu,\"ts\":%lld",
+            (unsigned long long)it->hash, it->size, (long long)it->ts_ms);
 }
 
 static void emit_added(const ClipItem *it) {
@@ -453,15 +501,23 @@ static void store_received_item(App *app, ClipKind kind, const char *mime,
                                 const uint8_t *html_data, size_t html_len) {
     if (!data || len == 0) return;
 
-    if (kind == CLIP_IMAGE && !has_valid_image_magic(mime, data, len)) {
-        return;
+    size_t effective_len = len;
+    if (kind == CLIP_IMAGE) {
+        if (!has_valid_image_magic(mime, data, len)) {
+            return;
+        }
+    } else {
+        effective_len = strnlen((const char *)data, len);
+        if (effective_len == 0) {
+            return;
+        }
     }
 
-    uint64_t hash = fnv1a_64(data, len);
+    uint64_t hash = fnv1a_64(data, effective_len);
     /* Consecutive deduplication */
     if (app->item_count > 0 &&
         app->items[0].kind == kind &&
-        app->items[0].size == len &&
+        app->items[0].size == effective_len &&
         app->items[0].hash == hash) {
         return;
     }
@@ -471,7 +527,7 @@ static void store_received_item(App *app, ClipKind kind, const char *mime,
     item.id = ++app->next_id;
     item.kind = kind;
     item.mime = xstrdup(mime);
-    item.size = len;
+    item.size = effective_len;
     item.hash = hash;
     item.ts_ms = now_realtime_ms();
 
@@ -480,43 +536,37 @@ static void store_received_item(App *app, ClipKind kind, const char *mime,
         int n = snprintf(path, sizeof(path), "%s/%llu.%s",
                          app->clip_dir, (unsigned long long)item.id,
                          image_ext_for_mime(mime));
-        if (n < 0 || (size_t)n >= sizeof(path) || !write_secure_file(path, data, len)) {
+        if (n < 0 || (size_t)n >= sizeof(path) || !write_secure_file(path, data, effective_len)) {
             free_clip_item(&item, false);
             return;
         }
         char prev[64];
-        snprintf(prev, sizeof(prev), "Image (%zu bytes)", len);
+        snprintf(prev, sizeof(prev), "Image (%zu bytes)", effective_len);
         item.image_path = xstrdup(path);
         item.preview = xstrdup(prev);
         item.text = NULL;
     } else {
-        char *txt = (char *)malloc(len + 1);
+        char *txt = (char *)malloc(effective_len + 1);
         if (!txt) {
             free_clip_item(&item, false);
             return;
         }
-        memcpy(txt, data, len);
-        txt[len] = '\0';
-        /* Trim embedded NULs by clamping to actual C-string length if any */
-        size_t actual_len = strlen(txt);
-        if (actual_len == 0) {
-            free(txt);
-            free_clip_item(&item, false);
-            return;
-        }
+        memcpy(txt, data, effective_len);
+        txt[effective_len] = '\0';
+        sanitize_utf8_inplace(txt, effective_len);
         item.text = txt;
-        item.size = actual_len;
-        item.preview = make_text_preview(txt, actual_len);
+        item.size = effective_len;
+        item.preview = make_text_preview(txt, effective_len);
         item.image_path = NULL;
         if (html_data && html_len > 0) {
-            char *ht = (char *)malloc(html_len + 1);
-            if (ht) {
-                memcpy(ht, html_data, html_len);
-                ht[html_len] = '\0';
-                if (ht[0] != '\0') {
+            size_t actual_html_len = strnlen((const char *)html_data, html_len);
+            if (actual_html_len > 0) {
+                char *ht = (char *)malloc(actual_html_len + 1);
+                if (ht) {
+                    memcpy(ht, html_data, actual_html_len);
+                    ht[actual_html_len] = '\0';
+                    sanitize_utf8_inplace(ht, actual_html_len);
                     item.html = ht;
-                } else {
-                    free(ht);
                 }
             }
         }
@@ -632,8 +682,10 @@ static void on_offer_mime(void *data, struct ext_data_control_offer_v1 *offer, c
         node->has_uri_list = true;
     } else if (strcmp(mime, "text/html") == 0) {
         node->has_html = true;
-    } else if (strcmp(mime, "text/plain;charset=utf-8") == 0) {
+    } else if (strcasecmp(mime, "text/plain;charset=utf-8") == 0 ||
+               strcasecmp(mime, "text/plain; charset=utf-8") == 0) {
         node->has_utf8 = true;
+        snprintf(node->utf8_mime, sizeof(node->utf8_mime), "%s", mime);
     } else if (strcmp(mime, "text/plain") == 0) {
         node->has_text = true;
     } else if (strcmp(mime, "UTF8_STRING") == 0) {
@@ -646,7 +698,7 @@ static const struct ext_data_control_offer_v1_listener g_offer_listener = {
 };
 
 /* Forward declaration for clipboard persistence when owner disappears */
-static void offer_item_as_selection(App *app, const ClipItem *it, bool emit_event);
+static bool offer_item_as_selection(App *app, const ClipItem *it, bool emit_event);
 
 /* ---------- Wayland Data Device Callbacks ---------- */
 
@@ -706,6 +758,12 @@ static void on_selection(void *data, struct ext_data_control_device_v1 *dev,
     app->last_selection_was_secret = false;
     app->suppress_persist_once = false;
 
+    char utf8_mime_copy[128];
+    utf8_mime_copy[0] = '\0';
+    if (node->has_utf8 && node->utf8_mime[0]) {
+        snprintf(utf8_mime_copy, sizeof(utf8_mime_copy), "%s", node->utf8_mime);
+    }
+
     const char *chosen_mime = NULL;
     ClipKind kind = CLIP_TEXT;
     size_t max_bytes = MAX_TEXT_BYTES;
@@ -728,7 +786,7 @@ static void on_selection(void *data, struct ext_data_control_device_v1 *dev,
         kind = CLIP_TEXT;
         max_bytes = MAX_TEXT_BYTES;
     } else if (node->has_utf8) {
-        chosen_mime = "text/plain;charset=utf-8";
+        chosen_mime = utf8_mime_copy[0] ? utf8_mime_copy : "text/plain;charset=utf-8";
         kind = CLIP_TEXT;
         max_bytes = MAX_TEXT_BYTES;
         fetch_html_next = node->has_html;
@@ -895,8 +953,8 @@ static ssize_t find_item_index(const App *app, uint64_t id) {
     return -1;
 }
 
-static void offer_item_as_selection(App *app, const ClipItem *it, bool emit_event) {
-    if (!app->mgr || !app->device || !it) return;
+static bool offer_item_as_selection(App *app, const ClipItem *it, bool emit_event) {
+    if (!app->mgr || !app->device || !it) return false;
 
     uint8_t *payload = NULL;
     size_t payload_len = 0;
@@ -904,17 +962,17 @@ static void offer_item_as_selection(App *app, const ClipItem *it, bool emit_even
     size_t html_len = 0;
 
     if (it->kind == CLIP_IMAGE) {
-        if (!it->image_path) return;
+        if (!it->image_path) return false;
         payload = read_secure_file(it->image_path, MAX_IMAGE_BYTES, &payload_len);
         if (!payload || payload_len == 0) {
             free(payload);
-            return;
+            return false;
         }
     } else {
-        if (!it->text) return;
+        if (!it->text) return false;
         payload_len = strlen(it->text);
         payload = (uint8_t *)malloc(payload_len > 0 ? payload_len : 1);
-        if (!payload) return;
+        if (!payload) return false;
         if (payload_len > 0) memcpy(payload, it->text, payload_len);
         if (it->html && it->html[0]) {
             html_len = strlen(it->html);
@@ -933,14 +991,14 @@ static void offer_item_as_selection(App *app, const ClipItem *it, bool emit_even
     if (!as) {
         free(payload);
         free(html_payload);
-        return;
+        return false;
     }
     as->source = ext_data_control_manager_v1_create_data_source(app->mgr);
     if (!as->source) {
         free(payload);
         free(html_payload);
         free(as);
-        return;
+        return false;
     }
     as->item_id = it->id;
     as->kind = it->kind;
@@ -981,12 +1039,18 @@ static void offer_item_as_selection(App *app, const ClipItem *it, bool emit_even
         fprintf(stdout, "{\"event\":\"selected\",\"id\":%llu}\n", (unsigned long long)it->id);
         fflush(stdout);
     }
+    return true;
 }
 
 static void cmd_set(App *app, uint64_t id) {
     ssize_t idx = find_item_index(app, id);
     if (idx < 0) return;
-    offer_item_as_selection(app, &app->items[idx], true);
+    if (!offer_item_as_selection(app, &app->items[idx], true)) return;
+    if (idx > 0) {
+        ClipItem picked = app->items[idx];
+        memmove(&app->items[1], &app->items[0], (size_t)idx * sizeof(ClipItem));
+        app->items[0] = picked;
+    }
 }
 
 static void cmd_delete(App *app, uint64_t id) {
@@ -1087,6 +1151,11 @@ static void step_pending_recv(App *app) {
         if (n < 0) {
             if (errno == EINTR) continue;
             if (errno == EAGAIN || errno == EWOULDBLOCK) return;
+            if (app->recv.in_html_phase && app->recv.primary_buf && app->recv.primary_len > 0) {
+                store_received_item(app, app->recv.kind, app->recv.mime,
+                                    app->recv.primary_buf, app->recv.primary_len,
+                                    NULL, 0);
+            }
             cancel_pending_recv(app);
             return;
         }
@@ -1171,6 +1240,11 @@ static void step_pending_send(PendingSend *ps) {
 static void expire_stalled_transfers(App *app) {
     int64_t now = now_monotonic_ms();
     if (app->recv.fd >= 0 && now >= app->recv.deadline_ms) {
+        if (app->recv.in_html_phase && app->recv.primary_buf && app->recv.primary_len > 0) {
+            store_received_item(app, app->recv.kind, app->recv.mime,
+                                app->recv.primary_buf, app->recv.primary_len,
+                                NULL, 0);
+        }
         cancel_pending_recv(app);
     }
     for (int i = 0; i < MAX_PENDING_SENDS; i++) {
@@ -1225,6 +1299,7 @@ int main(void) {
     if (!init_clip_dir(&app)) {
         return 1;
     }
+    purge_ephemeral_clip_files(app.clip_dir);
 
     app.display = wl_display_connect(NULL);
     if (!app.display) {

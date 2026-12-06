@@ -9,11 +9,21 @@
  *   so bars can adapt text/surface contrast over light wallpapers (`isLightTopStrip`).
  */
 
-import type { CompositorContract } from './deps.types.ts';
-import type { InputModeContract } from './deps.types.ts';
-import { execAsync, getGI, getStateDir, JsonStore } from '#gtk';
+import type { CompositorContract, InputModeContract } from './deps.types.ts';
 import type { ModuleContext } from '#host';
-import { requestThumbnail } from '#ui';
+import { monitors, paths } from '#sys/desktop';
+import { existsSync, listDir, stat } from '#sys/fs';
+import { exec, spawn, which, type ChildProcess } from '#sys/process';
+import { getStateDir, JsonStore } from '#sys/storage';
+import { getSharedWmBusClient, requestThumbnail } from '#ui';
+
+async function execAsync(argv: readonly string[]): Promise<string> {
+	const res = await exec(argv);
+	if (!res.ok) {
+		throw new Error(res.stderr.trim() || `${argv[0] ?? 'command'} exited with status ${res.code}`);
+	}
+	return res.stdout;
+}
 
 export type WallpaperEngineId = 'auto' | 'awww' | 'swww' | 'hyprpaper' | 'swaybg' | 'builtin';
 export type ResolvedWallpaperEngine = Exclude<WallpaperEngineId, 'auto'>;
@@ -53,31 +63,51 @@ const MIN_WALLPAPER_BYTES = 16 * 1024;
 const LIGHT_TOP_STRIP_THRESHOLD = 0.56;
 
 function getHomeDir(): string {
-	try {
-		return String(getGI('GLib', '2.0')?.get_home_dir?.() || '');
-	} catch {
-		return '';
-	}
+	return paths.home();
 }
 
 function findBinary(name: string): boolean {
+	return Boolean(which(name));
+}
+
+function fileExists(path: string): boolean {
+	return Boolean(path) && existsSync(path);
+}
+
+async function isRegularFileAsync(path: string): Promise<boolean> {
+	if (!path) return false;
 	try {
-		return Boolean(getGI('GLib', '2.0')?.find_program_in_path?.(name));
+		const st = await stat(path);
+		return st?.kind === 'file';
 	} catch {
 		return false;
 	}
 }
 
-function fileExists(path: string): boolean {
-	const GLib = getGI('GLib', '2.0');
-	if (!path || !GLib?.file_test) return false;
-	return Boolean(GLib.file_test(path, GLib.FileTest.IS_REGULAR));
+async function isDirAsync(path: string): Promise<boolean> {
+	if (!path) return false;
+	try {
+		const st = await stat(path);
+		return st?.kind === 'directory';
+	} catch {
+		return false;
+	}
 }
 
-function dirExists(path: string): boolean {
-	const GLib = getGI('GLib', '2.0');
-	if (!path || !GLib?.file_test) return false;
-	return Boolean(GLib.file_test(path, GLib.FileTest.IS_DIR));
+function parseEngineId(raw: unknown): WallpaperEngineId | null {
+	if (typeof raw !== 'string') return null;
+	const norm = raw.trim().toLowerCase();
+	if (
+		norm === 'auto' ||
+		norm === 'awww' ||
+		norm === 'swww' ||
+		norm === 'hyprpaper' ||
+		norm === 'swaybg' ||
+		norm === 'builtin'
+	) {
+		return norm;
+	}
+	return null;
 }
 
 function shortFolderLabel(dir: string, home: string): string {
@@ -147,7 +177,7 @@ function srgbChannelToLinear(c255: number): number {
  * across the top strip (top ~18% of image height, corresponding to top bar region).
  */
 async function sampleTopStripLuminanceAsync(imagePath: string): Promise<number | null> {
-	if (!imagePath || !fileExists(imagePath)) return null;
+	if (!imagePath || !(await isRegularFileAsync(imagePath))) return null;
 	try {
 		const pb = await requestThumbnail(imagePath, 64, 36, { crop: true });
 		if (!pb) return null;
@@ -185,95 +215,54 @@ async function scanDirectoryImagesAsync(
 	home: string,
 	out: Map<string, WallpaperItem>
 ): Promise<void> {
-	if (depth < 0 || !dirExists(dirPath)) return;
-	const Gio = getGI('Gio', '2.0');
-	const GLib = getGI('GLib', '2.0');
-	if (!Gio?.File) return;
-	const priority = GLib?.PRIORITY_DEFAULT_IDLE ?? 200;
+	if (depth < 0 || !(await isDirAsync(dirPath))) return;
 
 	const subdirs: string[] = [];
+	try {
+		const entries = await listDir(dirPath);
+		const imageCandidates: Array<{ path: string; name: string; dot: number }> = [];
+		let scanned = 0;
 
-	await new Promise<void>((resolve) => {
-		try {
-			const dir = Gio.File.new_for_path(dirPath);
-			dir.enumerate_children_async(
-				'standard::name,standard::type,standard::size,time::modified',
-				Gio.FileQueryInfoFlags.NONE,
-				priority,
-				null,
-				(src: any, res: any) => {
-					let enumerator: any = null;
-					try {
-						enumerator = src.enumerate_children_finish(res);
-					} catch {
-						resolve();
-						return;
-					}
-					if (!enumerator) {
-						resolve();
-						return;
-					}
-					let scanned = 0;
-					const nextBatch = () => {
-						if (scanned >= 320) {
-							enumerator.close_async?.(priority, null, () => {});
-							resolve();
-							return;
-						}
-						enumerator.next_files_async(48, priority, null, (en: any, nres: any) => {
-							try {
-								const infos = en.next_files_finish(nres);
-								if (!infos || infos.length === 0) {
-									en.close_async?.(priority, null, () => {});
-									resolve();
-									return;
-								}
-								for (const info of infos) {
-									scanned += 1;
-									const name = String(info?.get_name?.() ?? '');
-									if (!name || name.startsWith('.')) continue;
-									const fullPath = `${dirPath}/${name}`;
-									const ftype = info.get_file_type?.();
-									if (ftype === Gio.FileType.DIRECTORY) {
-										if (name === 'Screenshots' || name === 'Snaps' || name === 'thumbnails') {
-											continue;
-										}
-										if (depth > 0) subdirs.push(fullPath);
-										continue;
-									}
-									if (ftype !== Gio.FileType.REGULAR) continue;
-									const dot = name.lastIndexOf('.');
-									if (dot <= 0) continue;
-									const ext = name.slice(dot + 1).toLowerCase();
-									if (!IMAGE_EXTS.has(ext)) continue;
-									const sizeBytes = Number(info.get_size?.() ?? 0);
-									if (sizeBytes < MIN_WALLPAPER_BYTES) continue;
-									const mtime = Number(info.get_attribute_uint64?.('time::modified') ?? 0);
-									if (!out.has(fullPath)) {
-										out.set(fullPath, {
-											path: fullPath,
-											name: name.slice(0, dot),
-											folder: dirPath,
-											folderLabel: shortFolderLabel(dirPath, home),
-											mtime,
-											sizeBytes
-										});
-									}
-								}
-								nextBatch();
-							} catch {
-								en.close_async?.(priority, null, () => {});
-								resolve();
-							}
-						});
-					};
-					nextBatch();
+		for (const entry of entries) {
+			if (scanned >= 320) break;
+			scanned += 1;
+			const name = entry.name;
+			if (!name || name.startsWith('.')) continue;
+			if (entry.kind === 'directory') {
+				if (name === 'Screenshots' || name === 'Snaps' || name === 'thumbnails') {
+					continue;
 				}
-			);
-		} catch {
-			resolve();
+				if (depth > 0) subdirs.push(entry.path);
+				continue;
+			}
+			if (entry.kind !== 'file') continue;
+			const dot = name.lastIndexOf('.');
+			if (dot <= 0) continue;
+			const ext = name.slice(dot + 1).toLowerCase();
+			if (!IMAGE_EXTS.has(ext)) continue;
+			imageCandidates.push({ path: entry.path, name, dot });
 		}
-	});
+
+		const stats = await Promise.all(imageCandidates.map((c) => stat(c.path).catch(() => null)));
+		for (let i = 0; i < imageCandidates.length; i++) {
+			const c = imageCandidates[i];
+			const st = stats[i];
+			if (!st || st.size < MIN_WALLPAPER_BYTES) continue;
+			const mtime = Math.floor(st.mtimeMs / 1000);
+			if (!out.has(c.path)) {
+				out.set(c.path, {
+					path: c.path,
+					name: c.name.slice(0, c.dot),
+					folder: dirPath,
+					folderLabel: shortFolderLabel(dirPath, home),
+					mtime,
+					sizeBytes: st.size
+				});
+			}
+		}
+	} catch {
+		return;
+	}
 
 	for (const sub of subdirs) {
 		await scanDirectoryImagesAsync(sub, depth - 1, home, out);
@@ -312,7 +301,7 @@ class WallpaperModuleStore {
 	ctx = $state.raw<ModuleContext | null>(null);
 	#enginesCache: WallpaperEngineInfo[] | null = null;
 	#matugenAvailableCache: boolean | null = null;
-	#swaybgProcs = new Map<string, any>();
+	#swaybgProcs = new Map<string, ChildProcess>();
 
 	get engines(): WallpaperEngineInfo[] {
 		if (!this.#enginesCache) {
@@ -350,6 +339,9 @@ class WallpaperModuleStore {
 		debounceMs: 120
 	});
 	#hasScanned = false;
+	#scanSeq = 0;
+	#applySeq = 0;
+	#lumSeq = new Map<string, number>();
 	#statusTimer: ReturnType<typeof setTimeout> | null = null;
 
 	activeEngine = $derived.by<ResolvedWallpaperEngine>(() =>
@@ -369,17 +361,7 @@ class WallpaperModuleStore {
 	bindContext(ctx: ModuleContext): () => void {
 		this.ctx = ctx;
 		const saved = this.#store.current;
-		const rawCfgEngine =
-			typeof ctx.config?.engine === 'string' ? ctx.config.engine.trim().toLowerCase() : '';
-		const validCfgEngine =
-			rawCfgEngine === 'auto' ||
-			rawCfgEngine === 'awww' ||
-			rawCfgEngine === 'swww' ||
-			rawCfgEngine === 'hyprpaper' ||
-			rawCfgEngine === 'swaybg' ||
-			rawCfgEngine === 'builtin'
-				? (rawCfgEngine as WallpaperEngineId)
-				: null;
+		const validCfgEngine = parseEngineId(ctx.config?.engine);
 		this.preferredEngine =
 			saved.preferredEngine && saved.preferredEngine !== 'auto'
 				? saved.preferredEngine
@@ -392,6 +374,17 @@ class WallpaperModuleStore {
 		}
 		this.byOutput = cleanByOutput;
 
+		const offSetting = ctx.on('host:setting-changed', (payload: any) => {
+			if (!payload || typeof payload !== 'object' || payload.moduleId !== 'wallpaper') return;
+			if (payload.key === 'engine') {
+				const nextEngine = parseEngineId(payload.value);
+				if (nextEngine && nextEngine !== this.preferredEngine) {
+					this.preferredEngine = nextEngine;
+					this.#persist();
+				}
+			}
+		});
+
 		if (this.currentPath) {
 			void this.#updateLuminance(this.currentPath);
 		}
@@ -400,6 +393,7 @@ class WallpaperModuleStore {
 		}
 
 		return () => {
+			offSetting();
 			this.stop();
 			if (this.ctx === ctx) this.ctx = null;
 		};
@@ -411,10 +405,10 @@ class WallpaperModuleStore {
 			this.#swaybgProcs.delete(key);
 			if (proc) {
 				try {
-					proc.send_signal?.(15);
+					proc.kill('SIGTERM');
 				} catch {
 					try {
-						proc.force_exit?.();
+						proc.kill('SIGKILL');
 					} catch {
 						// ignore
 					}
@@ -425,10 +419,10 @@ class WallpaperModuleStore {
 		for (const [k, proc] of this.#swaybgProcs) {
 			this.#swaybgProcs.delete(k);
 			try {
-				proc.send_signal?.(15);
+				proc.kill('SIGTERM');
 			} catch {
 				try {
-					proc.force_exit?.();
+					proc.kill('SIGKILL');
 				} catch {
 					// ignore
 				}
@@ -437,16 +431,21 @@ class WallpaperModuleStore {
 	}
 
 	stop(): void {
+		this.#scanSeq++;
+		this.#applySeq++;
+		this.#lumSeq.clear();
 		this.#killSwaybg();
 		if (this.#statusTimer !== null) {
 			clearTimeout(this.#statusTimer);
 			this.#statusTimer = null;
 		}
+		this.scanning = false;
+		this.applyingPath = '';
 		this.pickerOpen = false;
 	}
 
 	getCompositor(explicitCtx?: ModuleContext): CompositorContract | undefined {
-		return (explicitCtx ?? this.ctx)?.useOptional<CompositorContract>('compositor');
+		return getSharedWmBusClient(explicitCtx ?? this.ctx) as unknown as CompositorContract | undefined;
 	}
 
 	getInputMode(explicitCtx?: ModuleContext): InputModeContract | undefined {
@@ -464,16 +463,16 @@ class WallpaperModuleStore {
 		}
 		const out: WallpaperOutputTarget[] = [];
 		try {
-			const Gdk = getGI('Gdk', '4.0');
-			const list = Gdk?.Display?.get_default?.()?.get_monitors?.();
-			const n = Number(list?.get_n_items?.() ?? 0);
-			for (let i = 0; i < n; i++) {
-				const mon = list.get_item(i);
-				if (!mon) continue;
-				const conn = connectorFromGdkMonitor(mon) || `Monitor ${i + 1}`;
-				const mdl = String(mon.get_model?.() ?? '');
+			const list = monitors.all;
+			for (let i = 0; i < list.length; i++) {
+				const mon = list[i];
+				const conn = mon.connector || `Monitor ${i + 1}`;
+				const mdl = mon.model ?? '';
+				const mfr = mon.manufacturer ?? '';
+				const edidKey =
+					mon.connector || mfr || mdl ? `${mfr}:${mdl}:${mon.connector ?? ''}` : conn;
 				out.push({
-					edidKey: edidKeyFromGdkMonitor(mon) || conn,
+					edidKey,
 					connector: conn,
 					label: mdl ? `${conn} · ${mdl}` : conn
 				});
@@ -521,14 +520,18 @@ class WallpaperModuleStore {
 	}
 
 	async #updateLuminance(imagePath: string, edidKey?: string): Promise<void> {
+		const lumKey = !edidKey || edidKey === 'all' ? 'all' : edidKey;
+		const seq = (this.#lumSeq.get(lumKey) ?? 0) + 1;
+		this.#lumSeq.set(lumKey, seq);
+
 		const lum = await sampleTopStripLuminanceAsync(imagePath);
-		if (lum === null) return;
+		if (lum === null || this.#lumSeq.get(lumKey) !== seq) return;
 		const isLight = lum >= LIGHT_TOP_STRIP_THRESHOLD;
-		if (!edidKey || edidKey === 'all') {
+		if (lumKey === 'all') {
 			this.topStripLuminance = lum;
 			this.isLightTopStrip = isLight;
 		} else {
-			this.lightTopStripByOutput = { ...this.lightTopStripByOutput, [edidKey]: isLight };
+			this.lightTopStripByOutput = { ...this.lightTopStripByOutput, [lumKey]: isLight };
 		}
 		this.ctx?.emit('wallpaper:luminance', {
 			path: imagePath,
@@ -564,37 +567,46 @@ class WallpaperModuleStore {
 	}
 
 	async refresh(): Promise<void> {
+		const seq = ++this.#scanSeq;
 		this.#hasScanned = true;
 		this.scanning = true;
 		try {
 			const home = getHomeDir();
-			const GLib = getGI('GLib', '2.0');
 			const cfgFolders = Array.isArray(this.ctx?.config?.folders)
 				? (this.ctx!.config.folders as string[])
 				: [];
 
 			const dirs = new Set<string>();
-			if (this.currentPath && GLib?.path_get_dirname) {
-				dirs.add(String(GLib.path_get_dirname(this.currentPath)));
+			if (this.currentPath) {
+				const slash = this.currentPath.lastIndexOf('/');
+				if (slash > 0) dirs.add(this.currentPath.slice(0, slash));
+				else if (slash === 0) dirs.add('/');
 			}
+			const defaultHomeDirs = home
+				? [
+						`${home}/Pictures/Wallpapers`,
+						`${home}/Wallpapers`,
+						`${home}/Pictures`,
+						`${home}/Downloads`
+					]
+				: [];
 			for (const raw of [
 				...cfgFolders,
-				`${home}/Pictures/Wallpapers`,
-				`${home}/Wallpapers`,
-				`${home}/Pictures`,
-				`${home}/Downloads`,
+				...defaultHomeDirs,
 				...(this.#store.current.customDirs ?? [])
 			]) {
-				const expanded = String(raw).replace(/^~(?=\/|$)/, home);
-				if (expanded && dirExists(expanded)) dirs.add(expanded);
+				const expanded = home ? String(raw).replace(/^~(?=\/|$)/, home) : String(raw);
+				if (expanded && (await isDirAsync(expanded))) dirs.add(expanded);
 			}
 
 			const found = new Map<string, WallpaperItem>();
 			for (const d of dirs) {
+				if (seq !== this.#scanSeq) return;
 				await scanDirectoryImagesAsync(d, 1, home, found);
 			}
+			if (seq !== this.#scanSeq) return;
 
-			if (this.currentPath && fileExists(this.currentPath) && !found.has(this.currentPath)) {
+			if (this.currentPath && (await isRegularFileAsync(this.currentPath)) && !found.has(this.currentPath)) {
 				const base = this.currentPath.slice(this.currentPath.lastIndexOf('/') + 1);
 				const dot = base.lastIndexOf('.');
 				const dir = this.currentPath.slice(0, this.currentPath.lastIndexOf('/'));
@@ -614,7 +626,9 @@ class WallpaperModuleStore {
 				void this.#updateLuminance(this.currentPath);
 			}
 		} finally {
-			this.scanning = false;
+			if (seq === this.#scanSeq) {
+				this.scanning = false;
+			}
 		}
 	}
 
@@ -687,21 +701,14 @@ class WallpaperModuleStore {
 					const argv = connector
 						? ['swaybg', '-o', connector, '-i', path, '-m', 'fill']
 						: ['swaybg', '-i', path, '-m', 'fill'];
-					const Gio = getGI('Gio', '2.0');
-					if (Gio?.Subprocess?.new) {
-						const flags =
-							(Gio.SubprocessFlags?.STDOUT_SILENCE ?? 0) |
-							(Gio.SubprocessFlags?.STDERR_SILENCE ?? 0);
-						const proc = Gio.Subprocess.new(argv, flags);
-						this.#swaybgProcs.set(key, proc);
-						proc.wait_async?.(null, () => {
-							if (this.#swaybgProcs.get(key) === proc) {
-								this.#swaybgProcs.delete(key);
-							}
-						});
-					} else {
-						void execAsync(argv).catch(() => {});
-					}
+					const proc = spawn(argv, { stdout: 'ignore', stderr: 'ignore' });
+					void proc.closeStdin().catch(() => {});
+					this.#swaybgProcs.set(key, proc);
+					void proc.exited.then(() => {
+						if (this.#swaybgProcs.get(key) === proc) {
+							this.#swaybgProcs.delete(key);
+						}
+					});
 					return true;
 				}
 				case 'builtin':
@@ -718,7 +725,7 @@ class WallpaperModuleStore {
 	 */
 	async applyWallpaper(path: string, targetOutput?: string): Promise<boolean> {
 		const trimmed = (path || '').trim();
-		if (!trimmed || !fileExists(trimmed)) return false;
+		if (!trimmed || !(await isRegularFileAsync(trimmed))) return false;
 
 		const targets = this.listOutputTargets();
 		let resolvedEdidKey: string | undefined;
@@ -732,6 +739,7 @@ class WallpaperModuleStore {
 			resolvedConnector = found?.connector ?? targetOutput;
 		}
 
+		const seq = ++this.#applySeq;
 		this.applyingPath = trimmed;
 
 		if (resolvedEdidKey) {
@@ -765,14 +773,16 @@ class WallpaperModuleStore {
 			});
 		}
 
-		this.applyingPath = '';
-		this.#setStatus(
-			ok
-				? resolvedConnector
-					? `Applied to ${resolvedConnector} via ${engine}`
-					: `Applied via ${engine}`
-				: `Using native layer (${engine} failed)`
-		);
+		if (seq === this.#applySeq) {
+			this.applyingPath = '';
+			this.#setStatus(
+				ok
+					? resolvedConnector
+						? `Applied to ${resolvedConnector} via ${engine}`
+						: `Applied via ${engine}`
+					: `Using native layer (${engine} failed)`
+			);
+		}
 		return true;
 	}
 

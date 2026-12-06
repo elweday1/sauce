@@ -8,7 +8,9 @@
 	 * - Right-click AND touch `longPress` open accessible `ContextMenu` via `contextMenuTrigger`.
 	 * - Middle-click (`Gtk.GestureClick` button 2) toggles Do Not Disturb immediately.
 	 */
-	import { animatePopover, announce, getGI, setup, SignalScope } from '#gtk';
+	import { announce } from '#ui/a11y';
+	import { animatePopover } from '#ui/motion';
+	import { setup } from '#ui/surface';
 	import type { ModuleContext } from '#host';
 	import {
 		ContextMenu,
@@ -62,13 +64,15 @@
 	const isIconOnly = $derived(unreadCount === 0);
 
 	const pillIcon = $derived(
-		focusMode !== 'none'
-			? focusMeta.icon
-			: dnd
-				? 'notifications_off'
-				: unreadCount > 0
-					? 'notifications_active'
-					: 'notifications'
+		focusMode === 'presentation'
+			? 'notifications_paused'
+			: focusMode !== 'none' && focusMode !== 'dnd'
+				? focusMeta.icon
+				: dnd || focusMode === 'dnd'
+					? 'notifications_off'
+					: unreadCount > 0
+						? 'notifications_active'
+						: 'notifications'
 	);
 
 	const pillAriaLabel = $derived.by(() => {
@@ -97,20 +101,18 @@
 		announce(pillWidget, `Do Not Disturb ${next ? 'enabled' : 'disabled'}`, 'medium');
 	}
 
-	const attachMiddleClick = setup((widget: any) => {
-		const Gtk = getGI('Gtk', '4.0');
-		if (!Gtk?.GestureClick || typeof widget?.add_controller !== 'function') return;
-		const scope = new SignalScope();
-		const gesture = new Gtk.GestureClick({ button: 2 });
-		gesture.set_propagation_phase?.(Gtk.PropagationPhase?.CAPTURE ?? 1);
-		scope.connect(gesture, 'pressed', (g: any) => {
-			g.set_state?.(Gtk.EventSequenceState?.CLAIMED ?? 1);
-			toggleDndQuick();
-		});
-		widget.add_controller(gesture);
-		scope.add(() => widget.remove_controller?.(gesture));
-		return () => scope.dispose();
-	});
+	interface MiddlePointerEvent {
+		button?: number;
+		preventDefault?(): void;
+		stopPropagation?(): void;
+	}
+
+	function handleMiddlePointerDownCapture(e: MiddlePointerEvent): void {
+		if (e.button !== 1) return;
+		e.preventDefault?.();
+		e.stopPropagation?.();
+		toggleDndQuick();
+	}
 
 	const ctxItems = $derived<ContextMenuItem[]>([
 		{ id: 'hdr', label: 'Do Not Disturb', section: true },
@@ -207,8 +209,8 @@
 {#if hasSharedPopover}
 	<button
 		{@attach attachPill}
-		{@attach attachMiddleClick}
 		{@attach contextMenuTrigger(() => pillCtx)}
+		onpointerdowncapture={handleMiddlePointerDownCapture}
 		class={['shell-pill', 'notif-bar-pill', { active, accent: isSilenced, 'icon-only': isIconOnly }]}
 		valign="center"
 		focusable
@@ -225,18 +227,19 @@
 		<ContextMenu items={ctxItems} minWidth={232} label="Notification options" onbind={(api) => (pillCtx = api)} />
 		<box
 			orientation={orientation === 'vertical' ? 'vertical' : 'horizontal'}
-			spacing={3}
+			spacing={5}
 			valign="center"
 			halign="center"
 		>
 			<MatIcon
 				name={pillIcon}
 				size={16}
+				center={isIconOnly}
 				filled={isSilenced || unreadCount > 0}
 				class={isSilenced ? 'shell-primary-icon' : ''}
 			/>
 			{#if unreadCount > 0}
-				<label class="notif-pill-count shell-num" class:muted={isSilenced}>
+				<label class="notif-pill-count shell-num" class:muted={isSilenced} valign="center" halign="center">
 					{badgeText}
 				</label>
 			{/if}
@@ -245,8 +248,8 @@
 {:else}
 	<menubutton
 		{@attach attachPill}
-		{@attach attachMiddleClick}
 		{@attach contextMenuTrigger(() => pillCtx)}
+		onpointerdowncapture={handleMiddlePointerDownCapture}
 		class={['shell-pill', 'notif-bar-pill', { accent: isSilenced, 'icon-only': isIconOnly }]}
 		valign="center"
 		aria-label={pillAriaLabel}
@@ -256,18 +259,19 @@
 
 		<box
 			orientation={orientation === 'vertical' ? 'vertical' : 'horizontal'}
-			spacing={3}
+			spacing={5}
 			valign="center"
 			halign="center"
 		>
 			<MatIcon
 				name={pillIcon}
 				size={16}
+				center={isIconOnly}
 				filled={isSilenced || unreadCount > 0}
 				class={isSilenced ? 'shell-primary-icon' : ''}
 			/>
 			{#if unreadCount > 0}
-				<label class="notif-pill-count shell-num" class:muted={isSilenced}>
+				<label class="notif-pill-count shell-num" class:muted={isSilenced} valign="center" halign="center">
 					{badgeText}
 				</label>
 			{/if}

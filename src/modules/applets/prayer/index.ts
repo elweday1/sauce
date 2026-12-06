@@ -16,10 +16,10 @@ import type {
 	CalendarDayDecoration,
 	CalendarEvent,
 	CalendarFeaturedCard,
-	CalendarSource
+	CalendarSource,
+	LocationContract,
+	SessionContract
 } from './deps.types.ts';
-import type { LocationContract } from './deps.types.ts';
-import type { SessionContract } from './deps.types.ts';
 import type { ModuleBehavior, ModuleContext } from '#host';
 import {
 	disposePrayerStore,
@@ -206,11 +206,25 @@ export const prayerModule: ModuleBehavior<PrayerConfig> = {
 	start(ctx) {
 		activeCtx = ctx;
 		const store = getPrayerStore();
-		store.start({
+		const startOpts = {
 			config: ctx.config,
 			getLocation: () => ctx.useOptional<LocationContract>('location'),
 			getSession: () => ctx.useOptional<SessionContract>('session')
+		};
+		store.start(startOpts);
+
+		const offSettings = ctx.on('host:setting-changed', (ev: { moduleId?: string }) => {
+			if (ev?.moduleId === 'prayer' || ev?.moduleId === 'applets/prayer' || ev?.moduleId === ctx.id) {
+				store.start({ ...startOpts, config: ctx.config });
+			}
 		});
+		ctx.scope.add(() => offSettings());
+
+		const session = ctx.useOptional<SessionContract>('session');
+		if (session?.onResume) {
+			const offResume = session.onResume(() => store.setPaused(false));
+			ctx.scope.add(() => offResume());
+		}
 
 		ctx.scope.add(() => {
 			if (activeCtx === ctx) activeCtx = null;

@@ -7,10 +7,12 @@
 	 *   when `calendar?.nextMeeting` is within 15 minutes.
 	 * - 100% semantic `<button>`s, lazy `ContextMenu` + touch `longPress`.
 	 */
-	import type { CalendarContract } from './deps.types.ts';
-	import type { SessionContract } from './deps.types.ts';
-	import { animatePopover, copyToClipboard, setup } from '#gtk';
-	import type { ModuleContext } from '#host/types';
+	import { onDestroy } from 'svelte';
+	import type { CalendarContract, SessionContract } from './deps.types.ts';
+	import { clipboard } from '#sys/desktop';
+	import { animatePopover } from '#ui/motion';
+	import { setup } from '#ui/surface';
+	import type { EventHandle, ModuleContext, ServiceKey } from '#host/types';
 	import {
 		ContextMenu,
 		contextMenuTrigger,
@@ -36,13 +38,55 @@
 		onOpenPanel
 	}: {
 		ctx?: ModuleContext<ClockConfig> | null;
-		host?: { registry?: { useOptional<T>(token: any): T | undefined } } | null;
+		host?: { registry?: { useOptional<T>(token: ServiceKey): T | undefined } } | null;
 		config?: Partial<ClockConfig>;
 		onOpenPanel?: () => boolean | void;
 	} = $props();
 
+	let cfgRev = $state(0);
 	const resolvedCtx = $derived(ctx ?? getClockContext());
-	const opts = $derived(resolveClockOptions(resolvedCtx?.config, config));
+	const opts = $derived.by(() => {
+		void cfgRev;
+		return resolveClockOptions(resolvedCtx?.config, config);
+	});
+
+	let format24Override = $state<boolean | null>(null);
+	let popOpen = $state(false);
+	let refreshingCalendar = $state(false);
+	let destroyed = false;
+	let popoverWidget: any = null;
+	let ctxMenu: ContextMenuApi | null = null;
+	let liveActivities = $state.raw<
+		Array<{ id: string; handle: EventHandle<Record<string, unknown>>; data: Record<string, unknown> }>
+	>([]);
+	const primaryActivity = $derived(liveActivities[0] ?? null);
+
+	onDestroy(() => {
+		destroyed = true;
+	});
+
+	$effect(() => {
+		const c = resolvedCtx;
+		if (!c) return;
+		return c.on('host:setting-changed', (ev: { moduleId?: string; key?: string }) => {
+			if (ev?.moduleId === 'clock' || ev?.moduleId === 'applets/clock' || ev?.moduleId === c.id) {
+				if (ev?.key === 'format24h' || ev?.key === 'format-24h') {
+					format24Override = null;
+				}
+				cfgRev++;
+			}
+		});
+	});
+
+	$effect(() => {
+		const c = resolvedCtx;
+		if (!c) return;
+		return c.on('surface:close-all', () => {
+			closePopover();
+			ctxMenu?.close();
+		});
+	});
+
 	const calendar = $derived<CalendarContract | undefined>(
 		resolvedCtx?.useOptional<CalendarContract>('calendar') ?? host?.registry?.useOptional<CalendarContract>('calendar')
 	);
@@ -52,10 +96,41 @@
 
 	const clock = getSharedClock();
 
-	let format24Override = $state<boolean | null>(null);
-	let popOpen = $state(false);
-	let popoverWidget: any = null;
-	let ctxMenu: ContextMenuApi | null = null;
+	$effect(() => {
+		const c = resolvedCtx;
+		if (!c) return;
+		const map = new Map<
+			string,
+			{ id: string; handle: EventHandle<Record<string, unknown>>; data: Record<string, unknown> }
+		>();
+		const sync = () => {
+			liveActivities = [...map.values()].sort(
+				(a, b) => Number(b.data.priority ?? 50) - Number(a.data.priority ?? 50)
+			);
+		};
+		const off = c.on<Record<string, unknown>>('activity', (_data, ev) => {
+			const id = (typeof ev.data.id === 'string' && ev.data.id.trim()) || ev.id;
+			map.set(id, { id, handle: ev, data: { ...ev.data } });
+			sync();
+			ev.onUpdate((data) => {
+				if (map.get(id)?.handle === ev) {
+					map.set(id, { id, handle: ev, data: { ...data } });
+					sync();
+				}
+			});
+			ev.onDispose(() => {
+				if (map.get(id)?.handle === ev) {
+					map.delete(id);
+					sync();
+				}
+			});
+		});
+		return () => {
+			off();
+			map.clear();
+			liveActivities = [];
+		};
+	});
 
 	const use24h = $derived(format24Override ?? opts.format24h);
 	const isPaused = $derived(Boolean(session?.dpmsOff || session?.locked));
@@ -64,6 +139,10 @@
 	// Subscribe to the shared singleton minute-aligned clock & sync pause state
 	$effect(() => {
 		clock.setPaused(isPaused);
+		if (isPaused) {
+			closePopover();
+			ctxMenu?.close();
+		}
 	});
 
 	$effect(() => {
@@ -109,7 +188,16 @@
 		formatMeetingChip(nextMeeting, clock.nowMs, opts.meetingLeadMinutes)
 	);
 
-	const upcomingEvents = $derived((calendar?.events ?? []).slice(0, 5));
+	const upcomingEvents = $derived.by(() => {
+		const list = calendar?.events ?? [];
+		const cutoff = clock.nowMs;
+		return list.filter((ev) => ev.endMs > cutoff).slice(0, 5);
+	});
+
+	const activityToneClass = $derived.by(() => {
+		const tone = primaryActivity?.data?.tone;
+		return tone === 'danger' || tone === 'warn' || tone === 'good' ? tone : '';
+	});
 
 	function formatEventTime(ms: number): string {
 		return new Date(ms).toLocaleTimeString(undefined, {
@@ -119,13 +207,30 @@
 		});
 	}
 
+	async function refreshCalendar(): Promise<void> {
+		if (!calendar || refreshingCalendar) return;
+		refreshingCalendar = true;
+		try {
+			await calendar.refresh();
+		} catch {
+			// ignore refresh errors
+		} finally {
+			if (!destroyed) refreshingCalendar = false;
+		}
+	}
+
+	function closePopover(): void {
+		if (popoverWidget?.popdown) popoverWidget.popdown();
+		else popOpen = false;
+	}
+
 	const ctxItems = $derived.by<ContextMenuItem[]>(() => [
 		{ id: 'hdr', label: fullDate, section: true },
 		{
 			id: 'copy',
 			label: 'Copy Time & Date',
 			icon: 'content_copy',
-			action: () => copyToClipboard(`${timeWithSeconds} — ${fullDate}`)
+			action: () => clipboard.writeText(`${timeWithSeconds} — ${fullDate}`)
 		},
 		{
 			id: 'fmt',
@@ -148,9 +253,21 @@
 			? [
 					{
 						id: 'cal-ref',
-						label: 'Refresh Calendar',
+						label: refreshingCalendar ? 'Refreshing Calendar…' : 'Refresh Calendar',
 						icon: 'refresh',
-						action: () => void calendar.refresh()
+						disabled: refreshingCalendar,
+						action: () => void refreshCalendar()
+					} satisfies ContextMenuItem
+				]
+			: []),
+		...(resolvedCtx
+			? [
+					{ id: 'sep-s', label: '', separator: true } satisfies ContextMenuItem,
+					{
+						id: 'settings',
+						label: 'Date & Time Settings',
+						icon: 'settings',
+						action: () => resolvedCtx.emit('host:settings-open', { page: 'system/date-time' })
 					} satisfies ContextMenuItem
 				]
 			: [])
@@ -161,15 +278,17 @@
 			const handled = onOpenPanel();
 			if (handled !== false) return;
 		}
-		if (popOpen && popoverWidget) popoverWidget.popdown?.();
-		else {
+		if (popOpen) {
+			closePopover();
+		} else {
 			popOpen = true;
-			void calendar?.refresh();
+			void refreshCalendar();
 		}
 	}
 
 	function handleMeetingChipClick() {
 		if (nextMeeting?.meetingUrl) {
+			closePopover();
 			void launchMeetingUrl(nextMeeting.meetingUrl);
 		} else {
 			handleClockClick();
@@ -207,6 +326,7 @@
 							class="shell-chip sm"
 							focusable
 							aria-label={use24h ? 'Switch to 12-hour format' : 'Switch to 24-hour format'}
+							tooltip={use24h ? 'Switch to 12-hour clock' : 'Switch to 24-hour clock'}
 							onclick={() => (format24Override = !use24h)}
 						>
 							{use24h ? '24H' : '12H'}
@@ -215,10 +335,12 @@
 							<button
 								class="shell-icon-btn sm"
 								focusable
+								sensitive={!refreshingCalendar}
 								aria-label="Refresh calendar events"
-								onclick={() => void calendar.refresh()}
+								tooltip="Refresh calendar events"
+								onclick={() => void refreshCalendar()}
 							>
-								<MatIcon name="refresh" size={15} />
+								<MatIcon name="refresh" size={15} class={refreshingCalendar ? 'shell-spin' : ''} />
 							</button>
 						{/if}
 					{/snippet}
@@ -226,34 +348,41 @@
 
 				<calendar />
 
-				{#if calendar && upcomingEvents.length > 0}
+				{#if calendar}
 					<box class="shell-card compact" orientation="vertical" spacing={6}>
 						<label xalign={0} class="shell-section-label">UPCOMING AGENDA</label>
-						{#each upcomingEvents as ev (ev.id)}
-							<centerbox>
-								<box type="start" spacing={7} valign="center">
-									<MatIcon name={ev.meetingUrl ? 'videocam' : 'event'} size={14} class="shell-primary-icon" />
-									<box orientation="vertical" spacing={0}>
-										<label xalign={0} ellipsize="end" max-width-chars={20}>{ev.title}</label>
-										<label xalign={0} class="shell-pop-sub shell-num">
-											{ev.allDay ? 'All day' : `${formatEventTime(ev.startMs)} – ${formatEventTime(ev.endMs)}`}
-											{ev.location ? ` · ${truncate(ev.location, 14)}` : ''}
-										</label>
+						{#if upcomingEvents.length > 0}
+							{#each upcomingEvents as ev (`${ev.id}:${ev.startMs}`)}
+								<centerbox>
+									<box type="start" spacing={7} valign="center" hexpand>
+										<MatIcon name={ev.meetingUrl ? 'videocam' : 'event'} size={14} class="shell-primary-icon" />
+										<box orientation="vertical" spacing={0} hexpand>
+											<label xalign={0} ellipsize="end" max-width-chars={26}>{ev.title}</label>
+											<label xalign={0} class="shell-pop-sub shell-num" ellipsize="end">
+												{ev.allDay ? 'All day' : `${formatEventTime(ev.startMs)} – ${formatEventTime(ev.endMs)}`}{ev.location ? ` · ${truncate(ev.location, 14)}` : ''}
+											</label>
+										</box>
 									</box>
-								</box>
-								{#if ev.meetingUrl}
-									<button
-										type="end"
-										class="shell-chip sm on"
-										focusable
-										aria-label={`Join ${ev.title}`}
-										onclick={() => void launchMeetingUrl(ev.meetingUrl!)}
-									>
-										Join
-									</button>
-								{/if}
-							</centerbox>
-						{/each}
+									{#if ev.meetingUrl}
+										<button
+											type="end"
+											class="shell-chip sm on"
+											focusable
+											aria-label={`Join ${ev.title}`}
+											tooltip={`Join ${ev.title}`}
+											onclick={() => {
+												closePopover();
+												void launchMeetingUrl(ev.meetingUrl!);
+											}}
+										>
+											Join
+										</button>
+									{/if}
+								</centerbox>
+							{/each}
+						{:else}
+							<label xalign={0} class="clock-empty-note">No upcoming events</label>
+						{/if}
 					</box>
 				{/if}
 			</box>
@@ -277,6 +406,26 @@
 			{#if opts.showDate}
 				<label class="clock-dot-sep" accessible-role="presentation">•</label>
 				<label class="shell-num clock-pill-date">{shortDate}</label>
+			{/if}
+			{#if primaryActivity}
+				{@const actText = String(primaryActivity.data.text ?? primaryActivity.data.label ?? '').trim()}
+				{@const actSub = primaryActivity.data.subtext ? String(primaryActivity.data.subtext).trim() : ''}
+				{#if actText || primaryActivity.data.icon}
+					<box
+						class={`clock-activity-chip${activityToneClass ? ` ${activityToneClass}` : ''}`}
+						spacing={4}
+						valign="center"
+					>
+						{#if primaryActivity.data.icon}
+							<MatIcon name={String(primaryActivity.data.icon)} size={12} />
+						{/if}
+						{#if actText}
+							<label class="shell-num clock-activity-lbl" ellipsize="end" max-width-chars={14}>
+								{actText}{actSub ? ` ${actSub}` : ''}
+							</label>
+						{/if}
+					</box>
+				{/if}
 			{/if}
 		</box>
 	</button>

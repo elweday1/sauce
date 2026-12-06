@@ -1,0 +1,115 @@
+/* Audio Applet Scoped Styles (GTK4-safe, 100% semantic tokens) */
+
+.audio-panel-standalone {
+	padding: 14px;
+}
+
+.audio-pill-pct {
+	font-size: var(--shell-text-sm);
+	font-weight: 600;
+}
+
+.audio-mono-tag {
+	padding: 1px 5px;
+	font-size: var(--shell-text-xs);
+}
+
+/* === Hero Master Output & Input Cards === */
+.audio-hero-card {
+	padding: 12px;
+	border-radius: var(--shell-radius-card);
+	background-color: var(--shell-card-bg);
+	border: 1px solid var(--shell-border);
+}
+
+.audio-hero-card.overdrive {
+	border-color: color-mix(in srgb, var(--shell-warn) 55%, var(--shell-border));
+}
+
+.audio-hero-card.muted {
+	border-color: var(--shell-border);
+}
+
+button.audio-device-picker-btn {
+	padding: 6px 8px;
+	border-radius: var(--shell-radius-control);
+	background-color: var(--shell-tint-1);
+	border: 1px solid transparent;
+	transition: background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease;
+}
+
+button.audio-device-picker-btn:hover {
+	background-color: var(--shell-card-hover);
+	border-color: var(--shell-border);
+}
+
+button.audio-device-picker-btn.open {
+	background-color: var(--shell-card-hover);
+	border-color: var(--shell-border-strong);
+}
+
+.audio-picker-reveal {
+	margin-top: 6px;
+	padding-top: 8px;
+	border-top: 1px solid var(--shell-border);
+}
+
+.audio-pct-badge {
+	min-width: 44px;
+	padding: 3px 7px;
+	border-radius: var(--shell-radius-chip);
+	background-color: var(--shell-pill-bg);
+	border: 1px solid var(--shell-border);
+	font-family: var(--shell-mono-font);
+	font-size: var(--shell-text-xs);
+	font-weight: 600;
+	color: var(--shell-fg);
+}
+
+.audio-pct-badge.dragging {
+	background-color: var(--shell-pill-active-bg);
+	border-color: color-mix(in srgb, var(--shell-secondary) 55%, transparent);
+	color: var(--shell-secondary);
+}
+
+.audio-pct-badge.overdrive {
+	background-color: var(--shell-warn-bg);
+	border-color: color-mix(in srgb, var(--shell-warn) 55%, transparent);
+	color: var(--shell-warn);
+}
+
+.audio-pct-badge.muted {
+	color: var(--shell-fg-muted);
+}
+
+.audio-overdrive-warn {
+	padding: 6px 8px;
+	border-radius: var(--shell-radius-xs);
+	background-color: var(--shell-warn-bg);
+	border: 1px solid color-mix(in srgb, var(--shell-warn) 55%, transparent);
+}
+
+.audio-empty-state {
+	padding: 20px 14px;
+}
+
+.audio-stream-card {
+	padding: 8px 10px;
+	border-radius: var(--shell-radius-control);
+	background-color: var(--shell-tint-1);
+	border: 1px solid transparent;
+	transition: background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease;
+}
+
+.audio-stream-card:hover {
+	background-color: var(--shell-card-hover);
+	border-color: var(--shell-border);
+}
+
+.audio-route-well {
+	margin-top: 4px;
+	padding: 6px;
+	border-radius: var(--shell-radius-control);
+	background-color: var(--shell-well-bg);
+	border: 1px solid var(--shell-border);
+}

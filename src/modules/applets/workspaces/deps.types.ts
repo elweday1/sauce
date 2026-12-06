@@ -1,7 +1,5 @@
 /** Local self-contained capability interfaces consumed by `applets/workspaces` (zero cross-module or host domain coupling). */
 
-
-
 // Capability: compositor
 
 export type WorkspaceId = number | string;
@@ -115,8 +113,8 @@ export interface CompositorOutputConfigFacet {
 
 export interface CompositorScreencastFacet {
 	readonly casts: CastSessionInfo[];
-	setDynamicCastWindow(id?: WindowId): Promise<void>;
-	setDynamicCastOutput(name?: string): Promise<void>;
+	setDynamicCastWindow?(id?: WindowId): Promise<void>;
+	setDynamicCastOutput?(name?: string): Promise<void>;
 	clearDynamicCast(): Promise<void>;
 	stopCast?(sessionId: number): Promise<void>;
 }
@@ -166,4 +164,24 @@ export interface CompositorContract {
 	toggleWindowFloating(id?: WindowId): Promise<void>;
 	toggleWindowFullscreen(id?: WindowId): Promise<void>;
 	setOutputsPower(on: boolean): Promise<void>;
+}
+
+
+// Capability: window-thumbs
+export interface WindowThumbLookupTarget {
+	id: number | string;
+	appId?: string;
+	title?: string;
+}
+
+export interface WindowThumbsContract {
+	readonly available: boolean;
+	readonly version: number;
+	requestCaptureAll(): void;
+	requestCaptureApp(appId: string): void;
+	requestCaptureWindow(id: number | string): void;
+	startStreamApp?(appId: string): void;
+	startStreamWindow?(id: number | string): void;
+	stopStream?(): void;
+	getThumbTexture(win: WindowThumbLookupTarget): unknown | null;
 }

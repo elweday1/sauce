@@ -1,0 +1,17 @@
+{
+  "id": "software-depot",
+  "meta": {
+    "label": "Software Depot",
+    "icon": "deployed_code_update",
+    "description": "In-UI software updates & Flathub discovery for DNF5, Flatpak, and fwupd with live action log",
+    "defaultSpan": 4,
+    "defaultSection": "end"
+  },
+  "optional": {
+    "binaries": [
+      { "bin": "dnf5", "purpose": "System RPM package updates" },
+      { "bin": "flatpak", "purpose": "Flatpak updates and Flathub discovery" },
+      { "bin": "fwupdmgr", "purpose": "Hardware firmware updates" }
+    ]
+  }
+}

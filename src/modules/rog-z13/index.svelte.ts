@@ -1,9 +1,9 @@
 /**
- * ASUS ROG Flow Z13 (`z13ctl`) Hardware Capability Provider (`src/providers/hardware/rog-z13.svelte.ts`).
+ * ASUS ROG Flow Z13 (`z13ctl`) Hardware Capability Provider (`src/modules/rog-z13/index.svelte.ts`).
  *
  * Composes {@link StandardLinuxHardwareProvider} (native D-Bus power profiles, keyboard backlight,
  * sysfs charge threshold) and enriches it with declarative ROG Flow Z13 telemetry & controls:
- * - Telemetry: APU Temp (°C), Package Power / TDP (W), CPU / GPU Fan RPM.
+ * - Telemetry: APU Temp (°C), Package Power / TDP (W), CPU / GPU Fan RPM (with hwmon fallback).
  * - Controls: Power Profile segmented control, Charge Limit 80% <-> 100% toggle,
  *   plus Boot POST Sound and Panel Overdrive toggles when reported by `asus-armoury`.
  * - Session-aware power hygiene: refreshes lazily and pauses completely when
@@ -22,10 +22,46 @@ import type {
 	PowerProfileId
 } from './types.ts';
 import type { SessionContract } from './deps.types.ts';
-import { execAsync, SignalScope } from '#gtk';
+import { exec } from '#sys/process';
 import { findProgramInPathSync, readTextFileSync } from '#host/env';
 import { HOST_API_VERSION, type ModuleBehavior, type ModuleContext } from '#host';
 import { StandardLinuxHardwareProvider } from './standard-base.svelte.ts';
+
+class DisposerBag {
+	readonly #items = new Set<() => void>();
+
+	add(fn: (() => void) | null | undefined): () => void {
+		if (!fn) return () => {};
+		this.#items.add(fn);
+		return () => {
+			this.#items.delete(fn);
+			try {
+				fn();
+			} catch {
+				// ignore
+			}
+		};
+	}
+
+	dispose(): void {
+		for (const fn of [...this.#items]) {
+			this.#items.delete(fn);
+			try {
+				fn();
+			} catch {
+				// ignore
+			}
+		}
+	}
+}
+
+async function execAsync(argv: readonly string[]): Promise<string> {
+	const res = await exec(argv);
+	if (!res.ok) {
+		throw new Error(res.stderr.trim() || `${argv[0] ?? 'command'} exited with status ${res.code}`);
+	}
+	return res.stdout;
+}
 
 type Z13Profile = 'quiet' | 'balanced' | 'performance';
 
@@ -57,27 +93,40 @@ function toZ13ProfileArg(profile: PowerProfileId): Z13Profile {
 	return norm || 'balanced';
 }
 
+function toPowerProfileId(profile: Z13Profile): PowerProfileId {
+	return profile === 'quiet' ? 'power-saver' : profile;
+}
+
+function toFiniteInt(raw: string | undefined, min = 0, max = Number.MAX_SAFE_INTEGER): number | null {
+	if (!raw) return null;
+	const n = Math.round(Number(raw));
+	return Number.isFinite(n) && n >= min && n <= max ? n : null;
+}
+
 function parseZ13Status(text: string): ParsedZ13Status {
 	const apuMatch = text.match(/APU:\s*(\d+(?:\.\d+)?)\s*°?C/i);
 	const pkgMatch = text.match(/(?:Package(?:\s+Power)?|PPT|Power\s+Draw):\s*(\d+(?:\.\d+)?)\s*W/i);
-	const tdpMatch = text.match(/TDP:\s*(\d+)W\s*\(PL1\)\s*\/\s*(\d+)W\s*\(PL2\)/i);
+	const tdpMatch = text.match(/TDP:\s*(\d+)\s*W\s*\(PL1\)\s*\/\s*(\d+)\s*W\s*\(PL2\)/i);
 	const cpuFanMatch = text.match(/CPU\s*Fan:\s*(\d+)\s*RPM/i);
 	const gpuFanMatch = text.match(/GPU\s*Fan:\s*(\d+)\s*RPM/i);
 	const fansMatch = text.match(/Fans?:\s*(\d+)\s*RPM(?:,\s*mode:\s*([^\n]+))?/i);
 	const profMatch = text.match(/Profile:\s*([a-zA-Z0-9._-]+)/i);
 	const limMatch = text.match(/limit:\s*(\d+)%/i);
 
+	const rawPkg = pkgMatch ? Number(pkgMatch[1]) : NaN;
+	const packagePowerW = Number.isFinite(rawPkg) && rawPkg >= 0 ? +rawPkg.toFixed(1) : null;
+
 	return {
-		apuTempC: apuMatch ? Math.round(Number(apuMatch[1])) : null,
-		packagePowerW: pkgMatch ? +Number(pkgMatch[1]).toFixed(1) : null,
-		tdpPl1W: tdpMatch ? Number(tdpMatch[1]) : null,
-		tdpPl2W: tdpMatch ? Number(tdpMatch[2]) : null,
-		fanRpm: fansMatch ? Number(fansMatch[1]) : null,
-		cpuFanRpm: cpuFanMatch ? Number(cpuFanMatch[1]) : null,
-		gpuFanRpm: gpuFanMatch ? Number(gpuFanMatch[1]) : null,
+		apuTempC: toFiniteInt(apuMatch?.[1], 0, 200),
+		packagePowerW,
+		tdpPl1W: toFiniteInt(tdpMatch?.[1], 0, 500),
+		tdpPl2W: toFiniteInt(tdpMatch?.[2], 0, 500),
+		fanRpm: toFiniteInt(fansMatch?.[1], 0, 25000),
+		cpuFanRpm: toFiniteInt(cpuFanMatch?.[1], 0, 25000),
+		gpuFanRpm: toFiniteInt(gpuFanMatch?.[1], 0, 25000),
 		fanMode: fansMatch?.[2]?.trim() ?? '',
 		profile: profMatch ? normalizeZ13Profile(profMatch[1]) : '',
-		batteryLimit: limMatch ? Number(limMatch[1]) : null
+		batteryLimit: toFiniteInt(limMatch?.[1], 0, 100)
 	};
 }
 
@@ -97,10 +146,17 @@ class RogZ13HardwareProvider implements HardwareContract {
 
 	#ctx: ModuleContext;
 	#base: StandardLinuxHardwareProvider;
-	#scope = new SignalScope();
+	#scope = new DisposerBag();
 	#started = false;
+	#runSeq = 0;
+	#profileSeq = 0;
+	#profileMutationGen = 0;
+	#limitSeq = 0;
+	#limitMutationGen = 0;
+	#armourySeq = 0;
+	#armouryMutationGen = 0;
 	#refreshInFlight: Promise<void> | null = null;
-	#busy = $state<boolean>(false);
+	#pendingOps = $state<number>(0);
 
 	// Z13-specific reactive status
 	#apuTempC = $state<number | null>(null);
@@ -117,6 +173,10 @@ class RogZ13HardwareProvider implements HardwareContract {
 
 	readonly #chargeLimitFacet: HardwareChargeLimitFacet;
 	readonly #powerProfilesWrapper: HardwarePowerProfilesFacet;
+
+	get #busy(): boolean {
+		return this.#pendingOps > 0;
+	}
 
 	constructor(ctx: ModuleContext) {
 		this.#ctx = ctx;
@@ -145,7 +205,7 @@ class RogZ13HardwareProvider implements HardwareContract {
 
 		this.#powerProfilesWrapper = {
 			get active(): PowerProfileId {
-				return self.#base.powerProfiles?.active ?? (self.#z13Profile === 'quiet' ? 'power-saver' : self.#z13Profile);
+				return self.#base.powerProfiles?.active ?? toPowerProfileId(self.#z13Profile);
 			},
 			get available(): PowerProfileId[] {
 				return self.#base.powerProfiles?.available ?? ['power-saver', 'balanced', 'performance'];
@@ -157,7 +217,7 @@ class RogZ13HardwareProvider implements HardwareContract {
 				return self.#base.powerProfiles?.activeHolds ?? [];
 			},
 			async set(profile: PowerProfileId): Promise<void> {
-				// Optimistic immediate update: switch base reactive profile + fire OSD on frame 0 (<1ms),
+				// Optimistic immediate update: switch base reactive profile + Z13 profile on frame 0,
 				// then apply z13ctl & UPower D-Bus concurrently in the background.
 				const baseTask = self.#base.powerProfiles
 					? self.#base.powerProfiles.set(profile).catch(() => {})
@@ -251,7 +311,7 @@ class RogZ13HardwareProvider implements HardwareContract {
 			});
 		}
 
-		return sensors;
+		return sensors.length > 0 ? sensors : this.#base.telemetry;
 	}
 
 	get controls(): HardwareControl[] {
@@ -270,7 +330,7 @@ class RogZ13HardwareProvider implements HardwareContract {
 					{ value: 'balanced', label: 'Balanced', icon: 'balance' },
 					{ value: 'performance', label: 'Performance', icon: 'bolt' }
 				],
-				onChange: (val: string) => self.#setZ13Profile(toZ13ProfileArg(val))
+				onChange: (val: string) => self.#powerProfilesWrapper.set(toPowerProfileId(toZ13ProfileArg(val)))
 			},
 			{
 				kind: 'toggle',
@@ -278,7 +338,7 @@ class RogZ13HardwareProvider implements HardwareContract {
 				label: 'Battery Health Limit (80%)',
 				description: 'Cap charge at 80% to preserve battery lifespan',
 				icon: 'battery_saver',
-				value: this.#batteryLimit <= 85,
+				value: this.#batteryLimit < 100,
 				disabled: this.#busy,
 				onChange: (enabled: boolean) => self.#setBatteryLimit(enabled ? 80 : 100)
 			}
@@ -322,13 +382,22 @@ class RogZ13HardwareProvider implements HardwareContract {
 	async start(): Promise<void> {
 		if (this.#started) return;
 		this.#started = true;
+		const seq = ++this.#runSeq;
 		this.#ctx.scope.add(() => this.stop());
 
-		await this.#base.start();
-		if (!this.#started) return;
+		try {
+			await this.#base.start();
+		} catch (err) {
+			this.stop();
+			throw err;
+		}
+		if (!this.#started || this.#runSeq !== seq) return;
 
 		if (this.#base.chargeLimit) {
 			this.#batteryLimit = this.#base.chargeLimit.threshold;
+		}
+		if (this.#base.powerProfiles) {
+			this.#z13Profile = toZ13ProfileArg(this.#base.powerProfiles.active);
 		}
 
 		// Hook optional session lifecycle so we refresh immediately on resume from sleep
@@ -348,11 +417,110 @@ class RogZ13HardwareProvider implements HardwareContract {
 		if (!this.#isSessionPaused()) {
 			void this.#refreshAll(true);
 		}
+		this.#installHardwareEventBridge();
+	}
+
+	#installHardwareEventBridge(): void {
+		const ctx = this.#ctx;
+		if (!ctx.register || !ctx.on) return;
+
+		const emitProfiles = ctx.register('hardware:power-profiles', {
+			id: 'rog-z13-power-profiles',
+			retain: true,
+			singleton: true
+		});
+		const emitTelemetry = ctx.register('hardware:telemetry', {
+			id: 'rog-z13-telemetry',
+			retain: true
+		});
+		const emitControls = ctx.register('hardware:controls', {
+			id: 'rog-z13-controls',
+			retain: true
+		});
+
+		const emitCharge = ctx.register('hardware:charge-limit', {
+			id: 'rog-z13-charge-limit',
+			retain: true,
+			singleton: true
+		});
+
+		const ppHandle = emitProfiles({
+			deviceName: this.deviceName,
+			available: this.powerProfiles?.available ?? [],
+			active: this.powerProfiles?.active ?? 'balanced',
+			performanceDegraded: this.powerProfiles?.performanceDegraded ?? null,
+			activeHolds: this.powerProfiles?.activeHolds ?? []
+		});
+		const telHandle = emitTelemetry({ source: 'rog-z13', sensors: this.telemetry });
+		const ctrlHandle = emitControls({ source: 'rog-z13', controls: this.controls });
+		const clHandle = emitCharge({
+			supported: Boolean(this.chargeLimit?.supported),
+			enabled: Boolean(this.chargeLimit?.enabled),
+			threshold: this.chargeLimit?.threshold ?? 100,
+			availableThresholds: this.chargeLimit?.availableThresholds ?? []
+		});
+
+		const stopEffects = $effect.root(() => {
+			$effect(() => {
+				ppHandle.emit({
+					deviceName: this.deviceName,
+					available: this.powerProfiles?.available ?? [],
+					active: this.powerProfiles?.active ?? 'balanced',
+					performanceDegraded: this.powerProfiles?.performanceDegraded ?? null,
+					activeHolds: this.powerProfiles?.activeHolds ?? []
+				});
+			});
+			$effect(() => {
+				telHandle.emit({ source: 'rog-z13', sensors: this.telemetry });
+			});
+			$effect(() => {
+				ctrlHandle.emit({ source: 'rog-z13', controls: this.controls });
+			});
+			$effect(() => {
+				clHandle.emit({
+					supported: Boolean(this.chargeLimit?.supported),
+					enabled: Boolean(this.chargeLimit?.enabled),
+					threshold: this.chargeLimit?.threshold ?? 100,
+					availableThresholds: this.chargeLimit?.availableThresholds ?? []
+				});
+			});
+		});
+
+		this.#scope.add(() => {
+			stopEffects();
+			ppHandle.dispose('stopped');
+			telHandle.dispose('stopped');
+			ctrlHandle.dispose('stopped');
+			clHandle.dispose('stopped');
+		});
+
+		this.#scope.add(
+			ctx.on<{ profile?: string }>('hardware:set-power-profile', (p) => {
+				if (p?.profile && this.powerProfiles) {
+					void this.powerProfiles.set(p.profile).catch(() => {});
+				}
+			})
+		);
+		this.#scope.add(
+			ctx.on<{ enabled?: boolean; threshold?: number }>('hardware:set-charge-limit', (p) => {
+				if (this.chargeLimit && typeof p?.enabled === 'boolean') {
+					void this.chargeLimit.set(p.enabled, p.threshold).catch(() => {});
+				}
+			})
+		);
+		this.#scope.add(
+			ctx.on('hardware:refresh', () => {
+				void this.refresh?.().catch(() => {});
+			})
+		);
 	}
 
 	stop(): void {
 		if (!this.#started) return;
 		this.#started = false;
+		this.#runSeq++;
+		this.#refreshInFlight = null;
+		this.#pendingOps = 0;
 		this.#scope.dispose();
 		this.#base.stop();
 	}
@@ -364,7 +532,9 @@ class RogZ13HardwareProvider implements HardwareContract {
 
 	#refreshAll(includeArmoury: boolean): Promise<void> {
 		if (this.#refreshInFlight) return this.#refreshInFlight;
-		this.#refreshInFlight = (async () => {
+		const runSeq = this.#runSeq;
+		let promise!: Promise<void>;
+		promise = (async () => {
 			try {
 				await Promise.all([
 					this.#base.refresh(),
@@ -372,17 +542,23 @@ class RogZ13HardwareProvider implements HardwareContract {
 					includeArmoury ? this.#refreshArmouryFlags() : Promise.resolve()
 				]);
 			} finally {
-				this.#refreshInFlight = null;
+				if (this.#refreshInFlight === promise && this.#runSeq === runSeq) {
+					this.#refreshInFlight = null;
+				}
 			}
 		})();
-		return this.#refreshInFlight;
+		this.#refreshInFlight = promise;
+		return promise;
 	}
 
 	async #refreshStatusOnly(): Promise<void> {
 		if (!this.#started) return;
+		const runSeq = this.#runSeq;
+		const profileGen = this.#profileMutationGen;
+		const limitGen = this.#limitMutationGen;
 		try {
 			const out = await execAsync(['z13ctl', 'status']);
-			if (!this.#started) return;
+			if (!this.#started || this.#runSeq !== runSeq) return;
 			const parsed = parseZ13Status(out);
 			this.#apuTempC = parsed.apuTempC;
 			this.#packagePowerW = parsed.packagePowerW;
@@ -391,10 +567,10 @@ class RogZ13HardwareProvider implements HardwareContract {
 			this.#fanRpm = parsed.fanRpm;
 			this.#cpuFanRpm = parsed.cpuFanRpm;
 			this.#gpuFanRpm = parsed.gpuFanRpm;
-			if (parsed.profile) {
+			if (parsed.profile && this.#profileMutationGen === profileGen) {
 				this.#z13Profile = parsed.profile;
 			}
-			if (parsed.batteryLimit !== null) {
+			if (parsed.batteryLimit !== null && this.#limitMutationGen === limitGen) {
 				this.#batteryLimit = parsed.batteryLimit;
 			}
 		} catch {
@@ -404,11 +580,13 @@ class RogZ13HardwareProvider implements HardwareContract {
 
 	async #refreshArmouryFlags(): Promise<void> {
 		if (!this.#started) return;
+		const runSeq = this.#runSeq;
+		const armouryGen = this.#armouryMutationGen;
 		const [bootRaw, odRaw] = await Promise.all([
 			execAsync(['z13ctl', 'bootsound', '--get']).catch(() => ''),
 			execAsync(['z13ctl', 'paneloverdrive', '--get']).catch(() => '')
 		]);
-		if (!this.#started) return;
+		if (!this.#started || this.#runSeq !== runSeq || this.#armouryMutationGen !== armouryGen) return;
 		const bootVal = parseBinaryFlagOutput(bootRaw);
 		if (bootVal !== null) this.#bootSound = bootVal;
 		const odVal = parseBinaryFlagOutput(odRaw);
@@ -417,51 +595,84 @@ class RogZ13HardwareProvider implements HardwareContract {
 
 	async #setZ13Profile(profile: Z13Profile): Promise<void> {
 		if (!this.#started) return;
+		const runSeq = this.#runSeq;
+		const mySeq = ++this.#profileSeq;
+		this.#profileMutationGen++;
 		const prev = this.#z13Profile;
 		this.#z13Profile = profile;
-		this.#busy = true;
+		this.#pendingOps++;
 		try {
 			await execAsync(['z13ctl', 'profile', '--set', profile]);
-			void this.#refreshStatusOnly();
+			if (this.#started && this.#runSeq === runSeq && this.#profileSeq === mySeq) {
+				await this.#refreshStatusOnly();
+			}
 		} catch {
-			if (this.#z13Profile === profile) {
+			if (this.#started && this.#runSeq === runSeq && this.#profileSeq === mySeq) {
 				this.#z13Profile = prev;
 			}
 		} finally {
-			this.#busy = false;
+			if (this.#runSeq === runSeq) {
+				this.#pendingOps = Math.max(0, this.#pendingOps - 1);
+			}
 		}
 	}
 
 	async #setBatteryLimit(limit: 80 | 100): Promise<void> {
-		if (!this.#started || this.#busy) return;
-		this.#busy = true;
+		if (!this.#started) return;
+		const runSeq = this.#runSeq;
+		const mySeq = ++this.#limitSeq;
+		this.#limitMutationGen++;
 		const prev = this.#batteryLimit;
 		this.#batteryLimit = limit;
+		this.#pendingOps++;
 		try {
-			await execAsync(['z13ctl', 'batterylimit', '--set', String(limit)]);
-			await this.#refreshStatusOnly();
+			try {
+				await execAsync(['z13ctl', 'batterylimit', '--set', String(limit)]);
+			} catch (err) {
+				if (this.#base.chargeLimit?.supported) {
+					await this.#base.chargeLimit.set(limit < 100, limit);
+				} else {
+					throw err;
+				}
+			}
+			if (this.#started && this.#runSeq === runSeq && this.#limitSeq === mySeq) {
+				await this.#refreshStatusOnly();
+			}
 		} catch {
-			this.#batteryLimit = prev;
+			if (this.#started && this.#runSeq === runSeq && this.#limitSeq === mySeq) {
+				this.#batteryLimit = prev;
+			}
 		} finally {
-			this.#busy = false;
+			if (this.#runSeq === runSeq) {
+				this.#pendingOps = Math.max(0, this.#pendingOps - 1);
+			}
 		}
 	}
 
 	async #setArmouryFlag(cmd: 'bootsound' | 'paneloverdrive', enabled: boolean): Promise<void> {
-		if (!this.#started || this.#busy) return;
-		this.#busy = true;
+		if (!this.#started) return;
+		const runSeq = this.#runSeq;
+		const mySeq = ++this.#armourySeq;
+		this.#armouryMutationGen++;
 		const prevBoot = this.#bootSound;
 		const prevOd = this.#panelOverdrive;
 		if (cmd === 'bootsound') this.#bootSound = enabled;
 		else this.#panelOverdrive = enabled;
+		this.#pendingOps++;
 		try {
 			await execAsync(['z13ctl', cmd, '--set', enabled ? '1' : '0']);
-			await this.#refreshArmouryFlags();
+			if (this.#started && this.#runSeq === runSeq && this.#armourySeq === mySeq) {
+				await this.#refreshArmouryFlags();
+			}
 		} catch {
-			if (cmd === 'bootsound') this.#bootSound = prevBoot;
-			else this.#panelOverdrive = prevOd;
+			if (this.#started && this.#runSeq === runSeq) {
+				if (cmd === 'bootsound') this.#bootSound = prevBoot;
+				else this.#panelOverdrive = prevOd;
+			}
 		} finally {
-			this.#busy = false;
+			if (this.#runSeq === runSeq) {
+				this.#pendingOps = Math.max(0, this.#pendingOps - 1);
+			}
 		}
 	}
 }
@@ -484,9 +695,19 @@ export const rogZ13Module: ModuleBehavior = {
 		const instance = new RogZ13HardwareProvider(ctx);
 		activeRogZ13Instance = instance;
 		ctx.provide<HardwareContract>('hardware', instance);
-		await instance.start();
-		return () => {
+		const clearActive = () => {
 			if (activeRogZ13Instance === instance) activeRogZ13Instance = null;
+		};
+		ctx.scope.add(clearActive);
+		try {
+			await instance.start();
+		} catch (err) {
+			clearActive();
+			instance.stop();
+			throw err;
+		}
+		return () => {
+			clearActive();
 			instance.stop();
 		};
 	},
@@ -504,19 +725,26 @@ export const rogZ13Module: ModuleBehavior = {
 				const pp = activeRogZ13Instance?.powerProfiles;
 				if (!pp) throw new Error('rog-z13 hardware provider not active');
 				const norm = normalizeZ13Profile(String(raw ?? ''));
-				const target: PowerProfileId =
-					norm === 'quiet' ? 'power-saver' : norm === 'performance' ? 'performance' : 'balanced';
+				if (!norm) {
+					throw new Error(
+						`Invalid power profile "${String(raw ?? '')}". Expected quiet, balanced, or performance.`
+					);
+				}
+				const target: PowerProfileId = toPowerProfileId(norm);
 				// Fire optimistically without awaiting z13ctl so IPC returns in <1ms
-				void pp.set(target);
+				void pp.set(target).catch(() => {});
 				return { active: pp.active, target };
 			},
 			cycleProfile() {
 				const pp = activeRogZ13Instance?.powerProfiles;
 				if (!pp) throw new Error('rog-z13 hardware provider not active');
-				const list = pp.available.length > 0 ? pp.available : (['power-saver', 'balanced', 'performance'] as PowerProfileId[]);
+				const list =
+					pp.available.length > 0
+						? pp.available
+						: (['power-saver', 'balanced', 'performance'] as PowerProfileId[]);
 				const curIdx = list.indexOf(pp.active);
 				const next = list[(curIdx + 1) % list.length];
-				void pp.set(next);
+				void pp.set(next).catch(() => {});
 				return { active: pp.active, next };
 			}
 		};

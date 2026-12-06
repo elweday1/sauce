@@ -1,5 +1,7 @@
 <script lang="ts">
-	import { animatePopover, announce, setup } from '#gtk';
+	import { announce } from '#ui/a11y';
+	import { animatePopover } from '#ui/motion';
+	import { setup } from '#ui/surface';
 	import type { ModuleContext } from '#host';
 	import {
 		ContextMenu,
@@ -9,6 +11,7 @@
 		type ContextMenuItem
 	} from '#ui';
 	import {
+		clearRecentEmojiHistory,
 		getEmojiContext,
 		getEmojiStore,
 		getRecentEmojiEntries,
@@ -17,16 +20,24 @@
 	} from './index.ts';
 	import EmojiPanel from './EmojiPanel.svelte';
 
+	interface PopoverWidgetLike {
+		popup?: () => void;
+		popdown?: () => void;
+		get_visible?: () => boolean;
+	}
+
 	let {
 		ctx,
 		config,
 		active = false,
+		orientation = 'horizontal',
 		onOpenPanel,
 		onTogglePanel
 	}: {
 		ctx?: ModuleContext<EmojiModuleConfig> | null;
 		config?: EmojiModuleConfig;
 		active?: boolean;
+		orientation?: 'horizontal' | 'vertical';
 		onOpenPanel?: () => void;
 		onTogglePanel?: () => void;
 	} = $props();
@@ -34,13 +45,28 @@
 	const resolvedCtx = $derived(ctx ?? getEmojiContext());
 	const effectiveConfig = $derived(config ?? resolvedCtx?.config ?? {});
 	const delegateOpen = $derived(onTogglePanel ?? onOpenPanel);
+	const isVertical = $derived(orientation === 'vertical');
 	const store = getEmojiStore();
-	const recentEntries = $derived(getRecentEmojiEntries(store.current.recentIds).slice(0, 6));
+	const recentEntries = $derived(getRecentEmojiEntries(store.current?.recentIds).slice(0, 6));
 
 	let ctxMenu: ContextMenuApi | null = null;
-	let popoverWidget: any = null;
-	let pillWidget: any = null;
+	let popoverWidget: PopoverWidgetLike | null = null;
+	let pillWidget: unknown = null;
 	let popoverOpen = $state(false);
+
+	$effect(() => {
+		if (delegateOpen && popoverOpen) {
+			popoverOpen = false;
+		}
+	});
+
+	$effect(() => {
+		const activeCtx = resolvedCtx;
+		if (!activeCtx || delegateOpen) return;
+		return activeCtx.on('emoji:toggle', () => {
+			handleClick();
+		});
+	});
 
 	const ctxItems = $derived<ContextMenuItem[]>([
 		{ id: 'hdr', label: 'Recent Emoji & Symbols', section: true },
@@ -51,7 +77,7 @@
 					icon: entry.isMaterialIcon ? entry.glyph : undefined,
 					action: () => {
 						selectEmojiEntry(entry, effectiveConfig.maxRecent);
-						announce(pillWidget, `Copied ${entry.name}`, 'medium');
+						if (pillWidget) announce(pillWidget, `Copied ${entry.name}`, 'medium');
 					}
 				}))
 			: [{ id: 'empty', label: 'No recent picks yet', disabled: true }]),
@@ -63,33 +89,40 @@
 			danger: true,
 			disabled: recentEntries.length === 0,
 			action: () => {
-				store.set({ recentIds: [] });
-				announce(pillWidget, 'Cleared recent emoji history', 'medium');
+				clearRecentEmojiHistory();
+				if (pillWidget) announce(pillWidget, 'Cleared recent emoji history', 'medium');
 			}
 		}
 	]);
+
+	function closePopover() {
+		if (popoverWidget && typeof popoverWidget.popdown === 'function') {
+			popoverWidget.popdown();
+			if (!popoverWidget.get_visible?.()) {
+				popoverOpen = false;
+			}
+		} else {
+			popoverOpen = false;
+		}
+	}
 
 	function handleClick() {
 		if (delegateOpen) {
 			delegateOpen();
 			return;
 		}
-		if (popoverOpen && popoverWidget) popoverWidget.popdown?.();
+		if (popoverOpen) closePopover();
 		else popoverOpen = true;
 	}
 
-	const attachPill = setup((w: any) => {
+	const attachPill = setup((w: unknown) => {
 		pillWidget = w;
-		const off = resolvedCtx?.on('emoji:toggle', () => {
-			handleClick();
-		});
 		return () => {
-			off?.();
 			if (pillWidget === w) pillWidget = null;
 		};
 	});
 
-	const attachPopover = setup((w: any) => {
+	const attachPopover = setup((w: PopoverWidgetLike) => {
 		popoverWidget = w;
 		queueMicrotask(() => {
 			if (popoverOpen && popoverWidget === w) w.popup?.();
@@ -105,11 +138,14 @@
 	class="shell-pill icon-only em-pill"
 	class:active={active || popoverOpen}
 	valign="center"
+	halign={isVertical ? 'center' : undefined}
 	focusable
 	aria-label="Emoji and symbols picker"
 	aria-expanded={active || popoverOpen}
 	aria-haspopup={true}
-	tooltip="Emoji, NerdFont & Material Symbols (Right-click or long-press: Recent)"
+	tooltip={active || popoverOpen
+		? undefined
+		: 'Emoji, NerdFont & Material Symbols (Right-click or long-press: Recent)'}
 	onclick={handleClick}
 	{@attach contextMenuTrigger(() => ctxMenu)}
 >
@@ -123,16 +159,23 @@
 			class="shell-popover"
 			position="bottom"
 			has-arrow={false}
+			onkeydown={(e) => {
+				if (e.key === 'Escape') {
+					e.preventDefault();
+					closePopover();
+				}
+			}}
 			onclosed={() => (popoverOpen = false)}
 		>
 			<EmojiPanel
 				presentation="popover"
+				active={popoverOpen}
 				ctx={resolvedCtx ?? undefined}
 				config={effectiveConfig}
-				onClose={() => popoverWidget?.popdown?.()}
+				onClose={closePopover}
 			/>
 		</popover>
 	{/if}
 
-	<MatIcon name="mood" size={16} />
+	<MatIcon name="mood" size={16} class={active || popoverOpen ? 'shell-primary-icon' : ''} />
 </button>

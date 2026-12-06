@@ -45,6 +45,7 @@ export interface StorageContract {
 	mount(id: string): Promise<void>;
 	unmount(id: string): Promise<void>;
 	unlockLuks?(id: string, passphrase: string): Promise<void>;
+	lockLuks?(id: string): Promise<void>;
 	eject(id: string): Promise<void>;
 }
 

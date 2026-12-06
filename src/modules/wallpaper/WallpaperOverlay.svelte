@@ -3,9 +3,13 @@
 	 * Standalone Wallpaper Overlay + Per-Monitor Background & Niri Overview Backdrops
 	 * (`src/modules/wallpaper/WallpaperOverlay.svelte`).
 	 */
-	import { blurTarget, focusTrap, getGI, MonitorQuery, shortcut } from '#gtk';
+	import { untrack } from 'svelte';
 	import type { ModuleContext } from '#host';
+	import { monitors as desktopMonitors } from '#sys/desktop';
 	import { createModalTransition, MatIcon } from '#ui';
+	import { focusTrap, shortcut } from '#ui/a11y';
+	import { MonitorQuery } from '#ui/surface';
+	import { blurTarget } from '#ui/theme';
 	import OverviewBackdrop from './OverviewBackdrop.svelte';
 	import WallpaperBackdrop from './WallpaperBackdrop.svelte';
 	import WallpaperPanel from './WallpaperPanel.svelte';
@@ -27,20 +31,33 @@
 	const monitorQuery = new MonitorQuery();
 	const monitors = $derived.by(() => {
 		const list = monitorQuery.current;
-		if (list.length > 0) return list.map((s) => ({ key: s.edidKey || s.connector, monitor: s.monitor }));
-		return monitor ? [{ key: 'primary', monitor }] : [];
+		if (list.length > 0) {
+			return list.map((s, i) => ({
+				key: s.edidKey || s.connector || `mon-${i}`,
+				monitor: s.monitor,
+				width: s.width,
+				height: s.height,
+				scale: s.scale
+			}));
+		}
+		return monitor
+			? [{ key: 'primary', monitor, width: undefined, height: undefined, scale: undefined }]
+			: [];
 	});
 	const dialogWidth = $derived.by(() => {
 		let monWidth = 1920;
 		try {
-			const Gdk = getGI('Gdk', '4.0');
-			const targetMon =
-				monitor ??
-				monitorQuery.current[0]?.monitor ??
-				Gdk?.Display?.get_default?.()?.get_monitors?.()?.get_item?.(0);
+			const targetMon = monitor ?? monitorQuery.current[0]?.monitor;
 			const geom = targetMon?.get_geometry?.();
 			if (geom && Number(geom.width) > 0) {
 				monWidth = Number(geom.width);
+			} else if (monitorQuery.current[0]?.width && monitorQuery.current[0].width > 0) {
+				monWidth = monitorQuery.current[0].width;
+			} else if (
+				desktopMonitors.primary?.geometry.width &&
+				desktopMonitors.primary.geometry.width > 0
+			) {
+				monWidth = desktopMonitors.primary.geometry.width;
 			}
 		} catch {
 			// Fallback to 1920
@@ -69,7 +86,10 @@
 	});
 
 	$effect(() => {
-		modalTransition.syncOpen(wallpaperStore.pickerOpen);
+		const open = wallpaperStore.pickerOpen;
+		untrack(() => {
+			modalTransition.syncOpen(open);
+		});
 	});
 
 	$effect(() => {
@@ -86,9 +106,14 @@
 
 <!-- Per-Monitor Built-in Wallpaper & Optional Overview Backdrop Surfaces -->
 {#each monitors as entry (entry.key)}
-	<WallpaperBackdrop monitor={entry.monitor} />
+	<WallpaperBackdrop
+		monitor={entry.monitor}
+		width={entry.width}
+		height={entry.height}
+		scale={entry.scale}
+	/>
 	{#if hasOverview}
-		<OverviewBackdrop monitor={entry.monitor} />
+		<OverviewBackdrop monitor={entry.monitor} width={entry.width} height={entry.height} />
 	{/if}
 {/each}
 
@@ -115,6 +140,7 @@
 				vexpand
 				halign="fill"
 				valign="fill"
+				focusable={false}
 				aria-label="Close wallpaper picker"
 				onclick={() => wallpaperStore.closePicker()}
 			/>
@@ -162,7 +188,12 @@
 						</button>
 					</centerbox>
 
-					<WallpaperPanel {ctx} presentation="standalone" columns={3} gridHeight={310} />
+					<WallpaperPanel
+						{ctx}
+						presentation="standalone"
+						columns={dialogWidth < 440 ? 2 : 3}
+						gridHeight={310}
+					/>
 				</box>
 			</box>
 		</overlay>

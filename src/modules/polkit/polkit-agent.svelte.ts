@@ -12,21 +12,23 @@
  * - Clean deferral while `session?.locked` is true (never presents behind lockscreen!).
  */
 
-import type { InputModeContract } from './deps.types.ts';
-import type { SessionContract } from './deps.types.ts';
+import { untrack } from 'svelte';
+import type { InputModeContract, SessionContract } from './deps.types.ts';
 import {
 	callDbusMethod,
 	exportDbusService,
 	getDbusProperty,
-	getGI,
 	packVariant,
-	readFileTextAsync,
 	unpackVariant,
 	watchDbusName,
 	type DbusInterfaceSpec,
 	type ExportedDbusService
-} from '#gtk';
-import type { ModuleContext } from '#host';
+} from '#sys/dbus';
+import { env } from '#sys/desktop';
+import { readLink, readText } from '#sys/fs';
+import { spawn, which, type ChildProcess } from '#sys/process';
+import { isExecutableSync } from '#host/env';
+import type { EventHandle, ModuleContext } from '#host';
 
 const AGENT_OBJECT_PATH = '/org/shell/PolicyKit1/AuthenticationAgent';
 const POLKIT_BUS_NAME = 'org.freedesktop.PolicyKit1';
@@ -81,14 +83,22 @@ export interface PolkitPrompt {
 }
 
 interface ActiveHelperSession {
-	proc: any;
-	stdin: any;
-	stdout: any;
+	proc: ChildProcess;
+	abortController: AbortController;
+	writeChain: Promise<boolean>;
 	timer: ReturnType<typeof setTimeout> | null;
 	waitingForInput: boolean;
 	disposed: boolean;
 	lastPamError: string;
 	resolvePendingSubmit: ((result: { done: boolean; ok: boolean; error: string }) => void) | null;
+}
+
+async function readTextSafe(filePath: string): Promise<string | null> {
+	try {
+		return await readText(filePath);
+	} catch {
+		return null;
+	}
 }
 
 interface PasswdEntry {
@@ -128,7 +138,7 @@ async function loadPasswdCache(forceRefresh = false): Promise<PasswdCacheData> {
 	const byUid = new Map<number, PasswdEntry>();
 	const byName = new Map<string, PasswdEntry>();
 	const byPrimaryGid = new Map<number, PasswdEntry[]>();
-	const raw = (await readFileTextAsync('/etc/passwd')) ?? '';
+	const raw = (await readTextSafe('/etc/passwd')) ?? '';
 	for (const line of raw.split('\n')) {
 		const parts = line.split(':');
 		if (parts.length < 5) continue;
@@ -162,7 +172,7 @@ async function loadGroupCache(forceRefresh = false): Promise<GroupCacheData> {
 		return groupCache;
 	}
 	const byGid = new Map<number, GroupEntry>();
-	const raw = (await readFileTextAsync('/etc/group')) ?? '';
+	const raw = (await readTextSafe('/etc/group')) ?? '';
 	for (const line of raw.split('\n')) {
 		const parts = line.split(':');
 		if (parts.length < 4) continue;
@@ -180,10 +190,9 @@ async function loadGroupCache(forceRefresh = false): Promise<GroupCacheData> {
 }
 
 async function resolveIdentities(rawIdentities: unknown[]): Promise<PolkitIdentity[]> {
-	const GLib = getGI('GLib', '2.0');
-	const me = String(GLib?.get_user_name?.() ?? 'root');
-	const myRealName = String(GLib?.get_real_name?.() || me);
+	const me = String(env.user || 'root');
 	let passwd = await loadPasswdCache();
+	const myRealName = passwd.byName.get(me)?.displayName || me;
 	let groups: GroupCacheData | null = null;
 	let refreshedPasswd = false;
 	let refreshedGroups = false;
@@ -208,8 +217,9 @@ async function resolveIdentities(rawIdentities: unknown[]): Promise<PolkitIdenti
 		for (const ident of rawIdentities) {
 			if (!Array.isArray(ident) || ident.length < 2) continue;
 			const [kind, rawDetails] = ident;
-			if (!rawDetails || typeof rawDetails !== 'object') continue;
-			const detailsObj = rawDetails as Record<string, unknown>;
+			const unpackedDetails = unpackVariant(rawDetails);
+			if (!unpackedDetails || typeof unpackedDetails !== 'object' || Array.isArray(unpackedDetails)) continue;
+			const detailsObj = unpackedDetails as Record<string, unknown>;
 
 			if (kind === 'unix-user') {
 				const uidVal = unpackVariant(detailsObj.uid);
@@ -299,11 +309,13 @@ async function resolveIdentities(rawIdentities: unknown[]): Promise<PolkitIdenti
 		});
 	}
 
-	// Put current user first if authorized
+	// Put current user first if authorized; sort unresolved uid (-1) after known uids
 	out.sort((a, b) => {
 		if (a.username === me && b.username !== me) return -1;
 		if (b.username === me && a.username !== me) return 1;
-		return a.uid - b.uid;
+		const aUid = a.uid >= 0 ? a.uid : Number.MAX_SAFE_INTEGER;
+		const bUid = b.uid >= 0 ? b.uid : Number.MAX_SAFE_INTEGER;
+		return aUid - bUid;
 	});
 
 	return out;
@@ -330,7 +342,7 @@ function parsePolkitDetails(rawDetails: unknown): {
 		'target'
 	];
 	for (const k of preferredCmdKeys) {
-		const v = dict[k];
+		const v = unpackVariant(dict[k]);
 		if (typeof v === 'string' && v.trim()) {
 			commandDisplay = v.trim();
 			break;
@@ -339,7 +351,7 @@ function parsePolkitDetails(rawDetails: unknown): {
 
 	let callerPid: number | null = null;
 	for (const k of ['polkit.caller-pid', 'polkit.subject-pid', 'caller-pid', 'subject-pid']) {
-		const rawPid = dict[k];
+		const rawPid = unpackVariant(dict[k]);
 		if (rawPid !== undefined && rawPid !== null) {
 			const parsed = Number(String(rawPid).trim());
 			if (Number.isInteger(parsed) && parsed > 0) {
@@ -365,7 +377,7 @@ function parsePolkitDetails(rawDetails: unknown): {
 	const details: PolkitDetailEntry[] = [];
 	for (const [k, rawV] of Object.entries(dict)) {
 		if (k === 'polkit.message' || k === 'polkit.gettext_domain') continue;
-		const v = String(rawV ?? '').trim();
+		const v = String(unpackVariant(rawV) ?? '').trim();
 		if (!v) continue;
 		details.push({
 			key: k,
@@ -377,42 +389,14 @@ function parsePolkitDetails(rawDetails: unknown): {
 	return { commandDisplay, callerPid, details };
 }
 
-function readSymlinkTargetAsync(linkPath: string): Promise<string> {
-	const Gio = getGI('Gio', '2.0');
-	const GLib = getGI('GLib', '2.0');
-	if (!Gio?.File?.new_for_path) return Promise.resolve('');
-	return new Promise<string>((resolve) => {
-		try {
-			const f = Gio.File.new_for_path(linkPath);
-			f.query_info_async(
-				'standard::is-symlink,standard::symlink-target',
-				Gio.FileQueryInfoFlags?.NOFOLLOW_SYMLINKS ?? 1,
-				GLib?.PRIORITY_DEFAULT_IDLE ?? 200,
-				null,
-				(src: any, res: any) => {
-					try {
-						const info = src.query_info_finish(res);
-						if (!info?.has_attribute?.('standard::symlink-target')) {
-							resolve('');
-							return;
-						}
-						const target = String(info.get_symlink_target?.() ?? '').trim();
-						resolve(target);
-					} catch {
-						resolve('');
-					}
-				}
-			);
-		} catch {
-			resolve('');
-		}
-	});
+async function readSymlinkTargetAsync(linkPath: string): Promise<string> {
+	return (await readLink(linkPath)) ?? '';
 }
 
 async function resolveCallerAttributionAsync(pid: number | null): Promise<string> {
 	if (!pid || !Number.isInteger(pid) || pid <= 0) return '';
 	const [commRaw, exeTarget] = await Promise.all([
-		readFileTextAsync(`/proc/${pid}/comm`),
+		readTextSafe(`/proc/${pid}/comm`),
 		readSymlinkTargetAsync(`/proc/${pid}/exe`)
 	]);
 	const comm = (commRaw ?? '').trim();
@@ -426,95 +410,63 @@ async function resolveCallerAttributionAsync(pid: number | null): Promise<string
 }
 
 function findPolkitHelperBinary(): string | null {
-	const GLib = getGI('GLib', '2.0');
-	if (!GLib?.file_test) return null;
 	const candidates = [
 		'/usr/lib/polkit-1/polkit-agent-helper-1',
 		'/usr/libexec/polkit-agent-helper-1',
+		'/usr/libexec/polkit-1/polkit-agent-helper-1',
+		'/usr/lib64/polkit-1/polkit-agent-helper-1',
 		'/usr/lib/x86_64-linux-gnu/polkit-1/polkit-agent-helper-1',
 		'/usr/lib/aarch64-linux-gnu/polkit-1/polkit-agent-helper-1'
 	];
 	for (const p of candidates) {
-		if (GLib.file_test(p, GLib.FileTest.IS_EXECUTABLE)) return p;
+		if (isExecutableSync(p)) return p;
 	}
-	return null;
+	return which('polkit-agent-helper-1');
 }
 
-function writeHelperLineAsync(stdin: any, line: string): Promise<boolean> {
-	const GLib = getGI('GLib', '2.0');
-	if (!stdin || !GLib?.Bytes) return Promise.resolve(false);
+function writeHelperLineAsync(session: ActiveHelperSession, line: string): Promise<boolean> {
 	const encoded = new TextEncoder().encode(`${line}\n`);
-	return new Promise<boolean>((resolve) => {
-		let offset = 0;
-		const finish = (ok: boolean) => {
-			encoded.fill(0);
-			resolve(ok);
-		};
-		const step = () => {
-			const slice = offset === 0 ? encoded : encoded.subarray(offset);
-			const gbytes = GLib.Bytes.new ? GLib.Bytes.new(slice) : new GLib.Bytes(slice);
+	const run = session.writeChain
+		.catch(() => true)
+		.then(async () => {
 			try {
-				if (typeof stdin.write_bytes_async === 'function') {
-					stdin.write_bytes_async(
-						gbytes,
-						GLib.PRIORITY_DEFAULT ?? 0,
-						null,
-						(stream: any, res: any) => {
-							try {
-								const written = Number(stream.write_bytes_finish(res));
-								if (!Number.isFinite(written) || written <= 0) {
-									finish(false);
-									return;
-								}
-								offset += written;
-								if (offset >= encoded.byteLength) {
-									if (typeof stream.flush_async === 'function') {
-										stream.flush_async(
-											GLib.PRIORITY_DEFAULT ?? 0,
-											null,
-											(s: any, fres: any) => {
-												try {
-													s.flush_finish(fres);
-												} catch {
-													// ignore
-												}
-												finish(true);
-											}
-										);
-									} else {
-										finish(true);
-									}
-								} else {
-									step();
-								}
-							} catch {
-								finish(false);
-							}
-						}
-					);
-				} else if (typeof stdin.write_all_async === 'function') {
-					stdin.write_all_async(
-						slice,
-						GLib.PRIORITY_DEFAULT ?? 0,
-						null,
-						(stream: any, res: any) => {
-							try {
-								stream.write_all_finish(res);
-								finish(true);
-							} catch {
-								finish(false);
-							}
-						}
-					);
-				} else {
-					finish(false);
+				if (session.disposed || session.abortController.signal.aborted) {
+					return false;
 				}
+				await session.proc.writeStdin(encoded);
+				return true;
 			} catch {
-				finish(false);
+				return false;
+			} finally {
+				encoded.fill(0);
 			}
-		};
-		step();
-	});
+		});
+	session.writeChain = run;
+	return run;
+}
+
+function formatIdentityLabel(identity: PolkitIdentity | null): string | undefined {
+	if (!identity) return undefined;
+	if (identity.displayName && identity.displayName !== identity.username) {
+		return `${identity.displayName} (${identity.username})`;
+	}
+	return identity.username;
+}
+
+function formatPromptDetail(req: PolkitPrompt, expanded: boolean): string | undefined {
+	if (!expanded) {
+		return (
+			[req.commandDisplay, req.callerAttribution].filter(Boolean).join(' · ') ||
+			(req.actionId ? `Action: ${req.actionId}` : undefined)
+		);
+	}
+	const lines: string[] = [];
+	if (req.actionId) lines.push(`Action: ${req.actionId}`);
+	if (req.callerAttribution) lines.push(req.callerAttribution);
+	for (const entry of req.details) {
+		lines.push(`${entry.label}: ${entry.value}`);
+	}
+	return lines.join('\n') || undefined;
 }
 
 class PolkitAgentController {
@@ -522,6 +474,7 @@ class PolkitAgentController {
 	registered = $state(false);
 	prompt = $state<PolkitPrompt | null>(null);
 	selectedIdentityIdx = $state(0);
+	detailsExpanded = $state(false);
 	authenticating = $state(false);
 	echoMode = $state<'off' | 'on'>('off');
 	pamPromptLabel = $state('Password');
@@ -537,9 +490,11 @@ class PolkitAgentController {
 	#exportedObj: ExportedDbusService | null = null;
 	#unwatchPolkit: (() => void) | null = null;
 	#activeInvocation: any = null;
+	#pendingCookie = '';
 	#registeredSessionId = '';
 	#started = false;
 	#polkitPresent = false;
+	#registerInFlight = false;
 	#retrySessionTimer: ReturnType<typeof setTimeout> | null = null;
 	#sessionRetryAttempt = 0;
 	#helper: ActiveHelperSession | null = null;
@@ -589,27 +544,39 @@ class PolkitAgentController {
 			res({ done: true, ok: false, error: 'Authentication cancelled' });
 		}
 		try {
-			h.stdin?.close?.(null);
+			h.abortController.abort();
 		} catch {
 			// ignore
 		}
-		try {
-			h.proc?.force_exit?.();
-		} catch {
-			// ignore
-		}
+		void h.proc.closeStdin().catch(() => {});
+		h.proc.kill('SIGKILL');
 	}
 
 	#clearPrompt(): void {
 		this.#disposeHelper();
 		this.prompt = null;
 		this.#activeInvocation = null;
+		this.#pendingCookie = '';
 		this.selectedIdentityIdx = 0;
+		this.detailsExpanded = false;
 		this.authenticating = false;
 		this.echoMode = 'off';
 		this.pamPromptLabel = 'Password';
 		this.infoMessage = '';
 		this.errorMessage = '';
+	}
+
+	#completeInvocationSuccess(): void {
+		const inv = this.#activeInvocation;
+		this.#announce('Authentication succeeded', 'medium');
+		this.#clearPrompt();
+		if (inv) {
+			try {
+				inv.return_value(null);
+			} catch {
+				// ignore
+			}
+		}
 	}
 
 	#cancelActive(reason = 'Authentication cancelled by user'): void {
@@ -622,6 +589,11 @@ class PolkitAgentController {
 				// ignore
 			}
 		}
+	}
+
+	toggleDetails(): void {
+		if (!this.prompt) return;
+		this.detailsExpanded = !this.detailsExpanded;
 	}
 
 	selectIdentity(idx: number): void {
@@ -664,12 +636,6 @@ class PolkitAgentController {
 		initialResponse: string
 	): Promise<{ done: boolean; ok: boolean; error: string }> {
 		return new Promise((resolve) => {
-			const Gio = getGI('Gio', '2.0');
-			const GLib = getGI('GLib', '2.0');
-			if (!Gio?.Subprocess || !GLib?.Bytes) {
-				resolve({ done: true, ok: false, error: 'Gio.Subprocess unavailable' });
-				return;
-			}
 			const helperPath = findPolkitHelperBinary();
 			if (!helperPath) {
 				resolve({ done: true, ok: false, error: 'polkit-agent-helper-1 not found' });
@@ -677,23 +643,17 @@ class PolkitAgentController {
 			}
 
 			try {
-				const proc = new Gio.Subprocess({
-					argv: [helperPath, username],
-					flags:
-						Gio.SubprocessFlags.STDIN_PIPE |
-						Gio.SubprocessFlags.STDOUT_PIPE |
-						Gio.SubprocessFlags.STDERR_MERGE
+				const abortController = new AbortController();
+				const proc = spawn([helperPath, username], {
+					stdout: 'pipe',
+					stderr: 'pipe',
+					signal: abortController.signal
 				});
-				proc.init(null);
-
-				const stdin = proc.get_stdin_pipe();
-				const stdout = new Gio.DataInputStream({ base_stream: proc.get_stdout_pipe() });
-				const decoder = new TextDecoder('utf-8');
 
 				const session: ActiveHelperSession = {
 					proc,
-					stdin,
-					stdout,
+					abortController,
+					writeChain: Promise.resolve(true),
 					timer: null,
 					waitingForInput: false,
 					disposed: false,
@@ -711,85 +671,107 @@ class PolkitAgentController {
 
 				const finishSession = (ok: boolean, fallbackErr: string) => {
 					if (session.disposed) return;
+					const cb = session.resolvePendingSubmit;
+					session.resolvePendingSubmit = null;
 					const errMsg = ok ? '' : session.lastPamError || fallbackErr;
 					this.#disposeHelper();
-					settleOnce({ done: true, ok, error: errMsg });
+					if (cb) {
+						cb({ done: true, ok, error: errMsg });
+					} else if (this.prompt && this.prompt.cookie === cookie) {
+						// Helper finished asynchronously between multi-step PAM submits
+						this.authenticating = false;
+						if (ok) {
+							this.#completeInvocationSuccess();
+						} else {
+							this.echoMode = 'off';
+							this.pamPromptLabel = 'Password';
+							this.errorMessage = errMsg;
+							this.#announce(errMsg, 'high');
+						}
+					}
 				};
 
 				// First line to polkit-agent-helper-1 is always the cookie
-				void writeHelperLineAsync(stdin, cookie).then((okCookie) => {
+				void writeHelperLineAsync(session, cookie).then((okCookie) => {
 					if (!okCookie && !session.disposed) {
 						finishSession(false, 'Helper connection closed');
 					}
 				});
 				let firstResponseConsumed = false;
 
-				const readNext = () => {
+				const handleLine = (rawLine: string) => {
 					if (session.disposed) return;
-					stdout.read_line_async(GLib.PRIORITY_DEFAULT ?? 0, null, (_s: any, res: any) => {
-						if (session.disposed) return;
-						try {
-							const [lineBytes] = stdout.read_line_finish(res);
-							if (!lineBytes) {
-								finishSession(false, 'Authentication failed');
-								return;
-							}
-							const line = decoder.decode(lineBytes).trim();
+					const line = rawLine.trim();
+					if (!line) return;
 
-							if (line.startsWith('PAM_PROMPT_ECHO_OFF') || line.startsWith('PAM_PROMPT_ECHO_ON')) {
-								const isEchoOn = line.startsWith('PAM_PROMPT_ECHO_ON');
-								const promptLabel =
-									line.replace(/^PAM_PROMPT_ECHO_(?:OFF|ON)\s*/, '').replace(/:$/, '').trim() ||
-									(isEchoOn ? 'Verification code' : 'Password');
+					if (line.startsWith('PAM_PROMPT_ECHO_OFF') || line.startsWith('PAM_PROMPT_ECHO_ON')) {
+						const isEchoOn = line.startsWith('PAM_PROMPT_ECHO_ON');
+						const promptLabel =
+							line.replace(/^PAM_PROMPT_ECHO_(?:OFF|ON)\s*/, '').replace(/:$/, '').trim() ||
+							(isEchoOn ? 'Verification code' : 'Password');
 
-								if (!firstResponseConsumed) {
-									firstResponseConsumed = true;
-									this.#armHelperTimeout(session);
-									void writeHelperLineAsync(stdin, initialResponse).then((okWrite) => {
-										if (!okWrite && !session.disposed) {
-											finishSession(false, 'Helper connection closed');
-										}
-									});
-								} else {
-									// Multi-step PAM challenge (e.g., 2FA OTP / second factor)!
-									session.waitingForInput = true;
-									this.authenticating = false;
-									this.echoMode = isEchoOn ? 'on' : 'off';
-									this.pamPromptLabel = promptLabel;
-									this.#armHelperTimeout(session);
-									this.#announce(promptLabel, 'high');
-									settleOnce({ done: false, ok: false, error: '' });
+						if (!firstResponseConsumed) {
+							firstResponseConsumed = true;
+							this.#armHelperTimeout(session);
+							void writeHelperLineAsync(session, initialResponse).then((okWrite) => {
+								if (!okWrite && !session.disposed) {
+									finishSession(false, 'Helper connection closed');
 								}
-							} else if (line.startsWith('PAM_ERROR_MSG')) {
-								const msg = line.slice('PAM_ERROR_MSG'.length).trim();
-								if (msg) {
-									session.lastPamError = msg;
-									this.errorMessage = msg;
-									this.#announce(msg, 'high');
-								}
-							} else if (line.startsWith('PAM_TEXT_INFO')) {
-								const msg = line.slice('PAM_TEXT_INFO'.length).trim();
-								if (msg) {
-									this.infoMessage = msg;
-									this.#announce(msg, 'medium');
-								}
-							} else if (line === 'SUCCESS') {
-								finishSession(true, '');
-								return;
-							} else if (line === 'FAILURE') {
-								finishSession(false, 'Incorrect password');
-								return;
-							}
-
-							readNext();
-						} catch {
-							finishSession(false, 'Authentication helper error');
+							});
+						} else {
+							// Multi-step PAM challenge (e.g., 2FA OTP / second factor)!
+							session.waitingForInput = true;
+							this.authenticating = false;
+							this.echoMode = isEchoOn ? 'on' : 'off';
+							this.pamPromptLabel = promptLabel;
+							this.#armHelperTimeout(session);
+							this.#announce(promptLabel, 'high');
+							settleOnce({ done: false, ok: false, error: '' });
 						}
-					});
+					} else if (line.startsWith('PAM_ERROR_MSG')) {
+						const msg = line.slice('PAM_ERROR_MSG'.length).trim();
+						if (msg) {
+							session.lastPamError = msg;
+							this.errorMessage = msg;
+							this.#announce(msg, 'high');
+						}
+					} else if (line.startsWith('PAM_TEXT_INFO')) {
+						const msg = line.slice('PAM_TEXT_INFO'.length).trim();
+						if (msg) {
+							this.infoMessage = msg;
+							this.#announce(msg, 'medium');
+						}
+					} else if (line === 'SUCCESS') {
+						finishSession(true, '');
+					} else if (line === 'FAILURE') {
+						finishSession(false, 'Incorrect password');
+					}
 				};
 
-				readNext();
+				const drainStream = async (lines: AsyncIterable<string>) => {
+					try {
+						for await (const rawLine of lines) {
+							if (session.disposed) break;
+							handleLine(rawLine);
+						}
+					} catch {
+						// ignore stream close
+					}
+				};
+
+				void Promise.allSettled([
+					drainStream(proc.stdoutLines),
+					drainStream(proc.stderrLines),
+					proc.exited
+				]).then(() => {
+					if (!session.disposed) {
+						finishSession(false, 'Authentication failed');
+					}
+				});
 			} catch {
+				if (this.#helper) {
+					this.#helper.resolvePendingSubmit = null;
+				}
 				this.#disposeHelper();
 				resolve({ done: true, ok: false, error: 'Failed to launch polkit-agent-helper-1' });
 			}
@@ -824,18 +806,22 @@ class PolkitAgentController {
 		}
 
 		const currentCookie = this.prompt.cookie;
+		const continuingHelper = Boolean(this.#helper && !this.#helper.disposed && this.#helper.waitingForInput);
 		this.authenticating = true;
 		this.errorMessage = '';
+		if (!continuingHelper) {
+			this.infoMessage = '';
+		}
 
 		let outcome: { done: boolean; ok: boolean; error: string };
-		if (this.#helper && !this.#helper.disposed && this.#helper.waitingForInput) {
+		if (continuingHelper && this.#helper) {
 			// Continue live multi-step PAM conversation
 			const active = this.#helper;
 			active.waitingForInput = false;
 			this.#armHelperTimeout(active);
 			outcome = await new Promise((resolve) => {
 				active.resolvePendingSubmit = resolve;
-				void writeHelperLineAsync(active.stdin, response).then((okWrite) => {
+				void writeHelperLineAsync(active, response).then((okWrite) => {
 					if (!okWrite && !active.disposed) {
 						active.resolvePendingSubmit = null;
 						this.#disposeHelper();
@@ -860,16 +846,7 @@ class PolkitAgentController {
 		}
 
 		if (outcome.ok) {
-			const inv = this.#activeInvocation;
-			this.#announce('Authentication succeeded', 'medium');
-			this.#clearPrompt();
-			if (inv) {
-				try {
-					inv.return_value(null);
-				} catch {
-					// ignore
-				}
-			}
+			this.#completeInvocationSuccess();
 			return { done: true, ok: true };
 		}
 
@@ -884,8 +861,7 @@ class PolkitAgentController {
 		const fromContract = this.getSession()?.sessionId?.trim();
 		if (fromContract) return fromContract;
 
-		const GLib = getGI('GLib', '2.0');
-		const fromEnv = String(GLib?.getenv?.('XDG_SESSION_ID') ?? '').trim();
+		const fromEnv = String(env.get('XDG_SESSION_ID') ?? '').trim();
 		if (fromEnv) return fromEnv;
 
 		// Async logind lookup: GetSessionByPID(0) -> Session.Id
@@ -938,50 +914,74 @@ class PolkitAgentController {
 		return null;
 	}
 
+	#scheduleRegistrationRetry(): void {
+		if (!this.#started || !this.#polkitPresent) return;
+		if (this.#sessionRetryAttempt >= 6) return;
+		const delayMs = Math.min(4000, 400 * Math.pow(2, this.#sessionRetryAttempt));
+		this.#sessionRetryAttempt += 1;
+		if (this.#retrySessionTimer !== null) clearTimeout(this.#retrySessionTimer);
+		this.#retrySessionTimer = setTimeout(() => {
+			this.#retrySessionTimer = null;
+			void this.#registerWithAuthority();
+		}, delayMs);
+	}
+
 	async #registerWithAuthority(): Promise<void> {
-		if (!this.#started || !this.#polkitPresent) return;
-
-		const sid = await this.#resolveSessionIdAsync();
-		if (!this.#started || !this.#polkitPresent) return;
-
-		if (!sid) {
-			// Boot race guard: retry with bounded exponential backoff up to ~15s
-			if (this.#sessionRetryAttempt < 6) {
-				const delayMs = Math.min(4000, 400 * Math.pow(2, this.#sessionRetryAttempt));
-				this.#sessionRetryAttempt += 1;
-				if (this.#retrySessionTimer !== null) clearTimeout(this.#retrySessionTimer);
-				this.#retrySessionTimer = setTimeout(() => {
-					this.#retrySessionTimer = null;
-					void this.#registerWithAuthority();
-				}, delayMs);
-			}
-			return;
-		}
-
-		this.#sessionRetryAttempt = 0;
-		const GLib = getGI('GLib', '2.0');
-		const locale = String(GLib?.getenv?.('LANG') || 'en_US.UTF-8');
+		if (!this.#started || !this.#polkitPresent || this.#registerInFlight) return;
+		this.#registerInFlight = true;
 
 		try {
-			await callDbusMethod({
-				bus: 'system',
-				name: POLKIT_BUS_NAME,
-				path: POLKIT_AUTH_PATH,
-				iface: POLKIT_AUTH_IFACE,
-				method: 'RegisterAuthenticationAgent',
-				signature: '((sa{sv})ss)',
-				args: [
-					['unix-session', { 'session-id': packVariant('s', sid) }],
-					locale,
-					AGENT_OBJECT_PATH
-				],
-				timeoutMs: 4000
-			});
-			if (!this.#started) return;
-			this.#registeredSessionId = sid;
-			this.registered = true;
-		} catch {
-			this.registered = false;
+			const sid = await this.#resolveSessionIdAsync();
+			if (!this.#started || !this.#polkitPresent) return;
+
+			if (!sid) {
+				// Boot race guard: retry with bounded exponential backoff up to ~15s
+				this.#scheduleRegistrationRetry();
+				return;
+			}
+
+			const locale = String(env.get('LANG') || 'en_US.UTF-8');
+
+			try {
+				await callDbusMethod({
+					bus: 'system',
+					name: POLKIT_BUS_NAME,
+					path: POLKIT_AUTH_PATH,
+					iface: POLKIT_AUTH_IFACE,
+					method: 'RegisterAuthenticationAgent',
+					signature: '((sa{sv})ss)',
+					args: [
+						['unix-session', { 'session-id': packVariant('s', sid) }],
+						locale,
+						AGENT_OBJECT_PATH
+					],
+					timeoutMs: 4000
+				});
+				if (!this.#started) {
+					void callDbusMethod({
+						bus: 'system',
+						name: POLKIT_BUS_NAME,
+						path: POLKIT_AUTH_PATH,
+						iface: POLKIT_AUTH_IFACE,
+						method: 'UnregisterAuthenticationAgent',
+						signature: '((sa{sv})s)',
+						args: [
+							['unix-session', { 'session-id': packVariant('s', sid) }],
+							AGENT_OBJECT_PATH
+						],
+						timeoutMs: 1200
+					}).catch(() => {});
+					return;
+				}
+				this.#sessionRetryAttempt = 0;
+				this.#registeredSessionId = sid;
+				this.registered = true;
+			} catch {
+				this.registered = false;
+				this.#scheduleRegistrationRetry();
+			}
+		} finally {
+			this.#registerInFlight = false;
 		}
 	}
 
@@ -990,11 +990,121 @@ class PolkitAgentController {
 		this.#started = true;
 		this.ctx = ctx;
 
+		const emitPrompt = ctx.register?.('prompt', {
+			source: 'polkit',
+			label: 'Authentication Prompt',
+			retain: true,
+			singleton: true,
+			sensitive: true
+		});
+
+		let activeHandle: EventHandle | null = null;
+		let activeCookie = '';
+		const stopPromptBridge = $effect.root(() => {
+			$effect(() => {
+				const req = this.visiblePrompt;
+				const identity = this.activeIdentity;
+				const showDetails = this.detailsExpanded;
+				const busy = this.authenticating;
+				const err = this.errorMessage;
+				const info = this.infoMessage;
+				const echo = this.echoMode;
+				const promptLabel = this.pamPromptLabel;
+
+				if (!req) {
+					if (activeHandle && !activeHandle.disposed) {
+						const h = activeHandle;
+						activeHandle = null;
+						activeCookie = '';
+						h.dispose('completed');
+					}
+					return;
+				}
+
+				const actions: Array<{ id: string; label: string; onActivate: () => void }> = [];
+				if (req.identities.length > 1) {
+					const nextIdx = (this.selectedIdentityIdx + 1) % req.identities.length;
+					const nextIdent = req.identities[nextIdx];
+					actions.push({
+						id: 'switch-identity',
+						label:
+							req.identities.length === 2
+								? `Use ${nextIdent.username}`
+								: `Switch user (${nextIdent.username}, ${nextIdx + 1}/${req.identities.length})`,
+						onActivate: () => this.selectIdentity(nextIdx)
+					});
+				}
+				if (req.details.length > 0 || req.actionId) {
+					actions.push({
+						id: 'toggle-details',
+						label: showDetails ? 'Hide details' : 'Details',
+						onActivate: () => this.toggleDetails()
+					});
+				}
+
+				const payload = {
+					id: req.cookie || 'polkit',
+					title: 'Authentication Required',
+					message: req.message,
+					detail: formatPromptDetail(req, showDetails),
+					icon: 'shield_lock',
+					identityLabel: formatIdentityLabel(identity),
+					status: err || info || undefined,
+					statusTone: (err ? 'error' : 'info') as 'error' | 'info',
+					busy,
+					input: {
+						kind: (echo === 'on' ? 'text' : 'password') as 'text' | 'password',
+						label: promptLabel || 'Password',
+						placeholder: promptLabel || 'Password'
+					},
+					...(actions.length > 0 ? { actions } : {}),
+					submitLabel: 'Authenticate',
+					cancelLabel: 'Cancel',
+					onSubmit: (val: string) => {
+						void this.submit(val);
+					},
+					onCancel: () => {
+						this.cancel();
+					}
+				};
+
+				if (activeHandle && !activeHandle.disposed && activeCookie === req.cookie) {
+					activeHandle.emit(payload);
+				} else if (emitPrompt) {
+					activeCookie = req.cookie;
+					const h = emitPrompt(payload);
+					activeHandle = h;
+					h.onDispose((reason) => {
+						if (activeHandle === h) {
+							activeHandle = null;
+							activeCookie = '';
+							if (reason === 'dismissed' && this.visiblePrompt?.cookie === req.cookie) {
+								this.cancel();
+							}
+						}
+					});
+					untrack(() => {
+						const im = this.getInputMode();
+						if (im?.tabletMode && im?.oskAvailable && !im.oskVisible) {
+							void Promise.resolve(im.showOsk?.()).catch(() => {});
+						}
+					});
+				}
+			});
+		});
+
 		const unsubLock = ctx.on('lock:engaged', () => {
 			this.lockOverlayEngaged = true;
 		});
 		const unsubUnlock = ctx.on('lock:released', () => {
 			this.lockOverlayEngaged = false;
+		});
+		ctx.scope.add(() => {
+			stopPromptBridge();
+			if (activeHandle && !activeHandle.disposed) {
+				activeHandle.dispose('module-stopped');
+			}
+			activeHandle = null;
 		});
 
 		const self = this;
@@ -1012,8 +1122,13 @@ class PolkitAgentController {
 			) {
 				if (self.#activeInvocation) {
 					self.#cancelActive('Superseded by newer authentication request');
+				} else if (self.prompt) {
+					self.#clearPrompt();
 				}
+				const cookieStr = String(cookie || '');
 				self.#activeInvocation = invocation;
+				self.#pendingCookie = cookieStr;
+				self.detailsExpanded = false;
 				self.errorMessage = '';
 				self.infoMessage = '';
 				self.authenticating = false;
@@ -1022,34 +1137,40 @@ class PolkitAgentController {
 				self.selectedIdentityIdx = 0;
 
 				const parsedDetails = parsePolkitDetails(details);
-				const cookieStr = String(cookie || '');
 
 				void Promise.all([
 					resolveIdentities(identities),
 					resolveCallerAttributionAsync(parsedDetails.callerPid)
-				]).then(([resolvedIds, callerAttribution]) => {
-					if (self.#activeInvocation !== invocation) return;
-					self.prompt = {
-						actionId: String(actionId || ''),
-						message: String(message || 'Authentication is required to perform this action.'),
-						iconName: String(iconName || 'dialog-password'),
-						cookie: cookieStr,
-						identities: resolvedIds,
-						commandDisplay: parsedDetails.commandDisplay,
-						callerAttribution,
-						details: parsedDetails.details,
-						isDemo: false
-					};
-					if (!self.isDeferredByLock) {
-						self.#announce(
-							`Authentication required. ${self.prompt.message}`,
-							'high'
-						);
-					}
-				});
+				])
+					.then(([resolvedIds, callerAttribution]) => {
+						if (self.#activeInvocation !== invocation) return;
+						self.prompt = {
+							actionId: String(actionId || ''),
+							message: String(message || 'Authentication is required to perform this action.'),
+							iconName: String(iconName || 'dialog-password'),
+							cookie: cookieStr,
+							identities: resolvedIds,
+							commandDisplay: parsedDetails.commandDisplay,
+							callerAttribution,
+							details: parsedDetails.details,
+							isDemo: false
+						};
+						if (!self.isDeferredByLock) {
+							self.#announce(
+								`Authentication required. ${self.prompt.message}`,
+								'high'
+							);
+						}
+					})
+					.catch(() => {
+						if (self.#activeInvocation === invocation) {
+							self.#cancelActive('Failed to prepare authentication prompt');
+						}
+					});
 			},
 			CancelAuthentication(cookie: string) {
-				if (self.prompt && self.prompt.cookie === String(cookie)) {
+				const activeCookie = self.prompt?.cookie ?? self.#pendingCookie;
+				if ((self.prompt || self.#activeInvocation) && activeCookie === String(cookie)) {
 					self.#cancelActive('Authentication cancelled');
 				}
 			}
@@ -1075,11 +1196,22 @@ class PolkitAgentController {
 					onVanished: () => {
 						this.#polkitPresent = false;
 						this.registered = false;
+						this.#registeredSessionId = '';
+						if (this.#retrySessionTimer !== null) {
+							clearTimeout(this.#retrySessionTimer);
+							this.#retrySessionTimer = null;
+						}
 					}
 				},
 				'system'
 			);
 		} catch {
+			try {
+				this.#exportedObj?.unexport?.();
+			} catch {
+				// ignore
+			}
+			this.#exportedObj = null;
 			this.registered = false;
 		}
 
@@ -1098,6 +1230,8 @@ class PolkitAgentController {
 			clearTimeout(this.#retrySessionTimer);
 			this.#retrySessionTimer = null;
 		}
+		this.#sessionRetryAttempt = 0;
+		this.#registerInFlight = false;
 		if (this.#unwatchPolkit) {
 			this.#unwatchPolkit();
 			this.#unwatchPolkit = null;
@@ -1130,15 +1264,20 @@ class PolkitAgentController {
 		this.#registeredSessionId = '';
 		this.#polkitPresent = false;
 		this.registered = false;
+		this.lockOverlayEngaged = false;
 		this.ctx = null;
 	}
 
 	openDemo(): void {
-		const GLib = getGI('GLib', '2.0');
-		const me = String(GLib?.get_user_name?.() ?? 'user');
-		const real = String(GLib?.get_real_name?.() || me);
-		this.#disposeHelper();
+		const me = String(env.user || 'user');
+		const real = passwdCache?.byName.get(me)?.displayName || me;
+		if (this.#activeInvocation) {
+			this.#cancelActive('Superseded by demo prompt');
+		} else {
+			this.#disposeHelper();
+		}
 		this.selectedIdentityIdx = 0;
+		this.detailsExpanded = false;
 		this.echoMode = 'off';
 		this.pamPromptLabel = 'Password';
 		this.infoMessage = '';
@@ -1162,7 +1301,9 @@ class PolkitAgentController {
 			],
 			isDemo: true
 		};
-		this.#announce('Polkit demo authentication dialog opened', 'medium');
+		if (!this.isDeferredByLock) {
+			this.#announce('Polkit demo authentication dialog opened', 'medium');
+		}
 	}
 }
 

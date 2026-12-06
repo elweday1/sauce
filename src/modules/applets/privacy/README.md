@@ -20,7 +20,7 @@ sauce module disable privacy
 
 ## Dependencies
 
-- **Optional capabilities:** `audio`, `compositor`
+- **Optional capabilities:** `audio`, `compositor`, `location`
 
 ## IPC
 
@@ -38,6 +38,7 @@ Mounts its interactive panel under Settings → `security-privacy/privacy`.
 
 - `PrivacyPanel.svelte`
 - `PrivacyPill.svelte`
+- `deps.types.ts`
 - `index.ts`
 - `manifest.json`
 - `style.css`

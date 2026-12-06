@@ -13,8 +13,7 @@
 	font-weight: 600;
 }
 
-.prayer-countdown,
-.shell-big-countdown {
+.prayer-countdown {
 	font-size: calc(var(--shell-font-size) * 2);
 	font-weight: 700;
 	color: var(--shell-fg);

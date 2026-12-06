@@ -8,7 +8,7 @@
  */
 
 import type { HardwareSensor, PowerProfileId } from './deps.types.ts';
-import type { ModuleBehavior, ModuleContext } from '#host';
+import { defineSettings, type ModuleBehavior, type ModuleContext } from '#host';
 
 export interface HardwarePillConfig {
 	/** Optional preferred sensor ID from `hardware.telemetry` to feature on the bar pill. */
@@ -40,7 +40,23 @@ export function selectPrimaryHardwareSensor(
 }
 
 export function formatHardwareSensorReading(sensor: HardwareSensor): string {
+	if (sensor.value === undefined || sensor.value === null) return '';
 	return `${sensor.value}${sensor.unit ?? ''}`.trim();
+}
+
+export function resolveHardwareCapThresholds(availableThresholds?: readonly number[]): {
+	thresholds: number[];
+	defaultCap: number;
+} {
+	const thresholds = Array.from(
+		new Set(
+			(availableThresholds ?? []).filter(
+				(t) => typeof t === 'number' && Number.isFinite(t) && t > 0 && t < 100
+			)
+		)
+	).sort((a, b) => a - b);
+	const defaultCap = thresholds.includes(80) ? 80 : (thresholds[0] ?? 80);
+	return { thresholds, defaultCap };
 }
 
 export function formatHardwareProfileLabel(id: PowerProfileId): string {
@@ -75,6 +91,34 @@ export const hardwareModule: ModuleBehavior<HardwarePillConfig> = {
 	surfaces: {
 		pill: () => import('./HardwarePill.svelte').then((m) => m.default)
 	},
+	settings: defineSettings({
+		moduleId: 'applets/hardware',
+		page: 'hardware/power',
+		panes: [
+			{
+				id: 'hardware-power-profiles',
+				page: 'hardware/power',
+				title: 'Power Profile & Battery Care',
+				order: 5,
+				seamless: true,
+				searchEntries: [
+					{
+						id: 'power-profile-mode',
+						title: 'Power Profile (Power Saver, Balanced, Performance)',
+						description: 'Switch system performance and energy profile',
+						keywords: ['power', 'profile', 'performance', 'balanced', 'saver', 'eco', 'battery']
+					},
+					{
+						id: 'battery-charge-limit',
+						title: 'Battery Charge Limit',
+						description: 'Cap maximum battery charge percentage to preserve battery health',
+						keywords: ['battery', 'charge', 'limit', 'threshold', '80%', 'conservation', 'health']
+					}
+				],
+				load: () => import('./HardwarePowerPane.svelte').then((m) => m.default)
+			}
+		]
+	}),
 	start(ctx) {
 		activeCtx = ctx;
 		ctx.scope.add(() => {

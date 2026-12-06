@@ -10,21 +10,32 @@
 	 *   `can-target={false}` `.dock-icon-visual`, eliminating hover enter/leave oscillation jitter.
 	 */
 	import { untrack } from 'svelte';
+	import { paths } from '#sys/desktop';
+	import { listDir, mkdir, watch } from '#sys/fs';
+	import { exec } from '#sys/process';
 	import {
-		animatePopover,
 		announce,
 		collectFocusableChildren,
+		rovingTabIndex
+	} from '#ui/a11y';
+	import {
 		createSortableList,
-		getGI,
-		isReducedMotion,
-		MonitorQuery,
 		nativeDropTarget,
-		rovingTabIndex,
-		scaleDuration,
+		swipe,
+		type SortableListController
+	} from '#ui/gestures';
+	import {
+		animatePopover,
+		isReducedMotion,
+		onFrame,
+		scaleDuration
+	} from '#ui/motion';
+	import {
+		MonitorQuery,
 		setup,
-		SignalScope
-	} from '#gtk';
-	import type { SortableListController } from '#gtk/dnd';
+		SignalScope,
+		type UiAttachment
+	} from '#ui/surface';
 	import type { ModuleContext } from '#host';
 	import {
 		applyA11yToWindow,
@@ -32,6 +43,7 @@
 		contextMenuTrigger,
 		LiveThumbFrame,
 		MatIcon,
+		openUriInAppScope,
 		type ContextMenuApi,
 		type ContextMenuItem
 	} from '#ui';
@@ -49,7 +61,7 @@
 	}
 
 	let {
-		ctx: _ctx = null
+		ctx = null
 	}: {
 		ctx?: ModuleContext<Record<string, unknown>> | null;
 	} = $props();
@@ -120,10 +132,15 @@
 	const animTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
 	// Per-monitor surface widgets, magnetic wave controllers & pinned sortable controllers
+	const windowWidgets = new Map<string, any>();
 	const surfaceWidgets = new Map<string, any>();
 	const magneticWaves = new Map<string, MagneticDockWave>();
 	const itemButtonWidgets = new Map<string, any>();
 	const pinDndControllers = new Map<string, { sig: string; ctrl: SortableListController<string> }>();
+	const hotspotDwellTimers = new Map<string, ReturnType<typeof setTimeout>>();
+	const hotspotGraceTimers = new Map<string, ReturnType<typeof setTimeout>>();
+	const dockLeaveTimers = new Map<string, ReturnType<typeof setTimeout>>();
+	const lastScrollMsByEntry = new Map<string, number>();
 
 	// Latest reactive entry + visual index lookup so memoized `{@attach}` handlers never churn
 	const latestEntryByKey = new Map<string, DockAppEntry>();
@@ -142,21 +159,31 @@
 			latestEntryByKey.set(running[j].key, running[j]);
 			latestIdxByKey.set(running[j].key, pinned.length + j);
 		}
+		// Close any open preview popover whose app exited or closed its last window
+		untrack(() => {
+			for (const [monKey, prevKey] of Object.entries(previewKeyByMonitor)) {
+				if (!prevKey) continue;
+				const entry = latestEntryByKey.get(prevKey);
+				if (!entry || entry.runningCount === 0) {
+					closePreview(monKey);
+				}
+			}
+		});
 	});
 
 	// Memoized stable Svelte `{@attach}` callbacks so reactive window-focus / thumbnail updates
 	// NEVER tear down and re-mount controllers, hover timers, drop targets, or wave hooks!
-	const dockWindowAttachments = new Map<string, ReturnType<typeof setup>>();
+	const dockWindowAttachments = new Map<string, UiAttachment>();
 	const attachPreviewPopAnim = animatePopover({ openDurationMs: 165, closeDurationMs: 110 });
-	const dockPresenceAttachments = new Map<string, ReturnType<typeof setup>>();
-	const edgeHotspotAttachments = new Map<string, ReturnType<typeof setup>>();
-	const previewPopoverAttachments = new Map<string, ReturnType<typeof setup>>();
-	const rovingAttachments = new Map<string, ReturnType<typeof setup>>();
-	const magneticVisualAttachments = new Map<string, ReturnType<typeof setup>>();
-	const itemHoverAttachments = new Map<string, ReturnType<typeof setup>>();
-	const itemInteractionAttachments = new Map<string, ReturnType<typeof setup>>();
-	const itemDropAttachments = new Map<string, ReturnType<typeof setup>>();
-	const itemMenuAttachments = new Map<string, ReturnType<typeof setup>>();
+	const dockPresenceAttachments = new Map<string, UiAttachment>();
+	const edgeHotspotSwipeAttachments = new Map<string, UiAttachment>();
+	const previewPopoverAttachments = new Map<string, UiAttachment>();
+	const rovingAttachments = new Map<string, UiAttachment>();
+	const magneticVisualAttachments = new Map<string, UiAttachment>();
+	const itemButtonAttachments = new Map<string, UiAttachment>();
+	const itemDropAttachments = new Map<string, UiAttachment>();
+	const itemMenuAttachments = new Map<string, UiAttachment>();
+	const trashMenuAttachments = new Map<string, UiAttachment>();
 
 	function getMagneticWave(monKey: string): MagneticDockWave {
 		let wave = magneticWaves.get(monKey);
@@ -364,7 +391,25 @@
 						clearTimeout(t);
 						unmountTimers.delete(k);
 					}
+					cancelHotspotDwell(k);
+					cancelHotspotGrace(k);
+					cancelDockLeave(k);
+					cancelPreviewTimers(k);
 					desiredByMonitor.delete(k);
+					pointerInsideDock.delete(k);
+					trashMenus.delete(k);
+					const nextMounted = { ...mountedByMonitor };
+					delete nextMounted[k];
+					mountedByMonitor = nextMounted;
+					const nextReveal = { ...revealOpenByMonitor };
+					delete nextReveal[k];
+					revealOpenByMonitor = nextReveal;
+					if (previewKeyByMonitor[k]) {
+						const nextPrev = { ...previewKeyByMonitor };
+						delete nextPrev[k];
+						previewKeyByMonitor = nextPrev;
+						thumbs?.stopStream?.();
+					}
 				}
 			}
 
@@ -444,12 +489,33 @@
 			for (const t of animTimers.values()) clearTimeout(t);
 			for (const t of previewShowTimers.values()) clearTimeout(t);
 			for (const t of previewHideTimers.values()) clearTimeout(t);
+			for (const t of hotspotDwellTimers.values()) clearTimeout(t);
+			for (const t of hotspotGraceTimers.values()) clearTimeout(t);
+			for (const t of dockLeaveTimers.values()) clearTimeout(t);
 			for (const entry of pinDndControllers.values()) entry.ctrl.cancel();
 			pinDndControllers.clear();
 			unmountTimers.clear();
 			animTimers.clear();
 			previewShowTimers.clear();
 			previewHideTimers.clear();
+			hotspotDwellTimers.clear();
+			hotspotGraceTimers.clear();
+			dockLeaveTimers.clear();
+			lastScrollMsByEntry.clear();
+			windowWidgets.clear();
+			itemMenus.clear();
+			trashMenus.clear();
+			dockWindowAttachments.clear();
+			dockPresenceAttachments.clear();
+			edgeHotspotSwipeAttachments.clear();
+			previewPopoverAttachments.clear();
+			rovingAttachments.clear();
+			magneticVisualAttachments.clear();
+			itemButtonAttachments.clear();
+			itemDropAttachments.clear();
+			itemMenuAttachments.clear();
+			trashMenuAttachments.clear();
+			thumbs?.stopStream?.();
 			dockStore.setShownState(false);
 		};
 	});
@@ -523,12 +589,18 @@
 		cancelPreviewTimers(monKey);
 		if (previewKeyByMonitor[monKey]) {
 			previewKeyByMonitor = { ...previewKeyByMonitor, [monKey]: null };
+			thumbs?.stopStream?.();
 		}
 		queueMicrotask(() => maybeClearStickyReveal(monKey));
 	}
 
 	function requestThumbsForEntry(entry: DockAppEntry): void {
 		if (!thumbs || entry.runningCount === 0) return;
+		const primaryAppId = entry.appId || entry.windows[0]?.appId || '';
+		if (primaryAppId && typeof thumbs.startStreamApp === 'function') {
+			thumbs.startStreamApp(primaryAppId);
+			return;
+		}
 		const seen = new Set<string>();
 		if (entry.appId) {
 			seen.add(entry.appId.toLowerCase());
@@ -578,10 +650,138 @@
 			setTimeout(() => {
 				previewShowTimers.delete(monKey);
 				if (menuOpenByMonitor[monKey] || draggingKeyByMonitor[monKey]) return;
-				previewKeyByMonitor = { ...previewKeyByMonitor, [monKey]: entry.key };
-				requestThumbsForEntry(entry);
+				const latest = latestEntryByKey.get(entry.key);
+				if (!latest || latest.runningCount === 0) return;
+				previewKeyByMonitor = { ...previewKeyByMonitor, [monKey]: latest.key };
+				requestThumbsForEntry(latest);
 			}, PREVIEW_SHOW_DELAY_MS)
 		);
+	}
+
+	/* === Native XDG Trash Watcher (0% idle CPU via #sys/fs watch) === */
+	let trashCount = $state(0);
+	const trashMenus = new Map<string, ContextMenuApi>();
+
+	function getTrashFilesDir(): string | null {
+		const dataDir = paths.data;
+		return dataDir ? `${dataDir}/Trash/files` : null;
+	}
+
+	async function recountTrash(): Promise<void> {
+		const dirPath = getTrashFilesDir();
+		if (!dirPath) {
+			trashCount = 0;
+			return;
+		}
+		try {
+			const entries = await listDir(dirPath);
+			trashCount = entries.length;
+		} catch {
+			trashCount = 0;
+		}
+	}
+
+	$effect(() => {
+		const dirPath = getTrashFilesDir();
+		if (!dirPath) {
+			trashCount = 0;
+			return;
+		}
+		let disposed = false;
+		let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+		let stopWatch: (() => void) | null = null;
+
+		const refresh = () => {
+			if (!disposed) void recountTrash();
+		};
+		refresh();
+
+		void (async () => {
+			try {
+				await mkdir(dirPath);
+				if (disposed) return;
+				refresh();
+				stopWatch = watch(dirPath, () => {
+					if (disposed) return;
+					if (debounceTimer !== null) clearTimeout(debounceTimer);
+					debounceTimer = setTimeout(() => {
+						debounceTimer = null;
+						refresh();
+					}, 150);
+				});
+			} catch {
+				// ignore watcher setup failures
+			}
+		})();
+
+		return () => {
+			disposed = true;
+			if (debounceTimer !== null) {
+				clearTimeout(debounceTimer);
+				debounceTimer = null;
+			}
+			try {
+				stopWatch?.();
+			} catch {
+				// ignore
+			}
+			stopWatch = null;
+		};
+	});
+
+	async function emptyTrash(): Promise<void> {
+		try {
+			const res = await exec(['gio', 'trash', '--empty']);
+			if (!res.ok) return;
+			void recountTrash();
+			ctx?.emit('toast', {
+				id: 'dock-trash',
+				kind: 'feedback',
+				level: 'success',
+				icon: 'delete',
+				title: 'Trash Emptied',
+				durationMs: 2200
+			});
+		} catch {
+			// ignore
+		}
+	}
+
+	const trashMenuItems = $derived<ContextMenuItem[]>([
+		{
+			id: 'open-trash',
+			label: 'Open Trash',
+			icon: 'folder_open',
+			action: () => void openUriInAppScope('trash:///')
+		},
+		{
+			id: 'empty-trash',
+			label: trashCount > 0 ? `Empty Trash (${trashCount})` : 'Empty Trash',
+			icon: 'delete_forever',
+			disabled: trashCount === 0,
+			action: () => void emptyTrash()
+		}
+	]);
+
+	function cancelHotspotDwell(monKey: string): void {
+		const t = hotspotDwellTimers.get(monKey);
+		if (!t) return;
+		clearTimeout(t);
+		hotspotDwellTimers.delete(monKey);
+	}
+
+	function cancelHotspotGrace(monKey: string): void {
+		const t = hotspotGraceTimers.get(monKey);
+		if (!t) return;
+		clearTimeout(t);
+		hotspotGraceTimers.delete(monKey);
+	}
+
+	function cancelDockLeave(monKey: string): void {
+		const t = dockLeaveTimers.get(monKey);
+		if (!t) return;
+		clearTimeout(t);
+		dockLeaveTimers.delete(monKey);
 	}
 
 	function schedulePreviewHide(monKey: string): void {
@@ -599,35 +799,25 @@
 				previewHideTimers.delete(monKey);
 				if (previewKeyByMonitor[monKey]) {
 					previewKeyByMonitor = { ...previewKeyByMonitor, [monKey]: null };
+					thumbs?.stopStream?.();
 				}
 				maybeClearStickyReveal(monKey);
 			}, PREVIEW_HIDE_DELAY_MS)
 		);
 	}
 
+	function cancelPreviewHide(monKey: string): void {
+		const hideT = previewHideTimers.get(monKey);
+		if (hideT) {
+			clearTimeout(hideT);
+			previewHideTimers.delete(monKey);
+		}
+	}
+
 	function attachPreviewPopover(monKey: string) {
 		const cached = previewPopoverAttachments.get(monKey);
 		if (cached) return cached;
 		const fn = setup((widget: any) => {
-			const Gtk = getGI('Gtk', '4.0');
-			const scope = new SignalScope();
-
-			if (Gtk?.EventControllerMotion && widget?.add_controller) {
-				const motion = new Gtk.EventControllerMotion();
-				scope.connect(motion, 'enter', () => {
-					const hideT = previewHideTimers.get(monKey);
-					if (hideT) {
-						clearTimeout(hideT);
-						previewHideTimers.delete(monKey);
-					}
-				});
-				scope.connect(motion, 'leave', () => {
-					schedulePreviewHide(monKey);
-				});
-				widget.add_controller(motion);
-				scope.add(() => widget.remove_controller?.(motion));
-			}
-
 			queueMicrotask(() => {
 				try {
 					widget.popup?.();
@@ -637,7 +827,6 @@
 			});
 
 			return () => {
-				scope.dispose();
 				try {
 					widget.popdown?.();
 				} catch {
@@ -673,6 +862,65 @@
 		return 'bottom left right';
 	}
 
+	function handleWindowPointerMove(monKey: string, x: number, y: number): void {
+		if (!draggingKeyByMonitor[monKey]) return;
+		const win = windowWidgets.get(monKey);
+		const surface = surfaceWidgets.get(monKey);
+		let outside = false;
+		if (win && surface && typeof surface.compute_bounds === 'function') {
+			try {
+				const res = surface.compute_bounds(win);
+				const ok = Array.isArray(res) ? Boolean(res[0]) : false;
+				const bounds = Array.isArray(res) ? res[1] : null;
+				if (ok && bounds) {
+					const bx = Number(bounds.origin?.x ?? bounds.get_x?.() ?? 0);
+					const by = Number(bounds.origin?.y ?? bounds.get_y?.() ?? 0);
+					const bw = Number(bounds.size?.width ?? bounds.get_width?.() ?? 0);
+					const pad = 42;
+					if (cfg.position === 'bottom') {
+						outside = y < by - pad;
+					} else if (cfg.position === 'left') {
+						outside = x > bx + bw + pad;
+					} else if (cfg.position === 'right') {
+						outside = x < bx - pad;
+					}
+				}
+			} catch {
+				// ignore
+			}
+		}
+		if (Boolean(dragOffByMonitor[monKey]) !== outside) {
+			dragOffByMonitor = { ...dragOffByMonitor, [monKey]: outside };
+		}
+	}
+
+	function handleWindowPointerLeave(monKey: string): void {
+		if (!draggingKeyByMonitor[monKey]) return;
+		if (!dragOffByMonitor[monKey]) {
+			dragOffByMonitor = { ...dragOffByMonitor, [monKey]: true };
+		}
+	}
+
+	function handleWindowKeyDown(
+		monKey: string,
+		e: { key?: string; preventDefault?: () => void }
+	): boolean {
+		if (e.key !== 'Escape') return false;
+		if (previewKeyByMonitor[monKey]) {
+			closePreview(monKey);
+			e.preventDefault?.();
+			return true;
+		}
+		if (focusedByMonitor[monKey] || dockStore.forceReveal) {
+			focusedByMonitor = { ...focusedByMonitor, [monKey]: false };
+			dockStore.clearForceReveal();
+			maybeClearStickyReveal(monKey);
+			e.preventDefault?.();
+			return true;
+		}
+		return false;
+	}
+
 	/**
 	 * Opens the `<revealer>` strictly AFTER the Wayland LayerShell window maps + 1 frame,
 	 * ensuring a silky 180Hz slide-in every time with zero snap or jitter.
@@ -681,20 +929,19 @@
 		const cached = dockWindowAttachments.get(monKey);
 		if (cached) return cached;
 		const fn = setup((win: any) => {
+			windowWidgets.set(monKey, win);
 			applyA11yToWindow(win);
-			const Gtk = getGI('Gtk', '4.0');
-			const GLib = getGI('GLib', '2.0');
 			const scope = new SignalScope();
-			let tickId: number | null = null;
+			let stopFrames: (() => void) | null = null;
 			let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
 			let started = false;
 
 			const clearHandles = () => {
-				if (tickId !== null) {
-					const id = tickId;
-					tickId = null;
+				if (stopFrames) {
+					const stop = stopFrames;
+					stopFrames = null;
 					try {
-						win.remove_tick_callback?.(id);
+						stop();
 					} catch {
 						// ignore
 					}
@@ -726,176 +973,162 @@
 					openIfDesired();
 					return;
 				}
-				if (typeof win.add_tick_callback === 'function') {
-					let frames = 0;
+				let frames = 0;
+				win.queue_draw?.();
+				stopFrames = onFrame(win, () => {
+					frames += 1;
+					if (frames >= 2) {
+						stopFrames = null;
+						openIfDesired();
+						return false;
+					}
 					win.queue_draw?.();
-					tickId = win.add_tick_callback(() => {
-						frames += 1;
-						if (frames >= 2) {
-							tickId = null;
-							openIfDesired();
-							return GLib?.SOURCE_REMOVE ?? false;
-						}
-						win.queue_draw?.();
-						return GLib?.SOURCE_CONTINUE ?? true;
-					});
-				}
+					return true;
+				});
 				fallbackTimer = setTimeout(openIfDesired, 55);
 			};
 
 			scope.connect(win, 'map', scheduleOpen);
 			if (win.get_mapped?.()) scheduleOpen();
 
-			// Detect dragging a pinned icon off the dock capsule to unpin cleanly
-			if (Gtk?.EventControllerMotion && win?.add_controller) {
-				const winMotion = new Gtk.EventControllerMotion();
-				scope.connect(winMotion, 'motion', (_m: any, x: number, y: number) => {
-					if (!draggingKeyByMonitor[monKey]) return;
-					const surface = surfaceWidgets.get(monKey);
-					let outside = false;
-					if (surface && typeof surface.compute_bounds === 'function') {
-						try {
-							const res = surface.compute_bounds(win);
-							const ok = Array.isArray(res) ? Boolean(res[0]) : false;
-							const bounds = Array.isArray(res) ? res[1] : null;
-							if (ok && bounds) {
-								const bx = Number(bounds.origin?.x ?? bounds.get_x?.() ?? 0);
-								const by = Number(bounds.origin?.y ?? bounds.get_y?.() ?? 0);
-								const bw = Number(bounds.size?.width ?? bounds.get_width?.() ?? 0);
-								const pad = 42;
-								if (cfg.position === 'bottom') {
-									outside = y < by - pad;
-								} else if (cfg.position === 'left') {
-									outside = x > bx + bw + pad;
-								} else if (cfg.position === 'right') {
-									outside = x < bx - pad;
-								}
-							}
-						} catch {
-							// ignore
-						}
-					}
-					if (Boolean(dragOffByMonitor[monKey]) !== outside) {
-						dragOffByMonitor = { ...dragOffByMonitor, [monKey]: outside };
-					}
-				});
-				scope.connect(winMotion, 'leave', () => {
-					if (!draggingKeyByMonitor[monKey]) return;
-					if (!dragOffByMonitor[monKey]) {
-						dragOffByMonitor = { ...dragOffByMonitor, [monKey]: true };
-					}
-				});
-				win.add_controller(winMotion);
-				scope.add(() => win.remove_controller?.(winMotion));
-			}
-
-			scope.add(clearHandles);
+			scope.add(() => {
+				clearHandles();
+				if (windowWidgets.get(monKey) === win) {
+					windowWidgets.delete(monKey);
+				}
+			});
 			return () => scope.dispose();
 		});
 		dockWindowAttachments.set(monKey, fn);
 		return fn;
 	}
 
-	// Edge dwell hysteresis trigger + touch swipe-in gesture (reveals dodge-windows / auto-hide dock on touchscreens)
-	function attachEdgeHotspot(monKey: string) {
-		const cached = edgeHotspotAttachments.get(monKey);
-		if (cached) return cached;
-		const fn = setup((widget: any) => {
-			const Gtk = getGI('Gtk', '4.0');
-			const GLib = getGI('GLib', '2.0');
-			if (!widget?.add_controller) return;
-
-			const scope = new SignalScope();
-			let dwellTimer: number | ReturnType<typeof setTimeout> | null = null;
-			let isGlib = false;
-
-			const cancelDwell = () => {
-				if (dwellTimer === null) return;
-				try {
-					if (isGlib) GLib?.source_remove?.(dwellTimer as number);
-					else clearTimeout(dwellTimer as ReturnType<typeof setTimeout>);
-				} catch {
-					// ignore
+	function revealFromEdge(monKey: string): void {
+		dockStore.clearSuppressed();
+		revealedByMonitor = { ...revealedByMonitor, [monKey]: true };
+		// If user glanced the edge and moved away before entering the dock, auto-hide after grace period
+		cancelHotspotGrace(monKey);
+		const graceMs = Math.max(950, cfg.leaveDelayMs + 500);
+		hotspotGraceTimers.set(
+			monKey,
+			setTimeout(() => {
+				hotspotGraceTimers.delete(monKey);
+				if (
+					cfg.visibility !== 'always' &&
+					!pointerInsideDock.get(monKey) &&
+					!menuOpenByMonitor[monKey] &&
+					!previewKeyByMonitor[monKey] &&
+					!focusedByMonitor[monKey] &&
+					!draggingKeyByMonitor[monKey]
+				) {
+					dockStore.clearForceReveal();
+					revealedByMonitor = { ...revealedByMonitor, [monKey]: false };
 				}
-				dwellTimer = null;
-				isGlib = false;
-			};
+			}, graceMs)
+		);
+	}
 
-			const revealFromEdge = () => {
-				dockStore.clearSuppressed();
-				revealedByMonitor = { ...revealedByMonitor, [monKey]: true };
-			};
+	function scheduleHotspotDwell(monKey: string): void {
+		if (hotspotDwellTimers.has(monKey)) return;
+		const delay = Math.max(0, cfg.dwellMs);
+		if (delay === 0) {
+			revealFromEdge(monKey);
+			return;
+		}
+		hotspotDwellTimers.set(
+			monKey,
+			setTimeout(() => {
+				hotspotDwellTimers.delete(monKey);
+				revealFromEdge(monKey);
+			}, delay)
+		);
+	}
 
-			if (Gtk?.EventControllerMotion) {
-				const ctrl = new Gtk.EventControllerMotion();
-				const scheduleDwell = () => {
-					if (dwellTimer !== null) return;
-					const delay = Math.max(0, cfg.dwellMs);
-					if (delay === 0) {
-						revealFromEdge();
-						return;
-					}
-					if (GLib?.timeout_add) {
-						isGlib = true;
-						dwellTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT ?? 0, delay, () => {
-							dwellTimer = null;
-							isGlib = false;
-							revealFromEdge();
-							return GLib.SOURCE_REMOVE ?? false;
-						});
-					} else {
-						isGlib = false;
-						dwellTimer = setTimeout(() => {
-							dwellTimer = null;
-							revealFromEdge();
-						}, delay);
-					}
-				};
-				scope.connect(ctrl, 'enter', scheduleDwell);
-				scope.connect(ctrl, 'motion', scheduleDwell);
-				scope.connect(ctrl, 'leave', () => cancelDwell());
-
-				widget.add_controller(ctrl);
-				scope.add(() => widget.remove_controller?.(ctrl));
+	function attachEdgeHotspotSwipe(monKey: string) {
+		const cached = edgeHotspotSwipeAttachments.get(monKey);
+		if (cached) return cached;
+		const fn = swipe({
+			touchOnly: true,
+			minVelocity: 60,
+			onSwipe: (ev) => {
+				const wanted =
+					cfg.position === 'left'
+						? 'right'
+						: cfg.position === 'right'
+							? 'left'
+							: 'up';
+				if (ev.direction === wanted) {
+					cancelHotspotDwell(monKey);
+					revealFromEdge(monKey);
+				}
 			}
-
-			// Touch swipe-up (or swipe-in from left/right edge) gesture for touchscreens
-			if (Gtk?.GestureDrag) {
-				const drag = new Gtk.GestureDrag();
-				drag.set_touch_only?.(true);
-				let swiped = false;
-				const checkSwipe = (dx: number, dy: number) => {
-					if (swiped) return;
-					const triggered =
-						cfg.position === 'left'
-							? dx >= 16 && dx >= Math.abs(dy)
-							: cfg.position === 'right'
-								? dx <= -16 && Math.abs(dx) >= Math.abs(dy)
-								: dy <= -16 && Math.abs(dy) >= Math.abs(dx);
-					if (triggered) {
-						swiped = true;
-						cancelDwell();
-						revealFromEdge();
-					}
-				};
-				scope.connect(drag, 'drag-begin', () => {
-					swiped = false;
-				});
-				scope.connect(drag, 'drag-update', (_g: any, dx: number, dy: number) => {
-					checkSwipe(dx, dy);
-				});
-				scope.connect(drag, 'drag-end', (_g: any, dx: number, dy: number) => {
-					checkSwipe(dx, dy);
-				});
-				widget.add_controller(drag);
-				scope.add(() => widget.remove_controller?.(drag));
-			}
-
-			scope.add(cancelDwell);
-			return () => scope.dispose();
 		});
-		edgeHotspotAttachments.set(monKey, fn);
+		edgeHotspotSwipeAttachments.set(monKey, fn);
 		return fn;
+	}
+
+	function handleDockPointerEnter(monKey: string, x: number, y: number): void {
+		pointerInsideDock.set(monKey, true);
+		cancelDockLeave(monKey);
+		if (cfg.visibility !== 'always') {
+			revealedByMonitor = { ...revealedByMonitor, [monKey]: true };
+		}
+		if (!draggingKeyByMonitor[monKey]) {
+			const wave = getMagneticWave(monKey);
+			wave.setPosition(cfg.position);
+			wave.onPointerMotion(x, y);
+		}
+	}
+
+	function handleDockPointerMove(monKey: string, x: number, y: number): void {
+		if (!draggingKeyByMonitor[monKey]) {
+			const wave = getMagneticWave(monKey);
+			wave.setPosition(cfg.position);
+			wave.onPointerMotion(x, y);
+		}
+	}
+
+	function handleDockPointerLeave(monKey: string): void {
+		pointerInsideDock.set(monKey, false);
+		clearHoveredItem(monKey);
+		magneticWaves.get(monKey)?.onPointerLeave();
+		schedulePreviewHide(monKey);
+		if (cfg.visibility === 'always') return;
+		cancelDockLeave(monKey);
+		const hideNow = () => {
+			if (
+				menuOpenByMonitor[monKey] ||
+				previewKeyByMonitor[monKey] ||
+				focusedByMonitor[monKey] ||
+				draggingKeyByMonitor[monKey]
+			) {
+				return;
+			}
+			dockStore.clearForceReveal();
+			revealedByMonitor = { ...revealedByMonitor, [monKey]: false };
+		};
+		const delay = Math.max(0, cfg.leaveDelayMs);
+		if (delay === 0) {
+			hideNow();
+			return;
+		}
+		dockLeaveTimers.set(
+			monKey,
+			setTimeout(() => {
+				dockLeaveTimers.delete(monKey);
+				hideNow();
+			}, delay)
+		);
+	}
+
+	function handleDockFocusEnter(monKey: string): void {
+		cancelDockLeave(monKey);
+		focusedByMonitor = { ...focusedByMonitor, [monKey]: true };
+	}
+
+	function handleDockFocusLeave(monKey: string): void {
+		focusedByMonitor = { ...focusedByMonitor, [monKey]: false };
+		queueMicrotask(() => maybeClearStickyReveal(monKey));
 	}
 
 	function attachDockPresence(monKey: string) {
@@ -903,200 +1136,69 @@
 		if (cached) return cached;
 		const fn = setup((widget: any) => {
 			surfaceWidgets.set(monKey, widget);
-			const Gtk = getGI('Gtk', '4.0');
-			const GLib = getGI('GLib', '2.0');
-			if (!widget?.add_controller) {
-				return () => {
-					if (surfaceWidgets.get(monKey) === widget) surfaceWidgets.delete(monKey);
-				};
-			}
-
-			const scope = new SignalScope();
-			let leaveTimer: number | ReturnType<typeof setTimeout> | null = null;
-			let isGlib = false;
-
-			const cancelLeave = () => {
-				if (leaveTimer === null) return;
-				try {
-					if (isGlib) GLib?.source_remove?.(leaveTimer as number);
-					else clearTimeout(leaveTimer as ReturnType<typeof setTimeout>);
-				} catch {
-					// ignore
-				}
-				leaveTimer = null;
-				isGlib = false;
-			};
-
 			const wave = getMagneticWave(monKey);
 			wave.attachSurface(widget, cfg.position);
 
-			if (Gtk?.EventControllerMotion) {
-				const motion = new Gtk.EventControllerMotion();
-				scope.connect(motion, 'enter', (_m: any, x: number, y: number) => {
-					pointerInsideDock.set(monKey, true);
-					cancelLeave();
-					if (cfg.visibility !== 'always') {
-						revealedByMonitor = { ...revealedByMonitor, [monKey]: true };
-					}
-					if (!draggingKeyByMonitor[monKey]) {
-						wave.setPosition(cfg.position);
-						wave.onPointerMotion(x, y);
-					}
-				});
-				scope.connect(motion, 'motion', (_m: any, x: number, y: number) => {
-					if (!draggingKeyByMonitor[monKey]) {
-						wave.setPosition(cfg.position);
-						wave.onPointerMotion(x, y);
-					}
-				});
-				scope.connect(motion, 'leave', () => {
-					pointerInsideDock.set(monKey, false);
-					clearHoveredItem(monKey);
-					wave.onPointerLeave();
-					schedulePreviewHide(monKey);
-					if (cfg.visibility === 'always') return;
-					cancelLeave();
-					const hideNow = () => {
-						if (
-							menuOpenByMonitor[monKey] ||
-							previewKeyByMonitor[monKey] ||
-							focusedByMonitor[monKey] ||
-							draggingKeyByMonitor[monKey]
-						) {
-							return;
-						}
-						dockStore.clearForceReveal();
-						revealedByMonitor = { ...revealedByMonitor, [monKey]: false };
-					};
-					const delay = Math.max(0, cfg.leaveDelayMs);
-					if (delay === 0) {
-						hideNow();
-					} else if (GLib?.timeout_add) {
-						isGlib = true;
-						leaveTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT ?? 0, delay, () => {
-							leaveTimer = null;
-							isGlib = false;
-							hideNow();
-							return GLib.SOURCE_REMOVE ?? false;
-						});
-					} else {
-						isGlib = false;
-						leaveTimer = setTimeout(() => {
-							leaveTimer = null;
-							hideNow();
-						}, delay);
-					}
-				});
-				widget.add_controller(motion);
-				scope.add(() => widget.remove_controller?.(motion));
-			}
-
-			if (Gtk?.EventControllerFocus) {
-				const focusCtrl = new Gtk.EventControllerFocus();
-				scope.connect(focusCtrl, 'enter', () => {
-					cancelLeave();
-					focusedByMonitor = { ...focusedByMonitor, [monKey]: true };
-				});
-				scope.connect(focusCtrl, 'leave', () => {
-					focusedByMonitor = { ...focusedByMonitor, [monKey]: false };
-					queueMicrotask(() => maybeClearStickyReveal(monKey));
-				});
-				widget.add_controller(focusCtrl);
-				scope.add(() => widget.remove_controller?.(focusCtrl));
-			}
-
-			scope.add(() => {
-				cancelLeave();
+			return () => {
+				cancelDockLeave(monKey);
 				wave.dispose();
 				if (magneticWaves.get(monKey) === wave) magneticWaves.delete(monKey);
 				if (surfaceWidgets.get(monKey) === widget) surfaceWidgets.delete(monKey);
-			});
-			return () => scope.dispose();
+			};
 		});
 		dockPresenceAttachments.set(monKey, fn);
 		return fn;
 	}
 
-	// Memoized per-(monKey, entryKey) hover controller; reads latest reactive entry & idx without teardown churn.
-	function attachItemHover(monKey: string, entryKey: string) {
+	function handleItemPointerEnter(monKey: string, entryKey: string): void {
+		if (draggingKeyByMonitor[monKey]) return;
+		const idx = latestIdxByKey.get(entryKey) ?? -1;
+		const cur = latestEntryByKey.get(entryKey);
+		if (idx >= 0) setHoveredItem(monKey, idx);
+		if (cur) schedulePreviewShow(monKey, cur);
+	}
+
+	function handleItemPointerUp(entryKey: string, e: { button?: number }): void {
+		// Middle mouse button (GTK button 2 -> W3C button 1) launches a new window
+		if (e.button !== 1) return;
+		const current = latestEntryByKey.get(entryKey);
+		if (!current) return;
+		triggerLaunchHop(current);
+		dockStore.launchApp(current.desktopId ?? current.appId);
+	}
+
+	function handleItemWheel(
+		entryKey: string,
+		e: { deltaY?: number; preventDefault?: () => void }
+	): boolean {
+		const dy = Number(e.deltaY ?? 0);
+		const current = latestEntryByKey.get(entryKey);
+		if (!current || current.windows.length === 0 || Math.abs(dy) < 0.05) return false;
+		const nowMs = Date.now();
+		const lastMs = lastScrollMsByEntry.get(entryKey) ?? 0;
+		if (nowMs - lastMs < 120) {
+			e.preventDefault?.();
+			return true;
+		}
+		lastScrollMsByEntry.set(entryKey, nowMs);
+		void dockStore.cycleEntryWindows(current, dy > 0 ? 1 : -1);
+		e.preventDefault?.();
+		return true;
+	}
+
+	// Memoized widget registration & menu map cleanup per dock item button
+	function attachItemButton(monKey: string, entryKey: string) {
 		const menuKey = `${monKey}:${entryKey}`;
-		const cached = itemHoverAttachments.get(menuKey);
+		const cached = itemButtonAttachments.get(menuKey);
 		if (cached) return cached;
 		const fn = setup((widget: any) => {
 			itemButtonWidgets.set(menuKey, widget);
-			const Gtk = getGI('Gtk', '4.0');
-			if (!Gtk?.EventControllerMotion || !widget?.add_controller) {
-				return () => {
-					if (itemButtonWidgets.get(menuKey) === widget) itemButtonWidgets.delete(menuKey);
-				};
-			}
-			const scope = new SignalScope();
-			const motion = new Gtk.EventControllerMotion();
-			scope.connect(motion, 'enter', () => {
-				if (!draggingKeyByMonitor[monKey]) {
-					const idx = latestIdxByKey.get(entryKey) ?? -1;
-					const cur = latestEntryByKey.get(entryKey);
-					if (idx >= 0) setHoveredItem(monKey, idx);
-					if (cur) schedulePreviewShow(monKey, cur);
-				}
-			});
-			scope.connect(motion, 'leave', () => {
-				schedulePreviewHide(monKey);
-			});
-			widget.add_controller(motion);
-			scope.add(() => widget.remove_controller?.(motion));
-			scope.add(() => {
+			return () => {
 				if (itemButtonWidgets.get(menuKey) === widget) itemButtonWidgets.delete(menuKey);
-			});
-			return () => scope.dispose();
+				itemMenus.delete(menuKey);
+			};
 		});
-		itemHoverAttachments.set(menuKey, fn);
-		return fn;
-	}
-
-	// Memoized middle-click (new window) & discrete scroll-wheel (cycle windows)
-	function attachItemInteractions(entryKey: string) {
-		const cached = itemInteractionAttachments.get(entryKey);
-		if (cached) return cached;
-		const fn = setup((widget: any) => {
-			const Gtk = getGI('Gtk', '4.0');
-			if (!Gtk || !widget?.add_controller) return;
-			const scope = new SignalScope();
-
-			if (Gtk.GestureClick) {
-				const midClick = new Gtk.GestureClick({ button: 2 });
-				scope.connect(midClick, 'released', () => {
-					const current = latestEntryByKey.get(entryKey);
-					if (!current) return;
-					triggerLaunchHop(current);
-					dockStore.launchApp(current.desktopId ?? current.appId);
-				});
-				widget.add_controller(midClick);
-				scope.add(() => widget.remove_controller?.(midClick));
-			}
-
-			if (Gtk.EventControllerScroll) {
-				const flags =
-					(Gtk.EventControllerScrollFlags?.VERTICAL ?? 2) |
-					(Gtk.EventControllerScrollFlags?.DISCRETE ?? 4);
-				const scroll = new Gtk.EventControllerScroll({ flags });
-				let lastScrollMs = 0;
-				scope.connect(scroll, 'scroll', (_ctrl: any, _dx: number, dy: number) => {
-					const current = latestEntryByKey.get(entryKey);
-					if (!current || current.windows.length === 0 || Math.abs(dy) < 0.05) return false;
-					const nowMs = Date.now();
-					if (nowMs - lastScrollMs < 120) return true;
-					lastScrollMs = nowMs;
-					void dockStore.cycleEntryWindows(current, dy > 0 ? 1 : -1);
-					return true;
-				});
-				widget.add_controller(scroll);
-				scope.add(() => widget.remove_controller?.(scroll));
-			}
-
-			return () => scope.dispose();
-		});
-		itemInteractionAttachments.set(entryKey, fn);
+		itemButtonAttachments.set(menuKey, fn);
 		return fn;
 	}
 
@@ -1144,6 +1246,18 @@
 			return itemMenus.get(menuKey);
 		});
 		itemMenuAttachments.set(menuKey, fn);
+		return fn;
+	}
+
+	function attachTrashMenu(monKey: string) {
+		const cached = trashMenuAttachments.get(monKey);
+		if (cached) return cached;
+		const fn = contextMenuTrigger(() => {
+			closePreview(monKey);
+			menuOpenByMonitor = { ...menuOpenByMonitor, [monKey]: true };
+			return trashMenus.get(monKey);
+		});
+		trashMenuAttachments.set(monKey, fn);
 		return fn;
 	}
 
@@ -1223,10 +1337,12 @@
 			{@const previewH = visibleWindows.length <= 2 ? 140 : 124}
 			<popover
 				type="context"
-				class="shell-popover dock-preview-popover blur-r-16"
+				class="shell-popover dock-preview-popover blur-r-card"
 				autohide={false}
 				has-arrow={false}
 				position={cfg.position === 'left' ? 'right' : cfg.position === 'right' ? 'left' : 'top'}
+				onpointerenter={() => cancelPreviewHide(monKey)}
+				onpointerleave={() => schedulePreviewHide(monKey)}
 				{@attach attachPreviewPopAnim}
 				{@attach attachPreviewPopover(monKey)}
 			>
@@ -1305,6 +1421,7 @@
 								margin-end={6}
 								focusable
 								aria-label={`Close ${win.title || entry.name}`}
+								tooltip="Close window"
 								onclick={() => void compositor?.closeWindow(win.id)}
 							>
 								<MatIcon name="close" size={11} center />
@@ -1329,8 +1446,11 @@
 			aria-label={`${entry.name}${entry.runningCount > 0 ? `, ${entry.runningCount} open ${entry.runningCount === 1 ? 'window' : 'windows'}` : ''}${entry.badgeCount > 0 ? `, ${entry.badgeCount} unread` : ''}${entry.progress !== null ? `, ${Math.round(entry.progress * 100)}% progress` : ''}${entry.focused ? ', focused' : ''}${entry.urgent ? ', needs attention' : ''}`}
 			tooltip={entry.runningCount > 0 ? undefined : entry.name}
 			onclick={() => handleActivate(monKey, entry)}
-			{@attach attachItemHover(monKey, entry.key)}
-			{@attach attachItemInteractions(entry.key)}
+			onpointerenter={() => handleItemPointerEnter(monKey, entry.key)}
+			onpointerleave={() => schedulePreviewHide(monKey)}
+			onpointerup={(e: { button?: number }) => handleItemPointerUp(entry.key, e)}
+			onwheel={(e: { deltaY?: number; preventDefault?: () => void }) => handleItemWheel(entry.key, e)}
+			{@attach attachItemButton(monKey, entry.key)}
 			{@attach attachItemDrop(monKey, entry.key)}
 			{@attach attachItemMenu(monKey, entry.key)}
 		>
@@ -1370,9 +1490,17 @@
 						{#if entry.gicon}
 							<image class="dock-icon-img" gicon={entry.gicon} pixel-size={cfg.iconSize} />
 						{:else if entry.iconName}
-							<image class="dock-icon-img" icon-name={entry.iconName} pixel-size={cfg.iconSize} />
+							{#if entry.iconName.startsWith('/') || entry.iconName.startsWith('file://')}
+								<image
+									class="dock-icon-img"
+									file={entry.iconName.startsWith('file://') ? entry.iconName.slice(7) : entry.iconName}
+									pixel-size={cfg.iconSize}
+								/>
+							{:else}
+								<image class="dock-icon-img" icon-name={entry.iconName} pixel-size={cfg.iconSize} />
+							{/if}
 						{:else}
-							<MatIcon name="apps" size={28} />
+							<MatIcon name="apps" size={Math.round(cfg.iconSize * 0.65)} />
 						{/if}
 					</box>
 				</fixed>
@@ -1437,10 +1565,11 @@
 		cfg.showSeparator && pinnedCount > 0 && dockStore.runningOnlyEntries.length > 0}
 	{@const viewportCrossSize = cfg.iconSize + 60 + cfg.margin}
 
-	<!-- Edge Dwell Trigger Hotspot (active whenever dock is hidden in dodge-windows / auto-hide) -->
-	{#if dockStore.visible && cfg.visibility !== 'always' && !wantShow && !isMounted}
+	<!-- Edge Dwell Trigger Hotspot (active whenever dock revealer is closed in dodge-windows / auto-hide) -->
+	{#if dockStore.visible && cfg.visibility !== 'always' && !wantShow && !isRevealerOpen}
 		<window
 			class="dock-edge-hotspot no-blur"
+			class:tablet-mode={isTabletMode}
 			namespace="shell-dock-hotspot"
 			layer="overlay"
 			anchor={hotspotAnchor}
@@ -1453,9 +1582,12 @@
 				class="dock-edge-hotspot-zone"
 				hexpand={!isVertical}
 				vexpand={isVertical}
-				height-request={isVertical ? undefined : isTabletMode ? 12 : 6}
-				width-request={isVertical ? (isTabletMode ? 12 : 6) : undefined}
-				{@attach attachEdgeHotspot(target.key)}
+				height-request={isVertical ? undefined : isTabletMode ? 14 : 8}
+				width-request={isVertical ? (isTabletMode ? 14 : 8) : undefined}
+				onpointerenter={() => scheduleHotspotDwell(target.key)}
+				onpointermove={() => scheduleHotspotDwell(target.key)}
+				onpointerleave={() => cancelHotspotDwell(target.key)}
+				{@attach attachEdgeHotspotSwipe(target.key)}
 			/>
 		</window>
 	{/if}
@@ -1477,6 +1609,9 @@
 			layer-margin-right={0}
 			monitor={target.monitor}
 			decorated={false}
+			onpointermove={(e) => handleWindowPointerMove(target.key, e.offsetX, e.offsetY)}
+			onpointerleave={() => handleWindowPointerLeave(target.key)}
+			onkeydown={(e) => handleWindowKeyDown(target.key, e)}
 			{@attach attachDockWindow(target.key)}
 		>
 			<!-- Fixed cross-axis viewport prevents Wayland surface resize jitter while <revealer> glides -->
@@ -1496,17 +1631,22 @@
 					valign={cfg.position === 'bottom' ? 'end' : 'center'}
 				>
 					<box
+						onpointerenter={(e) => handleDockPointerEnter(target.key, e.offsetX, e.offsetY)}
+						onpointermove={(e) => handleDockPointerMove(target.key, e.offsetX, e.offsetY)}
+						onpointerleave={() => handleDockPointerLeave(target.key)}
+						onfocus={() => handleDockFocusEnter(target.key)}
+						onblur={() => handleDockFocusLeave(target.key)}
+						{@attach attachDockPresence(target.key)}
 						class="dock-stage dock-pos-{cfg.position}"
-						margin-bottom={cfg.position === 'bottom' ? cfg.margin : 0}
-						margin-left={cfg.position === 'left' ? cfg.margin : 0}
-						margin-right={cfg.position === 'right' ? cfg.margin : 0}
 						halign="center"
 						valign="center"
 					>
 						<box
-							{@attach attachDockPresence(target.key)}
 							{@attach attachRoving(target.key, isVertical)}
 							class="shell-dock-surface blur-target blur-r-modal dock-pos-{cfg.position}"
+							margin-bottom={cfg.position === 'bottom' ? cfg.margin : 0}
+							margin-left={cfg.position === 'left' ? cfg.margin : 0}
+							margin-right={cfg.position === 'right' ? cfg.margin : 0}
 							class:vertical={isVertical}
 							orientation={isVertical ? 'vertical' : 'horizontal'}
 							spacing={6}
@@ -1560,9 +1700,17 @@
 															{#if dragEntry.gicon}
 																<image class="dock-icon-img" gicon={dragEntry.gicon} pixel-size={cfg.iconSize} />
 															{:else if dragEntry.iconName}
-																<image class="dock-icon-img" icon-name={dragEntry.iconName} pixel-size={cfg.iconSize} />
+																{#if dragEntry.iconName.startsWith('/') || dragEntry.iconName.startsWith('file://')}
+																	<image
+																		class="dock-icon-img"
+																		file={dragEntry.iconName.startsWith('file://') ? dragEntry.iconName.slice(7) : dragEntry.iconName}
+																		pixel-size={cfg.iconSize}
+																	/>
+																{:else}
+																	<image class="dock-icon-img" icon-name={dragEntry.iconName} pixel-size={cfg.iconSize} />
+																{/if}
 															{:else}
-																<MatIcon name="apps" size={28} />
+																<MatIcon name="apps" size={Math.round(cfg.iconSize * 0.65)} />
 															{/if}
 														</box>
 													{/if}
@@ -1584,6 +1732,39 @@
 							{#each dockStore.runningOnlyEntries as entry, j (entry.key)}
 								{@render renderDockItem(entry, target.key, pinnedCount + j)}
 							{/each}
+
+							<separator
+								class="dock-separator"
+								orientation={isVertical ? 'horizontal' : 'vertical'}
+								accessible-role="separator"
+							/>
+							<button
+								class="dock-item"
+								width-request={dockItemSize}
+								height-request={dockItemSize}
+								focusable
+								aria-label={trashCount > 0 ? `Trash (${trashCount} items)` : 'Trash (empty)'}
+								tooltip={trashCount > 0 ? `Trash · ${trashCount} items (Right-click to empty)` : 'Trash (empty)'}
+								{@attach attachTrashMenu(target.key)}
+								onclick={() => void openUriInAppScope('trash:///')}
+							>
+								<ContextMenu
+									label="Trash actions"
+									items={trashMenuItems}
+									onbind={(api) => trashMenus.set(target.key, api)}
+									onclose={() => {
+										menuOpenByMonitor = { ...menuOpenByMonitor, [target.key]: false };
+										queueMicrotask(() => maybeClearStickyReveal(target.key));
+									}}
+								/>
+								<box class="dock-icon-visual" can-target={false} halign="center" valign="center">
+									<image
+										class="dock-icon-img"
+										icon-name={trashCount > 0 ? 'user-trash-full' : 'user-trash'}
+										pixel-size={cfg.iconSize}
+									/>
+								</box>
+							</button>
 						</box>
 					</box>
 				</revealer>

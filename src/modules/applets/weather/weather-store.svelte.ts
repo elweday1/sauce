@@ -5,16 +5,16 @@
  * - Persists temperature unit (`c` | `f`) + last valid forecast snapshot in
  *   `$XDG_STATE_HOME/shell/weather_state.json` via `#ui/createShellStore`.
  * - Honors KDL `unit` and `refreshMinutes` (and `refresh-minutes`).
- * - Uses native `Soup.Session` with timeout & `Gio.Cancellable` (cancelling in-flight requests
+ * - Uses Web `fetch()` with timeout & `AbortController` (cancelling in-flight requests
  *   cleanly on dispose or overlapping refresh).
  * - Pauses automatic refreshes whenever `session?.locked || session?.dpmsOff || metered || !online`.
  * - Tracks explicit `offline` / `unconfigured` / `error` states so UI is NEVER stuck on "Loading…".
  */
 
+import { untrack } from 'svelte';
 import type { LocationContract } from './deps.types.ts';
 import type { NetworkContract } from './deps.types.ts';
 import type { SessionContract } from './deps.types.ts';
-import { fetchJsonAsync, getGI } from '#gtk';
 import { createShellStore } from '#host/state-store';
 
 export type TempUnit = 'c' | 'f';
@@ -67,7 +67,44 @@ export interface WeatherStoreConfig {
 	'refresh-minutes'?: number;
 	lat?: number;
 	lon?: number;
+	latitude?: number;
+	longitude?: number;
 	city?: string;
+}
+
+const SNAPSHOT_MAX_AGE_MS = 6 * 3600_000;
+const FETCH_MAX_BYTES = 512 * 1024;
+
+function parseCoord(val: unknown, min: number, max: number): number | null {
+	if (typeof val === 'number') {
+		return Number.isFinite(val) && val >= min && val <= max ? val : null;
+	}
+	if (typeof val === 'string') {
+		const trimmed = val.trim();
+		if (!trimmed) return null;
+		const n = Number(trimmed);
+		return Number.isFinite(n) && n >= min && n <= max ? n : null;
+	}
+	return null;
+}
+
+function parseFiniteNum(val: unknown): number | null {
+	if (val === null || val === undefined) return null;
+	const n = typeof val === 'number' ? val : Number(val);
+	return Number.isFinite(n) ? n : null;
+}
+
+function isValidPersistedSnapshot(snap: unknown): snap is WeatherSnapshot {
+	if (!snap || typeof snap !== 'object') return false;
+	const s = snap as Partial<WeatherSnapshot>;
+	return (
+		typeof s.tempC === 'number' &&
+		Number.isFinite(s.tempC) &&
+		typeof s.fetchedAtMs === 'number' &&
+		Number.isFinite(s.fetchedAtMs) &&
+		Array.isArray(s.hourly) &&
+		Array.isArray(s.daily)
+	);
 }
 
 function wmoToInfo(code: number, isDay = true): { condition: string; iconName: string } {
@@ -116,16 +153,21 @@ export class WeatherAppletStore {
 
 	#revision = $state(0);
 	#diskStore: ReturnType<typeof createShellStore<PersistedWeatherState>> | null = null;
-	#inFlightCancellable: any = null;
-	#timerId: number | null = null;
-	#fallbackTimer: ReturnType<typeof setTimeout> | null = null;
+	#inFlightAbort: AbortController | null = null;
+	#timer: ReturnType<typeof setTimeout> | null = null;
+	#stopReactive: (() => void) | null = null;
+	#unsubResume: (() => void) | null = null;
+	#resumeHookedSession: SessionContract | null = null;
+	#microtaskRefreshQueued = false;
+	#refreshSeq = 0;
 	#started = false;
 	#disposed = false;
 	#unitUserSet = false;
-	#refreshMinutes = 15;
+	#refreshMinutes = 20;
 	#configLat: number | null = null;
 	#configLon: number | null = null;
 	#configCity: string | null = null;
+	#rawConfig: WeatherStoreConfig = {};
 
 	#getLocation: () => LocationContract | undefined = () => undefined;
 	#getSession: () => SessionContract | undefined = () => undefined;
@@ -154,6 +196,166 @@ export class WeatherAppletStore {
 		return Boolean(sess?.locked || sess?.dpmsOff);
 	}
 
+	#applyConfig(cfg: WeatherStoreConfig): {
+		coordsChanged: boolean;
+		intervalChanged: boolean;
+		kdlUnit: TempUnit | undefined;
+	} {
+		this.#rawConfig = { ...cfg };
+		const rawMin = Number(cfg.refreshMinutes ?? cfg['refresh-minutes'] ?? 20);
+		const nextMin = Number.isFinite(rawMin)
+			? Math.max(5, Math.min(180, Math.round(rawMin)))
+			: 20;
+		const nextLat = parseCoord(cfg.lat ?? cfg.latitude, -90, 90);
+		const nextLon = parseCoord(cfg.lon ?? cfg.longitude, -180, 180);
+		const nextCity = typeof cfg.city === 'string' && cfg.city.trim() ? cfg.city.trim() : null;
+
+		const intervalChanged = nextMin !== this.#refreshMinutes;
+		const coordsChanged =
+			nextLat !== this.#configLat ||
+			nextLon !== this.#configLon ||
+			nextCity !== this.#configCity;
+
+		this.#refreshMinutes = nextMin;
+		this.#configLat = nextLat;
+		this.#configLon = nextLon;
+		this.#configCity = nextCity;
+
+		return {
+			coordsChanged,
+			intervalChanged,
+			kdlUnit: normalizeUnit(cfg.unit)
+		};
+	}
+
+	#isSnapshotStale(): boolean {
+		if (!this.snapshot) return true;
+		return Date.now() - this.snapshot.fetchedAtMs >= this.#refreshMinutes * 60_000;
+	}
+
+	#scheduleMicrotaskRefresh(): void {
+		if (this.#microtaskRefreshQueued || this.#disposed || !this.#started) return;
+		this.#microtaskRefreshQueued = true;
+		queueMicrotask(() => {
+			this.#microtaskRefreshQueued = false;
+			if (this.#disposed || !this.#started) return;
+			void this.refresh(false);
+		});
+	}
+
+	#hookSessionResume(): void {
+		const sess = this.#getSession();
+		if (sess === this.#resumeHookedSession) return;
+		this.#unsubResume?.();
+		this.#unsubResume = null;
+		this.#resumeHookedSession = sess ?? null;
+		if (sess?.onResume) {
+			this.#unsubResume = sess.onResume(() => {
+				if (this.#disposed || !this.#started || this.isSessionPaused) return;
+				if (!this.snapshot || this.#isSnapshotStale()) {
+					void this.refresh(false);
+				}
+				this.#scheduleNext();
+			});
+		}
+	}
+
+	#startReactiveWatchers(): void {
+		if (this.#stopReactive) return;
+		let locInit = true;
+		let netInit = true;
+		let sessInit = true;
+		let prevLat: number | null = null;
+		let prevLon: number | null = null;
+		let prevOnline: boolean | undefined;
+		let prevPaused: boolean | undefined;
+
+		this.#stopReactive = $effect.root(() => {
+			$effect(() => {
+				const loc = this.#getLocation();
+				const lat = loc?.lat ?? null;
+				const lon = loc?.lon ?? null;
+				const blocked = Boolean(loc?.blocked);
+
+				untrack(() => {
+					const valid =
+						lat !== null &&
+						lon !== null &&
+						Number.isFinite(lat) &&
+						Number.isFinite(lon);
+					const moved =
+						valid &&
+						(prevLat === null ||
+							prevLon === null ||
+							Math.abs(lat - prevLat) > 0.02 ||
+							Math.abs(lon - prevLon) > 0.02);
+					prevLat = valid ? lat : null;
+					prevLon = valid ? lon : null;
+
+					if (locInit) {
+						locInit = false;
+						return;
+					}
+					if (this.#disposed || !this.#started) return;
+					if (this.#configLat !== null && this.#configLon !== null) return;
+					if (valid && !blocked && (moved || this.status === 'unconfigured' || !this.snapshot)) {
+						this.#scheduleMicrotaskRefresh();
+					}
+				});
+			});
+
+			$effect(() => {
+				const net = this.#getNetwork();
+				const online = net ? Boolean(net.online) : undefined;
+
+				untrack(() => {
+					const transitionedOnline = prevOnline === false && online === true;
+					prevOnline = online;
+					if (netInit) {
+						netInit = false;
+						return;
+					}
+					if (this.#disposed || !this.#started) return;
+					if (
+						transitionedOnline &&
+						(!this.snapshot || this.status === 'offline' || this.#isSnapshotStale())
+					) {
+						this.#scheduleMicrotaskRefresh();
+					}
+				});
+			});
+
+			$effect(() => {
+				const sess = this.#getSession();
+				const paused = Boolean(sess?.locked || sess?.dpmsOff);
+
+				untrack(() => {
+					const wasPaused = prevPaused;
+					prevPaused = paused;
+					if (sessInit) {
+						sessInit = false;
+						if (paused) this.#clearTimer();
+						return;
+					}
+					if (this.#disposed || !this.#started) return;
+					if (paused) {
+						this.#clearTimer();
+						return;
+					}
+					if (wasPaused === true) {
+						if (this.pausedReason === 'Paused while display is off or locked') {
+							this.pausedReason = null;
+						}
+						if (!this.snapshot || this.#isSnapshotStale()) {
+							this.#scheduleMicrotaskRefresh();
+						}
+						this.#scheduleNext();
+					}
+				});
+			});
+		});
+	}
+
 	start(options: {
 		config?: WeatherStoreConfig;
 		getLocation: () => LocationContract | undefined;
@@ -165,16 +367,7 @@ export class WeatherAppletStore {
 		this.#getSession = options.getSession;
 		this.#getNetwork = options.getNetwork;
 
-		const cfg = options.config ?? {};
-		const rawMin = Number(cfg.refreshMinutes ?? cfg['refresh-minutes'] ?? 15);
-		this.#refreshMinutes = Number.isFinite(rawMin)
-			? Math.max(5, Math.min(180, Math.round(rawMin)))
-			: 15;
-		this.#configLat = typeof cfg.lat === 'number' && Number.isFinite(cfg.lat) ? cfg.lat : null;
-		this.#configLon = typeof cfg.lon === 'number' && Number.isFinite(cfg.lon) ? cfg.lon : null;
-		this.#configCity = typeof cfg.city === 'string' && cfg.city.trim() ? cfg.city.trim() : null;
-
-		const kdlUnit = normalizeUnit(cfg.unit);
+		const { coordsChanged, intervalChanged, kdlUnit } = this.#applyConfig(options.config ?? {});
 
 		if (!this.#diskStore) {
 			try {
@@ -193,9 +386,8 @@ export class WeatherAppletStore {
 					this.unit = saved.unit;
 				}
 				if (
-					saved.snapshot &&
-					typeof saved.snapshot.tempC === 'number' &&
-					Date.now() - saved.snapshot.fetchedAtMs < 6 * 3600_000
+					isValidPersistedSnapshot(saved.snapshot) &&
+					Date.now() - saved.snapshot.fetchedAtMs < SNAPSHOT_MAX_AGE_MS
 				) {
 					this.snapshot = saved.snapshot;
 					this.status = 'ready';
@@ -204,21 +396,86 @@ export class WeatherAppletStore {
 			} catch {
 				this.unit = kdlUnit ?? 'c';
 			}
-		} else if (kdlUnit && !this.#unitUserSet) {
+		} else if (kdlUnit && !this.#unitUserSet && kdlUnit !== this.unit) {
 			this.unit = kdlUnit;
+			this.#revision += 1;
 		}
 
-		if (this.#started) return;
+		this.#hookSessionResume();
+		this.#startReactiveWatchers();
+
+		if (this.#started) {
+			if (intervalChanged && !this.isSessionPaused) {
+				this.#scheduleNext();
+			}
+			if (coordsChanged) {
+				void this.refresh(false);
+			}
+			return;
+		}
 		this.#started = true;
 		void this.refresh(false);
-		this.#scheduleNext();
+		if (!this.isSessionPaused) {
+			this.#scheduleNext();
+		}
+	}
+
+	updateConfig(cfg: WeatherStoreConfig): void {
+		const { coordsChanged, intervalChanged, kdlUnit } = this.#applyConfig(cfg);
+		if (kdlUnit && !this.#unitUserSet && kdlUnit !== this.unit) {
+			this.unit = kdlUnit;
+			this.#revision += 1;
+		}
+		if (!this.#started || this.#disposed) return;
+		if (intervalChanged && !this.isSessionPaused) {
+			this.#scheduleNext();
+		}
+		if (coordsChanged) {
+			void this.refresh(false);
+		}
+	}
+
+	applySetting(key: string, value: unknown): void {
+		if (key === 'unit') {
+			const nextUnit = normalizeUnit(value);
+			if (nextUnit) {
+				this.#rawConfig = { ...this.#rawConfig, unit: nextUnit };
+				if (nextUnit !== this.unit) {
+					this.unit = nextUnit;
+					this.#unitUserSet = true;
+					this.#revision += 1;
+					this.#persist();
+				}
+			}
+			return;
+		}
+		if (key === 'refreshMinutes' || key === 'refresh-minutes') {
+			this.updateConfig({ ...this.#rawConfig, refreshMinutes: Number(value) });
+			return;
+		}
+		if (
+			key === 'lat' ||
+			key === 'latitude' ||
+			key === 'lon' ||
+			key === 'longitude' ||
+			key === 'city'
+		) {
+			this.updateConfig({ ...this.#rawConfig, [key]: value });
+		}
 	}
 
 	dispose(): void {
 		this.#disposed = true;
 		this.#started = false;
+		this.#microtaskRefreshQueued = false;
+		this.#refreshSeq += 1;
 		this.#clearTimer();
 		this.#cancelInFlight();
+		this.#stopReactive?.();
+		this.#stopReactive = null;
+		this.#unsubResume?.();
+		this.#unsubResume = null;
+		this.#resumeHookedSession = null;
 		this.#diskStore?.destroy();
 		this.#diskStore = null;
 	}
@@ -236,7 +493,8 @@ export class WeatherAppletStore {
 
 	formatTemp(tempC: number | null | undefined, withUnit = false): string {
 		if (tempC === null || tempC === undefined || !Number.isFinite(tempC)) return '--°';
-		const val = this.unit === 'f' ? Math.round((tempC * 9) / 5 + 32) : Math.round(tempC);
+		const raw = this.unit === 'f' ? Math.round((tempC * 9) / 5 + 32) : Math.round(tempC);
+		const val = raw === 0 ? 0 : raw;
 		return withUnit ? `${val}°${this.unit.toUpperCase()}` : `${val}°`;
 	}
 
@@ -268,69 +526,70 @@ export class WeatherAppletStore {
 	}
 
 	#cancelInFlight(): void {
-		if (this.#inFlightCancellable) {
+		if (this.#inFlightAbort) {
 			try {
-				this.#inFlightCancellable.cancel?.();
+				this.#inFlightAbort.abort();
 			} catch {
 				// ignore
 			}
-			this.#inFlightCancellable = null;
+			this.#inFlightAbort = null;
 		}
 	}
 
 	#clearTimer(): void {
-		if (this.#timerId !== null) {
-			try {
-				const GLib = getGI('GLib', '2.0');
-				GLib?.Source?.remove?.(this.#timerId);
-			} catch {
-				// ignore
-			}
-			this.#timerId = null;
-		}
-		if (this.#fallbackTimer !== null) {
-			clearTimeout(this.#fallbackTimer);
-			this.#fallbackTimer = null;
+		if (this.#timer !== null) {
+			clearTimeout(this.#timer);
+			this.#timer = null;
 		}
 	}
 
 	#scheduleNext(): void {
 		this.#clearTimer();
-		if (this.#disposed || !this.#started) return;
+		if (this.#disposed || !this.#started || this.isSessionPaused) return;
 
-		const intervalSec = this.#refreshMinutes * 60;
-		const GLib = getGI('GLib', '2.0');
-		if (GLib?.timeout_add_seconds) {
-			this.#timerId = GLib.timeout_add_seconds(
-				GLib.PRIORITY_DEFAULT_IDLE ?? 200,
-				intervalSec,
-				() => {
-					this.#timerId = null;
-					if (this.#disposed || !this.#started) return GLib.SOURCE_REMOVE ?? false;
-					void this.refresh(false).finally(() => this.#scheduleNext());
-					return GLib.SOURCE_REMOVE ?? false;
-				}
-			);
-			return;
-		}
-
-		this.#fallbackTimer = setTimeout(() => {
-			this.#fallbackTimer = null;
+		const intervalMs = this.#refreshMinutes * 60 * 1000;
+		this.#timer = setTimeout(() => {
+			this.#timer = null;
 			if (this.#disposed || !this.#started) return;
 			void this.refresh(false).finally(() => this.#scheduleNext());
-		}, intervalSec * 1000);
+		}, intervalMs);
 	}
 
-	async #fetchJsonWithSoup(url: string, timeoutSec = 8): Promise<any> {
+	async #fetchJson(url: string, timeoutSec = 8): Promise<any> {
+		const trimmed = String(url ?? '').trim();
+		if (!trimmed.startsWith('http://') && !trimmed.startsWith('https://')) {
+			throw new Error(`Unsupported URL scheme (only http/https allowed): ${trimmed.slice(0, 64)}`);
+		}
 		this.#cancelInFlight();
-		const Gio = getGI('Gio', '2.0');
-		const cancellable = Gio?.Cancellable ? new Gio.Cancellable() : null;
-		this.#inFlightCancellable = cancellable;
+		const ac = new AbortController();
+		this.#inFlightAbort = ac;
+		let timedOut = false;
+		const tid = setTimeout(() => {
+			timedOut = true;
+			ac.abort();
+		}, Math.max(1, timeoutSec) * 1000);
 		try {
-			return await fetchJsonAsync(url, { timeoutSec, cancellable });
+			const res = await fetch(trimmed, { signal: ac.signal });
+			if (!res.ok) {
+				throw new Error(`HTTP ${res.status || 'error'}`);
+			}
+			const buf = await res.arrayBuffer();
+			if (buf.byteLength > FETCH_MAX_BYTES) {
+				throw new Error(`HTTP response exceeded ${FETCH_MAX_BYTES} bytes`);
+			}
+			return JSON.parse(new TextDecoder('utf-8').decode(buf));
+		} catch (err) {
+			if (ac.signal.aborted) {
+				throw new Error(
+					timedOut ? `HTTP request timed out after ${timeoutSec}s` : 'HTTP request cancelled',
+					{ cause: err }
+				);
+			}
+			throw err;
 		} finally {
-			if (this.#inFlightCancellable === cancellable) {
-				this.#inFlightCancellable = null;
+			clearTimeout(tid);
+			if (this.#inFlightAbort === ac) {
+				this.#inFlightAbort = null;
 			}
 		}
 	}
@@ -355,54 +614,66 @@ export class WeatherAppletStore {
 			if (!this.snapshot) {
 				this.status = 'offline';
 				this.errorMessage = 'Metered network detected. Click Retry to fetch weather manually.';
+			} else {
+				this.errorMessage = null;
 			}
 			return;
 		}
 
-		this.pausedReason = null;
+		if (this.refreshing && !manual) return;
 
-		let coords = this.#resolveCoordinates();
-		if (!coords) {
-			const loc = this.#getLocation();
-			if (loc) {
-				try {
-					await loc.refresh();
-					coords = this.#resolveCoordinates();
-				} catch {
-					// continue to unconfigured handling
-				}
-			}
-		}
-
-		if (!coords) {
-			this.status = this.snapshot ? 'ready' : 'unconfigured';
-			this.errorMessage =
-				'Location unavailable. Enable the location provider or configure lat/lon in config.kdl.';
-			return;
-		}
-
+		const seq = ++this.#refreshSeq;
 		if (this.refreshing) {
-			if (!manual) return;
 			this.#cancelInFlight();
 		}
 
+		this.pausedReason = null;
 		this.refreshing = true;
 		this.errorMessage = null;
 		if (!this.snapshot) this.status = 'loading';
 
-		const url =
-			`https://api.open-meteo.com/v1/forecast?latitude=${encodeURIComponent(String(coords.lat))}` +
-			`&longitude=${encodeURIComponent(String(coords.lon))}` +
-			`&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,weather_code,wind_speed_10m` +
-			`&hourly=temperature_2m,weather_code,precipitation_probability` +
-			`&daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,uv_index_max,precipitation_probability_max` +
-			`&forecast_days=7&timezone=auto`;
-
 		try {
-			const json = await this.#fetchJsonWithSoup(url, 8);
-			if (this.#disposed) return;
+			let coords = this.#resolveCoordinates();
+			if (!coords) {
+				const loc = this.#getLocation();
+				if (loc?.blocked) {
+					this.status = this.snapshot ? 'ready' : 'unconfigured';
+					this.errorMessage =
+						'Location sharing is blocked. Resume location sharing or configure lat/lon in config.kdl.';
+					return;
+				}
+				if (loc) {
+					try {
+						await loc.refresh();
+					} catch {
+						// continue to unconfigured handling
+					}
+					if (this.#disposed || seq !== this.#refreshSeq) return;
+					coords = this.#resolveCoordinates();
+				}
+			}
+
+			if (!coords) {
+				this.status = this.snapshot ? 'ready' : 'unconfigured';
+				this.errorMessage =
+					'Location unavailable. Enable the location provider or configure lat/lon in config.kdl.';
+				return;
+			}
+
+			const url =
+				`https://api.open-meteo.com/v1/forecast?latitude=${encodeURIComponent(String(coords.lat))}` +
+				`&longitude=${encodeURIComponent(String(coords.lon))}` +
+				`&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,weather_code,wind_speed_10m` +
+				`&hourly=temperature_2m,weather_code,precipitation_probability` +
+				`&daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,uv_index_max,precipitation_probability_max` +
+				`&forecast_days=7&timezone=auto`;
+
+			const json = await this.#fetchJson(url, 8);
+			if (this.#disposed || seq !== this.#refreshSeq) return;
+
 			const cur = json?.current;
-			if (!cur || typeof cur.temperature_2m !== 'number') {
+			const curTemp = parseFiniteNum(cur?.temperature_2m);
+			if (!cur || curTemp === null) {
 				throw new Error('Unexpected response from weather service');
 			}
 
@@ -411,70 +682,90 @@ export class WeatherAppletStore {
 
 			const hourly: HourlyPoint[] = [];
 			const nowMs = Date.now();
-			const hTimes: string[] = json?.hourly?.time ?? [];
-			const hTemps: number[] = json?.hourly?.temperature_2m ?? [];
-			const hCodes: number[] = json?.hourly?.weather_code ?? [];
-			const hPrecip: number[] = json?.hourly?.precipitation_probability ?? [];
+			const hTimes: unknown[] = Array.isArray(json?.hourly?.time) ? json.hourly.time : [];
+			const hTemps: unknown[] = Array.isArray(json?.hourly?.temperature_2m) ? json.hourly.temperature_2m : [];
+			const hCodes: unknown[] = Array.isArray(json?.hourly?.weather_code) ? json.hourly.weather_code : [];
+			const hPrecip: unknown[] = Array.isArray(json?.hourly?.precipitation_probability)
+				? json.hourly.precipitation_probability
+				: [];
 			let firstPrecip: number | null = null;
 
 			for (let i = 0; i < hTimes.length && hourly.length < 6; i++) {
-				const dt = new Date(hTimes[i]);
-				if (dt.getTime() < nowMs - 1800_000) continue;
-				if (firstPrecip === null && hPrecip[i] !== undefined) {
-					firstPrecip = Math.round(Number(hPrecip[i]));
+				const rawTime = hTimes[i];
+				if (typeof rawTime !== 'string') continue;
+				const dt = new Date(rawTime);
+				if (Number.isNaN(dt.getTime()) || dt.getTime() < nowMs - 1800_000) continue;
+
+				const precipVal = parseFiniteNum(hPrecip[i]);
+				if (firstPrecip === null && precipVal !== null) {
+					firstPrecip = Math.round(precipVal);
 				}
+
+				const tempVal = parseFiniteNum(hTemps[i]);
+				if (tempVal === null) continue;
+
 				const hr = dt.getHours();
 				const h12 = hr % 12 || 12;
 				hourly.push({
 					hourLabel: hourly.length === 0 ? 'Now' : `${h12}${hr >= 12 ? 'P' : 'A'}`,
-					tempC: Math.round(Number(hTemps[i] ?? 0)),
+					tempC: Math.round(tempVal),
 					iconName: wmoToInfo(Number(hCodes[i] ?? 0), hr >= 6 && hr < 18).iconName
 				});
 			}
 
 			const daily: DailyPoint[] = [];
-			const dTimes: string[] = json?.daily?.time ?? [];
-			const dMin: number[] = json?.daily?.temperature_2m_min ?? [];
-			const dMax: number[] = json?.daily?.temperature_2m_max ?? [];
-			const dCodes: number[] = json?.daily?.weather_code ?? [];
-			const dPrecip: Array<number | null | undefined> =
-				json?.daily?.precipitation_probability_max ?? [];
-			const dSunrise: string[] = json?.daily?.sunrise ?? [];
-			const dSunset: string[] = json?.daily?.sunset ?? [];
+			const dTimes: unknown[] = Array.isArray(json?.daily?.time) ? json.daily.time : [];
+			const dMin: unknown[] = Array.isArray(json?.daily?.temperature_2m_min) ? json.daily.temperature_2m_min : [];
+			const dMax: unknown[] = Array.isArray(json?.daily?.temperature_2m_max) ? json.daily.temperature_2m_max : [];
+			const dCodes: unknown[] = Array.isArray(json?.daily?.weather_code) ? json.daily.weather_code : [];
+			const dPrecip: unknown[] = Array.isArray(json?.daily?.precipitation_probability_max)
+				? json.daily.precipitation_probability_max
+				: [];
+			const dSunrise: unknown[] = Array.isArray(json?.daily?.sunrise) ? json.daily.sunrise : [];
+			const dSunset: unknown[] = Array.isArray(json?.daily?.sunset) ? json.daily.sunset : [];
+
 			for (let i = 0; i < Math.min(7, dTimes.length); i++) {
 				const dateKey = String(dTimes[i] ?? '').slice(0, 10);
+				if (!dateKey) continue;
 				const dt = new Date(`${dateKey}T12:00:00`);
 				const info = wmoToInfo(Number(dCodes[i] ?? 0), true);
-				const rawPrecip = dPrecip[i];
-				const precipProb =
-					rawPrecip !== null && rawPrecip !== undefined && Number.isFinite(Number(rawPrecip))
-						? Math.round(Number(rawPrecip))
-						: null;
+				const precipVal = parseFiniteNum(dPrecip[i]);
+				const lowVal = parseFiniteNum(dMin[i]);
+				const highVal = parseFiniteNum(dMax[i]);
+				if (lowVal === null || highVal === null) continue;
+
 				daily.push({
-					dayLabel: i === 0 ? 'Today' : dt.toLocaleDateString(undefined, { weekday: 'short' }),
-					lowC: Math.round(Number(dMin[i] ?? 0)),
-					highC: Math.round(Number(dMax[i] ?? 0)),
+					dayLabel:
+						i === 0
+							? 'Today'
+							: Number.isNaN(dt.getTime())
+								? dateKey
+								: dt.toLocaleDateString(undefined, { weekday: 'short' }),
+					lowC: Math.round(lowVal),
+					highC: Math.round(highVal),
 					iconName: info.iconName,
 					dateKey,
 					condition: info.condition,
-					precipProb,
-					sunrise: fmtIsoTime(dSunrise[i]),
-					sunset: fmtIsoTime(dSunset[i])
+					precipProb: precipVal !== null ? Math.round(precipVal) : null,
+					sunrise: fmtIsoTime(typeof dSunrise[i] === 'string' ? (dSunrise[i] as string) : undefined),
+					sunset: fmtIsoTime(typeof dSunset[i] === 'string' ? (dSunset[i] as string) : undefined)
 				});
 			}
 
+			const feelsVal = parseFiniteNum(cur.apparent_temperature);
+			const humVal = parseFiniteNum(cur.relative_humidity_2m);
+			const windVal = parseFiniteNum(cur.wind_speed_10m);
+			const uvVal = parseFiniteNum(json?.daily?.uv_index_max?.[0]);
+
 			this.snapshot = {
-				tempC: Math.round(Number(cur.temperature_2m)),
-				feelsLikeC: Math.round(Number(cur.apparent_temperature ?? cur.temperature_2m)),
-				humidity: Math.round(Number(cur.relative_humidity_2m ?? 0)),
-				windKmh: Math.round(Number(cur.wind_speed_10m ?? 0)),
-				uvIndex:
-					json?.daily?.uv_index_max?.[0] !== undefined
-						? Math.round(Number(json.daily.uv_index_max[0]) * 10) / 10
-						: null,
+				tempC: Math.round(curTemp),
+				feelsLikeC: Math.round(feelsVal ?? curTemp),
+				humidity: Math.round(humVal ?? 0),
+				windKmh: Math.round(windVal ?? 0),
+				uvIndex: uvVal !== null ? Math.round(uvVal * 10) / 10 : null,
 				precipProb: firstPrecip,
-				sunrise: fmtIsoTime(json?.daily?.sunrise?.[0]),
-				sunset: fmtIsoTime(json?.daily?.sunset?.[0]),
+				sunrise: fmtIsoTime(typeof dSunrise[0] === 'string' ? dSunrise[0] : undefined),
+				sunset: fmtIsoTime(typeof dSunset[0] === 'string' ? dSunset[0] : undefined),
 				condition,
 				iconName,
 				location:
@@ -491,13 +782,18 @@ export class WeatherAppletStore {
 			this.#revision += 1;
 			this.#persist();
 		} catch (err) {
-			if (this.#disposed) return;
+			if (this.#disposed || seq !== this.#refreshSeq) return;
 			const msg = err instanceof Error ? err.message : 'Unable to fetch weather forecast';
-			if (/cancelled/i.test(msg)) return;
+			if (/cancelled/i.test(msg)) {
+				if (!this.snapshot) this.status = 'idle';
+				return;
+			}
 			this.errorMessage = msg;
 			this.status = this.snapshot ? 'ready' : 'error';
 		} finally {
-			this.refreshing = false;
+			if (seq === this.#refreshSeq) {
+				this.refreshing = false;
+			}
 		}
 	}
 }

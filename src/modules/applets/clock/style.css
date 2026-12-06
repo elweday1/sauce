@@ -13,13 +13,66 @@
 	font-size: var(--shell-text-xs);
 }
 
-button.clock-meeting-chip {
+.clock-activity-chip {
+	background-color: var(--shell-pill-active-bg);
+	border: 1px solid var(--shell-border);
+	border-radius: var(--shell-radius-chip);
+	padding: 1px 7px;
+}
+
+.clock-activity-chip.danger {
+	background-color: var(--shell-danger-bg);
+	border-color: color-mix(in srgb, var(--shell-danger) 50%, transparent);
+	color: var(--shell-danger);
+}
+
+.clock-activity-chip.warn {
+	background-color: var(--shell-warn-bg);
+	border-color: color-mix(in srgb, var(--shell-warn) 50%, transparent);
+	color: var(--shell-warn);
+}
+
+.clock-activity-chip.good {
+	background-color: var(--shell-success-bg);
+	border-color: color-mix(in srgb, var(--shell-success) 50%, transparent);
+	color: var(--shell-success);
+}
+
+.clock-activity-lbl {
+	font-size: var(--shell-text-xs);
+	font-weight: 600;
+}
+
+button.shell-pill.clock-meeting-chip,
+.shell-bar-surface button.shell-pill.clock-meeting-chip {
 	background-color: var(--shell-pill-active-bg);
 	border: 1px solid color-mix(in srgb, var(--shell-secondary) 48%, transparent);
+}
+
+button.shell-pill.clock-meeting-chip:hover,
+.shell-bar-surface button.shell-pill.clock-meeting-chip:hover {
+	background-color: var(--shell-card-hover);
+	border-color: var(--shell-secondary);
+}
+
+button.shell-pill.clock-meeting-chip.accent,
+.shell-bar-surface button.shell-pill.clock-meeting-chip.accent {
+	background-color: color-mix(in srgb, var(--shell-primary) 54%, var(--shell-pill-active-bg));
+	border-color: var(--shell-secondary);
 }
 
 .clock-meeting-lbl {
 	font-size: var(--shell-text-sm);
 	font-weight: 600;
 	color: var(--shell-secondary);
+}
+
+.clock-empty-note {
+	color: var(--shell-fg-muted);
+	font-size: var(--shell-text-sm);
+	padding: 2px 0;
+}
+
+.clock-status-error {
+	color: var(--shell-danger);
 }

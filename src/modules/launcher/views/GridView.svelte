@@ -128,9 +128,15 @@
 								{@const flatIdx = getFlatIndex(sIdx, iIdx)}
 								{@const swatchColor = extractContentColor(item.content)}
 								{@const itemIcon = extractContentIcon(item.content)}
+								{@const tileTooltip =
+									(item.content && typeof item.content === 'object' && 'tooltip' in item.content
+										? item.content.tooltip
+										: undefined) ?? item.accessory?.tooltip}
 								<button
 									class="lnch-grid-tile"
 									class:selected={flatIdx === selectedIndex}
+									tooltip={tileTooltip}
+									aria-label={item.title ?? item.subtitle ?? 'Grid item'}
 									hexpand={true}
 									onclick={() => {
 										onSelectIndex(flatIdx);

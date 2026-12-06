@@ -5,9 +5,12 @@
  */
 
 import { defineSettings, owned, type ModuleBehavior, type ModuleContext } from '#host';
-import type { CompositorContract } from './deps.types.ts';
-import type { InputModeContract } from './deps.types.ts';
-import type { WindowThumbsContract } from './deps.types.ts';
+import { createWmBusClient } from '#ui';
+import type {
+	CompositorContract,
+	InputModeContract,
+	WindowThumbsContract
+} from './deps.types.ts';
 import { dockStore } from './dock-store.svelte.ts';
 
 export {
@@ -33,6 +36,16 @@ export const dockModule: ModuleBehavior<Record<string, unknown>> = {
 	settings: defineSettings({
 		moduleId: 'dock',
 		page: 'workspace/dock',
+		pages: [
+			{
+				id: 'workspace/dock',
+				category: 'workspace',
+				label: 'Dock',
+				description: 'Edge placement, dodge-windows, icon size, and magnification',
+				icon: 'dock_to_bottom',
+				order: 20
+			}
+		],
 		groups: [
 			{
 				id: 'dock-behavior',
@@ -86,7 +99,7 @@ export const dockModule: ModuleBehavior<Record<string, unknown>> = {
 	}),
 
 	start(ctx: ModuleContext<Record<string, unknown>>) {
-		const compositor = ctx.use<CompositorContract>('compositor');
+		const compositor = createWmBusClient(ctx) as unknown as CompositorContract;
 		const inputMode = ctx.useOptional<InputModeContract>('input-mode') ?? null;
 		const thumbs = ctx.useOptional<WindowThumbsContract>('window-thumbs') ?? null;
 
@@ -94,10 +107,11 @@ export const dockModule: ModuleBehavior<Record<string, unknown>> = {
 
 		ctx.on('host:setting-changed', (ev) => {
 			if (ev.moduleId !== 'dock') return;
-			dockStore.configure(ctx.config, ctx, compositor, inputMode, thumbs);
+			dockStore.updateConfig(ctx.config);
 		});
 
 		return () => {
+			(compositor as unknown as { dispose?: () => void }).dispose?.();
 			dockStore.teardown();
 		};
 	},

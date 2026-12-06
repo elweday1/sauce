@@ -16,6 +16,7 @@ export interface TrayItemInfo {
 	readonly tooltip: string;
 	readonly visibility: TrayItemVisibility;
 	readonly hasMenu: boolean;
+	readonly itemIsMenu?: boolean;
 }
 
 export interface TrayMenuEntry {

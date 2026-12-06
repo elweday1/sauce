@@ -1,0 +1,149 @@
+/* Displays, Brightness & Night Light Applet Scoped Styles (GTK4-safe, 100% semantic tokens) */
+
+.disp-panel-standalone {
+	padding: 14px;
+}
+
+.disp-panel-settings {
+	padding: 4px 0;
+}
+
+/* === Hero Brightness & Night Light Card === */
+.disp-hero-card {
+	padding: 12px;
+	border-radius: var(--shell-radius-card);
+	background-color: var(--shell-card-bg);
+	border: 1px solid var(--shell-border);
+}
+
+.disp-pct-badge {
+	min-width: 44px;
+	padding: 2px 7px;
+	border-radius: var(--shell-radius-chip);
+	background-color: var(--shell-pill-bg);
+	border: 1px solid var(--shell-border);
+	font-family: var(--shell-mono-font);
+	font-size: var(--shell-text-xs);
+	font-weight: 600;
+	color: var(--shell-fg);
+}
+
+.disp-pct-badge.warm {
+	background-color: var(--shell-warn-bg);
+	border-color: color-mix(in srgb, var(--shell-warn) 52%, transparent);
+	color: var(--shell-warn);
+}
+
+.disp-quick-strip {
+	margin-top: 2px;
+}
+
+.disp-card-divider {
+	min-height: 1px;
+	margin: 4px 0;
+	background-color: var(--shell-border);
+}
+
+.disp-nl-reveal {
+	margin-top: 8px;
+	padding-top: 8px;
+	border-top: 1px solid var(--shell-border);
+}
+
+.disp-hdr-conflict {
+	padding: 6px 8px;
+	border-radius: var(--shell-radius-xs);
+	background-color: var(--shell-warn-bg);
+	border: 1px solid color-mix(in srgb, var(--shell-warn) 60%, transparent);
+}
+
+/* === Visual Monitor Strip === */
+.disp-mon-card {
+	padding: 8px 10px;
+	border-radius: var(--shell-radius-card);
+	background-color: var(--shell-card-bg);
+	border: 1px solid var(--shell-border);
+	transition: background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease;
+}
+
+.disp-mon-card:hover {
+	background-color: var(--shell-card-hover);
+	border-color: var(--shell-border-strong);
+}
+
+.disp-mon-card.selected {
+	background-color: var(--shell-pill-active-bg);
+	border-color: color-mix(in srgb, var(--shell-secondary) 58%, var(--shell-border));
+}
+
+.disp-mon-card.disabled {
+	opacity: 0.72;
+}
+
+button.disp-mon-select-btn {
+	padding: 2px 0;
+	background-color: transparent;
+	border: none;
+	border-radius: var(--shell-radius-control);
+}
+
+button.disp-mon-select-btn:hover {
+	background-color: transparent;
+}
+
+.disp-mon-meta-row {
+	margin-top: 6px;
+	padding-top: 6px;
+	border-top: 1px solid var(--shell-border);
+}
+
+.disp-mon-spec-pill {
+	padding: 2px 7px;
+	border-radius: var(--shell-radius-chip);
+	background-color: var(--shell-tint-1);
+	border: 1px solid var(--shell-border);
+	font-family: var(--shell-mono-font);
+	font-size: var(--shell-text-xs);
+	color: var(--shell-fg-muted);
+}
+
+.disp-mon-card.selected .disp-mon-spec-pill {
+	background-color: var(--shell-tint-2);
+	color: var(--shell-fg);
+}
+
+/* === Selected Monitor Grouped Controls === */
+.disp-ctrl-card {
+	padding: 10px 12px;
+	border-radius: var(--shell-radius-card);
+	background-color: var(--shell-card-bg);
+	border: 1px solid var(--shell-border);
+}
+
+.disp-ctrl-row-header {
+	margin-bottom: 2px;
+}
+
+.disp-mode-grid {
+	margin-top: 2px;
+}
+
+button.disp-preset-chip {
+	min-height: 28px;
+	padding: 3px 8px;
+}
+
+.disp-cap-row {
+	padding: 6px 8px;
+	border-radius: var(--shell-radius-control);
+	background-color: var(--shell-tint-1);
+	border: 1px solid var(--shell-border);
+}
+
+.disp-empty-state {
+	padding: 18px 14px;
+}
+
+.disp-confirm-banner {
+	border: 1px solid color-mix(in srgb, var(--shell-warn) 60%, transparent);
+}

@@ -1,0 +1,14 @@
+{
+  "id": "hyprland",
+  "provides": "compositor",
+  "priority": 90,
+  "optional": {
+    "binaries": [
+      {
+        "bin": "hyprctl",
+        "purpose": "Hyprland compositor workspaces, windows, outputs, input, and keybinds",
+        "fallback": "Falls back to another Wayland compositor module"
+      }
+    ]
+  }
+}

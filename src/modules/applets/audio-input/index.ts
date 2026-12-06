@@ -86,12 +86,6 @@ export const audioInputModule: ModuleBehavior<AudioInputConfig> = {
 						keywords: ['microphone', 'mic', 'input', 'source', 'recording', 'sound']
 					},
 					{
-						id: 'input-level-meter',
-						title: 'Input Level Meter',
-						description: 'Monitor live microphone input peak levels',
-						keywords: ['microphone', 'level', 'meter', 'vu', 'peak', 'gain']
-					},
-					{
 						id: 'noise-suppression',
 						title: 'Noise Suppression',
 						description: 'Filter background noise from microphone capture streams',
@@ -113,7 +107,8 @@ export const audioInputModule: ModuleBehavior<AudioInputConfig> = {
 		const emitMicOsd = (audio: AudioContract) => {
 			const muted = audio.micMuted;
 			const vol = Math.max(0, Math.min(100, Math.round(audio.micVolume)));
-			ctx.emit('osd:show', {
+			ctx.emit('toast', {
+				id: 'audio-mic',
 				kind: 'meter',
 				icon: muted ? 'mic_off' : 'mic',
 				label: muted ? 'Microphone muted' : 'Microphone',
@@ -128,7 +123,7 @@ export const audioInputModule: ModuleBehavior<AudioInputConfig> = {
 			async volume(raw?: string) {
 				const audio = getAudio();
 				const n = Number(raw);
-				if (!Number.isFinite(n)) {
+				if (raw === undefined || raw.trim() === '' || !Number.isFinite(n)) {
 					throw new Error('Usage: audio-input volume <0..100>');
 				}
 				await audio.setMicVolume(Math.max(0, Math.min(100, Math.round(n))));
@@ -146,11 +141,12 @@ export const audioInputModule: ModuleBehavior<AudioInputConfig> = {
 			},
 			async source(rawId?: string) {
 				const audio = getAudio();
-				if (!rawId) {
+				const cleanId = rawId?.trim();
+				if (!cleanId) {
 					throw new Error('Usage: audio-input source <id>');
 				}
-				const match = audio.sources.find((s) => String(s.id) === rawId);
-				await audio.setDefaultSource(match ? match.id : rawId);
+				const match = audio.sources.find((s) => String(s.id) === cleanId);
+				await audio.setDefaultSource(match ? match.id : cleanId);
 				return buildStatus(audio);
 			},
 			status() {

@@ -28,7 +28,7 @@ import path from 'node:path';
 import os from 'node:os';
 import http from 'node:http';
 import crypto from 'node:crypto';
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import readline from 'node:readline';
 
 // =============================================================================
@@ -772,6 +772,23 @@ class PKCEClient {
 	async authorize(req) {
 		const url = typeof req.toURL === 'function' ? req.toURL() : String(req);
 		return new Promise((resolve, reject) => {
+			let settled = false;
+			let timer = null;
+			const finish = (err, val) => {
+				if (settled) return;
+				settled = true;
+				if (timer) {
+					clearTimeout(timer);
+					timer = null;
+				}
+				try {
+					server.close();
+				} catch {
+					// ignore
+				}
+				if (err) reject(err);
+				else resolve(val);
+			};
 			const server = http.createServer((httpReq, httpRes) => {
 				try {
 					const parsed = new URL(httpReq.url || '/', 'http://127.0.0.1');
@@ -779,20 +796,20 @@ class PKCEClient {
 					const err = parsed.searchParams.get('error');
 					httpRes.writeHead(200, { 'Content-Type': 'text/html' });
 					httpRes.end('<html><body><h3>Authorization complete. You may close this tab.</h3></body></html>');
-					server.close();
-					if (err) reject(new Error(err));
-					else resolve({ authorizationCode: code ?? '' });
+					if (err) finish(new Error(err));
+					else finish(null, { authorizationCode: code ?? '' });
 				} catch (e) {
-					server.close();
-					reject(e);
+					finish(e);
 				}
+			});
+			server.on('error', (err) => {
+				finish(err);
 			});
 			server.listen(req._port ?? 43819, '127.0.0.1', () => {
 				sendMsg({ type: 'open', target: url });
 			});
-			setTimeout(() => {
-				server.close();
-				reject(new Error('OAuth authorization timed out'));
+			timer = setTimeout(() => {
+				finish(new Error('OAuth authorization timed out'));
 			}, 120_000);
 		});
 	}
@@ -1003,11 +1020,11 @@ async function getFrontmostApplication() {
 }
 
 async function getSelectedText() {
-	try {
-		return execFileSync('wl-paste', ['--primary', '--no-newline'], { encoding: 'utf8', timeout: 800 });
-	} catch {
-		return '';
-	}
+	return new Promise((resolve) => {
+		execFile('wl-paste', ['--primary', '--no-newline'], { encoding: 'utf8', timeout: 800 }, (err, stdout) => {
+			resolve(err ? '' : String(stdout ?? ''));
+		});
+	});
 }
 
 async function getSelectedFinderItems() {

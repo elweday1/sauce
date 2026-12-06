@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { onDestroy } from 'svelte';
 	import type { CompositorContract } from './deps.types.ts';
 	import type { PortalContract } from './deps.types.ts';
 	import type { ModuleContext } from '#host';
@@ -6,6 +7,7 @@
 	import {
 		getColorPickerContext,
 		getColorPickerStore,
+		normalizeHex,
 		pickScreenColor,
 		type ColorPickerModuleConfig
 	} from './index.ts';
@@ -39,10 +41,15 @@
 	const effectiveConfig = $derived(config ?? resolvedCtx?.config ?? {});
 
 	const store = getColorPickerStore();
-	const activeHex = $derived(store.current.activeHex);
+	const activeHex = $derived(normalizeHex(store.current.activeHex) ?? '#86B7E8');
 	const canPick = $derived(Boolean(portal?.pickColor || compositor?.colorPicker?.pickColor));
 
 	let picking = $state(false);
+	let destroyed = false;
+
+	onDestroy(() => {
+		destroyed = true;
+	});
 
 	async function handlePick() {
 		if (picking) return;
@@ -54,7 +61,7 @@
 		try {
 			await pickScreenColor(portal, compositor, effectiveConfig);
 		} finally {
-			picking = false;
+			if (!destroyed) picking = false;
 		}
 	}
 </script>
@@ -67,8 +74,10 @@
 	subtitle={picking ? 'Picking pixel…' : activeHex}
 	active={picking}
 	{expanded}
-	tooltip={`Color Picker · Last color ${activeHex} (Click: Pick from screen · Expand: Formats & WCAG contrast)`}
-	actionTooltip="Pick pixel color from screen"
+	tooltip={canPick
+		? `Color Picker · Last color ${activeHex} (Click: Pick from screen · Expand: Formats & WCAG contrast)`
+		: `Color Picker · Last color ${activeHex} (Click: Open color converter & WCAG contrast)`}
+	actionTooltip={canPick ? 'Pick pixel color from screen' : 'Open Color Picker panel'}
 	onAction={() => void handlePick()}
 	onExpand={triggerExpand}
 />

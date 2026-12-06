@@ -23,21 +23,29 @@ import type {
 	PamConversationStep,
 	PamPromptStyle
 } from './auth-types.ts';
-import {
-	callDbusMethod,
-	createDbusProxy,
-	getAllDbusProperties,
-	type DbusProxy
-} from '#gtk/dbus';
-import { getGI, readFileTextAsync } from '#gtk';
+import { call, createDbusClient, getAllProps, t, type DbusClient } from '#sys/dbus';
+import { env, paths } from '#sys/desktop';
+import { existsSync, readText } from '#sys/fs';
+import { spawn, type ChildProcess } from '#sys/process';
 import { findNativeBinary } from '#host/native';
-import { fileExistsSync, getHomeDir } from '../../host/env.ts';
 import { HOST_API_VERSION, type DoctorCheck, type ModuleContext } from '#host';
 
 const FPRINT_BUS = 'net.reactivated.Fprint';
 const FPRINT_MANAGER_PATH = '/net/reactivated/Fprint/Manager';
 const FPRINT_MANAGER_IFACE = 'net.reactivated.Fprint.Manager';
 const FPRINT_DEVICE_IFACE = 'net.reactivated.Fprint.Device';
+
+const FPRINT_DEVICE_SCHEMA = {
+	methods: {
+		Claim: { args: [t.str] },
+		VerifyStart: { args: [t.str] },
+		VerifyStop: {},
+		Release: {}
+	},
+	signals: {
+		VerifyStatus: [t.str, t.bool]
+	}
+} as const;
 
 const ACCOUNTS_BUS = 'org.freedesktop.Accounts';
 const ACCOUNTS_PATH = '/org/freedesktop/Accounts';
@@ -49,11 +57,12 @@ const PAM_CONVERSATION_TIMEOUT_MS = 30_000;
 interface ActivePamSession {
 	user: string;
 	service: string;
-	proc: any;
-	stdin: any;
-	stdout: any;
+	proc: ChildProcess;
+	writeQueue: Promise<boolean>;
+	escalationTimer: ReturnType<typeof setTimeout> | null;
 	timer: ReturnType<typeof setTimeout> | null;
 	waitingForInput: boolean;
+	exited: boolean;
 	disposed: boolean;
 	lastInfoMessage: string;
 	lastErrorMessage: string;
@@ -61,199 +70,56 @@ interface ActivePamSession {
 	resolvePending: ((step: PamConversationStep) => void) | null;
 }
 
-function writeHelperLineAsync(stdin: any, line: string): Promise<boolean> {
-	const GLib = getGI('GLib', '2.0');
-	if (!stdin || !GLib?.Bytes) return Promise.resolve(false);
-	const encoded = new TextEncoder().encode(`${line}\n`);
-	return new Promise<boolean>((resolve) => {
-		let offset = 0;
-		const finish = (ok: boolean) => {
-			encoded.fill(0);
-			resolve(ok);
-		};
-		const step = () => {
-			const slice = offset === 0 ? encoded : encoded.subarray(offset);
-			const gbytes = GLib.Bytes.new ? GLib.Bytes.new(slice) : new GLib.Bytes(slice);
-			try {
-				if (typeof stdin.write_bytes_async === 'function') {
-					stdin.write_bytes_async(
-						gbytes,
-						GLib.PRIORITY_DEFAULT ?? 0,
-						null,
-						(stream: any, res: any) => {
-							try {
-								const written = Number(stream.write_bytes_finish(res));
-								if (!Number.isFinite(written) || written <= 0) {
-									finish(false);
-									return;
-								}
-								offset += written;
-								if (offset >= encoded.byteLength) {
-									if (typeof stream.flush_async === 'function') {
-										stream.flush_async(
-											GLib.PRIORITY_DEFAULT ?? 0,
-											null,
-											(s: any, fres: any) => {
-												try {
-													s.flush_finish(fres);
-												} catch {
-													// ignore
-												}
-												finish(true);
-											}
-										);
-									} else {
-										finish(true);
-									}
-								} else {
-									step();
-								}
-							} catch {
-								finish(false);
-							}
-						}
-					);
-				} else if (typeof stdin.write_all_async === 'function') {
-					stdin.write_all_async(
-						slice,
-						GLib.PRIORITY_DEFAULT ?? 0,
-						null,
-						(stream: any, res: any) => {
-							try {
-								stream.write_all_finish(res);
-								finish(true);
-							} catch {
-								finish(false);
-							}
-						}
-					);
-				} else {
-					finish(false);
-				}
-			} catch {
-				finish(false);
-			}
-		};
-		step();
+function withTimeoutSignal(parent: AbortSignal | null | undefined, timeoutMs: number): AbortSignal {
+	const timeoutSig = AbortSignal.timeout(timeoutMs);
+	if (!parent || typeof AbortSignal.any !== 'function') {
+		return parent ?? timeoutSig;
+	}
+	return AbortSignal.any([parent, timeoutSig]);
+}
+
+function raceTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
+	let timer: ReturnType<typeof setTimeout> | null = null;
+	const timeout = new Promise<never>((_resolve, reject) => {
+		timer = setTimeout(() => {
+			timer = null;
+			reject(new Error(message));
+		}, timeoutMs);
+	});
+	return Promise.race([promise, timeout]).finally(() => {
+		if (timer !== null) {
+			clearTimeout(timer);
+			timer = null;
+		}
 	});
 }
 
-function gbytesToUint8Array(bytes: any): Uint8Array {
-	if (!bytes) return new Uint8Array(0);
-	if (bytes instanceof Uint8Array) return bytes;
-	if (typeof bytes.toArray === 'function') {
-		const arr = bytes.toArray();
-		return arr instanceof Uint8Array ? arr : new Uint8Array(arr);
+async function readOptionalText(filePath: string, signal?: AbortSignal | null): Promise<string | null> {
+	try {
+		return await readText(filePath, signal ? { signal } : undefined);
+	} catch {
+		return null;
 	}
-	if (typeof bytes.get_data === 'function') {
-		const arr = bytes.get_data();
-		return arr instanceof Uint8Array ? arr : new Uint8Array(arr ?? []);
-	}
-	return new Uint8Array(0);
 }
 
-function decodeBytesUtf8(bytes: any): string {
-	const arr = gbytesToUint8Array(bytes);
-	if (arr.byteLength === 0) return '';
-	return new TextDecoder('utf-8').decode(arr);
-}
-
-function createCleanSubprocessLauncher(flags: number): any | null {
-	const Gio = getGI('Gio', '2.0');
-	const GLib = getGI('GLib', '2.0');
-	if (!Gio?.SubprocessLauncher) return null;
-
-	const launcher = new Gio.SubprocessLauncher({ flags });
-	const curPreload = GLib?.getenv?.('LD_PRELOAD');
-	if (
-		typeof curPreload === 'string' &&
-		(curPreload.includes('libwayland_blur') || curPreload.includes('libgtk4-layer-shell'))
-	) {
-		const filtered = curPreload
-			.split(/[:\s]+/)
-			.filter(
-				(entry) =>
-					entry.length > 0 &&
-					!entry.includes('libwayland_blur') &&
-					!entry.includes('libgtk4-layer-shell')
-			);
-		if (filtered.length === 0) {
-			launcher.unsetenv('LD_PRELOAD');
-		} else {
-			launcher.setenv('LD_PRELOAD', filtered.join(':'), true);
+function writeHelperLineAsync(session: ActivePamSession, line: string): Promise<boolean> {
+	const encoded = new TextEncoder().encode(`${line}\n`);
+	const run = session.writeQueue.catch(() => true).then(async () => {
+		if (session.disposed) {
+			encoded.fill(0);
+			return false;
 		}
-	}
-	return launcher;
-}
-
-function terminateSubprocessGracefully(
-	proc: any,
-	alreadyExited: () => boolean,
-	graceMs = 500
-): () => void {
-	const GLib = getGI('GLib', '2.0');
-	if (!proc || alreadyExited()) return () => {};
-
-	let timerId: number | null = null;
-	let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
-
-	const cancelEscalation = () => {
-		if (timerId !== null) {
-			try {
-				GLib?.Source?.remove?.(timerId);
-			} catch {
-				// ignore
-			}
-			timerId = null;
-		}
-		if (fallbackTimer !== null) {
-			clearTimeout(fallbackTimer);
-			fallbackTimer = null;
-		}
-	};
-
-	let sentSigterm = false;
-	if (typeof proc.send_signal === 'function') {
 		try {
-			proc.send_signal(15);
-			sentSigterm = true;
+			await session.proc.writeStdin(encoded);
+			return true;
 		} catch {
-			sentSigterm = false;
+			return false;
+		} finally {
+			encoded.fill(0);
 		}
-	}
-
-	if (!sentSigterm) {
-		try {
-			proc.force_exit?.();
-		} catch {
-			// ignore
-		}
-		return cancelEscalation;
-	}
-
-	const escalate = () => {
-		timerId = null;
-		fallbackTimer = null;
-		if (alreadyExited()) return;
-		try {
-			if (!proc.get_if_exited?.() && !proc.get_if_signaled?.()) {
-				proc.force_exit?.();
-			}
-		} catch {
-			// ignore
-		}
-	};
-
-	if (typeof GLib?.timeout_add === 'function') {
-		timerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT ?? 0, graceMs, () => {
-			escalate();
-			return GLib.SOURCE_REMOVE ?? false;
-		});
-	} else {
-		fallbackTimer = setTimeout(escalate, graceMs);
-	}
-
-	return cancelEscalation;
+	});
+	session.writeQueue = run;
+	return run;
 }
 
 function normalizePromptLabel(raw: unknown, style: PamPromptStyle): string {
@@ -314,13 +180,13 @@ function classifyFprintDbusError(err: unknown): FingerprintStatusEvent {
 function resolveExistingAvatar(iconFile: unknown, homeDir?: string): string | null {
 	if (typeof iconFile === 'string') {
 		const trimmed = iconFile.trim();
-		if (trimmed && trimmed.startsWith('/') && fileExistsSync(trimmed)) {
+		if (trimmed && trimmed.startsWith('/') && existsSync(trimmed)) {
 			return trimmed;
 		}
 	}
 	if (homeDir) {
 		const face = `${homeDir.replace(/\/+$/, '')}/.face`;
-		if (fileExistsSync(face)) return face;
+		if (existsSync(face)) return face;
 	}
 	return null;
 }
@@ -352,13 +218,13 @@ class PamFprintAuth implements AuthService {
 
 	#ctx: ModuleContext;
 	#started = false;
-	#cancellable: any = null;
+	#abortController: AbortController | null = null;
 	#warnedMissingPam = false;
 	#pamSession: ActivePamSession | null = null;
 
 	// Native fprintd D-Bus verification session state
 	#defaultFprintDevicePath: string | null = null;
-	#activeDeviceProxy: DbusProxy | null = null;
+	#activeDeviceClient: DbusClient<typeof FPRINT_DEVICE_SCHEMA> | null = null;
 	#verifySignalUnsub: (() => void) | null = null;
 	#claimed = false;
 	#verifying = false;
@@ -375,15 +241,12 @@ class PamFprintAuth implements AuthService {
 			void this.stop();
 		});
 
-		const GLib = getGI('GLib', '2.0');
-		const Gio = getGI('Gio', '2.0');
-		this.#cancellable = Gio?.Cancellable ? new Gio.Cancellable() : null;
+		this.#abortController = new AbortController();
 
-		const user = String(GLib?.get_user_name?.() || 'user');
-		const real = String(GLib?.get_real_name?.() || '').trim();
+		const user = env.user || 'user';
 		this.username = user;
-		this.displayName = real && real !== 'Unknown' ? real : user;
-		this.avatarPath = resolveExistingAvatar(null, getHomeDir());
+		this.displayName = user;
+		this.avatarPath = resolveExistingAvatar(null, paths.home());
 
 		await Promise.all([
 			this.#hydrateAccountsUser(user),
@@ -397,11 +260,11 @@ class PamFprintAuth implements AuthService {
 		this.#sessionSeq += 1;
 
 		try {
-			this.#cancellable?.cancel?.();
+			this.#abortController?.abort();
 		} catch {
 			// ignore
 		}
-		this.#cancellable = null;
+		this.#abortController = null;
 
 		this.cancelPamConversation();
 
@@ -413,27 +276,28 @@ class PamFprintAuth implements AuthService {
 
 	async #hydrateAccountsUser(username: string): Promise<void> {
 		try {
-			const objPath = await callDbusMethod<string>({
-				bus: 'system',
-				name: ACCOUNTS_BUS,
-				path: ACCOUNTS_PATH,
-				iface: ACCOUNTS_IFACE,
-				method: 'FindUserByName',
-				signature: '(s)',
-				args: [username],
-				timeoutMs: 3000,
-				cancellable: this.#cancellable
-			});
+			const objPath = await call<string>(
+				{
+					bus: 'system',
+					name: ACCOUNTS_BUS,
+					path: ACCOUNTS_PATH,
+					iface: ACCOUNTS_IFACE
+				},
+				'FindUserByName',
+				[username],
+				[t.str],
+				withTimeoutSignal(this.#abortController?.signal, 3000)
+			);
 			if (!this.#started || typeof objPath !== 'string' || !objPath) return;
 
-			const props = await getAllDbusProperties(
+			const props = await getAllProps(
 				{
 					bus: 'system',
 					name: ACCOUNTS_BUS,
 					path: objPath,
 					iface: ACCOUNTS_USER_IFACE
 				},
-				this.#cancellable
+				this.#abortController?.signal
 			);
 			if (!this.#started) return;
 
@@ -441,40 +305,58 @@ class PamFprintAuth implements AuthService {
 			if (realName) {
 				this.displayName = realName;
 			}
-			const homeDir = typeof props.HomeDirectory === 'string' ? props.HomeDirectory : getHomeDir();
+			const homeDir = typeof props.HomeDirectory === 'string' ? props.HomeDirectory : paths.home();
 			const avatar = resolveExistingAvatar(props.IconFile, homeDir);
 			if (avatar) {
 				this.avatarPath = avatar;
 			}
+			return;
 		} catch {
-			// AccountsService unavailable — keep GLib / ~/.face defaults
+			// Fall back to async /etc/passwd GECOS lookup
+		}
+
+		const raw = await readOptionalText('/etc/passwd', this.#abortController?.signal);
+		if (!this.#started || !raw) return;
+		for (const line of raw.split('\n')) {
+			const parts = line.split(':');
+			if (parts.length < 7) continue;
+			if (parts[0] === username) {
+				const real = (parts[4].split(',')[0] ?? '').trim();
+				if (real && real !== 'Unknown') this.displayName = real;
+				const avatar = resolveExistingAvatar(null, parts[5] || paths.home());
+				if (avatar) this.avatarPath = avatar;
+				break;
+			}
 		}
 	}
 
 	async listUsers(): Promise<AuthUserInfo[]> {
 		// 1. Prefer AccountsService D-Bus
 		try {
-			const paths = await callDbusMethod<string[]>({
-				bus: 'system',
-				name: ACCOUNTS_BUS,
-				path: ACCOUNTS_PATH,
-				iface: ACCOUNTS_IFACE,
-				method: 'ListCachedUsers',
-				timeoutMs: 3000,
-				cancellable: this.#cancellable
-			});
-			if (Array.isArray(paths) && paths.length > 0) {
+			const objPaths = await call<string[]>(
+				{
+					bus: 'system',
+					name: ACCOUNTS_BUS,
+					path: ACCOUNTS_PATH,
+					iface: ACCOUNTS_IFACE
+				},
+				'ListCachedUsers',
+				undefined,
+				undefined,
+				withTimeoutSignal(this.#abortController?.signal, 3000)
+			);
+			if (Array.isArray(objPaths) && objPaths.length > 0) {
 				const loaded = await Promise.all(
-					paths.map(async (objPath): Promise<AuthUserInfo | null> => {
+					objPaths.map(async (objPath): Promise<AuthUserInfo | null> => {
 						try {
-							const props = await getAllDbusProperties(
+							const props = await getAllProps(
 								{
 									bus: 'system',
 									name: ACCOUNTS_BUS,
 									path: objPath,
 									iface: ACCOUNTS_USER_IFACE
 								},
-								this.#cancellable
+								this.#abortController?.signal
 							);
 							if (props.SystemAccount === true) return null;
 							const uname = String(props.UserName ?? '').trim();
@@ -504,7 +386,7 @@ class PamFprintAuth implements AuthService {
 		}
 
 		// 2. Async `/etc/passwd` fallback
-		const raw = await readFileTextAsync('/etc/passwd', this.#cancellable);
+		const raw = await readOptionalText('/etc/passwd', this.#abortController?.signal);
 		const out: AuthUserInfo[] = [];
 		if (raw) {
 			for (const line of raw.split('\n')) {
@@ -549,16 +431,19 @@ class PamFprintAuth implements AuthService {
 			session.resolvePending = null;
 			cb({ done: true, ok: false, message: 'Authentication cancelled' });
 		}
-		try {
-			session.stdin?.close?.(null);
-		} catch {
-			// ignore
+		void session.proc.closeStdin().catch(() => {});
+		if (!session.exited) {
+			session.proc.kill('SIGTERM');
+			if (session.escalationTimer !== null) {
+				clearTimeout(session.escalationTimer);
+			}
+			session.escalationTimer = setTimeout(() => {
+				session.escalationTimer = null;
+				if (!session.exited) {
+					session.proc.kill('SIGKILL');
+				}
+			}, 250);
 		}
-		terminateSubprocessGracefully(
-			session.proc,
-			() => Boolean(session.proc?.get_if_exited?.() || session.proc?.get_if_signaled?.()),
-			250
-		);
 	}
 
 	cancelPamConversation(): void {
@@ -586,33 +471,12 @@ class PamFprintAuth implements AuthService {
 		callbacks?: PamConversationCallbacks
 	): Promise<PamConversationStep> {
 		return new Promise<PamConversationStep>((resolve) => {
-			const Gio = getGI('Gio', '2.0');
-			const GLib = getGI('GLib', '2.0');
-			if (!Gio?.SubprocessLauncher || !Gio?.DataInputStream || !GLib?.Bytes) {
-				const message = 'Gio.SubprocessLauncher unavailable';
-				this.lastAuthError = message;
-				resolve({ done: true, ok: false, message });
-				return;
-			}
-
-			const flags =
-				Gio.SubprocessFlags.STDIN_PIPE |
-				Gio.SubprocessFlags.STDOUT_PIPE |
-				Gio.SubprocessFlags.STDERR_SILENCE;
-			const launcher = createCleanSubprocessLauncher(flags);
-			if (!launcher) {
-				const message = 'Failed to create SubprocessLauncher';
-				this.lastAuthError = message;
-				resolve({ done: true, ok: false, message });
-				return;
-			}
-
 			const argv: string[] = [pamBin, targetUser];
 			if (service) argv.push(service);
 
-			let proc: any;
+			let proc: ChildProcess;
 			try {
-				proc = launcher.spawnv(argv);
+				proc = spawn(argv, { stdout: 'pipe', stderr: 'ignore' });
 			} catch (err) {
 				const message = err instanceof Error ? err.message : String(err);
 				this.lastAuthError = message;
@@ -620,26 +484,28 @@ class PamFprintAuth implements AuthService {
 				return;
 			}
 
-			const stdin = proc.get_stdin_pipe?.();
-			const stdout = new Gio.DataInputStream({
-				base_stream: proc.get_stdout_pipe(),
-				close_base_stream: true
-			});
-
 			const session: ActivePamSession = {
 				user: targetUser,
 				service,
 				proc,
-				stdin,
-				stdout,
+				writeQueue: Promise.resolve(true),
+				escalationTimer: null,
 				timer: null,
 				waitingForInput: false,
+				exited: false,
 				disposed: false,
 				lastInfoMessage: '',
 				lastErrorMessage: '',
 				callbacks,
 				resolvePending: resolve
 			};
+			void proc.exited.then(() => {
+				session.exited = true;
+				if (session.escalationTimer !== null) {
+					clearTimeout(session.escalationTimer);
+					session.escalationTimer = null;
+				}
+			});
 			this.#pamSession = session;
 			this.#armPamTimeout(session);
 
@@ -653,6 +519,8 @@ class PamFprintAuth implements AuthService {
 
 			const finishConversation = (ok: boolean, code?: number, message?: string) => {
 				if (session.disposed) return;
+				const cb = session.resolvePending;
+				session.resolvePending = null;
 				const finalMsg =
 					message?.trim() ||
 					(!ok ? session.lastErrorMessage || session.lastInfoMessage || undefined : undefined);
@@ -666,31 +534,15 @@ class PamFprintAuth implements AuthService {
 					...(session.lastErrorMessage ? { errorMessage: session.lastErrorMessage } : {})
 				};
 				this.#disposePamSession();
-				settlePending(step);
+				cb?.(step);
 			};
 
-			const readNextLine = () => {
-				if (session.disposed) return;
-				stdout.read_line_async(GLib.PRIORITY_DEFAULT ?? 0, null, (_s: any, res: any) => {
-					if (session.disposed) return;
-					try {
-						let rawLine: string | null = null;
-						if (typeof stdout.read_line_finish_utf8 === 'function') {
-							const [str] = stdout.read_line_finish_utf8(res);
-							rawLine = str;
-						} else {
-							const [bytes] = stdout.read_line_finish(res);
-							rawLine = bytes ? decodeBytesUtf8(bytes) : null;
-						}
-						if (rawLine === null || rawLine === undefined) {
-							finishConversation(false, undefined, 'Authentication failed');
-							return;
-						}
+			void (async () => {
+				try {
+					for await (const rawLine of proc.stdoutLines) {
+						if (session.disposed) return;
 						const trimmed = rawLine.trim();
-						if (!trimmed) {
-							readNextLine();
-							return;
-						}
+						if (!trimmed) continue;
 
 						let parsed: {
 							type?: string;
@@ -707,8 +559,7 @@ class PamFprintAuth implements AuthService {
 						}
 
 						if (!parsed || typeof parsed !== 'object') {
-							readNextLine();
-							return;
+							continue;
 						}
 
 						if (parsed.type === 'info') {
@@ -721,8 +572,7 @@ class PamFprintAuth implements AuthService {
 									// ignore callback errors
 								}
 							}
-							readNextLine();
-							return;
+							continue;
 						}
 
 						if (parsed.type === 'error') {
@@ -735,8 +585,7 @@ class PamFprintAuth implements AuthService {
 									// ignore callback errors
 								}
 							}
-							readNextLine();
-							return;
+							continue;
 						}
 
 						if (parsed.type === 'prompt') {
@@ -746,13 +595,12 @@ class PamFprintAuth implements AuthService {
 							if (!firstPromptConsumed) {
 								firstPromptConsumed = true;
 								this.#armPamTimeout(session);
-								void writeHelperLineAsync(stdin, initialResponse).then((okWrite) => {
+								void writeHelperLineAsync(session, initialResponse).then((okWrite) => {
 									if (!okWrite && !session.disposed) {
 										finishConversation(false, 5, 'PAM helper connection closed');
 									}
 								});
-								readNextLine();
-								return;
+								continue;
 							}
 
 							// Second or subsequent PAM challenge (2FA OTP, FIDO2 PIN / security key):
@@ -767,8 +615,7 @@ class PamFprintAuth implements AuthService {
 								...(session.lastInfoMessage ? { infoMessage: session.lastInfoMessage } : {}),
 								...(session.lastErrorMessage ? { errorMessage: session.lastErrorMessage } : {})
 							});
-							readNextLine();
-							return;
+							continue;
 						}
 
 						if (parsed.type === 'result' || typeof parsed.ok === 'boolean') {
@@ -780,15 +627,16 @@ class PamFprintAuth implements AuthService {
 							);
 							return;
 						}
-
-						readNextLine();
-					} catch {
+					}
+					if (!session.disposed) {
+						finishConversation(false, undefined, 'Authentication failed');
+					}
+				} catch {
+					if (!session.disposed) {
 						finishConversation(false, undefined, 'PAM authentication helper error');
 					}
-				});
-			};
-
-			readNextLine();
+				}
+			})();
 		});
 	}
 
@@ -816,11 +664,13 @@ class PamFprintAuth implements AuthService {
 		) {
 			const active = this.#pamSession;
 			active.waitingForInput = false;
+			active.lastInfoMessage = '';
+			active.lastErrorMessage = '';
 			if (callbacks) active.callbacks = callbacks;
 			this.#armPamTimeout(active);
 			return await new Promise<PamConversationStep>((resolve) => {
 				active.resolvePending = resolve;
-				void writeHelperLineAsync(active.stdin, response ?? '').then((okWrite) => {
+				void writeHelperLineAsync(active, response ?? '').then((okWrite) => {
 					if (!okWrite && !active.disposed) {
 						active.resolvePending = null;
 						this.#disposePamSession();
@@ -884,15 +734,18 @@ class PamFprintAuth implements AuthService {
 	async #getDefaultFprintDevicePath(): Promise<string | null> {
 		if (this.#defaultFprintDevicePath) return this.#defaultFprintDevicePath;
 		try {
-			const devPath = await callDbusMethod<string>({
-				bus: 'system',
-				name: FPRINT_BUS,
-				path: FPRINT_MANAGER_PATH,
-				iface: FPRINT_MANAGER_IFACE,
-				method: 'GetDefaultDevice',
-				timeoutMs: 3000,
-				cancellable: this.#cancellable
-			});
+			const devPath = await call<string>(
+				{
+					bus: 'system',
+					name: FPRINT_BUS,
+					path: FPRINT_MANAGER_PATH,
+					iface: FPRINT_MANAGER_IFACE
+				},
+				'GetDefaultDevice',
+				undefined,
+				undefined,
+				withTimeoutSignal(this.#abortController?.signal, 3000)
+			);
 			if (typeof devPath === 'string' && devPath.startsWith('/')) {
 				this.#defaultFprintDevicePath = devPath;
 				return devPath;
@@ -905,17 +758,18 @@ class PamFprintAuth implements AuthService {
 
 	async #listEnrolledFingers(devPath: string, user: string): Promise<string[]> {
 		try {
-			const fingers = await callDbusMethod<string[]>({
-				bus: 'system',
-				name: FPRINT_BUS,
-				path: devPath,
-				iface: FPRINT_DEVICE_IFACE,
-				method: 'ListEnrolledFingers',
-				signature: '(s)',
-				args: [user],
-				timeoutMs: 3000,
-				cancellable: this.#cancellable
-			});
+			const fingers = await call<string[]>(
+				{
+					bus: 'system',
+					name: FPRINT_BUS,
+					path: devPath,
+					iface: FPRINT_DEVICE_IFACE
+				},
+				'ListEnrolledFingers',
+				[user],
+				[t.str],
+				withTimeoutSignal(this.#abortController?.signal, 3000)
+			);
 			return Array.isArray(fingers) ? fingers.map(String).filter(Boolean) : [];
 		} catch {
 			return [];
@@ -942,11 +796,11 @@ class PamFprintAuth implements AuthService {
 			this.#verifySignalUnsub = null;
 		}
 
-		const proxy = this.#activeDeviceProxy;
+		const client = this.#activeDeviceClient;
 		const wasVerifying = this.#verifying;
 		const wasClaimed = this.#claimed;
 
-		this.#activeDeviceProxy = null;
+		this.#activeDeviceClient = null;
 		this.#verifying = false;
 		this.#claimed = false;
 
@@ -954,16 +808,16 @@ class PamFprintAuth implements AuthService {
 			this.fprintStatus = this.fprintAvailable ? 'idle' : 'unavailable';
 		}
 
-		if (proxy) {
+		if (client) {
 			try {
 				if (wasVerifying) {
-					await proxy.call('VerifyStop', undefined, undefined, 2500).catch(() => {});
+					await raceTimeout(client.call('VerifyStop'), 2500, 'VerifyStop timed out').catch(() => {});
 				}
 				if (wasClaimed) {
-					await proxy.call('Release', undefined, undefined, 2500).catch(() => {});
+					await raceTimeout(client.call('Release'), 2500, 'Release timed out').catch(() => {});
 				}
 			} finally {
-				proxy.destroy();
+				client.dispose();
 			}
 		}
 	}
@@ -1008,26 +862,29 @@ class PamFprintAuth implements AuthService {
 		}
 		this.fprintAvailable = true;
 
-		const proxy = createDbusProxy({
-			bus: 'system',
-			name: FPRINT_BUS,
-			path: devPath,
-			iface: FPRINT_DEVICE_IFACE
-		});
-		this.#activeDeviceProxy = proxy;
+		const client = createDbusClient(
+			{
+				bus: 'system',
+				name: FPRINT_BUS,
+				path: devPath,
+				iface: FPRINT_DEVICE_IFACE
+			},
+			FPRINT_DEVICE_SCHEMA
+		);
+		this.#activeDeviceClient = client;
 
 		try {
-			await proxy.call('Claim', '(s)', [targetUser], 4000, this.#cancellable);
+			await raceTimeout(client.call('Claim', targetUser), 4000, 'fprintd Claim timed out');
 			if (!this.#started || seq !== this.#sessionSeq) {
-				await proxy.call('Release', undefined, undefined, 2500).catch(() => {});
-				proxy.destroy();
-				if (this.#activeDeviceProxy === proxy) this.#activeDeviceProxy = null;
+				await raceTimeout(client.call('Release'), 2500, 'Release timed out').catch(() => {});
+				client.dispose();
+				if (this.#activeDeviceClient === client) this.#activeDeviceClient = null;
 				return;
 			}
 			this.#claimed = true;
 
 			// Subscribe to `VerifyStatus(s result, b done)` BEFORE calling `VerifyStart` so zero signals race
-			this.#verifySignalUnsub = proxy.onSignal('VerifyStatus', (result: string, done: boolean) => {
+			this.#verifySignalUnsub = client.watchSignal('VerifyStatus', (result: string, done: boolean) => {
 				if (!this.#started || seq !== this.#sessionSeq) return;
 				const ev = mapFprintVerifyResult(String(result ?? ''));
 				if (done || ev.status === 'matched' || ev.status === 'unavailable') {
@@ -1037,9 +894,11 @@ class PamFprintAuth implements AuthService {
 				emit(ev);
 			});
 
-			await proxy.call('VerifyStart', '(s)', ['any'], 4000, this.#cancellable);
-			if (!this.#started || seq !== this.#sessionSeq) {
-				await this.#releaseFprintDevice(false);
+			await raceTimeout(client.call('VerifyStart', 'any'), 4000, 'fprintd VerifyStart timed out');
+			if (!this.#started || seq !== this.#sessionSeq || this.#activeDeviceClient !== client) {
+				if (this.#activeDeviceClient === client) {
+					await this.#releaseFprintDevice(false);
+				}
 				return;
 			}
 			this.#verifying = true;
@@ -1068,7 +927,7 @@ const PAM_SERVICE_PATHS = [
 
 /** Health check for PAM service configuration, wired onto `lockModule.check`. */
 export function checkPamService(): readonly DoctorCheck[] {
-	const pamService = PAM_SERVICE_PATHS.find((p) => fileExistsSync(p));
+	const pamService = PAM_SERVICE_PATHS.find((p) => existsSync(p));
 	return [
 		{
 			id: 'security.pam-service',

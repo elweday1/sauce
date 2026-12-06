@@ -21,7 +21,7 @@ import type {
 import type { LocationContract } from './deps.types.ts';
 import type { NetworkContract } from './deps.types.ts';
 import type { SessionContract } from './deps.types.ts';
-import type { ModuleBehavior, ModuleContext } from '#host';
+import { defineSettings, owned, type ModuleBehavior, type ModuleContext } from '#host';
 import {
 	disposeWeatherStore,
 	getWeatherStore,
@@ -63,7 +63,9 @@ function parseHhMmParts(hhmm: string | undefined): [number, number] | null {
 	if (!m) return null;
 	const hh = Number(m[1]);
 	const mm = Number(m[2]);
-	if (!Number.isFinite(hh) || !Number.isFinite(mm)) return null;
+	if (!Number.isFinite(hh) || !Number.isFinite(mm) || hh < 0 || hh > 23 || mm < 0 || mm > 59) {
+		return null;
+	}
 	return [hh, mm];
 }
 
@@ -137,16 +139,17 @@ export function createWeatherCalendarSource(store: WeatherAppletStore): Calendar
 
 			const sunrise = pt.sunrise || (index === 0 ? snap.sunrise : '');
 			const sunset = pt.sunset || (index === 0 ? snap.sunset : '');
-			const daylightPart = sunrise && sunset ? ` · Daylight ${sunrise}–${sunset}` : '';
+			const daylightPart = sunrise && sunset ? `Daylight ${sunrise}–${sunset}` : '';
 			const locationPrefix = snap.location ? `${snap.location}: ` : '';
 			const tooltip = [
 				`${locationPrefix}${cond || 'Forecast'}`,
 				`High ${store.formatTemp(pt.highC, true)}, Low ${store.formatTemp(pt.lowC, true)}`,
 				isToday ? `Currently ${store.formatTemp(snap.tempC, true)} (feels ${store.formatTemp(snap.feelsLikeC, true)})` : '',
-				precipStr
+				precipStr,
+				daylightPart
 			]
 				.filter(Boolean)
-				.join(' · ') + daylightPart;
+				.join(' · ');
 
 			return {
 				sourceId: WEATHER_SOURCE_ID,
@@ -331,6 +334,54 @@ export const weatherModule: ModuleBehavior<WeatherConfig> = {
 		panel: () => import('./WeatherPanel.svelte').then((m) => m.default)
 	},
 	style: () => import('./style.css').then((m) => m.default),
+	settings: defineSettings({
+		moduleId: 'weather',
+		page: 'workspace/weather',
+		pages: [
+			{
+				id: 'workspace/weather',
+				category: 'workspace',
+				label: 'Weather',
+				description: 'Temperature units and forecast refresh interval',
+				icon: 'partly_cloudy_day',
+				order: 45
+			}
+		],
+		groups: [
+			{
+				id: 'weather-prefs',
+				page: 'workspace/weather',
+				title: 'Forecast Preferences',
+				order: 10,
+				fields: [
+					owned.select(
+						'unit',
+						'c',
+						[
+							{ value: 'c', label: 'Celsius (°C)' },
+							{ value: 'f', label: 'Fahrenheit (°F)' }
+						],
+						{
+							label: 'Temperature Unit',
+							description: 'Display temperatures in metric or imperial units',
+							icon: 'thermostat',
+							keywords: ['weather', 'temperature', 'celsius', 'fahrenheit', 'units']
+						}
+					),
+					owned.slider('refreshMinutes', 20, {
+						label: 'Refresh Interval',
+						description: 'Minutes between automatic Open-Meteo forecast updates',
+						icon: 'update',
+						min: 10,
+						max: 120,
+						step: 5,
+						unit: 'min',
+						keywords: ['weather', 'refresh', 'interval', 'forecast']
+					})
+				]
+			}
+		]
+	}),
 	start(ctx) {
 		activeCtx = ctx;
 		const store = getWeatherStore();
@@ -340,6 +391,19 @@ export const weatherModule: ModuleBehavior<WeatherConfig> = {
 			getSession: () => ctx.useOptional<SessionContract>('session'),
 			getNetwork: () => ctx.useOptional<NetworkContract>('network')
 		});
+
+		ctx.scope.add(
+			ctx.on('host:setting-changed', (ev) => {
+				if (ev?.moduleId === 'weather' || ev?.moduleId === 'applets/weather' || ev?.moduleId === ctx.id) {
+					store.applySetting(ev.key, ev.value);
+				}
+			})
+		);
+		ctx.scope.add(
+			ctx.on('host:config-applied', () => {
+				store.updateConfig(ctx.config);
+			})
+		);
 
 		ctx.scope.add(() => {
 			if (activeCtx === ctx) activeCtx = null;

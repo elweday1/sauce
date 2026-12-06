@@ -2,7 +2,7 @@
 
 Hardware telemetry pill displaying active power profile, battery charge limit, and platform sensors.
 
-**Kind:** Applet · **Surfaces:** `pill`
+**Kind:** Applet · **Surfaces:** `pill` · **Settings page:** `hardware/power`
 
 ## Usage
 
@@ -16,14 +16,17 @@ sauce module disable hardware
 ## Surfaces
 
 - `pill` → `HardwarePill.svelte`
+- `settings` (`hardware/power`) → `HardwarePowerPane.svelte`
 
 ## Dependencies
 
 - **Requires capabilities:** `hardware`
+- **Optional capabilities:** `battery` (live battery telemetry card in `HardwarePowerPane.svelte`)
 
 ## Files
 
 - `HardwarePill.svelte`
+- `HardwarePowerPane.svelte`
 - `deps.types.ts`
 - `index.ts`
 - `manifest.json`

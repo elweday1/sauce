@@ -1,0 +1,24 @@
+{
+  "id": "battery",
+  "meta": {
+    "label": "Battery & Power",
+    "icon": "battery_full",
+    "description": "Battery telemetry, history chart, peripherals, sleep inhibitors, energy culprits & hardware controls",
+    "defaultSpan": 4,
+    "defaultSection": "end"
+  },
+  "provides": "battery",
+  "priority": 60,
+  "optional": {
+    "capabilities": ["session", "brightness"],
+    "dbus": [
+      {
+        "id": "daemon.upower",
+        "name": "UPower",
+        "bus": "system",
+        "service": "org.freedesktop.UPower",
+        "purpose": "battery telemetry and peripheral power levels"
+      }
+    ]
+  }
+}

@@ -10,18 +10,18 @@
  *   under full WMs (Niri, Sway, Hyprland), `GreeterView` triggers `compositor.session.quit()`.
  */
 
-import GLib from 'gi://GLib?version=2.0';
+import { getEnv, readTextFileSync, setEnv } from '#host/env';
 import { bootShellHost } from '../../host/boot.ts';
-import { registerBuiltinModules } from '#modules/catalog';
+import { registerModules } from '#modules/catalog';
 
 function applySyncedGreeterStyle(): void {
-	if (GLib.getenv('SHELL_THEME_STYLE')) return;
+	if (getEnv('SHELL_THEME_STYLE')) return;
 	try {
-		const [ok, bytes] = GLib.file_get_contents('/var/cache/shell-greeter/style');
-		if (!ok || !bytes) return;
-		const style = new TextDecoder().decode(bytes).replace(/[\r\n]/g, '').trim();
+		const raw = readTextFileSync('/var/cache/shell-greeter/style');
+		if (!raw) return;
+		const style = raw.replace(/[\r\n]/g, '').trim();
 		if (/^[A-Za-z0-9_-]{1,64}$/.test(style)) {
-			GLib.setenv('SHELL_THEME_STYLE', style, false);
+			setEnv('SHELL_THEME_STYLE', style, false);
 		}
 	} catch {
 		// optional synced cache
@@ -35,6 +35,6 @@ void bootShellHost({
 	enableIpc: false,
 	forceCliArgs: ['--only', 'greeter'],
 	registerLoaders(loader) {
-		registerBuiltinModules(loader);
+		registerModules(loader);
 	}
 });

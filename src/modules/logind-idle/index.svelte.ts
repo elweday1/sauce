@@ -5,18 +5,36 @@
  * - 100% async `org.freedesktop.login1` D-Bus (ZERO `call_sync` on the main thread).
  * - Direct Unix FD `Inhibit("sleep", ..., "delay")` & `Inhibit("idle", ..., "block")`
  *   via `call_with_unix_fd_list` (ZERO `systemd-inhibit`, `systemctl`, or `loginctl` forks).
- * - Hardened `dist/native/shell-idle` Wayland `ext-idle-notify-v1` monitor with dim/lock/dpms/suspend stages.
+ * - Hardened `dist/native/idle` Wayland `ext-idle-notify-v1` monitor with dim/lock/dpms/suspend stages.
  * - 0 Hz event-driven `UPower` (`OnBattery`), `PowerProfiles` (`power-saver`), and
  *   `Gio.MemoryMonitor` (`low-memory-warning`) + paused-when-idle 30s thermal/PSI checks.
+ * - Live settings reactivity (`host:setting-changed` & `host:config-applied`) with debounced daemon restarts.
  * - ZERO import-time or constructor side effects; all resources start in `start()` and release in `stop()`.
  */
 
-import type { CompositorContract } from './deps.types.ts';
 import type { MemoryPressure, SessionContract, ThermalState } from './types.ts';
-import { callDbusMethod, createDbusProxy, unpackVariant, type DbusProxy } from '#gtk/dbus';
-import { execAsync, getGI, readFileTextAsync } from '#gtk';
-import { defineSettings, owned, type ModuleBehavior, type ModuleContext, type Unsubscribe } from '#host';
-import { findNativeBinary } from '#host/native';
+import {
+	acquireUnixFdCall,
+	call,
+	createDbusClient,
+	getAllProps,
+	t,
+	type DbusClient,
+	type UnixFdHandle
+} from '#sys/dbus';
+import { env, getAppId, inhibit, memoryPressure, paths } from '#sys/desktop';
+import { listDir, readText } from '#sys/fs';
+import { exec } from '#sys/process';
+import { SignalScope } from '#ui/surface';
+import {
+	defineSettings,
+	owned,
+	type EventHandle,
+	type ModuleBehavior,
+	type ModuleContext,
+	type Unsubscribe
+} from '#host';
+import { findNativeBinary, spawnNdjsonDaemon, type NdjsonDaemonHandle } from '#host/native';
 
 interface IdleProfileTimeouts {
 	dimTimeoutSec: number;
@@ -28,6 +46,7 @@ interface IdleProfileTimeouts {
 interface SessionProviderConfig {
 	lockBeforeSuspend?: boolean;
 	idleEnabled?: boolean;
+	dimPercent?: number;
 	dimTimeoutSec?: number;
 	lockTimeoutSec?: number;
 	dpmsTimeoutSec?: number;
@@ -87,6 +106,7 @@ function normalizeSessionConfig(rawInput: Record<string, unknown> | undefined): 
 	return {
 		lockBeforeSuspend: readBoolOpt(raw, 'lockBeforeSuspend', 'lock-before-suspend'),
 		idleEnabled: readBoolOpt(raw, 'idleEnabled', 'idle-enabled'),
+		dimPercent: readNumOpt(raw, 'dimPercent', 'dim-percent'),
 		dimTimeoutSec: top.dimTimeoutSec,
 		lockTimeoutSec: top.lockTimeoutSec,
 		dpmsTimeoutSec: top.dpmsTimeoutSec,
@@ -108,6 +128,7 @@ const IDLE_INITIAL_BACKOFF_MS = 500;
 const IDLE_MAX_BACKOFF_MS = 30_000;
 const IDLE_MAX_RAPID_RESTARTS = 10;
 const IDLE_HEALTHY_UPTIME_MS = 10_000;
+const IDLE_CONFIG_DEBOUNCE_MS = 250;
 
 const DEFAULT_AC_TIMEOUTS: IdleProfileTimeouts = {
 	dimTimeoutSec: 300,
@@ -128,55 +149,111 @@ const LOGIN1_MANAGER_PATH = '/org/freedesktop/login1';
 const LOGIN1_MANAGER_IFACE = 'org.freedesktop.login1.Manager';
 const LOGIN1_SESSION_IFACE = 'org.freedesktop.login1.Session';
 
-function getCurrentUid(): number {
-	const Gio = getGI('Gio', '2.0');
+function withTimeoutSignal(parent: AbortSignal | undefined, timeoutMs: number): AbortSignal {
+	const timeoutSig = AbortSignal.timeout(timeoutMs);
+	if (!parent || typeof AbortSignal.any !== 'function') {
+		return parent ?? timeoutSig;
+	}
+	return AbortSignal.any([parent, timeoutSig]);
+}
+
+async function readFileTextAsync(filePath: string, signal?: AbortSignal): Promise<string | null> {
+	if (signal?.aborted) return null;
 	try {
-		const cred = Gio?.Credentials ? new Gio.Credentials() : null;
-		const uid = cred?.get_unix_user?.();
-		if (typeof uid === 'number' && uid >= 0) return uid;
+		return await readText(filePath, signal ? { signal } : undefined);
+	} catch {
+		return null;
+	}
+}
+
+function splitShellCommand(command: string): string[] {
+	const args: string[] = [];
+	let cur = '';
+	let inSingle = false;
+	let inDouble = false;
+	let escaped = false;
+	let hasToken = false;
+
+	for (let i = 0; i < command.length; i++) {
+		const ch = command[i]!;
+		if (escaped) {
+			cur += ch;
+			escaped = false;
+			hasToken = true;
+			continue;
+		}
+		if (ch === '\\' && !inSingle) {
+			escaped = true;
+			hasToken = true;
+			continue;
+		}
+		if (ch === "'" && !inDouble) {
+			inSingle = !inSingle;
+			hasToken = true;
+			continue;
+		}
+		if (ch === '"' && !inSingle) {
+			inDouble = !inDouble;
+			hasToken = true;
+			continue;
+		}
+		if (!inSingle && !inDouble && /\s/.test(ch)) {
+			if (hasToken) {
+				args.push(cur);
+				cur = '';
+				hasToken = false;
+			}
+			continue;
+		}
+		cur += ch;
+		hasToken = true;
+	}
+	if (hasToken) args.push(cur);
+	return args;
+}
+
+async function execCommandAsync(command: string | readonly string[]): Promise<string> {
+	const argv =
+		typeof command === 'string'
+			? /[|&;<>()$`]/.test(command)
+				? ['sh', '-c', command]
+				: splitShellCommand(command)
+			: [...command];
+	if (argv.length === 0) throw new Error('Empty command');
+	const res = await exec(argv);
+	if (!res.ok) {
+		throw new Error(res.stderr.trim() || `${argv[0] ?? 'command'} exited with status ${res.code}`);
+	}
+	return res.stdout;
+}
+
+async function getCurrentUidAsync(signal?: AbortSignal): Promise<number> {
+	const status = await readFileTextAsync('/proc/self/status', signal);
+	if (status) {
+		const match = status.match(/^Uid:\s+(\d+)/m);
+		if (match) {
+			const uid = Number(match[1]);
+			if (Number.isFinite(uid) && uid >= 0) return uid;
+		}
+	}
+	try {
+		if (typeof process !== 'undefined' && typeof process.getuid === 'function') {
+			const uid = process.getuid();
+			if (typeof uid === 'number' && uid >= 0) return uid;
+		}
 	} catch {
 		// fall through
+	}
+	const runtimeMatch = paths.runtime().match(/\/run\/user\/(\d+)/);
+	if (runtimeMatch) {
+		const uid = Number(runtimeMatch[1]);
+		if (Number.isFinite(uid) && uid >= 0) return uid;
 	}
 	return 1000;
 }
 
-function createCleanLauncher(Gio: any, GLib: any, flags: number): any {
-	const launcher = new Gio.SubprocessLauncher({ flags });
-	const curPreload = GLib?.getenv?.('LD_PRELOAD');
-	if (
-		typeof curPreload === 'string' &&
-		(curPreload.includes('libwayland_blur') || curPreload.includes('libgtk4-layer-shell'))
-	) {
-		const filtered = curPreload
-			.split(/[:\s]+/)
-			.filter((e) => e && !e.includes('libwayland_blur') && !e.includes('libgtk4-layer-shell'));
-		if (filtered.length === 0) {
-			launcher.unsetenv('LD_PRELOAD');
-		} else {
-			launcher.setenv('LD_PRELOAD', filtered.join(':'), true);
-		}
-	}
-	return launcher;
-}
-
-function closeStreamSafe(stream: any): void {
-	if (!stream) return;
-	try {
-		stream.close?.(null);
-	} catch {
-		// ignore
-	}
-}
-
-function removeGlibSource(id: number | null): void {
-	if (id === null) return;
-	const GLib = getGI('GLib', '2.0');
-	try {
-		if (GLib?.Source?.remove) GLib.Source.remove(id);
-		else GLib?.source_remove?.(id);
-	} catch {
-		// ignore
-	}
+function closeStreamSafe(stream: UnixFdHandle | null): void {
+	stream?.close?.();
 }
 
 async function acquireLogin1InhibitorAsync(
@@ -184,123 +261,29 @@ async function acquireLogin1InhibitorAsync(
 	who: string,
 	why: string,
 	mode: 'delay' | 'block',
-	cancellable: any
-): Promise<any | null> {
-	const Gio = getGI('Gio', '2.0');
-	const GioUnix = getGI('GioUnix', '2.0');
-	const GLib = getGI('GLib', '2.0');
-	const conn = Gio?.DBus?.system;
-	if (!conn || typeof conn.call_with_unix_fd_list !== 'function' || !GLib?.Variant) {
-		return null;
-	}
-
-	const InputStreamCtor = GioUnix?.InputStream ?? Gio.UnixInputStream;
-	if (!InputStreamCtor) return null;
-
-	return new Promise<any | null>((resolve) => {
-		try {
-			conn.call_with_unix_fd_list(
-				LOGIN1_NAME,
-				LOGIN1_MANAGER_PATH,
-				LOGIN1_MANAGER_IFACE,
-				'Inhibit',
-				new GLib.Variant('(ssss)', [what, who, why, mode]),
-				null,
-				Gio.DBusCallFlags?.NONE ?? 0,
-				5000,
-				null,
-				cancellable ?? null,
-				(source: any, res: any) => {
-					try {
-						const [reply, outFdList] = source.call_with_unix_fd_list_finish(res);
-						const unpacked = unpackVariant(reply);
-						const fdIdx = Array.isArray(unpacked) ? Number(unpacked[0] ?? 0) : Number(unpacked ?? 0);
-						const fds: number[] = outFdList?.steal_fds?.() ?? [];
-						let keptStream: any = null;
-
-						for (let i = 0; i < fds.length; i++) {
-							const fd = fds[i];
-							if (typeof fd !== 'number' || fd < 0) continue;
-							const stream = new InputStreamCtor({ fd, close_fd: true });
-							if (i === fdIdx && !keptStream) {
-								keptStream = stream;
-							} else {
-								closeStreamSafe(stream);
-							}
-						}
-
-						if (cancellable?.is_cancelled?.()) {
-							closeStreamSafe(keptStream);
-							resolve(null);
-							return;
-						}
-						resolve(keptStream);
-					} catch {
-						resolve(null);
-					}
-				}
-			);
-		} catch {
-			resolve(null);
-		}
+	signal?: AbortSignal
+): Promise<UnixFdHandle | null> {
+	return acquireUnixFdCall({
+		bus: 'system',
+		name: LOGIN1_NAME,
+		path: LOGIN1_MANAGER_PATH,
+		iface: LOGIN1_MANAGER_IFACE,
+		method: 'Inhibit',
+		args: [what, who, why, mode],
+		codecs: [t.str, t.str, t.str, t.str],
+		timeoutMs: 5000,
+		signal
 	});
 }
 
-async function listDirectoryEntriesAsync(dirPath: string): Promise<string[]> {
-	const Gio = getGI('Gio', '2.0');
-	const GLib = getGI('GLib', '2.0');
-	if (!Gio?.File?.new_for_path) return [];
-
-	return new Promise<string[]>((resolve) => {
-		try {
-			const dir = Gio.File.new_for_path(dirPath);
-			dir.enumerate_children_async(
-				'standard::name',
-				Gio.FileQueryInfoFlags?.NONE ?? 0,
-				GLib?.PRIORITY_DEFAULT_IDLE ?? 200,
-				null,
-				(f: any, res: any) => {
-					try {
-						const enumerator = f.enumerate_children_finish(res);
-						const names: string[] = [];
-						const readBatch = () => {
-							enumerator.next_files_async(
-								32,
-								GLib?.PRIORITY_DEFAULT_IDLE ?? 200,
-								null,
-								(en: any, r2: any) => {
-									try {
-										const list = en.next_files_finish(r2);
-										if (!list || list.length === 0) {
-											try {
-												en.close?.(null);
-											} catch {
-												// ignore
-											}
-											resolve(names);
-											return;
-										}
-										for (const info of list) {
-											const n = info?.get_name?.();
-											if (typeof n === 'string') names.push(n);
-										}
-										readBatch();
-									} catch {
-										resolve(names);
-									}
-								}
-							);
-						};
-						readBatch();
-					} catch {
-						resolve([]);
-					}
-				}
-			);
-		} catch {
-			resolve([]);
-		}
-	});
+async function listDirectoryEntriesAsync(dirPath: string, signal?: AbortSignal): Promise<string[]> {
+	if (signal?.aborted) return [];
+	try {
+		const entries = await listDir(dirPath, signal ? { signal } : undefined);
+		return entries.map((e) => e.name);
+	} catch {
+		return [];
+	}
 }
 
 function parsePsiAvg10(raw: string): { some: number; full: number } {
@@ -332,46 +315,40 @@ class LogindIdleSessionProvider implements SessionContract {
 	sessionId = $state<string | null>(null);
 
 	readonly #ctx: ModuleContext;
-	readonly #cfg: SessionProviderConfig;
+	#cfg: SessionProviderConfig;
 
 	#started = false;
 	#runSeq = 0;
-	#cancellable: any = null;
+	#scope = new SignalScope();
+	#abortController: AbortController | null = null;
 	#sessionPath: string | null = null;
 
-	#managerProxy: DbusProxy | null = null;
-	#sessionProxy: DbusProxy | null = null;
-	#upowerProxy: DbusProxy | null = null;
-	#powerProfilesProxy: DbusProxy | null = null;
+	#managerClient: DbusClient | null = null;
+	#sessionClient: DbusClient | null = null;
+	#upowerClient: DbusClient | null = null;
+	#powerProfilesClient: DbusClient | null = null;
 
 	#sleepFdStream: any = null;
-	#idleFdStream: any = null;
-	#gtkInhibitApp: any = null;
-	#gtkInhibitCookie = 0;
-	#idleInhibitCancellable: any = null;
-	#sleepReleaseTimerId: number | null = null;
-	#sleepReleaseFallbackTimer: ReturnType<typeof setTimeout> | null = null;
-	#busLockUnsubs: Array<() => void> = [];
+	#sleepInhibitAbort: AbortController | null = null;
+	#sleepInhibitSeq = 0;
+	#sleepReleaseCancel: (() => void) | null = null;
 
-	#idleProc: any = null;
-	#idleStdin: any = null;
-	#idleStdout: any = null;
-	#idleCancellable: any = null;
-	#idleKillSourceId: number | null = null;
-	#idleKillFallbackTimer: ReturnType<typeof setTimeout> | null = null;
-	#idleRestartSourceId: number | null = null;
-	#idleRestartFallbackTimer: ReturnType<typeof setTimeout> | null = null;
-	#idleBackoffMs = IDLE_INITIAL_BACKOFF_MS;
-	#idleRestartCount = 0;
-	#idleStartedAt = 0;
+	#idleFdStream: any = null;
+	#unsubDesktopInhibit: (() => void) | null = null;
+	#idleInhibitAbort: AbortController | null = null;
+	#manualIdleInhibit = false;
+	#manualIdleInhibitReason = 'User enabled idle inhibitor';
+	#currentInhibitReason: string | null = null;
+	#externalIdleInhibits = new Set<EventHandle<Record<string, unknown>>>();
+
+	#idleDaemon: NdjsonDaemonHandle | null = null;
+	#idleConfigDebounceCancel: (() => void) | null = null;
 	#activeIdleKey = '';
 
-	#memMonitor: any = null;
-	#memMonitorSignalId: number | null = null;
 	#lastMemWarningAt = 0;
 
-	#telemetrySourceId: number | null = null;
-	#telemetryFallbackTimer: ReturnType<typeof setInterval> | null = null;
+	#telemetryTimerCancel: (() => void) | null = null;
+	#activeTelemetryIntervalSec = 0;
 	#telemetryInFlight = false;
 	#thermalZonePaths: string[] | null = null;
 
@@ -385,16 +362,36 @@ class LogindIdleSessionProvider implements SessionContract {
 		this.#cfg = normalizeSessionConfig(ctx.config);
 	}
 
+	get #signal(): AbortSignal | undefined {
+		return this.#abortController?.signal;
+	}
+
 	async start(): Promise<void> {
 		if (this.#started) return;
 		this.#started = true;
 		const seq = ++this.#runSeq;
 
-		const Gio = getGI('Gio', '2.0');
-		this.#cancellable = Gio?.Cancellable ? new Gio.Cancellable() : null;
+		this.#scope.dispose();
+		this.#scope = new SignalScope();
+		this.#cfg = normalizeSessionConfig(this.#ctx.config);
+
+		this.#abortController = new AbortController();
 
 		const isLockProcess = this.#isLockProcess();
 		this.#setupLogindManager(seq);
+
+		this.#scope.add(
+			this.#ctx.on('host:setting-changed', (ev) => {
+				if (ev?.moduleId === 'logind-idle' || ev?.moduleId === this.#ctx.id) {
+					this.#handleConfigChanged(seq);
+				}
+			})
+		);
+		this.#scope.add(
+			this.#ctx.on('host:config-applied', () => {
+				this.#handleConfigChanged(seq);
+			})
+		);
 
 		if (!isLockProcess) {
 			const handleBusLockRequest = () => {
@@ -402,12 +399,32 @@ class LogindIdleSessionProvider implements SessionContract {
 					this.#dispatchLockRequest();
 				}
 			};
-			this.#busLockUnsubs.push(
-				this.#ctx.on('lock:request', handleBusLockRequest),
-				this.#ctx.on('lock:engage', handleBusLockRequest),
-				this.#ctx.on('lock:lock', handleBusLockRequest),
-				this.#ctx.on('shell:lock', handleBusLockRequest)
+			this.#scope.add(this.#ctx.on('lock:request', handleBusLockRequest));
+			this.#scope.add(this.#ctx.on('lock:engage', handleBusLockRequest));
+			this.#scope.add(this.#ctx.on('lock:lock', handleBusLockRequest));
+			this.#scope.add(this.#ctx.on('shell:lock', handleBusLockRequest));
+
+			this.#scope.add(
+				this.#ctx.on('idle-inhibit', (_data, ev) => {
+					if (!this.#started || this.#runSeq !== seq || ev.disposed || ev.cancelled) return;
+					this.#externalIdleInhibits.add(ev);
+					void this.#reconcileIdleInhibit();
+					const offUpdate = ev.onUpdate(() => {
+						if (this.#started && this.#runSeq === seq && this.#externalIdleInhibits.has(ev)) {
+							void this.#reconcileIdleInhibit();
+						}
+					});
+					const offDispose = ev.onDispose(() => {
+						offUpdate();
+						if (this.#externalIdleInhibits.delete(ev) && this.#started && this.#runSeq === seq) {
+							void this.#reconcileIdleInhibit();
+						}
+					});
+					this.#scope.add(offUpdate);
+					this.#scope.add(offDispose);
+				})
 			);
+
 			this.#setupUpowerTelemetry(seq);
 			this.#setupPowerProfilesTelemetry(seq);
 			this.#setupMemoryMonitor();
@@ -421,7 +438,7 @@ class LogindIdleSessionProvider implements SessionContract {
 
 		if (!this.#started || this.#runSeq !== seq) return;
 		if (!isLockProcess) {
-			this.#startIdleDaemon(seq);
+			this.#reconcileIdleDaemon(seq);
 		}
 	}
 
@@ -430,43 +447,36 @@ class LogindIdleSessionProvider implements SessionContract {
 		this.#started = false;
 		this.#runSeq++;
 
-		for (const unsub of this.#busLockUnsubs.splice(0)) {
-			try {
-				unsub();
-			} catch {
-				// ignore
-			}
-		}
+		this.#abortController?.abort();
+		this.#abortController = null;
 
-		try {
-			this.#cancellable?.cancel?.();
-		} catch {
-			// ignore
-		}
-		this.#cancellable = null;
+		this.#idleInhibitAbort?.abort();
+		this.#idleInhibitAbort = null;
 
-		try {
-			this.#idleInhibitCancellable?.cancel?.();
-		} catch {
-			// ignore
-		}
-		this.#idleInhibitCancellable = null;
+		this.#sleepInhibitAbort?.abort();
+		this.#sleepInhibitAbort = null;
 
 		this.#clearSleepReleaseTimer();
 		this.#closeSleepInhibitor();
 		this.#closeIdleInhibitor();
 		this.#stopIdleDaemon();
 		this.#stopTelemetryTimer();
-		this.#teardownMemoryMonitor();
 
-		this.#sessionProxy?.destroy();
-		this.#sessionProxy = null;
-		this.#managerProxy?.destroy();
-		this.#managerProxy = null;
-		this.#upowerProxy?.destroy();
-		this.#upowerProxy = null;
-		this.#powerProfilesProxy?.destroy();
-		this.#powerProfilesProxy = null;
+		this.#scope.dispose();
+		this.#idleConfigDebounceCancel = null;
+
+		this.#sessionClient?.dispose();
+		this.#sessionClient = null;
+		this.#managerClient?.dispose();
+		this.#managerClient = null;
+		this.#upowerClient?.dispose();
+		this.#upowerClient = null;
+		this.#powerProfilesClient?.dispose();
+		this.#powerProfilesClient = null;
+
+		this.#externalIdleInhibits.clear();
+		this.#manualIdleInhibit = false;
+		this.#currentInhibitReason = null;
 
 		this.#prepareForSleepListeners.clear();
 		this.#resumeListeners.clear();
@@ -474,6 +484,7 @@ class LogindIdleSessionProvider implements SessionContract {
 		this.#unlockRequestListeners.clear();
 		this.#sessionPath = null;
 		this.idleInhibited = false;
+		this.dpmsOff = false;
 		this.suspended = false;
 	}
 
@@ -515,23 +526,24 @@ class LogindIdleSessionProvider implements SessionContract {
 		const next = Boolean(locked);
 		this.#applyLockedState(next);
 
-		const paths = this.#sessionPath
+		const candidatePaths = this.#sessionPath
 			? [this.#sessionPath, '/org/freedesktop/login1/session/auto']
 			: ['/org/freedesktop/login1/session/auto'];
 
-		for (const path of paths) {
+		for (const path of candidatePaths) {
 			try {
-				await callDbusMethod({
-					bus: 'system',
-					name: LOGIN1_NAME,
-					path,
-					iface: LOGIN1_SESSION_IFACE,
-					method: 'SetLockedHint',
-					signature: '(b)',
-					args: [next],
-					timeoutMs: 2000,
-					cancellable: this.#cancellable
-				});
+				await call(
+					{
+						bus: 'system',
+						name: LOGIN1_NAME,
+						path,
+						iface: LOGIN1_SESSION_IFACE
+					},
+					'SetLockedHint',
+					[next],
+					[t.bool],
+					withTimeoutSignal(this.#signal, 2000)
+				);
 				return;
 			} catch {
 				// Try fallback session path
@@ -540,109 +552,166 @@ class LogindIdleSessionProvider implements SessionContract {
 	}
 
 	async setIdleInhibit(enabled: boolean, reason = 'User enabled idle inhibitor'): Promise<void> {
-		try {
-			this.#idleInhibitCancellable?.cancel?.();
-		} catch {
-			// ignore
-		}
-		this.#idleInhibitCancellable = null;
+		this.#manualIdleInhibit = Boolean(enabled);
+		this.#manualIdleInhibitReason = reason.trim() || 'User enabled idle inhibitor';
+		await this.#reconcileIdleInhibit();
+	}
 
-		if (!enabled) {
+	async #reconcileIdleInhibit(): Promise<void> {
+		if (!this.#started) {
+			this.#idleInhibitAbort?.abort();
+			this.#idleInhibitAbort = null;
 			this.#closeIdleInhibitor();
+			this.#currentInhibitReason = null;
 			this.idleInhibited = false;
-			this.#ctx.emit('session:idle-inhibit', { enabled: false });
 			return;
 		}
 
+		const shouldInhibit = this.#manualIdleInhibit || this.#externalIdleInhibits.size > 0;
+		if (!shouldInhibit) {
+			this.#idleInhibitAbort?.abort();
+			this.#idleInhibitAbort = null;
+			const wasInhibited = this.idleInhibited;
+			this.#closeIdleInhibitor();
+			this.#currentInhibitReason = null;
+			this.idleInhibited = false;
+			if (wasInhibited) {
+				this.#ctx.emit('session:idle-inhibit', { enabled: false });
+			}
+			return;
+		}
+
+		let effectiveReason = this.#manualIdleInhibitReason;
+		if (!this.#manualIdleInhibit) {
+			const first = this.#externalIdleInhibits.values().next().value;
+			const extReason = first?.data?.reason ?? first?.data?.label;
+			if (typeof extReason === 'string' && extReason.trim()) {
+				effectiveReason = extReason.trim();
+			} else {
+				effectiveReason = 'Active shell task';
+			}
+		}
+
+		// Avoid tearing down and re-acquiring active inhibitors if reason and state haven't changed
+		if (
+			this.idleInhibited &&
+			this.#currentInhibitReason === effectiveReason &&
+			(this.#idleFdStream || this.#idleInhibitAbort || this.#unsubDesktopInhibit)
+		) {
+			return;
+		}
+
+		this.#idleInhibitAbort?.abort();
+		this.#idleInhibitAbort = null;
 		this.#closeIdleInhibitor();
+
+		this.#currentInhibitReason = effectiveReason;
 		this.idleInhibited = true;
-		const effectiveReason = reason || 'User enabled idle inhibitor';
-		this.#acquireGtkIdleInhibitor(effectiveReason);
+		this.#unsubDesktopInhibit = inhibit(effectiveReason, ['idle']);
 		this.#ctx.emit('session:idle-inhibit', { enabled: true, reason: effectiveReason });
 
 		const seq = this.#runSeq;
-		const Gio = getGI('Gio', '2.0');
-		const cancellable = Gio?.Cancellable ? new Gio.Cancellable() : null;
-		this.#idleInhibitCancellable = cancellable;
+		const ac = new AbortController();
+		this.#idleInhibitAbort = ac;
 
 		const stream = await acquireLogin1InhibitorAsync(
 			'idle',
 			'shell',
 			effectiveReason,
 			'block',
-			cancellable
+			ac.signal
 		);
 
-		if (!this.#started || this.#runSeq !== seq || !this.idleInhibited || cancellable?.is_cancelled?.()) {
+		if (
+			!this.#started ||
+			this.#runSeq !== seq ||
+			!this.idleInhibited ||
+			ac.signal.aborted ||
+			this.#idleInhibitAbort !== ac
+		) {
 			closeStreamSafe(stream);
 			return;
 		}
+		this.#idleInhibitAbort = null;
+		closeStreamSafe(this.#idleFdStream);
 		this.#idleFdStream = stream;
 	}
 
 	async suspend(): Promise<void> {
-		await callDbusMethod({
-			bus: 'system',
-			name: LOGIN1_NAME,
-			path: LOGIN1_MANAGER_PATH,
-			iface: LOGIN1_MANAGER_IFACE,
-			method: 'Suspend',
-			signature: '(b)',
-			args: [true],
-			timeoutMs: 5000
-		});
+		await call(
+			{
+				bus: 'system',
+				name: LOGIN1_NAME,
+				path: LOGIN1_MANAGER_PATH,
+				iface: LOGIN1_MANAGER_IFACE
+			},
+			'Suspend',
+			[true],
+			[t.bool],
+			AbortSignal.timeout(5000)
+		);
 	}
 
 	async hibernate(): Promise<void> {
-		await callDbusMethod({
-			bus: 'system',
-			name: LOGIN1_NAME,
-			path: LOGIN1_MANAGER_PATH,
-			iface: LOGIN1_MANAGER_IFACE,
-			method: 'Hibernate',
-			signature: '(b)',
-			args: [true],
-			timeoutMs: 5000
-		});
+		await call(
+			{
+				bus: 'system',
+				name: LOGIN1_NAME,
+				path: LOGIN1_MANAGER_PATH,
+				iface: LOGIN1_MANAGER_IFACE
+			},
+			'Hibernate',
+			[true],
+			[t.bool],
+			AbortSignal.timeout(5000)
+		);
 	}
 
 	async reboot(): Promise<void> {
-		await callDbusMethod({
-			bus: 'system',
-			name: LOGIN1_NAME,
-			path: LOGIN1_MANAGER_PATH,
-			iface: LOGIN1_MANAGER_IFACE,
-			method: 'Reboot',
-			signature: '(b)',
-			args: [true],
-			timeoutMs: 5000
-		});
+		await call(
+			{
+				bus: 'system',
+				name: LOGIN1_NAME,
+				path: LOGIN1_MANAGER_PATH,
+				iface: LOGIN1_MANAGER_IFACE
+			},
+			'Reboot',
+			[true],
+			[t.bool],
+			AbortSignal.timeout(5000)
+		);
 	}
 
 	async powerOff(): Promise<void> {
-		await callDbusMethod({
-			bus: 'system',
-			name: LOGIN1_NAME,
-			path: LOGIN1_MANAGER_PATH,
-			iface: LOGIN1_MANAGER_IFACE,
-			method: 'PowerOff',
-			signature: '(b)',
-			args: [true],
-			timeoutMs: 5000
-		});
+		await call(
+			{
+				bus: 'system',
+				name: LOGIN1_NAME,
+				path: LOGIN1_MANAGER_PATH,
+				iface: LOGIN1_MANAGER_IFACE
+			},
+			'PowerOff',
+			[true],
+			[t.bool],
+			AbortSignal.timeout(5000)
+		);
 	}
 
 	async logout(): Promise<void> {
 		if (this.#sessionPath) {
 			try {
-				await callDbusMethod({
-					bus: 'system',
-					name: LOGIN1_NAME,
-					path: this.#sessionPath,
-					iface: LOGIN1_SESSION_IFACE,
-					method: 'Terminate',
-					timeoutMs: 5000
-				});
+				await call(
+					{
+						bus: 'system',
+						name: LOGIN1_NAME,
+						path: this.#sessionPath,
+						iface: LOGIN1_SESSION_IFACE
+					},
+					'Terminate',
+					undefined,
+					undefined,
+					AbortSignal.timeout(5000)
+				);
 				return;
 			} catch {
 				// fall through
@@ -651,37 +720,67 @@ class LogindIdleSessionProvider implements SessionContract {
 
 		if (this.sessionId) {
 			try {
-				await callDbusMethod({
-					bus: 'system',
-					name: LOGIN1_NAME,
-					path: LOGIN1_MANAGER_PATH,
-					iface: LOGIN1_MANAGER_IFACE,
-					method: 'TerminateSession',
-					signature: '(s)',
-					args: [this.sessionId],
-					timeoutMs: 5000
-				});
+				await call(
+					{
+						bus: 'system',
+						name: LOGIN1_NAME,
+						path: LOGIN1_MANAGER_PATH,
+						iface: LOGIN1_MANAGER_IFACE
+					},
+					'TerminateSession',
+					[this.sessionId],
+					[t.str],
+					AbortSignal.timeout(5000)
+				);
 				return;
 			} catch {
 				// fall through
 			}
 		}
 
-		const compositor = this.#ctx.useOptional<CompositorContract>('compositor');
-		if (compositor?.session?.quit) {
-			await compositor.session.quit();
+		this.#ctx.emit('wm:quit', {});
+	}
+
+	#handleConfigChanged(seq: number): void {
+		if (!this.#started || this.#runSeq !== seq) return;
+		this.#cfg = normalizeSessionConfig(this.#ctx.config);
+
+		if (this.#shouldAcquireSleepInhibitor()) {
+			if (!this.#sleepFdStream) {
+				void this.#acquireSleepInhibitor(seq);
+			}
+		} else {
+			this.#closeSleepInhibitor();
 		}
+
+		if (this.#isLockProcess()) return;
+
+		const nextIntervalSec = Math.max(10, Math.round(this.#cfg.thermalIntervalSec ?? 30));
+		if (
+			this.#telemetryTimerCancel !== null &&
+			nextIntervalSec !== this.#activeTelemetryIntervalSec
+		) {
+			this.#startTelemetryTimer(seq);
+		}
+
+		this.#idleConfigDebounceCancel?.();
+		this.#idleConfigDebounceCancel = this.#scope.timeout(IDLE_CONFIG_DEBOUNCE_MS, () => {
+			this.#idleConfigDebounceCancel = null;
+			if (this.#started && this.#runSeq === seq) {
+				this.#reconcileIdleDaemon(seq);
+			}
+		});
 	}
 
 	#setupLogindManager(seq: number): void {
-		this.#managerProxy = createDbusProxy({
+		this.#managerClient = createDbusClient({
 			bus: 'system',
 			name: LOGIN1_NAME,
 			path: LOGIN1_MANAGER_PATH,
 			iface: LOGIN1_MANAGER_IFACE
 		});
 
-		this.#managerProxy.onSignal('PrepareForSleep', (goingToSleepRaw: unknown) => {
+		this.#managerClient.watchSignal('PrepareForSleep', (goingToSleepRaw: unknown) => {
 			if (!this.#started || this.#runSeq !== seq) return;
 			const goingToSleep = Boolean(goingToSleepRaw);
 			this.suspended = goingToSleep;
@@ -694,9 +793,10 @@ class LogindIdleSessionProvider implements SessionContract {
 				}
 				this.#handlePrepareForSleep();
 			} else {
+				this.#clearSleepReleaseTimer();
 				this.dpmsOff = false;
 				void this.#acquireSleepInhibitor(seq);
-				this.#ctx.useOptional<CompositorContract>('compositor')?.setOutputsPower(true).catch(() => {});
+				this.#ctx.emit('wm:outputs-power', { on: true });
 				for (const cb of [...this.#resumeListeners]) {
 					try {
 						cb();
@@ -705,11 +805,15 @@ class LogindIdleSessionProvider implements SessionContract {
 					}
 				}
 				this.#ctx.emit('resume', { timestamp: Date.now() });
+				if (!this.#isLockProcess() && !this.locked) {
+					void this.#sampleThermalAndPsi(seq);
+				}
 			}
 		});
 	}
 
 	#handlePrepareForSleep(): void {
+		this.#clearSleepReleaseTimer();
 		let released = false;
 		const releaseOnce = () => {
 			if (released) return;
@@ -719,19 +823,10 @@ class LogindIdleSessionProvider implements SessionContract {
 		};
 
 		// Stay well under systemd-logind's default 5s InhibitDelayMaxSec
-		const GLib = getGI('GLib', '2.0');
-		if (GLib?.timeout_add) {
-			this.#sleepReleaseTimerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT ?? 0, 4000, () => {
-				this.#sleepReleaseTimerId = null;
-				releaseOnce();
-				return GLib.SOURCE_REMOVE ?? false;
-			});
-		} else {
-			this.#sleepReleaseFallbackTimer = setTimeout(() => {
-				this.#sleepReleaseFallbackTimer = null;
-				releaseOnce();
-			}, 4000);
-		}
+		this.#sleepReleaseCancel = this.#scope.timeout(4000, () => {
+			this.#sleepReleaseCancel = null;
+			releaseOnce();
+		});
 
 		const tasks: Array<Promise<unknown>> = [];
 		for (const cb of [...this.#prepareForSleepListeners]) {
@@ -754,25 +849,22 @@ class LogindIdleSessionProvider implements SessionContract {
 	async #invokeFallbackLocker(): Promise<void> {
 		const cmd = this.#cfg.fallbackLocker;
 		if (!cmd) return;
+		if (Array.isArray(cmd) && cmd.length === 0) return;
+		if (typeof cmd === 'string' && !cmd.trim()) return;
 		try {
-			await execAsync(cmd);
+			await execCommandAsync(cmd);
 		} catch {
 			// fallback locker unavailable
 		}
 	}
 
 	#clearSleepReleaseTimer(): void {
-		removeGlibSource(this.#sleepReleaseTimerId);
-		this.#sleepReleaseTimerId = null;
-		if (this.#sleepReleaseFallbackTimer !== null) {
-			clearTimeout(this.#sleepReleaseFallbackTimer);
-			this.#sleepReleaseFallbackTimer = null;
-		}
+		this.#sleepReleaseCancel?.();
+		this.#sleepReleaseCancel = null;
 	}
 
 	#isLockProcess(): boolean {
-		const Gio = getGI('Gio', '2.0');
-		const appId = String(Gio?.Application?.get_default?.()?.get_application_id?.() ?? '');
+		const appId = getAppId();
 		if (appId === 'dev.shell.Lock') return true;
 		try {
 			const active = this.#ctx.getActiveModules();
@@ -801,44 +893,16 @@ class LogindIdleSessionProvider implements SessionContract {
 		}
 	}
 
-	#acquireGtkIdleInhibitor(reason: string): void {
-		const Gtk = getGI('Gtk', '4.0');
-		const Gio = getGI('Gio', '2.0');
-		const app = Gtk?.Application?.get_default?.() ?? Gio?.Application?.get_default?.();
-		if (!app || typeof app.inhibit !== 'function') return;
-		try {
-			const flags = Gtk?.ApplicationInhibitFlags?.IDLE ?? 8;
-			const cookie = Number(app.inhibit(null, flags, reason));
-			if (Number.isFinite(cookie) && cookie > 0) {
-				this.#gtkInhibitApp = app;
-				this.#gtkInhibitCookie = cookie;
-			}
-		} catch {
-			// ignore headless / unsupported
-		}
-	}
-
-	#releaseGtkIdleInhibitor(): void {
-		const app = this.#gtkInhibitApp;
-		const cookie = this.#gtkInhibitCookie;
-		this.#gtkInhibitApp = null;
-		this.#gtkInhibitCookie = 0;
-		if (app && cookie > 0) {
-			try {
-				app.uninhibit?.(cookie);
-			} catch {
-				// ignore
-			}
-		}
-	}
-
 	#closeSleepInhibitor(): void {
+		this.#sleepInhibitAbort?.abort();
+		this.#sleepInhibitAbort = null;
 		closeStreamSafe(this.#sleepFdStream);
 		this.#sleepFdStream = null;
 	}
 
 	#closeIdleInhibitor(): void {
-		this.#releaseGtkIdleInhibitor();
+		this.#unsubDesktopInhibit?.();
+		this.#unsubDesktopInhibit = null;
 		closeStreamSafe(this.#idleFdStream);
 		this.#idleFdStream = null;
 	}
@@ -847,41 +911,53 @@ class LogindIdleSessionProvider implements SessionContract {
 		this.#closeSleepInhibitor();
 		if (!this.#shouldAcquireSleepInhibitor()) return;
 
+		const inhibitSeq = ++this.#sleepInhibitSeq;
+		const ac = new AbortController();
+		this.#sleepInhibitAbort = ac;
+
 		const stream = await acquireLogin1InhibitorAsync(
 			'sleep',
 			'shell',
 			'Lock screen before suspend',
 			'delay',
-			this.#cancellable
+			ac.signal
 		);
-		if (!this.#started || this.#runSeq !== seq || !this.#shouldAcquireSleepInhibitor()) {
+		if (
+			!this.#started ||
+			this.#runSeq !== seq ||
+			this.#sleepInhibitSeq !== inhibitSeq ||
+			ac.signal.aborted ||
+			!this.#shouldAcquireSleepInhibitor()
+		) {
 			closeStreamSafe(stream);
 			return;
 		}
+		this.#sleepInhibitAbort = null;
+		closeStreamSafe(this.#sleepFdStream);
 		this.#sleepFdStream = stream;
 	}
 
 	async #discoverSession(seq: number): Promise<void> {
-		const GLib = getGI('GLib', '2.0');
 		let resolvedPath: string | null = null;
 		let resolvedId: string | null = null;
 		let resolvedLocked = false;
 
 		// 1. Try XDG_SESSION_ID via async GetSession
-		const envSessionId = GLib?.getenv?.('XDG_SESSION_ID');
+		const envSessionId = env.get('XDG_SESSION_ID');
 		if (typeof envSessionId === 'string' && envSessionId.trim()) {
 			try {
-				const path = await callDbusMethod<string>({
-					bus: 'system',
-					name: LOGIN1_NAME,
-					path: LOGIN1_MANAGER_PATH,
-					iface: LOGIN1_MANAGER_IFACE,
-					method: 'GetSession',
-					signature: '(s)',
-					args: [envSessionId.trim()],
-					timeoutMs: 2000,
-					cancellable: this.#cancellable
-				});
+				const path = await call<string>(
+					{
+						bus: 'system',
+						name: LOGIN1_NAME,
+						path: LOGIN1_MANAGER_PATH,
+						iface: LOGIN1_MANAGER_IFACE
+					},
+					'GetSession',
+					[envSessionId.trim()],
+					[t.str],
+					withTimeoutSignal(this.#signal, 2000)
+				);
 				if (typeof path === 'string' && path.startsWith('/')) {
 					resolvedPath = path;
 					resolvedId = envSessionId.trim();
@@ -894,17 +970,18 @@ class LogindIdleSessionProvider implements SessionContract {
 		// 2. Try async GetSessionByPID(0) (calling process)
 		if (!resolvedPath && this.#started && this.#runSeq === seq) {
 			try {
-				const path = await callDbusMethod<string>({
-					bus: 'system',
-					name: LOGIN1_NAME,
-					path: LOGIN1_MANAGER_PATH,
-					iface: LOGIN1_MANAGER_IFACE,
-					method: 'GetSessionByPID',
-					signature: '(u)',
-					args: [0],
-					timeoutMs: 2000,
-					cancellable: this.#cancellable
-				});
+				const path = await call<string>(
+					{
+						bus: 'system',
+						name: LOGIN1_NAME,
+						path: LOGIN1_MANAGER_PATH,
+						iface: LOGIN1_MANAGER_IFACE
+					},
+					'GetSessionByPID',
+					[0],
+					[t.u32],
+					withTimeoutSignal(this.#signal, 2000)
+				);
 				if (typeof path === 'string' && path.startsWith('/')) {
 					resolvedPath = path;
 				}
@@ -916,31 +993,39 @@ class LogindIdleSessionProvider implements SessionContract {
 		// 3. Fallback: async ListSessions filtered to current UID & scored for active Wayland/X11 seat
 		if (!resolvedPath && this.#started && this.#runSeq === seq) {
 			try {
-				const rows = await callDbusMethod<Array<[string, number, string, string, string]>>({
-					bus: 'system',
-					name: LOGIN1_NAME,
-					path: LOGIN1_MANAGER_PATH,
-					iface: LOGIN1_MANAGER_IFACE,
-					method: 'ListSessions',
-					timeoutMs: 2500,
-					cancellable: this.#cancellable
-				});
+				const rows = await call<Array<[string, number, string, string, string]>>(
+					{
+						bus: 'system',
+						name: LOGIN1_NAME,
+						path: LOGIN1_MANAGER_PATH,
+						iface: LOGIN1_MANAGER_IFACE
+					},
+					'ListSessions',
+					undefined,
+					undefined,
+					withTimeoutSignal(this.#signal, 2500)
+				);
 				if (Array.isArray(rows) && this.#started && this.#runSeq === seq) {
-					const uid = getCurrentUid();
-					const mine = rows.filter((r) => Array.isArray(r) && Number(r[1]) === uid);
+					const uid = await getCurrentUidAsync(this.#signal);
+					if (!this.#started || this.#runSeq !== seq) return;
+					const mine = rows.filter(
+						(r) =>
+							Array.isArray(r) &&
+							Number(r[1]) === uid &&
+							typeof r[4] === 'string' &&
+							r[4].startsWith('/')
+					);
 					const inspected = await Promise.allSettled(
 						mine.map(async ([id, _u, _user, seat, path]) => {
-							const props = await callDbusMethod<Record<string, any>>({
-								bus: 'system',
-								name: LOGIN1_NAME,
-								path,
-								iface: 'org.freedesktop.DBus.Properties',
-								method: 'GetAll',
-								signature: '(s)',
-								args: [LOGIN1_SESSION_IFACE],
-								timeoutMs: 2000,
-								cancellable: this.#cancellable
-							});
+							const props = await getAllProps(
+								{
+									bus: 'system',
+									name: LOGIN1_NAME,
+									path,
+									iface: LOGIN1_SESSION_IFACE
+								},
+								withTimeoutSignal(this.#signal, 2000)
+							);
 							const type = String(props?.Type ?? '');
 							const active = Boolean(props?.Active);
 							const sessionClass = String(props?.Class ?? '');
@@ -977,17 +1062,15 @@ class LogindIdleSessionProvider implements SessionContract {
 			}
 		} else if (resolvedPath && this.#started && this.#runSeq === seq) {
 			try {
-				const props = await callDbusMethod<Record<string, any>>({
-					bus: 'system',
-					name: LOGIN1_NAME,
-					path: resolvedPath,
-					iface: 'org.freedesktop.DBus.Properties',
-					method: 'GetAll',
-					signature: '(s)',
-					args: [LOGIN1_SESSION_IFACE],
-					timeoutMs: 2000,
-					cancellable: this.#cancellable
-				});
+				const props = await getAllProps(
+					{
+						bus: 'system',
+						name: LOGIN1_NAME,
+						path: resolvedPath,
+						iface: LOGIN1_SESSION_IFACE
+					},
+					withTimeoutSignal(this.#signal, 2000)
+				);
 				if (props?.Id && !resolvedId) resolvedId = String(props.Id);
 				resolvedLocked = Boolean(props?.LockedHint);
 			} catch {
@@ -1001,20 +1084,20 @@ class LogindIdleSessionProvider implements SessionContract {
 		this.sessionId = resolvedId;
 		this.#applyLockedState(resolvedLocked, resolvedLocked);
 
-		this.#sessionProxy?.destroy();
-		this.#sessionProxy = createDbusProxy({
+		this.#sessionClient?.dispose();
+		this.#sessionClient = createDbusClient({
 			bus: 'system',
 			name: LOGIN1_NAME,
 			path: resolvedPath,
 			iface: LOGIN1_SESSION_IFACE
 		});
 
-		this.#sessionProxy.onSignal('Lock', () => {
+		this.#sessionClient.watchSignal('Lock', () => {
 			if (!this.#started || this.#runSeq !== seq) return;
 			this.#dispatchLockSignal();
 		});
 
-		this.#sessionProxy.onSignal('Unlock', () => {
+		this.#sessionClient.watchSignal('Unlock', () => {
 			if (!this.#started || this.#runSeq !== seq) return;
 			for (const cb of [...this.#unlockRequestListeners]) {
 				try {
@@ -1026,7 +1109,7 @@ class LogindIdleSessionProvider implements SessionContract {
 			this.#ctx.emit('session:unlock-request', { timestamp: Date.now() });
 		});
 
-		this.#sessionProxy.onPropertiesChanged((changed) => {
+		this.#sessionClient.watchProps((changed) => {
 			if (!this.#started || this.#runSeq !== seq) return;
 			if ('LockedHint' in changed) {
 				this.#applyLockedState(Boolean(changed.LockedHint));
@@ -1060,21 +1143,24 @@ class LogindIdleSessionProvider implements SessionContract {
 	}
 
 	async #invokeLogin1SessionLock(): Promise<void> {
-		const paths = this.#sessionPath
+		const candidatePaths = this.#sessionPath
 			? [this.#sessionPath, '/org/freedesktop/login1/session/auto']
 			: ['/org/freedesktop/login1/session/auto'];
 
-		for (const path of paths) {
+		for (const path of candidatePaths) {
 			try {
-				await callDbusMethod({
-					bus: 'system',
-					name: LOGIN1_NAME,
-					path,
-					iface: LOGIN1_SESSION_IFACE,
-					method: 'Lock',
-					timeoutMs: 2500,
-					cancellable: this.#cancellable
-				});
+				await call(
+					{
+						bus: 'system',
+						name: LOGIN1_NAME,
+						path,
+						iface: LOGIN1_SESSION_IFACE
+					},
+					'Lock',
+					undefined,
+					undefined,
+					withTimeoutSignal(this.#signal, 2500)
+				);
 				return;
 			} catch {
 				// Try fallback path
@@ -1087,12 +1173,16 @@ class LogindIdleSessionProvider implements SessionContract {
 	}
 
 	#setupUpowerTelemetry(seq: number): void {
-		this.#upowerProxy = createDbusProxy({
-			bus: 'system',
-			name: 'org.freedesktop.UPower',
-			path: '/org/freedesktop/UPower',
-			iface: 'org.freedesktop.UPower'
-		});
+		const client = createDbusClient(
+			{
+				bus: 'system',
+				name: 'org.freedesktop.UPower',
+				path: '/org/freedesktop/UPower',
+				iface: 'org.freedesktop.UPower'
+			},
+			{ properties: { OnBattery: { type: t.bool } } }
+		);
+		this.#upowerClient = client;
 
 		const applyOnBattery = (next: boolean, emitEvent: boolean) => {
 			if (this.onBattery === next) return;
@@ -1101,26 +1191,30 @@ class LogindIdleSessionProvider implements SessionContract {
 				this.#ctx.emit('session:power-source', { onBattery: next });
 			}
 			// Re-evaluate AC vs Battery idle timeout profile whenever power source changes
-			// (including when initial async UPower hydration resolves OnBattery=true after shell-idle launched!)
-			if (this.#started && this.#runSeq === seq && (this.#idleProc || this.#activeIdleKey)) {
-				const nextKey = this.#idleTimeoutsKey(this.#resolveIdleTimeouts());
-				if (nextKey !== this.#activeIdleKey) {
-					this.#idleBackoffMs = IDLE_INITIAL_BACKOFF_MS;
-					this.#idleRestartCount = 0;
-					this.#startIdleDaemon(seq);
-				}
+			// (including when initial async UPower hydration resolves OnBattery=true after shell-idle launched)
+			if (this.#started && this.#runSeq === seq) {
+				this.#reconcileIdleDaemon(seq);
 			}
 		};
 
-		this.#upowerProxy.onPropertiesChanged((changed) => {
+		client.watchProps((changed, invalidated) => {
 			if (!this.#started || this.#runSeq !== seq) return;
 			if ('OnBattery' in changed) {
 				applyOnBattery(Boolean(changed.OnBattery), true);
+			} else if (invalidated.includes('OnBattery')) {
+				void client
+					.getProp('OnBattery', this.#signal)
+					.then((val) => {
+						if (this.#started && this.#runSeq === seq) {
+							applyOnBattery(Boolean(val), true);
+						}
+					})
+					.catch(() => {});
 			}
 		});
 
-		void this.#upowerProxy
-			.get<boolean>('OnBattery', this.#cancellable)
+		void client
+			.getProp('OnBattery', this.#signal)
 			.then((val) => {
 				if (!this.#started || this.#runSeq !== seq) return;
 				applyOnBattery(Boolean(val), false);
@@ -1131,46 +1225,97 @@ class LogindIdleSessionProvider implements SessionContract {
 	}
 
 	#setupPowerProfilesTelemetry(seq: number): void {
-		const bindProxy = (name: string, path: string, iface: string): Promise<boolean> => {
-			const proxy = createDbusProxy({ bus: 'system', name, path, iface });
-			return proxy
-				.get<string>('ActiveProfile', this.#cancellable)
+		const bindClient = (name: string, path: string, iface: string): Promise<boolean> => {
+			const client = createDbusClient(
+				{ bus: 'system', name, path, iface },
+				{ properties: { ActiveProfile: { type: t.str } } }
+			);
+			return client
+				.getProp('ActiveProfile', this.#signal)
 				.then((profile) => {
 					if (!this.#started || this.#runSeq !== seq) {
-						proxy.destroy();
+						client.dispose();
 						return false;
 					}
-					this.#powerProfilesProxy?.destroy();
-					this.#powerProfilesProxy = proxy;
-					this.powerSaver = String(profile) === 'power-saver';
-					proxy.onPropertiesChanged((changed) => {
-						if (!this.#started || this.#runSeq !== seq) return;
-						if ('ActiveProfile' in changed) {
-							const next = String(changed.ActiveProfile) === 'power-saver';
-							if (this.powerSaver !== next) {
-								this.powerSaver = next;
+					this.#powerProfilesClient?.dispose();
+					this.#powerProfilesClient = client;
+
+					const emitPowerProfile = this.#ctx.register?.('toast', {
+						id: 'power-profile',
+						kind: 'info',
+						label: 'Power Profile',
+						icon: 'speed',
+						durationMs: 1800,
+						singleton: true
+					});
+
+					let lastProfile = '';
+					const applyProfile = (rawValue: unknown, notifyToast: boolean) => {
+						const raw =
+							typeof rawValue === 'string'
+								? rawValue.trim()
+								: String(rawValue ?? '').trim();
+						if (!raw) return;
+						const next = raw === 'power-saver';
+						if (notifyToast && raw !== lastProfile) {
+							const label =
+								raw === 'performance'
+									? 'Performance Mode'
+									: raw === 'power-saver'
+										? 'Power Saver'
+										: 'Balanced Mode';
+							const icon =
+								raw === 'performance'
+									? 'rocket_launch'
+									: raw === 'power-saver'
+										? 'eco'
+										: 'balance';
+							emitPowerProfile?.({ icon, displayText: label, title: label });
+						}
+						lastProfile = raw;
+						if (this.powerSaver !== next) {
+							this.powerSaver = next;
+							if (notifyToast) {
 								this.#ctx.emit('session:power-saver', {
 									powerSaver: next,
-									profile: String(changed.ActiveProfile)
+									profile: raw
 								});
 							}
+						}
+					};
+
+					applyProfile(profile, false);
+
+					client.watchProps((changed, invalidated) => {
+						if (!this.#started || this.#runSeq !== seq) return;
+						if ('ActiveProfile' in changed) {
+							applyProfile(changed.ActiveProfile, true);
+						} else if (invalidated.includes('ActiveProfile')) {
+							void client
+								.getProp('ActiveProfile', this.#signal)
+								.then((nextVal) => {
+									if (this.#started && this.#runSeq === seq && this.#powerProfilesClient === client) {
+										applyProfile(nextVal, true);
+									}
+								})
+								.catch(() => {});
 						}
 					});
 					return true;
 				})
 				.catch(() => {
-					proxy.destroy();
+					client.dispose();
 					return false;
 				});
 		};
 
-		void bindProxy(
+		void bindClient(
 			'org.freedesktop.UPower.PowerProfiles',
 			'/org/freedesktop/UPower/PowerProfiles',
 			'org.freedesktop.UPower.PowerProfiles'
 		).then((ok) => {
 			if (ok || !this.#started || this.#runSeq !== seq) return;
-			void bindProxy(
+			void bindClient(
 				'net.hadess.PowerProfiles',
 				'/net/hadess/PowerProfiles',
 				'net.hadess.PowerProfiles'
@@ -1179,84 +1324,46 @@ class LogindIdleSessionProvider implements SessionContract {
 	}
 
 	#setupMemoryMonitor(): void {
-		const Gio = getGI('Gio', '2.0');
-		if (!Gio?.MemoryMonitor?.dup_default) return;
-		try {
-			const mon = Gio.MemoryMonitor.dup_default();
-			if (!mon || typeof mon.connect !== 'function') return;
-			this.#memMonitor = mon;
-			this.#memMonitorSignalId = mon.connect(
-				'low-memory-warning',
-				(_m: any, warningLevel: number) => {
-					if (!this.#started) return;
-					const levelNum = Number(warningLevel ?? 50);
-					const next: MemoryPressure = levelNum >= 200 ? 'critical' : 'warning';
-					this.#lastMemWarningAt = Date.now();
-					this.memoryPressure = next;
-					this.#ctx.emit('memory-pressure', {
-						level: next,
-						warningLevel: levelNum,
-						source: 'gio-memory-monitor'
-					});
-				}
-			);
-		} catch {
-			// MemoryMonitor unavailable
-		}
-	}
-
-	#teardownMemoryMonitor(): void {
-		if (this.#memMonitor && this.#memMonitorSignalId !== null) {
-			try {
-				this.#memMonitor.disconnect?.(this.#memMonitorSignalId);
-			} catch {
-				// ignore
-			}
-		}
-		this.#memMonitor = null;
-		this.#memMonitorSignalId = null;
+		this.#scope.add(
+			memoryPressure.subscribe((warningLevel: number) => {
+				if (!this.#started) return;
+				const levelNum = Number(warningLevel ?? 50);
+				const next: MemoryPressure = levelNum >= 200 ? 'critical' : 'warning';
+				this.#lastMemWarningAt = Date.now();
+				this.memoryPressure = next;
+				this.#ctx.emit('memory-pressure', {
+					level: next,
+					warningLevel: levelNum,
+					source: 'gio-memory-monitor'
+				});
+			})
+		);
 	}
 
 	#startTelemetryTimer(seq: number): void {
 		this.#stopTelemetryTimer();
 		const intervalSec = Math.max(10, Math.round(this.#cfg.thermalIntervalSec ?? 30));
+		this.#activeTelemetryIntervalSec = intervalSec;
 
-		// Initial async sample
+		this.#telemetryTimerCancel = this.#scope.timeoutSeconds(intervalSec, () => {
+			if (!this.#started || this.#runSeq !== seq) {
+				this.#telemetryTimerCancel = null;
+				return false;
+			}
+			if (!this.dpmsOff && !this.locked) {
+				void this.#sampleThermalAndPsi(seq);
+			}
+			return true;
+		});
+
+		// Initial async sample (may disable timer if host has neither thermal zones nor PSI)
 		void this.#sampleThermalAndPsi(seq);
-
-		const GLib = getGI('GLib', '2.0');
-		if (typeof GLib?.timeout_add_seconds === 'function') {
-			this.#telemetrySourceId = GLib.timeout_add_seconds(
-				GLib.PRIORITY_DEFAULT_IDLE ?? 200,
-				intervalSec,
-				() => {
-					if (!this.#started || this.#runSeq !== seq) {
-						this.#telemetrySourceId = null;
-						return GLib.SOURCE_REMOVE ?? false;
-					}
-					if (!this.dpmsOff && !this.locked) {
-						void this.#sampleThermalAndPsi(seq);
-					}
-					return GLib.SOURCE_CONTINUE ?? true;
-				}
-			);
-		} else {
-			this.#telemetryFallbackTimer = setInterval(() => {
-				if (!this.#started || this.#runSeq !== seq) return;
-				if (!this.dpmsOff && !this.locked) {
-					void this.#sampleThermalAndPsi(seq);
-				}
-			}, intervalSec * 1000);
-		}
 	}
 
 	#stopTelemetryTimer(): void {
-		removeGlibSource(this.#telemetrySourceId);
-		this.#telemetrySourceId = null;
-		if (this.#telemetryFallbackTimer !== null) {
-			clearInterval(this.#telemetryFallbackTimer);
-			this.#telemetryFallbackTimer = null;
-		}
+		this.#telemetryTimerCancel?.();
+		this.#telemetryTimerCancel = null;
+		this.#activeTelemetryIntervalSec = 0;
 		this.#thermalZonePaths = null;
 	}
 
@@ -1266,7 +1373,7 @@ class LogindIdleSessionProvider implements SessionContract {
 		try {
 			// 1. Read cached /sys/class/thermal/thermal_zone*/temp paths asynchronously
 			if (this.#thermalZonePaths === null) {
-				const entries = await listDirectoryEntriesAsync('/sys/class/thermal');
+				const entries = await listDirectoryEntriesAsync('/sys/class/thermal', this.#signal);
 				if (!this.#started || this.#runSeq !== seq) return;
 				this.#thermalZonePaths = entries
 					.filter((e) => e.startsWith('thermal_zone'))
@@ -1276,7 +1383,7 @@ class LogindIdleSessionProvider implements SessionContract {
 			const zones = this.#thermalZonePaths;
 			if (zones.length > 0) {
 				const temps = await Promise.all(
-					zones.map((p) => readFileTextAsync(p, this.#cancellable))
+					zones.map((p) => readFileTextAsync(p, this.#signal))
 				);
 				if (!this.#started || this.#runSeq !== seq) return;
 
@@ -1309,29 +1416,34 @@ class LogindIdleSessionProvider implements SessionContract {
 			}
 
 			// 2. Optional /proc/pressure/memory PSI check (also allows graceful recovery to 'normal')
-			const psiRaw = await readFileTextAsync('/proc/pressure/memory', this.#cancellable);
+			const psiRaw = await readFileTextAsync('/proc/pressure/memory', this.#signal);
 			if (!this.#started || this.#runSeq !== seq) return;
-			if (psiRaw) {
-				const { some, full } = parsePsiAvg10(psiRaw);
-				let nextMem: MemoryPressure = 'normal';
-				if (some >= 40 || full >= 15) {
-					nextMem = 'critical';
-				} else if (some >= 15 || full >= 5) {
-					nextMem = 'warning';
-				} else if (Date.now() - this.#lastMemWarningAt < 60_000 && this.memoryPressure !== 'normal') {
-					// Hold recent Gio.MemoryMonitor warning for 60s before relaxing to normal
-					nextMem = this.memoryPressure;
-				}
+			if (psiRaw !== null && psiRaw !== undefined) {
+				if (psiRaw) {
+					const { some, full } = parsePsiAvg10(psiRaw);
+					let nextMem: MemoryPressure = 'normal';
+					if (some >= 40 || full >= 15) {
+						nextMem = 'critical';
+					} else if (some >= 15 || full >= 5) {
+						nextMem = 'warning';
+					} else if (Date.now() - this.#lastMemWarningAt < 60_000 && this.memoryPressure !== 'normal') {
+						// Hold recent Gio.MemoryMonitor warning for 60s before relaxing to normal
+						nextMem = this.memoryPressure;
+					}
 
-				if (nextMem !== this.memoryPressure) {
-					this.memoryPressure = nextMem;
-					this.#ctx.emit('memory-pressure', {
-						level: nextMem,
-						psiSomeAvg10: some,
-						psiFullAvg10: full,
-						source: 'psi'
-					});
+					if (nextMem !== this.memoryPressure) {
+						this.memoryPressure = nextMem;
+						this.#ctx.emit('memory-pressure', {
+							level: nextMem,
+							psiSomeAvg10: some,
+							psiFullAvg10: full,
+							source: 'psi'
+						});
+					}
 				}
+			} else if (zones.length === 0) {
+				// Neither sysfs thermal zones nor kernel PSI is available on this host -> 0 Hz
+				this.#stopTelemetryTimer();
 			}
 		} finally {
 			this.#telemetryInFlight = false;
@@ -1367,54 +1479,32 @@ class LogindIdleSessionProvider implements SessionContract {
 		return `${t.dimTimeoutSec}:${t.lockTimeoutSec}:${t.dpmsTimeoutSec}:${t.suspendTimeoutSec}`;
 	}
 
-	#clearIdleRestartTimer(): void {
-		removeGlibSource(this.#idleRestartSourceId);
-		this.#idleRestartSourceId = null;
-		if (this.#idleRestartFallbackTimer !== null) {
-			clearTimeout(this.#idleRestartFallbackTimer);
-			this.#idleRestartFallbackTimer = null;
-		}
-	}
-
-	#scheduleIdleRestart(seq: number): void {
-		if (!this.#started || this.#runSeq !== seq || this.#cfg.idleEnabled === false) return;
-		this.#clearIdleRestartTimer();
-
-		const uptimeMs = this.#idleStartedAt > 0 ? Date.now() - this.#idleStartedAt : 0;
-		if (uptimeMs >= IDLE_HEALTHY_UPTIME_MS) {
-			this.#idleBackoffMs = IDLE_INITIAL_BACKOFF_MS;
-			this.#idleRestartCount = 0;
-		}
-
-		if (this.#idleRestartCount >= IDLE_MAX_RAPID_RESTARTS) {
+	#reconcileIdleDaemon(seq: number): void {
+		if (!this.#started || this.#runSeq !== seq) return;
+		if (this.#cfg.idleEnabled === false) {
+			this.#stopIdleDaemon();
 			return;
 		}
-
-		const delayMs = this.#idleBackoffMs;
-		this.#idleRestartCount += 1;
-		this.#idleBackoffMs = Math.min(IDLE_MAX_BACKOFF_MS, this.#idleBackoffMs * 2);
-
-		const restart = () => {
-			this.#idleRestartSourceId = null;
-			this.#idleRestartFallbackTimer = null;
-			if (!this.#started || this.#runSeq !== seq || this.#idleProc) return;
-			this.#startIdleDaemon(seq);
-		};
-
-		const GLib = getGI('GLib', '2.0');
-		if (GLib?.timeout_add) {
-			this.#idleRestartSourceId = GLib.timeout_add(GLib.PRIORITY_DEFAULT ?? 0, delayMs, () => {
-				restart();
-				return GLib.SOURCE_REMOVE ?? false;
-			});
-		} else {
-			this.#idleRestartFallbackTimer = setTimeout(restart, delayMs);
+		const t = this.#resolveIdleTimeouts();
+		if (
+			t.dimTimeoutSec <= 0 &&
+			t.lockTimeoutSec <= 0 &&
+			t.dpmsTimeoutSec <= 0 &&
+			t.suspendTimeoutSec <= 0
+		) {
+			this.#stopIdleDaemon();
+			return;
 		}
+		const nextKey = this.#idleTimeoutsKey(t);
+		if (this.#idleDaemon?.running && this.#activeIdleKey === nextKey) {
+			return;
+		}
+		this.#startIdleDaemon(seq);
 	}
 
 	#startIdleDaemon(seq: number): void {
 		this.#stopIdleDaemon();
-		if (this.#cfg.idleEnabled === false) return;
+		if (!this.#started || this.#runSeq !== seq || this.#cfg.idleEnabled === false) return;
 
 		const t = this.#resolveIdleTimeouts();
 		if (
@@ -1428,9 +1518,7 @@ class LogindIdleSessionProvider implements SessionContract {
 		}
 
 		const bin = findNativeBinary('idle');
-		const Gio = getGI('Gio', '2.0');
-		const GLib = getGI('GLib', '2.0');
-		if (!bin || !Gio?.SubprocessLauncher || !Gio?.DataInputStream) return;
+		if (!bin) return;
 
 		const argv = [bin];
 		if (t.dimTimeoutSec > 0) argv.push(`--dim=${t.dimTimeoutSec}`);
@@ -1438,89 +1526,33 @@ class LogindIdleSessionProvider implements SessionContract {
 		if (t.dpmsTimeoutSec > 0) argv.push(`--dpms=${t.dpmsTimeoutSec}`);
 		if (t.suspendTimeoutSec > 0) argv.push(`--suspend=${t.suspendTimeoutSec}`);
 
-		try {
-			// Pass STDIN_PIPE so shell-idle exits cleanly on POLLHUP if parent terminates
-			const launcher = createCleanLauncher(
-				Gio,
-				GLib,
-				Gio.SubprocessFlags.STDIN_PIPE |
-					Gio.SubprocessFlags.STDOUT_PIPE |
-					Gio.SubprocessFlags.STDERR_SILENCE
-			);
-			const proc = launcher.spawnv(argv);
-			const cancellable = new Gio.Cancellable();
-			const stdout = new Gio.DataInputStream({
-				base_stream: proc.get_stdout_pipe(),
-				close_base_stream: true
-			});
-
-			this.#idleProc = proc;
-			this.#idleStdin = proc.get_stdin_pipe();
-			this.#idleStdout = stdout;
-			this.#idleCancellable = cancellable;
-			this.#idleStartedAt = Date.now();
-			this.#activeIdleKey = this.#idleTimeoutsKey(t);
-
-			proc.wait_async?.(null, () => {
-				const unexpected = this.#idleProc === proc;
-				if (unexpected) {
-					this.#idleProc = null;
-					try {
-						this.#idleCancellable?.cancel?.();
-					} catch {
-						// ignore
-					}
-					this.#idleCancellable = null;
-					closeStreamSafe(this.#idleStdin);
-					this.#idleStdin = null;
-					closeStreamSafe(this.#idleStdout);
-					this.#idleStdout = null;
+		this.#activeIdleKey = this.#idleTimeoutsKey(t);
+		const daemon = spawnNdjsonDaemon({
+			argv,
+			stdin: true,
+			quitCommand: null,
+			maxRestarts: IDLE_MAX_RAPID_RESTARTS,
+			initialBackoffMs: IDLE_INITIAL_BACKOFF_MS,
+			maxBackoffMs: IDLE_MAX_BACKOFF_MS,
+			stableResetMs: IDLE_HEALTHY_UPTIME_MS,
+			onMessage: (msg) => {
+				if (this.#started && this.#runSeq === seq && this.#idleDaemon === daemon) {
+					this.#handleIdleEvent(msg as { event?: string; stage?: string });
 				}
-				removeGlibSource(this.#idleKillSourceId);
-				this.#idleKillSourceId = null;
-				if (this.#idleKillFallbackTimer !== null) {
-					clearTimeout(this.#idleKillFallbackTimer);
-					this.#idleKillFallbackTimer = null;
+			},
+			onExit: (info) => {
+				if (this.#idleDaemon !== daemon) return;
+				if (!info.intentional && info.status === 2) {
+					daemon.stop();
+					this.#idleDaemon = null;
+					this.#activeIdleKey = '';
+				} else if (!info.willRestart) {
+					this.#idleDaemon = null;
+					this.#activeIdleKey = '';
 				}
-				if (unexpected && this.#started && this.#runSeq === seq) {
-					this.#scheduleIdleRestart(seq);
-				}
-			});
-
-			const readNext = () => {
-				if (this.#idleProc !== proc || !this.#started || this.#runSeq !== seq) return;
-				stdout.read_line_async(
-					GLib?.PRIORITY_DEFAULT_IDLE ?? 200,
-					cancellable,
-					(_s: any, res: any) => {
-						if (this.#idleProc !== proc || !this.#started || this.#runSeq !== seq) return;
-						try {
-							const [line] = stdout.read_line_finish_utf8(res);
-							if (line === null) {
-								return;
-							}
-							const trimmed = line.trim();
-							if (trimmed) {
-								try {
-									this.#handleIdleEvent(JSON.parse(trimmed));
-								} catch {
-									// ignore malformed line
-								}
-							}
-							readNext();
-						} catch {
-							// Cancelled or EOF; wait_async handles exit & backoff restart
-						}
-					}
-				);
-			};
-			readNext();
-		} catch {
-			this.#stopIdleDaemon();
-			if (this.#started && this.#runSeq === seq) {
-				this.#scheduleIdleRestart(seq);
 			}
-		}
+		});
+		this.#idleDaemon = daemon;
 	}
 
 	#handleIdleEvent(ev: { event?: string; stage?: string }): void {
@@ -1529,7 +1561,7 @@ class LogindIdleSessionProvider implements SessionContract {
 		if (ev.event === 'resumed') {
 			if (this.dpmsOff) {
 				this.dpmsOff = false;
-				this.#ctx.useOptional<CompositorContract>('compositor')?.setOutputsPower(true).catch(() => {});
+				this.#ctx.emit('wm:outputs-power', { on: true });
 			}
 			this.#ctx.emit('session:idle-resumed', { stage: ev.stage ?? 'active' });
 			return;
@@ -1539,7 +1571,12 @@ class LogindIdleSessionProvider implements SessionContract {
 		if (this.idleInhibited) return;
 
 		const stage = ev.stage ?? '';
-		this.#ctx.emit('session:idle-stage', { stage });
+		if (stage === 'dim') {
+			const dimPercent = Math.max(5, Math.min(100, Math.round(this.#cfg.dimPercent ?? 25)));
+			this.#ctx.emit('session:idle-stage', { stage, dimPercent });
+		} else {
+			this.#ctx.emit('session:idle-stage', { stage });
+		}
 
 		if (stage === 'lock') {
 			if (!this.locked) {
@@ -1547,93 +1584,34 @@ class LogindIdleSessionProvider implements SessionContract {
 			}
 		} else if (stage === 'dpms') {
 			this.dpmsOff = true;
-			this.#ctx.useOptional<CompositorContract>('compositor')?.setOutputsPower(false).catch(() => {});
+			this.#ctx.emit('wm:outputs-power', { on: false });
 		} else if (stage === 'suspend') {
 			void this.suspend().catch(() => {});
 		}
 	}
 
 	#stopIdleDaemon(): void {
-		this.#clearIdleRestartTimer();
 		this.#activeIdleKey = '';
-
-		removeGlibSource(this.#idleKillSourceId);
-		this.#idleKillSourceId = null;
-		if (this.#idleKillFallbackTimer !== null) {
-			clearTimeout(this.#idleKillFallbackTimer);
-			this.#idleKillFallbackTimer = null;
-		}
-
-		try {
-			this.#idleCancellable?.cancel?.();
-		} catch {
-			// ignore
-		}
-		this.#idleCancellable = null;
-
-		closeStreamSafe(this.#idleStdin);
-		this.#idleStdin = null;
-
-		closeStreamSafe(this.#idleStdout);
-		this.#idleStdout = null;
-
-		const proc = this.#idleProc;
-		this.#idleProc = null;
-		if (!proc) return;
-
-		let sentTerm = false;
-		if (typeof proc.send_signal === 'function') {
-			try {
-				proc.send_signal(15);
-				sentTerm = true;
-			} catch {
-				sentTerm = false;
-			}
-		}
-
-		if (sentTerm) {
-			const GLib = getGI('GLib', '2.0');
-			const escalate = () => {
-				this.#idleKillSourceId = null;
-				this.#idleKillFallbackTimer = null;
-				try {
-					if (!proc.get_if_exited?.() && !proc.get_if_signaled?.()) {
-						proc.force_exit?.();
-					}
-				} catch {
-					// ignore
-				}
-			};
-			if (GLib?.timeout_add) {
-				this.#idleKillSourceId = GLib.timeout_add(GLib.PRIORITY_DEFAULT ?? 0, 500, () => {
-					escalate();
-					return GLib.SOURCE_REMOVE ?? false;
-				});
-			} else {
-				this.#idleKillFallbackTimer = setTimeout(escalate, 500);
-			}
-		} else {
-			try {
-				proc.force_exit?.();
-			} catch {
-				// ignore
-			}
-		}
+		const daemon = this.#idleDaemon;
+		this.#idleDaemon = null;
+		daemon?.stop();
 	}
 }
 
 async function probeLogin1Owned(): Promise<boolean> {
 	try {
-		const owned = await callDbusMethod<boolean>({
-			bus: 'system',
-			name: 'org.freedesktop.DBus',
-			path: '/org/freedesktop/DBus',
-			iface: 'org.freedesktop.DBus',
-			method: 'NameHasOwner',
-			signature: '(s)',
-			args: [LOGIN1_NAME],
-			timeoutMs: 1500
-		});
+		const owned = await call<boolean>(
+			{
+				bus: 'system',
+				name: 'org.freedesktop.DBus',
+				path: '/org/freedesktop/DBus',
+				iface: 'org.freedesktop.DBus'
+			},
+			'NameHasOwner',
+			[LOGIN1_NAME],
+			[t.str],
+			AbortSignal.timeout(1500)
+		);
 		return Boolean(owned);
 	} catch {
 		return false;
@@ -1645,11 +1623,21 @@ export const logindIdleModule: ModuleBehavior = {
 	settings: defineSettings({
 		moduleId: 'logind-idle',
 		page: 'hardware/power',
+		pages: [
+			{
+				id: 'hardware/power',
+				category: 'hardware',
+				label: 'Power & Idle',
+				description: 'AC/Battery idle timers, lock-before-suspend, and charge limits',
+				icon: 'battery_charging_full',
+				order: 30
+			}
+		],
 		groups: [
 			{
-				id: 'idle-timers',
+				id: 'display-idle',
 				page: 'hardware/power',
-				title: 'Idle Timers & Suspend',
+				title: 'Screen & Display Idle',
 				order: 10,
 				fields: [
 					owned.slider('dimTimeout', 300, {
@@ -1662,15 +1650,15 @@ export const logindIdleModule: ModuleBehavior = {
 						unit: 's',
 						keywords: ['idle', 'dim', 'brightness', 'timeout', 'power']
 					}),
-					owned.slider('lockTimeout', 600, {
-						label: 'Lock Screen After',
-						description: 'Idle seconds before engaging the session lock screen (0 to disable)',
-						icon: 'lock_clock',
-						min: 0,
-						max: 3600,
-						step: 30,
-						unit: 's',
-						keywords: ['idle', 'lock', 'timeout', 'security', 'power']
+					owned.slider('dimPercent', 25, {
+						label: 'Dimmed Brightness Level',
+						description: 'Target backlight percentage when screen dims while idle',
+						icon: 'brightness_medium',
+						min: 5,
+						max: 80,
+						step: 5,
+						unit: '%',
+						keywords: ['dim', 'brightness', 'percent', 'level', 'power']
 					}),
 					owned.slider('dpmsTimeout', 900, {
 						label: 'Turn Off Displays After',
@@ -1681,6 +1669,24 @@ export const logindIdleModule: ModuleBehavior = {
 						step: 30,
 						unit: 's',
 						keywords: ['idle', 'dpms', 'screen off', 'monitor', 'power']
+					})
+				]
+			},
+			{
+				id: 'sleep-security',
+				page: 'hardware/power',
+				title: 'Sleep & Session Lock',
+				order: 20,
+				fields: [
+					owned.slider('lockTimeout', 600, {
+						label: 'Lock Screen After',
+						description: 'Idle seconds before engaging the session lock screen (0 to disable)',
+						icon: 'lock_clock',
+						min: 0,
+						max: 3600,
+						step: 30,
+						unit: 's',
+						keywords: ['idle', 'lock', 'timeout', 'security', 'power']
 					}),
 					owned.slider('suspendTimeout', 0, {
 						label: 'Suspend After',
@@ -1697,6 +1703,12 @@ export const logindIdleModule: ModuleBehavior = {
 						description: 'Engage the lock screen before the system enters sleep',
 						icon: 'shield_lock',
 						keywords: ['lock', 'suspend', 'sleep', 'security', 'power']
+					}),
+					owned.toggle('inhibitOnAudio', true, {
+						label: 'Prevent Idle During Media Playback',
+						description: 'Pause idle dimming and suspend while audio or video is actively playing',
+						icon: 'play_circle',
+						keywords: ['inhibit', 'media', 'audio', 'video', 'idle', 'power']
 					})
 				]
 			}

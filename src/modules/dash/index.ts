@@ -84,6 +84,7 @@ export const dashModule: ModuleBehavior<Record<string, unknown>> = {
 	style: async () => (await import('./style.css')).default,
 
 	start(ctx: ModuleContext<Record<string, unknown>>) {
+		dashGrid.bindContext(ctx);
 		dashGrid.ensureInitialized();
 		dashTools.configure(ctx.config, ctx, {
 			calendar: ctx.useOptional<CalendarContract>('calendar') ?? null,
@@ -91,13 +92,12 @@ export const dashModule: ModuleBehavior<Record<string, unknown>> = {
 			notifications: ctx.useOptional<NotificationsContract>('notifications') ?? null
 		});
 
-		const offLive = ctx.on('live-activity:visibility', (payload) => {
-			if (typeof payload === 'boolean') {
-				dashTools.setLiveActivityActive(payload);
-			} else if (payload && typeof payload === 'object' && 'visible' in payload) {
-				dashTools.setLiveActivityActive(Boolean((payload as { visible?: unknown }).visible));
+		const offActivity = ctx.on<import('./dash-tools.svelte.ts').ActivityPayload>(
+			'activity',
+			(_data, ev) => {
+				dashTools.bindActivityHandle(ev);
 			}
-		});
+		);
 
 		const offCloseAll = ctx.on('surface:close-all', () => {
 			dashGrid.resetSubpages();
@@ -107,8 +107,9 @@ export const dashModule: ModuleBehavior<Record<string, unknown>> = {
 		});
 
 		return () => {
-			offLive();
+			offActivity?.();
 			offCloseAll();
+			dashTools.clearActivities();
 			dashTools.teardown();
 			dashGrid.teardown();
 		};

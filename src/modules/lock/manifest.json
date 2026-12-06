@@ -1,5 +1,9 @@
 {
   "id": "lock",
+  "process": {
+    "isolation": "isolated",
+    "onFault": "protect"
+  },
   "meta": {
     "label": "Lock Screen",
     "icon": "shield_lock",
@@ -21,7 +25,7 @@
     "entry": {
       "name": "lock",
       "source": "entry.ts",
-      "args": ["--only", "lock", "--without", "notifications-daemon,pipewire,bluez"],
+      "args": ["--only", "lock", "--without", "notifications,audio,bluetooth"],
       "blurRadius": 18,
       "demoEnv": {
         "SHELL_LOCK_DEMO": "1"

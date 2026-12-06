@@ -9,15 +9,11 @@
 	 * - ZERO `<box onclick>` — every interactive trigger is a semantic focusable `<button>`.
 	 */
 	import { untrack } from 'svelte';
-	import {
-		announce,
-		copyToClipboard,
-		getGI,
-		nativeDragSource,
-		scaleDuration,
-		setup,
-		swipeToDismiss
-	} from '#gtk';
+	import { clipboard } from '#sys/desktop';
+	import { announce } from '#ui/a11y';
+	import { nativeDragSource, swipeToDismiss } from '#ui/gestures';
+	import { scaleDuration } from '#ui/motion';
+	import { setup } from '#ui/surface';
 	import type { ModuleContext, PresentationMode } from '#host';
 	import type { FocusModeId, NotificationEntry } from './deps.types.ts';
 	import {
@@ -44,6 +40,8 @@
 		normAppKey,
 		notifStore,
 		resolveNotificationGlyph,
+		resolveNotificationIconFile,
+		resolveNotificationIconName,
 		SNOOZE_PRESETS,
 		type NotificationGroup
 	} from './state.svelte.ts';
@@ -246,21 +244,6 @@
 		return bypassApps.includes(normAppKey(appName));
 	}
 
-	function resolveIconFile(item: NotificationEntry): string | null {
-		const raw = (item.appIcon || '').trim();
-		if (!raw) return null;
-		const clean = raw.startsWith('file://') ? raw.slice(7) : raw;
-		if (!clean.startsWith('/')) return null;
-		const GLib = getGI('GLib', '2.0');
-		return GLib?.file_test?.(clean, GLib.FileTest.IS_REGULAR) ? clean : null;
-	}
-
-	function resolveIconName(item: NotificationEntry): string | null {
-		const raw = (item.appIcon || item.desktopEntry || '').trim();
-		if (!raw || raw.startsWith('/') || raw.startsWith('file://')) return null;
-		return raw;
-	}
-
 	function toggleGroup(key: string): void {
 		const pendingExpand = expandGroupTimers.get(key);
 		if (pendingExpand) {
@@ -391,7 +374,7 @@
 							label: 'Copy message',
 							icon: 'content_copy',
 							action: () => {
-								copyToClipboard(copyText);
+								void clipboard.writeText(copyText);
 								announce(panelWidget, 'Notification text copied', 'low');
 							}
 						}
@@ -444,8 +427,8 @@
 		Boolean(item.summary) &&
 		item.summary.trim().toLowerCase() !== item.appName.trim().toLowerCase()}
 	{@const appMuted = isAppMuted(item.appName)}
-	{@const iconFile = resolveIconFile(item)}
-	{@const iconName = resolveIconName(item)}
+	{@const iconFile = resolveNotificationIconFile(item)}
+	{@const iconName = resolveNotificationIconName(item)}
 	{@const hasNativeIcon = Boolean(iconFile || (iconName && iconName !== 'notifications'))}
 	{@const semanticGlyph = hasNativeIcon ? null : resolveNotificationGlyph(item.appName, item.summary)}
 	{@const progressVal = extractProgressValue(notifs, item)}
@@ -554,6 +537,7 @@
 										class="np-value-bar"
 										fraction={progressVal / 100}
 										hexpand
+										aria-label={`${item.summary || item.appName} progress`}
 										aria-valuenow={progressVal}
 										aria-valuemin={0}
 										aria-valuemax={100}
@@ -568,6 +552,7 @@
 				{#if item.imagePath && !privacyMask && !isMsgExpanded}
 					<box
 						class="np-thumb-drag"
+						overflow="hidden"
 						tooltip="Drag image to another app"
 						{@attach nativeDragSource({
 							action: 'copy',
@@ -575,7 +560,7 @@
 							iconName: 'image-x-generic'
 						})}
 					>
-						<CoverImage file={item.imagePath} width={44} height={44} radius={8} />
+						<CoverImage file={item.imagePath} width={44} height={44} radius={0} />
 					</box>
 				{/if}
 
@@ -637,6 +622,7 @@
 			{#if isMsgExpanded && item.imagePath && !privacyMask}
 				<box
 					class="np-thumb-drag"
+					overflow="hidden"
 					margin-top={2}
 					tooltip="Drag image to another app"
 					{@attach nativeDragSource({
@@ -645,7 +631,7 @@
 						iconName: 'image-x-generic'
 					})}
 				>
-					<CoverImage file={item.imagePath} width={300} height={148} radius={10} />
+					<CoverImage file={item.imagePath} width={300} height={148} radius={0} />
 				</box>
 			{/if}
 
@@ -675,6 +661,7 @@
 						height-request={30}
 						focusable
 						aria-label="Send reply"
+						tooltip="Send reply"
 						disabled={!(replyDrafts[item.id] ?? '').trim()}
 						onclick={() => submitReply(item)}
 					>
@@ -722,7 +709,13 @@
 			<PopoverHeader
 				title="Notifications"
 				subtitle={headerSubtitle}
-				icon={presentation === 'subpage' ? '' : 'notifications'}
+				icon={presentation === 'subpage'
+					? ''
+					: focusMode !== 'none' && focusMode !== 'dnd'
+						? activeFocusMeta.icon
+						: dnd || focusMode === 'dnd'
+							? 'notifications_off'
+							: 'notifications'}
 				showBack={presentation === 'subpage' && Boolean(handleBack)}
 				onback={() => handleBack?.()}
 			>
@@ -746,7 +739,7 @@
 							onclick={() => void notifs?.setDnd(!dnd)}
 							onrightclick={() => dndMenu?.open()}
 						>
-							<MatIcon name={dnd ? 'notifications_off' : 'do_not_disturb_on'} size={16} filled={dnd} />
+							<MatIcon name="notifications_off" size={16} filled={dnd} />
 						</button>
 					</box>
 
@@ -833,7 +826,7 @@
 							halign="center"
 						>
 							<box hexpand vexpand halign="center" valign="center">
-								<MatIcon name="do_not_disturb_on" size={17} />
+								<MatIcon name="notifications_off" size={17} />
 							</box>
 						</box>
 						<box orientation="vertical" spacing={1} hexpand valign="center">
@@ -1009,12 +1002,24 @@
 					height-request={180}
 				>
 					<MatIcon
-						name={searchQuery ? 'search_off' : dnd ? 'do_not_disturb_on' : 'notifications_none'}
+						name={searchQuery
+							? 'search_off'
+							: focusMode !== 'none' && focusMode !== 'dnd'
+								? activeFocusMeta.icon
+								: dnd || focusMode === 'dnd'
+									? 'notifications_off'
+									: 'notifications'}
 						size={32}
 						class="shell-muted"
 					/>
 					<label class="notif-summary">
-						{searchQuery ? 'No matching notifications' : dnd ? 'Do Not Disturb is on' : 'All caught up'}
+						{searchQuery
+							? 'No matching notifications'
+							: focusMode !== 'none' && focusMode !== 'dnd'
+								? `${activeFocusMeta.label} mode is on`
+								: dnd || focusMode === 'dnd'
+									? 'Do Not Disturb is on'
+									: 'All caught up'}
 					</label>
 					<label class="shell-pop-sub">
 						{searchQuery

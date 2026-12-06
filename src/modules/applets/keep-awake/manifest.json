@@ -8,5 +8,8 @@
   },
   "requires": {
     "capabilities": ["session"]
+  },
+  "optional": {
+    "capabilities": ["notifications"]
   }
 }

@@ -20,7 +20,7 @@ sauce module reload capture     # reload live
 
 - **Optional capabilities:** `compositor`, `audio`, `input-mode`, `portal`
 - **Optional binary:** `grim`: Wayland wlroots screen and region capture — fallback: Falls back to XDG Desktop Portal Screenshot when grim or wlr-screencopy is unavailable
-- **Optional binary:** `satty` (or `swappy`): interactive screenshot annotation editor — fallback: Annotate after capture option is hidden
+- Built-in in-place Cairo screenshot annotation (`CaptureOverlay.svelte` + `annotate.ts` toggled by right-click or long-press; no `satty` or `swappy` binary needed)
 - **Optional binary:** `tesseract`: local on-device OCR text extraction — fallback: OCR capture falls back to unavailable notice
 - **Optional binary:** `gpu-screen-recorder` (or `wf-recorder`): Wayland video recording — fallback: Screen recording is unavailable
 
@@ -47,6 +47,7 @@ Configured under `modules.capture.options` in `~/.config/shell/settings.json` (S
 
 - `CaptureOverlay.svelte`
 - `CaptureTile.svelte`
+- `annotate.ts`
 - `capture-engine.svelte.ts`
 - `deps.types.ts`
 - `index.ts`

@@ -1,5 +1,6 @@
 <script lang="ts">
 	import type { FocusModeId, NotificationsContract } from './deps.types.ts';
+	import { poll } from '#ui/surface';
 	import type { ModuleContext } from '#host';
 	import { ControlTile } from '#ui';
 	import {
@@ -50,30 +51,57 @@
 	);
 	const isActive = $derived(effectiveMode !== 'none');
 	const activeDef = $derived(getFocusModeDef(effectiveMode));
-	const remaining = $derived(formatFocusRemaining(notifications?.dndUntilMs));
 
-	const subtitle = $derived(
-		isActive ? (remaining ? `${activeDef.label} · ${remaining}` : activeDef.label) : 'Off'
+	const clockTick = poll(30_000, Date.now(), () => Date.now(), {
+		paused: () => !isActive || !notifications?.dndUntilMs || notifications.dndUntilMs <= Date.now()
+	});
+	const remaining = $derived(
+		isActive && notifications?.dndUntilMs
+			? formatFocusRemaining(notifications.dndUntilMs, clockTick.current)
+			: ''
 	);
 
-	function handleQuickToggle() {
-		if (!notifications) return;
-		const next: FocusModeId = isActive ? 'none' : defaultMode;
-		void applyFocusMode(notifications, next, 'indefinite', resolvedCtx);
+	const subtitle = $derived(
+		!notifications
+			? 'Unavailable'
+			: isActive
+				? remaining
+					? `${activeDef.label} · ${remaining}`
+					: activeDef.label
+				: 'Off'
+	);
+
+	let busy = false;
+
+	async function handleQuickToggle() {
+		if (!notifications || busy) return;
+		busy = true;
+		try {
+			const next: FocusModeId = isActive ? 'none' : defaultMode;
+			await applyFocusMode(notifications, next, 'indefinite', resolvedCtx);
+		} catch {
+			// Ignore transient notification daemon errors on quick-toggle tile
+		} finally {
+			busy = false;
+		}
 	}
 </script>
 
 <ControlTile
 	{span}
-	icon={isActive ? activeDef.icon : 'do_not_disturb_on'}
+	icon={!notifications ? 'notifications_off' : isActive ? activeDef.icon : 'do_not_disturb_on'}
 	iconFilled={isActive}
 	title="Focus"
 	shortTitle={isActive ? activeDef.shortLabel : 'Focus'}
 	{subtitle}
 	active={isActive}
 	{expanded}
-	tooltip={isActive ? `Focus Mode: ${subtitle}` : 'Enable Do Not Disturb or choose a Focus Mode'}
+	tooltip={!notifications
+		? 'Notifications service unavailable'
+		: isActive
+			? `Focus Mode: ${subtitle}`
+			: 'Enable Do Not Disturb or choose a Focus Mode'}
 	actionTooltip={isActive ? 'Turn off Focus Mode' : `Enable ${getFocusModeDef(defaultMode).label}`}
-	onAction={notifications ? handleQuickToggle : undefined}
+	onAction={notifications ? () => void handleQuickToggle() : undefined}
 	onExpand={triggerExpand}
 />

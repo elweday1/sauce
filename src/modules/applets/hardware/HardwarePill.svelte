@@ -2,42 +2,49 @@
 	/**
 	 * Generic Hardware Telemetry Bar Pill (`src/modules/applets/hardware/HardwarePill.svelte`).
 	 *
-	 * - 100% vendor-agnostic (ZERO hardcoded model/daemon checks!).
-	 * - Renders ONLY when `hardware.telemetry.length > 0` or `hardware.powerProfiles` is active;
-	 *   auto-hides cleanly on machines with no telemetry or power profiles.
-	 * - Left-click opens the `battery` panel (`bar:toggle-panel`) for full hardware controls.
-	 * - Middle-click cycles power profiles; right-click & touch `longPress` open a lazy `ContextMenu`
-	 *   for Power Profiles & Charge Limit.
+	 * Pure event-bus integration (ZERO `hardware` capability coupling!):
+	 * - Subscribes to retained `hardware:power-profiles`, `hardware:telemetry`, and `hardware:charge-limit`.
+	 * - Emits `hardware:set-power-profile`, `hardware:set-charge-limit`, and `hardware:refresh` intents.
 	 */
-	import type { HardwareContract } from './deps.types.ts';
-	import { copyToClipboard, getGI, setup, SignalScope } from '#gtk';
+	import type {
+		ChargeLimitPayload,
+		HardwareSensor,
+		PowerProfilesPayload,
+		TelemetryPayload
+	} from './deps.types.ts';
+	import { clipboard } from '#sys/desktop';
+	import { announce } from '#ui/a11y';
+	import { setup } from '#ui/surface';
 	import type { ModuleContext } from '#host/types';
 	import {
 		ContextMenu,
 		contextMenuTrigger,
+		createRetainedList,
+		createRetainedValue,
 		MatIcon,
 		type ContextMenuApi,
-		type ContextMenuItem
+		type ContextMenuItem,
+		type RetainedListStore,
+		type RetainedValueStore
 	} from '#ui';
 	import {
 		formatHardwareProfileIcon,
 		formatHardwareProfileLabel,
 		formatHardwareSensorReading,
 		getHardwareContext,
+		resolveHardwareCapThresholds,
 		selectPrimaryHardwareSensor,
 		type HardwarePillConfig
 	} from './index.ts';
 
 	let {
 		ctx,
-		host,
 		config,
 		monitorKey,
 		orientation = 'horizontal',
 		active = false
 	}: {
 		ctx?: ModuleContext<HardwarePillConfig> | null;
-		host?: { registry?: { useOptional<T>(token: any): T | undefined } } | null;
 		config?: Partial<HardwarePillConfig>;
 		monitorKey?: string;
 		orientation?: 'horizontal' | 'vertical';
@@ -45,9 +52,38 @@
 	} = $props();
 
 	const resolvedCtx = $derived(ctx ?? getHardwareContext());
-	const hardware = $derived<HardwareContract | undefined>(
-		resolvedCtx?.useOptional<HardwareContract>('hardware') ?? host?.registry?.useOptional<HardwareContract>('hardware')
-	);
+
+	interface HardwareStores {
+		pp: RetainedValueStore<PowerProfilesPayload>;
+		tel: RetainedListStore<TelemetryPayload>;
+		cl: RetainedValueStore<ChargeLimitPayload>;
+	}
+
+	let stores = $state.raw<HardwareStores | null>(null);
+	$effect(() => {
+		const targetCtx = resolvedCtx;
+		const pp = createRetainedValue<PowerProfilesPayload>(targetCtx, 'hardware:power-profiles', {
+			deviceName: 'Linux',
+			active: 'balanced',
+			available: []
+		});
+		const tel = createRetainedList<TelemetryPayload>(targetCtx, 'hardware:telemetry');
+		const cl = createRetainedValue<ChargeLimitPayload>(targetCtx, 'hardware:charge-limit', {
+			supported: false,
+			enabled: false,
+			threshold: 100,
+			availableThresholds: []
+		});
+		const next: HardwareStores = { pp, tel, cl };
+		stores = next;
+		return () => {
+			pp.dispose();
+			tel.dispose();
+			cl.dispose();
+			if (stores === next) stores = null;
+		};
+	});
+
 	const preferredSensorId = $derived(
 		config?.sensorId ??
 			config?.['sensor-id'] ??
@@ -56,20 +92,34 @@
 	);
 
 	let ctxMenu: ContextMenuApi | null = null;
+	let pillWidget: unknown = null;
 
-	const telemetry = $derived(hardware?.telemetry ?? []);
-	const profiles = $derived(hardware?.powerProfiles ?? null);
-	const hasProfiles = $derived(Boolean(profiles && profiles.available.length > 0));
-	const shouldRender = $derived(Boolean(hardware && (telemetry.length > 0 || hasProfiles)));
+	const telemetry = $derived<HardwareSensor[]>(
+		(stores?.tel.items ?? []).flatMap((entry) =>
+			Array.isArray(entry?.sensors) ? entry.sensors.filter((s) => Boolean(s && s.label)) : []
+		)
+	);
+	const availableProfiles = $derived(stores?.pp.value.available ?? []);
+	const activeProfile = $derived(stores?.pp.value.active ?? 'balanced');
+	const deviceName = $derived(stores?.pp.value.deviceName || 'Hardware');
+	const chargeLimit = $derived<ChargeLimitPayload>(
+		stores?.cl.value ?? {
+			supported: false,
+			enabled: false,
+			threshold: 100,
+			availableThresholds: []
+		}
+	);
+	const hasProfiles = $derived(availableProfiles.length > 0);
+	const shouldRender = $derived(telemetry.length > 0 || hasProfiles);
 
 	const primarySensor = $derived(selectPrimaryHardwareSensor(telemetry, preferredSensorId));
 	const severity = $derived(primarySensor?.severity ?? 'normal');
-
 	const pillIcon = $derived(primarySensor?.icon || 'deployed_code');
 
 	const pillText = $derived.by(() => {
 		if (primarySensor) return formatHardwareSensorReading(primarySensor);
-		if (profiles) return formatHardwareProfileLabel(profiles.active);
+		if (hasProfiles) return formatHardwareProfileLabel(activeProfile);
 		return '';
 	});
 
@@ -82,27 +132,25 @@
 	);
 
 	const summaryText = $derived.by(() => {
-		if (!hardware) return 'Hardware';
 		const parts: string[] = [];
 		for (const s of telemetry) {
-			parts.push(`${s.label} ${formatHardwareSensorReading(s)}`);
+			const reading = formatHardwareSensorReading(s);
+			parts.push(reading ? `${s.label} ${reading}` : s.label);
 		}
-		if (profiles) {
-			parts.push(`Profile: ${formatHardwareProfileLabel(profiles.active)}`);
+		if (hasProfiles) {
+			parts.push(`Profile: ${formatHardwareProfileLabel(activeProfile)}`);
 		}
-		if (hardware.chargeLimit?.supported) {
+		if (chargeLimit.supported) {
 			parts.push(
-				hardware.chargeLimit.enabled
-					? `Charge Cap: ${hardware.chargeLimit.threshold}%`
-					: 'Charge Cap: Off'
+				chargeLimit.enabled ? `Charge Cap: ${chargeLimit.threshold ?? 80}%` : 'Charge Cap: Off'
 			);
 		}
-		return `${hardware.deviceName}${parts.length > 0 ? ` · ${parts.join(' · ')}` : ''}`;
+		return `${deviceName}${parts.length > 0 ? ` · ${parts.join(' · ')}` : ''}`;
 	});
 
 	const tooltipText = $derived.by(() => {
 		const hints = ['Click: Hardware Panel'];
-		if ((profiles?.available.length ?? 0) > 1) hints.push('Middle-click: Profile');
+		if (availableProfiles.length > 1) hints.push('Middle-click: Profile');
 		hints.push('Right-click: Menu');
 		return `${summaryText} (${hints.join(' · ')})`;
 	});
@@ -111,66 +159,75 @@
 		resolvedCtx?.emit('bar:toggle-panel', { id: 'battery', monitorKey });
 	}
 
-	function cyclePowerProfile() {
-		if (!profiles || profiles.available.length < 2) return;
-		const idx = profiles.available.indexOf(profiles.active);
-		const next = profiles.available[(idx + 1) % profiles.available.length];
-		if (next) void profiles.set(next);
+	function setProfile(profile: string) {
+		resolvedCtx?.emit('hardware:set-power-profile', { profile });
 	}
 
-	const attachMiddleClick = setup((widget: any) => {
-		const Gtk = getGI('Gtk', '4.0');
-		if (!Gtk?.GestureClick || typeof widget?.add_controller !== 'function') return;
-		const scope = new SignalScope();
-		const gesture = new Gtk.GestureClick({ button: 2 });
-		gesture.set_propagation_phase?.(Gtk.PropagationPhase?.CAPTURE ?? 1);
-		scope.connect(gesture, 'pressed', (g: any) => {
-			g.set_state?.(Gtk.EventSequenceState?.CLAIMED ?? 1);
-			cyclePowerProfile();
-		});
-		widget.add_controller(gesture);
-		scope.add(() => widget.remove_controller?.(gesture));
-		return () => scope.dispose();
+	function cyclePowerProfile() {
+		if (availableProfiles.length < 2) return;
+		const idx = availableProfiles.indexOf(activeProfile);
+		const next = availableProfiles[(idx + 1) % availableProfiles.length];
+		if (next) {
+			setProfile(next);
+			announce(pillWidget, `Power profile: ${formatHardwareProfileLabel(next)}`, 'medium');
+		}
+	}
+
+	const attachPill = setup((widget: unknown) => {
+		pillWidget = widget;
+		return () => {
+			if (pillWidget === widget) pillWidget = null;
+		};
 	});
 
-	const ctxItems = $derived.by<ContextMenuItem[]>(() => {
-		if (!hardware) return [];
+	function buildCtxItems(): ContextMenuItem[] {
 		const items: ContextMenuItem[] = [];
 
-		if (profiles && profiles.available.length > 0) {
+		if (availableProfiles.length > 0) {
 			items.push({ id: 'hdr-prof', label: 'Power Profile', section: true });
-			for (const p of profiles.available) {
+			for (const p of availableProfiles) {
 				items.push({
 					id: `prof-${p}`,
 					label: formatHardwareProfileLabel(p),
 					icon: formatHardwareProfileIcon(p),
-					checked: profiles.active === p,
-					action: () => void profiles.set(p)
+					checked: activeProfile === p,
+					action: () => setProfile(p)
 				});
 			}
 			items.push({ id: 'sep1', label: '', separator: true });
 		}
 
-		if (hardware.chargeLimit?.supported) {
-			const cl = hardware.chargeLimit;
-			if (cl.availableThresholds && cl.availableThresholds.length > 2) {
+		if (chargeLimit.supported) {
+			const cl = chargeLimit;
+			const { thresholds: capThresholds, defaultCap } = resolveHardwareCapThresholds(
+				cl.availableThresholds
+			);
+			if (capThresholds.length > 1) {
 				items.push({ id: 'hdr-cl', label: 'Battery Charge Limit', section: true });
-				for (const t of cl.availableThresholds) {
+				for (const t of [...capThresholds, 100]) {
 					items.push({
 						id: `cl-${t}`,
 						label: t >= 100 ? '100% Full Charge' : `${t}% Longevity Cap`,
 						icon: 'battery_saver',
-						checked: cl.threshold === t && (cl.enabled || t >= 100),
-						action: () => void cl.set(t < 100, t)
+						checked: cl.enabled ? cl.threshold === t : t >= 100,
+						action: () =>
+							resolvedCtx?.emit('hardware:set-charge-limit', { enabled: t < 100, threshold: t })
 					});
 				}
 			} else {
+				const activeCap = cl.threshold && cl.threshold < 100 ? cl.threshold : defaultCap;
 				items.push({
 					id: 'charge-lim',
-					label: cl.enabled ? `Disable ${cl.threshold}% Charge Cap` : 'Enable 80% Charge Cap',
+					label: cl.enabled
+						? `Disable ${activeCap}% Charge Cap`
+						: `Enable ${defaultCap}% Charge Cap`,
 					icon: 'battery_saver',
-					checked: cl.enabled,
-					action: () => void cl.set(!cl.enabled, cl.enabled ? 100 : 80)
+					checked: Boolean(cl.enabled),
+					action: () =>
+						resolvedCtx?.emit('hardware:set-charge-limit', {
+							enabled: !cl.enabled,
+							threshold: cl.enabled ? 100 : defaultCap
+						})
 				});
 			}
 			items.push({ id: 'sep2', label: '', separator: true });
@@ -183,24 +240,25 @@
 			action: openHardwarePanel
 		});
 
-		if (hardware.refresh) {
-			items.push({
-				id: 'refresh',
-				label: 'Refresh Sensors',
-				icon: 'refresh',
-				action: () => void hardware.refresh?.()
-			});
-		}
+		items.push({
+			id: 'refresh',
+			label: 'Refresh Sensors',
+			icon: 'refresh',
+			action: () => resolvedCtx?.emit('hardware:refresh', {})
+		});
 
 		items.push({
 			id: 'copy',
 			label: 'Copy Hardware Telemetry',
 			icon: 'content_copy',
-			action: () => copyToClipboard(summaryText)
+			action: () => {
+				clipboard.writeText(summaryText);
+				announce(pillWidget, 'Copied hardware telemetry summary', 'medium');
+			}
 		});
 
 		return items;
-	});
+	}
 </script>
 
 {#if shouldRender}
@@ -213,18 +271,25 @@
 		focusable
 		aria-label={summaryText}
 		aria-haspopup={true}
-		tooltip={tooltipText}
+		tooltip={active ? undefined : tooltipText}
 		{@attach contextMenuTrigger(() => ctxMenu)}
-		{@attach attachMiddleClick}
+		{@attach attachPill}
+		onpointerdowncapture={(e: { button: number; preventDefault(): void; stopPropagation(): void }) => {
+			if (e.button === 1) {
+				e.preventDefault();
+				e.stopPropagation();
+				cyclePowerProfile();
+			}
+		}}
 		onclick={openHardwarePanel}
 	>
-		<ContextMenu label="Hardware controls and power profiles" items={ctxItems} onbind={(api) => (ctxMenu = api)} />
+		<ContextMenu label="Hardware controls and power profiles" items={buildCtxItems} onbind={(api) => (ctxMenu = api)} />
 
 		{#if orientation === 'vertical'}
 			<box orientation="vertical" spacing={2} halign="center" valign="center">
 				<MatIcon name={pillIcon} size={15} class={iconClass} />
 				{#if pillText}
-					<label class="shell-num">{pillText}</label>
+					<label class="shell-num" ellipsize="end" max-width-chars={10}>{pillText}</label>
 				{/if}
 			</box>
 		{:else}
@@ -232,6 +297,9 @@
 				<MatIcon name={pillIcon} size={15} class={iconClass} />
 				{#if pillText}
 					<label class="shell-num">{pillText}</label>
+				{/if}
+				{#if severity === 'danger'}
+					<MatIcon name="warning" size={12} class="shell-danger-icon" />
 				{/if}
 			</box>
 		{/if}

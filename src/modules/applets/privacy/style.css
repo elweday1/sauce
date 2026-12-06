@@ -1,5 +1,9 @@
 /* Privacy Indicators Module (src/modules/applets/privacy/style.css) */
 
+.priv-panel.standalone {
+	padding: 14px;
+}
+
 button.priv-pill {
 	min-height: 28px;
 	padding: 0 8px;
@@ -22,36 +26,36 @@ button.priv-pill.icon-only {
 }
 
 .priv-mic-icon {
-	color: #fb923c;
+	color: var(--shell-warn);
 }
 
 .priv-cam-icon {
-	color: #4ade80;
+	color: var(--shell-success);
 }
 
 .priv-screen-icon {
-	color: #c084fc;
+	color: var(--shell-cap-lens);
 }
 
 .priv-badge-icon {
-	border-radius: 999px;
+	border-radius: var(--shell-radius-icon, 999px);
 	background-color: var(--shell-tint-2);
 	border: 1px solid var(--shell-border);
 }
 
 .priv-mic-bg {
-	background-color: rgba(251, 146, 60, 0.16);
-	border-color: rgba(251, 146, 60, 0.34);
+	background-color: var(--shell-warn-bg);
+	border-color: color-mix(in srgb, var(--shell-warn) 38%, transparent);
 }
 
 .priv-cam-bg {
-	background-color: rgba(74, 222, 128, 0.16);
-	border-color: rgba(74, 222, 128, 0.34);
+	background-color: var(--shell-success-bg);
+	border-color: color-mix(in srgb, var(--shell-success) 38%, transparent);
 }
 
 .priv-screen-bg {
-	background-color: rgba(192, 132, 252, 0.16);
-	border-color: rgba(192, 132, 252, 0.34);
+	background-color: var(--shell-cap-lens-bg);
+	border-color: color-mix(in srgb, var(--shell-cap-lens) 38%, transparent);
 }
 
 .priv-loc-bg {
@@ -69,7 +73,7 @@ button.priv-row-trigger {
 	min-height: 44px;
 	min-width: 0;
 	padding: 5px 6px;
-	border-radius: var(--shell-radius-sm);
+	border-radius: var(--shell-radius-inner, 11px);
 	background-color: transparent;
 	background-image: none;
 	border: none;
@@ -98,7 +102,7 @@ button.priv-action-chip {
 	min-height: 26px;
 	min-width: 0;
 	padding: 0 10px;
-	border-radius: var(--shell-radius-pill);
+	border-radius: var(--shell-radius-chip, 999px);
 	background-color: var(--shell-tint-2);
 	background-image: none;
 	border: 1px solid var(--shell-border);
@@ -148,8 +152,8 @@ button.priv-action-chip:disabled {
 .priv-tray {
 	padding: 4px;
 	margin: 0 4px 2px 4px;
-	border-radius: var(--shell-radius-sm);
-	background-color: var(--shell-tint-1);
+	border-radius: var(--shell-radius-inner, 11px);
+	background-color: var(--shell-well-bg);
 }
 
 .priv-app-row {
@@ -168,7 +172,7 @@ button.priv-action-chip:disabled {
 }
 
 .priv-app-icon-box {
-	border-radius: 6px;
+	border-radius: var(--shell-radius-xs, 8px);
 }
 
 .priv-app-name {
@@ -181,4 +185,24 @@ button.priv-target-btn {
 	min-height: 32px;
 	padding: 3px 8px 3px 6px;
 	border-radius: var(--shell-radius-xs);
+}
+
+/* Accessibility: Differentiate without color & Tablet touch targets */
+.diff-no-color button.priv-action-chip.on {
+	border: 2px solid currentColor;
+}
+
+.diff-no-color button.priv-action-chip.danger {
+	border: 2px dashed var(--shell-danger);
+}
+
+.tablet-mode button.priv-row-trigger,
+.tablet-mode button.priv-target-btn {
+	min-height: 44px;
+}
+
+.tablet-mode button.priv-action-chip,
+.tablet-mode button.priv-action-chip.compact {
+	min-height: 44px;
+	padding: 0 14px;
 }

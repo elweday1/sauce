@@ -1,14 +1,39 @@
 {
   "id": "clipboard-daemon",
+  "meta": {
+    "label": "Clipboard Daemon",
+    "icon": "content_paste",
+    "description": "Native Wayland ext-data-control-v1 clipboard history with password-manager privacy filtering and persisted pins"
+  },
   "provides": "clipboard",
   "priority": 100,
+  "optional": {
+    "binaries": [
+      {
+        "bin": "cliphist",
+        "purpose": "Fallback clipboard history backend when native Wayland ext-data-control helper is unavailable",
+        "fallback": "Uses compiled native dist/native/clipboard helper"
+      },
+      {
+        "bin": "wl-copy",
+        "purpose": "Restore pinned entries or cliphist items to the Wayland clipboard",
+        "fallback": "Uses Gdk.Clipboard content provider"
+      },
+      {
+        "bin": "wl-paste",
+        "purpose": "Inspect x-kde-passwordManagerHint MIME offers in cliphist fallback mode",
+        "fallback": "Native clipboard helper inspects MIME offers directly over Wayland"
+      }
+    ]
+  },
   "build": {
     "native": [
       {
         "name": "clipboard",
         "sources": ["native/shell_clipboard.c"],
         "protocols": ["staging/ext-data-control/ext-data-control-v1.xml"],
-        "pkgConfig": ["wayland-client"]
+        "pkgConfig": ["wayland-client"],
+        "description": "Zero-idle-CPU Wayland ext-data-control-v1 clipboard history daemon"
       }
     ]
   }

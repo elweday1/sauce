@@ -1,5 +1,5 @@
-import { getGI } from '#gtk';
 import type { ModuleBehavior, ModuleContext } from '#host';
+import { imageFromRgbaBytes, type ImageHandle } from '#ui/image';
 import type { TrayContract, TrayIconPixmap } from './types.ts';
 import { createSniTray } from './sni.svelte.ts';
 
@@ -19,7 +19,7 @@ export interface TrayModuleConfig {
 
 let activeCtx: ModuleContext<TrayModuleConfig> | null = null;
 let activeTray: TrayContract | null = null;
-const pixmapCache = new WeakMap<TrayIconPixmap, any>();
+const pixmapCache = new WeakMap<TrayIconPixmap, ImageHandle>();
 
 /** Returns the active module context while the tray module is started. */
 export function getTrayContext(): ModuleContext<TrayModuleConfig> | null {
@@ -32,16 +32,23 @@ export function getTrayService(): TrayContract | null {
 }
 
 /**
- * Converts a toolkit-independent {@link TrayIconPixmap} into a cached `GdkPixbuf.Pixbuf`
+ * Converts a toolkit-independent {@link TrayIconPixmap} into a cached `#ui/image` {@link ImageHandle}
  * (weakly cached per pixmap object so redraws never allocate).
  */
-export function pixmapToPixbuf(pixmap: TrayIconPixmap | null | undefined): any {
-	if (!pixmap || !pixmap.data || pixmap.width <= 0 || pixmap.height <= 0) return null;
-	if (pixmapCache.has(pixmap)) return pixmapCache.get(pixmap);
-
-	const GdkPixbuf = getGI('GdkPixbuf', '2.0');
-	const GLib = getGI('GLib', '2.0');
-	if (!GdkPixbuf?.Pixbuf?.new_from_bytes || !GLib?.Bytes) return null;
+export function pixmapToPixbuf(pixmap: TrayIconPixmap | null | undefined): ImageHandle | null {
+	if (
+		!pixmap ||
+		!pixmap.data ||
+		!Number.isInteger(pixmap.width) ||
+		!Number.isInteger(pixmap.height) ||
+		pixmap.width <= 0 ||
+		pixmap.height <= 0 ||
+		pixmap.width > 1024 ||
+		pixmap.height > 1024
+	) {
+		return null;
+	}
+	if (pixmapCache.has(pixmap)) return pixmapCache.get(pixmap) ?? null;
 
 	try {
 		const len = pixmap.width * pixmap.height * 4;
@@ -59,17 +66,9 @@ export function pixmapToPixbuf(pixmap: TrayIconPixmap | null | undefined): any {
 			rgba = converted;
 		}
 
-		const pb = GdkPixbuf.Pixbuf.new_from_bytes(
-			new GLib.Bytes(rgba),
-			GdkPixbuf.Colorspace.RGB,
-			true,
-			8,
-			pixmap.width,
-			pixmap.height,
-			pixmap.width * 4
-		);
-		pixmapCache.set(pixmap, pb);
-		return pb;
+		const img = imageFromRgbaBytes(rgba, pixmap.width, pixmap.height, pixmap.width * 4);
+		if (img) pixmapCache.set(pixmap, img);
+		return img;
 	} catch {
 		return null;
 	}
@@ -85,7 +84,7 @@ export const trayModule: ModuleBehavior<TrayModuleConfig> = {
 				await owned.start();
 			} catch (err) {
 				owned.stop();
-				activeCtx = null;
+				if (activeCtx === ctx) activeCtx = null;
 				throw err;
 			}
 		}
@@ -121,11 +120,19 @@ export const trayModule: ModuleBehavior<TrayModuleConfig> = {
 					hasMenu: item.hasMenu
 				})),
 			setVisibility: async (normalizedId: string, vis: string) => {
+				const key = String(normalizedId ?? '').trim();
+				if (!key) {
+					throw new Error('Missing tray item normalizedId');
+				}
 				if (vis !== 'visible' && vis !== 'hidden' && vis !== 'disabled') {
 					throw new Error(`Invalid tray visibility "${vis}" (expected visible | hidden | disabled)`);
 				}
-				await resolveTray().setVisibility?.(normalizedId, vis);
-				return { normalizedId, visibility: vis };
+				const tray = resolveTray();
+				if (!tray.setVisibility) {
+					throw new Error('Active tray backend does not support setVisibility');
+				}
+				await tray.setVisibility(key, vis);
+				return { normalizedId: key, visibility: vis };
 			}
 		};
 	}

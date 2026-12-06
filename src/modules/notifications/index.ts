@@ -6,9 +6,11 @@
  * zero session provider required!).
  */
 
-import { getGI } from '#gtk';
 import { defineSettings, owned, type ModuleBehavior, type ModuleContext } from '#host';
+import { call, packVariant, t } from '#sys/dbus';
 import type { FocusModeId, NotificationsContract } from './deps.types.ts';
+import { ephemeralStore } from './ephemeral-store.svelte.ts';
+import { notificationsDaemonModule } from './daemon-provider.svelte.ts';
 import { notifStore } from './state.svelte.ts';
 
 export const notificationsModule: ModuleBehavior = {
@@ -23,6 +25,16 @@ export const notificationsModule: ModuleBehavior = {
 	settings: defineSettings({
 		moduleId: 'notifications',
 		page: 'workspace/notifications',
+		pages: [
+			{
+				id: 'workspace/notifications',
+				category: 'workspace',
+				label: 'Notifications & Focus',
+				description: 'Popup timeouts, sounds, focus modes, and privacy masking',
+				icon: 'notifications',
+				order: 40
+			}
+		],
 		groups: [
 			{
 				id: 'notifications-popups',
@@ -64,11 +76,118 @@ export const notificationsModule: ModuleBehavior = {
 					})
 				]
 			}
+		],
+		panes: [
+			{
+				id: 'alert-sources',
+				page: 'workspace/notifications',
+				title: 'Alert & OSD Sources',
+				order: 20,
+				seamless: true,
+				searchEntries: [
+					{
+						id: 'osd-sources',
+						title: 'Alert & OSD Sources',
+						description: 'Enable or silence individual OSD meters, preview cards, and toasts',
+						keywords: ['osd', 'volume', 'brightness', 'caps', 'alerts', 'mute', 'toast', 'card']
+					}
+				],
+				load: () => import('./AlertSourcesPane.svelte').then((m) => m.default)
+			},
+			{
+				id: 'notification-app-rules',
+				page: 'workspace/notifications',
+				title: 'Per-App Notification Rules',
+				order: 30,
+				seamless: true,
+				searchEntries: [
+					{
+						id: 'notif-per-app-rules',
+						title: 'Per-App Notification Rules (Mute & Bypass DND)',
+						description: 'Mute individual apps or allow priority apps to bypass Do Not Disturb',
+						keywords: ['app', 'mute', 'dnd', 'bypass', 'priority', 'notifications', 'rules', 'silence']
+					}
+				],
+				load: () => import('./AppRulesPane.svelte').then((m) => m.default)
+			}
 		]
 	}),
 
-	start(ctx: ModuleContext) {
+	async start(ctx: ModuleContext) {
+		const stopDaemon = await notificationsDaemonModule.start?.(ctx);
 		const unbind = notifStore.bindContext(ctx);
+		const unbindEphemeral = ephemeralStore.bindContext(ctx);
+		ctx.scope.add(() => {
+			if (typeof stopDaemon === 'function') void stopDaemon();
+		});
+		ctx.registerIpc(
+			{
+				show(icon?: string, label?: string, value?: string) {
+					if (!icon && !label) {
+						throw new Error('osd show requires <icon> <label> [value]');
+					}
+					ephemeralStore.showCustomMeter(icon || 'info', label || '', value);
+					return { visible: ephemeralStore.meterVisible, current: ephemeralStore.meter };
+				},
+				hide() {
+					ephemeralStore.hideMeter();
+					return { visible: false };
+				},
+				status() {
+					return {
+						visible: ephemeralStore.meterVisible,
+						current: ephemeralStore.meter,
+						timeoutMs: ephemeralStore.meterTimeoutMs,
+						sources: ephemeralStore.sourcesList
+					};
+				},
+				sources() {
+					return ephemeralStore.sourcesList;
+				},
+				enable(id?: string) {
+					if (!id) throw new Error('osd enable requires <source-id>');
+					return { id, enabled: ephemeralStore.setSourceEnabled(id, true) };
+				},
+				disable(id?: string) {
+					if (!id) throw new Error('osd disable requires <source-id>');
+					return { id, enabled: ephemeralStore.setSourceEnabled(id, false) };
+				},
+				toggle(id?: string) {
+					if (!id) throw new Error('osd toggle requires <source-id>');
+					return { id, enabled: ephemeralStore.toggleSource(id) };
+				},
+				toast(title?: string, body?: string, level?: string, actionLabel?: string) {
+					if (!title) throw new Error('osd toast requires <title> [body] [level] [actionLabel]');
+					const lvl =
+						level === 'success' || level === 'warn' || level === 'error' ? level : 'info';
+					ephemeralStore.showToast({
+						id: 'cli-toast',
+						level: lvl,
+						title,
+						body: body || undefined,
+						durationMs: actionLabel ? 7000 : 3600,
+						...(actionLabel
+							? {
+									action: {
+										label: actionLabel,
+										onActivate: () => {
+											ephemeralStore.showToast({
+												id: 'cli-toast',
+												level: 'success',
+												title: `${actionLabel} clicked`,
+												body: 'Interactive toast action ran!',
+												durationMs: 2600
+											});
+										}
+									}
+								}
+							: {})
+					});
+					return { shown: true, title, level: lvl };
+				}
+			},
+			'osd'
+		);
 		const unsubToggle = ctx.on('notifications:toggle', () => {
 			notifStore.toggleCenter();
 		});
@@ -95,35 +214,29 @@ export const notificationsModule: ModuleBehavior = {
 			const { ok, warn, fail } = report.summary;
 			const summary = report.ok ? 'Shell Check Passed' : 'Shell Check Issues Found';
 			const body = `${ok} ok, ${warn} warnings, ${fail} failed`;
-			const Gio = getGI('Gio', '2.0');
-			const GLib = getGI('GLib', '2.0');
-			if (!Gio?.DBus?.session || !GLib?.Variant) return;
-			try {
-				const params = new GLib.Variant('(susssasa{sv}i)', [
+			void call(
+				{
+					bus: 'session',
+					name: 'org.freedesktop.Notifications',
+					path: '/org/freedesktop/Notifications',
+					iface: 'org.freedesktop.Notifications'
+				},
+				'Notify',
+				[
 					'Shell',
 					0,
 					report.ok ? 'dialog-information-symbolic' : 'dialog-warning-symbolic',
 					summary,
 					body,
 					[],
-					{ urgency: new GLib.Variant('y', fail > 0 ? 2 : 1) },
+					{ urgency: packVariant('y', fail > 0 ? 2 : 1) },
 					5000
-				]);
-				Gio.DBus.session.call(
-					'org.freedesktop.Notifications',
-					'/org/freedesktop/Notifications',
-					'org.freedesktop.Notifications',
-					'Notify',
-					params,
-					null,
-					Gio.DBusCallFlags.NONE,
-					1500,
-					null,
-					null
-				);
-			} catch {
+				],
+				[t.str, t.u32, t.str, t.str, t.str, t.array(t.str), t.dict(t.variant), t.i32],
+				AbortSignal.timeout(1500)
+			).catch(() => {
 				// Session D-Bus unavailable
-			}
+			});
 		});
 
 		return () => {
@@ -134,6 +247,7 @@ export const notificationsModule: ModuleBehavior = {
 			unsubFullscreen();
 			unsubCheckReport();
 			ctx.emit('notifications:quiet', { active: false });
+			unbindEphemeral();
 			unbind();
 		};
 	},

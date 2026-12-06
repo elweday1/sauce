@@ -1,6 +1,7 @@
-import { copyToClipboard, getStateDir, JsonStore } from '#gtk';
+import { clipboard } from '#sys/desktop';
+import { getStateDir, JsonStore } from '#sys/storage';
 import type { ModuleBehavior, ModuleContext } from '#host';
-import { EMOJI_CATALOG, type EmojiEntry } from './emoji-data.ts';
+import { EMOJI_BY_ID, type EmojiEntry } from './emoji-data.ts';
 
 export interface EmojiModuleConfig {
 	maxRecent?: number;
@@ -31,12 +32,14 @@ export function getEmojiStore(): JsonStore<EmojiPersistedState> {
 }
 
 /** Resolves recent {@link EmojiEntry} items from persisted IDs. */
-export function getRecentEmojiEntries(recentIds: readonly string[]): EmojiEntry[] {
-	if (!recentIds.length) return [];
-	const byId = new Map(EMOJI_CATALOG.map((e) => [e.id, e]));
+export function getRecentEmojiEntries(
+	recentIds: readonly string[] | null | undefined
+): EmojiEntry[] {
+	if (!Array.isArray(recentIds) || recentIds.length === 0) return [];
 	const out: EmojiEntry[] = [];
 	for (const id of recentIds) {
-		const hit = byId.get(id);
+		if (typeof id !== 'string') continue;
+		const hit = EMOJI_BY_ID.get(id);
 		if (hit) out.push(hit);
 	}
 	return out;
@@ -44,13 +47,27 @@ export function getRecentEmojiEntries(recentIds: readonly string[]): EmojiEntry[
 
 /** Copies an emoji/symbol entry to clipboard and records it in recent history. */
 export function selectEmojiEntry(entry: EmojiEntry, maxRecent = 18): void {
-	copyToClipboard(entry.copyText);
+	if (!entry?.id || !entry?.copyText) return;
+	clipboard.writeText(entry.copyText);
 	const store = getEmojiStore();
-	const next = [entry.id, ...store.current.recentIds.filter((id) => id !== entry.id)].slice(
-		0,
-		Math.max(6, maxRecent)
-	);
+	const prevIds = Array.isArray(store.current?.recentIds) ? store.current.recentIds : [];
+	const limit = Number.isFinite(maxRecent) ? Math.max(6, Math.min(100, Math.trunc(maxRecent))) : 18;
+	const next = [entry.id, ...prevIds.filter((id) => id !== entry.id)].slice(0, limit);
 	store.set({ recentIds: next });
+}
+
+/** Removes a single entry ID from persisted recent emoji history. */
+export function removeRecentEmojiId(id: string): void {
+	if (!id) return;
+	const store = getEmojiStore();
+	const prevIds = Array.isArray(store.current?.recentIds) ? store.current.recentIds : [];
+	if (!prevIds.includes(id)) return;
+	store.set({ recentIds: prevIds.filter((cur) => cur !== id) });
+}
+
+/** Clears all persisted recent emoji history. */
+export function clearRecentEmojiHistory(): void {
+	getEmojiStore().set({ recentIds: [] });
 }
 
 export const emojiModule: ModuleBehavior<EmojiModuleConfig> = {
@@ -69,13 +86,18 @@ export const emojiModule: ModuleBehavior<EmojiModuleConfig> = {
 	style: () => import('./style.css').then((m) => m.default),
 	ipc(ctx) {
 		return {
-			recent: () => getRecentEmojiEntries(getEmojiStore().current.recentIds),
+			recent: () => getRecentEmojiEntries(getEmojiStore().current?.recentIds),
 			clearRecent: () => {
-				getEmojiStore().set({ recentIds: [] });
+				clearRecentEmojiHistory();
 				return { cleared: true };
 			},
 			toggle: () => {
-				ctx.emit('emoji:toggle');
+				const hasBar = Boolean(ctx.getActiveModules?.().some((m) => m.id === 'bar'));
+				if (hasBar) {
+					ctx.emit('bar:toggle-panel', { id: 'emoji' });
+				} else {
+					ctx.emit('emoji:toggle');
+				}
 				return { toggled: true };
 			}
 		};

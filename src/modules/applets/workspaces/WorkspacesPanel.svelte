@@ -4,14 +4,24 @@
 	 *
 	 * Supports `presentation: 'popover' | 'subpage' | 'tab' | 'standalone'` + optional `onBack`.
 	 */
-	import type { CompositorContract, WindowId, WorkspaceId } from './deps.types.ts';
-	import type { ModuleContext, PresentationMode } from '#host/types';
+	import type {
+		CompositorContract,
+		WindowId,
+		WindowInfo,
+		WindowThumbsContract,
+		WorkspaceId
+	} from './deps.types.ts';
+	import type { ModuleContext, PresentationMode, ServiceKey } from '#host/types';
 	import {
 		ActionRow,
+		createWmBusClient,
+		getSharedWmBusClient,
+		LiveThumbFrame,
 		MatIcon,
 		PopoverHeader,
 		SegmentedControl,
-		type SegmentOption
+		type SegmentOption,
+		type WmBusClient
 	} from '#ui';
 	import {
 		buildWindowMenuItems,
@@ -27,26 +37,65 @@
 		output = null,
 		monitorConnector = null,
 		presentation = 'popover',
+		active = true,
+		compositor: compositorProp = null,
 		onBack,
 		onback,
 		onClose,
 		onclose
 	}: {
 		ctx?: ModuleContext<WorkspacesConfig> | null;
-		host?: { registry?: { useOptional<T>(token: any): T | undefined } } | null;
+		host?: { registry?: { useOptional<T>(token: ServiceKey): T | undefined } } | null;
 		config?: Partial<WorkspacesConfig>;
 		output?: string | null;
 		monitorConnector?: string | null;
 		presentation?: PresentationMode;
+		active?: boolean;
+		compositor?: CompositorContract | null;
 		onBack?: () => void;
 		onback?: () => void;
 		onClose?: () => void;
 		onclose?: () => void;
 	} = $props();
 
-	const resolvedCtx = $derived(ctx ?? getWorkspacesContext());
-	const compositor = $derived<CompositorContract | undefined>(
-		resolvedCtx?.useOptional<CompositorContract>('compositor') ?? host?.registry?.useOptional<CompositorContract>('compositor')
+	const ownCtx = $derived(getWorkspacesContext());
+	const resolvedCtx = $derived(ctx ?? ownCtx);
+
+	const directCompositor = $derived(
+		compositorProp ??
+			ownCtx?.useOptional?.<CompositorContract>('compositor') ??
+			resolvedCtx?.useOptional?.<CompositorContract>('compositor') ??
+			host?.registry?.useOptional<CompositorContract>('compositor') ??
+			null
+	);
+
+	let fallbackWmBus = $state<WmBusClient | null>(null);
+	$effect(() => {
+		const c = resolvedCtx;
+		if (directCompositor || !c) {
+			fallbackWmBus = null;
+			return;
+		}
+		if (c.scope) {
+			fallbackWmBus = getSharedWmBusClient(c) ?? null;
+			return;
+		}
+		const client = createWmBusClient(c);
+		fallbackWmBus = client;
+		return () => {
+			client.dispose();
+			if (fallbackWmBus === client) fallbackWmBus = null;
+		};
+	});
+
+	const compositor = $derived(
+		directCompositor ?? (fallbackWmBus as unknown as CompositorContract | null)
+	);
+	const isConnected = $derived(Boolean(directCompositor || fallbackWmBus?.active));
+	const thumbs = $derived<WindowThumbsContract | undefined>(
+		ownCtx?.useOptional?.<WindowThumbsContract>('window-thumbs') ??
+			resolvedCtx?.useOptional?.<WindowThumbsContract>('window-thumbs') ??
+			host?.registry?.useOptional<WindowThumbsContract>('window-thumbs')
 	);
 	const handleBack = $derived(onBack ?? onback);
 	const handleClose = $derived(onClose ?? onclose);
@@ -61,6 +110,26 @@
 	const focusedWs = $derived(
 		focusedWin ? workspaces.find((w) => w.id === focusedWin.workspaceId) ?? null : null
 	);
+	const focusedThumbTexture = $derived(
+		active && focusedWin && thumbs?.available
+			? (void thumbs.version,
+				thumbs.getThumbTexture({ id: focusedWin.id, appId: focusedWin.appId, title: focusedWin.title }))
+			: null
+	);
+
+	$effect(() => {
+		const win = focusedWin;
+		const t = thumbs;
+		if (!active || !win || !t || !t.available) return;
+		if (typeof t.startStreamApp === 'function' && win.appId) {
+			t.startStreamApp(win.appId);
+		} else {
+			t.requestCaptureWindow(win.id);
+		}
+		return () => {
+			t.stopStream?.();
+		};
+	});
 
 	const wsSegmentOptions = $derived<Array<SegmentOption<string>>>(
 		workspaces.map((ws) => ({
@@ -70,23 +139,57 @@
 		}))
 	);
 
+	const windowsByWs = $derived.by(() => {
+		const map = new Map<WorkspaceId, WindowInfo[]>();
+		for (const w of windows) {
+			if (w.workspaceId === null) continue;
+			const list = map.get(w.workspaceId);
+			if (list) list.push(w);
+			else map.set(w.workspaceId, [w]);
+		}
+		return map;
+	});
+
 	const workspacesWithWindows = $derived(
 		workspaces.map((ws) => {
-			const wsWindows = windows.filter((w) => w.workspaceId === ws.id);
+			const wsWindows = windowsByWs.get(ws.id) ?? [];
 			const hasUrgent = ws.urgent || wsWindows.some((w) => w.urgent);
 			return { ws, windows: wsWindows, hasUrgent };
 		})
 	);
 
+	const visibleWindowCount = $derived(
+		effectiveOutput
+			? workspacesWithWindows.reduce((sum, entry) => sum + entry.windows.length, 0)
+			: windows.length
+	);
+
+	// Defer mounting workspace/window rows by 1 frame so popover open animation never drops frames
+	let listReady = $state(false);
+	$effect(() => {
+		if (!active) {
+			listReady = false;
+			return;
+		}
+		const tid = setTimeout(() => {
+			listReady = true;
+		}, 16);
+		return () => clearTimeout(tid);
+	});
+
+	function fire(promise: Promise<unknown> | undefined): void {
+		void promise?.catch(() => {});
+	}
+
 	function jumpToWindow(id: WindowId) {
 		if (!compositor) return;
-		void compositor.focusWindow(id);
+		fire(compositor.focusWindow(id));
 		if (presentation === 'popover') handleClose?.();
 	}
 
 	function jumpToWorkspace(id: WorkspaceId) {
 		if (!compositor) return;
-		void compositor.focusWorkspace(id);
+		fire(compositor.focusWorkspace(id));
 		if (presentation === 'popover') handleClose?.();
 	}
 
@@ -94,7 +197,7 @@
 		if (!compositor || !focusedWin) return;
 		const target = workspaces.find((w) => String(w.id) === idStr);
 		if (target) {
-			void compositor.moveWindowToWorkspace(focusedWin.id, target.id);
+			fire(compositor.moveWindowToWorkspace(focusedWin.id, target.id));
 		}
 	}
 </script>
@@ -111,21 +214,24 @@
 >
 	<PopoverHeader
 		title="Workspaces"
-		subtitle={`${workspaces.length} workspace${workspaces.length === 1 ? '' : 's'} · ${windows.length} window${windows.length === 1 ? '' : 's'}`}
+		subtitle={isConnected
+			? `${workspaces.length} workspace${workspaces.length === 1 ? '' : 's'} · ${visibleWindowCount} window${visibleWindowCount === 1 ? '' : 's'}`
+			: 'Disconnected'}
 		icon="workspaces"
 		showBack={Boolean(handleBack)}
 		onback={handleBack}
 	>
 		{#snippet actions()}
-			{#if compositor?.overview}
+			{#if isConnected && typeof compositor?.overview?.toggle === 'function'}
 				<button
 					class="shell-chip sm"
 					class:on={compositor.overview.isOpen}
 					focusable
 					aria-pressed={compositor.overview.isOpen}
 					aria-label="Toggle workspace overview"
+					tooltip={compositor.overview.isOpen ? 'Close Overview' : 'Toggle Workspace Overview'}
 					onclick={() => {
-						void compositor.overview?.toggle();
+						fire(compositor.overview?.toggle());
 						if (presentation === 'popover') handleClose?.();
 					}}
 				>
@@ -138,10 +244,12 @@
 		{/snippet}
 	</PopoverHeader>
 
-	{#if !compositor}
-		<box class="shell-card" orientation="vertical" spacing={6} halign="center" margin={14}>
-			<MatIcon name="workspaces" size={24} class="shell-muted" />
-			<label class="shell-pop-sub">No Wayland compositor provider connected</label>
+	{#if !compositor || !isConnected}
+		<box class="shell-card ws-empty-state" orientation="vertical" spacing={6} halign="fill" hexpand>
+			<box halign="center">
+				<MatIcon name="workspaces" size={24} class="shell-muted" />
+			</box>
+			<label xalign={0.5} class="shell-pop-sub">No Wayland compositor provider connected</label>
 		</box>
 	{:else}
 		{#if focusedWin && focusedInfo}
@@ -162,7 +270,7 @@
 						<label xalign={0} class="shell-pop-title" ellipsize="end" max-width-chars={24}>
 							{focusedWin.title || focusedInfo.displayName}
 						</label>
-						<label xalign={0} class="shell-pop-sub shell-num">
+						<label xalign={0} class="shell-pop-sub shell-num" ellipsize="end" max-width-chars={28}>
 							{focusedInfo.displayName}{focusedWs ? ` · WS ${focusedWs.idx}` : ''}{focusedWin.floating ? ' · Floating' : ''}{focusedWin.fullscreen ? ' · Fullscreen' : ''}
 						</label>
 					</box>
@@ -171,22 +279,34 @@
 						focusable
 						aria-label={`Close ${focusedInfo.displayName}`}
 						tooltip="Close Active Window"
-						onclick={() => void compositor.closeWindow(focusedWin.id)}
+						onclick={() => fire(compositor.closeWindow(focusedWin.id))}
 					>
 						<MatIcon name="close" size={15} />
 					</button>
 				</box>
 
-				<grid column-homogeneous column-spacing={5}>
+				{#if focusedThumbTexture}
+					<box halign="center">
+						<LiveThumbFrame
+							texture={focusedThumbTexture}
+							width={296}
+							height={148}
+						/>
+					</box>
+				{/if}
+
+				<grid hexpand column-homogeneous column-spacing={5}>
 					<button
 						col={0}
 						row={0}
+						hexpand
 						class="shell-chip sm"
 						class:on={focusedWin.floating}
 						focusable
 						aria-pressed={focusedWin.floating}
 						aria-label={focusedWin.floating ? 'Tile active window' : 'Float active window'}
-						onclick={() => void compositor.toggleWindowFloating(focusedWin.id)}
+						tooltip={focusedWin.floating ? 'Tile active window' : 'Float active window'}
+						onclick={() => fire(compositor.toggleWindowFloating(focusedWin.id))}
 					>
 						<box spacing={4} halign="center" valign="center">
 							<MatIcon name="picture_in_picture_alt" size={14} />
@@ -196,26 +316,30 @@
 					<button
 						col={1}
 						row={0}
+						hexpand
 						class="shell-chip sm"
 						class:on={focusedWin.fullscreen}
 						focusable
 						aria-pressed={focusedWin.fullscreen}
 						aria-label={focusedWin.fullscreen ? 'Exit fullscreen' : 'Fullscreen active window'}
-						onclick={() => void compositor.toggleWindowFullscreen(focusedWin.id)}
+						tooltip={focusedWin.fullscreen ? 'Exit fullscreen' : 'Toggle fullscreen'}
+						onclick={() => fire(compositor.toggleWindowFullscreen(focusedWin.id))}
 					>
 						<box spacing={4} halign="center" valign="center">
 							<MatIcon name={focusedWin.fullscreen ? 'fullscreen_exit' : 'fullscreen'} size={14} />
 							<label>Full</label>
 						</box>
 					</button>
-					{#if compositor.screencast}
+					{#if typeof compositor.screencast?.setDynamicCastWindow === 'function'}
 						<button
 							col={2}
 							row={0}
+							hexpand
 							class="shell-chip sm"
 							focusable
 							aria-label="Cast active window"
-							onclick={() => void compositor.screencast?.setDynamicCastWindow(focusedWin.id)}
+							tooltip="Cast active window to dynamic screencast"
+							onclick={() => fire(compositor.screencast?.setDynamicCastWindow?.(focusedWin.id))}
 						>
 							<box spacing={4} halign="center" valign="center">
 								<MatIcon name="cast" size={14} />
@@ -246,6 +370,21 @@
 			hscrollbar-policy="never"
 		>
 			<box orientation="vertical" spacing={6} valign="start">
+				{#if !listReady}
+					<box class="shell-card ws-empty-state" orientation="vertical" spacing={6} halign="fill" hexpand>
+						<box halign="center">
+							<MatIcon name="workspaces" size={20} class="shell-muted" />
+						</box>
+						<label xalign={0.5} class="shell-pop-sub">Loading workspaces…</label>
+					</box>
+				{:else if workspacesWithWindows.length === 0}
+					<box class="shell-card ws-empty-state" orientation="vertical" spacing={6} halign="fill" hexpand>
+						<box halign="center">
+							<MatIcon name="workspaces" size={20} class="shell-muted" />
+						</box>
+						<label xalign={0.5} class="shell-pop-sub">No workspaces reported</label>
+					</box>
+				{:else}
 				{#each workspacesWithWindows as entry (entry.ws.id)}
 					<box
 						class="shell-card compact ws-pop-group"
@@ -261,6 +400,9 @@
 								focusable
 								aria-label={`Switch to workspace ${entry.ws.idx}${entry.ws.name ? ` ${entry.ws.name}` : ''}`}
 								aria-pressed={entry.ws.focused || entry.ws.active}
+								tooltip={entry.ws.focused || entry.ws.active
+									? `Workspace ${entry.ws.idx} (active)`
+									: `Switch to Workspace ${entry.ws.idx}`}
 								onclick={() => jumpToWorkspace(entry.ws.id)}
 							>
 								<box spacing={6} valign="center">
@@ -270,7 +412,7 @@
 									>
 										{entry.ws.idx}
 									</label>
-									<label class="shell-pop-sub">
+									<label class="shell-pop-sub" ellipsize="end" max-width-chars={18}>
 										{entry.ws.name ? entry.ws.name : `Workspace ${entry.ws.idx}`}
 									</label>
 									{#if entry.hasUrgent}
@@ -289,10 +431,10 @@
 									<button
 										class="shell-micro-btn danger"
 										focusable
-										aria-label={`Close all windows in Workspace ${entry.ws.idx}`}
-										tooltip={`Close all windows in Workspace ${entry.ws.idx}`}
+										aria-label={`Close all ${entry.windows.length} window${entry.windows.length === 1 ? '' : 's'} in Workspace ${entry.ws.idx}`}
+										tooltip={`Close all ${entry.windows.length} window${entry.windows.length === 1 ? '' : 's'} in Workspace ${entry.ws.idx}`}
 										onclick={() => {
-											for (const w of entry.windows) void compositor.closeWindow(w.id);
+											for (const w of entry.windows) fire(compositor.closeWindow(w.id));
 										}}
 									>
 										<MatIcon name="close" size={13} />
@@ -306,7 +448,9 @@
 							<ActionRow
 								selected={ow.focused}
 								label={`${ow.title || info.displayName}${ow.urgent ? ', urgent' : ''}`}
-								tooltip={`${info.displayName} — ${ow.title || 'Window'}`}
+								tooltip={ow.title && ow.title !== info.displayName
+									? `${info.displayName} — ${ow.title}`
+									: info.displayName}
 								menuItems={buildWindowMenuItems(ow, workspaces, compositor)}
 								onclick={() => jumpToWindow(ow.id)}
 							>
@@ -346,6 +490,7 @@
 						{/each}
 					</box>
 				{/each}
+				{/if}
 			</box>
 		</scrolledwindow>
 	{/if}

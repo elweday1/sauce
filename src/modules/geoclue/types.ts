@@ -1,5 +1,17 @@
 export type LocationSource = 'manual' | 'geoclue' | 'ip' | 'none';
 
+export interface GeoclueModuleConfig {
+	lat?: number | string;
+	latitude?: number | string;
+	lon?: number | string;
+	longitude?: number | string;
+	city?: string;
+	allowIpLocation?: boolean;
+	'allow-ip-location'?: boolean;
+	desktopId?: string;
+	'desktop-id'?: string;
+}
+
 export interface LocationContract {
 	readonly id: string;
 	start?(): Promise<void> | void;

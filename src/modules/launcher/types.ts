@@ -40,7 +40,7 @@ export interface SearchResult {
 	readonly detail?: IRListItemDetail;
 	readonly actionPanel?: IRActionPanel;
 	/** Optional view pushed onto the launcher navigation stack instead of closing. */
-	readonly openView?: () => IRViewNode | Promise<IRViewNode>;
+	readonly openView?: (args?: Record<string, string>) => IRViewNode | Promise<IRViewNode>;
 	/** Optional command arguments required before execution. */
 	readonly arguments?: ReadonlyArray<{
 		readonly name: string;

@@ -1,4 +1,5 @@
 <script lang="ts">
+	/* global AbortController, AbortSignal, fetch */
 	/**
 	 * Universal IR Icon Renderer (`src/modules/launcher/views/LauncherIcon.svelte`).
 	 *
@@ -9,7 +10,8 @@
 	 * - Material Symbols Rounded (`MatIcon`)
 	 * - Emoji glyphs
 	 */
-	import { downloadToFileAsync, getGI } from '#gtk';
+	import { icons, paths } from '#sys/desktop';
+	import { existsSync, writeBytes } from '#sys/fs';
 	import { CoverImage, MatIcon } from '#ui';
 	import { resolveIRIcon } from '../icons.ts';
 	import type { IRIcon } from '../ir.ts';
@@ -38,9 +40,7 @@
 		});
 	});
 
-	const effectiveRadius = $derived(
-		resolved.mask === 'circle' ? Math.round(size / 2) : resolved.mask === 'roundedRectangle' ? radius : radius
-	);
+	const effectiveRadius = $derived(resolved.mask === 'circle' ? Math.round(size / 2) : radius);
 
 	let cachedUrlPath = $state<string | null>(null);
 
@@ -55,17 +55,10 @@
 
 	function hasThemeIcon(iconName: string): boolean {
 		if (!iconName || iconName.startsWith('/')) return false;
-		const Gtk = getGI('Gtk', '4.0');
-		const Gdk = getGI('Gdk', '4.0');
-		if (!Gtk || !Gdk) return false;
-		try {
-			const display = Gdk.Display.get_default();
-			const theme = display ? Gtk.IconTheme.get_for_display(display) : null;
-			return Boolean(theme?.has_icon?.(iconName));
-		} catch {
-			return false;
-		}
+		return icons.exists(iconName);
 	}
+
+	const MAX_REMOTE_ICON_BYTES = 4 * 1024 * 1024;
 
 	$effect(() => {
 		if (resolved.kind !== 'url') {
@@ -77,41 +70,40 @@
 			cachedUrlPath = null;
 			return;
 		}
-		const GLib = getGI('GLib', '2.0');
-		const Gio = getGI('Gio', '2.0');
-		if (!GLib || !Gio) return;
 
-		const cacheDir = `${GLib.get_user_cache_dir()}/shell/launcher-img`;
-		try {
-			GLib.mkdir_with_parents(cacheDir, 0o700);
-		} catch {
-			return;
-		}
+		const cacheDir = paths.cache('shell', 'launcher-img');
 		const target = `${cacheDir}/${hashUrl(url)}.img`;
-		const file = Gio.File.new_for_path(target);
-		if (file.query_exists(null)) {
+		if (existsSync(target)) {
 			cachedUrlPath = target;
 			return;
 		}
 		cachedUrlPath = null;
-		let cancelled = false;
-		const cancellable = Gio.Cancellable ? new Gio.Cancellable() : null;
-		void downloadToFileAsync(url, target, { timeoutSec: 4, maxBytes: 4 * 1024 * 1024, cancellable })
-			.then((ok) => {
-				if (ok && !cancelled && file.query_exists(null)) {
+		const controller = new AbortController();
+		const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(4000)]);
+
+		void (async () => {
+			try {
+				const resp = await fetch(url, { signal });
+				if (!resp.ok) return;
+				const contentLength = Number(resp.headers.get('content-length') ?? 0);
+				if (Number.isFinite(contentLength) && contentLength > MAX_REMOTE_ICON_BYTES) return;
+				const buf = await resp.arrayBuffer();
+				if (buf.byteLength === 0 || buf.byteLength > MAX_REMOTE_ICON_BYTES) return;
+				await writeBytes(target, new Uint8Array(buf), {
+					mkdir: true,
+					atomic: true,
+					mode: 0o600
+				});
+				if (!controller.signal.aborted && existsSync(target)) {
 					cachedUrlPath = target;
 				}
-			})
-			.catch(() => {
-				// leave fallback icon
-			});
-		return () => {
-			cancelled = true;
-			try {
-				cancellable?.cancel?.();
 			} catch {
-				// ignore
+				// leave fallback icon
 			}
+		})();
+
+		return () => {
+			controller.abort();
 		};
 	});
 </script>

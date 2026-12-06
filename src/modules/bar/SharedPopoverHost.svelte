@@ -16,16 +16,19 @@
 	 *   `GdkFrameClock::paint` pre-commit hook).
 	 * - Keeps LRU panel warm cache (`MAX_KEPT_PANELS`) and idle eviction (`idleUnmountMs`).
 	 */
+	import { scheduleIdle } from '#sys/desktop';
+	import { collectFocusableChildren, focusTrap } from '#ui/a11y';
 	import {
 		animatePopover,
-		collectFocusableChildren,
-		focusTrap,
-		getGI,
 		isReducedMotion,
-		scaleDuration,
+		onFrame,
+		scaleDuration
+	} from '#ui/motion';
+	import {
+		setPopoverPointingTo,
 		setup,
 		SignalScope
-	} from '#gtk';
+	} from '#ui/surface';
 	import type { ActiveModuleHandle, ModuleContext } from '#host';
 	import { MatIcon, ShellBoundary } from '#ui';
 	import { barPopouts, type SharedPopoverHostController } from './bar-popouts.svelte.ts';
@@ -67,9 +70,12 @@
 
 	const MAX_KEPT_PANELS = 6;
 	const PREMOUNT_PRIORITY_IDS = ['control-center', 'dash', 'notifications', 'media'];
+	const LOADING_STACK_NAME = '__loading';
 
 	let isOpen = $state(false);
 	let mountedPanelId = $state<string | null>(null);
+	/** Panel ID whose `active` prop is enabled (deferred past frame 1 so `active` effects never stall `animatePopover`). */
+	let activePanelId = $state<string | null>(null);
 	let activeSubpage = $state<string | null>(null);
 	let openSeq = $state(0);
 	let keptPanels = $state<KeptPanel[]>([]);
@@ -80,10 +86,13 @@
 	let popoverWidget: any = null;
 	let stackWidget: any = null;
 	let pendingAnchorWidget: any = null;
+	let pendingStackTarget: { name: string; crossfade: boolean } | null = null;
 	let loadSeq = 0;
-	let idleTimerId: number | ReturnType<typeof setTimeout> | null = null;
-	let idleTimerIsGlib = false;
+	let idleTimerId: ReturnType<typeof setTimeout> | null = null;
+	let frameDeferCancel: (() => void) | null = null;
 	let programmaticClose = false;
+	let lastAutohideClosedId: string | null = null;
+	let lastAutohideClosedAt = 0;
 
 	function resolveHandle(submoduleId: string): ActiveModuleHandle | undefined {
 		if (!ctx) return undefined;
@@ -139,17 +148,8 @@
 
 	function clearIdleTimer(): void {
 		if (idleTimerId === null) return;
-		try {
-			if (idleTimerIsGlib) {
-				getGI('GLib', '2.0')?.source_remove?.(idleTimerId as number);
-			} else {
-				clearTimeout(idleTimerId as ReturnType<typeof setTimeout>);
-			}
-		} catch {
-			// ignore
-		}
+		clearTimeout(idleTimerId);
 		idleTimerId = null;
-		idleTimerIsGlib = false;
 	}
 
 	function resolveDefaultSection(submoduleId: string): BarSection {
@@ -201,24 +201,24 @@
 		return host;
 	}
 
+	// Gtk.PositionType: LEFT=0, RIGHT=1, TOP=2, BOTTOM=3
+	const POPOVER_POSITION_TYPE: Record<BarPosition, number> = {
+		right: 0,
+		left: 1,
+		bottom: 2,
+		top: 3
+	};
+	// Gtk.StackTransitionType: NONE=0, CROSSFADE=1
+	const STACK_TRANSITION_NONE = 0;
+	const STACK_TRANSITION_CROSSFADE = 1;
+
 	function applyPopoverAnchor(submoduleId: string): void {
 		const host = ensureParented();
 		if (!popoverWidget || !host) return;
 
-		const Gtk = getGI('Gtk', '4.0');
-		const Gdk = getGI('Gdk', '4.0');
-
 		// 1. Set edge position + crisp 8px gap off the bar
 		try {
-			const posType =
-				barPosition === 'bottom'
-					? (Gtk?.PositionType?.TOP ?? 2)
-					: barPosition === 'left'
-						? (Gtk?.PositionType?.RIGHT ?? 1)
-						: barPosition === 'right'
-							? (Gtk?.PositionType?.LEFT ?? 0)
-							: (Gtk?.PositionType?.BOTTOM ?? 3);
-			popoverWidget.set_position?.(posType);
+			popoverWidget.set_position?.(POPOVER_POSITION_TYPE[barPosition] ?? 3);
 			popoverWidget.set_has_arrow?.(false);
 			if (barPosition === 'top') popoverWidget.set_offset?.(0, 8);
 			else if (barPosition === 'bottom') popoverWidget.set_offset?.(0, -8);
@@ -277,39 +277,112 @@
 			}
 		}
 
-		if (Gdk?.Rectangle && typeof popoverWidget.set_pointing_to === 'function') {
-			try {
-				const rect = new Gdk.Rectangle({
-					x: Math.max(0, Math.min(Math.max(0, hostW - 1), rx)),
-					y: Math.max(0, Math.min(Math.max(0, hostH - 1), ry)),
-					width: Math.max(1, rw),
-					height: Math.max(1, rh)
-				});
-				popoverWidget.set_pointing_to(rect);
-			} catch {
-				// ignore
-			}
+		setPopoverPointingTo(popoverWidget, {
+			x: Math.max(0, Math.min(Math.max(0, hostW - 1), rx)),
+			y: Math.max(0, Math.min(Math.max(0, hostH - 1), ry)),
+			width: Math.max(1, rw),
+			height: Math.max(1, rh)
+		});
+	}
+
+	function clearFrameDefer(): void {
+		if (!frameDeferCancel) return;
+		const cancel = frameDeferCancel;
+		frameDeferCancel = null;
+		try {
+			cancel();
+		} catch {
+			// ignore
 		}
 	}
 
-	function syncStackChild(submoduleId: string, crossfade: boolean): void {
+	/**
+	 * Schedules `fn` AFTER GTK paints Frame 1 of `animatePopover`, using `onFrame`
+	 * + `scheduleIdle` (or 16ms fallback) so heavy panel mount /
+	 * `active` effects never starve the ~185ms entrance spring.
+	 */
+	function scheduleAfterFirstFrame(targetSeq: number, fn: () => void): void {
+		clearFrameDefer();
+		if (isReducedMotion()) {
+			fn();
+			return;
+		}
+		let cancelled = false;
+		let stopFrame: (() => void) | null = null;
+		let cancelIdle: (() => void) | null = null;
+		let jsTimerId: ReturnType<typeof setTimeout> | null = null;
+
+		const run = () => {
+			if (cancelled || openSeq !== targetSeq || !isOpen) return;
+			frameDeferCancel = null;
+			fn();
+		};
+
+		const queueIdle = () => {
+			if (cancelled || openSeq !== targetSeq || !isOpen) return;
+			cancelIdle = scheduleIdle(() => {
+				cancelIdle = null;
+				run();
+			});
+		};
+
+		const pop = popoverWidget;
+		if (pop && typeof pop.add_tick_callback === 'function' && pop.get_mapped?.()) {
+			stopFrame = onFrame(pop, () => {
+				stopFrame = null;
+				queueIdle();
+				return false;
+			});
+		} else {
+			jsTimerId = setTimeout(() => {
+				jsTimerId = null;
+				run();
+			}, 16);
+		}
+
+		frameDeferCancel = () => {
+			cancelled = true;
+			if (stopFrame) {
+				try {
+					stopFrame();
+				} catch {
+					// ignore
+				}
+				stopFrame = null;
+			}
+			if (cancelIdle) {
+				try {
+					cancelIdle();
+				} catch {
+					// ignore
+				}
+				cancelIdle = null;
+			}
+			if (jsTimerId !== null) {
+				clearTimeout(jsTimerId);
+				jsTimerId = null;
+			}
+		};
+	}
+
+	function syncStackChild(childName: string, crossfade: boolean): void {
+		pendingStackTarget = { name: childName, crossfade };
 		if (!stackWidget || typeof stackWidget.set_visible_child_name !== 'function') return;
 		const applyVisible = () => {
-			const Gtk = getGI('Gtk', '4.0');
 			const trans =
 				crossfade && !isReducedMotion()
-					? (Gtk?.StackTransitionType?.CROSSFADE ?? 1)
-					: (Gtk?.StackTransitionType?.NONE ?? 0);
+					? STACK_TRANSITION_CROSSFADE
+					: STACK_TRANSITION_NONE;
 			if (typeof stackWidget.set_visible_child_full === 'function') {
-				stackWidget.set_visible_child_full(submoduleId, trans);
+				stackWidget.set_visible_child_full(childName, trans);
 			} else {
-				stackWidget.set_visible_child_name(submoduleId);
+				stackWidget.set_visible_child_name(childName);
 			}
 		};
 		try {
 			if (
 				typeof stackWidget.get_child_by_name === 'function' &&
-				!stackWidget.get_child_by_name(submoduleId)
+				!stackWidget.get_child_by_name(childName)
 			) {
 				// Child was just added to `keptPanels` and Svelte hasn't flushed it into GtkStack yet;
 				// wait one microtask so GTK never emits "Child name '...' not found in GtkStack".
@@ -319,7 +392,7 @@
 					try {
 						if (
 							typeof stackWidget.get_child_by_name !== 'function' ||
-							stackWidget.get_child_by_name(submoduleId)
+							stackWidget.get_child_by_name(childName)
 						) {
 							applyVisible();
 						}
@@ -335,10 +408,15 @@
 		}
 	}
 
-	function presentPopover(submoduleId: string, wasAlreadyOpen: boolean): void {
+	function presentPopover(
+		submoduleId: string,
+		wasAlreadyOpen: boolean,
+		stackChildName = submoduleId
+	): void {
+		pendingStackTarget = { name: stackChildName, crossfade: wasAlreadyOpen };
 		if (!popoverWidget) return;
 
-		syncStackChild(submoduleId, wasAlreadyOpen);
+		syncStackChild(stackChildName, wasAlreadyOpen);
 
 		applyPopoverAnchor(submoduleId);
 
@@ -355,6 +433,7 @@
 
 	function unmountPanelSubtree(): void {
 		clearIdleTimer();
+		clearFrameDefer();
 		if (isOpen) return;
 		const nextKept = keptPanels.filter((p) => PREMOUNT_PRIORITY_IDS.includes(p.id));
 		if (nextKept.length !== keptPanels.length) {
@@ -364,9 +443,11 @@
 			mountedPanelId = null;
 			loadedComp = null;
 		}
+		activePanelId = null;
 		activeSubpage = null;
 		loadError = null;
 		pendingAnchorWidget = null;
+		pendingStackTarget = null;
 	}
 
 	function scheduleIdleUnmount(): void {
@@ -376,26 +457,14 @@
 			unmountPanelSubtree();
 			return;
 		}
-		const GLib = getGI('GLib', '2.0');
-		if (GLib?.timeout_add) {
-			idleTimerIsGlib = true;
-			idleTimerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT_IDLE ?? 200, delay, () => {
-				idleTimerId = null;
-				idleTimerIsGlib = false;
-				unmountPanelSubtree();
-				return GLib.SOURCE_REMOVE ?? false;
-			});
-		} else {
-			idleTimerIsGlib = false;
-			idleTimerId = setTimeout(() => {
-				idleTimerId = null;
-				unmountPanelSubtree();
-			}, delay);
-		}
+		idleTimerId = setTimeout(() => {
+			idleTimerId = null;
+			unmountPanelSubtree();
+		}, delay);
 	}
 
 	function focusFirstInPopover(): void {
-		if (!popoverWidget) return;
+		if (!isOpen || !popoverWidget) return;
 		const items = collectFocusableChildren(popoverWidget);
 		if (items.length > 0) {
 			try {
@@ -406,14 +475,43 @@
 		}
 	}
 
+	/** Mounts a cold panel component after Frame 1, crossfades `<stack>` to it, then activates it. */
+	function hydrateColdPanel(
+		submoduleId: string,
+		comp: any,
+		targetSeq: number,
+		focusOnReveal: boolean
+	): void {
+		scheduleAfterFirstFrame(targetSeq, () => {
+			if (openSeq !== targetSeq || !isOpen) return;
+			upsertKeptPanel(submoduleId, comp);
+			loadedComp = comp;
+			loadError = null;
+			queueMicrotask(() => {
+				if (openSeq !== targetSeq || !isOpen) return;
+				syncStackChild(submoduleId, true);
+				applyPopoverAnchor(submoduleId);
+				try {
+					if (popoverWidget?.get_visible?.()) popoverWidget.present?.();
+				} catch {
+					// ignore
+				}
+				activePanelId = submoduleId;
+				if (focusOnReveal) queueMicrotask(focusFirstInPopover);
+			});
+		});
+	}
+
 	function open(submoduleId: string, subpage?: string | null, anchorWidget?: any): boolean {
 		const handle = resolveHandle(submoduleId);
-		const loader = handle?.surfaces?.panel;
+		const loader = handle?.surfaces?.detail ?? handle?.surfaces?.panel;
 		if (!loader) return false;
 
 		clearIdleTimer();
+		clearFrameDefer();
 		const nextSub = subpage ?? null;
 		const wasAlreadyOpen = isOpen && Boolean(popoverWidget?.get_visible?.());
+		const wasInKept = keptPanels.some((p) => p.id === submoduleId);
 
 		pendingAnchorWidget = anchorWidget ?? null;
 		const targetSeq = ++openSeq;
@@ -423,25 +521,56 @@
 			Boolean(cachedComp) || (mountedPanelId === submoduleId && Boolean(loadedComp));
 
 		if (alreadyLoaded) {
-			if (cachedComp) upsertKeptPanel(submoduleId, cachedComp);
+			const comp = cachedComp ?? loadedComp;
 			mountedPanelId = submoduleId;
 			activeSubpage = nextSub;
 			isOpen = true;
 			onOpenChange?.(true);
 			barPopouts.notifyState(monitorKey, submoduleId, nextSub);
 			loadSeq += 1;
-			if (cachedComp) loadedComp = cachedComp;
+			if (comp) loadedComp = comp;
 			loadError = null;
-			presentPopover(submoduleId, wasAlreadyOpen);
-			if (!wasAlreadyOpen) queueMicrotask(focusFirstInPopover);
+
+			if (wasInKept || isReducedMotion()) {
+				// Warm LRU panel: already mounted in GtkStack — present immediately with zero frame-1 resize!
+				if (comp) upsertKeptPanel(submoduleId, comp);
+				if (!wasAlreadyOpen) activePanelId = null;
+				presentPopover(submoduleId, wasAlreadyOpen);
+				if (wasAlreadyOpen || isReducedMotion()) {
+					activePanelId = submoduleId;
+					if (!wasAlreadyOpen) queueMicrotask(focusFirstInPopover);
+				} else {
+					scheduleAfterFirstFrame(targetSeq, () => {
+						activePanelId = submoduleId;
+						focusFirstInPopover();
+					});
+				}
+			} else {
+				// Cold panel (chunk cached, but widget subtree not yet mounted in GtkStack):
+				// kick off `animatePopover` first with lightweight placeholder, then hydrate on idle!
+				activePanelId = null;
+				presentPopover(submoduleId, wasAlreadyOpen, LOADING_STACK_NAME);
+				hydrateColdPanel(submoduleId, comp, targetSeq, !wasAlreadyOpen);
+			}
 			return true;
 		}
 
 		const seq = ++loadSeq;
 		loadError = null;
+		mountedPanelId = submoduleId;
+		activeSubpage = nextSub;
+		activePanelId = null;
 		isOpen = true;
 		onOpenChange?.(true);
 		barPopouts.notifyState(monitorKey, submoduleId, nextSub);
+
+		// Kick off popover reveal immediately on cold async load so the UI responds on frame 0
+		if (!wasAlreadyOpen) {
+			presentPopover(submoduleId, false, LOADING_STACK_NAME);
+		} else {
+			syncStackChild(LOADING_STACK_NAME, true);
+			applyPopoverAnchor(submoduleId);
+		}
 
 		void Promise.resolve()
 			.then(() => loader())
@@ -453,16 +582,23 @@
 					activeSubpage = nextSub;
 					loadError = `Module "${submoduleId}" panel surface did not export a component.`;
 					loadedComp = null;
+					applyPopoverAnchor(submoduleId);
 				} else {
 					popoverComponentCache.set(submoduleId, comp);
-					upsertKeptPanel(submoduleId, comp);
 					mountedPanelId = submoduleId;
 					activeSubpage = nextSub;
-					loadedComp = comp;
 					loadError = null;
+					if (isReducedMotion()) {
+						upsertKeptPanel(submoduleId, comp);
+						loadedComp = comp;
+						syncStackChild(submoduleId, false);
+						applyPopoverAnchor(submoduleId);
+						activePanelId = submoduleId;
+						if (!wasAlreadyOpen) queueMicrotask(focusFirstInPopover);
+					} else {
+						hydrateColdPanel(submoduleId, comp, targetSeq, !wasAlreadyOpen);
+					}
 				}
-				presentPopover(submoduleId, wasAlreadyOpen);
-				if (!wasAlreadyOpen) queueMicrotask(focusFirstInPopover);
 			})
 			.catch((err) => {
 				if (seq !== loadSeq || openSeq !== targetSeq || !isOpen) return;
@@ -470,14 +606,16 @@
 				activeSubpage = nextSub;
 				loadError = err instanceof Error ? err.message : String(err);
 				loadedComp = null;
-				presentPopover(submoduleId, wasAlreadyOpen);
+				applyPopoverAnchor(submoduleId);
 			});
 		return true;
 	}
 
 	function close(immediateUnmount = false): void {
 		const wasOpen = isOpen;
+		clearFrameDefer();
 		isOpen = false;
+		activePanelId = null;
 		onOpenChange?.(false);
 		barPopouts.notifyState(monitorKey, null);
 
@@ -500,7 +638,13 @@
 		close,
 		isOpen: () => isOpen,
 		getActiveId: () => (isOpen ? mountedPanelId : null),
-		getActiveSubpage: () => (isOpen ? activeSubpage : null)
+		getActiveSubpage: () => (isOpen ? activeSubpage : null),
+		wasRecentlyAutohideClosed: (id: string, windowMs = 260) => {
+			const matched =
+				lastAutohideClosedId === id && Date.now() - lastAutohideClosedAt <= windowMs;
+			if (matched) lastAutohideClosedId = null;
+			return matched;
+		}
 	};
 
 	$effect(() => {
@@ -508,6 +652,7 @@
 		const unregister = barPopouts.registerHost(key, hostController);
 		return () => {
 			clearIdleTimer();
+			clearFrameDefer();
 			unregister();
 		};
 	});
@@ -523,7 +668,11 @@
 		scope.connect(pop, 'closed', () => {
 			if (programmaticClose) return;
 			if (isOpen) {
+				lastAutohideClosedId = mountedPanelId;
+				lastAutohideClosedAt = Date.now();
+				clearFrameDefer();
 				isOpen = false;
+				activePanelId = null;
 				onOpenChange?.(false);
 				barPopouts.notifyState(monitorKey, null);
 				scheduleIdleUnmount();
@@ -531,7 +680,7 @@
 		});
 
 		if (isOpen && mountedPanelId) {
-			presentPopover(mountedPanelId, false);
+			presentPopover(mountedPanelId, false, pendingStackTarget?.name ?? mountedPanelId);
 		}
 
 		return () => {
@@ -547,6 +696,9 @@
 
 	const attachStack = setup((w: any) => {
 		stackWidget = w;
+		if (pendingStackTarget) {
+			syncStackChild(pendingStackTarget.name, pendingStackTarget.crossfade);
+		}
 		return () => {
 			if (stackWidget === w) stackWidget = null;
 		};
@@ -570,10 +722,9 @@
 		const activeCtx = ctx;
 		if (!activeCtx || prewarmScheduled) return;
 		prewarmScheduled = true;
-		const GLib = getGI('GLib', '2.0');
 		const allPanelMods = activeCtx
 			.getActiveModules()
-			.filter((m) => typeof m.surfaces?.panel === 'function');
+			.filter((m) => typeof (m.surfaces?.detail ?? m.surfaces?.panel) === 'function');
 		const priorityMods = PREMOUNT_PRIORITY_IDS.map((id) =>
 			allPanelMods.find((m) => m.id === id)
 		).filter((m): m is ActiveModuleHandle => Boolean(m));
@@ -583,22 +734,14 @@
 
 		let idx = 0;
 		let cancelled = false;
-		let timerId: number | ReturnType<typeof setTimeout> | null = null;
+		let timerId: ReturnType<typeof setTimeout> | null = null;
 
 		const scheduleNext = (delayMs: number) => {
 			if (cancelled || idx >= candidates.length) return;
-			if (GLib?.timeout_add) {
-				timerId = GLib.timeout_add(GLib.PRIORITY_LOW ?? 300, delayMs, () => {
-					timerId = null;
-					step();
-					return GLib.SOURCE_REMOVE ?? false;
-				});
-			} else {
-				timerId = setTimeout(() => {
-					timerId = null;
-					step();
-				}, delayMs);
-			}
+			timerId = setTimeout(() => {
+				timerId = null;
+				step();
+			}, delayMs);
 		};
 
 		const step = () => {
@@ -612,7 +755,7 @@
 				return;
 			}
 			void Promise.resolve()
-				.then(() => modHandle.surfaces?.panel?.())
+				.then(() => (modHandle.surfaces?.detail ?? modHandle.surfaces?.panel)?.())
 				.then((mod) => {
 					if (cancelled) return;
 					const comp = mod?.default ?? mod;
@@ -631,16 +774,12 @@
 
 		return () => {
 			cancelled = true;
+			if (idx < candidates.length) {
+				prewarmScheduled = false;
+			}
 			if (timerId !== null) {
-				if (GLib?.source_remove && typeof timerId === 'number') {
-					try {
-						GLib.source_remove(timerId);
-					} catch {
-						// ignore
-					}
-				} else {
-					clearTimeout(timerId as ReturnType<typeof setTimeout>);
-				}
+				clearTimeout(timerId);
+				timerId = null;
 			}
 		};
 	});
@@ -692,20 +831,35 @@
 					{@attach attachStack}
 					hhomogeneous={false}
 					vhomogeneous={false}
+					interpolate-size={!isReducedMotion()}
 					transition-type="none"
-					transition-duration={scaleDuration(120)}
-					visible-child-name={mountedPanelId ?? keptPanels[0]?.id ?? ''}
+					transition-duration={scaleDuration(150)}
 				>
+					<box
+						stack-name={LOADING_STACK_NAME}
+						class="bar-popover-loading"
+						orientation="horizontal"
+						spacing={10}
+						halign="center"
+						valign="center"
+					>
+						<spinner spinning={isOpen && activePanelId === null} />
+						<label class="shell-pop-sub">Loading {panelLabel}…</label>
+					</box>
 					{#each keptPanels as entry (entry.id)}
 						{@const entryHandle = resolveHandle(entry.id)}
-						<box name={entry.id} orientation="vertical" spacing={0}>
-							<ShellBoundary name={entry.label} variant="card">
+						<box stack-name={entry.id} orientation="vertical" spacing={0}>
+							<ShellBoundary
+								name={entry.label}
+								variant="card"
+								onerror={(err) => entryHandle?.ctx?.reportFault?.(err, 'render')}
+							>
 								{@const PanelComp = entry.comp}
 								<PanelComp
 									{ctx}
 									config={entryHandle?.config ?? {}}
 									presentation="popover"
-									active={isOpen && mountedPanelId === entry.id}
+									active={isOpen && activePanelId === entry.id}
 									subpage={mountedPanelId === entry.id ? activeSubpage : null}
 									{monitorConnector}
 									{monitorKey}

@@ -1,7 +1,7 @@
 /**
  * Hardened Lockscreen Module Controller (`src/modules/lock/controller.svelte.ts`).
  *
- * - Uses `createSessionLock()` (`#gtk/session-lock`) with live monitor hotplug & hot-unplug handling.
+ * - Uses `createSessionLock()` (`#ui/surface`) with live monitor hotplug & hot-unplug handling.
  * - Owns its hardened PAM/fprintd auth backend (with optional `'auth'` capability override) and
  *   integrates via optional service capability keys (`'session'`, `'compositor'`, `'media'`,
  *   `'battery'`, `'network'`, `'notifications'`, `'input-mode'`, `'portal'`).
@@ -9,27 +9,28 @@
  */
 
 import type { AuthContract, FingerprintStatusEvent, PamPromptStyle } from './auth-types.ts';
-import type { BatteryContract } from './deps.types.ts';
-import type { CompositorContract } from './deps.types.ts';
-import type { InputModeContract } from './deps.types.ts';
-import type { MediaContract } from './deps.types.ts';
-import type { NetworkContract } from './deps.types.ts';
-import type { NotificationsContract } from './deps.types.ts';
-import type { PortalContract } from './deps.types.ts';
-import type { SessionContract } from './deps.types.ts';
+import type {
+	BatteryContract,
+	CompositorContract,
+	InputModeContract,
+	MediaContract,
+	NetworkContract,
+	NotificationsContract,
+	PortalContract,
+	SessionContract
+} from './deps.types.ts';
+import { env } from '#sys/desktop';
+import { existsSync, readText, watch } from '#sys/fs';
+import { getStateDir } from '#sys/storage';
+import { isReducedMotion, scaleDuration } from '#ui/motion';
 import {
 	createSessionLock,
-	getGI,
 	getMonitors,
-	getStateDir,
-	isReducedMotion,
-	scaleDuration,
 	isSessionLockSupported,
-	readFileTextAsync,
 	type SessionLockController
-} from '#gtk';
+} from '#ui/surface';
 import type { ModuleContext } from '#host';
-import { preloadBlurredBackdrop } from '#ui';
+import { getSharedWmBusClient, loadBlurredTextureAsync, preloadBlurredBackdrop } from '#ui';
 
 export type LockMode = 'unlocked' | 'locked' | 'preview';
 
@@ -86,13 +87,19 @@ class LockModuleController {
 		priority: 'medium'
 	});
 
-	readonly hostname: string = (() => {
-		try {
-			return String(getGI('GLib', '2.0')?.get_host_name?.() ?? 'linux');
-		} catch {
-			return 'linux';
+	#hostname: string | null = null;
+	#app: any = null;
+
+	setApp(app: any): void {
+		this.#app = app;
+	}
+
+	get hostname(): string {
+		if (this.#hostname === null) {
+			this.#hostname = env.host || 'linux';
 		}
-	})();
+		return this.#hostname;
+	}
 
 	isActive = $derived(this.mode !== 'unlocked');
 	isPreview = $derived(this.mode === 'preview');
@@ -105,8 +112,12 @@ class LockModuleController {
 	#retryTimer: ReturnType<typeof setTimeout> | null = null;
 	#fprintRetryTimer: ReturnType<typeof setTimeout> | null = null;
 	#unlockAnimTimer: ReturnType<typeof setTimeout> | null = null;
+	#unlockFallbackTimer: ReturnType<typeof setTimeout> | null = null;
+	#sleepResolveTimer: ReturnType<typeof setTimeout> | null = null;
 	#retryCount = 0;
 	#fprintNoMatchCount = 0;
+	#authSeq = 0;
+	#wallpaperLoadSeq = 0;
 	#wantOutputsOff = false;
 	#sleepWaiters: Array<() => void> = [];
 	#lockWindows = new Set<any>();
@@ -187,6 +198,34 @@ class LockModuleController {
 			})
 		);
 
+		// Watch wallpaper_state.json for cross-process updates from sauce.service
+		try {
+			const stateDir = getStateDir('shell');
+			if (stateDir && existsSync(stateDir)) {
+				let reloadTimer: ReturnType<typeof setTimeout> | null = null;
+				const unwatch = watch(stateDir, (ev) => {
+					if (ev.kind === 'deleted') return;
+					const f1 = ev.path.split('/').pop() ?? '';
+					const f2 = ev.otherPath?.split('/').pop() ?? '';
+					if (f1 !== 'wallpaper_state.json' && f2 !== 'wallpaper_state.json') return;
+					if (reloadTimer !== null) clearTimeout(reloadTimer);
+					reloadTimer = setTimeout(() => {
+						reloadTimer = null;
+						void this.#loadSavedWallpaper();
+					}, 160);
+				});
+				cleanups.push(() => {
+					if (reloadTimer !== null) {
+						clearTimeout(reloadTimer);
+						reloadTimer = null;
+					}
+					unwatch();
+				});
+			}
+		} catch {
+			// directory monitor is optional
+		}
+
 		return () => {
 			for (const fn of cleanups) {
 				try {
@@ -237,7 +276,7 @@ class LockModuleController {
 		const raw = cfg?.allowInsecureFallback ?? cfg?.['allow-insecure-fallback'];
 		if (raw !== undefined) return Boolean(raw);
 		try {
-			return String(getGI('GLib', '2.0')?.getenv?.('SHELL_LOCK_ALLOW_INSECURE_FALLBACK') ?? '') === '1';
+			return env.get('SHELL_LOCK_ALLOW_INSECURE_FALLBACK') === '1';
 		} catch {
 			return false;
 		}
@@ -275,7 +314,7 @@ class LockModuleController {
 	}
 
 	getCompositor(explicitCtx?: ModuleContext): CompositorContract | undefined {
-		return (explicitCtx ?? this.ctx)?.useOptional<CompositorContract>('compositor');
+		return getSharedWmBusClient(explicitCtx ?? this.ctx) as unknown as CompositorContract | undefined;
 	}
 
 	getMedia(explicitCtx?: ModuleContext): MediaContract | undefined {
@@ -344,10 +383,11 @@ class LockModuleController {
 	}
 
 	async #loadSavedWallpaper(): Promise<void> {
+		const seq = ++this.#wallpaperLoadSeq;
 		try {
 			const statePath = `${getStateDir('shell')}/wallpaper_state.json`;
-			const raw = await readFileTextAsync(statePath);
-			if (!raw) return;
+			const raw = await readText(statePath);
+			if (!raw || seq !== this.#wallpaperLoadSeq || !this.ctx) return;
 			const parsed = JSON.parse(raw) as {
 				currentPath?: string;
 				byOutput?: Record<string, string>;
@@ -377,9 +417,11 @@ class LockModuleController {
 					const w = g && g.width > 0 ? g.width : 1707;
 					const h = g && g.height > 0 ? g.height : 1067;
 					preloadBlurredBackdrop(path, w, h, 2);
+					void loadBlurredTextureAsync(path, w, h, 14);
 				}
 			} else if (this.wallpaperPath) {
 				preloadBlurredBackdrop(this.wallpaperPath, 1707, 1067, 2);
+				void loadBlurredTextureAsync(this.wallpaperPath, 1707, 1067, 14);
 			}
 		} catch {
 			// ignore headless
@@ -404,6 +446,10 @@ class LockModuleController {
 	}
 
 	#resolveSleepWaiters(): void {
+		if (this.#sleepResolveTimer !== null) {
+			clearTimeout(this.#sleepResolveTimer);
+			this.#sleepResolveTimer = null;
+		}
 		const waiters = this.#sleepWaiters;
 		this.#sleepWaiters = [];
 		for (const fn of waiters) {
@@ -413,6 +459,16 @@ class LockModuleController {
 				// ignore
 			}
 		}
+	}
+
+	#scheduleSleepWaiterResolve(delayMs: number): void {
+		if (this.#sleepResolveTimer !== null) {
+			clearTimeout(this.#sleepResolveTimer);
+		}
+		this.#sleepResolveTimer = setTimeout(() => {
+			this.#sleepResolveTimer = null;
+			this.#resolveSleepWaiters();
+		}, delayMs);
 	}
 
 	#clearLockout(): void {
@@ -556,6 +612,7 @@ class LockModuleController {
 	}
 
 	#cleanupLockInstance(): void {
+		this.#authSeq += 1;
 		this.#stopFingerprint();
 		this.getAuth()?.cancelPamConversation?.();
 		this.#clearLockout();
@@ -563,6 +620,14 @@ class LockModuleController {
 		if (this.#unlockAnimTimer !== null) {
 			clearTimeout(this.#unlockAnimTimer);
 			this.#unlockAnimTimer = null;
+		}
+		if (this.#unlockFallbackTimer !== null) {
+			clearTimeout(this.#unlockFallbackTimer);
+			this.#unlockFallbackTimer = null;
+		}
+		if (this.#sleepResolveTimer !== null) {
+			clearTimeout(this.#sleepResolveTimer);
+			this.#sleepResolveTimer = null;
 		}
 		if (this.#retryTimer !== null) {
 			clearTimeout(this.#retryTimer);
@@ -579,6 +644,7 @@ class LockModuleController {
 
 		const wasLocked = this.mode === 'locked';
 		const wasPreview = this.mode === 'preview';
+		this.#retryCount = 0;
 		this.unlocking = false;
 		this.monitors = [];
 		this.activeMonitorKey = '';
@@ -589,6 +655,7 @@ class LockModuleController {
 		this.promptLabel = 'Enter password…';
 		this.infoMessage = '';
 		this.errorMessage = '';
+		this.failedAttempts = 0;
 		this.passwordBuffer = '';
 		this.showPassword = false;
 		this.a11yOpen = false;
@@ -601,11 +668,10 @@ class LockModuleController {
 		if (wasLocked) {
 			this.ctx?.emit('lock:released', { timestamp: Date.now() });
 		}
-		if (wasPreview && String(getGI('GLib', '2.0')?.getenv?.('SHELL_LOCK_DEMO') ?? '') === '1') {
+		if (wasPreview && env.get('SHELL_LOCK_DEMO') === '1') {
 			try {
-				const Gtk = getGI('Gtk', '4.0');
-				const Gio = getGI('Gio', '2.0');
-				(Gtk?.Application?.get_default?.() ?? Gio?.Application?.get_default?.())?.quit?.();
+				const app = this.#app ?? [...this.#lockWindows][0]?.get_application?.();
+				app?.quit?.();
 			} catch {
 				// ignore
 			}
@@ -634,7 +700,7 @@ class LockModuleController {
 				this.secure = true;
 				this.#retryCount = 0;
 				void this.getSession()?.setLockedHint?.(true).catch(() => {});
-				setTimeout(() => this.#resolveSleepWaiters(), 120);
+				this.#scheduleSleepWaiterResolve(120);
 				if (this.#wantOutputsOff) {
 					this.#wantOutputsOff = false;
 					this.#beginDpmsFade(1600);
@@ -664,6 +730,9 @@ class LockModuleController {
 			this.#startFingerprint();
 			return true;
 		}
+		this.#sessionLock.dispose();
+		this.#sessionLock = null;
+		this.mode = 'unlocked';
 		return false;
 	}
 
@@ -672,9 +741,14 @@ class LockModuleController {
 			if (this.secure) this.#resolveSleepWaiters();
 			return;
 		}
+		this.#authSeq += 1;
 		if (this.#unlockAnimTimer !== null) {
 			clearTimeout(this.#unlockAnimTimer);
 			this.#unlockAnimTimer = null;
+		}
+		if (this.#unlockFallbackTimer !== null) {
+			clearTimeout(this.#unlockFallbackTimer);
+			this.#unlockFallbackTimer = null;
 		}
 		this.unlocking = false;
 
@@ -722,7 +796,7 @@ class LockModuleController {
 		this.secure = false;
 		void this.getSession()?.setLockedHint?.(true).catch(() => {});
 		this.#startFingerprint();
-		setTimeout(() => this.#resolveSleepWaiters(), 140);
+		this.#scheduleSleepWaiterResolve(140);
 	}
 
 	lockAndOutputsOff(): void {
@@ -754,9 +828,14 @@ class LockModuleController {
 
 	openDemo(): void {
 		if (this.mode === 'locked') return;
+		this.#authSeq += 1;
 		if (this.#unlockAnimTimer !== null) {
 			clearTimeout(this.#unlockAnimTimer);
 			this.#unlockAnimTimer = null;
+		}
+		if (this.#unlockFallbackTimer !== null) {
+			clearTimeout(this.#unlockFallbackTimer);
+			this.#unlockFallbackTimer = null;
 		}
 		this.unlocking = false;
 		this.awaitingSecondFactor = false;
@@ -811,7 +890,11 @@ class LockModuleController {
 			this.#unlockAnimTimer = null;
 			if (this.#sessionLock && this.#sessionLock.isLocked()) {
 				this.#sessionLock.unlock();
-				setTimeout(() => {
+				if (this.#unlockFallbackTimer !== null) {
+					clearTimeout(this.#unlockFallbackTimer);
+				}
+				this.#unlockFallbackTimer = setTimeout(() => {
+					this.#unlockFallbackTimer = null;
 					if (this.mode !== 'unlocked') this.#cleanupLockInstance();
 				}, 300);
 				return;
@@ -837,6 +920,8 @@ class LockModuleController {
 	}
 
 	cancelPamChallenge(): void {
+		this.#authSeq += 1;
+		this.authenticating = false;
 		this.getAuth()?.cancelPamConversation?.();
 		this.awaitingSecondFactor = false;
 		this.promptStyle = 'secret';
@@ -848,7 +933,7 @@ class LockModuleController {
 
 	async submitPassword(pwOverride?: string): Promise<boolean> {
 		const pw = pwOverride !== undefined ? pwOverride : this.passwordBuffer;
-		if (this.authenticating) return false;
+		if (this.authenticating || this.mode === 'unlocked' || this.unlocking) return false;
 		this.cancelDpmsFade();
 
 		if (this.lockoutUntilMs > Date.now()) {
@@ -873,6 +958,7 @@ class LockModuleController {
 			return false;
 		}
 
+		const authSeq = ++this.#authSeq;
 		this.authenticating = true;
 		this.errorMessage = '';
 
@@ -885,57 +971,83 @@ class LockModuleController {
 			lastAuthError?: string | null;
 		};
 		const detailedAuth = auth as DetailedAuth;
+		const isStale = () => authSeq !== this.#authSeq || this.mode === 'unlocked' || this.unlocking;
 		let ok: boolean;
 		let pamMessage: string | undefined;
 
-		if (typeof auth.submitPamResponse === 'function') {
-			const step = await auth.submitPamResponse(auth.username, pw, this.pamService, {
-				onInfo: (txt) => {
-					this.infoMessage = txt;
-					this.emitAnnouncement(txt, 'medium');
-				},
-				onError: (txt) => {
-					this.errorMessage = txt;
-					this.emitAnnouncement(txt, 'high');
-				}
-			});
-			this.authenticating = false;
+		try {
+			if (typeof auth.submitPamResponse === 'function') {
+				const step = await auth.submitPamResponse(auth.username, pw, this.pamService, {
+					onInfo: (txt) => {
+						if (isStale()) return;
+						this.infoMessage = txt;
+						this.emitAnnouncement(txt, 'medium');
+					},
+					onError: (txt) => {
+						if (isStale()) return;
+						this.errorMessage = txt;
+						this.emitAnnouncement(txt, 'high');
+					}
+				});
 
-			if (!step.done) {
-				// Second or subsequent PAM challenge (e.g. OTP, FIDO2 PIN / security key)
-				this.awaitingSecondFactor = true;
-				this.promptStyle = step.promptStyle ?? 'secret';
-				this.promptLabel =
-					step.promptText ||
-					(this.promptStyle === 'visible' ? 'Verification code' : 'Password');
-				if (step.infoMessage) this.infoMessage = step.infoMessage;
-				this.passwordBuffer = '';
-				this.showPassword = false;
-				this.emitAnnouncement(this.promptLabel, 'high');
+				if (isStale()) {
+					return false;
+				}
+
+				if (!step.done) {
+					// Second or subsequent PAM challenge (e.g. OTP, FIDO2 PIN / security key)
+					this.awaitingSecondFactor = true;
+					this.promptStyle = step.promptStyle ?? 'secret';
+					this.promptLabel =
+						step.promptText ||
+						(this.promptStyle === 'visible' ? 'Verification code' : 'Password');
+					if (step.infoMessage) this.infoMessage = step.infoMessage;
+					this.passwordBuffer = '';
+					this.showPassword = false;
+					this.emitAnnouncement(this.promptLabel, 'high');
+					return false;
+				}
+
+				ok = Boolean(step.ok);
+				pamMessage = typeof step.message === 'string' ? step.message.trim() : undefined;
+			} else if (typeof detailedAuth.verifyPasswordDetailed === 'function') {
+				const res = await detailedAuth.verifyPasswordDetailed(auth.username, pw, this.pamService);
+				if (isStale()) {
+					return false;
+				}
+				ok = Boolean(res?.ok);
+				pamMessage = typeof res?.message === 'string' ? res.message.trim() : undefined;
+			} else {
+				const rawRes = (await auth.verifyPassword(auth.username, pw, this.pamService)) as
+					| boolean
+					| { ok?: boolean; message?: string };
+				if (isStale()) {
+					return false;
+				}
+				if (typeof rawRes === 'object' && rawRes !== null) {
+					ok = Boolean(rawRes.ok);
+					pamMessage = typeof rawRes.message === 'string' ? rawRes.message.trim() : undefined;
+				} else {
+					ok = Boolean(rawRes);
+					if (!ok && typeof detailedAuth.lastAuthError === 'string' && detailedAuth.lastAuthError.trim()) {
+						pamMessage = detailedAuth.lastAuthError.trim();
+					}
+				}
+			}
+		} catch (err) {
+			if (isStale()) {
 				return false;
 			}
-
-			ok = Boolean(step.ok);
-			pamMessage = typeof step.message === 'string' ? step.message.trim() : undefined;
-		} else if (typeof detailedAuth.verifyPasswordDetailed === 'function') {
-			const res = await detailedAuth.verifyPasswordDetailed(auth.username, pw, this.pamService);
-			this.authenticating = false;
-			ok = Boolean(res?.ok);
-			pamMessage = typeof res?.message === 'string' ? res.message.trim() : undefined;
-		} else {
-			const rawRes = (await auth.verifyPassword(auth.username, pw, this.pamService)) as
-				| boolean
-				| { ok?: boolean; message?: string };
-			this.authenticating = false;
-			if (typeof rawRes === 'object' && rawRes !== null) {
-				ok = Boolean(rawRes.ok);
-				pamMessage = typeof rawRes.message === 'string' ? rawRes.message.trim() : undefined;
-			} else {
-				ok = Boolean(rawRes);
-				if (!ok && typeof detailedAuth.lastAuthError === 'string' && detailedAuth.lastAuthError.trim()) {
-					pamMessage = detailedAuth.lastAuthError.trim();
-				}
+			ok = false;
+			pamMessage = err instanceof Error ? err.message : 'Authentication failed';
+		} finally {
+			if (authSeq === this.#authSeq) {
+				this.authenticating = false;
 			}
+		}
+
+		if (isStale()) {
+			return false;
 		}
 
 		this.awaitingSecondFactor = false;
@@ -972,10 +1084,11 @@ class LockModuleController {
 		return false;
 	}
 
-	attachSessionLockWindow(win: any, monitor: any): void {
+	attachSessionLockWindow(win: any, monitor: any): boolean {
 		if (this.mode === 'locked' && this.#sessionLock?.isSupported && monitor) {
-			this.#sessionLock.assignWindow(win, monitor);
+			return this.#sessionLock.assignWindow(win, monitor);
 		}
+		return false;
 	}
 }
 

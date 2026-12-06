@@ -10,11 +10,34 @@
  * - **Wellbeing**: 1-minute active-session heartbeat paused whenever locked, DPMS off, or suspended.
  */
 
-import { execAsync, getGI, getStateDir, GioSetting, JsonStore } from '#gtk';
-import type { ModuleContext } from '#host';
+import { createSubscriber } from 'svelte/reactivity';
+import { apps, settings } from '#sys/desktop';
+import { exec } from '#sys/process';
+import { getStateDir, JsonStore } from '#sys/storage';
+import type { EventHandle, ModuleContext } from '#host';
 import type { CalendarContract } from './deps.types.ts';
 import type { NotificationsContract } from './deps.types.ts';
 import type { SessionContract } from './deps.types.ts';
+
+/** Live-activity entry hosted inside the center clock pill (`activity` topic). */
+export interface ActivityPayload extends Record<string, unknown> {
+	readonly id?: string;
+	readonly priority?: number;
+	readonly icon?: string;
+	readonly text: string;
+	readonly subtext?: string;
+	readonly tone?: 'accent' | 'danger' | 'warn' | 'good' | 'neutral';
+	readonly progress?: number;
+	readonly pulse?: boolean;
+	readonly onClick?: () => void;
+	readonly onStop?: () => void;
+}
+
+export interface LiveActivityItem {
+	readonly id: string;
+	readonly handle: EventHandle<ActivityPayload>;
+	readonly data: Readonly<ActivityPayload>;
+}
 
 export type TimerKind = 'timer' | 'pomodoro';
 export type PomodoroPhase = 'focus' | 'break';
@@ -141,12 +164,20 @@ export function isValidTimezone(tz: string): boolean {
 	}
 }
 
-const gnomeDashClockFormat = new GioSetting<string>(
-	'org.gnome.desktop.interface',
-	'clock-format',
-	'string',
-	'24h'
-);
+function createClockFormatReader(): { readonly current: string } {
+	const subscribe = createSubscriber((update) =>
+		settings.watch('org.gnome.desktop.interface', 'clock-format', () => update())
+	);
+	return {
+		get current(): string {
+			subscribe();
+			const val = settings.get('org.gnome.desktop.interface', 'clock-format');
+			return typeof val === 'string' && val ? val : '24h';
+		}
+	};
+}
+
+const gnomeDashClockFormat = createClockFormatReader();
 
 export function parseDashConfig(rawInput: Record<string, unknown> = {}): DashConfig {
 	const raw = rawInput ?? {};
@@ -347,18 +378,15 @@ export function isSafeMeetingUrl(url: string | undefined): url is string {
 
 export async function openMeetingUrl(url: string): Promise<boolean> {
 	if (!isSafeMeetingUrl(url)) return false;
-	const Gio = getGI('Gio', '2.0');
-	if (Gio?.AppInfo?.launch_default_for_uri_async) {
-		try {
-			Gio.AppInfo.launch_default_for_uri_async(url, null, null, null);
-			return true;
-		} catch {
-			// fall back to xdg-open
-		}
+	const clean = url.trim();
+	try {
+		if (await apps.openUri(clean)) return true;
+	} catch {
+		// fall back to xdg-open
 	}
 	try {
-		await execAsync(['xdg-open', url]);
-		return true;
+		const res = await exec(['xdg-open', clean]);
+		return res.ok;
 	} catch {
 		return false;
 	}
@@ -380,18 +408,20 @@ interface PersistedDashData {
 	movementEnabled: boolean;
 }
 
-const dashStore = new JsonStore<PersistedDashData>({
-	path: `${getStateDir('shell')}/dash_wellbeing.json`,
-	defaults: {
-		worldClocks: DEFAULT_WORLD_CLOCKS.map((w) => ({ ...w })),
-		dailyMinutes: {},
-		dailyLimitEnabled: true,
-		dailyLimitMinutes: 480,
-		eyesightEnabled: true,
-		movementEnabled: true
-	},
-	debounceMs: 250
-});
+function createDashToolsStore(): JsonStore<PersistedDashData> {
+	return new JsonStore<PersistedDashData>({
+		path: `${getStateDir('shell')}/dash_wellbeing.json`,
+		defaults: {
+			worldClocks: DEFAULT_WORLD_CLOCKS.map((w) => ({ ...w })),
+			dailyMinutes: {},
+			dailyLimitEnabled: true,
+			dailyLimitMinutes: 480,
+			eyesightEnabled: true,
+			movementEnabled: true
+		},
+		debounceMs: 250
+	});
+}
 
 interface TimerHandle {
 	cancel(): void;
@@ -399,51 +429,12 @@ interface TimerHandle {
 
 function scheduleOneShot(delayMs: number, cb: () => void): TimerHandle {
 	const clamped = Math.max(10, Math.round(delayMs));
-	const GLib = getGI('GLib', '2.0');
-	if (GLib?.timeout_add) {
-		let id: number | null = GLib.timeout_add(GLib.PRIORITY_DEFAULT ?? 0, clamped, () => {
-			id = null;
-			cb();
-			return GLib.SOURCE_REMOVE ?? false;
-		});
-		return {
-			cancel() {
-				if (id === null) return;
-				const toRemove = id;
-				id = null;
-				try {
-					GLib.source_remove(toRemove);
-				} catch {
-					// ignore
-				}
-			}
-		};
-	}
 	const tid = setTimeout(cb, clamped);
 	return { cancel: () => clearTimeout(tid) };
 }
 
 function scheduleRepeating(intervalMs: number, cb: () => void): TimerHandle {
 	const clamped = Math.max(16, Math.round(intervalMs));
-	const GLib = getGI('GLib', '2.0');
-	if (GLib?.timeout_add) {
-		let id: number | null = GLib.timeout_add(GLib.PRIORITY_DEFAULT ?? 0, clamped, () => {
-			cb();
-			return GLib.SOURCE_CONTINUE ?? true;
-		});
-		return {
-			cancel() {
-				if (id === null) return;
-				const toRemove = id;
-				id = null;
-				try {
-					GLib.source_remove(toRemove);
-				} catch {
-					// ignore
-				}
-			}
-		};
-	}
 	const tid = setInterval(cb, clamped);
 	return { cancel: () => clearInterval(tid) };
 }
@@ -457,7 +448,9 @@ export class DashToolsService {
 	);
 	activeTab = $state<string>('calendar');
 	panelOpen = $state(false);
-	liveActivityActive = $state(false);
+	activities = $state.raw<LiveActivityItem[]>([]);
+	readonly primaryActivity = $derived<LiveActivityItem | null>(this.activities[0] ?? null);
+	#activityMap = new Map<string, LiveActivityItem>();
 
 	// Countdown Timer / Pomodoro
 	timerKind = $state<TimerKind>('timer');
@@ -500,10 +493,18 @@ export class DashToolsService {
 	#swLastLapMs = 0;
 
 	#wellbeingHandle: TimerHandle | null = null;
+	#store: JsonStore<PersistedDashData> | null = null;
 	#minsSinceEyesight = 0;
 	#minsSinceMovement = 0;
 	#snoozedUntilMs = 0;
 	#dailyLimitNotifiedDay = '';
+
+	#ensureStore(): JsonStore<PersistedDashData> {
+		if (!this.#store) {
+			this.#store = createDashToolsStore();
+		}
+		return this.#store;
+	}
 
 	timerProgress = $derived(
 		this.timerTotalSec > 0
@@ -564,7 +565,7 @@ export class DashToolsService {
 		this.session = deps.session ?? null;
 		this.notifications = deps.notifications ?? null;
 
-		const persisted = dashStore.current;
+		const persisted = this.#ensureStore().current;
 		this.worldClocks =
 			Array.isArray(persisted?.worldClocks) && persisted.worldClocks.length > 0
 				? persisted.worldClocks.map((w) => ({ ...w }))
@@ -589,15 +590,21 @@ export class DashToolsService {
 		this.#stopTimerUiTick();
 		this.#stopSwTick();
 		this.#stopWellbeingHeartbeat();
+		this.timerRunning = false;
+		this.timerDeadlineMs = null;
+		this.swRunning = false;
 		this.panelOpen = false;
 		this.ctx = null;
 		this.calendar = null;
 		this.session = null;
 		this.notifications = null;
+		this.#store?.destroy();
+		this.#store = null;
 	}
 
 	#persist(): void {
-		const prev = dashStore.current;
+		const store = this.#ensureStore();
+		const prev = store.current;
 		const pruned: Record<string, number> = { ...(prev?.dailyMinutes ?? {}) };
 		pruned[this.todayKey] = this.activeMinutesToday;
 		const keys = Object.keys(pruned).sort();
@@ -605,7 +612,7 @@ export class DashToolsService {
 			const oldest = keys.shift();
 			if (oldest) delete pruned[oldest];
 		}
-		dashStore.set({
+		store.set({
 			worldClocks: this.worldClocks.map((w) => ({ ...w })),
 			dailyMinutes: pruned,
 			dailyLimitEnabled: this.dailyLimitEnabled,
@@ -627,9 +634,43 @@ export class DashToolsService {
 		this.#reconcileStopwatchTick();
 	}
 
-	setLiveActivityActive(active: boolean): void {
-		this.liveActivityActive = active;
-		this.#reconcileStopwatchTick();
+	bindActivityHandle(ev: EventHandle<ActivityPayload>): void {
+		const id = (typeof ev.data.id === 'string' && ev.data.id.trim()) || ev.id;
+		const sync = () => {
+			this.activities = [...this.#activityMap.values()].sort(
+				(a, b) => (b.data.priority ?? 50) - (a.data.priority ?? 50)
+			);
+		};
+		this.#activityMap.set(id, { id, handle: ev, data: { ...ev.data } });
+		sync();
+		ev.onUpdate((data) => {
+			if (this.#activityMap.get(id)?.handle === ev) {
+				this.#activityMap.set(id, { id, handle: ev, data: { ...data } });
+				sync();
+			}
+		});
+		ev.onDispose(() => {
+			if (this.#activityMap.get(id)?.handle === ev) {
+				this.#activityMap.delete(id);
+				sync();
+			}
+		});
+	}
+
+	clearActivities(): void {
+		this.#activityMap.clear();
+		this.activities = [];
+	}
+
+	stopActivity(item: LiveActivityItem): void {
+		try {
+			item.data.onStop?.();
+		} catch {
+			// ignore
+		}
+		if (!item.handle.disposed) {
+			item.handle.dispose('stopped-by-user');
+		}
 	}
 
 	/** Re-evaluates display tick cadences when DPMS / suspend state changes. */
@@ -707,12 +748,6 @@ export class DashToolsService {
 		this.timerRunning = true;
 		this.#armDeadline(remMs);
 		this.#reconcileTimerUiTick();
-		this.ctx?.emit('live-activity:update', {
-			id: 'dash-timer',
-			active: true,
-			label: this.timerLabel,
-			deadlineMs: this.timerDeadlineMs
-		});
 	}
 
 	pauseTimer(): void {
@@ -724,7 +759,6 @@ export class DashToolsService {
 		}
 		this.timerDeadlineMs = null;
 		this.timerRunning = false;
-		this.ctx?.emit('live-activity:update', { id: 'dash-timer', active: false });
 	}
 
 	toggleTimer(): void {
@@ -738,7 +772,6 @@ export class DashToolsService {
 		this.timerRunning = false;
 		this.timerDeadlineMs = null;
 		this.timerRemainingSec = this.timerTotalSec;
-		this.ctx?.emit('live-activity:update', { id: 'dash-timer', active: false });
 	}
 
 	bumpTimer(deltaMinutes: number): void {
@@ -788,12 +821,11 @@ export class DashToolsService {
 			}
 		}
 
-		this.ctx?.emit('live-activity:update', { id: 'dash-timer', active: false });
 		this.ctx?.emit('dash:timer-done', { label, kind, title, body });
-		this.ctx?.emit('toast:show', { level: 'info', title, body });
+		this.ctx?.emit('toast', { id: 'dash-timer', level: 'info', title, body });
 	}
 
-	// ==================== STOPWATCH (10Hz OPEN · 1Hz LIVE ACTIVITY · 0Hz PAUSED/DPMS) ====================
+	// ==================== STOPWATCH (10Hz OPEN · 1Hz CLOCK PILL · 0Hz PAUSED/DPMS) ====================
 
 	#stopSwTick(): void {
 		this.#swHandle?.cancel();
@@ -806,12 +838,8 @@ export class DashToolsService {
 			this.#stopSwTick();
 			return;
 		}
-		// 10 Hz when panel is open; 1 Hz when closed & displayed in Live Activity; 0 Hz otherwise!
-		const desiredMs = this.panelOpen ? 100 : this.liveActivityActive ? 1000 : 0;
-		if (desiredMs === 0) {
-			this.#stopSwTick();
-			return;
-		}
+		// 10 Hz when panel is open; 1 Hz when closed & displayed in the clock pill; 0 Hz when paused/DPMS!
+		const desiredMs = this.panelOpen ? 100 : 1000;
 		if (this.#swHandle && this.#swCadenceMs === desiredMs) return;
 		this.#stopSwTick();
 		this.#swCadenceMs = desiredMs;
@@ -829,11 +857,6 @@ export class DashToolsService {
 		this.#swStartMs = Date.now();
 		this.swRunning = true;
 		this.#reconcileStopwatchTick();
-		this.ctx?.emit('live-activity:update', {
-			id: 'dash-stopwatch',
-			active: true,
-			startedAtMs: this.#swStartMs - this.#swBaseMs
-		});
 	}
 
 	pauseStopwatch(): void {
@@ -842,7 +865,6 @@ export class DashToolsService {
 		this.swElapsedMs = this.#swBaseMs + (Date.now() - this.#swStartMs);
 		this.#swBaseMs = this.swElapsedMs;
 		this.swRunning = false;
-		this.ctx?.emit('live-activity:update', { id: 'dash-stopwatch', active: false });
 	}
 
 	toggleStopwatch(): void {
@@ -875,7 +897,6 @@ export class DashToolsService {
 		this.#swLastLapMs = 0;
 		this.swElapsedMs = 0;
 		this.swLaps = [];
-		this.ctx?.emit('live-activity:update', { id: 'dash-stopwatch', active: false });
 	}
 
 	// ==================== WORLD CLOCKS ====================

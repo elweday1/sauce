@@ -16,7 +16,7 @@ Setup hook (`setup.sh`, requires root): Install or uninstall isolated greetd Way
 
 ## Surfaces
 
-- `overlay` → `GreeterView.svelte`
+- `overlay` → `GreeterView.svelte` (renders shared `#ui` `AuthScreen` + `authScreenCss`)
 
 ## Dependencies
 
@@ -34,4 +34,3 @@ Setup hook (`setup.sh`, requires root): Install or uninstall isolated greetd Way
 - `manifest.json`
 - `niri.kdl`
 - `setup.sh`
-- `style.css`

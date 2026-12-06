@@ -58,12 +58,22 @@ window.shell-capture-window {
 
 .cap-dock {
 	margin: 12px 24px 28px 24px;
-	padding: 7px 10px;
+	padding: 8px 12px;
 	border-radius: var(--shell-radius-chip);
 	background-color: var(--shell-glass-modal);
 	background-image: var(--shell-modal-sheen);
 	border: 1px solid var(--shell-border-strong);
-	box-shadow: 0 8px 22px rgba(0, 0, 0, 0.42), inset 0 1px 0 var(--shell-tint-3);
+	box-shadow: var(--shell-shadow-popover), var(--shell-rim-highlight-strong);
+	animation: cap-dock-enter calc(105ms * var(--shell-anim-scale)) cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.cap-annot-bar {
+	padding: 6px 10px;
+	border-radius: var(--shell-radius-chip);
+	background-color: var(--shell-glass-modal);
+	background-image: var(--shell-modal-sheen);
+	border: 1px solid var(--shell-border-strong);
+	box-shadow: var(--shell-shadow-popover), var(--shell-rim-highlight-strong);
 	animation: cap-dock-enter calc(105ms * var(--shell-anim-scale)) cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
@@ -120,7 +130,7 @@ window.shell-capture-window {
 .cap-mode-icon {
 	min-width: 28px;
 	min-height: 28px;
-	border-radius: 999px;
+	border-radius: var(--shell-radius-chip);
 	background-color: color-mix(in srgb, var(--shell-primary) 28%, transparent);
 	border: 1px solid color-mix(in srgb, var(--shell-secondary) 36%, transparent);
 	color: var(--shell-secondary);
@@ -209,7 +219,7 @@ button.cap-tool-btn {
 	min-width: 30px;
 	min-height: 30px;
 	padding: 0;
-	border-radius: 999px;
+	border-radius: var(--shell-radius-chip);
 	background-color: var(--shell-tint-1);
 	background-image: none;
 	border: 1px solid var(--shell-tint-2);
@@ -234,6 +244,53 @@ button.cap-tool-btn.on {
 
 button.cap-tool-btn:active {
 	transform: scale(0.92);
+}
+
+button.cap-tool-btn:disabled {
+	opacity: 0.36;
+}
+
+button.cap-annot-swatch {
+	min-width: 22px;
+	min-height: 22px;
+	padding: 0;
+	border-radius: 9999px;
+	background-color: transparent;
+	background-image: none;
+	border: 2px solid transparent;
+	box-shadow: none;
+	transition:
+		border-color var(--shell-dur-fast) ease,
+		transform var(--shell-dur-micro) cubic-bezier(0.2, 0, 0, 1);
+}
+
+button.cap-annot-swatch:hover {
+	border-color: var(--shell-border-strong);
+	transform: scale(1.08);
+}
+
+button.cap-annot-swatch.active {
+	border-color: var(--shell-fg);
+}
+
+.cap-annot-swatch-dot {
+	min-width: 14px;
+	min-height: 14px;
+	border-radius: 9999px;
+	border: 1px solid color-mix(in srgb, var(--shell-fg) 24%, transparent);
+}
+
+.cap-annot-text-bar {
+	padding: 6px 10px;
+	border-radius: var(--shell-radius-chip);
+	background-color: var(--shell-glass-modal);
+	background-image: var(--shell-modal-sheen);
+	border: 1px solid var(--shell-border-strong);
+	box-shadow: var(--shell-shadow-popover), var(--shell-rim-highlight-strong);
+}
+
+.cap-annot-entry {
+	min-height: 30px;
 }
 
 button.cap-pill-opt {
@@ -262,18 +319,29 @@ button.cap-pill-opt.on {
 
 button.cap-go-btn {
 	min-height: 32px;
-	padding: 0 15px;
+	padding: 0 14px;
 	border-radius: var(--shell-radius-chip);
 	background-color: var(--shell-primary);
-	background-image: none;
+	background-image: var(--shell-control-sheen);
 	border: 1px solid color-mix(in srgb, var(--shell-secondary) 48%, transparent);
+	box-shadow: var(--shell-shadow-bar);
 	color: var(--shell-on-primary);
-	font-size: var(--shell-text-md);
+	font-size: var(--shell-text-sm);
 	font-weight: 700;
 	transition:
 		background-color var(--shell-dur-fast) ease,
 		color var(--shell-dur-fast) ease,
 		transform var(--shell-dur-micro) cubic-bezier(0.2, 0, 0, 1);
+}
+
+.cap-go-kbd {
+	padding: 1px 6px;
+	border-radius: var(--shell-radius-control);
+	background-color: var(--shell-well-bg);
+	font-family: var(--shell-mono-font);
+	font-size: 9.5px;
+	font-weight: 700;
+	opacity: 0.88;
 }
 
 button.cap-go-btn:hover {
@@ -300,7 +368,7 @@ button.cap-close-btn {
 	min-width: 30px;
 	min-height: 30px;
 	padding: 0;
-	border-radius: 999px;
+	border-radius: var(--shell-radius-chip);
 	background-color: var(--shell-tint-1);
 	background-image: none;
 	border: 1px solid transparent;
@@ -400,7 +468,7 @@ button.cap-rec-pill {
 }
 
 .cap-thumb-card {
-	padding: 12px;
+	padding: 12px 13px 13px 13px;
 	border-radius: var(--shell-radius-modal);
 	background-color: var(--shell-glass-modal);
 	background-image: var(--shell-modal-sheen);
@@ -408,34 +476,127 @@ button.cap-rec-pill {
 	box-shadow: var(--shell-shadow-modal);
 }
 
+.cap-thumb-header {
+	padding: 0 2px;
+}
+
+.cap-thumb-title {
+	font-size: var(--shell-text-sm);
+	font-weight: 700;
+	color: var(--shell-fg);
+}
+
+.cap-thumb-dims {
+	padding: 1px 6px;
+	border-radius: var(--shell-radius-chip);
+	background-color: var(--shell-tint-1);
+	border: 1px solid var(--shell-border);
+	font-family: var(--shell-mono-font);
+	font-size: 10px;
+	font-weight: 600;
+	color: var(--shell-fg-muted);
+}
+
 .cap-thumb-drag-frame {
 	border-radius: var(--shell-radius-control);
 	border: 1px solid var(--shell-border-strong);
+	background-color: var(--shell-well-bg);
+	transition: border-color var(--shell-dur-fast) ease;
 }
 
-button.cap-thumb-act {
-	min-height: 40px;
-	padding: 4px 2px;
-	border-radius: var(--shell-radius-control);
-	background-color: var(--shell-card-bg);
-	background-image: none;
-	border: 1px solid var(--shell-border);
+.cap-thumb-drag-frame:hover {
+	border-color: var(--shell-primary);
+}
+
+.cap-thumb-picture {
+	border-radius: var(--shell-radius-pill);
+}
+
+.cap-thumb-drag-hint {
+	margin: 7px;
+	padding: 3px 8px 3px 6px;
+	border-radius: var(--shell-radius-chip);
+	background-color: var(--shell-glass-modal);
+	border: 1px solid var(--shell-border-strong);
 	color: var(--shell-fg);
-	transition: background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease;
+	font-size: 10px;
+	font-weight: 600;
 }
 
-button.cap-thumb-act:hover {
-	background-color: var(--shell-card-hover);
-	border-color: color-mix(in srgb, var(--shell-secondary) 44%, transparent);
-}
-
-.cap-thumb-act-lbl {
+.cap-thumb-status {
+	padding: 0 2px;
 	font-size: var(--shell-text-xs);
 	font-weight: 600;
 	color: var(--shell-fg-muted);
 }
 
+.cap-thumb-actions {
+	padding-top: 2px;
+}
+
+button.cap-thumb-primary {
+	min-height: 32px;
+	padding: 0 14px;
+	border-radius: var(--shell-radius-chip);
+	background-color: var(--shell-primary);
+	background-image: var(--shell-control-sheen);
+	border: 1px solid color-mix(in srgb, var(--shell-secondary) 44%, transparent);
+	box-shadow: var(--shell-shadow-bar);
+	color: var(--shell-on-primary);
+	font-size: var(--shell-text-sm);
+	font-weight: 700;
+	transition:
+		background-color var(--shell-dur-fast) ease,
+		transform var(--shell-dur-micro) cubic-bezier(0.2, 0, 0, 1);
+}
+
+button.cap-thumb-primary:hover {
+	background-color: var(--shell-secondary);
+	color: var(--shell-on-secondary);
+}
+
+button.cap-thumb-primary:active {
+	transform: scale(0.96);
+}
+
+button.cap-thumb-icon-btn {
+	min-width: 32px;
+	min-height: 32px;
+	padding: 0;
+	border-radius: var(--shell-radius-chip);
+	background-color: var(--shell-tint-1);
+	background-image: none;
+	border: 1px solid var(--shell-border);
+	box-shadow: none;
+	color: var(--shell-fg-muted);
+	transition:
+		background-color var(--shell-dur-fast) ease,
+		border-color var(--shell-dur-fast) ease,
+		color var(--shell-dur-fast) ease,
+		transform var(--shell-dur-micro) cubic-bezier(0.2, 0, 0, 1);
+}
+
+button.cap-thumb-icon-btn:hover {
+	background-color: var(--shell-tint-3);
+	border-color: var(--shell-border-strong);
+	color: var(--shell-fg);
+}
+
+button.cap-thumb-icon-btn:active {
+	transform: scale(0.94);
+}
+
+.tablet-mode button.cap-seg-btn,
 .tablet-mode button.cap-delay-btn,
-.tablet-mode button.cap-thumb-act {
+.tablet-mode button.cap-pill-opt,
+.tablet-mode button.cap-go-btn,
+.tablet-mode button.cap-thumb-primary {
+	min-height: 44px;
+}
+
+.tablet-mode button.cap-tool-btn,
+.tablet-mode button.cap-close-btn,
+.tablet-mode button.cap-thumb-icon-btn {
+	min-width: 44px;
 	min-height: 44px;
 }

@@ -15,12 +15,6 @@
         "fallback": "Falls back to XDG Desktop Portal Screenshot when grim or wlr-screencopy is unavailable"
       },
       {
-        "bin": "satty",
-        "alternatives": ["swappy"],
-        "purpose": "interactive screenshot annotation editor",
-        "fallback": "Annotate after capture option is hidden"
-      },
-      {
         "bin": "tesseract",
         "purpose": "local on-device OCR text extraction",
         "fallback": "OCR capture falls back to unavailable notice"

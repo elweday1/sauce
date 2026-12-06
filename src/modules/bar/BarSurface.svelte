@@ -16,19 +16,25 @@
 	import { untrack } from 'svelte';
 	import {
 		announce,
-		animatePopover,
 		collectFocusableChildren,
-		createSortableList,
-		getGI,
-		isReducedMotion,
-		MonitorQuery,
 		rovingTabIndex,
-		scaleDuration,
-		setup,
-		shortcut,
-		SignalScope,
+		shortcut
+	} from '#ui/a11y';
+	import {
+		createSortableList,
+		swipe,
 		type SortableListController
-	} from '#gtk';
+	} from '#ui/gestures';
+	import {
+		animatePopover,
+		isReducedMotion,
+		scaleDuration
+	} from '#ui/motion';
+	import {
+		MonitorQuery,
+		setup,
+		SignalScope
+	} from '#ui/surface';
 	import type { ActiveModuleHandle, ModuleContext } from '#host';
 	import {
 		ContextMenu,
@@ -53,6 +59,7 @@
 		monitor: any;
 		key: string;
 		connector: string | null;
+		edidKey: string | null;
 		width: number;
 		height: number;
 		orientation: 'portrait' | 'landscape';
@@ -87,6 +94,7 @@
 					monitor: null,
 					key: 'default',
 					connector: null,
+					edidKey: null,
 					width: 1920,
 					height: 1080,
 					orientation: 'landscape'
@@ -97,30 +105,11 @@
 			monitor: s.monitor,
 			key: s.connector || s.edidKey || `monitor-${idx}`,
 			connector: s.connector || null,
+			edidKey: s.edidKey || null,
 			width: s.width || 1920,
 			height: s.height || 1080,
 			orientation: s.orientation
 		}));
-	});
-
-	// Propagate `.tablet-mode` globally across all active GTK4 toplevels
-	$effect(() => {
-		const active = isTabletMode;
-		const Gtk = getGI('Gtk', '4.0');
-		try {
-			const toplevels = Gtk?.Window?.list_toplevels?.();
-			if (toplevels && typeof toplevels.get_n_items === 'function') {
-				const n = toplevels.get_n_items();
-				for (let i = 0; i < n; i++) {
-					const win = toplevels.get_item(i);
-					if (!win) continue;
-					if (active) win.add_css_class?.('tablet-mode');
-					else win.remove_css_class?.('tablet-mode');
-				}
-			}
-		} catch {
-			// ignore headless tests
-		}
 	});
 
 	// Per-monitor surface & pill anchor widget registries (plain Maps — non-reactive)
@@ -128,8 +117,9 @@
 	const pillAnchors = new Map<string, Map<string, any>>();
 	const editMenus = new Map<string, ContextMenuApi>();
 	const hiddenMenus = new Map<string, ContextMenuApi>();
+	const overflowPopovers = new Map<string, any>();
 	const editDndControllers = new Map<string, { sig: string; ctrl: SortableListController<string> }>();
-	const unmountTimers = new Map<string, { id: number | ReturnType<typeof setTimeout>; isGlib: boolean }>();
+	const unmountTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
 	// Per-monitor auto-hide / dodge-windows reveal state & paired <revealer> lifecycle
 	let revealedByMonitor = $state<Record<string, boolean>>({});
@@ -155,12 +145,7 @@
 		const t = unmountTimers.get(monitorKey);
 		if (!t) return;
 		unmountTimers.delete(monitorKey);
-		try {
-			if (t.isGlib) getGI('GLib', '2.0')?.source_remove?.(t.id as number);
-			else clearTimeout(t.id as ReturnType<typeof setTimeout>);
-		} catch {
-			// ignore
-		}
+		clearTimeout(t);
 	}
 
 	function scheduleBarUnmount(monitorKey: string): void {
@@ -174,17 +159,7 @@
 			finish();
 			return;
 		}
-		const GLib = getGI('GLib', '2.0');
-		if (GLib?.timeout_add) {
-			const id = GLib.timeout_add(GLib.PRIORITY_DEFAULT ?? 0, delay, () => {
-				finish();
-				return GLib.SOURCE_REMOVE ?? false;
-			});
-			unmountTimers.set(monitorKey, { id, isGlib: true });
-		} else {
-			const id = setTimeout(finish, delay);
-			unmountTimers.set(monitorKey, { id, isGlib: false });
-		}
+		unmountTimers.set(monitorKey, setTimeout(finish, delay));
 	}
 
 	// Drive paired <revealer> enter + exit lifecycle for auto-hide & dodge-windows modes
@@ -223,11 +198,49 @@
 	});
 
 	$effect(() => {
+		if (!barState.editMode) {
+			editMenus.clear();
+			hiddenMenus.clear();
+		}
+	});
+
+	$effect(() => {
 		return () => {
 			for (const key of [...unmountTimers.keys()]) cancelUnmountTimer(key);
+			for (const key of [...scrubTimers.keys()]) cancelHoverScrub(key);
+			for (const key of [...hotspotDwellTimers.keys()]) cancelHotspotDwell(key);
+			for (const key of [...barLeaveTimers.keys()]) cancelBarLeave(key);
+			swipeStartXByMonitor.clear();
 			for (const { ctrl } of editDndControllers.values()) ctrl.cancel();
 			editDndControllers.clear();
+			editMenus.clear();
+			hiddenMenus.clear();
+			overflowPopovers.clear();
 		};
+	});
+
+	// Force GTK4 LayerShell windows to shrink/grow immediately when bar height or margin changes
+	$effect(() => {
+		const _h = cfg.height;
+		const _m = cfg.margin;
+		const _pos = cfg.position;
+		void _h;
+		void _m;
+		void _pos;
+		queueMicrotask(() => {
+			for (const surface of surfaceWidgets.values()) {
+				try {
+					const win = surface?.get_root?.();
+					if (win && !win.in_destruction?.()) {
+						win.set_default_size?.(1, 1);
+						win.queue_resize?.();
+					}
+					surface?.queue_resize?.();
+				} catch {
+					// ignore
+				}
+			}
+		});
 	});
 
 	function getEditDnd(monitorKey: string, section: BarSection): SortableListController<string> {
@@ -253,8 +266,8 @@
 			getItems: () => barState.layout[section],
 			isIgnoredTarget: (listWidget, sx, sy) => {
 				try {
-					const Gtk = getGI('Gtk', '4.0');
-					let cur = listWidget.pick?.(sx, sy, Gtk?.PickFlags?.DEFAULT ?? 0);
+					// Gtk.PickFlags.DEFAULT = 0
+					let cur = listWidget.pick?.(sx, sy, 0);
 					while (cur && cur !== listWidget) {
 						if (cur.has_css_class?.('bar-edit-more-btn')) return true;
 						cur = cur.get_parent?.();
@@ -290,44 +303,45 @@
 		return ctrl;
 	}
 
-	function attachEditSlotKeys(monitorKey: string, id: string) {
-		return setup((widget: any) => {
-			const Gtk = getGI('Gtk', '4.0');
-			const Gdk = getGI('Gdk', '4.0');
-			if (!Gtk?.EventControllerKey || !Gdk || !widget?.add_controller) return;
-			const scope = new SignalScope();
-			const ctrl = new Gtk.EventControllerKey();
-			scope.connect(ctrl, 'key-pressed', (_c: any, keyval: number, _kc: number, state: number) => {
-				if (!barState.editMode) return false;
-				const hasAlt = Boolean(state & (Gdk.ModifierType?.ALT_MASK ?? 8));
-				const hasShift = Boolean(state & (Gdk.ModifierType?.SHIFT_MASK ?? 1));
-				if (!hasAlt && !hasShift) return false;
-				const isRtl =
-					Gtk.TextDirection?.RTL !== undefined &&
-					widget.get_direction?.() === Gtk.TextDirection.RTL;
-				let delta: -1 | 1 | 0 = 0;
-				if (isVertical) {
-					if (keyval === Gdk.KEY_Up) delta = -1;
-					else if (keyval === Gdk.KEY_Down) delta = 1;
-				} else {
-					if (keyval === Gdk.KEY_Left) delta = isRtl ? 1 : -1;
-					else if (keyval === Gdk.KEY_Right) delta = isRtl ? -1 : 1;
-				}
-				if (delta === 0) return false;
-				if (barState.moveStep(id, delta)) {
-					const label = resolveHandle(id)?.def.meta?.label ?? id;
-					announce(
-						surfaceWidgets.get(monitorKey),
-						`Moved ${label} ${delta < 0 ? 'earlier' : 'later'}`,
-						'medium'
-					);
-				}
-				return true;
-			});
-			widget.add_controller(ctrl);
-			scope.add(() => widget.remove_controller?.(ctrl));
-			return () => scope.dispose();
-		});
+	function handleEditSlotKeyDown(
+		monitorKey: string,
+		id: string,
+		e: {
+			key?: string;
+			altKey?: boolean;
+			shiftKey?: boolean;
+			widget?: any;
+			preventDefault?: () => void;
+		}
+	): boolean {
+		if (!barState.editMode) return false;
+		if (e.key === 'Escape') {
+			barState.toggleEditMode(false);
+			e.preventDefault?.();
+			return true;
+		}
+		if (!e.altKey && !e.shiftKey) return false;
+		// Gtk.TextDirection.RTL = 2
+		const isRtl = e.widget?.get_direction?.() === 2;
+		let delta: -1 | 1 | 0 = 0;
+		if (isVertical) {
+			if (e.key === 'ArrowUp') delta = -1;
+			else if (e.key === 'ArrowDown') delta = 1;
+		} else {
+			if (e.key === 'ArrowLeft') delta = isRtl ? 1 : -1;
+			else if (e.key === 'ArrowRight') delta = isRtl ? -1 : 1;
+		}
+		if (delta === 0) return false;
+		if (barState.moveStep(id, delta)) {
+			const label = resolveHandle(id)?.def.meta?.label ?? id;
+			announce(
+				surfaceWidgets.get(monitorKey),
+				`Moved ${label} ${delta < 0 ? 'earlier' : 'later'}`,
+				'medium'
+			);
+		}
+		e.preventDefault?.();
+		return true;
 	}
 
 	// Lazy pill component cache keyed by submodule ID
@@ -344,7 +358,7 @@
 	function ensurePillLoaded(id: string): void {
 		if (loadedPills[id] || pillLoading.has(id) || pillFailed.has(id)) return;
 		const handle = resolveHandle(id);
-		const loader = handle?.surfaces?.pill;
+		const loader = handle?.surfaces?.inline ?? handle?.surfaces?.pill;
 		if (!loader) return;
 		pillLoading.add(id);
 		void Promise.resolve()
@@ -451,16 +465,30 @@
 		return fn;
 	}
 
-	const hoverScrubCache = new Map<string, ReturnType<typeof setup>>();
 	const surfaceAttachCache = new Map<string, ReturnType<typeof setup>>();
 	const hotspotAttachCache = new Map<string, ReturnType<typeof setup>>();
-	const presenceAttachCache = new Map<string, ReturnType<typeof setup>>();
 	const swipeDownAttachCache = new Map<string, ReturnType<typeof setup>>();
 	const barShortcutCache = new Map<string, ReturnType<typeof shortcut>>();
 	const barRovingCache = new Map<string, ReturnType<typeof rovingTabIndex>>();
-	const fallbackClickCache = new Map<string, ReturnType<typeof setup>>();
 	const editMenuAttachCache = new Map<string, ReturnType<typeof contextMenuTrigger>>();
+	const overflowPopoverAttachCache = new Map<string, ReturnType<typeof setup>>();
 	const attachOverflowPopoverAnim = animatePopover();
+
+	function attachOverflowPopover(monitorKey: string) {
+		let fn = overflowPopoverAttachCache.get(monitorKey);
+		if (!fn) {
+			fn = setup((pop: any) => {
+				overflowPopovers.set(monitorKey, pop);
+				return () => {
+					if (overflowPopovers.get(monitorKey) === pop) {
+						overflowPopovers.delete(monitorKey);
+					}
+				};
+			});
+			overflowPopoverAttachCache.set(monitorKey, fn);
+		}
+		return fn;
+	}
 
 	function attachBarShortcut(monitorKey: string) {
 		let fn = barShortcutCache.get(monitorKey);
@@ -499,124 +527,82 @@
 	 * shared popover smoothly to that pill. Uses CAPTURE-phase motion on the bar surface so
 	 * events are seen even while the popover's `autohide` GTK grab is active.
 	 */
-	function attachHoverScrub(monitorKey: string) {
-		const existing = hoverScrubCache.get(monitorKey);
-		if (existing) return existing;
-		const fn = setup((surface: any) => {
-			const Gtk = getGI('Gtk', '4.0');
-			const GLib = getGI('GLib', '2.0');
-			if (!Gtk?.EventControllerMotion || !surface?.add_controller) return;
+	const scrubPending = new Map<string, { id: string; anchor: any }>();
+	const scrubTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
-			const scope = new SignalScope();
-			const motion = new Gtk.EventControllerMotion();
-			if (Gtk.PropagationPhase?.CAPTURE !== undefined) {
-				motion.set_propagation_phase?.(Gtk.PropagationPhase.CAPTURE);
+	function cancelHoverScrub(monitorKey: string): void {
+		scrubPending.delete(monitorKey);
+		const t = scrubTimers.get(monitorKey);
+		if (t) {
+			clearTimeout(t);
+			scrubTimers.delete(monitorKey);
+		}
+	}
+
+	function handleSurfacePointerMoveCapture(monitorKey: string, x: number, y: number): void {
+		if (barState.editMode || !barPopouts.hasAnyOpen(monitorKey)) {
+			cancelHoverScrub(monitorKey);
+			return;
+		}
+		const surface = surfaceWidgets.get(monitorKey);
+		const anchors = pillAnchors.get(monitorKey);
+		if (!surface || !anchors || anchors.size === 0) return;
+
+		let hitId: string | null = null;
+		let hitAnchor: any = null;
+		for (const [id, anchor] of anchors) {
+			if (!anchor?.get_mapped?.()) continue;
+			try {
+				const res = anchor.compute_bounds?.(surface);
+				const ok = Array.isArray(res) ? Boolean(res[0]) : false;
+				const rect = Array.isArray(res) ? res[1] : null;
+				if (!ok || !rect) continue;
+				const rx = Number(rect.origin?.x ?? 0);
+				const ry = Number(rect.origin?.y ?? 0);
+				const rw = Number(rect.size?.width ?? 0);
+				const rh = Number(rect.size?.height ?? 0);
+				if (x >= rx && x <= rx + rw && y >= ry && y <= ry + rh) {
+					hitId = id;
+					hitAnchor = anchor;
+					break;
+				}
+			} catch {
+				// ignore detached widget
 			}
+		}
 
-			let pendingId: string | null = null;
-			let pendingAnchor: any = null;
-			let scrubTimer: number | ReturnType<typeof setTimeout> | null = null;
-			let scrubIsGlib = false;
+		if (!hitId || !hitAnchor) {
+			cancelHoverScrub(monitorKey);
+			return;
+		}
 
-			const cancelScrub = () => {
-				pendingId = null;
-				pendingAnchor = null;
-				if (scrubTimer === null) return;
-				try {
-					if (scrubIsGlib) GLib?.source_remove?.(scrubTimer as number);
-					else clearTimeout(scrubTimer as ReturnType<typeof setTimeout>);
-				} catch {
-					// ignore
-				}
-				scrubTimer = null;
-				scrubIsGlib = false;
-			};
+		const activeId = barPopouts.activeByMonitor[monitorKey]?.popoutId ?? null;
+		if (hitId === activeId) {
+			cancelHoverScrub(monitorKey);
+			return;
+		}
+		if (!(resolveHandle(hitId)?.surfaces?.detail ?? resolveHandle(hitId)?.surfaces?.panel)) {
+			cancelHoverScrub(monitorKey);
+			return;
+		}
+		if (scrubPending.get(monitorKey)?.id === hitId) return;
 
-			const commitScrub = () => {
-				const id = pendingId;
-				const anchor = pendingAnchor;
-				scrubTimer = null;
-				scrubIsGlib = false;
-				pendingId = null;
-				pendingAnchor = null;
-				if (!id || barState.editMode || !barPopouts.hasAnyOpen(monitorKey)) return;
-				if (barPopouts.activeByMonitor[monitorKey]?.popoutId === id) return;
-				barPopouts.open(id, undefined, { monitorKey, anchorWidget: anchor });
-			};
-
-			scope.connect(motion, 'motion', (_c: any, x: number, y: number) => {
-				if (barState.editMode || !barPopouts.hasAnyOpen(monitorKey)) {
-					cancelScrub();
-					return;
-				}
-				const anchors = pillAnchors.get(monitorKey);
-				if (!anchors || anchors.size === 0) return;
-
-				let hitId: string | null = null;
-				let hitAnchor: any = null;
-				for (const [id, anchor] of anchors) {
-					if (!anchor?.get_mapped?.()) continue;
-					try {
-						const res = anchor.compute_bounds?.(surface);
-						const ok = Array.isArray(res) ? Boolean(res[0]) : false;
-						const rect = Array.isArray(res) ? res[1] : null;
-						if (!ok || !rect) continue;
-						const rx = Number(rect.origin?.x ?? 0);
-						const ry = Number(rect.origin?.y ?? 0);
-						const rw = Number(rect.size?.width ?? 0);
-						const rh = Number(rect.size?.height ?? 0);
-						if (x >= rx && x <= rx + rw && y >= ry && y <= ry + rh) {
-							hitId = id;
-							hitAnchor = anchor;
-							break;
-						}
-					} catch {
-						// ignore detached widget
-					}
-				}
-
-				if (!hitId || !hitAnchor) {
-					cancelScrub();
-					return;
-				}
-
-				const activeId = barPopouts.activeByMonitor[monitorKey]?.popoutId ?? null;
-				if (hitId === activeId) {
-					cancelScrub();
-					return;
-				}
-				if (!resolveHandle(hitId)?.surfaces?.panel) {
-					cancelScrub();
-					return;
-				}
-				if (pendingId === hitId) return;
-
-				cancelScrub();
-				pendingId = hitId;
-				pendingAnchor = hitAnchor;
-				if (GLib?.timeout_add) {
-					scrubIsGlib = true;
-					scrubTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT ?? 0, 45, () => {
-						commitScrub();
-						return GLib.SOURCE_REMOVE ?? false;
-					});
-				} else {
-					scrubIsGlib = false;
-					scrubTimer = setTimeout(commitScrub, 45);
-				}
-			});
-
-			scope.connect(motion, 'leave', cancelScrub);
-
-			surface.add_controller(motion);
-			scope.add(() => {
-				cancelScrub();
-				surface.remove_controller?.(motion);
-			});
-			return () => scope.dispose();
-		});
-		hoverScrubCache.set(monitorKey, fn);
-		return fn;
+		cancelHoverScrub(monitorKey);
+		scrubPending.set(monitorKey, { id: hitId, anchor: hitAnchor });
+		scrubTimers.set(
+			monitorKey,
+			setTimeout(() => {
+				scrubTimers.delete(monitorKey);
+				const pending = scrubPending.get(monitorKey);
+				scrubPending.delete(monitorKey);
+				if (!pending || barState.editMode || !barPopouts.hasAnyOpen(monitorKey)) return;
+				if (barPopouts.activeByMonitor[monitorKey]?.popoutId === pending.id) return;
+				barPopouts.open(pending.id, undefined, {
+					monitorKey,
+					anchorWidget: pending.anchor
+				});
+			}, 45)
+		);
 	}
 
 	let pendingFocusMonitorKey: string | null = null;
@@ -714,226 +700,138 @@
 		return false;
 	}
 
-	// Edge hysteresis hotspot attachment (macOS 150ms dwell + touch swipe-in gesture for hidden bars!)
-	function attachEdgeHotspot(monitorKey: string) {
+	// Edge hysteresis hotspot attachment (macOS dwell + touch swipe-in gesture for hidden bars!)
+	const hotspotDwellTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+	function cancelHotspotDwell(monitorKey: string): void {
+		const t = hotspotDwellTimers.get(monitorKey);
+		if (!t) return;
+		clearTimeout(t);
+		hotspotDwellTimers.delete(monitorKey);
+	}
+
+	function handleHotspotPointerEnter(monitorKey: string): void {
+		cancelHotspotDwell(monitorKey);
+		const delay = Math.max(0, cfg.dwellMs);
+		if (delay === 0) {
+			revealedByMonitor = { ...revealedByMonitor, [monitorKey]: true };
+			return;
+		}
+		hotspotDwellTimers.set(
+			monitorKey,
+			setTimeout(() => {
+				hotspotDwellTimers.delete(monitorKey);
+				revealedByMonitor = { ...revealedByMonitor, [monitorKey]: true };
+			}, delay)
+		);
+	}
+
+	function attachEdgeHotspotSwipe(monitorKey: string) {
 		const existing = hotspotAttachCache.get(monitorKey);
 		if (existing) return existing;
-		const fn = setup((widget: any) => {
-			const Gtk = getGI('Gtk', '4.0');
-			const GLib = getGI('GLib', '2.0');
-			if (!widget?.add_controller) return;
-
-			const scope = new SignalScope();
-			let dwellTimer: number | ReturnType<typeof setTimeout> | null = null;
-			let isGlibTimer = false;
-
-			const cancelDwell = () => {
-				if (dwellTimer === null) return;
-				try {
-					if (isGlibTimer) GLib?.source_remove?.(dwellTimer as number);
-					else clearTimeout(dwellTimer as ReturnType<typeof setTimeout>);
-				} catch {
-					// ignore
+		const fn = swipe({
+			touchOnly: true,
+			minVelocity: 60,
+			onSwipe: (ev) => {
+				const wanted =
+					cfg.position === 'bottom'
+						? 'up'
+						: cfg.position === 'left'
+							? 'right'
+							: cfg.position === 'right'
+								? 'left'
+								: 'down';
+				if (ev.direction === wanted) {
+					cancelHotspotDwell(monitorKey);
+					revealedByMonitor = { ...revealedByMonitor, [monitorKey]: true };
 				}
-				dwellTimer = null;
-				isGlibTimer = false;
-			};
-
-			const revealBar = () => {
-				revealedByMonitor = { ...revealedByMonitor, [monitorKey]: true };
-			};
-
-			if (Gtk?.EventControllerMotion) {
-				const ctrl = new Gtk.EventControllerMotion();
-				scope.connect(ctrl, 'enter', () => {
-					cancelDwell();
-					const delay = Math.max(0, cfg.dwellMs);
-					if (delay === 0) {
-						revealBar();
-						return;
-					}
-					if (GLib?.timeout_add) {
-						isGlibTimer = true;
-						dwellTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT ?? 0, delay, () => {
-							dwellTimer = null;
-							isGlibTimer = false;
-							revealBar();
-							return GLib.SOURCE_REMOVE ?? false;
-						});
-					} else {
-						isGlibTimer = false;
-						dwellTimer = setTimeout(() => {
-							dwellTimer = null;
-							revealBar();
-						}, delay);
-					}
-				});
-
-				scope.connect(ctrl, 'leave', () => {
-					cancelDwell();
-				});
-
-				widget.add_controller(ctrl);
-				scope.add(() => widget.remove_controller?.(ctrl));
 			}
-
-			// Touch swipe-down (or edge-inward swipe) gesture on the hidden-bar edge hotspot
-			if (Gtk?.GestureDrag) {
-				const drag = new Gtk.GestureDrag();
-				drag.set_touch_only?.(true);
-				let swiped = false;
-				const checkSwipe = (dx: number, dy: number) => {
-					if (swiped) return;
-					const triggered =
-						cfg.position === 'bottom'
-							? dy <= -16 && Math.abs(dy) >= Math.abs(dx)
-							: cfg.position === 'left'
-								? dx >= 16 && dx >= Math.abs(dy)
-								: cfg.position === 'right'
-									? dx <= -16 && Math.abs(dx) >= Math.abs(dy)
-									: dy >= 16 && dy >= Math.abs(dx);
-					if (triggered) {
-						swiped = true;
-						cancelDwell();
-						revealBar();
-					}
-				};
-				scope.connect(drag, 'drag-begin', () => {
-					swiped = false;
-				});
-				scope.connect(drag, 'drag-update', (_g: any, dx: number, dy: number) => {
-					checkSwipe(dx, dy);
-				});
-				scope.connect(drag, 'drag-end', (_g: any, dx: number, dy: number) => {
-					checkSwipe(dx, dy);
-				});
-				widget.add_controller(drag);
-				scope.add(() => widget.remove_controller?.(drag));
-			}
-
-			scope.add(cancelDwell);
-			return () => scope.dispose();
 		});
 		hotspotAttachCache.set(monitorKey, fn);
 		return fn;
 	}
 
 	// Auto-hide pointer hover & keyboard focus tracker on the bar surface
-	function attachBarPresence(monitorKey: string) {
-		const existing = presenceAttachCache.get(monitorKey);
-		if (existing) return existing;
-		const fn = setup((widget: any) => {
-			const Gtk = getGI('Gtk', '4.0');
-			const GLib = getGI('GLib', '2.0');
-			if (!widget?.add_controller) return;
+	const barLeaveTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
-			const scope = new SignalScope();
-			let leaveTimer: number | ReturnType<typeof setTimeout> | null = null;
-			let isGlibTimer = false;
+	function cancelBarLeave(monitorKey: string): void {
+		const t = barLeaveTimers.get(monitorKey);
+		if (!t) return;
+		clearTimeout(t);
+		barLeaveTimers.delete(monitorKey);
+	}
 
-			const cancelLeave = () => {
-				if (leaveTimer === null) return;
-				try {
-					if (isGlibTimer) GLib?.source_remove?.(leaveTimer as number);
-					else clearTimeout(leaveTimer as ReturnType<typeof setTimeout>);
-				} catch {
-					// ignore
-				}
-				leaveTimer = null;
-				isGlibTimer = false;
-			};
+	function handleBarPointerEnter(monitorKey: string): void {
+		cancelBarLeave(monitorKey);
+		if (cfg.visibility !== 'always' && !revealedByMonitor[monitorKey]) {
+			revealedByMonitor = { ...revealedByMonitor, [monitorKey]: true };
+		}
+	}
 
-			if (Gtk?.EventControllerMotion) {
-				const motion = new Gtk.EventControllerMotion();
-				scope.connect(motion, 'enter', () => {
-					cancelLeave();
-					if (cfg.visibility !== 'always' && !revealedByMonitor[monitorKey]) {
-						revealedByMonitor = { ...revealedByMonitor, [monitorKey]: true };
-					}
-				});
-				scope.connect(motion, 'leave', () => {
-					if (cfg.visibility === 'always') return;
-					cancelLeave();
-					const delay = Math.max(0, cfg.leaveDelayMs);
-					const hideNow = () => {
-						if (
-							barPopouts.hasAnyOpen(monitorKey) ||
-							overflowOpenByMonitor[monitorKey] ||
-							barState.editMode ||
-							focusedByMonitor[monitorKey]
-						) {
-							return;
-						}
-						revealedByMonitor = { ...revealedByMonitor, [monitorKey]: false };
-					};
-					if (delay === 0) {
-						hideNow();
-					} else if (GLib?.timeout_add) {
-						isGlibTimer = true;
-						leaveTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT ?? 0, delay, () => {
-							leaveTimer = null;
-							isGlibTimer = false;
-							hideNow();
-							return GLib.SOURCE_REMOVE ?? false;
-						});
-					} else {
-						isGlibTimer = false;
-						leaveTimer = setTimeout(() => {
-							leaveTimer = null;
-							hideNow();
-						}, delay);
-					}
-				});
-				widget.add_controller(motion);
-				scope.add(() => widget.remove_controller?.(motion));
+	function handleBarPointerLeave(monitorKey: string): void {
+		if (cfg.visibility === 'always') return;
+		cancelBarLeave(monitorKey);
+		const hideNow = () => {
+			if (
+				barPopouts.hasAnyOpen(monitorKey) ||
+				overflowOpenByMonitor[monitorKey] ||
+				barState.editMode ||
+				focusedByMonitor[monitorKey]
+			) {
+				return;
 			}
+			revealedByMonitor = { ...revealedByMonitor, [monitorKey]: false };
+		};
+		const delay = Math.max(0, cfg.leaveDelayMs);
+		if (delay === 0) {
+			hideNow();
+			return;
+		}
+		barLeaveTimers.set(
+			monitorKey,
+			setTimeout(() => {
+				barLeaveTimers.delete(monitorKey);
+				hideNow();
+			}, delay)
+		);
+	}
 
-			if (Gtk?.EventControllerFocus) {
-				const focusCtrl = new Gtk.EventControllerFocus();
-				scope.connect(focusCtrl, 'enter', () => {
-					cancelLeave();
-					focusedByMonitor = { ...focusedByMonitor, [monitorKey]: true };
-				});
-				scope.connect(focusCtrl, 'leave', () => {
-					focusedByMonitor = { ...focusedByMonitor, [monitorKey]: false };
-				});
-				widget.add_controller(focusCtrl);
-				scope.add(() => widget.remove_controller?.(focusCtrl));
-			}
+	function handleBarFocusEnter(monitorKey: string): void {
+		cancelBarLeave(monitorKey);
+		focusedByMonitor = { ...focusedByMonitor, [monitorKey]: true };
+	}
 
-			scope.add(cancelLeave);
-			return () => scope.dispose();
-		});
-		presenceAttachCache.set(monitorKey, fn);
-		return fn;
+	function handleBarFocusLeave(monitorKey: string): void {
+		focusedByMonitor = { ...focusedByMonitor, [monitorKey]: false };
 	}
 
 	// Touch swipe-down gesture from the top bar (start->notifications, center->dash, end->control-center; RTL-mirrored)
+	const swipeStartXByMonitor = new Map<string, number>();
+
+	function handleBarTouchPointerDown(
+		monitorKey: string,
+		e: { pointerType?: string; offsetX?: number }
+	): void {
+		if (e.pointerType === 'touch') {
+			swipeStartXByMonitor.set(monitorKey, Number(e.offsetX ?? 0));
+		}
+	}
+
 	function attachBarSwipeDown(monitorKey: string) {
 		const existing = swipeDownAttachCache.get(monitorKey);
 		if (existing) return existing;
-		const fn = setup((widget: any) => {
-			const Gtk = getGI('Gtk', '4.0');
-			if (!Gtk?.GestureDrag || !widget?.add_controller) return;
-			const scope = new SignalScope();
-			const drag = new Gtk.GestureDrag();
-			drag.set_touch_only?.(true);
-			let startX = 0;
-
-			scope.connect(drag, 'drag-begin', (_g: any, sx: number) => {
-				startX = sx;
-			});
-			scope.connect(drag, 'drag-end', (_g: any, dx: number, dy: number) => {
-				const trigger =
-					cfg.position === 'bottom'
-						? dy <= -28 && Math.abs(dy) > Math.abs(dx) * 1.2
-						: dy >= 28 && dy > Math.abs(dx) * 1.2;
-				if (!trigger) return;
-				const width = Math.max(1, widget.get_width?.() ?? 1280);
+		const fn = swipe({
+			touchOnly: true,
+			minVelocity: 80,
+			onSwipe: (ev) => {
+				const wanted = cfg.position === 'bottom' ? 'up' : 'down';
+				if (ev.direction !== wanted) return;
+				const widget = surfaceWidgets.get(monitorKey);
+				const width = Math.max(1, widget?.get_width?.() ?? 1280);
+				const startX = swipeStartXByMonitor.get(monitorKey) ?? width * 0.5;
 				const rawRatio = startX / width;
-				const isRtl =
-					Gtk.TextDirection?.RTL !== undefined &&
-					widget.get_direction?.() === Gtk.TextDirection.RTL;
+				// Gtk.TextDirection.RTL = 2
+				const isRtl = widget?.get_direction?.() === 2;
 				const ratio = isRtl ? 1 - rawRatio : rawRatio;
 				if (ratio < 0.32) {
 					barPopouts.open('notifications', undefined, { monitorKey });
@@ -942,11 +840,7 @@
 				} else {
 					barPopouts.open('dash', undefined, { monitorKey });
 				}
-			});
-
-			widget.add_controller(drag);
-			scope.add(() => widget.remove_controller?.(drag));
-			return () => scope.dispose();
+			}
 		});
 		swipeDownAttachCache.set(monitorKey, fn);
 		return fn;
@@ -1015,27 +909,18 @@
 		};
 	});
 
-	// Memoized fallback bubble-phase click for non-button pills that declare `surfaces.panel`
-	function attachFallbackPanelClick(monitorKey: string, id: string) {
-		const key = `${monitorKey}\0${id}`;
-		const existing = fallbackClickCache.get(key);
-		if (existing) return existing;
-		const fn = setup((widget: any) => {
-			const Gtk = getGI('Gtk', '4.0');
-			if (!Gtk?.GestureClick || !widget?.add_controller) return;
-			const scope = new SignalScope();
-			const click = new Gtk.GestureClick({ button: 1 });
-			scope.connect(click, 'released', () => {
-				const handle = resolveHandle(id);
-				if (!handle?.surfaces?.panel || barState.editMode || loadedPills[id]) return;
-				barPopouts.toggle(id, undefined, { monitorKey, anchorWidget: widget });
-			});
-			widget.add_controller(click);
-			scope.add(() => widget.remove_controller?.(click));
-			return () => scope.dispose();
-		});
-		fallbackClickCache.set(key, fn);
-		return fn;
+	// Fallback bubble-phase click for non-button pills that declare `surfaces.panel`
+	function handleFallbackPanelPointerUp(
+		monitorKey: string,
+		id: string,
+		e: { button?: number; widget?: any }
+	): void {
+		// GTK button 1 -> W3C button 0
+		if (e.button !== 0) return;
+		const handle = resolveHandle(id);
+		if (!(handle?.surfaces?.detail ?? handle?.surfaces?.panel) || barState.editMode || loadedPills[id]) return;
+		const anchorWidget = pillAnchors.get(monitorKey)?.get(id) ?? e.widget;
+		barPopouts.toggle(id, undefined, { monitorKey, anchorWidget });
 	}
 
 	function splitForNotch(centerIds: readonly string[]): { left: string[]; right: string[] } {
@@ -1136,7 +1021,7 @@
 	{@const meta = handle?.def.meta}
 	{@const label = meta?.label ?? id}
 	{@const icon = meta?.icon ?? 'widgets'}
-	{@const hasPanel = Boolean(handle?.surfaces?.panel)}
+	{@const hasPanel = Boolean(handle?.surfaces?.detail ?? handle?.surfaces?.panel)}
 	{@const PillComp = loadedPills[id] ?? null}
 	{@const isActive = barPopouts.activeByMonitor[entry.key]?.popoutId === id}
 	{@const menuKey = `${entry.key}:${id}`}
@@ -1154,7 +1039,7 @@
 			focusable
 			aria-label={`${label} (drag to reorder, Alt+Arrow keys to move, right-click for options)`}
 			tooltip="Drag to reorder · Alt+Arrows to move · Right-click for options"
-			{@attach attachEditSlotKeys(entry.key, id)}
+			onkeydown={(e) => handleEditSlotKeyDown(entry.key, id, e)}
 			{@attach attachEditSlotMenu(menuKey)}
 		>
 			<ContextMenu
@@ -1165,7 +1050,11 @@
 			<MatIcon name="drag_indicator" size={14} class="bar-edit-grip" />
 
 			<box can-target={false} valign="center" halign="center">
-				<ShellBoundary name={label} variant="pill">
+				<ShellBoundary
+					name={label}
+					variant="pill"
+					onerror={(err) => handle?.ctx?.reportFault?.(err, 'render')}
+				>
 					{#if PillComp}
 						<PillComp
 							ctx={activeCtx}
@@ -1206,15 +1095,31 @@
 			class:active={isActive}
 			valign="center"
 			halign="center"
+			onpointerup={(e) => handleFallbackPanelPointerUp(entry.key, id, e)}
 			{@attach registerAnchor(entry.key, id)}
-			{@attach attachFallbackPanelClick(entry.key, id)}
 		>
-			<ShellBoundary name={label} variant="pill">
+			<ShellBoundary
+				name={label}
+				variant="pill"
+				onerror={(err) => handle?.ctx?.reportFault?.(err, 'render')}
+			>
 				{#if PillComp}
 					<PillComp
 						ctx={activeCtx}
 						config={handle.config ?? {}}
 						moduleId={id}
+						host={{
+							hostId: 'bar',
+							orientation: isVertical ? 'vertical' : 'horizontal',
+							density: isVertical || entry.orientation === 'portrait' ? 'compact' : 'normal',
+							editing: barState.editMode,
+							openDetail: (target?: string) => {
+								const t = target || id;
+								const anchor = getAnchorFor(entry.key, t) ?? getAnchorFor(entry.key, id);
+								barPopouts.open(t, undefined, { monitorKey: entry.key, anchorWidget: anchor });
+							},
+							close: () => barPopouts.close()
+						}}
 						output={monitorEntries.length > 1 ? entry.connector : null}
 						monitorConnector={entry.connector}
 						monitorKey={entry.key}
@@ -1365,6 +1270,7 @@
 	{#if barPopouts.barVisible && cfg.visibility !== 'always' && !revealed}
 		<window
 			class="bar-edge-hotspot no-blur"
+			class:tablet-mode={isTabletMode}
 			namespace="shell-bar-hotspot"
 			layer="overlay"
 			anchor={anchorStr}
@@ -1379,7 +1285,9 @@
 				vexpand={isVertical}
 				height-request={isVertical ? undefined : isTabletMode ? 12 : 4}
 				width-request={isVertical ? (isTabletMode ? 12 : 4) : undefined}
-				{@attach attachEdgeHotspot(entry.key)}
+				onpointerenter={() => handleHotspotPointerEnter(entry.key)}
+				onpointerleave={() => cancelHotspotDwell(entry.key)}
+				{@attach attachEdgeHotspotSwipe(entry.key)}
 			/>
 		</window>
 	{/if}
@@ -1388,6 +1296,7 @@
 		<window
 			class="shell-bar-window bar-pos-{cfg.position}"
 			class:tablet-mode={isTabletMode}
+			class:light-wallpaper={barState.isLightWallpaperFor(entry.edidKey, entry.connector)}
 			class:vertical={isVertical}
 			class:defloated
 			class:blur-r-bar={!defloated}
@@ -1415,8 +1324,13 @@
 			>
 			<centerbox
 				{@attach registerSurface(entry.key)}
-				{@attach attachBarPresence(entry.key)}
-				{@attach attachHoverScrub(entry.key)}
+				onpointerenter={() => handleBarPointerEnter(entry.key)}
+				onpointerleave={() => handleBarPointerLeave(entry.key)}
+				onfocus={() => handleBarFocusEnter(entry.key)}
+				onblur={() => handleBarFocusLeave(entry.key)}
+				onpointermovecapture={(e) => handleSurfacePointerMoveCapture(entry.key, e.offsetX, e.offsetY)}
+				onpointerleavecapture={() => cancelHoverScrub(entry.key)}
+				onpointerdown={(e) => handleBarTouchPointerDown(entry.key, e)}
 				{@attach attachBarSwipeDown(entry.key)}
 				{@attach attachBarRoving(entry.key, isVertical)}
 				class="shell-bar-surface blur-target bar-pos-{cfg.position}"
@@ -1441,8 +1355,8 @@
 					class="bar-zone bar-zone-start"
 					orientation={isVertical ? 'vertical' : 'horizontal'}
 					spacing={cfg.spacing}
-					valign="center"
-					halign="center"
+					valign={isVertical ? 'start' : 'center'}
+					halign={isVertical ? 'center' : 'start'}
 				>
 					{@render renderSortableSection(partition.visibleStart, 'start', entry)}
 				</box>
@@ -1507,12 +1421,16 @@
 										label="Restore hidden pills"
 										items={barState.layout.hidden.map((hid) => {
 											const hMeta = resolveHandle(hid)?.def.meta;
+											const defSec = hMeta?.defaultSection;
+											const targetSec: BarSection =
+												defSec === 'start' || defSec === 'center' || defSec === 'end'
+													? defSec
+													: 'end';
 											return {
 												id: `show-${hid}`,
 												label: `Show ${hMeta?.label ?? hid}`,
 												icon: hMeta?.icon ?? 'widgets',
-												action: () =>
-													barState.showWidget(hid, hMeta?.defaultSection ?? 'end')
+												action: () => barState.showWidget(hid, targetSec)
 											};
 										})}
 										onbind={(api) => hiddenMenus.set(entry.key, api)}
@@ -1560,8 +1478,8 @@
 					class="bar-zone bar-zone-end"
 					orientation={isVertical ? 'vertical' : 'horizontal'}
 					spacing={cfg.spacing}
-					valign="center"
-					halign="center"
+					valign={isVertical ? 'end' : 'center'}
+					halign={isVertical ? 'center' : 'end'}
 				>
 					{#if partition.overflowIds.length > 0}
 						<menubutton
@@ -1577,7 +1495,8 @@
 
 							<popover
 								{@attach attachOverflowPopoverAnim}
-								class="shell-popover bar-overflow-popover"
+								{@attach attachOverflowPopover(entry.key)}
+								class="shell-popover bar-overflow-popover blur-r-popover"
 								position={cfg.position === 'bottom' ? 'top' : 'bottom'}
 								has-arrow={false}
 								onmap={() => {
@@ -1595,12 +1514,17 @@
 											{@const oMeta = oHandle?.def.meta}
 											{@const oLabel = oMeta?.label ?? oid}
 											{@const oIcon = oMeta?.icon ?? 'widgets'}
-											{@const oHasPanel = Boolean(oHandle?.surfaces?.panel)}
+											{@const oHasPanel = Boolean(oHandle?.surfaces?.detail ?? oHandle?.surfaces?.panel)}
 											<button
 												class="shell-list-btn"
 												focusable
 												aria-label={oLabel}
 												onclick={() => {
+													try {
+														overflowPopovers.get(entry.key)?.popdown?.();
+													} catch {
+														// ignore
+													}
 													overflowOpenByMonitor = {
 														...overflowOpenByMonitor,
 														[entry.key]: false
@@ -1631,7 +1555,7 @@
 			</revealer>
 		</window>
 
-		<!-- Single Shared Layer-Shell Popout Host for this Monitor (zero Gtk.Popover / xdg_popup!) -->
+		<!-- Single Shared Native Popover Host for this Monitor -->
 		<SharedPopoverHost
 			ctx={activeCtx}
 			monitor={entry.monitor}
@@ -1651,6 +1575,7 @@
 {#if barState.editMode && barState.lastEditToast}
 	<window
 		class="bar-toast-window"
+		class:tablet-mode={isTabletMode}
 		namespace="shell-bar-toast"
 		layer="overlay"
 		anchor="bottom"

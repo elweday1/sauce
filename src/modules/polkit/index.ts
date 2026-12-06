@@ -8,12 +8,6 @@ import type { ModuleBehavior, ModuleContext } from '#host';
 import { polkitAgent } from './polkit-agent.svelte.ts';
 
 export const polkitModule: ModuleBehavior = {
-	surfaces: {
-		overlay: () => import('./PolkitOverlay.svelte')
-	},
-
-	style: () => import('./style.css').then((m) => m.default),
-
 	start(ctx: ModuleContext) {
 		return polkitAgent.start(ctx);
 	},

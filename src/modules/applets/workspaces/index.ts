@@ -1,7 +1,7 @@
 /**
  * Uniform Workspaces & Window Dock Applet Module (`src/modules/applets/workspaces/index.ts`).
  *
- * - Strictly consumes ONLY `#modules/niri/types` (`'compositor'`), `#ui`, `#gtk`, and `#host/types`.
+ * - Strictly consumes ONLY local `./deps.types.ts` (`'compositor'`), `#ui`, `#gtk`, and `#host`.
  * - ZERO import-time side effects.
  * - Works identically in `bar`, `dash`, `control-center`, or standalone.
  */
@@ -13,7 +13,7 @@ import type {
 	WorkspaceId,
 	WorkspaceInfo
 } from './deps.types.ts';
-import { getGI } from '#gtk';
+import { apps } from '#sys/desktop';
 import type { ModuleBehavior, ModuleContext } from '#host';
 import { truncate, type ContextMenuItem } from '#ui';
 
@@ -90,8 +90,14 @@ export interface SmartWorkspaceSelection {
 	hiddenCount: number;
 }
 
+const MAX_APP_INFO_CACHE = 256;
+
 let activeCtx: ModuleContext<WorkspacesConfig> | null = null;
 const appInfoCache = new Map<string, AppDisplayInfo>();
+
+function fireAndForget(promise: Promise<unknown> | undefined): void {
+	void promise?.catch(() => {});
+}
 
 export function getWorkspacesContext(): ModuleContext<WorkspacesConfig> | null {
 	return activeCtx;
@@ -111,7 +117,7 @@ function prettifyAppId(appId: string): string {
 		.replace(/\b\w/g, (ch) => ch.toUpperCase());
 }
 
-/** Lazily resolves display name and theme/file icon for a Wayland `appId` via `Gio.DesktopAppInfo`. */
+/** Lazily resolves display name and theme/file icon for a Wayland `appId` via `#sys/desktop`. */
 export function resolveAppDisplay(appId: string | null | undefined): AppDisplayInfo {
 	const key = normalizeAppKey(appId);
 	const cached = appInfoCache.get(key);
@@ -123,53 +129,29 @@ export function resolveAppDisplay(appId: string | null | undefined): AppDisplayI
 
 	if (raw) {
 		try {
-			const GioUnix = getGI('GioUnix', '2.0');
-			const DesktopAppInfo = GioUnix?.DesktopAppInfo ?? getGI('Gio', '2.0')?.DesktopAppInfo;
-			if (DesktopAppInfo) {
-				const candidates = [
-					raw.endsWith('.desktop') ? raw : `${raw}.desktop`,
-					`${raw.toLowerCase()}.desktop`
-				];
-				let desktopInfo: any = null;
-				for (const cand of candidates) {
-					try {
-						desktopInfo = DesktopAppInfo.new(cand);
-						if (desktopInfo) break;
-					} catch {
-						// try next candidate
-					}
+			const candidates = [
+				raw.endsWith('.desktop') ? raw : `${raw}.desktop`,
+				`${raw.toLowerCase()}.desktop`
+			];
+			let desktopInfo = null;
+			for (const cand of candidates) {
+				desktopInfo = apps.find(cand);
+				if (desktopInfo) break;
+			}
+			if (!desktopInfo) {
+				desktopInfo = apps.search?.(raw)?.[0] ?? null;
+			}
+			if (desktopInfo) {
+				if (desktopInfo.name.trim()) {
+					displayName = desktopInfo.name.trim();
 				}
-				if (!desktopInfo && typeof DesktopAppInfo.search === 'function') {
-					const matches = DesktopAppInfo.search(raw);
-					const firstId = matches?.[0]?.[0];
-					if (firstId) {
-						try {
-							desktopInfo = DesktopAppInfo.new(firstId);
-						} catch {
-							// ignore
-						}
-					}
-				}
-				if (desktopInfo) {
-					const name = desktopInfo.get_display_name?.() ?? desktopInfo.get_name?.();
-					if (typeof name === 'string' && name.trim()) {
-						displayName = name.trim();
-					}
-					const gicon = desktopInfo.get_icon?.();
-					if (gicon) {
-						if (typeof gicon.get_names === 'function') {
-							const names = gicon.get_names();
-							if (Array.isArray(names) && names.length > 0 && names[0]) {
-								iconName = String(names[0]);
-							}
-						} else if (typeof gicon.get_file === 'function') {
-							const path = gicon.get_file()?.get_path?.();
-							if (path) iconName = String(path);
-						} else if (typeof gicon.to_string === 'function') {
-							const s = String(gicon.to_string());
-							if (s && !s.startsWith('. ')) iconName = s;
-						}
-					}
+				const candidateIcon =
+					desktopInfo.iconNames?.[0] ??
+					desktopInfo.iconPath ??
+					desktopInfo.icon ??
+					null;
+				if (candidateIcon && !candidateIcon.startsWith('. ')) {
+					iconName = candidateIcon;
 				}
 			}
 		} catch {
@@ -178,6 +160,10 @@ export function resolveAppDisplay(appId: string | null | undefined): AppDisplayI
 	}
 
 	const info: AppDisplayInfo = { displayName, iconName };
+	if (appInfoCache.size >= MAX_APP_INFO_CACHE) {
+		const oldestKey = appInfoCache.keys().next().value;
+		if (oldestKey !== undefined) appInfoCache.delete(oldestKey);
+	}
 	appInfoCache.set(key, info);
 	return info;
 }
@@ -197,7 +183,8 @@ export function filterWorkspacesForOutput(
 export function groupWorkspaceWindows(windows: readonly WindowInfo[]): AppWindowGroup[] {
 	const groups = new Map<string, AppWindowGroup>();
 	for (const win of windows) {
-		const key = normalizeAppKey(win.appId);
+		const hasAppId = (win.appId ?? '').trim().length > 0;
+		const key = hasAppId ? normalizeAppKey(win.appId) : `__win_${String(win.id)}`;
 		const existing = groups.get(key);
 		if (!existing) {
 			groups.set(key, {
@@ -247,6 +234,7 @@ export function selectSmartWorkspaces(
 	maxVisible = 3,
 	showEmpty = true
 ): SmartWorkspaceSelection {
+	const limit = Number.isFinite(maxVisible) ? Math.max(1, Math.floor(maxVisible)) : 3;
 	const sorted = [...workspaces].sort((a, b) => a.idx - b.idx);
 	const occupiedIds = new Set<WorkspaceId>();
 	const urgentIds = new Set<WorkspaceId>();
@@ -260,10 +248,18 @@ export function selectSmartWorkspaces(
 
 	const eligible = showEmpty
 		? sorted
-		: sorted.filter((ws) => ws.focused || ws.active || ws.urgent || urgentIds.has(ws.id) || occupiedIds.has(ws.id));
+		: sorted.filter(
+				(ws) =>
+					ws.focused ||
+					ws.active ||
+					ws.urgent ||
+					ws.windowCount > 0 ||
+					urgentIds.has(ws.id) ||
+					occupiedIds.has(ws.id)
+			);
 	const pool = eligible.length > 0 ? eligible : sorted;
 
-	if (pool.length <= maxVisible) {
+	if (pool.length <= limit) {
 		return { visible: pool, hiddenCount: Math.max(0, sorted.length - pool.length) };
 	}
 
@@ -278,22 +274,24 @@ export function selectSmartWorkspaces(
 
 	// Always include urgent workspaces first
 	for (const ws of pool) {
-		if (chosen.size >= maxVisible) break;
+		if (chosen.size >= limit) break;
 		if (ws.urgent || urgentIds.has(ws.id)) chosen.add(ws.id);
 	}
 
 	// Next prefer occupied workspaces nearest to active
 	const byDist = [...pool].sort(
-		(a, b) => Math.abs(a.idx - (activeWs?.idx ?? 1)) - Math.abs(b.idx - (activeWs?.idx ?? 1))
+		(a, b) =>
+			Math.abs(a.idx - (activeWs?.idx ?? 1)) - Math.abs(b.idx - (activeWs?.idx ?? 1)) ||
+			a.idx - b.idx
 	);
 	for (const ws of byDist) {
-		if (chosen.size >= maxVisible) break;
+		if (chosen.size >= limit) break;
 		if (occupiedIds.has(ws.id) || ws.windowCount > 0) chosen.add(ws.id);
 	}
 
 	// Fill remaining slots with closest workspaces
 	for (const ws of byDist) {
-		if (chosen.size >= maxVisible) break;
+		if (chosen.size >= limit) break;
 		chosen.add(ws.id);
 	}
 
@@ -314,7 +312,7 @@ export function focusAdjacentWorkspace(
 	const nextIdx = Math.max(0, Math.min(sorted.length - 1, base + delta));
 	const target = sorted[nextIdx];
 	if (target && nextIdx !== base) {
-		void compositor.focusWorkspace(target.id);
+		fireAndForget(compositor.focusWorkspace(target.id));
 	}
 }
 
@@ -332,21 +330,21 @@ export function buildWindowMenuItems(
 			label: 'Focus Window',
 			icon: 'center_focus_strong',
 			checked: win.focused,
-			action: () => void compositor.focusWindow(win.id)
+			action: () => fireAndForget(compositor.focusWindow(win.id))
 		},
 		{
 			id: 'float',
 			label: win.floating ? 'Tile Window' : 'Float Window',
 			icon: 'picture_in_picture_alt',
 			checked: win.floating,
-			action: () => void compositor.toggleWindowFloating(win.id)
+			action: () => fireAndForget(compositor.toggleWindowFloating(win.id))
 		},
 		{
 			id: 'fullscreen',
 			label: win.fullscreen ? 'Exit Fullscreen' : 'Fullscreen',
 			icon: win.fullscreen ? 'fullscreen_exit' : 'fullscreen',
 			checked: win.fullscreen,
-			action: () => void compositor.toggleWindowFullscreen(win.id)
+			action: () => fireAndForget(compositor.toggleWindowFullscreen(win.id))
 		}
 	];
 
@@ -361,18 +359,18 @@ export function buildWindowMenuItems(
 				icon: 'drive_file_move',
 				checked: isHere,
 				disabled: isHere,
-				action: () => void compositor.moveWindowToWorkspace(win.id, ws.id)
+				action: () => fireAndForget(compositor.moveWindowToWorkspace(win.id, ws.id))
 			});
 		}
 	}
 
-	if (compositor.screencast) {
+	if (typeof compositor.screencast?.setDynamicCastWindow === 'function') {
 		items.push({ id: 'sep-cast', label: '', separator: true });
 		items.push({
 			id: 'cast-win',
 			label: 'Cast This Window',
 			icon: 'cast',
-			action: () => void compositor.screencast?.setDynamicCastWindow(win.id)
+			action: () => fireAndForget(compositor.screencast?.setDynamicCastWindow?.(win.id))
 		});
 	}
 
@@ -382,7 +380,7 @@ export function buildWindowMenuItems(
 		label: 'Close Window',
 		icon: 'close',
 		danger: true,
-		action: () => void compositor.closeWindow(win.id)
+		action: () => fireAndForget(compositor.closeWindow(win.id))
 	});
 
 	return items;
@@ -406,7 +404,7 @@ export function buildGroupMenuItems(
 			label: truncate(w.title || info.displayName, 26),
 			icon: w.focused ? 'radio_button_checked' : 'web_asset',
 			checked: w.focused,
-			action: () => void compositor.focusWindow(w.id)
+			action: () => fireAndForget(compositor.focusWindow(w.id))
 		});
 	}
 
@@ -421,7 +419,7 @@ export function buildGroupMenuItems(
 				icon: 'drive_file_move',
 				action: () => {
 					for (const w of group.windows) {
-						void compositor.moveWindowToWorkspace(w.id, target.id);
+						fireAndForget(compositor.moveWindowToWorkspace(w.id, target.id));
 					}
 				}
 			});
@@ -436,7 +434,7 @@ export function buildGroupMenuItems(
 		danger: true,
 		action: () => {
 			for (const w of group.windows) {
-				void compositor.closeWindow(w.id);
+				fireAndForget(compositor.closeWindow(w.id));
 			}
 		}
 	});
@@ -461,17 +459,17 @@ export function buildWorkspaceMenuItems(
 			label: 'Switch to Workspace',
 			icon: 'workspaces',
 			checked: ws.focused || ws.active,
-			action: () => void compositor.focusWorkspace(ws.id)
+			action: () => fireAndForget(compositor.focusWorkspace(ws.id))
 		}
 	];
 
-	if (compositor.overview) {
+	if (typeof compositor.overview?.toggle === 'function') {
 		items.push({
 			id: 'overview',
 			label: compositor.overview.isOpen ? 'Close Overview' : 'Toggle Overview',
 			icon: 'view_carousel',
 			checked: compositor.overview.isOpen,
-			action: () => void compositor.overview?.toggle()
+			action: () => fireAndForget(compositor.overview?.toggle())
 		});
 	}
 
@@ -484,7 +482,7 @@ export function buildWorkspaceMenuItems(
 			danger: true,
 			action: () => {
 				for (const w of wsWindows) {
-					void compositor.closeWindow(w.id);
+					fireAndForget(compositor.closeWindow(w.id));
 				}
 			}
 		});
@@ -503,13 +501,13 @@ export function buildDockMenuItems(
 		{ id: 'hdr-dock', label: 'Workspaces', section: true }
 	];
 
-	if (compositor.overview) {
+	if (typeof compositor.overview?.toggle === 'function') {
 		items.push({
 			id: 'dock-overview',
 			label: compositor.overview.isOpen ? 'Close Overview' : 'Toggle Overview',
 			icon: 'view_carousel',
 			checked: compositor.overview.isOpen,
-			action: () => void compositor.overview?.toggle()
+			action: () => fireAndForget(compositor.overview?.toggle())
 		});
 	}
 
@@ -531,7 +529,7 @@ export function buildDockMenuItems(
 				label: ws.name ? `Workspace ${ws.idx} · ${ws.name}` : `Workspace ${ws.idx}`,
 				icon: ws.focused || ws.active ? 'radio_button_checked' : 'workspaces',
 				checked: ws.focused || ws.active,
-				action: () => void compositor.focusWorkspace(ws.id)
+				action: () => fireAndForget(compositor.focusWorkspace(ws.id))
 			});
 		}
 	}

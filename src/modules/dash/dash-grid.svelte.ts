@@ -1,7 +1,7 @@
 /**
  * 2D Customizable Dashboard Grid Store (`src/modules/dash/dash-grid.svelte.ts`).
  *
- * - 8-column × multi-row 2D grid backed by `placeGridItems` from `#gtk` (`svelte-gjs/dnd`).
+ * - 8-column × multi-row 2D grid backed by `placeGridItems` from `#ui/gestures`.
  * - Persists widget order, column spans, and row spans to `$XDG_STATE_HOME/shell/dash_layout.json`
  *   via `createShellStore('dash_layout.json', ...)` with full Undo stack and Reset support.
  * - ZERO import-time side effects: storage is initialized lazily on first use / `configure()`.
@@ -9,7 +9,9 @@
  *   strictly through the `'calendar'` provider.
  */
 
-import { placeGridItems, type JsonStore, type PlacedGridItem } from '#gtk';
+import type { JsonStore } from '#sys/storage';
+import { placeGridItems, type PlacedGridItem } from '#ui/gestures';
+import type { ModuleContext } from '#host';
 import { createShellStore } from '#host/state-store';
 
 export const DASH_GRID_COLS = 8;
@@ -26,7 +28,8 @@ export type DashWidgetId =
 	| 'timer'
 	| 'stopwatch'
 	| 'media'
-	| 'battery';
+	| 'battery'
+	| (string & {});
 
 export interface DashWidgetDef {
 	readonly id: DashWidgetId;
@@ -73,7 +76,7 @@ export const DASH_WIDGET_CATALOG: readonly DashWidgetDef[] = Object.freeze([
 		icon: 'auto_awesome',
 		defaultSpan: 8,
 		defaultRowSpan: 1,
-		allowedSpans: [4, 6, 8],
+		allowedSpans: [3, 4, 5, 6, 7, 8],
 		allowedRowSpans: [1, 2, 3]
 	},
 	{
@@ -83,7 +86,7 @@ export const DASH_WIDGET_CATALOG: readonly DashWidgetDef[] = Object.freeze([
 		icon: 'calendar_month',
 		defaultSpan: 8,
 		defaultRowSpan: 5,
-		allowedSpans: [6, 8],
+		allowedSpans: [5, 6, 7, 8],
 		allowedRowSpans: [3, 4, 5, 6]
 	},
 	{
@@ -93,7 +96,7 @@ export const DASH_WIDGET_CATALOG: readonly DashWidgetDef[] = Object.freeze([
 		icon: 'timer',
 		defaultSpan: 4,
 		defaultRowSpan: 2,
-		allowedSpans: [4, 6, 8],
+		allowedSpans: [3, 4, 5, 6, 7, 8],
 		allowedRowSpans: [2, 3]
 	},
 	{
@@ -103,7 +106,7 @@ export const DASH_WIDGET_CATALOG: readonly DashWidgetDef[] = Object.freeze([
 		icon: 'av_timer',
 		defaultSpan: 4,
 		defaultRowSpan: 2,
-		allowedSpans: [4, 6, 8],
+		allowedSpans: [3, 4, 5, 6, 7, 8],
 		allowedRowSpans: [2, 3]
 	},
 	{
@@ -113,7 +116,7 @@ export const DASH_WIDGET_CATALOG: readonly DashWidgetDef[] = Object.freeze([
 		icon: 'music_note',
 		defaultSpan: 8,
 		defaultRowSpan: 1,
-		allowedSpans: [4, 8],
+		allowedSpans: [3, 4, 5, 6, 7, 8],
 		allowedRowSpans: [1, 2]
 	},
 	{
@@ -123,7 +126,7 @@ export const DASH_WIDGET_CATALOG: readonly DashWidgetDef[] = Object.freeze([
 		icon: 'battery_full',
 		defaultSpan: 4,
 		defaultRowSpan: 1,
-		allowedSpans: [2, 4],
+		allowedSpans: [2, 3, 4, 5, 6, 7, 8],
 		allowedRowSpans: [1]
 	}
 ]);
@@ -212,15 +215,58 @@ export class DashGridStore {
 	#toastSeq = 0;
 	#store: JsonStore<PersistedDashLayout> | null = null;
 	#initialized = false;
+	ctx = $state.raw<ModuleContext | null>(null);
+
+	bindContext(ctx: ModuleContext | null): void {
+		this.ctx = ctx;
+	}
 
 	/** Packed 2D 8-column grid coordinates for all active dashboard widgets. */
 	placed = $derived<PlacedGridItem<DashWidgetId>[]>(placeGridItems(this.items, DASH_GRID_COLS));
 
-	/** Catalog widgets not currently placed on the dashboard. */
+	/** Catalog widgets + dynamically discovered active module `card`/`tile` surfaces not yet placed. */
 	availableToAdd = $derived.by<DashWidgetDef[]>(() => {
 		const present = new Set<string>(this.items.map((w) => w.id));
-		return DASH_WIDGET_CATALOG.filter((def) => !present.has(def.id));
+		const out: DashWidgetDef[] = DASH_WIDGET_CATALOG.filter((def) => !present.has(def.id));
+		const known = new Set<string>(DASH_WIDGET_CATALOG.map((d) => d.id));
+		const c = this.ctx;
+		if (c) {
+			for (const mod of c.getActiveModules()) {
+				if (present.has(mod.id) || known.has(mod.id)) continue;
+				if (!(mod.surfaces?.card || mod.surfaces?.tile)) continue;
+				known.add(mod.id);
+				const defaultSpan = snapAllowedNumber(Number(mod.def.meta?.defaultSpan), [2, 4, 8], 4);
+				out.push({
+					id: mod.id,
+					label: mod.def.meta?.label || mod.id,
+					description: mod.def.meta?.description || `Portable ${mod.id} card`,
+					icon: mod.def.meta?.icon || 'widgets',
+					defaultSpan,
+					defaultRowSpan: 1,
+					allowedSpans: [2, 4, 8],
+					allowedRowSpans: [1, 2]
+				});
+			}
+		}
+		return out;
 	});
+
+	getWidgetDef(id: string): DashWidgetDef | undefined {
+		const staticDef = WIDGET_MAP.get(id);
+		if (staticDef) return staticDef;
+		const mod = this.ctx?.getActiveModules().find((m) => m.id === id);
+		if (!mod) return undefined;
+		return {
+			id: mod.id,
+			label: mod.def.meta?.label || mod.id,
+			description: mod.def.meta?.description || `Portable ${mod.id} card`,
+			icon: mod.def.meta?.icon || 'widgets',
+			defaultSpan: snapAllowedNumber(Number(mod.def.meta?.defaultSpan), [2, 4, 8], 4),
+			defaultRowSpan: 1,
+			allowedSpans: [2, 4, 8],
+			allowedRowSpans: [1, 2]
+		};
+	}
 
 	activeSubpage = $derived<string | null>(
 		this.subpageStack.length > 0 ? this.subpageStack[this.subpageStack.length - 1] : null
@@ -253,21 +299,18 @@ export class DashGridStore {
 		this.selectedId = null;
 		this.subpageStack = [];
 		this.lastToast = null;
+		this.ctx = null;
 		this.#store?.destroy();
 		this.#store = null;
 		this.#initialized = false;
 	}
 
-	getWidgetDef(id: string): DashWidgetDef | undefined {
-		return WIDGET_MAP.get(id);
-	}
-
 	getAllowedSpans(id: string): readonly number[] {
-		return WIDGET_MAP.get(id)?.allowedSpans ?? [4, 8];
+		return this.getWidgetDef(id)?.allowedSpans ?? [2, 3, 4, 5, 6, 7, 8];
 	}
 
 	getAllowedRowSpans(id: string): readonly number[] {
-		return WIDGET_MAP.get(id)?.allowedRowSpans ?? [1, 2];
+		return this.getWidgetDef(id)?.allowedRowSpans ?? [1, 2];
 	}
 
 	#persist(): void {
@@ -342,7 +385,7 @@ export class DashGridStore {
 
 	setSize(id: DashWidgetId, span: number, rowSpan?: number): boolean {
 		const cur = this.items.find((i) => i.id === id);
-		const def = WIDGET_MAP.get(id);
+		const def = this.getWidgetDef(id);
 		if (!cur || !def) return false;
 
 		const nextSpan = snapAllowedNumber(span, def.allowedSpans, cur.span);
@@ -362,7 +405,7 @@ export class DashGridStore {
 	}
 
 	addWidget(id: DashWidgetId): boolean {
-		const def = WIDGET_MAP.get(id);
+		const def = this.getWidgetDef(id);
 		if (!def || this.items.some((i) => i.id === id)) return false;
 
 		this.#pushUndo();
@@ -377,7 +420,7 @@ export class DashGridStore {
 
 	removeWidget(id: DashWidgetId): boolean {
 		if (this.items.length <= 1) return false;
-		const def = WIDGET_MAP.get(id);
+		const def = this.getWidgetDef(id);
 		if (!this.items.some((i) => i.id === id)) return false;
 
 		this.#pushUndo();

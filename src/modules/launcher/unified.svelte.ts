@@ -1,12 +1,12 @@
 /**
  * Unified Sub-16 ms Fuzzy Launcher Backend (`src/modules/launcher/unified.svelte.ts`).
  *
- * - Zero import-time side effects: indexes desktop apps, attaches `Gio.FileMonitor`s,
+ * - Zero import-time side effects: indexes desktop apps, watches app directories,
  *   and discovers `org.gnome.Shell.SearchProvider2` `.ini` manifests ONLY in `start()`,
- *   and cleanly cancels/disconnects every monitor, cancellable, and timer in `stop()`.
- * - Per-keystroke cancellation via generation counter + `Gio.Cancellable`.
+ *   and cleanly cancels/disconnects every watcher, abort controller, and timer in `stop()`.
+ * - Per-keystroke cancellation via generation counter + `AbortController`.
  * - Built-in Search Providers:
- *   1. Apps (`Gio.AppInfo.get_all()` + live directory `Gio.FileMonitor` auto-reindex)
+ *   1. Apps (`Gio.AppInfo.get_all()` + live `apps.watchInstalled` auto-reindex)
  *   2. Safe Calculator & Unit Converter (pure recursive-descent parser — ZERO `eval()`)
  *   3. Open Windows (`'compositor'`)
  *   4. Clipboard History (`'clipboard'`)
@@ -16,13 +16,15 @@
  *   8. Optional external launcher bridge (`vicinae` / `fuzzel`) when configured
  */
 
-import { copyToClipboard, execAsync, getGI } from '#gtk';
+import { call, hasDbusBus, t, type DbusCodec } from '#sys/dbus';
+import { apps, clipboard, paths } from '#sys/desktop';
+import { existsSync, listDirSync, readTextSync } from '#sys/fs';
+import { exec, which } from '#sys/process';
 import {
 	launchDesktopActionInScope,
 	launchDesktopAppInScope,
 	spawnInAppScope
 } from './app-scope.ts';
-import { getDbusConnection, packVariant, unpackVariant } from '#gtk/dbus';
 import type { ClipboardContract } from './deps.types.ts';
 import type { CompositorContract } from './deps.types.ts';
 import type { NetworkContract } from './deps.types.ts';
@@ -35,12 +37,6 @@ import type {
 	SearchProvider,
 	SearchResult
 } from './types.ts';
-import {
-	findProgramInPathSync,
-	getHomeDir,
-	getNodeBuiltin,
-	readTextFileSync
-} from '../../host/env.ts';
 import { createShellStore } from '#host/state-store';
 import type { ModuleContext, Unsubscribe } from '#host';
 
@@ -944,7 +940,6 @@ interface IndexedDesktopApp {
 	executable: string;
 	keywords: string;
 	iconName?: string;
-	appInfo: any;
 	desktopActions: readonly { id: string; label: string }[];
 }
 
@@ -975,80 +970,41 @@ function parseSimpleIni(content: string): Record<string, string> {
 }
 
 function listIniFilesInDir(dirPath: string): string[] {
-	const Gio = getGI('Gio', '2.0');
-	if (Gio?.File) {
-		try {
-			const dir = Gio.File.new_for_path(dirPath);
-			if (!dir.query_exists(null)) return [];
-			const enumerator = dir.enumerate_children('standard::name', Gio.FileQueryInfoFlags.NONE, null);
-			const out: string[] = [];
-			while (true) {
-				const info = enumerator.next_file(null);
-				if (!info) break;
-				const name = String(info.get_name() ?? '');
-				if (name.endsWith('.ini')) out.push(`${dirPath}/${name}`);
-			}
-			enumerator.close(null);
-			return out;
-		} catch {
-			return [];
-		}
+	try {
+		if (!existsSync(dirPath)) return [];
+		return listDirSync(dirPath)
+			.filter((entry) => entry.name.endsWith('.ini'))
+			.map((entry) => entry.path);
+	} catch {
+		return [];
 	}
-
-	const fs = getNodeBuiltin<typeof import('node:fs')>('node:fs');
-	if (fs) {
-		try {
-			return fs
-				.readdirSync(dirPath)
-				.filter((f) => f.endsWith('.ini'))
-				.map((f) => `${dirPath}/${f}`);
-		} catch {
-			return [];
-		}
-	}
-	return [];
 }
 
-function callSessionDbusCancellable<T = any>(
+async function callSessionDbusCancellable<T = any>(
 	busName: string,
 	objectPath: string,
 	iface: string,
 	method: string,
-	signature: string,
+	codecs: readonly DbusCodec<any>[],
 	args: readonly unknown[],
-	cancellable: any,
+	signal: AbortSignal | null,
 	timeoutMs = GNOME_SEARCH_TIMEOUT_MS
 ): Promise<T | null> {
-	const conn = getDbusConnection('session');
-	const Gio = getGI('Gio', '2.0');
-	if (!conn || !Gio) return Promise.resolve(null);
-
-	return new Promise((resolve) => {
-		try {
-			conn.call(
-				busName,
-				objectPath,
-				iface,
-				method,
-				packVariant(signature, args),
-				null,
-				Gio.DBusCallFlags?.NONE ?? 0,
-				timeoutMs,
-				cancellable,
-				(source: any, res: any) => {
-					try {
-						const reply = source.call_finish(res);
-						const unpacked = unpackVariant(reply);
-						resolve((Array.isArray(unpacked) && unpacked.length === 1 ? unpacked[0] : unpacked) as T);
-					} catch {
-						resolve(null);
-					}
-				}
-			);
-		} catch {
-			resolve(null);
-		}
-	});
+	if (!hasDbusBus('session')) return null;
+	try {
+		const timeoutSignal = AbortSignal.timeout(timeoutMs);
+		const combinedSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
+		const res = await call(
+			{ bus: 'session', name: busName, path: objectPath, iface },
+			method,
+			args,
+			codecs,
+			combinedSignal
+		);
+		return (res ?? null) as T | null;
+	} catch {
+		return null;
+	}
 }
 
 // =============================================================================
@@ -1067,7 +1023,7 @@ class UnifiedLauncher implements LauncherService {
 	#apps: IndexedDesktopApp[] = [];
 	#appUsageBoost = new Map<string, number>();
 	#frecencyStore: ReturnType<typeof createShellStore<PersistedLauncherFrecency>> | null = null;
-	#appMonitors: Array<{ monitor: any; signalId: number }> = [];
+	#appWatchUnsub: Unsubscribe | null = null;
 	#reindexTimer: ReturnType<typeof setTimeout> | null = null;
 
 	#gnomeProviders: GnomeSearchManifest[] = [];
@@ -1076,7 +1032,7 @@ class UnifiedLauncher implements LauncherService {
 
 	// Per-keystroke cancellation tracking
 	#querySeq = 0;
-	#activeCancellable: any = null;
+	#activeAbort: AbortController | null = null;
 
 	constructor(ctx: ModuleContext<any>) {
 		this.#ctx = ctx;
@@ -1109,13 +1065,13 @@ class UnifiedLauncher implements LauncherService {
 		this.#started = false;
 
 		this.#querySeq++;
-		if (this.#activeCancellable) {
+		if (this.#activeAbort) {
 			try {
-				this.#activeCancellable.cancel();
+				this.#activeAbort.abort();
 			} catch {
 				// ignore
 			}
-			this.#activeCancellable = null;
+			this.#activeAbort = null;
 		}
 
 		if (this.#reindexTimer !== null) {
@@ -1123,15 +1079,14 @@ class UnifiedLauncher implements LauncherService {
 			this.#reindexTimer = null;
 		}
 
-		for (const entry of this.#appMonitors) {
+		if (this.#appWatchUnsub) {
 			try {
-				entry.monitor.disconnect(entry.signalId);
-				entry.monitor.cancel();
+				this.#appWatchUnsub();
 			} catch {
 				// ignore
 			}
+			this.#appWatchUnsub = null;
 		}
-		this.#appMonitors = [];
 
 		for (const unsub of this.#builtinUnsubscribes) {
 			try {
@@ -1208,80 +1163,42 @@ class UnifiedLauncher implements LauncherService {
 		if (!this.#externalCmd) return false;
 		const parts = this.#externalCmd.split(/\s+/).filter(Boolean);
 		if (parts.length === 0) return false;
-		const bin = findProgramInPathSync(parts[0]);
+		const bin = which(parts[0]);
 		if (!bin) return false;
 		if (spawnInAppScope('external-launcher', [bin, ...parts.slice(1)])) {
 			return true;
 		}
 		try {
-			await execAsync([bin, ...parts.slice(1)]);
-			return true;
+			const res = await exec([bin, ...parts.slice(1)]);
+			return res.ok;
 		} catch {
 			return false;
 		}
 	}
 
 	#reindexApps(): void {
-		const Gio = getGI('Gio', '2.0');
-		if (!Gio?.AppInfo?.get_all) {
-			this.#apps = [];
-			return;
-		}
-
 		try {
-			const all = Gio.AppInfo.get_all() as any[];
+			const all = apps.list();
 			const indexed: IndexedDesktopApp[] = [];
 			const seen = new Set<string>();
 
 			for (const info of all) {
 				try {
-					if (typeof info.should_show === 'function' && !info.should_show()) continue;
-					const id = String(info.get_id?.() ?? '').trim();
-					const name = String(info.get_display_name?.() ?? info.get_name?.() ?? '').trim();
+					const id = info.id.trim();
+					const name = info.name.trim();
 					if (!name) continue;
 					const key = id || name.toLowerCase();
 					if (seen.has(key)) continue;
 					seen.add(key);
 
-					const description = String(info.get_description?.() ?? '').trim();
-					const executable = String(info.get_executable?.() ?? '').trim();
-					let keywords = '';
-					if (typeof info.get_keywords === 'function') {
-						const kws = info.get_keywords();
-						if (Array.isArray(kws)) keywords = kws.map(String).join(' ');
-					}
-					let iconName: string | undefined;
-					try {
-						const gicon = info.get_icon?.();
-						const iconStr = gicon?.to_string?.();
-						if (typeof iconStr === 'string' && iconStr.trim()) {
-							iconName = iconStr.trim();
-						}
-					} catch {
-						// ignore
-					}
-
-					const desktopActions: Array<{ id: string; label: string }> = [];
-					try {
-						if (typeof info.list_actions === 'function') {
-							const rawActions = info.list_actions();
-							if (Array.isArray(rawActions)) {
-								for (const rawId of rawActions) {
-									const actId = String(rawId ?? '').trim();
-									if (!actId) continue;
-									const actLabel =
-										String(
-											(typeof info.get_action_name === 'function'
-												? info.get_action_name(actId)
-												: actId) ?? actId
-										).trim() || actId;
-									desktopActions.push({ id: actId, label: actLabel });
-								}
-							}
-						}
-					} catch {
-						// ignore non-DesktopAppInfo
-					}
+					const description = info.description.trim();
+					const executable = String(info.executable ?? '').trim();
+					const keywords = info.keywords.join(' ');
+					const iconName = info.icon?.trim() || undefined;
+					const desktopActions = (info.actions ?? []).map((act) => ({
+						id: act.id,
+						label: act.name
+					}));
 
 					indexed.push({
 						id: key,
@@ -1290,11 +1207,10 @@ class UnifiedLauncher implements LauncherService {
 						executable,
 						keywords,
 						iconName,
-						appInfo: info,
 						desktopActions
 					});
 				} catch {
-					// skip broken desktop file
+					// skip broken desktop entry
 				}
 			}
 			indexed.sort((a, b) => a.name.localeCompare(b.name));
@@ -1305,43 +1221,21 @@ class UnifiedLauncher implements LauncherService {
 	}
 
 	#watchApplicationDirs(): void {
-		const Gio = getGI('Gio', '2.0');
-		if (!Gio?.File) return;
-
-		const home = getHomeDir();
-		const dirs = [
-			'/usr/share/applications',
-			'/usr/local/share/applications',
-			`${home}/.local/share/applications`,
-			'/var/lib/flatpak/exports/share/applications',
-			`${home}/.local/share/flatpak/exports/share/applications`
-		];
-
-		for (const dirPath of dirs) {
-			try {
-				const dir = Gio.File.new_for_path(dirPath);
-				if (!dir.query_exists(null)) continue;
-				const monitor = dir.monitor_directory(Gio.FileMonitorFlags?.NONE ?? 0, null);
-				const signalId = monitor.connect('changed', () => {
-					if (!this.#started) return;
-					if (this.#reindexTimer !== null) clearTimeout(this.#reindexTimer);
-					this.#reindexTimer = setTimeout(() => {
-						this.#reindexTimer = null;
-						if (this.#started) this.#reindexApps();
-					}, 400);
-				});
-				this.#appMonitors.push({ monitor, signalId });
-			} catch {
-				// directory unwatched
-			}
-		}
+		this.#appWatchUnsub?.();
+		this.#appWatchUnsub = apps.watchInstalled(() => {
+			if (!this.#started) return;
+			if (this.#reindexTimer !== null) clearTimeout(this.#reindexTimer);
+			this.#reindexTimer = setTimeout(() => {
+				this.#reindexTimer = null;
+				if (this.#started) this.#reindexApps();
+			}, 400);
+		});
 	}
 
 	#discoverGnomeSearchProviders(): void {
-		const home = getHomeDir();
 		const dirs = [
 			'/usr/share/gnome-shell/search-providers',
-			`${home}/.local/share/gnome-shell/search-providers`
+			paths.data('gnome-shell', 'search-providers')
 		];
 
 		const manifests: GnomeSearchManifest[] = [];
@@ -1349,7 +1243,12 @@ class UnifiedLauncher implements LauncherService {
 
 		for (const dir of dirs) {
 			for (const filePath of listIniFilesInDir(dir)) {
-				const raw = readTextFileSync(filePath);
+				let raw: string;
+				try {
+					raw = readTextSync(filePath);
+				} catch {
+					continue;
+				}
 				if (!raw) continue;
 				const kv = parseSimpleIni(raw);
 				const busName = kv.BusName ?? '';
@@ -1454,7 +1353,7 @@ class UnifiedLauncher implements LauncherService {
 						score: 1200,
 						category: 'calc',
 						activate: () => {
-							copyToClipboard(evalRes.result);
+							clipboard.writeText(evalRes.result);
 						}
 					}
 				];
@@ -1657,7 +1556,7 @@ class UnifiedLauncher implements LauncherService {
 						score,
 						category: 'emoji',
 						activate: () => {
-							copyToClipboard(item.glyph);
+							clipboard.writeText(item.glyph);
 						}
 					});
 				}
@@ -1707,37 +1606,27 @@ class UnifiedLauncher implements LauncherService {
 
 	#launchApp(app: IndexedDesktopApp): void {
 		this.#recordAppUsage(app.id);
-		if (launchDesktopAppInScope(app.id, app.appInfo)) {
+		if (launchDesktopAppInScope(app.id, undefined)) {
 			return;
 		}
 		if (app.executable && spawnInAppScope(app.id, [app.executable])) {
 			return;
 		}
-		try {
-			const Gdk = getGI('Gdk', '4.0');
-			const launchCtx = Gdk?.Display?.get_default?.()?.get_app_launch_context?.() ?? null;
-			app.appInfo.launch([], launchCtx);
-		} catch {
-			if (app.executable) {
-				void execAsync([app.executable]).catch(() => {});
-			}
+		if (apps.launch(app.id)) {
+			return;
+		}
+		if (app.executable) {
+			void exec([app.executable]).catch(() => {});
 		}
 	}
 
 	#launchAppAction(app: IndexedDesktopApp, actionId: string): void {
 		this.#recordAppUsage(app.id);
-		if (launchDesktopActionInScope(app.id, app.appInfo, actionId)) {
+		if (launchDesktopActionInScope(app.id, undefined, actionId)) {
 			return;
 		}
-		try {
-			if (typeof app.appInfo?.launch_action === 'function') {
-				const Gdk = getGI('Gdk', '4.0');
-				const launchCtx = Gdk?.Display?.get_default?.()?.get_app_launch_context?.() ?? null;
-				app.appInfo.launch_action(actionId, launchCtx);
-				return;
-			}
-		} catch {
-			// Fall back to default launch
+		if (apps.launchAction?.(app.id, actionId)) {
+			return;
 		}
 		this.#launchApp(app);
 	}
@@ -2017,13 +1906,13 @@ class UnifiedLauncher implements LauncherService {
 	async #queryGnomeSearchProviders(
 		text: string,
 		seq: number,
-		cancellable: any,
+		signal: AbortSignal,
 		onProviderResults?: (batch: SearchResult[]) => void
 	): Promise<SearchResult[]> {
 		if (!this.#enableGnomeSearch || this.#gnomeProviders.length === 0) return [];
 		const terms = text.trim().split(/\s+/).filter(Boolean);
 		if (terms.length === 0 || text.trim().length < 2) return [];
-		if (!getDbusConnection('session')) return [];
+		if (!hasDbusBus('session')) return [];
 
 		const perProvider = await Promise.all(
 			this.#gnomeProviders.map(async (manifest): Promise<SearchResult[]> => {
@@ -2033,9 +1922,9 @@ class UnifiedLauncher implements LauncherService {
 					manifest.objectPath,
 					GNOME_SEARCH_IFACE,
 					'GetInitialResultSet',
-					'(as)',
+					[t.array(t.str)],
 					[terms],
-					cancellable
+					signal
 				);
 				if (this.#querySeq !== seq || !Array.isArray(rawIds) || rawIds.length === 0) return [];
 
@@ -2045,9 +1934,9 @@ class UnifiedLauncher implements LauncherService {
 					manifest.objectPath,
 					GNOME_SEARCH_IFACE,
 					'GetResultMetas',
-					'(as)',
+					[t.array(t.str)],
 					[topIds],
-					cancellable
+					signal
 				);
 				if (this.#querySeq !== seq || !Array.isArray(metas)) return [];
 
@@ -2077,7 +1966,7 @@ class UnifiedLauncher implements LauncherService {
 								manifest.objectPath,
 								GNOME_SEARCH_IFACE,
 								'ActivateResult',
-								'(sasu)',
+								[t.str, t.array(t.str), t.u32],
 								[resultId, terms, ts],
 								null,
 								2000
@@ -2117,18 +2006,17 @@ class UnifiedLauncher implements LauncherService {
 		const seq = ++this.#querySeq;
 
 		// Cancel any in-flight federated D-Bus search from the previous keystroke immediately
-		if (this.#activeCancellable) {
+		if (this.#activeAbort) {
 			try {
-				this.#activeCancellable.cancel();
+				this.#activeAbort.abort();
 			} catch {
 				// ignore
 			}
-			this.#activeCancellable = null;
+			this.#activeAbort = null;
 		}
 
-		const Gio = getGI('Gio', '2.0');
-		const cancellable = Gio?.Cancellable ? new Gio.Cancellable() : null;
-		this.#activeCancellable = cancellable;
+		const abort = new AbortController();
+		this.#activeAbort = abort;
 
 		const matchingProviders = [...this.#providers.values()].filter(
 			(p) => !category || p.categories.includes(category)
@@ -2159,7 +2047,7 @@ class UnifiedLauncher implements LauncherService {
 
 		// Kick off async SearchProvider2 D-Bus queries in parallel WITHOUT blocking local results!
 		const gnomeTask = shouldQueryGnome
-			? this.#queryGnomeSearchProviders(text, seq, cancellable, (batch) => {
+			? this.#queryGnomeSearchProviders(text, seq, abort.signal, (batch) => {
 					if (this.#querySeq !== seq) return;
 					progressiveGnomeBatches.push(batch);
 					if (localReady && onProgress) {
@@ -2179,8 +2067,8 @@ class UnifiedLauncher implements LauncherService {
 		}
 
 		if (!shouldQueryGnome) {
-			if (this.#activeCancellable === cancellable) {
-				this.#activeCancellable = null;
+			if (this.#activeAbort === abort) {
+				this.#activeAbort = null;
 			}
 			return initialMerged;
 		}
@@ -2188,8 +2076,8 @@ class UnifiedLauncher implements LauncherService {
 		// 2. Merge async SearchProvider2 D-Bus hits progressively when they settle
 		const gnomeResults = await gnomeTask;
 		if (this.#querySeq !== seq) return [];
-		if (this.#activeCancellable === cancellable) {
-			this.#activeCancellable = null;
+		if (this.#activeAbort === abort) {
+			this.#activeAbort = null;
 		}
 
 		const finalMerged = this.#mergeResults([...localBatches, gnomeResults]);

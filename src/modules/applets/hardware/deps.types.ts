@@ -1,7 +1,5 @@
 /** Local self-contained capability interfaces consumed by `applets/hardware` (zero cross-module or host domain coupling). */
 
-
-
 // Capability: hardware
 
 export type PowerProfileId = string;
@@ -12,6 +10,41 @@ export interface PowerProfileHold {
 	readonly appId: string;
 	readonly profile: PowerProfileId;
 	readonly reason: string;
+}
+
+export interface PowerProfilesPayload {
+	readonly deviceName?: string;
+	readonly active?: PowerProfileId;
+	readonly available?: readonly PowerProfileId[];
+	readonly performanceDegraded?: string | null;
+	readonly activeHolds?: readonly PowerProfileHold[];
+}
+
+export interface TelemetryPayload {
+	readonly source?: string;
+	readonly sensors?: readonly HardwareSensor[];
+}
+
+export interface ChargeLimitPayload {
+	readonly supported?: boolean;
+	readonly enabled?: boolean;
+	readonly threshold?: number;
+	readonly availableThresholds?: readonly number[];
+}
+
+// Capability: battery (optional enhancement on HardwarePowerPane)
+
+export interface BatteryTelemetryContract {
+	readonly present?: boolean;
+	readonly percent?: number;
+	readonly charging?: boolean;
+	readonly pluggedIn?: boolean;
+	readonly powerWatts?: number | null;
+	readonly watts?: number | null;
+	readonly timeToEmptySec?: number | null;
+	readonly timeToFullSec?: number | null;
+	readonly healthPercent?: number | null;
+	readonly cycleCount?: number | null;
 }
 
 export interface HardwarePowerProfilesFacet {

@@ -11,30 +11,25 @@
 	 * - GPU `swipeToDismiss`, tap-or-hover pause, draggable `nativeDragSource` thumbnails,
 	 *   Freedesktop `value` (0-100%) progress bar, `.tablet-mode` support, and viewport width clamping.
 	 */
-	import {
-		animateMount,
-		announce,
-		blurTarget,
-		createWidgetAnimator,
-		getGI,
-		isReducedMotion,
-		MonitorQuery,
-		nativeDragSource,
-		scaleDuration,
-		setup,
-		shortcut,
-		swipeToDismiss
-	} from '#gtk';
+	import { untrack } from 'svelte';
+	import { announce, shortcut } from '#ui/a11y';
+	import { nativeDragSource, swipeToDismiss } from '#ui/gestures';
+	import { animateMount, createWidgetAnimator, isReducedMotion, scaleDuration } from '#ui/motion';
+	import { MonitorQuery, setup } from '#ui/surface';
+	import { blurTarget, desktopStyle } from '#ui/theme';
 	import type { ModuleContext } from '#host';
 	import type { NotificationEntry } from './deps.types.ts';
 	import { CoverImage, MatIcon, sampleWidgetPalette, TrayIcon, UndoToast } from '#ui';
 	import { applyA11yToWindow } from '#ui';
 	import NotificationsPanel from './NotificationsPanel.svelte';
+	import EphemeralSurfaces from './EphemeralSurfaces.svelte';
 	import {
 		extractProgressValue,
 		groupNotifications,
 		notifStore,
 		resolveNotificationGlyph,
+		resolveNotificationIconFile,
+		resolveNotificationIconName,
 		type NotificationGroup
 	} from './state.svelte.ts';
 
@@ -54,10 +49,22 @@
 
 	const isTablet = $derived(Boolean(inputMode?.tabletMode));
 	const privacyMasked = $derived(Boolean(notifs?.privacyMask || session?.locked));
-	const visualFlashEnabled = $derived.by(() => {
-		const raw = (ctx?.config as Record<string, unknown> | undefined)?.visualFlash ??
-			(ctx?.config as Record<string, unknown> | undefined)?.['visual-flash'];
-		return raw === true || raw === 'true' || raw === 'on';
+
+	function parseMaxPopups(raw: unknown): number {
+		const n = Number(raw);
+		return Number.isFinite(n) && n >= 1 ? Math.min(8, Math.round(n)) : 3;
+	}
+
+	let maxVisibleGroups = $state(3);
+	$effect(() => {
+		const cfg = ctx?.config as Record<string, unknown> | undefined;
+		maxVisibleGroups = parseMaxPopups(cfg?.maxPopups ?? cfg?.['max-popups']);
+		if (!ctx?.on) return;
+		return ctx.on('host:setting-changed', (ev) => {
+			if (ev.moduleId === 'notifications' && ev.key === 'maxPopups') {
+				maxVisibleGroups = parseMaxPopups(ev.value);
+			}
+		});
 	});
 
 	// Clamp popup column cleanly to monitor viewport (`Math.min(410, monitorWidth - 24)`)
@@ -80,36 +87,16 @@
 	let stackHovered = $state(false);
 	let overlayWindowWidget: any = null;
 
-	const attachStackHover = setup((w: any) => {
-		const Gtk = getGI('Gtk', '4.0');
-		if (!Gtk?.EventControllerMotion || typeof w.add_controller !== 'function') return;
-		const ctrl = new Gtk.EventControllerMotion();
-		const idEnter = ctrl.connect('enter', () => {
-			stackHovered = true;
-		});
-		const idLeave = ctrl.connect('leave', () => {
-			stackHovered = false;
-		});
-		w.add_controller(ctrl);
-		return () => {
-			try {
-				ctrl.disconnect(idEnter);
-				ctrl.disconnect(idLeave);
-				w.remove_controller?.(ctrl);
-			} catch {
-				// ignore
-			}
-			stackHovered = false;
-		};
+	const resetStackHover = setup(() => () => {
+		stackHovered = false;
 	});
 	let nowMs = $state(Date.now());
 	const announcedIds = new Set<string>();
 
-	const MAX_VISIBLE_GROUPS = 3;
 	const popups = $derived(notifs?.popups ?? []);
 	const allGroups = $derived(groupNotifications(popups));
-	const visibleGroups = $derived(allGroups.slice(0, MAX_VISIBLE_GROUPS));
-	const overflowGroups = $derived(allGroups.slice(MAX_VISIBLE_GROUPS));
+	const visibleGroups = $derived(allGroups.slice(0, maxVisibleGroups));
+	const overflowGroups = $derived(allGroups.slice(maxVisibleGroups));
 	const overflowAlertCount = $derived(overflowGroups.reduce((sum, g) => sum + g.count, 0));
 	const overflowSummary = $derived.by(() => {
 		if (overflowGroups.length === 0) return '';
@@ -158,21 +145,6 @@
 					(Boolean(expandedGroups[g.key]) && g.items.some((i) => Boolean(i.supportsReply))))
 		)
 	);
-
-	function resolveIconFile(item: NotificationEntry): string | null {
-		const raw = (item.appIcon || '').trim();
-		if (!raw) return null;
-		const clean = raw.startsWith('file://') ? raw.slice(7) : raw;
-		if (!clean.startsWith('/')) return null;
-		const GLib = getGI('GLib', '2.0');
-		return GLib?.file_test?.(clean, GLib.FileTest.IS_REGULAR) ? clean : null;
-	}
-
-	function resolveIconName(item: NotificationEntry): string | null {
-		const raw = (item.appIcon || item.desktopEntry || '').trim();
-		if (!raw || raw.startsWith('/') || raw.startsWith('file://')) return null;
-		return raw;
-	}
 
 	function pauseGroup(group: NotificationGroup): void {
 		for (const item of group.items) {
@@ -278,6 +250,7 @@
 				cr.fill();
 
 				// Active remaining fill
+				const corner = desktopStyle.getToken<string>('shape.corner', 'rounded');
 				const fillW = Math.max(h, w * currentFrac);
 				if (currentFrac > 0.005) {
 					const [fillR, fillG, fillB] = isCritical ? pal.error : pal.secondary;
@@ -293,10 +266,14 @@
 									? 0.88
 									: 0.78;
 					cr.setSourceRGBA(fillR, fillG, fillB, fillAlpha);
-					cr.newSubPath();
-					cr.arc(fillW - r, r, r, -Math.PI / 2, Math.PI / 2);
-					cr.arc(r, r, r, Math.PI / 2, (3 * Math.PI) / 2);
-					cr.closePath();
+					if (corner === 'sharp' || corner === 'crisp') {
+						cr.rectangle(0, 0, fillW, h);
+					} else {
+						cr.newSubPath();
+						cr.arc(fillW - r, r, r, -Math.PI / 2, Math.PI / 2);
+						cr.arc(r, r, r, Math.PI / 2, (3 * Math.PI) / 2);
+						cr.closePath();
+					}
 					cr.fill();
 				}
 			};
@@ -331,12 +308,40 @@
 	});
 
 	// Announce incoming critical/high-urgency notifications to Orca / AT-SPI2 (NEVER while locked!)
+	// and prune per-popup UI state maps when popups expire/dismiss.
 	$effect(() => {
 		const live = popups;
 		const liveIds = new Set(live.map((n) => n.id));
+		const liveGroupKeys = new Set(allGroups.map((g) => g.key));
 		for (const id of [...announcedIds]) {
 			if (!liveIds.has(id)) announcedIds.delete(id);
 		}
+		untrack(() => {
+			const pinnedKeys = Object.keys(pinnedPopups);
+			if (pinnedKeys.some((k) => !liveIds.has(k))) {
+				const next: Record<string, boolean> = {};
+				for (const k of pinnedKeys) {
+					if (liveIds.has(k)) next[k] = pinnedPopups[k];
+				}
+				pinnedPopups = next;
+			}
+			const draftKeys = Object.keys(drafts);
+			if (draftKeys.some((k) => !liveIds.has(k))) {
+				const next: Record<string, string> = {};
+				for (const k of draftKeys) {
+					if (liveIds.has(k)) next[k] = drafts[k];
+				}
+				drafts = next;
+			}
+			const grpKeys = Object.keys(expandedGroups);
+			if (grpKeys.some((k) => !liveGroupKeys.has(k))) {
+				const next: Record<string, boolean> = {};
+				for (const k of grpKeys) {
+					if (liveGroupKeys.has(k)) next[k] = expandedGroups[k];
+				}
+				expandedGroups = next;
+			}
+		});
 		if (!overlayWindowWidget || session?.locked) return;
 		for (const item of live) {
 			if (announcedIds.has(item.id)) continue;
@@ -346,9 +351,6 @@
 					? `Urgent notification from ${item.appName}`
 					: `Urgent notification from ${item.appName}: ${item.summary}${item.body ? `. ${item.body}` : ''}`;
 				announce(overlayWindowWidget, text, 'high');
-				if (visualFlashEnabled) {
-					ctx?.emit('osd:visual-flash', { force: true, tone: 'danger' });
-				}
 			} else if (item.urgency === 1) {
 				const text = privacyMasked
 					? `Notification from ${item.appName}`
@@ -372,8 +374,8 @@
 	{@const showSummary =
 		Boolean(item.summary) &&
 		item.summary.trim().toLowerCase() !== item.appName.trim().toLowerCase()}
-	{@const iconFile = resolveIconFile(item)}
-	{@const iconName = resolveIconName(item)}
+	{@const iconFile = resolveNotificationIconFile(item)}
+	{@const iconName = resolveNotificationIconName(item)}
 	{@const hasNativeIcon = Boolean(iconFile || (iconName && iconName !== 'notifications'))}
 	{@const semanticGlyph = hasNativeIcon ? null : resolveNotificationGlyph(item.appName, item.summary)}
 	{@const progressVal = extractProgressValue(notifs, item)}
@@ -394,7 +396,7 @@
 		]}
 		accessible-role={item.urgency >= 2 ? 'alert' : 'status'}
 		aria-label={`${item.appName}: ${item.summary}`}
-		{@attach blurTarget('popover')}
+		{@attach blurTarget(isGroupExpanded ? 'card' : 'popover')}
 		{@attach swipeToDismiss({
 			direction: 'right',
 			threshold: 84,
@@ -538,6 +540,7 @@
 				{#if !privacyMasked && item.imagePath}
 					<box
 						class="np-thumb-drag"
+						overflow="hidden"
 						tooltip="Drag image to another app"
 						valign="start"
 						{@attach nativeDragSource({
@@ -550,7 +553,7 @@
 							file={item.imagePath}
 							width={48}
 							height={48}
-							radius={10}
+							radius={0}
 							label={`Attachment from ${item.appName}`}
 						/>
 					</box>
@@ -706,7 +709,9 @@
 			orientation="vertical"
 			spacing={8}
 			width-request={popupWidth}
-			{@attach attachStackHover}
+			onpointerenter={() => (stackHovered = true)}
+			onpointerleave={() => (stackHovered = false)}
+			{@attach resetStackHover}
 		>
 			{#if notifStore.undoVisible && !notifStore.standaloneCenterOpen}
 				<UndoToast
@@ -777,7 +782,7 @@
 							transition-type="slide-down"
 							transition-duration={scaleDuration(210)}
 						>
-							<box orientation="vertical" spacing={3} margin-top={3}>
+							<box orientation="vertical" spacing={6} margin-top={6}>
 								{#each tailItems as tailItem, idx (tailItem.id)}
 									<box class="np-tail-slot" orientation="vertical">
 										{@render popupCard(
@@ -872,3 +877,5 @@
 		</box>
 	</window>
 {/if}
+
+<EphemeralSurfaces {monitor} {isTablet} />

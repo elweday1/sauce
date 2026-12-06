@@ -2,22 +2,19 @@
  * 100% Async `greetd` Unix Socket Client & Greeter System Discovery (`src/modules/greeter/greeter-client.ts`).
  *
  * - ZERO blocking main-thread socket or file calls:
- *   Uses `Gio.SocketClient.connect_async` + `OutputStream.write_bytes_async` +
- *   `InputStream.read_bytes_async` with `Gio.Cancellable` & per-request timeout.
+ *   Uses `#sys/socket` (`connectUnix`) with per-request timeouts.
  * - Async session discovery across `/usr/share/wayland-sessions`, `/usr/local/share/wayland-sessions`,
- *   and `/usr/share/xsessions` via `Gio.File.enumerate_children_async` + `readFileTextAsync`.
+ *   and `/usr/share/xsessions` via `#sys/fs` (`listDir` + `readText`).
  * - Async user discovery via `org.freedesktop.Accounts` D-Bus with async `/etc/passwd` fallback.
  * - Async system power actions (`Suspend`, `Reboot`, `PowerOff`) via `org.freedesktop.login1.Manager`
  *   D-Bus (ZERO `systemctl` forks!).
  */
 
-import {
-	callDbusMethod,
-	getAllDbusProperties,
-	getGI,
-	getStateDir,
-	readFileTextAsync
-} from '#gtk';
+import { call, getAllProps, t } from '#sys/dbus';
+import { env } from '#sys/desktop';
+import { listDir, readText, stat } from '#sys/fs';
+import { connectUnix, type UnixSocket } from '#sys/socket';
+import { getStateDir } from '#sys/storage';
 
 export interface GreeterUser {
 	readonly username: string;
@@ -57,198 +54,128 @@ export interface GreeterNetworkSnapshot {
 const DEFAULT_TIMEOUT_MS = 12_000;
 const MAX_FRAME_BYTES = 1024 * 1024;
 
-function writeBytesAsync(
-	ostream: any,
-	bytes: Uint8Array,
-	priority: number,
-	cancellable: any
-): Promise<void> {
-	const GLib = getGI('GLib', '2.0');
-	return new Promise<void>((resolve, reject) => {
-		let offset = 0;
-
-		const writeNext = () => {
-			if (offset >= bytes.length) {
-				resolve();
-				return;
-			}
-			const slice = offset === 0 ? bytes : bytes.subarray(offset);
-			const gbytes = GLib?.Bytes?.new ? GLib.Bytes.new(slice) : new GLib.Bytes(slice);
-			try {
-				ostream.write_bytes_async(gbytes, priority, cancellable, (src: any, res: any) => {
-					try {
-						const written = Number(src.write_bytes_finish(res));
-						if (!Number.isFinite(written) || written <= 0) {
-							reject(new Error('greetd socket write returned 0 bytes'));
-							return;
-						}
-						offset += written;
-						writeNext();
-					} catch (err) {
-						reject(err);
-					}
-				});
-			} catch (err) {
-				reject(err);
-			}
-		};
-
-		writeNext();
-	});
-}
-
-function readExactBytesAsync(
-	istream: any,
-	count: number,
-	priority: number,
-	cancellable: any
-): Promise<Uint8Array> {
-	return new Promise<Uint8Array>((resolve, reject) => {
-		const out = new Uint8Array(count);
-		let offset = 0;
-
-		const readNext = () => {
-			if (offset >= count) {
-				resolve(out);
-				return;
-			}
-			try {
-				istream.read_bytes_async(count - offset, priority, cancellable, (src: any, res: any) => {
-					try {
-						const gbytes = src.read_bytes_finish(res);
-						const chunk: Uint8Array | null =
-							gbytes?.toArray?.() ?? gbytes?.get_data?.() ?? null;
-						if (!chunk || chunk.length === 0) {
-							reject(new Error('greetd connection closed unexpectedly'));
-							return;
-						}
-						const toCopy = Math.min(chunk.length, count - offset);
-						out.set(chunk.subarray(0, toCopy), offset);
-						offset += toCopy;
-						readNext();
-					} catch (err) {
-						reject(err);
-					}
-				});
-			} catch (err) {
-				reject(err);
-			}
-		};
-
-		readNext();
-	});
-}
-
-function flushStreamAsync(ostream: any, priority: number, cancellable: any): Promise<void> {
-	if (!ostream || typeof ostream.flush_async !== 'function') {
-		return Promise.resolve();
-	}
-	return new Promise<void>((resolve) => {
-		try {
-			ostream.flush_async(priority, cancellable, (src: any, res: any) => {
-				try {
-					src.flush_finish(res);
-				} catch {
-					// ignore flush error on Unix stream
-				}
-				resolve();
-			});
-		} catch {
-			resolve();
-		}
-	});
-}
-
 /**
  * Fully asynchronous `greetd` IPC client over `$GREETD_SOCK`.
  */
 export class AsyncGreetdClient {
 	readonly sockPath: string;
-	#conn: any = null;
-	#istream: any = null;
-	#ostream: any = null;
+	#sock: UnixSocket | null = null;
+	#byteIter: AsyncIterator<Uint8Array> | null = null;
+	#rxBuf = new Uint8Array(0);
 	#encoder = new TextEncoder();
 	#decoder = new TextDecoder('utf-8');
+	#queue: Promise<unknown> = Promise.resolve();
 
 	constructor(sockPath: string) {
 		this.sockPath = sockPath;
 	}
 
-	async #ensureConnected(cancellable: any): Promise<void> {
-		if (this.#conn && !this.#conn.is_closed?.()) return;
-
-		const Gio = getGI('Gio', '2.0');
-		const GioUnix = getGI('GioUnix', '2.0');
-		const SockAddrCtor = GioUnix?.SocketAddress ?? Gio?.UnixSocketAddress;
-		if (!Gio?.SocketClient || !SockAddrCtor) {
-			throw new Error('Gio.SocketClient / UnixSocketAddress unavailable');
+	async #ensureConnected(timeoutMs: number, isTimedOut: () => boolean): Promise<UnixSocket> {
+		if (this.#sock) return this.#sock;
+		const sock = await connectUnix(this.sockPath, { timeoutMs });
+		if (isTimedOut()) {
+			sock.close();
+			throw new Error('greetd request timed out');
 		}
-
-		const client = new Gio.SocketClient();
-		const addr = new SockAddrCtor({ path: this.sockPath });
-
-		const conn = await new Promise<any>((resolve, reject) => {
-			try {
-				client.connect_async(addr, cancellable, (src: any, res: any) => {
-					try {
-						resolve(src.connect_finish(res));
-					} catch (err) {
-						reject(err);
-					}
-				});
-			} catch (err) {
-				reject(err);
-			}
-		});
-
-		this.#conn = conn;
-		this.#istream = conn.get_input_stream();
-		this.#ostream = conn.get_output_stream();
+		this.#sock = sock;
+		this.#byteIter = sock.bytes()[Symbol.asyncIterator]();
+		this.#rxBuf = new Uint8Array(0);
+		return sock;
 	}
 
-	async request(
+	async #readExact(count: number): Promise<Uint8Array> {
+		while (this.#rxBuf.length < count) {
+			const iter = this.#byteIter;
+			if (!iter) {
+				throw new Error('greetd connection closed unexpectedly');
+			}
+			const step = await iter.next();
+			if (step.done || !step.value || step.value.length === 0) {
+				throw new Error('greetd connection closed unexpectedly');
+			}
+			const next = new Uint8Array(this.#rxBuf.length + step.value.length);
+			next.set(this.#rxBuf, 0);
+			next.set(step.value, this.#rxBuf.length);
+			this.#rxBuf = next;
+		}
+		const out = this.#rxBuf.slice(0, count);
+		this.#rxBuf = this.#rxBuf.slice(count);
+		return out;
+	}
+
+	request(
 		payload: Record<string, unknown>,
 		timeoutMs = DEFAULT_TIMEOUT_MS
 	): Promise<GreetdResponse> {
-		const Gio = getGI('Gio', '2.0');
-		const GLib = getGI('GLib', '2.0');
-		const priority = GLib?.PRIORITY_DEFAULT ?? 0;
-		const cancellable = Gio?.Cancellable ? new Gio.Cancellable() : null;
+		const run = () => this.#sendRequest(payload, timeoutMs);
+		const result = this.#queue.then(run, run);
+		this.#queue = result.catch(() => {});
+		return result;
+	}
 
+	async #roundTrip(payload: Record<string, unknown>, timeoutMs: number, isTimedOut: () => boolean): Promise<GreetdResponse> {
+		const sock = await this.#ensureConnected(timeoutMs, isTimedOut);
+		if (isTimedOut()) {
+			throw new Error('greetd request timed out');
+		}
+
+		const body = this.#encoder.encode(JSON.stringify(payload));
+		const frame = new Uint8Array(4 + body.length);
+		new DataView(frame.buffer).setUint32(0, body.length, true);
+		frame.set(body, 4);
+
+		await sock.write(frame);
+		if (isTimedOut()) {
+			throw new Error('greetd request timed out');
+		}
+
+		const hdr = await this.#readExact(4);
+		const len = new DataView(hdr.buffer, hdr.byteOffset, 4).getUint32(0, true);
+		if (len === 0 || len > MAX_FRAME_BYTES) {
+			await this.close();
+			return {
+				type: 'error',
+				error_type: 'error',
+				description: 'Invalid greetd response frame length'
+			};
+		}
+
+		const respBytes = await this.#readExact(len);
+		const parsed = JSON.parse(this.#decoder.decode(respBytes)) as Partial<GreetdResponse> | null;
+		if (
+			!parsed ||
+			(parsed.type !== 'success' && parsed.type !== 'error' && parsed.type !== 'auth_message')
+		) {
+			await this.close();
+			return {
+				type: 'error',
+				error_type: 'error',
+				description: 'Malformed greetd response'
+			};
+		}
+		return parsed as GreetdResponse;
+	}
+
+	async #sendRequest(
+		payload: Record<string, unknown>,
+		timeoutMs: number
+	): Promise<GreetdResponse> {
 		let timedOut = false;
+		let rejectTimeout: ((err: Error) => void) | null = null;
+		const timeoutPromise = new Promise<never>((_resolve, reject) => {
+			rejectTimeout = reject;
+		});
 		const timer = setTimeout(() => {
 			timedOut = true;
-			try {
-				cancellable?.cancel?.();
-			} catch {
-				// ignore
-			}
+			void this.close();
+			rejectTimeout?.(new Error('greetd request timed out'));
 		}, timeoutMs);
 
 		try {
-			await this.#ensureConnected(cancellable);
-
-			const body = this.#encoder.encode(JSON.stringify(payload));
-			const frame = new Uint8Array(4 + body.length);
-			new DataView(frame.buffer).setUint32(0, body.length, true);
-			frame.set(body, 4);
-
-			await writeBytesAsync(this.#ostream, frame, priority, cancellable);
-			await flushStreamAsync(this.#ostream, priority, cancellable);
-
-			const hdr = await readExactBytesAsync(this.#istream, 4, priority, cancellable);
-			const len = new DataView(hdr.buffer, hdr.byteOffset, 4).getUint32(0, true);
-			if (len === 0 || len > MAX_FRAME_BYTES) {
-				await this.close();
-				return {
-					type: 'error',
-					error_type: 'error',
-					description: 'Invalid greetd response frame length'
-				};
-			}
-
-			const respBytes = await readExactBytesAsync(this.#istream, len, priority, cancellable);
-			return JSON.parse(this.#decoder.decode(respBytes)) as GreetdResponse;
+			return await Promise.race([
+				this.#roundTrip(payload, timeoutMs, () => timedOut),
+				timeoutPromise
+			]);
 		} catch (err) {
 			await this.close();
 			return {
@@ -266,65 +193,122 @@ export class AsyncGreetdClient {
 	}
 
 	async close(): Promise<void> {
-		const conn = this.#conn;
-		this.#conn = null;
-		this.#istream = null;
-		this.#ostream = null;
-		if (!conn) return;
-		const GLib = getGI('GLib', '2.0');
-		const priority = GLib?.PRIORITY_DEFAULT ?? 0;
-		if (typeof conn.close_async === 'function') {
-			await new Promise<void>((resolve) => {
-				try {
-					conn.close_async(priority, null, (src: any, res: any) => {
-						try {
-							src.close_finish(res);
-						} catch {
-							// ignore
-						}
-						resolve();
-					});
-				} catch {
-					resolve();
-				}
-			});
-		} else {
+		const sock = this.#sock;
+		const iter = this.#byteIter;
+		this.#sock = null;
+		this.#byteIter = null;
+		this.#rxBuf = new Uint8Array(0);
+		if (iter?.return) {
 			try {
-				conn.close?.(null);
+				await iter.return();
 			} catch {
 				// ignore
 			}
 		}
+		sock?.close();
 	}
+}
+
+function parseShellArgv(line: string): string[] | null {
+	const args: string[] = [];
+	let cur = '';
+	let inToken = false;
+	let quote: "'" | '"' | null = null;
+	let escaped = false;
+
+	for (let i = 0; i < line.length; i++) {
+		const ch = line[i];
+		if (escaped) {
+			cur += ch;
+			escaped = false;
+			inToken = true;
+			continue;
+		}
+		if (quote === "'") {
+			if (ch === "'") {
+				quote = null;
+			} else {
+				cur += ch;
+			}
+			inToken = true;
+			continue;
+		}
+		if (quote === '"') {
+			if (ch === '\\') {
+				const next = line[i + 1];
+				if (next === '"' || next === '\\' || next === '$' || next === '`') {
+					escaped = true;
+				} else {
+					cur += ch;
+				}
+			} else if (ch === '"') {
+				quote = null;
+			} else {
+				cur += ch;
+			}
+			inToken = true;
+			continue;
+		}
+		if (ch === '\\') {
+			escaped = true;
+			inToken = true;
+		} else if (ch === "'" || ch === '"') {
+			quote = ch;
+			inToken = true;
+		} else if (/\s/.test(ch)) {
+			if (inToken) {
+				args.push(cur);
+				cur = '';
+				inToken = false;
+			}
+		} else {
+			cur += ch;
+			inToken = true;
+		}
+	}
+	if (quote !== null || escaped) return null;
+	if (inToken) args.push(cur);
+	return args;
 }
 
 export function splitExecArgv(execLine: string): string[] {
-	const GLib = getGI('GLib', '2.0');
-	try {
-		const parsed = GLib?.shell_parse_argv?.(execLine);
-		if (Array.isArray(parsed) && parsed[0] && Array.isArray(parsed[1])) {
-			return parsed[1].filter((arg: string) => !/^%[fFuUdDnNickvm]$/.test(arg));
-		}
-	} catch {
-		// fallback
+	const isFieldCode = (arg: string) => /^%[fFuUdDnNickvm]$/.test(arg);
+	const parsed = parseShellArgv(execLine);
+	if (parsed) {
+		return parsed.filter((arg) => !isFieldCode(arg));
 	}
-	return execLine.trim().split(/\s+/).filter(Boolean);
+	return execLine
+		.trim()
+		.split(/\s+/)
+		.filter((arg) => Boolean(arg) && !isFieldCode(arg));
 }
 
-function fileExists(path: string): boolean {
-	const GLib = getGI('GLib', '2.0');
-	if (!path || !GLib?.file_test) return false;
-	return Boolean(GLib.file_test(path, GLib.FileTest.IS_REGULAR));
+async function readOptionalText(filePath: string): Promise<string | null> {
+	try {
+		return await readText(filePath);
+	} catch {
+		return null;
+	}
 }
 
-function resolveAvatarPath(iconFile: unknown, homeDir?: string): string | null {
+async function isRegularFileAsync(path: string): Promise<boolean> {
+	if (!path) return false;
+	try {
+		const info = await stat(path);
+		return info?.kind === 'file';
+	} catch {
+		return false;
+	}
+}
+
+async function resolveAvatarPathAsync(iconFile: unknown, homeDir?: string): Promise<string | null> {
 	if (typeof iconFile === 'string') {
 		const trimmed = iconFile.trim();
-		if (trimmed.startsWith('/') && fileExists(trimmed)) return trimmed;
+		if (trimmed.startsWith('/') && (await isRegularFileAsync(trimmed))) return trimmed;
 	}
 	if (homeDir) {
 		const face = `${homeDir.replace(/\/+$/, '')}/.face`;
-		if (fileExists(face)) return face;
+		if (await isRegularFileAsync(face)) return face;
 	}
 	return null;
 }
@@ -332,19 +316,23 @@ function resolveAvatarPath(iconFile: unknown, homeDir?: string): string | null {
 export async function discoverUsersAsync(): Promise<GreeterUser[]> {
 	// 1. Prefer AccountsService D-Bus
 	try {
-		const paths = await callDbusMethod<string[]>({
-			bus: 'system',
-			name: 'org.freedesktop.Accounts',
-			path: '/org/freedesktop/Accounts',
-			iface: 'org.freedesktop.Accounts',
-			method: 'ListCachedUsers',
-			timeoutMs: 2500
-		});
+		const paths = await call<string[]>(
+			{
+				bus: 'system',
+				name: 'org.freedesktop.Accounts',
+				path: '/org/freedesktop/Accounts',
+				iface: 'org.freedesktop.Accounts'
+			},
+			'ListCachedUsers',
+			undefined,
+			undefined,
+			AbortSignal.timeout(2500)
+		);
 		if (Array.isArray(paths) && paths.length > 0) {
 			const loaded = await Promise.all(
 				paths.map(async (objPath): Promise<GreeterUser | null> => {
 					try {
-						const props = await getAllDbusProperties({
+						const props = await getAllProps({
 							bus: 'system',
 							name: 'org.freedesktop.Accounts',
 							path: objPath,
@@ -358,7 +346,7 @@ export async function discoverUsersAsync(): Promise<GreeterUser[]> {
 						return {
 							username: uname,
 							displayName: rname,
-							avatarPath: resolveAvatarPath(props.IconFile, homeDir)
+							avatarPath: await resolveAvatarPathAsync(props.IconFile, homeDir)
 						};
 					} catch {
 						return null;
@@ -373,7 +361,7 @@ export async function discoverUsersAsync(): Promise<GreeterUser[]> {
 	}
 
 	// 2. Async `/etc/passwd` fallback
-	const raw = (await readFileTextAsync('/etc/passwd')) ?? '';
+	const raw = (await readOptionalText('/etc/passwd')) ?? '';
 	const users: GreeterUser[] = [];
 	for (const line of raw.split('\n')) {
 		const parts = line.split(':');
@@ -386,83 +374,31 @@ export async function discoverUsersAsync(): Promise<GreeterUser[]> {
 		users.push({
 			username,
 			displayName,
-			avatarPath: resolveAvatarPath(null, homeDir)
+			avatarPath: await resolveAvatarPathAsync(null, homeDir)
 		});
 	}
 
 	if (users.length === 0) {
-		const GLib = getGI('GLib', '2.0');
-		const u = String(GLib?.get_user_name?.() ?? 'user');
+		const u = env.user || 'user';
 		users.push({ username: u, displayName: u, avatarPath: null });
 	}
 	return users;
 }
 
-function enumerateDirNamesAsync(dirPath: string): Promise<string[]> {
-	const Gio = getGI('Gio', '2.0');
-	const GLib = getGI('GLib', '2.0');
-	if (!Gio?.File) return Promise.resolve([]);
-	const priority = GLib?.PRIORITY_DEFAULT ?? 0;
-
-	return new Promise<string[]>((resolve) => {
-		try {
-			const dir = Gio.File.new_for_path(dirPath);
-			dir.enumerate_children_async(
-				'standard::name',
-				Gio.FileQueryInfoFlags.NONE,
-				priority,
-				null,
-				(src: any, res: any) => {
-					let enumerator: any = null;
-					try {
-						enumerator = src.enumerate_children_finish(res);
-					} catch {
-						resolve([]);
-						return;
-					}
-					if (!enumerator) {
-						resolve([]);
-						return;
-					}
-					const names: string[] = [];
-					const nextBatch = () => {
-						try {
-							enumerator.next_files_async(64, priority, null, (en: any, nres: any) => {
-								try {
-									const infos = en.next_files_finish(nres);
-									if (!infos || infos.length === 0) {
-										en.close_async?.(priority, null, () => {});
-										resolve(names);
-										return;
-									}
-									for (const info of infos) {
-										const name = String(info?.get_name?.() ?? '');
-										if (name) names.push(name);
-									}
-									nextBatch();
-								} catch {
-									en.close_async?.(priority, null, () => {});
-									resolve(names);
-								}
-							});
-						} catch {
-							resolve(names);
-						}
-					};
-					nextBatch();
-				}
-			);
-		} catch {
-			resolve([]);
-		}
-	});
+async function enumerateDirNamesAsync(dirPath: string): Promise<string[]> {
+	try {
+		const entries = await listDir(dirPath);
+		return entries.map((e) => e.name).filter(Boolean);
+	} catch {
+		return [];
+	}
 }
 
 async function parseDesktopSessionAsync(
 	filePath: string,
 	isWayland: boolean
 ): Promise<GreeterSession | null> {
-	const raw = await readFileTextAsync(filePath);
+	const raw = await readOptionalText(filePath);
 	if (!raw) return null;
 	let inEntry = false;
 	let name = '';
@@ -519,12 +455,8 @@ export async function discoverSessionsAsync(): Promise<GreeterSession[]> {
 	}
 
 	let lastSessionId = '';
-	try {
-		const rawLast = await readFileTextAsync('/var/cache/shell-greeter/last-session');
-		if (rawLast) lastSessionId = rawLast.trim();
-	} catch {
-		// optional last-session hint
-	}
+	const rawLast = await readOptionalText('/var/cache/shell-greeter/last-session');
+	if (rawLast) lastSessionId = rawLast.trim();
 
 	const score = (s: GreeterSession) => {
 		if (lastSessionId && s.id === lastSessionId) return 0;
@@ -541,15 +473,15 @@ export async function resolveGreeterWallpaperAsync(): Promise<string> {
 		'/var/cache/shell-greeter/wallpaper.jpg',
 		'/var/cache/shell-greeter/wallpaper.png'
 	]) {
-		if (fileExists(candidate)) return candidate;
+		if (await isRegularFileAsync(candidate)) return candidate;
 	}
 
 	try {
-		const raw = await readFileTextAsync(`${getStateDir('shell')}/wallpaper_state.json`);
+		const raw = await readOptionalText(`${getStateDir('shell')}/wallpaper_state.json`);
 		if (raw) {
 			const parsed = JSON.parse(raw) as { currentPath?: string; data?: { currentPath?: string } };
 			const p = String(parsed?.currentPath ?? parsed?.data?.currentPath ?? '');
-			if (p && fileExists(p)) return p;
+			if (p && (await isRegularFileAsync(p))) return p;
 		}
 	} catch {
 		// ignore
@@ -561,21 +493,23 @@ export async function triggerLogindPowerAsync(
 	action: 'suspend' | 'reboot' | 'poweroff'
 ): Promise<void> {
 	const method = action === 'suspend' ? 'Suspend' : action === 'reboot' ? 'Reboot' : 'PowerOff';
-	await callDbusMethod({
-		bus: 'system',
-		name: 'org.freedesktop.login1',
-		path: '/org/freedesktop/login1',
-		iface: 'org.freedesktop.login1.Manager',
+	await call(
+		{
+			bus: 'system',
+			name: 'org.freedesktop.login1',
+			path: '/org/freedesktop/login1',
+			iface: 'org.freedesktop.login1.Manager'
+		},
 		method,
-		signature: '(b)',
-		args: [true],
-		timeoutMs: 4000
-	});
+		[true],
+		[t.bool],
+		AbortSignal.timeout(4000)
+	);
 }
 
 export async function probeGreeterBatteryAsync(): Promise<GreeterBatterySnapshot> {
 	try {
-		const props = await getAllDbusProperties({
+		const props = await getAllProps({
 			bus: 'system',
 			name: 'org.freedesktop.UPower',
 			path: '/org/freedesktop/UPower/devices/DisplayDevice',
@@ -594,7 +528,7 @@ export async function probeGreeterBatteryAsync(): Promise<GreeterBatterySnapshot
 
 export async function probeGreeterNetworkAsync(): Promise<GreeterNetworkSnapshot> {
 	try {
-		const props = await getAllDbusProperties({
+		const props = await getAllProps({
 			bus: 'system',
 			name: 'org.freedesktop.NetworkManager',
 			path: '/org/freedesktop/NetworkManager',
@@ -621,7 +555,7 @@ export async function probeGreeterNetworkAsync(): Promise<GreeterNetworkSnapshot
 
 export async function probeKeyboardLayoutAsync(): Promise<string> {
 	try {
-		const props = await getAllDbusProperties({
+		const props = await getAllProps({
 			bus: 'system',
 			name: 'org.freedesktop.locale1',
 			path: '/org/freedesktop/locale1',

@@ -5,6 +5,7 @@
 	 * Renders `IRFormView` for Raycast/Vicinae `Form` views, Extension Preferences
 	 * editing, and multi-argument Script Commands.
 	 */
+	import { untrack } from 'svelte';
 	import { MatIcon } from '#ui';
 	import type { IRFormField, IRFormView } from '../ir.ts';
 
@@ -23,35 +24,38 @@
 	} = $props();
 
 	$effect(() => {
-		const next: Record<string, unknown> = { ...values };
-		let changed = false;
-		for (const field of view.fields) {
-			if (field.kind === 'separator' || field.kind === 'description') continue;
-			if (!(field.id in next)) {
-				if (field.value !== undefined) {
-					next[field.id] = field.value;
-					changed = true;
-				} else if (field.defaultValue !== undefined) {
-					next[field.id] = field.defaultValue;
-					changed = true;
-				} else if (field.kind === 'checkbox') {
-					next[field.id] = false;
-					changed = true;
-				} else if (field.kind === 'tagPicker' || field.kind === 'filePicker') {
-					next[field.id] = [];
-					changed = true;
-				} else if (field.kind === 'dropdown' && field.options?.[0]) {
-					next[field.id] = field.options[0].value;
-					changed = true;
-				} else {
-					next[field.id] = '';
-					changed = true;
+		const fields = view.fields;
+		untrack(() => {
+			const next: Record<string, unknown> = { ...values };
+			let changed = false;
+			for (const field of fields) {
+				if (field.kind === 'separator' || field.kind === 'description') continue;
+				if (!(field.id in next)) {
+					if (field.value !== undefined) {
+						next[field.id] = field.value;
+						changed = true;
+					} else if (field.defaultValue !== undefined) {
+						next[field.id] = field.defaultValue;
+						changed = true;
+					} else if (field.kind === 'checkbox') {
+						next[field.id] = false;
+						changed = true;
+					} else if (field.kind === 'tagPicker' || field.kind === 'filePicker') {
+						next[field.id] = [];
+						changed = true;
+					} else if (field.kind === 'dropdown' && field.options?.[0]) {
+						next[field.id] = field.options[0].value;
+						changed = true;
+					} else {
+						next[field.id] = '';
+						changed = true;
+					}
 				}
 			}
-		}
-		if (changed) {
-			onValuesChange?.(next);
-		}
+			if (changed) {
+				onValuesChange?.(next);
+			}
+		});
 	});
 
 	function setVal(field: IRFormField, val: unknown) {
@@ -104,13 +108,20 @@
 						{#if field.kind === 'checkbox'}
 							<checkbutton
 								label={field.label ?? ''}
+								aria-label={field.title ?? field.label ?? field.id}
 								active={Boolean(values[field.id])}
-								ontoggled={(w: any) => setVal(field, Boolean(w?.get_active?.()))}
+								ontoggled={(w: any) => {
+									const nextVal = Boolean(w?.get_active?.());
+									if (nextVal !== Boolean(values[field.id])) {
+										setVal(field, nextVal);
+									}
+								}}
 							/>
 						{:else if field.kind === 'passwordField'}
 							<entry
 								class="lnch-form-entry"
 								visibility={false}
+								aria-label={field.title ?? field.id}
 								text={String(values[field.id] ?? '')}
 								placeholder-text={field.placeholder ?? ''}
 								hexpand={true}
@@ -163,6 +174,7 @@
 						{:else}
 							<entry
 								class="lnch-form-entry"
+								aria-label={field.title ?? field.id}
 								text={Array.isArray(values[field.id])
 									? (values[field.id] as string[]).join(', ')
 									: String(values[field.id] ?? '')}

@@ -1,6 +1,6 @@
 /* ============================================================================
    SYSTEM TRAY APPLET STYLES (src/modules/applets/tray/style.css)
-   Matches docs/themes.png compact 29px pill with transparent borderless icons.
+   Compact pill with transparent borderless icons & clean manager popover.
    100% GTK 4.22.5 valid, ZERO `outline: none`.
    ============================================================================ */
 
@@ -9,7 +9,6 @@ box.tray-pill {
 	padding: 0 6px;
 }
 
-menubutton.tray-overflow-btn,
 menubutton.tray-overflow-btn {
 	background-color: transparent;
 	background-image: none;
@@ -22,56 +21,73 @@ menubutton.tray-overflow-btn {
 }
 
 button.tray-item-btn,
-menubutton.tray-overflow-btn > button,
 button.tray-btn,
 menubutton.tray-overflow-btn > button {
 	min-width: 24px;
 	min-height: 24px;
 	padding: 0;
-	border-radius: 999px;
+	border-radius: var(--shell-radius-icon);
 	background-color: transparent;
 	background-image: none;
 	border: none;
 	box-shadow: none;
 	color: var(--shell-fg);
-	transition: background-color 140ms ease;
+	transition: background-color var(--shell-dur-fast, 140ms) ease;
 }
 
 button.tray-item-btn:hover,
-menubutton.tray-overflow-btn > button:hover,
 button.tray-btn:hover,
 menubutton.tray-overflow-btn > button:hover {
 	background-color: var(--shell-tint-3);
 }
 
-popover.tray-overflow-popover > contents,
-popover.tray-overflow-popover > contents {
-	padding: 8px;
-	border-radius: var(--shell-radius-card);
+button.tray-item-btn:active,
+button.tray-btn:active,
+menubutton.tray-overflow-btn > button:active {
+	background-color: var(--shell-tint-4);
 }
 
-button.tray-grid-btn,
+popover.tray-overflow-popover > contents {
+	padding: 8px;
+	border-radius: var(--shell-radius-popover);
+}
+
+popover.tray-overflow-popover .tray-panel {
+	padding: 4px;
+}
+
 button.tray-grid-btn {
 	min-width: 34px;
 	min-height: 34px;
 	padding: 0;
-	border-radius: 999px;
+	border-radius: var(--shell-radius-icon);
 	background-color: transparent;
 	background-image: none;
 	border: none;
 	box-shadow: none;
 	color: var(--shell-fg);
-	transition: background-color 140ms ease;
+	transition: background-color var(--shell-dur-fast, 140ms) ease;
 }
 
-button.tray-grid-btn:hover,
 button.tray-grid-btn:hover {
 	background-color: var(--shell-tint-3);
+}
+
+button.tray-grid-btn:active {
+	background-color: var(--shell-tint-4);
+}
+
+.tray-panel.standalone {
+	padding: 14px;
 }
 
 .tray-mgr-row {
 	padding: 2px;
 	border-radius: var(--shell-radius-control);
+}
+
+.tray-mgr-row.tray-row-disabled .tray-mgr-title {
+	color: var(--shell-fg-muted);
 }
 
 button.tray-mgr-main {
@@ -85,8 +101,10 @@ button.tray-tier-btn {
 
 /* Tablet touch targets (>= 44px) */
 .tablet-mode button.tray-item-btn,
+.tablet-mode button.tray-btn,
 .tablet-mode menubutton.tray-overflow-btn > button,
-.tablet-mode button.tray-grid-btn {
+.tablet-mode button.tray-grid-btn,
+.tablet-mode button.tray-tier-btn {
 	min-width: 44px;
 	min-height: 44px;
 }

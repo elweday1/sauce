@@ -9,12 +9,11 @@
  *   `unlockLuks(id, passphrase)` calling `org.freedesktop.UDisks2.Encrypted.Unlock` + auto-mount.
  */
 
-import { getGI } from '#gtk';
-import {
-	callDbusMethod,
-	getDbusConnection
-} from '#gtk/dbus';
-import type { ModuleContext } from '#host';
+import { callDbusMethod, hasDbusBus, subscribeDbusSignal } from '#sys/dbus';
+import { apps, volumes } from '#sys/desktop';
+import { readText, statFs } from '#sys/fs';
+import type { EventEmitter, EventHandle, ModuleContext } from '#host';
+import { openUriInAppScope } from '#ui';
 import type { DriveHealthInfo, StorageDrive, StorageMount, StorageService } from './types.ts';
 
 const DBUS_NAME = 'org.freedesktop.DBus';
@@ -31,12 +30,6 @@ const UDISKS_NVME_CTRL_IFACE = 'org.freedesktop.UDisks2.NVMe.Controller';
 const UDISKS_FS_IFACE = 'org.freedesktop.UDisks2.Filesystem';
 const UDISKS_ENCRYPTED_IFACE = 'org.freedesktop.UDisks2.Encrypted';
 
-const GVFS_MTP_SCHEMES = new Set(['mtp', 'gphoto2', 'afc']);
-const GVFS_NET_SCHEMES = new Set(['smb', 'sftp', 'ssh', 'dav', 'davs', 'ftp', 'ftps', 'nfs']);
-
-const FS_QUERY_ATTRS =
-	'filesystem::size,filesystem::free,filesystem::used,filesystem::readonly,filesystem::type';
-
 interface InternalDriveRecord {
 	drive: StorageDrive;
 	blockPath: string;
@@ -45,8 +38,9 @@ interface InternalDriveRecord {
 	drivePath: string;
 	canPowerOff: boolean;
 	uuid: string;
-	gioVolume?: any;
-	gioMount?: any;
+	isVolumeEntry?: boolean;
+	canEjectVolume?: boolean;
+	canUnmountVolume?: boolean;
 }
 
 interface FsUsageStats {
@@ -56,6 +50,35 @@ interface FsUsageStats {
 	percentUsed: number;
 	readOnly: boolean;
 	fsType: string;
+}
+
+/** Formats raw byte counts cleanly into human-readable KB / MB / GB / TB strings. */
+export function formatBytes(bytes: number): string {
+	if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+	const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
+	let v = bytes;
+	let i = 0;
+	while (v >= 1024 && i < units.length - 1) {
+		v /= 1024;
+		i++;
+	}
+	return i >= 3 ? `${v.toFixed(1)} ${units[i]}` : `${Math.round(v)} ${units[i]}`;
+}
+
+/** Opens a local filesystem mount path or GVFS URI in the user's default file manager without blocking GTK. */
+export async function openMountPath(mountPoint: string): Promise<void> {
+	const target = String(mountPoint ?? '').trim();
+	if (!target) return;
+	const isUri = /^[a-z][a-z0-9+.-]*:\/\//i.test(target);
+	const uri = isUri
+		? target
+		: `file://${target.split('/').map((seg) => encodeURIComponent(seg)).join('/')}`;
+	try {
+		if (await apps.openUri(uri)) return;
+	} catch {
+		// Fall back to app-scoped xdg-open
+	}
+	openUriInAppScope(target);
 }
 
 function decodeByteArray(raw: unknown): string {
@@ -69,68 +92,32 @@ function decodeByteArray(raw: unknown): string {
 	return '';
 }
 
-function queryFilesystemInfoAsync(mountPoint: string): Promise<FsUsageStats | null> {
-	const Gio = getGI('Gio', '2.0');
-	const GLib = getGI('GLib', '2.0');
-	if (!Gio?.File || !mountPoint) return Promise.resolve(null);
-
-	return new Promise((resolve) => {
-		try {
-			const file = Gio.File.new_for_path(mountPoint);
-			file.query_filesystem_info_async(
-				FS_QUERY_ATTRS,
-				GLib?.PRIORITY_DEFAULT ?? 0,
-				null,
-				(_f: any, res: any) => {
-					try {
-						const info = file.query_filesystem_info_finish(res);
-						if (!info) {
-							resolve(null);
-							return;
-						}
-						const sizeBytes = info.has_attribute('filesystem::size')
-							? Number(info.get_attribute_uint64('filesystem::size'))
-							: 0;
-						const freeBytes = info.has_attribute('filesystem::free')
-							? Number(info.get_attribute_uint64('filesystem::free'))
-							: 0;
-						const usedBytes = info.has_attribute('filesystem::used')
-							? Number(info.get_attribute_uint64('filesystem::used'))
-							: Math.max(0, sizeBytes - freeBytes);
-						const readOnly = info.has_attribute('filesystem::readonly')
-							? Boolean(info.get_attribute_boolean('filesystem::readonly'))
-							: false;
-						const fsType = info.has_attribute('filesystem::type')
-							? String(info.get_attribute_string('filesystem::type') ?? '')
-							: '';
-						const percentUsed =
-							sizeBytes > 0
-								? Math.max(0, Math.min(100, Math.round((usedBytes / sizeBytes) * 100)))
-								: 0;
-
-						resolve({
-							sizeBytes,
-							usedBytes,
-							availableBytes: freeBytes,
-							percentUsed,
-							readOnly,
-							fsType
-						});
-					} catch {
-						resolve(null);
-					}
-				}
-			);
-		} catch {
-			resolve(null);
-		}
-	});
+async function queryFilesystemInfoAsync(
+	mountPoint: string,
+	signal?: AbortSignal
+): Promise<FsUsageStats | null> {
+	if (!mountPoint || signal?.aborted) return null;
+	const st = await statFs(mountPoint, signal ? { signal } : undefined);
+	if (!st) return null;
+	const sizeBytes = Math.max(0, st.totalBytes);
+	const freeBytes = Math.max(0, st.freeBytes);
+	const availableBytes = Math.max(0, st.availableBytes);
+	const usedBytes = Math.max(0, sizeBytes - freeBytes);
+	const percentUsed =
+		sizeBytes > 0 ? Math.max(0, Math.min(100, Math.round((usedBytes / sizeBytes) * 100))) : 0;
+	return {
+		sizeBytes,
+		usedBytes,
+		availableBytes,
+		percentUsed,
+		readOnly: st.readonly,
+		fsType: ''
+	};
 }
 
-function readProcMountsAsync(): Promise<Array<{ device: string; mountPoint: string; fsType: string }>> {
-	const Gio = getGI('Gio', '2.0');
-	if (!Gio?.File) return Promise.resolve([]);
-
+async function readProcMountsAsync(
+	signal?: AbortSignal
+): Promise<Array<{ device: string; mountPoint: string; fsType: string }>> {
 	const IGNORED_FS = new Set([
 		'proc',
 		'sysfs',
@@ -155,50 +142,48 @@ function readProcMountsAsync(): Promise<Array<{ device: string; mountPoint: stri
 		'rpc_pipefs',
 		'binfmt_misc',
 		'fuse.portal',
-		'fuse.gvfsd-fuse'
+		'fuse.gvfsd-fuse',
+		'fuse.revokefs-fuse',
+		'fuse.lxcfs',
+		'fuse.doc',
+		'overlay',
+		'squashfs'
 	]);
+	const ALLOWED_NON_DEV_FS = new Set(['nfs', 'nfs4', 'cifs', 'smb3', 'davfs', '9p', 'virtiofs']);
 
-	return new Promise((resolve) => {
-		try {
-			const file = Gio.File.new_for_path('/proc/self/mounts');
-			file.load_contents_async(null, (_f: any, res: any) => {
-				try {
-					const [ok, bytes] = file.load_contents_finish(res);
-					if (!ok || !bytes) {
-						resolve([]);
-						return;
-					}
-					const text = new TextDecoder('utf-8').decode(bytes);
-					const out: Array<{ device: string; mountPoint: string; fsType: string }> = [];
-					const seenPoints = new Set<string>();
+	try {
+		const text = await readText('/proc/self/mounts', { signal });
+		const out: Array<{ device: string; mountPoint: string; fsType: string }> = [];
+		const seenPoints = new Set<string>();
 
-					for (const line of text.split('\n')) {
-						if (!line.trim()) continue;
-						const parts = line.split(' ');
-						if (parts.length < 3) continue;
-						const device = parts[0];
-						const mountPoint = parts[1].replace(/\\040/g, ' ').replace(/\\011/g, '\t');
-						const fsType = parts[2];
-						if (!device.startsWith('/dev/')) continue;
-						if (IGNORED_FS.has(fsType)) continue;
-						if (seenPoints.has(mountPoint)) continue;
-						seenPoints.add(mountPoint);
-						out.push({ device, mountPoint, fsType });
-					}
-					resolve(out);
-				} catch {
-					resolve([]);
-				}
-			});
-		} catch {
-			resolve([]);
+		for (const line of text.split('\n')) {
+			if (!line.trim()) continue;
+			const parts = line.split(' ');
+			if (parts.length < 3) continue;
+			const device = parts[0];
+			const mountPoint = parts[1]
+				.replace(/\\040/g, ' ')
+				.replace(/\\011/g, '\t')
+				.replace(/\\012/g, '\n')
+				.replace(/\\134/g, '\\');
+			const fsType = parts[2];
+			if (IGNORED_FS.has(fsType)) continue;
+			const isUserFuse = fsType.startsWith('fuse.') && !mountPoint.startsWith('/run/user/');
+			if (!device.startsWith('/dev/') && !isUserFuse && !ALLOWED_NON_DEV_FS.has(fsType)) {
+				continue;
+			}
+			if (seenPoints.has(mountPoint)) continue;
+			seenPoints.add(mountPoint);
+			out.push({ device, mountPoint, fsType });
 		}
-	});
+		return out;
+	} catch {
+		return [];
+	}
 }
 
 export async function hasUdisksService(): Promise<boolean> {
-	const conn = getDbusConnection('system');
-	if (!conn) return false;
+	if (!hasDbusBus('system')) return false;
 	try {
 		const owned = await callDbusMethod<boolean>({
 			bus: 'system',
@@ -235,11 +220,11 @@ class UdisksStorage implements StorageService {
 
 	#ctx: ModuleContext<any>;
 	#started = false;
-	#signalIds: number[] = [];
-	#volumeMonitor: any = null;
-	#vmSignalIds: number[] = [];
+	#signalUnsubs: Array<() => void> = [];
 	#refreshTimer: ReturnType<typeof setTimeout> | null = null;
 	#refreshInFlight: Promise<void> | null = null;
+	#refreshQueued = false;
+	#refreshAbort: AbortController | null = null;
 	#records: InternalDriveRecord[] = [];
 	#knownDriveIds = new Set<string>();
 	#hydrated = false;
@@ -268,74 +253,46 @@ class UdisksStorage implements StorageService {
 		if (this.#started) return;
 		this.#started = true;
 
-		const conn = getDbusConnection('system');
-		const Gio = getGI('Gio', '2.0');
-		if (!conn || !Gio) return;
-
-		const flags = Gio.DBusSignalFlags?.NONE ?? 0;
-
-		this.#signalIds.push(
-			conn.signal_subscribe(
-				UDISKS_BUS,
-				OBJECT_MANAGER_IFACE,
-				'InterfacesAdded',
-				UDISKS_PATH,
-				null,
-				flags,
-				() => this.#scheduleRefresh(160)
-			)
-		);
-		this.#signalIds.push(
-			conn.signal_subscribe(
-				UDISKS_BUS,
-				OBJECT_MANAGER_IFACE,
-				'InterfacesRemoved',
-				UDISKS_PATH,
-				null,
-				flags,
-				() => this.#scheduleRefresh(160)
-			)
-		);
-		for (const watchedIface of [
-			UDISKS_FS_IFACE,
-			UDISKS_ENCRYPTED_IFACE,
-			UDISKS_BLOCK_IFACE,
-			UDISKS_DRIVE_ATA_IFACE,
-			UDISKS_NVME_CTRL_IFACE
-		]) {
-			this.#signalIds.push(
-				conn.signal_subscribe(
-					UDISKS_BUS,
-					PROPS_IFACE,
-					'PropertiesChanged',
-					null,
-					watchedIface,
-					flags,
-					() => this.#scheduleRefresh(160)
-				)
-			);
-		}
-
-		// Watch Gio.VolumeMonitor for MTP/PTP phones & GVfs network mounts (SMB/SFTP/WebDAV/NFS)
-		try {
-			if (Gio.VolumeMonitor?.get) {
-				const vm = Gio.VolumeMonitor.get();
-				this.#volumeMonitor = vm;
-				for (const sig of [
-					'volume-added',
-					'volume-removed',
-					'volume-changed',
-					'mount-added',
-					'mount-removed',
-					'mount-changed'
-				]) {
-					const sid = vm.connect(sig, () => this.#scheduleRefresh(160));
-					if (typeof sid === 'number' && sid > 0) this.#vmSignalIds.push(sid);
+		if (hasDbusBus('system')) {
+			const subscribe = (
+				interfaceName: string,
+				member: string,
+				objectPath: string | null,
+				arg0: string | null
+			) => {
+				try {
+					const unsub = subscribeDbusSignal(
+						'system',
+						{
+							sender: UDISKS_BUS,
+							interfaceName,
+							member,
+							objectPath,
+							arg0
+						},
+						() => this.#scheduleRefresh(160)
+					);
+					this.#signalUnsubs.push(unsub);
+				} catch {
+					// ignore signal subscription failure
 				}
+			};
+
+			subscribe(OBJECT_MANAGER_IFACE, 'InterfacesAdded', UDISKS_PATH, null);
+			subscribe(OBJECT_MANAGER_IFACE, 'InterfacesRemoved', UDISKS_PATH, null);
+			for (const watchedIface of [
+				UDISKS_FS_IFACE,
+				UDISKS_ENCRYPTED_IFACE,
+				UDISKS_BLOCK_IFACE,
+				UDISKS_DRIVE_ATA_IFACE,
+				UDISKS_NVME_CTRL_IFACE
+			]) {
+				subscribe(PROPS_IFACE, 'PropertiesChanged', null, watchedIface);
 			}
-		} catch {
-			// VolumeMonitor unavailable
 		}
+
+		// Watch volume monitor for MTP/PTP phones & GVfs network mounts (SMB/SFTP/WebDAV/NFS)
+		this.#signalUnsubs.push(volumes.subscribe(() => this.#scheduleRefresh(160)));
 
 		await this.#refresh();
 	}
@@ -343,35 +300,46 @@ class UdisksStorage implements StorageService {
 	stop(): void {
 		if (!this.#started) return;
 		this.#started = false;
+		this.#refreshQueued = false;
 
 		if (this.#refreshTimer !== null) {
 			clearTimeout(this.#refreshTimer);
 			this.#refreshTimer = null;
 		}
 
-		if (this.#volumeMonitor) {
-			for (const sid of this.#vmSignalIds) {
-				try {
-					this.#volumeMonitor.disconnect(sid);
-				} catch {
-					// ignore
-				}
+		if (this.#refreshAbort) {
+			try {
+				this.#refreshAbort.abort();
+			} catch {
+				// ignore
 			}
-			this.#vmSignalIds = [];
-			this.#volumeMonitor = null;
+			this.#refreshAbort = null;
 		}
 
-		const conn = getDbusConnection('system');
-		if (conn) {
-			for (const id of this.#signalIds) {
-				try {
-					conn.signal_unsubscribe(id);
-				} catch {
-					// ignore
-				}
+		for (const handle of this.#drivePreviews.values()) {
+			try {
+				handle.dispose('stopped');
+			} catch {
+				// ignore
 			}
 		}
-		this.#signalIds = [];
+		this.#drivePreviews.clear();
+		this.#emitDrivePreview?.dispose?.();
+		this.#emitDrivePreview = null;
+		this.#emitDriveToast?.dispose?.();
+		this.#emitDriveToast = null;
+
+		for (const unsub of this.#signalUnsubs) {
+			try {
+				unsub();
+			} catch {
+				// ignore
+			}
+		}
+		this.#signalUnsubs = [];
+		this.#records = [];
+		this.#knownDriveIds.clear();
+		this.#hydrated = false;
 	}
 
 	#scheduleRefresh(delayMs: number): void {
@@ -384,24 +352,44 @@ class UdisksStorage implements StorageService {
 	}
 
 	#refresh(): Promise<void> {
-		if (this.#refreshInFlight) return this.#refreshInFlight;
+		if (!this.#started) return Promise.resolve();
+		if (this.#refreshInFlight) {
+			this.#refreshQueued = true;
+			return this.#refreshInFlight;
+		}
 		this.#refreshInFlight = this.#doRefresh().finally(() => {
 			this.#refreshInFlight = null;
+			const shouldReplay = this.#refreshQueued && this.#started;
+			this.#refreshQueued = false;
+			if (shouldReplay) {
+				void this.#refresh();
+			}
 		});
 		return this.#refreshInFlight;
 	}
 
 	async #doRefresh(): Promise<void> {
+		const abortCtrl = new AbortController();
+		this.#refreshAbort = abortCtrl;
+
 		try {
-			const managed = await callDbusMethod<Record<string, Record<string, Record<string, any>>>>({
-				bus: 'system',
-				name: UDISKS_BUS,
-				path: UDISKS_PATH,
-				iface: OBJECT_MANAGER_IFACE,
-				method: 'GetManagedObjects',
-				timeoutMs: 3000
-			});
-			if (!this.#started || !managed || typeof managed !== 'object') return;
+			let managed: Record<string, Record<string, Record<string, any>>> = {};
+			try {
+				const raw = await callDbusMethod<Record<string, Record<string, Record<string, any>>>>({
+					bus: 'system',
+					name: UDISKS_BUS,
+					path: UDISKS_PATH,
+					iface: OBJECT_MANAGER_IFACE,
+					method: 'GetManagedObjects',
+					timeoutMs: 3000
+				});
+				if (raw && typeof raw === 'object') {
+					managed = raw;
+				}
+			} catch {
+				// UDisks2 unavailable — still collect VolumeMonitor & /proc/self/mounts
+			}
+			if (!this.#started) return;
 
 			const drivePropsMap = new Map<string, Record<string, any>>();
 			const driveHealthMap = new Map<string, DriveHealthInfo>();
@@ -414,7 +402,8 @@ class UdisksStorage implements StorageService {
 					const model = String(drv.Model ?? drv.Id ?? objPath.split('/').pop() ?? 'Drive').trim();
 					const nvme = ifaces?.[UDISKS_NVME_CTRL_IFACE];
 					const ata = ifaces?.[UDISKS_DRIVE_ATA_IFACE];
-					if (nvme) {
+					const nvmeUpdated = nvme?.SmartUpdated !== undefined ? Number(nvme.SmartUpdated) : 1;
+					if (nvme && nvmeUpdated > 0) {
 						const tempK = Number(nvme.SmartTemperature ?? 0);
 						const tempC = tempK > 200 && tempK < 500 ? Math.round(tempK - 273.15) : null;
 						const warnings = Array.isArray(nvme.SmartCriticalWarning)
@@ -571,18 +560,19 @@ class UdisksStorage implements StorageService {
 			this.#collectVolumeMonitorEntries(records);
 
 			// Supplement mounts from /proc/self/mounts (zero df forks) so btrfs/root subvolumes are included
-			const procMounts = await readProcMountsAsync();
+			const procMounts = await readProcMountsAsync(abortCtrl.signal);
+			if (!this.#started) return;
 			for (const pm of procMounts) {
 				if (!rawMounts.has(pm.mountPoint)) {
 					rawMounts.set(pm.mountPoint, pm);
 				}
 			}
 
-			// Query live filesystem usage for every mount point asynchronously via Gio.File
+			// Query live filesystem usage for every mount point asynchronously via `#sys/fs`
 			const mountEntries = [...rawMounts.values()];
 			const mountStatsList = await Promise.all(
 				mountEntries.map(async (m) => {
-					const stats = await queryFilesystemInfoAsync(m.mountPoint);
+					const stats = await queryFilesystemInfoAsync(m.mountPoint, abortCtrl.signal);
 					return { meta: m, stats };
 				})
 			);
@@ -591,17 +581,21 @@ class UdisksStorage implements StorageService {
 			const usageByMount = new Map<string, FsUsageStats>();
 			const mounts: StorageMount[] = [];
 			for (const { meta, stats } of mountStatsList) {
-				if (!stats || stats.sizeBytes <= 0) continue;
-				usageByMount.set(meta.mountPoint, stats);
+				const isVirtualUserMount =
+					meta.fsType.startsWith('fuse.') || !meta.device.startsWith('/dev/');
+				if ((!stats || stats.sizeBytes <= 0) && !isVirtualUserMount) continue;
+				if (stats && stats.sizeBytes > 0) {
+					usageByMount.set(meta.mountPoint, stats);
+				}
 				mounts.push({
 					device: meta.device,
 					mountPoint: meta.mountPoint,
-					fsType: meta.fsType || stats.fsType || 'unknown',
-					sizeBytes: stats.sizeBytes,
-					usedBytes: stats.usedBytes,
-					availableBytes: stats.availableBytes,
-					percentUsed: stats.percentUsed,
-					readOnly: stats.readOnly
+					fsType: meta.fsType || stats?.fsType || 'unknown',
+					sizeBytes: stats?.sizeBytes ?? 0,
+					usedBytes: stats?.usedBytes ?? 0,
+					availableBytes: stats?.availableBytes ?? 0,
+					percentUsed: stats?.percentUsed ?? 0,
+					readOnly: stats?.readOnly ?? false
 				});
 			}
 			mounts.sort((a, b) => {
@@ -627,11 +621,13 @@ class UdisksStorage implements StorageService {
 				for (const r of records) {
 					if (!this.#knownDriveIds.has(r.drive.id)) {
 						this.#ctx.emit('storage:drive-added', r.drive);
+						this.#notifyDriveAdded(r.drive);
 					}
 				}
 				for (const old of this.#records) {
 					if (!nextIds.has(old.drive.id)) {
 						this.#ctx.emit('storage:drive-removed', old.drive);
+						this.#notifyDriveRemoved(old.drive);
 					}
 				}
 			}
@@ -644,114 +640,164 @@ class UdisksStorage implements StorageService {
 				a.model.localeCompare(b.model)
 			);
 		} catch {
-			// UDisks2 unavailable
+			// Refresh failed
+		} finally {
+			if (this.#refreshAbort === abortCtrl) {
+				this.#refreshAbort = null;
+			}
+		}
+	}
+
+	#drivePreviews = new Map<string, EventHandle>();
+	#emitDrivePreview: EventEmitter | null = null;
+	#emitDriveToast: EventEmitter | null = null;
+
+	#ensureDriveEmitters(): void {
+		if (!this.#emitDrivePreview) {
+			this.#emitDrivePreview =
+				this.#ctx.register?.('preview', {
+					id: 'disk-drive',
+					label: 'Removable Drive',
+					icon: 'usb',
+					retain: true
+				}) ?? null;
+		}
+		if (!this.#emitDriveToast) {
+			this.#emitDriveToast =
+				this.#ctx.register?.('toast', {
+					id: 'disk-eject',
+					label: 'Drive Ejected',
+					icon: 'eject',
+					singleton: true
+				}) ?? null;
+		}
+	}
+
+	#notifyDriveAdded(drive: StorageDrive): void {
+		if (!this.#started) return;
+		this.#ensureDriveEmitters();
+		if (!this.#emitDrivePreview) return;
+		const sizeText = drive.sizeBytes > 0 ? formatBytes(drive.sizeBytes) : '';
+		const isLocked = drive.encrypted && !drive.unlocked;
+		const detail = [sizeText, isLocked ? 'Encrypted (Locked)' : drive.mountPoint || 'Unmounted']
+			.filter(Boolean)
+			.join(' · ');
+		const actions = [
+			...(!isLocked
+				? [
+						{
+							id: 'open',
+							label: drive.mounted ? 'Open' : 'Mount',
+							icon: drive.mounted ? 'folder_open' : 'usb',
+							primary: true,
+							onActivate: async () => {
+								try {
+									if (!drive.mounted) {
+										if (!handle.disposed) handle.emit({ statusNote: 'Mounting…' });
+										await this.mount(drive.id);
+									}
+									const updated = this.#drives.find((d) => d.id === drive.id);
+									const mp = updated?.mountPoint || drive.mountPoint || updated?.device;
+									if (mp) {
+										if (!handle.disposed) handle.emit({ statusNote: `Mounted at ${mp}` });
+										await openMountPath(mp);
+									}
+								} catch {
+									if (!handle.disposed) handle.emit({ statusNote: 'Mount failed' });
+								}
+							}
+						}
+					]
+				: []),
+			{
+				id: 'eject',
+				label: drive.kind === 'network' ? 'Disconnect' : 'Eject',
+				icon: drive.kind === 'network' ? 'link_off' : 'eject',
+				onActivate: async () => {
+					try {
+						if (!handle.disposed) handle.emit({ statusNote: 'Ejecting…' });
+						await this.eject(drive.id);
+						this.#drivePreviews.delete(drive.id);
+						if (this.#emitDriveToast && !handle.disposed) {
+							handle.next(this.#emitDriveToast, {
+								kind: 'feedback',
+								level: 'success',
+								icon: 'eject',
+								title: 'Safe to Remove',
+								body: drive.name || 'Drive ejected cleanly',
+								durationMs: 3200
+							});
+						} else if (!handle.disposed) {
+							handle.dispose('ejected');
+						}
+					} catch {
+						if (!handle.disposed) {
+							handle.emit({ statusNote: 'Device busy — close open files' });
+						}
+					}
+				}
+			}
+		];
+		const handle = this.#emitDrivePreview({
+			id: `drive-${drive.id}`,
+			icon: drive.kind === 'mtp' ? 'smartphone' : drive.kind === 'network' ? 'cloud' : 'usb',
+			title: drive.name || 'Removable Drive',
+			detail,
+			durationMs: 7500,
+			actions
+		});
+		this.#drivePreviews.set(drive.id, handle);
+		handle.onDispose(() => {
+			if (this.#drivePreviews.get(drive.id) === handle) {
+				this.#drivePreviews.delete(drive.id);
+			}
+		});
+	}
+
+	#notifyDriveRemoved(drive: StorageDrive): void {
+		const prev = this.#drivePreviews.get(drive.id);
+		if (prev) {
+			this.#drivePreviews.delete(drive.id);
+			prev.dispose('unplugged');
 		}
 	}
 
 	#collectVolumeMonitorEntries(records: InternalDriveRecord[]): void {
-		const vm = this.#volumeMonitor;
-		if (!vm) return;
-
-		const seenUris = new Set<string>();
-		const classifyUri = (uri: string): 'mtp' | 'network' | null => {
-			const colon = uri.indexOf(':');
-			if (colon <= 0) return null;
-			const scheme = uri.slice(0, colon).toLowerCase();
-			if (GVFS_MTP_SCHEMES.has(scheme)) return 'mtp';
-			if (GVFS_NET_SCHEMES.has(scheme)) return 'network';
-			return null;
-		};
-
-		try {
-			const volumes: any[] = vm.get_volumes?.() ?? [];
-			for (const vol of volumes) {
-				try {
-					// Skip local block devices already handled by UDisks2
-					const unixDev = vol.get_identifier?.('unix-device');
-					if (unixDev) continue;
-
-					const actRoot = vol.get_activation_root?.();
-					const mount = vol.get_mount?.() ?? null;
-					const rootFile = mount?.get_root?.() ?? actRoot ?? null;
-					const uri = String(rootFile?.get_uri?.() ?? '');
-					const kind = classifyUri(uri);
-					if (!kind) continue;
-
-					const key = uri || String(vol.get_uuid?.() ?? vol.get_name?.() ?? '');
-					if (!key || seenUris.has(key)) continue;
-					seenUris.add(key);
-
-					const mountPath = mount?.get_root?.()?.get_path?.() ?? null;
-					const name = String(vol.get_name?.() ?? mount?.get_name?.() ?? uri);
-					records.push({
-						drive: {
-							id: `gvfs:${key}`,
-							name,
-							device: uri,
-							mountPoint: mountPath,
-							sizeBytes: 0,
-							usedBytes: null,
-							removable: true,
-							encrypted: false,
-							unlocked: true,
-							mounted: Boolean(mount),
-							kind
-						},
-						blockPath: '',
-						fsPath: null,
-						encryptedPath: null,
-						drivePath: '',
-						canPowerOff: false,
-						uuid: String(vol.get_uuid?.() ?? ''),
-						gioVolume: vol,
-						gioMount: mount
-					});
-				} catch {
-					// ignore individual volume error
-				}
+		const existingMountPoints = new Set(
+			records.map((r) => r.drive.mountPoint).filter((mp): mp is string => Boolean(mp))
+		);
+		for (const v of volumes.list()) {
+			if (
+				v.uri.startsWith('file://') &&
+				v.mountPoint &&
+				existingMountPoints.has(v.mountPoint)
+			) {
+				continue;
 			}
-
-			const mounts: any[] = vm.get_mounts?.() ?? [];
-			for (const mnt of mounts) {
-				try {
-					const rootFile = mnt.get_root?.();
-					const uri = String(rootFile?.get_uri?.() ?? '');
-					const kind = classifyUri(uri);
-					if (!kind) continue;
-					if (seenUris.has(uri)) continue;
-					seenUris.add(uri);
-
-					const mountPath = rootFile?.get_path?.() ?? null;
-					const name = String(mnt.get_name?.() ?? uri);
-					records.push({
-						drive: {
-							id: `gvfs:${uri}`,
-							name,
-							device: uri,
-							mountPoint: mountPath,
-							sizeBytes: 0,
-							usedBytes: null,
-							removable: true,
-							encrypted: false,
-							unlocked: true,
-							mounted: true,
-							kind
-						},
-						blockPath: '',
-						fsPath: null,
-						encryptedPath: null,
-						drivePath: '',
-						canPowerOff: false,
-						uuid: String(mnt.get_uuid?.() ?? ''),
-						gioVolume: mnt.get_volume?.() ?? null,
-						gioMount: mnt
-					});
-				} catch {
-					// ignore individual mount error
-				}
-			}
-		} catch {
-			// VolumeMonitor query failed
+			records.push({
+				drive: {
+					id: v.id,
+					name: v.name,
+					device: v.uri,
+					mountPoint: v.mountPoint,
+					sizeBytes: 0,
+					usedBytes: null,
+					removable: true,
+					encrypted: false,
+					unlocked: true,
+					mounted: v.mounted,
+					kind: v.kind
+				},
+				blockPath: '',
+				fsPath: null,
+				encryptedPath: null,
+				drivePath: '',
+				canPowerOff: false,
+				uuid: v.uuid,
+				isVolumeEntry: true,
+				canEjectVolume: v.canEject,
+				canUnmountVolume: v.canUnmount
+			});
 		}
 	}
 
@@ -768,30 +814,31 @@ class UdisksStorage implements StorageService {
 		);
 	}
 
+	#callUdisks<T = unknown>(
+		path: string,
+		iface: string,
+		method: string,
+		signature = '(a{sv})',
+		args: readonly unknown[] = [{}],
+		timeoutMs = 10_000
+	): Promise<T> {
+		return callDbusMethod<T>({
+			bus: 'system',
+			name: UDISKS_BUS,
+			path,
+			iface,
+			method,
+			signature,
+			args,
+			timeoutMs
+		});
+	}
+
 	async mount(id: string): Promise<void> {
 		const rec = this.#findRecord(id);
 		if (!rec) throw new Error(`Storage volume not found: ${id}`);
-		if (rec.gioVolume) {
-			const Gio = getGI('Gio', '2.0');
-			await new Promise<void>((resolve, reject) => {
-				try {
-					rec.gioVolume.mount(
-						Gio?.MountMountFlags?.NONE ?? 0,
-						null,
-						null,
-						(_v: any, res: any) => {
-							try {
-								rec.gioVolume.mount_finish(res);
-								resolve();
-							} catch (err) {
-								reject(err);
-							}
-						}
-					);
-				} catch (err) {
-					reject(err);
-				}
-			});
+		if (rec.isVolumeEntry) {
+			await volumes.mount(rec.drive.id);
 			await this.#refresh();
 			return;
 		}
@@ -803,58 +850,21 @@ class UdisksStorage implements StorageService {
 			throw new Error(`Volume "${rec.drive.name}" has no mountable filesystem`);
 		}
 
-		await callDbusMethod<string>({
-			bus: 'system',
-			name: UDISKS_BUS,
-			path: targetPath,
-			iface: UDISKS_FS_IFACE,
-			method: 'Mount',
-			signature: '(a{sv})',
-			args: [{}],
-			timeoutMs: 10_000
-		});
+		await this.#callUdisks<string>(targetPath, UDISKS_FS_IFACE, 'Mount');
 		await this.#refresh();
 	}
 
 	async unmount(id: string): Promise<void> {
 		const rec = this.#findRecord(id);
 		if (!rec) return;
-		if (rec.gioMount) {
-			const Gio = getGI('Gio', '2.0');
-			await new Promise<void>((resolve, reject) => {
-				try {
-					rec.gioMount.unmount_with_operation(
-						Gio?.MountUnmountFlags?.NONE ?? 0,
-						null,
-						null,
-						(_m: any, res: any) => {
-							try {
-								rec.gioMount.unmount_with_operation_finish(res);
-								resolve();
-							} catch (err) {
-								reject(err);
-							}
-						}
-					);
-				} catch (err) {
-					reject(err);
-				}
-			});
+		if (rec.isVolumeEntry) {
+			await volumes.unmount(rec.drive.id);
 			await this.#refresh();
 			return;
 		}
 		if (!rec.fsPath) return;
 
-		await callDbusMethod({
-			bus: 'system',
-			name: UDISKS_BUS,
-			path: rec.fsPath,
-			iface: UDISKS_FS_IFACE,
-			method: 'Unmount',
-			signature: '(a{sv})',
-			args: [{}],
-			timeoutMs: 10_000
-		});
+		await this.#callUdisks(rec.fsPath, UDISKS_FS_IFACE, 'Unmount');
 		await this.#refresh();
 	}
 
@@ -864,30 +874,19 @@ class UdisksStorage implements StorageService {
 			throw new Error(`Encrypted LUKS volume not found: ${id}`);
 		}
 
-		const cleartextPath = await callDbusMethod<string>({
-			bus: 'system',
-			name: UDISKS_BUS,
-			path: rec.encryptedPath,
-			iface: UDISKS_ENCRYPTED_IFACE,
-			method: 'Unlock',
-			signature: '(sa{sv})',
-			args: [passphrase, {}],
-			timeoutMs: 15_000
-		});
+		const cleartextPath = await this.#callUdisks<string>(
+			rec.encryptedPath,
+			UDISKS_ENCRYPTED_IFACE,
+			'Unlock',
+			'(sa{sv})',
+			[passphrase, {}],
+			15_000
+		);
 
 		// Auto-mount the unlocked cleartext filesystem cleanly
 		if (typeof cleartextPath === 'string' && cleartextPath.startsWith('/')) {
 			try {
-				await callDbusMethod<string>({
-					bus: 'system',
-					name: UDISKS_BUS,
-					path: cleartextPath,
-					iface: UDISKS_FS_IFACE,
-					method: 'Mount',
-					signature: '(a{sv})',
-					args: [{}],
-					timeoutMs: 10_000
-				});
+				await this.#callUdisks<string>(cleartextPath, UDISKS_FS_IFACE, 'Mount');
 			} catch {
 				// Unlocked cleanly even if auto-mount is unsupported or already mounted
 			}
@@ -896,36 +895,37 @@ class UdisksStorage implements StorageService {
 		await this.#refresh();
 	}
 
+	async lockLuks(id: string): Promise<void> {
+		const rec = this.#findRecord(id);
+		if (!rec || !rec.encryptedPath) {
+			throw new Error(`Encrypted LUKS volume not found: ${id}`);
+		}
+		if (rec.drive.mounted && rec.fsPath) {
+			await this.#callUdisks(rec.fsPath, UDISKS_FS_IFACE, 'Unmount');
+		}
+		if (rec.drive.unlocked) {
+			await this.#callUdisks(
+				rec.encryptedPath,
+				UDISKS_ENCRYPTED_IFACE,
+				'Lock',
+				'(a{sv})',
+				[{}],
+				8000
+			);
+		}
+		await this.#refresh();
+	}
+
 	async eject(id: string): Promise<void> {
 		const rec = this.#findRecord(id);
 		if (!rec) return;
-		if (rec.gioMount || rec.gioVolume) {
-			const Gio = getGI('Gio', '2.0');
-			const target = rec.gioMount?.can_eject?.() ? rec.gioMount : rec.gioVolume?.can_eject?.() ? rec.gioVolume : null;
-			if (target) {
-				await new Promise<void>((resolve, reject) => {
-					try {
-						target.eject_with_operation(
-							Gio?.MountUnmountFlags?.NONE ?? 0,
-							null,
-							null,
-							(_t: any, res: any) => {
-								try {
-									target.eject_with_operation_finish(res);
-									resolve();
-								} catch (err) {
-									reject(err);
-								}
-							}
-						);
-					} catch (err) {
-						reject(err);
-					}
-				});
+		if (rec.isVolumeEntry) {
+			if (rec.canEjectVolume) {
+				await volumes.eject(rec.drive.id);
 				await this.#refresh();
 				return;
 			}
-			if (rec.gioMount) {
+			if (rec.drive.mounted && rec.canUnmountVolume) {
 				await this.unmount(id);
 				return;
 			}
@@ -940,47 +940,34 @@ class UdisksStorage implements StorageService {
 		// 1. Unmount all mounted filesystems on this drive
 		for (const sibling of siblings) {
 			if (sibling.drive.mounted && sibling.fsPath) {
-				await callDbusMethod({
-					bus: 'system',
-					name: UDISKS_BUS,
-					path: sibling.fsPath,
-					iface: UDISKS_FS_IFACE,
-					method: 'Unmount',
-					signature: '(a{sv})',
-					args: [{}],
-					timeoutMs: 10_000
-				});
+				await this.#callUdisks(sibling.fsPath, UDISKS_FS_IFACE, 'Unmount');
 			}
 		}
 
 		// 2. Lock any unlocked LUKS containers on this drive
 		for (const sibling of siblings) {
 			if (sibling.encryptedPath && sibling.drive.unlocked) {
-				await callDbusMethod({
-					bus: 'system',
-					name: UDISKS_BUS,
-					path: sibling.encryptedPath,
-					iface: UDISKS_ENCRYPTED_IFACE,
-					method: 'Lock',
-					signature: '(a{sv})',
-					args: [{}],
-					timeoutMs: 8000
-				}).catch(() => {});
+				await this.#callUdisks(
+					sibling.encryptedPath,
+					UDISKS_ENCRYPTED_IFACE,
+					'Lock',
+					'(a{sv})',
+					[{}],
+					8000
+				).catch(() => {});
 			}
 		}
 
 		// 3. Power off the underlying drive if supported
 		if (rec.canPowerOff && rec.drivePath && rec.drivePath !== '/') {
-			await callDbusMethod({
-				bus: 'system',
-				name: UDISKS_BUS,
-				path: rec.drivePath,
-				iface: UDISKS_DRIVE_IFACE,
-				method: 'PowerOff',
-				signature: '(a{sv})',
-				args: [{}],
-				timeoutMs: 8000
-			}).catch(() => {});
+			await this.#callUdisks(
+				rec.drivePath,
+				UDISKS_DRIVE_IFACE,
+				'PowerOff',
+				'(a{sv})',
+				[{}],
+				8000
+			).catch(() => {});
 		}
 
 		await this.#refresh();

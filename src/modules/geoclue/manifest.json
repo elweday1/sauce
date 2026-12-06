@@ -1,5 +1,21 @@
 {
   "id": "geoclue",
+  "meta": {
+    "label": "Location Services",
+    "icon": "location_on",
+    "description": "Privacy-first location provider (manual coordinates, GeoClue2 D-Bus, or opt-in IP lookup)"
+  },
   "provides": "location",
-  "priority": 50
+  "priority": 50,
+  "optional": {
+    "dbus": [
+      {
+        "id": "daemon.geoclue",
+        "name": "GeoClue2",
+        "bus": "system",
+        "service": "org.freedesktop.GeoClue2",
+        "purpose": "system geolocation fixes and location privacy indicator"
+      }
+    ]
+  }
 }

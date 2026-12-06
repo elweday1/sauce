@@ -5,11 +5,11 @@
  * and boots strictly `--only lock` (loading only `lock` and its optional service enhancements).
  */
 
-import GLib from 'gi://GLib?version=2.0';
+import { env } from '#sys/desktop';
 import { bootShellHost } from '../../host/boot.ts';
-import { registerBuiltinModules } from '#modules/catalog';
+import { registerModules } from '#modules/catalog';
 
-const isDemo = GLib.getenv('SHELL_LOCK_DEMO') === '1';
+const isDemo = env.get('SHELL_LOCK_DEMO') === '1';
 
 void bootShellHost({
 	applicationId: isDemo ? 'dev.shell.LockDemo' : 'dev.shell.Lock',
@@ -24,19 +24,19 @@ void bootShellHost({
 					lock: ['lock', 'status']
 				}
 			}),
-	// Never load notifications-daemon in the isolated lock process: it claims the singleton
-	// org.freedesktop.Notifications bus name and would hijack notifications from sauce.service
-	// (and transitively spawn pipewire). In demo mode also skip logind-idle so preview never
-	// acquires a systemd-logind sleep inhibitor.
+	// Never load notifications or audio in the isolated lock process: notifications claims the
+	// singleton org.freedesktop.Notifications bus name and mounts a duplicate shell-osd surface,
+	// while audio spawns duplicate PipeWire/pw-privacy native daemons. In demo mode also skip
+	// logind-idle so preview never acquires a systemd-logind sleep inhibitor.
 	forceCliArgs: [
 		'--only',
 		'lock',
 		'--without',
 		isDemo
-			? 'notifications-daemon,pipewire,bluez,logind-idle'
-			: 'notifications-daemon,pipewire,bluez'
+			? 'notifications,audio,bluetooth,logind-idle'
+			: 'notifications,audio,bluetooth'
 	],
 	registerLoaders(loader) {
-		registerBuiltinModules(loader);
+		registerModules(loader);
 	}
 });

@@ -21,6 +21,10 @@ sauce module disable keyboard
 
 - **Optional capabilities:** `compositor`
 
+## Options
+
+- `alwaysShow` (`boolean`, default `false`): Keep the bar pill visible even when only one keyboard layout is configured.
+
 ## IPC
 
 - Target `keyboard`: `next`, `status`, `switchTo`

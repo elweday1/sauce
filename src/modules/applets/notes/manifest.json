@@ -1,0 +1,10 @@
+{
+  "id": "notes",
+  "meta": {
+    "label": "Quick Notes",
+    "icon": "sticky_note_2",
+    "description": "Portable scratchpad notes widget for Dash, Control Center, or Bar",
+    "defaultSpan": 4,
+    "defaultSection": "end"
+  }
+}

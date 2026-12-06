@@ -13,7 +13,7 @@ window.shell-wallpapers-window {
 }
 
 window.shell-wallpaper-window {
-	background-color: #0b0c10;
+	background-color: var(--shell-bg);
 	background-image: none;
 	border: none;
 	box-shadow: none;
@@ -93,7 +93,7 @@ button.wp-modal-close {
 	min-width: 28px;
 	min-height: 28px;
 	padding: 0;
-	border-radius: 999px;
+	border-radius: var(--shell-radius-icon);
 	background-color: var(--shell-tint-1);
 	background-image: none;
 	border: 1px solid transparent;
@@ -201,19 +201,33 @@ button.wp-card:hover {
 	border-color: var(--shell-tint-5);
 }
 
+button.wp-card:focus-visible {
+	outline: 2px solid var(--shell-focus-ring);
+	outline-offset: 2px;
+}
+
 button.wp-card.active {
 	border-color: var(--shell-secondary);
 	box-shadow: 0 0 0 1px color-mix(in srgb, var(--shell-secondary) 35%, transparent);
+}
+
+button.wp-card.applying {
+	opacity: 0.78;
+	border-color: var(--shell-secondary);
 }
 
 button.wp-card:active {
 	transform: scale(0.98);
 }
 
+.wp-empty-card {
+	padding: 20px 16px;
+}
+
 .wp-active-badge {
 	min-width: 22px;
 	min-height: 22px;
-	border-radius: 999px;
+	border-radius: var(--shell-radius-icon);
 	background-color: var(--shell-secondary);
 	color: var(--shell-on-secondary);
 	box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);

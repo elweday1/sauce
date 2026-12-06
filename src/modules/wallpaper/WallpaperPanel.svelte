@@ -9,17 +9,11 @@
 	 * - 2D keyboard arrow navigation (`rovingTabIndex({ orientation: 'both' })` + column-aware Up/Down!).
 	 */
 	import { onMount } from 'svelte';
-	import {
-		announce,
-		collectFocusableChildren,
-		getGI,
-		openFile,
-		rovingTabIndex,
-		setup,
-		SignalScope
-	} from '#gtk';
 	import type { ModuleContext, PresentationMode } from '#host';
+	import { openFile } from '#sys/dialog';
 	import { CoverImage, MatIcon, PopoverHeader } from '#ui';
+	import { announce, collectFocusableChildren, rovingTabIndex } from '#ui/a11y';
+	import { setup, SignalScope } from '#ui/surface';
 	import { wallpaperStore } from './wallpaper-store.svelte.ts';
 
 	let {
@@ -47,6 +41,7 @@
 	let selectedFolder = $state<string>('all');
 	const LAZY_BATCH_SIZE = 24;
 	let visibleCount = $state(LAZY_BATCH_SIZE);
+	let gridHydrated = $state(false);
 
 	const outputTargets = $derived(wallpaperStore.listOutputTargets(ctx));
 	const activeTargetPath = $derived(
@@ -69,6 +64,28 @@
 		void searchQuery;
 		void selectedFolder;
 		visibleCount = LAZY_BATCH_SIZE;
+	});
+
+	// Clear stale folder filter if a rescan removes that folder
+	$effect(() => {
+		if (
+			selectedFolder !== 'all' &&
+			!wallpaperStore.folders.some((f) => f.path === selectedFolder)
+		) {
+			selectedFolder = 'all';
+		}
+	});
+
+	// Fall back to 'all' if a previously selected target monitor is unplugged
+	$effect(() => {
+		const target = wallpaperStore.selectedTargetEdidKey;
+		if (
+			target !== 'all' &&
+			outputTargets.length > 0 &&
+			!outputTargets.some((t) => t.edidKey === target)
+		) {
+			wallpaperStore.selectedTargetEdidKey = 'all';
+		}
 	});
 
 	const visibleItems = $derived(filtered.slice(0, visibleCount));
@@ -133,35 +150,33 @@
 		announce(panelWidget, `Wallpaper set to ${name}`, 'medium');
 	}
 
+	let gridWidget: any = null;
+	const attachGridRef = setup((w: any) => {
+		gridWidget = w;
+		return () => {
+			if (gridWidget === w) gridWidget = null;
+		};
+	});
+
 	/**
 	 * Enhances `rovingTabIndex` with true 2D Up/Down column jumps across the N-column wallpaper grid.
 	 */
-	const attach2DGridNav = setup((widget: any) => {
-		const Gtk = getGI('Gtk', '4.0');
-		const Gdk = getGI('Gdk', '4.0');
-		if (!Gtk?.EventControllerKey || !Gdk || typeof widget.add_controller !== 'function') return;
-
-		const scope = new SignalScope();
-		const ctrl = new Gtk.EventControllerKey();
-		scope.connect(ctrl, 'key-pressed', (_c: any, keyval: number) => {
-			if (keyval !== Gdk.KEY_Up && keyval !== Gdk.KEY_Down) return false;
-			const focusables = collectFocusableChildren(widget);
-			if (focusables.length === 0) return false;
-			// Note: in GJS, `Gtk.Widget.has_focus` is a boolean GObject property (shadows gtk_widget_has_focus).
-			const curIdx = focusables.findIndex((f: any) => Boolean(f.has_focus));
-			if (curIdx < 0) return false;
-			const delta = keyval === Gdk.KEY_Down ? columns : -columns;
-			const nextIdx = curIdx + delta;
-			if (nextIdx >= 0 && nextIdx < focusables.length) {
-				focusables[nextIdx]?.grab_focus?.();
-				return true;
-			}
-			return false;
-		});
-		widget.add_controller(ctrl);
-		scope.add(() => widget.remove_controller?.(ctrl));
-		return () => scope.dispose();
-	});
+	function handleGridKeyDown(ev: { key: string }): boolean {
+		if (ev.key !== 'ArrowUp' && ev.key !== 'ArrowDown') return false;
+		if (!gridWidget) return false;
+		const focusables = collectFocusableChildren(gridWidget);
+		if (focusables.length === 0) return false;
+		// Note: in GJS, `Gtk.Widget.has_focus` is a boolean GObject property (shadows gtk_widget_has_focus).
+		const curIdx = focusables.findIndex((f: any) => Boolean(f.has_focus));
+		if (curIdx < 0) return false;
+		const delta = ev.key === 'ArrowDown' ? columns : -columns;
+		const nextIdx = curIdx + delta;
+		if (nextIdx >= 0 && nextIdx < focusables.length) {
+			focusables[nextIdx]?.grab_focus?.();
+			return true;
+		}
+		return false;
+	}
 
 	const attachPanel = setup((w: any) => {
 		panelWidget = w;
@@ -172,6 +187,11 @@
 
 	onMount(() => {
 		void wallpaperStore.ensureScanned();
+		// Defer heavy 24-card thumbnail grid hydration by 1 frame so modal/popover enter animation stays 60fps
+		const t = setTimeout(() => {
+			gridHydrated = true;
+		}, 16);
+		return () => clearTimeout(t);
 	});
 </script>
 
@@ -215,6 +235,7 @@
 		<button
 			class="wp-icon-btn"
 			focusable
+			sensitive={wallpaperStore.items.length > 0}
 			aria-label="Random wallpaper"
 			tooltip="Random Wallpaper"
 			onclick={() => void wallpaperStore.randomWallpaper(wallpaperStore.selectedTargetEdidKey)}
@@ -224,6 +245,7 @@
 		<button
 			class="wp-icon-btn"
 			focusable
+			sensitive={!wallpaperStore.scanning}
 			aria-label="Rescan wallpaper folders"
 			tooltip="Rescan Wallpaper Folders"
 			onclick={() => void wallpaperStore.refresh()}
@@ -244,7 +266,7 @@
 					onclick={() => (wallpaperStore.selectedTargetEdidKey = 'all')}
 				>
 					<box spacing={4} valign="center">
-						<MatIcon name="monitors" size={13} />
+						<MatIcon name="desktop_windows" size={13} />
 						<label>All Displays</label>
 					</box>
 				</button>
@@ -310,11 +332,12 @@
 	<!-- Folder Filter Chips -->
 	{#if wallpaperStore.folders.length > 1}
 		<scrolledwindow vscrollbar-policy="never" hscrollbar-policy="automatic">
-			<box spacing={5}>
+			<box spacing={5} accessible-role="group" aria-label="Filter by folder">
 				<button
 					class="wp-folder-chip"
 					class:active={selectedFolder === 'all'}
 					focusable
+					aria-pressed={selectedFolder === 'all'}
 					onclick={() => (selectedFolder = 'all')}
 				>
 					<label>All</label>
@@ -324,6 +347,7 @@
 						class="wp-folder-chip"
 						class:active={selectedFolder === folder.path}
 						focusable
+						aria-pressed={selectedFolder === folder.path}
 						onclick={() => (selectedFolder = folder.path)}
 					>
 						<label>{folder.label} ({folder.count})</label>
@@ -334,18 +358,54 @@
 	{/if}
 
 	<!-- 2D Keyboard-Navigable Async Thumbnail Grid (`#ui/CoverImage`) -->
-	{#if rows.length === 0}
+	{#if !gridHydrated}
+		<box height-request={gridHeight} hexpand halign="fill" valign="center">
+			<box orientation="vertical" spacing={6} halign="center" valign="center" hexpand vexpand>
+				<spinner spinning={true} width-request={20} height-request={20} />
+			</box>
+		</box>
+	{:else if rows.length === 0}
 		<box
-			class="shell-card"
+			class="shell-card wp-empty-card"
 			orientation="vertical"
-			spacing={6}
-			halign="center"
+			spacing={8}
+			hexpand
+			halign="fill"
 			valign="center"
 			height-request={180}
 		>
-			<MatIcon name="image_not_supported" size={28} class="shell-muted" />
-			<label class="shell-pop-sub">No wallpapers found</label>
-			<label class="shell-pop-sub">Place images in ~/Pictures/Wallpapers or click Browse</label>
+			<box orientation="vertical" spacing={6} halign="center" valign="center" vexpand>
+				{#if wallpaperStore.scanning && wallpaperStore.items.length === 0}
+					<spinner spinning={true} width-request={24} height-request={24} />
+					<label class="shell-pop-sub">Scanning wallpaper folders…</label>
+				{:else if wallpaperStore.items.length > 0}
+					<MatIcon name="filter_list_off" size={28} class="shell-muted" />
+					<label class="shell-pop-sub">No matching wallpapers</label>
+					<button
+						class="shell-btn ghost"
+						halign="center"
+						focusable
+						onclick={() => {
+							searchQuery = '';
+							selectedFolder = 'all';
+						}}
+					>
+						Clear filters
+					</button>
+				{:else}
+					<MatIcon name="image_not_supported" size={28} class="shell-muted" />
+					<label class="shell-pop-sub">No wallpapers found</label>
+					<label class="shell-pop-sub">Place images in ~/Pictures/Wallpapers or browse</label>
+					<button
+						class="shell-btn ghost"
+						halign="center"
+						focusable
+						onclick={() => void browseCustomWallpaper()}
+					>
+						Browse Image…
+					</button>
+				{/if}
+			</box>
 		</box>
 	{:else}
 		<scrolledwindow
@@ -361,17 +421,21 @@
 				spacing={8}
 				accessible-role="grid"
 				aria-label="Wallpapers"
+				{@attach attachGridRef}
 				{@attach rovingTabIndex({ orientation: 'horizontal', wrap: false })}
-				{@attach attach2DGridNav}
+				onkeydown={handleGridKeyDown}
 			>
 				{#each rows as row, rowIdx (row[0]?.path ?? rowIdx)}
 					<box spacing={8} homogeneous={true}>
 						{#each row as item, colIdx (item ? item.path : `empty-${rowIdx}-${colIdx}`)}
 							{#if item}
 								{@const isCurrent = item.path === activeTargetPath}
+								{@const isApplying = item.path === wallpaperStore.applyingPath}
 								<button
 									class="wp-card"
 									class:active={isCurrent}
+									class:applying={isApplying}
+									overflow="hidden"
 									focusable
 									aria-pressed={isCurrent}
 									aria-label={`${item.name} in ${item.folderLabel}${isCurrent ? ', currently active' : ''}`}
@@ -383,7 +447,7 @@
 											file={item.path}
 											width={columns === 3 ? 164 : 170}
 											height={columns === 3 ? 100 : 102}
-											radius={9}
+											radius={0}
 											scrim="bottom"
 											hexpand={true}
 										/>

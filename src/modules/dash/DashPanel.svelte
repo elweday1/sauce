@@ -10,17 +10,17 @@
 	 * - Quick-access subpages for Timer, Stopwatch, Add Widget, and any configured external KDL tabs.
 	 */
 	import { untrack } from 'svelte';
+	import { clipboard } from '#sys/desktop';
+	import { announce } from '#ui/a11y';
+	import { createSortableGrid, swipeTracker, type ResizeAxis } from '#ui/gestures';
+	import { scaleDuration } from '#ui/motion';
 	import {
-		announce,
-		copyToClipboard,
-		createSortableGrid,
-		getGI,
-		scaleDuration,
-		setup,
-		SignalScope,
-		swipeTracker
-	} from '#gtk';
-	import type { ResizeAxis } from '#gtk/dnd';
+		isFocusedEditable,
+		isPointerInsideButton,
+		isWidgetRtl,
+		pickWidgetHasClass,
+		setup
+	} from '#ui/surface';
 	import type { ActiveModuleHandle, ModuleContext, PresentationMode } from '#host';
 	import type { BatteryContract } from './deps.types.ts';
 	import type {
@@ -38,7 +38,7 @@
 		ContextMenu,
 		contextMenuTrigger,
 		CoverImage,
-		MaterialSlider,
+		Slider,
 		MatIcon,
 		PopoverHeader,
 		ShellBoundary,
@@ -121,6 +121,8 @@
 
 	let panelRoot: any = null;
 	let subpageWrapWidget: any = null;
+	let calendarEscapeHandler: (() => boolean) | null = null;
+	let copiedFeaturedTimer: ReturnType<typeof setTimeout> | null = null;
 	let now = $state(new Date());
 	let featuredIndex = $state(0);
 	let copiedFeaturedRowId = $state<string | null>(null);
@@ -188,6 +190,7 @@
 		const isPanelActive = active;
 		const targetSubpage = subpage;
 		if (!isPanelActive) {
+			mediaScrubbing = false;
 			untrack(() => {
 				dashTools.setPanelOpen(false);
 				dashGrid.resetSubpages();
@@ -225,21 +228,9 @@
 			}
 		});
 
-		const GLib = getGI('GLib', '2.0');
-		let handle: number | ReturnType<typeof setInterval> | null = null;
-		let isGlib = false;
-
-		if (GLib?.timeout_add_seconds) {
-			isGlib = true;
-			handle = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT ?? 0, 1, () => {
-				now = new Date();
-				return GLib.SOURCE_CONTINUE ?? true;
-			});
-		} else {
-			handle = setInterval(() => {
-				now = new Date();
-			}, 1000);
-		}
+		const handle = setInterval(() => {
+			now = new Date();
+		}, 1000);
 
 		return () => {
 			untrack(() => {
@@ -247,14 +238,7 @@
 				dashGrid.resetSubpages();
 				dashGrid.toggleEditMode(false);
 			});
-			if (handle !== null) {
-				try {
-					if (isGlib) GLib?.source_remove?.(handle as number);
-					else clearInterval(handle as ReturnType<typeof setInterval>);
-				} catch {
-					// ignore
-				}
-			}
+			clearInterval(handle);
 		};
 	});
 
@@ -284,7 +268,7 @@
 		const out: ExternalTabInfo[] = [];
 		for (const id of cfg.externalTabs) {
 			const handle = resolveHandle(id);
-			if (!handle?.surfaces?.panel) continue;
+			if (!(handle?.surfaces?.detail ?? handle?.surfaces?.panel)) continue;
 			out.push({
 				id,
 				label: handle.def.meta?.label ?? id,
@@ -300,6 +284,48 @@
 	let extSubError = $state<string | null>(null);
 	let extSubSeq = 0;
 
+	let loadedDynamicCards = $state<Record<string, any>>({});
+	let failedDynamicCards = $state<Record<string, boolean>>({});
+	const loadingDynamicCards = new Set<string>();
+
+	$effect(() => {
+		const c = activeCtx;
+		const ids = dashGrid.items.map((w) => w.id);
+		if (!c) return;
+		let cancelled = false;
+		const loaded = untrack(() => loadedDynamicCards);
+		const failed = untrack(() => failedDynamicCards);
+		for (const id of ids) {
+			if (loaded[id] || failed[id] || loadingDynamicCards.has(id)) continue;
+			const mod = c.getActiveModules().find((m) => m.id === id);
+			const loader = mod?.surfaces?.card ?? mod?.surfaces?.tile;
+			if (!loader) continue;
+			loadingDynamicCards.add(id);
+			void Promise.resolve()
+				.then(() => loader())
+				.then((modLoaded: any) => {
+					if (cancelled) return;
+					const comp = modLoaded?.default ?? modLoaded ?? null;
+					if (comp) {
+						loadedDynamicCards = { ...loadedDynamicCards, [id]: comp };
+					} else {
+						failedDynamicCards = { ...failedDynamicCards, [id]: true };
+					}
+				})
+				.catch(() => {
+					if (!cancelled) {
+						failedDynamicCards = { ...failedDynamicCards, [id]: true };
+					}
+				})
+				.finally(() => {
+					loadingDynamicCards.delete(id);
+				});
+		}
+		return () => {
+			cancelled = true;
+		};
+	});
+
 	$effect(() => {
 		const subId = dashGrid.activeSubpage;
 		if (
@@ -314,7 +340,7 @@
 			return;
 		}
 		const handle = resolveHandle(subId);
-		const loader = handle?.surfaces?.panel;
+		const loader = handle?.surfaces?.detail ?? handle?.surfaces?.panel;
 		if (!loader) {
 			extSubComp = null;
 			extSubLoading = false;
@@ -469,10 +495,12 @@
 
 	function handleCopyFeaturedRow(row: CalendarFeaturedRow): void {
 		const text = row.copyText || `${row.label}: ${row.value}`;
-		copyToClipboard(text);
+		clipboard.writeText(text);
 		copiedFeaturedRowId = row.id;
 		announce(panelRoot, `Copied ${text}`, 'medium');
-		setTimeout(() => {
+		if (copiedFeaturedTimer !== null) clearTimeout(copiedFeaturedTimer);
+		copiedFeaturedTimer = setTimeout(() => {
+			copiedFeaturedTimer = null;
 			if (copiedFeaturedRowId === row.id) copiedFeaturedRowId = null;
 		}, 1400);
 	}
@@ -514,35 +542,10 @@
 	let resizePreviewRowSpan = $state<number>(1);
 	let activeResizeAxis = $state<ResizeAxis | null>(null);
 
-	function isPointerInsideButton(gridWidget: any, sx: number, sy: number): boolean {
-		const Gtk = getGI('Gtk', '4.0');
-		if (!Gtk || !gridWidget?.pick) return false;
-		try {
-			let cur = gridWidget.pick(sx, sy, Gtk.PickFlags.DEFAULT);
-			while (cur && cur !== gridWidget) {
-				if (cur instanceof Gtk.Button) return true;
-				cur = cur.get_parent?.();
-			}
-		} catch {
-			// ignore
-		}
-		return false;
-	}
-
 	function detectResizeHandleAxis(gridWidget: any, sx: number, sy: number): ResizeAxis | null {
-		const Gtk = getGI('Gtk', '4.0');
-		if (!Gtk || !gridWidget?.pick) return null;
-		try {
-			let cur = gridWidget.pick(sx, sy, Gtk.PickFlags.DEFAULT);
-			while (cur && cur !== gridWidget) {
-				if (cur.has_css_class?.('dash-resize-xy')) return 'xy';
-				if (cur.has_css_class?.('dash-resize-x')) return 'x';
-				if (cur.has_css_class?.('dash-resize-y')) return 'y';
-				cur = cur.get_parent?.();
-			}
-		} catch {
-			// ignore
-		}
+		if (pickWidgetHasClass(gridWidget, sx, sy, ['dash-resize-xy'])) return 'xy';
+		if (pickWidgetHasClass(gridWidget, sx, sy, ['dash-resize-x'])) return 'x';
+		if (pickWidgetHasClass(gridWidget, sx, sy, ['dash-resize-y'])) return 'y';
 		return null;
 	}
 
@@ -649,94 +652,66 @@
 		});
 	});
 
-	function isFocusedEditable(widget: any): boolean {
-		const Gtk = getGI('Gtk', '4.0');
-		if (!Gtk || !widget) return false;
-		try {
-			const root = widget.get_root?.();
-			const focused = root?.get_focus?.();
-			if (!focused) return false;
-			if (Gtk.Editable && focused instanceof Gtk.Editable) return true;
-			if (Gtk.Entry && focused instanceof Gtk.Entry) return true;
-			if (Gtk.SearchEntry && focused instanceof Gtk.SearchEntry) return true;
-			if (Gtk.TextView && focused instanceof Gtk.TextView) return true;
-			if (Gtk.Text && focused instanceof Gtk.Text) return true;
-		} catch {
-			// ignore
-		}
-		return false;
-	}
-
-	// Keyboard Navigation (`Alt+Left` / RTL `Alt+Right`, `Backspace` outside entries, `Ctrl+Z`, `Escape`) + Touch Swipe-Back
-	const attachNavigation = setup((widget: any) => {
+	const attachPanelRoot = setup((widget: any) => {
 		panelRoot = widget;
-		const Gtk = getGI('Gtk', '4.0');
-		const Gdk = getGI('Gdk', '4.0');
-		const scope = new SignalScope();
-		const isRtl = () =>
-			Boolean(Gtk?.TextDirection?.RTL !== undefined && widget?.get_direction?.() === Gtk.TextDirection.RTL);
-
-		if (Gtk?.EventControllerKey && Gdk && widget?.add_controller) {
-			const keyCtrl = new Gtk.EventControllerKey();
-			keyCtrl.set_propagation_phase?.(Gtk.PropagationPhase.CAPTURE);
-			scope.connect(
-				keyCtrl,
-				'key-pressed',
-				(_c: any, keyval: number, _keycode: number, state: number) => {
-					const altHeld = (state & (Gdk.ModifierType?.ALT_MASK ?? 8)) !== 0;
-					const ctrlHeld = (state & (Gdk.ModifierType?.CONTROL_MASK ?? 4)) !== 0;
-
-					if (keyval === Gdk.KEY_Escape) {
-						if (dashGrid.activeSubpage !== null) {
-							handleBack();
-							return true;
-						}
-						if (dashGrid.editMode) {
-							dashGrid.toggleEditMode(false);
-							resetDragState();
-							return true;
-						}
-						if (!isFocusedEditable(widget)) {
-							handleClose();
-							return true;
-						}
-						return false;
-					}
-
-					const backKey = isRtl() ? Gdk.KEY_Right : Gdk.KEY_Left;
-					if (altHeld && keyval === backKey && dashGrid.activeSubpage !== null) {
-						handleBack();
-						return true;
-					}
-
-					if (
-						keyval === Gdk.KEY_BackSpace &&
-						dashGrid.activeSubpage !== null &&
-						!isFocusedEditable(widget)
-					) {
-						handleBack();
-						return true;
-					}
-
-					if (ctrlHeld && (keyval === Gdk.KEY_z || keyval === Gdk.KEY_Z) && dashGrid.editMode) {
-						if (dashGrid.undo()) {
-							announce(widget, 'Undid dashboard layout change', 'medium');
-							return true;
-						}
-					}
-
-					return false;
-				}
-			);
-			widget.add_controller(keyCtrl);
-			scope.add(() => widget.remove_controller?.(keyCtrl));
-		}
-
 		return () => {
-			scope.dispose();
+			if (copiedFeaturedTimer !== null) {
+				clearTimeout(copiedFeaturedTimer);
+				copiedFeaturedTimer = null;
+			}
+			widgetCtxMenus.clear();
+			calendarEscapeHandler = null;
+			resetDragState();
 			if (panelRoot === widget) panelRoot = null;
 		};
 	});
+
+	// Keyboard Navigation (`Alt+Left` / RTL `Alt+Right`, `Backspace` outside entries, `Ctrl+Z`, `Escape`)
+	function handleKeyDownCapture(e: { key: string; altKey?: boolean; ctrlKey?: boolean }): boolean {
+		if (e.key === 'Escape') {
+			if (calendarEscapeHandler?.()) {
+				return true;
+			}
+			if (dashGrid.activeSubpage !== null) {
+				handleBack();
+				return true;
+			}
+			if (dashGrid.editMode) {
+				dashGrid.toggleEditMode(false);
+				resetDragState();
+				return true;
+			}
+			if (!isFocusedEditable(panelRoot)) {
+				handleClose();
+				return true;
+			}
+			return false;
+		}
+
+		const backKey = isWidgetRtl(panelRoot) ? 'ArrowRight' : 'ArrowLeft';
+		if (e.altKey && e.key === backKey && dashGrid.activeSubpage !== null) {
+			handleBack();
+			return true;
+		}
+
+		if (
+			e.key === 'Backspace' &&
+			dashGrid.activeSubpage !== null &&
+			!isFocusedEditable(panelRoot)
+		) {
+			handleBack();
+			return true;
+		}
+
+		if (e.ctrlKey && (e.key === 'z' || e.key === 'Z') && dashGrid.editMode) {
+			if (dashGrid.undo()) {
+				announce(panelRoot, 'Undid dashboard layout change', 'medium');
+				return true;
+			}
+		}
+
+		return false;
+	}
 
 	function buildEditWidgetMenu(
 		id: DashWidgetId,
@@ -834,6 +809,7 @@
 				<button
 					class="shell-chip sm on dash-compact-btn"
 					focusable
+					aria-label={dashTools.timerRunning ? 'Pause timer' : 'Start timer'}
 					onclick={() => dashTools.toggleTimer()}
 				>
 					<box spacing={4} valign="center">
@@ -924,6 +900,7 @@
 				<button
 					class="shell-chip sm on dash-compact-btn"
 					focusable
+					aria-label={dashTools.swRunning ? 'Pause stopwatch' : 'Start stopwatch'}
 					onclick={() => dashTools.toggleStopwatch()}
 				>
 					<box spacing={4} valign="center">
@@ -935,6 +912,7 @@
 					class="cal-cap-chip"
 					focusable
 					disabled={!dashTools.swRunning}
+					aria-label="Record stopwatch lap"
 					onclick={() => dashTools.lapStopwatch()}
 				>
 					Lap
@@ -1260,7 +1238,7 @@
 						</box>
 					</centerbox>
 
-					{#if card.progressFraction !== undefined}
+					{#if typeof card.progressFraction === 'number' && Number.isFinite(card.progressFraction)}
 						<progressbar
 							class="shell-progress"
 							fraction={Math.max(0, Math.min(1, card.progressFraction))}
@@ -1398,6 +1376,9 @@
 				firstDayOfWeek={configuredFirstDayOfWeek}
 				{inputMode}
 				onClose={handleClose}
+				onRegisterEscape={(fn) => {
+					calendarEscapeHandler = fn;
+				}}
 			/>
 
 		{:else if id === 'timer'}
@@ -1493,7 +1474,7 @@
 
 				{#if rowSpan >= 2}
 					<box orientation="vertical" spacing={3} vexpand valign="end">
-						<MaterialSlider
+						<Slider
 							size="sm"
 							label="Track position"
 							valueText={mediaDurationSec > 0
@@ -1593,6 +1574,32 @@
 					{/if}
 				{/if}
 			</box>
+		{:else}
+			{@const dynMod = activeCtx?.getActiveModules().find((m) => m.id === id)}
+			{#if dynMod && (dynMod.surfaces?.card || dynMod.surfaces?.tile)}
+				{@const CardComp = loadedDynamicCards[id]}
+				{#if CardComp}
+					<CardComp
+						ctx={dynMod.ctx}
+						{span}
+						host={{
+							role: 'card',
+							span,
+							openDetail: () => dashGrid.openSubpage(id),
+							close: () => handleClose()
+						}}
+						onOpenSubpage={() => dashGrid.openSubpage(id)}
+					/>
+				{:else if failedDynamicCards[id]}
+					<box class="shell-card compact" valign="center" halign="center" vexpand hexpand>
+						<label class="shell-pop-sub">{dynMod.def.meta?.label || id} unavailable</label>
+					</box>
+				{:else}
+					<box class="shell-card compact" valign="center" halign="center" vexpand hexpand>
+						<label class="shell-pop-sub">Loading {dynMod.def.meta?.label || id}…</label>
+					</box>
+				{/if}
+			{/if}
 		{/if}
 	</ShellBoundary>
 {/snippet}
@@ -1600,9 +1607,10 @@
 <!-- ==================== PANEL ROOT ==================== -->
 
 <box
-	{@attach attachNavigation}
+	{@attach attachPanelRoot}
 	{@attach attachSwipeBack}
 	{@attach dnd.keyboard}
+	onkeydowncapture={handleKeyDownCapture}
 	class="dash-panel-root"
 	class:standalone={presentation === 'standalone'}
 	orientation="vertical"
@@ -1873,11 +1881,13 @@
 								orientation="vertical"
 								spacing={0}
 							>
-								<ContextMenu
-									label={`${def?.label ?? item.id} widget options`}
-									items={buildEditWidgetMenu(item.id, item.span, item.rowspan)}
-									onbind={(api) => widgetCtxMenus.set(item.id, api)}
-								/>
+								{#if dashGrid.editMode}
+									<ContextMenu
+										label={`${def?.label ?? item.id} widget options`}
+										items={buildEditWidgetMenu(item.id, item.span, item.rowspan)}
+										onbind={(api) => widgetCtxMenus.set(item.id, api)}
+									/>
+								{/if}
 
 								<overlay vexpand valign="fill" hexpand>
 									<box

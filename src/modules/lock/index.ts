@@ -5,7 +5,7 @@
  * Security invariant: IPC exposes ONLY `lock`, `demo`, `status` — NEVER `unlock` or `forceReset`!
  */
 
-import { getGI } from '#gtk';
+import { env } from '#sys/desktop';
 import { defineSettings, owned, type ModuleBehavior, type ModuleContext } from '#host';
 import type { AuthContract } from './auth-types.ts';
 import { lockController } from './controller.svelte.ts';
@@ -27,17 +27,48 @@ export const lockModule: ModuleBehavior = {
 		overlay: () => import('./LockOverlay.svelte')
 	},
 
-	style: () => import('./style.css').then((m) => m.default),
+	style: () => import('#ui').then((m) => m.authScreenCss),
 
 	settings: defineSettings({
 		moduleId: 'lock',
 		page: 'security-privacy/screen-security',
+		pages: [
+			{
+				id: 'security-privacy/screen-security',
+				category: 'security-privacy',
+				label: 'Lock Screen, PAM & Greeter',
+				description: 'Session lockscreen, PAM authentication, fingerprint unlock, and boot greeter',
+				icon: 'shield_lock',
+				order: 10
+			}
+		],
 		groups: [
+			{
+				id: 'pam-auth',
+				page: 'security-privacy/screen-security',
+				title: 'PAM & Biometric Authentication',
+				order: 10,
+				fields: [
+					owned.text('pamService', 'sauce', {
+						label: 'PAM Service Name',
+						description: 'PAM stack in /etc/pam.d/ used for password verification (defaults to sauce -> login)',
+						icon: 'key',
+						placeholder: 'sauce',
+						keywords: ['pam', 'auth', 'password', 'service', 'security', 'lock']
+					}),
+					owned.toggle('fingerprint', true, {
+						label: 'Fingerprint Unlock (fprintd)',
+						description: 'Allow unlocking the session in parallel with biometric fingerprint verification',
+						icon: 'fingerprint',
+						keywords: ['lock', 'fingerprint', 'biometric', 'fprintd', 'auth']
+					})
+				]
+			},
 			{
 				id: 'lock-screen',
 				page: 'security-privacy/screen-security',
-				title: 'Lock Screen & Authentication',
-				order: 10,
+				title: 'Lock Screen Display',
+				order: 20,
 				fields: [
 					owned.toggle('showClock', true, {
 						label: 'Show Clock',
@@ -50,12 +81,6 @@ export const lockModule: ModuleBehavior = {
 						description: 'Display your profile photo above the authentication prompt',
 						icon: 'account_circle',
 						keywords: ['lock', 'avatar', 'profile', 'user', 'photo']
-					}),
-					owned.toggle('fingerprint', true, {
-						label: 'Fingerprint Unlock',
-						description: 'Allow unlocking the session with fprintd biometric verification',
-						icon: 'fingerprint',
-						keywords: ['lock', 'fingerprint', 'biometric', 'fprintd', 'auth']
 					}),
 					owned.toggle('showMedia', true, {
 						label: 'Show Media Controls',
@@ -95,7 +120,7 @@ export const lockModule: ModuleBehavior = {
 		const auth = overrideAuth ?? ownedAuth;
 		const unbind = lockController.bindContext(ctx, auth);
 
-		if (String(getGI('GLib', '2.0')?.getenv?.('SHELL_LOCK_DEMO') ?? '') === '1') {
+		if (env.get('SHELL_LOCK_DEMO') === '1') {
 			lockController.openDemo();
 		}
 

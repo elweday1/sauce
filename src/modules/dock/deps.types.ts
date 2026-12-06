@@ -217,6 +217,9 @@ export interface WindowThumbsContract {
 	requestCaptureAll(): void;
 	requestCaptureApp(appId: string): void;
 	requestCaptureWindow(id: number | string): void;
+	startStreamApp?(appId: string): void;
+	startStreamWindow?(id: number | string): void;
+	stopStream?(): void;
 	getThumb(win: WindowThumbLookupTarget): WindowThumbEntry | null;
 	getThumbPath(win: WindowThumbLookupTarget): string | null;
 	getThumbTexture(win: WindowThumbLookupTarget): any | null;

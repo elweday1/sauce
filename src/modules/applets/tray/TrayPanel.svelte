@@ -1,6 +1,7 @@
 <script lang="ts">
 	import type { TrayContract, TrayItemInfo, TrayItemVisibility } from './types.ts';
-	import { announce, setup } from '#gtk';
+	import { announce } from '#ui/a11y';
+	import { setup } from '#ui/surface';
 	import type { ModuleContext, PresentationMode } from '#host';
 	import {
 		ContextMenu,
@@ -23,17 +24,31 @@
 
 	let {
 		presentation = 'popover',
+		active = true,
 		onBack,
 		onback,
 		ctx,
 		tray: trayProp
 	}: {
 		presentation?: PresentationMode;
+		active?: boolean;
 		onBack?: () => void;
 		onback?: () => void;
 		ctx?: ModuleContext<TrayModuleConfig>;
 		tray?: TrayContract | null;
 	} = $props();
+
+	let listReady = $state(false);
+	$effect(() => {
+		if (!active) {
+			listReady = false;
+			return;
+		}
+		const tid = setTimeout(() => {
+			listReady = true;
+		}, 16);
+		return () => clearTimeout(tid);
+	});
 
 	type FilterTier = 'all' | TrayItemVisibility;
 
@@ -52,6 +67,13 @@
 	const visibleCount = $derived(items.filter((i) => i.visibility === 'visible').length);
 	const hiddenCount = $derived(items.filter((i) => i.visibility === 'hidden').length);
 	const disabledCount = $derived(items.filter((i) => i.visibility === 'disabled').length);
+	const headerSubtitle = $derived(
+		!tray
+			? 'Tray service inactive'
+			: items.length === 0
+				? 'No active tray apps'
+				: `${visibleCount} bar · ${hiddenCount} overflow · ${disabledCount} off`
+	);
 
 	const filteredItems = $derived(
 		filterTier === 'all' ? items : items.filter((i) => i.visibility === filterTier)
@@ -79,10 +101,34 @@
 	}
 
 	async function setItemVisibility(item: TrayItemInfo, vis: TrayItemVisibility) {
-		if (!tray) return;
+		if (!tray || item.visibility === vis) return;
 		await tray.setVisibility?.(item.normalizedId, vis);
 		const desc = vis === 'visible' ? 'visible in bar' : vis === 'hidden' ? 'hidden in overflow' : 'disabled';
 		announce(panelWidget, `${item.title} set to ${desc}`, 'medium');
+	}
+
+	const rowCleanupAttachments = new Map<string, ReturnType<typeof setup>>();
+	const rowCtxTriggerAttachments = new Map<string, ReturnType<typeof contextMenuTrigger>>();
+	function attachRowCleanup(itemId: string) {
+		let fn = rowCleanupAttachments.get(itemId);
+		if (!fn) {
+			fn = setup(() => () => {
+				rowCleanupAttachments.delete(itemId);
+				rowCtxTriggerAttachments.delete(itemId);
+				delete rowMenus[itemId];
+			});
+			rowCleanupAttachments.set(itemId, fn);
+		}
+		return fn;
+	}
+
+	function attachRowContextTrigger(itemId: string) {
+		let fn = rowCtxTriggerAttachments.get(itemId);
+		if (!fn) {
+			fn = contextMenuTrigger(() => rowMenus[itemId] ?? null);
+			rowCtxTriggerAttachments.set(itemId, fn);
+		}
+		return fn;
 	}
 
 	function buildRowMenu(item: TrayItemInfo): ContextMenuItem[] {
@@ -141,7 +187,7 @@
 >
 	<PopoverHeader
 		title="System Tray"
-		subtitle={`${visibleCount} bar · ${hiddenCount} overflow · ${disabledCount} off`}
+		subtitle={headerSubtitle}
 		icon="apps"
 		{showBack}
 		onback={handleBack}
@@ -162,7 +208,18 @@
 		hscrollbar-policy="never"
 	>
 		<box class="shell-card compact" orientation="vertical" spacing={4} valign="start">
-			{#if filteredItems.length === 0}
+			{#if !tray}
+				<box orientation="vertical" spacing={6} halign="center" margin={20}>
+					<MatIcon name="apps" size={24} class="shell-muted" />
+					<label class="shell-muted">System tray backend unavailable</label>
+					<label class="shell-pop-sub">Enable the tray module to manage StatusNotifier icons</label>
+				</box>
+			{:else if !listReady}
+				<box orientation="vertical" spacing={6} halign="center" margin={20}>
+					<MatIcon name="apps" size={24} class="shell-muted" />
+					<label class="shell-muted">Loading tray icons…</label>
+				</box>
+			{:else if filteredItems.length === 0}
 				<box orientation="vertical" spacing={6} halign="center" margin={20}>
 					<MatIcon name="apps" size={24} class="shell-muted" />
 					<label class="shell-muted">
@@ -171,14 +228,17 @@
 				</box>
 			{:else}
 				{#each filteredItems as item (item.id)}
+					{@const tip = item.tooltip ? `${item.title} — ${item.tooltip}` : item.title}
 					<box
 						class="tray-mgr-row"
+						class:tray-row-disabled={item.visibility === 'disabled'}
 						spacing={8}
 						valign="center"
-						{@attach contextMenuTrigger(() => rowMenus[item.id] ?? null)}
+						{@attach attachRowCleanup(item.id)}
+						{@attach attachRowContextTrigger(item.id)}
 					>
 						<ContextMenu
-							items={buildRowMenu(item)}
+							items={() => buildRowMenu(item)}
 							label={`${item.title} visibility actions`}
 							onbind={(api) => (rowMenus[item.id] = api)}
 						/>
@@ -188,7 +248,7 @@
 							hexpand
 							focusable
 							aria-label={`Activate ${item.title}`}
-							tooltip={item.tooltip || item.title}
+							tooltip={tip}
 							onclick={() => void tray?.activate(item.id, 0, 0)}
 						>
 							<box spacing={8} valign="center">
@@ -201,8 +261,20 @@
 									radius={4}
 								/>
 								<box orientation="vertical" spacing={1} hexpand valign="center">
-									<label xalign={0} ellipsize="end" max-width-chars={18}>{item.title}</label>
-									<label xalign={0} class="shell-pop-sub" ellipsize="end" max-width-chars={20}>
+									<label
+										xalign={0}
+										class="tray-mgr-title"
+										ellipsize="end"
+										max-width-chars={presentation === 'popover' ? 18 : undefined}
+									>
+										{item.title}
+									</label>
+									<label
+										xalign={0}
+										class="shell-pop-sub"
+										ellipsize="end"
+										max-width-chars={presentation === 'popover' ? 20 : undefined}
+									>
 										{item.normalizedId}
 									</label>
 								</box>

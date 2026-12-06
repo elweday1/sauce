@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Self-contained, hardened setup hook for the optional `greeter` module.
 # Invoked generically via:
-#   shell module setup greeter [install [user] | uninstall]
+#   sauce module setup greeter [install [user] | uninstall]
 set -euo pipefail
 
 MODULE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -15,7 +15,7 @@ else
 fi
 
 if [[ "${EUID:-$(id -u)}" -ne 0 ]]; then
-  echo "[greeter] Root privileges required. Run via: shell module setup greeter $ACTION $*" >&2
+  echo "[greeter] Root privileges required. Run via: sauce module setup greeter $ACTION $*" >&2
   exit 1
 fi
 
@@ -221,6 +221,17 @@ if [[ -n "$TARGET_USER" && -n "$TARGET_HOME" && -d "$TARGET_HOME" ]] && id -u --
     chmod 644 "$TMP_STYLE"
     mv -f "$TMP_STYLE" /var/cache/shell-greeter/style
     echo "[greeter] Synced theme style: $STYLE"
+
+    # Also sync full theme_state.json (including Material You customPatch palette) so greeter matches lockscreen 1:1
+    TMP_THEME="$(mktemp /var/cache/shell-greeter/.theme_state.XXXXXX)"
+    if run_as_target head -c 65536 -- "$THEME_STATE" > "$TMP_THEME" 2>/dev/null; then
+      chown root:root "$TMP_THEME"
+      chmod 644 "$TMP_THEME"
+      mv -f "$TMP_THEME" /var/cache/shell-greeter/theme_state.json
+      echo "[greeter] Synced theme palette: /var/cache/shell-greeter/theme_state.json"
+    else
+      rm -f "$TMP_THEME"
+    fi
   fi
 fi
 
@@ -234,7 +245,7 @@ if [[ -n "${SHELL_SESSION_EXEC:-}" ]] || command -v niri-session >/dev/null 2>&1
   fi
   cat > /usr/share/wayland-sessions/shell-niri.desktop <<EOF
 [Desktop Entry]
-Name=Shell on Niri
+Name=Sauce on Niri
 Comment=Modular GTK4 + Wayland Desktop Suite on Niri
 Exec=$SESSION_EXEC
 Type=Application
@@ -298,4 +309,4 @@ esac
 
 chmod 644 /etc/greetd/config.toml
 echo "[greeter] Installed cleanly (compositor: $GREETER_COMPOSITOR)! Next boot will launch isolated '/usr/local/lib/shell/bin/shell greeter'."
-echo "          Rollback anytime: shell module setup greeter uninstall"
+echo "          Rollback anytime: sauce module setup greeter uninstall"

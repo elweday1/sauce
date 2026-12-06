@@ -23,6 +23,7 @@ export interface SharedPopoverHostController {
 	isOpen: () => boolean;
 	getActiveId: () => string | null;
 	getActiveSubpage: () => string | null;
+	wasRecentlyAutohideClosed?: (id: string, windowMs?: number) => boolean;
 }
 
 export interface ActivePopoutSnapshot {
@@ -190,6 +191,9 @@ export class BarPopoutsRegistry {
 				} catch {
 					// ignore
 				}
+				if (this.activeByMonitor[monKey]?.popoutId === popoutId) {
+					this.notifyState(monKey, null);
+				}
 			}
 		}
 	}
@@ -251,6 +255,9 @@ export class BarPopoutsRegistry {
 					} catch {
 						// ignore
 					}
+					if (this.activeByMonitor[monKey]?.popoutId === popoutId) {
+						this.notifyState(monKey, null);
+					}
 				}
 				const host = this.#hosts.get(monKey);
 				if (host && host.getActiveId() === popoutId && host.isOpen()) {
@@ -273,7 +280,7 @@ export class BarPopoutsRegistry {
 					}
 					this.notifyState(monKey, null);
 				}
-				for (const byMon of this.#controllers.values()) {
+				for (const [ctrlId, byMon] of this.#controllers) {
 					const ctrl = byMon.get(monKey);
 					if (ctrl && ctrl.isOpen()) {
 						try {
@@ -281,6 +288,9 @@ export class BarPopoutsRegistry {
 							closedAny = true;
 						} catch {
 							// ignore
+						}
+						if (this.activeByMonitor[monKey]?.popoutId === ctrlId) {
+							this.notifyState(monKey, null);
 						}
 					}
 				}
@@ -302,6 +312,10 @@ export class BarPopoutsRegistry {
 
 		if (isSameOpen) {
 			this.close(popoutId, targetKey);
+			return false;
+		}
+		const host = this.#hosts.get(targetKey);
+		if (host?.wasRecentlyAutohideClosed?.(popoutId, 260)) {
 			return false;
 		}
 		return this.open(popoutId, subpage, { ...opts, monitorKey: targetKey });

@@ -10,11 +10,35 @@
 
 import { untrack } from 'svelte';
 import type { SessionContract } from './deps.types.ts';
-import { execAsync, getGI, poll, readFileTextAsync, type ReactiveBox } from '#gtk';
+import { env, icons } from '#sys/desktop';
+import { listDirSync, readText } from '#sys/fs';
+import { exec } from '#sys/process';
+import { poll, type ReactiveBox } from '#ui/surface';
 import { resolveBinary } from '#host';
+
+async function readFileTextAsync(filePath: string): Promise<string | null> {
+	try {
+		return await readText(filePath);
+	} catch {
+		return null;
+	}
+}
+
+async function execStdout(argv: readonly string[]): Promise<string> {
+	const res = await exec(argv);
+	if (!res.ok) {
+		throw new Error((res.stderr || res.stdout || `Command failed: ${argv.join(' ')}`).trim());
+	}
+	return res.stdout.trim();
+}
 
 export type ProcessSortKey = 'cpu' | 'memory' | 'name' | 'pid';
 export type ProcessFilterMode = 'all' | 'user' | 'system';
+
+export interface ProcessActionResult {
+	ok: boolean;
+	error?: string;
+}
 
 export interface ProcessEntry {
 	pid: number;
@@ -101,7 +125,7 @@ function createInitialTelemetry(): SysmonTelemetry {
 }
 
 function getCurrentUsername(): string {
-	return String(getGI('GLib', '2.0')?.get_user_name?.() ?? 'user');
+	return env.user;
 }
 
 const MAX_PROC_ICON_CACHE = 256;
@@ -116,31 +140,19 @@ function resolveProcessIcon(comm: string): string | null {
 		return cached;
 	}
 
-	const Gtk = getGI('Gtk', '4.0');
-	const Gdk = getGI('Gdk', '4.0');
 	let found: string | null = null;
-	if (Gtk && Gdk) {
-		try {
-			const display = Gdk.Display.get_default();
-			const theme = display ? Gtk.IconTheme.get_for_display(display) : null;
-			if (theme) {
-				const cleaned = key.replace(/-bin$|\.bin$|-wrapped$/, '');
-				const candidates = [key, cleaned];
-				if (key.includes('chrom')) candidates.push('chromium', 'google-chrome');
-				if (key.includes('firefox')) candidates.push('firefox');
-				if (key.includes('code')) candidates.push('visual-studio-code', 'code');
-				if (key.includes('ghostty') || key.includes('kitty') || key.includes('alacritty')) {
-					candidates.push(key, 'utilities-terminal');
-				}
-				for (const c of candidates) {
-					if (theme.has_icon(c)) {
-						found = c;
-						break;
-					}
-				}
-			}
-		} catch {
-			// ignore headless display
+	const cleaned = key.replace(/-bin$|\.bin$|-wrapped$/, '');
+	const candidates = [key, cleaned];
+	if (key.includes('chrom')) candidates.push('chromium', 'google-chrome');
+	if (key.includes('firefox')) candidates.push('firefox');
+	if (key.includes('code')) candidates.push('visual-studio-code', 'code');
+	if (key.includes('ghostty') || key.includes('kitty') || key.includes('alacritty')) {
+		candidates.push('utilities-terminal');
+	}
+	for (const c of candidates) {
+		if (icons.exists(c)) {
+			found = c;
+			break;
 		}
 	}
 	if (procIconCache.size >= MAX_PROC_ICON_CACHE) {
@@ -230,6 +242,8 @@ export function buildDisplayRows(
 		sortBy: ProcessSortKey;
 		ascending: boolean;
 		currentUser: string;
+		prevRowKeys?: readonly string[];
+		prevChildPids?: ReadonlyMap<string, readonly number[]>;
 	}
 ): ProcessDisplayRow[] {
 	let filtered = procs;
@@ -270,16 +284,40 @@ export function buildDisplayRows(
 		return opts.ascending ? -diff : diff;
 	};
 
+	const orderByPrev = <T, K>(
+		items: T[],
+		getKey: (item: T) => K,
+		prevOrder: readonly K[] | undefined,
+		fallbackSort: (a: T, b: T) => number
+	): T[] => {
+		if (!prevOrder || prevOrder.length === 0) {
+			return [...items].sort(fallbackSort);
+		}
+		const rank = new Map<K, number>();
+		for (let i = 0; i < prevOrder.length; i++) {
+			rank.set(prevOrder[i], i);
+		}
+		const known: T[] = [];
+		const added: T[] = [];
+		for (const item of items) {
+			if (rank.has(getKey(item))) known.push(item);
+			else added.push(item);
+		}
+		known.sort((a, b) => (rank.get(getKey(a)) ?? 0) - (rank.get(getKey(b)) ?? 0));
+		added.sort(fallbackSort);
+		return [...known, ...added];
+	};
+
+	const limit = q ? 45 : 35;
+
 	if (!opts.grouped) {
-		return [...filtered]
-			.sort(comparator)
-			.slice(0, q ? 45 : 35)
-			.map((p) => ({
-				...p,
-				groupKey: `pid:${p.pid}`,
-				children: [p],
-				childCount: 0
-			}));
+		const rawRows: ProcessDisplayRow[] = filtered.map((p) => ({
+			...p,
+			groupKey: `pid:${p.pid}`,
+			children: [p],
+			childCount: 0
+		}));
+		return orderByPrev(rawRows, (r) => r.groupKey, opts.prevRowKeys, comparator).slice(0, limit);
 	}
 
 	const groups = new Map<string, ProcessEntry[]>();
@@ -295,20 +333,25 @@ export function buildDisplayRows(
 
 	const rows: ProcessDisplayRow[] = [];
 	for (const [key, members] of groups.entries()) {
-		members.sort(comparator);
-		const lead = members[0];
-		if (members.length === 1) {
+		const orderedMembers = orderByPrev(
+			members,
+			(m) => m.pid,
+			opts.prevChildPids?.get(key),
+			comparator
+		);
+		const lead = orderedMembers[0];
+		if (orderedMembers.length === 1) {
 			rows.push({
 				...lead,
 				groupKey: key,
-				children: members,
+				children: orderedMembers,
 				childCount: 0
 			});
 		} else {
 			let sumCpu = 0;
 			let sumRss = 0;
 			let sumThreads = 0;
-			for (const m of members) {
+			for (const m of orderedMembers) {
 				sumCpu += m.cpuPct;
 				sumRss += m.rssMb;
 				sumThreads += m.threads;
@@ -319,14 +362,13 @@ export function buildDisplayRows(
 				rssMb: sumRss,
 				threads: sumThreads,
 				groupKey: key,
-				children: members,
-				childCount: members.length
+				children: orderedMembers,
+				childCount: orderedMembers.length
 			});
 		}
 	}
 
-	rows.sort(comparator);
-	return rows.slice(0, q ? 45 : 35);
+	return orderByPrev(rows, (r) => r.groupKey, opts.prevRowKeys, comparator).slice(0, limit);
 }
 
 function resolveDgopBinary(): string | null {
@@ -334,17 +376,8 @@ function resolveDgopBinary(): string | null {
 }
 
 function listDirNames(dirPath: string): string[] {
-	const GLib = getGI('GLib', '2.0');
-	if (!GLib?.Dir?.open) return [];
 	try {
-		const dir = GLib.Dir.open(dirPath, 0);
-		const out: string[] = [];
-		let ent: string | null;
-		while ((ent = dir.read_name()) !== null) {
-			out.push(ent);
-		}
-		dir.close?.();
-		return out;
+		return listDirSync(dirPath).map((entry) => entry.name);
 	} catch {
 		return [];
 	}
@@ -368,6 +401,44 @@ type GpuBackend =
 	  }
 	| { kind: 'hwmon-only'; tempPath: string };
 
+interface DgopMetaPayload {
+	cursor?: unknown;
+	cpu?: { cursor?: unknown; usage?: unknown; temperature?: unknown };
+	memory?: {
+		total?: unknown;
+		used?: unknown;
+		available?: unknown;
+		cached?: unknown;
+		buffers?: unknown;
+		swaptotal?: unknown;
+		swapfree?: unknown;
+		usedPercent?: unknown;
+	};
+	system?: { loadavg?: unknown; processes?: unknown };
+	diskrate?: { cursor?: unknown; disks?: Array<{ readrate?: unknown; writerate?: unknown }> };
+	netrate?: {
+		cursor?: unknown;
+		interfaces?: Array<{ interface?: unknown; rxrate?: unknown; txrate?: unknown }>;
+	};
+	processes?: Array<{
+		pid?: unknown;
+		ppid?: unknown;
+		username?: unknown;
+		command?: unknown;
+		fullCommand?: unknown;
+		rssKB?: unknown;
+		memoryKB?: unknown;
+		cpu?: unknown;
+		stat?: unknown;
+		state?: unknown;
+		status?: unknown;
+		nice?: unknown;
+		threads?: unknown;
+		nlwp?: unknown;
+		uptime?: unknown;
+	}>;
+}
+
 class SysmonStore {
 	#sessionGetter: () => SessionContract | undefined = () => undefined;
 	#telemetryBox: ReactiveBox<SysmonTelemetry> | null = null;
@@ -376,9 +447,11 @@ class SysmonStore {
 	#sortBy = $state<ProcessSortKey>('memory');
 	#sortAsc = $state(false);
 	#panelRefCount = 0;
-	#holdOrder = false;
 	#psTick = 0;
 	#totalTasks = $state(0);
+	#pollIntervalMs = 3000;
+	#inspectedPid: number | null = null;
+	#postActionTimer: ReturnType<typeof setTimeout> | null = null;
 
 	#dgopBin: string | null | undefined = undefined;
 	#dgopCpuCursor = '';
@@ -404,6 +477,12 @@ class SysmonStore {
 		this.#sessionGetter = getter;
 	}
 
+	configure(opts: { pollIntervalMs?: number }): void {
+		if (typeof opts.pollIntervalMs === 'number' && Number.isFinite(opts.pollIntervalMs)) {
+			this.#pollIntervalMs = Math.max(1000, Math.min(60_000, Math.round(opts.pollIntervalMs)));
+		}
+	}
+
 	#getDgopBin(): string | null {
 		if (this.#dgopBin === undefined) {
 			this.#dgopBin = resolveDgopBinary();
@@ -413,35 +492,29 @@ class SysmonStore {
 
 	#ensurePoller(): ReactiveBox<SysmonTelemetry> {
 		if (!this.#telemetryBox) {
+			const intervalMs = this.#pollIntervalMs;
+			const minPanelGapMs = Math.min(2200, Math.round(intervalMs * 0.7));
 			this.#telemetryBox = poll<SysmonTelemetry>(
-				3000,
+				intervalMs,
 				createInitialTelemetry(),
 				async (prev) => {
-					const base = untrack(() => this.#manualSnap) ?? prev;
-					this.#manualSnap = null;
+					const capturedManual = untrack(() => this.#manualSnap);
+					const base = capturedManual ?? prev;
 
+					let next: SysmonTelemetry;
 					if (this.#panelRefCount <= 0) {
-						// Bar pill only: zero subprocesses, lightweight /proc/meminfo read only
-						const basics = await this.#readMemBasics();
-						if (
-							base.totalGb > 0 &&
-							base.percent === basics.percent &&
-							base.usedGb === basics.usedGb &&
-							base.swapUsedGb === basics.swapUsedGb
-						) {
-							return base;
-						}
-						return {
-							...base,
-							...basics,
-							ramHistory: [...base.ramHistory.slice(-(HISTORY_LEN - 1)), basics.percent]
-						};
+						next = await this.#readPillBasics(base);
+					} else {
+						// Panel open: throttle to calm cadence (dgop cursor mode or /proc+ps fallback)
+						const now = Date.now();
+						next = now - this.#lastPanelSampleAt < minPanelGapMs ? base : await this.#samplePanel(base);
 					}
 
-					// Panel open: throttle to calm >=2.5s cadence (dgop cursor mode or /proc+ps fallback)
-					const now = Date.now();
-					if (now - this.#lastPanelSampleAt < 2200) return base;
-					return this.#samplePanel(base);
+					// Clear #manualSnap only after async work if no newer manual snapshot arrived
+					if (capturedManual !== null && untrack(() => this.#manualSnap) === capturedManual) {
+						this.#manualSnap = null;
+					}
+					return next;
 				},
 				{
 					paused: () => {
@@ -481,7 +554,11 @@ class SysmonStore {
 			released = true;
 			this.#panelRefCount = Math.max(0, this.#panelRefCount - 1);
 			if (this.#panelRefCount === 0) {
-				this.#holdOrder = false;
+				this.#inspectedPid = null;
+				if (this.#postActionTimer !== null) {
+					clearTimeout(this.#postActionTimer);
+					this.#postActionTimer = null;
+				}
 				this.#allProcs = [];
 			}
 		};
@@ -505,7 +582,7 @@ class SysmonStore {
 			}
 		}
 		// If we already have warm dgop cursors (180ms fast path), refresh immediately;
-		// otherwise seed dgop cursors in the background so the next 3s tick is already fast cursor-mode.
+		// otherwise seed dgop cursors in the background so the next tick is already fast cursor-mode.
 		const dgop = this.#getDgopBin();
 		if (dgop && this.#panelRefCount > 0) {
 			const latest = untrack(() => this.#manualSnap ?? prev);
@@ -516,8 +593,44 @@ class SysmonStore {
 		}
 	}
 
-	setHoldOrder(hold: boolean): void {
-		this.#holdOrder = hold;
+	setHoldOrder(_hold: boolean): void {
+		// Row-order freezing is handled reactively in SysmonPanel.svelte
+	}
+
+	async inspectProcess(pid: number | null): Promise<void> {
+		this.#inspectedPid = pid;
+		if (!pid || !Number.isInteger(pid) || pid <= 0) return;
+		const stat = await this.#readProcStat(pid);
+		if (!stat || this.#inspectedPid !== pid || this.#panelRefCount <= 0) return;
+		this.#patchProcInPlace(pid, stat);
+	}
+
+	#patchProcInPlace(pid: number, patch: Partial<ProcessEntry>): void {
+		const idx = this.#allProcs.findIndex((p) => p.pid === pid);
+		if (idx < 0) return;
+		const next = [...this.#allProcs];
+		next[idx] = { ...next[idx], ...patch };
+		this.#allProcs = next;
+	}
+
+	async #readProcStat(
+		pid: number
+	): Promise<{ stat: string; isPaused: boolean; nice: number; threads: number } | null> {
+		if (!Number.isInteger(pid) || pid <= 0) return null;
+		const raw = await readFileTextAsync(`/proc/${pid}/stat`);
+		if (!raw) return null;
+		const rparen = raw.lastIndexOf(')');
+		if (rparen < 0) return null;
+		const fields = raw.slice(rparen + 2).trim().split(/\s+/);
+		const stat = fields[0] || 'S';
+		const nice = Number(fields[16]);
+		const threads = Number(fields[17]);
+		return {
+			stat,
+			isPaused: stat.startsWith('T') || stat.startsWith('t'),
+			nice: Number.isFinite(nice) ? nice : 0,
+			threads: Number.isFinite(threads) && threads > 0 ? threads : 1
+		};
 	}
 
 	async refreshNow(): Promise<void> {
@@ -525,7 +638,8 @@ class SysmonStore {
 			const box = this.#ensurePoller();
 			return this.#manualSnap ?? box.current;
 		});
-		const next = await this.#samplePanel(prev);
+		const next =
+			this.#panelRefCount > 0 ? await this.#samplePanel(prev) : await this.#sampleFull(prev);
 		this.#manualSnap = next;
 	}
 
@@ -536,49 +650,86 @@ class SysmonStore {
 			this.#sortBy = mode;
 			this.#sortAsc = false;
 		}
+		if (this.#panelRefCount > 0 && this.#getDgopBin()) {
+			void this.refreshNow();
+		}
 	}
 
 	selectSort(mode: ProcessSortKey): void {
+		const changed = this.#sortBy !== mode || this.#sortAsc;
 		this.#sortBy = mode;
 		this.#sortAsc = false;
+		if (changed && this.#panelRefCount > 0 && this.#getDgopBin()) {
+			void this.refreshNow();
+		}
 	}
 
-	async killProcess(pid: number): Promise<void> {
-		if (!Number.isInteger(pid) || pid <= 1) return;
-		await execAsync(['kill', '-TERM', String(pid)]).catch(() => {});
-		if (this.#panelRefCount > 0) setTimeout(() => void this.#refreshProcesses(), 300);
+	#schedulePostActionRefresh(delayMs: number): void {
+		if (this.#panelRefCount <= 0) return;
+		if (this.#postActionTimer !== null) {
+			clearTimeout(this.#postActionTimer);
+		}
+		this.#postActionTimer = setTimeout(() => {
+			this.#postActionTimer = null;
+			if (this.#panelRefCount <= 0) return;
+			if (this.#getDgopBin()) {
+				void this.refreshNow();
+			} else {
+				void this.#refreshProcesses();
+			}
+		}, delayMs);
 	}
 
-	async forceKillProcess(pid: number): Promise<void> {
-		if (!Number.isInteger(pid) || pid <= 1) return;
-		await execAsync(['kill', '-KILL', String(pid)]).catch(() => {});
-		if (this.#panelRefCount > 0) setTimeout(() => void this.#refreshProcesses(), 300);
+	async #runProcessAction(argv: string[], delayMs: number): Promise<ProcessActionResult> {
+		try {
+			await execStdout(argv);
+			this.#schedulePostActionRefresh(delayMs);
+			return { ok: true };
+		} catch (err) {
+			const raw = err instanceof Error ? err.message : String(err ?? '');
+			const cleaned = raw.replace(/^kill:\s*\(\d+\)\s*-\s*/i, '').replace(/^renice:\s*/i, '').trim();
+			return { ok: false, error: cleaned || 'Operation failed' };
+		}
 	}
 
-	async killGroup(pids: number[], force = false): Promise<void> {
+	async killProcess(pid: number): Promise<ProcessActionResult> {
+		if (!Number.isInteger(pid) || pid <= 1) return { ok: false, error: 'Protected PID' };
+		return this.#runProcessAction(['kill', '-TERM', String(pid)], 300);
+	}
+
+	async forceKillProcess(pid: number): Promise<ProcessActionResult> {
+		if (!Number.isInteger(pid) || pid <= 1) return { ok: false, error: 'Protected PID' };
+		return this.#runProcessAction(['kill', '-KILL', String(pid)], 300);
+	}
+
+	async killGroup(pids: number[], force = false): Promise<ProcessActionResult> {
 		const valid = pids.filter((p) => Number.isInteger(p) && p > 1);
-		if (valid.length === 0) return;
-		await execAsync(['kill', force ? '-KILL' : '-TERM', ...valid.map(String)]).catch(() => {});
-		if (this.#panelRefCount > 0) setTimeout(() => void this.#refreshProcesses(), 300);
+		if (valid.length === 0) return { ok: false, error: 'No valid PIDs' };
+		return this.#runProcessAction(['kill', force ? '-KILL' : '-TERM', ...valid.map(String)], 300);
 	}
 
-	async endProcessTree(pid: number): Promise<void> {
-		if (!Number.isInteger(pid) || pid <= 1) return;
-		await execAsync(['pkill', '-TERM', '-P', String(pid)]).catch(() => {});
-		await execAsync(['kill', '-TERM', String(pid)]).catch(() => {});
-		if (this.#panelRefCount > 0) setTimeout(() => void this.#refreshProcesses(), 300);
+	async endProcessTree(pid: number): Promise<ProcessActionResult> {
+		if (!Number.isInteger(pid) || pid <= 1) return { ok: false, error: 'Protected PID' };
+		await exec(['pkill', '-TERM', '-P', String(pid)]).catch(() => {});
+		return this.#runProcessAction(['kill', '-TERM', String(pid)], 300);
 	}
 
-	async setPaused(pid: number, paused: boolean): Promise<void> {
-		if (!Number.isInteger(pid) || pid <= 1) return;
-		await execAsync(['kill', paused ? '-STOP' : '-CONT', String(pid)]).catch(() => {});
-		if (this.#panelRefCount > 0) setTimeout(() => void this.#refreshProcesses(), 220);
+	async setPaused(pid: number, paused: boolean): Promise<ProcessActionResult> {
+		if (!Number.isInteger(pid) || pid <= 1) return { ok: false, error: 'Protected PID' };
+		const res = await this.#runProcessAction(['kill', paused ? '-STOP' : '-CONT', String(pid)], 220);
+		if (res.ok) {
+			this.#patchProcInPlace(pid, { isPaused: paused, stat: paused ? 'T' : 'S' });
+		}
+		return res;
 	}
 
-	async setPriority(pid: number, nice: number): Promise<void> {
-		if (!Number.isInteger(pid) || pid <= 1) return;
-		await execAsync(['renice', '-n', String(nice), '-p', String(pid)]).catch(() => {});
-		if (this.#panelRefCount > 0) setTimeout(() => void this.#refreshProcesses(), 260);
+	async setPriority(pid: number, nice: number): Promise<ProcessActionResult> {
+		if (!Number.isInteger(pid) || pid <= 1) return { ok: false, error: 'Protected PID' };
+		const res = await this.#runProcessAction(['renice', '-n', String(nice), '-p', String(pid)], 260);
+		if (res.ok) {
+			this.#patchProcInPlace(pid, { nice });
+		}
+		return res;
 	}
 
 	async #findCpuTempPath(): Promise<string | null> {
@@ -767,7 +918,7 @@ class SysmonStore {
 					}
 				}
 				try {
-					const out = await execAsync([
+					const out = await execStdout([
 						backend.bin,
 						'--query-gpu=utilization.gpu,temperature.gpu',
 						'--format=csv,noheader,nounits'
@@ -872,7 +1023,7 @@ class SysmonStore {
 			const parts = line.trim().split(/\s+/);
 			if (parts.length < 10) continue;
 			const dev = parts[2];
-			if (/^(sd[a-z]|vd[a-z]|nvme\d+n\d+|mmcblk\d+)$/.test(dev)) {
+			if (/^(sd[a-z]+|vd[a-z]+|xvd[a-z]+|nvme\d+n\d+|mmcblk\d+)$/.test(dev)) {
 				totalSectors += (Number(parts[5]) || 0) + (Number(parts[9]) || 0);
 			}
 		}
@@ -897,7 +1048,16 @@ class SysmonStore {
 			const colon = line.indexOf(':');
 			if (colon < 0) continue;
 			const iface = line.slice(0, colon).trim();
-			if (!iface || iface === 'lo' || iface.startsWith('docker') || iface.startsWith('veth')) continue;
+			if (
+				!iface ||
+				iface === 'lo' ||
+				iface.startsWith('docker') ||
+				iface.startsWith('veth') ||
+				iface.startsWith('br-') ||
+				iface.startsWith('virbr')
+			) {
+				continue;
+			}
 			const cols = line.slice(colon + 1).trim().split(/\s+/);
 			totalBytes += (Number(cols[0]) || 0) + (Number(cols[8]) || 0);
 		}
@@ -918,6 +1078,22 @@ class SysmonStore {
 		const raw = (await readFileTextAsync('/proc/loadavg')) ?? '';
 		const parts = raw.trim().split(/\s+/);
 		return parts.length >= 3 ? `${parts[0]} ${parts[1]} ${parts[2]}` : '0.00 0.00 0.00';
+	}
+
+	async #readPillBasics(prev: SysmonTelemetry): Promise<SysmonTelemetry> {
+		const [basics, cpuPercent, loadAvg] = await Promise.all([
+			this.#readMemBasics(),
+			this.#readCpuPercent(),
+			this.#readLoadAvg()
+		]);
+		return {
+			...prev,
+			...basics,
+			cpuPercent,
+			loadAvg,
+			ramHistory: [...prev.ramHistory.slice(-(HISTORY_LEN - 1)), basics.percent],
+			cpuHistory: [...prev.cpuHistory.slice(-(HISTORY_LEN - 1)), cpuPercent]
+		};
 	}
 
 	async #sampleFull(prev: SysmonTelemetry): Promise<SysmonTelemetry> {
@@ -996,10 +1172,15 @@ class SysmonStore {
 			if (this.#dgopDiskCursor) argv.push('--disk-rate-cursor', this.#dgopDiskCursor);
 			if (this.#dgopNetCursor) argv.push('--net-rate-cursor', this.#dgopNetCursor);
 
-			const [raw, gpuSample] = await Promise.all([execAsync(argv), this.#readGpuSample()]);
+			const inspectedPid = this.#inspectedPid;
+			const [raw, gpuSample, inspectedStat] = await Promise.all([
+				execStdout(argv),
+				this.#readGpuSample(),
+				inspectedPid ? this.#readProcStat(inspectedPid) : Promise.resolve(null)
+			]);
 			const { hasGpu, gpuPercent, gpuTempC } = gpuSample;
 
-			const data = JSON.parse(raw) as any;
+			const data = JSON.parse(raw) as DgopMetaPayload;
 			if (!data || typeof data !== 'object') return null;
 
 			if (typeof data.cpu?.cursor === 'string') this.#dgopCpuCursor = data.cpu.cursor;
@@ -1047,13 +1228,23 @@ class SysmonStore {
 			if (Array.isArray(data.netrate?.interfaces)) {
 				for (const iface of data.netrate.interfaces) {
 					const name = String(iface.interface ?? '');
-					if (!name || name === 'lo' || name.startsWith('docker') || name.startsWith('veth')) continue;
+					if (
+						!name ||
+						name === 'lo' ||
+						name.startsWith('docker') ||
+						name.startsWith('veth') ||
+						name.startsWith('br-') ||
+						name.startsWith('virbr')
+					) {
+						continue;
+					}
 					netBytesPerSec += (Number(iface.rxrate) || 0) + (Number(iface.txrate) || 0);
 				}
 			}
 			const netRateMb = Math.round((netBytesPerSec / (1024 * 1024)) * 100) / 100;
 
 			if (this.#panelRefCount > 0 && Array.isArray(data.processes)) {
+				const prevByPid = new Map(this.#allProcs.map((old) => [old.pid, old]));
 				const parsed: ProcessEntry[] = [];
 				for (const p of data.processes) {
 					const pid = Number(p.pid);
@@ -1061,28 +1252,57 @@ class SysmonStore {
 					const fullCommand = String(p.fullCommand || p.command || '').trim();
 					const name = String(p.command || extractProcessName(fullCommand)).trim() || 'unknown';
 					const rssKb = Number(p.rssKB ?? p.memoryKB ?? 0) || 0;
+					const prevProc = prevByPid.get(pid);
+					const rawStat =
+						typeof p.stat === 'string'
+							? p.stat
+							: typeof p.state === 'string'
+								? p.state
+								: typeof p.status === 'string'
+									? p.status
+									: '';
+					const stat =
+						pid === inspectedPid && inspectedStat
+							? inspectedStat.stat
+							: rawStat || prevProc?.stat || 'S';
+					const isPaused =
+						pid === inspectedPid && inspectedStat
+							? inspectedStat.isPaused
+							: stat.startsWith('T') || stat.startsWith('t');
+					const niceNum = Number(p.nice);
+					const nice =
+						pid === inspectedPid && inspectedStat
+							? inspectedStat.nice
+							: Number.isFinite(niceNum)
+								? niceNum
+								: (prevProc?.nice ?? 0);
+					const thrNum = Number(p.threads ?? p.nlwp);
+					const threads =
+						pid === inspectedPid && inspectedStat
+							? inspectedStat.threads
+							: Number.isFinite(thrNum) && thrNum > 0
+								? thrNum
+								: (prevProc?.threads ?? 1);
+					const upNum = Number(p.uptime);
+					const uptimeSec = Number.isFinite(upNum) && upNum >= 0 ? upNum : -1;
+
 					parsed.push({
 						pid,
 						ppid: Number(p.ppid) || 0,
 						user: String(p.username || 'root'),
-						stat: 'S',
-						isPaused: false,
-						nice: 0,
-						threads: 1,
+						stat,
+						isPaused,
+						nice,
+						threads,
 						rssMb: Math.round(rssKb / 1024),
 						cpuPct: Math.round((Number(p.cpu) || 0) * 10) / 10,
-						uptimeSec: -1,
+						uptimeSec,
 						name,
 						fullCommand: fullCommand || name,
 						iconName: resolveProcessIcon(name)
 					});
 				}
-				if (this.#holdOrder && this.#allProcs.length > 0) {
-					const byPid = new Map(parsed.map((p) => [p.pid, p]));
-					this.#allProcs = this.#allProcs.map((old) => byPid.get(old.pid) ?? old);
-				} else {
-					this.#allProcs = parsed;
-				}
+				this.#allProcs = parsed;
 			}
 
 			return {
@@ -1118,7 +1338,7 @@ class SysmonStore {
 		if (this.#procInFlight) return this.#procInFlight;
 		this.#procInFlight = (async () => {
 			try {
-				const out = await execAsync([
+				const out = await execStdout([
 					'ps',
 					'-eo',
 					'pid=,ppid=,user:24=,stat=,ni=,nlwp=,rss=,%cpu=,etimes=,args='
@@ -1152,12 +1372,7 @@ class SysmonStore {
 					});
 				}
 				this.#totalTasks = parsed.length;
-				if (this.#holdOrder && this.#allProcs.length > 0) {
-					const byPid = new Map(parsed.map((p) => [p.pid, p]));
-					this.#allProcs = this.#allProcs.map((old) => byPid.get(old.pid) ?? old);
-				} else {
-					this.#allProcs = parsed;
-				}
+				this.#allProcs = parsed;
 			} catch {
 				// Keep previous snapshot
 			} finally {

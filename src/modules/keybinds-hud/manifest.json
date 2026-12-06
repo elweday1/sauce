@@ -6,6 +6,6 @@
     "description": "Searchable live compositor (Niri) + shell keybind cheat sheet overlay (Mod+/)"
   },
   "optional": {
-    "capabilities": ["compositor"]
+    "capabilities": ["compositor", "input-mode"]
   }
 }

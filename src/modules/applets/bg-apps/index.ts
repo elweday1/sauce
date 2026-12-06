@@ -26,12 +26,22 @@ export const bgAppsModule: ModuleBehavior<BgAppsModuleConfig> = {
 	},
 	style: () => import('./style.css').then((m) => m.default),
 	ipc(ctx) {
-		const portal = ctx.use<PortalContract>('portal');
+		const getPortal = () =>
+			ctx.useOptional<PortalContract>('portal') ?? ctx.use<PortalContract>('portal');
 		return {
-			list: () => portal.backgroundApps,
+			list: () => getPortal().backgroundApps,
 			kill: async (appId: string, instance = '') => {
-				await portal.killBackgroundApp?.(appId, instance);
-				return { killed: appId, instance };
+				const cleanAppId = String(appId ?? '').trim();
+				const cleanInstance = String(instance ?? '').trim();
+				if (!cleanAppId) {
+					throw new Error('Background app ID is required');
+				}
+				const portal = getPortal();
+				if (!portal.killBackgroundApp) {
+					throw new Error('Background app termination is unavailable');
+				}
+				await portal.killBackgroundApp(cleanAppId, cleanInstance);
+				return { killed: cleanAppId, instance: cleanInstance };
 			}
 		};
 	}

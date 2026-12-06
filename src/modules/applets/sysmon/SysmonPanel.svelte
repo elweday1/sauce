@@ -1,7 +1,9 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
 	import type { SessionContract } from './deps.types.ts';
-	import { announce, copyToClipboard, setup } from '#gtk';
+	import { clipboard } from '#sys/desktop';
+	import { announce } from '#ui/a11y';
+	import { setup } from '#ui/surface';
 	import type { ModuleContext, PresentationMode } from '#host';
 	import {
 		ContextMenu,
@@ -23,6 +25,7 @@
 		formatRateMb,
 		getSysmonStore,
 		resolveProcessGlyph,
+		type ProcessActionResult,
 		type ProcessEntry,
 		type ProcessFilterMode,
 		type ProcessSortKey
@@ -57,13 +60,28 @@
 	let grouped = $state(true);
 	let manualFreeze = $state(false);
 	let selectedDevice = $state<'cpu' | 'memory' | 'gpu' | 'disk' | 'net'>('memory');
-	let expandedPid = $state<number | null>(null);
+	let expandedDetail = $state<{ pid: number; groupKey?: string } | null>(null);
 	let openGroups = $state<Record<string, boolean>>({});
 	let visibleLimit = $state(24);
 	let listReady = $state(false);
+	let actionError = $state<string | null>(null);
+	let errorDismissTimer: ReturnType<typeof setTimeout> | null = null;
+
+	// Non-reactive snapshot of row/child order used while order is frozen
+	let frozenRowKeys: string[] = [];
+	let frozenChildPids = new Map<string, number[]>();
+	let lastQuerySig = '';
 
 	// Defer mounting process rows by 1 frame so the popover opens immediately on frame 0
 	$effect(() => {
+		if (!active) {
+			listReady = false;
+			armedDanger = null;
+			actionError = null;
+			frozenRowKeys = [];
+			frozenChildPids = new Map();
+			return;
+		}
 		const tid = setTimeout(() => {
 			listReady = true;
 		}, 16);
@@ -83,7 +101,7 @@
 	const activeMenuItems = $derived(
 		activeMenuRow ? procMenuItems(activeMenuRow.proc, activeMenuRow.groupPids) : []
 	);
-	function openRowMenu(proc: ProcessEntry, groupPids: number[], _x?: number, _y?: number) {
+	function openRowMenu(proc: ProcessEntry, groupPids: number[]) {
 		activeMenuRow = { proc, groupPids };
 		queueMicrotask(() => sharedRowMenu?.open());
 	}
@@ -100,29 +118,81 @@
 	const totalRamMb = $derived(Math.max(1024, m.totalGb * 1024));
 	const diskPeak = $derived(Math.max(0, ...m.diskHistory));
 	const netPeak = $derived(Math.max(0, ...m.netHistory));
-
-	const displayRows = $derived(
-		active && listReady
-			? buildDisplayRows(m.allProcesses, {
-					search: searchQuery,
-					filter: filterMode,
-					grouped,
-					sortBy: m.sortBy,
-					ascending: m.sortAscending,
-					currentUser: m.currentUser
-				})
-			: []
+	const effectiveDevice = $derived(
+		selectedDevice === 'gpu' && !m.hasGpu ? 'memory' : selectedDevice
 	);
+
+	const focusInfo = $derived.by(() => {
+		switch (effectiveDevice) {
+			case 'cpu':
+				return {
+					label: 'CPU',
+					detail: `${m.cpuPercent}% active · Load ${m.loadAvg}${m.cpuTempC !== null ? ` · ${m.cpuTempC}°C` : ''}`
+				};
+			case 'gpu':
+				return {
+					label: 'GPU',
+					detail: `${m.gpuPercent}% active${m.gpuTempC !== null ? ` · ${m.gpuTempC}°C` : ' · DRM'}`
+				};
+			case 'disk':
+				return {
+					label: 'Disk I/O',
+					detail: `${formatRateMb(m.diskRateMb)} · Peak ${formatRateMb(diskPeak)}`
+				};
+			case 'net':
+				return {
+					label: 'Network',
+					detail: `${formatRateMb(m.netRateMb)} · Peak ${formatRateMb(netPeak)}`
+				};
+			default:
+				return {
+					label: 'Memory',
+					detail: `${m.usedGb.toFixed(1)}/${m.totalGb.toFixed(1)} GB · Avail ${m.availableGb.toFixed(1)}G · Cached ${m.cachedGb.toFixed(1)}G${m.swapTotalGb > 0 ? ` · Swap ${m.swapUsedGb.toFixed(1)}/${m.swapTotalGb.toFixed(1)}G` : ''}`
+				};
+		}
+	});
+
+	const orderFrozen = $derived(
+		manualFreeze ||
+			expandedDetail !== null ||
+			armedDanger !== null ||
+			Object.values(openGroups).some(Boolean)
+	);
+
+	const displayRows = $derived.by(() => {
+		if (!active || !listReady) return [];
+		const querySig = `${searchQuery}|${filterMode}|${grouped}|${m.sortBy}|${m.sortAscending}`;
+		const usePrevOrder =
+			orderFrozen && querySig === lastQuerySig && frozenRowKeys.length > 0;
+		const rows = buildDisplayRows(m.allProcesses, {
+			search: searchQuery,
+			filter: filterMode,
+			grouped,
+			sortBy: m.sortBy,
+			ascending: m.sortAscending,
+			currentUser: m.currentUser,
+			prevRowKeys: usePrevOrder ? frozenRowKeys : undefined,
+			prevChildPids: usePrevOrder ? frozenChildPids : undefined
+		});
+		lastQuerySig = querySig;
+		frozenRowKeys = rows.map((r) => r.groupKey);
+		const nextChildren = new Map<string, number[]>();
+		for (const r of rows) {
+			if (r.children.length > 1) {
+				nextChildren.set(
+					r.groupKey,
+					r.children.map((c) => c.pid)
+				);
+			}
+		}
+		frozenChildPids = nextChildren;
+		return rows;
+	});
 	const visibleRows = $derived(displayRows.slice(0, visibleLimit));
 	const remainingRows = $derived(Math.max(0, displayRows.length - visibleRows.length));
 
 	$effect(() => {
-		const hasOpen =
-			manualFreeze ||
-			expandedPid !== null ||
-			armedDanger !== null ||
-			Object.values(openGroups).some(Boolean);
-		store.setHoldOrder(hasOpen);
+		store.setHoldOrder(orderFrozen);
 	});
 
 	const FILTER_OPTS: Array<SegmentOption<ProcessFilterMode>> = [
@@ -244,6 +314,26 @@
 		return isAsc ? 'arrow_upward' : 'arrow_downward';
 	}
 
+	function showActionError(msg: string) {
+		actionError = msg;
+		if (errorDismissTimer !== null) clearTimeout(errorDismissTimer);
+		errorDismissTimer = setTimeout(() => {
+			errorDismissTimer = null;
+			actionError = null;
+		}, 5000);
+		announce(panelWidget, msg, 'high');
+	}
+
+	async function runProcAction(promise: Promise<ProcessActionResult>, successMsg: string) {
+		const res = await promise;
+		if (res.ok) {
+			actionError = null;
+			announce(panelWidget, successMsg, 'medium');
+		} else {
+			showActionError(res.error ?? 'Process action failed');
+		}
+	}
+
 	function armDanger(action: ArmedDangerAction) {
 		armedDanger = action;
 		const verb =
@@ -260,19 +350,34 @@
 		if (!act) return;
 		armedDanger = null;
 		if (act.kind === 'sigkill') {
-			await store.forceKillProcess(act.pid);
-			announce(panelWidget, `Sent SIGKILL to ${act.name} (PID ${act.pid})`, 'medium');
+			const res = await store.forceKillProcess(act.pid);
+			if (res.ok) {
+				if (expandedDetail?.pid === act.pid) expandedDetail = null;
+				announce(panelWidget, `Sent SIGKILL to ${act.name} (PID ${act.pid})`, 'medium');
+			} else {
+				showActionError(res.error ?? `Could not kill ${act.name}`);
+			}
 		} else if (act.kind === 'tree') {
-			await store.endProcessTree(act.pid);
-			announce(panelWidget, `Ended process tree for ${act.name}`, 'medium');
+			const res = await store.endProcessTree(act.pid);
+			if (res.ok) {
+				if (expandedDetail?.pid === act.pid) expandedDetail = null;
+				announce(panelWidget, `Ended process tree for ${act.name}`, 'medium');
+			} else {
+				showActionError(res.error ?? `Could not end tree for ${act.name}`);
+			}
 		} else if (act.kind === 'group' && act.pids) {
-			await store.killGroup(act.pids, false);
-			announce(panelWidget, `Sent SIGTERM to ${act.pids.length} ${act.name} processes`, 'medium');
+			const res = await store.killGroup(act.pids, false);
+			if (res.ok) {
+				if (expandedDetail && act.pids.includes(expandedDetail.pid)) expandedDetail = null;
+				announce(panelWidget, `Sent SIGTERM to ${act.pids.length} ${act.name} processes`, 'medium');
+			} else {
+				showActionError(res.error ?? `Could not quit ${act.name} processes`);
+			}
 		}
 	}
 
 	function procMenuItems(proc: ProcessEntry, groupPids?: number[]): ContextMenuItem[] {
-		const isMulti = Boolean(groupPids && groupPids.length > 1);
+		const multiCount = groupPids && groupPids.length > 1 ? groupPids.length : 0;
 		return [
 			{ id: 'hdr', label: `${truncate(proc.name, 20)} · PID ${proc.pid}`, section: true },
 			{
@@ -281,7 +386,7 @@
 				icon: 'tag',
 				subtitle: String(proc.pid),
 				action: () => {
-					copyToClipboard(String(proc.pid));
+					clipboard.writeText(String(proc.pid));
 					announce(panelWidget, `Copied PID ${proc.pid}`, 'medium');
 				}
 			},
@@ -290,7 +395,7 @@
 				label: 'Copy Full Command',
 				icon: 'code',
 				action: () => {
-					copyToClipboard(proc.fullCommand);
+					clipboard.writeText(proc.fullCommand);
 					announce(panelWidget, 'Copied process command line', 'medium');
 				}
 			},
@@ -299,14 +404,11 @@
 				id: 'pause',
 				label: proc.isPaused ? 'Resume (SIGCONT)' : 'Pause (SIGSTOP)',
 				icon: proc.isPaused ? 'play_arrow' : 'pause',
-				action: () => {
-					void store.setPaused(proc.pid, !proc.isPaused);
-					announce(
-						panelWidget,
-						`${proc.isPaused ? 'Resumed' : 'Paused'} ${proc.name}`,
-						'medium'
-					);
-				}
+				action: () =>
+					void runProcAction(
+						store.setPaused(proc.pid, !proc.isPaused),
+						`${proc.isPaused ? 'Resumed' : 'Paused'} ${proc.name}`
+					)
 			},
 			{ id: 'hdr-prio', label: `Priority (nice ${proc.nice})`, section: true },
 			{
@@ -314,21 +416,24 @@
 				label: 'Low Priority (+10)',
 				icon: 'speed',
 				checked: proc.nice >= 10,
-				action: () => void store.setPriority(proc.pid, 10)
+				action: () =>
+					void runProcAction(store.setPriority(proc.pid, 10), `Set ${proc.name} to low priority`)
 			},
 			{
 				id: 'prio-norm',
 				label: 'Normal Priority (0)',
 				icon: 'speed',
 				checked: proc.nice === 0,
-				action: () => void store.setPriority(proc.pid, 0)
+				action: () =>
+					void runProcAction(store.setPriority(proc.pid, 0), `Reset ${proc.name} priority`)
 			},
 			{
 				id: 'prio-high',
 				label: 'High Priority (-5)',
 				icon: 'speed',
 				checked: proc.nice <= -5,
-				action: () => void store.setPriority(proc.pid, -5)
+				action: () =>
+					void runProcAction(store.setPriority(proc.pid, -5), `Boosted ${proc.name} priority`)
 			},
 			{ id: 'sep2', label: '', separator: true },
 			{
@@ -336,10 +441,8 @@
 				label: 'Quit (SIGTERM)',
 				icon: 'close',
 				danger: true,
-				action: () => {
-					void store.killProcess(proc.pid);
-					announce(panelWidget, `Sent SIGTERM to ${proc.name}`, 'medium');
-				}
+				action: () =>
+					void runProcAction(store.killProcess(proc.pid), `Sent SIGTERM to ${proc.name}`)
 			},
 			{
 				id: 'force',
@@ -348,11 +451,11 @@
 				danger: true,
 				action: () => armDanger({ kind: 'sigkill', pid: proc.pid, name: proc.name })
 			},
-			...(isMulti
+			...(multiCount > 1
 				? [
 						{
 							id: 'quit-all',
-							label: `Quit All ${groupPids!.length} Processes…`,
+							label: `Quit All ${multiCount} Processes…`,
 							icon: 'delete_sweep',
 							danger: true,
 							action: () =>
@@ -377,13 +480,25 @@
 	}
 
 	function toggleGroup(key: string) {
-		openGroups = { ...openGroups, [key]: !openGroups[key] };
+		const nextOpen = !openGroups[key];
+		openGroups = { ...openGroups, [key]: nextOpen };
+		if (!nextOpen && expandedDetail?.groupKey === key) {
+			expandedDetail = null;
+		}
 	}
 
-	function toggleDetail(pid: number) {
-		expandedPid = expandedPid === pid ? null : pid;
-		if (armedDanger && armedDanger.pid !== expandedPid) armedDanger = null;
+	function toggleDetail(pid: number, groupKey?: string) {
+		const same =
+			expandedDetail?.pid === pid && (expandedDetail.groupKey ?? undefined) === groupKey;
+		expandedDetail = same ? null : { pid, groupKey };
+		if (armedDanger && armedDanger.pid !== expandedDetail?.pid) armedDanger = null;
+		void store.inspectProcess(expandedDetail?.pid ?? null);
 	}
+
+	$effect(() => {
+		const ms = resolvedCtx?.config?.pollIntervalMs;
+		if (ms !== undefined) store.configure({ pollIntervalMs: ms });
+	});
 
 	$effect(() => {
 		if (!active) return;
@@ -394,10 +509,123 @@
 	const attachPanel = setup((w: any) => {
 		panelWidget = w;
 		return () => {
+			if (errorDismissTimer !== null) {
+				clearTimeout(errorDismissTimer);
+				errorDismissTimer = null;
+			}
 			if (panelWidget === w) panelWidget = null;
 		};
 	});
 </script>
+
+{#snippet detailDrawer(proc: ProcessEntry, groupPids: number[], allowGroupQuit: boolean)}
+	<box class="sm-detail" orientation="vertical" spacing={8}>
+		<button
+			class="sm-cmd-box"
+			focusable
+			aria-label={`Copy full command for ${proc.name}`}
+			tooltip="Click to copy full command"
+			onclick={() => {
+				clipboard.writeText(proc.fullCommand);
+				announce(panelWidget, 'Copied process command', 'medium');
+			}}
+		>
+			<box spacing={6} valign="center">
+				<label xalign={0} hexpand wrap lines={2} class="sm-proc-cmd">
+					{truncate(proc.fullCommand, 165)}
+				</label>
+				<MatIcon name="content_copy" size={13} class="shell-muted" />
+			</box>
+		</button>
+
+		<box spacing={6} valign="center">
+			<label class="shell-badge">{proc.user}</label>
+			{#if proc.uptimeSec >= 0 || proc.isPaused}
+				<label class="shell-badge">{describeStat(proc.stat)}</label>
+			{/if}
+			{#if proc.uptimeSec >= 0 || proc.threads > 1}
+				<label class="shell-badge shell-num">{proc.threads} thr</label>
+			{/if}
+			{#if proc.uptimeSec >= 0 || proc.nice !== 0}
+				<label class="shell-badge shell-num">nice {proc.nice}</label>
+			{/if}
+			{#if proc.uptimeSec >= 0}
+				<label class="shell-badge shell-num">up {formatProcessDuration(proc.uptimeSec)}</label>
+			{/if}
+		</box>
+
+		<box spacing={6} valign="center">
+			<button
+				class="shell-chip sm"
+				focusable
+				aria-label={proc.isPaused ? `Resume ${proc.name}` : `Pause ${proc.name}`}
+				onclick={() =>
+					void runProcAction(
+						store.setPaused(proc.pid, !proc.isPaused),
+						`${proc.isPaused ? 'Resumed' : 'Paused'} ${proc.name}`
+					)}
+			>
+				<box spacing={4} valign="center">
+					<MatIcon name={proc.isPaused ? 'play_arrow' : 'pause'} size={13} />
+					<label>{proc.isPaused ? 'Resume' : 'Pause'}</label>
+				</box>
+			</button>
+			<button
+				class="shell-chip sm"
+				class:on={proc.nice <= -5}
+				focusable
+				aria-pressed={proc.nice <= -5}
+				aria-label={proc.nice <= -5
+					? `Reset priority for ${proc.name}`
+					: `Boost priority for ${proc.name}`}
+				onclick={() =>
+					void runProcAction(
+						store.setPriority(proc.pid, proc.nice <= -5 ? 0 : -5),
+						proc.nice <= -5 ? `Reset ${proc.name} priority` : `Boosted ${proc.name} priority`
+					)}
+			>
+				<box spacing={3} valign="center">
+					<MatIcon name="bolt" size={13} />
+					<label>{proc.nice <= -5 ? 'Normal' : 'Boost'}</label>
+				</box>
+			</button>
+			<box hexpand />
+			{#if allowGroupQuit && groupPids.length > 1}
+				<button
+					class="shell-btn danger sm-action-btn"
+					focusable
+					aria-label={`Quit all ${groupPids.length} ${proc.name} processes`}
+					onclick={() =>
+						armDanger({
+							kind: 'group',
+							pid: proc.pid,
+							pids: groupPids,
+							name: proc.name
+						})}
+				>
+					Quit All
+				</button>
+			{:else}
+				<button
+					class="shell-btn danger sm-action-btn"
+					focusable
+					aria-label={`End process tree for ${proc.name}`}
+					onclick={() => armDanger({ kind: 'tree', pid: proc.pid, name: proc.name })}
+				>
+					End Tree
+				</button>
+			{/if}
+			<button
+				class="shell-btn danger sm-action-btn"
+				focusable
+				aria-label={`Force kill ${proc.name} with SIGKILL`}
+				onclick={() => armDanger({ kind: 'sigkill', pid: proc.pid, name: proc.name })}
+			>
+				SIGKILL
+			</button>
+		</box>
+	</box>
+{/snippet}
 
 <box
 	{@attach attachPanel}
@@ -405,9 +633,24 @@
 	orientation="vertical"
 	spacing={10}
 	width-request={presentation === 'popover' ? 576 : undefined}
-	vexpand={presentation === 'tab' || presentation === 'subpage'}
+	vexpand={presentation === 'tab' || presentation === 'standalone'}
 	accessible-role="region"
 	aria-label="System monitor and processes"
+	onkeydown={(e) => {
+		if (e.key === 'Escape') {
+			if (armedDanger !== null) {
+				armedDanger = null;
+				e.preventDefault();
+				return true;
+			}
+			if (actionError !== null) {
+				actionError = null;
+				e.preventDefault();
+				return true;
+			}
+		}
+		return false;
+	}}
 >
 	<PopoverHeader
 		title="System Monitor"
@@ -438,7 +681,7 @@
 				onclick={() => {
 					grouped = !grouped;
 					openGroups = {};
-					expandedPid = null;
+					expandedDetail = null;
 				}}
 			>
 				<MatIcon name="workspaces" size={15} />
@@ -456,15 +699,14 @@
 	</PopoverHeader>
 
 	<!-- Live Bento Telemetry Sparklines -->
-	<grid column-homogeneous column-spacing={6}>
-		{#each deviceTiles as tile, idx (tile.id)}
+	<box homogeneous spacing={6}>
+		{#each deviceTiles as tile (tile.id)}
+			{@const isSelected = effectiveDevice === tile.id}
 			<button
-				col={idx}
-				row={0}
 				class="sm-tile"
-				class:selected={selectedDevice === tile.id}
+				class:selected={isSelected}
 				focusable
-				aria-pressed={selectedDevice === tile.id}
+				aria-pressed={isSelected}
 				aria-label={tile.tooltip}
 				tooltip={tile.tooltip}
 				onclick={() => {
@@ -478,11 +720,18 @@
 							<MatIcon
 								name={tile.icon}
 								size={13}
-								class={selectedDevice === tile.id ? 'shell-primary-icon' : 'shell-muted'}
+								class={isSelected ? 'shell-primary-icon' : 'shell-muted'}
 							/>
 							<label xalign={0} class="sm-tile-label">{tile.label}</label>
 						</box>
-						<label type="end" class="sm-tile-badge shell-num">{tile.badge}</label>
+						<label
+							type="end"
+							class="sm-tile-badge shell-num"
+							ellipsize="end"
+							max-width-chars={7}
+						>
+							{tile.badge}
+						</label>
 					</centerbox>
 					<label xalign={0} class="sm-tile-val shell-num" ellipsize="end" max-width-chars={11}>
 						{tile.value}
@@ -497,7 +746,37 @@
 				</box>
 			</button>
 		{/each}
-	</grid>
+	</box>
+
+	<!-- Selected Telemetry Focus Readout -->
+	<box class="sm-focus-bar" spacing={8} valign="center">
+		<label class="sm-focus-title">{focusInfo.label}</label>
+		<label xalign={0} hexpand ellipsize="end" class="shell-pop-sub shell-num">
+			{focusInfo.detail}
+		</label>
+	</box>
+
+	<!-- Inline Action Error Banner -->
+	{#if actionError}
+		<centerbox class="sm-error-banner" accessible-role="alert">
+			<box type="start" spacing={8} valign="center">
+				<MatIcon name="error_outline" size={15} class="shell-danger-icon" />
+				<label xalign={0} class="sm-confirm-text" wrap>{actionError}</label>
+			</box>
+			<button
+				type="end"
+				class="sm-quick-btn"
+				width-request={24}
+				height-request={24}
+				focusable
+				aria-label="Dismiss error"
+				tooltip="Dismiss"
+				onclick={() => (actionError = null)}
+			>
+				<MatIcon name="close" size={13} />
+			</button>
+		</centerbox>
+	{/if}
 
 	<!-- Inline Destructive Confirmation Banner (SIGKILL / End Process Tree / Quit All) -->
 	{#if armedDanger}
@@ -543,7 +822,10 @@
 			placeholder-text="Search apps, PID, or command…"
 			aria-label="Search processes"
 			value={searchQuery}
-			oninput={(v: string) => (searchQuery = v)}
+			oninput={(v: string) => (searchQuery = v ?? '')}
+			onstop-search={() => {
+				if (searchQuery) searchQuery = '';
+			}}
 		/>
 		<box width-request={192}>
 			<SegmentedControl
@@ -564,7 +846,7 @@
 	/>
 
 	<!-- Accessible Process Table (100% semantic <button> rows — ZERO <box onclick>!) -->
-	<box class="sm-list-shell" orientation="vertical" spacing={4} vexpand={presentation === 'tab' || presentation === 'subpage'}>
+	<box class="sm-list-shell" orientation="vertical" spacing={4} vexpand={presentation === 'tab' || presentation === 'standalone'}>
 		<box class="sm-col-header" spacing={8} valign="center" margin-end={4}>
 			<box width-request={28} />
 			<button
@@ -585,7 +867,7 @@
 			<button
 				class="sm-sort-col"
 				class:sorted={m.sortBy === 'cpu'}
-				width-request={64}
+				width-request={60}
 				focusable
 				aria-label="Sort by CPU percentage"
 				onclick={() => {
@@ -603,7 +885,7 @@
 			<button
 				class="sm-sort-col"
 				class:sorted={m.sortBy === 'memory'}
-				width-request={74}
+				width-request={72}
 				focusable
 				aria-label="Sort by memory usage"
 				onclick={() => {
@@ -621,7 +903,7 @@
 			<button
 				class="sm-sort-col"
 				class:sorted={m.sortBy === 'pid'}
-				width-request={54}
+				width-request={52}
 				focusable
 				aria-label="Sort by process ID"
 				onclick={() => store.setSortBy('pid')}
@@ -637,7 +919,7 @@
 		</box>
 
 		<scrolledwindow
-			vexpand={presentation === 'tab'}
+			vexpand={presentation === 'tab' || presentation === 'standalone'}
 			max-content-height={presentation === 'popover' || presentation === 'subpage' ? 310 : undefined}
 			propagate-natural-height={presentation === 'popover' || presentation === 'subpage'}
 			vscrollbar-policy="automatic"
@@ -645,16 +927,35 @@
 		>
 			<box orientation="vertical" spacing={3} margin-end={4}>
 				{#if !listReady || displayRows.length === 0}
-					<box orientation="vertical" spacing={6} halign="center" margin={24}>
-						<MatIcon name="search_off" size={24} class="shell-muted" />
+					{@const isLoading = !listReady || m.totalProcesses === 0}
+					<box orientation="vertical" spacing={8} halign="center" margin={24}>
+						<MatIcon
+							name={isLoading ? 'monitoring' : 'search_off'}
+							size={24}
+							class="shell-muted"
+						/>
 						<label class="shell-muted">
-							{!listReady || m.totalProcesses === 0 ? 'Loading processes…' : 'No matching processes'}
+							{isLoading ? 'Loading processes…' : 'No matching processes'}
 						</label>
+						{#if !isLoading && (searchQuery.trim() !== '' || filterMode !== 'all')}
+							<button
+								class="shell-chip sm"
+								focusable
+								aria-label="Clear search and owner filter"
+								onclick={() => {
+									searchQuery = '';
+									filterMode = 'all';
+								}}
+							>
+								Clear filters
+							</button>
+						{/if}
 					</box>
 				{:else}
 					{#each visibleRows as row (row.groupKey)}
 						{@const isGroupOpen = Boolean(openGroups[row.groupKey])}
-						{@const isDetailOpen = expandedPid === row.pid}
+						{@const isDetailOpen =
+							expandedDetail?.pid === row.pid && expandedDetail.groupKey === undefined}
 						{@const groupPids = row.children.map((c) => c.pid)}
 						<box
 							class={['sm-row', { expanded: isDetailOpen, paused: row.isPaused }]}
@@ -676,8 +977,8 @@
 									<box spacing={8} valign="center" hexpand>
 										<box
 											class="sm-proc-avatar"
-											width-request={26}
-											height-request={26}
+											width-request={28}
+											height-request={28}
 											hexpand={false}
 											vexpand={false}
 											halign="center"
@@ -759,10 +1060,11 @@
 										focusable
 										aria-label={`Quit ${row.name} (SIGTERM)`}
 										tooltip={`Quit ${row.name} (SIGTERM)`}
-										onclick={() => {
-											void store.killProcess(row.pid);
-											announce(panelWidget, `Sent SIGTERM to ${row.name}`, 'medium');
-										}}
+										onclick={() =>
+											void runProcAction(
+												store.killProcess(row.pid),
+												`Sent SIGTERM to ${row.name}`
+											)}
 									>
 										<MatIcon name="close" size={13} />
 									</button>
@@ -783,109 +1085,32 @@
 
 							<!-- Process Inspector Drawer (lazy: 0 widgets mounted until expanded!) -->
 							{#if isDetailOpen}
-								<box class="sm-detail" orientation="vertical" spacing={8}>
-									<button
-										class="sm-cmd-box"
-										focusable
-										aria-label={`Copy full command for ${row.name}`}
-										tooltip="Click to copy full command"
-										onclick={() => {
-											copyToClipboard(row.fullCommand);
-											announce(panelWidget, 'Copied process command', 'medium');
-										}}
-									>
-										<box spacing={6} valign="center">
-											<label xalign={0} hexpand wrap lines={2} class="sm-proc-cmd">
-												{truncate(row.fullCommand, 165)}
-											</label>
-											<MatIcon name="content_copy" size={13} class="shell-muted" />
-										</box>
-									</button>
-
-									<box spacing={6} valign="center">
-										<label class="shell-badge">{row.user}</label>
-										<label class="shell-badge">{describeStat(row.stat)}</label>
-										<label class="shell-badge shell-num">{row.threads} thr</label>
-										<label class="shell-badge shell-num">nice {row.nice}</label>
-										<label class="shell-badge shell-num">up {formatProcessDuration(row.uptimeSec)}</label>
-									</box>
-
-									<box spacing={6} valign="center">
-										<button
-											class="shell-chip sm"
-											focusable
-											aria-label={row.isPaused ? `Resume ${row.name}` : `Pause ${row.name}`}
-											onclick={() => void store.setPaused(row.pid, !row.isPaused)}
-										>
-											<box spacing={4} valign="center">
-												<MatIcon name={row.isPaused ? 'play_arrow' : 'pause'} size={13} />
-												<label>{row.isPaused ? 'Resume' : 'Pause'}</label>
-											</box>
-										</button>
-										<button
-											class="shell-chip sm"
-											class:on={row.nice <= -5}
-											focusable
-											aria-pressed={row.nice <= -5}
-											aria-label={row.nice <= -5 ? `Reset priority for ${row.name}` : `Boost priority for ${row.name}`}
-											onclick={() => void store.setPriority(row.pid, row.nice <= -5 ? 0 : -5)}
-										>
-											<box spacing={3} valign="center">
-												<MatIcon name="bolt" size={13} />
-												<label>{row.nice <= -5 ? 'Normal' : 'Boost'}</label>
-											</box>
-										</button>
-										<box hexpand />
-										{#if row.childCount > 1}
-											<button
-												class="shell-btn danger sm-action-btn"
-												focusable
-												aria-label={`Quit all ${row.childCount} ${row.name} processes`}
-												onclick={() =>
-													armDanger({
-														kind: 'group',
-														pid: row.pid,
-														pids: groupPids,
-														name: row.name
-													})}
-											>
-												Quit All
-											</button>
-										{:else}
-											<button
-												class="shell-btn danger sm-action-btn"
-												focusable
-												aria-label={`End process tree for ${row.name}`}
-												onclick={() => armDanger({ kind: 'tree', pid: row.pid, name: row.name })}
-											>
-												End Tree
-											</button>
-										{/if}
-										<button
-											class="shell-btn danger sm-action-btn"
-											focusable
-											aria-label={`Force kill ${row.name} with SIGKILL`}
-											onclick={() => armDanger({ kind: 'sigkill', pid: row.pid, name: row.name })}
-										>
-											SIGKILL
-										</button>
-									</box>
-								</box>
+								{@render detailDrawer(row, groupPids, true)}
 							{/if}
 
 							<!-- Grouped Sub-Processes (lazy: 0 widgets mounted until group is expanded!) -->
 							{#if row.childCount > 1 && isGroupOpen}
 								<box class="sm-members-list" orientation="vertical" spacing={2}>
-										{#each row.children as sub (sub.pid)}
+									{#each row.children as sub (sub.pid)}
+										{@const isSubDetailOpen =
+											expandedDetail?.pid === sub.pid &&
+											expandedDetail.groupKey === row.groupKey}
+										<box orientation="vertical" spacing={2}>
 											<box spacing={6} valign="center" class="sm-member-row">
 												<button
 													class="sm-row-btn"
 													hexpand
 													focusable
+													aria-expanded={isSubDetailOpen}
 													aria-label={`Sub-process ${sub.name} PID ${sub.pid}, CPU ${sub.cpuPct.toFixed(1)}%, Memory ${formatRamMb(sub.rssMb)}`}
-													onclick={() => toggleDetail(sub.pid)}
+													tooltip={`${sub.fullCommand} · Activate to inspect · Right-click for actions`}
+													onclick={() => toggleDetail(sub.pid, row.groupKey)}
+													onrightclick={() => openRowMenu(sub, groupPids)}
 												>
 													<box spacing={8} valign="center">
+														{#if sub.isPaused}
+															<MatIcon name="pause_circle" size={12} class="shell-warn-icon" />
+														{/if}
 														<label xalign={0} hexpand ellipsize="end" max-width-chars={26} class="shell-pop-sub">
 															{truncate(sub.fullCommand, 40)}
 														</label>
@@ -906,12 +1131,21 @@
 													height-request={22}
 													focusable
 													aria-label={`Quit PID ${sub.pid}`}
-													onclick={() => void store.killProcess(sub.pid)}
+													tooltip={`Quit PID ${sub.pid} (SIGTERM)`}
+													onclick={() =>
+														void runProcAction(
+															store.killProcess(sub.pid),
+															`Sent SIGTERM to PID ${sub.pid}`
+														)}
 												>
 													<MatIcon name="close" size={12} />
 												</button>
 											</box>
-										{/each}
+											{#if isSubDetailOpen}
+												{@render detailDrawer(sub, groupPids, false)}
+											{/if}
+										</box>
+									{/each}
 								</box>
 							{/if}
 						</box>

@@ -1,0 +1,58 @@
+/* Quick Notes Module (src/modules/applets/notes/style.css) */
+
+.notes-panel.standalone {
+	padding: 14px;
+}
+
+button.notes-card {
+	background-image: none;
+	transition:
+		background-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
+		border-color var(--shell-dur-fast) ease,
+		transform var(--shell-dur-micro) cubic-bezier(0.2, 0, 0, 1);
+}
+
+button.notes-card:hover {
+	background-color: var(--shell-card-hover);
+	border-color: color-mix(in srgb, var(--shell-secondary) 40%, transparent);
+}
+
+button.notes-card:active {
+	background-color: color-mix(in srgb, var(--shell-primary) 26%, transparent);
+	transform: scale(0.985);
+}
+
+.notes-item {
+	transition: border-color var(--shell-dur-fast) ease;
+}
+
+.notes-item:hover {
+	border-color: var(--shell-border-strong);
+}
+
+.notes-item-text {
+	font-size: var(--shell-text-md);
+	color: var(--shell-fg);
+}
+
+.notes-item-time {
+	font-size: var(--shell-text-xs);
+	color: var(--shell-fg-subtle);
+}
+
+.notes-undo-bar {
+	padding: 6px 10px;
+	border-radius: var(--shell-radius-control);
+	background-color: var(--shell-well-bg);
+	border: 1px solid color-mix(in srgb, var(--shell-secondary) 36%, transparent);
+}
+
+.notes-empty {
+	padding: 20px 14px;
+}
+
+.notes-empty-title {
+	font-size: var(--shell-text-md);
+	font-weight: 600;
+	color: var(--shell-fg);
+}

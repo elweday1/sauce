@@ -1,10 +1,10 @@
-import type { AudioContract } from '#modules/pipewire/types';
-import type { CompositorContract } from '#modules/niri/types';
-import type { LocationContract } from '#modules/geoclue/types';
+import type { AudioContract, CompositorContract, LocationContract } from './deps.types.ts';
 import { defineSettings, type ModuleBehavior, type ModuleContext } from '#host';
+import { getSharedWmBusClient } from '#ui';
 
 export interface PrivacyModuleConfig {
 	showAppNamesInTooltip?: boolean;
+	'show-app-names-in-tooltip'?: boolean;
 }
 
 let activeCtx: ModuleContext<PrivacyModuleConfig> | null = null;
@@ -12,6 +12,22 @@ let activeCtx: ModuleContext<PrivacyModuleConfig> | null = null;
 /** Returns the active module context while the privacy module is started. */
 export function getPrivacyContext(): ModuleContext<PrivacyModuleConfig> | null {
 	return activeCtx;
+}
+
+/** Resolves whether active app names should be included in the bar pill tooltip. */
+export function resolveShowAppNamesInTooltip(
+	config?: Partial<PrivacyModuleConfig> | null,
+	ctxConfig?: Partial<PrivacyModuleConfig> | null
+): boolean {
+	const raw =
+		config?.showAppNamesInTooltip ??
+		config?.['show-app-names-in-tooltip'] ??
+		ctxConfig?.showAppNamesInTooltip ??
+		ctxConfig?.['show-app-names-in-tooltip'];
+	if (typeof raw === 'boolean') return raw;
+	if (raw === 'true' || raw === 'on') return true;
+	if (raw === 'false' || raw === 'off') return false;
+	return false;
 }
 
 export const privacyModule: ModuleBehavior<PrivacyModuleConfig> = {
@@ -29,6 +45,16 @@ export const privacyModule: ModuleBehavior<PrivacyModuleConfig> = {
 	settings: defineSettings({
 		moduleId: 'privacy',
 		page: 'security-privacy/privacy',
+		pages: [
+			{
+				id: 'security-privacy/privacy',
+				category: 'security-privacy',
+				label: 'Privacy & Security',
+				description: 'Live camera, microphone, screen-share, and location privacy controls',
+				icon: 'verified_user',
+				order: 20
+			}
+		],
 		panes: [
 			{
 				id: 'privacy-panel',
@@ -66,64 +92,98 @@ export const privacyModule: ModuleBehavior<PrivacyModuleConfig> = {
 		]
 	}),
 	ipc(ctx) {
-		const audio = ctx.use<AudioContract>('audio');
-		const compositor = ctx.useOptional<CompositorContract>('compositor');
-		const location = ctx.useOptional<LocationContract>('location');
+		const getAudio = () => ctx.useOptional<AudioContract>('audio');
+		const getCompositor = () =>
+			ctx.useOptional<CompositorContract>('compositor') ??
+			(getSharedWmBusClient(ctx) as unknown as CompositorContract | undefined);
+		const getLocation = () => ctx.useOptional<LocationContract>('location');
 		return {
-			status: () => ({
-				micActive: audio.privacy.micActive,
-				cameraActive: audio.privacy.cameraActive,
-				cameraBlocked: Boolean(audio.privacy.cameraBlocked),
-				screenShareActive: audio.privacy.screenShareActive,
-				screenBlocked: Boolean(audio.privacy.screenBlocked),
-				locationActive: Boolean(location?.inUse),
-				locationBlocked: Boolean(location?.blocked),
-				micMuted: audio.micMuted,
-				apps: audio.privacy.apps,
-				casts: compositor?.screencast?.casts ?? []
-			}),
+			status: () => {
+				const audio = getAudio();
+				const compositor = getCompositor();
+				const location = getLocation();
+				return {
+					micActive: Boolean(audio?.privacy.micActive),
+					cameraActive: Boolean(audio?.privacy.cameraActive),
+					cameraBlocked: Boolean(audio?.privacy.cameraBlocked),
+					screenShareActive: Boolean(audio?.privacy.screenShareActive),
+					screenBlocked: Boolean(audio?.privacy.screenBlocked),
+					locationActive: Boolean(location?.inUse),
+					locationBlocked: Boolean(location?.blocked),
+					micMuted: Boolean(audio?.micMuted),
+					apps: audio?.privacy.apps ?? [],
+					casts: compositor?.screencast?.casts ?? []
+				};
+			},
 			toggleMicMute: async () => {
+				const audio = getAudio();
+				if (!audio) return { ok: false, micMuted: false };
 				await audio.toggleMicMute();
-				return { micMuted: audio.micMuted };
+				return { ok: true, micMuted: audio.micMuted };
 			},
 			toggleCameraBlock: async () => {
-				await audio.toggleCameraBlock?.();
-				return { cameraBlocked: Boolean(audio.privacy.cameraBlocked) };
+				const audio = getAudio();
+				if (!audio?.toggleCameraBlock) {
+					return { ok: false, cameraBlocked: Boolean(audio?.privacy.cameraBlocked) };
+				}
+				await audio.toggleCameraBlock();
+				return { ok: true, cameraBlocked: Boolean(audio.privacy.cameraBlocked) };
 			},
 			killCameraShare: async () => {
-				await audio.killCameraShare?.();
-				return { ok: Boolean(audio.killCameraShare) };
+				const audio = getAudio();
+				if (!audio?.killCameraShare) return { ok: false };
+				await audio.killCameraShare();
+				return { ok: true };
 			},
 			killLocationShare: async () => {
-				await location?.killShare?.();
-				return { locationBlocked: Boolean(location?.blocked) };
+				const location = getLocation();
+				if (!location?.killShare) {
+					return { ok: false, locationBlocked: Boolean(location?.blocked) };
+				}
+				await location.killShare();
+				return { ok: true, locationBlocked: Boolean(location.blocked) };
 			},
 			resumeLocationShare: async () => {
-				await location?.resumeShare?.();
-				return { locationBlocked: Boolean(location?.blocked) };
+				const location = getLocation();
+				if (!location?.resumeShare) {
+					return { ok: false, locationBlocked: Boolean(location?.blocked) };
+				}
+				await location.resumeShare();
+				return { ok: true, locationBlocked: Boolean(location.blocked) };
 			},
 			toggleScreenBlock: async () => {
-				await audio.toggleScreenBlock?.();
-				return { screenBlocked: Boolean(audio.privacy.screenBlocked) };
+				const audio = getAudio();
+				if (!audio?.toggleScreenBlock) {
+					return { ok: false, screenBlocked: Boolean(audio?.privacy.screenBlocked) };
+				}
+				await audio.toggleScreenBlock();
+				return { ok: true, screenBlocked: Boolean(audio.privacy.screenBlocked) };
 			},
 			stopCast: async (sessionId?: number | string) => {
-				const parsed = sessionId !== undefined ? Number(sessionId) : NaN;
+				const sc = getCompositor()?.screencast;
+				const hasExplicit =
+					sessionId !== undefined && sessionId !== null && String(sessionId).trim() !== '';
+				const parsed = hasExplicit ? Number(sessionId) : NaN;
 				const targetId = Number.isFinite(parsed)
 					? parsed
-					: compositor?.screencast?.casts.find((c) => typeof c.sessionId === 'number')?.sessionId;
-				if (targetId === undefined || !compositor?.screencast?.stopCast) {
+					: sc?.casts.find((c) => typeof c.sessionId === 'number')?.sessionId;
+				if (targetId === undefined || !sc?.stopCast) {
 					return { ok: false };
 				}
-				await compositor.screencast.stopCast(targetId);
+				await sc.stopCast(targetId);
 				return { ok: true, sessionId: targetId };
 			},
 			castFocusedWindow: async () => {
-				await compositor?.screencast?.setDynamicCastWindow();
-				return { ok: Boolean(compositor?.screencast) };
+				const sc = getCompositor()?.screencast;
+				if (!sc?.setDynamicCastWindow) return { ok: false };
+				await sc.setDynamicCastWindow();
+				return { ok: true };
 			},
 			clearDynamicCast: async () => {
-				await compositor?.screencast?.clearDynamicCast();
-				return { ok: Boolean(compositor?.screencast) };
+				const sc = getCompositor()?.screencast;
+				if (!sc?.clearDynamicCast) return { ok: false };
+				await sc.clearDynamicCast();
+				return { ok: true };
 			}
 		};
 	}

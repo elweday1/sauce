@@ -13,19 +13,20 @@
  * - Produces toolkit-independent `TrayIconPixmap` (`rgba` `Uint8Array`) buffers.
  */
 
-import { getGI } from '#gtk';
 import {
 	callDbusMethod,
 	exportDbusService,
 	getAllDbusProperties,
-	getDbusConnection,
 	getDbusProperty,
+	hasDbusBus,
 	packVariant,
+	subscribeDbusSignal,
 	unpackVariant,
 	type DbusInterfaceSpec,
 	type ExportedDbusService
-} from '#gtk/dbus';
-import { getStateDir } from '#gtk/storage';
+} from '#sys/dbus';
+import { existsSync, readJson, writeJson } from '#sys/fs';
+import { getStateDir } from '#sys/storage';
 import type { ModuleContext } from '#host';
 import type {
 	TrayIconPixmap,
@@ -155,7 +156,7 @@ function decodeSniPixmapToRgba(pixmaps: unknown): TrayIconPixmap | null {
 		const w = Number(entry[0]);
 		const h = Number(entry[1]);
 		const rawBytes = entry[2];
-		if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0 || w > 1024 || h > 1024) continue;
+		if (!Number.isInteger(w) || !Number.isInteger(h) || w <= 0 || h <= 0 || w > 1024 || h > 1024) continue;
 		const bytes =
 			rawBytes instanceof Uint8Array
 				? rawBytes
@@ -193,12 +194,11 @@ function decodeSniPixmapToRgba(pixmaps: unknown): TrayIconPixmap | null {
 }
 
 function findIconInThemePath(themePath: string, iconName: string): string | null {
-	if (!themePath || !iconName) return null;
-	const GLib = getGI('GLib', '2.0');
-	if (!GLib?.file_test) return null;
+	const base = themePath.replace(/\/+$/, '');
+	if (!base || !iconName) return null;
 	for (const ext of ['', '.svg', '.png']) {
-		const candidate = `${themePath}/${iconName}${ext}`;
-		if (GLib.file_test(candidate, GLib.FileTest.IS_REGULAR)) return candidate;
+		const candidate = `${base}/${iconName}${ext}`;
+		if (existsSync(candidate)) return candidate;
 	}
 	return null;
 }
@@ -208,12 +208,18 @@ function resolveIconPair(
 	iconThemePath: string,
 	rawPixmaps: unknown
 ): { iconName: string | null; iconPixmap: TrayIconPixmap | null } {
-	const GLib = getGI('GLib', '2.0');
 	const trimmed = rawIconName.trim();
 
 	// 1. Direct file path
-	if (trimmed.startsWith('/') && GLib?.file_test?.(trimmed, GLib.FileTest.IS_REGULAR)) {
-		return { iconName: trimmed, iconPixmap: null };
+	if (trimmed.startsWith('/')) {
+		if (existsSync(trimmed)) {
+			return { iconName: trimmed, iconPixmap: null };
+		}
+		// Non-existent file path: fall back to raw pixmap if provided
+		return {
+			iconName: null,
+			iconPixmap: decodeSniPixmapToRgba(rawPixmaps)
+		};
 	}
 
 	// 2. IconThemePath + IconName
@@ -233,6 +239,27 @@ function resolveIconPair(
 		iconName: trimmed || null,
 		iconPixmap: pixmap
 	};
+}
+
+function resolveEffectiveIcon(
+	status: string,
+	iconThemePath: string,
+	iconName: unknown,
+	iconPixmap: unknown,
+	attentionIconName?: unknown,
+	attentionIconPixmap?: unknown
+): { iconName: string | null; iconPixmap: TrayIconPixmap | null } {
+	if (status === 'NeedsAttention') {
+		const attName = String(attentionIconName ?? '').trim();
+		const hasAttPix = Array.isArray(attentionIconPixmap) && attentionIconPixmap.length > 0;
+		if (attName || hasAttPix) {
+			const attResolved = resolveIconPair(attName, iconThemePath, attentionIconPixmap);
+			if (attResolved.iconName || attResolved.iconPixmap) {
+				return attResolved;
+			}
+		}
+	}
+	return resolveIconPair(String(iconName ?? ''), iconThemePath, iconPixmap);
 }
 
 function parseTooltipText(rawTooltip: unknown): { title: string; body: string } {
@@ -311,59 +338,20 @@ function splitSniServiceId(raw: string): { busName: string; objectPath: string }
 	};
 }
 
-function readJsonAsync<T>(filePath: string): Promise<T | null> {
-	const Gio = getGI('Gio', '2.0');
-	if (!Gio?.File) return Promise.resolve(null);
-	return new Promise((resolve) => {
-		try {
-			const file = Gio.File.new_for_path(filePath);
-			file.load_contents_async(null, (_f: any, res: any) => {
-				try {
-					const [ok, bytes] = file.load_contents_finish(res);
-					if (!ok || !bytes) {
-						resolve(null);
-						return;
-					}
-					resolve(JSON.parse(new TextDecoder('utf-8').decode(bytes)) as T);
-				} catch {
-					resolve(null);
-				}
-			});
-		} catch {
-			resolve(null);
-		}
-	});
+async function readJsonAsync<T>(filePath: string): Promise<T | null> {
+	try {
+		return await readJson<T>(filePath);
+	} catch {
+		return null;
+	}
 }
 
-function writeJsonAsync(filePath: string, payload: unknown): Promise<void> {
-	const Gio = getGI('Gio', '2.0');
-	const GLib = getGI('GLib', '2.0');
-	if (!Gio?.File || !GLib) return Promise.resolve();
-	return new Promise((resolve) => {
-		try {
-			const slash = filePath.lastIndexOf('/');
-			if (slash > 0) GLib.mkdir_with_parents?.(filePath.slice(0, slash), 0o755);
-			const file = Gio.File.new_for_path(filePath);
-			const encoded = new TextEncoder().encode(JSON.stringify(payload, null, 2) + '\n');
-			file.replace_contents_async(
-				encoded,
-				null,
-				false,
-				Gio.FileCreateFlags?.REPLACE_DESTINATION ?? 2,
-				null,
-				(_f: any, res: any) => {
-					try {
-						file.replace_contents_finish(res);
-					} catch {
-						// ignore
-					}
-					resolve();
-				}
-			);
-		} catch {
-			resolve();
-		}
-	});
+async function writeJsonAsync(filePath: string, payload: unknown): Promise<void> {
+	try {
+		await writeJson(filePath, payload, { mkdir: true, atomic: true });
+	} catch {
+		// ignore
+	}
 }
 
 class SniTray implements TrayService {
@@ -371,14 +359,17 @@ class SniTray implements TrayService {
 	readonly apiVersion = 1 as const;
 
 	#started = false;
+	#runGeneration = 0;
 	#ownsWatcher = false;
 	#watcherExport: ExportedDbusService | null = null;
 	#localRegisteredIds: string[] = [];
-	#signalIds: number[] = [];
+	#signalUnsubs: Array<() => void> = [];
 	#persistTimer: ReturnType<typeof setTimeout> | null = null;
 	#visibilityDirty = false;
 
 	#itemMap = new Map<string, InternalTrayRecord>();
+	#itemSeq = new Map<string, number>();
+	#pendingSignals = new Map<string, { timer: ReturnType<typeof setTimeout>; signals: Set<string> }>();
 	#items = $state.raw<TrayItemInfo[]>([]);
 	#visibilityMap = $state.raw<Record<string, TrayItemVisibility>>({});
 
@@ -390,6 +381,43 @@ class SniTray implements TrayService {
 
 	get items(): TrayItemInfo[] {
 		return this.#items;
+	}
+
+	#cancelPendingSignal(rawId: string): void {
+		const pending = this.#pendingSignals.get(rawId);
+		if (pending) {
+			clearTimeout(pending.timer);
+			this.#pendingSignals.delete(rawId);
+		}
+	}
+
+	#bumpItemSeq(rawId: string): number {
+		const next = (this.#itemSeq.get(rawId) ?? 0) + 1;
+		this.#itemSeq.set(rawId, next);
+		return next;
+	}
+
+	#invalidateItem(rawId: string): void {
+		this.#cancelPendingSignal(rawId);
+		this.#bumpItemSeq(rawId);
+	}
+
+	#scheduleSignalRefresh(rawId: string, sig: string): void {
+		if (!this.#started || !rawId) return;
+		const existing = this.#pendingSignals.get(rawId);
+		if (existing) {
+			existing.signals.add(sig);
+			return;
+		}
+		const gen = this.#runGeneration;
+		const signals = new Set<string>([sig]);
+		const timer = setTimeout(() => {
+			this.#pendingSignals.delete(rawId);
+			if (!this.#started || this.#runGeneration !== gen) return;
+			const hint = signals.size === 1 ? Array.from(signals)[0] : undefined;
+			void this.#refreshSingleItem(rawId, hint);
+		}, 24);
+		this.#pendingSignals.set(rawId, { timer, signals });
 	}
 
 	#rebuildItems(): void {
@@ -404,7 +432,8 @@ class SniTray implements TrayService {
 				iconPixmap: rec.iconPixmap,
 				tooltip: rec.tooltip,
 				visibility: vis,
-				hasMenu: Boolean(rec.menuPath) || rec.itemIsMenu
+				hasMenu: Boolean(rec.menuPath) || rec.itemIsMenu,
+				itemIsMenu: rec.itemIsMenu
 			});
 		}
 		out.sort((a, b) => a.title.localeCompare(b.title) || a.id.localeCompare(b.id));
@@ -414,10 +443,11 @@ class SniTray implements TrayService {
 	async start(): Promise<void> {
 		if (this.#started) return;
 		this.#started = true;
+		const gen = ++this.#runGeneration;
 
 		// Load persisted 3-tier visibility rules asynchronously
 		const savedVis = await readJsonAsync<Record<string, TrayItemVisibility>>(this.#getVisibilityPath());
-		if (!this.#started) return;
+		if (!this.#started || this.#runGeneration !== gen) return;
 		if (savedVis && typeof savedVis === 'object') {
 			const clean: Record<string, TrayItemVisibility> = {};
 			for (const [k, v] of Object.entries(savedVis)) {
@@ -428,54 +458,72 @@ class SniTray implements TrayService {
 			this.#visibilityMap = clean;
 		}
 
-		const conn = getDbusConnection('session');
-		const Gio = getGI('Gio', '2.0');
-		if (!conn || !Gio) return;
-
-		const flags = Gio.DBusSignalFlags?.NONE ?? 0;
+		if (!hasDbusBus('session')) return;
 
 		this.#startStandaloneWatcher();
 
 		// Clean up local watcher items when their owning D-Bus client exits
-		this.#signalIds.push(
-			conn.signal_subscribe(
-				DBUS_NAME,
-				DBUS_NAME,
-				'NameOwnerChanged',
-				DBUS_PATH,
-				null,
-				flags,
-				(_c: any, _s: string, _p: string, _i: string, _sig: string, params: any) => {
-					if (!this.#started) return;
-					const unpacked = unpackVariant(params);
+		this.#signalUnsubs.push(
+			subscribeDbusSignal(
+				'session',
+				{
+					sender: DBUS_NAME,
+					interfaceName: DBUS_NAME,
+					member: 'NameOwnerChanged',
+					objectPath: DBUS_PATH
+				},
+				(unpacked) => {
+					if (!this.#started || this.#runGeneration !== gen) return;
 					if (!Array.isArray(unpacked) || unpacked.length < 3) return;
 					const [name, _oldOwner, newOwner] = unpacked;
 					if (newOwner || typeof name !== 'string') return;
 
-					// Remove vanished clients from local watcher
+					let removedAny = false;
+
+					// Remove vanished clients from local watcher (match well-known prefix or owner unique name)
 					if (this.#ownsWatcher && this.#localRegisteredIds.length > 0) {
-						const gone = this.#localRegisteredIds.filter(
-							(id) => id.startsWith(`${name}/`) || id === name
-						);
+						const gone: string[] = [];
+						for (const id of this.#localRegisteredIds) {
+							const rec = this.#itemMap.get(id);
+							if (
+								id.startsWith(`${name}/`) ||
+								id === name ||
+								rec?.busName === name ||
+								rec?.ownerUniqueName === name
+							) {
+								gone.push(id);
+							}
+						}
 						if (gone.length > 0) {
-							this.#localRegisteredIds = this.#localRegisteredIds.filter((id) => !gone.includes(id));
+							const goneSet = new Set(gone);
+							this.#localRegisteredIds = this.#localRegisteredIds.filter((id) => !goneSet.has(id));
 							for (const itemId of gone) {
+								this.#invalidateItem(itemId);
 								this.#itemMap.delete(itemId);
+								removedAny = true;
 								try {
 									this.#watcherExport?.emitSignal('StatusNotifierItemUnregistered', '(s)', [itemId]);
 								} catch {
 									// ignore
 								}
 							}
-							this.#rebuildItems();
-							return;
+							try {
+								this.#watcherExport?.notifyPropertiesChanged({
+									RegisteredStatusNotifierItems: {
+										signature: 'as',
+										value: this.#localRegisteredIds
+									}
+								});
+							} catch {
+								// ignore
+							}
 						}
 					}
 
-					// Also prune any cached item whose unique owner exited
-					let removedAny = false;
+					// Also prune any cached item whose bus or unique owner exited
 					for (const [itemId, rec] of [...this.#itemMap.entries()]) {
 						if (rec.busName === name || rec.ownerUniqueName === name) {
+							this.#invalidateItem(itemId);
 							this.#itemMap.delete(itemId);
 							removedAny = true;
 						}
@@ -485,18 +533,18 @@ class SniTray implements TrayService {
 			)
 		);
 
-		// Watch external watcher registration/unregistration signals
-		this.#signalIds.push(
-			conn.signal_subscribe(
-				SNW_BUS,
-				SNW_IFACE,
-				'StatusNotifierItemRegistered',
-				SNW_PATH,
-				null,
-				flags,
-				(_c: any, _s: string, _p: string, _i: string, _sig: string, params: any) => {
-					if (!this.#started) return;
-					const unpacked = unpackVariant(params);
+		// Watch external watcher registration/unregistration signals (skip self-emitted duplicates when owning watcher)
+		this.#signalUnsubs.push(
+			subscribeDbusSignal(
+				'session',
+				{
+					sender: SNW_BUS,
+					interfaceName: SNW_IFACE,
+					member: 'StatusNotifierItemRegistered',
+					objectPath: SNW_PATH
+				},
+				(unpacked) => {
+					if (!this.#started || this.#runGeneration !== gen || this.#ownsWatcher) return;
 					const serviceId = String(Array.isArray(unpacked) ? unpacked[0] : unpacked ?? '').trim();
 					if (serviceId) {
 						void this.#refreshSingleItem(serviceId);
@@ -505,40 +553,44 @@ class SniTray implements TrayService {
 			)
 		);
 
-		this.#signalIds.push(
-			conn.signal_subscribe(
-				SNW_BUS,
-				SNW_IFACE,
-				'StatusNotifierItemUnregistered',
-				SNW_PATH,
-				null,
-				flags,
-				(_c: any, _s: string, _p: string, _i: string, _sig: string, params: any) => {
-					if (!this.#started) return;
-					const unpacked = unpackVariant(params);
+		this.#signalUnsubs.push(
+			subscribeDbusSignal(
+				'session',
+				{
+					sender: SNW_BUS,
+					interfaceName: SNW_IFACE,
+					member: 'StatusNotifierItemUnregistered',
+					objectPath: SNW_PATH
+				},
+				(unpacked) => {
+					if (!this.#started || this.#runGeneration !== gen || this.#ownsWatcher) return;
 					const serviceId = String(Array.isArray(unpacked) ? unpacked[0] : unpacked ?? '').trim();
-					if (serviceId && this.#itemMap.delete(serviceId)) {
-						this.#rebuildItems();
+					if (serviceId) {
+						this.#invalidateItem(serviceId);
+						if (this.#itemMap.delete(serviceId)) {
+							this.#rebuildItems();
+						}
 					}
 				}
 			)
 		);
 
-		// Targeted single-item updates ONLY (eliminates N×8 D-Bus storm!)
+		// Targeted single-item updates ONLY (eliminates N×8 D-Bus storm & coalesces signal bursts)
 		for (const sig of ['NewIcon', 'NewAttentionIcon', 'NewTitle', 'NewToolTip', 'NewStatus']) {
-			this.#signalIds.push(
-				conn.signal_subscribe(
-					null,
-					SNI_IFACE,
-					sig,
-					null,
-					null,
-					flags,
-					(_c: any, sender: string, objPath: string) => {
-						if (!this.#started) return;
-						const targetId = this.#resolveItemIdForSignal(sender, objPath);
+			this.#signalUnsubs.push(
+				subscribeDbusSignal(
+					'session',
+					{
+						sender: null,
+						interfaceName: SNI_IFACE,
+						member: sig,
+						objectPath: null
+					},
+					(_unpacked, meta) => {
+						if (!this.#started || this.#runGeneration !== gen) return;
+						const targetId = this.#resolveItemIdForSignal(meta.sender, meta.path);
 						if (targetId) {
-							void this.#refreshSingleItem(targetId, sig);
+							this.#scheduleSignalRefresh(targetId, sig);
 						}
 					}
 				)
@@ -551,6 +603,13 @@ class SniTray implements TrayService {
 	stop(): void {
 		if (!this.#started) return;
 		this.#started = false;
+		this.#runGeneration++;
+
+		for (const pending of this.#pendingSignals.values()) {
+			clearTimeout(pending.timer);
+		}
+		this.#pendingSignals.clear();
+		this.#itemSeq.clear();
 
 		if (this.#persistTimer !== null) {
 			clearTimeout(this.#persistTimer);
@@ -572,17 +631,14 @@ class SniTray implements TrayService {
 		this.#ownsWatcher = false;
 		this.#localRegisteredIds = [];
 
-		const conn = getDbusConnection('session');
-		if (conn) {
-			for (const id of this.#signalIds) {
-				try {
-					conn.signal_unsubscribe(id);
-				} catch {
-					// ignore
-				}
+		for (const unsub of this.#signalUnsubs) {
+			try {
+				unsub();
+			} catch {
+				// ignore
 			}
 		}
-		this.#signalIds = [];
+		this.#signalUnsubs = [];
 		this.#itemMap.clear();
 		this.#items = [];
 	}
@@ -613,18 +669,20 @@ class SniTray implements TrayService {
 					itemId = `${sender}/StatusNotifierItem`;
 				}
 
-				if (itemId && !self.#localRegisteredIds.includes(itemId)) {
-					self.#localRegisteredIds = [...self.#localRegisteredIds, itemId];
-					try {
-						self.#watcherExport?.emitSignal('StatusNotifierItemRegistered', '(s)', [itemId]);
-						self.#watcherExport?.notifyPropertiesChanged({
-							RegisteredStatusNotifierItems: {
-								signature: 'as',
-								value: self.#localRegisteredIds
-							}
-						});
-					} catch {
-						// ignore
+				if (itemId) {
+					if (!self.#localRegisteredIds.includes(itemId)) {
+						self.#localRegisteredIds = [...self.#localRegisteredIds, itemId];
+						try {
+							self.#watcherExport?.emitSignal('StatusNotifierItemRegistered', '(s)', [itemId]);
+							self.#watcherExport?.notifyPropertiesChanged({
+								RegisteredStatusNotifierItems: {
+									signature: 'as',
+									value: self.#localRegisteredIds
+								}
+							});
+						} catch {
+							// ignore
+						}
 					}
 					void self.#refreshSingleItem(itemId);
 				}
@@ -652,6 +710,7 @@ class SniTray implements TrayService {
 				interfaceSpec: SNW_SPEC,
 				implementation: impl,
 				onNameAcquired: () => {
+					if (!this.#started) return;
 					this.#ownsWatcher = true;
 					try {
 						this.#watcherExport?.emitSignal('StatusNotifierHostRegistered');
@@ -666,7 +725,9 @@ class SniTray implements TrayService {
 						this.#watcherExport.unexport();
 						this.#watcherExport = null;
 					}
-					void this.#registerAsHostClient();
+					if (this.#started) {
+						void this.#registerAsHostClient();
+					}
 				}
 			});
 		} catch {
@@ -676,6 +737,7 @@ class SniTray implements TrayService {
 
 	async #registerAsHostClient(): Promise<void> {
 		if (!this.#started) return;
+		const gen = this.#runGeneration;
 		try {
 			const hostName = `org.kde.StatusNotifierHost-shell-${Date.now()}`;
 			await callDbusMethod({
@@ -691,11 +753,13 @@ class SniTray implements TrayService {
 		} catch {
 			// ignore
 		}
+		if (!this.#started || this.#runGeneration !== gen) return;
 		await this.#syncInitialItems();
 	}
 
 	async #syncInitialItems(): Promise<void> {
 		if (!this.#started) return;
+		const gen = this.#runGeneration;
 		let rawList: string[] = [];
 		if (this.#ownsWatcher) {
 			rawList = [...this.#localRegisteredIds];
@@ -710,13 +774,17 @@ class SniTray implements TrayService {
 				// No external watcher active
 			}
 		}
+		if (!this.#started || this.#runGeneration !== gen) return;
 
 		const validSet = new Set(rawList);
 		for (const key of this.#itemMap.keys()) {
-			if (!validSet.has(key)) this.#itemMap.delete(key);
+			if (!validSet.has(key)) {
+				this.#invalidateItem(key);
+				this.#itemMap.delete(key);
+			}
 		}
-		await Promise.all(rawList.map((id) => this.#refreshSingleItem(id)));
-		if (this.#started) this.#rebuildItems();
+		await Promise.all(rawList.map((id) => this.#refreshSingleItem(id, undefined, false)));
+		if (this.#started && this.#runGeneration === gen) this.#rebuildItems();
 	}
 
 	#resolveItemIdForSignal(sender: string, objPath: string): string | null {
@@ -745,8 +813,12 @@ class SniTray implements TrayService {
 		}
 	}
 
-	async #refreshSingleItem(rawId: string, signalHint?: string): Promise<void> {
+	async #refreshSingleItem(rawId: string, signalHint?: string, rebuild = true): Promise<void> {
 		if (!this.#started || !rawId) return;
+		const gen = this.#runGeneration;
+		const seq = this.#bumpItemSeq(rawId);
+		const isCurrent = () =>
+			this.#started && this.#runGeneration === gen && this.#itemSeq.get(rawId) === seq;
 		const existing = this.#itemMap.get(rawId);
 		const { busName, objectPath } = splitSniServiceId(rawId);
 
@@ -754,13 +826,13 @@ class SniTray implements TrayService {
 		if (existing && signalHint) {
 			try {
 				const updated: InternalTrayRecord = { ...existing };
-				if (signalHint === 'NewIcon' || signalHint === 'NewAttentionIcon') {
+				if (signalHint === 'NewIcon') {
 					const [iconRaw, themeRaw, pixmapsRaw] = await Promise.all([
 						this.#getPropSafe<string>(busName, objectPath, 'IconName'),
 						this.#getPropSafe<string>(busName, objectPath, 'IconThemePath'),
 						this.#getPropSafe<any>(busName, objectPath, 'IconPixmap')
 					]);
-					if (!this.#started) return;
+					if (!isCurrent()) return;
 					const resolved = resolveIconPair(
 						String(iconRaw ?? ''),
 						String(themeRaw ?? ''),
@@ -768,23 +840,68 @@ class SniTray implements TrayService {
 					);
 					updated.iconName = resolved.iconName;
 					updated.iconPixmap = resolved.iconPixmap;
+				} else if (signalHint === 'NewAttentionIcon') {
+					const [statusRaw, attNameRaw, attPixRaw, iconRaw, themeRaw, pixmapsRaw] = await Promise.all([
+						this.#getPropSafe<string>(busName, objectPath, 'Status'),
+						this.#getPropSafe<string>(busName, objectPath, 'AttentionIconName'),
+						this.#getPropSafe<any>(busName, objectPath, 'AttentionIconPixmap'),
+						this.#getPropSafe<string>(busName, objectPath, 'IconName'),
+						this.#getPropSafe<string>(busName, objectPath, 'IconThemePath'),
+						this.#getPropSafe<any>(busName, objectPath, 'IconPixmap')
+					]);
+					if (!isCurrent()) return;
+					updated.status = String(statusRaw ?? updated.status ?? 'Active');
+					const resolved = resolveEffectiveIcon(
+						updated.status,
+						String(themeRaw ?? ''),
+						iconRaw,
+						pixmapsRaw,
+						attNameRaw,
+						attPixRaw
+					);
+					updated.iconName = resolved.iconName;
+					updated.iconPixmap = resolved.iconPixmap;
 				} else if (signalHint === 'NewTitle') {
 					const titleRaw = await this.#getPropSafe<string>(busName, objectPath, 'Title');
-					if (!this.#started) return;
+					if (!isCurrent()) return;
 					const nextTitle = String(titleRaw ?? '').trim();
 					if (nextTitle) updated.title = nextTitle;
 				} else if (signalHint === 'NewToolTip') {
 					const tipRaw = await this.#getPropSafe<any>(busName, objectPath, 'ToolTip');
-					if (!this.#started) return;
+					if (!isCurrent()) return;
 					const tip = parseTooltipText(tipRaw);
 					updated.tooltip = [tip.title, tip.body].filter(Boolean).join(' — ');
 				} else if (signalHint === 'NewStatus') {
 					const statusRaw = await this.#getPropSafe<string>(busName, objectPath, 'Status');
-					if (!this.#started) return;
-					updated.status = String(statusRaw ?? 'Active');
+					if (!isCurrent()) return;
+					const nextStatus = String(statusRaw ?? 'Active');
+					const wasAttention = updated.status === 'NeedsAttention';
+					const isAttention = nextStatus === 'NeedsAttention';
+					updated.status = nextStatus;
+					if (wasAttention !== isAttention) {
+						const [attNameRaw, attPixRaw, iconRaw, themeRaw, pixmapsRaw] = await Promise.all([
+							this.#getPropSafe<string>(busName, objectPath, 'AttentionIconName'),
+							this.#getPropSafe<any>(busName, objectPath, 'AttentionIconPixmap'),
+							this.#getPropSafe<string>(busName, objectPath, 'IconName'),
+							this.#getPropSafe<string>(busName, objectPath, 'IconThemePath'),
+							this.#getPropSafe<any>(busName, objectPath, 'IconPixmap')
+						]);
+						if (!isCurrent()) return;
+						const resolved = resolveEffectiveIcon(
+							nextStatus,
+							String(themeRaw ?? ''),
+							iconRaw,
+							pixmapsRaw,
+							attNameRaw,
+							attPixRaw
+						);
+						updated.iconName = resolved.iconName;
+						updated.iconPixmap = resolved.iconPixmap;
+					}
 				}
+				if (!isCurrent()) return;
 				this.#itemMap.set(rawId, updated);
-				this.#rebuildItems();
+				if (rebuild) this.#rebuildItems();
 				return;
 			} catch {
 				// Fall through to full single-item query
@@ -804,6 +921,7 @@ class SniTray implements TrayService {
 			} catch {
 				props = null;
 			}
+			if (!isCurrent()) return;
 
 			if (!props || Object.keys(props).length === 0) {
 				const [idV, titleV, tipV, iconV, themeV, pixV, menuV, isMenuV, statusV] = await Promise.all([
@@ -829,7 +947,7 @@ class SniTray implements TrayService {
 					Status: statusV
 				};
 			}
-			if (!this.#started) return;
+			if (!isCurrent()) return;
 
 			let ownerUniqueName = existing?.ownerUniqueName ?? '';
 			if (!ownerUniqueName) {
@@ -848,6 +966,7 @@ class SniTray implements TrayService {
 					}).catch(() => '');
 				}
 			}
+			if (!isCurrent()) return;
 
 			const sniId = String(props.Id ?? '').trim();
 			const tip = parseTooltipText(props.ToolTip);
@@ -857,10 +976,14 @@ class SniTray implements TrayService {
 			const menuRaw = props.Menu;
 			const menuPath =
 				typeof menuRaw === 'string' && menuRaw.startsWith('/') && menuRaw !== '/' ? menuRaw : null;
-			const resolvedIcon = resolveIconPair(
-				String(props.IconName ?? ''),
+			const status = String(props.Status ?? 'Active');
+			const resolvedIcon = resolveEffectiveIcon(
+				status,
 				String(props.IconThemePath ?? ''),
-				props.IconPixmap
+				props.IconName,
+				props.IconPixmap,
+				props.AttentionIconName,
+				props.AttentionIconPixmap
 			);
 
 			this.#itemMap.set(rawId, {
@@ -876,9 +999,9 @@ class SniTray implements TrayService {
 				iconPixmap: resolvedIcon.iconPixmap,
 				menuPath,
 				itemIsMenu: Boolean(props.ItemIsMenu),
-				status: String(props.Status ?? 'Active')
+				status
 			});
-			this.#rebuildItems();
+			if (rebuild) this.#rebuildItems();
 		} catch {
 			// Item disappeared mid-query
 		}
@@ -996,7 +1119,7 @@ class SniTray implements TrayService {
 			signature: '(isvu)',
 			args: [menuItemId, 'clicked', packVariant('s', ''), timestampSec],
 			timeoutMs: 2000
-		});
+		}).catch(() => {});
 	}
 
 	async setVisibility(normalizedId: string, vis: TrayItemVisibility): Promise<void> {

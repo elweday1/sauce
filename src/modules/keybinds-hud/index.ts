@@ -171,15 +171,23 @@ export function mergeKeybinds(
 	const seenCombos = new Set<string>();
 
 	const pushEntry = (entry: KeybindEntry, source: 'compositor' | 'shell', idx: number) => {
+		if (!entry || typeof entry.combo !== 'string') return;
 		const normCombo = entry.combo.trim();
 		if (!normCombo) return;
-		const key = normCombo.toLowerCase();
+		const key = normCombo.replace(/\s*\+\s*/g, '+').toLowerCase();
 		if (seenCombos.has(key)) return;
 		seenCombos.add(key);
+		const normAction = typeof entry.action === 'string' ? entry.action.trim() : '';
+		const normDesc =
+			typeof entry.description === 'string' ? entry.description.trim() || undefined : undefined;
 		out.push({
 			...entry,
 			combo: normCombo,
-			category: entry.category?.trim() || (source === 'shell' ? 'Shell' : 'Compositor'),
+			action: normAction,
+			description: normDesc,
+			category:
+				(typeof entry.category === 'string' ? entry.category.trim() : '') ||
+				(source === 'shell' ? 'Shell' : 'Compositor'),
 			id: `${source}-${idx}-${key}`,
 			source
 		});
@@ -188,25 +196,37 @@ export function mergeKeybinds(
 	// Compositor live binds take precedence when a combo is explicitly customized in config.kdl
 	compositorBinds.forEach((bind, i) => pushEntry(bind, 'compositor', i));
 
-	const activeIds = new Set(ctx?.getActiveModules().map((m) => m.id) ?? []);
+	const activeIds = new Set(ctx?.getActiveModules?.().map((m) => m.id) ?? []);
 	DEFAULT_SHELL_KEYBINDS.forEach((bind, i) => {
 		if (!bind.moduleId || activeIds.size === 0 || activeIds.has(bind.moduleId)) {
 			pushEntry(bind, 'shell', i);
 		}
 	});
 
-	const extra = ctx?.config?.extraKeybinds ?? [];
+	const extra = Array.isArray(ctx?.config?.extraKeybinds) ? ctx.config.extraKeybinds : [];
 	extra.forEach((bind, i) => pushEntry(bind, 'shell', 1000 + i));
 
 	return out;
 }
 
-/** Splits a key combo like `Mod+Shift+Return` into individual keycap tokens. */
+/** Splits a key combo like `Mod+Shift+Return` (or `Mod++`) into individual keycap tokens. */
 export function splitKeycaps(combo: string): string[] {
-	return combo
-		.split('+')
-		.map((part) => part.trim())
-		.filter(Boolean);
+	const trimmed = typeof combo === 'string' ? combo.trim() : '';
+	if (!trimmed) return [];
+	if (trimmed === '+') return ['+'];
+	const tokens: string[] = [];
+	let cur = '';
+	for (let i = 0; i < trimmed.length; i++) {
+		const ch = trimmed[i];
+		if (ch === '+' && cur.trim().length > 0) {
+			tokens.push(cur.trim());
+			cur = '';
+		} else {
+			cur += ch;
+		}
+	}
+	if (cur.trim().length > 0) tokens.push(cur.trim());
+	return tokens;
 }
 
 export const keybindsHudModule: ModuleBehavior<KeybindsHudModuleConfig> = {
@@ -218,12 +238,16 @@ export const keybindsHudModule: ModuleBehavior<KeybindsHudModuleConfig> = {
 		const offClose = ctx.on('keybinds-hud:close', () => {
 			closeKeybindsHud();
 		});
+		const offToggle = ctx.on('keybinds-hud:toggle', () => {
+			toggleKeybindsHud();
+		});
 		const offCloseAll = ctx.on('surface:close-all', () => {
 			closeKeybindsHud();
 		});
 		return () => {
 			offOpen();
 			offClose();
+			offToggle();
 			offCloseAll();
 			state = { open: false, openSeq: 0 };
 			listeners.clear();

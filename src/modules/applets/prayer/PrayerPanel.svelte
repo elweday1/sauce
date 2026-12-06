@@ -3,15 +3,16 @@
 	 * Uniform Prayer Times Panel (`src/modules/applets/prayer/PrayerPanel.svelte`).
 	 *
 	 * - Supports `presentation: 'popover' | 'subpage' | 'tab' | 'standalone'` + `onBack?`.
-	 * - Acquires live 1s countdown ONLY while mounted (returns to minute-aligned timer on unmount!).
+	 * - Acquires live 1s countdown ONLY while active (returns to minute-aligned timer on hide/unmount!).
 	 * - Displays Hijri date + Gregorian date, next-prayer countdown hero card, 7-day Aladhan schedule
 	 *   browser, and explicit unconfigured/error banner with 1-click Retry.
 	 */
-	import { untrack } from 'svelte';
-	import type { LocationContract } from './deps.types.ts';
-	import type { SessionContract } from './deps.types.ts';
-	import { copyToClipboard } from '#gtk';
-	import type { ModuleContext, PresentationMode } from '#host/types';
+	import { onDestroy, untrack } from 'svelte';
+	import type { LocationContract, SessionContract } from './deps.types.ts';
+	import { clipboard } from '#sys/desktop';
+	import { announce, rovingTabIndex, shortcut } from '#ui/a11y';
+	import { setup, type UiElementLike } from '#ui/surface';
+	import type { ModuleContext, PresentationMode, ServiceKey } from '#host/types';
 	import {
 		ActionRow,
 		MatIcon,
@@ -28,10 +29,12 @@
 		presentation = 'popover',
 		active = true,
 		onBack,
-		onback
+		onback,
+		onClose,
+		onclose
 	}: {
 		ctx?: ModuleContext<PrayerConfig> | null;
-		host?: { registry?: { useOptional<T>(token: any): T | undefined } } | null;
+		host?: { registry?: { useOptional<T>(token: ServiceKey): T | undefined } } | null;
 		config?: Partial<PrayerConfig>;
 		presentation?: PresentationMode;
 		active?: boolean;
@@ -41,26 +44,63 @@
 		onclose?: () => void;
 	} = $props();
 
+	let cfgRev = $state(0);
 	const resolvedCtx = $derived(ctx ?? getPrayerContext());
+	const location = $derived<LocationContract | undefined>(
+		resolvedCtx?.useOptional<LocationContract>('location') ??
+			host?.registry?.useOptional<LocationContract>('location')
+	);
 	const session = $derived<SessionContract | undefined>(
-		resolvedCtx?.useOptional<SessionContract>('session') ?? host?.registry?.useOptional<SessionContract>('session')
+		resolvedCtx?.useOptional<SessionContract>('session') ??
+			host?.registry?.useOptional<SessionContract>('session')
 	);
 	const handleBack = $derived(onBack ?? onback);
+	const handleClose = $derived(onClose ?? onclose);
 	const prayer = getPrayerStore();
 
 	let selectedDayIdx = $state(0);
+	let copiedLabel = $state<string | null>(null);
+	let listReady = $state(false);
+	let copiedTimer: ReturnType<typeof setTimeout> | null = null;
+	let panelWidget: UiElementLike | null = null;
+
+	onDestroy(() => {
+		if (copiedTimer !== null) {
+			clearTimeout(copiedTimer);
+			copiedTimer = null;
+		}
+	});
 
 	$effect(() => {
+		const c = resolvedCtx;
+		if (!c) return;
+		return c.on('host:setting-changed', (ev: { moduleId?: string }) => {
+			if (ev?.moduleId === 'prayer' || ev?.moduleId === 'applets/prayer' || ev?.moduleId === c.id) {
+				cfgRev += 1;
+			}
+		});
+	});
+
+	$effect(() => {
+		void cfgRev;
 		const mergedCfg = { ...(resolvedCtx?.config ?? {}), ...(config ?? {}) };
+		const c = resolvedCtx;
+		const h = host;
 		untrack(() => {
 			prayer.start({
 				config: mergedCfg,
 				getLocation: () =>
-					resolvedCtx?.useOptional<LocationContract>('location') ?? host?.registry?.useOptional<LocationContract>('location'),
+					c?.useOptional<LocationContract>('location') ?? h?.registry?.useOptional<LocationContract>('location'),
 				getSession: () =>
-					resolvedCtx?.useOptional<SessionContract>('session') ?? host?.registry?.useOptional<SessionContract>('session')
+					c?.useOptional<SessionContract>('session') ?? h?.registry?.useOptional<SessionContract>('session')
 			});
 		});
+	});
+
+	$effect(() => {
+		if (location?.lat != null && location?.lon != null) {
+			untrack(() => prayer.syncLocation());
+		}
 	});
 
 	$effect(() => {
@@ -68,11 +108,21 @@
 		untrack(() => prayer.setPaused(paused));
 	});
 
-	// Acquire live 1-second countdown ONLY while panel is active
+	// Acquire live 1-second countdown ONLY while panel is active; reset day tab when hidden
 	$effect(() => {
-		if (!active) return;
+		if (!active) {
+			listReady = false;
+			selectedDayIdx = 0;
+			return;
+		}
+		const readyTimer = setTimeout(() => {
+			listReady = true;
+		}, 16);
 		const release = untrack(() => prayer.acquirePanel());
-		return () => untrack(() => release());
+		return () => {
+			clearTimeout(readyTimer);
+			untrack(() => release());
+		};
 	});
 
 	const p = $derived(prayer.current);
@@ -88,10 +138,38 @@
 		}
 	});
 
+	function showCopiedFeedback(label: string, announcementText: string) {
+		copiedLabel = label;
+		if (copiedTimer !== null) clearTimeout(copiedTimer);
+		copiedTimer = setTimeout(() => {
+			copiedTimer = null;
+			copiedLabel = null;
+		}, 1400);
+		if (panelWidget) announce(panelWidget, announcementText, 'medium');
+	}
+
+	function copyEntry(entry: PrayerEntry) {
+		const text = `${entry.label}: ${entry.timeFormatted}`;
+		clipboard.writeText(text);
+		showCopiedFeedback(entry.label, `Copied ${text}`);
+	}
+
 	function copyDaySchedule() {
 		const hdr = activeDay?.dateHijri || activeDay?.dateGreg || p.dateHijri || p.dateGreg;
 		const lines = displayEntries.map((e) => `${e.label}: ${e.timeFormatted}`);
-		copyToClipboard(`${hdr}\n${lines.join('\n')}`);
+		clipboard.writeText(`${hdr}\n${lines.join('\n')}`);
+		showCopiedFeedback('__all__', `Copied prayer schedule for ${hdr}`);
+	}
+
+	function handleToggle12H() {
+		prayer.toggle12H();
+		if (panelWidget) {
+			announce(
+				panelWidget,
+				prayer.use12H ? 'Switched prayer times to 12-hour format' : 'Switched prayer times to 24-hour format',
+				'low'
+			);
+		}
 	}
 
 	function entryMenuItems(entry: PrayerEntry): ContextMenuItem[] {
@@ -100,7 +178,7 @@
 				id: 'copy',
 				label: `Copy ${entry.label} (${entry.timeFormatted})`,
 				icon: 'content_copy',
-				action: () => copyToClipboard(`${entry.label}: ${entry.timeFormatted}`)
+				action: () => copyEntry(entry)
 			},
 			{
 				id: 'copy-all',
@@ -121,6 +199,17 @@
 	vexpand={presentation !== 'popover'}
 	accessible-role="region"
 	aria-label="Prayer Times"
+	{@attach setup((w) => {
+		panelWidget = w;
+		return () => {
+			if (panelWidget === w) panelWidget = null;
+		};
+	})}
+	{@attach shortcut('Escape', () => {
+		if (!handleClose || presentation === 'popover') return false;
+		handleClose();
+		return true;
+	})}
 >
 	<PopoverHeader
 		title={activeDay?.dateHijri || p.dateHijri || 'Prayer Times'}
@@ -135,7 +224,7 @@
 				focusable
 				aria-label={p.use12H ? 'Switch prayer times to 24-hour format' : 'Switch prayer times to 12-hour format'}
 				tooltip="Toggle 12H / 24H"
-				onclick={() => prayer.toggle12H()}
+				onclick={handleToggle12H}
 			>
 				{p.use12H ? '12H' : '24H'}
 			</button>
@@ -195,20 +284,30 @@
 				<label type="start" xalign={0} class="prayer-countdown shell-num">{p.countdownText}</label>
 				<label type="end" valign="end" class="shell-pop-sub shell-num">{elapsedPct}%</label>
 			</centerbox>
-			<progressbar class="shell-progress" fraction={p.progressFraction} />
+			<progressbar
+				class="shell-progress"
+				fraction={p.progressFraction}
+				aria-label={`${p.nextName} countdown progress, ${elapsedPct}% elapsed`}
+			/>
 		</box>
 
 		<!-- 7-DAY ALADHAN SCHEDULE SELECTOR -->
-		{#if p.days.length > 1}
+		{#if listReady && p.days.length > 1}
 			<scrolledwindow hscrollbar-policy="automatic" vscrollbar-policy="never">
-				<box spacing={4} valign="center" accessible-role="tab-list" aria-label="7-day prayer schedule">
+				<box
+					spacing={4}
+					valign="center"
+					accessible-role="tab-list"
+					aria-label="7-day prayer schedule"
+					{@attach rovingTabIndex({ orientation: 'horizontal', wrap: true })}
+				>
 					{#each p.days as day, idx (day.key)}
 						{@const isSelected = idx === selectedDayIdx}
 						<button
 							class="shell-chip sm prayer-day-chip"
 							class:on={isSelected}
 							focusable
-							role="tab"
+							accessible-role="tab"
 							aria-selected={isSelected}
 							aria-label={`${day.shortLabel}, ${day.dateHijri || day.dateGreg}`}
 							onclick={() => (selectedDayIdx = idx)}
@@ -221,7 +320,14 @@
 		{/if}
 
 		<!-- DAILY PRAYER SCHEDULE LIST -->
-		<box class="shell-card compact" orientation="vertical" spacing={2}>
+		{#if listReady}
+		<box
+			class="shell-card compact"
+			orientation="vertical"
+			spacing={2}
+			accessible-role="listbox"
+			aria-label="Daily prayer times"
+		>
 			{#each displayEntries as entry (entry.label)}
 				<ActionRow
 					showMenuButton={false}
@@ -229,7 +335,7 @@
 					label={`${entry.label} at ${entry.timeFormatted}${entry.isNext ? ', next prayer' : entry.isCurrent ? ', current prayer' : ''}`}
 					tooltip="Click to copy · Right-click for options"
 					menuItems={entryMenuItems(entry)}
-					onclick={() => copyToClipboard(`${entry.label}: ${entry.timeFormatted}`)}
+					onclick={() => copyEntry(entry)}
 				>
 					<centerbox>
 						<box type="start" spacing={9} valign="center">
@@ -242,7 +348,9 @@
 							<label>{entry.label}</label>
 						</box>
 						<box type="end" spacing={6} valign="center">
-							{#if entry.isNext}
+							{#if copiedLabel === entry.label}
+								<label class="shell-badge success">Copied</label>
+							{:else if entry.isNext}
 								<label class="shell-badge accent">Next</label>
 							{:else if entry.isCurrent}
 								<label class="shell-badge">Now</label>
@@ -255,10 +363,13 @@
 				</ActionRow>
 			{/each}
 		</box>
-	{:else if prayer.refreshing}
+		{/if}
+	{:else if !prayer.errorMessage && prayer.status !== 'unconfigured' && prayer.status !== 'error'}
 		<box class="shell-card prayer-empty-state" orientation="vertical" spacing={8} halign="fill">
 			<MatIcon name="mosque" size={26} class="shell-primary-icon" />
-			<label class="shell-pop-sub" halign="center">Fetching 7-day Aladhan prayer schedule…</label>
+			<label class="shell-pop-sub" halign="center">
+				{prayer.refreshing ? 'Fetching 7-day Aladhan prayer schedule…' : 'Loading prayer schedule…'}
+			</label>
 		</box>
 	{/if}
 </box>

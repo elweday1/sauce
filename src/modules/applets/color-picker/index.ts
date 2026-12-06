@@ -1,14 +1,8 @@
 import type { CompositorContract } from './deps.types.ts';
 import type { PortalContract } from './deps.types.ts';
-import {
-	contrastRatio,
-	copyToClipboard,
-	getStateDir,
-	hexToRgb,
-	JsonStore,
-	rgbToHsl,
-	rgbToOklch
-} from '#gtk';
+import { clipboard } from '#sys/desktop';
+import { getStateDir, JsonStore } from '#sys/storage';
+import { contrastRatio, hexToRgb, rgbToHsl, rgbToOklch } from '#ui/theme';
 import type { ModuleBehavior, ModuleContext } from '#host';
 
 export interface ColorPickerModuleConfig {
@@ -34,9 +28,11 @@ export interface FormattedColorValues {
 }
 
 const DEFAULT_PALETTE: ColorPickerPersistedState = {
-	activeHex: '#86b7e8',
-	history: ['#86b7e8', '#6ee7a8', '#fbbf24', '#ff8a94', '#c084fc', '#38bdf8']
+	activeHex: '#86B7E8',
+	history: ['#86B7E8', '#6EE7A8', '#FBBF24', '#FF8A94', '#C084FC', '#38BDF8']
 };
+
+const VALID_COPY_FORMATS = new Set(['hex', 'rgb', 'hsl', 'oklch'] as const);
 
 let activeCtx: ModuleContext<ColorPickerModuleConfig> | null = null;
 let storeInstance: JsonStore<ColorPickerPersistedState> | null = null;
@@ -113,19 +109,25 @@ export function recordPickedColor(rawHex: string, maxHistory = 16): string | nul
 	if (!normalized) return null;
 	const store = getColorPickerStore();
 	const cur = store.current;
-	const nextHistory = [
-		normalized,
-		...cur.history.filter((c) => c.toUpperCase() !== normalized)
-	].slice(0, Math.max(4, maxHistory));
+	const existing = Array.isArray(cur.history) ? cur.history : [];
+	const limit = Math.max(4, Math.floor(Number.isFinite(maxHistory) ? maxHistory : 16));
+	const seen = new Set<string>([normalized]);
+	const nextHistory: string[] = [normalized];
+	for (const entry of existing) {
+		if (typeof entry !== 'string') continue;
+		const normEntry = normalizeHex(entry);
+		if (!normEntry || seen.has(normEntry)) continue;
+		seen.add(normEntry);
+		nextHistory.push(normEntry);
+		if (nextHistory.length >= limit) break;
+	}
 	store.set({ activeHex: normalized, history: nextHistory });
 	return normalized;
 }
 
-/** Triggers screen color picking via `PortalContract` or fallback `CompositorContract.colorPicker`. */
-export async function pickScreenColor(
+async function pickRawScreenColor(
 	portal?: PortalContract | null,
-	compositor?: CompositorContract | null,
-	opts: { maxHistory?: number; autoCopyFormat?: 'hex' | 'rgb' | 'hsl' | 'oklch' } = {}
+	compositor?: CompositorContract | null
 ): Promise<string | null> {
 	let picked: string | null = null;
 	if (portal?.pickColor) {
@@ -142,29 +144,71 @@ export async function pickScreenColor(
 			picked = null;
 		}
 	}
-	if (!picked) return null;
-	const saved = recordPickedColor(picked, opts.maxHistory ?? 16);
+	return picked;
+}
+
+function saveAndCopyColor(
+	rawPicked: string,
+	opts: { maxHistory?: number; autoCopyFormat?: 'hex' | 'rgb' | 'hsl' | 'oklch' }
+): string | null {
+	const saved = recordPickedColor(rawPicked, opts.maxHistory ?? 16);
 	if (saved) {
 		const fmt = formatColorValues(saved);
-		const copyFormat = opts.autoCopyFormat ?? 'hex';
-		copyToClipboard(fmt[copyFormat]);
+		const copyFormat =
+			opts.autoCopyFormat && VALID_COPY_FORMATS.has(opts.autoCopyFormat)
+				? opts.autoCopyFormat
+				: 'hex';
+		clipboard.writeText(fmt[copyFormat]);
 	}
 	return saved;
 }
 
+/** Triggers screen color picking via `PortalContract` or fallback `CompositorContract.colorPicker`. */
+export async function pickScreenColor(
+	portal?: PortalContract | null,
+	compositor?: CompositorContract | null,
+	opts: { maxHistory?: number; autoCopyFormat?: 'hex' | 'rgb' | 'hsl' | 'oklch' } = {}
+): Promise<string | null> {
+	const picked = await pickRawScreenColor(portal, compositor);
+	if (!picked) return null;
+	return saveAndCopyColor(picked, opts);
+}
+
+let inFlightPick: Promise<string | null> | null = null;
+let moduleEpoch = 0;
+
+function runContextPick(ctx: ModuleContext<ColorPickerModuleConfig>): Promise<string | null> {
+	if (inFlightPick) return inFlightPick;
+	const epoch = moduleEpoch;
+	const portal = ctx.useOptional<PortalContract>('portal');
+	const compositor = ctx.useOptional<CompositorContract>('compositor');
+	const promise = pickRawScreenColor(portal, compositor)
+		.then((picked) => {
+			if (!picked || epoch !== moduleEpoch) return null;
+			return saveAndCopyColor(picked, ctx.config);
+		})
+		.finally(() => {
+			if (inFlightPick === promise) inFlightPick = null;
+		});
+	inFlightPick = promise;
+	return promise;
+}
+
 export const colorPickerModule: ModuleBehavior<ColorPickerModuleConfig> = {
 	start(ctx) {
+		moduleEpoch += 1;
 		activeCtx = ctx;
 		const runPick = () => {
-			const portal = ctx.useOptional<PortalContract>('portal');
-			const compositor = ctx.useOptional<CompositorContract>('compositor');
-			void pickScreenColor(portal, compositor, ctx.config);
+			if (activeCtx !== ctx) return;
+			void runContextPick(ctx);
 		};
 		const offPick = ctx.on('color-picker:pick', runPick);
 		const offShellPick = ctx.on('shell:color-picker', runPick);
 		return () => {
+			moduleEpoch += 1;
 			offPick();
 			offShellPick();
+			inFlightPick = null;
 			if (activeCtx === ctx) activeCtx = null;
 			storeInstance?.destroy();
 			storeInstance = null;
@@ -178,9 +222,7 @@ export const colorPickerModule: ModuleBehavior<ColorPickerModuleConfig> = {
 	ipc(ctx) {
 		return {
 			pick: async () => {
-				const portal = ctx.useOptional<PortalContract>('portal');
-				const compositor = ctx.useOptional<CompositorContract>('compositor');
-				const hex = await pickScreenColor(portal, compositor, ctx.config);
+				const hex = await runContextPick(ctx);
 				return { hex };
 			},
 			history: () => getColorPickerStore().current,

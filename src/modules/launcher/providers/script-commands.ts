@@ -12,8 +12,9 @@
  * - `@raycast.argument1..3` -> inline command arguments or Form prompt
  */
 
-import { copyToClipboard, execAsync, getGI } from '#gtk';
-import { getHomeDir, readTextFileSync } from '../../../host/env.ts';
+import { clipboard, paths } from '#sys/desktop';
+import { existsSync, listDirSync, readTextSync } from '#sys/fs';
+import { exec } from '#sys/process';
 import type { IRCommandArgumentDef, IRDetailView, IRToast } from '../ir.ts';
 import type { SearchProvider, SearchResult } from '../types.ts';
 
@@ -93,41 +94,34 @@ export function parseScriptCommandMetadata(
 }
 
 export function discoverScriptCommands(): ScriptCommandMeta[] {
-	const Gio = getGI('Gio', '2.0');
-	if (!Gio) return [];
-
 	const dirs = [
-		`${getHomeDir()}/.config/shell/launcher/scripts`,
-		`${getHomeDir()}/.local/share/vicinae/scripts`,
-		`${getHomeDir()}/.config/vicinae/scripts`
+		paths.config('shell', 'launcher', 'scripts'),
+		paths.data('vicinae', 'scripts'),
+		paths.config('vicinae', 'scripts')
 	];
 	const seen = new Set<string>();
 	const out: ScriptCommandMeta[] = [];
 
 	for (const dirPath of dirs) {
 		try {
-			const dir = Gio.File.new_for_path(dirPath);
-			if (!dir.query_exists(null)) continue;
-			const iter = dir.enumerate_children(
-				'standard::name,standard::type,access::can-execute',
-				Gio.FileQueryInfoFlags.NONE,
-				null
-			);
-			let info: any;
-			while ((info = iter.next_file(null)) !== null) {
-				const name = String(info.get_name() ?? '');
+			if (!existsSync(dirPath)) continue;
+			for (const entry of listDirSync(dirPath)) {
+				const name = entry.name;
 				if (!name || name.startsWith('.')) continue;
-				if (info.get_file_type() !== Gio.FileType.REGULAR) continue;
-				const fullPath = `${dirPath}/${name}`;
+				if (entry.kind !== 'file') continue;
 				if (seen.has(name)) continue;
-				const content = readTextFileSync(fullPath);
+				let content = '';
+				try {
+					content = readTextSync(entry.path);
+				} catch {
+					continue;
+				}
 				if (!content) continue;
-				const meta = parseScriptCommandMetadata(fullPath, content);
+				const meta = parseScriptCommandMetadata(entry.path, content);
 				if (!meta) continue;
 				seen.add(name);
 				out.push(meta);
 			}
-			iter.close(null);
 		} catch {
 			// ignore missing dirs
 		}
@@ -154,8 +148,14 @@ export function createScriptCommandsProvider(opts: {
 			argv.push(args?.[def.name] ?? '');
 		}
 		try {
-			const output = await execAsync(argv);
-			return { output: String(output ?? '').trim(), ok: true };
+			const res = await exec(argv);
+			if (res.ok) {
+				return { output: res.stdout.trim(), ok: true };
+			}
+			return {
+				output: res.stderr.trim() || res.stdout.trim() || `Exit code ${res.code}`,
+				ok: false
+			};
 		} catch (err) {
 			return {
 				output: err instanceof Error ? err.message : String(err),
@@ -197,7 +197,7 @@ export function createScriptCommandsProvider(opts: {
 									title: 'Copy Output',
 									icon: 'CopyClipboard',
 									onAction: () => {
-										void copyToClipboard(res.output);
+										clipboard.writeText(res.output);
 									}
 								}
 							]
@@ -216,7 +216,7 @@ export function createScriptCommandsProvider(opts: {
 					category: 'script',
 					accessories: [{ tag: sc.mode === 'fullOutput' ? 'Output' : 'Script' }],
 					arguments: sc.arguments.length > 0 ? sc.arguments : undefined,
-					openView: sc.mode === 'fullOutput' ? () => runFullOutput() : undefined,
+					openView: sc.mode === 'fullOutput' ? (args) => runFullOutput(args) : undefined,
 					actionPanel: {
 						title: sc.title,
 						items: [
@@ -245,7 +245,7 @@ export function createScriptCommandsProvider(opts: {
 								title: 'Copy Script Path',
 								icon: 'CopyClipboard',
 								onAction: () => {
-									void copyToClipboard(sc.filePath);
+									clipboard.writeText(sc.filePath);
 								}
 							}
 						]

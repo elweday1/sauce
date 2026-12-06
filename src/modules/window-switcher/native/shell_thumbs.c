@@ -183,6 +183,9 @@ typedef struct AppState {
 	ToplevelNode *toplevels;
 	char thumbs_dir[PATH_MAX];
 	bool list_finished;
+	char stream_app[256];
+	char stream_id[128];
+	uint64_t last_stream_ms;
 } AppState;
 
 /* ==================== FOREIGN TOPLEVEL HANDLERS ==================== */
@@ -997,6 +1000,65 @@ static void handle_command(AppState *app, const char *line) {
 		prune_closed_toplevels(app);
 		return;
 	}
+
+	if (strcmp(line, "stream-stop") == 0) {
+		app->stream_app[0] = '\0';
+		app->stream_id[0] = '\0';
+		app->last_stream_ms = 0;
+		return;
+	}
+
+	if (strncmp(line, "stream-app ", 11) == 0) {
+		const char *target_app = line + 11;
+		while (*target_app == ' ') target_app++;
+		app->stream_id[0] = '\0';
+		if (*target_app) {
+			snprintf(app->stream_app, sizeof(app->stream_app), "%s", target_app);
+			app->last_stream_ms = 0;
+		} else {
+			app->stream_app[0] = '\0';
+		}
+		return;
+	}
+
+	if (strncmp(line, "stream ", 7) == 0) {
+		const char *target_id = line + 7;
+		while (*target_id == ' ') target_id++;
+		app->stream_app[0] = '\0';
+		if (*target_id) {
+			snprintf(app->stream_id, sizeof(app->stream_id), "%s", target_id);
+			app->last_stream_ms = 0;
+		} else {
+			app->stream_id[0] = '\0';
+		}
+		return;
+	}
+}
+
+static void pump_stream_if_due(AppState *app) {
+	if (!app->stream_app[0] && !app->stream_id[0]) return;
+	uint64_t now = monotonic_ms();
+	if (app->last_stream_ms != 0 && now - app->last_stream_ms < 66) return;
+	app->last_stream_ms = now;
+	int captured = 0;
+	for (ToplevelNode *tl = app->toplevels; tl && !g_stop; tl = tl->next) {
+		if (tl->closed) continue;
+		if (app->stream_id[0]) {
+			if (tl->identifier && strcmp(tl->identifier, app->stream_id) == 0) {
+				capture_toplevel(app, tl);
+				captured++;
+				break;
+			}
+		} else if (app->stream_app[0]) {
+			if (tl->app_id && streq_ci(tl->app_id, app->stream_app)) {
+				capture_toplevel(app, tl);
+				captured++;
+				if (captured >= 4) break;
+			}
+		}
+	}
+	if (captured > 0) fflush(stdout);
+	prune_closed_toplevels(app);
 }
 
 int main(void) {
@@ -1072,7 +1134,14 @@ int main(void) {
 		pfds[1].events = POLLIN;
 		pfds[1].revents = 0;
 
-		int ret = poll(pfds, 2, -1);
+		bool streaming = (app.stream_app[0] != '\0' || app.stream_id[0] != '\0');
+		int poll_timeout = -1;
+		if (streaming) {
+			uint64_t now = monotonic_ms();
+			uint64_t elapsed = app.last_stream_ms ? (now - app.last_stream_ms) : 66;
+			poll_timeout = elapsed >= 66 ? 0 : (int)(66 - elapsed);
+		}
+		int ret = poll(pfds, 2, poll_timeout);
 		if (ret < 0) {
 			wl_display_cancel_read(app.display);
 			if (errno == EINTR) continue;
@@ -1135,6 +1204,10 @@ int main(void) {
 			}
 		} else if (pfds[1].revents & POLLERR) {
 			break;
+		}
+
+		if (!g_stop && (app.stream_app[0] != '\0' || app.stream_id[0] != '\0')) {
+			pump_stream_if_due(&app);
 		}
 	}
 

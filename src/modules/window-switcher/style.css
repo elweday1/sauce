@@ -49,11 +49,11 @@ button.ws-dismiss-layer:active {
 	opacity: 1;
 }
 
-/* Concentric card inside 22px modal (padding 10px -> card 14px -> padding 6px -> thumb 8px) */
+/* Concentric card inside modal */
 button.ws-card-btn {
 	padding: 6px;
-	border-radius: 14px;
-	background-color: var(--shell-tint-1);
+	border-radius: var(--shell-radius-card);
+	background-color: var(--shell-card-bg);
 	background-image: none;
 	border: 1.5px solid transparent;
 	box-shadow: none;
@@ -64,45 +64,49 @@ button.ws-card-btn {
 }
 
 button.ws-card-btn:hover {
-	background-color: var(--shell-tint-2);
+	background-color: var(--shell-card-hover);
 	border-color: var(--shell-border-strong);
 }
 
+button.ws-card-btn:focus-visible {
+	border-color: var(--shell-focus-ring);
+}
+
 button.ws-card-btn.selected {
-	background-color: color-mix(in srgb, var(--shell-secondary) 16%, var(--shell-tint-2));
+	background-color: color-mix(in srgb, var(--shell-secondary) 16%, var(--shell-card-hover));
 	border-color: var(--shell-secondary);
 }
 
 .ws-preview-wrap {
-	border-radius: 8px;
+	border-radius: var(--shell-radius-xs);
 	background-color: var(--shell-well-bg);
 }
 
 .ws-thumb-frame {
-	border-radius: 8px;
+	border-radius: var(--shell-radius-xs);
 	background-color: var(--shell-well-bg);
 }
 
 .ws-pill-badge {
 	padding: 2px 6px;
 	border-radius: var(--shell-radius-chip);
-	background-color: rgba(12, 15, 22, 0.72);
-	border: 1px solid rgba(255, 255, 255, 0.14);
-	color: #f4f7fb;
-	font-size: 10px;
+	background-color: color-mix(in srgb, var(--shell-surface-solid) 82%, transparent);
+	border: 1px solid var(--shell-border-strong);
+	color: var(--shell-fg);
+	font-size: var(--shell-text-xs);
 	font-weight: 700;
 }
 
 .ws-pill-badge.info {
-	background-color: color-mix(in srgb, var(--shell-info) 28%, rgba(12, 15, 22, 0.78));
+	background-color: color-mix(in srgb, var(--shell-info) 28%, var(--shell-surface-solid));
 }
 
 .ws-pill-badge.accent {
-	background-color: color-mix(in srgb, var(--shell-primary) 42%, rgba(12, 15, 22, 0.78));
+	background-color: color-mix(in srgb, var(--shell-primary) 42%, var(--shell-surface-solid));
 }
 
 .ws-pill-badge.warn {
-	background-color: color-mix(in srgb, var(--shell-warn) 38%, rgba(12, 15, 22, 0.82));
+	background-color: color-mix(in srgb, var(--shell-warn) 38%, var(--shell-surface-solid));
 }
 
 .ws-card-meta {
@@ -110,7 +114,7 @@ button.ws-card-btn.selected {
 }
 
 .ws-card-icon {
-	border-radius: 6px;
+	border-radius: var(--shell-radius-control);
 }
 
 .ws-win-title {
@@ -127,7 +131,7 @@ button.ws-card-btn.selected {
 .ws-focus-dot {
 	min-width: 6px;
 	min-height: 6px;
-	border-radius: 999px;
+	border-radius: var(--shell-radius-icon);
 	background-color: var(--shell-secondary);
 }
 
@@ -135,11 +139,11 @@ button.ws-close-pill {
 	min-width: 22px;
 	min-height: 22px;
 	padding: 0;
-	border-radius: 999px;
-	background-color: rgba(12, 15, 22, 0.72);
+	border-radius: var(--shell-radius-icon);
+	background-color: color-mix(in srgb, var(--shell-surface-solid) 82%, transparent);
 	background-image: none;
-	border: 1px solid rgba(255, 255, 255, 0.16);
-	color: #ffffff;
+	border: 1px solid var(--shell-border-strong);
+	color: var(--shell-fg);
 	box-shadow: none;
 	opacity: 0;
 	transition:
@@ -156,8 +160,71 @@ button.ws-close-pill:focus-visible {
 
 button.ws-close-pill:hover {
 	background-color: var(--shell-danger);
-	border-color: rgba(255, 255, 255, 0.28);
+	border-color: var(--shell-border-strong);
 	color: var(--shell-on-danger);
+}
+
+/* Inline overlay context menu (avoids GtkPopover inside fullscreen layer="overlay") */
+button.ws-ctx-backdrop,
+button.ws-ctx-backdrop:hover,
+button.ws-ctx-backdrop:active {
+	background-color: transparent;
+	background-image: none;
+	border: none;
+	border-radius: 0;
+	box-shadow: none;
+}
+
+.ws-ctx-menu {
+	padding: 6px;
+	border-radius: var(--shell-radius-control);
+	background-color: var(--shell-surface-elevated);
+	border: 1px solid var(--shell-border-strong);
+	box-shadow: var(--shell-shadow-popover);
+	color: var(--shell-fg);
+}
+
+.ws-ctx-hdr {
+	padding: 4px 10px 3px 10px;
+	font-size: var(--shell-text-xs);
+	font-weight: 700;
+	color: var(--shell-fg-muted);
+}
+
+.ws-ctx-sep {
+	min-height: 1px;
+	margin: 4px 6px;
+	background-color: var(--shell-border);
+}
+
+button.ws-ctx-item {
+	padding: 7px 10px;
+	border-radius: var(--shell-radius-xs);
+	background-color: transparent;
+	background-image: none;
+	border: 1px solid transparent;
+	box-shadow: none;
+	color: var(--shell-fg);
+	font-size: var(--shell-text-sm);
+	transition:
+		background-color var(--shell-dur-fast) ease,
+		border-color var(--shell-dur-fast) ease;
+}
+
+button.ws-ctx-item:hover,
+button.ws-ctx-item:focus-visible {
+	background-color: var(--shell-card-hover);
+	border-color: var(--shell-border);
+}
+
+button.ws-ctx-item.danger {
+	color: var(--shell-danger);
+}
+
+button.ws-ctx-item.danger:hover,
+button.ws-ctx-item.danger:focus-visible {
+	background-color: var(--shell-danger-bg);
+	border-color: color-mix(in srgb, var(--shell-danger) 36%, transparent);
 }
 
 .high-contrast .ws-dialog {

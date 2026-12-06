@@ -7,7 +7,8 @@
  * - Filters rendered tiles strictly to active modules (`ctx.getChildModule(id)`).
  */
 
-import { getStateDir, JsonStore, placeGridItems, type PlacedGridItem } from '#gtk';
+import { getStateDir, JsonStore } from '#sys/storage';
+import { placeGridItems, type PlacedGridItem } from '#ui/gestures';
 import type { ActiveModuleHandle, ModuleContext } from '#host';
 import type { AudioContract } from './deps.types.ts';
 import type { BatteryContract } from './deps.types.ts';
@@ -20,17 +21,21 @@ import type { NotificationsContract } from './deps.types.ts';
 import type { SessionContract } from './deps.types.ts';
 
 export const CC_GRID_COLS = 8;
-export type CcTileSpan = 1 | 2 | 4 | 6 | 8;
+export const ADD_SUBPAGE_ID = '__add__';
+export type CcTileSpan = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
+export type CcTileRowSpan = 1 | 2 | 3 | 4;
 
 export interface CcTileItem {
 	id: string;
 	span: CcTileSpan;
+	rowSpan?: CcTileRowSpan;
 }
 
 export interface CcConfig {
 	tiles: string[];
 	catalog: string[];
 	defaultSpans: Record<string, CcTileSpan>;
+	defaultRowSpans: Record<string, CcTileRowSpan>;
 	maxWidth: number;
 }
 
@@ -52,7 +57,6 @@ export const DEFAULT_CC_TILES: readonly string[] = [
 	'disk',
 	'color-picker',
 	'capture',
-	'clipboard',
 	'wallpaper',
 	'dark-mode',
 	'night-light',
@@ -64,8 +68,14 @@ export const DEFAULT_CC_TILES: readonly string[] = [
 /** Built-in virtual Control Center tiles rendered directly without requiring a separate module registration. */
 const VIRTUAL_CC_TILES = new Set(['dnd', 'display-profiles', 'a11y']);
 
+const VIRTUAL_CC_LABELS: Record<string, string> = {
+	dnd: 'Do Not Disturb',
+	'display-profiles': 'Displays',
+	a11y: 'Accessibility'
+};
+
 /** Optional tiles kept ready in the Edit Mode "Add Tile" catalog without cluttering the default grid. */
-export const DEFAULT_CC_CATALOG_EXTRAS: readonly string[] = ['vpn', 'bg-apps'];
+export const DEFAULT_CC_CATALOG_EXTRAS: readonly string[] = ['media', 'vpn', 'bg-apps'];
 
 const BUILTIN_DEFAULT_SPANS: Record<string, CcTileSpan> = {
 	displays: 4,
@@ -90,14 +100,38 @@ const BUILTIN_DEFAULT_SPANS: Record<string, CcTileSpan> = {
 	a11y: 4,
 	vpn: 4,
 	'bg-apps': 4,
-	media: 8,
+	media: 4,
 	hardware: 4
 };
 
-const VALID_SPANS: readonly CcTileSpan[] = [1, 2, 4, 6, 8];
+const BUILTIN_DEFAULT_ROW_SPANS: Record<string, CcTileRowSpan> = {
+	media: 2
+};
+
+const VALID_SPANS: readonly CcTileSpan[] = [1, 2, 3, 4, 5, 6, 7, 8];
+const VALID_ROW_SPANS: readonly CcTileRowSpan[] = [1, 2, 3, 4];
+const SLIDER_TILES = new Set(['displays', 'brightness', 'audio', 'audio-input']);
+const TALL_METER_TILES = new Set(['battery', 'disk', 'storage']);
 
 export function snapCcSpan(raw: number, allowed: readonly CcTileSpan[] = VALID_SPANS): CcTileSpan {
 	const list = allowed.length > 0 ? allowed : VALID_SPANS;
+	let best = list[0];
+	let bestDiff = Math.abs(raw - best);
+	for (const s of list) {
+		const d = Math.abs(raw - s);
+		if (d < bestDiff) {
+			best = s;
+			bestDiff = d;
+		}
+	}
+	return best;
+}
+
+export function snapCcRowSpan(
+	raw: number,
+	allowed: readonly CcTileRowSpan[] = VALID_ROW_SPANS
+): CcTileRowSpan {
+	const list = allowed.length > 0 ? allowed : VALID_ROW_SPANS;
 	let best = list[0];
 	let bestDiff = Math.abs(raw - best);
 	for (const s of list) {
@@ -114,18 +148,23 @@ export function snapCcSpan(raw: number, allowed: readonly CcTileSpan[] = VALID_S
  * Portrait-safe responsive Control Center grid width clamp:
  * `Math.min(maxWidth, viewportWidth - 24)` with a safe 280px lower floor.
  */
-export function computeResponsiveGridWidth(viewportWidth: number, maxWidth = 468): number {
+export function computeResponsiveGridWidth(viewportWidth: number, maxWidth = 472): number {
 	const vw = Number.isFinite(viewportWidth) && viewportWidth > 0 ? viewportWidth : 1280;
-	return Math.max(280, Math.min(maxWidth, Math.floor(vw - 24)));
+	const raw = Math.max(280, Math.min(maxWidth, Math.floor(vw - 24)));
+	const gapTotal = (CC_GRID_COLS - 1) * 8;
+	const colW = Math.max(28, Math.floor((raw - gapTotal) / CC_GRID_COLS));
+	return colW * CC_GRID_COLS + gapTotal;
 }
 
-function parseTileEntry(entry: unknown): { id: string; span?: CcTileSpan } | null {
+function parseTileEntry(
+	entry: unknown
+): { id: string; span?: CcTileSpan; rowSpan?: CcTileRowSpan } | null {
 	if (typeof entry === 'string') {
 		const clean = entry.trim();
 		return clean ? { id: clean } : null;
 	}
 	if (entry && typeof entry === 'object') {
-		const obj = entry as { id?: unknown; value?: unknown; span?: unknown };
+		const obj = entry as { id?: unknown; value?: unknown; span?: unknown; rowSpan?: unknown };
 		const rawId = typeof obj.id === 'string' ? obj.id : typeof obj.value === 'string' ? obj.value : '';
 		const clean = rawId.trim();
 		if (!clean) return null;
@@ -133,7 +172,11 @@ function parseTileEntry(entry: unknown): { id: string; span?: CcTileSpan } | nul
 			typeof obj.span === 'number' && Number.isFinite(obj.span)
 				? snapCcSpan(obj.span)
 				: undefined;
-		return { id: clean, span };
+		const rowSpan =
+			typeof obj.rowSpan === 'number' && Number.isFinite(obj.rowSpan)
+				? snapCcRowSpan(obj.rowSpan)
+				: undefined;
+		return { id: clean, span, rowSpan };
 	}
 	return null;
 }
@@ -141,6 +184,7 @@ function parseTileEntry(entry: unknown): { id: string; span?: CcTileSpan } | nul
 export function parseCcConfig(rawInput: Record<string, unknown> = {}): CcConfig {
 	const raw = rawInput ?? {};
 	const defaultSpans: Record<string, CcTileSpan> = {};
+	const defaultRowSpans: Record<string, CcTileRowSpan> = {};
 	const rawTiles = raw.tiles;
 	const rawCatalog = raw.catalog ?? raw['extra-tiles'];
 	let tiles: string[] = [];
@@ -155,6 +199,7 @@ export function parseCcConfig(rawInput: Record<string, unknown> = {}): CcConfig 
 			seen.add(parsed.id);
 			tiles.push(parsed.id);
 			if (parsed.span) defaultSpans[parsed.id] = parsed.span;
+			if (parsed.rowSpan) defaultRowSpans[parsed.id] = parsed.rowSpan;
 		}
 	} else {
 		tiles = [...DEFAULT_CC_TILES];
@@ -176,12 +221,13 @@ export function parseCcConfig(rawInput: Record<string, unknown> = {}): CcConfig 
 		seen.add(parsed.id);
 		catalog.push(parsed.id);
 		if (parsed.span) defaultSpans[parsed.id] = parsed.span;
+		if (parsed.rowSpan) defaultRowSpans[parsed.id] = parsed.rowSpan;
 	}
 
 	const rawMaxW = Number(raw.maxWidth ?? raw['max-width']);
-	const maxWidth = Number.isFinite(rawMaxW) ? Math.max(320, Math.min(640, rawMaxW)) : 468;
+	const maxWidth = Number.isFinite(rawMaxW) ? Math.max(320, Math.min(640, rawMaxW)) : 472;
 
-	return { tiles, catalog, defaultSpans, maxWidth };
+	return { tiles, catalog, defaultSpans, defaultRowSpans, maxWidth };
 }
 
 /**
@@ -204,18 +250,25 @@ interface CcUndoSnapshot {
 	removedIds: string[];
 }
 
-const ccStore = new JsonStore<PersistedCcState>({
-	path: `${getStateDir('shell')}/control_center_v4.json`,
-	defaults: {
-		items: DEFAULT_CC_TILES.map((id) => ({
-			id,
-			span: BUILTIN_DEFAULT_SPANS[id] ?? 4
-		})),
-		pinnedToBar: [],
-		removedIds: []
-	},
-	debounceMs: 120
-});
+let ccStore: JsonStore<PersistedCcState> | null = null;
+
+function getCcStore(): JsonStore<PersistedCcState> {
+	if (!ccStore) {
+		ccStore = new JsonStore<PersistedCcState>({
+			path: `${getStateDir('shell')}/control_center_v4.json`,
+			defaults: {
+				items: DEFAULT_CC_TILES.map((id) => ({
+					id,
+					span: BUILTIN_DEFAULT_SPANS[id] ?? 4
+				})),
+				pinnedToBar: [],
+				removedIds: []
+			},
+			debounceMs: 120
+		});
+	}
+	return ccStore;
+}
 
 export class CcGridStore {
 	config = $state<CcConfig>(parseCcConfig({}));
@@ -258,7 +311,7 @@ export class CcGridStore {
 		for (const id of this.config.catalog) pushEligible(id);
 		if (c) {
 			for (const mod of c.getActiveModules()) {
-				if (mod.surfaces?.tile && !seen.has(mod.id)) {
+				if ((mod.surfaces?.card || mod.surfaces?.tile) && !seen.has(mod.id)) {
 					seen.add(mod.id);
 					out.push(mod.id);
 				}
@@ -306,9 +359,20 @@ export class CcGridStore {
 		return 4;
 	}
 
+	getDefaultRowSpan(id: string): CcTileRowSpan {
+		const cfgRowSpan = this.config.defaultRowSpans[id];
+		if (cfgRowSpan) return cfgRowSpan;
+		return BUILTIN_DEFAULT_ROW_SPANS[id] ?? 1;
+	}
+
 	getAllowedSpans(id: string): readonly CcTileSpan[] {
-		if (id === 'displays' || id === 'brightness') return [2, 4, 6, 8];
+		if (id === 'media') return [2, 3, 4, 5, 6, 7, 8];
 		return VALID_SPANS;
+	}
+
+	getAllowedRowSpans(id: string): readonly CcTileRowSpan[] {
+		if (id === 'media' || SLIDER_TILES.has(id) || TALL_METER_TILES.has(id)) return [1, 2, 3, 4];
+		return [1, 2];
 	}
 
 	configure(
@@ -338,8 +402,10 @@ export class CcGridStore {
 		this.notifications = deps.notifications ?? null;
 		this.inputMode = deps.inputMode ?? null;
 
-		const persisted = ccStore.current;
-		this.pinnedToBar = Array.isArray(persisted?.pinnedToBar) ? [...persisted.pinnedToBar] : [];
+		const persisted = getCcStore().current;
+		this.pinnedToBar = Array.isArray(persisted?.pinnedToBar)
+			? persisted.pinnedToBar.filter((x): x is string => typeof x === 'string')
+			: [];
 		this.removedIds = Array.isArray(persisted?.removedIds)
 			? persisted.removedIds.filter((x): x is string => typeof x === 'string')
 			: [];
@@ -348,10 +414,13 @@ export class CcGridStore {
 	}
 
 	teardown(): void {
+		ccStore?.flush?.();
 		this.editMode = false;
 		this.selectedId = null;
 		this.subpageStack = [];
 		this.isOpen = false;
+		this.lastToast = null;
+		this.#undoStack = [];
 		this.ctx = null;
 		this.compositor = null;
 		this.network = null;
@@ -369,7 +438,7 @@ export class CcGridStore {
 		const allowedSet = new Set<string>([...configured, ...this.config.catalog]);
 		if (this.ctx) {
 			for (const mod of this.ctx.getActiveModules()) {
-				if (mod.surfaces?.tile) allowedSet.add(mod.id);
+				if (mod.surfaces?.card || mod.surfaces?.tile) allowedSet.add(mod.id);
 			}
 		}
 		const removedSet = new Set(removedIds);
@@ -383,19 +452,23 @@ export class CcGridStore {
 				if (typeof id !== 'string' || !allowedSet.has(id) || seen.has(id)) continue;
 				seen.add(id);
 				const rawSpan = Number((entry as { span?: unknown }).span);
-				out.push({
-					id,
-					span: Number.isFinite(rawSpan)
-						? snapCcSpan(rawSpan, this.getAllowedSpans(id))
-						: this.getDefaultSpan(id)
-				});
+				const rawRowSpan = Number((entry as { rowSpan?: unknown }).rowSpan);
+				const span = Number.isFinite(rawSpan)
+					? snapCcSpan(rawSpan, this.getAllowedSpans(id))
+					: this.getDefaultSpan(id);
+				const rowSpan = Number.isFinite(rawRowSpan)
+					? snapCcRowSpan(rawRowSpan, this.getAllowedRowSpans(id))
+					: 1;
+				out.push(rowSpan > 1 ? { id, span, rowSpan } : { id, span });
 			}
 		}
 
 		for (const id of configured) {
 			if (!seen.has(id) && !removedSet.has(id)) {
 				seen.add(id);
-				out.push({ id, span: this.getDefaultSpan(id) });
+				const span = this.getDefaultSpan(id);
+				const rowSpan = this.getDefaultRowSpan(id);
+				out.push(rowSpan > 1 ? { id, span, rowSpan } : { id, span });
 			}
 		}
 
@@ -403,11 +476,15 @@ export class CcGridStore {
 	}
 
 	#persist(): void {
-		ccStore.set({
+		getCcStore().set({
 			items: this.items.map((i) => ({ ...i })),
 			pinnedToBar: [...this.pinnedToBar],
 			removedIds: [...this.removedIds]
 		});
+	}
+
+	#getTileLabel(id: string): string {
+		return this.resolveModuleHandle(id)?.def.meta?.label ?? VIRTUAL_CC_LABELS[id] ?? id;
 	}
 
 	#pushUndo(): void {
@@ -492,6 +569,22 @@ export class CcGridStore {
 		return true;
 	}
 
+	setSpan2D(id: string, span: number, rowSpan: number): boolean {
+		const snappedSpan = snapCcSpan(span, this.getAllowedSpans(id));
+		const snappedRowSpan = snapCcRowSpan(rowSpan, this.getAllowedRowSpans(id));
+		const cur = this.items.find((i) => i.id === id);
+		if (!cur || (cur.span === snappedSpan && (cur.rowSpan ?? 1) === snappedRowSpan)) return false;
+		this.#pushUndo();
+		this.items = this.items.map((i) => {
+			if (i.id !== id) return i;
+			return snappedRowSpan > 1
+				? { id: i.id, span: snappedSpan, rowSpan: snappedRowSpan }
+				: { id: i.id, span: snappedSpan };
+		});
+		this.#persist();
+		return true;
+	}
+
 	cycleSpan(id: string): CcTileSpan | null {
 		const cur = this.items.find((i) => i.id === id);
 		if (!cur) return null;
@@ -513,7 +606,7 @@ export class CcGridStore {
 		}
 		if (this.selectedId === id) this.selectedId = null;
 		this.#persist();
-		const label = this.resolveModuleHandle(id)?.def.meta?.label ?? id;
+		const label = this.#getTileLabel(id);
 		this.#showToast(`Removed ${label}`, true);
 		return true;
 	}
@@ -521,7 +614,9 @@ export class CcGridStore {
 	addTile(id: string): boolean {
 		if (this.items.some((i) => i.id === id)) return false;
 		this.#pushUndo();
-		this.items = [...this.items, { id, span: this.getDefaultSpan(id) }];
+		const span = this.getDefaultSpan(id);
+		const rowSpan = this.getDefaultRowSpan(id);
+		this.items = [...this.items, rowSpan > 1 ? { id, span, rowSpan } : { id, span }];
 		if (this.removedIds.includes(id)) {
 			this.removedIds = this.removedIds.filter((x) => x !== id);
 		}
@@ -539,7 +634,7 @@ export class CcGridStore {
 			this.#persist();
 		}
 		this.ctx?.emit('bar:pin-submodule', { id, section: 'end' });
-		const label = this.resolveModuleHandle(id)?.def.meta?.label ?? id;
+		const label = this.#getTileLabel(id);
 		this.#showToast(`Pinned ${label} to bar`, false);
 	}
 
@@ -547,7 +642,7 @@ export class CcGridStore {
 		this.pinnedToBar = this.pinnedToBar.filter((x) => x !== id);
 		this.#persist();
 		this.ctx?.emit('bar:unpin-submodule', { id });
-		const label = this.resolveModuleHandle(id)?.def.meta?.label ?? id;
+		const label = this.#getTileLabel(id);
 		this.#showToast(`Unpinned ${label} from bar`, false);
 	}
 
@@ -573,10 +668,11 @@ export class CcGridStore {
 
 	reset(): void {
 		this.#pushUndo();
-		this.items = this.config.tiles.map((id) => ({
-			id,
-			span: this.getDefaultSpan(id)
-		}));
+		this.items = this.config.tiles.map((id) => {
+			const span = this.getDefaultSpan(id);
+			const rowSpan = this.getDefaultRowSpan(id);
+			return rowSpan > 1 ? { id, span, rowSpan } : { id, span };
+		});
 		this.removedIds = [];
 		this.selectedId = null;
 		this.#persist();

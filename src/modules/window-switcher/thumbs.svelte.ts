@@ -1,14 +1,16 @@
 /**
  * Silent, Zero-Clipboard Live Window Thumbnail Service (`src/modules/window-switcher/thumbs.svelte.ts`).
  *
- * Lazily spawns `dist/native/shell-thumbs` (which uses Wayland `ext-image-copy-capture-v1` +
+ * Lazily spawns `dist/native/thumbs` (which uses Wayland `ext-image-copy-capture-v1` +
  * `ext-foreign-toplevel-image-capture-source-v1` + `ext-foreign-toplevel-list-v1`), communicates
  * over async stdin/stdout NDJSON with zero idle CPU, and exposes reactive thumbnail lookup +
  * cached `Gdk.Texture` instances for `WindowSwitcherOverlay` and `DockSurface`.
  */
 
-import { getGI } from '#gtk';
-import { getEnv, getHomeDir, isExecutableSync } from '#host/env';
+import { findNativeBinary } from '#host/native';
+import { readBytes } from '#sys/fs';
+import { spawn, type ChildProcess } from '#sys/process';
+import { paintableFromRgbBytes, releasePaintable, type PaintableHandle } from '#ui/image';
 import type {
 	WindowThumbEntry,
 	WindowThumbLookupTarget,
@@ -25,87 +27,6 @@ interface ShellThumbMsg {
 	height?: number;
 }
 
-function normalizePosixPath(rawPath: string): string {
-	const cleaned = rawPath.replace(/\/+/g, '/');
-	const isAbs = cleaned.startsWith('/');
-	const parts = cleaned.split('/');
-	const out: string[] = [];
-	for (const part of parts) {
-		if (!part || part === '.') continue;
-		if (part === '..') {
-			if (out.length > 0 && out[out.length - 1] !== '..') out.pop();
-			else if (!isAbs) out.push('..');
-		} else {
-			out.push(part);
-		}
-	}
-	return (isAbs ? '/' : '') + out.join('/');
-}
-
-function findNativeHelper(name: string): string | null {
-	if (!name || name.includes('/') || name.includes('\\') || name.includes('..')) {
-		return null;
-	}
-
-	const GLib = getGI('GLib', '2.0');
-	const candidates: string[] = [];
-	const pushCandidate = (p: string) => {
-		const norm = normalizePosixPath(p);
-		if (norm && !candidates.includes(norm)) candidates.push(norm);
-	};
-
-	const envDir = getEnv('SHELL_NATIVE_DIR');
-	if (envDir) {
-		pushCandidate(`${envDir.replace(/\/+$/, '')}/${name}`);
-	}
-
-	const programPath = (globalThis as Record<string, any>).imports?.system?.programPath;
-	if (typeof programPath === 'string' && programPath.trim()) {
-		const dir =
-			typeof GLib?.path_get_dirname === 'function'
-				? String(GLib.path_get_dirname(programPath))
-				: programPath.replace(/\/[^/]*$/, '') || '.';
-		pushCandidate(`${dir}/native/${name}`);
-		pushCandidate(`${dir}/dist/native/${name}`);
-		pushCandidate(`${dir}/../dist/native/${name}`);
-		pushCandidate(`${dir}/../native/${name}`);
-	}
-
-	const cwd =
-		typeof GLib?.get_current_dir === 'function'
-			? String(GLib.get_current_dir())
-			: typeof process !== 'undefined' && typeof process.cwd === 'function'
-				? process.cwd()
-				: '';
-	if (cwd) {
-		pushCandidate(`${cwd}/dist/native/${name}`);
-	}
-
-	const userConfigDir =
-		typeof GLib?.get_user_config_dir === 'function'
-			? String(GLib.get_user_config_dir())
-			: getEnv('XDG_CONFIG_HOME') || `${getHomeDir()}/.config`;
-	pushCandidate(`${userConfigDir}/shell/native/${name}`);
-
-	const userDataDir =
-		typeof GLib?.get_user_data_dir === 'function'
-			? String(GLib.get_user_data_dir())
-			: getEnv('XDG_DATA_HOME') || `${getHomeDir()}/.local/share`;
-	pushCandidate(`${userDataDir}/shell/native/${name}`);
-	pushCandidate(`${getHomeDir()}/.local/share/shell/native/${name}`);
-	pushCandidate(`/usr/local/lib/shell/dist/native/${name}`);
-	pushCandidate(`/usr/local/lib/shell/native/${name}`);
-	pushCandidate(`/usr/lib/shell/dist/native/${name}`);
-	pushCandidate(`/usr/lib/shell/native/${name}`);
-
-	for (const candidate of candidates) {
-		if (isExecutableSync(candidate)) {
-			return candidate;
-		}
-	}
-	return null;
-}
-
 const MAX_TEXTURE_CACHE_ENTRIES = 48;
 const MAX_CAPTURE_APP_CACHE_ENTRIES = 64;
 
@@ -113,16 +34,14 @@ class WindowThumbsService implements WindowThumbsContract {
 	available = $state(true);
 	version = $state(0);
 
-	private proc: any = null;
-	private stdinStream: any = null;
-	private stdoutStream: any = null;
-	private cancellable: any = null;
+	private proc: ChildProcess | null = null;
+	private ioAbort: AbortController | null = null;
 	private started = false;
 	private destroyed = false;
 	private entrySeq = 0;
 
 	private readonly byId = new Map<string, WindowThumbEntry>();
-	private readonly textureCache = new Map<string, { version: number; texture: any }>();
+	private readonly textureCache = new Map<string, { version: number; texture: PaintableHandle }>();
 	private readonly pendingLoads = new Set<string>();
 	private readonly writeQueue: string[] = [];
 	private writing = false;
@@ -144,47 +63,29 @@ class WindowThumbsService implements WindowThumbsContract {
 		if (!this.available || this.destroyed) return false;
 		if (this.started && this.proc) return true;
 
-		const Gio = getGI('Gio', '2.0');
-		if (!Gio?.SubprocessLauncher || !Gio?.DataInputStream) {
-			this.available = false;
-			return false;
-		}
-
-		const binPath = findNativeHelper('thumbs');
+		const binPath = findNativeBinary('thumbs');
 		if (!binPath) {
 			this.available = false;
 			return false;
 		}
 
 		try {
-			const flags =
-				Gio.SubprocessFlags.STDIN_PIPE |
-				Gio.SubprocessFlags.STDOUT_PIPE |
-				Gio.SubprocessFlags.STDERR_SILENCE;
-			const launcher = new Gio.SubprocessLauncher({ flags });
-			launcher.unsetenv?.('LD_PRELOAD');
-			launcher.unsetenv?.('FONTCONFIG_FILE');
-			const proc = launcher.spawnv([binPath]);
-			if (!proc) {
-				this.available = false;
-				return false;
+			if (!this.ioAbort) {
+				this.ioAbort = new AbortController();
 			}
-
+			const proc = spawn([binPath], {
+				stdout: 'pipe',
+				stderr: 'ignore',
+				env: { LD_PRELOAD: undefined, FONTCONFIG_FILE: undefined }
+			});
 			this.proc = proc;
 			this.started = true;
-			this.cancellable = new Gio.Cancellable();
-			this.stdinStream = proc.get_stdin_pipe?.() ?? null;
-			const rawStdout = proc.get_stdout_pipe?.() ?? null;
-			this.stdoutStream = rawStdout ? new Gio.DataInputStream({ base_stream: rawStdout }) : null;
-
-			this.readNextLine();
-			if (typeof proc.wait_async === 'function') {
-				proc.wait_async(this.cancellable, () => {
-					if (this.proc === proc) {
-						this.cleanupProcess();
-					}
-				});
-			}
+			void this.consumeStdout(proc);
+			void proc.exited.then(() => {
+				if (this.proc === proc) {
+					this.cleanupProcess();
+				}
+			});
 			return true;
 		} catch {
 			this.available = false;
@@ -195,60 +96,35 @@ class WindowThumbsService implements WindowThumbsContract {
 
 	private cleanupProcess(): void {
 		const proc = this.proc;
-		const cancel = this.cancellable;
 		this.proc = null;
-		this.stdinStream = null;
-		this.stdoutStream = null;
-		this.cancellable = null;
 		this.started = false;
 		this.writing = false;
 		this.writeQueue.length = 0;
 
 		try {
-			cancel?.cancel?.();
+			void proc?.closeStdin?.();
 		} catch {
 			// ignore
 		}
 		try {
-			proc?.force_exit?.();
+			proc?.kill?.('SIGKILL');
 		} catch {
 			// ignore
 		}
 	}
 
-	private readNextLine(): void {
-		const stream = this.stdoutStream;
-		const cancel = this.cancellable;
-		if (!stream || !cancel || cancel.is_cancelled?.()) return;
-
-		const GLib = getGI('GLib', '2.0');
-		const prio = GLib?.PRIORITY_DEFAULT ?? 0;
-
+	private async consumeStdout(proc: ChildProcess): Promise<void> {
 		try {
-			stream.read_line_async(prio, cancel, (src: any, res: any) => {
-				try {
-					const [lineBytes] = src.read_line_finish_utf8
-						? [src.read_line_finish_utf8(res)[0]]
-						: src.read_line_finish(res);
-					if (lineBytes === null || lineBytes === undefined) {
-						this.cleanupProcess();
-						return;
-					}
-					const text =
-						typeof lineBytes === 'string'
-							? lineBytes
-							: new TextDecoder().decode(lineBytes);
-					if (text.trim().length > 0) {
-						this.handleLine(text);
-					}
-					this.readNextLine();
-				} catch {
-					if (!cancel.is_cancelled?.()) {
-						this.cleanupProcess();
-					}
+			for await (const line of proc.stdoutLines) {
+				if (this.destroyed || this.proc !== proc) break;
+				if (line.trim().length > 0) {
+					this.handleLine(line);
 				}
-			});
+			}
 		} catch {
+			// stream closed
+		}
+		if (this.proc === proc) {
 			this.cleanupProcess();
 		}
 	}
@@ -271,7 +147,7 @@ class WindowThumbsService implements WindowThumbsContract {
 			const deleted = this.byId.delete(msg.id);
 			this.textureCache.delete(msg.id);
 			if (deleted) {
-				this.version += 1;
+				this.scheduleVersionBump();
 			}
 			return;
 		}
@@ -302,45 +178,33 @@ class WindowThumbsService implements WindowThumbsContract {
 	}
 
 	private enqueueCommand(cmd: string): void {
-		if (!this.ensureStarted() || !this.stdinStream) return;
+		if (!this.ensureStarted() || !this.proc) return;
 		const line = cmd.endsWith('\n') ? cmd : `${cmd}\n`;
 		if (this.writeQueue.length < 16) {
 			this.writeQueue.push(line);
 		}
 		if (!this.writing) {
-			this.drainWriteQueue();
+			void this.drainWriteQueue();
 		}
 	}
 
-	private drainWriteQueue(): void {
+	private async drainWriteQueue(): Promise<void> {
 		if (this.writing || this.writeQueue.length === 0) return;
-		const stream = this.stdinStream;
-		const cancel = this.cancellable;
-		const GLib = getGI('GLib', '2.0');
-		if (!stream || !GLib?.Bytes) {
+		const proc = this.proc;
+		if (!proc) {
 			this.writeQueue.length = 0;
 			return;
 		}
 
-		const next = this.writeQueue.shift()!;
 		this.writing = true;
-		const bytes = new TextEncoder().encode(next);
-		const gbytes = new GLib.Bytes(bytes);
-		const prio = GLib.PRIORITY_DEFAULT ?? 0;
-
 		try {
-			stream.write_bytes_async(gbytes, prio, cancel, (s: any, res: any) => {
-				try {
-					s.write_bytes_finish(res);
-				} catch {
-					// stream closed
-				}
-				this.writing = false;
-				if (this.writeQueue.length > 0 && this.stdinStream === s) {
-					this.drainWriteQueue();
-				}
-			});
+			while (this.writeQueue.length > 0 && this.proc === proc && !this.destroyed) {
+				const next = this.writeQueue.shift()!;
+				await proc.writeStdin(next);
+			}
 		} catch {
+			// stream closed
+		} finally {
 			this.writing = false;
 		}
 	}
@@ -379,6 +243,25 @@ class WindowThumbsService implements WindowThumbsContract {
 		this.enqueueCommand(`capture ${clean}`);
 	}
 
+	startStreamApp(appId: string): void {
+		if (!this.available || this.destroyed) return;
+		const clean = appId.trim().replace(/[\r\n]/g, '');
+		if (!clean) return;
+		this.enqueueCommand(`stream-app ${clean}`);
+	}
+
+	startStreamWindow(id: number | string): void {
+		if (!this.available || this.destroyed) return;
+		const clean = String(id).trim().replace(/[\r\n]/g, '');
+		if (!clean) return;
+		this.enqueueCommand(`stream ${clean}`);
+	}
+
+	stopStream(): void {
+		if (!this.available || this.destroyed || !this.started) return;
+		this.enqueueCommand('stream-stop');
+	}
+
 	getThumb(win: WindowThumbLookupTarget): WindowThumbEntry | null {
 		// Touch reactive version so Svelte $derived / $effect tracks updates
 		void this.version;
@@ -409,25 +292,20 @@ class WindowThumbsService implements WindowThumbsContract {
 	}
 
 	/**
-	 * Decodes a binary PPM (`P6`) file directly into a `Gdk.MemoryTexture` asynchronously —
+	 * Decodes a binary PPM (`P6`) file directly into an opaque GPU `PaintableHandle` asynchronously —
 	 * ZERO `gdk-pixbuf`, ZERO `glycin`/`bwrap` sandbox subprocesses, ZERO main-thread blocking!
 	 */
 	private decodePpmTextureAsync(entry: WindowThumbEntry): void {
 		const loadKey = `${entry.id}:${entry.version}`;
 		if (this.pendingLoads.has(loadKey)) return;
-		const Gio = getGI('Gio', '2.0');
-		const GLib = getGI('GLib', '2.0');
-		const Gdk = getGI('Gdk', '4.0');
-		if (!Gio?.File?.new_for_path || !GLib?.Bytes || !Gdk?.MemoryTexture?.new) return;
 
+		if (!this.ioAbort) {
+			this.ioAbort = new AbortController();
+		}
 		this.pendingLoads.add(loadKey);
-		const file = Gio.File.new_for_path(entry.path);
-		file.load_contents_async(this.cancellable, (src: any, res: any) => {
-			this.pendingLoads.delete(loadKey);
-			if (this.destroyed) return;
-			try {
-				const [ok, raw] = src.load_contents_finish(res);
-				if (!ok || !raw || raw.length < 12) return;
+		void readBytes(entry.path, { signal: this.ioAbort.signal })
+			.then((raw) => {
+				if (this.destroyed || !raw || raw.length < 12) return;
 				const bytes = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
 				// Header format: "P6\n<width> <height>\n255\n" followed by w*h*3 RGB bytes
 				if (bytes[0] !== 0x50 || bytes[1] !== 0x36) return;
@@ -466,28 +344,34 @@ class WindowThumbsService implements WindowThumbsContract {
 				if (pos + expectedBytes > len) return;
 
 				const rgb = bytes.subarray(pos, pos + expectedBytes);
-				const gbytes = GLib.Bytes.new(rgb);
-				const fmt = Gdk.MemoryFormat?.R8G8B8;
-				if (fmt === undefined) return;
-				const tex = Gdk.MemoryTexture.new(w, h, fmt, gbytes, w * 3);
+				const tex = paintableFromRgbBytes(rgb, w, h, w * 3);
 				if (!tex) return;
 
 				// Only cache if this entry is still current
 				const cur = this.byId.get(entry.id);
 				if (cur && cur.version === entry.version) {
+					const prev = this.textureCache.get(entry.id);
+					if (prev) releasePaintable(prev.texture);
 					this.textureCache.delete(entry.id);
 					this.textureCache.set(entry.id, { version: entry.version, texture: tex });
 					while (this.textureCache.size > MAX_TEXTURE_CACHE_ENTRIES) {
 						const oldest = this.textureCache.keys().next().value;
 						if (oldest === undefined) break;
+						const evicted = this.textureCache.get(oldest);
 						this.textureCache.delete(oldest);
+						if (evicted) releasePaintable(evicted.texture);
 					}
 					this.scheduleVersionBump();
+				} else {
+					releasePaintable(tex);
 				}
-			} catch {
-				// File may have been unlinked between events; ignore cleanly
-			}
-		});
+			})
+			.catch(() => {
+				// File may have been unlinked between events or aborted; ignore cleanly
+			})
+			.finally(() => {
+				this.pendingLoads.delete(loadKey);
+			});
 	}
 
 	getThumbTexture(win: WindowThumbLookupTarget): any | null {
@@ -510,6 +394,7 @@ class WindowThumbsService implements WindowThumbsContract {
 	reset(): void {
 		this.destroyed = false;
 		this.available = true;
+		this.lastCaptureAllMs = 0;
 	}
 
 	destroy(): void {
@@ -518,23 +403,37 @@ class WindowThumbsService implements WindowThumbsContract {
 			clearTimeout(this.versionBumpTimer);
 			this.versionBumpTimer = null;
 		}
-		if (this.stdinStream) {
-			try {
-				const GLib = getGI('GLib', '2.0');
-				if (GLib?.Bytes && typeof this.stdinStream.write_bytes === 'function') {
-					this.stdinStream.write_bytes(
-						new GLib.Bytes(new TextEncoder().encode('quit\n')),
-						null
-					);
-				}
-			} catch {
-				// ignore
-			}
+		this.ioAbort?.abort();
+		this.ioAbort = null;
+		const proc = this.proc;
+		if (proc) {
+			this.proc = null;
+			this.started = false;
+			this.writing = false;
+			this.writeQueue.length = 0;
+			void proc
+				.writeStdin('quit\n')
+				.catch(() => {})
+				.finally(() => {
+					try {
+						void proc.closeStdin?.();
+					} catch {
+						// ignore
+					}
+					try {
+						proc.kill?.('SIGKILL');
+					} catch {
+						// ignore
+					}
+				});
+		} else {
+			this.cleanupProcess();
 		}
-		this.cleanupProcess();
 		this.byId.clear();
 		this.textureCache.clear();
+		this.pendingLoads.clear();
 		this.lastCaptureAppMs.clear();
+		this.lastCaptureAllMs = 0;
 		this.version += 1;
 	}
 }

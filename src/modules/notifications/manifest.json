@@ -1,15 +1,15 @@
 {
   "id": "notifications",
+  "kind": "ui-host",
   "meta": {
-    "label": "Notifications",
+    "label": "Notifications & Alerts",
     "icon": "notifications",
-    "description": "Desktop notification toasts, notification center, Focus Modes, and Do Not Disturb",
+    "description": "Unified D-Bus notification daemon, popups, OSD meters, draggable preview cards, toasts, and Focus Modes",
     "defaultSection": "end"
   },
-  "requires": {
-    "capabilities": ["notifications"]
-  },
+  "provides": "notifications",
+  "priority": 50,
   "optional": {
-    "capabilities": ["compositor", "session", "input-mode"]
+    "capabilities": ["audio", "session", "input-mode"]
   }
 }

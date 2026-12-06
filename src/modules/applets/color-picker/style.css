@@ -1,5 +1,9 @@
 /* Color Picker Module (src/modules/applets/color-picker/style.css) */
 
+.cp-panel.standalone {
+	padding: 14px;
+}
+
 button.cp-pick-btn {
 	min-height: 30px;
 	padding: 0 11px;
@@ -10,12 +14,17 @@ entry.cp-hex-entry {
 	font-weight: 600;
 }
 
+entry.cp-hex-entry.invalid,
+entry.cp-hex-entry.invalid:focus-within {
+	border-color: var(--shell-danger);
+}
+
 button.cp-fmt-row {
 	padding: 5px 8px;
 }
 
 .cp-fmt-tag {
-	min-width: 46px;
+	min-width: 52px;
 }
 
 .cp-fmt-val {
@@ -49,6 +58,7 @@ button.cp-swatch-btn {
 	background-image: none;
 	border: 2px solid transparent;
 	box-shadow: none;
+	transition: border-color var(--shell-dur-fast) ease;
 }
 
 button.cp-swatch-btn:hover {

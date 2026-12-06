@@ -1,0 +1,216 @@
+/* Battery & Power Applet Scoped Styles (GTK4-safe, 100% semantic tokens) */
+
+.bat-panel-standalone {
+	padding: 14px;
+}
+
+.bat-pill-pct {
+	font-size: var(--shell-text-sm);
+	font-weight: 600;
+}
+
+.bat-pill-watts {
+	font-size: var(--shell-text-xs);
+}
+
+/* === Hero Battery Card === */
+.bat-hero-card {
+	padding: 14px 14px 12px 14px;
+	border-radius: var(--shell-radius-card);
+	background-color: var(--shell-card-bg);
+	border: 1px solid var(--shell-border);
+}
+
+.bat-hero-card.charging {
+	border-color: color-mix(in srgb, var(--shell-success) 42%, var(--shell-border));
+}
+
+.bat-hero-card.warn {
+	border-color: color-mix(in srgb, var(--shell-warn) 50%, var(--shell-border));
+}
+
+.bat-hero-card.danger {
+	border-color: color-mix(in srgb, var(--shell-danger) 60%, var(--shell-border));
+}
+
+.bat-hero-pct {
+	font-family: var(--shell-mono-font);
+	font-size: calc(var(--shell-font-size) * 2.35);
+	font-weight: 700;
+	line-height: 1.05;
+	color: var(--shell-fg);
+}
+
+.bat-hero-unit {
+	font-family: var(--shell-mono-font);
+	font-size: var(--shell-text-lg);
+	font-weight: 600;
+	color: var(--shell-fg-muted);
+	margin-bottom: 3px;
+}
+
+.bat-status-chip {
+	padding: 3px 9px;
+	border-radius: var(--shell-radius-chip);
+	background-color: var(--shell-pill-bg);
+	border: 1px solid var(--shell-border);
+	font-size: var(--shell-text-xs);
+	font-weight: 600;
+	color: var(--shell-fg);
+}
+
+.bat-status-chip.charging {
+	background-color: var(--shell-success-bg);
+	border-color: color-mix(in srgb, var(--shell-success) 48%, transparent);
+	color: var(--shell-success);
+}
+
+.bat-status-chip.warn {
+	background-color: var(--shell-warn-bg);
+	border-color: color-mix(in srgb, var(--shell-warn) 52%, transparent);
+	color: var(--shell-warn);
+}
+
+.bat-status-chip.danger {
+	background-color: var(--shell-danger-bg);
+	border-color: color-mix(in srgb, var(--shell-danger) 58%, transparent);
+	color: var(--shell-danger);
+}
+
+.bat-hero-bar trough {
+	min-height: 9px;
+	border-radius: var(--shell-radius-track);
+	background-color: var(--shell-trough-bg);
+}
+
+.bat-hero-bar progress {
+	min-height: 9px;
+	border-radius: var(--shell-radius-track);
+	background-image: linear-gradient(90deg, var(--shell-primary), var(--shell-secondary));
+	transition: background-image var(--shell-dur-med) ease;
+}
+
+.bat-hero-bar.charging progress {
+	background-image: linear-gradient(
+		90deg,
+		color-mix(in srgb, var(--shell-success) 75%, var(--shell-primary)),
+		var(--shell-success)
+	);
+}
+
+.bat-hero-bar.warn progress {
+	background-image: linear-gradient(
+		90deg,
+		color-mix(in srgb, var(--shell-warn) 78%, var(--shell-primary)),
+		var(--shell-warn)
+	);
+}
+
+.bat-hero-bar.danger progress {
+	background-image: linear-gradient(
+		90deg,
+		color-mix(in srgb, var(--shell-danger) 80%, var(--shell-error)),
+		var(--shell-danger)
+	);
+}
+
+.bat-telemetry-strip {
+	margin-top: 2px;
+	padding-top: 8px;
+	border-top: 1px solid var(--shell-border);
+}
+
+.bat-telemetry-pill {
+	font-family: var(--shell-mono-font);
+	font-size: var(--shell-text-xs);
+	color: var(--shell-fg-muted);
+}
+
+/* === Connected Peripheral Battery Cards === */
+.bat-peripheral-row {
+	padding: 8px 10px;
+	border-radius: var(--shell-radius-control);
+	background-color: var(--shell-tint-1);
+	border: 1px solid transparent;
+	transition: background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease;
+}
+
+.bat-peripheral-row:hover {
+	background-color: var(--shell-card-hover);
+	border-color: var(--shell-border);
+}
+
+.bat-mini-bar trough {
+	min-height: 5px;
+	border-radius: var(--shell-radius-track);
+	background-color: var(--shell-trough-bg);
+}
+
+.bat-mini-bar progress {
+	min-height: 5px;
+	border-radius: var(--shell-radius-track);
+	background-image: linear-gradient(90deg, var(--shell-primary), var(--shell-secondary));
+}
+
+.bat-mini-bar.charging progress {
+	background-image: none;
+	background-color: var(--shell-success);
+}
+
+.bat-mini-bar.danger progress {
+	background-image: none;
+	background-color: var(--shell-danger);
+}
+
+/* === Battery Care / Charge Limit Card === */
+.bat-care-card {
+	padding: 10px 12px;
+}
+
+.bat-care-thresholds {
+	margin-top: 6px;
+	padding-top: 8px;
+	border-top: 1px solid var(--shell-border);
+}
+
+/* === Diagnostics, Inhibitors & Details Navigation === */
+.bat-inhibitor-row {
+	padding: 2px 0;
+}
+
+.bat-warn-note {
+	padding: 6px 8px;
+	border-radius: var(--shell-radius-xs);
+	background-color: var(--shell-warn-bg);
+	border: 1px solid color-mix(in srgb, var(--shell-warn) 55%, transparent);
+}
+
+button.bat-details-nav {
+	padding: 9px 10px;
+	border-radius: var(--shell-radius-card);
+	background-color: var(--shell-card-bg);
+	border: 1px solid var(--shell-border);
+	transition: background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease;
+}
+
+button.bat-details-nav:hover {
+	background-color: var(--shell-card-hover);
+	border-color: var(--shell-border-strong);
+}
+
+.bat-sensor-cell {
+	padding: 7px 8px;
+	border-radius: var(--shell-radius-pill);
+	background-color: var(--shell-tint-1);
+	border: 1px solid transparent;
+}
+
+.bat-sensor-cell.warn {
+	border-color: color-mix(in srgb, var(--shell-warn) 55%, transparent);
+	background-color: var(--shell-warn-bg);
+}
+
+.bat-sensor-cell.danger {
+	border-color: color-mix(in srgb, var(--shell-danger) 65%, transparent);
+	background-color: var(--shell-danger-bg);
+}

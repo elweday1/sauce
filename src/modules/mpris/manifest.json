@@ -1,5 +1,0 @@
-{
-  "id": "mpris",
-  "provides": "media",
-  "priority": 50
-}

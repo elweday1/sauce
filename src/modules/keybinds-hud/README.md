@@ -17,7 +17,7 @@ sauce module reload keybinds-hud     # reload live
 
 ## Dependencies
 
-- **Optional capabilities:** `compositor`
+- **Optional capabilities:** `compositor`, `input-mode`
 
 ## IPC
 

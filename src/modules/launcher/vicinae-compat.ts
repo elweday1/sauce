@@ -7,7 +7,7 @@
  * + `~/.local/share/vicinae/{extensions,shortcuts,snippets}` + shell overrides.
  */
 
-import { getGI } from '#gtk';
+import { existsSync, listDirSync, writeTextSync } from '#sys/fs';
 import { getHomeDir, readTextFileSync } from '../../host/env.ts';
 import type {
 	IRCommandManifest,
@@ -233,17 +233,15 @@ export function saveShellPreferenceOverrides(
 	providerKey: string,
 	values: Record<string, unknown>
 ): boolean {
-	const Gio = getGI('Gio', '2.0');
-	const GLib = getGI('GLib', '2.0');
-	if (!Gio || !GLib) return false;
 	try {
 		const dir = getShellLauncherConfigDir();
-		GLib.mkdir_with_parents(dir, 0o700);
 		const existing = loadShellPreferenceOverrides();
 		existing[providerKey] = { ...(existing[providerKey] ?? {}), ...values };
-		const file = Gio.File.new_for_path(`${dir}/preferences.json`);
-		const bytes = new TextEncoder().encode(JSON.stringify(existing, null, 2));
-		file.replace_contents(bytes, null, false, Gio.FileCreateFlags.PRIVATE, null);
+		writeTextSync(`${dir}/preferences.json`, JSON.stringify(existing, null, 2), {
+			mkdir: true,
+			atomic: true,
+			mode: 0o600
+		});
 		return true;
 	} catch {
 		return false;
@@ -333,30 +331,14 @@ export function getExtensionCommandKeys(ext: IRExtensionManifest, cmd: IRCommand
 }
 
 function listSubdirs(dirPath: string): string[] {
-	const Gio = getGI('Gio', '2.0');
-	if (!Gio) return [];
-	const out: string[] = [];
 	try {
-		const dir = Gio.File.new_for_path(dirPath);
-		if (!dir.query_exists(null)) return out;
-		const iter = dir.enumerate_children(
-			'standard::name,standard::type',
-			Gio.FileQueryInfoFlags.NONE,
-			null
-		);
-		let info: any;
-		while ((info = iter.next_file(null)) !== null) {
-			const name = String(info.get_name() ?? '');
-			const ftype = info.get_file_type();
-			if (name && !name.startsWith('.') && ftype === Gio.FileType.DIRECTORY) {
-				out.push(`${dirPath}/${name}`);
-			}
-		}
-		iter.close(null);
+		if (!existsSync(dirPath)) return [];
+		return listDirSync(dirPath)
+			.filter((entry) => entry.kind === 'directory' && entry.name && !entry.name.startsWith('.'))
+			.map((entry) => entry.path);
 	} catch {
-		// ignore missing/unreadable dirs
+		return [];
 	}
-	return out;
 }
 
 export function discoverInstalledExtensions(): IRExtensionManifest[] {

@@ -21,5 +21,10 @@ To force or disable this provider in `~/.config/shell/settings.json`:
 ## Files
 
 - `index.svelte.ts`
+- `config-bridges.ts`
+- `config-store.ts`
+- `config-codec.ts`
+- `kdl.ts`
 - `manifest.json`
 - `types.ts`
+- `README.md`

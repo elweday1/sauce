@@ -20,7 +20,7 @@ sauce module disable disk
 
 ## IPC
 
-- Target `disk`: `eject`, `mount`, `status`, `unmount`
+- Target `disk`: `eject`, `lock`, `mount`, `status`, `unmount`
 
 ```bash
 sauce call disk status

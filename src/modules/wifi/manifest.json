@@ -1,0 +1,24 @@
+{
+  "id": "wifi",
+  "meta": {
+    "label": "Wi-Fi",
+    "icon": "wifi",
+    "description": "Wireless networks, WPA3/Enterprise/Hidden join, QR sharing, hotspot & captive portal",
+    "defaultSpan": 4,
+    "defaultSection": "end"
+  },
+  "provides": "network",
+  "priority": 50,
+  "optional": {
+    "capabilities": ["bluetooth", "input-mode"],
+    "dbus": [
+      {
+        "id": "daemon.networkmanager",
+        "name": "NetworkManager",
+        "bus": "system",
+        "service": "org.freedesktop.NetworkManager",
+        "purpose": "Wi-Fi, Ethernet, VPN, and WWAN management"
+      }
+    ]
+  }
+}

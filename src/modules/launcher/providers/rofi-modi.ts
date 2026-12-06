@@ -10,8 +10,9 @@
  * Raycast-compatible `IRListView`!
  */
 
-import { execAsync, getGI } from '#gtk';
-import { getHomeDir } from '../../../host/env.ts';
+import { paths } from '#sys/desktop';
+import { existsSync, listDirSync } from '#sys/fs';
+import { exec, which } from '#sys/process';
 import type { IRListItem, IRListView } from '../ir.ts';
 import type { SearchProvider, SearchResult } from '../types.ts';
 
@@ -76,31 +77,21 @@ export function parseRofiScriptOutput(stdout: string): ParsedRofiOutput {
 }
 
 export function discoverRofiModes(): RofiModeScript[] {
-	const Gio = getGI('Gio', '2.0');
-	if (!Gio) return [];
-
 	const dirs = [
-		`${getHomeDir()}/.config/shell/launcher/rofi-modes`,
-		`${getHomeDir()}/.config/rofi/scripts`
+		paths.config('shell', 'launcher', 'rofi-modes'),
+		paths.config('rofi', 'scripts')
 	];
 	const seen = new Set<string>();
 	const out: RofiModeScript[] = [];
 
 	for (const dirPath of dirs) {
 		try {
-			const dir = Gio.File.new_for_path(dirPath);
-			if (!dir.query_exists(null)) continue;
-			const iter = dir.enumerate_children(
-				'standard::name,standard::type,access::can-execute',
-				Gio.FileQueryInfoFlags.NONE,
-				null
-			);
-			let info: any;
-			while ((info = iter.next_file(null)) !== null) {
-				const name = String(info.get_name() ?? '');
+			if (!existsSync(dirPath)) continue;
+			for (const entry of listDirSync(dirPath)) {
+				const name = entry.name;
 				if (!name || name.startsWith('.')) continue;
-				if (info.get_file_type() !== Gio.FileType.REGULAR) continue;
-				if (!info.get_attribute_boolean('access::can-execute')) continue;
+				if (entry.kind !== 'file') continue;
+				if (!which(entry.path)) continue;
 				if (seen.has(name)) continue;
 				seen.add(name);
 				const pretty = name
@@ -110,10 +101,9 @@ export function discoverRofiModes(): RofiModeScript[] {
 				out.push({
 					id: `rofi:${name}`,
 					name: pretty,
-					filePath: `${dirPath}/${name}`
+					filePath: entry.path
 				});
 			}
-			iter.close(null);
 		} catch {
 			// ignore missing dirs
 		}
@@ -136,17 +126,16 @@ export function createRofiModesProvider(opts: {
 		selected?: string,
 		envExtra?: Record<string, string>
 	): Promise<IRListView | null> {
-		const envArgs: string[] = [
-			`ROFI_RETV=${selected !== undefined ? '1' : '0'}`,
-			...Object.entries(envExtra ?? {}).map(([k, v]) => `${k}=${v}`)
-		];
-		const argv =
-			selected !== undefined
-				? ['env', ...envArgs, mode.filePath, selected]
-				: ['env', ...envArgs, mode.filePath];
+		const env: Record<string, string> = {
+			ROFI_RETV: selected !== undefined ? '1' : '0',
+			...envExtra
+		};
+		const argv = selected !== undefined ? [mode.filePath, selected] : [mode.filePath];
 		let stdout: string;
 		try {
-			stdout = await execAsync(argv);
+			const res = await exec(argv, { env });
+			if (!res.ok) return null;
+			stdout = res.stdout.trim();
 		} catch {
 			return null;
 		}

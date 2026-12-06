@@ -196,6 +196,8 @@
 							<label class="lnch-meta-key" label={item.title} xalign={0} ellipsize="end" />
 							<button
 								class="lnch-meta-link"
+								tooltip={item.target}
+								aria-label={item.text}
 								halign="end"
 								hexpand={true}
 								onclick={() => openExternalLink(item.target)}
@@ -221,6 +223,7 @@
 									{@const tagColor = resolveIRColor(tag.color)}
 									<button
 										class="lnch-meta-tag"
+										aria-label={tag.text}
 										style={tagColor ? `border-color: ${tagColor}; color: ${tagColor};` : undefined}
 										onclick={() => onTagAction?.(tag.handlerId, tag.onAction)}
 									>

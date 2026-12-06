@@ -12,38 +12,28 @@
 	 *   `logind` D-Bus power dock (ZERO `systemctl` forks!).
 	 */
 	import { onMount } from 'svelte';
-	import {
-		announce,
-		focusOnMount,
-		getAllDbusProperties,
-		getGI,
-		MonitorQuery,
-		setup,
-		shortcut
-	} from '#gtk';
+	import { getAllProps } from '#sys/dbus';
+	import { env } from '#sys/desktop';
+	import { announce, focusOnMount } from '#ui/a11y';
+	import { MonitorQuery, setup } from '#ui/surface';
+	import { liquidGlassBackdrop } from '#ui/theme';
 	import type { ModuleContext } from '#host';
 	import type { CompositorContract } from './deps.types.ts';
 	import type { InputModeContract } from './deps.types.ts';
 	import type { PortalContract } from './deps.types.ts';
 	import {
-		A11yQuickPanel,
-		BlurredBackdrop,
-		ContextMenu,
-		CoverImage,
+		AuthScreen,
+		getSharedWmBusClient,
 		MatIcon,
-		PasswordShapes,
 		type A11ySettingsState,
-		type ContextMenuApi,
-		type ContextMenuItem
+		type AuthScreenMonitor
 	} from '#ui';
-	import { applyA11yToWindow } from '#ui';
 	import {
 		AsyncGreetdClient,
 		discoverSessionsAsync,
 		discoverUsersAsync,
 		probeGreeterBatteryAsync,
 		probeGreeterNetworkAsync,
-		probeKeyboardLayoutAsync,
 		resolveGreeterWallpaperAsync,
 		splitExecArgv,
 		triggerLogindPowerAsync,
@@ -63,7 +53,9 @@
 	} = $props();
 
 	const activeCtx = $derived(ctx ?? greeterState.ctx);
-	const compositor = $derived(activeCtx?.useOptional<CompositorContract>('compositor'));
+	const compositor = $derived(
+		getSharedWmBusClient(activeCtx) as unknown as CompositorContract | undefined
+	);
 	const inputMode = $derived(activeCtx?.useOptional<InputModeContract>('input-mode'));
 	const portal = $derived(activeCtx?.useOptional<PortalContract>('portal'));
 
@@ -76,8 +68,8 @@
 	const snapshots = $derived(monitorQuery.current);
 	const displayEntries = $derived(
 		snapshots.length > 0
-			? snapshots.map((s) => ({
-					key: s.edidKey || s.connector || 'mon-0',
+			? snapshots.map((s, idx) => ({
+					key: s.edidKey || s.connector || `mon-${idx}`,
 					monitor: s.monitor,
 					width: s.width || 1707,
 					height: s.height || 1067
@@ -92,16 +84,16 @@
 			: displayEntries[0]?.key ?? 'default-0'
 	);
 
-	const GLib = getGI('GLib', '2.0');
-	const sockPath = String(GLib?.getenv?.('GREETD_SOCK') ?? '').trim();
-	const isDemo = GLib?.getenv?.('SHELL_GREETER_DEMO') === '1' || !sockPath;
-	const hostname = String(GLib?.get_host_name?.() ?? 'linux');
+	const sockPath = String(env.get('GREETD_SOCK') ?? '').trim();
+	const isDemo = env.get('SHELL_GREETER_DEMO') === '1' || !sockPath;
+	const hostname = env.host || 'linux';
 	const client = sockPath && !isDemo ? new AsyncGreetdClient(sockPath) : null;
+	const initialUser = env.user || 'user';
 
 	let users = $state<GreeterUser[]>([
 		{
-			username: String(GLib?.get_user_name?.() ?? 'user'),
-			displayName: String(GLib?.get_real_name?.() || GLib?.get_user_name?.() || 'User'),
+			username: initialUser,
+			displayName: initialUser,
 			avatarPath: null
 		}
 	]);
@@ -134,19 +126,73 @@
 	let password = $state('');
 	let showPassword = $state(false);
 	let promptType = $state<'secret' | 'visible'>('secret');
-	let promptText = $state('Enter password to sign in');
+	let promptText = $state('Enter password…');
 	let authenticating = $state(false);
 	let errorMessage = $state('');
-	let capsLockOn = $state(false);
 	let a11yOpen = $state(false);
+	let sessionPickerOpen = $state(false);
+	let userPickerOpen = $state(false);
 	let confirmPower = $state<'suspend' | 'reboot' | 'poweroff' | null>(null);
+	let powerNotice = $state('');
+	let defaultSessionPref = $state('');
+	let showHostname = $state(true);
+	let showPowerActions = $state(true);
+
+	let confirmPowerTimer: ReturnType<typeof setTimeout> | null = null;
+	let powerNoticeTimer: ReturnType<typeof setTimeout> | null = null;
+	let quitTimer: ReturnType<typeof setTimeout> | null = null;
 
 	let entryWidget: any = null;
 	let usernameEntryWidget: any = null;
 	let activeWindowWidget: any = null;
-	let sessionMenu: ContextMenuApi | null = null;
-	let userMenu: ContextMenuApi | null = null;
 	const greeterWindows = new Set<any>();
+
+	function syncGreeterSettings(c?: ModuleContext | null): void {
+		const cfg = (c?.config ?? {}) as Record<string, unknown>;
+		defaultSessionPref = typeof cfg.defaultSession === 'string' ? cfg.defaultSession.trim() : '';
+		showHostname = cfg.showHostname !== false;
+		showPowerActions = cfg.showPowerActions !== false;
+	}
+
+	function findPreferredSessionIdx(list: readonly GreeterSession[], pref: string): number {
+		const needle = pref.trim();
+		if (!needle || list.length === 0) return -1;
+		const lower = needle.toLowerCase();
+		return list.findIndex((s) => {
+			if (s.id === needle || s.exec === needle || s.name.toLowerCase() === lower) return true;
+			const argv0 = splitExecArgv(s.exec)[0] ?? '';
+			return argv0 === needle || argv0.split('/').pop() === needle;
+		});
+	}
+
+	$effect(() => {
+		const c = activeCtx;
+		syncGreeterSettings(c);
+		if (!c?.on) return;
+		return c.on('host:setting-changed', (ev: { moduleId?: string; key?: string; value?: unknown }) => {
+			if (ev?.moduleId !== 'greeter') return;
+			if (ev.key === 'defaultSession') {
+				const next = typeof ev.value === 'string' ? ev.value.trim() : '';
+				defaultSessionPref = next;
+				const idx = findPreferredSessionIdx(sessions, next);
+				if (idx >= 0) selectedSessionIdx = idx;
+			} else if (ev.key === 'showHostname') {
+				showHostname = ev.value !== false;
+			} else if (ev.key === 'showPowerActions') {
+				showPowerActions = ev.value !== false;
+			}
+		});
+	});
+
+	const screenMonitors = $derived<AuthScreenMonitor[]>(
+		displayEntries.map((d) => ({
+			key: d.key,
+			monitor: d.monitor,
+			width: d.width,
+			height: d.height,
+			wallpaperPath: backdropFile
+		}))
+	);
 
 	function formatLayoutShortCode(raw: string): string {
 		const trimmed = (raw || '').trim();
@@ -166,39 +212,15 @@
 	const kbdLayoutFull = $derived(kbdLayouts[kbdLayoutIdx] ?? kbdLayouts[0] ?? 'US');
 	const kbdLayout = $derived(formatLayoutShortCode(kbdLayoutFull));
 
-	// Minute-aligned clock (0 Hz between minute boundaries)
-	let clockTime = $state('');
-	let fullDate = $state('');
-
-	function updateClock(): void {
-		const d = new Date();
-		clockTime = d.toLocaleTimeString(undefined, {
-			hour: '2-digit',
-			minute: '2-digit',
-			hour12: false
-		});
-		fullDate = d.toLocaleDateString(undefined, {
-			weekday: 'long',
-			month: 'long',
-			day: 'numeric'
-		});
-	}
-
 	const activeUser = $derived(users[selectedUserIdx] ?? users[0]);
 	const activeSession = $derived(sessions[selectedSessionIdx] ?? sessions[0] ?? EMPTY_SESSION);
 	const displayedUserName = $derived(
 		manualUserMode ? manualUsername.trim() || 'Other user' : activeUser.displayName
 	);
-
-	const initials = $derived.by(() => {
-		const src = (
-			manualUserMode
-				? manualUsername.trim() || '?'
-				: activeUser.displayName || activeUser.username || 'U'
-		).trim();
-		const parts = src.split(/\s+/).filter(Boolean);
-		if (parts.length >= 2) return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
-		return src.slice(0, 2).toUpperCase();
+	const activeStatusLine = $derived.by(() => {
+		if (authenticating) return 'Signing in…';
+		if (infoMessage && infoMessage !== promptText) return infoMessage;
+		return '';
 	});
 
 	const batIcon = $derived(
@@ -213,55 +235,49 @@
 						: 'battery_alert'
 	);
 
-	const sessionMenuItems = $derived<ContextMenuItem[]>(
-		sessions.map((s, i) => ({
-			id: s.id,
-			label: `${s.name}${s.isWayland ? '' : ' (X11)'}`,
-			icon: s.isWayland ? 'desktop_windows' : 'window',
-			checked: i === selectedSessionIdx,
-			action: () => {
-				selectedSessionIdx = i;
-				announce(activeWindowWidget, `Session selected: ${s.name}`, 'medium');
-			}
-		}))
-	);
-
-	const userMenuItems = $derived<ContextMenuItem[]>([
-		...users.map((u, i) => ({
-			id: u.username,
-			label: u.displayName,
-			subtitle: `@${u.username}`,
-			icon: 'person',
-			checked: !manualUserMode && i === selectedUserIdx,
-			action: () => {
-				void cancelPendingSession();
-				manualUserMode = false;
-				manualUsername = '';
-				selectedUserIdx = i;
-				errorMessage = '';
-				infoMessage = '';
-				promptText = 'Enter password to sign in';
-				announce(activeWindowWidget, `User selected: ${u.displayName}`, 'medium');
-			}
-		})),
-		{ id: 'sep-other-user', label: '', separator: true },
-		{
-			id: '__other_user__',
-			label: 'Other user…',
-			icon: 'person_add',
-			checked: manualUserMode,
-			action: () => toggleManualUser(true)
-		}
-	]);
-
-	async function hydrateKeyboardLayoutsAsync(): Promise<void> {
+	function selectSession(idx: number): void {
+		if (authenticating) return;
+		const s = sessions[idx];
+		if (!s) return;
+		selectedSessionIdx = idx;
+		sessionPickerOpen = false;
+		announce(activeWindowWidget, `Session selected: ${s.name}`, 'medium');
 		try {
-			const props = await getAllDbusProperties({
+			entryWidget?.grab_focus?.();
+		} catch {
+			// ignore
+		}
+	}
+
+	function selectUser(idx: number): void {
+		if (authenticating) return;
+		const u = users[idx];
+		if (!u) return;
+		void cancelPendingSession();
+		manualUserMode = false;
+		manualUsername = '';
+		selectedUserIdx = idx;
+		userPickerOpen = false;
+		errorMessage = '';
+		infoMessage = '';
+		promptText = 'Enter password…';
+		announce(activeWindowWidget, `User selected: ${u.displayName}`, 'medium');
+		try {
+			entryWidget?.grab_focus?.();
+		} catch {
+			// ignore
+		}
+	}
+
+	async function hydrateKeyboardLayoutsAsync(isDisposed: () => boolean): Promise<void> {
+		try {
+			const props = await getAllProps({
 				bus: 'system',
 				name: 'org.freedesktop.locale1',
 				path: '/org/freedesktop/locale1',
 				iface: 'org.freedesktop.locale1'
 			});
+			if (isDisposed()) return;
 			const list = String(props.X11Layout ?? '')
 				.split(',')
 				.map((s) => s.trim().toUpperCase())
@@ -269,16 +285,9 @@
 			if (list.length > 0) {
 				fallbackKbdLayouts = list;
 				fallbackKbdIdx = 0;
-				return;
 			}
 		} catch {
-			// ignore
-		}
-
-		const fallback = await probeKeyboardLayoutAsync();
-		if (fallback) {
-			fallbackKbdLayouts = [fallback];
-			fallbackKbdIdx = 0;
+			// locale1 unavailable; keep default ['US'] fallback
 		}
 	}
 
@@ -304,7 +313,7 @@
 		infoMessage = '';
 		password = '';
 		if (resetPrompt) {
-			promptText = 'Enter password to sign in';
+			promptText = 'Enter password…';
 		}
 		try {
 			entryWidget?.set_text?.('');
@@ -317,6 +326,7 @@
 	}
 
 	function toggleManualUser(enable?: boolean): void {
+		if (authenticating) return;
 		const next = enable !== undefined ? enable : !manualUserMode;
 		void cancelPendingSession();
 		manualUserMode = next;
@@ -332,29 +342,11 @@
 			announce(activeWindowWidget, `User selected: ${activeUser.displayName}`, 'medium');
 		} else {
 			announce(activeWindowWidget, 'Enter username manually', 'medium');
-			setTimeout(() => {
-				try {
-					usernameEntryWidget?.grab_focus?.();
-				} catch {
-					// ignore
-				}
-			}, 40);
-		}
-	}
-
-	function refreshCapsLock(announceChange = false): void {
-		try {
-			const Gdk = getGI('Gdk', '4.0');
-			const kbd = Gdk?.Display?.get_default?.()?.get_default_seat?.()?.get_keyboard?.();
-			if (kbd && typeof kbd.get_caps_lock_state === 'function') {
-				const next = Boolean(kbd.get_caps_lock_state());
-				if (announceChange && next !== capsLockOn && activeWindowWidget) {
-					announce(activeWindowWidget, next ? 'Caps Lock is on' : 'Caps Lock is off', 'high');
-				}
-				capsLockOn = next;
+			try {
+				usernameEntryWidget?.grab_focus?.();
+			} catch {
+				// focusOnMount handles initial focus when the entry mounts
 			}
-		} catch {
-			// ignore
 		}
 	}
 
@@ -409,7 +401,11 @@
 			infoMessage = '';
 			password = '';
 			announce(activeWindowWidget, 'Demo sign-in succeeded', 'medium');
-			setTimeout(() => app?.quit?.(), 100);
+			if (quitTimer !== null) clearTimeout(quitTimer);
+			quitTimer = setTimeout(() => {
+				quitTimer = null;
+				app?.quit?.();
+			}, 100);
 			return;
 		}
 
@@ -451,7 +447,7 @@
 					password = '';
 					showPassword = false;
 					promptType = 'secret';
-					promptText = 'Enter password to sign in';
+					promptText = 'Enter password…';
 					infoMessage = '';
 					authenticating = false;
 					try {
@@ -513,13 +509,14 @@
 				password = '';
 				showPassword = false;
 				promptType = 'secret';
-				promptText = 'Enter password to sign in';
+				promptText = 'Enter password…';
 				infoMessage = '';
 				authenticating = false;
 				return;
 			}
 
-			if (!session.exec) {
+			const cmd = session.exec ? splitExecArgv(session.exec) : [];
+			if (cmd.length === 0) {
 				await client.request({ type: 'cancel_session' }).catch(() => {});
 				errorMessage = 'No desktop session available in /usr/share/wayland-sessions';
 				announce(activeWindowWidget, errorMessage, 'high');
@@ -528,7 +525,6 @@
 				return;
 			}
 
-			const cmd = splitExecArgv(session.exec);
 			const env: string[] = [
 				`XDG_SESSION_TYPE=${session.isWayland ? 'wayland' : 'x11'}`,
 				...(session.desktopNames ? [`XDG_CURRENT_DESKTOP=${session.desktopNames}`] : [])
@@ -540,7 +536,7 @@
 				announce(activeWindowWidget, errorMessage, 'high');
 				awaitingChallenge = false;
 				promptType = 'secret';
-				promptText = 'Enter password to sign in';
+				promptText = 'Enter password…';
 				authenticating = false;
 				return;
 			}
@@ -552,11 +548,15 @@
 			if (compositor?.session?.quit) {
 				void compositor.session.quit().catch(() => {});
 			}
-			setTimeout(() => app?.quit?.(), 120);
+			if (quitTimer !== null) clearTimeout(quitTimer);
+			quitTimer = setTimeout(() => {
+				quitTimer = null;
+				app?.quit?.();
+			}, 120);
 		} catch (err) {
 			awaitingChallenge = false;
 			promptType = 'secret';
-			promptText = 'Enter password to sign in';
+			promptText = 'Enter password…';
 			errorMessage = err instanceof Error ? err.message : 'Login error';
 			announce(activeWindowWidget, errorMessage, 'high');
 			authenticating = false;
@@ -565,19 +565,27 @@
 
 	function triggerPower(action: 'suspend' | 'reboot' | 'poweroff'): void {
 		if (isDemo) {
-			errorMessage = `Preview mode: ${action} is disabled`;
-			setTimeout(() => {
-				if (errorMessage.includes(action)) errorMessage = '';
+			powerNotice = `Preview mode: "${action}" is disabled`;
+			if (powerNoticeTimer !== null) clearTimeout(powerNoticeTimer);
+			powerNoticeTimer = setTimeout(() => {
+				powerNoticeTimer = null;
+				if (powerNotice.includes(action)) powerNotice = '';
 			}, 2200);
 			return;
 		}
 		if (confirmPower !== action) {
 			confirmPower = action;
 			announce(activeWindowWidget, `Activate ${action} again to confirm`, 'high');
-			setTimeout(() => {
+			if (confirmPowerTimer !== null) clearTimeout(confirmPowerTimer);
+			confirmPowerTimer = setTimeout(() => {
+				confirmPowerTimer = null;
 				if (confirmPower === action) confirmPower = null;
 			}, 4500);
 			return;
+		}
+		if (confirmPowerTimer !== null) {
+			clearTimeout(confirmPowerTimer);
+			confirmPowerTimer = null;
 		}
 		confirmPower = null;
 		void triggerLogindPowerAsync(action).catch((err) => {
@@ -586,22 +594,6 @@
 		});
 	}
 
-	const focusEntry = setup((widget: any) => {
-		entryWidget = widget;
-		refreshCapsLock(false);
-		const t = setTimeout(() => {
-			try {
-				widget.grab_focus?.();
-			} catch {
-				// ignore
-			}
-		}, 90);
-		return () => {
-			clearTimeout(t);
-			if (entryWidget === widget) entryWidget = null;
-		};
-	});
-
 	const attachUsernameEntry = setup((widget: any) => {
 		usernameEntryWidget = widget;
 		return () => {
@@ -609,52 +601,72 @@
 		};
 	});
 
-	function attachGreeterWindow(isActiveMon: boolean) {
-		return setup((win: any) => {
-			applyA11yToWindow(win);
-			greeterWindows.add(win);
-			if (isActiveMon) activeWindowWidget = win;
-			return () => {
-				greeterWindows.delete(win);
-				if (activeWindowWidget === win) activeWindowWidget = null;
-			};
-		});
+	function handleEscape(): void {
+		if (sessionPickerOpen) {
+			sessionPickerOpen = false;
+			return;
+		}
+		if (userPickerOpen) {
+			userPickerOpen = false;
+			return;
+		}
+		if (a11yOpen) {
+			a11yOpen = false;
+			return;
+		}
+		if (awaitingChallenge) {
+			void cancelPendingSession();
+			return;
+		}
+		if (confirmPower) {
+			confirmPower = null;
+			return;
+		}
+		if (isDemo) app?.quit?.();
 	}
 
 	onMount(() => {
-		updateClock();
-		let clockTimer: ReturnType<typeof setTimeout> | null = null;
-		const scheduleClock = () => {
-			const ms = Math.max(200, 60_000 - (Date.now() % 60_000) + 30);
-			clockTimer = setTimeout(() => {
-				updateClock();
-				scheduleClock();
-			}, ms);
-		};
-		scheduleClock();
+		let disposed = false;
 
 		// Async discovery & hardware status hydration
 		void Promise.all([
 			discoverUsersAsync().then((u) => {
-				if (u.length > 0) users = u;
+				if (disposed || u.length === 0) return;
+				users = u;
+				if (selectedUserIdx >= u.length) selectedUserIdx = 0;
 			}),
 			discoverSessionsAsync().then((s) => {
-				if (s.length > 0) sessions = s;
+				if (disposed || s.length === 0) return;
+				sessions = s;
+				const prefIdx = findPreferredSessionIdx(s, defaultSessionPref);
+				selectedSessionIdx = prefIdx >= 0 ? prefIdx : Math.min(selectedSessionIdx, s.length - 1);
 			}),
 			resolveGreeterWallpaperAsync().then((w) => {
-				backdropFile = w;
+				if (!disposed) backdropFile = w;
 			}),
 			probeGreeterBatteryAsync().then((b) => {
-				battery = b;
+				if (!disposed) battery = b;
 			}),
 			probeGreeterNetworkAsync().then((n) => {
-				network = n;
+				if (!disposed) network = n;
 			}),
-			hydrateKeyboardLayoutsAsync()
+			hydrateKeyboardLayoutsAsync(() => disposed)
 		]);
 
 		return () => {
-			if (clockTimer !== null) clearTimeout(clockTimer);
+			disposed = true;
+			if (confirmPowerTimer !== null) {
+				clearTimeout(confirmPowerTimer);
+				confirmPowerTimer = null;
+			}
+			if (powerNoticeTimer !== null) {
+				clearTimeout(powerNoticeTimer);
+				powerNoticeTimer = null;
+			}
+			if (quitTimer !== null) {
+				clearTimeout(quitTimer);
+				quitTimer = null;
+			}
 			if (awaitingChallenge && client) {
 				void client.request({ type: 'cancel_session' }).catch(() => {});
 			}
@@ -663,497 +675,388 @@
 	});
 </script>
 
-{#each displayEntries as disp (disp.key)}
-	{@const isActiveMon = disp.key === resolvedActiveKey}
-	<window
-		{@attach attachGreeterWindow(isActiveMon)}
-		class={['shell-lock-window', 'no-blur', { 'tablet-mode': isTablet }]}
-		namespace="shell-greeter"
-		layer="overlay"
-		anchor="top bottom left right"
-		exclusivity="ignore"
-		keymode={isActiveMon ? 'exclusive' : 'on-demand'}
-		monitor={disp.monitor}
-		decorated={false}
-		accessible-role="dialog"
-		aria-label="Login screen"
-		{@attach shortcut('Escape', () => {
-			if (a11yOpen) {
-				a11yOpen = false;
-				return;
-			}
-			if (awaitingChallenge) {
-				void cancelPendingSession();
-				return;
-			}
-			if (confirmPower) {
-				confirmPower = null;
-				return;
-			}
-			if (isDemo) app?.quit?.();
-		})}
-		onpointerenter={() => (activeMonitorKey = disp.key)}
-	>
-		<overlay hexpand vexpand>
-			<BlurredBackdrop
-				file={backdropFile}
-				width={disp.width}
-				height={disp.height}
-				blurRadius={12}
-				dim={0.3}
-				vignette={true}
-			/>
+<AuthScreen
+	monitors={screenMonitors}
+	activeMonitorKey={resolvedActiveKey}
+	onSelectMonitor={(mon) => (activeMonitorKey = mon.key)}
+	namespace="shell-greeter"
+	ariaLabel="Login screen"
+	inactivePrompt="Click here to sign in"
+	inactiveIcon="lock"
+	leadIcon="lock"
+	isPreview={isDemo}
+	previewLabel="Greeter Preview · Esc"
+	onClosePreview={() => app?.quit?.()}
+	{isTablet}
+	displayName={displayedUserName}
+	avatarPath={manualUserMode ? null : activeUser.avatarPath}
+	kbdShortCode={kbdLayout}
+	kbdFullName={kbdLayoutFull}
+	onSwitchKbd={() => void cycleKeyboardLayout()}
+	netIcon={network.available ? network.icon : ''}
+	netTooltip={network.label}
+	batIcon={battery.present ? batIcon : ''}
+	batPercent={battery.present ? battery.percent : null}
+	{a11yOpen}
+	onToggleA11y={() => {
+		sessionPickerOpen = false;
+		userPickerOpen = false;
+		a11yOpen = !a11yOpen;
+	}}
+	onCloseA11y={() => (a11yOpen = false)}
+	onA11yChange={handleA11yChange}
+	{inputMode}
+	{showOskBtn}
+	onToggleOsk={toggleOsk}
+	promptStyle={promptType}
+	promptLabel={promptText || (promptType === 'visible' ? 'Response' : 'Enter password…')}
+	awaitingSecondFactor={awaitingChallenge}
+	passwordValue={password}
+	{showPassword}
+	onPasswordInput={(val) => (password = val)}
+	onToggleShowPassword={() => (showPassword = !showPassword)}
+	onSubmit={() => void handleSubmit()}
+	submitLabel="Sign in"
+	{authenticating}
+	{errorMessage}
+	statusLine={activeStatusLine}
+	{showPowerActions}
+	showDisplayOff={false}
+	{confirmPower}
+	{powerNotice}
+	onPowerAction={triggerPower}
+	onEscape={handleEscape}
+	onWindowAttach={(win, _mon, isFocused) => {
+		greeterWindows.add(win);
+		if (isFocused) activeWindowWidget = win;
+		return () => {
+			greeterWindows.delete(win);
+			if (activeWindowWidget === win) activeWindowWidget = null;
+		};
+	}}
+	onEntryAttach={(wgt) => {
+		entryWidget = wgt;
+		return () => {
+			if (entryWidget === wgt) entryWidget = null;
+		};
+	}}
+	getTargetWindows={() => [...greeterWindows]}
+>
+	{#snippet topStart({ stage, texture })}
+		<box spacing={6} valign="center">
+			<!-- Optional Hostname Liquid Glass Pill -->
+			{#if showHostname && hostname}
+				<overlay
+					class="lock-glass-host lock-glass-pill"
+					hexpand={false}
+					vexpand={false}
+					valign="center"
+					{@attach liquidGlassBackdrop({
+						getStage: () => stage,
+						getTexture: () => texture,
+						radius: 999,
+						surface: 'pill'
+					})}
+				>
+					<box
+						type="overlay"
+						class="lock-pill compact"
+						spacing={5}
+						valign="center"
+						tooltip={`Host: ${hostname}`}
+					>
+						<MatIcon name="computer" size={14} class="shell-muted" />
+						<label class="lock-pill-sub">{hostname}</label>
+					</box>
+				</overlay>
+			{/if}
 
-			<box
-				type="overlay"
-				class="lock-scrim"
-				orientation="vertical"
-				hexpand
-				vexpand
-				halign="fill"
-				valign="fill"
-			>
-				<!-- Top Floating Greeter Status Bar -->
-				<centerbox class="lock-topbar" hexpand>
-					<box type="start" spacing={8} valign="center">
-						<box class="lock-pill" spacing={7} valign="center">
-							<MatIcon name="login" size={15} class="shell-primary-icon" />
-							<label class="lock-pill-text">{hostname}</label>
+			<!-- Session Picker Liquid Glass Pill -->
+			{#if sessions.length > 0}
+				<overlay
+					class="lock-glass-host lock-glass-pill"
+					hexpand={false}
+					vexpand={false}
+					valign="center"
+					{@attach liquidGlassBackdrop({
+						getStage: () => stage,
+						getTexture: () => texture,
+						radius: 999,
+						surface: 'pill'
+					})}
+				>
+					<button
+						type="overlay"
+						class="lock-pill lock-kbd-btn"
+						class:active={sessionPickerOpen}
+						sensitive={!authenticating}
+						focusable
+						aria-expanded={sessionPickerOpen}
+						aria-label={`Desktop session ${activeSession.name}. Activate to change`}
+						tooltip={`Session: ${activeSession.name} (${hostname})`}
+						onclick={() => {
+							a11yOpen = false;
+							userPickerOpen = false;
+							sessionPickerOpen = !sessionPickerOpen;
+						}}
+					>
+						<box spacing={5} valign="center">
+							<MatIcon name="desktop_windows" size={14} class="shell-primary-icon" />
+							<label class="lock-pill-text">{activeSession.name}</label>
+							{#if sessions.length > 1}
+								<MatIcon name={sessionPickerOpen ? 'keyboard_arrow_up' : 'keyboard_arrow_down'} size={14} />
+							{/if}
 						</box>
-						{#if isDemo && isActiveMon}
-							<button
-								class="lock-pill lock-preview-chip"
-								focusable
-								aria-label="Close greeter preview"
-								onclick={() => app?.quit?.()}
-							>
-								<box spacing={6} valign="center">
-									<label class="lock-preview-label">Greeter Preview · Esc to close</label>
-									<MatIcon name="close" size={14} />
-								</box>
-							</button>
-						{/if}
-					</box>
+					</button>
+				</overlay>
+			{/if}
 
-					<box type="end" spacing={8} valign="center">
-						<!-- Interactive Keyboard Layout Switcher -->
-						<button
-							class="lock-pill lock-kbd-btn"
-							focusable
-							aria-label={`Switch keyboard layout, current ${kbdLayoutFull}`}
-							tooltip={`Keyboard: ${kbdLayoutFull} (Click to switch)`}
-							onclick={() => void cycleKeyboardLayout()}
-						>
-							<box spacing={5} valign="center">
-								<MatIcon name="language" size={15} class="shell-primary-icon" />
-								<label class="lock-pill-text">{kbdLayout}</label>
-							</box>
-						</button>
+			<!-- Compact User Switcher Pill in top bar -->
+			<overlay
+				class="lock-glass-host lock-glass-circle"
+				hexpand={false}
+				vexpand={false}
+				valign="center"
+				{@attach liquidGlassBackdrop({
+					getStage: () => stage,
+					getTexture: () => texture,
+					radius: 999,
+					surface: 'pill'
+				})}
+			>
+				<button
+					type="overlay"
+					class="lock-circle-btn"
+					class:active={manualUserMode || userPickerOpen}
+					sensitive={!authenticating}
+					width-request={isTablet ? 44 : 32}
+					height-request={isTablet ? 44 : 32}
+					focusable
+					aria-expanded={users.length > 1 ? userPickerOpen : undefined}
+					aria-label={manualUserMode
+						? 'Switch back to saved user list'
+						: `Switch user, current ${displayedUserName}`}
+					tooltip={users.length > 1
+						? 'Switch user or enter another username'
+						: manualUserMode
+							? 'Back to saved user'
+							: 'Other user…'}
+					onclick={() => {
+						a11yOpen = false;
+						sessionPickerOpen = false;
+						if (users.length > 1) {
+							userPickerOpen = !userPickerOpen;
+						} else {
+							toggleManualUser();
+						}
+					}}
+				>
+					<MatIcon
+						name={manualUserMode ? 'group' : users.length > 1 ? 'switch_account' : 'person_add'}
+						size={16}
+					/>
+				</button>
+			</overlay>
+		</box>
+	{/snippet}
 
-						<!-- Login Accessibility Quick Panel Toggle (GNOME 49 parity) -->
-						{#if isActiveMon}
-							<button
-								class="lock-pill lock-kbd-btn"
-								class:active={a11yOpen}
-								focusable
-								aria-expanded={a11yOpen}
-								aria-label="Accessibility settings"
-								tooltip="Accessibility settings"
-								onclick={() => (a11yOpen = !a11yOpen)}
-							>
-								<box spacing={5} valign="center">
-									<MatIcon name="accessibility_new" size={15} class="shell-primary-icon" />
-									<label class="lock-pill-text">A11y</label>
-								</box>
-							</button>
-						{/if}
-
-						<!-- OSK Toggle -->
-						{#if isActiveMon && showOskBtn}
-							<button
-								class="lock-pill lock-kbd-btn"
-								class:active={Boolean(inputMode?.oskVisible)}
-								focusable
-								aria-pressed={Boolean(inputMode?.oskVisible)}
-								aria-label="Toggle on-screen keyboard"
-								tooltip="On-Screen Keyboard"
-								onclick={toggleOsk}
-							>
-								<MatIcon name="keyboard" size={16} class="shell-primary-icon" />
-							</button>
-						{/if}
-
-						<!-- Battery & Network Status Pill -->
-						{#if network.available || battery.present}
-							<box class="lock-pill" spacing={10} valign="center">
-								{#if network.available}
-									<box spacing={4} valign="center" aria-label={`Network: ${network.label}`}>
-										<MatIcon name={network.icon} size={15} />
-										<label class="lock-pill-sub">{network.label}</label>
-									</box>
-								{/if}
-								{#if battery.present}
-									<box spacing={4} valign="center" aria-label={`Battery ${battery.percent} percent`}>
-										<MatIcon name={batIcon} size={15} class="shell-primary-icon" />
-										<label class="lock-pill-text shell-num">{battery.percent}%</label>
-									</box>
-								{/if}
-							</box>
-						{/if}
-					</box>
-				</centerbox>
-
-				<!-- Center Hero: Clock + Sign-In Card on Active Monitor -->
+	{#snippet beforeCapsule({ stage, texture })}
+		{#if manualUserMode}
+			<overlay
+				class="lock-auth-glass lock-glass-host lock-glass-pill"
+				hexpand={false}
+				vexpand={false}
+				halign="center"
+				valign="center"
+				{@attach liquidGlassBackdrop({
+					getStage: () => stage,
+					getTexture: () => texture,
+					radius: 999,
+					surface: 'modal'
+				})}
+			>
 				<box
-					orientation="vertical"
-					vexpand
-					hexpand
+					type="overlay"
+					class="lock-auth-capsule"
+					width-request={396}
+					spacing={6}
 					halign="center"
 					valign="center"
-					spacing={20}
 				>
-					<box orientation="vertical" halign="center" spacing={4}>
-						<label class="lock-clock shell-num">{clockTime}</label>
-						<label class="lock-date">{fullDate}</label>
+					<box class="lock-input-lead" valign="center" can-target={false}>
+						<MatIcon name="person" size={16} class="lock-input-icon" />
 					</box>
+					<entry
+						{@attach attachUsernameEntry}
+						{@attach focusOnMount(50)}
+						hexpand
+						class="lock-entry"
+						sensitive={!authenticating && !awaitingChallenge}
+						placeholder-text="Username…"
+						aria-label="Username"
+						text={manualUsername}
+						onfocus={() => {
+							if (inputMode?.tabletMode) {
+								void inputMode.showOsk?.()?.catch(() => {});
+							}
+						}}
+						oninput={(val: string) => {
+							manualUsername = val ?? '';
+						}}
+						onactivate={() => {
+							try {
+								entryWidget?.grab_focus?.();
+							} catch {
+								// ignore
+							}
+						}}
+					/>
+				</box>
+			</overlay>
+		{/if}
+	{/snippet}
 
-					{#if isActiveMon}
-						{#if a11yOpen}
-							<box class="lock-auth-card greeter-a11y-card" width-request={372}>
-								<A11yQuickPanel
-									{inputMode}
-									compact={true}
-									showHeader={true}
-									showBack={true}
-									targetWindows={[...greeterWindows]}
-									onback={() => (a11yOpen = false)}
-									onchange={handleA11yChange}
-								/>
-							</box>
-						{:else}
-							<box class="lock-auth-card" orientation="vertical" spacing={14} width-request={384}>
-								<centerbox>
-									<box type="start" spacing={12} valign="center">
-										{#if !manualUserMode && activeUser.avatarPath}
-											<box class="lock-avatar-img" valign="center">
-												<CoverImage
-													file={activeUser.avatarPath}
-													width={46}
-													height={46}
-													radius={23}
-													label={`${activeUser.displayName} avatar`}
-												/>
-											</box>
-										{:else}
-											<box
-												class="lock-avatar"
-												width-request={46}
-												height-request={46}
-												hexpand={false}
-												vexpand={false}
-												halign="start"
-												valign="center"
-											>
-												<label class="lock-avatar-text" hexpand vexpand xalign={0.5} yalign={0.5}>
-													{initials}
-												</label>
-											</box>
-										{/if}
-										<box orientation="vertical" spacing={2} valign="center">
-											<label xalign={0} class="lock-user-name">{displayedUserName}</label>
-											<label xalign={0} class="lock-user-sub" wrap max-width-chars={24}>
-												{authenticating ? 'Signing in…' : promptText}
-											</label>
-										</box>
-									</box>
-
-									<box type="end" spacing={5} valign="center">
-										<box>
-											<ContextMenu
-												items={userMenuItems}
-												minWidth={210}
-												label="Select user"
-												onbind={(api) => (userMenu = api)}
-											/>
-											<button
-												class="shell-icon-btn sm"
-												class:on={manualUserMode}
-												focusable
-												aria-label={manualUserMode
-													? 'Switch back to saved user list'
-													: `Switch user, current ${displayedUserName}`}
-												tooltip={users.length > 1
-													? 'Switch user or enter another username'
-													: manualUserMode
-														? 'Back to saved user'
-														: 'Other user…'}
-												onclick={() => {
-													if (users.length > 1) userMenu?.open();
-													else toggleManualUser();
-												}}
-											>
-												<MatIcon
-													name={manualUserMode ? 'person' : users.length > 1 ? 'switch_account' : 'person_add'}
-													size={15}
-												/>
-											</button>
-										</box>
-
-										<box>
-											<ContextMenu
-												items={sessionMenuItems}
-												minWidth={210}
-												label="Select desktop session"
-												onbind={(api) => (sessionMenu = api)}
-											/>
-											<button
-												class="shell-chip sm"
-												focusable
-												aria-label={`Desktop session ${activeSession.name}. Activate to change`}
-												tooltip={`Session: ${activeSession.name} (Click to choose)`}
-												onclick={() => sessionMenu?.open()}
-											>
-												<box spacing={4} valign="center">
-													<label>{activeSession.name}</label>
-													{#if sessions.length > 1}
-														<MatIcon name="keyboard_arrow_down" size={14} />
-													{/if}
-												</box>
-											</button>
-										</box>
-									</box>
-								</centerbox>
-
-								<!-- Manual Username Input (LDAP / SSSD / hidden accounts) -->
-								{#if manualUserMode}
-									<box class="lock-input-row" spacing={6} valign="center">
-										<MatIcon name="person" size={16} class="shell-muted" />
-										<entry
-											{@attach attachUsernameEntry}
-											{@attach focusOnMount(50)}
-											hexpand
-											class="lock-entry"
-											sensitive={!authenticating && !awaitingChallenge}
-											placeholder-text="Username…"
-											aria-label="Username"
-											text={manualUsername}
-											onfocus={() => {
-												if (inputMode?.tabletMode) {
-													void inputMode.showOsk?.()?.catch(() => {});
-												}
-											}}
-											oninput={(val: string) => {
-												manualUsername = val ?? '';
-											}}
-											onactivate={() => {
-												try {
-													entryWidget?.grab_focus?.();
-												} catch {
-													// ignore
-												}
-											}}
-										/>
-									</box>
-								{/if}
-
-								{#if infoMessage && infoMessage !== promptText}
-									<box class="lock-pill" spacing={6} valign="center" accessible-role="status">
-										<MatIcon name="info" size={14} class="shell-primary-icon" />
-										<label xalign={0} wrap max-width-chars={36} class="lock-pill-sub">
-											{infoMessage}
-										</label>
-									</box>
-								{/if}
-
-								<!-- Password Input + Material 3 Shapes + CapsLock + OSK + Visibility + Sign In -->
-								<box class="lock-input-row" spacing={5} valign="center">
-									<overlay hexpand>
-										<entry
-											{@attach focusEntry}
-											hexpand
-											class="lock-entry"
-											class:masked-shapes={promptType === 'secret' &&
-												!showPassword &&
-												password.length > 0}
-											visibility={promptType === 'visible' || showPassword}
-											placeholder-text={promptType === 'visible' ? 'Response' : 'Password'}
-											aria-label={promptType === 'visible' ? 'Authentication response' : 'Password'}
-											onfocus={() => {
-												if (inputMode?.tabletMode) {
-													void inputMode.showOsk?.()?.catch(() => {});
-												}
-											}}
-											onkeydown={() => refreshCapsLock(true)}
-											onkeyup={() => refreshCapsLock(true)}
-											oninput={(val: string) => {
-												refreshCapsLock(false);
-												password = val ?? '';
-											}}
-											onactivate={() => void handleSubmit()}
-										/>
-										<box type="overlay" hexpand vexpand can-target={false}>
-											<PasswordShapes
-												count={password.length}
-												visible={promptType === 'secret' && !showPassword}
-											/>
-										</box>
-									</overlay>
-
-									{#if capsLockOn}
-										<label class="lock-caps-badge" valign="center" xalign={0.5} yalign={0.5}>CAPS</label>
-									{/if}
-
-									{#if showOskBtn}
-										<button
-											class="lock-input-btn"
-											class:active={Boolean(inputMode?.oskVisible)}
-											focusable
-											aria-pressed={Boolean(inputMode?.oskVisible)}
-											aria-label="Toggle on-screen keyboard"
-											tooltip="On-Screen Keyboard"
-											onclick={toggleOsk}
-										>
-											<MatIcon name="keyboard" size={17} />
-										</button>
-									{/if}
-
-									{#if promptType === 'secret'}
-										<button
-											class="lock-input-btn"
-											focusable
-											aria-pressed={showPassword}
-											aria-label={showPassword ? 'Hide password' : 'Show password'}
-											tooltip={showPassword ? 'Hide Password' : 'Show Password'}
-											onclick={() => (showPassword = !showPassword)}
-										>
-											<MatIcon name={showPassword ? 'visibility_off' : 'visibility'} size={17} />
-										</button>
-									{/if}
-
-									<button
-										class="lock-submit-btn"
-										focusable
-										aria-label="Sign in"
-										tooltip="Sign In"
-										sensitive={!authenticating}
-										onclick={() => void handleSubmit()}
-									>
-										<MatIcon name={authenticating ? 'hourglass_top' : 'arrow_forward'} size={18} />
-									</button>
-								</box>
-
-								<!-- Footer Row: Manual Username Toggle ("Other user…") & Multi-Step Cancel -->
-								<centerbox>
-									<box type="start" valign="center">
-										<button
-											class="shell-chip sm"
-											focusable
-											aria-pressed={manualUserMode}
-											aria-label={manualUserMode ? 'Choose from listed users' : 'Sign in as another user'}
-											onclick={() => toggleManualUser()}
-										>
-											<box spacing={5} valign="center">
-												<MatIcon name={manualUserMode ? 'group' : 'person_add'} size={13} />
-												<label>{manualUserMode ? 'Listed users' : 'Other user…'}</label>
-											</box>
-										</button>
-									</box>
-									<box type="end" valign="center">
-										{#if awaitingChallenge}
-											<button
-												class="shell-chip sm"
-												focusable
-												aria-label="Cancel multi-step sign in"
-												onclick={() => void cancelPendingSession()}
-											>
-												Cancel
-											</button>
-										{/if}
-									</box>
-								</centerbox>
-
-								{#if errorMessage}
-									<box
-										class="lock-error-pill"
-										spacing={6}
-										halign="center"
-										valign="center"
-										accessible-role="alert"
-									>
-										<MatIcon name="error" size={14} />
-										<label class="lock-error-text">{errorMessage}</label>
-									</box>
-								{/if}
-							</box>
-						{/if}
-					{:else}
+	{#snippet afterAuth({ stage, texture })}
+		{#if sessionPickerOpen && sessions.length > 0}
+			<overlay
+				class="lock-a11y-card lock-glass-host lock-glass-modal"
+				hexpand={false}
+				vexpand={false}
+				halign="center"
+				valign="center"
+				{@attach liquidGlassBackdrop({
+					getStage: () => stage,
+					getTexture: () => texture,
+					radius: 26,
+					surface: 'modal'
+				})}
+			>
+				<box
+					type="overlay"
+					class="lock-a11y-inner"
+					orientation="vertical"
+					spacing={4}
+					width-request={340}
+					accessible-role="menu"
+					aria-label="Select desktop session"
+				>
+					{#each sessions as s, idx (s.id)}
 						<button
-							class="lock-pill lock-kbd-btn"
+							class="shell-list-btn shell-ctx-item"
 							focusable
-							aria-label="Sign in on this display"
-							onclick={() => (activeMonitorKey = disp.key)}
+							accessible-role="menu-item-radio"
+							aria-checked={idx === selectedSessionIdx}
+							aria-label={`${s.name}${s.isWayland ? '' : ' (X11)'}`}
+							onclick={() => selectSession(idx)}
 						>
-							<box spacing={6} valign="center">
-								<MatIcon name="login" size={14} class="shell-primary-icon" />
-								<label class="lock-pill-sub">Click here to sign in on this display</label>
+							<box hexpand spacing={10} valign="center">
+								<MatIcon
+									name={s.isWayland ? 'desktop_windows' : 'window'}
+									size={16}
+									class={idx === selectedSessionIdx ? 'shell-primary-icon' : 'shell-muted'}
+								/>
+								<label hexpand xalign={0} class="lock-pill-text">
+									{s.name}{s.isWayland ? '' : ' (X11)'}
+								</label>
+								{#if idx === selectedSessionIdx}
+									<MatIcon name="check" size={16} class="shell-primary-icon" />
+								{/if}
 							</box>
 						</button>
-					{/if}
+					{/each}
 				</box>
-
-				<!-- Bottom Floating Async logind Power Dock -->
-				{#if isActiveMon}
-					<box class="lock-bottombar" orientation="vertical" spacing={8} halign="center">
-						{#if confirmPower}
-							<box class="lock-confirm-pill" spacing={8} halign="center" valign="center">
-								<MatIcon name="warning" size={14} />
-								<label>Click {confirmPower} again to confirm</label>
+			</overlay>
+		{:else if userPickerOpen && users.length > 0}
+			<overlay
+				class="lock-a11y-card lock-glass-host lock-glass-modal"
+				hexpand={false}
+				vexpand={false}
+				halign="center"
+				valign="center"
+				{@attach liquidGlassBackdrop({
+					getStage: () => stage,
+					getTexture: () => texture,
+					radius: 26,
+					surface: 'modal'
+				})}
+			>
+				<box
+					type="overlay"
+					class="lock-a11y-inner"
+					orientation="vertical"
+					spacing={4}
+					width-request={340}
+					accessible-role="menu"
+					aria-label="Select user"
+				>
+					{#each users as u, idx (u.username)}
+						<button
+							class="shell-list-btn shell-ctx-item"
+							focusable
+							accessible-role="menu-item-radio"
+							aria-checked={!manualUserMode && idx === selectedUserIdx}
+							aria-label={u.displayName}
+							onclick={() => selectUser(idx)}
+						>
+							<box hexpand spacing={10} valign="center">
+								<MatIcon
+									name="person"
+									size={16}
+									class={!manualUserMode && idx === selectedUserIdx ? 'shell-primary-icon' : 'shell-muted'}
+								/>
+								<label hexpand xalign={0} class="lock-pill-text">{u.displayName}</label>
+								<label class="lock-pill-sub">@{u.username}</label>
+								{#if !manualUserMode && idx === selectedUserIdx}
+									<MatIcon name="check" size={16} class="shell-primary-icon" />
+								{/if}
 							</box>
-						{/if}
-						<box class="lock-power-dock" spacing={6} halign="center" valign="center">
-							<button
-								class="lock-power-btn"
-								class:armed={confirmPower === 'suspend'}
-								focusable
-								aria-label="Suspend"
-								tooltip="Suspend"
-								onclick={() => triggerPower('suspend')}
-							>
-								<box spacing={6} valign="center">
-									<MatIcon name="bedtime" size={16} />
-									<label>Suspend</label>
-								</box>
-							</button>
-							<button
-								class="lock-power-btn"
-								class:armed={confirmPower === 'reboot'}
-								focusable
-								aria-label="Reboot"
-								tooltip="Reboot"
-								onclick={() => triggerPower('reboot')}
-							>
-								<box spacing={6} valign="center">
-									<MatIcon name="restart_alt" size={16} />
-									<label>Reboot</label>
-								</box>
-							</button>
-							<button
-								class="lock-power-btn danger"
-								class:armed={confirmPower === 'poweroff'}
-								focusable
-								aria-label="Shut Down"
-								tooltip="Shut Down"
-								onclick={() => triggerPower('poweroff')}
-							>
-								<box spacing={6} valign="center">
-									<MatIcon name="power_settings_new" size={16} />
-									<label>Shut Down</label>
-								</box>
-							</button>
+						</button>
+					{/each}
+					<button
+						class="shell-list-btn shell-ctx-item"
+						focusable
+						accessible-role="menu-item"
+						aria-label="Other user"
+						onclick={() => {
+							userPickerOpen = false;
+							toggleManualUser(true);
+						}}
+					>
+						<box hexpand spacing={10} valign="center">
+							<MatIcon
+								name="person_add"
+								size={16}
+								class={manualUserMode ? 'shell-primary-icon' : 'shell-muted'}
+							/>
+							<label hexpand xalign={0} class="lock-pill-text">Other user…</label>
 						</box>
-					</box>
-				{/if}
-			</box>
-		</overlay>
-	</window>
-{/each}
+					</button>
+				</box>
+			</overlay>
+		{:else if awaitingChallenge}
+			<overlay
+				class="lock-glass-host lock-glass-pill"
+				hexpand={false}
+				vexpand={false}
+				halign="center"
+				valign="center"
+				{@attach liquidGlassBackdrop({
+					getStage: () => stage,
+					getTexture: () => texture,
+					radius: 999,
+					surface: 'pill'
+				})}
+			>
+				<button
+					type="overlay"
+					class="lock-pill lock-kbd-btn"
+					focusable
+					aria-label="Cancel multi-step sign in"
+					onclick={() => void cancelPendingSession()}
+				>
+					<label class="lock-pill-text">Cancel</label>
+				</button>
+			</overlay>
+		{/if}
+	{/snippet}
+</AuthScreen>

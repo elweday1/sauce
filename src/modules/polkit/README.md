@@ -1,8 +1,8 @@
 # polkit
 
-Native `org.freedesktop.PolicyKit1` privilege authentication agent with action-detail inspection, multi-admin user picker, and 30-second timeout.
+Native `org.freedesktop.PolicyKit1` privilege authentication agent with action-detail inspection, multi-admin user picker, multi-step PAM support, and 30-second timeout.
 
-**Kind:** Surface / Overlay · **Surfaces:** `overlay`
+**Kind:** Headless Service · **Emits:** `prompt` (rendered by `notifications`)
 
 ## Usage
 
@@ -11,9 +11,9 @@ sauce --only polkit            # run standalone
 sauce module reload polkit     # reload live
 ```
 
-## Surfaces
+## Events
 
-- `overlay` → `PolkitOverlay.svelte`
+- Registers `prompt` (`retain: true`, `singleton: true`, `sensitive: true`) and updates the active prompt handle in place with identity switching and expandable action details.
 
 ## Dependencies
 
@@ -30,9 +30,8 @@ sauce call polkit status
 
 ## Files
 
-- `PolkitOverlay.svelte`
+- `README.md`
 - `deps.types.ts`
 - `index.ts`
 - `manifest.json`
 - `polkit-agent.svelte.ts`
-- `style.css`

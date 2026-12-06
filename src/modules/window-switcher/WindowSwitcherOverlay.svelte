@@ -8,28 +8,27 @@
 	 * - Full 2D keyboard navigation (`Tab`/`Shift+Tab`, `Arrows`, `Home`/`End`, `Enter`, `X`/`Del`, `Esc`)
 	 *   and rock-solid `Alt`/`Super` modifier-release commit (including fast taps).
 	 */
-	import { untrack } from 'svelte';
+	import { onDestroy, untrack } from 'svelte';
 	import type { CompositorContract, WindowInfo } from './deps.types.ts';
 	import type { InputModeContract } from './deps.types.ts';
+	import { icons } from '#sys/desktop';
 	import {
 		announce,
-		blurTarget,
+		collectFocusableChildren,
 		focusTrap,
-		getGI,
-		MonitorQuery,
-		setup,
-		shortcut,
-		SignalScope
-	} from '#gtk';
+		rovingTabIndex,
+		shortcut
+	} from '#ui/a11y';
+	import { MonitorQuery, ref, setup, SignalScope, watchModifiers, type ModifierKeyState } from '#ui/surface';
+	import { blurTarget } from '#ui/theme';
 	import type { ModuleContext } from '#host';
 	import {
-		ContextMenu,
 		contextMenuTrigger,
 		createModalTransition,
+		getSharedWmBusClient,
 		LiveThumbFrame,
 		MatIcon,
 		truncate,
-		type ContextMenuApi,
 		type ContextMenuItem
 	} from '#ui';
 	import {
@@ -58,9 +57,8 @@
 	} = $props();
 
 	const resolvedCtx = $derived(ctx ?? getWindowSwitcherContext());
-	const compositor = $derived(
-		compositorProp ?? resolvedCtx?.useOptional<CompositorContract>('compositor') ?? null
-	);
+	const wmBus = $derived(getSharedWmBusClient(resolvedCtx) ?? null);
+	const compositor = $derived((compositorProp ?? wmBus) as unknown as CompositorContract | null);
 	const inputMode = $derived(
 		inputModeProp ?? resolvedCtx?.useOptional<InputModeContract>('input-mode') ?? null
 	);
@@ -111,7 +109,9 @@
 	let dialogWidget: any = null;
 	let listScroller: any = null;
 	let gridBoxWidget: any = null;
-	let menuOpen = $state(false);
+	let menuWindow = $state<WindowInfo | null>(null);
+	const menuOpen = $derived(menuWindow !== null);
+	const menuItems = $derived(menuWindow ? menuForWindow(menuWindow) : []);
 
 	let lastCapturedOpenSeq = 0;
 	let lastSyncedOpen: boolean | null = null;
@@ -122,12 +122,24 @@
 
 	const iconNameCache = new Map<string, string | null>();
 	const attachDialogBlur = blurTarget('modal');
-	const rowMenus = new Map<string, ContextMenuApi>();
 	const cardButtons = new Map<number, any>();
 	const cardWrappers = new Map<number, any>();
 	const cardAttachments = new Map<number, ReturnType<typeof setup>>();
 	const btnAttachments = new Map<number, ReturnType<typeof setup>>();
-	const menuAttachments = new Map<string, ReturnType<typeof setup>>();
+	const menuAttachments = new Map<number, ReturnType<typeof setup>>();
+
+	function clearCardCaches() {
+		cardAttachments.clear();
+		btnAttachments.clear();
+		menuAttachments.clear();
+	}
+
+	onDestroy(() => {
+		clearCardCaches();
+		cardWrappers.clear();
+		cardButtons.clear();
+		iconNameCache.clear();
+	});
 
 	// Passively maintain MRU focus history for true Alt+Tab A <-> B toggling
 	$effect(() => {
@@ -213,21 +225,14 @@
 	function resolveAppIcon(appId: string): string | null {
 		if (!appId) return null;
 		if (iconNameCache.has(appId)) return iconNameCache.get(appId) ?? null;
-		const Gtk = getGI('Gtk', '4.0');
-		const Gdk = getGI('Gdk', '4.0');
-		if (!Gtk || !Gdk) return null;
 		let resolved: string | null = null;
 		try {
-			const display = Gdk.Display.get_default();
-			const theme = display ? Gtk.IconTheme.get_for_display(display) : null;
-			if (theme) {
-				const lower = appId.toLowerCase();
-				const last = lower.split('.').pop() ?? lower;
-				for (const cand of [appId, lower, last]) {
-					if (cand && theme.has_icon(cand)) {
-						resolved = cand;
-						break;
-					}
+			const lower = appId.toLowerCase();
+			const last = lower.split('.').pop() ?? lower;
+			for (const cand of [appId, lower, last]) {
+				if (cand && icons.exists(cand)) {
+					resolved = cand;
+					break;
 				}
 			}
 		} catch {
@@ -314,39 +319,17 @@
 		}
 	}
 
-	function getCommitModMask(Gdk: any): number {
-		const mt = Gdk?.ModifierType;
-		return (
-			(mt?.ALT_MASK ?? 8) |
-			(mt?.SUPER_MASK ?? 1 << 26) |
-			(mt?.META_MASK ?? 1 << 28)
-		);
+	function openContextMenu(win: WindowInfo | undefined) {
+		if (!win || !isOpen) return;
+		menuWindow = win;
 	}
 
-	function isCommitModifierKeyval(Gdk: any, keyval: number): boolean {
-		return (
-			keyval === Gdk.KEY_Alt_L ||
-			keyval === Gdk.KEY_Alt_R ||
-			keyval === Gdk.KEY_Super_L ||
-			keyval === Gdk.KEY_Super_R ||
-			keyval === Gdk.KEY_Meta_L ||
-			keyval === Gdk.KEY_Meta_R
-		);
-	}
-
-	function isFocusInsidePopover(widget: any): boolean {
-		const Gtk = getGI('Gtk', '4.0');
-		if (!Gtk?.Popover || !widget) return false;
-		try {
-			let cur = widget.get_root?.()?.get_focus?.() ?? null;
-			while (cur) {
-				if (cur instanceof Gtk.Popover) return true;
-				cur = cur.get_parent?.();
-			}
-		} catch {
-			// ignore
+	function closeContextMenu(restoreFocus = false) {
+		if (!menuWindow) return;
+		menuWindow = null;
+		if (restoreFocus && isOpen) {
+			queueMicrotask(() => syncSelectedFocus(selectedIndex));
 		}
-		return false;
 	}
 
 	function dismissImmediately() {
@@ -361,11 +344,12 @@
 		entered = false;
 		closing = false;
 		windowVisible = false;
-		menuOpen = false;
+		menuWindow = null;
 		sawCommitModDown = false;
 		frozenWindowIds = [];
 		closingSnapshot = [];
 		lockedMonitorTarget = null;
+		clearCardCaches();
 		closeWindowSwitcher();
 	}
 
@@ -406,9 +390,14 @@
 
 	async function closeWin(win: WindowInfo | undefined) {
 		if (!win || !compositor) return;
+		if (menuWindow && menuWindow.id === win.id) {
+			closeContextMenu();
+		}
 		try {
 			await compositor.closeWindow(win.id);
-			announce(dialogWidget, `Closed ${win.title || win.appId}`, 'medium');
+			if (dialogWidget) {
+				announce(dialogWidget, `Closed ${win.title || win.appId}`, 'medium');
+			}
 		} catch {
 			// ignore
 		}
@@ -429,80 +418,82 @@
 		hoverDrivenSelection = false;
 	}
 
-	function handleCapturedKeyPress(win: any, keyval: number, state: number): boolean {
-		const Gdk = getGI('Gdk', '4.0');
-		if (!Gdk || !isOpen) return false;
-		if (menuOpen || isFocusInsidePopover(win)) return false;
+	function handleCapturedKeyPress(e: {
+		key: string;
+		shiftKey?: boolean;
+		altKey?: boolean;
+		metaKey?: boolean;
+	}): boolean {
+		if (!isOpen) return false;
+		if (menuOpen) {
+			if (e.key === 'Escape') {
+				closeContextMenu(true);
+				return true;
+			}
+			return false;
+		}
 
-		const commitMask = getCommitModMask(Gdk);
-		if ((state & commitMask) !== 0) {
+		if (e.altKey || e.metaKey) {
 			sawCommitModDown = true;
 		}
 
-		if (keyval === Gdk.KEY_Escape) {
+		if (e.key === 'Escape') {
 			closeWindowSwitcher();
 			return true;
 		}
-		const shiftHeld = Boolean(state & (Gdk.ModifierType?.SHIFT_MASK ?? 1));
-		if (keyval === Gdk.KEY_ISO_Left_Tab || (keyval === Gdk.KEY_Tab && shiftHeld)) {
+		if (e.key === 'Tab' && e.shiftKey) {
 			moveSelection(-1);
 			return true;
 		}
-		if (keyval === Gdk.KEY_Tab || keyval === Gdk.KEY_Right) {
+		if (e.key === 'Tab' || e.key === 'ArrowRight') {
 			moveSelection(1);
 			return true;
 		}
-		if (keyval === Gdk.KEY_Left) {
+		if (e.key === 'ArrowLeft') {
 			moveSelection(-1);
 			return true;
 		}
-		if (keyval === Gdk.KEY_Down) {
+		if (e.key === 'ArrowDown') {
 			moveSelection(colCount);
 			return true;
 		}
-		if (keyval === Gdk.KEY_Up) {
+		if (e.key === 'ArrowUp') {
 			moveSelection(-colCount);
 			return true;
 		}
-		if (keyval === Gdk.KEY_Home && windows.length > 0) {
+		if (e.key === 'Home' && windows.length > 0) {
 			setWindowSwitcherIndex(0);
 			announceSelected(0);
 			queueMicrotask(() => syncSelectedFocus(0));
 			return true;
 		}
-		if (keyval === Gdk.KEY_End && windows.length > 0) {
+		if (e.key === 'End' && windows.length > 0) {
 			const last = windows.length - 1;
 			setWindowSwitcherIndex(last);
 			announceSelected(last);
 			queueMicrotask(() => syncSelectedFocus(last));
 			return true;
 		}
-		if (keyval === Gdk.KEY_Return || keyval === Gdk.KEY_KP_Enter) {
+		if (e.key === 'Enter') {
 			commitCurrentSelection();
 			return true;
 		}
-		if (keyval === Gdk.KEY_x || keyval === Gdk.KEY_X || keyval === Gdk.KEY_Delete) {
+		if (e.key === 'x' || e.key === 'X' || e.key === 'Delete') {
 			void closeWin(windows[selectedIndex]);
 			return true;
 		}
 		return false;
 	}
 
-	function handleCapturedKeyRelease(win: any, keyval: number): void {
-		const Gdk = getGI('Gdk', '4.0');
-		if (!Gdk || !isOpen) return;
-		if (menuOpen || isFocusInsidePopover(win)) return;
-		if (!isCommitModifierKeyval(Gdk, keyval)) return;
+	function handleCapturedKeyRelease(e: { key: string }): void {
+		if (!isOpen || menuOpen) return;
+		if (e.key !== 'Alt' && e.key !== 'Meta') return;
 		commitCurrentSelection();
 	}
 
-	function handleCapturedModifiers(win: any, state: number): boolean {
-		const Gdk = getGI('Gdk', '4.0');
-		if (!Gdk || !isOpen) return false;
-		if (menuOpen || isFocusInsidePopover(win)) return false;
-
-		const commitMask = getCommitModMask(Gdk);
-		const held = (state & commitMask) !== 0;
+	function handleCapturedModifiers(mods: ModifierKeyState): boolean {
+		if (!isOpen || menuOpen) return false;
+		const held = mods.alt || mods.super || mods.meta;
 		if (held) {
 			sawCommitModDown = true;
 		} else if (sawCommitModDown) {
@@ -576,6 +567,8 @@
 				frozenWindowIds = [];
 				closingSnapshot = [];
 				lockedMonitorTarget = null;
+				menuWindow = null;
+				clearCardCaches();
 			}
 		}
 	);
@@ -624,7 +617,7 @@
 				}
 			} else {
 				clearCaptureDelayTimer();
-				menuOpen = false;
+				menuWindow = null;
 				sawCommitModDown = false;
 			}
 			if (lastSyncedOpen !== open) {
@@ -646,26 +639,11 @@
 
 	const attachWindow = setup((win: any) => {
 		const disposeTrans = modalTransition.attachWindow(win);
-		const Gtk = getGI('Gtk', '4.0');
 		const scope = new SignalScope();
 
-		// Capture-phase key + modifier controller ensures Alt/Super release commits even when
+		// Capture-phase modifier controller ensures Alt/Super release commits even when
 		// XKB layout toggles (e.g. grp:alt_shift_toggle) translate Alt keysyms.
-		if (Gtk?.EventControllerKey && win?.add_controller) {
-			const keyCtrl = new Gtk.EventControllerKey();
-			keyCtrl.set_propagation_phase?.(Gtk.PropagationPhase.CAPTURE);
-			scope.connect(keyCtrl, 'key-pressed', (_c: any, keyval: number, _kc: number, state: number) =>
-				handleCapturedKeyPress(win, keyval, state)
-			);
-			scope.connect(keyCtrl, 'key-released', (_c: any, keyval: number) => {
-				handleCapturedKeyRelease(win, keyval);
-			});
-			scope.connect(keyCtrl, 'modifiers', (_c: any, state: number) =>
-				handleCapturedModifiers(win, state)
-			);
-			win.add_controller(keyCtrl);
-			scope.add(() => win.remove_controller?.(keyCtrl));
-		}
+		scope.add(watchModifiers(win, handleCapturedModifiers));
 
 		return () => {
 			scope.dispose();
@@ -682,26 +660,8 @@
 		};
 	});
 
-	const attachListScroller = setup((w: any) => {
+	const attachListScroller = ref((w: any) => {
 		listScroller = w;
-		const Gtk = getGI('Gtk', '4.0');
-		const scope = new SignalScope();
-		if (Gtk?.EventControllerScroll && w?.add_controller) {
-			const scrollCtrl = new Gtk.EventControllerScroll({
-				flags: Gtk.EventControllerScrollFlags?.VERTICAL ?? 1
-			});
-			scrollCtrl.set_propagation_phase?.(Gtk.PropagationPhase.CAPTURE);
-			scope.connect(scrollCtrl, 'scroll', () => {
-				lastScrollMs = Date.now();
-				return false;
-			});
-			w.add_controller(scrollCtrl);
-			scope.add(() => w.remove_controller?.(scrollCtrl));
-		}
-		return () => {
-			scope.dispose();
-			if (listScroller === w) listScroller = null;
-		};
 	});
 
 	const attachGridBox = setup((w: any) => {
@@ -739,27 +699,45 @@
 		return fn;
 	}
 
-	function attachCardMenu(rowKey: string) {
-		let fn = menuAttachments.get(rowKey);
+	function attachCardMenu(idx: number) {
+		let fn = menuAttachments.get(idx);
 		if (!fn) {
-			fn = contextMenuTrigger(() => {
-				menuOpen = true;
-				return rowMenus.get(rowKey) ?? null;
-			});
-			menuAttachments.set(rowKey, fn);
+			fn = contextMenuTrigger(() => ({
+				open: () => openContextMenu(windows[idx]),
+				close: () => closeContextMenu(true),
+				isOpen: () => menuWindow !== null && windows[idx]?.id === menuWindow.id
+			}));
+			menuAttachments.set(idx, fn);
 		}
 		return fn;
 	}
 
-	const attachEscape = shortcut('Escape', () => {
+	const attachMenuRoving = rovingTabIndex({ orientation: 'vertical', wrap: true });
+	const attachContextMenu = setup((widget: any) => {
+		queueMicrotask(() => {
+			if (!menuWindow) return;
+			const focusables = collectFocusableChildren(widget);
+			focusables[0]?.grab_focus?.();
+		});
+	});
+
+	function handleEscape(): boolean {
+		if (menuWindow) {
+			closeContextMenu(true);
+			return true;
+		}
 		if (!isOpen) return false;
 		closeWindowSwitcher();
 		return true;
-	});
+	}
+
+	const attachEscape = shortcut('Escape', () => handleEscape());
 	const attachFocusTrap = focusTrap({
 		autoFocus: false,
 		active: () => isOpen,
-		onEscape: () => closeWindowSwitcher()
+		onEscape: () => {
+			handleEscape();
+		}
 	});
 </script>
 
@@ -782,25 +760,15 @@
 					{@const selected = idx === selectedIndex}
 					{@const iconName = resolveAppIcon(win.appId)}
 					{@const wsLabel = workspaceBadge(win)}
-					{@const rowKey = String(win.id)}
 					{@const thumbTex = windowThumbsService.getThumbTexture(win)}
 					<overlay
 						{@attach attachCardWrapper(idx)}
-						{@attach attachCardMenu(rowKey)}
+						{@attach attachCardMenu(idx)}
 						class="ws-card"
 						class:selected
 						class:focused={win.focused}
 						width-request={cardWidth}
 					>
-						<ContextMenu
-							items={() => menuForWindow(win)}
-							label={`Window actions for ${win.title || win.appId}`}
-							onbind={(api) => rowMenus.set(rowKey, api)}
-							onclose={() => {
-								menuOpen = false;
-							}}
-						/>
-
 						<button
 							{@attach attachCardButton(idx)}
 							class="ws-card-btn"
@@ -911,7 +879,7 @@
 							margin-end={11}
 							focusable
 							aria-label={`Close ${win.title || win.appId}`}
-							tooltip="Close window"
+							tooltip="Close window (X)"
 							onclick={() => void closeWin(win)}
 						>
 							<MatIcon name="close" size={12} center />
@@ -935,6 +903,8 @@
 		keymode={isOpen ? 'exclusive' : 'none'}
 		monitor={effectiveMonitorTarget.monitor}
 		decorated={false}
+		onkeydowncapture={handleCapturedKeyPress}
+		onkeyupcapture={handleCapturedKeyRelease}
 	>
 		<overlay hexpand vexpand>
 			<button
@@ -975,6 +945,10 @@
 							overlay-scrolling={true}
 							propagate-natural-width={false}
 							propagate-natural-height={false}
+							onscrollcapture={() => {
+								lastScrollMs = Date.now();
+								return false;
+							}}
 						>
 							{@render renderCardGrid()}
 						</scrolledwindow>
@@ -983,6 +957,66 @@
 					{/if}
 				</box>
 			</box>
+
+			{#if menuWindow}
+				<button
+					type="overlay"
+					class="ws-ctx-backdrop"
+					hexpand
+					vexpand
+					halign="fill"
+					valign="fill"
+					focusable={false}
+					aria-label="Close window actions menu"
+					onclick={() => closeContextMenu(true)}
+				/>
+				<box
+					type="overlay"
+					{@attach attachContextMenu}
+					{@attach attachMenuRoving}
+					class="ws-ctx-menu"
+					orientation="vertical"
+					spacing={2}
+					halign="center"
+					valign="center"
+					width-request={220}
+					accessible-role="menu"
+					aria-label={`Window actions for ${menuWindow.title || menuWindow.appId}`}
+				>
+					{#each menuItems as item (item.id)}
+						{#if item.separator}
+							<box class="ws-ctx-sep" hexpand />
+						{:else if item.section}
+							<label class="ws-ctx-hdr" xalign={0} ellipsize="end" max-width-chars={26}>
+								{item.label}
+							</label>
+						{:else}
+							<button
+								class={['ws-ctx-item', { danger: Boolean(item.danger) }]}
+								focusable
+								hexpand
+								accessible-role={item.checked !== undefined ? 'menu-item-checkbox' : 'menu-item'}
+								aria-checked={item.checked}
+								onclick={() => {
+									const fn = item.action;
+									closeContextMenu();
+									fn?.();
+								}}
+							>
+								<box spacing={8} valign="center" hexpand>
+									{#if item.icon}
+										<MatIcon name={item.icon} size={15} />
+									{/if}
+									<label xalign={0} hexpand>{item.label}</label>
+									{#if item.checked}
+										<MatIcon name="check" size={14} />
+									{/if}
+								</box>
+							</button>
+						{/if}
+					{/each}
+				</box>
+			{/if}
 		</overlay>
 	</window>
 {/if}

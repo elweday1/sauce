@@ -19,6 +19,16 @@ export const wallpaperModule: ModuleBehavior = {
 	settings: defineSettings({
 		moduleId: 'wallpaper',
 		page: 'look-and-feel/wallpaper',
+		pages: [
+			{
+				id: 'look-and-feel/wallpaper',
+				category: 'look-and-feel',
+				label: 'Wallpaper',
+				description: 'Per-monitor wallpapers, auto-accent extraction, and backdrop engine',
+				icon: 'wallpaper',
+				order: 20
+			}
+		],
 		panes: [
 			{
 				id: 'wallpaper-panel',

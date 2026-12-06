@@ -8,5 +8,8 @@
   },
   "requires": {
     "capabilities": ["compositor"]
+  },
+  "optional": {
+    "capabilities": ["window-thumbs"]
   }
 }

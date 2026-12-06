@@ -1,14 +1,30 @@
 <script lang="ts">
-	import type { AudioContract, AudioPrivacyApp, AudioStreamInfo } from '#modules/pipewire/types';
-	import type { CastSessionInfo, CompositorContract, WindowInfo } from '#modules/niri/types';
-	import type { LocationContract } from '#modules/geoclue/types';
-	import { announce, getGI, setup } from '#gtk';
+	import type {
+		AudioContract,
+		AudioPrivacyApp,
+		AudioStreamInfo,
+		CastSessionInfo,
+		CompositorContract,
+		LocationContract,
+		WindowInfo
+	} from './deps.types.ts';
+	import { icons } from '#sys/desktop';
+	import { announce } from '#ui/a11y';
+	import { scaleDuration } from '#ui/motion';
+	import { setup } from '#ui/surface';
 	import type { ModuleContext, PresentationMode } from '#host';
-	import { MatIcon, PopoverHeader } from '#ui';
+	import {
+		createWmBusClient,
+		getSharedWmBusClient,
+		MatIcon,
+		PopoverHeader,
+		type WmBusClient
+	} from '#ui';
 	import { getPrivacyContext, type PrivacyModuleConfig } from './index.ts';
 
 	let {
 		presentation = 'popover',
+		active = true,
 		onBack,
 		onback,
 		ctx,
@@ -17,6 +33,7 @@
 		location: locationProp
 	}: {
 		presentation?: PresentationMode;
+		active?: boolean;
 		onBack?: () => void;
 		onback?: () => void;
 		ctx?: ModuleContext<PrivacyModuleConfig>;
@@ -27,14 +44,38 @@
 
 	const resolvedCtx = $derived(ctx ?? getPrivacyContext());
 	const audio = $derived(audioProp ?? resolvedCtx?.useOptional<AudioContract>('audio') ?? null);
-	const compositor = $derived(
+	const directCompositor = $derived(
 		compositorProp ?? resolvedCtx?.useOptional<CompositorContract>('compositor') ?? null
+	);
+
+	let fallbackWmBus = $state<WmBusClient | null>(null);
+	$effect(() => {
+		const c = resolvedCtx;
+		if (directCompositor || !c) {
+			fallbackWmBus = null;
+			return;
+		}
+		if (c.scope) {
+			fallbackWmBus = getSharedWmBusClient(c) ?? null;
+			return;
+		}
+		const client = createWmBusClient(c);
+		fallbackWmBus = client;
+		return () => {
+			client.dispose();
+			if (fallbackWmBus === client) fallbackWmBus = null;
+		};
+	});
+
+	const compositor = $derived(
+		directCompositor ?? (fallbackWmBus as unknown as CompositorContract | null)
 	);
 	const location = $derived(
 		locationProp ?? resolvedCtx?.useOptional<LocationContract>('location') ?? null
 	);
 	const handleBack = $derived(onBack ?? onback);
 	const showBack = $derived(Boolean(handleBack && presentation === 'subpage'));
+	const isPopover = $derived(presentation === 'popover');
 
 	const privacy = $derived(
 		audio?.privacy ?? {
@@ -54,12 +95,16 @@
 		(audio?.recorders ?? []).filter((r) => r.active && !r.isMonitor)
 	);
 	const micApps = $derived.by(() => {
-		const list = privacy.apps.filter((a) => a.kind === 'mic').map((a) => a.name);
+		const list = [...new Set(privacy.apps.filter((a) => a.kind === 'mic').map((a) => a.name).filter(Boolean))];
 		if (list.length > 0) return list;
-		return activeRecorders.map((r) => r.name);
+		return [...new Set(activeRecorders.map((r) => r.name).filter(Boolean))];
 	});
-	const cameraApps = $derived(privacy.apps.filter((a) => a.kind === 'camera').map((a) => a.name));
-	const screenApps = $derived(privacy.apps.filter((a) => a.kind === 'screen').map((a) => a.name));
+	const cameraApps = $derived(
+		[...new Set(privacy.apps.filter((a) => a.kind === 'camera').map((a) => a.name).filter(Boolean))]
+	);
+	const screenApps = $derived(
+		[...new Set(privacy.apps.filter((a) => a.kind === 'screen').map((a) => a.name).filter(Boolean))]
+	);
 
 	const screencast = $derived(compositor?.screencast ?? null);
 	const casts = $derived<CastSessionInfo[]>(screencast?.casts ?? []);
@@ -68,6 +113,16 @@
 	const hasDynamicCast = $derived(dynamicCasts.length > 0);
 	const isDynamicBlank = $derived(
 		hasDynamicCast && dynamicCasts.every((c) => c.kind === 'nothing')
+	);
+	const canSwitchDynamicCast = $derived(
+		Boolean(
+			hasDynamicCast &&
+				typeof screencast?.setDynamicCastWindow === 'function' &&
+				typeof screencast?.setDynamicCastOutput === 'function'
+		)
+	);
+	const canPauseDynamicCast = $derived(
+		Boolean(hasDynamicCast && typeof screencast?.clearDynamicCast === 'function')
 	);
 	const windows = $derived<WindowInfo[]>(compositor?.windows ?? []);
 
@@ -91,7 +146,7 @@
 
 	const singleCast = $derived(casts.length === 1 ? casts[0] : null);
 	const singleStoppableSessionId = $derived(
-		singleCast && typeof singleCast.sessionId === 'number' && screencast?.stopCast
+		singleCast && typeof singleCast.sessionId === 'number' && typeof screencast?.stopCast === 'function'
 			? singleCast.sessionId
 			: null
 	);
@@ -99,7 +154,7 @@
 	// Right-side clearance inside full-width expandable overlay rows so labels ellipsize cleanly before pills
 	const micOverlayMarginEnd = $derived(audio ? (audio.micMuted ? 82 : 70) : 6);
 	const screenOverlayMarginEnd = $derived.by(() => {
-		const hasPause = hasDynamicCast && Boolean(screencast) && !isDynamicBlank;
+		const hasPause = canPauseDynamicCast && !isDynamicBlank;
 		const hasStop = singleStoppableSessionId !== null;
 		if (hasPause && hasStop) return 118;
 		if (hasPause) return 68;
@@ -109,11 +164,21 @@
 
 	let micExpanded = $state(false);
 	let castExpanded = $state(false);
+	let busyMic = $state(false);
+	let busyCamera = $state(false);
+	let busyScreen = $state(false);
 	let busyCast = $state(false);
 	let busyLocation = $state(false);
 	let panelWidget: any = null;
 
 	const iconNameCache = new Map<string, string | null>();
+
+	$effect(() => {
+		if (!active) {
+			micExpanded = false;
+			castExpanded = false;
+		}
+	});
 
 	$effect(() => {
 		if (activeRecorders.length === 0 && micExpanded) {
@@ -122,7 +187,7 @@
 	});
 
 	$effect(() => {
-		if (!hasDynamicCast && castExpanded) {
+		if (!canSwitchDynamicCast && castExpanded) {
 			castExpanded = false;
 		}
 	});
@@ -131,30 +196,20 @@
 		const key = hints.filter(Boolean).join('|');
 		if (!key) return null;
 		if (iconNameCache.has(key)) return iconNameCache.get(key) ?? null;
-		const Gtk = getGI('Gtk', '4.0');
-		const Gdk = getGI('Gdk', '4.0');
 		let resolved: string | null = null;
-		try {
-			const display = Gdk?.Display?.get_default?.();
-			const theme = display ? Gtk?.IconTheme?.get_for_display?.(display) : null;
-			if (theme) {
-				for (const raw of hints) {
-					const clean = String(raw ?? '').trim();
-					if (!clean) continue;
-					const lower = clean.toLowerCase();
-					const last = lower.split('.').pop() ?? lower;
-					const base = last.split(/\s+/)[0] ?? last;
-					for (const cand of [clean, lower, last, base]) {
-						if (cand && theme.has_icon(cand)) {
-							resolved = cand;
-							break;
-						}
-					}
-					if (resolved) break;
+		for (const raw of hints) {
+			const clean = String(raw ?? '').trim();
+			if (!clean) continue;
+			const lower = clean.toLowerCase();
+			const last = lower.split('.').pop() ?? lower;
+			const base = last.split(/\s+/)[0] ?? last;
+			for (const cand of [clean, lower, last, base]) {
+				if (cand && icons.exists(cand)) {
+					resolved = cand;
+					break;
 				}
 			}
-		} catch {
-			// ignore headless
+			if (resolved) break;
 		}
 		if (iconNameCache.size > 128) iconNameCache.clear();
 		iconNameCache.set(key, resolved);
@@ -164,7 +219,7 @@
 	function describeCastTarget(cast: CastSessionInfo): string {
 		if (cast.kind === 'window') {
 			const win = windows.find((w) => w.id === cast.targetId);
-			return win ? win.title || win.appId : `Window #${cast.targetId ?? '?'}`;
+			return win ? win.title || win.appId || `Window #${cast.targetId ?? '?'}` : `Window #${cast.targetId ?? '?'}`;
 		}
 		if (cast.kind === 'output') {
 			return cast.output || 'Display';
@@ -201,36 +256,76 @@
 	});
 
 	async function toggleMicMute() {
-		if (!audio) return;
-		await audio.toggleMicMute();
-		announce(panelWidget, audio.micMuted ? 'Microphone muted' : 'Microphone unmuted', 'medium');
+		if (!audio || busyMic) return;
+		busyMic = true;
+		try {
+			const nextMuted = !audio.micMuted;
+			await audio.toggleMicMute();
+			announce(
+				panelWidget,
+				(audio.micMuted ?? nextMuted) ? 'Microphone muted' : 'Microphone unmuted',
+				'medium'
+			);
+		} catch {
+			// ignore transient audio backend failure
+		} finally {
+			busyMic = false;
+		}
 	}
 
 	async function toggleRecorderMute(rec: AudioStreamInfo) {
-		if (!audio) return;
-		const nextMuted = !rec.muted;
-		await audio.toggleRecorderMute(rec.id);
-		announce(panelWidget, `${rec.name} microphone ${nextMuted ? 'muted' : 'unmuted'}`, 'medium');
+		if (!audio || busyMic) return;
+		busyMic = true;
+		try {
+			const nextMuted = !rec.muted;
+			await audio.toggleRecorderMute(rec.id);
+			announce(panelWidget, `${rec.name} microphone ${nextMuted ? 'muted' : 'unmuted'}`, 'medium');
+		} catch {
+			// ignore transient audio backend failure
+		} finally {
+			busyMic = false;
+		}
 	}
 
 	async function toggleCameraPause() {
-		if (!audio?.toggleCameraBlock) return;
-		const nextBlocked = !cameraBlocked;
-		await audio.toggleCameraBlock();
-		announce(panelWidget, nextBlocked ? 'Camera paused' : 'Camera resumed', 'medium');
+		if (!audio?.toggleCameraBlock || busyCamera) return;
+		busyCamera = true;
+		try {
+			const nextBlocked = !cameraBlocked;
+			await audio.toggleCameraBlock();
+			announce(panelWidget, nextBlocked ? 'Camera paused' : 'Camera resumed', 'medium');
+		} catch {
+			// ignore transient camera backend failure
+		} finally {
+			busyCamera = false;
+		}
 	}
 
 	async function stopCameraShare() {
-		if (!audio?.killCameraShare) return;
-		await audio.killCameraShare();
-		announce(panelWidget, 'Camera stopped', 'medium');
+		if (!audio?.killCameraShare || busyCamera) return;
+		busyCamera = true;
+		try {
+			await audio.killCameraShare();
+			announce(panelWidget, 'Camera stopped', 'medium');
+		} catch {
+			// ignore transient camera backend failure
+		} finally {
+			busyCamera = false;
+		}
 	}
 
 	async function toggleScreenPause() {
-		if (!audio?.toggleScreenBlock) return;
-		const nextBlocked = !screenBlocked;
-		await audio.toggleScreenBlock();
-		announce(panelWidget, nextBlocked ? 'Screen share paused' : 'Screen share resumed', 'medium');
+		if (!audio?.toggleScreenBlock || busyScreen) return;
+		busyScreen = true;
+		try {
+			const nextBlocked = !screenBlocked;
+			await audio.toggleScreenBlock();
+			announce(panelWidget, nextBlocked ? 'Screen share paused' : 'Screen share resumed', 'medium');
+		} catch {
+			// ignore transient screen-share backend failure
+		} finally {
+			busyScreen = false;
+		}
 	}
 
 	async function stopCastSession(sessionId: number) {
@@ -240,39 +335,47 @@
 			await screencast.stopCast(sessionId);
 			castExpanded = false;
 			announce(panelWidget, 'Screen share stopped', 'medium');
+		} catch {
+			// ignore transient screencast IPC failure
 		} finally {
 			busyCast = false;
 		}
 	}
 
 	async function bindCastWindow(winId: number | string, label: string) {
-		if (!screencast || busyCast) return;
+		if (!screencast?.setDynamicCastWindow || busyCast) return;
 		busyCast = true;
 		try {
 			await screencast.setDynamicCastWindow(winId);
 			announce(panelWidget, `Casting ${label}`, 'medium');
+		} catch {
+			// ignore transient screencast IPC failure
 		} finally {
 			busyCast = false;
 		}
 	}
 
 	async function bindCastOutput() {
-		if (!screencast || busyCast) return;
+		if (!screencast?.setDynamicCastOutput || busyCast) return;
 		busyCast = true;
 		try {
 			await screencast.setDynamicCastOutput();
 			announce(panelWidget, 'Casting display', 'medium');
+		} catch {
+			// ignore transient screencast IPC failure
 		} finally {
 			busyCast = false;
 		}
 	}
 
 	async function pauseDynamicCast() {
-		if (!screencast || busyCast) return;
+		if (!screencast?.clearDynamicCast || busyCast) return;
 		busyCast = true;
 		try {
 			await screencast.clearDynamicCast();
 			announce(panelWidget, 'Screen share paused', 'medium');
+		} catch {
+			// ignore transient screencast IPC failure
 		} finally {
 			busyCast = false;
 		}
@@ -284,6 +387,8 @@
 		try {
 			await location.killShare();
 			announce(panelWidget, 'Location stopped', 'medium');
+		} catch {
+			// ignore transient location backend failure
 		} finally {
 			busyLocation = false;
 		}
@@ -295,6 +400,8 @@
 		try {
 			await location.resumeShare();
 			announce(panelWidget, 'Location resumed', 'medium');
+		} catch {
+			// ignore transient location backend failure
 		} finally {
 			busyLocation = false;
 		}
@@ -308,19 +415,90 @@
 	});
 </script>
 
+{#snippet castWindowRow(win: WindowInfo)}
+	{@const isTarget =
+		primaryDynamicCast?.kind === 'window' && primaryDynamicCast.targetId === win.id}
+	{@const winIcon = resolveAppIcon(win.appId)}
+	{@const winLabel = win.title || win.appId || `Window #${win.id}`}
+	<button
+		class="shell-list-btn priv-target-btn"
+		class:selected={isTarget}
+		disabled={busyCast}
+		focusable
+		role="option"
+		aria-selected={isTarget}
+		aria-label={`Cast window ${winLabel}`}
+		tooltip={winLabel}
+		onclick={() => void bindCastWindow(win.id, winLabel)}
+	>
+		<box spacing={8} valign="center" hexpand>
+			<box
+				class="priv-app-icon-box"
+				width-request={22}
+				height-request={22}
+				hexpand={false}
+				vexpand={false}
+				halign="center"
+				valign="center"
+			>
+				{#if winIcon}
+					<image
+						icon-name={winIcon}
+						pixel-size={16}
+						halign="center"
+						valign="center"
+						accessible-role="presentation"
+					/>
+				{:else}
+					<MatIcon
+						name="web_asset"
+						size={14}
+						center
+						class={isTarget ? 'priv-screen-icon' : 'shell-muted'}
+					/>
+				{/if}
+			</box>
+			<label
+				xalign={0}
+				hexpand
+				ellipsize="end"
+				width-chars={1}
+				max-width-chars={isPopover ? 21 : 42}
+				class="priv-app-name"
+			>
+				{winLabel}
+			</label>
+			{#if isTarget}
+				<MatIcon name="check" size={14} class="priv-screen-icon" />
+			{/if}
+		</box>
+	</button>
+{/snippet}
+
 <box
 	{@attach attachPanel}
 	class="priv-panel"
+	class:standalone={presentation === 'standalone'}
 	orientation="vertical"
 	spacing={8}
-	width-request={presentation === 'popover' ? 296 : undefined}
-	vexpand={presentation === 'tab' || presentation === 'subpage'}
+	width-request={isPopover ? 296 : undefined}
+	hexpand={!isPopover}
+	vexpand={presentation === 'tab' ||
+		presentation === 'subpage' ||
+		presentation === 'settings' ||
+		presentation === 'standalone'}
 	accessible-role="region"
 	aria-label="Privacy sensors and share controls"
 >
 	<PopoverHeader title="Privacy" icon="shield" {showBack} onback={handleBack}>
 		{#snippet actions()}
-			<label class="shell-badge" class:accent={anySensor} class:success={!anySensor}>
+			<label
+				class="shell-badge"
+				class:accent={anySensor}
+				class:success={!anySensor}
+				accessible-role="status"
+				aria-label={anySensor ? 'Privacy status: active sensors' : 'Privacy status: clear'}
+			>
 				{anySensor ? 'Active' : 'Clear'}
 			</label>
 		{/snippet}
@@ -338,6 +516,9 @@
 							focusable
 							aria-expanded={micExpanded}
 							aria-label={`Microphone: ${micSubtitle}. Toggle per-app microphone mute`}
+							tooltip={micExpanded
+								? 'Hide per-app microphone controls'
+								: 'Show per-app microphone controls'}
 							onclick={() => (micExpanded = !micExpanded)}
 						>
 							<box spacing={9} valign="center" hexpand margin-end={micOverlayMarginEnd}>
@@ -373,7 +554,7 @@
 										class="shell-pop-sub"
 										ellipsize="end"
 										width-chars={1}
-										max-width-chars={18}
+										max-width-chars={isPopover ? 18 : 42}
 									>
 										{micSubtitle}
 									</label>
@@ -385,10 +566,12 @@
 							<button
 								class="priv-action-chip"
 								class:on={audio.micMuted}
+								disabled={busyMic}
 								valign="center"
 								focusable
 								aria-pressed={audio.micMuted}
 								aria-label={audio.micMuted ? 'Unmute microphone' : 'Mute microphone'}
+								tooltip={audio.micMuted ? 'Unmute microphone' : 'Mute microphone'}
 								onclick={() => void toggleMicMute()}
 							>
 								{audio.micMuted ? 'Unmute' : 'Mute'}
@@ -399,7 +582,7 @@
 					<revealer
 						reveal-child={micExpanded}
 						transition-type="slide-down"
-						transition-duration={150}
+						transition-duration={scaleDuration(150)}
 					>
 						{#if micExpanded}
 							<box class="priv-tray" orientation="vertical" spacing={2}>
@@ -437,7 +620,7 @@
 											hexpand
 											ellipsize="end"
 											width-chars={1}
-											max-width-chars={18}
+											max-width-chars={isPopover ? 18 : 42}
 											class="priv-app-name"
 										>
 											{rec.name}
@@ -445,10 +628,12 @@
 										<button
 											class="priv-action-chip compact"
 											class:on={rec.muted}
+											disabled={busyMic}
 											hexpand={false}
 											focusable
 											aria-pressed={rec.muted}
 											aria-label={rec.muted ? `Unmute ${rec.name}` : `Mute ${rec.name}`}
+											tooltip={rec.muted ? `Unmute ${rec.name}` : `Mute ${rec.name}`}
 											onclick={() => void toggleRecorderMute(rec)}
 										>
 											{rec.muted ? 'Unmute' : 'Mute'}
@@ -486,7 +671,7 @@
 									class="shell-pop-sub"
 									ellipsize="end"
 									width-chars={1}
-									max-width-chars={18}
+									max-width-chars={isPopover ? 18 : 42}
 								>
 									{micSubtitle}
 								</label>
@@ -496,11 +681,13 @@
 							<button
 								class="priv-action-chip"
 								class:on={audio.micMuted}
+								disabled={busyMic}
 								valign="center"
 								hexpand={false}
 								focusable
 								aria-pressed={audio.micMuted}
 								aria-label={audio.micMuted ? 'Unmute microphone' : 'Mute microphone'}
+								tooltip={audio.micMuted ? 'Unmute microphone' : 'Mute microphone'}
 								onclick={() => void toggleMicMute()}
 							>
 								{audio.micMuted ? 'Unmute' : 'Mute'}
@@ -543,7 +730,7 @@
 							class="shell-pop-sub"
 							ellipsize="end"
 							width-chars={1}
-							max-width-chars={16}
+							max-width-chars={isPopover ? 16 : 42}
 						>
 							{cameraSubtitle}
 						</label>
@@ -554,10 +741,12 @@
 					{#if cameraBlocked && audio?.toggleCameraBlock}
 						<button
 							class="priv-action-chip on"
+							disabled={busyCamera}
 							valign="center"
 							focusable
 							aria-pressed={true}
 							aria-label="Resume camera"
+							tooltip="Resume camera access"
 							onclick={() => void toggleCameraPause()}
 						>
 							Resume
@@ -566,6 +755,7 @@
 						{#if cameraCanBlock && audio?.toggleCameraBlock}
 							<button
 								class="priv-action-chip"
+								disabled={busyCamera}
 								valign="center"
 								focusable
 								aria-pressed={false}
@@ -579,6 +769,7 @@
 						{#if cameraCanKill && audio?.killCameraShare}
 							<button
 								class="priv-action-chip danger"
+								disabled={busyCamera}
 								valign="center"
 								focusable
 								aria-label="Stop camera share"
@@ -599,7 +790,7 @@
 				<box class="priv-divider" />
 			{/if}
 			<box orientation="vertical" spacing={4}>
-				{#if hasDynamicCast && screencast}
+				{#if canSwitchDynamicCast}
 					<overlay hexpand>
 						<button
 							class="priv-row-trigger"
@@ -607,6 +798,7 @@
 							focusable
 							aria-expanded={castExpanded}
 							aria-label={`Screen: ${screenSubtitle}. Switch dynamic cast target`}
+							tooltip={castExpanded ? 'Hide dynamic cast targets' : 'Choose dynamic cast target'}
 							onclick={() => (castExpanded = !castExpanded)}
 						>
 							<box spacing={9} valign="center" hexpand margin-end={screenOverlayMarginEnd}>
@@ -642,7 +834,7 @@
 										class="shell-pop-sub"
 										ellipsize="end"
 										width-chars={1}
-										max-width-chars={15}
+										max-width-chars={isPopover ? 15 : 42}
 									>
 										{screenSubtitle}
 									</label>
@@ -651,7 +843,7 @@
 						</button>
 
 						<box type="overlay" halign="end" valign="center" margin-end={6} spacing={4}>
-							{#if !isDynamicBlank}
+							{#if canPauseDynamicCast && !isDynamicBlank}
 								<button
 									class="priv-action-chip"
 									disabled={busyCast}
@@ -684,7 +876,7 @@
 						<box spacing={9} valign="center" hexpand>
 							<box
 								class="priv-badge-icon"
-								class:priv-screen-bg={!screenBlocked}
+								class:priv-screen-bg={!screenBlocked && !isDynamicBlank}
 								width-request={30}
 								height-request={30}
 								hexpand={false}
@@ -693,11 +885,11 @@
 								valign="center"
 							>
 								<MatIcon
-									name={screenBlocked ? 'stop_screen_share' : 'screen_share'}
+									name={screenBlocked || isDynamicBlank ? 'stop_screen_share' : 'screen_share'}
 									size={15}
-									filled={!screenBlocked}
+									filled={!screenBlocked && !isDynamicBlank}
 									center
-									class={!screenBlocked ? 'priv-screen-icon' : 'shell-muted'}
+									class={!screenBlocked && !isDynamicBlank ? 'priv-screen-icon' : 'shell-muted'}
 								/>
 							</box>
 							<box orientation="vertical" spacing={0} hexpand valign="center">
@@ -707,7 +899,7 @@
 									class="shell-pop-sub"
 									ellipsize="end"
 									width-chars={1}
-									max-width-chars={15}
+									max-width-chars={isPopover ? 15 : 42}
 								>
 									{screenSubtitle}
 								</label>
@@ -715,14 +907,28 @@
 						</box>
 
 						<box spacing={4} valign="center" hexpand={false}>
-							{#if screenCanBlock && audio?.toggleScreenBlock}
+							{#if canPauseDynamicCast && !isDynamicBlank}
+								<button
+									class="priv-action-chip"
+									disabled={busyCast}
+									valign="center"
+									focusable
+									aria-label="Pause screen share"
+									tooltip="Blank cast stream"
+									onclick={() => void pauseDynamicCast()}
+								>
+									Pause
+								</button>
+							{:else if screenCanBlock && audio?.toggleScreenBlock}
 								<button
 									class="priv-action-chip"
 									class:on={screenBlocked}
+									disabled={busyScreen}
 									valign="center"
 									focusable
 									aria-pressed={screenBlocked}
 									aria-label={screenBlocked ? 'Resume screen share' : 'Pause screen share'}
+									tooltip={screenBlocked ? 'Resume screen share' : 'Pause screen share'}
 									onclick={() => void toggleScreenPause()}
 								>
 									{screenBlocked ? 'Resume' : 'Pause'}
@@ -747,7 +953,8 @@
 
 				{#if casts.length > 1}
 					<box class="priv-tray" orientation="vertical" spacing={2}>
-						{#each casts as cast (cast.streamId)}
+						{#each casts as cast, idx (`${cast.streamId ?? 's'}-${cast.sessionId ?? idx}`)}
+							{@const targetDesc = describeCastTarget(cast)}
 							<box class="priv-app-row" spacing={8} valign="center" hexpand>
 								<box
 									class="priv-app-icon-box"
@@ -766,7 +973,7 @@
 												: 'pause_presentation'}
 										size={14}
 										center
-										class="priv-screen-icon"
+										class={cast.kind === 'nothing' ? 'shell-muted' : 'priv-screen-icon'}
 									/>
 								</box>
 								<label
@@ -774,18 +981,19 @@
 									hexpand
 									ellipsize="end"
 									width-chars={1}
-									max-width-chars={18}
+									max-width-chars={isPopover ? 18 : 42}
 									class="priv-app-name"
 								>
-									{describeCastTarget(cast)}
+									{targetDesc}
 								</label>
-								{#if typeof cast.sessionId === 'number' && screencast?.stopCast}
+								{#if typeof cast.sessionId === 'number' && typeof screencast?.stopCast === 'function'}
 									<button
 										class="priv-action-chip compact danger"
 										disabled={busyCast}
 										hexpand={false}
 										focusable
-										aria-label={`Stop casting ${describeCastTarget(cast)}`}
+										aria-label={`Stop casting ${targetDesc}`}
+										tooltip={`Stop casting ${targetDesc}`}
 										onclick={() => void stopCastSession(cast.sessionId as number)}
 									>
 										Stop
@@ -797,21 +1005,30 @@
 				{/if}
 
 				<!-- Simplified single-level Dynamic Cast target list -->
-				{#if hasDynamicCast && screencast}
+				{#if canSwitchDynamicCast}
 					<revealer
 						reveal-child={castExpanded}
 						transition-type="slide-down"
-						transition-duration={150}
+						transition-duration={scaleDuration(150)}
 					>
 						{#if castExpanded}
 							{@const isDisplayTarget = primaryDynamicCast?.kind === 'output'}
-							<box class="priv-tray" orientation="vertical" spacing={2}>
+							<box
+								class="priv-tray"
+								orientation="vertical"
+								spacing={2}
+								accessible-role="listbox"
+								aria-label="Dynamic cast targets"
+							>
 								<button
 									class="shell-list-btn priv-target-btn"
 									class:selected={isDisplayTarget}
 									disabled={busyCast}
 									focusable
+									role="option"
+									aria-selected={isDisplayTarget}
 									aria-label="Cast active display"
+									tooltip="Cast active display"
 									onclick={() => void bindCastOutput()}
 								>
 									<box spacing={8} valign="center" hexpand>
@@ -836,7 +1053,7 @@
 											hexpand
 											ellipsize="end"
 											width-chars={1}
-											max-width-chars={22}
+											max-width-chars={isPopover ? 22 : 44}
 											class="priv-app-name"
 										>
 											Active Display
@@ -850,7 +1067,7 @@
 								{#if windows.length > 0}
 									{#if windows.length > 4}
 										<scrolledwindow
-											width-request={252}
+											width-request={isPopover ? 252 : undefined}
 											height-request={136}
 											propagate-natural-width={false}
 											propagate-natural-height={false}
@@ -860,119 +1077,13 @@
 										>
 											<box orientation="vertical" spacing={2}>
 												{#each windows as win (win.id)}
-													{@const isTarget =
-														primaryDynamicCast?.kind === 'window' &&
-														primaryDynamicCast.targetId === win.id}
-													{@const winIcon = resolveAppIcon(win.appId)}
-													<button
-														class="shell-list-btn priv-target-btn"
-														class:selected={isTarget}
-														disabled={busyCast}
-														focusable
-														aria-label={`Cast window ${win.title || win.appId}`}
-														onclick={() => void bindCastWindow(win.id, win.title || win.appId)}
-													>
-														<box spacing={8} valign="center" hexpand>
-															<box
-																class="priv-app-icon-box"
-																width-request={22}
-																height-request={22}
-																hexpand={false}
-																vexpand={false}
-																halign="center"
-																valign="center"
-															>
-																{#if winIcon}
-																	<image
-																		icon-name={winIcon}
-																		pixel-size={16}
-																		halign="center"
-																		valign="center"
-																		accessible-role="presentation"
-																	/>
-																{:else}
-																	<MatIcon
-																		name="web_asset"
-																		size={14}
-																		center
-																		class={isTarget ? 'priv-screen-icon' : 'shell-muted'}
-																	/>
-																{/if}
-															</box>
-															<label
-																xalign={0}
-																hexpand
-																ellipsize="end"
-																width-chars={1}
-																max-width-chars={21}
-																class="priv-app-name"
-															>
-																{win.title || win.appId}
-															</label>
-															{#if isTarget}
-																<MatIcon name="check" size={14} class="priv-screen-icon" />
-															{/if}
-														</box>
-													</button>
+													{@render castWindowRow(win)}
 												{/each}
 											</box>
 										</scrolledwindow>
 									{:else}
 										{#each windows as win (win.id)}
-											{@const isTarget =
-												primaryDynamicCast?.kind === 'window' &&
-												primaryDynamicCast.targetId === win.id}
-											{@const winIcon = resolveAppIcon(win.appId)}
-											<button
-												class="shell-list-btn priv-target-btn"
-												class:selected={isTarget}
-												disabled={busyCast}
-												focusable
-												aria-label={`Cast window ${win.title || win.appId}`}
-												onclick={() => void bindCastWindow(win.id, win.title || win.appId)}
-											>
-												<box spacing={8} valign="center" hexpand>
-													<box
-														class="priv-app-icon-box"
-														width-request={22}
-														height-request={22}
-														hexpand={false}
-														vexpand={false}
-														halign="center"
-														valign="center"
-													>
-														{#if winIcon}
-															<image
-																icon-name={winIcon}
-																pixel-size={16}
-																halign="center"
-																valign="center"
-																accessible-role="presentation"
-															/>
-														{:else}
-															<MatIcon
-																name="web_asset"
-																size={14}
-																center
-																class={isTarget ? 'priv-screen-icon' : 'shell-muted'}
-															/>
-														{/if}
-													</box>
-													<label
-														xalign={0}
-														hexpand
-														ellipsize="end"
-														width-chars={1}
-														max-width-chars={21}
-														class="priv-app-name"
-													>
-														{win.title || win.appId}
-													</label>
-													{#if isTarget}
-														<MatIcon name="check" size={14} class="priv-screen-icon" />
-													{/if}
-												</box>
-											</button>
+											{@render castWindowRow(win)}
 										{/each}
 									{/if}
 								{/if}
@@ -1015,7 +1126,7 @@
 							class="shell-pop-sub"
 							ellipsize="end"
 							width-chars={1}
-							max-width-chars={18}
+							max-width-chars={isPopover ? 18 : 42}
 						>
 							{locationBlocked ? 'Paused' : 'Active'}
 						</label>
@@ -1030,6 +1141,7 @@
 							valign="center"
 							focusable
 							aria-label="Resume location sharing"
+							tooltip="Resume location sharing"
 							onclick={() => void resumeLocationShare()}
 						>
 							Resume
@@ -1052,7 +1164,7 @@
 		{/if}
 
 		{#if !audio && !anySensor}
-			<box class="priv-row-static" spacing={8} valign="center">
+			<box class="priv-row-static" spacing={8} valign="center" accessible-role="status">
 				<MatIcon name="verified_user" size={16} class="shell-good-icon" />
 				<label xalign={0} class="shell-pop-sub">No active sensors</label>
 			</box>

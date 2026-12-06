@@ -11,7 +11,7 @@
  * - Action execution, Toast, HUD, and ConfirmAlert state
  */
 
-import { copyToClipboard } from '#gtk';
+import { clipboard } from '#sys/desktop';
 import { openUriInAppScope } from './app-scope.ts';
 import type { ModuleContext, Unsubscribe } from '#host';
 import type {
@@ -114,6 +114,11 @@ export function createLauncherController(opts: {
 	}
 
 	function confirmAlert(options: IRAlertOptions): Promise<boolean> {
+		if (activeAlert) {
+			const prev = activeAlert;
+			activeAlert = null;
+			prev.resolve(false);
+		}
 		return new Promise((resolve) => {
 			activeAlert = { options, resolve };
 		});
@@ -198,6 +203,9 @@ export function createLauncherController(opts: {
 			onToast(toast) {
 				showToast(toast);
 			},
+			onDismissToast(id) {
+				if (!id || activeToast?.id === id) dismissToast();
+			},
 			onHud(title) {
 				showHud(title);
 			},
@@ -218,6 +226,7 @@ export function createLauncherController(opts: {
 			},
 			onClearSearchBar() {
 				opts.onClearSearchBar?.();
+				opts.ctx.emit('launcher:clear-search');
 			}
 		}
 	});
@@ -356,7 +365,7 @@ export function createLauncherController(opts: {
 		}
 
 		if (action.actionType === 'copyToClipboard' && action.content !== undefined) {
-			await copyToClipboard(action.content);
+			clipboard.writeText(action.content);
 			showHud('Copied to Clipboard');
 			if (action.handlerId && sessionId) {
 				extensionRuntime.sendEvent(sessionId, action.handlerId, [action.content]);
@@ -366,12 +375,21 @@ export function createLauncherController(opts: {
 		}
 
 		if (action.actionType === 'paste' && action.content !== undefined) {
-			await copyToClipboard(action.content);
+			clipboard.writeText(action.content);
 			showHud('Copied to Clipboard');
 			if (action.handlerId && sessionId) {
 				extensionRuntime.sendEvent(sessionId, action.handlerId, [action.content]);
 			}
 			opts.onCloseLauncher();
+			return;
+		}
+
+		if (action.actionType === 'pop') {
+			if (topFrame?.source === 'extension' && topFrame.sessionId) {
+				extensionRuntime.popSession(topFrame.sessionId);
+			} else {
+				popFrame();
+			}
 			return;
 		}
 
@@ -404,7 +422,7 @@ export function createLauncherController(opts: {
 
 	async function openResult(item: SearchResult, args?: Record<string, string>): Promise<void> {
 		if (item.openView) {
-			const view = await item.openView();
+			const view = await item.openView(args);
 			pushFrame({
 				id: `view-${item.id}-${Date.now()}`,
 				title: view.navigationTitle ?? item.title,
@@ -507,7 +525,12 @@ export function createLauncherController(opts: {
 		stop() {
 			popToRoot();
 			dismissToast();
-			if (hudTimer) clearTimeout(hudTimer);
+			resolveAlert(false);
+			if (hudTimer) {
+				clearTimeout(hudTimer);
+				hudTimer = null;
+			}
+			activeHud = null;
 			for (const off of unsubs) off();
 			unsubs.length = 0;
 			extensionRuntime.stop();

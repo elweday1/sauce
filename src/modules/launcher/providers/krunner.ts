@@ -9,9 +9,9 @@
  * and maps matches + secondary actions into the universal Launcher IR.
  */
 
-import { getGI } from '#gtk';
-import { getDbusConnection, packVariant, unpackVariant } from '#gtk/dbus';
-import { getHomeDir, readTextFileSync } from '../../../host/env.ts';
+import { paths } from '#sys/desktop';
+import { callDbusMethod, hasDbusBus } from '#sys/dbus';
+import { existsSync, listDirSync, readTextSync } from '#sys/fs';
 import type { IRAction, IRActionPanel } from '../ir.ts';
 import type { SearchProvider, SearchResult } from '../types.ts';
 
@@ -54,11 +54,8 @@ function parseDesktopKeyValues(content: string): Record<string, string> {
 }
 
 export function discoverKRunnerPlugins(): KRunnerPluginMeta[] {
-	const Gio = getGI('Gio', '2.0');
-	if (!Gio) return [];
-
 	const dirs = [
-		`${getHomeDir()}/.local/share/krunner/dbusplugins`,
+		paths.data('krunner', 'dbusplugins'),
 		'/usr/share/krunner/dbusplugins'
 	];
 	const seen = new Set<string>();
@@ -66,18 +63,16 @@ export function discoverKRunnerPlugins(): KRunnerPluginMeta[] {
 
 	for (const dirPath of dirs) {
 		try {
-			const dir = Gio.File.new_for_path(dirPath);
-			if (!dir.query_exists(null)) continue;
-			const iter = dir.enumerate_children(
-				'standard::name',
-				Gio.FileQueryInfoFlags.NONE,
-				null
-			);
-			let info: any;
-			while ((info = iter.next_file(null)) !== null) {
-				const name = String(info.get_name() ?? '');
+			if (!existsSync(dirPath)) continue;
+			for (const entry of listDirSync(dirPath)) {
+				const name = entry.name;
 				if (!name.endsWith('.desktop')) continue;
-				const content = readTextFileSync(`${dirPath}/${name}`);
+				let content = '';
+				try {
+					content = readTextSync(entry.path);
+				} catch {
+					continue;
+				}
 				if (!content) continue;
 				const kv = parseDesktopKeyValues(content);
 				const service = kv['X-Plasma-DBusRunner-Service']?.trim();
@@ -97,7 +92,6 @@ export function discoverKRunnerPlugins(): KRunnerPluginMeta[] {
 					minLetterCount: Number.isFinite(minLetters) ? Math.max(1, minLetters) : 2
 				});
 			}
-			iter.close(null);
 		} catch {
 			// ignore missing dirs
 		}
@@ -105,41 +99,27 @@ export function discoverKRunnerPlugins(): KRunnerPluginMeta[] {
 	return plugins;
 }
 
-function callDbusAsync(
-	bus: any,
-	service: string,
-	objectPath: string,
+async function callKRunnerMethod<T>(
+	plugin: KRunnerPluginMeta,
 	method: string,
-	params: any,
+	signature?: string,
+	args?: unknown[],
 	timeoutMs = KRUNNER_TIMEOUT_MS
-): Promise<unknown> {
-	const Gio = getGI('Gio', '2.0');
-	if (!bus || !Gio) return Promise.resolve(null);
-	return new Promise((resolve) => {
-		try {
-			bus.call(
-				service,
-				objectPath,
-				KRUNNER_IFACE,
-				method,
-				params,
-				null,
-				Gio.DBusCallFlags.NONE,
-				timeoutMs,
-				null,
-				(conn: any, res: any) => {
-					try {
-						const out = conn.call_finish(res);
-						resolve(unpackVariant(out));
-					} catch {
-						resolve(null);
-					}
-				}
-			);
-		} catch {
-			resolve(null);
-		}
-	});
+): Promise<T | null> {
+	if (!hasDbusBus('session')) return null;
+	try {
+		return await callDbusMethod<T>({
+			bus: 'session',
+			name: plugin.service,
+			path: plugin.objectPath,
+			iface: KRUNNER_IFACE,
+			method,
+			...(signature && args !== undefined ? { signature, args } : {}),
+			timeoutMs
+		});
+	} catch {
+		return null;
+	}
 }
 
 export function createKRunnerProvider(): {
@@ -149,12 +129,13 @@ export function createKRunnerProvider(): {
 	let plugins: KRunnerPluginMeta[] = discoverKRunnerPlugins();
 	const actionsCache = new Map<string, KRunnerAction[]>();
 
-	async function getPluginActions(bus: any, plugin: KRunnerPluginMeta): Promise<KRunnerAction[]> {
+	async function getPluginActions(plugin: KRunnerPluginMeta): Promise<KRunnerAction[]> {
 		const cached = actionsCache.get(plugin.id);
 		if (cached) return cached;
-		const raw = await callDbusAsync(bus, plugin.service, plugin.objectPath, 'Actions', null, 250);
+		const raw = await callKRunnerMethod<unknown>(plugin, 'Actions', undefined, undefined, 250);
+		if (raw === null) return [];
 		const list: KRunnerAction[] = [];
-		const arr = Array.isArray(raw) && Array.isArray(raw[0]) ? raw[0] : [];
+		const arr = Array.isArray(raw) ? raw : [];
 		for (const item of arr) {
 			if (Array.isArray(item) && item.length >= 2) {
 				list.push({
@@ -173,10 +154,8 @@ export function createKRunnerProvider(): {
 		matchId: string,
 		actionId = ''
 	): Promise<void> {
-		const bus = getDbusConnection('session');
-		if (!bus) return;
-		const params = packVariant('(ss)', [matchId, actionId]);
-		await callDbusAsync(bus, plugin.service, plugin.objectPath, 'Run', params, 2000);
+		if (!hasDbusBus('session')) return;
+		await callKRunnerMethod<unknown>(plugin, 'Run', '(ss)', [matchId, actionId], 2000);
 	}
 
 	const provider: SearchProvider = {
@@ -187,20 +166,18 @@ export function createKRunnerProvider(): {
 		async search(text: string): Promise<SearchResult[]> {
 			const q = text.trim();
 			if (q.length < 2 || plugins.length === 0) return [];
-			const bus = getDbusConnection('session');
-			if (!bus) return [];
+			if (!hasDbusBus('session')) return [];
 
 			const eligible = plugins.filter((p) => q.length >= p.minLetterCount);
 			if (eligible.length === 0) return [];
 
 			const settled = await Promise.all(
 				eligible.map(async (plugin): Promise<SearchResult[]> => {
-					const params = packVariant('(s)', [q]);
-					const raw = await callDbusAsync(bus, plugin.service, plugin.objectPath, 'Match', params);
-					const tuples = Array.isArray(raw) && Array.isArray(raw[0]) ? raw[0] : [];
+					const raw = await callKRunnerMethod<unknown>(plugin, 'Match', '(s)', [q]);
+					const tuples = Array.isArray(raw) ? raw : [];
 					if (tuples.length === 0) return [];
 
-					const extraActions = await getPluginActions(bus, plugin);
+					const extraActions = await getPluginActions(plugin);
 					const out: SearchResult[] = [];
 					for (const tuple of tuples) {
 						if (!Array.isArray(tuple) || tuple.length < 5) continue;

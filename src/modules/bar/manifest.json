@@ -1,5 +1,6 @@
 {
   "id": "bar",
+  "kind": "ui-host",
   "meta": {
     "label": "Shell Bar",
     "icon": "toolbar",

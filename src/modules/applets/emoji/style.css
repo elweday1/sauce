@@ -6,8 +6,8 @@ button.em-cat-btn {
 }
 
 button.em-cell-btn {
-	min-width: 42px;
-	min-height: 38px;
+	min-width: 46px;
+	min-height: 40px;
 	padding: 4px;
 	border-radius: var(--shell-radius-control);
 	background-color: transparent;
@@ -17,12 +17,19 @@ button.em-cell-btn {
 	color: var(--shell-fg);
 	transition:
 		background-color var(--shell-dur-fast) ease,
-		border-color var(--shell-dur-fast) ease;
+		border-color var(--shell-dur-fast) ease,
+		transform var(--shell-dur-micro) cubic-bezier(0.2, 0, 0, 1);
 }
 
 button.em-cell-btn:hover {
 	background-color: var(--shell-card-hover);
 	border-color: var(--shell-border-strong);
+}
+
+button.em-cell-btn:active {
+	background-color: var(--shell-tint-3);
+	border-color: var(--shell-secondary);
+	transform: scale(0.94);
 }
 
 .em-glyph {

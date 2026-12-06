@@ -3,10 +3,10 @@
   "meta": {
     "label": "Privacy Indicators",
     "icon": "shield",
-    "description": "Live mic, camera, screen-share privacy indicators and Niri Dynamic Cast switcher",
+    "description": "Live mic, camera, screen-share, and location privacy indicators and Dynamic Cast switcher",
     "defaultSection": "end"
   },
   "optional": {
-    "capabilities": ["audio", "compositor"]
+    "capabilities": ["audio", "compositor", "location"]
   }
 }

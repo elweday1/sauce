@@ -16,6 +16,7 @@ sauce module disable clock
 ## Surfaces
 
 - `pill` → `ClockPill.svelte`
+- `settings` (`system/date-time`) → `DateTimePane.svelte`
 
 ## Dependencies
 
@@ -24,6 +25,7 @@ sauce module disable clock
 ## Files
 
 - `ClockPill.svelte`
+- `DateTimePane.svelte`
 - `clock-store.svelte.ts`
 - `deps.types.ts`
 - `index.ts`

@@ -5,5 +5,17 @@
     "icon": "hard_drive",
     "description": "Removable drives, LUKS encrypted volume unlock, and zero-df mount gauges",
     "defaultSpan": 4
+  },
+  "optional": {
+    "capabilities": ["input-mode"],
+    "dbus": [
+      {
+        "id": "daemon.udisks2",
+        "name": "UDisks2",
+        "bus": "system",
+        "service": "org.freedesktop.UDisks2",
+        "purpose": "removable drive mount/eject, LUKS unlock, and SMART health"
+      }
+    ]
   }
 }

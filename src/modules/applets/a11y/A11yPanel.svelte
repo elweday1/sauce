@@ -42,6 +42,7 @@
 	class="a11y-module-panel"
 	orientation="vertical"
 	spacing={8}
+	hexpand={presentation !== 'popover'}
 	vexpand={presentation === 'tab' || presentation === 'subpage'}
 	width-request={presentation === 'popover' ? 316 : undefined}
 >
@@ -56,7 +57,7 @@
 		onchange={handleA11yChange}
 	/>
 	{#if portal}
-		<label xalign={0} class="shell-pop-sub a11y-portal-hint">
+		<label xalign={0} wrap max-width-chars={44} class="shell-pop-sub a11y-portal-hint">
 			Synced across GTK, Qt, Flatpak, Firefox &amp; Electron via XDG Portal
 		</label>
 	{/if}

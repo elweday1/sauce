@@ -9,15 +9,22 @@
 	 * - Lazy `ContextMenu` + `contextMenuTrigger` (right-click & touch `longPress`) on windows/groups/workspaces.
 	 * - 100% semantic `<button>` controls (ZERO `<box onclick>`).
 	 */
-	import type { CompositorContract, WorkspaceInfo } from './deps.types.ts';
-	import { animatePopover, getGI, setup, SignalScope, swipe } from '#gtk';
-	import type { ModuleContext } from '#host/types';
+	import { onDestroy } from 'svelte';
+	import type { CompositorContract, WindowInfo, WorkspaceId, WorkspaceInfo } from './deps.types.ts';
+	import { focusTrap } from '#ui/a11y';
+	import { swipe } from '#ui/gestures';
+	import { animatePopover } from '#ui/motion';
+	import { setup } from '#ui/surface';
+	import type { ModuleContext, ServiceKey } from '#host/types';
 	import {
 		ContextMenu,
 		contextMenuTrigger,
+		createWmBusClient,
+		getSharedWmBusClient,
 		MatIcon,
 		truncate,
-		type ContextMenuApi
+		type ContextMenuApi,
+		type WmBusClient
 	} from '#ui';
 	import {
 		buildDockMenuItems,
@@ -37,49 +44,122 @@
 	} from './index.ts';
 	import WorkspacesPanel from './WorkspacesPanel.svelte';
 
+	interface PopoverWidgetLike {
+		popup?(): void;
+		popdown?(): void;
+	}
+
 	let {
 		ctx,
 		host,
 		config,
 		output = null,
+		monitorConnector = null,
+		orientation = 'horizontal',
 		active = false,
+		compositor: compositorProp = null,
 		onOpenPanel,
 		onTogglePanel
 	}: {
 		ctx?: ModuleContext<WorkspacesConfig> | null;
-		host?: { registry?: { useOptional<T>(token: any): T | undefined } } | null;
+		host?: { registry?: { useOptional<T>(token: ServiceKey): T | undefined } } | null;
 		config?: Partial<WorkspacesConfig>;
 		output?: string | null;
+		monitorConnector?: string | null;
+		orientation?: 'horizontal' | 'vertical';
 		active?: boolean;
+		compositor?: CompositorContract | null;
 		onOpenPanel?: () => void;
 		onTogglePanel?: () => void;
 	} = $props();
 
-	const resolvedCtx = $derived(ctx ?? getWorkspacesContext());
-	const opts = $derived(resolveWorkspacesOptions(resolvedCtx?.config, config));
-	const compositor = $derived<CompositorContract | undefined>(
-		resolvedCtx?.useOptional<CompositorContract>('compositor') ?? host?.registry?.useOptional<CompositorContract>('compositor')
+	let cfgRev = $state(0);
+	const ownCtx = $derived(getWorkspacesContext());
+	const resolvedCtx = $derived(ctx ?? ownCtx);
+	const baseConfig = $derived(
+		ownCtx?.config ?? (resolvedCtx?.id === 'bar' ? undefined : resolvedCtx?.config)
+	);
+	const opts = $derived.by(() => {
+		void cfgRev;
+		return resolveWorkspacesOptions(baseConfig, config);
+	});
+	const effectiveOutput = $derived(output ?? monitorConnector);
+	const isVertical = $derived(orientation === 'vertical');
+
+	const directCompositor = $derived(
+		compositorProp ??
+			ownCtx?.useOptional?.<CompositorContract>('compositor') ??
+			resolvedCtx?.useOptional?.<CompositorContract>('compositor') ??
+			host?.registry?.useOptional<CompositorContract>('compositor') ??
+			null
+	);
+
+	let fallbackWmBus = $state<WmBusClient | null>(null);
+	$effect(() => {
+		const c = resolvedCtx;
+		if (directCompositor || !c) {
+			fallbackWmBus = null;
+			return;
+		}
+		if (c.scope) {
+			fallbackWmBus = getSharedWmBusClient(c) ?? null;
+			return;
+		}
+		const client = createWmBusClient(c);
+		fallbackWmBus = client;
+		return () => {
+			client.dispose();
+			if (fallbackWmBus === client) fallbackWmBus = null;
+		};
+	});
+
+	const compositor = $derived(
+		directCompositor ?? (fallbackWmBus as unknown as CompositorContract | null)
 	);
 	const delegateToggle = $derived(onTogglePanel ?? onOpenPanel);
 
 	let popOpen = $state(false);
-	let popoverWidget: any = null;
+	let popoverWidget: PopoverWidgetLike | null = null;
 	let dockCtxMenu: ContextMenuApi | null = null;
 	const wsCtxMenus = new Map<string, ContextMenuApi>();
 	const groupCtxMenus = new Map<string, ContextMenuApi>();
 
 	const isPanelOpen = $derived(Boolean(active || popOpen));
 
+	function fire(promise: Promise<unknown> | undefined): void {
+		void promise?.catch(() => {});
+	}
+
+	$effect(() => {
+		const c = ownCtx ?? resolvedCtx;
+		if (!c || typeof c.on !== 'function') return;
+		const offSetting = c.on('host:setting-changed', (ev: { moduleId?: string }) => {
+			if (ev?.moduleId === 'workspaces' || ev?.moduleId === 'applets/workspaces' || ev?.moduleId === c.id) {
+				cfgRev++;
+			}
+		});
+		const offClose = c.on('surface:close-all', () => {
+			closePopover();
+			dockCtxMenu?.close();
+			for (const menu of wsCtxMenus.values()) menu.close();
+			for (const menu of groupCtxMenus.values()) menu.close();
+		});
+		return () => {
+			offSetting();
+			offClose();
+		};
+	});
+
 	const workspaces = $derived.by<WorkspaceInfo[]>(() => {
 		if (!compositor) return [];
-		const list = filterWorkspacesForOutput(compositor.workspaces, output);
+		const list = filterWorkspacesForOutput(compositor.workspaces, effectiveOutput);
 		if (list.length > 0) return list;
 		return [
 			{
 				id: 1,
 				idx: 1,
 				name: null,
-				output: output ?? null,
+				output: effectiveOutput ?? null,
 				active: true,
 				focused: true,
 				urgent: false,
@@ -97,28 +177,55 @@
 		)
 	);
 
+	const windowsByWs = $derived.by(() => {
+		const map = new Map<WorkspaceId, WindowInfo[]>();
+		for (const w of compositor?.windows ?? []) {
+			if (w.workspaceId === null) continue;
+			const list = map.get(w.workspaceId);
+			if (list) list.push(w);
+			else map.set(w.workspaceId, [w]);
+		}
+		return map;
+	});
+
 	const visibleEntries = $derived(
 		smart.visible.map((ws) => {
-			const wsWindows = (compositor?.windows ?? []).filter((w) => w.workspaceId === ws.id);
+			const wsWindows = windowsByWs.get(ws.id) ?? [];
 			const groups = groupWorkspaceWindows(wsWindows);
 			const hasUrgent = ws.urgent || wsWindows.some((w) => w.urgent);
 			return { ws, wsWindows, groups, hasUrgent };
 		})
 	);
 
-	const liveGroupByKey = new Map<string, AppWindowGroup>();
-	const chipAttachCache = new Map<string, ReturnType<typeof setup>>();
 	const wsMenuAttachCache = new Map<string, ReturnType<typeof contextMenuTrigger>>();
 	const groupMenuAttachCache = new Map<string, ReturnType<typeof contextMenuTrigger>>();
 	const attachDockMenu = contextMenuTrigger(() => dockCtxMenu);
 	const attachPopoverAnim = animatePopover();
+	const attachPopoverFocusTrap = focusTrap({
+		autoFocus: true,
+		restoreFocus: true,
+		active: () => popOpen,
+		onEscape: () => closePopover()
+	});
 	const attachWsSwipe = swipe({
 		minVelocity: 160,
 		onSwipe: (ev) => {
 			if (!compositor) return;
-			if (ev.direction === 'left') focusAdjacentWorkspace(compositor, workspaces, 1);
-			else if (ev.direction === 'right') focusAdjacentWorkspace(compositor, workspaces, -1);
+			if (ev.direction === 'left' || (isVertical && ev.direction === 'up')) {
+				focusAdjacentWorkspace(compositor, workspaces, 1);
+			} else if (ev.direction === 'right' || (isVertical && ev.direction === 'down')) {
+				focusAdjacentWorkspace(compositor, workspaces, -1);
+			}
 		}
+	});
+
+	onDestroy(() => {
+		wsMenuAttachCache.clear();
+		groupMenuAttachCache.clear();
+		wsCtxMenus.clear();
+		groupCtxMenus.clear();
+		dockCtxMenu = null;
+		popoverWidget = null;
 	});
 
 	function getWsMenuTrigger(wsKey: string) {
@@ -140,23 +247,24 @@
 	}
 
 	$effect(() => {
-		liveGroupByKey.clear();
 		const activeWsKeys = new Set<string>();
+		const activeGroupKeys = new Set<string>();
 		for (const e of visibleEntries) {
 			activeWsKeys.add(String(e.ws.id));
 			for (const g of e.groups) {
-				liveGroupByKey.set(`${String(e.ws.id)}:${g.key}`, g);
+				activeGroupKeys.add(`${String(e.ws.id)}:${g.key}`);
 			}
 		}
-		for (const key of chipAttachCache.keys()) {
-			if (!liveGroupByKey.has(key)) {
-				chipAttachCache.delete(key);
+		for (const key of groupMenuAttachCache.keys()) {
+			if (!activeGroupKeys.has(key)) {
 				groupMenuAttachCache.delete(key);
+				groupCtxMenus.delete(key);
 			}
 		}
 		for (const wsKey of wsMenuAttachCache.keys()) {
 			if (!activeWsKeys.has(wsKey)) {
 				wsMenuAttachCache.delete(wsKey);
+				wsCtxMenus.delete(wsKey);
 			}
 		}
 	});
@@ -181,7 +289,7 @@
 		}
 	}
 
-	const attachPopover = setup((widget: any) => {
+	const attachPopover = setup((widget: PopoverWidgetLike) => {
 		popoverWidget = widget;
 		queueMicrotask(() => {
 			if (popOpen && popoverWidget === widget) {
@@ -193,51 +301,19 @@
 		};
 	});
 
-	function getChipController(menuKey: string) {
-		let cached = chipAttachCache.get(menuKey);
-		if (!cached) {
-			cached = setup((widget: any) => {
-				const Gtk = getGI('Gtk', '4.0');
-				if (!Gtk || typeof widget.add_controller !== 'function') return;
-				const scope = new SignalScope();
-
-				// Middle-click closes single window directly
-				const mid = new Gtk.GestureClick({ button: 2 });
-				scope.connect(mid, 'released', () => {
-					const grp = liveGroupByKey.get(menuKey);
-					if (grp && grp.count === 1 && compositor) {
-						mid.set_state?.(Gtk.EventSequenceState?.CLAIMED ?? 1);
-						void compositor.closeWindow(grp.primaryWindow.id);
-					}
-				});
-				widget.add_controller(mid);
-				scope.add(() => widget.remove_controller?.(mid));
-
-				// Discrete scroll on a consolidated multi-window app group cycles instances
-				const scroll = new Gtk.EventControllerScroll({
-					flags:
-						(Gtk.EventControllerScrollFlags?.VERTICAL ?? 1) |
-						(Gtk.EventControllerScrollFlags?.DISCRETE ?? 4)
-				});
-				scope.connect(scroll, 'scroll', (_c: any, _dx: number, dy: number) => {
-					const grp = liveGroupByKey.get(menuKey);
-					if (!grp || grp.count < 2 || dy === 0 || !compositor) return false;
-					const next = pickCycledGroupWindow(
-						grp,
-						compositor.focusedWindow?.id ?? null,
-						dy > 0 ? 1 : -1
-					);
-					void compositor.focusWindow(next.id);
-					return true;
-				});
-				widget.add_controller(scroll);
-				scope.add(() => widget.remove_controller?.(scroll));
-
-				return () => scope.dispose();
-			});
-			chipAttachCache.set(menuKey, cached);
-		}
-		return cached;
+	function handleChipWheel(
+		group: AppWindowGroup,
+		e: { deltaY: number; preventDefault: () => void }
+	): boolean {
+		if (group.count < 2 || e.deltaY === 0 || !compositor) return false;
+		e.preventDefault();
+		const next = pickCycledGroupWindow(
+			group,
+			compositor.focusedWindow?.id ?? null,
+			e.deltaY > 0 ? 1 : -1
+		);
+		fire(compositor.focusWindow(next.id));
+		return true;
 	}
 
 	function handleGroupClick(group: AppWindowGroup) {
@@ -245,7 +321,7 @@
 		if (group.isFocused) {
 			openPanelOrPopover();
 		} else {
-			void compositor.focusWindow(group.primaryWindow.id);
+			fire(compositor.focusWindow(group.primaryWindow.id));
 		}
 	}
 
@@ -267,22 +343,26 @@
 			return `${name} (${group.count} in WS ${ws.idx})${urgentTag}\n${titles}`;
 		}
 		const w = group.primaryWindow;
-		return `${name}${w.title ? ` — ${w.title}` : ''} (WS ${ws.idx})${urgentTag}`;
+		const titlePart = w.title && w.title !== name ? ` — ${w.title}` : '';
+		return `${name}${titlePart} (WS ${ws.idx})${urgentTag}`;
 	}
 </script>
 
 {#if compositor}
 	<box
 		class="ws-dock ws-applet-dock"
+		class:vertical={isVertical}
+		orientation={isVertical ? 'vertical' : 'horizontal'}
 		spacing={5}
-		valign="center"
+		valign={isVertical ? 'start' : 'center'}
+		halign={isVertical ? 'center' : 'start'}
 		accessible-role="navigation"
 		aria-label="Workspaces and open applications"
 		{@attach attachDockMenu}
 		{@attach attachWsSwipe}
-		onscroll={({ dy }: { dy: number }) => {
-			if (dy > 0) focusAdjacentWorkspace(compositor, workspaces, 1);
-			else if (dy < 0) focusAdjacentWorkspace(compositor, workspaces, -1);
+		onscroll={({ deltaY }: { deltaY: number }) => {
+			if (deltaY > 0) focusAdjacentWorkspace(compositor, workspaces, 1);
+			else if (deltaY < 0) focusAdjacentWorkspace(compositor, workspaces, -1);
 		}}
 	>
 		<ContextMenu
@@ -295,9 +375,10 @@
 			<popover
 				{@attach attachPopoverAnim}
 				{@attach attachPopover}
+				{@attach attachPopoverFocusTrap}
 				autohide={true}
 				class="shell-popover ws-applet-popover"
-				position="bottom"
+				position={isVertical ? 'right' : 'bottom'}
 				has-arrow={false}
 				onclosed={() => (popOpen = false)}
 			>
@@ -305,23 +386,26 @@
 					ctx={resolvedCtx}
 					{host}
 					{config}
-					{output}
+					output={effectiveOutput}
+					compositor={directCompositor}
+					active={popOpen}
 					presentation="popover"
 					onClose={closePopover}
 				/>
 			</popover>
 		{/if}
 
-		{#if opts.showOverviewButton && compositor.overview}
+		{#if opts.showOverviewButton && typeof compositor.overview?.toggle === 'function'}
 			<button
 				class="shell-pill icon-only ws-overview-btn"
 				class:active={compositor.overview.isOpen}
 				valign="center"
+				halign="center"
 				focusable
 				aria-label={compositor.overview.isOpen ? 'Close workspace overview' : 'Open workspace overview'}
 				aria-pressed={compositor.overview.isOpen}
 				tooltip={compositor.overview.isOpen ? 'Close Overview' : 'Toggle Workspace Overview'}
-				onclick={() => void compositor.overview?.toggle()}
+				onclick={() => fire(compositor.overview?.toggle())}
 			>
 				<MatIcon name="view_carousel" size={15} />
 			</button>
@@ -337,6 +421,7 @@
 					class:active={isWsActive}
 					class:urgent={entry.hasUrgent}
 					valign="center"
+					halign="center"
 					focusable
 					aria-label={`Workspace ${entry.ws.idx}${entry.ws.name ? ` ${entry.ws.name}` : ''}, empty${entry.hasUrgent ? ', urgent' : ''}`}
 					aria-pressed={isWsActive}
@@ -344,7 +429,7 @@
 						? `Workspace ${entry.ws.idx} (${entry.ws.name}) · Empty`
 						: `Workspace ${entry.ws.idx} · Empty`}
 					{@attach getWsMenuTrigger(wsKey)}
-					onclick={() => void compositor.focusWorkspace(entry.ws.id)}
+					onclick={() => fire(compositor.focusWorkspace(entry.ws.id))}
 				>
 					<ContextMenu
 						label={`Workspace ${entry.ws.idx} actions`}
@@ -361,31 +446,34 @@
 			{:else}
 				<box
 					class="shell-pill ws-group"
+					class:vertical={isVertical}
 					class:active={isWsActive}
 					class:urgent={entry.hasUrgent}
+					orientation={isVertical ? 'vertical' : 'horizontal'}
 					spacing={1}
 					valign="center"
-					{@attach getWsMenuTrigger(wsKey)}
+					halign="center"
 				>
 					<button
 						class="ws-idx-btn"
 						class:active={isWsActive}
 						valign="center"
+						halign="center"
 						focusable
 						aria-label={`Workspace ${entry.ws.idx}${entry.ws.name ? ` ${entry.ws.name}` : ''}, ${entry.wsWindows.length} window${entry.wsWindows.length === 1 ? '' : 's'}${entry.hasUrgent ? ', urgent' : ''}`}
 						aria-pressed={isWsActive}
 						tooltip={entry.ws.name
-							? `Workspace ${entry.ws.idx} (${entry.ws.name}) · ${entry.wsWindows.length} windows`
-							: `Workspace ${entry.ws.idx} · ${entry.wsWindows.length} windows`}
+							? `Workspace ${entry.ws.idx} (${entry.ws.name}) · ${entry.wsWindows.length} window${entry.wsWindows.length === 1 ? '' : 's'}`
+							: `Workspace ${entry.ws.idx} · ${entry.wsWindows.length} window${entry.wsWindows.length === 1 ? '' : 's'}`}
 						{@attach getWsMenuTrigger(wsKey)}
-						onclick={() => void compositor.focusWorkspace(entry.ws.id)}
+						onclick={() => fire(compositor.focusWorkspace(entry.ws.id))}
 					>
 						<ContextMenu
 							label={`Workspace ${entry.ws.idx} actions`}
 							items={() => buildWorkspaceMenuItems(entry.ws, entry.wsWindows, compositor)}
 							onbind={(api) => wsCtxMenus.set(wsKey, api)}
 						/>
-						<box spacing={2} valign="center">
+						<box spacing={2} valign="center" halign="center">
 							<label class="ws-idx-label shell-num" class:active={isWsActive}>{entry.ws.idx}</label>
 							{#if entry.hasUrgent}
 								<MatIcon name="priority_high" size={12} class="shell-danger-icon" />
@@ -393,7 +481,7 @@
 						</box>
 					</button>
 
-					<box class="ws-sep" valign="center" />
+					<box class="ws-sep" class:vertical={isVertical} valign="center" halign="center" />
 
 					{#each entry.groups as group (`${wsKey}:${group.key}`)}
 						{@const menuKey = `${wsKey}:${group.key}`}
@@ -408,7 +496,13 @@
 							aria-pressed={group.isFocused}
 							aria-expanded={group.isFocused ? isPanelOpen : undefined}
 							tooltip={chipTooltip(group, entry.ws)}
-							{@attach getChipController(menuKey)}
+							onpointerup={(e: { button: number; preventDefault(): void }) => {
+								if (e.button === 1 && group.count === 1 && compositor) {
+									e.preventDefault();
+									fire(compositor.closeWindow(group.primaryWindow.id));
+								}
+							}}
+							onwheel={(e: { deltaY: number; preventDefault(): void }) => handleChipWheel(group, e)}
 							{@attach getGroupMenuTrigger(menuKey)}
 							onclick={() => handleGroupClick(group)}
 						>
@@ -476,7 +570,7 @@
 									{/if}
 								</overlay>
 
-								{#if opts.showFocusedLabel && group.isFocused}
+								{#if opts.showFocusedLabel && !isVertical && group.isFocused}
 									<label class="ws-focused-app">{formatFocusedAppLabel(group)}</label>
 								{/if}
 

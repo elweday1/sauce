@@ -1,5 +1,19 @@
 /* Focus Modes Module (src/modules/applets/focus-mode/style.css) */
 
+.fm-panel.standalone {
+	padding: 14px;
+}
+
+.fm-empty {
+	padding: 16px 12px;
+}
+
+.fm-empty-title {
+	font-weight: 600;
+	font-size: var(--shell-text-md);
+	color: var(--shell-fg);
+}
+
 button.fm-pill.active {
 	background-color: var(--shell-pill-active-bg);
 	border-color: var(--shell-secondary);

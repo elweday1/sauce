@@ -1,7 +1,8 @@
 <script lang="ts">
-	import Gtk from 'gi://Gtk?version=4.0';
 	import type { TrayContract, TrayItemInfo } from './types.ts';
-	import { animatePopover, announce, setup, SignalScope } from '#gtk';
+	import { announce } from '#ui/a11y';
+	import { animatePopover } from '#ui/motion';
+	import { setup } from '#ui/surface';
 	import type { ModuleContext } from '#host';
 	import {
 		contextMenuTrigger,
@@ -32,11 +33,12 @@
 	const tray = $derived(
 		trayProp ?? resolvedCtx?.useOptional<TrayContract>('tray') ?? getTrayService() ?? null
 	);
-	const maxVisible = $derived(
-		typeof (config?.maxVisible ?? resolvedCtx?.config?.maxVisible) === 'number'
-			? Math.max(1, Number(config?.maxVisible ?? resolvedCtx?.config?.maxVisible))
-			: 8
-	);
+	const maxVisible = $derived.by(() => {
+		const raw = config?.maxVisible ?? resolvedCtx?.config?.maxVisible;
+		if (raw === undefined || raw === null) return 8;
+		const n = Number(raw);
+		return Number.isFinite(n) ? Math.max(1, Math.floor(n)) : 8;
+	});
 
 	const allItems = $derived<TrayItemInfo[]>(tray?.items ?? []);
 	const activeVisiblePool = $derived(allItems.filter((i) => i.visibility === 'visible'));
@@ -46,6 +48,9 @@
 	const disabledItems = $derived(allItems.filter((i) => i.visibility === 'disabled'));
 	const overflowItems = $derived([...autoOverflowItems, ...manualHiddenItems]);
 	const hasAnyVisibleUi = $derived(barItems.length > 0 || overflowItems.length > 0 || disabledItems.length > 0);
+	const overflowSummary = $derived(
+		`${overflowItems.length} hidden${disabledItems.length > 0 ? `, ${disabledItems.length} disabled` : ''}`
+	);
 
 	let itemMenus: Record<string, DBusMenuApi | null> = {};
 	let overflowMenus: Record<string, DBusMenuApi | null> = {};
@@ -53,6 +58,9 @@
 	let pillWidget: any = null;
 	let overflowOpen = $state(false);
 	let showManageView = $state(false);
+
+	const trayCleanupAttachments = new Map<string, ReturnType<typeof setup>>();
+	const ctxTriggerAttachments = new Map<string, ReturnType<typeof contextMenuTrigger>>();
 
 	function iconFileFor(item: TrayItemInfo): string | null {
 		return item.iconName && item.iconName.startsWith('/') ? item.iconName : null;
@@ -64,6 +72,10 @@
 
 	async function handlePrimaryClick(item: TrayItemInfo, menuApi: DBusMenuApi | null, closeOverflow = false) {
 		if (!tray) return;
+		if (item.itemIsMenu && menuApi) {
+			menuApi.open();
+			return;
+		}
 		if (closeOverflow) overflowPopover?.popdown?.();
 		try {
 			await tray.activate(item.id, 0, 0);
@@ -83,42 +95,48 @@
 		);
 	}
 
-	function attachTrayInput(item: TrayItemInfo) {
-		return setup((w: any) => {
-			const scope = new SignalScope();
-			const midClick = new Gtk.GestureClick();
-			midClick.set_button(2);
-			scope.connect(midClick, 'released', (_g: any, _n: number, x: number, y: number) => {
-				void tray?.secondaryActivate?.(item.id, x, y);
-			});
-			w.add_controller(midClick);
+	function attachTrayCleanup(slot: 'bar' | 'overflow', itemId: string) {
+		const key = `${slot}:${itemId}`;
+		let fn = trayCleanupAttachments.get(key);
+		if (fn) return fn;
 
-			const scrollCtrl = new Gtk.EventControllerScroll({
-				flags: Gtk.EventControllerScrollFlags.BOTH_AXES | Gtk.EventControllerScrollFlags.DISCRETE
-			});
-			scope.connect(scrollCtrl, 'scroll', (_c: any, dx: number, dy: number) => {
-				if (Math.abs(dy) >= Math.abs(dx) && dy !== 0) {
-					void tray?.scroll?.(item.id, dy > 0 ? -1 : 1, 'vertical');
-					return true;
-				}
-				if (dx !== 0) {
-					void tray?.scroll?.(item.id, dx > 0 ? 1 : -1, 'horizontal');
-					return true;
-				}
-				return false;
-			});
-			w.add_controller(scrollCtrl);
-
-			return () => {
-				scope.dispose();
-				try {
-					w.remove_controller(midClick);
-					w.remove_controller(scrollCtrl);
-				} catch {
-					// widget disposed
-				}
-			};
+		fn = setup(() => () => {
+			trayCleanupAttachments.delete(key);
+			ctxTriggerAttachments.delete(key);
+			if (slot === 'bar') delete itemMenus[itemId];
+			else delete overflowMenus[itemId];
 		});
+
+		trayCleanupAttachments.set(key, fn);
+		return fn;
+	}
+
+	function handleItemWheel(
+		itemId: string,
+		e: { deltaX: number; deltaY: number; preventDefault: () => void }
+	): boolean {
+		if (Math.abs(e.deltaY) >= Math.abs(e.deltaX) && e.deltaY !== 0) {
+			e.preventDefault();
+			void tray?.scroll?.(itemId, e.deltaY > 0 ? -1 : 1, 'vertical');
+			return true;
+		}
+		if (e.deltaX !== 0) {
+			e.preventDefault();
+			void tray?.scroll?.(itemId, e.deltaX > 0 ? 1 : -1, 'horizontal');
+			return true;
+		}
+		return false;
+	}
+
+	function attachContextTrigger(slot: 'bar' | 'overflow', itemId: string) {
+		const key = `${slot}:${itemId}`;
+		let fn = ctxTriggerAttachments.get(key);
+		if (!fn) {
+			const menus = slot === 'bar' ? itemMenus : overflowMenus;
+			fn = contextMenuTrigger(() => menus[itemId] ?? null);
+			ctxTriggerAttachments.set(key, fn);
+		}
+		return fn;
 	}
 
 	const attachPill = setup((w: any) => {
@@ -131,7 +149,15 @@
 	const attachOverflowPop = setup((w: any) => {
 		overflowPopover = w;
 		return () => {
-			if (overflowPopover === w) overflowPopover = null;
+			if (overflowPopover === w) {
+				overflowPopover = null;
+				queueMicrotask(() => {
+					if (!overflowPopover) {
+						overflowOpen = false;
+						showManageView = false;
+					}
+				});
+			}
 		};
 	});
 </script>
@@ -151,11 +177,18 @@
 				class="tray-item-btn"
 				focusable
 				aria-label={`${item.title} tray icon`}
-				aria-haspopup={item.hasMenu ? true : undefined}
-				tooltip={`${tip} (Click: Open · Right-click or long-press: Menu & Visibility)`}
+				aria-haspopup={true}
+				tooltip={`${tip} (Click: ${item.itemIsMenu ? 'Menu' : 'Open'} · Right-click or long-press: Menu & Visibility)`}
 				onclick={() => void handlePrimaryClick(item, itemMenus[item.id] ?? null)}
-				{@attach attachTrayInput(item)}
-				{@attach contextMenuTrigger(() => itemMenus[item.id] ?? null)}
+				onpointerup={(e: { button: number; offsetX: number; offsetY: number; preventDefault(): void }) => {
+					if (e.button === 1) {
+						e.preventDefault();
+						void tray?.secondaryActivate?.(item.id, e.offsetX, e.offsetY);
+					}
+				}}
+				onwheel={(e: { deltaX: number; deltaY: number; preventDefault(): void }) => handleItemWheel(item.id, e)}
+				{@attach attachTrayCleanup('bar', item.id)}
+				{@attach attachContextTrigger('bar', item.id)}
 			>
 				<DBusMenuPopover
 					{item}
@@ -178,10 +211,10 @@
 			<menubutton
 				class="tray-overflow-btn"
 				focusable
-				aria-label={`Tray overflow (${overflowItems.length} hidden)`}
+				aria-label={`Tray overflow (${overflowSummary})`}
 				aria-expanded={overflowOpen}
 				aria-haspopup={true}
-				tooltip={`Hidden & managed tray icons (${overflowItems.length} hidden${disabledItems.length > 0 ? `, ${disabledItems.length} disabled` : ''})`}
+				tooltip={`Hidden & managed tray icons (${overflowSummary})`}
 			>
 				<box spacing={2} valign="center" halign="center">
 					<MatIcon
@@ -210,6 +243,7 @@
 						{#if showManageView || overflowItems.length === 0}
 							<TrayPanel
 								presentation="popover"
+								active={overflowOpen}
 								ctx={resolvedCtx ?? undefined}
 								{tray}
 								onBack={overflowItems.length > 0 ? () => (showManageView = false) : undefined}
@@ -229,41 +263,57 @@
 									</button>
 								</centerbox>
 
-								<grid column-spacing={4} row-spacing={4}>
-									{#each overflowItems as item, idx (item.id)}
-										{@const isAuto = item.visibility === 'visible'}
-										<button
-											col={idx % 5}
-											row={Math.floor(idx / 5)}
-											class="tray-grid-btn"
-											focusable
-											aria-label={`${item.title} (${isAuto ? 'auto overflow' : 'hidden'})`}
-											aria-haspopup={true}
-											tooltip={`${item.title} (Right-click or long-press: Menu · Pin to Bar)`}
-											onclick={() => void handlePrimaryClick(item, overflowMenus[item.id] ?? null, true)}
-											{@attach contextMenuTrigger(() => overflowMenus[item.id] ?? null)}
-										>
-											<DBusMenuPopover
-												{item}
-												contract={tray}
-												inOverflow
-												isManualHidden={item.visibility === 'hidden'}
-												isAutoOverflow={isAuto}
-												onToggleVisibility={() => handleToggleVisibility(item)}
-												onbind={(api) => (overflowMenus[item.id] = api)}
-												onaction={() => overflowPopover?.popdown?.()}
-											/>
-											<TrayIcon
-												pixbuf={pixmapToPixbuf(item.iconPixmap)}
-												file={iconFileFor(item)}
-												iconName={iconThemeFor(item)}
-												fallbackMatIcon="apps"
-												size={19}
-												radius={4}
-											/>
-										</button>
-									{/each}
-								</grid>
+								<scrolledwindow
+									max-content-height={220}
+									propagate-natural-height
+									vscrollbar-policy="automatic"
+									hscrollbar-policy="never"
+								>
+									<grid column-spacing={4} row-spacing={4}>
+										{#each overflowItems as item, idx (item.id)}
+											{@const isAuto = item.visibility === 'visible'}
+											{@const tip = item.tooltip ? `${item.title} — ${item.tooltip}` : item.title}
+											<button
+												col={idx % 5}
+												row={Math.floor(idx / 5)}
+												class="tray-grid-btn"
+												focusable
+												aria-label={`${item.title} (${isAuto ? 'auto overflow' : 'hidden'})`}
+												aria-haspopup={true}
+												tooltip={`${tip} (Right-click or long-press: Menu · Pin to Bar)`}
+												onclick={() => void handlePrimaryClick(item, overflowMenus[item.id] ?? null, true)}
+												onpointerup={(e: { button: number; offsetX: number; offsetY: number; preventDefault(): void }) => {
+													if (e.button === 1) {
+														e.preventDefault();
+														void tray?.secondaryActivate?.(item.id, e.offsetX, e.offsetY);
+													}
+												}}
+												onwheel={(e: { deltaX: number; deltaY: number; preventDefault(): void }) => handleItemWheel(item.id, e)}
+												{@attach attachTrayCleanup('overflow', item.id)}
+												{@attach attachContextTrigger('overflow', item.id)}
+											>
+												<DBusMenuPopover
+													{item}
+													contract={tray}
+													inOverflow
+													isManualHidden={item.visibility === 'hidden'}
+													isAutoOverflow={isAuto}
+													onToggleVisibility={() => handleToggleVisibility(item)}
+													onbind={(api) => (overflowMenus[item.id] = api)}
+													onaction={() => overflowPopover?.popdown?.()}
+												/>
+												<TrayIcon
+													pixbuf={pixmapToPixbuf(item.iconPixmap)}
+													file={iconFileFor(item)}
+													iconName={iconThemeFor(item)}
+													fallbackMatIcon="apps"
+													size={19}
+													radius={4}
+												/>
+											</button>
+										{/each}
+									</grid>
+								</scrolledwindow>
 							</box>
 						{/if}
 					{/if}

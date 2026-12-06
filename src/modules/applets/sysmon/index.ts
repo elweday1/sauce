@@ -1,4 +1,6 @@
+import type { SessionContract } from './deps.types.ts';
 import type { ModuleBehavior, ModuleContext } from '#host';
+import { getSysmonStore } from './sysmon-store.svelte.ts';
 
 export interface SysmonModuleConfig {
 	showInGb?: boolean;
@@ -16,6 +18,8 @@ export function getSysmonContext(): ModuleContext<SysmonModuleConfig> | null {
 export const sysmonModule: ModuleBehavior<SysmonModuleConfig> = {
 	start(ctx) {
 		activeCtx = ctx;
+		const store = getSysmonStore(() => ctx.useOptional<SessionContract>('session'));
+		store.configure({ pollIntervalMs: ctx.config.pollIntervalMs });
 		return () => {
 			if (activeCtx === ctx) activeCtx = null;
 		};

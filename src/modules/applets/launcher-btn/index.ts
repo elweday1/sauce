@@ -20,7 +20,7 @@ export function getLauncherBtnContext(): ModuleContext<LauncherBtnConfig> | null
 
 export const launcherBtnModule: ModuleBehavior<LauncherBtnConfig> = {
 	surfaces: {
-		pill: () => import('./LauncherBtnPill.svelte')
+		pill: () => import('./LauncherBtnPill.svelte').then((m) => m.default)
 	},
 	start(ctx) {
 		activeCtx = ctx;

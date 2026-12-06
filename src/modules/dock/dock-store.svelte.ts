@@ -2,16 +2,21 @@
  * Standalone Pinned + Running App Dock Store (`src/modules/dock/dock-store.svelte.ts`).
  *
  * - Consolidates pinned `.desktop` entries with live `CompositorContract.windows` by normalized `appId`.
- * - Resolves icons, names, and `Gio.AppInfo.launch` handles lazily from `Gio.AppInfo.get_all()`.
+ * - Resolves icons, names, and app launches lazily via `#sys/desktop` (`apps`) and `#ui` (`launchDesktopApp`).
  * - Supports click-to-focus, multi-window cycling, launch, new window, close all, and persistent pinning.
  */
 
-import { getGI, getStateDir, JsonStore } from '#gtk';
+import { subscribeDbusSignal } from '#sys/dbus';
+import { apps, type DesktopAppInfo } from '#sys/desktop';
+import { getStateDir, JsonStore } from '#sys/storage';
 import type { ModuleContext } from '#host';
-import { launchDesktopApp } from '../../ui/lib/desktop-launch.ts';
-import type { CompositorContract, WindowInfo } from './deps.types.ts';
-import type { InputModeContract } from './deps.types.ts';
-import type { WindowThumbsContract } from './deps.types.ts';
+import { launchDesktopApp } from '#ui';
+import type {
+	CompositorContract,
+	InputModeContract,
+	WindowInfo,
+	WindowThumbsContract
+} from './deps.types.ts';
 
 export type DockPosition = 'bottom' | 'left' | 'right';
 export type DockVisibility = 'always' | 'dodge-windows' | 'auto-hide';
@@ -35,6 +40,7 @@ export interface ResolvedDesktopApp {
 	iconName: string;
 	gicon: any | null;
 	appInfo: any | null;
+	executable?: string | null;
 }
 
 export interface UnityLauncherState {
@@ -229,11 +235,18 @@ interface PersistedDockPins {
 	pinned: string[] | null;
 }
 
-const dockPinStore = new JsonStore<PersistedDockPins>({
-	path: `${getStateDir('shell')}/dock_pins.json`,
-	defaults: { pinned: null },
-	debounceMs: 120
-});
+let _dockPinStore: JsonStore<PersistedDockPins> | null = null;
+
+function getDockPinStore(): JsonStore<PersistedDockPins> {
+	if (!_dockPinStore) {
+		_dockPinStore = new JsonStore<PersistedDockPins>({
+			path: `${getStateDir('shell')}/dock_pins.json`,
+			defaults: { pinned: null },
+			debounceMs: 120
+		});
+	}
+	return _dockPinStore;
+}
 
 export class DockStore {
 	config = $state<DockConfig>(parseDockConfig({}));
@@ -251,7 +264,8 @@ export class DockStore {
 
 	#desktopIndex: Map<string, ResolvedDesktopApp> | null = null;
 	#focusHandler: ((monitorKey?: string) => boolean) | null = null;
-	#unitySubId: number | null = null;
+	#unityUnsub: (() => void) | null = null;
+	#appsWatchUnsub: (() => void) | null = null;
 	#unityByKey = $state<Record<string, UnityLauncherState>>({});
 
 	isVertical = $derived(this.config.position === 'left' || this.config.position === 'right');
@@ -271,22 +285,18 @@ export class DockStore {
 
 	#subscribeUnityLauncher(): void {
 		this.#unsubscribeUnityLauncher();
-		const Gio = getGI('Gio', '2.0');
-		if (!Gio?.DBus?.session?.signal_subscribe) return;
 		try {
-			this.#unitySubId = Gio.DBus.session.signal_subscribe(
-				null,
-				'com.canonical.Unity.LauncherEntry',
-				'Update',
-				null,
-				null,
-				Gio.DBusSignalFlags?.NONE ?? 0,
-				(_conn: any, _sender: string, _path: string, _iface: string, _signal: string, params: any) => {
+			this.#unityUnsub = subscribeDbusSignal(
+				'session',
+				{
+					interfaceName: 'com.canonical.Unity.LauncherEntry',
+					member: 'Update'
+				},
+				(unpacked) => {
 					try {
-						const unpacked = params?.deepUnpack?.();
 						if (!Array.isArray(unpacked) || unpacked.length < 2) return;
 						const rawUri = String(unpacked[0] ?? '').trim();
-						const propsRaw = unpacked[1];
+						const propsRaw = unpacked[1] as Record<string, any> | null;
 						if (!rawUri || !propsRaw || typeof propsRaw !== 'object') return;
 
 						const stripped = rawUri.replace(/^application:\/\//i, '').trim();
@@ -332,16 +342,16 @@ export class DockStore {
 				}
 			);
 		} catch {
-			this.#unitySubId = null;
+			this.#unityUnsub = null;
 		}
 	}
 
 	#unsubscribeUnityLauncher(): void {
-		if (this.#unitySubId === null) return;
-		const id = this.#unitySubId;
-		this.#unitySubId = null;
+		if (!this.#unityUnsub) return;
+		const unsub = this.#unityUnsub;
+		this.#unityUnsub = null;
 		try {
-			getGI('Gio', '2.0')?.DBus?.session?.signal_unsubscribe?.(id);
+			unsub();
 		} catch {
 			// ignore
 		}
@@ -365,7 +375,7 @@ export class DockStore {
 		this.userSuppressed = false;
 		this.shownOnAnyMonitor = false;
 
-		const persisted = dockPinStore.current;
+		const persisted = getDockPinStore().current;
 		if (Array.isArray(persisted?.pinned)) {
 			this.pinnedIds = [...persisted.pinned];
 		} else {
@@ -373,12 +383,27 @@ export class DockStore {
 		}
 
 		this.#subscribeUnityLauncher();
+		this.#appsWatchUnsub?.();
+		this.#appsWatchUnsub = apps.watchInstalled(() => this.refreshDesktopCache());
+	}
+
+	updateConfig(rawConfig: Record<string, unknown>): void {
+		const parsed = parseDockConfig(rawConfig);
+		this.config = parsed;
+		const persisted = getDockPinStore().current;
+		if (!Array.isArray(persisted?.pinned)) {
+			this.pinnedIds = [...parsed.pinned];
+		}
 	}
 
 	teardown(): void {
+		this.#cancelDesktopIndexWarmup();
 		this.#unsubscribeUnityLauncher();
+		this.#appsWatchUnsub?.();
+		this.#appsWatchUnsub = null;
 		this.#unityByKey = {};
 		this.#desktopIndex = null;
+		this.#directLookupCache.clear();
 		this.#focusHandler = null;
 		this.ctx = null;
 		this.compositor = null;
@@ -402,51 +427,39 @@ export class DockStore {
 		return this.#focusHandler ? Boolean(this.#focusHandler(monitorKey)) : false;
 	}
 
+	#toResolvedApp(info: DesktopAppInfo, fallbackId?: string): ResolvedDesktopApp {
+		const desktopId = String(info.id || fallbackId || '').trim();
+		const key = normalizeAppKey(desktopId);
+		return {
+			desktopId,
+			key,
+			name: info.name || humanizeAppId(desktopId),
+			iconName: info.icon || 'application-x-executable',
+			gicon: null,
+			appInfo: null,
+			executable: info.executable
+		};
+	}
+
 	#ensureDesktopIndex(): Map<string, ResolvedDesktopApp> {
 		if (this.#desktopIndex) return this.#desktopIndex;
 		const index = new Map<string, ResolvedDesktopApp>();
 		this.#desktopIndex = index;
 
-		const Gio = getGI('Gio', '2.0');
-		if (!Gio?.AppInfo?.get_all) return index;
-
 		try {
-			const all = Gio.AppInfo.get_all();
-			if (!Array.isArray(all)) return index;
+			const all = apps.list();
 			for (const info of all) {
-				if (!info) continue;
-				const desktopId = String(info.get_id?.() ?? '').trim();
+				const desktopId = String(info.id ?? '').trim();
 				if (!desktopId) continue;
-				const key = normalizeAppKey(desktopId);
-				const name = String(info.get_display_name?.() ?? info.get_name?.() ?? humanizeAppId(desktopId));
-				const gicon = info.get_icon?.() ?? null;
-				const iconName =
-					typeof gicon?.to_string === 'function'
-						? String(gicon.to_string())
-						: 'application-x-executable';
-
-				const record: ResolvedDesktopApp = {
-					desktopId,
-					key,
-					name,
-					iconName,
-					gicon,
-					appInfo: info
-				};
-
-				index.set(key, record);
+				const record = this.#toResolvedApp(info);
+				index.set(record.key, record);
 				index.set(desktopId.toLowerCase(), record);
 
-				// Map StartupWMClass and reverse-DNS tail stem so Wayland `app_id` matches reliably
-				const wmClass = String(info.get_startup_wm_class?.() ?? '').trim().toLowerCase();
-				if (wmClass && !index.has(wmClass)) {
-					index.set(wmClass, record);
-				}
-				const tail = key.split('.').pop();
+				const tail = record.key.split('.').pop();
 				if (tail && !index.has(tail)) {
 					index.set(tail, record);
 				}
-				const execBin = String(info.get_executable?.() ?? '')
+				const execBin = String(info.executable ?? '')
 					.split('/')
 					.pop()
 					?.trim()
@@ -456,7 +469,7 @@ export class DockStore {
 				}
 			}
 		} catch {
-			// headless / Gio unavailable
+			// headless / desktop apps unavailable
 		}
 
 		return index;
@@ -464,26 +477,27 @@ export class DockStore {
 
 	#desktopIndexVersion = $state(0);
 	#desktopIndexScheduled = false;
+	#warmupTimer: ReturnType<typeof setTimeout> | null = null;
 	#directLookupCache = new Map<string, ResolvedDesktopApp | null>();
+
+	#cancelDesktopIndexWarmup(): void {
+		if (this.#warmupTimer !== null) {
+			clearTimeout(this.#warmupTimer);
+			this.#warmupTimer = null;
+		}
+		this.#desktopIndexScheduled = false;
+	}
 
 	#scheduleDesktopIndexWarmup(): void {
 		if (this.#desktopIndex || this.#desktopIndexScheduled) return;
 		this.#desktopIndexScheduled = true;
-		const GLib = getGI('GLib', '2.0');
-		const run = () => {
+		this.#warmupTimer = setTimeout(() => {
+			this.#warmupTimer = null;
 			this.#desktopIndexScheduled = false;
 			if (this.#desktopIndex) return;
 			this.#ensureDesktopIndex();
 			this.#desktopIndexVersion += 1;
-		};
-		if (GLib?.timeout_add) {
-			GLib.timeout_add(GLib.PRIORITY_LOW ?? 300, 600, () => {
-				run();
-				return GLib.SOURCE_REMOVE ?? false;
-			});
-		} else {
-			setTimeout(run, 600);
-		}
+		}, 600);
 	}
 
 	resolveDesktopApp(rawAppId: string): ResolvedDesktopApp | null {
@@ -501,42 +515,23 @@ export class DockStore {
 			if (hit) return hit;
 		}
 
-		// Fast path 2: O(1) direct DesktopAppInfo lookup (avoids blocking boot with Gio.AppInfo.get_all())
+		// Fast path 2: O(1) direct DesktopAppInfo lookup (avoids blocking boot with full scan)
 		if (this.#directLookupCache.has(key)) {
 			const cached = this.#directLookupCache.get(key) ?? null;
 			if (cached) return cached;
 		} else {
-			const DesktopAppInfo =
-				getGI('GioUnix', '2.0')?.DesktopAppInfo ?? getGI('Gio', '2.0')?.DesktopAppInfo;
-			if (DesktopAppInfo?.new) {
-				const candidate = clean.endsWith('.desktop') ? clean : `${clean}.desktop`;
-				try {
-					const info = DesktopAppInfo.new(candidate);
-					if (info) {
-						const gicon = info.get_icon?.() ?? null;
-						const rec: ResolvedDesktopApp = {
-							desktopId: candidate,
-							key,
-							name: String(info.get_display_name?.() ?? humanizeAppId(clean)),
-							iconName:
-								typeof gicon?.to_string === 'function'
-									? String(gicon.to_string())
-									: 'application-x-executable',
-							gicon,
-							appInfo: info
-						};
-						this.#directLookupCache.set(key, rec);
-						this.#desktopIndex?.set(key, rec);
-						return rec;
-					}
-				} catch {
-					// not found
-				}
+			const candidate = clean.endsWith('.desktop') ? clean : `${clean}.desktop`;
+			const info = apps.find(candidate);
+			if (info) {
+				const rec = this.#toResolvedApp(info, candidate);
+				this.#directLookupCache.set(key, rec);
+				this.#desktopIndex?.set(key, rec);
+				return rec;
 			}
 			this.#directLookupCache.set(key, null);
 		}
 
-		// Defer full Gio.AppInfo.get_all() scan to low-priority post-boot idle
+		// Defer full desktop app index scan to post-boot timer
 		if (!this.#desktopIndex) {
 			this.#scheduleDesktopIndexWarmup();
 		}
@@ -546,6 +541,7 @@ export class DockStore {
 	refreshDesktopCache(): void {
 		this.#desktopIndex = null;
 		this.#directLookupCache.clear();
+		this.#desktopIndexVersion += 1;
 	}
 
 	toggleVisible(force?: boolean): boolean {
@@ -581,7 +577,7 @@ export class DockStore {
 	}
 
 	#persistPins(): void {
-		dockPinStore.set({ pinned: [...this.pinnedIds] });
+		getDockPinStore().set({ pinned: [...this.pinnedIds] });
 	}
 
 	#matchesPinnedItem(rawPinned: string, targetKey: string): boolean {
@@ -646,12 +642,15 @@ export class DockStore {
 
 	launchApp(appId: string): boolean {
 		const resolved = this.resolveDesktopApp(appId);
-		const appInfo = resolved?.appInfo;
-		if (!appInfo) return false;
-		const ok = launchDesktopApp({
-			appId: resolved?.desktopId ?? appId,
-			appInfo
-		});
+		if (!resolved) return false;
+		const desktopId = resolved.desktopId;
+		let ok = Boolean(desktopId && apps.launch(desktopId));
+		if (!ok && resolved.executable) {
+			ok = launchDesktopApp({
+				appId: desktopId || appId,
+				fallbackExec: resolved.executable
+			});
+		}
 		if (!ok) {
 			console.error(`[shell:dock] Failed launching "${appId}"`);
 		}
@@ -662,13 +661,19 @@ export class DockStore {
 		const cleanFiles = files.map((f) => f.trim()).filter(Boolean);
 		if (cleanFiles.length === 0) return this.launchApp(appId);
 		const resolved = this.resolveDesktopApp(appId);
-		const appInfo = resolved?.appInfo;
-		if (!appInfo) return false;
-		const ok = launchDesktopApp({
-			appId: resolved?.desktopId ?? appId,
-			appInfo,
-			files: cleanFiles
-		});
+		if (!resolved) return false;
+		const uris = cleanFiles.map((f) =>
+			/^[a-z][a-z0-9+.-]*:\/\//i.test(f) ? f : `file://${encodeURI(f)}`
+		);
+		const desktopId = resolved.desktopId;
+		let ok = Boolean(desktopId && apps.launch(desktopId, uris));
+		if (!ok && resolved.executable) {
+			ok = launchDesktopApp({
+				appId: desktopId || appId,
+				fallbackExec: resolved.executable,
+				files: cleanFiles
+			});
+		}
 		if (!ok) {
 			console.error(`[shell:dock] Failed launching "${appId}" with files`);
 		}

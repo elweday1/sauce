@@ -1,4 +1,4 @@
-import { execAsync } from '#gtk';
+import { exec } from '#sys/process';
 import { spawnInAppScope } from './app-scope.ts';
 import { defineSettings, owned, type ModuleBehavior, type ModuleContext } from '#host';
 import { createLauncherController, type LauncherController } from './controller.svelte.ts';
@@ -124,6 +124,12 @@ function getExternalLauncherCommand(config?: LauncherModuleConfig): string | str
 	return null;
 }
 
+function launchExternalLauncher(cmd: string | string[]): void {
+	if (spawnInAppScope('external-launcher', cmd)) return;
+	const argv = Array.isArray(cmd) ? cmd : ['sh', '-c', cmd];
+	void exec(argv).catch(() => {});
+}
+
 /** Opens the built-in launcher overlay OR delegates to configured external launcher. */
 export async function openLauncher(
 	category?: string
@@ -131,9 +137,7 @@ export async function openLauncher(
 	const extCmd = getExternalLauncherCommand(activeCtx?.config);
 	const tab = normalizeLauncherTab(category);
 	if (extCmd) {
-		if (!spawnInAppScope('external-launcher', extCmd)) {
-			void execAsync(extCmd).catch(() => {});
-		}
+		launchExternalLauncher(extCmd);
 		return { open: true, external: true, tab };
 	}
 	state = { open: true, tab, openSeq: state.openSeq + 1 };
@@ -164,9 +168,7 @@ export async function toggleLauncher(
 	const extCmd = getExternalLauncherCommand(activeCtx?.config);
 	const targetTab = category !== undefined ? normalizeLauncherTab(category) : state.tab;
 	if (extCmd) {
-		if (!spawnInAppScope('external-launcher', extCmd)) {
-			void execAsync(extCmd).catch(() => {});
-		}
+		launchExternalLauncher(extCmd);
 		return { open: true, external: true, tab: targetTab };
 	}
 	if (state.open && (category === undefined || state.tab === targetTab)) {
@@ -203,8 +205,14 @@ export const launcherModule: ModuleBehavior<LauncherModuleConfig> = {
 			});
 		}
 
-		const offOpen = ctx.on('launcher:open', (payload: any) => {
-			void openLauncher(typeof payload === 'string' ? payload : payload?.category);
+		const offOpen = ctx.on('launcher:open', (payload: unknown) => {
+			const category =
+				typeof payload === 'string'
+					? payload
+					: payload && typeof payload === 'object' && 'category' in payload
+						? String((payload as { category?: unknown }).category ?? '')
+						: undefined;
+			void openLauncher(category);
 		});
 		const offClose = ctx.on('launcher:close', () => {
 			closeLauncher();
@@ -212,8 +220,14 @@ export const launcherModule: ModuleBehavior<LauncherModuleConfig> = {
 		const offCloseAll = ctx.on('surface:close-all', () => {
 			closeLauncher();
 		});
-		const offToggle = ctx.on('launcher:toggle', (payload: any) => {
-			void toggleLauncher(typeof payload === 'string' ? payload : payload?.category);
+		const offToggle = ctx.on('launcher:toggle', (payload: unknown) => {
+			const category =
+				typeof payload === 'string'
+					? payload
+					: payload && typeof payload === 'object' && 'category' in payload
+						? String((payload as { category?: unknown }).category ?? '')
+						: undefined;
+			void toggleLauncher(category);
 		});
 		return () => {
 			offOpen();

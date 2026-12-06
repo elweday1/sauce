@@ -1,6 +1,9 @@
 <script lang="ts">
 	import type { SessionContract } from './deps.types.ts';
-	import { animatePopover, announce, copyToClipboard, setup } from '#gtk';
+	import { clipboard } from '#sys/desktop';
+	import { announce } from '#ui/a11y';
+	import { animatePopover } from '#ui/motion';
+	import { setup } from '#ui/surface';
 	import type { ModuleContext } from '#host';
 	import {
 		ContextMenu,
@@ -41,8 +44,15 @@
 
 	const store = getSysmonStore(() => session);
 	const m = $derived(store.current);
+	const hasSample = $derived(m.totalGb > 0);
+
+	$effect(() => {
+		const ms = config?.pollIntervalMs ?? resolvedCtx?.config?.pollIntervalMs;
+		if (ms !== undefined) store.configure({ pollIntervalMs: ms });
+	});
 
 	const barText = $derived.by(() => {
+		if (!hasSample) return '—';
 		const base = useGb ? `${m.usedGb.toFixed(1)} GB` : `${m.percent}%`;
 		return useSwap && m.swapTotalGb > 0 ? `${base} · ${m.swapPercent}%` : base;
 	});
@@ -80,7 +90,7 @@
 			label: 'Copy System Summary',
 			icon: 'content_copy',
 			action: () => {
-				copyToClipboard(
+				clipboard.writeText(
 					`RAM ${m.usedGb.toFixed(1)}/${m.totalGb.toFixed(1)} GB (${m.percent}%) · CPU ${m.cpuPercent}%${m.cpuTempC !== null ? ` (${m.cpuTempC}°C)` : ''} · Load ${m.loadAvg}`
 				);
 				announce(pillWidget, 'Copied system telemetry summary', 'medium');
@@ -123,10 +133,14 @@
 	class:danger={m.level === 'danger'}
 	valign="center"
 	focusable
-	aria-label={`Memory ${m.usedGb.toFixed(1)} of ${m.totalGb.toFixed(1)} GB (${m.percent}%), CPU ${m.cpuPercent}%`}
+	aria-label={hasSample
+		? `Memory ${m.usedGb.toFixed(1)} of ${m.totalGb.toFixed(1)} GB (${m.percent}%), CPU ${m.cpuPercent}%`
+		: 'System Monitor: loading telemetry'}
 	aria-expanded={active || popoverOpen}
 	aria-haspopup={true}
-	tooltip={`RAM: ${m.usedGb.toFixed(1)} / ${m.totalGb.toFixed(1)} GB (${m.percent}%) · CPU: ${m.cpuPercent}%${m.cpuTempC !== null ? ` · ${m.cpuTempC}°C` : ''} (Right-click or long-press: Menu)`}
+	tooltip={hasSample
+		? `RAM: ${m.usedGb.toFixed(1)} / ${m.totalGb.toFixed(1)} GB (${m.percent}%) · CPU: ${m.cpuPercent}%${m.cpuTempC !== null ? ` · ${m.cpuTempC}°C` : ''} (Right-click or long-press: Menu)`
+		: 'System Monitor (Right-click or long-press: Menu)'}
 	onclick={handleClick}
 	{@attach contextMenuTrigger(() => pillCtx)}
 >
@@ -152,6 +166,6 @@
 			size={16}
 			class={m.level === 'danger' ? 'shell-danger-icon' : m.level === 'warn' ? 'shell-warn-icon' : ''}
 		/>
-		<label class="shell-num" width-chars={useSwap ? 13 : 7} xalign={1}>{barText}</label>
+		<label class="shell-num" width-chars={useSwap ? 14 : 7} xalign={1}>{barText}</label>
 	</box>
 </button>

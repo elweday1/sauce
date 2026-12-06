@@ -28,22 +28,15 @@ import type {
 	CalendarSourceDisplayPrefs,
 	CalendarSourceSummary
 } from './types.ts';
-import {
-	callDbusMethod,
-	execAsync,
-	getDataDir,
-	getGI,
-	getStateDir,
-	JsonStore,
-	type StorageFsAdapter
-} from '#gtk';
+import { callDbusMethod } from '#sys/dbus';
+import { listDir, readText, readTextSync, writeText, writeTextSync } from '#sys/fs';
+import { exec } from '#sys/process';
+import { getDataDir, getStateDir, JsonStore, type StorageFsAdapter } from '#sys/storage';
 import {
 	expandTilde,
 	findProgramInPathSync,
 	getHomeDir,
-	getNodeBuiltin,
-	normalizePosixPath,
-	readTextFileSync
+	normalizePosixPath
 } from '#host/env';
 import type { ModuleBehavior, ModuleContext, Unsubscribe } from '#host';
 
@@ -80,7 +73,44 @@ const WEEKDAY_MAP: Record<string, number> = {
 };
 
 const MEETING_URL_REGEX =
-	/https?:\/\/(?:meet\.google\.com\/[a-z0-9-]+|(?:[a-z0-9-]+\.)?zoom\.us\/(?:j|my|w|wc\/join)\/[^\s<>"')]+|teams\.microsoft\.com\/l\/meetup-join\/[^\s<>"')]+|teams\.live\.com\/meet\/[^\s<>"')]+|meet\.jit\.si\/[^\s<>"')]+|(?:[a-z0-9-]+\.)?webex\.com\/(?:meet|join|webappng)\/[^\s<>"')]+)/i;
+	/https?:\/\/(?:meet\.google\.com\/[a-z0-9-]+(?:\?[^\s<>"')]+)?|(?:[a-z0-9-]+\.)?zoom(?:gov)?\.(?:us|com)\/(?:j|my|w|s|wc\/join)\/[^\s<>"')]+|teams\.microsoft\.com\/l\/meetup-join\/[^\s<>"')]+|teams\.live\.com\/meet\/[^\s<>"')]+|meet\.jit\.si\/[^\s<>"')]+|(?:[a-z0-9-]+\.)?webex\.com\/(?:meet|join|webappng)\/[^\s<>"')]+)/i;
+
+const TEXT_ENCODER = new TextEncoder();
+const TZID_FORMATTER_CACHE = new Map<string, Intl.DateTimeFormat | null>();
+const MAX_TZID_CACHE = 64;
+
+function sanitizeCssColor(raw: string | undefined): string | undefined {
+	if (!raw) return undefined;
+	const trimmed = raw.trim();
+	if (!trimmed) return undefined;
+	if (/^#[0-9a-f]{3,8}$/i.test(trimmed) || /^[a-z]{3,24}$/i.test(trimmed)) {
+		return trimmed;
+	}
+	if (/^(?:rgb|hsl)a?\(\s*[0-9.,%\s/+-]+\)$/i.test(trimmed)) {
+		return trimmed;
+	}
+	return undefined;
+}
+
+function eventOverlapsRange(
+	startMs: number,
+	endMs: number,
+	windowStartMs: number,
+	windowEndMs: number
+): boolean {
+	if (endMs <= startMs) {
+		return startMs >= windowStartMs && startMs <= windowEndMs;
+	}
+	return startMs <= windowEndMs && endMs > windowStartMs;
+}
+
+function toLocalDateKey(ms: number): string {
+	const d = new Date(ms);
+	const y = d.getFullYear();
+	const m = String(d.getMonth() + 1).padStart(2, '0');
+	const day = String(d.getDate()).padStart(2, '0');
+	return `${y}-${m}-${day}`;
+}
 
 type PersistedSourcePrefsMap = Record<string, Partial<CalendarSourceDisplayPrefs>>;
 
@@ -175,14 +205,13 @@ function sanitizeIcsSingleLine(raw: string): string {
 }
 
 function foldIcsLine(line: string): string {
-	const encoder = new TextEncoder();
-	if (encoder.encode(line).byteLength <= 75) return line;
+	if (TEXT_ENCODER.encode(line).byteLength <= 75) return line;
 	const parts: string[] = [];
 	let current = '';
 	let currentBytes = 0;
 	let limit = 75;
 	for (const ch of line) {
-		const chBytes = encoder.encode(ch).byteLength;
+		const chBytes = TEXT_ENCODER.encode(ch).byteLength;
 		if (currentBytes + chBytes > limit && current.length > 0) {
 			parts.push(current);
 			current = ch;
@@ -195,6 +224,24 @@ function foldIcsLine(line: string): string {
 	}
 	if (current.length > 0) parts.push(current);
 	return parts.join('\r\n ');
+}
+
+function formatIsoDurationMs(ms: number): string {
+	if (!Number.isFinite(ms) || ms === 0) return 'PT0S';
+	const sign = ms < 0 ? '-' : '';
+	const absMs = Math.abs(Math.round(ms));
+	if (absMs >= DAY_MS && absMs % DAY_MS === 0) {
+		return `${sign}P${absMs / DAY_MS}D`;
+	}
+	const totalSecs = Math.floor(absMs / 1000);
+	const hours = Math.floor(totalSecs / 3600);
+	const mins = Math.floor((totalSecs % 3600) / 60);
+	const secs = totalSecs % 60;
+	let out = `${sign}PT`;
+	if (hours > 0) out += `${hours}H`;
+	if (mins > 0) out += `${mins}M`;
+	if (secs > 0 || (hours === 0 && mins === 0)) out += `${secs}S`;
+	return out;
 }
 
 function formatIcsUtcDateTime(ms: number): string {
@@ -285,6 +332,22 @@ export function serializeLocalIcs(records: readonly LocalIcsRecord[]): string {
 				lines.push(sanitizeIcsSingleLine(ex));
 			}
 		}
+		if (rec.alarms && rec.alarms.length > 0) {
+			for (const alarm of rec.alarms) {
+				if (alarm.action.toUpperCase() !== 'DISPLAY') continue;
+				lines.push('BEGIN:VALARM');
+				lines.push('ACTION:DISPLAY');
+				if (alarm.triggerAbsoluteMs !== undefined && Number.isFinite(alarm.triggerAbsoluteMs)) {
+					lines.push(`TRIGGER;VALUE=DATE-TIME:${formatIcsUtcDateTime(alarm.triggerAbsoluteMs)}`);
+				} else {
+					const rel = alarm.triggerRelativeMs ?? -15 * 60_000;
+					const related = alarm.relatedEnd ? ';RELATED=END' : '';
+					lines.push(`TRIGGER${related}:${formatIsoDurationMs(rel)}`);
+				}
+				lines.push(`DESCRIPTION:${escapeIcsText(alarm.description || rec.title || 'Reminder')}`);
+				lines.push('END:VALARM');
+			}
+		}
 		lines.push('END:VEVENT');
 	}
 
@@ -325,7 +388,18 @@ function parseIcsPropLine(line: string): {
 
 	const left = line.slice(0, colonIdx);
 	const value = line.slice(colonIdx + 1);
-	const segments = left.split(';');
+	const segments: string[] = [];
+	let segStart = 0;
+	let segQuoted = false;
+	for (let i = 0; i < left.length; i++) {
+		const ch = left[i];
+		if (ch === '"') segQuoted = !segQuoted;
+		else if (ch === ';' && !segQuoted) {
+			segments.push(left.slice(segStart, i));
+			segStart = i + 1;
+		}
+	}
+	segments.push(left.slice(segStart));
 	const name = segments[0].trim().toUpperCase();
 	const params: Record<string, string> = {};
 
@@ -338,6 +412,57 @@ function parseIcsPropLine(line: string): {
 		}
 	}
 	return { name, params, value };
+}
+
+function getTzFormatter(rawTzid: string): Intl.DateTimeFormat | null {
+	if (TZID_FORMATTER_CACHE.has(rawTzid)) {
+		return TZID_FORMATTER_CACHE.get(rawTzid) ?? null;
+	}
+
+	const cleaned = rawTzid
+		.trim()
+		.replace(/^\/(?:freeassociation\.sourceforge\.net|softwarestudio\.org\/Tzfile)\//i, '');
+	const candidates = cleaned && cleaned !== rawTzid ? [rawTzid, cleaned] : [rawTzid];
+
+	let formatter: Intl.DateTimeFormat | null = null;
+	for (const candidate of candidates) {
+		try {
+			formatter = new Intl.DateTimeFormat(undefined, {
+				timeZone: candidate,
+				year: 'numeric',
+				month: '2-digit',
+				day: '2-digit',
+				hour: '2-digit',
+				minute: '2-digit',
+				second: '2-digit',
+				hourCycle: 'h23',
+				numberingSystem: 'latn'
+			});
+			break;
+		} catch {
+			// Try next candidate
+		}
+	}
+
+	if (TZID_FORMATTER_CACHE.size >= MAX_TZID_CACHE) {
+		const oldestKey = TZID_FORMATTER_CACHE.keys().next().value;
+		if (oldestKey !== undefined) TZID_FORMATTER_CACHE.delete(oldestKey);
+	}
+	TZID_FORMATTER_CACHE.set(rawTzid, formatter);
+	return formatter;
+}
+
+function readZonedPartsAsUtc(dtf: Intl.DateTimeFormat, epochMs: number): number {
+	const parts = dtf.formatToParts(new Date(epochMs));
+	const getNum = (type: string): number => Number(parts.find((p) => p.type === type)?.value ?? 0);
+	return Date.UTC(
+		getNum('year'),
+		getNum('month') - 1,
+		getNum('day'),
+		getNum('hour') % 24,
+		getNum('minute'),
+		getNum('second')
+	);
 }
 
 /**
@@ -354,31 +479,13 @@ function zonedWallClockToEpochMs(
 	tzid: string
 ): number {
 	const approxUtc = Date.UTC(year, month - 1, day, hour, minute, second);
+	const dtf = getTzFormatter(tzid);
+	if (!dtf) {
+		return new Date(year, month - 1, day, hour, minute, second).getTime();
+	}
 	try {
-		const dtf = new Intl.DateTimeFormat(undefined, {
-			timeZone: tzid,
-			year: 'numeric',
-			month: '2-digit',
-			day: '2-digit',
-			hour: '2-digit',
-			minute: '2-digit',
-			second: '2-digit',
-			hourCycle: 'h23',
-			numberingSystem: 'latn'
-		});
-		const parts = dtf.formatToParts(new Date(approxUtc));
-		const getNum = (type: string): number =>
-			Number(parts.find((p) => p.type === type)?.value ?? 0);
-		const zonedAsUtc = Date.UTC(
-			getNum('year'),
-			getNum('month') - 1,
-			getNum('day'),
-			getNum('hour') % 24,
-			getNum('minute'),
-			getNum('second')
-		);
-		const offsetMs = zonedAsUtc - approxUtc;
-		return approxUtc - offsetMs;
+		const pass1 = approxUtc - (readZonedPartsAsUtc(dtf, approxUtc) - approxUtc);
+		return approxUtc - (readZonedPartsAsUtc(dtf, pass1) - pass1);
 	} catch {
 		return new Date(year, month - 1, day, hour, minute, second).getTime();
 	}
@@ -509,7 +616,7 @@ function expandRruleStarts(
 		totalProduced++;
 		if (rrule.count !== undefined && totalProduced > rrule.count) return false;
 		if (candidateMs > windowEndMs) return false;
-		if (candidateMs + durationMs >= windowStartMs) {
+		if (eventOverlapsRange(candidateMs, candidateMs + durationMs, windowStartMs, windowEndMs)) {
 			results.push(candidateMs);
 		}
 		return results.length < MAX_RRULE_OCCURRENCES && totalProduced < MAX_RRULE_ITERATIONS;
@@ -536,9 +643,9 @@ function expandRruleStarts(
 			);
 		}
 	} else if (rrule.freq === 'WEEKLY') {
-		const targetWeekdays = rrule.byDay?.map((d) => d.weekday).sort((a, b) => a - b) ?? [
-			baseDate.getDay()
-		];
+		const targetWeekdays = [
+			...new Set(rrule.byDay?.map((d) => d.weekday) ?? [baseDate.getDay()])
+		].sort((a, b) => a - b);
 		const weekZeroStart = new Date(
 			baseDate.getFullYear(),
 			baseDate.getMonth(),
@@ -619,7 +726,9 @@ function expandRruleStarts(
 						);
 					}
 				}
-				candidates.sort((a, b) => a - b);
+				const uniqueSorted = [...new Set(candidates)].sort((a, b) => a - b);
+				candidates.length = 0;
+				candidates.push(...uniqueSorted);
 			} else {
 				const dom = Math.min(baseDate.getDate(), daysInMonth);
 				candidates.push(
@@ -776,7 +885,7 @@ function parseIcsEventDefs(
 		const meetingUrl = extractMeetingUrl(googleConf, urlProp, location, description);
 		const rrule = rruleRaw ? parseRrule(rruleRaw) : null;
 		const resolvedCalName = eventCalName || calendarName;
-		const resolvedColor = eventColor || calendarColor;
+		const resolvedColor = sanitizeCssColor(eventColor) ?? sanitizeCssColor(calendarColor);
 
 		defs.push({
 			uid: baseUid,
@@ -922,7 +1031,7 @@ function expandIcsEventDefs(
 	for (const def of defs) {
 		const occurrenceStarts = def.rrule
 			? expandRruleStarts(def.dtStart.ms, def.durationMs, def.rrule, windowStartMs, windowEndMs)
-			: def.dtStart.ms <= windowEndMs && def.dtStart.ms + def.durationMs >= windowStartMs
+			: eventOverlapsRange(def.dtStart.ms, def.dtStart.ms + def.durationMs, windowStartMs, windowEndMs)
 				? [def.dtStart.ms]
 				: [];
 
@@ -937,7 +1046,7 @@ function expandIcsEventDefs(
 				endMs: startMs + def.durationMs,
 				allDay: def.dtStart.allDay,
 				style: 'block',
-				readOnly: def.readOnly,
+				readOnly: def.readOnly || Boolean(def.rrule),
 				...(def.location ? { location: def.location } : {}),
 				...(def.description ? { description: def.description } : {}),
 				...(def.meetingUrl ? { meetingUrl: def.meetingUrl } : {}),
@@ -1021,286 +1130,64 @@ function localRecordToDef(rec: LocalIcsRecord): ParsedIcsEventDef {
 	};
 }
 
-function ensurePrivateDirSync(dirPath: string): void {
-	if (!dirPath) return;
-	const GLib = getGI('GLib', '2.0');
-	const Gio = getGI('Gio', '2.0');
-	if (GLib?.mkdir_with_parents) {
-		try {
-			GLib.mkdir_with_parents(dirPath, 0o700);
-			if (Gio?.File) {
-				const dir = Gio.File.new_for_path(dirPath);
-				dir.set_attribute_uint32?.('unix::mode', 0o700, Gio.FileQueryInfoFlags?.NONE ?? 0, null);
-			}
-			return;
-		} catch {
-			// fall through
-		}
-	}
-	const fs = getNodeBuiltin<typeof import('node:fs')>('node:fs');
-	if (fs) {
-		try {
-			fs.mkdirSync(dirPath, { recursive: true, mode: 0o700 });
-			fs.chmodSync(dirPath, 0o700);
-		} catch {
-			// ignore
-		}
-	}
-}
-
-async function ensurePrivateDirAsync(dirPath: string): Promise<void> {
-	if (!dirPath) return;
-	const GLib = getGI('GLib', '2.0');
-	const Gio = getGI('Gio', '2.0');
-	if (GLib?.mkdir_with_parents) {
-		try {
-			GLib.mkdir_with_parents(dirPath, 0o700);
-			if (Gio?.File) {
-				const dir = Gio.File.new_for_path(dirPath);
-				dir.set_attribute_uint32?.('unix::mode', 0o700, Gio.FileQueryInfoFlags?.NONE ?? 0, null);
-			}
-			return;
-		} catch {
-			// fall through
-		}
-	}
-	const fs = getNodeBuiltin<typeof import('node:fs')>('node:fs');
-	if (fs?.promises) {
-		try {
-			await fs.promises.mkdir(dirPath, { recursive: true, mode: 0o700 });
-			await fs.promises.chmod(dirPath, 0o700);
-		} catch {
-			// ignore
-		}
-	}
-}
-
-function writePrivateFileSync(filePath: string, text: string): boolean {
-	const slash = filePath.lastIndexOf('/');
-	if (slash > 0) ensurePrivateDirSync(filePath.slice(0, slash));
-
-	const Gio = getGI('Gio', '2.0');
-	const GLib = getGI('GLib', '2.0');
-	if (Gio?.File && GLib) {
-		try {
-			const encoded = new TextEncoder().encode(text);
-			const file = Gio.File.new_for_path(filePath);
-			const flags =
-				(Gio.FileCreateFlags?.PRIVATE ?? 1) |
-				(Gio.FileCreateFlags?.REPLACE_DESTINATION ?? 2);
-			file.replace_contents(encoded, null, false, flags, null);
-			try {
-				file.set_attribute_uint32?.('unix::mode', 0o600, Gio.FileQueryInfoFlags?.NONE ?? 0, null);
-			} catch {
-				// ignore chmod error on non-unix fs
-			}
-			return true;
-		} catch {
-			return false;
-		}
-	}
-
-	const fs = getNodeBuiltin<typeof import('node:fs')>('node:fs');
-	if (fs) {
-		const tmpPath = `${filePath}.tmp.${Date.now().toString(36)}.${Math.random().toString(36).slice(2, 8)}`;
-		try {
-			fs.writeFileSync(tmpPath, text, { encoding: 'utf8', mode: 0o600 });
-			fs.chmodSync(tmpPath, 0o600);
-			fs.renameSync(tmpPath, filePath);
-			return true;
-		} catch {
-			try {
-				fs.unlinkSync(tmpPath);
-			} catch {
-				// ignore
-			}
-			return false;
-		}
-	}
-
-	return false;
-}
-
 async function writePrivateFileAsync(
 	filePath: string,
 	text: string,
-	cancellable: any = null
+	signal?: AbortSignal
 ): Promise<boolean> {
-	const slash = filePath.lastIndexOf('/');
-	if (slash > 0) await ensurePrivateDirAsync(filePath.slice(0, slash));
-
-	const Gio = getGI('Gio', '2.0');
-	const GLib = getGI('GLib', '2.0');
-	if (Gio?.File && GLib) {
-		try {
-			const encoded = new TextEncoder().encode(text);
-			const file = Gio.File.new_for_path(filePath);
-			const flags =
-				(Gio.FileCreateFlags?.PRIVATE ?? 1) |
-				(Gio.FileCreateFlags?.REPLACE_DESTINATION ?? 2);
-
-			return await new Promise<boolean>((resolve) => {
-				const onDone = (f: any, res: any) => {
-					try {
-						f.replace_contents_finish(res);
-						try {
-							f.set_attribute_uint32?.(
-								'unix::mode',
-								0o600,
-								Gio.FileQueryInfoFlags?.NONE ?? 0,
-								null
-							);
-						} catch {
-							// ignore
-						}
-						resolve(true);
-					} catch {
-						resolve(false);
-					}
-				};
-				try {
-					if (typeof file.replace_contents_bytes_async === 'function' && GLib.Bytes) {
-						file.replace_contents_bytes_async(
-							new GLib.Bytes(encoded),
-							null,
-							false,
-							flags,
-							cancellable,
-							onDone
-						);
-					} else if (typeof file.replace_contents_async === 'function') {
-						file.replace_contents_async(encoded, null, false, flags, cancellable, onDone);
-					} else {
-						resolve(writePrivateFileSync(filePath, text));
-					}
-				} catch {
-					resolve(false);
-				}
-			});
-		} catch {
-			return false;
-		}
+	try {
+		await writeText(filePath, text, { atomic: true, mkdir: true, mode: 0o600, signal });
+		return true;
+	} catch {
+		return false;
 	}
-
-	const fs = getNodeBuiltin<typeof import('node:fs')>('node:fs');
-	if (fs?.promises) {
-		const tmpPath = `${filePath}.tmp.${Date.now().toString(36)}.${Math.random().toString(36).slice(2, 8)}`;
-		try {
-			await fs.promises.writeFile(tmpPath, text, { encoding: 'utf8', mode: 0o600 });
-			await fs.promises.chmod(tmpPath, 0o600);
-			await fs.promises.rename(tmpPath, filePath);
-			return true;
-		} catch {
-			try {
-				await fs.promises.unlink(tmpPath);
-			} catch {
-				// ignore
-			}
-			return false;
-		}
-	}
-
-	return writePrivateFileSync(filePath, text);
 }
 
 function createPrivateFsAdapter(): StorageFsAdapter {
 	return {
 		readText(filePath: string): string | null {
-			return readTextFileSync(filePath);
+			try {
+				return readTextSync(filePath);
+			} catch {
+				return null;
+			}
 		},
 		writeAtomic(filePath: string, text: string): boolean {
-			return writePrivateFileSync(filePath, text);
+			try {
+				writeTextSync(filePath, text, { atomic: true, mkdir: true, mode: 0o600 });
+				return true;
+			} catch {
+				return false;
+			}
 		},
-		writeAtomicAsync(filePath: string, text: string, cancellable?: any): Promise<boolean> {
-			return writePrivateFileAsync(filePath, text, cancellable);
+		writeAtomicAsync(filePath: string, text: string): Promise<boolean> {
+			return writePrivateFileAsync(filePath, text);
 		}
 	};
 }
 
-function listDirEntriesAsync(dirPath: string): Promise<Array<{ name: string; isDir: boolean }>> {
-	const Gio = getGI('Gio', '2.0');
-	const GLib = getGI('GLib', '2.0');
-	if (Gio?.File && GLib) {
-		return new Promise((resolve) => {
-			try {
-				const dir = Gio.File.new_for_path(dirPath);
-				dir.enumerate_children_async(
-					'standard::name,standard::type',
-					Gio.FileQueryInfoFlags.NONE,
-					GLib.PRIORITY_DEFAULT_IDLE ?? 200,
-					null,
-					(_d: any, res: any) => {
-						try {
-							const enumerator = dir.enumerate_children_finish(res);
-							const out: Array<{ name: string; isDir: boolean }> = [];
-							const readBatch = () => {
-								enumerator.next_files_async(
-									64,
-									GLib.PRIORITY_DEFAULT_IDLE ?? 200,
-									null,
-									(_e: any, batchRes: any) => {
-										try {
-											const infos = enumerator.next_files_finish(batchRes);
-											if (!infos || infos.length === 0) {
-												try {
-													enumerator.close_async?.(
-														GLib.PRIORITY_DEFAULT_IDLE ?? 200,
-														null,
-														null
-													);
-												} catch {
-													// ignore
-												}
-												resolve(out);
-												return;
-											}
-											for (const info of infos) {
-												const name = String(info.get_name?.() ?? '');
-												if (!name) continue;
-												out.push({
-													name,
-													isDir: info.get_file_type?.() === Gio.FileType.DIRECTORY
-												});
-											}
-											readBatch();
-										} catch {
-											resolve(out);
-										}
-									}
-								);
-							};
-							readBatch();
-						} catch {
-							resolve([]);
-						}
-					}
-				);
-			} catch {
-				resolve([]);
-			}
-		});
+async function listDirEntriesAsync(
+	dirPath: string,
+	signal?: AbortSignal
+): Promise<Array<{ name: string; isDir: boolean }>> {
+	try {
+		const entries = await listDir(dirPath, { signal });
+		return entries.map((e) => ({ name: e.name, isDir: e.kind === 'directory' }));
+	} catch {
+		return [];
 	}
-
-	const fs = getNodeBuiltin<typeof import('node:fs')>('node:fs');
-	if (fs?.promises) {
-		return fs.promises
-			.readdir(dirPath, { withFileTypes: true })
-			.then((entries) => entries.map((d) => ({ name: d.name, isDir: d.isDirectory() })))
-			.catch(() => []);
-	}
-
-	return Promise.resolve([]);
 }
 
 async function collectIcsFilesAsync(
 	roots: string[],
-	excludeNormalizedPath?: string
+	excludeNormalizedPath?: string,
+	signal?: AbortSignal
 ): Promise<Array<{ path: string; calName: string }>> {
 	const found: Array<{ path: string; calName: string }> = [];
 	const seen = new Set<string>();
 
 	const walk = async (target: string, depth: number, inheritedName: string): Promise<void> => {
-		if (found.length >= MAX_ICS_FILES || depth > MAX_SCAN_DEPTH) return;
+		if (signal?.aborted || found.length >= MAX_ICS_FILES || depth > MAX_SCAN_DEPTH) return;
 		const clean = normalizePosixPath(target.replace(/\/+$/, ''));
 		if (!clean || seen.has(clean)) return;
 		seen.add(clean);
@@ -1312,9 +1199,9 @@ async function collectIcsFilesAsync(
 			return;
 		}
 
-		const entries = await listDirEntriesAsync(clean);
+		const entries = await listDirEntriesAsync(clean, signal);
 		for (const entry of entries) {
-			if (found.length >= MAX_ICS_FILES) break;
+			if (signal?.aborted || found.length >= MAX_ICS_FILES) break;
 			if (entry.name.startsWith('.')) continue;
 			const full = normalizePosixPath(`${clean}/${entry.name}`);
 			if (entry.isDir) {
@@ -1328,39 +1215,18 @@ async function collectIcsFilesAsync(
 	};
 
 	for (const root of roots) {
+		if (signal?.aborted) break;
 		await walk(expandTilde(root), 0, '');
 	}
 	return found;
 }
 
-function readFileAsync(filePath: string): Promise<string | null> {
-	const Gio = getGI('Gio', '2.0');
-	if (Gio?.File) {
-		return new Promise((resolve) => {
-			try {
-				const file = Gio.File.new_for_path(filePath);
-				file.load_contents_async(null, (_f: any, res: any) => {
-					try {
-						const [ok, bytes] = file.load_contents_finish(res);
-						if (!ok || !bytes) {
-							resolve(null);
-							return;
-						}
-						resolve(new TextDecoder('utf-8').decode(bytes));
-					} catch {
-						resolve(null);
-					}
-				});
-			} catch {
-				resolve(null);
-			}
-		});
+async function readFileAsync(filePath: string, signal?: AbortSignal): Promise<string | null> {
+	try {
+		return await readText(filePath, { signal });
+	} catch {
+		return null;
 	}
-	const fs = getNodeBuiltin<typeof import('node:fs')>('node:fs');
-	if (fs?.promises) {
-		return fs.promises.readFile(filePath, 'utf8').catch(() => null);
-	}
-	return Promise.resolve(readTextFileSync(filePath));
 }
 
 function parseKhalTimestamp(raw: string): { ms: number; allDay: boolean } | null {
@@ -1421,6 +1287,10 @@ class LocalCalendarProvider implements CalendarContract {
 	#started = false;
 	#refreshTimer: ReturnType<typeof setInterval> | null = null;
 	#nextBoundaryTimer: ReturnType<typeof setTimeout> | null = null;
+	#sessionResumeUnsub: Unsubscribe | null = null;
+	#ioAbort: AbortController | null = null;
+	#refreshSeq = 0;
+	#upcomingWindowDateKey = '';
 	#khalChecked = false;
 	#khalBin: string | null = null;
 	#refreshIntervalMs: number;
@@ -1431,11 +1301,13 @@ class LocalCalendarProvider implements CalendarContract {
 
 	// Cached event definitions & writable local.ics records
 	#localLoaded = false;
+	#localLoadPromise: Promise<void> | null = null;
 	#localRecords: LocalIcsRecord[] = [];
 	#localDefs: ParsedIcsEventDef[] = [];
 	#externalIcsDefs: ParsedIcsEventDef[] = [];
 	#khalEvents: CalendarEvent[] = [];
-	#writeChain: Promise<void> = Promise.resolve();
+	#localOpChain: Promise<void> = Promise.resolve();
+	#localMutationSeq = 0;
 
 	// Pluggable external sources & persisted display preferences
 	#externalSources = new Map<string, CalendarSource>();
@@ -1580,15 +1452,26 @@ class LocalCalendarProvider implements CalendarContract {
 	async start(): Promise<void> {
 		if (this.#started) return;
 		this.#started = true;
+		this.#ioAbort = new AbortController();
 		this.#ctx.scope.add(() => this.stop());
 		this.#ensurePrefsStore();
+
+		const session = this.#ctx.useOptional<SessionContract>('session');
+		if (session?.onResume) {
+			this.#sessionResumeUnsub = session.onResume(() => {
+				if (!this.#started) return;
+				this.#recomputeNextMeeting();
+				this.#rearmNextAlarmTimer();
+				void this.#refreshLocalSources();
+			});
+		}
 
 		void this.#refreshLocalSources();
 
 		this.#refreshTimer = setInterval(() => {
 			if (!this.#started) return;
-			const session = this.#ctx.useOptional<SessionContract>('session');
-			if (session?.locked || session?.dpmsOff || session?.suspended) return;
+			const currentSession = this.#ctx.useOptional<SessionContract>('session');
+			if (currentSession?.locked || currentSession?.dpmsOff || currentSession?.suspended) return;
 			void this.#refreshLocalSources();
 		}, this.#refreshIntervalMs);
 	}
@@ -1596,6 +1479,23 @@ class LocalCalendarProvider implements CalendarContract {
 	stop(): void {
 		if (!this.#started) return;
 		this.#started = false;
+		this.#refreshSeq += 1;
+
+		try {
+			this.#ioAbort?.abort();
+		} catch {
+			// ignore
+		}
+		this.#ioAbort = null;
+
+		if (this.#sessionResumeUnsub) {
+			try {
+				this.#sessionResumeUnsub();
+			} catch {
+				// ignore
+			}
+			this.#sessionResumeUnsub = null;
+		}
 
 		if (this.#refreshTimer !== null) {
 			clearInterval(this.#refreshTimer);
@@ -1648,8 +1548,10 @@ class LocalCalendarProvider implements CalendarContract {
 		this.#ensurePrefsStore();
 		const prev = this.#prefsOverrides[id] ?? {};
 		const next: Partial<CalendarSourceDisplayPrefs> = { ...prev, ...patch };
-		if ('accentColor' in patch && (!patch.accentColor || !patch.accentColor.trim())) {
-			delete next.accentColor;
+		if ('accentColor' in patch) {
+			const cleanColor = sanitizeCssColor(patch.accentColor);
+			if (cleanColor) next.accentColor = cleanColor;
+			else delete next.accentColor;
 		}
 		this.#prefsOverrides = {
 			...this.#prefsOverrides,
@@ -1684,7 +1586,7 @@ class LocalCalendarProvider implements CalendarContract {
 		}
 
 		for (const khalEv of this.#khalEvents) {
-			if (khalEv.endMs < startMs || khalEv.startMs > endMs) continue;
+			if (!eventOverlapsRange(khalEv.startMs, khalEv.endMs, startMs, endMs)) continue;
 			const key = `${khalEv.startMs}|${khalEv.title.toLowerCase()}`;
 			const existingIdx = icsKeys.get(key);
 			if (existingIdx !== undefined) {
@@ -1725,7 +1627,7 @@ class LocalCalendarProvider implements CalendarContract {
 				const raw = src.getEvents(startMs, endMs);
 				if (!Array.isArray(raw)) continue;
 				for (const ev of raw) {
-					if (!ev || ev.endMs < startMs || ev.startMs > endMs) continue;
+					if (!ev || !eventOverlapsRange(ev.startMs, ev.endMs, startMs, endMs)) continue;
 					merged.push({
 						...ev,
 						sourceId: ev.sourceId ?? src.id,
@@ -1792,32 +1694,55 @@ class LocalCalendarProvider implements CalendarContract {
 		return out;
 	}
 
-	async #ensureLocalLoaded(): Promise<void> {
-		if (this.#localLoaded) return;
-		this.#localLoaded = true;
-		const raw = await readFileAsync(this.#localIcsPath);
-		if (!raw) {
-			this.#localRecords = [];
-			this.#localDefs = [];
-			return;
-		}
-		const defs = parseIcsEventDefs(raw, {
-			fallbackCalendarName: LOCAL_DEFAULT_CALNAME,
-			readOnly: false,
-			sourceId: LOCAL_SOURCE_ID
-		});
-		this.#localRecords = defs.map(defToLocalRecord);
-		this.#localDefs = this.#localRecords.map(localRecordToDef);
+	#applyLocalRecords(records: LocalIcsRecord[]): void {
+		this.#localRecords = records;
+		this.#localDefs = records.map(localRecordToDef);
 	}
 
-	async #persistLocalRecords(): Promise<void> {
-		const payload = serializeLocalIcs(this.#localRecords);
-		const targetPath = this.#localIcsPath;
-		const task = this.#writeChain.then(async () => {
-			await writePrivateFileAsync(targetPath, payload);
-		});
-		this.#writeChain = task.catch(() => {});
-		await task;
+	async #ensureLocalLoaded(): Promise<void> {
+		if (this.#localLoaded) return;
+		if (!this.#localLoadPromise) {
+			const mutSeqAtStart = this.#localMutationSeq;
+			this.#localLoadPromise = (async () => {
+				const raw = await readFileAsync(this.#localIcsPath, this.#ioAbort?.signal);
+				if (this.#localMutationSeq !== mutSeqAtStart) return;
+				if (!raw) {
+					this.#applyLocalRecords([]);
+				} else {
+					const defs = parseIcsEventDefs(raw, {
+						fallbackCalendarName: LOCAL_DEFAULT_CALNAME,
+						readOnly: false,
+						sourceId: LOCAL_SOURCE_ID
+					});
+					this.#applyLocalRecords(defs.map(defToLocalRecord));
+				}
+				this.#localLoaded = true;
+			})().catch((err) => {
+				this.#localLoadPromise = null;
+				throw err;
+			});
+		}
+		await this.#localLoadPromise;
+	}
+
+	#enqueueLocalOp<T>(fn: () => Promise<T>): Promise<T> {
+		const task = this.#localOpChain.then(fn, fn);
+		this.#localOpChain = task.then(
+			() => undefined,
+			() => undefined
+		);
+		return task;
+	}
+
+	async #commitLocalRecords(nextRecords: LocalIcsRecord[]): Promise<void> {
+		const payload = serializeLocalIcs(nextRecords);
+		const ok = await writePrivateFileAsync(this.#localIcsPath, payload);
+		if (!ok) {
+			throw new Error(`Failed to persist local calendar file "${this.#localIcsPath}"`);
+		}
+		this.#localMutationSeq += 1;
+		this.#localLoaded = true;
+		this.#applyLocalRecords(nextRecords);
 	}
 
 	#recordToCalendarEvent(rec: LocalIcsRecord): CalendarEvent {
@@ -1842,107 +1767,105 @@ class LocalCalendarProvider implements CalendarContract {
 		};
 	}
 
-	async createEvent(input: CalendarEventInput): Promise<CalendarEvent> {
-		await this.#ensureLocalLoaded();
+	createEvent(input: CalendarEventInput): Promise<CalendarEvent> {
+		return this.#enqueueLocalOp(async () => {
+			await this.#ensureLocalLoaded();
 
-		const allDay = Boolean(input.allDay);
-		const bounds = normalizeEventBounds(input.startMs, input.endMs, allDay);
-		const title = (input.title ?? '').trim() || 'Untitled Event';
-		const location = input.location?.trim() || undefined;
-		const description = input.description?.trim() || undefined;
-		const meetingUrl =
-			input.meetingUrl?.trim() || extractMeetingUrl(location, description) || undefined;
-		const calendarName = input.calendarName?.trim() || LOCAL_DEFAULT_CALNAME;
-		const color = input.color?.trim() || undefined;
-		const uid = `shell-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}@local`;
+			const allDay = Boolean(input.allDay);
+			const bounds = normalizeEventBounds(input.startMs, input.endMs, allDay);
+			const title = (input.title ?? '').trim() || 'Untitled Event';
+			const location = input.location?.trim() || undefined;
+			const description = input.description?.trim() || undefined;
+			const meetingUrl =
+				input.meetingUrl?.trim() || extractMeetingUrl(location, description) || undefined;
+			const calendarName = input.calendarName?.trim() || LOCAL_DEFAULT_CALNAME;
+			const color = sanitizeCssColor(input.color);
+			const uid = `shell-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}@local`;
 
-		const rec: LocalIcsRecord = {
-			uid,
-			title,
-			startMs: bounds.startMs,
-			endMs: bounds.endMs,
-			allDay,
-			dtStamp: formatIcsUtcDateTime(Date.now()),
-			calendarName,
-			...(location ? { location } : {}),
-			...(description ? { description } : {}),
-			...(meetingUrl ? { meetingUrl } : {}),
-			...(color ? { color } : {})
-		};
+			const rec: LocalIcsRecord = {
+				uid,
+				title,
+				startMs: bounds.startMs,
+				endMs: bounds.endMs,
+				allDay,
+				dtStamp: formatIcsUtcDateTime(Date.now()),
+				calendarName,
+				...(location ? { location } : {}),
+				...(description ? { description } : {}),
+				...(meetingUrl ? { meetingUrl } : {}),
+				...(color ? { color } : {})
+			};
 
-		this.#localRecords = [...this.#localRecords, rec];
-		this.#localDefs = this.#localRecords.map(localRecordToDef);
-		await this.#persistLocalRecords();
-		this.#rebuildUpcomingWindow();
-		this.#revision += 1;
-		return this.#recordToCalendarEvent(rec);
+			await this.#commitLocalRecords([...this.#localRecords, rec]);
+			this.#rebuildUpcomingWindow();
+			this.#revision += 1;
+			return this.#recordToCalendarEvent(rec);
+		});
 	}
 
-	async updateEvent(
-		id: string,
-		patch: Partial<CalendarEventInput>
-	): Promise<CalendarEvent | null> {
-		await this.#ensureLocalLoaded();
-		const idx = this.#localRecords.findIndex((r) => r.uid === id);
-		if (idx < 0) return null;
+	updateEvent(id: string, patch: Partial<CalendarEventInput>): Promise<CalendarEvent | null> {
+		return this.#enqueueLocalOp(async () => {
+			await this.#ensureLocalLoaded();
+			const idx = this.#localRecords.findIndex((r) => r.uid === id);
+			if (idx < 0) return null;
 
-		const prev = this.#localRecords[idx];
-		const allDay = patch.allDay !== undefined ? Boolean(patch.allDay) : prev.allDay;
-		const rawStart = patch.startMs !== undefined ? patch.startMs : prev.startMs;
-		const rawEnd = patch.endMs !== undefined ? patch.endMs : prev.endMs;
-		const bounds = normalizeEventBounds(rawStart, rawEnd, allDay);
+			const prev = this.#localRecords[idx];
+			const allDay = patch.allDay !== undefined ? Boolean(patch.allDay) : prev.allDay;
+			const rawStart = patch.startMs !== undefined ? patch.startMs : prev.startMs;
+			const rawEnd = patch.endMs !== undefined ? patch.endMs : prev.endMs;
+			const bounds = normalizeEventBounds(rawStart, rawEnd, allDay);
 
-		const title =
-			patch.title !== undefined ? patch.title.trim() || 'Untitled Event' : prev.title;
-		const location =
-			'location' in patch ? patch.location?.trim() || undefined : prev.location;
-		const description =
-			'description' in patch ? patch.description?.trim() || undefined : prev.description;
-		const meetingUrl =
-			'meetingUrl' in patch
-				? patch.meetingUrl?.trim() || extractMeetingUrl(location, description) || undefined
-				: prev.meetingUrl || extractMeetingUrl(location, description) || undefined;
-		const calendarName =
-			'calendarName' in patch
-				? patch.calendarName?.trim() || LOCAL_DEFAULT_CALNAME
-				: prev.calendarName;
-		const color = 'color' in patch ? patch.color?.trim() || undefined : prev.color;
+			const title =
+				patch.title !== undefined ? patch.title.trim() || 'Untitled Event' : prev.title;
+			const location =
+				'location' in patch ? patch.location?.trim() || undefined : prev.location;
+			const description =
+				'description' in patch ? patch.description?.trim() || undefined : prev.description;
+			const meetingUrl =
+				'meetingUrl' in patch
+					? patch.meetingUrl?.trim() || extractMeetingUrl(location, description) || undefined
+					: prev.meetingUrl || extractMeetingUrl(location, description) || undefined;
+			const calendarName =
+				'calendarName' in patch
+					? patch.calendarName?.trim() || LOCAL_DEFAULT_CALNAME
+					: prev.calendarName;
+			const color = 'color' in patch ? sanitizeCssColor(patch.color) : prev.color;
 
-		const updated: LocalIcsRecord = {
-			...prev,
-			title,
-			startMs: bounds.startMs,
-			endMs: bounds.endMs,
-			allDay,
-			dtStamp: formatIcsUtcDateTime(Date.now()),
-			calendarName,
-			location,
-			description,
-			meetingUrl,
-			color
-		};
+			const updated: LocalIcsRecord = {
+				...prev,
+				title,
+				startMs: bounds.startMs,
+				endMs: bounds.endMs,
+				allDay,
+				dtStamp: formatIcsUtcDateTime(Date.now()),
+				calendarName,
+				location,
+				description,
+				meetingUrl,
+				color
+			};
 
-		const nextRecords = [...this.#localRecords];
-		nextRecords[idx] = updated;
-		this.#localRecords = nextRecords;
-		this.#localDefs = this.#localRecords.map(localRecordToDef);
-		await this.#persistLocalRecords();
-		this.#rebuildUpcomingWindow();
-		this.#revision += 1;
-		return this.#recordToCalendarEvent(updated);
+			const nextRecords = [...this.#localRecords];
+			nextRecords[idx] = updated;
+			await this.#commitLocalRecords(nextRecords);
+			this.#rebuildUpcomingWindow();
+			this.#revision += 1;
+			return this.#recordToCalendarEvent(updated);
+		});
 	}
 
-	async deleteEvent(id: string): Promise<boolean> {
-		await this.#ensureLocalLoaded();
-		const idx = this.#localRecords.findIndex((r) => r.uid === id);
-		if (idx < 0) return false;
+	deleteEvent(id: string): Promise<boolean> {
+		return this.#enqueueLocalOp(async () => {
+			await this.#ensureLocalLoaded();
+			const idx = this.#localRecords.findIndex((r) => r.uid === id);
+			if (idx < 0) return false;
 
-		this.#localRecords = this.#localRecords.filter((r) => r.uid !== id);
-		this.#localDefs = this.#localRecords.map(localRecordToDef);
-		await this.#persistLocalRecords();
-		this.#rebuildUpcomingWindow();
-		this.#revision += 1;
-		return true;
+			const nextRecords = this.#localRecords.filter((r) => r.uid !== id);
+			await this.#commitLocalRecords(nextRecords);
+			this.#rebuildUpcomingWindow();
+			this.#revision += 1;
+			return true;
+		});
 	}
 
 	#recomputeNextMeeting(): void {
@@ -1951,14 +1874,33 @@ class LocalCalendarProvider implements CalendarContract {
 			this.#nextBoundaryTimer = null;
 		}
 
-		const now = Date.now();
+		const nowMs = Date.now();
+		const todayKey = toLocalDateKey(nowMs);
+		if (this.#upcomingWindowDateKey && this.#upcomingWindowDateKey !== todayKey) {
+			this.#rebuildUpcomingWindow();
+			return;
+		}
+
 		const upcoming =
-			this.#events.find((e) => !e.allDay && e.style !== 'marker' && e.endMs > now) ?? null;
+			this.#events.find((e) => !e.allDay && e.style !== 'marker' && e.endMs > nowMs) ?? null;
 		this.#nextMeeting = upcoming;
 
-		// Schedule a single zero-polling timer to advance `nextMeeting` exactly when it ends
-		if (this.#started && upcoming) {
-			const delayMs = Math.max(1000, Math.min(2_147_483_000, upcoming.endMs - now + 500));
+		// Schedule a single zero-polling timer to advance `nextMeeting` on end or roll over at midnight
+		if (this.#started && (upcoming || this.#events.length > 0)) {
+			const nowDate = new Date(nowMs);
+			const nextMidnightMs = new Date(
+				nowDate.getFullYear(),
+				nowDate.getMonth(),
+				nowDate.getDate() + 1,
+				0,
+				0,
+				0,
+				0
+			).getTime();
+			const targetBoundaryMs = upcoming
+				? Math.min(upcoming.endMs + 500, nextMidnightMs + 500)
+				: nextMidnightMs + 500;
+			const delayMs = Math.max(1000, Math.min(2_147_483_000, targetBoundaryMs - nowMs));
 			this.#nextBoundaryTimer = setTimeout(() => {
 				this.#nextBoundaryTimer = null;
 				if (this.#started) this.#recomputeNextMeeting();
@@ -1968,6 +1910,7 @@ class LocalCalendarProvider implements CalendarContract {
 
 	#rebuildUpcomingWindow(): void {
 		const now = new Date();
+		this.#upcomingWindowDateKey = toLocalDateKey(now.getTime());
 		const windowStartMs = new Date(
 			now.getFullYear(),
 			now.getMonth(),
@@ -2102,20 +2045,23 @@ class LocalCalendarProvider implements CalendarContract {
 		}
 		if (!this.#khalBin) return [];
 
+		const REC = '\x1e';
 		const SEP = '\x1f';
-		const formatStr = [
-			'{uid}',
-			'{title}',
-			'{start-date} {start-time}',
-			'{end-date} {end-time}',
-			'{location}',
-			'{description}',
-			'{calendar}',
-			'{calendar-color}'
-		].join(SEP);
+		const formatStr =
+			REC +
+			[
+				'{uid}',
+				'{title}',
+				'{start-date} {start-time}',
+				'{end-date} {end-time}',
+				'{location}',
+				'{description}',
+				'{calendar}',
+				'{calendar-color}'
+			].join(SEP);
 
 		try {
-			const raw = await execAsync([
+			const res = await exec([
 				this.#khalBin,
 				'list',
 				'--day-format',
@@ -2125,14 +2071,16 @@ class LocalCalendarProvider implements CalendarContract {
 				'today',
 				`${WINDOW_DAYS}d`
 			]);
+			const raw = res.ok ? res.stdout : '';
 			if (!raw.trim()) return [];
 
 			const out: CalendarEvent[] = [];
 			let idx = 0;
-			for (const line of raw.split('\n')) {
-				if (!line.includes(SEP)) continue;
+			const records = raw.includes(REC) ? raw.split(REC) : raw.split('\n');
+			for (const record of records) {
+				if (!record.includes(SEP)) continue;
 				const [uid, title, startRaw, endRaw, location, description, calName, calColor] =
-					line.split(SEP);
+					record.split(SEP);
 				const startParsed = parseKhalTimestamp(startRaw ?? '');
 				if (!startParsed) continue;
 				const endParsed = parseKhalTimestamp(endRaw ?? '');
@@ -2141,9 +2089,13 @@ class LocalCalendarProvider implements CalendarContract {
 					endParsed && endParsed.ms > startMs
 						? endParsed.ms
 						: startMs + (startParsed.allDay ? DAY_MS : 3600_000);
-				if (endMs < windowStartMs || startMs > windowEndMs) continue;
+				if (!eventOverlapsRange(startMs, endMs, windowStartMs, windowEndMs)) continue;
 
-				const meetingUrl = extractMeetingUrl(location, description);
+				const cleanLoc = location?.trim() || undefined;
+				const cleanDesc = description?.trim() || undefined;
+				const cleanCal = calName?.trim() || undefined;
+				const cleanColor = sanitizeCssColor(calColor);
+				const meetingUrl = extractMeetingUrl(cleanLoc, cleanDesc);
 				out.push({
 					id: uid?.trim() ? `khal:${uid.trim()}@${startMs}` : `khal:${++idx}@${startMs}`,
 					sourceId: LOCAL_SOURCE_ID,
@@ -2153,11 +2105,11 @@ class LocalCalendarProvider implements CalendarContract {
 					allDay: startParsed.allDay,
 					style: 'block',
 					readOnly: true,
-					...(location?.trim() ? { location: location.trim() } : {}),
-					...(description?.trim() ? { description: description.trim() } : {}),
+					...(cleanLoc ? { location: cleanLoc } : {}),
+					...(cleanDesc ? { description: cleanDesc } : {}),
 					...(meetingUrl ? { meetingUrl } : {}),
-					...(calName?.trim() ? { calendarName: calName.trim() } : {}),
-					...(calColor?.trim() ? { color: calColor.trim() } : {})
+					...(cleanCal ? { calendarName: cleanCal } : {}),
+					...(cleanColor ? { color: cleanColor } : {})
 				});
 			}
 			return out;
@@ -2166,7 +2118,7 @@ class LocalCalendarProvider implements CalendarContract {
 		}
 	}
 
-	async #loadExternalIcsDefs(): Promise<ParsedIcsEventDef[]> {
+	async #loadExternalIcsDefs(signal?: AbortSignal): Promise<ParsedIcsEventDef[]> {
 		const home = getHomeDir();
 		const roots =
 			this.#configuredPaths.length > 0
@@ -2177,12 +2129,13 @@ class LocalCalendarProvider implements CalendarContract {
 						`${home}/.calendars`
 					];
 
-		const files = await collectIcsFilesAsync(roots, this.#localIcsPath);
-		if (files.length === 0) return [];
+		const files = await collectIcsFilesAsync(roots, this.#localIcsPath, signal);
+		if (files.length === 0 || !this.#started) return [];
 
 		const perFile = await Promise.all(
 			files.map(async (f) => {
-				const raw = await readFileAsync(f.path);
+				if (signal?.aborted) return [];
+				const raw = await readFileAsync(f.path, signal);
 				if (!raw) return [];
 				return parseIcsEventDefs(raw, {
 					fallbackCalendarName: f.calName,
@@ -2194,25 +2147,31 @@ class LocalCalendarProvider implements CalendarContract {
 		return perFile.flat();
 	}
 
-	async #reloadWritableLocalIcs(): Promise<void> {
-		await this.#writeChain;
-		this.#localLoaded = true;
-		const raw = await readFileAsync(this.#localIcsPath);
-		if (!raw) {
-			this.#localRecords = [];
-			this.#localDefs = [];
-			return;
-		}
-		const defs = parseIcsEventDefs(raw, {
-			fallbackCalendarName: LOCAL_DEFAULT_CALNAME,
-			readOnly: false,
-			sourceId: LOCAL_SOURCE_ID
+	async #reloadWritableLocalIcs(signal?: AbortSignal): Promise<void> {
+		await this.#enqueueLocalOp(async () => {
+			if (!this.#started || signal?.aborted) return;
+			const mutSeqAtStart = this.#localMutationSeq;
+			const raw = await readFileAsync(this.#localIcsPath, signal);
+			if (!this.#started || signal?.aborted) return;
+			if (this.#localMutationSeq !== mutSeqAtStart) return;
+			this.#localLoaded = true;
+			this.#localLoadPromise = Promise.resolve();
+			if (!raw) {
+				this.#applyLocalRecords([]);
+				return;
+			}
+			const defs = parseIcsEventDefs(raw, {
+				fallbackCalendarName: LOCAL_DEFAULT_CALNAME,
+				readOnly: false,
+				sourceId: LOCAL_SOURCE_ID
+			});
+			this.#applyLocalRecords(defs.map(defToLocalRecord));
 		});
-		this.#localRecords = defs.map(defToLocalRecord);
-		this.#localDefs = this.#localRecords.map(localRecordToDef);
 	}
 
 	async #refreshLocalSources(): Promise<void> {
+		const seq = ++this.#refreshSeq;
+		const signal = this.#ioAbort?.signal;
 		const now = new Date();
 		const windowStartMs = new Date(
 			now.getFullYear(),
@@ -2226,9 +2185,11 @@ class LocalCalendarProvider implements CalendarContract {
 
 		const [khalEvents, externalDefs] = await Promise.all([
 			this.#fetchKhalEvents(windowStartMs, windowEndMs),
-			this.#loadExternalIcsDefs(),
-			this.#reloadWritableLocalIcs()
+			this.#loadExternalIcsDefs(signal),
+			this.#reloadWritableLocalIcs(signal)
 		]);
+
+		if (!this.#started || seq !== this.#refreshSeq) return;
 
 		this.#khalEvents = khalEvents;
 		this.#externalIcsDefs = externalDefs;
@@ -2250,6 +2211,9 @@ class LocalCalendarProvider implements CalendarContract {
 		}
 
 		await Promise.all([this.#refreshLocalSources(), ...externalRefreshes]);
+		if (this.#started && externalRefreshes.length > 0) {
+			this.#revision += 1;
+		}
 	}
 }
 

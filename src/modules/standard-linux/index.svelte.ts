@@ -1,14 +1,16 @@
 /**
- * Universal Standard Linux Hardware Capability Provider (`src/providers/hardware/standard-linux.svelte.ts`).
+ * Universal Standard Linux Hardware Capability Provider (`src/modules/standard-linux/index.svelte.ts`).
  *
  * Zero vendor lock-in — works out of the box across ThinkPad, Framework, Dell, ASUS,
  * MacBook Asahi, System76, and desktop Linux machines:
  * - Native D-Bus `org.freedesktop.UPower.PowerProfiles` (fallback `net.hadess.PowerProfiles`)
  *   with `PropertiesChanged` subscriptions for `ActiveProfile`, `Profiles`, `PerformanceDegraded`,
  *   and `ActiveProfileHolds` (ZERO `powerprofilesctl` CLI forks!).
- * - Generic sysfs discovery of `/sys/class/power_supply/* /charge_control_end_threshold`.
+ * - UPower 1.90.5+ `EnableChargeThreshold` D-Bus primary with generic sysfs fallback
+ *   (`/sys/class/power_supply/* /charge_control_end_threshold`).
+ * - Generic `/sys/class/hwmon` CPU/GPU temperature and fan RPM telemetry.
  * - Native `org.freedesktop.UPower.KbdBacklight` D-Bus with automatic fallback to
- *   `/sys/class/leds/*kbd_backlight* /brightness` & `max_brightness`.
+ *   `/sys/class/leds/*kbd_backlight* /brightness` & `max_brightness` (and optional `brightnessctl`).
  * - ZERO import-time or constructor side effects; clean teardown in `stop()`.
  */
 
@@ -24,20 +26,96 @@ import type {
 	PowerProfileId
 } from './types.ts';
 import {
-	callDbusMethod,
-	createDbusProxy,
-	watchDbusName,
-	type DbusProxy
-} from '#gtk/dbus';
-import {
-	execAsync,
-	getGI,
-	readFileTextAsync,
-	SignalScope
-} from '#gtk';
-import { fileExistsSync } from '#host/env';
+	call,
+	createDbusClient,
+	t,
+	watchName,
+	type DbusClient,
+	type DbusInterfaceSchema,
+	type DbusTarget
+} from '#sys/dbus';
+import { env, udev } from '#sys/desktop';
+import { listDir, readText, writeText } from '#sys/fs';
+import { exec } from '#sys/process';
+import { findProgramInPathSync } from '#host/env';
 import { HOST_API_VERSION, type ModuleBehavior, type ModuleContext } from '#host';
-import { listDirectoryNames, writeTextFileAsync } from '#host/native';
+
+class DisposerBag {
+	readonly #items = new Set<() => void>();
+
+	add(fn: (() => void) | null | undefined): () => void {
+		if (!fn) return () => {};
+		this.#items.add(fn);
+		return () => {
+			this.#items.delete(fn);
+			try {
+				fn();
+			} catch {
+				// ignore
+			}
+		};
+	}
+
+	dispose(): void {
+		for (const fn of [...this.#items]) {
+			this.#items.delete(fn);
+			try {
+				fn();
+			} catch {
+				// ignore
+			}
+		}
+	}
+}
+
+function withTimeoutSignal(parent: AbortSignal | undefined, timeoutMs: number): AbortSignal {
+	const timeoutSig = AbortSignal.timeout(timeoutMs);
+	if (!parent || typeof AbortSignal.any !== 'function') {
+		return parent ?? timeoutSig;
+	}
+	return AbortSignal.any([parent, timeoutSig]);
+}
+
+async function readFileTextAsync(filePath: string, signal?: AbortSignal): Promise<string | null> {
+	if (signal?.aborted) return null;
+	try {
+		return await readText(filePath, { signal });
+	} catch {
+		return null;
+	}
+}
+
+async function listDirNamesAsync(dirPath: string, signal?: AbortSignal): Promise<string[]> {
+	if (signal?.aborted) return [];
+	try {
+		const entries = await listDir(dirPath, { signal });
+		return entries.map((e) => e.name);
+	} catch {
+		return [];
+	}
+}
+
+async function writeTextFileAsync(
+	filePath: string,
+	content: string,
+	signal?: AbortSignal
+): Promise<boolean> {
+	if (signal?.aborted) return false;
+	try {
+		await writeText(filePath, content, { atomic: false, signal });
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+async function execAsync(argv: readonly string[], signal?: AbortSignal): Promise<string> {
+	const res = await exec(argv, { signal });
+	if (!res.ok) {
+		throw new Error(res.stderr.trim() || `${argv[0] ?? 'command'} exited with status ${res.code}`);
+	}
+	return res.stdout;
+}
 
 const POWER_PROFILE_TARGETS = [
 	{
@@ -64,6 +142,30 @@ const UPOWER_PATH = '/org/freedesktop/UPower';
 const UPOWER_IFACE = 'org.freedesktop.UPower';
 const UPOWER_DEVICE_IFACE = 'org.freedesktop.UPower.Device';
 const UPOWER_BATTERY_TYPE = 2;
+
+const POWER_PROFILES_SCHEMA = {
+	properties: {
+		ActiveProfile: { type: t.str, writable: true }
+	}
+} as const satisfies DbusInterfaceSchema;
+
+const UPOWER_DEVICE_SCHEMA = {
+	methods: {
+		EnableChargeThreshold: { args: [t.bool], returns: [] }
+	}
+} as const satisfies DbusInterfaceSchema;
+
+const KBD_BACKLIGHT_SCHEMA = {
+	methods: {
+		GetMaxBrightness: { args: [], returns: [t.i32] },
+		GetBrightness: { args: [], returns: [t.i32] },
+		SetBrightness: { args: [t.i32], returns: [] }
+	},
+	signals: {
+		BrightnessChanged: [t.i32],
+		BrightnessChangedWithSource: [t.i32]
+	}
+} as const satisfies DbusInterfaceSchema;
 
 function parseProfilesList(raw: unknown): PowerProfileId[] {
 	if (!Array.isArray(raw)) return [];
@@ -94,9 +196,28 @@ function parseProfileHolds(raw: unknown): PowerProfileHold[] {
 	return out;
 }
 
+function sensorsEqual(a: readonly HardwareSensor[], b: readonly HardwareSensor[]): boolean {
+	if (a.length !== b.length) return false;
+	for (let i = 0; i < a.length; i++) {
+		const sa = a[i];
+		const sb = b[i];
+		if (
+			sa.id !== sb.id ||
+			sa.label !== sb.label ||
+			sa.value !== sb.value ||
+			sa.unit !== sb.unit ||
+			sa.icon !== sb.icon ||
+			sa.severity !== sb.severity
+		) {
+			return false;
+		}
+	}
+	return true;
+}
+
 /**
  * Reusable base hardware provider implementing standard Linux D-Bus + sysfs facets.
- * Exported so vendor-specific providers (e.g. `rog-z13`) can compose it cleanly.
+ * Exported so vendor-specific providers can compose it cleanly.
  */
 export class StandardLinuxHardwareProvider implements HardwareContract {
 	readonly id: string = 'standard-linux';
@@ -114,7 +235,8 @@ export class StandardLinuxHardwareProvider implements HardwareContract {
 	#ppHolds = $state.raw<PowerProfileHold[]>([]);
 
 	// Reactive charge limit state (UPower 1.90.5+ D-Bus primary, sysfs fallback)
-	#upowerBatteryProxy: DbusProxy | null = null;
+	#upowerBatteryClient: DbusClient<typeof UPOWER_DEVICE_SCHEMA> | null = null;
+	#upowerBatteryTarget: DbusTarget | null = null;
 	#upowerChargeSupported = $state<boolean>(false);
 	#upowerChargeEnabled = $state<boolean>(false);
 	#chargePath = $state<string | null>(null);
@@ -133,19 +255,29 @@ export class StandardLinuxHardwareProvider implements HardwareContract {
 	#kbdLedName: string | null = null;
 	#kbdSysfsBrightnessPath: string | null = null;
 	#kbdUsingDbus = false;
-	#kbdUdevClient: any = null;
-	#kbdUdevSigId: number | null = null;
+	#kbdUdevUnsub: (() => void) | null = null;
 
 	#ctx: ModuleContext;
-	#scope = new SignalScope();
+	#scope = new DisposerBag();
 	#started = false;
-	#cancellable: any = null;
-	#ppProxy: DbusProxy | null = null;
-	#kbdProxy: DbusProxy | null = null;
+	#runSeq = 0;
+	#abortController: AbortController | null = null;
+	#ppClient: DbusClient<typeof POWER_PROFILES_SCHEMA> | null = null;
+	#ppTargetName: string | null = null;
+	#kbdClient: DbusClient<typeof KBD_BACKLIGHT_SCHEMA> | null = null;
+	#refreshInFlight: Promise<void> | null = null;
 
 	readonly #powerProfilesFacet: HardwarePowerProfilesFacet;
 	readonly #chargeLimitFacet: HardwareChargeLimitFacet;
 	readonly #keyboardBacklightFacet: HardwareKeyboardBacklightFacet;
+
+	get #signal(): AbortSignal | undefined {
+		return this.#abortController?.signal;
+	}
+
+	get #aborted(): boolean {
+		return Boolean(this.#abortController?.signal.aborted);
+	}
 
 	constructor(ctx: ModuleContext, idOverride?: string) {
 		this.#ctx = ctx;
@@ -167,13 +299,16 @@ export class StandardLinuxHardwareProvider implements HardwareContract {
 				return self.#ppHolds;
 			},
 			async set(profile: PowerProfileId): Promise<void> {
-				if (!self.#ppProxy) return;
+				const trimmed = typeof profile === 'string' ? profile.trim() : '';
+				if (!trimmed || !self.#ppClient || !self.#started) return;
 				const prev = self.#ppActive;
-				self.#ppActive = profile;
+				self.#ppActive = trimmed;
 				try {
-					await self.#ppProxy.set('ActiveProfile', 's', profile, self.#cancellable);
+					await self.#ppClient.setProp('ActiveProfile', trimmed, self.#signal);
 				} catch {
-					self.#ppActive = prev;
+					if (self.#started && self.#ppActive === trimmed) {
+						self.#ppActive = prev;
+					}
 				}
 			}
 		};
@@ -205,14 +340,14 @@ export class StandardLinuxHardwareProvider implements HardwareContract {
 				self.#upowerChargeEnabled = Boolean(enabled);
 
 				let upowerErr: unknown = null;
-				if (self.#upowerBatteryProxy && self.#upowerChargeSupported) {
+				if (self.#upowerBatteryTarget && self.#upowerChargeSupported) {
 					try {
-						await self.#upowerBatteryProxy.call(
+						await call(
+							self.#upowerBatteryTarget,
 							'EnableChargeThreshold',
-							'(b)',
 							[Boolean(enabled)],
-							4000,
-							self.#cancellable
+							[t.bool],
+							withTimeoutSignal(self.#signal, 4000)
 						);
 						await self.#refreshChargeLimit();
 						return;
@@ -222,21 +357,23 @@ export class StandardLinuxHardwareProvider implements HardwareContract {
 				}
 
 				const targetPath = self.#chargePath;
-				if (targetPath) {
-					const ok = await writeTextFileAsync(targetPath, `${next}\n`, self.#cancellable);
+				if (targetPath && self.#started && !self.#aborted) {
+					const ok = await writeTextFileAsync(targetPath, `${next}\n`, self.#signal);
 					if (ok) {
 						await self.#refreshChargeLimit();
 						return;
 					}
 				}
 
-				self.#chargeThreshold = prevThreshold;
-				self.#upowerChargeEnabled = prevEnabled;
+				if (self.#started && self.#chargeThreshold === next) {
+					self.#chargeThreshold = prevThreshold;
+					self.#upowerChargeEnabled = prevEnabled;
+				}
 				const detail =
 					upowerErr instanceof Error
 						? upowerErr.message
 						: 'Permission denied writing battery charge threshold';
-				console.warn(`[standard-linux] Failed to set battery charge limit: ${detail}`);
+				console.warn(`[${self.id}] Failed to set battery charge limit: ${detail}`);
 				throw new Error(`Failed to set battery charge limit: ${detail}`);
 			}
 		};
@@ -252,18 +389,27 @@ export class StandardLinuxHardwareProvider implements HardwareContract {
 				return self.#kbdMax;
 			},
 			async set(level: number): Promise<void> {
-				if (!self.#kbdSupported) return;
+				if (!self.#kbdSupported || !self.#started) return;
 				const clamped = Math.max(0, Math.min(self.#kbdMax, Math.round(level)));
 				const prev = self.#kbdLevel;
 				self.#kbdLevel = clamped;
 
-				if (self.#kbdUsingDbus && self.#kbdProxy) {
+				if (self.#kbdUsingDbus && self.#kbdClient) {
 					try {
-						await self.#kbdProxy.call('SetBrightness', '(i)', [clamped], 3000, self.#cancellable);
+						await call(
+							KBD_BACKLIGHT_TARGET,
+							'SetBrightness',
+							[clamped],
+							[t.i32],
+							withTimeoutSignal(self.#signal, 3000)
+						);
 						return;
 					} catch {
-						self.#kbdLevel = prev;
-						return;
+						if (!self.#started || self.#aborted) {
+							if (self.#started && self.#kbdLevel === clamped) self.#kbdLevel = prev;
+							return;
+						}
+						// Fall through to sysfs / brightnessctl fallback
 					}
 				}
 
@@ -271,21 +417,25 @@ export class StandardLinuxHardwareProvider implements HardwareContract {
 					const ok = await writeTextFileAsync(
 						self.#kbdSysfsBrightnessPath,
 						`${clamped}\n`,
-						self.#cancellable
+						self.#signal
 					);
 					if (ok) return;
 				}
 
-				const GLib = getGI('GLib', '2.0');
-				if (self.#kbdLedName && GLib?.find_program_in_path?.('brightnessctl')) {
+				if (self.#kbdLedName && findProgramInPathSync('brightnessctl')) {
 					try {
-						await execAsync(['brightnessctl', '--device', self.#kbdLedName, 'set', String(clamped)]);
+						await execAsync(
+							['brightnessctl', `--device=${self.#kbdLedName}`, 'set', String(clamped)],
+							self.#signal
+						);
 						return;
 					} catch {
 						// fall through
 					}
 				}
-				self.#kbdLevel = prev;
+				if (self.#started && self.#kbdLevel === clamped) {
+					self.#kbdLevel = prev;
+				}
 			}
 		};
 	}
@@ -307,83 +457,222 @@ export class StandardLinuxHardwareProvider implements HardwareContract {
 	async start(): Promise<void> {
 		if (this.#started) return;
 		this.#started = true;
-		this.#ctx.scope.add(() => this.stop());
+		const seq = ++this.#runSeq;
+		this.#scope.add(this.#ctx.scope.add(() => this.stop()));
+		if (!this.#started || this.#runSeq !== seq) return;
 
-		const Gio = getGI('Gio', '2.0');
-		this.#cancellable = Gio?.Cancellable ? new Gio.Cancellable() : null;
+		this.#abortController = new AbortController();
 
 		await Promise.all([
-			this.#hydrateDeviceName(),
-			this.#initPowerProfiles(),
-			this.#initChargeLimit(),
-			this.#initKeyboardBacklight(),
-			this.#refreshTelemetry()
+			this.#hydrateDeviceName(seq),
+			this.#initPowerProfiles(seq),
+			this.#initChargeLimit(seq),
+			this.#initKeyboardBacklight(seq),
+			this.#refreshTelemetry(seq)
 		]);
+		if (!this.#started || this.#runSeq !== seq) return;
+		this.#installHardwareEventBridge();
+	}
+
+	#installHardwareEventBridge(): void {
+		const ctx = this.#ctx;
+		if (!ctx.register || !ctx.on) return;
+
+		const emitProfiles = ctx.register('hardware:power-profiles', {
+			id: `${this.id}-power-profiles`,
+			retain: true,
+			singleton: true
+		});
+		const emitTelemetry = ctx.register('hardware:telemetry', {
+			id: `${this.id}-telemetry`,
+			retain: true
+		});
+		const emitControls = ctx.register('hardware:controls', {
+			id: `${this.id}-controls`,
+			retain: true
+		});
+
+		const emitCharge = ctx.register('hardware:charge-limit', {
+			id: `${this.id}-charge-limit`,
+			retain: true,
+			singleton: true
+		});
+
+		const readProfilesPayload = () => ({
+			deviceName: this.deviceName,
+			available: this.#ppAvailable ? this.#ppList : [],
+			active: this.#ppActive,
+			performanceDegraded: this.#ppDegraded,
+			activeHolds: this.#ppHolds
+		});
+
+		const readChargePayload = () => {
+			const cl = this.chargeLimit;
+			return {
+				supported: Boolean(cl?.supported),
+				enabled: Boolean(cl?.enabled),
+				threshold: cl?.threshold ?? 100,
+				availableThresholds: cl?.availableThresholds ?? []
+			};
+		};
+
+		const ppHandle = emitProfiles(readProfilesPayload());
+		const telHandle = emitTelemetry({ source: this.id, sensors: this.telemetry });
+		const ctrlHandle = emitControls({ source: this.id, controls: this.controls });
+		const clHandle = emitCharge(readChargePayload());
+
+		let firstPp = true;
+		let firstTel = true;
+		let firstCtrl = true;
+		let firstCl = true;
+
+		const stopEffects = $effect.root(() => {
+			$effect(() => {
+				const payload = readProfilesPayload();
+				if (firstPp) {
+					firstPp = false;
+					return;
+				}
+				ppHandle.emit(payload);
+			});
+			$effect(() => {
+				const sensors = this.telemetry;
+				if (firstTel) {
+					firstTel = false;
+					return;
+				}
+				telHandle.emit({ source: this.id, sensors });
+			});
+			$effect(() => {
+				const controls = this.controls;
+				if (firstCtrl) {
+					firstCtrl = false;
+					return;
+				}
+				ctrlHandle.emit({ source: this.id, controls });
+			});
+			$effect(() => {
+				const payload = readChargePayload();
+				if (firstCl) {
+					firstCl = false;
+					return;
+				}
+				clHandle.emit(payload);
+			});
+		});
+
+		this.#scope.add(() => {
+			stopEffects();
+			ppHandle.dispose('stopped');
+			telHandle.dispose('stopped');
+			ctrlHandle.dispose('stopped');
+			clHandle.dispose('stopped');
+		});
+
+		this.#scope.add(
+			ctx.on<{ profile?: string }>('hardware:set-power-profile', (p) => {
+				if (p?.profile && this.powerProfiles) {
+					void this.powerProfiles.set(p.profile).catch((err) => {
+						console.warn(`[${this.id}] Failed to set power profile:`, err);
+					});
+				}
+			})
+		);
+		this.#scope.add(
+			ctx.on<{ enabled?: boolean; threshold?: number }>('hardware:set-charge-limit', (p) => {
+				if (this.chargeLimit && typeof p?.enabled === 'boolean') {
+					void this.chargeLimit.set(p.enabled, p.threshold).catch(() => {});
+				}
+			})
+		);
+		this.#scope.add(
+			ctx.on('hardware:refresh', () => {
+				void this.refresh().catch(() => {});
+			})
+		);
 	}
 
 	stop(): void {
 		if (!this.#started) return;
 		this.#started = false;
+		this.#runSeq++;
+		this.#refreshInFlight = null;
+		this.#hwmonDiscovered = false;
+		this.#cpuTempPath = null;
+		this.#gpuTempPath = null;
+		this.#fanRpmPath = null;
 
 		try {
-			this.#cancellable?.cancel?.();
+			this.#abortController?.abort();
 		} catch {
 			// ignore
 		}
-		this.#cancellable = null;
+		this.#abortController = null;
 
-		if (this.#ppProxy) {
-			this.#ppProxy.destroy();
-			this.#ppProxy = null;
+		if (this.#ppClient) {
+			this.#ppClient.dispose();
+			this.#ppClient = null;
 		}
-		if (this.#upowerBatteryProxy) {
-			this.#upowerBatteryProxy.destroy();
-			this.#upowerBatteryProxy = null;
+		this.#ppTargetName = null;
+		if (this.#upowerBatteryClient) {
+			this.#upowerBatteryClient.dispose();
+			this.#upowerBatteryClient = null;
 		}
-		if (this.#kbdProxy) {
-			this.#kbdProxy.destroy();
-			this.#kbdProxy = null;
+		this.#upowerBatteryTarget = null;
+		if (this.#kbdClient) {
+			this.#kbdClient.dispose();
+			this.#kbdClient = null;
 		}
-		if (this.#kbdUdevClient && this.#kbdUdevSigId !== null) {
+		if (this.#kbdUdevUnsub) {
 			try {
-				this.#kbdUdevClient.disconnect(this.#kbdUdevSigId);
+				this.#kbdUdevUnsub();
 			} catch {
 				// ignore
 			}
+			this.#kbdUdevUnsub = null;
 		}
-		this.#kbdUdevClient = null;
-		this.#kbdUdevSigId = null;
 
 		this.#scope.dispose();
 	}
 
-	async refresh(): Promise<void> {
-		if (!this.#started) return;
-		await Promise.all([
-			this.#refreshPowerProfiles(),
-			this.#refreshChargeLimit(),
-			this.#refreshKeyboardBacklight(),
-			this.#refreshTelemetry()
-		]);
+	refresh(): Promise<void> {
+		if (!this.#started) return Promise.resolve();
+		if (this.#refreshInFlight) return this.#refreshInFlight;
+
+		const seq = this.#runSeq;
+		const task = Promise.all([
+			this.#refreshPowerProfiles(seq),
+			this.#refreshChargeLimit(seq),
+			this.#refreshKeyboardBacklight(seq),
+			this.#refreshTelemetry(seq)
+		])
+			.then(() => {})
+			.finally(() => {
+				if (this.#refreshInFlight === task) {
+					this.#refreshInFlight = null;
+				}
+			});
+
+		this.#refreshInFlight = task;
+		return task;
 	}
 
 	/* ---------- Device Identity ---------- */
 
-	async #hydrateDeviceName(): Promise<void> {
-		const product = await readFileTextAsync('/sys/class/dmi/id/product_name', this.#cancellable);
-		if (!this.#started) return;
+	async #hydrateDeviceName(seq = this.#runSeq): Promise<void> {
+		const product = await readFileTextAsync('/sys/class/dmi/id/product_name', this.#signal);
+		if (!this.#started || this.#runSeq !== seq) return;
 		const cleaned = product?.trim();
 		if (cleaned && !/^(to be filled|default string|system product name)/i.test(cleaned)) {
 			this.deviceName = cleaned;
 			return;
 		}
-		const GLib = getGI('GLib', '2.0');
-		this.deviceName = GLib?.get_host_name?.() || 'Linux';
+		this.deviceName = env.host || 'Linux';
 	}
 
 	/* ---------- Native D-Bus PowerProfiles ---------- */
 
-	#applyPowerProfileProps(props: Record<string, any>): void {
+	#applyPowerProfileProps(props: Record<string, unknown>): void {
 		if (typeof props.ActiveProfile === 'string' && props.ActiveProfile.trim()) {
 			this.#ppActive = props.ActiveProfile.trim();
 		}
@@ -400,86 +689,110 @@ export class StandardLinuxHardwareProvider implements HardwareContract {
 		}
 	}
 
-	async #attachPowerProfileTarget(target: (typeof POWER_PROFILE_TARGETS)[number]): Promise<boolean> {
-		const proxy = createDbusProxy({
-			bus: 'system',
-			name: target.name,
-			path: target.path,
-			iface: target.iface
-		});
+	async #attachPowerProfileTarget(
+		target: (typeof POWER_PROFILE_TARGETS)[number],
+		seq = this.#runSeq
+	): Promise<boolean> {
+		const client = createDbusClient(
+			{
+				bus: 'system',
+				name: target.name,
+				path: target.path,
+				iface: target.iface
+			},
+			POWER_PROFILES_SCHEMA
+		);
 		try {
-			const all = await proxy.getAll(this.#cancellable);
-			if (!this.#started) {
-				proxy.destroy();
+			const all = await client.getAllProps(this.#signal);
+			if (!this.#started || this.#runSeq !== seq) {
+				client.dispose();
 				return false;
 			}
 			if (!all || Object.keys(all).length === 0) {
-				proxy.destroy();
+				client.dispose();
 				return false;
 			}
-			if (this.#ppProxy) {
-				this.#ppProxy.destroy();
+			if (this.#ppClient) {
+				this.#ppClient.dispose();
 			}
-			this.#ppProxy = proxy;
+			this.#ppClient = client;
+			this.#ppTargetName = target.name;
 			this.#ppAvailable = true;
 			this.#applyPowerProfileProps(all);
 
-			proxy.onPropertiesChanged((changed) => {
-				if (!this.#started) return;
+			client.watchProps((changed) => {
+				if (!this.#started || this.#runSeq !== seq) return;
 				this.#applyPowerProfileProps(changed);
 			});
 			return true;
 		} catch {
-			proxy.destroy();
+			client.dispose();
 			return false;
 		}
 	}
 
-	async #initPowerProfiles(): Promise<void> {
+	async #initPowerProfiles(seq = this.#runSeq): Promise<void> {
 		for (const target of POWER_PROFILE_TARGETS) {
-			if (!this.#started) return;
-			const ok = await this.#attachPowerProfileTarget(target);
+			if (!this.#started || this.#runSeq !== seq) return;
+			const ok = await this.#attachPowerProfileTarget(target, seq);
+			if (!this.#started || this.#runSeq !== seq) return;
 			if (ok) {
-				const unwatch = watchDbusName(
-					target.name,
-					{
-						onAppeared: () => {
-							if (this.#started) void this.#refreshPowerProfiles();
-						},
-						onVanished: () => {
-							if (this.#started) this.#ppAvailable = false;
+				let skipFirstAppear = true;
+				let lastOwner: string | null = null;
+				const unwatch = watchName('system', target.name, {
+					onAppear: (owner) => {
+						if (!this.#started || this.#runSeq !== seq) return;
+						if (skipFirstAppear) {
+							skipFirstAppear = false;
+							lastOwner = owner;
+							return;
+						}
+						if (!this.#ppAvailable || owner !== lastOwner) {
+							lastOwner = owner;
+							void this.#refreshPowerProfiles(seq);
 						}
 					},
-					'system'
-				);
+					onVanish: () => {
+						if (!this.#started || this.#runSeq !== seq) return;
+						skipFirstAppear = false;
+						lastOwner = null;
+						this.#ppAvailable = false;
+					}
+				});
 				this.#scope.add(unwatch);
 				return;
 			}
 		}
 
-		// Watch primary name in case power-profiles-daemon starts later in session
-		if (this.#started) {
-			const primary = POWER_PROFILE_TARGETS[0];
-			const unwatch = watchDbusName(
-				primary.name,
-				{
-					onAppeared: () => {
-						if (this.#started && !this.#ppProxy) {
-							void this.#attachPowerProfileTarget(primary);
+		// Watch both bus names in case power-profiles-daemon starts later in session
+		if (this.#started && this.#runSeq === seq) {
+			for (const target of POWER_PROFILE_TARGETS) {
+				const unwatch = watchName('system', target.name, {
+					onAppear: () => {
+						if (!this.#started || this.#runSeq !== seq) return;
+						if (!this.#ppClient) {
+							void this.#attachPowerProfileTarget(target, seq);
+						} else if (this.#ppTargetName === target.name) {
+							void this.#refreshPowerProfiles(seq);
+						}
+					},
+					onVanish: () => {
+						if (!this.#started || this.#runSeq !== seq) return;
+						if (this.#ppTargetName === target.name) {
+							this.#ppAvailable = false;
 						}
 					}
-				},
-				'system'
-			);
-			this.#scope.add(unwatch);
+				});
+				this.#scope.add(unwatch);
+			}
 		}
 	}
 
-	async #refreshPowerProfiles(): Promise<void> {
-		if (!this.#ppProxy || !this.#started) return;
+	async #refreshPowerProfiles(seq = this.#runSeq): Promise<void> {
+		if (!this.#ppClient || !this.#started || this.#runSeq !== seq) return;
 		try {
-			const all = await this.#ppProxy.getAll(this.#cancellable);
-			if (this.#started && all && Object.keys(all).length > 0) {
+			const all = await this.#ppClient.getAllProps(this.#signal);
+			if (this.#started && this.#runSeq === seq && all && Object.keys(all).length > 0) {
 				this.#ppAvailable = true;
 				this.#applyPowerProfileProps(all);
 			}
@@ -490,7 +803,7 @@ export class StandardLinuxHardwareProvider implements HardwareContract {
 
 	/* ---------- UPower D-Bus + Generic Sysfs Battery Charge Threshold ---------- */
 
-	#applyUpowerChargeProps(props: Record<string, any>): void {
+	#applyUpowerChargeProps(props: Record<string, unknown>): void {
 		if ('ChargeThresholdSupported' in props) {
 			this.#upowerChargeSupported = Boolean(props.ChargeThresholdSupported);
 		}
@@ -505,14 +818,17 @@ export class StandardLinuxHardwareProvider implements HardwareContract {
 		}
 	}
 
-	async #initChargeLimit(): Promise<void> {
+	async #initChargeLimit(seq = this.#runSeq): Promise<void> {
 		// 1. Discover sysfs charge threshold path (fallback + threshold readback)
-		const supplies = listDirectoryNames('/sys/class/power_supply');
+		const supplies = await listDirNamesAsync('/sys/class/power_supply', this.#signal);
+		if (!this.#started || this.#runSeq !== seq) return;
+
 		let found: string | null = null;
 		for (const name of supplies) {
-			const candidate = `/sys/class/power_supply/${name}/charge_control_end_threshold`;
-			if (fileExistsSync(candidate)) {
-				found = candidate;
+			const attrs = await listDirNamesAsync(`/sys/class/power_supply/${name}`, this.#signal);
+			if (!this.#started || this.#runSeq !== seq) return;
+			if (attrs.includes('charge_control_end_threshold')) {
+				found = `/sys/class/power_supply/${name}/charge_control_end_threshold`;
 				break;
 			}
 		}
@@ -520,35 +836,47 @@ export class StandardLinuxHardwareProvider implements HardwareContract {
 
 		// 2. Prefer UPower 1.90.5+ `EnableChargeThreshold` D-Bus API (handles permissions via polkit/UPower)
 		try {
-			const devPaths = await callDbusMethod<string[]>({
-				bus: 'system',
-				name: UPOWER_BUS,
-				path: UPOWER_PATH,
-				iface: UPOWER_IFACE,
-				method: 'EnumerateDevices',
-				timeoutMs: 2500
-			});
-			if (this.#started && Array.isArray(devPaths)) {
+			const devPaths = await call<string[]>(
+				{
+					bus: 'system',
+					name: UPOWER_BUS,
+					path: UPOWER_PATH,
+					iface: UPOWER_IFACE
+				},
+				'EnumerateDevices',
+				undefined,
+				undefined,
+				withTimeoutSignal(this.#signal, 2500)
+			);
+			if (this.#started && this.#runSeq === seq && Array.isArray(devPaths)) {
 				for (const devPath of devPaths) {
-					if (!this.#started) return;
-					const proxy = createDbusProxy({
+					if (!this.#started || this.#runSeq !== seq) return;
+					const devTarget: DbusTarget = {
 						bus: 'system',
 						name: UPOWER_BUS,
 						path: devPath,
 						iface: UPOWER_DEVICE_IFACE
-					});
+					};
+					const client = createDbusClient(devTarget, UPOWER_DEVICE_SCHEMA);
 					try {
-						const props = await proxy.getAll(this.#cancellable);
+						const props = await client.getAllProps(this.#signal);
+						if (!this.#started || this.#runSeq !== seq) {
+							client.dispose();
+							return;
+						}
 						if (
-							this.#started &&
 							props &&
 							Number(props.Type) === UPOWER_BATTERY_TYPE &&
 							Boolean(props.ChargeThresholdSupported)
 						) {
-							this.#upowerBatteryProxy = proxy;
+							if (this.#upowerBatteryClient) {
+								this.#upowerBatteryClient.dispose();
+							}
+							this.#upowerBatteryClient = client;
+							this.#upowerBatteryTarget = devTarget;
 							this.#applyUpowerChargeProps(props);
-							proxy.onPropertiesChanged((changed) => {
-								if (!this.#started) return;
+							client.watchProps((changed) => {
+								if (!this.#started || this.#runSeq !== seq) return;
 								this.#applyUpowerChargeProps(changed);
 							});
 							break;
@@ -556,35 +884,35 @@ export class StandardLinuxHardwareProvider implements HardwareContract {
 					} catch {
 						// ignore probe error on non-matching device
 					}
-					proxy.destroy();
+					client.dispose();
 				}
 			}
 		} catch {
 			// UPower D-Bus unavailable — fall back to sysfs
 		}
 
-		if (this.#started && (this.#chargePath || this.#upowerBatteryProxy)) {
-			await this.#refreshChargeLimit();
+		if (this.#started && this.#runSeq === seq && (this.#chargePath || this.#upowerBatteryClient)) {
+			await this.#refreshChargeLimit(seq);
 		}
 	}
 
-	async #refreshChargeLimit(): Promise<void> {
-		if (!this.#started) return;
-		if (this.#upowerBatteryProxy) {
+	async #refreshChargeLimit(seq = this.#runSeq): Promise<void> {
+		if (!this.#started || this.#runSeq !== seq) return;
+		if (this.#upowerBatteryClient) {
 			try {
-				const props = await this.#upowerBatteryProxy.getAll(this.#cancellable);
-				if (this.#started && props) {
+				const props = await this.#upowerBatteryClient.getAllProps(this.#signal);
+				if (this.#started && this.#runSeq === seq && props) {
 					this.#applyUpowerChargeProps(props);
 				}
 			} catch {
 				// keep existing UPower state
 			}
 		}
-		if (this.#chargePath) {
-			const raw = await readFileTextAsync(this.#chargePath, this.#cancellable);
-			if (this.#started && raw !== null) {
+		if (this.#chargePath && this.#started && this.#runSeq === seq) {
+			const raw = await readFileTextAsync(this.#chargePath, this.#signal);
+			if (this.#started && this.#runSeq === seq && raw !== null) {
 				const num = Number(raw.trim());
-				if (Number.isFinite(num) && num >= 0 && num <= 100) {
+				if (Number.isFinite(num) && num > 0 && num <= 100) {
 					this.#chargeThreshold = Math.round(num);
 				}
 			}
@@ -593,41 +921,55 @@ export class StandardLinuxHardwareProvider implements HardwareContract {
 
 	/* ---------- Generic Linux `/sys/class/hwmon` Async Telemetry ---------- */
 
-	async #discoverHwmonPaths(): Promise<void> {
+	async #discoverHwmonPaths(seq = this.#runSeq): Promise<void> {
 		if (this.#hwmonDiscovered) return;
-		this.#hwmonDiscovered = true;
 
-		const dirs = listDirectoryNames('/sys/class/hwmon').filter((d) => d.startsWith('hwmon'));
-		if (dirs.length === 0) return;
+		const dirs = (await listDirNamesAsync('/sys/class/hwmon')).filter((d) =>
+			d.startsWith('hwmon')
+		);
+		if (!this.#started || this.#runSeq !== seq) return;
+		if (dirs.length === 0) {
+			this.#hwmonDiscovered = true;
+			return;
+		}
 
 		const entries = await Promise.all(
 			dirs.map(async (dir) => {
 				const base = `/sys/class/hwmon/${dir}`;
-				const rawName = await readFileTextAsync(`${base}/name`, this.#cancellable);
-				return { base, name: (rawName ?? '').trim().toLowerCase() };
+				const [rawName, files] = await Promise.all([
+					readFileTextAsync(`${base}/name`, this.#signal),
+					listDirNamesAsync(base, this.#signal)
+				]);
+				return {
+					base,
+					name: (rawName ?? '').trim().toLowerCase(),
+					files: new Set(files)
+				};
 			})
 		);
-		if (!this.#started) return;
+		if (!this.#started || this.#runSeq !== seq) return;
 
 		const cpuOrder = ['k10temp', 'coretemp', 'zenpower', 'cpu_thermal', 'acpitz', 'thinkpad'];
 		const gpuOrder = ['amdgpu', 'i915', 'xe', 'nouveau', 'nvidia'];
 		const fanOrder = ['thinkpad', 'asus-ec-sensors', 'dell_smm', 'dell_ddv', 'applesmc', 'cros_ec'];
 
-		const cpuCandidates: Array<{ prio: number; base: string }> = [];
-		const gpuCandidates: Array<{ prio: number; base: string }> = [];
+		const cpuCandidates: Array<{ prio: number; base: string; files: Set<string> }> = [];
+		const gpuCandidates: Array<{ prio: number; base: string; files: Set<string> }> = [];
 		const fanCandidates: Array<{ prio: number; path: string }> = [];
 
 		for (const ent of entries) {
 			if (!ent.name) continue;
 			const cp = cpuOrder.indexOf(ent.name);
-			if (cp >= 0) cpuCandidates.push({ prio: cp, base: ent.base });
+			if (cp >= 0) cpuCandidates.push({ prio: cp, base: ent.base, files: ent.files });
 			const gp = gpuOrder.indexOf(ent.name);
-			if (gp >= 0) gpuCandidates.push({ prio: gp, base: ent.base });
+			if (gp >= 0) gpuCandidates.push({ prio: gp, base: ent.base, files: ent.files });
 
-			const fan1 = `${ent.base}/fan1_input`;
-			if (fileExistsSync(fan1)) {
+			if (ent.files.has('fan1_input')) {
 				const fp = fanOrder.indexOf(ent.name);
-				fanCandidates.push({ prio: fp >= 0 ? fp : fanOrder.length + 1, path: fan1 });
+				fanCandidates.push({
+					prio: fp >= 0 ? fp : fanOrder.length + 1,
+					path: `${ent.base}/fan1_input`
+				});
 			}
 		}
 
@@ -636,10 +978,12 @@ export class StandardLinuxHardwareProvider implements HardwareContract {
 			// Prefer Tctl / Tdie / Package id 0 label when present, else temp1_input
 			let bestTemp: string | null = null;
 			for (let idx = 1; idx <= 4; idx++) {
+				if (!c.files.has(`temp${idx}_input`)) continue;
 				const inputPath = `${c.base}/temp${idx}_input`;
-				if (!fileExistsSync(inputPath)) continue;
 				if (!bestTemp) bestTemp = inputPath;
-				const lbl = await readFileTextAsync(`${c.base}/temp${idx}_label`, this.#cancellable);
+				if (!c.files.has(`temp${idx}_label`)) continue;
+				const lbl = await readFileTextAsync(`${c.base}/temp${idx}_label`, this.#signal);
+				if (!this.#started || this.#runSeq !== seq) return;
 				if (lbl && /tctl|tdie|package|cpu/i.test(lbl)) {
 					bestTemp = inputPath;
 					break;
@@ -653,28 +997,28 @@ export class StandardLinuxHardwareProvider implements HardwareContract {
 
 		gpuCandidates.sort((a, b) => a.prio - b.prio);
 		for (const g of gpuCandidates) {
-			const t1 = `${g.base}/temp1_input`;
-			if (fileExistsSync(t1)) {
-				this.#gpuTempPath = t1;
+			if (g.files.has('temp1_input')) {
+				this.#gpuTempPath = `${g.base}/temp1_input`;
 				break;
 			}
 		}
 
 		fanCandidates.sort((a, b) => a.prio - b.prio);
 		this.#fanRpmPath = fanCandidates[0]?.path ?? null;
+		this.#hwmonDiscovered = true;
 	}
 
-	async #refreshTelemetry(): Promise<void> {
-		if (!this.#started) return;
-		await this.#discoverHwmonPaths();
-		if (!this.#started) return;
+	async #refreshTelemetry(seq = this.#runSeq): Promise<void> {
+		if (!this.#started || this.#runSeq !== seq) return;
+		await this.#discoverHwmonPaths(seq);
+		if (!this.#started || this.#runSeq !== seq) return;
 
 		const [cpuRaw, gpuRaw, fanRaw] = await Promise.all([
-			this.#cpuTempPath ? readFileTextAsync(this.#cpuTempPath, this.#cancellable) : Promise.resolve(null),
-			this.#gpuTempPath ? readFileTextAsync(this.#gpuTempPath, this.#cancellable) : Promise.resolve(null),
-			this.#fanRpmPath ? readFileTextAsync(this.#fanRpmPath, this.#cancellable) : Promise.resolve(null)
+			this.#cpuTempPath ? readFileTextAsync(this.#cpuTempPath, this.#signal) : Promise.resolve(null),
+			this.#gpuTempPath ? readFileTextAsync(this.#gpuTempPath, this.#signal) : Promise.resolve(null),
+			this.#fanRpmPath ? readFileTextAsync(this.#fanRpmPath, this.#signal) : Promise.resolve(null)
 		]);
-		if (!this.#started) return;
+		if (!this.#started || this.#runSeq !== seq) return;
 
 		const sensors: HardwareSensor[] = [];
 
@@ -725,138 +1069,139 @@ export class StandardLinuxHardwareProvider implements HardwareContract {
 			}
 		}
 
-		this.telemetry = sensors;
+		if (!sensorsEqual(this.telemetry, sensors)) {
+			this.telemetry = sensors;
+		}
 	}
 
 	/* ---------- UPower D-Bus + Sysfs Keyboard Backlight ---------- */
 
-	async #initKeyboardBacklight(): Promise<void> {
+	async #initKeyboardBacklight(seq = this.#runSeq): Promise<void> {
 		// 1. Prefer UPower KbdBacklight D-Bus (handles permissions via PolicyKit / UPower daemon)
-		const proxy = createDbusProxy(KBD_BACKLIGHT_TARGET);
+		const client = createDbusClient(KBD_BACKLIGHT_TARGET, KBD_BACKLIGHT_SCHEMA);
 		try {
+			const callSig = withTimeoutSignal(this.#signal, 2500);
 			const [maxVal, curVal] = await Promise.all([
-				proxy.call<number>('GetMaxBrightness', undefined, undefined, 2500, this.#cancellable),
-				proxy.call<number>('GetBrightness', undefined, undefined, 2500, this.#cancellable)
+				call<number>(KBD_BACKLIGHT_TARGET, 'GetMaxBrightness', undefined, undefined, callSig),
+				call<number>(KBD_BACKLIGHT_TARGET, 'GetBrightness', undefined, undefined, callSig)
 			]);
-			if (!this.#started) {
-				proxy.destroy();
+			if (!this.#started || this.#runSeq !== seq) {
+				client.dispose();
 				return;
 			}
 			const maxNum = Number(maxVal);
 			if (Number.isFinite(maxNum) && maxNum > 0) {
-				this.#kbdProxy = proxy;
+				if (this.#kbdClient) {
+					this.#kbdClient.dispose();
+				}
+				this.#kbdClient = client;
 				this.#kbdUsingDbus = true;
 				this.#kbdMax = Math.round(maxNum);
 				this.#kbdLevel = Math.max(0, Math.min(this.#kbdMax, Math.round(Number(curVal) || 0)));
 				this.#kbdSupported = true;
 
-				proxy.onSignal('BrightnessChanged', (val: number) => {
-					if (!this.#started) return;
+				client.watchSignal('BrightnessChanged', (val) => {
+					if (!this.#started || this.#runSeq !== seq) return;
 					const n = Number(val);
 					if (Number.isFinite(n)) this.#kbdLevel = Math.max(0, Math.min(this.#kbdMax, Math.round(n)));
 				});
-				proxy.onSignal('BrightnessChangedWithSource', (val: number) => {
-					if (!this.#started) return;
+				client.watchSignal('BrightnessChangedWithSource', (val) => {
+					if (!this.#started || this.#runSeq !== seq) return;
 					const n = Number(val);
 					if (Number.isFinite(n)) this.#kbdLevel = Math.max(0, Math.min(this.#kbdMax, Math.round(n)));
 				});
-				// Also attach GUdev `leds` watcher so direct kernel/EC/asus-nb-wmi hotkey changes update immediately
-				this.#discoverKbdSysfsPath();
-				void this.#watchKbdLedUdev();
+				// Also attach udev `leds` watcher so direct kernel/EC/asus-nb-wmi hotkey changes update immediately
+				void this.#discoverKbdSysfsPath(seq);
+				this.#watchKbdLedUdev(seq);
 				return;
 			}
 		} catch {
 			// UPower KbdBacklight unavailable — fall through to sysfs discovery
 		}
-		proxy.destroy();
+		client.dispose();
 
-		if (!this.#started) return;
+		if (!this.#started || this.#runSeq !== seq) return;
 
 		// 2. Fallback: generic `/sys/class/leds/*kbd_backlight*`
-		const leds = listDirectoryNames('/sys/class/leds').filter((n) =>
+		const leds = (await listDirNamesAsync('/sys/class/leds', this.#signal)).filter((n) =>
 			n.toLowerCase().includes('kbd_backlight')
 		);
+		if (!this.#started || this.#runSeq !== seq) return;
+
 		for (const led of leds) {
 			const base = `/sys/class/leds/${led}`;
 			const brightnessPath = `${base}/brightness`;
 			const maxPath = `${base}/max_brightness`;
-			if (!fileExistsSync(brightnessPath)) continue;
 
 			const [maxRaw, curRaw] = await Promise.all([
-				readFileTextAsync(maxPath, this.#cancellable),
-				readFileTextAsync(brightnessPath, this.#cancellable)
+				readFileTextAsync(maxPath, this.#signal),
+				readFileTextAsync(brightnessPath, this.#signal)
 			]);
-			if (!this.#started) return;
-			const maxNum = Number(maxRaw?.trim() ?? 0);
+			if (!this.#started || this.#runSeq !== seq) return;
+			if (maxRaw === null || curRaw === null) continue;
+
+			const maxNum = Number(maxRaw.trim());
 			if (Number.isFinite(maxNum) && maxNum > 0) {
 				this.#kbdLedName = led;
 				this.#kbdSysfsBrightnessPath = brightnessPath;
 				this.#kbdUsingDbus = false;
 				this.#kbdMax = Math.round(maxNum);
-				this.#kbdLevel = Math.max(0, Math.min(this.#kbdMax, Math.round(Number(curRaw?.trim() ?? 0) || 0)));
+				this.#kbdLevel = Math.max(0, Math.min(this.#kbdMax, Math.round(Number(curRaw.trim()) || 0)));
 				this.#kbdSupported = true;
-				void this.#watchKbdLedUdev();
+				this.#watchKbdLedUdev(seq);
 				return;
 			}
 		}
 	}
 
-	#discoverKbdSysfsPath(): void {
-		if (this.#kbdSysfsBrightnessPath) return;
-		const leds = listDirectoryNames('/sys/class/leds').filter((n) =>
+	async #discoverKbdSysfsPath(seq = this.#runSeq): Promise<void> {
+		if (this.#kbdSysfsBrightnessPath || !this.#started || this.#runSeq !== seq) return;
+		const leds = (await listDirNamesAsync('/sys/class/leds', this.#signal)).filter((n) =>
 			n.toLowerCase().includes('kbd_backlight')
 		);
+		if (!this.#started || this.#runSeq !== seq) return;
+
 		for (const led of leds) {
-			const brightnessPath = `/sys/class/leds/${led}/brightness`;
-			if (fileExistsSync(brightnessPath)) {
+			const attrs = await listDirNamesAsync(`/sys/class/leds/${led}`, this.#signal);
+			if (!this.#started || this.#runSeq !== seq) return;
+			if (attrs.includes('brightness')) {
 				this.#kbdLedName = led;
-				this.#kbdSysfsBrightnessPath = brightnessPath;
+				this.#kbdSysfsBrightnessPath = `/sys/class/leds/${led}/brightness`;
 				return;
 			}
 		}
 	}
 
-	async #watchKbdLedUdev(): Promise<void> {
-		if (!this.#started || this.#kbdUdevClient) return;
-		try {
-			const mod: any = await import(/* @vite-ignore */ 'gi://GUdev?version=1.0');
-			const GUdev = mod?.default ?? mod;
-			if (!this.#started || !GUdev?.Client) return;
-
-			const client = new GUdev.Client({ subsystems: ['leds'] });
-			const sigId = client.connect('uevent', (_c: any, _action: string, device: any) => {
-				if (!this.#started) return;
-				const name = String(device?.get_name?.() ?? '').toLowerCase();
-				if (!name.includes('kbd_backlight')) return;
-				const raw = device?.get_sysfs_attr?.('brightness');
-				if (raw !== null && raw !== undefined) {
-					const n = Number(String(raw).trim());
-					if (Number.isFinite(n)) {
-						this.#kbdLevel = Math.max(0, Math.min(this.#kbdMax, Math.round(n)));
-						return;
-					}
+	#watchKbdLedUdev(seq = this.#runSeq): void {
+		if (!this.#started || this.#runSeq !== seq || this.#kbdUdevUnsub) return;
+		this.#kbdUdevUnsub = udev.watch(['leds'], (ev) => {
+			if (!this.#started || this.#runSeq !== seq) return;
+			const name = String(ev.name ?? '').toLowerCase();
+			if (!name.includes('kbd_backlight')) return;
+			const raw = ev.getSysfsAttr('brightness');
+			if (raw !== null && raw !== undefined) {
+				const n = Number(String(raw).trim());
+				if (Number.isFinite(n)) {
+					this.#kbdLevel = Math.max(0, Math.min(this.#kbdMax, Math.round(n)));
+					return;
 				}
-				void this.#refreshKeyboardBacklight();
-			});
-			this.#kbdUdevClient = client;
-			this.#kbdUdevSigId = sigId;
-		} catch {
-			// GUdev optional — UPower D-Bus signals still active
-		}
+			}
+			void this.#refreshKeyboardBacklight(seq);
+		});
 	}
 
-	async #refreshKeyboardBacklight(): Promise<void> {
-		if (!this.#kbdSupported || !this.#started) return;
-		if (this.#kbdUsingDbus && this.#kbdProxy) {
+	async #refreshKeyboardBacklight(seq = this.#runSeq): Promise<void> {
+		if (!this.#kbdSupported || !this.#started || this.#runSeq !== seq) return;
+		if (this.#kbdUsingDbus && this.#kbdClient) {
 			try {
-				const curVal = await this.#kbdProxy.call<number>(
+				const curVal = await call<number>(
+					KBD_BACKLIGHT_TARGET,
 					'GetBrightness',
 					undefined,
 					undefined,
-					2500,
-					this.#cancellable
+					withTimeoutSignal(this.#signal, 2500)
 				);
-				if (this.#started && Number.isFinite(Number(curVal))) {
+				if (this.#started && this.#runSeq === seq && Number.isFinite(Number(curVal))) {
 					this.#kbdLevel = Math.max(0, Math.min(this.#kbdMax, Math.round(Number(curVal))));
 				}
 			} catch {
@@ -865,8 +1210,8 @@ export class StandardLinuxHardwareProvider implements HardwareContract {
 			return;
 		}
 		if (this.#kbdSysfsBrightnessPath) {
-			const raw = await readFileTextAsync(this.#kbdSysfsBrightnessPath, this.#cancellable);
-			if (this.#started && raw !== null) {
+			const raw = await readFileTextAsync(this.#kbdSysfsBrightnessPath, this.#signal);
+			if (this.#started && this.#runSeq === seq && raw !== null) {
 				const n = Number(raw.trim());
 				if (Number.isFinite(n)) {
 					this.#kbdLevel = Math.max(0, Math.min(this.#kbdMax, Math.round(n)));
@@ -884,7 +1229,12 @@ export const standardLinuxModule: ModuleBehavior = {
 
 	async start(ctx: ModuleContext) {
 		const instance = new StandardLinuxHardwareProvider(ctx);
-		await instance.start();
+		try {
+			await instance.start();
+		} catch (err) {
+			instance.stop();
+			throw err;
+		}
 		ctx.provide<HardwareContract>('hardware', instance);
 		return () => instance.stop();
 	}

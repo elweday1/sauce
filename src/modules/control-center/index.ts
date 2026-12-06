@@ -6,6 +6,7 @@
  */
 
 import type { ModuleBehavior, ModuleContext } from '#host';
+import { getSharedWmBusClient } from '#ui';
 import type { AudioContract } from './deps.types.ts';
 import type { BatteryContract } from './deps.types.ts';
 import type { BluetoothContract } from './deps.types.ts';
@@ -16,6 +17,7 @@ import type { NightLightContract } from './deps.types.ts';
 import type { NotificationsContract } from './deps.types.ts';
 import type { SessionContract } from './deps.types.ts';
 import {
+	ADD_SUBPAGE_ID,
 	ccGrid,
 	resolveCcChildren
 } from './cc-grid.svelte.ts';
@@ -49,7 +51,7 @@ export const controlCenterModule: ModuleBehavior<Record<string, unknown>> = {
 
 	start(ctx: ModuleContext<Record<string, unknown>>) {
 		ccGrid.configure(ctx.config, ctx, {
-			compositor: ctx.useOptional<CompositorContract>('compositor') ?? null,
+			compositor: (getSharedWmBusClient(ctx) as unknown as CompositorContract) ?? null,
 			network: ctx.useOptional<NetworkContract>('network') ?? null,
 			bluetooth: ctx.useOptional<BluetoothContract>('bluetooth') ?? null,
 			audio: ctx.useOptional<AudioContract>('audio') ?? null,
@@ -96,6 +98,8 @@ export const controlCenterModule: ModuleBehavior<Record<string, unknown>> = {
 				const cleanSub = subpage?.trim() || undefined;
 				if (cleanSub === 'edit') {
 					ccGrid.toggleEditMode(true);
+				} else if (cleanSub === 'add') {
+					ccGrid.openSubpage(ADD_SUBPAGE_ID);
 				} else if (cleanSub) {
 					ccGrid.openSubpage(cleanSub);
 				}
@@ -106,6 +110,8 @@ export const controlCenterModule: ModuleBehavior<Record<string, unknown>> = {
 				const cleanSub = subpage?.trim() || undefined;
 				if (cleanSub === 'edit') {
 					ccGrid.toggleEditMode(true);
+				} else if (cleanSub === 'add') {
+					ccGrid.openSubpage(ADD_SUBPAGE_ID);
 				} else if (cleanSub) {
 					ccGrid.openSubpage(cleanSub);
 				} else {

@@ -103,7 +103,9 @@ static void registry_global(
         st->seat = (struct wl_seat *)wl_registry_bind(reg, name, &wl_seat_interface, 1);
         st->seat_name = name;
     } else if (strcmp(interface, ext_idle_notifier_v1_interface.name) == 0 && !st->idle_notifier) {
-        uint32_t v = version >= 2 ? 2 : 1;
+        uint32_t max_v = (uint32_t)ext_idle_notifier_v1_interface.version;
+        uint32_t v = version < max_v ? version : max_v;
+        if (v < 1) v = 1;
         st->idle_notifier = (struct ext_idle_notifier_v1 *)wl_registry_bind(
             reg, name, &ext_idle_notifier_v1_interface, v);
         st->idle_notifier_name = name;
@@ -165,7 +167,12 @@ int main(int argc, char **argv) {
     sigemptyset(&sa.sa_mask);
     sigaction(SIGTERM, &sa, NULL);
     sigaction(SIGINT, &sa, NULL);
-    signal(SIGPIPE, SIG_IGN);
+
+    struct sigaction sa_pipe;
+    memset(&sa_pipe, 0, sizeof(sa_pipe));
+    sa_pipe.sa_handler = SIG_IGN;
+    sigemptyset(&sa_pipe.sa_mask);
+    sigaction(SIGPIPE, &sa_pipe, NULL);
 
     struct app_state st;
     memset(&st, 0, sizeof(st));
@@ -209,6 +216,11 @@ int main(int argc, char **argv) {
     }
 
     st.registry = wl_display_get_registry(st.display);
+    if (!st.registry) {
+        fprintf(stderr, "shell-idle: failed to get Wayland registry\n");
+        wl_display_disconnect(st.display);
+        return 1;
+    }
     wl_registry_add_listener(st.registry, &registry_listener, &st);
     if (wl_display_roundtrip(st.display) < 0) {
         fprintf(stderr, "shell-idle: Wayland roundtrip failed\n");
@@ -243,6 +255,15 @@ int main(int argc, char **argv) {
             defs[i].sec * 1000u,
             st.seat
         );
+        if (!ctx->notif) {
+            fprintf(stderr, "shell-idle: failed to create idle notification for %s\n", defs[i].name);
+            destroy_notifications(&st);
+            ext_idle_notifier_v1_destroy(st.idle_notifier);
+            wl_seat_destroy(st.seat);
+            wl_registry_destroy(st.registry);
+            wl_display_disconnect(st.display);
+            return 1;
+        }
         ext_idle_notification_v1_add_listener(ctx->notif, &notif_listener, ctx);
     }
 

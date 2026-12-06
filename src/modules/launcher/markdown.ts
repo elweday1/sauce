@@ -154,13 +154,19 @@ export function parseMarkdownBlocks(markdown: string): MarkdownBlock[] {
 		while (
 			i < lines.length &&
 			lines[i].trim() !== '' &&
-			!/^(?:```|#{1,6}\s|[-*+]\s|\d+\.\s|>|!\[|([-*_])\1{2,}\s*$)/.test(lines[i].trim())
+			(paraLines.length === 0 ||
+				!/^(?:```|#{1,6}\s|[-*+]\s|\d+\.\s|>|!\[[^\]]*\]\([^)\s]+(?:\s+"[^"]*")?\)\s*$|([-*_])\1{2,}\s*$)/.test(
+					lines[i].trim()
+				))
 		) {
 			paraLines.push(lines[i].trim());
 			i++;
 		}
 		if (paraLines.length > 0) {
 			blocks.push({ kind: 'paragraph', pango: inlineMarkdownToPango(paraLines.join('\n')) });
+		} else {
+			// Safety guard: guarantee forward progress on any unrecognized line
+			i++;
 		}
 	}
 

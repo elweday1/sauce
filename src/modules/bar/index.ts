@@ -6,9 +6,8 @@
  */
 
 import { defineSettings, owned, type ModuleBehavior, type ModuleContext } from '#host';
-import type { CompositorContract } from './deps.types.ts';
-import type { InputModeContract } from './deps.types.ts';
-import type { SessionContract } from './deps.types.ts';
+import { createWmBusClient } from '#ui';
+import type { CompositorContract, InputModeContract, SessionContract } from './deps.types.ts';
 import { barPopouts } from './bar-popouts.svelte.ts';
 import {
 	barState,
@@ -66,6 +65,16 @@ export const barModule: ModuleBehavior<Record<string, unknown>> = {
 	settings: defineSettings({
 		moduleId: 'bar',
 		page: 'workspace/bar',
+		pages: [
+			{
+				id: 'workspace/bar',
+				category: 'workspace',
+				label: 'Bar',
+				description: 'Position, height, floating glass, outer margin, and auto-hide',
+				icon: 'web_asset',
+				order: 10
+			}
+		],
 		groups: [
 			{
 				id: 'bar-layout',
@@ -144,20 +153,61 @@ export const barModule: ModuleBehavior<Record<string, unknown>> = {
 					)
 				]
 			}
+		],
+		panes: [
+			{
+				id: 'bar-sections',
+				page: 'workspace/bar',
+				title: 'Bar Pills & Sections',
+				order: 20,
+				searchEntries: [
+					{
+						id: 'bar-pills-sections',
+						title: 'Bar Pills & Sections',
+						description: 'Reorder bar pills, move between Left / Center / Right, or hide pills',
+						keywords: ['bar', 'pills', 'sections', 'reorder', 'widgets', 'layout', 'hide']
+					}
+				],
+				load: () => import('./BarSectionsPane.svelte').then((m) => m.default)
+			}
 		]
 	}),
 
 	start(ctx: ModuleContext<Record<string, unknown>>) {
-		const compositor = ctx.useOptional<CompositorContract>('compositor') ?? null;
+		const compositor = createWmBusClient(ctx) as unknown as CompositorContract;
+		ctx.scope.add(() => (compositor as unknown as { dispose?: () => void }).dispose?.());
 		const inputMode = ctx.useOptional<InputModeContract>('input-mode') ?? null;
 		const session = ctx.useOptional<SessionContract>('session') ?? null;
 
+		const syncBarGeometryCss = () => {
+			const c = barState.config;
+			const h = Math.max(24, Math.min(72, Math.round(c.height)));
+			const m = Math.max(0, Math.min(32, Math.round(c.margin)));
+			const padY = h <= 30 ? 2 : h <= 36 ? 3 : 4;
+			const pillH = Math.max(20, h - padY * 2 - 2);
+			ctx.registerCss(
+				[
+					`window.shell-bar-window { --bar-height: ${h}px; --shell-bar-pad-y: ${padY}px; }`,
+					`window.shell-bar-window .shell-bar-surface { min-height: ${h}px; padding-top: ${padY}px; padding-bottom: ${padY}px; }`,
+					`window.shell-bar-window .shell-bar-surface.vertical { min-width: ${h}px; min-height: 0; padding-left: ${padY}px; padding-right: ${padY}px; }`,
+					`window.shell-bar-window .shell-pill, window.shell-bar-window button.bar-fallback-pill { min-height: ${pillH}px; }`,
+					`window.shell-bar-window .shell-bar-surface.floating-inset.bar-pos-top { margin: ${m}px ${m}px 0px ${m}px; }`,
+					`window.shell-bar-window .shell-bar-surface.floating-inset.bar-pos-bottom { margin: 0px ${m}px ${m}px ${m}px; }`,
+					`window.shell-bar-window .shell-bar-surface.floating-inset.bar-pos-left { margin: ${m}px 0px ${m}px ${m}px; }`,
+					`window.shell-bar-window .shell-bar-surface.floating-inset.bar-pos-right { margin: ${m}px ${m}px ${m}px 0px; }`
+				].join('\n'),
+				'bar-geometry'
+			);
+		};
+
 		barPopouts.setCompositor(compositor);
 		barState.configure(ctx.config, ctx, { compositor, inputMode, session });
+		syncBarGeometryCss();
 
-		ctx.on('host:setting-changed', (ev) => {
+		const offSettingChanged = ctx.on('host:setting-changed', (ev) => {
 			if (ev.moduleId !== 'bar') return;
 			barState.configure(ctx.config, ctx, { compositor, inputMode, session });
+			syncBarGeometryCss();
 		});
 
 		// Cross-module event bus hooks (Control Center "Pin to Bar", external panel opens, etc.)
@@ -240,6 +290,7 @@ export const barModule: ModuleBehavior<Record<string, unknown>> = {
 		});
 
 		return () => {
+			offSettingChanged();
 			offOpen();
 			offToggle();
 			offClose();

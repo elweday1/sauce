@@ -43,19 +43,46 @@ menubutton.shell-pill.notif-bar-pill.icon-only > button {
 	padding: 0;
 }
 
+box.shell-pill.notif-bar-pill.active,
+box.shell-pill.notif-bar-pill.accent,
+button.shell-pill.notif-bar-pill.active,
+button.shell-pill.notif-bar-pill.accent,
+menubutton.shell-pill.notif-bar-pill > button:checked,
+menubutton.shell-pill.notif-bar-pill.accent > button {
+	background-color: var(--shell-pill-bg);
+	border-color: var(--shell-border);
+	box-shadow: none;
+	color: var(--shell-fg);
+}
+
+box.shell-pill.notif-bar-pill.active:hover,
+box.shell-pill.notif-bar-pill.accent:hover,
+button.shell-pill.notif-bar-pill.active:hover,
+button.shell-pill.notif-bar-pill.accent:hover,
+menubutton.shell-pill.notif-bar-pill > button:checked:hover,
+menubutton.shell-pill.notif-bar-pill.accent > button:hover {
+	background-color: var(--shell-pill-hover-bg);
+	border-color: var(--shell-pill-hover-border);
+}
+
+button.shell-pill.notif-bar-pill.active .mat-icon,
+menubutton.shell-pill.notif-bar-pill > button:checked .mat-icon {
+	color: var(--shell-primary);
+}
+
 .notif-bell-badge {
 	min-width: 7px;
 	min-height: 7px;
-	border-radius: 999px;
+	border-radius: var(--shell-radius-chip);
 	background-color: var(--shell-danger);
 	border: 1px solid var(--shell-surface);
 }
 
 .notif-pill-count {
-	min-width: 15px;
-	min-height: 15px;
+	min-width: 18px;
+	min-height: 18px;
 	padding: 0 5px;
-	border-radius: 999px;
+	border-radius: var(--shell-radius-chip);
 	background-color: var(--shell-primary);
 	color: var(--shell-on-primary);
 	font-size: var(--shell-text-xs);
@@ -111,18 +138,20 @@ menubutton.shell-pill.notif-bar-pill.icon-only > button {
 		background-color var(--shell-dur-med) cubic-bezier(0.2, 0, 0, 1);
 }
 
-.np-card.group-first { border-radius: 17px 17px 7px 7px; }
-.np-card.group-mid { border-radius: 7px; }
-.np-card.group-last { border-radius: 7px 7px 17px 17px; }
+.np-card.group-first,
+.np-card.group-mid,
+.np-card.group-last {
+	border-radius: var(--shell-radius-card);
+}
 
 .np-card:hover {
 	border-color: color-mix(in srgb, var(--shell-secondary) 40%, var(--shell-border-strong));
-	box-shadow: 0 6px 16px rgba(0, 0, 0, 0.38), inset 0 1px 0 var(--shell-tint-4);
+	box-shadow: var(--shell-shadow-popover), var(--shell-rim-highlight-strong);
 }
 
 .np-card.swiping,
 .np-group-slot.swiping .np-card {
-	box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2), inset 0 1px 0 var(--shell-tint-3);
+	box-shadow: var(--shell-shadow-bar), var(--shell-rim-highlight);
 }
 
 .np-card.critical {
@@ -147,7 +176,7 @@ button.np-overflow-hit {
 	background-image: none;
 	box-shadow: none;
 	color: inherit;
-	border-radius: 8px;
+	border-radius: var(--shell-radius-control);
 }
 
 button.np-card-hit:hover,
@@ -161,10 +190,10 @@ button.np-overflow-hit:hover {
 	min-width: 36px;
 	min-height: 36px;
 	padding: 0;
-	border-radius: 999px;
+	border-radius: var(--shell-radius-chip);
 	background-color: var(--shell-tint-2);
 	border: 1px solid var(--shell-border);
-	box-shadow: inset 0 1px 0 var(--shell-tint-2);
+	box-shadow: var(--shell-rim-highlight);
 }
 
 .np-avatar.tinted {
@@ -200,7 +229,7 @@ button.np-overflow-hit:hover {
 	font-size: var(--shell-text-xs);
 	font-weight: 800;
 	padding: 1px 6px;
-	border-radius: 999px;
+	border-radius: var(--shell-radius-chip);
 	background-color: var(--shell-danger-bg);
 	border: 1px solid color-mix(in srgb, var(--shell-danger) 48%, transparent);
 	color: var(--shell-danger);
@@ -211,7 +240,7 @@ button.np-overflow-hit:hover {
 	font-size: var(--shell-text-xs);
 	font-weight: 700;
 	padding: 1px 6px;
-	border-radius: 999px;
+	border-radius: var(--shell-radius-chip);
 	background-color: var(--shell-pill-active-bg);
 	color: var(--shell-secondary);
 	letter-spacing: 0.3px;
@@ -229,20 +258,20 @@ button.np-overflow-hit:hover {
 }
 
 .np-thumb-drag {
-	border-radius: 10px;
+	border-radius: var(--shell-radius-pill);
 	border: 1px solid var(--shell-border);
 }
 
 button.np-stack-toggle {
 	min-height: 24px;
 	padding: 0 5px;
-	border-radius: 999px;
+	border-radius: var(--shell-radius-chip);
 	background-color: transparent;
 	background-image: none;
 	border: 1px solid transparent;
 	box-shadow: none;
 	color: var(--shell-fg-muted);
-	transition: background-color 120ms ease, color 120ms ease;
+	transition: background-color var(--shell-dur-fast) ease, color var(--shell-dur-fast) ease;
 }
 
 button.np-stack-toggle:hover {
@@ -258,12 +287,12 @@ button.np-stack-toggle:hover {
 .np-count-pill,
 .notif-count-pill {
 	padding: 1px 6px;
-	border-radius: 999px;
+	border-radius: var(--shell-radius-chip);
 	background-color: color-mix(in srgb, var(--shell-primary) 26%, transparent);
 	color: var(--shell-secondary);
 	font-size: var(--shell-text-xs);
 	font-weight: 700;
-	transition: background-color 180ms ease, color 180ms ease;
+	transition: background-color var(--shell-dur-med) ease, color var(--shell-dur-med) ease;
 }
 
 .np-count-pill.expanded,
@@ -276,7 +305,7 @@ button.np-stack-toggle:hover {
 .notif-chevron {
 	color: var(--shell-fg-muted);
 	transform: rotate(0deg);
-	transition: transform 220ms cubic-bezier(0.16, 1, 0.3, 1), color 160ms ease;
+	transition: transform var(--shell-dur-med) cubic-bezier(0.16, 1, 0.3, 1), color var(--shell-dur-fast) ease;
 }
 
 .np-chevron.expanded,
@@ -294,7 +323,7 @@ button.np-close-btn {
 	min-width: 24px;
 	min-height: 24px;
 	padding: 0;
-	border-radius: 999px;
+	border-radius: var(--shell-radius-chip);
 	background-color: transparent;
 	background-image: none;
 	border: 1px solid transparent;
@@ -329,19 +358,19 @@ button.np-close-btn:active {
 .notif-stack-peek {
 	min-height: 7px;
 	margin: 0 12px;
-	border-radius: 0 0 12px 12px;
+	border-radius: 0 0 var(--shell-radius-pill) var(--shell-radius-pill);
 	background-color: color-mix(in srgb, var(--shell-surface-variant) 72%, var(--shell-tint-1));
 	border-left: 1px solid color-mix(in srgb, var(--shell-border-strong) 82%, transparent);
 	border-right: 1px solid color-mix(in srgb, var(--shell-border-strong) 82%, transparent);
 	border-bottom: 1px solid color-mix(in srgb, var(--shell-border-strong) 82%, transparent);
-	transition: background-color 160ms ease, border-color 160ms ease;
+	transition: background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease;
 }
 
 .np-stack-peek-2,
 .notif-stack-peek-2 {
 	min-height: 5px;
 	margin: 0 24px;
-	border-radius: 0 0 10px 10px;
+	border-radius: 0 0 var(--shell-radius-pill) var(--shell-radius-pill);
 	background-color: color-mix(in srgb, var(--shell-surface-variant) 46%, var(--shell-tint-1));
 	border-left: 1px solid color-mix(in srgb, var(--shell-border) 78%, transparent);
 	border-right: 1px solid color-mix(in srgb, var(--shell-border) 78%, transparent);
@@ -356,15 +385,14 @@ button.np-close-btn:active {
 
 .np-overflow-pill {
 	padding: 7px 9px 7px 14px;
-	border-radius: 999px;
+	border-radius: var(--shell-radius-chip);
 	background-color: var(--shell-glass-modal);
 	background-image: var(--shell-modal-sheen);
 	border: 1px solid color-mix(in srgb, var(--shell-border-strong) 90%, var(--shell-tint-1));
-	box-shadow: 0 5px 14px rgba(0, 0, 0, 0.28), inset 0 1px 0 var(--shell-tint-3);
-	transition:
-		border-color 160ms cubic-bezier(0.2, 0, 0, 1),
-		background-color 160ms cubic-bezier(0.2, 0, 0, 1),
-		transform 230ms cubic-bezier(0.16, 1, 0.3, 1);
+	box-shadow: var(--shell-shadow-bar), var(--shell-rim-highlight);
+	transition: border-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
+		background-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
+		transform var(--shell-dur-med) cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .np-overflow-pill:hover {
@@ -380,7 +408,7 @@ button.np-close-btn:active {
 .np-overflow-arrow {
 	color: var(--shell-fg-muted);
 	opacity: 0.72;
-	transition: opacity 140ms ease, color 140ms ease;
+	transition: opacity var(--shell-dur-fast) ease, color var(--shell-dur-fast) ease;
 }
 
 .np-overflow-pill:hover .np-overflow-arrow {
@@ -407,7 +435,7 @@ progressbar.np-timer-bar progress {
 	background-image: linear-gradient(90deg, var(--shell-primary), var(--shell-secondary));
 	border: none;
 	opacity: 0.65;
-	transition: opacity 160ms ease;
+	transition: opacity var(--shell-dur-fast) ease;
 }
 
 progressbar.np-timer-bar.paused progress {
@@ -445,12 +473,12 @@ entry.np-reply-input,
 entry.notif-reply-input {
 	min-height: 31px;
 	padding: 0 11px;
-	border-radius: 999px;
+	border-radius: var(--shell-radius-chip);
 	background-color: var(--shell-well-bg);
 	border: 1px solid var(--shell-border);
 	color: var(--shell-fg);
 	font-size: var(--shell-text-md);
-	transition: border-color 120ms ease, background-color 120ms ease;
+	transition: border-color var(--shell-dur-fast) ease, background-color var(--shell-dur-fast) ease;
 }
 
 entry.np-reply-input:focus-within,
@@ -465,7 +493,7 @@ button.notif-reply-send {
 	min-width: 31px;
 	min-height: 31px;
 	padding: 0;
-	border-radius: 999px;
+	border-radius: var(--shell-radius-chip);
 	background-color: var(--shell-primary);
 	background-image: none;
 	border: none;
@@ -497,18 +525,17 @@ button.notif-action-btn {
 	min-height: 28px;
 	min-width: 0;
 	padding: 0 11px;
-	border-radius: 999px;
+	border-radius: var(--shell-radius-chip);
 	background-color: var(--shell-tint-2);
 	background-image: none;
 	border: 1px solid var(--shell-tint-2);
 	color: var(--shell-fg);
 	font-size: var(--shell-text-sm);
 	font-weight: 600;
-	transition:
-		background-color 140ms cubic-bezier(0.2, 0, 0, 1),
-		border-color 140ms cubic-bezier(0.2, 0, 0, 1),
-		color 140ms ease,
-		transform 95ms cubic-bezier(0.2, 0, 0, 1);
+	transition: background-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
+		border-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
+		color var(--shell-dur-fast) ease,
+		transform var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1);
 }
 
 button.np-action-btn:hover,
@@ -538,19 +565,18 @@ button.notif-action-btn.muted:hover {
 .notif-card {
 	background-color: var(--shell-card-bg);
 	border: 1px solid var(--shell-border);
-	border-radius: 6px;
+	border-radius: var(--shell-radius-control);
 	padding: 11px 12px;
-	box-shadow: inset 0 1px 0 var(--shell-tint-1);
-	transition:
-		background-color 150ms cubic-bezier(0.2, 0, 0, 1),
-		border-color 150ms cubic-bezier(0.2, 0, 0, 1),
-		border-radius 200ms cubic-bezier(0.2, 0, 0, 1);
+	box-shadow: var(--shell-rim-highlight);
+	transition: background-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
+		border-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
+		border-radius var(--shell-dur-med) cubic-bezier(0.2, 0, 0, 1);
 }
 
-.notif-card.single { border-radius: 14px; }
-.notif-card.group-first { border-radius: 14px 14px 5px 5px; }
-.notif-card.group-mid { border-radius: 5px; }
-.notif-card.group-last { border-radius: 5px 5px 14px 14px; }
+.notif-card.single { border-radius: var(--shell-radius-pill); }
+.notif-card.group-first { border-radius: var(--shell-radius-pill) var(--shell-radius-pill) var(--shell-radius-control) var(--shell-radius-control); }
+.notif-card.group-mid { border-radius: var(--shell-radius-control); }
+.notif-card.group-last { border-radius: var(--shell-radius-control) var(--shell-radius-control) var(--shell-radius-pill) var(--shell-radius-pill); }
 
 .notif-card:hover {
 	background-color: var(--shell-card-hover);
@@ -570,9 +596,8 @@ button.notif-action-btn.muted:hover {
 .notif-item-wrap {
 	opacity: 1;
 	transform: scale(1);
-	transition:
-		opacity 170ms cubic-bezier(0.4, 0, 1, 1),
-		transform 180ms cubic-bezier(0.4, 0, 1, 1);
+	transition: opacity var(--shell-dur-med) cubic-bezier(0.4, 0, 1, 1),
+		transform var(--shell-dur-med) cubic-bezier(0.4, 0, 1, 1);
 }
 
 .notif-group-wrap.closing,
@@ -595,7 +620,7 @@ button.notif-action-btn.muted:hover {
 
 .notif-critical-bar {
 	min-width: 3px;
-	border-radius: 999px;
+	border-radius: var(--shell-radius-chip);
 	background-color: var(--shell-error);
 }
 
@@ -603,7 +628,7 @@ button.notif-action-btn.muted:hover {
 	min-width: 34px;
 	min-height: 34px;
 	padding: 0;
-	border-radius: 999px;
+	border-radius: var(--shell-radius-chip);
 	background-color: var(--shell-tint-2);
 	border: 1px solid var(--shell-tint-2);
 }
@@ -657,12 +682,12 @@ button.notif-action-btn.muted:hover {
 button.notif-more-btn {
 	padding: 2px 4px;
 	min-height: 24px;
-	border-radius: 8px;
+	border-radius: var(--shell-radius-control);
 	background-color: transparent;
 	background-image: none;
 	border: none;
 	box-shadow: none;
-	transition: background-color 140ms ease;
+	transition: background-color var(--shell-dur-fast) ease;
 }
 
 button.notif-more-btn:hover {
@@ -673,12 +698,12 @@ button.notif-footer-btn {
 	min-width: 38px;
 	min-height: 38px;
 	padding: 0;
-	border-radius: 999px;
+	border-radius: var(--shell-radius-chip);
 	background-color: var(--shell-card-bg);
 	background-image: none;
 	border: 1px solid var(--shell-border);
 	color: var(--shell-fg);
-	transition: background-color 140ms ease, border-color 140ms ease, transform 95ms cubic-bezier(0.2, 0, 0, 1);
+	transition: background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease, transform var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1);
 }
 
 button.notif-footer-btn:hover {
@@ -698,14 +723,14 @@ button.notif-footer-btn.active {
 button.notif-clear-btn {
 	min-height: 38px;
 	padding: 0 14px;
-	border-radius: 999px;
+	border-radius: var(--shell-radius-chip);
 	background-color: color-mix(in srgb, var(--shell-primary) 28%, transparent);
 	background-image: none;
 	border: 1px solid color-mix(in srgb, var(--shell-secondary) 22%, transparent);
 	color: var(--shell-fg);
 	font-weight: 600;
 	font-size: var(--shell-text-md);
-	transition: background-color 140ms ease, transform 95ms cubic-bezier(0.2, 0, 0, 1);
+	transition: background-color var(--shell-dur-fast) ease, transform var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1);
 }
 
 button.notif-clear-btn:hover {
@@ -753,9 +778,8 @@ button.np-mini-btn:hover {
 
 /* Depth-scaled notification stack that unfurls smoothly on hover */
 .np-group-slot {
-	transition:
-		transform 240ms cubic-bezier(0.22, 1, 0.36, 1),
-		opacity 200ms ease;
+	transition: transform var(--shell-dur-med) cubic-bezier(0.22, 1, 0.36, 1),
+		opacity var(--shell-dur-med) ease;
 }
 
 .np-window-pad:not(.np-stack-unfurled) .np-group-slot.np-depth-1:not(.swiping) {
@@ -776,4 +800,371 @@ button.np-mini-btn:hover {
 	transition: none;
 	transform: none;
 	opacity: 1;
+}
+
+
+/* ============================================================================
+   UNIFIED EPHEMERAL SURFACES: OSD METER, VISUAL FLASH, DRAGGABLE CARD, TOAST
+   ============================================================================ */
+
+window.shell-osd-window,
+window.shell-ui-card-window,
+window.shell-ui-toast-window {
+	background-color: transparent;
+	background-image: none;
+	border: none;
+	box-shadow: none;
+	color: var(--shell-fg);
+	font-family: var(--shell-font);
+}
+
+.osd-revealer,
+.osd-window-pad {
+	background-color: transparent;
+}
+
+.osd-window-pad {
+	padding: 4px 6px;
+}
+
+.osd-meter-pill {
+	min-height: 44px;
+	padding: 10px 16px;
+	border-radius: var(--shell-radius-pill);
+	background-color: var(--shell-glass-modal);
+	background-image: var(--shell-modal-sheen);
+	border: 1px solid var(--shell-border-strong);
+	box-shadow: none;
+	opacity: 0;
+	transform: scale(0.95);
+	transition:
+		opacity calc(190ms * var(--shell-anim-scale)) cubic-bezier(0.2, 0, 0, 1),
+		transform calc(210ms * var(--shell-anim-scale)) cubic-bezier(0.2, 0, 0, 1);
+}
+
+.osd-meter-pill.danger,
+.osd-meter-pill.error {
+	border-color: color-mix(in srgb, var(--shell-error) 58%, transparent);
+}
+
+.osd-meter-pill.warn {
+	border-color: color-mix(in srgb, var(--shell-warn) 54%, transparent);
+}
+
+.osd-meter-pill.success {
+	border-color: color-mix(in srgb, var(--shell-success) 52%, transparent);
+}
+
+.osd-media-capsule {
+	border-radius: var(--shell-radius-popover);
+	border: 1px solid var(--shell-border-strong);
+	box-shadow: none;
+	opacity: 0;
+	transform: scale(0.95);
+	transition:
+		opacity calc(190ms * var(--shell-anim-scale)) cubic-bezier(0.2, 0, 0, 1),
+		transform calc(210ms * var(--shell-anim-scale)) cubic-bezier(0.2, 0, 0, 1);
+}
+
+.osd-window-pad.revealed .osd-meter-pill,
+.osd-window-pad.revealed .osd-media-capsule {
+	opacity: 1;
+	transform: scale(1);
+}
+
+.osd-meter-pill.exiting,
+.osd-media-capsule.exiting {
+	opacity: 0;
+	transform: scale(0.95);
+	transition:
+		opacity calc(150ms * var(--shell-anim-scale)) cubic-bezier(0.4, 0, 1, 1),
+		transform calc(170ms * var(--shell-anim-scale)) cubic-bezier(0.4, 0, 1, 1);
+}
+
+.reduce-motion .osd-meter-pill,
+.reduce-motion .osd-media-capsule,
+.reduce-motion .osd-meter-pill.exiting,
+.reduce-motion .osd-media-capsule.exiting {
+	transition: none;
+	transform: none;
+	opacity: 1;
+}
+
+.osd-media-fallback-bg {
+	border-radius: var(--shell-radius-popover);
+	background-color: var(--shell-glass-modal);
+	background-image: var(--shell-modal-sheen);
+}
+
+.osd-media-scrim {
+	padding: 10px 13px 10px 11px;
+	border-radius: var(--shell-radius-popover);
+	background-color: transparent;
+}
+
+.osd-media-scrim.has-art {
+	background-color: color-mix(in srgb, var(--shell-surface-solid) 68%, transparent);
+}
+
+.osd-media-art {
+	border-radius: var(--shell-radius-pill);
+	border: 1px solid var(--shell-border-strong);
+	box-shadow: var(--shell-shadow-bar);
+}
+
+.osd-media-title {
+	font-size: var(--shell-text-md);
+	font-weight: 700;
+	color: var(--shell-fg);
+}
+
+.osd-media-sub {
+	font-size: var(--shell-text-sm);
+	color: var(--shell-fg-muted);
+}
+
+.osd-media-glyph {
+	min-width: 32px;
+	min-height: 32px;
+	border-radius: var(--shell-radius-chip);
+	background-color: var(--shell-pill-bg);
+	border: 1px solid var(--shell-border-strong);
+	color: var(--shell-fg);
+}
+
+.osd-media-glyph.paused {
+	background-color: var(--shell-card-bg);
+	color: var(--shell-fg-muted);
+}
+
+.osd-label {
+	font-size: 12.5px;
+	font-weight: 600;
+	color: var(--shell-fg);
+}
+
+.osd-value {
+	font-size: 11.5px;
+	font-weight: 600;
+	color: var(--shell-fg-muted);
+}
+
+window.shell-visual-flash-window {
+	background-color: transparent;
+	background-image: none;
+	border: none;
+	box-shadow: none;
+}
+
+@keyframes shell-visual-flash {
+	0% {
+		opacity: 0;
+	}
+	25% {
+		opacity: 0.95;
+	}
+	100% {
+		opacity: 0;
+	}
+}
+
+.osd-visual-flash-border {
+	background-color: transparent;
+	border: 6px solid var(--shell-secondary);
+	box-shadow: inset 0 0 28px color-mix(in srgb, var(--shell-secondary) 45%, transparent);
+	animation: shell-visual-flash var(--shell-dur-slow) ease-out forwards;
+}
+
+.osd-visual-flash-border.danger {
+	border-color: var(--shell-error);
+	box-shadow: inset 0 0 28px color-mix(in srgb, var(--shell-error) 50%, transparent);
+}
+
+.reduce-motion .osd-visual-flash-border {
+	animation: none;
+	opacity: 0.85;
+}
+
+/* Rich Draggable Preview Card (`preview`) */
+@keyframes ui-card-enter {
+	0% {
+		opacity: 0;
+		transform: translateY(12px) scale(0.96);
+	}
+	100% {
+		opacity: 1;
+		transform: translateY(0) scale(1);
+	}
+}
+
+@keyframes ui-card-exit {
+	0% {
+		opacity: 1;
+		transform: translateY(0) scale(1);
+	}
+	100% {
+		opacity: 0;
+		transform: translateY(8px) scale(0.96);
+	}
+}
+
+.ui-card {
+	padding: 12px 13px 13px 13px;
+	border-radius: var(--shell-radius-modal);
+	background-color: var(--shell-glass-modal);
+	background-image: var(--shell-modal-sheen);
+	border: 1px solid var(--shell-border-strong);
+	box-shadow: var(--shell-shadow-modal);
+	animation: ui-card-enter calc(160ms * var(--shell-anim-scale)) cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.ui-card.exiting {
+	animation: ui-card-exit calc(140ms * var(--shell-anim-scale)) cubic-bezier(0.4, 0, 1, 1) forwards;
+}
+
+.reduce-motion .ui-card,
+.reduce-motion .ui-card.exiting {
+	animation: none;
+	transform: none;
+}
+
+.ui-card-header {
+	padding: 0 2px;
+}
+
+.ui-card-title {
+	font-size: var(--shell-text-sm);
+	font-weight: 700;
+	color: var(--shell-fg);
+}
+
+.ui-card-dims {
+	padding: 1px 6px;
+	border-radius: var(--shell-radius-chip);
+	background-color: var(--shell-tint-1);
+	border: 1px solid var(--shell-border);
+	font-family: var(--shell-mono-font);
+	font-size: 10px;
+	font-weight: 600;
+	color: var(--shell-fg-muted);
+}
+
+button.ui-card-close {
+	min-width: 24px;
+	min-height: 24px;
+	padding: 0;
+	border-radius: var(--shell-radius-chip);
+	background-color: var(--shell-tint-1);
+	background-image: none;
+	border: 1px solid transparent;
+	color: var(--shell-fg-muted);
+	transition: background-color var(--shell-dur-fast) ease, color var(--shell-dur-fast) ease;
+}
+
+button.ui-card-close:hover {
+	background-color: var(--shell-tint-3);
+	color: var(--shell-fg);
+}
+
+.ui-card-drag-frame {
+	border-radius: var(--shell-radius-control);
+	border: 1px solid var(--shell-border-strong);
+	background-color: var(--shell-well-bg);
+	transition: border-color var(--shell-dur-fast) ease;
+}
+
+.ui-card-drag-frame:hover {
+	border-color: var(--shell-primary);
+}
+
+.ui-card-drag-hint {
+	margin: 7px;
+	padding: 3px 8px 3px 6px;
+	border-radius: var(--shell-radius-chip);
+	background-color: color-mix(in srgb, var(--shell-surface-solid) 76%, transparent);
+	border: 1px solid var(--shell-border-strong);
+	color: var(--shell-fg);
+	font-size: 10px;
+	font-weight: 600;
+}
+
+.ui-card-status {
+	padding: 0 2px;
+	font-size: var(--shell-text-xs);
+	font-weight: 600;
+	color: var(--shell-fg-muted);
+}
+
+.ui-card-actions {
+	padding-top: 2px;
+}
+
+button.ui-card-primary {
+	min-height: 32px;
+	padding: 0 14px;
+	border-radius: var(--shell-radius-chip);
+	background-color: var(--shell-primary);
+	background-image: var(--shell-control-sheen);
+	border: 1px solid color-mix(in srgb, var(--shell-secondary) 44%, transparent);
+	box-shadow: var(--shell-shadow-bar);
+	color: var(--shell-on-primary);
+	font-size: var(--shell-text-sm);
+	font-weight: 700;
+	transition: background-color var(--shell-dur-fast) ease, transform var(--shell-dur-micro) cubic-bezier(0.2, 0, 0, 1);
+}
+
+button.ui-card-primary:hover {
+	background-color: var(--shell-secondary);
+	color: var(--shell-on-secondary);
+}
+
+button.ui-card-icon-btn {
+	min-width: 32px;
+	min-height: 32px;
+	padding: 0;
+	border-radius: var(--shell-radius-chip);
+	background-color: var(--shell-tint-1);
+	background-image: none;
+	border: 1px solid var(--shell-border);
+	box-shadow: none;
+	color: var(--shell-fg-muted);
+	transition: background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease, color var(--shell-dur-fast) ease;
+}
+
+button.ui-card-icon-btn:hover {
+	background-color: var(--shell-tint-3);
+	border-color: var(--shell-border-strong);
+	color: var(--shell-fg);
+}
+
+/* Ephemeral Feedback Toast (`toast`) */
+button.ui-toast-hit {
+	background-color: transparent;
+	background-image: none;
+	border: none;
+	box-shadow: none;
+	padding: 0;
+}
+
+.ui-toast-title {
+	font-size: var(--shell-text-md);
+	font-weight: 700;
+	color: var(--shell-fg);
+}
+
+.ui-toast-body {
+	font-size: var(--shell-text-sm);
+	color: var(--shell-fg-muted);
+}
+
+button.ui-toast-action {
+	min-height: 26px;
+	padding: 0 11px;
+	border-radius: var(--shell-radius-chip);
+	background-color: var(--shell-tint-2);
+	background-image: none;
+	border: 1px solid var(--shell-border);
+	color: var(--shell-fg);
+	font-size: var(--shell-text-xs);
+	font-weight: 700;
 }
