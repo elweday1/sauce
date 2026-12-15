@@ -1,3 +1,8 @@
+<script module lang="ts">
+	import type { buildDisplayRows as _buildDisplayRows } from './sysmon-store.svelte.ts';
+	let moduleCachedClosedRows: ReturnType<typeof _buildDisplayRows> = [];
+</script>
+
 <script lang="ts">
 	import { untrack } from 'svelte';
 	import type { SessionContract } from './deps.types.ts';
@@ -53,7 +58,13 @@
 	const showBack = $derived(Boolean(handleBack && presentation === 'subpage'));
 
 	const store = getSysmonStore(() => session);
-	const m = $derived(store.current);
+	let frozenMetrics = $state.raw(untrack(() => store.current));
+	$effect(() => {
+		if (active) {
+			frozenMetrics = store.current;
+		}
+	});
+	const m = $derived(active ? store.current : frozenMetrics);
 
 	let searchQuery = $state('');
 	let filterMode = $state<ProcessFilterMode>('all');
@@ -63,7 +74,9 @@
 	let expandedDetail = $state<{ pid: number; groupKey?: string } | null>(null);
 	let openGroups = $state<Record<string, boolean>>({});
 	let visibleLimit = $state(24);
-	let listReady = $state(false);
+	let listReady = $state(
+		untrack(() => moduleCachedClosedRows.length > 0 || store.current.allProcesses.length > 0)
+	);
 	let actionError = $state<string | null>(null);
 	let errorDismissTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -72,14 +85,21 @@
 	let frozenChildPids = new Map<string, number[]>();
 	let lastQuerySig = '';
 
-	// Defer mounting process rows by 1 frame so the popover opens immediately on frame 0
+	// Defer initial cold process list mount only if no cached rows exist yet; preserve warm rows for instant reopen
 	$effect(() => {
 		if (!active) {
-			listReady = false;
-			armedDanger = null;
-			actionError = null;
-			frozenRowKeys = [];
-			frozenChildPids = new Map();
+			untrack(() => {
+				if (moduleCachedClosedRows.length === 0) listReady = false;
+				armedDanger = null;
+				actionError = null;
+				expandedDetail = null;
+				frozenRowKeys = [];
+				frozenChildPids = new Map();
+			});
+			return;
+		}
+		if (untrack(() => m.allProcesses.length > 0 || moduleCachedClosedRows.length > 0)) {
+			listReady = true;
 			return;
 		}
 		const tid = setTimeout(() => {
@@ -160,7 +180,23 @@
 	);
 
 	const displayRows = $derived.by(() => {
-		if (!active || !listReady) return [];
+		if (!active || !listReady) {
+			if (moduleCachedClosedRows.length > 0) return moduleCachedClosedRows;
+			const cur = untrack(() => m);
+			if (cur.allProcesses.length > 0) {
+				const warmRows = buildDisplayRows(cur.allProcesses, {
+					search: searchQuery,
+					filter: filterMode,
+					grouped,
+					sortBy: cur.sortBy,
+					ascending: cur.sortAscending,
+					currentUser: cur.currentUser
+				});
+				moduleCachedClosedRows = warmRows;
+				return warmRows;
+			}
+			return moduleCachedClosedRows;
+		}
 		const querySig = `${searchQuery}|${filterMode}|${grouped}|${m.sortBy}|${m.sortAscending}`;
 		const usePrevOrder =
 			orderFrozen && querySig === lastQuerySig && frozenRowKeys.length > 0;
@@ -186,13 +222,14 @@
 			}
 		}
 		frozenChildPids = nextChildren;
+		moduleCachedClosedRows = rows;
 		return rows;
 	});
 	const visibleRows = $derived(displayRows.slice(0, visibleLimit));
 	const remainingRows = $derived(Math.max(0, displayRows.length - visibleRows.length));
 
 	$effect(() => {
-		store.setHoldOrder(orderFrozen);
+		store.setHoldOrder(active && orderFrozen);
 	});
 
 	const FILTER_OPTS: Array<SegmentOption<ProcessFilterMode>> = [
@@ -926,7 +963,7 @@
 			hscrollbar-policy="never"
 		>
 			<box orientation="vertical" spacing={3} margin-end={4}>
-				{#if !listReady || displayRows.length === 0}
+				{#if displayRows.length === 0}
 					{@const isLoading = !listReady || m.totalProcesses === 0}
 					<box orientation="vertical" spacing={8} halign="center" margin={24}>
 						<MatIcon

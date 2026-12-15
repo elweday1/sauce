@@ -184,14 +184,168 @@ export interface SampledWidgetPalette {
 	diffNoColor: boolean;
 }
 
+interface CachedWidgetPaletteEntry {
+	palette: SampledWidgetPalette | null;
+	themeRevision: number;
+	highContrast: boolean;
+	snapSig: string;
+	dirty: boolean;
+	parentRef: object | null;
+	rootRef: object | null;
+	widgetSignals: Array<{ target: any; id: number }>;
+	ancSignals: Array<{ target: any; id: number }>;
+}
+
+const widgetPaletteCache = new WeakMap<object, CachedWidgetPaletteEntry>();
+
+function readSnapshotSignature(): string {
+	const snap = (globalThis as Record<string, any>).__SHELL_THEME_SNAPSHOT__;
+	if (!snap || typeof snap !== 'object') return '';
+	return `${typeof snap.style === 'string' ? snap.style : ''}|${snap.isLight ? 1 : 0}|${typeof snap.primary === 'string' ? snap.primary : ''}|${typeof snap.secondary === 'string' ? snap.secondary : ''}`;
+}
+
+function getWidgetNativeOrRoot(widget: any): object | null {
+	try {
+		return (
+			(typeof widget.get_native === 'function' ? widget.get_native() : null) ??
+			(typeof widget.get_root === 'function' ? widget.get_root() : null) ??
+			null
+		);
+	} catch {
+		return null;
+	}
+}
+
+function disconnectSignalList(list: Array<{ target: any; id: number }>): void {
+	for (let i = 0; i < list.length; i++) {
+		const { target, id } = list[i];
+		if (!id || !target || typeof target.disconnect !== 'function') continue;
+		try {
+			target.disconnect(id);
+		} catch {
+			// ignore destroyed object
+		}
+	}
+	list.length = 0;
+}
+
+function rebindAncestorPaletteSignals(widget: any, entry: CachedWidgetPaletteEntry): void {
+	disconnectSignalList(entry.ancSignals);
+	const parent = typeof widget.get_parent === 'function' ? widget.get_parent() : null;
+	const root = getWidgetNativeOrRoot(widget);
+	entry.parentRef = parent ?? null;
+	entry.rootRef = root ?? null;
+
+	const markDirty = () => {
+		entry.dirty = true;
+	};
+
+	const watched = new Set<any>();
+	if (parent && parent !== widget && typeof parent.connect === 'function') {
+		watched.add(parent);
+	}
+	if (root && root !== widget && typeof (root as any).connect === 'function') {
+		watched.add(root);
+	}
+	for (const anc of watched) {
+		try {
+			const cssId = anc.connect('notify::css-classes', markDirty);
+			if (cssId) entry.ancSignals.push({ target: anc, id: cssId });
+			const stateId = anc.connect('state-flags-changed', markDirty);
+			if (stateId) entry.ancSignals.push({ target: anc, id: stateId });
+		} catch {
+			// ignore mock / Signal unsupported
+		}
+	}
+}
+
 /**
  * Samples live foreground, primary/secondary accents, and semantic statuses for Cairo drawing.
  *
- * Reads live GTK4 CSS styles on every draw (no stale GTK3 `style-updated` cache) and prefers
- * shell-namespaced `@define-color shell_*` tokens so external `~/.config/gtk-4.0/gtk.css`
- * priority-800 overrides (`accent_bg_color`, etc.) never hijack shell widget theming.
+ * Caches per `(widget, themeRevision)` in a `WeakMap` and invalidates cleanly on theme revision
+ * bumps, high-contrast toggles, snapshot changes, or widget/parent/root CSS class & state
+ * signals so 30–60 Hz Cairo `draw()` avoids repeated 32-parent walks and `lookup_color()` calls.
  */
 export function sampleWidgetPalette(widget: any): SampledWidgetPalette {
+	const themeRevision = desktopStyle.themeRevision;
+	const globalHighContrast = desktopStyle.highContrast;
+	const snapSig = readSnapshotSignature();
+	const canSubscribe = Boolean(widget && typeof widget === 'object' && typeof widget.connect === 'function');
+
+	if (canSubscribe) {
+		let entry = widgetPaletteCache.get(widget);
+		if (entry) {
+			const curParent = typeof widget.get_parent === 'function' ? widget.get_parent() : null;
+			const curRoot = getWidgetNativeOrRoot(widget);
+			if (curParent !== entry.parentRef || curRoot !== entry.rootRef) {
+				entry.dirty = true;
+				rebindAncestorPaletteSignals(widget, entry);
+			}
+			if (
+				!entry.dirty &&
+				entry.palette !== null &&
+				entry.themeRevision === themeRevision &&
+				entry.highContrast === globalHighContrast &&
+				entry.snapSig === snapSig
+			) {
+				return entry.palette;
+			}
+		} else {
+			entry = {
+				palette: null,
+				themeRevision,
+				highContrast: globalHighContrast,
+				snapSig,
+				dirty: true,
+				parentRef: null,
+				rootRef: null,
+				widgetSignals: [],
+				ancSignals: []
+			};
+			widgetPaletteCache.set(widget, entry);
+
+			const markDirty = () => {
+				entry!.dirty = true;
+			};
+			const onHierarchyChange = () => {
+				entry!.dirty = true;
+				rebindAncestorPaletteSignals(widget, entry!);
+			};
+			try {
+				for (const [sig, cb] of [
+					['notify::css-classes', markDirty],
+					['state-flags-changed', markDirty],
+					['notify::parent', onHierarchyChange],
+					['notify::root', onHierarchyChange]
+				] as const) {
+					const id = widget.connect(sig, cb);
+					if (id) entry.widgetSignals.push({ target: widget, id });
+				}
+				const destroyId = widget.connect('destroy', () => {
+					disconnectSignalList(entry!.ancSignals);
+					disconnectSignalList(entry!.widgetSignals);
+					widgetPaletteCache.delete(widget);
+				});
+				if (destroyId) entry.widgetSignals.push({ target: widget, id: destroyId });
+			} catch {
+				// ignore mock connect errors
+			}
+			rebindAncestorPaletteSignals(widget, entry);
+		}
+
+		const computed = computeWidgetPalette(widget);
+		entry.palette = computed;
+		entry.themeRevision = themeRevision;
+		entry.highContrast = globalHighContrast;
+		entry.snapSig = snapSig;
+		entry.dirty = false;
+		return computed;
+	}
+
+	return computeWidgetPalette(widget);
+}
+
+function computeWidgetPalette(widget: any): SampledWidgetPalette {
 	const fg = sampleWidgetColor(widget, DEFAULT_FG);
 	const isLight = 0.299 * fg[0] + 0.587 * fg[1] + 0.114 * fg[2] < 0.5;
 	const highContrast = isHighContrastWidget(widget);

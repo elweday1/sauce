@@ -17,9 +17,10 @@
         "protocols": [
           "staging/ext-foreign-toplevel-list/ext-foreign-toplevel-list-v1.xml",
           "staging/ext-image-capture-source/ext-image-capture-source-v1.xml",
-          "staging/ext-image-copy-capture/ext-image-copy-capture-v1.xml"
+          "staging/ext-image-copy-capture/ext-image-copy-capture-v1.xml",
+          "stable/linux-dmabuf/linux-dmabuf-v1.xml"
         ],
-        "pkgConfig": ["wayland-client"],
+        "pkgConfig": ["wayland-client", "gbm", "libdrm", "egl", "glesv2"],
         "optional": true,
         "description": "Silent, zero-clipboard Wayland ext-image-copy-capture-v1 live window thumbnail helper"
       }

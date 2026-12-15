@@ -110,6 +110,7 @@ async function runMatugen(event, sauce) {
 			finish,
 			corner,
 			elevation,
+			hard_shadow: elevation === 'offset',
 			stroke_width: strokeWidth,
 			icon_theme: String(icons.gtkTheme ?? ''),
 			cursor_theme: String(icons.cursorTheme ?? ''),

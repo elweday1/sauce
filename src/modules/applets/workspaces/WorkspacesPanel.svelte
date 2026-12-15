@@ -27,7 +27,7 @@
 		buildWindowMenuItems,
 		filterWorkspacesForOutput,
 		getWorkspacesContext,
-		resolveAppDisplay,
+		resolveWindowDisplay,
 		type WorkspacesConfig
 	} from './index.ts';
 
@@ -106,7 +106,7 @@
 	);
 	const windows = $derived(compositor?.windows ?? []);
 	const focusedWin = $derived(compositor?.focusedWindow ?? null);
-	const focusedInfo = $derived(focusedWin ? resolveAppDisplay(focusedWin.appId) : null);
+	const focusedInfo = $derived(focusedWin ? resolveWindowDisplay(focusedWin) : null);
 	const focusedWs = $derived(
 		focusedWin ? workspaces.find((w) => w.id === focusedWin.workspaceId) ?? null : null
 	);
@@ -257,13 +257,17 @@
 				<box spacing={10} valign="center">
 					{#if focusedInfo.iconName}
 						{#if focusedInfo.iconName.startsWith('/')}
-							<image file={focusedInfo.iconName} pixel-size={26} accessible-role="presentation" />
+							<box class="ws-icon-clip" overflow="hidden" width-request={26} height-request={26} valign="center" halign="center">
+								<image file={focusedInfo.iconName} pixel-size={26} accessible-role="presentation" />
+							</box>
 						{:else}
 							<image icon-name={focusedInfo.iconName} pixel-size={26} accessible-role="presentation" />
 						{/if}
 					{:else}
-						<box class="cc-icon-badge" width-request={30} height-request={30} hexpand={false} vexpand={false} halign="center" valign="center">
-							<MatIcon name="web_asset" size={18} center class="shell-primary-icon" />
+						<box class="ws-monogram" width-request={28} height-request={28} hexpand={false} vexpand={false} halign="center" valign="center">
+							<label class="ws-monogram-lbl" hexpand vexpand halign="center" valign="center">
+								{(focusedInfo.displayName || 'W').slice(0, 1).toUpperCase()}
+							</label>
 						</box>
 					{/if}
 					<box orientation="vertical" spacing={1} hexpand>
@@ -444,7 +448,7 @@
 						</centerbox>
 
 						{#each entry.windows as ow (ow.id)}
-							{@const info = resolveAppDisplay(ow.appId)}
+							{@const info = resolveWindowDisplay(ow)}
 							<ActionRow
 								selected={ow.focused}
 								label={`${ow.title || info.displayName}${ow.urgent ? ', urgent' : ''}`}
@@ -458,12 +462,18 @@
 									<box type="start" spacing={8} valign="center">
 										{#if info.iconName}
 											{#if info.iconName.startsWith('/')}
-												<image file={info.iconName} pixel-size={16} accessible-role="presentation" />
+												<box class="ws-icon-clip" overflow="hidden" width-request={16} height-request={16} valign="center" halign="center">
+													<image file={info.iconName} pixel-size={16} accessible-role="presentation" />
+												</box>
 											{:else}
 												<image icon-name={info.iconName} pixel-size={16} accessible-role="presentation" />
 											{/if}
 										{:else}
-											<MatIcon name="web_asset" size={15} class="shell-primary-icon" />
+											<box class="ws-monogram" width-request={16} height-request={16} valign="center" halign="center">
+												<label class="ws-monogram-lbl" hexpand vexpand halign="center" valign="center">
+													{(info.displayName || 'W').slice(0, 1).toUpperCase()}
+												</label>
+											</box>
 										{/if}
 										<box orientation="vertical" spacing={0}>
 											<label xalign={0} ellipsize="end" max-width-chars={22}>

@@ -16,7 +16,12 @@ window.shell-notif-center-window {
 }
 
 .np-window-pad {
-	padding: 20px 22px 32px 28px;
+	padding: 20px 26px 32px 28px;
+	background-color: transparent;
+}
+
+.np-standalone-pad {
+	padding: 16px 26px 24px 20px;
 	background-color: transparent;
 }
 
@@ -27,19 +32,36 @@ window.shell-notif-center-window {
 	background-image: var(--shell-modal-sheen);
 	border: 1px solid var(--shell-border-strong);
 	box-shadow: var(--shell-shadow-modal);
+	opacity: 0;
+	transition: opacity calc(190ms * var(--shell-anim-scale)) var(--shell-ease-enter);
+}
+
+.np-standalone-shell.entered {
+	opacity: 1;
+}
+
+.np-standalone-shell.exiting {
+	opacity: 0;
+	transition: opacity calc(175ms * var(--shell-anim-scale)) var(--shell-ease-exit);
+}
+
+window.compositor-alpha-driven .np-standalone-shell,
+window.compositor-alpha-driven .np-standalone-shell.entered,
+window.compositor-alpha-driven .np-standalone-shell.exiting {
+	opacity: 1;
 }
 
 /* === Compact Bar Notification Pill & Badges === */
 button.shell-pill.notif-bar-pill,
 menubutton.shell-pill.notif-bar-pill > button {
-	min-height: 29px;
-	padding: 0 8px;
+	min-height: 28px;
+	padding: 0 4px 0 7px;
 }
 
 button.shell-pill.notif-bar-pill.icon-only,
 menubutton.shell-pill.notif-bar-pill.icon-only > button {
-	min-width: 29px;
-	min-height: 29px;
+	min-width: 28px;
+	min-height: 28px;
 	padding: 0;
 }
 
@@ -81,17 +103,17 @@ menubutton.shell-pill.notif-bar-pill > button:checked .mat-icon {
 .notif-pill-count {
 	min-width: 18px;
 	min-height: 18px;
-	padding: 0 5px;
+	padding: 0 3px;
 	border-radius: var(--shell-radius-chip);
-	background-color: var(--shell-primary);
-	color: var(--shell-on-primary);
+	background-color: color-mix(in srgb, var(--shell-primary) 18%, var(--shell-tint-2));
+	color: color-mix(in srgb, var(--shell-primary) 75%, var(--shell-fg));
 	font-size: var(--shell-text-xs);
-	font-weight: 800;
+	font-weight: 700;
 }
 
 .notif-pill-count.muted {
-	background-color: var(--shell-tint-3);
-	color: var(--shell-fg);
+	background-color: var(--shell-tint-2);
+	color: var(--shell-fg-muted);
 }
 
 .notif-pill-mode-lbl {
@@ -100,29 +122,23 @@ menubutton.shell-pill.notif-bar-pill > button:checked .mat-icon {
 	color: var(--shell-secondary);
 }
 
-/* === Popup Entrance, Swipe & Exit Motion === */
+/* === Popup Entrance, Swipe & Exit Motion (pure opacity keeps blur_target 1:1) === */
 .np-group-slot,
 .np-tail-slot,
 .np-overflow-pill {
-	transform: translateX(0px) scale(1);
 	opacity: 1;
-	transition:
-		transform calc(230ms * var(--shell-anim-scale)) cubic-bezier(0.16, 1, 0.3, 1),
-		opacity calc(190ms * var(--shell-anim-scale)) cubic-bezier(0.2, 0, 0, 1);
+	transition: opacity calc(190ms * var(--shell-anim-scale)) var(--shell-ease-enter);
 }
 
 .np-group-slot.np-enter,
 .np-overflow-pill.np-enter {
-	transform: translateX(28px) scale(0.96);
+	opacity: 0;
 }
 
 .np-group-slot.closing,
 .np-tail-slot.closing {
-	transform: translateX(22px) scale(0.96);
 	opacity: 0;
-	transition:
-		transform calc(190ms * var(--shell-anim-scale)) cubic-bezier(0.4, 0, 1, 1),
-		opacity calc(160ms * var(--shell-anim-scale)) cubic-bezier(0.4, 0, 1, 1);
+	transition: opacity calc(160ms * var(--shell-anim-scale)) var(--shell-ease-exit);
 }
 
 /* === Toast Popup Cards === */
@@ -350,7 +366,7 @@ button.np-close-btn:hover {
 }
 
 button.np-close-btn:active {
-	transform: scale(0.9);
+	opacity: 0.86;
 }
 
 /* Layered Frosted-Glass Stacked Deck Peek Strips */
@@ -512,12 +528,49 @@ button.notif-reply-send:hover {
 
 button.np-reply-send:active,
 button.notif-reply-send:active {
-	transform: scale(0.92);
+	opacity: 0.86;
 }
 
 button.np-reply-send:disabled,
 button.notif-reply-send:disabled {
 	opacity: 0.4;
+}
+
+button.np-otp-btn,
+button.notif-otp-btn {
+	min-height: 30px;
+	padding: 0 12px;
+	border-radius: var(--shell-radius-chip);
+	background-color: var(--shell-primary);
+	background-image: var(--shell-control-sheen);
+	border: 1px solid color-mix(in srgb, var(--shell-secondary) 48%, transparent);
+	color: var(--shell-on-primary);
+	font-size: var(--shell-text-sm);
+	font-weight: 700;
+	transition:
+		background-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
+		border-color var(--shell-dur-fast) ease,
+		color var(--shell-dur-fast) ease,
+		transform var(--shell-dur-micro) cubic-bezier(0.2, 0, 0, 1);
+}
+
+button.np-otp-btn:hover,
+button.notif-otp-btn:hover {
+	background-color: var(--shell-secondary);
+	color: var(--shell-on-secondary);
+}
+
+button.np-otp-btn:active,
+button.notif-otp-btn:active {
+	opacity: 0.86;
+}
+
+button.np-otp-btn.copied,
+button.notif-otp-btn.copied {
+	background-color: color-mix(in srgb, var(--shell-success) 24%, transparent);
+	background-image: none;
+	border-color: var(--shell-success);
+	color: var(--shell-success);
 }
 
 button.np-action-btn,
@@ -547,7 +600,7 @@ button.notif-action-btn:hover {
 
 button.np-action-btn:active,
 button.notif-action-btn:active {
-	transform: scale(0.96);
+	opacity: 0.86;
 }
 
 button.notif-action-btn.muted {
@@ -711,7 +764,7 @@ button.notif-footer-btn:hover {
 }
 
 button.notif-footer-btn:active {
-	transform: scale(0.97);
+	opacity: 0.86;
 }
 
 button.notif-footer-btn.active {
@@ -738,7 +791,7 @@ button.notif-clear-btn:hover {
 }
 
 button.notif-clear-btn:active {
-	transform: scale(0.97);
+	opacity: 0.86;
 }
 
 button.notif-clear-btn:disabled {
@@ -771,34 +824,35 @@ button.np-mini-btn:hover {
 	min-height: 44px;
 }
 
+.tablet-mode button.np-otp-btn,
+.tablet-mode button.notif-otp-btn,
 .tablet-mode button.np-action-btn,
+.tablet-mode button.notif-action-btn,
 .tablet-mode entry.np-reply-input {
 	min-height: 44px;
 }
 
 /* Depth-scaled notification stack that unfurls smoothly on hover */
 .np-group-slot {
-	transition: transform var(--shell-dur-med) cubic-bezier(0.22, 1, 0.36, 1),
-		opacity var(--shell-dur-med) ease;
+	transition: opacity var(--shell-dur-med) var(--shell-ease-standard);
 }
 
 .np-window-pad:not(.np-stack-unfurled) .np-group-slot.np-depth-1:not(.swiping) {
-	transform: translateY(-6px) scale(0.965);
-	opacity: 0.92;
+	opacity: 0.90;
 }
 
 .np-window-pad:not(.np-stack-unfurled) .np-group-slot.np-depth-2:not(.swiping) {
-	transform: translateY(-14px) scale(0.93);
-	opacity: 0.82;
+	opacity: 0.78;
 }
 
 .reduce-motion .np-group-slot,
 .reduce-motion .np-tail-slot,
 .reduce-motion .np-overflow-pill,
+.reduce-motion .np-standalone-shell,
+.reduce-motion .np-standalone-shell.exiting,
 .reduce-motion .notif-group-wrap,
 .reduce-motion .notif-item-wrap {
 	transition: none;
-	transform: none;
 	opacity: 1;
 }
 
@@ -818,13 +872,15 @@ window.shell-ui-toast-window {
 	font-family: var(--shell-font);
 }
 
-.osd-revealer,
+.osd-root,
+.osd-viewport,
+.osd-fixed-stage,
 .osd-window-pad {
 	background-color: transparent;
 }
 
 .osd-window-pad {
-	padding: 4px 6px;
+	padding: 20px 16px 32px 16px;
 }
 
 .osd-meter-pill {
@@ -836,10 +892,7 @@ window.shell-ui-toast-window {
 	border: 1px solid var(--shell-border-strong);
 	box-shadow: none;
 	opacity: 0;
-	transform: scale(0.95);
-	transition:
-		opacity calc(190ms * var(--shell-anim-scale)) cubic-bezier(0.2, 0, 0, 1),
-		transform calc(210ms * var(--shell-anim-scale)) cubic-bezier(0.2, 0, 0, 1);
+	transition: opacity calc(220ms * var(--shell-anim-scale)) cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .osd-meter-pill.danger,
@@ -860,25 +913,27 @@ window.shell-ui-toast-window {
 	border: 1px solid var(--shell-border-strong);
 	box-shadow: none;
 	opacity: 0;
-	transform: scale(0.95);
-	transition:
-		opacity calc(190ms * var(--shell-anim-scale)) cubic-bezier(0.2, 0, 0, 1),
-		transform calc(210ms * var(--shell-anim-scale)) cubic-bezier(0.2, 0, 0, 1);
+	transition: opacity calc(220ms * var(--shell-anim-scale)) cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .osd-window-pad.revealed .osd-meter-pill,
 .osd-window-pad.revealed .osd-media-capsule {
 	opacity: 1;
-	transform: scale(1);
 }
 
 .osd-meter-pill.exiting,
 .osd-media-capsule.exiting {
 	opacity: 0;
-	transform: scale(0.95);
-	transition:
-		opacity calc(150ms * var(--shell-anim-scale)) cubic-bezier(0.4, 0, 1, 1),
-		transform calc(170ms * var(--shell-anim-scale)) cubic-bezier(0.4, 0, 1, 1);
+	transition: opacity calc(190ms * var(--shell-anim-scale)) cubic-bezier(0.4, 0, 1, 1);
+}
+
+window.compositor-alpha-driven .osd-meter-pill,
+window.compositor-alpha-driven .osd-media-capsule,
+window.compositor-alpha-driven .osd-window-pad.revealed .osd-meter-pill,
+window.compositor-alpha-driven .osd-window-pad.revealed .osd-media-capsule,
+window.compositor-alpha-driven .osd-meter-pill.exiting,
+window.compositor-alpha-driven .osd-media-capsule.exiting {
+	opacity: 1;
 }
 
 .reduce-motion .osd-meter-pill,
@@ -886,7 +941,6 @@ window.shell-ui-toast-window {
 .reduce-motion .osd-meter-pill.exiting,
 .reduce-motion .osd-media-capsule.exiting {
 	transition: none;
-	transform: none;
 	opacity: 1;
 }
 
@@ -985,27 +1039,14 @@ window.shell-visual-flash-window {
 	opacity: 0.85;
 }
 
-/* Rich Draggable Preview Card (`preview`) */
-@keyframes ui-card-enter {
-	0% {
-		opacity: 0;
-		transform: translateY(12px) scale(0.96);
-	}
-	100% {
-		opacity: 1;
-		transform: translateY(0) scale(1);
-	}
+/* Rich Draggable Preview Card (`preview`) & Auth Prompt (`prompt`) */
+.ui-card-stage,
+.ui-card-pad {
+	background-color: transparent;
 }
 
-@keyframes ui-card-exit {
-	0% {
-		opacity: 1;
-		transform: translateY(0) scale(1);
-	}
-	100% {
-		opacity: 0;
-		transform: translateY(8px) scale(0.96);
-	}
+.ui-card-pad {
+	padding: 20px 16px 22px 16px;
 }
 
 .ui-card {
@@ -1015,17 +1056,49 @@ window.shell-visual-flash-window {
 	background-image: var(--shell-modal-sheen);
 	border: 1px solid var(--shell-border-strong);
 	box-shadow: var(--shell-shadow-modal);
-	animation: ui-card-enter calc(160ms * var(--shell-anim-scale)) cubic-bezier(0.16, 1, 0.3, 1) forwards;
+	opacity: 0;
+	transition: opacity calc(200ms * var(--shell-anim-scale)) var(--shell-ease-enter);
+}
+
+.ui-card.entered {
+	opacity: 1;
 }
 
 .ui-card.exiting {
-	animation: ui-card-exit calc(140ms * var(--shell-anim-scale)) cubic-bezier(0.4, 0, 1, 1) forwards;
+	opacity: 0;
+	transition: opacity calc(185ms * var(--shell-anim-scale)) var(--shell-ease-exit);
+}
+
+.np-prompt-pad .np-card {
+	opacity: 0;
+	transition: opacity calc(190ms * var(--shell-anim-scale)) var(--shell-ease-enter);
+}
+
+.np-prompt-pad .np-card.entered {
+	opacity: 1;
+}
+
+.np-prompt-pad .np-card.exiting {
+	opacity: 0;
+	transition: opacity calc(170ms * var(--shell-anim-scale)) var(--shell-ease-exit);
+}
+
+window.compositor-alpha-driven .ui-card,
+window.compositor-alpha-driven .ui-card.entered,
+window.compositor-alpha-driven .ui-card.exiting,
+window.compositor-alpha-driven .np-prompt-pad .np-card,
+window.compositor-alpha-driven .np-prompt-pad .np-card.entered,
+window.compositor-alpha-driven .np-prompt-pad .np-card.exiting {
+	opacity: 1;
 }
 
 .reduce-motion .ui-card,
-.reduce-motion .ui-card.exiting {
+.reduce-motion .ui-card.exiting,
+.reduce-motion .np-prompt-pad .np-card,
+.reduce-motion .np-prompt-pad .np-card.exiting {
+	transition: none;
 	animation: none;
-	transform: none;
+	opacity: 1;
 }
 
 .ui-card-header {

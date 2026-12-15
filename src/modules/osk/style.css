@@ -1,0 +1,114 @@
+/* In-House Native Wayland OSK Module (src/modules/osk/style.css) */
+
+window.shell-osk-window {
+	background-color: transparent;
+	background-image: none;
+	border: none;
+	box-shadow: none;
+}
+
+.osk-viewport,
+.osk-fixed-stage,
+.osk-stage-child,
+.osk-split-container,
+.osk-split-gap {
+	background-color: transparent;
+	background-image: none;
+	border: none;
+	box-shadow: none;
+}
+
+.osk-deck {
+	border-radius: var(--shell-radius-popover);
+	border: 1px solid var(--shell-border);
+	background-color: var(--shell-surface-chrome);
+	box-shadow: var(--shell-shadow-popover);
+}
+
+.osk-handle-zone {
+	background-color: transparent;
+}
+
+.osk-handle-bar {
+	min-width: 48px;
+	min-height: 4px;
+	border-radius: var(--shell-radius-track);
+	background-color: var(--shell-border-strong);
+	transition: background-color 90ms ease-out;
+}
+
+.osk-handle-zone:hover .osk-handle-bar {
+	background-color: var(--shell-fg-muted);
+}
+
+.osk-row {
+	background-color: transparent;
+}
+
+button.osk-key {
+	padding: 0 4px;
+	margin: 0;
+	border-radius: var(--shell-radius-control);
+	border: 1px solid var(--shell-border);
+	background-color: var(--shell-card-bg);
+	color: var(--shell-fg);
+	box-shadow: none;
+	transition:
+		background-color 65ms ease-out,
+		border-color 65ms ease-out,
+		color 65ms ease-out;
+}
+
+button.osk-key:hover {
+	border-color: var(--shell-border-strong);
+}
+
+button.osk-key.pressed,
+button.osk-key:active {
+	background-color: var(--shell-surface-hover);
+	border-color: var(--shell-border-strong);
+}
+
+button.osk-key.fn {
+	background-color: var(--shell-surface-subtle);
+	color: var(--shell-fg-muted);
+}
+
+button.osk-key.fn.pressed,
+button.osk-key.fn:active {
+	background-color: var(--shell-surface-hover);
+	color: var(--shell-fg);
+}
+
+button.osk-key.primary {
+	background-color: var(--shell-primary);
+	border-color: var(--shell-primary);
+	color: var(--shell-on-primary);
+}
+
+button.osk-key.primary.pressed,
+button.osk-key.primary:active {
+	opacity: 0.85;
+}
+
+button.osk-key.active {
+	border-color: var(--shell-primary);
+	background-color: color-mix(in srgb, var(--shell-primary) 24%, var(--shell-card-bg));
+	color: var(--shell-fg);
+}
+
+button.osk-key.caps {
+	border-color: var(--shell-primary);
+	background-color: color-mix(in srgb, var(--shell-primary) 34%, var(--shell-card-bg));
+}
+
+.osk-key-label {
+	font-size: 15px;
+	font-weight: 500;
+	color: inherit;
+}
+
+.osk-key-label.utility {
+	font-size: 12px;
+	font-weight: 600;
+}

@@ -14,7 +14,7 @@
  */
 
 import { getGI } from '../runtime/gi.js';
-import { connectManaged, SignalScope } from '../runtime/signal-scope.js';
+import { connectManaged, safeRemoveController, SignalScope } from '../runtime/signal-scope.js';
 import type { GtkElementNode } from './nodes.js';
 import { syncDefaultInteractiveCursor } from './properties.js';
 import type { GtkWidgetLike } from './types.js';
@@ -84,6 +84,115 @@ function connectSignal(
 	return connectManaged(target, signalName, handler);
 }
 
+type MultiplexSignalCallback = (...args: any[]) => any;
+
+interface MultiplexSignalSlot {
+	callbacks: MultiplexSignalCallback[];
+	disconnect: (() => void) | null;
+}
+
+interface MultiplexControllerEntry {
+	controller: any;
+	slots: Map<string, MultiplexSignalSlot>;
+	totalCount: number;
+}
+
+const nodeControllers = new WeakMap<GtkElementNode, Map<string, MultiplexControllerEntry>>();
+
+function addMultiplexedControllerListener(
+	node: GtkElementNode,
+	widget: GtkWidgetLike,
+	key: string,
+	createController: () => any,
+	capture: boolean,
+	signalName: string,
+	callback: MultiplexSignalCallback,
+	booleanReturn = false
+): () => void {
+	let map = nodeControllers.get(node);
+	if (!map) {
+		map = new Map<string, MultiplexControllerEntry>();
+		nodeControllers.set(node, map);
+	}
+
+	let entry = map.get(key);
+	const isNewEntry = !entry;
+	if (!entry) {
+		const controller = createController();
+		if (capture) {
+			const Gtk = getGI('Gtk', '4.0');
+			if (Gtk?.PropagationPhase?.CAPTURE !== undefined && typeof controller.set_propagation_phase === 'function') {
+				controller.set_propagation_phase(Gtk.PropagationPhase.CAPTURE);
+			}
+		}
+		entry = {
+			controller,
+			slots: new Map<string, MultiplexSignalSlot>(),
+			totalCount: 0
+		};
+		map.set(key, entry);
+	}
+
+	let slot = entry.slots.get(signalName);
+	if (!slot) {
+		const callbacks: MultiplexSignalCallback[] = [callback];
+		const slotObj: MultiplexSignalSlot = {
+			callbacks,
+			disconnect: null
+		};
+		slotObj.disconnect = connectManaged(entry.controller, signalName, (...args: any[]) => {
+			if (callbacks.length === 1) {
+				const res = callbacks[0](...args);
+				return booleanReturn ? res === true : undefined;
+			}
+			const snap = callbacks.slice();
+			if (booleanReturn) {
+				let handled = false;
+				for (let i = 0; i < snap.length; i++) {
+					if (snap[i](...args) === true) handled = true;
+				}
+				return handled;
+			}
+			for (let i = 0; i < snap.length; i++) {
+				snap[i](...args);
+			}
+			return undefined;
+		});
+		entry.slots.set(signalName, slotObj);
+		slot = slotObj;
+	} else {
+		slot.callbacks.push(callback);
+	}
+
+	entry.totalCount++;
+	if (isNewEntry) {
+		widget.add_controller(entry.controller);
+	}
+
+	let cleaned = false;
+	return () => {
+		if (cleaned) return;
+		cleaned = true;
+		const idx = slot!.callbacks.indexOf(callback);
+		if (idx !== -1) {
+			slot!.callbacks.splice(idx, 1);
+			entry!.totalCount--;
+			if (slot!.callbacks.length === 0) {
+				slot!.disconnect?.();
+				slot!.disconnect = null;
+				entry!.slots.delete(signalName);
+			}
+			if (entry!.totalCount === 0) {
+				map!.delete(key);
+				if (map!.size === 0) {
+					nodeControllers.delete(node);
+				}
+				safeRemoveController(widget, entry!.controller);
+			}
+		}
+	};
+}
+
 function attachController(
 	widget: GtkWidgetLike,
 	controller: any,
@@ -104,11 +213,7 @@ function attachController(
 		if (cleaned) return;
 		cleaned = true;
 		disconnect();
-		try {
-			widget.remove_controller(controller);
-		} catch {
-			// ignore
-		}
+		safeRemoveController(widget, controller);
 	};
 }
 
@@ -121,6 +226,30 @@ function resolveNotifySignal(type: string): string | null {
 	if (type.startsWith('notify__')) return `notify::${type.slice(8).replace(/_/g, '-')}`;
 	if (type.startsWith('notify-')) return `notify::${type.slice(7)}`;
 	return null;
+}
+
+let eventErrorHandler: ((err: unknown, info: { tag: string; type: string }) => void) | null = null;
+
+/**
+ * Registers a global error handler invoked when any GTK widget event listener throws
+ * synchronously or returns a rejected Promise.
+ */
+export function setGtkEventErrorHandler(
+	fn: ((err: unknown, info: { tag: string; type: string }) => void) | null
+): void {
+	eventErrorHandler = fn;
+}
+
+function reportGtkEventError(err: unknown, node: GtkElementNode, type: string): void {
+	if (eventErrorHandler) {
+		try {
+			eventErrorHandler(err, { tag: node.tag, type });
+			return;
+		} catch (cbErr) {
+			console.error('[svelte-gjs] Error inside GTK event error handler:', cbErr);
+		}
+	}
+	console.error(`[svelte-gjs] Event error on <${node.tag}> (${type}):`, err);
 }
 
 /**
@@ -139,12 +268,24 @@ export function addGtkEventListener(
 
 	let cleanupFn: (() => void) | null = null;
 	let cleaned = false;
+	const invokeGuarded = (...args: any[]) => {
+		try {
+			const res = rawHandler(...args);
+			if (res && typeof (res as Promise<unknown>).then === 'function') {
+				(res as Promise<unknown>).catch((err) => reportGtkEventError(err, node, type));
+			}
+			return res;
+		} catch (err) {
+			reportGtkEventError(err, node, type);
+			return undefined;
+		}
+	};
 	const handler = once
 		? (...args: any[]) => {
 				cleanupFn?.();
-				return rawHandler(...args);
+				return invokeGuarded(...args);
 			}
-		: rawHandler;
+		: invokeGuarded;
 
 	const cleanup = attachGtkEventListener(node, type, handler, capture, opts);
 	const isClickType = (type === 'click' || type === 'clicked') && !node.def.isWindow;
@@ -237,12 +378,15 @@ function attachGtkEventListener(
 			);
 		}
 		if (Gtk?.GestureClick && typeof widget.add_controller === 'function') {
-			const gesture = new Gtk.GestureClick({ button: 1 });
-			return attachController(
+			const phaseKey = effectiveCapture ? '1' : '0';
+			return addMultiplexedControllerListener(
+				node,
 				widget,
-				gesture,
+				`click:${phaseKey}:1`,
+				() => new Gtk.GestureClick({ button: 1 }),
+				effectiveCapture,
 				'released',
-				(_g, nPress, x, y) => {
+				(gesture, nPress, x, y) => {
 					const gtkBtn = Number(gesture.get_current_button?.() ?? 1);
 					const state = Number(gesture.get_current_event_state?.() ?? 0);
 					const ev = makeMouseEvent(widget, {
@@ -257,8 +401,7 @@ function attachGtkEventListener(
 					if ((!effectiveCapture || ev.defaultPrevented || ev.propagationStopped) && Gtk?.EventSequenceState) {
 						gesture.set_state?.(Gtk.EventSequenceState.CLAIMED);
 					}
-				},
-				effectiveCapture
+				}
 			);
 		}
 		return connectSignal(widget, 'clicked', (w) =>
@@ -272,18 +415,21 @@ function attachGtkEventListener(
 		Gtk?.GestureClick &&
 		typeof widget.add_controller === 'function'
 	) {
-		const gesture = new Gtk.GestureClick({ button: 0 });
 		const sig =
 			resolvedType === 'pointerdown'
 				? 'pressed'
 				: resolvedType === 'pointerup'
 					? 'released'
 					: 'cancel';
-		return attachController(
+		const phaseKey = effectiveCapture ? '1' : '0';
+		return addMultiplexedControllerListener(
+			node,
 			widget,
-			gesture,
+			`click:${phaseKey}:0`,
+			() => new Gtk.GestureClick({ button: 0 }),
+			effectiveCapture,
 			sig,
-			(_g, nPress, x, y) => {
+			(gesture, nPress, x, y) => {
 				const gtkBtn = resolvedType === 'pointercancel' ? 0 : Number(gesture.get_current_button?.() ?? 1);
 				const state = Number(gesture.get_current_event_state?.() ?? 0);
 				const ev = makePointerEvent(widget, {
@@ -300,19 +446,21 @@ function attachGtkEventListener(
 				if ((ev.defaultPrevented || ev.propagationStopped) && Gtk?.EventSequenceState) {
 					gesture.set_state?.(Gtk.EventSequenceState.CLAIMED);
 				}
-			},
-			effectiveCapture
+			}
 		);
 	}
 
 	// 3. `dblclick`
 	if (resolvedType === 'dblclick' && Gtk?.GestureClick && typeof widget.add_controller === 'function') {
-		const gesture = new Gtk.GestureClick();
-		return attachController(
+		const phaseKey = effectiveCapture ? '1' : '0';
+		return addMultiplexedControllerListener(
+			node,
 			widget,
-			gesture,
+			`click:${phaseKey}:1`,
+			() => new Gtk.GestureClick({ button: 1 }),
+			effectiveCapture,
 			'released',
-			(_g, nPress, x, y) => {
+			(gesture, nPress, x, y) => {
 				if (nPress === 2) {
 					const gtkBtn = Number(gesture.get_current_button?.() ?? 1);
 					const state = Number(gesture.get_current_event_state?.() ?? 0);
@@ -327,8 +475,7 @@ function attachGtkEventListener(
 						})
 					);
 				}
-			},
-			effectiveCapture
+			}
 		);
 	}
 
@@ -338,12 +485,15 @@ function attachGtkEventListener(
 		Gtk?.GestureClick &&
 		typeof widget.add_controller === 'function'
 	) {
-		const gesture = new Gtk.GestureClick({ button: 3 });
-		const cleanupMouse = attachController(
+		const phaseKey = effectiveCapture ? '1' : '0';
+		const cleanupMouse = addMultiplexedControllerListener(
+			node,
 			widget,
-			gesture,
+			`click:${phaseKey}:3`,
+			() => new Gtk.GestureClick({ button: 3 }),
+			effectiveCapture,
 			'released',
-			(_g, _nPress, x, y) => {
+			(gesture, _nPress, x, y) => {
 				const state = Number(gesture.get_current_event_state?.() ?? 0);
 				const ev = makeContextMenuEvent(widget, {
 					source: 'mouse',
@@ -360,16 +510,17 @@ function attachGtkEventListener(
 				if (shouldClaim && Gtk?.EventSequenceState) {
 					gesture.set_state?.(Gtk.EventSequenceState.CLAIMED);
 				}
-			},
-			effectiveCapture
+			}
 		);
 
 		let cleanupKey: (() => void) | null = null;
 		if (resolvedType === 'contextmenu' && Gtk?.EventControllerKey) {
-			const keyCtrl = new Gtk.EventControllerKey();
-			cleanupKey = attachController(
+			cleanupKey = addMultiplexedControllerListener(
+				node,
 				widget,
-				keyCtrl,
+				`key:${phaseKey}`,
+				() => new Gtk.EventControllerKey(),
+				effectiveCapture,
 				'key-pressed',
 				(_c, keyval, _keycode, state) => {
 					const key = normalizeGdkKey(keyval, undefined, Gdk);
@@ -387,7 +538,7 @@ function attachGtkEventListener(
 					}
 					return false;
 				},
-				effectiveCapture
+				true
 			);
 		}
 
@@ -457,18 +608,22 @@ function attachGtkEventListener(
 		Gtk?.EventControllerKey &&
 		typeof widget.add_controller === 'function'
 	) {
-		const ctrl = new Gtk.EventControllerKey();
-		const sig = resolvedType === 'keydown' ? 'key-pressed' : 'key-released';
-		return attachController(
+		const phaseKey = effectiveCapture ? '1' : '0';
+		const isKeyDown = resolvedType === 'keydown';
+		const sig = isKeyDown ? 'key-pressed' : 'key-released';
+		return addMultiplexedControllerListener(
+			node,
 			widget,
-			ctrl,
+			`key:${phaseKey}`,
+			() => new Gtk.EventControllerKey(),
+			effectiveCapture,
 			sig,
 			(_c, keyval, keycode, state) => {
 				const ev = makeKeyboardEvent(widget, { keyval, keycode, state, Gdk });
 				const ret = handler(ev);
 				return Boolean(ret === true || ev.defaultPrevented || ev.propagationStopped);
 			},
-			effectiveCapture
+			isKeyDown
 		);
 	}
 
@@ -484,38 +639,47 @@ function attachGtkEventListener(
 		Gtk?.EventControllerMotion &&
 		typeof widget.add_controller === 'function'
 	) {
-		const ctrl = new Gtk.EventControllerMotion();
+		const phaseKey = effectiveCapture ? '1' : '0';
+		const key = `motion:${phaseKey}`;
+		const createMotion = () => new Gtk.EventControllerMotion();
 		let lastX: number | null = null;
 		let lastY: number | null = null;
 		if (resolvedType === 'mouseenter' || resolvedType === 'pointerenter' || resolvedType === 'hover') {
-			return attachController(
+			return addMultiplexedControllerListener(
+				node,
 				widget,
-				ctrl,
+				key,
+				createMotion,
+				effectiveCapture,
 				'enter',
 				(_c, x, y) => {
 					lastX = x;
 					lastY = y;
 					handler(makePointerEvent(widget, { offsetX: x, offsetY: y, buttons: 0, Gdk }));
-				},
-				effectiveCapture
+				}
 			);
 		}
 		if (resolvedType === 'mouseleave' || resolvedType === 'pointerleave') {
-			return attachController(
+			return addMultiplexedControllerListener(
+				node,
 				widget,
-				ctrl,
+				key,
+				createMotion,
+				effectiveCapture,
 				'leave',
 				() => {
 					lastX = null;
 					lastY = null;
 					handler(makePointerEvent(widget, { offsetX: 0, offsetY: 0, buttons: 0, Gdk }));
-				},
-				effectiveCapture
+				}
 			);
 		}
-		return attachController(
+		return addMultiplexedControllerListener(
+			node,
 			widget,
-			ctrl,
+			key,
+			createMotion,
+			effectiveCapture,
 			'motion',
 			(_c, x, y) => {
 				const movementX = lastX === null ? 0 : x - lastX;
@@ -532,8 +696,7 @@ function attachGtkEventListener(
 						Gdk
 					})
 				);
-			},
-			effectiveCapture
+			}
 		);
 	}
 
@@ -614,9 +777,17 @@ function attachGtkEventListener(
 		Gtk?.EventControllerFocus &&
 		typeof widget.add_controller === 'function'
 	) {
-		const ctrl = new Gtk.EventControllerFocus();
+		const phaseKey = effectiveCapture ? '1' : '0';
 		const sig = resolvedType === 'focus' ? 'enter' : 'leave';
-		return attachController(widget, ctrl, sig, () => handler(makeFocusEvent(widget)), effectiveCapture);
+		return addMultiplexedControllerListener(
+			node,
+			widget,
+			`focus:${phaseKey}`,
+			() => new Gtk.EventControllerFocus(),
+			effectiveCapture,
+			sig,
+			() => handler(makeFocusEvent(widget))
+		);
 	}
 
 	// 11. Resize observation via surface layout / allocation size changes

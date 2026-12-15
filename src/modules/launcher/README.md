@@ -42,6 +42,8 @@ Configured under `modules.launcher.options` in `~/.config/shell/settings.json` (
 | `escapeBehavior` | `select` | `'close_window'` | Action taken when pressing Escape inside a pushed view |
 | `wrapNavigation` | `toggle` | `true` | Loop selection from the last item back to the first |
 | `maxResults` | `slider` | `32` | Maximum number of results displayed in root search |
+| `gnomeSearch` | `toggle` | `true` | Include GNOME Shell search providers (live) |
+| `externalCommand` | `text` | `''` | Advanced: run this command instead of the built-in launcher (empty = built-in) |
 
 ## Files
 

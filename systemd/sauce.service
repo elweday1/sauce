@@ -19,8 +19,8 @@ TimeoutStopSec=5
 # so KillMode and memory limits below apply strictly to the desktop suite and its internal helpers.
 KillMode=mixed
 LimitCORE=0
-MemoryHigh=512M
-MemoryMax=1G
+MemoryHigh=768M
+MemoryMax=1536M
 OOMScoreAdjust=-500
 Slice=session.slice
 

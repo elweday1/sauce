@@ -5,6 +5,7 @@ import os from 'node:os';
 import fs from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { buildGjsBundle } from '../src/gtk/build/esbuild-plugin.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(__dirname, '..');
@@ -14,28 +15,22 @@ function hasGjs() {
 	return res.status === 0;
 }
 
-async function findLockChunk() {
-	const chunksDir = path.join(root, 'dist', 'chunks');
-	const entries = await fs.readdir(chunksDir);
-	const match = entries.find((f) => /^lock-[A-Z0-9]+\.js$/.test(f));
-	return match ? path.join(chunksDir, match) : null;
-}
-
 test('PAM conversation settles actual success, failure, 2FA, and cancellation in GJS', async (t) => {
 	if (!hasGjs()) {
 		t.skip('gjs binary not available in environment');
 		return;
 	}
 
-	const lockChunk = await findLockChunk();
-	if (!lockChunk) {
-		t.skip('dist/chunks/lock-*.js not built yet (run npm run build first)');
-		return;
-	}
-
 	const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'sauce-pam-test-'));
 	const nativeDir = path.join(tmpDir, 'native');
 	await fs.mkdir(nativeDir, { recursive: true });
+
+	const pamBundlePath = path.join(tmpDir, 'pam-fprint.mjs');
+	await buildGjsBundle({
+		entryPoint: path.join(root, 'src', 'modules', 'lock', 'pam-fprint.svelte.ts'),
+		outfile: pamBundlePath,
+		minify: false
+	});
 
 	const mockPamPath = path.join(nativeDir, 'pam');
 	const driverPath = path.join(tmpDir, 'driver.mjs');
@@ -83,7 +78,7 @@ else:
 
 		const driverSource = `
 import GLib from 'gi://GLib?version=2.0';
-import { createPamFprintAuth } from ${JSON.stringify(pathToFileURL(lockChunk).href)};
+import { createPamFprintAuth } from ${JSON.stringify(pathToFileURL(pamBundlePath).href)};
 
 const loop = new GLib.MainLoop(null, false);
 const auth = createPamFprintAuth({ scope: { add() {} } });

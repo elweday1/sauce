@@ -213,12 +213,7 @@ function splitShellCommand(command: string): string[] {
 }
 
 async function execCommandAsync(command: string | readonly string[]): Promise<string> {
-	const argv =
-		typeof command === 'string'
-			? /[|&;<>()$`]/.test(command)
-				? ['sh', '-c', command]
-				: splitShellCommand(command)
-			: [...command];
+	const argv = typeof command === 'string' ? splitShellCommand(command) : [...command];
 	if (argv.length === 0) throw new Error('Empty command');
 	const res = await exec(argv);
 	if (!res.ok) {
@@ -350,6 +345,7 @@ class LogindIdleSessionProvider implements SessionContract {
 	#telemetryTimerCancel: (() => void) | null = null;
 	#activeTelemetryIntervalSec = 0;
 	#telemetryInFlight = false;
+	#telemetryHostSupported = true;
 	#thermalZonePaths: string[] | null = null;
 
 	readonly #prepareForSleepListeners = new Set<() => Promise<void> | void>();
@@ -428,7 +424,8 @@ class LogindIdleSessionProvider implements SessionContract {
 			this.#setupUpowerTelemetry(seq);
 			this.#setupPowerProfilesTelemetry(seq);
 			this.#setupMemoryMonitor();
-			this.#startTelemetryTimer(seq);
+			this.#telemetryHostSupported = true;
+			this.#reconcileTelemetryTimer(seq, true);
 		}
 
 		await Promise.allSettled([
@@ -438,6 +435,7 @@ class LogindIdleSessionProvider implements SessionContract {
 
 		if (!this.#started || this.#runSeq !== seq) return;
 		if (!isLockProcess) {
+			this.#reconcileTelemetryTimer(seq, false);
 			this.#reconcileIdleDaemon(seq);
 		}
 	}
@@ -755,13 +753,7 @@ class LogindIdleSessionProvider implements SessionContract {
 
 		if (this.#isLockProcess()) return;
 
-		const nextIntervalSec = Math.max(10, Math.round(this.#cfg.thermalIntervalSec ?? 30));
-		if (
-			this.#telemetryTimerCancel !== null &&
-			nextIntervalSec !== this.#activeTelemetryIntervalSec
-		) {
-			this.#startTelemetryTimer(seq);
-		}
+		this.#reconcileTelemetryTimer(seq, false);
 
 		this.#idleConfigDebounceCancel?.();
 		this.#idleConfigDebounceCancel = this.#scope.timeout(IDLE_CONFIG_DEBOUNCE_MS, () => {
@@ -786,6 +778,7 @@ class LogindIdleSessionProvider implements SessionContract {
 			this.suspended = goingToSleep;
 
 			if (goingToSleep) {
+				this.#reconcileTelemetryTimer(seq, false);
 				this.#ctx.emit('suspend', { timestamp: Date.now() });
 				if (!this.#shouldAcquireSleepInhibitor()) {
 					this.#closeSleepInhibitor();
@@ -805,9 +798,7 @@ class LogindIdleSessionProvider implements SessionContract {
 					}
 				}
 				this.#ctx.emit('resume', { timestamp: Date.now() });
-				if (!this.#isLockProcess() && !this.locked) {
-					void this.#sampleThermalAndPsi(seq);
-				}
+				this.#reconcileTelemetryTimer(seq, true);
 			}
 		});
 	}
@@ -828,6 +819,13 @@ class LogindIdleSessionProvider implements SessionContract {
 			releaseOnce();
 		});
 
+		const isLockProc = this.#isLockProcess();
+		if (isLockProc) {
+			console.info(
+				`[shell:logind-idle] PrepareForSleep(true) in lock process (listeners=${this.#prepareForSleepListeners.size})`
+			);
+		}
+
 		const tasks: Array<Promise<unknown>> = [];
 		for (const cb of [...this.#prepareForSleepListeners]) {
 			try {
@@ -837,7 +835,14 @@ class LogindIdleSessionProvider implements SessionContract {
 			}
 		}
 
-		if (tasks.length === 0 && this.#cfg.fallbackLocker) {
+		if (tasks.length === 0 && isLockProc) {
+			this.#ctx.emit('lock:request', { source: 'prepare-for-sleep' });
+			tasks.push(
+				new Promise<void>((resolve) => {
+					this.#scope.timeout(300, () => resolve());
+				})
+			);
+		} else if (tasks.length === 0 && this.#cfg.fallbackLocker) {
 			tasks.push(this.#invokeFallbackLocker());
 		}
 
@@ -868,7 +873,7 @@ class LogindIdleSessionProvider implements SessionContract {
 		if (appId === 'dev.shell.Lock') return true;
 		try {
 			const active = this.#ctx.getActiveModules();
-			if (active.length === 1 && active[0]?.id === 'lock') return true;
+			if (active.length === 1 && active[0]?.provides?.includes('session-lock')) return true;
 		} catch {
 			// ignore
 		}
@@ -886,11 +891,15 @@ class LogindIdleSessionProvider implements SessionContract {
 	#applyLockedState(next: boolean, forceEmit = false): void {
 		const prev = this.locked;
 		this.locked = next;
-		if (prev === next && !forceEmit) return;
-		this.#ctx.emit('session:locked', { locked: next });
-		if (!this.#isLockProcess()) {
-			this.#ctx.emit(next ? 'lock:engaged' : 'lock:released', { timestamp: Date.now() });
+		if (prev !== next) {
+			this.#reconcileTelemetryTimer(this.#runSeq, !next);
 		}
+		if (prev === next && !forceEmit) return;
+		this.#ctx.emit(next ? 'session:locked' : 'session:unlocked', {
+			locked: next,
+			source: 'logind',
+			timestamp: Date.now()
+		});
 	}
 
 	#closeSleepInhibitor(): void {
@@ -1340,30 +1349,79 @@ class LogindIdleSessionProvider implements SessionContract {
 		);
 	}
 
-	#startTelemetryTimer(seq: number): void {
-		this.#stopTelemetryTimer();
+	#isTelemetryPaused(): boolean {
+		return this.locked || this.dpmsOff || this.suspended;
+	}
+
+	#pauseTelemetryTimer(): void {
+		this.#telemetryTimerCancel?.();
+		this.#telemetryTimerCancel = null;
+		this.#activeTelemetryIntervalSec = 0;
+	}
+
+	#reconcileTelemetryTimer(seq = this.#runSeq, triggerImmediateSample = false): void {
+		if (
+			!this.#started ||
+			this.#runSeq !== seq ||
+			this.#isLockProcess() ||
+			!this.#telemetryHostSupported ||
+			this.#isTelemetryPaused()
+		) {
+			this.#pauseTelemetryTimer();
+			return;
+		}
+
+		const nextIntervalSec = Math.max(10, Math.round(this.#cfg.thermalIntervalSec ?? 30));
+		if (
+			this.#telemetryTimerCancel !== null &&
+			nextIntervalSec === this.#activeTelemetryIntervalSec
+		) {
+			if (triggerImmediateSample) {
+				void this.#sampleThermalAndPsi(seq);
+			}
+			return;
+		}
+
+		this.#startTelemetryTimer(seq, triggerImmediateSample);
+	}
+
+	#startTelemetryTimer(seq: number, triggerImmediateSample = true): void {
+		this.#pauseTelemetryTimer();
+		if (
+			!this.#started ||
+			this.#runSeq !== seq ||
+			this.#isLockProcess() ||
+			!this.#telemetryHostSupported ||
+			this.#isTelemetryPaused()
+		) {
+			return;
+		}
 		const intervalSec = Math.max(10, Math.round(this.#cfg.thermalIntervalSec ?? 30));
 		this.#activeTelemetryIntervalSec = intervalSec;
 
 		this.#telemetryTimerCancel = this.#scope.timeoutSeconds(intervalSec, () => {
-			if (!this.#started || this.#runSeq !== seq) {
+			if (
+				!this.#started ||
+				this.#runSeq !== seq ||
+				!this.#telemetryHostSupported ||
+				this.#isTelemetryPaused()
+			) {
 				this.#telemetryTimerCancel = null;
+				this.#activeTelemetryIntervalSec = 0;
 				return false;
 			}
-			if (!this.dpmsOff && !this.locked) {
-				void this.#sampleThermalAndPsi(seq);
-			}
+			void this.#sampleThermalAndPsi(seq);
 			return true;
 		});
 
-		// Initial async sample (may disable timer if host has neither thermal zones nor PSI)
-		void this.#sampleThermalAndPsi(seq);
+		if (triggerImmediateSample) {
+			// Initial async sample (may disable timer if host has neither thermal zones nor PSI)
+			void this.#sampleThermalAndPsi(seq);
+		}
 	}
 
 	#stopTelemetryTimer(): void {
-		this.#telemetryTimerCancel?.();
-		this.#telemetryTimerCancel = null;
-		this.#activeTelemetryIntervalSec = 0;
+		this.#pauseTelemetryTimer();
 		this.#thermalZonePaths = null;
 	}
 
@@ -1443,6 +1501,7 @@ class LogindIdleSessionProvider implements SessionContract {
 				}
 			} else if (zones.length === 0) {
 				// Neither sysfs thermal zones nor kernel PSI is available on this host -> 0 Hz
+				this.#telemetryHostSupported = false;
 				this.#stopTelemetryTimer();
 			}
 		} finally {
@@ -1559,10 +1618,12 @@ class LogindIdleSessionProvider implements SessionContract {
 		if (!ev?.event || !this.#started) return;
 
 		if (ev.event === 'resumed') {
+			const wasDpmsOff = this.dpmsOff;
 			if (this.dpmsOff) {
 				this.dpmsOff = false;
 				this.#ctx.emit('wm:outputs-power', { on: true });
 			}
+			this.#reconcileTelemetryTimer(this.#runSeq, wasDpmsOff);
 			this.#ctx.emit('session:idle-resumed', { stage: ev.stage ?? 'active' });
 			return;
 		}
@@ -1584,6 +1645,7 @@ class LogindIdleSessionProvider implements SessionContract {
 			}
 		} else if (stage === 'dpms') {
 			this.dpmsOff = true;
+			this.#reconcileTelemetryTimer(this.#runSeq, false);
 			this.#ctx.emit('wm:outputs-power', { on: false });
 		} else if (stage === 'suspend') {
 			void this.suspend().catch(() => {});
@@ -1628,54 +1690,91 @@ export const logindIdleModule: ModuleBehavior = {
 				id: 'hardware/power',
 				category: 'hardware',
 				label: 'Power & Idle',
-				description: 'AC/Battery idle timers, lock-before-suspend, and charge limits',
+				description: 'Idle timers, auto-lock and suspend, battery alerts, power profiles, and keep-awake',
 				icon: 'battery_charging_full',
-				order: 30
+				order: 30,
+				keywords: [
+					'power',
+					'idle',
+					'battery',
+					'sleep',
+					'suspend',
+					'dim',
+					'dpms',
+					'screen off',
+					'auto lock',
+					'timeout',
+					'charge',
+					'profile',
+					'keep awake'
+				],
+				relatedPages: ['security-privacy/screen-security', 'hardware/displays', 'accessibility/vision']
 			}
 		],
 		groups: [
 			{
+				id: 'idle-master',
+				page: 'hardware/power',
+				title: 'Idle Actions',
+				description:
+					'Master switch for the inactivity timers below. Timers apply live; without custom values, shorter built-in defaults are used on battery.',
+				order: 8,
+				fields: [
+					owned.toggle('idleEnabled', true, {
+						label: 'Enable Idle Timers',
+						description: 'Dim, lock, turn off displays, and suspend automatically after inactivity',
+						icon: 'timer',
+						keywords: ['idle', 'inactivity', 'timeout', 'auto', 'sleep', 'screen saver', 'power']
+					})
+				]
+			},
+			{
 				id: 'display-idle',
 				page: 'hardware/power',
-				title: 'Screen & Display Idle',
+				title: 'Dim & Screen Off',
+				description: 'Reduce brightness, then switch monitors off while you are away',
 				order: 10,
 				fields: [
 					owned.slider('dimTimeout', 300, {
 						label: 'Dim Screen After',
-						description: 'Idle seconds before dimming display backlight (0 to disable)',
+						description: 'Idle seconds before dimming the display backlight (0 to disable)',
 						icon: 'brightness_low',
 						min: 0,
 						max: 1800,
 						step: 30,
 						unit: 's',
-						keywords: ['idle', 'dim', 'brightness', 'timeout', 'power']
+						disabled: (values) => values.idleEnabled === false,
+						keywords: ['idle', 'dim', 'brightness', 'timeout', 'backlight', 'power']
 					}),
 					owned.slider('dimPercent', 25, {
 						label: 'Dimmed Brightness Level',
-						description: 'Target backlight percentage when screen dims while idle',
+						description: 'Backlight percentage used while the screen is dimmed',
 						icon: 'brightness_medium',
 						min: 5,
 						max: 80,
 						step: 5,
 						unit: '%',
-						keywords: ['dim', 'brightness', 'percent', 'level', 'power']
+						disabled: (values) => values.idleEnabled === false,
+						keywords: ['dim', 'brightness', 'percent', 'level', 'backlight', 'power']
 					}),
 					owned.slider('dpmsTimeout', 900, {
 						label: 'Turn Off Displays After',
-						description: 'Idle seconds before powering off monitors via DPMS (0 to disable)',
+						description: 'Idle seconds before powering off monitors (0 to disable)',
 						icon: 'monitor',
 						min: 0,
 						max: 3600,
 						step: 30,
 						unit: 's',
-						keywords: ['idle', 'dpms', 'screen off', 'monitor', 'power']
+						disabled: (values) => values.idleEnabled === false,
+						keywords: ['idle', 'dpms', 'screen off', 'monitor', 'display off', 'blank', 'power']
 					})
 				]
 			},
 			{
 				id: 'sleep-security',
 				page: 'hardware/power',
-				title: 'Sleep & Session Lock',
+				title: 'Lock & Suspend',
+				description: 'Automatically secure the session and sleep when idle',
 				order: 20,
 				fields: [
 					owned.slider('lockTimeout', 600, {
@@ -1686,7 +1785,8 @@ export const logindIdleModule: ModuleBehavior = {
 						max: 3600,
 						step: 30,
 						unit: 's',
-						keywords: ['idle', 'lock', 'timeout', 'security', 'power']
+						disabled: (values) => values.idleEnabled === false,
+						keywords: ['idle', 'lock', 'auto lock', 'timeout', 'security', 'screen lock', 'power']
 					}),
 					owned.slider('suspendTimeout', 0, {
 						label: 'Suspend After',
@@ -1696,19 +1796,14 @@ export const logindIdleModule: ModuleBehavior = {
 						max: 7200,
 						step: 60,
 						unit: 's',
+						disabled: (values) => values.idleEnabled === false,
 						keywords: ['idle', 'suspend', 'sleep', 'timeout', 'power']
 					}),
 					owned.toggle('lockBeforeSuspend', true, {
 						label: 'Lock Before Suspend',
-						description: 'Engage the lock screen before the system enters sleep',
+						description: 'Engage the lock screen before the system enters sleep (lid close, manual suspend)',
 						icon: 'shield_lock',
-						keywords: ['lock', 'suspend', 'sleep', 'security', 'power']
-					}),
-					owned.toggle('inhibitOnAudio', true, {
-						label: 'Prevent Idle During Media Playback',
-						description: 'Pause idle dimming and suspend while audio or video is actively playing',
-						icon: 'play_circle',
-						keywords: ['inhibit', 'media', 'audio', 'video', 'idle', 'power']
+						keywords: ['lock', 'suspend', 'sleep', 'lid', 'security', 'power']
 					})
 				]
 			}

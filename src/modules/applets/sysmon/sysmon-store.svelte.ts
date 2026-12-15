@@ -559,7 +559,6 @@ class SysmonStore {
 					clearTimeout(this.#postActionTimer);
 					this.#postActionTimer = null;
 				}
-				this.#allProcs = [];
 			}
 		};
 	}

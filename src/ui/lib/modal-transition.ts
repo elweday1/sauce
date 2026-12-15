@@ -10,8 +10,38 @@
  * 3. Respects `isReducedMotion()` strictly (instant open/close when reduced motion is active).
  */
 
-import { easings, getGI, isReducedMotion, scaleDuration, setup, SignalScope } from '#gtk';
+import {
+	easings,
+	getGI,
+	getRefreshRateDt,
+	isReducedMotion,
+	scaleDuration,
+	scaleSpringDt,
+	setup,
+	SignalScope,
+	springFromDurationBounce,
+	stepSpring,
+	type SpringState
+} from '#gtk';
 import { applyA11yToWindow } from './a11y-state.ts';
+import { setFixedChildTransform } from './surface.ts';
+
+export interface ModalSpringOptions {
+	/** Initial horizontal offset in logical px before enter (default `0`). */
+	fromX?: number;
+	/** Initial vertical offset in logical px before enter (default `16`). */
+	fromY?: number;
+	/** Target horizontal offset in logical px during exit (default `0`). */
+	exitX?: number;
+	/** Target vertical offset in logical px during exit (default `10`). */
+	exitY?: number;
+	/** Perceptual spring duration in seconds for enter (default `0.32`). */
+	enterDurationSec?: number;
+	/** Perceptual bounce for enter spring in `[-1, 1]` (default `0.22`). */
+	enterBounce?: number;
+	/** Perceptual spring duration in seconds for exit (default `0.18`). */
+	exitDurationSec?: number;
+}
 
 export interface ModalTransitionOptions {
 	/** Entrance alpha duration in ms when compositor `wp_alpha_modifier_v1` is active (default `180`). */
@@ -20,6 +50,8 @@ export interface ModalTransitionOptions {
 	exitDurationMs?: number;
 	/** Delay in ms before zeroing blur target opacity during CSS fallback exit (default `120`). */
 	blurFadeMs?: number;
+	/** Drive dialog slide/spring via `Gtk.Fixed.set_child_transform` (keeps glass blur tracking 1:1). */
+	spring?: boolean | ModalSpringOptions;
 	/** Optional callback fired once the modal finishes entering (good for focus/announcements). */
 	onEntered?: () => void;
 	/** Optional callback fired when exit completes and the window unmounts. */
@@ -29,6 +61,7 @@ export interface ModalTransitionOptions {
 export interface ModalTransitionController {
 	/** Reactive-friendly callbacks for Svelte components managing `windowVisible`, `entered`, `closing`. */
 	attachWindow: ReturnType<typeof setup>;
+	attachStage: ReturnType<typeof setup>;
 	attachDialog: ReturnType<typeof setup>;
 	syncOpen: (open: boolean) => void;
 	dispose: () => void;
@@ -48,15 +81,97 @@ export function createModalTransition(
 	const enterDurationMs = options.enterDurationMs ?? 180;
 	const exitDurationMs = options.exitDurationMs ?? 155;
 	const blurFadeMs = options.blurFadeMs ?? Math.max(40, exitDurationMs - 35);
+	const rawSpring = options.spring;
+	const springCfg = rawSpring
+		? {
+				fromX: (typeof rawSpring === 'object' ? rawSpring.fromX : undefined) ?? 0,
+				fromY: (typeof rawSpring === 'object' ? rawSpring.fromY : undefined) ?? 16,
+				exitX: (typeof rawSpring === 'object' ? rawSpring.exitX : undefined) ?? 0,
+				exitY: (typeof rawSpring === 'object' ? rawSpring.exitY : undefined) ?? 10,
+				enterDurationSec:
+					(typeof rawSpring === 'object' ? rawSpring.enterDurationSec : undefined) ?? 0.32,
+				enterBounce: (typeof rawSpring === 'object' ? rawSpring.enterBounce : undefined) ?? 0.22,
+				exitDurationSec:
+					(typeof rawSpring === 'object' ? rawSpring.exitDurationSec : undefined) ?? 0.18
+			}
+		: null;
 
 	let windowWidget: any = null;
+	let stageWidget: any = null;
 	let dialogWidget: any = null;
 	let alphaDriver: any = null;
 	let alphaTickId: number | null = null;
+	let springTickId: number | null = null;
 	let currentAlpha = 0;
+	const xSpring: SpringState = { value: springCfg ? springCfg.fromX : 0, velocity: 0 };
+	const ySpring: SpringState = { value: springCfg ? springCfg.fromY : 0, velocity: 0 };
 	let closeAnimTimer: ReturnType<typeof setTimeout> | null = null;
 	let closeBlurTimer: ReturnType<typeof setTimeout> | null = null;
 	let enterFallbackTimer: ReturnType<typeof setTimeout> | null = null;
+
+	function stopSpringTick() {
+		if (springTickId !== null && stageWidget) {
+			const id = springTickId;
+			springTickId = null;
+			try {
+				stageWidget.remove_tick_callback?.(id);
+			} catch {
+				// ignore
+			}
+		} else {
+			springTickId = null;
+		}
+	}
+
+	function applySpringTransform(x: number, y: number) {
+		if (!springCfg || !stageWidget || !dialogWidget) return;
+		if (Math.abs(x) < 0.05 && Math.abs(y) < 0.05) {
+			setFixedChildTransform(stageWidget, dialogWidget, null);
+		} else {
+			setFixedChildTransform(stageWidget, dialogWidget, { x, y });
+		}
+	}
+
+	function driveSpring(targetX: number, targetY: number, exiting: boolean) {
+		stopSpringTick();
+		if (!springCfg || !stageWidget || !dialogWidget) return;
+		if (isReducedMotion() || typeof stageWidget.add_tick_callback !== 'function') {
+			xSpring.value = targetX;
+			xSpring.velocity = 0;
+			ySpring.value = targetY;
+			ySpring.velocity = 0;
+			applySpringTransform(targetX, targetY);
+			return;
+		}
+		const physics = exiting
+			? springFromDurationBounce(springCfg.exitDurationSec, 0)
+			: springFromDurationBounce(springCfg.enterDurationSec, springCfg.enterBounce);
+		const GLib = getGI('GLib', '2.0');
+		let prevUs: number | null = null;
+		springTickId = stageWidget.add_tick_callback((_w: any, clock: any) => {
+			if (!stageWidget || !dialogWidget) {
+				springTickId = null;
+				return GLib?.SOURCE_REMOVE ?? false;
+			}
+			const nowUs =
+				clock?.get_frame_time?.() ?? (GLib?.get_monotonic_time?.() ?? performance.now() * 1000);
+			const rawDt =
+				prevUs === null
+					? getRefreshRateDt(clock, nowUs, 0.016)
+					: Math.min(0.05, Math.max(0.001, (nowUs - prevUs) / 1_000_000));
+			prevUs = nowUs;
+			const dt = scaleSpringDt(rawDt);
+			const moveX = stepSpring(xSpring, targetX, dt, physics);
+			const moveY = stepSpring(ySpring, targetY, dt, physics);
+			applySpringTransform(xSpring.value, ySpring.value);
+			if (!moveX && !moveY) {
+				springTickId = null;
+				applySpringTransform(targetX, targetY);
+				return GLib?.SOURCE_REMOVE ?? false;
+			}
+			return GLib?.SOURCE_CONTINUE ?? true;
+		});
+	}
 
 	function stopAlphaTick() {
 		if (alphaTickId !== null && windowWidget) {
@@ -72,13 +187,27 @@ export function createModalTransition(
 		}
 	}
 
+	function isWidgetAllocated(w: any): boolean {
+		if (!w) return false;
+		try {
+			if (typeof w.get_mapped === 'function' && !w.get_mapped()) return false;
+			if (typeof w.get_width === 'function' && w.get_width() <= 0) return false;
+			if (typeof w.get_height === 'function' && w.get_height() <= 0) return false;
+			return true;
+		} catch {
+			return false;
+		}
+	}
+
 	function setDriverAlpha(alpha: number) {
 		const clamped = Math.max(0, Math.min(1, alpha));
 		currentAlpha = clamped;
 		if (!alphaDriver) return;
 		try {
 			alphaDriver.set_opacity?.(clamped);
-			windowWidget?.queue_draw?.();
+			if (isWidgetAllocated(windowWidget)) {
+				windowWidget?.queue_draw?.();
+			}
 		} catch {
 			// ignore
 		}
@@ -117,6 +246,7 @@ export function createModalTransition(
 
 	function clearTimers() {
 		stopAlphaTick();
+		stopSpringTick();
 		if (closeAnimTimer) {
 			clearTimeout(closeAnimTimer);
 			closeAnimTimer = null;
@@ -135,6 +265,7 @@ export function createModalTransition(
 		clearTimers();
 		if (open) {
 			const wasVisible = callbacks.getWindowVisible();
+			const wasClosing = callbacks.getClosing();
 			callbacks.setClosing(false);
 			try {
 				dialogWidget?.set_opacity?.(1);
@@ -149,8 +280,23 @@ export function createModalTransition(
 					const revEnterMs = Math.max(40, Math.round(enterDurationMs * remFraction));
 					animateCompositorAlpha(isReducedMotion() ? 1 : currentAlpha, 1, revEnterMs, false);
 				}
+				if (
+					springCfg &&
+					(isReducedMotion() ||
+						wasClosing ||
+						Math.abs(xSpring.value) >= 0.05 ||
+						Math.abs(ySpring.value) >= 0.05)
+				) {
+					driveSpring(0, 0, false);
+				}
 				queueMicrotask(() => options.onEntered?.());
 			} else {
+				if (springCfg) {
+					xSpring.value = springCfg.fromX;
+					xSpring.velocity = 0;
+					ySpring.value = springCfg.fromY;
+					ySpring.velocity = 0;
+				}
 				callbacks.setEntered(false);
 				callbacks.setWindowVisible(true);
 			}
@@ -158,6 +304,13 @@ export function createModalTransition(
 			const scaledExitMs = scaleDuration(exitDurationMs);
 			const scaledBlurMs = scaleDuration(blurFadeMs);
 			if (isReducedMotion() || scaledExitMs <= 0) {
+				if (springCfg) {
+					xSpring.value = 0;
+					xSpring.velocity = 0;
+					ySpring.value = 0;
+					ySpring.velocity = 0;
+					applySpringTransform(0, 0);
+				}
 				callbacks.setEntered(false);
 				callbacks.setClosing(false);
 				callbacks.setWindowVisible(false);
@@ -165,6 +318,9 @@ export function createModalTransition(
 			} else {
 				callbacks.setEntered(false);
 				callbacks.setClosing(true);
+				if (springCfg) {
+					driveSpring(springCfg.exitX, springCfg.exitY, true);
+				}
 				if (alphaDriver) {
 					// Smooth GPU-synchronized surface + m3-glass.glsl fade via wp_alpha_modifier_v1
 					const startA = currentAlpha > 0 ? currentAlpha : 1;
@@ -175,6 +331,7 @@ export function createModalTransition(
 					closeAnimTimer = setTimeout(() => {
 						closeAnimTimer = null;
 						stopAlphaTick();
+						stopSpringTick();
 						callbacks.setWindowVisible(false);
 						callbacks.setClosing(false);
 						options.onHidden?.();
@@ -193,6 +350,7 @@ export function createModalTransition(
 					closeAnimTimer = setTimeout(() => {
 						closeAnimTimer = null;
 						stopAlphaTick();
+						stopSpringTick();
 						callbacks.setWindowVisible(false);
 						callbacks.setClosing(false);
 						options.onHidden?.();
@@ -201,6 +359,17 @@ export function createModalTransition(
 			}
 		}
 	}
+
+	const attachStage = setup((w: any) => {
+		stageWidget = w;
+		if (springCfg && dialogWidget && !isReducedMotion() && !callbacks.getClosing()) {
+			applySpringTransform(xSpring.value, ySpring.value);
+		}
+		return () => {
+			stopSpringTick();
+			if (stageWidget === w) stageWidget = null;
+		};
+	});
 
 	const attachDialog = setup((w: any) => {
 		dialogWidget = w;
@@ -211,7 +380,11 @@ export function createModalTransition(
 				// ignore
 			}
 		}
+		if (springCfg && stageWidget && !isReducedMotion() && !callbacks.getClosing()) {
+			applySpringTransform(xSpring.value, ySpring.value);
+		}
 		return () => {
+			stopSpringTick();
 			if (dialogWidget === w) dialogWidget = null;
 		};
 	});
@@ -281,6 +454,9 @@ export function createModalTransition(
 			if (alphaDriver) {
 				animateCompositorAlpha(0, 1, enterDurationMs, false);
 			}
+			if (springCfg) {
+				driveSpring(0, 0, false);
+			}
 			queueMicrotask(() => options.onEntered?.());
 		};
 
@@ -294,8 +470,11 @@ export function createModalTransition(
 			}
 			if (typeof win.add_tick_callback === 'function') {
 				let frames = 0;
-				win.queue_draw?.();
+				if (isWidgetAllocated(win)) win.queue_draw?.();
 				tickId = win.add_tick_callback(() => {
+					if (!isWidgetAllocated(win)) {
+						return GLib?.SOURCE_CONTINUE ?? true;
+					}
 					frames += 1;
 					if (frames >= 2) {
 						tickId = null;
@@ -334,6 +513,7 @@ export function createModalTransition(
 
 	return {
 		attachWindow,
+		attachStage,
 		attachDialog,
 		syncOpen,
 		dispose: clearTimers

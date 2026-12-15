@@ -278,6 +278,8 @@ class UpowerBatteryProvider implements BatteryContract {
 	#started = false;
 	#runSeq = 0;
 	#abortController: AbortController | null = null;
+	#unsubSettings: (() => void)[] = [];
+	#thresholdTimer: ReturnType<typeof setTimeout> | null = null;
 
 	#unwatchUpower: (() => void) | null = null;
 	#upowerRootClient: DbusClient<typeof UPOWER_ROOT_SCHEMA> | null = null;
@@ -311,6 +313,22 @@ class UpowerBatteryProvider implements BatteryContract {
 
 		this.#abortController = new AbortController();
 
+		// Live settings: thresholds / charger alerts are re-read from `ctx.config` on every
+		// transition check; here we just re-evaluate promptly (debounced while a slider drags).
+		const reevaluate = (): void => {
+			if (this.#thresholdTimer) clearTimeout(this.#thresholdTimer);
+			this.#thresholdTimer = setTimeout(() => {
+				this.#thresholdTimer = null;
+				if (this.#started && this.#runSeq === seq) this.#emitTransitions();
+			}, 400);
+		};
+		this.#unsubSettings = [
+			this.#ctx.on('host:setting-changed', (ev) => {
+				if (ev?.moduleId === 'battery' || ev?.moduleId === this.#ctx.id) reevaluate();
+			}),
+			this.#ctx.on('host:config-applied', reevaluate)
+		];
+
 		this.#setupUpowerWatcher(seq);
 		this.#setupLogin1InhibitorWatcher(seq);
 	}
@@ -326,6 +344,11 @@ class UpowerBatteryProvider implements BatteryContract {
 			// ignore
 		}
 		this.#abortController = null;
+
+		for (const off of this.#unsubSettings) off();
+		this.#unsubSettings = [];
+		if (this.#thresholdTimer) clearTimeout(this.#thresholdTimer);
+		this.#thresholdTimer = null;
 
 		this.#unwatchUpower?.();
 		this.#unwatchUpower = null;
@@ -1137,39 +1160,47 @@ export const upowerModule: ModuleBehavior = {
 	probe: probeUpowerOwned,
 	settings: defineSettings({
 		moduleId: 'battery',
+		page: 'hardware/power',
 		groups: [
 			{
 				id: 'battery-alerts',
 				page: 'hardware/power',
-				title: 'Battery Alerts',
-				description: 'Choose when to warn about low battery and whether to show charger alerts.',
-				order: 15,
+				title: 'Battery',
+				description: 'Bar readout, low-battery warning levels, and charger notifications. Changes apply immediately.',
+				order: 30,
 				fields: [
+					owned.toggle('showWatts', false, {
+						label: 'Show Power Draw in Bar',
+						description: 'Display live charge / discharge wattage next to the battery percentage',
+						icon: 'bolt',
+						keywords: ['battery', 'watts', 'power draw', 'wattage', 'consumption', 'pill', 'bar']
+					}),
 					owned.toggle('chargerAlerts', true, {
-						label: 'Charger Connected / Disconnected Alert',
-						description: 'Show a toast pill when AC power is plugged in or removed',
+						label: 'Charger Plug / Unplug Alert',
+						description: 'Show a brief toast when AC power is connected or removed',
 						icon: 'battery_charging_full',
-						keywords: ['charger', 'ac', 'plug', 'battery', 'toast', 'osd']
+						keywords: ['charger', 'ac', 'plug', 'unplug', 'battery', 'toast', 'osd', 'notification']
 					}),
 					owned.slider('lowBatteryThreshold', 20, {
 						label: 'Low Battery Warning Level',
-						description: 'Warn when battery drops to this percentage',
+						description: 'Warn when battery drops to this percentage (also tints the bar icon)',
 						icon: 'battery_2_bar',
 						min: 5,
 						max: 40,
 						step: 1,
 						unit: '%',
-						keywords: ['battery', 'low', 'threshold', 'warning', 'alert']
+						keywords: ['battery', 'low', 'threshold', 'warning', 'alert', 'percentage']
 					}),
 					owned.slider('criticalBatteryThreshold', 8, {
 						label: 'Critical Battery Alert Level',
-						description: 'Urgent warning when battery drops to this percentage',
+						description:
+							'Urgent warning at this percentage. Always kept at least 2 points below the low warning level',
 						icon: 'battery_alert',
 						min: 3,
 						max: 15,
 						step: 1,
 						unit: '%',
-						keywords: ['battery', 'critical', 'threshold', 'alert']
+						keywords: ['battery', 'critical', 'threshold', 'alert', 'urgent', 'percentage']
 					})
 				]
 			}

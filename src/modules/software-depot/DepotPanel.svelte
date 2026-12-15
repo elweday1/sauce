@@ -1,13 +1,40 @@
 <script lang="ts">
+	import type { ModuleContext, PresentationMode } from '#host';
+	import { shortcut } from '#ui/a11y';
 	import { scaleDuration } from '#ui/motion';
-	import { MatIcon, PopoverHeader, SegmentedControl } from '#ui';
+	import { MatIcon, PanelScroll, PopoverHeader, SegmentedControl } from '#ui';
 	import { depotEngine, type DepotSource } from './depot-engine.svelte.ts';
+
+	let {
+		presentation = 'popover',
+		onBack,
+		onback
+	}: {
+		ctx?: ModuleContext<any> | null;
+		presentation?: PresentationMode;
+		onBack?: () => void;
+		onback?: () => void;
+		onClose?: () => void;
+		onclose?: () => void;
+	} = $props();
 
 	type DepotTab = 'updates' | 'discover' | 'log';
 
 	let activeTab = $state<DepotTab>('updates');
 	let sourceFilter = $state<'all' | DepotSource>('all');
 	let searchQuery = $state('');
+
+	const handleBack = $derived(onBack ?? onback);
+	const showBack = $derived(Boolean(handleBack && presentation === 'subpage'));
+	const scrollMaxHeight = $derived(
+		presentation === 'popover'
+			? 280
+			: presentation === 'subpage'
+				? 360
+				: presentation === 'settings'
+					? undefined
+					: 420
+	);
 
 	const filteredUpdates = $derived.by(() => {
 		if (sourceFilter === 'all') return depotEngine.updates;
@@ -20,11 +47,28 @@
 		{ id: 'log' as const, label: `Log (${depotEngine.logs.length})` }
 	]);
 
+	function formatCheckedTime(ms: number): string {
+		const d = new Date(ms);
+		return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+	}
+
 	const subtitle = $derived.by(() => {
 		if (depotEngine.busy) return depotEngine.busyLabel || 'Working…';
 		if (depotEngine.checking) return 'Checking DNF, Flatpak & firmware…';
 		if (depotEngine.lastCheckedMs === null) return 'Not checked yet';
-		if (depotEngine.totalCount === 0) return 'Everything is up to date';
+		if (depotEngine.totalCount === 0) {
+			return presentation === 'settings'
+				? `Everything is up to date · Checked ${formatCheckedTime(depotEngine.lastCheckedMs)}`
+				: 'Everything is up to date';
+		}
+		if (presentation === 'settings') {
+			const parts: string[] = [];
+			if (depotEngine.systemCount > 0) parts.push(`${depotEngine.systemCount} system`);
+			if (depotEngine.flatpakCount > 0) parts.push(`${depotEngine.flatpakCount} Flatpak`);
+			if (depotEngine.firmwareCount > 0) parts.push(`${depotEngine.firmwareCount} firmware`);
+			const breakdown = parts.length > 0 ? ` (${parts.join(' · ')})` : '';
+			return `${depotEngine.totalCount} update${depotEngine.totalCount === 1 ? '' : 's'} available${breakdown}`;
+		}
 		return `${depotEngine.totalCount} update${depotEngine.totalCount === 1 ? '' : 's'} available`;
 	});
 
@@ -48,10 +92,38 @@
 		if (!searchQuery.trim()) return;
 		void depotEngine.searchFlathub(searchQuery);
 	}
+
+	function clearSearch(): void {
+		searchQuery = '';
+		void depotEngine.searchFlathub('');
+	}
+
+	function handlePanelEscape(): boolean {
+		if (activeTab === 'discover' && (searchQuery.length > 0 || depotEngine.lastSearchQuery)) {
+			clearSearch();
+			return true;
+		}
+		return false;
+	}
 </script>
 
-<box orientation="vertical" spacing={10} width-request={400}>
-	<PopoverHeader title="Software Depot" {subtitle} icon="deployed_code_update">
+<box
+	{@attach shortcut('Escape', handlePanelEscape)}
+	orientation="vertical"
+	spacing={10}
+	width-request={presentation === 'popover' ? 400 : undefined}
+	hexpand={presentation !== 'popover'}
+	vexpand={presentation === 'tab' || presentation === 'subpage'}
+	accessible-role="region"
+	aria-label="Software Depot"
+>
+	<PopoverHeader
+		title="Software Depot"
+		{subtitle}
+		icon="deployed_code_update"
+		{showBack}
+		onback={handleBack}
+	>
 		{#snippet actions()}
 		<box spacing={6} valign="center">
 			{#if depotEngine.busy}
@@ -72,7 +144,7 @@
 					tooltip="Check for updates"
 					onclick={() => void depotEngine.refresh(true)}
 				>
-					<MatIcon name="refresh" size={15} />
+					<MatIcon name="refresh" size={15} class={depotEngine.checking ? 'shell-spin' : ''} />
 				</button>
 				{#if depotEngine.totalCount > 0}
 					<button
@@ -136,6 +208,13 @@
 					<adw-spinner width-request={24} height-request={24} halign="center" />
 					<label class="shell-pop-sub" halign="center">Scanning DNF, Flatpak &amp; firmware…</label>
 				</box>
+			{:else if depotEngine.lastCheckedMs !== null && !depotEngine.hasAnyBackend}
+				<adw-statuspage
+					class="compact"
+					icon-name="dialog-information-symbolic"
+					title="No Package Backends Detected"
+					description="Install dnf5/dnf, flatpak, or fwupdmgr to check for software and firmware updates."
+				/>
 			{:else}
 				<adw-statuspage
 					class="compact"
@@ -147,11 +226,10 @@
 				/>
 			{/if}
 		{:else}
-			<scrolledwindow
-				hscrollbar-policy="never"
-				vscrollbar-policy="automatic"
-				max-content-height={280}
-				propagate-natural-height
+			<PanelScroll
+				{presentation}
+				maxContentHeight={scrollMaxHeight}
+				propagateNaturalHeight={presentation !== 'settings'}
 			>
 				<adw-preferencesgroup>
 					{#each filteredUpdates as item (`${item.source}:${item.id}`)}
@@ -182,7 +260,7 @@
 						</adw-actionrow>
 					{/each}
 				</adw-preferencesgroup>
-			</scrolledwindow>
+			</PanelScroll>
 		{/if}
 	{:else if activeTab === 'discover'}
 		<box spacing={6} valign="center">
@@ -196,6 +274,17 @@
 				oninput={(v: string) => (searchQuery = v ?? '')}
 				onactivate={runSearch}
 			/>
+			{#if searchQuery.length > 0 || depotEngine.lastSearchQuery}
+				<button
+					class="shell-icon-btn sm"
+					focusable
+					aria-label="Clear Flathub search"
+					tooltip="Clear search"
+					onclick={clearSearch}
+				>
+					<MatIcon name="close" size={14} />
+				</button>
+			{/if}
 			<button
 				class="shell-chip sm on"
 				focusable
@@ -239,17 +328,16 @@
 				/>
 			{/if}
 		{:else}
-			<scrolledwindow
-				hscrollbar-policy="never"
-				vscrollbar-policy="automatic"
-				max-content-height={280}
-				propagate-natural-height
+			<PanelScroll
+				{presentation}
+				maxContentHeight={scrollMaxHeight}
+				propagateNaturalHeight={presentation !== 'settings'}
 			>
 				<adw-preferencesgroup>
 					{#each depotEngine.searchResults as app (app.appId)}
 						<adw-actionrow
 							title={escapeMarkup(app.name)}
-							subtitle={escapeMarkup(app.description || app.appId)}
+							subtitle={escapeMarkup(app.description ? `${app.appId} · ${app.description}` : app.appId)}
 						>
 							<box type="prefix" valign="center">
 								<MatIcon name="deployed_code" size={17} class="shell-primary-icon" />
@@ -261,7 +349,7 @@
 								<button
 									class="shell-chip sm on"
 									focusable
-									disabled={depotEngine.busy}
+									disabled={depotEngine.busy || !depotEngine.hasFlatpak}
 									aria-label={`Install ${app.name}`}
 									onclick={() => {
 										activeTab = 'log';
@@ -274,7 +362,7 @@
 						</adw-actionrow>
 					{/each}
 				</adw-preferencesgroup>
-			</scrolledwindow>
+			</PanelScroll>
 		{/if}
 	{:else}
 		<centerbox hexpand>
@@ -300,11 +388,10 @@
 				<label class="shell-pop-sub" hexpand halign="center">No activity logged yet.</label>
 			</box>
 		{:else}
-			<scrolledwindow
-				hscrollbar-policy="never"
-				vscrollbar-policy="automatic"
-				max-content-height={280}
-				propagate-natural-height
+			<PanelScroll
+				{presentation}
+				maxContentHeight={scrollMaxHeight}
+				propagateNaturalHeight={presentation !== 'settings'}
 			>
 				<box orientation="vertical" spacing={4} class="shell-card compact">
 					{#each depotEngine.logs as entry (entry.id)}
@@ -312,8 +399,9 @@
 							<label class="shell-num shell-muted">{entry.time}</label>
 							<label
 								xalign={0}
+								hexpand
 								wrap
-								max-width-chars={42}
+								max-width-chars={presentation === 'popover' ? 42 : undefined}
 								class={entry.tone === 'error'
 									? 'shell-danger-icon'
 									: entry.tone === 'good'
@@ -325,7 +413,7 @@
 						</box>
 					{/each}
 				</box>
-			</scrolledwindow>
+			</PanelScroll>
 		{/if}
 	{/if}
 </box>

@@ -4,12 +4,13 @@
   "meta": {
     "label": "App Dock",
     "icon": "dock_to_bottom",
-    "description": "Pinned and running Wayland application dock with window cycling and auto-hide"
+    "description": "Pinned and running Wayland application dock with window cycling and auto-hide",
+    "mountPriority": "immediate"
   },
   "requires": {
     "capabilities": ["compositor"]
   },
   "optional": {
-    "capabilities": ["input-mode", "window-thumbs"]
+    "capabilities": ["input-mode", "window-thumbs", "audio"]
   }
 }

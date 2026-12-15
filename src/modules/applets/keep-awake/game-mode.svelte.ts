@@ -53,19 +53,31 @@ class GameModeController {
 
 	#opts(): Required<GameModeOptions> {
 		const cfg = (this.#ctx?.config ?? {}) as Record<string, unknown>;
-		const raw = (cfg.gameMode && typeof cfg.gameMode === 'object' ? cfg.gameMode : {}) as GameModeOptions;
-		const pick = <K extends keyof GameModeOptions>(key: K, fallback: boolean): boolean => {
-			// SettingsWindow writes flat dotted keys (`gameMode.<key>`), while static JSON may nest under `gameMode`.
-			const flat = cfg[`gameMode.${key}`];
-			if (flat !== undefined) return Boolean(flat);
-			const nested = raw[key];
-			return nested !== undefined ? Boolean(nested) : fallback;
+		const nestedRaw =
+			cfg.gameMode && typeof cfg.gameMode === 'object' && !Array.isArray(cfg.gameMode)
+				? cfg.gameMode
+				: cfg['game-mode'] && typeof cfg['game-mode'] === 'object' && !Array.isArray(cfg['game-mode'])
+					? cfg['game-mode']
+					: null;
+		const nested = (nestedRaw ?? {}) as Record<string, unknown>;
+		const pick = <K extends keyof GameModeOptions>(
+			key: K,
+			kebabKey: string,
+			fallback: boolean
+		): boolean => {
+			// Primary: nested `ctx.config.gameMode.<key>` (written by `host.setSetting` dot-path and settings.json).
+			const fromNested = nested[key] ?? nested[kebabKey];
+			if (fromNested !== undefined) return Boolean(fromNested);
+			// Compatibility fallback: legacy flat dotted keys (`gameMode.<key>`).
+			const fromFlat = cfg[`gameMode.${key}`] ?? cfg[`gameMode.${kebabKey}`];
+			if (fromFlat !== undefined) return Boolean(fromFlat);
+			return fallback;
 		};
 		return {
-			autoFullscreen: pick('autoFullscreen', false),
-			inhibitIdle: pick('inhibitIdle', true),
-			suppressNotifications: pick('suppressNotifications', true),
-			boostPowerProfile: pick('boostPowerProfile', true)
+			autoFullscreen: pick('autoFullscreen', 'auto-fullscreen', false),
+			inhibitIdle: pick('inhibitIdle', 'inhibit-idle', true),
+			suppressNotifications: pick('suppressNotifications', 'suppress-notifications', true),
+			boostPowerProfile: pick('boostPowerProfile', 'boost-power-profile', true)
 		};
 	}
 
@@ -96,10 +108,19 @@ class GameModeController {
 				singleton: true
 			}) ?? null;
 
+		const isSelfSetting = (ev: { moduleId?: string } | null | undefined): boolean =>
+			!ev?.moduleId ||
+			ev.moduleId === ctx.id ||
+			ev.moduleId === 'keep-awake' ||
+			ev.moduleId === 'applets/keep-awake';
+
 		const unsubSettings = ctx.on('host:setting-changed', (ev) => {
-			if (!ev?.moduleId || ev.moduleId === ctx.id) {
+			if (isSelfSetting(ev)) {
 				this.reapplyConfig();
 			}
+		});
+		const unsubConfigApplied = ctx.on('host:config-applied', () => {
+			this.reapplyConfig();
 		});
 
 		let wmUpdateUnsub: (() => void) | null = null;
@@ -154,6 +175,9 @@ class GameModeController {
 			clearPpListeners();
 			activePpHandle = ev;
 			this.#powerProfiles = data ?? DEFAULT_POWER_PROFILES;
+			if (this.active) {
+				this.#syncActiveEffects(this.#opts());
+			}
 			ppUpdateUnsub = ev.onUpdate((next) => {
 				if (activePpHandle !== ev) return;
 				this.#powerProfiles = next ?? DEFAULT_POWER_PROFILES;
@@ -170,6 +194,7 @@ class GameModeController {
 			if (stopped) return;
 			stopped = true;
 			unsubSettings();
+			unsubConfigApplied();
 			unsubWm();
 			unsubPp();
 			clearWmListeners();
@@ -214,11 +239,14 @@ class GameModeController {
 	}
 
 	reapplyConfig(): void {
+		if (!this.#ctx) return;
+		const opts = this.#opts();
 		this.fullscreenTriggered =
-			this.#opts().autoFullscreen && this.#isFullscreen && !this.#suppressedFullscreen;
+			opts.autoFullscreen && this.#isFullscreen && !this.#suppressedFullscreen;
+		const wasActive = this.active;
 		this.#sync(false);
-		if (this.active) {
-			this.#syncActiveEffects(this.#opts());
+		if (wasActive && this.active) {
+			this.#syncActiveEffects(opts);
 		}
 	}
 
@@ -249,6 +277,7 @@ class GameModeController {
 				if (notif && !notif.dnd) {
 					this.#savedDnd = false;
 					void notif.setDnd(true).catch((err) => {
+						if (this.#savedDnd === false) this.#savedDnd = null;
 						console.warn('[keep-awake] Failed to enable Do Not Disturb:', err);
 					});
 				}

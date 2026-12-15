@@ -22,6 +22,10 @@ sauce module disable weather
 
 - **Optional capabilities:** `location`, `session`, `network`, `calendar`
 
+## Settings
+
+Settings → `workspace/clock-weather`: temperature unit (live, store-backed), refresh interval, and optional place name / latitude / longitude override. All apply instantly.
+
 ## Files
 
 - `WeatherPanel.svelte`

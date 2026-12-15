@@ -57,6 +57,16 @@ async function loadMotionBundle() {
 							export * from './src/gtk/attachments/index.ts';
 							export * from './src/gtk/css/index.ts';
 							export * from './src/gtk/storage/index.ts';
+							export function getApp() { return null; }
+							export function getMonitors() { return []; }
+							export function createSessionLock() { return null; }
+							export function isSessionLockSupported() { return false; }
+							export function glist() { return []; }
+							export function gprop() { return { current: undefined }; }
+							export function gsignal() { return () => {}; }
+							export function monitorFile() { return () => {}; }
+							export function poll() { return { current: undefined }; }
+							export function virtualList() { return () => {}; }
 						`,
 						resolveDir: root,
 						loader: 'ts'
@@ -480,6 +490,189 @@ test('M2b. animatePopover({ compositorDriven: true }) delegates xdg_popup animat
 		assert.equal(popover.get_opacity(), 1);
 
 		detach();
+	} finally {
+		resetGINamespaces();
+		desktopStyle.animationDurationFactor = 1.0;
+	}
+});
+
+test('M2c. animatePopover({ compositorDriven: true }) dismisses autohide popovers on same-client outside press', async () => {
+	const mod = await loadMotionBundle();
+	const { desktopStyle, animatePopover, resetGINamespaces } = mod;
+	const { Gtk } = registerMockGI(mod);
+
+	function makeCtrlHost(extra = {}) {
+		const controllers = [];
+		return {
+			...createMockWidget({
+				...extra,
+				add_controller(ctrl) {
+					controllers.push(ctrl);
+				},
+				remove_controller(ctrl) {
+					const idx = controllers.indexOf(ctrl);
+					if (idx >= 0) controllers.splice(idx, 1);
+				}
+			}),
+			_controllers: controllers
+		};
+	}
+
+	const gestureSignals = new Map();
+	class MockGestureClick {
+		constructor(opts = {}) {
+			this.opts = opts;
+			this.phase = null;
+			this.claimed = false;
+			this._signals = new Map();
+			let nextId = 1;
+			this.connect = (sig, cb) => {
+				const id = nextId++;
+				if (!this._signals.has(sig)) this._signals.set(sig, new Map());
+				this._signals.get(sig).set(id, cb);
+				gestureSignals.set(this, this._signals);
+				return id;
+			};
+			this.disconnect = (id) => {
+				for (const m of this._signals.values()) m.delete(id);
+			};
+			this.set_propagation_phase = (p) => {
+				this.phase = p;
+			};
+			this.set_state = (st) => {
+				if (st === Gtk.EventSequenceState.CLAIMED) this.claimed = true;
+			};
+			this.emitPressed = (n, x, y, evSurface = null) => {
+				this.get_current_event = () =>
+					evSurface ? { get_surface: () => evSurface } : null;
+				const m = this._signals.get('pressed');
+				if (!m) return;
+				for (const cb of [...m.values()]) cb(this, n, x, y);
+			};
+		}
+	}
+
+	const toplevelItems = [];
+	const toplevelSignals = new Map();
+	let nextTlSigId = 1;
+	const toplevelModel = {
+		get_n_items: () => toplevelItems.length,
+		get_item: (i) => toplevelItems[i] ?? null,
+		connect(sig, cb) {
+			const id = nextTlSigId++;
+			if (!toplevelSignals.has(sig)) toplevelSignals.set(sig, new Map());
+			toplevelSignals.get(sig).set(id, cb);
+			return id;
+		},
+		disconnect(id) {
+			for (const m of toplevelSignals.values()) m.delete(id);
+		},
+		_add(win) {
+			toplevelItems.push(win);
+			const m = toplevelSignals.get('items-changed');
+			if (m) {
+				for (const cb of [...m.values()]) cb(toplevelModel, toplevelItems.length - 1, 0, 1);
+			}
+		}
+	};
+
+	Gtk.GestureClick = MockGestureClick;
+	Gtk.PropagationPhase = { CAPTURE: 1 };
+	Gtk.PickFlags = { DEFAULT: 0 };
+	Gtk.EventSequenceState = { CLAIMED: 1 };
+	Gtk.Window = { get_toplevels: () => toplevelModel };
+
+	try {
+		desktopStyle.animationDurationFactor = 1.0;
+
+		const rootSurface = { id: 'bar-surf' };
+		const dockSurface = { id: 'dock-surf' };
+		const popupSurface = { id: 'popup-surf' };
+
+		const pillChild = createMockWidget();
+		pillChild.add_css_class('shell-pill');
+		const rootWin = makeCtrlHost({
+			get_surface: () => rootSurface,
+			pick: (x, y) => (x >= 10 && x <= 50 && y >= 0 && y <= 32 ? pillChild : rootWin)
+		});
+		pillChild._setParent(rootWin);
+
+		const dockWin = makeCtrlHost({
+			get_surface: () => dockSurface
+		});
+		toplevelItems.push(rootWin, dockWin);
+
+		let autohide = true;
+		let origPopdownCalls = 0;
+		const popover = createMockWidget({
+			get_position: () => Gtk.PositionType.TOP,
+			get_root: () => rootWin,
+			get_autohide: () => autohide,
+			set_autohide(v) {
+				autohide = Boolean(v);
+			},
+			get_visible: () => popover.get_mapped(),
+			popup() {
+				popover.set_mapped(true);
+				popover.emit('map');
+			},
+			popdown() {
+				origPopdownCalls += 1;
+				popover.set_mapped(false);
+				popover.emit('unmap');
+			}
+		});
+
+		const detach = animatePopover({ compositorDriven: true })({ widget: popover });
+
+		// 1. autohide=true: mapping attaches CAPTURE GestureClick to root & sibling toplevel windows
+		popover.popup();
+		assert.equal(rootWin._controllers.length, 1);
+		assert.equal(dockWin._controllers.length, 1);
+		assert.equal(rootWin._controllers[0].phase, Gtk.PropagationPhase.CAPTURE);
+
+		// Press inside popup's own GdkSurface must not dismiss even if routed to rootWin
+		rootWin._controllers[0].emitPressed(1, 200, 10, popupSurface);
+		assert.equal(origPopdownCalls, 0);
+
+		// Press on a .shell-pill child inside rootWin does NOT dismiss
+		rootWin._controllers[0].emitPressed(1, 25, 16, rootSurface);
+		assert.equal(origPopdownCalls, 0);
+
+		// Press on empty space of rootWin calls origPopdown() and detaches controllers
+		rootWin._controllers[0].emitPressed(1, 200, 16, rootSurface);
+		assert.equal(origPopdownCalls, 1);
+		assert.equal(popover.get_mapped(), false);
+		assert.equal(rootWin._controllers.length, 0);
+		assert.equal(dockWin._controllers.length, 0);
+
+		// 2. Reopen, dynamically add another window via items-changed, press sibling window without claiming
+		popover.popup();
+		assert.equal(rootWin._controllers.length, 1);
+		assert.equal(dockWin._controllers.length, 1);
+
+		const lateSurface = { id: 'late-surf' };
+		const lateWin = makeCtrlHost({ get_surface: () => lateSurface });
+		toplevelModel._add(lateWin);
+		assert.equal(lateWin._controllers.length, 1);
+
+		const lateCtrl = lateWin._controllers[0];
+		lateCtrl.emitPressed(1, 40, 20, lateSurface);
+		assert.equal(origPopdownCalls, 2);
+		assert.equal(lateCtrl.claimed, false, 'sibling window capture controller must NOT claim sequence');
+		assert.equal(rootWin._controllers.length, 0);
+		assert.equal(dockWin._controllers.length, 0);
+		assert.equal(lateWin._controllers.length, 0);
+
+		// 3. autohide=false (e.g. dock/tab-bar hover previews): attaches ZERO outside-dismiss controllers
+		autohide = false;
+		popover.popup();
+		assert.equal(rootWin._controllers.length, 0);
+		assert.equal(dockWin._controllers.length, 0);
+		assert.equal(lateWin._controllers.length, 0);
+
+		detach();
+		assert.equal(rootWin._controllers.length, 0);
 	} finally {
 		resetGINamespaces();
 		desktopStyle.animationDurationFactor = 1.0;

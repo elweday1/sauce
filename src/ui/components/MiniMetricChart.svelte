@@ -127,10 +127,28 @@
 		cr.restore();
 	}
 
+	let pendingDraw = false;
+
 	const attach = setup((w: any) => {
 		area = w;
 		w.set_draw_func?.(draw);
+		const mapId =
+			typeof w.connect === 'function'
+				? w.connect('map', () => {
+						if (pendingDraw) {
+							pendingDraw = false;
+							w.queue_draw?.();
+						}
+					})
+				: 0;
 		return () => {
+			if (mapId && typeof w.disconnect === 'function') {
+				try {
+					w.disconnect(mapId);
+				} catch {
+					// ignore destroyed widget
+				}
+			}
 			w.set_draw_func?.(null);
 			area = null;
 		};
@@ -141,7 +159,14 @@
 		void maximum;
 		void color;
 		void desktopStyle.themeRevision;
-		area?.queue_draw?.();
+		const w = area;
+		if (!w) return;
+		if (typeof w.get_mapped === 'function' && !w.get_mapped()) {
+			pendingDraw = true;
+			return;
+		}
+		pendingDraw = false;
+		w.queue_draw?.();
 	});
 </script>
 

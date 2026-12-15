@@ -1,4 +1,4 @@
-/* Displays, Brightness & Night Light Applet Scoped Styles (GTK4-safe, 100% semantic tokens) */
+/* Displays, Brightness & Night Light Scoped Styles (GTK4-safe, 100% semantic tokens across Glass, Paper, Ink, Slate) */
 
 .disp-panel-standalone {
 	padding: 14px;
@@ -13,25 +13,41 @@
 	padding: 12px;
 	border-radius: var(--shell-radius-card);
 	background-color: var(--shell-card-bg);
-	border: 1px solid var(--shell-border);
+	border: var(--sauce-stroke-width, 1px) solid var(--shell-border);
 }
 
 .disp-pct-badge {
-	min-width: 44px;
-	padding: 2px 7px;
+	min-width: 46px;
+	padding: 3px 8px;
 	border-radius: var(--shell-radius-chip);
 	background-color: var(--shell-pill-bg);
 	border: 1px solid var(--shell-border);
 	font-family: var(--shell-mono-font);
 	font-size: var(--shell-text-xs);
-	font-weight: 600;
+	font-weight: 700;
 	color: var(--shell-fg);
+	transition:
+		background-color var(--shell-dur-fast) ease,
+		border-color var(--shell-dur-fast) ease,
+		color var(--shell-dur-fast) ease;
+}
+
+.disp-pct-badge.dragging {
+	background-color: var(--shell-primary);
+	border-color: var(--shell-primary);
+	color: var(--shell-on-primary);
 }
 
 .disp-pct-badge.warm {
 	background-color: var(--shell-warn-bg);
-	border-color: color-mix(in srgb, var(--shell-warn) 52%, transparent);
-	color: var(--shell-warn);
+	border-color: color-mix(in srgb, var(--shell-warn) 64%, var(--shell-border));
+	color: var(--shell-fg);
+}
+
+.disp-pct-badge.warm.dragging {
+	background-color: var(--shell-primary);
+	border-color: var(--shell-primary);
+	color: var(--shell-on-primary);
 }
 
 .disp-quick-strip {
@@ -54,16 +70,53 @@
 	padding: 6px 8px;
 	border-radius: var(--shell-radius-xs);
 	background-color: var(--shell-warn-bg);
-	border: 1px solid color-mix(in srgb, var(--shell-warn) 60%, transparent);
+	border: 1px solid color-mix(in srgb, var(--shell-warn) 60%, var(--shell-border));
+}
+
+/* === Multi-Monitor Arrangement Canvas === */
+.disp-canvas-card {
+	padding: 10px 12px;
+}
+
+.disp-canvas-well {
+	padding: 4px;
+	border-radius: var(--shell-radius-control);
+	background-color: var(--shell-well-bg);
+	border: var(--sauce-stroke-width, 1px) solid var(--shell-border);
+}
+
+.disp-canvas-status {
+	padding: 2px 7px;
+	border-radius: var(--shell-radius-chip);
+	background-color: var(--shell-tint-1);
+	font-size: var(--shell-text-xs);
+	font-weight: 600;
+	color: var(--shell-fg-muted);
+	transition:
+		background-color var(--shell-dur-fast) ease,
+		color var(--shell-dur-fast) ease;
+}
+
+.disp-canvas-status.snapped {
+	background-color: var(--shell-primary);
+	color: var(--shell-on-primary);
+}
+
+button.disp-arrange-btn {
+	min-height: 28px;
+	padding: 2px 6px;
+	font-size: var(--shell-text-xs);
 }
 
 /* === Visual Monitor Strip === */
 .disp-mon-card {
-	padding: 8px 10px;
+	padding: 9px 11px;
 	border-radius: var(--shell-radius-card);
 	background-color: var(--shell-card-bg);
-	border: 1px solid var(--shell-border);
-	transition: background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease;
+	border: var(--sauce-stroke-width, 1px) solid var(--shell-border);
+	transition:
+		background-color var(--shell-dur-fast) ease,
+		border-color var(--shell-dur-fast) ease;
 }
 
 .disp-mon-card:hover {
@@ -72,18 +125,39 @@
 }
 
 .disp-mon-card.selected {
-	background-color: var(--shell-pill-active-bg);
-	border-color: color-mix(in srgb, var(--shell-secondary) 58%, var(--shell-border));
+	background-color: color-mix(in srgb, var(--shell-primary) 7%, var(--shell-card-bg));
+	border-color: color-mix(in srgb, var(--shell-primary) 42%, var(--shell-border));
 }
 
 .disp-mon-card.disabled {
 	opacity: 0.72;
 }
 
+.disp-mon-index {
+	min-width: 18px;
+	min-height: 18px;
+	padding: 0 5px;
+	border-radius: var(--shell-radius-xs);
+	background-color: var(--shell-tint-2);
+	border: 1px solid var(--shell-border);
+	font-family: var(--shell-mono-font);
+	font-size: var(--shell-text-xs);
+	font-weight: 700;
+	color: var(--shell-fg-muted);
+}
+
+.disp-mon-card.selected .disp-mon-index {
+	background-color: color-mix(in srgb, var(--shell-primary) 14%, var(--shell-tint-2));
+	border-color: color-mix(in srgb, var(--shell-primary) 32%, var(--shell-border));
+	color: var(--shell-primary);
+}
+
 button.disp-mon-select-btn {
 	padding: 2px 0;
 	background-color: transparent;
+	background-image: none;
 	border: none;
+	box-shadow: none;
 	border-radius: var(--shell-radius-control);
 }
 
@@ -108,7 +182,8 @@ button.disp-mon-select-btn:hover {
 }
 
 .disp-mon-card.selected .disp-mon-spec-pill {
-	background-color: var(--shell-tint-2);
+	background-color: var(--shell-card-bg);
+	border-color: var(--shell-border-strong);
 	color: var(--shell-fg);
 }
 
@@ -117,7 +192,7 @@ button.disp-mon-select-btn:hover {
 	padding: 10px 12px;
 	border-radius: var(--shell-radius-card);
 	background-color: var(--shell-card-bg);
-	border: 1px solid var(--shell-border);
+	border: var(--sauce-stroke-width, 1px) solid var(--shell-border);
 }
 
 .disp-ctrl-row-header {
@@ -128,9 +203,19 @@ button.disp-mon-select-btn:hover {
 	margin-top: 2px;
 }
 
+.disp-extra-modes {
+	padding-top: 5px;
+}
+
 button.disp-preset-chip {
 	min-height: 28px;
 	padding: 3px 8px;
+}
+
+button.disp-scale-preset-btn {
+	min-height: 28px;
+	padding: 2px 4px;
+	font-size: var(--shell-text-xs);
 }
 
 .disp-cap-row {
@@ -141,9 +226,9 @@ button.disp-preset-chip {
 }
 
 .disp-empty-state {
-	padding: 18px 14px;
+	padding: 20px 14px;
 }
 
 .disp-confirm-banner {
-	border: 1px solid color-mix(in srgb, var(--shell-warn) 60%, transparent);
+	border-color: color-mix(in srgb, var(--shell-warn) 68%, var(--shell-border));
 }

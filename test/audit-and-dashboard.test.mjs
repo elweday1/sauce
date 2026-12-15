@@ -285,14 +285,14 @@ test('27. Modular core/ C entrypoint, tools/ toolchain, module-owned native C, o
 		assert.equal(fs.existsSync(path.join(ROOT, 'tools', tool)), true, `Missing tools/${tool}`);
 	}
 
-	// Manifest discovery finds ALL 62 modules, black-box entries, setups, and native C helpers inside build blocks
+	// Manifest discovery finds ALL modules, black-box entries, setups, and native C helpers inside build blocks
 	assert.equal(fs.existsSync(path.join(ROOT, 'schemas/module-manifest.schema.json')), true);
 	const { discoverManifests } = await import(path.join(ROOT, 'tools/manifest.mjs'));
 	const manifests = await discoverManifests(ROOT);
-	assert.equal(manifests.length, 53, `Expected 53 module manifests, found ${manifests.length}`);
+	assert.equal(manifests.length, 58, `Expected 58 module manifests, found ${manifests.length}`);
 	assert.ok(manifests.some((m) => m.entry?.name === 'greeter' && m.setup?.needsRoot === true));
 	assert.ok(manifests.some((m) => m.entry?.name === 'lock'));
-	assert.equal(manifests.flatMap((m) => m.native).length, 8);
+	assert.equal(manifests.flatMap((m) => m.native).length, 9);
 
 	// src/ui/ is cleanly split into components/ and lib/ (only index.ts at root)
 	assert.deepEqual(fs.readdirSync(path.join(ROOT, 'src/ui')).sort(), ['components', 'index.ts', 'lib']);
@@ -306,9 +306,17 @@ test('27. Modular core/ C entrypoint, tools/ toolchain, module-owned native C, o
 	assert.equal(fs.existsSync(path.join(ROOT, 'src/modules/greeter/niri.kdl')), true);
 });
 
-test('28. Compositor-independence invariants: zero direct Niri runtime calls outside modules/niri', async () => {
+test('28. Compositor-independence invariants & multi-distro packaging artifacts', async () => {
 	assert.equal(fs.existsSync(path.join(ROOT, 'niri')), false, 'top-level niri/ must be under compositors/niri/');
 	assert.equal(fs.existsSync(path.join(ROOT, 'compositors/niri/sauce.kdl')), true);
+	assert.equal(fs.existsSync(path.join(ROOT, 'compositors/hyprland/sauce.conf')), true);
+	assert.equal(fs.existsSync(path.join(ROOT, 'compositors/strata/sauce.kdl')), true);
+	assert.equal(fs.existsSync(path.join(ROOT, 'packaging/sauce-session')), true);
+	assert.equal(fs.existsSync(path.join(ROOT, 'tools/install.sh')), true);
+	assert.equal(fs.existsSync(path.join(ROOT, 'packaging/rpm/sauce.spec')), true);
+	assert.equal(fs.existsSync(path.join(ROOT, 'packaging/deb/control')), true);
+	assert.equal(fs.existsSync(path.join(ROOT, 'flake.nix')), true);
+	assert.equal(fs.existsSync(path.join(ROOT, 'docs/ROADMAP.md')), true);
 
 	// Greeter never shells out to `niri` or reads `NIRI_SOCKET` directly
 	for (const rel of ['src/modules/greeter/entry.ts', 'src/modules/greeter/GreeterView.svelte', 'src/modules/greeter/greeter-client.ts']) {

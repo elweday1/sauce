@@ -258,7 +258,9 @@ export function createLauncherController(opts: {
 	unsubs.push(opts.launcher.registerProvider(rofiModes.provider));
 
 	function isResultAllowedBySettings(item: SearchResult): boolean {
-		// Suppress legacy unified.svelte.ts built-in rows (all commands live as external extensions)
+		if (item.category === 'app' && !isBuiltinProviderEnabled('applications', vicinaeSettings)) {
+			return false;
+		}
 		if (item.category === 'calc' && !isBuiltinProviderEnabled('calculator', vicinaeSettings)) {
 			return false;
 		}
@@ -268,7 +270,13 @@ export function createLauncherController(opts: {
 		if (item.provider === 'actions' && !isBuiltinProviderEnabled('system', vicinaeSettings)) {
 			return false;
 		}
-		if (item.provider === 'clipboard' || item.provider === 'emoji') {
+		if (item.provider === 'clipboard' && !isBuiltinProviderEnabled('clipboard', vicinaeSettings)) {
+			return false;
+		}
+		if (item.provider === 'files' && !isBuiltinProviderEnabled('files', vicinaeSettings)) {
+			return false;
+		}
+		if (item.provider === 'emoji' && !isBuiltinProviderEnabled('emoji', vicinaeSettings)) {
 			return false;
 		}
 		return true;
@@ -302,7 +310,7 @@ export function createLauncherController(opts: {
 				provider: 'extensions',
 				title: found.cmd.title,
 				subtitle: found.cmd.subtitle || found.ext.title,
-				irIcon: found.cmd.icon ?? found.ext.icon ?? 'Plug',
+				irIcon: extensionRuntime.resolveIcon?.(found.ext, found.cmd) ?? found.cmd.icon ?? found.ext.icon ?? 'Plug',
 				score: 1000,
 				category: 'extension',
 				accessories: [{ text: 'Extension' }],
@@ -421,6 +429,9 @@ export function createLauncherController(opts: {
 	}
 
 	async function openResult(item: SearchResult, args?: Record<string, string>): Promise<void> {
+		if (item.provider !== 'apps') {
+			opts.launcher.recordUsage?.(item.id);
+		}
 		if (item.openView) {
 			const view = await item.openView(args);
 			pushFrame({
@@ -470,7 +481,11 @@ export function createLauncherController(opts: {
 				provider: 'fallback',
 				title: found.cmd.title,
 				subtitle: `Search "${q}"`,
-				irIcon: found.cmd.icon ?? found.ext.icon ?? 'MagnifyingGlass',
+				irIcon:
+					extensionRuntime.resolveIcon?.(found.ext, found.cmd) ??
+					found.cmd.icon ??
+					found.ext.icon ??
+					'MagnifyingGlass',
 				score: 15,
 				category: 'extension',
 				accessories: [{ text: 'Fallback' }],

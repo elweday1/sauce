@@ -304,7 +304,7 @@ menubutton.shell-pill > button:hover {
 
 button.shell-pill:active,
 menubutton.shell-pill > button:active {
-	transform: scale(0.97);
+	opacity: 0.9;
 }
 
 button.shell-pill:active,
@@ -362,7 +362,7 @@ button.shell-micro-btn:hover {
 }
 
 button.shell-micro-btn:active {
-	transform: scale(0.92);
+	opacity: 0.86;
 }
 
 button.shell-micro-btn:disabled {
@@ -654,7 +654,7 @@ button.shell-tile:hover {
 
 button.shell-tile:active {
 	background-color: color-mix(in srgb, var(--shell-primary) 34%, transparent);
-	transform: scale(0.97);
+	opacity: 0.9;
 }
 
 button.shell-tile.on {
@@ -683,7 +683,7 @@ button.shell-dock-action:hover {
 }
 
 button.shell-dock-action:active {
-	transform: scale(0.97);
+	opacity: 0.86;
 }
 
 button.shell-dock-action.on {
@@ -719,7 +719,7 @@ button.shell-btn:hover {
 }
 
 button.shell-btn:active {
-	transform: scale(0.97);
+	opacity: 0.86;
 }
 
 button.shell-btn:disabled {
@@ -797,7 +797,7 @@ button.shell-icon-btn:hover {
 
 button.shell-icon-btn:active {
 	background-color: color-mix(in srgb, var(--shell-primary) 34%, transparent);
-	transform: scale(0.95);
+	opacity: 0.88;
 }
 
 button.shell-icon-btn:disabled {
@@ -853,7 +853,7 @@ button.shell-chip:hover {
 }
 
 button.shell-chip:active {
-	transform: scale(0.97);
+	opacity: 0.86;
 }
 
 button.shell-chip:disabled {
@@ -1151,7 +1151,7 @@ button.shell-ctx-item {
 }
 
 button.shell-ctx-item:active {
-	transform: scale(0.97);
+	opacity: 0.86;
 }
 
 button.shell-ctx-item.danger:hover {
@@ -1205,7 +1205,10 @@ button.cc-unified-tile {
 	transition:
 		background-color var(--shell-dur-fast) ease,
 		border-color var(--shell-dur-fast) ease,
-		border-radius calc(220ms * var(--shell-anim-scale)) cubic-bezier(0.2, 0.9, 0.25, 1.15);
+		border-top-left-radius calc(220ms * var(--shell-anim-scale)) cubic-bezier(0.2, 0.9, 0.3, 1),
+		border-top-right-radius calc(220ms * var(--shell-anim-scale)) cubic-bezier(0.2, 0.9, 0.3, 1),
+		border-bottom-right-radius calc(220ms * var(--shell-anim-scale)) cubic-bezier(0.2, 0.9, 0.3, 1),
+		border-bottom-left-radius calc(220ms * var(--shell-anim-scale)) cubic-bezier(0.2, 0.9, 0.3, 1);
 }
 
 .cc-unified-tile.cc-interactive:hover,
@@ -1251,7 +1254,7 @@ button.cc-icon-circle:hover {
 }
 
 button.cc-icon-circle:active {
-	transform: scale(0.95);
+	opacity: 0.86;
 }
 
 .cc-icon-circle.on,
@@ -1415,7 +1418,7 @@ button.cc-meta-pill.clickable:hover {
 }
 
 button.cc-meta-pill:active {
-	transform: scale(0.97);
+	opacity: 0.86;
 }
 
 .cc-wifi-pass-card {
@@ -1445,7 +1448,10 @@ button.tile {
 	transition:
 		background-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
 		border-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
-		border-radius calc(220ms * var(--shell-anim-scale)) cubic-bezier(0.2, 0.9, 0.25, 1.15),
+		border-top-left-radius calc(220ms * var(--shell-anim-scale)) cubic-bezier(0.2, 0.9, 0.3, 1),
+		border-top-right-radius calc(220ms * var(--shell-anim-scale)) cubic-bezier(0.2, 0.9, 0.3, 1),
+		border-bottom-right-radius calc(220ms * var(--shell-anim-scale)) cubic-bezier(0.2, 0.9, 0.3, 1),
+		border-bottom-left-radius calc(220ms * var(--shell-anim-scale)) cubic-bezier(0.2, 0.9, 0.3, 1),
 		transform var(--shell-dur-micro) cubic-bezier(0.2, 0, 0, 1);
 }
 
@@ -1514,7 +1520,7 @@ button.tile.active:hover {
 }
 
 button.tile:active {
-	transform: scale(0.97);
+	opacity: 0.86;
 }
 
 .tile-icon-circle,
@@ -1540,7 +1546,7 @@ button.tile-icon-circle:hover {
 }
 
 button.tile-icon-circle:active {
-	transform: scale(0.94);
+	opacity: 0.86;
 }
 
 .tile-icon-circle.on,
@@ -1622,8 +1628,7 @@ button.toast-pill {
 
 button.shell-toast:active,
 button.toast-pill:active {
-	transition: transform var(--shell-dur-micro) cubic-bezier(0.2, 0, 0, 1);
-	transform: scale(0.97);
+	opacity: 0.86;
 }
 
 .shell-toast.warn,

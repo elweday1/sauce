@@ -1,5 +1,5 @@
 import type { KeybindEntry } from './deps.types.ts';
-import type { ModuleBehavior, ModuleContext } from '#host';
+import type { IpcActionDescriptor, ModuleBehavior, ModuleContext } from '#host';
 
 export interface KeybindsHudModuleConfig {
 	extraKeybinds?: KeybindEntry[];
@@ -16,100 +16,13 @@ export interface MergedKeybindEntry extends KeybindEntry {
 	readonly category: string;
 }
 
-const DEFAULT_SHELL_KEYBINDS: ReadonlyArray<{
-	moduleId?: string;
-	combo: string;
-	action: string;
-	description: string;
-	category: string;
-	allowWhenLocked?: boolean;
-}> = [
-	{
-		moduleId: 'launcher',
-		combo: 'Mod+Space',
-		action: 'shell call launcher toggle',
-		description: 'Open Universal Launcher (Ctrl+1–5 tabs)',
-		category: 'Shell'
-	},
-	{
-		moduleId: 'window-switcher',
-		combo: 'Alt+Tab',
-		action: 'shell call window-switcher next',
-		description: 'Cycle open windows across workspaces',
-		category: 'Shell'
-	},
-	{
-		moduleId: 'keybinds-hud',
-		combo: 'Mod+/',
-		action: 'shell call keybinds-hud toggle',
-		description: 'Toggle Keybind Cheat Sheet',
-		category: 'Shell'
-	},
-	{
-		moduleId: 'control-center',
-		combo: 'Mod+C',
-		action: 'shell call control-center toggle',
-		description: 'Toggle Control Center quick settings',
-		category: 'Shell'
-	},
-	{
-		moduleId: 'dash',
-		combo: 'Mod+D',
-		action: 'shell call dash toggle',
-		description: 'Toggle Overview Dash & Calendar',
-		category: 'Shell'
-	},
-	{
-		moduleId: 'clipboard',
-		combo: 'Mod+V',
-		action: 'shell call launcher open clipboard',
-		description: 'Open Clipboard History search',
-		category: 'Shell'
-	},
-	{
-		moduleId: 'emoji',
-		combo: 'Mod+.',
-		action: 'shell call emoji toggle',
-		description: 'Open Emoji & Symbols picker',
-		category: 'Shell'
-	},
-	{
-		moduleId: 'capture',
-		combo: 'Print',
-		action: 'shell call capture open',
-		description: 'Open Screenshot, Recording & OCR toolbar',
-		category: 'Capture'
-	},
-	{
-		moduleId: 'color-picker',
-		combo: 'Mod+Shift+C',
-		action: 'shell call color-picker pick',
-		description: 'Pick pixel color from screen',
-		category: 'Capture'
-	},
-	{
-		moduleId: 'focus-mode',
-		combo: 'Mod+Shift+D',
-		action: 'shell call focus-mode toggle',
-		description: 'Toggle Focus Mode / Do Not Disturb',
-		category: 'Shell'
-	},
-	{
-		moduleId: 'lock',
-		combo: 'Mod+L',
-		action: 'shell call lock lock',
-		description: 'Lock Wayland session immediately',
-		category: 'System',
-		allowWhenLocked: true
-	},
-	{
-		moduleId: 'powermenu',
-		combo: 'Mod+Escape',
-		action: 'shell call powermenu toggle',
-		description: 'Open Power Menu (Lock, Sleep, Reboot, Shut Down)',
-		category: 'System'
-	}
-];
+const IPC_CALL_RE = /(?:sauce|shell)['"\s]+call['"\s]+([a-z0-9_-]+)['"\s]+([a-z0-9_-]+)/i;
+
+function extractIpcCommandKey(action: string): string | null {
+	const m = IPC_CALL_RE.exec(action);
+	if (!m) return null;
+	return `${m[1]}:${m[2]}`.toLowerCase();
+}
 
 let activeCtx: ModuleContext<KeybindsHudModuleConfig> | null = null;
 let state: KeybindsHudState = { open: false, openSeq: 0 };
@@ -162,49 +75,80 @@ export function toggleKeybindsHud(): KeybindsHudState {
 	return state.open ? closeKeybindsHud() : openKeybindsHud();
 }
 
-/** Merges live compositor keybinds with active shell module shortcuts cleanly (deduplicated by combo). */
+/** Merges live compositor keybinds with dynamically discovered bindable shell IPC actions cleanly. */
 export function mergeKeybinds(
 	compositorBinds: readonly KeybindEntry[],
 	ctx?: ModuleContext<KeybindsHudModuleConfig> | null
 ): MergedKeybindEntry[] {
 	const out: MergedKeybindEntry[] = [];
 	const seenCombos = new Set<string>();
+	const boundIpcKeys = new Set<string>();
 
-	const pushEntry = (entry: KeybindEntry, source: 'compositor' | 'shell', idx: number) => {
+	const bindableActions: readonly IpcActionDescriptor[] = (ctx?.listIpcActions?.() ?? []).filter(
+		(a) => a && a.bindable !== false
+	);
+	const ipcByCommandKey = new Map<string, IpcActionDescriptor>();
+	for (const act of bindableActions) {
+		ipcByCommandKey.set(`${act.target}:${act.method}`.toLowerCase(), act);
+	}
+
+	const pushEntry = (
+		entry: KeybindEntry,
+		source: 'compositor' | 'shell',
+		idx: number,
+		explicitId?: string
+	) => {
 		if (!entry || typeof entry.combo !== 'string') return;
 		const normCombo = entry.combo.trim();
 		if (!normCombo) return;
 		const key = normCombo.replace(/\s*\+\s*/g, '+').toLowerCase();
-		if (seenCombos.has(key)) return;
-		seenCombos.add(key);
+		if (key !== 'unbound') {
+			if (seenCombos.has(key)) return;
+			seenCombos.add(key);
+		}
 		const normAction = typeof entry.action === 'string' ? entry.action.trim() : '';
-		const normDesc =
+		const ipcKey = normAction ? extractIpcCommandKey(normAction) : null;
+		const matchedIpc = ipcKey ? ipcByCommandKey.get(ipcKey) : undefined;
+		if (ipcKey) boundIpcKeys.add(ipcKey);
+
+		const rawDesc =
 			typeof entry.description === 'string' ? entry.description.trim() || undefined : undefined;
+		const normDesc = rawDesc ?? (matchedIpc?.description?.trim() || matchedIpc?.label || undefined);
+		const rawCat = typeof entry.category === 'string' ? entry.category.trim() : '';
+		const normCat = rawCat || (source === 'shell' || matchedIpc ? 'Shell' : 'Compositor');
 		out.push({
 			...entry,
 			combo: normCombo,
 			action: normAction,
 			description: normDesc,
-			category:
-				(typeof entry.category === 'string' ? entry.category.trim() : '') ||
-				(source === 'shell' ? 'Shell' : 'Compositor'),
-			id: `${source}-${idx}-${key}`,
-			source
+			category: normCat,
+			id: explicitId ?? `${source}-${idx}-${key}`,
+			source: matchedIpc ? 'shell' : source
 		});
 	};
 
-	// Compositor live binds take precedence when a combo is explicitly customized in config.kdl
+	// Compositor live binds take precedence when a combo is configured in the compositor
 	compositorBinds.forEach((bind, i) => pushEntry(bind, 'compositor', i));
-
-	const activeIds = new Set(ctx?.getActiveModules?.().map((m) => m.id) ?? []);
-	DEFAULT_SHELL_KEYBINDS.forEach((bind, i) => {
-		if (!bind.moduleId || activeIds.size === 0 || activeIds.has(bind.moduleId)) {
-			pushEntry(bind, 'shell', i);
-		}
-	});
 
 	const extra = Array.isArray(ctx?.config?.extraKeybinds) ? ctx.config.extraKeybinds : [];
 	extra.forEach((bind, i) => pushEntry(bind, 'shell', 1000 + i));
+
+	// Remaining bindable shell IPC actions discovered dynamically from active modules
+	bindableActions.forEach((act, i) => {
+		const ipcKey = `${act.target}:${act.method}`.toLowerCase();
+		if (boundIpcKeys.has(ipcKey)) return;
+		pushEntry(
+			{
+				combo: 'Unbound',
+				action: act.command,
+				description: act.description || act.label,
+				category: 'Shell Actions'
+			},
+			'shell',
+			2000 + i,
+			`shell-ipc-${i}-${act.target}-${act.method}`
+		);
+	});
 
 	return out;
 }

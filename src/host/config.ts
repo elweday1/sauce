@@ -383,28 +383,31 @@ export function parseHostConfig(
 		return { ok: false, config, errors, warnings, includedFiles: [] };
 	}
 
-	if (typeof rawObj.schemaVersion === 'number' && Number.isInteger(rawObj.schemaVersion)) {
-		config.schemaVersion = rawObj.schemaVersion;
+	const doc: Record<string, unknown> =
+		typeof rawObj.$version === 'number' && isPlainObject(rawObj.data) ? rawObj.data : rawObj;
+
+	if (typeof doc.schemaVersion === 'number' && Number.isInteger(doc.schemaVersion)) {
+		config.schemaVersion = doc.schemaVersion;
 	}
-	if (rawObj.mode === 'desktop' || rawObj.mode === 'minimal') {
-		config.mode = rawObj.mode;
-	} else if (rawObj.mode !== undefined) {
-		errors.push({ file, message: `Invalid mode "${String(rawObj.mode)}" (expected "desktop" or "minimal")` });
+	if (doc.mode === 'desktop' || doc.mode === 'minimal') {
+		config.mode = doc.mode;
+	} else if (doc.mode !== undefined) {
+		errors.push({ file, message: `Invalid mode "${String(doc.mode)}" (expected "desktop" or "minimal")` });
 	}
 
-	normalizeThemeBlock(rawObj.theme, config.theme, file, homeDir, warnings);
-	normalizeModulesBlock(rawObj.modules, config.modules, file, homeDir);
+	normalizeThemeBlock(doc.theme, config.theme, file, homeDir, warnings);
+	normalizeModulesBlock(doc.modules, config.modules, file, homeDir);
 
-	if (Array.isArray(rawObj.disabledCapabilities)) {
-		config.disabledCapabilities = rawObj.disabledCapabilities.filter((c): c is string => typeof c === 'string');
+	if (Array.isArray(doc.disabledCapabilities)) {
+		config.disabledCapabilities = doc.disabledCapabilities.filter((c): c is string => typeof c === 'string');
 	}
-	if (isPlainObject(rawObj.focusModes)) {
-		for (const [name, fm] of Object.entries(rawObj.focusModes)) {
+	if (isPlainObject(doc.focusModes)) {
+		for (const [name, fm] of Object.entries(doc.focusModes)) {
 			if (isPlainObject(fm)) config.focusModes[name] = { name, ...fm };
 		}
 	}
-	normalizeProfilesBlock(rawObj.profiles, config.profiles, file, homeDir, warnings);
-	normalizeHooksBlock(rawObj.hooks, config.hooks);
+	normalizeProfilesBlock(doc.profiles, config.profiles, file, homeDir, warnings);
+	normalizeHooksBlock(doc.hooks, config.hooks);
 
 	return {
 		ok: errors.length === 0,

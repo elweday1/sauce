@@ -66,6 +66,7 @@ export interface WindowInfo {
 	readonly fullscreen: boolean;
 	readonly urgent: boolean;
 	readonly pid?: number;
+	readonly iconName?: string | null;
 }
 
 export interface CastSessionInfo {

@@ -1,0 +1,67 @@
+Source: sauce
+Section: x11
+Priority: optional
+Maintainer: Sauce Maintainers <maintainers@sauce-desktop.local>
+Build-Depends:
+ debhelper-compat (= 13),
+ gcc,
+ make,
+ nodejs,
+ npm,
+ pkgconf,
+ libwayland-dev,
+ wayland-protocols
+Standards-Version: 4.6.2
+Homepage: https://github.com/elweday1/sauce
+
+Package: sauce
+Architecture: amd64 arm64
+Depends:
+ ${shlibs:Depends},
+ ${misc:Depends},
+ gjs,
+ libgtk-4-1,
+ libgtk4-layer-shell0,
+ gir1.2-gtk-4.0,
+ gir1.2-gtk4layershell-1.0,
+ gir1.2-soup-3.0,
+ gcc,
+ pkgconf,
+ wayland-protocols
+Recommends: sauce-modules
+Description: Modular GTK4 + Wayland desktop host core and sauce CLI
+ Minimal module-free Wayland shell host, Kit UI SDK, Settings window,
+ systemd user units, and sauce-session wrapper.
+
+Package: sauce-modules
+Architecture: amd64 arm64
+Depends:
+ ${shlibs:Depends},
+ ${misc:Depends},
+ sauce (= ${binary:Version}),
+ libpam0g,
+ network-manager,
+ pipewire,
+ wireplumber,
+ upower,
+ policykit-1,
+ udisks2
+Recommends:
+ bluez,
+ fprintd,
+ iio-sensor-proxy,
+ grim,
+ tesseract-ocr
+Description: Official drop-in module pack for Sauce
+ Complete set of standalone Wayland modules (bar, dock, launcher, lock,
+ greeter, notifications, control-center, wifi, bluetooth, audio, niri,
+ hyprland, strata, oobe) and compositor configurations.
+
+Package: sauce-desktop
+Architecture: all
+Depends:
+ ${misc:Depends},
+ sauce (>= ${source:Version}),
+ sauce-modules (>= ${source:Version})
+Description: Complete Sauce Wayland desktop meta-package
+ Installs both the Sauce host runtime and the official module pack together.

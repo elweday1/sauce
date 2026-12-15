@@ -1,5 +1,6 @@
 {
   "id": "control-center",
+  "provides": "control-center",
   "meta": {
     "label": "Control Center",
     "icon": "tune",

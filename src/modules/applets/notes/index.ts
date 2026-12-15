@@ -44,9 +44,9 @@ export const notesModule: ModuleBehavior = {
 				return { cleared: true };
 			},
 			toggle() {
-				const hasBar = Boolean(ctx.getActiveModules?.().some((m) => m.id === 'bar'));
+				const hasBar = Boolean(ctx.hasCapability?.('bar-host'));
 				if (hasBar) {
-					ctx.emit('bar:toggle-panel', { id: 'notes' });
+					ctx.emit('panel:toggle', { id: 'notes' });
 				} else {
 					ctx.emit('notes:toggle');
 				}

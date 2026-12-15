@@ -19,7 +19,7 @@
 	import { MatIcon, sampleWidgetPalette, type Rgb01 } from '#ui';
 	import { createWrappedTextLayout, type WrappedTextLayoutHandle } from '#ui/canvas-text';
 	import { createWidgetAnimator, isReducedMotion } from '#ui/motion';
-	import { setup } from '#ui/surface';
+	import { setup, SignalScope } from '#ui/surface';
 	import { theme as desktopStyle } from '#ui/theme';
 
 	let {
@@ -30,6 +30,7 @@
 		attributionName = '',
 		playing = false,
 		paused = false,
+		rate = 1,
 		canSeek = true,
 		getTime,
 		accentRgb = [0.733, 0.82, 0.898] as Rgb01,
@@ -44,6 +45,7 @@
 		attributionName?: string;
 		playing: boolean;
 		paused?: boolean;
+		rate?: number;
 		canSeek?: boolean;
 		getTime: () => number;
 		accentRgb?: Rgb01;
@@ -58,6 +60,7 @@
 	);
 
 	let area: any = null;
+	let mapped = $state(false);
 	let following = $state(true);
 	let currentLyricText = $state('');
 	let scrollY = 0;
@@ -67,6 +70,7 @@
 	let hitRows: Array<{ y0: number; y1: number; timeSec: number }> = [];
 	let totalContentH = 0;
 	let hoveredRowIdx = -1;
+	let boundaryTimer: ReturnType<typeof setTimeout> | null = null;
 
 	const rowFocus = new Map<number, number>();
 
@@ -82,12 +86,78 @@
 
 	function resumeFollow() {
 		following = true;
-		if (!paused) animator.wake();
+		if (!paused && mapped) {
+			if (isReducedMotion()) {
+				area?.queue_draw?.();
+			} else {
+				animator.wake();
+			}
+		}
 	}
 
 	let lastDrawnCentre = -2;
 	let lastDrawnFillStep = -1;
 	let lastDrawnScroll = -9999;
+
+	function getPartEndSec(part: { t: number; e: number; w?: Array<{ t: number; e: number }> }): number {
+		if (Number.isFinite(part.e) && part.e > part.t) return part.e;
+		if (part.w && part.w.length > 0) {
+			const last = part.w[part.w.length - 1];
+			return last.e > last.t ? last.e : last.t + 0.5;
+		}
+		return part.t;
+	}
+
+	function clearBoundaryTimer(): void {
+		if (boundaryTimer !== null) {
+			clearTimeout(boundaryTimer);
+			boundaryTimer = null;
+		}
+	}
+
+	function computeNextBoundarySec(nowSec: number, cIdx: number): number | null {
+		let nextSec: number | null = null;
+		const nextItem = cIdx + 1 >= 0 && cIdx + 1 < items.length ? items[cIdx + 1] : null;
+		if (nextItem && nextItem.kind !== 'plain') {
+			// Match `findCentreItemIndex`'s 0.18s lookahead lead
+			nextSec = Math.max(nowSec + 0.02, nextItem.t - 0.18);
+		}
+		const cur = cIdx >= 0 ? items[cIdx] : null;
+		if (cur?.kind === 'break' && cur.e > nowSec) {
+			nextSec = nextSec === null ? cur.e : Math.min(nextSec, cur.e);
+		} else if (cur?.kind === 'line') {
+			for (const p of cur.group.parts) {
+				if (p.background && p.t > nowSec) {
+					nextSec = nextSec === null ? p.t : Math.min(nextSec, p.t);
+				}
+			}
+		}
+		return nextSec;
+	}
+
+	function armBoundaryTimer(nowSec: number, cIdx: number): void {
+		clearBoundaryTimer();
+		if (!mapped || paused || status !== 'ready' || !synced || !playing) return;
+		const nextSec = computeNextBoundarySec(nowSec, cIdx);
+		if (nextSec === null) return;
+		const safeRate = Number.isFinite(rate) && rate > 0 ? Math.max(0.25, rate) : 1;
+		const deltaMs = ((nextSec - nowSec) / safeRate) * 1000;
+		const delayMs = Math.max(25, Math.min(2_147_483_000, Math.ceil(deltaMs) + 20));
+		boundaryTimer = setTimeout(() => {
+			boundaryTimer = null;
+			if (!area || !mapped || paused || status !== 'ready' || !synced || !playing) return;
+			const fireSec = getTime();
+			const nextIdx = findCentreItemIndex(items, fireSec);
+			lastDrawnCentre = -2;
+			syncActiveLyricLabel(nextIdx);
+			area.queue_draw?.();
+			if (!isReducedMotion()) {
+				animator.wake();
+			} else {
+				armBoundaryTimer(fireSec, nextIdx);
+			}
+		}, delayMs);
+	}
 
 	function syncActiveLyricLabel(cIdx: number) {
 		const cur = cIdx >= 0 ? items[cIdx] : null;
@@ -105,7 +175,10 @@
 
 	const animator = createWidgetAnimator(
 		(dt, _now, w) => {
-			if (!area || status !== 'ready' || paused) return false;
+			if (!area || !mapped || status !== 'ready' || paused) {
+				clearBoundaryTimer();
+				return false;
+			}
 
 			const reduced = isReducedMotion();
 			let moving = false;
@@ -143,8 +216,10 @@
 			}
 
 			if (reduced) {
-				rowFocus.clear();
-				if (cIdx >= 0) rowFocus.set(cIdx, 1);
+				if (rowFocus.size > 0 || cIdx >= 0) {
+					rowFocus.clear();
+					if (cIdx >= 0) rowFocus.set(cIdx, 1);
+				}
 			} else {
 				const focusAlpha = 1 - Math.exp(-dt * 11);
 				if (cIdx >= 0 && !rowFocus.has(cIdx)) rowFocus.set(cIdx, 0);
@@ -166,22 +241,36 @@
 			}
 
 			if (synced && playing) {
-				moving = true;
 				if (cIdx !== lastDrawnCentre) {
 					lastDrawnCentre = cIdx;
 					lastDrawnFillStep = -1;
 					needsDraw = true;
-				}
-				const cur = cIdx >= 0 ? items[cIdx] : null;
-				if (!reduced) {
-					if (cur?.kind === 'break') {
+					// Allow one frame for draw() to recompute targetScrollY before settling
+					if (!reduced && following) moving = true;
+				} else if (!reduced) {
+					const cur = cIdx >= 0 ? items[cIdx] : null;
+					if (cur?.kind === 'break' && nowSec < cur.e) {
+						moving = true;
 						needsDraw = true;
 					} else if (cur?.kind === 'line') {
-						const lead = cur.group.parts[0];
-						const step = lead ? Math.round(computePartFillRatio(lead, nowSec) * 120) : -1;
-						if (step !== lastDrawnFillStep) {
-							lastDrawnFillStep = step;
-							needsDraw = true;
+						let activeWordFill = -1;
+						for (const part of cur.group.parts) {
+							if (!part.w || part.w.length === 0) continue;
+							const partActive = part === cur.group.parts[0] || !part.background || nowSec >= part.t;
+							if (!partActive) continue;
+							const endSec = getPartEndSec(part);
+							const ratio = computePartFillRatio(part, nowSec);
+							if (nowSec < endSec && ratio < 0.999) {
+								moving = true;
+							}
+							if (activeWordFill < 0) activeWordFill = ratio;
+						}
+						if (activeWordFill >= 0) {
+							const step = Math.round(activeWordFill * 120);
+							if (step !== lastDrawnFillStep) {
+								lastDrawnFillStep = step;
+								needsDraw = true;
+							}
 						}
 					}
 				}
@@ -190,6 +279,11 @@
 			if (needsDraw) {
 				lastDrawnScroll = scrollY;
 				w.queue_draw?.();
+			}
+			if (!moving && synced && playing) {
+				armBoundaryTimer(nowSec, cIdx);
+			} else if (moving) {
+				clearBoundaryTimer();
 			}
 			return moving;
 		},
@@ -289,6 +383,13 @@
 			if (!scrollInitialized || reduced) {
 				scrollY = targetScrollY;
 				scrollInitialized = true;
+			} else if (
+				following &&
+				!paused &&
+				mapped &&
+				(Math.abs(scrollY - targetScrollY) > 0.25 || !rowFocus.has(centreIdx))
+			) {
+				animator.wake();
 			}
 		}
 
@@ -425,17 +526,26 @@
 				const part = pl.part;
 				const py = drawY + pl.yOff;
 				const [ar, ag, ab] = part.side > 0 ? [r2, g2, b2] : [r1, g1, b1];
+				const hasWordSync = Boolean(part.w && part.w.length > 0);
+				const partActive = isActive || (part.background && nowSec >= part.t && nowSec < part.e);
 
 				const baseRest = !following ? 0.72 : isPast ? 0.4 : 0.32;
-				const restAlpha = reduced && isActive ? 0.98 : baseRest + focus * (0.46 - baseRest);
+				const restAlpha = !hasWordSync
+					? isActive
+						? reduced
+							? 0.98
+							: baseRest + focus * (0.98 - baseRest)
+						: baseRest + focus * (0.46 - baseRest)
+					: reduced && isActive
+						? 0.98
+						: baseRest + focus * (0.46 - baseRest);
 
 				const lr = fgR + (ar - fgR) * focus;
 				const lg = fgG + (ag - fgG) * focus;
 				const lb = fgB + (ab - fgB) * focus;
 				pl.layout.draw(cr, padX, py, [lr, lg, lb, restAlpha * edgeAlpha]);
 
-				const partActive = isActive || (part.background && nowSec >= part.t && nowSec < part.e);
-				if (partActive && !reduced) {
+				if (hasWordSync && partActive && !reduced) {
 					const fillRatio = computePartFillRatio(part, nowSec);
 					if (fillRatio > 0.002) {
 						const lineCount = Math.max(1, pl.layout.lineCount);
@@ -480,12 +590,25 @@
 	const attachCanvas = setup((widget: any) => {
 		area = widget;
 		widget.set_draw_func?.(draw);
+		const scope = new SignalScope();
 		const disposeAnim = animator.attach(widget);
+		mapped = typeof widget.get_mapped === 'function' ? Boolean(widget.get_mapped()) : true;
 
-		if (!paused) animator.wake();
+		scope.connect(widget, 'map', () => {
+			mapped = true;
+			widget.queue_draw?.();
+		});
+		scope.connect(widget, 'unmap', () => {
+			mapped = false;
+			clearBoundaryTimer();
+			animator.stop();
+		});
 
 		return () => {
+			clearBoundaryTimer();
+			scope.dispose();
 			disposeAnim();
+			mapped = false;
 			widget.set_draw_func?.(null);
 			cachedGeoKey = null;
 			cachedRowGeo = [];
@@ -500,9 +623,11 @@
 		void plainLines;
 		void playing;
 		void paused;
+		void rate;
 		void syncKind;
 		void accentRgb;
 		void desktopStyle.themeRevision;
+		clearBoundaryTimer();
 		if (status !== 'ready') {
 			scrollInitialized = false;
 			scrollY = 0;
@@ -510,8 +635,21 @@
 			rowFocus.clear();
 			following = true;
 			currentLyricText = '';
+			animator.stop();
+			return;
 		}
-		if (!paused) animator.wake();
+		if (paused || !mapped) {
+			animator.stop();
+			return;
+		}
+		if (!isReducedMotion()) {
+			animator.wake();
+		} else if (synced && playing) {
+			const nowSec = getTime();
+			armBoundaryTimer(nowSec, findCentreItemIndex(items, nowSec));
+		} else {
+			animator.stop();
+		}
 		area?.queue_draw?.();
 	});
 </script>
@@ -539,7 +677,13 @@
 					if (hit) {
 						following = true;
 						onseek?.(hit.timeSec);
-						if (!paused) animator.wake();
+						if (!paused && mapped) {
+							if (isReducedMotion()) {
+								area?.queue_draw?.();
+							} else {
+								animator.wake();
+							}
+						}
 					}
 				}}
 				onscroll={(e: { dy: number; preventDefault(): void }) => {

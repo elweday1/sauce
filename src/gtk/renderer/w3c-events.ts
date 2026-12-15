@@ -336,6 +336,37 @@ function resolveClientCoords(widget: any, offsetX: number, offsetY: number): { c
 	return { clientX: offsetX, clientY: offsetY };
 }
 
+function defineLazyClientCoords<T extends object>(
+	eventObj: T,
+	widget: any,
+	offsetX: number,
+	offsetY: number
+): T & { readonly clientX: number; readonly clientY: number } {
+	let cached: { clientX: number; clientY: number } | null = null;
+	const getCoords = () => {
+		if (!cached) {
+			cached = resolveClientCoords(widget, offsetX, offsetY);
+		}
+		return cached;
+	};
+	return Object.defineProperties(eventObj, {
+		clientX: {
+			enumerable: true,
+			configurable: true,
+			get() {
+				return getCoords().clientX;
+			}
+		},
+		clientY: {
+			enumerable: true,
+			configurable: true,
+			get() {
+				return getCoords().clientY;
+			}
+		}
+	}) as T & { readonly clientX: number; readonly clientY: number };
+}
+
 function finalizeEvent<T extends Record<string, unknown>>(widget: any, fields: T): UIEvent & T {
 	const handle = createWidgetHandle(widget);
 	let defaultPrevented = false;
@@ -362,7 +393,6 @@ function finalizeEvent<T extends Record<string, unknown>>(widget: any, fields: T
 }
 
 function buildMouseFields(
-	widget: any,
 	opts: {
 		gtkButton?: number;
 		buttons?: number;
@@ -375,7 +405,6 @@ function buildMouseFields(
 ) {
 	const offsetX = opts.offsetX ?? 0;
 	const offsetY = opts.offsetY ?? 0;
-	const { clientX, clientY } = resolveClientCoords(widget, offsetX, offsetY);
 	const button = mapGtkButton(opts.gtkButton ?? 1);
 	const mods = extractModifiers(opts.state ?? 0, opts.Gdk);
 	const detail = opts.nPress ?? 1;
@@ -383,8 +412,6 @@ function buildMouseFields(
 		...mods,
 		button,
 		buttons: opts.buttons ?? (1 << button),
-		clientX,
-		clientY,
 		offsetX,
 		offsetY,
 		detail,
@@ -406,7 +433,9 @@ export function makeMouseEvent(
 		Gdk?: any;
 	} = {}
 ): MouseEvent {
-	return finalizeEvent(widget, buildMouseFields(widget, opts));
+	const offsetX = opts.offsetX ?? 0;
+	const offsetY = opts.offsetY ?? 0;
+	return defineLazyClientCoords(finalizeEvent(widget, buildMouseFields(opts)), widget, offsetX, offsetY);
 }
 
 export function makePointerEvent(
@@ -428,16 +457,23 @@ export function makePointerEvent(
 		Gdk?: any;
 	} = {}
 ): PointerEvent {
-	return finalizeEvent(widget, {
-		...buildMouseFields(widget, opts),
-		pointerId: opts.pointerId ?? 1,
-		pointerType: opts.pointerType ?? 'mouse',
-		movementX: opts.movementX ?? 0,
-		movementY: opts.movementY ?? 0,
-		pressure: opts.pressure ?? (opts.gtkButton ? 0.5 : 0),
-		tiltX: opts.tiltX ?? 0,
-		tiltY: opts.tiltY ?? 0
-	});
+	const offsetX = opts.offsetX ?? 0;
+	const offsetY = opts.offsetY ?? 0;
+	return defineLazyClientCoords(
+		finalizeEvent(widget, {
+			...buildMouseFields(opts),
+			pointerId: opts.pointerId ?? 1,
+			pointerType: opts.pointerType ?? 'mouse',
+			movementX: opts.movementX ?? 0,
+			movementY: opts.movementY ?? 0,
+			pressure: opts.pressure ?? (opts.gtkButton ? 0.5 : 0),
+			tiltX: opts.tiltX ?? 0,
+			tiltY: opts.tiltY ?? 0
+		}),
+		widget,
+		offsetX,
+		offsetY
+	);
 }
 
 export function makeContextMenuEvent(
@@ -450,17 +486,24 @@ export function makeContextMenuEvent(
 		Gdk?: any;
 	}
 ): ContextMenuEvent {
-	return finalizeEvent(widget, {
-		...buildMouseFields(widget, {
-			gtkButton: opts.source === 'mouse' ? 3 : 1,
-			buttons: opts.source === 'mouse' ? 2 : 0,
-			offsetX: opts.offsetX,
-			offsetY: opts.offsetY,
-			state: opts.state,
-			Gdk: opts.Gdk
+	const offsetX = opts.offsetX ?? 0;
+	const offsetY = opts.offsetY ?? 0;
+	return defineLazyClientCoords(
+		finalizeEvent(widget, {
+			...buildMouseFields({
+				gtkButton: opts.source === 'mouse' ? 3 : 1,
+				buttons: opts.source === 'mouse' ? 2 : 0,
+				offsetX,
+				offsetY,
+				state: opts.state,
+				Gdk: opts.Gdk
+			}),
+			source: opts.source
 		}),
-		source: opts.source
-	});
+		widget,
+		offsetX,
+		offsetY
+	);
 }
 
 export function makeKeyboardEvent(

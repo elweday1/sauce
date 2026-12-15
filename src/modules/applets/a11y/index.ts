@@ -1,18 +1,37 @@
 import type { InputModeContract } from './deps.types.ts';
 import type { PortalContract } from './deps.types.ts';
 import { desktopStyle } from '#ui/theme';
-import { defineSettings, type ModuleBehavior, type ModuleContext } from '#host';
+import { defineSettings, owned, type ModuleBehavior, type ModuleContext } from '#host';
 import { applyA11yGlobally, getA11yStore, type A11ySettingsState } from '#ui';
+import { watchModuleConfig } from './config-rev.svelte.ts';
 
 export interface A11yModuleConfig {
 	showPillWhenDefault?: boolean;
+	'show-pill-when-default'?: boolean;
 }
+
+/** Resolves whether the bar pill stays visible while every assistive feature is at its default. */
+export function resolveShowPillWhenDefault(
+	config?: Partial<A11yModuleConfig> | null,
+	ctxConfig?: Partial<A11yModuleConfig> | null
+): boolean {
+	const raw =
+		config?.showPillWhenDefault ??
+		config?.['show-pill-when-default'] ??
+		ctxConfig?.showPillWhenDefault ??
+		ctxConfig?.['show-pill-when-default'];
+	return raw !== false;
+}
+
+/** Host theme keys that mirror into the a11y store (see `boot.ts`) and must be re-synced to the XDG Portal. */
+const THEME_A11Y_KEYS = new Set(['reduceMotion', 'animationScale', 'reduceTransparency', 'highContrast']);
 
 export interface ActiveA11ySummary {
 	readonly highContrast: boolean;
 	readonly reducedMotion: boolean;
 	readonly reducedTransparency: boolean;
 	readonly diffNoColor: boolean;
+	readonly largeTargets: boolean;
 	readonly textScale: number;
 	readonly animationSpeed: number;
 	readonly screenReader: boolean;
@@ -63,6 +82,7 @@ export function getActiveA11yFeatures(opts: {
 			(includeDesktopStyle && desktopStyle.prefersReducedTransparency)
 	);
 	const diffNoColor = Boolean(store?.diffNoColor);
+	const largeTargets = Boolean(store?.largeTargets);
 
 	let textScale = 1.0;
 	if (portal && Math.abs(portal.textScale - 1.0) > 0.01) {
@@ -88,6 +108,7 @@ export function getActiveA11yFeatures(opts: {
 	else if (Math.abs(animationSpeed - 1.0) > 0.01) tags.push(`${animationSpeed.toFixed(1)}× Motion`);
 	if (reducedTransparency) tags.push('Opaque');
 	if (diffNoColor) tags.push('Shape Cues');
+	if (largeTargets) tags.push('Large Targets');
 	if (Math.abs(textScale - 1.0) > 0.01) tags.push(`${textScale.toFixed(1)}× Text`);
 	if (screenReader) tags.push('Orca');
 	if (oskVisible) tags.push('OSK');
@@ -97,6 +118,7 @@ export function getActiveA11yFeatures(opts: {
 		reducedMotion,
 		reducedTransparency,
 		diffNoColor,
+		largeTargets,
 		textScale,
 		animationSpeed,
 		screenReader,
@@ -108,11 +130,13 @@ export function getActiveA11yFeatures(opts: {
 
 function buildA11yEventPayload(state: A11ySettingsState) {
 	const effectiveReduceMotion = Boolean(state.reduceMotion || state.animationSpeed <= 0);
+	const largeTargets = Boolean(state.largeTargets);
 	return {
 		highContrast: state.highContrast,
 		reduceTransparency: state.reduceTransparency,
 		reduceMotion: effectiveReduceMotion,
 		diffNoColor: state.diffNoColor,
+		largeTargets,
 		screenReader: state.screenReader,
 		textScale: state.textScale,
 		animationScale: effectiveReduceMotion ? 0 : state.animationSpeed,
@@ -120,7 +144,8 @@ function buildA11yEventPayload(state: A11ySettingsState) {
 			'high-contrast': state.highContrast,
 			'reduce-transparency': state.reduceTransparency,
 			'reduce-motion': effectiveReduceMotion,
-			'diff-no-color': state.diffNoColor
+			'diff-no-color': state.diffNoColor,
+			'tablet-mode': largeTargets
 		}
 	};
 }
@@ -210,6 +235,27 @@ function applyExternalPortalPatch(patch: Partial<A11ySettingsState>, ctx: Module
 export const a11yModule: ModuleBehavior<A11yModuleConfig> = {
 	start(ctx) {
 		activeCtx = ctx;
+
+		// Owned config knob (`showPillWhenDefault`) re-evaluates live via the shared config revision.
+		watchModuleConfig(ctx);
+
+		// Theme-page edits (high contrast, reduce motion/transparency, animation speed) update the
+		// a11y store in `boot.ts`; push the settled store state out to the XDG Portal + shell events
+		// so GTK/Qt/Flatpak/Firefox apps and `a11y:changed` listeners never lag behind the Settings UI.
+		const resyncFromStore = () => {
+			queueMicrotask(() => {
+				if (ctx.scope.disposed) return;
+				const snap = readA11yStoreSnapshot();
+				if (snap) void syncA11yState(snap, ctx);
+			});
+		};
+		ctx.scope.add(
+			ctx.on('host:setting-changed', (ev) => {
+				if (ev?.moduleId === 'theme' && THEME_A11Y_KEYS.has(ev.key)) resyncFromStore();
+			})
+		);
+		ctx.scope.add(ctx.on('host:config-applied', resyncFromStore));
+
 		ctx.scope.add(
 			ctx.on('portal:high-contrast', (ev: unknown) => {
 				const data = ev as { highContrast?: boolean } | null;
@@ -262,14 +308,37 @@ export const a11yModule: ModuleBehavior<A11yModuleConfig> = {
 	settings: defineSettings({
 		moduleId: 'a11y',
 		page: 'accessibility/vision',
+		pageSummary: () => {
+			const s = getActiveA11yFeatures({ store: readA11yStoreSnapshot() });
+			return s.hasAny ? s.tags.join(' · ') : null;
+		},
 		pages: [
 			{
 				id: 'accessibility/vision',
 				category: 'accessibility',
 				label: 'Vision, Hearing & Touch',
-				description: 'High contrast, text scale, screen reader, mono audio, and touch targets',
+				description:
+					'High contrast, reduced motion & transparency, text scale, screen reader, mono audio, on-screen keyboard, and large touch targets',
 				icon: 'accessibility_new',
 				order: 10
+			}
+		],
+		groups: [
+			{
+				id: 'a11y-indicator',
+				page: 'accessibility/vision',
+				title: 'Bar Indicator',
+				description: 'Quick-access accessibility pill in the status bar',
+				order: 20,
+				fields: [
+					owned.toggle('showPillWhenDefault', true, {
+						label: 'Always Show Accessibility Pill',
+						description:
+							'Keep the accessibility pill in the bar even when every assistive feature is at its default. Turn off to show it only while a feature is active.',
+						icon: 'accessibility_new',
+						keywords: ['accessibility', 'a11y', 'pill', 'bar', 'indicator', 'hide', 'show']
+					})
+				]
 			}
 		],
 		panes: [
@@ -283,31 +352,55 @@ export const a11yModule: ModuleBehavior<A11yModuleConfig> = {
 						id: 'high-contrast',
 						title: 'High Contrast',
 						description: 'Enable WCAG AAA high-contrast surfaces and borders across shell and apps',
-						keywords: ['accessibility', 'a11y', 'high contrast', 'wcag', 'vision']
+						keywords: ['accessibility', 'a11y', 'high contrast', 'wcag', 'vision', 'contrast']
+					},
+					{
+						id: 'reduce-motion',
+						title: 'Reduce Motion & Animation Speed',
+						description: 'Turn off or slow shell animations and sync reduced motion to GTK, Qt, and Flatpak apps',
+						keywords: ['accessibility', 'a11y', 'motion', 'animation', 'reduce', 'vestibular', 'speed']
+					},
+					{
+						id: 'reduce-transparency',
+						title: 'Reduce Transparency',
+						description: 'Replace blurred glass surfaces with opaque backgrounds',
+						keywords: ['accessibility', 'a11y', 'transparency', 'opaque', 'blur', 'glass']
+					},
+					{
+						id: 'diff-no-color',
+						title: 'Differentiate Without Color',
+						description: 'Add shape and icon cues so state is never conveyed by color alone',
+						keywords: ['accessibility', 'a11y', 'color blind', 'colorblind', 'shape', 'cues']
 					},
 					{
 						id: 'screen-reader',
 						title: 'Screen Reader',
 						description: 'Toggle Orca / AT-SPI spoken announcements and screen reader support',
-						keywords: ['accessibility', 'a11y', 'screen reader', 'orca', 'speech', 'vision']
+						keywords: ['accessibility', 'a11y', 'screen reader', 'orca', 'speech', 'vision', 'tts']
 					},
 					{
 						id: 'mono-audio',
 						title: 'Mono Audio',
 						description: 'Merge stereo audio channels into mono for single-ear listening',
-						keywords: ['accessibility', 'a11y', 'mono', 'audio', 'hearing']
+						keywords: ['accessibility', 'a11y', 'mono', 'audio', 'hearing', 'stereo']
 					},
 					{
 						id: 'text-scale',
 						title: 'Text Scale',
 						description: 'Adjust global desktop and shell text scaling factor',
-						keywords: ['accessibility', 'a11y', 'text', 'font', 'scale', 'zoom', 'vision']
+						keywords: ['accessibility', 'a11y', 'text', 'font', 'scale', 'zoom', 'vision', 'size']
 					},
 					{
 						id: 'on-screen-keyboard',
 						title: 'On-Screen Keyboard',
 						description: 'Toggle the virtual touch keyboard for tablet and pointer input',
 						keywords: ['accessibility', 'a11y', 'osk', 'keyboard', 'touch', 'tablet']
+					},
+					{
+						id: 'large-targets',
+						title: 'Large Touch Targets',
+						description: 'Enable bigger touch-sized buttons, pills, and tablet spacing across the shell',
+						keywords: ['accessibility', 'a11y', 'tablet', 'touch', 'large', 'targets', 'bigger', 'sizing']
 					}
 				],
 				load: () => import('./A11yPanel.svelte').then((m) => m.default)
@@ -329,6 +422,7 @@ export const a11yModule: ModuleBehavior<A11yModuleConfig> = {
 					reducedMotion: summary.reducedMotion,
 					reducedTransparency: summary.reducedTransparency,
 					diffNoColor: summary.diffNoColor,
+					largeTargets: summary.largeTargets,
 					textScale: summary.textScale,
 					animationSpeed: summary.animationSpeed,
 					screenReader: summary.screenReader,
@@ -346,6 +440,15 @@ export const a11yModule: ModuleBehavior<A11yModuleConfig> = {
 					ctx.emit('a11y:changed', { highContrast: next });
 				}
 				return { highContrast: next };
+			},
+			toggleLargeTargets: async () => {
+				const store = readA11yStoreSnapshot();
+				const next = !store?.largeTargets;
+				const updated = await applyA11yPatch({ largeTargets: next }, ctx);
+				if (!updated) {
+					ctx.emit('a11y:changed', { largeTargets: next, classes: { 'tablet-mode': next } });
+				}
+				return { largeTargets: next };
 			}
 		};
 	}

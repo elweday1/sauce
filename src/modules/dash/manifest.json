@@ -1,5 +1,6 @@
 {
   "id": "dash",
+  "provides": "dash",
   "meta": {
     "label": "Dash & Clock",
     "icon": "schedule",

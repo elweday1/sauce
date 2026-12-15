@@ -61,6 +61,7 @@ export interface WindowInfo {
 	readonly fullscreen: boolean;
 	readonly urgent: boolean;
 	readonly pid?: number;
+	readonly iconName?: string | null;
 }
 
 export interface CastSessionInfo {
@@ -118,13 +119,45 @@ export interface CompositorColorPickerFacet {
 	pickColor(): Promise<string | null>;
 }
 
+export interface VisibleWindowRect {
+	readonly id: string;
+	readonly title: string;
+	readonly appId: string;
+	readonly x: number;
+	readonly y: number;
+	readonly w: number;
+	readonly h: number;
+	readonly floating?: boolean;
+	readonly focused?: boolean;
+}
+
 export interface CompositorWindowCaptureFacet {
 	pickWindow(): Promise<string | null>;
 	screenshotWindow(windowId: string, path: string): Promise<boolean>;
+	listVisibleWindowRects?(output: string): Promise<VisibleWindowRect[]>;
 }
 
 export interface CompositorKeybindsFacet {
 	listKeybinds(): Promise<KeybindEntry[]>;
+}
+
+export interface CompositorOriginRect {
+	readonly x: number;
+	readonly y: number;
+	readonly width: number;
+	readonly height: number;
+}
+
+export interface CompositorLaunchOriginsFacet {
+	registerLaunchOrigin(opts: {
+		token?: string;
+		appId?: string;
+		output?: string;
+		rect: CompositorOriginRect;
+		ttlMs?: number;
+	}): Promise<void>;
+	setAppOrigin(appId: string, rect: CompositorOriginRect, output?: string): Promise<void>;
+	clearAppOrigin(appId: string, output?: string): Promise<void>;
 }
 
 export interface CompositorSessionFacet {
@@ -149,6 +182,7 @@ export interface CompositorContract {
 	readonly colorPicker?: CompositorColorPickerFacet;
 	readonly windowCapture?: CompositorWindowCaptureFacet;
 	readonly keybinds?: CompositorKeybindsFacet;
+	readonly launchOrigins?: CompositorLaunchOriginsFacet;
 	readonly session?: CompositorSessionFacet;
 	hasMaximizedOn?(output: string): boolean;
 	hasMaximizedOrTiledOn(output: string): boolean;
@@ -157,6 +191,9 @@ export interface CompositorContract {
 	closeWindow(id: WindowId): Promise<void>;
 	moveWindowToWorkspace(windowId: WindowId, workspaceIdOrIdx: WorkspaceId): Promise<void>;
 	toggleWindowFloating(id?: WindowId): Promise<void>;
+	setWindowFloating?(id: WindowId, floating: boolean): Promise<void>;
+	moveFloatingWindow?(id: WindowId, x: number, y: number): Promise<void>;
+	setWindowSize?(id: WindowId, width?: number, height?: number): Promise<void>;
 	toggleWindowFullscreen(id?: WindowId): Promise<void>;
 	setOutputsPower(on: boolean): Promise<void>;
 }

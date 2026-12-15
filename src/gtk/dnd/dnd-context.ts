@@ -10,7 +10,7 @@
  */
 
 import { getGI } from '../runtime/gi.js';
-import { SignalScope } from '../runtime/signal-scope.js';
+import { safeRemoveController, SignalScope } from '../runtime/signal-scope.js';
 import { setup, type GtkAttachment } from '../attachments/index.js';
 import {
 	getRefreshRateDt,
@@ -497,7 +497,7 @@ export function createDndContext<TData = unknown, TDropData = unknown>(
 		scope.connect(widget, 'unmap', () => cancel());
 		scope.connect(widget, 'hide', () => cancel());
 		widget.add_controller(drag);
-		scope.add(() => widget.remove_controller?.(drag));
+		scope.add(() => safeRemoveController(widget, drag));
 
 		return () => {
 			cancel();

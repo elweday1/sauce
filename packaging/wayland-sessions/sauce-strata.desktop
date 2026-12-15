@@ -1,0 +1,8 @@
+[Desktop Entry]
+Name=Sauce (Strata)
+Comment=Modular GTK4 + Wayland Desktop Suite on Strata
+TryExec=strata
+Exec=/usr/bin/sauce-session strata
+Type=Application
+DesktopNames=strata;sauce
+Keywords=wayland;compositor;strata;sauce;

@@ -21,7 +21,7 @@ import type {
 import type { LocationContract } from './deps.types.ts';
 import type { NetworkContract } from './deps.types.ts';
 import type { SessionContract } from './deps.types.ts';
-import { defineSettings, owned, type ModuleBehavior, type ModuleContext } from '#host';
+import { defineSettings, live, owned, type ModuleBehavior, type ModuleContext } from '#host';
 import {
 	disposeWeatherStore,
 	getWeatherStore,
@@ -328,6 +328,17 @@ export function createWeatherCalendarSource(store: WeatherAppletStore): Calendar
 	};
 }
 
+/** Shared Settings page for bar clock + forecast preferences (declared identically by `clock` and `weather`). */
+const CLOCK_WEATHER_PAGE = {
+	id: 'workspace/clock-weather',
+	category: 'workspace',
+	label: 'Clock & Weather',
+	description:
+		'Bar clock format and seconds, upcoming-meeting chip, temperature units, forecast refresh, and manual weather location',
+	icon: 'schedule',
+	order: 45
+} as const;
+
 export const weatherModule: ModuleBehavior<WeatherConfig> = {
 	surfaces: {
 		pill: () => import('./WeatherPill.svelte').then((m) => m.default),
@@ -336,27 +347,28 @@ export const weatherModule: ModuleBehavior<WeatherConfig> = {
 	style: () => import('./style.css').then((m) => m.default),
 	settings: defineSettings({
 		moduleId: 'weather',
-		page: 'workspace/weather',
-		pages: [
-			{
-				id: 'workspace/weather',
-				category: 'workspace',
-				label: 'Weather',
-				description: 'Temperature units and forecast refresh interval',
-				icon: 'partly_cloudy_day',
-				order: 45
-			}
-		],
+		page: 'workspace/clock-weather',
+		pageSummary: () => {
+			const store = getWeatherStore();
+			const snap = store.snapshot;
+			if (!snap) return null;
+			return [store.formatTemp(snap.tempC, true), snap.condition, snap.location]
+				.filter(Boolean)
+				.join(' · ');
+		},
+		pages: [CLOCK_WEATHER_PAGE],
 		groups: [
 			{
 				id: 'weather-prefs',
-				page: 'workspace/weather',
-				title: 'Forecast Preferences',
-				order: 10,
+				page: 'workspace/clock-weather',
+				title: 'Forecast',
+				description: 'Temperature units and how often the Open-Meteo forecast refreshes',
+				order: 30,
 				fields: [
-					owned.select(
+					// The weather store owns the unit at runtime (panel/calendar toggles persist it in
+					// `weather_state.json`), so the Settings UI reads and writes the store directly.
+					live.select(
 						'unit',
-						'c',
 						[
 							{ value: 'c', label: 'Celsius (°C)' },
 							{ value: 'f', label: 'Fahrenheit (°F)' }
@@ -365,18 +377,53 @@ export const weatherModule: ModuleBehavior<WeatherConfig> = {
 							label: 'Temperature Unit',
 							description: 'Display temperatures in metric or imperial units',
 							icon: 'thermostat',
-							keywords: ['weather', 'temperature', 'celsius', 'fahrenheit', 'units']
+							keywords: ['weather', 'temperature', 'celsius', 'fahrenheit', 'units', 'metric', 'imperial'],
+							get: () => getWeatherStore().unit,
+							set: (value) => {
+								if (value === 'c' || value === 'f') getWeatherStore().setUnit(value);
+							}
 						}
 					),
 					owned.slider('refreshMinutes', 20, {
 						label: 'Refresh Interval',
-						description: 'Minutes between automatic Open-Meteo forecast updates',
+						description: 'Minutes between automatic forecast updates (paused while locked, offline, or display off)',
 						icon: 'update',
-						min: 10,
-						max: 120,
+						min: 5,
+						max: 180,
 						step: 5,
 						unit: 'min',
-						keywords: ['weather', 'refresh', 'interval', 'forecast']
+						keywords: ['weather', 'refresh', 'interval', 'forecast', 'update', 'frequency']
+					})
+				]
+			},
+			{
+				id: 'weather-location',
+				page: 'workspace/clock-weather',
+				title: 'Location Override',
+				description:
+					'By default the forecast follows the system location service. Set coordinates to pin a fixed place instead.',
+				order: 40,
+				fields: [
+					owned.text('city', '', {
+						label: 'Place Name',
+						description: 'Label shown in the forecast header instead of the detected timezone',
+						icon: 'location_city',
+						placeholder: 'Auto',
+						keywords: ['weather', 'city', 'location', 'place', 'name']
+					}),
+					owned.text('latitude', '', {
+						label: 'Latitude',
+						description: 'Decimal degrees between -90 and 90 (e.g. 51.5072). Leave empty for automatic location.',
+						icon: 'explore',
+						placeholder: 'Automatic',
+						keywords: ['weather', 'latitude', 'lat', 'coordinates', 'location', 'gps']
+					}),
+					owned.text('longitude', '', {
+						label: 'Longitude',
+						description: 'Decimal degrees between -180 and 180 (e.g. -0.1276). Leave empty for automatic location.',
+						icon: 'explore',
+						placeholder: 'Automatic',
+						keywords: ['weather', 'longitude', 'lon', 'lng', 'coordinates', 'location', 'gps']
 					})
 				]
 			}

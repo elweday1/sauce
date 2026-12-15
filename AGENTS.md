@@ -47,3 +47,8 @@ Run from repository root:
 4. `./node_modules/.bin/eslint src/modules src/settings src/sys src/ui src/host src/gtk test` (0 errors)
 5. `npm test` (all tests pass, 0 failures)
 6. `npm run build`
+
+## Companion Rules
+
+- Themability invariants (no hardcoded glass/colors/radii): [.agents/rules/themability.md](.agents/rules/themability.md)
+- Performance & resource lifecycle invariants: [.agents/rules/performance.md](.agents/rules/performance.md)

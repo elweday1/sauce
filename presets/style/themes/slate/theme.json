@@ -1,6 +1,6 @@
 {
-  "label": "GNOME Adwaita",
-  "description": "Clean native matte Libadwaita surfaces, crisp shadows, outlined glyphs, and classic Adwaita Blue",
+  "label": "Slate",
+  "description": "Clean native matte surfaces, subtle shadows, outlined glyphs, and calm slate accents",
   "modes": [
     "dark",
     "light"

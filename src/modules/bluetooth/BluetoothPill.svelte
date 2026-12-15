@@ -6,6 +6,7 @@
 	 *   and prominent non-color-only pairing alert badge when `pendingPairing` is active.
 	 * - Lazy `ContextMenu` + touch `longPress` & right-click via `contextMenuTrigger`.
 	 */
+	import { useConfigRev } from './config-rev.svelte.ts';
 	import type { BluetoothContract } from './deps.types.ts';
 	import { animatePopover } from '#ui/motion';
 	import { setup } from '#ui/surface';
@@ -35,10 +36,14 @@
 	} = $props();
 
 	const resolvedCtx = $derived(ctx ?? getBluetoothContext());
-	const mergedConfig = $derived<BluetoothConfig>({
-		showLabel: true,
-		...(resolvedCtx?.config ?? {}),
-		...(config ?? {})
+	const cfgRev = useConfigRev(() => resolvedCtx);
+	const mergedConfig = $derived.by<BluetoothConfig>(() => {
+		void cfgRev.value;
+		return {
+			showLabel: true,
+			...(resolvedCtx?.config ?? {}),
+			...(config ?? {})
+		};
 	});
 	const bt = $derived<BluetoothContract | undefined>(
 		resolvedCtx?.useOptional<BluetoothContract>('bluetooth') ?? host?.registry?.useOptional<BluetoothContract>('bluetooth')
@@ -83,13 +88,23 @@
 		if (singleConnected) {
 			return `Bluetooth connected to ${singleConnected.name}${singleBat !== null ? `, battery ${singleBat}%` : ''}`;
 		}
-		if (connected.length > 1) return `Bluetooth, ${connected.length} devices connected`;
-		return 'Bluetooth on, no devices connected';
+		if (connected.length > 1) {
+			const details = connected
+				.slice(0, 3)
+				.map((d) =>
+					d.batteryPercent !== null && d.batteryPercent !== undefined
+						? `${d.name} (${d.batteryPercent}%)`
+						: d.name
+				)
+				.join(', ');
+			return `Bluetooth, ${connected.length} devices connected: ${details}`;
+		}
+		return bt.discovering ? 'Bluetooth scanning for devices…' : 'Bluetooth on, no devices connected';
 	});
 
 	const ctxItems = $derived.by<ContextMenuItem[]>(() => {
 		if (!bt) return [];
-		const paired = bt.devices.filter((d) => d.paired).slice(0, 5);
+		const paired = bt.devices.filter((d) => d.paired).slice(0, 6);
 		return [
 			{ id: 'hdr', label: 'Bluetooth', section: true },
 			{
@@ -106,18 +121,33 @@
 							icon: 'radar',
 							checked: bt.discovering,
 							action: () => void (bt.discovering ? bt.stopDiscovery() : bt.startDiscovery()).catch(() => {})
-						} satisfies ContextMenuItem
+						} satisfies ContextMenuItem,
+						...(bt.setDiscoverable
+							? [
+									{
+										id: 'discoverable',
+										label: bt.discoverable ? 'Hide from Scans' : 'Make Discoverable',
+										icon: bt.discoverable ? 'visibility_off' : 'visibility',
+										checked: Boolean(bt.discoverable),
+										action: () => void bt.setDiscoverable?.(!bt.discoverable).catch(() => {})
+									} satisfies ContextMenuItem
+								]
+							: [])
 					]
 				: []),
 			...(bt.powered && paired.length > 0
 				? [
 						{ id: 'sep1', label: '', separator: true } satisfies ContextMenuItem,
-						{ id: 'hdr-dev', label: 'Paired Devices', section: true } satisfies ContextMenuItem,
+						{ id: 'hdr-dev', label: 'Devices', section: true } satisfies ContextMenuItem,
 						...paired.map(
 							(dev): ContextMenuItem => ({
 								id: `dev-${dev.address}`,
 								label: truncate(dev.name, 22),
-								subtitle: dev.connected ? 'Connected' : undefined,
+								subtitle: dev.connected
+									? dev.batteryPercent !== null && dev.batteryPercent !== undefined
+										? `Connected · ${dev.batteryPercent}%`
+										: 'Connected'
+									: undefined,
 								icon: dev.connected ? 'bluetooth_connected' : 'bluetooth',
 								checked: dev.connected,
 								action: () =>
@@ -202,14 +232,14 @@
 						: 'shell-muted'}
 			/>
 			{#if pending}
-				<box class="shell-badge warn" spacing={3} valign="center">
+				<box class="shell-badge warn bt-pill-pair-badge" spacing={3} valign="center">
 					<label>Pair</label>
 				</box>
 			{:else if mergedConfig.showLabel}
 				<label class="bt-pill-lbl" ellipsize="end" max-width-chars={12}>{summaryLabel}</label>
 			{/if}
 			{#if !pending && singleBat !== null}
-				<box spacing={2} valign="center">
+				<box class="bt-pill-bat-chip" class:low={singleBat <= 20} spacing={2} valign="center">
 					<MatIcon
 						name={batteryLevelIcon(singleBat)}
 						size={13}

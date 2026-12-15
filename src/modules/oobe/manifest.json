@@ -1,0 +1,11 @@
+{
+  "id": "oobe",
+  "meta": {
+    "label": "First-Run Setup",
+    "icon": "auto_awesome",
+    "description": "60-second removable first-run wizard for layout, theme, and compositor setup"
+  },
+  "optional": {
+    "capabilities": ["compositor"]
+  }
+}

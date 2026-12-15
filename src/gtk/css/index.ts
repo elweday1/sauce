@@ -393,16 +393,30 @@ function extractFastOpacity(declarations: string | null): {
 	};
 }
 
+function normalizeInlineDeclarations(declarations: string | null): string {
+	const trimmed = declarations?.trim() ?? '';
+	if (!trimmed) return '';
+	const body = trimmed.replace(/;+\s*$/, '').trim();
+	return body ? `${body};` : '';
+}
+
 /**
  * Batched manager for per-element inline CSS (`style="..."` and `style:prop={val}`).
  *
  * - Fast-paths literal `opacity` directly onto `widget.set_opacity()` so animated opacity
  *   changes NEVER trigger display-wide `Gtk.CssProvider.load_from_string()` restyles!
- * - Compiles all other active inline rules into a single `Gtk.CssProvider` at USER priority
- *   and flushes at most once per microtask.
+ * - Interns and reference-counts CSS classes by normalized declaration string so identical
+ *   inline styles share a single `.svelte-gjs-inline-<N>` rule instead of generating N rules.
+ * - Compiles all active inline rules into a single `Gtk.CssProvider` at USER priority
+ *   and coalesces display-wide `load_from_string()` reloads once per microtask.
  */
 export class InlineStyleManager {
 	private rules = new Map<string, string>();
+	private declToClass = new Map<string, string>();
+	private classToDecl = new Map<string, string>();
+	private refCounts = new Map<string, number>();
+	private pendingCleanup = new Set<string>();
+	private nextInlineId = 1;
 	private opacityWidgets = new WeakSet<object>();
 	private provider: any = null;
 	private attachedDisplay: any = null;
@@ -438,6 +452,81 @@ export class InlineStyleManager {
 	}
 
 	/**
+	 * Interns and reference-counts an inline CSS class for `declarations` (reusing the same
+	 * `.svelte-gjs-inline-<N>` class across identical declarations), releasing `prevClassId` if
+	 * it differs. Returns the active class ID or `null` if no non-fast declarations remain.
+	 */
+	acquire(
+		declarations: string | null,
+		prevClassId?: string | null,
+		widget?: any
+	): string | null {
+		const remaining = widget
+			? this.applyFastProperties(declarations, widget)
+			: (declarations?.trim() ?? '');
+		const norm = normalizeInlineDeclarations(remaining);
+
+		if (!norm) {
+			if (prevClassId) this.release(prevClassId);
+			return null;
+		}
+
+		if (prevClassId && this.classToDecl.get(prevClassId) === norm) {
+			this.pendingCleanup.delete(prevClassId);
+			if ((this.refCounts.get(prevClassId) ?? 0) <= 0) {
+				this.refCounts.set(prevClassId, 1);
+			}
+			return prevClassId;
+		}
+
+		if (prevClassId) {
+			this.release(prevClassId);
+		}
+
+		let classId = this.declToClass.get(norm);
+		if (classId) {
+			this.pendingCleanup.delete(classId);
+			this.refCounts.set(classId, (this.refCounts.get(classId) ?? 0) + 1);
+			if (!this.rules.has(classId)) {
+				this.rules.set(classId, norm);
+				this.scheduleFlush();
+			}
+			return classId;
+		}
+
+		classId = `svelte-gjs-inline-${this.nextInlineId++}`;
+		this.declToClass.set(norm, classId);
+		this.classToDecl.set(classId, norm);
+		this.refCounts.set(classId, 1);
+		this.rules.set(classId, norm);
+		this.scheduleFlush();
+		return classId;
+	}
+
+	/**
+	 * Decrements the reference count for an interned inline style class (or removes a
+	 * manually registered rule), deferring rule removal to the microtask flush so
+	 * unmount+remount churn in the same batch reuses the rule with zero CSS reload.
+	 */
+	release(classId: string | null | undefined): void {
+		if (!classId) return;
+		if (this.refCounts.has(classId)) {
+			const next = (this.refCounts.get(classId) ?? 0) - 1;
+			if (next > 0) {
+				this.refCounts.set(classId, next);
+				return;
+			}
+			this.refCounts.set(classId, 0);
+			this.pendingCleanup.add(classId);
+			this.scheduleFlush();
+			return;
+		}
+		if (this.rules.delete(classId)) {
+			this.scheduleFlush();
+		}
+	}
+
+	/**
 	 * Updates inline CSS for `classId`. When `widget` is supplied, literal `opacity`
 	 * declarations are applied directly via `widget.set_opacity()` without scheduling a
 	 * `Gtk.CssProvider` reload. Returns `true` if a CSS provider rule remains active.
@@ -448,10 +537,7 @@ export class InlineStyleManager {
 			: (declarations?.trim() ?? '');
 
 		if (!trimmed) {
-			if (classId && this.rules.has(classId)) {
-				this.rules.delete(classId);
-				this.scheduleFlush();
-			}
+			this.release(classId);
 			return false;
 		}
 		if (classId) {
@@ -478,6 +564,21 @@ export class InlineStyleManager {
 		return css;
 	}
 
+	private sweepZeroRefRules(): void {
+		if (this.pendingCleanup.size === 0) return;
+		for (const classId of this.pendingCleanup) {
+			if ((this.refCounts.get(classId) ?? 0) > 0) continue;
+			this.refCounts.delete(classId);
+			const decl = this.classToDecl.get(classId);
+			if (decl !== undefined && this.declToClass.get(decl) === classId) {
+				this.declToClass.delete(decl);
+			}
+			this.classToDecl.delete(classId);
+			this.rules.delete(classId);
+		}
+		this.pendingCleanup.clear();
+	}
+
 	private scheduleFlush(): void {
 		if (this.flushScheduled) return;
 		this.flushScheduled = true;
@@ -488,6 +589,7 @@ export class InlineStyleManager {
 	}
 
 	flush(): void {
+		this.sweepZeroRefRules();
 		const css = this.buildCssText();
 		if (this.rules.size === 0 && this.lastFlushedCss === '') return;
 
@@ -523,6 +625,10 @@ export class InlineStyleManager {
 
 	dispose(): void {
 		this.rules.clear();
+		this.declToClass.clear();
+		this.classToDecl.clear();
+		this.refCounts.clear();
+		this.pendingCleanup.clear();
 		this.lastFlushedCss = '';
 		const Gtk = getGI('Gtk', '4.0');
 		if (Gtk && this.provider && this.attachedDisplay) {

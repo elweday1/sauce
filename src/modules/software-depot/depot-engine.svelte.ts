@@ -48,7 +48,7 @@ function formatClockNow(): string {
 
 async function runSubprocessCapture(argv: string[]): Promise<{ exitCode: number; stdout: string }> {
 	try {
-		const res = await exec(argv);
+		const res = await exec(argv, { isolate: 'background' });
 		return { exitCode: res.code, stdout: res.stdout };
 	} catch {
 		return { exitCode: -1, stdout: '' };
@@ -73,8 +73,20 @@ class SoftwareDepotEngine {
 	readonly flatpakCount = $derived(this.updates.filter((u) => u.source === 'flatpak').length);
 	readonly firmwareCount = $derived(this.updates.filter((u) => u.source === 'firmware').length);
 
+	get hasDnf(): boolean {
+		return hasBinary('dnf5') || hasBinary('dnf');
+	}
+
 	get hasFlatpak(): boolean {
 		return hasBinary('flatpak');
+	}
+
+	get hasFirmware(): boolean {
+		return hasBinary('fwupdmgr');
+	}
+
+	get hasAnyBackend(): boolean {
+		return this.hasDnf || this.hasFlatpak || this.hasFirmware;
 	}
 
 	#emitActivity: EventEmitter | null = null;
@@ -162,11 +174,9 @@ class SoftwareDepotEngine {
 		if (this.checking) return this.updates.length;
 		this.checking = true;
 		try {
-			const [sys, fp, fw] = await Promise.all([
-				this.#checkDnf(),
-				this.#checkFlatpak(),
-				this.#checkFirmware()
-			]);
+			const sys = await this.#checkDnf();
+			const fp = await this.#checkFlatpak();
+			const fw = await this.#checkFirmware();
 			const combined = [...fw, ...fp, ...sys];
 			this.updates = combined;
 			this.lastCheckedMs = Date.now();
@@ -340,7 +350,7 @@ class SoftwareDepotEngine {
 		this.#pushLog(`$ ${argv.join(' ')}`);
 		let proc: ChildProcess | null = null;
 		try {
-			proc = spawn(argv);
+			proc = spawn(argv, { isolate: 'background' });
 			this.#activeProc = proc;
 			let lastEmitMs = 0;
 

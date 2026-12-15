@@ -27,12 +27,14 @@
 		type RetainedListStore,
 		type RetainedValueStore
 	} from '#ui';
+	import { configRevision } from './config-rev.svelte.ts';
 	import {
 		formatHardwareProfileIcon,
 		formatHardwareProfileLabel,
 		formatHardwareSensorReading,
 		getHardwareContext,
 		resolveHardwareCapThresholds,
+		resolvePreferredSensorId,
 		selectPrimaryHardwareSensor,
 		type HardwarePillConfig
 	} from './index.ts';
@@ -84,12 +86,10 @@
 		};
 	});
 
-	const preferredSensorId = $derived(
-		config?.sensorId ??
-			config?.['sensor-id'] ??
-			resolvedCtx?.config?.sensorId ??
-			resolvedCtx?.config?.['sensor-id']
-	);
+	const preferredSensorId = $derived.by(() => {
+		void configRevision();
+		return resolvePreferredSensorId(config, resolvedCtx?.config);
+	});
 
 	let ctxMenu: ContextMenuApi | null = null;
 	let pillWidget: unknown = null;
@@ -156,7 +156,7 @@
 	});
 
 	function openHardwarePanel() {
-		resolvedCtx?.emit('bar:toggle-panel', { id: 'battery', monitorKey });
+		resolvedCtx?.emit('panel:toggle', { capability: 'battery', monitorKey });
 	}
 
 	function setProfile(profile: string) {

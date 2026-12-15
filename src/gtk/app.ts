@@ -9,6 +9,7 @@ import { ensureLayerShellPreload, sanitizePreloadEnv } from './layer-shell/index
 import { getGI, requireGI } from './runtime/gi.js';
 import { safeRemoveSource } from './runtime/signal-scope.js';
 import { createRootNode, renderer, type GtkElementNode } from './renderer/index.js';
+import { setGtkEventErrorHandler } from './renderer/events.js';
 import type { ContainerKind, GtkWidgetLike } from './renderer/types.js';
 
 export const APP_CONTEXT_KEY = Symbol('svelte-gjs:app');
@@ -421,6 +422,10 @@ export function runApp<Props extends Record<string, any> = Record<string, any>>(
 		disposePerfMonitor = installRenderHitchMonitor(app, GLib);
 	}
 
+	setGtkEventErrorHandler((err, info) => {
+		reportError(`Event error on <${info.tag}> (${info.type})`, err);
+	});
+
 	app.connect('activate', () => {
 		if (mounted) {
 			// Application already running — raise active window if present
@@ -506,6 +511,7 @@ export function runApp<Props extends Record<string, any> = Record<string, any>>(
 	}
 
 	app.connect('shutdown', () => {
+		setGtkEventErrorHandler(null);
 		if (autoQuitSourceId !== null) {
 			removeGLibSource(autoQuitSourceId);
 			autoQuitSourceId = null;

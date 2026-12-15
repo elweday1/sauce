@@ -28,7 +28,15 @@ if [[ "$ACTION" == "uninstall" ]]; then
   else
     echo "[greeter] Note: /etc/greetd/config.toml.bak-shell not found; leaving /etc/greetd/config.toml untouched."
   fi
-  rm -f /etc/greetd/shell-niri.kdl /usr/share/wayland-sessions/shell-niri.desktop
+  rm -f /etc/greetd/shell-niri.kdl /usr/share/wayland-sessions/shell-niri.desktop \
+    /usr/share/wayland-sessions/sauce-niri.desktop \
+    /usr/share/wayland-sessions/sauce-hyprland.desktop \
+    /usr/share/wayland-sessions/sauce-strata.desktop
+  rm -f /etc/systemd/system/greetd.service.d/10-sauce-silent-vt.conf
+  rmdir --ignore-fail-on-non-empty /etc/systemd/system/greetd.service.d 2>/dev/null || true
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl daemon-reload 2>/dev/null || true
+  fi
   if [[ -L /usr/local/bin/shell-greeter ]]; then
     rm -f /usr/local/bin/shell-greeter
   fi
@@ -78,10 +86,11 @@ rm -rf /usr/local/lib/shell
 install -dm755 \
   /usr/local/lib/shell/dist/native \
   /usr/local/lib/shell/dist/chunks \
+  /usr/local/lib/shell/dist/modules \
   /usr/local/lib/shell/bin \
   /usr/local/lib/shell/assets/fonts
 
-for f in greeter.js shell.js manifest.json; do
+for f in greeter.js shell.js svelte-compiler.js manifest.json; do
   if [[ -f "$ROOT/dist/$f" ]]; then
     install -m644 "$ROOT/dist/$f" "/usr/local/lib/shell/dist/$f"
   fi
@@ -90,6 +99,9 @@ done
 if [[ -d "$ROOT/dist/chunks" ]]; then
   # Never use `cp -a` (preserves unprivileged ownership -> greeter LPE!)
   cp -rL --no-preserve=ownership,mode "$ROOT/dist/chunks/." /usr/local/lib/shell/dist/chunks/
+fi
+if [[ -d "$ROOT/dist/modules" ]]; then
+  cp -rL --no-preserve=ownership,mode "$ROOT/dist/modules/." /usr/local/lib/shell/dist/modules/
 fi
 
 install -m755 "$SHELL_EXE" /usr/local/lib/shell/bin/shell
@@ -233,25 +245,110 @@ if [[ -n "$TARGET_USER" && -n "$TARGET_HOME" && -d "$TARGET_HOME" ]] && id -u --
       rm -f "$TMP_THEME"
     fi
   fi
+  # Sync the user's greeter settings (default session, hostname pill, power actions) into a
+  # root-owned, sanitized snapshot: the greetd user cannot read ~/.config/shell/settings.json.
+  USER_SETTINGS="$TARGET_HOME/.config/shell/settings.json"
+  GREETER_CFG="$(run_as_target gjs -m -e '
+    import GLib from "gi://GLib?version=2.0";
+    try {
+      const [ok, bytes] = GLib.file_get_contents(ARGV[0]);
+      if (ok && bytes) {
+        const d = JSON.parse(new TextDecoder().decode(bytes));
+        const o = (d.modules && d.modules.greeter && d.modules.greeter.options) || {};
+        const out = {};
+        if (typeof o.defaultSession === "string" && /^[A-Za-z0-9 ._\/-]{0,128}$/.test(o.defaultSession)) out.defaultSession = o.defaultSession.trim();
+        if (typeof o.showHostname === "boolean") out.showHostname = o.showHostname;
+        if (typeof o.showPowerActions === "boolean") out.showPowerActions = o.showPowerActions;
+        print(JSON.stringify(out));
+      }
+    } catch (_e) {}
+  ' "$USER_SETTINGS" 2>/dev/null | head -n1 || true)"
+  if [[ "$GREETER_CFG" == "{"*"}" ]]; then
+    TMP_GCFG="$(mktemp /var/cache/shell-greeter/.greeter.XXXXXX)"
+    printf '%s\n' "$GREETER_CFG" > "$TMP_GCFG"
+    chown root:root "$TMP_GCFG"
+    chmod 644 "$TMP_GCFG"
+    mv -f "$TMP_GCFG" /var/cache/shell-greeter/greeter.json
+    echo "[greeter] Synced greeter settings: /var/cache/shell-greeter/greeter.json"
+  fi
 fi
 
-# Install optional Niri session entry only when Niri is installed or SHELL_SESSION_EXEC is explicitly provided
-if [[ -n "${SHELL_SESSION_EXEC:-}" ]] || command -v niri-session >/dev/null 2>&1; then
-  install -dm755 /usr/share/wayland-sessions
-  SESSION_EXEC="${SHELL_SESSION_EXEC:-niri-session}"
+# Suppress VT text/cursor flash during greetd -> Wayland compositor DRM handoff
+if [[ -d /etc/systemd/system ]]; then
+  install -dm755 /etc/systemd/system/greetd.service.d
+  cat > /etc/systemd/system/greetd.service.d/10-sauce-silent-vt.conf <<'EOF'
+[Service]
+ExecStartPre=-/bin/sh -c "printf '\033[2J\033[H\033[?25l' > /dev/tty1"
+StandardInput=tty
+StandardOutput=null
+StandardError=journal
+TTYReset=no
+TTYVHangup=no
+TTYVTDisallocate=no
+EOF
+  chmod 644 /etc/systemd/system/greetd.service.d/10-sauce-silent-vt.conf
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl daemon-reload 2>/dev/null || true
+  fi
+fi
+
+SAUCE_SESSION_BIN=""
+for cand in "${BINDIR:-}/sauce-session" /usr/bin/sauce-session /usr/local/bin/sauce-session "$TARGET_HOME/.local/bin/sauce-session"; do
+  if [[ -n "$cand" && -x "$cand" ]]; then
+    SAUCE_SESSION_BIN="$cand"
+    break
+  fi
+done
+if [[ -z "$SAUCE_SESSION_BIN" ]] && command -v sauce-session >/dev/null 2>&1; then
+  SAUCE_SESSION_BIN="$(command -v sauce-session)"
+fi
+
+install -dm755 /usr/share/wayland-sessions
+rm -f /usr/share/wayland-sessions/shell-niri.desktop
+if [[ -n "${SHELL_SESSION_EXEC:-}" ]] || command -v niri-session >/dev/null 2>&1 || command -v niri >/dev/null 2>&1; then
+  SESSION_EXEC="${SHELL_SESSION_EXEC:-${SAUCE_SESSION_BIN:+$SAUCE_SESSION_BIN niri}}"
+  SESSION_EXEC="${SESSION_EXEC:-niri-session}"
   if [[ "$SESSION_EXEC" == *$'\n'* || "$SESSION_EXEC" == *$'\r'* || -z "$SESSION_EXEC" ]]; then
     echo "[greeter] Invalid SHELL_SESSION_EXEC (newlines/empty disallowed)" >&2
     exit 1
   fi
-  cat > /usr/share/wayland-sessions/shell-niri.desktop <<EOF
+  cat > /usr/share/wayland-sessions/sauce-niri.desktop <<EOF
 [Desktop Entry]
-Name=Sauce on Niri
+Name=Sauce (Niri)
 Comment=Modular GTK4 + Wayland Desktop Suite on Niri
 Exec=$SESSION_EXEC
 Type=Application
-DesktopNames=niri
+DesktopNames=niri;sauce
 EOF
-  chmod 644 /usr/share/wayland-sessions/shell-niri.desktop
+  chmod 644 /usr/share/wayland-sessions/sauce-niri.desktop
+fi
+
+if command -v Hyprland >/dev/null 2>&1 || command -v hyprland >/dev/null 2>&1 || command -v start-hyprland >/dev/null 2>&1; then
+  HYPR_EXEC="${SAUCE_SESSION_BIN:+$SAUCE_SESSION_BIN hyprland}"
+  HYPR_EXEC="${HYPR_EXEC:-Hyprland}"
+  cat > /usr/share/wayland-sessions/sauce-hyprland.desktop <<EOF
+[Desktop Entry]
+Name=Sauce (Hyprland)
+Comment=Modular GTK4 + Wayland Desktop Suite on Hyprland
+Exec=$HYPR_EXEC
+Type=Application
+DesktopNames=Hyprland;sauce
+EOF
+  chmod 644 /usr/share/wayland-sessions/sauce-hyprland.desktop
+fi
+
+if command -v strata >/dev/null 2>&1; then
+  STRATA_EXEC="${SAUCE_SESSION_BIN:+$SAUCE_SESSION_BIN strata}"
+  STRATA_EXEC="${STRATA_EXEC:-strata}"
+  cat > /usr/share/wayland-sessions/sauce-strata.desktop <<EOF
+[Desktop Entry]
+Name=Sauce (Strata)
+Comment=Modular GTK4 + Wayland Desktop Suite on Strata
+Exec=$STRATA_EXEC
+Type=Application
+DesktopNames=strata;sauce
+EOF
+  chmod 644 /usr/share/wayland-sessions/sauce-strata.desktop
 fi
 
 # Choose greeter Wayland host: prefer lightweight single-app kiosk `cage` (zero WM dependency),

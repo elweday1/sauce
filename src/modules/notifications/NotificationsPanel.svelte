@@ -49,6 +49,7 @@
 	let {
 		ctx,
 		presentation = 'popover',
+		active = true,
 		onback,
 		onBack,
 		onclose,
@@ -56,6 +57,7 @@
 	}: {
 		ctx?: ModuleContext;
 		presentation?: PresentationMode;
+		active?: boolean;
 		onback?: () => void;
 		onBack?: () => void;
 		onclose?: () => void;
@@ -66,9 +68,7 @@
 	const handleClose = $derived(onclose ?? onClose);
 
 	const notifs = $derived(notifStore.getNotifications(ctx));
-	const hasFocusModeModule = $derived(
-		Boolean(ctx?.getActiveModules?.().some((m) => m.id === 'focus-mode'))
-	);
+	const hasFocusModeModule = $derived(Boolean(ctx?.hasCapability?.('focus-mode')));
 
 	let panelWidget: any = null;
 	let page = $state<'main' | 'rules'>('main');
@@ -80,6 +80,8 @@
 	const collapseGroupTimers = new Map<string, ReturnType<typeof setTimeout>>();
 	let expandedMsgs = $state<Record<string, boolean>>({});
 	let replyDrafts = $state<Record<string, string>>({});
+	let copiedOtpId = $state<string | null>(null);
+	let copiedOtpTimer: ReturnType<typeof setTimeout> | null = null;
 	let dndMenu: ContextMenuApi | null = null;
 	let itemCtxMenus: Record<string, ContextMenuApi | null> = {};
 
@@ -88,13 +90,64 @@
 		groupLimit = 24;
 	});
 
-	const items = $derived(notifs?.items ?? []);
-	const dnd = $derived(Boolean(notifs?.dnd));
-	const dndUntilMs = $derived(notifs?.dndUntilMs ?? null);
-	const focusMode = $derived<FocusModeId>(notifs?.focusMode ?? 'none');
-	const privacyMask = $derived(Boolean(notifs?.privacyMask));
-	const mutedApps = $derived(notifs?.mutedApps ?? []);
-	const bypassApps = $derived(notifs?.bypassApps ?? []);
+	const emptySnap = {
+		items: [] as NotificationEntry[],
+		dnd: false,
+		dndUntilMs: null as number | null,
+		focusMode: 'none' as FocusModeId,
+		privacyMask: false,
+		mutedApps: [] as string[],
+		bypassApps: [] as string[]
+	};
+	let frozenSnap = $state.raw(
+		untrack(() =>
+			notifs
+				? {
+						items: notifs.items,
+						dnd: Boolean(notifs.dnd),
+						dndUntilMs: notifs.dndUntilMs,
+						focusMode: notifs.focusMode,
+						privacyMask: Boolean(notifs.privacyMask),
+						mutedApps: notifs.mutedApps,
+						bypassApps: notifs.bypassApps
+					}
+				: emptySnap
+		)
+	);
+	$effect(() => {
+		if (!active) return;
+		const src = notifs;
+		frozenSnap = src
+			? {
+					items: src.items,
+					dnd: Boolean(src.dnd),
+					dndUntilMs: src.dndUntilMs,
+					focusMode: src.focusMode,
+					privacyMask: Boolean(src.privacyMask),
+					mutedApps: src.mutedApps,
+					bypassApps: src.bypassApps
+				}
+			: emptySnap;
+	});
+
+	const items = $derived(active ? (notifs?.items ?? []) : frozenSnap.items);
+	const dnd = $derived(active ? Boolean(notifs?.dnd) : frozenSnap.dnd);
+	const dndUntilMs = $derived(active ? (notifs?.dndUntilMs ?? null) : frozenSnap.dndUntilMs);
+	const focusMode = $derived<FocusModeId>(active ? (notifs?.focusMode ?? 'none') : frozenSnap.focusMode);
+	const privacyMask = $derived(active ? Boolean(notifs?.privacyMask) : frozenSnap.privacyMask);
+	const mutedApps = $derived(active ? (notifs?.mutedApps ?? []) : frozenSnap.mutedApps);
+	const bypassApps = $derived(active ? (notifs?.bypassApps ?? []) : frozenSnap.bypassApps);
+
+	let clockNowMs = $state(Date.now());
+	$effect(() => {
+		if (!active) return;
+		clockNowMs = Date.now();
+		if (items.length === 0 && !dndUntilMs) return;
+		const tid = setInterval(() => {
+			clockNowMs = Date.now();
+		}, 30_000);
+		return () => clearInterval(tid);
+	});
 
 	const filteredItems = $derived.by(() => {
 		const q = searchQuery.trim().toLowerCase();
@@ -112,8 +165,9 @@
 	const remainingGroups = $derived(Math.max(0, groups.length - visibleGroups.length));
 	const totalCount = $derived(items.length);
 
-	// Prune per-notification UI state when notifications are dismissed
+	// Prune per-notification UI state when notifications are dismissed (gated on `active`)
 	$effect(() => {
+		if (!active) return;
 		const liveIds = new Set(items.map((it) => it.id));
 		const liveGroupKeys = new Set(groups.map((g) => g.key));
 		untrack(() => {
@@ -164,7 +218,7 @@
 		};
 	});
 	const activeFocusMeta = $derived(getFocusModeMeta(focusMode));
-	const dndRemainingText = $derived(formatRemainingMs(dndUntilMs));
+	const dndRemainingText = $derived(formatRemainingMs(dndUntilMs, clockNowMs));
 
 	const headerSubtitle = $derived.by(() => {
 		if (focusMode !== 'none') {
@@ -302,6 +356,18 @@
 		announce(panelWidget, `Reply sent to ${item.appName}`, 'medium');
 	}
 
+	function copyOtpInPanel(item: NotificationEntry): void {
+		if (!item.otpCode) return;
+		void clipboard.writeText(item.otpCode);
+		copiedOtpId = item.id;
+		announce(panelWidget, `Verification code ${item.otpCode} copied`, 'medium');
+		if (copiedOtpTimer !== null) clearTimeout(copiedOtpTimer);
+		copiedOtpTimer = setTimeout(() => {
+			copiedOtpTimer = null;
+			if (copiedOtpId === item.id) copiedOtpId = null;
+		}, 1200);
+	}
+
 	function clearGroup(group: NotificationGroup): void {
 		for (const it of group.items) {
 			void notifs?.dismiss(it.id);
@@ -391,6 +457,7 @@
 	}
 
 	const allKnownRuleApps = $derived.by(() => {
+		if (!active || page !== 'rules') return [];
 		const map = new Map<string, string>();
 		for (const m of mutedApps) map.set(m, m);
 		for (const b of bypassApps) map.set(b, b);
@@ -410,6 +477,10 @@
 		panelWidget = w;
 		return () => {
 			if (panelWidget === w) panelWidget = null;
+			if (copiedOtpTimer !== null) {
+				clearTimeout(copiedOtpTimer);
+				copiedOtpTimer = null;
+			}
 		};
 	});
 </script>
@@ -498,11 +569,11 @@
 								<label xalign={0} class="notif-app" ellipsize="end" max-width-chars={16}>
 									{item.appName}
 								</label>
-								<label class="shell-pop-sub shell-num">· {formatTimeAgo(item.timestampMs)}</label>
+								<label class="shell-pop-sub shell-num">· {formatTimeAgo(item.timestampMs, clockNowMs)}</label>
 								{#if appMuted}
 									<MatIcon name="notifications_off" size={12} class="shell-muted" />
 								{/if}
-								{#if item.snoozedUntilMs && item.snoozedUntilMs > Date.now()}
+								{#if item.snoozedUntilMs && item.snoozedUntilMs > clockNowMs}
 									<label class="shell-badge info">Snoozed</label>
 								{/if}
 							</box>
@@ -644,6 +715,23 @@
 				</box>
 			{/if}
 
+			{#if item.otpCode && !isCollapsedGroup && !privacyMask}
+				<button
+					class={['notif-otp-btn', { copied: copiedOtpId === item.id }]}
+					focusable
+					aria-label={`Copy verification code ${item.otpCode}`}
+					tooltip={`Copy ${item.otpCode} to clipboard`}
+					onclick={() => copyOtpInPanel(item)}
+				>
+					<box spacing={6} halign="center" valign="center">
+						<MatIcon name={copiedOtpId === item.id ? 'check' : 'content_copy'} size={14} />
+						<label class="shell-num">
+							{copiedOtpId === item.id ? 'Copied' : `Copy ${item.otpDisplay ?? item.otpCode}`}
+						</label>
+					</box>
+				</button>
+			{/if}
+
 			{#if item.supportsReply && !isCollapsedGroup && !privacyMask}
 				<box class="notif-reply-row" spacing={6} valign="center">
 					<entry
@@ -699,7 +787,7 @@
 >
 	<stack
 		transition-type="slide-left-right"
-		transition-duration={scaleDuration(200)}
+		transition-duration={scaleDuration(180)}
 		vhomogeneous={false}
 		hhomogeneous={true}
 		visible-child-name={page}
@@ -949,7 +1037,7 @@
 									<revealer
 										reveal-child={isGroupExpanded}
 										transition-type="slide-down"
-										transition-duration={scaleDuration(190)}
+										transition-duration={scaleDuration(180)}
 									>
 										{#if mountedGroups[group.key]}
 											<box orientation="vertical" spacing={2} margin-top={2}>

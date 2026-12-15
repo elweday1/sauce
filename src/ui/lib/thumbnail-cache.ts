@@ -231,6 +231,39 @@ function closeStreamAsync(GLib: any, stream: any): void {
 	}
 }
 
+/**
+ * Computes aspect-fill cover decode dimensions bounded safely by source resolution and memory limits
+ * so high-DPI wallpapers never downscale to 1280px and upscale back up.
+ */
+export function computeCoverDecodeSize(
+	GdkPixbuf: any,
+	filePath: string,
+	targetW: number,
+	targetH: number,
+	crop: boolean
+): { decodeW: number; decodeH: number } {
+	if (!crop) return { decodeW: targetW, decodeH: targetH };
+	try {
+		const info = GdkPixbuf?.Pixbuf?.get_file_info?.(filePath);
+		const fmt = Array.isArray(info) ? info[0] : null;
+		const srcW = Number(Array.isArray(info) ? info[1] : 0);
+		const srcH = Number(Array.isArray(info) ? info[2] : 0);
+		if (fmt && srcW > 0 && srcH > 0) {
+			const coverScale = Math.max(targetW / srcW, targetH / srcH);
+			const effScale = Math.min(1, coverScale);
+			return {
+				decodeW: Math.max(1, Math.min(7680, Math.ceil(srcW * effScale))),
+				decodeH: Math.max(1, Math.min(7680, Math.ceil(srcH * effScale)))
+			};
+		}
+	} catch {
+		// Fall back to bounded target estimate when header probing is unavailable
+	}
+	const cap = Math.max(targetW, targetH) <= 512 ? 1280 : 4096;
+	const side = Math.min(cap, Math.max(targetW, targetH) * 2);
+	return { decodeW: side, decodeH: side };
+}
+
 function decodeStreamAtScaleAsync(
 	GdkPixbuf: any,
 	stream: any,
@@ -553,25 +586,38 @@ function awaitInFlightJob(
 		let settled = false;
 		let sigId: number | null = null;
 
-		const cleanup = () => {
+		const cleanup = (fromCancellable = false) => {
 			job.waiters.delete(token);
 			if (hasSignal) {
-				signal?.removeEventListener('abort', onCancel);
+				signal?.removeEventListener('abort', onSignalAbort);
 			}
 			if (sigId !== null) {
-				try {
-					callerCancellable.disconnect?.(sigId);
-				} catch {
-					// ignore
-				}
+				const id = sigId;
 				sigId = null;
+				// g_cancellable_cancel() holds non-recursive cancellable_mutex while emitting
+				// 'cancelled'; calling g_cancellable_disconnect() synchronously inside it deadlocks GLib.
+				if (fromCancellable) {
+					setTimeout(() => {
+						try {
+							callerCancellable.disconnect?.(id);
+						} catch {
+							// ignore
+						}
+					}, 0);
+				} else {
+					try {
+						callerCancellable.disconnect?.(id);
+					} catch {
+						// ignore
+					}
+				}
 			}
 		};
 
-		const onCancel = () => {
+		const onCancel = (fromCancellable = false) => {
 			if (settled) return;
 			settled = true;
-			cleanup();
+			cleanup(fromCancellable);
 			if (job.waiters.size === 0) {
 				try {
 					job.internalCancellable?.cancel?.();
@@ -582,19 +628,21 @@ function awaitInFlightJob(
 			resolve(null);
 		};
 
+		const onSignalAbort = () => onCancel(false);
+
 		if (hasSignal) {
-			signal!.addEventListener('abort', onCancel, { once: true });
+			signal!.addEventListener('abort', onSignalAbort, { once: true });
 		}
 		if (hasCancellable) {
 			try {
-				sigId = callerCancellable.connect(onCancel);
+				sigId = callerCancellable.connect(() => onCancel(true));
 			} catch {
 				sigId = null;
 			}
 		}
 
 		if (signal?.aborted || callerCancellable?.is_cancelled?.()) {
-			onCancel();
+			onCancel(false);
 			return;
 		}
 
@@ -662,7 +710,7 @@ export async function requestThumbnail(
 		const mtime = await queryMtimeAsync(GioLocal, GLib, srcFile, internalCancellable);
 		if (internalCancellable?.is_cancelled?.()) return null;
 
-		const diskHash = hashCacheKey(`${normalized}|${mtime}|${targetW}x${targetH}|${crop ? 'c' : 'f'}|b${blur}`);
+		const diskHash = hashCacheKey(`${normalized}|${mtime}|${targetW}x${targetH}|${crop ? 'c' : 'f'}|b${blur}|v2`);
 		const diskPath = `${ensureCacheDir()}/${diskHash}.png`;
 
 		const diskFile = GioLocal.File.new_for_path(diskPath);
@@ -686,9 +734,13 @@ export async function requestThumbnail(
 
 		let decoded: any;
 		try {
-			// When aspect-fill cropping, decode slightly oversized so wide/tall images still cover targetW×targetH
-			const decodeW = crop ? Math.min(1280, Math.max(targetW, targetH) * 2) : targetW;
-			const decodeH = crop ? Math.min(1280, Math.max(targetW, targetH) * 2) : targetH;
+			const { decodeW, decodeH } = computeCoverDecodeSize(
+				GdkPixbuf,
+				normalized,
+				targetW,
+				targetH,
+				crop
+			);
 			decoded = await decodeStreamAtScaleAsync(
 				GdkPixbuf,
 				srcStream,

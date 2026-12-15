@@ -1,7 +1,11 @@
-/* Audio Applet Scoped Styles (GTK4-safe, 100% semantic tokens) */
+/* Audio Module Scoped Styles (GTK4-safe, 100% semantic design tokens across Glass, Paper, Ink, Slate) */
 
 .audio-panel-standalone {
 	padding: 14px;
+}
+
+.audio-panel-settings {
+	padding: 4px 0;
 }
 
 .audio-pill-pct {
@@ -14,28 +18,44 @@
 	font-size: var(--shell-text-xs);
 }
 
+button.shell-icon-btn.audio-mic-muted {
+	background-color: var(--shell-danger-bg);
+	border-color: color-mix(in srgb, var(--shell-danger) 50%, var(--shell-border));
+	color: var(--shell-danger);
+}
+
 /* === Hero Master Output & Input Cards === */
 .audio-hero-card {
 	padding: 12px;
 	border-radius: var(--shell-radius-card);
 	background-color: var(--shell-card-bg);
-	border: 1px solid var(--shell-border);
+	border: var(--sauce-stroke-width, 1px) solid var(--shell-border);
+	transition: border-color var(--shell-dur-fast) ease;
 }
 
 .audio-hero-card.overdrive {
-	border-color: color-mix(in srgb, var(--shell-warn) 55%, var(--shell-border));
+	border-color: color-mix(in srgb, var(--shell-warn) 62%, var(--shell-border));
 }
 
 .audio-hero-card.muted {
 	border-color: var(--shell-border);
 }
 
+.audio-device-static {
+	padding: 4px 6px;
+}
+
 button.audio-device-picker-btn {
 	padding: 6px 8px;
 	border-radius: var(--shell-radius-control);
 	background-color: var(--shell-tint-1);
-	border: 1px solid transparent;
-	transition: background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease;
+	background-image: none;
+	color: var(--shell-fg);
+	border: var(--sauce-stroke-width, 1px) solid transparent;
+	box-shadow: none;
+	transition:
+		background-color var(--shell-dur-fast) ease,
+		border-color var(--shell-dur-fast) ease;
 }
 
 button.audio-device-picker-btn:hover {
@@ -54,31 +74,42 @@ button.audio-device-picker-btn.open {
 	border-top: 1px solid var(--shell-border);
 }
 
+/* === Unified Percentage Readout Badge (parity with Control Center & Displays) === */
 .audio-pct-badge {
 	min-width: 44px;
-	padding: 3px 7px;
+	padding: 3px 8px;
 	border-radius: var(--shell-radius-chip);
 	background-color: var(--shell-pill-bg);
 	border: 1px solid var(--shell-border);
 	font-family: var(--shell-mono-font);
 	font-size: var(--shell-text-xs);
-	font-weight: 600;
+	font-weight: 700;
 	color: var(--shell-fg);
+	transition:
+		background-color var(--shell-dur-fast) ease,
+		border-color var(--shell-dur-fast) ease,
+		color var(--shell-dur-fast) ease;
+}
+
+.audio-pct-badge.compact {
+	min-width: 40px;
+	padding: 2px 7px;
 }
 
 .audio-pct-badge.dragging {
-	background-color: var(--shell-pill-active-bg);
-	border-color: color-mix(in srgb, var(--shell-secondary) 55%, transparent);
-	color: var(--shell-secondary);
+	background-color: var(--shell-primary);
+	border-color: var(--shell-primary);
+	color: var(--shell-on-primary);
 }
 
 .audio-pct-badge.overdrive {
 	background-color: var(--shell-warn-bg);
-	border-color: color-mix(in srgb, var(--shell-warn) 55%, transparent);
-	color: var(--shell-warn);
+	border-color: color-mix(in srgb, var(--shell-warn) 68%, var(--shell-border));
+	color: var(--shell-fg);
 }
 
 .audio-pct-badge.muted {
+	background-color: var(--shell-tint-1);
 	color: var(--shell-fg-muted);
 }
 
@@ -86,30 +117,119 @@ button.audio-device-picker-btn.open {
 	padding: 6px 8px;
 	border-radius: var(--shell-radius-xs);
 	background-color: var(--shell-warn-bg);
-	border: 1px solid color-mix(in srgb, var(--shell-warn) 55%, transparent);
+	border: 1px solid color-mix(in srgb, var(--shell-warn) 60%, var(--shell-border));
 }
 
+.audio-card-divider {
+	min-height: 1px;
+	margin: 2px 0;
+	background-color: var(--shell-border);
+}
+
+.audio-mic-meter-row {
+	padding: 2px 2px 0 2px;
+}
+
+/* === Empty States === */
 .audio-empty-state {
-	padding: 20px 14px;
+	padding: 22px 14px;
 }
 
+/* === Per-App Mixer Streams & Avatars === */
 .audio-stream-card {
-	padding: 8px 10px;
-	border-radius: var(--shell-radius-control);
-	background-color: var(--shell-tint-1);
-	border: 1px solid transparent;
-	transition: background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease;
+	padding: 9px 10px;
+	border-radius: var(--shell-radius-card);
+	background-color: var(--shell-card-bg);
+	border: var(--sauce-stroke-width, 1px) solid var(--shell-border);
+	transition:
+		background-color var(--shell-dur-fast) ease,
+		border-color var(--shell-dur-fast) ease;
 }
 
 .audio-stream-card:hover {
 	background-color: var(--shell-card-hover);
-	border-color: var(--shell-border);
+	border-color: var(--shell-border-strong);
+}
+
+.audio-stream-card.active-stream {
+	border-color: color-mix(in srgb, var(--shell-primary) 34%, var(--shell-border));
+}
+
+.audio-stream-card.muted-stream {
+	opacity: 0.86;
+}
+
+.audio-stream-title {
+	font-weight: 600;
+	color: var(--shell-fg);
+}
+
+.audio-app-avatar {
+	min-width: 28px;
+	min-height: 28px;
+	padding: 0;
+	border-radius: var(--shell-radius-control);
+	background-color: var(--shell-tint-2);
+	border: 1px solid var(--shell-border);
+	color: var(--shell-fg);
+}
+
+.audio-app-avatar.sm {
+	min-width: 24px;
+	min-height: 24px;
+	border-radius: var(--shell-radius-xs);
+}
+
+.audio-app-avatar.active {
+	background-color: color-mix(in srgb, var(--shell-primary) 16%, var(--shell-tint-2));
+	border-color: color-mix(in srgb, var(--shell-primary) 38%, var(--shell-border));
+}
+
+.audio-app-avatar.muted {
+	opacity: 0.54;
+}
+
+button.audio-route-btn {
+	min-height: 28px;
+	padding: 0 9px;
 }
 
 .audio-route-well {
 	margin-top: 4px;
-	padding: 6px;
+	padding: 7px;
 	border-radius: var(--shell-radius-control);
 	background-color: var(--shell-well-bg);
-	border: 1px solid var(--shell-border);
+	border: var(--sauce-stroke-width, 1px) solid var(--shell-border);
+}
+
+.audio-inline-apps {
+	padding: 9px 10px;
+}
+
+.audio-inline-app-row {
+	padding: 3px 0;
+	border-bottom: 1px solid var(--shell-tint-1);
+}
+
+.audio-inline-app-row:last-child {
+	border-bottom: none;
+	padding-bottom: 0;
+}
+
+.audio-group-substreams {
+	margin-top: 4px;
+	padding: 7px 8px;
+	border-radius: var(--shell-radius-control);
+	background-color: var(--shell-well-bg);
+	border: var(--sauce-stroke-width, 1px) solid var(--shell-border);
+}
+
+.audio-substream-row {
+	padding: 5px 0;
+	border-bottom: 1px solid var(--shell-tint-2);
+}
+
+.audio-substream-row:last-child {
+	border-bottom: none;
+	padding-bottom: 0;
 }

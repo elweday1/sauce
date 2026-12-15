@@ -1,14 +1,29 @@
-/* ============================================================================
-   CONTROL CENTER CONTAINER MODULE STYLES (src/modules/control-center/style.css)
-   Refined frosted-glass edit mode, whisper-thin resize grip, floating micro
-   pin/remove capsule, and GPU spring DnD overlays.
-   100% GTK 4.22.5 valid, ZERO `outline: none`.
-   ============================================================================ */
+/*
+ * Control Center Module Layout & Ergonomic Polish (`src/modules/control-center/style.css`).
+ *
+ * All surface fills, radii, borders, elevation shadows, and motion timings cascade
+ * cleanly from `tokens.css` + `primitives.css` (500) < this stylesheet (550) <
+ * active theme skin (620) < accessibility overrides (660).
+ */
 
 .cc-panel-root {
 	min-width: 280px;
 }
 
+.cc-panel-root.standalone {
+	padding: 12px;
+}
+
+/* === Bar Pill Glyphs (High Contrast Across Dark/Light Glass, Paper, Ink, Slate) === */
+.cc-pill .cc-pill-glyph.on {
+	color: color-mix(in srgb, var(--shell-fg) 68%, var(--shell-secondary));
+}
+
+.cc-pill .cc-pill-glyph.off {
+	color: var(--shell-fg-muted);
+}
+
+/* === Root Header Bar & Inline Toast Banner === */
 .cc-header-bar {
 	min-height: 40px;
 	padding: 0 2px 2px 2px;
@@ -16,7 +31,17 @@
 	background-color: transparent;
 	background-image: none;
 	border: none;
+	border-bottom: 1px solid transparent;
 	box-shadow: none;
+	transition:
+		padding var(--shell-dur-fast) ease,
+		border-color var(--shell-dur-fast) ease;
+}
+
+.cc-header-bar.editing {
+	padding: 0 2px 6px 2px;
+	margin-bottom: 2px;
+	border-bottom-color: color-mix(in srgb, var(--shell-primary) 28%, var(--shell-border));
 }
 
 .cc-user-avatar {
@@ -24,48 +49,152 @@
 	min-height: 40px;
 	padding: 0;
 	border-radius: var(--shell-radius-chip);
-	background-color: color-mix(in srgb, var(--shell-primary) 16%, var(--shell-tint-2));
-	border: 1px solid color-mix(in srgb, var(--shell-primary) 28%, var(--shell-tint-3));
+	background-color: var(--shell-tint-2);
+	border: 1px solid var(--shell-tint-3);
 }
 
 .cc-user-avatar.photo {
 	background-color: transparent;
-	border-color: color-mix(in srgb, var(--shell-fg) 18%, transparent);
+	border-color: color-mix(in srgb, var(--shell-fg) 20%, transparent);
 }
 
 .cc-user-avatar.editing {
-	background-color: color-mix(in srgb, var(--shell-primary) 22%, var(--shell-tint-2));
-	border-color: color-mix(in srgb, var(--shell-primary) 42%, transparent);
+	background-color: color-mix(in srgb, var(--shell-primary) 10%, var(--shell-tint-2));
+	border-color: color-mix(in srgb, var(--shell-primary) 32%, transparent);
 }
 
-.cc-subpage-wrap {
-	min-height: 360px;
+.cc-avatar-icon {
+	color: color-mix(in srgb, var(--shell-fg) 42%, var(--shell-primary));
 }
 
-/* === Refined Frosted Edit Mode & Tile Overlay === */
-.cc-tile-wrap {
+.cc-panel-root button.cc-power-btn {
+	color: color-mix(in srgb, var(--shell-error) 86%, var(--shell-fg));
+}
+
+.cc-panel-root button.cc-power-btn:hover {
+	color: var(--shell-on-danger);
+}
+
+.cc-toast-banner {
+	padding: 7px 10px;
 	border-radius: var(--shell-radius-card);
+	background-color: color-mix(in srgb, var(--shell-primary) 8%, var(--shell-card-bg));
+	border: 1px solid color-mix(in srgb, var(--shell-primary) 26%, var(--shell-border));
+	box-shadow: none;
+}
+
+.cc-toast-label {
+	font-size: var(--shell-text-sm);
+	font-weight: 600;
+	color: var(--shell-fg);
+}
+
+button.cc-toast-undo {
+	min-height: 24px;
+	padding: 2px 10px;
+	border-radius: var(--shell-radius-chip);
+	font-weight: 600;
+}
+
+button.cc-toast-dismiss {
+	min-width: 26px;
+	min-height: 26px;
+	padding: 0;
+	border-radius: var(--shell-radius-chip);
+}
+
+.tablet-mode button.cc-toast-dismiss {
+	min-width: 44px;
+	min-height: 44px;
+}
+
+/* === Subpage Container & Add-Tile Picker === */
+.cc-subpage-wrap {
+	min-height: 180px;
+}
+
+.cc-add-list {
+	padding: 4px;
+}
+
+button.cc-add-row {
+	padding: 8px 10px;
+	border-radius: var(--shell-radius-card);
+}
+
+.cc-icon-badge {
+	min-width: 34px;
+	min-height: 34px;
+	border-radius: var(--shell-radius-icon);
+	background-color: var(--shell-tint-2);
+	border: 1px solid var(--shell-border);
+}
+
+.cc-badge-icon {
+	color: color-mix(in srgb, var(--shell-fg) 42%, var(--shell-primary));
+}
+
+.cc-add-span-badge {
+	padding: 2px 7px;
+	border-radius: var(--shell-radius-chip);
+}
+
+.cc-add-empty {
+	padding: 16px;
+}
+
+/* === Control Center Tile & Slider Typography & Ergonomics === */
+.cc-panel-root centerbox > .tile-subtitle {
+	font-weight: 600;
+	color: var(--shell-fg);
+}
+
+.cc-panel-root .tile-value {
+	font-weight: 600;
+	color: var(--shell-fg-muted);
+}
+
+.cc-panel-root .tile-value.dragging {
+	color: color-mix(in srgb, var(--shell-fg) 62%, var(--shell-primary));
+}
+
+.cc-panel-root .tile-meter-host:hover {
+	border-color: var(--shell-border-strong);
+}
+
+.cc-panel-root .tile.interactive:hover .tile-chevron {
+	color: var(--shell-fg);
+	transform: translateX(2px);
+}
+
+.cc-panel-root .tile.interactive:dir(rtl):hover .tile-chevron {
+	transform: translateX(-2px);
+}
+
+/* === Refined Edit Mode & Tile Overlay === */
+.cc-tile-wrap {
 	transition: opacity var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1);
 }
 
 .cc-tile-wrap.editing .cc-tile-content {
-	opacity: 0.78;
+	opacity: 0.8;
 	transition: opacity var(--shell-dur-fast) ease;
 }
 
 .cc-tile-wrap.editing:hover .cc-tile-content,
 .cc-tile-wrap.selected .cc-tile-content {
-	opacity: 0.94;
+	opacity: 0.96;
 }
 
-/* Hide expand chevrons in Edit Mode so the right-edge resize grip breathes cleanly */
-.cc-tile-wrap.editing .tile-chevron {
+/* Hide expand chevrons & capsule triggers in Edit Mode so resize grips breathe cleanly */
+.cc-tile-wrap.editing .tile-chevron,
+.cc-tile-wrap.editing .tile-capsule-expand-btn {
 	opacity: 0;
 }
 
 .cc-edit-overlay {
 	border-radius: var(--shell-radius-card);
-	border: 1px solid color-mix(in srgb, var(--shell-fg) 16%, transparent);
+	border: 1px solid color-mix(in srgb, var(--shell-fg) 18%, transparent);
 	background-color: var(--shell-tint-1);
 	transition:
 		border-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
@@ -74,38 +203,44 @@
 }
 
 .cc-edit-overlay:hover {
-	border-color: color-mix(in srgb, var(--shell-secondary) 46%, transparent);
-	background-color: color-mix(in srgb, var(--shell-primary) 7%, transparent);
+	border-color: color-mix(in srgb, var(--shell-primary) 52%, transparent);
+	background-color: color-mix(in srgb, var(--shell-primary) 8%, transparent);
 }
 
 .cc-tile-wrap.selected .cc-edit-overlay {
-	border: 1.5px solid color-mix(in srgb, var(--shell-secondary) 78%, transparent);
-	background-color: color-mix(in srgb, var(--shell-primary) 10%, transparent);
-	box-shadow: var(--shell-rim-highlight-strong);
+	border-color: var(--shell-primary);
+	background-color: color-mix(in srgb, var(--shell-primary) 11%, transparent);
+	box-shadow:
+		inset 0 0 0 1px color-mix(in srgb, var(--shell-primary) 54%, transparent),
+		var(--shell-rim-highlight-strong);
 }
 
 .cc-tile-wrap.resizing .cc-edit-overlay {
-	border: 1.5px solid var(--shell-secondary);
+	border-color: var(--shell-primary);
 	background-color: color-mix(in srgb, var(--shell-primary) 16%, transparent);
 	box-shadow: var(--shell-shadow-popover);
 }
 
-/* Sleek Floating Micro-Capsule for Pin & Remove (appears cleanly on hover/selection, stays subtle if pinned) */
+/* Sleek Floating Micro-Capsule for Pin & Remove (subtle at rest unless pinned/hovered/selected) */
 .cc-edit-capsule {
 	padding: 2px 3px;
 	border-radius: var(--shell-radius-chip);
-	background-color: color-mix(in srgb, var(--shell-surface-elevated) 84%, transparent);
+	background-color: color-mix(in srgb, var(--shell-surface-elevated) 86%, transparent);
 	border: 1px solid var(--shell-border-strong);
 	box-shadow: var(--shell-shadow-bar);
-	opacity: 0.38;
+	opacity: 0.28;
 	transition:
 		opacity var(--shell-dur-fast) ease,
 		background-color var(--shell-dur-fast) ease,
 		border-color var(--shell-dur-fast) ease;
 }
 
+.cc-tile-wrap.compact .cc-edit-capsule {
+	padding: 1px 2px;
+}
+
 .cc-edit-capsule.has-pinned {
-	opacity: 0.88;
+	opacity: 0.92;
 }
 
 .cc-edit-overlay:hover .cc-edit-capsule,
@@ -117,8 +252,8 @@
 
 button.cc-edit-remove,
 button.cc-edit-pin {
-	min-width: 18px;
-	min-height: 18px;
+	min-width: 19px;
+	min-height: 19px;
 	padding: 0;
 	margin: 0;
 	border-radius: var(--shell-radius-chip);
@@ -129,20 +264,23 @@ button.cc-edit-pin {
 	box-shadow: none;
 	transition:
 		background-color var(--shell-dur-fast) ease,
-		color var(--shell-dur-fast) ease,
-		transform var(--shell-dur-micro) cubic-bezier(0.2, 0, 0, 1);
+		color var(--shell-dur-fast) ease;
+}
+
+.cc-tile-wrap.compact button.cc-edit-remove,
+.cc-tile-wrap.compact button.cc-edit-pin {
+	min-width: 16px;
+	min-height: 16px;
 }
 
 button.cc-edit-remove:hover {
-	background-color: color-mix(in srgb, var(--shell-error) 86%, transparent);
+	background-color: var(--shell-error);
 	color: var(--shell-on-danger);
-	transform: scale(1.06);
 }
 
 button.cc-edit-pin:hover {
 	background-color: var(--shell-tint-3);
 	color: var(--shell-fg);
-	transform: scale(1.06);
 }
 
 button.cc-edit-pin.pinned {
@@ -150,7 +288,21 @@ button.cc-edit-pin.pinned {
 	color: var(--shell-on-primary);
 }
 
-/* Whisper-thin right-edge resize grip (generous invisible hitbox, refined vertical hairline) */
+button.cc-edit-pin.pinned:hover {
+	background-color: color-mix(in srgb, var(--shell-primary) 86%, var(--shell-fg));
+}
+
+.cc-edit-size-badge {
+	padding: 1px 6px;
+	border-radius: var(--shell-radius-chip);
+	font-size: var(--shell-text-xs);
+	font-weight: 700;
+	background-color: color-mix(in srgb, var(--shell-surface-solid) 92%, transparent);
+	color: color-mix(in srgb, var(--shell-fg) 64%, var(--shell-primary));
+	border: 1px solid color-mix(in srgb, var(--shell-primary) 42%, var(--shell-border));
+}
+
+/* Right-edge horizontal resize grip */
 .cc-resize-handle-zone {
 	min-width: 18px;
 	padding-right: 4px;
@@ -162,10 +314,6 @@ button.cc-edit-pin.pinned {
 .cc-tile-wrap.compact .cc-resize-handle-zone {
 	min-width: 14px;
 	padding-right: 3px;
-}
-
-.cc-resize-handle-zone:hover {
-	background-color: transparent;
 }
 
 .cc-resize-pill {
@@ -183,8 +331,6 @@ button.cc-edit-pin.pinned {
 }
 
 .cc-tile-wrap.compact .cc-resize-pill {
-	opacity: 0;
-	min-width: 2px;
 	min-height: 14px;
 }
 
@@ -193,22 +339,60 @@ button.cc-edit-pin.pinned {
 	opacity: 0.92;
 	min-width: 3px;
 	min-height: 22px;
-	background-color: color-mix(in srgb, var(--shell-secondary) 82%, transparent);
+	background-color: color-mix(in srgb, var(--shell-primary) 82%, transparent);
 }
 
 .cc-resize-handle-zone:hover .cc-resize-pill,
-.cc-resize-pill.active,
 .cc-tile-wrap.resizing .cc-resize-pill {
 	opacity: 1;
 	min-width: 4px;
 	min-height: 28px;
-	background-color: var(--shell-secondary);
+	background-color: var(--shell-primary);
 }
 
-/* Single bottom-right 2D corner grip */
-.cc-resize-corner-zone {
+/* Bottom-edge vertical resize grip */
+.cc-resize-bottom-zone {
+	min-height: 16px;
+	padding-bottom: 4px;
+	border-radius: 0 0 var(--shell-radius-card) var(--shell-radius-card);
+	background-color: transparent;
+	transition: background-color var(--shell-dur-fast) ease;
+}
+
+.cc-resize-pill-y {
 	min-width: 22px;
-	min-height: 22px;
+	min-height: 2px;
+	border-radius: var(--shell-radius-chip);
+	background-color: var(--shell-tint-4);
+	box-shadow: none;
+	opacity: 0;
+	transition:
+		min-width var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
+		min-height var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
+		opacity var(--shell-dur-fast) ease,
+		background-color var(--shell-dur-fast) ease;
+}
+
+.cc-tile-wrap.selected .cc-resize-pill-y,
+.cc-edit-overlay:hover .cc-resize-pill-y {
+	opacity: 0.92;
+	min-width: 28px;
+	min-height: 3px;
+	background-color: color-mix(in srgb, var(--shell-primary) 82%, transparent);
+}
+
+.cc-resize-bottom-zone:hover .cc-resize-pill-y,
+.cc-tile-wrap.resizing .cc-resize-pill-y {
+	opacity: 1;
+	min-width: 34px;
+	min-height: 4px;
+	background-color: var(--shell-primary);
+}
+
+/* Bottom-right 2D corner grip (uses --shell-radius-inner so outer card corners stay concentric) */
+.cc-resize-corner-zone {
+	min-width: 20px;
+	min-height: 20px;
 	padding: 0 5px 5px 0;
 	border-radius: 0 0 var(--shell-radius-card) 0;
 	background-color: transparent;
@@ -217,11 +401,18 @@ button.cc-edit-pin.pinned {
 .cc-resize-corner-grip {
 	min-width: 10px;
 	min-height: 10px;
-	border-right: 2.5px solid color-mix(in srgb, var(--shell-fg) 46%, transparent);
-	border-bottom: 2.5px solid color-mix(in srgb, var(--shell-fg) 46%, transparent);
-	border-radius: 0 0 8px 0;
-	opacity: 0.35;
-	transition: border-color var(--shell-dur-fast) ease, opacity var(--shell-dur-fast) ease;
+	border-right: 2.5px solid color-mix(in srgb, var(--shell-fg) 48%, transparent);
+	border-bottom: 2.5px solid color-mix(in srgb, var(--shell-fg) 48%, transparent);
+	border-radius: 0 0 var(--shell-radius-inner) 0;
+	opacity: 0.32;
+	transition:
+		border-color var(--shell-dur-fast) ease,
+		opacity var(--shell-dur-fast) ease;
+}
+
+.cc-tile-wrap.compact .cc-resize-corner-grip {
+	min-width: 8px;
+	min-height: 8px;
 }
 
 .cc-edit-overlay:hover .cc-resize-corner-grip,
@@ -238,8 +429,8 @@ button.cc-edit-pin.pinned {
 	font-size: var(--shell-text-sm);
 	font-weight: 700;
 	background-color: color-mix(in srgb, var(--shell-surface-solid) 92%, transparent);
-	color: var(--shell-secondary);
-	border: 1px solid color-mix(in srgb, var(--shell-secondary) 48%, transparent);
+	color: color-mix(in srgb, var(--shell-fg) 62%, var(--shell-primary));
+	border: 1px solid color-mix(in srgb, var(--shell-primary) 48%, transparent);
 }
 
 /* Hide underlying tile cleanly while lifted in DragOverlay or stretching in ResizeGhost */
@@ -250,21 +441,31 @@ button.cc-edit-pin.pinned {
 	opacity: 0;
 }
 
-/* Transparent Dotted Drop Silhouette */
+/* Crisp Dashed Drop Silhouette */
 .cc-drop-shadow {
 	border-radius: var(--shell-radius-card);
-	border: 1.5px dotted color-mix(in srgb, var(--shell-fg) 38%, transparent);
-	background-color: transparent;
+	border: 1.5px dashed color-mix(in srgb, var(--shell-primary) 54%, var(--shell-fg));
+	background-color: color-mix(in srgb, var(--shell-primary) 7%, transparent);
 	box-shadow: none;
 }
 
 /* Continuous 180Hz Fluid Resize Ghost */
 .cc-resize-ghost {
-	padding: 0 0 0 8px;
+	padding: 0 8px;
 	border-radius: var(--shell-radius-card);
 	background-color: var(--shell-card-bg);
-	border: 1px solid color-mix(in srgb, var(--shell-fg) 26%, transparent);
+	border: 1px solid color-mix(in srgb, var(--shell-primary) 44%, var(--shell-border));
 	box-shadow: var(--shell-shadow-popover);
+}
+
+.cc-resize-ghost.axis-x,
+.cc-resize-ghost.axis-xy {
+	border-right: 2px solid var(--shell-primary);
+}
+
+.cc-resize-ghost.axis-y,
+.cc-resize-ghost.axis-xy {
+	border-bottom: 2px solid var(--shell-primary);
 }
 
 /* Lifted Real-Tile DragOverlay Card — keeps exact neutral edit-mode tile style */
@@ -278,7 +479,7 @@ button.cc-edit-pin.pinned {
 
 .cc-drag-overlay .tile,
 .cc-drag-overlay button.tile {
-	border-color: color-mix(in srgb, var(--shell-fg) 24%, transparent);
+	border-color: color-mix(in srgb, var(--shell-fg) 26%, transparent);
 }
 
 .cc-drag-overlay.settling {
@@ -308,7 +509,7 @@ button.cc-edit-pin.pinned {
 }
 
 .tile-capsule-val.dragging {
-	color: var(--shell-fg);
+	color: color-mix(in srgb, var(--shell-fg) 62%, var(--shell-primary));
 }
 
 .tile-icon-circle.tile-capsule-icon,
@@ -333,11 +534,15 @@ button.tile-icon-circle.tile-capsule-icon:hover {
 	background-color: var(--shell-tint-4);
 }
 
+button.tile-icon-circle.tile-capsule-icon.active:hover {
+	background-color: var(--shell-tint-4);
+}
+
 .tile-vertical-pct-pill {
 	padding: 0;
 	margin-left: 0;
 	background-color: transparent;
-	color: var(--shell-fg-muted);
+	color: color-mix(in srgb, var(--shell-fg) 76%, var(--shell-fg-muted));
 	font-size: var(--shell-text-sm);
 	font-weight: 600;
 	text-shadow: none;
@@ -352,11 +557,10 @@ button.tile-capsule-expand-btn {
 	background-image: none;
 	border: 1px solid transparent;
 	box-shadow: none;
-	color: var(--shell-fg-subtle);
+	color: var(--shell-fg-muted);
 	transition:
 		background-color var(--shell-dur-fast) ease,
-		color var(--shell-dur-fast) ease,
-		transform var(--shell-dur-micro) ease;
+		color var(--shell-dur-fast) ease;
 }
 
 button.tile-capsule-expand-btn:hover {
@@ -365,5 +569,5 @@ button.tile-capsule-expand-btn:hover {
 }
 
 button.tile-capsule-expand-btn:active {
-	transform: scale(0.92);
+	opacity: 0.86;
 }

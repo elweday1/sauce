@@ -254,9 +254,22 @@ export interface CompositorColorPickerFacet {
 	pickColor(): Promise<string | null>;
 }
 
+export interface VisibleWindowRect {
+	readonly id: string;
+	readonly title: string;
+	readonly appId: string;
+	readonly x: number;
+	readonly y: number;
+	readonly w: number;
+	readonly h: number;
+	readonly floating?: boolean;
+	readonly focused?: boolean;
+}
+
 export interface CompositorWindowCaptureFacet {
 	pickWindow(): Promise<string | null>;
 	screenshotWindow(windowId: string, path: string): Promise<boolean>;
+	listVisibleWindowRects?(output: string): Promise<VisibleWindowRect[]>;
 }
 
 export interface CompositorKeybindsFacet {

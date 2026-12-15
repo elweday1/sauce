@@ -8,7 +8,8 @@
  */
 
 import type { HardwareSensor, PowerProfileId } from './deps.types.ts';
-import { defineSettings, type ModuleBehavior, type ModuleContext } from '#host';
+import { defineSettings, owned, type ModuleBehavior, type ModuleContext } from '#host';
+import { watchModuleConfig } from './config-rev.svelte.ts';
 
 export interface HardwarePillConfig {
 	/** Optional preferred sensor ID from `hardware.telemetry` to feature on the bar pill. */
@@ -17,6 +18,16 @@ export interface HardwarePillConfig {
 }
 
 let activeCtx: ModuleContext<HardwarePillConfig> | null = null;
+
+/** Resolves the user-pinned bar sensor ID (empty / whitespace means automatic selection). */
+export function resolvePreferredSensorId(
+	config?: Partial<HardwarePillConfig> | null,
+	ctxConfig?: Partial<HardwarePillConfig> | null
+): string | undefined {
+	const raw = config?.sensorId ?? config?.['sensor-id'] ?? ctxConfig?.sensorId ?? ctxConfig?.['sensor-id'];
+	const clean = typeof raw === 'string' ? raw.trim() : '';
+	return clean || undefined;
+}
 
 export function getHardwareContext(): ModuleContext<HardwarePillConfig> | null {
 	return activeCtx;
@@ -92,8 +103,27 @@ export const hardwareModule: ModuleBehavior<HardwarePillConfig> = {
 		pill: () => import('./HardwarePill.svelte').then((m) => m.default)
 	},
 	settings: defineSettings({
-		moduleId: 'applets/hardware',
+		moduleId: 'hardware',
 		page: 'hardware/power',
+		groups: [
+			{
+				id: 'hardware-bar-pill',
+				page: 'hardware/power',
+				title: 'Bar Telemetry Pill',
+				description: 'Choose which platform sensor the hardware pill features in the status bar',
+				order: 40,
+				fields: [
+					owned.text('sensorId', '', {
+						label: 'Featured Sensor',
+						description:
+							'Sensor ID to pin on the bar pill (e.g. a fan, temperature, or GPU sensor listed under Live Hardware Sensors). Leave empty to auto-pick the most urgent sensor.',
+						icon: 'sensors',
+						placeholder: 'Auto (highest severity)',
+						keywords: ['hardware', 'sensor', 'telemetry', 'pill', 'bar', 'temperature', 'fan', 'pin']
+					})
+				]
+			}
+		],
 		panes: [
 			{
 				id: 'hardware-power-profiles',
@@ -109,6 +139,12 @@ export const hardwareModule: ModuleBehavior<HardwarePillConfig> = {
 						keywords: ['power', 'profile', 'performance', 'balanced', 'saver', 'eco', 'battery']
 					},
 					{
+						id: 'platform-sensors',
+						title: 'Live Hardware Sensors',
+						description: 'Live temperature, fan, and vendor telemetry readings',
+						keywords: ['sensor', 'telemetry', 'temperature', 'fan', 'thermal', 'hardware']
+					},
+					{
 						id: 'battery-charge-limit',
 						title: 'Battery Charge Limit',
 						description: 'Cap maximum battery charge percentage to preserve battery health',
@@ -121,6 +157,8 @@ export const hardwareModule: ModuleBehavior<HardwarePillConfig> = {
 	}),
 	start(ctx) {
 		activeCtx = ctx;
+		// `sensorId` is read reactively by the pill through the shared config revision.
+		watchModuleConfig(ctx);
 		ctx.scope.add(() => {
 			if (activeCtx === ctx) activeCtx = null;
 		});

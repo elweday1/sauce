@@ -1285,9 +1285,11 @@ class LocalCalendarProvider implements CalendarContract {
 
 	#ctx: ModuleContext;
 	#started = false;
-	#refreshTimer: ReturnType<typeof setInterval> | null = null;
+	#refreshTimer: ReturnType<typeof setTimeout> | null = null;
 	#nextBoundaryTimer: ReturnType<typeof setTimeout> | null = null;
 	#sessionResumeUnsub: Unsubscribe | null = null;
+	#pauseUnsubs: Unsubscribe[] = [];
+	#lastRefreshAtMs = 0;
 	#ioAbort: AbortController | null = null;
 	#refreshSeq = 0;
 	#upcomingWindowDateKey = '';
@@ -1459,21 +1461,41 @@ class LocalCalendarProvider implements CalendarContract {
 		const session = this.#ctx.useOptional<SessionContract>('session');
 		if (session?.onResume) {
 			this.#sessionResumeUnsub = session.onResume(() => {
-				if (!this.#started) return;
-				this.#recomputeNextMeeting();
-				this.#rearmNextAlarmTimer();
-				void this.#refreshLocalSources();
+				this.#resumeFromPause(true);
 			});
 		}
 
-		void this.#refreshLocalSources();
+		this.#pauseUnsubs.push(
+			this.#ctx.on('session:locked', () => {
+				this.#pauseBackgroundTimers();
+			}),
+			this.#ctx.on('suspend', () => {
+				this.#pauseBackgroundTimers();
+			}),
+			this.#ctx.on('wm:outputs-power', (payload: unknown) => {
+				if (payload && typeof payload === 'object' && (payload as { on?: unknown }).on === false) {
+					this.#pauseBackgroundTimers();
+				} else {
+					this.#resumeFromPause(false);
+				}
+			}),
+			this.#ctx.on('session:unlocked', () => {
+				this.#resumeFromPause(false);
+			}),
+			this.#ctx.on('resume', () => {
+				this.#resumeFromPause(Date.now() - this.#lastRefreshAtMs > 2000);
+			}),
+			this.#ctx.on('system:resume', () => {
+				this.#resumeFromPause(Date.now() - this.#lastRefreshAtMs > 2000);
+			}),
+			this.#ctx.on('session:idle-resumed', () => {
+				this.#resumeFromPause(false);
+			})
+		);
 
-		this.#refreshTimer = setInterval(() => {
-			if (!this.#started) return;
-			const currentSession = this.#ctx.useOptional<SessionContract>('session');
-			if (currentSession?.locked || currentSession?.dpmsOff || currentSession?.suspended) return;
-			void this.#refreshLocalSources();
-		}, this.#refreshIntervalMs);
+		void this.#refreshLocalSources().finally(() => {
+			this.#armRefreshTimer();
+		});
 	}
 
 	stop(): void {
@@ -1496,15 +1518,15 @@ class LocalCalendarProvider implements CalendarContract {
 			}
 			this.#sessionResumeUnsub = null;
 		}
+		for (const unsub of this.#pauseUnsubs.splice(0)) {
+			try {
+				unsub();
+			} catch {
+				// ignore
+			}
+		}
 
-		if (this.#refreshTimer !== null) {
-			clearInterval(this.#refreshTimer);
-			this.#refreshTimer = null;
-		}
-		if (this.#nextBoundaryTimer !== null) {
-			clearTimeout(this.#nextBoundaryTimer);
-			this.#nextBoundaryTimer = null;
-		}
+		this.#pauseBackgroundTimers();
 		if (this.#alarmTimer !== null) {
 			clearTimeout(this.#alarmTimer);
 			this.#alarmTimer = null;
@@ -1512,6 +1534,66 @@ class LocalCalendarProvider implements CalendarContract {
 		this.#prefsStore?.destroy();
 		this.#prefsStore = null;
 		this.#externalSources.clear();
+	}
+
+	#isSessionPaused(): boolean {
+		const currentSession = this.#ctx.useOptional<SessionContract>('session');
+		return Boolean(currentSession?.locked || currentSession?.dpmsOff || currentSession?.suspended);
+	}
+
+	#clearRefreshTimer(): void {
+		if (this.#refreshTimer !== null) {
+			clearTimeout(this.#refreshTimer);
+			this.#refreshTimer = null;
+		}
+	}
+
+	#clearBoundaryTimer(): void {
+		if (this.#nextBoundaryTimer !== null) {
+			clearTimeout(this.#nextBoundaryTimer);
+			this.#nextBoundaryTimer = null;
+		}
+	}
+
+	#pauseBackgroundTimers(): void {
+		this.#clearRefreshTimer();
+		this.#clearBoundaryTimer();
+	}
+
+	#armRefreshTimer(): void {
+		this.#clearRefreshTimer();
+		if (!this.#started || this.#isSessionPaused()) return;
+		const nowMs = Date.now();
+		const elapsedMs = this.#lastRefreshAtMs > 0 ? Math.max(0, nowMs - this.#lastRefreshAtMs) : 0;
+		const remainingMs =
+			this.#lastRefreshAtMs > 0
+				? Math.max(1000, this.#refreshIntervalMs - elapsedMs)
+				: this.#refreshIntervalMs;
+		const delayMs = Math.min(2_147_483_000, remainingMs);
+		this.#refreshTimer = setTimeout(() => {
+			this.#refreshTimer = null;
+			if (!this.#started || this.#isSessionPaused()) return;
+			void this.#refreshLocalSources().finally(() => {
+				this.#armRefreshTimer();
+			});
+		}, delayMs);
+	}
+
+	#resumeFromPause(forceRefresh = false): void {
+		if (!this.#started || this.#isSessionPaused()) return;
+		this.#recomputeNextMeeting();
+		this.#rearmNextAlarmTimer();
+		const stale =
+			forceRefresh ||
+			this.#lastRefreshAtMs === 0 ||
+			Date.now() - this.#lastRefreshAtMs >= this.#refreshIntervalMs;
+		if (stale) {
+			void this.#refreshLocalSources().finally(() => {
+				this.#armRefreshTimer();
+			});
+		} else {
+			this.#armRefreshTimer();
+		}
 	}
 
 	registerSource(source: CalendarSource): Unsubscribe {
@@ -1886,7 +1968,7 @@ class LocalCalendarProvider implements CalendarContract {
 		this.#nextMeeting = upcoming;
 
 		// Schedule a single zero-polling timer to advance `nextMeeting` on end or roll over at midnight
-		if (this.#started && (upcoming || this.#events.length > 0)) {
+		if (this.#started && !this.#isSessionPaused() && (upcoming || this.#events.length > 0)) {
 			const nowDate = new Date(nowMs);
 			const nextMidnightMs = new Date(
 				nowDate.getFullYear(),
@@ -2170,6 +2252,7 @@ class LocalCalendarProvider implements CalendarContract {
 	}
 
 	async #refreshLocalSources(): Promise<void> {
+		this.#lastRefreshAtMs = Date.now();
 		const seq = ++this.#refreshSeq;
 		const signal = this.#ioAbort?.signal;
 		const now = new Date();

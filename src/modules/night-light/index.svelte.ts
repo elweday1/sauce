@@ -10,8 +10,9 @@
  * - Pure-JS NOAA solar elevation math (zero network) using optional `'location'` provider
  *   lat/lon (or configurable sunrise/sunset fallback hours) for smooth civil-twilight
  *   circadian transitions between `dayKelvin` (6500K) and `nightKelvin` (3600K).
- * - 1-minute coalesced `GLib.timeout_add_seconds(60)` schedule ticks via `SignalScope`, paused
- *   when `dpmsOff || locked` and completely stopped in `'manual'` mode (0 Hz).
+ * - Event-driven solar/custom boundary `setTimeout` scheduling (0 Hz outside twilight/custom
+ *   transition boundaries), paused when `dpmsOff || locked || suspended` and stopped in
+ *   `'manual'` mode (0 Hz).
  * - ZERO import-time or constructor side effects; all processes, signals & timers release in `stop()`.
  */
 
@@ -181,7 +182,8 @@ class GammaNightLightProvider implements NightLightContract {
 	readonly #ctx: ModuleContext;
 	readonly #cfg: NightLightProviderConfig;
 	readonly #unsubs: Array<() => void> = [];
-	#scheduleTimer: ReturnType<typeof setInterval> | null = null;
+	readonly #scheduleUnsubs: Array<() => void> = [];
+	#scheduleTimer: ReturnType<typeof setTimeout> | null = null;
 
 	#started = false;
 	#runSeq = 0;
@@ -219,13 +221,16 @@ class GammaNightLightProvider implements NightLightContract {
 		const onWakeOrHotplug = () => {
 			if (!this.#started || this.#runSeq !== seq) return;
 			const now = Date.now();
-			if (now - this.#lastWakeAt < 50) return;
+			const withinDebounce = now - this.#lastWakeAt < 50;
 			this.#lastWakeAt = now;
 
-			const hadDaemon = Boolean(this.#daemon?.running);
 			if (this.scheduleMode !== 'manual') {
 				this.#evaluateSchedule();
+				this.#startScheduleTimer(seq);
 			}
+			if (withinDebounce) return;
+
+			const hadDaemon = Boolean(this.#daemon?.running);
 			if (hadDaemon && this.#daemon?.running && this.enabled) {
 				this.#daemon.sendLine('rebind');
 			}
@@ -238,6 +243,7 @@ class GammaNightLightProvider implements NightLightContract {
 		this.#unsubs.push(this.#ctx.on('displays:refresh', onWakeOrHotplug));
 
 		if (this.scheduleMode !== 'manual') {
+			this.#ensureScheduleListeners(seq);
 			this.#evaluateSchedule();
 			this.#startScheduleTimer(seq);
 		} else {
@@ -253,6 +259,7 @@ class GammaNightLightProvider implements NightLightContract {
 		this.#runSeq++;
 
 		this.#stopScheduleTimer();
+		this.#clearScheduleListeners();
 		for (const unsub of this.#unsubs.splice(0)) {
 			try {
 				unsub();
@@ -309,6 +316,9 @@ class GammaNightLightProvider implements NightLightContract {
 		if (prevManual !== clamped || prevNight !== clamped || prevKelvin !== this.kelvin) {
 			this.#ctx.emit('night-light:changed', { enabled: this.enabled, kelvin: this.kelvin });
 		}
+		if (this.#started && this.scheduleMode !== 'manual') {
+			this.#startScheduleTimer(this.#runSeq);
+		}
 	}
 
 	async setSchedule(schedule: NightLightScheduleOptions): Promise<void> {
@@ -330,9 +340,11 @@ class GammaNightLightProvider implements NightLightContract {
 		if (!this.#started) return;
 
 		if (this.scheduleMode === 'manual') {
+			this.#clearScheduleListeners();
 			this.#stopScheduleTimer();
 			this.#syncGammaDaemon();
 		} else {
+			this.#ensureScheduleListeners(this.#runSeq);
 			this.#evaluateSchedule();
 			this.#startScheduleTimer(this.#runSeq);
 		}
@@ -366,16 +378,15 @@ class GammaNightLightProvider implements NightLightContract {
 		);
 	}
 
-	#evaluateSchedule(): void {
-		if (this.scheduleMode === 'manual') return;
-
-		const now = new Date();
+	#computeTargetKelvinAt(
+		date: Date,
+		coords: { lat: number; lon: number } | null
+	): number {
 		let targetKelvin = this.dayKelvin;
 
 		if (this.scheduleMode === 'sunset') {
-			const coords = this.#resolveCoordinates();
 			if (coords) {
-				const elevDeg = computeSolarElevationDeg(now, coords.lat, coords.lon);
+				const elevDeg = computeSolarElevationDeg(date, coords.lat, coords.lon);
 				// Civil twilight range: -6° (full night) to +3° (full day)
 				const dayFactor = smoothstep((elevDeg - -6) / 9);
 				targetKelvin = Math.round(
@@ -383,7 +394,7 @@ class GammaNightLightProvider implements NightLightContract {
 				);
 			} else {
 				targetKelvin = computeCustomWindowKelvin(
-					now,
+					date,
 					this.#startMinutes,
 					this.#endMinutes,
 					this.dayKelvin,
@@ -392,7 +403,7 @@ class GammaNightLightProvider implements NightLightContract {
 			}
 		} else if (this.scheduleMode === 'custom') {
 			targetKelvin = computeCustomWindowKelvin(
-				now,
+				date,
 				this.#startMinutes,
 				this.#endMinutes,
 				this.dayKelvin,
@@ -400,15 +411,100 @@ class GammaNightLightProvider implements NightLightContract {
 			);
 		}
 
-		const clamped = clampKelvin(targetKelvin);
-		const shouldEnable = clamped < MAX_KELVIN - 10;
-		const atEndpoint = clamped === this.dayKelvin || clamped === this.nightKelvin;
-		const changed =
-			this.enabled !== shouldEnable ||
-			Math.abs(this.kelvin - clamped) >= 15 ||
-			(atEndpoint && this.kelvin !== clamped);
+		return clampKelvin(targetKelvin);
+	}
 
-		if (changed) {
+	#willTransitionFromCurrent(targetKelvin: number): boolean {
+		const shouldEnable = targetKelvin < MAX_KELVIN - 10;
+		const atEndpoint = targetKelvin === this.dayKelvin || targetKelvin === this.nightKelvin;
+		return (
+			this.enabled !== shouldEnable ||
+			Math.abs(this.kelvin - targetKelvin) >= 15 ||
+			(atEndpoint && this.kelvin !== targetKelvin)
+		);
+	}
+
+	#computeNextTransitionDelayMs(now: Date): number | null {
+		if (this.scheduleMode === 'manual') return null;
+
+		const coords = this.scheduleMode === 'sunset' ? this.#resolveCoordinates() : null;
+		const usesWindow = this.scheduleMode === 'custom' || !coords;
+		const constantSolar = this.dayKelvin === this.nightKelvin;
+		const constantWindow =
+			usesWindow && (this.#startMinutes === this.#endMinutes || constantSolar);
+
+		if (constantSolar || constantWindow) {
+			const steadyTarget = clampKelvin(this.dayKelvin);
+			return this.#willTransitionFromCurrent(steadyTarget) ? 60_000 : null;
+		}
+
+		const nowMs = now.getTime();
+		const matchesAt = (offsetMs: number): boolean =>
+			this.#willTransitionFromCurrent(
+				this.#computeTargetKelvinAt(new Date(nowMs + offsetMs), coords)
+			);
+
+		if (matchesAt(1000)) {
+			return 60_000;
+		}
+
+		const FINE_END_MS = 30 * 60_000;
+		const FINE_STEP_MS = 10_000;
+		const COARSE_END_MS = 24 * 60 * 60_000;
+		const COARSE_STEP_MS = 120_000;
+
+		let prevOffset = 1000;
+		let hitOffset: number | null = null;
+
+		for (let offset = FINE_STEP_MS; offset <= FINE_END_MS; offset += FINE_STEP_MS) {
+			if (matchesAt(offset)) {
+				hitOffset = offset;
+				break;
+			}
+			prevOffset = offset;
+		}
+
+		if (hitOffset === null) {
+			for (
+				let offset = FINE_END_MS + COARSE_STEP_MS;
+				offset <= COARSE_END_MS;
+				offset += COARSE_STEP_MS
+			) {
+				if (matchesAt(offset)) {
+					hitOffset = offset;
+					break;
+				}
+				prevOffset = offset;
+			}
+		}
+
+		if (hitOffset === null) {
+			// Polar sun stays continuously above/below twilight for >24h; recheck twice daily
+			return usesWindow ? null : 12 * 60 * 60_000;
+		}
+
+		let lo = prevOffset;
+		let hi = hitOffset;
+		while (hi - lo > 1000) {
+			const mid = Math.floor((lo + hi) / 2);
+			if (matchesAt(mid)) {
+				hi = mid;
+			} else {
+				lo = mid;
+			}
+		}
+
+		return Math.max(1000, hi + 250);
+	}
+
+	#evaluateSchedule(): void {
+		if (this.scheduleMode === 'manual') return;
+
+		const coords = this.scheduleMode === 'sunset' ? this.#resolveCoordinates() : null;
+		const clamped = this.#computeTargetKelvinAt(new Date(), coords);
+		const shouldEnable = clamped < MAX_KELVIN - 10;
+
+		if (this.#willTransitionFromCurrent(clamped)) {
 			this.enabled = shouldEnable;
 			this.kelvin = clamped;
 			this.#syncGammaDaemon();
@@ -418,27 +514,66 @@ class GammaNightLightProvider implements NightLightContract {
 
 	#isSessionIdleOrLocked(): boolean {
 		const session = this.#ctx.useOptional<SessionContract>('session');
-		return Boolean(session?.dpmsOff || session?.locked);
+		return Boolean(session?.dpmsOff || session?.locked || session?.suspended);
+	}
+
+	#ensureScheduleListeners(seq: number): void {
+		this.#clearScheduleListeners();
+		const onWakeOrUpdate = () => {
+			if (!this.#started || this.#runSeq !== seq || this.scheduleMode === 'manual') return;
+			if (this.#isSessionIdleOrLocked()) return;
+			this.#evaluateSchedule();
+			this.#startScheduleTimer(seq);
+		};
+		this.#scheduleUnsubs.push(
+			this.#ctx.on('session:locked', () => {
+				this.#stopScheduleTimer();
+			}),
+			this.#ctx.on('suspend', () => {
+				this.#stopScheduleTimer();
+			}),
+			this.#ctx.on('wm:outputs-power', (payload: unknown) => {
+				if (payload && typeof payload === 'object' && (payload as { on?: unknown }).on === false) {
+					this.#stopScheduleTimer();
+				} else {
+					onWakeOrUpdate();
+				}
+			}),
+			this.#ctx.on('session:unlocked', onWakeOrUpdate),
+			this.#ctx.on('location:updated', onWakeOrUpdate)
+		);
+	}
+
+	#clearScheduleListeners(): void {
+		for (const unsub of this.#scheduleUnsubs.splice(0)) {
+			try {
+				unsub();
+			} catch {
+				// ignore
+			}
+		}
 	}
 
 	#startScheduleTimer(seq: number): void {
 		this.#stopScheduleTimer();
-		if (this.scheduleMode === 'manual') return;
+		if (!this.#started || this.#runSeq !== seq || this.scheduleMode === 'manual') return;
+		if (this.#isSessionIdleOrLocked()) return;
 
-		this.#scheduleTimer = setInterval(() => {
-			if (!this.#started || this.#runSeq !== seq || this.scheduleMode === 'manual') {
-				this.#stopScheduleTimer();
-				return;
-			}
-			if (!this.#isSessionIdleOrLocked()) {
-				this.#evaluateSchedule();
-			}
-		}, 60_000);
+		const delayMs = this.#computeNextTransitionDelayMs(new Date());
+		if (delayMs === null) return;
+
+		this.#scheduleTimer = setTimeout(() => {
+			this.#scheduleTimer = null;
+			if (!this.#started || this.#runSeq !== seq || this.scheduleMode === 'manual') return;
+			if (this.#isSessionIdleOrLocked()) return;
+			this.#evaluateSchedule();
+			this.#startScheduleTimer(seq);
+		}, Math.min(2_147_483_000, delayMs));
 	}
 
 	#stopScheduleTimer(): void {
 		if (this.#scheduleTimer !== null) {
-			clearInterval(this.#scheduleTimer);
+			clearTimeout(this.#scheduleTimer);
 			this.#scheduleTimer = null;
 		}
 	}

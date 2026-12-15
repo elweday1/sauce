@@ -7,7 +7,7 @@
  */
 
 import { getGI } from '../runtime/gi.js';
-import { SignalScope } from '../runtime/signal-scope.js';
+import { safeRemoveController, SignalScope } from '../runtime/signal-scope.js';
 import { setup, type GtkAttachment } from '../attachments/index.js';
 
 export type NativeDragAction = 'copy' | 'move' | 'link' | 'all';
@@ -62,6 +62,25 @@ function resolveGdkAction(Gdk: any, action: NativeDragAction): number {
 		default:
 			return DA.COPY;
 	}
+}
+
+function pickSingleDropAction(Gdk: any, target: any, allowedMask: number): number {
+	const DA = Gdk?.DragAction;
+	if (!DA || !allowedMask) return 0;
+	let dropActions = 0;
+	try {
+		dropActions = Number(target?.get_current_drop?.()?.get_actions?.() ?? 0);
+	} catch {
+		dropActions = 0;
+	}
+	const common = dropActions ? dropActions & allowedMask : allowedMask;
+	for (const candidate of [DA.COPY, DA.MOVE, DA.LINK]) {
+		if (candidate && (common & candidate) !== 0) return candidate;
+	}
+	for (const candidate of [DA.COPY, DA.MOVE, DA.LINK]) {
+		if (candidate && (allowedMask & candidate) !== 0) return candidate;
+	}
+	return 0;
 }
 
 function decodeDropValue(value: any): NativeDropPayload {
@@ -139,12 +158,12 @@ export function nativeDropTarget(options: NativeDropTargetOptions): GtkAttachmen
 		scope.connect(target, 'enter', (_t: any, x: number, y: number) => {
 			if (hoverClass) widget.add_css_class?.(hoverClass);
 			options.onEnter?.(x, y);
-			return action;
+			return pickSingleDropAction(Gdk, target, action);
 		});
 
 		scope.connect(target, 'motion', (_t: any, x: number, y: number) => {
 			options.onMotion?.(x, y);
-			return action;
+			return pickSingleDropAction(Gdk, target, action);
 		});
 
 		scope.connect(target, 'leave', () => {
@@ -162,7 +181,7 @@ export function nativeDropTarget(options: NativeDropTargetOptions): GtkAttachmen
 		widget.add_controller(target);
 		scope.add(() => {
 			if (hoverClass) widget.remove_css_class?.(hoverClass);
-			widget.remove_controller?.(target);
+			safeRemoveController(widget, target);
 		});
 		return () => scope.dispose();
 	});
@@ -335,7 +354,7 @@ export function nativeDragSource(options: NativeDragSourceOptions): GtkAttachmen
 		});
 
 		widget.add_controller(source);
-		scope.add(() => widget.remove_controller?.(source));
+		scope.add(() => safeRemoveController(widget, source));
 		return () => scope.dispose();
 	});
 }

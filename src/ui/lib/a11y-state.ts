@@ -14,6 +14,7 @@ export const DEFAULT_A11Y_STATE: A11ySettingsState = {
 	reduceTransparency: false,
 	reduceMotion: false,
 	diffNoColor: false,
+	largeTargets: false,
 	screenReader: false,
 	textScale: 1.0,
 	animationSpeed: 1.0
@@ -104,6 +105,7 @@ export function hasCustomA11yVisualOverrides(state: A11ySettingsState): boolean 
 		state.reduceTransparency ||
 		state.reduceMotion ||
 		state.diffNoColor ||
+		Boolean(state.largeTargets) ||
 		Math.abs(state.textScale - 1.0) > 0.01 ||
 		Math.abs(state.animationSpeed - 1.0) > 0.01
 	);
@@ -130,8 +132,8 @@ export function setA11yBaseFontSize(fontSizePx?: number | null): void {
 
 /**
  * Applies current accessibility root classes (`.high-contrast`, `.reduce-transparency`,
- * `.reduce-motion`, `.diff-no-color`) to a specific GTK4 window (useful when mounting
- * newly created windows such as LockScreen, Greeter, or popouts).
+ * `.reduce-motion`, `.diff-no-color`, `.tablet-mode`) to a specific GTK4 window (useful when
+ * mounting newly created windows such as LockScreen, Greeter, Settings, or popouts).
  */
 export function applyA11yToWindow(
 	win: any,
@@ -141,6 +143,7 @@ export function applyA11yToWindow(
 	syncCssClass(win, 'reduce-transparency', state.reduceTransparency);
 	syncCssClass(win, 'reduce-motion', state.reduceMotion || state.animationSpeed <= 0);
 	syncCssClass(win, 'diff-no-color', state.diffNoColor);
+	syncCssClass(win, 'tablet-mode', Boolean(state.largeTargets));
 }
 
 /**

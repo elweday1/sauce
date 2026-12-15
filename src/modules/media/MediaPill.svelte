@@ -8,7 +8,7 @@
 	 * - When lyrics are enabled in the Media popover, switches the pill from title-artist to live synced lyrics.
 	 * - Middle-click: Play/Pause · Swipe left/right: Next/Prev · Scroll: Volume · Right-click: Full menu.
 	 */
-	import { onDestroy, untrack } from 'svelte';
+	import { untrack } from 'svelte';
 	import type { AudioContract } from './deps.types.ts';
 	import type { MediaContract } from './deps.types.ts';
 	import type { SessionContract } from './deps.types.ts';
@@ -25,7 +25,7 @@
 	} from '#ui';
 	import { swipe } from '#ui/gestures';
 	import { animatePopover } from '#ui/motion';
-	import { setup } from '#ui/surface';
+	import { setup, SignalScope } from '#ui/surface';
 	import { extractArtAccent } from './art-accent.ts';
 	import BarLyricLine from './BarLyricLine.svelte';
 	import { normalizeTrackQuery } from './lyrics.ts';
@@ -117,6 +117,21 @@
 
 	const isActive = $derived(Boolean(media?.activePlayer));
 	const isPaused = $derived(Boolean(session?.dpmsOff || session?.locked));
+	let pillMapped = $state(false);
+	const attachPill = setup((widget: any) => {
+		const scope = new SignalScope();
+		pillMapped = typeof widget.get_mapped === 'function' ? Boolean(widget.get_mapped()) : true;
+		scope.connect(widget, 'map', () => {
+			pillMapped = true;
+		});
+		scope.connect(widget, 'unmap', () => {
+			pillMapped = false;
+		});
+		return () => {
+			scope.dispose();
+			pillMapped = false;
+		};
+	});
 	const clean = $derived(
 		normalizeTrackQuery({
 			title: media?.title ?? '',
@@ -137,15 +152,13 @@
 
 	// Use real CAVA spectrum ONLY when enabled in config AND `cava` binary is installed
 	const showCavaVisualizer = $derived(isVisualizerEnabled(mergedConfig) && cava.available);
+	const showLiveVisualizer = $derived(Boolean(showCavaVisualizer && isActive && media?.playing));
+	const shouldAcquireCava = $derived(Boolean(showLiveVisualizer && !isPaused && pillMapped));
 
-	// Start/stop `cava` strictly while active & playing (0% CPU when paused, locked, or disabled)
+	// Ref-counted acquisition: stops `cava` immediately when 0 mapped/playing/unlocked visualizers need it
 	$effect(() => {
-		const shouldRun = Boolean(showCavaVisualizer && isActive && media?.playing && !isPaused);
-		untrack(() => cava.setActive(shouldRun));
-	});
-
-	onDestroy(() => {
-		cava.setActive(false);
+		if (!shouldAcquireCava) return;
+		return untrack(() => cava.acquire());
 	});
 
 	const lyricsEnabled = $derived(isLyricsEngineEnabled(mergedConfig) && lyrics.engineEnabled);
@@ -278,6 +291,7 @@
 {#if media && isActive}
 	<!-- Non-clickable outer pill container holding semantic <button>s (ZERO <box onclick>!) -->
 	<box
+		{@attach attachPill}
 		class="shell-pill media-pill media-applet-pill"
 		class:open={isPanelOpen}
 		class:active={isPanelOpen}
@@ -349,6 +363,7 @@
 						groups={lyrics.groups}
 						playing={media.playing}
 						paused={isPaused}
+						rate={media.rate ?? 1}
 						maxWidth={210}
 						{accentRgb}
 						fallbackText={summary}
@@ -362,18 +377,19 @@
 			</box>
 		</button>
 
-		<!-- Trailing Play/Pause button: shows live 6-band CAVA visualizer while playing (click pauses -> turns into Play button!) -->
-		{#if showCavaVisualizer && media.playing}
-			<button
-				class="media-bar-vis-btn"
-				valign="center"
-				focusable
-				cursor="pointer"
-				aria-label="Pause playback"
-				aria-pressed={true}
-				tooltip="Pause playback"
-				onclick={() => void media.playPause()}
-			>
+		<!-- Single unified Play/Pause button: swaps inner content without recreating GTK widgets/controllers -->
+		<button
+			class={showLiveVisualizer ? 'media-bar-vis-btn' : 'media-bar-play-btn'}
+			class:playing={!showLiveVisualizer && media.playing}
+			valign="center"
+			focusable
+			cursor="pointer"
+			aria-label={media.playing ? 'Pause playback' : 'Resume playback'}
+			aria-pressed={media.playing}
+			tooltip={showLiveVisualizer ? 'Pause playback' : media.playing ? 'Pause' : 'Play'}
+			onclick={() => void media.playPause()}
+		>
+			{#if showLiveVisualizer}
 				<MediaVisualizer
 					playing={media.playing}
 					paused={isPaused}
@@ -383,21 +399,9 @@
 					height={15}
 					{accentRgb}
 				/>
-			</button>
-		{:else}
-			<button
-				class="media-bar-play-btn"
-				class:playing={media.playing}
-				valign="center"
-				focusable
-				cursor="pointer"
-				aria-label={media.playing ? 'Pause playback' : 'Resume playback'}
-				aria-pressed={media.playing}
-				tooltip={media.playing ? 'Pause' : 'Play'}
-				onclick={() => void media.playPause()}
-			>
+			{:else}
 				<MatIcon name={media.playing ? 'pause' : 'play_arrow'} size={14} filled />
-			</button>
-		{/if}
+			{/if}
+		</button>
 	</box>
 {/if}

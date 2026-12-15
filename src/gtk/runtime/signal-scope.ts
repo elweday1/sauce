@@ -29,6 +29,50 @@ export function safeRemoveSource(GLib: any, id: number): void {
 }
 
 /**
+ * Safely detaches a `Gtk.EventController` from `widget` after GTK4's current event/crossing
+ * controller list traversal unwinds (`0x2602ea` UAF guard).
+ *
+ * Sets propagation phase to `NONE` immediately so the controller becomes inert synchronously,
+ * then defers `widget.remove_controller(ctrl)` via `GLib.idle_add` (falling back synchronously
+ * in headless Node environments).
+ */
+export function safeRemoveController(widget: any, ctrl: any): void {
+	if (!widget || !ctrl || typeof widget.remove_controller !== 'function') return;
+	try {
+		if (typeof ctrl.set_propagation_phase === 'function') {
+			const Gtk = getGI('Gtk', '4.0');
+			ctrl.set_propagation_phase(Gtk?.PropagationPhase?.NONE ?? 0);
+		}
+	} catch {
+		// ignore disposed controller
+	}
+
+	const removeNow = () => {
+		try {
+			if (typeof ctrl.get_widget === 'function' && ctrl.get_widget() !== widget) return;
+			widget.remove_controller(ctrl);
+		} catch {
+			// ignore already-destroyed widget or controller
+		}
+	};
+
+	const GLib = getGI('GLib', '2.0');
+	if (typeof GLib?.idle_add === 'function') {
+		try {
+			GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE ?? 200, () => {
+				removeNow();
+				return GLib.SOURCE_REMOVE ?? false;
+			});
+			return;
+		} catch {
+			// fall back to synchronous removal if idle_add fails
+		}
+	}
+
+	removeNow();
+}
+
+/**
  * Safely disconnects a single GObject signal handler if still connected.
  */
 function safeDisconnect(obj: any, id: number): void {
@@ -82,6 +126,23 @@ export function connectManaged(
  */
 export class SignalScope {
 	private _cleanups = new Set<() => void>();
+	private _onError?: (err: unknown) => void;
+
+	constructor(options?: { onError?: (err: unknown) => void }) {
+		this._onError = options?.onError;
+	}
+
+	private _handleError(err: unknown): void {
+		if (this._onError) {
+			try {
+				this._onError(err);
+			} catch {
+				// Never allow fault handler error to escape
+			}
+			return;
+		}
+		console.error('[SignalScope] Callback error:', err);
+	}
 
 	/** Number of currently active managed resources in this scope. */
 	get size(): number {
@@ -93,7 +154,15 @@ export class SignalScope {
 	 * Returns an individual disposer that also unregisters itself from the scope.
 	 */
 	connect(obj: any, signal: string, fn: (...args: any[]) => any): () => void {
-		const disconnect = connectManaged(obj, signal, fn);
+		const guarded = (...args: any[]) => {
+			try {
+				return fn(...args);
+			} catch (err) {
+				this._handleError(err);
+				return undefined;
+			}
+		};
+		const disconnect = connectManaged(obj, signal, guarded);
 		return this.add(disconnect);
 	}
 
@@ -114,6 +183,8 @@ export class SignalScope {
 				let keep = false;
 				try {
 					keep = fn() === true;
+				} catch (err) {
+					this._handleError(err);
 				} finally {
 					if (!keep) {
 						sourceId = null;
@@ -142,7 +213,12 @@ export class SignalScope {
 			timer = setTimeout(() => {
 				timer = null;
 				if (!active) return;
-				const keep = fn() === true;
+				let keep = false;
+				try {
+					keep = fn() === true;
+				} catch (err) {
+					this._handleError(err);
+				}
 				if (keep && active) {
 					schedule();
 				} else {
@@ -181,6 +257,8 @@ export class SignalScope {
 				let keep = false;
 				try {
 					keep = fn() === true;
+				} catch (err) {
+					this._handleError(err);
 				} finally {
 					if (!keep) {
 						sourceId = null;
@@ -219,6 +297,8 @@ export class SignalScope {
 				let keep = false;
 				try {
 					keep = fn() === true;
+				} catch (err) {
+					this._handleError(err);
 				} finally {
 					if (!keep) {
 						sourceId = null;

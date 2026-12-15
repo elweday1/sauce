@@ -50,6 +50,8 @@ export function attachNiriConfigBridges(ctx: ModuleContext): NiriConfigBridgeHan
 	let disposed = false;
 	let refreshSeq = 0;
 	let latestThemeCtx: ThemePopupShaderContext = {};
+	let activated = false;
+	let refreshPending = false;
 
 	function publishPopupAnim(): void {
 		if (disposed) return;
@@ -63,6 +65,8 @@ export function attachNiriConfigBridges(ctx: ModuleContext): NiriConfigBridgeHan
 
 	function publishAll(): void {
 		if (disposed) return;
+		activated = true;
+		refreshPending = false;
 		publishPopupAnim();
 		const seq = ++refreshSeq;
 		void store
@@ -80,12 +84,26 @@ export function attachNiriConfigBridges(ctx: ModuleContext): NiriConfigBridgeHan
 			.catch(() => {});
 	}
 
+	function ensureConfigLoaded(): void {
+		if (disposed) return;
+		if (!activated || refreshPending) {
+			publishAll();
+		}
+	}
+
+	// Defer `niri-cfg dump` until first config read (Settings open) or write; avoid spawning at shell boot.
 	sanitizePopupAnimKdl();
-	publishAll();
+	publishPopupAnim();
 
 	const unsubs = [
+		ctx.on('host:settings-open', () => {
+			if (disposed) return;
+			sanitizePopupAnimKdl(latestThemeCtx);
+			ensureConfigLoaded();
+		}),
 		ctx.on('compositor:set-input', (patch: Partial<CompositorInputConfig>) => {
 			if (disposed || !patch || typeof patch !== 'object') return;
+			activated = true;
 			void store
 				.saveInputAndCursor(patch, undefined)
 				.then((res) => {
@@ -108,6 +126,7 @@ export function attachNiriConfigBridges(ctx: ModuleContext): NiriConfigBridgeHan
 
 		ctx.on('compositor:set-cursor', (patch: Partial<CompositorCursorConfig>) => {
 			if (disposed || !patch || typeof patch !== 'object') return;
+			activated = true;
 			void store
 				.saveInputAndCursor(undefined, patch)
 				.then((res) => {
@@ -130,6 +149,7 @@ export function attachNiriConfigBridges(ctx: ModuleContext): NiriConfigBridgeHan
 
 		ctx.on('compositor:set-keybind', (spec: KeybindOverrideSpec & { replaceKey?: string }) => {
 			if (disposed || !spec?.key || !spec?.action) return;
+			activated = true;
 			void store
 				.setKeybind(spec, spec.replaceKey)
 				.then((res) => {
@@ -166,6 +186,7 @@ export function attachNiriConfigBridges(ctx: ModuleContext): NiriConfigBridgeHan
 
 		ctx.on('compositor:delete-keybind', (payload: { key?: string }) => {
 			if (disposed) return;
+			activated = true;
 			const key = String(payload?.key ?? '').trim();
 			if (!key) return;
 			void store
@@ -194,6 +215,7 @@ export function attachNiriConfigBridges(ctx: ModuleContext): NiriConfigBridgeHan
 
 		ctx.on('compositor:reset-keybind', (payload: { key?: string }) => {
 			if (disposed) return;
+			activated = true;
 			const key = String(payload?.key ?? '').trim();
 			if (!key) return;
 			void store
@@ -233,6 +255,7 @@ export function attachNiriConfigBridges(ctx: ModuleContext): NiriConfigBridgeHan
 				vrr?: 'off' | 'on' | 'on-demand';
 			}) => {
 				if (disposed || !patch?.name) return;
+				activated = true;
 				void store
 					.saveOutputPatch(patch as { name: string } & typeof patch)
 					.then((ok) => {
@@ -255,6 +278,7 @@ export function attachNiriConfigBridges(ctx: ModuleContext): NiriConfigBridgeHan
 
 		ctx.on('compositor:set-animations', (patch: { off?: boolean; slowdown?: number }) => {
 			if (disposed || !patch || typeof patch !== 'object') return;
+			activated = true;
 			void store
 				.saveAnimationsPatch(patch)
 				.then((ok) => {
@@ -318,6 +342,12 @@ export function attachNiriConfigBridges(ctx: ModuleContext): NiriConfigBridgeHan
 
 		ctx.on('compositor:refresh-config', () => {
 			sanitizePopupAnimKdl(latestThemeCtx);
+			if (!activated) {
+				// Niri emits initial ConfigLoaded immediately on stream connect; defer `niri-cfg dump` until Settings opens.
+				refreshPending = true;
+				publishPopupAnim();
+				return;
+			}
 			publishAll();
 		})
 	];

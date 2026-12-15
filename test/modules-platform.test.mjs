@@ -170,7 +170,16 @@ test('keybinds-hud merges compositor + shell shortcuts, splits keycaps, and trac
 			config: {
 				extraKeybinds: [{ combo: 'Alt+X', action: 'extra-action', description: 'Extra' }]
 			},
-			getActiveModules: () => [{ id: 'launcher' }, { id: 'keybinds-hud' }]
+			listIpcActions: () => [
+				{
+					target: 'demo',
+					method: 'toggle',
+					command: 'sauce call demo toggle',
+					label: 'Toggle Demo',
+					description: 'Toggle dynamic IPC action',
+					bindable: true
+				}
+			]
 		}
 	);
 	const spaceEntries = merged.filter((m) => m.combo.replace(/\s+/g, '').toLowerCase() === 'mod+space');
@@ -178,6 +187,9 @@ test('keybinds-hud merges compositor + shell shortcuts, splits keycaps, and trac
 	assert.equal(spaceEntries[0].source, 'compositor');
 	assert.equal(spaceEntries[0].action, 'custom-launcher');
 	assert.ok(merged.some((m) => m.combo === 'Alt+X'));
+	assert.ok(
+		merged.some((m) => m.action === 'sauce call demo toggle' && m.category === 'Shell Actions')
+	);
 
 	const handlers = new Map();
 	const stop = await hud.keybindsHudModule.start({
@@ -196,6 +208,145 @@ test('keybinds-hud merges compositor + shell shortcuts, splits keycaps, and trac
 		assert.equal(hud.getKeybindsHudState().open, false);
 		assert.equal(hud.keybindsHudModule.ipc().open().open, true);
 		assert.equal(hud.keybindsHudModule.ipc().close().open, false);
+	} finally {
+		stop();
+	}
+});
+
+test('oobe manages sentinel state, compositor include snippets, and open/complete/reset IPC cleanly', async () => {
+	const oobe = await loadModule('src/modules/oobe/index.ts');
+	const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sauce-oobe-test-'));
+	const sentinelPath = path.join(tmpDir, '.oobe-done');
+
+	try {
+		assert.equal(oobe.getCompositorIncludeSnippet('hyprland').includeLine, 'source = ~/.config/hypr/sauce.conf');
+		assert.equal(oobe.getCompositorIncludeSnippet('niri').includeLine, 'include "sauce/sauce.kdl"');
+		assert.equal(oobe.isOobeCompleted({ sentinelPath }), false);
+
+		const handlers = new Map();
+		const emitted = [];
+		const ctx = {
+			config: { autoOpen: false, sentinelPath },
+			emit(topic, payload) {
+				emitted.push({ topic, payload });
+			},
+			on(topic, fn) {
+				handlers.set(topic, fn);
+				return () => handlers.delete(topic);
+			}
+		};
+		const stop = await oobe.oobeModule.start(ctx);
+		const ipc = oobe.oobeModule.ipc(ctx);
+		try {
+			assert.equal(ipc.status().completed, false);
+			assert.equal(ipc.open().open, true);
+			oobe.selectOobeTheme('ink', ctx);
+			assert.ok(emitted.some((e) => e.topic === 'theme:set-style' && e.payload.style === 'ink'));
+			const done = await ipc.complete();
+			assert.equal(done.completed, true);
+			assert.equal(done.open, false);
+			assert.equal(oobe.isOobeCompleted({ sentinelPath }), true);
+			const afterReset = await ipc.reset();
+			assert.equal(afterReset.completed, false);
+			assert.equal(oobe.isOobeCompleted({ sentinelPath }), false);
+		} finally {
+			stop();
+		}
+	} finally {
+		fs.rmSync(tmpDir, { recursive: true, force: true });
+	}
+});
+
+test('osk maps content purpose to layouts, supports split-hand geometry, and handles mode/show/hide/toggle IPC', async () => {
+	const osk = await loadModule('src/modules/osk/index.ts');
+	const layouts = await loadModule('src/modules/osk/layouts.ts');
+
+	assert.equal(layouts.purposeToLayout(0), 'alpha');
+	assert.equal(layouts.purposeToLayout(2), 'numeric');
+	assert.equal(layouts.purposeToLayout(3), 'numeric');
+	assert.equal(layouts.purposeToLayout(4), 'numeric');
+	assert.equal(layouts.purposeToLayout(8), 'numeric');
+
+	for (const id of ['alpha', 'symbols', 'symbols2', 'numeric']) {
+		assert.equal(layouts.OSK_LAYOUTS[id].length, 5, `${id} full layout must have 5 rows`);
+		assert.equal(layouts.OSK_SPLIT_LAYOUTS[id].left.length, 5, `${id} split left must have 5 rows`);
+		assert.equal(layouts.OSK_SPLIT_LAYOUTS[id].right.length, 5, `${id} split right must have 5 rows`);
+	}
+
+	const metrics = layouts.computeOskMetrics(1706, 1, 'split');
+	assert.ok(metrics.travelDistance > metrics.deckHeight);
+	assert.ok(metrics.stageHeight > metrics.deckHeight + metrics.bottomMargin);
+	assert.ok(metrics.islandWidth * 2 < metrics.stageSpanWidth);
+
+	const approxW = layouts.computeKeyWidthPx(1, 10, metrics.fullRowInnerWidth, 10, metrics.keyGap);
+	assert.ok(approxW > 40);
+	const rowWidths = layouts.computeRowKeyWidths(
+		layouts.OSK_LAYOUTS.alpha[1],
+		metrics.fullRowInnerWidth,
+		metrics.keyGap
+	);
+	assert.equal(
+		rowWidths.reduce((s, w) => s + w, 0) + (rowWidths.length - 1) * metrics.keyGap,
+		metrics.fullRowInnerWidth
+	);
+
+	assert.equal(osk.resolveAutoMode(1706, 1066, true, {}), 'split');
+	assert.equal(osk.resolveAutoMode(800, 1280, true, {}), 'full');
+	assert.equal(osk.resolveAutoMode(1706, 1066, false, {}), 'full');
+	assert.equal(osk.resolveAutoMode(1706, 1066, false, { defaultMode: 'split' }), 'split');
+
+	assert.equal(osk.shouldAutoShowOsk(false, true, {}), false);
+	assert.equal(osk.shouldAutoShowOsk(true, true, {}), true);
+	assert.equal(osk.shouldAutoShowOsk(true, false, { autoShow: false }), false);
+	assert.equal(osk.shouldAutoShowOsk(false, false, { alwaysAutoShow: true }), true);
+
+	const sampleKey = layouts.OSK_LAYOUTS.alpha[1][0]; // 'q' / 'Q'
+	assert.equal(layouts.getKeyDisplayLabel(sampleKey, 'off'), 'q');
+	assert.equal(layouts.getKeyDisplayLabel(sampleKey, 'once'), 'Q');
+	assert.deepEqual(
+		layouts.resolveKeyCommit(sampleKey, { shift: 'once', ctrl: true, alt: false }),
+		{
+			type: 'commit',
+			text: 'Q',
+			modMask: layouts.MOD_MASK_CTRL,
+			resetOneShot: true
+		}
+	);
+
+	const handlers = new Map();
+	const emitted = [];
+	const ctx = {
+		config: {},
+		useOptional: () => undefined,
+		emit(topic, payload) {
+			emitted.push({ topic, payload });
+		},
+		on(topic, fn) {
+			handlers.set(topic, fn);
+			return () => handlers.delete(topic);
+		}
+	};
+
+	const stop = await osk.oskModule.start(ctx);
+	const ipc = osk.oskModule.ipc(ctx);
+	try {
+		assert.equal(ipc.status().visible, false);
+		assert.equal(ipc.status().mode, 'full');
+		assert.equal(ipc.setMode('split').mode, 'split');
+		assert.equal(ipc.setMode('toggle').mode, 'full');
+		assert.equal(ipc.setMode('split').mode, 'split');
+		assert.equal(ipc.setMode('full').mode, 'full');
+		assert.equal(ipc.toggle().visible, true);
+		assert.equal(ipc.setLayout('symbols').layout, 'symbols');
+		assert.equal(osk.cycleShift().shift, 'once');
+		assert.equal(osk.toggleCtrl().ctrl, true);
+		assert.equal(ipc.hide().visible, false);
+		assert.equal(ipc.status().ctrl, false);
+		handlers.get('osk:show')?.();
+		assert.equal(ipc.status().visible, true);
+		handlers.get('surface:close-all')?.();
+		assert.equal(ipc.status().visible, false);
+		assert.ok(emitted.some((e) => e.topic === 'osk:state'));
 	} finally {
 		stop();
 	}
@@ -330,6 +481,152 @@ test('software-depot executes update checks and streams line-by-line logs via #s
 	} finally {
 		delete globalThis.__SAUCE_TEST_BINARIES__;
 		resetProcessAdapter();
+	}
+});
+
+test('software-depot requests isolate: background on update checks and streamed installs', async () => {
+	const bundle = await loadBundle(`
+		export { setProcessAdapter, resetProcessAdapter } from '#sys/process';
+		export { depotEngine } from './src/modules/software-depot/depot-engine.svelte.ts';
+	`);
+	const { depotEngine, setProcessAdapter, resetProcessAdapter } = bundle;
+
+	globalThis.__SAUCE_TEST_BINARIES__ = {
+		dnf: true,
+		pkexec: true,
+		flatpak: false,
+		fwupdmgr: false
+	};
+
+	const execCalls = [];
+	const spawnCalls = [];
+	setProcessAdapter({
+		async exec(argv, opts) {
+			execCalls.push({ argv: [...argv], opts });
+			if (argv[0] === 'dnf' && argv.includes('check-upgrade')) {
+				return {
+					ok: true,
+					code: 100,
+					stdout: 'glib2.x86_64   2.84.0-1.fc42   updates\n',
+					stderr: ''
+				};
+			}
+			return { ok: true, code: 0, stdout: '', stderr: '' };
+		},
+		spawn(argv, opts) {
+			spawnCalls.push({ argv: [...argv], opts });
+			return {
+				pid: 1,
+				stdoutLines: (async function* () {})(),
+				stderrLines: (async function* () {})(),
+				exited: Promise.resolve({ code: 0 }),
+				async writeStdin() {},
+				async closeStdin() {},
+				kill() {}
+			};
+		},
+		launchDetached() {},
+		which: (bin) => `/usr/bin/${bin}`
+	});
+
+	try {
+		const stop = depotEngine.start({
+			config: {},
+			register: () => () => ({ emit() {}, next() {}, dispose() {}, disposed: false }),
+			useOptional: () => null
+		});
+		try {
+			const count = await depotEngine.refresh();
+			assert.equal(count, 1);
+			assert.ok(execCalls.length >= 1);
+			assert.equal(execCalls[0].argv[0], 'dnf');
+			assert.equal(execCalls[0].opts?.isolate, 'background');
+
+			const ok = await depotEngine.updateAll();
+			assert.equal(ok, true);
+			assert.ok(spawnCalls.length >= 1);
+			assert.equal(spawnCalls[0].opts?.isolate, 'background');
+		} finally {
+			stop();
+		}
+	} finally {
+		delete globalThis.__SAUCE_TEST_BINARIES__;
+		resetProcessAdapter();
+	}
+});
+
+test('SignalScope catches errors in timeout and idle callbacks and forwards to onError', async () => {
+	const bundle = await loadBundle(`
+		export { SignalScope } from './src/gtk/runtime/signal-scope.ts';
+	`);
+	const { SignalScope } = bundle;
+
+	const errors = [];
+	const scope = new SignalScope({
+		onError: (err) => errors.push(err instanceof Error ? err.message : String(err))
+	});
+
+	scope.timeout(5, () => {
+		throw new Error('timer fault');
+	});
+	scope.idle(() => {
+		throw new Error('idle fault');
+	});
+
+	await new Promise((r) => setTimeout(r, 35));
+	scope.dispose();
+
+	assert.ok(errors.includes('timer fault'));
+	assert.ok(errors.includes('idle fault'));
+});
+
+test('addGtkEventListener catches sync throws and async rejections and routes to global handler', async () => {
+	const bundle = await loadBundle(`
+		export { addGtkEventListener, setGtkEventErrorHandler } from './src/gtk/renderer/events.ts';
+	`);
+	const { addGtkEventListener, setGtkEventErrorHandler } = bundle;
+
+	const reported = [];
+	setGtkEventErrorHandler((err, info) => {
+		reported.push({ msg: err instanceof Error ? err.message : String(err), info });
+	});
+
+	const handlers = {};
+	const node = {
+		tag: 'box',
+		def: { isWindow: false },
+		widget: {
+			connect(sig, fn) {
+				handlers[sig] = fn;
+				return 1;
+			},
+			disconnect() {}
+		},
+		listeners: [],
+		hasInteractiveClick: false,
+		hasExplicitCursor: false
+	};
+
+	try {
+		const offSync = addGtkEventListener(node, 'activate', () => {
+			throw new Error('sync handler boom');
+		});
+		handlers.activate();
+		offSync();
+
+		const offAsync = addGtkEventListener(node, 'activate', async () => {
+			throw new Error('async handler boom');
+		});
+		handlers.activate();
+		await new Promise((r) => setTimeout(r, 10));
+		offAsync();
+
+		assert.deepEqual(reported, [
+			{ msg: 'sync handler boom', info: { tag: 'box', type: 'activate' } },
+			{ msg: 'async handler boom', info: { tag: 'box', type: 'activate' } }
+		]);
+	} finally {
+		setGtkEventErrorHandler(null);
 	}
 });
 
@@ -933,6 +1230,182 @@ test('hyprland streams socket2 events over #sys/socket and dispatches hyprctl vi
 		else process.env.HYPRLAND_INSTANCE_SIGNATURE = prevSig;
 		if (prevRuntime === undefined) delete process.env.XDG_RUNTIME_DIR;
 		else process.env.XDG_RUNTIME_DIR = prevRuntime;
+		fs.rmSync(tmpDir, { recursive: true, force: true });
+	}
+});
+
+test('strata streams NDJSON watch events and dispatches IPC actions over #sys/socket', async () => {
+	const bundle = await loadBundle(`
+		export { listenUnix } from '#sys/socket';
+		export { strataModule } from './src/modules/strata/index.svelte.ts';
+	`);
+	const { strataModule, listenUnix } = bundle;
+
+	const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sauce-strata-test-'));
+	const sockPath = path.join(tmpDir, 'strata.wayland-9.sock');
+	const prevStrataSock = process.env.STRATA_SOCKET;
+	process.env.STRATA_SOCKET = sockPath;
+
+	const receivedOps = [];
+	const openConns = [];
+	let watchConn = null;
+	let mockState = {
+		outputs: {
+			'eDP-1': { scale: 1.5, refresh_hz: 180, vrr: 'on-demand', transform: 'normal', enabled: true }
+		},
+		input: {
+			keyboard: { layout: 'us,eg', variant: '', options: '', repeat_delay_ms: 250, repeat_rate: 45 },
+			touchpad: { tap: true, natural_scroll: true, dwt: true, accel_speed: 0.2 }
+		},
+		binds: {
+			'Mod+Return': { type: 'spawn', argv: ['foot'] }
+		}
+	};
+	const mockWorkspaces = [
+		{ id: 1, idx: 1, name: '1', output: 'eDP-1', active: true, focused: true, window_count: 1 },
+		{ id: 2, idx: 2, name: '2', output: 'eDP-1', active: false, focused: false, window_count: 1 },
+		{ id: 3, idx: 3, name: '3', output: 'eDP-1', active: false, focused: false, window_count: 0 }
+	];
+	const mockWindows = [
+		{ id: 7, app_id: 'foot', title: 'Terminal', workspace_id: 1, focused: true, fullscreen: false, floating: false }
+	];
+
+	const server = listenUnix(sockPath, (conn) => {
+		openConns.push(conn);
+		void (async () => {
+			for await (const line of conn.lines()) {
+				if (!line.trim()) continue;
+				const req = JSON.parse(line);
+				receivedOps.push(req);
+				if (req.op === 'outputs') {
+					await conn.writeLine(
+						JSON.stringify({
+							status: 'ok',
+							data: [{ name: 'eDP-1', width: 2880, height: 1800, refresh_mhz: 180000, scale: 1.5 }]
+						})
+					);
+					conn.close();
+					break;
+				}
+				if (req.op === 'workspaces') {
+					await conn.writeLine(JSON.stringify({ status: 'ok', data: mockWorkspaces }));
+					conn.close();
+					break;
+				}
+				if (req.op === 'windows') {
+					await conn.writeLine(JSON.stringify({ status: 'ok', data: mockWindows }));
+					conn.close();
+					break;
+				}
+				if (req.op === 'get') {
+					await conn.writeLine(JSON.stringify({ status: 'ok', data: mockState }));
+					conn.close();
+					break;
+				}
+				if (req.op === 'watch') {
+					watchConn = conn;
+					await conn.writeLine(JSON.stringify({ status: 'ok', data: { watching: true, revision: 1 } }));
+					break;
+				}
+				await conn.writeLine(JSON.stringify({ status: 'ok', data: { ok: true } }));
+				conn.close();
+				break;
+			}
+		})();
+	});
+
+	let providedComp = null;
+	const events = [];
+	try {
+		assert.equal(strataModule.probe(), true);
+		const stop = await strataModule.start({
+			id: 'strata',
+			config: {},
+			scope: { add() {} },
+			provide(cap, impl) {
+				if (cap === 'compositor') providedComp = impl;
+			},
+			register() {
+				return Object.assign(() => ({ dispose() {} }), { dispose() {}, disposeAll() {} });
+			},
+			on() {
+				return () => {};
+			},
+			emit(topic, data) {
+				events.push({ topic, data });
+			}
+		});
+		try {
+			assert.ok(providedComp);
+			assert.equal(providedComp.id, 'strata');
+			assert.equal(providedComp.outputs[0]?.name, 'eDP-1');
+			assert.equal(providedComp.outputs[0]?.width, 1920);
+			assert.equal(providedComp.outputs[0]?.height, 1200);
+			assert.equal(providedComp.outputs[0]?.refreshHz, 180);
+			assert.equal(providedComp.workspaces.length, 2);
+			assert.equal(providedComp.workspaces[1]?.id, 2);
+			assert.equal(providedComp.windows[0]?.id, 7);
+			assert.deepEqual(providedComp.keyboardLayouts?.names, ['us', 'eg']);
+
+			for (let i = 0; i < 30 && !watchConn; i++) {
+				await new Promise((r) => setTimeout(r, 10));
+			}
+			assert.ok(watchConn, 'strata connected to NDJSON watch socket');
+
+			await providedComp.focusWindow(7);
+			await providedComp.toggleWindowFullscreen(7);
+			await providedComp.keyboardLayouts.switchNext();
+			await providedComp.outputConfig.setVrr('eDP-1', true, false);
+			await providedComp.session.quit();
+
+			assert.ok(
+				receivedOps.some((r) => r.op === 'action' && r.action?.type === 'focus-window' && r.action?.id === 7)
+			);
+			assert.ok(
+				receivedOps.some(
+					(r) => r.op === 'action' && r.action?.type === 'toggle-fullscreen-window' && r.action?.id === 7
+				)
+			);
+			assert.ok(
+				receivedOps.some(
+					(r) => r.op === 'action' && r.action?.type === 'switch-keyboard-layout' && r.action?.index === 1
+				)
+			);
+			assert.ok(
+				receivedOps.some(
+					(r) => r.op === 'set' && r.path === 'outputs.eDP-1.vrr' && r.value === 'on' && r.persist === false
+				)
+			);
+			assert.ok(receivedOps.some((r) => r.op === 'quit'));
+			const switched = events.find((e) => e.topic === 'compositor:keyboard-layout-switched');
+			assert.deepEqual(switched?.data, { idx: 1, name: 'eg' });
+
+			mockState = {
+				...mockState,
+				input: {
+					...mockState.input,
+					keyboard: { ...mockState.input.keyboard, layout: 'us' }
+				}
+			};
+			await watchConn.writeLine(JSON.stringify({ status: 'event', event: { event: 'state-changed' } }));
+			for (let i = 0; i < 30 && providedComp.keyboardLayouts.names.length !== 1; i++) {
+				await new Promise((r) => setTimeout(r, 15));
+			}
+			assert.deepEqual(providedComp.keyboardLayouts.names, ['us']);
+		} finally {
+			stop();
+		}
+	} finally {
+		for (const c of openConns) {
+			try {
+				c.close();
+			} catch {
+				// ignore
+			}
+		}
+		server.close();
+		if (prevStrataSock === undefined) delete process.env.STRATA_SOCKET;
+		else process.env.STRATA_SOCKET = prevStrataSock;
 		fs.rmSync(tmpDir, { recursive: true, force: true });
 	}
 });

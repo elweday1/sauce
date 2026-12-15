@@ -24,6 +24,7 @@ import {
 	restrictToContainerBounds,
 	restrictToHorizontalAxis,
 	restrictToVerticalAxis,
+	safeRemoveController,
 	setup,
 	SignalScope,
 	snapToGrid,
@@ -190,13 +191,7 @@ export function dragGesture(options: DragGestureOptions): GtkAttachment {
 		});
 
 		widget.add_controller(drag);
-		scope.add(() => {
-			try {
-				widget.remove_controller?.(drag);
-			} catch {
-				// ignore
-			}
-		});
+		scope.add(() => safeRemoveController(widget, drag));
 		return () => scope.dispose();
 	});
 }
@@ -222,13 +217,7 @@ export function listenContextMenu(
 		handler(x, y);
 	});
 	widget.add_controller(click);
-	scope.add(() => {
-		try {
-			widget.remove_controller?.(click);
-		} catch {
-			// ignore
-		}
-	});
+	scope.add(() => safeRemoveController(widget, click));
 	return () => scope.dispose();
 }
 
@@ -257,12 +246,6 @@ export function listenCapturePress(
 		handler();
 	});
 	widget.add_controller(clickCtrl);
-	scope.add(() => {
-		try {
-			widget.remove_controller?.(clickCtrl);
-		} catch {
-			// ignore
-		}
-	});
+	scope.add(() => safeRemoveController(widget, clickCtrl));
 	return () => scope.dispose();
 }

@@ -33,10 +33,17 @@ export interface ThemeBlurConfig {
 	saturation?: number;
 }
 
+export interface ThemeSurfaceTextureConfig {
+	kind?: 'none' | 'micro-grid';
+	size?: number;
+	opacity?: number;
+}
+
 export interface ThemeMaterialAxis {
 	finish?: 'glass' | 'matte' | 'tonal' | 'flat';
 	opacity?: number;
 	blur?: ThemeBlurConfig;
+	texture?: ThemeSurfaceTextureConfig;
 	sheen?: number;
 	glow?: number;
 }
@@ -45,6 +52,7 @@ export interface ThemeShapeAxis {
 	corner?: 'sharp' | 'crisp' | 'rounded' | 'stadium' | 'pill';
 	radius?: number;
 	cap?: 'butt' | 'square' | 'round';
+	morph?: boolean;
 }
 
 export interface ThemeStrokeAxis {
@@ -61,7 +69,7 @@ export interface ThemeIndicatorAxis {
 }
 
 export interface ThemeEmphasisAxis {
-	active?: 'fill' | 'tonal' | 'underline' | 'left-bar' | 'border';
+	active?: 'fill' | 'tonal' | 'underline' | 'left-bar' | 'border' | 'invert';
 	contentTint?: boolean;
 	chromaticBadges?: boolean;
 }
@@ -96,7 +104,7 @@ export interface ThemeIconsAxis {
 }
 
 export interface ThemeChromeAxis {
-	elevation?: 'glass-rim' | 'shadow' | 'tonal' | 'bordered';
+	elevation?: 'glass-rim' | 'shadow' | 'tonal' | 'bordered' | 'offset' | 'hairline';
 	topology?: 'floating' | 'attached' | 'split';
 }
 
@@ -157,6 +165,7 @@ export interface ResolvedThemeAxes {
 		opacity: number;
 		opaque: boolean;
 		blur: { enabled: boolean; radius: number; noise: number; saturation: number };
+		texture: { kind: 'none' | 'micro-grid'; size: number; opacity: number };
 		sheen: number;
 		glow: number;
 	};
@@ -164,6 +173,7 @@ export interface ResolvedThemeAxes {
 		corner: 'sharp' | 'crisp' | 'rounded' | 'stadium' | 'pill';
 		radius: number;
 		cap: 'butt' | 'square' | 'round';
+		morph: boolean;
 	};
 	stroke: {
 		width: number;
@@ -177,7 +187,7 @@ export interface ResolvedThemeAxes {
 		stops: boolean;
 	};
 	emphasis: {
-		active: 'fill' | 'tonal' | 'underline' | 'left-bar' | 'border';
+		active: 'fill' | 'tonal' | 'underline' | 'left-bar' | 'border' | 'invert';
 		contentTint: boolean;
 		chromaticBadges: boolean;
 	};
@@ -207,7 +217,7 @@ export interface ResolvedThemeAxes {
 		cursorSize: number;
 	};
 	chrome: {
-		elevation: 'glass-rim' | 'shadow' | 'tonal' | 'bordered';
+		elevation: 'glass-rim' | 'shadow' | 'tonal' | 'bordered' | 'offset' | 'hairline';
 		topology: 'floating' | 'attached' | 'split';
 	};
 }
@@ -378,12 +388,23 @@ export function resolveThemeAxes(manifest: ThemeManifest | null | undefined): Re
 				: 0.65;
 	const blurEnabled =
 		typeof m.material?.blur?.enabled === 'boolean' ? m.material.blur.enabled : !opaque;
+	const textureKind: 'none' | 'micro-grid' =
+		m.material?.texture?.kind === 'micro-grid' ? 'micro-grid' : 'none';
+	const textureSize =
+		typeof m.material?.texture?.size === 'number' && Number.isFinite(m.material.texture.size)
+			? Math.max(6, Math.round(m.material.texture.size))
+			: 14;
+	const textureOpacity =
+		typeof m.material?.texture?.opacity === 'number' && Number.isFinite(m.material.texture.opacity)
+			? clamp(m.material.texture.opacity, 0.01, 0.3)
+			: 0.06;
 
 	const corner = m.shape?.corner ?? 'rounded';
 	const defaultRadius =
 		corner === 'sharp' ? 0 : corner === 'crisp' ? 4 : corner === 'stadium' ? 24 : corner === 'pill' ? 20 : 14;
 	const radius = typeof m.shape?.radius === 'number' ? Math.max(0, Math.round(m.shape.radius)) : defaultRadius;
 	const cap = m.shape?.cap ?? (corner === 'sharp' ? 'butt' : corner === 'crisp' ? 'square' : 'round');
+	const morph = typeof m.shape?.morph === 'boolean' ? m.shape.morph : corner === 'stadium';
 
 	const strokeWidth = typeof m.stroke?.width === 'number' ? clamp(m.stroke.width, 0, 4) : 1;
 	const strokeEmphasis = m.stroke?.emphasis ?? (strokeWidth === 0 ? 'none' : strokeWidth >= 1.5 ? 'crisp' : 'hairline');
@@ -466,10 +487,15 @@ export function resolveThemeAxes(manifest: ThemeManifest | null | undefined): Re
 				noise: typeof m.material?.blur?.noise === 'number' ? m.material.blur.noise : blurEnabled ? 0.015 : 0,
 				saturation: typeof m.material?.blur?.saturation === 'number' ? m.material.blur.saturation : blurEnabled ? 1.5 : 1.0
 			},
+			texture: {
+				kind: textureKind,
+				size: textureSize,
+				opacity: textureOpacity
+			},
 			sheen: typeof m.material?.sheen === 'number' ? clamp(m.material.sheen, 0, 1) : finish === 'glass' ? 0.65 : 0,
 			glow: typeof m.material?.glow === 'number' ? clamp(m.material.glow, 0, 1) : finish === 'glass' ? 0.55 : 0
 		},
-		shape: { corner, radius, cap },
+		shape: { corner, radius, cap, morph },
 		stroke: { width: strokeWidth, emphasis: strokeEmphasis },
 		indicator: { form, thickness, handle, segments, stops },
 		emphasis: { active: activeEmphasis, contentTint, chromaticBadges },
@@ -499,6 +525,205 @@ export function buildDesignTokenMap(
 		chrome: axes.chrome,
 		...(overrides ?? {})
 	};
+}
+
+const POPOVER_MODAL_SELECTORS = [
+	'popover.shell-popover > contents',
+	'popover.shell-popover.background > contents',
+	'popover.kit-popover > contents',
+	'.kit-popover-card',
+	'.shell-surface-popover',
+	'.ui-card',
+	'.shell-toast',
+	'button.shell-toast',
+	'button.toast-pill'
+] as const;
+
+const CARD_SURFACE_SELECTORS = [
+	'.shell-card',
+	'.kit-surface',
+	'.m3-pane-card',
+	'window.shell-settings-window list.boxed-list'
+] as const;
+
+const RAISED_CONTROL_SELECTORS = [
+	'.tile',
+	'button.tile',
+	'button.shell-btn',
+	'button.shell-icon-btn',
+	'button.kit-button'
+] as const;
+
+const EXTRA_GRID_SURFACE_SELECTORS = [
+	'window.shell-settings-window',
+	'window.shell-settings-window.background',
+	'.kit-bar-surface',
+	'.shell-surface-chrome'
+] as const;
+
+const KEYCAP_PRESS_SELECTORS = [
+	'button.tile:active',
+	'button.shell-btn:active',
+	'button.shell-icon-btn:active',
+	'button.shell-seg-btn:active',
+	'button.shell-pill:active',
+	'menubutton.shell-pill > button:active',
+	'button.toast-pill:active',
+	'button.shell-toast:active',
+	'button.kit-button:active',
+	'button.kit-seg-btn:active'
+] as const;
+
+const INVERT_ACTIVE_SELECTORS = [
+	'button.tile.active',
+	'button.tile.active:hover',
+	'.tile-icon-circle.on',
+	'button.tile-icon-circle.on',
+	'.tile-icon-circle.tile-capsule-icon.active',
+	'button.tile-icon-circle.tile-capsule-icon.active',
+	'button.shell-seg-btn.on',
+	'.shell-segmented-elastic button.shell-seg-btn.on',
+	'.shell-pill-slot.active > button.shell-pill',
+	'button.shell-pill.active',
+	'button.shell-pill-compact.active',
+	'button.kit-seg-btn.active',
+	'button.kit-button.active',
+	'button.m3-nav-item.active'
+] as const;
+
+const INVERT_CONTENT_SUFFIXES = [
+	'label',
+	'.mat-icon',
+	'.tile-title',
+	'.tile-subtitle',
+	'.tile-value',
+	'.tile-chevron',
+	'.m3-nav-title',
+	'.m3-nav-sub'
+] as const;
+
+const HOVER_INVERT_BASE_SELECTORS = [
+	'button.tile',
+	'button.shell-btn',
+	'button.shell-icon-btn',
+	'button.shell-chip',
+	'button.shell-seg-btn',
+	'button.shell-pill',
+	'menubutton.shell-pill > button',
+	'button.shell-pill-compact',
+	'button.m3-nav-item',
+	'button.kit-button',
+	'button.kit-seg-btn'
+] as const;
+
+const MORPH_TRANSITION_SELECTORS = [
+	'button.tile',
+	'.tile-icon-circle',
+	'button.tile-icon-circle',
+	'.tile-icon-circle.tile-capsule-icon',
+	'button.tile-icon-circle.tile-capsule-icon',
+	'button.shell-btn',
+	'button.shell-icon-btn',
+	'button.shell-chip',
+	'button.shell-seg-btn',
+	'button.shell-pill',
+	'menubutton.shell-pill > button',
+	'button.m3-nav-item',
+	'button.kit-button',
+	'button.kit-seg-btn'
+] as const;
+
+const MORPH_REST_PILL_SELECTORS = [
+	'button.tile',
+	'button.shell-btn',
+	'button.shell-chip',
+	'button.m3-nav-item',
+	'button.kit-button'
+] as const;
+
+const MORPH_REST_CIRCLE_SELECTORS = [
+	'.tile-icon-circle',
+	'button.tile-icon-circle',
+	'button.shell-icon-btn'
+] as const;
+
+const MORPH_ACTIVE_SQUIRCLE_SELECTORS = [
+	'button.tile.active',
+	'button.tile.active-tint',
+	'button.shell-chip.on',
+	'button.shell-seg-btn.on',
+	'button.m3-nav-item.active',
+	'button.kit-button.active',
+	'button.kit-seg-btn.active'
+] as const;
+
+const MORPH_ACTIVE_SMALL_SELECTORS = [
+	'.tile-icon-circle.on',
+	'button.tile-icon-circle.on',
+	'.tile-icon-circle.tile-capsule-icon.active',
+	'button.tile-icon-circle.tile-capsule-icon.active',
+	'button.shell-icon-btn.on'
+] as const;
+
+const MORPH_PRESS_SELECTORS = [
+	'button.tile:active',
+	'button.tile.active:active',
+	'button.tile.active-tint:active',
+	'.tile-icon-circle:active',
+	'button.tile-icon-circle:active',
+	'.tile-icon-circle.on:active',
+	'button.tile-icon-circle.on:active',
+	'button.shell-btn:active',
+	'button.shell-icon-btn:active',
+	'button.shell-icon-btn.on:active',
+	'button.shell-chip:active',
+	'button.shell-chip.on:active',
+	'button.shell-seg-btn:active',
+	'button.shell-seg-btn.on:active',
+	'button.shell-pill:active',
+	'menubutton.shell-pill > button:active',
+	'button.m3-nav-item:active',
+	'button.m3-nav-item.active:active',
+	'button.kit-button:active',
+	'button.kit-button.active:active',
+	'button.kit-seg-btn:active',
+	'button.kit-seg-btn.active:active'
+] as const;
+
+const MORPH_PRESS_SMALL_SELECTORS = [
+	'.tile-icon-circle:active',
+	'button.tile-icon-circle:active',
+	'.tile-icon-circle.on:active',
+	'button.tile-icon-circle.on:active',
+	'.tile-icon-circle.tile-capsule-icon:active',
+	'button.tile-icon-circle.tile-capsule-icon:active',
+	'.tile-icon-circle.tile-capsule-icon.active:active',
+	'button.tile-icon-circle.tile-capsule-icon.active:active',
+	'button.shell-icon-btn:active',
+	'button.shell-icon-btn.on:active'
+] as const;
+
+function expandContentSelectors(selectors: readonly string[]): string[] {
+	return selectors.flatMap((sel) => INVERT_CONTENT_SUFFIXES.map((suffix) => `${sel} ${suffix}`));
+}
+
+function pushInvertedStateRules(lines: string[], selectors: readonly string[], badgeSelector: string): void {
+	const contentSelectors = expandContentSelectors(selectors);
+	lines.push(
+		`${selectors.join(',\n')} {`,
+		`\tbackground-color: var(--shell-primary);`,
+		`\tborder-color: var(--shell-primary);`,
+		`\tcolor: var(--shell-on-primary);`,
+		`}`,
+		`${contentSelectors.join(',\n')} {`,
+		`\tcolor: var(--shell-on-primary);`,
+		`}`,
+		`${badgeSelector} {`,
+		`\tbackground-color: transparent;`,
+		`\tborder-color: var(--shell-on-primary);`,
+		`\tcolor: var(--shell-on-primary);`,
+		`}`
+	);
 }
 
 /**
@@ -576,15 +801,32 @@ export function compileThemeManifestCss(
 	const baseFill = axes.icons.fill === 'filled' ? 1 : 0;
 	const activeFill = axes.icons.fill === 'outlined' ? 0 : 1;
 
-	// Elevation model
+	// Elevation model & surface texture
+	const isOffsetElevation = axes.chrome.elevation === 'offset';
+	const isHairlineElevation = axes.chrome.elevation === 'hairline';
+	const hardShadowColor = bgIsLight ? '#111114' : '#2a2a34';
 	const shadowPop =
-		axes.chrome.elevation === 'shadow'
-			? '0 10px 28px rgba(0, 0, 0, 0.28)'
-			: axes.chrome.elevation === 'glass-rim'
-				? '0 12px 32px rgba(0, 0, 0, 0.32)'
-				: 'none';
+		isOffsetElevation
+			? `4px 4px 0px ${hardShadowColor}`
+			: axes.chrome.elevation === 'shadow'
+				? '0 10px 28px rgba(0, 0, 0, 0.28)'
+				: axes.chrome.elevation === 'glass-rim'
+					? '0 12px 32px rgba(0, 0, 0, 0.32)'
+					: 'none';
 	const shadowBar =
-		axes.chrome.elevation === 'shadow' ? '0 4px 14px rgba(0, 0, 0, 0.2)' : 'none';
+		isOffsetElevation
+			? `0px 2px 0px ${hardShadowColor}`
+			: axes.chrome.elevation === 'shadow'
+				? '0 4px 14px rgba(0, 0, 0, 0.2)'
+				: 'none';
+	const hasMicroGrid = axes.material.texture.kind === 'micro-grid';
+	const gridSize = Math.max(6, Math.round(axes.material.texture.size));
+	const gridAlpha = clamp(axes.material.texture.opacity, 0.01, 0.3);
+	const effectiveGridAlpha = Number(clamp(bgIsLight ? gridAlpha : gridAlpha * 0.6, 0.01, 0.25).toFixed(3));
+	const gridLine = bgIsLight
+		? `rgba(17, 17, 20, ${effectiveGridAlpha})`
+		: `rgba(244, 244, 240, ${effectiveGridAlpha})`;
+	const microGridBg = `linear-gradient(to right, ${gridLine} 1px, transparent 1px), linear-gradient(to bottom, ${gridLine} 1px, transparent 1px)`;
 
 	const lines: string[] = [
 		`/* Compiled from theme.json (10-axis universal design grammar + OKLCH tonal ramp) */`,
@@ -618,10 +860,15 @@ export function compileThemeManifestCss(
 		`\t--shell-surface-3: ${surf3};`,
 		`\t--shell-on-primary-container: ${onContainerSolved};`,
 		`\t--shell-ease-standard: ${easeStandard};`,
+		`\t--shell-ease-enter: ${durScale <= 0 ? 'linear' : 'cubic-bezier(0.16, 1, 0.3, 1)'};`,
+		`\t--shell-ease-exit: ${durScale <= 0 ? 'linear' : 'cubic-bezier(0.4, 0, 1, 1)'};`,
+		`\t--shell-ease-spring: ${durScale <= 0 ? 'linear' : 'cubic-bezier(0.22, 1.35, 0.36, 1)'};`,
 		`\t--shell-anim-scale: ${durScale};`,
+		`\t--shell-dur-micro: ${Math.round(90 * durScale)}ms;`,
 		`\t--shell-dur-fast: ${Math.round(120 * durScale)}ms;`,
 		`\t--shell-dur-med: ${Math.round(200 * durScale)}ms;`,
 		`\t--shell-dur-slow: ${Math.round(320 * durScale)}ms;`,
+		`\t--shell-dur-exit: ${Math.round(150 * durScale)}ms;`,
 		`\t--shell-text-xs: ${textXs}px;`,
 		`\t--shell-text-sm: ${textSm}px;`,
 		`\t--shell-text-md: ${textMd}px;`,
@@ -661,42 +908,58 @@ export function compileThemeManifestCss(
 
 	// When a theme has NO custom `theme.css`, emit the full `:root` surface/palette tokens directly!
 	if (!hasCustomCss) {
+		const isGlass = axes.material.finish === 'glass' && !axes.material.opaque;
 		const surfBg = axes.material.opaque
 			? pal.surface
 			: `color-mix(in srgb, ${pal.surface} ${Math.round(axes.material.opacity * 100)}%, transparent)`;
 		const popBg = axes.material.opaque
 			? pal.surface
-			: `color-mix(in srgb, ${pal.surface} ${Math.min(96, Math.round((axes.material.opacity + 0.14) * 100))}%, transparent)`;
+			: isGlass
+				? `color-mix(in srgb, ${pal.surface} ${Math.min(48, Math.round((axes.material.opacity + 0.1) * 100))}%, transparent)`
+				: `color-mix(in srgb, ${pal.surface} ${Math.min(96, Math.round((axes.material.opacity + 0.14) * 100))}%, transparent)`;
+		const modalBg = axes.material.opaque
+			? pal.surface
+			: isGlass
+				? `color-mix(in srgb, ${pal.surface} ${Math.min(54, Math.round((axes.material.opacity + 0.16) * 100))}%, transparent)`
+				: popBg;
 		const cardBg = axes.material.opaque
 			? pal.card
-			: axes.material.finish === 'glass'
+			: isGlass
 				? bgIsLight
-					? 'rgba(255, 255, 255, 0.56)'
-					: 'rgba(255, 255, 255, 0.08)'
+					? 'rgba(255, 255, 255, 0.44)'
+					: 'rgba(255, 255, 255, 0.055)'
 				: `color-mix(in srgb, ${pal.card} ${Math.min(92, Math.round((axes.material.opacity + 0.08) * 100))}%, transparent)`;
 		const cardHover =
-			axes.material.finish === 'glass' && !axes.material.opaque
+			isGlass
 				? bgIsLight
-					? 'rgba(255, 255, 255, 0.74)'
-					: 'rgba(255, 255, 255, 0.14)'
+					? 'rgba(255, 255, 255, 0.68)'
+					: 'rgba(255, 255, 255, 0.11)'
 				: '';
 		const tileSheen =
-			axes.material.finish === 'glass' && !axes.material.opaque
+			isGlass
 				? bgIsLight
 					? 'linear-gradient(180deg, rgba(255, 255, 255, 0.72) 0%, rgba(255, 255, 255, 0.46) 55%, rgba(255, 255, 255, 0.58) 100%)'
-					: 'linear-gradient(180deg, rgba(255, 255, 255, 0.13) 0%, rgba(255, 255, 255, 0.05) 52%, rgba(255, 255, 255, 0.08) 100%)'
+					: 'linear-gradient(180deg, rgba(255, 255, 255, 0.07) 0%, rgba(255, 255, 255, 0.015) 55%, rgba(255, 255, 255, 0.035) 100%)'
 				: 'none';
 		const borderColor =
-			axes.material.finish === 'glass' && !axes.material.opaque
+			isGlass
 				? bgIsLight
-					? 'rgba(0, 0, 0, 0.10)'
-					: 'rgba(255, 255, 255, 0.14)'
+					? 'rgba(0, 0, 0, 0.09)'
+					: 'rgba(255, 255, 255, 0.11)'
 				: axes.stroke.emphasis === 'bold'
 					? pal.border
 					: `color-mix(in srgb, ${pal.border} 55%, transparent)`;
+		const borderStrong =
+			isGlass
+				? bgIsLight
+					? 'rgba(255, 255, 255, 0.55)'
+					: 'rgba(255, 255, 255, 0.14)'
+				: pal.border;
 		const winBg = axes.material.opaque
 			? pal.bg
-			: `color-mix(in srgb, ${pal.bg} ${Math.min(90, Math.round((axes.material.opacity + 0.12) * 100))}%, transparent)`;
+			: isGlass
+				? `color-mix(in srgb, ${pal.bg} ${Math.min(60, Math.round((axes.material.opacity + 0.22) * 100))}%, transparent)`
+				: `color-mix(in srgb, ${pal.bg} ${Math.min(90, Math.round((axes.material.opacity + 0.12) * 100))}%, transparent)`;
 		const sidebarBg = axes.material.opaque
 			? pal.surface
 			: `color-mix(in srgb, ${pal.surface} ${Math.min(86, Math.round((axes.material.opacity + 0.04) * 100))}%, transparent)`;
@@ -707,14 +970,20 @@ export function compileThemeManifestCss(
 		const tintBase = bgIsLight ? '0, 0, 0' : '255, 255, 255';
 		const rimAlpha = Number((axes.material.sheen * (bgIsLight ? 0.45 : 0.24)).toFixed(3));
 		const rimStrongAlpha = Number((axes.material.sheen * (bgIsLight ? 0.65 : 0.36)).toFixed(3));
-		const rimHighlight =
-			axes.material.sheen <= 0.05
+		const rimHighlight = isOffsetElevation
+			? `2px 2px 0px ${hardShadowColor}`
+			: axes.material.sheen <= 0.05
 				? 'none'
-				: axes.material.finish === 'glass'
+				: isGlass
 					? bgIsLight
-						? 'inset 0 1px 0 rgba(255, 255, 255, 0.75), inset 0 -1px 0 rgba(0, 0, 0, 0.06)'
-						: 'inset 0 1px 0 rgba(255, 255, 255, 0.24), inset 0 -1px 0 rgba(0, 0, 0, 0.18)'
+						? 'inset 0 1px 0 rgba(255, 255, 255, 0.85), inset 0 -1px 0 rgba(0, 0, 0, 0.06)'
+						: 'inset 0 1px 0 rgba(255, 255, 255, 0.30), inset 0 -1px 0 rgba(255, 255, 255, 0.07)'
 					: `inset 0 1px 0 rgba(255, 255, 255, ${rimAlpha})`;
+		const rimHighlightStrong = isOffsetElevation
+			? `2px 2px 0px ${hardShadowColor}`
+			: axes.material.sheen > 0.05
+				? `inset 0 1px 0 rgba(255, 255, 255, ${rimStrongAlpha})`
+				: 'none';
 
 		lines.push(
 			`\t--shell-bg: ${pal.bg};`,
@@ -729,7 +998,8 @@ export function compileThemeManifestCss(
 			`\t--shell-surface-popover: ${popBg};`,
 			`\t--shell-glass-bar: ${surfBg};`,
 			`\t--shell-glass-popover: ${popBg};`,
-			`\t--shell-glass-modal: ${popBg};`,
+			`\t--shell-glass-modal: ${modalBg};`,
+			`\t--shell-glass-border: ${isGlass ? 'transparent' : borderStrong};`,
 			`\t--shell-window-bg: ${winBg};`,
 			`\t--shell-sidebar-bg: ${sidebarBg};`,
 			`\t--shell-card-bg: ${cardBg};`,
@@ -746,7 +1016,7 @@ export function compileThemeManifestCss(
 			`\t--shell-tint-4: rgba(${tintBase}, 0.2);`,
 			`\t--shell-tint-5: color-mix(in srgb, ${pal.fg} 72%, transparent);`,
 			`\t--shell-rim-highlight: ${rimHighlight};`,
-			`\t--shell-rim-highlight-strong: ${axes.material.sheen > 0.05 ? `inset 0 1px 0 rgba(255, 255, 255, ${rimStrongAlpha})` : 'none'};`,
+			`\t--shell-rim-highlight-strong: ${rimHighlightStrong};`,
 			`\t--shell-fg: ${pal.fg};`,
 			`\t--shell-fg-muted: ${pal.muted};`,
 			`\t--shell-fg-subtle: color-mix(in srgb, ${pal.fg} 68%, transparent);`,
@@ -755,8 +1025,8 @@ export function compileThemeManifestCss(
 			`\t--shell-primary-container: ${pal.primaryContainer};`,
 			`\t--shell-secondary: ${pal.secondary};`,
 			`\t--shell-border: ${borderColor};`,
-			`\t--shell-border-strong: ${pal.border};`,
-			`\t--shell-outline: ${pal.border};`,
+			`\t--shell-border-strong: ${borderStrong};`,
+			`\t--shell-outline: ${borderStrong};`,
 			`\t--shell-error: ${pal.error};`,
 			`\t--shell-danger: ${pal.error};`,
 			`\t--shell-danger-bg: color-mix(in srgb, ${pal.error} 18%, transparent);`,
@@ -769,8 +1039,16 @@ export function compileThemeManifestCss(
 			`\t--shell-info: ${pal.info};`,
 			`\t--shell-info-bg: color-mix(in srgb, ${pal.info} 18%, transparent);`,
 			`\t--shell-focus-ring: ${pal.primary};`,
-			axes.material.sheen <= 0.01 ? `\t--shell-glass-sheen: none;` : '',
-			axes.material.sheen <= 0.01 ? `\t--shell-modal-sheen: none;` : '',
+			hasMicroGrid
+				? `\t--shell-glass-sheen: ${microGridBg};`
+				: axes.material.sheen <= 0.01 || isGlass
+					? `\t--shell-glass-sheen: none;`
+					: '',
+			hasMicroGrid
+				? `\t--shell-modal-sheen: ${microGridBg};`
+				: axes.material.sheen <= 0.01 || isGlass
+					? `\t--shell-modal-sheen: none;`
+					: '',
 			axes.material.sheen <= 0.01 ? `\t--shell-control-sheen: none;` : ''
 		);
 	}
@@ -802,6 +1080,136 @@ export function compileThemeManifestCss(
 		lines.push(
 			`button.tile.active {`,
 			`\tborder-bottom: 2px solid var(--shell-primary);`,
+			`}`
+		);
+	}
+
+	// 14px / configurable micro-grid drafting surface texture
+	if (hasMicroGrid) {
+		const gridSelectors = [
+			...EXTRA_GRID_SURFACE_SELECTORS,
+			...CARD_SURFACE_SELECTORS,
+			...POPOVER_MODAL_SELECTORS
+		];
+		lines.push(
+			`${gridSelectors.join(',\n')} {`,
+			`\tbackground-image: ${microGridBg};`,
+			`\tbackground-size: ${gridSize}px ${gridSize}px;`,
+			`\tbackground-repeat: repeat;`,
+			`}`,
+			`.shell-card.well {`,
+			`\tbackground-image: none;`,
+			`\tbox-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.25);`,
+			`}`
+		);
+	}
+
+	// Hard zero-blur offset shadows, bold borders, and mechanical keycap press
+	if (isOffsetElevation) {
+		const borderedSelectors = [
+			...POPOVER_MODAL_SELECTORS,
+			...CARD_SURFACE_SELECTORS,
+			...RAISED_CONTROL_SELECTORS
+		];
+		const cardAndControlSelectors = [...CARD_SURFACE_SELECTORS, ...RAISED_CONTROL_SELECTORS];
+		lines.push(
+			`${borderedSelectors.join(',\n')} {`,
+			`\tborder-width: var(--sauce-stroke-width, 2px);`,
+			`}`,
+			`${POPOVER_MODAL_SELECTORS.join(',\n')} {`,
+			`\tbox-shadow: var(--shell-shadow-popover);`,
+			`}`,
+			`${cardAndControlSelectors.join(',\n')} {`,
+			`\tbox-shadow: var(--shell-rim-highlight);`,
+			`}`,
+			`.shell-surface-chrome {`,
+			`\tbackground-color: var(--shell-surface-popover);`,
+			`\tborder: var(--sauce-stroke-width, 2px) solid var(--shell-border-strong);`,
+			`\tborder-radius: var(--shell-radius-popover);`,
+			`\tbox-shadow: var(--shell-shadow-popover);`,
+			`}`,
+			`${KEYCAP_PRESS_SELECTORS.join(',\n')} {`,
+			`\tbox-shadow: none;`,
+			`}`
+		);
+	}
+
+	// Architectural hairline monochrome surfaces + pure inverted hover states
+	if (isHairlineElevation) {
+		const hairlineCards = [...CARD_SURFACE_SELECTORS, '.tile', 'button.tile'];
+		const hairlineFrames = [...POPOVER_MODAL_SELECTORS, '.shell-surface-chrome'];
+		const hoverSelectors = HOVER_INVERT_BASE_SELECTORS.map((sel) => `${sel}:hover`);
+		lines.push(
+			`${hairlineFrames.join(',\n')} {`,
+			`\tbackground-color: var(--shell-surface-popover);`,
+			`\tborder: 1px solid var(--shell-border-strong);`,
+			`\tborder-radius: var(--shell-radius-popover);`,
+			`\tbox-shadow: none;`,
+			`}`,
+			`${hairlineCards.join(',\n')} {`,
+			`\tbackground-color: var(--shell-card-bg);`,
+			`\tborder: 1px solid var(--shell-border);`,
+			`\tborder-radius: 0px;`,
+			`\tbox-shadow: none;`,
+			`}`
+		);
+		pushInvertedStateRules(lines, hoverSelectors, 'button.m3-nav-item:hover .m3-cat-badge');
+	}
+
+	// Hard-inverted Signal Orange active states
+	if (axes.emphasis.active === 'invert') {
+		pushInvertedStateRules(lines, INVERT_ACTIVE_SELECTORS, 'button.m3-nav-item.active .m3-cat-badge');
+	}
+
+	// Material 3 Expressive shape-morphing using bounded pixel radii (smooth 4-corner animation, zero clipping)
+	if (axes.shape.morph && !sharp) {
+		const cornerDur = `calc(220ms * var(--shell-anim-scale)) cubic-bezier(0.2, 0.9, 0.3, 1)`;
+		lines.push(
+			`${MORPH_TRANSITION_SELECTORS.join(',\n')} {`,
+			`\ttransition: border-top-left-radius ${cornerDur}, border-top-right-radius ${cornerDur}, border-bottom-right-radius ${cornerDur}, border-bottom-left-radius ${cornerDur}, transform calc(140ms * var(--shell-anim-scale)) cubic-bezier(0.2, 0, 0, 1), background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease;`,
+			`}`,
+			`${MORPH_REST_PILL_SELECTORS.join(',\n')} {`,
+			`\tborder-radius: 28px;`,
+			`}`,
+			`${MORPH_REST_CIRCLE_SELECTORS.join(',\n')} {`,
+			`\tborder-radius: 20px;`,
+			`}`,
+			`${MORPH_ACTIVE_SQUIRCLE_SELECTORS.join(',\n')} {`,
+			`\tborder-radius: 15px;`,
+			`}`,
+			`${MORPH_ACTIVE_SMALL_SELECTORS.join(',\n')} {`,
+			`\tborder-radius: 11px;`,
+			`}`,
+			`${MORPH_PRESS_SELECTORS.join(',\n')} {`,
+			`\tborder-radius: 11px;`,
+			`}`,
+			`${MORPH_PRESS_SMALL_SELECTORS.join(',\n')} {`,
+			`\tborder-radius: 9px;`,
+			`}`
+		);
+	}
+
+	// Square LED indicators & 0px corners on indicator dots/switches when shape.corner is 'sharp'
+	if (sharp) {
+		lines.push(
+			`.shell-indicator-dot,`,
+			`.shell-badge,`,
+			`popover.shell-popover switch,`,
+			`.shell-card switch,`,
+			`popover.shell-popover switch > slider,`,
+			`.shell-card switch > slider,`,
+			`window.shell-settings-window switch,`,
+			`window.shell-settings-window switch slider {`,
+			`\tborder-radius: 0px;`,
+			`\tbox-shadow: none;`,
+			`}`,
+			`.shell-indicator-dot {`,
+			`\tmin-width: 6px;`,
+			`\tmin-height: 6px;`,
+			`}`,
+			`.shell-indicator-dot.focused {`,
+			`\tbackground-color: var(--shell-primary);`,
+			`\tbox-shadow: none;`,
 			`}`
 		);
 	}
@@ -851,7 +1259,8 @@ export function deepMergeManifest(base: ThemeManifest, patch: Partial<ThemeManif
 		material: mergeObj(base.material, patch.material)
 			? {
 					...mergeObj(base.material, patch.material),
-					blur: mergeObj(base.material?.blur, patch.material?.blur)
+					blur: mergeObj(base.material?.blur, patch.material?.blur),
+					texture: mergeObj(base.material?.texture, patch.material?.texture)
 				}
 			: undefined,
 		shape: mergeObj(base.shape, patch.shape),

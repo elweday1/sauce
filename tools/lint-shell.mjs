@@ -65,6 +65,8 @@ function getLayer(relPath) {
 	if (relPath.startsWith('src/gtk/')) return 'gtk';
 	if (relPath.startsWith('src/host/')) return 'host';
 	if (relPath.startsWith('src/ui/')) return 'ui';
+	if (relPath.startsWith('src/kit/')) return 'kit';
+	if (relPath.startsWith('src/settings/')) return 'settings';
 	if (relPath.startsWith('src/modules/')) return 'modules';
 	if (relPath.startsWith('core/')) return 'core-c';
 	if (relPath.startsWith('tools/')) return 'tools';
@@ -497,6 +499,7 @@ export async function runShellLinter(targets = [], opts = {}) {
 	}
 	issues.push(...(await checkManifestsAndCycles(manifests)));
 
+	const manifestIds = new Set(manifests.map((m) => m.id));
 	const helperNames = [...new Set(manifests.flatMap((m) => m.native.map((n) => n.name)))];
 	const isolatedIds = [
 		...new Set([
@@ -507,9 +510,13 @@ export async function runShellLinter(targets = [], opts = {}) {
 
 	// Forbidden upward-import patterns by layer
 	const LAYER_IMPORT_BANS = {
+		root: [/#modules\/catalog\b/],
 		gtk: [/#host\b/, /#ui\b/, /#modules\b/, /\.\.\/(?:host|ui|modules)\//],
 		host: [/#modules\b/, /\.\.\/modules\//],
-		ui: [/#modules\b/, /\.\.\/modules\//]
+		ui: [/#modules\b/, /\.\.\/modules\//],
+		kit: [/#modules\b/, /\.\.\/modules\//],
+		modules: [/#gtk(?:\/|$)/, /^svelte-gjs(?:\/|$)/, /^gi:\/\//, /\.\.\/gtk\//, /#modules\/catalog\b/],
+		settings: [/#gtk(?:\/|$)/, /^svelte-gjs(?:\/|$)/, /^gi:\/\//, /\.\.\/gtk\//, /#modules\/catalog\b/]
 	};
 
 	for (const file of codeFiles) {
@@ -528,7 +535,8 @@ export async function runShellLinter(targets = [], opts = {}) {
 					spec === '#contracts' ||
 					spec.startsWith('#contracts/') ||
 					spec === '#providers' ||
-					spec.startsWith('#providers/');
+					spec.startsWith('#providers/') ||
+					spec === '#modules/catalog';
 				if (!isLegacy && spec.startsWith('.')) {
 					const resolved = path
 						.relative(ROOT, path.resolve(path.dirname(file), spec))
@@ -580,6 +588,22 @@ export async function runShellLinter(targets = [], opts = {}) {
 			}
 		}
 
+		// 2b. Zero direct GTK / GObject Introspection imports or `getGI(` in modules and settings
+		if (layer === 'modules' || layer === 'settings') {
+			const gtkLeakRe =
+				/(?:from\s+['"](?:#gtk(?:\/[^'"]*)?|svelte-gjs(?:\/[^'"]*)?|gi:\/\/[^'"]*)['"]|import\s*\(\s*['"](?:#gtk(?:\/[^'"]*)?|svelte-gjs(?:\/[^'"]*)?|gi:\/\/[^'"]*)['"]\s*\)|import\s+['"](?:#gtk(?:\/[^'"]*)?|svelte-gjs(?:\/[^'"]*)?|gi:\/\/[^'"]*)['"]|\bgetGI\s*\()/g;
+			let m;
+			while ((m = gtkLeakRe.exec(codeOnly)) !== null) {
+				issues.push({
+					severity: 'error',
+					rule: 'architecture/no-gtk-in-modules',
+					file: rel,
+					line: lineNumberAt(text, m.index),
+					message: `Layer "${layer}" must stay GTK-free (${m[0].trim()})`
+				});
+			}
+		}
+
 		// 3. Zero runtime cross-module imports (only erased `import type` from another module's `types.ts`)
 		if (layer === 'modules') {
 			const owner = getModuleOwnerKey(rel);
@@ -589,7 +613,6 @@ export async function runShellLinter(targets = [], opts = {}) {
 				while ((m = importStmtRe.exec(codeOnly)) !== null) {
 					const isTypeOnly = m[1].startsWith('import type') || /^import\s+type\b/.test(m[1]);
 					const spec = m[2];
-					if (spec === '#modules/catalog' && rel.endsWith('/entry.ts')) continue;
 					let targetRel = null;
 					if (spec.startsWith('#modules/')) {
 						targetRel = `src/modules/${spec.slice('#modules/'.length)}`;
@@ -622,6 +645,44 @@ export async function runShellLinter(targets = [], opts = {}) {
 							message: `Module "${owner}" must not import sibling module "${targetOwner}" (${spec})`
 						});
 					}
+				}
+
+				const siblingIdRe = /\.id\s*[!=]==?\s*['"]([a-z0-9-]+)['"]/g;
+				while ((m = siblingIdRe.exec(codeOnly)) !== null) {
+					const targetId = m[1];
+					if (targetId !== owner && manifestIds.has(targetId)) {
+						issues.push({
+							severity: 'error',
+							rule: 'architecture/no-sibling-id-check',
+							file: rel,
+							line: lineNumberAt(text, m.index),
+							message: `Module "${owner}" must not hardcode sibling module id check (.id === "${targetId}"); use ctx.hasCapability() or normalized events.`
+						});
+					}
+				}
+
+				if (owner !== 'bar') {
+					const barPanelEventRe = /['"`]bar:(?:open|toggle|close)-panel['"`]/g;
+					while ((m = barPanelEventRe.exec(codeOnly)) !== null) {
+						issues.push({
+							severity: 'error',
+							rule: 'architecture/no-coupled-events',
+							file: rel,
+							line: lineNumberAt(text, m.index),
+							message: `Module "${owner}" must emit capability-based "panel:open" / "panel:toggle" / "panel:close" instead of ${m[0]}.`
+						});
+					}
+				}
+
+				const lockLegacyEventRe = /['"`]lock:(?:engaged|released)['"`]/g;
+				while ((m = lockLegacyEventRe.exec(codeOnly)) !== null) {
+					issues.push({
+						severity: 'error',
+						rule: 'architecture/no-coupled-events',
+						file: rel,
+						line: lineNumberAt(text, m.index),
+						message: `Module "${owner}" must use normalized "session:locked" / "session:unlocked" events instead of ${m[0]}.`
+					});
 				}
 			}
 		}
@@ -681,6 +742,33 @@ export async function runShellLinter(targets = [], opts = {}) {
 						file: rel,
 						line: lineNumberAt(text, m.index),
 						message: `Layer-1 host must stay 100% opaque — found domain-specific identifier "${m[0]}"`
+					});
+				}
+			}
+
+			if (layer === 'host' || rel === 'src/HostApp.svelte') {
+				const priorityOverlayRe = /\bPRIORITY_OVERLAY_IDS\b/g;
+				let m;
+				while ((m = priorityOverlayRe.exec(codeOnly)) !== null) {
+					issues.push({
+						severity: 'error',
+						rule: 'architecture/opaque-core',
+						file: rel,
+						line: lineNumberAt(text, m.index),
+						message:
+							'Hardcoded `PRIORITY_OVERLAY_IDS` is forbidden in core layers; use `manifest.meta.mountPriority` instead.'
+					});
+				}
+
+				const privateSelectorRe =
+					/\.(?:cap-dock|dock-preview-popover|bar-popout-card|lnch-dialog|wp-modal-dialog|pm-dialog|kh-dialog|ws-dialog|notif-popout|notif-center-card|notif-popup-item|capture-toolbar|ws-idx-btn|ws-win-chip|ws-dot)\b/g;
+				while ((m = privateSelectorRe.exec(codeOnly)) !== null) {
+					issues.push({
+						severity: 'error',
+						rule: 'architecture/opaque-core',
+						file: rel,
+						line: lineNumberAt(text, m.index),
+						message: `Core layer "${layer}" must not hardcode module-private CSS selector "${m[0]}"; use semantic shell classes (.shell-surface-popover, .shell-surface-chrome, .shell-pill-slot, .shell-pill-compact, .shell-indicator-dot, .shell-badge).`
 					});
 				}
 			}

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Name=Sauce (Hyprland)
+Comment=Modular GTK4 + Wayland Desktop Suite on Hyprland
+TryExec=Hyprland
+Exec=/usr/bin/sauce-session hyprland
+Type=Application
+DesktopNames=Hyprland;sauce
+Keywords=wayland;compositor;hyprland;sauce;

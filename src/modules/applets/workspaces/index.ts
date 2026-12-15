@@ -73,6 +73,10 @@ export interface AppDisplayInfo {
 	iconName: string | null;
 }
 
+interface CachedDesktopInfo extends AppDisplayInfo {
+	matchedDesktop: boolean;
+}
+
 export interface AppWindowGroup {
 	key: string;
 	appId: string;
@@ -93,7 +97,7 @@ export interface SmartWorkspaceSelection {
 const MAX_APP_INFO_CACHE = 256;
 
 let activeCtx: ModuleContext<WorkspacesConfig> | null = null;
-const appInfoCache = new Map<string, AppDisplayInfo>();
+const appInfoCache = new Map<string, CachedDesktopInfo>();
 
 function fireAndForget(promise: Promise<unknown> | undefined): void {
 	void promise?.catch(() => {});
@@ -107,18 +111,54 @@ export function normalizeAppKey(appId: string | null | undefined): string {
 	return (appId ?? '').trim().toLowerCase() || '__unknown__';
 }
 
-function prettifyAppId(appId: string): string {
-	const cleaned = appId.trim();
-	if (!cleaned) return 'Window';
-	const segments = cleaned.split('.');
-	const tail = segments[segments.length - 1] || cleaned;
-	return tail
+function prettifySegment(raw: string): string {
+	return raw
 		.replace(/[-_]+/g, ' ')
-		.replace(/\b\w/g, (ch) => ch.toUpperCase());
+		.trim()
+		.replace(/\b\w/g, (ch) => ch.toUpperCase()) || 'Window';
 }
 
-/** Lazily resolves display name and theme/file icon for a Wayland `appId` via `#sys/desktop`. */
-export function resolveAppDisplay(appId: string | null | undefined): AppDisplayInfo {
+function extractTitleBrand(title: string | undefined): string | null {
+	const t = (title ?? '').trim();
+	if (!t) return null;
+	const parts = t.split(/\s+(?:\||-|—)\s+/).map((p) => p.trim()).filter(Boolean);
+	if (parts.length > 1) {
+		const tail = parts[parts.length - 1];
+		if (tail.length >= 2 && tail.length <= 28) return tail;
+	}
+	return t.length <= 24 ? t : null;
+}
+
+function prettifyAppId(appId: string, title?: string): string {
+	const cleaned = appId.trim();
+	if (!cleaned) return extractTitleBrand(title) ?? 'Window';
+
+	const pwaMatch = /^(?:chrome|chromium|brave|msedge|vivaldi|helium)-(.+?)-Default$/i.exec(cleaned);
+	if (pwaMatch) {
+		const rawHost = pwaMatch[1].replace(/_+$/, '');
+		if (/^[a-p]{32}$/i.test(rawHost)) {
+			return extractTitleBrand(title) ?? 'Web App';
+		}
+		const brand = extractTitleBrand(title);
+		if (brand) return brand;
+		if (rawHost.includes('.')) {
+			const host = rawHost.replace(/^www\./i, '');
+			const labels = host.split('.').filter(Boolean);
+			const primary =
+				labels.length >= 2 && labels[0].toLowerCase() === 'music'
+					? `${labels[1]} ${labels[0]}`
+					: (labels[0] ?? host);
+			return prettifySegment(primary);
+		}
+		return prettifySegment(rawHost);
+	}
+
+	const segments = cleaned.split('.');
+	const tail = segments[segments.length - 1] || cleaned;
+	return prettifySegment(tail);
+}
+
+function lookupDesktopEntry(appId: string | null | undefined): CachedDesktopInfo {
 	const key = normalizeAppKey(appId);
 	const cached = appInfoCache.get(key);
 	if (cached) return cached;
@@ -126,6 +166,7 @@ export function resolveAppDisplay(appId: string | null | undefined): AppDisplayI
 	const raw = (appId ?? '').trim();
 	let displayName = prettifyAppId(raw);
 	let iconName: string | null = null;
+	let matchedDesktop = false;
 
 	if (raw) {
 		try {
@@ -142,6 +183,7 @@ export function resolveAppDisplay(appId: string | null | undefined): AppDisplayI
 				desktopInfo = apps.search?.(raw)?.[0] ?? null;
 			}
 			if (desktopInfo) {
+				matchedDesktop = true;
 				if (desktopInfo.name.trim()) {
 					displayName = desktopInfo.name.trim();
 				}
@@ -159,13 +201,51 @@ export function resolveAppDisplay(appId: string | null | undefined): AppDisplayI
 		}
 	}
 
-	const info: AppDisplayInfo = { displayName, iconName };
+	const info: CachedDesktopInfo = { displayName, iconName, matchedDesktop };
 	if (appInfoCache.size >= MAX_APP_INFO_CACHE) {
 		const oldestKey = appInfoCache.keys().next().value;
 		if (oldestKey !== undefined) appInfoCache.delete(oldestKey);
 	}
 	appInfoCache.set(key, info);
 	return info;
+}
+
+/** Lazily resolves display name and theme/file icon for a Wayland `appId` via `#sys/desktop`. */
+export function resolveAppDisplay(appId: string | null | undefined): AppDisplayInfo {
+	const { displayName, iconName } = lookupDesktopEntry(appId);
+	return { displayName, iconName };
+}
+
+/** Resolves display name & icon for a compositor window, preferring live toplevel/PWA icons. */
+export function resolveWindowDisplay(
+	win: Pick<WindowInfo, 'appId' | 'title' | 'iconName'>
+): AppDisplayInfo {
+	const entry = lookupDesktopEntry(win.appId);
+	const liveIcon =
+		typeof win.iconName === 'string' && win.iconName.trim() ? win.iconName.trim() : null;
+	const displayName = entry.matchedDesktop
+		? entry.displayName
+		: prettifyAppId(win.appId || '', win.title);
+	return {
+		displayName,
+		iconName: liveIcon ?? entry.iconName
+	};
+}
+
+/** Resolves display metadata for a consolidated workspace app group. */
+export function resolveGroupDisplay(group: AppWindowGroup): AppDisplayInfo {
+	const target = group.focusedWindow ?? group.primaryWindow;
+	const targetIcon =
+		typeof target.iconName === 'string' && target.iconName.trim() ? target.iconName.trim() : null;
+	const fallbackLiveIcon =
+		targetIcon ??
+		group.windows.find((w) => typeof w.iconName === 'string' && w.iconName.trim())?.iconName?.trim() ??
+		null;
+	return resolveWindowDisplay({
+		appId: target.appId,
+		title: target.title,
+		iconName: fallbackLiveIcon
+	});
 }
 
 /** Filters compositor workspaces for a given monitor connector (or all workspaces if unmatched). */

@@ -1,0 +1,104 @@
+/* First-Run Setup OOBE Module (src/modules/oobe/style.css) */
+
+window.shell-oobe-window {
+	background-color: transparent;
+	background-image: none;
+	border: none;
+	box-shadow: none;
+}
+
+button.oobe-dismiss-layer {
+	background-color: transparent;
+	background-image: none;
+	border: none;
+	box-shadow: none;
+	border-radius: 0;
+}
+
+.oobe-dialog {
+	padding: 20px;
+	border-radius: var(--shell-radius-modal);
+	opacity: 0;
+	transition: opacity var(--shell-dur-med) var(--shell-ease-enter);
+}
+
+.oobe-dialog.entered {
+	opacity: 1;
+}
+
+.oobe-dialog.exiting {
+	opacity: 0;
+	transition: opacity var(--shell-dur-exit) var(--shell-ease-exit);
+}
+
+.reduce-motion .oobe-dialog,
+.reduce-motion .oobe-dialog.exiting {
+	transition: none;
+	opacity: 1;
+}
+
+.oobe-title {
+	font-size: 16px;
+	font-weight: 700;
+	color: var(--shell-fg);
+}
+
+.oobe-stage {
+	padding: 16px;
+}
+
+.oobe-stage-heading {
+	font-size: 14px;
+	font-weight: 600;
+	color: var(--shell-fg);
+}
+
+.oobe-meta-row {
+	padding: 8px 10px;
+	border-radius: var(--shell-radius-md);
+	background-color: var(--shell-surface-subtle);
+}
+
+.oobe-meta-label {
+	font-size: 12px;
+	color: var(--shell-fg-muted);
+}
+
+button.oobe-choice-btn {
+	padding: 12px 14px;
+	border-radius: var(--shell-radius-lg);
+	border: 1px solid var(--shell-border);
+	background-color: var(--shell-card-bg);
+}
+
+button.oobe-choice-btn:hover {
+	border-color: var(--shell-border-strong);
+}
+
+button.oobe-choice-btn.selected {
+	border-color: var(--shell-primary);
+	background-color: color-mix(in srgb, var(--shell-primary) 14%, var(--shell-card-bg));
+}
+
+.oobe-choice-title {
+	font-size: 13px;
+	font-weight: 600;
+	color: var(--shell-fg);
+}
+
+.oobe-code-row {
+	padding: 10px 12px;
+	border-radius: var(--shell-radius-md);
+	border: 1px solid var(--shell-border);
+	background-color: var(--shell-surface-subtle);
+}
+
+.oobe-code-mono {
+	font-family: var(--shell-font-mono);
+	font-size: 12px;
+	color: var(--shell-fg);
+}
+
+.oobe-footer {
+	padding-top: 4px;
+}

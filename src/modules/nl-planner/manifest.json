@@ -1,0 +1,30 @@
+{
+  "$schema": "../../../schemas/module-manifest.schema.json",
+  "id": "nl-planner",
+  "kind": "service",
+  "apiVersion": 1,
+  "provides": "command-planner",
+  "meta": {
+    "label": "NL Command Planner",
+    "icon": "neurology",
+    "description": "Optional Tier-2 local or remote LLM fallback for natural-language shell commands"
+  },
+  "optional": {
+    "binaries": [
+      {
+        "bin": "llama-server",
+        "alternatives": ["llama-cpp-server"],
+        "purpose": "Optional Tier-2 GPU-accelerated grammar-constrained natural-language planner",
+        "fallback": "Tier-1 deterministic multi-clause matcher handles direct & shortcut commands offline"
+      }
+    ]
+  },
+  "build": {
+    "setup": {
+      "script": "setup.sh",
+      "needsRoot": false,
+      "actions": ["install", "uninstall", "status"],
+      "description": "Install optional local llama.cpp server + Qwen2.5-1.5B-Instruct Q4_K_M + sauce-llm.service"
+    }
+  }
+}

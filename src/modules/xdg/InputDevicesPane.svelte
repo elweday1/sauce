@@ -4,13 +4,15 @@
 	 *
 	 * ZERO compositor-specific knowledge:
 	 * - Subscribes to retained `compositor:input` on the event bus (supplied by whichever compositor
-	 *   module is active — Niri, Hyprland, Sway, etc.).
+	 *   module is active — Niri, Hyprland, Strata, etc.).
 	 * - Emits `compositor:set-input` patches and mirrors to `org.gnome.desktop.peripherals.*` GSettings.
+	 * - Falls back seamlessly to live GSettings read/write when no compositor input bridge is active.
 	 */
 	import { onDestroy } from 'svelte';
 	import type { ModuleContext } from '#host';
 	import { settings } from '#sys/desktop';
 	import { createRetainedValue, MatIcon, Slider, SegmentedControl } from '#ui';
+	import StatusBanner, { type PaneStatus } from './StatusBanner.svelte';
 
 	interface CompositorInputState {
 		backend: string;
@@ -33,38 +35,82 @@
 		xkbOptions: string;
 	}
 
-	const FALLBACK_INPUT: CompositorInputState = {
-		backend: 'gsettings',
-		writable: true,
-		tapToClick: true,
-		touchpadNaturalScroll: true,
-		disableWhileTyping: true,
-		touchpadLeftHanded: false,
-		touchpadSpeed: 0,
-		touchpadAccelProfile: 'adaptive',
-		mouseNaturalScroll: false,
-		mouseLeftHanded: false,
-		mouseSpeed: 0,
-		mouseAccelProfile: 'adaptive',
-		repeatDelay: 250,
-		repeatRate: 50,
-		numlock: false,
-		xkbLayout: 'us',
-		xkbVariant: '',
-		xkbOptions: ''
-	};
+	function readGSettingsInput(): CompositorInputState {
+		const tpTap = settings.get<boolean>('org.gnome.desktop.peripherals.touchpad', 'tap-to-click');
+		const tpNat = settings.get<boolean>('org.gnome.desktop.peripherals.touchpad', 'natural-scroll');
+		const tpDwt = settings.get<boolean>('org.gnome.desktop.peripherals.touchpad', 'disable-while-typing');
+		const tpLeft = settings.get<string>('org.gnome.desktop.peripherals.touchpad', 'left-handed');
+		const tpAccel = settings.get<string>('org.gnome.desktop.peripherals.touchpad', 'accel-profile');
+		const tpSpeed = settings.get<number>('org.gnome.desktop.peripherals.touchpad', 'speed');
+
+		const msNat = settings.get<boolean>('org.gnome.desktop.peripherals.mouse', 'natural-scroll');
+		const msLeft = settings.get<boolean>('org.gnome.desktop.peripherals.mouse', 'left-handed');
+		const msAccel = settings.get<string>('org.gnome.desktop.peripherals.mouse', 'accel-profile');
+		const msSpeed = settings.get<number>('org.gnome.desktop.peripherals.mouse', 'speed');
+
+		const kbDelay = settings.get<number>('org.gnome.desktop.peripherals.keyboard', 'delay');
+		const kbInterval = settings.get<number>('org.gnome.desktop.peripherals.keyboard', 'repeat-interval');
+		const kbNumlock = settings.get<boolean>('org.gnome.desktop.peripherals.keyboard', 'numlock-state');
+
+		const delay =
+			typeof kbDelay === 'number' && Number.isFinite(kbDelay)
+				? Math.max(150, Math.min(1000, Math.round(kbDelay)))
+				: 250;
+		const rate =
+			typeof kbInterval === 'number' && Number.isFinite(kbInterval) && kbInterval > 0
+				? Math.max(10, Math.min(100, Math.round(1000 / kbInterval)))
+				: 50;
+
+		return {
+			backend: 'gsettings',
+			writable: true,
+			tapToClick: tpTap !== undefined ? Boolean(tpTap) : true,
+			touchpadNaturalScroll: tpNat !== undefined ? Boolean(tpNat) : true,
+			disableWhileTyping: tpDwt !== undefined ? Boolean(tpDwt) : true,
+			touchpadLeftHanded: tpLeft === 'left',
+			touchpadSpeed:
+				typeof tpSpeed === 'number' && Number.isFinite(tpSpeed)
+					? Math.max(-1, Math.min(1, tpSpeed))
+					: 0,
+			touchpadAccelProfile: tpAccel === 'flat' ? 'flat' : 'adaptive',
+			mouseNaturalScroll: msNat !== undefined ? Boolean(msNat) : false,
+			mouseLeftHanded: msLeft !== undefined ? Boolean(msLeft) : false,
+			mouseSpeed:
+				typeof msSpeed === 'number' && Number.isFinite(msSpeed)
+					? Math.max(-1, Math.min(1, msSpeed))
+					: 0,
+			mouseAccelProfile: msAccel === 'flat' ? 'flat' : 'adaptive',
+			repeatDelay: delay,
+			repeatRate: rate,
+			numlock: kbNumlock !== undefined ? Boolean(kbNumlock) : false,
+			xkbLayout: 'us',
+			xkbVariant: '',
+			xkbOptions: ''
+		};
+	}
+
+	const INITIAL_FALLBACK = readGSettingsInput();
 
 	let { ctx }: { ctx?: ModuleContext<any> | null } = $props();
 
 	const inputStore = $derived(
-		createRetainedValue<CompositorInputState>(ctx ?? null, 'compositor:input', FALLBACK_INPUT)
+		createRetainedValue<CompositorInputState>(ctx ?? null, 'compositor:input', INITIAL_FALLBACK)
 	);
-	const cfg = $derived(inputStore.value);
-	const xkbLayout = $derived(cfg.xkbLayout ?? 'us');
-	const xkbOptions = $derived(cfg.xkbOptions ?? '');
+	let gsettingsState = $state<CompositorInputState>(INITIAL_FALLBACK);
+	const cfg = $derived(inputStore.active ? inputStore.value : gsettingsState);
 
-	let layoutDraft = $derived(xkbLayout);
-	let optionsDraft = $derived(xkbOptions);
+	let layoutDraft = $state(INITIAL_FALLBACK.xkbLayout);
+	let variantDraft = $state(INITIAL_FALLBACK.xkbVariant);
+	let optionsDraft = $state(INITIAL_FALLBACK.xkbOptions);
+	let sliderPreview = $state<{
+		touchpadSpeed?: number;
+		mouseSpeed?: number;
+		repeatDelay?: number;
+		repeatRate?: number;
+	}>({});
+	let status = $state<PaneStatus | null>(null);
+
+	let lastSyncedCfg: CompositorInputState | null = null;
 	let saveTimer: ReturnType<typeof setTimeout> | null = null;
 	let pendingPatch: Partial<CompositorInputState> = {};
 
@@ -73,10 +119,22 @@
 		return () => store.dispose();
 	});
 
+	$effect(() => {
+		const cur = cfg;
+		if (cur !== lastSyncedCfg) {
+			lastSyncedCfg = cur;
+			layoutDraft = cur.xkbLayout ?? 'us';
+			variantDraft = cur.xkbVariant ?? '';
+			optionsDraft = cur.xkbOptions ?? '';
+			sliderPreview = {};
+		}
+	});
+
 	onDestroy(() => {
 		if (saveTimer) {
 			clearTimeout(saveTimer);
 			saveTimer = null;
+			flushPending();
 		}
 		pendingPatch = {};
 	});
@@ -92,8 +150,25 @@
 			if (patch.disableWhileTyping !== undefined) {
 				settings.set('org.gnome.desktop.peripherals.touchpad', 'disable-while-typing', patch.disableWhileTyping);
 			}
+			if (patch.touchpadLeftHanded !== undefined) {
+				settings.set(
+					'org.gnome.desktop.peripherals.touchpad',
+					'left-handed',
+					patch.touchpadLeftHanded ? 'left' : 'right'
+				);
+			}
+			if (patch.touchpadAccelProfile !== undefined) {
+				settings.set(
+					'org.gnome.desktop.peripherals.touchpad',
+					'accel-profile',
+					patch.touchpadAccelProfile === 'flat' ? 'flat' : 'default'
+				);
+			}
 			if (patch.mouseNaturalScroll !== undefined) {
 				settings.set('org.gnome.desktop.peripherals.mouse', 'natural-scroll', patch.mouseNaturalScroll);
+			}
+			if (patch.mouseLeftHanded !== undefined) {
+				settings.set('org.gnome.desktop.peripherals.mouse', 'left-handed', patch.mouseLeftHanded);
 			}
 			if (patch.mouseAccelProfile !== undefined) {
 				settings.set(
@@ -102,7 +177,6 @@
 					patch.mouseAccelProfile === 'flat' ? 'flat' : 'default'
 				);
 			}
-
 			if (patch.touchpadSpeed !== undefined) {
 				settings.set(
 					'org.gnome.desktop.peripherals.touchpad',
@@ -131,6 +205,9 @@
 				);
 				settings.set('org.gnome.desktop.peripherals.keyboard', 'repeat-interval', intervalMs);
 			}
+			if (patch.numlock !== undefined) {
+				settings.set('org.gnome.desktop.peripherals.keyboard', 'numlock-state', patch.numlock);
+			}
 		} catch {
 			// GSettings optional
 		}
@@ -140,11 +217,16 @@
 		const patch = pendingPatch;
 		pendingPatch = {};
 		if (Object.keys(patch).length === 0) return;
-		ctx?.emit('compositor:set-input', patch);
+		if (inputStore.active) {
+			ctx?.emit('compositor:set-input', patch);
+		} else {
+			gsettingsState = { ...gsettingsState, ...patch };
+		}
 		mirrorGSettings(patch);
 	}
 
 	function apply(patch: Partial<CompositorInputState>, debounce = false): void {
+		if (!cfg.writable) return;
 		pendingPatch = { ...pendingPatch, ...patch };
 		if (saveTimer) {
 			clearTimeout(saveTimer);
@@ -161,20 +243,66 @@
 	}
 
 	function commitXkb(): void {
+		if (!cfg.writable) return;
 		const nextLayout = layoutDraft.trim() || 'us';
+		const nextVariant = variantDraft.trim();
 		const nextOpts = optionsDraft.trim();
-		if (nextLayout !== cfg.xkbLayout || nextOpts !== cfg.xkbOptions) {
-			apply({ xkbLayout: nextLayout, xkbOptions: nextOpts });
+		layoutDraft = nextLayout;
+		variantDraft = nextVariant;
+		optionsDraft = nextOpts;
+		if (
+			nextLayout !== (cfg.xkbLayout ?? 'us') ||
+			nextVariant !== (cfg.xkbVariant ?? '') ||
+			nextOpts !== (cfg.xkbOptions ?? '')
+		) {
+			apply({ xkbLayout: nextLayout, xkbVariant: nextVariant, xkbOptions: nextOpts });
+			status = {
+				tone: 'success',
+				text: `Applied keyboard layout "${nextLayout}"${nextVariant ? ` (${nextVariant})` : ''}`,
+				detail: inputStore.active
+					? `Persisted via ${cfg.backend} input config.`
+					: 'Note: XKB layout changes require an active compositor input bridge.'
+			};
 		}
 	}
 
 	function formatSpeed(v: number): string {
-		const pct = Math.round(((v + 1) / 2) * 100);
+		const safe = Number.isFinite(v) ? v : 0;
+		const pct = Math.round(((safe + 1) / 2) * 100);
 		return `${pct}%`;
 	}
+
+	const tpSpeedShown = $derived(sliderPreview.touchpadSpeed ?? cfg.touchpadSpeed);
+	const msSpeedShown = $derived(sliderPreview.mouseSpeed ?? cfg.mouseSpeed);
+	const delayShown = $derived(sliderPreview.repeatDelay ?? cfg.repeatDelay);
+	const rateShown = $derived(sliderPreview.repeatRate ?? cfg.repeatRate);
+
+	const layoutDirty = $derived((layoutDraft.trim() || 'us') !== (cfg.xkbLayout ?? 'us'));
+	const variantDirty = $derived(variantDraft.trim() !== (cfg.xkbVariant ?? ''));
+	const optionsDirty = $derived(optionsDraft.trim() !== (cfg.xkbOptions ?? ''));
 </script>
 
 <box orientation="vertical" spacing={18} hexpand={true}>
+	{#if !cfg.writable}
+		<StatusBanner
+			status={{
+				tone: 'warn',
+				text: `Input settings are read-only (${cfg.backend})`,
+				detail: 'Your active compositor backend does not currently expose writable input configuration.'
+			}}
+		/>
+	{:else if !inputStore.active}
+		<StatusBanner
+			status={{
+				tone: 'info',
+				text: 'Using GNOME GSettings input fallback',
+				detail: 'No compositor input bridge (e.g. Niri) is active — pointer & repeat settings sync to GTK/GNOME schemas.'
+			}}
+		/>
+	{/if}
+
+	<StatusBanner {status} ondismiss={() => (status = null)} />
+
 	<adw-preferencesgroup
 		title="Touchpad"
 		description={`Managed via active compositor backend (${cfg.backend})`}
@@ -317,7 +445,7 @@
 			<box type="suffix" spacing={10} valign="center" width-request={220}>
 				<box hexpand valign="center">
 					<Slider
-						value={cfg.touchpadSpeed}
+						value={tpSpeedShown}
 						min={-1}
 						max={1}
 						step={0.05}
@@ -325,13 +453,19 @@
 						size="sm"
 						disabled={!cfg.writable}
 						label="Touchpad Pointer Speed"
-						valueText={formatSpeed(cfg.touchpadSpeed)}
-						oninput={(v: number) => apply({ touchpadSpeed: v }, true)}
-						onchange={(v: number) => apply({ touchpadSpeed: v })}
+						valueText={formatSpeed(tpSpeedShown)}
+						oninput={(v: number) => {
+							sliderPreview = { ...sliderPreview, touchpadSpeed: v };
+							apply({ touchpadSpeed: v }, true);
+						}}
+						onchange={(v: number) => {
+							sliderPreview = { ...sliderPreview, touchpadSpeed: v };
+							apply({ touchpadSpeed: v });
+						}}
 					/>
 				</box>
 				<label
-					label={formatSpeed(cfg.touchpadSpeed)}
+					label={formatSpeed(tpSpeedShown)}
 					class="m3-pref-value"
 					hexpand={false}
 					valign="center"
@@ -437,7 +571,7 @@
 			<box type="suffix" spacing={10} valign="center" width-request={220}>
 				<box hexpand valign="center">
 					<Slider
-						value={cfg.mouseSpeed}
+						value={msSpeedShown}
 						min={-1}
 						max={1}
 						step={0.05}
@@ -445,13 +579,19 @@
 						size="sm"
 						disabled={!cfg.writable}
 						label="Mouse Pointer Speed"
-						valueText={formatSpeed(cfg.mouseSpeed)}
-						oninput={(v: number) => apply({ mouseSpeed: v }, true)}
-						onchange={(v: number) => apply({ mouseSpeed: v })}
+						valueText={formatSpeed(msSpeedShown)}
+						oninput={(v: number) => {
+							sliderPreview = { ...sliderPreview, mouseSpeed: v };
+							apply({ mouseSpeed: v }, true);
+						}}
+						onchange={(v: number) => {
+							sliderPreview = { ...sliderPreview, mouseSpeed: v };
+							apply({ mouseSpeed: v });
+						}}
 					/>
 				</box>
 				<label
-					label={formatSpeed(cfg.mouseSpeed)}
+					label={formatSpeed(msSpeedShown)}
 					class="m3-pref-value"
 					hexpand={false}
 					valign="center"
@@ -463,7 +603,7 @@
 
 	<adw-preferencesgroup
 		title="Keyboard & Layouts"
-		description="XKB input layouts, repeat delay, and repeat rate"
+		description="XKB input layouts, variant, numlock, repeat delay, and repeat rate"
 	>
 		<adw-actionrow
 			title="Keyboard Layouts (XKB)"
@@ -489,16 +629,59 @@
 					width-chars={14}
 					sensitive={cfg.writable}
 					aria-label="Keyboard Layouts (XKB)"
-					onchanged={(w: any) => {
-						const t = String(w?.get_text?.() ?? w?.text ?? '');
+					oninput={(val: unknown) => {
+						const t = String(val ?? '');
 						if (t !== layoutDraft) layoutDraft = t;
 					}}
 					onactivate={commitXkb}
 				/>
 				<button
-					class="m3-seg-btn"
+					class={layoutDirty ? 'shell-btn primary' : 'shell-btn'}
 					focusable
-					sensitive={cfg.writable && layoutDraft.trim() !== cfg.xkbLayout}
+					aria-label="Apply keyboard layouts"
+					sensitive={cfg.writable && (layoutDirty || variantDirty || optionsDirty)}
+					onclick={commitXkb}
+				>
+					<label label="Apply" />
+				</button>
+			</box>
+		</adw-actionrow>
+
+		<adw-actionrow
+			title="Layout Variant"
+			subtitle="Optional XKB variant per layout (e.g. colemak, dvorak, nodeadkeys)"
+		>
+			<box
+				type="prefix"
+				class="m3-pref-icon-well"
+				hexpand={false}
+				vexpand={false}
+				width-request={34}
+				height-request={34}
+				valign="center"
+				halign="center"
+			>
+				<MatIcon name="keyboard_alt" size={17} center />
+			</box>
+			<box type="suffix" spacing={6} valign="center">
+				<entry
+					class="m3-entry"
+					text={variantDraft}
+					placeholder-text="Optional"
+					width-chars={14}
+					sensitive={cfg.writable}
+					aria-label="Layout Variant"
+					oninput={(val: unknown) => {
+						const t = String(val ?? '');
+						if (t !== variantDraft) variantDraft = t;
+					}}
+					onactivate={commitXkb}
+				/>
+				<button
+					class={variantDirty ? 'shell-btn primary' : 'shell-btn'}
+					focusable
+					aria-label="Apply layout variant"
+					sensitive={cfg.writable && (layoutDirty || variantDirty || optionsDirty)}
 					onclick={commitXkb}
 				>
 					<label label="Apply" />
@@ -530,22 +713,46 @@
 					width-chars={18}
 					sensitive={cfg.writable}
 					aria-label="XKB Options"
-					onchanged={(w: any) => {
-						const t = String(w?.get_text?.() ?? w?.text ?? '');
+					oninput={(val: unknown) => {
+						const t = String(val ?? '');
 						if (t !== optionsDraft) optionsDraft = t;
 					}}
 					onactivate={commitXkb}
 				/>
 				<button
-					class="m3-seg-btn"
+					class={optionsDirty ? 'shell-btn primary' : 'shell-btn'}
 					focusable
-					sensitive={cfg.writable && optionsDraft.trim() !== cfg.xkbOptions}
+					aria-label="Apply XKB options"
+					sensitive={cfg.writable && (layoutDirty || variantDirty || optionsDirty)}
 					onclick={commitXkb}
 				>
 					<label label="Apply" />
 				</button>
 			</box>
 		</adw-actionrow>
+
+		<adw-switchrow
+			title="Enable NumLock on Startup"
+			subtitle="Activate the numeric keypad automatically when starting the session"
+			active={cfg.numlock}
+			sensitive={cfg.writable}
+			onchange={(next: boolean) => {
+				if (next !== cfg.numlock) apply({ numlock: next });
+			}}
+		>
+			<box
+				type="prefix"
+				class="m3-pref-icon-well"
+				hexpand={false}
+				vexpand={false}
+				width-request={34}
+				height-request={34}
+				valign="center"
+				halign="center"
+			>
+				<MatIcon name="pin" size={17} center />
+			</box>
+		</adw-switchrow>
 
 		<adw-actionrow title="Repeat Delay" subtitle="Milliseconds before holding a key starts repeating">
 			<box
@@ -563,7 +770,7 @@
 			<box type="suffix" spacing={10} valign="center" width-request={220}>
 				<box hexpand valign="center">
 					<Slider
-						value={cfg.repeatDelay}
+						value={delayShown}
 						min={150}
 						max={1000}
 						step={25}
@@ -571,13 +778,21 @@
 						size="sm"
 						disabled={!cfg.writable}
 						label="Keyboard Repeat Delay"
-						valueText={`${cfg.repeatDelay} ms`}
-						oninput={(v: number) => apply({ repeatDelay: Math.round(v) }, true)}
-						onchange={(v: number) => apply({ repeatDelay: Math.round(v) })}
+						valueText={`${Math.round(delayShown)} ms`}
+						oninput={(v: number) => {
+							const rounded = Math.round(v);
+							sliderPreview = { ...sliderPreview, repeatDelay: rounded };
+							apply({ repeatDelay: rounded }, true);
+						}}
+						onchange={(v: number) => {
+							const rounded = Math.round(v);
+							sliderPreview = { ...sliderPreview, repeatDelay: rounded };
+							apply({ repeatDelay: rounded });
+						}}
 					/>
 				</box>
 				<label
-					label={`${cfg.repeatDelay} ms`}
+					label={`${Math.round(delayShown)} ms`}
 					class="m3-pref-value"
 					hexpand={false}
 					valign="center"
@@ -602,7 +817,7 @@
 			<box type="suffix" spacing={10} valign="center" width-request={220}>
 				<box hexpand valign="center">
 					<Slider
-						value={cfg.repeatRate}
+						value={rateShown}
 						min={10}
 						max={100}
 						step={5}
@@ -610,13 +825,21 @@
 						size="sm"
 						disabled={!cfg.writable}
 						label="Keyboard Repeat Rate"
-						valueText={`${cfg.repeatRate} /s`}
-						oninput={(v: number) => apply({ repeatRate: Math.round(v) }, true)}
-						onchange={(v: number) => apply({ repeatRate: Math.round(v) })}
+						valueText={`${Math.round(rateShown)} /s`}
+						oninput={(v: number) => {
+							const rounded = Math.round(v);
+							sliderPreview = { ...sliderPreview, repeatRate: rounded };
+							apply({ repeatRate: rounded }, true);
+						}}
+						onchange={(v: number) => {
+							const rounded = Math.round(v);
+							sliderPreview = { ...sliderPreview, repeatRate: rounded };
+							apply({ repeatRate: rounded });
+						}}
 					/>
 				</box>
 				<label
-					label={`${cfg.repeatRate} /s`}
+					label={`${Math.round(rateShown)} /s`}
 					class="m3-pref-value"
 					hexpand={false}
 					valign="center"

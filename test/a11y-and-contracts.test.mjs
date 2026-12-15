@@ -72,7 +72,7 @@ test('20. Strict clean-architecture layer boundaries & manifest-first 1-concept 
 	assert.equal(fs.existsSync(path.join(root, 'src', 'contracts')), false, 'src/contracts/ must be removed');
 	assert.equal(fs.existsSync(path.join(root, 'src', 'entries')), false, 'src/entries/ must be removed');
 	assert.equal(fs.existsSync(path.join(root, 'src', 'lib')), false, 'src/lib/ must be removed');
-	assert.equal(fs.existsSync(path.join(root, 'src', 'modules', 'index.ts')), false, 'src/modules/index.ts must be replaced by virtual #modules/catalog');
+	assert.equal(fs.existsSync(path.join(root, 'src', 'modules', 'index.ts')), false, 'src/modules/index.ts must not exist; modules are discovered per-directory via manifest.json');
 
 	// 1. src/gtk/ NEVER imports upward into host/modules/ui (except build plugin reading runtime-bridge)
 	const gtkFiles = walkFiles(path.join(root, 'src', 'gtk'), ['.ts', '.js']).filter(
@@ -116,17 +116,17 @@ test('20. Strict clean-architecture layer boundaries & manifest-first 1-concept 
 	}
 });
 
-test('21. Complete auto-discovered manifest catalog (53 modules across 17 shared capabilities)', async () => {
+test('21. Complete auto-discovered manifest catalog (58 modules across 25 shared capabilities)', async () => {
 	const manifests = await discoverManifests(root);
 	const serviceCaps = new Set();
 	for (const m of manifests) {
 		for (const c of m.provides) serviceCaps.add(c);
 		assert.ok(m.behaviorFileAbs, `Module "${m.id}" is missing its behavior index file`);
 	}
-	assert.equal(serviceCaps.size, 17, `Expected 17 shared capabilities, found ${serviceCaps.size}`);
+	assert.equal(serviceCaps.size, 25, `Expected 25 shared capabilities, found ${serviceCaps.size}`);
 	assert.equal(
 		manifests.length,
-		53,
-		`Expected 53 manifest-backed modules (downloads & sounds migrated to runtime hooks), found ${manifests.length}`
+		58,
+		`Expected 58 manifest-backed modules (including strata, oobe, and osk), found ${manifests.length}`
 	);
 });

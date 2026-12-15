@@ -8,12 +8,23 @@
 	import { announce, focusOnMount, focusTrap, shortcut } from '#ui/a11y';
 	import { drawCanvasText, measureCanvasText } from '#ui/canvas-text';
 	import { dragGesture, listenContextMenu, longPress, stylus } from '#ui/gestures';
-	import { unwrapPaintableHandle } from '#ui/image';
+	import {
+		drawImageZoomed,
+		getImageSize,
+		loadImage,
+		releaseImage,
+		releasePaintable,
+		sampleImagePixel,
+		unwrapPaintableHandle,
+		type ImageHandle,
+		type PaintableHandle
+	} from '#ui/image';
 	import { isReducedMotion, scaleDuration } from '#ui/motion';
-	import { MonitorQuery, setWidgetCursor, setup } from '#ui/surface';
+	import { MonitorQuery, setWidgetCursor, setup, SignalScope } from '#ui/surface';
 	import { blurTarget, desktopStyle } from '#ui/theme';
 	import type { ModuleContext } from '#host';
-	import { applyA11yToWindow, CoverImage, MatIcon } from '#ui';
+	import { applyA11yToWindow, CoverImage, getA11yStore, MatIcon } from '#ui';
+	import type { VisibleWindowRect } from './deps.types.ts';
 	import {
 		ANNOTATION_COLORS,
 		ANNOTATION_TOOLS,
@@ -25,7 +36,6 @@
 	} from './annotate.ts';
 	import {
 		captureEngine,
-		type CaptureDelay,
 		type CaptureMode,
 		type CaptureRect,
 		type CaptureScope
@@ -41,8 +51,9 @@
 
 	const inputMode = $derived(captureEngine.getInputMode(ctx));
 	const audio = $derived(captureEngine.getAudio(ctx));
-	const isTablet = $derived(Boolean(inputMode?.tabletMode));
-	const touchFriendly = $derived(Boolean(inputMode?.tabletMode || inputMode?.hasTouch));
+	const a11yStore = getA11yStore();
+	const isTablet = $derived(Boolean(a11yStore.current.largeTargets));
+	const touchFriendly = $derived(Boolean(a11yStore.current.largeTargets || inputMode?.hasTouch));
 
 	const monitorQuery = new MonitorQuery();
 	const displayEntries = $derived.by(() => {
@@ -81,9 +92,17 @@
 		| 'w';
 
 	const MIN_SEL = 14;
-	const DELAY_OPTIONS: readonly CaptureDelay[] = [0, 3, 5, 10];
+	const LOUPE_SIZE = 88;
+	const LOUPE_ZOOM = 8;
+	const MODE_SWITCHER: ReadonlyArray<{ id: CaptureMode; label: string; icon: string }> = [
+		{ id: 'screenshot', label: 'Screenshot', icon: 'photo_camera' },
+		{ id: 'record', label: 'Record', icon: 'videocam' },
+		{ id: 'ocr', label: 'OCR', icon: 'document_scanner' },
+		{ id: 'qr', label: 'QR Scan', icon: 'qr_code_scanner' },
+		{ id: 'lens', label: 'Visual Lens', icon: 'image_search' }
+	];
 
-	// Non-reactive drag tracking per active monitor so 120Hz dragging has ZERO Svelte re-renders
+	// Non-reactive drag/hover tracking per active monitor so 120Hz motion has ZERO Svelte re-renders
 	let liveSel: CaptureRect | null = null;
 	let liveConnector = '';
 	let canvasW = 1920;
@@ -91,10 +110,53 @@
 	let activeDrag: DragKind = 'none';
 	let dragStartX = 0;
 	let dragStartY = 0;
+	let dragBaseX = 0;
+	let dragBaseY = 0;
+	let lastDragCurX = 0;
+	let lastDragCurY = 0;
 	let dragStartRect: CaptureRect = { x: 0, y: 0, w: 0, h: 0 };
 	let stylusActive = false;
+	let shiftHeld = false;
+	let spaceHeld = false;
+
+	let hoverConnector = '';
+	let hoverX = -1;
+	let hoverY = -1;
+	let hoveredWinRect: VisibleWindowRect | null = null;
+	let snapCandidate: VisibleWindowRect | null = null;
+
+	const frozenImages = new Map<string, ImageHandle>();
+	const backdropPictures = new Map<string, { widget: any; tex: PaintableHandle | null }>();
+	const visibleWindows = new Map<string, VisibleWindowRect[]>();
+	let overlayLoadGen = 0;
+
+	function getFrozenImage(connector: string): ImageHandle | null {
+		return frozenImages.get(connector) ?? captureEngine.getOutputInfo(connector).frozenImage ?? null;
+	}
+
+	function releaseBackdropTextures(): void {
+		for (const entry of backdropPictures.values()) {
+			try {
+				entry.widget?.set_paintable?.(null);
+			} catch {
+				// ignore
+			}
+			if (entry.tex) {
+				releasePaintable(entry.tex);
+				entry.tex = null;
+			}
+		}
+	}
 
 	let hasSelection = $state(false);
+	let dockDodged = $state(false);
+	let selBoxState = $state<{
+		connector: string;
+		x: number;
+		y: number;
+		w: number;
+		h: number;
+	} | null>(null);
 	let activeAreas = new Map<string, any>();
 
 	// In-place screenshot annotation state (toggled by right-click, long-press, or Draw button)
@@ -133,6 +195,46 @@
 	function syncHasSelection(): void {
 		const next = Boolean(liveSel && liveSel.w >= MIN_SEL && liveSel.h >= MIN_SEL);
 		if (next !== hasSelection) hasSelection = next;
+		if (next && liveSel && activeDrag === 'none') {
+			selBoxState = { connector: liveConnector, ...liveSel };
+		} else {
+			selBoxState = null;
+		}
+	}
+
+	function clearOverlayCaches(): void {
+		for (const img of frozenImages.values()) {
+			releaseImage(img);
+		}
+		frozenImages.clear();
+		releaseBackdropTextures();
+		visibleWindows.clear();
+	}
+
+	function hitTestWindow(connector: string, x: number, y: number): VisibleWindowRect | null {
+		if (captureEngine.scope !== 'region' || hasSelection || annotToolbarOpen) return null;
+		const list = visibleWindows.get(connector);
+		if (!list || list.length === 0) return null;
+		for (const r of list) {
+			if (x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h) {
+				return r;
+			}
+		}
+		return null;
+	}
+
+	function clearSelection(): void {
+		activeDrag = 'none';
+		dockDodged = false;
+		spaceHeld = false;
+		liveSel = null;
+		liveConnector = '';
+		prevSelBeforeDrag = null;
+		hoveredWinRect = null;
+		snapCandidate = null;
+		hasSelection = false;
+		selBoxState = null;
+		redrawAllCanvases();
 	}
 
 	const modeMeta = $derived.by(() => {
@@ -249,18 +351,63 @@
 		return { x: cx, y: cy, w: cw, h: ch };
 	}
 
-	function applyDragOffset(dx: number, dy: number, w: number, h: number): void {
+	function applyDragCursor(curX: number, curY: number, w: number, h: number): void {
+		const cx = Math.max(0, Math.min(w, curX));
+		const cy = Math.max(0, Math.min(h, curY));
+		hoverX = cx;
+		hoverY = cy;
 		if (activeDrag === 'none') return;
-		const curX = Math.max(0, Math.min(w, dragStartX + dx));
-		const curY = Math.max(0, Math.min(h, dragStartY + dy));
+
+		if (spaceHeld) {
+			const prev = liveSel ?? dragStartRect;
+			const stepX = cx - lastDragCurX;
+			const stepY = cy - lastDragCurY;
+			lastDragCurX = cx;
+			lastDragCurY = cy;
+			const rw = Math.max(0, Math.min(w, prev.w));
+			const rh = Math.max(0, Math.min(h, prev.h));
+			const nx = Math.round(Math.max(0, Math.min(w - rw, prev.x + stepX)));
+			const ny = Math.round(Math.max(0, Math.min(h - rh, prev.y + stepY)));
+			const actualShiftX = nx - prev.x;
+			const actualShiftY = ny - prev.y;
+			liveSel = { x: nx, y: ny, w: rw, h: rh };
+			dragStartRect = {
+				x: dragStartRect.x + actualShiftX,
+				y: dragStartRect.y + actualShiftY,
+				w: dragStartRect.w,
+				h: dragStartRect.h
+			};
+			dragBaseX += actualShiftX;
+			dragBaseY += actualShiftY;
+			return;
+		}
+
+		lastDragCurX = cx;
+		lastDragCurY = cy;
+		const dx = cx - dragBaseX;
+		const dy = cy - dragBaseY;
 		const r0 = dragStartRect;
 
 		if (activeDrag === 'draw') {
-			const x = Math.round(Math.min(dragStartX, curX));
-			const y = Math.round(Math.min(dragStartY, curY));
-			const x2 = Math.round(Math.max(dragStartX, curX));
-			const y2 = Math.round(Math.max(dragStartY, curY));
-			liveSel = { x, y, w: x2 - x, h: y2 - y };
+			if (shiftHeld) {
+				const side = Math.max(Math.abs(dx), Math.abs(dy));
+				const maxW = dx >= 0 ? w - dragBaseX : dragBaseX;
+				const maxH = dy >= 0 ? h - dragBaseY : dragBaseY;
+				const clampedSide = Math.max(0, Math.min(side, maxW, maxH));
+				const endX = dragBaseX + (dx >= 0 ? clampedSide : -clampedSide);
+				const endY = dragBaseY + (dy >= 0 ? clampedSide : -clampedSide);
+				const x = Math.round(Math.min(dragBaseX, endX));
+				const y = Math.round(Math.min(dragBaseY, endY));
+				const x2 = Math.round(Math.max(dragBaseX, endX));
+				const y2 = Math.round(Math.max(dragBaseY, endY));
+				liveSel = { x, y, w: x2 - x, h: y2 - y };
+			} else {
+				const x = Math.round(Math.min(dragBaseX, cx));
+				const y = Math.round(Math.min(dragBaseY, cy));
+				const x2 = Math.round(Math.max(dragBaseX, cx));
+				const y2 = Math.round(Math.max(dragBaseY, cy));
+				liveSel = { x, y, w: x2 - x, h: y2 - y };
+			}
 		} else if (activeDrag === 'move') {
 			liveSel = clampRect({ x: r0.x + dx, y: r0.y + dy, w: r0.w, h: r0.h }, w, h);
 		} else {
@@ -481,7 +628,10 @@
 		}
 	}
 
-	function triggerCommit(connector: string): void {
+	function triggerCommit(
+		connector: string,
+		opts?: { copyOnly?: boolean; overrideMode?: CaptureMode }
+	): void {
 		if (pendingTextPos) commitPendingText();
 		const targetConn =
 			(liveSel && liveConnector ? liveConnector : '') ||
@@ -493,10 +643,12 @@
 		const h = Math.max(100, area?.get_height?.() || canvasH);
 		const rectToCommit = liveSel ? { ...liveSel } : null;
 		const committedAnnots =
-			captureEngine.mode === 'screenshot' && (!annotConnector || annotConnector === targetConn)
+			captureEngine.mode === 'screenshot' &&
+			opts?.overrideMode === undefined &&
+			(!annotConnector || annotConnector === targetConn)
 				? [...annotItems]
 				: [];
-		void captureEngine.commitSelection(targetConn, rectToCommit, w, h, committedAnnots);
+		void captureEngine.commitSelection(targetConn, rectToCommit, w, h, committedAnnots, opts);
 	}
 
 	interface CaptureKeyEvent {
@@ -507,10 +659,47 @@
 		stopPropagation(): void;
 	}
 
+	function handleCaptureKeyUp(ev: CaptureKeyEvent): void {
+		if (ev.key === 'Shift') {
+			shiftHeld = false;
+			if (activeDrag === 'draw') {
+				applyDragCursor(lastDragCurX, lastDragCurY, canvasW, canvasH);
+				redrawAllCanvases();
+			}
+			return;
+		}
+		if (ev.key === ' ') {
+			if (spaceHeld) {
+				spaceHeld = false;
+				if (activeDrag !== 'none') {
+					redrawAllCanvases();
+				}
+			}
+			return;
+		}
+		if (shiftHeld && !ev.shiftKey) {
+			shiftHeld = false;
+			if (activeDrag === 'draw') {
+				applyDragCursor(lastDragCurX, lastDragCurY, canvasW, canvasH);
+				redrawAllCanvases();
+			}
+		}
+	}
+
 	function handleCaptureKey(connector: string, ev: CaptureKeyEvent): void {
 		if (!captureEngine.toolbarOpen) return;
 		const key = ev.key;
 		const isCtrl = ev.ctrlKey;
+
+		if (key === 'Shift' || ev.shiftKey) {
+			const prev = shiftHeld;
+			shiftHeld = true;
+			if (!prev && activeDrag === 'draw') {
+				applyDragCursor(lastDragCurX, lastDragCurY, canvasW, canvasH);
+				redrawAllCanvases();
+			}
+			if (key === 'Shift') return;
+		}
 
 		if (key === 'Escape') {
 			ev.preventDefault();
@@ -560,11 +749,48 @@
 			return;
 		}
 
-		if (key === ' ' || key === 'Enter') {
+		if (key === ' ') {
+			ev.preventDefault();
+			ev.stopPropagation();
+			if (activeDrag !== 'none') {
+				spaceHeld = true;
+				return;
+			}
+			triggerCommit(connector);
+			return;
+		}
+
+		if (key === 'Enter') {
 			ev.preventDefault();
 			ev.stopPropagation();
 			triggerCommit(connector);
 			return;
+		}
+
+		if (
+			(key === 'c' || key === 'C') &&
+			captureEngine.scope === 'region' &&
+			captureEngine.mode !== 'record' &&
+			hoverX >= 0 &&
+			hoverY >= 0
+		) {
+			const conn = hoverConnector || connector;
+			const img = getFrozenImage(conn);
+			if (img) {
+				const area = activeAreas.get(conn);
+				const aw = Math.max(1, area?.get_width?.() || canvasW);
+				const ah = Math.max(1, area?.get_height?.() || canvasH);
+				const { width: imgW, height: imgH } = getImageSize(img);
+				const pxX = Math.max(0, Math.min(imgW - 1, Math.round((hoverX / aw) * imgW)));
+				const pxY = Math.max(0, Math.min(imgH - 1, Math.round((hoverY / ah) * imgH)));
+				const px = sampleImagePixel(img, pxX, pxY);
+				if (px) {
+					ev.preventDefault();
+					ev.stopPropagation();
+					captureEngine.copyHexToClipboard(px.hex);
+					return;
+				}
+			}
 		}
 
 		if (captureEngine.mode === 'screenshot' && (key === 'a' || key === 'A')) {
@@ -621,12 +847,48 @@
 		return setup((widget: any) => {
 			widget.set_can_shrink?.(true);
 			widget.set_can_target?.(false);
+			const prev = backdropPictures.get(connector);
+			if (prev?.tex) {
+				releasePaintable(prev.tex);
+			}
 			const info = captureEngine.getOutputInfo(connector);
+			const nextTex = captureEngine.toolbarOpen ? (info.frozenTexture ?? null) : null;
+			const entry: { widget: any; tex: PaintableHandle | null } = {
+				widget,
+				tex: nextTex
+			};
+			backdropPictures.set(connector, entry);
 			widget.set_paintable?.(
-				info.frozenTexture ? (unwrapPaintableHandle(info.frozenTexture) ?? info.frozenTexture) : null
+				nextTex ? (unwrapPaintableHandle(nextTex) ?? nextTex) : null
 			);
+
+			const scope = new SignalScope();
+			scope.connect(widget, 'unmap', () => {
+				try {
+					widget.set_paintable?.(null);
+				} catch {
+					// ignore
+				}
+				if (entry.tex) {
+					releasePaintable(entry.tex);
+					entry.tex = null;
+				}
+			});
+
 			return () => {
-				widget.set_paintable?.(null);
+				scope.dispose();
+				try {
+					widget.set_paintable?.(null);
+				} catch {
+					// ignore
+				}
+				if (entry.tex) {
+					releasePaintable(entry.tex);
+					entry.tex = null;
+				}
+				if (backdropPictures.get(connector) === entry) {
+					backdropPictures.delete(connector);
+				}
 			};
 		});
 	}
@@ -679,6 +941,17 @@
 				drawOverlayAnnotations(cr, width, height, connector);
 				const sel = liveConnector === connector ? liveSel : null;
 				const hasRect = Boolean(sel && sel.w >= 4 && sel.h >= 4);
+				const monoFont = desktopStyle.getToken<string>('typography.mono', 'Adwaita Mono');
+				const corner = desktopStyle.getToken<string>('shape.corner', 'rounded');
+				const badgeRadBase = corner === 'sharp' ? 0 : corner === 'crisp' ? 3 : 999;
+				const winSnap =
+					!hasRect &&
+					activeDrag === 'none' &&
+					!annotToolbarOpen &&
+					hoverConnector === connector
+						? hoveredWinRect
+						: null;
+
 				if (hasRect && sel) {
 					cr.setFillRule?.(1); // EVEN_ODD
 					cr.newPath();
@@ -744,8 +1017,6 @@
 						const outInfo = captureEngine.getOutputInfo(connector);
 						const physW = Math.round(sel.w * (outInfo.scale || 1));
 						const physH = Math.round(sel.h * (outInfo.scale || 1));
-						const monoFont = desktopStyle.getToken<string>('typography.mono', 'Adwaita Mono');
-						const corner = desktopStyle.getToken<string>('shape.corner', 'rounded');
 						const badgeText = `${physW} × ${physH}`;
 						const font = `${monoFont} Medium 9.5`;
 						const metrics = measureCanvasText(cr, badgeText, { font });
@@ -758,7 +1029,7 @@
 							const pillY = sel.y - pillH - 8 >= 8 ? sel.y - pillH - 8 : sel.y + 8;
 
 							cr.newPath();
-							const badgeRad = corner === 'sharp' ? 0 : corner === 'crisp' ? 3 : pillH / 2;
+							const badgeRad = Math.min(badgeRadBase, pillH / 2);
 							roundedPath(cr, pillX, pillY, pillW, pillH, badgeRad);
 							cr.setSourceRGBA(0.08, 0.09, 0.13, 0.88);
 							cr.fill();
@@ -768,10 +1039,171 @@
 							});
 						}
 					}
+				} else if (winSnap) {
+					cr.setFillRule?.(1); // EVEN_ODD
+					cr.newPath();
+					cr.rectangle(0, 0, width, height);
+					roundedPath(cr, winSnap.x, winSnap.y, winSnap.w, winSnap.h, 8);
+					cr.setSourceRGBA(0.03, 0.04, 0.07, 0.42);
+					cr.fill();
+					cr.setFillRule?.(0);
+
+					cr.newPath();
+					roundedPath(
+						cr,
+						winSnap.x + 1,
+						winSnap.y + 1,
+						Math.max(2, winSnap.w - 2),
+						Math.max(2, winSnap.h - 2),
+						8
+					);
+					cr.setSourceRGBA(ar, ag, ab, 0.92);
+					cr.setLineWidth(2.4);
+					cr.stroke();
+
+					const rawName = winSnap.title || winSnap.appId || 'Window';
+					const shortName = rawName.length > 34 ? `${rawName.slice(0, 33)}…` : rawName;
+					const winLabel = `${shortName} · Click to snap`;
+					const font = `${monoFont} Medium 9`;
+					const metrics = measureCanvasText(cr, winLabel, { font });
+					if (metrics.width > 0 && metrics.height > 0) {
+						const padX = 10;
+						const padY = 5;
+						const pillW = metrics.width + padX * 2;
+						const pillH = metrics.height + padY * 2;
+						const pillX = Math.max(8, Math.min(width - pillW - 8, winSnap.x + 10));
+						const pillY = winSnap.y - pillH - 8 >= 8 ? winSnap.y - pillH - 8 : winSnap.y + 10;
+						cr.newPath();
+						roundedPath(cr, pillX, pillY, pillW, pillH, Math.min(badgeRadBase, pillH / 2));
+						cr.setSourceRGBA(0.08, 0.09, 0.13, 0.9);
+						cr.fill();
+						drawCanvasText(cr, winLabel, pillX + padX, pillY + padY, {
+							font,
+							color: 'rgba(242, 247, 255, 0.96)'
+						});
+					}
 				} else {
 					cr.setSourceRGBA(0.03, 0.04, 0.07, 0.36);
 					cr.rectangle(0, 0, width, height);
 					cr.fill();
+				}
+
+				// Crisp 8x nearest-neighbor Pixel Loupe + Hex Color Pill
+				if (
+					captureEngine.mode !== 'record' &&
+					!pendingTextPos &&
+					!annotStrokeActive &&
+					annotTool === 'select' &&
+					!spaceHeld &&
+					activeDrag !== 'move' &&
+					hoverConnector === connector &&
+					hoverX >= 0 &&
+					hoverY >= 0
+				) {
+					const img = getFrozenImage(connector);
+					if (img) {
+						const imgSize = getImageSize(img);
+						const pxX = Math.max(
+							0,
+							Math.min(imgSize.width - 1, Math.round((hoverX / Math.max(1, width)) * imgSize.width))
+						);
+						const pxY = Math.max(
+							0,
+							Math.min(imgSize.height - 1, Math.round((hoverY / Math.max(1, height)) * imgSize.height))
+						);
+						const sampled = sampleImagePixel(img, pxX, pxY);
+						const totalH = LOUPE_SIZE + 28;
+						let lx = hoverX + 22;
+						let ly = hoverY + 22;
+						if (lx + LOUPE_SIZE + 12 > width) lx = hoverX - LOUPE_SIZE - 22;
+						if (ly + totalH + 12 > height) ly = hoverY - totalH - 22;
+						lx = Math.round(Math.max(8, Math.min(width - LOUPE_SIZE - 8, lx)));
+						ly = Math.round(Math.max(8, Math.min(height - totalH - 8, ly)));
+						const loupeRad = corner === 'sharp' ? 0 : corner === 'crisp' ? 4 : 12;
+
+						cr.save();
+						cr.newPath();
+						roundedPath(cr, lx, ly, LOUPE_SIZE, LOUPE_SIZE, loupeRad);
+						cr.clip();
+						drawImageZoomed(cr, img, pxX, pxY, lx, ly, LOUPE_SIZE, LOUPE_ZOOM);
+
+						// 1px pixel grid
+						cr.setSourceRGBA(1, 1, 1, 0.09);
+						cr.setLineWidth(1);
+						for (let g = LOUPE_ZOOM; g < LOUPE_SIZE; g += LOUPE_ZOOM) {
+							cr.moveTo(lx + g + 0.5, ly);
+							cr.lineTo(lx + g + 0.5, ly + LOUPE_SIZE);
+							cr.moveTo(lx, ly + g + 0.5);
+							cr.lineTo(lx + LOUPE_SIZE, ly + g + 0.5);
+						}
+						cr.stroke();
+
+						// Center pixel crosshair box
+						const mid = Math.floor(LOUPE_SIZE / 2 - LOUPE_ZOOM / 2);
+						cr.setSourceRGBA(0, 0, 0, 0.7);
+						cr.setLineWidth(2);
+						cr.rectangle(lx + mid - 0.5, ly + mid - 0.5, LOUPE_ZOOM + 1, LOUPE_ZOOM + 1);
+						cr.stroke();
+						cr.setSourceRGBA(1, 1, 1, 0.96);
+						cr.setLineWidth(1);
+						cr.rectangle(lx + mid, ly + mid, LOUPE_ZOOM, LOUPE_ZOOM);
+						cr.stroke();
+						cr.restore();
+
+						// Loupe frame border
+						cr.newPath();
+						roundedPath(cr, lx, ly, LOUPE_SIZE, LOUPE_SIZE, loupeRad);
+						cr.setSourceRGBA(0, 0, 0, 0.65);
+						cr.setLineWidth(3);
+						cr.stroke();
+						cr.newPath();
+						roundedPath(cr, lx + 0.5, ly + 0.5, LOUPE_SIZE - 1, LOUPE_SIZE - 1, loupeRad);
+						cr.setSourceRGBA(1, 1, 1, 0.85);
+						cr.setLineWidth(1.2);
+						cr.stroke();
+
+						// Hex readout pill below loupe
+						if (sampled) {
+							const hexText = `${sampled.hex} · C`;
+							const font = `${monoFont} Medium 8.5`;
+							const metrics = measureCanvasText(cr, hexText, { font });
+							const swatchSize = 10;
+							const padX = 8;
+							const padY = 4;
+							const pillW = Math.max(LOUPE_SIZE, metrics.width + padX * 2 + swatchSize + 6);
+							const pillH = Math.max(20, metrics.height + padY * 2);
+							const pillX = Math.round(
+								Math.max(8, Math.min(width - pillW - 8, lx + (LOUPE_SIZE - pillW) / 2))
+							);
+							const pillY = ly + LOUPE_SIZE + 5;
+							cr.newPath();
+							roundedPath(cr, pillX, pillY, pillW, pillH, Math.min(badgeRadBase, pillH / 2));
+							cr.setSourceRGBA(0.08, 0.09, 0.13, 0.92);
+							cr.fill();
+							cr.newPath();
+							roundedPath(cr, pillX, pillY, pillW, pillH, Math.min(badgeRadBase, pillH / 2));
+							cr.setSourceRGBA(1, 1, 1, 0.18);
+							cr.setLineWidth(1);
+							cr.stroke();
+
+							const swX = pillX + padX;
+							const swY = pillY + Math.round((pillH - swatchSize) / 2);
+							cr.newPath();
+							roundedPath(cr, swX, swY, swatchSize, swatchSize, corner === 'sharp' ? 0 : 3);
+							cr.setSourceRGBA(sampled.r / 255, sampled.g / 255, sampled.b / 255, 1);
+							cr.fill();
+							cr.newPath();
+							roundedPath(cr, swX, swY, swatchSize, swatchSize, corner === 'sharp' ? 0 : 3);
+							cr.setSourceRGBA(1, 1, 1, 0.45);
+							cr.setLineWidth(1);
+							cr.stroke();
+
+							drawCanvasText(cr, hexText, swX + swatchSize + 6, pillY + padY, {
+								font,
+								color: 'rgba(242, 247, 255, 0.96)'
+							});
+						}
+					}
 				}
 				cr.restore();
 			};
@@ -815,8 +1247,16 @@
 				canvasH = h;
 				dragStartX = sx;
 				dragStartY = sy;
+				dragBaseX = sx;
+				dragBaseY = sy;
+				lastDragCurX = sx;
+				lastDragCurY = sy;
+				hoverConnector = connector;
+				hoverX = sx;
+				hoverY = sy;
 
 				if (captureEngine.mode === 'screenshot' && annotTool !== 'select') {
+					dockDodged = true;
 					beginAnnotStroke(connector, sx, sy, w, h);
 					return;
 				}
@@ -828,10 +1268,14 @@
 				const hit = hitTest(connector, sx, sy);
 				liveConnector = connector;
 				activeDrag = hit;
+				dockDodged = true;
+				selBoxState = null;
 				if (hit === 'draw') {
+					snapCandidate = hitTestWindow(connector, sx, sy);
 					liveSel = { x: Math.round(sx), y: Math.round(sy), w: 0, h: 0 };
 					dragStartRect = { ...liveSel };
 				} else if (liveSel) {
+					snapCandidate = null;
 					dragStartRect = { ...liveSel };
 				}
 				redrawAllCanvases();
@@ -849,12 +1293,14 @@
 					return;
 				}
 				if (activeDrag === 'none') return;
-				applyDragOffset(dx, dy, w, h);
+				applyDragCursor(dragStartX + dx, dragStartY + dy, w, h);
 				area?.queue_draw?.();
 			},
 			onEnd: (dx, dy) => {
 				if (longPressHandled) {
 					longPressHandled = false;
+					dockDodged = false;
+					spaceHeld = false;
 					return;
 				}
 				const area = activeAreas.get(connector);
@@ -865,17 +1311,41 @@
 
 				if (annotStrokeActive) {
 					updateAnnotStroke(dragStartX + dx, dragStartY + dy, w, h);
+					dockDodged = false;
 					finishAnnotStroke();
 					return;
 				}
-				if (activeDrag === 'none') return;
-				applyDragOffset(dx, dy, w, h);
+				if (activeDrag === 'none') {
+					dockDodged = false;
+					spaceHeld = false;
+					return;
+				}
+				if (!spaceHeld) {
+					applyDragCursor(dragStartX + dx, dragStartY + dy, w, h);
+				}
 
 				const finished = activeDrag;
 				activeDrag = 'none';
+				dockDodged = false;
+				spaceHeld = false;
 				prevSelBeforeDrag = null;
+				const cand = snapCandidate;
+				snapCandidate = null;
+				hoveredWinRect = null;
+				const isClick = Math.hypot(dx, dy) < 10;
+
 				if (liveSel && (liveSel.w < MIN_SEL || liveSel.h < MIN_SEL)) {
-					if (finished === 'draw') liveSel = null;
+					if (finished === 'draw') {
+						if (isClick && cand && cand.w >= MIN_SEL && cand.h >= MIN_SEL) {
+							liveSel = clampRect(
+								{ x: cand.x, y: cand.y, w: cand.w, h: cand.h },
+								w,
+								h
+							);
+						} else {
+							liveSel = null;
+						}
+					}
 				} else if (
 					liveSel &&
 					(captureEngine.mode === 'ocr' ||
@@ -937,41 +1407,145 @@
 		});
 	});
 
+	let wasOpen = false;
+	let prevScope: CaptureScope = captureEngine.scope;
+
 	$effect(() => {
 		return () => {
 			if (dockExitTimer !== null) {
 				clearTimeout(dockExitTimer);
 				dockExitTimer = null;
 			}
+			overlayLoadGen += 1;
+			clearOverlayCaches();
 		};
 	});
 
-	// Reset local selection and in-place annotations when overlay opens/closes or mode switches
+	// Populate frozen image / visible window caches on open; preserve selection when switching modes live
 	$effect(() => {
 		const open = captureEngine.toolbarOpen;
 		const currentMode = captureEngine.mode;
-		void captureEngine.scope;
+		const currentScope = captureEngine.scope;
+		const entriesSnapshot = displayEntries;
 		untrack(() => {
-			activeDrag = 'none';
-			liveSel = null;
-			liveConnector = '';
-			hasSelection = false;
-			prevSelBeforeDrag = null;
-			longPressHandled = false;
-			cancelAnnotStroke();
-			annotItems = [];
-			annotRedoStack = [];
-			annotConnector = '';
-			pendingTextPos = null;
-			textDraft = '';
-			if (open && currentMode === 'screenshot' && captureEngine.annotateAfter) {
-				annotToolbarOpen = true;
-				annotTool = lastDrawTool;
-			} else {
+			if (!open) {
+				wasOpen = false;
+				prevScope = currentScope;
+				overlayLoadGen += 1;
+				clearOverlayCaches();
+				activeDrag = 'none';
+				dockDodged = false;
+				spaceHeld = false;
+				shiftHeld = false;
+				hoverConnector = '';
+				hoverX = -1;
+				hoverY = -1;
+				hoveredWinRect = null;
+				snapCandidate = null;
+				liveSel = null;
+				liveConnector = '';
+				hasSelection = false;
+				selBoxState = null;
+				prevSelBeforeDrag = null;
+				longPressHandled = false;
+				cancelAnnotStroke();
+				annotItems = [];
+				annotRedoStack = [];
+				annotConnector = '';
+				pendingTextPos = null;
+				textDraft = '';
 				annotToolbarOpen = false;
 				annotTool = 'select';
+				return;
 			}
-			if (open) redrawAllCanvases();
+
+			if (!wasOpen) {
+				wasOpen = true;
+				prevScope = currentScope;
+				const gen = ++overlayLoadGen;
+				clearOverlayCaches();
+
+				for (const out of captureEngine.outputs) {
+					if (out.frozenImage || !out.frozenPath) continue;
+					void loadImage(out.frozenPath)
+						.then((img) => {
+							if (gen !== overlayLoadGen || !captureEngine.toolbarOpen) {
+								releaseImage(img);
+								return;
+							}
+							frozenImages.set(out.connector, img);
+							activeAreas.get(out.connector)?.queue_draw?.();
+						})
+						.catch(() => {});
+				}
+
+				const winCap = captureEngine.getCompositor(ctx)?.windowCapture;
+				if (winCap?.listVisibleWindowRects) {
+					for (const disp of entriesSnapshot) {
+						void winCap
+							.listVisibleWindowRects(disp.connector)
+							.then((rects) => {
+								if (gen !== overlayLoadGen || !captureEngine.toolbarOpen) return;
+								visibleWindows.set(disp.connector, rects);
+								activeAreas.get(disp.connector)?.queue_draw?.();
+							})
+							.catch(() => {});
+					}
+				}
+
+				activeDrag = 'none';
+				dockDodged = false;
+				spaceHeld = false;
+				shiftHeld = false;
+				hoverConnector = '';
+				hoverX = -1;
+				hoverY = -1;
+				hoveredWinRect = null;
+				snapCandidate = null;
+				liveSel = null;
+				liveConnector = '';
+				hasSelection = false;
+				selBoxState = null;
+				prevSelBeforeDrag = null;
+				longPressHandled = false;
+				cancelAnnotStroke();
+				annotItems = [];
+				annotRedoStack = [];
+				annotConnector = '';
+				pendingTextPos = null;
+				textDraft = '';
+				if (currentMode === 'screenshot' && captureEngine.annotateAfter) {
+					annotToolbarOpen = true;
+					annotTool = lastDrawTool;
+				} else {
+					annotToolbarOpen = false;
+					annotTool = 'select';
+				}
+				redrawAllCanvases();
+				return;
+			}
+
+			// Live mode/scope switch while overlay stays open: keep active selection in region mode!
+			if (currentScope !== prevScope) {
+				prevScope = currentScope;
+				if (currentScope !== 'region') {
+					activeDrag = 'none';
+					dockDodged = false;
+					liveSel = null;
+					liveConnector = '';
+					hasSelection = false;
+					selBoxState = null;
+					hoveredWinRect = null;
+					snapCandidate = null;
+				}
+			}
+			if (currentMode !== 'screenshot') {
+				annotToolbarOpen = false;
+				annotTool = 'select';
+				pendingTextPos = null;
+				textDraft = '';
+			}
+			redrawAllCanvases();
 		});
 	});
 </script>
@@ -985,7 +1559,7 @@
 		<window
 			class={['shell-capture-window', { 'tablet-mode': isTablet }]}
 			namespace="shell-capture"
-			layer="overlay"
+			layer="top"
 			anchor="top bottom left right"
 			exclusivity="ignore"
 			keymode={dockExiting ? 'none' : isPrimaryDockMon ? 'exclusive' : 'on-demand'}
@@ -993,11 +1567,13 @@
 			decorated={false}
 			{@attach setup((w: any) => applyA11yToWindow(w))}
 			onkeydowncapture={(ev) => handleCaptureKey(disp.connector, ev)}
+			onkeyupcapture={(ev) => handleCaptureKeyUp(ev)}
 		>
 			<overlay hexpand vexpand>
 				<picture
 					type="child"
 					class="cap-frozen-bg"
+					visible={captureEngine.mode !== 'record' && captureEngine.toolbarOpen}
 					hexpand
 					vexpand
 					content-fit="fill"
@@ -1010,6 +1586,23 @@
 					type="overlay"
 					hexpand
 					vexpand
+					onpointermove={(e) => {
+						if (activeDrag !== 'none') return;
+						hoverConnector = disp.connector;
+						hoverX = e.offsetX;
+						hoverY = e.offsetY;
+						hoveredWinRect = hitTestWindow(disp.connector, hoverX, hoverY);
+						activeAreas.get(disp.connector)?.queue_draw?.();
+					}}
+					onpointerleave={() => {
+						if (hoverConnector === disp.connector && activeDrag === 'none') {
+							hoverConnector = '';
+							hoverX = -1;
+							hoverY = -1;
+							hoveredWinRect = null;
+							activeAreas.get(disp.connector)?.queue_draw?.();
+						}
+					}}
 					{@attach attachCanvasFor(disp.connector)}
 					{@attach attachCanvasDragFor(disp.connector)}
 					{@attach longPress({
@@ -1018,6 +1611,8 @@
 						onPressed: () => {
 							if (captureEngine.mode !== 'screenshot') return;
 							longPressHandled = true;
+							dockDodged = false;
+							spaceHeld = false;
 							cancelAnnotStroke();
 							if (activeDrag === 'draw' && (!liveSel || liveSel.w < MIN_SEL || liveSel.h < MIN_SEL)) {
 								activeDrag = 'none';
@@ -1025,13 +1620,18 @@
 								syncHasSelection();
 							}
 							prevSelBeforeDrag = null;
+							snapCandidate = null;
 							toggleAnnotToolbar(disp.connector);
 						}
 					})}
 					onpointercancel={() => {
 						activeDrag = 'none';
+						dockDodged = false;
+						spaceHeld = false;
 						longPressHandled = false;
+						snapCandidate = null;
 						cancelAnnotStroke();
+						syncHasSelection();
 						activeAreas.get(disp.connector)?.queue_draw?.();
 					}}
 					{@attach stylus({
@@ -1048,7 +1648,11 @@
 							const h = Math.max(100, area?.get_height?.() || disp.height);
 							canvasW = w;
 							canvasH = h;
+							hoverConnector = disp.connector;
+							hoverX = ev.x;
+							hoverY = ev.y;
 							if (captureEngine.mode === 'screenshot' && annotTool !== 'select') {
+								dockDodged = true;
 								beginAnnotStroke(disp.connector, ev.x, ev.y, w, h);
 								return;
 							}
@@ -1056,12 +1660,20 @@
 							liveConnector = disp.connector;
 							const hit = hitTest(disp.connector, ev.x, ev.y);
 							activeDrag = hit;
+							dockDodged = true;
+							selBoxState = null;
 							dragStartX = ev.x;
 							dragStartY = ev.y;
+							dragBaseX = ev.x;
+							dragBaseY = ev.y;
+							lastDragCurX = ev.x;
+							lastDragCurY = ev.y;
 							if (hit === 'draw') {
+								snapCandidate = hitTestWindow(disp.connector, ev.x, ev.y);
 								liveSel = { x: Math.round(ev.x), y: Math.round(ev.y), w: 0, h: 0 };
 								dragStartRect = { ...liveSel };
 							} else if (liveSel) {
+								snapCandidate = null;
 								dragStartRect = { ...liveSel };
 							}
 							redrawAllCanvases();
@@ -1076,20 +1688,51 @@
 								updateAnnotStroke(ev.x, ev.y, w, h);
 								return;
 							}
-							if (activeDrag === 'none') return;
-							applyDragOffset(ev.x - dragStartX, ev.y - dragStartY, w, h);
+							if (activeDrag === 'none') {
+								hoverConnector = disp.connector;
+								hoverX = ev.x;
+								hoverY = ev.y;
+								hoveredWinRect = hitTestWindow(disp.connector, hoverX, hoverY);
+								area?.queue_draw?.();
+								return;
+							}
+							applyDragCursor(ev.x, ev.y, w, h);
 							redrawAllCanvases();
 						},
 						onUp: () => {
 							if (annotStrokeActive) {
+								dockDodged = false;
 								finishAnnotStroke();
 								return;
 							}
-							if (activeDrag === 'none') return;
+							if (activeDrag === 'none') {
+								dockDodged = false;
+								spaceHeld = false;
+								return;
+							}
 							const finished = activeDrag;
+							const cand = snapCandidate;
+							const clickDist = Math.hypot(lastDragCurX - dragStartX, lastDragCurY - dragStartY);
 							activeDrag = 'none';
+							dockDodged = false;
+							spaceHeld = false;
+							snapCandidate = null;
+							hoveredWinRect = null;
 							if (liveSel && (liveSel.w < MIN_SEL || liveSel.h < MIN_SEL)) {
-								if (finished === 'draw') liveSel = null;
+								if (finished === 'draw') {
+									const area = activeAreas.get(disp.connector);
+									const w = Math.max(100, area?.get_width?.() || disp.width);
+									const h = Math.max(100, area?.get_height?.() || disp.height);
+									if (clickDist < 10 && cand && cand.w >= MIN_SEL && cand.h >= MIN_SEL) {
+										liveSel = clampRect(
+											{ x: cand.x, y: cand.y, w: cand.w, h: cand.h },
+											w,
+											h
+										);
+									} else {
+										liveSel = null;
+									}
+								}
 							} else if (
 								liveSel &&
 								(captureEngine.mode === 'ocr' ||
@@ -1106,10 +1749,128 @@
 					})}
 				/>
 
+				{#if
+					selBoxState &&
+					selBoxState.connector === disp.connector &&
+					!dockDodged &&
+					!pendingTextPos &&
+					captureEngine.scope === 'region'
+				}
+					{@const selBox = selBoxState}
+					{@const estW = captureEngine.mode === 'screenshot' ? 364 : 186}
+					{@const estH = 44}
+					{@const monW = disp.width || 1920}
+					{@const monH = disp.height || 1080}
+					{@const safeBottom = captureEngine.mode === 'screenshot' && annotToolbarOpen ? 148 : 92}
+					{@const barX = Math.round(
+						Math.max(12, Math.min(monW - estW - 12, selBox.x + (selBox.w - estW) / 2))
+					)}
+					{@const belowY = selBox.y + selBox.h + 10}
+					{@const aboveY = selBox.y - estH - 10}
+					{@const barY = Math.round(
+						belowY + estH <= monH - safeBottom
+							? belowY
+							: aboveY >= 12
+								? aboveY
+								: Math.max(12, Math.min(monH - safeBottom - estH, selBox.y + selBox.h - estH - 10))
+					)}
+					<box
+						type="overlay"
+						class={['shell-surface-popover', 'cap-sel-bar', captureEngine.mode]}
+						halign="start"
+						valign="start"
+						margin-start={barX}
+						margin-top={barY}
+						spacing={4}
+						accessible-role="toolbar"
+						aria-label="Selection quick actions"
+						{@attach blurTarget('popover')}
+					>
+						{#if captureEngine.mode === 'screenshot'}
+							<button
+								class="cap-sel-btn primary"
+								focusable
+								aria-label="Copy selection to clipboard only"
+								tooltip="Copy to clipboard without saving to Pictures"
+								onclick={() => triggerCommit(disp.connector, { copyOnly: true })}
+							>
+								<box spacing={5} valign="center">
+									<MatIcon name="content_copy" size={14} />
+									<label>Copy</label>
+								</box>
+							</button>
+							<button
+								class="cap-sel-btn"
+								focusable
+								aria-label="Save screenshot to file"
+								tooltip="Save file & copy to clipboard (Space / Enter)"
+								onclick={() => triggerCommit(disp.connector)}
+							>
+								<box spacing={5} valign="center">
+									<MatIcon name="save" size={14} />
+									<label>Save</label>
+								</box>
+							</button>
+							<button
+								class="cap-sel-btn"
+								class:on={annotToolbarOpen}
+								focusable
+								aria-pressed={annotToolbarOpen}
+								aria-label="Annotate selection"
+								tooltip="Annotate selection (A)"
+								onclick={() => toggleAnnotToolbar(disp.connector)}
+							>
+								<box spacing={5} valign="center">
+									<MatIcon name="draw" size={14} />
+									<label>Annotate</label>
+								</box>
+							</button>
+							<button
+								class="cap-sel-btn"
+								focusable
+								aria-label="Extract text with OCR"
+								tooltip="Recognize & copy text in selection"
+								onclick={() => triggerCommit(disp.connector, { overrideMode: 'ocr' })}
+							>
+								<box spacing={5} valign="center">
+									<MatIcon name="document_scanner" size={14} />
+									<label>OCR</label>
+								</box>
+							</button>
+						{:else}
+							<button
+								class={['cap-sel-btn primary', captureEngine.mode]}
+								focusable
+								aria-label={modeMeta.cta}
+								tooltip={`Space / Enter: ${modeMeta.cta}`}
+								onclick={() => triggerCommit(disp.connector)}
+							>
+								<box spacing={5} valign="center">
+									<MatIcon name={modeMeta.ctaIcon} size={14} filled />
+									<label>{modeMeta.cta}</label>
+								</box>
+							</button>
+						{/if}
+						<box class="cap-divider" />
+						<button
+							class="cap-sel-btn cancel"
+							focusable
+							aria-label="Clear selection"
+							tooltip="Clear selection"
+							onclick={clearSelection}
+						>
+							<box spacing={4} valign="center">
+								<MatIcon name="close" size={14} />
+								<label>Cancel</label>
+							</box>
+						</button>
+					</box>
+				{/if}
+
 				{#if captureEngine.mode === 'screenshot' && captureEngine.scope === 'window' && isPrimaryDockMon}
 					<box
 						type="overlay"
-						class="cap-window-callout"
+						class="shell-surface-popover cap-window-callout"
 						halign="center"
 						valign="center"
 						can-target={false}
@@ -1129,7 +1890,7 @@
 					{#if captureEngine.mode === 'screenshot' && pendingTextPos}
 						<box
 							type="overlay"
-							class="cap-annot-text-bar"
+							class="shell-surface-popover cap-annot-text-bar"
 							halign="center"
 							valign="end"
 							margin-bottom={annotToolbarOpen ? 138 : 84}
@@ -1176,7 +1937,8 @@
 					{#if captureEngine.mode === 'screenshot' && annotToolbarOpen}
 						<box
 							type="overlay"
-							class="cap-annot-bar"
+							class={['shell-surface-popover', 'cap-annot-bar', { dodged: dockDodged }]}
+							can-target={!dockDodged}
 							halign="center"
 							valign="end"
 							margin-bottom={84}
@@ -1245,7 +2007,7 @@
 										onclick={() => (annotColorIdx = idx)}
 									>
 										<box
-											class="cap-annot-swatch-dot"
+											class="shell-indicator-dot cap-annot-swatch-dot"
 											style={`background-color: ${col.hex};`}
 											width-request={14}
 											height-request={14}
@@ -1341,7 +2103,8 @@
 
 					<box
 						type="overlay"
-						class={['cap-dock', captureEngine.mode, { exiting: dockExiting }]}
+						class={['shell-surface-popover', 'cap-dock', captureEngine.mode, { exiting: dockExiting, dodged: dockDodged }]}
+						can-target={!dockDodged}
 						halign="center"
 						valign="end"
 						{@attach blurTarget('pill')}
@@ -1349,20 +2112,25 @@
 						accessible-role="toolbar"
 						aria-label={`${modeMeta.title} capture toolbar`}
 					>
-						<box class="cap-mode-badge" spacing={7} valign="center">
-							<box
-								class={['cap-mode-icon', captureEngine.mode]}
-								width-request={28}
-								height-request={28}
-								hexpand={false}
-								vexpand={false}
-								valign="center"
-							>
-								<box hexpand vexpand halign="center" valign="center">
-									<MatIcon name={modeMeta.icon} size={15} filled />
-								</box>
-							</box>
-							<label class="cap-mode-title">{modeMeta.title}</label>
+						<box class="cap-seg-track cap-mode-switch" spacing={2} valign="center" aria-label="Capture mode">
+							{#each MODE_SWITCHER as m (m.id)}
+								<button
+									class={['cap-mode-btn', m.id, { active: captureEngine.mode === m.id }]}
+									width-request={touchFriendly ? 34 : 28}
+									height-request={touchFriendly ? 34 : 28}
+									hexpand={false}
+									vexpand={false}
+									focusable
+									aria-pressed={captureEngine.mode === m.id}
+									aria-label={m.label}
+									tooltip={m.label}
+									onclick={() => captureEngine.switchMode(m.id)}
+								>
+									<box hexpand vexpand halign="center" valign="center">
+										<MatIcon name={m.icon} size={15} filled={captureEngine.mode === m.id} />
+									</box>
+								</button>
+							{/each}
 							{#if displayEntries.length > 1 && disp.connector}
 								<label class="shell-badge">{disp.connector}</label>
 							{/if}
@@ -1410,41 +2178,56 @@
 										</box>
 									</button>
 								{:else}
-									<!-- Explicit System Audio & Microphone Toggles -->
+									<!-- Compact System Audio, Mic, FPS, and MP4/GIF Toggles -->
 									<button
-										class="cap-pill-opt"
-										class:on={captureEngine.recordAudio}
+										class="cap-tool-btn"
+										class:on={captureEngine.recordAudio && captureEngine.recordFormat !== 'gif'}
+										width-request={30}
+										height-request={30}
 										focusable
+										disabled={captureEngine.recordFormat === 'gif'}
 										aria-pressed={captureEngine.recordAudio}
 										aria-label={`System audio ${captureEngine.recordAudio ? 'on' : 'off'}`}
-										tooltip={audio?.defaultSink
-											? `System audio (${audio.defaultSink.name})`
-											: 'Record system audio'}
+										tooltip={captureEngine.recordFormat === 'gif'
+											? 'Audio disabled in GIF mode'
+											: audio?.defaultSink
+												? `System audio (${audio.defaultSink.name})`
+												: 'Record system audio'}
 										onclick={() => (captureEngine.recordAudio = !captureEngine.recordAudio)}
 									>
-										<box spacing={4} valign="center">
+										<box hexpand vexpand halign="center" valign="center">
 											<MatIcon
-												name={captureEngine.recordAudio ? 'volume_up' : 'volume_off'}
-												size={14}
+												name={captureEngine.recordAudio && captureEngine.recordFormat !== 'gif'
+													? 'volume_up'
+													: 'volume_off'}
+												size={15}
 											/>
-											<label>System</label>
 										</box>
 									</button>
 
 									<button
-										class="cap-pill-opt"
-										class:on={captureEngine.recordMic}
+										class="cap-tool-btn"
+										class:on={captureEngine.recordMic && captureEngine.recordFormat !== 'gif'}
+										width-request={30}
+										height-request={30}
 										focusable
+										disabled={captureEngine.recordFormat === 'gif'}
 										aria-pressed={captureEngine.recordMic}
 										aria-label={`Microphone ${captureEngine.recordMic ? 'on' : 'off'}`}
-										tooltip={audio?.defaultSource
-											? `Microphone (${audio.defaultSource.name})`
-											: 'Record microphone'}
+										tooltip={captureEngine.recordFormat === 'gif'
+											? 'Microphone disabled in GIF mode'
+											: audio?.defaultSource
+												? `Microphone (${audio.defaultSource.name})`
+												: 'Record microphone'}
 										onclick={() => (captureEngine.recordMic = !captureEngine.recordMic)}
 									>
-										<box spacing={4} valign="center">
-											<MatIcon name={captureEngine.recordMic ? 'mic' : 'mic_off'} size={14} />
-											<label>Mic</label>
+										<box hexpand vexpand halign="center" valign="center">
+											<MatIcon
+												name={captureEngine.recordMic && captureEngine.recordFormat !== 'gif'
+													? 'mic'
+													: 'mic_off'}
+												size={15}
+											/>
 										</box>
 									</button>
 
@@ -1452,30 +2235,52 @@
 										class="cap-pill-opt"
 										focusable
 										aria-label={`Recording frame rate ${captureEngine.recordFps} frames per second`}
-										tooltip="Toggle recording FPS"
+										tooltip="Toggle 30 / 60 fps"
 										onclick={() =>
 											(captureEngine.recordFps = captureEngine.recordFps === 60 ? 30 : 60)}
 									>
 										<label class="shell-num">{captureEngine.recordFps}fps</label>
 									</button>
+
+									{#if captureEngine.hasFfmpeg}
+										<button
+											class="cap-pill-opt"
+											class:on={captureEngine.recordFormat === 'gif'}
+											focusable
+											aria-pressed={captureEngine.recordFormat === 'gif'}
+											aria-label={`Recording format ${captureEngine.recordFormat.toUpperCase()}`}
+											tooltip="Switch between MP4 video and optimized GIF"
+											onclick={() =>
+												(captureEngine.recordFormat =
+													captureEngine.recordFormat === 'gif' ? 'mp4' : 'gif')}
+										>
+											<label class="shell-num">
+												{captureEngine.recordFormat === 'gif' ? 'GIF' : 'MP4'}
+											</label>
+										</button>
+									{/if}
 								{/if}
 
-								<!-- Explicit Delay Selector (`0s | 3s | 5s | 10s`) -->
-								<box class="cap-seg-track" spacing={2} valign="center" aria-label="Capture delay">
-									{#each DELAY_OPTIONS as sec (sec)}
-										<button
-											class="cap-delay-btn"
-											class:active={captureEngine.delaySec === sec}
-											focusable
-											aria-pressed={captureEngine.delaySec === sec}
-											aria-label={sec === 0 ? 'No delay' : `${sec} second delay`}
-											tooltip={sec === 0 ? 'No delay (D to cycle)' : `${sec}s delay (D to cycle)`}
-											onclick={() => captureEngine.setDelay(sec)}
-										>
-											<label class="shell-num">{sec}s</label>
-										</button>
-									{/each}
-								</box>
+								<!-- Single Compact Timer Pill (Click or Scroll or D to cycle 0/3/5/10s) -->
+								<button
+									class="cap-delay-pill"
+									class:on={captureEngine.delaySec > 0}
+									focusable
+									aria-label={captureEngine.delaySec === 0
+										? 'No capture delay. Activate to cycle'
+										: `${captureEngine.delaySec} second capture delay. Activate to cycle`}
+									tooltip="Timer delay · Click, Scroll, or press D (0/3/5/10s)"
+									onclick={() => captureEngine.cycleDelay()}
+									onscroll={({ dy }: { dy: number }) => {
+										if (dy !== 0) captureEngine.cycleDelay();
+										return true;
+									}}
+								>
+									<box spacing={4} valign="center">
+										<MatIcon name="timer" size={14} />
+										<label class="shell-num">{captureEngine.delaySec}s</label>
+									</box>
+								</button>
 							</box>
 
 							<box class="cap-divider" />
@@ -1539,7 +2344,7 @@
 	<window
 		class={['shell-capture-window', { 'tablet-mode': isTablet }]}
 		namespace="shell-capture-countdown"
-		layer="overlay"
+		layer="top"
 		anchor="top"
 		layer-margin-top={28}
 		exclusivity="ignore"
@@ -1552,7 +2357,7 @@
 		})}
 		{@attach shortcut('Escape', () => captureEngine.cancelCountdown())}
 	>
-		<box class="cap-countdown-pill" spacing={10} valign="center" {@attach blurTarget('pill')}>
+		<box class="shell-surface-popover cap-countdown-pill" spacing={10} valign="center" {@attach blurTarget('pill')}>
 			<MatIcon name="timer" size={18} class="shell-primary-icon" />
 			<label class="cap-countdown-text shell-num">
 				Capturing in {captureEngine.countdownRemaining}s…
@@ -1575,7 +2380,7 @@
 	<window
 		class={['shell-capture-window', { 'tablet-mode': isTablet }]}
 		namespace="shell-capture-lens-confirm"
-		layer="overlay"
+		layer="top"
 		anchor="top bottom left right"
 		exclusivity="ignore"
 		keymode="exclusive"
@@ -1603,7 +2408,7 @@
 			/>
 			<box type="overlay" halign="center" valign="center">
 				<box
-					class="cap-lens-modal"
+					class="shell-surface-popover cap-lens-modal"
 					orientation="vertical"
 					spacing={12}
 					width-request={384}
@@ -1674,7 +2479,7 @@
 	<window
 		class={['shell-capture-window', { 'tablet-mode': isTablet }]}
 		namespace="shell-capture-recording"
-		layer="overlay"
+		layer="top"
 		anchor="top right"
 		layer-margin-top={18}
 		layer-margin-right={18}

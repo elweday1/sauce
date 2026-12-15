@@ -492,6 +492,8 @@ export interface DbusSignalFilter {
 	member?: string | null;
 	objectPath?: string | null;
 	arg0?: string | null;
+	/** Optional pre-unpack filter evaluated against signal metadata before unpacking `GLib.Variant` params. */
+	match?: (meta: DbusSignalMeta) => boolean;
 }
 
 export interface DbusSignalMeta {
@@ -641,12 +643,26 @@ export function subscribeDbusSignal(
 			member: string,
 			params: any
 		) => {
-			handler(unpackVariant(params), {
+			if (filter.interfaceName && iface !== filter.interfaceName) return;
+			if (filter.member && member !== filter.member) return;
+			if (filter.objectPath && objectPath !== filter.objectPath) return;
+			// GDBus passes the unique bus name (e.g. `:1.42`) in `sender`; only compare directly
+			// when the filter specifies a unique name or `org.freedesktop.DBus` itself.
+			if (
+				filter.sender &&
+				(filter.sender.startsWith(':') || filter.sender === 'org.freedesktop.DBus') &&
+				sender !== filter.sender
+			) {
+				return;
+			}
+			const meta: DbusSignalMeta = {
 				sender,
 				path: objectPath,
 				iface,
 				member
-			});
+			};
+			if (filter.match && !filter.match(meta)) return;
+			handler(unpackVariant(params), meta);
 		}
 	);
 	let active = true;

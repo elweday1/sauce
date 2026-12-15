@@ -20,7 +20,7 @@
 		host,
 		config,
 		presentation = 'popover',
-		active = true,
+		active: _active = true,
 		onBack,
 		onback
 	}: {
@@ -34,18 +34,6 @@
 		onClose?: () => void;
 		onclose?: () => void;
 	} = $props();
-
-	let listReady = $state(false);
-	$effect(() => {
-		if (!active) {
-			listReady = false;
-			return;
-		}
-		const tid = setTimeout(() => {
-			listReady = true;
-		}, 16);
-		return () => clearTimeout(tid);
-	});
 
 	const resolvedCtx = $derived(ctx ?? getWeatherContext());
 	const handleBack = $derived(onBack ?? onback);
@@ -292,7 +280,7 @@
 		</box>
 
 		<!-- 6-HOUR FORECAST STRIP -->
-		{#if listReady && snap.hourly.length > 0}
+		{#if snap.hourly.length > 0}
 			<box class="shell-card compact" spacing={2} homogeneous>
 				{#each snap.hourly as pt, idx (`${idx}:${pt.hourLabel}`)}
 					<box
@@ -314,7 +302,7 @@
 		{/if}
 
 		<!-- 4-DAY FORECAST WITH TEMPERATURE RANGE BARS -->
-		{#if listReady && panelDaily.length > 0}
+		{#if panelDaily.length > 0}
 			<box class="shell-card" orientation="vertical" spacing={7}>
 				{#each panelDaily as d, idx (d.dateKey || `${idx}:${d.dayLabel}`)}
 					{@const range = barGeometry(d.lowC, d.highC)}

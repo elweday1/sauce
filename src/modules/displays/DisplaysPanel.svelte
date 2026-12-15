@@ -13,6 +13,7 @@
 	 * - Preserves 15s revert safety confirmation and `compositor:save-output` (`niri-cfg outputs set`) persistence.
 	 */
 	import { onDestroy } from 'svelte';
+	import { useConfigRev } from './config-rev.svelte.ts';
 	import type { BrightnessContract, BrightnessDisplay } from './deps.types.ts';
 	import type { CompositorContract, OutputInfo, OutputMode, OutputTransform } from './deps.types.ts';
 	import type { InputModeContract } from './deps.types.ts';
@@ -56,11 +57,17 @@
 	} = $props();
 
 	const resolvedCtx = $derived(ctx ?? getDisplaysContext());
-	const mergedConfig = $derived<DisplaysConfig>({
-		ddcDebounceMs: 500,
-		...(resolvedCtx?.config ?? {}),
-		...(config ?? {})
+	const cfgRev = useConfigRev(() => resolvedCtx);
+	const mergedConfig = $derived.by<DisplaysConfig>(() => {
+		void cfgRev.value;
+		return {
+			stepPercent: 5,
+			ddcDebounceMs: 500,
+			...(resolvedCtx?.config ?? {}),
+			...(config ?? {})
+		};
 	});
+	const wheelStep = $derived(Math.max(1, Math.min(20, Math.round(mergedConfig.stepPercent ?? 5))));
 	const brightness = $derived<BrightnessContract | undefined>(
 		resolvedCtx?.useOptional<BrightnessContract>('brightness') ??
 			host?.registry?.useOptional<BrightnessContract>('brightness')
@@ -87,12 +94,16 @@
 		readonly height: number;
 		readonly rates: OutputMode[];
 		readonly isCurrent: boolean;
+		readonly hasPreferred: boolean;
 	}
 
 	let probingExternal = $state(false);
 	let ddcPreview = $state<Record<string, number>>({});
+	let draggingDisplayId = $state<string | null>(null);
+	let kelvinDragging = $state(false);
 	let selectedMonitorName = $state<string | null>(null);
 	let selectedResolutionKey = $state<string | null>(null);
+	let extraResolutionsOpen = $state(false);
 	let vrrModeByOutput = $state<Record<string, VrrMode>>({});
 	let controlsReady = $state(false);
 	const ddcTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -101,6 +112,9 @@
 	$effect(() => {
 		if (!active) {
 			controlsReady = false;
+			extraResolutionsOpen = false;
+			draggingDisplayId = null;
+			kelvinDragging = false;
 			return;
 		}
 		if (presentation !== 'popover') {
@@ -274,6 +288,7 @@
 		if (selectedMonitorName !== lastMonitorName) {
 			lastMonitorName = selectedMonitorName;
 			selectedResolutionKey = null;
+			extraResolutionsOpen = false;
 		}
 	});
 
@@ -316,7 +331,7 @@
 	);
 	const enabledOutputCount = $derived(outputs.filter((o) => o.enabled !== false).length);
 	const useHorizontalStrip = $derived(
-		outputs.length > 1 && (presentation === 'settings' ? outputs.length <= 3 : outputs.length === 2)
+		outputs.length > 1 && presentation === 'settings' && outputs.length <= 3
 	);
 
 	function displaySliderValue(disp: BrightnessDisplay): number {
@@ -406,18 +421,19 @@
 	function groupModesByResolution(out: OutputInfo): ResolutionGroup[] {
 		const map = new Map<
 			string,
-			{ width: number; height: number; rates: OutputMode[]; isCurrent: boolean }
+			{ width: number; height: number; rates: OutputMode[]; isCurrent: boolean; hasPreferred: boolean }
 		>();
 		for (const m of out.modes) {
 			if (m.width <= 0 || m.height <= 0) continue;
 			const key = `${m.width}x${m.height}`;
 			let grp = map.get(key);
 			if (!grp) {
-				grp = { width: m.width, height: m.height, rates: [], isCurrent: false };
+				grp = { width: m.width, height: m.height, rates: [], isCurrent: false, hasPreferred: false };
 				map.set(key, grp);
 			}
 			const isCur = isModeCurrentForOutput(m, out);
 			if (isCur) grp.isCurrent = true;
+			if (m.preferred) grp.hasPreferred = true;
 			const rateKey = Math.round(m.refreshHz * 100);
 			const existingIdx = grp.rates.findIndex((r) => Math.round(r.refreshHz * 100) === rateKey);
 			if (existingIdx < 0) {
@@ -435,17 +451,102 @@
 				width: grp.width,
 				height: grp.height,
 				rates: grp.rates,
-				isCurrent: grp.isCurrent
+				isCurrent: grp.isCurrent,
+				hasPreferred: grp.hasPreferred
 			});
 		}
 		groups.sort((a, b) => b.width * b.height - a.width * a.height || b.width - a.width);
 		return groups;
 	}
 
+	function gcd(a: number, b: number): number {
+		let x = Math.abs(Math.round(a));
+		let y = Math.abs(Math.round(b));
+		while (y !== 0) {
+			const t = y;
+			y = x % y;
+			x = t;
+		}
+		return x || 1;
+	}
+
+	function formatAspectRatio(w: number, h: number): string {
+		if (w <= 0 || h <= 0) return '';
+		const d = gcd(w, h);
+		let rw = w / d;
+		let rh = h / d;
+		if (rw === 8 && rh === 5) {
+			rw = 16;
+			rh = 10;
+		} else if (Math.abs(w / h - 16 / 9) < 0.015) {
+			rw = 16;
+			rh = 9;
+		} else if (Math.abs(w / h - 21 / 9) < 0.03) {
+			rw = 21;
+			rh = 9;
+		}
+		return `${rw}:${rh}`;
+	}
+
+	function orientationDescription(transform: OutputTransform): string {
+		switch (transform) {
+			case 'normal':
+				return 'Landscape';
+			case '90':
+			case '270':
+				return 'Portrait';
+			case '180':
+				return 'Inverted';
+			case 'flipped':
+				return 'Landscape · Flipped';
+			case 'flipped-90':
+			case 'flipped-270':
+				return 'Portrait · Flipped';
+			case 'flipped-180':
+				return 'Inverted · Flipped';
+			default:
+				return transform;
+		}
+	}
+
 	function formatRefreshLabel(mode: OutputMode, groupRates: readonly OutputMode[]): string {
 		const rounded = Math.round(mode.refreshHz);
 		const duplicatesRounded = groupRates.filter((r) => Math.round(r.refreshHz) === rounded).length > 1;
 		return duplicatesRounded ? `${mode.refreshHz.toFixed(2)} Hz` : `${rounded} Hz`;
+	}
+
+	function partitionResolutionGroups(
+		groups: readonly ResolutionGroup[],
+		activeGroup: ResolutionGroup | null
+	): { primary: ResolutionGroup[]; extra: ResolutionGroup[] } {
+		if (groups.length <= 4) {
+			return { primary: [...groups], extra: [] };
+		}
+		let primary = groups.slice(0, 4);
+		if (activeGroup && !primary.some((g) => g.key === activeGroup.key)) {
+			primary = [...groups.slice(0, 3), activeGroup];
+		}
+		const primaryKeys = new Set(primary.map((g) => g.key));
+		return {
+			primary,
+			extra: groups.filter((g) => !primaryKeys.has(g.key))
+		};
+	}
+
+	function selectResolutionGroup(out: OutputInfo, grp: ResolutionGroup) {
+		selectedResolutionKey = grp.key;
+		const preferredRate =
+			grp.rates.find((r) => Math.abs(r.refreshHz - out.refreshHz) < 1) ??
+			grp.rates.find((r) => r.preferred) ??
+			grp.rates[0];
+		if (preferredRate) {
+			applyOutputModeWithConfirm(
+				out,
+				preferredRate.width,
+				preferredRate.height,
+				preferredRate.refreshHz
+			);
+		}
 	}
 
 	function resolveVrrMode(out: OutputInfo): VrrMode {
@@ -513,53 +614,86 @@
 	spacing={8}
 	width-request={presentation === 'popover' ? 364 : undefined}
 	hexpand={presentation !== 'popover'}
-	vexpand={presentation !== 'popover'}
+	vexpand={presentation !== 'popover' && presentation !== 'settings'}
 	accessible-role="region"
 	aria-label="Displays, Brightness, and Night Light"
 >
-	<PopoverHeader
-		title="Displays"
-		subtitle={headerSubtitle}
-		icon="monitor"
-		showBack={Boolean(handleBack)}
-		onback={handleBack}
-	>
-		{#snippet actions()}
-			{#if brightness && hasDdcutil}
-				<button
-					class="shell-icon-btn sm"
-					disabled={probingExternal}
-					focusable
-					aria-label="Re-probe external DDC/CI displays"
-					tooltip={probingExternal ? 'Probing external monitors…' : 'Re-probe external DDC/CI monitors'}
-					onclick={() => void reprobeExternal()}
-				>
-					<MatIcon name="refresh" size={15} class={probingExternal ? 'shell-spin' : ''} />
-				</button>
-			{/if}
-		{/snippet}
-	</PopoverHeader>
+	{#if presentation === 'settings'}
+		{#if brightness && hasDdcutil}
+			<box class="shell-card compact" hexpand valign="center">
+				<centerbox hexpand>
+					<box type="start" spacing={8} valign="center">
+						<MatIcon name="monitor" size={15} class="shell-primary-icon" />
+						<label xalign={0} class="shell-pop-sub shell-num">{headerSubtitle}</label>
+					</box>
+					<button
+						type="end"
+						class="shell-chip sm"
+						disabled={probingExternal}
+						focusable
+						aria-label="Re-probe external DDC/CI displays"
+						tooltip={probingExternal ? 'Probing external monitors…' : 'Re-probe external DDC/CI monitors'}
+						onclick={() => void reprobeExternal()}
+					>
+						<box spacing={5} valign="center">
+							<MatIcon name="refresh" size={14} class={probingExternal ? 'shell-spin' : ''} />
+							<label>{probingExternal ? 'Probing…' : 'Re-probe Monitors'}</label>
+						</box>
+					</button>
+				</centerbox>
+			</box>
+		{/if}
+	{:else}
+		<PopoverHeader
+			title="Displays"
+			subtitle={headerSubtitle}
+			icon="monitor"
+			showBack={Boolean(handleBack)}
+			onback={handleBack}
+		>
+			{#snippet actions()}
+				{#if brightness && hasDdcutil}
+					<button
+						class="shell-icon-btn sm"
+						disabled={probingExternal}
+						focusable
+						aria-label="Re-probe external DDC/CI displays"
+						tooltip={probingExternal ? 'Probing external monitors…' : 'Re-probe external DDC/CI monitors'}
+						onclick={() => void reprobeExternal()}
+					>
+						<MatIcon name="refresh" size={15} class={probingExternal ? 'shell-spin' : ''} />
+					</button>
+				{/if}
+			{/snippet}
+		</PopoverHeader>
+	{/if}
 
 	{#if !brightness && !nightLight && outputs.length === 0 && !inputMode}
-		<box class="shell-card disp-empty-state" orientation="vertical" spacing={6} halign="fill">
-			<MatIcon name="brightness_low" size={24} center class="shell-muted" />
-			<label class="shell-pop-sub" halign="center">No display controls available</label>
+		<box
+			class="shell-card disp-empty-state"
+			orientation="vertical"
+			spacing={8}
+			halign="fill"
+			valign={presentation === 'settings' ? 'start' : 'center'}
+		>
+			<box
+				class="cc-device-avatar lg"
+				width-request={40}
+				height-request={40}
+				hexpand={false}
+				vexpand={false}
+				halign="center"
+				valign="center"
+			>
+				<MatIcon name="desktop_access_disabled" size={20} center class="shell-muted" />
+			</box>
+			<label class="shell-pop-title" halign="center">No displays available</label>
+			<label class="shell-pop-sub" halign="center" wrap>
+				Connect a display or enable a brightness backend to adjust screen settings.
+			</label>
 		</box>
 	{:else}
-		<scrolledwindow
-			vexpand={presentation !== 'popover'}
-			min-content-height={presentation === 'subpage' || presentation === 'settings' ? 280 : undefined}
-			max-content-height={presentation === 'subpage'
-				? 460
-				: presentation === 'popover'
-					? 460
-					: undefined}
-			propagate-natural-height={presentation === 'popover' ||
-				presentation === 'subpage' ||
-				presentation === 'settings'}
-			vscrollbar-policy="automatic"
-			hscrollbar-policy="never"
-		>
+		{#snippet panelBody()}
 			<box orientation="vertical" spacing={10} valign="start">
 				<!-- 15s DISPLAY CHANGE SAFETY CONFIRMATION -->
 				{#if pendingConfirm}
@@ -604,36 +738,97 @@
 
 				<!-- 1. INTEGRATED BRIGHTNESS + NIGHT LIGHT TEMPERATURE CARD -->
 				{#if brightness || nightLight || inputMode}
-					<box class="disp-hero-card" orientation="vertical" spacing={8}>
+					<box class="shell-card disp-hero-card" orientation="vertical" spacing={9}>
 						{#if brightness}
 							{#each brightness.displays as disp (disp.id)}
 								{@const val = displaySliderValue(disp)}
-								<box orientation="vertical" spacing={4}>
+								{@const isDragging = draggingDisplayId === disp.id}
+								{@const isLit = val > (disp.kind === 'internal' ? 5 : 0)}
+								<box orientation="vertical" spacing={5}>
 									<centerbox>
-										<box type="start" spacing={6} valign="center">
-											<MatIcon
-												name={disp.kind === 'internal' ? 'laptop_mac' : 'monitor'}
-												size={15}
-												class="shell-primary-icon"
-											/>
-											<label xalign={0} ellipsize="end" max-width-chars={20}>{disp.name}</label>
-											{#if disp.kind === 'ddc'}
-												<label class="shell-badge">DDC</label>
-											{/if}
+										<box type="start" spacing={9} valign="center">
+											<box
+												class="cc-device-avatar"
+												class:on={isLit}
+												width-request={28}
+												height-request={28}
+												hexpand={false}
+												vexpand={false}
+												halign="center"
+												valign="center"
+											>
+												<MatIcon
+													name={disp.kind === 'internal' ? 'laptop_mac' : 'monitor'}
+													size={15}
+													center
+													class={isLit ? '' : 'shell-muted'}
+												/>
+											</box>
+											<box orientation="vertical" spacing={0} valign="center">
+												<box spacing={5} valign="center">
+													<label
+														xalign={0}
+														class="shell-pop-title"
+														ellipsize="end"
+														width-chars={1}
+														max-width-chars={18}
+													>
+														{disp.name}
+													</label>
+													{#if disp.kind === 'ddc'}
+														<label class="shell-badge">DDC/CI</label>
+													{:else if disp.kind === 'gamma'}
+														<label class="shell-badge">Gamma</label>
+													{/if}
+												</box>
+												<label
+													xalign={0}
+													class="shell-pop-sub"
+													ellipsize="end"
+													width-chars={1}
+													max-width-chars={24}
+												>
+													{disp.kind === 'internal'
+														? 'Built-in Backlight'
+														: disp.kind === 'ddc'
+															? disp.bus !== undefined
+																? `External DDC/CI · I²C-${disp.bus}`
+																: 'External DDC/CI'
+															: 'Software Gamma'}
+												</label>
+											</box>
 										</box>
-										<label type="end" xalign={0.5} class="disp-pct-badge shell-num">{val}%</label>
+										<label
+											type="end"
+											xalign={0.5}
+											valign="center"
+											class="disp-pct-badge shell-num"
+											class:dragging={isDragging}
+										>
+											{val}%
+										</label>
 									</centerbox>
 									<box spacing={8} valign="center">
-										<MatIcon name={brightnessIcon(val)} size={15} class="shell-muted" />
+										<MatIcon
+											name={brightnessIcon(val)}
+											size={15}
+											class={isDragging ? 'shell-primary-icon' : 'shell-muted'}
+										/>
 										<Slider
-											size="sm"
+											size="md"
 											label={`${disp.name} brightness`}
 											valueText={`${val}%`}
 											min={disp.kind === 'internal' ? 5 : 0}
 											max={100}
 											step={1}
-											wheelStep={5}
+											{wheelStep}
 											value={val}
+											ondragstate={(dragging: boolean) =>
+												(draggingDisplayId = dragging
+													? disp.id
+													: draggingDisplayId === disp.id
+														? null
+														: draggingDisplayId)}
 											oninput={(v: number) => handleBrightnessInput(disp, v)}
 											onchange={(v: number) => handleBrightnessCommit(disp, v)}
 										/>
@@ -738,7 +933,7 @@
 								<revealer
 									reveal-child={nightLight.enabled}
 									transition-type="slide-down"
-									transition-duration={scaleDuration(160)}
+									transition-duration={scaleDuration(180)}
 								>
 									<box class="disp-nl-reveal" orientation="vertical" spacing={8}>
 										{#if nightLight.hdrConflict}
@@ -756,9 +951,13 @@
 										{/if}
 
 										<box spacing={8} valign="center">
-											<MatIcon name="wb_incandescent" size={15} class="shell-warn-icon" />
+											<MatIcon
+												name="wb_incandescent"
+												size={15}
+												class={kelvinDragging ? 'shell-primary-icon' : 'shell-warn-icon'}
+											/>
 											<Slider
-												size="sm"
+												size="md"
 												label="Night Light color temperature in Kelvin"
 												valueText={`${nightLight.kelvin} Kelvin`}
 												min={2500}
@@ -766,9 +965,15 @@
 												step={100}
 												wheelStep={200}
 												value={nightLight.kelvin}
+												ondragstate={(dragging: boolean) => (kelvinDragging = dragging)}
 												oninput={(k: number) => void nightLight.setKelvin(Math.round(k))}
 											/>
-											<label xalign={0.5} class="disp-pct-badge warm shell-num">
+											<label
+												xalign={0.5}
+												valign="center"
+												class="disp-pct-badge warm shell-num"
+												class:dragging={kelvinDragging}
+											>
 												{nightLight.kelvin}K
 											</label>
 										</box>
@@ -812,9 +1017,14 @@
 							/>
 						{/if}
 
-						<label xalign={0} class="shell-section-label">
-							MONITORS ({outputs.length})
-						</label>
+						<centerbox>
+							<label type="start" xalign={0} class="shell-section-label">
+								MONITORS ({outputs.length})
+							</label>
+							<label type="end" class="shell-pop-sub shell-num">
+								{enabledOutputCount} active
+							</label>
+						</centerbox>
 
 						<!-- Visual Monitor Strip (interactive monitor cards) -->
 						<box
@@ -822,11 +1032,11 @@
 							spacing={6}
 							homogeneous={useHorizontalStrip}
 						>
-							{#each outputs as out (out.name)}
+							{#each outputs as out, outIdx (out.name)}
 								{@const isEnabled = out.enabled !== false}
 								{@const isSelected = selectedMonitorName === out.name}
 								<box
-									class="disp-mon-card"
+									class="shell-card disp-mon-card"
 									class:selected={isSelected}
 									class:disabled={!isEnabled}
 									orientation="vertical"
@@ -840,14 +1050,13 @@
 											hexpand
 											focusable
 											aria-pressed={isSelected}
-											aria-label={`Select monitor ${out.name}${out.model ? `, ${out.model}` : ''}, ${out.width} by ${out.height} at ${Math.round(out.refreshHz)} Hz, scale ${formatScalePercent(out.scale)}`}
+											aria-label={`Select monitor ${outIdx + 1}: ${out.name}${out.model ? `, ${out.model}` : ''}, ${out.width} by ${out.height} at ${Math.round(out.refreshHz)} Hz, scale ${formatScalePercent(out.scale)}`}
 											tooltip={out.model ? `${out.name} · ${out.model}` : out.name}
 											onclick={() => (selectedMonitorName = out.name)}
 										>
 											<box spacing={8} valign="center">
 												<box
 													class="cc-device-avatar"
-													class:on={isEnabled && isSelected}
 													width-request={28}
 													height-request={28}
 													hexpand={false}
@@ -859,23 +1068,36 @@
 														name={out.name.startsWith('eDP') ? 'laptop_mac' : 'monitor'}
 														size={15}
 														center
-														class={isEnabled ? '' : 'shell-muted'}
+														class={isEnabled && isSelected ? 'shell-primary-icon' : isEnabled ? '' : 'shell-muted'}
 													/>
 												</box>
-												<box orientation="vertical" spacing={0} valign="center">
+												<box orientation="vertical" spacing={0} valign="center" hexpand>
 													<box spacing={5} valign="center">
-														<label xalign={0} class="shell-pop-title" ellipsize="end" max-width-chars={14}>
+														<label class="disp-mon-index shell-num" valign="center">
+															{outIdx + 1}
+														</label>
+														<label
+															xalign={0}
+															class="shell-pop-title"
+															ellipsize="end"
+															width-chars={1}
+															max-width-chars={useHorizontalStrip ? 12 : 16}
+														>
 															{out.name}
 														</label>
 														{#if out.focused && isEnabled}
-															<label class="shell-badge accent">Primary</label>
+															<label class="shell-badge">Primary</label>
+														{/if}
+														{#if isSelected && outputs.length > 1}
+															<MatIcon name="check_circle" size={14} class="shell-primary-icon" />
 														{/if}
 													</box>
 													<label
 														xalign={0}
 														class="shell-pop-sub"
 														ellipsize="end"
-														max-width-chars={useHorizontalStrip ? 14 : 24}
+														width-chars={1}
+														max-width-chars={useHorizontalStrip ? 14 : 26}
 													>
 														{out.model || out.make || (out.name.startsWith('eDP') ? 'Built-in Display' : 'External Display')}
 													</label>
@@ -904,7 +1126,13 @@
 									</centerbox>
 
 									<box class="disp-mon-meta-row" spacing={5} valign="center">
-										<label class="disp-mon-spec-pill shell-num" ellipsize="end">
+										<label
+											xalign={0}
+											hexpand
+											class="disp-mon-spec-pill shell-num"
+											ellipsize="end"
+											width-chars={1}
+										>
 											{out.width}×{out.height} · {Math.round(out.refreshHz)}Hz · {formatScalePercent(out.scale)}
 										</label>
 										{#if out.vrrEnabled}
@@ -933,24 +1161,44 @@
 								resGroups.find((g) => g.isCurrent) ??
 								resGroups[0] ??
 								null}
+							{@const resPartition = partitionResolutionGroups(resGroups, activeResGroup)}
 							{@const activeVrrMode = resolveVrrMode(out)}
 
 							<box orientation="vertical" spacing={8}>
-								<label xalign={0} class="shell-section-label">
-									SELECTED MONITOR · {out.name}
-								</label>
+								<centerbox>
+									<label type="start" xalign={0} class="shell-section-label">
+										SELECTED MONITOR · {out.name}
+									</label>
+									{#if isEnabled}
+										<label type="end" class="shell-pop-sub shell-num">
+											{out.width}×{out.height} · {formatScalePercent(out.scale)}
+										</label>
+									{/if}
+								</centerbox>
 
 								{#if !isEnabled}
-									<box class="shell-card disp-empty-state" orientation="vertical" spacing={6} halign="fill">
-										<MatIcon name="desktop_access_disabled" size={22} center class="shell-muted" />
-										<label class="shell-pop-sub" halign="center">
-											{out.name} is disabled — toggle the switch above to enable it.
+									<box class="shell-card disp-empty-state" orientation="vertical" spacing={8} halign="fill">
+										<box
+											class="cc-device-avatar lg"
+											width-request={40}
+											height-request={40}
+											hexpand={false}
+											vexpand={false}
+											halign="center"
+											valign="center"
+										>
+											<MatIcon name="desktop_access_disabled" size={20} center class="shell-muted" />
+										</box>
+										<label class="shell-pop-title" halign="center">{out.name} is disabled</label>
+										<label class="shell-pop-sub" halign="center" wrap>
+											Toggle the switch on the monitor card above to turn this display back on.
 										</label>
 									</box>
 								{:else}
 									<!-- GROUP A: RESOLUTION & REFRESH RATE -->
 									{#if resGroups.length > 0 && activeResGroup}
-										<box class="disp-ctrl-card" orientation="vertical" spacing={8}>
+										{@const aspectLabel = formatAspectRatio(activeResGroup.width, activeResGroup.height)}
+										<box class="shell-card disp-ctrl-card" orientation="vertical" spacing={8}>
 											{#if resGroups.length > 1}
 												<box orientation="vertical" spacing={5}>
 													<centerbox class="disp-ctrl-row-header">
@@ -958,9 +1206,14 @@
 															<MatIcon name="aspect_ratio" size={14} class="shell-primary-icon" />
 															<label class="shell-pop-sub">Resolution</label>
 														</box>
-														<label type="end" class="shell-pop-sub shell-num">
-															{activeResGroup.width}×{activeResGroup.height}
-														</label>
+														<box type="end" spacing={5} valign="center">
+															{#if activeResGroup.hasPreferred}
+																<label class="shell-badge accent">Native</label>
+															{/if}
+															<label class="shell-pop-sub shell-num">
+																{activeResGroup.width}×{activeResGroup.height}{aspectLabel ? ` · ${aspectLabel}` : ''}
+															</label>
+														</box>
 													</centerbox>
 													<grid
 														class="disp-mode-grid"
@@ -968,7 +1221,7 @@
 														column-spacing={5}
 														row-spacing={5}
 													>
-														{#each resGroups as grp, idx (grp.key)}
+														{#each resPartition.primary as grp, idx (grp.key)}
 															{@const isSel = activeResGroup.key === grp.key}
 															<button
 																col={idx % 2}
@@ -978,28 +1231,71 @@
 																hexpand
 																focusable
 																aria-pressed={isSel}
-																aria-label={`Select resolution ${grp.width} by ${grp.height}`}
-																tooltip={`${grp.width}×${grp.height} (${grp.rates.length} refresh rate${grp.rates.length === 1 ? '' : 's'})`}
-																onclick={() => {
-																	selectedResolutionKey = grp.key;
-																	const preferredRate =
-																		grp.rates.find((r) => Math.abs(r.refreshHz - out.refreshHz) < 1) ??
-																		grp.rates.find((r) => r.preferred) ??
-																		grp.rates[0];
-																	if (preferredRate) {
-																		applyOutputModeWithConfirm(
-																			out,
-																			preferredRate.width,
-																			preferredRate.height,
-																			preferredRate.refreshHz
-																		);
-																	}
-																}}
+																aria-label={`Select resolution ${grp.width} by ${grp.height}${grp.hasPreferred ? ', native' : ''}`}
+																tooltip={`${grp.width}×${grp.height}${grp.hasPreferred ? ' · Native' : ''} (${grp.rates.length} refresh rate${grp.rates.length === 1 ? '' : 's'})`}
+																onclick={() => selectResolutionGroup(out, grp)}
 															>
 																{grp.width}×{grp.height}
 															</button>
 														{/each}
 													</grid>
+
+													{#if resPartition.extra.length > 0}
+														<button
+															class="shell-chip sm"
+															focusable
+															halign="start"
+															aria-expanded={extraResolutionsOpen}
+															aria-label={extraResolutionsOpen
+																? 'Hide additional resolutions'
+																: `Show ${resPartition.extra.length} more resolutions`}
+															onclick={() => (extraResolutionsOpen = !extraResolutionsOpen)}
+														>
+															<box spacing={5} valign="center">
+																<MatIcon
+																	name={extraResolutionsOpen ? 'expand_less' : 'expand_more'}
+																	size={14}
+																/>
+																<label>
+																	{extraResolutionsOpen
+																		? 'Fewer resolutions'
+																		: `${resPartition.extra.length} more resolution${resPartition.extra.length === 1 ? '' : 's'}`}
+																</label>
+															</box>
+														</button>
+														<revealer
+															reveal-child={extraResolutionsOpen}
+															transition-type="slide-down"
+															transition-duration={scaleDuration(180)}
+														>
+															<box class="disp-extra-modes" orientation="vertical">
+																<grid
+																	class="disp-mode-grid"
+																	column-homogeneous
+																	column-spacing={5}
+																	row-spacing={5}
+																>
+																	{#each resPartition.extra as grp, idx (grp.key)}
+																		{@const isSel = activeResGroup.key === grp.key}
+																		<button
+																			col={idx % 2}
+																			row={Math.floor(idx / 2)}
+																			class="shell-chip sm disp-preset-chip"
+																			class:on={isSel}
+																			hexpand
+																			focusable
+																			aria-pressed={isSel}
+																			aria-label={`Select resolution ${grp.width} by ${grp.height}${grp.hasPreferred ? ', native' : ''}`}
+																			tooltip={`${grp.width}×${grp.height}${grp.hasPreferred ? ' · Native' : ''} (${grp.rates.length} refresh rate${grp.rates.length === 1 ? '' : 's'})`}
+																			onclick={() => selectResolutionGroup(out, grp)}
+																		>
+																			{grp.width}×{grp.height}
+																		</button>
+																	{/each}
+																</grid>
+															</box>
+														</revealer>
+													{/if}
 												</box>
 												<box class="disp-card-divider" hexpand />
 											{/if}
@@ -1050,7 +1346,7 @@
 									{/if}
 
 									<!-- GROUP B: SCALE PRESET PILLS (100% / 125% / 150% / 175% / 200%) + STEPPER -->
-									<box class="disp-ctrl-card" orientation="vertical" spacing={8}>
+									<box class="shell-card disp-ctrl-card" orientation="vertical" spacing={8}>
 										<centerbox>
 											<box type="start" spacing={6} valign="center">
 												<MatIcon name="zoom_in" size={14} class="shell-primary-icon" />
@@ -1062,11 +1358,11 @@
 													focusable
 													disabled={out.scale <= 0.5}
 													aria-label={`Decrease scale of ${out.name}`}
-													tooltip="Decrease scale by 25%"
+													tooltip="Decrease scale by 5%"
 													onclick={() =>
 														applyOutputScaleWithConfirm(
 															out,
-															Math.max(0.5, Math.round((out.scale - 0.25) * 100) / 100)
+															Math.max(0.5, Math.round((out.scale - 0.05) * 100) / 100)
 														)}
 												>
 													<MatIcon name="remove" size={14} />
@@ -1079,11 +1375,11 @@
 													focusable
 													disabled={out.scale >= 3.0}
 													aria-label={`Increase scale of ${out.name}`}
-													tooltip="Increase scale by 25%"
+													tooltip="Increase scale by 5%"
 													onclick={() =>
 														applyOutputScaleWithConfirm(
 															out,
-															Math.min(3.0, Math.round((out.scale + 0.25) * 100) / 100)
+															Math.min(3.0, Math.round((out.scale + 0.05) * 100) / 100)
 														)}
 												>
 													<MatIcon name="add" size={14} />
@@ -1091,12 +1387,15 @@
 											</box>
 										</centerbox>
 
-										<box spacing={4} homogeneous>
-											{#each SCALE_PRESETS as preset (preset)}
+										<grid column-homogeneous column-spacing={4}>
+											{#each SCALE_PRESETS as preset, idx (preset)}
 												{@const isPreset = Math.abs(out.scale - preset) < 0.03}
 												<button
-													class="shell-chip sm disp-preset-chip"
+													col={idx}
+													row={0}
+													class="shell-chip sm disp-scale-preset-btn"
 													class:on={isPreset}
+													hexpand
 													focusable
 													aria-pressed={isPreset}
 													aria-label={`Set scale to ${formatScalePercent(preset)}`}
@@ -1105,11 +1404,11 @@
 													{formatScalePercent(preset)}
 												</button>
 											{/each}
-										</box>
+										</grid>
 									</box>
 
 									<!-- GROUP C: ROTATION, VRR & HDR / PRIMARY -->
-									<box class="disp-ctrl-card" orientation="vertical" spacing={8}>
+									<box class="shell-card disp-ctrl-card" orientation="vertical" spacing={8}>
 										<box orientation="vertical" spacing={5}>
 											<centerbox class="disp-ctrl-row-header">
 												<box type="start" spacing={6} valign="center">
@@ -1117,7 +1416,7 @@
 													<label class="shell-pop-sub">Rotation</label>
 												</box>
 												<label type="end" class="shell-pop-sub shell-num">
-													{formatTransformLabel(out.transform)}
+													{orientationDescription(out.transform)} · {formatTransformLabel(out.transform)}
 												</label>
 											</centerbox>
 											<SegmentedControl
@@ -1194,6 +1493,25 @@
 					</box>
 				{/if}
 			</box>
-		</scrolledwindow>
+		{/snippet}
+
+		{#if presentation === 'settings'}
+			{@render panelBody()}
+		{:else}
+			<scrolledwindow
+				vexpand={presentation !== 'popover'}
+				min-content-height={presentation === 'subpage' ? 280 : undefined}
+				max-content-height={presentation === 'subpage'
+					? 460
+					: presentation === 'popover'
+						? 460
+						: undefined}
+				propagate-natural-height={presentation === 'popover' || presentation === 'subpage'}
+				vscrollbar-policy="automatic"
+				hscrollbar-policy="never"
+			>
+				{@render panelBody()}
+			</scrolledwindow>
+		{/if}
 	{/if}
 </box>

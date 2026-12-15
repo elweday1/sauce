@@ -10,12 +10,22 @@
 import type { WifiAccessPoint, WifiSecurityType } from './types.ts';
 import { apps } from '#sys/desktop';
 import { exec } from '#sys/process';
-import { defineSettings, type ModuleBehavior, type ModuleContext } from '#host';
+import { defineSettings, owned, type ModuleBehavior, type ModuleContext } from '#host';
 import { nmModule } from './nm-provider.svelte.ts';
 
 export interface WifiConfig {
+	/** Show the connected network name next to the Wi-Fi icon in the bar pill. */
 	showSsid?: boolean;
+	/** Page opened in the default browser by the captive-portal "Sign in" action (http/https only). */
 	portalCheckUrl?: string;
+}
+
+export const DEFAULT_PORTAL_CHECK_URL = 'http://nmcheck.gnome.org/';
+
+/** Returns a safe http(s) URL for the captive-portal sign-in action, falling back to the default. */
+export function resolvePortalCheckUrl(raw: unknown): string {
+	const trimmed = typeof raw === 'string' ? raw.trim() : '';
+	return /^https?:\/\/\S+$/i.test(trimmed) ? trimmed : DEFAULT_PORTAL_CHECK_URL;
 }
 
 let activeCtx: ModuleContext<WifiConfig> | null = null;
@@ -44,7 +54,8 @@ export function inferSecurityType(ap: WifiAccessPoint): WifiSecurityType {
 }
 
 /** Launches the system default browser to complete captive-portal login. */
-export async function launchCaptivePortal(url = 'http://nmcheck.gnome.org/'): Promise<void> {
+export async function launchCaptivePortal(rawUrl?: string): Promise<void> {
+	const url = resolvePortalCheckUrl(rawUrl);
 	try {
 		if (await apps.openUri(url)) return;
 	} catch {
@@ -72,9 +83,23 @@ export const wifiModule: ModuleBehavior<WifiConfig> = {
 				id: 'connectivity/wifi',
 				category: 'connectivity',
 				label: 'Wi-Fi',
-				description: 'Wireless networks, hidden SSIDs, hotspot, and enterprise 802.1X',
+				description: 'Wireless networks, saved profiles, hidden SSIDs, hotspot, QR sharing, captive portal, and enterprise 802.1X',
 				icon: 'wifi',
-				order: 10
+				order: 10,
+				keywords: [
+					'wifi',
+					'wi-fi',
+					'wireless',
+					'wlan',
+					'ssid',
+					'internet',
+					'hotspot',
+					'captive portal',
+					'802.1x',
+					'enterprise',
+					'qr'
+				],
+				relatedPages: ['connectivity/network', 'connectivity/bluetooth', 'security-privacy/screen-security']
 			},
 			{
 				id: 'connectivity/network',
@@ -82,7 +107,45 @@ export const wifiModule: ModuleBehavior<WifiConfig> = {
 				label: 'Ethernet & VPN',
 				description: 'Wired LAN interfaces, WireGuard & OpenVPN tunnels, and Airplane Mode',
 				icon: 'lan',
-				order: 15
+				order: 15,
+				keywords: [
+					'network',
+					'ethernet',
+					'wired',
+					'lan',
+					'vpn',
+					'wireguard',
+					'openvpn',
+					'tailscale',
+					'airplane mode',
+					'connections'
+				],
+				relatedPages: ['connectivity/wifi', 'connectivity/bluetooth']
+			}
+		],
+		groups: [
+			{
+				id: 'wifi-display-options',
+				page: 'connectivity/wifi',
+				title: 'Bar Indicator & Captive Portal',
+				description: 'How Wi-Fi appears in the bar and where the portal sign-in opens',
+				order: 20,
+				fields: [
+					owned.toggle('showSsid', true, {
+						label: 'Show Network Name in Bar',
+						description: 'Display the connected network name (SSID) next to the Wi-Fi icon in the bar',
+						icon: 'badge',
+						keywords: ['wifi', 'ssid', 'network name', 'label', 'bar', 'pill', 'indicator']
+					}),
+					owned.text('portalCheckUrl', DEFAULT_PORTAL_CHECK_URL, {
+						label: 'Captive Portal Sign-in Page',
+						description: 'Page opened in your browser by "Sign in to network" on hotel, airport, and cafe Wi-Fi (http or https)',
+						icon: 'login',
+						placeholder: DEFAULT_PORTAL_CHECK_URL,
+						advanced: true,
+						keywords: ['captive portal', 'sign in', 'login', 'hotspot', 'hotel', 'airport', 'browser', 'wifi', 'url']
+					})
+				]
 			}
 		],
 		panes: [
@@ -91,6 +154,7 @@ export const wifiModule: ModuleBehavior<WifiConfig> = {
 				page: 'connectivity/wifi',
 				title: 'Wi-Fi & Network',
 				order: 10,
+				seamless: true,
 				searchEntries: [
 					{
 						id: 'hidden-network',

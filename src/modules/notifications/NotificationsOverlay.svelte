@@ -12,6 +12,7 @@
 	 *   Freedesktop `value` (0-100%) progress bar, `.tablet-mode` support, and viewport width clamping.
 	 */
 	import { untrack } from 'svelte';
+	import { clipboard } from '#sys/desktop';
 	import { announce, shortcut } from '#ui/a11y';
 	import { nativeDragSource, swipeToDismiss } from '#ui/gestures';
 	import { animateMount, createWidgetAnimator, isReducedMotion, scaleDuration } from '#ui/motion';
@@ -19,8 +20,16 @@
 	import { blurTarget, desktopStyle } from '#ui/theme';
 	import type { ModuleContext } from '#host';
 	import type { NotificationEntry } from './deps.types.ts';
-	import { CoverImage, MatIcon, sampleWidgetPalette, TrayIcon, UndoToast } from '#ui';
-	import { applyA11yToWindow } from '#ui';
+	import {
+		applyA11yToWindow,
+		CoverImage,
+		createModalTransition,
+		getA11yStore,
+		MatIcon,
+		sampleWidgetPalette,
+		TrayIcon,
+		UndoToast
+	} from '#ui';
 	import NotificationsPanel from './NotificationsPanel.svelte';
 	import EphemeralSurfaces from './EphemeralSurfaces.svelte';
 	import {
@@ -47,7 +56,11 @@
 	const inputMode = $derived(notifStore.getInputMode(ctx));
 	const session = $derived(notifStore.getSession(ctx));
 
-	const isTablet = $derived(Boolean(inputMode?.tabletMode));
+	const a11yStore = getA11yStore();
+	const isTablet = $derived(Boolean(a11yStore.current.largeTargets));
+	const isSessionPaused = $derived(
+		Boolean(session?.locked || session?.dpmsOff || session?.suspended)
+	);
 	const privacyMasked = $derived(Boolean(notifs?.privacyMask || session?.locked));
 
 	function parseMaxPopups(raw: unknown): number {
@@ -57,14 +70,22 @@
 
 	let maxVisibleGroups = $state(3);
 	$effect(() => {
-		const cfg = ctx?.config as Record<string, unknown> | undefined;
-		maxVisibleGroups = parseMaxPopups(cfg?.maxPopups ?? cfg?.['max-popups']);
+		const readMax = () => {
+			const cfg = ctx?.config as Record<string, unknown> | undefined;
+			maxVisibleGroups = parseMaxPopups(cfg?.maxPopups ?? cfg?.['max-popups']);
+		};
+		readMax();
 		if (!ctx?.on) return;
-		return ctx.on('host:setting-changed', (ev) => {
+		const offSet = ctx.on('host:setting-changed', (ev) => {
 			if (ev.moduleId === 'notifications' && ev.key === 'maxPopups') {
 				maxVisibleGroups = parseMaxPopups(ev.value);
 			}
 		});
+		const offCfg = ctx.on('host:config-applied', readMax);
+		return () => {
+			offSet();
+			offCfg();
+		};
 	});
 
 	// Clamp popup column cleanly to monitor viewport (`Math.min(410, monitorWidth - 24)`)
@@ -84,11 +105,56 @@
 	let expandedGroups = $state<Record<string, boolean>>({});
 	let pinnedPopups = $state<Record<string, boolean>>({});
 	let drafts = $state<Record<string, string>>({});
+	let copiedOtpId = $state<string | null>(null);
+	let copiedOtpTimer: ReturnType<typeof setTimeout> | null = null;
 	let stackHovered = $state(false);
 	let overlayWindowWidget: any = null;
+	let centerMounted = $state(false);
+	let centerEntered = $state(false);
+	let centerExiting = $state(false);
+
+	const centerTransition = createModalTransition(
+		{
+			getOpen: () => notifStore.standaloneCenterOpen,
+			setWindowVisible: (v) => {
+				centerMounted = v;
+			},
+			getWindowVisible: () => centerMounted,
+			setEntered: (v) => {
+				centerEntered = v;
+			},
+			setClosing: (v) => {
+				centerExiting = v;
+			},
+			getClosing: () => centerExiting
+		},
+		{
+			enterDurationMs: 190,
+			exitDurationMs: 175,
+			spring: {
+				fromX: 24,
+				exitX: 16,
+				enterDurationSec: 0.32,
+				enterBounce: 0.20,
+				exitDurationSec: 0.17
+			}
+		}
+	);
+
+	$effect(() => {
+		const open = notifStore.standaloneCenterOpen;
+		untrack(() => {
+			centerTransition.syncOpen(open);
+		});
+	});
 
 	const resetStackHover = setup(() => () => {
 		stackHovered = false;
+		if (copiedOtpTimer !== null) {
+			clearTimeout(copiedOtpTimer);
+			copiedOtpTimer = null;
+		}
+		centerTransition.dispose();
 	});
 	let nowMs = $state(Date.now());
 	const announcedIds = new Set<string>();
@@ -106,9 +172,9 @@
 		return `+${overflowAlertCount} more · ${appPart}`;
 	});
 
-	// Refresh relative popup timestamps cleanly ONLY while popups are visible (0 Hz when idle)
+	// Refresh relative popup timestamps cleanly ONLY while popups are visible and session is awake/unlocked
 	$effect(() => {
-		if (allGroups.length === 0) return;
+		if (allGroups.length === 0 || isSessionPaused) return;
 		nowMs = Date.now();
 		const timer = setInterval(() => {
 			nowMs = Date.now();
@@ -204,13 +270,28 @@
 		drafts = next;
 	}
 
+	function copyOtpFromPopup(item: NotificationEntry): void {
+		if (!item.otpCode) return;
+		clipboard.writeText(item.otpCode);
+		copiedOtpId = item.id;
+		notifs?.pausePopup?.(item.id);
+		if (copiedOtpTimer !== null) clearTimeout(copiedOtpTimer);
+		copiedOtpTimer = setTimeout(() => {
+			copiedOtpTimer = null;
+			if (copiedOtpId === item.id) copiedOtpId = null;
+			void notifs?.dismissPopup(item.id);
+		}, 550);
+	}
+
+	const countdownSyncByNode = new WeakMap<object, () => void>();
+
 	/**
 	 * Zero-polling countdown hairline drawn via Cairo + GTK4 frame-clock `createWidgetAnimator`
 	 * using the provider's single expiry timestamp (`expiresAtMs` + `durationMs`).
-	 * Stops animating immediately when paused, persistent, or reduced-motion is enabled.
+	 * Stops animating immediately when paused, locked/DPMS-off, persistent, or reduced-motion is enabled.
 	 */
 	function attachCountdownBar(itemId: string, isCritical: boolean, isPausedFn: () => boolean) {
-		return setup((widget: any) => {
+		return setup((widget: any, node: any) => {
 			let currentFrac = 1;
 
 			const computeFraction = (): { frac: number; active: boolean } => {
@@ -289,10 +370,22 @@
 				{ maxFps: 30, maxDt: 0.05 }
 			);
 			const detachAnim = animator.attach(widget);
+			const syncAnimator = () => {
+				const st = computeFraction();
+				currentFrac = st.frac;
+				if (st.active) {
+					animator.wake();
+				} else {
+					animator.stop();
+				}
+				widget.queue_draw?.();
+			};
+			if (node) countdownSyncByNode.set(node, syncAnimator);
 			const initial = computeFraction();
 			if (initial.active) animator.wake();
 
 			return () => {
+				if (node) countdownSyncByNode.delete(node);
 				detachAnim();
 				widget.set_draw_func?.(null);
 			};
@@ -385,6 +478,7 @@
 	{let swiping = $state(false)}
 	<box
 		class={[
+			'shell-surface-popover',
 			'np-card',
 			posCls,
 			{
@@ -610,6 +704,24 @@
 				</box>
 			</box>
 
+			<!-- Quick Copy Verification Code Pill -->
+			{#if item.otpCode && !isCollapsedHead && !privacyMasked}
+				<button
+					class={['np-otp-btn', { copied: copiedOtpId === item.id }]}
+					focusable
+					aria-label={`Copy verification code ${item.otpCode}`}
+					tooltip={`Copy ${item.otpCode} to clipboard`}
+					onclick={() => copyOtpFromPopup(item)}
+				>
+					<box spacing={6} halign="center" valign="center">
+						<MatIcon name={copiedOtpId === item.id ? 'check' : 'content_copy'} size={14} />
+						<label class="shell-num">
+							{copiedOtpId === item.id ? 'Copied' : `Copy ${item.otpDisplay ?? item.otpCode}`}
+						</label>
+					</box>
+				</button>
+			{/if}
+
 			<!-- Inline Reply Input Bar -->
 			{#if item.supportsReply && !isCollapsedHead && !privacyMasked}
 				<box class="np-reply-row" spacing={6} valign="center">
@@ -621,7 +733,7 @@
 						text={drafts[item.id] ?? ''}
 						onfocus={() => {
 							notifs?.pausePopup?.(item.id);
-							if (isTablet && inputMode?.oskAvailable) {
+							if (inputMode?.tabletMode && inputMode?.oskAvailable) {
 								void inputMode.showOsk?.();
 							}
 						}}
@@ -681,8 +793,12 @@
 					{@attach attachCountdownBar(
 						item.id,
 						item.urgency >= 2,
-						() => hovered || swiping || isGroupExpanded || isPinned
+						() => hovered || swiping || isGroupExpanded || isPinned || isSessionPaused
 					)}
+					{@attach (node: any) => {
+						void (hovered || swiping || isGroupExpanded || isPinned || isSessionPaused);
+						countdownSyncByNode.get(node)?.();
+					}}
 				/>
 			</box>
 		{/if}
@@ -695,7 +811,7 @@
 		{@attach attachOverlayWindow}
 		class={['shell-notif-popups-window', { 'tablet-mode': isTablet }]}
 		namespace="shell-notifications"
-		layer="overlay"
+		layer="top"
 		anchor="top right"
 		layer-margin-top={20}
 		layer-margin-right={0}
@@ -780,7 +896,7 @@
 						<revealer
 							reveal-child={isGroupExpanded}
 							transition-type="slide-down"
-							transition-duration={scaleDuration(210)}
+							transition-duration={scaleDuration(180)}
 						>
 							<box orientation="vertical" spacing={6} margin-top={6}>
 								{#each tailItems as tailItem, idx (tailItem.id)}
@@ -803,7 +919,7 @@
 
 			{#if overflowGroups.length > 0}
 				<box
-					class="np-overflow-pill"
+					class="shell-surface-chrome np-overflow-pill"
 					spacing={6}
 					valign="center"
 					{@attach blurTarget('pill')}
@@ -853,28 +969,47 @@
 {/if}
 
 <!-- Standalone Notification Center Drawer (when toggled without a bar pill) -->
-{#if notifStore.standaloneCenterOpen}
+{#if centerMounted}
 	<window
 		class={['shell-notif-center-window', { 'tablet-mode': isTablet }]}
 		namespace="shell-notifications-center"
-		layer="overlay"
+		layer="top"
 		anchor="top right"
-		layer-margin-top={20}
-		layer-margin-right={16}
+		layer-margin-top={4}
+		layer-margin-right={0}
 		exclusivity="ignore"
-		keymode="on-demand"
+		keymode={notifStore.standaloneCenterOpen && !centerExiting ? 'on-demand' : 'none'}
 		{monitor}
 		decorated={false}
-		{@attach setup((w: any) => applyA11yToWindow(w))}
+		{@attach centerTransition.attachWindow}
 		{@attach shortcut('Escape', () => notifStore.closeCenter())}
 	>
-		<box class="np-standalone-shell" {@attach blurTarget('popover')}>
-			<NotificationsPanel
-				{ctx}
-				presentation="standalone"
-				onclose={() => notifStore.closeCenter()}
-			/>
-		</box>
+		<overlay class="osd-root">
+			<fixed
+				type="child"
+				class="osd-fixed-stage"
+				overflow="visible"
+				valign="start"
+				halign="end"
+				{@attach centerTransition.attachStage}
+			>
+				<box
+					class={['np-standalone-pad', { entered: centerEntered, exiting: centerExiting }]}
+					{@attach centerTransition.attachDialog}
+				>
+					<box
+						class={['shell-surface-popover', 'np-standalone-shell', { entered: centerEntered, exiting: centerExiting }]}
+						{@attach blurTarget('popover')}
+					>
+						<NotificationsPanel
+							{ctx}
+							presentation="standalone"
+							onclose={() => notifStore.closeCenter()}
+						/>
+					</box>
+				</box>
+			</fixed>
+		</overlay>
 	</window>
 {/if}
 

@@ -2,13 +2,14 @@
 	/**
 	 * Uniform Displays Brightness Slider ControlTile (`src/modules/applets/displays/DisplaysTile.svelte`).
 	 */
+	import { useConfigRev } from './config-rev.svelte.ts';
 	import type { BrightnessContract } from './deps.types.ts';
 	import type { CompositorContract } from './deps.types.ts';
 	import { animatePopover } from '#ui/motion';
 	import { setup } from '#ui/surface';
 	import type { ModuleContext } from '#host/types';
 	import { ControlTile, getSharedWmBusClient } from '#ui';
-	import { getDisplaysContext, type DisplaysConfig } from './index.ts';
+	import { brightnessIcon, getDisplaysContext, type DisplaysConfig } from './index.ts';
 	import DisplaysPanel from './DisplaysPanel.svelte';
 
 	let {
@@ -39,6 +40,11 @@
 		getSharedWmBusClient(resolvedCtx) as unknown as CompositorContract | undefined
 	);
 	const externalExpand = $derived(onExpand ?? onOpenPanel);
+	const cfgRev = useConfigRev(() => resolvedCtx);
+	const wheelStep = $derived.by(() => {
+		void cfgRev.value;
+		return Math.max(1, Math.min(20, Math.round(config?.stepPercent ?? resolvedCtx?.config?.stepPercent ?? 5)));
+	});
 
 	let localPopOpen = $state(false);
 	let popoverWidget: any = null;
@@ -50,9 +56,9 @@
 	const displayCount = $derived(
 		Math.max(brightness?.displays.length ?? 0, compositor?.outputs.length ?? 0)
 	);
-	const icon = $derived(displayCount > 1 ? 'monitor' : 'brightness_6');
+	const icon = $derived(brightness ? brightnessIcon(pct) : 'monitor');
 	const subtitle = $derived(
-		displayCount > 1 ? `${displayCount} Displays` : 'Display'
+		displayCount > 1 ? `${displayCount} Displays` : (primaryDisplay?.name || 'Display')
 	);
 	const hasAnyDisplayControl = $derived(Boolean(brightness || (compositor?.outputs.length ?? 0) > 0));
 
@@ -72,6 +78,11 @@
 		}
 		if (localPopOpen && popoverWidget) popoverWidget.popdown?.();
 		else localPopOpen = true;
+	}
+
+	function closePopover() {
+		if (popoverWidget) popoverWidget.popdown?.();
+		localPopOpen = false;
 	}
 
 	const attachPop = setup((widget: any) => {
@@ -103,7 +114,7 @@
 					{config}
 					presentation="popover"
 					active={localPopOpen}
-					onClose={() => (localPopOpen = false)}
+					onClose={closePopover}
 				/>
 			</popover>
 		{/if}
@@ -112,6 +123,7 @@
 			{span}
 			{rowSpan}
 			{icon}
+			iconFilled={brightness ? pct > 25 : displayCount > 0}
 			title="Display"
 			shortTitle={brightness ? `${pct}%` : subtitle}
 			{subtitle}
@@ -127,7 +139,7 @@
 						min: primaryDisplay?.kind === 'ddc' ? 0 : 5,
 						max: 100,
 						step: 1,
-						wheelStep: 5,
+						wheelStep,
 						valueLabel: `${pct}%`,
 						oninput: setPrimary
 					}

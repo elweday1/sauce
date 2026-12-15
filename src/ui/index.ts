@@ -23,8 +23,10 @@ export { default as Icon } from './components/Icon.svelte';
 export { default as LiveThumbFrame } from './components/LiveThumbFrame.svelte';
 export { default as MatIcon } from './components/Icon.svelte';
 export { default as MiniMetricChart } from './components/MiniMetricChart.svelte';
+export { default as PanelScroll } from './components/PanelScroll.svelte';
 export { default as PasswordIndicator } from './components/PasswordIndicator.svelte';
 export { default as PopoverHeader } from './components/PopoverHeader.svelte';
+export { default as PresentationScope } from './components/PresentationScope.svelte';
 export { default as RadialGauge } from './components/RadialGauge.svelte';
 export { default as SegmentedControl } from './components/SegmentedControl.svelte';
 export { default as SelectBox } from './components/SelectBox.svelte';
@@ -42,6 +44,11 @@ export { default as UndoToast } from './components/UndoToast.svelte';
 
 // === Shared UI Libraries & Types (`src/ui/lib/*`) ===
 export {
+	providePresentation,
+	usePresentation
+} from './lib/presentation.ts';
+
+export {
 	createRetainedValue,
 	createRetainedList,
 	type RetainedValueStore,
@@ -56,7 +63,9 @@ export {
 export {
 	createWmBusClient,
 	getSharedWmBusClient,
-	type WmBusClient
+	type WmBusClient,
+	type WmColumnInfo,
+	type WmColumnTab
 } from './lib/wm-bus.svelte.ts';
 
 export {
@@ -66,6 +75,15 @@ export {
 	getA11yStore,
 	setA11yBaseFontSize
 } from './lib/a11y-state.ts';
+
+export {
+	loadImage,
+	getImageSize,
+	probeImageFileSize,
+	releaseImage,
+	type ImageHandle,
+	type ImageSize
+} from './lib/image.ts';
 
 export {
 	evictBlurCache,
@@ -98,6 +116,7 @@ export {
 
 export {
 	createModalTransition,
+	type ModalSpringOptions,
 	type ModalTransitionController,
 	type ModalTransitionOptions
 } from './lib/modal-transition.ts';
@@ -223,6 +242,7 @@ export {
 	type AnchorComputeOptions,
 	type ComputedAnchorPosition,
 	applyEmptyInputRegion,
+	applyRectsInputRegion,
 	applyScrimWithHoles,
 	clearInputRegion,
 	POPOVER_HOST_KEY,

@@ -6,6 +6,7 @@
 	 * - Lazy `ContextMenu` + touch `longPress` & right-click via `contextMenuTrigger`.
 	 * - Works directly in Bar (opens lazy popover hosting `WifiPanel`) or delegates via `onOpenPanel`.
 	 */
+	import { useConfigRev } from './config-rev.svelte.ts';
 	import type { NetworkContract } from './deps.types.ts';
 	import { clipboard } from '#sys/desktop';
 	import { animatePopover } from '#ui/motion';
@@ -40,10 +41,14 @@
 	} = $props();
 
 	const resolvedCtx = $derived(ctx ?? getWifiContext());
-	const mergedConfig = $derived<WifiConfig>({
-		showSsid: true,
-		...(resolvedCtx?.config ?? {}),
-		...(config ?? {})
+	const cfgRev = useConfigRev(() => resolvedCtx);
+	const mergedConfig = $derived.by<WifiConfig>(() => {
+		void cfgRev.value;
+		return {
+			showSsid: true,
+			...(resolvedCtx?.config ?? {}),
+			...(config ?? {})
+		};
 	});
 	const network = $derived<NetworkContract | undefined>(
 		resolvedCtx?.useOptional<NetworkContract>('network') ?? host?.registry?.useOptional<NetworkContract>('network')
@@ -79,24 +84,64 @@
 	const ariaSummary = $derived.by(() => {
 		if (!network || !wifi) return 'Wi-Fi unavailable';
 		if (network.airplaneMode) return 'Airplane mode active';
-		if (isEthernet) return `Ethernet connected${network.ethernet.ipAddress ? `, ${network.ethernet.ipAddress}` : ''}`;
+		if (isEthernet) {
+			return [
+				'Ethernet connected',
+				network.ethernet.speedMbps > 0 ? `${network.ethernet.speedMbps} Mbps` : '',
+				network.ethernet.ipAddress
+			]
+				.filter(Boolean)
+				.join(' · ');
+		}
+		if (wifi.hotspot.active) {
+			return `Hotspot active${wifi.hotspot.ssid ? ` · ${wifi.hotspot.ssid}` : ''}`;
+		}
 		if (!wifi.enabled) return 'Wi-Fi off';
 		if (wifi.connected) {
-			return `Wi-Fi connected to ${wifi.ssid}, signal ${wifi.signal}%${hasPortal ? ', sign-in required' : ''}${isMetered ? ', metered' : ''}`;
+			return [
+				wifi.ssid || 'Wi-Fi',
+				`${wifi.signal}%`,
+				wifi.band,
+				wifi.ipAddress,
+				hasPortal ? 'Sign in required' : '',
+				isMetered ? 'Metered' : ''
+			]
+				.filter(Boolean)
+				.join(' · ');
 		}
-		return 'Wi-Fi disconnected';
+		return wifi.scanning ? 'Wi-Fi scanning…' : 'Wi-Fi disconnected';
 	});
 
 	const ctxItems = $derived.by<ContextMenuItem[]>(() => {
 		if (!network || !wifi) return [];
 		return [
 			{ id: 'hdr', label: wifi.connected ? wifi.ssid || 'Wi-Fi' : 'Wi-Fi', section: true },
+			...(network.airplaneMode
+				? [
+						{
+							id: 'airplane-off',
+							label: 'Turn Off Airplane Mode',
+							icon: 'airplanemode_inactive',
+							action: () => void network.setAirplaneMode(false).catch(() => {})
+						} satisfies ContextMenuItem
+					]
+				: []),
 			{
 				id: 'toggle',
 				label: wifi.enabled ? 'Turn Off Wi-Fi' : 'Turn On Wi-Fi',
 				icon: wifi.enabled ? 'wifi_off' : 'wifi',
 				action: () => void wifi.setEnabled(!wifi.enabled).catch(() => {})
 			},
+			...(wifi.connected
+				? [
+						{
+							id: 'disconnect',
+							label: 'Disconnect',
+							icon: 'link_off',
+							action: () => void wifi.disconnect().catch(() => {})
+						} satisfies ContextMenuItem
+					]
+				: []),
 			...(wifi.enabled
 				? [
 						{
@@ -223,12 +268,12 @@
 				<label class="wifi-pill-ssid" ellipsize="end" max-width-chars={14}>{pillLabel}</label>
 			{/if}
 			{#if hasPortal}
-				<box class="shell-badge warn wifi-pill-flag" spacing={2} valign="center">
+				<box class="shell-badge warn wifi-pill-flag portal" spacing={2} valign="center">
 					<MatIcon name="captive_portal" size={12} />
 					<label>Sign in</label>
 				</box>
 			{:else if isMetered}
-				<box class="shell-badge wifi-pill-flag" spacing={2} valign="center">
+				<box class="shell-badge wifi-pill-flag metered" spacing={2} valign="center">
 					<MatIcon name="data_saver_on" size={12} />
 					<label>Metered</label>
 				</box>

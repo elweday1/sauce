@@ -1,0 +1,27 @@
+{
+  "id": "osk",
+  "provides": "osk",
+  "priority": 100,
+  "meta": {
+    "label": "On-Screen Keyboard",
+    "icon": "keyboard",
+    "description": "Native Wayland zwp_input_method_v2 + virtual-keyboard touch keyboard"
+  },
+  "optional": {
+    "capabilities": ["input-mode"]
+  },
+  "build": {
+    "native": [
+      {
+        "name": "osk",
+        "sources": ["native/shell_osk.c"],
+        "localProtocols": [
+          "native/protocols/input-method-unstable-v2.xml",
+          "native/protocols/virtual-keyboard-unstable-v1.xml"
+        ],
+        "pkgConfig": ["wayland-client"],
+        "description": "Native Wayland input-method-v2 and virtual-keyboard-v1 daemon for touch OSK"
+      }
+    ]
+  }
+}

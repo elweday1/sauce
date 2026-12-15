@@ -167,6 +167,7 @@ export interface A11ySettingsState {
 	reduceTransparency: boolean;
 	reduceMotion: boolean;
 	diffNoColor: boolean;
+	largeTargets: boolean;
 	screenReader: boolean;
 	textScale: number;
 	animationSpeed: number;

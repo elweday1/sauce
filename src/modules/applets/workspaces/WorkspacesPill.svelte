@@ -36,9 +36,10 @@
 		getWorkspacesContext,
 		groupWorkspaceWindows,
 		pickCycledGroupWindow,
-		resolveAppDisplay,
+		resolveGroupDisplay,
 		resolveWorkspacesOptions,
 		selectSmartWorkspaces,
+		type AppDisplayInfo,
 		type AppWindowGroup,
 		type WorkspacesConfig
 	} from './index.ts';
@@ -77,7 +78,7 @@
 	const ownCtx = $derived(getWorkspacesContext());
 	const resolvedCtx = $derived(ctx ?? ownCtx);
 	const baseConfig = $derived(
-		ownCtx?.config ?? (resolvedCtx?.id === 'bar' ? undefined : resolvedCtx?.config)
+		ownCtx?.config ?? (resolvedCtx?.id?.endsWith('workspaces') ? resolvedCtx.config : undefined)
 	);
 	const opts = $derived.by(() => {
 		void cfgRev;
@@ -301,11 +302,27 @@
 		};
 	});
 
+	let lastWheelMs = 0;
+
+	function handleDockWheel(e: { deltaY: number; deltaX?: number; preventDefault?: () => void }): void {
+		if (!compositor) return;
+		const dy = Number(e.deltaY ?? 0);
+		const dx = Number(e.deltaX ?? 0);
+		const delta = Math.abs(dy) >= Math.abs(dx) ? dy : dx;
+		if (delta === 0) return;
+		const now = Date.now();
+		if (now - lastWheelMs < 140) return;
+		lastWheelMs = now;
+		e.preventDefault?.();
+		focusAdjacentWorkspace(compositor, workspaces, delta > 0 ? 1 : -1);
+	}
+
 	function handleChipWheel(
 		group: AppWindowGroup,
 		e: { deltaY: number; preventDefault: () => void }
 	): boolean {
 		if (group.count < 2 || e.deltaY === 0 || !compositor) return false;
+		lastWheelMs = Date.now();
 		e.preventDefault();
 		const next = pickCycledGroupWindow(
 			group,
@@ -316,24 +333,35 @@
 		return true;
 	}
 
-	function handleGroupClick(group: AppWindowGroup) {
+	function handleWorkspaceClick(ws: WorkspaceInfo, isWsActive: boolean): void {
 		if (!compositor) return;
-		if (group.isFocused) {
+		if (isWsActive) {
 			openPanelOrPopover();
 		} else {
-			fire(compositor.focusWindow(group.primaryWindow.id));
+			fire(compositor.focusWorkspace(ws.id));
 		}
 	}
 
-	function formatFocusedAppLabel(group: AppWindowGroup): string {
-		const active = group.focusedWindow ?? group.primaryWindow;
-		const info = resolveAppDisplay(active.appId);
-		return truncate(info.displayName || active.appId || 'Window', 14);
+	function handleGroupClick(group: AppWindowGroup): void {
+		if (!compositor) return;
+		if (!group.isFocused) {
+			fire(compositor.focusWindow(group.primaryWindow.id));
+		} else if (group.count > 1) {
+			const next = pickCycledGroupWindow(group, compositor.focusedWindow?.id ?? null, 1);
+			fire(compositor.focusWindow(next.id));
+		} else {
+			openPanelOrPopover();
+		}
 	}
 
-	function chipTooltip(group: AppWindowGroup, ws: WorkspaceInfo): string {
-		const info = resolveAppDisplay(group.appId);
-		const name = info.displayName || group.appId || 'Window';
+	function formatFocusedAppLabel(group: AppWindowGroup, info?: AppDisplayInfo): string {
+		const resolved = info ?? resolveGroupDisplay(group);
+		return truncate(resolved.displayName || group.appId || 'Window', 14);
+	}
+
+	function chipTooltip(group: AppWindowGroup, ws: WorkspaceInfo, info?: AppDisplayInfo): string {
+		const resolved = info ?? resolveGroupDisplay(group);
+		const name = resolved.displayName || group.appId || 'Window';
 		const urgentTag = group.isUrgent ? ' [URGENT]' : '';
 		if (group.count > 1) {
 			const titles = group.windows
@@ -350,20 +378,17 @@
 
 {#if compositor}
 	<box
-		class="ws-dock ws-applet-dock"
+		class="shell-pill ws-track ws-dock ws-applet-dock"
 		class:vertical={isVertical}
 		orientation={isVertical ? 'vertical' : 'horizontal'}
-		spacing={5}
+		spacing={3}
 		valign={isVertical ? 'start' : 'center'}
 		halign={isVertical ? 'center' : 'start'}
 		accessible-role="navigation"
 		aria-label="Workspaces and open applications"
 		{@attach attachDockMenu}
 		{@attach attachWsSwipe}
-		onscroll={({ deltaY }: { deltaY: number }) => {
-			if (deltaY > 0) focusAdjacentWorkspace(compositor, workspaces, 1);
-			else if (deltaY < 0) focusAdjacentWorkspace(compositor, workspaces, -1);
-		}}
+		onwheel={handleDockWheel}
 	>
 		<ContextMenu
 			label="Workspaces menu"
@@ -397,7 +422,7 @@
 
 		{#if opts.showOverviewButton && typeof compositor.overview?.toggle === 'function'}
 			<button
-				class="shell-pill icon-only ws-overview-btn"
+				class="ws-icon-btn ws-overview-btn"
 				class:active={compositor.overview.isOpen}
 				valign="center"
 				halign="center"
@@ -407,7 +432,7 @@
 				tooltip={compositor.overview.isOpen ? 'Close Overview' : 'Toggle Workspace Overview'}
 				onclick={() => fire(compositor.overview?.toggle())}
 			>
-				<MatIcon name="view_carousel" size={15} />
+				<MatIcon name="view_carousel" size={14} />
 			</button>
 		{/if}
 
@@ -417,9 +442,11 @@
 			{@const isEmpty = entry.groups.length === 0}
 			{#if isEmpty}
 				<button
-					class="shell-pill icon-only ws-empty-pill"
+					class="ws-empty-btn"
 					class:active={isWsActive}
 					class:urgent={entry.hasUrgent}
+					hexpand={false}
+					vexpand={false}
 					valign="center"
 					halign="center"
 					focusable
@@ -429,7 +456,7 @@
 						? `Workspace ${entry.ws.idx} (${entry.ws.name}) · Empty`
 						: `Workspace ${entry.ws.idx} · Empty`}
 					{@attach getWsMenuTrigger(wsKey)}
-					onclick={() => fire(compositor.focusWorkspace(entry.ws.id))}
+					onclick={() => handleWorkspaceClick(entry.ws, isWsActive)}
 				>
 					<ContextMenu
 						label={`Workspace ${entry.ws.idx} actions`}
@@ -439,24 +466,26 @@
 					<box spacing={3} valign="center" halign="center">
 						<label class="ws-idx-label shell-num" class:active={isWsActive}>{entry.ws.idx}</label>
 						{#if entry.hasUrgent}
-							<MatIcon name="priority_high" size={12} class="shell-danger-icon" />
+							<MatIcon name="priority_high" size={11} class="shell-danger-icon" />
 						{/if}
 					</box>
 				</button>
 			{:else}
 				<box
-					class="shell-pill ws-group"
+					class="ws-segment"
 					class:vertical={isVertical}
 					class:active={isWsActive}
 					class:urgent={entry.hasUrgent}
 					orientation={isVertical ? 'vertical' : 'horizontal'}
-					spacing={1}
+					spacing={2}
 					valign="center"
 					halign="center"
 				>
 					<button
 						class="ws-idx-btn"
 						class:active={isWsActive}
+						hexpand={false}
+						vexpand={false}
 						valign="center"
 						halign="center"
 						focusable
@@ -466,7 +495,7 @@
 							? `Workspace ${entry.ws.idx} (${entry.ws.name}) · ${entry.wsWindows.length} window${entry.wsWindows.length === 1 ? '' : 's'}`
 							: `Workspace ${entry.ws.idx} · ${entry.wsWindows.length} window${entry.wsWindows.length === 1 ? '' : 's'}`}
 						{@attach getWsMenuTrigger(wsKey)}
-						onclick={() => fire(compositor.focusWorkspace(entry.ws.id))}
+						onclick={() => handleWorkspaceClick(entry.ws, isWsActive)}
 					>
 						<ContextMenu
 							label={`Workspace ${entry.ws.idx} actions`}
@@ -476,76 +505,98 @@
 						<box spacing={2} valign="center" halign="center">
 							<label class="ws-idx-label shell-num" class:active={isWsActive}>{entry.ws.idx}</label>
 							{#if entry.hasUrgent}
-								<MatIcon name="priority_high" size={12} class="shell-danger-icon" />
+								<MatIcon name="priority_high" size={11} class="shell-danger-icon" />
 							{/if}
 						</box>
 					</button>
 
-					<box class="ws-sep" class:vertical={isVertical} valign="center" halign="center" />
+					<box
+						class="ws-apps-row"
+						orientation={isVertical ? 'vertical' : 'horizontal'}
+						spacing={2}
+						valign="center"
+					>
 
-					{#each entry.groups as group (`${wsKey}:${group.key}`)}
-						{@const menuKey = `${wsKey}:${group.key}`}
-						{@const info = resolveAppDisplay(group.appId)}
-						<button
-							class="ws-app-chip"
-							class:focused={group.isFocused}
-							class:urgent={group.isUrgent}
-							valign="center"
-							focusable
-							aria-label={`${info.displayName}${group.count > 1 ? `, ${group.count} windows` : ''}${group.isFocused ? ', focused' : ''}${group.isUrgent ? ', urgent attention requested' : ''}`}
-							aria-pressed={group.isFocused}
-							aria-expanded={group.isFocused ? isPanelOpen : undefined}
-							tooltip={chipTooltip(group, entry.ws)}
-							onpointerup={(e: { button: number; preventDefault(): void }) => {
-								if (e.button === 1 && group.count === 1 && compositor) {
-									e.preventDefault();
-									fire(compositor.closeWindow(group.primaryWindow.id));
-								}
-							}}
-							onwheel={(e: { deltaY: number; preventDefault(): void }) => handleChipWheel(group, e)}
-							{@attach getGroupMenuTrigger(menuKey)}
-							onclick={() => handleGroupClick(group)}
-						>
-							<ContextMenu
-								label={`${info.displayName} window actions`}
-								items={() =>
-									group.count > 1
-										? buildGroupMenuItems(group, entry.ws, workspaces, compositor)
-										: buildWindowMenuItems(group.primaryWindow, workspaces, compositor)}
-								onbind={(api) => groupCtxMenus.set(menuKey, api)}
-							/>
-							<box spacing={4} valign="center" halign="center">
-								<overlay
-									width-request={group.count > 1 ? 21 : 16}
-									height-request={group.count > 1 ? 21 : 16}
-									valign="center"
-									halign="center"
-								>
-									{#if info.iconName}
-										{#if info.iconName.startsWith('/')}
-											<image
-												file={info.iconName}
-												pixel-size={15}
-												accessible-role="presentation"
-												halign={group.count > 1 ? 'start' : 'center'}
-												valign={group.count > 1 ? 'start' : 'center'}
-											/>
+						{#each entry.groups as group (`${wsKey}:${group.key}`)}
+							{@const menuKey = `${wsKey}:${group.key}`}
+							{@const info = resolveGroupDisplay(group)}
+							<button
+								class="ws-app-chip"
+								class:focused={group.isFocused}
+								class:has-label={opts.showFocusedLabel && !isVertical && group.isFocused}
+								class:ws-active={isWsActive}
+								class:urgent={group.isUrgent}
+								hexpand={false}
+								vexpand={false}
+								valign="center"
+								focusable
+								aria-label={`${info.displayName}${group.count > 1 ? `, ${group.count} windows` : ''}${group.isFocused ? ', focused' : ''}${group.isUrgent ? ', urgent attention requested' : ''}`}
+								aria-pressed={group.isFocused}
+								aria-expanded={group.isFocused && group.count === 1 ? isPanelOpen : undefined}
+								tooltip={chipTooltip(group, entry.ws, info)}
+								onpointerup={(e: { button: number; preventDefault(): void }) => {
+									if (e.button === 1 && group.count === 1 && compositor) {
+										e.preventDefault();
+										fire(compositor.closeWindow(group.primaryWindow.id));
+									}
+								}}
+								onwheel={(e: { deltaY: number; preventDefault(): void }) => handleChipWheel(group, e)}
+								{@attach getGroupMenuTrigger(menuKey)}
+								onclick={() => handleGroupClick(group)}
+							>
+								<ContextMenu
+									label={`${info.displayName} window actions`}
+									items={() =>
+										group.count > 1
+											? buildGroupMenuItems(group, entry.ws, workspaces, compositor)
+											: buildWindowMenuItems(group.primaryWindow, workspaces, compositor)}
+									onbind={(api) => groupCtxMenus.set(menuKey, api)}
+								/>
+								<box spacing={4} valign="center" halign="center">
+									<overlay
+										width-request={group.count > 1 ? 19 : 16}
+										height-request={group.count > 1 ? 18 : 16}
+										valign="center"
+										halign="center"
+									>
+										{#if info.iconName}
+											{#if info.iconName.startsWith('/')}
+												<box
+													class="ws-icon-clip"
+													overflow="hidden"
+													width-request={16}
+													height-request={16}
+													valign={group.count > 1 ? 'start' : 'center'}
+													halign={group.count > 1 ? 'start' : 'center'}
+												>
+													<image
+														file={info.iconName}
+														pixel-size={16}
+														accessible-role="presentation"
+													/>
+												</box>
+											{:else}
+												<image
+													icon-name={info.iconName}
+													pixel-size={16}
+													accessible-role="presentation"
+													halign={group.count > 1 ? 'start' : 'center'}
+													valign={group.count > 1 ? 'start' : 'center'}
+												/>
+											{/if}
 										{:else}
-											<image
-												icon-name={info.iconName}
-												pixel-size={15}
-												accessible-role="presentation"
+											<box
+												class="ws-monogram"
+												width-request={16}
+												height-request={16}
 												halign={group.count > 1 ? 'start' : 'center'}
 												valign={group.count > 1 ? 'start' : 'center'}
-											/>
+											>
+												<label class="ws-monogram-lbl" hexpand vexpand halign="center" valign="center">
+													{(info.displayName || 'W').slice(0, 1).toUpperCase()}
+												</label>
+											</box>
 										{/if}
-									{:else}
-										<MatIcon
-											name="web_asset"
-											size={15}
-											class={group.isFocused ? 'shell-primary-icon' : 'shell-muted'}
-										/>
-									{/if}
 
 									{#if group.count > 1}
 										<label
@@ -570,26 +621,27 @@
 									{/if}
 								</overlay>
 
-								{#if opts.showFocusedLabel && !isVertical && group.isFocused}
-									<label class="ws-focused-app">{formatFocusedAppLabel(group)}</label>
-								{/if}
+									{#if opts.showFocusedLabel && !isVertical && group.isFocused}
+										<label class="ws-focused-app">{formatFocusedAppLabel(group, info)}</label>
+									{/if}
 
-								{#if group.isUrgent}
-									<box class="ws-urgent-tag" spacing={2} valign="center">
-										<MatIcon name="notifications_active" size={12} class="shell-danger-icon" />
-										<label class="ws-urgent-text">!</label>
-									</box>
-								{/if}
-							</box>
-						</button>
-					{/each}
+									{#if group.isUrgent}
+										<box class="ws-urgent-tag" spacing={2} valign="center">
+											<MatIcon name="notifications_active" size={12} class="shell-danger-icon" />
+											<label class="ws-urgent-text">!</label>
+										</box>
+									{/if}
+								</box>
+							</button>
+						{/each}
+					</box>
 				</box>
 			{/if}
 		{/each}
 
 		{#if smart.hiddenCount > 0}
 			<button
-				class="shell-pill icon-only ws-overflow-btn"
+				class="ws-empty-btn ws-overflow-btn"
 				valign="center"
 				focusable
 				aria-label={`${smart.hiddenCount} more workspace${smart.hiddenCount === 1 ? '' : 's'}, open all workspaces`}

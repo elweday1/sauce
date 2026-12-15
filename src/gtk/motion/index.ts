@@ -10,7 +10,7 @@
 import '../runtime/polyfills.js';
 import { createSubscriber } from 'svelte/reactivity';
 import { getGI } from '../runtime/gi.js';
-import { SignalScope } from '../runtime/signal-scope.js';
+import { safeRemoveController, SignalScope } from '../runtime/signal-scope.js';
 import { desktopStyle } from '../reactivity/desktop.js';
 import type { GtkElementNode } from '../renderer/nodes.js';
 import { getRefreshRateDt } from './animator.js';
@@ -590,8 +590,8 @@ export function animatePopover(
 	const hiddenClass = opts.hiddenClass ?? 'pop-hidden';
 	const openClass = opts.openClass ?? 'pop-open';
 	const closeClass = opts.closeClass ?? 'pop-closing';
-	const openDurationMs = opts.openDurationMs ?? 195;
-	const closeDurationMs = opts.closeDurationMs ?? 125;
+	const openDurationMs = opts.openDurationMs ?? 180;
+	const closeDurationMs = opts.closeDurationMs ?? 115;
 
 	return (node: GtkElementNode) => {
 		const widget: any = node?.widget ?? node;
@@ -639,6 +639,137 @@ export function animatePopover(
 		const origPopup = typeof widget.popup === 'function' ? widget.popup.bind(widget) : null;
 
 		if (compositorDriven) {
+			let outsideScope: SignalScope | null = null;
+
+			const unhookOutsideDismiss = () => {
+				if (outsideScope) {
+					outsideScope.dispose();
+					outsideScope = null;
+				}
+			};
+
+			const isSameWindowPillOrToggle = (win: any, x: number, y: number): boolean => {
+				if (typeof widget.compute_bounds === 'function') {
+					try {
+						const res = widget.compute_bounds(win);
+						const ok = Array.isArray(res) ? Boolean(res[0]) : false;
+						const rect = Array.isArray(res) ? res[1] : null;
+						if (ok && rect) {
+							const rx = rect.origin?.x ?? 0;
+							const ry = rect.origin?.y ?? 0;
+							const rw = rect.size?.width ?? 0;
+							const rh = rect.size?.height ?? 0;
+							if (x >= rx && x <= rx + rw && y >= ry && y <= ry + rh) {
+								return true;
+							}
+						}
+					} catch {
+						// separate native surface on Wayland
+					}
+				}
+				if (typeof win.pick !== 'function') return false;
+				try {
+					const popParent = widget.get_parent?.();
+					const isMenuBtnParent =
+						Boolean(popParent && Gtk?.MenuButton) && popParent instanceof Gtk.MenuButton;
+					let target = win.pick(x, y, Gtk?.PickFlags?.DEFAULT ?? 0);
+					for (let depth = 0; depth < 14 && target && target !== win; depth += 1) {
+						if (isMenuBtnParent && target === popParent) {
+							return true;
+						}
+						if (
+							target.has_css_class?.('shell-pill') ||
+							target.has_css_class?.('shell-pill-slot') ||
+							target.has_css_class?.('bar-pill-slot') ||
+							target.has_css_class?.('bar-fallback-pill') ||
+							target.has_css_class?.('media-pill')
+						) {
+							return true;
+						}
+						target = target.get_parent?.();
+					}
+				} catch {
+					// ignore
+				}
+				return false;
+			};
+
+			const hookOutsideDismiss = () => {
+				unhookOutsideDismiss();
+				if (!Gtk?.GestureClick) return;
+				const autohide =
+					typeof widget.get_autohide === 'function' ? widget.get_autohide() : true;
+				if (!autohide) return;
+
+				const rs = new SignalScope();
+				outsideScope = rs;
+				const hookedWindows = new Set<any>();
+
+				const attachWindowDismiss = (win: any, isRootWin: boolean) => {
+					if (
+						!win ||
+						win === widget ||
+						hookedWindows.has(win) ||
+						typeof win.add_controller !== 'function'
+					) {
+						return;
+					}
+					hookedWindows.add(win);
+
+					const ctrl = new Gtk.GestureClick({ button: 0 });
+					if (Gtk.PropagationPhase?.CAPTURE !== undefined) {
+						ctrl.set_propagation_phase?.(Gtk.PropagationPhase.CAPTURE);
+					}
+					rs.connect(ctrl, 'pressed', (g: any, _n: number, x: number, y: number) => {
+						if (!widget.get_visible?.() || !widget.get_mapped?.()) return;
+						try {
+							const evSurface = g?.get_current_event?.()?.get_surface?.();
+							const winSurface = win.get_surface?.();
+							if (evSurface && winSurface && evSurface !== winSurface) return;
+						} catch {
+							// ignore
+						}
+						if (isRootWin && isSameWindowPillOrToggle(win, x, y)) return;
+						// Leave sequence unclaimed so taps on sibling windows (dock, tab bar, pills) still trigger immediately.
+						const dismiss = origPopdown ?? widget.popdown?.bind(widget);
+						dismiss?.();
+					});
+					win.add_controller(ctrl);
+					rs.add(() => {
+						hookedWindows.delete(win);
+						safeRemoveController(win, ctrl);
+					});
+				};
+
+				const root = widget.get_root?.();
+				if (root) attachWindowDismiss(root, true);
+
+				const syncToplevels = () => {
+					try {
+						const toplevels = Gtk?.Window?.get_toplevels?.();
+						if (!toplevels || typeof toplevels.get_n_items !== 'function') return;
+						const count = Number(toplevels.get_n_items());
+						for (let i = 0; i < count; i++) {
+							const win = toplevels.get_item?.(i);
+							if (!win) continue;
+							attachWindowDismiss(win, win === root);
+						}
+					} catch {
+						// ignore headless / teardown
+					}
+				};
+
+				syncToplevels();
+				try {
+					const toplevels = Gtk?.Window?.get_toplevels?.();
+					if (toplevels && typeof toplevels.connect === 'function') {
+						rs.connect(toplevels, 'items-changed', syncToplevels);
+					}
+				} catch {
+					// ignore
+				}
+			};
+
 			const syncCompositorReady = () => {
 				syncDirectionClass();
 				syncNoBlur();
@@ -656,6 +787,7 @@ export function animatePopover(
 			};
 
 			const syncCompositorClosed = () => {
+				unhookOutsideDismiss();
 				syncNoBlur();
 				widget.remove_css_class?.(openClass);
 				widget.remove_css_class?.(closeClass);
@@ -688,7 +820,10 @@ export function animatePopover(
 				});
 			}
 
-			scope.connect(widget, 'map', syncCompositorOpen);
+			scope.connect(widget, 'map', () => {
+				syncCompositorOpen();
+				hookOutsideDismiss();
+			});
 			scope.connect(widget, 'hide', syncCompositorClosed);
 			scope.connect(widget, 'unmap', syncCompositorClosed);
 			scope.connect(widget, 'closed', syncCompositorClosed);
@@ -696,6 +831,7 @@ export function animatePopover(
 			syncCompositorReady();
 
 			return () => {
+				unhookOutsideDismiss();
 				scope.dispose();
 			};
 		}
@@ -716,6 +852,7 @@ export function animatePopover(
 		let deferredMapDispose: (() => void) | null = null;
 		let rootScope: SignalScope | null = null;
 		let isClosing = false;
+		let savedAutohide: boolean | null = null;
 		let alphaDriver: any = null;
 		let alphaParent: any = null;
 		let alphaViaOverlay = false;
@@ -829,6 +966,10 @@ export function animatePopover(
 			stopAnim();
 			unhookRootOutsideClick();
 			isClosing = false;
+			if (savedAutohide !== null) {
+				widget.set_autohide?.(savedAutohide);
+				savedAutohide = null;
+			}
 			springState.value = alphaDriver ? 0.02 : 0.16;
 			springState.velocity = 0;
 			widget.remove_css_class?.(openClass);
@@ -988,6 +1129,10 @@ export function animatePopover(
 				if (alphaDriver) alphaDriver.set_opacity?.(1);
 			}
 			if (isClosing && widget.get_visible?.() && widget.get_mapped?.()) {
+				if (savedAutohide !== null) {
+					widget.set_autohide?.(savedAutohide);
+					savedAutohide = null;
+				}
 				hookParentMenuButton();
 				hookRootOutsideClick();
 				startOpenAnimation(true);
@@ -1019,6 +1164,10 @@ export function animatePopover(
 			stopAnim();
 			unhookRootOutsideClick();
 			isClosing = true;
+			if (savedAutohide === null && typeof widget.get_autohide === 'function' && widget.get_autohide()) {
+				savedAutohide = true;
+				widget.set_autohide?.(false);
+			}
 			widget.remove_css_class?.(openClass);
 			widget.add_css_class?.(closeClass);
 			widget.add_css_class?.(hiddenClass);
@@ -1044,6 +1193,10 @@ export function animatePopover(
 					} catch {
 						// ignore
 					}
+				}
+				if (savedAutohide !== null) {
+					widget.set_autohide?.(savedAutohide);
+					savedAutohide = null;
 				}
 				widget.set_opacity?.(1);
 				if (alphaDriver) alphaDriver.set_opacity?.(1);
@@ -1080,7 +1233,7 @@ export function animatePopover(
 				return false;
 			});
 			widget.add_controller(keyCtrl);
-			scope.add(() => widget.remove_controller?.(keyCtrl));
+			scope.add(() => safeRemoveController(widget, keyCtrl));
 		}
 
 		// Intercept outside-clicks on the parent window while mapped so autohide closes animate too
@@ -1118,8 +1271,14 @@ export function animatePopover(
 					}
 					if (typeof root.pick === 'function') {
 						let target = root.pick(x, y, Gtk?.PickFlags?.DEFAULT ?? 0);
-						for (let depth = 0; depth < 6 && target; depth += 1) {
-							if (target.has_css_class?.('shell-pill')) {
+						for (let depth = 0; depth < 14 && target; depth += 1) {
+							if (
+								target.has_css_class?.('shell-pill') ||
+								target.has_css_class?.('shell-pill-slot') ||
+								target.has_css_class?.('bar-pill-slot') ||
+								target.has_css_class?.('bar-fallback-pill') ||
+								target.has_css_class?.('media-pill')
+							) {
 								return;
 							}
 							target = target.get_parent?.();
@@ -1134,7 +1293,7 @@ export function animatePopover(
 				animatedPopdown();
 			});
 			root.add_controller(rootClickCtrl);
-			rs.add(() => root.remove_controller?.(rootClickCtrl));
+			rs.add(() => safeRemoveController(root, rootClickCtrl));
 		}
 
 		// Intercept parent Gtk.MenuButton toggle click while open so clicking the pill also animates closed!
@@ -1159,7 +1318,7 @@ export function animatePopover(
 				}
 			});
 			toggle.add_controller(parentClickCtrl);
-			scope.add(() => toggle.remove_controller?.(parentClickCtrl));
+			scope.add(() => safeRemoveController(toggle, parentClickCtrl));
 		}
 
 		// NOTE: GtkWidget::show is G_SIGNAL_RUN_FIRST, so GTK's C class handler runs

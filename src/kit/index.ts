@@ -42,6 +42,7 @@ export {
 } from './anchoring.ts';
 export {
 	applyEmptyInputRegion,
+	applyRectsInputRegion,
 	applyScrimWithHoles,
 	clearInputRegion
 } from './input-region.ts';

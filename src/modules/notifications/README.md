@@ -36,9 +36,11 @@ Configured under `modules.notifications.options` in `~/.config/shell/settings.js
 
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
-| `timeoutMs` | `slider` | `5000` | Default duration before notification popups automatically dismiss |
+| `timeoutMs` | `slider` | `5000` | Popup duration for apps that do not request their own (applies live) |
 | `maxPopups` | `slider` | `3` | Maximum number of simultaneous notification popups shown on screen |
-| `privacyMode` | `toggle` | `false` | Hide sensitive notification body text on popups and lock screen |
+| `osdTimeoutMs` | `slider` | `1900` | Visibility duration of OSD meters, toasts, and preview cards |
+| `privacyMode` | `live toggle` | `false` | Hide notification content; live-bound to the daemon's privacy mask (shared with the notification center toggle, persisted in notification state) |
+| `autoPresentation` | `toggle` | `true` | Auto-silence popups during fullscreen, screencast, or screen share |
 | `visualFlash` | `toggle` | `false` | Flash the screen edge when urgent notifications arrive |
 
 ## Files

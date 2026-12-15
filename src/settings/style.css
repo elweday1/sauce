@@ -1,7 +1,17 @@
 /* ============================================================================
    Android 15/16 Material 3 Expressive + Liquid Glass Settings Window
-   Uses strictly real design tokens from src/styles/tokens.css & glass.css.
+   Uses strictly real design tokens from src/styles/tokens.css & theme-compiler.ts.
+   Compatible across Glass, Paper, Ink, and Slate (dark & light polarity).
    ============================================================================ */
+
+@keyframes m3-row-glow {
+	0% {
+		background-color: color-mix(in srgb, var(--shell-primary) 28%, transparent);
+	}
+	100% {
+		background-color: var(--shell-pill-active-bg);
+	}
+}
 
 window.shell-settings-window,
 window.shell-settings-window.background {
@@ -18,11 +28,11 @@ window.shell-settings-window.background {
 .m3-settings-rail {
 	background-color: var(--shell-sidebar-bg);
 	border-right: 1px solid var(--shell-border);
-	padding: 18px 12px 16px 12px;
+	padding: 16px 12px 14px 12px;
 }
 
 .m3-rail-header {
-	padding: 2px 6px 12px 8px;
+	padding: 2px 6px 10px 8px;
 }
 
 .m3-rail-title {
@@ -32,14 +42,14 @@ window.shell-settings-window.background {
 }
 
 .m3-rail-search {
-	min-height: 40px;
+	min-height: 38px;
 	border-radius: var(--shell-radius-chip);
 	padding: 0 14px;
 	background-color: var(--shell-well-bg);
 	border: 1px solid var(--shell-border);
 	color: var(--shell-fg);
 	box-shadow: var(--shell-rim-highlight);
-	margin-bottom: 12px;
+	margin-bottom: 10px;
 	transition: background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease;
 }
 
@@ -52,11 +62,11 @@ window.shell-settings-window.background {
 	font-size: var(--shell-text-xs);
 	font-weight: 700;
 	letter-spacing: 0.6px;
-	color: var(--shell-fg-muted);
-	padding: 12px 10px 6px 10px;
+	color: var(--shell-fg-subtle);
+	padding: 12px 10px 5px 10px;
 }
 
-/* === Subtle Material 3 Tonal Category Badges (soft hints of color) === */
+/* === Subtle Material 3 Tonal Category Badges === */
 .m3-cat-badge {
 	min-width: 34px;
 	min-height: 34px;
@@ -75,41 +85,41 @@ window.shell-settings-window.background {
 
 .m3-cat-blue {
 	background-color: color-mix(in srgb, var(--shell-info) 16%, transparent);
-	border-color: color-mix(in srgb, var(--shell-info) 32%, transparent);
+	border-color: color-mix(in srgb, var(--shell-info) 34%, transparent);
 	color: var(--shell-info);
 }
 .m3-cat-violet {
 	background-color: color-mix(in srgb, var(--shell-cap-lens) 16%, transparent);
-	border-color: color-mix(in srgb, var(--shell-cap-lens) 32%, transparent);
+	border-color: color-mix(in srgb, var(--shell-cap-lens) 34%, transparent);
 	color: var(--shell-cap-lens);
 }
 .m3-cat-teal {
 	background-color: color-mix(in srgb, var(--shell-cap-ocr) 16%, transparent);
-	border-color: color-mix(in srgb, var(--shell-cap-ocr) 32%, transparent);
+	border-color: color-mix(in srgb, var(--shell-cap-ocr) 34%, transparent);
 	color: var(--shell-cap-ocr);
 }
 .m3-cat-amber {
 	background-color: color-mix(in srgb, var(--shell-warn) 16%, transparent);
-	border-color: color-mix(in srgb, var(--shell-warn) 32%, transparent);
+	border-color: color-mix(in srgb, var(--shell-warn) 34%, transparent);
 	color: var(--shell-warn);
 }
 .m3-cat-green {
 	background-color: color-mix(in srgb, var(--shell-success) 16%, transparent);
-	border-color: color-mix(in srgb, var(--shell-success) 32%, transparent);
+	border-color: color-mix(in srgb, var(--shell-success) 34%, transparent);
 	color: var(--shell-success);
 }
 .m3-cat-indigo {
 	background-color: color-mix(in srgb, var(--shell-primary) 18%, transparent);
-	border-color: color-mix(in srgb, var(--shell-secondary) 32%, transparent);
+	border-color: color-mix(in srgb, var(--shell-secondary) 34%, transparent);
 	color: var(--shell-secondary);
 }
 .m3-cat-slate {
 	background-color: var(--shell-tint-2);
 	border-color: var(--shell-border-strong);
-	color: var(--shell-fg-muted);
+	color: var(--shell-fg-subtle);
 }
 
-/* === Sidebar Navigation Items (Material 3 Pill Indicator) === */
+/* === Sidebar Navigation Items (Material 3 Pill Indicator + Paper Invert Safe) === */
 .m3-rail-group {
 	margin-bottom: 4px;
 }
@@ -124,12 +134,21 @@ button.m3-nav-item {
 
 button.m3-nav-item:hover {
 	background-color: var(--shell-card-bg);
+	border-color: var(--shell-border);
 }
 
-button.m3-nav-item.active {
+button.m3-nav-item.search-active {
+	background-color: var(--shell-pill-hover-bg);
+	border-color: var(--shell-secondary);
+	box-shadow: var(--shell-rim-highlight);
+}
+
+button.m3-nav-item.active,
+button.m3-nav-item.active:hover {
 	background-color: var(--shell-pill-active-bg);
-	border-color: var(--shell-border-strong);
+	border-color: color-mix(in srgb, var(--shell-primary) 42%, var(--shell-border-strong));
 	box-shadow: var(--shell-rim-highlight-strong);
+	color: var(--shell-fg);
 }
 
 .m3-nav-title {
@@ -143,13 +162,62 @@ button.m3-nav-item.active {
 	color: var(--shell-fg-muted);
 }
 
-/* === Right Detail Pane === */
+button.m3-nav-item.active .m3-nav-title,
+button.m3-nav-item.search-active .m3-nav-title {
+	color: var(--shell-fg);
+}
+
+button.m3-nav-item.active .m3-nav-sub,
+button.m3-nav-item.search-active .m3-nav-sub {
+	color: var(--shell-fg-subtle);
+}
+
+.m3-nav-alert-badge {
+	min-width: 20px;
+	min-height: 20px;
+	padding: 0 6px;
+	border-radius: var(--shell-radius-chip);
+	background-color: var(--shell-danger-bg);
+	border: 1px solid color-mix(in srgb, var(--shell-error) 55%, transparent);
+	color: color-mix(in srgb, var(--shell-error) 62%, var(--shell-fg));
+	font-family: var(--shell-mono-font);
+	font-size: 10px;
+	font-weight: 700;
+}
+
+/* Keeps Paper active inversion (`var(--shell-on-primary)` label over `var(--shell-primary)`) legible */
+button.m3-nav-item.active .m3-nav-alert-badge {
+	background-color: transparent;
+	border-color: currentColor;
+	color: currentColor;
+}
+
+.m3-hit-tag {
+	font-family: var(--shell-mono-font);
+	font-size: 9.5px;
+	font-weight: 700;
+	padding: 2px 6px;
+	border-radius: var(--shell-radius-chip);
+	background-color: var(--shell-well-bg);
+	border: 1px solid var(--shell-border);
+	color: var(--shell-fg-subtle);
+}
+
+/* Keeps Ink hover/active inversion legible on search hit badges */
+button.m3-nav-item:hover .m3-hit-tag,
+button.m3-nav-item.search-active .m3-hit-tag,
+button.m3-nav-item.active .m3-hit-tag {
+	background-color: transparent;
+	border-color: currentColor;
+}
+
+/* === Right Detail Pane & Window Header === */
 .m3-detail-scroll {
 	background-color: transparent;
 }
 
 .m3-detail-body {
-	padding: 20px 24px 32px 24px;
+	padding: 16px 24px 32px 24px;
 }
 
 window.shell-settings-window.compact .m3-settings-rail {
@@ -158,7 +226,7 @@ window.shell-settings-window.compact .m3-settings-rail {
 }
 
 window.shell-settings-window.compact .m3-detail-body {
-	padding: 14px 14px 24px 14px;
+	padding: 12px 14px 24px 14px;
 }
 
 .m3-segmented-flow {
@@ -175,25 +243,81 @@ button.m3-seg-chip {
 	margin-bottom: 6px;
 }
 
+.m3-detail-winbar {
+	padding: 10px 14px 6px 14px;
+	border-bottom: 1px solid color-mix(in srgb, var(--shell-border) 55%, transparent);
+}
+
+button.m3-nav-hist-btn {
+	min-width: 28px;
+	min-height: 28px;
+	padding: 0;
+	border-radius: var(--shell-radius-chip);
+	background-color: var(--shell-pill-bg);
+	border: 1px solid var(--shell-border);
+	color: var(--shell-fg);
+	transition: background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease;
+}
+
+button.m3-nav-hist-btn:hover {
+	background-color: var(--shell-pill-hover-bg);
+	border-color: var(--shell-border-strong);
+}
+
+button.m3-nav-hist-btn:disabled {
+	opacity: 0.36;
+}
+
+.m3-breadcrumbs {
+	padding: 0 4px;
+}
+
+button.m3-crumb-btn {
+	min-height: 26px;
+	padding: 2px 8px;
+	border-radius: var(--shell-radius-control);
+	background-color: transparent;
+	border: 1px solid transparent;
+	color: var(--shell-fg-muted);
+	font-size: var(--shell-text-xs);
+	font-weight: 600;
+	transition: background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease, color var(--shell-dur-fast) ease;
+}
+
+button.m3-crumb-btn:hover {
+	background-color: var(--shell-pill-bg);
+	border-color: var(--shell-border);
+	color: var(--shell-fg);
+}
+
+.m3-crumb-sep {
+	color: var(--shell-fg-muted);
+	font-size: var(--shell-text-xs);
+	padding: 0 1px;
+}
+
+.m3-crumb-current {
+	color: var(--shell-fg);
+	font-size: var(--shell-text-xs);
+	font-weight: 700;
+	padding: 0 4px;
+}
+
 button.m3-win-close {
-	min-width: 32px;
-	min-height: 32px;
+	min-width: 30px;
+	min-height: 30px;
 	padding: 0;
 	border-radius: var(--shell-radius-chip);
 	background-color: var(--shell-pill-bg);
 	border: 1px solid var(--shell-border);
 	color: var(--shell-fg-muted);
-	transition: background-color var(--shell-dur-fast) ease, color var(--shell-dur-fast) ease;
+	transition: background-color var(--shell-dur-fast) ease, color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease;
 }
 
 button.m3-win-close:hover {
 	background-color: var(--shell-danger-bg);
 	color: var(--shell-danger);
 	border-color: var(--shell-danger);
-}
-
-.m3-detail-winbar {
-	padding: 10px 12px 0px 12px;
 }
 
 .m3-page-hero {
@@ -211,35 +335,23 @@ button.m3-page-reset-btn {
 	border-radius: var(--shell-radius-chip);
 	background-color: var(--shell-pill-bg);
 	border: 1px solid var(--shell-border);
-	color: var(--shell-fg-muted);
+	color: var(--shell-fg-subtle);
 	font-size: var(--shell-text-xs);
 	font-weight: 600;
-	transition: background-color var(--shell-dur-fast) ease, color var(--shell-dur-fast) ease;
+	transition: background-color var(--shell-dur-fast) ease, color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease;
 }
 
 button.m3-page-reset-btn:hover {
 	background-color: var(--shell-pill-hover-bg);
+	border-color: var(--shell-border-strong);
 	color: var(--shell-fg);
-}
-
-.m3-nav-alert-badge {
-	min-width: 20px;
-	min-height: 20px;
-	padding: 0 6px;
-	border-radius: var(--shell-radius-chip);
-	background-color: var(--shell-danger-bg);
-	border: 1px solid color-mix(in srgb, var(--shell-error) 55%, transparent);
-	color: var(--shell-error);
-	font-family: var(--shell-mono-font);
-	font-size: 10px;
-	font-weight: 700;
 }
 
 .m3-page-crumb {
 	font-size: var(--shell-text-xs);
 	font-weight: 700;
 	letter-spacing: 0.5px;
-	color: var(--shell-secondary);
+	color: color-mix(in srgb, var(--shell-secondary) 62%, var(--shell-fg));
 }
 
 .m3-page-title {
@@ -253,6 +365,44 @@ button.m3-page-reset-btn:hover {
 	color: var(--shell-fg-muted);
 }
 
+/* === Related Settings & Quick-Jump Cards === */
+.m3-related-section {
+	margin-top: 6px;
+}
+
+button.m3-related-card {
+	padding: 12px 14px;
+	border-radius: var(--shell-radius-card);
+	background-color: var(--shell-card-bg);
+	border: 1px solid var(--shell-border);
+	box-shadow: var(--shell-rim-highlight);
+	transition: background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease;
+}
+
+button.m3-related-card:hover {
+	background-color: var(--shell-card-hover);
+	border-color: var(--shell-secondary);
+}
+
+.m3-related-title {
+	font-size: var(--shell-text-md);
+	font-weight: 600;
+	color: var(--shell-fg);
+}
+
+.m3-related-sub {
+	font-size: var(--shell-text-xs);
+	color: var(--shell-fg-muted);
+}
+
+.m3-related-arrow {
+	color: var(--shell-fg-muted);
+}
+
+button.m3-related-card:hover .m3-related-arrow {
+	color: var(--shell-primary);
+}
+
 /* === Android 16 Material 3 Expressive Segmented Preference Cards === */
 .m3-group-section {
 	margin-top: 6px;
@@ -263,13 +413,8 @@ button.m3-page-reset-btn:hover {
 	font-size: var(--shell-text-xs);
 	font-weight: 700;
 	letter-spacing: 0.55px;
-	color: var(--shell-secondary);
-	padding: 4px 12px 7px 12px;
-}
-
-list.boxed-list > row.highlighted {
-	border-color: var(--shell-secondary);
-	background-color: var(--shell-pill-active-bg);
+	color: color-mix(in srgb, var(--shell-secondary) 62%, var(--shell-fg));
+	padding: 4px 12px 4px 12px;
 }
 
 .m3-pref-icon-well {
@@ -295,12 +440,132 @@ list.boxed-list > row.highlighted {
 	font-family: var(--shell-mono-font);
 	font-size: var(--shell-text-sm);
 	font-weight: 600;
-	color: var(--shell-secondary);
+	color: color-mix(in srgb, var(--shell-secondary) 65%, var(--shell-fg));
 	background-color: var(--shell-well-bg);
 	border: 1px solid var(--shell-border);
 	border-radius: var(--shell-radius-chip);
 	padding: 3px 10px;
-	min-width: 44px;
+	min-width: 52px;
+}
+
+.m3-restart-pill {
+	font-size: 10px;
+	font-weight: 700;
+	padding: 2px 8px;
+	border-radius: var(--shell-radius-chip);
+	background-color: var(--shell-warn-bg);
+	border: 1px solid color-mix(in srgb, var(--shell-warn) 50%, transparent);
+	color: var(--shell-fg);
+}
+
+.m3-field-error {
+	font-size: 10px;
+	font-weight: 700;
+	padding: 2px 8px;
+	border-radius: var(--shell-radius-chip);
+	background-color: var(--shell-danger-bg);
+	border: 1px solid color-mix(in srgb, var(--shell-error) 50%, transparent);
+	color: color-mix(in srgb, var(--shell-error) 62%, var(--shell-fg));
+}
+
+/* === Numeric Stepper Controls (`kind === 'number'`) === */
+.m3-stepper {
+	background-color: var(--shell-well-bg);
+	border: 1px solid var(--shell-border);
+	border-radius: var(--shell-radius-chip);
+	padding: 2px;
+}
+
+button.m3-stepper-btn {
+	min-width: 28px;
+	min-height: 28px;
+	padding: 0;
+	border-radius: var(--shell-radius-chip);
+	background-color: var(--shell-pill-bg);
+	border: 1px solid transparent;
+	color: var(--shell-fg);
+	transition: background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease;
+}
+
+button.m3-stepper-btn:hover {
+	background-color: var(--shell-pill-hover-bg);
+	border-color: var(--shell-border-strong);
+}
+
+button.m3-stepper-btn:disabled {
+	opacity: 0.34;
+}
+
+.m3-stepper-value {
+	font-family: var(--shell-mono-font);
+	font-size: var(--shell-text-sm);
+	font-weight: 700;
+	color: var(--shell-fg);
+	padding: 0 10px;
+	min-width: 64px;
+}
+
+/* === Path Input + Clear + File/Folder Picker === */
+.m3-path-wrap {
+	padding: 0;
+}
+
+.m3-path-input-box {
+	padding: 0;
+}
+
+entry.m3-path-entry {
+	min-height: 34px;
+}
+
+entry.m3-entry.invalid {
+	border-color: var(--shell-error);
+	background-color: var(--shell-danger-bg);
+}
+
+button.m3-entry-clear-btn {
+	min-width: 26px;
+	min-height: 26px;
+	padding: 0;
+	border-radius: var(--shell-radius-chip);
+	background-color: var(--shell-pill-bg);
+	border: 1px solid var(--shell-border);
+	color: var(--shell-fg-muted);
+	transition: background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease, color var(--shell-dur-fast) ease;
+}
+
+button.m3-entry-clear-btn:hover {
+	background-color: var(--shell-danger-bg);
+	border-color: var(--shell-danger);
+	color: var(--shell-danger);
+}
+
+button.m3-path-browse-btn {
+	min-width: 32px;
+	min-height: 32px;
+	padding: 0;
+	border-radius: var(--shell-radius-control);
+	background-color: var(--shell-pill-bg);
+	border: 1px solid var(--shell-border);
+	color: var(--shell-fg);
+	transition: background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease, color var(--shell-dur-fast) ease;
+}
+
+button.m3-path-browse-btn:hover {
+	background-color: var(--shell-pill-hover-bg);
+	border-color: var(--shell-secondary);
+	color: var(--shell-primary);
+}
+
+button.m3-path-browse-btn:disabled {
+	opacity: 0.4;
+}
+
+button.m3-swatch-pick-btn {
+	padding: 0;
+	background-color: transparent;
+	border: none;
+	border-radius: var(--shell-radius-chip);
 }
 
 /* === Keyboard Shortcut Keycap Pills & Live Recorder === */
@@ -406,7 +671,8 @@ button.kb-capture-stage.recording {
 	font-size: 11px;
 }
 
-.m3-shortcut-editor button.shell-btn-primary {
+.m3-shortcut-editor button.shell-btn-primary,
+.m3-shortcut-editor button.shell-btn.primary {
 	min-height: 26px;
 	padding: 3px 12px;
 	font-size: 11px;
@@ -555,7 +821,7 @@ window.shell-settings-window preferencesgroup > box > box > label.heading {
 	font-weight: 700;
 	letter-spacing: 0.6px;
 	text-transform: uppercase;
-	color: var(--shell-secondary);
+	color: color-mix(in srgb, var(--shell-secondary) 62%, var(--shell-fg));
 	padding-left: 4px;
 }
 
@@ -589,12 +855,40 @@ window.shell-settings-window list.boxed-list > row:last-child {
 	border-bottom: none;
 }
 
-window.shell-settings-window list.boxed-list > row.activatable:hover {
+window.shell-settings-window list.boxed-list > row.activatable:hover,
+window.shell-settings-window list.boxed-list > row.expander row.header:hover {
 	background-color: var(--shell-tint-2);
 }
 
 window.shell-settings-window list.boxed-list > row.expander row.header {
 	background-color: transparent;
+}
+
+window.shell-settings-window list.boxed-list > row.expander.m3-advanced-expander row.header {
+	background-color: color-mix(in srgb, var(--shell-well-bg) 28%, transparent);
+}
+
+window.shell-settings-window list.boxed-list > row.expander.m3-advanced-expander row.header:hover {
+	background-color: var(--shell-tint-2);
+}
+
+window.shell-settings-window list.boxed-list > row.expander.m3-advanced-expander list.nested > row {
+	background-color: color-mix(in srgb, var(--shell-well-bg) 42%, transparent);
+	border-top: 1px solid var(--shell-border);
+}
+
+window.shell-settings-window list.boxed-list > row.expander.m3-advanced-expander:last-child list.nested > row:last-child {
+	border-bottom-left-radius: var(--shell-radius-card);
+	border-bottom-right-radius: var(--shell-radius-card);
+}
+
+window.shell-settings-window list.boxed-list > row.highlighted,
+window.shell-settings-window list.boxed-list > row.expander.m3-advanced-expander list.nested > row.highlighted,
+window.shell-settings-window list.boxed-list > row.expander list.nested > row.highlighted {
+	border-color: var(--shell-secondary);
+	background-color: var(--shell-pill-active-bg);
+	box-shadow: inset 3px 0 0 var(--shell-primary);
+	animation: m3-row-glow calc(650ms * var(--shell-anim-scale)) ease-out;
 }
 
 window.shell-settings-window list.boxed-list > row label.title {
@@ -611,7 +905,8 @@ window.shell-settings-window list.boxed-list > row label.subtitle {
 /* === Custom Panel Container Card === */
 .m3-pane-seamless {
 	background-color: transparent;
-	border: none;
+	border: 1px solid transparent;
+	border-radius: var(--shell-radius-card);
 	padding: 0;
 }
 
@@ -621,6 +916,56 @@ window.shell-settings-window list.boxed-list > row label.subtitle {
 	border-radius: var(--shell-radius-card);
 	box-shadow: none;
 	padding: 16px 18px;
+}
+
+.m3-pane-card.highlighted,
+.m3-pane-seamless.highlighted {
+	border-color: var(--shell-secondary);
+	background-color: color-mix(in srgb, var(--shell-pill-active-bg) 55%, var(--shell-card-bg));
+	box-shadow: inset 3px 0 0 var(--shell-primary);
+	animation: m3-row-glow calc(650ms * var(--shell-anim-scale)) ease-out;
+}
+
+.m3-pane-seamless.highlighted {
+	padding: 12px 14px;
+}
+
+.m3-pane-card.fault {
+	border-color: color-mix(in srgb, var(--shell-error) 48%, transparent);
+	background-color: color-mix(in srgb, var(--shell-error) 7%, var(--shell-card-bg));
+}
+
+window.shell-settings-window .m3-pane-seamless .shell-card:not(.accent):not(.well),
+window.shell-settings-window .shell-settings-pane-bar {
+	background-color: var(--shell-card-bg);
+	border: 1px solid var(--shell-border);
+	border-radius: var(--shell-radius-card);
+	box-shadow: none;
+}
+
+window.shell-settings-window .shell-settings-pane-bar {
+	padding: 9px 14px;
+}
+
+window.shell-settings-window .m3-pane-seamless .shell-card .shell-card:not(.accent) {
+	background-color: var(--shell-well-bg);
+	border-radius: var(--shell-radius-control);
+}
+
+window.shell-settings-window .m3-pane-seamless .shell-section-title,
+window.shell-settings-window .m3-pane-seamless .shell-section-label {
+	font-size: var(--shell-text-xs);
+	font-weight: 700;
+	letter-spacing: 0.6px;
+	text-transform: uppercase;
+	color: color-mix(in srgb, var(--shell-secondary) 62%, var(--shell-fg));
+	padding-left: 4px;
+}
+
+window.shell-settings-window .m3-pane-seamless .shell-panel-title {
+	font-size: calc(var(--shell-font-size) * 1.15);
+	font-weight: 700;
+	color: var(--shell-fg);
 }
 
 window.shell-settings-window .m3-pane-card .shell-card {
@@ -634,7 +979,7 @@ window.shell-settings-window .m3-pane-card .shell-section-title {
 	font-weight: 700;
 	letter-spacing: 0.6px;
 	text-transform: uppercase;
-	color: var(--shell-secondary);
+	color: color-mix(in srgb, var(--shell-secondary) 62%, var(--shell-fg));
 }
 
 window.shell-settings-window .m3-pane-card .shell-panel-title {
@@ -655,7 +1000,7 @@ window.shell-settings-window .m3-pane-card .shell-panel-title {
 	border-radius: var(--shell-radius-chip);
 	background-color: color-mix(in srgb, var(--shell-info) 16%, transparent);
 	border: 1px solid color-mix(in srgb, var(--shell-info) 38%, transparent);
-	color: var(--shell-info);
+	color: color-mix(in srgb, var(--shell-info) 60%, var(--shell-fg));
 }
 
 .m3-prot-pill {
@@ -665,7 +1010,7 @@ window.shell-settings-window .m3-pane-card .shell-panel-title {
 	border-radius: var(--shell-radius-chip);
 	background-color: color-mix(in srgb, var(--shell-success) 16%, transparent);
 	border: 1px solid color-mix(in srgb, var(--shell-success) 38%, transparent);
-	color: var(--shell-success);
+	color: color-mix(in srgb, var(--shell-success) 60%, var(--shell-fg));
 }
 
 .m3-fault-pill {
@@ -675,7 +1020,7 @@ window.shell-settings-window .m3-pane-card .shell-panel-title {
 	border-radius: var(--shell-radius-chip);
 	background-color: var(--shell-danger-bg);
 	border: 1px solid color-mix(in srgb, var(--shell-error) 50%, transparent);
-	color: var(--shell-error);
+	color: color-mix(in srgb, var(--shell-error) 60%, var(--shell-fg));
 }
 
 button.m3-recover-btn {
@@ -691,6 +1036,10 @@ button.m3-recover-btn {
 
 button.m3-recover-btn:hover {
 	background-color: color-mix(in srgb, var(--shell-primary) 34%, transparent);
+}
+
+button.m3-recover-btn:disabled {
+	opacity: 0.45;
 }
 
 .m3-stat-card {
@@ -772,6 +1121,15 @@ button.m3-seg-btn.active {
 	box-shadow: none;
 }
 
+button.m3-seg-btn.active label,
+button.m3-seg-btn.active .mat-icon {
+	color: var(--shell-on-primary);
+}
+
+button.m3-seg-btn:disabled {
+	opacity: 0.45;
+}
+
 entry.m3-entry {
 	min-height: 36px;
 	border-radius: var(--shell-radius-pill);
@@ -792,12 +1150,13 @@ button.m3-reset-btn {
 	border-radius: var(--shell-radius-chip);
 	background-color: var(--shell-pill-bg);
 	border: 1px solid var(--shell-border);
-	color: var(--shell-fg-muted);
-	transition: background-color var(--shell-dur-fast) ease, color var(--shell-dur-fast) ease;
+	color: var(--shell-fg-subtle);
+	transition: background-color var(--shell-dur-fast) ease, color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease;
 }
 
 button.m3-reset-btn:hover {
 	background-color: var(--shell-pill-hover-bg);
+	border-color: var(--shell-border-strong);
 	color: var(--shell-fg);
 }
 
@@ -809,12 +1168,12 @@ button.m3-swatch-btn {
 	background-image: none;
 	border: 2px solid var(--shell-border-strong);
 	box-shadow: var(--shell-rim-highlight-strong);
-	transition: border-color var(--shell-dur-fast) ease, transform var(--shell-dur-fast) ease;
+	transition: border-color var(--shell-dur-fast) ease, box-shadow var(--shell-dur-fast) ease;
 }
 
 button.m3-swatch-btn:hover {
-	transform: scale(1.08);
 	border-color: var(--shell-fg);
+	box-shadow: 0 0 0 2px color-mix(in srgb, var(--shell-fg) 45%, transparent);
 }
 
 button.m3-swatch-btn.active {
@@ -850,32 +1209,76 @@ button.m3-swatch-btn.active {
 	color: var(--shell-fg-muted);
 }
 
+/* === Accessibility Modes === */
+window.shell-settings-window.reduce-transparency,
+window.shell-settings-window.background.reduce-transparency {
+	background-color: var(--shell-surface-solid);
+	background-image: none;
+}
+
+.reduce-transparency .m3-settings-rail {
+	background-color: var(--shell-surface-solid);
+}
+
 .tablet-mode button.m3-nav-item,
 .tablet-mode button.m3-reset-btn,
 .tablet-mode button.m3-seg-btn,
-.tablet-mode button.m3-win-close {
+.tablet-mode button.m3-win-close,
+.tablet-mode button.m3-nav-hist-btn,
+.tablet-mode button.m3-stepper-btn,
+.tablet-mode button.m3-path-browse-btn,
+.tablet-mode button.m3-entry-clear-btn,
+.tablet-mode button.m3-related-card,
+.tablet-mode button.theme-action-btn {
 	min-height: 44px;
 }
 
 .tablet-mode button.m3-reset-btn,
-.tablet-mode button.m3-win-close {
+.tablet-mode button.m3-win-close,
+.tablet-mode button.m3-nav-hist-btn,
+.tablet-mode button.m3-stepper-btn,
+.tablet-mode button.m3-path-browse-btn,
+.tablet-mode button.m3-entry-clear-btn,
+.tablet-mode button.theme-action-btn {
 	min-width: 44px;
 }
 
 .reduce-motion .m3-rail-search,
 .reduce-motion button.m3-nav-item,
+.reduce-motion button.m3-nav-hist-btn,
+.reduce-motion button.m3-crumb-btn,
+.reduce-motion button.m3-related-card,
+.reduce-motion button.m3-stepper-btn,
+.reduce-motion button.m3-entry-clear-btn,
+.reduce-motion button.m3-path-browse-btn,
 .reduce-motion .m3-pref-row,
 .reduce-motion button.m3-seg-btn,
 .reduce-motion button.m3-reset-btn,
 .reduce-motion button.m3-win-close,
 .reduce-motion button.m3-swatch-btn,
+.reduce-motion button.theme-action-btn,
+.reduce-motion button.theme-card,
 .reduce-motion window.shell-settings-window switch {
 	transition: none;
+}
+
+.reduce-motion window.shell-settings-window list.boxed-list > row.highlighted,
+.reduce-motion window.shell-settings-window list.boxed-list > row.expander.m3-advanced-expander list.nested > row.highlighted,
+.reduce-motion window.shell-settings-window list.boxed-list > row.expander list.nested > row.highlighted,
+.reduce-motion .m3-pane-card.highlighted,
+.reduce-motion .m3-pane-seamless.highlighted {
+	animation: none;
 }
 
 .high-contrast button.m3-nav-item.active,
 .high-contrast button.m3-seg-btn.active {
 	border: 2px solid var(--shell-primary);
+}
+
+.high-contrast window.shell-settings-window .m3-pane-seamless .shell-card:not(.accent):not(.well),
+.high-contrast window.shell-settings-window .shell-settings-pane-bar {
+	background-color: var(--shell-surface-solid);
+	border: 2px solid var(--shell-border-strong);
 }
 
 /* ==================== BESPOKE MODERN SETTINGS CARDS (KEYBINDS / MODULES / HERO) ==================== */
@@ -973,6 +1376,11 @@ button.kb-row-card.active {
 	background-color: color-mix(in srgb, var(--shell-error) 7%, var(--shell-card-bg));
 }
 
+.mod-grid-card.inspected {
+	border-color: var(--shell-primary);
+	box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--shell-primary) 45%, transparent);
+}
+
 .mod-card-title {
 	font-size: var(--shell-text-md);
 	font-weight: 700;
@@ -1045,47 +1453,56 @@ button.kb-row-card.active {
  * Theme Studio (Userland CSS Themes in ~/.config/sauce/style/themes)
  * ============================================================================ */
 
-.theme-studio-bar {
-	padding: 2px 0;
-}
-
-.theme-filter-pill,
-.theme-action-btn {
-	background: var(--shell-surface-card);
-	color: var(--shell-fg-muted);
+button.theme-action-btn {
+	background: var(--shell-card-bg);
+	color: var(--shell-fg-subtle);
 	border: 1px solid var(--shell-border);
-	border-radius: var(--shell-radius-sm);
-	padding: 5px 11px;
+	border-radius: var(--shell-radius-control);
+	min-width: 30px;
+	min-height: 30px;
+	padding: 0;
 	font-size: 12px;
 	font-weight: 600;
+	transition: background-color var(--shell-dur-fast) ease, color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease;
 }
 
-.theme-filter-pill:hover,
-.theme-action-btn:hover {
-	background: var(--shell-surface-hover);
+button.theme-action-btn:hover {
+	background: var(--shell-card-hover);
+	border-color: var(--shell-border-strong);
 	color: var(--shell-fg);
 }
 
-.theme-filter-pill.active {
+button.theme-action-btn:disabled {
+	opacity: 0.45;
+}
+
+button.theme-action-btn.active,
+button.theme-action-btn.primary {
 	background: var(--shell-primary-container);
-	color: var(--shell-fg);
+	color: var(--shell-on-primary-container, var(--shell-fg));
 	border-color: var(--shell-primary);
 }
 
 .theme-studio-status {
 	font-size: 12px;
-	color: var(--shell-fg-muted);
-	padding: 4px 8px;
-	background: var(--shell-surface-card);
-	border-radius: var(--shell-radius-sm);
+	color: var(--shell-fg-subtle);
+	padding: 6px 10px;
+	background: var(--shell-card-bg);
+	border-radius: var(--shell-radius-control);
 	border: 1px solid var(--shell-border);
+}
+
+.theme-studio-status.error {
+	background: var(--shell-danger-bg);
+	border-color: color-mix(in srgb, var(--shell-error) 50%, transparent);
+	color: color-mix(in srgb, var(--shell-error) 62%, var(--shell-fg));
 }
 
 .theme-empty-card {
 	padding: 16px;
-	background: var(--shell-surface-card);
+	background: var(--shell-card-bg);
 	border: 1px solid var(--shell-border);
-	border-radius: var(--shell-radius-md);
+	border-radius: var(--shell-radius-card);
 }
 
 .theme-empty-title {
@@ -1099,112 +1516,110 @@ button.kb-row-card.active {
 	color: var(--shell-fg-muted);
 }
 
+.theme-card-grid {
+	margin-top: 6px;
+}
+
 .theme-card-grid > flowboxchild {
 	padding: 0;
 }
 
 .theme-card {
-	padding: 12px 14px;
-	background: var(--shell-surface-card);
+	padding: 12px;
+	background: var(--shell-card-bg);
 	border: 1px solid var(--shell-border);
-	border-radius: var(--shell-radius-md);
+	border-radius: var(--shell-radius-card);
 	color: var(--shell-fg);
+	transition: background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease;
 }
 
-.theme-card:hover {
-	background: var(--shell-surface-hover);
+button.theme-card:hover {
+	background: var(--shell-card-hover);
 	border-color: var(--shell-border-strong);
 }
 
-.theme-card.active {
-	background: var(--shell-primary-container);
-	border-color: var(--shell-primary);
+button.theme-card:disabled {
+	opacity: 0.65;
 }
 
-.theme-swatch {
-	border-radius: var(--shell-radius-control);
-	border: 1px solid var(--shell-border-strong);
+.theme-card.active {
+	background: color-mix(in srgb, var(--shell-primary) 10%, var(--shell-card-bg));
+	border: 2px solid var(--shell-primary);
+	color: var(--shell-fg);
+}
+
+.theme-preview-canvas {
+	min-height: 108px;
 }
 
 .theme-active-badge {
-	color: var(--shell-primary);
-	font-size: 11px;
+	background-color: var(--shell-primary);
+	color: var(--shell-on-primary);
+	border-radius: var(--shell-radius-chip);
+	padding: 2px 8px;
+	font-size: 10.5px;
 	font-weight: 700;
 }
 
+.theme-active-badge label,
+.theme-active-badge .mat-icon {
+	color: var(--shell-on-primary);
+}
+
+.theme-mode-pill {
+	font-size: 10px;
+	font-weight: 600;
+	color: var(--shell-fg-subtle);
+	padding: 2px 7px;
+	border-radius: var(--shell-radius-chip);
+	background: var(--shell-well-bg);
+	border: 1px solid var(--shell-border);
+}
+
 .theme-card-title {
-	font-size: 13px;
+	font-size: 13.5px;
 	font-weight: 700;
 	color: var(--shell-fg);
 }
 
 .theme-card-desc {
 	font-size: 11.5px;
-	color: var(--shell-fg-muted);
+	color: var(--shell-fg-subtle);
+}
+
+.theme-card.active .theme-card-title {
+	color: var(--shell-fg);
+}
+
+.theme-card.active .theme-card-desc {
+	color: var(--shell-fg-subtle);
 }
 
 .theme-tag {
 	font-size: 10.5px;
 	font-weight: 600;
-	color: var(--shell-fg-muted);
+	color: var(--shell-fg-subtle);
 	background: var(--shell-surface);
 	border: 1px solid var(--shell-border);
 	border-radius: var(--shell-radius-sm);
 	padding: 2px 7px;
 }
 
+.theme-card.active .theme-tag {
+	background: color-mix(in srgb, var(--shell-surface) 88%, transparent);
+	color: var(--shell-fg);
+	border-color: color-mix(in srgb, var(--shell-primary) 42%, var(--shell-border));
+}
+
 .theme-tag.accent {
-	color: var(--shell-primary);
-	border-color: var(--shell-primary);
-}
-
-.theme-action-btn.active,
-.theme-action-btn.primary {
-	background: var(--shell-primary-container);
-	color: var(--shell-fg);
-	border-color: var(--shell-primary);
-}
-
-.theme-mixer-card {
-	padding: 14px 16px;
-	background: var(--shell-surface-card);
-	border: 1px solid var(--shell-border);
-	border-radius: var(--shell-radius-md);
-}
-
-.theme-mixer-title {
-	font-size: 13.5px;
-	font-weight: 700;
-	color: var(--shell-fg);
-}
-
-.theme-mixer-sub {
-	font-size: 11.5px;
-	color: var(--shell-fg-muted);
-}
-
-.theme-axis-row {
-	padding: 10px 12px;
-	background: var(--shell-surface);
-	border: 1px solid var(--shell-border);
-	border-radius: var(--shell-radius-sm);
-}
-
-.theme-axis-label {
-	font-size: 11.5px;
-	font-weight: 700;
-	letter-spacing: 0.03em;
-	color: var(--shell-fg);
-}
-
-.theme-axis-meta {
-	font-size: 11.5px;
-	color: var(--shell-fg-muted);
+	background-color: color-mix(in srgb, var(--shell-primary) 16%, var(--shell-surface));
+	color: color-mix(in srgb, var(--shell-secondary) 55%, var(--shell-fg));
+	border-color: color-mix(in srgb, var(--shell-secondary) 48%, var(--shell-border));
 }
 
 button.theme-chip-btn {
-	background: var(--shell-surface-card);
-	color: var(--shell-fg-muted);
+	background: var(--shell-card-bg);
+	color: var(--shell-fg-subtle);
 	border: 1px solid var(--shell-border);
 	border-radius: var(--shell-radius-sm);
 	padding: 4px 10px;
@@ -1214,16 +1629,12 @@ button.theme-chip-btn {
 }
 
 button.theme-chip-btn:hover {
-	background: var(--shell-surface-hover);
+	background: var(--shell-card-hover);
 	color: var(--shell-fg);
 }
 
 button.theme-chip-btn.active {
 	background: var(--shell-primary-container);
-	color: var(--shell-fg);
+	color: var(--shell-on-primary-container, var(--shell-fg));
 	border-color: var(--shell-primary);
-}
-
-.theme-create-row {
-	padding-top: 4px;
 }

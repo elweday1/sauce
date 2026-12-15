@@ -453,14 +453,19 @@ export class WeatherAppletStore {
 			this.updateConfig({ ...this.#rawConfig, refreshMinutes: Number(value) });
 			return;
 		}
-		if (
-			key === 'lat' ||
-			key === 'latitude' ||
-			key === 'lon' ||
-			key === 'longitude' ||
-			key === 'city'
-		) {
-			this.updateConfig({ ...this.#rawConfig, [key]: value });
+		if (key === 'lat' || key === 'latitude') {
+			// Drop the KDL alias so the freshly edited value always wins (`lat` outranks `latitude`).
+			const { lat: _lat, latitude: _latitude, ...rest } = this.#rawConfig;
+			this.updateConfig({ ...rest, latitude: value as number });
+			return;
+		}
+		if (key === 'lon' || key === 'longitude') {
+			const { lon: _lon, longitude: _longitude, ...rest } = this.#rawConfig;
+			this.updateConfig({ ...rest, longitude: value as number });
+			return;
+		}
+		if (key === 'city') {
+			this.updateConfig({ ...this.#rawConfig, city: typeof value === 'string' ? value : undefined });
 		}
 	}
 

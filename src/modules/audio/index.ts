@@ -8,13 +8,187 @@
  */
 
 import type { AudioContract, AudioEndpoint } from './deps.types.ts';
-import { defineSettings, type ModuleBehavior, type ModuleContext } from '#host';
+import { apps, icons, type DesktopAppInfo } from '#sys/desktop';
+import { existsSync } from '#sys/fs';
+import { defineSettings, owned, type ModuleBehavior, type ModuleContext } from '#host';
 import { pipewireModule } from './pipewire-provider.svelte.ts';
 import { classifyDevice } from '#ui';
 
+export interface ResolvedAppIcon {
+	readonly kind: 'file' | 'theme' | 'mat';
+	readonly value: string;
+}
+
+const STREAM_ICON_CACHE_MAX = 128;
+const APP_INDEX_TTL_MS = 30_000;
+const streamIconCache = new Map<string, ResolvedAppIcon>();
+let appIndexCache: { at: number; byKey: Map<string, DesktopAppInfo> } | null = null;
+
+function normIconToken(raw: string | null | undefined): string {
+	const clean = String(raw ?? '').trim().replace(/\.desktop$/i, '').toLowerCase();
+	if (!clean) return '';
+	const last = clean.split('.').pop() ?? clean;
+	return last.replace(/[-_](?:desktop|bin|wrapper)$/g, '');
+}
+
+function getAppLookupIndex(): Map<string, DesktopAppInfo> {
+	const now = Date.now();
+	if (appIndexCache && now - appIndexCache.at < APP_INDEX_TTL_MS) {
+		return appIndexCache.byKey;
+	}
+	const byKey = new Map<string, DesktopAppInfo>();
+	try {
+		const list = apps.listAll?.() ?? apps.list();
+		for (const app of list) {
+			const keys: string[] = [
+				app.id,
+				app.id.replace(/\.desktop$/i, ''),
+				app.startupWmClass ?? '',
+				app.name,
+				app.executable ? app.executable.split('/').pop() ?? '' : ''
+			];
+			for (const raw of keys) {
+				const trimmed = raw.trim().toLowerCase();
+				if (trimmed && !byKey.has(trimmed)) byKey.set(trimmed, app);
+				const norm = normIconToken(raw);
+				if (norm && !byKey.has(norm)) byKey.set(norm, app);
+			}
+		}
+	} catch {
+		// ignore in headless/test contexts
+	}
+	appIndexCache = { at: now, byKey };
+	return byKey;
+}
+
+function asFileOrThemeIcon(raw: string | null | undefined): ResolvedAppIcon | null {
+	const trimmed = String(raw ?? '').trim();
+	if (!trimmed) return null;
+	if (trimmed.startsWith('/') || trimmed.startsWith('file://')) {
+		const filePath = trimmed.startsWith('file://') ? trimmed.slice(7) : trimmed;
+		if (filePath && existsSync(filePath)) {
+			return { kind: 'file', value: filePath };
+		}
+		return null;
+	}
+	const lower = trimmed.toLowerCase();
+	const last = lower.split('.').pop() ?? lower;
+	const base = normIconToken(trimmed);
+	for (const cand of [trimmed, lower, last, base]) {
+		if (cand && icons.exists(cand)) {
+			return { kind: 'theme', value: cand };
+		}
+	}
+	return null;
+}
+
+function findStreamDesktopApp(appId?: string, name?: string): DesktopAppInfo | null {
+	const cleanId = String(appId ?? '').trim();
+	if (cleanId) {
+		for (const cand of [cleanId, cleanId.toLowerCase(), `${cleanId}.desktop`, `${cleanId.toLowerCase()}.desktop`]) {
+			const hit = apps.find(cand);
+			if (hit) return hit;
+		}
+	}
+	const idx = getAppLookupIndex();
+	for (const raw of [cleanId, name ?? '']) {
+		const trimmed = raw.trim().toLowerCase();
+		if (trimmed && idx.has(trimmed)) return idx.get(trimmed)!;
+		const norm = normIconToken(raw);
+		if (norm && idx.has(norm)) return idx.get(norm)!;
+	}
+	return null;
+}
+
+function fallbackMaterialForApp(hintBlob: string, role: 'playback' | 'capture'): string {
+	if (role === 'capture') {
+		if (/obs|screen|record|video|zoom|teams|meet|discord|vesktop/i.test(hintBlob)) return 'videocam';
+		return 'mic';
+	}
+	if (/firefox|chrome|chromium|brave|vivaldi|zen|librewolf|epiphany|edge|opera|browser/i.test(hintBlob)) {
+		return 'language';
+	}
+	if (/kitty|alacritty|foot|ghostty|wezterm|konsole|terminal|bash|zsh|fish/i.test(hintBlob)) {
+		return 'terminal';
+	}
+	if (/discord|vesktop|teams|zoom|slack|telegram|signal|element|skype|mumble/i.test(hintBlob)) {
+		return 'call';
+	}
+	if (/steam|lutris|heroic|wine|proton|retroarch|minecraft|godot|gamescope/i.test(hintBlob)) {
+		return 'sports_esports';
+	}
+	if (/spotify|amberol|rhythmbox|clementine|elisa|audacious|mpd|music|tidal|deezer/i.test(hintBlob)) {
+		return 'music_note';
+	}
+	if (/vlc|mpv|celluloid|totem|kodi|obs|kdenlive|blender/i.test(hintBlob)) {
+		return 'smart_display';
+	}
+	return 'graphic_eq';
+}
+
+/**
+ * Resolves a crisp application icon (file path, GTK icon theme name, or semantic Material fallback)
+ * for an audio playback or recording stream.
+ */
+export function resolveStreamAppIcon(
+	stream: { iconName?: string | null; appId?: string; name?: string },
+	role: 'playback' | 'capture' = 'playback'
+): ResolvedAppIcon {
+	const key = `${role}|${stream.iconName ?? ''}|${stream.appId ?? ''}|${stream.name ?? ''}`;
+	const cached = streamIconCache.get(key);
+	if (cached) return cached;
+
+	let resolved: ResolvedAppIcon | null = asFileOrThemeIcon(stream.iconName);
+
+	if (!resolved) {
+		const desktopApp = findStreamDesktopApp(stream.appId, stream.name);
+		if (desktopApp) {
+			resolved =
+				asFileOrThemeIcon(desktopApp.iconPath) ??
+				asFileOrThemeIcon(desktopApp.icon) ??
+				(() => {
+					for (const cand of desktopApp.iconNames ?? []) {
+						const hit = asFileOrThemeIcon(cand);
+						if (hit) return hit;
+					}
+					return null;
+				})();
+		}
+	}
+
+	if (!resolved) {
+		const rawHints = [stream.appId, stream.name];
+		for (const raw of rawHints) {
+			const clean = String(raw ?? '').trim();
+			if (!clean) continue;
+			const slug = clean.toLowerCase().replace(/\s+/g, '-');
+			const hit = asFileOrThemeIcon(clean) ?? asFileOrThemeIcon(slug);
+			if (hit) {
+				resolved = hit;
+				break;
+			}
+		}
+	}
+
+	if (!resolved) {
+		const hintBlob = `${stream.appId ?? ''} ${stream.name ?? ''} ${stream.iconName ?? ''}`;
+		resolved = { kind: 'mat', value: fallbackMaterialForApp(hintBlob, role) };
+	}
+
+	if (streamIconCache.size >= STREAM_ICON_CACHE_MAX) streamIconCache.clear();
+	streamIconCache.set(key, resolved);
+	return resolved;
+}
+
 export interface AudioConfig {
+	/** Volume step (%) for keyboard shortcuts, `shell audio increment|decrement`, and scroll wheel. */
 	stepPercent?: number;
+	/** Show the numeric volume percentage next to the bar pill icon. */
 	showPercent?: boolean;
+	/** Camera & screen-share privacy indicators (native PipeWire video-node watcher). Default on. */
+	videoPrivacy?: boolean;
+	/** Fall back to a `pw-mon` parser for video privacy when the native helper is absent. */
+	pwMonVideoPrivacy?: boolean;
 }
 
 let activeCtx: ModuleContext<AudioConfig> | null = null;
@@ -104,17 +278,86 @@ export const audioModule: ModuleBehavior<AudioConfig> = {
 				id: 'hardware/sound',
 				category: 'hardware',
 				label: 'Sound',
-				description: 'Output/input devices, card profiles, codecs, and microphone',
+				description: 'Output/input devices, per-app volume, card profiles, codecs, volume step, and microphone',
 				icon: 'volume_up',
-				order: 20
+				order: 20,
+				keywords: [
+					'sound',
+					'audio',
+					'volume',
+					'speaker',
+					'speakers',
+					'headphone',
+					'microphone',
+					'mic',
+					'pipewire',
+					'wireplumber',
+					'codec',
+					'overdrive',
+					'mono',
+					'privacy'
+				],
+				relatedPages: ['security-privacy/privacy', 'connectivity/bluetooth', 'accessibility/vision']
+			}
+		],
+		groups: [
+			{
+				id: 'audio-volume-controls',
+				page: 'hardware/sound',
+				title: 'Volume Controls',
+				description: 'How volume keys, the scroll wheel, and the bar indicator behave',
+				order: 20,
+				fields: [
+					owned.slider('stepPercent', 5, {
+						label: 'Volume Step',
+						description: 'Percentage changed per volume key press, scroll-wheel notch, or `audio increment`',
+						icon: 'tune',
+						min: 1,
+						max: 25,
+						step: 1,
+						unit: '%',
+						keywords: ['volume', 'step', 'increment', 'scroll', 'keys', 'media keys', 'wheel', 'granularity']
+					}),
+					owned.toggle('showPercent', true, {
+						label: 'Show Volume Percentage in Bar',
+						description: 'Display the numeric volume level next to the speaker icon in the bar',
+						icon: 'percent',
+						keywords: ['volume', 'percent', 'bar', 'pill', 'label', 'indicator', 'number']
+					})
+				]
+			},
+			{
+				id: 'audio-privacy-indicators',
+				page: 'hardware/sound',
+				title: 'Camera & Screen-Share Indicators',
+				description: 'Detect apps using the camera or sharing your screen through PipeWire',
+				order: 30,
+				fields: [
+					owned.toggle('videoPrivacy', true, {
+						label: 'Camera & Screen-Share Indicators',
+						description: 'Watch PipeWire video nodes and show a privacy indicator while an app uses the camera or shares the screen',
+						icon: 'videocam',
+						alsoIn: ['security-privacy/privacy'],
+						keywords: ['privacy', 'camera', 'webcam', 'screen share', 'screencast', 'indicator', 'recording', 'pipewire']
+					}),
+					owned.toggle('pwMonVideoPrivacy', false, {
+						label: 'Use pw-mon Fallback',
+						description: 'Parse `pw-mon` output when the native privacy helper is not installed (slightly higher CPU use)',
+						icon: 'memory',
+						advanced: true,
+						keywords: ['pw-mon', 'fallback', 'camera', 'privacy', 'pipewire', 'helper'],
+						disabled: (values) => values.videoPrivacy === false
+					})
+				]
 			}
 		],
 		panes: [
 			{
 				id: 'audio-output-panel',
 				page: 'hardware/sound',
-				title: 'Output & Sound',
+				title: 'Audio Output',
 				order: 10,
+				seamless: true,
 				searchEntries: [
 					{
 						id: 'output-device',
@@ -171,10 +414,6 @@ export const audioModule: ModuleBehavior<AudioConfig> = {
 			const ownCfg = ctx.config as Record<string, unknown>;
 			const own = Number(ownCfg.stepPercent ?? ownCfg['step-percent'] ?? ownCfg.volumeStep ?? ownCfg['volume-step']);
 			if (Number.isFinite(own) && own > 0) return Math.round(own);
-			const osdMod = ctx.getActiveModules().find((m) => m.id === 'osd');
-			const osdCfg = osdMod?.config as Record<string, unknown> | undefined;
-			const fromOsd = Number(osdCfg?.volumeStep ?? osdCfg?.['volume-step']);
-			if (Number.isFinite(fromOsd) && fromOsd > 0) return Math.round(fromOsd);
 			return 5;
 		};
 		const emitVolumeOsd = (audio: AudioContract) => {

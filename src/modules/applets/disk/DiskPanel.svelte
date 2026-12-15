@@ -6,7 +6,7 @@
 	import { scaleDuration } from '#ui/motion';
 	import { setup, type UiElementLike } from '#ui/surface';
 	import type { ModuleContext, PresentationMode } from '#host';
-	import { ActionRow, MatIcon, PopoverHeader, type ContextMenuItem } from '#ui';
+	import { ActionRow, MatIcon, PanelScroll, PopoverHeader, type ContextMenuItem } from '#ui';
 	import {
 		formatBytes,
 		getDiskContext,
@@ -36,6 +36,10 @@
 		if (!active) {
 			listReady = false;
 			unlockDriveId = null;
+			return;
+		}
+		if (presentation === 'settings') {
+			listReady = true;
 			return;
 		}
 		const tid = setTimeout(() => {
@@ -329,7 +333,7 @@
 	orientation="vertical"
 	spacing={10}
 	hexpand={presentation !== 'popover'}
-	vexpand={presentation === 'tab' || presentation === 'subpage' || presentation === 'settings'}
+	vexpand={presentation === 'tab' || presentation === 'subpage'}
 	width-request={presentation === 'popover' ? 356 : undefined}
 	accessible-role="region"
 	aria-label="Storage, removable drives, and LUKS volumes"
@@ -366,13 +370,12 @@
 		</box>
 	{/if}
 
-	<scrolledwindow
-		vexpand={presentation === 'tab' || presentation === 'subpage' || presentation === 'settings'}
-		min-content-height={presentation === 'subpage' || presentation === 'settings' ? 260 : undefined}
-		max-content-height={presentation === 'subpage' ? 400 : presentation === 'popover' ? 320 : undefined}
-		propagate-natural-height={presentation === 'popover' || presentation === 'subpage' || presentation === 'settings'}
-		vscrollbar-policy="automatic"
-		hscrollbar-policy="never"
+	<PanelScroll
+		{presentation}
+		vexpand={presentation === 'tab' || presentation === 'subpage'}
+		minContentHeight={presentation === 'subpage' ? 260 : undefined}
+		maxContentHeight={presentation === 'subpage' ? 400 : presentation === 'popover' ? 320 : undefined}
+		propagateNaturalHeight={presentation === 'popover' || presentation === 'subpage'}
 	>
 		<box orientation="vertical" spacing={10} valign="start">
 			{#if !listReady}
@@ -685,5 +688,5 @@
 			{/if}
 			{/if}
 		</box>
-	</scrolledwindow>
+	</PanelScroll>
 </box>

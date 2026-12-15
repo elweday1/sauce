@@ -8,11 +8,12 @@
  */
 
 import type { BluetoothContract, BluetoothDeviceInfo } from './types.ts';
-import { defineSettings, type ModuleBehavior, type ModuleContext } from '#host';
+import { defineSettings, owned, type ModuleBehavior, type ModuleContext } from '#host';
 import { classifyDevice, type DeviceClassification } from '#ui';
 import { BluezBluetoothProvider } from './bluez-provider.svelte.ts';
 
 export interface BluetoothConfig {
+	/** Show the connected device name / status text next to the Bluetooth icon in the bar pill. */
 	showLabel?: boolean;
 }
 
@@ -47,9 +48,39 @@ export const bluetoothModule: ModuleBehavior<BluetoothConfig> = {
 				id: 'connectivity/bluetooth',
 				category: 'connectivity',
 				label: 'Bluetooth',
-				description: 'Paired devices, adapters, discoverability, and trust controls',
+				description: 'Pair and connect devices, manage adapters, discoverability, trusted and blocked devices, and the bar indicator',
 				icon: 'bluetooth',
-				order: 20
+				order: 20,
+				keywords: [
+					'bluetooth',
+					'bt',
+					'pair',
+					'pairing',
+					'headphones',
+					'audio',
+					'adapter',
+					'discoverable',
+					'bluez',
+					'wireless'
+				],
+				relatedPages: ['hardware/sound', 'connectivity/wifi', 'connectivity/network']
+			}
+		],
+		groups: [
+			{
+				id: 'bluetooth-bar-indicator',
+				page: 'connectivity/bluetooth',
+				title: 'Bar Indicator',
+				description: 'How Bluetooth appears in the bar',
+				order: 20,
+				fields: [
+					owned.toggle('showLabel', true, {
+						label: 'Show Device Name in Bar',
+						description: 'Display the connected device name or status next to the Bluetooth icon in the bar',
+						icon: 'badge',
+						keywords: ['bluetooth', 'label', 'device name', 'bar', 'pill', 'indicator', 'headphones']
+					})
+				]
 			}
 		],
 		panes: [
@@ -58,6 +89,7 @@ export const bluetoothModule: ModuleBehavior<BluetoothConfig> = {
 				page: 'connectivity/bluetooth',
 				title: 'Bluetooth',
 				order: 10,
+				seamless: true,
 				searchEntries: [
 					{
 						id: 'pair-device',

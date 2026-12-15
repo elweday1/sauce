@@ -232,9 +232,18 @@ function isLikelyEmoji(str: string): boolean {
 	return /[\p{Extended_Pictographic}\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u.test(str);
 }
 
+function isLikelyAppThemeIcon(name: string): boolean {
+	return /^(?:steam_icon|lutris|heroic)_/.test(name) || /_\d{3,}$/.test(name);
+}
+
 export function resolveIRIcon(
 	icon: IRIcon | undefined,
-	opts: { isDark?: boolean; assetDir?: string; fallbackMaterial?: string } = {}
+	opts: {
+		isDark?: boolean;
+		assetDir?: string;
+		fallbackMaterial?: string;
+		hasThemeIcon?: (name: string) => boolean;
+	} = {}
 ): ResolvedIcon {
 	const fallback = opts.fallbackMaterial ?? 'apps';
 	if (!icon) {
@@ -309,8 +318,14 @@ export function resolveIRIcon(
 		return { kind: 'material', value: RAYCAST_ICON_TO_MATERIAL[compact], mask, tintColor };
 	}
 
+	// Prefer real GTK icon theme entries (e.g. "steam_icon_2767030", "custom_app_icon")
+	// and known app/game icon identifiers before assuming snake_case is a Material Symbol.
+	if (opts.hasThemeIcon?.(rawSource)) {
+		return { kind: 'theme', value: rawSource, mask, tintColor };
+	}
+
 	// Snake_case Material Symbol name directly (e.g. "content_paste", "web_asset")
-	if (/^[a-z0-9_]+$/.test(rawSource) && rawSource.includes('_')) {
+	if (/^[a-z0-9_]+$/.test(rawSource) && rawSource.includes('_') && !isLikelyAppThemeIcon(rawSource)) {
 		return { kind: 'material', value: rawSource, mask, tintColor };
 	}
 

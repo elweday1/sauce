@@ -32,7 +32,7 @@ sauce call audio-input status
 
 ## Settings
 
-Mounts its interactive panel under Settings → `hardware/sound`.
+Mounts its microphone panel plus the owned `stepPercent` slider under Settings → `hardware/sound` (applies instantly to the tile and panel).
 
 ## Files
 

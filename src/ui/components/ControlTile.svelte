@@ -65,7 +65,8 @@
 		}
 	}
 
-	function handleIconPointerDown() {
+	function handleIconPointerDown(e?: { button?: number }) {
+		if (e?.button !== undefined && e.button !== 0) return;
 		longPressTriggered = false;
 		clearLongPress();
 		if (!onExpand) return;
@@ -73,7 +74,7 @@
 			longPressTimer = null;
 			longPressTriggered = true;
 			onExpand();
-		}, 380);
+		}, 480);
 	}
 
 	function handleIconClick() {
@@ -216,7 +217,7 @@
 		<box
 			class="tile tile-vertical-card"
 			orientation="vertical"
-			spacing={4}
+			spacing={2}
 			hexpand
 			vexpand
 			valign="fill"
@@ -241,7 +242,7 @@
 
 			<box hexpand vexpand valign="fill" halign="fill">
 				<Slider
-					size="md"
+					size="tile"
 					orientation="vertical"
 					label={title}
 					valueText={slider.valueLabel ?? ''}
@@ -869,8 +870,8 @@
 				halign="fill"
 				hexpand
 				margin-top={7}
-				margin-start={56}
-				margin-end={onExpand ? 34 : 14}
+				margin-start={50}
+				margin-end={onExpand ? 26 : 10}
 			>
 				<Slider
 					size="tile"
@@ -1058,7 +1059,7 @@
 		padding: 10px 12px;
 	}
 	.tile-vertical-card {
-		padding: 6px 4px 8px 4px;
+		padding: 5px 3px 6px 3px;
 	}
 	button.tile-meter-backdrop {
 		border-radius: var(--shell-radius-card);

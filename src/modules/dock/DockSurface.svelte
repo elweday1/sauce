@@ -22,6 +22,7 @@
 		createSortableList,
 		nativeDropTarget,
 		swipe,
+		type NativeDropPayload,
 		type SortableListController
 	} from '#ui/gestures';
 	import {
@@ -32,6 +33,7 @@
 	} from '#ui/motion';
 	import {
 		MonitorQuery,
+		setFixedChildTransform,
 		setup,
 		SignalScope,
 		type UiAttachment
@@ -41,6 +43,7 @@
 		applyA11yToWindow,
 		ContextMenu,
 		contextMenuTrigger,
+		getA11yStore,
 		LiveThumbFrame,
 		MatIcon,
 		openUriInAppScope,
@@ -49,9 +52,10 @@
 	} from '#ui';
 	import {
 		dockStore,
-		type DockAppEntry,
-		type DockPosition
+		type DockAppEntry
 	} from './dock-store.svelte.ts';
+	import type { CompositorOriginRect } from './deps.types.ts';
+	import DockFolderStack from './DockFolderStack.svelte';
 	import { MagneticDockWave } from './magnetic-wave.ts';
 
 	interface DockMonitorTarget {
@@ -68,10 +72,10 @@
 
 	const cfg = $derived(dockStore.config);
 	const compositor = $derived(dockStore.compositor);
-	const inputMode = $derived(dockStore.inputMode);
-	const thumbs = $derived(dockStore.thumbs);
+	const a11yStore = getA11yStore();
+	const thumbs = $derived(dockStore.resolvedThumbs);
 	const isVertical = $derived(dockStore.isVertical);
-	const isTabletMode = $derived(Boolean(inputMode?.tabletMode));
+	const isTabletMode = $derived(Boolean(a11yStore.current.largeTargets));
 
 	const revealTransitionType = $derived.by(() => {
 		if (cfg.position === 'left') return 'slide-right';
@@ -104,9 +108,20 @@
 		];
 	});
 
+	const connectorByMonKey = $derived.by(() => {
+		const m = new Map<string, string | null>();
+		for (const t of monitorTargets) m.set(t.key, t.connector);
+		return m;
+	});
+
+	const cachedOriginRects = new Map<string, CompositorOriginRect>();
+	const lastReportedOriginSig = new Map<string, string>();
+	const latestEntriesRef = { entries: [] as DockAppEntry[] };
 	let revealedByMonitor = $state<Record<string, boolean>>({});
 	let focusedByMonitor = $state<Record<string, boolean>>({});
 	let menuOpenByMonitor = $state<Record<string, boolean>>({});
+	let stackOpenByMonitor = $state<Record<string, string | null>>({});
+	let externalDragByMonitor = $state<Record<string, boolean>>({});
 	let draggingKeyByMonitor = $state<Record<string, string | null>>({});
 	let dragOffByMonitor = $state<Record<string, boolean>>({});
 
@@ -116,19 +131,21 @@
 	const desiredByMonitor = new Map<string, boolean>();
 	const unmountTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
-	// Smooth zero-jitter hover magnification index per monitor (cleared only when pointer exits dock)
+	// Smooth zero-jitter hover magnification & label pill tracking per monitor
 	let hoveredIndexByMonitor = $state<Record<string, number>>({});
+	let hoveredEntryKeyByMonitor = $state<Record<string, string | null>>({});
 
-	// Live hover window preview popover per monitor (running app entry key)
+	// Live hover window preview popover per monitor (running app entry key; deliberate dwell)
 	let previewKeyByMonitor = $state<Record<string, string | null>>({});
 	const previewShowTimers = new Map<string, ReturnType<typeof setTimeout>>();
 	const previewHideTimers = new Map<string, ReturnType<typeof setTimeout>>();
 	const pointerInsideDock = new Map<string, boolean>();
-	const PREVIEW_SHOW_DELAY_MS = 180;
+	const PREVIEW_SHOW_DELAY_MS = 260;
 	const PREVIEW_HIDE_DELAY_MS = 220;
 
-	// One-shot launch hop animation by entry key
+	// Rhythmic launch hop animation by entry key
 	let launchingKeys = $state<Record<string, boolean>>({});
+	const pendingLaunchKeys = new Set<string>();
 	const animTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
 	// Per-monitor surface widgets, magnetic wave controllers & pinned sortable controllers
@@ -140,17 +157,87 @@
 	const hotspotDwellTimers = new Map<string, ReturnType<typeof setTimeout>>();
 	const hotspotGraceTimers = new Map<string, ReturnType<typeof setTimeout>>();
 	const dockLeaveTimers = new Map<string, ReturnType<typeof setTimeout>>();
+	const springLoadTimers = new Map<string, ReturnType<typeof setTimeout>>();
+	const externalDragLeaveTimers = new Map<string, ReturnType<typeof setTimeout>>();
+	const SPRING_LOAD_DELAY_MS = 450;
 	const lastScrollMsByEntry = new Map<string, number>();
 
 	// Latest reactive entry + visual index lookup so memoized `{@attach}` handlers never churn
 	const latestEntryByKey = new Map<string, DockAppEntry>();
 	const latestIdxByKey = new Map<string, number>();
 
+	function compositeSplitFirst(key: string): [string, string] {
+		const sep = key.indexOf('\0');
+		if (sep === -1) return [key, ''];
+		return [key.slice(0, sep), key.slice(sep + 1)];
+	}
+
+	function pruneEntryCaches(activeEntryKeys: Set<string>, activeAppIds: Set<string>): void {
+		for (const k of lastScrollMsByEntry.keys()) {
+			if (!activeEntryKeys.has(k)) lastScrollMsByEntry.delete(k);
+		}
+		for (const [k, t] of animTimers.entries()) {
+			if (!activeEntryKeys.has(k) && !pendingLaunchKeys.has(k)) {
+				clearTimeout(t);
+				animTimers.delete(k);
+			}
+		}
+		for (const [k, t] of springLoadTimers.entries()) {
+			const [, entryKey] = compositeSplitFirst(k);
+			if (!activeEntryKeys.has(entryKey)) {
+				clearTimeout(t);
+				springLoadTimers.delete(k);
+			}
+		}
+		for (const m of [
+			cachedOriginRects,
+			magneticVisualAttachments,
+			itemButtonWidgets,
+			itemButtonAttachments,
+			itemDropAttachments,
+			itemMenuAttachments,
+			itemMenus
+		] as const) {
+			for (const k of m.keys()) {
+				const [, entryKey] = compositeSplitFirst(k);
+				if (!activeEntryKeys.has(entryKey)) m.delete(k);
+			}
+		}
+		for (const k of lastReportedOriginSig.keys()) {
+			const [, appId] = compositeSplitFirst(k);
+			if (!activeAppIds.has(appId)) lastReportedOriginSig.delete(k);
+		}
+	}
+
+	function pruneRecordKeys<T>(rec: Record<string, T>, activeKeys: Set<string>): Record<string, T> {
+		let dirty = false;
+		for (const k of Object.keys(rec)) {
+			if (!activeKeys.has(k)) {
+				dirty = true;
+				break;
+			}
+		}
+		if (!dirty) return rec;
+		const next: Record<string, T> = {};
+		for (const k of Object.keys(rec)) {
+			if (activeKeys.has(k)) next[k] = rec[k];
+		}
+		return next;
+	}
+
 	$effect(() => {
+		const entries = dockStore.entries;
+		const folderStacks = cfg.showFolderStacks ? cfg.folderStacks : [];
+		latestEntriesRef.entries = entries;
 		const pinned = dockStore.pinnedEntries;
 		const running = dockStore.runningOnlyEntries;
 		latestEntryByKey.clear();
 		latestIdxByKey.clear();
+		const activeEntryKeys = new Set<string>(['__trash__']);
+		const activeOriginAppIds = new Set<string>();
+		for (const folderPath of folderStacks) {
+			activeEntryKeys.add(`__stack__:${folderPath}`);
+		}
 		for (let i = 0; i < pinned.length; i++) {
 			latestEntryByKey.set(pinned[i].key, pinned[i]);
 			latestIdxByKey.set(pinned[i].key, i);
@@ -159,8 +246,30 @@
 			latestEntryByKey.set(running[j].key, running[j]);
 			latestIdxByKey.set(running[j].key, pinned.length + j);
 		}
-		// Close any open preview popover whose app exited or closed its last window
+		// Stop active launch bounce once a window appears; close stale preview popovers
 		untrack(() => {
+			for (const entry of entries) {
+				activeEntryKeys.add(entry.key);
+				for (const id of collectOriginAppIds(entry)) {
+					activeOriginAppIds.add(id.toLowerCase());
+				}
+				if (pendingLaunchKeys.has(entry.key) && entry.runningCount > 0) {
+					pendingLaunchKeys.delete(entry.key);
+					for (const wave of magneticWaves.values()) {
+						wave.stopLaunchBounce(entry.key);
+					}
+					const timer = animTimers.get(entry.key);
+					if (timer) {
+						clearTimeout(timer);
+						animTimers.delete(entry.key);
+					}
+					if (launchingKeys[entry.key]) {
+						const copy = { ...launchingKeys };
+						delete copy[entry.key];
+						launchingKeys = copy;
+					}
+				}
+			}
 			for (const [monKey, prevKey] of Object.entries(previewKeyByMonitor)) {
 				if (!prevKey) continue;
 				const entry = latestEntryByKey.get(prevKey);
@@ -168,22 +277,74 @@
 					closePreview(monKey);
 				}
 			}
+			pruneEntryCaches(activeEntryKeys, activeOriginAppIds);
 		});
+	});
+
+	let lastOutputOriginSig = '';
+	$effect(() => {
+		const entries = dockStore.entries;
+		const targets = monitorTargets;
+		const outputs = compositor?.outputs ?? [];
+		const revealMap = revealOpenByMonitor;
+		const pos = cfg.position;
+		const iconSize = cfg.iconSize;
+		const margin = cfg.margin;
+		void pos;
+		void iconSize;
+		void margin;
+		if (!compositor?.launchOrigins || entries.length === 0 || outputs.length === 0) return;
+
+		const outputSig = outputs.map((o) => `${o.name}:${o.width}x${o.height}`).join('|');
+		if (outputSig !== lastOutputOriginSig) {
+			lastOutputOriginSig = outputSig;
+			cachedOriginRects.clear();
+			lastReportedOriginSig.clear();
+		}
+
+		// Touch revealMap keys so reactivity tracks reveal completion cleanly
+		let anyRevealed = false;
+		for (const t of targets) {
+			if (revealMap[t.key]) anyRevealed = true;
+		}
+
+		const reportAll = () => {
+			for (const target of targets) {
+				for (const entry of entries) {
+					reportOriginForEntry(target.key, entry, false);
+				}
+			}
+		};
+
+		// Report immediately so unpinned/new windows always have an origin before close
+		untrack(reportAll);
+
+		if (!anyRevealed) return;
+		const t = setTimeout(reportAll, 260);
+		return () => clearTimeout(t);
 	});
 
 	// Memoized stable Svelte `{@attach}` callbacks so reactive window-focus / thumbnail updates
 	// NEVER tear down and re-mount controllers, hover timers, drop targets, or wave hooks!
 	const dockWindowAttachments = new Map<string, UiAttachment>();
-	const attachPreviewPopAnim = animatePopover({ openDurationMs: 165, closeDurationMs: 110 });
+	const attachPreviewPopAnim = animatePopover({ openDurationMs: 160, closeDurationMs: 105 });
 	const dockPresenceAttachments = new Map<string, UiAttachment>();
 	const edgeHotspotSwipeAttachments = new Map<string, UiAttachment>();
 	const previewPopoverAttachments = new Map<string, UiAttachment>();
+	const labelLayerAttachments = new Map<string, UiAttachment>();
+	const floatingLabelAttachments = new Map<string, UiAttachment>();
+	const labelFixedWidgets = new Map<string, any>();
+	const labelPillWidgets = new Map<string, any>();
+	const labelFrameStops = new Map<string, () => void>();
 	const rovingAttachments = new Map<string, UiAttachment>();
 	const magneticVisualAttachments = new Map<string, UiAttachment>();
 	const itemButtonAttachments = new Map<string, UiAttachment>();
 	const itemDropAttachments = new Map<string, UiAttachment>();
 	const itemMenuAttachments = new Map<string, UiAttachment>();
 	const trashMenuAttachments = new Map<string, UiAttachment>();
+	const trashDropAttachments = new Map<string, UiAttachment>();
+	const hotspotDropAttachments = new Map<string, UiAttachment>();
+	const stageDropAttachments = new Map<string, UiAttachment>();
 
 	function getMagneticWave(monKey: string): MagneticDockWave {
 		let wave = magneticWaves.get(monKey);
@@ -196,13 +357,28 @@
 	}
 
 	function attachMagneticVisual(monKey: string, entryKey: string) {
-		const cacheKey = `${monKey}:${entryKey}`;
+		const cacheKey = `${monKey}\0${entryKey}`;
 		let fn = magneticVisualAttachments.get(cacheKey);
 		if (!fn) {
 			fn = setup((visual: any) => {
 				const fixed = visual?.get_parent?.();
-				const btn =
-					itemButtonWidgets.get(cacheKey) ?? fixed?.get_parent?.()?.get_parent?.()?.get_parent?.();
+				const parentOverlay = fixed?.get_parent?.();
+				try {
+					parentOverlay?.set_measure_overlay?.(fixed, false);
+				} catch {
+					// ignore
+				}
+				let btn = itemButtonWidgets.get(cacheKey);
+				if (!btn) {
+					let cur = parentOverlay;
+					for (let step = 0; step < 6 && cur; step++) {
+						if (cur.has_css_class?.('dock-item')) {
+							btn = cur;
+							break;
+						}
+						cur = cur.get_parent?.();
+					}
+				}
 				if (!btn || !fixed || !visual) return;
 				return getMagneticWave(monKey).registerItem(entryKey, btn, fixed, visual);
 			});
@@ -217,20 +393,22 @@
 	let lastHideSignalSeq = dockStore.hideSignalSeq;
 	let lastActiveWorkspaceKey = '';
 
-	const dockItemSize = $derived(Math.max(isTabletMode ? 56 : 50, cfg.iconSize + 18));
+	const pinCrossSize = $derived(Math.max(isTabletMode ? 62 : 56, cfg.iconSize + 14));
+	const pinItemSize = $derived(Math.max(isTabletMode ? 58 : 52, cfg.iconSize + 10));
 
 	function getPinDnd(monKey: string): SortableListController<string> {
-		const sig = `${isVertical}:${dockItemSize}:${cfg.position}`;
+		const sig = `${isVertical}:${pinCrossSize}:${pinItemSize}:${cfg.position}`;
 		const cached = pinDndControllers.get(monKey);
 		if (cached && cached.sig === sig) return cached.ctrl;
 		if (cached) cached.ctrl.cancel();
 
 		const ctrl = createSortableList<string>({
 			orientation: isVertical ? 'vertical' : 'horizontal',
-			crossSize: dockItemSize,
-			itemSize: dockItemSize,
-			gap: 6,
-			dragThreshold: 8,
+			crossSize: pinCrossSize,
+			itemSize: pinItemSize,
+			gap: 4,
+			clipItems: false,
+			dragThreshold: 18,
 			liftScale: 1.08,
 			enabled: () => dockStore.pinnedEntries.length > 0,
 			getItems: () => dockStore.pinnedEntries.map((e) => e.key),
@@ -328,7 +506,9 @@
 		if (!dockStore.visible) return false;
 		if (dockStore.forceReveal) return true;
 		if (draggingKeyByMonitor[monKey]) return true;
+		if (externalDragByMonitor[monKey]) return true;
 		if (menuOpenByMonitor[monKey]) return true;
+		if (stackOpenByMonitor[monKey]) return true;
 		if (previewKeyByMonitor[monKey]) return true;
 		if (focusedByMonitor[monKey]) return true;
 		if (revealedByMonitor[monKey]) return true;
@@ -366,6 +546,135 @@
 		lastActiveWorkspaceKey = key;
 	});
 
+	function pruneMonitorCaches(activeKeys: Set<string>, targets: DockMonitorTarget[]): void {
+		const activeOutputs = new Set<string>();
+		for (let i = 0; i < targets.length; i++) {
+			const c = targets[i].connector;
+			if (c) activeOutputs.add(c);
+		}
+		for (const [k, t] of unmountTimers.entries()) {
+			if (!activeKeys.has(k)) {
+				clearTimeout(t);
+				unmountTimers.delete(k);
+			}
+		}
+		for (const k of previewShowTimers.keys()) {
+			if (!activeKeys.has(k)) cancelPreviewTimers(k);
+		}
+		for (const k of previewHideTimers.keys()) {
+			if (!activeKeys.has(k)) cancelPreviewTimers(k);
+		}
+		for (const k of hotspotDwellTimers.keys()) {
+			if (!activeKeys.has(k)) cancelHotspotDwell(k);
+		}
+		for (const k of hotspotGraceTimers.keys()) {
+			if (!activeKeys.has(k)) cancelHotspotGrace(k);
+		}
+		for (const k of dockLeaveTimers.keys()) {
+			if (!activeKeys.has(k)) cancelDockLeave(k);
+		}
+		for (const [k, t] of externalDragLeaveTimers.entries()) {
+			if (!activeKeys.has(k)) {
+				clearTimeout(t);
+				externalDragLeaveTimers.delete(k);
+			}
+		}
+		for (const [k, wave] of magneticWaves.entries()) {
+			if (!activeKeys.has(k)) {
+				wave.dispose();
+				magneticWaves.delete(k);
+			}
+		}
+		for (const [k, entry] of pinDndControllers.entries()) {
+			if (!activeKeys.has(k)) {
+				entry.ctrl.cancel();
+				pinDndControllers.delete(k);
+			}
+		}
+		for (const [k, stop] of labelFrameStops.entries()) {
+			if (!activeKeys.has(k)) {
+				try {
+					stop();
+				} catch {
+					// ignore
+				}
+				labelFrameStops.delete(k);
+			}
+		}
+		for (const m of [
+			desiredByMonitor,
+			pointerInsideDock,
+			trashMenus,
+			windowWidgets,
+			surfaceWidgets,
+			dockWindowAttachments,
+			dockPresenceAttachments,
+			edgeHotspotSwipeAttachments,
+			previewPopoverAttachments,
+			labelLayerAttachments,
+			floatingLabelAttachments,
+			labelFixedWidgets,
+			labelPillWidgets,
+			trashMenuAttachments,
+			trashDropAttachments,
+			hotspotDropAttachments,
+			stageDropAttachments
+		] as const) {
+			for (const k of m.keys()) {
+				if (!activeKeys.has(k)) m.delete(k);
+			}
+		}
+		for (const k of rovingAttachments.keys()) {
+			const [monKey] = compositeSplitFirst(k);
+			if (!activeKeys.has(monKey)) rovingAttachments.delete(k);
+		}
+		for (const [k, t] of springLoadTimers.entries()) {
+			const [monKey] = compositeSplitFirst(k);
+			if (!activeKeys.has(monKey)) {
+				clearTimeout(t);
+				springLoadTimers.delete(k);
+			}
+		}
+		for (const m of [
+			cachedOriginRects,
+			magneticVisualAttachments,
+			itemButtonWidgets,
+			itemButtonAttachments,
+			itemDropAttachments,
+			itemMenuAttachments,
+			itemMenus
+		] as const) {
+			for (const k of m.keys()) {
+				const [monKey] = compositeSplitFirst(k);
+				if (!activeKeys.has(monKey)) m.delete(k);
+			}
+		}
+		for (const k of lastReportedOriginSig.keys()) {
+			const [output] = compositeSplitFirst(k);
+			if (output !== '' && !activeOutputs.has(output)) {
+				lastReportedOriginSig.delete(k);
+			}
+		}
+		const prevPreviewKeys = previewKeyByMonitor;
+		mountedByMonitor = pruneRecordKeys(mountedByMonitor, activeKeys);
+		revealOpenByMonitor = pruneRecordKeys(revealOpenByMonitor, activeKeys);
+		previewKeyByMonitor = pruneRecordKeys(prevPreviewKeys, activeKeys);
+		revealedByMonitor = pruneRecordKeys(revealedByMonitor, activeKeys);
+		focusedByMonitor = pruneRecordKeys(focusedByMonitor, activeKeys);
+		menuOpenByMonitor = pruneRecordKeys(menuOpenByMonitor, activeKeys);
+		stackOpenByMonitor = pruneRecordKeys(stackOpenByMonitor, activeKeys);
+		externalDragByMonitor = pruneRecordKeys(externalDragByMonitor, activeKeys);
+		draggingKeyByMonitor = pruneRecordKeys(draggingKeyByMonitor, activeKeys);
+		dragOffByMonitor = pruneRecordKeys(dragOffByMonitor, activeKeys);
+		hoveredIndexByMonitor = pruneRecordKeys(hoveredIndexByMonitor, activeKeys);
+		hoveredEntryKeyByMonitor = pruneRecordKeys(hoveredEntryKeyByMonitor, activeKeys);
+		for (const [k, val] of Object.entries(prevPreviewKeys)) {
+			if (!activeKeys.has(k) && val) {
+				dockStore.resolvedThumbs?.stopStream?.();
+			}
+		}
+	}
+
 	// Sync `<revealer>` reveal / hide / delayed unmount lifecycle
 	$effect(() => {
 		const targets = monitorTargets;
@@ -382,36 +691,9 @@
 			dockStore.setShownState(anyDesired);
 			const reduced = isReducedMotion();
 
-			// Prune removed monitors cleanly
+			// Prune removed monitors cleanly across all registries & transient caches
 			const activeKeys = new Set(targets.map((t) => t.key));
-			for (const k of Object.keys(mountedByMonitor)) {
-				if (!activeKeys.has(k)) {
-					const t = unmountTimers.get(k);
-					if (t) {
-						clearTimeout(t);
-						unmountTimers.delete(k);
-					}
-					cancelHotspotDwell(k);
-					cancelHotspotGrace(k);
-					cancelDockLeave(k);
-					cancelPreviewTimers(k);
-					desiredByMonitor.delete(k);
-					pointerInsideDock.delete(k);
-					trashMenus.delete(k);
-					const nextMounted = { ...mountedByMonitor };
-					delete nextMounted[k];
-					mountedByMonitor = nextMounted;
-					const nextReveal = { ...revealOpenByMonitor };
-					delete nextReveal[k];
-					revealOpenByMonitor = nextReveal;
-					if (previewKeyByMonitor[k]) {
-						const nextPrev = { ...previewKeyByMonitor };
-						delete nextPrev[k];
-						previewKeyByMonitor = nextPrev;
-						thumbs?.stopStream?.();
-					}
-				}
-			}
+			pruneMonitorCaches(activeKeys, targets);
 
 			for (const [monKey, want] of Object.entries(desired)) {
 				desiredByMonitor.set(monKey, want);
@@ -436,6 +718,9 @@
 					if (hoveredIndexByMonitor[monKey] !== -1) {
 						hoveredIndexByMonitor = { ...hoveredIndexByMonitor, [monKey]: -1 };
 					}
+					if (hoveredEntryKeyByMonitor[monKey] != null) {
+						hoveredEntryKeyByMonitor = { ...hoveredEntryKeyByMonitor, [monKey]: null };
+					}
 					if (reduced) {
 						revealOpenByMonitor = { ...revealOpenByMonitor, [monKey]: false };
 						mountedByMonitor = { ...mountedByMonitor, [monKey]: false };
@@ -452,8 +737,9 @@
 										mountedByMonitor = { ...mountedByMonitor, [monKey]: false };
 										revealOpenByMonitor = { ...revealOpenByMonitor, [monKey]: false };
 										hoveredIndexByMonitor = { ...hoveredIndexByMonitor, [monKey]: -1 };
+										hoveredEntryKeyByMonitor = { ...hoveredEntryKeyByMonitor, [monKey]: null };
 									}
-								}, scaleDuration(235))
+								}, scaleDuration(210))
 							);
 						}
 					}
@@ -492,6 +778,7 @@
 			for (const t of hotspotDwellTimers.values()) clearTimeout(t);
 			for (const t of hotspotGraceTimers.values()) clearTimeout(t);
 			for (const t of dockLeaveTimers.values()) clearTimeout(t);
+			for (const t of springLoadTimers.values()) clearTimeout(t);
 			for (const entry of pinDndControllers.values()) entry.ctrl.cancel();
 			pinDndControllers.clear();
 			unmountTimers.clear();
@@ -501,21 +788,58 @@
 			hotspotDwellTimers.clear();
 			hotspotGraceTimers.clear();
 			dockLeaveTimers.clear();
+			springLoadTimers.clear();
 			lastScrollMsByEntry.clear();
+			connectorByMonKey.clear();
+			desiredByMonitor.clear();
+			pointerInsideDock.clear();
 			windowWidgets.clear();
+			surfaceWidgets.clear();
+			for (const wave of magneticWaves.values()) {
+				try {
+					wave.dispose();
+				} catch {
+					// ignore
+				}
+			}
+			magneticWaves.clear();
+			itemButtonWidgets.clear();
 			itemMenus.clear();
 			trashMenus.clear();
+			latestEntryByKey.clear();
+			latestIdxByKey.clear();
 			dockWindowAttachments.clear();
 			dockPresenceAttachments.clear();
 			edgeHotspotSwipeAttachments.clear();
 			previewPopoverAttachments.clear();
+			labelLayerAttachments.clear();
+			floatingLabelAttachments.clear();
+			for (const stop of labelFrameStops.values()) {
+				try {
+					stop();
+				} catch {
+					// ignore
+				}
+			}
+			labelFrameStops.clear();
+			labelFixedWidgets.clear();
+			labelPillWidgets.clear();
 			rovingAttachments.clear();
 			magneticVisualAttachments.clear();
 			itemButtonAttachments.clear();
 			itemDropAttachments.clear();
 			itemMenuAttachments.clear();
 			trashMenuAttachments.clear();
-			thumbs?.stopStream?.();
+			trashDropAttachments.clear();
+			hotspotDropAttachments.clear();
+			stageDropAttachments.clear();
+			for (const t of externalDragLeaveTimers.values()) clearTimeout(t);
+			externalDragLeaveTimers.clear();
+			pendingLaunchKeys.clear();
+			cachedOriginRects.clear();
+			lastReportedOriginSig.clear();
+			lastOutputOriginSig = '';
+			dockStore.resolvedThumbs?.stopStream?.();
 			dockStore.setShownState(false);
 		};
 	});
@@ -530,16 +854,25 @@
 		if (hoveredIndexByMonitor[monKey] !== -1) {
 			hoveredIndexByMonitor = { ...hoveredIndexByMonitor, [monKey]: -1 };
 		}
+		if (hoveredEntryKeyByMonitor[monKey] != null) {
+			hoveredEntryKeyByMonitor = { ...hoveredEntryKeyByMonitor, [monKey]: null };
+		}
 	}
 
 	function triggerLaunchHop(entry: DockAppEntry): void {
 		if (isReducedMotion()) return;
 		const key = entry.key;
 		const isFreshLaunch = entry.runningCount === 0;
-		for (const wave of magneticWaves.values()) {
-			wave.triggerBounce(key, isFreshLaunch);
+		if (!isFreshLaunch) {
+			for (const wave of magneticWaves.values()) {
+				wave.triggerBounce(key, false);
+			}
+			return;
 		}
-		if (!isFreshLaunch) return;
+		pendingLaunchKeys.add(key);
+		for (const wave of magneticWaves.values()) {
+			wave.startLaunchBounce(key);
+		}
 		const prev = animTimers.get(key);
 		if (prev) clearTimeout(prev);
 
@@ -548,10 +881,11 @@
 			key,
 			setTimeout(() => {
 				animTimers.delete(key);
+				pendingLaunchKeys.delete(key);
 				const copy = { ...launchingKeys };
 				delete copy[key];
 				launchingKeys = copy;
-			}, scaleDuration(440))
+			}, scaleDuration(2000))
 		);
 	}
 
@@ -573,9 +907,11 @@
 		if (
 			pointerInsideDock.get(monKey) ||
 			menuOpenByMonitor[monKey] ||
+			stackOpenByMonitor[monKey] ||
 			previewKeyByMonitor[monKey] ||
 			focusedByMonitor[monKey] ||
-			draggingKeyByMonitor[monKey]
+			draggingKeyByMonitor[monKey] ||
+			externalDragByMonitor[monKey]
 		) {
 			return;
 		}
@@ -589,29 +925,33 @@
 		cancelPreviewTimers(monKey);
 		if (previewKeyByMonitor[monKey]) {
 			previewKeyByMonitor = { ...previewKeyByMonitor, [monKey]: null };
-			thumbs?.stopStream?.();
+			dockStore.resolvedThumbs?.stopStream?.();
 		}
 		queueMicrotask(() => maybeClearStickyReveal(monKey));
 	}
 
 	function requestThumbsForEntry(entry: DockAppEntry): void {
-		if (!thumbs || entry.runningCount === 0) return;
-		const primaryAppId = entry.appId || entry.windows[0]?.appId || '';
-		if (primaryAppId && typeof thumbs.startStreamApp === 'function') {
-			thumbs.startStreamApp(primaryAppId);
-			return;
+		const liveThumbs = dockStore.resolvedThumbs;
+		if (!liveThumbs || entry.runningCount === 0) return;
+
+		const winAppIds = Array.from(
+			new Set(entry.windows.map((w) => (w.appId ?? '').trim()).filter(Boolean))
+		);
+		const fallbackAppId = (entry.appId ?? '').trim().replace(/\.desktop$/i, '');
+		const primaryAppId = winAppIds[0] || fallbackAppId;
+
+		for (const id of winAppIds) {
+			liveThumbs.requestCaptureApp(id);
 		}
-		const seen = new Set<string>();
-		if (entry.appId) {
-			seen.add(entry.appId.toLowerCase());
-			thumbs.requestCaptureApp(entry.appId);
+		if (fallbackAppId && !winAppIds.some((id) => id.toLowerCase() === fallbackAppId.toLowerCase())) {
+			liveThumbs.requestCaptureApp(fallbackAppId);
 		}
-		for (const win of entry.windows) {
-			const lower = (win.appId ?? '').trim().toLowerCase();
-			if (lower && !seen.has(lower)) {
-				seen.add(lower);
-				thumbs.requestCaptureApp(win.appId);
-			}
+		if (winAppIds.length === 0) {
+			liveThumbs.requestCaptureAll();
+		}
+
+		if (primaryAppId && typeof liveThumbs.startStreamApp === 'function') {
+			liveThumbs.startStreamApp(primaryAppId);
 		}
 	}
 
@@ -799,7 +1139,7 @@
 				previewHideTimers.delete(monKey);
 				if (previewKeyByMonitor[monKey]) {
 					previewKeyByMonitor = { ...previewKeyByMonitor, [monKey]: null };
-					thumbs?.stopStream?.();
+					dockStore.resolvedThumbs?.stopStream?.();
 				}
 				maybeClearStickyReveal(monKey);
 			}, PREVIEW_HIDE_DELAY_MS)
@@ -814,12 +1154,20 @@
 		}
 	}
 
+	function applyPopoverMagOffset(widget: any, extraPx = 0): void {
+		const dist = Math.round(cfg.iconSize * 0.28) + extraPx;
+		if (cfg.position === 'left') widget.set_offset?.(dist, 0);
+		else if (cfg.position === 'right') widget.set_offset?.(-dist, 0);
+		else widget.set_offset?.(0, -dist);
+	}
+
 	function attachPreviewPopover(monKey: string) {
 		const cached = previewPopoverAttachments.get(monKey);
 		if (cached) return cached;
 		const fn = setup((widget: any) => {
 			queueMicrotask(() => {
 				try {
+					applyPopoverMagOffset(widget, 0);
 					widget.popup?.();
 				} catch {
 					// ignore headless
@@ -838,8 +1186,174 @@
 		return fn;
 	}
 
+	function getFloatingLabelText(monKey: string): string | null {
+		const hoveredKey = hoveredEntryKeyByMonitor[monKey];
+		if (!hoveredKey) return null;
+		if (
+			previewKeyByMonitor[monKey] ||
+			menuOpenByMonitor[monKey] ||
+			stackOpenByMonitor[monKey] ||
+			draggingKeyByMonitor[monKey]
+		) {
+			return null;
+		}
+		if (hoveredKey === '__trash__') return 'Trash';
+		if (hoveredKey.startsWith('__stack__:')) {
+			const folderPath = hoveredKey.slice('__stack__:'.length);
+			const parts = folderPath.split('/').filter(Boolean);
+			return parts[parts.length - 1] || folderPath || 'Folder';
+		}
+		return latestEntryByKey.get(hoveredKey)?.name ?? null;
+	}
+
+	function positionFloatingLabel(monKey: string, hoveredKey: string, text: string): void {
+		const stage = surfaceWidgets.get(monKey);
+		const fixed = labelFixedWidgets.get(monKey);
+		const pill = labelPillWidgets.get(monKey);
+		const btn = itemButtonWidgets.get(`${monKey}\0${hoveredKey}`);
+		if (!stage || !fixed || !pill || !btn || typeof btn.compute_bounds !== 'function') return;
+		try {
+			const res = btn.compute_bounds(stage);
+			const ok = Array.isArray(res) ? Boolean(res[0]) : false;
+			const bounds = Array.isArray(res) ? res[1] : null;
+			if (!ok || !bounds) return;
+			const bx = Number(bounds.origin?.x ?? bounds.get_x?.() ?? 0);
+			const by = Number(bounds.origin?.y ?? bounds.get_y?.() ?? 0);
+			const bw = Number(bounds.size?.width ?? bounds.get_width?.() ?? 0);
+			const bh = Number(bounds.size?.height ?? bounds.get_height?.() ?? 0);
+			const pillW = Number(pill.get_width?.() ?? 0) || Math.max(48, text.length * 7.5 + 22);
+			const pillH = Number(pill.get_height?.() ?? 0) || 26;
+			const stageW = Number(stage.get_width?.() ?? 0);
+			const stageH = Number(stage.get_height?.() ?? 0);
+
+			let x = 0;
+			let y = 0;
+			const gap = Math.round(cfg.iconSize * 0.48 + 10);
+			if (cfg.position === 'left') {
+				x = Math.round(bx + bw + gap);
+				y = Math.max(2, Math.round(by + bh * 0.5 - pillH * 0.5));
+				if (stageH > pillH + 4) y = Math.min(stageH - pillH - 2, y);
+			} else if (cfg.position === 'right') {
+				x = Math.max(2, Math.round(bx - gap - pillW));
+				y = Math.max(2, Math.round(by + bh * 0.5 - pillH * 0.5));
+				if (stageH > pillH + 4) y = Math.min(stageH - pillH - 2, y);
+			} else {
+				x = Math.max(2, Math.round(bx + bw * 0.5 - pillW * 0.5));
+				if (stageW > pillW + 4) x = Math.min(stageW - pillW - 2, x);
+				y = Math.max(2, Math.round(by - gap - pillH));
+			}
+			setFixedChildTransform(fixed, pill, { x, y, originX: 0, originY: 0 });
+		} catch {
+			// ignore
+		}
+	}
+
+	function scheduleLabelPosition(monKey: string): void {
+		const prevStop = labelFrameStops.get(monKey);
+		if (prevStop) {
+			labelFrameStops.delete(monKey);
+			try {
+				prevStop();
+			} catch {
+				// ignore
+			}
+		}
+		const hoveredKey = hoveredEntryKeyByMonitor[monKey];
+		const text = getFloatingLabelText(monKey);
+		if (!hoveredKey || !text) return;
+		positionFloatingLabel(monKey, hoveredKey, text);
+		const pill = labelPillWidgets.get(monKey);
+		if (!pill || typeof pill.add_tick_callback !== 'function') return;
+		let frames = 0;
+		const stop = onFrame(pill, () => {
+			const curKey = hoveredEntryKeyByMonitor[monKey];
+			const curText = getFloatingLabelText(monKey);
+			if (curKey && curText) {
+				positionFloatingLabel(monKey, curKey, curText);
+			}
+			frames += 1;
+			if (frames >= 2) {
+				if (labelFrameStops.get(monKey) === stop) {
+					labelFrameStops.delete(monKey);
+				}
+				return false;
+			}
+			return true;
+		});
+		labelFrameStops.set(monKey, stop);
+	}
+
+	$effect(() => {
+		const targets = monitorTargets;
+		const _pos = cfg.position;
+		const _icon = cfg.iconSize;
+		const _hov = hoveredEntryKeyByMonitor;
+		const _prev = previewKeyByMonitor;
+		const _menu = menuOpenByMonitor;
+		const _stack = stackOpenByMonitor;
+		const _drag = draggingKeyByMonitor;
+		const _entries = dockStore.entries;
+		void _pos;
+		void _icon;
+		void _hov;
+		void _prev;
+		void _menu;
+		void _stack;
+		void _drag;
+		void _entries;
+		untrack(() => {
+			for (const t of targets) {
+				if (getFloatingLabelText(t.key)) {
+					scheduleLabelPosition(t.key);
+				}
+			}
+		});
+	});
+
+	function attachLabelLayer(monKey: string) {
+		const cached = labelLayerAttachments.get(monKey);
+		if (cached) return cached;
+		const fn = setup((fixed: any) => {
+			labelFixedWidgets.set(monKey, fixed);
+			try {
+				fixed?.get_parent?.()?.set_measure_overlay?.(fixed, false);
+			} catch {
+				// ignore
+			}
+			queueMicrotask(() => scheduleLabelPosition(monKey));
+			return () => {
+				if (labelFixedWidgets.get(monKey) === fixed) labelFixedWidgets.delete(monKey);
+			};
+		});
+		labelLayerAttachments.set(monKey, fn);
+		return fn;
+	}
+
+	function attachFloatingLabel(monKey: string) {
+		const cached = floatingLabelAttachments.get(monKey);
+		if (cached) return cached;
+		const fn = setup((pill: any) => {
+			labelPillWidgets.set(monKey, pill);
+			queueMicrotask(() => scheduleLabelPosition(monKey));
+			return () => {
+				const prevStop = labelFrameStops.get(monKey);
+				if (prevStop) {
+					labelFrameStops.delete(monKey);
+					try {
+						prevStop();
+					} catch {
+						// ignore
+					}
+				}
+				if (labelPillWidgets.get(monKey) === pill) labelPillWidgets.delete(monKey);
+			};
+		});
+		floatingLabelAttachments.set(monKey, fn);
+		return fn;
+	}
+
 	function attachRoving(monKey: string, vertical: boolean) {
-		const key = `${monKey}:${vertical ? 'v' : 'h'}`;
+		const key = `${monKey}\0${vertical ? 'v' : 'h'}`;
 		const cached = rovingAttachments.get(key);
 		if (cached) return cached;
 		const fn = rovingTabIndex({
@@ -850,16 +1364,176 @@
 		return fn;
 	}
 
+	function getMonitorOutputMeta(monKey: string): {
+		connector: string | null;
+		width: number;
+		height: number;
+	} {
+		const connector = connectorByMonKey.get(monKey) ?? null;
+		const outputs = compositor?.outputs ?? [];
+		const matched =
+			(connector ? outputs.find((o) => o.name === connector) : undefined) ??
+			compositor?.focusedOutput ??
+			outputs[0] ??
+			null;
+		return {
+			connector: matched?.name ?? connector,
+			width: Math.max(320, Number(matched?.width ?? 2560)),
+			height: Math.max(240, Number(matched?.height ?? 1600))
+		};
+	}
+
+	function computeDockItemOutputRect(monKey: string, entryKey: string): CompositorOriginRect {
+		const meta = getMonitorOutputMeta(monKey);
+		const cacheKey = `${monKey}\0${entryKey}`;
+		const win = windowWidgets.get(monKey);
+		const btn = itemButtonWidgets.get(cacheKey);
+		const isShown = Boolean(revealOpenByMonitor[monKey]);
+
+		if (
+			isShown &&
+			win &&
+			btn &&
+			typeof btn.compute_bounds === 'function' &&
+			typeof win.get_width === 'function' &&
+			typeof win.get_height === 'function'
+		) {
+			try {
+				const winW = Number(win.get_width() ?? 0);
+				const winH = Number(win.get_height() ?? 0);
+				const res = btn.compute_bounds(win);
+				const ok = Array.isArray(res) ? Boolean(res[0]) : false;
+				const bounds = Array.isArray(res) ? res[1] : null;
+				if (ok && bounds && winW > 0 && winH > 0) {
+					const bx = Number(bounds.origin?.x ?? bounds.get_x?.() ?? 0);
+					const by = Number(bounds.origin?.y ?? bounds.get_y?.() ?? 0);
+					const bw = Number(bounds.size?.width ?? bounds.get_width?.() ?? 0);
+					const bh = Number(bounds.size?.height ?? bounds.get_height?.() ?? 0);
+					if (bw >= 8 && bh >= 8) {
+						let winX = 0;
+						let winY = 0;
+						if (cfg.position === 'bottom') {
+							winX = (meta.width - winW) * 0.5;
+							winY = meta.height - winH;
+						} else if (cfg.position === 'left') {
+							winX = 0;
+							winY = (meta.height - winH) * 0.5;
+						} else if (cfg.position === 'right') {
+							winX = meta.width - winW;
+							winY = (meta.height - winH) * 0.5;
+						}
+						const rect: CompositorOriginRect = {
+							x: winX + bx,
+							y: winY + by,
+							width: bw,
+							height: bh
+						};
+						cachedOriginRects.set(cacheKey, rect);
+						return rect;
+					}
+				}
+			} catch {
+				// Fall back to cached or estimated slot geometry
+			}
+		}
+
+		const cached = cachedOriginRects.get(cacheKey);
+		if (cached) return cached;
+
+		// Slot geometry estimate when the dock hasn't been hovered/revealed yet
+		const total = Math.max(1, latestEntriesRef.entries.length);
+		const idx = Math.max(0, latestIdxByKey.get(entryKey) ?? Math.floor(total * 0.5));
+		const step = cfg.iconSize + 14;
+		if (cfg.position === 'left') {
+			const totalH = total * step;
+			return {
+				x: cfg.margin + 8,
+				y: (meta.height - totalH) * 0.5 + idx * step + 7,
+				width: cfg.iconSize,
+				height: cfg.iconSize
+			};
+		}
+		if (cfg.position === 'right') {
+			const totalH = total * step;
+			return {
+				x: meta.width - cfg.margin - cfg.iconSize - 8,
+				y: (meta.height - totalH) * 0.5 + idx * step + 7,
+				width: cfg.iconSize,
+				height: cfg.iconSize
+			};
+		}
+		const totalW = total * step;
+		return {
+			x: (meta.width - totalW) * 0.5 + idx * step + 7,
+			y: meta.height - cfg.margin - cfg.iconSize - 8,
+			width: cfg.iconSize,
+			height: cfg.iconSize
+		};
+	}
+
+	function collectOriginAppIds(entry: DockAppEntry): string[] {
+		const ids = new Set<string>();
+		const add = (raw?: string | null) => {
+			const clean = String(raw ?? '').trim().replace(/\.desktop$/i, '');
+			if (clean) {
+				ids.add(clean);
+				ids.add(clean.toLowerCase());
+			}
+		};
+		add(entry.key);
+		add(entry.appId);
+		add(entry.desktopId);
+		if (entry.windows.length > 0) {
+			for (const w of entry.windows) add(w.appId);
+		}
+		const desktopStem = String(entry.desktopId ?? entry.appId ?? '')
+			.trim()
+			.replace(/\.desktop$/i, '');
+		const dotIdx = desktopStem.lastIndexOf('.');
+		if (dotIdx >= 0 && dotIdx + 1 < desktopStem.length) {
+			add(desktopStem.slice(dotIdx + 1));
+		}
+		if (entry.name) {
+			const cleanName = entry.name.trim();
+			if (cleanName && !/\s/.test(cleanName)) add(cleanName);
+			const slug = cleanName.toLowerCase().replace(/[^a-z0-9]+/g, '');
+			if (slug.length >= 2) add(slug);
+		}
+		return Array.from(ids);
+	}
+
+	function reportOriginForEntry(
+		monKey: string,
+		entry: DockAppEntry,
+		registerLaunch: boolean
+	): void {
+		const facet = compositor?.launchOrigins;
+		if (!facet) return;
+		const rect = computeDockItemOutputRect(monKey, entry.key);
+		const output = getMonitorOutputMeta(monKey).connector ?? undefined;
+		const sig = `${Math.round(rect.x)},${Math.round(rect.y)},${Math.round(rect.width)},${Math.round(rect.height)}`;
+		for (const appId of collectOriginAppIds(entry)) {
+			const dedupKey = `${output ?? ''}\0${appId.toLowerCase()}`;
+			if (lastReportedOriginSig.get(dedupKey) !== sig) {
+				lastReportedOriginSig.set(dedupKey, sig);
+				void facet.setAppOrigin(appId, rect, output);
+			}
+			if (registerLaunch) {
+				void facet.registerLaunchOrigin({
+					appId,
+					output,
+					rect,
+					ttlMs: 8000
+				});
+			}
+		}
+	}
+
 	function handleActivate(monKey: string, entry: DockAppEntry): void {
 		closePreview(monKey);
 		triggerLaunchHop(entry);
+		reportOriginForEntry(monKey, entry, entry.runningCount === 0);
 		void dockStore.activateEntry(entry);
-	}
-
-	function computeHotspotAnchor(pos: DockPosition): string {
-		if (pos === 'left') return 'left top bottom';
-		if (pos === 'right') return 'right top bottom';
-		return 'bottom left right';
 	}
 
 	function handleWindowPointerMove(monKey: string, x: number, y: number): void {
@@ -1008,7 +1682,7 @@
 		revealedByMonitor = { ...revealedByMonitor, [monKey]: true };
 		// If user glanced the edge and moved away before entering the dock, auto-hide after grace period
 		cancelHotspotGrace(monKey);
-		const graceMs = Math.max(950, cfg.leaveDelayMs + 500);
+		const graceMs = Math.max(520, cfg.leaveDelayMs + 280);
 		hotspotGraceTimers.set(
 			monKey,
 			setTimeout(() => {
@@ -1017,9 +1691,11 @@
 					cfg.visibility !== 'always' &&
 					!pointerInsideDock.get(monKey) &&
 					!menuOpenByMonitor[monKey] &&
+					!stackOpenByMonitor[monKey] &&
 					!previewKeyByMonitor[monKey] &&
 					!focusedByMonitor[monKey] &&
-					!draggingKeyByMonitor[monKey]
+					!draggingKeyByMonitor[monKey] &&
+					!externalDragByMonitor[monKey]
 				) {
 					dockStore.clearForceReveal();
 					revealedByMonitor = { ...revealedByMonitor, [monKey]: false };
@@ -1098,9 +1774,11 @@
 		const hideNow = () => {
 			if (
 				menuOpenByMonitor[monKey] ||
+				stackOpenByMonitor[monKey] ||
 				previewKeyByMonitor[monKey] ||
 				focusedByMonitor[monKey] ||
-				draggingKeyByMonitor[monKey]
+				draggingKeyByMonitor[monKey] ||
+				externalDragByMonitor[monKey]
 			) {
 				return;
 			}
@@ -1155,15 +1833,62 @@
 		const idx = latestIdxByKey.get(entryKey) ?? -1;
 		const cur = latestEntryByKey.get(entryKey);
 		if (idx >= 0) setHoveredItem(monKey, idx);
-		if (cur) schedulePreviewShow(monKey, cur);
+		if (hoveredEntryKeyByMonitor[monKey] !== entryKey) {
+			hoveredEntryKeyByMonitor = { ...hoveredEntryKeyByMonitor, [monKey]: entryKey };
+		}
+		if (cur) {
+			if (cur.runningCount > 0) requestThumbsForEntry(cur);
+			schedulePreviewShow(monKey, cur);
+		}
 	}
 
-	function handleItemPointerUp(entryKey: string, e: { button?: number }): void {
+	function handleItemPointerLeave(monKey: string, entryKey: string): void {
+		if (hoveredEntryKeyByMonitor[monKey] === entryKey) {
+			hoveredEntryKeyByMonitor = { ...hoveredEntryKeyByMonitor, [monKey]: null };
+		}
+		schedulePreviewHide(monKey);
+	}
+
+	function handleStackPointerEnter(monKey: string, folderPath: string, stackIdx: number): void {
+		if (draggingKeyByMonitor[monKey]) return;
+		closePreview(monKey);
+		const stackKey = `__stack__:${folderPath}`;
+		setHoveredItem(monKey, latestEntriesRef.entries.length + stackIdx);
+		if (hoveredEntryKeyByMonitor[monKey] !== stackKey) {
+			hoveredEntryKeyByMonitor = { ...hoveredEntryKeyByMonitor, [monKey]: stackKey };
+		}
+	}
+
+	function handleStackPointerLeave(monKey: string, folderPath: string): void {
+		const stackKey = `__stack__:${folderPath}`;
+		if (hoveredEntryKeyByMonitor[monKey] === stackKey) {
+			hoveredEntryKeyByMonitor = { ...hoveredEntryKeyByMonitor, [monKey]: null };
+		}
+	}
+
+	function handleTrashPointerEnter(monKey: string): void {
+		if (draggingKeyByMonitor[monKey]) return;
+		closePreview(monKey);
+		const stackOffset = cfg.showFolderStacks ? cfg.folderStacks.length : 0;
+		setHoveredItem(monKey, latestEntriesRef.entries.length + stackOffset);
+		if (hoveredEntryKeyByMonitor[monKey] !== '__trash__') {
+			hoveredEntryKeyByMonitor = { ...hoveredEntryKeyByMonitor, [monKey]: '__trash__' };
+		}
+	}
+
+	function handleTrashPointerLeave(monKey: string): void {
+		if (hoveredEntryKeyByMonitor[monKey] === '__trash__') {
+			hoveredEntryKeyByMonitor = { ...hoveredEntryKeyByMonitor, [monKey]: null };
+		}
+	}
+
+	function handleItemPointerUp(monKey: string, entryKey: string, e: { button?: number }): void {
 		// Middle mouse button (GTK button 2 -> W3C button 1) launches a new window
 		if (e.button !== 1) return;
 		const current = latestEntryByKey.get(entryKey);
 		if (!current) return;
 		triggerLaunchHop(current);
+		reportOriginForEntry(monKey, current, true);
 		dockStore.launchApp(current.desktopId ?? current.appId);
 	}
 
@@ -1188,7 +1913,7 @@
 
 	// Memoized widget registration & menu map cleanup per dock item button
 	function attachItemButton(monKey: string, entryKey: string) {
-		const menuKey = `${monKey}:${entryKey}`;
+		const menuKey = `${monKey}\0${entryKey}`;
 		const cached = itemButtonAttachments.get(menuKey);
 		if (cached) return cached;
 		const fn = setup((widget: any) => {
@@ -1202,33 +1927,176 @@
 		return fn;
 	}
 
+	function extractDropTargets(payload: NativeDropPayload, allowAnyUri = false): string[] {
+		const raw =
+			payload.files.length > 0
+				? payload.files
+				: payload.text
+					? payload.text
+							.split(/\r?\n/)
+							.map((line) => line.trim())
+							.filter(Boolean)
+					: [];
+
+		const out: string[] = [];
+		for (const item of raw) {
+			if (item.startsWith('/')) {
+				out.push(item);
+			} else if (/^file:\/\//i.test(item)) {
+				const stripped = item.replace(/^file:\/\//i, '');
+				try {
+					out.push(decodeURIComponent(stripped));
+				} catch {
+					out.push(stripped);
+				}
+			} else if (allowAnyUri && /^[a-z][a-z0-9+.-]*:\/\//i.test(item)) {
+				out.push(item);
+			}
+		}
+		return out;
+	}
+
+	function cancelSpringLoad(cacheKey: string): void {
+		const t = springLoadTimers.get(cacheKey);
+		if (!t) return;
+		clearTimeout(t);
+		springLoadTimers.delete(cacheKey);
+	}
+
+	function setExternalDragActive(monKey: string, active: boolean): void {
+		const prevTimer = externalDragLeaveTimers.get(monKey);
+		if (prevTimer) {
+			clearTimeout(prevTimer);
+			externalDragLeaveTimers.delete(monKey);
+		}
+		if (active) {
+			cancelDockLeave(monKey);
+			if (!externalDragByMonitor[monKey]) {
+				externalDragByMonitor = { ...externalDragByMonitor, [monKey]: true };
+			}
+			if (cfg.visibility !== 'always' && !revealedByMonitor[monKey]) {
+				revealedByMonitor = { ...revealedByMonitor, [monKey]: true };
+			}
+			return;
+		}
+		externalDragLeaveTimers.set(
+			monKey,
+			setTimeout(() => {
+				externalDragLeaveTimers.delete(monKey);
+				if (externalDragByMonitor[monKey]) {
+					externalDragByMonitor = { ...externalDragByMonitor, [monKey]: false };
+				}
+				maybeClearStickyReveal(monKey);
+			}, 120)
+		);
+	}
+
+	function clearExternalDragImmediately(monKey: string): void {
+		const prevTimer = externalDragLeaveTimers.get(monKey);
+		if (prevTimer) {
+			clearTimeout(prevTimer);
+			externalDragLeaveTimers.delete(monKey);
+		}
+		if (externalDragByMonitor[monKey]) {
+			externalDragByMonitor = { ...externalDragByMonitor, [monKey]: false };
+		}
+		queueMicrotask(() => maybeClearStickyReveal(monKey));
+	}
+
+	function attachHotspotDrop(monKey: string) {
+		const cached = hotspotDropAttachments.get(monKey);
+		if (cached) return cached;
+		const fn = nativeDropTarget({
+			accept: ['files', 'text'],
+			action: 'all',
+			hoverClass: '',
+			onEnter: () => {
+				setExternalDragActive(monKey, true);
+				revealFromEdge(monKey);
+			},
+			onLeave: () => {
+				setExternalDragActive(monKey, false);
+			},
+			onDrop: () => {
+				clearExternalDragImmediately(monKey);
+				return false;
+			}
+		});
+		hotspotDropAttachments.set(monKey, fn);
+		return fn;
+	}
+
+	function attachStageDrop(monKey: string) {
+		const cached = stageDropAttachments.get(monKey);
+		if (cached) return cached;
+		const fn = nativeDropTarget({
+			accept: ['files', 'text'],
+			action: 'all',
+			hoverClass: '',
+			onEnter: () => {
+				setExternalDragActive(monKey, true);
+			},
+			onMotion: (x: number, y: number) => {
+				setExternalDragActive(monKey, true);
+				if (!draggingKeyByMonitor[monKey]) {
+					const wave = getMagneticWave(monKey);
+					wave.setPosition(cfg.position);
+					wave.onPointerMotion(x, y);
+				}
+			},
+			onLeave: () => {
+				setExternalDragActive(monKey, false);
+			},
+			onDrop: () => {
+				clearExternalDragImmediately(monKey);
+				return false;
+			}
+		});
+		stageDropAttachments.set(monKey, fn);
+		return fn;
+	}
+
 	function attachItemDrop(monKey: string, entryKey: string) {
-		const cacheKey = `${monKey}:${entryKey}`;
+		const cacheKey = `${monKey}\0${entryKey}`;
 		const cached = itemDropAttachments.get(cacheKey);
 		if (cached) return cached;
 		const fn = nativeDropTarget({
 			accept: ['files', 'text'],
-			action: 'copy',
+			action: 'all',
 			hoverClass: 'dnd-drop-over',
 			onEnter: () => {
-				if (cfg.visibility !== 'always') {
-					revealedByMonitor = { ...revealedByMonitor, [monKey]: true };
+				setExternalDragActive(monKey, true);
+				cancelSpringLoad(cacheKey);
+				const current = latestEntryByKey.get(entryKey);
+				if (current && current.runningCount > 0) {
+					springLoadTimers.set(
+						cacheKey,
+						setTimeout(() => {
+							springLoadTimers.delete(cacheKey);
+							const latest = latestEntryByKey.get(entryKey);
+							if (!latest || latest.runningCount === 0) return;
+							const targetWin =
+								latest.windows.find((w) => w.focused) ?? latest.windows[0];
+							if (targetWin) {
+								void dockStore.focusWindow(targetWin);
+							}
+						}, SPRING_LOAD_DELAY_MS)
+					);
 				}
 			},
+			onLeave: () => {
+				cancelSpringLoad(cacheKey);
+				setExternalDragActive(monKey, false);
+			},
 			onDrop: (payload) => {
+				cancelSpringLoad(cacheKey);
+				clearExternalDragImmediately(monKey);
 				const current = latestEntryByKey.get(entryKey);
 				if (!current) return false;
-				const targets =
-					payload.files.length > 0
-						? payload.files
-						: payload.text
-							? payload.text
-									.split(/\r?\n/)
-									.map((line) => line.trim())
-									.filter((line) => line.startsWith('/') || /^[a-z][a-z0-9+.-]*:\/\//i.test(line))
-							: [];
+				const targets = extractDropTargets(payload, true);
 				if (targets.length === 0) return false;
 				triggerLaunchHop(current);
+				reportOriginForEntry(monKey, current, true);
 				return dockStore.launchAppWithFiles(current.desktopId ?? current.appId, targets);
 			}
 		});
@@ -1236,12 +2104,40 @@
 		return fn;
 	}
 
+	function attachTrashDrop(monKey: string) {
+		const cached = trashDropAttachments.get(monKey);
+		if (cached) return cached;
+		const fn = nativeDropTarget({
+			accept: ['files', 'text'],
+			action: 'all',
+			hoverClass: 'dnd-drop-over',
+			onEnter: () => {
+				setExternalDragActive(monKey, true);
+			},
+			onLeave: () => {
+				setExternalDragActive(monKey, false);
+			},
+			onDrop: (payload) => {
+				clearExternalDragImmediately(monKey);
+				const targets = extractDropTargets(payload, false);
+				if (targets.length === 0) return false;
+				void exec(['gio', 'trash', ...targets]).then((res) => {
+					if (res.ok) void recountTrash();
+				});
+				return true;
+			}
+		});
+		trashDropAttachments.set(monKey, fn);
+		return fn;
+	}
+
 	function attachItemMenu(monKey: string, entryKey: string) {
-		const menuKey = `${monKey}:${entryKey}`;
+		const menuKey = `${monKey}\0${entryKey}`;
 		const cached = itemMenuAttachments.get(menuKey);
 		if (cached) return cached;
 		const fn = contextMenuTrigger(() => {
 			closePreview(monKey);
+			clearHoveredItem(monKey);
 			menuOpenByMonitor = { ...menuOpenByMonitor, [monKey]: true };
 			return itemMenus.get(menuKey);
 		});
@@ -1254,6 +2150,7 @@
 		if (cached) return cached;
 		const fn = contextMenuTrigger(() => {
 			closePreview(monKey);
+			clearHoveredItem(monKey);
 			menuOpenByMonitor = { ...menuOpenByMonitor, [monKey]: true };
 			return trashMenus.get(monKey);
 		});
@@ -1261,7 +2158,7 @@
 		return fn;
 	}
 
-	function buildMenuItems(entry: DockAppEntry): ContextMenuItem[] {
+	function buildMenuItems(monKey: string, entry: DockAppEntry): ContextMenuItem[] {
 		const items: ContextMenuItem[] = [{ id: 'hdr', label: entry.name, section: true }];
 
 		if (entry.windows.length > 1) {
@@ -1282,7 +2179,10 @@
 				id: 'new-win',
 				label: 'New Window',
 				icon: 'open_in_new',
-				action: () => dockStore.launchApp(entry.desktopId ?? entry.appId)
+				action: () => {
+					reportOriginForEntry(monKey, entry, true);
+					dockStore.launchApp(entry.desktopId ?? entry.appId);
+				}
 			},
 			{
 				id: 'pin',
@@ -1292,6 +2192,31 @@
 				action: () => dockStore.togglePin(entry.desktopId ?? entry.appId)
 			}
 		);
+
+		if (entry.actions.length > 0) {
+			items.push({ id: 'sep-actions', label: '', separator: true });
+			for (const act of entry.actions.slice(0, 6)) {
+				items.push({
+					id: `action-${act.id}`,
+					label: act.name,
+					icon: 'bolt',
+					action: () => {
+						reportOriginForEntry(monKey, entry, true);
+						dockStore.launchAppAction(entry.desktopId ?? entry.appId, act.id);
+					}
+				});
+			}
+		}
+
+		const audioStream = dockStore.findAudioStream(entry);
+		if (audioStream) {
+			items.push({
+				id: 'toggle-audio-mute',
+				label: audioStream.muted ? 'Unmute App Audio' : 'Mute App Audio',
+				icon: audioStream.muted ? 'volume_up' : 'volume_off',
+				action: () => void dockStore.toggleEntryAudioMute(entry)
+			});
+		}
 
 		if (entry.runningCount > 0) {
 			items.push(
@@ -1311,10 +2236,10 @@
 </script>
 
 {#snippet renderDockItem(entry: DockAppEntry, monKey: string, visualIdx: number)}
-	{@const menuKey = `${monKey}:${entry.key}`}
-	{@const dots = Array.from({ length: entry.indicatorDots }, (_, i) => i)}
+	{@const menuKey = `${monKey}\0${entry.key}`}
 	{@const hovIdx = hoveredIndexByMonitor[monKey] ?? -1}
 	{@const dist = hovIdx >= 0 ? Math.abs(visualIdx - hovIdx) : 99}
+	{@const audioStream = dockStore.findAudioStream(entry)}
 	{@const showPreview =
 		previewKeyByMonitor[monKey] === entry.key &&
 		entry.runningCount > 0 &&
@@ -1323,7 +2248,7 @@
 	<box class="dock-item-wrap" hexpand vexpand>
 		<ContextMenu
 			label={`${entry.name} options`}
-			items={() => buildMenuItems(entry)}
+			items={() => buildMenuItems(monKey, entry)}
 			onbind={(api) => itemMenus.set(menuKey, api)}
 			onclose={() => {
 				menuOpenByMonitor = { ...menuOpenByMonitor, [monKey]: false };
@@ -1397,7 +2322,7 @@
 										can-target={false}
 									>
 										{#if win.focused}
-											<box class="dock-preview-focus-dot" valign="center" />
+											<box class="shell-indicator-dot dock-preview-focus-dot" valign="center" />
 										{/if}
 										<label
 											class="dock-preview-title"
@@ -1444,17 +2369,15 @@
 			vexpand
 			focusable
 			aria-label={`${entry.name}${entry.runningCount > 0 ? `, ${entry.runningCount} open ${entry.runningCount === 1 ? 'window' : 'windows'}` : ''}${entry.badgeCount > 0 ? `, ${entry.badgeCount} unread` : ''}${entry.progress !== null ? `, ${Math.round(entry.progress * 100)}% progress` : ''}${entry.focused ? ', focused' : ''}${entry.urgent ? ', needs attention' : ''}`}
-			tooltip={entry.runningCount > 0 ? undefined : entry.name}
 			onclick={() => handleActivate(monKey, entry)}
 			onpointerenter={() => handleItemPointerEnter(monKey, entry.key)}
-			onpointerleave={() => schedulePreviewHide(monKey)}
-			onpointerup={(e: { button?: number }) => handleItemPointerUp(entry.key, e)}
+			onpointerleave={() => handleItemPointerLeave(monKey, entry.key)}
+			onpointerup={(e: { button?: number }) => handleItemPointerUp(monKey, entry.key, e)}
 			onwheel={(e: { deltaY?: number; preventDefault?: () => void }) => handleItemWheel(entry.key, e)}
 			{@attach attachItemButton(monKey, entry.key)}
 			{@attach attachItemDrop(monKey, entry.key)}
 			{@attach attachItemMenu(monKey, entry.key)}
 		>
-			<overlay halign="center" valign="center">
 			<box
 				class="dock-item-inner"
 				orientation={isVertical ? 'horizontal' : 'vertical'}
@@ -1463,16 +2386,16 @@
 				valign="center"
 			>
 				{#if cfg.position === 'right'}
-					<box class="dock-dots vertical" orientation="vertical" spacing={2} valign="center">
-						{#each dots as d (d)}
-							<box class="dock-dot" class:focused={entry.focused} />
-						{/each}
+					<box class="dock-dots vertical" valign="center">
+						{#if entry.runningCount > 0}
+							<box class="shell-indicator-dot dock-dot" class:focused={entry.focused} />
+						{/if}
 					</box>
 				{/if}
 
-				<!-- Visually animated icon layer (`Gtk.Fixed` with `overflow="visible"` + GPU `Gsk.Transform`) -->
-				<fixed
-					class="dock-icon-fixed"
+				<!-- Visually animated icon layer inside non-measured `<overlay>` (`set_measure_overlay(..., false)` stops size jitter!) -->
+				<overlay
+					class="dock-icon-slot"
 					overflow="visible"
 					width-request={cfg.iconSize}
 					height-request={cfg.iconSize}
@@ -1481,76 +2404,109 @@
 					valign="center"
 				>
 					<box
-						class="dock-icon-visual"
+						width-request={cfg.iconSize}
+						height-request={cfg.iconSize}
 						can-target={false}
-						halign="center"
-						valign="center"
-						{@attach attachMagneticVisual(monKey, entry.key)}
+					/>
+					<fixed
+						type="overlay"
+						class="dock-icon-fixed"
+						overflow="visible"
+						can-target={false}
+						halign="fill"
+						valign="fill"
 					>
-						{#if entry.gicon}
-							<image class="dock-icon-img" gicon={entry.gicon} pixel-size={cfg.iconSize} />
-						{:else if entry.iconName}
-							{#if entry.iconName.startsWith('/') || entry.iconName.startsWith('file://')}
-								<image
-									class="dock-icon-img"
-									file={entry.iconName.startsWith('file://') ? entry.iconName.slice(7) : entry.iconName}
-									pixel-size={cfg.iconSize}
-								/>
-							{:else}
-								<image class="dock-icon-img" icon-name={entry.iconName} pixel-size={cfg.iconSize} />
-							{/if}
-						{:else}
-							<MatIcon name="apps" size={Math.round(cfg.iconSize * 0.65)} />
-						{/if}
-					</box>
-				</fixed>
+						<box
+							class="dock-icon-visual"
+							can-target={false}
+							halign="center"
+							valign="center"
+							{@attach attachMagneticVisual(monKey, entry.key)}
+						>
+							<overlay
+								class="dock-icon-badge-layer"
+								overflow="visible"
+								width-request={cfg.iconSize}
+								height-request={cfg.iconSize}
+								can-target={false}
+							>
+								{#if entry.gicon}
+									<image class="dock-icon-img" gicon={entry.gicon} pixel-size={cfg.iconSize} />
+								{:else if entry.iconName}
+									{#if entry.iconName.startsWith('/') || entry.iconName.startsWith('file://')}
+										<image
+											class="dock-icon-img"
+											file={entry.iconName.startsWith('file://') ? entry.iconName.slice(7) : entry.iconName}
+											pixel-size={cfg.iconSize}
+										/>
+									{:else}
+										<image class="dock-icon-img" icon-name={entry.iconName} pixel-size={cfg.iconSize} />
+									{/if}
+								{:else}
+									<MatIcon name="apps" size={Math.round(cfg.iconSize * 0.65)} />
+								{/if}
+
+								{#if entry.badgeCount > 0}
+									<label
+										type="overlay"
+										class="shell-badge dock-count-badge shell-num"
+										halign="end"
+										valign="start"
+										can-target={false}
+									>
+										{entry.badgeCount > 99 ? '99+' : String(entry.badgeCount)}
+									</label>
+								{:else if entry.urgent}
+									<box
+										type="overlay"
+										class="shell-badge dock-urgent-badge"
+										halign="end"
+										valign="start"
+										can-target={false}
+									/>
+								{/if}
+
+								{#if audioStream}
+									<box
+										type="overlay"
+										class={['dock-audio-badge', { muted: audioStream.muted }]}
+										halign={entry.badgeCount > 0 || entry.urgent ? 'start' : 'end'}
+										valign="start"
+										can-target={false}
+									>
+										<MatIcon name={audioStream.muted ? 'volume_off' : 'volume_up'} size={11} center />
+									</box>
+								{/if}
+
+								{#if entry.progress !== null}
+									<progressbar
+										type="overlay"
+										class="dock-progress-bar"
+										fraction={entry.progress}
+										halign="fill"
+										valign="end"
+										can-target={false}
+									/>
+								{/if}
+							</overlay>
+						</box>
+					</fixed>
+				</overlay>
 
 				{#if cfg.position === 'bottom'}
-					<box class="dock-dots horizontal" spacing={3} halign="center">
-						{#each dots as d (d)}
-							<box class="dock-dot" class:focused={entry.focused} />
-						{/each}
+					<box class="dock-dots horizontal" halign="center">
+						{#if entry.runningCount > 0}
+							<box class="shell-indicator-dot dock-dot" class:focused={entry.focused} />
+						{/if}
 					</box>
 				{:else if cfg.position === 'left'}
-					<box class="dock-dots vertical" orientation="vertical" spacing={2} valign="center">
-						{#each dots as d (d)}
-							<box class="dock-dot" class:focused={entry.focused} />
-						{/each}
+					<box class="dock-dots vertical" valign="center">
+						{#if entry.runningCount > 0}
+							<box class="shell-indicator-dot dock-dot" class:focused={entry.focused} />
+						{/if}
 					</box>
 				{/if}
 			</box>
-
-			{#if entry.badgeCount > 0}
-				<label
-					type="overlay"
-					class="dock-count-badge shell-num"
-					halign="end"
-					valign="start"
-					can-target={false}
-				>
-					{entry.badgeCount > 99 ? '99+' : String(entry.badgeCount)}
-				</label>
-			{:else if entry.urgent}
-				<box
-					type="overlay"
-					class="dock-urgent-badge"
-					halign="end"
-					valign="start"
-					can-target={false}
-				/>
-			{/if}
-
-			{#if entry.progress !== null}
-				<progressbar
-					type="overlay"
-					class="dock-progress-bar"
-					fraction={entry.progress}
-					halign="fill"
-					valign="end"
-					can-target={false}
-				/>
-			{/if}
-			</overlay>
 		</button>
 	</box>
 {/snippet}
@@ -1559,20 +2515,20 @@
 	{@const wantShow = shouldShowDock(target.key, target.connector)}
 	{@const isMounted = Boolean(mountedByMonitor[target.key])}
 	{@const isRevealerOpen = Boolean(revealOpenByMonitor[target.key])}
-	{@const hotspotAnchor = computeHotspotAnchor(cfg.position)}
 	{@const pinnedCount = dockStore.pinnedEntries.length}
 	{@const showSep =
 		cfg.showSeparator && pinnedCount > 0 && dockStore.runningOnlyEntries.length > 0}
-	{@const viewportCrossSize = cfg.iconSize + 60 + cfg.margin}
+	{@const viewportCrossSize = cfg.iconSize + 114 + cfg.margin}
+	{@const floatingLabelText = getFloatingLabelText(target.key)}
 
 	<!-- Edge Dwell Trigger Hotspot (active whenever dock revealer is closed in dodge-windows / auto-hide) -->
 	{#if dockStore.visible && cfg.visibility !== 'always' && !wantShow && !isRevealerOpen}
 		<window
 			class="dock-edge-hotspot no-blur"
 			class:tablet-mode={isTabletMode}
-			namespace="shell-dock-hotspot"
-			layer="overlay"
-			anchor={hotspotAnchor}
+			namespace="sauce-dock-hotspot"
+			layer="top"
+			anchor={cfg.position}
 			exclusivity="normal"
 			keymode="none"
 			decorated={false}
@@ -1580,13 +2536,12 @@
 		>
 			<box
 				class="dock-edge-hotspot-zone"
-				hexpand={!isVertical}
-				vexpand={isVertical}
-				height-request={isVertical ? undefined : isTabletMode ? 14 : 8}
-				width-request={isVertical ? (isTabletMode ? 14 : 8) : undefined}
+				width-request={isVertical ? (isTabletMode ? 12 : 6) : (isTabletMode ? 240 : 200)}
+				height-request={isVertical ? (isTabletMode ? 240 : 200) : (isTabletMode ? 12 : 6)}
 				onpointerenter={() => scheduleHotspotDwell(target.key)}
 				onpointermove={() => scheduleHotspotDwell(target.key)}
 				onpointerleave={() => cancelHotspotDwell(target.key)}
+				{@attach attachHotspotDrop(target.key)}
 				{@attach attachEdgeHotspotSwipe(target.key)}
 			/>
 		</window>
@@ -1598,7 +2553,7 @@
 			class:tablet-mode={isTabletMode}
 			class:vertical={isVertical}
 			namespace="shell-dock"
-			layer={cfg.visibility === 'always' ? 'top' : 'overlay'}
+			layer="top"
 			anchor={cfg.position}
 			exclusive-edge={cfg.position}
 			exclusivity={cfg.visibility === 'always' ? 'exclusive' : 'normal'}
@@ -1625,11 +2580,12 @@
 				<revealer
 					class="dock-revealer"
 					transition-type={revealTransitionType}
-					transition-duration={scaleDuration(210)}
+					transition-duration={scaleDuration(isRevealerOpen ? 200 : 170)}
 					reveal-child={isRevealerOpen}
 					halign={cfg.position === 'left' ? 'start' : cfg.position === 'right' ? 'end' : 'center'}
 					valign={cfg.position === 'bottom' ? 'end' : 'center'}
 				>
+					<overlay class="dock-stage-overlay" overflow="visible" halign="center" valign="center">
 					<box
 						onpointerenter={(e) => handleDockPointerEnter(target.key, e.offsetX, e.offsetY)}
 						onpointermove={(e) => handleDockPointerMove(target.key, e.offsetX, e.offsetY)}
@@ -1637,19 +2593,20 @@
 						onfocus={() => handleDockFocusEnter(target.key)}
 						onblur={() => handleDockFocusLeave(target.key)}
 						{@attach attachDockPresence(target.key)}
+						{@attach attachStageDrop(target.key)}
 						class="dock-stage dock-pos-{cfg.position}"
 						halign="center"
 						valign="center"
 					>
 						<box
 							{@attach attachRoving(target.key, isVertical)}
-							class="shell-dock-surface blur-target blur-r-modal dock-pos-{cfg.position}"
+							class="shell-surface-chrome shell-dock-surface blur-target blur-r-18 dock-pos-{cfg.position}"
 							margin-bottom={cfg.position === 'bottom' ? cfg.margin : 0}
 							margin-left={cfg.position === 'left' ? cfg.margin : 0}
 							margin-right={cfg.position === 'right' ? cfg.margin : 0}
 							class:vertical={isVertical}
 							orientation={isVertical ? 'vertical' : 'horizontal'}
-							spacing={6}
+							spacing={4}
 							halign="center"
 							valign="center"
 							accessible-role="toolbar"
@@ -1662,7 +2619,7 @@
 								{@const dragEntry = dragKey
 									? (dockStore.pinnedEntries.find((e) => e.key === dragKey) ?? null)
 									: null}
-								{#key `${isVertical}:${dockItemSize}`}
+								{#key `${isVertical}:${pinCrossSize}:${pinItemSize}`}
 									<overlay class="dock-pinned-dnd-wrap" halign="center" valign="center">
 										<box
 											{@attach pinDnd.list}
@@ -1738,16 +2695,30 @@
 								orientation={isVertical ? 'horizontal' : 'vertical'}
 								accessible-role="separator"
 							/>
-							<button
-								class="dock-item"
-								width-request={dockItemSize}
-								height-request={dockItemSize}
-								focusable
-								aria-label={trashCount > 0 ? `Trash (${trashCount} items)` : 'Trash (empty)'}
-								tooltip={trashCount > 0 ? `Trash · ${trashCount} items (Right-click to empty)` : 'Trash (empty)'}
-								{@attach attachTrashMenu(target.key)}
-								onclick={() => void openUriInAppScope('trash:///')}
-							>
+							{#if cfg.showFolderStacks && cfg.folderStacks.length > 0}
+								{#each cfg.folderStacks as folderPath, sIdx (folderPath)}
+									{@const stackKey = `__stack__:${folderPath}`}
+									<DockFolderStack
+										monKey={target.key}
+										{folderPath}
+										iconSize={cfg.iconSize}
+										position={cfg.position}
+										attachButton={attachItemButton(target.key, stackKey)}
+										attachVisual={attachMagneticVisual(target.key, stackKey)}
+										onHoverEnter={() => handleStackPointerEnter(target.key, folderPath, sIdx)}
+										onHoverLeave={() => handleStackPointerLeave(target.key, folderPath)}
+										onOpenChange={(open) => {
+											if (open) {
+												stackOpenByMonitor = { ...stackOpenByMonitor, [target.key]: folderPath };
+											} else if (stackOpenByMonitor[target.key] === folderPath) {
+												stackOpenByMonitor = { ...stackOpenByMonitor, [target.key]: null };
+												queueMicrotask(() => maybeClearStickyReveal(target.key));
+											}
+										}}
+									/>
+								{/each}
+							{/if}
+							<box class="dock-item-wrap" hexpand vexpand>
 								<ContextMenu
 									label="Trash actions"
 									items={trashMenuItems}
@@ -1757,16 +2728,99 @@
 										queueMicrotask(() => maybeClearStickyReveal(target.key));
 									}}
 								/>
-								<box class="dock-icon-visual" can-target={false} halign="center" valign="center">
-									<image
-										class="dock-icon-img"
-										icon-name={trashCount > 0 ? 'user-trash-full' : 'user-trash'}
-										pixel-size={cfg.iconSize}
-									/>
-								</box>
-							</button>
+
+								<button
+									class="dock-item dock-trash-btn"
+									hexpand
+									vexpand
+									focusable
+									aria-label={trashCount > 0 ? `Trash (${trashCount} items)` : 'Trash (empty)'}
+									onclick={() => void openUriInAppScope('trash:///')}
+									onpointerenter={() => handleTrashPointerEnter(target.key)}
+									onpointerleave={() => handleTrashPointerLeave(target.key)}
+									{@attach attachItemButton(target.key, '__trash__')}
+									{@attach attachTrashDrop(target.key)}
+									{@attach attachTrashMenu(target.key)}
+								>
+									<overlay halign="center" valign="center">
+										<box
+											class="dock-item-inner"
+											orientation={isVertical ? 'horizontal' : 'vertical'}
+											spacing={3}
+											halign="center"
+											valign="center"
+										>
+											{#if cfg.position === 'right'}
+												<box class="dock-dots vertical" valign="center" />
+											{/if}
+
+											<overlay
+												class="dock-icon-slot"
+												overflow="visible"
+												width-request={cfg.iconSize}
+												height-request={cfg.iconSize}
+												can-target={false}
+												halign="center"
+												valign="center"
+											>
+												<box
+													width-request={cfg.iconSize}
+													height-request={cfg.iconSize}
+													can-target={false}
+												/>
+												<fixed
+													type="overlay"
+													class="dock-icon-fixed"
+													overflow="visible"
+													can-target={false}
+													halign="fill"
+													valign="fill"
+												>
+													<box
+														class="dock-icon-visual"
+														can-target={false}
+														halign="center"
+														valign="center"
+														{@attach attachMagneticVisual(target.key, '__trash__')}
+													>
+														<image
+															class="dock-icon-img"
+															icon-name={trashCount > 0 ? 'user-trash-full' : 'user-trash'}
+															pixel-size={cfg.iconSize}
+														/>
+													</box>
+												</fixed>
+											</overlay>
+
+											{#if cfg.position === 'bottom'}
+												<box class="dock-dots horizontal" halign="center" />
+											{:else if cfg.position === 'left'}
+												<box class="dock-dots vertical" valign="center" />
+											{/if}
+										</box>
+									</overlay>
+								</button>
+							</box>
 						</box>
 					</box>
+					<fixed
+						type="overlay"
+						class="dock-label-layer"
+						can-target={false}
+						overflow="visible"
+						{@attach attachLabelLayer(target.key)}
+					>
+						{#if floatingLabelText}
+							<box
+								class="dock-floating-label"
+								can-target={false}
+								{@attach attachFloatingLabel(target.key)}
+							>
+								<label class="dock-label-text">{floatingLabelText}</label>
+							</box>
+						{/if}
+					</fixed>
+					</overlay>
 				</revealer>
 			</box>
 		</window>

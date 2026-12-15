@@ -133,7 +133,7 @@ export function createRofiModesProvider(opts: {
 		const argv = selected !== undefined ? [mode.filePath, selected] : [mode.filePath];
 		let stdout: string;
 		try {
-			const res = await exec(argv, { env });
+			const res = await exec(argv, { env, isolate: 'background', timeoutMs: 15_000 });
 			if (!res.ok) return null;
 			stdout = res.stdout.trim();
 		} catch {

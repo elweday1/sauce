@@ -338,6 +338,8 @@ class NmNetworkProvider implements NetworkContract {
 	#refreshTimer: ReturnType<typeof setTimeout> | null = null;
 	#scanTimer: ReturnType<typeof setTimeout> | null = null;
 	#wwanTimer: ReturnType<typeof setTimeout> | null = null;
+	#activeApUnsub: Unsubscribe | null = null;
+	#subscribedActiveApPath: string | null = null;
 	#refreshInFlight: Promise<void> | null = null;
 	#refreshQueued = false;
 	#tailscaleChecked = false;
@@ -565,82 +567,92 @@ class NmNetworkProvider implements NetworkContract {
 
 		if (!hasDbusBus('system')) return;
 
-		// Watch NetworkManager PropertiesChanged (WirelessEnabled, WwanEnabled, Connectivity, ActiveConnections, Devices, AP Strength)
+		// Watch NetworkManager root PropertiesChanged (WirelessEnabled, WwanEnabled, Connectivity, ActiveConnections, State, Metered)
 		this.#signalUnsubs.push(
 			subscribeDbusSignal(
 				'system',
 				{
 					sender: NM_BUS,
 					interfaceName: PROPS_IFACE,
-					member: 'PropertiesChanged'
+					member: 'PropertiesChanged',
+					objectPath: NM_PATH,
+					arg0: NM_IFACE
 				},
-				(unpacked, meta) => {
+				(unpacked) => {
 					if (!this.#started) return;
-					const objPath = meta.path;
 					if (!Array.isArray(unpacked) || unpacked.length < 2) return;
 					const [ifaceName, changed] = unpacked;
-					if (!changed || typeof changed !== 'object') return;
+					if (ifaceName !== NM_IFACE || !changed || typeof changed !== 'object') return;
 
-					if (objPath === NM_PATH && ifaceName === NM_IFACE) {
-						if ('WirelessEnabled' in changed) {
-							const enabled = Boolean(changed.WirelessEnabled);
-							this.#wifiEnabled = enabled;
-							if (enabled && this.#airplaneMode) {
-								this.#airplaneMode = false;
-							}
+					if ('WirelessEnabled' in changed) {
+						const enabled = Boolean(changed.WirelessEnabled);
+						this.#wifiEnabled = enabled;
+						if (enabled && this.#airplaneMode) {
+							this.#airplaneMode = false;
 						}
-						if ('Connectivity' in changed) {
-							this.#wifiCaptivePortal = Number(changed.Connectivity) === NM_CONNECTIVITY_PORTAL;
-						}
-						if (
-							'ActiveConnections' in changed ||
-							'PrimaryConnection' in changed ||
-							'WirelessEnabled' in changed ||
-							'WwanEnabled' in changed ||
-							'Connectivity' in changed ||
-							'State' in changed ||
-							'Metered' in changed
-						) {
-							this.#scheduleRefresh(140, 'ActiveConnections' in changed);
-						}
-					} else if (
-						ifaceName === NM_WIFI_IFACE ||
-						ifaceName === NM_DEVICE_IFACE ||
-						ifaceName === NM_WIRED_IFACE ||
-						ifaceName === NM_ACTIVE_IFACE
+					}
+					if ('Connectivity' in changed) {
+						this.#wifiCaptivePortal = Number(changed.Connectivity) === NM_CONNECTIVITY_PORTAL;
+					}
+					if (
+						'ActiveConnections' in changed ||
+						'PrimaryConnection' in changed ||
+						'WirelessEnabled' in changed ||
+						'WwanEnabled' in changed ||
+						'Connectivity' in changed ||
+						'State' in changed ||
+						'Metered' in changed
 					) {
-						if (ifaceName === NM_WIFI_IFACE && 'Bitrate' in changed) {
-							if (!this.#wifiDevicePath || objPath === this.#wifiDevicePath) {
-								const bitrateKbps = Number(changed.Bitrate ?? 0);
-								this.#wifiBitrateMbps =
-									this.#wifiConnected && Number.isFinite(bitrateKbps) && bitrateKbps > 0
-										? Math.round(bitrateKbps / 1000)
-										: 0;
-							}
-						}
-						if (
-							'ActiveAccessPoint' in changed ||
-							'State' in changed ||
-							'AccessPoints' in changed ||
-							'Metered' in changed ||
-							'Speed' in changed
-						) {
-							this.#scheduleRefresh(200);
-						}
-					} else if (ifaceName === NM_AP_IFACE && 'Strength' in changed) {
-						const activeAp = this.#apRecords.find((a) => a.inUse);
-						if (activeAp && activeAp.apPath === objPath) {
-							const sig = Math.max(0, Math.min(100, Number(changed.Strength ?? 0)));
-							if (Number.isFinite(sig)) {
-								this.#wifiSignal = sig;
-								activeAp.signal = sig;
-								this.#accessPoints = this.#apRecords.map(({ apPath: _p, ...rest }) => rest);
-							}
-						}
+						this.#scheduleRefresh(140, 'ActiveConnections' in changed);
 					}
 				}
 			)
 		);
+
+		// Watch scoped Device / Wireless / Wired / ActiveConnection PropertiesChanged (excludes neighbor AP & IP/DHCP storms)
+		const handleScopedNmProps = (unpacked: unknown, meta: { path: string }) => {
+			if (!this.#started) return;
+			if (!Array.isArray(unpacked) || unpacked.length < 2) return;
+			const [ifaceName, changed] = unpacked;
+			if (!changed || typeof changed !== 'object') return;
+
+			if (ifaceName === NM_WIFI_IFACE && 'Bitrate' in changed) {
+				if (!this.#wifiDevicePath || meta.path === this.#wifiDevicePath) {
+					const bitrateKbps = Number(changed.Bitrate ?? 0);
+					this.#wifiBitrateMbps =
+						this.#wifiConnected && Number.isFinite(bitrateKbps) && bitrateKbps > 0
+							? Math.round(bitrateKbps / 1000)
+							: 0;
+				}
+			}
+			if (
+				'ActiveAccessPoint' in changed ||
+				'State' in changed ||
+				'AccessPoints' in changed ||
+				'Metered' in changed ||
+				'Speed' in changed
+			) {
+				this.#scheduleRefresh(200);
+			}
+		};
+
+		for (const scopedIface of [NM_WIFI_IFACE, NM_DEVICE_IFACE, NM_WIRED_IFACE, NM_ACTIVE_IFACE]) {
+			this.#signalUnsubs.push(
+				subscribeDbusSignal(
+					'system',
+					{
+						sender: NM_BUS,
+						interfaceName: PROPS_IFACE,
+						member: 'PropertiesChanged',
+						arg0: scopedIface,
+						...(scopedIface === NM_WIFI_IFACE
+							? { match: (meta) => !this.#wifiDevicePath || meta.path === this.#wifiDevicePath }
+							: {})
+					},
+					handleScopedNmProps
+				)
+			);
+		}
 
 		// Watch Settings NewConnection / ConnectionRemoved for live saved Wi-Fi & VPN updates
 		for (const sigName of ['NewConnection', 'ConnectionRemoved']) {
@@ -705,6 +717,7 @@ class NmNetworkProvider implements NetworkContract {
 		}
 		this.#refreshQueued = false;
 		this.#wifiScanning = false;
+		this.#syncActiveApSubscription(null);
 
 		for (const unsub of this.#signalUnsubs) {
 			try {
@@ -944,20 +957,66 @@ class NmNetworkProvider implements NetworkContract {
 					scheduleWwan
 				)
 			);
-			this.#signalUnsubs.push(
-				subscribeDbusSignal(
-					'system',
-					{
-						sender: MM_BUS,
-						interfaceName: PROPS_IFACE,
-						member: 'PropertiesChanged'
-					},
-					scheduleWwan
-				)
-			);
+			for (const mmIface of [MM_MODEM_IFACE, MM_3GPP_IFACE]) {
+				this.#signalUnsubs.push(
+					subscribeDbusSignal(
+						'system',
+						{
+							sender: MM_BUS,
+							interfaceName: PROPS_IFACE,
+							member: 'PropertiesChanged',
+							arg0: mmIface
+						},
+						scheduleWwan
+					)
+				);
+			}
 		} catch {
 			// ModemManager not running
 		}
+	}
+
+	#syncActiveApSubscription(apPath: string | null): void {
+		const target = this.#started && apPath && apPath !== '/' ? apPath : null;
+		if (target === this.#subscribedActiveApPath) return;
+
+		if (this.#activeApUnsub) {
+			try {
+				this.#activeApUnsub();
+			} catch {
+				// ignore
+			}
+			this.#activeApUnsub = null;
+		}
+		this.#subscribedActiveApPath = target;
+		if (!target) return;
+
+		this.#activeApUnsub = subscribeDbusSignal(
+			'system',
+			{
+				sender: NM_BUS,
+				interfaceName: PROPS_IFACE,
+				member: 'PropertiesChanged',
+				objectPath: target,
+				arg0: NM_AP_IFACE
+			},
+			(unpacked, meta) => {
+				if (!this.#started || meta.path !== this.#subscribedActiveApPath) return;
+				if (!Array.isArray(unpacked) || unpacked.length < 2) return;
+				const [ifaceName, changed] = unpacked;
+				if (ifaceName !== NM_AP_IFACE || !changed || typeof changed !== 'object') return;
+				if (!('Strength' in changed)) return;
+				const activeAp = this.#apRecords.find((a) => a.inUse);
+				if (activeAp && activeAp.apPath === meta.path) {
+					const sig = Math.max(0, Math.min(100, Number(changed.Strength ?? 0)));
+					if (Number.isFinite(sig) && (sig !== this.#wifiSignal || sig !== activeAp.signal)) {
+						this.#wifiSignal = sig;
+						activeAp.signal = sig;
+						this.#accessPoints = this.#apRecords.map(({ apPath: _p, ...rest }) => rest);
+					}
+				}
+			}
+		);
 	}
 
 	#scheduleRefresh(delayMs = 180, includeTailscale = false): void {
@@ -1318,6 +1377,7 @@ class NmNetworkProvider implements NetworkContract {
 					this.#accessPoints = sortedAps.map(({ apPath: _p, ...rest }) => rest);
 
 					const activeAp = sortedAps.find((a) => a.inUse);
+					this.#syncActiveApSubscription(activeAp?.apPath ?? null);
 					if (activeAp) {
 						this.#wifiSsid = activeAp.ssid;
 						this.#wifiSignal = activeAp.signal;
@@ -1335,6 +1395,7 @@ class NmNetworkProvider implements NetworkContract {
 					// Wi-Fi properties unavailable
 				}
 			} else {
+				this.#syncActiveApSubscription(null);
 				this.#hotspotSupported = false;
 				this.#wifiConnected = false;
 				this.#wifiSsid = '';

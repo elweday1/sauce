@@ -37,9 +37,9 @@ export function createRetainedValue<T extends object>(
 			unsubUpdate?.();
 			unsubDispose?.();
 			activeHandle = ev;
-			current = data as T;
+			current = { ...(data as T) };
 			unsubUpdate = ev.onUpdate((next) => {
-				if (activeHandle === ev) current = next as T;
+				if (activeHandle === ev) current = { ...(next as T) };
 			});
 			unsubDispose = ev.onDispose(() => {
 				if (activeHandle === ev) {
@@ -79,11 +79,11 @@ export function createRetainedList<T extends object>(
 
 	const unsub =
 		ctx?.on(topic, (data, ev) => {
-			map.set(ev.id, data as T);
+			map.set(ev.id, { ...(data as T) });
 			sync();
 			const u1 = ev.onUpdate((next) => {
 				if (map.has(ev.id)) {
-					map.set(ev.id, next as T);
+					map.set(ev.id, { ...(next as T) });
 					sync();
 				}
 			});

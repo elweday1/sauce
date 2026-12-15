@@ -44,9 +44,22 @@ layer-rule {
     }
 }
 window-rule {
+    match app-id=r#"^(foot|kitty|dev\.zed\.Zed|vesktop|io\.github\.lgse\.Strata|strata)$"#
+    background-effect {
+        blur false
+        xray false
+        saturation 1.0
+        noise 0.0
+        shader {
+            off
+        }
+    }
+}
+window-rule {
     match app-id="^dev\\.shell\\.Desktop$"
     background-effect {
         blur false
+        xray false
         saturation 1.0
         noise 0.0
         shader {
@@ -92,9 +105,28 @@ layer-rule {
     }
 }
 window-rule {
+    match is-floating=false app-id=r#"^(foot|kitty|dev\.zed\.Zed|vesktop|io\.github\.lgse\.Strata|strata)$"#
+    background-effect {
+        blur true
+        xray true
+        saturation 1.8
+        noise 0.01
+    }
+}
+window-rule {
+    match is-floating=true app-id=r#"^(foot|kitty|dev\.zed\.Zed|vesktop|io\.github\.lgse\.Strata|strata)$"#
+    background-effect {
+        blur true
+        xray false
+        saturation 1.8
+        noise 0.01
+    }
+}
+window-rule {
     match app-id="^dev\\.shell\\.Desktop$"
     background-effect {
         blur true
+        xray false
         shader {
             param "tint" "{{surface | alpha(0.52)}}"
             param "accent" "{{secondary | alpha(1.0)}}"

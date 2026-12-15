@@ -60,6 +60,10 @@ async function loadTsModule(relPath) {
 								}
 							}
 							export function connectManaged() { return () => {}; }
+							export function safeRemoveController(widget, ctrl) {
+								try { ctrl?.set_propagation_phase?.(0); } catch {}
+								try { widget?.remove_controller?.(ctrl); } catch {}
+							}
 							export function getDbusConnection() { return null; }
 							export function buildInterfaceXml() { return '<node/>'; }
 							export function packVariant(s, v) { return v; }

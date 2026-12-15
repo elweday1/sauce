@@ -192,3 +192,19 @@ export interface InputModeContract {
 	hideOsk?(): Promise<void>;
 	toggleOsk?(): Promise<void>;
 }
+
+// Optional Capability: audio (used only via ctx.useOptional('audio'))
+
+export interface AudioStreamInfo {
+	readonly id: number | string;
+	readonly name: string;
+	readonly mediaName?: string;
+	readonly appId?: string;
+	readonly muted: boolean;
+	readonly active: boolean;
+}
+
+export interface AudioContract {
+	readonly streams: AudioStreamInfo[];
+	toggleStreamMute(streamId: number | string): Promise<void>;
+}

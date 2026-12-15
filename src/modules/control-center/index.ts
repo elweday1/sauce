@@ -65,7 +65,7 @@ export const controlCenterModule: ModuleBehavior<Record<string, unknown>> = {
 		const offSubpage = ctx.on('cc:subpage', (payload) => {
 			if (typeof payload === 'string' && payload) {
 				ccGrid.openSubpage(payload);
-				ctx.emit('bar:open-panel', { id: 'control-center', subpage: payload });
+				ctx.emit('panel:open', { id: 'control-center', subpage: payload });
 			}
 		});
 
@@ -73,7 +73,7 @@ export const controlCenterModule: ModuleBehavior<Record<string, unknown>> = {
 			const enabled = typeof payload === 'boolean' ? payload : undefined;
 			ccGrid.toggleEditMode(enabled);
 			if (ccGrid.editMode) {
-				ctx.emit('bar:open-panel', { id: 'control-center', subpage: 'edit' });
+				ctx.emit('panel:open', { id: 'control-center', subpage: 'edit' });
 			}
 		});
 
@@ -81,7 +81,7 @@ export const controlCenterModule: ModuleBehavior<Record<string, unknown>> = {
 			ccGrid.resetSubpages();
 			ccGrid.toggleEditMode(false);
 			ccGrid.isOpen = false;
-			ctx.emit('bar:close-panel', { id: 'control-center' });
+			ctx.emit('panel:close', { id: 'control-center' });
 		});
 
 		return () => {
@@ -103,7 +103,7 @@ export const controlCenterModule: ModuleBehavior<Record<string, unknown>> = {
 				} else if (cleanSub) {
 					ccGrid.openSubpage(cleanSub);
 				}
-				ctx.emit('bar:toggle-panel', { id: 'control-center', subpage: cleanSub });
+				ctx.emit('panel:toggle', { id: 'control-center', subpage: cleanSub });
 				return { ok: true, subpage: cleanSub ?? null, editMode: ccGrid.editMode };
 			},
 			open: (subpage?: string) => {
@@ -117,13 +117,13 @@ export const controlCenterModule: ModuleBehavior<Record<string, unknown>> = {
 				} else {
 					ccGrid.resetSubpages();
 				}
-				ctx.emit('bar:open-panel', { id: 'control-center', subpage: cleanSub });
+				ctx.emit('panel:open', { id: 'control-center', subpage: cleanSub });
 				return { ok: true, subpage: cleanSub ?? null, editMode: ccGrid.editMode };
 			},
 			close: () => {
 				ccGrid.resetSubpages();
 				ccGrid.toggleEditMode(false);
-				ctx.emit('bar:close-panel', { id: 'control-center' });
+				ctx.emit('panel:close', { id: 'control-center' });
 				return { ok: true };
 			},
 			edit: (arg?: string) => {
@@ -142,7 +142,7 @@ export const controlCenterModule: ModuleBehavior<Record<string, unknown>> = {
 							: undefined;
 				const editMode = ccGrid.toggleEditMode(force);
 				if (editMode) {
-					ctx.emit('bar:open-panel', { id: 'control-center', subpage: 'edit' });
+					ctx.emit('panel:open', { id: 'control-center', subpage: 'edit' });
 				}
 				return { editMode, canUndo: ccGrid.canUndo };
 			},

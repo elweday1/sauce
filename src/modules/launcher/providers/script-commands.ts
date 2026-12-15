@@ -148,7 +148,7 @@ export function createScriptCommandsProvider(opts: {
 			argv.push(args?.[def.name] ?? '');
 		}
 		try {
-			const res = await exec(argv);
+			const res = await exec(argv, { isolate: 'background', timeoutMs: 30_000 });
 			if (res.ok) {
 				return { output: res.stdout.trim(), ok: true };
 			}

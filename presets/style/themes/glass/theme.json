@@ -1,36 +1,37 @@
 {
-  "label": "Liquid Glass",
-  "description": "Frosted translucent glass with specular rims, soft glow, and dynamic wallpaper OKLCH accents",
+  "label": "Glass",
+  "description": "Expressive frosted glass with shape-morphing controls, wavy seekbars, optical refraction, and dynamic wallpaper accents",
   "modes": [
     "dark",
     "light"
   ],
   "material": {
     "finish": "glass",
-    "opacity": 0.42,
+    "opacity": 0.06,
     "blur": {
       "enabled": true,
       "radius": 16,
-      "noise": 0.015,
+      "noise": 0.008,
       "saturation": 1.8
     },
-    "sheen": 0.8,
+    "sheen": 0.55,
     "glow": 0.5
   },
   "shape": {
-    "corner": "rounded",
+    "corner": "stadium",
     "radius": 24,
-    "cap": "round"
+    "cap": "round",
+    "morph": true
   },
   "stroke": {
     "width": 1,
     "emphasis": "hairline"
   },
   "indicator": {
-    "form": "capsule",
+    "form": "wavy",
     "thickness": 14,
-    "handle": "none",
-    "stops": false
+    "handle": "bar",
+    "stops": true
   },
   "emphasis": {
     "active": "fill",
@@ -50,13 +51,13 @@
     "headers": "normal"
   },
   "motion": {
-    "scale": 1,
-    "feel": "smooth",
+    "scale": 1.05,
+    "feel": "bouncy",
     "reduceMotion": false
   },
   "icons": {
     "family": "rounded",
-    "weight": 400,
+    "weight": 500,
     "fill": "auto"
   },
   "chrome": {
@@ -69,8 +70,8 @@
   },
   "palette": {
     "dark": {
-      "bg": "#12151c",
-      "surface": "#191d26",
+      "bg": "#0c0f16",
+      "surface": "#111520",
       "card": "#222733",
       "fg": "#f3f6fc",
       "muted": "#9aa5b8",

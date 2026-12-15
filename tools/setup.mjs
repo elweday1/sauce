@@ -142,5 +142,20 @@ export async function cmdSetup(args = []) {
 		console.log(`\n    sudo tee /etc/pam.d/sauce >/dev/null <<'EOF'\n${pamSnippet}\nEOF\n`);
 	}
 
+	// 5b. Clean up deprecated GTK4 prefer-dark-theme setting that triggers libadwaita startup warnings
+	const gtk4IniPath = path.join(cfgHome, 'gtk-4.0', 'settings.ini');
+	if (existsSync(gtk4IniPath)) {
+		const rawIni = await fs.readFile(gtk4IniPath, 'utf8').catch(() => '');
+		if (/^\s*gtk-application-prefer-dark-theme\s*=/m.test(rawIni)) {
+			if (!dryRun) {
+				const cleanedIni = rawIni
+					.replace(/^\s*gtk-application-prefer-dark-theme\s*=.*\r?\n?/gm, '')
+					.replace(/\n{3,}/g, '\n\n');
+				await fs.writeFile(gtk4IniPath, cleanedIni, 'utf8');
+			}
+			console.log(`  [clean] Removed deprecated gtk-application-prefer-dark-theme from ${gtk4IniPath}`);
+		}
+	}
+
 	console.log('[sauce setup] Done.');
 }

@@ -480,9 +480,17 @@ export async function buildGjsBundle(options: BundleGjsOptions): Promise<esbuild
 export interface BuildUserModuleOptions {
 	/** Path to the user `.svelte` or `.ts` module entry file (e.g. `~/.config/shell/modules/foo.svelte`). */
 	entryPoint: string;
-	/** Destination ESM bundle path (optional when `write: false`). */
+	/** Destination ESM bundle path (optional when `write: false` or `outdir` is set). */
 	outfile?: string;
-	/** Write output to disk (default `true` when `outfile` is provided). */
+	/** Output directory for code-split module builds (`index.mjs` + `chunks/*.mjs`). */
+	outdir?: string;
+	/** Enable ESM code splitting when `outdir` is specified (defaults to `true`). */
+	splitting?: boolean;
+	/** Chunk naming template when `splitting` is enabled (defaults to `'chunks/[name]-[hash]'`). */
+	chunkNames?: string;
+	/** Entry naming template when `outdir` is specified (defaults to `'index'`). */
+	entryNames?: string;
+	/** Write output to disk (default `true` when `outfile` or `outdir` is provided). */
 	write?: boolean;
 	dev?: boolean;
 	async?: boolean;
@@ -530,9 +538,23 @@ export async function buildUserModule(options: BuildUserModuleOptions): Promise<
 		'default'
 	];
 
+	const isMultiOutput = Boolean(options.outdir);
+	const splitting = isMultiOutput ? (options.splitting ?? true) : false;
+
 	return esbuild.build({
-		entryPoints: [options.entryPoint],
-		...(options.outfile ? { outfile: options.outfile } : {}),
+		entryPoints: isMultiOutput
+			? { [options.entryNames ?? 'index']: options.entryPoint }
+			: [options.entryPoint],
+		...(isMultiOutput
+			? {
+					outdir: options.outdir,
+					splitting,
+					outExtension: { '.js': '.mjs' },
+					...(splitting ? { chunkNames: options.chunkNames ?? 'chunks/[name]-[hash]' } : {})
+				}
+			: options.outfile
+				? { outfile: options.outfile }
+				: {}),
 		...(options.write !== undefined ? { write: options.write } : {}),
 		bundle: true,
 		format: 'esm',

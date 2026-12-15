@@ -81,6 +81,31 @@ function createLineQueue(): LineQueue {
 	};
 }
 
+function maybeWrapScopedArgv(
+	GLib: any,
+	argv: readonly string[],
+	isolate?: 'background' | 'app' | false
+): string[] {
+	if (
+		(isolate === 'background' || isolate === 'app') &&
+		argv.length > 0 &&
+		argv[0] !== 'systemd-run' &&
+		GLib?.find_program_in_path?.('systemd-run')
+	) {
+		return [
+			'systemd-run',
+			'--user',
+			'--scope',
+			'--quiet',
+			'--collect',
+			`--slice=${isolate}.slice`,
+			'--',
+			...argv
+		];
+	}
+	return [...argv];
+}
+
 function createCleanGjsLauncher(
 	Gio: any,
 	GLib: any,
@@ -174,7 +199,8 @@ function createGjsProcessAdapter(): ProcessAdapter {
 
 				try {
 					const launcher = createCleanGjsLauncher(Gio, GLib, flags, opts);
-					const proc = launcher.spawnv([...argv]);
+					const scopedArgv = maybeWrapScopedArgv(GLib, argv, opts?.isolate);
+					const proc = launcher.spawnv(scopedArgv);
 
 					const onAbort = () => {
 						try {
@@ -267,7 +293,7 @@ function createGjsProcessAdapter(): ProcessAdapter {
 			flags |= outMode === 'ignore' ? Gio.SubprocessFlags.STDOUT_SILENCE : Gio.SubprocessFlags.STDOUT_PIPE;
 			flags |= errMode === 'ignore' ? Gio.SubprocessFlags.STDERR_SILENCE : Gio.SubprocessFlags.STDERR_PIPE;
 			const launcher = createCleanGjsLauncher(Gio, GLib, flags, opts);
-			const proc = launcher.spawnv([...argv]);
+			const proc = launcher.spawnv(maybeWrapScopedArgv(GLib, argv, opts?.isolate));
 
 			const outQueue = createLineQueue();
 			const errQueue = createLineQueue();

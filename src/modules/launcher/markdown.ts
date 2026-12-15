@@ -76,13 +76,19 @@ export function parseMarkdownBlocks(markdown: string): MarkdownBlock[] {
 			continue;
 		}
 
-		// Fenced code block
-		const fenceMatch = /^```([^\s`]*)\s*$/.exec(trimmed);
+		// Fenced code block (3+ backticks or tildes)
+		const fenceMatch = /^(`{3,}|~{3,})([^\s`~]*)\s*$/.exec(trimmed);
 		if (fenceMatch) {
-			const lang = fenceMatch[1] ?? '';
+			const fenceChar = fenceMatch[1][0];
+			const fenceLen = fenceMatch[1].length;
+			const lang = fenceMatch[2] ?? '';
 			const codeLines: string[] = [];
 			i++;
-			while (i < lines.length && !/^```\s*$/.test(lines[i].trim())) {
+			while (i < lines.length) {
+				const cand = lines[i].trim();
+				if (cand.length >= fenceLen && [...cand].every((c) => c === fenceChar)) {
+					break;
+				}
 				codeLines.push(lines[i]);
 				i++;
 			}
@@ -155,7 +161,7 @@ export function parseMarkdownBlocks(markdown: string): MarkdownBlock[] {
 			i < lines.length &&
 			lines[i].trim() !== '' &&
 			(paraLines.length === 0 ||
-				!/^(?:```|#{1,6}\s|[-*+]\s|\d+\.\s|>|!\[[^\]]*\]\([^)\s]+(?:\s+"[^"]*")?\)\s*$|([-*_])\1{2,}\s*$)/.test(
+				!/^(?:`{3,}|~{3,}|#{1,6}\s|[-*+]\s|\d+\.\s|>|!\[[^\]]*\]\([^)\s]+(?:\s+"[^"]*")?\)\s*$|([-*_])\1{2,}\s*$)/.test(
 					lines[i].trim()
 				))
 		) {

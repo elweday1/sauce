@@ -26,7 +26,7 @@
 	let mounted = $state(false);
 	let popRef: any = null;
 	let pointRect: { x: number; y: number } | null = null;
-	const attachPopAnim = animatePopover({ openDurationMs: 165, closeDurationMs: 110 });
+	const attachPopAnim = animatePopover({ openDurationMs: 160, closeDurationMs: 105 });
 	const attachRoving = rovingTabIndex({ orientation: 'vertical', wrap: true });
 	const instantClass = $derived(reduceMotion || isReducedMotion());
 

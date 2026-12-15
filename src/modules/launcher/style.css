@@ -60,26 +60,20 @@ button.lnch-scrim {
 	border-radius: var(--shell-radius-modal);
 	background-color: var(--shell-glass-modal);
 	background-image: var(--shell-modal-sheen);
-	border: 1px solid var(--shell-border-strong);
+	border: var(--sauce-stroke-width, 1px) solid var(--shell-border-strong);
 	box-shadow: var(--shell-shadow-modal);
 	color: var(--shell-fg);
 	opacity: 0;
-	transform: translateY(-14px) scale(0.955);
-	transition:
-		opacity calc(185ms * var(--shell-anim-scale)) cubic-bezier(0.2, 0, 0, 1),
-		transform calc(220ms * var(--shell-anim-scale)) cubic-bezier(0.2, 0, 0, 1);
+	transition: opacity calc(185ms * var(--shell-anim-scale)) var(--shell-ease-enter);
 }
 
 .lnch-dialog.entered {
 	opacity: 1;
-	transform: translateY(0) scale(1);
 }
 
-/* Pure opacity fade on exit so wayland_blur keeps a static region with zero per-frame rect churn */
 .lnch-dialog.closing {
 	opacity: 0;
-	transform: translateY(0) scale(1);
-	transition: opacity calc(125ms * var(--shell-anim-scale)) cubic-bezier(0.4, 0, 1, 1);
+	transition: opacity calc(165ms * var(--shell-anim-scale)) var(--shell-ease-exit);
 }
 
 .reduce-motion .lnch-dialog,
@@ -90,7 +84,6 @@ button.lnch-scrim {
 .reduce-motion .lnch-loading-bar.loading {
 	animation: none;
 	transition-duration: 0ms;
-	transform: none;
 	opacity: 1;
 }
 
@@ -104,7 +97,7 @@ window.lnch-window scrollbar {
 window.lnch-window scrollbar slider {
 	min-width: 4px;
 	min-height: 28px;
-	border-radius: var(--shell-radius-track, 999px);
+	border-radius: var(--shell-radius-track);
 	background-color: var(--shell-tint-3);
 	transition: background-color var(--shell-dur-fast) ease;
 }
@@ -184,13 +177,11 @@ window.lnch-window button.lnch-icon-btn {
 	min-width: 28px;
 	min-height: 28px;
 	padding: 0;
-	border-radius: var(--shell-radius-xs, 8px);
+	border-radius: var(--shell-radius-xs);
 	background-color: var(--shell-tint-1);
 	background-image: none;
 	border: 1px solid var(--shell-border);
 	box-shadow: none;
-	outline-width: 0px;
-	outline-color: transparent;
 	color: var(--shell-fg-subtle);
 	transition:
 		background-color var(--shell-dur-fast) ease,
@@ -204,17 +195,32 @@ window.lnch-window button.lnch-icon-btn:hover {
 	color: var(--shell-fg);
 }
 
-/* SearchableDropdown compact trigger */
-window.lnch-window button.lnch-dd-trigger {
+window.lnch-window button.lnch-icon-btn:focus-visible,
+window.lnch-window button.lnch-dd-trigger:focus-visible,
+window.lnch-window button.lnch-actions-trigger:focus-visible,
+window.lnch-window button.lnch-tab-btn:focus-visible,
+window.lnch-window button.lnch-result-btn:focus-visible,
+window.lnch-window button.lnch-meta-link:focus-visible,
+window.lnch-window button.lnch-meta-tag:focus-visible,
+window.lnch-window button.lnch-grid-tile:focus-visible,
+window.lnch-window button.lnch-footer-btn:focus-visible,
+window.lnch-window button.lnch-action-row:focus-visible,
+window.lnch-window button.lnch-md-code-copy:focus-visible,
+window.lnch-window button.lnch-detail-primary-btn:focus-visible {
+	outline: 2px solid var(--shell-focus-ring);
+	outline-offset: -2px;
+}
+
+/* SearchableDropdown & SearchBar Actions compact triggers */
+window.lnch-window button.lnch-dd-trigger,
+window.lnch-window button.lnch-actions-trigger {
 	min-height: 28px;
 	padding: 0 10px;
-	border-radius: var(--shell-radius-xs, 8px);
+	border-radius: var(--shell-radius-xs);
 	background-color: var(--shell-card-bg);
 	background-image: none;
 	border: 1px solid var(--shell-border);
 	box-shadow: none;
-	outline-width: 0px;
-	outline-color: transparent;
 	color: var(--shell-fg);
 	transition:
 		background-color var(--shell-dur-fast) ease,
@@ -222,21 +228,24 @@ window.lnch-window button.lnch-dd-trigger {
 }
 
 window.lnch-window button.lnch-dd-trigger:hover,
-window.lnch-window button.lnch-dd-trigger.active {
+window.lnch-window button.lnch-dd-trigger.active,
+window.lnch-window button.lnch-actions-trigger:hover,
+window.lnch-window button.lnch-actions-trigger.active {
 	background-color: var(--shell-card-hover);
 	border-color: var(--shell-focus-ring);
 }
 
-.lnch-dd-label {
+.lnch-dd-label,
+.lnch-actions-trigger-label {
 	font-size: 12px;
 	font-weight: 500;
 	color: var(--shell-fg);
 }
 
 .lnch-dd-popover {
-	border-radius: var(--shell-radius-control, 12px);
+	border-radius: var(--shell-radius-control);
 	background-color: var(--shell-surface-elevated);
-	border: 1px solid var(--shell-border-strong);
+	border: var(--sauce-stroke-width, 1px) solid var(--shell-border-strong);
 	box-shadow: var(--shell-shadow-popover);
 	animation: lnch-pop-in var(--shell-dur-fast) cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
@@ -262,12 +271,10 @@ window.lnch-window entry.lnch-arg-input,
 window.lnch-window entry.lnch-form-entry {
 	min-height: 34px;
 	padding: 0 10px;
-	border-radius: var(--shell-radius-xs, 8px);
+	border-radius: var(--shell-radius-xs);
 	background-color: var(--shell-well-bg);
 	border: 1px solid var(--shell-border);
 	box-shadow: none;
-	outline-width: 0px;
-	outline-color: transparent;
 	color: var(--shell-fg);
 	caret-color: var(--shell-secondary);
 	transition:
@@ -279,20 +286,16 @@ window.lnch-window entry.lnch-arg-input:focus-within,
 window.lnch-window entry.lnch-form-entry:focus-within {
 	border-color: var(--shell-focus-ring);
 	background-color: var(--shell-card-bg);
-	outline-width: 0px;
-	outline-color: transparent;
 }
 
 window.lnch-window button.lnch-tab-btn {
 	min-height: 28px;
 	padding: 0 10px;
-	border-radius: var(--shell-radius-xs, 8px);
+	border-radius: var(--shell-radius-xs);
 	background-color: var(--shell-card-bg);
 	background-image: none;
 	border: 1px solid var(--shell-border);
 	box-shadow: none;
-	outline-width: 0px;
-	outline-color: transparent;
 	color: var(--shell-fg-subtle);
 	transition:
 		background-color var(--shell-dur-fast) ease,
@@ -334,17 +337,15 @@ window.lnch-window button.lnch-tab-btn.on.destructive {
 	color: var(--shell-fg-muted);
 }
 
-/* ListItemDelegate: height 38px, radius 8px, crisp selection fill */
+/* ListItemDelegate: height 38px, crisp selection fill */
 window.lnch-window button.lnch-result-btn {
 	min-height: 38px;
 	padding: 0 10px;
-	border-radius: var(--shell-radius-xs, 8px);
+	border-radius: var(--shell-radius-xs);
 	background-color: transparent;
 	background-image: none;
 	border: 1px solid transparent;
 	box-shadow: none;
-	outline-width: 0px;
-	outline-color: transparent;
 	color: var(--shell-fg);
 	transition:
 		background-color var(--shell-dur-micro) cubic-bezier(0.22, 1, 0.36, 1),
@@ -356,8 +357,8 @@ window.lnch-window button.lnch-result-btn:hover {
 }
 
 window.lnch-window button.lnch-result-btn.selected {
-	background-color: var(--shell-tint-2);
-	border-color: var(--shell-border);
+	background-color: color-mix(in srgb, var(--shell-primary) 16%, var(--shell-card-hover));
+	border-color: color-mix(in srgb, var(--shell-secondary) 44%, var(--shell-border-strong));
 }
 
 .lnch-emoji-glyph {
@@ -400,9 +401,37 @@ window.lnch-window button.lnch-result-btn.selected {
 	color: var(--shell-fg);
 }
 
-/* Detail & Markdown View */
+/* Detail & Split-Pane Inline Preview */
+.lnch-split-detail {
+	background-color: color-mix(in srgb, var(--shell-well-bg) 52%, transparent);
+}
+
 .lnch-detail-body {
 	padding: 14px 16px;
+}
+
+.lnch-color-swatch-card {
+	padding: 8px 10px;
+	border-radius: var(--shell-radius-control);
+	background-color: var(--shell-card-bg);
+	border: 1px solid var(--shell-border-strong);
+}
+
+.lnch-color-swatch-box {
+	border-radius: var(--shell-radius-xs);
+	border: 1px solid var(--shell-border-strong);
+}
+
+.lnch-color-swatch-hex {
+	font-family: var(--shell-mono-font, monospace);
+	font-size: 13px;
+	font-weight: 700;
+	color: var(--shell-fg);
+}
+
+.lnch-color-swatch-sub {
+	font-family: var(--shell-mono-font, monospace);
+	font-size: 11px;
 }
 
 .lnch-md-h1 {
@@ -430,15 +459,40 @@ window.lnch-window button.lnch-result-btn.selected {
 
 .lnch-md-code-box {
 	padding: 10px 12px;
-	border-radius: var(--shell-radius-xs, 8px);
+	border-radius: var(--shell-radius-xs);
 	background-color: var(--shell-well-bg);
 	border: 1px solid var(--shell-border);
+}
+
+.lnch-md-code-header {
+	padding-bottom: 2px;
 }
 
 .lnch-md-code-lang {
 	font-size: 10px;
 	font-weight: 600;
 	color: var(--shell-fg-muted);
+}
+
+window.lnch-window button.lnch-md-code-copy {
+	min-width: 24px;
+	min-height: 24px;
+	padding: 2px;
+	border-radius: var(--shell-radius-xs);
+	background-color: transparent;
+	background-image: none;
+	border: 1px solid transparent;
+	box-shadow: none;
+	color: var(--shell-fg-muted);
+	transition:
+		background-color var(--shell-dur-micro) ease,
+		color var(--shell-dur-micro) ease;
+}
+
+window.lnch-window button.lnch-md-code-copy:hover {
+	background-color: var(--shell-tint-2);
+	border-color: var(--shell-border);
+	color: var(--shell-fg);
 }
 
 .lnch-md-code {
@@ -480,8 +534,6 @@ window.lnch-window button.lnch-meta-link {
 	background-image: none;
 	border: none;
 	box-shadow: none;
-	outline-width: 0px;
-	outline-color: transparent;
 	color: var(--shell-secondary);
 	font-size: 12px;
 }
@@ -493,10 +545,38 @@ window.lnch-window button.lnch-meta-tag {
 	background-image: none;
 	border: 1px solid var(--shell-border);
 	box-shadow: none;
-	outline-width: 0px;
-	outline-color: transparent;
 	font-size: 11px;
 	color: var(--shell-fg);
+}
+
+.lnch-detail-quickbar {
+	padding: 8px 14px;
+	border-top: 1px solid var(--shell-border);
+	background-color: var(--shell-well-bg);
+}
+
+window.lnch-window button.lnch-detail-primary-btn {
+	min-height: 28px;
+	padding: 0 10px;
+	border-radius: var(--shell-radius-xs);
+	background-color: var(--shell-card-bg);
+	background-image: none;
+	border: 1px solid var(--shell-border-strong);
+	box-shadow: none;
+	color: var(--shell-fg);
+	transition:
+		background-color var(--shell-dur-fast) ease,
+		border-color var(--shell-dur-fast) ease;
+}
+
+window.lnch-window button.lnch-detail-primary-btn:hover {
+	background-color: var(--shell-card-hover);
+	border-color: var(--shell-focus-ring);
+}
+
+.lnch-detail-primary-label {
+	font-size: 12px;
+	font-weight: 600;
 }
 
 /* Grid View */
@@ -506,13 +586,11 @@ window.lnch-window button.lnch-meta-tag {
 
 window.lnch-window button.lnch-grid-tile {
 	padding: 6px;
-	border-radius: var(--shell-radius-control, 12px);
+	border-radius: var(--shell-radius-control);
 	background-color: var(--shell-card-bg);
 	background-image: none;
 	border: 2px solid transparent;
 	box-shadow: none;
-	outline-width: 0px;
-	outline-color: transparent;
 	color: var(--shell-fg);
 	transition:
 		background-color var(--shell-dur-fast) ease,
@@ -525,12 +603,12 @@ window.lnch-window button.lnch-grid-tile:hover {
 }
 
 window.lnch-window button.lnch-grid-tile.selected {
-	background-color: var(--shell-card-hover);
+	background-color: color-mix(in srgb, var(--shell-primary) 14%, var(--shell-card-hover));
 	border-color: var(--shell-focus-ring);
 }
 
 .lnch-grid-media {
-	border-radius: var(--shell-radius-xs, 8px);
+	border-radius: var(--shell-radius-xs);
 	background-color: var(--shell-well-bg);
 }
 
@@ -561,8 +639,8 @@ window.lnch-window button.lnch-grid-tile.selected {
 	padding: 0 14px;
 	border-top: 1px solid var(--shell-border);
 	background-color: var(--shell-well-bg);
-	border-bottom-left-radius: var(--shell-radius-modal, 26px);
-	border-bottom-right-radius: var(--shell-radius-modal, 26px);
+	border-bottom-left-radius: calc(max(0px, var(--shell-radius-modal) - 2px));
+	border-bottom-right-radius: calc(max(0px, var(--shell-radius-modal) - 2px));
 }
 
 .lnch-footer-status {
@@ -580,13 +658,11 @@ window.lnch-window button.lnch-grid-tile.selected {
 window.lnch-window button.lnch-footer-btn {
 	min-height: 28px;
 	padding: 0 8px;
-	border-radius: var(--shell-radius-xs, 8px);
+	border-radius: var(--shell-radius-xs);
 	background-color: transparent;
 	background-image: none;
 	border: none;
 	box-shadow: none;
-	outline-width: 0px;
-	outline-color: transparent;
 	color: var(--shell-fg-muted);
 	transition:
 		background-color var(--shell-dur-fast) ease,
@@ -614,8 +690,9 @@ window.lnch-window button.lnch-footer-btn.active {
 	min-height: 20px;
 	padding: 0 5px;
 	border-radius: var(--shell-radius-control);
-	background-color: var(--shell-tint-2);
-	border: 1px solid var(--shell-border);
+	background-color: var(--shell-pill-bg);
+	border: 1px solid var(--shell-border-strong);
+	font-family: var(--shell-mono-font, monospace);
 	font-size: 11px;
 	font-weight: 600;
 	color: var(--shell-fg-subtle);
@@ -638,9 +715,10 @@ window.lnch-window button.lnch-footer-btn.active {
 /* ActionPanelPopover */
 .lnch-action-drawer {
 	padding: 0;
-	border-radius: var(--shell-radius-control, 12px);
-	background-color: var(--shell-surface-elevated);
-	border: 1px solid var(--shell-border-strong);
+	border-radius: var(--shell-radius-card);
+	background-color: color-mix(in srgb, var(--shell-surface-solid) 86%, transparent);
+	background-image: var(--shell-modal-sheen);
+	border: var(--sauce-stroke-width, 1px) solid var(--shell-border-strong);
 	box-shadow: var(--shell-shadow-popover);
 	color: var(--shell-fg);
 	animation: lnch-pop-in var(--shell-dur-fast) cubic-bezier(0.16, 1, 0.3, 1) forwards;
@@ -672,20 +750,24 @@ window.lnch-window button.lnch-footer-btn.active {
 window.lnch-window button.lnch-action-row {
 	min-height: 34px;
 	padding: 0 10px;
-	border-radius: var(--shell-radius-xs, 8px);
+	border-radius: var(--shell-radius-xs);
 	background-color: transparent;
 	background-image: none;
-	border: none;
+	border: 1px solid transparent;
 	box-shadow: none;
-	outline-width: 0px;
-	outline-color: transparent;
 	color: var(--shell-fg);
-	transition: background-color var(--shell-dur-micro) ease;
+	transition:
+		background-color var(--shell-dur-micro) ease,
+		border-color var(--shell-dur-micro) ease;
 }
 
-window.lnch-window button.lnch-action-row.selected,
 window.lnch-window button.lnch-action-row:hover {
-	background-color: var(--shell-tint-2);
+	background-color: var(--shell-tint-1);
+}
+
+window.lnch-window button.lnch-action-row.selected {
+	background-color: color-mix(in srgb, var(--shell-primary) 16%, var(--shell-card-hover));
+	border-color: color-mix(in srgb, var(--shell-secondary) 44%, var(--shell-border-strong));
 }
 
 window.lnch-window button.lnch-action-row.destructive {
@@ -698,11 +780,15 @@ window.lnch-window button.lnch-action-row.destructive {
 }
 
 /* ConfirmAlert & HUD */
+.lnch-alert-backdrop {
+	padding: 12px;
+}
+
 .lnch-alert-card {
 	padding: 16px;
-	border-radius: var(--shell-radius-card, 16px);
+	border-radius: var(--shell-radius-card);
 	background-color: var(--shell-surface-elevated);
-	border: 1px solid var(--shell-border-strong);
+	border: var(--sauce-stroke-width, 1px) solid var(--shell-border-strong);
 	box-shadow: var(--shell-shadow-modal);
 	color: var(--shell-fg);
 	animation: lnch-pop-in calc(140ms * var(--shell-anim-scale)) cubic-bezier(0.16, 1, 0.3, 1) forwards;
@@ -716,9 +802,9 @@ window.lnch-window button.lnch-action-row.destructive {
 
 .lnch-hud-pill {
 	padding: 8px 16px;
-	border-radius: var(--shell-radius-chip, 999px);
+	border-radius: var(--shell-radius-chip);
 	background-color: var(--shell-surface-elevated);
-	border: 1px solid var(--shell-border-strong);
+	border: var(--sauce-stroke-width, 1px) solid var(--shell-border-strong);
 	box-shadow: var(--shell-shadow-popover);
 	animation: lnch-pop-in calc(140ms * var(--shell-anim-scale)) cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }

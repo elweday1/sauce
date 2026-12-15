@@ -39,6 +39,7 @@
 	import {
 		ContextMenu,
 		contextMenuTrigger,
+		getA11yStore,
 		MatIcon,
 		ShellBoundary,
 		UndoToast,
@@ -73,33 +74,32 @@
 
 	const activeCtx = $derived(ctx ?? barState.ctx);
 	const cfg = $derived(barState.config);
+	const activeBarModuleIds = $derived([
+		...barState.layout.start,
+		...barState.layout.center,
+		...barState.layout.end
+	]);
 	const compositor = $derived(barState.compositor);
-	const inputMode = $derived(barState.inputMode);
+	const a11yStore = getA11yStore();
 	const isVertical = $derived(cfg.position === 'left' || cfg.position === 'right');
-	const isTabletMode = $derived(Boolean(inputMode?.tabletMode));
-	const configuredIdleUnmountMs = $derived.by(() => {
-		const raw = activeCtx?.config as Record<string, unknown> | undefined;
-		if (raw && ('idleUnmountMs' in raw || 'idle-unmount-ms' in raw)) {
-			return cfg.idleUnmountMs;
+	const isTabletMode = $derived(Boolean(a11yStore.current.largeTargets));
+	const DEFAULT_MONITOR_ENTRIES: MonitorEntry[] = [
+		{
+			monitor: null,
+			key: 'default',
+			connector: null,
+			edidKey: null,
+			width: 1920,
+			height: 1080,
+			orientation: 'landscape'
 		}
-		return undefined;
-	});
+	];
 
 	const monitorQuery = new MonitorQuery();
 	const monitorEntries = $derived.by<MonitorEntry[]>(() => {
 		const snaps = monitorQuery.current;
 		if (snaps.length === 0) {
-			return [
-				{
-					monitor: null,
-					key: 'default',
-					connector: null,
-					edidKey: null,
-					width: 1920,
-					height: 1080,
-					orientation: 'landscape'
-				}
-			];
+			return DEFAULT_MONITOR_ENTRIES;
 		}
 		return snaps.map((s, idx) => ({
 			monitor: s.monitor,
@@ -162,11 +162,89 @@
 		unmountTimers.set(monitorKey, setTimeout(finish, delay));
 	}
 
+	function splitCompositeBarKey(key: string): [string, string] {
+		const sep = key.indexOf('\0');
+		if (sep === -1) return [key, ''];
+		return [key.slice(0, sep), key.slice(sep + 1)];
+	}
+
+	function pruneBarRecord<T>(rec: Record<string, T>, activeKeys: Set<string>): Record<string, T> {
+		let dirty = false;
+		for (const k of Object.keys(rec)) {
+			if (!activeKeys.has(k)) {
+				dirty = true;
+				break;
+			}
+		}
+		if (!dirty) return rec;
+		const next: Record<string, T> = {};
+		for (const k of Object.keys(rec)) {
+			if (activeKeys.has(k)) next[k] = rec[k];
+		}
+		return next;
+	}
+
+	function pruneDetachedMonitors(activeKeys: Set<string>): void {
+		for (const key of [...unmountTimers.keys()]) {
+			if (!activeKeys.has(key)) cancelUnmountTimer(key);
+		}
+		for (const key of [...scrubTimers.keys()]) {
+			if (!activeKeys.has(key)) cancelHoverScrub(key);
+		}
+		for (const key of [...hotspotDwellTimers.keys()]) {
+			if (!activeKeys.has(key)) cancelHotspotDwell(key);
+		}
+		for (const key of [...barLeaveTimers.keys()]) {
+			if (!activeKeys.has(key)) cancelBarLeave(key);
+		}
+		for (const [k, entry] of editDndControllers.entries()) {
+			const [monKey] = splitCompositeBarKey(k);
+			if (!activeKeys.has(monKey)) {
+				entry.ctrl.cancel();
+				editDndControllers.delete(k);
+			}
+		}
+		for (const m of [
+			swipeStartXByMonitor,
+			surfaceWidgets,
+			pillAnchors,
+			overflowPopovers,
+			hiddenMenus,
+			surfaceAttachCache,
+			hotspotAttachCache,
+			swipeDownAttachCache,
+			barShortcutCache,
+			overflowPopoverAttachCache
+		] as const) {
+			for (const k of m.keys()) {
+				if (!activeKeys.has(k)) m.delete(k);
+			}
+		}
+		for (const m of [anchorAttachCache, barRovingCache, editMenus, editMenuAttachCache] as const) {
+			for (const k of m.keys()) {
+				const [monKey] = splitCompositeBarKey(k);
+				if (!activeKeys.has(monKey)) m.delete(k);
+			}
+		}
+		revealedByMonitor = pruneBarRecord(revealedByMonitor, activeKeys);
+		mountedByMonitor = pruneBarRecord(mountedByMonitor, activeKeys);
+		revealerOpenByMonitor = pruneBarRecord(revealerOpenByMonitor, activeKeys);
+		overflowOpenByMonitor = pruneBarRecord(overflowOpenByMonitor, activeKeys);
+		focusedByMonitor = pruneBarRecord(focusedByMonitor, activeKeys);
+		pillWidthsByMonitor = pruneBarRecord(pillWidthsByMonitor, activeKeys);
+	}
+
 	// Drive paired <revealer> enter + exit lifecycle for auto-hide & dodge-windows modes
 	$effect(() => {
 		const barVis = barPopouts.barVisible;
 		const always = cfg.visibility === 'always';
-		for (const entry of monitorEntries) {
+		const entries = monitorEntries;
+		const activeKeys = new Set<string>();
+		for (const entry of entries) {
+			activeKeys.add(entry.key);
+		}
+		untrack(() => pruneDetachedMonitors(activeKeys));
+		for (const entry of entries) {
 			const key = entry.key;
 			const shouldShow = barVis && (always || isBarRevealed(key, entry.connector));
 			untrack(() => {
@@ -201,6 +279,9 @@
 		if (!barState.editMode) {
 			editMenus.clear();
 			hiddenMenus.clear();
+			editMenuAttachCache.clear();
+			for (const { ctrl } of editDndControllers.values()) ctrl.cancel();
+			editDndControllers.clear();
 		}
 	});
 
@@ -216,6 +297,19 @@
 			editMenus.clear();
 			hiddenMenus.clear();
 			overflowPopovers.clear();
+			surfaceWidgets.clear();
+			pillAnchors.clear();
+			anchorAttachCache.clear();
+			surfaceAttachCache.clear();
+			hotspotAttachCache.clear();
+			swipeDownAttachCache.clear();
+			barShortcutCache.clear();
+			barRovingCache.clear();
+			editMenuAttachCache.clear();
+			overflowPopoverAttachCache.clear();
+			scrubPending.clear();
+			pillLoading.clear();
+			pillFailed.clear();
 		};
 	});
 
@@ -244,7 +338,7 @@
 	});
 
 	function getEditDnd(monitorKey: string, section: BarSection): SortableListController<string> {
-		const dndKey = `${monitorKey}:${section}`;
+		const dndKey = `${monitorKey}\0${section}`;
 		const sig = `${isVertical}:${cfg.height}:${cfg.spacing}`;
 		const cached = editDndControllers.get(dndKey);
 		if (cached && cached.sig === sig) return cached.ctrl;
@@ -377,17 +471,51 @@
 			});
 	}
 
-	// Trigger lazy loading ONLY for submodule IDs currently present in the bar layout
+	// Trigger lazy loading ONLY for submodule IDs currently present in the bar layout,
+	// and prune stale caches when modules are removed or unloaded.
 	$effect(() => {
-		void activeCtx;
-		const allIds = [
-			...barState.layout.start,
-			...barState.layout.center,
-			...barState.layout.end
-		];
-		for (const id of allIds) {
-			ensurePillLoaded(id);
+		const c = activeCtx;
+		const ids = activeBarModuleIds;
+		const activeSet = new Set(ids);
+		for (let i = 0; i < ids.length; i++) {
+			ensurePillLoaded(ids[i]);
 		}
+		untrack(() => {
+			for (const k of pillLoading) {
+				if (!activeSet.has(k)) pillLoading.delete(k);
+			}
+			for (const k of pillFailed) {
+				if (!activeSet.has(k)) pillFailed.delete(k);
+			}
+			for (const k of anchorAttachCache.keys()) {
+				const [, modId] = splitCompositeBarKey(k);
+				if (!activeSet.has(modId)) anchorAttachCache.delete(k);
+			}
+			for (const k of editMenuAttachCache.keys()) {
+				const [, modId] = splitCompositeBarKey(k);
+				if (!activeSet.has(modId)) editMenuAttachCache.delete(k);
+			}
+			for (const k of editMenus.keys()) {
+				if (!activeSet.has(splitCompositeBarKey(k)[1])) editMenus.delete(k);
+			}
+			const installedSet = c
+				? new Set(c.getActiveModules().map((m) => m.id))
+				: activeSet;
+			let dirtyPills = false;
+			for (const k of Object.keys(loadedPills)) {
+				if (!installedSet.has(k)) {
+					dirtyPills = true;
+					break;
+				}
+			}
+			if (dirtyPills) {
+				const next: Record<string, any> = {};
+				for (const k of Object.keys(loadedPills)) {
+					if (installedSet.has(k)) next[k] = loadedPills[k];
+				}
+				loadedPills = next;
+			}
+		});
 	});
 
 	function getAnchorFor(monitorKey: string, id: string): any {
@@ -500,7 +628,7 @@
 	}
 
 	function attachBarRoving(monitorKey: string, vertical: boolean) {
-		const key = `${monitorKey}:${vertical ? 'v' : 'h'}`;
+		const key = `${monitorKey}\0${vertical ? 'v' : 'h'}`;
 		let fn = barRovingCache.get(key);
 		if (!fn) {
 			fn = rovingTabIndex({
@@ -599,7 +727,8 @@
 				if (barPopouts.activeByMonitor[monitorKey]?.popoutId === pending.id) return;
 				barPopouts.open(pending.id, undefined, {
 					monitorKey,
-					anchorWidget: pending.anchor
+					anchorWidget: pending.anchor,
+					fromHoverScrub: true
 				});
 			}, 45)
 		);
@@ -644,11 +773,13 @@
 		}
 	}
 
+	const ZERO_MARGINS = Object.freeze({ top: 0, bottom: 0, left: 0, right: 0 });
+
 	function computeMargins(pos: BarPosition, floating: boolean, defloated: boolean, margin: number) {
 		// When `defloatOnMaximize` is enabled on a floating bar, keep layer-shell window anchored flush
 		// and animate the floating margins in CSS (`.floating-inset` <-> `.defloated`) at 180Hz!
 		if (!floating || defloated || cfg.defloatOnMaximize) {
-			return { top: 0, bottom: 0, left: 0, right: 0 };
+			return ZERO_MARGINS;
 		}
 		if (pos === 'top') return { top: margin, bottom: 0, left: margin, right: margin };
 		if (pos === 'bottom') return { top: 0, bottom: margin, left: margin, right: margin };
@@ -1024,10 +1155,10 @@
 	{@const hasPanel = Boolean(handle?.surfaces?.detail ?? handle?.surfaces?.panel)}
 	{@const PillComp = loadedPills[id] ?? null}
 	{@const isActive = barPopouts.activeByMonitor[entry.key]?.popoutId === id}
-	{@const menuKey = `${entry.key}:${id}`}
+	{@const menuKey = `${entry.key}\0${id}`}
 
 	{#if barState.editMode}
-		{@const dndKey = `${entry.key}:${section}`}
+		{@const dndKey = `${entry.key}\0${section}`}
 		{@const isDragging = draggingEditIdBySection[dndKey] === id}
 		<box
 			class="bar-edit-slot"
@@ -1091,7 +1222,7 @@
 		</box>
 	{:else if handle}
 		<box
-			class="bar-pill-slot"
+			class="shell-pill-slot bar-pill-slot"
 			class:active={isActive}
 			valign="center"
 			halign="center"
@@ -1191,7 +1322,7 @@
 {#snippet renderSortableSection(ids: string[], section: BarSection, entry: MonitorEntry)}
 	{#if barState.editMode && ids.length > 1}
 		{@const dnd = getEditDnd(entry.key, section)}
-		{@const dndKey = `${entry.key}:${section}`}
+		{@const dndKey = `${entry.key}\0${section}`}
 		{@const dragId = draggingEditIdBySection[dndKey] ?? null}
 		{@const dragLabel = dragId ? (resolveHandle(dragId)?.def.meta?.label ?? dragId) : ''}
 		{@const dragIcon = dragId ? (resolveHandle(dragId)?.def.meta?.icon ?? 'widgets') : 'widgets'}
@@ -1272,7 +1403,7 @@
 			class="bar-edge-hotspot no-blur"
 			class:tablet-mode={isTabletMode}
 			namespace="shell-bar-hotspot"
-			layer="overlay"
+			layer="top"
 			anchor={anchorStr}
 			exclusivity="normal"
 			keymode="none"
@@ -1303,7 +1434,7 @@
 			class:blur-r-0={defloated}
 			class:inactive-output={inactiveOutput}
 			namespace="shell-bar"
-			layer={cfg.visibility === 'always' ? 'top' : 'overlay'}
+			layer="top"
 			anchor={anchorStr}
 			exclusive-edge={cfg.position}
 			exclusivity={cfg.visibility === 'always' ? 'exclusive' : 'normal'}
@@ -1319,7 +1450,7 @@
 			<revealer
 				class="bar-revealer"
 				transition-type={barRevealTransition}
-				transition-duration={scaleDuration(210)}
+				transition-duration={scaleDuration(190)}
 				reveal-child={isBarRevealerOpen}
 			>
 			<centerbox
@@ -1333,7 +1464,7 @@
 				onpointerdown={(e) => handleBarTouchPointerDown(entry.key, e)}
 				{@attach attachBarSwipeDown(entry.key)}
 				{@attach attachBarRoving(entry.key, isVertical)}
-				class="shell-bar-surface blur-target bar-pos-{cfg.position}"
+				class="shell-surface-chrome shell-bar-surface blur-target bar-pos-{cfg.position}"
 				class:vertical={isVertical}
 				class:floating-inset={cfg.floating && cfg.defloatOnMaximize && !defloated}
 				class:defloated
@@ -1564,7 +1695,8 @@
 			monitorWidth={entry.width}
 			monitorHeight={entry.height}
 			barPosition={cfg.position}
-			idleUnmountMs={configuredIdleUnmountMs}
+			barModuleIds={activeBarModuleIds}
+			idleUnmountMs={cfg.idleUnmountMs}
 			getHostWidget={() => surfaceWidgets.get(entry.key)}
 			getAnchorWidget={(id) => getAnchorFor(entry.key, id)}
 			getSectionForModule={(id) => barState.findSection(id)}
@@ -1577,7 +1709,7 @@
 		class="bar-toast-window"
 		class:tablet-mode={isTabletMode}
 		namespace="shell-bar-toast"
-		layer="overlay"
+		layer="top"
 		anchor="bottom"
 		exclusivity="normal"
 		keymode="none"

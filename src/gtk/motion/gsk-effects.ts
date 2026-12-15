@@ -11,7 +11,7 @@
 
 import { getGI } from '../runtime/gi.js';
 import { desktopStyle } from '../reactivity/desktop.js';
-import { SignalScope } from '../runtime/signal-scope.js';
+import { safeRemoveController, SignalScope } from '../runtime/signal-scope.js';
 import type { GtkElementNode } from '../renderer/nodes.js';
 import {
 	getRefreshRateDt,
@@ -491,7 +491,7 @@ export function specularSpotlight(
 		scope.connect(motion, 'motion', (_m: any, x: number, y: number) => spot.moveTo(x, y));
 		scope.connect(motion, 'leave', () => spot.fadeOut());
 		overlay.add_controller(motion);
-		scope.add(() => overlay.remove_controller?.(motion));
+		scope.add(() => safeRemoveController(overlay, motion));
 		scope.add(() => {
 			try {
 				if (typeof spot.get_parent !== 'function' || spot.get_parent() === overlay) {
@@ -832,26 +832,50 @@ function getWavySeekbarClass(): any {
 			private _tickId = 0;
 			private _lastUs = 0;
 			private _onSeek: ((f: number) => void) | null = null;
+			private _clickCtrl: any = null;
+			private _clickSigId = 0;
 
 			constructor(params?: Record<string, unknown>) {
 				super(params as any);
 				this.set_hexpand?.(true);
 				this.set_size_request?.(-1, 22);
 				this.add_css_class?.('shell-wavy-seekbar-gpu');
+			}
 
-				if (Gtk.GestureClick) {
-					const click = new Gtk.GestureClick();
-					click.connect('pressed', (_g: any, _n: number, x: number) => {
-						const w = this.get_width();
-						if (w > 12 && this._onSeek) {
-							const f = Math.max(0, Math.min(1, (x - 6) / (w - 12)));
-							this._progTarget = f;
-							this._ensureTick();
-							this._onSeek(f);
-						}
-					});
-					this.add_controller(click);
+			private _attachClickController(): void {
+				if (this._clickCtrl || !Gtk.GestureClick || typeof this.add_controller !== 'function') return;
+				const click = new Gtk.GestureClick();
+				this._clickCtrl = click;
+				this._clickSigId = click.connect('pressed', (_g: any, _n: number, x: number) => {
+					const w = this.get_width();
+					if (w > 12 && this._onSeek) {
+						const f = Math.max(0, Math.min(1, (x - 6) / (w - 12)));
+						this._progTarget = f;
+						this._ensureTick();
+						this._onSeek(f);
+					}
+				});
+				this.add_controller(click);
+			}
+
+			private _detachClickController(): void {
+				const ctrl = this._clickCtrl;
+				if (!ctrl) return;
+				this._clickCtrl = null;
+				const sigId = this._clickSigId;
+				this._clickSigId = 0;
+				try {
+					if (sigId) ctrl.disconnect?.(sigId);
+					safeRemoveController(this, ctrl);
+				} catch {
+					// ignore already-destroyed widget
 				}
+			}
+
+			dispose(): void {
+				this._stopTick();
+				this._detachClickController();
+				this._onSeek = null;
 			}
 
 			update(progress: number, playing: boolean, onSeek?: (f: number) => void): void {
@@ -905,8 +929,14 @@ function getWavySeekbarClass(): any {
 				});
 			}
 
+			vfunc_map(): void {
+				super.vfunc_map();
+				this._attachClickController();
+			}
+
 			vfunc_unmap(): void {
 				this._stopTick();
+				this._detachClickController();
 				this._prog.value = this._progTarget;
 				this._prog.velocity = 0;
 				this._amp.value = this._ampTarget;
@@ -988,6 +1018,17 @@ export function wavySeekbar(
 			w = new Cls();
 			box.__shellWavySeekbar = w;
 			box.append(w);
+			if (Array.isArray(node?.listeners)) {
+				node.listeners.push({
+					type: '__wavy-seekbar__',
+					handler: () => {},
+					cleanup: () => {
+						const target = box.__shellWavySeekbar;
+						box.__shellWavySeekbar = null;
+						target?.dispose?.();
+					}
+				});
+			}
 		}
 		w.update(options.getProgress(), options.getPlaying(), options.onSeek);
 	};

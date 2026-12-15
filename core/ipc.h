@@ -13,7 +13,8 @@ typedef struct {
 typedef enum {
     PRETTY_NONE = 0,
     PRETTY_LIST = 1,
-    PRETTY_CHECK = 2
+    PRETTY_CHECK = 2,
+    PRETTY_LINES = 3
 } PrettyMode;
 
 int parse_ipc_flags(int argc, char **argv, IpcOpts *opts, char **pos_out, int max_pos);

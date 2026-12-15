@@ -57,7 +57,11 @@ export interface SearchProvider {
 	readonly name: string;
 	readonly categories: readonly SearchCategory[];
 	readonly priority?: number;
-	search(text: string, category?: SearchCategory): SearchResult[] | Promise<SearchResult[]>;
+	search(
+		text: string,
+		category?: SearchCategory,
+		signal?: AbortSignal
+	): SearchResult[] | Promise<SearchResult[]>;
 }
 
 export interface LauncherContract {
@@ -70,6 +74,7 @@ export interface LauncherContract {
 		onProgress?: (batch: SearchResult[], complete: boolean) => void
 	): Promise<SearchResult[]>;
 	registerProvider(provider: SearchProvider): Unsubscribe;
+	recordUsage?(itemId: string): void;
 	openExternal?(): Promise<boolean>;
 }
 

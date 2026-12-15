@@ -1,10 +1,11 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import type { ModuleContext } from '#host';
-	import { apps, paths } from '#sys/desktop';
+	import { apps, env, paths } from '#sys/desktop';
 	import { existsSync, listDirSync, readTextSync, remove, writeTextSync } from '#sys/fs';
 	import { MatIcon } from '#ui';
 	import { scaleDuration } from '#ui/motion';
+	import StatusBanner, { type PaneStatus } from './StatusBanner.svelte';
 
 	let { ctx }: { ctx?: ModuleContext<any> | null } = $props();
 
@@ -21,6 +22,15 @@
 		readonly name: string;
 	}
 
+	interface InstalledAppEntry {
+		readonly id: string;
+		readonly name: string;
+		readonly exec: string;
+		readonly comment: string;
+		readonly icon: string;
+		readonly terminal: boolean;
+	}
+
 	interface AutostartEntry {
 		readonly filename: string;
 		readonly name: string;
@@ -28,6 +38,7 @@
 		readonly exec: string;
 		readonly enabled: boolean;
 		readonly userOwned: boolean;
+		readonly hasSystemEntry: boolean;
 		readonly sourcePath: string;
 	}
 
@@ -114,8 +125,9 @@
 	let autostartEntries = $state<AutostartEntry[]>([]);
 	let showAddStartup = $state(false);
 	let addQuery = $state('');
-	let installedApps = $state<Array<{ id: string; name: string; exec: string; comment: string }>>([]);
+	let installedApps = $state<InstalledAppEntry[]>([]);
 	let backupStatus = $state('');
+	let status = $state<PaneStatus | null>(null);
 
 	function readTextFile(path: string): string | null {
 		try {
@@ -169,6 +181,48 @@
 		}
 	}
 
+	function findSourceDesktopFile(filename: string): string | null {
+		const dataDirs = [
+			paths.data('applications'),
+			paths.data('flatpak', 'exports', 'share', 'applications'),
+			...String(env.get('XDG_DATA_DIRS') ?? '/usr/local/share:/usr/share:/var/lib/flatpak/exports/share')
+				.split(':')
+				.map((d) => d.trim())
+				.filter(Boolean)
+				.map((d) => `${d.replace(/\/+$/, '')}/applications`)
+		];
+		const seen = new Set<string>();
+		for (const dir of dataDirs) {
+			if (!dir || seen.has(dir)) continue;
+			seen.add(dir);
+			const candidate = `${dir}/${filename}`;
+			if (existsSync(candidate)) {
+				return readTextFile(candidate);
+			}
+		}
+		return null;
+	}
+
+	function injectAutostartFlags(desktopContent: string, enabled: boolean): string {
+		const lines = desktopContent.split('\n').filter((l) => {
+			const t = l.trim();
+			return !/^(Hidden|NoDisplay|X-GNOME-Autostart-enabled)\s*=/.test(t);
+		});
+		const desktopEntryIdx = lines.findIndex((l) => l.trim() === '[Desktop Entry]');
+		let insertAt = lines.length;
+		if (desktopEntryIdx !== -1) {
+			const nextSection = lines.findIndex((l, i) => i > desktopEntryIdx && l.trim().startsWith('['));
+			insertAt = nextSection === -1 ? lines.length : nextSection;
+		}
+		lines.splice(
+			insertAt,
+			0,
+			`Hidden=${enabled ? 'false' : 'true'}`,
+			`X-GNOME-Autostart-enabled=${enabled ? 'true' : 'false'}`
+		);
+		return `${lines.join('\n').trim()}\n`;
+	}
+
 	function loadUserDirs(): void {
 		const home = paths.home();
 		const raw = readTextFile(paths.config('user-dirs.dirs')) ?? '';
@@ -176,7 +230,7 @@
 		for (const line of raw.split('\n')) {
 			const m = line.trim().match(/^(XDG_[A-Z]+_DIR)="(.+)"$/);
 			if (m) {
-				parsed.set(m[1], m[2].replace(/\$HOME/g, home));
+				parsed.set(m[1], m[2].replace(/\$\{?HOME\}?/g, home));
 			}
 		}
 		userDirs = USER_DIR_META.map((meta) => {
@@ -192,9 +246,24 @@
 		});
 	}
 
-	function openFolderPath(path: string): void {
+	async function openFolderPath(path: string, label = path): Promise<void> {
+		if (!existsSync(path)) {
+			status = {
+				tone: 'warn',
+				text: `${label} folder does not exist`,
+				detail: path
+			};
+			return;
+		}
 		const uri = `file://${path.split('/').map(encodeURIComponent).join('/')}`;
-		void apps.openUri(uri);
+		const ok = await apps.openUri(uri);
+		if (!ok) {
+			status = {
+				tone: 'danger',
+				text: `Could not open ${label}`,
+				detail: 'Verify that a default File Manager is selected under Default Applications.'
+			};
+		}
 	}
 
 	function loadDefaultApps(): void {
@@ -226,22 +295,67 @@
 		defaultApps = next;
 	}
 
-	function setDefaultAppById(cat: DefaultAppCategory, appId: string): void {
+	function getDisplayCandidates(
+		entry: { currentId: string; currentName: string; candidates: CandidateApp[] } | undefined
+	): CandidateApp[] {
+		const candidates = entry?.candidates ?? [];
+		if (candidates.length === 0) return [];
+		if (!entry?.currentId) {
+			return [{ id: '', name: 'Not set' }, ...candidates];
+		}
+		if (!candidates.some((c) => c.id === entry.currentId)) {
+			return [{ id: entry.currentId, name: entry.currentName || entry.currentId }, ...candidates];
+		}
+		return candidates;
+	}
+
+	function setDefaultAppById(
+		cat: DefaultAppCategory,
+		appId: string,
+		comboWidget?: { set_selected?: (i: number) => void },
+		prevIdx = 0
+	): void {
 		const entry = defaultApps[cat.id];
 		const app = entry?.candidates.find((c) => c.id === appId);
 		if (!app) return;
 		try {
+			let primaryOk = false;
+			let okCount = 0;
 			for (const mime of cat.mimes) {
-				apps.setDefaultForType?.(mime, app.id);
+				const ok = apps.setDefaultForType?.(mime, app.id) ?? false;
+				if (ok) okCount++;
+				if (mime === cat.primaryMime) primaryOk = ok;
 			}
 			loadDefaultApps();
+			if (!primaryOk || okCount === 0) {
+				comboWidget?.set_selected?.(prevIdx);
+				status = {
+					tone: 'danger',
+					text: `Could not set ${app.name} as default ${cat.label}`,
+					detail: 'Failed writing XDG MIME association in ~/.config/mimeapps.list.'
+				};
+				return;
+			}
+			status = {
+				tone: 'success',
+				text: `Default ${cat.label} set to ${app.name}`,
+				...(okCount < cat.mimes.length
+					? { detail: `Updated ${okCount} of ${cat.mimes.length} MIME types.` }
+					: {})
+			};
 		} catch (err) {
-			console.error(`[xdg] Failed to set default for ${cat.id}:`, err);
+			comboWidget?.set_selected?.(prevIdx);
+			status = {
+				tone: 'danger',
+				text: `Failed to set default ${cat.label}`,
+				detail: err instanceof Error ? err.message : String(err)
+			};
 		}
 	}
 
 	function loadAutostart(): void {
 		const userDir = getUserAutostartDir();
+		const systemFiles = new Set(listDesktopFilesInDir('/etc/xdg/autostart'));
 		const merged = new Map<string, AutostartEntry>();
 
 		const scanDir = (dir: string, userOwned: boolean) => {
@@ -260,6 +374,7 @@
 					exec: kv['Exec'] || '',
 					enabled: !hidden,
 					userOwned,
+					hasSystemEntry: systemFiles.has(filename),
 					sourcePath: fullPath
 				});
 			}
@@ -271,47 +386,61 @@
 		autostartEntries = [...merged.values()].sort((a, b) => a.name.localeCompare(b.name));
 	}
 
-	function toggleAutostart(entry: AutostartEntry, nextEnabled: boolean): void {
+	function toggleAutostart(
+		entry: AutostartEntry,
+		nextEnabled: boolean,
+		switchWidget?: { set_active?: (v: boolean) => void }
+	): void {
 		const userDir = getUserAutostartDir();
 		const targetPath = `${userDir}/${entry.filename}`;
-		let text = readTextFile(targetPath) ?? readTextFile(entry.sourcePath);
-		if (!text) {
-			text = `[Desktop Entry]\nType=Application\nName=${entry.name}\nExec=${entry.exec}\n`;
+		const raw =
+			readTextFile(targetPath) ??
+			readTextFile(entry.sourcePath) ??
+			`[Desktop Entry]\nType=Application\nName=${entry.name}\nExec=${entry.exec}\n`;
+		const nextText = injectAutostartFlags(raw, nextEnabled);
+		if (!writeTextFile(targetPath, nextText)) {
+			switchWidget?.set_active?.(entry.enabled);
+			status = {
+				tone: 'danger',
+				text: `Could not update startup entry "${entry.name}"`,
+				detail: `Failed writing ${targetPath}`
+			};
+			loadAutostart();
+			return;
 		}
-		const lines = text.split('\n').filter((l) => {
-			const t = l.trim();
-			return !t.startsWith('Hidden=') && !t.startsWith('X-GNOME-Autostart-enabled=');
-		});
-		const desktopEntryIdx = lines.findIndex((l) => l.trim() === '[Desktop Entry]');
-		let insertAt = lines.length;
-		if (desktopEntryIdx !== -1) {
-			const nextSection = lines.findIndex((l, i) => i > desktopEntryIdx && l.trim().startsWith('['));
-			insertAt = nextSection === -1 ? lines.length : nextSection;
-		}
-		lines.splice(
-			insertAt,
-			0,
-			`Hidden=${nextEnabled ? 'false' : 'true'}`,
-			`X-GNOME-Autostart-enabled=${nextEnabled ? 'true' : 'false'}`
-		);
-		writeTextFile(targetPath, `${lines.join('\n').trim()}\n`);
 		loadAutostart();
+		status = {
+			tone: 'success',
+			text: `${nextEnabled ? 'Enabled' : 'Disabled'} ${entry.name} at login`
+		};
 	}
 
 	async function removeUserAutostart(entry: AutostartEntry): Promise<void> {
 		const userDir = getUserAutostartDir();
+		const targetPath = `${userDir}/${entry.filename}`;
 		try {
-			await remove(`${userDir}/${entry.filename}`);
-		} catch {
-			// ignore
+			await remove(targetPath);
+			loadAutostart();
+			status = {
+				tone: 'success',
+				text: entry.hasSystemEntry
+					? `Reset "${entry.name}" to system autostart default`
+					: `Removed "${entry.name}" from login startup`
+			};
+		} catch (err) {
+			status = {
+				tone: 'danger',
+				text: `Could not remove "${entry.name}"`,
+				detail: err instanceof Error ? err.message : String(err)
+			};
+			loadAutostart();
 		}
-		loadAutostart();
 	}
 
 	function loadInstalledApps(): void {
 		try {
 			const all = apps.list();
-			const out: Array<{ id: string; name: string; exec: string; comment: string }> = [];
+			const out: InstalledAppEntry[] = [];
 			const seen = new Set<string>();
 			for (const info of all) {
 				const id = info.id;
@@ -323,7 +452,9 @@
 					id,
 					name,
 					exec,
-					comment: info.description
+					comment: info.description,
+					icon: info.icon ?? '',
+					terminal: Boolean(info.terminal)
 				});
 			}
 			out.sort((a, b) => a.name.localeCompare(b.name));
@@ -333,37 +464,72 @@
 		}
 	}
 
-	function addStartupApp(app: { id: string; name: string; exec: string; comment: string }): void {
+	function addStartupApp(app: InstalledAppEntry): void {
 		const userDir = getUserAutostartDir();
 		const filename = app.id.endsWith('.desktop') ? app.id : `${app.id}.desktop`;
-		const content = [
-			'[Desktop Entry]',
-			'Type=Application',
-			`Name=${app.name}`,
-			app.comment ? `Comment=${app.comment}` : '',
-			`Exec=${app.exec}`,
-			'Hidden=false',
-			'X-GNOME-Autostart-enabled=true'
-		]
-			.filter(Boolean)
-			.join('\n');
-		writeTextFile(`${userDir}/${filename}`, `${content}\n`);
+		const sourceDesktop = findSourceDesktopFile(filename);
+		const content = sourceDesktop
+			? injectAutostartFlags(sourceDesktop, true)
+			: `${[
+					'[Desktop Entry]',
+					'Type=Application',
+					`Name=${app.name}`,
+					app.comment ? `Comment=${app.comment}` : '',
+					app.icon ? `Icon=${app.icon}` : '',
+					`Exec=${app.exec}`,
+					`Terminal=${app.terminal ? 'true' : 'false'}`,
+					'Hidden=false',
+					'X-GNOME-Autostart-enabled=true'
+				]
+					.filter(Boolean)
+					.join('\n')}\n`;
+
+		const targetPath = `${userDir}/${filename}`;
+		if (!writeTextFile(targetPath, content)) {
+			status = {
+				tone: 'danger',
+				text: `Could not add "${app.name}" to startup`,
+				detail: `Failed writing ${targetPath}`
+			};
+			return;
+		}
 		showAddStartup = false;
 		addQuery = '';
 		loadAutostart();
+		status = {
+			tone: 'success',
+			text: `Added "${app.name}" to login startup`
+		};
 	}
 
 	function exportShellBackup(): void {
 		const src = paths.config('shell', 'settings.json');
+		if (!existsSync(src)) {
+			backupStatus = 'No ~/.config/shell/settings.json found yet';
+			status = {
+				tone: 'warn',
+				text: 'No saved shell settings file found yet',
+				detail: 'Modify a shell setting first to generate ~/.config/shell/settings.json.'
+			};
+			return;
+		}
 		const text = readTextFile(src);
 		if (!text) {
 			backupStatus = 'Could not read ~/.config/shell/settings.json';
+			status = {
+				tone: 'danger',
+				text: 'Could not read ~/.config/shell/settings.json'
+			};
 			return;
 		}
 		const stamp = new Date().toISOString().slice(0, 10);
 		const dest = `${paths.home()}/sauce-settings-backup-${stamp}.json`;
 		if (writeTextFile(dest, text)) {
 			backupStatus = `Saved backup to ~/sauce-settings-backup-${stamp}.json`;
+			status = {
+				tone: 'success',
+				text: `Exported backup to ~/sauce-settings-backup-${stamp}.json`
+			};
 			ctx?.emit('toast', {
 				kind: 'feedback',
 				level: 'success',
@@ -374,12 +540,25 @@
 			});
 		} else {
 			backupStatus = 'Failed to write backup file.';
+			status = {
+				tone: 'danger',
+				text: 'Failed to export settings backup',
+				detail: `Could not write ${dest}`
+			};
+			ctx?.emit('toast', {
+				kind: 'feedback',
+				level: 'error',
+				icon: 'error',
+				title: 'Backup Export Failed',
+				body: `Could not write ~/sauce-settings-backup-${stamp}.json`,
+				durationMs: 3200
+			});
 		}
 	}
 
 	function openConfigFolder(): void {
 		const cfgDir = paths.config('shell');
-		if (cfgDir) openFolderPath(cfgDir);
+		if (cfgDir) void openFolderPath(cfgDir, 'Shell Config');
 	}
 
 	const filteredInstalledApps = $derived.by(() => {
@@ -391,35 +570,52 @@
 				return !existing.has(fname);
 			})
 			.filter((a) => !q || `${a.name} ${a.id} ${a.comment}`.toLowerCase().includes(q))
-			.slice(0, 14);
+			.slice(0, 24);
 	});
 
 	onMount(() => {
 		loadDefaultApps();
 		loadUserDirs();
 		loadAutostart();
+		const unwatch = apps.watchInstalled(() => {
+			loadDefaultApps();
+			if (installedApps.length > 0 || showAddStartup) {
+				loadInstalledApps();
+			}
+		});
+		return () => unwatch();
 	});
 </script>
 
 <box orientation="vertical" spacing={18}>
+	<StatusBanner {status} ondismiss={() => (status = null)} />
+
 	<!-- Default Applications (Libadwaita PreferencesGroup + ComboRow) -->
 	<adw-preferencesgroup title="Default Applications" description="Choose system-wide XDG MIME handlers">
 		{#each DEFAULT_CATEGORIES as cat (cat.id)}
 			{@const entry = defaultApps[cat.id]}
-			{@const candidates = entry?.candidates ?? []}
-			{@const items = candidates.length > 0 ? candidates.map((c) => c.name) : [entry?.currentName || 'Not set']}
-			{@const selectedIdx = Math.max(0, candidates.findIndex((c) => c.id === entry?.currentId))}
+			{@const displayCandidates = getDisplayCandidates(entry)}
+			{@const items =
+				displayCandidates.length > 0
+					? displayCandidates.map((c) => c.name)
+					: [entry?.currentName || 'No handler installed']}
+			{@const selectedIdx = Math.max(
+				0,
+				displayCandidates.findIndex((c) => c.id === entry?.currentId)
+			)}
 			<adw-comborow
 				title={cat.label}
-				subtitle={cat.primaryMime}
+				subtitle={displayCandidates.length > 0
+					? cat.primaryMime
+					: `${cat.primaryMime} · No handler installed`}
 				enable-search={items.length > 6}
-				sensitive={candidates.length > 0}
+				sensitive={(entry?.candidates?.length ?? 0) > 0}
 				{items}
 				selected-index={selectedIdx}
-				onchange={(idx: number) => {
-					const picked = candidates[idx];
-					if (picked && picked.id !== entry?.currentId) {
-						setDefaultAppById(cat, picked.id);
+				onchange={(idx: number, w: any) => {
+					const picked = displayCandidates[idx];
+					if (picked && picked.id && picked.id !== entry?.currentId) {
+						setDefaultAppById(cat, picked.id, w, selectedIdx);
 					}
 				}}
 			>
@@ -447,7 +643,7 @@
 					title={dir.label}
 					subtitle={dir.displayPath}
 					activatable
-					onactivated={() => openFolderPath(dir.path)}
+					onactivated={() => void openFolderPath(dir.path, dir.label)}
 				>
 					<box
 						type="prefix"
@@ -463,12 +659,12 @@
 					</box>
 					<button
 						type="suffix"
-						class="m3-seg-btn"
+						class="shell-btn"
 						hexpand={false}
 						valign="center"
 						focusable
 						aria-label={`Open ${dir.label} folder`}
-						onclick={() => openFolderPath(dir.path)}
+						onclick={() => void openFolderPath(dir.path, dir.label)}
 					>
 						<label label="Open" />
 					</button>
@@ -484,7 +680,7 @@
 			transition-type="slide-down"
 			transition-duration={scaleDuration(180)}
 		>
-			<box class="kb-studio-card" orientation="vertical" spacing={8} hexpand>
+			<box class="kb-studio-card" orientation="vertical" spacing={10} hexpand>
 				<box spacing={8} valign="center" hexpand>
 					<MatIcon name="rocket_launch" size={15} class="shell-primary-icon" />
 					<label label="ADD LOGIN APPLICATION" xalign={0} class="kb-section-title" hexpand />
@@ -500,33 +696,42 @@
 						if (t !== addQuery) addQuery = t;
 					}}
 				/>
-				<box orientation="vertical" spacing={4} hexpand>
-					{#if filteredInstalledApps.length === 0}
-						<label label="No matching applications" class="m3-pref-desc" xalign={0} />
-					{:else}
-						{#each filteredInstalledApps as app (app.id)}
-							<centerbox hexpand>
-								<box type="start" orientation="vertical" spacing={1}>
-									<label label={app.name} xalign={0} class="m3-pref-title" ellipsize="end" />
-									{#if app.comment}
-										<label label={app.comment} xalign={0} class="m3-pref-desc" ellipsize="end" />
-									{/if}
-								</box>
-								<button
-									type="end"
-									class="m3-seg-btn"
-									focusable
-									onclick={() => addStartupApp(app)}
-								>
-									<box spacing={4} valign="center">
-										<MatIcon name="add" size={14} />
-										<label label="Add" />
+				{#if filteredInstalledApps.length === 0}
+					<label label="No matching applications" class="m3-pref-desc" xalign={0} />
+				{:else}
+					<scrolledwindow
+						hscrollbar-policy="never"
+						vscrollbar-policy="automatic"
+						max-content-height={260}
+						propagate-natural-height={true}
+					>
+						<box orientation="vertical" spacing={6} hexpand>
+							{#each filteredInstalledApps as app (app.id)}
+								<box spacing={10} valign="center" hexpand>
+									<box orientation="vertical" spacing={1} hexpand>
+										<label label={app.name} xalign={0} class="m3-pref-title" ellipsize="end" />
+										{#if app.comment}
+											<label label={app.comment} xalign={0} class="m3-pref-desc" ellipsize="end" />
+										{/if}
 									</box>
-								</button>
-							</centerbox>
-						{/each}
-					{/if}
-				</box>
+									<button
+										class="shell-btn"
+										hexpand={false}
+										valign="center"
+										focusable
+										aria-label={`Add ${app.name} to startup`}
+										onclick={() => addStartupApp(app)}
+									>
+										<box spacing={4} valign="center">
+											<MatIcon name="add" size={14} />
+											<label label="Add" />
+										</box>
+									</button>
+								</box>
+							{/each}
+						</box>
+					</scrolledwindow>
+				{/if}
 			</box>
 		</revealer>
 
@@ -536,12 +741,14 @@
 		>
 			<button
 				type="header-suffix"
-				class="m3-seg-btn active"
+				class={showAddStartup ? 'shell-btn' : 'shell-btn primary'}
 				valign="center"
 				focusable
+				aria-label={showAddStartup ? 'Close startup app picker' : 'Add startup app'}
 				onclick={() => {
 					showAddStartup = !showAddStartup;
-					if (showAddStartup && installedApps.length === 0) loadInstalledApps();
+					if (showAddStartup) loadInstalledApps();
+					else addQuery = '';
 				}}
 			>
 				<box spacing={5} valign="center">
@@ -550,53 +757,57 @@
 				</box>
 			</button>
 
-		{#if autostartEntries.length === 0}
-			<adw-statuspage
-				class="compact"
-				icon-name="system-run-symbolic"
-				title="No Startup Apps"
-				description="Add an application above to launch it automatically on login."
-			/>
-		{:else}
-			{#each autostartEntries as entry (entry.filename)}
-				<adw-switchrow
-					title={entry.name}
-					subtitle={entry.comment || entry.exec || entry.filename}
-					active={entry.enabled}
-					onchange={(next: boolean) => {
-						if (next !== entry.enabled) toggleAutostart(entry, Boolean(next));
-					}}
-				>
-					<box
-						type="prefix"
-						class="m3-pref-icon-well"
-						hexpand={false}
-						vexpand={false}
-						width-request={34}
-						height-request={34}
-						valign="center"
-						halign="center"
+			{#if autostartEntries.length === 0}
+				<adw-statuspage
+					class="compact"
+					icon-name="system-run-symbolic"
+					title="No Startup Apps"
+					description="Add an application above to launch it automatically on login."
+				/>
+			{:else}
+				{#each autostartEntries as entry (entry.filename)}
+					<adw-switchrow
+						title={entry.name}
+						subtitle={entry.comment || entry.exec || entry.filename}
+						active={entry.enabled}
+						onchange={(next: boolean, w: any) => {
+							if (next !== entry.enabled) toggleAutostart(entry, Boolean(next), w);
+						}}
 					>
-						<MatIcon name="rocket_launch" size={17} center />
-					</box>
-					{#if !entry.userOwned}
-						<label type="suffix" label="system" class="m3-source-pill" valign="center" />
-					{:else}
-						<button
-							type="suffix"
-							class="shell-icon-btn sm"
+						<box
+							type="prefix"
+							class="m3-pref-icon-well"
+							hexpand={false}
+							vexpand={false}
+							width-request={34}
+							height-request={34}
 							valign="center"
-							focusable
-							aria-label={`Remove ${entry.name} from startup`}
-							tooltip="Remove from ~/.config/autostart"
-							onclick={() => void removeUserAutostart(entry)}
+							halign="center"
 						>
-							<MatIcon name="delete" size={15} />
-						</button>
-					{/if}
-				</adw-switchrow>
-			{/each}
-		{/if}
+							<MatIcon name="rocket_launch" size={17} center />
+						</box>
+						{#if !entry.userOwned}
+							<label type="suffix" label="system" class="m3-source-pill" valign="center" />
+						{:else}
+							<button
+								type="suffix"
+								class="shell-icon-btn sm"
+								valign="center"
+								focusable
+								aria-label={entry.hasSystemEntry
+									? `Reset ${entry.name} to system default`
+									: `Remove ${entry.name} from startup`}
+								tooltip={entry.hasSystemEntry
+									? 'Remove user override (revert to system default)'
+									: 'Remove from ~/.config/autostart'}
+								onclick={() => void removeUserAutostart(entry)}
+							>
+								<MatIcon name={entry.hasSystemEntry ? 'restart_alt' : 'delete'} size={15} />
+							</button>
+						{/if}
+					</adw-switchrow>
+				{/each}
+			{/if}
 		</adw-preferencesgroup>
 	</box>
 
@@ -622,10 +833,11 @@
 			</box>
 			<button
 				type="suffix"
-				class="shell-btn-primary"
+				class="shell-btn primary"
 				hexpand={false}
 				valign="center"
 				focusable
+				aria-label="Export shell settings backup"
 				onclick={exportShellBackup}
 			>
 				<label label="Export" />
@@ -651,10 +863,11 @@
 			</box>
 			<button
 				type="suffix"
-				class="m3-seg-btn"
+				class="shell-btn"
 				hexpand={false}
 				valign="center"
 				focusable
+				aria-label="Open shell config directory"
 				onclick={openConfigFolder}
 			>
 				<label label="Open Folder" />

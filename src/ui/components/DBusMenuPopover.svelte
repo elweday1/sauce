@@ -15,6 +15,7 @@
 		copyToClipboard,
 		getGI,
 		rovingTabIndex,
+		safeRemoveController,
 		setup,
 		SignalScope
 	} from '#gtk';
@@ -209,7 +210,7 @@
 				return false;
 			});
 			widget.add_controller(keyCtrl);
-			scope.add(() => widget.remove_controller?.(keyCtrl));
+			scope.add(() => safeRemoveController(widget, keyCtrl));
 		}
 
 		scope.connect(widget, 'map', () => {

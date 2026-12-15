@@ -13,12 +13,12 @@ import { existsSync, writeTextSync } from '#sys/fs';
 import { spawn, type ChildProcess } from '#sys/process';
 
 export const CAVA_BAR_COUNT = 6;
-const REST_LEVELS: readonly number[] = [0.18, 0.18, 0.18, 0.18, 0.18, 0.18];
+const REST_LEVELS: readonly number[] = Object.freeze([0.18, 0.18, 0.18, 0.18, 0.18, 0.18]);
 
 const CAVA_CONFIG_TEXT = `[general]
 bars = ${CAVA_BAR_COUNT}
-framerate = 30
-sleep_timer = 0
+framerate = 20
+sleep_timer = 1
 lower_cutoff_freq = 75
 higher_cutoff_freq = 9000
 autosens = 1
@@ -70,6 +70,10 @@ export class CavaSpectrumStream {
 	#proc: ChildProcess | null = null;
 	#procExited = false;
 	#wantActive = false;
+	#consumerCount = 0;
+	#legacyActive = false;
+	#paused = false;
+	#wasSilent = true;
 	#restartTimer: ReturnType<typeof setTimeout> | null = null;
 	#killTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -77,10 +81,42 @@ export class CavaSpectrumStream {
 		return resolveBinary('cava') !== null;
 	}
 
+	/** Ref-counted consumer lease; returns an idempotent release function. */
+	acquire(): () => void {
+		this.#consumerCount += 1;
+		this.#reconcile();
+		let released = false;
+		return () => {
+			if (released) return;
+			released = true;
+			this.release();
+		};
+	}
+
+	release(): void {
+		if (this.#consumerCount <= 0) return;
+		this.#consumerCount = Math.max(0, this.#consumerCount - 1);
+		this.#reconcile();
+	}
+
+	setPaused(paused: boolean): void {
+		const next = Boolean(paused);
+		if (next === this.#paused) return;
+		this.#paused = next;
+		this.#reconcile();
+	}
+
 	setActive(active: boolean): void {
-		const target = Boolean(active && this.available);
+		this.#legacyActive = Boolean(active);
+		this.#reconcile();
+	}
+
+	#reconcile(): void {
+		const target = Boolean(
+			(this.#consumerCount > 0 || this.#legacyActive) && !this.#paused && this.available
+		);
 		if (target === this.#wantActive) {
-			if (target && !this.#proc) this.#start();
+			if (target && !this.#proc && this.#restartTimer === null) this.#start();
 			return;
 		}
 		this.#wantActive = target;
@@ -92,6 +128,9 @@ export class CavaSpectrumStream {
 	}
 
 	dispose(): void {
+		this.#consumerCount = 0;
+		this.#legacyActive = false;
+		this.#paused = false;
 		this.#wantActive = false;
 		this.#stop();
 	}
@@ -159,6 +198,26 @@ export class CavaSpectrumStream {
 		if (!trimmed) return;
 		const parts = trimmed.split(';');
 		if (parts.length < CAVA_BAR_COUNT) return;
+
+		let allZero = true;
+		for (let i = 0; i < CAVA_BAR_COUNT; i++) {
+			const raw = Number(parts[i]);
+			if (Number.isFinite(raw) && raw > 0) {
+				allZero = false;
+				break;
+			}
+		}
+
+		if (allZero) {
+			if (this.#wasSilent) return;
+			this.#wasSilent = true;
+			if (this.levels !== REST_LEVELS) {
+				this.levels = REST_LEVELS;
+			}
+			return;
+		}
+
+		this.#wasSilent = false;
 		const next: number[] = new Array(CAVA_BAR_COUNT);
 		let changed = false;
 		for (let i = 0; i < CAVA_BAR_COUNT; i++) {
@@ -166,10 +225,10 @@ export class CavaSpectrumStream {
 			const norm = Number.isFinite(raw) ? Math.max(0, Math.min(1, raw / 100)) : 0;
 			// Curve low amplitudes slightly upward so soft vocals remain legible on 15px bars
 			const shaped = Math.max(0.16, Math.min(0.98, 0.16 + Math.pow(norm, 0.72) * 0.82));
-			// Quantize to 2% steps so identical silence frames emit zero GTK redraws!
+			// Quantize to 2% steps so identical frames emit zero GTK redraws
 			const quantized = Math.round(shaped * 50) / 50;
 			next[i] = quantized;
-			if (Math.abs(quantized - (this.levels[i] ?? 0.18)) >= 0.02) {
+			if (Math.abs(quantized - (this.levels[i] ?? 0.18)) >= 0.019) {
 				changed = true;
 			}
 		}
@@ -181,6 +240,10 @@ export class CavaSpectrumStream {
 	#handleUnexpectedExit(proc: any): void {
 		if (this.#proc !== proc) return;
 		this.#teardownProc();
+		this.#wasSilent = true;
+		if (this.levels !== REST_LEVELS) {
+			this.levels = REST_LEVELS;
+		}
 		if (this.#wantActive) {
 			this.#restartTimer = setTimeout(() => {
 				this.#restartTimer = null;
@@ -220,6 +283,7 @@ export class CavaSpectrumStream {
 	#stop(): void {
 		this.#clearRestartTimer();
 		this.#teardownProc();
+		this.#wasSilent = true;
 		if (this.levels !== REST_LEVELS) {
 			this.levels = REST_LEVELS;
 		}

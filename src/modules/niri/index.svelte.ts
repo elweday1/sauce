@@ -22,6 +22,8 @@ import type {
 	CompositorContract,
 	CompositorKeybindsFacet,
 	CompositorKeyboardLayoutsFacet,
+	CompositorLaunchOriginsFacet,
+	CompositorOriginRect,
 	CompositorOutputConfigFacet,
 	CompositorOverviewFacet,
 	CompositorScreencastFacet,
@@ -31,6 +33,7 @@ import type {
 	OutputInfo,
 	OutputMode,
 	OutputTransform,
+	VisibleWindowRect,
 	WindowId,
 	WindowInfo,
 	WorkspaceId,
@@ -38,10 +41,11 @@ import type {
 } from './types.ts';
 import { createDbusClient, type DbusClient } from '#sys/dbus';
 import { monitors } from '#sys/desktop';
-import { existsSync } from '#sys/fs';
+import { existsSync, mkdir, readTextSync, watch } from '#sys/fs';
 import { exec } from '#sys/process';
 import { connectUnix, type UnixSocket } from '#sys/socket';
 import { SignalScope } from '#ui/surface';
+import type { WmColumnInfo, WmColumnTab } from '#ui';
 import { getEnv } from '#host/env';
 import { HOST_API_VERSION, type ModuleBehavior, type ModuleContext } from '#host';
 import { computeBackoffMs } from '#host/native';
@@ -68,6 +72,12 @@ interface RawNiriWindowLayout {
 	window_size?: [number, number];
 	tile_pos_in_workspace_view?: [number, number] | null;
 	window_offset_in_tile?: [number, number];
+	column_id?: number | null;
+	is_tabbed?: boolean;
+	tab_count?: number;
+	is_tab_pinned?: boolean;
+	is_column_tab_locked?: boolean;
+	tab_group?: string | null;
 }
 
 interface RawNiriWindow {
@@ -79,6 +89,7 @@ interface RawNiriWindow {
 	is_focused: boolean;
 	is_floating: boolean;
 	is_urgent: boolean;
+	icon_name?: string | null;
 	layout?: RawNiriWindowLayout;
 }
 
@@ -185,6 +196,64 @@ function toNiriTransformEnum(transform: OutputTransform): string {
 	}
 }
 
+let cachedSelfPid: number | null | undefined;
+const ownChildPidCache = new Map<number, boolean>();
+
+function getSelfPid(): number | null {
+	if (cachedSelfPid !== undefined) return cachedSelfPid;
+	try {
+		const raw = readTextSync('/proc/self/stat');
+		const firstSpace = raw.indexOf(' ');
+		const pid = Number.parseInt(firstSpace > 0 ? raw.slice(0, firstSpace) : raw, 10);
+		cachedSelfPid = Number.isInteger(pid) && pid > 0 ? pid : null;
+	} catch {
+		cachedSelfPid = null;
+	}
+	return cachedSelfPid;
+}
+
+function isOwnShellProcessOrChild(pid: number): boolean {
+	const selfPid = getSelfPid();
+	if (!selfPid || !Number.isInteger(pid) || pid <= 0) return false;
+	if (pid === selfPid) return true;
+	const cached = ownChildPidCache.get(pid);
+	if (cached !== undefined) return cached;
+	let isOwn = false;
+	try {
+		const stat = readTextSync(`/proc/${pid}/stat`);
+		const rparen = stat.lastIndexOf(')');
+		if (rparen !== -1) {
+			const fields = stat.slice(rparen + 1).trim().split(/\s+/);
+			const ppid = Number.parseInt(fields[1] ?? '', 10);
+			isOwn = ppid === selfPid;
+		}
+	} catch {
+		isOwn = false;
+	}
+	if (ownChildPidCache.size >= 64) {
+		const oldest = ownChildPidCache.keys().next().value;
+		if (oldest !== undefined) ownChildPidCache.delete(oldest);
+	}
+	ownChildPidCache.set(pid, isOwn);
+	return isOwn;
+}
+
+/**
+ * Returns `true` for Niri `ExtImageCopyCapture` casts spawned by Sauce itself (or its child
+ * helpers like `thumbs`), while keeping PipeWire shares and third-party captures visible.
+ */
+export function isInternalShellCaptureCast(
+	raw: RawNiriCast,
+	checkOwnPid: (pid: number) => boolean = isOwnShellProcessOrChild
+): boolean {
+	return (
+		raw.kind === 'ExtImageCopyCapture' &&
+		typeof raw.pid === 'number' &&
+		raw.pid > 0 &&
+		checkOwnPid(raw.pid)
+	);
+}
+
 function toCastSessionInfo(raw: RawNiriCast): CastSessionInfo {
 	let kind: CastSessionInfo['kind'] = 'nothing';
 	let targetId: WindowId | null = null;
@@ -226,6 +295,136 @@ function rgbFloatsToHex(rgb: readonly number[]): string | null {
 	return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`;
 }
 
+function columnsEqual(a: readonly WmColumnInfo[], b: readonly WmColumnInfo[]): boolean {
+	if (a.length !== b.length) return false;
+	for (let i = 0; i < a.length; i++) {
+		const x = a[i];
+		const y = b[i];
+		if (
+			x.columnId !== y.columnId ||
+			x.workspaceId !== y.workspaceId ||
+			x.output !== y.output ||
+			x.colIndex !== y.colIndex ||
+			x.width !== y.width ||
+			x.isTabbed !== y.isTabbed ||
+			x.tabCount !== y.tabCount ||
+			x.isTabLocked !== y.isTabLocked ||
+			x.tabGroup !== y.tabGroup ||
+			x.isActiveWorkspace !== y.isActiveWorkspace ||
+			x.isFocusedColumn !== y.isFocusedColumn ||
+			x.isFullscreenColumn !== y.isFullscreenColumn ||
+			x.activeWindowId !== y.activeWindowId ||
+			x.tabs.length !== y.tabs.length
+		) {
+			return false;
+		}
+		for (let j = 0; j < x.tabs.length; j++) {
+			const tx = x.tabs[j];
+			const ty = y.tabs[j];
+			if (
+				tx.id !== ty.id ||
+				tx.title !== ty.title ||
+				tx.appId !== ty.appId ||
+				tx.iconName !== ty.iconName ||
+				tx.rowIndex !== ty.rowIndex ||
+				tx.focused !== ty.focused ||
+				tx.urgent !== ty.urgent ||
+				tx.pinned !== ty.pinned ||
+				tx.fullscreen !== ty.fullscreen
+			) {
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
+function boolMapsEqual(a: Record<string, boolean>, b: Record<string, boolean>): boolean {
+	if (a === b) return true;
+	const keysA = Object.keys(a);
+	const keysB = Object.keys(b);
+	if (keysA.length !== keysB.length) return false;
+	for (const k of keysA) {
+		if (a[k] !== b[k]) return false;
+	}
+	return true;
+}
+
+function stringArraysEqual(a: readonly string[], b: readonly string[]): boolean {
+	if (a === b) return true;
+	if (a.length !== b.length) return false;
+	for (let i = 0; i < a.length; i++) {
+		if (a[i] !== b[i]) return false;
+	}
+	return true;
+}
+
+function castsEqual(a: readonly CastSessionInfo[], b: readonly CastSessionInfo[]): boolean {
+	if (a === b) return true;
+	if (a.length !== b.length) return false;
+	for (let i = 0; i < a.length; i++) {
+		const x = a[i];
+		const y = b[i];
+		if (
+			x.streamId !== y.streamId ||
+			x.sessionId !== y.sessionId ||
+			x.kind !== y.kind ||
+			x.targetId !== y.targetId ||
+			x.output !== y.output ||
+			x.isActive !== y.isActive ||
+			x.isDynamicTarget !== y.isDynamicTarget ||
+			x.pid !== y.pid
+		) {
+			return false;
+		}
+	}
+	return true;
+}
+
+function outputsEqual(a: readonly OutputInfo[], b: readonly OutputInfo[]): boolean {
+	if (a === b) return true;
+	if (a.length !== b.length) return false;
+	for (let i = 0; i < a.length; i++) {
+		const x = a[i];
+		const y = b[i];
+		if (
+			x.name !== y.name ||
+			x.make !== y.make ||
+			x.model !== y.model ||
+			x.serial !== y.serial ||
+			x.edidKey !== y.edidKey ||
+			x.x !== y.x ||
+			x.y !== y.y ||
+			x.width !== y.width ||
+			x.height !== y.height ||
+			x.scale !== y.scale ||
+			x.refreshHz !== y.refreshHz ||
+			x.transform !== y.transform ||
+			x.vrrSupported !== y.vrrSupported ||
+			x.vrrEnabled !== y.vrrEnabled ||
+			x.focused !== y.focused ||
+			x.enabled !== y.enabled ||
+			x.modes.length !== y.modes.length
+		) {
+			return false;
+		}
+		for (let j = 0; j < x.modes.length; j++) {
+			const mx = x.modes[j];
+			const my = y.modes[j];
+			if (
+				mx.width !== my.width ||
+				mx.height !== my.height ||
+				mx.refreshHz !== my.refreshHz ||
+				mx.preferred !== my.preferred ||
+				mx.current !== my.current
+			) {
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
 /* ---------- Niri Compositor Provider Implementation ---------- */
 
 class NiriCompositorProvider implements CompositorContract {
@@ -235,7 +434,10 @@ class NiriCompositorProvider implements CompositorContract {
 	outputs = $state.raw<OutputInfo[]>([]);
 	workspaces = $state.raw<WorkspaceInfo[]>([]);
 	windows = $state.raw<WindowInfo[]>([]);
+	columns = $state.raw<WmColumnInfo[]>([]);
 	#focusedOutputName = $state<string>('');
+	#focusedWindow = $state.raw<WindowInfo | null>(null);
+	#isFullscreen = $state<boolean>(false);
 	#lastEmittedActiveMonitor: string | null = null;
 	#overviewOpen = $state<boolean>(false);
 	#touchpadEnabled = $state<boolean | undefined>(undefined);
@@ -254,10 +456,12 @@ class NiriCompositorProvider implements CompositorContract {
 	#rawCasts = new Map<number, RawNiriCast>();
 	#windowInfoCache = new Map<number, WindowInfo>();
 	#workspaceInfoCache = new Map<number, WorkspaceInfo>();
+	#lastActiveWindowByColId = new Map<number, number>();
 	#maximizedByOutput = $state<Record<string, boolean>>({});
 	#maxOrTiledByOutput = $state<Record<string, boolean>>({});
 	#dirtyWorkspaces = false;
 	#dirtyWindows = false;
+	#dirtyColumns = false;
 	#dirtyOutputs = false;
 	#dirtyCasts = false;
 	#dirtyLayoutFlags = false;
@@ -283,6 +487,7 @@ class NiriCompositorProvider implements CompositorContract {
 	readonly colorPicker: CompositorColorPickerFacet;
 	readonly windowCapture: CompositorWindowCaptureFacet;
 	readonly keybinds: CompositorKeybindsFacet;
+	readonly launchOrigins: CompositorLaunchOriginsFacet;
 	readonly session: CompositorSessionFacet;
 
 	constructor(ctx: ModuleContext) {
@@ -461,6 +666,70 @@ class NiriCompositorProvider implements CompositorContract {
 						return false;
 					}
 				}
+			},
+			async listVisibleWindowRects(output: string): Promise<VisibleWindowRect[]> {
+				const targetOut = String(output ?? '').trim();
+				const activeWsIds = new Set<number>();
+				for (const ws of self.#rawWorkspaces.values()) {
+					if (ws.is_active && (!targetOut || ws.output === targetOut)) {
+						activeWsIds.add(ws.id);
+					}
+				}
+				if (activeWsIds.size === 0) return [];
+
+				const logical = targetOut ? self.#rawOutputs.get(targetOut)?.logical : null;
+				const maxW = logical?.width && logical.width > 0 ? logical.width : 10000;
+				const maxH = logical?.height && logical.height > 0 ? logical.height : 10000;
+
+				let rawList: RawNiriWindow[] = [...self.#rawWindows.values()];
+				try {
+					const res = await self.#sendNiriRequestAsync('Windows');
+					if (Array.isArray(res?.Windows)) {
+						rawList = res.Windows as RawNiriWindow[];
+					}
+				} catch {
+					// fallback to cached EventStream map
+				}
+
+				const rects: Array<VisibleWindowRect & { _rank: number }> = [];
+				for (const win of rawList) {
+					if (win.workspace_id === null || !activeWsIds.has(win.workspace_id)) continue;
+					const pos = win.layout?.tile_pos_in_workspace_view;
+					const sz = win.layout?.window_size;
+					if (!Array.isArray(pos) || pos.length < 2 || !Array.isArray(sz) || sz.length < 2) {
+						continue;
+					}
+					const off = win.layout?.window_offset_in_tile;
+					const x0 = Number(pos[0]) + (Array.isArray(off) ? Number(off[0]) || 0 : 0);
+					const y0 = Number(pos[1]) + (Array.isArray(off) ? Number(off[1]) || 0 : 0);
+					const w0 = Number(sz[0]);
+					const h0 = Number(sz[1]);
+					if (!Number.isFinite(x0) || !Number.isFinite(y0) || w0 <= 0 || h0 <= 0) continue;
+
+					const left = Math.max(0, Math.round(x0));
+					const top = Math.max(0, Math.round(y0));
+					const right = Math.min(maxW, Math.round(x0 + w0));
+					const bottom = Math.min(maxH, Math.round(y0 + h0));
+					const w = right - left;
+					const h = bottom - top;
+					if (w < 16 || h < 16) continue;
+
+					const rank = (win.is_floating ? 2 : 0) + (win.is_focused ? 1 : 0);
+					rects.push({
+						id: String(win.id),
+						title: win.title?.trim() || '',
+						appId: win.app_id?.trim() || '',
+						x: left,
+						y: top,
+						w,
+						h,
+						floating: Boolean(win.is_floating),
+						focused: Boolean(win.is_focused),
+						_rank: rank
+					});
+				}
+				rects.sort((a, b) => b._rank - a._rank);
+				return rects.map(({ _rank: _discard, ...rest }) => rest);
 			}
 		};
 
@@ -475,6 +744,67 @@ class NiriCompositorProvider implements CompositorContract {
 					category: b.category || 'System',
 					allowWhenLocked: b.allowWhenLocked || undefined
 				}));
+			}
+		};
+
+		this.launchOrigins = {
+			async registerLaunchOrigin(opts: {
+				token?: string;
+				appId?: string;
+				output?: string;
+				rect: CompositorOriginRect;
+				ttlMs?: number;
+			}): Promise<void> {
+				try {
+					await self.#sendNiriRequestAsync({
+						RegisterLaunchOrigin: {
+							token: opts.token ?? null,
+							app_id: opts.appId ?? null,
+							output: opts.output ?? null,
+							rect: {
+								x: opts.rect.x,
+								y: opts.rect.y,
+								width: Math.max(1, opts.rect.width),
+								height: Math.max(1, opts.rect.height)
+							},
+							ttl_ms: opts.ttlMs ?? 5000
+						}
+					});
+				} catch {
+					// Silently ignore on compositors without RegisterLaunchOrigin support
+				}
+			},
+			async setAppOrigin(appId: string, rect: CompositorOriginRect, output?: string): Promise<void> {
+				if (!appId) return;
+				try {
+					await self.#sendNiriRequestAsync({
+						SetAppOrigin: {
+							app_id: appId,
+							output: output ?? null,
+							rect: {
+								x: rect.x,
+								y: rect.y,
+								width: Math.max(1, rect.width),
+								height: Math.max(1, rect.height)
+							}
+						}
+					});
+				} catch {
+					// Silently ignore on compositors without SetAppOrigin support
+				}
+			},
+			async clearAppOrigin(appId: string, output?: string): Promise<void> {
+				if (!appId) return;
+				try {
+					await self.#sendNiriRequestAsync({
+						ClearAppOrigin: {
+							app_id: appId,
+							output: output ?? null
+						}
+					});
+				} catch {
+					// Silently ignore on compositors without ClearAppOrigin support
+				}
 			}
 		};
 
@@ -494,11 +824,11 @@ class NiriCompositorProvider implements CompositorContract {
 	}
 
 	get focusedWindow(): WindowInfo | null {
-		return this.windows.find((w) => w.focused) ?? null;
+		return this.#focusedWindow;
 	}
 
 	get isFullscreen(): boolean {
-		return Boolean(this.focusedWindow?.fullscreen);
+		return this.#isFullscreen;
 	}
 
 	get touchpadEnabled(): boolean | undefined {
@@ -553,16 +883,6 @@ class NiriCompositorProvider implements CompositorContract {
 			}
 		}
 
-		const boolMapsEqual = (a: Record<string, boolean>, b: Record<string, boolean>): boolean => {
-			const keysA = Object.keys(a);
-			const keysB = Object.keys(b);
-			if (keysA.length !== keysB.length) return false;
-			for (const k of keysA) {
-				if (a[k] !== b[k]) return false;
-			}
-			return true;
-		};
-
 		if (!boolMapsEqual(this.#maximizedByOutput, nextMax)) {
 			this.#maximizedByOutput = nextMax;
 		}
@@ -586,8 +906,73 @@ class NiriCompositorProvider implements CompositorContract {
 		);
 
 		void this.#initClamshellWatcher();
+		this.#initHeliumFaviconWatcher();
 		this.#connectEventStream();
 		this.#installEventBusBridge();
+	}
+
+	#heliumFavicons: { byTitle: Record<string, string>; byHost: Record<string, string> } = {
+		byTitle: {},
+		byHost: {}
+	};
+
+	#getHeliumFaviconDir(): string {
+		const runtimeDir = getEnv('XDG_RUNTIME_DIR') || '/tmp';
+		return `${runtimeDir}/helium-favicons`;
+	}
+
+	#reloadHeliumFavicons(): void {
+		const mapPath = `${this.#getHeliumFaviconDir()}/map.json`;
+		try {
+			if (!existsSync(mapPath)) return;
+			const parsed = JSON.parse(readTextSync(mapPath)) as {
+				byTitle?: Record<string, string>;
+				byHost?: Record<string, string>;
+			};
+			this.#heliumFavicons = {
+				byTitle: parsed.byTitle ?? {},
+				byHost: parsed.byHost ?? {}
+			};
+		} catch {
+			// Ignore transient parse errors while map.json is being replaced.
+		}
+	}
+
+	#initHeliumFaviconWatcher(): void {
+		const dir = this.#getHeliumFaviconDir();
+		void mkdir(dir, { recursive: true })
+			.catch(() => {})
+			.then(() => {
+				if (!this.#started) return;
+				this.#reloadHeliumFavicons();
+				this.#dirtyWindows = true;
+				this.#scheduleFlush();
+				this.#scope.add(
+					watch(dir, () => {
+						if (!this.#started) return;
+						this.#reloadHeliumFavicons();
+						this.#dirtyWindows = true;
+						this.#scheduleFlush();
+					})
+				);
+			});
+	}
+
+	#resolveHeliumFavicon(appId: string, title: string): string | null {
+		if (appId !== 'helium' && !appId.startsWith('chrome-')) return null;
+		const { byTitle, byHost } = this.#heliumFavicons;
+		const cleanTitle = title.replace(/\s*[-—]\s*Helium$/i, '').trim();
+		const byTitleHit = byTitle[title] ?? (cleanTitle ? byTitle[cleanTitle] : undefined);
+		if (byTitleHit && existsSync(byTitleHit)) return byTitleHit;
+
+		if (appId.startsWith('chrome-')) {
+			const hostMatch = /^chrome-([^_]+?)(?:__|-Default)/i.exec(appId);
+			const host = hostMatch?.[1]?.toLowerCase();
+			if (host && byHost[host] && existsSync(byHost[host])) {
+				return byHost[host];
+			}
+		}
+		return null;
 	}
 
 	#installEventBusBridge(): void {
@@ -604,6 +989,11 @@ class NiriCompositorProvider implements CompositorContract {
 			retain: true,
 			singleton: true
 		});
+		const emitColumns = ctx.register('wm:columns', {
+			id: 'niri-columns',
+			retain: true,
+			singleton: true
+		});
 		const emitOutputs = ctx.register('wm:outputs', {
 			id: 'niri-outputs',
 			retain: true,
@@ -615,45 +1005,115 @@ class NiriCompositorProvider implements CompositorContract {
 			singleton: true
 		});
 
-		const wsHandle = emitWorkspaces({ workspaces: this.workspaces, activeWorkspaceId: null });
-		const winHandle = emitWindows({ windows: this.windows, focusedWindow: this.focusedWindow });
-		const outHandle = emitOutputs({ outputs: this.outputs, focusedOutput: this.focusedOutput });
-		const stateHandle = emitState({
-			backend: 'niri',
+		const initWorkspaces = this.workspaces;
+		const initActiveWsId =
+			initWorkspaces.find((w) => w.focused)?.id ?? initWorkspaces.find((w) => w.active)?.id ?? null;
+		const initWindows = this.windows;
+		const initFocusedWin = this.focusedWindow;
+		const initColumns = this.columns;
+		const initOverview = this.#overviewOpen;
+		const initOutputs = this.outputs;
+		const initFocusedOut = this.focusedOutput;
+		const initLayouts = this.keyboardLayouts?.names ?? [];
+		const initLayoutIdx = this.keyboardLayouts?.currentIdx ?? 0;
+		const initCasts = this.screencast?.casts ?? [];
+		const initState = {
+			backend: 'niri' as const,
 			isFullscreen: this.isFullscreen,
 			overviewOpen: Boolean(this.overview?.isOpen),
-			keyboardLayouts: this.keyboardLayouts?.names ?? [],
-			keyboardLayoutIdx: this.keyboardLayouts?.currentIdx ?? 0,
-			screencasting: Boolean(this.screencast?.casts?.some((c) => c.isActive)),
-			screencastCasts: this.screencast?.casts ?? [],
+			keyboardLayouts: initLayouts,
+			keyboardLayoutIdx: initLayoutIdx,
+			screencasting: Boolean(initCasts.some((c) => c.isActive)),
+			screencastCasts: initCasts,
 			maximizedByOutput: this.#maximizedByOutput,
 			maxOrTiledByOutput: this.#maxOrTiledByOutput
-		});
+		};
+
+		const wsHandle = emitWorkspaces({ workspaces: initWorkspaces, activeWorkspaceId: initActiveWsId });
+		const winHandle = emitWindows({ windows: initWindows, focusedWindow: initFocusedWin });
+		const colHandle = emitColumns({ columns: initColumns, overviewOpen: initOverview });
+		const outHandle = emitOutputs({ outputs: initOutputs, focusedOutput: initFocusedOut });
+		const stateHandle = emitState(initState);
+
+		let lastWsList = initWorkspaces;
+		let lastActiveWsId = initActiveWsId;
+		let lastWindows = initWindows;
+		let lastFocusedWin = initFocusedWin;
+		let lastColumns = initColumns;
+		let lastOverview = initOverview;
+		let lastOutputs = initOutputs;
+		let lastFocusedOut = initFocusedOut;
+		let lastState = initState;
 
 		const stopEffects = $effect.root(() => {
 			$effect(() => {
 				const list = this.workspaces;
 				const active = list.find((w) => w.focused)?.id ?? list.find((w) => w.active)?.id ?? null;
+				if (list === lastWsList && active === lastActiveWsId) return;
+				lastWsList = list;
+				lastActiveWsId = active;
 				wsHandle.emit({ workspaces: list, activeWorkspaceId: active });
 			});
 			$effect(() => {
-				winHandle.emit({ windows: this.windows, focusedWindow: this.focusedWindow });
+				const list = this.windows;
+				const focused = this.focusedWindow;
+				if (list === lastWindows && focused === lastFocusedWin) return;
+				lastWindows = list;
+				lastFocusedWin = focused;
+				winHandle.emit({ windows: list, focusedWindow: focused });
 			});
 			$effect(() => {
-				outHandle.emit({ outputs: this.outputs, focusedOutput: this.focusedOutput });
+				const cols = this.columns;
+				const overview = this.#overviewOpen;
+				if (cols === lastColumns && overview === lastOverview) return;
+				lastColumns = cols;
+				lastOverview = overview;
+				colHandle.emit({ columns: cols, overviewOpen: overview });
 			});
 			$effect(() => {
-				stateHandle.emit({
-					backend: 'niri',
-					isFullscreen: this.isFullscreen,
-					overviewOpen: Boolean(this.overview?.isOpen),
-					keyboardLayouts: this.keyboardLayouts?.names ?? [],
-					keyboardLayoutIdx: this.keyboardLayouts?.currentIdx ?? 0,
-					screencasting: Boolean(this.screencast?.casts?.some((c) => c.isActive)),
-					screencastCasts: this.screencast?.casts ?? [],
-					maximizedByOutput: this.#maximizedByOutput,
-					maxOrTiledByOutput: this.#maxOrTiledByOutput
-				});
+				const outs = this.outputs;
+				const focused = this.focusedOutput;
+				if (outs === lastOutputs && focused === lastFocusedOut) return;
+				lastOutputs = outs;
+				lastFocusedOut = focused;
+				outHandle.emit({ outputs: outs, focusedOutput: focused });
+			});
+			$effect(() => {
+				const isFullscreen = this.isFullscreen;
+				const overviewOpen = Boolean(this.overview?.isOpen);
+				const keyboardLayouts = this.keyboardLayouts?.names ?? [];
+				const keyboardLayoutIdx = this.keyboardLayouts?.currentIdx ?? 0;
+				const screencastCasts = this.screencast?.casts ?? [];
+				const screencasting = Boolean(screencastCasts.some((c) => c.isActive));
+				const maximizedByOutput = this.#maximizedByOutput;
+				const maxOrTiledByOutput = this.#maxOrTiledByOutput;
+
+				if (
+					isFullscreen === lastState.isFullscreen &&
+					overviewOpen === lastState.overviewOpen &&
+					keyboardLayoutIdx === lastState.keyboardLayoutIdx &&
+					screencasting === lastState.screencasting &&
+					stringArraysEqual(keyboardLayouts, lastState.keyboardLayouts) &&
+					castsEqual(screencastCasts, lastState.screencastCasts) &&
+					boolMapsEqual(maximizedByOutput, lastState.maximizedByOutput) &&
+					boolMapsEqual(maxOrTiledByOutput, lastState.maxOrTiledByOutput)
+				) {
+					return;
+				}
+
+				const nextState = {
+					backend: 'niri' as const,
+					isFullscreen,
+					overviewOpen,
+					keyboardLayouts,
+					keyboardLayoutIdx,
+					screencasting,
+					screencastCasts,
+					maximizedByOutput,
+					maxOrTiledByOutput
+				};
+				lastState = nextState;
+				stateHandle.emit(nextState);
 			});
 		});
 
@@ -661,13 +1121,94 @@ class NiriCompositorProvider implements CompositorContract {
 			stopEffects();
 			wsHandle.dispose('stopped');
 			winHandle.dispose('stopped');
+			colHandle.dispose('stopped');
 			outHandle.dispose('stopped');
 			stateHandle.dispose('stopped');
 			emitWorkspaces.dispose();
 			emitWindows.dispose();
+			emitColumns.dispose();
 			emitOutputs.dispose();
 			emitState.dispose();
 		});
+
+		const sendWindowTargetedAction = async (
+			action: Record<string, unknown>,
+			windowId?: WindowId
+		): Promise<void> => {
+			if (windowId !== undefined && windowId !== null) {
+				const numId = Number(windowId);
+				if (Number.isFinite(numId) && Number(this.focusedWindow?.id) !== numId) {
+					await this.focusWindow(numId);
+				}
+			}
+			await this.#sendAction(action);
+		};
+
+		this.#scope.add(
+			ctx.on<{ windowId?: WindowId }>('wm:toggle-column-tab-lock', (p) => {
+				void sendWindowTargetedAction({ ToggleColumnTabLock: {} }, p?.windowId);
+			})
+		);
+		this.#scope.add(
+			ctx.on<{ windowId?: WindowId }>('wm:toggle-window-tab-pin', (p) => {
+				void sendWindowTargetedAction({ ToggleWindowTabPin: {} }, p?.windowId);
+			})
+		);
+		this.#scope.add(
+			ctx.on<{ windowId?: WindowId }>('wm:close-other-tabs', (p) => {
+				void sendWindowTargetedAction({ CloseOtherTabs: {} }, p?.windowId);
+			})
+		);
+		this.#scope.add(
+			ctx.on<{ windowId?: WindowId }>('wm:expel-window', (p) => {
+				void sendWindowTargetedAction({ ExpelWindowFromColumn: {} }, p?.windowId);
+			})
+		);
+		this.#scope.add(
+			ctx.on<{ windowId?: WindowId }>('wm:move-tab-left', (p) => {
+				void sendWindowTargetedAction({ MoveTabLeft: {} }, p?.windowId);
+			})
+		);
+		this.#scope.add(
+			ctx.on<{ windowId?: WindowId }>('wm:move-tab-right', (p) => {
+				void sendWindowTargetedAction({ MoveTabRight: {} }, p?.windowId);
+			})
+		);
+		this.#scope.add(
+			ctx.on<{ windowId?: WindowId }>('wm:consume-window-into-column', (p) => {
+				void sendWindowTargetedAction({ ConsumeWindowIntoColumn: {} }, p?.windowId);
+			})
+		);
+		this.#scope.add(
+			ctx.on<{ windowId?: WindowId }>('wm:expel-all-tabs', (p) => {
+				void sendWindowTargetedAction({ ExpelAllTabs: {} }, p?.windowId);
+			})
+		);
+		this.#scope.add(
+			ctx.on<{ windowId?: WindowId }>('wm:toggle-column-tabbed-display', (p) => {
+				void sendWindowTargetedAction({ ToggleColumnTabbedDisplay: {} }, p?.windowId);
+			})
+		);
+		this.#scope.add(
+			ctx.on<{ windowId?: WindowId }>('wm:switch-preset-column-width', (p) => {
+				void sendWindowTargetedAction({ SwitchPresetColumnWidth: {} }, p?.windowId);
+			})
+		);
+		this.#scope.add(
+			ctx.on<{ windowId?: WindowId }>('wm:maximize-column', (p) => {
+				void sendWindowTargetedAction({ MaximizeColumn: {} }, p?.windowId);
+			})
+		);
+		this.#scope.add(
+			ctx.on<{ windowId?: WindowId }>('wm:move-column-left', (p) => {
+				void sendWindowTargetedAction({ MoveColumnLeft: {} }, p?.windowId);
+			})
+		);
+		this.#scope.add(
+			ctx.on<{ windowId?: WindowId }>('wm:move-column-right', (p) => {
+				void sendWindowTargetedAction({ MoveColumnRight: {} }, p?.windowId);
+			})
+		);
 
 		this.#scope.add(
 			ctx.on<{ id?: string | number }>('wm:focus-workspace', (p) => {
@@ -705,6 +1246,39 @@ class NiriCompositorProvider implements CompositorContract {
 		this.#scope.add(
 			ctx.on('wm:quit', () => {
 				void this.session?.quit?.();
+			})
+		);
+		this.#scope.add(
+			ctx.on<{
+				token?: string;
+				appId?: string;
+				output?: string;
+				rect?: CompositorOriginRect;
+				ttlMs?: number;
+			}>('wm:register-launch-origin', (p) => {
+				if (!p?.rect) return;
+				void this.launchOrigins.registerLaunchOrigin({
+					token: p.token,
+					appId: p.appId,
+					output: p.output,
+					rect: p.rect,
+					ttlMs: p.ttlMs
+				});
+			})
+		);
+		this.#scope.add(
+			ctx.on<{ appId?: string; rect?: CompositorOriginRect; output?: string }>(
+				'wm:set-app-origin',
+				(p) => {
+					if (!p?.appId || !p?.rect) return;
+					void this.launchOrigins.setAppOrigin(p.appId, p.rect, p.output);
+				}
+			)
+		);
+		this.#scope.add(
+			ctx.on<{ appId?: string; output?: string }>('wm:clear-app-origin', (p) => {
+				if (!p?.appId) return;
+				void this.launchOrigins.clearAppOrigin(p.appId, p.output);
 			})
 		);
 		this.#scope.add(
@@ -765,8 +1339,11 @@ class NiriCompositorProvider implements CompositorContract {
 		this.#clamshellBlankedOutputs.clear();
 		this.#windowInfoCache.clear();
 		this.#workspaceInfoCache.clear();
+		ownChildPidCache.clear();
 		this.#maximizedByOutput = {};
 		this.#maxOrTiledByOutput = {};
+		this.#focusedWindow = null;
+		this.#isFullscreen = false;
 
 		if (this.#upowerClient) {
 			this.#upowerClient.dispose();
@@ -1116,6 +1693,7 @@ class NiriCompositorProvider implements CompositorContract {
 			if (ws && ws.active_window_id !== active_window_id) {
 				this.#rawWorkspaces.set(workspace_id, { ...ws, active_window_id });
 				this.#dirtyLayoutFlags = true;
+				this.#dirtyColumns = true;
 				this.#scheduleFlush();
 			}
 			return;
@@ -1202,10 +1780,16 @@ class NiriCompositorProvider implements CompositorContract {
 
 		if (Array.isArray(ev.WindowLayoutsChanged?.changes)) {
 			let sizeChanged = false;
+			let columnChanged = false;
 			const samePair = (a?: [number, number], b?: [number, number]): boolean => {
 				if (!a && !b) return true;
 				if (!a || !b) return false;
 				return Math.abs(Number(a[0]) - Number(b[0])) < 0.5 && Math.abs(Number(a[1]) - Number(b[1])) < 0.5;
+			};
+			const samePos = (a?: [number, number] | null, b?: [number, number] | null): boolean => {
+				if (!a && !b) return true;
+				if (!a || !b) return false;
+				return Number(a[0]) === Number(b[0]) && Number(a[1]) === Number(b[1]);
 			};
 			for (const pair of ev.WindowLayoutsChanged.changes as Array<[number, RawNiriWindowLayout]>) {
 				if (!Array.isArray(pair) || pair.length < 2) continue;
@@ -1214,13 +1798,26 @@ class NiriCompositorProvider implements CompositorContract {
 				if (existing) {
 					const prevLayout = existing.layout;
 					const nextLayout = pair[1];
-					if (
+					const winSizeChanged =
 						!samePair(prevLayout?.tile_size, nextLayout?.tile_size) ||
-						!samePair(prevLayout?.window_size, nextLayout?.window_size)
-					) {
-						sizeChanged = true;
+						!samePair(prevLayout?.window_size, nextLayout?.window_size);
+					const winColChanged =
+						!samePos(prevLayout?.pos_in_scrolling_layout, nextLayout?.pos_in_scrolling_layout) ||
+						(prevLayout?.column_id ?? null) !== (nextLayout?.column_id ?? null) ||
+						Boolean(prevLayout?.is_tabbed) !== Boolean(nextLayout?.is_tabbed) ||
+						(prevLayout?.tab_count ?? 1) !== (nextLayout?.tab_count ?? 1) ||
+						Boolean(prevLayout?.is_tab_pinned) !== Boolean(nextLayout?.is_tab_pinned) ||
+						Boolean(prevLayout?.is_column_tab_locked) !== Boolean(nextLayout?.is_column_tab_locked) ||
+						(prevLayout?.tab_group ?? null) !== (nextLayout?.tab_group ?? null);
+					if (winSizeChanged) sizeChanged = true;
+					if (winColChanged) columnChanged = true;
+					// Only allocate & replace window records when size/column topology changed; pure viewport
+					// scroll frames (`tile_pos_in_workspace_view`) update the layout ref in-place with 0 allocations.
+					if (winSizeChanged || winColChanged) {
+						this.#rawWindows.set(winId, { ...existing, layout: nextLayout });
+					} else {
+						existing.layout = nextLayout;
 					}
-					this.#rawWindows.set(winId, { ...existing, layout: nextLayout });
 				}
 			}
 			// Ignore pure scroll-position updates (`tile_pos_in_workspace_view`) during workspace
@@ -1228,6 +1825,9 @@ class NiriCompositorProvider implements CompositorContract {
 			if (sizeChanged) {
 				this.#dirtyWindows = true;
 				this.#dirtyLayoutFlags = true;
+			}
+			if (sizeChanged || columnChanged) {
+				this.#dirtyColumns = true;
 				this.#scheduleFlush();
 			}
 			return;
@@ -1301,7 +1901,9 @@ class NiriCompositorProvider implements CompositorContract {
 
 		if (ev.CastStopped) {
 			const streamId = Number(ev.CastStopped.stream_id);
+			const prev = this.#rawCasts.get(streamId);
 			if (this.#rawCasts.delete(streamId)) {
+				if (typeof prev?.pid === 'number') ownChildPidCache.delete(prev.pid);
 				this.#dirtyCasts = true;
 				this.#scheduleFlush();
 			}
@@ -1399,7 +2001,9 @@ class NiriCompositorProvider implements CompositorContract {
 				});
 			}
 			nextOutputs.sort((a, b) => a.x - b.x || a.y - b.y || a.name.localeCompare(b.name));
-			this.outputs = nextOutputs;
+			if (!outputsEqual(this.outputs, nextOutputs)) {
+				this.outputs = nextOutputs;
+			}
 			if (this.#lidIsClosed && this.#clamshellBlankedOutputs.size === 0) {
 				void this.#applyClamshellPolicy();
 			}
@@ -1407,7 +2011,10 @@ class NiriCompositorProvider implements CompositorContract {
 
 		const shouldRecomputeLayoutFlags =
 			this.#dirtyLayoutFlags || outputsDirty || this.#dirtyWorkspaces || this.#dirtyWindows;
+		const shouldRecomputeColumns =
+			this.#dirtyColumns || outputsDirty || this.#dirtyWorkspaces || this.#dirtyWindows;
 		this.#dirtyLayoutFlags = false;
+		this.#dirtyColumns = false;
 
 		if (this.#dirtyWorkspaces) {
 			this.#dirtyWorkspaces = false;
@@ -1476,6 +2083,7 @@ class NiriCompositorProvider implements CompositorContract {
 			this.#dirtyWindows = false;
 			const nextWindows: WindowInfo[] = [];
 			const seenWin = new Set<number>();
+			let nextFocusedWindow: WindowInfo | null = null;
 			for (const w of this.#rawWindows.values()) {
 				seenWin.add(w.id);
 				const output =
@@ -1497,7 +2105,11 @@ class NiriCompositorProvider implements CompositorContract {
 				const floating = Boolean(w.is_floating);
 				const urgent = Boolean(w.is_urgent);
 				const pid = typeof w.pid === 'number' ? w.pid : undefined;
+				const rawIconName =
+					typeof w.icon_name === 'string' && w.icon_name.trim() ? w.icon_name.trim() : null;
+				const iconName = this.#resolveHeliumFavicon(appId, title) ?? rawIconName;
 				const prev = this.#windowInfoCache.get(w.id);
+				let winInfo: WindowInfo;
 				if (
 					prev &&
 					prev.title === title &&
@@ -1508,11 +2120,12 @@ class NiriCompositorProvider implements CompositorContract {
 					prev.floating === floating &&
 					prev.fullscreen === fullscreen &&
 					prev.urgent === urgent &&
-					prev.pid === pid
+					prev.pid === pid &&
+					prev.iconName === iconName
 				) {
-					nextWindows.push(prev);
+					winInfo = prev;
 				} else {
-					const created: WindowInfo = {
+					winInfo = {
 						id: w.id,
 						title,
 						appId,
@@ -1522,11 +2135,13 @@ class NiriCompositorProvider implements CompositorContract {
 						floating,
 						fullscreen,
 						urgent,
-						pid
+						pid,
+						iconName
 					};
-					this.#windowInfoCache.set(w.id, created);
-					nextWindows.push(created);
+					this.#windowInfoCache.set(w.id, winInfo);
 				}
+				if (winInfo.focused) nextFocusedWindow = winInfo;
+				nextWindows.push(winInfo);
 			}
 			for (const k of this.#windowInfoCache.keys()) {
 				if (!seenWin.has(k)) this.#windowInfoCache.delete(k);
@@ -1543,7 +2158,18 @@ class NiriCompositorProvider implements CompositorContract {
 			}
 			if (winChanged) {
 				this.windows = nextWindows;
+				if (this.#focusedWindow !== nextFocusedWindow) {
+					this.#focusedWindow = nextFocusedWindow;
+				}
+				const nextFullscreen = Boolean(nextFocusedWindow?.fullscreen);
+				if (this.#isFullscreen !== nextFullscreen) {
+					this.#isFullscreen = nextFullscreen;
+				}
 			}
+		}
+
+		if (shouldRecomputeColumns) {
+			this.#recomputeColumns();
 		}
 
 		if (shouldRecomputeLayoutFlags) {
@@ -1552,13 +2178,166 @@ class NiriCompositorProvider implements CompositorContract {
 
 		if (this.#dirtyCasts) {
 			this.#dirtyCasts = false;
-			this.#casts = [...this.#rawCasts.values()].map(toCastSessionInfo);
+			const nextCasts = [...this.#rawCasts.values()]
+				.filter((c) => !isInternalShellCaptureCast(c))
+				.map(toCastSessionInfo);
+			if (!castsEqual(this.#casts, nextCasts)) {
+				this.#casts = nextCasts;
+			}
 		}
 
 		const nextConnector = this.focusedOutput?.name ?? null;
 		if (nextConnector !== this.#lastEmittedActiveMonitor) {
 			this.#lastEmittedActiveMonitor = nextConnector;
 			this.#ctx.emit('host:active-monitor', { connector: nextConnector });
+		}
+	}
+
+	#recomputeColumns(): void {
+		const wsById = new Map<number, RawNiriWorkspace>();
+		for (const ws of this.#rawWorkspaces.values()) {
+			wsById.set(ws.id, ws);
+		}
+		const winInfoById = new Map<number, WindowInfo>();
+		for (const w of this.windows) {
+			winInfoById.set(Number(w.id), w);
+		}
+
+		interface PendingCol {
+			columnId: number;
+			workspaceId: number | null;
+			output: string | null;
+			colIndex: number;
+			isTabbed: boolean;
+			tabCount: number;
+			isTabLocked: boolean;
+			tabGroup: string | null;
+			isActiveWorkspace: boolean;
+			wsActiveWindowId: number | null;
+			tabs: WmColumnTab[];
+			tabWidths: Map<number, number>;
+		}
+
+		const byCol = new Map<number, PendingCol>();
+		for (const raw of this.#rawWindows.values()) {
+			if (raw.is_floating) continue;
+			const layout = raw.layout;
+			const colId = layout?.column_id;
+			const pos = layout?.pos_in_scrolling_layout;
+			if (
+				typeof colId !== 'number' ||
+				!Number.isFinite(colId) ||
+				!Array.isArray(pos) ||
+				pos.length < 2
+			) {
+				continue;
+			}
+
+			const info = winInfoById.get(raw.id);
+			const wsId = raw.workspace_id ?? null;
+			const ws = typeof wsId === 'number' ? wsById.get(wsId) : undefined;
+			const output = info?.output ?? ws?.output ?? null;
+			const colIndex = Number(pos[0] ?? 0);
+			const rowIndex = Number(pos[1] ?? 0);
+			const isActiveWs = Boolean(ws && (ws.is_active || ws.is_focused));
+			const wsActiveWinId = typeof ws?.active_window_id === 'number' ? ws.active_window_id : null;
+			const rawIcon =
+				typeof raw.icon_name === 'string' && raw.icon_name.trim() ? raw.icon_name.trim() : null;
+			const rawWidth = Number(layout?.tile_size?.[0] ?? layout?.window_size?.[0]);
+
+			const tab: WmColumnTab = {
+				id: raw.id,
+				title: info?.title ?? String(raw.title ?? ''),
+				appId: info?.appId ?? String(raw.app_id ?? ''),
+				iconName: info?.iconName ?? rawIcon,
+				rowIndex,
+				focused: Boolean(raw.is_focused),
+				urgent: Boolean(raw.is_urgent),
+				pinned: Boolean(layout?.is_tab_pinned),
+				fullscreen: Boolean(info?.fullscreen)
+			};
+
+			let col = byCol.get(colId);
+			if (!col) {
+				col = {
+					columnId: colId,
+					workspaceId: wsId,
+					output,
+					colIndex,
+					isTabbed: Boolean(layout?.is_tabbed),
+					tabCount: Number(layout?.tab_count ?? 1),
+					isTabLocked: Boolean(layout?.is_column_tab_locked),
+					tabGroup: layout?.tab_group ?? null,
+					isActiveWorkspace: isActiveWs,
+					wsActiveWindowId: wsActiveWinId,
+					tabs: [],
+					tabWidths: new Map<number, number>()
+				};
+				byCol.set(colId, col);
+			} else {
+				if (layout?.is_tabbed) col.isTabbed = true;
+				col.tabCount = Math.max(col.tabCount, Number(layout?.tab_count ?? 1));
+				if (layout?.is_column_tab_locked) col.isTabLocked = true;
+				if (!col.tabGroup && layout?.tab_group) col.tabGroup = layout.tab_group;
+				col.colIndex = Math.min(col.colIndex, colIndex);
+			}
+			if (Number.isFinite(rawWidth) && rawWidth > 0) {
+				col.tabWidths.set(raw.id, Math.round(rawWidth));
+			}
+			col.tabs.push(tab);
+		}
+
+		for (const knownColId of this.#lastActiveWindowByColId.keys()) {
+			if (!byCol.has(knownColId)) this.#lastActiveWindowByColId.delete(knownColId);
+		}
+
+		const nextCols: WmColumnInfo[] = [];
+		for (const col of byCol.values()) {
+			col.tabs.sort((a, b) => a.rowIndex - b.rowIndex || a.id - b.id);
+			const focusedTab = col.tabs.find((t) => t.focused);
+			const wsActiveTab =
+				col.wsActiveWindowId !== null ? col.tabs.find((t) => t.id === col.wsActiveWindowId) : undefined;
+			const rememberedId = this.#lastActiveWindowByColId.get(col.columnId);
+			const rememberedTab =
+				rememberedId !== undefined ? col.tabs.find((t) => t.id === rememberedId) : undefined;
+			const activeTab = focusedTab ?? wsActiveTab ?? rememberedTab ?? col.tabs[0];
+			const activeWindowId = activeTab ? activeTab.id : null;
+			if (activeWindowId !== null) {
+				this.#lastActiveWindowByColId.set(col.columnId, activeWindowId);
+			}
+			const colWidth =
+				(activeWindowId !== null ? col.tabWidths.get(activeWindowId) : undefined) ??
+				(col.tabs[0] ? col.tabWidths.get(col.tabs[0].id) : undefined) ??
+				null;
+
+			nextCols.push({
+				columnId: col.columnId,
+				workspaceId: col.workspaceId,
+				output: col.output,
+				colIndex: col.colIndex,
+				width: colWidth,
+				isTabbed: col.isTabbed,
+				tabCount: Math.max(col.tabCount, col.tabs.length),
+				isTabLocked: col.isTabLocked,
+				tabGroup: col.tabGroup,
+				isActiveWorkspace: col.isActiveWorkspace,
+				isFocusedColumn: Boolean(focusedTab || wsActiveTab),
+				isFullscreenColumn: col.tabs.some((t) => t.fullscreen),
+				activeWindowId,
+				tabs: col.tabs
+			});
+		}
+
+		nextCols.sort(
+			(a, b) =>
+				String(a.output ?? '').localeCompare(String(b.output ?? '')) ||
+				(a.workspaceId ?? -1) - (b.workspaceId ?? -1) ||
+				a.colIndex - b.colIndex ||
+				a.columnId - b.columnId
+		);
+
+		if (!columnsEqual(this.columns, nextCols)) {
+			this.columns = nextCols;
 		}
 	}
 
@@ -1620,6 +2399,41 @@ class NiriCompositorProvider implements CompositorContract {
 			return;
 		}
 		await this.#sendAction({ ToggleWindowFloating: { id: null } });
+	}
+
+	async setWindowFloating(id: WindowId, floating: boolean): Promise<void> {
+		const numId = Number(id);
+		if (!Number.isFinite(numId)) return;
+		await this.#sendAction(
+			floating ? { MoveWindowToFloating: { id: numId } } : { MoveWindowToTiling: { id: numId } }
+		);
+	}
+
+	async moveFloatingWindow(id: WindowId, x: number, y: number): Promise<void> {
+		const numId = Number(id);
+		if (!Number.isFinite(numId)) return;
+		await this.#sendAction({
+			MoveFloatingWindow: {
+				id: numId,
+				x: { SetFixed: Math.round(x) },
+				y: { SetFixed: Math.round(y) }
+			}
+		});
+	}
+
+	async setWindowSize(id: WindowId, width?: number, height?: number): Promise<void> {
+		const numId = Number(id);
+		if (!Number.isFinite(numId)) return;
+		if (typeof width === 'number' && Number.isFinite(width)) {
+			await this.#sendAction({
+				SetWindowWidth: { id: numId, change: { SetFixed: Math.round(width) } }
+			});
+		}
+		if (typeof height === 'number' && Number.isFinite(height)) {
+			await this.#sendAction({
+				SetWindowHeight: { id: numId, change: { SetFixed: Math.round(height) } }
+			});
+		}
 	}
 
 	async toggleWindowFullscreen(id?: WindowId): Promise<void> {

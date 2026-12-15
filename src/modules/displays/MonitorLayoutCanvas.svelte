@@ -2,19 +2,21 @@
 	/**
 	 * Interactive Multi-Monitor Arrangement Canvas (`src/modules/displays/MonitorLayoutCanvas.svelte`).
 	 *
-	 * Implements desktop-grade (GNOME `CcDisplayArrangement` / macOS) display arrangement:
-	 * - Generous 4-sided viewport breathing room so monitors can be dragged freely to any side
-	 *   (left, right, top, bottom) without clipping or camera-zoom feedback loops.
-	 * - Live perimeter-gliding snap on every drag frame (zero overlap, zero floating gap,
-	 *   zero teleportation on drop) with magnetic notches for Top / Center / Bottom / Left / Right
-	 *   alignment and a glowing accent contact-seam indicator.
-	 * - Zero Svelte reactive churn during 120Hz pointer motion (mutable drag state -> 1 `queue_draw`).
-	 * - Smooth VSync-paced ease-out camera re-centering on `drag-end` and preset selection.
+	 * - Theme-adaptive Cairo rendering across Glass, Paper, Ink, and Slate (dark & light) using
+	 *   `sampleWidgetPalette`, `desktopStyle`, and `drawCanvasText` (`#ui/canvas-text`).
+	 * - Generous 4-sided viewport breathing room with smooth ease-out camera re-centering
+	 *   respecting `isReducedMotion()` / `scaleDuration(180)`.
+	 * - Live perimeter-gliding snap on every drag frame with magnetic notches for Top / Center /
+	 *   Bottom / Left / Right alignment, dashed alignment guide lines, glowing contact-seam
+	 *   indicator, and live snap readout.
+	 * - 1-click quick-arrangement presets (`Row`, `Center`, `Bottom`, `Stack`) with active state.
 	 */
 	import { dragGesture } from '#ui/gestures';
-	import { onFrame } from '#ui/motion';
+	import { isReducedMotion, onFrame, scaleDuration } from '#ui/motion';
 	import { setup } from '#ui/surface';
-	import { sampleWidgetPalette } from '#ui';
+	import { desktopStyle } from '#ui/theme';
+	import { drawCanvasText, measureCanvasText } from '#ui/canvas-text';
+	import { MatIcon, sampleWidgetPalette } from '#ui';
 	import type { OutputInfo } from './deps.types.ts';
 
 	let {
@@ -31,13 +33,17 @@
 
 	interface Rect {
 		name: string;
+		model: string;
 		x: number;
 		y: number;
 		w: number;
 		h: number;
 		scale: number;
 		refreshHz: number;
+		transform: OutputInfo['transform'];
+		focused: boolean;
 		enabled: boolean;
+		index: number;
 	}
 
 	interface ViewTransform {
@@ -46,21 +52,28 @@
 		offsetY: number;
 	}
 
-	interface ContactSeam {
+	interface LineSeg {
 		x1: number;
 		y1: number;
 		x2: number;
 		y2: number;
 	}
 
+	type ArrangementPreset = 'row' | 'align-center' | 'align-bottom' | 'stack';
+
 	let areaWidget: any = null;
-	let selectedName = $state<string | null>(null);
+	let localSelected = $state<string | null>(null);
+	let hoveredName = $state<string | null>(null);
+	let isDraggingUi = $state(false);
+	let dragStatusText = $state<string | null>(null);
+	const activeSelectedName = $derived(focusedOutput ?? localSelected);
 
 	// Plain mutable drag + camera state (zero Svelte reactivity overhead during 120Hz motion)
 	let activeDragName: string | null = null;
 	let dragStartLogical = { x: 0, y: 0 };
 	let dragLivePos: { x: number; y: number } | null = null;
-	let dragSeam: ContactSeam | null = null;
+	let dragSeam: LineSeg | null = null;
+	let dragGuideLine: LineSeg | null = null;
 	let dragFrozenTransform: ViewTransform | null = null;
 
 	// Current rendered camera transform + smooth ease-out re-center animation
@@ -68,7 +81,7 @@
 	let animFrom: ViewTransform | null = null;
 	let animTo: ViewTransform | null = null;
 	let stopEaseFrame: (() => void) | null = null;
-	const ANIM_DURATION_SEC = 0.18; // 180ms smooth ease-out
+	const ANIM_DURATION_SEC = 0.18;
 
 	function isRotatedTransform(transform: OutputInfo['transform']): boolean {
 		return (
@@ -89,8 +102,7 @@
 
 		let rawW = o.width;
 		let rawH = o.height;
-		// Compositors differ: Niri reports already-logical `width`/`height`, whereas Hyprland reports
-		// physical pixels. Detect physical dimensions by comparing against the active/preferred mode.
+		// Compositors differ: Niri reports logical dimensions, whereas Hyprland reports physical pixels.
 		if (scale > 1.01 && rawW > 0 && rawH > 0 && Array.isArray(o.modes) && o.modes.length > 0) {
 			const curMode = o.modes.find((m) => m.current) ?? o.modes.find((m) => m.preferred) ?? o.modes[0];
 			if (curMode && curMode.width > 0 && curMode.height > 0) {
@@ -111,21 +123,54 @@
 	}
 
 	const baseRects = $derived.by<Rect[]>(() =>
-		outputs.map((o) => {
+		outputs.map((o, idx) => {
 			const scale = o.scale > 0 ? o.scale : 1;
 			const { w, h } = resolveLogicalDimensions(o);
 			return {
 				name: o.name,
+				model: o.model || o.make || '',
 				x: Math.round(o.x ?? 0),
 				y: Math.round(o.y ?? 0),
 				w,
 				h,
 				scale,
 				refreshHz: Math.round(o.refreshHz ?? 60),
-				enabled: o.enabled !== false
+				transform: o.transform ?? 'normal',
+				focused: Boolean(o.focused),
+				enabled: o.enabled !== false,
+				index: idx + 1
 			};
 		})
 	);
+
+	const activePreset = $derived.by<ArrangementPreset | null>(() => {
+		if (baseRects.length < 2) return null;
+		const byX = [...baseRects].sort((a, b) => a.x - b.x || a.name.localeCompare(b.name));
+		const byY = [...baseRects].sort((a, b) => a.y - b.y || a.name.localeCompare(b.name));
+
+		// Check vertical stack
+		const isStack = byY.every((r, i) => {
+			if (i === 0) return true;
+			const prev = byY[i - 1];
+			return Math.abs(r.y - (prev.y + prev.h)) <= 4 && Math.abs(r.x - prev.x) <= 4;
+		});
+		if (isStack) return 'stack';
+
+		// Check horizontal flush row variants
+		const isRowFlush = byX.every((r, i) => i === 0 || Math.abs(r.x - (byX[i - 1].x + byX[i - 1].w)) <= 4);
+		if (!isRowFlush) return null;
+
+		const allTop = byX.every((r) => Math.abs(r.y - byX[0].y) <= 4);
+		if (allTop) return 'row';
+
+		const allCenter = byX.every((r) => Math.abs(r.y + r.h / 2 - (byX[0].y + byX[0].h / 2)) <= 6);
+		if (allCenter) return 'align-center';
+
+		const allBottom = byX.every((r) => Math.abs(r.y + r.h - (byX[0].y + byX[0].h)) <= 4);
+		if (allBottom) return 'align-bottom';
+
+		return null;
+	});
 
 	/** Returns the live rects including the currently dragged monitor's preview position. */
 	function getRenderRects(): Rect[] {
@@ -157,7 +202,6 @@
 		}
 		const spanW = Math.max(640, maxX - minX);
 		const spanH = Math.max(400, maxY - minY);
-		// Reserve extra space around the arrangement for smooth 4-sided orbiting when 2+ monitors exist
 		const virtualW = list.length > 1 ? Math.max(spanW + maxMonW * 0.85, maxMonW * 2.6) : spanW * 1.4;
 		const virtualH = list.length > 1 ? Math.max(spanH + maxMonH * 1.15, maxMonH * 2.4) : spanH * 1.6;
 		const pad = 16;
@@ -190,6 +234,11 @@
 			return;
 		}
 		const target = computeTargetTransform(w, h, baseRects);
+		if (isReducedMotion() || scaleDuration(180) <= 0) {
+			currentTransform = target;
+			areaWidget.queue_draw?.();
+			return;
+		}
 		const from = { ...currentTransform };
 		const delta =
 			Math.abs(target.scale - from.scale) * 1000 +
@@ -204,7 +253,6 @@
 		animTo = target;
 		stopEaseFrame = onFrame(areaWidget, (_dt, elapsedSec) => {
 			const rawT = Math.min(1, Math.max(0, elapsedSec / ANIM_DURATION_SEC));
-			// Cubic ease-out
 			const eased = 1 - Math.pow(1 - rawT, 3);
 			if (animFrom && animTo) {
 				currentTransform = {
@@ -224,42 +272,45 @@
 		});
 	}
 
-	/**
-	 * GNOME `CcDisplayArrangement` / macOS perimeter-gliding solver:
-	 * Given the raw pointer-driven target position `(rawX, rawY)` for `name`, projects it onto
-	 * the closest non-overlapping flush edge of the stationary monitors, with magnetic alignment
-	 * notches for Top, Center, Bottom (horizontal edges) and Left, Center, Right (vertical edges).
-	 */
 	function solvePerimeterSnap(
 		name: string,
 		rawX: number,
 		rawY: number,
 		scale: number
-	): { pos: { x: number; y: number }; seam: ContactSeam | null } {
+	): { pos: { x: number; y: number }; seam: LineSeg | null; guideLine: LineSeg | null; snapLabel: string } {
 		const me = baseRects.find((r) => r.name === name);
 		const others = baseRects.filter((r) => r.name !== name);
 		if (!me || others.length === 0) {
-			return { pos: { x: Math.round(rawX), y: Math.round(rawY) }, seam: null };
+			return { pos: { x: Math.round(rawX), y: Math.round(rawY) }, seam: null, guideLine: null, snapLabel: '' };
 		}
 
-		// Magnetic notch threshold (~12 canvas pixels in logical units)
 		const NOTCH = Math.max(64, Math.round(12 / Math.max(0.015, scale)));
 		const MIN_CONTACT = Math.min(120, Math.round(Math.min(me.w, me.h) * 0.25));
 		const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 
-		const snapAxis = (val: number, size: number, otherPos: number, otherSize: number): number => {
-			// Start aligned (Top / Left)
-			if (Math.abs(val - otherPos) < NOTCH) return otherPos;
-			// End aligned (Bottom / Right)
-			if (Math.abs(val + size - (otherPos + otherSize)) < NOTCH) return otherPos + otherSize - size;
-			// Center aligned
+		const snapAxis = (
+			val: number,
+			size: number,
+			otherPos: number,
+			otherSize: number
+		): { pos: number; kind: 'start' | 'end' | 'center' | null; lineCoord: number } => {
+			if (Math.abs(val - otherPos) < NOTCH) {
+				return { pos: otherPos, kind: 'start', lineCoord: otherPos };
+			}
+			if (Math.abs(val + size - (otherPos + otherSize)) < NOTCH) {
+				return { pos: otherPos + otherSize - size, kind: 'end', lineCoord: otherPos + otherSize };
+			}
 			const centered = otherPos + (otherSize - size) / 2;
-			if (Math.abs(val - centered) < NOTCH) return Math.round(centered);
-			return Math.round(val);
+			if (Math.abs(val - centered) < NOTCH) {
+				return { pos: Math.round(centered), kind: 'center', lineCoord: Math.round(otherPos + otherSize / 2) };
+			}
+			return { pos: Math.round(val), kind: null, lineCoord: 0 };
 		};
 
 		let bestPos = { x: Math.round(rawX), y: Math.round(rawY) };
-		let bestSeam: ContactSeam | null = null;
+		let bestSeam: LineSeg | null = null;
+		let bestGuide: LineSeg | null = null;
+		let bestLabel = 'Edge Snapped';
 		let bestDistSq = Infinity;
 
 		for (const o of others) {
@@ -268,10 +319,21 @@
 			const minX = o.x - me.w + MIN_CONTACT;
 			const maxX = o.x + o.w - MIN_CONTACT;
 
-			const yAlong = clamp(snapAxis(rawY, me.h, o.y, o.h), minY, maxY);
-			const xAlong = clamp(snapAxis(rawX, me.w, o.x, o.w), minX, maxX);
+			const ySnap = snapAxis(rawY, me.h, o.y, o.h);
+			const xSnap = snapAxis(rawX, me.w, o.x, o.w);
+			const yAlong = clamp(ySnap.pos, minY, maxY);
+			const xAlong = clamp(xSnap.pos, minX, maxX);
 
-			const candidates: Array<{ x: number; y: number; seam: ContactSeam }> = [
+			const yGuideActive = ySnap.kind !== null && yAlong === ySnap.pos;
+			const xGuideActive = xSnap.kind !== null && xAlong === xSnap.pos;
+
+			const candidates: Array<{
+				x: number;
+				y: number;
+				seam: LineSeg;
+				guideLine: LineSeg | null;
+				snapLabel: string;
+			}> = [
 				// Right of o
 				{
 					x: o.x + o.w,
@@ -281,7 +343,17 @@
 						y1: Math.max(o.y, yAlong),
 						x2: o.x + o.w,
 						y2: Math.min(o.y + o.h, yAlong + me.h)
-					}
+					},
+					guideLine: yGuideActive
+						? { x1: o.x, y1: ySnap.lineCoord, x2: o.x + o.w + me.w, y2: ySnap.lineCoord }
+						: null,
+					snapLabel: yGuideActive
+						? ySnap.kind === 'start'
+							? 'Aligned Top'
+							: ySnap.kind === 'end'
+								? 'Aligned Bottom'
+								: 'Centered'
+						: 'Edge Contact'
 				},
 				// Left of o
 				{
@@ -292,7 +364,17 @@
 						y1: Math.max(o.y, yAlong),
 						x2: o.x,
 						y2: Math.min(o.y + o.h, yAlong + me.h)
-					}
+					},
+					guideLine: yGuideActive
+						? { x1: o.x - me.w, y1: ySnap.lineCoord, x2: o.x + o.w, y2: ySnap.lineCoord }
+						: null,
+					snapLabel: yGuideActive
+						? ySnap.kind === 'start'
+							? 'Aligned Top'
+							: ySnap.kind === 'end'
+								? 'Aligned Bottom'
+								: 'Centered'
+						: 'Edge Contact'
 				},
 				// Below o
 				{
@@ -303,7 +385,17 @@
 						y1: o.y + o.h,
 						x2: Math.min(o.x + o.w, xAlong + me.w),
 						y2: o.y + o.h
-					}
+					},
+					guideLine: xGuideActive
+						? { x1: xSnap.lineCoord, y1: o.y, x2: xSnap.lineCoord, y2: o.y + o.h + me.h }
+						: null,
+					snapLabel: xGuideActive
+						? xSnap.kind === 'start'
+							? 'Aligned Left'
+							: xSnap.kind === 'end'
+								? 'Aligned Right'
+								: 'Centered'
+						: 'Edge Contact'
 				},
 				// Above o
 				{
@@ -314,7 +406,17 @@
 						y1: o.y,
 						x2: Math.min(o.x + o.w, xAlong + me.w),
 						y2: o.y
-					}
+					},
+					guideLine: xGuideActive
+						? { x1: xSnap.lineCoord, y1: o.y - me.h, x2: xSnap.lineCoord, y2: o.y + o.h }
+						: null,
+					snapLabel: xGuideActive
+						? xSnap.kind === 'start'
+							? 'Aligned Left'
+							: xSnap.kind === 'end'
+								? 'Aligned Right'
+								: 'Centered'
+						: 'Edge Contact'
 				}
 			];
 
@@ -334,11 +436,13 @@
 					bestDistSq = distSq;
 					bestPos = { x: Math.round(c.x), y: Math.round(c.y) };
 					bestSeam = c.seam;
+					bestGuide = c.guideLine;
+					bestLabel = c.snapLabel;
 				}
 			}
 		}
 
-		return { pos: bestPos, seam: bestSeam };
+		return { pos: bestPos, seam: bestSeam, guideLine: bestGuide, snapLabel: bestLabel };
 	}
 
 	function normalizeAndCommit(nextMap: Record<string, { x: number; y: number }>): void {
@@ -360,8 +464,6 @@
 				y: Math.round(pos.y - shiftY)
 			};
 		}
-		// Compensate currentTransform for the normalization origin shift so the monitors
-		// remain at the exact same canvas pixels on frame 0 of the re-center ease.
 		if (currentTransform && (shiftX !== 0 || shiftY !== 0)) {
 			currentTransform = {
 				...currentTransform,
@@ -372,7 +474,7 @@
 		onApplyPositions?.(normalized);
 	}
 
-	function applyPreset(kind: 'row' | 'stack' | 'align-top' | 'align-center'): void {
+	function applyPreset(kind: ArrangementPreset): void {
 		if (baseRects.length < 2) return;
 		const ordered = [...baseRects].sort((a, b) => a.x - b.x || a.name.localeCompare(b.name));
 		const next: Record<string, { x: number; y: number }> = {};
@@ -383,15 +485,17 @@
 				curX += r.w;
 			}
 		} else if (kind === 'stack') {
+			const maxW = Math.max(...ordered.map((r) => r.w));
 			let curY = 0;
 			for (const r of ordered) {
-				next[r.name] = { x: 0, y: curY };
+				next[r.name] = { x: Math.round((maxW - r.w) / 2), y: curY };
 				curY += r.h;
 			}
-		} else if (kind === 'align-top') {
+		} else if (kind === 'align-bottom') {
+			const maxH = Math.max(...ordered.map((r) => r.h));
 			let curX = 0;
 			for (const r of ordered) {
-				next[r.name] = { x: curX, y: 0 };
+				next[r.name] = { x: curX, y: Math.max(0, maxH - r.h) };
 				curX += r.w;
 			}
 		} else {
@@ -407,7 +511,12 @@
 	}
 
 	function roundedRect(cr: any, x: number, y: number, w: number, h: number, r: number) {
-		const rad = Math.min(r, w / 2, h / 2);
+		const rad = Math.max(0, Math.min(r, w / 2, h / 2));
+		if (rad <= 0.25) {
+			cr.newSubPath();
+			cr.rectangle(x, y, w, h);
+			return;
+		}
 		cr.newSubPath();
 		cr.arc(x + w - rad, y + rad, rad, -Math.PI / 2, 0);
 		cr.arc(x + w - rad, y + h - rad, rad, 0, Math.PI / 2);
@@ -416,11 +525,34 @@
 		cr.closePath();
 	}
 
+	function rgba255(r: number, g: number, b: number, a: number): string {
+		return `rgba(${Math.round(r * 255)}, ${Math.round(g * 255)}, ${Math.round(b * 255)}, ${a})`;
+	}
+
 	function drawCanvas(area: any, cr: any, width: number, height: number): void {
 		if (width <= 0 || height <= 0) return;
 		const pal = sampleWidgetPalette(area);
 		const [fgR, fgG, fgB] = pal.fg;
 		const [priR, priG, priB] = pal.primary;
+		const [secR, secG, secB] = pal.secondary;
+
+		const corner = desktopStyle.getToken<string>('shape.corner', 'rounded');
+		const shapeRadius = desktopStyle.getToken<number>('shape.radius', 12);
+		const strokeWidth = Math.max(1, desktopStyle.getToken<number>('stroke.width', 1));
+		const elevation = desktopStyle.getToken<string>('chrome.elevation', 'glass-rim');
+		const materialFinish = desktopStyle.getToken<string>('material.finish', 'glass');
+		const sansFont = desktopStyle.getToken<string>('typography.sans', 'Adwaita Sans');
+		const monoFont = desktopStyle.getToken<string>('typography.mono', 'Adwaita Mono');
+
+		const cardR =
+			corner === 'sharp'
+				? 0
+				: corner === 'crisp'
+					? Math.min(4, shapeRadius)
+					: Math.min(10, Math.max(4, shapeRadius));
+		const priLum = 0.2126 * priR + 0.7152 * priG + 0.0722 * priB;
+		const onPri: [number, number, number] = priLum > 0.48 ? [0.05, 0.06, 0.09] : [0.98, 0.98, 0.99];
+		const isOffsetTheme = elevation === 'offset';
 
 		const list = getRenderRects();
 		let t: ViewTransform;
@@ -435,13 +567,29 @@
 		const { scale, offsetX, offsetY } = t;
 
 		// Subtle engineering dot grid
-		cr.setSourceRGBA(fgR, fgG, fgB, 0.13);
+		cr.setSourceRGBA(fgR, fgG, fgB, pal.isLight ? 0.16 : 0.14);
 		const step = 18;
 		for (let gx = step; gx < width; gx += step) {
 			for (let gy = step; gy < height; gy += step) {
 				cr.arc(gx, gy, 1.0, 0, Math.PI * 2);
 				cr.fill();
 			}
+		}
+
+		// Dashed alignment guide line while dragging
+		if (activeDragName && dragGuideLine) {
+			const gx1 = offsetX + dragGuideLine.x1 * scale;
+			const gy1 = offsetY + dragGuideLine.y1 * scale;
+			const gx2 = offsetX + dragGuideLine.x2 * scale;
+			const gy2 = offsetY + dragGuideLine.y2 * scale;
+			cr.save();
+			cr.setDash([4, 4], 0);
+			cr.setLineWidth(1.5);
+			cr.setSourceRGBA(secR, secG, secB, pal.isLight ? 0.85 : 0.9);
+			cr.moveTo(gx1, gy1);
+			cr.lineTo(gx2, gy2);
+			cr.stroke();
+			cr.restore();
 		}
 
 		// Draw stationary monitors first, dragged monitor on top
@@ -452,60 +600,184 @@
 		for (const r of ordered) {
 			const rx = offsetX + r.x * scale;
 			const ry = offsetY + r.y * scale;
-			const rw = Math.max(52, r.w * scale);
-			const rh = Math.max(34, r.h * scale);
-			const isSelected = r.name === (selectedName ?? focusedOutput);
+			const rw = Math.max(54, r.w * scale);
+			const rh = Math.max(36, r.h * scale);
+			const isSelected = r.name === activeSelectedName;
 			const isDragging = r.name === activeDragName;
+			const isHovered = r.name === hoveredName && !isDragging;
 
-			// Soft elevation shadow while dragging
-			if (isDragging) {
-				roundedRect(cr, rx, ry + 3, rw, rh, 10);
-				cr.setSourceRGBA(0, 0, 0, 0.24);
+			// Theme-matched elevation shadow
+			if (isOffsetTheme && (isDragging || isSelected) && r.enabled) {
+				roundedRect(cr, rx + 2, ry + 2, rw, rh, cardR);
+				cr.setSourceRGBA(
+					pal.isLight ? 0.07 : 0.18,
+					pal.isLight ? 0.07 : 0.18,
+					pal.isLight ? 0.08 : 0.22,
+					0.88
+				);
+				cr.fill();
+			} else if (isDragging) {
+				roundedRect(cr, rx, ry + 3, rw, rh, cardR);
+				cr.setSourceRGBA(0, 0, 0, pal.isLight ? 0.16 : 0.28);
 				cr.fill();
 			}
 
-			// Card fill
-			roundedRect(cr, rx, ry, rw, rh, 10);
+			// Card surface fill (crisp light/dark contrast across Glass, Paper, Ink, Slate)
+			roundedRect(cr, rx, ry, rw, rh, cardR);
 			if (!r.enabled) {
-				cr.setSourceRGBA(fgR, fgG, fgB, 0.04);
-			} else if (isDragging) {
-				cr.setSourceRGBA(priR, priG, priB, 0.34);
-			} else if (isSelected) {
-				cr.setSourceRGBA(priR, priG, priB, 0.2);
+				cr.setSourceRGBA(fgR, fgG, fgB, pal.isLight ? 0.06 : 0.04);
+				cr.fill();
+			} else if (pal.isLight) {
+				cr.setSourceRGBA(1, 1, 1, isDragging ? 0.96 : isSelected ? 0.92 : isHovered ? 0.90 : 0.82);
+				cr.fill();
+				if (isSelected || isDragging) {
+					roundedRect(cr, rx, ry, rw, rh, cardR);
+					cr.setSourceRGBA(priR, priG, priB, isDragging ? 0.18 : 0.12);
+					cr.fill();
+				}
 			} else {
-				cr.setSourceRGBA(fgR, fgG, fgB, 0.09);
+				const selAlpha = priLum > 0.7 ? (isDragging ? 0.20 : 0.14) : isDragging ? 0.30 : 0.22;
+				if (isSelected || isDragging) {
+					cr.setSourceRGBA(priR, priG, priB, selAlpha);
+				} else {
+					cr.setSourceRGBA(fgR, fgG, fgB, isHovered ? 0.13 : 0.08);
+				}
+				cr.fill();
 			}
-			cr.fillPreserve();
+
+			// Glass specular top rim highlight
+			if (r.enabled && materialFinish === 'glass') {
+				cr.save();
+				roundedRect(cr, rx, ry, rw, rh, cardR);
+				cr.clip();
+				cr.moveTo(rx + cardR * 0.4, ry + 1);
+				cr.lineTo(rx + rw - cardR * 0.4, ry + 1);
+				cr.setSourceRGBA(1, 1, 1, pal.isLight ? 0.78 : isSelected ? 0.30 : 0.18);
+				cr.setLineWidth(1.0);
+				cr.stroke();
+				cr.restore();
+			}
 
 			// Card border
-			cr.setLineWidth(isDragging ? 2.2 : isSelected ? 1.8 : 1.2);
+			roundedRect(cr, rx, ry, rw, rh, cardR);
+			const bw = isDragging
+				? Math.max(2.2, strokeWidth + 0.5)
+				: isSelected
+					? Math.max(1.8, strokeWidth)
+					: Math.max(1.1, strokeWidth * 0.75);
+			cr.setLineWidth(bw);
 			if (!r.enabled) {
-				cr.setSourceRGBA(fgR, fgG, fgB, 0.2);
+				cr.setSourceRGBA(fgR, fgG, fgB, 0.24);
 			} else if (isSelected || isDragging) {
-				cr.setSourceRGBA(priR, priG, priB, 0.95);
+				cr.setSourceRGBA(priR, priG, priB, 0.96);
+			} else if (isHovered) {
+				cr.setSourceRGBA(fgR, fgG, fgB, 0.56);
 			} else {
-				cr.setSourceRGBA(fgR, fgG, fgB, 0.32);
+				cr.setSourceRGBA(fgR, fgG, fgB, 0.30);
 			}
 			cr.stroke();
 
-			// Monitor label & resolution
-			cr.selectFontFace('Sans', 0, 1);
-			cr.setFontSize(Math.min(12.5, Math.max(9.5, rw * 0.105)));
-			cr.setSourceRGBA(fgR, fgG, fgB, r.enabled ? 0.96 : 0.48);
-			const ext1 = cr.textExtents(r.name);
-			cr.moveTo(rx + (rw - ext1.width) / 2, ry + rh / 2 - 2);
-			cr.showText(r.name);
+			// Physical bottom bezel orientation indicator (reflects rotation)
+			if (r.enabled && rw >= 48 && rh >= 32) {
+				cr.save();
+				const barAlpha = isSelected ? 0.85 : 0.34;
+				cr.setSourceRGBA(isSelected ? priR : fgR, isSelected ? priG : fgG, isSelected ? priB : fgB, barAlpha);
+				cr.setLineWidth(2.0);
+				cr.setLineCap(cardR > 0 ? 1 : 0);
+				const spanX = Math.min(18, rw * 0.26);
+				const spanY = Math.min(16, rh * 0.28);
+				if (r.transform === '180' || r.transform === 'flipped-180') {
+					cr.moveTo(rx + (rw - spanX) / 2, ry + 4);
+					cr.lineTo(rx + (rw + spanX) / 2, ry + 4);
+				} else if (r.transform === '90' || r.transform === 'flipped-90') {
+					cr.moveTo(rx + rw - 4, ry + (rh - spanY) / 2);
+					cr.lineTo(rx + rw - 4, ry + (rh + spanY) / 2);
+				} else if (r.transform === '270' || r.transform === 'flipped-270') {
+					cr.moveTo(rx + 4, ry + (rh - spanY) / 2);
+					cr.lineTo(rx + 4, ry + (rh + spanY) / 2);
+				} else {
+					cr.moveTo(rx + (rw - spanX) / 2, ry + rh - 4);
+					cr.lineTo(rx + (rw + spanX) / 2, ry + rh - 4);
+				}
+				cr.stroke();
+				cr.restore();
+			}
 
-			const sub = r.enabled
-				? `${r.w}×${r.h} · ${r.scale.toFixed(r.scale % 1 === 0 ? 0 : 2)}×`
-				: 'Disabled';
-			cr.selectFontFace('Sans', 0, 0);
-			cr.setFontSize(Math.min(10, Math.max(8, rw * 0.078)));
-			cr.setSourceRGBA(fgR, fgG, fgB, r.enabled ? 0.68 : 0.42);
-			const ext2 = cr.textExtents(sub);
-			if (ext2.width < rw - 10) {
-				cr.moveTo(rx + (rw - ext2.width) / 2, ry + rh / 2 + 12);
-				cr.showText(sub);
+			// Monitor Index Badge (top-left, matching Monitor Cards below)
+			if (rw >= 52 && rh >= 34) {
+				const bx = rx + 5;
+				const by = ry + 5;
+				const bwBadge = 15;
+				const bhBadge = 14;
+				const badgeR = corner === 'sharp' ? 0 : 4;
+				roundedRect(cr, bx, by, bwBadge, bhBadge, badgeR);
+				if (r.enabled && (isSelected || isDragging)) {
+					cr.setSourceRGBA(priR, priG, priB, 0.96);
+				} else {
+					cr.setSourceRGBA(fgR, fgG, fgB, pal.isLight ? 0.12 : 0.16);
+				}
+				cr.fill();
+
+				const idxColor =
+					r.enabled && (isSelected || isDragging)
+						? rgba255(onPri[0], onPri[1], onPri[2], 0.98)
+						: rgba255(fgR, fgG, fgB, r.enabled ? 0.90 : 0.45);
+				drawCanvasText(cr, String(r.index), bx, by + 1, {
+					font: `${monoFont} Bold 7`,
+					color: idxColor,
+					align: 'center',
+					maxWidth: bwBadge
+				});
+			}
+
+			// Primary star / dot indicator (top-right)
+			if (r.focused && r.enabled && rw >= 58 && rh >= 36) {
+				cr.save();
+				cr.arc(rx + rw - 10, ry + 11, 3.2, 0, Math.PI * 2);
+				cr.setSourceRGBA(priR, priG, priB, 0.95);
+				cr.fill();
+				cr.restore();
+			}
+
+			// Crisp Pango Typography: Connector Name + Resolution/Scale/State
+			const textPadX = 6;
+			const maxTextW = Math.max(24, rw - textPadX * 2);
+			const titlePt = Math.max(7, Math.min(10, Math.round(rw * 0.08)));
+			const titleFont = `${sansFont} Bold ${titlePt}`;
+			const titleMetrics = measureCanvasText(cr, r.name, { font: titleFont, maxWidth: maxTextW, ellipsis: true });
+
+			const scaleStr = r.scale === 1 ? '1×' : `${Number(r.scale.toFixed(2))}×`;
+			const subText = !r.enabled
+				? 'Disabled'
+				: rw >= 104
+					? `${r.w}×${r.h} · ${r.refreshHz}Hz`
+					: `${r.w}×${r.h} · ${scaleStr}`;
+			const subPt = Math.max(6, Math.min(8, Math.round(rw * 0.062)));
+			const subFont = `${monoFont} ${subPt}`;
+			const showSub = rh >= 42 && rw >= 56;
+			const subMetrics = showSub
+				? measureCanvasText(cr, subText, { font: subFont, maxWidth: maxTextW, ellipsis: true })
+				: { width: 0, height: 0 };
+
+			const blockH = titleMetrics.height + (showSub ? subMetrics.height + 1 : 0);
+			const startY = ry + Math.max(6, (rh - blockH) / 2) - (r.transform === 'normal' && rh >= 46 ? 1 : 0);
+
+			drawCanvasText(cr, r.name, rx + textPadX, startY, {
+				font: titleFont,
+				color: rgba255(fgR, fgG, fgB, r.enabled ? 0.96 : 0.48),
+				align: 'center',
+				maxWidth: maxTextW,
+				ellipsis: true
+			});
+
+			if (showSub) {
+				drawCanvasText(cr, subText, rx + textPadX, startY + titleMetrics.height + 1, {
+					font: subFont,
+					color: rgba255(fgR, fgG, fgB, r.enabled ? 0.70 : 0.42),
+					align: 'center',
+					maxWidth: maxTextW,
+					ellipsis: true
+				});
 			}
 		}
 
@@ -515,9 +787,10 @@
 			const sy1 = offsetY + dragSeam.y1 * scale;
 			const sx2 = offsetX + dragSeam.x2 * scale;
 			const sy2 = offsetY + dragSeam.y2 * scale;
-			cr.setLineCap(1); // CAIRO_LINE_CAP_ROUND
-			cr.setLineWidth(4.0);
-			cr.setSourceRGBA(priR, priG, priB, 0.35);
+			cr.save();
+			cr.setLineCap(1);
+			cr.setLineWidth(4.5);
+			cr.setSourceRGBA(priR, priG, priB, 0.34);
 			cr.moveTo(sx1, sy1);
 			cr.lineTo(sx2, sy2);
 			cr.stroke();
@@ -526,6 +799,7 @@
 			cr.moveTo(sx1, sy1);
 			cr.lineTo(sx2, sy2);
 			cr.stroke();
+			cr.restore();
 		}
 	}
 
@@ -537,8 +811,8 @@
 			const r = list[i];
 			const rx = t.offsetX + r.x * t.scale;
 			const ry = t.offsetY + r.y * t.scale;
-			const rw = Math.max(52, r.w * t.scale);
-			const rh = Math.max(34, r.h * t.scale);
+			const rw = Math.max(54, r.w * t.scale);
+			const rh = Math.max(36, r.h * t.scale);
 			if (px >= rx && px <= rx + rw && py >= ry && py <= ry + rh) return r;
 		}
 		return null;
@@ -548,7 +822,10 @@
 		activeDragName = null;
 		dragLivePos = null;
 		dragSeam = null;
+		dragGuideLine = null;
 		dragFrozenTransform = null;
+		isDraggingUi = false;
+		dragStatusText = null;
 	}
 
 	const attachCanvas = setup((widget: any) => {
@@ -568,12 +845,15 @@
 				resetDragState();
 				return;
 			}
-			selectedName = hit.name;
+			localSelected = hit.name;
 			activeDragName = hit.name;
 			dragStartLogical = { x: hit.x, y: hit.y };
 			dragLivePos = { x: hit.x, y: hit.y };
 			dragSeam = null;
+			dragGuideLine = null;
 			dragFrozenTransform = currentTransform ? { ...currentTransform } : null;
+			isDraggingUi = true;
+			dragStatusText = `${hit.name} · (${hit.x}, ${hit.y})`;
 			onSelectOutput?.(hit.name);
 			areaWidget?.queue_draw?.();
 		},
@@ -586,6 +866,11 @@
 			const solved = solvePerimeterSnap(activeDragName, rawX, rawY, t.scale);
 			dragLivePos = solved.pos;
 			dragSeam = solved.seam;
+			dragGuideLine = solved.guideLine;
+			const nextStatus = `${solved.snapLabel} · (${solved.pos.x}, ${solved.pos.y})`;
+			if (dragStatusText !== nextStatus) {
+				dragStatusText = nextStatus;
+			}
 			areaWidget?.queue_draw?.();
 		},
 		onEnd: () => {
@@ -605,82 +890,159 @@
 		}
 	});
 
+	const canvasCursor = $derived(
+		isDraggingUi
+			? 'grabbing'
+			: hoveredName
+				? baseRects.length > 1
+					? 'grab'
+					: 'pointer'
+				: 'default'
+	);
+
+	const headerMetaText = $derived.by(() => {
+		if (dragStatusText) return dragStatusText;
+		if (baseRects.length <= 1) {
+			const first = baseRects[0];
+			return first ? `${first.w}×${first.h}` : '';
+		}
+		if (activePreset === 'row') return 'Aligned Top · Magnetic snap';
+		if (activePreset === 'align-center') return 'Centered · Magnetic snap';
+		if (activePreset === 'align-bottom') return 'Aligned Bottom · Magnetic snap';
+		if (activePreset === 'stack') return 'Stacked · Magnetic snap';
+		return 'Drag to arrange · Magnetic snap';
+	});
+
 	$effect(() => {
 		void baseRects;
-		void selectedName;
+		void activeSelectedName;
+		void hoveredName;
+		void desktopStyle.themeRevision;
 		areaWidget?.queue_draw?.();
 	});
 </script>
 
-<box class="shell-card compact" orientation="vertical" spacing={8} hexpand>
+<box class="shell-card compact disp-canvas-card" orientation="vertical" spacing={8} hexpand>
 	<centerbox hexpand>
-		<label
-			type="start"
-			class="shell-section-title"
-			label={baseRects.length > 1 ? 'Display Arrangement (Drag to Rearrange)' : 'Display Layout'}
-		/>
+		<box type="start" spacing={6} valign="center">
+			<MatIcon name="grid_view" size={14} class="shell-primary-icon" />
+			<label class="shell-section-label">
+				{baseRects.length > 1 ? 'DISPLAY ARRANGEMENT' : 'DISPLAY LAYOUT'}
+			</label>
+		</box>
 		<label
 			type="end"
-			class="shell-pop-sub"
-			label={baseRects.length > 1 ? 'Magnetic edge snap' : `${baseRects[0]?.w ?? 0}×${baseRects[0]?.h ?? 0}`}
-		/>
+			class="disp-canvas-status shell-num"
+			class:snapped={Boolean(dragStatusText)}
+			ellipsize="end"
+			width-chars={1}
+			max-width-chars={26}
+		>
+			{headerMetaText}
+		</label>
 	</centerbox>
 
-	<drawingarea
-		{@attach attachCanvas}
-		{@attach attachDrag}
-		onpointercancel={() => {
-			if (!activeDragName) return;
-			resetDragState();
-			areaWidget?.queue_draw?.();
-		}}
-		hexpand
-		height-request={230}
-		accessible-role="img"
-		aria-label={baseRects.length > 1
-			? `Display arrangement canvas with ${baseRects.length} monitors`
-			: `Display layout preview for ${baseRects[0]?.name ?? 'display'}`}
-		draw={drawCanvas}
-	/>
+	<box class="disp-canvas-well" hexpand>
+		<drawingarea
+			{@attach attachCanvas}
+			{@attach attachDrag}
+			cursor={canvasCursor}
+			onpointermove={(e: { x: number; y: number }) => {
+				if (activeDragName) return;
+				const hit = hitTest(e.x, e.y);
+				const next = hit?.name ?? null;
+				if (next !== hoveredName) {
+					hoveredName = next;
+				}
+			}}
+			onpointerleave={() => {
+				if (hoveredName !== null) hoveredName = null;
+			}}
+			onpointercancel={() => {
+				if (!activeDragName) return;
+				resetDragState();
+				areaWidget?.queue_draw?.();
+			}}
+			hexpand
+			height-request={216}
+			accessible-role="img"
+			aria-label={baseRects.length > 1
+				? `Display arrangement canvas with ${baseRects.length} monitors`
+				: `Display layout preview for ${baseRects[0]?.name ?? 'display'}`}
+			draw={drawCanvas}
+		/>
+	</box>
 
 	{#if baseRects.length >= 2}
-		<box spacing={6} halign="center">
+		<grid column-homogeneous column-spacing={4} row-spacing={4} hexpand>
 			<button
-				class="shell-chip sm"
+				col={0}
+				row={0}
+				class="shell-chip sm disp-arrange-btn"
+				class:on={activePreset === 'row'}
+				hexpand
 				focusable
-				aria-label="Arrange displays side by side in a row"
-				tooltip="Arrange displays side by side"
+				aria-pressed={activePreset === 'row'}
+				aria-label="Arrange displays side by side aligned at top"
+				tooltip="Side by side (Align Tops)"
 				onclick={() => applyPreset('row')}
 			>
-				<label>Row</label>
+				<box spacing={4} halign="center" valign="center">
+					<MatIcon name="view_column" size={13} />
+					<label>Row</label>
+				</box>
 			</button>
 			<button
-				class="shell-chip sm"
+				col={1}
+				row={0}
+				class="shell-chip sm disp-arrange-btn"
+				class:on={activePreset === 'align-center'}
+				hexpand
 				focusable
-				aria-label="Stack displays vertically"
-				tooltip="Stack displays vertically"
-				onclick={() => applyPreset('stack')}
-			>
-				<label>Stack</label>
-			</button>
-			<button
-				class="shell-chip sm"
-				focusable
-				aria-label="Align display top edges"
-				tooltip="Align top edges horizontally"
-				onclick={() => applyPreset('align-top')}
-			>
-				<label>Align Tops</label>
-			</button>
-			<button
-				class="shell-chip sm"
-				focusable
+				aria-pressed={activePreset === 'align-center'}
 				aria-label="Align display vertical centers"
-				tooltip="Align vertical centers horizontally"
+				tooltip="Align vertical centers"
 				onclick={() => applyPreset('align-center')}
 			>
-				<label>Align Centers</label>
+				<box spacing={4} halign="center" valign="center">
+					<MatIcon name="align_vertical_center" size={13} />
+					<label>Center</label>
+				</box>
 			</button>
-		</box>
+			<button
+				col={2}
+				row={0}
+				class="shell-chip sm disp-arrange-btn"
+				class:on={activePreset === 'align-bottom'}
+				hexpand
+				focusable
+				aria-pressed={activePreset === 'align-bottom'}
+				aria-label="Align display bottom edges"
+				tooltip="Align bottom edges"
+				onclick={() => applyPreset('align-bottom')}
+			>
+				<box spacing={4} halign="center" valign="center">
+					<MatIcon name="align_vertical_bottom" size={13} />
+					<label>Bottom</label>
+				</box>
+			</button>
+			<button
+				col={3}
+				row={0}
+				class="shell-chip sm disp-arrange-btn"
+				class:on={activePreset === 'stack'}
+				hexpand
+				focusable
+				aria-pressed={activePreset === 'stack'}
+				aria-label="Stack displays vertically"
+				tooltip="Stack vertically"
+				onclick={() => applyPreset('stack')}
+			>
+				<box spacing={4} halign="center" valign="center">
+					<MatIcon name="view_agenda" size={13} />
+					<label>Stack</label>
+				</box>
+			</button>
+		</grid>
 	{/if}
 </box>

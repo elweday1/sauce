@@ -14,6 +14,7 @@
 		type ContextMenuItem,
 		type WmBusClient
 	} from '#ui';
+	import { configRevision } from './config-rev.svelte.ts';
 	import {
 		getPrivacyContext,
 		resolveShowAppNamesInTooltip,
@@ -75,7 +76,10 @@
 		locationProp ?? resolvedCtx?.useOptional<LocationContract>('location') ?? null
 	);
 	const delegateOpen = $derived(onTogglePanel ?? onOpenPanel);
-	const includeApps = $derived(resolveShowAppNamesInTooltip(config, resolvedCtx?.config));
+	const includeApps = $derived.by(() => {
+		void configRevision();
+		return resolveShowAppNamesInTooltip(config, resolvedCtx?.config);
+	});
 
 	const privacy = $derived(
 		audio?.privacy ?? {

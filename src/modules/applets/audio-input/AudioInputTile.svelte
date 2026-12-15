@@ -8,7 +8,8 @@
 	import { setup } from '#ui/surface';
 	import type { ModuleContext } from '#host';
 	import { ControlTile, truncate } from '#ui';
-	import { getAudioInputContext, type AudioInputConfig } from './index.ts';
+	import { configRevision } from './config-rev.svelte.ts';
+	import { getAudioInputContext, resolveMicStepPercent, type AudioInputConfig } from './index.ts';
 	import AudioInputPanel from './AudioInputPanel.svelte';
 
 	interface PopoverLike {
@@ -44,8 +45,8 @@
 	);
 	const externalExpand = $derived(onExpand ?? onexpand ?? onOpenPanel);
 	const wheelStep = $derived.by(() => {
-		const raw = Number(config?.stepPercent ?? resolvedCtx?.config?.stepPercent);
-		return Number.isFinite(raw) && raw > 0 ? Math.max(1, Math.min(25, Math.round(raw))) : 5;
+		void configRevision();
+		return resolveMicStepPercent(config, resolvedCtx?.config);
 	});
 
 	let localPopOpen = $state(false);

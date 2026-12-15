@@ -227,19 +227,26 @@
 		<ContextMenu items={ctxItems} minWidth={232} label="Notification options" onbind={(api) => (pillCtx = api)} />
 		<box
 			orientation={orientation === 'vertical' ? 'vertical' : 'horizontal'}
-			spacing={5}
+			spacing={4}
 			valign="center"
 			halign="center"
 		>
 			<MatIcon
 				name={pillIcon}
-				size={16}
+				size={15}
 				center={isIconOnly}
 				filled={isSilenced || unreadCount > 0}
 				class={isSilenced ? 'shell-primary-icon' : ''}
 			/>
 			{#if unreadCount > 0}
-				<label class="notif-pill-count shell-num" class:muted={isSilenced} valign="center" halign="center">
+				<label
+					class="notif-pill-count shell-num"
+					class:muted={isSilenced}
+					hexpand={false}
+					vexpand={false}
+					valign="center"
+					halign="center"
+				>
 					{badgeText}
 				</label>
 			{/if}
@@ -259,19 +266,26 @@
 
 		<box
 			orientation={orientation === 'vertical' ? 'vertical' : 'horizontal'}
-			spacing={5}
+			spacing={4}
 			valign="center"
 			halign="center"
 		>
 			<MatIcon
 				name={pillIcon}
-				size={16}
+				size={15}
 				center={isIconOnly}
 				filled={isSilenced || unreadCount > 0}
 				class={isSilenced ? 'shell-primary-icon' : ''}
 			/>
 			{#if unreadCount > 0}
-				<label class="notif-pill-count shell-num" class:muted={isSilenced} valign="center" halign="center">
+				<label
+					class="notif-pill-count shell-num"
+					class:muted={isSilenced}
+					hexpand={false}
+					vexpand={false}
+					valign="center"
+					halign="center"
+				>
 					{badgeText}
 				</label>
 			{/if}

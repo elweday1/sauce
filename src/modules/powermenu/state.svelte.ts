@@ -139,7 +139,14 @@ class PowerMenuStore {
 
 	bindContext(ctx: ModuleContext): () => void {
 		this.ctx = ctx;
-		const unsubLock = ctx.on('lock:engaged', () => {
+		const unsubLock = ctx.on('session:locked', (payload) => {
+			if (
+				payload &&
+				typeof payload === 'object' &&
+				(payload as { locked?: unknown }).locked === false
+			) {
+				return;
+			}
 			this.isOpen = false;
 			this.busyAction = null;
 			this.errorMessage = '';
@@ -290,7 +297,7 @@ class PowerMenuStore {
 			switch (id) {
 				case 'lock':
 					activeCtx?.emit('lock:request', { source: 'powermenu' });
-					if (!activeCtx?.getActiveModules().some((m) => m.id === 'lock')) {
+					if (!activeCtx?.hasCapability?.('session-lock')) {
 						await callLogin1SessionMethod('Lock');
 					}
 					break;

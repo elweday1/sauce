@@ -1,5 +1,6 @@
 {
   "id": "lock",
+  "provides": "session-lock",
   "process": {
     "isolation": "isolated",
     "onFault": "protect"

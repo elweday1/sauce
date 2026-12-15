@@ -68,6 +68,7 @@ export interface WindowInfo {
 	readonly fullscreen: boolean;
 	readonly urgent: boolean;
 	readonly pid?: number;
+	readonly iconName?: string | null;
 }
 
 export interface CastSessionInfo {
@@ -134,6 +135,25 @@ export interface CompositorKeybindsFacet {
 	listKeybinds(): Promise<KeybindEntry[]>;
 }
 
+export interface CompositorOriginRect {
+	readonly x: number;
+	readonly y: number;
+	readonly width: number;
+	readonly height: number;
+}
+
+export interface CompositorLaunchOriginsFacet {
+	registerLaunchOrigin(opts: {
+		token?: string;
+		appId?: string;
+		output?: string;
+		rect: CompositorOriginRect;
+		ttlMs?: number;
+	}): Promise<void>;
+	setAppOrigin(appId: string, rect: CompositorOriginRect, output?: string): Promise<void>;
+	clearAppOrigin(appId: string, output?: string): Promise<void>;
+}
+
 export interface CompositorSessionFacet {
 	quit(): Promise<void>;
 }
@@ -156,6 +176,7 @@ export interface CompositorContract {
 	readonly colorPicker?: CompositorColorPickerFacet;
 	readonly windowCapture?: CompositorWindowCaptureFacet;
 	readonly keybinds?: CompositorKeybindsFacet;
+	readonly launchOrigins?: CompositorLaunchOriginsFacet;
 	readonly session?: CompositorSessionFacet;
 	hasMaximizedOn?(output: string): boolean;
 	hasMaximizedOrTiledOn(output: string): boolean;
@@ -223,4 +244,20 @@ export interface WindowThumbsContract {
 	getThumb(win: WindowThumbLookupTarget): WindowThumbEntry | null;
 	getThumbPath(win: WindowThumbLookupTarget): string | null;
 	getThumbTexture(win: WindowThumbLookupTarget): any | null;
+}
+
+// Optional Capability: audio (used only via ctx.useOptional('audio'))
+
+export interface AudioStreamInfo {
+	readonly id: number | string;
+	readonly name: string;
+	readonly mediaName?: string;
+	readonly appId?: string;
+	readonly muted: boolean;
+	readonly active: boolean;
+}
+
+export interface AudioContract {
+	readonly streams: AudioStreamInfo[];
+	toggleStreamMute(streamId: number | string): Promise<void>;
 }

@@ -33,7 +33,7 @@ sauce call a11y status
 
 ## Settings
 
-Mounts its interactive panel under Settings → `accessibility/vision`.
+Mounts its interactive panel under Settings → `accessibility/vision` (live, store-backed) plus the owned `showPillWhenDefault` toggle (applies instantly). Theme-page changes to high contrast / reduce motion / transparency re-sync to the XDG Portal.
 
 ## Files
 

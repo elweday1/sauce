@@ -2,15 +2,16 @@
  * Generic VSync-locked GTK4 widget animator (`createWidgetAnimator`).
  *
  * Wraps GTK4's `gtk_widget_add_tick_callback` so custom Cairo drawings, physics springs,
- * wavy seekbars, and smooth scrollers animate at monitor refresh rate (60/120/180Hz)
+ * wavy seekbars, and smooth scrollers animate aligned to monitor VSync (60/120/180Hz)
  * and automatically drop to 0.0% idle CPU when `step(dt, now)` returns `false`.
  *
- * Visibility-aware & frame-coalesced by default:
- * - Automatically pauses on GTK `unmap` (e.g. closed popovers or hidden stack pages) and
- *   never schedules ticks while `!widget.get_mapped()`, resuming cleanly on `map`.
- * - When `maxFps` is provided, coalesces all active animators with the same interval onto
- *   ONE shared `GLib.timeout_add` bucket so multiple animated widgets on the same window
- *   repaint in the exact same compositor frame (cutting Vulkan/Wayland submits by 2x-4x!).
+ * Visibility-aware & VSync-aligned by default:
+ * - Automatically pauses on GTK `unmap` / `destroy` (e.g. closed popovers or hidden stack pages)
+ *   and never schedules ticks while `!widget.get_mapped()`, resuming cleanly on `map`.
+ * - Whenever a mapped widget supporting `add_tick_callback` is attached, even `maxFps`-capped
+ *   animators run via `add_tick_callback` (skipping intermediate VSyncs) so all animations
+ *   stay phase-locked with compositor frames. Falls back to coalesced `GLib.timeout_add`
+ *   only when no mapped widget tick callback is available.
  */
 
 import { getGI } from '../runtime/gi.js';
@@ -147,6 +148,7 @@ export function createWidgetAnimator(
 
 	function isWidgetMapped(): boolean {
 		if (!widgetRef) return false;
+		if (widgetRef.in_destruction?.()) return false;
 		if (typeof widgetRef.get_mapped === 'function') {
 			try {
 				return Boolean(widgetRef.get_mapped());
@@ -159,8 +161,10 @@ export function createWidgetAnimator(
 
 	function cancelActiveSchedule() {
 		if (tickId !== null && widgetRef) {
+			const id = tickId;
+			tickId = null;
 			try {
-				widgetRef.remove_tick_callback?.(tickId);
+				widgetRef.remove_tick_callback?.(id);
 			} catch {
 				// Widget already destroyed
 			}
@@ -168,8 +172,9 @@ export function createWidgetAnimator(
 		tickId = null;
 
 		if (leaveBucket) {
-			leaveBucket();
+			const leave = leaveBucket;
 			leaveBucket = null;
+			leave();
 		}
 		lastUs = 0;
 	}
@@ -205,7 +210,35 @@ export function createWidgetAnimator(
 
 		const GLib = getGI('GLib', '2.0');
 
-		// Capped-FPS shared bucket mode: allows up to 250 FPS (4ms floor) instead of blocking > 62 FPS
+		// Prefer VSync-aligned GTK4 tick callback whenever a mapped widget supports it
+		if (typeof widgetRef.add_tick_callback === 'function') {
+			const minStepUs = maxFps > 0 ? Math.round(1_000_000 / maxFps) : 0;
+			const thresholdUs = minStepUs > 0 ? minStepUs - Math.min(2500, minStepUs * 0.12) : 0;
+			lastUs = 0;
+			tickId = widgetRef.add_tick_callback((w: any, clock: any) => {
+				if (!isWidgetMapped()) {
+					tickId = null;
+					lastUs = 0;
+					return GLib?.SOURCE_REMOVE ?? false;
+				}
+				const nowUs =
+					clock?.get_frame_time?.() ?? (GLib?.get_monotonic_time?.() ?? performance.now() * 1000);
+				if (thresholdUs > 0 && lastUs !== 0 && nowUs - lastUs < thresholdUs) {
+					return GLib?.SOURCE_CONTINUE ?? true;
+				}
+				const keepGoing = runStep(nowUs, w, clock);
+				if (!keepGoing) {
+					tickId = null;
+					lastUs = 0;
+					wantRunning = false;
+					return GLib?.SOURCE_REMOVE ?? false;
+				}
+				return GLib?.SOURCE_CONTINUE ?? true;
+			});
+			return;
+		}
+
+		// Headless/non-widget fallback: shared GLib timeout bucket when maxFps is configured
 		if (maxFps > 0 && typeof GLib?.timeout_add === 'function') {
 			const intervalMs = Math.max(4, Math.round(1000 / maxFps));
 			lastUs = 0;
@@ -234,32 +267,10 @@ export function createWidgetAnimator(
 			return;
 		}
 
-		if (typeof widgetRef.add_tick_callback !== 'function') {
-			const nowSec = (GLib?.get_monotonic_time?.() ?? performance.now() * 1000) / 1_000_000;
-			step(0, nowSec, widgetRef);
-			if (autoDraw) widgetRef.queue_draw?.();
-			wantRunning = false;
-			return;
-		}
-
-		lastUs = 0;
-		tickId = widgetRef.add_tick_callback((w: any, clock: any) => {
-			if (!isWidgetMapped()) {
-				tickId = null;
-				lastUs = 0;
-				return GLib?.SOURCE_REMOVE ?? false;
-			}
-			const nowUs =
-				clock?.get_frame_time?.() ?? (GLib?.get_monotonic_time?.() ?? performance.now() * 1000);
-			const keepGoing = runStep(nowUs, w, clock);
-			if (!keepGoing) {
-				tickId = null;
-				lastUs = 0;
-				wantRunning = false;
-				return GLib?.SOURCE_REMOVE ?? false;
-			}
-			return GLib?.SOURCE_CONTINUE ?? true;
-		});
+		const nowSec = (GLib?.get_monotonic_time?.() ?? performance.now() * 1000) / 1_000_000;
+		step(0, nowSec, widgetRef);
+		if (autoDraw) widgetRef.queue_draw?.();
+		wantRunning = false;
 	}
 
 	function wake() {
@@ -272,7 +283,7 @@ export function createWidgetAnimator(
 			stop();
 			widgetRef = widget;
 			const scope = new SignalScope();
-			if (widget && typeof widget.connect === 'function') {
+			if (widget && !widget.in_destruction?.() && typeof widget.connect === 'function') {
 				scope.connect(widget, 'map', () => {
 					if (wantRunning) startLoop();
 				});
@@ -280,6 +291,10 @@ export function createWidgetAnimator(
 					if (tickId !== null || leaveBucket !== null) {
 						cancelActiveSchedule();
 					}
+				});
+				scope.connect(widget, 'destroy', () => {
+					stop();
+					widgetRef = null;
 				});
 			}
 			return () => {

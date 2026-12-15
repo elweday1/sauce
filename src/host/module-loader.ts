@@ -3,19 +3,22 @@
  * Capability Indexing, Cache-Busted Hot-Swap, and Shared Runtime Bridge (`globalThis.__SHELL_RUNTIME__`).
  *
  * Uses strictly opaque string module IDs and capability keys — ZERO desktop knowledge.
- * Built-in modules (from `#modules/catalog`) and user modules (`~/.config/shell/modules/<id>/`)
+ * Built-in registrations and drop-in userspace modules (`~/.config/shell/modules/<id>/`, etc.)
  * share the exact same `manifest.json` + `index` behavior merge contract.
  */
 
 import {
 	dynamicImport,
 	fileExistsSync,
+	getEnvModuleRoots,
 	getHostGI,
 	getNodeBuiltin,
 	getUserConfigDir,
+	getUserDataDir,
 	readTextFileSync,
 	toFileUrl
 } from './env.ts';
+import { DROPIN_ENTRY_CANDIDATES } from './runtime-compiler.ts';
 import {
 	HOST_API_VERSION,
 	type LoadSource,
@@ -60,12 +63,16 @@ export interface LoadedModuleResult<TConfig = Record<string, unknown>> {
 /** Options configuring {@link ModuleLoader} (injectable adapters for unit testing). */
 export interface ModuleLoaderOptions {
 	userConfigRoot?: string;
+	/** Ordered search roots for drop-in userspace modules (`<root>/<id>/manifest.json` + entry). */
+	moduleRoots?: readonly string[];
 	fileExists?: (filePath: string) => boolean;
 	listDir?: (dirPath: string) => string[];
 	readFile?: (filePath: string) => string | null;
 	importer?: (url: string) => Promise<any>;
 	/** Called lazily right before importing an external (`from=` or user) module. */
 	beforeExternalImport?: () => Promise<void> | void;
+	/** Compiles a drop-in module directory (`.svelte` / `.ts` / `.css`) into a loadable `.mjs` entry path. */
+	compileExternalModule?: (moduleDir: string, id: string, bustCache: boolean) => Promise<string>;
 	onWarn?: (message: string) => void;
 }
 
@@ -145,7 +152,28 @@ function mergeAndValidateModuleDef(
 	manifest: ModuleManifest | undefined,
 	expectedId?: string
 ): { ok: true; def: ModuleDef<any> } | { ok: false; reason: string } {
-	const behavior = unwrapDefault<any>(raw);
+	let behavior = unwrapDefault<any>(raw);
+	if (typeof behavior === 'function') {
+		const modObj = raw && typeof raw === 'object' ? (raw as Record<string, any>) : {};
+		if (
+			modObj.surfaces ||
+			typeof modObj.start === 'function' ||
+			modObj.settings ||
+			modObj.commands ||
+			modObj.style
+		) {
+			const extracted: Record<string, any> = {};
+			for (const [k, v] of Object.entries(modObj)) {
+				if (k !== 'default') extracted[k] = v;
+			}
+			behavior = extracted;
+		} else {
+			// Single-file `.svelte` drop-in component: auto-bind to pill (when panel/bar section meta exists) or overlay.
+			const slot = manifest?.meta?.defaultSection ? 'pill' : 'overlay';
+			const comp = behavior;
+			behavior = { surfaces: { [slot]: () => Promise.resolve(comp) } };
+		}
+	}
 	if (!behavior || typeof behavior !== 'object') {
 		return { ok: false, reason: 'Module did not export a valid behavior/ModuleDef object' };
 	}
@@ -208,19 +236,53 @@ interface InternalBuiltinEntry {
 	readonly priority: number;
 }
 
+interface DiscoveredDropin {
+	id: string;
+	dirName: string;
+	moduleDir: string;
+	entryFile: string;
+	entryPath: string;
+	manifest?: ModuleManifest;
+}
+
+const IGNORED_DROPIN_SUBDIRS = new Set(['dist', 'native', 'node_modules', '__pycache__']);
+
 /** Lazy registry, manifest store, capability index, and user-override cascade loader for Layer-1 Host modules. */
 export class ModuleLoader {
 	private readonly userConfigRoot: string;
+	private readonly moduleRoots: readonly string[];
 	private readonly fileExists: (filePath: string) => boolean;
 	private readonly listDir: (dirPath: string) => string[];
 	private readonly readFile: (filePath: string) => string | null;
 	private readonly importer: (url: string) => Promise<any>;
 	private readonly beforeExternalImport?: () => Promise<void> | void;
+	private readonly compileExternalModule?: (
+		moduleDir: string,
+		id: string,
+		bustCache: boolean
+	) => Promise<string>;
 	private readonly onWarn: (message: string) => void;
 
 	private readonly builtinModules = new Map<string, InternalBuiltinEntry>();
 	private readonly capabilityIndex = new Map<string, Set<string>>();
-	private userModulesDirCache: { dir: string; entries: string[]; at: number } | null = null;
+	private readonly rootDirCache = new Map<string, { entries: string[]; at: number }>();
+	private readonly discoveredRootDropinsCache = new Map<
+		string,
+		{ entries: readonly DiscoveredDropin[]; at: number }
+	>();
+	private readonly dropinModuleCache = new Map<
+		string,
+		{
+			result: {
+				moduleDir: string;
+				entryFile: string;
+				entryPath: string;
+				rootIndex: number;
+				manifest?: ModuleManifest;
+			} | null;
+			at: number;
+		}
+	>();
 	private static readonly USER_DIR_CACHE_TTL_MS = 2000;
 	private cacheBustSeq = 0;
 
@@ -228,11 +290,24 @@ export class ModuleLoader {
 		this.userConfigRoot = (
 			options.userConfigRoot ?? `${getUserConfigDir().replace(/\/+$/, '')}/shell`
 		).replace(/\/+$/, '');
+		const rawRoots = options.moduleRoots ?? [
+			...getEnvModuleRoots(),
+			`${this.userConfigRoot}/modules`,
+			`${getUserDataDir().replace(/\/+$/, '')}/sauce/modules`,
+			'/usr/share/sauce/modules'
+		];
+		const dedupedRoots: string[] = [];
+		for (const r of rawRoots) {
+			const clean = r.replace(/\/+$/, '');
+			if (clean && !dedupedRoots.includes(clean)) dedupedRoots.push(clean);
+		}
+		this.moduleRoots = dedupedRoots;
 		this.fileExists = options.fileExists ?? fileExistsSync;
 		this.listDir = options.listDir ?? defaultListDirSync;
 		this.readFile = options.readFile ?? readTextFileSync;
 		this.importer = options.importer ?? dynamicImport;
 		this.beforeExternalImport = options.beforeExternalImport;
+		this.compileExternalModule = options.compileExternalModule;
 		this.onWarn = options.onWarn ?? ((msg) => console.warn(`[shell-host] ${msg}`));
 	}
 
@@ -278,19 +353,27 @@ export class ModuleLoader {
 	}
 
 	hasModule(id: string): boolean {
-		return this.builtinModules.has(id);
+		return this.builtinModules.has(id) || this.resolveDropinModule(id) !== null;
 	}
 
 	getManifest(id: string): ModuleManifest | undefined {
-		return this.builtinModules.get(id)?.manifest;
+		return this.resolveDropinModule(id)?.manifest ?? this.builtinModules.get(id)?.manifest;
 	}
 
 	getProvides(id: string): readonly string[] {
+		const dropin = this.resolveDropinModule(id);
+		if (dropin?.manifest) return normalizeProvidesList(dropin.manifest.provides);
 		return this.builtinModules.get(id)?.provides ?? [];
 	}
 
 	listRegisteredModules(): string[] {
-		return [...this.builtinModules.keys()].sort();
+		const ids = new Set<string>(this.builtinModules.keys());
+		for (const rootDir of this.moduleRoots) {
+			for (const entry of this.discoverRootDropins(rootDir)) {
+				ids.add(entry.id);
+			}
+		}
+		return [...ids].sort();
 	}
 
 	/** @deprecated Use `registerModule` — all modules are replaceable. */
@@ -352,22 +435,126 @@ export class ModuleLoader {
 		}
 	}
 
-	private listUserModulesDirCached(dirPath: string): string[] {
+	private listRootDirCached(dirPath: string): string[] {
 		const now = Date.now();
-		if (
-			this.userModulesDirCache &&
-			this.userModulesDirCache.dir === dirPath &&
-			now - this.userModulesDirCache.at < ModuleLoader.USER_DIR_CACHE_TTL_MS
-		) {
-			return this.userModulesDirCache.entries;
+		const cached = this.rootDirCache.get(dirPath);
+		if (cached && now - cached.at < ModuleLoader.USER_DIR_CACHE_TTL_MS) {
+			return cached.entries;
 		}
 		const entries = this.listDir(dirPath);
-		this.userModulesDirCache = { dir: dirPath, entries, at: now };
+		this.rootDirCache.set(dirPath, { entries, at: now });
 		return entries;
 	}
 
+	private resolveDropinEntry(moduleDir: string): string | null {
+		for (const candidate of DROPIN_ENTRY_CANDIDATES) {
+			if (this.fileExists(`${moduleDir}/${candidate}`)) {
+				return candidate;
+			}
+		}
+		return null;
+	}
+
+	private discoverRootDropins(rootDir: string): readonly DiscoveredDropin[] {
+		const now = Date.now();
+		const cached = this.discoveredRootDropinsCache.get(rootDir);
+		if (cached && now - cached.at < ModuleLoader.USER_DIR_CACHE_TTL_MS) {
+			return cached.entries;
+		}
+		const discovered: DiscoveredDropin[] = [];
+		const seenIds = new Set<string>();
+		const pushDropin = (modDir: string, dirName: string, entryFile: string) => {
+			const entryPath = `${modDir}/${entryFile}`;
+			const manifest = this.readSiblingManifest(entryPath, dirName);
+			const modId =
+				typeof manifest?.id === 'string' && manifest.id.trim().length > 0
+					? manifest.id.trim()
+					: dirName;
+			if (seenIds.has(modId)) return;
+			seenIds.add(modId);
+			discovered.push({
+				id: modId,
+				dirName,
+				moduleDir: modDir,
+				entryFile,
+				entryPath,
+				manifest
+			});
+		};
+
+		for (const entryName of this.listRootDirCached(rootDir)) {
+			if (!entryName || entryName.startsWith('.') || IGNORED_DROPIN_SUBDIRS.has(entryName)) {
+				continue;
+			}
+			const entryDir = `${rootDir}/${entryName}`;
+			const directEntry = this.resolveDropinEntry(entryDir);
+			if (directEntry) {
+				pushDropin(entryDir, entryName, directEntry);
+				continue;
+			}
+			// Support 1-level grouping subdirs (e.g. `src/modules/applets/audio-input/`) when not a broken module dir
+			if (this.fileExists(`${entryDir}/manifest.json`)) continue;
+			for (const subName of this.listRootDirCached(entryDir)) {
+				if (!subName || subName.startsWith('.') || IGNORED_DROPIN_SUBDIRS.has(subName)) {
+					continue;
+				}
+				const subDir = `${entryDir}/${subName}`;
+				const subEntry = this.resolveDropinEntry(subDir);
+				if (subEntry) {
+					pushDropin(subDir, subName, subEntry);
+				}
+			}
+		}
+
+		this.discoveredRootDropinsCache.set(rootDir, { entries: discovered, at: now });
+		return discovered;
+	}
+
+	private resolveDropinModule(id: string): {
+		moduleDir: string;
+		entryFile: string;
+		entryPath: string;
+		rootIndex: number;
+		manifest?: ModuleManifest;
+	} | null {
+		const now = Date.now();
+		const cached = this.dropinModuleCache.get(id);
+		if (cached && now - cached.at <= ModuleLoader.USER_DIR_CACHE_TTL_MS) {
+			return cached.result;
+		}
+		for (let i = 0; i < this.moduleRoots.length; i++) {
+			const rootDir = this.moduleRoots[i];
+			const moduleDir = `${rootDir}/${id}`;
+			const entryFile = this.resolveDropinEntry(moduleDir);
+			if (entryFile) {
+				const entryPath = `${moduleDir}/${entryFile}`;
+				const manifest = this.readSiblingManifest(entryPath, id);
+				const found = { moduleDir, entryFile, entryPath, rootIndex: i, manifest };
+				this.dropinModuleCache.set(id, { result: found, at: now });
+				return found;
+			}
+			const rootEntries = this.discoverRootDropins(rootDir);
+			const nested =
+				rootEntries.find((entry) => entry.id === id) ??
+				rootEntries.find((entry) => entry.dirName === id);
+			if (nested) {
+				const found = {
+					moduleDir: nested.moduleDir,
+					entryFile: nested.entryFile,
+					entryPath: nested.entryPath,
+					rootIndex: i,
+					manifest: nested.manifest
+				};
+				this.dropinModuleCache.set(id, { result: found, at: now });
+				return found;
+			}
+		}
+		this.dropinModuleCache.set(id, { result: null, at: now });
+		return null;
+	}
+
 	/**
-	 * Discovers all built-in and user modules (`~/.config/shell/modules/<id>/manifest.json`)
+	 * Discovers all built-in and userspace drop-in modules (`<root>/<id>/manifest.json` + entry)
 	 * declaring `provides` for `rawKey`, ordered by descending `priority`.
 	 */
 	getCapabilityCandidates(rawKey: ServiceKey): CapabilityCandidate[] {
@@ -387,28 +574,32 @@ export class ModuleLoader {
 			}
 		}
 
-		const userModulesDir = `${this.userConfigRoot}/modules`;
-		for (const modId of this.listUserModulesDirCached(userModulesDir)) {
-			if (!modId || modId.startsWith('.')) continue;
-			const indexPath = `${userModulesDir}/${modId}/index.mjs`;
-			if (!this.fileExists(indexPath)) continue;
+		const seenRootModules = new Set<string>();
+		for (const rootDir of this.moduleRoots) {
+			for (const dropin of this.discoverRootDropins(rootDir)) {
+				const modId = dropin.id;
+				if (!modId || modId.startsWith('.') || seenRootModules.has(modId)) continue;
+				seenRootModules.add(modId);
 
-			const existing = byId.get(modId);
-			if (existing) {
-				byId.set(modId, { ...existing, userPath: indexPath });
-				continue;
+				const { entryPath, manifest } = dropin;
+				const existing = byId.get(modId);
+				if (existing) {
+					if (!manifest || normalizeProvidesList(manifest.provides).includes(cap)) {
+						byId.set(modId, { ...existing, userPath: entryPath });
+					}
+					continue;
+				}
+
+				if (!manifest) continue;
+				const caps = normalizeProvidesList(manifest.provides);
+				if (!caps.includes(cap)) continue;
+				byId.set(modId, {
+					id: modId,
+					capability: cap,
+					priority: typeof manifest.priority === 'number' ? manifest.priority : 100,
+					userPath: entryPath
+				});
 			}
-
-			const manifest = this.readSiblingManifest(indexPath, modId);
-			if (!manifest) continue;
-			const caps = normalizeProvidesList(manifest.provides);
-			if (!caps.includes(cap)) continue;
-			byId.set(modId, {
-				id: modId,
-				capability: cap,
-				priority: typeof manifest.priority === 'number' ? manifest.priority : 100,
-				userPath: indexPath
-			});
 		}
 
 		return [...byId.values()].sort((a, b) => b.priority - a.priority || a.id.localeCompare(b.id));
@@ -428,10 +619,24 @@ export class ModuleLoader {
 		opts: { from?: string; bustCache?: boolean } = {}
 	): Promise<LoadedModuleResult<TConfig>> {
 		const bustCache = Boolean(opts.bustCache);
+		if (bustCache) {
+			this.rootDirCache.clear();
+			this.discoveredRootDropinsCache.clear();
+			this.dropinModuleCache.clear();
+		}
 
 		if (opts.from) {
 			const manifest = this.readSiblingManifest(opts.from, id);
-			const raw = await this.importPath(opts.from, bustCache);
+			let loadTarget = opts.from;
+			if (
+				this.compileExternalModule &&
+				/\.(?:svelte|ts|svelte\.js)$/i.test(opts.from)
+			) {
+				const slash = opts.from.lastIndexOf('/');
+				const dir = slash > 0 ? opts.from.slice(0, slash) : '.';
+				loadTarget = await this.compileExternalModule(dir, id, bustCache);
+			}
+			const raw = await this.importPath(loadTarget, bustCache);
 			const validated = mergeAndValidateModuleDef(raw, manifest, id);
 			if (!validated.ok) {
 				throw new Error(
@@ -445,26 +650,35 @@ export class ModuleLoader {
 			};
 		}
 
-		const userPath = this.getUserModulePath(id);
-		if (this.fileExists(userPath)) {
+		const dropin = this.resolveDropinModule(id);
+		if (dropin) {
 			try {
-				const manifest = this.readSiblingManifest(userPath, id);
-				const raw = await this.importPath(userPath, bustCache);
+				const builtinEntry = this.builtinModules.get(id);
+				const manifest = dropin.manifest ?? builtinEntry?.manifest;
+				const importTarget = this.compileExternalModule
+					? await this.compileExternalModule(dropin.moduleDir, id, bustCache)
+					: dropin.entryPath;
+				const raw = await this.importPath(importTarget, bustCache);
 				const validated = mergeAndValidateModuleDef(raw, manifest, id);
 				if (validated.ok) {
 					return {
 						def: validated.def as ModuleDef<TConfig>,
-						source: 'user',
-						path: userPath
+						source: dropin.rootIndex === 0 ? 'user' : 'builtin',
+						path: dropin.entryPath
 					};
 				}
 				this.onWarn(
-					`User module override "${userPath}" rejected (${validated.reason}); falling back to built-in module "${id}".`
+					`Userspace module "${dropin.entryPath}" rejected (${validated.reason}); falling back to built-in module "${id}".`
 				);
 			} catch (err) {
 				const msg = err instanceof Error ? err.message : String(err);
+				if (!this.builtinModules.has(id)) {
+					throw new Error(`Failed loading userspace module "${id}" from "${dropin.entryPath}": ${msg}`, {
+						cause: err
+					});
+				}
 				this.onWarn(
-					`Failed to import user module override "${userPath}" (${msg}); falling back to built-in module "${id}".`
+					`Failed to import userspace override "${dropin.entryPath}" (${msg}); falling back to built-in module "${id}".`
 				);
 			}
 		}
@@ -472,7 +686,7 @@ export class ModuleLoader {
 		const builtin = this.builtinModules.get(id);
 		if (!builtin) {
 			throw new Error(
-				`Module "${id}" not found. Checked user path "${userPath}" and built-in module catalog.`
+				`Module "${id}" not found. Checked userspace roots (${this.moduleRoots.join(', ')}) and built-in catalog.`
 			);
 		}
 		const raw = await builtin.load();

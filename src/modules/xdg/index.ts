@@ -3,12 +3,13 @@
  *
  * Owns desktop environment concerns cleanly separated from the theming engine:
  * - System font discovery & Typography selection (supplied to `look-and-feel/theme` via `xdg:typography`).
- * - XDG Default Applications (`Gio.AppInfo` mimeapps) with inline `SelectBox` controls.
- * - XDG Login Autostart (`~/.config/autostart` + `/etc/xdg/autostart`).
- * - Shell configuration backup & directory shortcuts.
+ * - XDG Default Applications (`Gio.AppInfo` mimeapps) and Login Autostart (`~/.config/autostart`).
+ * - AccountsService User Accounts, Compositor Input Devices, Keyboard Shortcuts, Region & Language, and CUPS Printers.
  */
 
-import { owned, type ModuleBehavior, type ModuleContext } from '#host';
+import { defineSettings, owned, type ModuleBehavior, type ModuleContext } from '#host';
+import { apps, paths } from '#sys/desktop';
+import { existsSync, listDirSync } from '#sys/fs';
 import { listSystemFontFamilies } from '#ui/canvas-text';
 import { xdgPortalModule } from './portal-provider.svelte.ts';
 
@@ -24,7 +25,7 @@ export interface XdgTypographyPayload {
 	fontSize?: number;
 }
 
-function emitTypography(ctx: ModuleContext<XdgConfig>): void {
+function emitTypography(ctx: ModuleContext<XdgConfig>, forceDefaultFontSize = false): void {
 	const payload: XdgTypographyPayload = {};
 	if (typeof ctx.config.font === 'string' && ctx.config.font.trim()) {
 		payload.font = ctx.config.font.trim();
@@ -34,9 +35,51 @@ function emitTypography(ctx: ModuleContext<XdgConfig>): void {
 	}
 	if (typeof ctx.config.fontSize === 'number' && Number.isFinite(ctx.config.fontSize)) {
 		payload.fontSize = ctx.config.fontSize;
+	} else if (forceDefaultFontSize) {
+		payload.fontSize = 12;
 	}
-	if (payload.font !== undefined || payload.monoFont !== undefined || payload.fontSize !== undefined) {
+	if (
+		payload.font !== undefined ||
+		payload.monoFont !== undefined ||
+		payload.fontSize !== undefined
+	) {
 		ctx.emit('xdg:typography', payload);
+	}
+}
+
+let cachedAppsSummary: { at: number; text: string | null } = { at: 0, text: null };
+
+export function invalidateAppsPageSummary(): void {
+	cachedAppsSummary = { at: 0, text: null };
+}
+
+function readAppsPageSummary(): string | null {
+	const now = Date.now();
+	if (now - cachedAppsSummary.at < 4000) {
+		return cachedAppsSummary.text;
+	}
+	try {
+		const parts: string[] = [];
+		const browser = apps.getDefaultForType?.('x-scheme-handler/https');
+		if (browser?.name) {
+			parts.push(`Browser: ${browser.name}`);
+		}
+		const userAutostartDir = paths.config('autostart');
+		const desktopFiles = new Set<string>();
+		for (const dir of ['/etc/xdg/autostart', userAutostartDir]) {
+			if (!dir || !existsSync(dir)) continue;
+			for (const ent of listDirSync(dir)) {
+				if (ent.name.endsWith('.desktop')) desktopFiles.add(ent.name);
+			}
+		}
+		if (desktopFiles.size > 0) {
+			parts.push(`${desktopFiles.size} startup ${desktopFiles.size === 1 ? 'app' : 'apps'}`);
+		}
+		const text = parts.length > 0 ? parts.join(' · ') : null;
+		cachedAppsSummary = { at: now, text };
+		return text;
+	} catch {
+		return null;
 	}
 }
 
@@ -44,31 +87,51 @@ export const xdgModule: ModuleBehavior<XdgConfig> = {
 	async start(ctx) {
 		const stopPortal = await xdgPortalModule.start?.(ctx as unknown as ModuleContext);
 		emitTypography(ctx);
-		const unsub = ctx.on('host:setting-changed', (ev: any) => {
+		const unsubSetting = ctx.on('host:setting-changed', (ev: any) => {
 			if (
 				ev?.moduleId === 'xdg' &&
 				(ev?.key === 'font' || ev?.key === 'monoFont' || ev?.key === 'fontSize')
 			) {
-				emitTypography(ctx);
+				emitTypography(ctx, ev?.key === 'fontSize' && ctx.config.fontSize === undefined);
 			}
 		});
+		const unsubApplied = ctx.on('host:config-applied', () => {
+			emitTypography(ctx);
+		});
 		return () => {
-			unsub();
+			unsubSetting();
+			unsubApplied();
 			if (typeof stopPortal === 'function') void stopPortal();
 		};
 	},
 
-	settings: {
+	settings: defineSettings({
 		moduleId: 'xdg',
 		page: 'system/apps',
+		pageSummary: () => readAppsPageSummary(),
 		pages: [
 			{
 				id: 'system/apps',
 				category: 'system',
 				label: 'Apps & Startup',
-				description: 'Default XDG applications, login autostart entries, and config backup',
+				description: 'Default XDG applications, login autostart entries, user directories, and config backup',
 				icon: 'apps',
-				order: 15
+				order: 15,
+				keywords: [
+					'apps',
+					'default applications',
+					'browser',
+					'file manager',
+					'mime',
+					'xdg',
+					'startup',
+					'autostart',
+					'login',
+					'user dirs',
+					'backup',
+					'export'
+				],
+				relatedPages: ['system/software-depot', 'system/modules', 'workspace/shortcuts']
 			},
 			{
 				id: 'security-privacy/accounts',
@@ -76,23 +139,69 @@ export const xdgModule: ModuleBehavior<XdgConfig> = {
 				label: 'Users & Accounts',
 				description: 'Profile photo, display name, account type, and automatic login',
 				icon: 'manage_accounts',
-				order: 30
+				order: 30,
+				keywords: [
+					'users',
+					'user',
+					'account',
+					'accounts',
+					'profile',
+					'avatar',
+					'photo',
+					'display name',
+					'autologin',
+					'automatic login',
+					'accountsservice'
+				],
+				relatedPages: ['security-privacy/screen-security', 'security-privacy/privacy', 'system/apps']
 			},
 			{
 				id: 'hardware/input',
 				category: 'hardware',
 				label: 'Mouse, Touchpad & Keyboard',
-				description: 'Pointer speed, tap to click, natural scrolling, XKB layouts, and key repeat',
+				description: 'Pointer speed, tap to click, natural scrolling, XKB layouts, numlock, and key repeat',
 				icon: 'keyboard',
-				order: 25
+				order: 25,
+				keywords: [
+					'input',
+					'mouse',
+					'touchpad',
+					'trackpad',
+					'keyboard',
+					'xkb',
+					'layout',
+					'variant',
+					'numlock',
+					'tap to click',
+					'natural scroll',
+					'pointer speed',
+					'acceleration',
+					'repeat rate',
+					'repeat delay'
+				],
+				relatedPages: ['workspace/shortcuts', 'accessibility/vision', 'look-and-feel/theme']
 			},
 			{
 				id: 'workspace/shortcuts',
 				category: 'workspace',
 				label: 'Keyboard Shortcuts',
-				description: 'View, search, override, and reset compositor keybindings',
+				description: 'View, search, override, create, and reset compositor keybindings',
 				icon: 'keyboard_command_key',
-				order: 50
+				order: 50,
+				keywords: [
+					'shortcuts',
+					'shortcut',
+					'keybinds',
+					'keybind',
+					'keybindings',
+					'hotkeys',
+					'bindings',
+					'mod',
+					'super',
+					'rebind',
+					'conflicts'
+				],
+				relatedPages: ['hardware/input', 'system/apps', 'accessibility/vision']
 			},
 			{
 				id: 'system/region',
@@ -100,7 +209,21 @@ export const xdgModule: ModuleBehavior<XdgConfig> = {
 				label: 'Region & Language',
 				description: 'System display language and regional number, date, and currency formats',
 				icon: 'translate',
-				order: 20
+				order: 20,
+				keywords: [
+					'region',
+					'language',
+					'locale',
+					'locale1',
+					'formats',
+					'date format',
+					'number format',
+					'currency',
+					'measurement',
+					'translation',
+					'lang'
+				],
+				relatedPages: ['system/date-time', 'hardware/input', 'look-and-feel/theme']
 			},
 			{
 				id: 'hardware/printers',
@@ -108,7 +231,20 @@ export const xdgModule: ModuleBehavior<XdgConfig> = {
 				label: 'Printers',
 				description: 'CUPS printers, default destination, and print queue controls',
 				icon: 'print',
-				order: 35
+				order: 35,
+				keywords: [
+					'printer',
+					'printers',
+					'print',
+					'cups',
+					'queue',
+					'jobs',
+					'default printer',
+					'pause',
+					'resume',
+					'scanner'
+				],
+				relatedPages: ['system/apps', 'connectivity/network', 'system/about']
 			}
 		],
 		panes: [
@@ -121,20 +257,50 @@ export const xdgModule: ModuleBehavior<XdgConfig> = {
 					{
 						id: 'xdg-default-apps',
 						title: 'Default Applications',
-						description: 'Choose default browser, file manager, editor, media, and PDF apps',
-						keywords: ['default', 'apps', 'browser', 'xdg', 'mime', 'files', 'editor']
+						description: 'Choose default browser, file manager, text editor, image, video, audio, PDF, and email apps',
+						keywords: [
+							'default',
+							'apps',
+							'browser',
+							'web',
+							'xdg',
+							'mime',
+							'mimeapps',
+							'files',
+							'file manager',
+							'editor',
+							'image viewer',
+							'video',
+							'audio',
+							'music',
+							'pdf',
+							'email',
+							'mailto'
+						]
+					},
+					{
+						id: 'xdg-user-dirs',
+						title: 'XDG User Directories',
+						description: 'Open Desktop, Documents, Downloads, Music, Pictures, and Videos folders',
+						keywords: ['user dirs', 'folders', 'desktop', 'documents', 'downloads', 'music', 'pictures', 'videos', 'home']
 					},
 					{
 						id: 'xdg-autostart',
 						title: 'Startup Applications',
-						description: 'Enable, disable, or add apps launched on login',
-						keywords: ['startup', 'autostart', 'login', 'boot']
+						description: 'Enable, disable, add, or remove applications launched automatically on login',
+						keywords: ['startup', 'autostart', 'login', 'boot', 'launch', 'add startup']
 					},
 					{
 						id: 'xdg-backup',
-						title: 'Export Shell Settings',
-						description: 'Save a backup snapshot of settings.json',
-						keywords: ['backup', 'export', 'config', 'settings']
+						title: 'Export Shell Settings Backup',
+						description: 'Save a dated snapshot of ~/.config/shell/settings.json to your home folder',
+						keywords: ['backup', 'export', 'config', 'settings', 'snapshot', 'json']
+					},
+					{
+						id: 'xdg-config-dir',
+						title: 'Open Shell Config Directory',
+						description: 'Browse ~/.config/shell in your default file manager',
+						keywords: ['config', 'directory', 'folder', 'settings.json', 'browse']
 					}
 				],
 				load: () => import('./XdgAppsPane.svelte')
@@ -148,9 +314,21 @@ export const xdgModule: ModuleBehavior<XdgConfig> = {
 				searchEntries: [
 					{
 						id: 'user-avatar',
-						title: 'Profile Photo & Display Name',
-						description: 'Change your user avatar and display name via AccountsService',
-						keywords: ['user', 'account', 'avatar', 'photo', 'name', 'profile', 'autologin']
+						title: 'Profile Photo',
+						description: 'Change your user avatar image via AccountsService',
+						keywords: ['user', 'account', 'avatar', 'photo', 'picture', 'image', 'icon', 'profile']
+					},
+					{
+						id: 'user-display-name',
+						title: 'Display Name',
+						description: 'Edit your full display name shown on lock and login screens',
+						keywords: ['display name', 'real name', 'full name', 'rename', 'user', 'account']
+					},
+					{
+						id: 'user-autologin',
+						title: 'Automatic Login',
+						description: 'Sign in automatically on boot without entering a password',
+						keywords: ['autologin', 'auto login', 'automatic login', 'passwordless', 'boot', 'login']
 					}
 				],
 				load: () => import('./UserAccountsPane.svelte')
@@ -163,21 +341,39 @@ export const xdgModule: ModuleBehavior<XdgConfig> = {
 				seamless: true,
 				searchEntries: [
 					{
-						id: 'touchpad-settings',
-						title: 'Touchpad (Tap to Click, Natural Scroll, Speed)',
-						description: 'Configure touchpad tap-to-click, palm rejection, and pointer speed',
-						keywords: ['touchpad', 'trackpad', 'tap', 'scroll', 'pointer', 'speed', 'palm']
+						id: 'touchpad-tap',
+						title: 'Touchpad Tap to Click',
+						description: 'Single tap registers as a primary touchpad click',
+						keywords: ['touchpad', 'trackpad', 'tap', 'tap to click', 'click']
+					},
+					{
+						id: 'touchpad-scroll',
+						title: 'Touchpad Natural Scrolling & Disable While Typing',
+						description: 'Configure touchpad scroll direction, palm rejection, and left-handed buttons',
+						keywords: ['touchpad', 'trackpad', 'natural scroll', 'palm', 'dwt', 'disable while typing', 'left handed']
+					},
+					{
+						id: 'touchpad-speed',
+						title: 'Touchpad Pointer Speed & Acceleration',
+						description: 'Configure touchpad tracking sensitivity and adaptive or flat acceleration',
+						keywords: ['touchpad', 'trackpad', 'pointer', 'speed', 'sensitivity', 'acceleration', 'flat', 'adaptive']
 					},
 					{
 						id: 'mouse-settings',
-						title: 'Mouse (Speed, Acceleration, Natural Scroll)',
-						description: 'Configure mouse sensitivity and flat or adaptive acceleration',
-						keywords: ['mouse', 'cursor', 'acceleration', 'flat', 'dpi', 'scroll']
+						title: 'Mouse Speed, Acceleration & Natural Scroll',
+						description: 'Configure mouse sensitivity, flat or adaptive acceleration, natural scroll, and left-handed buttons',
+						keywords: ['mouse', 'cursor', 'acceleration', 'flat', 'adaptive', 'dpi', 'scroll', 'speed', 'left handed']
 					},
 					{
-						id: 'keyboard-settings',
+						id: 'keyboard-xkb',
+						title: 'Keyboard Layouts, Variant & XKB Options',
+						description: 'Set comma-separated XKB keyboard layouts, layout variant, toggle options, and NumLock on startup',
+						keywords: ['keyboard', 'layout', 'xkb', 'variant', 'options', 'numlock', 'language', 'keymap', 'caps']
+					},
+					{
+						id: 'keyboard-repeat',
 						title: 'Keyboard Repeat Rate & Delay',
-						description: 'Configure key repeat delay and repeat interval',
+						description: 'Configure key repeat delay and repeat characters per second',
 						keywords: ['keyboard', 'repeat', 'delay', 'typing', 'rate']
 					}
 				],
@@ -193,8 +389,20 @@ export const xdgModule: ModuleBehavior<XdgConfig> = {
 					{
 						id: 'compositor-shortcuts',
 						title: 'Keyboard Shortcuts & Keybindings',
-						description: 'Browse, search, edit, or reset global compositor shortcuts',
-						keywords: ['shortcuts', 'keybinds', 'hotkeys', 'bindings', 'keyboard', 'mod']
+						description: 'Browse, filter, rebind in 1 click, override, or reset global compositor shortcuts',
+						keywords: ['shortcuts', 'keybinds', 'hotkeys', 'bindings', 'keyboard', 'mod', 'super', 'conflicts']
+					},
+					{
+						id: 'shortcut-find-by-key',
+						title: 'Find Shortcut by Key Press',
+						description: 'Press any key combination to look up its assigned action',
+						keywords: ['find key', 'lookup shortcut', 'detect key', 'which shortcut']
+					},
+					{
+						id: 'shortcut-create-rebind',
+						title: 'Create, Edit, or Reset Keyboard Shortcut',
+						description: 'Bind a shell IPC action, application, compositor command, or custom command',
+						keywords: ['new shortcut', 'add shortcut', 'create shortcut', 'rebind', 'override', 'reset shortcut', 'delete shortcut']
 					}
 				],
 				load: () => import('./KeybindsPane.svelte')
@@ -207,10 +415,16 @@ export const xdgModule: ModuleBehavior<XdgConfig> = {
 				seamless: true,
 				searchEntries: [
 					{
-						id: 'system-locale',
-						title: 'System Language & Regional Formats',
-						description: 'Change system LANG and regional date/number/currency formats via locale1',
-						keywords: ['language', 'locale', 'region', 'formats', 'translation', 'currency']
+						id: 'system-language',
+						title: 'System Display Language (LANG)',
+						description: 'Change primary system interface language via org.freedesktop.locale1',
+						keywords: ['language', 'locale', 'lang', 'translation', 'display language']
+					},
+					{
+						id: 'regional-formats',
+						title: 'Regional Formats (Dates, Numbers & Currency)',
+						description: 'Configure LC_TIME, LC_NUMERIC, LC_MONETARY, LC_MEASUREMENT, and LC_PAPER formats',
+						keywords: ['region', 'formats', 'date format', 'number format', 'currency', 'measurement', 'metric', 'paper', 'locale']
 					}
 				],
 				load: () => import('./RegionLanguagePane.svelte')
@@ -225,8 +439,20 @@ export const xdgModule: ModuleBehavior<XdgConfig> = {
 					{
 						id: 'cups-printers',
 						title: 'Printers & Print Queues (CUPS)',
-						description: 'Manage default printer, pause/resume, and clear queued jobs',
-						keywords: ['printer', 'print', 'cups', 'queue', 'scanner']
+						description: 'View CUPS printers, job queues, and open CUPS web administration',
+						keywords: ['printer', 'printers', 'print', 'cups', 'queue', 'scanner']
+					},
+					{
+						id: 'cups-default-printer',
+						title: 'Set Default Printer',
+						description: 'Choose the default CUPS destination for print jobs',
+						keywords: ['default printer', 'lpoptions', 'destination', 'printer']
+					},
+					{
+						id: 'cups-queue-controls',
+						title: 'Pause, Resume & Clear Print Queue',
+						description: 'Pause or resume a printer and cancel all queued jobs',
+						keywords: ['pause printer', 'resume printer', 'clear queue', 'cancel job', 'print queue']
 					}
 				],
 				load: () => import('./PrintersPane.svelte')
@@ -252,7 +478,7 @@ export const xdgModule: ModuleBehavior<XdgConfig> = {
 				]
 			}
 		]
-	},
+	}),
 
 	ipc(ctx) {
 		return {

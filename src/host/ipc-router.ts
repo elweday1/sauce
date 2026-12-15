@@ -48,6 +48,20 @@ export interface HostIpcTargetInfo {
 	readonly methods: readonly string[];
 }
 
+/** Detailed target summary entry returned by `describe()` when no target is selected. */
+export interface IpcTargetSummary {
+	readonly target: string;
+	readonly methodCount: number;
+	readonly methods: readonly string[];
+}
+
+/** Result returned by `HostIpcRouter.describe()`. */
+export interface IpcDescribeResult {
+	readonly targets?: readonly IpcTargetSummary[];
+	readonly target?: string;
+	readonly methods?: readonly IpcActionDescriptor[];
+}
+
 /** Actions supplied by `ShellHost` to power the built-in `host` IPC target. */
 export interface HostBuiltinIpcActions {
 	status(): unknown | Promise<unknown>;
@@ -56,6 +70,19 @@ export interface HostBuiltinIpcActions {
 	enable(id: string): unknown | Promise<unknown>;
 	disable(id: string): unknown | Promise<unknown>;
 	doctor(): DoctorReport | Promise<DoctorReport>;
+	/** Optional live completion provider for shell tab-completion (`targets`, `methods`, `settings`, `modules`, `pages`). */
+	complete?: (kind: string, prefix?: string, arg?: string) => string[] | Promise<string[]>;
+	/** Optional unified schema exporter (`json` | `gbnf`) for fast-path and external planners. */
+	schema?: (format?: string) => unknown | Promise<unknown>;
+	/** Optional natural-language batch command executor (`query`, `dryRun`, `force`, `format`). */
+	do?: (
+		query?: string,
+		dryRun?: string,
+		force?: string,
+		format?: string
+	) => unknown | Promise<unknown>;
+	/** Optional transactional undo handler reverting recent setting mutations. */
+	undo?: (format?: string) => unknown | Promise<unknown>;
 	/** Optional security guard returning `true` when `id` must not be disabled or reloaded over IPC. */
 	isModuleProtected?: (id: string, op: 'disable' | 'reload') => boolean;
 }
@@ -106,7 +133,235 @@ function humanizeIpcAction(target: string, method: string): string {
 	return `${tLabel}: ${mLabel}`;
 }
 
+function splitTopLevelParams(paramList: string): string[] {
+	const out: string[] = [];
+	let cur = '';
+	let paren = 0;
+	let bracket = 0;
+	let brace = 0;
+	let quote: string | null = null;
+	let escaped = false;
+
+	for (let i = 0; i < paramList.length; i++) {
+		const ch = paramList[i]!;
+		if (quote) {
+			cur += ch;
+			if (escaped) {
+				escaped = false;
+			} else if (ch === '\\') {
+				escaped = true;
+			} else if (ch === quote) {
+				quote = null;
+			}
+			continue;
+		}
+		if (ch === '\'' || ch === '"' || ch === '`') {
+			quote = ch;
+			cur += ch;
+			continue;
+		}
+		if (ch === '(') paren++;
+		else if (ch === ')' && paren > 0) paren--;
+		else if (ch === '[') bracket++;
+		else if (ch === ']' && bracket > 0) bracket--;
+		else if (ch === '{') brace++;
+		else if (ch === '}' && brace > 0) brace--;
+		else if (ch === ',' && paren === 0 && bracket === 0 && brace === 0) {
+			if (cur.trim()) out.push(cur.trim());
+			cur = '';
+			continue;
+		}
+		cur += ch;
+	}
+	if (cur.trim()) out.push(cur.trim());
+	return out;
+}
+
+function findTopLevelEquals(param: string): number {
+	let paren = 0;
+	let bracket = 0;
+	let brace = 0;
+	let quote: string | null = null;
+	let escaped = false;
+
+	for (let i = 0; i < param.length; i++) {
+		const ch = param[i]!;
+		if (quote) {
+			if (escaped) escaped = false;
+			else if (ch === '\\') escaped = true;
+			else if (ch === quote) quote = null;
+			continue;
+		}
+		if (ch === '\'' || ch === '"' || ch === '`') {
+			quote = ch;
+			continue;
+		}
+		if (ch === '(') paren++;
+		else if (ch === ')' && paren > 0) paren--;
+		else if (ch === '[') bracket++;
+		else if (ch === ']' && bracket > 0) bracket--;
+		else if (ch === '{') brace++;
+		else if (ch === '}' && brace > 0) brace--;
+		else if (ch === '=' && param[i + 1] !== '>' && paren === 0 && bracket === 0 && brace === 0) {
+			return i;
+		}
+	}
+	return -1;
+}
+
+function extractInlineUsageArgs(fnSource: string): string | undefined {
+	const usageMatch = fnSource.match(/Usage:\s*([^\n'"`]+)/);
+	if (!usageMatch) return undefined;
+	const argPart = usageMatch[1]!.match(/([<[].*)$/);
+	if (!argPart) return undefined;
+	const clean = argPart[1]!.trim();
+	return clean || undefined;
+}
+
+/**
+ * Extracts a CLI parameter usage hint (e.g. `<moduleId> [key] [value]`) from a handler function.
+ * Supports method shorthand, arrow functions, defaults (`[arg]`), rest args (`[arg...]`), and
+ * falls back cleanly to inline `Usage: ...` strings when needed.
+ */
+export function extractParamHint(fn: unknown): string | undefined {
+	if (typeof fn !== 'function') return undefined;
+	let src: string;
+	try {
+		src = Function.prototype.toString.call(fn).trim();
+	} catch {
+		return undefined;
+	}
+	if (!src) return undefined;
+
+	const singleArrow = src.match(/^(?:async\s+)?([A-Za-z_$][\w$]*)\s*=>/);
+	if (singleArrow) {
+		return `<${singleArrow[1]}>`;
+	}
+
+	const openIdx = src.indexOf('(');
+	if (openIdx < 0) return extractInlineUsageArgs(src);
+
+	let depth = 0;
+	let closeIdx = -1;
+	let quote: string | null = null;
+	let escaped = false;
+	for (let i = openIdx; i < src.length; i++) {
+		const ch = src[i]!;
+		if (quote) {
+			if (escaped) escaped = false;
+			else if (ch === '\\') escaped = true;
+			else if (ch === quote) quote = null;
+			continue;
+		}
+		if (ch === '\'' || ch === '"' || ch === '`') {
+			quote = ch;
+			continue;
+		}
+		if (ch === '(') depth++;
+		else if (ch === ')') {
+			depth--;
+			if (depth === 0) {
+				closeIdx = i;
+				break;
+			}
+		}
+	}
+	if (closeIdx < 0) return extractInlineUsageArgs(src);
+
+	const inside = src.slice(openIdx + 1, closeIdx).trim();
+	if (!inside) {
+		return extractInlineUsageArgs(src);
+	}
+
+	const parts = splitTopLevelParams(inside);
+	const tokens: string[] = [];
+	let restOnly = parts.length === 1;
+
+	for (const part of parts) {
+		let work = part.trim();
+		const isRest = work.startsWith('...');
+		if (isRest) work = work.slice(3).trim();
+		if (!isRest) restOnly = false;
+
+		const eqIdx = findTopLevelEquals(work);
+		const hasDefault = eqIdx >= 0;
+		let rawName = (hasDefault ? work.slice(0, eqIdx) : work).trim();
+		let isOptional = hasDefault;
+		if (rawName.endsWith('?')) {
+			isOptional = true;
+			rawName = rawName.slice(0, -1).trim();
+		}
+
+		// Skip destructured object/array params cleanly
+		if (!rawName || rawName.startsWith('{') || rawName.startsWith('[')) {
+			continue;
+		}
+		if (!/^[A-Za-z_$][\w$]*$/.test(rawName)) {
+			continue;
+		}
+
+		if (isRest) {
+			tokens.push(`[${rawName}...]`);
+		} else if (isOptional) {
+			tokens.push(`[${rawName}]`);
+		} else {
+			tokens.push(`<${rawName}>`);
+		}
+	}
+
+	if (tokens.length === 0 || restOnly) {
+		const usageHint = extractInlineUsageArgs(src);
+		if (usageHint) return usageHint;
+		if (restOnly && tokens[0] === '[args...]') return undefined;
+	}
+	return tokens.length > 0 ? tokens.join(' ') : undefined;
+}
+
+function levenshteinDistance(a: string, b: string): number {
+	const al = a.length;
+	const bl = b.length;
+	if (al === 0) return bl;
+	if (bl === 0) return al;
+	const prev = new Array<number>(bl + 1);
+	const curr = new Array<number>(bl + 1);
+	for (let j = 0; j <= bl; j++) prev[j] = j;
+	for (let i = 1; i <= al; i++) {
+		curr[0] = i;
+		for (let j = 1; j <= bl; j++) {
+			const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+			curr[j] = Math.min(prev[j]! + 1, curr[j - 1]! + 1, prev[j - 1]! + cost);
+		}
+		for (let j = 0; j <= bl; j++) prev[j] = curr[j]!;
+	}
+	return prev[bl]!;
+}
+
+function suggestClosest(needle: string, candidates: readonly string[], max = 3): string[] {
+	const cleanNeedle = needle.trim().toLowerCase();
+	if (!cleanNeedle || candidates.length === 0) return [];
+	const maxDist = Math.max(2, Math.floor(cleanNeedle.length / 3));
+
+	const scored: Array<{ value: string; tier: number; dist: number }> = [];
+	for (const cand of candidates) {
+		const low = cand.toLowerCase();
+		const dist = levenshteinDistance(cleanNeedle, low);
+		if (low.startsWith(cleanNeedle) || cleanNeedle.startsWith(low)) {
+			scored.push({ value: cand, tier: 0, dist });
+		} else if (low.includes(cleanNeedle) || cleanNeedle.includes(low)) {
+			scored.push({ value: cand, tier: 1, dist });
+		} else if (dist <= maxDist) {
+			scored.push({ value: cand, tier: 2, dist });
+		}
+	}
+
+	scored.sort(
+		(a, b) => a.tier - b.tier || a.dist - b.dist || a.value.localeCompare(b.value)
+	);
+	return scored.slice(0, max).map((s) => s.value);
+}
+
 export class HostIpcRouter {
+	private readonly handlerTimeoutMs: number;
 	private readonly targets = new Map<string, IpcHandlerMap>();
 	private readonly targetMeta = new Map<string, IpcActionMetaMap>();
 	private readonly listeners = new Set<() => void>();
@@ -114,6 +369,10 @@ export class HostIpcRouter {
 	private externalBroadcaster: ((topic: string, data: unknown) => number) | null = null;
 	private moduleProtectionGuard: ((id: string, op: 'disable' | 'reload') => boolean) | null = null;
 	private allowedEndpoints: Map<string, ReadonlySet<string>> | null = null;
+
+	constructor(options?: { handlerTimeoutMs?: number }) {
+		this.handlerTimeoutMs = options?.handlerTimeoutMs ?? 15_000;
+	}
 
 	/**
 	 * Attaches an optional external transport broadcaster (e.g. a Unix socket server's
@@ -232,32 +491,153 @@ export class HostIpcRouter {
 		}
 	}
 
+	private resolveTargetName(rawTarget: string): string | null {
+		const clean = rawTarget.trim();
+		if (!clean) return null;
+		if (this.hasTarget(clean)) return clean;
+		const lower = clean.toLowerCase();
+		for (const key of this.targets.keys()) {
+			if (key.toLowerCase() === lower && this.hasTarget(key)) {
+				return key;
+			}
+		}
+		return null;
+	}
+
+	private buildTargetMethodDescriptors(
+		target: string,
+		methodFilter?: string,
+		includeArgsInCommand = false
+	): IpcActionDescriptor[] {
+		const handlers = this.targets.get(target);
+		if (!handlers) return [];
+		const metaMap = this.targetMeta.get(target);
+		const allowedMethods = Object.keys(handlers)
+			.filter((m) => this.isEndpointAllowed(target, m))
+			.sort();
+
+		let selected = allowedMethods;
+		const cleanMethod = methodFilter?.trim();
+		if (cleanMethod) {
+			const exact = allowedMethods.find((m) => m === cleanMethod);
+			const ci = exact ?? allowedMethods.find((m) => m.toLowerCase() === cleanMethod.toLowerCase());
+			if (!ci) {
+				const close = suggestClosest(cleanMethod, allowedMethods);
+				const hint = close.length > 0 ? ` Did you mean: ${close.join(', ')}?` : '';
+				throw new Error(
+					`Unknown method "${target}.${cleanMethod}".${hint} Available on "${target}": ${allowedMethods.join(', ')}.`
+				);
+			}
+			selected = [ci];
+		}
+
+		return selected.map((method) => {
+			const meta = metaMap?.[method];
+			const argsHint =
+				meta?.argsHint !== undefined
+					? meta.argsHint || undefined
+					: extractParamHint(handlers[method]);
+			const bindable =
+				typeof meta?.bindable === 'boolean'
+					? meta.bindable
+					: !NON_BINDABLE_METHODS.has(method.toLowerCase());
+			const baseCommand = `sauce call ${target} ${method}`;
+			const command =
+				includeArgsInCommand && argsHint ? `${baseCommand} ${argsHint}` : baseCommand;
+			return {
+				target,
+				method,
+				command,
+				label: meta?.label || humanizeIpcAction(target, method),
+				...(meta?.description ? { description: meta.description } : {}),
+				...(argsHint ? { argsHint } : {}),
+				...(Array.isArray(meta?.phrases) && meta.phrases.length > 0 ? { phrases: meta.phrases } : {}),
+				bindable
+			};
+		});
+	}
+
 	/** Returns rich, discoverable IPC action descriptors for every active target & method. */
 	listActions(): IpcActionDescriptor[] {
 		const out: IpcActionDescriptor[] = [];
 		for (const target of [...this.targets.keys()].sort()) {
 			if (target === 'host' || target === 'config' || target === 'hooks') continue;
-			const handlers = this.targets.get(target)!;
-			const metaMap = this.targetMeta.get(target);
-			for (const method of Object.keys(handlers).sort()) {
-				if (!this.isEndpointAllowed(target, method)) continue;
-				const meta = metaMap?.[method];
-				const bindable =
-					typeof meta?.bindable === 'boolean'
-						? meta.bindable
-						: !NON_BINDABLE_METHODS.has(method.toLowerCase());
-				out.push({
-					target,
-					method,
-					command: `sauce call ${target} ${method}`,
-					label: meta?.label || humanizeIpcAction(target, method),
-					...(meta?.description ? { description: meta.description } : {}),
-					...(meta?.argsHint ? { argsHint: meta.argsHint } : {}),
-					bindable
-				});
-			}
+			out.push(...this.buildTargetMethodDescriptors(target, undefined, false));
 		}
 		return out;
+	}
+
+	/** Returns structured IPC target/method introspection for `target` (or summary of all targets). */
+	describe(target?: string, method?: string): IpcDescribeResult {
+		const cleanTarget = target?.trim();
+		if (!cleanTarget) {
+			return {
+				targets: this.listTargetInfos().map((info) => ({
+					target: info.target,
+					methodCount: info.methods.length,
+					methods: info.methods
+				}))
+			};
+		}
+
+		const resolved = this.resolveTargetName(cleanTarget);
+		if (!resolved) {
+			const avail = Object.keys(this.listTargets());
+			const close = suggestClosest(cleanTarget, avail);
+			const hint = close.length > 0 ? ` Did you mean: ${close.join(', ')}?` : '';
+			throw new Error(
+				`Unknown IPC target "${cleanTarget}".${hint} Run 'sauce list' to see all active targets.`
+			);
+		}
+
+		return {
+			target: resolved,
+			methods: this.buildTargetMethodDescriptors(resolved, method, true)
+		};
+	}
+
+	/** Formats `describe(target, method)` into an aligned terminal reference. */
+	formatDescribeText(target?: string, method?: string): string {
+		const info = this.describe(target, method);
+		if (info.targets) {
+			if (info.targets.length === 0) return 'No active IPC targets.';
+			const maxTarget = Math.max(12, ...info.targets.map((t) => t.target.length));
+			const lines = [`Active IPC targets (${info.targets.length}):`];
+			for (const entry of info.targets) {
+				lines.push(
+					`  ${entry.target.padEnd(maxTarget + 2)} (${String(entry.methodCount).padStart(2)})  ${entry.methods.join(', ')}`
+				);
+			}
+			lines.push('');
+			lines.push("Tip: run 'sauce describe <target>' or 'sauce list <target>' for arguments & details.");
+			return lines.join('\n');
+		}
+
+		const methods = info.methods ?? [];
+		const targetLabel = info.target ?? target ?? '';
+		if (methods.length === 0) {
+			return `Target "${targetLabel}" has no available IPC methods.`;
+		}
+
+		const sigs = methods.map((m) => (m.argsHint ? `${m.method} ${m.argsHint}` : m.method));
+		const maxSig = Math.min(44, Math.max(14, ...sigs.map((s) => s.length)));
+		const lines = [
+			`${targetLabel} — ${methods.length} method${methods.length === 1 ? '' : 's'}:`
+		];
+		for (let i = 0; i < methods.length; i++) {
+			const m = methods[i]!;
+			const sig = sigs[i]!;
+			const desc = m.description || m.label;
+			const pad = sig.length <= maxSig ? ' '.repeat(maxSig - sig.length + 2) : '  ';
+			lines.push(`  ${sig}${pad}${desc}`);
+		}
+		lines.push('');
+		if (methods.length === 1) {
+			lines.push(`Usage: ${methods[0]!.command}`);
+		} else {
+			lines.push(`Usage: sauce call ${targetLabel} <method> [args...]`);
+		}
+		return lines.join('\n');
 	}
 
 	/** Returns `true` if `target` is currently registered (and has at least one allowed method). */
@@ -308,36 +688,137 @@ export class HostIpcRouter {
 		if (guard) {
 			this.moduleProtectionGuard = guard;
 		}
-		const disposeTarget = this.registerTarget('host', {
-			status: () => actions.status(),
-			modules: () => actions.modules(),
-			reload: (id?: string) => {
-				if (!id || !id.trim()) throw new Error('Usage: host reload <module-id>');
-				const cleanId = id.trim();
-				if (this.isProtectedHostModuleOp('host', 'reload', cleanId)) {
-					throw new Error(
-						`Security policy forbids IPC host.reload on protected module "${cleanId}".`
-					);
-				}
-				return actions.reload(cleanId);
+		const disposeTarget = this.registerTarget(
+			'host',
+			{
+				status: () => actions.status(),
+				modules: () => actions.modules(),
+				reload: (id?: string) => {
+					if (!id || !id.trim()) throw new Error('Usage: host reload <module-id>');
+					const cleanId = id.trim();
+					if (this.isProtectedHostModuleOp('host', 'reload', cleanId)) {
+						throw new Error(
+							`Security policy forbids IPC host.reload on protected module "${cleanId}".`
+						);
+					}
+					return actions.reload(cleanId);
+				},
+				enable: (id?: string) => {
+					if (!id || !id.trim()) throw new Error('Usage: host enable <module-id>');
+					return actions.enable(id.trim());
+				},
+				disable: (id?: string) => {
+					if (!id || !id.trim()) throw new Error('Usage: host disable <module-id>');
+					const cleanId = id.trim();
+					if (this.isProtectedHostModuleOp('host', 'disable', cleanId)) {
+						throw new Error(
+							`Security policy forbids IPC host.disable on protected module "${cleanId}".`
+						);
+					}
+					return actions.disable(cleanId);
+				},
+				doctor: () => actions.doctor(),
+				check: () => actions.doctor(),
+				describe: (target?: string, method?: string, format?: string) => {
+					const cleanFmt = (format ?? '').trim().toLowerCase();
+					return cleanFmt === 'text'
+						? this.formatDescribeText(target, method)
+						: this.describe(target, method);
+				},
+				complete: (kind = '', prefix = '', arg = '') =>
+					actions.complete ? actions.complete(kind, prefix, arg) : [],
+				...(actions.schema ? { schema: (format = 'json') => actions.schema!(format) } : {}),
+				...(actions.do
+					? {
+							do: (query = '', dryRun = 'false', force = 'false', format = '') =>
+								actions.do!(query, dryRun, force, format)
+						}
+					: {}),
+				...(actions.undo ? { undo: (format = '') => actions.undo!(format) } : {})
 			},
-			enable: (id?: string) => {
-				if (!id || !id.trim()) throw new Error('Usage: host enable <module-id>');
-				return actions.enable(id.trim());
-			},
-			disable: (id?: string) => {
-				if (!id || !id.trim()) throw new Error('Usage: host disable <module-id>');
-				const cleanId = id.trim();
-				if (this.isProtectedHostModuleOp('host', 'disable', cleanId)) {
-					throw new Error(
-						`Security policy forbids IPC host.disable on protected module "${cleanId}".`
-					);
-				}
-				return actions.disable(cleanId);
-			},
-			doctor: () => actions.doctor(),
-			check: () => actions.doctor()
-		});
+			{
+				status: {
+					label: 'Host Status',
+					description: 'Return runtime mode, uptime, module count, and fault summary',
+					bindable: false
+				},
+				modules: {
+					label: 'List Modules',
+					description: 'Return active modules, capabilities, children, and UI surfaces',
+					bindable: false
+				},
+				reload: {
+					label: 'Reload Module',
+					description: 'Hot-reload a running module by ID',
+					argsHint: '<moduleId>',
+					bindable: false
+				},
+				enable: {
+					label: 'Enable Module',
+					description: 'Enable and start a registered module live',
+					argsHint: '<moduleId>',
+					bindable: false
+				},
+				disable: {
+					label: 'Disable Module',
+					description: 'Stop and disable an active module live',
+					argsHint: '<moduleId>',
+					bindable: false
+				},
+				doctor: {
+					label: 'Run Diagnostics',
+					description: 'Run full system, daemon, and dependency diagnostics',
+					bindable: false
+				},
+				check: {
+					label: 'Run Diagnostics',
+					description: 'Alias for host.doctor diagnostics report',
+					bindable: false
+				},
+				describe: {
+					label: 'Describe IPC',
+					description: 'Inspect active targets, method signatures, and usage hints',
+					argsHint: '[target] [method] [format]',
+					bindable: false
+				},
+				complete: {
+					label: 'Complete Candidates',
+					description: 'Return live shell completion candidates (targets|methods|settings|modules|pages)',
+					argsHint: '<kind> [prefix] [arg]',
+					bindable: false
+				},
+				...(actions.schema
+					? {
+							schema: {
+								label: 'Export Command Schema',
+								description: 'Export unified live IPC + settings schema as JSON or llama.cpp GBNF grammar',
+								argsHint: '[json|gbnf]',
+								bindable: false
+							}
+						}
+					: {}),
+				...(actions.do
+					? {
+							do: {
+								label: 'Execute Natural Command',
+								description: 'Plan and execute multi-step natural language desktop commands',
+								argsHint: '<query> [dryRun] [force] [format]',
+								bindable: false
+							}
+						}
+					: {}),
+				...(actions.undo
+					? {
+							undo: {
+								label: 'Undo Last Change',
+								description: 'Revert the most recent batch or setting mutation from host undo stack',
+								argsHint: '[format]',
+								bindable: false
+							}
+						}
+					: {})
+			}
+		);
 		return () => {
 			disposeTarget();
 			if (guard && this.moduleProtectionGuard === guard) {
@@ -447,13 +928,15 @@ export class HostIpcRouter {
 
 		const group = this.targets.get(targetName);
 		if (!group) {
-			const avail = Object.keys(this.listTargets()).join(', ');
+			const avail = Object.keys(this.listTargets());
+			const close = suggestClosest(targetName, avail);
+			const hint = close.length > 0 ? ` Did you mean: ${close.join(', ')}?` : '';
 			return reply({
 				ok: false,
 				code: 'UNKNOWN_TARGET',
-				error: avail
-					? `Unknown IPC target "${targetName}". Available: ${avail}`
-					: `Unknown IPC target "${targetName}"`
+				error: avail.length > 0
+					? `Unknown IPC target "${targetName}".${hint} Run 'sauce list' to see all active targets.`
+					: `Unknown IPC target "${targetName}".`
 			});
 		}
 
@@ -461,17 +944,49 @@ export class HostIpcRouter {
 		if (typeof handler !== 'function') {
 			const methods = Object.keys(group)
 				.filter((m) => this.isEndpointAllowed(targetName, m))
-				.sort()
-				.join(', ');
+				.sort();
+			const close = suggestClosest(methodName, methods);
+			const hint = close.length > 0 ? ` Did you mean: ${close.join(', ')}?` : '';
 			return reply({
 				ok: false,
 				code: 'UNKNOWN_METHOD',
-				error: `Unknown method "${targetName}.${methodName}". Available: ${methods}`
+				error: `Unknown method "${targetName}.${methodName}".${hint} Available on "${targetName}": ${methods.join(', ')}.`
 			});
 		}
 
 		try {
-			const result = await handler(...strArgs);
+			const rawResult = handler(...strArgs);
+			let result: unknown = rawResult;
+			if (
+				rawResult !== null &&
+				(typeof rawResult === 'object' || typeof rawResult === 'function') &&
+				typeof (rawResult as PromiseLike<unknown>).then === 'function'
+			) {
+				const promise = Promise.resolve(rawResult);
+				if (this.handlerTimeoutMs > 0) {
+					let timer: ReturnType<typeof setTimeout> | null = null;
+					result = await Promise.race([
+						promise,
+						new Promise<never>((_, reject) => {
+							timer = setTimeout(() => {
+								timer = null;
+								reject(
+									new Error(
+										`IPC handler "${targetName}.${methodName}" timed out after ${this.handlerTimeoutMs}ms`
+									)
+								);
+							}, this.handlerTimeoutMs);
+						})
+					]).finally(() => {
+						if (timer !== null) {
+							clearTimeout(timer);
+							timer = null;
+						}
+					});
+				} else {
+					result = await promise;
+				}
+			}
 			return reply({ ok: true, result: result === undefined ? 'ok' : result });
 		} catch (err) {
 			return reply({

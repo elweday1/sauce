@@ -21,10 +21,11 @@
 	import { setup } from '#ui/surface';
 	import { blurTarget } from '#ui/theme';
 	import type { ModuleContext } from '#host';
-	import { createModalTransition, MatIcon } from '#ui';
+	import { createModalTransition, getA11yStore, MatIcon } from '#ui';
 	import { resolveIRColor } from './icons.ts';
 	import {
 		flattenActionPanel,
+		formatShortcutLabel,
 		type IRAction,
 		type IRActionPanel,
 		type IRDropdown,
@@ -62,7 +63,7 @@
 		ctx,
 		config,
 		launcher: launcherProp,
-		inputMode: inputModeProp
+		inputMode: _inputMode = null
 	}: {
 		monitor?: any;
 		ctx?: ModuleContext<LauncherModuleConfig>;
@@ -76,10 +77,8 @@
 		launcherProp ?? resolvedCtx?.useOptional<LauncherContract>('launcher') ?? getLauncherService() ?? null
 	);
 	const controller = $derived(getLauncherController());
-	const inputMode = $derived(
-		inputModeProp ?? resolvedCtx?.useOptional<InputModeContract>('input-mode') ?? null
-	);
-	const isTablet = $derived(Boolean(inputMode?.tabletMode));
+	const a11yStore = getA11yStore();
+	const isTablet = $derived(Boolean(a11yStore.current.largeTargets));
 
 	const vicinaeCfg = $derived(controller?.vicinaeSettings);
 	let settingsRev = $state(0);
@@ -189,6 +188,7 @@
 	let dialogWidget: any = null;
 	let searchWidget: any = null;
 	let activeScroller: any = null;
+	let actionPopoverRef: any = null;
 	let syncingEntryText = false;
 	let lastFrameId = 'root';
 	let lastNotifiedSelectionKey = '';
@@ -329,6 +329,18 @@
 	const selectedRootItem = $derived<LauncherSearchResult | null>(
 		!activeFrame ? (flatRootItems[selectedIndex] ?? null) : null
 	);
+	const showRootDetail = $derived(!activeFrame && !isCompacted && Boolean(selectedRootItem?.detail));
+
+	async function runPanelAction(act: IRAction) {
+		if (!controller) return;
+		await controller.executeAction(act, {
+			formValues,
+			sessionId: activeFrame?.sessionId
+		});
+		if (isOpen && !activeFrame && !isCompacted) {
+			void runRootSearch(query);
+		}
+	}
 
 	const currentActionPanel = $derived.by<IRActionPanel | undefined>(() => {
 		if (activeView?.type === 'list') {
@@ -434,8 +446,15 @@
 		},
 		{
 			enterDurationMs: 185,
-			exitDurationMs: 145,
-			blurFadeMs: 115,
+			exitDurationMs: 165,
+			blurFadeMs: 125,
+			spring: {
+				fromY: 16,
+				exitY: 10,
+				enterDurationSec: 0.30,
+				enterBounce: 0.20,
+				exitDurationSec: 0.16
+			},
 			onEntered: () => {
 				searchWidget?.grab_focus?.();
 				if (dialogWidget) announce(dialogWidget, 'Launcher opened', 'medium');
@@ -492,6 +511,39 @@
 		};
 	});
 
+	let lastDispatchedSearchText = '';
+	let lastNonEmptyInputAt = 0;
+
+	// Sync programmatic searchText updates from extensions (e.g. clicking a !bang suggestion
+	// or async URL prefill) without echoing back text the user just typed.
+	$effect(() => {
+		if (!activeFrame || !activeView) return;
+		if (activeView.type !== 'list' && activeView.type !== 'grid') return;
+		const extText = activeView.searchText;
+		if (extText === undefined) return;
+		if (extText === lastDispatchedSearchText || extText === viewSearchText) return;
+		untrack(() => {
+			viewSearchText = extText;
+			lastDispatchedSearchText = extText;
+			queueMicrotask(() => {
+				syncSearchEntry(extText);
+				searchWidget?.grab_focus?.();
+			});
+		});
+	});
+
+	// Always keep selectedIndex clamped when result count shrinks (e.g. while filtering or switching List <-> Grid).
+	$effect(() => {
+		const count = getItemCount();
+		if (count === 0) {
+			if (selectedIndex !== 0) selectedIndex = 0;
+		} else if (selectedIndex >= count) {
+			selectedIndex = count - 1;
+		} else if (selectedIndex < 0) {
+			selectedIndex = 0;
+		}
+	});
+
 	// Reset state ONLY when the active frame ID actually changes — NEVER on extension re-renders!
 	$effect(() => {
 		const frameId = activeFrame?.id ?? 'root';
@@ -513,12 +565,14 @@
 						? (activeView.searchText ?? '')
 						: '';
 				viewSearchText = initialSearch;
+				lastDispatchedSearchText = initialSearch;
 				formValues = {};
 				queueMicrotask(() => {
 					syncSearchEntry(initialSearch);
 					searchWidget?.grab_focus?.();
 				});
 			} else {
+				lastDispatchedSearchText = '';
 				queueMicrotask(() => {
 					syncSearchEntry(query);
 					searchWidget?.grab_focus?.();
@@ -716,7 +770,9 @@
 			selectedIndex = 0;
 			return;
 		}
+		if (val.length > 0) lastNonEmptyInputAt = Date.now();
 		viewSearchText = val;
+		lastDispatchedSearchText = val;
 		selectedIndex = 0;
 		if (activeView && (activeView.type === 'list' || activeView.type === 'grid')) {
 			const dispatchSearch = () => {
@@ -782,16 +838,25 @@
 		) {
 			return false;
 		}
-		if (!wantCtrl && !wantAlt && !wantSuper) return false;
-
 		const key = e.key;
 		const target = sc.key.toLowerCase();
-		if (target === 'return' || target === 'enter') return key === 'Enter';
+		const shiftOnlyAllowed =
+			wantShift &&
+			(target === 'return' || target === 'enter' || target === 'tab' || target.startsWith('arrow'));
+		if (!wantCtrl && !wantAlt && !wantSuper && !shiftOnlyAllowed) return false;
+		if (target === 'return' || target === 'enter') {
+			return key === 'Enter' || key === 'Return' || key === 'KP_Enter';
+		}
 		if (target === 'arrowup' || target === 'up') return key === 'ArrowUp';
 		if (target === 'arrowdown' || target === 'down') return key === 'ArrowDown';
 		if (target === 'arrowleft' || target === 'left') return key === 'ArrowLeft';
 		if (target === 'arrowright' || target === 'right') return key === 'ArrowRight';
-		if (target === 'period' || target === '.') return key === '.';
+		if (target === 'period' || target === '.') {
+			return key === '.' || key === '>' || key === 'period' || key === 'greater';
+		}
+		if (target === 'comma' || target === ',') {
+			return key === ',' || key === '<' || key === 'comma' || key === 'less';
+		}
 		return key.toLowerCase() === target;
 	}
 
@@ -808,7 +873,7 @@
 		}
 	}
 
-	function handleKeyDown(e: LauncherKeyEvent) {
+	function handleKeyDownCapture(e: LauncherKeyEvent) {
 		if (!isOpen) return false;
 
 		if (activeAlert) {
@@ -825,7 +890,9 @@
 			return false;
 		}
 
-		if (actionPanelOpen) return false;
+		if (actionPanelOpen) {
+			return Boolean(actionPopoverRef?.handleExternalKey?.(e));
+		}
 
 		const isCtrl = e.ctrlKey;
 		const lowerKey = e.key.toLowerCase();
@@ -858,11 +925,122 @@
 			return true;
 		}
 
-		// Backspace on empty search inside a pushed view pops back (Vicinae behavior)
+		if (isCtrl && lowerKey === 'k') {
+			if (isCompacted) {
+				expandedFromCompact = true;
+			}
+			if (currentActionPanel && flatActions.length > 0) {
+				dropdownOpen = false;
+				actionPanelOpen = !actionPanelOpen;
+			}
+			e.preventDefault();
+			return true;
+		}
+
+		if (
+			e.key === 'Tab' &&
+			!e.shiftKey &&
+			!isCtrl &&
+			!e.altKey &&
+			!e.metaKey &&
+			!pendingArgsItem &&
+			activeView?.type !== 'form' &&
+			activeView?.type !== 'grid'
+		) {
+			if (isCompacted) {
+				expandedFromCompact = true;
+				e.preventDefault();
+				return true;
+			}
+			if (currentActionPanel && flatActions.length > 0) {
+				dropdownOpen = false;
+				actionPanelOpen = true;
+				e.preventDefault();
+				return true;
+			}
+		}
+
+		if (
+			!dropdownOpen &&
+			!pendingArgsItem &&
+			activeView?.type !== 'form' &&
+			activeView?.type !== 'detail'
+		) {
+			// Pressing Down in compact mode expands root search (Favorites + Suggestions)
+			if (isCompacted && (e.key === 'ArrowDown' || (isCtrl && lowerKey === 'n'))) {
+				expandedFromCompact = true;
+				e.preventDefault();
+				return true;
+			}
+
+			if (activeView?.type === 'grid') {
+				const cols = activeView.columns ?? 5;
+				if (e.key === 'Tab') {
+					moveSelection(e.shiftKey ? -1 : 1);
+					e.preventDefault();
+					return true;
+				}
+				// Only hijack Left/Right for grid selection when the search bar is empty or Alt is held,
+				// so editing your query (e.g. "!yt ...") keeps normal text cursor movement.
+				if (e.key === 'ArrowRight' && (viewSearchText.length === 0 || e.altKey)) {
+					moveSelection(1);
+					e.preventDefault();
+					return true;
+				}
+				if (e.key === 'ArrowLeft' && (viewSearchText.length === 0 || e.altKey)) {
+					moveSelection(-1);
+					e.preventDefault();
+					return true;
+				}
+				if (e.key === 'ArrowDown' || (isCtrl && lowerKey === 'n')) {
+					moveSelection(cols);
+					e.preventDefault();
+					return true;
+				}
+				if (e.key === 'ArrowUp' || (isCtrl && lowerKey === 'p')) {
+					moveSelection(-cols);
+					e.preventDefault();
+					return true;
+				}
+			} else {
+				if (e.key === 'ArrowDown' || (isCtrl && lowerKey === 'n')) {
+					moveSelection(1);
+					e.preventDefault();
+					return true;
+				}
+				if (e.key === 'ArrowUp' || (isCtrl && lowerKey === 'p')) {
+					moveSelection(-1);
+					e.preventDefault();
+					return true;
+				}
+				if (e.key === 'PageDown') {
+					moveSelection(6);
+					e.preventDefault();
+					return true;
+				}
+				if (e.key === 'PageUp') {
+					moveSelection(-6);
+					e.preventDefault();
+					return true;
+				}
+			}
+		}
+
+		return false;
+	}
+
+	function handleKeyDown(e: LauncherKeyEvent) {
+		if (!isOpen || activeAlert || actionPanelOpen) return false;
+
+		const isCtrl = e.ctrlKey;
+
+		// Backspace on empty search inside a pushed view pops back (Vicinae behavior),
+		// with a 300ms grace period after clearing text so holding Backspace doesn't eject you.
 		if (
 			e.key === 'Backspace' &&
 			activeFrame &&
 			viewSearchText.length === 0 &&
+			Date.now() - lastNonEmptyInputAt > 300 &&
 			activeView?.type !== 'form'
 		) {
 			if (activeFrame.source === 'extension' && activeFrame.sessionId) {
@@ -874,23 +1052,11 @@
 			return true;
 		}
 
-		if (isCtrl && lowerKey === 'k') {
-			if (currentActionPanel && flatActions.length > 0) {
-				dropdownOpen = false;
-				actionPanelOpen = !actionPanelOpen;
-			}
-			e.preventDefault();
-			return true;
-		}
-
 		// Match custom IRAction.shortcut bindings directly (e.g. Ctrl+C, Ctrl+Shift+C, Ctrl+X, Ctrl+R)
 		if (flatActions.length > 0 && controller) {
 			for (const act of flatActions) {
 				if (matchActionShortcut(act, e)) {
-					void controller.executeAction(act, {
-						formValues,
-						sessionId: activeFrame?.sessionId
-					});
+					void runPanelAction(act);
 					e.preventDefault();
 					return true;
 				}
@@ -904,55 +1070,7 @@
 				return true;
 			}
 			if (flatActions[1] && controller) {
-				void controller.executeAction(flatActions[1], {
-					formValues,
-					sessionId: activeFrame?.sessionId
-				});
-				e.preventDefault();
-				return true;
-			}
-		}
-
-		// Pressing Down in compact mode expands root search (Favorites + Suggestions)
-		if (
-			isCompacted &&
-			(e.key === 'ArrowDown' || (isCtrl && lowerKey === 'n'))
-		) {
-			expandedFromCompact = true;
-			e.preventDefault();
-			return true;
-		}
-
-		if (activeView?.type === 'grid') {
-			const cols = activeView.columns ?? 5;
-			if (e.key === 'ArrowRight') {
-				moveSelection(1);
-				e.preventDefault();
-				return true;
-			}
-			if (e.key === 'ArrowLeft') {
-				moveSelection(-1);
-				e.preventDefault();
-				return true;
-			}
-			if (e.key === 'ArrowDown') {
-				moveSelection(cols);
-				e.preventDefault();
-				return true;
-			}
-			if (e.key === 'ArrowUp') {
-				moveSelection(-cols);
-				e.preventDefault();
-				return true;
-			}
-		} else if (activeView?.type !== 'form' && activeView?.type !== 'detail') {
-			if (e.key === 'ArrowDown' || (isCtrl && lowerKey === 'n')) {
-				moveSelection(1);
-				e.preventDefault();
-				return true;
-			}
-			if (e.key === 'ArrowUp' || (isCtrl && lowerKey === 'p')) {
-				moveSelection(-1);
+				void runPanelAction(flatActions[1]);
 				e.preventDefault();
 				return true;
 			}
@@ -1004,7 +1122,15 @@
 			case 'extension':
 				return 'Extension';
 			case 'clipboard':
-				return 'Command';
+				return 'Clipboard';
+			case 'window':
+				return 'Window';
+			case 'calc':
+				return 'Calculator';
+			case 'emoji':
+				return 'Emoji';
+			case 'action':
+				return 'System';
 			case 'file':
 				return 'File';
 			case 'krunner':
@@ -1024,7 +1150,7 @@
 {#if windowVisible}
 <window
 	class="lnch-window"
-	layer="overlay"
+	layer="top"
 	anchor={['top', 'bottom', 'left', 'right']}
 	exclusivity="ignore"
 	keymode={isOpen ? 'exclusive' : 'none'}
@@ -1033,6 +1159,7 @@
 	visible={true}
 	title="Launcher"
 	{@attach modalTransition.attachWindow}
+	onkeydowncapture={handleKeyDownCapture}
 	onkeydown={handleKeyDown}
 >
 	<overlay hexpand={true} vexpand={true}>
@@ -1047,18 +1174,22 @@
 			<box hexpand={true} vexpand={true} />
 		</button>
 
-		<box
+		<fixed
 			type="overlay"
-			class="lnch-dialog"
+			overflow="visible"
+			halign="center"
+			valign={screenPosition === 'center' ? 'center' : 'start'}
+			margin-top={screenPosition === 'center' ? 0 : isTablet ? 40 : 120}
+			{@attach modalTransition.attachStage}
+		>
+		<box
+			class="shell-surface-popover lnch-dialog"
 			class:entered={entered}
 			class:compacted={isCompacted}
 			class:closing={closing}
 			class:tablet-mode={isTablet}
 			orientation="vertical"
 			spacing={0}
-			halign="center"
-			valign={screenPosition === 'center' ? 'center' : 'start'}
-			margin-top={screenPosition === 'center' ? 0 : isTablet ? 40 : 120}
 			width-request={dialogWidth}
 			{@attach modalTransition.attachDialog}
 			{@attach setup((w) => {
@@ -1155,6 +1286,27 @@
 						</box>
 					</button>
 				{/if}
+
+				{#if !isCompacted && currentActionPanel && flatActions.length > 0 && activeView?.type !== 'form'}
+					<button
+						class="lnch-actions-trigger"
+						class:active={actionPanelOpen}
+						tooltip="Actions (Tab or Ctrl+K)"
+						aria-label="Open actions menu"
+						aria-expanded={actionPanelOpen}
+						valign="center"
+						height-request={28}
+						onclick={() => {
+							dropdownOpen = false;
+							actionPanelOpen = !actionPanelOpen;
+						}}
+					>
+						<box orientation="horizontal" spacing={5} valign="center">
+							<label class="lnch-actions-trigger-label" label="Actions" />
+							<label class="lnch-kbd-badge" label="Tab" />
+						</box>
+					</button>
+				{/if}
 			</box>
 
 			<!-- Inline Command Arguments Bar (Vicinae ArgCompleter) -->
@@ -1190,6 +1342,7 @@
 				reveal-child={!isCompacted}
 				hexpand={true}
 			>
+				<overlay hexpand={true} overflow="hidden">
 				<box
 					class="lnch-body-wrap"
 					orientation="vertical"
@@ -1203,118 +1356,140 @@
 				<!-- Main Content Surface -->
 				<box class="lnch-content" orientation="horizontal" spacing={0} hexpand={true} vexpand={true}>
 					{#if !activeFrame}
-						<!-- VICINAE ROOT SEARCH LIST -->
-						<scrolledwindow
-							class="lnch-results-scroll"
-							hexpand={true}
-							vexpand={true}
-							hscrollbar-policy="never"
-							vscrollbar-policy="automatic"
-							{@attach setup((w) => {
-								activeScroller = w;
-								return () => {
-									if (activeScroller === w) activeScroller = null;
-								};
-							})}
-						>
-							<box class="lnch-results-list" orientation="vertical" spacing={2} hexpand={true}>
-								{#if flatRootItems.length === 0 && !loading}
-									<box
-										class="lnch-empty-state"
-										orientation="vertical"
-										spacing={6}
-										halign="center"
-										valign="center"
-										vexpand={true}
-									>
-										<MatIcon name="search_off" size={28} />
-										<label class="lnch-empty-title" label="No results found" />
-									</box>
-								{:else}
-									{#each rootSections as sec, sIdx (`rsec-${sec.id}`)}
-										<label class="lnch-section-header" label={sec.title} xalign={0} />
-										{#each sec.items as item, iIdx (`root-${sec.id}-${item.id}-${iIdx}`)}
-											{@const flatIdx = getRootFlatIdx(sIdx, iIdx)}
-											<button
-												class="lnch-result-btn"
-												class:selected={flatIdx === selectedIndex}
-												aria-label={item.title}
-												hexpand={true}
-												onclick={() => {
-													selectedIndex = flatIdx;
-													void activateRootItem(item);
-												}}
-												onpointerenter={() => {
-													selectedIndex = flatIdx;
-												}}
-											>
-												<!-- Exact 38px single-line Vicinae ListItemDelegate -->
-												<box orientation="horizontal" spacing={10} hexpand={true} valign="center">
-													<box
-														class="lnch-row-icon-slot"
-														width-request={24}
-														height-request={24}
-														halign="center"
-														valign="center"
-													>
-														<LauncherIcon
-															icon={item.irIcon ?? item.icon}
-															size={22}
-															fallback="apps"
-															radius={5}
-														/>
-													</box>
-													<box orientation="horizontal" spacing={6} hexpand={true} valign="center">
-														<label
-															class="lnch-result-title"
-															label={item.title}
-															xalign={0}
-															ellipsize="end"
-														/>
-														{#if item.subtitle}
+						<!-- VICINAE ROOT SEARCH LIST (with optional Split-Pane IR Detail Preview) -->
+						{@const rootListWidth = Math.min(330, Math.round(dialogWidth * 0.43))}
+						<box orientation="horizontal" spacing={0} hexpand={true} vexpand={true}>
+							<scrolledwindow
+								class="lnch-results-scroll"
+								hexpand={!showRootDetail}
+								width-request={showRootDetail ? rootListWidth : -1}
+								vexpand={true}
+								hscrollbar-policy="never"
+								vscrollbar-policy="automatic"
+								{@attach setup((w) => {
+									activeScroller = w;
+									return () => {
+										if (activeScroller === w) activeScroller = null;
+									};
+								})}
+							>
+								<box class="lnch-results-list" orientation="vertical" spacing={2} hexpand={true}>
+									{#if flatRootItems.length === 0 && !loading}
+										<box
+											class="lnch-empty-state"
+											orientation="vertical"
+											spacing={6}
+											halign="center"
+											valign="center"
+											vexpand={true}
+										>
+											<MatIcon name="search_off" size={28} />
+											<label class="lnch-empty-title" label="No results found" />
+										</box>
+									{:else}
+										{#each rootSections as sec, sIdx (`rsec-${sec.id}`)}
+											<label class="lnch-section-header" label={sec.title} xalign={0} />
+											{#each sec.items as item, iIdx (`root-${sec.id}-${item.id}-${iIdx}`)}
+												{@const flatIdx = getRootFlatIdx(sIdx, iIdx)}
+												<button
+													class="lnch-result-btn"
+													class:selected={flatIdx === selectedIndex}
+													aria-label={item.title}
+													hexpand={true}
+													onclick={() => {
+														selectedIndex = flatIdx;
+														void activateRootItem(item);
+													}}
+													onpointerenter={() => {
+														selectedIndex = flatIdx;
+													}}
+												>
+													<!-- Exact 38px single-line Vicinae ListItemDelegate -->
+													<box orientation="horizontal" spacing={10} hexpand={true} valign="center">
+														<box
+															class="lnch-row-icon-slot"
+															width-request={24}
+															height-request={24}
+															halign="center"
+															valign="center"
+														>
+															<LauncherIcon
+																icon={item.irIcon ?? item.icon}
+																size={22}
+																fallback="apps"
+																radius={5}
+															/>
+														</box>
+														<box orientation="horizontal" spacing={6} hexpand={true} valign="center">
 															<label
-																class="lnch-result-subtitle"
-																label={item.subtitle}
+																class="lnch-result-title"
+																label={item.title}
 																xalign={0}
 																ellipsize="end"
-																hexpand={true}
 															/>
-														{/if}
-													</box>
-													<box orientation="horizontal" spacing={6} valign="center">
-														{#if item.accessories && item.accessories.length > 0}
-															{#each item.accessories as acc, aIdx (`acc-${aIdx}`)}
-																{#if acc.icon}
-																	<LauncherIcon icon={acc.icon} size={14} />
-																{/if}
-																{#if acc.tag}
-																	{@const tagStr = typeof acc.tag === 'string' ? acc.tag : String(acc.tag.value)}
-																	{@const tagCol = typeof acc.tag === 'object' ? resolveIRColor(acc.tag.color) : undefined}
+															{#if item.subtitle}
+																<label
+																	class="lnch-result-subtitle"
+																	label={item.subtitle}
+																	xalign={0}
+																	ellipsize="end"
+																	hexpand={true}
+																/>
+															{/if}
+														</box>
+														{#if !showRootDetail}
+															<box orientation="horizontal" spacing={6} valign="center">
+																{#if item.accessories && item.accessories.length > 0}
+																	{#each item.accessories as acc, aIdx (`acc-${aIdx}`)}
+																		{#if acc.icon}
+																			<LauncherIcon icon={acc.icon} size={14} />
+																		{/if}
+																		{#if acc.tag}
+																			{@const tagStr = typeof acc.tag === 'string' ? acc.tag : String(acc.tag.value)}
+																			{@const tagCol = typeof acc.tag === 'object' ? resolveIRColor(acc.tag.color) : undefined}
+																			<label
+																				class="lnch-accessory-pill"
+																				label={tagStr}
+																				style={tagCol ? `color: ${tagCol}; border-color: ${tagCol};` : undefined}
+																			/>
+																		{/if}
+																		{#if acc.text}
+																			{@const txtStr = typeof acc.text === 'string' ? acc.text : acc.text.value}
+																			<label class="lnch-accessory-text" label={txtStr} />
+																		{/if}
+																	{/each}
+																{:else}
 																	<label
 																		class="lnch-accessory-text"
-																		label={tagStr}
-																		style={tagCol ? `color: ${tagCol};` : undefined}
+																		label={categoryAccessoryLabel(item.category)}
 																	/>
 																{/if}
-																{#if acc.text}
-																	{@const txtStr = typeof acc.text === 'string' ? acc.text : acc.text.value}
-																	<label class="lnch-accessory-text" label={txtStr} />
-																{/if}
-															{/each}
-														{:else}
-															<label
-																class="lnch-accessory-text"
-																label={categoryAccessoryLabel(item.category)}
-															/>
+															</box>
 														{/if}
 													</box>
-												</box>
-											</button>
+												</button>
+											{/each}
 										{/each}
-									{/each}
-								{/if}
-							</box>
-						</scrolledwindow>
+									{/if}
+								</box>
+							</scrolledwindow>
+
+							{#if showRootDetail && selectedRootItem?.detail}
+								<separator orientation="vertical" />
+								<box class="lnch-split-detail" hexpand={true} vexpand={true}>
+									<DetailView
+										markdown={selectedRootItem.detail.markdown ?? ''}
+										metadata={selectedRootItem.detail.metadata ?? []}
+										isLoading={Boolean(selectedRootItem.detail.isLoading)}
+										compact={true}
+										maxImageWidth={Math.max(200, dialogWidth - rootListWidth - 56)}
+										primaryActionLabel={primaryAction?.title}
+										primaryActionShortcut={formatShortcutLabel(primaryAction?.shortcut) || '↵'}
+										onPrimaryAction={() => void triggerPrimaryAction()}
+									/>
+								</box>
+							{/if}
+						</box>
 					{:else if activeView?.type === 'list'}
 						<!-- UNIVERSAL IR LIST VIEW (with optional Split-Pane Detail) -->
 						<box orientation="horizontal" spacing={0} hexpand={true} vexpand={true}>
@@ -1596,6 +1771,7 @@
 								class:active={actionPanelOpen}
 								valign="center"
 								height-request={28}
+								tooltip="Actions (Tab or Ctrl+K)"
 								aria-label="Open actions menu"
 								aria-expanded={actionPanelOpen}
 								onclick={() => {
@@ -1614,49 +1790,37 @@
 				</box>
 				{/if}
 				</box>
-			</revealer>
-		</box>
 
-		<!-- Action Panel Drawer Overlay (Ctrl+K) -->
-		<box
-			type="overlay"
-			halign="center"
-			valign={screenPosition === 'center' ? 'center' : 'start'}
-			margin-top={screenPosition === 'center' ? 0 : isTablet ? 40 : 120}
-			width-request={dialogWidth}
-			height-request={expandedHeight}
-			can-target={actionPanelOpen && !isCompacted}
-		>
-			<revealer
-				transition-type="slide-up"
-				transition-duration={scaleDuration(150)}
-				reveal-child={actionPanelOpen && !isCompacted}
-				hexpand={true}
-				vexpand={true}
-				halign="end"
-				valign="end"
-				margin-end={12}
-				margin-bottom={showFooter ? 48 : 12}
-			>
-				<ActionPanelPopover
-					open={actionPanelOpen && !isCompacted}
-					panel={currentActionPanel}
-					assetDir={activeAssetDir}
-					onSelectAction={(act) => {
-						if (controller) {
-							void controller.executeAction(act, {
-								formValues,
-								sessionId: activeFrame?.sessionId
-							});
-						}
-					}}
-					onClose={() => {
-						actionPanelOpen = false;
-						queueMicrotask(() => searchWidget?.grab_focus?.());
-					}}
-				/>
+					<!-- Action Panel Drawer Overlay (Tab / Ctrl+K) -->
+					<revealer
+						type="overlay"
+						transition-type="slide-up"
+						transition-duration={scaleDuration(150)}
+						reveal-child={actionPanelOpen && !isCompacted}
+						halign="end"
+						valign="end"
+						margin-end={10}
+						margin-bottom={showFooter || activeToast ? 46 : 10}
+						can-target={actionPanelOpen && !isCompacted}
+					>
+						<ActionPanelPopover
+							bind:this={actionPopoverRef}
+							open={actionPanelOpen && !isCompacted}
+							panel={currentActionPanel}
+							assetDir={activeAssetDir}
+							onSelectAction={(act) => {
+								void runPanelAction(act);
+							}}
+							onClose={() => {
+								actionPanelOpen = false;
+								queueMicrotask(() => searchWidget?.grab_focus?.());
+							}}
+						/>
+					</revealer>
+				</overlay>
 			</revealer>
 		</box>
+		</fixed>
 
 		<!-- ConfirmAlert Modal Overlay -->
 		{#if activeAlert}

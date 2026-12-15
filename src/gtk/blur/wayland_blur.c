@@ -37,6 +37,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include <gtk/gtk.h>
 #include <gdk/wayland/gdkwayland.h>
@@ -44,6 +45,7 @@
 
 #include "ext-background-effect-v1-client-protocol.h"
 #include "alpha-modifier-v1-client-protocol.h"
+#include "ext-column-chrome-v1-client-protocol.h"
 
 #define MAX_BLUR_RECTS_HARD_CAP 4096
 #define BLUR_RECT_STACK_CAP     16
@@ -84,6 +86,7 @@ typedef struct {
     gulong css_handler_id;
     CachedRadius radius;
     gboolean seen_in_scan;
+    gboolean last_above_opacity_thresh;
 } WeakWidgetSlot;
 
 typedef struct {
@@ -111,6 +114,7 @@ struct _BlurSurfaceState {
     GtkWidget *widget; /* GtkWindow or GtkPopover (weak-referenced) */
     gulong widget_css_handler_id;
     gulong widget_unmap_handler_id;
+    gulong map_handler_id;
     CachedRadius widget_radius;
     gboolean widget_no_blur;
     GtkWidget *painted_widget; /* Default-mode painted child (weak-referenced) */
@@ -125,6 +129,7 @@ struct _BlurSurfaceState {
     struct wp_alpha_modifier_surface_v1 *alpha_surface;
     struct wl_surface *alpha_wl_surface;
     GtkWidget *alpha_driver; /* Optional invisible .blur-alpha-driver widget (weak-referenced) */
+    gboolean alpha_driver_searched;
     uint32_t last_alpha_u32;
     gboolean has_alpha_synced;
     gboolean scanned_once;
@@ -134,6 +139,7 @@ struct _BlurSurfaceState {
     gboolean last_mapped;
     int last_surf_w;
     int last_surf_h;
+    double last_surf_scale;
     int default_radius;
     BlurRect *last_rects;
     size_t last_count;
@@ -146,9 +152,173 @@ struct _BlurSurfaceState {
 
 static GHashTable *display_states = NULL;
 static GHashTable *clock_surfaces = NULL; /* GdkFrameClock* -> GPtrArray* of BlurSurfaceState* */
+static GHashTable *chrome_managers = NULL; /* BlurDisplayState* -> ChromeManagerEntry* */
 static gboolean hook_installed = FALSE;
+static gboolean realize_hook_installed = FALSE;
 static gboolean paint_hook_installed = FALSE;
+static gboolean dmabuf_hook_installed = FALSE;
 static gboolean blur_debug = FALSE;
+
+/* ==================== ZERO-COPY Gdk.DmabufTexture BRIDGE ==================== */
+
+typedef struct {
+    int n_planes;
+    int fds[4];
+} DmabufFdsBox;
+
+static void dmabuf_fds_box_free(gpointer data) {
+    DmabufFdsBox *box = (DmabufFdsBox *)data;
+    if (!box) return;
+    for (int i = 0; i < box->n_planes && i < 4; i++) {
+        if (box->fds[i] >= 0) close(box->fds[i]);
+    }
+    g_free(box);
+}
+
+static gboolean parse_u32_token(const char **p, uint32_t *out) {
+    if (!p || !*p || **p == '\0') return FALSE;
+    char *end = NULL;
+    unsigned long v = strtoul(*p, &end, 10);
+    if (end == *p) return FALSE;
+    if (*end == ',') end++;
+    *p = end;
+    *out = (uint32_t)v;
+    return TRUE;
+}
+
+static gboolean parse_i32_token(const char **p, int *out) {
+    if (!p || !*p || **p == '\0') return FALSE;
+    char *end = NULL;
+    long v = strtol(*p, &end, 10);
+    if (end == *p) return FALSE;
+    if (*end == ',') end++;
+    *p = end;
+    *out = (int)v;
+    return TRUE;
+}
+
+static gboolean on_widget_mnemonic_emission(GSignalInvocationHint *ihint,
+                                            guint n_param_values,
+                                            const GValue *param_values,
+                                            gpointer user_data) {
+    (void)ihint;
+    (void)user_data;
+    if (n_param_values < 1) return TRUE;
+
+    GObject *obj = g_value_get_object(&param_values[0]);
+    if (!GTK_IS_PICTURE(obj)) return TRUE;
+
+    GtkPicture *pic = GTK_PICTURE(obj);
+    const char *raw = gtk_picture_get_alternative_text(pic);
+    if (!raw) return TRUE;
+
+    if (strcmp(raw, "__sauce_dmabuf_ping__") == 0) {
+        gtk_picture_set_alternative_text(pic, "__sauce_dmabuf_pong__");
+        return TRUE;
+    }
+
+    static const char PREFIX[] = "__sauce_dmabuf_build__:";
+    const size_t prefix_len = sizeof(PREFIX) - 1;
+    if (strncmp(raw, PREFIX, prefix_len) != 0) {
+        return TRUE;
+    }
+
+    char *copy = g_strdup(raw + prefix_len);
+    gtk_picture_set_alternative_text(pic, NULL);
+    if (!copy) return TRUE;
+
+    const char *cur = copy;
+    uint32_t w = 0, h = 0, fourcc = 0, mod_hi = 0, mod_lo = 0, premult = 1, n_planes = 0;
+    DmabufFdsBox *box = g_new0(DmabufFdsBox, 1);
+    for (int i = 0; i < 4; i++) box->fds[i] = -1;
+
+    uint32_t strides[4] = {0};
+    uint32_t offsets[4] = {0};
+
+    gboolean parsed = parse_u32_token(&cur, &w) &&
+                      parse_u32_token(&cur, &h) &&
+                      parse_u32_token(&cur, &fourcc) &&
+                      parse_u32_token(&cur, &mod_hi) &&
+                      parse_u32_token(&cur, &mod_lo) &&
+                      parse_u32_token(&cur, &premult) &&
+                      parse_u32_token(&cur, &n_planes) &&
+                      w > 0 && w <= 16384 &&
+                      h > 0 && h <= 16384 &&
+                      fourcc != 0 &&
+                      n_planes >= 1 && n_planes <= 4;
+
+    if (parsed) {
+        box->n_planes = (int)n_planes;
+        for (uint32_t i = 0; i < n_planes; i++) {
+            if (!parse_i32_token(&cur, &box->fds[i]) ||
+                !parse_u32_token(&cur, &strides[i]) ||
+                !parse_u32_token(&cur, &offsets[i]) ||
+                box->fds[i] < 0 || strides[i] == 0) {
+                parsed = FALSE;
+                break;
+            }
+        }
+    }
+    g_free(copy);
+
+    GdkDisplay *display = gdk_display_get_default();
+    if (!parsed || !display) {
+        dmabuf_fds_box_free(box);
+        gtk_picture_set_paintable(pic, NULL);
+        return TRUE;
+    }
+
+    GdkDmabufTextureBuilder *builder = gdk_dmabuf_texture_builder_new();
+    gdk_dmabuf_texture_builder_set_display(builder, display);
+    gdk_dmabuf_texture_builder_set_width(builder, w);
+    gdk_dmabuf_texture_builder_set_height(builder, h);
+    gdk_dmabuf_texture_builder_set_fourcc(builder, fourcc);
+    gdk_dmabuf_texture_builder_set_modifier(builder, ((uint64_t)mod_hi << 32) | (uint64_t)mod_lo);
+    gdk_dmabuf_texture_builder_set_premultiplied(builder, premult != 0);
+    gdk_dmabuf_texture_builder_set_n_planes(builder, n_planes);
+    for (uint32_t i = 0; i < n_planes; i++) {
+        gdk_dmabuf_texture_builder_set_fd(builder, i, box->fds[i]);
+        gdk_dmabuf_texture_builder_set_stride(builder, i, strides[i]);
+        gdk_dmabuf_texture_builder_set_offset(builder, i, offsets[i]);
+    }
+
+    GError *err = NULL;
+    GdkTexture *tex = gdk_dmabuf_texture_builder_build(builder, dmabuf_fds_box_free, box, &err);
+    g_object_unref(builder);
+
+    if (tex) {
+        gtk_picture_set_paintable(pic, GDK_PAINTABLE(tex));
+        g_object_unref(tex);
+    } else {
+        if (err) {
+            g_printerr("[wayland_blur] GdkDmabufTextureBuilder failed: %s\n", err->message);
+            g_clear_error(&err);
+        }
+        dmabuf_fds_box_free(box);
+        gtk_picture_set_paintable(pic, NULL);
+    }
+    return TRUE;
+}
+
+typedef struct {
+    struct ext_column_chrome_manager_v1 *mgr;
+    uint32_t id;
+    GPtrArray *windows; /* elements: ColumnChromeState* */
+} ChromeManagerEntry;
+
+typedef struct {
+    GtkWidget *widget; /* weak ref */
+    BlurDisplayState *display_state;
+    struct ext_column_chrome_v1 *proxy;
+    struct wl_surface *attached_wl_surface;
+    uint64_t col_id;
+    uint32_t edge;
+    uint32_t thickness;
+    uint32_t gap;
+    gulong realize_id;
+    gulong unrealize_id;
+    gulong title_notify_id;
+} ColumnChromeState;
 
 static void register_clock_surface(BlurSurfaceState *bs, GdkFrameClock *clock) {
     if (!bs || !clock) return;
@@ -183,6 +353,7 @@ static void sync_blur_region(BlurSurfaceState *bs,
 static void schedule_sync(BlurSurfaceState *bs);
 static void attach_blur_to_widget(GtkWidget *w);
 static gboolean ensure_surface_effect(BlurSurfaceState *bs);
+static BlurDisplayState *get_blur_display_state(GdkDisplay *gdk_display);
 
 static int parse_env_int(const char *name, int fallback) {
     const char *v = getenv(name);
@@ -307,6 +478,23 @@ static int resolve_cached_radius(GtkWidget *w,
     return fallback;
 }
 
+static double get_surface_scale(GdkSurface *surface) {
+    if (!surface) return 1.0;
+#if GTK_CHECK_VERSION(4, 12, 0)
+    return gdk_surface_get_scale(surface);
+#else
+    return (double)gdk_surface_get_scale_factor(surface);
+#endif
+}
+
+static void disconnect_widget_signal(GtkWidget *w, gulong *handler_id) {
+    if (!handler_id || *handler_id == 0) return;
+    if (w && G_IS_OBJECT(w) && g_signal_handler_is_connected(w, *handler_id)) {
+        g_signal_handler_disconnect(w, *handler_id);
+    }
+    *handler_id = 0;
+}
+
 static void reset_surface_effect(BlurSurfaceState *bs) {
     if (!bs) return;
     if (bs->effect) {
@@ -326,6 +514,7 @@ static void reset_surface_alpha(BlurSurfaceState *bs) {
     bs->alpha_wl_surface = NULL;
     bs->has_alpha_synced = FALSE;
     bs->last_alpha_u32 = UINT32_MAX;
+    bs->alpha_driver_searched = FALSE;
 }
 
 static void destroy_all_display_effects(BlurDisplayState *st) {
@@ -384,11 +573,12 @@ static gboolean on_display_rebind_idle(gpointer user_data) {
     if (st->surfaces) {
         for (guint i = 0; i < st->surfaces->len; i++) {
             BlurSurfaceState *bs = (BlurSurfaceState *)g_ptr_array_index(st->surfaces, i);
-            if (!bs || !bs->widget || !bs->gdk_surface || bs->widget_no_blur) continue;
+            if (!bs || !bs->widget || !bs->gdk_surface) continue;
+            bs->alpha_driver_searched = FALSE;
             if (ensure_surface_effect(bs)) {
                 bs->dirty = TRUE;
                 bs->has_synced = FALSE;
-                sync_blur_region(bs, FALSE, TRUE, TRUE);
+                sync_blur_region(bs, FALSE, TRUE, !bs->widget_no_blur);
             }
         }
     }
@@ -481,6 +671,240 @@ static void request_registry_sync(BlurDisplayState *st) {
     (void)wl_display_flush(st->wl_display);
 }
 
+static ChromeManagerEntry *chrome_entry_for_display(BlurDisplayState *dst, gboolean create) {
+    if (!dst) return NULL;
+    if (!chrome_managers) {
+        if (!create) return NULL;
+        chrome_managers = g_hash_table_new(g_direct_hash, g_direct_equal);
+    }
+    ChromeManagerEntry *cm = (ChromeManagerEntry *)g_hash_table_lookup(chrome_managers, dst);
+    if (!cm && create) {
+        cm = g_new0(ChromeManagerEntry, 1);
+        cm->windows = g_ptr_array_new();
+        g_hash_table_insert(chrome_managers, dst, cm);
+    }
+    return cm;
+}
+
+static void destroy_chrome_proxy(ColumnChromeState *cs) {
+    if (!cs) return;
+    if (cs->proxy) {
+        ext_column_chrome_v1_destroy(cs->proxy);
+        cs->proxy = NULL;
+    }
+    cs->attached_wl_surface = NULL;
+}
+
+static void on_chrome_closed(void *data, struct ext_column_chrome_v1 *proxy) {
+    ColumnChromeState *cs = (ColumnChromeState *)data;
+    if (!cs) return;
+    if (cs->proxy == proxy) {
+        ext_column_chrome_v1_destroy(proxy);
+        cs->proxy = NULL;
+        cs->attached_wl_surface = NULL;
+    }
+}
+
+static const struct ext_column_chrome_v1_listener chrome_listener = {
+    .closed = on_chrome_closed,
+};
+
+static gboolean parse_column_chrome_title(const char *title,
+                                          uint64_t *out_col_id,
+                                          uint32_t *out_edge,
+                                          uint32_t *out_thickness,
+                                          uint32_t *out_gap) {
+    static const char prefix[] = "shell-column-chrome:";
+    if (!title || strncmp(title, prefix, sizeof(prefix) - 1) != 0) {
+        return FALSE;
+    }
+    const char *p = title + sizeof(prefix) - 1;
+    char *end = NULL;
+    errno = 0;
+    unsigned long long col_val = strtoull(p, &end, 10);
+    if (errno != 0 || end == p || col_val == 0 || *end != ':') {
+        return FALSE;
+    }
+    p = end + 1;
+    const char *next = strchr(p, ':');
+    if (!next) return FALSE;
+    size_t edge_len = (size_t)(next - p);
+    uint32_t edge = 0;
+    if (edge_len == 3 && strncmp(p, "top", 3) == 0) edge = 0;
+    else if (edge_len == 6 && strncmp(p, "bottom", 6) == 0) edge = 1;
+    else if (edge_len == 4 && strncmp(p, "left", 4) == 0) edge = 2;
+    else if (edge_len == 5 && strncmp(p, "right", 5) == 0) edge = 3;
+    else return FALSE;
+
+    p = next + 1;
+    errno = 0;
+    unsigned long th = strtoul(p, &end, 10);
+    if (errno != 0 || end == p || *end != ':') {
+        return FALSE;
+    }
+    p = end + 1;
+    errno = 0;
+    unsigned long gp = strtoul(p, &end, 10);
+    if (errno != 0 || end == p || *end != '\0') {
+        return FALSE;
+    }
+
+    *out_col_id = (uint64_t)col_val;
+    *out_edge = edge;
+    *out_thickness = (uint32_t)(th < 1 ? 1 : (th > 512 ? 512 : th));
+    *out_gap = (uint32_t)(gp > 256 ? 256 : gp);
+    return TRUE;
+}
+
+static void sync_column_chrome_widget(GtkWidget *w);
+
+static void free_column_chrome_state(gpointer p) {
+    ColumnChromeState *cs = (ColumnChromeState *)p;
+    if (!cs) return;
+    if (cs->widget) {
+        if (cs->realize_id != 0 && g_signal_handler_is_connected(cs->widget, cs->realize_id)) {
+            g_signal_handler_disconnect(cs->widget, cs->realize_id);
+        }
+        if (cs->unrealize_id != 0 && g_signal_handler_is_connected(cs->widget, cs->unrealize_id)) {
+            g_signal_handler_disconnect(cs->widget, cs->unrealize_id);
+        }
+        if (cs->title_notify_id != 0 &&
+            g_signal_handler_is_connected(cs->widget, cs->title_notify_id)) {
+            g_signal_handler_disconnect(cs->widget, cs->title_notify_id);
+        }
+        g_object_remove_weak_pointer(G_OBJECT(cs->widget), (gpointer *)&cs->widget);
+        cs->widget = NULL;
+    }
+    if (cs->display_state) {
+        ChromeManagerEntry *cm = chrome_entry_for_display(cs->display_state, FALSE);
+        if (cm && cm->windows) {
+            g_ptr_array_remove_fast(cm->windows, cs);
+        }
+        cs->display_state = NULL;
+    }
+    destroy_chrome_proxy(cs);
+    g_free(cs);
+}
+
+static void on_chrome_window_realize(GtkWidget *w, gpointer data) {
+    (void)data;
+    sync_column_chrome_widget(w);
+}
+
+static void on_chrome_window_unrealize(GtkWidget *w, gpointer data) {
+    (void)data;
+    ColumnChromeState *cs = (ColumnChromeState *)g_object_get_data(G_OBJECT(w), "svelte-gjs-column-chrome");
+    destroy_chrome_proxy(cs);
+}
+
+static void on_chrome_window_title_changed(GObject *obj, GParamSpec *pspec, gpointer data) {
+    (void)pspec;
+    (void)data;
+    sync_column_chrome_widget(GTK_WIDGET(obj));
+}
+
+static void sync_column_chrome_widget(GtkWidget *w) {
+    if (!w || !GTK_IS_WINDOW(w)) return;
+    if (gtk_widget_in_destruction(w)) return;
+
+    const char *title = gtk_window_get_title(GTK_WINDOW(w));
+    uint64_t col_id = 0;
+    uint32_t edge = 0;
+    uint32_t thickness = 0;
+    uint32_t gap = 0;
+
+    if (!parse_column_chrome_title(title, &col_id, &edge, &thickness, &gap)) {
+        if (g_object_get_data(G_OBJECT(w), "svelte-gjs-column-chrome")) {
+            g_object_set_data(G_OBJECT(w), "svelte-gjs-column-chrome", NULL);
+        }
+        return;
+    }
+
+    GdkDisplay *gdk_display = gtk_widget_get_display(w);
+    BlurDisplayState *dst = get_blur_display_state(gdk_display);
+    if (!dst) return;
+
+    ColumnChromeState *cs = (ColumnChromeState *)g_object_get_data(G_OBJECT(w), "svelte-gjs-column-chrome");
+    if (!cs) {
+        cs = g_new0(ColumnChromeState, 1);
+        cs->widget = w;
+        g_object_add_weak_pointer(G_OBJECT(w), (gpointer *)&cs->widget);
+        cs->display_state = dst;
+        cs->col_id = col_id;
+        cs->edge = edge;
+        cs->thickness = thickness;
+        cs->gap = gap;
+        cs->realize_id = g_signal_connect_after(
+            w, "realize", G_CALLBACK(on_chrome_window_realize), NULL);
+        cs->unrealize_id = g_signal_connect(
+            w, "unrealize", G_CALLBACK(on_chrome_window_unrealize), NULL);
+        cs->title_notify_id = g_signal_connect(
+            w, "notify::title", G_CALLBACK(on_chrome_window_title_changed), NULL);
+
+        ChromeManagerEntry *cm = chrome_entry_for_display(dst, TRUE);
+        if (cm && cm->windows && !g_ptr_array_find(cm->windows, cs, NULL)) {
+            g_ptr_array_add(cm->windows, cs);
+        }
+        g_object_set_data_full(
+            G_OBJECT(w), "svelte-gjs-column-chrome", cs, free_column_chrome_state);
+    }
+
+    if (!gtk_widget_get_realized(w)) {
+        cs->col_id = col_id;
+        cs->edge = edge;
+        cs->thickness = thickness;
+        cs->gap = gap;
+        return;
+    }
+
+    GdkSurface *gs = gtk_native_get_surface(GTK_NATIVE(w));
+    struct wl_surface *wl_surf =
+        (gs && GDK_IS_WAYLAND_SURFACE(gs)) ? gdk_wayland_surface_get_wl_surface(gs) : NULL;
+    if (!wl_surf) {
+        return;
+    }
+
+    if (cs->proxy && cs->attached_wl_surface == wl_surf && cs->col_id == col_id) {
+        if (cs->edge != edge || cs->thickness != thickness || cs->gap != gap) {
+            cs->edge = edge;
+            cs->thickness = thickness;
+            cs->gap = gap;
+            ext_column_chrome_v1_set_geometry(cs->proxy, edge, thickness, gap);
+            if (dst->wl_display) {
+                (void)wl_display_flush(dst->wl_display);
+            }
+        }
+        return;
+    }
+
+    destroy_chrome_proxy(cs);
+    cs->col_id = col_id;
+    cs->edge = edge;
+    cs->thickness = thickness;
+    cs->gap = gap;
+
+    ChromeManagerEntry *cm = chrome_entry_for_display(dst, FALSE);
+    if (!cm || !cm->mgr) {
+        return;
+    }
+
+    cs->proxy = ext_column_chrome_manager_v1_attach_surface(
+        cm->mgr,
+        wl_surf,
+        (uint32_t)(col_id >> 32),
+        (uint32_t)(col_id & 0xffffffffu),
+        edge,
+        thickness,
+        gap);
+    if (cs->proxy) {
+        ext_column_chrome_v1_add_listener(cs->proxy, &chrome_listener, cs);
+        cs->attached_wl_surface = wl_surf;
+        if (dst->wl_display) {
+            (void)wl_display_flush(dst->wl_display);
+        }
+    }
+}
+
 static void blur_mgr_capabilities(void *data,
                                   struct ext_background_effect_manager_v1 *mgr,
                                   uint32_t capabilities) {
@@ -530,6 +954,22 @@ static void registry_global(void *data,
             registry, name, &wp_alpha_modifier_v1_interface, 1);
         st->alpha_manager_id = name;
         schedule_display_class_update(st);
+    } else if (strcmp(interface, ext_column_chrome_manager_v1_interface.name) == 0) {
+        ChromeManagerEntry *cm = chrome_entry_for_display(st, TRUE);
+        if (cm && !cm->mgr) {
+            cm->mgr = (struct ext_column_chrome_manager_v1 *)wl_registry_bind(
+                registry, name, &ext_column_chrome_manager_v1_interface, 1);
+            cm->id = name;
+            for (guint i = 0; cm->windows && i < cm->windows->len; i++) {
+                ColumnChromeState *cs = (ColumnChromeState *)g_ptr_array_index(cm->windows, i);
+                if (cs && cs->widget) {
+                    sync_column_chrome_widget(cs->widget);
+                }
+            }
+            if (st->wl_display) {
+                (void)wl_display_flush(st->wl_display);
+            }
+        }
     }
 }
 
@@ -537,6 +977,19 @@ static void registry_global_remove(void *data, struct wl_registry *registry, uin
     (void)registry;
     BlurDisplayState *st = (BlurDisplayState *)data;
     if (!st) return;
+    ChromeManagerEntry *cm = chrome_entry_for_display(st, FALSE);
+    if (cm && cm->id != 0 && name == cm->id) {
+        for (guint i = 0; cm->windows && i < cm->windows->len; i++) {
+            ColumnChromeState *cs = (ColumnChromeState *)g_ptr_array_index(cm->windows, i);
+            destroy_chrome_proxy(cs);
+        }
+        if (cm->mgr) {
+            ext_column_chrome_manager_v1_destroy(cm->mgr);
+            cm->mgr = NULL;
+        }
+        cm->id = 0;
+        return;
+    }
     if (name == st->blur_manager_id) {
         st->supports_blur = FALSE;
         /* Destroy all child effect surfaces BEFORE destroying their parent manager */
@@ -608,6 +1061,28 @@ static void on_gdk_display_closed(GdkDisplay *display, gboolean is_error, gpoint
         }
         g_ptr_array_free(st->surfaces, TRUE);
         st->surfaces = NULL;
+    }
+
+    if (chrome_managers) {
+        ChromeManagerEntry *cm = (ChromeManagerEntry *)g_hash_table_lookup(chrome_managers, st);
+        if (cm) {
+            g_hash_table_remove(chrome_managers, st);
+            if (cm->windows) {
+                for (guint i = 0; i < cm->windows->len; i++) {
+                    ColumnChromeState *cs = (ColumnChromeState *)g_ptr_array_index(cm->windows, i);
+                    if (!cs) continue;
+                    destroy_chrome_proxy(cs);
+                    cs->display_state = NULL;
+                }
+                g_ptr_array_free(cm->windows, TRUE);
+                cm->windows = NULL;
+            }
+            if (cm->mgr) {
+                ext_column_chrome_manager_v1_destroy(cm->mgr);
+                cm->mgr = NULL;
+            }
+            g_free(cm);
+        }
     }
 
     if (st->alpha_manager) {
@@ -721,6 +1196,7 @@ static void on_target_css_classes_changed(GObject *obj, GParamSpec *pspec, gpoin
     WeakWidgetSlot *slot = (WeakWidgetSlot *)user_data;
     if (!slot || !slot->owner) return;
     slot->radius.valid = FALSE;
+    slot->owner->alpha_driver_searched = FALSE;
     slot->owner->dirty = TRUE;
     schedule_sync(slot->owner);
 }
@@ -743,6 +1219,9 @@ static void free_weak_slot(WeakWidgetSlot *slot) {
 
 static void clear_cached_targets(BlurSurfaceState *bs) {
     if (!bs) return;
+    if (bs->cached_target_count > 0) {
+        bs->alpha_driver_searched = FALSE;
+    }
     for (size_t i = 0; i < bs->cached_target_count; i++) {
         free_weak_slot(bs->cached_targets[i]);
         bs->cached_targets[i] = NULL;
@@ -775,6 +1254,7 @@ static WeakWidgetSlot *find_or_add_cached_target(BlurSurfaceState *bs, GtkWidget
     slot->css_handler_id = g_signal_connect(
         node, "notify::css-classes", G_CALLBACK(on_target_css_classes_changed), slot);
     bs->cached_targets[bs->cached_target_count++] = slot;
+    bs->alpha_driver_searched = FALSE;
     return slot;
 }
 
@@ -789,6 +1269,9 @@ static void prune_unseen_cached_targets(BlurSurfaceState *bs) {
             free_weak_slot(slot);
         }
     }
+    if (write_idx != bs->cached_target_count) {
+        bs->alpha_driver_searched = FALSE;
+    }
     bs->cached_target_count = write_idx;
 }
 
@@ -798,6 +1281,7 @@ static void on_painted_css_classes_changed(GObject *obj, GParamSpec *pspec, gpoi
     BlurSurfaceState *bs = (BlurSurfaceState *)user_data;
     if (!bs) return;
     bs->painted_radius.valid = FALSE;
+    bs->alpha_driver_searched = FALSE;
     bs->dirty = TRUE;
     schedule_sync(bs);
 }
@@ -821,6 +1305,7 @@ static void track_painted_widget(BlurSurfaceState *bs, GtkWidget *painted) {
     if (!bs) return;
     if (bs->painted_widget == painted) return;
     detach_painted_widget(bs);
+    bs->alpha_driver_searched = FALSE;
     if (!painted) return;
     bs->painted_widget = painted;
     g_object_add_weak_pointer(G_OBJECT(painted), (gpointer *)&bs->painted_widget);
@@ -873,7 +1358,9 @@ static void append_target_slot_rect(BlurSurfaceState *bs,
                                     gboolean allow_probe) {
     if (!slot || !slot->widget) return;
     /* Clear blur cleanly once a closing/fading target drops below 8% opacity */
-    if (gtk_widget_get_opacity(slot->widget) < 0.08) return;
+    gboolean above_thresh = (gtk_widget_get_opacity(slot->widget) >= 0.08);
+    slot->last_above_opacity_thresh = above_thresh;
+    if (!above_thresh) return;
     graphene_rect_t bounds;
     if (!gtk_widget_compute_bounds(slot->widget, native_widget, &bounds)) return;
 
@@ -958,7 +1445,7 @@ static gboolean compute_cached_target_rects(BlurSurfaceState *bs,
         append_target_slot_rect(bs, slot, bs->widget, tx, ty, sw, sh, rects, allow_probe);
     }
 
-    *out_ready = (rects->count > 0 || bs->has_synced);
+    *out_ready = TRUE;
     return TRUE;
 }
 
@@ -1026,8 +1513,8 @@ static gboolean compute_blur_rects(BlurSurfaceState *bs,
             prune_unseen_cached_targets(bs);
             bs->has_blur_targets = found_any_target;
             if (found_any_target) {
-                /* Wait until at least one target has valid bounds; clear blur if faded out */
-                return (rects->count > 0 || bs->has_synced);
+                /* Always return TRUE (even when 0 rects while collapsed) so empty wl_region suppresses fallback box */
+                return TRUE;
             }
         } else {
             clear_cached_targets(bs);
@@ -1096,7 +1583,7 @@ static gboolean compute_blur_rects(BlurSurfaceState *bs,
 }
 
 static gboolean ensure_surface_effect(BlurSurfaceState *bs) {
-    if (!bs || !bs->widget || !bs->gdk_surface || bs->widget_no_blur) return FALSE;
+    if (!bs || !bs->widget || !bs->gdk_surface) return FALSE;
     if (!gtk_widget_get_mapped(bs->widget)) {
         reset_surface_effect(bs);
         return FALSE;
@@ -1139,7 +1626,7 @@ static void sync_blur_region(BlurSurfaceState *bs,
                              gboolean allow_fast_cache,
                              gboolean request_gtk_draw_if_changed,
                              gboolean allow_probe) {
-    if (!bs || !bs->widget || !bs->gdk_surface || bs->widget_no_blur) return;
+    if (!bs || !bs->widget || !bs->gdk_surface) return;
     gboolean mapped = gtk_widget_get_mapped(bs->widget);
     if (!mapped) {
         bs->last_mapped = FALSE;
@@ -1149,19 +1636,22 @@ static void sync_blur_region(BlurSurfaceState *bs,
 
     int sw = gdk_surface_get_width(bs->gdk_surface);
     int sh = gdk_surface_get_height(bs->gdk_surface);
-    if (sw != bs->last_surf_w || sh != bs->last_surf_h || !bs->last_mapped) {
+    double scale = get_surface_scale(bs->gdk_surface);
+    if (sw != bs->last_surf_w || sh != bs->last_surf_h ||
+        scale != bs->last_surf_scale || !bs->last_mapped) {
         bs->dirty = TRUE;
     }
 
     BlurRectList rects;
     rect_list_init(&rects);
-    if (!compute_blur_rects(bs, &rects, allow_fast_cache, allow_probe)) {
+    if (!bs->widget_no_blur && !compute_blur_rects(bs, &rects, allow_fast_cache, allow_probe)) {
         rect_list_free(&rects);
         return;
     }
 
     bs->last_surf_w = sw;
     bs->last_surf_h = sh;
+    bs->last_surf_scale = scale;
     bs->last_mapped = TRUE;
     bs->dirty = FALSE;
 
@@ -1179,22 +1669,22 @@ static void sync_blur_region(BlurSurfaceState *bs,
         return;
     }
 
-    if (rects.count > 0) {
-        struct wl_region *region = wl_compositor_create_region(dst->compositor);
-        for (size_t i = 0; i < rects.count; i++) {
-            add_rounded_rect_to_region(region,
-                                       rects.items[i].x, rects.items[i].y,
-                                       rects.items[i].w, rects.items[i].h,
-                                       rects.items[i].r);
-        }
-        ext_background_effect_surface_v1_set_blur_region(bs->effect, region);
-        wl_region_destroy(region);
-    } else {
-        ext_background_effect_surface_v1_set_blur_region(bs->effect, NULL);
+    /* Always send an explicit wl_region (empty when 0 rects) — never NULL, which tells Niri to fall back to full-surface blur. */
+    struct wl_region *region = wl_compositor_create_region(dst->compositor);
+    for (size_t i = 0; i < rects.count; i++) {
+        add_rounded_rect_to_region(region,
+                                   rects.items[i].x, rects.items[i].y,
+                                   rects.items[i].w, rects.items[i].h,
+                                   rects.items[i].r);
     }
+    ext_background_effect_surface_v1_set_blur_region(bs->effect, region);
+    wl_region_destroy(region);
 
     /* Never call wl_surface_commit() out-of-band; let GTK4 own all surface commits! */
-    if (request_gtk_draw_if_changed && bs->widget) {
+    if (request_gtk_draw_if_changed && bs->widget &&
+        gtk_widget_get_mapped(bs->widget) &&
+        gtk_widget_get_width(bs->widget) > 0 &&
+        gtk_widget_get_height(bs->widget) > 0) {
         gtk_widget_queue_draw(bs->widget);
     }
 
@@ -1227,11 +1717,11 @@ static void sync_blur_region(BlurSurfaceState *bs,
 static gboolean on_post_layout_idle(gpointer user_data) {
     BlurSurfaceState *bs = (BlurSurfaceState *)user_data;
     bs->pending_idle = 0;
-    if (!bs->widget || !bs->gdk_surface || bs->widget_no_blur) {
+    if (!bs->widget || !bs->gdk_surface) {
         return G_SOURCE_REMOVE;
     }
     /* Sync without out-of-band wl_surface_commit; if changed, queue GTK draw so GTK commits */
-    sync_blur_region(bs, FALSE, TRUE, TRUE);
+    sync_blur_region(bs, FALSE, TRUE, !bs->widget_no_blur);
     return G_SOURCE_REMOVE;
 }
 
@@ -1247,13 +1737,12 @@ static void on_widget_css_classes_changed(GObject *obj, GParamSpec *pspec, gpoin
     if (!bs || !w) return;
 
     bs->widget_radius.valid = FALSE;
+    bs->alpha_driver_searched = FALSE;
     gboolean now_no_blur = widget_has_no_blur(w);
     if (now_no_blur) {
         bs->widget_no_blur = TRUE;
-        if (bs->effect) {
-            reset_surface_effect(bs);
-            gtk_widget_queue_draw(w);
-        }
+        bs->dirty = TRUE;
+        schedule_sync(bs);
         return;
     }
 
@@ -1263,20 +1752,21 @@ static void on_widget_css_classes_changed(GObject *obj, GParamSpec *pspec, gpoin
 }
 
 static void on_surface_layout(GdkSurface *surface, int width, int height, gpointer user_data) {
-    (void)surface;
     BlurSurfaceState *bs = (BlurSurfaceState *)user_data;
     if (!bs || !bs->widget) return;
     gboolean now_no_blur = widget_has_no_blur(bs->widget);
     if (now_no_blur) {
         bs->widget_no_blur = TRUE;
-        if (bs->effect) reset_surface_effect(bs);
+        sync_blur_region(bs, FALSE, FALSE, FALSE);
         return;
     }
     if (bs->widget_no_blur) {
         bs->widget_no_blur = FALSE;
         bs->dirty = TRUE;
     }
-    gboolean size_changed = (width != bs->last_surf_w || height != bs->last_surf_h);
+    double scale = get_surface_scale(surface);
+    gboolean size_changed = (width != bs->last_surf_w || height != bs->last_surf_h ||
+                             scale != bs->last_surf_scale);
     if (size_changed) {
         bs->dirty = TRUE;
     }
@@ -1288,9 +1778,12 @@ static void on_surface_layout(GdkSurface *surface, int width, int height, gpoint
 }
 
 static void detach_alpha_driver(BlurSurfaceState *bs) {
-    if (!bs || !bs->alpha_driver) return;
-    g_object_remove_weak_pointer(G_OBJECT(bs->alpha_driver), (gpointer *)&bs->alpha_driver);
-    bs->alpha_driver = NULL;
+    if (!bs) return;
+    if (bs->alpha_driver) {
+        g_object_remove_weak_pointer(G_OBJECT(bs->alpha_driver), (gpointer *)&bs->alpha_driver);
+        bs->alpha_driver = NULL;
+    }
+    bs->alpha_driver_searched = FALSE;
 }
 
 static GtkWidget *find_alpha_driver_recursive(GtkWidget *node, int depth) {
@@ -1315,6 +1808,7 @@ static void on_widget_unmap(GtkWidget *w, gpointer user_data) {
      * preventing fatal Wayland Error 71 (no_surface / surface_destroyed) on remap or teardown. */
     reset_surface_effect(bs);
     reset_surface_alpha(bs);
+    disconnect_widget_signal(bs->widget, &bs->map_handler_id);
     bs->last_mapped = FALSE;
     bs->dirty = TRUE;
 }
@@ -1329,6 +1823,10 @@ static void sync_surface_alpha(BlurSurfaceState *bs) {
         return;
     }
 
+    if (!bs->alpha_driver && bs->alpha_driver_searched && !bs->alpha_surface) {
+        return;
+    }
+
     struct wl_surface *wl_surf = gdk_wayland_surface_get_wl_surface(bs->gdk_surface);
     if (!wl_surf) {
         reset_surface_alpha(bs);
@@ -1340,13 +1838,14 @@ static void sync_surface_alpha(BlurSurfaceState *bs) {
         reset_surface_alpha(bs);
     }
 
-    if (!bs->alpha_driver) {
+    if (!bs->alpha_driver && !bs->alpha_driver_searched) {
         GtkWidget *root = NULL;
         if (GTK_IS_WINDOW(bs->widget)) {
             root = gtk_window_get_child(GTK_WINDOW(bs->widget));
         } else if (GTK_IS_POPOVER(bs->widget)) {
             root = gtk_popover_get_child(GTK_POPOVER(bs->widget));
         }
+        bs->alpha_driver_searched = TRUE;
         GtkWidget *found = find_alpha_driver_recursive(root, 0);
         if (found) {
             bs->alpha_driver = found;
@@ -1393,11 +1892,15 @@ static void on_frame_clock_layout(GdkFrameClock *clock, gpointer user_data) {
 
     /* Always synchronize compositor-level wp_alpha_modifier_v1 before GTK commits wl_surface */
     sync_surface_alpha(bs);
-    gboolean now_no_blur = widget_has_no_blur(bs->widget);
+    gboolean now_no_blur = (bs->dirty || !bs->has_synced || GTK_IS_POPOVER(bs->widget))
+        ? widget_has_no_blur(bs->widget)
+        : bs->widget_no_blur;
     if (now_no_blur) {
-        if (!bs->widget_no_blur || bs->effect) {
+        if (!bs->widget_no_blur || !bs->has_synced || bs->last_count > 0) {
             bs->widget_no_blur = TRUE;
-            reset_surface_effect(bs);
+            sync_blur_region(bs, FALSE, FALSE, FALSE);
+        } else {
+            bs->dirty = FALSE;
         }
         return;
     }
@@ -1408,11 +1911,24 @@ static void on_frame_clock_layout(GdkFrameClock *clock, gpointer user_data) {
 
     int sw = gdk_surface_get_width(bs->gdk_surface);
     int sh = gdk_surface_get_height(bs->gdk_surface);
-    gboolean geom_changed = (sw != bs->last_surf_w || sh != bs->last_surf_h || !bs->last_mapped);
-    gboolean is_popover = GTK_IS_POPOVER(bs->widget);
+    double scale = get_surface_scale(bs->gdk_surface);
+    gboolean geom_changed = (!bs->has_synced || !bs->last_mapped ||
+                             sw != bs->last_surf_w || sh != bs->last_surf_h ||
+                             scale != bs->last_surf_scale);
 
-    /* Always keep popovers and `.blur-target` windows pixel-synced (memcmp avoids redundant IPC) */
-    if (!is_popover && !bs->has_blur_targets && !bs->dirty && !geom_changed) {
+    if (!bs->dirty && !geom_changed && bs->has_blur_targets) {
+        for (size_t i = 0; i < bs->cached_target_count; i++) {
+            WeakWidgetSlot *slot = bs->cached_targets[i];
+            if (!slot || !slot->widget ||
+                !gtk_widget_get_visible(slot->widget) ||
+                (gtk_widget_get_opacity(slot->widget) >= 0.08) != slot->last_above_opacity_thresh) {
+                bs->dirty = TRUE;
+                break;
+            }
+        }
+    }
+
+    if (!bs->dirty && !geom_changed) {
         return;
     }
 
@@ -1458,21 +1974,15 @@ static void free_blur_surface_state(gpointer data) {
     detach_alpha_driver(bs);
 
     if (bs->widget) {
-        if (bs->widget_css_handler_id != 0 &&
-            G_IS_OBJECT(bs->widget) &&
-            g_signal_handler_is_connected(bs->widget, bs->widget_css_handler_id)) {
-            g_signal_handler_disconnect(bs->widget, bs->widget_css_handler_id);
-        }
-        if (bs->widget_unmap_handler_id != 0 &&
-            G_IS_OBJECT(bs->widget) &&
-            g_signal_handler_is_connected(bs->widget, bs->widget_unmap_handler_id)) {
-            g_signal_handler_disconnect(bs->widget, bs->widget_unmap_handler_id);
-        }
+        disconnect_widget_signal(bs->widget, &bs->widget_css_handler_id);
+        disconnect_widget_signal(bs->widget, &bs->widget_unmap_handler_id);
+        disconnect_widget_signal(bs->widget, &bs->map_handler_id);
         g_object_remove_weak_pointer(G_OBJECT(bs->widget), (gpointer *)&bs->widget);
         bs->widget = NULL;
     }
     bs->widget_css_handler_id = 0;
     bs->widget_unmap_handler_id = 0;
+    bs->map_handler_id = 0;
 
     clear_cached_targets(bs);
     g_free(bs->cached_targets);
@@ -1490,8 +2000,33 @@ static void free_blur_surface_state(gpointer data) {
     g_free(bs);
 }
 
+static void on_widget_mapped_after(GtkWidget *w, gpointer user_data) {
+    (void)user_data;
+    attach_blur_to_widget(w);
+}
+
+static void ensure_widget_map_hook(BlurSurfaceState *bs, GtkWidget *w) {
+    if (!bs || !w || bs->widget != w) return;
+    if (bs->map_handler_id != 0 && g_signal_handler_is_connected(w, bs->map_handler_id)) {
+        return;
+    }
+    bs->map_handler_id = g_signal_connect_after(
+        w, "map", G_CALLBACK(on_widget_mapped_after), NULL);
+}
+
 static void attach_blur_to_widget(GtkWidget *w) {
     if (!w || !GTK_IS_NATIVE(w) || (!GTK_IS_WINDOW(w) && !GTK_IS_POPOVER(w))) return;
+
+    if (GTK_IS_WINDOW(w)) {
+        uint64_t col_id = 0;
+        uint32_t edge = 0, thickness = 0, gap = 0;
+        if (parse_column_chrome_title(gtk_window_get_title(GTK_WINDOW(w)),
+                                      &col_id, &edge, &thickness, &gap)) {
+            /* Compositor window-rule renders SDF m3-glass blur for column chrome;
+             * skip ext_background_effect_v1 region updates and frame-clock redraws. */
+            return;
+        }
+    }
 
     gboolean is_no_blur = widget_has_no_blur(w);
 
@@ -1501,16 +2036,20 @@ static void attach_blur_to_widget(GtkWidget *w) {
     BlurSurfaceState *existing =
         (BlurSurfaceState *)g_object_get_data(G_OBJECT(surface), "svelte-gjs-blur-state");
     if (existing) {
+        ensure_widget_map_hook(existing, w);
         existing->widget_no_blur = is_no_blur;
         existing->widget_radius.valid = FALSE;
         existing->painted_radius.valid = FALSE;
+        existing->alpha_driver_searched = FALSE;
         for (size_t i = 0; i < existing->cached_target_count; i++) {
             if (existing->cached_targets[i]) {
                 existing->cached_targets[i]->radius.valid = FALSE;
             }
         }
         if (is_no_blur) {
-            reset_surface_effect(existing);
+            ensure_surface_effect(existing);
+            sync_blur_region(existing, FALSE, FALSE, FALSE);
+            schedule_sync(existing);
             return;
         }
         existing->scanned_once = FALSE;
@@ -1544,6 +2083,7 @@ static void attach_blur_to_widget(GtkWidget *w) {
         w, "notify::css-classes", G_CALLBACK(on_widget_css_classes_changed), bs);
     bs->widget_unmap_handler_id = g_signal_connect(
         w, "unmap", G_CALLBACK(on_widget_unmap), bs);
+    ensure_widget_map_hook(bs, w);
     bs->gdk_surface = surface;
     const char *w_css_name = gtk_widget_get_css_name(w);
     gboolean is_tooltip = (w_css_name && strcmp(w_css_name, "tooltip") == 0);
@@ -1569,16 +2109,11 @@ static void attach_blur_to_widget(GtkWidget *w) {
         register_clock_surface(bs, clock);
     }
 
-    if (!is_no_blur && ensure_surface_effect(bs)) {
-        sync_blur_region(bs, FALSE, FALSE, TRUE);
+    if (ensure_surface_effect(bs)) {
+        sync_blur_region(bs, FALSE, FALSE, !is_no_blur);
         schedule_sync(bs);
     }
     sync_surface_alpha(bs);
-}
-
-static void on_widget_mapped_after(GtkWidget *w, gpointer user_data) {
-    (void)user_data;
-    attach_blur_to_widget(w);
 }
 
 static gboolean on_widget_map_emission(GSignalInvocationHint *ihint,
@@ -1590,18 +2125,40 @@ static gboolean on_widget_map_emission(GSignalInvocationHint *ihint,
     if (n_param_values >= 1 && G_VALUE_HOLDS_OBJECT(&param_values[0])) {
         GObject *obj = g_value_get_object(&param_values[0]);
         if (GTK_IS_WINDOW(obj) || GTK_IS_POPOVER(obj)) {
-            BlurDisplayState *st = get_blur_display_state(gtk_widget_get_display(GTK_WIDGET(obj)));
+            GtkWidget *w = GTK_WIDGET(obj);
+            BlurDisplayState *st = get_blur_display_state(gtk_widget_get_display(w));
             if (GTK_IS_WINDOW(obj) && compositor_blur_missing(st)) {
-                sync_window_fallback_class(GTK_WIDGET(obj), TRUE);
+                sync_window_fallback_class(w, TRUE);
             }
             if (st && st->alpha_manager) {
-                sync_window_alpha_class(GTK_WIDGET(obj), TRUE);
+                sync_window_alpha_class(w, TRUE);
             }
-            if (!g_object_get_data(obj, "svelte-gjs-blur-after-hooked")) {
-                g_object_set_data(obj, "svelte-gjs-blur-after-hooked", GINT_TO_POINTER(1));
-                g_signal_connect_after(obj, "map", G_CALLBACK(on_widget_mapped_after), NULL);
+            if (GTK_IS_WINDOW(obj)) {
+                sync_column_chrome_widget(w);
             }
-            attach_blur_to_widget(GTK_WIDGET(obj));
+            GdkSurface *surface = gtk_native_get_surface(GTK_NATIVE(w));
+            BlurSurfaceState *existing = (surface && GDK_IS_WAYLAND_SURFACE(surface))
+                ? (BlurSurfaceState *)g_object_get_data(G_OBJECT(surface), "svelte-gjs-blur-state")
+                : NULL;
+            if (!existing || existing->map_handler_id == 0 ||
+                !g_signal_handler_is_connected(w, existing->map_handler_id)) {
+                attach_blur_to_widget(w);
+            }
+        }
+    }
+    return TRUE;
+}
+
+static gboolean on_widget_realize_emission(GSignalInvocationHint *ihint,
+                                           guint n_param_values,
+                                           const GValue *param_values,
+                                           gpointer data) {
+    (void)ihint;
+    (void)data;
+    if (n_param_values >= 1 && G_VALUE_HOLDS_OBJECT(&param_values[0])) {
+        GObject *obj = g_value_get_object(&param_values[0]);
+        if (GTK_IS_WINDOW(obj)) {
+            sync_column_chrome_widget(GTK_WIDGET(obj));
         }
     }
     return TRUE;
@@ -1652,6 +2209,20 @@ static gboolean install_blur_hook(gpointer user_data) {
             g_printerr("[wayland_blur] installed GtkWidget::map emission hook\n");
         }
     }
+    if (!realize_hook_installed) {
+        guint realize_signal = g_signal_lookup("realize", widget_type);
+        if (realize_signal != 0) {
+            g_signal_add_emission_hook(realize_signal, 0, on_widget_realize_emission, NULL, NULL);
+            realize_hook_installed = TRUE;
+        }
+    }
+    if (!dmabuf_hook_installed) {
+        guint mnemonic_signal = g_signal_lookup("mnemonic-activate", widget_type);
+        if (mnemonic_signal != 0) {
+            g_signal_add_emission_hook(mnemonic_signal, 0, on_widget_mnemonic_emission, NULL, NULL);
+            dmabuf_hook_installed = TRUE;
+        }
+    }
     g_type_class_unref(klass);
 
     if (!paint_hook_installed) {
@@ -1679,8 +2250,11 @@ static gboolean install_blur_hook(gpointer user_data) {
         guint n = g_list_model_get_n_items(toplevels);
         for (guint i = 0; i < n; i++) {
             gpointer item = g_list_model_get_item(toplevels, i);
-            if (GTK_IS_WINDOW(item) && gtk_widget_get_mapped(GTK_WIDGET(item))) {
-                attach_blur_to_widget(GTK_WIDGET(item));
+            if (GTK_IS_WINDOW(item)) {
+                sync_column_chrome_widget(GTK_WIDGET(item));
+                if (gtk_widget_get_mapped(GTK_WIDGET(item))) {
+                    attach_blur_to_widget(GTK_WIDGET(item));
+                }
             }
             if (item) g_object_unref(item);
         }
@@ -1706,6 +2280,6 @@ static void wayland_blur_init(void) {
             return;
         }
     }
-    /* Lightweight 25ms timeout with bounded retries — can NEVER starve a main loop */
-    g_timeout_add(25, install_blur_hook, NULL);
+    /* Lightweight 10ms timeout with bounded retries — installs before first UI capture */
+    g_timeout_add(10, install_blur_hook, NULL);
 }

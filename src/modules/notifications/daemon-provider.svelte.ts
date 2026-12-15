@@ -35,6 +35,7 @@ import {
 } from '#ui/image';
 import type { AudioContract } from './daemon-deps.types.ts';
 import type { SessionContract } from './daemon-deps.types.ts';
+import { extractOtpCode } from './otp-extract.ts';
 import type {
 	FocusModeId,
 	NotificationAction,
@@ -550,6 +551,7 @@ class NotificationsDaemonProvider implements NotificationsContract {
 	#quietMode = $state(false);
 	#focusMode = $state<FocusModeId>('none');
 	#privacyMask = $state(false);
+	#privacyMaskOverrideOff = $state(false);
 	#mutedAppsMap = $state.raw<Record<string, number>>({});
 	#bypassApps = $state.raw<string[]>([]);
 
@@ -584,15 +586,24 @@ class NotificationsDaemonProvider implements NotificationsContract {
 				label: 'Desktop Notifications',
 				retain: true
 			}) ?? null;
-		const cfgTimeout = Number(ctx.config.timeoutMs ?? ctx.config['timeout-ms'] ?? DEFAULT_EXPIRE_MS);
-		this.#defaultTimeoutMs = Number.isFinite(cfgTimeout) && cfgTimeout >= 500 ? cfgTimeout : DEFAULT_EXPIRE_MS;
-		this.#autoPresentation = ctx.config.autoPresentation !== false && ctx.config['auto-presentation'] !== false;
-		const vfRaw = ctx.config.visualFlash ?? ctx.config['visual-flash'];
-		this.#visualFlash = vfRaw === true || vfRaw === 'true' || vfRaw === 'on';
+		this.#defaultTimeoutMs = DEFAULT_EXPIRE_MS;
+		this.#autoPresentation = true;
+		this.#visualFlash = false;
+		this.#syncConfig();
 		if (ctx.config.privacyMode === true || ctx.config['privacy-mode'] === true) {
 			this.#privacyMask = true;
 		}
 		this.#loadCustomFocusModes(ctx.config.focusModes ?? ctx.config['focus-modes']);
+	}
+
+	/** Re-reads `timeoutMs`, `autoPresentation`, `visualFlash` from the live module config (settings UI + `config.kdl`). */
+	#syncConfig(): void {
+		const cfg = this.#ctx.config as Record<string, unknown>;
+		const cfgTimeout = Number(cfg.timeoutMs ?? cfg['timeout-ms'] ?? DEFAULT_EXPIRE_MS);
+		this.#defaultTimeoutMs = Number.isFinite(cfgTimeout) && cfgTimeout >= 500 ? cfgTimeout : DEFAULT_EXPIRE_MS;
+		this.#autoPresentation = cfg.autoPresentation !== false && cfg['auto-presentation'] !== false;
+		const vfRaw = cfg.visualFlash ?? cfg['visual-flash'];
+		this.#visualFlash = vfRaw === true || vfRaw === 'true' || vfRaw === 'on';
 	}
 
 	#loadCustomFocusModes(raw: unknown): void {
@@ -657,7 +668,9 @@ class NotificationsDaemonProvider implements NotificationsContract {
 			...(item.supportsReply ? { supportsReply: true } : {}),
 			...(item.replyPlaceholder ? { replyPlaceholder: item.replyPlaceholder } : {}),
 			...(item.repliedText !== undefined ? { repliedText: item.repliedText } : {}),
-			...(item.snoozedUntilMs !== undefined ? { snoozedUntilMs: item.snoozedUntilMs } : {})
+			...(item.snoozedUntilMs !== undefined ? { snoozedUntilMs: item.snoozedUntilMs } : {}),
+			...(item.otpCode ? { otpCode: item.otpCode } : {}),
+			...(item.otpDisplay ? { otpDisplay: item.otpDisplay } : {})
 		};
 		return entry;
 	}
@@ -692,6 +705,7 @@ class NotificationsDaemonProvider implements NotificationsContract {
 
 	get privacyMask(): boolean {
 		if (this.#privacyMask) return true;
+		if (this.#privacyMaskOverrideOff) return false;
 		const mode = this.#effectiveFocusMode();
 		return Boolean(this.#getFocusRule(mode).privacyMask);
 	}
@@ -790,17 +804,18 @@ class NotificationsDaemonProvider implements NotificationsContract {
 			this.#unsubWmState = null;
 		});
 
-		this.#unsubSettings = this.#ctx.on('host:setting-changed', (ev) => {
+		const offSettings = this.#ctx.on('host:setting-changed', (ev) => {
 			if (!this.#started) return;
 			if (ev.moduleId !== 'notifications' && ev.moduleId !== 'notifications-daemon') return;
-			if (ev.key === 'timeoutMs' && typeof ev.value === 'number' && Number.isFinite(ev.value) && ev.value >= 500) {
-				this.#defaultTimeoutMs = ev.value;
-			} else if (ev.key === 'privacyMode') {
-				this.#privacyMask = Boolean(ev.value);
-			} else if (ev.key === 'visualFlash') {
-				this.#visualFlash = Boolean(ev.value);
-			}
+			this.#syncConfig();
 		});
+		const offConfigApplied = this.#ctx.on('host:config-applied', () => {
+			if (this.#started) this.#syncConfig();
+		});
+		this.#unsubSettings = () => {
+			offSettings();
+			offConfigApplied();
+		};
 
 		this.#unsubQuiet = this.#ctx.on('notifications:quiet', (payload: unknown) => {
 			if (!this.#started) return;
@@ -813,8 +828,15 @@ class NotificationsDaemonProvider implements NotificationsContract {
 			this.#quietMode = active;
 		});
 
-		this.#unsubLock = this.#ctx.on('lock:engaged', () => {
+		this.#unsubLock = this.#ctx.on('session:locked', (payload) => {
 			if (!this.#started) return;
+			if (
+				payload &&
+				typeof payload === 'object' &&
+				(payload as { locked?: unknown }).locked === false
+			) {
+				return;
+			}
 			this.#lockOverlayEngaged = true;
 			// Clear active ephemeral popup banners on lock so nothing lingers or announces while locked
 			if (this.#popups.length > 0) {
@@ -823,7 +845,7 @@ class NotificationsDaemonProvider implements NotificationsContract {
 				this.#clearDeadlineTimer();
 			}
 		});
-		this.#unsubUnlock = this.#ctx.on('lock:released', () => {
+		this.#unsubUnlock = this.#ctx.on('session:unlocked', () => {
 			if (!this.#started) return;
 			this.#lockOverlayEngaged = false;
 		});
@@ -1124,14 +1146,16 @@ class NotificationsDaemonProvider implements NotificationsContract {
 		const shouldWriteAsyncThumb = !imagePath && Boolean(imageDataRaw);
 		const entryTimestampMs = Date.now();
 
+		const cleanSummary = stripMarkup(String(summary || ''));
 		const sanitizedBody = sanitizeNotificationMarkup(String(body || ''));
+		const otp = extractOtpCode(cleanSummary, sanitizedBody.text);
 		const entry: InternalNotification = {
 			id,
 			numericId: numId,
 			appName: cleanApp,
 			appIcon: String(appIcon || '').trim() || undefined,
 			desktopEntry: desktopEntry || undefined,
-			summary: stripMarkup(String(summary || '')),
+			summary: cleanSummary,
 			body: sanitizedBody.text,
 			bodyMarkup: sanitizedBody.markup,
 			urgency,
@@ -1143,6 +1167,7 @@ class NotificationsDaemonProvider implements NotificationsContract {
 			replyPlaceholder: supportsReply ? replyPlaceholder : undefined,
 			repliedText: null,
 			snoozedUntilMs: null,
+			...(otp ? { otpCode: otp.code, otpDisplay: otp.display } : {}),
 			transient,
 			resident,
 			suppressSound,
@@ -1649,6 +1674,7 @@ class NotificationsDaemonProvider implements NotificationsContract {
 	}
 
 	async setFocusMode(mode: FocusModeId): Promise<void> {
+		this.#privacyMaskOverrideOff = false;
 		this.#focusMode = mode || 'none';
 		if (mode === 'dnd') {
 			this.#dnd = true;
@@ -1707,7 +1733,13 @@ class NotificationsDaemonProvider implements NotificationsContract {
 	}
 
 	async setPrivacyMask(enabled: boolean): Promise<void> {
-		this.#privacyMask = Boolean(enabled);
+		const next = Boolean(enabled);
+		this.#privacyMask = next;
+		this.#privacyMaskOverrideOff = !next;
+		if (!next && this.#focusMode !== 'none' && this.#getFocusRule(this.#focusMode).privacyMask) {
+			this.#focusMode = 'none';
+			this.#ctx.emit('notifications:focus-mode-changed', { mode: 'none' });
+		}
 		this.#schedulePersist();
 	}
 
@@ -1757,12 +1789,17 @@ class NotificationsDaemonProvider implements NotificationsContract {
 						typeof item.bodyMarkup === 'string' && item.bodyMarkup.length > 0
 							? sanitizeNotificationMarkup(item.bodyMarkup).markup
 							: null;
+					const otp =
+						typeof item.otpCode === 'string' && item.otpCode
+							? { code: item.otpCode, display: item.otpDisplay || item.otpCode }
+							: extractOtpCode(String(item.summary ?? ''), String(item.body ?? ''));
 					hydrated.push({
 						...item,
 						numericId: typeof item.numericId === 'number' ? item.numericId : null,
 						bodyMarkup: restoredMarkup,
 						urgency: clampUrgency(item.urgency),
 						actions: Array.isArray(item.actions) ? item.actions : [],
+						...(otp ? { otpCode: otp.code, otpDisplay: otp.display } : {}),
 						transient: false,
 						resident: Boolean(item.resident),
 						suppressSound: Boolean(item.suppressSound),

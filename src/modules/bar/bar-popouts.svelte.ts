@@ -35,6 +35,7 @@ export interface ActivePopoutSnapshot {
 export interface OpenPopoutOptions {
 	monitorKey?: string | null;
 	anchorWidget?: any;
+	fromHoverScrub?: boolean;
 }
 
 export class BarPopoutsRegistry {
@@ -46,6 +47,7 @@ export class BarPopoutsRegistry {
 	#hosts = new Map<string, SharedPopoverHostController>();
 	#monitorOrder: string[] = [];
 	#compositor: CompositorContract | null = null;
+	#lastHoverScrub: { monitorKey: string; popoutId: string; at: number } | null = null;
 
 	setCompositor(compositor: CompositorContract | null): void {
 		this.#compositor = compositor;
@@ -168,6 +170,9 @@ export class BarPopoutsRegistry {
 
 	/** Closes every open popout across all monitors except an optional exempt `(monitorKey, popoutId)`. */
 	closeAll(except?: { monitorKey?: string; popoutId?: string; keepHost?: boolean }): void {
+		if (!except) {
+			this.#lastHoverScrub = null;
+		}
 		for (const [monKey, host] of this.#hosts) {
 			if (
 				except?.monitorKey === monKey &&
@@ -222,6 +227,9 @@ export class BarPopoutsRegistry {
 			try {
 				explicitCtrl.open(subpage, opts.anchorWidget);
 				this.notifyState(targetKey, popoutId, subpage ?? null);
+				this.#lastHoverScrub = opts.fromHoverScrub
+					? { monitorKey: targetKey, popoutId, at: Date.now() }
+					: null;
 				return true;
 			} catch {
 				return false;
@@ -233,6 +241,9 @@ export class BarPopoutsRegistry {
 			const ok = host.open(popoutId, subpage, opts.anchorWidget);
 			if (ok) {
 				this.notifyState(targetKey, popoutId, subpage ?? null);
+				this.#lastHoverScrub = opts.fromHoverScrub
+					? { monitorKey: targetKey, popoutId, at: Date.now() }
+					: null;
 			}
 			return ok;
 		} catch {
@@ -243,6 +254,7 @@ export class BarPopoutsRegistry {
 	/** Closes a specific popout or all popouts on the specified (or all) monitor(s). */
 	close(popoutId?: string, monitorKey?: string | null): boolean {
 		let closedAny = false;
+		this.#lastHoverScrub = null;
 
 		const targetKeys = monitorKey ? [monitorKey] : [...this.#monitorOrder];
 		for (const monKey of targetKeys) {
@@ -311,11 +323,21 @@ export class BarPopoutsRegistry {
 			(!subpage || current?.subpage === subpage);
 
 		if (isSameOpen) {
+			if (
+				this.#lastHoverScrub &&
+				this.#lastHoverScrub.monitorKey === targetKey &&
+				this.#lastHoverScrub.popoutId === popoutId &&
+				Date.now() - this.#lastHoverScrub.at <= 450
+			) {
+				this.#lastHoverScrub = null;
+				return true;
+			}
+			this.#lastHoverScrub = null;
 			this.close(popoutId, targetKey);
 			return false;
 		}
 		const host = this.#hosts.get(targetKey);
-		if (host?.wasRecentlyAutohideClosed?.(popoutId, 260)) {
+		if (host?.wasRecentlyAutohideClosed?.(popoutId, 120)) {
 			return false;
 		}
 		return this.open(popoutId, subpage, { ...opts, monitorKey: targetKey });
@@ -371,6 +393,7 @@ export class BarPopoutsRegistry {
 
 	reset(): void {
 		this.closeAll();
+		this.#lastHoverScrub = null;
 		this.#controllers.clear();
 		this.#hosts.clear();
 		this.#monitorOrder.length = 0;

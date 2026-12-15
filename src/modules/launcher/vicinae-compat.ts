@@ -8,7 +8,7 @@
  */
 
 import { existsSync, listDirSync, writeTextSync } from '#sys/fs';
-import { getHomeDir, readTextFileSync } from '../../host/env.ts';
+import { getHomeDir, readTextFileSync } from '#host/env';
 import type {
 	IRCommandManifest,
 	IRExtensionManifest,

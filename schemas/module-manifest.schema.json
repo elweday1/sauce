@@ -25,7 +25,8 @@
         "icon": { "type": "string" },
         "description": { "type": "string" },
         "defaultSpan": { "type": "integer", "minimum": 1, "maximum": 12 },
-        "defaultSection": { "type": "string", "enum": ["start", "center", "end"] }
+        "defaultSection": { "type": "string", "enum": ["start", "center", "end"] },
+        "mountPriority": { "type": "string", "enum": ["immediate", "deferred"] }
       }
     },
     "provides": {

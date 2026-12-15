@@ -22,6 +22,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import esbuild from 'esbuild';
 import { buildGjsBundle, buildUserModule } from '../src/gtk/build/esbuild-plugin.ts';
 import {
 	ROOT,
@@ -202,6 +203,7 @@ function parseBuildArgs(args) {
 		force: false,
 		onlyJs: false,
 		onlyNative: false,
+		coreOnly: false,
 		fromConfig: null
 	};
 	for (let i = 0; i < args.length; i++) {
@@ -210,6 +212,7 @@ function parseBuildArgs(args) {
 		else if (a === '--force' || a === '-f') opts.force = true;
 		else if (a === '--only-js' || a === '--skip-native') opts.onlyJs = true;
 		else if (a === '--only-native' || a === '--native-only') opts.onlyNative = true;
+		else if (a === '--core-only') opts.coreOnly = true;
 		else if (a === '--from-config') {
 			const next = args[i + 1];
 			if (next && !next.startsWith('-')) {
@@ -225,78 +228,45 @@ function parseBuildArgs(args) {
 	return opts;
 }
 
-/**
- * Virtual esbuild plugin providing `#modules/catalog` directly from discovered `src/modules/**\/manifest.json`
- * files — eliminating any hand-maintained central module list in git.
- */
-export function createModuleCatalogPlugin(manifests) {
-	const NAMESPACE = 'shell-module-catalog';
-	return {
-		name: 'shell-module-catalog',
-		setup(build) {
-			build.onResolve({ filter: /^#modules\/catalog$/ }, () => ({
-				path: '#modules/catalog',
-				namespace: NAMESPACE
-			}));
-
-			build.onLoad({ filter: /.*/, namespace: NAMESPACE }, async () => {
-				const entries = [];
-				const ids = [];
-				for (const m of manifests) {
-					if (!m.behaviorFileAbs) continue;
-					const relImport = `./${path.relative(ROOT, m.behaviorFileAbs).replace(/\\/g, '/')}`;
-					ids.push(m.id);
-					const detectedSurfaces = [];
-					try {
-						const srcText = await fs.readFile(m.behaviorFileAbs, 'utf8');
-						const surfMatch = srcText.match(/\bsurfaces\s*:\s*\{([\s\S]*?)\}/);
-						if (surfMatch) {
-							for (const key of ['inline', 'pill', 'card', 'tile', 'detail', 'panel', 'overlay']) {
-								if (new RegExp(`\\b${key}\\s*:`).test(surfMatch[1])) {
-									detectedSurfaces.push(key);
-								}
-							}
-						}
-					} catch {
-						// ignore
-					}
-					const runtimeManifest =
-						detectedSurfaces.length > 0
-							? { ...m.runtimeManifest, declaredSurfaces: detectedSurfaces }
-							: m.runtimeManifest;
-					entries.push(
-						`\t${JSON.stringify(m.id)}: {\n` +
-							`\t\tmanifest: ${JSON.stringify(runtimeManifest)},\n` +
-							`\t\tload: () => import(${JSON.stringify(relImport)}).then((m) => m.default)\n` +
-							`\t}`
-					);
-				}
-				const contents =
-					`export const REGISTERED_MODULES = Object.freeze({\n${entries.join(',\n')}\n});\n` +
-					`export const REGISTERED_MODULE_IDS = Object.freeze(${JSON.stringify(ids.sort())});\n` +
-					`export const BUILTIN_MODULES = REGISTERED_MODULES;\n` +
-					`export const BUILTIN_MODULE_IDS = REGISTERED_MODULE_IDS;\n` +
-					`export function registerModules(loader) {\n` +
-					`\tloader.registerModules(REGISTERED_MODULES);\n` +
-					`}\n` +
-					`export const registerBuiltinModules = registerModules;\n`;
-				return {
-					contents,
-					loader: 'js',
-					resolveDir: ROOT
-				};
-			});
+async function collectStageFiles(rootDir, dir, skipDirs, skipTopFiles, out = []) {
+	const entries = await fs.readdir(dir, { withFileTypes: true });
+	for (const ent of entries) {
+		if (!ent.name || ent.name.startsWith('.')) continue;
+		const full = path.join(dir, ent.name);
+		if (ent.isDirectory()) {
+			if (skipDirs.has(ent.name)) continue;
+			await collectStageFiles(rootDir, full, skipDirs, skipTopFiles, out);
+		} else if (ent.isFile()) {
+			const rel = path.relative(rootDir, full);
+			if (!rel.includes(path.sep) && skipTopFiles.has(ent.name)) continue;
+			out.push(full);
 		}
-	};
+	}
+	return out;
+}
+
+async function runWithConcurrency(items, limit, worker) {
+	if (items.length === 0) return;
+	const n = Math.max(1, Math.min(limit, items.length));
+	let cursor = 0;
+	await Promise.all(
+		Array.from({ length: n }, async () => {
+			while (true) {
+				const idx = cursor++;
+				if (idx >= items.length) break;
+				await worker(items[idx], idx);
+			}
+		})
+	);
 }
 
 /**
  * Full repository build:
  * 1. Discovers all `src/modules/**\/manifest.json`
- * 2. Builds code-split GJS bundles (`dist/shell.js` + every manifest `build.entry`) with virtual `#modules/catalog`
- * 3. Incrementally compiles core `dist/shell`, `dist/native/libwayland_blur.so`, and all manifest `build.native[]` targets
- * 4. Copies declared `build.setup.script` & `build.assets[]` into `dist/modules/<id>/`
- * 5. Writes `dist/manifest.json` consumed by `dist/shell` & `runHostChecker()`
+ * 2. Builds module-free core GJS bundles (`dist/shell.js` + isolated `entry` launchers + lazy `dist/svelte-compiler.js`)
+ * 3. Incrementally compiles core `dist/sauce`, `dist/native/libwayland_blur.so`, and all manifest `build.native[]` targets
+ * 4. Stages all stock modules (sources, setup scripts, assets, module-local native helpers) into `dist/modules/<id>/`
+ * 5. Writes `dist/manifest.json` consumed by `dist/sauce` & `runHostChecker()`
  */
 export async function cmdBuild(rawArgs = []) {
 	const t0 = performance.now();
@@ -339,19 +309,19 @@ export async function cmdBuild(rawArgs = []) {
 			});
 		}
 
-		const catalogPlugin = createModuleCatalogPlugin(manifests);
 		const entryNames = Object.keys(entryPoints);
 		const minify = !opts.dev;
-		const prodEsbuildOptions = minify ? { keepNames: true } : undefined;
+		const prodEsbuildOptions = minify
+			? { keepNames: true, minifySyntax: true, minifyWhitespace: true, minifyIdentifiers: false }
+			: undefined;
 		if (entryNames.length > 1) {
 			await buildGjsBundle({
 				entryPoints,
 				outdir: distDir,
 				splitting: true,
 				dev: opts.dev,
-				minify,
+				minify: false,
 				async: true,
-				extraPlugins: [catalogPlugin],
 				esbuildOptions: prodEsbuildOptions
 			});
 			console.log(
@@ -362,13 +332,25 @@ export async function cmdBuild(rawArgs = []) {
 				entryPoint: entryPoints.shell,
 				outfile: path.join(distDir, 'shell.js'),
 				dev: opts.dev,
-				minify,
+				minify: false,
 				async: true,
-				extraPlugins: [catalogPlugin],
 				esbuildOptions: prodEsbuildOptions
 			});
 			console.log(`Built shell bundle: dist/shell.js${opts.dev ? ' (dev)' : ' (minified)'}`);
 		}
+
+		// Build standalone lazy Svelte 5 compiler chunk for zero-toolchain drop-in `.svelte`/`.ts` modules
+		await esbuild.build({
+			entryPoints: [path.join(ROOT, 'src', 'host', 'svelte-compiler-entry.ts')],
+			outfile: path.join(distDir, 'svelte-compiler.js'),
+			bundle: true,
+			format: 'esm',
+			platform: 'neutral',
+			target: 'es2022',
+			mainFields: ['browser', 'module', 'main'],
+			minify: !opts.dev
+		});
+		console.log(`Built lazy Svelte compiler chunk: dist/svelte-compiler.js`);
 	} else {
 		for (const m of manifests) {
 			if (!m.entry) continue;
@@ -402,12 +384,15 @@ export async function cmdBuild(rawArgs = []) {
 
 	if (!opts.onlyJs) {
 		const wpDir = await ctx.waylandProtocolsDir();
-		const [blurProto, alphaProto, gtkWlCflags, gtkWlLibs] = await Promise.all([
+		const [blurProto, alphaProto, chromeProto, gtkWlCflags, gtkWlLibs] = await Promise.all([
 			ctx.generateWaylandProtocol(
 				path.join(wpDir, 'staging', 'ext-background-effect', 'ext-background-effect-v1.xml')
 			),
 			ctx.generateWaylandProtocol(
 				path.join(wpDir, 'staging', 'alpha-modifier', 'alpha-modifier-v1.xml')
+			),
+			ctx.generateWaylandProtocol(
+				path.join(ROOT, 'src', 'gtk', 'blur', 'ext-column-chrome-v1.xml')
 			),
 			ctx.pkgFlags('--cflags', ['gtk4', 'wayland-client']),
 			ctx.pkgFlags('--libs', ['gtk4', 'wayland-client'])
@@ -464,7 +449,10 @@ export async function cmdBuild(rawArgs = []) {
 					blurProto.src,
 					alphaProto.xmlPath,
 					alphaProto.hdr,
-					alphaProto.src
+					alphaProto.src,
+					chromeProto.xmlPath,
+					chromeProto.hdr,
+					chromeProto.src
 				],
 				gccArgs: [
 					'-shared',
@@ -474,6 +462,7 @@ export async function cmdBuild(rawArgs = []) {
 					blurSource,
 					blurProto.src,
 					alphaProto.src,
+					chromeProto.src,
 					'-o',
 					path.join(nativeOut, 'libwayland_blur.so'),
 					...gtkWlLibs,
@@ -495,32 +484,168 @@ export async function cmdBuild(rawArgs = []) {
 	}
 
 	// -------------------------------------------------------------------------
-	// 3. Stage Setup Scripts & Assets into `dist/modules/<id>/`
+	// 3. Stage Drop-In Modules, Setups, Assets & Module-Local Native Helpers into `dist/modules/<id>/`
 	// -------------------------------------------------------------------------
 	const compiledSetups = [];
-	for (const m of manifests) {
-		const stageDir = path.join(distDir, 'modules', m.id);
-		if (m.setup || m.assets.length > 0) {
-			await fs.mkdir(stageDir, { recursive: true });
+	const distModulesDir = path.join(distDir, 'modules');
+	const SKIP_STAGE_DIRS = new Set(['.git', 'node_modules', 'native', 'dist', '__pycache__']);
+	const SKIP_STAGE_FILES = new Set(['entry.ts']);
+
+	if (opts.coreOnly) {
+		fsSync.rmSync(distModulesDir, { recursive: true, force: true });
+	} else {
+		await fs.mkdir(distModulesDir, { recursive: true });
+		const activeIds = new Set(manifests.map((m) => m.id));
+		if (!opts.onlyNative) {
+			const existingEntries = await fs.readdir(distModulesDir, { withFileTypes: true });
+			for (const ent of existingEntries) {
+				if (!activeIds.has(ent.name)) {
+					fsSync.rmSync(path.join(distModulesDir, ent.name), { recursive: true, force: true });
+				}
+			}
 		}
-		if (m.setup) {
-			const dstScript = path.join(stageDir, m.setup.script);
-			await fs.mkdir(path.dirname(dstScript), { recursive: true });
-			await fs.copyFile(m.setup.scriptAbs, dstScript);
-			await fs.chmod(dstScript, 0o755);
-			compiledSetups.push({
-				id: m.setup.id,
-				owner: m.owner,
-				script: path.posix.join('dist', 'modules', m.id, m.setup.script),
-				needsRoot: m.setup.needsRoot,
-				actions: m.setup.actions,
-				description: m.setup.description
+
+		const minify = !opts.dev;
+		const prodEsbuildOptions = minify
+			? { keepNames: true, minifySyntax: true, minifyWhitespace: true, minifyIdentifiers: false }
+			: undefined;
+		const builderSig = !opts.onlyNative
+			? await ctx.computeInputSignature(
+					[
+						path.join(ROOT, 'src', 'gtk', 'build', 'esbuild-plugin.ts'),
+						path.join(ROOT, 'src', 'host', 'runtime-bridge.ts')
+					],
+					[opts.dev ? 'dev' : 'prod']
+				)
+			: '';
+
+		const prebuildTasks = [];
+		let prebuildEligible = 0;
+
+		for (const m of manifests) {
+			const stageDir = path.join(distModulesDir, m.id);
+			let modSig = '';
+			if (!opts.onlyNative) {
+				const stageFiles = await collectStageFiles(
+					m.dir,
+					m.dir,
+					SKIP_STAGE_DIRS,
+					SKIP_STAGE_FILES
+				);
+				modSig = await ctx.computeInputSignature(stageFiles, [
+					'module-stage',
+					m.id,
+					opts.dev ? 'dev' : 'prod',
+					builderSig
+				]);
+				const stageKey = `stage:${m.id}`;
+				if (opts.force || ctx.cache[stageKey] !== modSig || !fsSync.existsSync(stageDir)) {
+					fsSync.rmSync(stageDir, { recursive: true, force: true });
+					await fs.cp(m.dir, stageDir, {
+						recursive: true,
+						force: true,
+						preserveTimestamps: true,
+						filter: (src) => {
+							const rel = path.relative(m.dir, src);
+							if (!rel) return true;
+							const parts = rel.split(path.sep);
+							if (parts.some((p) => !p || SKIP_STAGE_DIRS.has(p) || p.startsWith('.'))) return false;
+							if (parts.length === 1 && SKIP_STAGE_FILES.has(parts[0])) return false;
+							return true;
+						}
+					});
+					ctx.cache[stageKey] = modSig;
+					ctx.dirty = true;
+				}
+			} else if (m.setup || m.assets.length > 0 || m.native.length > 0) {
+				await fs.mkdir(stageDir, { recursive: true });
+			}
+
+			if (m.setup) {
+				const dstScript = path.join(stageDir, m.setup.script);
+				await fs.mkdir(path.dirname(dstScript), { recursive: true });
+				if (!fsSync.existsSync(dstScript)) {
+					await fs.copyFile(m.setup.scriptAbs, dstScript);
+				}
+				await fs.chmod(dstScript, 0o755);
+				compiledSetups.push({
+					id: m.setup.id,
+					owner: m.owner,
+					script: path.posix.join('dist', 'modules', m.id, m.setup.script),
+					needsRoot: m.setup.needsRoot,
+					actions: m.setup.actions,
+					description: m.setup.description
+				});
+			}
+
+			for (const asset of m.assets) {
+				const dstAsset = path.join(stageDir, asset.rel);
+				if (!fsSync.existsSync(dstAsset)) {
+					await fs.mkdir(path.dirname(dstAsset), { recursive: true });
+					await fs.copyFile(asset.abs, dstAsset);
+				}
+			}
+
+			for (const nt of m.native) {
+				const builtNative = path.join(nativeOut, nt.name);
+				if (fsSync.existsSync(builtNative)) {
+					const modNativeDst = path.join(stageDir, 'native', nt.name);
+					await fs.mkdir(path.dirname(modNativeDst), { recursive: true });
+					await fs.copyFile(builtNative, modNativeDst);
+					await fs.chmod(modNativeDst, 0o755);
+				}
+			}
+
+			if (!opts.onlyNative && m.behaviorFileAbs && !fsSync.existsSync(path.join(m.dir, 'index.mjs'))) {
+				prebuildEligible++;
+				const prebuiltOut = path.join(stageDir, 'index.mjs');
+				const modKey = `mod:${m.id}`;
+				const splitSig = `${modSig}:split-min=${!opts.dev ? '1' : '0'}`;
+				if (opts.force || ctx.cache[modKey] !== splitSig || !fsSync.existsSync(prebuiltOut)) {
+					prebuildTasks.push({ m, stageDir, prebuiltOut, modKey, modSig: splitSig });
+				}
+			}
+		}
+
+		if (!opts.onlyNative) {
+			let builtPrebuilt = 0;
+			let failedPrebuilt = 0;
+			const concurrency = Math.min(6, Math.max(2, os.cpus().length || 2));
+			await runWithConcurrency(prebuildTasks, concurrency, async (task) => {
+				try {
+					fsSync.rmSync(path.join(task.stageDir, 'chunks'), { recursive: true, force: true });
+					await buildUserModule({
+						entryPoint: task.m.behaviorFileAbs,
+						outdir: task.stageDir,
+						splitting: true,
+						entryNames: 'index',
+						chunkNames: 'chunks/chunk-[hash]',
+						dev: opts.dev,
+						minify: !opts.dev,
+						async: true,
+						esbuildOptions: {
+							banner: { js: '/* @sauce-prebuilt */' },
+							...(prodEsbuildOptions ?? {})
+						}
+					});
+					ctx.cache[task.modKey] = task.modSig;
+					ctx.dirty = true;
+					builtPrebuilt++;
+				} catch (err) {
+					failedPrebuilt++;
+					fsSync.rmSync(task.prebuiltOut, { force: true });
+					fsSync.rmSync(path.join(task.stageDir, 'chunks'), { recursive: true, force: true });
+					delete ctx.cache[task.modKey];
+					ctx.dirty = true;
+					console.warn(
+						`[build] Warning: failed pre-bundling module "${task.m.id}", keeping source files: ${err instanceof Error ? err.message : String(err)}`
+					);
+				}
 			});
-		}
-		for (const asset of m.assets) {
-			const dstAsset = path.join(stageDir, asset.rel);
-			await fs.mkdir(path.dirname(dstAsset), { recursive: true });
-			await fs.copyFile(asset.abs, dstAsset);
+			const cachedPrebuilt = Math.max(0, prebuildEligible - prebuildTasks.length);
+			console.log(
+				`Staged ${manifests.length} drop-in module(s) in dist/modules/ (${builtPrebuilt} pre-bundled, ${cachedPrebuilt} cached${failedPrebuilt > 0 ? `, ${failedPrebuilt} fallback` : ''})`
+			);
 		}
 	}
 

@@ -9,8 +9,13 @@
 	 * - Theme-adaptive accent colors sampled from widget style context.
 	 */
 	import { sampleWidgetPalette, type Rgb01 } from '#ui';
-	import { setup } from '#ui/surface';
+	import { setup, SignalScope } from '#ui/surface';
 	import { theme as desktopStyle } from '#ui/theme';
+
+	const REST_BARS: readonly number[] = Object.freeze([0.18, 0.18, 0.18, 0.18, 0.18, 0.18]);
+	const STATIC_PLAYING_BARS: readonly number[] = Object.freeze([
+		0.42, 0.76, 0.92, 0.64, 0.82, 0.48
+	]);
 
 	let {
 		playing = false,
@@ -32,13 +37,13 @@
 	} = $props();
 
 	let area: any = null;
-	const staticPlaying = [0.42, 0.76, 0.92, 0.64, 0.82, 0.48];
+	let mapped = $state(false);
 
-	function activeLevels(count: number): readonly number[] {
-		if (!playing || paused) return new Array(count).fill(0.18);
-		if (desktopStyle.reducedMotion) return staticPlaying.slice(0, count);
-		if (levels && levels.length >= count) return levels;
-		return staticPlaying.slice(0, count);
+	function activeLevels(): readonly number[] {
+		if (!playing || paused) return REST_BARS;
+		if (desktopStyle.reducedMotion) return STATIC_PLAYING_BARS;
+		if (levels && levels.length > 0) return levels;
+		return STATIC_PLAYING_BARS;
 	}
 
 	function roundedBar(cr: any, x: number, y: number, w: number, h: number, r: number) {
@@ -62,7 +67,8 @@
 		const isBars = !isSegmented && !isHairline && (finish === 'matte' || corner === 'crisp');
 
 		const count = Math.max(3, levels?.length || barCount || 6);
-		const vals = activeLevels(count);
+		const vals = activeLevels();
+		const isResting = !playing || paused;
 		const gap = isHairline ? 2.4 : count >= 6 ? 1.8 : 2.0;
 		const barW =
 			isHairline
@@ -79,7 +85,10 @@
 		const a = playing && !paused ? 0.96 : 0.45;
 
 		for (let i = 0; i < count; i++) {
-			const lvl = Math.max(0.16, Math.min(0.98, vals[i] ?? 0.18));
+			const fallbackLvl = isResting
+				? 0.18
+				: STATIC_PLAYING_BARS[i % STATIC_PLAYING_BARS.length];
+			const lvl = Math.max(0.16, Math.min(0.98, vals[i] ?? fallbackLvl));
 			const h = Math.max(2.4, maxH * lvl);
 			const x = offsetX + i * (barW + gap);
 			const t = count > 1 ? i / (count - 1) : 0.5;
@@ -124,7 +133,18 @@
 	const attachDraw = setup((widget: any) => {
 		area = widget;
 		widget.set_draw_func?.(draw);
+		const scope = new SignalScope();
+		mapped = typeof widget.get_mapped === 'function' ? Boolean(widget.get_mapped()) : true;
+		scope.connect(widget, 'map', () => {
+			mapped = true;
+			widget.queue_draw?.();
+		});
+		scope.connect(widget, 'unmap', () => {
+			mapped = false;
+		});
 		return () => {
+			scope.dispose();
+			mapped = false;
 			widget.set_draw_func?.(null);
 			area = null;
 		};
@@ -137,7 +157,9 @@
 		void barCount;
 		void accentRgb;
 		void desktopStyle.themeRevision;
-		area?.queue_draw?.();
+		if (!mapped || !area) return;
+		if (typeof area.get_mapped === 'function' && !area.get_mapped()) return;
+		area.queue_draw?.();
 	});
 </script>
 

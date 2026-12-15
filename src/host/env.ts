@@ -138,6 +138,38 @@ export function getUserConfigDir(): string {
 }
 
 /**
+ * Returns the XDG user data directory (`$XDG_DATA_HOME` or `~/.local/share`).
+ */
+export function getUserDataDir(): string {
+	const GLib = getHostGI('GLib', '2.0');
+	if (GLib && typeof GLib.get_user_data_dir === 'function') {
+		try {
+			const dir = GLib.get_user_data_dir();
+			if (dir) return String(dir);
+		} catch {
+			// Fall through
+		}
+	}
+	return getEnv('XDG_DATA_HOME') ?? `${getHomeDir()}/.local/share`;
+}
+
+/**
+ * Returns the XDG user cache directory (`$XDG_CACHE_HOME` or `~/.cache`).
+ */
+export function getUserCacheDir(): string {
+	const GLib = getHostGI('GLib', '2.0');
+	if (GLib && typeof GLib.get_user_cache_dir === 'function') {
+		try {
+			const dir = GLib.get_user_cache_dir();
+			if (dir) return String(dir);
+		} catch {
+			// Fall through
+		}
+	}
+	return getEnv('XDG_CACHE_HOME') ?? `${getHomeDir()}/.cache`;
+}
+
+/**
  * Returns the XDG user runtime directory (`GLib.get_user_runtime_dir()` or `$XDG_RUNTIME_DIR`).
  */
 export function getUserRuntimeDir(): string | undefined {
@@ -151,6 +183,29 @@ export function getUserRuntimeDir(): string | undefined {
 		}
 	}
 	return getEnv('XDG_RUNTIME_DIR');
+}
+
+/**
+ * Parses colon-separated module directory overrides from `$SAUCE_MODULES_DIR`
+ * and `$SHELL_MODULES_DIR` (with `~` expansion and deduplication, preserving order).
+ */
+export function getEnvModuleRoots(): string[] {
+	const seen = new Set<string>();
+	const roots: string[] = [];
+	const home = getHomeDir();
+	for (const key of ['SAUCE_MODULES_DIR', 'SHELL_MODULES_DIR'] as const) {
+		const raw = getEnv(key);
+		if (!raw) continue;
+		for (const part of raw.split(':')) {
+			const trimmed = part.trim();
+			if (!trimmed) continue;
+			const resolved = normalizePosixPath(expandTilde(trimmed, home));
+			if (!resolved || resolved === '.' || seen.has(resolved)) continue;
+			seen.add(resolved);
+			roots.push(resolved);
+		}
+	}
+	return roots;
 }
 
 /**

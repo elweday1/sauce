@@ -3,6 +3,7 @@
  */
 
 import { getGI } from '../runtime/gi.js';
+import { safeRemoveController } from '../runtime/signal-scope.js';
 import {
 	applyAriaAttribute,
 	coerceAccessibleRole,
@@ -38,16 +39,231 @@ function normalizeEnumKey(value: string): string {
 interface ManagedTooltipState {
 	text: string | null;
 	suppressed: boolean;
+	boundRoot: object | null;
+	notifyRootSigId: number;
+	teardownRegistered: boolean;
+}
+
+interface RootTooltipManager {
+	suppressed: Set<GtkElementNode>;
+	motionCtrl: any | null;
+	motionMoveId: number;
+	motionLeaveId: number;
 }
 
 const managedTooltipStates = new WeakMap<GtkElementNode, ManagedTooltipState>();
+const tooltipWidgetToNode = new WeakMap<object, GtkElementNode>();
+const registeredTooltipRoots = new WeakSet<object>();
+const rootTooltipManagers = new WeakMap<object, RootTooltipManager>();
+
+function setNativeTooltipText(widget: any, text: string | null): void {
+	if (typeof widget.set_tooltip_text === 'function') {
+		widget.set_tooltip_text(text);
+	} else {
+		widget.tooltip_text = text;
+	}
+}
+
+function getTooltipNativeRoot(widget: any): object | null {
+	try {
+		return (
+			(typeof widget.get_native === 'function' ? widget.get_native() : null) ??
+			(typeof widget.get_root === 'function' ? widget.get_root() : null) ??
+			null
+		);
+	} catch {
+		return null;
+	}
+}
+
+function isWidgetOrAncestor(leaf: any, candidate: any): boolean {
+	let cur = leaf;
+	while (cur) {
+		if (cur === candidate) return true;
+		cur = typeof cur.get_parent === 'function' ? cur.get_parent() : null;
+	}
+	return false;
+}
+
+function detachRootRearmMotion(root: any, mgr: RootTooltipManager): void {
+	const ctrl = mgr.motionCtrl;
+	if (!ctrl) return;
+	mgr.motionCtrl = null;
+	const moveId = mgr.motionMoveId;
+	const leaveId = mgr.motionLeaveId;
+	mgr.motionMoveId = 0;
+	mgr.motionLeaveId = 0;
+	try {
+		if (moveId) ctrl.disconnect?.(moveId);
+		if (leaveId) ctrl.disconnect?.(leaveId);
+		safeRemoveController(root, ctrl);
+	} catch {
+		// ignore destroyed root/controller
+	}
+}
+
+function rearmTooltipNode(node: GtkElementNode, mgr?: RootTooltipManager): void {
+	const st = managedTooltipStates.get(node);
+	if (!st || !st.suppressed) {
+		mgr?.suppressed.delete(node);
+		return;
+	}
+	st.suppressed = false;
+	mgr?.suppressed.delete(node);
+	if (st.text != null && node.widget) {
+		try {
+			setNativeTooltipText(node.widget, st.text);
+		} catch {
+			// ignore destroyed widget
+		}
+	}
+}
+
+function ensureRootRearmMotion(root: any, mgr: RootTooltipManager, Gtk: any): void {
+	if (mgr.motionCtrl || !Gtk?.EventControllerMotion || typeof root.add_controller !== 'function') {
+		return;
+	}
+	try {
+		const motion = new Gtk.EventControllerMotion();
+		mgr.motionCtrl = motion;
+		mgr.motionLeaveId = motion.connect('leave', () => {
+			if (mgr.suppressed.size > 0) {
+				for (const supNode of Array.from(mgr.suppressed)) {
+					rearmTooltipNode(supNode, mgr);
+				}
+			}
+			detachRootRearmMotion(root, mgr);
+		});
+		mgr.motionMoveId = motion.connect('motion', (_c: any, mx: number, my: number) => {
+			if (mgr.suppressed.size === 0) {
+				detachRootRearmMotion(root, mgr);
+				return;
+			}
+			let hovered: any;
+			try {
+				hovered = typeof root.pick === 'function' ? root.pick(mx, my, Gtk.PickFlags?.DEFAULT ?? 0) : null;
+			} catch {
+				hovered = null;
+			}
+			for (const supNode of Array.from(mgr.suppressed)) {
+				if (!supNode.widget || !isWidgetOrAncestor(hovered, supNode.widget)) {
+					rearmTooltipNode(supNode, mgr);
+				}
+			}
+			if (mgr.suppressed.size === 0) {
+				detachRootRearmMotion(root, mgr);
+			}
+		});
+		root.add_controller(motion);
+	} catch {
+		mgr.motionCtrl = null;
+		mgr.motionMoveId = 0;
+		mgr.motionLeaveId = 0;
+	}
+}
+
+function registerRootTooltipHandler(root: any): RootTooltipManager | null {
+	if (!root) return null;
+	if (registeredTooltipRoots.has(root)) {
+		return rootTooltipManagers.get(root) ?? null;
+	}
+	const Gtk = getGI('Gtk', '4.0');
+	if (!Gtk || !Gtk.GestureClick || typeof root.add_controller !== 'function') {
+		return null;
+	}
+	registeredTooltipRoots.add(root);
+	const mgr: RootTooltipManager = {
+		suppressed: new Set<GtkElementNode>(),
+		motionCtrl: null,
+		motionMoveId: 0,
+		motionLeaveId: 0
+	};
+	rootTooltipManagers.set(root, mgr);
+
+	try {
+		const click = new Gtk.GestureClick({ button: 0 });
+		if (Gtk.PropagationPhase?.CAPTURE !== undefined) {
+			click.set_propagation_phase?.(Gtk.PropagationPhase.CAPTURE);
+		}
+		click.connect('pressed', (_g: any, _n: number, x: number, y: number) => {
+			let cur: any;
+			try {
+				cur = typeof root.pick === 'function' ? root.pick(x, y, Gtk.PickFlags?.DEFAULT ?? 0) : null;
+			} catch {
+				cur = null;
+			}
+			while (cur) {
+				const hitNode = tooltipWidgetToNode.get(cur);
+				if (hitNode) {
+					const hitState = managedTooltipStates.get(hitNode);
+					if (hitState && hitState.text != null) {
+						hitState.suppressed = true;
+						mgr.suppressed.add(hitNode);
+						try {
+							setNativeTooltipText(cur, null);
+						} catch {
+							// ignore
+						}
+					}
+				}
+				cur = typeof cur.get_parent === 'function' ? cur.get_parent() : null;
+			}
+			if (mgr.suppressed.size > 0) {
+				ensureRootRearmMotion(root, mgr, Gtk);
+			}
+		});
+		root.add_controller(click);
+	} catch {
+		// headless / mock root
+	}
+	return mgr;
+}
+
+function disconnectNotifyRoot(widget: any, state: ManagedTooltipState): void {
+	if (state.notifyRootSigId && typeof widget.disconnect === 'function') {
+		try {
+			widget.disconnect(state.notifyRootSigId);
+		} catch {
+			// ignore destroyed widget
+		}
+	}
+	state.notifyRootSigId = 0;
+}
+
+function ensureRootTooltipHandler(node: GtkElementNode, state: ManagedTooltipState): void {
+	const widget = node.widget;
+	if (!widget) return;
+	const root = getTooltipNativeRoot(widget);
+	if (root) {
+		disconnectNotifyRoot(widget, state);
+		if (state.boundRoot !== root && state.boundRoot) {
+			rootTooltipManagers.get(state.boundRoot)?.suppressed.delete(node);
+		}
+		state.boundRoot = root;
+		registerRootTooltipHandler(root);
+		return;
+	}
+	if (!state.notifyRootSigId && typeof widget.connect === 'function') {
+		try {
+			state.notifyRootSigId = widget.connect('notify::root', () => {
+				const cur = managedTooltipStates.get(node);
+				if (!cur) return;
+				const nextRoot = getTooltipNativeRoot(widget);
+				if (!nextRoot) return;
+				disconnectNotifyRoot(widget, cur);
+				cur.boundRoot = nextRoot;
+				registerRootTooltipHandler(nextRoot);
+			});
+		} catch {
+			state.notifyRootSigId = 0;
+		}
+	}
+}
 
 /**
- * Sets a widget's tooltip and suppresses it immediately on pointer press so clicking a
- * trigger/button never opens or leaves a tooltip over an active control or popover.
- * Re-arms cleanly on pointer enter/leave or keyboard focus, and registers deterministic
- * teardown on `node.listeners` (zero GObject expando cycles and zero idle controllers
- * allocated when `tooltip` is unset).
+ * Sets a widget's native GTK tooltip (`set_tooltip_text`) and shares a single capture-phase
+ * `Gtk.GestureClick` per `Gtk.Root`/`Gtk.Native` (tracked via `WeakSet`) to suppress active
+ * tooltips immediately on click and re-arm once the pointer leaves the clicked widget.
  */
 function applyManagedTooltip(node: GtkElementNode, text: string | null): void {
 	const widget = node.widget;
@@ -57,105 +273,77 @@ function applyManagedTooltip(node: GtkElementNode, text: string | null): void {
 	if (!state) {
 		if (text == null) {
 			if (widget.tooltip_text != null) {
-				widget.tooltip_text = null;
+				setNativeTooltipText(widget, null);
 			}
 			return;
 		}
-		state = { text, suppressed: false };
+		state = {
+			text,
+			suppressed: false,
+			boundRoot: null,
+			notifyRootSigId: 0,
+			teardownRegistered: false
+		};
 		managedTooltipStates.set(node, state);
+		tooltipWidgetToNode.set(widget, node);
 
-		const Gtk = getGI('Gtk', '4.0');
-		if (Gtk && typeof widget.add_controller === 'function') {
-			const cleanups: Array<() => void> = [];
-			try {
-				if (Gtk.GestureClick) {
-					const click = new Gtk.GestureClick({ button: 0 });
-					if (Gtk.PropagationPhase?.CAPTURE !== undefined) {
-						click.set_propagation_phase?.(Gtk.PropagationPhase.CAPTURE);
+		if (!state.teardownRegistered) {
+			state.teardownRegistered = true;
+			node.listeners.push({
+				type: '__managed-tooltip__',
+				handler: () => {},
+				cleanup: () => {
+					const cur = managedTooltipStates.get(node);
+					managedTooltipStates.delete(node);
+					tooltipWidgetToNode.delete(widget);
+					if (!cur) return;
+					disconnectNotifyRoot(widget, cur);
+					if (cur.boundRoot) {
+						const mgr = rootTooltipManagers.get(cur.boundRoot);
+						if (mgr) {
+							mgr.suppressed.delete(node);
+							if (mgr.suppressed.size === 0) {
+								detachRootRearmMotion(cur.boundRoot, mgr);
+							}
+						}
+						cur.boundRoot = null;
 					}
-					const sigId = click.connect('pressed', () => {
-						const cur = managedTooltipStates.get(node);
-						if (!cur) return;
-						cur.suppressed = true;
-						if (widget.tooltip_text !== null) {
-							widget.tooltip_text = null;
-						}
-					});
-					widget.add_controller(click);
-					cleanups.push(() => {
-						try {
-							if (sigId) click.disconnect?.(sigId);
-							widget.remove_controller?.(click);
-						} catch {
-							// ignore already-destroyed widget
-						}
-					});
 				}
-				if (Gtk.EventControllerMotion) {
-					const motion = new Gtk.EventControllerMotion();
-					const rearm = () => {
-						const cur = managedTooltipStates.get(node);
-						if (!cur || !cur.suppressed) return;
-						cur.suppressed = false;
-						widget.tooltip_text = cur.text;
-					};
-					const leaveId = motion.connect('leave', rearm);
-					const enterId = motion.connect('enter', rearm);
-					widget.add_controller(motion);
-					cleanups.push(() => {
-						try {
-							if (leaveId) motion.disconnect?.(leaveId);
-							if (enterId) motion.disconnect?.(enterId);
-							widget.remove_controller?.(motion);
-						} catch {
-							// ignore
-						}
-					});
-				}
-				if (Gtk.EventControllerFocus) {
-					const focusCtrl = new Gtk.EventControllerFocus();
-					const focusId = focusCtrl.connect('enter', () => {
-						const cur = managedTooltipStates.get(node);
-						if (!cur || !cur.suppressed) return;
-						cur.suppressed = false;
-						widget.tooltip_text = cur.text;
-					});
-					widget.add_controller(focusCtrl);
-					cleanups.push(() => {
-						try {
-							if (focusId) focusCtrl.disconnect?.(focusId);
-							widget.remove_controller?.(focusCtrl);
-						} catch {
-							// ignore
-						}
-					});
-				}
-			} catch {
-				// headless / mock widget
-			}
+			});
+		}
 
-			if (cleanups.length > 0) {
-				node.listeners.push({
-					type: '__managed-tooltip__',
-					handler: () => {},
-					cleanup: () => {
-						managedTooltipStates.delete(node);
-						for (const fn of cleanups) fn();
-					}
-				});
-			}
-		}
-	} else {
-		state.text = text;
-		if (text == null) {
-			state.suppressed = false;
-		}
+		ensureRootTooltipHandler(node, state);
+		setNativeTooltipText(widget, text);
+		return;
 	}
 
 	if (text == null) {
-		widget.tooltip_text = null;
-	} else if (!state.suppressed) {
-		widget.tooltip_text = text;
+		state.text = null;
+		state.suppressed = false;
+		if (state.boundRoot) {
+			const mgr = rootTooltipManagers.get(state.boundRoot);
+			if (mgr) {
+				mgr.suppressed.delete(node);
+				if (mgr.suppressed.size === 0) {
+					detachRootRearmMotion(state.boundRoot, mgr);
+				}
+			}
+		}
+		if (widget.tooltip_text != null) {
+			setNativeTooltipText(widget, null);
+		}
+		return;
+	}
+
+	if (!state.boundRoot) {
+		ensureRootTooltipHandler(node, state);
+	}
+	if (state.text === text) {
+		return;
+	}
+	state.text = text;
+	if (!state.suppressed) {
+		setNativeTooltipText(widget, text);
 	}
 }
 
@@ -393,11 +581,23 @@ function ensureAdjustment(widget: GtkWidgetLike): any {
  * preserving GTK built-in classes (e.g. `.text-button`) and classes added by
  * attachments (`blurTarget`, `animatePopover`, etc.).
  */
+function stringArraysEqual(a: string[], b: string[]): boolean {
+	if (a === b) return true;
+	const len = a.length;
+	if (len !== b.length) return false;
+	for (let i = 0; i < len; i++) {
+		if (a[i] !== b[i]) return false;
+	}
+	return true;
+}
+
 export function syncCssClasses(node: GtkElementNode): void {
 	const next = node.getEffectiveClasses();
+	const prev = node.appliedClasses;
+	if (stringArraysEqual(prev, next)) return;
+
 	const widget = node.widget;
 	if (typeof widget.add_css_class === 'function' && typeof widget.remove_css_class === 'function') {
-		const prev = node.appliedClasses;
 		const prevLen = prev.length;
 		const nextLen = next.length;
 
@@ -449,17 +649,34 @@ export function syncCssClasses(node: GtkElementNode): void {
 }
 
 /**
- * Parses class input (string or string[]) into deduplicated class tokens.
+ * Parses class input (string or string[]) into class tokens.
  */
 export function parseClassList(value: any): string[] {
 	if (value == null || value === false) return [];
-	if (Array.isArray(value)) {
-		return value
-			.flatMap((v) => (typeof v === 'string' ? v.split(/\s+/) : []))
-			.filter(Boolean);
-	}
 	if (typeof value === 'string') {
-		return value.split(/\s+/).filter(Boolean);
+		const trimmed = value.trim();
+		if (!trimmed) return [];
+		return trimmed.includes(' ') || trimmed.includes('\t') || trimmed.includes('\n')
+			? trimmed.split(/\s+/)
+			: [trimmed];
+	}
+	if (Array.isArray(value)) {
+		const out: string[] = [];
+		for (let i = 0; i < value.length; i++) {
+			const v = value[i];
+			if (typeof v !== 'string') continue;
+			const trimmed = v.trim();
+			if (!trimmed) continue;
+			if (trimmed.includes(' ') || trimmed.includes('\t') || trimmed.includes('\n')) {
+				const parts = trimmed.split(/\s+/);
+				for (let j = 0; j < parts.length; j++) {
+					if (parts[j]) out.push(parts[j]);
+				}
+			} else {
+				out.push(trimmed);
+			}
+		}
+		return out;
 	}
 	return [];
 }
@@ -490,7 +707,15 @@ export function setGtkProperty(node: GtkElementNode, rawKey: string, value: any)
 		rawKey === 'cssClasses' ||
 		rawKey === 'css_classes'
 	) {
-		node.userClasses = parseClassList(value);
+		if (typeof value === 'string') {
+			if (node.lastClassRaw === value) return;
+			node.lastClassRaw = value;
+		} else {
+			node.lastClassRaw = null;
+		}
+		const nextClasses = parseClassList(value);
+		if (stringArraysEqual(node.userClasses, nextClasses)) return;
+		node.userClasses = nextClasses;
 		syncCssClasses(node);
 		return;
 	}
@@ -499,16 +724,9 @@ export function setGtkProperty(node: GtkElementNode, rawKey: string, value: any)
 	//    Fast-paths pure `opacity` directly onto `widget.set_opacity()` with zero CssProvider churn.
 	if (rawKey === 'style') {
 		const cssText = typeof value === 'string' ? value.trim() : '';
-		const remaining = inlineStyleManager.applyFastProperties(cssText, widget);
-		if (!remaining) {
-			if (node.inlineStyleClass) {
-				inlineStyleManager.set(node.inlineStyleClass, null);
-				node.inlineStyleClass = null;
-				syncCssClasses(node);
-			}
-		} else {
-			const classId = node.ensureInlineStyleClass();
-			inlineStyleManager.set(classId, remaining);
+		const nextClass = inlineStyleManager.acquire(cssText, node.inlineStyleClass, widget);
+		if (nextClass !== node.inlineStyleClass) {
+			node.inlineStyleClass = nextClass;
 			syncCssClasses(node);
 		}
 		return;
@@ -1250,16 +1468,17 @@ export function removeGtkProperty(node: GtkElementNode, rawKey: string): void {
 		rawKey === 'cssClasses' ||
 		rawKey === 'css_classes'
 	) {
+		node.lastClassRaw = null;
+		if (node.userClasses.length === 0) return;
 		node.userClasses = [];
 		syncCssClasses(node);
 		return;
 	}
 
 	if (rawKey === 'style') {
-		inlineStyleManager.applyFastProperties(null, widget);
-		if (node.inlineStyleClass) {
-			inlineStyleManager.set(node.inlineStyleClass, null);
-			node.inlineStyleClass = null;
+		const nextClass = inlineStyleManager.acquire(null, node.inlineStyleClass, widget);
+		if (nextClass !== node.inlineStyleClass) {
+			node.inlineStyleClass = nextClass;
 			syncCssClasses(node);
 		}
 		return;

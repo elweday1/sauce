@@ -238,6 +238,8 @@ export interface NotificationEntry {
 	readonly replyPlaceholder?: string;
 	readonly repliedText?: string | null;
 	readonly snoozedUntilMs?: number | null;
+	readonly otpCode?: string;
+	readonly otpDisplay?: string;
 }
 
 export interface NotificationsContract {

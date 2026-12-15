@@ -9,7 +9,7 @@
 import { untrack } from 'svelte';
 import { getGI } from '../runtime/gi.js';
 import { desktopStyle } from '../reactivity/desktop.js';
-import { connectManaged, SignalScope } from '../runtime/signal-scope.js';
+import { connectManaged, safeRemoveController, SignalScope } from '../runtime/signal-scope.js';
 import { toKebabCase, toSnakeCase } from '../renderer/properties.js';
 import type { GtkElementNode } from '../renderer/nodes.js';
 import type { GtkWidgetLike } from '../renderer/types.js';
@@ -53,11 +53,7 @@ export function controller(ctrl: any): GtkAttachment {
 		if (!widget || typeof widget.add_controller !== 'function') return;
 		widget.add_controller(ctrl);
 		return () => {
-			try {
-				widget.remove_controller(ctrl);
-			} catch {
-				// ignore
-			}
+			safeRemoveController(widget, ctrl);
 		};
 	};
 }
@@ -108,10 +104,11 @@ export function shortcut(
 
 		return () => {
 			try {
-				widget.remove_controller(ctrl);
+				ctrl.remove_shortcut?.(sc);
 			} catch {
 				// ignore
 			}
+			safeRemoveController(widget, ctrl);
 		};
 	};
 }
@@ -251,7 +248,7 @@ export function hover(onChange: (hovered: boolean) => void): GtkAttachment {
 		widget.add_controller(ctrl);
 		scope.add(() => {
 			onChange(false);
-			widget.remove_controller(ctrl);
+			safeRemoveController(widget, ctrl);
 		});
 		return () => scope.dispose();
 	};

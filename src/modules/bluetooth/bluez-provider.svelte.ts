@@ -192,6 +192,7 @@ export class BluezBluetoothProvider implements BluetoothContract {
 	#timers = new Set<ReturnType<typeof setTimeout>>();
 	#discoveryTimer: ReturnType<typeof setTimeout> | null = null;
 	#upowerSyncTimer: ReturnType<typeof setTimeout> | null = null;
+	#deviceRebuildTimer: ReturnType<typeof setTimeout> | null = null;
 	#adapterMap = new Map<string, InternalAdapterRecord>();
 	#deviceMap = new Map<string, InternalDeviceRecord>();
 	#userSelectedAdapterPath: string | null = null;
@@ -314,7 +315,19 @@ export class BluezBluetoothProvider implements BluetoothContract {
 		this.#discovering = chosen.discovering;
 	}
 
+	#scheduleRebuildDevices(delayMs = 150): void {
+		if (!this.#started || this.#deviceRebuildTimer !== null) return;
+		this.#deviceRebuildTimer = setTimeout(() => {
+			this.#deviceRebuildTimer = null;
+			if (this.#started) this.#rebuildDevices();
+		}, delayMs);
+	}
+
 	#rebuildDevices(): void {
+		if (this.#deviceRebuildTimer !== null) {
+			clearTimeout(this.#deviceRebuildTimer);
+			this.#deviceRebuildTimer = null;
+		}
 		const activeAdapter = this.#adapterPath;
 		const hasMultipleAdapters = this.#adapterMap.size > 1;
 		const list: BluetoothDeviceInfo[] = [];
@@ -814,7 +827,8 @@ export class BluezBluetoothProvider implements BluetoothContract {
 				{
 					sender: BLUEZ_BUS,
 					interfaceName: OBJECT_MANAGER_IFACE,
-					member: 'InterfacesAdded'
+					member: 'InterfacesAdded',
+					objectPath: '/'
 				},
 				(unpacked) => {
 					if (!this.#started) return;
@@ -835,7 +849,8 @@ export class BluezBluetoothProvider implements BluetoothContract {
 				{
 					sender: BLUEZ_BUS,
 					interfaceName: OBJECT_MANAGER_IFACE,
-					member: 'InterfacesRemoved'
+					member: 'InterfacesRemoved',
+					objectPath: '/'
 				},
 				(unpacked) => {
 					if (!this.#started) return;
@@ -867,58 +882,72 @@ export class BluezBluetoothProvider implements BluetoothContract {
 			)
 		);
 
-		this.#signalUnsubs.push(
-			subscribeDbusSignal(
-				'system',
-				{
-					sender: BLUEZ_BUS,
-					interfaceName: PROPS_IFACE,
-					member: 'PropertiesChanged'
-				},
-				(unpacked, meta) => {
-					if (!this.#started) return;
-					const objPath = meta.path;
-					if (!Array.isArray(unpacked) || unpacked.length < 2) return;
-					const [ifaceName, changed] = unpacked;
-					if (!ifaceName || !changed || typeof changed !== 'object') return;
-					const wasConnected = this.#deviceMap.get(objPath)?.connected ?? false;
-					if (this.#applyInterfaces(objPath, { [ifaceName]: changed })) {
-						this.#rebuildDevices();
-						const nowConnected = this.#deviceMap.get(objPath)?.connected ?? false;
-						const dev = this.#deviceMap.get(objPath);
-						if (!wasConnected && nowConnected) {
-							// Clear display-only pairing prompt once device finishes connecting
-							if (this.#pendingPairing && !this.#activeWaiter) {
-								this.#pendingPairing = null;
-								this.#closePairingNotification();
-							}
-							if (dev?.name) {
-								this.#ctx.emit('toast', {
-									id: 'bluetooth-connection',
-									kind: 'info',
-									icon: 'bluetooth_connected',
-									title: `${dev.name} Connected`,
-									displayText: `${dev.name} Connected`,
-									durationMs: 2000
-								});
-							}
-							this.#setManagedTimeout(() => void this.#syncUpowerBatteries(), 1200);
-						} else if (wasConnected && !nowConnected && dev?.name) {
-							this.#ctx.emit('toast', {
-								id: 'bluetooth-connection',
-								kind: 'info',
-								icon: 'bluetooth_disabled',
-								title: `${dev.name} Disconnected`,
-								displayText: `${dev.name} Disconnected`,
-								durationMs: 1800
-							});
-						}
-					}
+		const onBluezPropertiesChanged = (unpacked: unknown, meta: { path: string }) => {
+			if (!this.#started) return;
+			const objPath = meta.path;
+			if (!Array.isArray(unpacked) || unpacked.length < 2) return;
+			const [ifaceName, changed] = unpacked;
+			if (!ifaceName || !changed || typeof changed !== 'object') return;
+			const wasConnected = this.#deviceMap.get(objPath)?.connected ?? false;
+			if (this.#applyInterfaces(objPath, { [ifaceName]: changed })) {
+				const changedKeys = Object.keys(changed);
+				const rssiOnly =
+					ifaceName === DEVICE_IFACE &&
+					changedKeys.length > 0 &&
+					changedKeys.every((k) => k === 'RSSI' || k === 'TxPower' || k === 'ManufacturerData' || k === 'ServiceData');
+				if (rssiOnly) {
+					this.#scheduleRebuildDevices(150);
+					return;
 				}
-			)
-		);
+				this.#rebuildDevices();
+				const nowConnected = this.#deviceMap.get(objPath)?.connected ?? false;
+				const dev = this.#deviceMap.get(objPath);
+				if (!wasConnected && nowConnected) {
+					// Clear display-only pairing prompt once device finishes connecting
+					if (this.#pendingPairing && !this.#activeWaiter) {
+						this.#pendingPairing = null;
+						this.#closePairingNotification();
+					}
+					if (dev?.name) {
+						this.#ctx.emit('toast', {
+							id: 'bluetooth-connection',
+							kind: 'info',
+							icon: 'bluetooth_connected',
+							title: `${dev.name} Connected`,
+							displayText: `${dev.name} Connected`,
+							durationMs: 2000
+						});
+					}
+					this.#setManagedTimeout(() => void this.#syncUpowerBatteries(), 1200);
+				} else if (wasConnected && !nowConnected && dev?.name) {
+					this.#ctx.emit('toast', {
+						id: 'bluetooth-connection',
+						kind: 'info',
+						icon: 'bluetooth_disabled',
+						title: `${dev.name} Disconnected`,
+						displayText: `${dev.name} Disconnected`,
+						durationMs: 1800
+					});
+				}
+			}
+		};
 
-		// Watch UPower peripheral battery updates (ignoring host battery/AC adapter noise)
+		for (const bluezIface of [ADAPTER_IFACE, DEVICE_IFACE, BATTERY_IFACE]) {
+			this.#signalUnsubs.push(
+				subscribeDbusSignal(
+					'system',
+					{
+						sender: BLUEZ_BUS,
+						interfaceName: PROPS_IFACE,
+						member: 'PropertiesChanged',
+						arg0: bluezIface
+					},
+					onBluezPropertiesChanged
+				)
+			);
+		}
+
+		// Watch UPower peripheral battery updates (ignoring host battery/AC adapter noise before variant unpack)
 		this.#signalUnsubs.push(
 			subscribeDbusSignal(
 				'system',
@@ -926,7 +955,10 @@ export class BluezBluetoothProvider implements BluetoothContract {
 					sender: UPOWER_BUS,
 					interfaceName: PROPS_IFACE,
 					member: 'PropertiesChanged',
-					arg0: UPOWER_DEVICE_IFACE
+					arg0: UPOWER_DEVICE_IFACE,
+					match: (meta) =>
+						!meta.path.startsWith('/org/freedesktop/UPower/devices/battery_BAT') &&
+						!meta.path.startsWith('/org/freedesktop/UPower/devices/line_power_')
 				},
 				(_unpacked, meta) => {
 					if (!this.#started) return;
@@ -966,6 +998,10 @@ export class BluezBluetoothProvider implements BluetoothContract {
 		if (this.#upowerSyncTimer !== null) {
 			clearTimeout(this.#upowerSyncTimer);
 			this.#upowerSyncTimer = null;
+		}
+		if (this.#deviceRebuildTimer !== null) {
+			clearTimeout(this.#deviceRebuildTimer);
+			this.#deviceRebuildTimer = null;
 		}
 		for (const handle of this.#timers) {
 			clearTimeout(handle);

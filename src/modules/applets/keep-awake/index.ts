@@ -9,7 +9,7 @@
  */
 
 import type { SessionContract } from './deps.types.ts';
-import { live, owned, type ModuleBehavior, type ModuleContext } from '#host';
+import { defineSettings, live, owned, type ModuleBehavior, type ModuleContext } from '#host';
 import {
 	gameModeController,
 	type GameModeHostConfig,
@@ -21,10 +21,23 @@ export interface KeepAwakeConfig extends GameModeHostConfig {
 	gameMode?: GameModeOptions;
 }
 
+export const DEFAULT_INHIBIT_REASON = 'User toggled Keep Awake';
+
 let activeCtx: ModuleContext<KeepAwakeConfig> | null = null;
 
 export function getKeepAwakeContext(): ModuleContext<KeepAwakeConfig> | null {
 	return activeCtx;
+}
+
+export function resolveInhibitReason(
+	ctx?: ModuleContext<KeepAwakeConfig> | null,
+	overrideConfig?: Partial<KeepAwakeConfig>
+): string {
+	if (typeof overrideConfig?.reason === 'string' && overrideConfig.reason.trim()) {
+		return overrideConfig.reason.trim();
+	}
+	const raw = ctx?.config?.reason;
+	return typeof raw === 'string' && raw.trim() ? raw.trim() : DEFAULT_INHIBIT_REASON;
 }
 
 function buildStatus(session: SessionContract) {
@@ -47,10 +60,52 @@ export const keepAwakeModule: ModuleBehavior<KeepAwakeConfig> = {
 			if (activeCtx === ctx) activeCtx = null;
 		};
 	},
-	settings: {
+	settings: defineSettings({
 		moduleId: 'keep-awake',
 		page: 'hardware/power',
 		groups: [
+			{
+				id: 'keep-awake-inhibit',
+				page: 'hardware/power',
+				title: 'Keep Awake',
+				description: 'Prevent display dimming, automatic lock, and idle suspend on demand',
+				order: 42,
+				fields: [
+					live.toggle('idleInhibited', {
+						label: 'Keep Awake',
+						description: 'Keep the screen awake and pause automatic lock and suspend right now',
+						icon: 'coffee',
+						keywords: [
+							'keep awake',
+							'caffeine',
+							'coffee',
+							'idle',
+							'inhibit',
+							'sleep',
+							'suspend',
+							'lock',
+							'screen'
+						],
+						get: (ctx) => Boolean(ctx?.useOptional<SessionContract>('session')?.idleInhibited),
+						set: async (v: boolean, ctx) => {
+							const session = ctx?.useOptional<SessionContract>('session');
+							if (!session) return;
+							await session.setIdleInhibit(
+								Boolean(v),
+								v ? resolveInhibitReason(ctx as ModuleContext<KeepAwakeConfig> | null) : undefined
+							);
+						}
+					}),
+					owned.text('reason', DEFAULT_INHIBIT_REASON, {
+						label: 'Idle Inhibit Reason',
+						description: 'Reason recorded with systemd-logind when Keep Awake is toggled on',
+						icon: 'notes',
+						placeholder: DEFAULT_INHIBIT_REASON,
+						advanced: true,
+						keywords: ['keep awake', 'reason', 'inhibit', 'idle', 'logind', 'systemd']
+					})
+				]
+			},
 			{
 				id: 'keep-awake-game-mode',
 				page: 'hardware/power',
@@ -70,41 +125,39 @@ export const keepAwakeModule: ModuleBehavior<KeepAwakeConfig> = {
 								gameModeController.stopActive();
 							}
 						},
-						keywords: ['game', 'gaming', 'performance', 'fullscreen']
+						keywords: ['game', 'gaming', 'game mode', 'performance', 'fullscreen', 'focus']
 					}),
 					owned.toggle('gameMode.autoFullscreen', false, {
 						label: 'Auto-enable on Fullscreen',
 						description: 'Activate Game Mode automatically whenever any app enters fullscreen',
 						icon: 'fullscreen',
-						keywords: ['game', 'fullscreen', 'auto']
+						keywords: ['game', 'game mode', 'fullscreen', 'auto', 'automatic']
 					}),
 					owned.toggle('gameMode.inhibitIdle', true, {
 						label: 'Keep Screen Awake',
 						description: 'Pause display dimming, lock, and sleep while Game Mode is active',
 						icon: 'coffee',
-						keywords: ['idle', 'sleep', 'awake', 'game']
+						keywords: ['idle', 'sleep', 'awake', 'game', 'game mode', 'inhibit']
 					}),
 					owned.toggle('gameMode.suppressNotifications', true, {
 						label: 'Silence Notifications',
 						description: 'Enable Do Not Disturb while Game Mode is active',
 						icon: 'notifications_off',
-						keywords: ['dnd', 'mute', 'notifications', 'game']
+						keywords: ['dnd', 'do not disturb', 'mute', 'notifications', 'game', 'game mode', 'silence']
 					}),
 					owned.toggle('gameMode.boostPowerProfile', true, {
 						label: 'Performance Power Profile',
 						description: 'Switch to the performance power profile when supported by hardware',
 						icon: 'bolt',
-						keywords: ['power', 'performance', 'profile', 'game']
+						keywords: ['power', 'performance', 'profile', 'game', 'game mode', 'boost']
 					})
 				]
 			}
 		]
-	},
+	}),
 	ipc(ctx) {
 		const getSession = () => ctx.use<SessionContract>('session');
-		const resolveReason = () =>
-			(typeof ctx.config.reason === 'string' && ctx.config.reason.trim()) ||
-			'User toggled Keep Awake';
+		const resolveReason = () => resolveInhibitReason(ctx);
 		return {
 			async toggle() {
 				const session = getSession();

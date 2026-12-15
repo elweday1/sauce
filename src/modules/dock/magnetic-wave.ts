@@ -31,29 +31,39 @@ interface MagneticItemState {
 	scaleTarget: number;
 	liftTarget: number;
 	spreadTarget: number;
+	bounceActive: boolean;
+	bounceStopAfterHop: number;
+	bounceElapsedSec: number;
+	bounceHeight: number;
 	hasTransform: boolean;
 }
 
 const WAVE_PHYS: SpringPhysics = {
-	stiffness: 340,
-	damping: 25,
-	posEps: 0.0015,
-	velEps: 0.015
+	stiffness: 460,
+	damping: 32,
+	posEps: 0.001,
+	velEps: 0.01
 };
 
 const LIFT_PHYS: SpringPhysics = {
-	stiffness: 320,
-	damping: 24,
+	stiffness: 420,
+	damping: 30,
 	posEps: 0.03,
 	velEps: 0.2
 };
 
 const BOUNCE_PHYS: SpringPhysics = {
-	stiffness: 380,
-	damping: 15,
+	stiffness: 360,
+	damping: 14,
 	posEps: 0.04,
 	velEps: 0.25
 };
+
+const MAG_RADIUS = 150;
+const MAX_EXTRA_SCALE = 0.52;
+const BOUNCE_PERIOD_SEC = 0.56;
+const BOUNCE_MAX_HOPS = 3;
+const BOUNCE_HEIGHT_PX = 20;
 
 export class MagneticDockWave {
 	private surface: any = null;
@@ -62,6 +72,7 @@ export class MagneticDockWave {
 	private stopFrame: (() => void) | null = null;
 	private pointerMain = -9999;
 	private inside = false;
+	private targetsDirty = false;
 	private disposed = false;
 
 	attachSurface(surface: any, position: DockPosition): void {
@@ -89,12 +100,17 @@ export class MagneticDockWave {
 			scaleTarget: 1,
 			liftTarget: 0,
 			spreadTarget: 0,
+			bounceActive: false,
+			bounceStopAfterHop: BOUNCE_MAX_HOPS,
+			bounceElapsedSec: 0,
+			bounceHeight: 0,
 			hasTransform: false
 		};
 		this.items.set(key, state);
 		return () => {
 			const cur = this.items.get(key);
 			if (cur === state) {
+				this.stopLaunchBounce(key);
 				this.items.delete(key);
 				if (state.hasTransform && fixed?.set_child_transform && visual) {
 					try {
@@ -111,13 +127,14 @@ export class MagneticDockWave {
 		if (this.disposed || isReducedMotion()) return;
 		this.inside = true;
 		this.pointerMain = this.position === 'bottom' ? x : y;
-		this.recomputeTargets();
+		this.targetsDirty = true;
 		this.ensureTick();
 	}
 
 	onPointerLeave(): void {
 		if (this.disposed) return;
 		this.inside = false;
+		this.targetsDirty = false;
 		this.pointerMain = -9999;
 		for (const item of this.items.values()) {
 			item.scaleTarget = 1;
@@ -131,15 +148,34 @@ export class MagneticDockWave {
 		if (this.disposed || isReducedMotion()) return;
 		const item = this.items.get(key);
 		if (!item) return;
-		item.bounce.velocity = strong ? -265 : -135;
+		item.bounce.velocity = strong ? -300 : -150;
 		this.ensureTick();
+	}
+
+	/** Starts smooth macOS gravity-arc launch bounce (up to 3 hops or until stopped). */
+	startLaunchBounce(key: string): void {
+		if (this.disposed || isReducedMotion()) return;
+		const item = this.items.get(key);
+		if (!item) return;
+		item.bounceActive = true;
+		item.bounceStopAfterHop = BOUNCE_MAX_HOPS;
+		item.bounceElapsedSec = 0;
+		item.bounceHeight = 0;
+		this.ensureTick();
+	}
+
+	/** Lets the active hop finish cleanly at the dock baseline and stops further hops. */
+	stopLaunchBounce(key: string): void {
+		const item = this.items.get(key);
+		if (!item || !item.bounceActive) return;
+		const currentHop = Math.floor(item.bounceElapsedSec / BOUNCE_PERIOD_SEC);
+		item.bounceStopAfterHop = Math.min(BOUNCE_MAX_HOPS, Math.max(1, currentHop + 1));
 	}
 
 	private recomputeTargets(): void {
 		if (!this.surface || !this.inside) return;
 		const isVert = this.position === 'left' || this.position === 'right';
-		const sigma = 74;
-		const twoSigmaSq = 2 * sigma * sigma;
+		const measured: Array<{ item: MagneticItemState; center: number; baseSize: number }> = [];
 
 		for (const item of this.items.values()) {
 			const btn = item.button;
@@ -154,15 +190,51 @@ export class MagneticDockWave {
 				const bw = Number(bounds.size?.width ?? bounds.get_width?.() ?? 0);
 				const bh = Number(bounds.size?.height ?? bounds.get_height?.() ?? 0);
 				const center = isVert ? by + bh * 0.5 : bx + bw * 0.5;
-				const delta = center - this.pointerMain;
-				const dist = Math.abs(delta);
-				const g = Math.exp(-(dist * dist) / twoSigmaSq);
-				item.scaleTarget = 1 + g * 0.16;
-				item.liftTarget = g * 5.0;
-				const spreadGauss = g * (1 - g) * 4;
-				item.spreadTarget = dist > 4 ? Math.sign(delta) * spreadGauss * 1.6 : 0;
+				const vw = (typeof item.visual?.get_width === 'function' ? item.visual.get_width() : 0) || 44;
+				const vh = (typeof item.visual?.get_height === 'function' ? item.visual.get_height() : 0) || 44;
+				const baseSize = isVert ? vh : vw;
+
+				const dist = Math.abs(center - this.pointerMain);
+				const bell =
+					dist < MAG_RADIUS ? Math.pow(Math.cos((dist / MAG_RADIUS) * Math.PI * 0.5), 2) : 0;
+				item.scaleTarget = 1 + bell * MAX_EXTRA_SCALE;
+				item.liftTarget = bell * 6.0;
+				item.spreadTarget = 0;
+				measured.push({ item, center, baseSize });
 			} catch {
 				// ignore
+			}
+		}
+
+		measured.sort((a, b) => a.center - b.center);
+
+		// C0-continuous cumulative neighbor displacement outward from pointer (zero center jump)
+		let rightAcc = 0;
+		for (let i = 0; i < measured.length; i++) {
+			const { item, center, baseSize } = measured[i];
+			const half = baseSize * 0.5;
+			const delta = center - this.pointerMain;
+			const extra = baseSize * (item.scaleTarget - 1);
+			if (delta > half) {
+				item.spreadTarget = (rightAcc + 0.5 * extra) * 0.55;
+				rightAcc += extra;
+			} else if (delta >= -half) {
+				item.spreadTarget = ((delta / baseSize) * extra) * 0.55;
+				rightAcc += (0.5 + delta / baseSize) * extra;
+			}
+		}
+
+		let leftAcc = 0;
+		for (let i = measured.length - 1; i >= 0; i--) {
+			const { item, center, baseSize } = measured[i];
+			const half = baseSize * 0.5;
+			const delta = center - this.pointerMain;
+			const extra = baseSize * (item.scaleTarget - 1);
+			if (delta < -half) {
+				item.spreadTarget = -(leftAcc + 0.5 * extra) * 0.55;
+				leftAcc += extra;
+			} else if (delta <= half) {
+				leftAcc += (0.5 - delta / baseSize) * extra;
 			}
 		}
 	}
@@ -176,9 +248,13 @@ export class MagneticDockWave {
 			if (!fixed || !visual) continue;
 
 			const s = item.scale.value;
-			const l = item.lift.value - item.bounce.value;
+			const l = item.lift.value - item.bounce.value + item.bounceHeight;
 			const sp = item.spread.value;
-			const atRest = Math.abs(s - 1) < 0.0015 && Math.abs(l) < 0.04 && Math.abs(sp) < 0.04;
+			const atRest =
+				Math.abs(s - 1) < 0.0015 &&
+				Math.abs(l) < 0.04 &&
+				Math.abs(sp) < 0.04 &&
+				!item.bounceActive;
 
 			if (atRest) {
 				if (item.hasTransform) {
@@ -190,8 +266,8 @@ export class MagneticDockWave {
 
 			const vw = (typeof visual.get_width === 'function' ? visual.get_width() : 0) || 44;
 			const vh = (typeof visual.get_height === 'function' ? visual.get_height() : 0) || 44;
-			const cx = vw * 0.5;
-			const cy = vh * 0.5;
+			const originX = this.position === 'left' ? 0 : this.position === 'right' ? vw : vw * 0.5;
+			const originY = isVert ? vh * 0.5 : vh;
 			const tx = isVert ? liftSign * l : sp;
 			const ty = isVert ? sp : liftSign * l;
 
@@ -200,8 +276,8 @@ export class MagneticDockWave {
 				y: ty,
 				scaleX: s,
 				scaleY: s,
-				originX: cx,
-				originY: cy
+				originX,
+				originY
 			});
 			item.hasTransform = true;
 		}
@@ -223,6 +299,12 @@ export class MagneticDockWave {
 				this.stopFrame = null;
 				return false;
 			}
+			if (this.targetsDirty) {
+				this.targetsDirty = false;
+				if (this.inside) {
+					this.recomputeTargets();
+				}
+			}
 			const dt = scaleSpringDt(rawDt);
 
 			let anyMoving = false;
@@ -231,10 +313,25 @@ export class MagneticDockWave {
 				anyMoving = stepSpring(item.lift, item.liftTarget, dt, LIFT_PHYS) || anyMoving;
 				anyMoving = stepSpring(item.spread, item.spreadTarget, dt, LIFT_PHYS) || anyMoving;
 				anyMoving = stepSpring(item.bounce, 0, dt, BOUNCE_PHYS) || anyMoving;
+
+				if (item.bounceActive) {
+					item.bounceElapsedSec += dt;
+					const stopAtSec = item.bounceStopAfterHop * BOUNCE_PERIOD_SEC;
+					if (item.bounceElapsedSec >= stopAtSec) {
+						item.bounceActive = false;
+						item.bounceStopAfterHop = BOUNCE_MAX_HOPS;
+						item.bounceElapsedSec = 0;
+						item.bounceHeight = 0;
+					} else {
+						const phase = (item.bounceElapsedSec % BOUNCE_PERIOD_SEC) / BOUNCE_PERIOD_SEC;
+						item.bounceHeight = BOUNCE_HEIGHT_PX * Math.abs(Math.sin(phase * Math.PI));
+						anyMoving = true;
+					}
+				}
 			}
 
 			this.applyTransforms();
-			if (!anyMoving) {
+			if (!anyMoving && !this.targetsDirty) {
 				this.stopFrame = null;
 				return false;
 			}
@@ -244,6 +341,7 @@ export class MagneticDockWave {
 
 	dispose(): void {
 		this.disposed = true;
+		this.targetsDirty = false;
 		this.stopTick();
 		for (const item of this.items.values()) {
 			if (item.hasTransform && item.fixed?.set_child_transform && item.visual) {

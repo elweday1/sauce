@@ -23,6 +23,7 @@
 		path = '',
 		width = 1707,
 		height = 1067,
+		scale,
 		blurRadius = 6,
 		dim = 0.34,
 		vignette = true
@@ -31,6 +32,7 @@
 		path?: string;
 		width?: number;
 		height?: number;
+		scale?: number;
 		blurRadius?: number;
 		dim?: number;
 		vignette?: boolean;
@@ -65,27 +67,46 @@
 		});
 	}
 
-	function draw(_w: any, cr: any, allocW: number, allocH: number) {
+	function resolveEffectiveScale(widget: any): number {
+		if (typeof scale === 'number' && Number.isFinite(scale) && scale > 0) return scale;
+		try {
+			const surfaceScale = Number(widget?.get_native?.()?.get_surface?.()?.get_scale?.());
+			if (Number.isFinite(surfaceScale) && surfaceScale > 0) return surfaceScale;
+			const intScale = Number(widget?.get_scale_factor?.());
+			if (Number.isFinite(intScale) && intScale > 0) return intScale;
+		} catch {
+			// fallback
+		}
+		return 1;
+	}
+
+	function draw(widget: any, cr: any, allocW: number, allocH: number) {
 		const Gdk = getGI('Gdk', '4.0');
 		const w = Math.max(1, Math.round(allocW));
 		const h = Math.max(1, Math.round(allocH));
+		const effScale = resolveEffectiveScale(widget);
+		const physW = Math.min(3840, Math.max(1, Math.round(w * effScale)));
+		const physH = Math.min(2160, Math.max(1, Math.round(h * effScale)));
 
 		if (resolvedFile) {
-			ensureLoaded(resolvedFile, w, h, blurRadius);
+			ensureLoaded(resolvedFile, physW, physH, blurRadius);
 		}
 		const pb = displayPb;
 
 		if (pb && typeof Gdk?.cairo_set_source_pixbuf === 'function') {
-			const pw = Math.max(1, Number(pb.get_width?.() ?? w));
-			const ph = Math.max(1, Number(pb.get_height?.() ?? h));
+			const pw = Math.max(1, Number(pb.get_width?.() ?? physW));
+			const ph = Math.max(1, Number(pb.get_height?.() ?? physH));
 			cr.save();
 			cr.scale(w / pw, h / ph);
 			Gdk.cairo_set_source_pixbuf(cr, pb, 0, 0);
 			const pat = cr.getSource?.();
 			if (pat && typeof pat.setFilter === 'function') {
-				// Cairo.Filter.BILINEAR = 4
+				const filter =
+					blurRadius <= 0
+						? ((Cairo as any)?.Filter?.BEST ?? 5)
+						: ((Cairo as any)?.Filter?.BILINEAR ?? 4);
 				try {
-					pat.setFilter(4);
+					pat.setFilter(filter);
 				} catch {
 					// ignore
 				}
@@ -137,6 +158,7 @@
 
 	$effect(() => {
 		const src = resolvedFile;
+		void scale;
 		void blurRadius;
 		void dim;
 		void vignette;

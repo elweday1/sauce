@@ -12,10 +12,12 @@
 		type ContextMenuApi,
 		type ContextMenuItem
 	} from '#ui';
+	import { configRevision } from './config-rev.svelte.ts';
 	import {
 		applyA11yPatch,
 		getA11yContext,
 		getActiveA11yFeatures,
+		resolveShowPillWhenDefault,
 		type A11yModuleConfig
 	} from './index.ts';
 	import A11yPanel from './A11yPanel.svelte';
@@ -42,9 +44,10 @@
 	const portal = $derived(portalProp ?? resolvedCtx?.useOptional<PortalContract>('portal') ?? null);
 	const inputMode = $derived(inputModeProp ?? resolvedCtx?.useOptional<InputModeContract>('input-mode') ?? null);
 	const delegateOpen = $derived(onTogglePanel ?? onOpenPanel);
-	const showWhenDefault = $derived(
-		(config?.showPillWhenDefault ?? resolvedCtx?.config?.showPillWhenDefault) !== false
-	);
+	const showWhenDefault = $derived.by(() => {
+		void configRevision();
+		return resolveShowPillWhenDefault(config, resolvedCtx?.config);
+	});
 
 	const a11yStore = (() => {
 		try {

@@ -22,7 +22,6 @@
 		PopoverHeader
 	} from '#ui';
 	import { scaleDuration } from '#ui/motion';
-	import { setup } from '#ui/surface';
 	import { extractArtAccent } from './art-accent.ts';
 	import { normalizeTrackQuery } from './lyrics.ts';
 	import LyricsView from './LyricsView.svelte';
@@ -546,25 +545,6 @@
 							{/if}
 						</box>
 					</centerbox>
-
-					{#if media.volume !== null && media.volume !== undefined && media.setVolume}
-						<box spacing={6} valign="center">
-							<MatIcon name={media.volume <= 0.01 ? 'volume_off' : 'volume_down'} size={14} class="shell-muted" />
-							<Slider
-								label="Player volume"
-								valueText={`${Math.round(media.volume * 100)}%`}
-								min={0}
-								max={100}
-								step={2}
-								wheelStep={5}
-								value={Math.round(media.volume * 100)}
-								oninput={(v: number) => void media.setVolume?.(v / 100)}
-							/>
-							<label width-request={34} xalign={1} class="mp-time shell-num">
-								{Math.round(media.volume * 100)}%
-							</label>
-						</box>
-					{/if}
 				</box>
 			{:else}
 				<!-- INLINE SHEET (Players / Audio Output) -->
@@ -717,58 +697,23 @@
 			{/if}
 		{/snippet}
 
-		{#if hasArt}
-			<overlay
-				class="mp-card has-art"
-				overflow="hidden"
-				width-request={presentation === 'popover' ? cardW : undefined}
-				hexpand={presentation !== 'popover'}
-			>
-				<CoverImage
-					type="child"
-					file={media.artLocalPath}
-					width={cardW}
-					height={presentation === 'subpage' ? 120 : showLyrics ? 344 : 120}
-					radius={0}
-					blur={14}
-					scrim="full"
-					hexpand
-					vexpand
-				/>
-				<box
-					type="overlay"
-					{@attach setup((w: any) => {
-						w.get_parent?.()?.set_measure_overlay?.(w, true);
-					})}
-					class="mp-tint-layer"
-					orientation="vertical"
-					spacing={0}
-					width-request={presentation === 'popover' ? cardW : undefined}
-					halign="fill"
-					valign="fill"
-				>
-					{@render playerBody()}
-				</box>
-			</overlay>
-		{:else}
+		<box
+			class="mp-card"
+			overflow="hidden"
+			orientation="vertical"
+			spacing={0}
+			width-request={presentation === 'popover' ? cardW : undefined}
+			hexpand={presentation !== 'popover'}
+		>
 			<box
-				class="mp-card no-art"
-				overflow="hidden"
+				class="mp-tint-layer"
 				orientation="vertical"
 				spacing={0}
-				width-request={presentation === 'popover' ? cardW : undefined}
-				hexpand={presentation !== 'popover'}
+				halign="fill"
+				valign="fill"
 			>
-				<box
-					class="mp-tint-layer"
-					orientation="vertical"
-					spacing={0}
-					halign="fill"
-					valign="fill"
-				>
-					{@render playerBody()}
-				</box>
+				{@render playerBody()}
 			</box>
-		{/if}
+		</box>
 	{/if}
 </box>

@@ -19,7 +19,6 @@ button.notes-card:hover {
 
 button.notes-card:active {
 	background-color: color-mix(in srgb, var(--shell-primary) 26%, transparent);
-	transform: scale(0.985);
 }
 
 .notes-item {

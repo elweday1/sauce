@@ -43,6 +43,7 @@ import {
 	getA11yStore,
 	setA11yBaseFontSize
 } from '../ui/lib/a11y-state.ts';
+import { evictBlurCache } from '../ui/lib/blurred-backdrop-cache.ts';
 import { evictThumbnailCache } from '../ui/lib/thumbnail-cache.ts';
 import * as HostModule from './index.ts';
 
@@ -98,6 +99,7 @@ function ensureRuntimeBridge(): Promise<void> {
 			GtkDialogs,
 			GtkVirtualList,
 			HostStateStore,
+			HostEnv,
 			HostBinaries,
 			HostNative,
 			SysRuntime,
@@ -105,6 +107,7 @@ function ensureRuntimeBridge(): Promise<void> {
 			SysProcess,
 			SysDesktop,
 			SysDbus,
+			SysDmabuf,
 			SysSocket,
 			SysStorage,
 			SysDialog,
@@ -139,6 +142,7 @@ function ensureRuntimeBridge(): Promise<void> {
 			import('../gtk/dialogs/index.ts'),
 			import('../gtk/virtual-list/index.ts'),
 			import('./state-store.ts'),
+			import('./env.ts'),
 			import('./binaries.ts'),
 			import('./native.ts'),
 			import('../sys/index.ts'),
@@ -146,6 +150,7 @@ function ensureRuntimeBridge(): Promise<void> {
 			import('../sys/process.ts'),
 			import('../sys/desktop.ts'),
 			import('../sys/dbus.ts'),
+			import('../sys/dmabuf.ts'),
 			import('../sys/socket.ts'),
 			import('../sys/storage.ts'),
 			import('../sys/dialog.ts'),
@@ -181,6 +186,7 @@ function ensureRuntimeBridge(): Promise<void> {
 			'#gtk/dialogs': GtkDialogs,
 			'#gtk/virtual-list': GtkVirtualList,
 			'#host': HostModule,
+			'#host/env': HostEnv,
 			'#host/state-store': HostStateStore,
 			'#host/binaries': HostBinaries,
 			'#host/native': HostNative,
@@ -189,6 +195,7 @@ function ensureRuntimeBridge(): Promise<void> {
 			'#sys/process': SysProcess,
 			'#sys/desktop': SysDesktop,
 			'#sys/dbus': SysDbus,
+			'#sys/dmabuf': SysDmabuf,
 			'#sys/socket': SysSocket,
 			'#sys/storage': SysStorage,
 			'#sys/dialog': SysDialog,
@@ -244,7 +251,7 @@ export interface BootShellOptions {
 	defaultPresetConfig?: Record<string, unknown> | string;
 	/** Optional initial blur radius override (defaults to `13`). */
 	blurRadius?: number;
-	registerLoaders: (loader: HostModule.ModuleLoader) => void;
+	registerLoaders?: (loader: HostModule.ModuleLoader) => void;
 }
 
 function registerCoreGINamespaces(): void {
@@ -296,10 +303,19 @@ function startSystemdWatchdog(scope: SignalScope): void {
 	if (!Number.isFinite(usec) || usec <= 0) return;
 	// Ping at 1/3 WatchdogSec (~10s for 30s limit) at high priority so frame bursts never starve heartbeats
 	const intervalSec = Math.max(1, Math.floor(usec / 3_000_000));
+	let lastTickUs = GLib.get_monotonic_time();
 	sendSdNotify('WATCHDOG=1');
 	scope.timeoutSeconds(
 		intervalSec,
 		() => {
+			const nowUs = GLib.get_monotonic_time();
+			const elapsedMs = Math.round((nowUs - lastTickUs) / 1000);
+			lastTickUs = nowUs;
+			if (elapsedMs > intervalSec * 1000 + 2500) {
+				console.warn(
+					`[shell] Event loop stall detected: ${elapsedMs}ms between watchdog ticks (expected ~${intervalSec * 1000}ms)`
+				);
+			}
 			sendSdNotify('WATCHDOG=1');
 			return true;
 		},
@@ -604,18 +620,74 @@ export async function bootShellHost(options: BootShellOptions): Promise<void> {
 		return;
 	}
 
-	// 5. Assemble lazy Layer-1 ShellHost
-	const loader = new ModuleLoader({
-		beforeExternalImport: ensureRuntimeBridge,
-		onWarn: (msg) => console.warn(`[shell] ${msg}`)
-	});
-	options.registerLoaders(loader);
-
-	let shippedStylesDir: string | undefined;
+	// 5. Assemble lazy Layer-1 ShellHost (with zero-cost-until-used in-GJS drop-in `.svelte`/`.ts` compiler)
+	let distDir = '';
 	if (typeof import.meta?.url === 'string' && import.meta.url.startsWith('file://')) {
 		try {
-			const scriptDir = GLib.path_get_dirname(decodeURIComponent(import.meta.url.slice(7)));
-			const repoStyles = `${GLib.path_get_dirname(scriptDir)}/src/styles`;
+			const selfDir = GLib.path_get_dirname(decodeURIComponent(import.meta.url.slice(7)));
+			distDir =
+				GLib.path_get_basename(selfDir) === 'chunks'
+					? GLib.path_get_dirname(selfDir)
+					: selfDir;
+		} catch {
+			// ignore
+		}
+	}
+
+	let svelteCompilerPromise: Promise<HostModule.RuntimeSvelteCompiler> | null = null;
+	const loadSvelteCompiler = (): Promise<HostModule.RuntimeSvelteCompiler> => {
+		if (!svelteCompilerPromise) {
+			const localPath = distDir ? `${distDir}/svelte-compiler.js` : '';
+			const compilerUrl =
+				localPath && GLib.file_test(localPath, GLib.FileTest.EXISTS)
+					? GLib.filename_to_uri(localPath, null)
+					: './svelte-compiler.js';
+			svelteCompilerPromise = HostModule.dynamicImport(
+				compilerUrl
+			) as Promise<HostModule.RuntimeSvelteCompiler>;
+		}
+		return svelteCompilerPromise;
+	};
+	const compiledCacheDir = `${HostModule.getUserCacheDir().replace(/\/+$/, '')}/sauce/compiled-modules`;
+	const envModuleRoots = HostModule.getEnvModuleRoots().filter((dir) =>
+		GLib.file_test(dir, GLib.FileTest.IS_DIR)
+	);
+	const userConfigModulesDir = `${HostModule.getUserConfigDir().replace(/\/+$/, '')}/shell/modules`;
+	const userDataModulesDir = `${HostModule.getUserDataDir().replace(/\/+$/, '')}/sauce/modules`;
+	const shippedModulesDir =
+		distDir && GLib.file_test(`${distDir}/modules`, GLib.FileTest.IS_DIR)
+			? `${distDir}/modules`
+			: undefined;
+	const moduleRoots = [
+		...envModuleRoots,
+		userConfigModulesDir,
+		userDataModulesDir,
+		'/usr/share/sauce/modules',
+		...(shippedModulesDir ? [shippedModulesDir] : [])
+	];
+
+	const loader = new ModuleLoader({
+		moduleRoots,
+		beforeExternalImport: ensureRuntimeBridge,
+		compileExternalModule: async (moduleDir, id, bustCache) => {
+			const res = await HostModule.compileUserspaceModule({
+				moduleId: id,
+				moduleDir,
+				cacheDir: compiledCacheDir,
+				loadCompiler: loadSvelteCompiler,
+				forceRecompile: bustCache,
+				beforeBridgeResolve: ensureRuntimeBridge
+			});
+			return res.entryPath;
+		},
+		onWarn: (msg) => console.warn(`[shell] ${msg}`)
+	});
+	options.registerLoaders?.(loader);
+
+	let shippedStylesDir: string | undefined;
+	if (distDir) {
+		try {
+			const repoStyles = `${GLib.path_get_dirname(distDir)}/src/styles`;
 			if (GLib.file_test(repoStyles, GLib.FileTest.IS_DIR)) {
 				shippedStylesDir = repoStyles;
 			}
@@ -632,6 +704,7 @@ export async function bootShellHost(options: BootShellOptions): Promise<void> {
 			primitives: primitivesCss,
 			a11y: a11yCss
 		},
+		deferInitialThemeApply: true,
 		cssOptions: {
 			configuredStylesDir: config.theme.stylesDir ?? undefined,
 			shippedStylesDir
@@ -651,9 +724,11 @@ export async function bootShellHost(options: BootShellOptions): Promise<void> {
 		host,
 		mode: config.mode
 	});
-	const hooksRunner = new HostHooksRunner({ host });
-	hooksRunner.start();
-	lifecycleScope.add(() => hooksRunner.dispose());
+	if (!cli.only) {
+		const hooksRunner = new HostHooksRunner({ host });
+		hooksRunner.start();
+		lifecycleScope.add(() => hooksRunner.dispose());
+	}
 	lifecycleScope.add(() => themeManager.dispose());
 
 	// Built-in generic `popouts` (emits opaque `surface:close-all`) & `config` IPC targets
@@ -679,6 +754,16 @@ export async function bootShellHost(options: BootShellOptions): Promise<void> {
 		lifecycleScope,
 		() => Date.now() < suppressConfigWatchUntil
 	);
+
+	// 7b. Live hot-reload watcher for drop-in userspace modules (`$SAUCE_MODULES_DIR` + `~/.config/shell/modules/`)
+	if (!cli.only) {
+		const userModWatcher = HostModule.watchUserspaceModules({
+			host,
+			roots: [...envModuleRoots, userConfigModulesDir],
+			onWarn: (msg) => console.warn(msg)
+		});
+		lifecycleScope.add(() => userModWatcher.dispose());
+	}
 
 	if (!restrictedIpc || options.allowedIpcEndpoints?.config) {
 		const disposeConfigIpc = host.ipc.registerTarget('config', {
@@ -749,7 +834,7 @@ export async function bootShellHost(options: BootShellOptions): Promise<void> {
 		});
 	}
 
-	// Register built-in Host Look & Feel settings (Theme, Typography, Motion & mirrored A11y controls)
+	// Register built-in Host Look & Feel settings (Theme, Typography & Motion)
 	const disposeHostThemeSettings = host.settings.register(
 		HostModule.defineSettings({
 			moduleId: 'theme',
@@ -771,7 +856,7 @@ export async function bootShellHost(options: BootShellOptions): Promise<void> {
 					title: 'Theme & Style',
 					order: 1,
 					searchEntries: [
-						{ id: 'theme-preset', title: 'Theme Preset & Color Mode', description: 'Switch saved presets and Dark/Light polarity', keywords: ['theme', 'preset', 'dark', 'light', 'mode', 'style', 'glass', 'adwaita', 'brutalist', 'minimal', 'expressive'] },
+						{ id: 'theme-preset', title: 'Theme Preset & Color Mode', description: 'Switch saved presets and Dark/Light polarity', keywords: ['theme', 'preset', 'dark', 'light', 'mode', 'style', 'glass', 'paper', 'ink', 'slate'] },
 						{ id: 'surface-finish', title: 'Surface Finish, Blur & Opacity', description: 'Glass, matte, tonal, or flat surfaces and backdrop blur', keywords: ['surface', 'blur', 'opacity', 'transparency', 'glass', 'matte', 'flat'] },
 						{ id: 'accent-color', title: 'Accent Color & Dynamic Wallpaper Palette', description: 'Static accent color or dynamic OKLCH wallpaper palette', keywords: ['accent', 'color', 'primary', 'palette', 'wallpaper', 'oklch', 'matugen', 'scheme'] },
 						{ id: 'geometry-controls', title: 'Corner Style, Radius, Borders & Controls', description: 'Corner geometry, border width, sliders, meters, tabs, and density', keywords: ['corner', 'radius', 'sharp', 'rounded', 'border', 'stroke', 'slider', 'meter', 'density', 'elevation'] },
@@ -787,35 +872,7 @@ export async function bootShellHost(options: BootShellOptions): Promise<void> {
 				const modeLabel = snap.isLight ? 'Light' : 'Dark';
 				const font = snap.manifest?.typography?.sans;
 				return `${snap.label || snap.style} · ${modeLabel}${font ? ` · ${font}` : ''}`;
-			},
-			groups: [
-				{
-					id: 'accessibility-visual',
-					page: 'accessibility/vision',
-					title: 'Visual & Motion Overrides',
-					order: 20,
-					fields: [
-						HostModule.owned.toggle('reduceTransparency', false, {
-							label: 'Reduce Transparency',
-							description: 'Use higher-opacity opaque surfaces instead of frosted glass',
-							icon: 'opacity',
-							keywords: ['transparency', 'blur', 'glass', 'opaque', 'accessibility']
-						}),
-						HostModule.owned.toggle('highContrast', false, {
-							label: 'High Contrast (WCAG AAA)',
-							description: 'Maximum foreground/background contrast with crisp borders and focus rings',
-							icon: 'contrast',
-							keywords: ['contrast', 'wcag', 'aaa', 'accessibility']
-						}),
-						HostModule.owned.toggle('reduceMotion', false, {
-							label: 'Reduce Motion',
-							description: 'Disable springs, slides, and non-essential UI animations globally',
-							icon: 'motion_photos_off',
-							keywords: ['motion', 'animation', 'reduce', 'accessibility']
-						})
-					]
-				}
-			]
+			}
 		})
 	);
 	lifecycleScope.add(disposeHostThemeSettings);
@@ -1011,6 +1068,7 @@ export async function bootShellHost(options: BootShellOptions): Promise<void> {
 			.start()
 			.catch((err) => {
 				console.error('[shell] HostThemeManager failed to start:', err);
+				void host.css.applyTheme(host.config.theme).catch(() => {});
 			})
 			.finally(() => {
 				if (!readyNotified) {
@@ -1025,16 +1083,26 @@ export async function bootShellHost(options: BootShellOptions): Promise<void> {
 	lifecycleScope.add(
 		host.on('suspend', () => {
 			evictThumbnailCache();
+			evictBlurCache();
 		})
 	);
 	lifecycleScope.add(
 		host.on('dpms', (payload: any) => {
-			if (payload?.off || payload?.state === 'off') evictThumbnailCache();
+			if (payload?.off || payload?.state === 'off') {
+				evictThumbnailCache();
+				evictBlurCache();
+			}
 		})
 	);
 	lifecycleScope.add(
 		host.on('memory-pressure', () => {
 			evictThumbnailCache();
+			evictBlurCache();
+		})
+	);
+	lifecycleScope.add(
+		host.on('wallpaper:changed', () => {
+			evictBlurCache();
 		})
 	);
 
@@ -1066,6 +1134,7 @@ export async function bootShellHost(options: BootShellOptions): Promise<void> {
 	};
 	lifecycleScope.add(
 		host.on('host:theme-changed', (ev: any) => {
+			evictBlurCache();
 			syncAdwColorScheme();
 			if (ev && typeof ev === 'object' && ev.tokens && typeof ev.tokens === 'object') {
 				desktopStyle.setThemeTokens(ev.tokens as Record<string, unknown>);

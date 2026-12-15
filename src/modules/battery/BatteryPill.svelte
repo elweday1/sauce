@@ -52,7 +52,25 @@
 	} = $props();
 
 	const resolvedCtx = $derived(ctx ?? getBatteryContext());
+	// `ctx.config` is mutated in place by the host, so bump a revision to re-derive on live changes.
+	let cfgRev = $state(0);
+	$effect(() => {
+		const c = resolvedCtx;
+		if (!c) return;
+		const bump = (): void => {
+			cfgRev++;
+		};
+		const offSetting = c.on('host:setting-changed', (ev: { moduleId?: string }) => {
+			if (ev?.moduleId === 'battery' || ev?.moduleId === c.id) bump();
+		});
+		const offApplied = c.on('host:config-applied', bump);
+		return () => {
+			offSetting();
+			offApplied();
+		};
+	});
 	const mergedConfig = $derived.by(() => {
+		void cfgRev;
 		const cCtx = resolvedCtx?.config;
 		const cProp = config;
 		const showWatts = Boolean(

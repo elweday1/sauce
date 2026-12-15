@@ -8,9 +8,15 @@
 	 * - `font`    → `<adw-comborow>` (`enable-search` + live Pango font preview factory)
 	 * - `select`  → `<adw-comborow>` (>4 items) or `<adw-actionrow>` + segmented pills (2–4 items)
 	 * - `action`  → `<adw-actionrow>` (`activatable` + primary button suffix)
-	 * - `slider` / `number` / `color` / `text` / `path` → `<adw-actionrow>` with crisp inline suffix
+	 * - `slider`  → `<adw-actionrow>` with smooth local draft preview during drag
+	 * - `number`  → `<adw-actionrow>` with crisp `-` / tabular value + unit / `+` stepper
+	 * - `color`   → `<adw-expanderrow>` with swatch preview, native picker, live hex validation, & swatches
+	 * - `path`    → `<adw-actionrow>` with path entry, clear button, format hint, & file/folder picker
+	 * - `text`    → `<adw-actionrow>` with crisp inline entry
 	 */
 	import type { SettingFieldBase } from '#host';
+	import { paths } from '#sys/desktop';
+	import { openFile, pickColor, pickFolder } from '#sys/dialog';
 	import { MatIcon, Slider, type SelectBoxOption } from '#ui';
 	import { listSystemFontFamilies } from '#ui/canvas-text';
 	import { attachFontPreviewFactory, ref, setup } from '#ui/surface';
@@ -19,6 +25,7 @@
 		field,
 		value,
 		highlighted = false,
+		highlightSeq = 0,
 		disabled = false,
 		isModified = false,
 		onChange,
@@ -29,6 +36,7 @@
 		value: unknown;
 		position?: 'single' | 'first' | 'middle' | 'last';
 		highlighted?: boolean;
+		highlightSeq?: number;
 		disabled?: boolean;
 		isModified?: boolean;
 		onChange: (next: unknown) => void;
@@ -49,6 +57,9 @@
 		'#94a3b8'
 	];
 
+	const HEX_COLOR_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
+	const BARE_HEX_RE = /^(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
+
 	let cachedPangoFonts: SelectBoxOption[] | null = null;
 
 	function listSystemFontOptions(): SelectBoxOption[] {
@@ -68,6 +79,14 @@
 		return out;
 	}
 
+	function normalizeHexColor(raw: string): string | null {
+		const s = raw.trim();
+		if (HEX_COLOR_RE.test(s)) return s;
+		if (BARE_HEX_RE.test(s)) return `#${s}`;
+		return null;
+	}
+
+	const rawVal = $derived(value !== undefined ? value : field.defaultValue);
 	const boolVal = $derived(Boolean(value ?? field.defaultValue ?? false));
 	const numVal = $derived(
 		typeof value === 'number' && Number.isFinite(value)
@@ -79,12 +98,39 @@
 	const strVal = $derived(
 		typeof value === 'string'
 			? value
-			: typeof field.defaultValue === 'string'
-				? field.defaultValue
-				: ''
+			: value !== undefined && value !== null && typeof value !== 'object'
+				? String(value)
+				: typeof field.defaultValue === 'string'
+					? field.defaultValue
+					: field.defaultValue !== undefined &&
+						  field.defaultValue !== null &&
+						  typeof field.defaultValue !== 'object'
+						? String(field.defaultValue)
+						: ''
 	);
 	const options = $derived(field.options ?? []);
 	const swatches = $derived(field.swatches ?? DEFAULT_SWATCHES);
+	const requiresRestart = $derived(Boolean((field as any).requiresRestart));
+
+	const stepVal = $derived(
+		typeof field.step === 'number' && Number.isFinite(field.step) && field.step > 0 ? field.step : 1
+	);
+	const stepDecimals = $derived.by(() => {
+		const s = String(stepVal);
+		const dot = s.indexOf('.');
+		return dot >= 0 ? Math.min(3, s.length - dot - 1) : 0;
+	});
+	const minBound = $derived(typeof field.min === 'number' && Number.isFinite(field.min) ? field.min : -Infinity);
+	const maxBound = $derived(typeof field.max === 'number' && Number.isFinite(field.max) ? field.max : Infinity);
+
+	function formatNum(v: number): string {
+		if (!Number.isFinite(v)) return '0';
+		return stepDecimals === 0 ? String(Math.round(v)) : v.toFixed(stepDecimals);
+	}
+
+	function formatWithUnit(v: number): string {
+		return `${formatNum(v)}${field.unit ? ` ${field.unit}` : ''}`;
+	}
 
 	const fontOptions = $derived<SelectBoxOption[]>(
 		field.kind === 'font'
@@ -104,7 +150,12 @@
 	});
 
 	const optionLabels = $derived(options.map((o) => o.label));
-	const selectedIdx = $derived(Math.max(0, options.findIndex((o) => o.value === strVal)));
+	const selectedIdx = $derived(
+		Math.max(
+			0,
+			options.findIndex((o) => Object.is(o.value, rawVal) || String(o.value) === strVal)
+		)
+	);
 	const useComboRow = $derived(field.kind === 'select' && options.length > 4);
 
 	let rowWidget: any = null;
@@ -138,26 +189,60 @@
 		return null;
 	}
 
+	function measureRowBounds(w: any): { y: number; h: number; scroller: any; vadj: any } | null {
+		try {
+			const scroller = findScrollContainer(w);
+			const vadj = scroller?.get_vadjustment?.();
+			const child = scroller?.get_child?.();
+			if (!scroller || !vadj || !child || typeof w.compute_bounds !== 'function') return null;
+			const res = w.compute_bounds(child);
+			const ok = Array.isArray(res) ? Boolean(res[0]) : false;
+			const rect = Array.isArray(res) ? res[1] : null;
+			if (!ok || !rect) return null;
+			const y = Number(rect.origin?.y ?? rect.get_y?.() ?? 0);
+			const h = Number(rect.size?.height ?? rect.get_height?.() ?? 0);
+			if (y <= 0 && h <= 0) return null;
+			return { y, h, scroller, vadj };
+		} catch {
+			return null;
+		}
+	}
+
+	function scrollIntoView(w: any): number | null {
+		const bounds = measureRowBounds(w);
+		if (!bounds) return null;
+		try {
+			const upper = Number(bounds.vadj.get_upper?.() ?? 0);
+			const pageSize = Number(bounds.vadj.get_page_size?.() ?? 0);
+			const maxScroll = upper > pageSize && pageSize > 0 ? Math.max(0, upper - pageSize) : Infinity;
+			const target = Math.max(0, Math.min(maxScroll, bounds.y - 96));
+			bounds.vadj.set_value?.(target);
+			return bounds.y;
+		} catch {
+			return null;
+		}
+	}
+
 	$effect(() => {
+		void highlightSeq;
 		if (!highlighted || !rowWidget) return;
 		const w = rowWidget;
-		const tid = setTimeout(() => {
-			try {
-				const scroller = findScrollContainer(w);
-				const vadj = scroller?.get_vadjustment?.();
-				const child = scroller?.get_child?.();
-				if (!scroller || !vadj || !child || typeof w.compute_bounds !== 'function') return;
-				const res = w.compute_bounds(child);
-				const ok = Array.isArray(res) ? Boolean(res[0]) : false;
-				const rect = Array.isArray(res) ? res[1] : null;
-				if (!ok || !rect) return;
-				const y = Number(rect.origin?.y ?? rect.get_y?.() ?? 0);
-				vadj.set_value?.(Math.max(0, y - 96));
-			} catch {
-				// ignore headless mock
+		const timers: Array<ReturnType<typeof setTimeout>> = [];
+		let lastY: number | null = null;
+		const attempt = () => {
+			const cur = measureRowBounds(w);
+			if (cur === null) return;
+			if (lastY === null || Math.abs(cur.y - lastY) > 2) {
+				const scrolledY = scrollIntoView(w);
+				if (scrolledY !== null) lastY = scrolledY;
 			}
-		}, 40);
-		return () => clearTimeout(tid);
+		};
+		timers.push(setTimeout(attempt, 50));
+		timers.push(setTimeout(attempt, 180));
+		timers.push(setTimeout(attempt, 320));
+		return () => {
+			for (const t of timers) clearTimeout(t);
+		};
 	});
 
 	let entryWidget: any = null;
@@ -167,9 +252,181 @@
 		if (next !== strVal) onChange(next);
 	}
 
-	const sliderLabel = $derived(
-		`${Number.isInteger(field.step ?? 1) ? Math.round(numVal) : numVal.toFixed(1)}${field.unit ? ` ${field.unit}` : ''}`
+	// Smooth local drag preview for sliders — avoids persisting config on every drag frame
+	let draftVal = $state<number | null>(null);
+	let isSliderDragging = $state(false);
+	let sliderCommitTimer: ReturnType<typeof setTimeout> | null = null;
+
+	$effect(() => {
+		void numVal;
+		if (!isSliderDragging && draftVal !== null && Math.abs(numVal - draftVal) < 1e-6) {
+			draftVal = null;
+		}
+	});
+
+	$effect(() => {
+		return () => {
+			if (sliderCommitTimer) {
+				clearTimeout(sliderCommitTimer);
+				sliderCommitTimer = null;
+			}
+		};
+	});
+
+	const sliderDisplayNum = $derived(draftVal !== null ? draftVal : numVal);
+	const sliderLabel = $derived(formatWithUnit(sliderDisplayNum));
+
+	function handleSliderDragState(active: boolean): void {
+		isSliderDragging = active;
+		if (!active) {
+			if (sliderCommitTimer) clearTimeout(sliderCommitTimer);
+			sliderCommitTimer = setTimeout(() => {
+				sliderCommitTimer = null;
+				if (!isSliderDragging) draftVal = null;
+			}, 180);
+		}
+	}
+
+	function handleSliderInput(next: number): void {
+		draftVal = next;
+	}
+
+	function handleSliderCommit(next: number): void {
+		if (sliderCommitTimer) {
+			clearTimeout(sliderCommitTimer);
+			sliderCommitTimer = null;
+		}
+		draftVal = next;
+		if (next !== numVal) onChange(next);
+		sliderCommitTimer = setTimeout(() => {
+			sliderCommitTimer = null;
+			if (!isSliderDragging) draftVal = null;
+		}, 180);
+	}
+
+	// Numeric stepper helpers (`kind === 'number'`)
+	const canDecrement = $derived(!disabled && numVal > minBound);
+	const canIncrement = $derived(!disabled && numVal < maxBound);
+	const stepperLabel = $derived(formatWithUnit(numVal));
+	const boundsHint = $derived.by(() => {
+		const hasMin = Number.isFinite(minBound);
+		const hasMax = Number.isFinite(maxBound);
+		if (hasMin && hasMax) return ` (${formatNum(minBound)}–${formatNum(maxBound)})`;
+		if (hasMin) return ` (min ${formatNum(minBound)})`;
+		if (hasMax) return ` (max ${formatNum(maxBound)})`;
+		return '';
+	});
+
+	function stepNumber(dir: -1 | 1, multiplier = 1): void {
+		if (disabled) return;
+		const raw = numVal + dir * stepVal * multiplier;
+		const clamped = Math.max(minBound, Math.min(maxBound, raw));
+		const rounded = Number(clamped.toFixed(stepDecimals));
+		if (rounded !== numVal) onChange(rounded);
+	}
+
+	// Color live hex validation & native picker
+	let draftColor = $derived(strVal);
+
+	const parsedDraftColor = $derived(normalizeHexColor(draftColor));
+	const colorHasError = $derived(
+		field.kind === 'color' && draftColor.trim().length > 0 && parsedDraftColor === null
 	);
+	const previewColorHex = $derived(parsedDraftColor ?? normalizeHexColor(strVal));
+
+	function commitColorEntry(revertOnInvalid: boolean): void {
+		const raw = draftColor.trim();
+		if (!raw) {
+			draftColor = strVal;
+			return;
+		}
+		const normalized = normalizeHexColor(raw);
+		if (!normalized) {
+			if (revertOnInvalid) draftColor = strVal;
+			return;
+		}
+		draftColor = normalized;
+		if (normalized !== strVal) onChange(normalized);
+	}
+
+	async function openNativeColorPicker(): Promise<void> {
+		if (disabled) return;
+		try {
+			const picked = await pickColor({
+				title: field.label,
+				initialColor: previewColorHex ?? undefined
+			});
+			if (picked?.hex) {
+				draftColor = picked.hex;
+				if (picked.hex !== strVal) onChange(picked.hex);
+			}
+		} catch {
+			// Ignore unsupported headless/portal errors
+		}
+	}
+
+	// Path field draft, clear, validation, and non-blocking FileDialog browse
+	let draftPath = $derived(strVal);
+
+	const isFolderField = $derived(
+		/dir|folder|directory/i.test(`${field.key} ${field.label} ${field.placeholder ?? ''}`) ||
+			draftPath.trim().endsWith('/')
+	);
+
+	const pathInvalid = $derived.by(() => {
+		if (field.kind !== 'path') return false;
+		const t = draftPath.trim();
+		if (!t) return false;
+		if (/[\0\r\n]/.test(t)) return true;
+		return !(
+			t.startsWith('/') ||
+			t === '~' ||
+			t.startsWith('~/') ||
+			t.startsWith('./') ||
+			t.startsWith('../')
+		);
+	});
+
+	function resolveInitialFolder(raw: string): string | undefined {
+		const trimmed = raw.trim();
+		if (!trimmed) return undefined;
+		if (trimmed === '~') return paths.home();
+		if (trimmed.startsWith('~/')) return `${paths.home()}/${trimmed.slice(2)}`;
+		if (trimmed.startsWith('/')) return trimmed;
+		return undefined;
+	}
+
+	function commitPathEntry(): void {
+		const next = draftPath.trim();
+		if (/[\0\r\n]/.test(next)) {
+			draftPath = strVal;
+			return;
+		}
+		if (next !== strVal) onChange(next);
+	}
+
+	function clearPath(): void {
+		if (disabled) return;
+		draftPath = '';
+		if (strVal !== '') onChange('');
+	}
+
+	async function browsePath(): Promise<void> {
+		if (disabled) return;
+		try {
+			const initialFolder = resolveInitialFolder(draftPath || strVal);
+			const selected = isFolderField
+				? await pickFolder({ title: `Choose ${field.label}`, initialFolder })
+				: await openFile({ title: `Choose ${field.label}`, initialFolder });
+			const picked = selected?.[0]?.trim();
+			if (picked) {
+				draftPath = picked;
+				if (picked !== strVal) onChange(picked);
+			}
+		} catch {
+			// Non-blocking fallback when FileDialog portal is unavailable
+		}
+	}
 </script>
 
 {#if field.kind === 'toggle'}
@@ -197,6 +454,14 @@
 			>
 				<MatIcon name={field.icon} size={17} center />
 			</box>
+		{/if}
+		{#if requiresRestart}
+			<label
+				type="suffix"
+				label="Restart needed"
+				class="m3-restart-pill"
+				valign="center"
+			/>
 		{/if}
 		{#if isModified && onReset}
 			<button
@@ -242,6 +507,14 @@
 				<MatIcon name={field.icon} size={17} center />
 			</box>
 		{/if}
+		{#if requiresRestart}
+			<label
+				type="suffix"
+				label="Restart needed"
+				class="m3-restart-pill"
+				valign="center"
+			/>
+		{/if}
 		{#if isModified && onReset}
 			<button
 				type="suffix"
@@ -269,7 +542,7 @@
 		selected-index={selectedIdx}
 		onchange={(idx: number) => {
 			const picked = options[idx];
-			if (picked && String(picked.value) !== strVal) onChange(picked.value);
+			if (picked && !Object.is(picked.value, rawVal)) onChange(picked.value);
 		}}
 	>
 		{#if field.icon}
@@ -285,6 +558,14 @@
 			>
 				<MatIcon name={field.icon} size={17} center />
 			</box>
+		{/if}
+		{#if requiresRestart}
+			<label
+				type="suffix"
+				label="Restart needed"
+				class="m3-restart-pill"
+				valign="center"
+			/>
 		{/if}
 		{#if isModified && onReset}
 			<button
@@ -325,6 +606,9 @@
 			</box>
 		{/if}
 		<box type="suffix" spacing={8} valign="center">
+			{#if requiresRestart}
+				<label label="Restart needed" class="m3-restart-pill" valign="center" />
+			{/if}
 			{#if isModified && onReset}
 				<button
 					class="m3-reset-btn"
@@ -338,24 +622,41 @@
 					<MatIcon name="restart_alt" size={14} />
 				</button>
 			{/if}
-			<box
-				class="m3-swatch-preview"
-				width-request={22}
-				height-request={22}
+			{#if colorHasError}
+				<label label="Invalid hex" class="m3-field-error" valign="center" />
+			{/if}
+			<button
+				class="m3-swatch-pick-btn"
+				focusable
 				hexpand={false}
 				vexpand={false}
 				valign="center"
-				style={strVal ? `background-color: ${strVal};` : ''}
-			/>
+				tooltip={`Pick color for ${field.label}`}
+				aria-label={`Open color picker for ${field.label}`}
+				onclick={() => void openNativeColorPicker()}
+			>
+				<box
+					class="m3-swatch-preview"
+					width-request={22}
+					height-request={22}
+					hexpand={false}
+					vexpand={false}
+					valign="center"
+					style={previewColorHex ? `background-color: ${previewColorHex};` : ''}
+				/>
+			</button>
 			<entry
 				{@attach ref((w) => (entryWidget = w))}
-				class="m3-entry"
+				class={['m3-entry', { invalid: colorHasError }]}
 				width-chars={9}
-				text={strVal}
+				text={draftColor}
 				placeholder-text="#60a5fa"
 				aria-label={`${field.label} hex value`}
-				onactivate={(w: any) => commitEntry(w)}
-				onblur={(e) => commitEntry(entryWidget ?? e.widget)}
+				oninput={(val: unknown) => {
+					draftColor = String(val ?? '');
+				}}
+				onactivate={() => commitColorEntry(false)}
+				onblur={() => commitColorEntry(true)}
 			/>
 		</box>
 		<box type="row" class="m3-swatch-strip" spacing={8} valign="center" halign="start">
@@ -406,6 +707,9 @@
 		{/if}
 
 		<box type="suffix" spacing={8} valign="center">
+			{#if requiresRestart}
+				<label label="Restart needed" class="m3-restart-pill" valign="center" />
+			{/if}
 			{#if isModified && onReset}
 				<button
 					class="m3-reset-btn"
@@ -429,7 +733,7 @@
 							aria-label={`${field.label}: ${opt.label}`}
 							aria-pressed={idx === selectedIdx}
 							onclick={() => {
-								if (opt.value !== strVal) onChange(opt.value);
+								if (!Object.is(opt.value, rawVal)) onChange(opt.value);
 							}}
 						>
 							<label label={opt.label} />
@@ -438,7 +742,7 @@
 				</box>
 			{:else if field.kind === 'action'}
 				<button
-					class="shell-btn-primary"
+					class="shell-btn primary"
 					hexpand={false}
 					valign="center"
 					focusable
@@ -447,18 +751,20 @@
 				>
 					<label label={field.actionLabel ?? field.label} />
 				</button>
-			{:else if field.kind === 'slider' || field.kind === 'number'}
-				<box spacing={10} valign="center" width-request={220}>
+			{:else if field.kind === 'slider'}
+				<box spacing={10} valign="center" width-request={230}>
 					<box hexpand valign="center">
 						<Slider
-							value={numVal}
+							value={sliderDisplayNum}
 							min={field.min ?? 0}
 							max={field.max ?? 100}
-							step={field.step ?? 1}
+							step={stepVal}
 							{disabled}
 							label={field.label}
-							oninput={(v) => onChange(v)}
-							onchange={(v) => onChange(v)}
+							valueText={sliderLabel}
+							ondragstate={handleSliderDragState}
+							oninput={handleSliderInput}
+							onchange={handleSliderCommit}
 						/>
 					</box>
 					<label
@@ -469,7 +775,97 @@
 						xalign={0.5}
 					/>
 				</box>
-			{:else if field.kind === 'text' || field.kind === 'path'}
+			{:else if field.kind === 'number'}
+				<box class="m3-stepper" spacing={2} valign="center">
+					<button
+						class="m3-stepper-btn"
+						focusable
+						sensitive={canDecrement}
+						hexpand={false}
+						vexpand={false}
+						width-request={30}
+						height-request={30}
+						tooltip={`Decrease by ${formatWithUnit(stepVal)}${boundsHint} (Shift for 5×)`}
+						aria-label={`Decrease ${field.label}`}
+						onclick={(e: any) => stepNumber(-1, e?.shiftKey ? 5 : 1)}
+					>
+						<MatIcon name="remove" size={15} />
+					</button>
+					<label
+						label={stepperLabel}
+						class="m3-stepper-value"
+						hexpand={false}
+						valign="center"
+						xalign={0.5}
+					/>
+					<button
+						class="m3-stepper-btn"
+						focusable
+						sensitive={canIncrement}
+						hexpand={false}
+						vexpand={false}
+						width-request={30}
+						height-request={30}
+						tooltip={`Increase by ${formatWithUnit(stepVal)}${boundsHint} (Shift for 5×)`}
+						aria-label={`Increase ${field.label}`}
+						onclick={(e: any) => stepNumber(1, e?.shiftKey ? 5 : 1)}
+					>
+						<MatIcon name="add" size={15} />
+					</button>
+				</box>
+			{:else if field.kind === 'path'}
+				<box class="m3-path-wrap" spacing={6} valign="center">
+					{#if pathInvalid}
+						<label label="Use / or ~/" class="m3-field-error" valign="center" />
+					{/if}
+					<box class="m3-path-input-box" spacing={4} valign="center">
+						<entry
+							{@attach ref((w) => (entryWidget = w))}
+							class={['m3-entry', 'm3-path-entry', { invalid: pathInvalid }]}
+							width-chars={20}
+							text={draftPath}
+							placeholder-text={field.placeholder ?? '~/...'}
+							aria-label={field.label}
+							oninput={(val: unknown) => {
+								draftPath = String(val ?? '');
+							}}
+							onactivate={() => commitPathEntry()}
+							onblur={() => commitPathEntry()}
+						/>
+						{#if draftPath.length > 0 && !disabled}
+							<button
+								class="m3-entry-clear-btn"
+								focusable
+								hexpand={false}
+								vexpand={false}
+								width-request={26}
+								height-request={26}
+								valign="center"
+								tooltip={`Clear ${field.label}`}
+								aria-label={`Clear ${field.label}`}
+								onclick={() => clearPath()}
+							>
+								<MatIcon name="close" size={14} />
+							</button>
+						{/if}
+					</box>
+					<button
+						class="m3-path-browse-btn"
+						focusable
+						sensitive={!disabled}
+						hexpand={false}
+						vexpand={false}
+						width-request={32}
+						height-request={32}
+						valign="center"
+						tooltip={isFolderField ? `Choose folder for ${field.label}` : `Choose file for ${field.label}`}
+						aria-label={isFolderField ? `Choose folder for ${field.label}` : `Choose file for ${field.label}`}
+						onclick={() => void browsePath()}
+					>
+						<MatIcon name={isFolderField ? 'folder_open' : 'attach_file'} size={15} />
+					</button>
+				</box>
+			{:else if field.kind === 'text'}
 				<entry
 					{@attach ref((w) => (entryWidget = w))}
 					class="m3-entry"

@@ -56,7 +56,6 @@
 	{/if}
 	<button
 		class="shell-list-btn"
-		class:selected={isSelected}
 		hexpand
 		focusable={!disabled}
 		{disabled}

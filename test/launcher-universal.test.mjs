@@ -55,6 +55,11 @@ async function loadTsModule(relPath) {
 							export const getConfigDir = () => '/tmp';
 							export const getDataDir = () => '/tmp';
 							export const getStateDir = () => '/tmp';
+							export const getHomeDir = () => '/tmp';
+							export const readTextFileSync = () => null;
+							export const launchDesktopApp = () => false;
+							export const openUriInAppScope = () => false;
+							export const spawnInAppScope = () => false;
 							export const createSchemaStore = (_id, def = {}) => ({ load: () => def, save() {} });
 							export class JsonStore {}
 							export class KeyringStore {}
@@ -116,6 +121,34 @@ test('2. Raycast & Vicinae Icon/Color resolver handles enums, files, URLs, emoji
 		'/ext/assets/icon.png'
 	);
 	assert.equal(icons.resolveIRColor('green'), '#22c55e');
+
+	assert.deepEqual(
+		icons.resolveIRIcon('steam_icon_2767030', {
+			hasThemeIcon: (n) => n === 'steam_icon_2767030'
+		}),
+		{
+			kind: 'theme',
+			value: 'steam_icon_2767030',
+			mask: 'none',
+			tintColor: undefined
+		}
+	);
+	assert.equal(icons.resolveIRIcon('steam_icon_2767030').kind, 'theme');
+	assert.equal(
+		icons.resolveIRIcon('custom_app_icon', {
+			hasThemeIcon: (n) => n === 'custom_app_icon'
+		}).kind,
+		'theme'
+	);
+	assert.deepEqual(
+		icons.resolveIRIcon('content_paste', { hasThemeIcon: () => false }),
+		{
+			kind: 'material',
+			value: 'content_paste',
+			mask: 'none',
+			tintColor: undefined
+		}
+	);
 });
 
 test('3. Markdown parser produces safe Pango blocks with XML escaping', async () => {

@@ -91,7 +91,7 @@ runApp(LabApp, {
 		try {
 			const ls = getLayerShell();
 			// Exercise theme compilation + Floating UI math under GJS before reporting smoke telemetry
-			labState.setTheme('brutalist');
+			labState.setTheme('paper');
 			labState.setMotion('instant');
 			const brutalCssBytes = labState.appliedTheme.cssBytes;
 			labState.setTheme('glass');

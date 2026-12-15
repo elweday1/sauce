@@ -27,7 +27,7 @@ window.bar-toast-window {
 	background-color: var(--shell-surface-popover);
 	background-image: var(--shell-glass-sheen);
 	color: var(--shell-fg);
-	border: 1px solid var(--shell-border-strong);
+	border: 1px solid var(--shell-glass-border, var(--shell-border-strong));
 	border-radius: var(--shell-radius-popover);
 	padding: 14px;
 	box-shadow: var(--shell-shadow-popover);
@@ -42,11 +42,9 @@ window.bar-toast-window {
 @keyframes shell-bar-enter {
 	0% {
 		opacity: 0;
-		transform: translateY(-10px) scale(0.99);
 	}
 	100% {
 		opacity: 1;
-		transform: translateY(0px) scale(1);
 	}
 }
 
@@ -57,9 +55,9 @@ window.bar-toast-window {
 	border-radius: var(--shell-radius-bar);
 	background-color: var(--shell-glass-bar);
 	background-image: var(--shell-glass-sheen);
-	border: 1px solid var(--shell-border-strong);
+	border: 1px solid var(--shell-glass-border, var(--shell-border-strong));
 	box-shadow: var(--shell-shadow-bar);
-	animation: shell-bar-enter var(--shell-dur-slow) cubic-bezier(0.16, 1, 0.3, 1) forwards;
+	animation: shell-bar-enter var(--shell-dur-med) var(--shell-ease-enter) forwards;
 	/* Only animate horizontal inset margins & corners so top/bottom exclusive-zone height never
 	   thrashes across 40 intermediate compositor resizes during maximize/unmaximize swaps. */
 	transition:
@@ -99,8 +97,11 @@ window.bar-toast-window {
 
 /* KDE Plasma 6 style de-floating when a window is maximized or tiled on this output.
    Preserves frosted glass translucency (`--shell-glass-bar`) so Wayland backdrop blur stays
-   intact while docking flush to edges (`border-radius: var(--shell-radius-control) Higher opacity is opt-in via `.adaptive-opaque` (`adaptive-opacity #true`) or `reduce-transparency`. */ .shell-bar-surface.defloated { margin: 0;
-	border-radius: 0px;
+   intact while docking flush to edges (`border-radius: 0`). Higher opacity is opt-in via
+   `.adaptive-opaque` (`adaptive-opacity #true`) or `reduce-transparency`. */
+.shell-bar-surface.defloated {
+	margin: 0;
+	border-radius: 0;
 	border-left: none;
 	border-right: none;
 	border-top: none;

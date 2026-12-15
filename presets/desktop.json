@@ -89,6 +89,7 @@
       }
     },
     "window-switcher": { "enabled": true, "options": {} },
+    "tab-bar": { "enabled": true, "options": {} },
     "keybinds-hud": { "enabled": true, "options": {} },
     "notes": { "enabled": true, "options": {} },
     "software-depot": { "enabled": true, "options": {} },
@@ -102,7 +103,9 @@
       }
     },
     "a11y": { "enabled": true, "options": {} },
-    "bg-apps": { "enabled": true, "options": {} }
+    "bg-apps": { "enabled": true, "options": {} },
+    "oobe": { "enabled": true, "options": {} },
+    "osk": { "enabled": true, "options": {} }
   },
   "profiles": {
     "tablet": {

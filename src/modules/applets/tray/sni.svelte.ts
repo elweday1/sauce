@@ -44,6 +44,13 @@ const SNW_PATH = '/StatusNotifierWatcher';
 const SNW_IFACE = 'org.kde.StatusNotifierWatcher';
 const SNI_IFACE = 'org.kde.StatusNotifierItem';
 const DBUSMENU_IFACE = 'com.canonical.dbusmenu';
+const SNI_REFRESH_SIGNALS = new Set([
+	'NewIcon',
+	'NewAttentionIcon',
+	'NewTitle',
+	'NewToolTip',
+	'NewStatus'
+]);
 
 const SNW_SPEC: DbusInterfaceSpec = {
 	name: SNW_IFACE,
@@ -364,6 +371,7 @@ class SniTray implements TrayService {
 	#watcherExport: ExportedDbusService | null = null;
 	#localRegisteredIds: string[] = [];
 	#signalUnsubs: Array<() => void> = [];
+	#itemSignalUnsubs = new Map<string, Array<() => void>>();
 	#persistTimer: ReturnType<typeof setTimeout> | null = null;
 	#visibilityDirty = false;
 
@@ -399,7 +407,132 @@ class SniTray implements TrayService {
 
 	#invalidateItem(rawId: string): void {
 		this.#cancelPendingSignal(rawId);
+		this.#detachItemSignals(rawId);
 		this.#bumpItemSeq(rawId);
+	}
+
+	#detachItemSignals(rawId: string): void {
+		const unsubs = this.#itemSignalUnsubs.get(rawId);
+		if (!unsubs) return;
+		this.#itemSignalUnsubs.delete(rawId);
+		for (const unsub of unsubs) {
+			try {
+				unsub();
+			} catch {
+				// ignore
+			}
+		}
+	}
+
+	#ensureItemSignals(rawId: string, busName: string, objectPath: string, gen: number): void {
+		if (
+			!this.#started ||
+			this.#runGeneration !== gen ||
+			!rawId ||
+			!busName ||
+			this.#itemSignalUnsubs.has(rawId)
+		) {
+			return;
+		}
+
+		const unsubs: Array<() => void> = [];
+
+		// Watch NameOwnerChanged strictly for this tracked item's bus name (eliminates session-wide NameOwnerChanged churn)
+		unsubs.push(
+			subscribeDbusSignal(
+				'session',
+				{
+					sender: DBUS_NAME,
+					interfaceName: DBUS_NAME,
+					member: 'NameOwnerChanged',
+					objectPath: DBUS_PATH,
+					arg0: busName
+				},
+				(unpacked) => {
+					if (!this.#started || this.#runGeneration !== gen) return;
+					if (!Array.isArray(unpacked) || unpacked.length < 3) return;
+					const [name, _oldOwner, newOwner] = unpacked;
+					if (newOwner || typeof name !== 'string') return;
+					this.#handleOwnerVanished(name);
+				}
+			)
+		);
+
+		// Watch SNI item signals strictly scoped to this tracked item's sender & object path
+		unsubs.push(
+			subscribeDbusSignal(
+				'session',
+				{
+					sender: busName,
+					interfaceName: SNI_IFACE,
+					member: null,
+					objectPath,
+					match: (meta) => SNI_REFRESH_SIGNALS.has(meta.member)
+				},
+				(_unpacked, meta) => {
+					if (!this.#started || this.#runGeneration !== gen) return;
+					if (this.#itemMap.has(rawId)) {
+						this.#scheduleSignalRefresh(rawId, meta.member);
+					}
+				}
+			)
+		);
+
+		this.#itemSignalUnsubs.set(rawId, unsubs);
+	}
+
+	#handleOwnerVanished(name: string): void {
+		let removedAny = false;
+
+		// Remove vanished clients from local watcher (match well-known prefix or owner unique name)
+		if (this.#ownsWatcher && this.#localRegisteredIds.length > 0) {
+			const gone: string[] = [];
+			for (const id of this.#localRegisteredIds) {
+				const rec = this.#itemMap.get(id);
+				if (
+					id.startsWith(`${name}/`) ||
+					id === name ||
+					rec?.busName === name ||
+					rec?.ownerUniqueName === name
+				) {
+					gone.push(id);
+				}
+			}
+			if (gone.length > 0) {
+				const goneSet = new Set(gone);
+				this.#localRegisteredIds = this.#localRegisteredIds.filter((id) => !goneSet.has(id));
+				for (const itemId of gone) {
+					this.#invalidateItem(itemId);
+					this.#itemMap.delete(itemId);
+					removedAny = true;
+					try {
+						this.#watcherExport?.emitSignal('StatusNotifierItemUnregistered', '(s)', [itemId]);
+					} catch {
+						// ignore
+					}
+				}
+				try {
+					this.#watcherExport?.notifyPropertiesChanged({
+						RegisteredStatusNotifierItems: {
+							signature: 'as',
+							value: this.#localRegisteredIds
+						}
+					});
+				} catch {
+					// ignore
+				}
+			}
+		}
+
+		// Also prune any cached item whose bus or unique owner exited
+		for (const [itemId, rec] of [...this.#itemMap.entries()]) {
+			if (rec.busName === name || rec.ownerUniqueName === name) {
+				this.#invalidateItem(itemId);
+				this.#itemMap.delete(itemId);
+				removedAny = true;
+			}
+		}
+		if (removedAny) this.#rebuildItems();
 	}
 
 	#scheduleSignalRefresh(rawId: string, sig: string): void {
@@ -462,77 +595,6 @@ class SniTray implements TrayService {
 
 		this.#startStandaloneWatcher();
 
-		// Clean up local watcher items when their owning D-Bus client exits
-		this.#signalUnsubs.push(
-			subscribeDbusSignal(
-				'session',
-				{
-					sender: DBUS_NAME,
-					interfaceName: DBUS_NAME,
-					member: 'NameOwnerChanged',
-					objectPath: DBUS_PATH
-				},
-				(unpacked) => {
-					if (!this.#started || this.#runGeneration !== gen) return;
-					if (!Array.isArray(unpacked) || unpacked.length < 3) return;
-					const [name, _oldOwner, newOwner] = unpacked;
-					if (newOwner || typeof name !== 'string') return;
-
-					let removedAny = false;
-
-					// Remove vanished clients from local watcher (match well-known prefix or owner unique name)
-					if (this.#ownsWatcher && this.#localRegisteredIds.length > 0) {
-						const gone: string[] = [];
-						for (const id of this.#localRegisteredIds) {
-							const rec = this.#itemMap.get(id);
-							if (
-								id.startsWith(`${name}/`) ||
-								id === name ||
-								rec?.busName === name ||
-								rec?.ownerUniqueName === name
-							) {
-								gone.push(id);
-							}
-						}
-						if (gone.length > 0) {
-							const goneSet = new Set(gone);
-							this.#localRegisteredIds = this.#localRegisteredIds.filter((id) => !goneSet.has(id));
-							for (const itemId of gone) {
-								this.#invalidateItem(itemId);
-								this.#itemMap.delete(itemId);
-								removedAny = true;
-								try {
-									this.#watcherExport?.emitSignal('StatusNotifierItemUnregistered', '(s)', [itemId]);
-								} catch {
-									// ignore
-								}
-							}
-							try {
-								this.#watcherExport?.notifyPropertiesChanged({
-									RegisteredStatusNotifierItems: {
-										signature: 'as',
-										value: this.#localRegisteredIds
-									}
-								});
-							} catch {
-								// ignore
-							}
-						}
-					}
-
-					// Also prune any cached item whose bus or unique owner exited
-					for (const [itemId, rec] of [...this.#itemMap.entries()]) {
-						if (rec.busName === name || rec.ownerUniqueName === name) {
-							this.#invalidateItem(itemId);
-							this.#itemMap.delete(itemId);
-							removedAny = true;
-						}
-					}
-					if (removedAny) this.#rebuildItems();
-				}
-			)
-		);
-
 		// Watch external watcher registration/unregistration signals (skip self-emitted duplicates when owning watcher)
 		this.#signalUnsubs.push(
 			subscribeDbusSignal(
@@ -575,28 +637,6 @@ class SniTray implements TrayService {
 			)
 		);
 
-		// Targeted single-item updates ONLY (eliminates N×8 D-Bus storm & coalesces signal bursts)
-		for (const sig of ['NewIcon', 'NewAttentionIcon', 'NewTitle', 'NewToolTip', 'NewStatus']) {
-			this.#signalUnsubs.push(
-				subscribeDbusSignal(
-					'session',
-					{
-						sender: null,
-						interfaceName: SNI_IFACE,
-						member: sig,
-						objectPath: null
-					},
-					(_unpacked, meta) => {
-						if (!this.#started || this.#runGeneration !== gen) return;
-						const targetId = this.#resolveItemIdForSignal(meta.sender, meta.path);
-						if (targetId) {
-							this.#scheduleSignalRefresh(targetId, sig);
-						}
-					}
-				)
-			);
-		}
-
 		await this.#syncInitialItems();
 	}
 
@@ -630,6 +670,10 @@ class SniTray implements TrayService {
 		}
 		this.#ownsWatcher = false;
 		this.#localRegisteredIds = [];
+
+		for (const rawId of [...this.#itemSignalUnsubs.keys()]) {
+			this.#detachItemSignals(rawId);
+		}
 
 		for (const unsub of this.#signalUnsubs) {
 			try {
@@ -787,21 +831,6 @@ class SniTray implements TrayService {
 		if (this.#started && this.#runGeneration === gen) this.#rebuildItems();
 	}
 
-	#resolveItemIdForSignal(sender: string, objPath: string): string | null {
-		// Exact match on busName/objectPath or unique owner name + objectPath
-		for (const rec of this.#itemMap.values()) {
-			if ((rec.busName === sender || rec.ownerUniqueName === sender) && rec.objectPath === objPath) {
-				return rec.id;
-			}
-		}
-		for (const rec of this.#itemMap.values()) {
-			if (rec.busName === sender || rec.ownerUniqueName === sender) {
-				return rec.id;
-			}
-		}
-		return null;
-	}
-
 	async #getPropSafe<T = any>(busName: string, objectPath: string, prop: string): Promise<T | null> {
 		try {
 			return await getDbusProperty<T>(
@@ -821,6 +850,7 @@ class SniTray implements TrayService {
 			this.#started && this.#runGeneration === gen && this.#itemSeq.get(rawId) === seq;
 		const existing = this.#itemMap.get(rawId);
 		const { busName, objectPath } = splitSniServiceId(rawId);
+		this.#ensureItemSignals(rawId, busName, objectPath, gen);
 
 		// Fast path: targeted property-only update when handling a live signal on a known item!
 		if (existing && signalHint) {
@@ -1004,6 +1034,9 @@ class SniTray implements TrayService {
 			if (rebuild) this.#rebuildItems();
 		} catch {
 			// Item disappeared mid-query
+			if (!this.#itemMap.has(rawId)) {
+				this.#detachItemSignals(rawId);
+			}
 		}
 	}
 

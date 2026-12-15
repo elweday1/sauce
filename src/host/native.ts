@@ -11,7 +11,7 @@
 import { getGI, SignalScope } from '#gtk';
 import { listDir as sysListDir, listDirSync as sysListDirSync, writeText as sysWriteText } from '#sys/fs';
 import { exec as sysExec, spawn as sysSpawn, type ChildProcess } from '#sys/process';
-import { getEnv, getHomeDir, isExecutableSync, normalizePosixPath } from './env.ts';
+import { getEnv, getEnvModuleRoots, getHomeDir, isExecutableSync, normalizePosixPath } from './env.ts';
 
 /** Result returned by {@link execWithStdin}. */
 export interface ExecResult {
@@ -208,6 +208,35 @@ export function findNativeBinary(name: string): string | null {
 	pushCandidate(`/usr/local/lib/shell/native/${name}`);
 	pushCandidate(`/usr/lib/shell/dist/native/${name}`);
 	pushCandidate(`/usr/lib/shell/native/${name}`);
+
+	// Also check module-owned `native/<name>` directories inside drop-in module roots
+	const moduleRoots: string[] = [
+		...getEnvModuleRoots(),
+		`${userConfigDir}/shell/modules`,
+		`${userDataDir}/sauce/modules`,
+		`${getHomeDir()}/.local/share/sauce/modules`,
+		'/usr/share/sauce/modules'
+	];
+	if (typeof programPath === 'string' && programPath.trim()) {
+		const pdir =
+			typeof GLib?.path_get_dirname === 'function'
+				? String(GLib.path_get_dirname(programPath))
+				: programPath.replace(/\/[^/]*$/, '') || '.';
+		moduleRoots.push(`${pdir}/modules`, `${pdir}/../modules`, `${pdir}/../dist/modules`);
+	}
+	if (cwd) {
+		moduleRoots.push(`${cwd}/dist/modules`);
+	}
+	for (const modRoot of moduleRoots) {
+		try {
+			for (const ent of sysListDirSync(modRoot)) {
+				if (!ent?.name || ent.name.startsWith('.')) continue;
+				pushCandidate(`${modRoot}/${ent.name}/native/${name}`);
+			}
+		} catch {
+			// Module root may not exist yet on disk
+		}
+	}
 
 	for (const candidate of candidates) {
 		if (isExecutableSync(candidate)) {
@@ -425,9 +454,17 @@ function bridgeLegacyCancellable(cancellable: any): {
 		return { signal: ac.signal, dispose: () => {} };
 	}
 	let sigId: number | null = null;
+	let inCancelCallback = false;
 	if (typeof cancellable.connect === 'function') {
 		try {
-			sigId = cancellable.connect(() => ac.abort());
+			sigId = cancellable.connect(() => {
+				inCancelCallback = true;
+				try {
+					ac.abort();
+				} finally {
+					inCancelCallback = false;
+				}
+			});
 		} catch {
 			// ignore
 		}
@@ -438,10 +475,20 @@ function bridgeLegacyCancellable(cancellable: any): {
 			if (sigId !== null) {
 				const id = sigId;
 				sigId = null;
-				try {
-					cancellable.disconnect?.(id);
-				} catch {
-					// ignore
+				if (inCancelCallback) {
+					setTimeout(() => {
+						try {
+							cancellable.disconnect?.(id);
+						} catch {
+							// ignore
+						}
+					}, 0);
+				} else {
+					try {
+						cancellable.disconnect?.(id);
+					} catch {
+						// ignore
+					}
 				}
 			}
 		}

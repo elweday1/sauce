@@ -1,6 +1,9 @@
 <script lang="ts">
+	import { onDestroy } from 'svelte';
+	import { clipboard } from '#sys/desktop';
 	import { openFile } from '#sys/dialog';
 	import { exec } from '#sys/process';
+	import { scaleDuration } from '#ui/motion';
 	import type { ModuleContext } from '#host';
 	import { MatIcon } from '#ui';
 	import type { NetworkContract, VpnKind } from './deps.types.ts';
@@ -12,7 +15,26 @@
 	const network = $derived(resolvedCtx?.useOptional<NetworkContract>('network') ?? null);
 
 	let busyId = $state<string | null>(null);
-	let statusMsg = $state('');
+	let statusBanner = $state<{ kind: 'error' | 'success'; text: string } | null>(null);
+	let copiedIpKey = $state<string | null>(null);
+	let copyTimer: ReturnType<typeof setTimeout> | null = null;
+
+	onDestroy(() => {
+		if (copyTimer !== null) {
+			clearTimeout(copyTimer);
+			copyTimer = null;
+		}
+	});
+
+	function copyIpFeedback(key: string, ip: string) {
+		clipboard.writeText(ip);
+		copiedIpKey = key;
+		if (copyTimer !== null) clearTimeout(copyTimer);
+		copyTimer = setTimeout(() => {
+			copyTimer = null;
+			if (copiedIpKey === key) copiedIpKey = null;
+		}, 1600);
+	}
 
 	function vpnKindLabel(kind: VpnKind): string {
 		switch (kind) {
@@ -44,7 +66,7 @@
 		const eth = network?.ethernet;
 		if (!eth?.interfaceName || busyId) return;
 		busyId = 'ethernet';
-		statusMsg = '';
+		statusBanner = null;
 		try {
 			await runCommand([
 				'nmcli',
@@ -53,7 +75,7 @@
 				eth.interfaceName
 			]);
 		} catch (e: unknown) {
-			statusMsg = `Ethernet action failed: ${formatError(e)}`;
+			statusBanner = { kind: 'error', text: `Ethernet action failed: ${formatError(e)}` };
 		} finally {
 			busyId = null;
 		}
@@ -62,11 +84,11 @@
 	async function handleToggleVpn(id: string): Promise<void> {
 		if (!network || busyId) return;
 		busyId = `vpn:${id}`;
-		statusMsg = '';
+		statusBanner = null;
 		try {
 			await network.toggleVpn(id);
 		} catch (e: unknown) {
-			statusMsg = `VPN toggle failed: ${formatError(e)}`;
+			statusBanner = { kind: 'error', text: `VPN toggle failed: ${formatError(e)}` };
 		} finally {
 			busyId = null;
 		}
@@ -74,21 +96,21 @@
 
 	async function handleSetAirplaneMode(next: boolean): Promise<void> {
 		if (!network) return;
-		statusMsg = '';
+		statusBanner = null;
 		try {
 			await network.setAirplaneMode(next);
 		} catch (e: unknown) {
-			statusMsg = `Airplane mode failed: ${formatError(e)}`;
+			statusBanner = { kind: 'error', text: `Airplane mode failed: ${formatError(e)}` };
 		}
 	}
 
 	async function handleSetWwanEnabled(next: boolean): Promise<void> {
 		if (!network?.wwan) return;
-		statusMsg = '';
+		statusBanner = null;
 		try {
 			await network.wwan.setEnabled(next);
 		} catch (e: unknown) {
-			statusMsg = `Mobile broadband failed: ${formatError(e)}`;
+			statusBanner = { kind: 'error', text: `Mobile broadband failed: ${formatError(e)}` };
 		}
 	}
 
@@ -103,18 +125,21 @@
 			const path = files?.[0];
 			if (!path) return;
 			const kind = path.toLowerCase().endsWith('.ovpn') ? 'openvpn' : 'wireguard';
-			statusMsg = '';
+			statusBanner = null;
 			await runCommand(['nmcli', 'connection', 'import', 'type', kind, 'file', path]);
-			statusMsg = `Imported ${kind === 'openvpn' ? 'OpenVPN' : 'WireGuard'} profile`;
+			statusBanner = {
+				kind: 'success',
+				text: `Imported ${kind === 'openvpn' ? 'OpenVPN' : 'WireGuard'} profile`
+			};
 		} catch (e: unknown) {
-			statusMsg = `Import failed: ${formatError(e)}`;
+			statusBanner = { kind: 'error', text: `Import failed: ${formatError(e)}` };
 		} finally {
 			busyId = null;
 		}
 	}
 </script>
 
-<box orientation="vertical" spacing={18} hexpand={true}>
+<box orientation="vertical" spacing={0} hexpand={true}>
 	{#if !network}
 		<adw-statuspage
 			class="compact"
@@ -123,6 +148,37 @@
 			description="Enable the network provider to manage Ethernet, VPN, and radio settings."
 		/>
 	{:else}
+		<revealer
+			reveal-child={Boolean(statusBanner)}
+			transition-type="slide-down"
+			transition-duration={scaleDuration(180)}
+		>
+			<box
+				class="shell-card compact wifi-pane-banner {statusBanner?.kind === 'success' ? 'wifi-success-banner' : 'wifi-error-banner'}"
+				spacing={8}
+				margin-bottom={14}
+				valign="center"
+				accessible-role="alert"
+			>
+				<MatIcon
+					name={statusBanner?.kind === 'success' ? 'check_circle' : 'error'}
+					size={16}
+					class={statusBanner?.kind === 'success' ? 'shell-good-icon' : 'shell-danger-icon'}
+				/>
+				<label xalign={0} hexpand wrap class="wifi-banner-msg">{statusBanner?.text ?? ''}</label>
+				<button
+					class="shell-icon-btn sm"
+					focusable
+					aria-label="Dismiss status message"
+					onclick={() => (statusBanner = null)}
+				>
+					<MatIcon name="close" size={14} />
+				</button>
+			</box>
+		</revealer>
+
+		<box orientation="vertical" spacing={16} hexpand={true}>
+
 		<!-- Wired Ethernet -->
 		<adw-preferencesgroup
 			title="Wired Ethernet"
@@ -144,7 +200,8 @@
 				>
 					<box
 						type="prefix"
-						class="m3-pref-icon-well"
+						class="m3-pref-icon-well wifi-conn-well"
+						class:active={network.ethernet.connected}
 						hexpand={false}
 						vexpand={false}
 						width-request={34}
@@ -154,11 +211,27 @@
 					>
 						<MatIcon name={network.ethernet.connected ? 'lan' : 'settings_ethernet'} size={17} center />
 					</box>
-					<box type="suffix" spacing={8} valign="center">
+					<box type="suffix" spacing={6} valign="center">
 						<label
 							label={network.ethernet.connected ? 'Active' : 'Idle'}
 							class={network.ethernet.connected ? 'm3-prot-pill' : 'm3-source-pill'}
 						/>
+						{#if network.ethernet.connected && network.ethernet.ipAddress}
+							<button
+								class="shell-chip sm"
+								class:on={copiedIpKey === 'eth'}
+								valign="center"
+								focusable
+								aria-label={`Copy Ethernet IP ${network.ethernet.ipAddress}`}
+								tooltip={`Copy ${network.ethernet.ipAddress}`}
+								onclick={() => copyIpFeedback('eth', network.ethernet.ipAddress)}
+							>
+								<box spacing={4} valign="center">
+									<MatIcon name={copiedIpKey === 'eth' ? 'check' : 'content_copy'} size={13} />
+									<label>{copiedIpKey === 'eth' ? 'Copied' : 'Copy IP'}</label>
+								</box>
+							</button>
+						{/if}
 						<button
 							class="m3-seg-btn"
 							focusable
@@ -224,7 +297,7 @@
 					</box>
 					<button
 						type="suffix"
-						class="shell-btn-primary"
+						class="shell-btn primary"
 						valign="center"
 						focusable
 						sensitive={busyId === null}
@@ -254,7 +327,8 @@
 					>
 						<box
 							type="prefix"
-							class="m3-pref-icon-well"
+							class="m3-pref-icon-well wifi-conn-well"
+							class:active={vpn.active}
 							hexpand={false}
 							vexpand={false}
 							width-request={34}
@@ -264,6 +338,28 @@
 						>
 							<MatIcon name={vpn.active ? 'vpn_lock' : 'vpn_key'} size={17} center />
 						</box>
+						{#if vpn.connecting || (vpn.active && vpn.ipAddress)}
+							<box type="suffix" spacing={6} valign="center">
+								{#if vpn.connecting}
+									<label label="Connecting…" class="m3-iso-pill" />
+								{:else if vpn.ipAddress}
+									<button
+										class="shell-chip sm"
+										class:on={copiedIpKey === vpn.id}
+										valign="center"
+										focusable
+										aria-label={`Copy ${vpn.name} IP ${vpn.ipAddress}`}
+										tooltip={`Copy ${vpn.ipAddress}`}
+										onclick={() => copyIpFeedback(vpn.id, vpn.ipAddress!)}
+									>
+										<box spacing={4} valign="center">
+											<MatIcon name={copiedIpKey === vpn.id ? 'check' : 'content_copy'} size={12} />
+											<label>{copiedIpKey === vpn.id ? 'Copied' : vpn.ipAddress}</label>
+										</box>
+									</button>
+								{/if}
+							</box>
+						{/if}
 					</adw-switchrow>
 				{/each}
 				<adw-actionrow
@@ -316,7 +412,8 @@
 			>
 				<box
 					type="prefix"
-					class="m3-pref-icon-well"
+					class="m3-pref-icon-well wifi-conn-well"
+					class:warn={network.airplaneMode}
 					hexpand={false}
 					vexpand={false}
 					width-request={34}
@@ -343,7 +440,8 @@
 				>
 					<box
 						type="prefix"
-						class="m3-pref-icon-well"
+						class="m3-pref-icon-well wifi-conn-well"
+						class:active={network.wwan.enabled}
 						hexpand={false}
 						vexpand={false}
 						width-request={34}
@@ -356,9 +454,6 @@
 				</adw-switchrow>
 			{/if}
 		</adw-preferencesgroup>
-
-		{#if statusMsg}
-			<label label={statusMsg} xalign={0} class="m3-pref-desc" wrap />
-		{/if}
+		</box>
 	{/if}
 </box>

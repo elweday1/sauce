@@ -126,22 +126,58 @@ function mapNativeItem(raw: ShellClipboardItemMsg): ClipboardEntry {
 	};
 }
 
+const trackedWlCopyProcs = new Set<ChildProcess>();
+
+function terminateTrackedWlCopyProcs(): void {
+	for (const proc of trackedWlCopyProcs) {
+		try {
+			proc.kill('SIGTERM');
+		} catch {
+			// ignore
+		}
+		try {
+			proc.kill('SIGKILL');
+		} catch {
+			// ignore
+		}
+	}
+	trackedWlCopyProcs.clear();
+}
+
 /**
- * Pipes raw bytes directly into `wl-copy` over `STDIN_PIPE` with zero shell invocation.
- * Closes stdin immediately after writing so `wl-copy` forks cleanly without blocking.
+ * Fallback helper that pipes raw bytes into `wl-copy` over `STDIN_PIPE` with zero shell invocation.
+ * Tracks spawned children so superseded or stopped clipboard holders never leak.
  */
 async function pipeBytesToWlCopy(bytes: Uint8Array, mime?: string): Promise<boolean> {
 	const wlCopyBin = findProgramInPathSync('wl-copy');
 	if (!wlCopyBin) return false;
 
+	terminateTrackedWlCopyProcs();
 	const safeMime = mime && !mime.startsWith('-') ? mime : undefined;
 	const argv = safeMime ? [wlCopyBin, '--type', safeMime] : [wlCopyBin];
 	let proc: ChildProcess | null = null;
 	try {
 		proc = spawn(argv, { stdout: 'ignore', stderr: 'ignore' });
-		await proc.writeStdin(bytes);
+		const spawned = proc;
+		trackedWlCopyProcs.add(spawned);
+		void spawned.exited
+			.then(() => {
+				trackedWlCopyProcs.delete(spawned);
+			})
+			.catch(() => {
+				trackedWlCopyProcs.delete(spawned);
+			});
+		await spawned.writeStdin(bytes);
 		return true;
 	} catch {
+		if (proc) {
+			try {
+				proc.kill('SIGKILL');
+			} catch {
+				// ignore
+			}
+			trackedWlCopyProcs.delete(proc);
+		}
 		return false;
 	} finally {
 		if (proc) {
@@ -167,9 +203,24 @@ async function copyImageFileToClipboard(filePath: string, mime: string): Promise
 	const bytes = await readFileBytesAsync(filePath);
 	if (!bytes || bytes.length === 0) return false;
 	const targetMime = mime || 'image/png';
-	const ok = await pipeBytesToWlCopy(bytes, targetMime);
-	if (ok) return true;
-	return copyImageBytesViaDesktop(bytes, targetMime);
+	if (copyImageBytesViaDesktop(bytes, targetMime)) return true;
+	return await pipeBytesToWlCopy(bytes, targetMime);
+}
+
+function copyTextViaDesktop(text: string): boolean {
+	const ok = copyImageBytesViaDesktop(
+		new TextEncoder().encode(text),
+		'text/plain;charset=utf-8'
+	);
+	if (!ok) return false;
+	clipboard.writeText(text);
+	return true;
+}
+
+async function copyTextToClipboard(text: string): Promise<void> {
+	if (copyTextViaDesktop(text)) return;
+	const ok = await pipeBytesToWlCopy(new TextEncoder().encode(text), 'text/plain;charset=utf-8');
+	if (!ok) clipboard.writeText(text);
 }
 
 function getPinnedImagesDir(): string {
@@ -264,10 +315,17 @@ class NativeClipboardProvider implements ClipboardContract {
 		this.#started = true;
 		this.#ctx.scope.add(() => this.stop());
 
-		this.#unsubLock = this.#ctx.on('lock:engaged', () => {
+		this.#unsubLock = this.#ctx.on('session:locked', (payload) => {
+			if (
+				payload &&
+				typeof payload === 'object' &&
+				(payload as { locked?: unknown }).locked === false
+			) {
+				return;
+			}
 			this.#lockOverlayEngaged = true;
 		});
-		this.#unsubUnlock = this.#ctx.on('lock:released', () => {
+		this.#unsubUnlock = this.#ctx.on('session:unlocked', () => {
 			this.#lockOverlayEngaged = false;
 			if (!this.#started || !this.#pendingListOnUnlock) return;
 			this.#pendingListOnUnlock = false;
@@ -368,6 +426,7 @@ class NativeClipboardProvider implements ClipboardContract {
 			this.#daemon.stop();
 			this.#daemon = null;
 		}
+		terminateTrackedWlCopyProcs();
 		if (this.#pinStore) {
 			this.#pinStore.destroy();
 			this.#pinStore = null;
@@ -534,11 +593,10 @@ class NativeClipboardProvider implements ClipboardContract {
 				this.#daemon.sendLine(`set ${id}`);
 				return;
 			}
-			// Restored pinned snippet or image not yet in current daemon session: re-serve via wl-copy / desktop clipboard
+			// Restored pinned snippet or image not yet in current daemon session: prefer in-process Gdk.Clipboard
 			// (shell-clipboard immediately captures Wayland clipboard updates over ext-data-control-v1)
 			if (entry.kind === 'text' && typeof entry.text === 'string') {
-				const ok = await pipeBytesToWlCopy(new TextEncoder().encode(entry.text), 'text/plain;charset=utf-8');
-				if (!ok) clipboard.writeText(entry.text);
+				await copyTextToClipboard(entry.text);
 			} else if (entry.kind === 'image' && entry.imagePath && fileExistsSync(entry.imagePath)) {
 				await copyImageFileToClipboard(entry.imagePath, entry.mime || 'image/png');
 			}
@@ -547,8 +605,7 @@ class NativeClipboardProvider implements ClipboardContract {
 
 		// Fallback: `cliphist` (zero shell!)
 		if (entry.kind === 'text' && typeof entry.text === 'string') {
-			const ok = await pipeBytesToWlCopy(new TextEncoder().encode(entry.text), 'text/plain;charset=utf-8');
-			if (!ok) clipboard.writeText(entry.text);
+			await copyTextToClipboard(entry.text);
 			return;
 		}
 
@@ -560,16 +617,13 @@ class NativeClipboardProvider implements ClipboardContract {
 		if (findProgramInPathSync('cliphist') && /^\d+$/.test(id)) {
 			const decoded = await execBinaryWithStdin(['cliphist', 'decode', id], null, 5000);
 			if (decoded.ok && decoded.stdout.byteLength > 0) {
-				const ok = await pipeBytesToWlCopy(
-					decoded.stdout,
-					entry.kind === 'image' ? entry.mime : 'text/plain;charset=utf-8'
-				);
-				if (!ok) {
-					if (entry.kind === 'image') {
-						copyImageBytesViaDesktop(decoded.stdout, entry.mime || 'image/png');
-					} else {
-						clipboard.writeText(new TextDecoder('utf-8').decode(decoded.stdout));
+				if (entry.kind === 'image') {
+					const targetMime = entry.mime || 'image/png';
+					if (!copyImageBytesViaDesktop(decoded.stdout, targetMime)) {
+						await pipeBytesToWlCopy(decoded.stdout, targetMime);
 					}
+				} else {
+					await copyTextToClipboard(new TextDecoder('utf-8').decode(decoded.stdout));
 				}
 			}
 		}

@@ -314,8 +314,7 @@ export const renderer = createRenderer<SvelteGtkNodes>({
 	},
 
 	setAttribute(element: GtkElementNode, key: string, value: any) {
-		const isPrimitive = value === null || (typeof value !== 'object' && typeof value !== 'function');
-		if (isPrimitive && element.attributes.has(key) && element.attributes.get(key) === value) {
+		if (element.attributes.has(key) && Object.is(element.attributes.get(key), value)) {
 			return;
 		}
 		element.attributes.set(key, value);

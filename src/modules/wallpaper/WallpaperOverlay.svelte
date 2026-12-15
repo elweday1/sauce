@@ -6,7 +6,7 @@
 	import { untrack } from 'svelte';
 	import type { ModuleContext } from '#host';
 	import { monitors as desktopMonitors } from '#sys/desktop';
-	import { createModalTransition, MatIcon } from '#ui';
+	import { createModalTransition, evictThumbnailCache, getA11yStore, MatIcon } from '#ui';
 	import { focusTrap, shortcut } from '#ui/a11y';
 	import { MonitorQuery } from '#ui/surface';
 	import { blurTarget } from '#ui/theme';
@@ -23,10 +23,23 @@
 		monitor?: any;
 	} = $props();
 
-	const inputMode = $derived(wallpaperStore.getInputMode(ctx));
+	const a11yStore = getA11yStore();
 	const compositor = $derived(wallpaperStore.getCompositor(ctx));
 	const hasOverview = $derived(Boolean(compositor?.overview));
-	const isTablet = $derived(Boolean(inputMode?.tabletMode));
+	const overviewOpen = $derived(Boolean(compositor?.overview?.isOpen));
+	const isTablet = $derived(Boolean(a11yStore.current.largeTargets));
+
+	let wasPickerMounted = false;
+	$effect(() => {
+		if (mounted) {
+			wasPickerMounted = true;
+			return;
+		}
+		if (wasPickerMounted) {
+			wasPickerMounted = false;
+			evictThumbnailCache();
+		}
+	});
 
 	const monitorQuery = new MonitorQuery();
 	const monitors = $derived.by(() => {
@@ -70,20 +83,27 @@
 	let entered = $state(false);
 	let exiting = $state(false);
 
-	const modalTransition = createModalTransition({
-		getOpen: () => wallpaperStore.pickerOpen,
-		setWindowVisible: (v) => {
-			mounted = v;
+	const modalTransition = createModalTransition(
+		{
+			getOpen: () => wallpaperStore.pickerOpen,
+			setWindowVisible: (v) => {
+				mounted = v;
+			},
+			getWindowVisible: () => mounted,
+			setEntered: (v) => {
+				entered = v;
+			},
+			setClosing: (v) => {
+				exiting = v;
+			},
+			getClosing: () => exiting
 		},
-		getWindowVisible: () => mounted,
-		setEntered: (v) => {
-			entered = v;
-		},
-		setClosing: (v) => {
-			exiting = v;
-		},
-		getClosing: () => exiting
-	});
+		{
+			enterDurationMs: 185,
+			exitDurationMs: 175,
+			spring: true
+		}
+	);
 
 	$effect(() => {
 		const open = wallpaperStore.pickerOpen;
@@ -112,8 +132,14 @@
 		height={entry.height}
 		scale={entry.scale}
 	/>
-	{#if hasOverview}
-		<OverviewBackdrop monitor={entry.monitor} width={entry.width} height={entry.height} />
+	{#if hasOverview && overviewOpen}
+		<OverviewBackdrop
+			monitor={entry.monitor}
+			width={entry.width}
+			height={entry.height}
+			scale={entry.scale}
+			active={overviewOpen}
+		/>
 	{/if}
 {/each}
 
@@ -122,7 +148,7 @@
 	<window
 		class={['shell-wallpapers-window', { 'tablet-mode': isTablet }]}
 		namespace="shell-wallpapers"
-		layer="overlay"
+		layer="top"
 		anchor="top bottom left right"
 		exclusivity="ignore"
 		keymode={exiting ? 'none' : 'exclusive'}
@@ -144,9 +170,9 @@
 				aria-label="Close wallpaper picker"
 				onclick={() => wallpaperStore.closePicker()}
 			/>
-			<box type="overlay" halign="center" valign="center">
+			<fixed type="overlay" overflow="visible" halign="center" valign="center" {@attach modalTransition.attachStage}>
 				<box
-					class="wp-modal-dialog"
+					class="shell-surface-popover wp-modal-dialog"
 					class:entered
 					class:exiting
 					{@attach modalTransition.attachDialog}
@@ -195,7 +221,7 @@
 						gridHeight={310}
 					/>
 				</box>
-			</box>
+			</fixed>
 		</overlay>
 	</window>
 {/if}

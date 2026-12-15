@@ -12,21 +12,28 @@
 		announce,
 		desktopStyle,
 		focusTrap,
+		getAnimationScale,
 		getGI,
+		getRefreshRateDt,
 		isReducedMotion,
 		liquidGlassBackdrop,
 		scaleDuration,
+		scaleSpringDt,
 		setup,
 		shortcut,
-		SignalScope
+		SignalScope,
+		springFromDurationBounce,
+		stepSpring,
+		type SpringState
 	} from '#gtk';
 	import A11yQuickPanel from './A11yQuickPanel.svelte';
 	import BlurredBackdrop from './BlurredBackdrop.svelte';
 	import CoverImage from './CoverImage.svelte';
 	import MatIcon from './Icon.svelte';
 	import PasswordIndicator from './PasswordIndicator.svelte';
-	import { applyA11yToWindow } from '../lib/a11y-state.ts';
+	import { applyA11yToWindow, getA11yStore } from '../lib/a11y-state.ts';
 	import { loadBlurredTextureAsync, peekBlurTextureCache } from '../lib/blurred-backdrop-cache.ts';
+	import { setFixedChildTransform } from '../lib/surface.ts';
 	import type {
 		A11ySettingsState,
 		AuthScreenGlassContext,
@@ -83,6 +90,7 @@
 		isLockedOut = false,
 		lockoutRemainingSec = 0,
 		errorMessage = '',
+		errorSeq = 0,
 		statusLine = '',
 		statusClickable = false,
 		statusAriaLabel = '',
@@ -152,6 +160,7 @@
 		isLockedOut?: boolean;
 		lockoutRemainingSec?: number;
 		errorMessage?: string;
+		errorSeq?: number;
 		statusLine?: string;
 		statusClickable?: boolean;
 		statusAriaLabel?: string;
@@ -178,23 +187,200 @@
 	let enteredByMonitor = $state<Record<string, boolean>>({});
 	let stageByMonitor = $state.raw<Record<string, any>>({});
 	let glassTexByMonitor = $state.raw<Record<string, any>>({});
+	let errorPulse = $state(false);
+	let errorShake = $state(false);
+	let themeAccentRgb = $state<[number, number, number] | undefined>(undefined);
 	let entryWidget: any = null;
 	let activeWindowWidget: any = null;
 	const mountedWindows = new Set<any>();
+	const pendingEnterByMonitor = new Map<string, Set<() => void>>();
+	const activeExitRunners = new Set<() => void>();
 	let lastSpokenSeq = 0;
 
-	const isGlassTheme = $derived(
-		desktopStyle.getToken<string>('material.finish', 'glass') === 'glass' &&
-			desktopStyle.getToken<boolean>('material.blur.enabled', true)
-	);
+	const a11yStore = getA11yStore();
 
-	// Repaint active stages when glass vs opaque material toggles live
+	const isHighContrast = $derived(
+		Boolean(a11yStore.current.highContrast || desktopStyle.highContrast)
+	);
+	const isReduceTransparency = $derived(
+		Boolean(a11yStore.current.reduceTransparency || desktopStyle.prefersReducedTransparency)
+	);
+	const themeFinish = $derived.by(() => {
+		void desktopStyle.themeRevision;
+		return desktopStyle.getToken<string>('material.finish', 'glass');
+	});
+	const isGlassTheme = $derived.by(() => {
+		void desktopStyle.themeRevision;
+		return (
+			!isHighContrast &&
+			!isReduceTransparency &&
+			themeFinish === 'glass' &&
+			desktopStyle.getToken<boolean>('material.blur.enabled', true)
+		);
+	});
+	const isTextureGrid = $derived.by(() => {
+		void desktopStyle.themeRevision;
+		return desktopStyle.getToken<string>('material.texture.kind', 'none') === 'grid';
+	});
+	const chromeElevation = $derived.by(() => {
+		void desktopStyle.themeRevision;
+		return desktopStyle.getToken<string>('chrome.elevation', 'refract');
+	});
+	const emphasisActive = $derived.by(() => {
+		void desktopStyle.themeRevision;
+		return desktopStyle.getToken<string>('emphasis.active', 'highlight');
+	});
+	const headersUpper = $derived.by(() => {
+		void desktopStyle.themeRevision;
+		return desktopStyle.getToken<string>('typography.headers', 'normal') === 'upper';
+	});
+
+	function lookupStyleColorRgb(widget: any, colorName: string): [number, number, number] | undefined {
+		try {
+			const ctx = widget?.get_style_context?.();
+			if (!ctx || typeof ctx.lookup_color !== 'function') return undefined;
+			const res = ctx.lookup_color(colorName);
+			if (Array.isArray(res) && res[0] && res[1]) {
+				return [res[1].red ?? 0.5, res[1].green ?? 0.5, res[1].blue ?? 0.5];
+			}
+		} catch {
+			// ignore
+		}
+		return undefined;
+	}
+
+	function syncThemeAccentRgb(): void {
+		if (!entryWidget) return;
+		if (isHighContrast) {
+			themeAccentRgb =
+				lookupStyleColorRgb(entryWidget, 'window_fg_color') ?? [1, 1, 1];
+			return;
+		}
+		themeAccentRgb =
+			lookupStyleColorRgb(entryWidget, 'accent_bg_color') ??
+			lookupStyleColorRgb(entryWidget, 'window_fg_color');
+	}
+
+	// Repaint active stages and sync password shape accent when theme or a11y changes live
 	$effect(() => {
+		void desktopStyle.themeRevision;
 		void isGlassTheme;
+		void isHighContrast;
+		void isReduceTransparency;
+		syncThemeAccentRgb();
 		for (const stage of Object.values(stageByMonitor)) {
 			stage?.queue_draw?.();
 		}
 	});
+
+	// Trigger tactile non-blur auth error feedback on new failures (works cleanly on repeated attempts)
+	let prevErrorSeq = 0;
+	let prevErrorMsg = '';
+	let errorPulseTimer: ReturnType<typeof setTimeout> | null = null;
+	let errorShakeTimer: ReturnType<typeof setTimeout> | null = null;
+	let errorRestartTimer: ReturnType<typeof setTimeout> | null = null;
+
+	function triggerAuthErrorFeedback(): void {
+		if (errorPulseTimer !== null) {
+			clearTimeout(errorPulseTimer);
+			errorPulseTimer = null;
+		}
+		if (errorShakeTimer !== null) {
+			clearTimeout(errorShakeTimer);
+			errorShakeTimer = null;
+		}
+		if (errorRestartTimer !== null) {
+			clearTimeout(errorRestartTimer);
+			errorRestartTimer = null;
+		}
+
+		errorPulse = true;
+		const pulseMs = Math.max(180, scaleDuration(480) || 480);
+		errorPulseTimer = setTimeout(() => {
+			errorPulseTimer = null;
+			errorPulse = false;
+		}, pulseMs);
+
+		const shakeDur = scaleDuration(320);
+		if (isReducedMotion() || getAnimationScale() <= 0 || shakeDur <= 0) {
+			errorShake = false;
+			return;
+		}
+
+		const startShake = () => {
+			errorShake = true;
+			errorShakeTimer = setTimeout(() => {
+				errorShakeTimer = null;
+				errorShake = false;
+			}, shakeDur + 40);
+		};
+
+		if (errorShake) {
+			errorShake = false;
+			errorRestartTimer = setTimeout(() => {
+				errorRestartTimer = null;
+				startShake();
+			}, 18);
+		} else {
+			startShake();
+		}
+	}
+
+	$effect(() => {
+		const seqChanged = errorSeq !== prevErrorSeq && errorSeq > 0;
+		const appeared = Boolean(errorMessage) && errorMessage !== prevErrorMsg && errorSeq === 0;
+		prevErrorSeq = errorSeq;
+		prevErrorMsg = errorMessage;
+		if (seqChanged || appeared) {
+			triggerAuthErrorFeedback();
+		}
+	});
+
+	// Return focus smoothly to password entry when closing A11y panel
+	let prevA11yOpen = false;
+	$effect(() => {
+		const wasOpen = prevA11yOpen;
+		prevA11yOpen = a11yOpen;
+		if (wasOpen && !a11yOpen && !unlocking) {
+			setTimeout(() => {
+				try {
+					entryWidget?.grab_focus?.();
+				} catch {
+					// ignore
+				}
+			}, 40);
+		}
+	});
+
+	$effect(() => {
+		if (!unlocking) return;
+		for (const runExit of activeExitRunners) {
+			runExit();
+		}
+	});
+
+	function queueDrawGlassHosts(root: any): void {
+		if (!root) return;
+		try {
+			if (root.has_css_class?.('lock-glass-host')) {
+				root.queue_draw?.();
+			}
+			let child = root.get_first_child?.();
+			while (child) {
+				queueDrawGlassHosts(child);
+				child = child.get_next_sibling?.();
+			}
+		} catch {
+			// ignore
+		}
+	}
+
+	function flushMonitorEnter(monKey: string): void {
+		const callbacks = pendingEnterByMonitor.get(monKey);
+		if (!callbacks) return;
+		pendingEnterByMonitor.delete(monKey);
+		for (const fn of callbacks) fn();
+	}
 
 	// Preload shared frosted GPU wallpaper textures (radius 14) only when Liquid Glass is active
 	$effect(() => {
@@ -300,21 +486,244 @@
 	const focusEntry = setup((wgt: any) => {
 		entryWidget = wgt;
 		const extraCleanup = onEntryAttach?.(wgt);
+		syncThemeAccentRgb();
 		refreshCapsLock(false);
-		const t = setTimeout(() => {
+		const tryFocus = () => {
 			try {
 				wgt.grab_focus?.();
 				refreshCapsLock(false);
 			} catch {
 				// ignore
 			}
-		}, 40);
+		};
+		if (wgt.get_mapped?.()) tryFocus();
+		const t = setTimeout(tryFocus, 40);
 		return () => {
 			clearTimeout(t);
 			extraCleanup?.();
 			if (entryWidget === wgt) entryWidget = null;
 		};
 	});
+
+	/**
+	 * 180 Hz VSync-locked `Gtk.Fixed` (`setFixedChildTransform`) spring choreography
+	 * for non-tearing movement of `.lock-glass-host` cards and foreground hero elements.
+	 * Clears `GskTransform` (`null`) immediately on settle for 0% idle overhead.
+	 */
+	function attachFixedSpring(kind: 'clock' | 'center' | 'panel', monKey: string) {
+		return setup((child: any) => {
+			const GLib = getGI('GLib', '2.0');
+			const fixed = child?.get_parent?.();
+			let tickId: number | null = null;
+			let pendingFn: (() => void) | null = null;
+			let exited = false;
+
+			const stopTick = () => {
+				if (tickId !== null) {
+					const id = tickId;
+					tickId = null;
+					try {
+						child.remove_tick_callback?.(id);
+					} catch {
+						// ignore
+					}
+				}
+			};
+
+			const queueHosts = () => {
+				queueDrawGlassHosts(child);
+				stageByMonitor[monKey]?.queue_draw?.();
+			};
+
+			const runSpring = (opts: {
+				fromY: number;
+				toY: number;
+				fromScale: number;
+				toScale: number;
+				fromOpacity: number;
+				toOpacity: number;
+				durationMs: number;
+				bounce: number;
+			}) => {
+				stopTick();
+				const durMs = scaleDuration(opts.durationMs);
+				if (
+					!fixed ||
+					isReducedMotion() ||
+					getAnimationScale() <= 0 ||
+					durMs <= 0 ||
+					typeof child.add_tick_callback !== 'function'
+				) {
+					if (opts.toOpacity > 0) setFixedChildTransform(fixed, child, null);
+					child.set_opacity?.(opts.toOpacity);
+					queueHosts();
+					return;
+				}
+
+				const bounceScale = untrack(() => chromeElevation) === 'refract' ? 1 : 0.35;
+				const basePhysics = springFromDurationBounce(durMs / 1000, opts.bounce * bounceScale);
+				const yPhysics = { ...basePhysics, posEps: 0.15, velEps: 1.0 };
+				const sPhysics = { ...basePhysics, posEps: 0.001, velEps: 0.01 };
+				const yState: SpringState = { value: opts.fromY, velocity: 0 };
+				const sState: SpringState = { value: opts.fromScale, velocity: 0 };
+				let lastUs = 0;
+				let startUs = 0;
+				const fadeMs = Math.max(80, durMs * 0.62);
+
+				const w0 = Math.max(1, child.get_width?.() || 396);
+				const h0 = Math.max(1, child.get_height?.() || 180);
+				setFixedChildTransform(fixed, child, {
+					y: opts.fromY,
+					scaleX: opts.fromScale,
+					scaleY: opts.fromScale,
+					originX: w0 / 2,
+					originY: h0 / 2
+				});
+				child.set_opacity?.(opts.fromOpacity);
+				queueHosts();
+
+				tickId = child.add_tick_callback((_w: any, clock: any) => {
+					const nowUs =
+						clock?.get_frame_time?.() ??
+						(GLib?.get_monotonic_time?.() ?? performance.now() * 1000);
+					if (lastUs === 0) {
+						lastUs = nowUs;
+						startUs = nowUs;
+						return GLib?.SOURCE_CONTINUE ?? true;
+					}
+					const dt = scaleSpringDt(
+						Math.min(0.05, Math.max(0.0005, (nowUs - lastUs) / 1_000_000 || getRefreshRateDt(child)))
+					);
+					lastUs = nowUs;
+
+					const yActive = stepSpring(yState, opts.toY, dt, yPhysics);
+					const sActive = stepSpring(sState, opts.toScale, dt, sPhysics);
+					const elapsedMs = Math.max(0, (nowUs - startUs) / 1000);
+					const opT = Math.min(1, elapsedMs / fadeMs);
+					const opEased =
+						opts.toOpacity >= opts.fromOpacity
+							? 1 - Math.pow(1 - opT, 3)
+							: opT * opT;
+					child.set_opacity?.(
+						opts.fromOpacity + (opts.toOpacity - opts.fromOpacity) * opEased
+					);
+
+					const curW = Math.max(1, child.get_width?.() || w0);
+					const curH = Math.max(1, child.get_height?.() || h0);
+					if (!yActive && !sActive && opT >= 1) {
+						tickId = null;
+						if (opts.toOpacity > 0) {
+							setFixedChildTransform(fixed, child, null);
+						} else {
+							setFixedChildTransform(fixed, child, {
+								y: opts.toY,
+								scaleX: opts.toScale,
+								scaleY: opts.toScale,
+								originX: curW / 2,
+								originY: curH / 2
+							});
+						}
+						child.set_opacity?.(opts.toOpacity);
+						queueHosts();
+						return GLib?.SOURCE_REMOVE ?? false;
+					}
+
+					setFixedChildTransform(fixed, child, {
+						y: yState.value,
+						scaleX: sState.value,
+						scaleY: sState.value,
+						originX: curW / 2,
+						originY: curH / 2
+					});
+					queueHosts();
+					return GLib?.SOURCE_CONTINUE ?? true;
+				});
+			};
+
+			const runEnter = () => {
+				if (exited || untrack(() => unlocking)) return;
+				if (kind === 'clock') {
+					runSpring({
+						fromY: -10,
+						toY: 0,
+						fromScale: 0.985,
+						toScale: 1,
+						fromOpacity: 0,
+						toOpacity: 1,
+						durationMs: 320,
+						bounce: 0.06
+					});
+				} else if (kind === 'panel') {
+					runSpring({
+						fromY: 12,
+						toY: 0,
+						fromScale: 0.972,
+						toScale: 1,
+						fromOpacity: 0,
+						toOpacity: 1,
+						durationMs: 220,
+						bounce: 0.08
+					});
+				} else {
+					runSpring({
+						fromY: 16,
+						toY: 0,
+						fromScale: 0.96,
+						toScale: 1,
+						fromOpacity: 0,
+						toOpacity: 1,
+						durationMs: 300,
+						bounce: 0.08
+					});
+				}
+			};
+
+			const runExit = () => {
+				if (exited) return;
+				exited = true;
+				runSpring({
+					fromY: 0,
+					toY: kind === 'clock' ? -8 : 10,
+					fromScale: 1,
+					toScale: kind === 'clock' ? 0.985 : 0.965,
+					fromOpacity: 1,
+					toOpacity: 0,
+					durationMs: 175,
+					bounce: 0
+				});
+			};
+
+			activeExitRunners.add(runExit);
+
+			const alreadyEntered = untrack(() => Boolean(enteredByMonitor[monKey]));
+			if (untrack(() => unlocking)) {
+				runExit();
+			} else if (alreadyEntered) {
+				runEnter();
+			} else {
+				if (!isReducedMotion() && getAnimationScale() > 0 && scaleDuration(300) > 0) {
+					child.set_opacity?.(0);
+				}
+				let set = pendingEnterByMonitor.get(monKey);
+				if (!set) {
+					set = new Set();
+					pendingEnterByMonitor.set(monKey, set);
+				}
+				pendingFn = runEnter;
+				set.add(pendingFn);
+			}
+
+			return () => {
+				stopTick();
+				activeExitRunners.delete(runExit);
+				if (pendingFn) {
+					const set = pendingEnterByMonitor.get(monKey);
+					set?.delete(pendingFn);
+					if (set && set.size === 0) pendingEnterByMonitor.delete(monKey);
+				}
+			};
+		});
+	}
 
 	const windowByMonitorKey = new Map<string, any>();
 
@@ -380,15 +789,46 @@
 				clearHandles();
 				stage.set_opacity?.(1);
 				enteredByMonitor = { ...enteredByMonitor, [monKey]: true };
+				flushMonitorEnter(monKey);
 			};
 
 			const startEntrance = () => {
 				if (started) return;
 				started = true;
-				if (isReducedMotion()) {
+				if (isReducedMotion() || getAnimationScale() <= 0) {
 					finishInstant();
 					return;
 				}
+
+				const isNativeLock = untrack(() => Boolean(useNativeSessionLock));
+				if (isNativeLock) {
+					// Keep opaque frame 0 under ext-session-lock-v1; only animate foreground chrome in
+					stage.set_opacity?.(1);
+					if (typeof stage.add_tick_callback !== 'function') {
+						fallbackTimer = setTimeout(() => {
+							fallbackTimer = null;
+							enteredByMonitor = { ...enteredByMonitor, [monKey]: true };
+							flushMonitorEnter(monKey);
+						}, 16);
+						return;
+					}
+					let committedFrame0 = false;
+					stage.queue_draw?.();
+					tickId = stage.add_tick_callback((w: any) => {
+						w.set_opacity?.(1);
+						if (!committedFrame0) {
+							committedFrame0 = true;
+							w.queue_draw?.();
+							return GLib?.SOURCE_CONTINUE ?? true;
+						}
+						tickId = null;
+						enteredByMonitor = { ...enteredByMonitor, [monKey]: true };
+						flushMonitorEnter(monKey);
+						return GLib?.SOURCE_REMOVE ?? false;
+					});
+					return;
+				}
+
 				stage.set_opacity?.(0.01);
 
 				if (typeof stage.add_tick_callback !== 'function') {
@@ -426,6 +866,7 @@
 						phaseStep = 2;
 						startUs = nowUs;
 						enteredByMonitor = { ...enteredByMonitor, [monKey]: true };
+						flushMonitorEnter(monKey);
 						w.set_opacity?.(0.04);
 						w.queue_draw?.();
 						return GLib?.SOURCE_CONTINUE ?? true;
@@ -447,14 +888,31 @@
 				});
 			};
 
-			enteredByMonitor = { ...enteredByMonitor, [monKey]: isReducedMotion() };
-			if (!isReducedMotion()) stage.set_opacity?.(0.01);
+			const immediateEnter = isReducedMotion() || getAnimationScale() <= 0;
+			enteredByMonitor = { ...enteredByMonitor, [monKey]: immediateEnter };
+			if (!immediateEnter && !untrack(() => Boolean(useNativeSessionLock))) {
+				stage.set_opacity?.(0.01);
+			} else {
+				stage.set_opacity?.(1);
+			}
 
 			scope.connect(stage, 'map', startEntrance);
 			if (stage.get_mapped?.()) startEntrance();
 
 			scope.add(clearHandles);
 			scope.add(() => {
+				if (errorPulseTimer !== null) {
+					clearTimeout(errorPulseTimer);
+					errorPulseTimer = null;
+				}
+				if (errorShakeTimer !== null) {
+					clearTimeout(errorShakeTimer);
+					errorShakeTimer = null;
+				}
+				if (errorRestartTimer !== null) {
+					clearTimeout(errorRestartTimer);
+					errorRestartTimer = null;
+				}
 				if (stageByMonitor[monKey] === stage) {
 					const next = { ...stageByMonitor };
 					delete next[monKey];
@@ -468,6 +926,7 @@
 
 {#each monitors as mon, idx (mon.key)}
 	{@const isFocusedMon = mon.key === activeMonitorKey || (!activeMonitorKey && idx === 0)}
+	{@const hasWallpaper = Boolean(mon.wallpaperPath) && !isHighContrast && !isReduceTransparency}
 	{@const stagePhase = unlocking
 		? 'exit'
 		: enteredByMonitor[mon.key]
@@ -479,7 +938,15 @@
 		monitorKey: mon.key
 	}}
 	<window
-		class={['shell-lock-window', 'no-blur', { 'tablet-mode': isTablet, unlocking }]}
+		class={[
+			'shell-lock-window',
+			'no-blur',
+			{
+				'tablet-mode': isTablet,
+				'native-session-lock': useNativeSessionLock,
+				unlocking
+			}
+		]}
 		{namespace}
 		layer={useNativeSessionLock ? undefined : 'overlay'}
 		anchor={useNativeSessionLock ? undefined : 'top bottom left right'}
@@ -497,7 +964,19 @@
 	>
 		<overlay
 			class="lock-stage"
+			class:native-lock={useNativeSessionLock}
 			class:auth-theme-opaque={!isGlassTheme}
+			class:auth-texture-grid={isTextureGrid && !isHighContrast}
+			class:auth-elevation-offset={chromeElevation === 'offset'}
+			class:auth-elevation-hairline={chromeElevation === 'hairline'}
+			class:auth-elevation-shadow={chromeElevation === 'shadow'}
+			class:auth-emphasis-invert={emphasisActive === 'invert'}
+			class:auth-emphasis-underline={emphasisActive === 'underline'}
+			class:auth-emphasis-tonal={emphasisActive === 'tonal'}
+			class:auth-headers-upper={headersUpper}
+			class:auth-high-contrast={isHighContrast}
+			class:auth-reduced-transparency={isReduceTransparency}
+			class:auth-no-wallpaper={!hasWallpaper}
 			class:phase-enter={stagePhase === 'enter'}
 			class:phase-shown={stagePhase === 'shown'}
 			class:phase-exit={stagePhase === 'exit'}
@@ -506,14 +985,18 @@
 			{@attach attachStage(mon.key)}
 		>
 			<box class="lock-backdrop-wrap" hexpand vexpand>
-				<BlurredBackdrop
-					file={mon.wallpaperPath}
-					width={mon.width}
-					height={mon.height}
-					blurRadius={2}
-					dim={0.14}
-					vignette={true}
-				/>
+				{#if hasWallpaper}
+					<BlurredBackdrop
+						file={mon.wallpaperPath}
+						width={mon.width}
+						height={mon.height}
+						blurRadius={2}
+						dim={isGlassTheme ? 0.16 : 0.24}
+						vignette={true}
+					/>
+				{:else}
+					<box class="lock-backdrop-solid" hexpand vexpand />
+				{/if}
 			</box>
 
 			<box
@@ -660,288 +1143,321 @@
 					spacing={24}
 				>
 					{#if showClock}
-						<box class="lock-hero-clock" orientation="vertical" halign="center" spacing={2}>
-							<label class="lock-date">{fullDate}</label>
-							<label class="lock-clock shell-num">{clockTime}</label>
-						</box>
+						<fixed class="lock-clock-fixed" halign="center" valign="center">
+							<box
+								class="lock-hero-clock"
+								orientation="vertical"
+								halign="center"
+								spacing={2}
+								{@attach attachFixedSpring('clock', mon.key)}
+							>
+								<label class="lock-date">{fullDate}</label>
+								<label class="lock-clock shell-num">{clockTime}</label>
+							</box>
+						</fixed>
 					{/if}
 
 					{#if isFocusedMon}
 						{#if a11yOpen}
-							<overlay
-								class="lock-a11y-card lock-glass-host lock-glass-modal"
-								hexpand={false}
-								vexpand={false}
-								halign="center"
-								valign="center"
-								{@attach liquidGlassBackdrop({
-									getStage: () => stageByMonitor[mon.key] ?? null,
-									getTexture: () => glassTexByMonitor[mon.key] ?? null,
-									radius: 26,
-									surface: 'modal'
-								})}
-							>
-								<box type="overlay" class="lock-a11y-inner" width-request={372}>
-									<A11yQuickPanel
-										{inputMode}
-										compact={true}
-										showHeader={true}
-										showBack={true}
-										targetWindows={getTargetWindows ? getTargetWindows() : [...mountedWindows]}
-										onback={() => onCloseA11y?.()}
-										onchange={(st) => onA11yChange?.(st)}
-									/>
-								</box>
-							</overlay>
-						{:else}
-							<box class="lock-auth-stack" orientation="vertical" spacing={14} halign="center">
-								<!-- Borderless Floating User Avatar & Name -->
-								<box orientation="vertical" spacing={8} halign="center">
-									{#if showAvatar}
-										{#if avatarPath}
-											<box class="lock-avatar-img" halign="center" valign="center">
-												<CoverImage
-													file={avatarPath}
-													width={72}
-													height={72}
-													radius={36}
-													label={`${displayName} avatar`}
-												/>
-											</box>
-										{:else}
-											<box
-												class="lock-avatar"
-												width-request={72}
-												height-request={72}
-												hexpand={false}
-												vexpand={false}
-												halign="center"
-												valign="center"
-											>
-												<label class="lock-avatar-text" hexpand vexpand xalign={0.5} yalign={0.5}>
-													{initials}
-												</label>
-											</box>
-										{/if}
-									{/if}
-
-									<box spacing={6} halign="center" valign="center">
-										<label class="lock-user-name">{displayName}</label>
-										{#if identityExtra}
-											{@render identityExtra(glassCtx)}
-										{/if}
-									</box>
-								</box>
-
-								{#if beforeCapsule}
-									{@render beforeCapsule(glassCtx)}
-								{/if}
-
-								<!-- M3 Expressive Liquid Glass Auth Capsule -->
+							<fixed class="lock-center-fixed" halign="center" valign="center">
 								<overlay
-									class="lock-auth-glass lock-glass-host lock-glass-pill"
+									class="lock-a11y-card lock-glass-host lock-glass-modal"
 									hexpand={false}
 									vexpand={false}
 									halign="center"
 									valign="center"
+									{@attach attachFixedSpring('panel', mon.key)}
 									{@attach liquidGlassBackdrop({
 										getStage: () => stageByMonitor[mon.key] ?? null,
 										getTexture: () => glassTexByMonitor[mon.key] ?? null,
-										radius: 999,
+										radius: 26,
 										surface: 'modal'
 									})}
 								>
-									<box
-										type="overlay"
-										class="lock-auth-capsule"
-										class:has-error={Boolean(errorMessage)}
-										width-request={396}
-										spacing={6}
-										halign="center"
-										valign="center"
-									>
-										<box class="lock-input-lead" valign="center" can-target={false}>
-											<MatIcon
-												name={awaitingSecondFactor ? 'key' : leadIcon}
-												size={16}
-												class="lock-input-icon"
-											/>
-										</box>
-
-										<overlay hexpand valign="center">
-											<entry
-												{@attach focusEntry}
-												hexpand
-												class="lock-entry"
-												class:masked-shapes={promptStyle === 'secret' &&
-													!showPassword &&
-													passwordValue.length > 0}
-												visibility={promptStyle === 'visible' || showPassword}
-												sensitive={!authenticating && !isLockedOut}
-												placeholder-text={isLockedOut
-													? `Wait ${lockoutRemainingSec}s…`
-													: promptLabel || 'Enter password…'}
-												aria-label={awaitingSecondFactor ? promptLabel : 'Password'}
-												onfocus={() => {
-													if (inputMode?.tabletMode) {
-														void Promise.resolve(inputMode.showOsk?.()).catch(() => {});
-													}
-												}}
-												onkeydown={() => refreshCapsLock(true)}
-												onkeyup={() => refreshCapsLock(true)}
-												oninput={(val: string) => {
-													refreshCapsLock(false);
-													onPasswordInput?.(val ?? '');
-												}}
-												onactivate={() => void triggerSubmit()}
-											/>
-											<box type="overlay" hexpand vexpand can-target={false}>
-												<PasswordIndicator
-													count={passwordValue.length}
-													visible={promptStyle === 'secret' && !showPassword}
-												/>
-											</box>
-										</overlay>
-
-										{#if capsLockOn}
-											<label
-												class="lock-caps-badge"
-												valign="center"
-												xalign={0.5}
-												yalign={0.5}
-												accessible-role="alert"
-												aria-label="Caps Lock is on"
-											>
-												CAPS
-											</label>
-										{/if}
-
-										{#if promptStyle === 'secret'}
-											<button
-												class="lock-util-btn"
-												class:active={showPassword}
-												width-request={isTablet ? 44 : 36}
-												height-request={isTablet ? 44 : 36}
-												hexpand={false}
-												valign="center"
-												focusable
-												aria-pressed={showPassword}
-												aria-label={showPassword ? 'Hide password' : 'Show password'}
-												tooltip={showPassword ? 'Hide Password' : 'Show Password'}
-												onclick={() => onToggleShowPassword?.()}
-											>
-												<MatIcon
-													name={showPassword ? 'visibility_off' : 'visibility'}
-													size={17}
-												/>
-											</button>
-										{/if}
-
-										{#if showOskBtn && onToggleOsk}
-											<button
-												class="lock-util-btn"
-												class:active={Boolean(inputMode?.oskVisible)}
-												width-request={isTablet ? 44 : 36}
-												height-request={isTablet ? 44 : 36}
-												hexpand={false}
-												valign="center"
-												focusable
-												aria-pressed={Boolean(inputMode?.oskVisible)}
-												aria-label="Toggle on-screen keyboard"
-												tooltip="On-Screen Keyboard"
-												onclick={() => onToggleOsk?.()}
-											>
-												<MatIcon name="keyboard" size={17} />
-											</button>
-										{/if}
-
-										<button
-											class="lock-submit-btn"
-											width-request={isTablet ? 44 : 40}
-											height-request={isTablet ? 44 : 40}
-											hexpand={false}
-											valign="center"
-											focusable
-											aria-label={submitLabel}
-											tooltip={isLockedOut
-												? `Locked out (${lockoutRemainingSec}s)`
-												: submitLabel}
-											sensitive={!authenticating && !isLockedOut}
-											onclick={() => void triggerSubmit()}
-										>
-											<MatIcon
-												name={authenticating || isLockedOut ? 'hourglass_top' : 'arrow_forward'}
-												size={18}
-											/>
-										</button>
+									<box type="overlay" class="lock-a11y-inner" width-request={372}>
+										<A11yQuickPanel
+											{inputMode}
+											compact={true}
+											showHeader={true}
+											showBack={true}
+											targetWindows={getTargetWindows ? getTargetWindows() : [...mountedWindows]}
+											onback={() => onCloseA11y?.()}
+											onchange={(st) => onA11yChange?.(st)}
+										/>
 									</box>
 								</overlay>
+							</fixed>
+						{:else}
+							<fixed class="lock-center-fixed" halign="center" valign="center">
+								<box
+									class="lock-auth-stack"
+									orientation="vertical"
+									spacing={14}
+									halign="center"
+									{@attach attachFixedSpring('center', mon.key)}
+								>
+									<!-- Borderless Floating User Avatar & Name -->
+									<box orientation="vertical" spacing={8} halign="center">
+										{#if showAvatar}
+											{#if avatarPath}
+												<box class="lock-avatar-img" halign="center" valign="center">
+													<CoverImage
+														file={avatarPath}
+														width={72}
+														height={72}
+														radius={36}
+														label={`${displayName} avatar`}
+													/>
+												</box>
+											{:else}
+												<box
+													class="lock-avatar"
+													width-request={72}
+													height-request={72}
+													hexpand={false}
+													vexpand={false}
+													halign="center"
+													valign="center"
+												>
+													<label class="lock-avatar-text" hexpand vexpand xalign={0.5} yalign={0.5}>
+														{initials}
+													</label>
+												</box>
+											{/if}
+										{/if}
 
-								{#if errorMessage || isLockedOut}
-									<box
-										class="lock-error-pill"
-										spacing={6}
+										<box spacing={6} halign="center" valign="center">
+											<label class="lock-user-name">{displayName}</label>
+											{#if identityExtra}
+												{@render identityExtra(glassCtx)}
+											{/if}
+										</box>
+									</box>
+
+									{#if beforeCapsule}
+										{@render beforeCapsule(glassCtx)}
+									{/if}
+
+									<!-- M3 Expressive Liquid Glass Auth Capsule -->
+									<overlay
+										class="lock-auth-glass lock-glass-host lock-glass-pill"
+										class:has-error={Boolean(errorMessage || isLockedOut)}
+										class:error-pulse={errorPulse}
+										hexpand={false}
+										vexpand={false}
 										halign="center"
 										valign="center"
-										accessible-role="alert"
+										{@attach liquidGlassBackdrop({
+											getStage: () => stageByMonitor[mon.key] ?? null,
+											getTexture: () => glassTexByMonitor[mon.key] ?? null,
+											radius: 999,
+											surface: 'modal'
+										})}
 									>
-										<MatIcon name="error" size={14} />
-										<label class="lock-error-text" wrap max-width-chars={44}>
-											{errorMessage
-												? isLockedOut
-													? `${errorMessage} · Wait ${lockoutRemainingSec}s`
-													: errorMessage
-												: `Too many attempts — try again in ${lockoutRemainingSec}s`}
-										</label>
-									</box>
-								{:else if statusLine}
-									{#if statusClickable && onStatusClick}
-										<button
-											class="lock-status-btn"
-											focusable
+										<box
+											type="overlay"
+											class="lock-auth-capsule"
+											class:has-error={Boolean(errorMessage || isLockedOut)}
+											class:error-pulse={errorPulse}
+											width-request={396}
 											halign="center"
-											aria-label={statusAriaLabel || statusLine}
-											onclick={() => onStatusClick?.()}
+											valign="center"
 										>
-											<label class="lock-status-sub">{statusLine}</label>
-										</button>
-									{:else}
-										<label class="lock-status-sub" halign="center">{statusLine}</label>
+											<box
+												class="lock-auth-input-wrap"
+												class:shaking={errorShake}
+												hexpand
+												spacing={6}
+												valign="center"
+											>
+												<box class="lock-input-lead" valign="center" can-target={false}>
+													<MatIcon
+														name={awaitingSecondFactor ? 'key' : leadIcon}
+														size={16}
+														class="lock-input-icon"
+													/>
+												</box>
+
+												<overlay hexpand valign="center">
+													<entry
+														{@attach focusEntry}
+														hexpand
+														class="lock-entry"
+														class:masked-shapes={promptStyle === 'secret' &&
+															!showPassword &&
+															passwordValue.length > 0}
+														visibility={promptStyle === 'visible' || showPassword}
+														sensitive={!authenticating && !isLockedOut}
+														placeholder-text={isLockedOut
+															? `Wait ${lockoutRemainingSec}s…`
+															: promptLabel || 'Enter password…'}
+														aria-label={awaitingSecondFactor ? promptLabel : 'Password'}
+														onfocus={() => {
+															if (inputMode?.tabletMode) {
+																void Promise.resolve(inputMode.showOsk?.()).catch(() => {});
+															}
+														}}
+														onkeydown={() => refreshCapsLock(true)}
+														onkeyup={() => refreshCapsLock(true)}
+														oninput={(val: string) => {
+															refreshCapsLock(false);
+															onPasswordInput?.(val ?? '');
+														}}
+														onactivate={() => void triggerSubmit()}
+													/>
+													<box type="overlay" hexpand vexpand can-target={false}>
+														<PasswordIndicator
+															count={passwordValue.length}
+															visible={promptStyle === 'secret' && !showPassword}
+															accentRgb={isGlassTheme ? undefined : themeAccentRgb}
+														/>
+													</box>
+												</overlay>
+
+												{#if capsLockOn}
+													<label
+														class="lock-caps-badge"
+														valign="center"
+														xalign={0.5}
+														yalign={0.5}
+														accessible-role="alert"
+														aria-label="Caps Lock is on"
+													>
+														CAPS
+													</label>
+												{/if}
+
+												{#if promptStyle === 'secret'}
+													<button
+														class="lock-util-btn"
+														class:active={showPassword}
+														width-request={isTablet ? 44 : 36}
+														height-request={isTablet ? 44 : 36}
+														hexpand={false}
+														valign="center"
+														focusable
+														aria-pressed={showPassword}
+														aria-label={showPassword ? 'Hide password' : 'Show password'}
+														tooltip={showPassword ? 'Hide Password' : 'Show Password'}
+														onclick={() => onToggleShowPassword?.()}
+													>
+														<MatIcon
+															name={showPassword ? 'visibility_off' : 'visibility'}
+															size={17}
+														/>
+													</button>
+												{/if}
+
+												{#if showOskBtn && onToggleOsk}
+													<button
+														class="lock-util-btn"
+														class:active={Boolean(inputMode?.oskVisible)}
+														width-request={isTablet ? 44 : 36}
+														height-request={isTablet ? 44 : 36}
+														hexpand={false}
+														valign="center"
+														focusable
+														aria-pressed={Boolean(inputMode?.oskVisible)}
+														aria-label="Toggle on-screen keyboard"
+														tooltip="On-Screen Keyboard"
+														onclick={() => onToggleOsk?.()}
+													>
+														<MatIcon name="keyboard" size={17} />
+													</button>
+												{/if}
+
+												<button
+													class="lock-submit-btn"
+													width-request={isTablet ? 44 : 40}
+													height-request={isTablet ? 44 : 40}
+													hexpand={false}
+													valign="center"
+													focusable
+													aria-label={submitLabel}
+													tooltip={isLockedOut
+														? `Locked out (${lockoutRemainingSec}s)`
+														: submitLabel}
+													sensitive={!authenticating && !isLockedOut}
+													onclick={() => void triggerSubmit()}
+												>
+													<MatIcon
+														name={authenticating || isLockedOut ? 'hourglass_top' : 'arrow_forward'}
+														size={18}
+													/>
+												</button>
+											</box>
+										</box>
+									</overlay>
+
+									{#if errorMessage || isLockedOut}
+										<box
+											class="lock-error-pill"
+											spacing={6}
+											halign="center"
+											valign="center"
+											accessible-role="alert"
+										>
+											<MatIcon name="error" size={14} class="lock-error-icon" />
+											<label class="lock-error-text" wrap max-width-chars={44}>
+												{errorMessage
+													? isLockedOut
+														? `${errorMessage} · Wait ${lockoutRemainingSec}s`
+														: errorMessage
+													: `Too many attempts — try again in ${lockoutRemainingSec}s`}
+											</label>
+										</box>
+									{:else if statusLine}
+										{#if statusClickable && onStatusClick}
+											<button
+												class="lock-status-btn"
+												focusable
+												halign="center"
+												aria-label={statusAriaLabel || statusLine}
+												onclick={() => onStatusClick?.()}
+											>
+												<label class="lock-status-sub">{statusLine}</label>
+											</button>
+										{:else}
+											<label class="lock-status-sub" halign="center">{statusLine}</label>
+										{/if}
 									{/if}
-								{/if}
-							</box>
+								</box>
+							</fixed>
 
 							{#if afterAuth}
 								{@render afterAuth(glassCtx)}
 							{/if}
 						{/if}
 					{:else}
-						<overlay
-							class="lock-glass-host lock-glass-pill"
-							hexpand={false}
-							vexpand={false}
-							halign="center"
-							valign="center"
-							{@attach liquidGlassBackdrop({
-								getStage: () => stageByMonitor[mon.key] ?? null,
-								getTexture: () => glassTexByMonitor[mon.key] ?? null,
-								radius: 999,
-								surface: 'pill'
-							})}
-						>
-							<button
-								type="overlay"
-								class="lock-pill lock-kbd-btn"
-								focusable
-								aria-label={inactivePrompt}
-								onclick={() => onSelectMonitor?.(mon, idx)}
+						<fixed class="lock-center-fixed" halign="center" valign="center">
+							<overlay
+								class="lock-glass-host lock-glass-pill"
+								hexpand={false}
+								vexpand={false}
+								halign="center"
+								valign="center"
+								{@attach attachFixedSpring('center', mon.key)}
+								{@attach liquidGlassBackdrop({
+									getStage: () => stageByMonitor[mon.key] ?? null,
+									getTexture: () => glassTexByMonitor[mon.key] ?? null,
+									radius: 999,
+									surface: 'pill'
+								})}
 							>
-								<box spacing={6} valign="center">
-									<MatIcon name={inactiveIcon} size={14} class="shell-primary-icon" />
-									<label class="lock-pill-sub">{inactivePrompt}</label>
-								</box>
-							</button>
-						</overlay>
+								<button
+									type="overlay"
+									class="lock-pill lock-kbd-btn"
+									focusable
+									aria-label={inactivePrompt}
+									onclick={() => onSelectMonitor?.(mon, idx)}
+								>
+									<box spacing={6} valign="center">
+										<MatIcon name={inactiveIcon} size={14} class="shell-primary-icon" />
+										<label class="lock-pill-sub">{inactivePrompt}</label>
+									</box>
+								</button>
+							</overlay>
+						</fixed>
 					{/if}
 				</box>
 

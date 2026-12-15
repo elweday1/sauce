@@ -3,7 +3,7 @@
  *
  * 100% compositor-agnostic & black-box to the shell toolchain:
  * - Reads optional synced theme style from `/var/cache/shell-greeter/style` itself.
- * - Registers the lazy built-in module catalog and boots strictly `--only greeter`
+ * - Discovers modules via shared module roots and boots strictly `--only greeter`
  *   (loading only `greeter` and its optional service enhancements, including whichever
  *   Wayland compositor provider matches the current session).
  * - Under kiosk compositors like `cage`, exiting the greeter exits the compositor automatically;
@@ -12,7 +12,6 @@
 
 import { getEnv, readTextFileSync, setEnv } from '#host/env';
 import { bootShellHost } from '../../host/boot.ts';
-import { registerModules } from '#modules/catalog';
 
 function applySyncedGreeterStyle(): void {
 	if (getEnv('SHELL_THEME_STYLE')) return;
@@ -33,8 +32,5 @@ applySyncedGreeterStyle();
 void bootShellHost({
 	applicationId: 'dev.shell.Greeter',
 	enableIpc: false,
-	forceCliArgs: ['--only', 'greeter'],
-	registerLoaders(loader) {
-		registerModules(loader);
-	}
+	forceCliArgs: ['--only', 'greeter']
 });

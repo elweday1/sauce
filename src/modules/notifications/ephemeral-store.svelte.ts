@@ -388,7 +388,14 @@ class EphemeralSurfaceStore {
 				this.triggerFlash(p.tone === 'danger' ? 'danger' : 'accent', Boolean(p.force));
 			}),
 			ctx.on('notifications:critical', () => this.triggerFlash('accent', false)),
-			ctx.on('lock:engaged', () => {
+			ctx.on('session:locked', (payload) => {
+				if (
+					payload &&
+					typeof payload === 'object' &&
+					(payload as { locked?: unknown }).locked === false
+				) {
+					return;
+				}
 				this.dismissToast();
 				this.dismissCard();
 				this.dismissPrompt('session-locked');

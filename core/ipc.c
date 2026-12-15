@@ -265,6 +265,25 @@ static int run_subscribe_stream(int fd) {
     return g_interrupted ? 130 : 0;
 }
 
+static void print_pretty_lines(const char *res_s, const char *res_e) {
+    const char *p = skip_ws(res_s);
+    if (*p != '[') return;
+    p = skip_ws(p + 1);
+    while (p < res_e && *p != ']') {
+        const char *vs = p;
+        const char *ve = skip_json_value(vs, 0);
+        if (!ve) break;
+        if (*vs == '"') {
+            print_json_string_unescaped(vs, ve, stdout);
+        } else {
+            fwrite(vs, 1, (size_t)(ve - vs), stdout);
+            fputc('\n', stdout);
+        }
+        p = skip_ws(ve);
+        if (*p == ',') p = skip_ws(p + 1);
+    }
+}
+
 static int format_ipc_response(const IpcOpts *opts, PrettyMode pretty_mode, const StrBuf *resp) {
     if (opts->raw_envelope) {
         fwrite(resp->data, 1, resp->len, stdout);
@@ -298,6 +317,10 @@ static int format_ipc_response(const IpcOpts *opts, PrettyMode pretty_mode, cons
     }
     if (pretty_mode == PRETTY_LIST && !opts->force_json && isatty(STDOUT_FILENO)) {
         print_pretty_list(res_s, res_e);
+        return 0;
+    }
+    if (pretty_mode == PRETTY_LINES && !opts->force_json) {
+        print_pretty_lines(res_s, res_e);
         return 0;
     }
     if (pretty_mode == PRETTY_CHECK) {
@@ -392,7 +415,9 @@ static int send_ipc_request(const IpcOpts *opts,
                 }
                 continue;
             }
-            fprintf(stderr, "[shell] IPC read failed: %s\n", strerror(errno));
+            if (!out_connect_failed) {
+                fprintf(stderr, "[shell] IPC read failed: %s\n", strerror(errno));
+            }
             close(fd);
             sb_free(&resp);
             return 1;

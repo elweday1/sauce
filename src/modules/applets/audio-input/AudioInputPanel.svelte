@@ -1,25 +1,31 @@
 <script lang="ts">
 	/**
-	 * Uniform Audio Input / Microphone Subpage Panel
+	 * Uniform Audio Input / Microphone Panel
 	 * (`src/modules/applets/audio-input/AudioInputPanel.svelte`).
 	 *
-	 * - Supports `presentation: 'popover' | 'subpage' | 'tab' | 'standalone'` + `onBack?`.
-	 * - Accessible mic gain slider, mute toggle, input source switcher, and live recording apps.
+	 * - Supports `presentation: 'popover' | 'subpage' | 'tab' | 'settings' | 'standalone'` + `onBack?`.
+	 * - Accessible mic gain slider, mute toggle, noise suppression switch, input source switcher,
+	 *   recording apps router, and on-demand Cairo segmented level visualizer (zero idle capture).
 	 */
 	import type { AudioContract } from './deps.types.ts';
 	import { clipboard } from '#sys/desktop';
 	import { announce, shortcut } from '#ui/a11y';
-	import { ref } from '#ui/surface';
+	import { isReducedMotion, onFrame, scaleDuration } from '#ui/motion';
+	import { ref, setup, SignalScope } from '#ui/surface';
+	import { desktopStyle, sampleWidgetPalette } from '#ui/theme';
 	import type { ModuleContext, PresentationMode } from '#host';
 	import {
 		ActionRow,
 		MatIcon,
-		Slider,
+		PanelScroll,
 		PopoverHeader,
+		Slider,
 		truncate
 	} from '#ui';
+	import { configRevision } from './config-rev.svelte.ts';
 	import {
 		getAudioInputContext,
+		resolveMicStepPercent,
 		resolveSourceCategory,
 		resolveSourceIcon,
 		type AudioInputConfig
@@ -52,34 +58,203 @@
 	const handleBack = $derived(onBack ?? onback);
 	const handleClose = $derived(onClose ?? onclose);
 	const wheelStep = $derived.by(() => {
-		const raw = Number(config?.stepPercent ?? resolvedCtx?.config?.stepPercent);
-		return Number.isFinite(raw) && raw > 0 ? Math.max(1, Math.min(25, Math.round(raw))) : 5;
+		void configRevision();
+		return resolveMicStepPercent(config, resolvedCtx?.config);
 	});
 	const nameMaxChars = $derived(presentation === 'popover' ? 21 : 34);
 	const portMaxChars = $derived(presentation === 'popover' ? 24 : 38);
 
 	let micDragging = $state(false);
+	let testingMic = $state(false);
 	let routingRecorderId = $state<string | number | null>(null);
 	let busyNoiseSuppression = $state(false);
 	let panelWidget: unknown = null;
 
+	// Cairo segmented level visualizer state (0.0% idle CPU when inactive or unmapped)
+	let meterArea: any = null;
+	let stopMeterFrame: (() => void) | null = null;
+	let targetLevel = 0;
+	let displayLevel = 0;
+	let peakHold = 0;
+	let peakAge = 0;
+
+	const defaultSourceIcon = $derived(
+		audio?.defaultSource ? resolveSourceIcon(audio.defaultSource) : 'mic'
+	);
+	const defaultSourceCategory = $derived(
+		audio?.defaultSource ? resolveSourceCategory(audio.defaultSource) : 'Microphone'
+	);
 	const defaultSourcePorts = $derived(
 		(audio?.defaultSource?.ports ?? []).filter((p) => p.available)
 	);
-	const micLevelFraction = $derived(
+	const rawMicLevel = $derived(
 		audio && !audio.micMuted && Number.isFinite(audio.micLevel)
 			? Math.max(0, Math.min(1, audio.micLevel!))
 			: 0
 	);
+	const isMicInUse = $derived(
+		Boolean(audio && !audio.micMuted && (audio.privacy?.micActive || (audio.recorders?.length ?? 0) > 0))
+	);
+	const canTestMic = $derived(
+		Boolean(audio && !audio.micMuted && audio.nativeHelperAvailable !== false)
+	);
+	const meterActive = $derived(Boolean(canTestMic && (testingMic || isMicInUse)));
 
-	// Run peak-detect VU meter stream ONLY while this panel is visible
+	function stopMeterLoop(): void {
+		stopMeterFrame?.();
+		stopMeterFrame = null;
+	}
+
+	function resetMeterState(): void {
+		stopMeterLoop();
+		targetLevel = 0;
+		displayLevel = 0;
+		peakHold = 0;
+		peakAge = 0;
+		meterArea?.queue_draw?.();
+	}
+
+	function syncMeterLoop(): void {
+		if (!meterActive || !meterArea) {
+			if (!meterActive) resetMeterState();
+			else stopMeterLoop();
+			return;
+		}
+		const mapped = typeof meterArea.get_mapped !== 'function' || meterArea.get_mapped();
+		if (!mapped) {
+			stopMeterLoop();
+			return;
+		}
+		if (isReducedMotion()) {
+			stopMeterLoop();
+			displayLevel = targetLevel;
+			peakHold = targetLevel;
+			peakAge = 0;
+			meterArea.queue_draw?.();
+			return;
+		}
+		if (stopMeterFrame !== null) return;
+		const wRef = meterArea;
+		stopMeterFrame = onFrame(wRef, (dt) => {
+			if (!meterActive || (typeof wRef.get_mapped === 'function' && !wRef.get_mapped())) {
+				stopMeterFrame = null;
+				return false;
+			}
+			const safeDt = Math.min(0.05, Math.max(0.001, dt));
+			const rate = targetLevel >= displayLevel ? 28 : 11;
+			displayLevel += (targetLevel - displayLevel) * (1 - Math.exp(-rate * safeDt));
+			if (Math.abs(targetLevel - displayLevel) < 0.002) displayLevel = targetLevel;
+
+			if (displayLevel >= peakHold) {
+				peakHold = displayLevel;
+				peakAge = 0;
+			} else {
+				peakAge += safeDt;
+				if (peakAge > 0.55) {
+					peakHold = Math.max(displayLevel, peakHold - safeDt * 0.5);
+				}
+			}
+			wRef.queue_draw?.();
+			return true;
+		});
+	}
+
+	function roundedRect(
+		cr: any,
+		x: number,
+		y: number,
+		w: number,
+		h: number,
+		r: number
+	): void {
+		const rad = Math.max(0, Math.min(r, w * 0.5, h * 0.5));
+		cr.newSubPath();
+		cr.arc(x + w - rad, y + rad, rad, -Math.PI * 0.5, 0);
+		cr.arc(x + w - rad, y + h - rad, rad, 0, Math.PI * 0.5);
+		cr.arc(x + rad, y + h - rad, rad, Math.PI * 0.5, Math.PI);
+		cr.arc(x + rad, y + rad, rad, Math.PI, Math.PI * 1.5);
+		cr.closePath();
+	}
+
+	function drawMeter(widget: any, cr: any, width: number, height: number): void {
+		if (width <= 8 || height <= 4) return;
+		const pal = sampleWidgetPalette(widget);
+		const [fgR, fgG, fgB] = pal.fg;
+		const segments = 24;
+		const gap = Math.max(2, Math.min(4, Math.round(width * 0.01)));
+		const segW = Math.max(2, (width - gap * (segments - 1)) / segments);
+		const segH = Math.max(6, Math.min(10, height - 2));
+		const y = (height - segH) * 0.5;
+		const rad = Math.min(3, segW * 0.45, segH * 0.45);
+		const level = Math.max(0, Math.min(1, displayLevel));
+		const peak = Math.max(0, Math.min(1, peakHold));
+		const litCount = level > 0.01 ? Math.max(1, Math.round(level * segments)) : 0;
+		const peakIdx = peak > 0.02 ? Math.min(segments - 1, Math.floor(peak * segments)) : -1;
+
+		cr.save();
+		for (let i = 0; i < segments; i++) {
+			const x = i * (segW + gap);
+			const ratio = (i + 1) / segments;
+			const isLit = i < litCount;
+			const isPeak = !isLit && i === peakIdx;
+
+			if (isLit || isPeak) {
+				const [r, g, b] =
+					ratio >= 0.88 ? pal.error : ratio >= 0.68 ? pal.warning : pal.primary;
+				cr.setSourceRGBA(r, g, b, isLit ? 0.94 : 0.72);
+			} else {
+				cr.setSourceRGBA(fgR, fgG, fgB, pal.highContrast ? 0.24 : pal.isLight ? 0.13 : 0.1);
+			}
+
+			roundedRect(cr, x, y, segW, segH, rad);
+			cr.fill();
+		}
+		cr.restore();
+	}
+
+	const attachMeterDraw = setup((widget: any) => {
+		meterArea = widget;
+		widget.set_draw_func?.(drawMeter);
+		const scope = new SignalScope();
+		scope.connect(widget, 'map', () => syncMeterLoop());
+		scope.connect(widget, 'unmap', () => stopMeterLoop());
+		syncMeterLoop();
+		return () => {
+			stopMeterLoop();
+			scope.dispose();
+			widget.set_draw_func?.(null);
+			if (meterArea === widget) meterArea = null;
+		};
+	});
+
+	// Stop manual mic test automatically when muted or helper disconnects
+	$effect(() => {
+		if (!canTestMic && testingMic) {
+			testingMic = false;
+		}
+	});
+
+	// Run PipeWire peak-detect mic meter ONLY while user explicitly tests mic or an app uses it
 	$effect(() => {
 		const svc = audio;
 		if (!svc?.setMicMeterActive) return;
-		svc.setMicMeterActive(true);
+		svc.setMicMeterActive(meterActive);
 		return () => {
 			svc.setMicMeterActive?.(false);
 		};
+	});
+
+	// Feed live sample target & start/stop smoothing loop cleanly
+	$effect(() => {
+		targetLevel = rawMicLevel;
+		void meterActive;
+		void desktopStyle.themeRevision;
+		syncMeterLoop();
+		if (isReducedMotion() && meterActive) {
+			displayLevel = rawMicLevel;
+			peakHold = rawMicLevel;
+			meterArea?.queue_draw?.();
+		}
 	});
 
 	// Close the inline routing drawer if the recorder vanishes or only one source remains
@@ -91,9 +266,9 @@
 		}
 	});
 
-	async function toggleNoiseSuppression() {
+	async function setNoiseSuppression(next: boolean) {
 		if (!audio?.setNoiseSuppression || busyNoiseSuppression) return;
-		const next = !audio.noiseSuppression;
+		if (next === Boolean(audio.noiseSuppression)) return;
 		busyNoiseSuppression = true;
 		try {
 			await audio.setNoiseSuppression(next);
@@ -124,9 +299,23 @@
 		announce(panelWidget, `Input port set to ${portDesc}`, 'medium');
 	}
 
+	function toggleMicTest() {
+		if (!canTestMic) return;
+		testingMic = !testingMic;
+		announce(
+			panelWidget,
+			testingMic ? 'Microphone test monitor started' : 'Microphone test monitor stopped',
+			'medium'
+		);
+	}
+
 	function handleEscape(): boolean {
 		if (routingRecorderId !== null) {
 			routingRecorderId = null;
+			return true;
+		}
+		if (testingMic) {
+			testingMic = false;
 			return true;
 		}
 		if (presentation === 'popover' && handleClose) {
@@ -137,6 +326,37 @@
 	}
 </script>
 
+{#snippet headerActions()}
+	{#if audio}
+		{#if audio.noiseSuppressionAvailable}
+			<button
+				class="shell-icon-btn sm"
+				class:on={Boolean(audio.noiseSuppression)}
+				focusable={!busyNoiseSuppression}
+				disabled={busyNoiseSuppression}
+				aria-disabled={busyNoiseSuppression || undefined}
+				aria-pressed={Boolean(audio.noiseSuppression)}
+				aria-label={audio.noiseSuppression ? 'Disable microphone noise suppression' : 'Enable microphone noise suppression'}
+				tooltip={audio.noiseSuppression ? 'Noise Suppression (RNNoise): On' : 'Noise Suppression (RNNoise): Off'}
+				onclick={() => void setNoiseSuppression(!audio.noiseSuppression)}
+			>
+				<MatIcon name="noise_control_off" size={15} />
+			</button>
+		{/if}
+		<button
+			class="shell-chip sm"
+			class:on={audio.micMuted}
+			focusable
+			aria-pressed={audio.micMuted}
+			aria-label={audio.micMuted ? 'Unmute microphone' : 'Mute microphone'}
+			tooltip={audio.micMuted ? 'Microphone Muted · Click to Unmute' : 'Mute Microphone'}
+			onclick={() => void audio.toggleMicMute()}
+		>
+			{audio.micMuted ? 'Muted' : 'Active'}
+		</button>
+	{/if}
+{/snippet}
+
 <box
 	{@attach ref((w) => (panelWidget = w))}
 	{@attach shortcut('Escape', handleEscape, { scope: 'local', phase: 'capture' })}
@@ -145,7 +365,7 @@
 	spacing={8}
 	width-request={presentation === 'popover' ? 352 : undefined}
 	hexpand={presentation !== 'popover'}
-	vexpand={presentation !== 'popover'}
+	vexpand={presentation === 'tab' || presentation === 'subpage'}
 	accessible-role="region"
 	aria-label="Audio Input and Microphone Settings"
 >
@@ -155,38 +375,8 @@
 		icon="mic"
 		showBack={Boolean(handleBack)}
 		onback={handleBack}
-	>
-		{#snippet actions()}
-			{#if audio}
-				{#if audio.noiseSuppressionAvailable}
-					<button
-						class="shell-icon-btn sm"
-						class:on={Boolean(audio.noiseSuppression)}
-						focusable={!busyNoiseSuppression}
-						disabled={busyNoiseSuppression}
-						aria-disabled={busyNoiseSuppression || undefined}
-						aria-pressed={Boolean(audio.noiseSuppression)}
-						aria-label={audio.noiseSuppression ? 'Disable microphone noise suppression' : 'Enable microphone noise suppression'}
-						tooltip={audio.noiseSuppression ? 'Noise Suppression (RNNoise): On' : 'Noise Suppression (RNNoise): Off'}
-						onclick={() => void toggleNoiseSuppression()}
-					>
-						<MatIcon name="noise_control_off" size={15} />
-					</button>
-				{/if}
-				<button
-					class="shell-chip sm"
-					class:on={audio.micMuted}
-					focusable
-					aria-pressed={audio.micMuted}
-					aria-label={audio.micMuted ? 'Unmute microphone' : 'Mute microphone'}
-					tooltip={audio.micMuted ? 'Microphone Muted · Click to Unmute' : 'Mute Microphone'}
-					onclick={() => void audio.toggleMicMute()}
-				>
-					{audio.micMuted ? 'Muted' : 'Active'}
-				</button>
-			{/if}
-		{/snippet}
-	</PopoverHeader>
+		actions={presentation !== 'settings' ? headerActions : undefined}
+	/>
 
 	{#if !audio}
 		<box class="shell-card audio-input-empty" orientation="vertical" spacing={6} halign="fill">
@@ -198,19 +388,87 @@
 			<box class="shell-card accent compact" spacing={8} valign="center" accessible-role="status">
 				<MatIcon name="warning" size={16} class="shell-warn-icon" />
 				<label xalign={0} hexpand wrap class="shell-pop-sub">
-					Native audio helper missing — using basic wpctl fallback (build dist/native/audio for input lists &amp; live mic meter).
+					Native audio helper missing — using basic wpctl fallback (build dist/native/audio for input lists &amp; live mic test).
 				</label>
 			</box>
 		{/if}
 
-		<!-- MICROPHONE GAIN, MUTE & LIVE VU METER -->
-		<box class="shell-card audio-input-slider-card" orientation="vertical" spacing={6}>
+		{#if presentation === 'settings'}
+			<label xalign={0} class="shell-section-label">AUDIO INPUT</label>
+		{/if}
+
+		<!-- MICROPHONE HERO CARD (Gain, Mute, On-Demand Test Visualizer & Noise Suppression) -->
+		<box class="shell-card audio-input-slider-card" orientation="vertical" spacing={8}>
+			<centerbox>
+				<box type="start" spacing={9} valign="center">
+					<box
+						class="cc-device-avatar"
+						class:on={!audio.micMuted}
+						width-request={30}
+						height-request={30}
+						hexpand={false}
+						vexpand={false}
+						halign="center"
+						valign="center"
+					>
+						<MatIcon
+							name={audio.micMuted ? 'mic_off' : defaultSourceIcon}
+							size={15}
+							center
+							class={audio.micMuted ? 'shell-muted' : ''}
+						/>
+					</box>
+					<box orientation="vertical" spacing={0} valign="center">
+						<label
+							xalign={0}
+							class="shell-pop-title"
+							ellipsize="end"
+							width-chars={1}
+							max-width-chars={nameMaxChars}
+						>
+							{audio.defaultSource?.name ?? 'Default Microphone'}
+						</label>
+						<label xalign={0} class="shell-pop-sub">
+							{audio.micMuted
+								? 'Muted'
+								: testingMic
+									? 'Testing input'
+									: isMicInUse
+										? 'In use'
+										: 'Ready'} · {defaultSourceCategory}
+						</label>
+					</box>
+				</box>
+				{#if audio.nativeHelperAvailable !== false}
+					<button
+						type="end"
+						class="shell-chip sm"
+						class:on={testingMic}
+						disabled={audio.micMuted}
+						focusable={!audio.micMuted}
+						aria-pressed={testingMic}
+						aria-label={testingMic ? 'Stop microphone test' : 'Test microphone input level'}
+						tooltip={audio.micMuted
+							? 'Unmute microphone to test input level'
+							: testingMic
+								? 'Stop live microphone test'
+								: 'Monitor live microphone input level'}
+						onclick={toggleMicTest}
+					>
+						<box spacing={4} valign="center">
+							<MatIcon name={testingMic ? 'stop_circle' : 'graphic_eq'} size={14} />
+							<label>{testingMic ? 'Stop Test' : 'Test Mic'}</label>
+						</box>
+					</button>
+				{/if}
+			</centerbox>
+
 			<box spacing={8} valign="center">
 				<button
 					class="shell-icon-btn sm"
 					class:on={!audio.micMuted}
 					focusable
-					aria-pressed={audio.micMuted}
+					aria-pressed={!audio.micMuted}
 					aria-label={audio.micMuted ? 'Unmute microphone' : 'Mute microphone'}
 					tooltip={audio.micMuted ? 'Unmute Microphone' : 'Mute Microphone'}
 					onclick={() => void audio.toggleMicMute()}
@@ -238,30 +496,75 @@
 					{audio.micMuted ? 'Mute' : `${audio.micVolume}%`}
 				</label>
 			</box>
+
 			{#if audio.nativeHelperAvailable !== false}
-				<box
-					spacing={8}
-					valign="center"
-					tooltip={audio.micMuted ? 'Microphone muted' : 'Live microphone input level'}
+				<revealer
+					reveal-child={meterActive}
+					transition-type="slide-down"
+					transition-duration={scaleDuration(160)}
 				>
-					<MatIcon name="graphic_eq" size={13} class="shell-muted" />
-					<progressbar
-						class="shell-progress"
-						hexpand
-						aria-label="Microphone input level"
-						fraction={micLevelFraction}
+					<box orientation="vertical" spacing={4} accessible-role="status">
+						<centerbox>
+							<box type="start" spacing={5} valign="center">
+								<MatIcon name="graphic_eq" size={13} class="shell-primary-icon" />
+								<label xalign={0} class="shell-pop-sub">
+									{testingMic ? 'Testing microphone level' : 'Microphone input active'}
+								</label>
+							</box>
+							<label type="end" class="shell-pop-sub shell-num">
+								{Math.round(rawMicLevel * 100)}%
+							</label>
+						</centerbox>
+						<drawingarea
+							{@attach attachMeterDraw}
+							height-request={14}
+							hexpand
+							accessible-role="meter"
+							aria-label="Live microphone input level"
+							aria-valuenow={Math.round(rawMicLevel * 100)}
+							aria-valuemin={0}
+							aria-valuemax={100}
+							aria-valuetext={`${Math.round(rawMicLevel * 100)}%`}
+						/>
+					</box>
+				</revealer>
+			{/if}
+
+			{#if audio.noiseSuppressionAvailable && audio.setNoiseSuppression}
+				<separator class="shell-divider" />
+				<centerbox>
+					<box type="start" spacing={8} valign="center">
+						<MatIcon
+							name="noise_control_off"
+							size={15}
+							class={audio.noiseSuppression ? 'shell-primary-icon' : 'shell-muted'}
+						/>
+						<box orientation="vertical" spacing={0}>
+							<label xalign={0}>Noise Suppression (RNNoise)</label>
+							<label xalign={0} class="shell-pop-sub">Reduce background noise on calls &amp; recordings</label>
+						</box>
+					</box>
+					<switch
+						type="end"
+						active={Boolean(audio.noiseSuppression)}
+						sensitive={!busyNoiseSuppression}
+						valign="center"
+						aria-label="Toggle microphone noise suppression"
+						onstate-set={(_w: any, next: boolean) => {
+							void setNoiseSuppression(next);
+							return false;
+						}}
 					/>
-				</box>
+				</centerbox>
 			{/if}
 		</box>
 
-		<scrolledwindow
-			vexpand={presentation !== 'popover'}
-			min-content-height={presentation === 'subpage' ? 210 : undefined}
-			max-content-height={presentation === 'subpage' ? 380 : presentation === 'popover' ? 300 : undefined}
-			propagate-natural-height={presentation === 'popover' || presentation === 'subpage' || presentation === 'settings'}
-			vscrollbar-policy="automatic"
-			hscrollbar-policy="never"
+		<PanelScroll
+			{presentation}
+			vexpand={presentation === 'tab' || presentation === 'subpage'}
+			minContentHeight={presentation === 'subpage' ? 210 : undefined}
+			maxContentHeight={presentation === 'subpage' ? 380 : presentation === 'popover' ? 300 : undefined}
+			propagateNaturalHeight={presentation === 'popover' || presentation === 'subpage'}
 		>
 			<box orientation="vertical" spacing={8} valign="start">
 				<label xalign={0} class="shell-section-label">INPUT DEVICES ({audio.sources.length})</label>
@@ -323,9 +626,12 @@
 											</label>
 										</box>
 									</box>
-									{#if src.isDefault}
-										<MatIcon type="end" name="check_circle" size={15} class="shell-primary-icon" />
-									{/if}
+									<box type="end" spacing={5} valign="center">
+										{#if src.isDefault}
+											<label class="shell-badge accent">Active</label>
+											<MatIcon name="check_circle" size={15} class="shell-primary-icon" />
+										{/if}
+									</box>
 								</centerbox>
 							</ActionRow>
 						{/each}
@@ -364,7 +670,7 @@
 										<label xalign={0} ellipsize="end" max-width-chars={portMaxChars}>{port.description}</label>
 									</box>
 									{#if isActivePort}
-										<MatIcon type="end" name="check" size={14} class="shell-primary-icon" />
+										<MatIcon type="end" name="check_circle" size={14} class="shell-primary-icon" />
 									{/if}
 								</centerbox>
 							</button>
@@ -478,7 +784,7 @@
 														<label xalign={0} ellipsize="end" max-width-chars={portMaxChars}>{src.name}</label>
 													</box>
 													{#if isRouted}
-														<MatIcon type="end" name="check" size={14} class="shell-primary-icon" />
+														<MatIcon type="end" name="check_circle" size={14} class="shell-primary-icon" />
 													{/if}
 												</centerbox>
 											</button>
@@ -490,6 +796,6 @@
 					</box>
 				{/if}
 			</box>
-		</scrolledwindow>
+		</PanelScroll>
 	{/if}
 </box>

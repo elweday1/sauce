@@ -50,6 +50,13 @@
 		return 'bluetooth';
 	});
 
+	const shortTitle = $derived.by(() => {
+		if (!bt || !bt.available || !bt.powered) return 'Off';
+		if (pending) return 'Pair';
+		if (connected.length > 0) return `${connected.length}`;
+		return bt.discovering ? 'Scan' : 'On';
+	});
+
 	const subtitle = $derived.by(() => {
 		if (!bt || !bt.available) return 'No adapter';
 		if (!bt.powered) return 'Off';
@@ -116,7 +123,7 @@
 			{icon}
 			iconFilled={bt.powered}
 			title="Bluetooth"
-			shortTitle={connected.length > 0 ? `${connected.length}` : bt.powered ? 'On' : 'Off'}
+			{shortTitle}
 			{subtitle}
 			active={bt.powered}
 			expanded={expanded || localPopOpen}

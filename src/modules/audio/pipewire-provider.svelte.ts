@@ -429,21 +429,61 @@ class PipeWireAudioProvider implements AudioContract {
 			await this.#refreshWpctlFallback();
 		}
 
-		// Camera & screen-share privacy enabled BY DEFAULT via zero-idle-CPU native `shell-pw-privacy`
-		// (binds ONLY video nodes in libpipewire-0.3 with zero `pw-mon` burst).
-		const videoPrivacyDisabled =
-			this.#ctx.config.videoPrivacy === false || this.#ctx.config['video-privacy'] === false;
-		if (!videoPrivacyDisabled) {
-			const pwPrivacyBin = findNativeBinary('pw-privacy');
-			if (pwPrivacyBin) {
-				this.#startNativeVideoPrivacyWatcher(pwPrivacyBin);
-			} else if (
-				this.#ctx.config.pwMonVideoPrivacy === true ||
-				this.#ctx.config['pw-mon-video-privacy'] === true
-			) {
-				this.#startPwMonPrivacyWatcher();
-			}
+		this.#syncVideoPrivacyWatcher();
+	}
+
+	/**
+	 * Re-reads live `videoPrivacy` / `pwMonVideoPrivacy` config and (re)starts or stops the camera &
+	 * screen-share privacy watcher without restarting the module. Called on `host:setting-changed`.
+	 */
+	applyConfig(): void {
+		if (!this.#started) return;
+		this.#syncVideoPrivacyWatcher();
+	}
+
+	#videoPrivacyWanted(): { enabled: boolean; pwMonFallback: boolean } {
+		const cfg = this.#ctx.config as Record<string, unknown>;
+		const off = cfg.videoPrivacy === false || cfg['video-privacy'] === false;
+		const pwMon = cfg.pwMonVideoPrivacy === true || cfg['pw-mon-video-privacy'] === true;
+		return { enabled: !off, pwMonFallback: pwMon };
+	}
+
+	#stopVideoPrivacyWatchers(): void {
+		if (this.#pwPrivacyDaemon) {
+			this.#pwPrivacyDaemon.stop();
+			this.#pwPrivacyDaemon = null;
 		}
+		if (this.#pwMonDaemon) {
+			this.#pwMonDaemon.stop();
+			this.#pwMonDaemon = null;
+		}
+		this.#usingNativeVideoPrivacy = false;
+		this.#nativeVideoPrivacy = {
+			cameraActive: false,
+			cameraBlocked: false,
+			cameraCanBlock: false,
+			cameraCanKill: false,
+			cameraApps: [],
+			screenShareActive: false,
+			screenBlocked: false,
+			screenCanBlock: false,
+			screenShareApps: []
+		};
+	}
+
+	#syncVideoPrivacyWatcher(): void {
+		// Camera & screen-share privacy is enabled BY DEFAULT via the zero-idle-CPU native `shell-pw-privacy`
+		// (binds ONLY video nodes in libpipewire-0.3 with zero `pw-mon` burst).
+		const want = this.#videoPrivacyWanted();
+		const running = this.#pwPrivacyDaemon !== null || this.#pwMonDaemon !== null;
+		const pwPrivacyBin = want.enabled ? findNativeBinary('pw-privacy') : null;
+		const nextMode = !want.enabled ? 'off' : pwPrivacyBin ? 'native' : want.pwMonFallback ? 'pw-mon' : 'off';
+		const curMode = this.#pwPrivacyDaemon ? 'native' : this.#pwMonDaemon ? 'pw-mon' : 'off';
+		if (running && nextMode === curMode) return;
+		this.#stopVideoPrivacyWatchers();
+		if (nextMode === 'native' && pwPrivacyBin) this.#startNativeVideoPrivacyWatcher(pwPrivacyBin);
+		else if (nextMode === 'pw-mon') this.#startPwMonPrivacyWatcher();
+		this.#recomputePrivacy();
 	}
 
 	stop(): void {
@@ -481,26 +521,7 @@ class PipeWireAudioProvider implements AudioContract {
 			waiter.resolve(null);
 		}
 		this.#btCodecQueriedProfile.clear();
-		if (this.#pwPrivacyDaemon) {
-			this.#pwPrivacyDaemon.stop();
-			this.#pwPrivacyDaemon = null;
-		}
-		this.#usingNativeVideoPrivacy = false;
-		this.#nativeVideoPrivacy = {
-			cameraActive: false,
-			cameraBlocked: false,
-			cameraCanBlock: false,
-			cameraCanKill: false,
-			cameraApps: [],
-			screenShareActive: false,
-			screenBlocked: false,
-			screenCanBlock: false,
-			screenShareApps: []
-		};
-		if (this.#pwMonDaemon) {
-			this.#pwMonDaemon.stop();
-			this.#pwMonDaemon = null;
-		}
+		this.#stopVideoPrivacyWatchers();
 
 		// Cleanly unload any mono remap / rnnoise module we created (fallback if daemon already exited)
 		if (this.#monoModuleId !== null) {
@@ -1643,6 +1664,16 @@ export const pipewireModule: ModuleBehavior = {
 		const instance = new PipeWireAudioProvider(ctx);
 		await instance.start();
 		ctx.provide<AudioContract>('audio', instance);
+		// Live settings: toggling `videoPrivacy` starts/stops the camera & screen-share watcher immediately.
+		ctx.scope.add(
+			ctx.on('host:setting-changed', (ev) => {
+				if (ev.moduleId !== ctx.id) return;
+				if (ev.key === 'videoPrivacy' || ev.key === 'video-privacy' || ev.key === 'pwMonVideoPrivacy' || ev.key === 'pw-mon-video-privacy') {
+					instance.applyConfig();
+				}
+			})
+		);
+		ctx.scope.add(ctx.on('host:config-applied', () => instance.applyConfig()));
 		const emitVolume = ctx.register?.('toast', {
 			id: 'audio-volume',
 			kind: 'meter',

@@ -32,7 +32,7 @@ sauce call privacy status
 
 ## Settings
 
-Mounts its interactive panel under Settings → `security-privacy/privacy`.
+Mounts its interactive panel plus the owned `showAppNamesInTooltip` toggle under Settings → `security-privacy/privacy` (applies instantly to the pill tooltip).
 
 ## Files
 

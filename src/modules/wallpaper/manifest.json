@@ -4,7 +4,8 @@
     "label": "Wallpaper",
     "icon": "wallpaper",
     "description": "Per-monitor wallpaper manager, Niri overview backdrop, and top-strip luminance sampler",
-    "defaultSpan": 1
+    "defaultSpan": 1,
+    "mountPriority": "immediate"
   },
   "optional": {
     "capabilities": ["compositor", "input-mode"],

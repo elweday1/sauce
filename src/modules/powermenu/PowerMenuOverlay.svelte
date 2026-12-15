@@ -12,7 +12,7 @@
 	import { setup } from '#ui/surface';
 	import { blurTarget } from '#ui/theme';
 	import type { ModuleContext } from '#host';
-	import { createModalTransition, MatIcon } from '#ui';
+	import { createModalTransition, getA11yStore, MatIcon } from '#ui';
 	import { createHoldFill, type HoldFillController, type HoldFillTone } from './hold-fill.ts';
 	import { powerMenuStore, type PowerActionId } from './state.svelte.ts';
 
@@ -51,8 +51,8 @@
 		}
 	];
 
-	const inputMode = $derived(powerMenuStore.getInputMode(ctx));
-	const isTablet = $derived(Boolean(inputMode?.tabletMode));
+	const a11yStore = getA11yStore();
+	const isTablet = $derived(Boolean(a11yStore.current.largeTargets));
 	const visibleActions = $derived(
 		ACTIONS.filter((action) => powerMenuStore.availability[action.id] !== false)
 	);
@@ -84,6 +84,9 @@
 			getClosing: () => exiting
 		},
 		{
+			enterDurationMs: 185,
+			exitDurationMs: 175,
+			spring: true,
 			onEntered: () => {
 				if (menuWindow) {
 					const summary = visibleActions.map((a) => `${a.key} ${a.label}`).join(', ');
@@ -255,7 +258,7 @@
 		{@attach attachWindow}
 		class={['shell-powermenu-window', { 'tablet-mode': isTablet }]}
 		namespace="shell-powermenu"
-		layer="overlay"
+		layer="top"
 		anchor={['top', 'bottom', 'left', 'right']}
 		exclusivity="ignore"
 		keymode={powerMenuStore.isOpen && !exiting ? 'exclusive' : 'none'}
@@ -276,9 +279,9 @@
 				aria-label="Close power menu"
 				onclick={closeAll}
 			/>
-			<box type="overlay" halign="center" valign="center">
+			<fixed type="overlay" overflow="visible" halign="center" valign="center" {@attach modalTransition.attachStage}>
 				<box
-					class="pm-dialog"
+					class="shell-surface-popover pm-dialog"
 					class:entered
 					class:exiting
 					{@attach modalTransition.attachDialog}
@@ -414,7 +417,7 @@
 						</centerbox>
 					{/if}
 				</box>
-			</box>
+			</fixed>
 		</overlay>
 	</window>
 {/if}

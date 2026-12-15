@@ -197,7 +197,7 @@ export function parseBarConfig(rawInput: Record<string, unknown> = {}): BarConfi
 		leaveDelayMs: parseNumber(readOption(raw, 'leaveDelayMs', 'leave-delay-ms'), 320, 0, 2000),
 		idleUnmountMs: parseNumber(
 			readOption(raw, 'idleUnmountMs', 'idle-unmount-ms'),
-			4_000,
+			30_000,
 			0,
 			600_000
 		),
@@ -507,6 +507,21 @@ export class BarStateService {
 		this.pinnedIds = mergedPinned;
 		this.layout = reconcileLayout(persisted?.layout, parsed, mergedPinned);
 		this.#undoStack = [];
+	}
+
+	/** Live-applies appearance/behavior options without touching layout, pins, or undo history. */
+	updateConfig(rawConfig: Record<string, unknown>): void {
+		const parsed = parseBarConfig(rawConfig);
+		// Section/pinned lists are owned by the persisted layout; keep the current resolved copies.
+		this.config = {
+			...parsed,
+			start: this.config.start,
+			center: this.config.center,
+			end: this.config.end,
+			centerLeft: this.config.centerLeft,
+			centerRight: this.config.centerRight,
+			pinned: this.config.pinned
+		};
 	}
 
 	setWallpaperLuminance(payload: {

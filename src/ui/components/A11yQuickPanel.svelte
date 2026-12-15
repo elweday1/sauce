@@ -194,6 +194,7 @@
 			: current.reduceMotion || current.animationSpeed <= 0
 	);
 	const diffNoColor = $derived(current.diffNoColor);
+	const largeTargets = $derived(Boolean(current.largeTargets));
 	const screenReader = $derived(current.screenReader || desktopStyle.screenReaderEnabled);
 	const textScale = $derived(
 		draftTextScale !== null ? draftTextScale : Math.max(1.0, Math.min(2.0, current.textScale))
@@ -218,6 +219,7 @@
 			reduceTransparency ||
 			reduceMotion ||
 			diffNoColor ||
+			largeTargets ||
 			Math.abs(textScale - 1.0) > 0.01 ||
 			Math.abs(animationSpeed - 1.0) > 0.01
 	);
@@ -246,14 +248,14 @@
 		}
 	}
 
-	function toggleHighContrast() {
-		const next = !highContrast;
+	function setHighContrast(next: boolean) {
+		if (next === highContrast) return;
 		getGioHighContrast().current = next;
 		commitState({ highContrast: next }, `High contrast ${next ? 'enabled' : 'disabled'}`);
 	}
 
-	function toggleReduceTransparency() {
-		const next = !reduceTransparency;
+	function setReduceTransparency(next: boolean) {
+		if (next === reduceTransparency) return;
 		getGioReducedTransparency().current = next;
 		commitState(
 			{ reduceTransparency: next },
@@ -261,9 +263,9 @@
 		);
 	}
 
-	function toggleReduceMotion() {
+	function setReduceMotion(next: boolean) {
+		if (next === reduceMotion) return;
 		draftAnimSpeed = null;
-		const next = !reduceMotion;
 		if (next) {
 			if (animationSpeed > 0) lastNonZeroAnimSpeed = animationSpeed;
 			commitState(
@@ -279,16 +281,24 @@
 		}
 	}
 
-	function toggleDiffNoColor() {
-		const next = !diffNoColor;
+	function setDiffNoColor(next: boolean) {
+		if (next === diffNoColor) return;
 		commitState(
 			{ diffNoColor: next },
 			`Differentiate without color ${next ? 'enabled' : 'disabled'}`
 		);
 	}
 
-	function toggleScreenReader() {
-		const next = !screenReader;
+	function setLargeTargets(next: boolean) {
+		if (next === largeTargets) return;
+		commitState(
+			{ largeTargets: next },
+			`Large touch targets ${next ? 'enabled' : 'disabled'}`
+		);
+	}
+
+	function setScreenReader(next: boolean, switchWidget?: any) {
+		if (next === screenReader) return;
 		const desktopIsGnome = isGnomeDesktop();
 
 		if (next && !desktopIsGnome) {
@@ -296,6 +306,7 @@
 			if (probe.supported) {
 				orcaInstalled = Boolean(probe.path);
 				if (!probe.path) {
+					queueMicrotask(() => switchWidget?.set_active?.(screenReader));
 					announce(panelWidget, 'Screen reader unavailable, orca not installed', 'high');
 					return;
 				}
@@ -309,9 +320,8 @@
 		commitState({ screenReader: next }, `Screen reader ${next ? 'enabled' : 'disabled'}`);
 	}
 
-	async function toggleMonoAudio() {
-		if (!hasMonoAudio) return;
-		const next = !isMonoAudio;
+	async function setMonoAudio(next: boolean, switchWidget?: any) {
+		if (!hasMonoAudio || next === isMonoAudio) return;
 		try {
 			if (onToggleMonoAudio) {
 				await onToggleMonoAudio(next);
@@ -320,21 +330,26 @@
 			}
 			announce(panelWidget, `Mono audio ${next ? 'enabled' : 'disabled'}`, 'medium');
 		} catch {
+			queueMicrotask(() => switchWidget?.set_active?.(isMonoAudio));
 			announce(panelWidget, 'Could not toggle mono audio', 'high');
 		}
 	}
 
-	async function toggleOsk() {
-		if (!inputMode) return;
-		const willShow = !inputMode.oskVisible;
+	async function setOsk(next: boolean, switchWidget?: any) {
+		if (!inputMode || next === oskVisible) return;
 		try {
-			await inputMode.toggleOsk?.();
+			if (typeof inputMode.setOskVisible === 'function') {
+				await inputMode.setOskVisible(next);
+			} else {
+				await inputMode.toggleOsk?.();
+			}
 			announce(
 				panelWidget,
-				`On-screen keyboard ${willShow ? 'shown' : 'hidden'}`,
+				`On-screen keyboard ${next ? 'shown' : 'hidden'}`,
 				'medium'
 			);
 		} catch {
+			queueMicrotask(() => switchWidget?.set_active?.(oskVisible));
 			announce(panelWidget, 'Could not toggle on-screen keyboard', 'high');
 		}
 	}
@@ -405,6 +420,7 @@
 				reduceTransparency: false,
 				reduceMotion: false,
 				diffNoColor: false,
+				largeTargets: false,
 				textScale: 1.0,
 				animationSpeed: 1.0
 			},
@@ -428,6 +444,47 @@
 	});
 </script>
 
+{#snippet resetAction()}
+	<button
+		class="shell-chip sm"
+		focusable
+		aria-label="Reset accessibility settings to defaults"
+		tooltip="Reset visual settings"
+		onclick={resetDefaults}
+	>
+		Reset
+	</button>
+{/snippet}
+
+{#snippet a11ySwitchRow(
+	icon: string,
+	title: string,
+	subtitle: string,
+	active: boolean,
+	ariaLabel: string,
+	onSet: (next: boolean, switchWidget: any) => void
+)}
+	<box class="shell-row a11y-toggle-row" spacing={10} valign="center" hexpand>
+		<MatIcon name={icon} size={17} class={active ? 'shell-primary-icon' : 'shell-muted'} />
+		<box orientation="vertical" spacing={1} hexpand valign="center">
+			<label xalign={0} class="a11y-row-title">{title}</label>
+			{#if subtitle}
+				<label xalign={0} class="shell-pop-sub" wrap>{subtitle}</label>
+			{/if}
+		</box>
+		<switch
+			{active}
+			focusable
+			valign="center"
+			aria-label={ariaLabel}
+			onstate-set={(w: any, next: boolean) => {
+				if (next !== active) onSet(next, w);
+				return false;
+			}}
+		/>
+	</box>
+{/snippet}
+
 <box
 	{@attach attachPanel}
 	class="a11y-quick-panel"
@@ -444,171 +501,94 @@
 			icon="accessibility_new"
 			{showBack}
 			{onback}
-		>
-			{#snippet actions()}
-				{#if hasAnyCustom}
-					<button
-						class="shell-chip sm"
-						focusable
-						aria-label="Reset accessibility settings to defaults"
-						tooltip="Reset visual settings"
-						onclick={resetDefaults}
-					>
-						Reset
-					</button>
-				{/if}
-			{/snippet}
-		</PopoverHeader>
+			actions={hasAnyCustom ? resetAction : undefined}
+		/>
 	{/if}
 
 	<!-- Toggle Controls -->
-	<box class="shell-card compact" orientation="vertical" spacing={4}>
-		<button
-			class="shell-list-btn a11y-toggle-row"
-			class:selected={highContrast}
-			focusable
-			aria-pressed={highContrast}
-			aria-label={`High Contrast, WCAG AAA borders and colors, currently ${highContrast ? 'on' : 'off'}`}
-			onclick={toggleHighContrast}
-		>
-			<box hexpand spacing={10} valign="center">
-				<MatIcon name="contrast" size={17} class={highContrast ? 'shell-primary-icon' : 'shell-muted'} />
-				<box orientation="vertical" spacing={1} hexpand valign="center">
-					<label xalign={0} class="a11y-row-title">High Contrast</label>
-					{#if !compact}
-						<label xalign={0} class="shell-pop-sub">AAA opaque surfaces & 2px borders</label>
-					{/if}
-				</box>
-				<label class="shell-badge" class:accent={highContrast}>{highContrast ? 'ON' : 'OFF'}</label>
-			</box>
-		</button>
+	<box class="shell-card compact" orientation="vertical" spacing={compact ? 2 : 4}>
+		{@render a11ySwitchRow(
+			'contrast',
+			'High Contrast',
+			compact ? '' : 'AAA opaque surfaces & 2px borders',
+			highContrast,
+			'High Contrast, AAA opaque surfaces and 2px borders',
+			(next) => setHighContrast(next)
+		)}
 
-		<button
-			class="shell-list-btn a11y-toggle-row"
-			class:selected={reduceTransparency}
-			focusable
-			aria-pressed={reduceTransparency}
-			aria-label={`Reduce Transparency, solid opaque surfaces, currently ${reduceTransparency ? 'on' : 'off'}`}
-			onclick={toggleReduceTransparency}
-		>
-			<box hexpand spacing={10} valign="center">
-				<MatIcon name="opacity" size={17} class={reduceTransparency ? 'shell-primary-icon' : 'shell-muted'} />
-				<box orientation="vertical" spacing={1} hexpand valign="center">
-					<label xalign={0} class="a11y-row-title">Reduce Transparency</label>
-					{#if !compact}
-						<label xalign={0} class="shell-pop-sub">Solid backdrops instead of frosted glass</label>
-					{/if}
-				</box>
-				<label class="shell-badge" class:accent={reduceTransparency}>{reduceTransparency ? 'ON' : 'OFF'}</label>
-			</box>
-		</button>
+		{@render a11ySwitchRow(
+			'opacity',
+			'Reduce Transparency',
+			compact ? '' : 'Solid backdrops instead of frosted glass',
+			reduceTransparency,
+			'Reduce Transparency, solid backdrops instead of frosted glass',
+			(next) => setReduceTransparency(next)
+		)}
 
-		<button
-			class="shell-list-btn a11y-toggle-row"
-			class:selected={reduceMotion}
-			focusable
-			aria-pressed={reduceMotion}
-			aria-label={`Reduce Motion, disable springs and transitions, currently ${reduceMotion ? 'on' : 'off'}`}
-			onclick={toggleReduceMotion}
-		>
-			<box hexpand spacing={10} valign="center">
-				<MatIcon name="motion_photos_off" size={17} class={reduceMotion ? 'shell-primary-icon' : 'shell-muted'} />
-				<box orientation="vertical" spacing={1} hexpand valign="center">
-					<label xalign={0} class="a11y-row-title">Reduce Motion</label>
-					{#if !compact}
-						<label xalign={0} class="shell-pop-sub">Disable spring physics & animated waves</label>
-					{/if}
-				</box>
-				<label class="shell-badge" class:accent={reduceMotion}>{reduceMotion ? 'ON' : 'OFF'}</label>
-			</box>
-		</button>
+		{@render a11ySwitchRow(
+			'motion_photos_off',
+			'Reduce Motion',
+			compact ? '' : 'Disable spring physics & animated waves',
+			reduceMotion,
+			'Reduce Motion, disable spring physics and animated waves',
+			(next) => setReduceMotion(next)
+		)}
 
-		<button
-			class="shell-list-btn a11y-toggle-row"
-			class:selected={diffNoColor}
-			focusable
-			aria-pressed={diffNoColor}
-			aria-label={`Differentiate Without Color, add shape and border cues, currently ${diffNoColor ? 'on' : 'off'}`}
-			onclick={toggleDiffNoColor}
-		>
-			<box hexpand spacing={10} valign="center">
-				<MatIcon name="shapes" size={17} class={diffNoColor ? 'shell-primary-icon' : 'shell-muted'} />
-				<box orientation="vertical" spacing={1} hexpand valign="center">
-					<label xalign={0} class="a11y-row-title">Differentiate Without Color</label>
-					{#if !compact}
-						<label xalign={0} class="shell-pop-sub">Distinct borders & markers for status cues</label>
-					{/if}
-				</box>
-				<label class="shell-badge" class:accent={diffNoColor}>{diffNoColor ? 'ON' : 'OFF'}</label>
-			</box>
-		</button>
+		{@render a11ySwitchRow(
+			'shapes',
+			'Differentiate Without Color',
+			compact ? '' : 'Distinct borders & markers for status cues',
+			diffNoColor,
+			'Differentiate Without Color, distinct borders and markers for status cues',
+			(next) => setDiffNoColor(next)
+		)}
+
+		{@render a11ySwitchRow(
+			'touch_app',
+			'Large Touch Targets',
+			compact ? '' : 'Bigger buttons, pills & touch spacing (tablet mode)',
+			largeTargets,
+			'Large Touch Targets, bigger buttons, pills, and touch spacing',
+			(next) => setLargeTargets(next)
+		)}
 
 		{#if hasMonoAudio}
-			<button
-				class="shell-list-btn a11y-toggle-row"
-				class:selected={isMonoAudio}
-				focusable
-				aria-pressed={isMonoAudio}
-				aria-label={`Mono Audio, combine stereo channels into one, currently ${isMonoAudio ? 'on' : 'off'}`}
-				onclick={() => void toggleMonoAudio()}
-			>
-				<box hexpand spacing={10} valign="center">
-					<MatIcon name="hearing" size={17} class={isMonoAudio ? 'shell-primary-icon' : 'shell-muted'} />
-					<box orientation="vertical" spacing={1} hexpand valign="center">
-						<label xalign={0} class="a11y-row-title">Mono Audio</label>
-						{#if !compact}
-							<label xalign={0} class="shell-pop-sub">Combine left &amp; right channels into mono</label>
-						{/if}
-					</box>
-					<label class="shell-badge" class:accent={isMonoAudio}>{isMonoAudio ? 'ON' : 'OFF'}</label>
-				</box>
-			</button>
+			{@render a11ySwitchRow(
+				'hearing',
+				'Mono Audio',
+				compact ? '' : 'Combine left & right channels into mono',
+				isMonoAudio,
+				'Mono Audio, combine left and right channels into mono',
+				(next, w) => void setMonoAudio(next, w)
+			)}
 		{/if}
 
-		<button
-			class="shell-list-btn a11y-toggle-row"
-			class:selected={screenReader}
-			focusable
-			aria-pressed={screenReader}
-			aria-label={orcaInstalled
-				? `Screen Reader Orca, currently ${screenReader ? 'on' : 'off'}`
-				: 'Screen Reader Orca, orca not installed'}
-			onclick={toggleScreenReader}
-		>
-			<box hexpand spacing={10} valign="center">
-				<MatIcon name="record_voice_over" size={17} class={screenReader ? 'shell-primary-icon' : 'shell-muted'} />
-				<box orientation="vertical" spacing={1} hexpand valign="center">
-					<label xalign={0} class="a11y-row-title">Screen Reader (Orca)</label>
-					{#if !orcaInstalled}
-						<label xalign={0} class="shell-pop-sub">orca not installed</label>
-					{:else if !compact}
-						<label xalign={0} class="shell-pop-sub">Spoken AT-SPI2 feedback & announcements</label>
-					{/if}
-				</box>
-				<label class="shell-badge" class:accent={screenReader}>{screenReader ? 'ON' : 'OFF'}</label>
-			</box>
-		</button>
+		{@render a11ySwitchRow(
+			'record_voice_over',
+			'Screen Reader (Orca)',
+			!orcaInstalled
+				? 'orca not installed'
+				: compact
+					? ''
+					: 'Spoken AT-SPI2 feedback & announcements',
+			screenReader,
+			orcaInstalled
+				? 'Screen Reader (Orca), spoken AT-SPI2 feedback and announcements'
+				: 'Screen Reader (Orca), orca not installed',
+			(next, w) => setScreenReader(next, w)
+		)}
 
 		{#if hasOsk}
-			<button
-				class="shell-list-btn a11y-toggle-row"
-				class:selected={oskVisible}
-				focusable
-				aria-pressed={oskVisible}
-				aria-label={`On-Screen Keyboard, currently ${oskVisible ? 'shown' : 'hidden'}`}
-				onclick={() => void toggleOsk()}
-			>
-				<box hexpand spacing={10} valign="center">
-					<MatIcon name="keyboard" size={17} class={oskVisible ? 'shell-primary-icon' : 'shell-muted'} />
-					<box orientation="vertical" spacing={1} hexpand valign="center">
-						<label xalign={0} class="a11y-row-title">On-Screen Keyboard</label>
-						{#if !compact && inputMode?.oskBackend}
-							<label xalign={0} class="shell-pop-sub">Backend: {inputMode.oskBackend}</label>
-						{/if}
-					</box>
-					<label class="shell-badge" class:accent={oskVisible}>{oskVisible ? 'SHOWN' : 'HIDDEN'}</label>
-				</box>
-			</button>
+			{@render a11ySwitchRow(
+				'keyboard',
+				'On-Screen Keyboard',
+				!compact && inputMode?.oskBackend ? `Backend: ${inputMode.oskBackend}` : '',
+				oskVisible,
+				inputMode?.oskBackend
+					? `On-Screen Keyboard, backend ${inputMode.oskBackend}`
+					: 'On-Screen Keyboard',
+				(next, w) => void setOsk(next, w)
+			)}
 		{/if}
 	</box>
 
@@ -677,7 +657,7 @@
 		color: var(--shell-fg);
 	}
 
-	button.a11y-toggle-row {
-		padding: 6px 8px;
+	.a11y-toggle-row {
+		padding: 5px 8px;
 	}
 </style>

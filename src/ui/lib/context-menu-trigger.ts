@@ -6,7 +6,7 @@
  * onto any GTK4 trigger widget with clean `SignalScope` teardown.
  */
 
-import { getGI, longPress, setup, SignalScope, type GtkAttachment } from '#gtk';
+import { getGI, longPress, safeRemoveController, setup, SignalScope, type GtkAttachment } from '#gtk';
 import type { ContextMenuApi } from './types.ts';
 
 export interface ContextMenuTriggerOptions {
@@ -38,6 +38,7 @@ export function contextMenuTrigger(
 
 		if (enableLongPress) {
 			const lpAttach = longPress({
+				touchOnly: true,
 				delayFactor: options.delayFactor,
 				onPressed: () => {
 					getApi()?.open();
@@ -56,7 +57,7 @@ export function contextMenuTrigger(
 					getApi()?.open();
 				});
 				widget.add_controller(click);
-				scope.add(() => widget.remove_controller?.(click));
+				scope.add(() => safeRemoveController(widget, click));
 			}
 		}
 
@@ -82,7 +83,7 @@ export function contextMenuTrigger(
 					}
 				);
 				widget.add_controller(keyCtrl);
-				scope.add(() => widget.remove_controller?.(keyCtrl));
+				scope.add(() => safeRemoveController(widget, keyCtrl));
 			}
 		}
 

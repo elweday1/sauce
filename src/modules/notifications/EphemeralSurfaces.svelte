@@ -13,11 +13,16 @@
 	import { announce, shortcut } from '#ui/a11y';
 	import { nativeDragSource } from '#ui/gestures';
 	import { getImageSize, loadImage, releaseImage, type ImageHandle } from '#ui/image';
-	import { isReducedMotion, onFrame, scaleDuration } from '#ui/motion';
 	import { setWidgetCursor, setup, SignalScope } from '#ui/surface';
 	import { blurTarget, liquidMeterBar } from '#ui/theme';
-	import { applyA11yToWindow, CoverImage, MatIcon, passthroughInputRegion } from '#ui';
-	import { ephemeralStore, type PreviewPayload } from './ephemeral-store.svelte.ts';
+	import {
+		CoverImage,
+		createModalTransition,
+		MatIcon,
+		passthroughInputRegion,
+		probeImageFileSize
+	} from '#ui';
+	import { ephemeralStore, type PreviewPayload, type PromptPayload } from './ephemeral-store.svelte.ts';
 
 	let {
 		monitor = null,
@@ -31,9 +36,37 @@
 	let meterMounted = $state(false);
 	let meterReveal = $state(false);
 	let meterExiting = $state(false);
-	let meterExitTimer: ReturnType<typeof setTimeout> | null = null;
 	let meterWin: any = null;
 	let lastMeterAnnouncedSeq = 0;
+
+	const osdTransition = createModalTransition(
+		{
+			getOpen: () => ephemeralStore.toastVisible,
+			setWindowVisible: (v) => {
+				meterMounted = v;
+			},
+			getWindowVisible: () => meterMounted,
+			setEntered: (v) => {
+				meterReveal = v;
+			},
+			setClosing: (v) => {
+				meterExiting = v;
+			},
+			getClosing: () => meterExiting
+		},
+		{
+			enterDurationMs: 220,
+			exitDurationMs: 220,
+			blurFadeMs: 175,
+			spring: {
+				fromY: 26,
+				exitY: 18,
+				enterDurationSec: 0.38,
+				enterBounce: 0.28,
+				exitDurationSec: 0.20
+			}
+		}
+	);
 
 	const o = $derived(ephemeralStore.activeToast);
 	const isOverdrive = $derived((o.maxValue ?? 100) > 100);
@@ -51,42 +84,8 @@
 		const vis = ephemeralStore.toastVisible;
 		void ephemeralStore.toastSeq;
 		untrack(() => {
-			if (vis) {
-				if (meterExitTimer !== null) {
-					clearTimeout(meterExitTimer);
-					meterExitTimer = null;
-				}
-				meterExiting = false;
-				if (!meterMounted) {
-					meterReveal = isReducedMotion();
-					meterMounted = true;
-				} else if (!meterReveal) {
-					meterReveal = true;
-				}
-			} else if (meterMounted) {
-				const exitMs = scaleDuration(220);
-				if (isReducedMotion() || exitMs <= 0) {
-					if (meterExitTimer !== null) {
-						clearTimeout(meterExitTimer);
-						meterExitTimer = null;
-					}
-					meterReveal = false;
-					meterExiting = false;
-					meterMounted = false;
-				} else {
-					meterExiting = true;
-					meterReveal = false;
-					if (meterExitTimer === null) {
-						meterExitTimer = setTimeout(() => {
-							meterExitTimer = null;
-							if (!ephemeralStore.toastVisible) {
-								meterExiting = false;
-								meterMounted = false;
-							}
-						}, exitMs);
-					}
-				}
-			}
+			if (vis && meterMounted && meterReveal && !meterExiting) return;
+			osdTransition.syncOpen(vis);
 		});
 	});
 
@@ -100,121 +99,131 @@
 		}
 	});
 
-	const attachMeterWindow = setup((win: any) => {
+	const attachMeterWinRef = setup((win: any) => {
 		meterWin = win;
-		applyA11yToWindow(win);
-		const scope = new SignalScope();
-		let stopFrame: (() => void) | null = null;
-		let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
-		let started = false;
-
-		const clearHandles = () => {
-			if (stopFrame !== null) {
-				const stop = stopFrame;
-				stopFrame = null;
-				try {
-					stop();
-				} catch {
-					// ignore
-				}
-			}
-			if (fallbackTimer !== null) {
-				clearTimeout(fallbackTimer);
-				fallbackTimer = null;
-			}
-		};
-
-		const openIfVisible = () => {
-			clearHandles();
-			if (ephemeralStore.toastVisible) meterReveal = true;
-		};
-
-		const scheduleReveal = () => {
-			if (started || !ephemeralStore.meterVisible) return;
-			started = true;
-			if (isReducedMotion()) {
-				openIfVisible();
-				return;
-			}
-			let frames = 0;
-			win.queue_draw?.();
-			stopFrame = onFrame(win, () => {
-				frames += 1;
-				if (frames >= 2) {
-					stopFrame = null;
-					openIfVisible();
-					return false;
-				}
-				win.queue_draw?.();
-				return true;
-			});
-			fallbackTimer = setTimeout(openIfVisible, 45);
-		};
-
-		scope.connect(win, 'map', scheduleReveal);
-		if (win.get_mapped?.()) scheduleReveal();
-		scope.add(clearHandles);
-
 		return () => {
-			scope.dispose();
 			if (meterWin === win) meterWin = null;
 		};
 	});
 
 	/* === 2. Draggable Preview Card Lifecycle === */
 	let renderedCard = $state<PreviewPayload | null>(null);
+	let cardMounted = $state(false);
+	let cardEntered = $state(false);
 	let cardExiting = $state(false);
-	let cardExitTimer: ReturnType<typeof setTimeout> | null = null;
 	let cardDragging = false;
+
+	const cardTransition = createModalTransition(
+		{
+			getOpen: () => Boolean(ephemeralStore.card),
+			setWindowVisible: (v) => {
+				cardMounted = v;
+			},
+			getWindowVisible: () => cardMounted,
+			setEntered: (v) => {
+				cardEntered = v;
+			},
+			setClosing: (v) => {
+				cardExiting = v;
+			},
+			getClosing: () => cardExiting
+		},
+		{
+			enterDurationMs: 200,
+			exitDurationMs: 185,
+			spring: {
+				fromY: 20,
+				exitY: 14,
+				enterDurationSec: 0.34,
+				enterBounce: 0.24,
+				exitDurationSec: 0.18
+			},
+			onHidden: () => {
+				if (!ephemeralStore.card) renderedCard = null;
+			}
+		}
+	);
 
 	$effect(() => {
 		const next = ephemeralStore.card;
 		untrack(() => {
-			if (next) {
-				if (cardExitTimer !== null) {
-					clearTimeout(cardExitTimer);
-					cardExitTimer = null;
-				}
-				cardExiting = false;
-				renderedCard = next;
-			} else if (renderedCard) {
-				const exitMs = scaleDuration(145);
-				if (isReducedMotion() || exitMs <= 0) {
-					if (cardExitTimer !== null) {
-						clearTimeout(cardExitTimer);
-						cardExitTimer = null;
-					}
-					cardExiting = false;
-					renderedCard = null;
-				} else {
-					cardExiting = true;
-					if (cardExitTimer === null) {
-						cardExitTimer = setTimeout(() => {
-							cardExitTimer = null;
-							if (!ephemeralStore.card) {
-								cardExiting = false;
-								renderedCard = null;
-							}
-						}, exitMs);
-					}
-				}
+			if (next) renderedCard = next;
+			cardTransition.syncOpen(Boolean(next));
+		});
+	});
+
+	let renderedPrompt = $state<PromptPayload | null>(null);
+	let promptMounted = $state(false);
+	let promptEntered = $state(false);
+	let promptExiting = $state(false);
+
+	const promptTransition = createModalTransition(
+		{
+			getOpen: () => Boolean(ephemeralStore.prompt),
+			setWindowVisible: (v) => {
+				promptMounted = v;
+			},
+			getWindowVisible: () => promptMounted,
+			setEntered: (v) => {
+				promptEntered = v;
+			},
+			setClosing: (v) => {
+				promptExiting = v;
+			},
+			getClosing: () => promptExiting
+		},
+		{
+			enterDurationMs: 190,
+			exitDurationMs: 170,
+			spring: {
+				fromX: 24,
+				exitX: 16,
+				enterDurationSec: 0.32,
+				enterBounce: 0.20,
+				exitDurationSec: 0.17
+			},
+			onHidden: () => {
+				if (!ephemeralStore.prompt) renderedPrompt = null;
 			}
+		}
+	);
+
+	$effect(() => {
+		const next = ephemeralStore.prompt;
+		untrack(() => {
+			if (next) renderedPrompt = next;
+			promptTransition.syncOpen(Boolean(next));
 		});
 	});
 
 	$effect(() => {
 		return () => {
-			if (meterExitTimer !== null) clearTimeout(meterExitTimer);
-			if (cardExitTimer !== null) clearTimeout(cardExitTimer);
+			osdTransition.dispose();
+			cardTransition.dispose();
+			promptTransition.dispose();
 		};
 	});
 
 	const imageSizeCache = new Map<string, { w: number; h: number }>();
 	let probedSizeState = $state<{ path: string; w: number; h: number } | null>(null);
 
+	function cacheProbedImageSize(path: string, dims: { w: number; h: number }): void {
+		if (imageSizeCache.size >= 32) {
+			const oldest = imageSizeCache.keys().next().value;
+			if (oldest !== undefined) imageSizeCache.delete(oldest);
+		}
+		imageSizeCache.set(path, dims);
+		probedSizeState = { path, ...dims };
+	}
+
 	$effect(() => {
 		const path = renderedCard?.media?.path;
 		if (!path || imageSizeCache.has(path)) return;
+		const headerSize = probeImageFileSize(path);
+		if (headerSize && headerSize.width > 0 && headerSize.height > 0) {
+			cacheProbedImageSize(path, { w: headerSize.width, h: headerSize.height });
+			return;
+		}
 		const controller = new AbortController();
 		void (async () => {
 			let img: ImageHandle | null = null;
@@ -223,12 +232,7 @@
 				if (controller.signal.aborted) return;
 				const { width, height } = getImageSize(img);
 				const dims = width > 0 && height > 0 ? { w: width, h: height } : { w: 16, h: 9 };
-				if (imageSizeCache.size >= 32) {
-					const oldest = imageSizeCache.keys().next().value;
-					if (oldest !== undefined) imageSizeCache.delete(oldest);
-				}
-				imageSizeCache.set(path, dims);
-				probedSizeState = { path, ...dims };
+				cacheProbedImageSize(path, dims);
 			} catch {
 				// fallback dimensions remain { w: 16, h: 9 }
 			} finally {
@@ -300,28 +304,28 @@
 <!-- 1. Unified Ephemeral Toast / OSD Pill (`toast`) -->
 {#if meterMounted && !(o.kind === 'feedback' && renderedCard)}
 	<window
-		{@attach attachMeterWindow}
+		{@attach osdTransition.attachWindow}
+		{@attach attachMeterWinRef}
 		{@attach o.interactive ? setup(() => {}) : attachPassthrough}
 		class={['shell-osd-window', { 'tablet-mode': isTablet }]}
 		namespace="shell-osd"
-		layer="overlay"
+		layer="top"
 		anchor="bottom"
-		layer-margin-bottom={86}
+		layer-margin-bottom={58}
 		exclusivity="ignore"
 		keymode="none"
 		{monitor}
 		decorated={false}
 	>
-		<box class="osd-viewport" height-request={94} valign="end" halign="center">
-			<revealer
-				class="osd-revealer"
-				transition-type="slide-up"
-				transition-duration={scaleDuration(210)}
-				reveal-child={meterReveal}
-				valign="end"
-				halign="center"
-			>
-				<box class="osd-window-pad" class:revealed={meterReveal} class:exiting={meterExiting}>
+		<overlay class="osd-root">
+			<box type="child" class="osd-viewport" height-request={124} valign="end" halign="center">
+				<fixed class="osd-fixed-stage" overflow="visible" valign="end" halign="center" {@attach osdTransition.attachStage}>
+					<box
+						class="osd-window-pad"
+						class:revealed={meterReveal}
+						class:exiting={meterExiting}
+						{@attach osdTransition.attachDialog}
+					>
 					{#if o.kind === 'media'}
 						<overlay
 							class="osd-media-capsule"
@@ -346,7 +350,7 @@
 									vexpand
 								/>
 							{:else}
-								<box type="child" class="osd-media-fallback-bg" hexpand vexpand />
+								<box type="child" class="shell-surface-chrome osd-media-fallback-bg" hexpand vexpand />
 							{/if}
 
 							<box
@@ -425,7 +429,7 @@
 						</overlay>
 					{:else if o.kind === 'meter'}
 						<box
-							class="osd-meter-pill"
+							class="shell-surface-chrome osd-meter-pill"
 							class:danger={o.danger}
 							class:exiting={meterExiting}
 							{@attach blurTarget('pill')}
@@ -463,7 +467,7 @@
 						</box>
 					{:else if o.kind === 'feedback'}
 						<box
-							class={['osd-meter-pill', 'osd-feedback-pill', o.level, { exiting: meterExiting }]}
+							class={['shell-surface-chrome', 'osd-meter-pill', 'osd-feedback-pill', o.level, { exiting: meterExiting }]}
 							spacing={10}
 							valign="center"
 							width-request={284}
@@ -513,7 +517,7 @@
 						</box>
 					{:else}
 						<box
-							class="osd-meter-pill"
+							class="shell-surface-chrome osd-meter-pill"
 							class:danger={o.danger}
 							class:exiting={meterExiting}
 							{@attach blurTarget('pill')}
@@ -531,9 +535,10 @@
 							<label class="osd-label" hexpand xalign={0} ellipsize="end" width-chars={1} max-width-chars={24}>{o.displayText || o.title}</label>
 						</box>
 					{/if}
-				</box>
-			</revealer>
-		</box>
+					</box>
+				</fixed>
+			</box>
+		</overlay>
 	</window>
 {/if}
 
@@ -543,7 +548,7 @@
 		{@attach attachPassthrough}
 		class="shell-visual-flash-window no-blur"
 		namespace="shell-visual-flash"
-		layer="overlay"
+		layer="top"
 		anchor="top bottom left right"
 		exclusivity="ignore"
 		keymode="none"
@@ -564,37 +569,50 @@
 {/if}
 
 <!-- 3. Rich Floating Draggable Preview Card (`preview`) -->
-{#if renderedCard}
+{#if cardMounted && renderedCard}
 	{@const card = renderedCard}
 	{@const primaryAction = card.actions?.find((a) => a.primary) ?? card.actions?.[0] ?? null}
 	{@const secondaryActions = (card.actions ?? []).filter((a) => a !== primaryAction)}
 	<window
 		class={['shell-ui-card-window', { 'tablet-mode': isTablet }]}
 		namespace="shell-capture-thumb"
-		layer="overlay"
+		layer="top"
 		anchor="bottom right"
-		layer-margin-bottom={22}
-		layer-margin-right={22}
+		layer-margin-bottom={0}
+		layer-margin-right={6}
 		exclusivity="ignore"
 		keymode="none"
 		{monitor}
 		decorated={false}
+		{@attach cardTransition.attachWindow}
 		{@attach setup((w: any) => {
-			applyA11yToWindow(w);
 			announce(w, `${card.title}${card.detail ? `. ${card.detail}` : ''}`, 'medium');
 		})}
 	>
-		<box
-			class={['ui-card', { exiting: cardExiting }]}
-			orientation="vertical"
-			spacing={8}
-			width-request={Math.max(244, cardMetrics.boxW + 22)}
-			{@attach blurTarget('modal')}
-			onpointerenter={() => ephemeralStore.setCardHovered(true)}
-			onpointerleave={() => {
-				if (!cardDragging) ephemeralStore.setCardHovered(false);
-			}}
-		>
+		<overlay class="osd-root">
+			<fixed
+				type="child"
+				class="ui-card-stage"
+				overflow="visible"
+				valign="end"
+				halign="end"
+				{@attach cardTransition.attachStage}
+			>
+				<box
+					class={['ui-card-pad', { entered: cardEntered, exiting: cardExiting }]}
+					{@attach cardTransition.attachDialog}
+				>
+					<box
+						class={['ui-card', { entered: cardEntered, exiting: cardExiting }]}
+						orientation="vertical"
+						spacing={8}
+						width-request={Math.max(244, cardMetrics.boxW + 22)}
+						{@attach blurTarget('modal')}
+						onpointerenter={() => ephemeralStore.setCardHovered(true)}
+						onpointerleave={() => {
+							if (!cardDragging) ephemeralStore.setCardHovered(false);
+						}}
+					>
 			<centerbox class="ui-card-header" hexpand>
 				<box type="start" spacing={7} valign="center">
 					<MatIcon
@@ -733,38 +751,55 @@
 					{/if}
 				</centerbox>
 			{/if}
-		</box>
+					</box>
+				</box>
+			</fixed>
+		</overlay>
 	</window>
 {/if}
 
 <!-- 4. Persistent Notification-Style Prompt (`prompt` — Polkit auth, Bluetooth PIN) -->
-{#if ephemeralStore.prompt}
-	{@const p = ephemeralStore.prompt}
+{#if promptMounted && renderedPrompt}
+	{@const p = renderedPrompt}
 	<window
 		class={['shell-notif-popups-window', { 'tablet-mode': isTablet }]}
 		namespace="shell-notifications"
-		layer="overlay"
+		layer="top"
 		anchor="top right"
 		layer-margin-top={20}
 		layer-margin-right={0}
 		exclusivity="ignore"
-		keymode="exclusive"
+		keymode={ephemeralStore.prompt && !promptExiting ? 'exclusive' : 'none'}
 		{monitor}
 		decorated={false}
+		{@attach promptTransition.attachWindow}
 		{@attach setup((w: any) => {
-			applyA11yToWindow(w);
 			announce(w, `${p.title}${p.message ? `. ${p.message}` : ''}`, 'high');
 		})}
 		{@attach shortcut('Escape', () => ephemeralStore.dismissPrompt('dismissed'))}
 	>
-		<box class="np-window-pad np-stack-unfurled" orientation="vertical" width-request={410}>
-			<box
-				class="np-card solo"
-				orientation="vertical"
-				{@attach blurTarget('popover')}
-				accessible-role="alert-dialog"
-				aria-label={p.title}
+		<overlay class="osd-root">
+			<fixed
+				type="child"
+				class="osd-fixed-stage"
+				overflow="visible"
+				valign="start"
+				halign="end"
+				{@attach promptTransition.attachStage}
 			>
+				<box
+					class={['np-window-pad', 'np-stack-unfurled', 'np-prompt-pad', { entered: promptEntered, exiting: promptExiting }]}
+					orientation="vertical"
+					width-request={410}
+					{@attach promptTransition.attachDialog}
+				>
+					<box
+						class={['shell-surface-popover', 'np-card', 'solo', { entered: promptEntered, exiting: promptExiting }]}
+						orientation="vertical"
+						{@attach blurTarget('popover')}
+						accessible-role="alert-dialog"
+						aria-label={p.title}
+					>
 			<box class="np-body-pad" orientation="vertical" spacing={9}>
 				<box spacing={10} valign="start">
 					<box spacing={11} valign="start" hexpand>
@@ -911,8 +946,9 @@
 						{/each}
 					</box>
 				{/if}
-			</box>
-			</box>
-		</box>
+					</box>
+				</box>
+			</fixed>
+		</overlay>
 	</window>
 {/if}

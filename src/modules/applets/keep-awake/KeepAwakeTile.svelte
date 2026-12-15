@@ -7,31 +7,57 @@
 	import type { ModuleContext } from '#host';
 	import { ControlTile } from '#ui';
 	import { gameModeController } from './game-mode.svelte.ts';
-	import { getKeepAwakeContext, type KeepAwakeConfig } from './index.ts';
+	import { getKeepAwakeContext, resolveInhibitReason, type KeepAwakeConfig } from './index.ts';
 
 	let {
 		ctx,
 		host,
 		config,
 		span = 1,
+		rowSpan = 1,
 		expanded = false
 	}: {
 		ctx?: ModuleContext<KeepAwakeConfig> | null;
 		host?: { registry?: { useOptional<T>(token: string): T | undefined } } | null;
 		config?: Partial<KeepAwakeConfig>;
 		span?: number;
+		rowSpan?: number;
 		expanded?: boolean;
 	} = $props();
 
+	let cfgRev = $state(0);
+
 	const resolvedCtx = $derived(ctx ?? getKeepAwakeContext());
+
+	$effect(() => {
+		const c = resolvedCtx;
+		if (!c) return;
+		const offChanged = c.on('host:setting-changed', (ev) => {
+			if (
+				!ev?.moduleId ||
+				ev.moduleId === c.id ||
+				ev.moduleId === 'keep-awake' ||
+				ev.moduleId === 'applets/keep-awake'
+			) {
+				cfgRev++;
+			}
+		});
+		const offApplied = c.on('host:config-applied', () => {
+			cfgRev++;
+		});
+		return () => {
+			offChanged();
+			offApplied();
+		};
+	});
+
 	const session = $derived<SessionContract | undefined>(
 		resolvedCtx?.useOptional<SessionContract>('session') ?? host?.registry?.useOptional<SessionContract>('session')
 	);
-	const inhibitReason = $derived(
-		(typeof config?.reason === 'string' && config.reason.trim()) ||
-			(typeof resolvedCtx?.config?.reason === 'string' && resolvedCtx.config.reason.trim()) ||
-			'User toggled Keep Awake'
-	);
+	const inhibitReason = $derived.by(() => {
+		void cfgRev;
+		return resolveInhibitReason(resolvedCtx, config);
+	});
 
 	const inhibited = $derived(Boolean(session?.idleInhibited));
 	const gameModeOn = $derived(gameModeController.active);
@@ -56,6 +82,7 @@
 {#if session}
 	<ControlTile
 		{span}
+		{rowSpan}
 		icon="coffee"
 		iconFilled={inhibited}
 		title="Keep Awake"

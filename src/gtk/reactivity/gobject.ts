@@ -276,8 +276,9 @@ export function readFileTextAsync(path: string, cancellable: any = null): Promis
 
 export interface PollOptions {
 	/**
-	 * Optional gate checked before each poll tick (and initial refresh).
-	 * While returning `true`, the getter is skipped without tearing down or leaking timers.
+	 * Optional gate checked reactively and before each poll tick.
+	 * While returning `true`, timer scheduling suspends completely (zero wakeups)
+	 * and resumes immediately when it flips back to `false`.
 	 */
 	paused?: () => boolean;
 }
@@ -285,8 +286,8 @@ export interface PollOptions {
 /**
  * Lazy reactive poller backed by `GLib.timeout_add_seconds` (for whole-second intervals >= 1s,
  * enabling GLib/kernel timer coalescing for CPU deep C-states), `GLib.timeout_add`, or
- * `setInterval` fallback, driven by `createSubscriber`.
- * Automatically stops polling whenever nothing observes `.current`.
+ * `setTimeout` fallback, driven by `createSubscriber`.
+ * Automatically stops polling whenever nothing observes `.current` or `options.paused()` is `true`.
  */
 export function poll<T>(
 	intervalMs: number,
@@ -295,22 +296,26 @@ export function poll<T>(
 	options?: PollOptions
 ): ReactiveBox<T> {
 	let value = initialValue;
+	let currentlyPaused = false;
+	let syncPauseState: ((pausedNow: boolean) => void) | null = null;
+	let pauseSyncQueued = false;
+
+	const isPaused = (): boolean => {
+		if (!options?.paused) return false;
+		try {
+			return Boolean(options.paused());
+		} catch {
+			return false;
+		}
+	};
 
 	const subscribe = createSubscriber((update) => {
 		let cancelled = false;
 		let inFlight = false;
-
-		const isPaused = (): boolean => {
-			if (!options?.paused) return false;
-			try {
-				return Boolean(options.paused());
-			} catch {
-				return false;
-			}
-		};
+		currentlyPaused = false;
 
 		const runOnce = () => {
-			if (cancelled || inFlight || isPaused()) return;
+			if (cancelled || inFlight || currentlyPaused || isPaused()) return;
 			try {
 				const res = getter(value);
 				if (res && typeof (res as Promise<T>).then === 'function') {
@@ -338,31 +343,43 @@ export function poll<T>(
 			}
 		};
 
-		// Immediate initial refresh
-		runOnce();
-
 		const GLib = getGI('GLib', '2.0');
 		const hasGlibTimers = Boolean(
 			(GLib?.timeout_add_seconds || GLib?.timeout_add) &&
 				(GLib?.Source?.remove || GLib?.source_remove)
 		);
-		const pausedBackoffMs = Math.max(intervalMs, 15_000);
 
 		let activeSourceId: number | null = null;
 		let activeTimeout: ReturnType<typeof setTimeout> | null = null;
 
+		const clearTimer = () => {
+			if (activeSourceId !== null) {
+				const id = activeSourceId;
+				activeSourceId = null;
+				safeRemoveSource(GLib, id);
+			}
+			if (activeTimeout !== null) {
+				clearTimeout(activeTimeout);
+				activeTimeout = null;
+			}
+		};
+
 		const scheduleNext = () => {
-			if (cancelled) return;
-			const nextDelayMs = isPaused() ? pausedBackoffMs : intervalMs;
+			if (cancelled || currentlyPaused) return;
+			if (activeSourceId !== null || activeTimeout !== null) return;
 			const useSeconds =
-				nextDelayMs >= 1000 &&
-				nextDelayMs % 1000 === 0 &&
+				intervalMs >= 1000 &&
+				intervalMs % 1000 === 0 &&
 				typeof GLib?.timeout_add_seconds === 'function';
 
 			if (hasGlibTimers) {
 				const cb = () => {
 					activeSourceId = null;
 					if (cancelled) return GLib.SOURCE_REMOVE ?? false;
+					if (isPaused()) {
+						currentlyPaused = true;
+						return GLib.SOURCE_REMOVE ?? false;
+					}
 					runOnce();
 					scheduleNext();
 					return GLib.SOURCE_REMOVE ?? false;
@@ -370,11 +387,11 @@ export function poll<T>(
 				if (useSeconds) {
 					activeSourceId = GLib.timeout_add_seconds(
 						GLib.PRIORITY_DEFAULT_IDLE ?? 200,
-						Math.round(nextDelayMs / 1000),
+						Math.round(intervalMs / 1000),
 						cb
 					);
 				} else {
-					activeSourceId = GLib.timeout_add(GLib.PRIORITY_DEFAULT ?? 0, nextDelayMs, cb);
+					activeSourceId = GLib.timeout_add(GLib.PRIORITY_DEFAULT ?? 0, intervalMs, cb);
 				}
 				return;
 			}
@@ -382,29 +399,52 @@ export function poll<T>(
 			activeTimeout = setTimeout(() => {
 				activeTimeout = null;
 				if (cancelled) return;
+				if (isPaused()) {
+					currentlyPaused = true;
+					return;
+				}
 				runOnce();
 				scheduleNext();
-			}, nextDelayMs);
+			}, intervalMs);
 		};
 
-		scheduleNext();
+		const syncPaused = (pausedNow: boolean) => {
+			if (cancelled || pausedNow === currentlyPaused) return;
+			currentlyPaused = pausedNow;
+			clearTimer();
+			if (!pausedNow) {
+				runOnce();
+				scheduleNext();
+			}
+		};
+		syncPauseState = syncPaused;
+
+		currentlyPaused = isPaused();
+		if (!currentlyPaused) {
+			runOnce();
+			scheduleNext();
+		}
 
 		return () => {
 			cancelled = true;
-			if (activeSourceId !== null) {
-				safeRemoveSource(GLib, activeSourceId);
-				activeSourceId = null;
-			}
-			if (activeTimeout !== null) {
-				clearTimeout(activeTimeout);
-				activeTimeout = null;
-			}
+			syncPauseState = null;
+			clearTimer();
 		};
 	});
 
 	return {
 		get current(): T {
 			subscribe();
+			if (options?.paused) {
+				const pausedNow = isPaused();
+				if (syncPauseState && pausedNow !== currentlyPaused && !pauseSyncQueued) {
+					pauseSyncQueued = true;
+					queueMicrotask(() => {
+						pauseSyncQueued = false;
+						syncPauseState?.(isPaused());
+					});
+				}
+			}
 			return value;
 		}
 	};

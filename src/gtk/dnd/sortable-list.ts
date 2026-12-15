@@ -12,7 +12,7 @@
  */
 
 import { getGI } from '../runtime/gi.js';
-import { SignalScope } from '../runtime/signal-scope.js';
+import { safeRemoveController, SignalScope } from '../runtime/signal-scope.js';
 import { setup, type GtkAttachment } from '../attachments/index.js';
 import {
 	getRefreshRateDt,
@@ -37,6 +37,8 @@ export interface SortableListOptions<TId extends string = string> {
 	getItemSize?: (id: TId) => number;
 	/** Gap between items in px (default `6`). */
 	gap?: number;
+	/** Whether to clip overflowing item visuals like magnified icons (default `true`). */
+	clipItems?: boolean;
 	/** Spring preset for item reflow (default `springPresets.spatial`). */
 	spring?: SpringPhysics;
 	/** Whether pointer/keyboard dragging is currently enabled (default `true`). */
@@ -622,10 +624,6 @@ export function createSortableList<TId extends string = string>(
 			dragOriginY = sy;
 			grabOffsetX = sx - originRect.x;
 			grabOffsetY = sy - originRect.y;
-			if (st) {
-				st.targetScale = 0.976;
-				wakeTick();
-			}
 		});
 
 		scope.connect(drag, 'drag-update', (g: any, dx: number, dy: number) => {
@@ -786,7 +784,7 @@ export function createSortableList<TId extends string = string>(
 		});
 
 		widget.add_controller(drag);
-		scope.add(() => widget.remove_controller?.(drag));
+		scope.add(() => safeRemoveController(widget, drag));
 		return () => {
 			cancel();
 			if (tickId !== null) {
@@ -910,7 +908,7 @@ export function createSortableList<TId extends string = string>(
 		});
 
 		widget.add_controller(keyCtrl);
-		scope.add(() => widget.remove_controller?.(keyCtrl));
+		scope.add(() => safeRemoveController(widget, keyCtrl));
 		return () => scope.dispose();
 	});
 
@@ -920,7 +918,9 @@ export function createSortableList<TId extends string = string>(
 			cached = setup((widget: any) => {
 				const Gtk = getGI('Gtk', '4.0');
 				if (Gtk?.Overflow && typeof widget.set_overflow === 'function') {
-					widget.set_overflow(Gtk.Overflow.HIDDEN);
+					widget.set_overflow(
+						options.clipItems === false ? Gtk.Overflow.VISIBLE : Gtk.Overflow.HIDDEN
+					);
 				}
 				itemWidgets.set(id, widget);
 				const pos = computePositions(options.getItems()).get(id);

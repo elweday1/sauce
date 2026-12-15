@@ -10,13 +10,19 @@
 import type { BrightnessContract } from './deps.types.ts';
 import type { CompositorContract, OutputTransform } from './deps.types.ts';
 import type { NightLightContract } from './deps.types.ts';
-import { defineSettings, type ModuleBehavior, type ModuleContext } from '#host';
+import { defineSettings, live, owned, type ModuleBehavior, type ModuleContext } from '#host';
 import { getSharedWmBusClient } from '#ui';
 import { brightnessModule } from './brightness-provider.svelte.ts';
 
 export interface DisplaysConfig {
+	/** Brightness step (%) for keys, scroll wheel, and `displays increment|decrement`. */
 	stepPercent?: number;
+	/** Minimum delay (ms) between DDC/CI writes to an external monitor while dragging. */
 	ddcDebounceMs?: number;
+	/** Probe and control external monitors via DDC/CI (`ddcutil`). Default on. */
+	ddcEnabled?: boolean;
+	/** Ambient-light auto-brightness dead-band (%) before the backlight is adjusted. */
+	alsHysteresisPercent?: number;
 }
 
 let activeCtx: ModuleContext<DisplaysConfig> | null = null;
@@ -106,9 +112,97 @@ export const displaysModule: ModuleBehavior<DisplaysConfig> = {
 				id: 'hardware/displays',
 				category: 'hardware',
 				label: 'Displays & Night Light',
-				description: 'Resolution, refresh rate, scale, VRR, Night Light, and brightness',
+				description: 'Resolution, refresh rate, scale, VRR, rotation, Night Light, brightness, and external monitor (DDC/CI) control',
 				icon: 'monitor',
-				order: 10
+				order: 10,
+				keywords: [
+					'display',
+					'displays',
+					'monitor',
+					'monitors',
+					'screen',
+					'resolution',
+					'refresh rate',
+					'hz',
+					'scale',
+					'hidpi',
+					'vrr',
+					'night light',
+					'brightness',
+					'ddc',
+					'auto-rotate'
+				],
+				relatedPages: ['hardware/power', 'accessibility/vision', 'look-and-feel/theme']
+			}
+		],
+		groups: [
+			{
+				id: 'display-brightness-controls',
+				page: 'hardware/displays',
+				title: 'Brightness Controls',
+				description: 'Automatic brightness, key step size, and external monitor (DDC/CI) behavior',
+				order: 20,
+				fields: [
+					live.toggle('autoBrightness', {
+						label: 'Adaptive Brightness',
+						description: 'Adjust the built-in display automatically using the ambient light sensor (when available)',
+						icon: 'brightness_auto',
+						keywords: ['auto brightness', 'adaptive', 'ambient light', 'als', 'light sensor', 'brightness', 'automatic'],
+						get: (ctx) => ctx.useOptional<BrightnessContract>('brightness')?.autoBrightness ?? false,
+						set: async (value, ctx) => {
+							await ctx.useOptional<BrightnessContract>('brightness')?.setAutoBrightness?.(value);
+						},
+						disabled: (_values, ctx) => !ctx?.useOptional<BrightnessContract>('brightness')?.setAutoBrightness
+					}),
+					owned.slider('alsHysteresisPercent', 5, {
+						label: 'Adaptive Brightness Sensitivity',
+						description: 'Minimum change (%) in target brightness before adaptive brightness reacts; higher means fewer adjustments',
+						icon: 'sensors',
+						min: 2,
+						max: 20,
+						step: 1,
+						unit: '%',
+						advanced: true,
+						keywords: ['als', 'hysteresis', 'sensitivity', 'adaptive', 'ambient light', 'flicker']
+					}),
+					owned.slider('stepPercent', 5, {
+						label: 'Brightness Step',
+						description: 'Percentage changed per brightness key press, scroll-wheel notch, or `displays increment`',
+						icon: 'tune',
+						min: 1,
+						max: 20,
+						step: 1,
+						unit: '%',
+						keywords: ['brightness', 'step', 'keys', 'scroll', 'increment', 'granularity']
+					})
+				]
+			},
+			{
+				id: 'display-external-monitors',
+				page: 'hardware/displays',
+				title: 'External Monitors (DDC/CI)',
+				description: 'Hardware brightness control of external monitors over the display cable via `ddcutil`',
+				order: 30,
+				fields: [
+					owned.toggle('ddcEnabled', true, {
+						label: 'External Monitor Brightness (DDC/CI)',
+						description: 'Detect external monitors and control their brightness. Turn off if probing causes flicker or hangs',
+						icon: 'settings_input_hdmi',
+						keywords: ['ddc', 'ddcutil', 'external monitor', 'i2c', 'hdmi', 'displayport', 'brightness', 'monitor control']
+					}),
+					owned.slider('ddcDebounceMs', 500, {
+						label: 'DDC Write Delay',
+						description: 'Wait this long after the last slider movement before writing to the monitor; raise for slow monitors',
+						icon: 'timer',
+						min: 500,
+						max: 3000,
+						step: 100,
+						unit: 'ms',
+						advanced: true,
+						keywords: ['ddc', 'debounce', 'delay', 'latency', 'external monitor', 'slow'],
+						disabled: (values) => values.ddcEnabled === false
+					})
+				]
 			}
 		],
 		panes: [
@@ -117,6 +211,7 @@ export const displaysModule: ModuleBehavior<DisplaysConfig> = {
 				page: 'hardware/displays',
 				title: 'Displays & Night Light',
 				order: 10,
+				seamless: true,
 				searchEntries: [
 					{
 						id: 'display-resolution',

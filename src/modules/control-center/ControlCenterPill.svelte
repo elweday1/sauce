@@ -34,6 +34,9 @@
 	interface ThemeSnapshotLike {
 		readonly style?: string;
 		readonly activeStyle?: string;
+		readonly isLight?: boolean;
+		readonly darkMode?: boolean;
+		readonly snapshot?: ThemeSnapshotLike;
 		readonly available?: readonly ThemeStyleOption[];
 		readonly styles?: readonly ThemeStyleOption[];
 		readonly availableStyles?: readonly ThemeStyleOption[];
@@ -96,11 +99,21 @@
 		});
 	});
 
-	const activeStyle = $derived(themeSnap?.style ?? themeSnap?.activeStyle ?? 'glass');
+	const resolvedThemeSnap = $derived(
+		themeSnap?.snapshot && !themeSnap.style && !themeSnap.activeStyle ? themeSnap.snapshot : themeSnap
+	);
+	const activeStyle = $derived(resolvedThemeSnap?.style ?? resolvedThemeSnap?.activeStyle ?? 'glass');
 	const availableStyles = $derived.by<readonly ThemeStyleOption[]>(() => {
-		const list = themeSnap?.available ?? themeSnap?.availableStyles ?? themeSnap?.styles;
+		const list =
+			resolvedThemeSnap?.available ?? resolvedThemeSnap?.availableStyles ?? resolvedThemeSnap?.styles;
 		if (Array.isArray(list) && list.length > 0) return list;
 		return FALLBACK_THEME_STYLES;
+	});
+	const isLightTheme = $derived.by(() => {
+		if (typeof resolvedThemeSnap?.isLight === 'boolean') return resolvedThemeSnap.isLight;
+		if (typeof resolvedThemeSnap?.darkMode === 'boolean') return !resolvedThemeSnap.darkMode;
+		const matched = availableStyles.find((s) => s.id === activeStyle);
+		return Boolean(matched?.isLight);
 	});
 
 	let ctxMenu: ContextMenuApi | null = null;
@@ -108,6 +121,8 @@
 	const netIcon = $derived.by(() => {
 		if (!network) return 'tune';
 		if (network.airplaneMode) return 'airplanemode_active';
+		if (network.wifi.hotspot?.active) return 'wifi_tethering';
+		if (network.wifi.captivePortal) return 'captive_portal';
 		if (network.primaryKind === 'ethernet') return 'lan';
 		if (network.primaryKind === 'wwan') return 'signal_cellular_alt';
 		if (network.primaryKind === 'wifi') {
@@ -117,7 +132,10 @@
 		return 'wifi_off';
 	});
 
-	const netActive = $derived(Boolean(network && network.primaryKind !== 'disconnected'));
+	const netWarn = $derived(Boolean(network && network.wifi.captivePortal));
+	const netActive = $derived(
+		Boolean(network && (network.primaryKind !== 'disconnected' || network.wifi.hotspot?.active))
+	);
 
 	const volIcon = $derived.by(() => {
 		if (!audio) return '';
@@ -126,6 +144,7 @@
 		if (audio.volume < 70) return 'volume_down';
 		return 'volume_up';
 	});
+	const audioOverdrive = $derived(Boolean(audio && !audio.muted && audio.volume > 100));
 
 	const btConnectedCount = $derived(
 		bluetooth ? bluetooth.devices.filter((d) => d.connected).length : 0
@@ -134,6 +153,8 @@
 	const btIcon = $derived.by(() => {
 		if (!bluetooth || !bluetooth.available) return '';
 		if (!bluetooth.powered) return 'bluetooth_disabled';
+		if (bluetooth.pendingPairing) return 'key';
+		if (bluetooth.discovering) return 'bluetooth_searching';
 		return btConnectedCount > 0 ? 'bluetooth_connected' : 'bluetooth';
 	});
 
@@ -143,9 +164,27 @@
 		const parts = ['Control Center'];
 		if (network) parts.push(network.online ? 'Network connected' : 'Network offline');
 		if (audio) parts.push(audio.muted ? 'Audio muted' : `Volume ${audio.volume}%`);
-		if (bluetooth?.available) parts.push(bluetooth.powered ? 'Bluetooth on' : 'Bluetooth off');
+		if (bluetooth?.available) {
+			parts.push(
+				bluetooth.powered
+					? btConnectedCount > 0
+						? `Bluetooth ${btConnectedCount} connected`
+						: 'Bluetooth on'
+					: 'Bluetooth off'
+			);
+		}
 		if (dndActive) parts.push('Do Not Disturb active');
 		return parts.join(', ');
+	});
+
+	const pillTooltip = $derived.by(() => {
+		if (active) return undefined;
+		const status: string[] = [];
+		if (audio) status.push(audio.muted ? 'Muted' : `${audio.volume}%`);
+		if (btConnectedCount > 0) status.push(`${btConnectedCount} BT`);
+		if (dndActive) status.push('DND');
+		const prefix = status.length > 0 ? `Control Center (${status.join(' · ')})` : 'Control Center';
+		return `${prefix} · Scroll: Volume · Middle-click: Mute · Right-click: Menu`;
 	});
 
 	const ctxItems = $derived.by<ContextMenuItem[]>(() => {
@@ -224,6 +263,12 @@
 		items.push(
 			{ id: 'sep-style', label: '', separator: true },
 			{ id: 'hdr-style', label: 'Theme Style', section: true },
+			{
+				id: 'theme-mode',
+				label: isLightTheme ? 'Switch to Dark Mode' : 'Switch to Light Mode',
+				icon: isLightTheme ? 'dark_mode' : 'light_mode',
+				action: () => activeCtx?.emit('theme:toggle-dark')
+			},
 			...availableStyles.map((st) => ({
 				id: `style-${st.id}`,
 				label: st.custom ? `${st.label} (Custom)` : st.label,
@@ -239,7 +284,7 @@
 				action: () => {
 					ccGrid.toggleEditMode(true);
 					if (onOpenPanel) onOpenPanel('edit');
-					else activeCtx?.emit('bar:open-panel', { id: 'control-center', subpage: 'edit' });
+					else activeCtx?.emit('panel:open', { id: 'control-center', subpage: 'edit' });
 				}
 			},
 			{
@@ -255,7 +300,7 @@
 
 	function handleToggle(): void {
 		if (onTogglePanel) onTogglePanel();
-		else activeCtx?.emit('bar:toggle-panel', { id: 'control-center' });
+		else activeCtx?.emit('panel:toggle', { id: 'control-center' });
 	}
 </script>
 
@@ -263,11 +308,12 @@
 	{@attach contextMenuTrigger(() => ctxMenu)}
 	class="shell-pill cc-pill"
 	class:active
+	valign="center"
 	focusable
 	aria-label={ariaSummary}
 	aria-expanded={active}
 	aria-haspopup="dialog"
-	tooltip={active ? undefined : 'Control Center · Scroll: Volume · Middle-click: Mute · Right-click: Quick Menu'}
+	tooltip={pillTooltip}
 	onclick={handleToggle}
 	onpointerdowncapture={(e: { button: number; preventDefault(): void }) => {
 		if (e.button === 1 && audio) {
@@ -288,23 +334,35 @@
 	/>
 	<box
 		orientation={orientation === 'vertical' ? 'vertical' : 'horizontal'}
-		spacing={6}
+		spacing={5}
 		valign="center"
 		halign="center"
 	>
-		<MatIcon name={netIcon} size={16} class={netActive ? 'shell-primary-icon' : 'shell-muted'} />
+		<MatIcon
+			name={netIcon}
+			size={15}
+			class={netWarn ? 'cc-pill-glyph shell-warn-icon' : netActive ? 'cc-pill-glyph on' : 'cc-pill-glyph off'}
+		/>
 		{#if volIcon}
-			<MatIcon name={volIcon} size={16} class={!audio?.muted ? 'shell-primary-icon' : 'shell-muted'} />
+			<MatIcon
+				name={volIcon}
+				size={15}
+				class={audioOverdrive
+					? 'cc-pill-glyph shell-warn-icon'
+					: !audio?.muted
+						? 'cc-pill-glyph on'
+						: 'cc-pill-glyph off'}
+			/>
 		{/if}
 		{#if btIcon}
 			<MatIcon
 				name={btIcon}
-				size={16}
-				class={bluetooth?.powered ? 'shell-primary-icon' : 'shell-muted'}
+				size={15}
+				class={bluetooth?.powered ? 'cc-pill-glyph on' : 'cc-pill-glyph off'}
 			/>
 		{/if}
 		{#if dndActive}
-			<MatIcon name="do_not_disturb_on" size={14} filled class="shell-warn-icon" />
+			<MatIcon name="do_not_disturb_on" size={14} filled class="cc-pill-glyph cc-pill-dnd shell-warn-icon" />
 		{/if}
 	</box>
 </button>

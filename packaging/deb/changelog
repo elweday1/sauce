@@ -1,0 +1,6 @@
+sauce (0.2.0-1) unstable; urgency=medium
+
+  * Split host core (sauce), official module pack (sauce-modules), and meta-package (sauce-desktop).
+  * Multi-compositor session launcher and drop-in configs for Niri, Hyprland, and Strata.
+
+ -- Sauce Maintainers <maintainers@sauce-desktop.local>  Mon, 14 Dec 2026 03:45:00 +0000

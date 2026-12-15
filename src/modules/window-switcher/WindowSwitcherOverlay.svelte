@@ -9,8 +9,13 @@
 	 *   and rock-solid `Alt`/`Super` modifier-release commit (including fast taps).
 	 */
 	import { onDestroy, untrack } from 'svelte';
-	import type { CompositorContract, WindowInfo } from './deps.types.ts';
-	import type { InputModeContract } from './deps.types.ts';
+	import type {
+		AudioContract,
+		AudioStreamInfo,
+		CompositorContract,
+		InputModeContract,
+		WindowInfo
+	} from './deps.types.ts';
 	import { icons } from '#sys/desktop';
 	import {
 		announce,
@@ -19,12 +24,14 @@
 		rovingTabIndex,
 		shortcut
 	} from '#ui/a11y';
+	import { listenCapturePress } from '#ui/gestures';
 	import { MonitorQuery, ref, setup, SignalScope, watchModifiers, type ModifierKeyState } from '#ui/surface';
 	import { blurTarget } from '#ui/theme';
 	import type { ModuleContext } from '#host';
 	import {
 		contextMenuTrigger,
 		createModalTransition,
+		getA11yStore,
 		getSharedWmBusClient,
 		LiveThumbFrame,
 		MatIcon,
@@ -38,7 +45,6 @@
 		orderSwitcherWindows,
 		recordWindowFocus,
 		setWindowSwitcherIndex,
-		stepWindowSwitcher,
 		subscribeWindowSwitcherState,
 		windowThumbsService,
 		type WindowSwitcherModuleConfig
@@ -48,7 +54,7 @@
 		monitor = null,
 		ctx,
 		compositor: compositorProp,
-		inputMode: inputModeProp
+		inputMode: _inputMode = null
 	}: {
 		monitor?: any;
 		ctx?: ModuleContext<WindowSwitcherModuleConfig>;
@@ -59,10 +65,9 @@
 	const resolvedCtx = $derived(ctx ?? getWindowSwitcherContext());
 	const wmBus = $derived(getSharedWmBusClient(resolvedCtx) ?? null);
 	const compositor = $derived((compositorProp ?? wmBus) as unknown as CompositorContract | null);
-	const inputMode = $derived(
-		inputModeProp ?? resolvedCtx?.useOptional<InputModeContract>('input-mode') ?? null
-	);
-	const isTablet = $derived(Boolean(inputMode?.tabletMode));
+	const audio = $derived(resolvedCtx?.useOptional<AudioContract>('audio') ?? null);
+	const a11yStore = getA11yStore();
+	const isTablet = $derived(Boolean(a11yStore.current.largeTargets));
 
 	const monitorQuery = new MonitorQuery();
 	const activeMonitorTarget = $derived.by(() => {
@@ -106,6 +111,12 @@
 	let entered = $state(false);
 	let closing = $state(false);
 	let isCommitting = $state(false);
+	let peeking = $state(false);
+	let searchOpen = $state(false);
+	let searchQuery = $state('');
+	let workspaceFilter = $state<number | string | null>(null);
+	let sameAppFilter = $state<string | null>(null);
+	let pinnedOpen = $state(false);
 	let dialogWidget: any = null;
 	let listScroller: any = null;
 	let gridBoxWidget: any = null;
@@ -116,6 +127,7 @@
 	let lastCapturedOpenSeq = 0;
 	let lastSyncedOpen: boolean | null = null;
 	let lastScrollMs = 0;
+	let lastScrubMs = 0;
 	let hoverDrivenSelection = false;
 	let sawCommitModDown = false;
 	let captureDelayTimer: ReturnType<typeof setTimeout> | null = null;
@@ -127,11 +139,13 @@
 	const cardAttachments = new Map<number, ReturnType<typeof setup>>();
 	const btnAttachments = new Map<number, ReturnType<typeof setup>>();
 	const menuAttachments = new Map<number, ReturnType<typeof setup>>();
+	const middleAttachments = new Map<number, ReturnType<typeof setup>>();
 
 	function clearCardCaches() {
 		cardAttachments.clear();
 		btnAttachments.clear();
 		menuAttachments.clear();
+		middleAttachments.clear();
 	}
 
 	onDestroy(() => {
@@ -141,15 +155,14 @@
 		iconNameCache.clear();
 	});
 
-	// Passively maintain MRU focus history for true Alt+Tab A <-> B toggling
+	// Passively maintain MRU focus history
 	$effect(() => {
-		const focusedId = compositor?.focusedWindow?.id;
-		if (focusedId !== undefined && focusedId !== null) {
-			recordWindowFocus(focusedId);
-		}
+		const focusedId = compositor?.focusedWindow?.id ?? null;
+		if (focusedId === null || focusedId === undefined) return;
+		recordWindowFocus(focusedId);
 	});
 
-	const windows = $derived.by<WindowInfo[]>(() => {
+	const allWindows = $derived.by<WindowInfo[]>(() => {
 		if (!isOpen || isCommitting) {
 			return windowVisible ? closingSnapshot : [];
 		}
@@ -178,10 +191,58 @@
 		return out;
 	});
 
+	const workspaceById = $derived(new Map((compositor?.workspaces ?? []).map((ws) => [ws.id, ws])));
+
+	const workspaceTabs = $derived.by(() => {
+		const present = new Map<number | string, number>();
+		for (const w of allWindows) {
+			if (w.workspaceId === null || w.workspaceId === undefined) continue;
+			present.set(w.workspaceId, (present.get(w.workspaceId) ?? 0) + 1);
+		}
+		const ordered = (compositor?.workspaces ?? [])
+			.filter((ws) => present.has(ws.id))
+			.sort((a, b) => a.idx - b.idx)
+			.map((ws) => ({
+				id: ws.id,
+				label: ws.name ? ws.name : `WS ${ws.idx}`,
+				active: Boolean(ws.focused || ws.active),
+				count: present.get(ws.id) ?? 0
+			}));
+		return ordered;
+	});
+
+	const windows = $derived.by<WindowInfo[]>(() => {
+		let list = allWindows;
+		if (workspaceFilter !== null) {
+			list = list.filter((w) => w.workspaceId === workspaceFilter);
+		}
+		if (sameAppFilter) {
+			const targetApp = sameAppFilter.toLowerCase();
+			list = list.filter((w) => (w.appId || '').toLowerCase() === targetApp);
+		}
+		const q = searchQuery.trim().toLowerCase();
+		if (q) {
+			list = list.filter((w) => {
+				const title = (w.title || '').toLowerCase();
+				const app = (w.appId || '').toLowerCase();
+				const pretty = formatAppName(w.appId).toLowerCase();
+				const ws = workspaceBadge(w).toLowerCase();
+				return (
+					title.includes(q) || app.includes(q) || pretty.includes(q) || ws.includes(q)
+				);
+			});
+		}
+		return list;
+	});
+
+	const isFiltered = $derived(
+		workspaceFilter !== null || sameAppFilter !== null || searchQuery.trim().length > 0
+	);
+
 	const selectedIndex = $derived(
 		windows.length > 0 ? Math.max(0, Math.min(windows.length - 1, selectedIndexState)) : 0
 	);
-	const workspaceById = $derived(new Map((compositor?.workspaces ?? []).map((ws) => [ws.id, ws])));
+	const selectedWin = $derived(windows[selectedIndex] ?? null);
 
 	// Pixel-locked responsive card strip/grid geometry (1-4 columns centered)
 	const CARD_GAP = 10;
@@ -343,6 +404,12 @@
 		lastSyncedOpen = false;
 		entered = false;
 		closing = false;
+		peeking = false;
+		searchOpen = false;
+		searchQuery = '';
+		workspaceFilter = null;
+		sameAppFilter = null;
+		pinnedOpen = false;
 		windowVisible = false;
 		menuWindow = null;
 		sawCommitModDown = false;
@@ -403,23 +470,160 @@
 		}
 	}
 
+	function pinSwitcherOpen() {
+		pinnedOpen = true;
+		sawCommitModDown = false;
+	}
+
+	function setLocalSelectedIndex(nextIdx: number) {
+		const len = windows.length;
+		const clamped = len > 0 ? Math.max(0, Math.min(len - 1, nextIdx)) : 0;
+		selectedIndexState = clamped;
+		if (!isFiltered) {
+			setWindowSwitcherIndex(clamped);
+		}
+	}
+
+	function normAudioToken(raw: string | undefined): string {
+		const clean = (raw || '').trim().toLowerCase();
+		if (!clean) return '';
+		const last = clean.split('.').pop() ?? clean;
+		return last.replace(/[-_](desktop|bin|wrapper)$/g, '');
+	}
+
+	function findAudioStreamForWindow(win: WindowInfo): AudioStreamInfo | null {
+		const streams = audio?.streams;
+		if (!streams || streams.length === 0) return null;
+		const winTok = normAudioToken(win.appId);
+		const winAlnum = winTok.replace(/[^a-z0-9]/g, '');
+		const winTitleLower = (win.title || '').toLowerCase();
+
+		let fallback: AudioStreamInfo | null = null;
+		for (const st of streams) {
+			const stAppTok = normAudioToken(st.appId);
+			const stNameTok = normAudioToken(st.name);
+			const stNameAlnum = stNameTok.replace(/[^a-z0-9]/g, '');
+			const mediaLower = (st.mediaName || '').trim().toLowerCase();
+
+			const appMatch =
+				Boolean(winTok) &&
+				(winTok === stAppTok ||
+					winTok === stNameTok ||
+					(winAlnum.length >= 3 &&
+						stNameAlnum.length >= 3 &&
+						(stNameAlnum.includes(winAlnum) || winAlnum.includes(stNameAlnum))));
+
+			const mediaMatch =
+				mediaLower.length >= 4 &&
+				winTitleLower.length >= 4 &&
+				(winTitleLower.includes(mediaLower) || mediaLower.includes(winTitleLower));
+
+			if (appMatch || mediaMatch) {
+				if (st.active && !st.muted) return st;
+				if (!fallback) fallback = st;
+			}
+		}
+		return fallback;
+	}
+
+	async function toggleWindowAudioMute(win: WindowInfo | undefined) {
+		if (!win || !audio) return;
+		const st = findAudioStreamForWindow(win);
+		if (!st) return;
+		pinSwitcherOpen();
+		try {
+			await audio.toggleStreamMute(st.id);
+		} catch {
+			// ignore
+		}
+	}
+
+	async function pullToCurrentWorkspace(win: WindowInfo | undefined) {
+		if (!win || !compositor) return;
+		const activeWs = compositor.workspaces.find((w) => w.focused || w.active) ?? null;
+		if (!activeWs || win.workspaceId === activeWs.id) return;
+		pinSwitcherOpen();
+		try {
+			await compositor.moveWindowToWorkspace(win.id, activeWs.id);
+			if (dialogWidget) {
+				announce(
+					dialogWidget,
+					`Moved ${win.title || win.appId} to ${activeWs.name || `workspace ${activeWs.idx}`}`,
+					'medium'
+				);
+			}
+		} catch {
+			// ignore
+		}
+	}
+
+	function toggleSameAppFilter(win: WindowInfo | undefined) {
+		pinSwitcherOpen();
+		const target = (win?.appId || '').trim();
+		if (!target || sameAppFilter?.toLowerCase() === target.toLowerCase()) {
+			sameAppFilter = null;
+		} else {
+			sameAppFilter = target;
+		}
+		setLocalSelectedIndex(0);
+		queueMicrotask(() => syncSelectedFocus(0));
+	}
+
+	function setWorkspaceFilter(wsId: number | string | null) {
+		pinSwitcherOpen();
+		workspaceFilter = workspaceFilter === wsId ? null : wsId;
+		setLocalSelectedIndex(0);
+		queueMicrotask(() => syncSelectedFocus(0));
+	}
+
+	function cycleWorkspaceFilter(dir: 1 | -1) {
+		if (workspaceTabs.length === 0) return;
+		pinSwitcherOpen();
+		const opts: Array<number | string | null> = [null, ...workspaceTabs.map((w) => w.id)];
+		const curIdx = Math.max(0, opts.indexOf(workspaceFilter));
+		const nextIdx = (((curIdx + dir) % opts.length) + opts.length) % opts.length;
+		workspaceFilter = opts[nextIdx];
+		setLocalSelectedIndex(0);
+		queueMicrotask(() => syncSelectedFocus(0));
+	}
+
 	function moveSelection(delta: number) {
-		const next = stepWindowSwitcher(delta);
-		announceSelected(next.selectedIndex);
-		queueMicrotask(() => syncSelectedFocus(next.selectedIndex));
+		const len = windows.length;
+		if (len <= 0) return;
+		const nextIdx = (((selectedIndex + delta) % len) + len) % len;
+		setLocalSelectedIndex(nextIdx);
+		announceSelected(nextIdx);
+		queueMicrotask(() => syncSelectedFocus(nextIdx));
 	}
 
 	function handleCardHover(idx: number) {
 		// Suppress synthetic pointer-enter events while mouse wheel scrolling to prevent jitter
 		if (Date.now() - lastScrollMs < 140) return;
-		if (idx === selectedIndexState) return;
+		if (idx === selectedIndex) return;
 		hoverDrivenSelection = true;
-		setWindowSwitcherIndex(idx);
+		setLocalSelectedIndex(idx);
 		hoverDrivenSelection = false;
+	}
+
+	function handleDialogScroll(ev: { deltaX?: number; deltaY?: number; dx?: number; dy?: number }): boolean | void {
+		if (!isOpen || menuOpen || windows.length <= 1) return;
+		const dx = Number(ev.deltaX ?? ev.dx ?? 0);
+		const dy = Number(ev.deltaY ?? ev.dy ?? 0);
+		const useHoriz = Math.abs(dx) > Math.abs(dy);
+		if (needsScroll && !useHoriz) return;
+		const primary = useHoriz ? dx : dy;
+		if (Math.abs(primary) < 0.05) return;
+		const now = Date.now();
+		if (now - lastScrubMs < 110) return true;
+		lastScrubMs = now;
+		lastScrollMs = now;
+		moveSelection(primary > 0 ? 1 : -1);
+		return true;
 	}
 
 	function handleCapturedKeyPress(e: {
 		key: string;
+		ctrlKey?: boolean;
 		shiftKey?: boolean;
 		altKey?: boolean;
 		metaKey?: boolean;
@@ -433,11 +637,19 @@
 			return false;
 		}
 
-		if (e.altKey || e.metaKey) {
+		if ((e.altKey || e.metaKey) && !searchOpen && !pinnedOpen) {
 			sawCommitModDown = true;
 		}
 
 		if (e.key === 'Escape') {
+			peeking = false;
+			if (searchOpen) {
+				searchOpen = false;
+				searchQuery = '';
+				setLocalSelectedIndex(0);
+				queueMicrotask(() => syncSelectedFocus(0));
+				return true;
+			}
 			closeWindowSwitcher();
 			return true;
 		}
@@ -462,14 +674,14 @@
 			return true;
 		}
 		if (e.key === 'Home' && windows.length > 0) {
-			setWindowSwitcherIndex(0);
+			setLocalSelectedIndex(0);
 			announceSelected(0);
 			queueMicrotask(() => syncSelectedFocus(0));
 			return true;
 		}
 		if (e.key === 'End' && windows.length > 0) {
 			const last = windows.length - 1;
-			setWindowSwitcherIndex(last);
+			setLocalSelectedIndex(last);
 			announceSelected(last);
 			queueMicrotask(() => syncSelectedFocus(last));
 			return true;
@@ -478,21 +690,96 @@
 			commitCurrentSelection();
 			return true;
 		}
+
+		if (searchOpen) {
+			if (e.key === 'Backspace') {
+				if (searchQuery.length > 0) {
+					searchQuery = searchQuery.slice(0, -1);
+				} else {
+					searchOpen = false;
+				}
+				setLocalSelectedIndex(0);
+				return true;
+			}
+			if (e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey) {
+				searchQuery = `${searchQuery}${e.key}`;
+				setLocalSelectedIndex(0);
+				return true;
+			}
+			return false;
+		}
+
+		if (e.key === '/') {
+			searchOpen = true;
+			pinSwitcherOpen();
+			return true;
+		}
+		if (e.key === ' ') {
+			peeking = true;
+			return true;
+		}
+		if (e.key >= '1' && e.key <= '9' && !e.ctrlKey) {
+			const cardIdx = Number(e.key) - 1;
+			if (cardIdx < windows.length) {
+				void focusWin(windows[cardIdx]);
+				return true;
+			}
+		}
+		if (e.key === '[') {
+			cycleWorkspaceFilter(-1);
+			return true;
+		}
+		if (e.key === ']') {
+			cycleWorkspaceFilter(1);
+			return true;
+		}
+		if (e.key === '`' || e.key === '~') {
+			toggleSameAppFilter(selectedWin ?? undefined);
+			return true;
+		}
+		if (e.key === 'm' || e.key === 'M') {
+			void pullToCurrentWorkspace(selectedWin ?? undefined);
+			return true;
+		}
+		if (e.key === 'f' || e.key === 'F') {
+			if (selectedWin && compositor) {
+				pinSwitcherOpen();
+				void compositor.toggleWindowFloating(selectedWin.id);
+			}
+			return true;
+		}
+		if (e.key === 'u' || e.key === 'U') {
+			void toggleWindowAudioMute(selectedWin ?? undefined);
+			return true;
+		}
 		if (e.key === 'x' || e.key === 'X' || e.key === 'Delete') {
-			void closeWin(windows[selectedIndex]);
+			pinSwitcherOpen();
+			void closeWin(selectedWin ?? undefined);
+			return true;
+		}
+		if (e.key === 'Backspace' && isFiltered) {
+			workspaceFilter = null;
+			sameAppFilter = null;
+			searchQuery = '';
+			setLocalSelectedIndex(0);
 			return true;
 		}
 		return false;
 	}
 
 	function handleCapturedKeyRelease(e: { key: string }): void {
-		if (!isOpen || menuOpen) return;
+		if (!isOpen) return;
+		if (e.key === ' ') {
+			peeking = false;
+			return;
+		}
+		if (menuOpen || searchOpen || pinnedOpen) return;
 		if (e.key !== 'Alt' && e.key !== 'Meta') return;
 		commitCurrentSelection();
 	}
 
 	function handleCapturedModifiers(mods: ModifierKeyState): boolean {
-		if (!isOpen || menuOpen) return false;
+		if (!isOpen || menuOpen || searchOpen || pinnedOpen) return false;
 		const held = mods.alt || mods.super || mods.meta;
 		if (held) {
 			sawCommitModDown = true;
@@ -503,6 +790,8 @@
 	}
 
 	function menuForWindow(win: WindowInfo): ContextMenuItem[] {
+		const activeWs = compositor?.workspaces.find((w) => w.focused || w.active) ?? null;
+		const audioSt = findAudioStreamForWindow(win);
 		return [
 			{ id: 'hdr', label: truncate(win.title || win.appId, 24), section: true },
 			{
@@ -511,6 +800,27 @@
 				icon: 'open_in_new',
 				action: () => void focusWin(win)
 			},
+			...(activeWs && win.workspaceId !== activeWs.id
+				? [
+						{
+							id: 'move-here',
+							label: 'Move to Current Workspace',
+							icon: 'drive_file_move',
+							action: () => void pullToCurrentWorkspace(win)
+						}
+					]
+				: []),
+			...(audioSt
+				? [
+						{
+							id: 'mute-audio',
+							label: audioSt.muted ? 'Unmute App Audio' : 'Mute App Audio',
+							icon: audioSt.muted ? 'volume_up' : 'volume_off',
+							checked: audioSt.muted,
+							action: () => void toggleWindowAudioMute(win)
+						}
+					]
+				: []),
 			{
 				id: 'float',
 				label: win.floating ? 'Tile Window' : 'Toggle Floating',
@@ -552,8 +862,16 @@
 			getClosing: () => closing
 		},
 		{
-			exitDurationMs: 65,
-			blurFadeMs: 55,
+			enterDurationMs: 150,
+			exitDurationMs: 115,
+			blurFadeMs: 85,
+			spring: {
+				fromY: 14,
+				exitY: 10,
+				enterDurationSec: 0.24,
+				enterBounce: 0.18,
+				exitDurationSec: 0.12
+			},
 			onEntered: () => {
 				if (windows.length === 0) {
 					announce(dialogWidget, 'Window switcher opened, no open windows', 'medium');
@@ -564,6 +882,12 @@
 			},
 			onHidden: () => {
 				// Clear frozen card snapshot & monitor ONLY after the window has unmounted (zero mid-exit shuffle!)
+				peeking = false;
+				searchOpen = false;
+				searchQuery = '';
+				workspaceFilter = null;
+				sameAppFilter = null;
+				pinnedOpen = false;
 				frozenWindowIds = [];
 				closingSnapshot = [];
 				lockedMonitorTarget = null;
@@ -597,6 +921,12 @@
 					lastCapturedOpenSeq = seq;
 					sawCommitModDown = false;
 					isCommitting = false;
+					peeking = false;
+					searchOpen = false;
+					searchQuery = '';
+					workspaceFilter = null;
+					sameAppFilter = null;
+					pinnedOpen = false;
 					clearCaptureDelayTimer();
 					lockedMonitorTarget = activeMonitorTarget;
 					const ordered = orderSwitcherWindows(compositor);
@@ -608,17 +938,19 @@
 						captureDelayTimer = setTimeout(() => {
 							captureDelayTimer = null;
 							if (isOpen && openSeq === seq) {
-								windowThumbsService.requestCaptureAll();
+								windowThumbsService.startStreamAll();
 							}
 						}, 120);
 					} else {
-						windowThumbsService.requestCaptureAll();
+						windowThumbsService.startStreamAll();
 					}
 				}
 			} else {
 				clearCaptureDelayTimer();
+				windowThumbsService.stopStream();
 				menuWindow = null;
 				sawCommitModDown = false;
+				peeking = false;
 			}
 			if (lastSyncedOpen !== open) {
 				lastSyncedOpen = open;
@@ -712,6 +1044,27 @@
 		return fn;
 	}
 
+	function attachCardMiddleClick(idx: number) {
+		let fn = middleAttachments.get(idx);
+		if (!fn) {
+			fn = setup((w: any) =>
+				listenCapturePress(
+					w,
+					() => {
+						const target = windows[idx];
+						if (target) {
+							pinSwitcherOpen();
+							void closeWin(target);
+						}
+					},
+					{ button: 2 }
+				)
+			);
+			middleAttachments.set(idx, fn);
+		}
+		return fn;
+	}
+
 	const attachMenuRoving = rovingTabIndex({ orientation: 'vertical', wrap: true });
 	const attachContextMenu = setup((widget: any) => {
 		queueMicrotask(() => {
@@ -722,8 +1075,16 @@
 	});
 
 	function handleEscape(): boolean {
+		peeking = false;
 		if (menuWindow) {
 			closeContextMenu(true);
+			return true;
+		}
+		if (searchOpen) {
+			searchOpen = false;
+			searchQuery = '';
+			setLocalSelectedIndex(0);
+			queueMicrotask(() => syncSelectedFocus(0));
 			return true;
 		}
 		if (!isOpen) return false;
@@ -758,12 +1119,14 @@
 					{@const win = item.win}
 					{@const idx = item.idx}
 					{@const selected = idx === selectedIndex}
-					{@const iconName = resolveAppIcon(win.appId)}
+					{@const iconName = (win as { iconName?: string | null }).iconName || resolveAppIcon(win.appId)}
 					{@const wsLabel = workspaceBadge(win)}
+					{@const audioStream = findAudioStreamForWindow(win)}
 					{@const thumbTex = windowThumbsService.getThumbTexture(win)}
 					<overlay
 						{@attach attachCardWrapper(idx)}
 						{@attach attachCardMenu(idx)}
+						{@attach attachCardMiddleClick(idx)}
 						class="ws-card"
 						class:selected
 						class:focused={win.focused}
@@ -815,6 +1178,20 @@
 											<label class="ws-pill-badge warn">Urgent</label>
 										{/if}
 									</box>
+
+									{#if !searchOpen && windows.length > 1 && idx < 9}
+										<label
+											type="overlay"
+											class="ws-pill-badge key shell-num"
+											halign="end"
+											valign="end"
+											margin-bottom={6}
+											margin-end={6}
+											can-target={false}
+										>
+											{idx + 1}
+										</label>
+									{/if}
 								</overlay>
 
 								<box class="ws-card-meta" spacing={8} valign="center" hexpand>
@@ -827,13 +1204,23 @@
 										can-target={false}
 									>
 										{#if iconName}
-											<image
-												icon-name={iconName}
-												pixel-size={18}
-												halign="center"
-												valign="center"
-												accessible-role="presentation"
-											/>
+											{#if iconName.startsWith('/') || iconName.startsWith('file://')}
+												<image
+													file={iconName.startsWith('file://') ? iconName.slice(7) : iconName}
+													pixel-size={18}
+													halign="center"
+													valign="center"
+													accessible-role="presentation"
+												/>
+											{:else}
+												<image
+													icon-name={iconName}
+													pixel-size={18}
+													halign="center"
+													valign="center"
+													accessible-role="presentation"
+												/>
+											{/if}
 										{:else}
 											<MatIcon
 												name="web_asset"
@@ -870,6 +1257,26 @@
 							</box>
 						</button>
 
+						{#if audioStream}
+							<button
+								type="overlay"
+								class={['ws-audio-badge', { muted: audioStream.muted, active: audioStream.active }]}
+								halign="end"
+								valign="start"
+								margin-top={11}
+								margin-end={37}
+								focusable
+								aria-pressed={audioStream.muted}
+								aria-label={audioStream.muted
+									? `Unmute ${win.title || win.appId}`
+									: `Mute ${win.title || win.appId}`}
+								tooltip={audioStream.muted ? 'Audio muted · Click or press U to unmute' : 'Playing audio · Click or press U to mute'}
+								onclick={() => void toggleWindowAudioMute(win)}
+							>
+								<MatIcon name={audioStream.muted ? 'volume_off' : 'volume_up'} size={12} center />
+							</button>
+						{/if}
+
 						<button
 							type="overlay"
 							class="ws-close-pill"
@@ -879,8 +1286,11 @@
 							margin-end={11}
 							focusable
 							aria-label={`Close ${win.title || win.appId}`}
-							tooltip="Close window (X)"
-							onclick={() => void closeWin(win)}
+							tooltip="Close window (X or Middle-click)"
+							onclick={() => {
+								pinSwitcherOpen();
+								void closeWin(win);
+							}}
 						>
 							<MatIcon name="close" size={12} center />
 						</button>
@@ -897,7 +1307,7 @@
 		{@attach attachEscape}
 		class={['ws-window', { 'tablet-mode': isTablet }]}
 		namespace="shell-window-switcher"
-		layer="overlay"
+		layer="top"
 		anchor="top bottom left right"
 		exclusivity="ignore"
 		keymode={isOpen ? 'exclusive' : 'none'}
@@ -918,22 +1328,122 @@
 				onclick={() => closeWindowSwitcher()}
 			/>
 
-			<box type="overlay" halign="center" valign="center">
+			<fixed type="overlay" overflow="visible" halign="center" valign="center" {@attach modalTransition.attachStage}>
 				<box
 					{@attach attachDialog}
 					{@attach attachDialogBlur}
 					{@attach attachFocusTrap}
-					class={['ws-dialog', { entered, closing }]}
+					class={['shell-surface-popover', 'ws-dialog', { entered, closing, peeking }]}
 					orientation="vertical"
-					spacing={0}
+					spacing={8}
 					accessible-role="dialog"
 					aria-modal={true}
 					aria-label="Window Switcher"
+					onscroll={handleDialogScroll}
 				>
+					{#if workspaceTabs.length > 1 || searchOpen || sameAppFilter || searchQuery}
+						<centerbox class="ws-header">
+							<box type="start" spacing={5} valign="center">
+								{#if workspaceTabs.length > 1}
+									<button
+										class="ws-filter-pill"
+										class:active={workspaceFilter === null}
+										focusable
+										aria-pressed={workspaceFilter === null}
+										aria-label="Show windows from all workspaces"
+										onclick={() => setWorkspaceFilter(null)}
+									>
+										<label class="shell-num">All ({allWindows.length})</label>
+									</button>
+									{#each workspaceTabs as tab (tab.id)}
+										<button
+											class={['ws-filter-pill', { active: workspaceFilter === tab.id, current: tab.active }]}
+											focusable
+											aria-pressed={workspaceFilter === tab.id}
+											aria-label={`Filter to ${tab.label}`}
+											onclick={() => setWorkspaceFilter(tab.id)}
+										>
+											<label class="shell-num">{tab.label}</label>
+										</button>
+									{/each}
+								{/if}
+								{#if sameAppFilter}
+									<button
+										class="ws-filter-pill active"
+										focusable
+										aria-label="Clear same-app filter"
+										tooltip="Show all applications (`)"
+										onclick={() => toggleSameAppFilter(undefined)}
+									>
+										<box spacing={4} valign="center">
+											<MatIcon name="filter_list" size={12} />
+											<label>{formatAppName(sameAppFilter)}</label>
+											<MatIcon name="close" size={12} />
+										</box>
+									</button>
+								{/if}
+							</box>
+							{#if searchOpen || searchQuery}
+								<button
+									type="end"
+									class="ws-search-pill active"
+									focusable
+									aria-label="Clear filter search"
+									tooltip="Type to filter · Backspace or Esc to clear"
+									onclick={() => {
+										searchOpen = false;
+										searchQuery = '';
+										setLocalSelectedIndex(0);
+									}}
+								>
+									<box spacing={5} valign="center">
+										<MatIcon name="search" size={13} />
+										<label>{searchQuery || 'Type to filter…'}</label>
+										<MatIcon name="close" size={12} />
+									</box>
+								</button>
+							{:else}
+								<button
+									type="end"
+									class="ws-search-pill"
+									focusable
+									aria-label="Filter windows by typing"
+									tooltip="Filter windows (/)"
+									onclick={() => {
+										searchOpen = true;
+										pinSwitcherOpen();
+									}}
+								>
+									<box spacing={4} valign="center">
+										<MatIcon name="search" size={13} />
+										<label class="shell-num">/</label>
+									</box>
+								</button>
+							{/if}
+						</centerbox>
+					{/if}
+
 					{#if windows.length === 0}
 						<box orientation="vertical" spacing={8} halign="center" margin={24} width-request={280}>
-							<MatIcon name="desktop_windows" size={26} class="shell-muted" />
-							<label class="shell-muted">No open windows</label>
+							<MatIcon name={isFiltered ? 'filter_alt_off' : 'desktop_windows'} size={26} class="shell-muted" />
+							<label class="shell-muted">
+								{isFiltered ? 'No matching windows' : 'No open windows'}
+							</label>
+							{#if isFiltered}
+								<button
+									class="ws-filter-pill active"
+									focusable
+									onclick={() => {
+										workspaceFilter = null;
+										sameAppFilter = null;
+										searchQuery = '';
+										searchOpen = false;
+										setLocalSelectedIndex(0);
+									}}
+								>
+									<label>Clear Filters</label>
+								</button>
+							{/if}
 						</box>
 					{:else if needsScroll}
 						<scrolledwindow
@@ -955,8 +1465,37 @@
 					{:else}
 						{@render renderCardGrid()}
 					{/if}
+
+					{#if selectedWin}
+						<box
+							class="ws-footer"
+							orientation={colCount >= 3 ? 'horizontal' : 'vertical'}
+							spacing={colCount >= 3 ? 12 : 2}
+							width-request={gridColsWidth}
+						>
+							<label
+								class="ws-footer-title"
+								xalign={0}
+								hexpand={colCount >= 3}
+								ellipsize="end"
+								max-width-chars={colCount >= 3 ? 42 : colCount === 2 ? 52 : 26}
+							>
+								{selectedWin.title || formatAppName(selectedWin.appId)}
+							</label>
+							<label
+								class="ws-footer-hints shell-num"
+								xalign={colCount >= 3 ? 1 : 0}
+								ellipsize="end"
+								max-width-chars={colCount >= 3 ? 64 : colCount === 2 ? 60 : 32}
+							>
+								{colCount >= 2
+									? 'Enter Focus · M Pull · F Float · ` App · Space Peek · / Filter · X Close'
+									: 'Enter Focus · M Pull · Space Peek · / Filter'}
+							</label>
+						</box>
+					{/if}
 				</box>
-			</box>
+			</fixed>
 
 			{#if menuWindow}
 				<button

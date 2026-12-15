@@ -17,7 +17,7 @@
  */
 
 import { getGI } from '../runtime/gi.js';
-import { SignalScope } from '../runtime/signal-scope.js';
+import { safeRemoveController, SignalScope } from '../runtime/signal-scope.js';
 import { setup, type GtkAttachment } from '../attachments/index.js';
 import {
 	getRefreshRateDt,
@@ -1795,7 +1795,7 @@ export function createSortableGrid<TId extends string = string>(
 		});
 
 		widget.add_controller(drag);
-		scope.add(() => widget.remove_controller?.(drag));
+		scope.add(() => safeRemoveController(widget, drag));
 		scope.connect(widget, 'unmap', () => cancel());
 		scope.connect(widget, 'hide', () => cancel());
 
@@ -1905,7 +1905,7 @@ export function createSortableGrid<TId extends string = string>(
 			cached = setup((widget: any) => {
 				const Gtk = getGI('Gtk', '4.0');
 				if (Gtk?.Overflow && typeof widget.set_overflow === 'function') {
-					widget.set_overflow(Gtk.Overflow.HIDDEN);
+					widget.set_overflow(Gtk.Overflow.VISIBLE);
 				}
 				itemWidgets.set(id, widget);
 				const placed = placeGridItems(options.getItems(), cols);
@@ -2080,7 +2080,7 @@ export function createSortableGrid<TId extends string = string>(
 		});
 
 		widget.add_controller(keyCtrl);
-		scope.add(() => widget.remove_controller?.(keyCtrl));
+		scope.add(() => safeRemoveController(widget, keyCtrl));
 		return () => scope.dispose();
 	});
 

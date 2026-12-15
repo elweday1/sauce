@@ -23,6 +23,10 @@ sauce module disable hardware
 - **Requires capabilities:** `hardware`
 - **Optional capabilities:** `battery` (live battery telemetry card in `HardwarePowerPane.svelte`)
 
+## Settings
+
+Power pane + owned `sensorId` (featured bar sensor, applies instantly) under Settings → `hardware/power`.
+
 ## Files
 
 - `HardwarePill.svelte`

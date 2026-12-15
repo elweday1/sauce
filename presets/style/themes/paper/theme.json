@@ -1,6 +1,6 @@
 {
-  "label": "Swiss Brutalist",
-  "description": "Industrial hardware aesthetic with 2px crisp borders, segmented LED meters, fader caps, and Signal Orange",
+  "label": "Paper",
+  "description": "Drafting paper aesthetic with 14px micro-grid, 0px razor corners, hard offset ink shadows, square LEDs, and Signal Orange",
   "modes": [
     "dark",
     "light"
@@ -14,13 +14,18 @@
       "noise": 0,
       "saturation": 1
     },
+    "texture": {
+      "kind": "micro-grid",
+      "size": 14,
+      "opacity": 0.04
+    },
     "sheen": 0,
     "glow": 0
   },
   "shape": {
-    "corner": "crisp",
-    "radius": 2,
-    "cap": "square"
+    "corner": "sharp",
+    "radius": 0,
+    "cap": "butt"
   },
   "stroke": {
     "width": 2,
@@ -34,7 +39,7 @@
     "stops": false
   },
   "emphasis": {
-    "active": "border",
+    "active": "invert",
     "contentTint": false,
     "chromaticBadges": false
   },
@@ -61,7 +66,7 @@
     "fill": "auto"
   },
   "chrome": {
-    "elevation": "bordered",
+    "elevation": "offset",
     "topology": "attached"
   },
   "wallpaper": {
@@ -72,14 +77,14 @@
     "dark": {
       "bg": "#0a0a0c",
       "surface": "#111114",
-      "card": "#18181c",
+      "card": "#1b1b22",
       "fg": "#f4f4f0",
       "muted": "#9a9aa2",
       "primary": "#ff4d00",
       "onPrimary": "#0b1018",
       "primaryContainer": "#3d1808",
       "secondary": "#ff7a3d",
-      "border": "#34343c",
+      "border": "#3e3e48",
       "error": "#ff3b30",
       "warning": "#ffcc00",
       "info": "#00c2ff"

@@ -21,13 +21,14 @@
 	import { sampleWidgetPalette, type Rgb01 } from '#ui';
 	import { drawCanvasText, measureCanvasText } from '#ui/canvas-text';
 	import { createWidgetAnimator, isReducedMotion } from '#ui/motion';
-	import { setup } from '#ui/surface';
+	import { setup, SignalScope } from '#ui/surface';
 	import { theme as desktopStyle } from '#ui/theme';
 
 	let {
 		groups = [],
 		playing = false,
 		paused = false,
+		rate = 1,
 		maxWidth = 210,
 		accentRgb,
 		fallbackText = '',
@@ -36,6 +37,7 @@
 		groups: LyricGroup[];
 		playing: boolean;
 		paused?: boolean;
+		rate?: number;
 		maxWidth?: number;
 		accentRgb?: Rgb01;
 		fallbackText?: string;
@@ -43,13 +45,14 @@
 	} = $props();
 
 	let area: any = null;
+	let mapped = $state(false);
 	let currentText = '';
 	let outgoingText = '';
 	let outgoingPanX = 0;
 	let outgoingRtl = false;
 	let slideT = 0;
 	let smoothPanX = 0;
-	let lastCheckMs = 0;
+	let boundaryTimer: ReturnType<typeof setTimeout> | null = null;
 
 	let cachedCurKey = '';
 	let cachedCurWidth = 1;
@@ -108,9 +111,55 @@
 		return grp.parts.find((p) => !p.background) ?? grp.parts[0] ?? null;
 	}
 
+	function getPartEndSec(part: { t: number; e: number; w?: Array<{ t: number; e: number }> }): number {
+		if (Number.isFinite(part.e) && part.e > part.t) return part.e;
+		if (part.w && part.w.length > 0) {
+			const last = part.w[part.w.length - 1];
+			return last.e > last.t ? last.e : last.t + 0.5;
+		}
+		return part.t;
+	}
+
+	function clearBoundaryTimer(): void {
+		if (boundaryTimer !== null) {
+			clearTimeout(boundaryTimer);
+			boundaryTimer = null;
+		}
+	}
+
+	function armBoundaryTimer(mediaSec: number, idx: number): void {
+		clearBoundaryTimer();
+		if (!mapped || paused || !playing || groups.length === 0) return;
+		const nextIdx = idx + 1;
+		if (nextIdx < 0 || nextIdx >= groups.length) return;
+		const nextSec = groups[nextIdx].t;
+		const safeRate = Number.isFinite(rate) && rate > 0 ? Math.max(0.25, rate) : 1;
+		const deltaMs = ((nextSec - mediaSec) / safeRate) * 1000;
+		const delayMs = Math.max(25, Math.min(2_147_483_000, Math.ceil(deltaMs) + 20));
+		boundaryTimer = setTimeout(() => {
+			boundaryTimer = null;
+			if (!area || !mapped || paused || !playing || groups.length === 0) return;
+			const nowSec = getTime();
+			const nextActive = findActiveGroupIndex(groups, nowSec);
+			const part = extractLeadPart(nextActive);
+			const lineText = part ? part.x.replace(/\s*\n\s*/g, ' ').trim() : '';
+			if (activeAriaLine !== lineText) activeAriaLine = lineText;
+			lastDrawnIdx = -2;
+			area.queue_draw?.();
+			if (!isReducedMotion()) {
+				animator.wake();
+			} else {
+				armBoundaryTimer(nowSec, nextActive);
+			}
+		}, delayMs);
+	}
+
 	const animator = createWidgetAnimator(
-		(dt, nowSecClock, w) => {
-			if (paused) return false;
+		(dt, _nowSecClock, w) => {
+			if (!mapped || paused) {
+				clearBoundaryTimer();
+				return false;
+			}
 			const reduced = isReducedMotion();
 			let moving = false;
 			let needsDraw = false;
@@ -132,60 +181,72 @@
 				needsDraw = true;
 			}
 
-			// 2. Active lyric tracking & smooth word-sync / wide-line pan
+			// 2. Active lyric tracking ONLY during line swaps, word-level sweeps, or wide-line pan
+			let mediaSec = 0;
+			let activeIdx = lastDrawnIdx;
 			if (playing && groups.length > 0) {
-				moving = true;
-				const nowMs = nowSecClock * 1000;
-				const curPartBefore = extractLeadPart(lastDrawnIdx);
-				const hasWordSync = Boolean(curPartBefore?.w?.length);
-				const isOverflowing = cachedCurWidth > maxWidth - 4;
-				const needsHighCadence = !reduced && (slideT > 0.004 || hasWordSync || isOverflowing);
+				mediaSec = getTime();
+				activeIdx = findActiveGroupIndex(groups, mediaSec);
+				const part = extractLeadPart(activeIdx);
 
-				// Stationary line-synced lines that fit cleanly only check line boundaries every 160ms
-				if (needsHighCadence || nowMs - lastCheckMs >= 160) {
-					lastCheckMs = nowMs;
-					const mediaSec = getTime();
-					const idx = findActiveGroupIndex(groups, mediaSec);
+				if (activeIdx !== lastDrawnIdx) {
+					lastDrawnIdx = activeIdx;
+					lastDrawnFillStep = -1;
+					lastDrawnPanPx = -9999;
+					const lineText = part ? part.x.replace(/\s*\n\s*/g, ' ').trim() : '';
+					if (activeAriaLine !== lineText) activeAriaLine = lineText;
+					needsDraw = true;
+					// Allow one frame for draw() to measure new line width and trigger crossfade when !reduced
+					if (!reduced && (lineText || fallbackText) !== currentText) {
+						moving = true;
+					}
+				} else if (activeIdx >= 0 && !reduced && part) {
+					const hasWordSync = Boolean(part.w && part.w.length > 0);
+					const isOverflowing = cachedCurWidth > maxWidth - 4;
+					const partEndSec = getPartEndSec(part);
+					const fillRatio = hasWordSync || isOverflowing ? computePartFillRatio(part, mediaSec) : 1;
 
-					if (idx !== lastDrawnIdx) {
-						lastDrawnIdx = idx;
-						lastDrawnFillStep = -1;
-						lastDrawnPanPx = -9999;
-						const part = extractLeadPart(idx);
-						const lineText = part ? part.x.replace(/\s*\n\s*/g, ' ').trim() : '';
-						if (activeAriaLine !== lineText) activeAriaLine = lineText;
+					if (hasWordSync && mediaSec < partEndSec && fillRatio < 0.999) {
+						moving = true;
+						const fillStep = Math.round(fillRatio * 80);
+						if (fillStep !== lastDrawnFillStep) {
+							lastDrawnFillStep = fillStep;
+							needsDraw = true;
+						}
+					} else if (hasWordSync && lastDrawnFillStep !== 80) {
+						lastDrawnFillStep = 80;
 						needsDraw = true;
-					} else if (idx >= 0 && !reduced) {
-						const part = extractLeadPart(idx);
-						if (part) {
-							const fillRatio = computePartFillRatio(part, mediaSec);
-							if (part.w && part.w.length > 0) {
-								const fillStep = Math.round(fillRatio * 80);
-								if (fillStep !== lastDrawnFillStep) {
-									lastDrawnFillStep = fillStep;
-									needsDraw = true;
-								}
-							}
-							if (cachedCurWidth > maxWidth - 4) {
-								const maxPan = Math.max(0, cachedCurWidth - maxWidth + 14);
-								const targetPan = Math.max(
-									0,
-									Math.min(maxPan, cachedCurWidth * fillRatio - maxWidth * 0.45)
-								);
-								const alpha = 1 - Math.exp(-dt * 8.5);
-								smoothPanX += (targetPan - smoothPanX) * alpha;
-								if (Math.abs(targetPan - smoothPanX) < 0.25) smoothPanX = targetPan;
-								if (Math.abs(smoothPanX - lastDrawnPanPx) >= 0.45) {
-									lastDrawnPanPx = smoothPanX;
-									needsDraw = true;
-								}
-							}
+					}
+
+					if (isOverflowing) {
+						const maxPan = Math.max(0, cachedCurWidth - maxWidth + 14);
+						const targetPan = Math.max(
+							0,
+							Math.min(maxPan, cachedCurWidth * fillRatio - maxWidth * 0.45)
+						);
+						const alpha = 1 - Math.exp(-dt * 8.5);
+						smoothPanX += (targetPan - smoothPanX) * alpha;
+						if (Math.abs(targetPan - smoothPanX) < 0.25) smoothPanX = targetPan;
+						if (Math.abs(smoothPanX - lastDrawnPanPx) >= 0.45) {
+							lastDrawnPanPx = smoothPanX;
+							needsDraw = true;
+						}
+						if (
+							(mediaSec < partEndSec && fillRatio < 0.999) ||
+							Math.abs(targetPan - smoothPanX) >= 0.25
+						) {
+							moving = true;
 						}
 					}
 				}
 			}
 
 			if (needsDraw) w.queue_draw?.();
+			if (!moving && playing && groups.length > 0) {
+				armBoundaryTimer(mediaSec, activeIdx);
+			} else if (moving) {
+				clearBoundaryTimer();
+			}
 			return moving;
 		},
 		{ maxFps: 30, maxDt: 0.08, queueDraw: false }
@@ -194,10 +255,23 @@
 	const attachCanvas = setup((widget: any) => {
 		area = widget;
 		widget.set_draw_func?.(draw);
+		const scope = new SignalScope();
 		const disposeAnim = animator.attach(widget);
-		if (!paused) animator.wake();
+		mapped = typeof widget.get_mapped === 'function' ? Boolean(widget.get_mapped()) : true;
+		scope.connect(widget, 'map', () => {
+			mapped = true;
+			widget.queue_draw?.();
+		});
+		scope.connect(widget, 'unmap', () => {
+			mapped = false;
+			clearBoundaryTimer();
+			animator.stop();
+		});
 		return () => {
+			clearBoundaryTimer();
+			scope.dispose();
 			disposeAnim();
+			mapped = false;
 			widget.set_draw_func?.(null);
 			cachedCurKey = '';
 			cachedOutKey = '';
@@ -249,7 +323,7 @@
 		const hasWordSync = Boolean(!isFallback && part?.w && part.w.length > 0);
 
 		if (nextText !== currentText) {
-			if (currentText && !reduced && !paused) {
+			if (currentText && !reduced && !paused && mapped) {
 				outgoingText = currentText;
 				outgoingPanX = smoothPanX;
 				outgoingRtl = isRtlText(currentText);
@@ -363,12 +437,26 @@
 		}
 
 		cr.restore();
+
+		if (playing && !paused && mapped && groups.length > 0) {
+			if (!reduced && part) {
+				const needsSweep = (hasWordSync || (cur && cur.w > width - 4)) && mediaSec < getPartEndSec(part);
+				if (needsSweep) {
+					animator.wake();
+				} else if (slideT <= 0.004 && !outgoingText && !animator.isRunning()) {
+					armBoundaryTimer(mediaSec, idx);
+				}
+			} else if (!animator.isRunning()) {
+				armBoundaryTimer(mediaSec, idx);
+			}
+		}
 	}
 
 	$effect(() => {
 		void groups;
 		void playing;
 		void paused;
+		void rate;
 		void maxWidth;
 		void fallbackText;
 		void accentRgb;
@@ -376,8 +464,29 @@
 		lastDrawnIdx = -2;
 		lastDrawnFillStep = -1;
 		lastDrawnPanPx = -9999;
-		lastCheckMs = 0;
-		if (!paused) animator.wake();
+		clearBoundaryTimer();
+		if (paused || !mapped) {
+			animator.stop();
+			return;
+		}
+		const reduced = isReducedMotion();
+		if (playing && groups.length > 0) {
+			const mediaSec = getTime();
+			const idx = findActiveGroupIndex(groups, mediaSec);
+			const part = extractLeadPart(idx);
+			const hasWordSync = Boolean(!reduced && part?.w && part.w.length > 0);
+			const isOverflowing = Boolean(!reduced && cachedCurWidth > maxWidth - 4);
+			if (!reduced && (slideT > 0.004 || hasWordSync || isOverflowing)) {
+				animator.wake();
+			} else {
+				animator.stop();
+				armBoundaryTimer(mediaSec, idx);
+			}
+		} else if (!reduced && slideT > 0.004) {
+			animator.wake();
+		} else {
+			animator.stop();
+		}
 		area?.queue_draw?.();
 	});
 </script>

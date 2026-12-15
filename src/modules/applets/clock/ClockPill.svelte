@@ -81,6 +81,15 @@
 	$effect(() => {
 		const c = resolvedCtx;
 		if (!c) return;
+		return c.on('host:config-applied', () => {
+			format24Override = null;
+			cfgRev++;
+		});
+	});
+
+	$effect(() => {
+		const c = resolvedCtx;
+		if (!c) return;
 		return c.on('surface:close-all', () => {
 			closePopover();
 			ctxMenu?.close();

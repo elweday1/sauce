@@ -22,54 +22,88 @@ export const captureModule: ModuleBehavior = {
 			{
 				id: 'workspace/capture',
 				category: 'workspace',
-				label: 'Capture & OSD',
-				description: 'Screenshot/recording folders, OCR language, and OSD steps',
+				label: 'Screenshots & Recording',
+				description: 'Screenshot and recording folders, screen recorder backend, and OCR language',
 				icon: 'screenshot_region',
-				order: 50
+				order: 50,
+				keywords: [
+					'capture',
+					'screenshot',
+					'screenshots',
+					'screen recording',
+					'video',
+					'ocr',
+					'tesseract',
+					'qr',
+					'region',
+					'annotate'
+				],
+				relatedPages: ['workspace/notifications', 'hardware/storage', 'workspace/shortcuts']
 			}
 		],
 		groups: [
 			{
-				id: 'capture-output',
+				id: 'capture-screenshots',
 				page: 'workspace/capture',
-				title: 'Screenshots, Recording & OCR',
+				title: 'Screenshots',
+				description: 'Where region, window, and full-screen captures are saved (applies to the next capture)',
 				order: 10,
 				fields: [
 					owned.path('screenshotsDir', '~/Pictures/Screenshots', {
 						label: 'Screenshots Folder',
-						description: 'Directory where saved screenshots are stored',
+						description: 'Directory where saved screenshots are stored (created if missing; `~` expands to your home)',
 						icon: 'photo_library',
 						placeholder: '~/Pictures/Screenshots',
-						keywords: ['capture', 'screenshots', 'folder', 'directory', 'path']
-					}),
+						keywords: ['capture', 'screenshot', 'screenshots', 'folder', 'directory', 'path', 'save', 'pictures']
+					})
+				]
+			},
+			{
+				id: 'capture-recording',
+				page: 'workspace/capture',
+				title: 'Screen Recording',
+				description: 'Where recordings are saved and which tool records them (applies to the next recording)',
+				order: 20,
+				fields: [
 					owned.path('recordingsDir', '~/Videos/Recordings', {
 						label: 'Recordings Folder',
-						description: 'Directory where screen recordings are saved',
+						description: 'Directory where screen recordings are saved (created if missing; `~` expands to your home)',
 						icon: 'video_library',
 						placeholder: '~/Videos/Recordings',
-						keywords: ['capture', 'recordings', 'video', 'folder', 'directory', 'path']
+						keywords: ['capture', 'recording', 'recordings', 'video', 'folder', 'directory', 'path', 'save']
 					}),
 					owned.select(
 						'recorder',
 						'auto',
 						[
-							{ value: 'auto', label: 'Auto' },
+							{ value: 'auto', label: 'Auto (prefer gpu-screen-recorder)' },
 							{ value: 'gpu-screen-recorder', label: 'gpu-screen-recorder' },
 							{ value: 'wf-recorder', label: 'wf-recorder' }
 						],
 						{
 							label: 'Screen Recorder Backend',
-							description: 'Preferred Wayland screen recording backend',
+							description:
+								'Preferred Wayland recording tool; falls back to the other one if the preferred tool is not installed',
 							icon: 'videocam',
-							keywords: ['capture', 'recorder', 'gpu-screen-recorder', 'wf-recorder', 'video']
+							keywords: ['capture', 'recorder', 'record', 'gpu-screen-recorder', 'wf-recorder', 'video', 'backend', 'screencast']
 						}
-					),
+					)
+				]
+			},
+			{
+				id: 'capture-ocr',
+				page: 'workspace/capture',
+				title: 'Text Recognition (OCR)',
+				description: 'Copy text from any region of the screen (requires tesseract)',
+				order: 30,
+				fields: [
 					owned.text('ocrLang', 'eng', {
 						label: 'OCR Language',
-						description: 'Tesseract language code(s) for text extraction (e.g. eng, eng+ara)',
+						description:
+							'Tesseract language code(s) for text extraction, e.g. eng, deu, or eng+ara (language packs must be installed)',
 						icon: 'document_scanner',
 						placeholder: 'eng',
-						keywords: ['capture', 'ocr', 'tesseract', 'language', 'text']
+						keywords: ['capture', 'ocr', 'tesseract', 'language', 'text', 'recognition', 'copy text']
 					})
 				]
 			}

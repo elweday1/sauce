@@ -244,6 +244,33 @@ export async function resolveModuleGraph(
 		capabilityOwners.set(cap.key, cap.moduleId);
 	}
 
+	const inFlightNodes = new Map<string, Promise<WorkingNode | null>>();
+	const inFlightCapProbes = new Map<
+		string,
+		Promise<{ owner: string | null; attemptReasons: string[] }>
+	>();
+	const inFlightCapLoads = new Map<string, Promise<LoadedModuleResult<Record<string, unknown>>>>();
+
+	const loadCandidateOnce = (
+		candidateId: string,
+		explicitFrom?: string
+	): Promise<LoadedModuleResult<Record<string, unknown>>> => {
+		const cacheKey = `${candidateId}\0${explicitFrom ?? ''}`;
+		const existing = inFlightCapLoads.get(cacheKey);
+		if (existing) return existing;
+		const cfgEntry = config.modules[candidateId];
+		const promise = loader
+			.loadModule<Record<string, unknown>>(candidateId, {
+				from: explicitFrom ?? cfgEntry?.from,
+				bustCache: opts.bustCacheFor?.has(candidateId)
+			})
+			.finally(() => {
+				inFlightCapLoads.delete(cacheKey);
+			});
+		inFlightCapLoads.set(cacheKey, promise);
+		return promise;
+	};
+
 	const loadAndRegisterNode = async (
 		id: string,
 		isRoot: boolean,
@@ -251,63 +278,197 @@ export async function resolveModuleGraph(
 	): Promise<WorkingNode | null> => {
 		const existing = working.get(id);
 		if (existing) {
-			if (isRoot) existing.isRoot = true;
+			if (isRoot && !existing.isRoot) {
+				existing.isRoot = true;
+				for (const cap of existing.provides) {
+					capabilityOwners.set(cap, id);
+				}
+			}
 			return existing;
 		}
 		if (failed.has(id)) return null;
 
-		const cfgEntry = config.modules[id];
-		if (!isRoot && cfgEntry && cfgEntry.enabled === false) {
-			return null;
-		}
-
-		let loaded: LoadedModuleResult<Record<string, unknown>>;
-		try {
-			loaded = await loader.loadModule<Record<string, unknown>>(id, {
-				from: cfgEntry?.from,
-				bustCache: opts.bustCacheFor?.has(id)
-			});
-		} catch (err) {
-			const msg = err instanceof Error ? err.message : String(err);
-			onWarn(`Module "${id}" could not be loaded: ${msg}`);
-			quarantine(id, 'load-error', msg);
-			return null;
-		}
-
-		const provides = normalizeProvidesList(loaded.def.provides);
-		const moduleConfig: Record<string, unknown> = { ...(cfgEntry?.options ?? {}) };
-		const node: WorkingNode = {
-			id,
-			loaded,
-			config: moduleConfig,
-			provides,
-			children: [],
-			depIds: new Set<string>(),
-			isRoot,
-			autoResolved,
-			requiredOwners: new Map()
-		};
-		working.set(id, node);
-
-		for (const cap of provides) {
-			if (!capabilityOwners.has(cap) || isRoot) {
-				capabilityOwners.set(cap, id);
+		const pending = inFlightNodes.get(id);
+		if (pending) {
+			const node = await pending;
+			if (node && isRoot && !node.isRoot) {
+				node.isRoot = true;
+				for (const cap of node.provides) {
+					capabilityOwners.set(cap, id);
+				}
 			}
+			return node;
 		}
 
-		// Expand children(config) recursively
-		const rawChildren = loaded.def.children ? loaded.def.children(moduleConfig) : [];
-		for (const rawChild of rawChildren) {
-			const childId = typeof rawChild === 'string' ? rawChild.trim() : '';
-			if (!childId || childId === id) continue;
-			const childNode = await loadAndRegisterNode(childId, rootSet.has(childId), false);
-			if (childNode) {
-				if (!node.children.includes(childId)) node.children.push(childId);
-				node.depIds.add(childId);
+		const promise = (async (): Promise<WorkingNode | null> => {
+			const cfgEntry = config.modules[id];
+			if (!isRoot && cfgEntry && cfgEntry.enabled === false) {
+				return null;
 			}
-		}
 
-		return node;
+			let loaded: LoadedModuleResult<Record<string, unknown>>;
+			try {
+				loaded = await loader.loadModule<Record<string, unknown>>(id, {
+					from: cfgEntry?.from,
+					bustCache: opts.bustCacheFor?.has(id)
+				});
+			} catch (err) {
+				const msg = err instanceof Error ? err.message : String(err);
+				onWarn(`Module "${id}" could not be loaded: ${msg}`);
+				quarantine(id, 'load-error', msg);
+				return null;
+			}
+
+			const provides = normalizeProvidesList(loaded.def.provides);
+			const moduleConfig: Record<string, unknown> = { ...(cfgEntry?.options ?? {}) };
+			const node: WorkingNode = {
+				id,
+				loaded,
+				config: moduleConfig,
+				provides,
+				children: [],
+				depIds: new Set<string>(),
+				isRoot,
+				autoResolved,
+				requiredOwners: new Map()
+			};
+			working.set(id, node);
+
+			for (const cap of provides) {
+				if (!capabilityOwners.has(cap) || isRoot) {
+					capabilityOwners.set(cap, id);
+				}
+			}
+
+			// Expand children(config) concurrently while preserving declaration order
+			const rawChildren = loaded.def.children ? loaded.def.children(moduleConfig) : [];
+			const childIds: string[] = [];
+			for (const rawChild of rawChildren) {
+				const childId = typeof rawChild === 'string' ? rawChild.trim() : '';
+				if (childId && childId !== id) childIds.push(childId);
+			}
+			const childResults = await Promise.all(
+				childIds.map(async (childId) => ({
+					childId,
+					childNode: await loadAndRegisterNode(childId, rootSet.has(childId), false)
+				}))
+			);
+			for (const { childId, childNode } of childResults) {
+				if (childNode) {
+					if (!node.children.includes(childId)) node.children.push(childId);
+					node.depIds.add(childId);
+				}
+			}
+
+			return node;
+		})().finally(() => {
+			inFlightNodes.delete(id);
+		});
+
+		inFlightNodes.set(id, promise);
+		return promise;
+	};
+
+	const probeCapabilityOwner = (
+		cap: string
+	): Promise<{ owner: string | null; attemptReasons: string[] }> => {
+		const existingProbe = inFlightCapProbes.get(cap);
+		if (existingProbe) return existingProbe;
+
+		const promise = (async (): Promise<{ owner: string | null; attemptReasons: string[] }> => {
+			const existingOwner = capabilityOwners.get(cap);
+			if (existingOwner) {
+				return { owner: existingOwner, attemptReasons: [] };
+			}
+
+			// Check explicitly configured enabled modules first (e.g., user pinned `wayland-generic` or custom `from="..."`)
+			const attemptReasons: string[] = [];
+			const triedIds = new Set<string>();
+
+			const tryCandidate = async (
+				candidateId: string,
+				explicitFrom?: string
+			): Promise<string | null> => {
+				if (triedIds.has(candidateId)) return null;
+				triedIds.add(candidateId);
+				if (disabledModules.has(candidateId)) {
+					attemptReasons.push(`${candidateId}: disabled in config`);
+					return null;
+				}
+				const alreadyWorking = working.get(candidateId);
+				if (alreadyWorking) {
+					return alreadyWorking.provides.includes(cap) ? candidateId : null;
+				}
+				const pendingNode = inFlightNodes.get(candidateId);
+				if (pendingNode) {
+					const resolved = await pendingNode;
+					return resolved && resolved.provides.includes(cap) ? candidateId : null;
+				}
+				try {
+					const cfgEntry = config.modules[candidateId];
+					const loaded = await loadCandidateOnce(candidateId, explicitFrom);
+					const provides = normalizeProvidesList(loaded.def.provides);
+					if (!provides.includes(cap)) {
+						return null;
+					}
+					if (loaded.def.probe) {
+						const ok = await loaded.def.probe();
+						if (!ok) {
+							attemptReasons.push(`${candidateId}: probe()=false`);
+							return null;
+						}
+					}
+					if (!working.has(candidateId)) {
+						const node: WorkingNode = {
+							id: candidateId,
+							loaded,
+							config: { ...(cfgEntry?.options ?? {}) },
+							provides,
+							children: [],
+							depIds: new Set<string>(),
+							isRoot: rootSet.has(candidateId),
+							autoResolved: !rootSet.has(candidateId),
+							requiredOwners: new Map()
+						};
+						working.set(candidateId, node);
+					}
+					for (const p of provides) {
+						if (!capabilityOwners.has(p) || rootSet.has(candidateId)) {
+							capabilityOwners.set(p, candidateId);
+						}
+					}
+					return candidateId;
+				} catch (err) {
+					const reason = err instanceof Error ? err.message : String(err);
+					attemptReasons.push(`${candidateId}: ${reason}`);
+					return null;
+				}
+			};
+
+			// Priority A: Enabled user-configured modules declaring this capability
+			for (const [modId, entry] of Object.entries(config.modules)) {
+				if (!entry?.enabled) continue;
+				const knownProvides = loader.getProvides(modId);
+				if (knownProvides.includes(cap) || entry.from) {
+					const matched = await tryCandidate(modId, entry.from);
+					if (matched) return { owner: matched, attemptReasons };
+				}
+			}
+
+			// Priority B: Priority-ordered auto-probing across built-in & user catalog
+			const candidates = loader.getCapabilityCandidates(cap);
+			for (const candidate of candidates) {
+				const matched = await tryCandidate(candidate.id);
+				if (matched) return { owner: matched, attemptReasons };
+			}
+
+			return { owner: null, attemptReasons };
+		})().finally(() => {
+			inFlightCapProbes.delete(cap);
+		});
+
+		inFlightCapProbes.set(cap, promise);
+		return promise;
 	};
 
 	const resolveCapabilityFor = async (
@@ -335,75 +496,10 @@ export async function resolveModuleGraph(
 			return existingOwner;
 		}
 
-		// 2. Check explicitly configured enabled modules first (e.g., user pinned `wayland-generic` or custom `from="..."`)
-		const attemptReasons: string[] = [];
-		const triedIds = new Set<string>();
-
-		const tryCandidate = async (
-			candidateId: string,
-			explicitFrom?: string
-		): Promise<string | null> => {
-			if (triedIds.has(candidateId)) return null;
-			triedIds.add(candidateId);
-			if (disabledModules.has(candidateId)) {
-				attemptReasons.push(`${candidateId}: disabled in config`);
-				return null;
-			}
-			try {
-				const cfgEntry = config.modules[candidateId];
-				const loaded = await loader.loadModule<Record<string, unknown>>(candidateId, {
-					from: explicitFrom ?? cfgEntry?.from,
-					bustCache: opts.bustCacheFor?.has(candidateId)
-				});
-				const provides = normalizeProvidesList(loaded.def.provides);
-				if (!provides.includes(cap)) {
-					return null;
-				}
-				if (loaded.def.probe) {
-					const ok = await loaded.def.probe();
-					if (!ok) {
-						attemptReasons.push(`${candidateId}: probe()=false`);
-						return null;
-					}
-				}
-				const node: WorkingNode = {
-					id: candidateId,
-					loaded,
-					config: { ...(cfgEntry?.options ?? {}) },
-					provides,
-					children: [],
-					depIds: new Set<string>(),
-					isRoot: rootSet.has(candidateId),
-					autoResolved: !rootSet.has(candidateId),
-					requiredOwners: new Map()
-				};
-				working.set(candidateId, node);
-				for (const p of provides) {
-					capabilityOwners.set(p, candidateId);
-				}
-				return candidateId;
-			} catch (err) {
-				const reason = err instanceof Error ? err.message : String(err);
-				attemptReasons.push(`${candidateId}: ${reason}`);
-				return null;
-			}
-		};
-
-		// Priority A: Enabled user-configured modules declaring this capability
-		for (const [modId, entry] of Object.entries(config.modules)) {
-			if (!entry?.enabled) continue;
-			const knownProvides = loader.getProvides(modId);
-			if (knownProvides.includes(cap) || entry.from) {
-				const matched = await tryCandidate(modId, entry.from);
-				if (matched) return matched;
-			}
-		}
-
-		// Priority B: Priority-ordered auto-probing across built-in & user catalog
-		const candidates = loader.getCapabilityCandidates(cap);
-		for (const candidate of candidates) {
-			const matched = await tryCandidate(candidate.id);
-			if (matched) return matched;
+		// 2. Deduplicated Priority A + Priority B capability resolution
+		const { owner, attemptReasons } = await probeCapabilityOwner(cap);
+		if (owner) {
+			return owner;
 		}
 
 		if (isRequired) {
@@ -419,12 +515,10 @@ export async function resolveModuleGraph(
 		return null;
 	};
 
-	// Phase 1: Load all explicitly enabled root modules and their children
-	for (const rootId of rootIds) {
-		await loadAndRegisterNode(rootId, true, false);
-	}
+	// Phase 1: Load all explicitly enabled root modules and their children concurrently
+	await Promise.all(rootIds.map((rootId) => loadAndRegisterNode(rootId, true, false)));
 
-	// Phase 2: Fixed-point expansion of `requires` and `enhances` across the full transitive graph
+	// Phase 2: Fixed-point expansion of `requires` and `enhances` across the full transitive graph (parallel per wave)
 	const expandedDepsFor = new Set<string>();
 	while (true) {
 		const pending = [...working.values()].filter((n) => !expandedDepsFor.has(n.id));
@@ -432,29 +526,47 @@ export async function resolveModuleGraph(
 
 		for (const node of pending) {
 			expandedDepsFor.add(node.id);
-			for (const rawCap of getRequiredCapabilities(node.loaded.def)) {
-				let ownerId: string | null;
-				try {
-					ownerId = await resolveCapabilityFor(rawCap, node.id, true);
-				} catch (err) {
-					const msg = err instanceof Error ? err.message : String(err);
-					onWarn(msg);
-					quarantine(node.id, 'dependency-failed', msg);
-					break;
-				}
-				if (ownerId) node.requiredOwners.set(normalizeCapabilityKey(rawCap), ownerId);
-				if (ownerId && ownerId !== node.id && working.has(ownerId)) {
-					node.depIds.add(ownerId);
-				}
-			}
-			if (failed.has(node.id)) continue;
-			for (const rawCap of getOptionalCapabilities(node.loaded.def)) {
-				const ownerId = await resolveCapabilityFor(rawCap, node.id, false);
-				if (ownerId && ownerId !== node.id && working.has(ownerId)) {
-					node.depIds.add(ownerId);
-				}
-			}
 		}
+
+		await Promise.all(
+			pending.map(async (node) => {
+				const reqCaps = getRequiredCapabilities(node.loaded.def);
+				const reqResults = await Promise.all(
+					reqCaps.map(async (rawCap) => {
+						try {
+							const ownerId = await resolveCapabilityFor(rawCap, node.id, true);
+							return { rawCap, ownerId, err: null as unknown };
+						} catch (err) {
+							return { rawCap, ownerId: null, err };
+						}
+					})
+				);
+				for (const res of reqResults) {
+					if (res.err) {
+						const msg = res.err instanceof Error ? res.err.message : String(res.err);
+						onWarn(msg);
+						quarantine(node.id, 'dependency-failed', msg);
+						return;
+					}
+					if (res.ownerId) {
+						node.requiredOwners.set(normalizeCapabilityKey(res.rawCap), res.ownerId);
+						if (res.ownerId !== node.id && working.has(res.ownerId)) {
+							node.depIds.add(res.ownerId);
+						}
+					}
+				}
+
+				const optCaps = getOptionalCapabilities(node.loaded.def);
+				const optResults = await Promise.all(
+					optCaps.map((rawCap) => resolveCapabilityFor(rawCap, node.id, false))
+				);
+				for (const ownerId of optResults) {
+					if (ownerId && ownerId !== node.id && working.has(ownerId)) {
+						node.depIds.add(ownerId);
+					}
+				}
+			})
+		);
 	}
 
 	// Phase 2b: Propagate quarantine to every module requiring a capability owned by a quarantined module

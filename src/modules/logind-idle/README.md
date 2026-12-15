@@ -26,13 +26,13 @@ Configured under `modules.logind-idle.options` in `~/.config/shell/settings.json
 
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
+| `idleEnabled` | `toggle` | `true` | Master switch for dim / lock / DPMS / suspend idle timers |
 | `dimTimeout` | `slider` | `300` | Idle seconds before dimming display backlight (0 to disable) |
 | `dimPercent` | `slider` | `25` | Target backlight percentage when screen dims while idle |
 | `lockTimeout` | `slider` | `600` | Idle seconds before engaging the session lock screen (0 to disable) |
 | `dpmsTimeout` | `slider` | `900` | Idle seconds before powering off monitors via DPMS (0 to disable) |
 | `suspendTimeout` | `slider` | `0` | Idle seconds before suspending the system (0 to disable) |
 | `lockBeforeSuspend` | `toggle` | `true` | Engage the lock screen before the system enters sleep |
-| `inhibitOnAudio` | `toggle` | `true` | Pause idle dimming and suspend while audio or video is actively playing |
 
 ## Files
 

@@ -16,6 +16,7 @@
 	 *   `GdkFrameClock::paint` pre-commit hook).
 	 * - Keeps LRU panel warm cache (`MAX_KEPT_PANELS`) and idle eviction (`idleUnmountMs`).
 	 */
+	import { untrack } from 'svelte';
 	import { scheduleIdle } from '#sys/desktop';
 	import { collectFocusableChildren, focusTrap } from '#ui/a11y';
 	import {
@@ -41,6 +42,7 @@
 		monitorWidth = 1920,
 		monitorHeight = 1080,
 		barPosition = 'top',
+		barModuleIds = [],
 		idleUnmountMs = 30_000,
 		getHostWidget,
 		getAnchorWidget,
@@ -54,6 +56,7 @@
 		monitorWidth?: number;
 		monitorHeight?: number;
 		barPosition?: BarPosition;
+		barModuleIds?: readonly string[];
 		idleUnmountMs?: number;
 		getHostWidget?: () => any;
 		getAnchorWidget?: (submoduleId: string) => any;
@@ -68,9 +71,26 @@
 		lastUsed: number;
 	}
 
-	const MAX_KEPT_PANELS = 6;
-	const PREMOUNT_PRIORITY_IDS = ['control-center', 'dash', 'notifications', 'media'];
+	const MAX_KEPT_PANELS = 5;
+	const PREMOUNT_PRIORITY_IDS = ['control-center', 'notifications'];
+	const PREWARM_CHUNK_IDS = [
+		'control-center',
+		'notifications',
+		'battery',
+		'sysmon',
+		'weather',
+		'audio',
+		'wifi',
+		'bluetooth',
+		'media',
+		'dash',
+		'calendar'
+	];
 	const LOADING_STACK_NAME = '__loading';
+
+	function isKeptPriority(id: string): boolean {
+		return PREMOUNT_PRIORITY_IDS.includes(id);
+	}
 
 	let isOpen = $state(false);
 	let mountedPanelId = $state<string | null>(null);
@@ -136,9 +156,19 @@
 			let oldest = Infinity;
 			for (let i = 0; i < next.length; i++) {
 				if (next[i].id === id || next[i].id === mountedPanelId) continue;
+				if (isKeptPriority(next[i].id)) continue;
 				if (next[i].lastUsed < oldest) {
 					oldest = next[i].lastUsed;
 					evictIdx = i;
+				}
+			}
+			if (evictIdx < 0) {
+				for (let i = 0; i < next.length; i++) {
+					if (next[i].id === id || next[i].id === mountedPanelId) continue;
+					if (next[i].lastUsed < oldest) {
+						oldest = next[i].lastUsed;
+						evictIdx = i;
+					}
 				}
 			}
 			if (evictIdx >= 0) next.splice(evictIdx, 1);
@@ -327,7 +357,13 @@
 		};
 
 		const pop = popoverWidget;
-		if (pop && typeof pop.add_tick_callback === 'function' && pop.get_mapped?.()) {
+		const popAllocated =
+			pop &&
+			typeof pop.add_tick_callback === 'function' &&
+			pop.get_mapped?.() &&
+			(typeof pop.get_width !== 'function' || pop.get_width() > 0) &&
+			(typeof pop.get_height !== 'function' || pop.get_height() > 0);
+		if (popAllocated) {
 			stopFrame = onFrame(pop, () => {
 				stopFrame = null;
 				queueIdle();
@@ -435,7 +471,7 @@
 		clearIdleTimer();
 		clearFrameDefer();
 		if (isOpen) return;
-		const nextKept = keptPanels.filter((p) => PREMOUNT_PRIORITY_IDS.includes(p.id));
+		const nextKept = keptPanels.filter((p) => isKeptPriority(p.id));
 		if (nextKept.length !== keptPanels.length) {
 			keptPanels = nextKept;
 		}
@@ -546,11 +582,22 @@
 					});
 				}
 			} else {
-				// Cold panel (chunk cached, but widget subtree not yet mounted in GtkStack):
-				// kick off `animatePopover` first with lightweight placeholder, then hydrate on idle!
-				activePanelId = null;
-				presentPopover(submoduleId, wasAlreadyOpen, LOADING_STACK_NAME);
-				hydrateColdPanel(submoduleId, comp, targetSeq, !wasAlreadyOpen);
+				// Synchronously cached component: mount directly into GtkStack without flashing LOADING_STACK_NAME!
+				if (comp) upsertKeptPanel(submoduleId, comp);
+				if (!wasAlreadyOpen) activePanelId = null;
+				queueMicrotask(() => {
+					if (openSeq !== targetSeq || !isOpen) return;
+					presentPopover(submoduleId, wasAlreadyOpen);
+					if (wasAlreadyOpen || isReducedMotion()) {
+						activePanelId = submoduleId;
+						if (!wasAlreadyOpen) queueMicrotask(focusFirstInPopover);
+					} else {
+						scheduleAfterFirstFrame(targetSeq, () => {
+							activePanelId = submoduleId;
+							focusFirstInPopover();
+						});
+					}
+				});
 			}
 			return true;
 		}
@@ -717,7 +764,8 @@
 		}
 	});
 
-	// Gently pre-warm top bar panel chunks on post-boot low-priority idle
+	// Gently pre-warm JS module chunks at post-boot idle (`popoverComponentCache` hit => instant open
+	// with ZERO "Loading …" spinner) while premounting only `PREMOUNT_PRIORITY_IDS` (`<= 2`) subtrees.
 	$effect(() => {
 		const activeCtx = ctx;
 		if (!activeCtx || prewarmScheduled) return;
@@ -725,10 +773,18 @@
 		const allPanelMods = activeCtx
 			.getActiveModules()
 			.filter((m) => typeof (m.surfaces?.detail ?? m.surfaces?.panel) === 'function');
-		const priorityMods = PREMOUNT_PRIORITY_IDS.map((id) =>
-			allPanelMods.find((m) => m.id === id)
-		).filter((m): m is ActiveModuleHandle => Boolean(m));
-		const restMods = allPanelMods.filter((m) => !PREMOUNT_PRIORITY_IDS.includes(m.id));
+		const currentBarIds = untrack(() => [...barModuleIds]);
+		const orderedPriority = [
+			...PREMOUNT_PRIORITY_IDS,
+			...currentBarIds.filter((id) => !PREMOUNT_PRIORITY_IDS.includes(id)),
+			...PREWARM_CHUNK_IDS.filter(
+				(id) => !PREMOUNT_PRIORITY_IDS.includes(id) && !currentBarIds.includes(id)
+			)
+		];
+		const priorityMods = orderedPriority
+			.map((id) => allPanelMods.find((m) => m.id === id))
+			.filter((m): m is ActiveModuleHandle => Boolean(m));
+		const restMods = allPanelMods.filter((m) => !orderedPriority.includes(m.id));
 		const candidates = [...priorityMods, ...restMods];
 		if (candidates.length === 0) return;
 
@@ -747,11 +803,11 @@
 		const step = () => {
 			if (cancelled || idx >= candidates.length) return;
 			const modHandle = candidates[idx++];
-			const isPriority = PREMOUNT_PRIORITY_IDS.includes(modHandle.id);
+			const shouldPremount = isKeptPriority(modHandle.id) && keptPanels.length < MAX_KEPT_PANELS;
 			const cached = popoverComponentCache.get(modHandle.id);
 			if (cached) {
-				if (isPriority && !isOpen) upsertKeptPanel(modHandle.id, cached);
-				scheduleNext(isPriority ? 300 : 120);
+				if (shouldPremount && !isOpen) upsertKeptPanel(modHandle.id, cached);
+				scheduleNext(shouldPremount ? 220 : 60);
 				return;
 			}
 			void Promise.resolve()
@@ -761,16 +817,16 @@
 					const comp = mod?.default ?? mod;
 					if (comp) {
 						popoverComponentCache.set(modHandle.id, comp);
-						if (isPriority && !isOpen) upsertKeptPanel(modHandle.id, comp);
+						if (shouldPremount && !isOpen) upsertKeptPanel(modHandle.id, comp);
 					}
 				})
 				.catch(() => {})
 				.finally(() => {
-					scheduleNext(isPriority ? 350 : 120);
+					scheduleNext(shouldPremount ? 260 : 80);
 				});
 		};
 
-		scheduleNext(1600);
+		scheduleNext(900);
 
 		return () => {
 			cancelled = true;
@@ -783,7 +839,7 @@
 			}
 		};
 	});
-	const attachSharedPopoverAnim = animatePopover({ openDurationMs: 185, closeDurationMs: 120 });
+	const attachSharedPopoverAnim = animatePopover({ openDurationMs: 180, closeDurationMs: 115 });
 	const attachPopoverFocusTrap = focusTrap({
 		autoFocus: true,
 		restoreFocus: true,
@@ -833,7 +889,7 @@
 					vhomogeneous={false}
 					interpolate-size={!isReducedMotion()}
 					transition-type="none"
-					transition-duration={scaleDuration(150)}
+					transition-duration={scaleDuration(180)}
 				>
 					<box
 						stack-name={LOADING_STACK_NAME}

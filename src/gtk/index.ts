@@ -10,7 +10,7 @@ export {
 	writeClipboardTexture,
 	watchClipboard
 } from './runtime/clipboard.js';
-export { SignalScope, connectManaged } from './runtime/signal-scope.js';
+export { SignalScope, connectManaged, safeRemoveController } from './runtime/signal-scope.js';
 export {
 	fetchBytesAsync,
 	fetchTextAsync,

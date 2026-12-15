@@ -1093,10 +1093,17 @@ class PolkitAgentController {
 			});
 		});
 
-		const unsubLock = ctx.on('lock:engaged', () => {
+		const unsubLock = ctx.on('session:locked', (payload) => {
+			if (
+				payload &&
+				typeof payload === 'object' &&
+				(payload as { locked?: unknown }).locked === false
+			) {
+				return;
+			}
 			this.lockOverlayEngaged = true;
 		});
-		const unsubUnlock = ctx.on('lock:released', () => {
+		const unsubUnlock = ctx.on('session:unlocked', () => {
 			this.lockOverlayEngaged = false;
 		});
 		ctx.scope.add(() => {

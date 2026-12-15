@@ -17,6 +17,7 @@
 		createWmBusClient,
 		getSharedWmBusClient,
 		MatIcon,
+		PanelScroll,
 		PopoverHeader,
 		type WmBusClient
 	} from '#ui';
@@ -485,7 +486,6 @@
 	hexpand={!isPopover}
 	vexpand={presentation === 'tab' ||
 		presentation === 'subpage' ||
-		presentation === 'settings' ||
 		presentation === 'standalone'}
 	accessible-role="region"
 	aria-label="Privacy sensors and share controls"
@@ -1066,21 +1066,24 @@
 
 								{#if windows.length > 0}
 									{#if windows.length > 4}
-										<scrolledwindow
-											width-request={isPopover ? 252 : undefined}
-											height-request={136}
-											propagate-natural-width={false}
-											propagate-natural-height={false}
-											overlay-scrolling={true}
-											vscrollbar-policy="automatic"
-											hscrollbar-policy="never"
+										<PanelScroll
+											{presentation}
+											hexpand={!isPopover}
+											minContentHeight={136}
+											maxContentHeight={136}
+											propagateNaturalHeight
 										>
-											<box orientation="vertical" spacing={2}>
+											<box
+												orientation="vertical"
+												spacing={2}
+												width-request={isPopover ? 252 : undefined}
+												hexpand={!isPopover}
+											>
 												{#each windows as win (win.id)}
 													{@render castWindowRow(win)}
 												{/each}
 											</box>
-										</scrolledwindow>
+										</PanelScroll>
 									{:else}
 										{#each windows as win (win.id)}
 											{@render castWindowRow(win)}

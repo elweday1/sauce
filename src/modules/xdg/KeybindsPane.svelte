@@ -2,22 +2,34 @@
 	/**
 	 * Ultra-Clean Keyboard Shortcuts Studio (`src/modules/xdg/KeybindsPane.svelte`).
 	 *
-	 * - Clean single-line rows: action title on the left, clickable keycap pill + subtle edit button on the right.
+	 * - Clean single-line rows: action title on the left, clickable keycap pill + override reset + edit button on the right.
 	 * - 1-click direct rebinding: click any keycap pill to record a new combo (with Wayland
-	 *   `inhibit_system_shortcuts` so `Mod+Shift+...`, `Alt+Tab`, etc. are captured!) and save immediately.
-	 * - Dedicated clean editor view when clicking Edit or + Add (no cramped inline accordions).
+	 *   `inhibit_system_shortcuts` so `Mod+Shift+...`, `Alt+Tab`, etc. are captured!) and conflict safety.
+	 * - Dedicated clean editor view when clicking Edit or + New (no cramped inline accordions).
 	 */
 	import type { ModuleContext } from '#host';
-	import { createRetainedValue, MatIcon } from '#ui';
+	import { ConfirmBanner, createRetainedValue, MatIcon } from '#ui';
 	import { setup } from '#ui/surface';
 	import KeycapPills from './KeycapPills.svelte';
 	import ShortcutEditor from './ShortcutEditor.svelte';
+	import StatusBanner, { type PaneStatus } from './StatusBanner.svelte';
 	import {
 		attachGlobalShortcutCapture,
 		humanizeAction,
+		normalizeCombo,
+		splitKeycaps,
 		type CompositorKeybind,
 		type CompositorKeybindsPayload
 	} from './keybind-helpers.ts';
+
+	interface PendingSaveSpec {
+		key: string;
+		action: string;
+		replaceKey?: string;
+		title?: string;
+		allowWhenLocked?: boolean;
+		repeat?: boolean;
+	}
 
 	let { ctx }: { ctx?: ModuleContext<any> | null } = $props();
 
@@ -36,6 +48,8 @@
 	let editingBind = $state<CompositorKeybind | null>(null);
 	let creatingNew = $state(false);
 	let newPrefillKey = $state('');
+	let pendingConflict = $state<{ spec: PendingSaveSpec; existing: CompositorKeybind } | null>(null);
+	let status = $state<PaneStatus | null>(null);
 	let paneWidget: any = null;
 
 	$effect(() => {
@@ -76,15 +90,29 @@
 		return attachGlobalShortcutCapture(paneWidget, {
 			onCapture: (combo) => {
 				quickRebindKey = null;
-				if (!combo || combo === bind.key) return;
-				handleSave({
+				if (!combo) return;
+				if (normalizeCombo(combo) === normalizeCombo(bind.key)) {
+					status = { tone: 'info', text: `Shortcut remains ${bind.key}` };
+					return;
+				}
+				const spec: PendingSaveSpec = {
 					key: combo,
 					action: bind.action,
 					replaceKey: bind.key,
 					title: bind.title || undefined,
 					allowWhenLocked: bind.allowWhenLocked || undefined,
 					repeat: bind.repeat === false ? false : undefined
-				});
+				};
+				const conflict = allBinds.find(
+					(b) =>
+						normalizeCombo(b.key) === normalizeCombo(combo) &&
+						normalizeCombo(b.key) !== normalizeCombo(bind.key)
+				);
+				if (conflict) {
+					pendingConflict = { spec, existing: conflict };
+					return;
+				}
+				handleSave(spec);
 			},
 			onCancel: () => {
 				quickRebindKey = null;
@@ -122,14 +150,17 @@
 
 	const filteredBinds = $derived.by(() => {
 		const q = query.trim().toLowerCase();
+		const qCombo = q ? normalizeCombo(q) : '';
 		return allBinds.filter((b) => {
 			if (activeCategory === 'Conflicts' && !b.hasConflict) return false;
 			if (activeCategory !== 'All' && activeCategory !== 'Conflicts' && b.category !== activeCategory) {
 				return false;
 			}
 			if (!q) return true;
+			if (qCombo && normalizeCombo(b.key) === qCombo) return true;
 			const human = humanizeAction(b.action, b.title);
-			return `${b.key} ${b.action} ${b.title} ${human} ${b.category}`.toLowerCase().includes(q);
+			const caps = splitKeycaps(b.key).join('+');
+			return `${b.key} ${caps} ${b.action} ${b.title} ${human} ${b.category}`.toLowerCase().includes(q);
 		});
 	});
 
@@ -161,34 +192,69 @@
 		}
 	}
 
-	function handleSave(spec: {
-		key: string;
-		action: string;
-		replaceKey?: string;
-		title?: string;
-		allowWhenLocked?: boolean;
-		repeat?: boolean;
-	}): void {
+	function handleSave(spec: PendingSaveSpec): void {
 		ctx?.emit('compositor:set-keybind', spec);
+		pendingConflict = null;
 		editingBind = null;
 		creatingNew = false;
 		newPrefillKey = '';
+		status = {
+			tone: 'success',
+			text: `Applied shortcut ${spec.key}`,
+			detail: humanizeAction(spec.action, spec.title ?? '')
+		};
 	}
 
 	function handleDelete(key: string): void {
 		ctx?.emit('compositor:delete-keybind', { key });
 		editingBind = null;
+		pendingConflict = null;
+		status = {
+			tone: 'info',
+			text: `Removed shortcut ${key}`
+		};
+	}
+
+	function handleReset(key: string): void {
+		ctx?.emit('compositor:reset-keybind', { key });
+		editingBind = null;
+		pendingConflict = null;
+		status = {
+			tone: 'info',
+			text: `Reset override for ${key}`
+		};
 	}
 </script>
 
 <box {@attach attachPane} orientation="vertical" spacing={16} hexpand={true}>
+	{#if !bindsStore.active}
+		<StatusBanner
+			status={{
+				tone: 'warn',
+				text: 'No active compositor shortcut service',
+				detail: 'Start a supported compositor module (Niri, Hyprland, or Strata) to view and edit keybindings.'
+			}}
+		/>
+	{:else if !payload.writable}
+		<StatusBanner
+			status={{
+				tone: 'info',
+				text: `Shortcuts are read-only (${payload.backend})`,
+				detail: 'Your active compositor backend exposes keybindings for browsing only.'
+			}}
+		/>
+	{/if}
+
+	<StatusBanner {status} ondismiss={() => (status = null)} />
+
 	{#if creatingNew || editingBind}
 		<!-- Dedicated Spacious Shortcut Studio View -->
 		<box orientation="vertical" spacing={12} hexpand>
 			<box spacing={10} valign="center" hexpand>
 				<button
-					class="m3-seg-btn"
+					class="shell-btn"
 					focusable
+					aria-label="Back to shortcuts list"
 					onclick={() => {
 						creatingNew = false;
 						editingBind = null;
@@ -222,14 +288,31 @@
 				}}
 				onSaved={handleSave}
 				onDelete={editingBind ? handleDelete : undefined}
+				onReset={editingBind?.isOverride ? handleReset : undefined}
 			/>
 		</box>
 	{:else}
+		{#if pendingConflict}
+			<ConfirmBanner
+				tone="warn"
+				title={`Replace existing shortcut on ${pendingConflict.spec.key}?`}
+				message={`"${humanizeAction(pendingConflict.existing.action, pendingConflict.existing.title)}" is currently bound to ${pendingConflict.spec.key}.`}
+				confirmLabel="Replace"
+				cancelLabel="Cancel"
+				onconfirm={() => {
+					if (pendingConflict) handleSave(pendingConflict.spec);
+				}}
+				oncancel={() => {
+					pendingConflict = null;
+				}}
+			/>
+		{/if}
+
 		<!-- Compact Search + Filter Toolbar -->
 		<box class="kb-toolbar" orientation="vertical" spacing={8} hexpand>
 			<box spacing={8} valign="center">
 				<searchentry
-					class="m3-rail-search"
+					class="m3-entry"
 					hexpand
 					placeholder-text="Search shortcuts…"
 					aria-label="Search shortcuts"
@@ -240,12 +323,14 @@
 					}}
 				/>
 				<button
-					class={`m3-seg-btn${findByKeyActive ? ' active' : ''}`}
+					class={findByKeyActive ? 'shell-btn primary' : 'shell-btn'}
 					valign="center"
 					focusable
+					aria-label={findByKeyActive ? 'Cancel key lookup' : 'Find shortcut by key press'}
 					tooltip="Press any key combination to find what it's bound to"
 					onclick={() => {
 						quickRebindKey = null;
+						pendingConflict = null;
 						findByKeyActive = !findByKeyActive;
 					}}
 				>
@@ -256,11 +341,13 @@
 				</button>
 				{#if payload.writable}
 					<button
-						class="shell-btn-primary"
+						class="shell-btn primary"
 						valign="center"
 						focusable
+						aria-label="Create new keyboard shortcut"
 						onclick={() => {
 							quickRebindKey = null;
+							pendingConflict = null;
 							findByKeyActive = false;
 							newPrefillKey = '';
 							creatingNew = true;
@@ -281,6 +368,7 @@
 							<button
 								class={`m3-seg-btn${activeCategory === cat ? ' active' : ''}`}
 								focusable
+								aria-label={`Filter category ${cat}`}
 								onclick={() => {
 									activeCategory = cat;
 								}}
@@ -317,9 +405,10 @@
 				/>
 				{#if query.trim() && payload.writable}
 					<button
-						class="shell-btn-primary"
+						class="shell-btn primary"
 						halign="center"
 						focusable
+						aria-label={`Create shortcut bound to ${query.trim()}`}
 						onclick={() => {
 							newPrefillKey = query.trim();
 							creatingNew = true;
@@ -339,7 +428,7 @@
 					</box>
 
 					<box class="kb-card-list" orientation="vertical" spacing={1} hexpand>
-						{#each binds as bind, idx (`${bind.key}::${idx}`)}
+						{#each binds as bind, idx (`${bind.key}::${bind.action}::${idx}`)}
 							{@const isRebinding = quickRebindKey === bind.key}
 							<box
 								class={`kb-clean-row${isRebinding ? ' recording' : ''}`}
@@ -356,6 +445,10 @@
 									ellipsize="end"
 								/>
 
+								{#if bind.isOverride}
+									<label label="override" class="m3-iso-pill" valign="center" />
+								{/if}
+
 								{#if bind.hasConflict}
 									<label label="conflict" class="m3-fault-pill" valign="center" />
 								{/if}
@@ -365,9 +458,11 @@
 										class={`m3-keycap-btn${isRebinding ? ' recording' : ''}`}
 										focusable
 										valign="center"
+										aria-label={`Rebind ${humanizeAction(bind.action, bind.title)} (${bind.key})`}
 										tooltip="Click and press a new key combination to rebind"
 										onclick={() => {
 											findByKeyActive = false;
+											pendingConflict = null;
 											quickRebindKey = isRebinding ? null : bind.key;
 										}}
 									>
@@ -377,6 +472,21 @@
 											<KeycapPills combo={bind.key} keyPrefix={bind.key} />
 										{/if}
 									</button>
+
+									{#if bind.isOverride}
+										<button
+											class="m3-reset-btn"
+											focusable
+											valign="center"
+											width-request={28}
+											height-request={28}
+											tooltip={`Reset override (${bind.key})`}
+											aria-label={`Reset override for ${humanizeAction(bind.action, bind.title)}`}
+											onclick={() => handleReset(bind.key)}
+										>
+											<MatIcon name="restart_alt" size={14} />
+										</button>
+									{/if}
 
 									<button
 										class="m3-reset-btn"
@@ -388,6 +498,7 @@
 										aria-label={`Edit ${humanizeAction(bind.action, bind.title)}`}
 										onclick={() => {
 											quickRebindKey = null;
+											pendingConflict = null;
 											findByKeyActive = false;
 											editingBind = bind;
 										}}

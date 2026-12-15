@@ -1,0 +1,15 @@
+{
+  "id": "tab-bar",
+  "kind": "ui-host",
+  "meta": {
+    "label": "Column Tab Bar",
+    "icon": "tab",
+    "description": "Compositor-attached column tab bars matching desktop Liquid Glass styling with icons, pin/lock toggles, and context actions"
+  },
+  "requires": {
+    "capabilities": ["compositor"]
+  },
+  "optional": {
+    "capabilities": ["audio", "window-thumbs"]
+  }
+}

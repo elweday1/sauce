@@ -6,15 +6,94 @@
  */
 
 import { getGI } from '#gtk';
+import {
+	releaseImage,
+	releasePaintable,
+	wrapImageHandle,
+	wrapPaintableHandle,
+	type ImageHandle,
+	type PaintableHandle
+} from './image.ts';
+import { computeCoverDecodeSize } from './thumbnail-cache.ts';
 
-const MAX_BLUR_CACHE_ENTRIES = 8;
-const blurCache = new Map<string, any>();
-const textureCache = new Map<string, any>();
+const MAX_BLUR_CACHE_ENTRIES = 2;
+const MAX_BLURRED_TARGET_WIDTH = 960;
+
+interface CachedBlurEntry {
+	pb: any;
+	handle: ImageHandle;
+}
+
+interface CachedBlurTextureEntry {
+	tex: any;
+	handle: PaintableHandle;
+}
+
+const blurCache = new Map<string, CachedBlurEntry>();
+const textureCache = new Map<string, CachedBlurTextureEntry>();
 const inFlightBlur = new Map<string, Promise<any | null>>();
+const inFlightBlurTexture = new Map<string, Promise<any | null>>();
+
+let cacheEpoch = 0;
+let decodeInFlight = false;
+const decodeWaiters: Array<() => void> = [];
+
+async function withBlurDecodeSlot<T>(task: () => Promise<T>): Promise<T> {
+	if (decodeInFlight) {
+		await new Promise<void>((resolve) => {
+			decodeWaiters.push(resolve);
+		});
+	}
+	decodeInFlight = true;
+	try {
+		return await task();
+	} finally {
+		decodeInFlight = false;
+		const next = decodeWaiters.shift();
+		if (next) next();
+	}
+}
+
+function normalizeBackdropPath(filePath: string): string {
+	const raw = String(filePath ?? '').trim();
+	if (!raw) return '';
+	if (raw.startsWith('file://')) {
+		try {
+			return decodeURIComponent(raw.slice(7));
+		} catch {
+			return raw.slice(7);
+		}
+	}
+	return raw;
+}
+
+function normalizeTargetDims(
+	targetW: number,
+	targetH: number,
+	blurRadius: number
+): { w: number; h: number } {
+	const rawW = Math.max(1, Math.round(targetW));
+	const rawH = Math.max(1, Math.round(targetH));
+	if (blurRadius > 0 && rawW > MAX_BLURRED_TARGET_WIDTH) {
+		const scale = MAX_BLURRED_TARGET_WIDTH / rawW;
+		return {
+			w: MAX_BLURRED_TARGET_WIDTH,
+			h: Math.max(1, Math.round(rawH * scale))
+		};
+	}
+	return { w: rawW, h: rawH };
+}
 
 /** Evicts all cached blurred wallpaper backdrops & GPU textures (callable on memory pressure). */
 export function evictBlurCache(): void {
+	cacheEpoch += 1;
+	for (const entry of blurCache.values()) {
+		releaseImage(entry.handle);
+	}
 	blurCache.clear();
+	for (const entry of textureCache.values()) {
+		releasePaintable(entry.handle);
+	}
 	textureCache.clear();
 }
 
@@ -24,25 +103,47 @@ export function blurCacheKey(
 	targetH: number,
 	blurRadius: number
 ): string {
-	return `${filePath}@${Math.round(targetW / 2)}x${Math.round(targetH / 2)}@r${blurRadius}`;
+	const normalized = normalizeBackdropPath(filePath);
+	const { w, h } = normalizeTargetDims(targetW, targetH, blurRadius);
+	return `${normalized}@${w}x${h}@r${blurRadius}`;
 }
 
 export function peekBlurCache(key: string): any | null {
-	if (!blurCache.has(key)) return null;
-	const pb = blurCache.get(key);
+	const entry = blurCache.get(key);
+	if (!entry) return null;
 	blurCache.delete(key);
-	blurCache.set(key, pb);
-	return pb;
+	blurCache.set(key, entry);
+	return entry.pb;
 }
 
 function putBlurCache(key: string, pb: any): void {
-	if (blurCache.has(key)) blurCache.delete(key);
-	while (blurCache.size >= MAX_BLUR_CACHE_ENTRIES) {
-		const oldest = blurCache.keys().next().value;
-		if (oldest === undefined) break;
-		blurCache.delete(oldest);
+	const prev = blurCache.get(key);
+	if (prev) {
+		if (prev.pb !== pb) releaseImage(prev.handle);
+		blurCache.delete(key);
 	}
-	blurCache.set(key, pb);
+	while (blurCache.size >= MAX_BLUR_CACHE_ENTRIES) {
+		const oldest = blurCache.entries().next().value as [string, CachedBlurEntry] | undefined;
+		if (!oldest) break;
+		blurCache.delete(oldest[0]);
+		releaseImage(oldest[1].handle);
+	}
+	blurCache.set(key, { pb, handle: wrapImageHandle(pb) });
+}
+
+function putBlurTextureCache(key: string, tex: any): void {
+	const prev = textureCache.get(key);
+	if (prev) {
+		if (prev.tex !== tex) releasePaintable(prev.handle);
+		textureCache.delete(key);
+	}
+	while (textureCache.size >= MAX_BLUR_CACHE_ENTRIES) {
+		const oldest = textureCache.entries().next().value as [string, CachedBlurTextureEntry] | undefined;
+		if (!oldest) break;
+		textureCache.delete(oldest[0]);
+		releasePaintable(oldest[1].handle);
+	}
+	textureCache.set(key, { tex, handle: wrapPaintableHandle(tex) });
 }
 
 /**
@@ -106,7 +207,11 @@ function gaussianBoxBlur(
 	return out;
 }
 
-function decodeWallpaperAsync(filePath: string, preDim: number): Promise<any | null> {
+function decodeWallpaperAsync(
+	filePath: string,
+	decodeW: number,
+	decodeH: number
+): Promise<any | null> {
 	const Gio = getGI('Gio', '2.0');
 	const GLib = getGI('GLib', '2.0');
 	const GdkPixbuf = getGI('GdkPixbuf', '2.0');
@@ -119,6 +224,8 @@ function decodeWallpaperAsync(filePath: string, preDim: number): Promise<any | n
 		: filePath;
 	const file = Gio.File.new_for_path(normalized);
 	const priority = GLib?.PRIORITY_DEFAULT_IDLE ?? 200;
+	const targetDecodeW = Math.max(1, Math.round(decodeW));
+	const targetDecodeH = Math.max(1, Math.round(decodeH));
 
 	return new Promise<any | null>((resolve) => {
 		try {
@@ -137,8 +244,8 @@ function decodeWallpaperAsync(filePath: string, preDim: number): Promise<any | n
 				try {
 					GdkPixbuf.Pixbuf.new_from_stream_at_scale_async(
 						stream,
-						preDim,
-						preDim,
+						targetDecodeW,
+						targetDecodeH,
 						true,
 						null,
 						(_pbSrc: any, decRes: any) => {
@@ -183,33 +290,39 @@ export async function loadBlurredPixbufAsync(
 	blurRadius: number
 ): Promise<any | null> {
 	if (!filePath || targetW <= 0 || targetH <= 0) return null;
-	const key = blurCacheKey(filePath, targetW, targetH, blurRadius);
+	const normalized = normalizeBackdropPath(filePath);
+	if (!normalized) return null;
+	const { w: effW, h: effH } = normalizeTargetDims(targetW, targetH, blurRadius);
+	const key = `${normalized}@${effW}x${effH}@r${blurRadius}`;
 	const hit = peekBlurCache(key);
 	if (hit) return hit;
 
 	const pending = inFlightBlur.get(key);
 	if (pending) return pending;
 
+	const epoch = cacheEpoch;
 	const task = (async (): Promise<any | null> => {
 		try {
 			const GdkPixbuf = getGI('GdkPixbuf', '2.0');
 			const GLib = getGI('GLib', '2.0');
 			if (!GdkPixbuf?.Pixbuf) return null;
 
+			const targetAspect = effW / effH;
 			const isLightBlur = blurRadius <= 4;
-			const preDim =
-				blurRadius <= 0
-					? Math.min(2560, Math.max(targetW, targetH))
-					: isLightBlur
-						? Math.min(1280, Math.max(840, Math.round(Math.max(targetW, targetH) * 0.72)))
-						: 640;
-			const src = await decodeWallpaperAsync(filePath, preDim);
+			const workW = isLightBlur
+				? Math.min(960, Math.max(480, Math.round(effW * 0.75)))
+				: Math.min(640, Math.max(360, Math.round(effW * 0.5)));
+			const workH = Math.max(120, Math.round(workW / targetAspect));
+			const reqW = blurRadius <= 0 ? effW : workW;
+			const reqH = blurRadius <= 0 ? effH : workH;
+			const { decodeW, decodeH } = computeCoverDecodeSize(GdkPixbuf, normalized, reqW, reqH, true);
+
+			const src = await withBlurDecodeSlot(() => decodeWallpaperAsync(normalized, decodeW, decodeH));
 			if (!src) return null;
 			const sw = Number(src.get_width?.() ?? 0);
 			const sh = Number(src.get_height?.() ?? 0);
 			if (sw <= 0 || sh <= 0) return null;
 
-			const targetAspect = targetW / targetH;
 			const srcAspect = sw / sh;
 			let cropW = sw;
 			let cropH = sh;
@@ -224,15 +337,19 @@ export async function loadBlurredPixbufAsync(
 			}
 			const cropped = src.new_subpixbuf(cropX, cropY, Math.max(1, cropW), Math.max(1, cropH));
 			const bilinear = GdkPixbuf.InterpType?.BILINEAR ?? 2;
+			const hyper = GdkPixbuf.InterpType?.HYPER ?? bilinear;
 
 			if (blurRadius <= 0) {
-				const detached = cropped.copy?.() ?? cropped;
-				putBlurCache(key, detached);
+				const cw = Number(cropped?.get_width?.() ?? cropW);
+				const ch = Number(cropped?.get_height?.() ?? cropH);
+				const detached =
+					cw > effW || ch > effH
+						? (cropped.scale_simple?.(effW, effH, hyper) ?? cropped.copy?.() ?? cropped)
+						: (cropped.copy?.() ?? cropped);
+				if (epoch === cacheEpoch) putBlurCache(key, detached);
 				return detached;
 			}
 
-			const workW = isLightBlur ? Math.min(560, Math.max(360, Math.round(targetW / 3))) : 220;
-			const workH = Math.max(100, Math.round(workW / targetAspect));
 			const small = cropped.scale_simple(workW, workH, bilinear);
 			if (!small) return null;
 
@@ -273,14 +390,8 @@ export async function loadBlurredPixbufAsync(
 				blurredSmall = tiny?.scale_simple(workW, workH, bilinear) ?? small;
 			}
 
-			const outW = isLightBlur
-				? Math.min(1280, Math.max(640, Math.round(targetW * 0.72)))
-				: Math.min(720, Math.max(360, Math.round(targetW * 0.42)));
-			const outH = Math.max(160, Math.round(outW / targetAspect));
-			const finalPb = blurredSmall.scale_simple(outW, outH, bilinear) ?? blurredSmall;
-
-			putBlurCache(key, finalPb);
-			return finalPb;
+			if (epoch === cacheEpoch) putBlurCache(key, blurredSmall);
+			return blurredSmall;
 		} catch {
 			return null;
 		}
@@ -311,11 +422,11 @@ export function peekBlurTextureCache(
 ): any | null {
 	if (!filePath || targetW <= 0 || targetH <= 0) return null;
 	const key = blurCacheKey(filePath, targetW, targetH, blurRadius);
-	if (!textureCache.has(key)) return null;
-	const tex = textureCache.get(key);
+	const entry = textureCache.get(key);
+	if (!entry) return null;
 	textureCache.delete(key);
-	textureCache.set(key, tex);
-	return tex;
+	textureCache.set(key, entry);
+	return entry.tex;
 }
 
 /**
@@ -333,22 +444,27 @@ export async function loadBlurredTextureAsync(
 	const cached = peekBlurTextureCache(filePath, targetW, targetH, blurRadius);
 	if (cached) return cached;
 
-	const pb = await loadBlurredPixbufAsync(filePath, targetW, targetH, blurRadius);
-	if (!pb) return null;
-	const Gdk = getGI('Gdk', '4.0');
-	if (!Gdk?.Texture?.new_for_pixbuf) return null;
-	try {
-		const tex = Gdk.Texture.new_for_pixbuf(pb);
-		if (!tex) return null;
-		if (textureCache.has(key)) textureCache.delete(key);
-		while (textureCache.size >= MAX_BLUR_CACHE_ENTRIES) {
-			const oldest = textureCache.keys().next().value;
-			if (oldest === undefined) break;
-			textureCache.delete(oldest);
+	const pending = inFlightBlurTexture.get(key);
+	if (pending) return pending;
+
+	const epoch = cacheEpoch;
+	const task = (async (): Promise<any | null> => {
+		try {
+			const pb = await loadBlurredPixbufAsync(filePath, targetW, targetH, blurRadius);
+			if (!pb) return null;
+			const Gdk = getGI('Gdk', '4.0');
+			if (!Gdk?.Texture?.new_for_pixbuf) return null;
+			const tex = Gdk.Texture.new_for_pixbuf(pb);
+			if (!tex) return null;
+			if (epoch === cacheEpoch) putBlurTextureCache(key, tex);
+			return tex;
+		} catch {
+			return null;
 		}
-		textureCache.set(key, tex);
-		return tex;
-	} catch {
-		return null;
-	}
+	})().finally(() => {
+		inFlightBlurTexture.delete(key);
+	});
+
+	inFlightBlurTexture.set(key, task);
+	return task;
 }

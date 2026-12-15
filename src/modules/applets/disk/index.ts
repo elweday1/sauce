@@ -16,9 +16,8 @@ export {
 	openMountPath
 } from './udisks.svelte.ts';
 
-export interface DiskModuleConfig {
-	showSystemMounts?: boolean;
-}
+/** The disk applet has no owned config knobs; mounts and drives are owned live by UDisks2. */
+export type DiskModuleConfig = Record<string, unknown>;
 
 let activeCtx: ModuleContext<DiskModuleConfig> | null = null;
 let activeStorage: StorageContract | null = null;
@@ -74,12 +73,21 @@ export const diskModule: ModuleBehavior<DiskModuleConfig> = {
 	settings: defineSettings({
 		moduleId: 'disk',
 		page: 'hardware/storage',
+		pageSummary: () => {
+			const storage = getDiskStorage();
+			if (!storage) return null;
+			const drives = storage.drives.length;
+			const mounted = storage.mounts.length;
+			if (drives === 0 && mounted === 0) return null;
+			return `${drives} ${drives === 1 ? 'drive' : 'drives'} · ${mounted} mounted`;
+		},
 		pages: [
 			{
 				id: 'hardware/storage',
 				category: 'hardware',
-				label: 'Storage',
-				description: 'Removable drives, LUKS unlock, SMART health, and network mounts',
+				label: 'Storage & Drives',
+				description:
+					'Mount, unlock, and safely eject removable drives; LUKS volumes, SMART health, MTP phones, and network shares with live usage gauges',
 				icon: 'hard_drive',
 				order: 40
 			}
@@ -102,6 +110,18 @@ export const diskModule: ModuleBehavior<DiskModuleConfig> = {
 						title: 'SMART Health',
 						description: 'Inspect drive temperature and SMART health diagnostics',
 						keywords: ['disk', 'storage', 'smart', 'health', 'temperature', 'ssd', 'nvme']
+					},
+					{
+						id: 'eject-drive',
+						title: 'Eject / Safely Remove Drive',
+						description: 'Unmount and power off removable USB, SD, and external drives',
+						keywords: ['disk', 'storage', 'eject', 'unmount', 'usb', 'remove', 'sd card', 'flash']
+					},
+					{
+						id: 'disk-usage',
+						title: 'Disk Usage',
+						description: 'Used and free space gauges for every mounted volume',
+						keywords: ['disk', 'storage', 'usage', 'space', 'free', 'capacity', 'full']
 					},
 					{
 						id: 'mtp-phone',

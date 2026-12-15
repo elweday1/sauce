@@ -10,11 +10,12 @@ import {
 	HostCssLoader,
 	HOST_API_VERSION
 } from '../src/host/index.ts';
+import { HostIpcRouter } from '../src/host/ipc-router.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 
-function makeSilentHost(registrations, moduleIds) {
+function makeSilentHost(registrations, moduleIds, extraOpts = {}) {
 	const loader = new ModuleLoader();
 	for (const reg of registrations) {
 		loader.registerBuiltinModule(reg.manifest.id, reg);
@@ -33,7 +34,8 @@ function makeSilentHost(registrations, moduleIds) {
 		loader,
 		css,
 		onWarn: () => {},
-		onError: () => {}
+		onError: () => {},
+		...extraOpts
 	});
 }
 
@@ -215,4 +217,93 @@ test('Wayland protocol lifecycle & core domain-purity invariants', () => {
 		/id:\s*'(workspace\/bar|workspace\/dock|connectivity\/wifi|look-and-feel\/wallpaper)'/,
 		'src/host/settings.ts must not hardcode desktop module settings pages'
 	);
+});
+
+test('hanging module start() times out cleanly and sibling modules still start', async () => {
+	const host = makeSilentHost(
+		[
+			{
+				manifest: { id: 'hung-start', apiVersion: HOST_API_VERSION },
+				load: async () => ({
+					start() {
+						return new Promise(() => {});
+					}
+				})
+			},
+			{
+				manifest: { id: 'healthy-sibling', apiVersion: HOST_API_VERSION },
+				load: async () => ({
+					start() {}
+				})
+			}
+		],
+		['hung-start', 'healthy-sibling'],
+		{ moduleStartTimeoutMs: 40 }
+	);
+
+	await host.start();
+	assert.equal(host.getActiveModule('hung-start'), undefined, 'hung module must not become active');
+	assert.ok(host.getActiveModule('healthy-sibling'), 'sibling module must start normally');
+
+	const failed = host.getFailedModules().find((f) => f.id === 'hung-start');
+	assert.ok(failed, 'hung module must be recorded in failedModules');
+	assert.match(failed.error, /timed out after 40ms/);
+
+	await host.stop();
+});
+
+test('hanging async module cleanup times out cleanly during quarantine and host stop', async () => {
+	let faultyCtx = null;
+	const warnings = [];
+	const host = makeSilentHost(
+		[
+			{
+				manifest: { id: 'hung-cleanup', apiVersion: HOST_API_VERSION },
+				load: async () => ({
+					start(ctx) {
+						faultyCtx = ctx;
+						return () => new Promise(() => {});
+					}
+				})
+			},
+			{
+				manifest: { id: 'healthy-peer', apiVersion: HOST_API_VERSION },
+				load: async () => ({
+					start() {}
+				})
+			}
+		],
+		['hung-cleanup', 'healthy-peer'],
+		{
+			moduleStopTimeoutMs: 40,
+			onWarn: (msg) => warnings.push(msg)
+		}
+	);
+
+	await host.start();
+	const quarantined = await host.quarantineModule('hung-cleanup', new Error('boom'), 'runtime');
+	assert.equal(quarantined, true, 'quarantineModule must settle without hanging');
+	assert.ok(faultyCtx);
+	assert.ok(host.getActiveModule('healthy-peer'), 'healthy sibling must stay running');
+	assert.ok(warnings.some((w) => w.includes('timed out after 40ms')));
+
+	await host.stop();
+});
+
+test('HostIpcRouter times out hung async IPC handlers cleanly without leaking', async () => {
+	const router = new HostIpcRouter({ handlerTimeoutMs: 40 });
+	router.registerTarget('slow', {
+		hang: () => new Promise(() => {}),
+		fast: () => 'ok'
+	});
+
+	const hung = await router.dispatch({ id: 7, target: 'slow', method: 'hang' });
+	assert.equal(hung.id, 7);
+	assert.equal(hung.ok, false);
+	assert.equal(hung.code, 'HANDLER_ERROR');
+	assert.match(hung.error, /timed out after 40ms/);
+
+	const fast = await router.dispatch({ id: 8, target: 'slow', method: 'fast' });
+	assert.equal(fast.ok, true);
+	assert.equal(fast.result, 'ok');
 });

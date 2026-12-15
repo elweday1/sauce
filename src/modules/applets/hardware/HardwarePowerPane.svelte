@@ -377,7 +377,14 @@
 										: 'shell-primary-icon'}
 							<box class="kb-clean-row" spacing={8} valign="center" hexpand>
 								<MatIcon name={sensor.icon || 'sensors'} size={15} class={sevClass} />
-								<label class="mod-card-desc" label={sensor.label} xalign={0} hexpand ellipsize="end" />
+								<label
+									class="mod-card-desc"
+									label={sensor.label}
+									tooltip={`Sensor ID: ${sensor.id} (pin it in Featured Sensor)`}
+									xalign={0}
+									hexpand
+									ellipsize="end"
+								/>
 								<label class="m3-source-pill shell-num" label={reading || '—'} valign="center" />
 							</box>
 						{/each}

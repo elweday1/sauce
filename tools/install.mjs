@@ -20,6 +20,7 @@ function commandExists(cmd) {
 
 export async function cmdInstall(args = []) {
 	const noBuild = args.includes('--no-build');
+	const coreOnly = args.includes('--core');
 	if (!noBuild) {
 		console.log('[sauce] Building code-split bundles & native C targets...');
 		await cmdBuild([]);
@@ -31,24 +32,49 @@ export async function cmdInstall(args = []) {
 	}
 
 	const home = os.homedir();
+	const dataHome = process.env.XDG_DATA_HOME || path.join(home, '.local', 'share');
+	const cfgHome = process.env.XDG_CONFIG_HOME || path.join(home, '.config');
 	const localBin = path.join(home, '.local', 'bin');
+	const userDataModules = path.join(dataHome, 'sauce', 'modules');
 	const dirs = [
 		localBin,
-		path.join(home, '.config', 'systemd', 'user'),
-		path.join(home, '.config', 'shell', 'themes'),
-		path.join(home, '.config', 'shell', 'modules'),
-		path.join(home, '.config', 'shell', 'native'),
-		path.join(home, '.config', 'shell', 'presets'),
-		path.join(home, '.config', 'shell', 'compositors')
+		path.join(cfgHome, 'systemd', 'user'),
+		path.join(cfgHome, 'shell', 'themes'),
+		path.join(cfgHome, 'shell', 'modules'),
+		path.join(cfgHome, 'shell', 'native'),
+		path.join(cfgHome, 'shell', 'presets'),
+		path.join(cfgHome, 'shell', 'compositors'),
+		userDataModules
 	];
 	for (const d of dirs) {
 		await fs.mkdir(d, { recursive: true });
+	}
+
+	const distModulesDir = path.join(ROOT, 'dist', 'modules');
+	let installedModules = false;
+	if (!coreOnly && fsSync.existsSync(distModulesDir)) {
+		await fs.cp(distModulesDir, userDataModules, {
+			recursive: true,
+			force: true,
+			preserveTimestamps: true
+		});
+		installedModules = true;
 	}
 
 	const binDst = path.join(localBin, 'sauce');
 	await fs.chmod(binSrc, 0o755);
 	await fs.rm(binDst, { force: true });
 	await fs.symlink(binSrc, binDst);
+
+	const sessionSrc = path.join(ROOT, 'packaging', 'sauce-session');
+	let installedSessionWrapper = false;
+	if (fsSync.existsSync(sessionSrc)) {
+		const sessionDst = path.join(localBin, 'sauce-session');
+		await fs.chmod(sessionSrc, 0o755);
+		await fs.rm(sessionDst, { force: true });
+		await fs.symlink(sessionSrc, sessionDst);
+		installedSessionWrapper = true;
+	}
 
 	// Clean up legacy split-binary symlinks pointing into this repository
 	for (const legacy of ['shell-ipc', 'shell-lock', 'shell-greeter']) {
@@ -69,40 +95,62 @@ export async function cmdInstall(args = []) {
 			if (!ent.endsWith('.json')) continue;
 			await fs.copyFile(
 				path.join(presetsDir, ent),
-				path.join(home, '.config', 'shell', 'presets', ent)
+				path.join(cfgHome, 'shell', 'presets', ent)
 			);
 		}
 	}
 
 	const compositorsDir = path.join(ROOT, 'compositors');
 	if (fsSync.existsSync(compositorsDir)) {
-		await fs.cp(compositorsDir, path.join(home, '.config', 'shell', 'compositors'), {
+		await fs.cp(compositorsDir, path.join(cfgHome, 'shell', 'compositors'), {
 			recursive: true,
 			force: true
 		});
 	}
 
 	const niriSrc = path.join(ROOT, 'compositors', 'niri', 'sauce.kdl');
-	const niriConfigDir = path.join(home, '.config', 'niri');
+	const niriConfigDir = path.join(cfgHome, 'niri');
 	let installedNiri = false;
 	if (fsSync.existsSync(niriSrc) && (commandExists('niri') || fsSync.existsSync(niriConfigDir))) {
 		await fs.mkdir(path.join(niriConfigDir, 'sauce'), { recursive: true });
 		await fs.copyFile(niriSrc, path.join(niriConfigDir, 'sauce', 'sauce.kdl'));
 		installedNiri = true;
 	}
+
+	const hyprSrc = path.join(ROOT, 'compositors', 'hyprland', 'sauce.conf');
+	const hyprConfigDir = path.join(cfgHome, 'hypr');
+	let installedHyprland = false;
+	if (
+		fsSync.existsSync(hyprSrc) &&
+		(commandExists('Hyprland') || commandExists('hyprland') || fsSync.existsSync(hyprConfigDir))
+	) {
+		await fs.mkdir(hyprConfigDir, { recursive: true });
+		await fs.copyFile(hyprSrc, path.join(hyprConfigDir, 'sauce.conf'));
+		installedHyprland = true;
+	}
+
+	const strataSrc = path.join(ROOT, 'compositors', 'strata', 'sauce.kdl');
+	const strataConfigDir = path.join(cfgHome, 'strata');
+	let installedStrata = false;
+	if (fsSync.existsSync(strataSrc) && (commandExists('strata') || fsSync.existsSync(strataConfigDir))) {
+		await fs.mkdir(path.join(strataConfigDir, 'sauce'), { recursive: true });
+		await fs.copyFile(strataSrc, path.join(strataConfigDir, 'sauce', 'sauce.kdl'));
+		installedStrata = true;
+	}
+
 	await fs.copyFile(
 		path.join(ROOT, 'systemd', 'sauce.service'),
-		path.join(home, '.config', 'systemd', 'user', 'sauce.service')
+		path.join(cfgHome, 'systemd', 'user', 'sauce.service')
 	);
 	await fs.copyFile(
 		path.join(ROOT, 'systemd', 'sauce-lock.service'),
-		path.join(home, '.config', 'systemd', 'user', 'sauce-lock.service')
+		path.join(cfgHome, 'systemd', 'user', 'sauce-lock.service')
 	);
 
 	if (commandExists('systemctl')) {
 		// Clean up legacy pre-rename systemd user units so they never fail or conflict with sauce*.service
 		const legacyUnits = ['shell.service', 'shell-lock.service'];
-		const systemdDir = path.join(home, '.config', 'systemd', 'user');
+		const systemdDir = path.join(cfgHome, 'systemd', 'user');
 		let cleanedLegacy = false;
 		for (const unit of legacyUnits) {
 			const unitPath = path.join(systemdDir, unit);
@@ -122,13 +170,27 @@ export async function cmdInstall(args = []) {
 	}
 
 	console.log('[sauce] Installed native CLI (~/.local/bin/sauce -> dist/sauce),');
+	if (installedSessionWrapper) {
+		console.log('        session launcher (~/.local/bin/sauce-session),');
+	}
 	console.log(
 		'        systemd units (~/.config/systemd/user/sauce.service, sauce-lock.service),'
 	);
 	console.log('        presets (~/.config/shell/presets/*.json),');
 	console.log('        compositor configs (~/.config/shell/compositors/),');
+	if (installedModules) {
+		console.log(`        drop-in modules (${userDataModules}),`);
+	} else if (coreOnly) {
+		console.log('        core-only mode enabled (skipped installing official modules),');
+	}
 	if (installedNiri) {
-		console.log('        and Niri binds (~/.config/niri/sauce/sauce.kdl).');
+		console.log('        Niri drop-in (~/.config/niri/sauce/sauce.kdl),');
+	}
+	if (installedHyprland) {
+		console.log('        Hyprland drop-in (~/.config/hypr/sauce.conf),');
+	}
+	if (installedStrata) {
+		console.log('        Strata drop-in (~/.config/strata/sauce/sauce.kdl),');
 	}
 	console.log('        Initialize starter config: `sauce init`');
 	console.log('        List optional module setups: `sauce module setup list`');
@@ -144,7 +206,7 @@ export async function cmdUninstall() {
 		);
 	}
 
-	for (const binName of ['sauce', 'shell']) {
+	for (const binName of ['sauce', 'sauce-session', 'shell']) {
 		const linkPath = path.join(home, '.local', 'bin', binName);
 		try {
 			const target = await fs.readlink(linkPath);

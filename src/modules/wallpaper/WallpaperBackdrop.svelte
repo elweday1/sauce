@@ -113,13 +113,13 @@
 	});
 
 	$effect(() => {
-		const engine = wallpaperStore.activeEngine;
+		const useBuiltin = wallpaperStore.renderBuiltinSurface;
 		const src = wpPath;
 		const targetW = physSize.width;
 		const targetH = physSize.height;
 
 		cancelActiveLoad();
-		if (engine !== 'builtin' || !src) {
+		if (!useBuiltin || !src) {
 			loadSeq++;
 			if (activeTexture) {
 				releasePaintable(activeTexture);
@@ -167,7 +167,7 @@
 	});
 </script>
 
-{#if wallpaperStore.activeEngine === 'builtin' && wpPath}
+{#if wallpaperStore.renderBuiltinSurface && wpPath}
 	<window
 		class="shell-wallpaper-window no-blur"
 		namespace="shell-wallpaper"

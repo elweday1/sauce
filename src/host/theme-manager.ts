@@ -251,6 +251,13 @@ const DEFAULT_GLASS_PALETTE: PaletteTokens = {
 	info: '#bbd1e5'
 };
 
+const LEGACY_STYLE_ALIASES: Record<string, string> = {
+	brutalist: 'paper',
+	minimal: 'ink',
+	adwaita: 'slate',
+	expressive: 'glass'
+};
+
 const FALLBACK_THEME_META: InternalStyleMeta = {
 	id: 'default',
 	label: 'Default',
@@ -1466,8 +1473,11 @@ export class HostThemeManager {
 		if (typeof saved?.externalAppSync === 'boolean') {
 			this._externalAppSync = saved.externalAppSync;
 		}
-		if (saved?.lastDarkStyle && this.hasStyle(saved.lastDarkStyle) && !this.resolveMeta(saved.lastDarkStyle).isLight) {
-			this.lastDarkStyle = saved.lastDarkStyle;
+		if (saved?.lastDarkStyle) {
+			const resolvedLast = this.resolveStyleAlias(String(saved.lastDarkStyle)).id;
+			if (this.hasStyle(resolvedLast) && !this.resolveMeta(resolvedLast).isLight) {
+				this.lastDarkStyle = resolvedLast;
+			}
 		}
 		if (saved?.customPatch) {
 			this.extractedPatch = this.parseSavedPatch(saved.customPatch);
@@ -1479,9 +1489,10 @@ export class HostThemeManager {
 		// 3. Resolve initial active style precedence:
 		//    SHELL_THEME_STYLE > highContrast override > explicit non-default KDL style > KDL light mode > persisted state > 'glass'
 		const cfgTheme = this.host.config.theme;
-		this.lastConfigStyle = cfgTheme.style || 'glass';
+		this.lastConfigStyle = this.resolveStyleAlias(cfgTheme.style || 'glass').id;
 		this.lastConfigMode = cfgTheme.mode === 'light' ? 'light' : 'dark';
-		const envStyle = getEnv('SHELL_THEME_STYLE')?.trim();
+		const envStyleRaw = getEnv('SHELL_THEME_STYLE')?.trim();
+		const envStyle = envStyleRaw ? this.resolveStyleAlias(envStyleRaw).id : undefined;
 
 		if (envStyle && this.hasStyle(envStyle)) {
 			this.activeStyle = envStyle;
@@ -1493,16 +1504,9 @@ export class HostThemeManager {
 			this.activeStyle = this.lastConfigStyle;
 			this.activeMode = this.lastConfigMode;
 		} else if (saved?.style) {
-			let savedId = String(saved.style);
-			let savedMode: ThemeMode = saved.mode === 'light' ? 'light' : 'dark';
-			if (!this.hasStyle(savedId) && savedId.endsWith('-light') && savedId.length > 6) {
-				const base = savedId.slice(0, -6);
-				if (this.hasStyle(base)) {
-					savedId = base;
-					savedMode = 'light';
-				}
-			}
-			this.activeStyle = this.hasStyle(savedId) ? savedId : (this.getAllStyleIds()[0] ?? 'glass');
+			const resolved = this.resolveStyleAlias(String(saved.style));
+			const savedMode: ThemeMode = resolved.forcedMode ?? (saved.mode === 'light' ? 'light' : 'dark');
+			this.activeStyle = this.hasStyle(resolved.id) ? resolved.id : (this.getAllStyleIds()[0] ?? 'glass');
 			this.activeMode = savedMode;
 		} else {
 			this.activeStyle = this.hasStyle('glass') ? 'glass' : (this.getAllStyleIds()[0] ?? 'glass');
@@ -1582,9 +1586,31 @@ export class HostThemeManager {
 	}
 
 	/** Switches to `style` (supports legacy `<id>-light` aliases cleanly without duplicating themes). */
+	/** Resolves legacy theme IDs (`brutalist` -> `paper`, `<id>-light`, etc.) when no exact match exists. */
+	private resolveStyleAlias(style: string): { id: string; forcedMode: ThemeMode | null } {
+		const raw = style.trim();
+		if (!raw || this.hasStyle(raw)) {
+			return { id: raw, forcedMode: null };
+		}
+		if (raw.endsWith('-light') && raw.length > 6) {
+			const base = raw.slice(0, -6);
+			if (this.hasStyle(base)) {
+				return { id: base, forcedMode: 'light' };
+			}
+			const mappedBase = LEGACY_STYLE_ALIASES[base];
+			if (mappedBase && this.hasStyle(mappedBase)) {
+				return { id: mappedBase, forcedMode: 'light' };
+			}
+		}
+		const mapped = LEGACY_STYLE_ALIASES[raw];
+		if (mapped && this.hasStyle(mapped)) {
+			return { id: mapped, forcedMode: null };
+		}
+		return { id: raw, forcedMode: null };
+	}
+
 	async setStyle(style: string, notify = true): Promise<string> {
 		let clean = style.trim();
-		let forcedMode: ThemeMode | null = null;
 		if (!clean || !SAFE_STYLE_ID_RE.test(clean)) {
 			throw new Error(`Invalid style name "${style}".`);
 		}
@@ -1593,14 +1619,9 @@ export class HostThemeManager {
 		if (!this.hasStyle(clean)) {
 			this.customStyles = scanCustomThemesDir(this.themesDir);
 		}
-		// Transparently handle legacy `<id>-light` aliases (e.g. `brutalist-light` -> style `brutalist`, mode `light`)
-		if (!this.hasStyle(clean) && clean.endsWith('-light') && clean.length > 6) {
-			const base = clean.slice(0, -6);
-			if (this.hasStyle(base)) {
-				clean = base;
-				forcedMode = 'light';
-			}
-		}
+		const resolved = this.resolveStyleAlias(clean);
+		clean = resolved.id;
+		const forcedMode = resolved.forcedMode;
 		if (!this.hasStyle(clean)) {
 			throw new Error(
 				`Unknown style "${clean}". Available: ${this.getAllStyleIds().join(', ')}`
@@ -1899,11 +1920,7 @@ export class HostThemeManager {
 		if (!patch) return null;
 
 		this.extractedPatch = patch;
-		if (this.isLight) {
-			await this.applyActiveThemeCss();
-		} else {
-			this.applyDynamicPaletteLayer();
-		}
+		await this.applyActiveThemeCss();
 		await this.persistState();
 		const snapshot = this.publishSnapshot();
 		this.syncSystemTheme(false);
@@ -1914,11 +1931,7 @@ export class HostThemeManager {
 	/** Clears any extracted wallpaper palette patch and restores the active skin's default palette. */
 	async resetPalette(notify = true): Promise<void> {
 		this.extractedPatch = null;
-		if (this.isLight) {
-			await this.applyActiveThemeCss();
-		} else {
-			this.applyDynamicPaletteLayer();
-		}
+		await this.applyActiveThemeCss();
 		await this.persistState();
 		const snapshot = this.publishSnapshot();
 		this.syncSystemTheme(false);
@@ -2080,7 +2093,7 @@ export class HostThemeManager {
 				animationScale: axes.motion.scale,
 				...(meta.paletteScheme ? { paletteScheme: meta.paletteScheme } : {}),
 				...(meta.wallpaperPath ? { wallpaperPath: meta.wallpaperPath } : {}),
-				dynamicPalette: Boolean(meta.dynamicPalette),
+				dynamicPalette: this.isDynamicPaletteEnabled(meta, manifest),
 				...(meta.themeDir ? { themeDir: meta.themeDir } : {}),
 				...(meta.filePath ? { filePath: meta.filePath } : {}),
 				...(meta.manifestPath ? { manifestPath: meta.manifestPath } : {}),
@@ -2152,13 +2165,23 @@ export class HostThemeManager {
 		return this.activeStyle;
 	}
 
+	private isDynamicPaletteEnabled(
+		meta: InternalStyleMeta,
+		manifest: ThemeManifest = this.getEffectiveManifest(meta)
+	): boolean {
+		const css = meta.css ?? '';
+		if (/@static-palette\b/i.test(css)) {
+			return false;
+		}
+		if (typeof manifest.wallpaper?.dynamic === 'boolean') {
+			return manifest.wallpaper.dynamic;
+		}
+		return Boolean(meta.dynamicPalette);
+	}
+
 	private supportsDynamicWallpaperPalette(): boolean {
 		const meta = this.resolveMeta(this.activeStyle);
-		if (meta.dynamicPalette) {
-			const css = meta.css ?? '';
-			return !/@static-palette\b/i.test(css);
-		}
-		return false;
+		return this.isDynamicPaletteEnabled(meta);
 	}
 
 	private computeEffectivePalette(): PaletteTokens {
@@ -2222,11 +2245,10 @@ export class HostThemeManager {
 		const axes = resolveThemeAxes(manifest);
 		const isLight = this.isLight;
 		const palette = this.computeEffectivePalette();
-		const applyLightWallpaperTokens =
-			isLight &&
+		const applyWallpaperTokens =
 			this.supportsDynamicWallpaperPalette() &&
 			this.extractedPatch !== null;
-		const dynamicPalette = applyLightWallpaperTokens ? palette : null;
+		const dynamicPalette = applyWallpaperTokens ? palette : null;
 
 		const hasCustomCss = Boolean(activeMeta.css && activeMeta.css.trim().length > 0);
 		const compiledCss = compileThemeManifestCss(
@@ -2538,10 +2560,7 @@ export class HostThemeManager {
 		const animationScale = axes.motion.scale;
 		const reduceMotion = axes.motion.reduceMotion || Boolean(this.host.config.theme.reduceMotion);
 		const tokens = buildDesignTokenMap(axes, manifest.overrides);
-		const wpDynamic =
-			typeof manifest.wallpaper?.dynamic === 'boolean'
-				? manifest.wallpaper.dynamic
-				: Boolean(meta.dynamicPalette);
+		const wpDynamic = this.isDynamicPaletteEnabled(meta, manifest);
 		const wpScheme = manifest.wallpaper?.scheme?.trim() || meta.paletteScheme || 'tonal-spot';
 
 		const eventPayload = {
@@ -2829,13 +2848,15 @@ export class HostThemeManager {
 			this.autoWallpaperTheme = saved.autoWallpaperTheme;
 			changed = true;
 		}
-		if (
-			saved.lastDarkStyle &&
-			this.hasStyle(saved.lastDarkStyle) &&
-			!this.resolveMeta(saved.lastDarkStyle).isLight &&
-			saved.lastDarkStyle !== this.lastDarkStyle
-		) {
-			this.lastDarkStyle = saved.lastDarkStyle;
+		if (saved.lastDarkStyle) {
+			const resolvedLast = this.resolveStyleAlias(String(saved.lastDarkStyle)).id;
+			if (
+				this.hasStyle(resolvedLast) &&
+				!this.resolveMeta(resolvedLast).isLight &&
+				resolvedLast !== this.lastDarkStyle
+			) {
+				this.lastDarkStyle = resolvedLast;
+			}
 		}
 
 		const nextPatch = saved.customPatch ? this.parseSavedPatch(saved.customPatch) : null;
@@ -2845,12 +2866,13 @@ export class HostThemeManager {
 		}
 
 		const envStyle = getEnv('SHELL_THEME_STYLE')?.trim();
-		if (!envStyle && saved.style && saved.style !== this.activeStyle) {
+		if (!envStyle && saved.style) {
 			if (!this.hasStyle(saved.style)) {
 				this.customStyles = scanCustomThemesDir(this.themesDir);
 			}
-			if (this.hasStyle(saved.style)) {
-				this.activeStyle = saved.style;
+			const nextStyle = this.resolveStyleAlias(String(saved.style)).id;
+			if (nextStyle !== this.activeStyle && this.hasStyle(nextStyle)) {
+				this.activeStyle = nextStyle;
 				changed = true;
 			}
 		}
@@ -3016,8 +3038,13 @@ export class HostThemeManager {
 					});
 					return;
 				}
-				this.applyDynamicPaletteLayer();
-				this.publishSnapshot();
+				void this.applyActiveThemeCss()
+					.then(() => {
+						this.publishSnapshot();
+					})
+					.catch((err) => {
+						this.onWarn(`Config theme refresh failed: ${err}`);
+					});
 			})
 		);
 	}

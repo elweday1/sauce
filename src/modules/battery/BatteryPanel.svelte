@@ -57,7 +57,26 @@
 	} = $props();
 
 	const resolvedCtx = $derived(ctx ?? getBatteryContext());
-	const thresholds = $derived(resolveBatteryThresholds(config, resolvedCtx?.config));
+	let cfgRev = $state(0);
+	$effect(() => {
+		const c = resolvedCtx;
+		if (!c) return;
+		const bump = (): void => {
+			cfgRev++;
+		};
+		const offSetting = c.on('host:setting-changed', (ev: { moduleId?: string }) => {
+			if (ev?.moduleId === 'battery' || ev?.moduleId === c.id) bump();
+		});
+		const offApplied = c.on('host:config-applied', bump);
+		return () => {
+			offSetting();
+			offApplied();
+		};
+	});
+	const thresholds = $derived.by(() => {
+		void cfgRev;
+		return resolveBatteryThresholds(config, resolvedCtx?.config);
+	});
 	const battery = $derived<BatteryContract | undefined>(
 		resolvedCtx?.useOptional<BatteryContract>('battery') ?? host?.registry?.useOptional<BatteryContract>('battery')
 	);

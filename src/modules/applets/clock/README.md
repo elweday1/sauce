@@ -16,7 +16,7 @@ sauce module disable clock
 ## Surfaces
 
 - `pill` → `ClockPill.svelte`
-- `settings` (`system/date-time`) → `DateTimePane.svelte`
+- `settings` (`system/date-time`) → `DateTimePane.svelte`; bar clock fields live on `workspace/clock-weather` (24-hour mirrored on `system/date-time`) and apply instantly
 
 ## Dependencies
 

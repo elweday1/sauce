@@ -133,6 +133,17 @@ export async function launchMeetingUrl(url: string): Promise<void> {
 	}
 }
 
+/** Shared Settings page for bar clock + forecast preferences (declared identically by `clock` and `weather`). */
+const CLOCK_WEATHER_PAGE = {
+	id: 'workspace/clock-weather',
+	category: 'workspace',
+	label: 'Clock & Weather',
+	description:
+		'Bar clock format and seconds, upcoming-meeting chip, temperature units, forecast refresh, and manual weather location',
+	icon: 'schedule',
+	order: 45
+} as const;
+
 export const clockModule: ModuleBehavior<ClockConfig> = {
 	surfaces: {
 		pill: () => import('./ClockPill.svelte').then((m) => m.default)
@@ -149,7 +160,8 @@ export const clockModule: ModuleBehavior<ClockConfig> = {
 				description: 'Timezone, automatic network time (NTP), and 12h/24h clock display',
 				icon: 'schedule',
 				order: 18
-			}
+			},
+			CLOCK_WEATHER_PAGE
 		],
 		panes: [
 			{
@@ -163,13 +175,13 @@ export const clockModule: ModuleBehavior<ClockConfig> = {
 						id: 'timezone',
 						title: 'Timezone',
 						description: 'Change system timezone via timedate1',
-						keywords: ['timezone', 'time', 'date', 'clock', 'region', 'ntp']
+						keywords: ['timezone', 'time', 'date', 'clock', 'region', 'ntp', 'zone', 'utc']
 					},
 					{
 						id: 'ntp',
 						title: 'Automatic Network Time (NTP)',
 						description: 'Synchronize system clock automatically over the network',
-						keywords: ['ntp', 'time', 'sync', 'automatic', 'clock']
+						keywords: ['ntp', 'time', 'sync', 'automatic', 'clock', 'network time', 'timesyncd']
 					}
 				],
 				load: () => import('./DateTimePane.svelte').then((m) => m.default)
@@ -178,37 +190,41 @@ export const clockModule: ModuleBehavior<ClockConfig> = {
 		groups: [
 			{
 				id: 'clock-display',
-				page: 'system/date-time',
-				title: 'Clock Display Format',
-				order: 20,
+				page: 'workspace/clock-weather',
+				title: 'Bar Clock',
+				description: 'How the clock pill and upcoming-meeting chip appear in the status bar',
+				order: 10,
 				fields: [
 					owned.toggle('format24h', true, {
 						label: '24-Hour Clock',
-						description: 'Use 24-hour time format instead of 12-hour AM/PM',
+						description:
+							'Use 24-hour time instead of 12-hour AM/PM. Until changed here the clock follows the desktop (GNOME) clock-format preference.',
 						icon: 'schedule',
-						keywords: ['clock', '24h', '12h', 'time', 'format', 'am', 'pm']
+						keywords: ['clock', '24h', '12h', 'time', 'format', 'am', 'pm', 'military'],
+						alsoIn: ['system/date-time'],
+						get: (ctx) => resolveClockOptions(ctx.config as ClockConfig).format24h
 					}),
 					owned.toggle('showSeconds', false, {
 						label: 'Show Seconds',
 						description: 'Display live seconds in the status bar clock',
 						icon: 'timer',
-						keywords: ['clock', 'seconds', 'time']
+						keywords: ['clock', 'seconds', 'time', 'bar']
 					}),
 					owned.toggle('showDate', true, {
 						label: 'Show Date in Bar',
 						description: 'Include the current weekday and date alongside the time',
 						icon: 'calendar_today',
-						keywords: ['clock', 'date', 'calendar', 'bar']
+						keywords: ['clock', 'date', 'calendar', 'bar', 'weekday']
 					}),
 					owned.slider('meetingLeadMinutes', 15, {
 						label: 'Upcoming Meeting Lead Time',
-						description: 'Minutes before a calendar event to surface the join chip',
+						description: 'Minutes before a calendar event to surface the join chip next to the clock',
 						icon: 'event_upcoming',
 						min: 5,
 						max: 60,
 						step: 5,
 						unit: 'min',
-						keywords: ['meeting', 'calendar', 'reminder', 'clock']
+						keywords: ['meeting', 'calendar', 'reminder', 'clock', 'join', 'chip', 'event']
 					})
 				]
 			}

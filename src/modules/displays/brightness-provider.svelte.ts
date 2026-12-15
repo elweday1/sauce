@@ -282,7 +282,10 @@ class CompositeBrightnessProvider implements BrightnessContract {
 	autoBrightness = $state(false);
 
 	readonly #ctx: ModuleContext;
-	readonly #cfg: BrightnessProviderConfig;
+	/** Always re-read from `ctx.config` so `host:setting-changed` / profile switches apply live. */
+	get #cfg(): BrightnessProviderConfig {
+		return (this.#ctx.config ?? {}) as BrightnessProviderConfig;
+	}
 
 	#started = false;
 	#runSeq = 0;
@@ -324,7 +327,6 @@ class CompositeBrightnessProvider implements BrightnessContract {
 
 	constructor(ctx: ModuleContext) {
 		this.#ctx = ctx;
-		this.#cfg = (ctx.config ?? {}) as BrightnessProviderConfig;
 	}
 
 	get #signal(): AbortSignal | undefined {
@@ -449,6 +451,27 @@ class CompositeBrightnessProvider implements BrightnessContract {
 		const inputMode = this.#ctx.useOptional<InputModeContract>('input-mode');
 		if (inputMode?.ambientLux !== null && inputMode?.ambientLux !== undefined) {
 			this.#handleAmbientLux(inputMode.ambientLux, this.#runSeq);
+		}
+	}
+
+	/**
+	 * Re-applies live config (`ddcEnabled`, `ddcDebounceMs`, `alsHysteresisPercent` are re-read on
+	 * use; this handles the knobs that need an active transition).
+	 */
+	applyConfig(): void {
+		if (!this.#started) return;
+		if (this.#cfg.ddcEnabled === false) {
+			this.#clearAllDdcTimers();
+			this.#ddcPendingValues.clear();
+			cancelTimerHandle(this.#hotplugDebounceTimer);
+			this.#hotplugDebounceTimer = null;
+			const internalOnly = this.displays.filter((d) => d.kind === 'internal');
+			if (internalOnly.length !== this.displays.length) {
+				this.displays = internalOnly;
+				this.#syncPrimaryPercent();
+			}
+		} else if (!this.displays.some((d) => d.kind === 'ddc')) {
+			void this.reprobeExternal();
 		}
 	}
 
@@ -1028,6 +1051,14 @@ export const brightnessModule: ModuleBehavior = {
 		const instance = new CompositeBrightnessProvider(ctx);
 		await instance.start();
 		ctx.provide<BrightnessContract>('brightness', instance);
+		// Live settings: DDC/CI enable toggle applies immediately; debounce + ALS hysteresis are re-read on use.
+		const ownKeys = new Set(['ddcEnabled', 'ddcDebounceMs', 'alsHysteresisPercent']);
+		ctx.scope.add(
+			ctx.on('host:setting-changed', (ev) => {
+				if (ev.moduleId === ctx.id && ownKeys.has(ev.key)) instance.applyConfig();
+			})
+		);
+		ctx.scope.add(ctx.on('host:config-applied', () => instance.applyConfig()));
 		const emitBrightness = ctx.register?.('toast', {
 			id: 'brightness',
 			kind: 'meter',

@@ -35,7 +35,7 @@ import { findNativeBinary, listDirNamesAsync } from '#host/native';
 interface InputModeProviderConfig {
 	autoRotate?: boolean;
 	tabletMode?: boolean;
-	preferredOsk?: 'squeekboard' | 'phosh-osk-stevia' | 'wvkbd' | 'maliit';
+	preferredOsk?: 'sauce-osk' | 'squeekboard' | 'phosh-osk-stevia' | 'wvkbd' | 'maliit';
 	wvkbdArgs?: string[];
 }
 
@@ -182,8 +182,8 @@ function isVirtualUinputDevice(sysfsTarget: string, devName: string, busType: st
 }
 
 /**
- * Checks whether `/sys/class/input/input*` exposes a non-virtual evdev `SW_TABLET_MODE` switch
- * (EV_SW bit 0x20 in `capabilities/ev` and SW_TABLET_MODE bit 1 = 0x02 in `capabilities/sw`).
+ * Checks whether `/sys/class/input/input*` or `/sys/class/input/event*` exposes a non-virtual evdev
+ * `SW_TABLET_MODE` switch (`EV_SW` bit 0x20 in `capabilities/ev` and `SW_TABLET_MODE` bit 1 = 0x02 in `capabilities/sw`).
  */
 async function hasEvdevTabletModeSwitch(signal?: AbortSignal): Promise<boolean> {
 	if (cachedEvdevSwitch && Date.now() - cachedEvdevSwitch.at < PROBE_CACHE_TTL_MS) {
@@ -191,37 +191,59 @@ async function hasEvdevTabletModeSwitch(signal?: AbortSignal): Promise<boolean> 
 	}
 	const entries = await listDirNamesAsync('/sys/class/input');
 	if (signal?.aborted) return false;
-	const inputs = entries.filter((n) => /^input\d+$/.test(n));
-	const results = await Promise.all(
-		inputs.map(async (inputName): Promise<boolean> => {
-			if (signal?.aborted) return false;
-			const base = `/sys/class/input/${inputName}`;
-			const [target, nameRaw, busTypeRaw, evRaw, swRaw] = await Promise.all([
-				resolveRealpathAsync(base, signal),
-				readTextSafe(`${base}/name`, signal),
-				readTextSafe(`${base}/id/bustype`, signal),
-				readTextSafe(`${base}/capabilities/ev`, signal),
-				readTextSafe(`${base}/capabilities/sw`, signal)
-			]);
-			if (signal?.aborted) return false;
-			const devName = (nameRaw ?? '').trim();
-			const busType = (busTypeRaw ?? '').trim().toLowerCase();
-			if (isVirtualUinputDevice(target, devName, busType)) return false;
 
-			const evWords = (evRaw ?? '').trim().split(/\s+/).filter(Boolean);
-			const swWords = (swRaw ?? '').trim().split(/\s+/).filter(Boolean);
+	const checkDeviceCaps = async (
+		sysBase: string,
+		capsBase: string
+	): Promise<boolean> => {
+		if (signal?.aborted) return false;
+		const [target, nameRaw, busTypeRaw, evRaw, swRaw] = await Promise.all([
+			resolveRealpathAsync(sysBase, signal),
+			readTextSafe(`${capsBase}/name`, signal),
+			readTextSafe(`${capsBase}/id/bustype`, signal),
+			readTextSafe(`${capsBase}/capabilities/ev`, signal),
+			readTextSafe(`${capsBase}/capabilities/sw`, signal)
+		]);
+		if (signal?.aborted) return false;
+		const devName = (nameRaw ?? '').trim();
+		const busType = (busTypeRaw ?? '').trim().toLowerCase();
+		if (isVirtualUinputDevice(target, devName, busType)) return false;
+
+		const swWords = (swRaw ?? '').trim().split(/\s+/).filter(Boolean);
+		if (swWords.length === 0) return false;
+		const swVal = parseInt(swWords[swWords.length - 1] ?? '0', 16);
+		if (!Number.isFinite(swVal) || (swVal & 0x02) === 0) return false;
+
+		if (evRaw !== null) {
+			const evWords = evRaw.trim().split(/\s+/).filter(Boolean);
 			const evVal = parseInt(evWords[evWords.length - 1] ?? '0', 16);
-			const swVal = parseInt(swWords[swWords.length - 1] ?? '0', 16);
-			return (
-				Number.isFinite(evVal) &&
-				Number.isFinite(swVal) &&
-				(evVal & 0x20) !== 0 &&
-				(swVal & 0x02) !== 0
-			);
-		})
+			if (!Number.isFinite(evVal) || (evVal & 0x20) === 0) return false;
+		}
+		return true;
+	};
+
+	const inputs = entries.filter((n) => /^input\d+$/.test(n));
+	const inputResults = await Promise.all(
+		inputs.map((inputName) =>
+			checkDeviceCaps(`/sys/class/input/${inputName}`, `/sys/class/input/${inputName}`)
+		)
 	);
 	if (signal?.aborted) return false;
-	const found = results.some(Boolean);
+	let found = inputResults.some(Boolean);
+
+	if (!found) {
+		const events = entries.filter((n) => /^event\d+$/.test(n));
+		const eventResults = await Promise.all(
+			events.map(async (eventName): Promise<boolean> => {
+				const sysBase = `/sys/class/input/${eventName}`;
+				if (await checkDeviceCaps(sysBase, sysBase)) return true;
+				return await checkDeviceCaps(sysBase, `${sysBase}/device`);
+			})
+		);
+		if (signal?.aborted) return false;
+		found = eventResults.some(Boolean);
+	}
+
 	cachedEvdevSwitch = { value: found, at: Date.now() };
 	return found;
 }
@@ -336,6 +358,9 @@ class TabletSensorsInputProvider implements InputModeContract {
 	#oskProxy: DbusClient<typeof PURI_OSK_SCHEMA> | null = null;
 	#unwatchPuriOsk: (() => void) | null = null;
 	#unwatchMaliitOsk: (() => void) | null = null;
+	#unsubOskState: Unsubscribe | null = null;
+	#unsubOskEnable: Unsubscribe | null = null;
+	#unsubOskDisable: Unsubscribe | null = null;
 	#wvkbdBinary: string | null = null;
 	#wvkbdProc: ChildProcess | null = null;
 	#wvkbdAlive = false;
@@ -397,6 +422,12 @@ class TabletSensorsInputProvider implements InputModeContract {
 		this.#unwatchPuriOsk = null;
 		this.#unwatchMaliitOsk?.();
 		this.#unwatchMaliitOsk = null;
+		this.#unsubOskState?.();
+		this.#unsubOskState = null;
+		this.#unsubOskEnable?.();
+		this.#unsubOskEnable = null;
+		this.#unsubOskDisable?.();
+		this.#unsubOskDisable = null;
 		this.#oskProxy?.dispose();
 		this.#oskProxy = null;
 
@@ -420,6 +451,12 @@ class TabletSensorsInputProvider implements InputModeContract {
 
 	async showOsk(): Promise<void> {
 		if (!this.oskAvailable || !this.oskBackend) return;
+
+		if (this.oskBackend === 'sauce-osk') {
+			this.#ctx.emit('osk:show');
+			this.oskVisible = true;
+			return;
+		}
 
 		if (this.oskBackend === 'squeekboard' || this.oskBackend === 'phosh-osk-stevia') {
 			try {
@@ -455,6 +492,12 @@ class TabletSensorsInputProvider implements InputModeContract {
 
 	async hideOsk(): Promise<void> {
 		if (!this.oskAvailable || !this.oskBackend) return;
+
+		if (this.oskBackend === 'sauce-osk') {
+			this.#ctx.emit('osk:hide');
+			this.oskVisible = false;
+			return;
+		}
 
 		if (this.oskBackend === 'squeekboard' || this.oskBackend === 'phosh-osk-stevia') {
 			try {
@@ -549,10 +592,13 @@ class TabletSensorsInputProvider implements InputModeContract {
 		if (!this.#started || this.#runSeq !== seq) return;
 
 		this.#switchPath = switchPath;
-		// Start evdev monitor when hinge switch exists OR opportunistically for hardware touchpad toggle keys
-		// (exits cleanly with code 2 when no readable hinge/touchpad evdev device exists).
-		const { ready } = this.#startEvdevSwitchMonitor(seq);
-		if (!hasEvdevSwitch) {
+		// Only spawn the evdev monitor when sysfs inspection confirms a non-virtual SW_TABLET_MODE
+		// switch exists so devices without a hardware tablet switch never spawn and pin `tablet-switch`.
+		let ready: Promise<void> = Promise.resolve();
+		if (hasEvdevSwitch) {
+			({ ready } = this.#startEvdevSwitchMonitor(seq));
+		} else {
+			this.#stopEvdevSwitchMonitor();
 			this.#evdevTabletState = null;
 		}
 		if (switchPath) {
@@ -990,9 +1036,44 @@ class TabletSensorsInputProvider implements InputModeContract {
 			},
 			'session'
 		);
+
+		this.#unsubOskState?.();
+		this.#unsubOskState = this.#ctx.on('osk:state', (payload) => {
+			if (!this.#started || this.#runSeq !== seq || !payload || typeof payload !== 'object') return;
+			const p = payload as { available?: unknown; visible?: unknown };
+			if (p.available === true && (!this.oskAvailable || this.oskBackend === 'sauce-osk' || !this.#cfg.preferredOsk)) {
+				this.oskAvailable = true;
+				this.oskBackend = 'sauce-osk';
+				if (typeof p.visible === 'boolean') this.oskVisible = p.visible;
+			} else if (this.oskBackend === 'sauce-osk' && typeof p.visible === 'boolean') {
+				this.oskVisible = p.visible;
+			}
+		});
+		this.#unsubOskEnable?.();
+		this.#unsubOskEnable = this.#ctx.on('host:module-enabled', () => {
+			if (this.#started && this.#runSeq === seq && this.#ctx.hasCapability?.('osk')) {
+				void this.#detectOskBackend(seq);
+			}
+		});
+		this.#unsubOskDisable?.();
+		this.#unsubOskDisable = this.#ctx.on('host:module-disabled', () => {
+			if (this.#started && this.#runSeq === seq && this.oskBackend === 'sauce-osk' && !this.#ctx.hasCapability?.('osk')) {
+				void this.#detectOskBackend(seq);
+			}
+		});
 	}
 
 	async #detectOskBackend(seq: number): Promise<void> {
+		const trySauceOsk = (): boolean => {
+			if (!this.#ctx.hasCapability?.('osk')) return false;
+			this.#oskProxy?.dispose();
+			this.#oskProxy = null;
+			this.#wvkbdBinary = null;
+			this.oskAvailable = true;
+			this.oskBackend = 'sauce-osk';
+			return true;
+		};
+
 		const tryPuri = async (): Promise<boolean> => {
 			const hasPuriOsk = await checkDbusNameOwned('session', PURI_OSK_NAME);
 			if (!this.#started || this.#runSeq !== seq) return true;
@@ -1028,20 +1109,24 @@ class TabletSensorsInputProvider implements InputModeContract {
 			return true;
 		};
 
-		const order: Array<'puri' | 'wvkbd' | 'maliit'> =
+		const order: Array<'sauce-osk' | 'puri' | 'wvkbd' | 'maliit'> =
 			this.#cfg.preferredOsk === 'wvkbd'
-				? ['wvkbd', 'puri', 'maliit']
+				? ['wvkbd', 'sauce-osk', 'puri', 'maliit']
 				: this.#cfg.preferredOsk === 'maliit'
-					? ['maliit', 'puri', 'wvkbd']
-					: ['puri', 'wvkbd', 'maliit'];
+					? ['maliit', 'sauce-osk', 'puri', 'wvkbd']
+					: this.#cfg.preferredOsk === 'squeekboard' || this.#cfg.preferredOsk === 'phosh-osk-stevia'
+						? ['puri', 'sauce-osk', 'wvkbd', 'maliit']
+						: ['sauce-osk', 'puri', 'wvkbd', 'maliit'];
 
 		for (const candidate of order) {
 			const matched =
-				candidate === 'puri'
-					? await tryPuri()
-					: candidate === 'wvkbd'
-						? tryWvkbd()
-						: await tryMaliit();
+				candidate === 'sauce-osk'
+					? trySauceOsk()
+					: candidate === 'puri'
+						? await tryPuri()
+						: candidate === 'wvkbd'
+							? tryWvkbd()
+							: await tryMaliit();
 			if (matched || !this.#started || this.#runSeq !== seq) return;
 		}
 

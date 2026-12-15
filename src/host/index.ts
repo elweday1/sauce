@@ -20,8 +20,22 @@ import {
 import { HostCssLoader, type HostCssLoaderOptions } from './css-loader.ts';
 import { getEnv } from './env.ts';
 import { runHostChecker, type HostCheckerOptions } from './checker.ts';
-import { HostIpcRouter } from './ipc-router.ts';
-import { SettingsRegistry } from './settings.ts';
+import { extractParamHint, HostIpcRouter } from './ipc-router.ts';
+import {
+	buildCommandGbnf,
+	isDestructiveCall,
+	type CommandStep,
+	type NlPlannerContract,
+	type UnifiedCommandSchema,
+	type UnifiedSchemaTarget
+} from './command-schema.ts';
+import { planFastPath } from './command-planner.ts';
+import {
+	SemanticSettingsEngine,
+	type SemanticAskResult,
+	type SemanticEmbedder
+} from './semantic-settings.ts';
+import { SettingsRegistry, type SettingFieldBase } from './settings.ts';
 import {
 	ModuleLoader,
 	normalizeCapabilityKey,
@@ -52,6 +66,7 @@ import {
 	type RegisteredTopicEntry,
 	type HostEventMap,
 	type HostScope,
+	type IpcActionMetaMap,
 	type IpcHandlerMap,
 	type ModuleContext,
 	type ServiceKey,
@@ -271,9 +286,17 @@ export interface ShellHostOptions {
 	registry?: ServiceRegistry;
 	/** Optional base stylesheet contents loaded on `start()` (`tokens`, `primitives`, `a11y`). */
 	baseCss?: { tokens?: string; primitives?: string; a11y?: string };
+	/** Skip initial `css.applyTheme()` in `start()` when `HostThemeManager` applies it on `host:started`. */
+	deferInitialThemeApply?: boolean;
 	/** Optional checker options merged when `host.check()` / `host.doctor()` runs. */
 	doctorOptions?: HostCheckerOptions;
 	checkerOptions?: HostCheckerOptions;
+	/** Max ms allowed for a module's `style()` or `start()` hook before timing out (default 10s). */
+	moduleStartTimeoutMs?: number;
+	/** Max ms allowed for pending async module cleanups during stop/quarantine (default 3s). */
+	moduleStopTimeoutMs?: number;
+	/** Optional lazy embedding provider (overrides the `'embedder'` capability) powering `settings.ask`. */
+	semanticEmbedder?: SemanticEmbedder;
 	onWarn?: (message: string) => void;
 	onError?: (message: string, err?: unknown) => void;
 }
@@ -300,6 +323,175 @@ function stableFingerprint(value: unknown): string {
 		(k) => `${JSON.stringify(k)}:${stableFingerprint((value as Record<string, unknown>)[k])}`
 	);
 	return `{${entries.join(',')}}`;
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+	if (!Number.isFinite(ms) || ms <= 0) return promise;
+	let timer: ReturnType<typeof setTimeout> | null = null;
+	return Promise.race([
+		promise,
+		new Promise<never>((_, reject) => {
+			timer = setTimeout(() => {
+				timer = null;
+				reject(new Error(`${label} timed out after ${ms}ms`));
+			}, ms);
+		})
+	]).finally(() => {
+		if (timer !== null) {
+			clearTimeout(timer);
+			timer = null;
+		}
+	});
+}
+
+function isPromiseLike<T>(val: unknown): val is PromiseLike<T> {
+	return (
+		val !== null &&
+		(typeof val === 'object' || typeof val === 'function') &&
+		typeof (val as { then?: unknown }).then === 'function'
+	);
+}
+
+const FORBIDDEN_SETTING_SEGMENTS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function isPlainConfigObject(val: unknown): val is Record<string, unknown> {
+	if (val === null || typeof val !== 'object' || Array.isArray(val)) return false;
+	const proto = Object.getPrototypeOf(val);
+	return proto === Object.prototype || proto === null;
+}
+
+function cloneConfigValue<T>(val: T): T {
+	if (Array.isArray(val)) {
+		return val.map((item) => cloneConfigValue(item)) as unknown as T;
+	}
+	if (isPlainConfigObject(val)) {
+		const out: Record<string, unknown> = {};
+		for (const [k, v] of Object.entries(val)) {
+			out[k] = cloneConfigValue(v);
+		}
+		return out as T;
+	}
+	return val;
+}
+
+function parseSettingSegments(rawKey: string): string[] | null {
+	const key = String(rawKey ?? '').trim();
+	if (!key) return null;
+	if (!key.includes('.')) {
+		return FORBIDDEN_SETTING_SEGMENTS.has(key) ? null : [key];
+	}
+	const parts = key.split('.');
+	if (parts.some((p) => !p || FORBIDDEN_SETTING_SEGMENTS.has(p))) {
+		return null;
+	}
+	return parts;
+}
+
+function readSettingPath(root: Record<string, unknown> | undefined, rawKey: string): unknown {
+	if (!root || typeof root !== 'object') return undefined;
+	const segments = parseSettingSegments(rawKey);
+	if (!segments) return undefined;
+
+	if (segments.length === 1) {
+		const k = segments[0]!;
+		return Object.prototype.hasOwnProperty.call(root, k) ? cloneConfigValue(root[k]) : undefined;
+	}
+
+	let cur: unknown = root;
+	for (const seg of segments) {
+		if (!isPlainConfigObject(cur) || !Object.prototype.hasOwnProperty.call(cur, seg)) {
+			cur = undefined;
+			break;
+		}
+		cur = cur[seg];
+	}
+	if (cur !== undefined) {
+		return cloneConfigValue(cur);
+	}
+
+	// Preserve compatibility with legacy flat dotted keys (e.g. `options['gameMode.autoFullscreen']`)
+	const flatKey = segments.join('.');
+	if (Object.prototype.hasOwnProperty.call(root, flatKey) && root[flatKey] !== undefined) {
+		return cloneConfigValue(root[flatKey]);
+	}
+	return undefined;
+}
+
+function setNestedNodeCopyOnWrite(
+	node: unknown,
+	segments: readonly string[],
+	idx: number,
+	value: unknown
+): Record<string, unknown> {
+	const base = isPlainConfigObject(node) ? { ...node } : {};
+	const seg = segments[idx]!;
+	if (idx === segments.length - 1) {
+		base[seg] = cloneConfigValue(value);
+	} else {
+		base[seg] = setNestedNodeCopyOnWrite(base[seg], segments, idx + 1, value);
+	}
+	return base;
+}
+
+function setSettingPathCopyOnWrite(
+	root: Record<string, unknown> | undefined,
+	segments: readonly string[],
+	value: unknown
+): Record<string, unknown> {
+	const next = setNestedNodeCopyOnWrite(root, segments, 0, value);
+	if (segments.length > 1) {
+		const flatKey = segments.join('.');
+		if (Object.prototype.hasOwnProperty.call(next, flatKey)) {
+			delete next[flatKey];
+		}
+	}
+	return next;
+}
+
+function deleteNestedNodeCopyOnWrite(
+	node: Record<string, unknown>,
+	segments: readonly string[],
+	idx: number
+): { next: Record<string, unknown>; changed: boolean } {
+	const seg = segments[idx]!;
+	if (!Object.prototype.hasOwnProperty.call(node, seg)) {
+		return { next: node, changed: false };
+	}
+	if (idx === segments.length - 1) {
+		const next = { ...node };
+		delete next[seg];
+		return { next, changed: true };
+	}
+	const child = node[seg];
+	if (!isPlainConfigObject(child)) {
+		return { next: node, changed: false };
+	}
+	const sub = deleteNestedNodeCopyOnWrite(child, segments, idx + 1);
+	if (!sub.changed) {
+		return { next: node, changed: false };
+	}
+	const next = { ...node };
+	if (Object.keys(sub.next).length === 0) {
+		delete next[seg];
+	} else {
+		next[seg] = sub.next;
+	}
+	return { next, changed: true };
+}
+
+function deleteSettingPathCopyOnWrite(
+	root: Record<string, unknown>,
+	segments: readonly string[]
+): Record<string, unknown> {
+	let next = deleteNestedNodeCopyOnWrite(root, segments, 0).next;
+	if (segments.length > 1) {
+		const flatKey = segments.join('.');
+		if (Object.prototype.hasOwnProperty.call(next, flatKey)) {
+			if (next === root) next = { ...root };
+			delete next[flatKey];
+		}
+	}
+	return next === root ? { ...root } : next;
 }
 
 /**
@@ -332,7 +524,12 @@ export class ShellHost {
 	private readonly eventListeners = new Map<string, Set<EventListener<any>>>();
 
 	private readonly baseCss?: { tokens?: string; primitives?: string; a11y?: string };
+	private readonly deferInitialThemeApply: boolean;
 	private readonly checkerOptions: HostCheckerOptions;
+	private readonly moduleStartTimeoutMs: number;
+	private readonly moduleStopTimeoutMs: number;
+	private readonly semantic: SemanticSettingsEngine;
+	private readonly undoStack: Array<{ label: string; revertSteps: CommandStep[] }> = [];
 	private readonly onWarn: (message: string) => void;
 	private readonly onError: (message: string, err?: unknown) => void;
 
@@ -351,7 +548,21 @@ export class ShellHost {
 		this.css = options.css ?? new HostCssLoader(options.cssOptions);
 		this.ipc = options.ipc ?? new HostIpcRouter();
 		this.baseCss = options.baseCss;
+		this.deferInitialThemeApply = Boolean(options.deferInitialThemeApply);
 		this.checkerOptions = options.checkerOptions ?? options.doctorOptions ?? {};
+		this.moduleStartTimeoutMs = options.moduleStartTimeoutMs ?? 10_000;
+		this.moduleStopTimeoutMs = options.moduleStopTimeoutMs ?? 3_000;
+		const fallbackEmbedder = options.semanticEmbedder ?? null;
+		this.semantic = new SemanticSettingsEngine(async (texts, mode) => {
+			if (fallbackEmbedder) {
+				return fallbackEmbedder(texts, mode);
+			}
+			const provider = this.registry.useOptional<{ embed?: SemanticEmbedder }>('embedder');
+			if (provider && typeof provider.embed === 'function') {
+				return provider.embed(texts, mode);
+			}
+			return null;
+		});
 	}
 
 	/** Current active host configuration snapshot. */
@@ -390,59 +601,128 @@ export class ShellHost {
 	/** Returns the current owned settings map for a module (or `'theme'` for host theme config). */
 	getModuleSettings(moduleId: string): Record<string, unknown> {
 		if (moduleId === 'theme') {
-			return { ...this._config.theme } as Record<string, unknown>;
+			return cloneConfigValue(this._config.theme as unknown as Record<string, unknown>);
 		}
-		return { ...(this._config.modules[moduleId]?.options ?? {}) };
+		return cloneConfigValue(this._config.modules[moduleId]?.options ?? {});
 	}
 
 	/** Reads a single owned setting value for `moduleId` (falling back to `defaultValue`). */
 	getSetting<T = unknown>(moduleId: string, key: string, defaultValue?: T): T {
 		if (moduleId === 'theme') {
-			const val = (this._config.theme as unknown as Record<string, unknown>)[key];
+			const val = readSettingPath(this._config.theme as unknown as Record<string, unknown>, key);
 			return (val !== undefined && val !== null ? val : defaultValue) as T;
 		}
-		const val = this._config.modules[moduleId]?.options?.[key];
+		const val = readSettingPath(this._config.modules[moduleId]?.options, key);
 		return (val !== undefined ? val : defaultValue) as T;
 	}
 
 	/** Updates an owned setting value live, emits `host:setting-changed`, and persists config. */
 	async setSetting(moduleId: string, key: string, value: unknown): Promise<void> {
+		const segments = parseSettingSegments(key);
+		if (!segments) {
+			throw new Error(`Invalid setting key "${key}".`);
+		}
+		const canonicalKey = segments.join('.');
+		const clonedValue = cloneConfigValue(value);
+
 		if (moduleId === 'theme') {
-			(this._config.theme as unknown as Record<string, unknown>)[key] = value;
+			const themeRec = this._config.theme as unknown as Record<string, unknown>;
+			if (segments.length === 1) {
+				themeRec[segments[0]!] = clonedValue;
+			} else {
+				const topKey = segments[0]!;
+				themeRec[topKey] = setNestedNodeCopyOnWrite(themeRec[topKey], segments, 1, clonedValue);
+			}
 		} else {
 			const entry = this._config.modules[moduleId] ?? { enabled: true, options: {} };
-			entry.options = { ...entry.options, [key]: value };
+			entry.options = setSettingPathCopyOnWrite(entry.options, segments, clonedValue);
 			this._config.modules[moduleId] = entry;
 			const active = this.activeModules.get(moduleId);
 			if (active) {
-				active.handle.config[key] = value;
+				if (segments.length === 1) {
+					active.handle.config[segments[0]!] = cloneConfigValue(clonedValue);
+				} else {
+					const topKey = segments[0]!;
+					active.handle.config[topKey] = setNestedNodeCopyOnWrite(
+						active.handle.config[topKey],
+						segments,
+						1,
+						clonedValue
+					);
+					if (Object.prototype.hasOwnProperty.call(active.handle.config, canonicalKey)) {
+						delete active.handle.config[canonicalKey];
+					}
+				}
 			}
 		}
-		this.emit('host:setting-changed', { moduleId, key, value });
+		this.emit('host:setting-changed', { moduleId, key: canonicalKey, value: clonedValue });
 	}
 
 	/** Resets a single owned setting back to `defaultValue`. */
 	async resetSetting(moduleId: string, key: string, defaultValue?: unknown): Promise<void> {
+		const segments = parseSettingSegments(key);
+		if (!segments) {
+			throw new Error(`Invalid setting key "${key}".`);
+		}
+		const canonicalKey = segments.join('.');
+		const clonedDefault = cloneConfigValue(defaultValue);
+
 		if (moduleId === 'theme') {
-			(this._config.theme as unknown as Record<string, unknown>)[key] = defaultValue ?? null;
-		} else if (this._config.modules[moduleId]?.options) {
-			const nextOpts = { ...this._config.modules[moduleId].options };
-			if (defaultValue === undefined) {
-				delete nextOpts[key];
+			const themeRec = this._config.theme as unknown as Record<string, unknown>;
+			const nextVal = clonedDefault ?? null;
+			if (segments.length === 1) {
+				themeRec[segments[0]!] = nextVal;
 			} else {
-				nextOpts[key] = defaultValue;
+				const topKey = segments[0]!;
+				themeRec[topKey] = setNestedNodeCopyOnWrite(themeRec[topKey], segments, 1, nextVal);
 			}
-			this._config.modules[moduleId].options = nextOpts;
+		} else {
+			const modEntry = this._config.modules[moduleId];
+			if (modEntry?.options) {
+				modEntry.options =
+					clonedDefault === undefined
+						? deleteSettingPathCopyOnWrite(modEntry.options, segments)
+						: setSettingPathCopyOnWrite(modEntry.options, segments, clonedDefault);
+			}
 			const active = this.activeModules.get(moduleId);
 			if (active) {
-				if (defaultValue === undefined) {
-					delete active.handle.config[key];
+				if (clonedDefault === undefined) {
+					if (segments.length === 1) {
+						delete active.handle.config[segments[0]!];
+					} else {
+						const topKey = segments[0]!;
+						const topVal = active.handle.config[topKey];
+						if (isPlainConfigObject(topVal)) {
+							const sub = deleteNestedNodeCopyOnWrite(topVal, segments, 1);
+							if (sub.changed) {
+								if (Object.keys(sub.next).length === 0) {
+									delete active.handle.config[topKey];
+								} else {
+									active.handle.config[topKey] = sub.next;
+								}
+							}
+						}
+						if (Object.prototype.hasOwnProperty.call(active.handle.config, canonicalKey)) {
+							delete active.handle.config[canonicalKey];
+						}
+					}
+				} else if (segments.length === 1) {
+					active.handle.config[segments[0]!] = cloneConfigValue(clonedDefault);
 				} else {
-					active.handle.config[key] = defaultValue;
+					const topKey = segments[0]!;
+					active.handle.config[topKey] = setNestedNodeCopyOnWrite(
+						active.handle.config[topKey],
+						segments,
+						1,
+						clonedDefault
+					);
+					if (Object.prototype.hasOwnProperty.call(active.handle.config, canonicalKey)) {
+						delete active.handle.config[canonicalKey];
+					}
 				}
 			}
 		}
-		this.emit('host:setting-changed', { moduleId, key, value: defaultValue });
+		this.emit('host:setting-changed', { moduleId, key: canonicalKey, value: clonedDefault });
 	}
 
 	/** Opens the host Android Material 3 Settings window (optionally focused on `page#anchor` or a search query). */
@@ -459,6 +739,641 @@ export class ShellHost {
 			anchor: resolvedAnchor,
 			...(search !== undefined ? { search } : {})
 		});
+	}
+
+	private parseModuleAndKey(moduleOrDotKey: string, key?: string): { moduleId: string; key: string } {
+		const a = String(moduleOrDotKey ?? '').trim();
+		const b = typeof key === 'string' ? key.trim() : '';
+		if (a.includes('.') && !b) {
+			const dot = a.indexOf('.');
+			return {
+				moduleId: a.slice(0, dot).trim(),
+				key: a.slice(dot + 1).trim()
+			};
+		}
+		return { moduleId: a, key: b };
+	}
+
+	private findSettingField(
+		moduleId: string,
+		key: string
+	): { pageId: string; field: SettingFieldBase<any> } | null {
+		for (const rp of this.settings.getResolvedPages()) {
+			for (const group of rp.groups) {
+				if (group.mirroredFrom || group.moduleId !== moduleId) continue;
+				for (const field of group.fields) {
+					if (field.kind === 'action') continue;
+					if (field.key === key) {
+						return { pageId: rp.page.id, field };
+					}
+				}
+			}
+		}
+		return null;
+	}
+
+	private readSettingFieldValue(moduleId: string, field: SettingFieldBase<any>): unknown {
+		if (field.get) {
+			try {
+				return field.get(this.getModuleContext(moduleId) as any);
+			} catch {
+				// fall through to owned setting store when live capability is inactive
+			}
+		}
+		return this.getSetting(moduleId, field.key, field.defaultValue);
+	}
+
+	private collectSettingDescriptors(filter?: string): Array<{
+		readonly id: string;
+		readonly moduleId: string;
+		readonly key: string;
+		readonly pageId?: string;
+		readonly label: string;
+		readonly description?: string;
+		readonly kind: string;
+		readonly source: 'owned' | 'live';
+		readonly value: unknown;
+		readonly defaultValue?: unknown;
+		readonly min?: number;
+		readonly max?: number;
+		readonly step?: number;
+		readonly unit?: string;
+		readonly options?: readonly string[];
+	}> {
+		type Descriptor = {
+			readonly id: string;
+			readonly moduleId: string;
+			readonly key: string;
+			readonly pageId?: string;
+			readonly label: string;
+			readonly description?: string;
+			readonly kind: string;
+			readonly source: 'owned' | 'live';
+			readonly value: unknown;
+			readonly defaultValue?: unknown;
+			readonly min?: number;
+			readonly max?: number;
+			readonly step?: number;
+			readonly unit?: string;
+			readonly options?: readonly string[];
+		};
+		const map = new Map<string, Descriptor>();
+
+		for (const rp of this.settings.getResolvedPages()) {
+			for (const group of rp.groups) {
+				if (group.mirroredFrom) continue;
+				for (const field of group.fields) {
+					if (field.kind === 'action' || field.hidden) continue;
+					const id = `${group.moduleId}.${field.key}`;
+					if (map.has(id)) continue;
+					const value = this.readSettingFieldValue(group.moduleId, field);
+					map.set(id, {
+						id,
+						moduleId: group.moduleId,
+						key: field.key,
+						pageId: rp.page.id,
+						label: field.label,
+						...(field.description ? { description: field.description } : {}),
+						kind: field.kind,
+						source: field.source,
+						value: value ?? null,
+						...(field.defaultValue !== undefined ? { defaultValue: field.defaultValue } : {}),
+						...(field.min !== undefined ? { min: field.min } : {}),
+						...(field.max !== undefined ? { max: field.max } : {}),
+						...(field.step !== undefined ? { step: field.step } : {}),
+						...(field.unit ? { unit: field.unit } : {}),
+						...(field.options?.length
+							? { options: field.options.map((o) => String(o.value)) }
+							: {})
+					});
+				}
+			}
+		}
+
+		// Include persisted module & theme keys not yet surfaced by a settings contribution
+		for (const [key, val] of Object.entries(this._config.theme as unknown as Record<string, unknown>)) {
+			const id = `theme.${key}`;
+			if (map.has(id) || val === undefined) continue;
+			if (key === 'mode') {
+				map.set(id, {
+					id,
+					moduleId: 'theme',
+					key,
+					label: 'Theme Mode',
+					kind: 'select',
+					source: 'owned',
+					options: ['dark', 'light'],
+					value: val ?? null
+				});
+				continue;
+			}
+			map.set(id, {
+				id,
+				moduleId: 'theme',
+				key,
+				label: key,
+				kind: typeof val === 'boolean' ? 'toggle' : typeof val === 'number' ? 'number' : 'text',
+				source: 'owned',
+				value: val ?? null
+			});
+		}
+
+		const pushNestedOptionDescriptors = (
+			modId: string,
+			obj: Record<string, unknown>,
+			prefix: string
+		): void => {
+			for (const [key, val] of Object.entries(obj)) {
+				if (FORBIDDEN_SETTING_SEGMENTS.has(key)) continue;
+				const fullKey = prefix ? `${prefix}.${key}` : key;
+				const id = `${modId}.${fullKey}`;
+				if (map.has(id)) continue;
+				if (isPlainConfigObject(val)) {
+					pushNestedOptionDescriptors(modId, val, fullKey);
+					continue;
+				}
+				map.set(id, {
+					id,
+					moduleId: modId,
+					key: fullKey,
+					label: fullKey,
+					kind: 'unknown',
+					source: 'owned',
+					value: val !== undefined ? cloneConfigValue(val) : null
+				});
+			}
+		};
+
+		for (const [modId, entry] of Object.entries(this._config.modules)) {
+			if (!entry?.options) continue;
+			pushNestedOptionDescriptors(modId, entry.options, '');
+		}
+
+		let list = [...map.values()];
+		const cleanFilter = filter?.trim().toLowerCase() ?? '';
+		if (cleanFilter) {
+			const exactModule = list.filter((d) => d.moduleId.toLowerCase() === cleanFilter);
+			list =
+				exactModule.length > 0
+					? exactModule
+					: list.filter(
+							(d) =>
+								d.id.toLowerCase().includes(cleanFilter) ||
+								d.label.toLowerCase().includes(cleanFilter) ||
+								(d.description?.toLowerCase().includes(cleanFilter) ?? false)
+						);
+		}
+		return list.sort((a, b) => a.id.localeCompare(b.id));
+	}
+
+	private formatSettingTypeSpec(d: {
+		kind: string;
+		min?: number;
+		max?: number;
+		unit?: string;
+		options?: readonly string[];
+	}): string {
+		if (d.kind === 'toggle') return 'bool';
+		if (d.kind === 'slider' || d.kind === 'number') {
+			if (d.min !== undefined || d.max !== undefined) {
+				return `number ${d.min ?? ''}..${d.max ?? ''}${d.unit ?? ''}`;
+			}
+			return 'number';
+		}
+		if (d.kind === 'select' && d.options?.length) {
+			return `select (${d.options.join('|')})`;
+		}
+		return d.kind;
+	}
+
+	private formatSettingsTable(
+		entries: ReturnType<ShellHost['collectSettingDescriptors']>
+	): string {
+		if (entries.length === 0) {
+			return "No matching settings found. Run 'sauce get' to list all settings.";
+		}
+		const maxId = Math.min(36, Math.max(12, ...entries.map((e) => e.id.length)));
+		const vals = entries.map((e) => {
+			const raw = JSON.stringify(e.value ?? null);
+			return raw.length > 28 ? `${raw.slice(0, 25)}...` : raw;
+		});
+		const maxVal = Math.min(28, Math.max(6, ...vals.map((v) => v.length)));
+		const specs = entries.map((e) => this.formatSettingTypeSpec(e));
+		const maxSpec = Math.min(32, Math.max(6, ...specs.map((s) => s.length)));
+
+		const lines: string[] = [];
+		for (let i = 0; i < entries.length; i++) {
+			const e = entries[i]!;
+			const val = vals[i]!;
+			const spec = specs[i]!;
+			const idCol = e.id.length <= maxId ? e.id.padEnd(maxId + 2) : `${e.id}  `;
+			const valCol = val.length <= maxVal ? val.padEnd(maxVal + 2) : `${val}  `;
+			const specCol = spec.length <= maxSpec ? spec.padEnd(maxSpec + 2) : `${spec}  `;
+			lines.push(`  ${idCol}${valCol}${specCol}${e.label}`);
+		}
+		lines.push('');
+		lines.push("Tip: run 'sauce set <module.key> <value>' or 'sauce reset <module.key>'.");
+		return lines.join('\n');
+	}
+
+	private async applyValidatedSetting(
+		moduleId: string,
+		key: string,
+		parsed: unknown
+	): Promise<{
+		readonly ok: true;
+		readonly id: string;
+		readonly moduleId: string;
+		readonly key: string;
+		readonly previous: unknown;
+		readonly value: unknown;
+	}> {
+		const segments = parseSettingSegments(key);
+		if (!segments) {
+			throw new Error(`Invalid setting key "${key}".`);
+		}
+		const cleanKey = segments.join('.');
+		const id = `${moduleId}.${cleanKey}`;
+		const found = this.findSettingField(moduleId, cleanKey);
+		if (found) {
+			const { field } = found;
+			if (field.kind === 'toggle' && typeof parsed !== 'boolean') {
+				throw new Error(
+					`Invalid value for "${id}": expected boolean (true|false), got ${JSON.stringify(parsed)}.`
+				);
+			}
+			if (field.kind === 'slider' || field.kind === 'number') {
+				if (typeof parsed !== 'number' || !Number.isFinite(parsed)) {
+					throw new Error(
+						`Invalid value for "${id}": expected a finite number, got ${JSON.stringify(parsed)}.`
+					);
+				}
+				if (
+					(field.min !== undefined && parsed < field.min) ||
+					(field.max !== undefined && parsed > field.max)
+				) {
+					throw new Error(
+						`Invalid value for "${id}": ${parsed} is outside valid range ${field.min ?? '-inf'}..${field.max ?? 'inf'}${field.unit ?? ''}.`
+					);
+				}
+			}
+			if (field.kind === 'select' && field.options?.length) {
+				if (!field.options.some((o) => o.value === parsed)) {
+					const valid = field.options.map((o) => String(o.value));
+					throw new Error(
+						`Invalid value for "${id}": expected one of (${valid.join(', ')}), got ${JSON.stringify(parsed)}.`
+					);
+				}
+			}
+		}
+
+		const previous = found
+			? this.readSettingFieldValue(moduleId, found.field)
+			: this.getSetting(moduleId, cleanKey);
+
+		if (found?.field.set) {
+			await found.field.set(parsed, this.getModuleContext(moduleId) as any);
+		}
+		if (!found || found.field.source === 'owned') {
+			await this.setSetting(moduleId, cleanKey, parsed);
+		}
+
+		return {
+			ok: true,
+			id,
+			moduleId,
+			key: cleanKey,
+			previous: previous ?? null,
+			value: parsed
+		};
+	}
+
+	private async resetValidatedSetting(
+		moduleId: string,
+		key: string
+	): Promise<{
+		readonly ok: true;
+		readonly id: string;
+		readonly moduleId: string;
+		readonly key: string;
+		readonly previous: unknown;
+		readonly value: unknown;
+	}> {
+		const segments = parseSettingSegments(key);
+		if (!segments) {
+			throw new Error(`Invalid setting key "${key}".`);
+		}
+		const cleanKey = segments.join('.');
+		const found = this.findSettingField(moduleId, cleanKey);
+		const previous = found
+			? this.readSettingFieldValue(moduleId, found.field)
+			: this.getSetting(moduleId, cleanKey);
+		await this.resetSetting(moduleId, cleanKey, found?.field.defaultValue);
+		if (found?.field.set && found.field.defaultValue !== undefined) {
+			await found.field.set(found.field.defaultValue, this.getModuleContext(moduleId) as any);
+		}
+		const value = found
+			? this.readSettingFieldValue(moduleId, found.field)
+			: this.getSetting(moduleId, cleanKey);
+		return {
+			ok: true,
+			id: `${moduleId}.${cleanKey}`,
+			moduleId,
+			key: cleanKey,
+			previous: previous ?? null,
+			value: value ?? null
+		};
+	}
+
+	private pushUndoFrame(label: string, revertSteps: CommandStep[]): void {
+		if (revertSteps.length === 0) return;
+		this.undoStack.push({ label, revertSteps });
+		if (this.undoStack.length > 32) {
+			this.undoStack.shift();
+		}
+	}
+
+	/** Builds the live unified command schema across active IPC targets and settings fields. */
+	buildUnifiedSchema(): UnifiedCommandSchema {
+		const desc = this.ipc.describe();
+		const excludedByTarget: Record<string, ReadonlySet<string>> = {
+			host: new Set(['complete', 'describe', 'schema', 'do', 'undo']),
+			settings: new Set(['ask'])
+		};
+		const targets: UnifiedSchemaTarget[] = [];
+		for (const summary of desc.targets ?? []) {
+			const detail = this.ipc.describe(summary.target);
+			const skipSet = excludedByTarget[summary.target];
+			const methods = (detail.methods ?? [])
+				.filter((m) => !skipSet?.has(m.method))
+				.map((m) => ({
+					method: m.method,
+					...(m.argsHint ? { argsHint: m.argsHint } : {}),
+					...(m.description ? { description: m.description } : {}),
+					...(m.phrases?.length ? { phrases: m.phrases } : {}),
+					destructive: isDestructiveCall(summary.target, m.method)
+				}));
+			if (methods.length > 0) {
+				targets.push({ target: summary.target, methods });
+			}
+		}
+
+		const settings = this.collectSettingDescriptors().map((d) => ({
+			id: d.id,
+			kind: d.kind,
+			value: d.value,
+			...(d.defaultValue !== undefined ? { defaultValue: d.defaultValue } : {}),
+			...(d.min !== undefined ? { min: d.min } : {}),
+			...(d.max !== undefined ? { max: d.max } : {}),
+			...(d.unit ? { unit: d.unit } : {}),
+			...(d.options ? { options: d.options } : {}),
+			label: d.label,
+			...(d.description ? { description: d.description } : {})
+		}));
+
+		return { targets, settings };
+	}
+
+	private formatCommandStepCli(step: CommandStep): string {
+		if (step.op === 'undo') return 'sauce undo';
+		if (step.op === 'reset') return `sauce reset ${step.id}`;
+		if (step.op === 'set') return `sauce set ${step.id} ${JSON.stringify(step.value)}`;
+		const args = step.args?.length ? ` ${step.args.join(' ')}` : '';
+		return `sauce call ${step.target} ${step.method}${args}`;
+	}
+
+	private validateAndNormalizeStep(
+		rawStep: CommandStep,
+		schema: UnifiedCommandSchema
+	): { step: CommandStep; destructive: boolean } {
+		if (!rawStep || typeof rawStep !== 'object') {
+			throw new Error('Planned command step must be an object.');
+		}
+		if (rawStep.op === 'undo') {
+			return { step: { op: 'undo' }, destructive: false };
+		}
+		if (rawStep.op === 'reset' || rawStep.op === 'set') {
+			const cleanId = String(rawStep.id ?? '').trim().toLowerCase();
+			const match = schema.settings.find((s) => s.id.toLowerCase() === cleanId);
+			if (!match) {
+				throw new Error(`Unknown setting "${rawStep.id}" in planned step.`);
+			}
+			if (rawStep.op === 'reset') {
+				return { step: { op: 'reset', id: match.id }, destructive: false };
+			}
+			return {
+				step: { op: 'set', id: match.id, value: rawStep.value },
+				destructive: false
+			};
+		}
+		if (rawStep.op === 'call') {
+			const rawT = String(rawStep.target ?? '').trim().toLowerCase();
+			const rawM = String(rawStep.method ?? '').trim().toLowerCase();
+			const targetEntry = schema.targets.find((t) => t.target.toLowerCase() === rawT);
+			if (!targetEntry) {
+				throw new Error(`Unknown IPC target "${rawStep.target}" in planned step.`);
+			}
+			const methodEntry = targetEntry.methods.find((m) => m.method.toLowerCase() === rawM);
+			if (!methodEntry) {
+				throw new Error(
+					`Unknown IPC method "${targetEntry.target}.${rawStep.method}" in planned step.`
+				);
+			}
+			const args = Array.isArray(rawStep.args)
+				? rawStep.args.map((a) => String(a))
+				: undefined;
+			return {
+				step:
+					args && args.length > 0
+						? { op: 'call', target: targetEntry.target, method: methodEntry.method, args }
+						: { op: 'call', target: targetEntry.target, method: methodEntry.method },
+				destructive: isDestructiveCall(targetEntry.target, methodEntry.method)
+			};
+		}
+		throw new Error('Unsupported command step op.');
+	}
+
+	async performUndo(): Promise<{
+		readonly ok: true;
+		readonly undone: string;
+		readonly steps: readonly CommandStep[];
+		readonly remainingUndoCount: number;
+	}> {
+		const frame = this.undoStack.pop();
+		if (!frame) {
+			throw new Error('Nothing to undo.');
+		}
+		for (const step of frame.revertSteps) {
+			if (step.op === 'set') {
+				const { moduleId, key } = this.parseModuleAndKey(step.id);
+				await this.applyValidatedSetting(moduleId, key, step.value);
+			} else if (step.op === 'reset') {
+				const { moduleId, key } = this.parseModuleAndKey(step.id);
+				await this.resetValidatedSetting(moduleId, key);
+			}
+		}
+		return {
+			ok: true,
+			undone: frame.label,
+			steps: frame.revertSteps,
+			remainingUndoCount: this.undoStack.length
+		};
+	}
+
+	async executeCommandBatch(
+		rawQuery: string,
+		opts: { dryRun?: boolean; force?: boolean; format?: string } = {}
+	): Promise<unknown> {
+		const query = String(rawQuery ?? '').trim();
+		if (!query) {
+			throw new Error('Usage: sauce do "<natural language command...>" [--dry-run] [--yes]');
+		}
+
+		const dryRun = Boolean(opts.dryRun);
+		const force = Boolean(opts.force);
+		const isText = String(opts.format ?? '').trim().toLowerCase() === 'text';
+		const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+		const schema = this.buildUnifiedSchema();
+
+		const fast = planFastPath(query, schema);
+		let rawSteps: CommandStep[] = [];
+		let mode: 'fast' | 'planner' | 'semantic' = 'fast';
+		let modelName: string | undefined;
+
+		if (fast.matchedAll) {
+			rawSteps = fast.steps;
+		} else {
+			const planner = this.registry.useOptional<NlPlannerContract>('command-planner');
+			if (planner && typeof planner.plan === 'function') {
+				const gbnf = buildCommandGbnf(schema);
+				const planned = await planner.plan({ query, schema, gbnf });
+				if (planned && Array.isArray(planned.steps) && planned.steps.length > 0) {
+					rawSteps = [...planned.steps];
+					mode = 'planner';
+					modelName = planned.model;
+				}
+			}
+			if (rawSteps.length === 0 && fast.steps.length === 0) {
+				const descriptors = this.collectSettingDescriptors();
+				const askRes = await this.semantic.ask(query, descriptors, 5);
+				if (askRes.proposed) {
+					rawSteps = [
+						askRes.proposed.op === 'reset'
+							? { op: 'reset', id: askRes.proposed.id }
+							: { op: 'set', id: askRes.proposed.id, value: askRes.proposed.value }
+					];
+					mode = 'semantic';
+				}
+			}
+		}
+
+		if (rawSteps.length === 0) {
+			throw new Error(
+				`Could not understand "${query}". Try e.g. 'sauce do "dark mode and mute"', 'sauce list', or enable a 'command-planner' capability provider.`
+			);
+		}
+
+		const validated = rawSteps.map((s) => this.validateAndNormalizeStep(s, schema));
+		const steps = validated.map((v) => v.step);
+		const destructiveSteps = validated
+			.filter((v) => v.destructive)
+			.map((v) => this.formatCommandStepCli(v.step));
+
+		if (destructiveSteps.length > 0 && !force && !dryRun) {
+			throw new Error(
+				`Refusing destructive action (${destructiveSteps.join('; ')}) without confirmation. Re-run with --yes (or preview with --dry-run).`
+			);
+		}
+
+		if (dryRun) {
+			const ms = Math.round(((typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0) * 10) / 10;
+			const payload = {
+				ok: true,
+				query,
+				mode,
+				dryRun: true,
+				applied: false,
+				steps,
+				destructive: destructiveSteps,
+				undoable: false,
+				ms,
+				...(modelName ? { model: modelName } : {})
+			};
+			if (!isText) return payload;
+			const lines = [
+				`Dry run (${mode}${modelName ? ` · ${modelName}` : ''}, ${ms} ms) — ${steps.length} step${steps.length === 1 ? '' : 's'}:`
+			];
+			steps.forEach((st, i) => lines.push(`  ${i + 1}. ${this.formatCommandStepCli(st)}`));
+			if (destructiveSteps.length > 0) {
+				lines.push(`Warning: includes destructive step(s); pass --yes when executing.`);
+			}
+			return lines.join('\n');
+		}
+
+		const revertSteps: CommandStep[] = [];
+		const results: Array<{ step: CommandStep; command: string; result: unknown }> = [];
+
+		for (const step of steps) {
+			const command = this.formatCommandStepCli(step);
+			if (step.op === 'undo') {
+				const u = await this.performUndo();
+				results.push({ step, command, result: u });
+			} else if (step.op === 'set') {
+				const { moduleId, key } = this.parseModuleAndKey(step.id);
+				const mut = await this.applyValidatedSetting(moduleId, key, step.value);
+				const found = this.findSettingField(moduleId, key);
+				const wasUnset =
+					mut.previous === null ||
+					(found?.field.defaultValue !== undefined && mut.previous === found.field.defaultValue);
+				revertSteps.push(
+					wasUnset && found?.field.defaultValue === undefined
+						? { op: 'reset', id: step.id }
+						: { op: 'set', id: step.id, value: mut.previous }
+				);
+				results.push({ step, command, result: mut });
+			} else if (step.op === 'reset') {
+				const { moduleId, key } = this.parseModuleAndKey(step.id);
+				const mut = await this.resetValidatedSetting(moduleId, key);
+				if (mut.previous !== null && mut.previous !== undefined) {
+					revertSteps.push({ op: 'set', id: step.id, value: mut.previous });
+				}
+				results.push({ step, command, result: mut });
+			} else {
+				const res = await this.ipc.dispatch({
+					target: step.target,
+					method: step.method,
+					args: [...(step.args ?? [])]
+				});
+				if (!res.ok) {
+					throw new Error(res.error ?? `Failed executing "${command}"`);
+				}
+				results.push({ step, command, result: res.result });
+			}
+		}
+
+		this.pushUndoFrame(query, revertSteps.reverse());
+		const ms = Math.round(((typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0) * 10) / 10;
+		const payload = {
+			ok: true,
+			query,
+			mode,
+			dryRun: false,
+			applied: true,
+			steps,
+			results,
+			undoable: revertSteps.length > 0,
+			ms,
+			...(modelName ? { model: modelName } : {})
+		};
+		if (!isText) return payload;
+		const lines = [
+			`Executed (${mode}${modelName ? ` · ${modelName}` : ''}, ${ms} ms) — ${steps.length} step${steps.length === 1 ? '' : 's'}:`
+		];
+		steps.forEach((st, i) => lines.push(`  ${i + 1}. ${this.formatCommandStepCli(st)}`));
+		if (revertSteps.length > 0) {
+			lines.push("Run 'sauce undo' to revert.");
+		}
+		return lines.join('\n');
 	}
 
 	/** Subscribes to a strongly-typed host lifecycle event topic. Returns an unsubscribe function. */
@@ -844,7 +1759,9 @@ export class ShellHost {
 			if (this.baseCss) {
 				this.css.loadBaseLayers(this.baseCss);
 			}
-			await this.css.applyTheme(this._config.theme);
+			if (!this.deferInitialThemeApply) {
+				await this.css.applyTheme(this._config.theme);
+			}
 
 			const graph = await resolveModuleGraph({
 				config: this._config,
@@ -984,6 +1901,63 @@ export class ShellHost {
 					return { disabled: id };
 				},
 				doctor: () => this.check(),
+				complete: (kind = '', prefix = '', arg = '') => {
+					const cleanKind = kind.trim().toLowerCase();
+					const cleanPrefix = prefix.trim().toLowerCase();
+					const cleanArg = arg.trim();
+					let candidates: string[];
+					switch (cleanKind) {
+						case 'targets':
+							candidates = Object.keys(this.ipc.listTargets());
+							break;
+						case 'methods': {
+							const targets = this.ipc.listTargets();
+							const exact = targets[cleanArg];
+							if (exact) {
+								candidates = exact;
+							} else {
+								const ciKey = Object.keys(targets).find(
+									(k) => k.toLowerCase() === cleanArg.toLowerCase()
+								);
+								candidates = ciKey ? (targets[ciKey] ?? []) : [];
+							}
+							break;
+						}
+						case 'settings':
+							candidates = this.collectSettingDescriptors().map((d) => d.id);
+							break;
+						case 'modules':
+							candidates = [...this.loader.listRegisteredModules()].sort();
+							break;
+						case 'pages':
+							candidates = this.settings
+								.getResolvedPages()
+								.map((rp) => rp.page.id)
+								.sort();
+							break;
+						default:
+							candidates = [];
+					}
+					if (!cleanPrefix) return candidates;
+					return candidates.filter((c) => c.toLowerCase().startsWith(cleanPrefix));
+				},
+				schema: (format = 'json') => {
+					const schema = this.buildUnifiedSchema();
+					return format.trim().toLowerCase() === 'gbnf' ? buildCommandGbnf(schema) : schema;
+				},
+				do: (query = '', dryRun = 'false', force = 'false', format = '') =>
+					this.executeCommandBatch(query, {
+						dryRun: dryRun.trim().toLowerCase() === 'true',
+						force: force.trim().toLowerCase() === 'true',
+						format
+					}),
+				undo: async (format = '') => {
+					const res = await this.performUndo();
+					if (format.trim().toLowerCase() === 'text') {
+						return `Undid "${res.undone}" (${res.steps.length} setting${res.steps.length === 1 ? '' : 's'} reverted).`;
+					}
+					return res;
+				},
 				isModuleProtected: (id) => this.protectedModules.has(id)
 			});
 			this.hostScope.add(removeHostIpc);
@@ -1004,106 +1978,330 @@ export class ShellHost {
 				const source = rawSrc.startsWith('external:') ? rawSrc : `external:${rawSrc}`;
 				return { ...data, source };
 			};
-			const removeEventsIpc = this.ipc.registerTarget('events', {
-				emit: (topic?: string, rawJson?: string) => {
-					const clean = String(topic ?? '').trim();
-					if (!clean) throw new Error('Usage: sauce events emit <topic> [json]');
-					if (!this.isExternalTopicAllowed(clean)) {
-						throw new Error(
-							`Security policy: topic "${clean}" is not externally emittable. Allowed: user:* or topics marked external.`
-						);
-					}
-					const data = normalizeExternalSource(parseExternalPayload(rawJson));
-					const handle = this.emit(clean, data);
-					return { ok: true, topic: clean, id: handle.id, source: handle.source };
-				},
-				request: async (topic?: string, rawJson?: string, rawTimeoutMs?: string) => {
-					const clean = String(topic ?? '').trim();
-					if (!clean) throw new Error('Usage: sauce events request <topic> [json]');
-					if (!this.isExternalTopicAllowed(clean)) {
-						throw new Error(
-							`Security policy: topic "${clean}" is not externally emittable. Allowed: user:* or topics marked external.`
-						);
-					}
-					const data = normalizeExternalSource(parseExternalPayload(rawJson));
-					const parsedTimeout = rawTimeoutMs !== undefined ? Number(rawTimeoutMs) : 60_000;
-					const timeoutMs = Number.isFinite(parsedTimeout) && parsedTimeout > 0 ? parsedTimeout : 60_000;
-					return await this.request(clean, data, timeoutMs);
-				},
-				list: () => {
-					const declared: Array<{
-						topic: string;
-						source: string;
-						owner: string;
-						external: boolean;
-						label?: string;
-					}> = [];
-					for (const bucket of this.topicRegistry.values()) {
-						for (const e of bucket) {
-							declared.push({
-								topic: e.topic,
-								source: typeof e.meta?.source === 'string' ? e.meta.source : e.moduleId,
-								owner: e.moduleId,
-								external: this.isExternalTopicAllowed(e.topic),
-								label: typeof e.meta?.label === 'string' ? e.meta.label : undefined
-							});
+			const removeEventsIpc = this.ipc.registerTarget(
+				'events',
+				{
+					emit: (topic?: string, rawJson?: string) => {
+						const clean = String(topic ?? '').trim();
+						if (!clean) throw new Error('Usage: sauce events emit <topic> [json]');
+						if (!this.isExternalTopicAllowed(clean)) {
+							throw new Error(
+								`Security policy: topic "${clean}" is not externally emittable. Allowed: user:* or topics marked external.`
+							);
 						}
+						const data = normalizeExternalSource(parseExternalPayload(rawJson));
+						const handle = this.emit(clean, data);
+						return { ok: true, topic: clean, id: handle.id, source: handle.source };
+					},
+					request: async (topic?: string, rawJson?: string, rawTimeoutMs?: string) => {
+						const clean = String(topic ?? '').trim();
+						if (!clean) throw new Error('Usage: sauce events request <topic> [json]');
+						if (!this.isExternalTopicAllowed(clean)) {
+							throw new Error(
+								`Security policy: topic "${clean}" is not externally emittable. Allowed: user:* or topics marked external.`
+							);
+						}
+						const data = normalizeExternalSource(parseExternalPayload(rawJson));
+						const parsedTimeout = rawTimeoutMs !== undefined ? Number(rawTimeoutMs) : 60_000;
+						const timeoutMs =
+							Number.isFinite(parsedTimeout) && parsedTimeout > 0 ? parsedTimeout : 60_000;
+						return await this.request(clean, data, timeoutMs);
+					},
+					list: () => {
+						const declared: Array<{
+							topic: string;
+							source: string;
+							owner: string;
+							external: boolean;
+							label?: string;
+						}> = [];
+						for (const bucket of this.topicRegistry.values()) {
+							for (const e of bucket) {
+								declared.push({
+									topic: e.topic,
+									source: typeof e.meta?.source === 'string' ? e.meta.source : e.moduleId,
+									owner: e.moduleId,
+									external: this.isExternalTopicAllowed(e.topic),
+									label: typeof e.meta?.label === 'string' ? e.meta.label : undefined
+								});
+							}
+						}
+						return {
+							externalTopics: [...this.externalTopics].sort(),
+							topics: declared
+						};
 					}
-					return {
-						externalTopics: [...this.externalTopics].sort(),
-						topics: declared
-					};
+				},
+				{
+					emit: {
+						label: 'Emit Host Event',
+						description: 'Broadcast a permitted external event topic onto the shell event bus',
+						argsHint: '<topic> [json]',
+						bindable: false
+					},
+					request: {
+						label: 'Request Host Event',
+						description: 'Send a synchronous request event and await handler response',
+						argsHint: '<topic> [json] [timeoutMs]',
+						bindable: false
+					},
+					list: {
+						label: 'List Event Topics',
+						description: 'List declared and externally allowed event bus topics',
+						bindable: false
+					}
 				}
-			});
+			);
 			this.hostScope.add(removeEventsIpc);
-			const removeSettingsIpc = this.ipc.registerTarget('settings', {
-				open: (page?: string, anchor?: string) => {
-					this.openSettings(page, anchor);
-					return { ok: true, page: page ?? null, anchor: anchor ?? null };
-				},
-				search: (query = '') => this.settings.search(query),
-				find: (query = '') => {
-					const q = String(query ?? '').trim();
-					const hits = q ? this.settings.search(q, 24) : [];
-					const top = hits[0] ?? null;
-					if (top) {
-						this.openSettings(top.pageId, top.anchorKey, '');
-					} else {
-						this.openSettings(undefined, undefined, q);
+			const removeSettingsIpc = this.ipc.registerTarget(
+				'settings',
+				{
+					open: (page?: string, anchor?: string) => {
+						this.openSettings(page, anchor);
+						return { ok: true, page: page ?? null, anchor: anchor ?? null };
+					},
+					search: (query = '') => this.settings.search(query),
+					find: (query = '') => {
+						const q = String(query ?? '').trim();
+						const hits = q ? this.settings.search(q, 24) : [];
+						const top = hits[0] ?? null;
+						if (top) {
+							this.openSettings(top.pageId, top.anchorKey, '');
+						} else {
+							this.openSettings(undefined, undefined, q);
+						}
+						return { ok: true, query: q, topHit: top, hits };
+					},
+					highlight: (page = '', anchor = '') => {
+						this.openSettings(page, anchor, '');
+						return { ok: true, page: page || null, anchor: anchor || null };
+					},
+					list: () =>
+						this.settings.getResolvedPages().map((rp) => ({
+							id: rp.page.id,
+							category: rp.category.id,
+							label: rp.page.label,
+							description: rp.page.description
+						})),
+					keys: (filter = '', format = '') => {
+						const entries = this.collectSettingDescriptors(filter);
+						return format.trim().toLowerCase() === 'text'
+							? this.formatSettingsTable(entries)
+							: entries;
+					},
+					get: (moduleOrDotKey = '', key = '', format = '') => {
+						const rawTarget = String(moduleOrDotKey ?? '').trim();
+						const rawKey = String(key ?? '').trim();
+						const isText = format.trim().toLowerCase() === 'text';
+
+						if (!rawTarget || (!rawKey && !rawTarget.includes('.'))) {
+							const entries = this.collectSettingDescriptors(rawTarget);
+							return isText ? this.formatSettingsTable(entries) : entries;
+						}
+
+						const resolved = this.parseModuleAndKey(rawTarget, rawKey);
+						if (!resolved.moduleId || !resolved.key) {
+							throw new Error('Usage: sauce get <module.key>  (or sauce get <module>)');
+						}
+						const segments = parseSettingSegments(resolved.key);
+						if (!segments) {
+							throw new Error(`Invalid setting key "${resolved.key}".`);
+						}
+						const cleanKey = segments.join('.');
+						const found = this.findSettingField(resolved.moduleId, cleanKey);
+						const value = found
+							? this.readSettingFieldValue(resolved.moduleId, found.field)
+							: this.getSetting(resolved.moduleId, cleanKey);
+						const id = `${resolved.moduleId}.${cleanKey}`;
+						const descriptor = {
+							id,
+							moduleId: resolved.moduleId,
+							key: cleanKey,
+							value: value !== undefined ? value : null,
+							...(found
+								? {
+										pageId: found.pageId,
+										label: found.field.label,
+										...(found.field.description
+											? { description: found.field.description }
+											: {}),
+										kind: found.field.kind,
+										source: found.field.source,
+										...(found.field.defaultValue !== undefined
+											? { defaultValue: found.field.defaultValue }
+											: {}),
+										...(found.field.min !== undefined ? { min: found.field.min } : {}),
+										...(found.field.max !== undefined ? { max: found.field.max } : {}),
+										...(found.field.step !== undefined ? { step: found.field.step } : {}),
+										...(found.field.unit ? { unit: found.field.unit } : {}),
+										...(found.field.options?.length
+											? { options: found.field.options.map((o) => String(o.value)) }
+											: {})
+									}
+								: { source: 'owned' as const, kind: 'unknown' })
+						};
+
+						if (isText) {
+							const spec = this.formatSettingTypeSpec(descriptor);
+							const defStr =
+								'defaultValue' in descriptor && descriptor.defaultValue !== undefined
+									? `, default: ${JSON.stringify(descriptor.defaultValue)}`
+									: '';
+							const labelStr =
+								'label' in descriptor && descriptor.label ? ` — ${descriptor.label}` : '';
+							return `${descriptor.id} = ${JSON.stringify(descriptor.value)}  (${spec}${defStr})${labelStr}`;
+						}
+						return descriptor;
+					},
+					set: async (moduleOrDotKey = '', keyOrVal?: string, maybeVal?: string) => {
+						const first = String(moduleOrDotKey ?? '').trim();
+						let moduleId: string;
+						let key: string;
+						let rawValStr: string | undefined;
+
+						if (first.includes('.') && maybeVal === undefined) {
+							const parsedKey = this.parseModuleAndKey(first);
+							moduleId = parsedKey.moduleId;
+							key = parsedKey.key;
+							rawValStr = keyOrVal;
+						} else {
+							moduleId = first;
+							key = typeof keyOrVal === 'string' ? keyOrVal.trim() : '';
+							rawValStr = maybeVal;
+						}
+
+						if (!moduleId || !key || rawValStr === undefined) {
+							throw new Error(
+								'Usage: sauce set <module.key> <value>  (or sauce set <module> <key> <value>)'
+							);
+						}
+
+						let parsed: unknown = rawValStr;
+						try {
+							parsed = JSON.parse(rawValStr);
+						} catch {
+							// treat unquoted tokens cleanly as strings
+						}
+
+						const res = await this.applyValidatedSetting(moduleId, key, parsed);
+						const found = this.findSettingField(moduleId, key);
+						const wasUnset =
+							res.previous === null && found?.field.defaultValue === undefined;
+						this.pushUndoFrame(`set ${res.id}`, [
+							wasUnset ? { op: 'reset', id: res.id } : { op: 'set', id: res.id, value: res.previous }
+						]);
+						return res;
+					},
+					reset: async (moduleOrDotKey = '', key = '') => {
+						const resolved = this.parseModuleAndKey(moduleOrDotKey, key);
+						if (!resolved.moduleId || !resolved.key) {
+							throw new Error('Usage: sauce reset <module.key>  (or sauce reset <module> <key>)');
+						}
+						const res = await this.resetValidatedSetting(resolved.moduleId, resolved.key);
+						if (res.previous !== null && res.previous !== undefined) {
+							this.pushUndoFrame(`reset ${res.id}`, [{ op: 'set', id: res.id, value: res.previous }]);
+						}
+						return res;
+					},
+					ask: async (query = '', applyFlag = 'false', format = '') => {
+						const descriptors = this.collectSettingDescriptors();
+						let res: SemanticAskResult = await this.semantic.ask(query, descriptors, 5);
+						const wantApply = applyFlag.trim().toLowerCase() === 'true';
+
+						if (wantApply) {
+							if (!res.proposed) {
+								const topIds = res.matches
+									.slice(0, 3)
+									.map((m) => `${m.id} (${Math.round(m.score * 100)}%)`)
+									.join(', ');
+								throw new Error(
+									`No safe automatic mutation inferred for "${res.query}".` +
+										(topIds ? ` Top matches: ${topIds}.` : '') +
+										" Use 'sauce set <module.key> <value>' directly."
+								);
+							}
+							const mutation =
+								res.proposed.op === 'reset'
+									? await this.resetValidatedSetting(res.proposed.moduleId, res.proposed.key)
+									: await this.applyValidatedSetting(
+											res.proposed.moduleId,
+											res.proposed.key,
+											res.proposed.value
+										);
+							res = {
+								...res,
+								applied: true,
+								previous: mutation.previous,
+								value: mutation.value
+							};
+						}
+
+						return format.trim().toLowerCase() === 'text'
+							? this.semantic.formatAskText(res)
+							: res;
 					}
-					return { ok: true, query: q, topHit: top, hits };
 				},
-				highlight: (page = '', anchor = '') => {
-					this.openSettings(page, anchor, '');
-					return { ok: true, page: page || null, anchor: anchor || null };
-				},
-				list: () =>
-					this.settings.getResolvedPages().map((rp) => ({
-						id: rp.page.id,
-						category: rp.category.id,
-						label: rp.page.label,
-						description: rp.page.description
-					})),
-				get: (moduleId = '', key = '') => ({
-					moduleId,
-					key,
-					value: this.getSetting(moduleId, key)
-				}),
-				set: async (moduleId = '', key = '', rawVal = '') => {
-					let parsed: unknown = rawVal;
-					try {
-						parsed = JSON.parse(rawVal);
-					} catch {
-						// treat as raw string
+				{
+					open: {
+						label: 'Open Settings',
+						description: 'Open the Settings window (optionally focused on page[#anchor])',
+						argsHint: '[page[#anchor]] [anchor]'
+					},
+					search: {
+						label: 'Search Settings',
+						description: 'Search Settings pages and options by query string',
+						argsHint: '<query>',
+						bindable: false
+					},
+					find: {
+						label: 'Find & Open Setting',
+						description: 'Search Settings and open the Settings window to the best match',
+						argsHint: '<query>',
+						bindable: false
+					},
+					highlight: {
+						label: 'Highlight Setting',
+						description: 'Open Settings and highlight a specific field anchor',
+						argsHint: '<page> <anchor>',
+						bindable: false
+					},
+					list: {
+						label: 'List Settings Pages',
+						description: 'List all registered Settings pages and categories',
+						bindable: false
+					},
+					keys: {
+						label: 'List Setting Keys',
+						description: 'List setting keys, current values, types/ranges, and labels',
+						argsHint: '[filter] [format]',
+						bindable: false
+					},
+					get: {
+						label: 'Get Setting',
+						description: 'Read a single <module.key> or list settings for [module]',
+						argsHint: '[module.key|module] [key] [format]',
+						bindable: false
+					},
+					set: {
+						label: 'Set Setting',
+						description: 'Validate, update, apply live, and persist a setting',
+						argsHint: '<module.key> <value>',
+						bindable: false
+					},
+					reset: {
+						label: 'Reset Setting',
+						description: 'Reset a setting back to its schema default',
+						argsHint: '<module.key>',
+						bindable: false
+					},
+					ask: {
+						label: 'Natural-Language Settings Query',
+						description: 'Match settings semantically via any active embedder capability (or lexical fallback) and optionally apply safe mutations',
+						argsHint: '<query> [apply] [format]',
+						bindable: false
 					}
-					await this.setSetting(moduleId, key, parsed);
-					return { ok: true, moduleId, key, value: parsed };
-				},
-				reset: async (moduleId = '', key = '') => {
-					await this.resetSetting(moduleId, key);
-					return { ok: true, moduleId, key };
 				}
-			});
+			);
 			this.hostScope.add(removeSettingsIpc);
 
 			// Register declarative settings for isolated-process modules (manifest.process.isolation === 'isolated')
@@ -1196,6 +2394,17 @@ export class ShellHost {
 			use: <T = unknown>(key: ServiceKey) => this.registry.use<T>(key),
 			useOptional: <T = unknown>(key: ServiceKey) => this.registry.useOptional<T>(key),
 			has: (key: ServiceKey) => this.registry.has(key),
+			hasCapability: (capability: ServiceKey) => {
+				const cap = normalizeCapabilityKey(capability);
+				if (!cap) return false;
+				if (this.registry.has(cap)) return true;
+				for (const active of this.activeModules.values()) {
+					if (active.handle.provides.some((p) => normalizeCapabilityKey(p) === cap)) {
+						return true;
+					}
+				}
+				return false;
+			},
 			setProtected: (locked: boolean) => {
 				if (source !== 'builtin') {
 					throw new Error(
@@ -1374,9 +2583,14 @@ export class ShellHost {
 				const bucket = this.topicRegistry.get(topic);
 				return bucket ? [...bucket] : [];
 			},
-			registerIpc: (handlers: IpcHandlerMap, targetName?: string, meta?: import('./types.ts').IpcActionMetaMap) => {
+			registerIpc: (handlers: IpcHandlerMap, targetName?: string, meta?: IpcActionMetaMap) => {
 				const wrapped: IpcHandlerMap = {};
+				const mergedMeta: IpcActionMetaMap = meta ? { ...meta } : {};
 				for (const [cmd, fn] of Object.entries(handlers)) {
+					if (mergedMeta[cmd]?.argsHint === undefined) {
+						const inferredHint = extractParamHint(fn);
+						mergedMeta[cmd] = { ...mergedMeta[cmd], argsHint: inferredHint ?? '' };
+					}
 					wrapped[cmd] = (...args: string[]) => {
 						try {
 							const res = fn(...args);
@@ -1393,7 +2607,7 @@ export class ShellHost {
 						}
 					};
 				}
-				const dispose = this.ipc.registerTarget(targetName || node.id, wrapped, meta);
+				const dispose = this.ipc.registerTarget(targetName || node.id, wrapped, mergedMeta);
 				modScope.add(dispose);
 			},
 			listIpcActions: () => this.ipc.listActions(),
@@ -1422,7 +2636,14 @@ export class ShellHost {
 
 		try {
 			if (def.style) {
-				const cssText = await def.style();
+				const rawStyle = def.style();
+				const cssText = isPromiseLike<string>(rawStyle)
+					? await withTimeout(
+							Promise.resolve(rawStyle),
+							this.moduleStartTimeoutMs,
+							`Module "${node.id}" style()`
+						)
+					: rawStyle;
 				if (cssText && cssText.trim()) {
 					ctx.registerCss(cssText);
 				}
@@ -1441,7 +2662,14 @@ export class ShellHost {
 			}
 
 			if (def.start) {
-				const cleanup = await def.start(ctx);
+				const rawStart = def.start(ctx);
+				const cleanup = isPromiseLike<void | (() => void | Promise<void>)>(rawStart)
+					? await withTimeout(
+							Promise.resolve(rawStart),
+							this.moduleStartTimeoutMs,
+							`Module "${node.id}" start()`
+						)
+					: rawStart;
 				if (typeof cleanup === 'function') {
 					modScope.add(() => {
 						const res = cleanup();
@@ -1457,9 +2685,7 @@ export class ShellHost {
 			}
 		} catch (err) {
 			modScope.dispose();
-			if (pendingAsyncCleanups.length > 0) {
-				await Promise.allSettled(pendingAsyncCleanups);
-			}
+			await this.awaitCleanupsBounded(pendingAsyncCleanups, node.id);
 			this.css.unregisterModuleCss(node.id);
 			this.ipc.unregisterTarget(node.id);
 			throw err;
@@ -1469,6 +2695,7 @@ export class ShellHost {
 		const handle: ActiveModuleHandle = {
 			id: node.id,
 			def,
+			manifest: def,
 			config: node.config,
 			ctx,
 			provides: node.provides,
@@ -1501,6 +2728,19 @@ export class ShellHost {
 		return handle;
 	}
 
+	private async awaitCleanupsBounded(cleanups: Promise<void>[], id: string): Promise<void> {
+		if (cleanups.length === 0) return;
+		try {
+			await withTimeout(
+				Promise.allSettled(cleanups),
+				this.moduleStopTimeoutMs,
+				`Module "${id}" cleanup`
+			);
+		} catch (err) {
+			this.onWarn(err instanceof Error ? err.message : String(err));
+		}
+	}
+
 	private async stopSingleModule(id: string): Promise<void> {
 		const record = this.activeModules.get(id);
 		if (!record) return;
@@ -1512,9 +2752,7 @@ export class ShellHost {
 
 		try {
 			record.scope.dispose();
-			if (record.pendingAsyncCleanups.length > 0) {
-				await Promise.allSettled(record.pendingAsyncCleanups);
-			}
+			await this.awaitCleanupsBounded(record.pendingAsyncCleanups, id);
 		} finally {
 			this.css.unregisterModuleCss(id);
 			this.ipc.unregisterTarget(id);
@@ -1654,6 +2892,7 @@ export class ShellHost {
 			} else if (!this.activeModules.has(node.id)) {
 				await this.startResolvedModule(node);
 			}
+			this.failedModules.delete(node.id);
 		}
 
 		await this.sweepOrphanedModules();
@@ -1661,7 +2900,8 @@ export class ShellHost {
 		if (!handle) {
 			throw new Error(`Module "${id}" did not activate after reloadModule().`);
 		}
-		this.emit('host:module-reloaded', { id });
+		this.failedModules.delete(id);
+		this.emit('host:module-reloaded', { id, moduleId: id });
 		return handle;
 	}
 
@@ -1681,6 +2921,7 @@ export class ShellHost {
 			if (options && Object.keys(options).length > 0) {
 				return this.reloadModule(id);
 			}
+			this.failedModules.delete(id);
 			return this.activeModules.get(id)!.handle;
 		}
 
@@ -1698,12 +2939,14 @@ export class ShellHost {
 			if (!this.activeModules.has(node.id)) {
 				await this.startResolvedModule(node);
 			}
+			this.failedModules.delete(node.id);
 		}
 
 		const handle = this.activeModules.get(id)?.handle;
 		if (!handle) {
 			throw new Error(`Module "${id}" did not activate after enableModule().`);
 		}
+		this.failedModules.delete(id);
 		this.emit('host:module-enabled', { id });
 		return handle;
 	}
@@ -2061,9 +3304,31 @@ export {
 	SHELL_RUNTIME_SVELTE_ABI,
 	SHELL_UI_BRIDGED_LIB_SUBPATHS,
 	buildRuntimeBridgeModuleCode,
+	buildRuntimeEsmBridgeCode,
 	canonicalizeBridgeSpecifier,
+	resolveRuntimeBridgeEntry,
 	type ShellRuntimeBridgeSpecifier
 } from './runtime-bridge.ts';
+
+export {
+	DROPIN_ENTRY_CANDIDATES,
+	compileUserspaceModule,
+	createDefaultCompilerFs,
+	resolveModuleEntryFile,
+	type CompileUserspaceModuleOptions,
+	type CompileUserspaceModuleResult,
+	type RuntimeCompilerFs,
+	type RuntimeSvelteCompileResult,
+	type RuntimeSvelteCompiler
+} from './runtime-compiler.ts';
+
+export {
+	dynamicImport,
+	getEnvModuleRoots,
+	getUserCacheDir,
+	getUserConfigDir,
+	getUserDataDir
+} from './env.ts';
 
 export {
 	HostThemeManager,
@@ -2121,3 +3386,28 @@ export {
 	type SettingsSearchEntry,
 	type SettingsSearchHit
 } from './settings.ts';
+
+export {
+	buildCommandGbnf,
+	buildCompactPlannerPrompt,
+	buildPlannerSystemPrompt,
+	isDestructiveCall,
+	type CommandStep,
+	type NlPlannerContract,
+	type NlPlannerRequest,
+	type NlPlannerResult,
+	type UnifiedCommandSchema,
+	type UnifiedSchemaSetting,
+	type UnifiedSchemaTarget,
+	type UnifiedSchemaTargetMethod
+} from './command-schema.ts';
+
+export { planFastPath, splitCommandClauses } from './command-planner.ts';
+
+export {
+	watchUserspaceModules,
+	type UserspaceModuleWatcherHandle,
+	type UserspaceModuleWatcherHost,
+	type UserspaceModuleWatcherOptions,
+	type WatchDirFn
+} from './module-watcher.ts';

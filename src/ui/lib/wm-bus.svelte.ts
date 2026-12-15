@@ -11,12 +11,42 @@
 import type { ModuleContext } from '#host';
 import { createRetainedValue } from './bus-state.svelte.ts';
 
+export interface WmColumnTab {
+	readonly id: number;
+	readonly title: string;
+	readonly appId: string;
+	readonly iconName: string | null;
+	readonly rowIndex: number;
+	readonly focused: boolean;
+	readonly urgent: boolean;
+	readonly pinned: boolean;
+	readonly fullscreen: boolean;
+}
+
+export interface WmColumnInfo {
+	readonly columnId: number;
+	readonly workspaceId: number | null;
+	readonly output: string | null;
+	readonly colIndex: number;
+	readonly width?: number | null;
+	readonly isTabbed: boolean;
+	readonly tabCount: number;
+	readonly isTabLocked: boolean;
+	readonly tabGroup: string | null;
+	readonly isActiveWorkspace: boolean;
+	readonly isFocusedColumn: boolean;
+	readonly isFullscreenColumn: boolean;
+	readonly activeWindowId: number | null;
+	readonly tabs: readonly WmColumnTab[];
+}
+
 export interface WmBusClient {
 	readonly id: string;
 	readonly active: boolean;
 	readonly outputs: any[];
 	readonly workspaces: any[];
 	readonly windows: any[];
+	readonly columns: WmColumnInfo[];
 	readonly focusedOutput: any | null;
 	readonly focusedWindow: any | null;
 	readonly isFullscreen: boolean;
@@ -50,6 +80,21 @@ export interface WmBusClient {
 	readonly session: {
 		quit(): Promise<void>;
 	};
+	readonly launchOrigins?: {
+		registerLaunchOrigin(opts: {
+			token?: string;
+			appId?: string;
+			output?: string;
+			rect: { readonly x: number; readonly y: number; readonly width: number; readonly height: number };
+			ttlMs?: number;
+		}): Promise<void>;
+		setAppOrigin(
+			appId: string,
+			rect: { readonly x: number; readonly y: number; readonly width: number; readonly height: number },
+			output?: string
+		): Promise<void>;
+		clearAppOrigin(appId: string, output?: string): Promise<void>;
+	};
 	hasMaximizedOn(output: string): boolean;
 	hasMaximizedOrTiledOn(output: string): boolean;
 	focusWorkspace(idOrIdx: string | number): Promise<void>;
@@ -58,6 +103,19 @@ export interface WmBusClient {
 	moveWindowToWorkspace(windowId: string | number, workspaceIdOrIdx: string | number): Promise<void>;
 	toggleWindowFloating(id?: string | number): Promise<void>;
 	toggleWindowFullscreen(id?: string | number): Promise<void>;
+	toggleColumnTabLock(windowId?: string | number): Promise<void>;
+	toggleWindowTabPin(windowId?: string | number): Promise<void>;
+	closeOtherTabs(windowId?: string | number): Promise<void>;
+	expelWindow(windowId?: string | number): Promise<void>;
+	moveTabLeft(windowId?: string | number): Promise<void>;
+	moveTabRight(windowId?: string | number): Promise<void>;
+	consumeWindowIntoColumn(windowId?: string | number): Promise<void>;
+	expelAllTabs(windowId?: string | number): Promise<void>;
+	toggleColumnTabbedDisplay(windowId?: string | number): Promise<void>;
+	switchPresetColumnWidth(windowId?: string | number): Promise<void>;
+	maximizeColumn(windowId?: string | number): Promise<void>;
+	moveColumnLeft(windowId?: string | number): Promise<void>;
+	moveColumnRight(windowId?: string | number): Promise<void>;
 	setOutputsPower(on: boolean): Promise<void>;
 	dispose(): void;
 }
@@ -74,6 +132,11 @@ export function createWmBusClient(
 		ctx,
 		'wm:windows',
 		{ windows: [], focusedWindow: null }
+	);
+	const colStore = createRetainedValue<{ columns?: WmColumnInfo[]; overviewOpen?: boolean }>(
+		ctx,
+		'wm:columns',
+		{ columns: [], overviewOpen: false }
 	);
 	const outStore = createRetainedValue<{ outputs?: any[]; focusedOutput?: any | null }>(
 		ctx,
@@ -117,6 +180,9 @@ export function createWmBusClient(
 		},
 		get windows() {
 			return winStore.value.windows ?? [];
+		},
+		get columns() {
+			return colStore.value.columns ?? [];
 		},
 		get focusedOutput() {
 			return outStore.value.focusedOutput ?? null;
@@ -198,6 +264,29 @@ export function createWmBusClient(
 				}
 			};
 		},
+		get launchOrigins() {
+			return {
+				async registerLaunchOrigin(opts: {
+					token?: string;
+					appId?: string;
+					output?: string;
+					rect: { readonly x: number; readonly y: number; readonly width: number; readonly height: number };
+					ttlMs?: number;
+				}) {
+					ctx?.emit('wm:register-launch-origin', opts);
+				},
+				async setAppOrigin(
+					appId: string,
+					rect: { readonly x: number; readonly y: number; readonly width: number; readonly height: number },
+					output?: string
+				) {
+					ctx?.emit('wm:set-app-origin', { appId, rect, output });
+				},
+				async clearAppOrigin(appId: string, output?: string) {
+					ctx?.emit('wm:clear-app-origin', { appId, output });
+				}
+			};
+		},
 		hasMaximizedOn(output: string) {
 			if (!output || stateStore.value.overviewOpen) return false;
 			return Boolean(stateStore.value.maximizedByOutput?.[output]);
@@ -224,12 +313,52 @@ export function createWmBusClient(
 		async toggleWindowFullscreen(id?: string | number) {
 			ctx?.emit('wm:toggle-fullscreen', { id });
 		},
+		async toggleColumnTabLock(windowId?: string | number) {
+			ctx?.emit('wm:toggle-column-tab-lock', { windowId });
+		},
+		async toggleWindowTabPin(windowId?: string | number) {
+			ctx?.emit('wm:toggle-window-tab-pin', { windowId });
+		},
+		async closeOtherTabs(windowId?: string | number) {
+			ctx?.emit('wm:close-other-tabs', { windowId });
+		},
+		async expelWindow(windowId?: string | number) {
+			ctx?.emit('wm:expel-window', { windowId });
+		},
+		async moveTabLeft(windowId?: string | number) {
+			ctx?.emit('wm:move-tab-left', { windowId });
+		},
+		async moveTabRight(windowId?: string | number) {
+			ctx?.emit('wm:move-tab-right', { windowId });
+		},
+		async consumeWindowIntoColumn(windowId?: string | number) {
+			ctx?.emit('wm:consume-window-into-column', { windowId });
+		},
+		async expelAllTabs(windowId?: string | number) {
+			ctx?.emit('wm:expel-all-tabs', { windowId });
+		},
+		async toggleColumnTabbedDisplay(windowId?: string | number) {
+			ctx?.emit('wm:toggle-column-tabbed-display', { windowId });
+		},
+		async switchPresetColumnWidth(windowId?: string | number) {
+			ctx?.emit('wm:switch-preset-column-width', { windowId });
+		},
+		async maximizeColumn(windowId?: string | number) {
+			ctx?.emit('wm:maximize-column', { windowId });
+		},
+		async moveColumnLeft(windowId?: string | number) {
+			ctx?.emit('wm:move-column-left', { windowId });
+		},
+		async moveColumnRight(windowId?: string | number) {
+			ctx?.emit('wm:move-column-right', { windowId });
+		},
 		async setOutputsPower(on: boolean) {
 			ctx?.emit('wm:outputs-power', { on });
 		},
 		dispose() {
 			wsStore.dispose();
 			winStore.dispose();
+			colStore.dispose();
 			outStore.dispose();
 			stateStore.dispose();
 		}

@@ -7,11 +7,13 @@
  */
 
 import { subscribeDbusSignal } from '#sys/dbus';
-import { apps, type DesktopAppInfo } from '#sys/desktop';
+import { apps, paths, type DesktopAppInfo } from '#sys/desktop';
 import { getStateDir, JsonStore } from '#sys/storage';
 import type { ModuleContext } from '#host';
 import { launchDesktopApp } from '#ui';
 import type {
+	AudioContract,
+	AudioStreamInfo,
 	CompositorContract,
 	InputModeContract,
 	WindowInfo,
@@ -20,6 +22,11 @@ import type {
 
 export type DockPosition = 'bottom' | 'left' | 'right';
 export type DockVisibility = 'always' | 'dodge-windows' | 'auto-hide';
+
+export interface DockDesktopAction {
+	readonly id: string;
+	readonly name: string;
+}
 
 export interface DockConfig {
 	position: DockPosition;
@@ -30,6 +37,8 @@ export interface DockConfig {
 	leaveDelayMs: number;
 	showSeparator: boolean;
 	multiMonitor: boolean;
+	showFolderStacks: boolean;
+	folderStacks: string[];
 	pinned: string[];
 }
 
@@ -41,6 +50,7 @@ export interface ResolvedDesktopApp {
 	gicon: any | null;
 	appInfo: any | null;
 	executable?: string | null;
+	actions?: readonly DockDesktopAction[];
 }
 
 export interface UnityLauncherState {
@@ -66,6 +76,7 @@ export interface DockAppEntry {
 	urgent: boolean;
 	badgeCount: number;
 	progress: number | null;
+	actions: readonly DockDesktopAction[];
 }
 
 function readOpt<T>(raw: Record<string, unknown>, camel: string, kebab: string): T | undefined {
@@ -120,6 +131,42 @@ function humanizeAppId(rawAppId: string): string {
 		.join(' ');
 }
 
+function expandFolderPath(rawPath: string): string {
+	const trimmed = rawPath.trim().replace(/\/+$/, '');
+	if (!trimmed) return '';
+	if (trimmed === '~' || trimmed.startsWith('~/')) {
+		try {
+			const home = paths.home();
+			if (home) {
+				return trimmed === '~' ? home : `${home}${trimmed.slice(1)}`;
+			}
+		} catch {
+			// ignore
+		}
+	}
+	return trimmed;
+}
+
+function parseFolderStacks(raw: Record<string, unknown>): string[] {
+	const rawVal = readOpt<unknown>(raw, 'folderStacks', 'folder-stacks');
+	const items =
+		rawVal === undefined
+			? ['~/Downloads', '~/Pictures/Screenshots']
+			: typeof rawVal === 'string'
+				? rawVal.split(',')
+				: toStringList(rawVal);
+
+	const out: string[] = [];
+	const seen = new Set<string>();
+	for (const item of items) {
+		const expanded = expandFolderPath(String(item ?? ''));
+		if (!expanded || seen.has(expanded)) continue;
+		seen.add(expanded);
+		out.push(expanded);
+	}
+	return out;
+}
+
 export function parseDockConfig(rawInput: Record<string, unknown> = {}): DockConfig {
 	const raw = rawInput ?? {};
 	const pos = raw.position;
@@ -143,10 +190,12 @@ export function parseDockConfig(rawInput: Record<string, unknown> = {}): DockCon
 		visibility,
 		iconSize: parseNum(readOpt(raw, 'iconSize', 'icon-size'), 38, 24, 72),
 		margin: parseNum(raw.margin, 8, 0, 32),
-		dwellMs: parseNum(readOpt(raw, 'dwellMs', 'dwell-ms'), 150, 0, 1000),
-		leaveDelayMs: parseNum(readOpt(raw, 'leaveDelayMs', 'leave-delay-ms'), 320, 0, 2000),
+		dwellMs: parseNum(readOpt(raw, 'dwellMs', 'dwell-ms'), 60, 0, 1000),
+		leaveDelayMs: parseNum(readOpt(raw, 'leaveDelayMs', 'leave-delay-ms'), 220, 0, 2000),
 		showSeparator: parseBool(readOpt(raw, 'showSeparator', 'show-separator'), true),
 		multiMonitor: parseBool(readOpt(raw, 'multiMonitor', 'multi-monitor'), false),
+		showFolderStacks: parseBool(readOpt(raw, 'showFolderStacks', 'show-folder-stacks'), true),
+		folderStacks: parseFolderStacks(raw),
 		pinned
 	};
 }
@@ -185,7 +234,8 @@ export function consolidateDockEntries(
 			focused: false,
 			urgent: false,
 			badgeCount: 0,
-			progress: null
+			progress: null,
+			actions: resolved?.actions ?? []
 		};
 		byKey.set(key, entry);
 		order.push(key);
@@ -206,6 +256,18 @@ export function consolidateDockEntries(
 		entry.indicatorDots = Math.min(3, entry.runningCount);
 		if (win.focused) entry.focused = true;
 		if (win.urgent) entry.urgent = true;
+		if (win.iconName) {
+			const isDynamicPng = win.iconName.startsWith('/');
+			if (isDynamicPng || (!entry.desktopId && entry.iconName === 'application-x-executable')) {
+				if (win.focused || entry.windows.length === 1 || entry.iconName === 'application-x-executable') {
+					entry.iconName = win.iconName;
+					entry.gicon = null;
+				}
+			}
+		}
+		if (!entry.desktopId && win.title?.trim() && (win.focused || entry.windows.length === 1)) {
+			entry.name = win.title.trim();
+		}
 	}
 
 	if (unityByKey) {
@@ -261,6 +323,15 @@ export class DockStore {
 	compositor = $state.raw<CompositorContract | null>(null);
 	inputMode = $state.raw<InputModeContract | null>(null);
 	thumbs = $state.raw<WindowThumbsContract | null>(null);
+	audio = $state.raw<AudioContract | null>(null);
+
+	get resolvedThumbs(): WindowThumbsContract | null {
+		return this.thumbs ?? this.ctx?.useOptional<WindowThumbsContract>('window-thumbs') ?? null;
+	}
+
+	get resolvedAudio(): AudioContract | null {
+		return this.audio ?? this.ctx?.useOptional<AudioContract>('audio') ?? null;
+	}
 
 	#desktopIndex: Map<string, ResolvedDesktopApp> | null = null;
 	#focusHandler: ((monitorKey?: string) => boolean) | null = null;
@@ -362,7 +433,8 @@ export class DockStore {
 		ctx: ModuleContext<Record<string, unknown>>,
 		compositor: CompositorContract,
 		inputMode: InputModeContract | null = null,
-		thumbs: WindowThumbsContract | null = null
+		thumbs: WindowThumbsContract | null = null,
+		audio: AudioContract | null = null
 	): void {
 		const parsed = parseDockConfig(rawConfig);
 		this.config = parsed;
@@ -370,6 +442,7 @@ export class DockStore {
 		this.compositor = compositor;
 		this.inputMode = inputMode;
 		this.thumbs = thumbs;
+		this.audio = audio;
 		this.visible = true;
 		this.forceReveal = false;
 		this.userSuppressed = false;
@@ -409,6 +482,7 @@ export class DockStore {
 		this.compositor = null;
 		this.inputMode = null;
 		this.thumbs = null;
+		this.audio = null;
 	}
 
 	registerFocusHandler(handler: (monitorKey?: string) => boolean): () => void {
@@ -437,7 +511,10 @@ export class DockStore {
 			iconName: info.icon || 'application-x-executable',
 			gicon: null,
 			appInfo: null,
-			executable: info.executable
+			executable: info.executable,
+			actions: Array.isArray(info.actions)
+				? info.actions.map((a) => ({ id: a.id, name: a.name }))
+				: []
 		};
 	}
 
@@ -445,6 +522,36 @@ export class DockStore {
 		if (this.#desktopIndex) return this.#desktopIndex;
 		const index = new Map<string, ResolvedDesktopApp>();
 		this.#desktopIndex = index;
+
+		const GENERIC_TAILS = new Set([
+			'default',
+			'app',
+			'desktop',
+			'main',
+			'client',
+			'browser',
+			'launcher',
+			'gui'
+		]);
+		const GENERIC_EXECS = new Set([
+			'sh',
+			'bash',
+			'zsh',
+			'fish',
+			'env',
+			'flatpak',
+			'electron',
+			'python',
+			'python3',
+			'node',
+			'java',
+			'xdg-open',
+			'chromium',
+			'google-chrome',
+			'brave',
+			'gtk-launch',
+			'gio'
+		]);
 
 		try {
 			const all = apps.list();
@@ -456,7 +563,7 @@ export class DockStore {
 				index.set(desktopId.toLowerCase(), record);
 
 				const tail = record.key.split('.').pop();
-				if (tail && !index.has(tail)) {
+				if (tail && !GENERIC_TAILS.has(tail) && !index.has(tail)) {
 					index.set(tail, record);
 				}
 				const execBin = String(info.executable ?? '')
@@ -464,7 +571,7 @@ export class DockStore {
 					.pop()
 					?.trim()
 					.toLowerCase();
-				if (execBin && !index.has(execBin)) {
+				if (execBin && !GENERIC_EXECS.has(execBin) && !index.has(execBin)) {
 					index.set(execBin, record);
 				}
 			}
@@ -655,6 +762,138 @@ export class DockStore {
 			console.error(`[shell:dock] Failed launching "${appId}"`);
 		}
 		return ok;
+	}
+
+	launchAppAction(appId: string, actionId: string): boolean {
+		const resolved = this.resolveDesktopApp(appId);
+		const desktopId = resolved?.desktopId || (appId.endsWith('.desktop') ? appId : '');
+		let ok = Boolean(desktopId && apps.launchAction?.(desktopId, actionId));
+		if (!ok && desktopId) {
+			ok = launchDesktopApp({
+				appId: desktopId,
+				actionId
+			});
+		}
+		if (!ok) {
+			console.error(`[shell:dock] Failed launching action "${actionId}" for "${appId}"`);
+		}
+		return ok;
+	}
+
+	findAudioStream(entry: DockAppEntry): AudioStreamInfo | null {
+		const streams = this.resolvedAudio?.streams;
+		if (!streams || streams.length === 0) return null;
+
+		const CHROMIUM_TOKENS = new Set([
+			'helium',
+			'chromium',
+			'chrome',
+			'google-chrome',
+			'brave',
+			'vivaldi',
+			'msedge',
+			'edge',
+			'opera'
+		]);
+		const PWA_ENTRY_RE = /^(?:chrome|chromium|brave|helium|vivaldi|msedge)-/i;
+		const MEDIA_PWA_RE =
+			/(music|youtube|spotify|soundcloud|twitch|netflix|vimeo|tidal|deezer|podcast|radio|plex|jellyfin)/i;
+
+		const normTok = (s: string | undefined): string => {
+			const clean = (s || '').trim().replace(/\.desktop$/i, '').toLowerCase();
+			if (!clean) return '';
+			const last = clean.split('.').pop() ?? clean;
+			return last.replace(/[-_](desktop|bin|wrapper)$/g, '');
+		};
+
+		const directMatch = (candidate: DockAppEntry, st: AudioStreamInfo): boolean => {
+			const stApp = normTok(st.appId);
+			const stName = normTok(st.name);
+			const mediaLower = (st.mediaName || '').trim().toLowerCase();
+
+			const tokens = new Set<string>();
+			for (const raw of [
+				candidate.key,
+				candidate.desktopId ?? '',
+				candidate.appId,
+				candidate.name
+			]) {
+				const t = normTok(raw);
+				if (t) tokens.add(t);
+			}
+
+			if (tokens.has(stApp) || tokens.has(stName)) return true;
+
+			const stAlnum = stName.replace(/[^a-z0-9]/g, '');
+			if (stAlnum.length >= 3) {
+				for (const tok of tokens) {
+					const tokAlnum = tok.replace(/[^a-z0-9]/g, '');
+					if (tokAlnum.length >= 3 && (stAlnum.includes(tokAlnum) || tokAlnum.includes(stAlnum))) {
+						return true;
+					}
+				}
+			}
+
+			if (mediaLower.length >= 4) {
+				for (const w of candidate.windows) {
+					const wt = (w.title || '').trim().toLowerCase();
+					if (wt.length >= 4 && (wt.includes(mediaLower) || mediaLower.includes(wt))) {
+						return true;
+					}
+				}
+			}
+			return false;
+		};
+
+		let fallback: AudioStreamInfo | null = null;
+		for (const st of streams) {
+			if (directMatch(entry, st)) {
+				if (st.active && !st.muted) return st;
+				if (!fallback) fallback = st;
+			}
+		}
+		if (fallback) return fallback;
+
+		const isPwa = (e: DockAppEntry): boolean =>
+			PWA_ENTRY_RE.test(e.key) || PWA_ENTRY_RE.test(e.appId);
+		if (entry.runningCount === 0 || !isPwa(entry)) return null;
+
+		const runningPwas = this.entries.filter((e) => e.runningCount > 0 && isPwa(e));
+		if (runningPwas.length === 0) return null;
+
+		const bestPwa =
+			runningPwas.find(
+				(e) =>
+					MEDIA_PWA_RE.test(e.key) ||
+					MEDIA_PWA_RE.test(e.appId) ||
+					MEDIA_PWA_RE.test(e.name) ||
+					e.windows.some((w) => MEDIA_PWA_RE.test(w.title || ''))
+			) ??
+			runningPwas.find((e) => e.focused) ??
+			runningPwas[0];
+		if (!bestPwa || bestPwa.key !== entry.key) return null;
+
+		for (const st of streams) {
+			const stApp = normTok(st.appId);
+			const stName = normTok(st.name);
+			if (!CHROMIUM_TOKENS.has(stApp) && !CHROMIUM_TOKENS.has(stName)) continue;
+
+			const hasDirectBrowserEntry = this.entries.some(
+				(e) => !isPwa(e) && directMatch(e, st)
+			);
+			if (hasDirectBrowserEntry) continue;
+
+			if (st.active && !st.muted) return st;
+			if (!fallback) fallback = st;
+		}
+		return fallback;
+	}
+
+	async toggleEntryAudioMute(entry: DockAppEntry): Promise<void> {
+		const audioApi = this.resolvedAudio;
+		const st = this.findAudioStream(entry);
+		if (!audioApi || !st) return;
+		await audioApi.toggleStreamMute(st.id);
 	}
 
 	launchAppWithFiles(appId: string, files: readonly string[]): boolean {

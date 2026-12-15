@@ -23,6 +23,7 @@
 	import type { PortalContract } from './deps.types.ts';
 	import {
 		AuthScreen,
+		getA11yStore,
 		getSharedWmBusClient,
 		MatIcon,
 		type A11ySettingsState,
@@ -59,7 +60,8 @@
 	const inputMode = $derived(activeCtx?.useOptional<InputModeContract>('input-mode'));
 	const portal = $derived(activeCtx?.useOptional<PortalContract>('portal'));
 
-	const isTablet = $derived(Boolean(inputMode?.tabletMode));
+	const a11yStore = getA11yStore();
+	const isTablet = $derived(Boolean(a11yStore.current.largeTargets));
 	const showOskBtn = $derived(
 		Boolean(inputMode && (inputMode.oskAvailable || inputMode.tabletMode || inputMode.hasTouch))
 	);
@@ -129,6 +131,7 @@
 	let promptText = $state('Enter password…');
 	let authenticating = $state(false);
 	let errorMessage = $state('');
+	let errorSeq = $state(0);
 	let a11yOpen = $state(false);
 	let sessionPickerOpen = $state(false);
 	let userPickerOpen = $state(false);
@@ -169,7 +172,8 @@
 		const c = activeCtx;
 		syncGreeterSettings(c);
 		if (!c?.on) return;
-		return c.on('host:setting-changed', (ev: { moduleId?: string; key?: string; value?: unknown }) => {
+		const offApplied = c.on('host:config-applied', () => syncGreeterSettings(c));
+		const offChanged = c.on('host:setting-changed', (ev: { moduleId?: string; key?: string; value?: unknown }) => {
 			if (ev?.moduleId !== 'greeter') return;
 			if (ev.key === 'defaultSession') {
 				const next = typeof ev.value === 'string' ? ev.value.trim() : '';
@@ -182,6 +186,10 @@
 				showPowerActions = ev.value !== false;
 			}
 		});
+		return () => {
+			offApplied?.();
+			offChanged?.();
+		};
 	});
 
 	const screenMonitors = $derived<AuthScreenMonitor[]>(
@@ -235,6 +243,34 @@
 						: 'battery_alert'
 	);
 
+	function clearError(): void {
+		errorMessage = '';
+	}
+
+	function focusPasswordEntry(): void {
+		try {
+			entryWidget?.grab_focus?.();
+		} catch {
+			// ignore
+		}
+	}
+
+	function focusUsernameEntry(): void {
+		try {
+			usernameEntryWidget?.grab_focus?.();
+		} catch {
+			// ignore
+		}
+	}
+
+	function setError(msg: string, focusTarget: 'password' | 'username' | 'none' = 'password'): void {
+		errorMessage = msg;
+		errorSeq += 1;
+		announce(activeWindowWidget, msg, 'high');
+		if (focusTarget === 'username') focusUsernameEntry();
+		else if (focusTarget === 'password') focusPasswordEntry();
+	}
+
 	function selectSession(idx: number): void {
 		if (authenticating) return;
 		const s = sessions[idx];
@@ -242,11 +278,7 @@
 		selectedSessionIdx = idx;
 		sessionPickerOpen = false;
 		announce(activeWindowWidget, `Session selected: ${s.name}`, 'medium');
-		try {
-			entryWidget?.grab_focus?.();
-		} catch {
-			// ignore
-		}
+		focusPasswordEntry();
 	}
 
 	function selectUser(idx: number): void {
@@ -258,15 +290,11 @@
 		manualUsername = '';
 		selectedUserIdx = idx;
 		userPickerOpen = false;
-		errorMessage = '';
+		clearError();
 		infoMessage = '';
 		promptText = 'Enter password…';
 		announce(activeWindowWidget, `User selected: ${u.displayName}`, 'medium');
-		try {
-			entryWidget?.grab_focus?.();
-		} catch {
-			// ignore
-		}
+		focusPasswordEntry();
 	}
 
 	async function hydrateKeyboardLayoutsAsync(isDisposed: () => boolean): Promise<void> {
@@ -330,23 +358,15 @@
 		const next = enable !== undefined ? enable : !manualUserMode;
 		void cancelPendingSession();
 		manualUserMode = next;
-		errorMessage = '';
+		clearError();
 		infoMessage = '';
 		if (!next) {
 			manualUsername = '';
-			try {
-				entryWidget?.grab_focus?.();
-			} catch {
-				// ignore
-			}
+			focusPasswordEntry();
 			announce(activeWindowWidget, `User selected: ${activeUser.displayName}`, 'medium');
 		} else {
 			announce(activeWindowWidget, 'Enter username manually', 'medium');
-			try {
-				usernameEntryWidget?.grab_focus?.();
-			} catch {
-				// focusOnMount handles initial focus when the entry mounts
-			}
+			focusUsernameEntry();
 		}
 	}
 
@@ -377,13 +397,7 @@
 			: activeUser.username;
 
 		if (!awaitingChallenge && (!targetUsername || /[\0\r\n]/.test(targetUsername))) {
-			errorMessage = 'Enter a username';
-			announce(activeWindowWidget, errorMessage, 'high');
-			try {
-				usernameEntryWidget?.grab_focus?.();
-			} catch {
-				// ignore
-			}
+			setError('Enter a username', 'username');
 			return;
 		}
 
@@ -391,13 +405,12 @@
 		const pw = typeof live === 'string' && live.length > 0 ? live : password;
 
 		if (!pw && !isDemo && (!awaitingChallenge || promptType === 'secret')) {
-			errorMessage = promptType === 'visible' ? 'Enter a response' : 'Enter your password';
-			announce(activeWindowWidget, errorMessage, 'high');
+			setError(promptType === 'visible' ? 'Enter a response' : 'Enter your password', 'password');
 			return;
 		}
 
 		if (isDemo) {
-			errorMessage = '';
+			clearError();
 			infoMessage = '';
 			password = '';
 			announce(activeWindowWidget, 'Demo sign-in succeeded', 'medium');
@@ -439,10 +452,6 @@
 				if (resp.type === 'success') break;
 				if (resp.type === 'error') {
 					await client.request({ type: 'cancel_session' }).catch(() => {});
-					errorMessage =
-						resp.description?.trim() ||
-						(resp.error_type === 'auth_error' ? 'Incorrect password' : 'Authentication failed');
-					announce(activeWindowWidget, errorMessage, 'high');
 					awaitingChallenge = false;
 					password = '';
 					showPassword = false;
@@ -452,10 +461,14 @@
 					authenticating = false;
 					try {
 						entryWidget?.set_text?.('');
-						entryWidget?.grab_focus?.();
 					} catch {
 						// ignore
 					}
+					setError(
+						resp.description?.trim() ||
+							(resp.error_type === 'auth_error' ? 'Incorrect password' : 'Authentication failed'),
+						'password'
+					);
 					return;
 				}
 
@@ -463,8 +476,7 @@
 					if (resp.auth_message_type === 'info' || resp.auth_message_type === 'error') {
 						if (resp.auth_message) {
 							if (resp.auth_message_type === 'error') {
-								errorMessage = resp.auth_message;
-								announce(activeWindowWidget, resp.auth_message, 'high');
+								setError(resp.auth_message, 'none');
 							} else {
 								infoMessage = resp.auth_message;
 								promptText = resp.auth_message;
@@ -503,8 +515,6 @@
 
 			if (resp.type !== 'success') {
 				await client.request({ type: 'cancel_session' }).catch(() => {});
-				errorMessage = 'Authentication failed';
-				announce(activeWindowWidget, errorMessage, 'high');
 				awaitingChallenge = false;
 				password = '';
 				showPassword = false;
@@ -512,16 +522,21 @@
 				promptText = 'Enter password…';
 				infoMessage = '';
 				authenticating = false;
+				try {
+					entryWidget?.set_text?.('');
+				} catch {
+					// ignore
+				}
+				setError('Authentication failed', 'password');
 				return;
 			}
 
 			const cmd = session.exec ? splitExecArgv(session.exec) : [];
 			if (cmd.length === 0) {
 				await client.request({ type: 'cancel_session' }).catch(() => {});
-				errorMessage = 'No desktop session available in /usr/share/wayland-sessions';
-				announce(activeWindowWidget, errorMessage, 'high');
 				awaitingChallenge = false;
 				authenticating = false;
+				setError('No desktop session available in /usr/share/wayland-sessions', 'password');
 				return;
 			}
 
@@ -532,12 +547,11 @@
 			const startResp = await client.request({ type: 'start_session', cmd, env });
 			if (startResp.type !== 'success') {
 				await client.request({ type: 'cancel_session' }).catch(() => {});
-				errorMessage = startResp.description || 'Failed to start session';
-				announce(activeWindowWidget, errorMessage, 'high');
 				awaitingChallenge = false;
 				promptType = 'secret';
 				promptText = 'Enter password…';
 				authenticating = false;
+				setError(startResp.description || 'Failed to start session', 'password');
 				return;
 			}
 
@@ -557,9 +571,8 @@
 			awaitingChallenge = false;
 			promptType = 'secret';
 			promptText = 'Enter password…';
-			errorMessage = err instanceof Error ? err.message : 'Login error';
-			announce(activeWindowWidget, errorMessage, 'high');
 			authenticating = false;
+			setError(err instanceof Error ? err.message : 'Login error', 'password');
 		}
 	}
 
@@ -589,8 +602,7 @@
 		}
 		confirmPower = null;
 		void triggerLogindPowerAsync(action).catch((err) => {
-			errorMessage = err instanceof Error ? err.message : `Failed to ${action}`;
-			announce(activeWindowWidget, errorMessage, 'high');
+			setError(err instanceof Error ? err.message : `Failed to ${action}`, 'none');
 		});
 	}
 
@@ -604,18 +616,22 @@
 	function handleEscape(): void {
 		if (sessionPickerOpen) {
 			sessionPickerOpen = false;
+			focusPasswordEntry();
 			return;
 		}
 		if (userPickerOpen) {
 			userPickerOpen = false;
+			focusPasswordEntry();
 			return;
 		}
 		if (a11yOpen) {
 			a11yOpen = false;
+			focusPasswordEntry();
 			return;
 		}
 		if (awaitingChallenge) {
 			void cancelPendingSession();
+			focusPasswordEntry();
 			return;
 		}
 		if (confirmPower) {
@@ -713,12 +729,16 @@
 	awaitingSecondFactor={awaitingChallenge}
 	passwordValue={password}
 	{showPassword}
-	onPasswordInput={(val) => (password = val)}
+	onPasswordInput={(val) => {
+		if (val.length > 0 && errorMessage) clearError();
+		password = val;
+	}}
 	onToggleShowPassword={() => (showPassword = !showPassword)}
 	onSubmit={() => void handleSubmit()}
 	submitLabel="Sign in"
 	{authenticating}
 	{errorMessage}
+	{errorSeq}
 	statusLine={activeStatusLine}
 	{showPowerActions}
 	showDisplayOff={false}
@@ -878,6 +898,7 @@
 				<box
 					type="overlay"
 					class="lock-auth-capsule"
+					class:has-error={Boolean(errorMessage) && !manualUsername.trim()}
 					width-request={396}
 					spacing={6}
 					halign="center"
@@ -901,15 +922,11 @@
 							}
 						}}
 						oninput={(val: string) => {
-							manualUsername = val ?? '';
+							const next = val ?? '';
+							if (next.length > 0 && errorMessage) clearError();
+							manualUsername = next;
 						}}
-						onactivate={() => {
-							try {
-								entryWidget?.grab_focus?.();
-							} catch {
-								// ignore
-							}
-						}}
+						onactivate={focusPasswordEntry}
 					/>
 				</box>
 			</overlay>
@@ -940,9 +957,11 @@
 					accessible-role="menu"
 					aria-label="Select desktop session"
 				>
+					<label xalign={0} class="lock-picker-title">DESKTOP SESSION</label>
 					{#each sessions as s, idx (s.id)}
 						<button
-							class="shell-list-btn shell-ctx-item"
+							class="shell-list-btn shell-ctx-item lock-picker-row"
+							class:selected={idx === selectedSessionIdx}
 							focusable
 							accessible-role="menu-item-radio"
 							aria-checked={idx === selectedSessionIdx}
@@ -956,8 +975,11 @@
 									class={idx === selectedSessionIdx ? 'shell-primary-icon' : 'shell-muted'}
 								/>
 								<label hexpand xalign={0} class="lock-pill-text">
-									{s.name}{s.isWayland ? '' : ' (X11)'}
+									{s.name}
 								</label>
+								{#if !s.isWayland}
+									<label class="lock-picker-badge">X11</label>
+								{/if}
 								{#if idx === selectedSessionIdx}
 									<MatIcon name="check" size={16} class="shell-primary-icon" />
 								{/if}
@@ -989,9 +1011,11 @@
 					accessible-role="menu"
 					aria-label="Select user"
 				>
+					<label xalign={0} class="lock-picker-title">SWITCH ACCOUNT</label>
 					{#each users as u, idx (u.username)}
 						<button
-							class="shell-list-btn shell-ctx-item"
+							class="shell-list-btn shell-ctx-item lock-picker-row"
+							class:selected={!manualUserMode && idx === selectedUserIdx}
 							focusable
 							accessible-role="menu-item-radio"
 							aria-checked={!manualUserMode && idx === selectedUserIdx}
@@ -1013,7 +1037,8 @@
 						</button>
 					{/each}
 					<button
-						class="shell-list-btn shell-ctx-item"
+						class="shell-list-btn shell-ctx-item lock-picker-row"
+						class:selected={manualUserMode}
 						focusable
 						accessible-role="menu-item"
 						aria-label="Other user"

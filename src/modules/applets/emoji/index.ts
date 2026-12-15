@@ -92,9 +92,9 @@ export const emojiModule: ModuleBehavior<EmojiModuleConfig> = {
 				return { cleared: true };
 			},
 			toggle: () => {
-				const hasBar = Boolean(ctx.getActiveModules?.().some((m) => m.id === 'bar'));
+				const hasBar = Boolean(ctx.hasCapability?.('bar-host'));
 				if (hasBar) {
-					ctx.emit('bar:toggle-panel', { id: 'emoji' });
+					ctx.emit('panel:toggle', { id: 'emoji' });
 				} else {
 					ctx.emit('emoji:toggle');
 				}

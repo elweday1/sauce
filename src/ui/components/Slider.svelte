@@ -11,7 +11,7 @@
 	 * - Sleeps at 0.0% CPU whenever settled.
 	 */
 	import Cairo from 'cairo';
-	import { desktopStyle, getGI, isReducedMotion, setup, SignalScope } from '#gtk';
+	import { desktopStyle, getGI, isReducedMotion, safeRemoveController, setup, SignalScope } from '#gtk';
 	import {
 		getRefreshRateDt,
 		scaleSpringDt,
@@ -170,6 +170,26 @@
 		cr.closePath();
 	}
 
+	function asymRoundedRectV(
+		cr: any,
+		x: number,
+		y: number,
+		w: number,
+		h: number,
+		rTop: number,
+		rBottom: number
+	) {
+		if (w <= 0.5 || h <= 0.5) return;
+		const rt = Math.min(rTop, w / 2, h / 2);
+		const rb = Math.min(rBottom, w / 2, h / 2);
+		cr.newSubPath();
+		cr.arc(x + w - rt, y + rt, rt, -Math.PI / 2, 0);
+		cr.arc(x + w - rb, y + h - rb, rb, 0, Math.PI / 2);
+		cr.arc(x + rb, y + h - rb, rb, Math.PI / 2, Math.PI);
+		cr.arc(x + rt, y + rt, rt, Math.PI, (3 * Math.PI) / 2);
+		cr.closePath();
+	}
+
 	const hasDetent = $derived(
 		typeof stickyDetent === 'number' &&
 			Number.isFinite(stickyDetent) &&
@@ -227,13 +247,13 @@
 		const pad =
 			size === 'capsule'
 				? 2
-				: orientation === 'vertical'
-					? 6
+				: size === 'tile'
+					? 4
 					: size === 'xs'
-						? 8
-						: size === 'tile'
-							? 10
-							: 12;
+						? 6
+						: orientation === 'vertical'
+							? 8
+							: 10;
 		if (orientation === 'vertical') {
 			const usable = Math.max(1, height - pad * 2);
 			const rawRatio = Math.max(0, Math.min(1, 1 - (y - pad) / usable));
@@ -261,7 +281,7 @@
 		const isSm = size === 'sm';
 		const isCapsule = size === 'capsule';
 		const isVertical = orientation === 'vertical';
-		const padX = isCapsule ? 1 : isXs ? 8 : isTile ? 10 : 12;
+		const padX = isCapsule ? 1 : isTile ? 4 : isXs ? 6 : 10;
 
 		const indicatorForm = desktopStyle.getToken<string>('indicator.form', 'continuous');
 		const indicatorHandle = desktopStyle.getToken<string>('indicator.handle', 'knob');
@@ -472,8 +492,196 @@
 			return;
 		}
 
-		/* --- Vertical Non-Capsule Slider (for Matte / Fader / Hairline / Expressive themes) --- */
+		/* --- Vertical Slider --- */
 		if (isVertical) {
+			if (isExpressive) {
+				const vPad = isTile ? 4 : isXs ? 6 : 10;
+				const usableH = Math.max(12, height - vPad * 2);
+				const cx = width / 2;
+				const handleY = vPad + (1 - ratio) * usableH;
+
+				const trackW = Math.max(
+					8,
+					Math.min(
+						18,
+						isXs
+							? Math.min(10, indicatorThickness)
+							: isTile
+								? Math.min(13, indicatorThickness)
+								: isSm
+									? Math.min(13, indicatorThickness)
+									: Math.max(12, indicatorThickness)
+					)
+				);
+				const outerR =
+					corner === 'sharp'
+						? 0
+						: corner === 'crisp'
+							? Math.min(shapeRadius, trackW / 2)
+							: trackW / 2;
+				const innerR = corner === 'sharp' ? 0 : isXs ? 1.8 : 2.0;
+				const trackX = cx - trackW / 2;
+
+				const restHandleH = isXs ? 3.5 : isTile ? 3.8 : 4.0;
+				const handleH = Math.max(2.0, restHandleH - pressAnim * (restHandleH - 2.0));
+				const baseHandleW = isXs ? 15 : isTile ? 19 : isSm ? 21 : 24;
+				const handleW = Math.min(width - 4, baseHandleW + pressAnim * 2.0 + hoverAnim * 0.6);
+				const gap = isXs ? 4.0 : isTile ? 4.5 : isSm ? 5.0 : 6.0;
+
+				const activeTop = handleY + handleH / 2 + gap;
+				const activeBottom = height - vPad;
+				const activeH = activeBottom - activeTop;
+
+				const inactiveTop = vPad;
+				const inactiveBottom = handleY - handleH / 2 - gap;
+				const inactiveH = inactiveBottom - inactiveTop;
+
+				const detentY = hasDetent ? vPad + (1 - detentRatio) * usableH : -1;
+				const stopDotR = isXs ? 1.4 : isTile ? 1.6 : isSm ? 1.75 : 2.0;
+
+				// 1. Active Track (bottom segment, cleanly split below handle)
+				if (activeH > 1.5) {
+					cr.save();
+					asymRoundedRectV(cr, trackX, activeTop, trackW, activeH, innerR, outerR);
+					if (muted || disabled) {
+						cr.setSourceRGBA(fgR, fgG, fgB, pal.highContrast ? 0.45 : 0.32);
+					} else {
+						cr.setSourceRGBA(ar, ag, ab, 1.0);
+					}
+					cr.fill();
+					if (pal.highContrast) {
+						cr.setSourceRGBA(fgR, fgG, fgB, 0.95);
+						cr.setLineWidth(1.5);
+						asymRoundedRectV(cr, trackX, activeTop, trackW, activeH, innerR, outerR);
+						cr.stroke();
+					}
+					cr.restore();
+				}
+
+				// 2. Inactive Track (top segment, cleanly split above handle)
+				if (inactiveH > 1.5) {
+					cr.save();
+					asymRoundedRectV(cr, trackX, inactiveTop, trackW, inactiveH, outerR, innerR);
+					if (pal.highContrast) {
+						cr.setSourceRGBA(fgR, fgG, fgB, 0.22);
+						cr.fillPreserve();
+						cr.setSourceRGBA(fgR, fgG, fgB, 0.9);
+						cr.setLineWidth(1.5);
+						cr.stroke();
+					} else if (muted || disabled) {
+						cr.setSourceRGBA(fgR, fgG, fgB, pal.isLight ? 0.14 : 0.15);
+						cr.fill();
+					} else if (pal.isLight) {
+						cr.setSourceRGBA(ar, ag, ab, 0.2);
+						cr.fill();
+					} else {
+						const tr = pr * 0.68 + ar * 0.32;
+						const tg = pg * 0.68 + ag * 0.32;
+						const tb = pb * 0.68 + ab * 0.32;
+						cr.setSourceRGBA(tr, tg, tb, 0.42);
+						cr.fill();
+					}
+
+					if (indicatorStops && inactiveH > outerR * 1.9) {
+						cr.newSubPath();
+						cr.arc(cx, vPad + outerR, stopDotR, 0, Math.PI * 2);
+						if (muted || disabled) {
+							cr.setSourceRGBA(fgR, fgG, fgB, 0.38);
+						} else {
+							cr.setSourceRGBA(ar, ag, ab, pal.isLight ? 0.85 : 0.92);
+						}
+						cr.fill();
+					}
+					cr.restore();
+				}
+
+				// 2b. Sticky Detent Marker
+				if (
+					hasDetent &&
+					detentY >= vPad + outerR &&
+					detentY <= height - vPad - outerR &&
+					Math.abs(detentY - handleY) > handleH / 2 + gap + stopDotR
+				) {
+					cr.save();
+					const detentInActive = detentY > activeTop;
+					cr.newSubPath();
+					cr.arc(cx, detentY, stopDotR, 0, Math.PI * 2);
+					if (detentInActive) {
+						if (pal.isLight) {
+							cr.setSourceRGBA(1, 1, 1, 0.86);
+						} else {
+							cr.setSourceRGBA(0.06, 0.08, 0.12, 0.72);
+						}
+					} else {
+						cr.setSourceRGBA(ar, ag, ab, 0.75);
+					}
+					cr.fill();
+					cr.restore();
+				}
+
+				// 3. State-layer halo
+				const stateAlpha = Math.max(hoverAnim * 0.14, pressAnim * 0.22, focusVisible ? 0.18 : 0);
+				if (stateAlpha > 0.01 && !disabled) {
+					cr.save();
+					const haloH = Math.min(handleH + gap * 1.4, handleH + 8);
+					const haloW = Math.min(width, handleW + 4);
+					const haloR = Math.min(haloW, haloH) / 2;
+					asymRoundedRect(
+						cr,
+						cx - haloW / 2,
+						handleY - haloH / 2,
+						haloW,
+						haloH,
+						haloR,
+						haloR
+					);
+					cr.setSourceRGBA(ar, ag, ab, stateAlpha);
+					cr.fill();
+					cr.restore();
+				}
+
+				// 4. Horizontal Rounded Bar Handle
+				cr.save();
+				const thumbR = Math.min(handleW, handleH) / 2;
+				asymRoundedRect(
+					cr,
+					cx - handleW / 2,
+					handleY - handleH / 2,
+					handleW,
+					handleH,
+					thumbR,
+					thumbR
+				);
+				if (muted || disabled) {
+					cr.setSourceRGBA(fgR, fgG, fgB, pal.highContrast ? 0.65 : 0.5);
+				} else {
+					cr.setSourceRGBA(ar, ag, ab, 1.0);
+				}
+				cr.fill();
+				cr.restore();
+
+				// 5. Keyboard-only focus ring
+				if (focusVisible && !disabled) {
+					cr.save();
+					const ringPad = 1.5;
+					asymRoundedRect(
+						cr,
+						ringPad,
+						ringPad,
+						Math.max(4, width - ringPad * 2),
+						Math.max(4, height - ringPad * 2),
+						Math.min(8, (width - ringPad * 2) / 2),
+						Math.min(8, (width - ringPad * 2) / 2)
+					);
+					cr.setSourceRGBA(ar, ag, ab, 0.95);
+					cr.setLineWidth(pal.highContrast ? 2.5 : 1.75);
+					cr.stroke();
+					cr.restore();
+				}
+				return;
+			}
+
+			/* --- Non-Expressive Vertical Slider (Matte / Fader / Hairline / Segmented) --- */
 			const vPad = 6;
 			const usableH = Math.max(12, height - vPad * 2);
 			const cx = width / 2;
@@ -775,7 +983,16 @@
 		// chunky full-pill outer track, crisp 2px inner corners, 6px handle gap, tall vertical bar handle
 		const trackH = Math.max(
 			8,
-			Math.min(18, isXs ? Math.min(10, indicatorThickness) : isTile ? Math.min(12, indicatorThickness) : isSm ? Math.min(13, indicatorThickness) : Math.max(12, indicatorThickness))
+			Math.min(
+				18,
+				isXs
+					? Math.min(10, indicatorThickness)
+					: isTile
+						? Math.min(13, indicatorThickness)
+						: isSm
+							? Math.min(13, indicatorThickness)
+							: Math.max(12, indicatorThickness)
+			)
 		);
 		const outerR = corner === 'sharp' ? 0 : corner === 'crisp' ? Math.min(shapeRadius, trackH / 2) : trackH / 2;
 		const innerR = corner === 'sharp' ? 0 : isXs ? 1.8 : 2.0;
@@ -784,7 +1001,7 @@
 		// Google M3 Expressive handle: 4px vertical rounded bar at rest, narrowing cleanly to 2px on press
 		const restHandleW = isXs ? 3.5 : isTile ? 3.8 : 4.0;
 		const handleW = Math.max(2.0, restHandleW - pressAnim * (restHandleW - 2.0));
-		const baseHandleH = isXs ? 16 : isTile ? 19 : isSm ? 22 : 28;
+		const baseHandleH = isXs ? 15 : isTile ? 19 : isSm ? 21 : 24;
 		const handleH = Math.min(height - 2, baseHandleH + pressAnim * 2.0 + hoverAnim * 0.6);
 		const gap = isXs ? 4.0 : isTile ? 4.5 : isSm ? 5.0 : 6.0;
 
@@ -1132,7 +1349,7 @@
 				wakeAnimation();
 			});
 			widget.add_controller?.(drag);
-			scope.add(() => widget.remove_controller?.(drag));
+			scope.add(() => safeRemoveController(widget, drag));
 
 			// Hover animation
 			const motion = new Gtk.EventControllerMotion();
@@ -1145,7 +1362,7 @@
 				wakeAnimation();
 			});
 			widget.add_controller?.(motion);
-			scope.add(() => widget.remove_controller?.(motion));
+			scope.add(() => safeRemoveController(widget, motion));
 
 			// Discrete scroll-wheel stepping (lets smooth trackpad scroll pass through to parent ScrolledWindow)
 			const scroll = new Gtk.EventControllerScroll({
@@ -1171,7 +1388,7 @@
 				return true;
 			});
 			widget.add_controller?.(scroll);
-			scope.add(() => widget.remove_controller?.(scroll));
+			scope.add(() => safeRemoveController(widget, scroll));
 
 			// Keyboard focus tracking (redraw on focus/focus-visible changes; never show ring on mouse click)
 			if (Gtk.EventControllerFocus) {
@@ -1184,7 +1401,7 @@
 					widget.queue_draw?.();
 				});
 				widget.add_controller?.(focusCtrl);
-				scope.add(() => widget.remove_controller?.(focusCtrl));
+				scope.add(() => safeRemoveController(widget, focusCtrl));
 			}
 
 			// Full keyboard control via EventControllerKey
@@ -1240,7 +1457,7 @@
 					}
 				);
 				widget.add_controller?.(keyCtrl);
-				scope.add(() => widget.remove_controller?.(keyCtrl));
+				scope.add(() => safeRemoveController(widget, keyCtrl));
 			}
 		}
 

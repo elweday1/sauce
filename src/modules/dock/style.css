@@ -24,35 +24,35 @@ window.dock-edge-hotspot {
 	background-color: transparent;
 }
 
-/* Headroom inside revealer so Gaussian-magnified & lifted icons never clip */
+/* Headroom inside revealer so 1.48x magnified icons & in-window floating pill never clip */
 .dock-stage {
-	padding: 14px 14px 2px 14px;
+	padding: 58px 26px 4px 26px;
 }
 
 .dock-stage.dock-pos-left {
-	padding: 14px 14px 14px 2px;
+	padding: 26px 58px 26px 4px;
 }
 
 .dock-stage.dock-pos-right {
-	padding: 14px 2px 14px 14px;
+	padding: 26px 4px 26px 58px;
 }
 
-/* ==================== FROSTED DOCK CAPSULE ==================== */
+/* ==================== macOS FROSTED DOCK SHELF ==================== */
 
 .shell-dock-surface {
-	padding: 6px 9px;
-	border-radius: var(--shell-radius-modal);
+	padding: 6px 12px 5px 12px;
+	border-radius: var(--shell-radius-card);
 	background-color: var(--shell-glass-bar);
 	background-image: var(--shell-glass-sheen);
-	border: 1px solid var(--shell-border-strong);
-	box-shadow: none;
+	border: 1px solid var(--shell-border);
+	box-shadow: var(--shell-shadow-bar);
 }
 
 .shell-dock-surface.vertical {
-	padding: 9px 6px;
+	padding: 12px 6px 12px 5px;
 }
 
-/* ==================== ZERO-JITTER DOCK ITEMS ==================== */
+/* ==================== PURE FLOATING macOS DOCK ITEMS ==================== */
 
 @keyframes dock-urgent-pulse {
 	0%, 100% {
@@ -63,19 +63,17 @@ window.dock-edge-hotspot {
 	}
 }
 
-/* Hit-tested button stays 100% spatially stationary — ZERO transform here! */
+/* Hit-tested button stays 100% spatially stationary — ZERO hover/focus box! */
 button.dock-item {
 	min-width: 48px;
 	min-height: 48px;
-	padding: 5px;
-	border-radius: var(--shell-radius-control, 13px);
+	padding: 3px 4px 2px 4px;
+	border-radius: var(--shell-radius-control);
 	background-color: transparent;
 	background-image: none;
-	border: 1px solid transparent;
+	border: none;
 	box-shadow: none;
-	transition:
-		background-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
-		border-color var(--shell-dur-fast) ease;
+	transition: background-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1);
 }
 
 button.dock-item:focus-visible,
@@ -85,52 +83,36 @@ button.dock-preview-close:focus-visible {
 	outline-offset: 2px;
 }
 
-button.dock-item:hover,
-button.dock-item.mag-0 {
-	background-color: var(--shell-pill-hover-bg);
-	border-color: var(--shell-pill-hover-border);
-}
-
-button.dock-item.focused {
-	background-color: var(--shell-pill-active-bg);
-	border-color: color-mix(in srgb, var(--shell-secondary) 48%, transparent);
-}
-
-button.dock-item.urgent {
-	border-color: color-mix(in srgb, var(--shell-warn) 72%, transparent);
-}
-
 button.dock-item.dnd-drop-over {
-	background-color: color-mix(in srgb, var(--shell-primary) 26%, transparent);
-	border-color: var(--shell-secondary);
+	background-color: rgba(255, 255, 255, 0.12);
 }
 
 button.dock-item.dnd-drop-over .dock-icon-visual {
 	transform: scale(1.12);
 }
 
-/* Spring drag-to-reorder & drag-off unpin states */
+/* Subtle drag-to-reorder & drag-off unpin states */
 .dock-pinned-slot.dragging {
 	opacity: 0;
 }
 
 .dock-drop-shadow {
-	border-radius: var(--shell-radius-control, 13px);
-	border: 1.5px dashed color-mix(in srgb, var(--shell-secondary) 62%, transparent);
-	background-color: color-mix(in srgb, var(--shell-primary) 16%, transparent);
+	border-radius: var(--shell-radius-control);
+	border: none;
+	background-color: rgba(255, 255, 255, 0.06);
 }
 
 .dock-drag-overlay {
-	border-radius: var(--shell-radius-control, 12px);
-	background-color: color-mix(in srgb, var(--shell-surface-elevated) 86%, var(--shell-primary) 14%);
-	border: 1.5px solid color-mix(in srgb, var(--shell-secondary) 76%, transparent);
+	border-radius: var(--shell-radius-control);
+	background-color: transparent;
+	border: none;
 	box-shadow: none;
 }
 
 .dock-drag-overlay.unpin-hint {
-	background-color: var(--shell-danger-bg);
-	border-color: var(--shell-danger);
-	opacity: 0.72;
+	background-color: transparent;
+	border: none;
+	opacity: 0.48;
 }
 
 /* Visually animated icon layer (`Gtk.Fixed` + GPU `Gsk.Transform` drives hover wave!) */
@@ -140,8 +122,11 @@ button.dock-item.dnd-drop-over .dock-icon-visual {
 }
 
 button.dock-item:active .dock-icon-visual {
-	transform: scale(0.93);
-	transition: transform var(--shell-dur-micro) cubic-bezier(0.2, 0, 0, 1);
+	transform: scale(0.91);
+	opacity: 0.85;
+	transition:
+		transform var(--shell-dur-micro) cubic-bezier(0.2, 0, 0, 1),
+		opacity var(--shell-dur-micro) ease;
 }
 
 /* Launch hop is driven on GPU via MagneticDockWave Gsk.Transform (zero competing CSS bounce) */
@@ -149,36 +134,27 @@ button.dock-item.urgent .dock-icon-visual {
 	animation: dock-urgent-pulse calc(1500ms * var(--shell-anim-scale)) ease-in-out 3;
 }
 
-/* ==================== RUNNING INDICATOR DOTS & SEPARATOR ==================== */
+/* ==================== macOS RUNNING INDICATOR DOT & HAIRLINE SEPARATOR ==================== */
 
 .dock-dots {
-	min-height: 5px;
-	min-width: 5px;
+	min-height: 6px;
+	min-width: 6px;
 }
 
 .dock-dot {
-	min-width: 5px;
-	min-height: 5px;
-	border-radius: var(--shell-radius-chip);
-	background-color: var(--shell-fg-muted);
+	min-width: 4px;
+	min-height: 4px;
+	border-radius: var(--shell-radius-track);
+	background-color: rgba(255, 255, 255, 0.88);
+	box-shadow: 0 0 3px rgba(0, 0, 0, 0.45);
 	transition:
 		background-color var(--shell-dur-fast) ease,
-		min-width var(--shell-dur-med) cubic-bezier(0.2, 0, 0, 1),
-		min-height var(--shell-dur-med) cubic-bezier(0.2, 0, 0, 1),
 		box-shadow var(--shell-dur-fast) ease;
 }
 
 .dock-dot.focused {
-	background-color: var(--shell-primary);
-	box-shadow: 0 0 8px color-mix(in srgb, var(--shell-primary) 65%, transparent);
-}
-
-.dock-dots.horizontal .dock-dot.focused {
-	min-width: 14px;
-}
-
-.dock-dots.vertical .dock-dot.focused {
-	min-height: 14px;
+	background-color: #ffffff;
+	box-shadow: 0 0 5px rgba(255, 255, 255, 0.65);
 }
 
 .dock-urgent-badge {
@@ -205,6 +181,142 @@ button.dock-item.urgent .dock-icon-visual {
 	font-weight: 700;
 }
 
+.dock-audio-badge {
+	min-width: 18px;
+	min-height: 18px;
+	padding: 2px;
+	margin-top: 1px;
+	margin-right: 1px;
+	border-radius: var(--shell-radius-pill);
+	background-color: var(--shell-accent);
+	color: var(--shell-on-accent);
+	border: 1px solid var(--shell-surface-solid);
+	transition:
+		background-color var(--shell-dur-fast) ease,
+		color var(--shell-dur-fast) ease;
+}
+
+.dock-audio-badge.muted {
+	background-color: var(--shell-danger-bg);
+	color: var(--shell-danger);
+	border-color: var(--shell-danger);
+}
+
+/* ==================== PINNED FOLDER STACKS & POPOVER ==================== */
+
+.dock-stack-count-badge {
+	min-width: 16px;
+	min-height: 16px;
+	padding: 0 4px;
+	margin-top: 1px;
+	margin-right: 1px;
+	border-radius: var(--shell-radius-chip);
+	background-color: var(--shell-surface-solid);
+	color: var(--shell-fg);
+	border: 1px solid var(--shell-border-strong);
+	font-size: var(--shell-text-xs);
+	font-weight: 700;
+}
+
+popover.shell-popover.dock-stack-popover > contents,
+popover.shell-popover.dock-stack-popover.background > contents {
+	margin: 6px 10px 8px 10px;
+	padding: 10px;
+	border-radius: var(--shell-radius-card);
+	background-color: var(--shell-surface-popover);
+	background-image: var(--shell-glass-sheen);
+	border: 1px solid var(--shell-border-strong);
+	box-shadow: none;
+	color: var(--shell-fg);
+}
+
+.dock-stack-popover-body {
+	min-width: 0;
+}
+
+.dock-stack-header {
+	padding: 2px 2px 4px 2px;
+	border-bottom: 1px solid var(--shell-border);
+}
+
+.dock-stack-empty {
+	padding: 18px 10px;
+	border-radius: var(--shell-radius-inner);
+	background-color: var(--shell-well-bg);
+	border: 1px dashed var(--shell-border);
+}
+
+.dock-stack-row {
+	padding: 2px;
+	border-radius: var(--shell-radius-inner);
+	transition: background-color var(--shell-dur-fast) ease;
+}
+
+.dock-stack-row:hover {
+	background-color: var(--shell-pill-hover-bg);
+}
+
+button.dock-stack-open-btn {
+	min-height: 34px;
+	padding: 4px 6px;
+	border-radius: var(--shell-radius-inner);
+	background-color: transparent;
+	background-image: none;
+	border: none;
+	box-shadow: none;
+	color: var(--shell-fg);
+}
+
+button.dock-stack-open-btn:focus-visible {
+	outline: 2px solid var(--shell-focus-ring);
+	outline-offset: 1px;
+}
+
+.dock-stack-item-icon {
+	border-radius: var(--shell-radius-chip);
+	background-color: var(--shell-well-bg);
+	border: 1px solid var(--shell-border);
+}
+
+.dock-stack-item-name {
+	font-size: var(--shell-text-sm);
+	font-weight: 500;
+	color: var(--shell-fg);
+}
+
+button.dock-stack-act-btn {
+	min-width: 26px;
+	min-height: 26px;
+	padding: 0;
+	border-radius: var(--shell-radius-chip);
+	background-color: transparent;
+	background-image: none;
+	border: 1px solid transparent;
+	box-shadow: none;
+	color: var(--shell-fg-muted);
+	transition:
+		background-color var(--shell-dur-fast) ease,
+		border-color var(--shell-dur-fast) ease,
+		color var(--shell-dur-fast) ease;
+}
+
+button.dock-stack-act-btn:hover {
+	background-color: var(--shell-pill-bg);
+	border-color: var(--shell-border);
+	color: var(--shell-fg);
+}
+
+button.dock-stack-act-btn.danger:hover {
+	background-color: var(--shell-danger-bg);
+	border-color: var(--shell-danger);
+	color: var(--shell-danger);
+}
+
+button.dock-stack-act-btn:focus-visible {
+	outline: 2px solid var(--shell-focus-ring);
+	outline-offset: 1px;
+}
+
 progressbar.dock-progress-bar {
 	margin: 0 4px 5px 4px;
 }
@@ -223,14 +335,14 @@ progressbar.dock-progress-bar progress {
 }
 
 separator.dock-separator {
-	background-color: var(--shell-border-strong);
+	background-color: rgba(255, 255, 255, 0.22);
 	min-width: 1px;
 	min-height: 1px;
-	margin: 6px 2px;
+	margin: 8px 6px 10px 6px;
 }
 
 .shell-dock-surface.vertical separator.dock-separator {
-	margin: 2px 6px;
+	margin: 6px 8px 6px 10px;
 }
 
 .tablet-mode button.dock-item {
@@ -238,9 +350,29 @@ separator.dock-separator {
 	min-height: 54px;
 }
 
+/* ==================== IN-WINDOW macOS FLOATING PILL TOOLTIP ==================== */
+
+.dock-floating-label {
+	padding: 4px 11px;
+	border-radius: var(--shell-radius-chip);
+	background-color: rgba(28, 30, 38, 0.88);
+	background-image: none;
+	border: 1px solid rgba(255, 255, 255, 0.16);
+	color: #ffffff;
+	box-shadow: 0 4px 14px rgba(0, 0, 0, 0.34);
+}
+
+.dock-label-text {
+	font-size: 12px;
+	font-weight: 500;
+	color: #ffffff;
+}
+
 /* ==================== LIVE HOVER WINDOW PREVIEW POPOVER ==================== */
 
-popover.dock-preview-popover > contents {
+popover.shell-popover.dock-preview-popover > contents,
+popover.shell-popover.dock-preview-popover.background > contents {
+	margin: 6px 10px 8px 10px;
 	padding: 5px;
 	border-radius: var(--shell-radius-card);
 	background-color: var(--shell-surface-popover);
@@ -252,7 +384,7 @@ popover.dock-preview-popover > contents {
 
 button.dock-preview-btn {
 	padding: 0;
-	border-radius: var(--shell-radius-pill, 11px);
+	border-radius: var(--shell-radius-pill);
 	background-color: transparent;
 	background-image: none;
 	border: 1.5px solid transparent;
@@ -271,12 +403,12 @@ button.dock-preview-btn.focused {
 }
 
 button.dock-preview-btn:active {
-	transform: scale(0.985);
+	opacity: 0.88;
 }
 
 .dock-preview-frame,
 .dock-preview-thumb {
-	border-radius: var(--shell-radius-inner, 10px);
+	border-radius: var(--shell-radius-inner);
 	background-color: var(--shell-well-bg);
 	border: none;
 }
@@ -286,38 +418,38 @@ button.dock-preview-btn:active {
 }
 
 .dock-preview-caption {
-	padding: 14px 7px 5px 7px;
+	padding: 16px 8px 6px 8px;
 	background-image: linear-gradient(
 		to top,
-		rgba(8, 10, 16, 0.86) 0%,
-		rgba(8, 10, 16, 0.48) 60%,
-		rgba(8, 10, 16, 0.0) 100%
+		rgba(6, 8, 14, 0.94) 0%,
+		rgba(6, 8, 14, 0.72) 65%,
+		rgba(6, 8, 14, 0.0) 100%
 	);
 }
 
 .dock-preview-focus-dot {
 	min-width: 5px;
 	min-height: 5px;
-	border-radius: var(--shell-radius-chip, 999px);
+	border-radius: var(--shell-radius-chip);
 	background-color: var(--shell-secondary);
 }
 
 .dock-preview-title {
 	font-size: var(--shell-text-xs, 11px);
 	font-weight: 600;
-	color: var(--shell-on-primary, #ffffff);
-	text-shadow: 0 1px 2px rgba(0, 0, 0, 0.72);
+	color: #ffffff;
+	text-shadow: 0 1px 3px rgba(0, 0, 0, 0.92);
 }
 
 button.dock-preview-close {
 	min-width: 20px;
 	min-height: 20px;
 	padding: 0;
-	border-radius: var(--shell-radius-chip, 999px);
-	background-color: color-mix(in srgb, var(--shell-surface-solid) 76%, transparent);
+	border-radius: var(--shell-radius-chip);
+	background-color: rgba(14, 16, 22, 0.84);
 	background-image: none;
 	border: 1px solid var(--shell-border-strong);
-	color: var(--shell-on-primary, #ffffff);
+	color: #ffffff;
 	box-shadow: none;
 	transition:
 		background-color var(--shell-dur-fast) ease,
@@ -332,6 +464,9 @@ button.dock-preview-close:hover {
 
 /* Respect Reduced Motion strictly */
 .reduce-motion button.dock-item,
+.reduce-motion .dock-audio-badge,
+.reduce-motion button.dock-stack-act-btn,
+.reduce-motion .dock-stack-row,
 .reduce-motion .dock-icon-visual,
 .reduce-motion .dock-dot,
 .reduce-motion button.dock-preview-btn {

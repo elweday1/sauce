@@ -32,22 +32,16 @@ button.kh-scrim.exiting {
 	box-shadow: var(--shell-shadow-modal);
 	color: var(--shell-fg);
 	opacity: 0;
-	transform: translateY(10px) scale(0.96);
-	transition:
-		opacity calc(180ms * var(--shell-anim-scale)) cubic-bezier(0.2, 0, 0, 1),
-		transform calc(240ms * var(--shell-anim-scale)) cubic-bezier(0.16, 1, 0.3, 1);
+	transition: opacity calc(185ms * var(--shell-anim-scale)) var(--shell-ease-enter);
 }
 
 .kh-dialog.entered {
 	opacity: 1;
-	transform: translateY(0) scale(1);
 }
 
-/* Pure opacity fade on exit so wayland_blur keeps a static region with zero per-frame rect churn */
 .kh-dialog.exiting {
 	opacity: 0;
-	transform: translateY(0) scale(1);
-	transition: opacity calc(125ms * var(--shell-anim-scale)) cubic-bezier(0.4, 0, 1, 1);
+	transition: opacity calc(175ms * var(--shell-anim-scale)) var(--shell-ease-exit);
 }
 
 .reduce-motion button.kh-scrim,
@@ -55,7 +49,6 @@ button.kh-scrim.exiting {
 .reduce-motion .kh-dialog.exiting {
 	transition: none;
 	animation: none;
-	transform: none;
 	opacity: 1;
 }
 

@@ -9,7 +9,7 @@
  */
 
 import { getGI } from '../runtime/gi.js';
-import { SignalScope } from '../runtime/signal-scope.js';
+import { safeRemoveController, SignalScope } from '../runtime/signal-scope.js';
 import { setup, type GtkAttachment } from '../attachments/index.js';
 import {
 	getRefreshRateDt,
@@ -53,6 +53,8 @@ export interface PinchZoomOptions {
 export interface LongPressOptions {
 	/** Multiplier on GTK's default long-press delay (e.g. `0.7` = 30% faster). */
 	delayFactor?: number;
+	/** Restrict long-press recognition strictly to touchscreens (`ctrl.set_touch_only(true)`). */
+	touchOnly?: boolean;
 	button?: number;
 	onPressed: (x: number, y: number) => void;
 	onCancelled?: () => void;
@@ -237,7 +239,7 @@ export function swipe(options: SwipeOptions): GtkAttachment {
 			if (ev) options.onSwipe(ev);
 		});
 		widget.add_controller(ctrl);
-		scope.add(() => widget.remove_controller?.(ctrl));
+		scope.add(() => safeRemoveController(widget, ctrl));
 		return () => scope.dispose();
 	});
 }
@@ -278,7 +280,7 @@ export function pinchZoom(options: PinchZoomOptions): GtkAttachment {
 		});
 
 		widget.add_controller(ctrl);
-		scope.add(() => widget.remove_controller?.(ctrl));
+		scope.add(() => safeRemoveController(widget, ctrl));
 		return () => scope.dispose();
 	});
 }
@@ -291,6 +293,7 @@ export function longPress(options: LongPressOptions): GtkAttachment {
 
 		const scope = new SignalScope();
 		const ctrl = new Gtk.GestureLongPress();
+		if (options.touchOnly) ctrl.set_touch_only?.(true);
 		if (options.button !== undefined) ctrl.set_button?.(options.button);
 		if (options.delayFactor !== undefined && 'delay_factor' in ctrl) {
 			ctrl.delay_factor = options.delayFactor;
@@ -299,7 +302,7 @@ export function longPress(options: LongPressOptions): GtkAttachment {
 		scope.connect(ctrl, 'cancelled', () => options.onCancelled?.());
 
 		widget.add_controller(ctrl);
-		scope.add(() => widget.remove_controller?.(ctrl));
+		scope.add(() => safeRemoveController(widget, ctrl));
 		return () => scope.dispose();
 	});
 }
@@ -349,7 +352,7 @@ export function pan(options: PanOptions): GtkAttachment {
 		scope.connect(ctrl, 'cancel', () => options.onCancel?.());
 
 		widget.add_controller(ctrl);
-		scope.add(() => widget.remove_controller?.(ctrl));
+		scope.add(() => safeRemoveController(widget, ctrl));
 		return () => scope.dispose();
 	});
 }
@@ -413,7 +416,7 @@ export function hoverIntent(options: HoverIntentOptions): GtkAttachment {
 		scope.add(() => {
 			clearTimers();
 			if (active && options.hoverClass) widget.remove_css_class?.(options.hoverClass);
-			widget.remove_controller?.(ctrl);
+			safeRemoveController(widget, ctrl);
 		});
 		return () => scope.dispose();
 	});
@@ -467,7 +470,7 @@ export function clickOutside(options: ClickOutsideOptions): GtkAttachment {
 				}
 			});
 			root.add_controller?.(clickCtrl);
-			rs.add(() => root.remove_controller?.(clickCtrl));
+			rs.add(() => safeRemoveController(root, clickCtrl));
 		};
 
 		scope.connect(widget, 'map', bindToRoot);
@@ -565,7 +568,7 @@ export function focusTrap(options: FocusTrapOptions = {}): GtkAttachment {
 			return true;
 		});
 		widget.add_controller(tabCtrl);
-		scope.add(() => widget.remove_controller?.(tabCtrl));
+		scope.add(() => safeRemoveController(widget, tabCtrl));
 
 		if (options.onEscape) {
 			const escCtrl = new Gtk.EventControllerKey();
@@ -579,7 +582,7 @@ export function focusTrap(options: FocusTrapOptions = {}): GtkAttachment {
 				return false;
 			});
 			widget.add_controller(escCtrl);
-			scope.add(() => widget.remove_controller?.(escCtrl));
+			scope.add(() => safeRemoveController(widget, escCtrl));
 		}
 
 		const focusFirst = () => {
@@ -746,11 +749,11 @@ export function rovingTabIndex(options: RovingTabIndexOptions = {}): GtkAttachme
 				}
 			});
 			widget.add_controller(clickCtrl);
-			scope.add(() => widget.remove_controller?.(clickCtrl));
+			scope.add(() => safeRemoveController(widget, clickCtrl));
 		}
 
 		widget.add_controller(keyCtrl);
-		scope.add(() => widget.remove_controller?.(keyCtrl));
+		scope.add(() => safeRemoveController(widget, keyCtrl));
 		scope.connect(widget, 'map', initRoving);
 		if (widget.get_mapped?.()) initRoving();
 
@@ -1357,7 +1360,7 @@ export function swipeToDismiss(options: SwipeToDismissOptions): GtkAttachment {
 		widget.add_controller(drag);
 		scope.add(() => {
 			resetVisual();
-			widget.remove_controller?.(drag);
+			safeRemoveController(widget, drag);
 		});
 
 		return () => scope.dispose();
@@ -1460,7 +1463,7 @@ export function stylus(handlers: StylusHandlers): GtkAttachment {
 		}
 
 		widget.add_controller(ctrl);
-		scope.add(() => widget.remove_controller?.(ctrl));
+		scope.add(() => safeRemoveController(widget, ctrl));
 		return () => scope.dispose();
 	});
 }
@@ -1640,7 +1643,7 @@ export function swipeTracker(options: SwipeTrackerOptions): GtkAttachment {
 		scope.connect(drag, 'cancel', () => finish(true));
 
 		widget.add_controller(drag);
-		scope.add(() => widget.remove_controller?.(drag));
+		scope.add(() => safeRemoveController(widget, drag));
 		return () => scope.dispose();
 	});
 }

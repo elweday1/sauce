@@ -64,6 +64,12 @@ const KEY_DISPLAY_MAP: Record<string, string> = {
 	Control: 'Ctrl',
 	Ctrl: 'Ctrl',
 	Return: 'Enter',
+	space: 'Space',
+	Space: 'Space',
+	Delete: 'Del',
+	Tab: 'Tab',
+	Prior: 'PgUp',
+	Next: 'PgDn',
 	XF86AudioRaiseVolume: 'Vol +',
 	XF86AudioLowerVolume: 'Vol −',
 	XF86AudioMute: 'Mute',
@@ -76,7 +82,8 @@ const KEY_DISPLAY_MAP: Record<string, string> = {
 	XF86TouchpadToggle: 'Touchpad',
 	Print: 'PrtSc',
 	Escape: 'Esc',
-	Backspace: 'Bksp'
+	Backspace: 'Bksp',
+	BackSpace: 'Bksp'
 };
 
 export const MODIFIER_KEYVALS = new Set([

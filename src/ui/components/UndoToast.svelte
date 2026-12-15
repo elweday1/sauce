@@ -11,6 +11,7 @@
 		animateMount,
 		announce,
 		getGI,
+		safeRemoveController,
 		setup,
 		SignalScope,
 		swipeToDismiss,
@@ -94,7 +95,7 @@
 				return false;
 			});
 			widget.add_controller(keyCtrl);
-			scope.add(() => widget.remove_controller?.(keyCtrl));
+			scope.add(() => safeRemoveController(widget, keyCtrl));
 		}
 
 		// Announce immediately once widget is ready

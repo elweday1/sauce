@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import os from 'node:os';
 import fs from 'node:fs/promises';
+import fsSync from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -42,15 +43,18 @@ test('GJS smoke: real SpiderMonkey imports all built module chunks and enforces 
 	}
 
 	const chunkFiles = (await fs.readdir(chunksDir))
-		.filter((f) => f.endsWith('.js') && !f.startsWith('chunk-'))
+		.filter((f) => f.endsWith('.js'))
 		.sort();
-	assert.ok(chunkFiles.length > 0, 'expected code-split module chunks in dist/chunks/');
+	assert.ok(chunkFiles.length > 0, 'expected code-split GJS chunks in dist/chunks/');
+
+	const svelteCompilerPath = path.join(root, 'dist', 'svelte-compiler.js');
+	const extraUrls = fsSync.existsSync(svelteCompilerPath) ? [pathToFileURL(svelteCompilerPath).href] : [];
 
 	const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'shell-gjs-smoke-'));
 	const driverPath = path.join(tmpDir, 'smoke.mjs');
 
 	try {
-		const chunkUrls = chunkFiles.map((f) => pathToFileURL(path.join(chunksDir, f)).href);
+		const chunkUrls = [...chunkFiles.map((f) => pathToFileURL(path.join(chunksDir, f)).href), ...extraUrls];
 		const driverSource = `
 import GLib from 'gi://GLib';
 import Gio from 'gi://Gio';
@@ -148,7 +152,7 @@ print('GJS_SMOKE_OK:' + JSON.stringify(results));
 		assert.ok(okLine, `Missing GJS_SMOKE_OK marker in stdout:\n${res.stdout}`);
 
 		const parsed = JSON.parse(okLine.slice('GJS_SMOKE_OK:'.length));
-		assert.equal(parsed.imported, chunkFiles.length);
+		assert.equal(parsed.imported, chunkUrls.length);
 		assert.ok(parsed.checks.includes('accessible-roles'));
 	} finally {
 		await fs.rm(tmpDir, { recursive: true, force: true });

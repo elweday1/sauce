@@ -1,18 +1,21 @@
 /**
  * Dash Host Container Module (`src/modules/dash/index.ts`).
- *
- * Pure executable `ModuleBehavior` hooks (static metadata & dependencies live in `manifest.json`).
- * Uses `children(config)` so ONLY configured external tab submodules are ever loaded.
+ * Pure executable `ModuleBehavior` hooks; static metadata & dependencies live in `manifest.json`.
  */
 
 import type { ModuleBehavior, ModuleContext } from '#host';
-import type { CalendarContract } from './deps.types.ts';
-import type { NotificationsContract } from './deps.types.ts';
-import type { SessionContract } from './deps.types.ts';
+import type {
+	BatteryContract,
+	CalendarContract,
+	MediaContract,
+	NotificationsContract,
+	SessionContract
+} from './deps.types.ts';
 import { dashGrid } from './dash-grid.svelte.ts';
 import {
 	dashTools,
-	resolveDashChildren
+	resolveDashChildren,
+	type ActivityPayload
 } from './dash-tools.svelte.ts';
 
 export {
@@ -48,7 +51,9 @@ export {
 	parseDashConfig,
 	resolveDashChildren,
 	WORLD_CLOCK_PRESETS,
+	type ActivityPayload,
 	type DashConfig,
+	type LiveActivityItem,
 	type PomodoroPhase,
 	type StopwatchLap,
 	type TimerKind,
@@ -57,6 +62,19 @@ export {
 	type WorldClockDisplay,
 	type WorldClockEntry
 } from './dash-tools.svelte.ts';
+
+const LEGACY_TAB_ALIASES: Record<string, string> = {
+	overview: 'today',
+	'clock-tools': 'focus',
+	timer: 'focus',
+	stopwatch: 'focus'
+};
+
+function resolveDashTab(tab?: string): string | undefined {
+	const clean = tab?.trim();
+	if (!clean) return undefined;
+	return LEGACY_TAB_ALIASES[clean.toLowerCase()] ?? clean;
+}
 
 function parseDurationSeconds(arg: string): number | null {
 	const clean = arg.trim().toLowerCase();
@@ -89,21 +107,20 @@ export const dashModule: ModuleBehavior<Record<string, unknown>> = {
 		dashTools.configure(ctx.config, ctx, {
 			calendar: ctx.useOptional<CalendarContract>('calendar') ?? null,
 			session: ctx.useOptional<SessionContract>('session') ?? null,
-			notifications: ctx.useOptional<NotificationsContract>('notifications') ?? null
+			notifications: ctx.useOptional<NotificationsContract>('notifications') ?? null,
+			battery: ctx.useOptional<BatteryContract>('battery') ?? null,
+			media: ctx.useOptional<MediaContract>('media') ?? null
 		});
 
-		const offActivity = ctx.on<import('./dash-tools.svelte.ts').ActivityPayload>(
-			'activity',
-			(_data, ev) => {
-				dashTools.bindActivityHandle(ev);
-			}
-		);
+		const offActivity = ctx.on<ActivityPayload>('activity', (_data, ev) => {
+			dashTools.bindActivityHandle(ev);
+		});
 
 		const offCloseAll = ctx.on('surface:close-all', () => {
 			dashGrid.resetSubpages();
 			dashGrid.toggleEditMode(false);
 			dashTools.setPanelOpen(false);
-			ctx.emit('bar:close-panel', { id: 'dash' });
+			ctx.emit('panel:close', { id: 'dash' });
 		});
 
 		return () => {
@@ -118,19 +135,19 @@ export const dashModule: ModuleBehavior<Record<string, unknown>> = {
 	ipc(ctx) {
 		return {
 			toggle: (tab?: string) => {
-				const cleanTab = tab?.trim() || undefined;
-				if (cleanTab) dashTools.activeTab = cleanTab;
-				ctx.emit('bar:toggle-panel', { id: 'dash', subpage: cleanTab });
+				const resolved = resolveDashTab(tab);
+				if (resolved) dashTools.activeTab = resolved;
+				ctx?.emit('panel:toggle', { id: 'dash', subpage: resolved });
 				return { ok: true, tab: dashTools.activeTab };
 			},
 			open: (tab?: string) => {
-				const cleanTab = tab?.trim() || undefined;
-				if (cleanTab) dashTools.activeTab = cleanTab;
-				ctx.emit('bar:open-panel', { id: 'dash', subpage: cleanTab });
+				const resolved = resolveDashTab(tab);
+				if (resolved) dashTools.activeTab = resolved;
+				ctx?.emit('panel:open', { id: 'dash', subpage: resolved });
 				return { ok: true, tab: dashTools.activeTab };
 			},
 			close: () => {
-				ctx.emit('bar:close-panel', { id: 'dash' });
+				ctx?.emit('panel:close', { id: 'dash' });
 				return { ok: true };
 			},
 			timer: (arg?: string, label?: string) => {

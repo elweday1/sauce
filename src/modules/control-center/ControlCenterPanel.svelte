@@ -25,9 +25,9 @@
 	import { call, getProp, t } from '#sys/dbus';
 	import { env, paths } from '#sys/desktop';
 	import { readText, stat } from '#sys/fs';
-	import { announce } from '#ui/a11y';
-	import { createSortableGrid, swipeTracker } from '#ui/gestures';
-	import { scaleDuration } from '#ui/motion';
+	import { announce, collectFocusableChildren } from '#ui/a11y';
+	import { createSortableGrid, swipeToDismiss, swipeTracker } from '#ui/gestures';
+	import { isReducedMotion, scaleDuration } from '#ui/motion';
 	import {
 		isFocusedEditable,
 		isPointerInsideButton,
@@ -47,10 +47,10 @@
 		ControlTile,
 		CoverImage,
 		formatUptime,
+		getA11yStore,
 		MatIcon,
 		PopoverHeader,
 		ShellBoundary,
-		UndoToast,
 		type ContextMenuApi,
 		type ContextMenuItem,
 		getSharedWmBusClient
@@ -103,6 +103,7 @@
 		(getSharedWmBusClient(activeCtx) as unknown as CompositorContract | undefined) ?? ccGrid.compositor
 	);
 	const compositorName = $derived(resolveCompositorName(compositor));
+	const a11yStore = getA11yStore();
 	const inputMode = $derived(
 		activeCtx?.useOptional<InputModeContract>('input-mode') ?? ccGrid.inputMode
 	);
@@ -277,6 +278,7 @@
 	onDestroy(() => {
 		destroyed = true;
 		tileCtxMenus.clear();
+		tileWrapWidgets.clear();
 	});
 
 	function resolveHandle(id: string): ActiveModuleHandle | undefined {
@@ -285,18 +287,43 @@
 		return c.getChildModule(id) ?? c.getActiveModules().find((m) => m.id === id);
 	}
 
-	function getTileMeta(id: string): { label: string; icon: string } {
+	function getTileMeta(id: string): { label: string; icon: string; description: string } {
 		const meta = resolveHandle(id)?.def.meta;
-		if (meta) return { label: meta.label, icon: meta.icon ?? 'widgets' };
-		if (id === 'dnd') return { label: 'Do Not Disturb', icon: 'do_not_disturb_on' };
-		if (id === 'display-profiles') return { label: 'Displays', icon: 'desktop_windows' };
-		if (id === 'a11y') return { label: 'Accessibility', icon: 'accessibility_new' };
+		if (meta) {
+			return {
+				label: meta.label,
+				icon: meta.icon ?? 'widgets',
+				description: meta.description ?? ''
+			};
+		}
+		if (id === 'dnd') {
+			return {
+				label: 'Do Not Disturb',
+				icon: 'do_not_disturb_on',
+				description: 'Silence notification alerts and popups'
+			};
+		}
+		if (id === 'display-profiles') {
+			return {
+				label: 'Displays',
+				icon: 'desktop_windows',
+				description: 'Resolution, refresh rate, scaling, and VRR'
+			};
+		}
+		if (id === 'a11y') {
+			return {
+				label: 'Accessibility',
+				icon: 'accessibility_new',
+				description: 'Motion, contrast, text scaling, and assistive tools'
+			};
+		}
 		return {
 			label: id
 				.split('-')
 				.map((s) => (s ? s[0].toUpperCase() + s.slice(1) : ''))
 				.join(' '),
-			icon: 'widgets'
+			icon: 'widgets',
+			description: ''
 		};
 	}
 
@@ -361,19 +388,35 @@
 	});
 
 	// Keep the outgoing subpage mounted briefly while `<stack>` slides back to `root`
+	const SUBPAGE_TRANSITION_MS = 180;
+	const reducedMotion = $derived(Boolean(a11yStore.current.reduceMotion) || isReducedMotion());
+	const subpageTransitionMs = $derived(reducedMotion ? 0 : scaleDuration(SUBPAGE_TRANSITION_MS));
 	let renderedSubpage = $state<string | null>(null);
 	let subpageUnmountTimer: ReturnType<typeof setTimeout> | null = null;
+	let subpageFocusTimer: ReturnType<typeof setTimeout> | null = null;
+	let prevSubpageSnapshot: string | null = null;
 
 	$effect(() => {
 		const next = ccGrid.activeSubpage;
+		const prev = prevSubpageSnapshot;
+		prevSubpageSnapshot = next;
+		const transitionMs = subpageTransitionMs;
+
 		if (subpageUnmountTimer !== null) {
 			clearTimeout(subpageUnmountTimer);
 			subpageUnmountTimer = null;
 		}
+		if (subpageFocusTimer !== null) {
+			clearTimeout(subpageFocusTimer);
+			subpageFocusTimer = null;
+		}
+
+		subpageWrapWidget?.set_opacity?.(1);
+
 		if (next !== null) {
 			renderedSubpage = next;
 		} else if (renderedSubpage !== null) {
-			const delay = scaleDuration(220);
+			const delay = transitionMs > 0 ? transitionMs + 20 : 0;
 			if (delay === 0) {
 				renderedSubpage = null;
 			} else {
@@ -383,10 +426,36 @@
 				}, delay);
 			}
 		}
+
+		if (prev !== next) {
+			const focusDelay = next !== null ? 24 : Math.max(24, transitionMs + 10);
+			subpageFocusTimer = setTimeout(() => {
+				subpageFocusTimer = null;
+				if (destroyed || !panelRoot) return;
+				if (next !== null && subpageWrapWidget) {
+					const target = collectFocusableChildren(subpageWrapWidget)[0];
+					target?.grab_focus?.();
+				} else if (next === null && rootBoxWidget) {
+					const preferredTile =
+						ccGrid.editMode && ccGrid.selectedId
+							? tileWrapWidgets.get(ccGrid.selectedId)
+							: null;
+					const target =
+						(preferredTile ? collectFocusableChildren(preferredTile)[0] : null) ??
+						collectFocusableChildren(rootBoxWidget)[0];
+					target?.grab_focus?.();
+				}
+			}, focusDelay);
+		}
+
 		return () => {
 			if (subpageUnmountTimer !== null) {
 				clearTimeout(subpageUnmountTimer);
 				subpageUnmountTimer = null;
+			}
+			if (subpageFocusTimer !== null) {
+				clearTimeout(subpageFocusTimer);
+				subpageFocusTimer = null;
 			}
 		};
 	});
@@ -468,14 +537,45 @@
 	});
 
 	let panelRoot: any = null;
+	let rootBoxWidget: any = null;
 	let subpageWrapWidget: any = null;
 	const tileCtxMenus = new Map<string, ContextMenuApi>();
+	const tileWrapWidgets = new Map<string, any>();
+
+	const attachRootBox = setup((widget: any) => {
+		rootBoxWidget = widget;
+		return () => {
+			if (rootBoxWidget === widget) rootBoxWidget = null;
+		};
+	});
 
 	const attachSubpageWrap = setup((widget: any) => {
 		subpageWrapWidget = widget;
 		return () => {
 			if (subpageWrapWidget === widget) subpageWrapWidget = null;
 		};
+	});
+
+	function attachTileWidget(id: string) {
+		return setup((widget: any) => {
+			tileWrapWidgets.set(id, widget);
+			return () => {
+				if (tileWrapWidgets.get(id) === widget) tileWrapWidgets.delete(id);
+			};
+		});
+	}
+
+	const attachToastSwipe = swipeToDismiss({
+		direction: 'both',
+		threshold: 64,
+		enabled: () => ccGrid.lastToast !== null,
+		onDismiss: () => ccGrid.dismissToast()
+	});
+
+	$effect(() => {
+		const toast = ccGrid.lastToast;
+		if (!toast || !panelRoot) return;
+		announce(panelRoot, toast.title, 'medium');
 	});
 
 	const attachSwipeBack = swipeTracker({
@@ -502,7 +602,7 @@
 		ccGrid.toggleEditMode(false);
 		const cb = onClose ?? onclose;
 		if (cb) cb();
-		else activeCtx?.emit('bar:close-panel', { id: 'control-center' });
+		else activeCtx?.emit('panel:close', { id: 'control-center' });
 	}
 
 	function handleBack(): void {
@@ -517,6 +617,7 @@
 	let draggingId = $state<string | null>(null);
 	let settlingDrag = $state(false);
 	let resizingId = $state<string | null>(null);
+	let activeResizeAxis = $state<'x' | 'y' | 'xy' | null>(null);
 	let settlingResize = $state(false);
 	let resizePreviewSpan = $state<number>(4);
 	let resizePreviewRowSpan = $state<number>(1);
@@ -525,6 +626,8 @@
 		return pickWidgetHasClass(gridWidget, sx, sy, [
 			'cc-resize-handle-zone',
 			'cc-resize-pill',
+			'cc-resize-bottom-zone',
+			'cc-resize-pill-y',
 			'cc-resize-corner-zone',
 			'cc-resize-corner-grip'
 		]);
@@ -533,6 +636,9 @@
 	function detectResizeAxis(gridWidget: any, sx: number, sy: number): 'x' | 'y' | 'xy' | null {
 		if (pickWidgetHasClass(gridWidget, sx, sy, ['cc-resize-corner-zone', 'cc-resize-corner-grip'])) {
 			return 'xy';
+		}
+		if (pickWidgetHasClass(gridWidget, sx, sy, ['cc-resize-bottom-zone', 'cc-resize-pill-y'])) {
+			return 'y';
 		}
 		if (pickWidgetHasClass(gridWidget, sx, sy, ['cc-resize-handle-zone', 'cc-resize-pill'])) {
 			return 'x';
@@ -581,14 +687,16 @@
 			onResizeStart: (id, initialSpan) => {
 				ccGrid.selectedId = id;
 				resizingId = id;
+				activeResizeAxis ??= 'x';
 				settlingResize = false;
 				resizePreviewSpan = initialSpan;
 				const item = ccGrid.activeItems.find((i) => i.id === id);
 				resizePreviewRowSpan = item?.rowSpan ?? 1;
 			},
-			onResizeStart2D: (id, initialSpan, initialRowSpan) => {
+			onResizeStart2D: (id, initialSpan, initialRowSpan, axis) => {
 				ccGrid.selectedId = id;
 				resizingId = id;
+				activeResizeAxis = axis;
 				settlingResize = false;
 				resizePreviewSpan = initialSpan;
 				resizePreviewRowSpan = initialRowSpan;
@@ -613,6 +721,7 @@
 			},
 			onResizeEnd: () => {
 				resizingId = null;
+				activeResizeAxis = null;
 				settlingResize = false;
 			},
 			onDelete: (id) => {
@@ -639,6 +748,7 @@
 		draggingId = null;
 		settlingDrag = false;
 		resizingId = null;
+		activeResizeAxis = null;
 		settlingResize = false;
 	}
 
@@ -800,7 +910,7 @@
 				iconFilled={dndOn}
 				title="Do Not Disturb"
 				shortTitle="DND"
-				subtitle={dndOn ? 'On' : 'Off'}
+				subtitle={notifications ? (dndOn ? 'On' : 'Off') : 'Unavailable'}
 				active={dndOn}
 				expanded={ccGrid.activeSubpage === 'notifications'}
 				tooltip={dndOn ? 'Do Not Disturb: On · Click to disable' : 'Enable Do Not Disturb'}
@@ -809,16 +919,22 @@
 				onExpand={() => ccGrid.openSubpage('notifications')}
 			/>
 		{:else if id === 'display-profiles'}
+			{@const focusedOut = compositor?.focusedOutput ?? null}
+			{@const displaySub = focusedOut
+				? `${focusedOut.width}×${focusedOut.height} · ${Math.round(focusedOut.refreshHz)} Hz`
+				: 'Resolution · Scale · VRR'}
 			<ControlTile
 				{span}
 				{rowSpan}
 				icon="desktop_windows"
 				title="Displays"
 				shortTitle="Displays"
-				subtitle="Resolution · Scale · VRR"
+				subtitle={displaySub}
 				active={false}
 				expanded={ccGrid.activeSubpage === 'displays'}
-				tooltip="Display Resolution, Scale & VRR"
+				tooltip={focusedOut
+					? `${focusedOut.name}: ${focusedOut.width}×${focusedOut.height} @ ${Math.round(focusedOut.refreshHz)} Hz`
+					: 'Display Resolution, Scale & VRR'}
 				actionTooltip="Display Settings"
 				onAction={() => ccGrid.openSubpage('displays')}
 				onExpand={() => ccGrid.openSubpage('displays')}
@@ -830,7 +946,7 @@
 				host={{
 					hostId: 'control-center',
 					orientation: 'vertical',
-					density: inputMode?.tabletMode ? 'touch' : 'normal',
+					density: a11yStore.current.largeTargets ? 'touch' : 'normal',
 					editing: ccGrid.editMode,
 					openDetail: (target?: string) => ccGrid.openSubpage(target || id),
 					close: handleClose
@@ -870,6 +986,7 @@
 	onkeydowncapture={handleKeyDownCapture}
 	class="cc-panel-root"
 	class:standalone={presentation === 'standalone'}
+	class:editing={ccGrid.editMode}
 	orientation="vertical"
 	spacing={0}
 	width-request={gridWidth}
@@ -878,16 +995,20 @@
 >
 	<stack
 		class="cc-subpage-stack"
-		transition-type="slide-left-right"
-		transition-duration={scaleDuration(210)}
+		transition-type={reducedMotion ? 'none' : 'slide-left-right'}
+		transition-duration={subpageTransitionMs}
 		vhomogeneous={false}
 		hhomogeneous={true}
-		interpolate-size={true}
+		interpolate-size={!reducedMotion}
+		overflow={ccGrid.activeSubpage !== null || renderedSubpage !== null ? 'hidden' : 'visible'}
 		visible-child-name={ccGrid.activeSubpage === null ? 'root' : 'subpage'}
 	>
 		<!-- ==================== ROOT CONTROL CENTER GRID ==================== -->
-		<box stack-name="root" orientation="vertical" spacing={10}>
+		<box {@attach attachRootBox} stack-name="root" orientation="vertical" spacing={10}>
 		{#if ccGrid.editMode}
+			{@const selectedItem = ccGrid.selectedId
+				? ccGrid.activeItems.find((i) => i.id === ccGrid.selectedId)
+				: null}
 			<box class="cc-header-bar editing" hexpand spacing={10} valign="center">
 				<box
 					class="cc-user-avatar editing"
@@ -898,60 +1019,63 @@
 					halign="center"
 					valign="center"
 				>
-					<MatIcon name="dashboard_customize" size={20} center class="shell-primary-icon" />
+					<MatIcon name="dashboard_customize" size={20} center class="cc-avatar-icon" />
 				</box>
 				<box orientation="vertical" spacing={1} hexpand valign="center">
-					<label xalign={0} class="shell-pop-title" ellipsize="end" width-chars={1} max-width-chars={14}>
-						Customize
+					<label xalign={0} class="shell-pop-title" hexpand ellipsize="end" width-chars={1}>
+						Customize Layout
 					</label>
-					<label xalign={0} class="shell-pop-sub" ellipsize="end" width-chars={1} max-width-chars={22}>
+					<label xalign={0} class="shell-pop-sub shell-num" hexpand ellipsize="end" width-chars={1}>
 						{ccGrid.selectedId
-							? `${getTileMeta(ccGrid.selectedId).label} · Drag or pull edge`
-							: 'Drag tiles · Pull right edge'}
+							? `${getTileMeta(ccGrid.selectedId).label}${selectedItem ? ` · ${selectedItem.span}×${selectedItem.rowSpan ?? 1}` : ''} · Drag or pull edge`
+							: 'Drag tiles · Pull edge or corner to resize'}
 					</label>
 				</box>
-				<box spacing={4} valign="center" hexpand={false}>
+				<box spacing={6} valign="center" hexpand={false}>
 					{#if ccGrid.canUndo}
 						<button
 							class="shell-icon-btn sm"
-							width-request={32}
-							height-request={32}
+							width-request={34}
+							height-request={34}
+							valign="center"
 							focusable
 							aria-label="Undo layout change"
 							tooltip="Undo (Ctrl+Z)"
 							onclick={() => ccGrid.undo()}
 						>
-							<MatIcon name="undo" size={15} />
+							<MatIcon name="undo" size={16} center />
 						</button>
 					{/if}
 					{#if ccGrid.availableToAdd.length > 0}
 						<button
 							class="shell-icon-btn sm"
-							width-request={32}
-							height-request={32}
+							width-request={34}
+							height-request={34}
+							valign="center"
 							focusable
 							aria-label="Add tile"
 							tooltip="Add Tile"
 							onclick={() => ccGrid.openSubpage(ADD_SUBPAGE_ID)}
 						>
-							<MatIcon name="add" size={16} />
+							<MatIcon name="add" size={17} center />
 						</button>
 					{/if}
 					<button
 						class="shell-icon-btn sm"
-						width-request={32}
-						height-request={32}
+						width-request={34}
+						height-request={34}
+						valign="center"
 						focusable
 						aria-label="Reset Control Center layout"
 						tooltip="Reset Default Layout"
 						onclick={() => ccGrid.reset()}
 					>
-						<MatIcon name="restart_alt" size={15} />
+						<MatIcon name="restart_alt" size={16} center />
 					</button>
 					<button
-						class="shell-icon-btn sm on"
-						width-request={32}
-						height-request={32}
+						class="shell-icon-btn sm on cc-edit-done"
+						width-request={34}
+						height-request={34}
 						valign="center"
 						focusable
 						aria-label="Done customizing Control Center"
@@ -961,7 +1085,7 @@
 							resetDragState();
 						}}
 					>
-						<MatIcon name="check" size={16} />
+						<MatIcon name="check" size={16} center />
 					</button>
 				</box>
 			</box>
@@ -972,6 +1096,7 @@
 						class="cc-user-avatar photo"
 						width-request={40}
 						height-request={40}
+						overflow="hidden"
 						hexpand={false}
 						vexpand={false}
 						halign="center"
@@ -979,9 +1104,9 @@
 					>
 						<CoverImage
 							file={userAvatarPath}
-							width={40}
-							height={40}
-							radius={20}
+							width={38}
+							height={38}
+							radius={0}
 							label={`${username} profile photo`}
 						/>
 					</box>
@@ -995,14 +1120,14 @@
 						halign="center"
 						valign="center"
 					>
-						<MatIcon name="account_circle" size={24} filled center class="shell-primary-icon" />
+						<MatIcon name="account_circle" size={24} filled center class="cc-avatar-icon" />
 					</box>
 				{/if}
 				<box orientation="vertical" spacing={1} hexpand valign="center">
-					<label xalign={0} class="shell-pop-title" ellipsize="end" width-chars={1} max-width-chars={20}>
+					<label xalign={0} class="shell-pop-title" hexpand ellipsize="end" width-chars={1}>
 						{username}@{hostname}
 					</label>
-					<label xalign={0} class="shell-pop-sub shell-num" ellipsize="end" width-chars={1} max-width-chars={26}>
+					<label xalign={0} class="shell-pop-sub shell-num" hexpand ellipsize="end" width-chars={1}>
 						{headerSubtitle}
 					</label>
 				</box>
@@ -1011,8 +1136,8 @@
 						class="shell-icon-btn sm"
 						valign="center"
 						halign="center"
-						width-request={32}
-						height-request={32}
+						width-request={34}
+						height-request={34}
 						focusable
 						aria-label="Open Settings"
 						tooltip="Settings (Mod+,)"
@@ -1021,27 +1146,27 @@
 							activeCtx?.emit('host:settings-open', {});
 						}}
 					>
-						<MatIcon name="settings" size={16} />
+						<MatIcon name="settings" size={16} center />
 					</button>
 					<button
 						class="shell-icon-btn sm"
 						valign="center"
 						halign="center"
-						width-request={32}
-						height-request={32}
+						width-request={34}
+						height-request={34}
 						focusable
 						aria-label="Customize Control Center tiles"
-						tooltip="Edit & Customize Layout"
+						tooltip="Customize Tiles"
 						onclick={() => ccGrid.toggleEditMode(true)}
 					>
-						<MatIcon name="edit" size={15} />
+						<MatIcon name="edit" size={15} center />
 					</button>
 					<button
-						class="shell-icon-btn sm danger"
+						class="shell-icon-btn sm danger cc-power-btn"
 						valign="center"
 						halign="center"
-						width-request={32}
-						height-request={32}
+						width-request={34}
+						height-request={34}
 						focusable
 						aria-label="Open Power Menu"
 						tooltip="Power Menu"
@@ -1051,20 +1176,50 @@
 							setTimeout(() => c?.emit('powermenu:open'), 16);
 						}}
 					>
-						<MatIcon name="power_settings_new" size={15} />
+						<MatIcon name="power_settings_new" size={16} center />
 					</button>
 				</box>
 			</box>
 		{/if}
 
 		{#if ccGrid.lastToast}
-			<UndoToast
-				id={ccGrid.lastToast.id}
-				title={ccGrid.lastToast.title}
-				level="info"
-				onUndo={ccGrid.lastToast.canUndo && ccGrid.canUndo ? () => ccGrid.undo() : undefined}
-				onDismiss={() => ccGrid.dismissToast()}
-			/>
+			{@const toast = ccGrid.lastToast}
+			<box
+				{@attach attachToastSwipe}
+				class="shell-card compact cc-toast-banner"
+				spacing={8}
+				valign="center"
+				hexpand
+				accessible-role="status"
+			>
+				<MatIcon name="info" size={16} class="cc-avatar-icon" center />
+				<label xalign={0} class="cc-toast-label" hexpand ellipsize="end" width-chars={1}>
+					{toast.title}
+				</label>
+				{#if toast.canUndo && ccGrid.canUndo}
+					<button
+						class="shell-chip sm cc-toast-undo"
+						valign="center"
+						focusable
+						aria-label={`Undo ${toast.title}`}
+						onclick={() => ccGrid.undo()}
+					>
+						Undo
+					</button>
+				{/if}
+				<button
+					class="shell-icon-btn sm cc-toast-dismiss"
+					width-request={26}
+					height-request={26}
+					valign="center"
+					focusable
+					aria-label="Dismiss notice"
+					tooltip="Dismiss"
+					onclick={() => ccGrid.dismissToast()}
+				>
+					<MatIcon name="close" size={13} center />
+				</button>
+			</box>
 		{/if}
 
 		<!-- Responsive 8-Column Spring DnD Grid -->
@@ -1082,14 +1237,17 @@
 						{@const isPinned = ccGrid.isPinnedToBar(item.id)}
 						{@const rSpan = item.rowspan ?? item.rowSpan ?? 1}
 						{@const tileH = rSpan * TILE_HEIGHT + (rSpan - 1) * ROW_GAP}
+						{@const canResizeX = ccGrid.getAllowedSpans(item.id).length > 1}
 						{@const canResizeY = ccGrid.getAllowedRowSpans(item.id).length > 1}
+						{@const isSelected = ccGrid.editMode && ccGrid.selectedId === item.id}
 						<box
 							{@attach dnd.item(item.id)}
+							{@attach attachTileWidget(item.id)}
 							height-request={tileH}
 							class="cc-tile-wrap"
 							class:editing={ccGrid.editMode}
 							class:compact={item.span === 1}
-							class:selected={ccGrid.editMode && ccGrid.selectedId === item.id}
+							class:selected={isSelected}
 							class:dragging={draggingId === item.id}
 							class:resizing={resizingId === item.id}
 							orientation="vertical"
@@ -1135,8 +1293,8 @@
 											spacing={1}
 											halign={item.span === 1 ? 'center' : 'end'}
 											valign="start"
-											margin-top={4}
-											margin-end={item.span === 1 ? 0 : 8}
+											margin-top={item.span === 1 ? 3 : 5}
+											margin-end={item.span === 1 ? 0 : 7}
 										>
 											<button
 												class="cc-edit-pin"
@@ -1156,16 +1314,61 @@
 											>
 												<MatIcon name="push_pin" size={11} filled={isPinned} center />
 											</button>
-											<button
-												class="cc-edit-remove"
-												focusable
-												aria-label={`Remove ${meta.label} tile`}
-												tooltip={`Remove ${meta.label}`}
-												onclick={() => ccGrid.removeTile(item.id)}
-											>
-												<MatIcon name="close" size={11} center />
-											</button>
+											{#if ccGrid.activeItems.length > 1}
+												<button
+													class="cc-edit-remove"
+													focusable
+													aria-label={`Remove ${meta.label} tile`}
+													tooltip={`Remove ${meta.label}`}
+													onclick={() => ccGrid.removeTile(item.id)}
+												>
+													<MatIcon name="close" size={11} center />
+												</button>
+											{/if}
 										</box>
+
+										{#if item.span >= 2 && (isSelected || resizingId === item.id)}
+											<label
+												type="overlay"
+												class="cc-edit-size-badge shell-num"
+												halign="start"
+												valign="end"
+												margin-start={8}
+												margin-bottom={6}
+											>
+												{item.span}×{rSpan}
+											</label>
+										{/if}
+
+										{#if canResizeX}
+											<!-- Right-edge horizontal resize grip -->
+											<box
+												type="overlay"
+												class="cc-resize-handle-zone"
+												valign="fill"
+												halign="end"
+												margin-bottom={canResizeY ? 16 : 0}
+												cursor="ew-resize"
+												tooltip="Drag right edge to resize width ({item.span}×{rSpan})"
+											>
+												<box class="cc-resize-pill" hexpand valign="center" halign="end" />
+											</box>
+										{/if}
+
+										{#if canResizeY && item.span >= 2}
+											<!-- Bottom-edge vertical resize grip -->
+											<box
+												type="overlay"
+												class="cc-resize-bottom-zone"
+												valign="end"
+												halign="fill"
+												margin-end={16}
+												cursor="ns-resize"
+												tooltip="Drag bottom edge to resize height ({item.span}×{rSpan})"
+											>
+												<box class="cc-resize-pill-y" vexpand valign="end" halign="center" />
+											</box>
+										{/if}
 
 										{#if canResizeY}
 											<!-- Bottom-right 2D corner grip -->
@@ -1178,18 +1381,6 @@
 												tooltip="Drag corner to resize ({item.span}×{rSpan})"
 											>
 												<box class="cc-resize-corner-grip" halign="end" valign="end" />
-											</box>
-										{:else}
-											<!-- Right-edge width resize grip -->
-											<box
-												type="overlay"
-												class="cc-resize-handle-zone"
-												valign="fill"
-												halign="end"
-												cursor="ew-resize"
-												tooltip="Drag edge to resize width ({item.span}×{rSpan})"
-											>
-												<box class="cc-resize-pill" hexpand valign="center" halign="end" />
 											</box>
 										{/if}
 									</overlay>
@@ -1207,9 +1398,17 @@
 
 					{#if resizingId}
 						{@const rMeta = getTileMeta(resizingId)}
-						<box {@attach dnd.resizeGhost} class="cc-resize-ghost" valign="fill" can-target={false}>
+						<box
+							{@attach dnd.resizeGhost}
+							class="cc-resize-ghost"
+							class:axis-x={activeResizeAxis === 'x'}
+							class:axis-y={activeResizeAxis === 'y'}
+							class:axis-xy={activeResizeAxis === 'xy'}
+							valign="fill"
+							can-target={false}
+						>
 							<box hexpand vexpand spacing={8} halign="center" valign="center">
-								<MatIcon name={rMeta.icon} size={18} class="shell-primary-icon" />
+								<MatIcon name={rMeta.icon} size={18} class="cc-avatar-icon" />
 								{#if resizePreviewSpan >= 2}
 									<label class="shell-pop-title" ellipsize="end" width-chars={1}>
 										{rMeta.label}
@@ -1257,30 +1456,72 @@
 					onback={handleBack}
 				/>
 				{#if ccGrid.availableToAdd.length === 0}
-					<box class="shell-card compact" halign="center" valign="center" height-request={84}>
+					<box
+						class="shell-card compact cc-add-empty"
+						orientation="vertical"
+						spacing={8}
+						halign="fill"
+						valign="center"
+						height-request={128}
+					>
+						<MatIcon name="check_circle" size={26} class="cc-avatar-icon" center />
 						<label class="shell-pop-sub">All configured tiles are already on your grid.</label>
+						<button class="shell-btn ghost sm" halign="center" focusable onclick={handleBack}>
+							Back to Layout
+						</button>
 					</box>
 				{:else}
-					<box class="shell-card compact" orientation="vertical" spacing={4}>
-						{#each ccGrid.availableToAdd as availId (availId)}
-							{@const aMeta = getTileMeta(availId)}
-							<button
-								class="shell-list-btn"
-								focusable
-								aria-label={`Add ${aMeta.label} tile`}
-								onclick={() => {
-									ccGrid.addTile(availId);
-									handleBack();
-								}}
-							>
-								<box hexpand spacing={10} valign="center">
-									<MatIcon name={aMeta.icon} size={18} class="shell-primary-icon" />
-									<label hexpand xalign={0}>{aMeta.label}</label>
-									<MatIcon name="add_circle" size={18} class="shell-primary-icon" />
-								</box>
-							</button>
-						{/each}
-					</box>
+					<scrolledwindow
+						hscrollbar-policy="never"
+						vscrollbar-policy="automatic"
+						propagate-natural-height={true}
+						max-content-height={380}
+					>
+						<box class="shell-card compact cc-add-list" orientation="vertical" spacing={4}>
+							{#each ccGrid.availableToAdd as availId (availId)}
+								{@const aMeta = getTileMeta(availId)}
+								{@const defSpan = ccGrid.getDefaultSpan(availId)}
+								{@const defRowSpan = ccGrid.getDefaultRowSpan(availId)}
+								<button
+									class="shell-list-btn cc-add-row"
+									focusable
+									aria-label={`Add ${aMeta.label} tile`}
+									onclick={() => {
+										ccGrid.addTile(availId);
+										handleBack();
+									}}
+								>
+									<box hexpand spacing={10} valign="center">
+										<box
+											class="cc-icon-badge"
+											width-request={34}
+											height-request={34}
+											hexpand={false}
+											vexpand={false}
+											valign="center"
+											halign="center"
+										>
+											<MatIcon name={aMeta.icon} size={18} center class="cc-badge-icon" />
+										</box>
+										<box orientation="vertical" spacing={1} hexpand valign="center">
+											<label xalign={0} class="shell-list-label" hexpand ellipsize="end" width-chars={1}>
+												{aMeta.label}
+											</label>
+											{#if aMeta.description}
+												<label xalign={0} class="shell-list-sub" hexpand ellipsize="end" width-chars={1}>
+													{aMeta.description}
+												</label>
+											{/if}
+										</box>
+										<label class="shell-badge shell-num cc-add-span-badge">
+											{defSpan}×{defRowSpan}
+										</label>
+										<MatIcon name="add_circle" size={18} class="cc-badge-icon" center />
+									</box>
+								</button>
+							{/each}
+						</box>
+					</scrolledwindow>
 				{/if}
 			{:else if renderedSubpage !== null}
 				{@const activeId = renderedSubpage}

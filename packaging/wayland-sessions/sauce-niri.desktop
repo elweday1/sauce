@@ -1,0 +1,8 @@
+[Desktop Entry]
+Name=Sauce (Niri)
+Comment=Modular GTK4 + Wayland Desktop Suite on Niri
+TryExec=niri
+Exec=/usr/bin/sauce-session niri
+Type=Application
+DesktopNames=niri;sauce
+Keywords=wayland;compositor;niri;sauce;

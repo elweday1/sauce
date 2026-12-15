@@ -44,6 +44,7 @@ export const SHELL_RUNTIME_BRIDGE_SPECIFIERS = [
 	'#gtk/dialogs',
 	'#gtk/virtual-list',
 	'#host',
+	'#host/env',
 	'#host/state-store',
 	'#host/binaries',
 	'#host/native',
@@ -52,6 +53,7 @@ export const SHELL_RUNTIME_BRIDGE_SPECIFIERS = [
 	'#sys/process',
 	'#sys/desktop',
 	'#sys/dbus',
+	'#sys/dmabuf',
 	'#sys/socket',
 	'#sys/storage',
 	'#sys/dialog',
@@ -74,6 +76,7 @@ export const SHELL_UI_BRIDGED_LIB_SUBPATHS = [
 	'blurred-backdrop-cache',
 	'cairo-colors',
 	'context-menu-trigger',
+	'desktop-launch',
 	'device-icons',
 	'format',
 	'qr',
@@ -237,6 +240,159 @@ export function buildRuntimeBridgeModuleCode(
 			`[shell] Runtime module "${canonical}" is missing from globalThis.${runtimeGlobal}; rebuild user module with 'shell module build'.`
 		)});\n` +
 		`}\n` +
-		`module.exports = __mod;\n`
+		`module.exports = (__mod && typeof __mod === 'object' && 'default' in __mod && !('__esModule' in __mod)) ? Object.defineProperty(Object.create(__mod), '__esModule', { value: true }) : __mod;\n`
 	);
+}
+
+const VALID_JS_IDENT_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
+
+/**
+ * Resolves the live bridged module object from a runtime registry (for extracting live ESM export keys).
+ */
+export function resolveRuntimeBridgeEntry(
+	rt: Record<string, any> | null | undefined,
+	specifier: string
+): any {
+	if (!rt || typeof rt !== 'object') return undefined;
+	const { canonical, altKey } = canonicalizeBridgeSpecifier(specifier);
+	if (canonical.startsWith('#ui/')) {
+		const sub = canonical.slice('#ui/'.length);
+		const compMatch = sub.match(/^components\/([A-Za-z0-9_]+)(?:\.svelte)?$/);
+		if (compMatch) {
+			return rt[canonical] ?? (rt['#ui'] ?? rt.ui)?.[compMatch[1]];
+		}
+		return rt[canonical] ?? rt['#ui'] ?? rt.ui;
+	}
+	if (rt[canonical] !== undefined) return rt[canonical];
+	if (altKey && rt[altKey] !== undefined) return rt[altKey];
+	if (canonical === 'svelte') return rt.svelte;
+	if (canonical.startsWith('svelte/')) {
+		return canonical
+			.slice('svelte/'.length)
+			.split('/')
+			.reduce((acc, part) => acc?.[part], rt.svelte);
+	}
+	if (canonical === '#gtk') return rt.gtk;
+	if (canonical.startsWith('#gtk/')) {
+		const sub = canonical.slice('#gtk/'.length);
+		const fromGtk = sub.split('/').reduce((acc, part) => acc?.[part], rt.gtk);
+		if (fromGtk !== undefined) return fromGtk;
+		return sub === 'renderer'
+			? (rt['#gtk']?.renderer ?? rt.gtk?.renderer)
+			: (rt['#gtk'] ?? rt['svelte-gjs'] ?? rt.gtk);
+	}
+	if (canonical === '#host') return rt.host;
+	if (canonical.startsWith('#host/')) {
+		return canonical
+			.slice('#host/'.length)
+			.split('/')
+			.reduce((acc, part) => acc?.[part], rt.host);
+	}
+	if (canonical === '#sys') return rt.sys;
+	if (canonical.startsWith('#sys/')) {
+		return canonical
+			.slice('#sys/'.length)
+			.split('/')
+			.reduce((acc, part) => acc?.[part], rt.sys);
+	}
+	if (canonical === '#kit') return rt.kit;
+	if (canonical === '#ui') return rt.ui;
+	return undefined;
+}
+
+/**
+ * Generates native ESM shim source that resolves a bridged specifier from `globalThis[runtimeGlobal]`
+ * for GJS native `import()` execution without a CommonJS bundler.
+ */
+export function buildRuntimeEsmBridgeCode(
+	specifier: string,
+	exportKeys: readonly string[] = [],
+	runtimeGlobal = '__SHELL_RUNTIME__',
+	expectedAbi = SHELL_RUNTIME_ABI_STAMP
+): string {
+	if (
+		specifier.startsWith('svelte/internal/flags/') ||
+		specifier === 'svelte/internal/disclose-version'
+	) {
+		return 'export default {};\n';
+	}
+
+	const guard = buildAbiGuardCode(specifier, runtimeGlobal, expectedAbi);
+	const { canonical, altKey } = canonicalizeBridgeSpecifier(specifier);
+
+	if (canonical.startsWith('#ui/')) {
+		const sub = canonical.slice('#ui/'.length);
+		const compMatch = sub.match(/^components\/([A-Za-z0-9_]+)(?:\.svelte)?$/);
+		if (compMatch) {
+			const compName = compMatch[1];
+			return (
+				guard +
+				`const __direct = __rt[${JSON.stringify(canonical)}];\n` +
+				`const __comp = __direct?.default ?? __direct ?? (__rt["#ui"] ?? __rt.ui)?.[${JSON.stringify(compName)}];\n` +
+				`if (!__comp) {\n` +
+				`  throw new Error(${JSON.stringify(
+					`[shell] UI component "${canonical}" is not exposed on globalThis.${runtimeGlobal}.`
+				)});\n` +
+				`}\n` +
+				`export default __comp;\n` +
+				`export { __comp as ${compName} };\n`
+			);
+		}
+	}
+
+	const fallbacks: string[] = [];
+	if (canonical === 'svelte') fallbacks.push('rt.svelte');
+	else if (canonical.startsWith('svelte/')) {
+		const parts = canonical.slice('svelte/'.length).split('/');
+		fallbacks.push(`rt.svelte${parts.map((p) => `?.[${JSON.stringify(p)}]`).join('')}`);
+	} else if (canonical === '#gtk') fallbacks.push('rt.gtk');
+	else if (canonical.startsWith('#gtk/')) {
+		const sub = canonical.slice('#gtk/'.length);
+		const parts = sub.split('/');
+		fallbacks.push(`rt.gtk${parts.map((p) => `?.[${JSON.stringify(p)}]`).join('')}`);
+		if (sub !== 'renderer') {
+			fallbacks.push('rt["#gtk"]', 'rt["svelte-gjs"]', 'rt.gtk');
+		} else {
+			fallbacks.push('rt["#gtk"]?.renderer', 'rt.gtk?.renderer');
+		}
+	} else if (canonical === '#host') fallbacks.push('rt.host');
+	else if (canonical.startsWith('#host/')) {
+		const parts = canonical.slice('#host/'.length).split('/');
+		fallbacks.push(`rt.host${parts.map((p) => `?.[${JSON.stringify(p)}]`).join('')}`);
+	} else if (canonical === '#sys') fallbacks.push('rt.sys');
+	else if (canonical.startsWith('#sys/')) {
+		const parts = canonical.slice('#sys/'.length).split('/');
+		fallbacks.push(`rt.sys${parts.map((p) => `?.[${JSON.stringify(p)}]`).join('')}`);
+	} else if (canonical === '#kit') fallbacks.push('rt.kit');
+	else if (canonical === '#ui') fallbacks.push('rt.ui');
+	else if (canonical.startsWith('#ui/')) {
+		fallbacks.push('rt["#ui"]', 'rt.ui');
+	}
+
+	const checks: string[] = [`rt[${JSON.stringify(canonical)}]`];
+	if (altKey) checks.push(`rt[${JSON.stringify(altKey)}]`);
+	checks.push(...fallbacks);
+
+	const lines: string[] = [
+		guard,
+		`const __resolve = (rt) => (${checks.join(' ?? ')});`,
+		`const __mod = __resolve(__rt);`,
+		`if (!__mod) {`,
+		`  throw new Error(${JSON.stringify(`[shell] Runtime module "${canonical}" is missing from globalThis.${runtimeGlobal}.`)});`,
+		`}`,
+		`const __def = __mod?.default !== undefined ? __mod.default : __mod;`,
+		`export default __def;`
+	];
+
+	const seen = new Set<string>(['default', '__esModule']);
+	let idx = 0;
+	for (const key of exportKeys) {
+		if (seen.has(key) || !VALID_JS_IDENT_RE.test(key)) continue;
+		seen.add(key);
+		const localVar = `__exp_${idx++}`;
+		lines.push(`const ${localVar} = __mod[${JSON.stringify(key)}];`);
+		lines.push(`export { ${localVar} as ${key} };`);
+	}
+
+	return `${lines.join('\n')}\n`;
 }

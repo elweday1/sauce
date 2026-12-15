@@ -62,12 +62,12 @@
 		{
 			id: 'cmd-cycle-theme',
 			category: 'system',
-			title: 'Cycle Theme Preset (Liquid Glass -> Brutalist)',
+			title: 'Cycle Theme Preset (Glass -> Paper -> Ink -> Slate)',
 			subtitle: 'Recompiles live OKLCH tokens across CSS + Cairo widgets immediately',
 			icon: 'palette',
 			shortcut: 'Ctrl+T',
 			action: () => {
-				const order: LabThemeId[] = ['glass', 'minimal', 'brutalist', 'expressive', 'adwaita'];
+				const order: LabThemeId[] = ['glass', 'paper', 'ink', 'slate'];
 				const next = order[(order.indexOf(labState.themeId) + 1) % order.length];
 				labState.setTheme(next);
 				labState.showToast(`Theme -> ${labState.appliedTheme.label}`);

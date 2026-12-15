@@ -16,6 +16,7 @@ import {
 	poll,
 	presentDialog,
 	ref,
+	safeRemoveController,
 	setup,
 	SignalScope,
 	virtualList,
@@ -50,6 +51,7 @@ export {
 	poll,
 	presentDialog,
 	ref,
+	safeRemoveController,
 	setup,
 	SignalScope,
 	virtualList
@@ -597,10 +599,10 @@ export function watchModifiers(
 	return () => {
 		try {
 			ctrl.disconnect(sigId);
-			widget.remove_controller?.(ctrl);
 		} catch {
 			// ignore
 		}
+		safeRemoveController(widget, ctrl);
 	};
 }
 
@@ -682,9 +684,9 @@ export function captureKeyController(
 		try {
 			ctrl.disconnect(idPress);
 			ctrl.disconnect(idRelease);
-			target.remove_controller?.(ctrl);
 		} catch {
 			// ignore
 		}
+		safeRemoveController(target, ctrl);
 	};
 }

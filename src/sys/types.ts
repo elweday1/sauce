@@ -71,6 +71,7 @@ export interface ExecOptions {
 	stdin?: string | Uint8Array;
 	timeoutMs?: number;
 	signal?: AbortSignal;
+	isolate?: 'background' | 'app' | false;
 }
 
 export interface SpawnOptions {
@@ -79,6 +80,7 @@ export interface SpawnOptions {
 	signal?: AbortSignal;
 	stdout?: 'pipe' | 'ignore';
 	stderr?: 'pipe' | 'ignore';
+	isolate?: 'background' | 'app' | false;
 }
 
 export interface ExecResult {

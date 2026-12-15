@@ -217,10 +217,20 @@ static void print_help(const char *manifest_json) {
     printf("\nSetup & Diagnostics:\n"
            "  sauce init [--preset <name>] [--force]     Write starter settings.json (desktop|minimal-bar|notifications-only|lock-only)\n"
            "  sauce --version | -V                       Print version\n"
-           "\nIPC (native C client, ~1 ms):\n"
-           "  sauce call <target> <method> [args...]     Invoke a live module IPC method\n"
-           "  sauce settings [page[#anchor]]             Open the Settings window\n"
-           "  sauce list [--json]                        List active IPC targets and methods\n"
+           "\nSettings, Commands & Discovery (native C client, ~1 ms):\n"
+           "  sauce do <query...> [--dry-run] [--yes]    Execute natural-language commands across everything\n"
+           "  sauce undo [--json]                        Revert the most recent batch or setting mutation\n"
+           "  sauce schema [--gbnf | --json]             Export live unified action & settings schema\n"
+           "  sauce get [module.key | module] [--json]   Inspect settings, types, ranges, and live values\n"
+           "  sauce set <module.key> <value> [--json]    Validate, hot-apply, and persist a setting\n"
+           "  sauce reset <module.key> [--json]          Reset a setting back to its default value\n"
+           "  sauce ask <query...> [--apply] [--json]    Semantic natural-language settings search & mutation\n"
+           "  sauce describe [target] [method] [--json]  Show IPC target methods, parameter signatures & descriptions\n"
+           "  sauce list [target] [method] [--json]      List active IPC targets (or describe one target)\n"
+           "  sauce completions <bash|zsh|fish>          Print live tab-completion script for your shell\n"
+           "\nIPC Control:\n"
+           "  sauce call <target> <method> [args...]     Invoke a live module IPC method (`sauce call <target>` lists methods)\n"
+           "  sauce settings [subcmd | page[#anchor]]    Open Settings GUI or run <get|set|reset|keys|list|search|find>\n"
            "  sauce status [--json]                      Show live runtime status\n"
            "  sauce ping                                 Ping the running daemon\n"
            "  sauce subscribe [topic...]                 Stream live NDJSON host events\n"
@@ -233,8 +243,11 @@ static void print_help(const char *manifest_json) {
            "\nModules:\n"
            "  sauce module list                          List active modules & provided capabilities\n"
            "  sauce module enable|disable|reload <id>    Mutate running modules live via IPC\n"
+           "  sauce module new <id> [--single-file]      Scaffold a zero-toolchain drop-in module\n"
+           "  sauce module add <path|url> [--user]       Install a drop-in module from path or git URL\n"
+           "  sauce module remove <id> [--all]           Uninstall a userspace drop-in module\n"
+           "  sauce module doctor [id] [--json]          Check manifests, entrypoints, GTK leaks & cache\n"
            "  sauce module setup [id] [action] [args...] Run a module's self-contained setup hook\n"
-           "  sauce module init <id>                     Scaffold a new user module\n"
            "  sauce module build <path> [outfile]        Compile a user module (+ any native C helper)\n"
            "\nBuild & Service:\n"
            "  sauce build [--dev] [--force] [--only-js|--only-native] [--from-config [path]]\n"
@@ -293,6 +306,16 @@ static int handle_ipc_subcommand(IpcOpts *opts, int argc, char **argv) {
     return 2;
 }
 
+static bool looks_like_module_source(const char *arg) {
+    if (!arg || !*arg) return false;
+    if (arg[0] == '/' || arg[0] == '~' || arg[0] == '.') return true;
+    if (strstr(arg, "://") != NULL) return true;
+    if (strncmp(arg, "git@", 4) == 0) return true;
+    size_t len = strlen(arg);
+    if (len >= 4 && strcmp(arg + len - 4, ".git") == 0) return true;
+    return strchr(arg, '/') != NULL;
+}
+
 static int handle_module_command(const char *manifest_json,
                                  const char *root,
                                  const char *exe_path,
@@ -300,7 +323,7 @@ static int handle_module_command(const char *manifest_json,
                                  int argc,
                                  char **argv) {
     if (argc < 2 || strcmp(argv[1], "-h") == 0 || strcmp(argv[1], "--help") == 0) {
-        printf("Usage: sauce module <list|enable|disable|reload|setup|init|build|check> [args...]\n");
+        printf("Usage: sauce module <list|enable|disable|reload|new|add|remove|doctor|setup|install|init|build|check> [args...]\n");
         return 0;
     }
     const char *sub = argv[1];
@@ -323,8 +346,11 @@ static int handle_module_command(const char *manifest_json,
     }
     if (strcmp(sub, "install") == 0 || strcmp(sub, "uninstall") == 0) {
         if (argc < 3) {
-            fprintf(stderr, "Usage: sauce module %s <module-id> [args...]\n", sub);
+            fprintf(stderr, "Usage: sauce module %s <module-id|path|url> [args...]\n", sub);
             return 2;
+        }
+        if (strcmp(sub, "install") == 0 && looks_like_module_source(argv[2])) {
+            return exec_dev_tools(root, argc, argv);
         }
         char *sargs[MAX_ARGS_CAP];
         int sn = 0;
@@ -333,7 +359,13 @@ static int handle_module_command(const char *manifest_json,
         for (int i = 3; i < argc && sn < MAX_ARGS_CAP; i++) sargs[sn++] = argv[i];
         return run_module_setup(manifest_json, root, exe_path, sn, sargs);
     }
-    if (strcmp(sub, "init") == 0 || strcmp(sub, "build") == 0 || strcmp(sub, "check") == 0) {
+    if (strcmp(sub, "new") == 0 ||
+        strcmp(sub, "init") == 0 ||
+        strcmp(sub, "add") == 0 ||
+        strcmp(sub, "remove") == 0 ||
+        strcmp(sub, "doctor") == 0 ||
+        strcmp(sub, "build") == 0 ||
+        strcmp(sub, "check") == 0) {
         return exec_dev_tools(root, argc, argv);
     }
     fprintf(stderr, "[sauce] Unknown module subcommand: \"%s\"\n", sub);
@@ -364,6 +396,194 @@ static int handle_service_command(int argc, char **argv) {
         return 127;
     }
     fprintf(stderr, "[sauce] Unknown service subcommand: \"%s\"\n", sub);
+    return 2;
+}
+
+static bool is_help_flag(const char *s) {
+    return s && (strcmp(s, "-h") == 0 || strcmp(s, "--help") == 0);
+}
+
+static int print_completions_script(const char *shell_name) {
+    if (!shell_name || is_help_flag(shell_name)) {
+        printf("Usage: sauce completions <bash|zsh|fish>\n\n"
+               "Enable live tab-completion in your shell:\n"
+               "  Bash: eval \"$(sauce completions bash)\"\n"
+               "  Zsh:  eval \"$(sauce completions zsh)\"\n"
+               "  Fish: sauce completions fish | source\n");
+        return 0;
+    }
+
+    if (strcmp(shell_name, "bash") == 0) {
+        static const char *const bash_lines[] = {
+            "_sauce_complete() {",
+            "    local cur cmd sub",
+            "    COMPREPLY=()",
+            "    cur=\"${COMP_WORDS[COMP_CWORD]}\"",
+            "    local cmds=\"help version init run ping status list describe call get set reset ask do undo schema settings subscribe events ipc check doctor module service restart logs build install uninstall completions\"",
+            "    if [ \"$COMP_CWORD\" -eq 1 ]; then",
+            "        COMPREPLY=( $(compgen -W \"$cmds\" -- \"$cur\") )",
+            "        return 0",
+            "    fi",
+            "    cmd=\"${COMP_WORDS[1]}\"",
+            "    sub=\"${COMP_WORDS[2]:-}\"",
+            "    case \"$cmd\" in",
+            "        call|describe|list)",
+            "            if [ \"$COMP_CWORD\" -eq 2 ]; then",
+            "                COMPREPLY=( $(compgen -W \"$(sauce __complete targets \"$cur\" 2>/dev/null)\" -- \"$cur\") )",
+            "            elif [ \"$COMP_CWORD\" -eq 3 ]; then",
+            "                COMPREPLY=( $(compgen -W \"$(sauce __complete methods \"$cur\" \"$sub\" 2>/dev/null)\" -- \"$cur\") )",
+            "            fi",
+            "            ;;",
+            "        get|set|reset)",
+            "            if [ \"$COMP_CWORD\" -eq 2 ]; then",
+            "                COMPREPLY=( $(compgen -W \"$(sauce __complete settings \"$cur\" 2>/dev/null)\" -- \"$cur\") )",
+            "            fi",
+            "            ;;",
+            "        settings)",
+            "            if [ \"$COMP_CWORD\" -eq 2 ]; then",
+            "                local sw=\"open get set reset keys list search find $(sauce __complete pages \"$cur\" 2>/dev/null)\"",
+            "                COMPREPLY=( $(compgen -W \"$sw\" -- \"$cur\") )",
+            "            elif [ \"$COMP_CWORD\" -eq 3 ]; then",
+            "                case \"$sub\" in",
+            "                    get|set|reset|keys)",
+            "                        COMPREPLY=( $(compgen -W \"$(sauce __complete settings \"$cur\" 2>/dev/null)\" -- \"$cur\") )",
+            "                        ;;",
+            "                    open)",
+            "                        COMPREPLY=( $(compgen -W \"$(sauce __complete pages \"$cur\" 2>/dev/null)\" -- \"$cur\") )",
+            "                        ;;",
+            "                esac",
+            "            fi",
+            "            ;;",
+            "        module)",
+            "            if [ \"$COMP_CWORD\" -eq 2 ]; then",
+            "                COMPREPLY=( $(compgen -W \"list enable disable reload new add remove doctor setup init build check\" -- \"$cur\") )",
+            "            elif [ \"$COMP_CWORD\" -eq 3 ]; then",
+            "                case \"$sub\" in",
+            "                    enable|disable|reload|remove|doctor|setup)",
+            "                        COMPREPLY=( $(compgen -W \"$(sauce __complete modules \"$cur\" 2>/dev/null)\" -- \"$cur\") )",
+            "                        ;;",
+            "                esac",
+            "            fi",
+            "            ;;",
+            "        service)",
+            "            [ \"$COMP_CWORD\" -eq 2 ] && COMPREPLY=( $(compgen -W \"start stop restart status logs\" -- \"$cur\") )",
+            "            ;;",
+            "        events)",
+            "            [ \"$COMP_CWORD\" -eq 2 ] && COMPREPLY=( $(compgen -W \"emit request list watch\" -- \"$cur\") )",
+            "            ;;",
+            "        completions)",
+            "            [ \"$COMP_CWORD\" -eq 2 ] && COMPREPLY=( $(compgen -W \"bash zsh fish\" -- \"$cur\") )",
+            "            ;;",
+            "    esac",
+            "}",
+            "complete -F _sauce_complete sauce",
+            NULL
+        };
+        for (size_t i = 0; bash_lines[i]; i++) puts(bash_lines[i]);
+        return 0;
+    }
+
+    if (strcmp(shell_name, "zsh") == 0) {
+        static const char *const zsh_lines[] = {
+            "#compdef sauce",
+            "_sauce() {",
+            "  local cur=\"${words[CURRENT]}\"",
+            "  if (( CURRENT == 2 )); then",
+            "    local -a cmds",
+            "    cmds=(help version init run ping status list describe call get set reset ask do undo schema settings subscribe events ipc check doctor module service restart logs build install uninstall completions)",
+            "    _describe -t commands 'sauce command' cmds",
+            "    return",
+            "  fi",
+            "  local cmd=\"${words[2]}\"",
+            "  local sub=\"${words[3]:-}\"",
+            "  local -a items",
+            "  case \"$cmd\" in",
+            "    call|describe|list)",
+            "      if (( CURRENT == 3 )); then",
+            "        items=(\"${(@f)$(sauce __complete targets \"$cur\" 2>/dev/null)}\")",
+            "        compadd -a items",
+            "      elif (( CURRENT == 4 )); then",
+            "        items=(\"${(@f)$(sauce __complete methods \"$cur\" \"$sub\" 2>/dev/null)}\")",
+            "        compadd -a items",
+            "      fi",
+            "      ;;",
+            "    get|set|reset)",
+            "      if (( CURRENT == 3 )); then",
+            "        items=(\"${(@f)$(sauce __complete settings \"$cur\" 2>/dev/null)}\")",
+            "        compadd -a items",
+            "      fi",
+            "      ;;",
+            "    settings)",
+            "      if (( CURRENT == 3 )); then",
+            "        items=(open get set reset keys list search find \"${(@f)$(sauce __complete pages \"$cur\" 2>/dev/null)}\")",
+            "        compadd -a items",
+            "      elif (( CURRENT == 4 )); then",
+            "        case \"$sub\" in",
+            "          get|set|reset|keys)",
+            "            items=(\"${(@f)$(sauce __complete settings \"$cur\" 2>/dev/null)}\")",
+            "            compadd -a items",
+            "            ;;",
+            "          open)",
+            "            items=(\"${(@f)$(sauce __complete pages \"$cur\" 2>/dev/null)}\")",
+            "            compadd -a items",
+            "            ;;",
+            "        esac",
+            "      fi",
+            "      ;;",
+            "    module)",
+            "      if (( CURRENT == 3 )); then",
+            "        items=(list enable disable reload new add remove doctor setup init build check)",
+            "        compadd -a items",
+            "      elif (( CURRENT == 4 )); then",
+            "        case \"$sub\" in",
+            "          enable|disable|reload|remove|doctor|setup)",
+            "            items=(\"${(@f)$(sauce __complete modules \"$cur\" 2>/dev/null)}\")",
+            "            compadd -a items",
+            "            ;;",
+            "        esac",
+            "      fi",
+            "      ;;",
+            "    service)",
+            "      (( CURRENT == 3 )) && compadd start stop restart status logs",
+            "      ;;",
+            "    events)",
+            "      (( CURRENT == 3 )) && compadd emit request list watch",
+            "      ;;",
+            "    completions)",
+            "      (( CURRENT == 3 )) && compadd bash zsh fish",
+            "      ;;",
+            "  esac",
+            "}",
+            "compdef _sauce sauce",
+            NULL
+        };
+        for (size_t i = 0; zsh_lines[i]; i++) puts(zsh_lines[i]);
+        return 0;
+    }
+
+    if (strcmp(shell_name, "fish") == 0) {
+        static const char *const fish_lines[] = {
+            "complete -c sauce -f",
+            "complete -c sauce -n 'not __fish_seen_subcommand_from help version init run ping status list describe call get set reset ask do undo schema settings subscribe events ipc check doctor module service restart logs build install uninstall completions' -a 'help version init run ping status list describe call get set reset ask do undo schema settings subscribe events ipc check doctor module service restart logs build install uninstall completions'",
+            "complete -c sauce -n '__fish_seen_subcommand_from call describe list; and test (count (commandline -opc)) -eq 2' -a '(sauce __complete targets (commandline -ct) 2>/dev/null)'",
+            "complete -c sauce -n '__fish_seen_subcommand_from call describe list; and test (count (commandline -opc)) -ge 3' -a '(sauce __complete methods (commandline -ct) (commandline -opc)[3] 2>/dev/null)'",
+            "complete -c sauce -n '__fish_seen_subcommand_from get set reset; and test (count (commandline -opc)) -eq 2' -a '(sauce __complete settings (commandline -ct) 2>/dev/null)'",
+            "complete -c sauce -n '__fish_seen_subcommand_from settings; and test (count (commandline -opc)) -eq 2' -a 'open get set reset keys list search find'",
+            "complete -c sauce -n '__fish_seen_subcommand_from settings; and test (count (commandline -opc)) -eq 2' -a '(sauce __complete pages (commandline -ct) 2>/dev/null)'",
+            "complete -c sauce -n '__fish_seen_subcommand_from settings; and test (count (commandline -opc)) -eq 3; and contains -- (commandline -opc)[3] get set reset keys' -a '(sauce __complete settings (commandline -ct) 2>/dev/null)'",
+            "complete -c sauce -n '__fish_seen_subcommand_from settings; and test (count (commandline -opc)) -eq 3; and test (commandline -opc)[3] = open' -a '(sauce __complete pages (commandline -ct) 2>/dev/null)'",
+            "complete -c sauce -n '__fish_seen_subcommand_from module; and test (count (commandline -opc)) -eq 2' -a 'list enable disable reload new add remove doctor setup init build check'",
+            "complete -c sauce -n '__fish_seen_subcommand_from module; and test (count (commandline -opc)) -eq 3; and contains -- (commandline -opc)[3] enable disable reload remove doctor setup' -a '(sauce __complete modules (commandline -ct) 2>/dev/null)'",
+            "complete -c sauce -n '__fish_seen_subcommand_from service; and test (count (commandline -opc)) -eq 2' -a 'start stop restart status logs'",
+            "complete -c sauce -n '__fish_seen_subcommand_from events; and test (count (commandline -opc)) -eq 2' -a 'emit request list watch'",
+            "complete -c sauce -n '__fish_seen_subcommand_from completions; and test (count (commandline -opc)) -eq 2' -a 'bash zsh fish'",
+            NULL
+        };
+        for (size_t i = 0; fish_lines[i]; i++) puts(fish_lines[i]);
+        return 0;
+    }
+
+    fprintf(stderr, "Usage: sauce completions <bash|zsh|fish>\nUnknown shell: \"%s\"\n", shell_name);
     return 2;
 }
 
@@ -425,19 +645,313 @@ int main(int argc, char **argv) {
         parse_ipc_flags(argc - 2, argv + 2, &ipc_opts, pos, MAX_ARGS_CAP);
         rc = ipc_call_target(&ipc_opts, "host", "status", 0, NULL, PRETTY_NONE, NULL);
     } else if (strcmp(cmd, "list") == 0) {
-        parse_ipc_flags(argc - 2, argv + 2, &ipc_opts, pos, MAX_ARGS_CAP);
-        rc = ipc_call_target(&ipc_opts, "__list__", "", 0, NULL, PRETTY_LIST, NULL);
+        int npos = parse_ipc_flags(argc - 2, argv + 2, &ipc_opts, pos, MAX_ARGS_CAP);
+        if (npos >= 1 && is_help_flag(pos[0])) {
+            printf("Usage: sauce list [target] [method] [--json]\n\n"
+                   "Lists all active IPC targets, or describes a specific target's methods & parameters.\n");
+            rc = 0;
+        } else if (npos == 0) {
+            rc = ipc_call_target(&ipc_opts, "__list__", "", 0, NULL, PRETTY_LIST, NULL);
+        } else {
+            static char fmt_text[] = "text";
+            static char fmt_json[] = "json";
+            static char empty_str[] = "";
+            bool want_text = !ipc_opts.force_json && !ipc_opts.raw_envelope;
+            char *dargs[3] = {
+                pos[0],
+                npos >= 2 ? pos[1] : empty_str,
+                want_text ? fmt_text : fmt_json
+            };
+            rc = ipc_call_target(&ipc_opts, "host", "describe", 3, dargs, PRETTY_NONE, NULL);
+        }
+    } else if (strcmp(cmd, "describe") == 0) {
+        int npos = parse_ipc_flags(argc - 2, argv + 2, &ipc_opts, pos, MAX_ARGS_CAP);
+        if (npos >= 1 && is_help_flag(pos[0])) {
+            printf("Usage: sauce describe [target] [method] [--json]\n\n"
+                   "Inspects active IPC targets, method parameter hints, and descriptions.\n");
+            rc = 0;
+        } else {
+            static char fmt_text[] = "text";
+            static char fmt_json[] = "json";
+            static char empty_str[] = "";
+            bool want_text = !ipc_opts.force_json && !ipc_opts.raw_envelope;
+            char *dargs[3] = {
+                npos >= 1 ? pos[0] : empty_str,
+                npos >= 2 ? pos[1] : empty_str,
+                want_text ? fmt_text : fmt_json
+            };
+            rc = ipc_call_target(&ipc_opts, "host", "describe", 3, dargs, PRETTY_NONE, NULL);
+        }
+    } else if (strcmp(cmd, "get") == 0) {
+        int npos = parse_ipc_flags(argc - 2, argv + 2, &ipc_opts, pos, MAX_ARGS_CAP);
+        if (npos >= 1 && is_help_flag(pos[0])) {
+            printf("Usage: sauce get [module.key | module] [--json]\n\n"
+                   "Examples:\n"
+                   "  sauce get                    List all settings and current values\n"
+                   "  sauce get bar                List settings for the bar module\n"
+                   "  sauce get bar.floating       Inspect bar.floating value, type & default\n");
+            rc = 0;
+        } else {
+            bool want_text = !ipc_opts.force_json && !ipc_opts.raw_envelope;
+            if (want_text) {
+                static char fmt_text[] = "text";
+                static char empty_str[] = "";
+                char *gargs[3] = {
+                    npos >= 1 ? pos[0] : empty_str,
+                    npos >= 2 ? pos[1] : empty_str,
+                    fmt_text
+                };
+                rc = ipc_call_target(&ipc_opts, "settings", "get", 3, gargs, PRETTY_NONE, NULL);
+            } else {
+                rc = ipc_call_target(&ipc_opts, "settings", "get", npos, pos, PRETTY_NONE, NULL);
+            }
+        }
+    } else if (strcmp(cmd, "set") == 0) {
+        int npos = parse_ipc_flags(argc - 2, argv + 2, &ipc_opts, pos, MAX_ARGS_CAP);
+        if (npos >= 1 && is_help_flag(pos[0])) {
+            printf("Usage: sauce set <module.key> <value> [--json]\n"
+                   "   or: sauce set <module> <key> <value> [--json]\n\n"
+                   "Examples:\n"
+                   "  sauce set bar.floating false\n"
+                   "  sauce set bar.height 40\n"
+                   "  sauce get bar                Discover available keys & allowed values\n");
+            rc = 0;
+        } else if (npos < 2) {
+            fprintf(stderr,
+                    "Usage: sauce set <module.key> <value>  (or sauce set <module> <key> <value>)\n"
+                    "Run 'sauce get' to discover available setting keys and valid ranges.\n");
+            rc = 2;
+        } else {
+            rc = ipc_call_target(&ipc_opts, "settings", "set", npos, pos, PRETTY_NONE, NULL);
+        }
+    } else if (strcmp(cmd, "reset") == 0) {
+        int npos = parse_ipc_flags(argc - 2, argv + 2, &ipc_opts, pos, MAX_ARGS_CAP);
+        if (npos >= 1 && is_help_flag(pos[0])) {
+            printf("Usage: sauce reset <module.key> [--json]\n"
+                   "   or: sauce reset <module> <key> [--json]\n");
+            rc = 0;
+        } else if (npos < 1) {
+            fprintf(stderr, "Usage: sauce reset <module.key>  (or sauce reset <module> <key>)\n");
+            rc = 2;
+        } else {
+            rc = ipc_call_target(&ipc_opts, "settings", "reset", npos, pos, PRETTY_NONE, NULL);
+        }
+    } else if (strcmp(cmd, "ask") == 0) {
+        ipc_opts.timeout_ms = 15000;
+        char *raw_pos[MAX_ARGS_CAP];
+        int nraw = parse_ipc_flags(argc - 2, argv + 2, &ipc_opts, raw_pos, MAX_ARGS_CAP);
+        bool apply = false;
+        int nq = 0;
+        char *qwords[MAX_ARGS_CAP];
+        for (int i = 0; i < nraw; i++) {
+            if (strcmp(raw_pos[i], "--apply") == 0) {
+                apply = true;
+            } else {
+                qwords[nq++] = raw_pos[i];
+            }
+        }
+        if (nq == 0 || (nq >= 1 && is_help_flag(qwords[0]))) {
+            printf("Usage: sauce ask <natural language query...> [--apply] [--json]\n\n"
+                   "Uses any active semantic embedder capability (or lexical fallback) to match\n"
+                   "settings and optionally apply safe schema-validated changes.\n\n"
+                   "Examples:\n"
+                   "  sauce ask \"stop the bar from floating\"\n"
+                   "  sauce ask \"make touch buttons bigger\" --apply\n");
+            rc = (nq >= 1 && is_help_flag(qwords[0])) ? 0 : 2;
+        } else {
+            StrBuf qbuf;
+            if (!sb_init(&qbuf, 128)) {
+                rc = 1;
+            } else {
+                bool ok = true;
+                for (int i = 0; i < nq && ok; i++) {
+                    if (i > 0) ok = sb_push(&qbuf, ' ');
+                    if (ok) ok = sb_append(&qbuf, qwords[i]);
+                }
+                if (!ok) {
+                    sb_free(&qbuf);
+                    rc = 1;
+                } else {
+                    static char str_true[] = "true";
+                    static char str_false[] = "false";
+                    static char fmt_text[] = "text";
+                    static char fmt_json[] = "json";
+                    bool want_text = !ipc_opts.force_json && !ipc_opts.raw_envelope;
+                    char *aargs[3] = {
+                        qbuf.data,
+                        apply ? str_true : str_false,
+                        want_text ? fmt_text : fmt_json
+                    };
+                    rc = ipc_call_target(&ipc_opts, "settings", "ask", 3, aargs, PRETTY_NONE, NULL);
+                    sb_free(&qbuf);
+                }
+            }
+        }
+    } else if (strcmp(cmd, "do") == 0) {
+        ipc_opts.timeout_ms = 15000;
+        char *raw_pos[MAX_ARGS_CAP];
+        int nraw = parse_ipc_flags(argc - 2, argv + 2, &ipc_opts, raw_pos, MAX_ARGS_CAP);
+        bool dry_run = false;
+        bool force = false;
+        int nq = 0;
+        char *qwords[MAX_ARGS_CAP];
+        for (int i = 0; i < nraw; i++) {
+            if (strcmp(raw_pos[i], "--dry-run") == 0) {
+                dry_run = true;
+            } else if (strcmp(raw_pos[i], "--yes") == 0) {
+                force = true;
+            } else {
+                qwords[nq++] = raw_pos[i];
+            }
+        }
+        if (nq == 0 || (nq >= 1 && is_help_flag(qwords[0]))) {
+            printf("Usage: sauce do <natural language command...> [--dry-run] [--yes] [--json]\n\n"
+                   "Executes one or more desktop actions or setting mutations across all active\n"
+                   "IPC targets and schemas using Tier-1 fast-path or optional Tier-2 NL planner.\n\n"
+                   "Flags:\n"
+                   "  --dry-run   Plan and validate steps without executing them\n"
+                   "  --yes       Allow potentially destructive actions (lock/poweroff/delete/clear)\n"
+                   "  --json      Print structured JSON plan + results\n\n"
+                   "Examples:\n"
+                   "  sauce do \"dark mode and mute and dnd on\"\n"
+                   "  sauce do \"stop bar floating and set bar height 40\" --dry-run\n");
+            rc = (nq >= 1 && is_help_flag(qwords[0])) ? 0 : 2;
+        } else {
+            StrBuf qbuf;
+            if (!sb_init(&qbuf, 128)) {
+                rc = 1;
+            } else {
+                bool ok = true;
+                for (int i = 0; i < nq && ok; i++) {
+                    if (i > 0) ok = sb_push(&qbuf, ' ');
+                    if (ok) ok = sb_append(&qbuf, qwords[i]);
+                }
+                if (!ok) {
+                    sb_free(&qbuf);
+                    rc = 1;
+                } else {
+                    static char str_true[] = "true";
+                    static char str_false[] = "false";
+                    static char fmt_text[] = "text";
+                    static char fmt_json[] = "json";
+                    bool want_text = !ipc_opts.force_json && !ipc_opts.raw_envelope;
+                    char *dargs[4] = {
+                        qbuf.data,
+                        dry_run ? str_true : str_false,
+                        force ? str_true : str_false,
+                        want_text ? fmt_text : fmt_json
+                    };
+                    rc = ipc_call_target(&ipc_opts, "host", "do", 4, dargs, PRETTY_NONE, NULL);
+                    sb_free(&qbuf);
+                }
+            }
+        }
+    } else if (strcmp(cmd, "undo") == 0) {
+        int npos = parse_ipc_flags(argc - 2, argv + 2, &ipc_opts, pos, MAX_ARGS_CAP);
+        if (npos >= 1 && is_help_flag(pos[0])) {
+            printf("Usage: sauce undo [--json]\n\n"
+                   "Reverts the most recent transactional batch or setting mutation.\n");
+            rc = 0;
+        } else {
+            static char fmt_text[] = "text";
+            static char fmt_json[] = "json";
+            bool want_text = !ipc_opts.force_json && !ipc_opts.raw_envelope;
+            char *uargs[1] = { want_text ? fmt_text : fmt_json };
+            rc = ipc_call_target(&ipc_opts, "host", "undo", 1, uargs, PRETTY_NONE, NULL);
+        }
+    } else if (strcmp(cmd, "schema") == 0) {
+        int npos = parse_ipc_flags(argc - 2, argv + 2, &ipc_opts, pos, MAX_ARGS_CAP);
+        bool want_gbnf = false;
+        bool want_help = false;
+        for (int i = 0; i < npos; i++) {
+            if (strcmp(pos[i], "--gbnf") == 0) want_gbnf = true;
+            else if (is_help_flag(pos[i])) want_help = true;
+        }
+        if (want_help) {
+            printf("Usage: sauce schema [--gbnf | --json]\n\n"
+                   "Exports the live unified IPC action & settings schema.\n"
+                   "  --gbnf   Emit a llama.cpp-compatible GBNF grammar constrained to live targets/keys\n"
+                   "  --json   Emit structured JSON schema (default)\n");
+            rc = 0;
+        } else {
+            static char fmt_gbnf[] = "gbnf";
+            static char fmt_json[] = "json";
+            char *sargs[1] = { want_gbnf ? fmt_gbnf : fmt_json };
+            rc = ipc_call_target(&ipc_opts, "host", "schema", 1, sargs, PRETTY_NONE, NULL);
+        }
     } else if (strcmp(cmd, "settings") == 0) {
         int npos = parse_ipc_flags(argc - 2, argv + 2, &ipc_opts, pos, MAX_ARGS_CAP);
-        rc = ipc_call_target(&ipc_opts, "settings", "open", npos, pos, PRETTY_NONE, NULL);
+        if (npos >= 1 && is_help_flag(pos[0])) {
+            printf("Usage: sauce settings [page[#anchor]]\n"
+                   "   or: sauce settings <open|get|set|reset|keys|list|search|find> [args...] [--json]\n");
+            rc = 0;
+        } else if (npos >= 1 && (strcmp(pos[0], "get") == 0 || strcmp(pos[0], "keys") == 0)) {
+            bool want_text = !ipc_opts.force_json && !ipc_opts.raw_envelope;
+            static char fmt_text[] = "text";
+            static char empty_str[] = "";
+            if (strcmp(pos[0], "keys") == 0) {
+                if (want_text) {
+                    char *kargs[2] = { npos >= 2 ? pos[1] : empty_str, fmt_text };
+                    rc = ipc_call_target(&ipc_opts, "settings", "keys", 2, kargs, PRETTY_NONE, NULL);
+                } else {
+                    rc = ipc_call_target(&ipc_opts, "settings", "keys", npos - 1, pos + 1, PRETTY_NONE, NULL);
+                }
+            } else {
+                if (want_text) {
+                    char *gargs[3] = {
+                        npos >= 2 ? pos[1] : empty_str,
+                        npos >= 3 ? pos[2] : empty_str,
+                        fmt_text
+                    };
+                    rc = ipc_call_target(&ipc_opts, "settings", "get", 3, gargs, PRETTY_NONE, NULL);
+                } else {
+                    rc = ipc_call_target(&ipc_opts, "settings", "get", npos - 1, pos + 1, PRETTY_NONE, NULL);
+                }
+            }
+        } else if (npos >= 1 &&
+                   (strcmp(pos[0], "set") == 0 ||
+                    strcmp(pos[0], "reset") == 0 ||
+                    strcmp(pos[0], "list") == 0 ||
+                    strcmp(pos[0], "search") == 0 ||
+                    strcmp(pos[0], "find") == 0 ||
+                    strcmp(pos[0], "open") == 0)) {
+            rc = ipc_call_target(&ipc_opts, "settings", pos[0], npos - 1, pos + 1, PRETTY_NONE, NULL);
+        } else {
+            rc = ipc_call_target(&ipc_opts, "settings", "open", npos, pos, PRETTY_NONE, NULL);
+        }
     } else if (strcmp(cmd, "call") == 0) {
         int npos = parse_ipc_flags(argc - 2, argv + 2, &ipc_opts, pos, MAX_ARGS_CAP);
-        if (npos < 2) {
-            fprintf(stderr, "Usage: sauce call [--timeout ms] [--socket path] [--json] <target> <method> [args...]\n");
+        if (npos == 0 || (npos >= 1 && is_help_flag(pos[0]))) {
+            printf("Usage: sauce call [--timeout ms] [--socket path] [--json] <target> <method> [args...]\n\n"
+                   "Run 'sauce list' for all targets, or 'sauce call <target>' to inspect a target's methods.\n");
+            rc = (npos >= 1 && is_help_flag(pos[0])) ? 0 : 2;
+        } else if (npos == 1) {
+            static char fmt_text[] = "text";
+            static char empty_str[] = "";
+            char *dargs[3] = { pos[0], empty_str, fmt_text };
+            (void)ipc_call_target(&ipc_opts, "host", "describe", 3, dargs, PRETTY_NONE, NULL);
             rc = 2;
         } else {
             rc = ipc_call_target(&ipc_opts, pos[0], pos[1], npos - 2, pos + 2, PRETTY_NONE, NULL);
         }
+    } else if (strcmp(cmd, "__complete") == 0) {
+        ipc_opts.timeout_ms = 500;
+        int npos = parse_ipc_flags(argc - 2, argv + 2, &ipc_opts, pos, MAX_ARGS_CAP);
+        if (npos >= 1 &&
+            (ipc_opts.socket_override || getenv("SHELL_IPC_SOCK") || getenv("XDG_RUNTIME_DIR"))) {
+            static char empty_str[] = "";
+            char *cargs[3] = {
+                pos[0],
+                npos >= 2 ? pos[1] : empty_str,
+                npos >= 3 ? pos[2] : empty_str
+            };
+            bool connect_failed = false;
+            (void)ipc_call_target(&ipc_opts, "host", "complete", 3, cargs, PRETTY_LINES, &connect_failed);
+        }
+        rc = 0;
+    } else if (strcmp(cmd, "completions") == 0) {
+        int npos = parse_ipc_flags(argc - 2, argv + 2, &ipc_opts, pos, MAX_ARGS_CAP);
+        rc = print_completions_script(npos >= 1 ? pos[0] : NULL);
     } else if (strcmp(cmd, "subscribe") == 0) {
         int npos = parse_ipc_flags(argc - 2, argv + 2, &ipc_opts, pos, MAX_ARGS_CAP);
         rc = ipc_subscribe_topics(&ipc_opts, npos, pos);

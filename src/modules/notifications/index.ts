@@ -6,7 +6,7 @@
  * zero session provider required!).
  */
 
-import { defineSettings, owned, type ModuleBehavior, type ModuleContext } from '#host';
+import { defineSettings, live, owned, type ModuleBehavior, type ModuleContext } from '#host';
 import { call, packVariant, t } from '#sys/dbus';
 import type { FocusModeId, NotificationsContract } from './deps.types.ts';
 import { ephemeralStore } from './ephemeral-store.svelte.ts';
@@ -30,48 +30,96 @@ export const notificationsModule: ModuleBehavior = {
 				id: 'workspace/notifications',
 				category: 'workspace',
 				label: 'Notifications & Focus',
-				description: 'Popup timeouts, sounds, focus modes, and privacy masking',
+				description:
+					'Popup timeouts and stacking, privacy masking, focus / Do Not Disturb behavior, OSD & toast sources, and per-app mute rules',
 				icon: 'notifications',
-				order: 40
+				order: 40,
+				keywords: [
+					'notifications',
+					'notif',
+					'dnd',
+					'do not disturb',
+					'focus',
+					'alerts',
+					'popups',
+					'osd',
+					'toast',
+					'privacy',
+					'mute apps'
+				],
+				relatedPages: ['accessibility/vision', 'security-privacy/privacy', 'hardware/sound']
 			}
 		],
 		groups: [
 			{
 				id: 'notifications-popups',
 				page: 'workspace/notifications',
-				title: 'Notification Popups & Privacy',
+				title: 'Popups',
+				description: 'How notification popups appear and how long they stay. Applies instantly.',
 				order: 10,
 				fields: [
 					owned.slider('timeoutMs', 5000, {
 						label: 'Popup Timeout',
-						description: 'Default duration before notification popups automatically dismiss',
+						description:
+							'How long popups stay on screen when an app does not request its own duration (critical alerts stay until dismissed)',
 						icon: 'timer',
 						min: 1500,
 						max: 15000,
 						step: 500,
 						unit: 'ms',
-						keywords: ['notifications', 'timeout', 'duration', 'popup', 'dismiss']
+						keywords: ['notifications', 'timeout', 'duration', 'popup', 'dismiss', 'expire', 'banner', 'how long']
 					}),
 					owned.slider('maxPopups', 3, {
 						label: 'Maximum Popups',
-						description: 'Maximum number of simultaneous notification popups shown on screen',
+						description: 'Maximum number of notification popup groups shown on screen at once',
 						icon: 'layers',
 						min: 1,
 						max: 8,
 						step: 1,
-						keywords: ['notifications', 'max', 'popups', 'limit', 'stack']
+						keywords: ['notifications', 'max', 'popups', 'limit', 'stack', 'count', 'groups']
 					}),
-					owned.toggle('privacyMode', false, {
+					owned.slider('osdTimeoutMs', 1900, {
+						label: 'Toast & OSD Duration',
+						description: 'How long volume / brightness meters, toasts, and preview cards stay visible',
+						icon: 'hourglass_top',
+						min: 800,
+						max: 8000,
+						step: 100,
+						unit: 'ms',
+						keywords: ['osd', 'toast', 'volume', 'brightness', 'meter', 'duration', 'timeout', 'on-screen display']
+					})
+				]
+			},
+			{
+				id: 'notifications-focus-privacy',
+				page: 'workspace/notifications',
+				title: 'Privacy & Focus',
+				description: 'Hide sensitive content and automatically quiet notifications while presenting.',
+				order: 15,
+				fields: [
+					live.toggle('privacyMode', {
 						label: 'Privacy Mode',
-						description: 'Hide sensitive notification body text on popups and lock screen',
+						description:
+							'Hide notification text, images, and codes in popups and the notification center (also toggled from the notification center). The lock screen always hides content',
 						icon: 'visibility_off',
-						keywords: ['notifications', 'privacy', 'mask', 'sensitive', 'hide']
+						keywords: ['notifications', 'privacy', 'mask', 'sensitive', 'hide', 'content', 'redact', 'screen share'],
+						get: (ctx) => Boolean(ctx?.useOptional<NotificationsContract>('notifications')?.privacyMask),
+						set: async (value, ctx) => {
+							await ctx?.useOptional<NotificationsContract>('notifications')?.setPrivacyMask?.(Boolean(value));
+						}
+					}),
+					owned.toggle('autoPresentation', true, {
+						label: 'Auto Presentation Mode',
+						description:
+							'Automatically silence popups while an app is fullscreen, the screen is being cast, or a screen share is active',
+						icon: 'present_to_all',
+						keywords: ['notifications', 'presentation', 'fullscreen', 'screen share', 'screencast', 'dnd', 'quiet', 'focus', 'auto']
 					}),
 					owned.toggle('visualFlash', false, {
 						label: 'Visual Notification Flash',
-						description: 'Flash the screen edge when urgent notifications arrive',
+						description: 'Flash the screen edge when an urgent notification or alert arrives (helpful if you cannot hear sounds)',
 						icon: 'flash_on',
-						keywords: ['notifications', 'flash', 'visual', 'alert', 'hearing', 'accessibility'],
+						keywords: ['notifications', 'flash', 'visual', 'alert', 'hearing', 'deaf', 'accessibility', 'urgent'],
 						alsoIn: ['accessibility/vision']
 					})
 				]

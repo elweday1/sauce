@@ -50,22 +50,16 @@ button.wp-backdrop-dismiss.exiting {
 	border: 1px solid var(--shell-border-strong);
 	box-shadow: var(--shell-shadow-modal);
 	opacity: 0;
-	transform: translateY(10px) scale(0.96);
-	transition:
-		opacity calc(180ms * var(--shell-anim-scale)) cubic-bezier(0.2, 0, 0, 1),
-		transform calc(240ms * var(--shell-anim-scale)) cubic-bezier(0.16, 1, 0.3, 1);
+	transition: opacity calc(185ms * var(--shell-anim-scale)) var(--shell-ease-enter);
 }
 
 .wp-modal-dialog.entered {
 	opacity: 1;
-	transform: translateY(0) scale(1);
 }
 
-/* Pure opacity fade on exit so wayland_blur keeps a static region with zero per-frame rect churn */
 .wp-modal-dialog.exiting {
 	opacity: 0;
-	transform: translateY(0) scale(1);
-	transition: opacity calc(125ms * var(--shell-anim-scale)) cubic-bezier(0.4, 0, 1, 1);
+	transition: opacity calc(175ms * var(--shell-anim-scale)) var(--shell-ease-exit);
 }
 
 .reduce-motion button.wp-backdrop-dismiss,
@@ -73,7 +67,6 @@ button.wp-backdrop-dismiss.exiting {
 .reduce-motion .wp-modal-dialog.exiting {
 	transition: none;
 	animation: none;
-	transform: none;
 	opacity: 1;
 }
 
@@ -217,7 +210,7 @@ button.wp-card.applying {
 }
 
 button.wp-card:active {
-	transform: scale(0.98);
+	opacity: 0.88;
 }
 
 .wp-empty-card {

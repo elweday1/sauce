@@ -2,6 +2,7 @@
 	/**
 	 * Uniform Audio Slider ControlTile (`src/modules/applets/audio/AudioTile.svelte`).
 	 */
+	import { useConfigRev } from './config-rev.svelte.ts';
 	import type { AudioContract } from './deps.types.ts';
 	import { animatePopover } from '#ui/motion';
 	import { setup } from '#ui/surface';
@@ -40,14 +41,22 @@
 		resolvedCtx?.useOptional<AudioContract>('audio') ?? host?.registry?.useOptional<AudioContract>('audio')
 	);
 	const externalExpand = $derived(onExpand ?? onOpenPanel);
+	const cfgRev = useConfigRev(() => resolvedCtx);
+	const wheelStep = $derived.by(() => {
+		void cfgRev.value;
+		const raw = Number(config?.stepPercent ?? resolvedCtx?.config?.stepPercent);
+		return Number.isFinite(raw) && raw > 0 ? Math.max(1, Math.min(25, Math.round(raw))) : 5;
+	});
 
 	let localPopOpen = $state(false);
 	let popoverWidget: PopoverLike | null = null;
 
 	const icon = $derived(audio ? audioVolumeIcon(audio.volume, audio.muted) : 'volume_off');
+	const fullSinkName = $derived(audio?.defaultSink?.name ?? 'Audio Output');
 	const sinkLabel = $derived(
-		audio ? truncate(audio.defaultSink?.name ?? 'Audio Output', 18) : 'Unavailable'
+		audio ? truncate(fullSinkName, span >= 6 ? 28 : 18) : 'Unavailable'
 	);
+	const isOverdrive = $derived(Boolean(audio && !audio.muted && audio.volume > 100));
 
 	function handleExpand() {
 		if (externalExpand) {
@@ -91,6 +100,7 @@
 					{host}
 					{config}
 					presentation="popover"
+					active={localPopOpen}
 					onClose={closePopover}
 				/>
 			</popover>
@@ -101,19 +111,19 @@
 			{rowSpan}
 			{icon}
 			iconFilled={!audio.muted}
-			title={sinkLabel}
+			title={fullSinkName}
 			shortTitle={audio.muted ? 'Mute' : `${audio.volume}%`}
 			subtitle={sinkLabel}
 			active={!audio.muted}
 			expanded={expanded || localPopOpen}
 			actionTooltip={audio.muted ? 'Unmute Audio' : 'Mute Audio'}
-			tooltip={`Audio: ${audio.muted ? 'Muted' : `${audio.volume}%`} · ${audio.defaultSink?.name ?? 'Audio Output'}${audio.monoAudio ? ' · Mono' : ''}`}
+			tooltip={`Audio: ${audio.muted ? 'Muted' : `${audio.volume}%${isOverdrive ? ' (Overdrive)' : ''}`} · ${fullSinkName}${audio.monoAudio ? ' · Mono' : ''}`}
 			slider={{
 				value: audio.volume,
 				min: 0,
 				max: 150,
 				step: 1,
-				wheelStep: 5,
+				wheelStep,
 				stickyDetent: 100,
 				detentPullPx: 14,
 				muted: audio.muted,

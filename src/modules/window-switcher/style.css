@@ -18,34 +18,32 @@ button.ws-dismiss-layer:active {
 
 .ws-dialog {
 	padding: 10px;
-	border-radius: var(--shell-radius-modal);
+	border-radius: var(--shell-radius-popover);
 	background-color: var(--shell-glass-modal);
 	background-image: var(--shell-modal-sheen);
-	border: 1px solid var(--shell-glass-border, var(--shell-border-strong));
-	box-shadow: none;
+	border: 1px solid var(--shell-border-strong);
+	box-shadow: var(--shell-shadow-popover);
 	color: var(--shell-fg);
 	opacity: 0;
-	transform: translateY(10px) scale(0.96);
-	transition:
-		opacity calc(180ms * var(--shell-anim-scale)) cubic-bezier(0.2, 0, 0, 1),
-		transform calc(240ms * var(--shell-anim-scale)) cubic-bezier(0.16, 1, 0.3, 1);
+	transition: opacity calc(150ms * var(--shell-anim-scale)) var(--shell-ease-enter);
 }
 
 .ws-dialog.entered {
 	opacity: 1;
-	transform: translateY(0) scale(1);
 }
 
-/* Pure opacity fade on close (no transform scale) so wayland_blur keeps a static region with zero per-frame rect churn */
+.ws-dialog.entered.peeking {
+	opacity: 0.14;
+	transition: opacity calc(110ms * var(--shell-anim-scale)) var(--shell-ease-standard);
+}
+
 .ws-dialog.closing {
 	opacity: 0;
-	transform: translateY(0) scale(1);
-	transition: opacity calc(55ms * var(--shell-anim-scale)) cubic-bezier(0.4, 0, 1, 1);
+	transition: opacity calc(115ms * var(--shell-anim-scale)) var(--shell-ease-exit);
 }
 
 .reduce-motion .ws-dialog {
 	transition: none;
-	transform: none;
 	opacity: 1;
 }
 
@@ -107,6 +105,92 @@ button.ws-card-btn.selected {
 
 .ws-pill-badge.warn {
 	background-color: color-mix(in srgb, var(--shell-warn) 38%, var(--shell-surface-solid));
+}
+
+.ws-pill-badge.key {
+	min-width: 18px;
+	padding: 2px 5px;
+	opacity: 0.92;
+}
+
+.ws-header {
+	padding: 0 2px 2px 2px;
+}
+
+button.ws-filter-pill,
+button.ws-search-pill {
+	min-height: 26px;
+	padding: 0 10px;
+	border-radius: var(--shell-radius-chip);
+	background-color: var(--shell-tint-1);
+	background-image: none;
+	border: 1px solid var(--shell-tint-2);
+	color: var(--shell-fg-muted);
+	font-size: var(--shell-text-xs);
+	font-weight: 600;
+	transition:
+		background-color var(--shell-dur-fast) ease,
+		border-color var(--shell-dur-fast) ease,
+		color var(--shell-dur-fast) ease;
+}
+
+button.ws-filter-pill:hover,
+button.ws-search-pill:hover {
+	background-color: var(--shell-tint-3);
+	border-color: var(--shell-border);
+	color: var(--shell-fg);
+}
+
+button.ws-filter-pill.current {
+	border-color: color-mix(in srgb, var(--shell-secondary) 44%, var(--shell-tint-2));
+}
+
+button.ws-filter-pill.active,
+button.ws-search-pill.active {
+	background-color: color-mix(in srgb, var(--shell-primary) 34%, transparent);
+	border-color: color-mix(in srgb, var(--shell-secondary) 48%, transparent);
+	color: var(--shell-secondary);
+}
+
+.ws-footer {
+	padding: 4px 4px 0 4px;
+	border-top: 1px solid var(--shell-tint-2);
+}
+
+.ws-footer-title {
+	font-size: var(--shell-text-xs);
+	font-weight: 600;
+	color: var(--shell-fg);
+}
+
+.ws-footer-hints {
+	font-size: 10.5px;
+	color: var(--shell-fg-muted);
+}
+
+button.ws-audio-badge {
+	min-width: 22px;
+	min-height: 22px;
+	padding: 0;
+	border-radius: var(--shell-radius-icon);
+	background-color: color-mix(in srgb, var(--shell-surface-solid) 86%, transparent);
+	background-image: none;
+	border: 1px solid var(--shell-border-strong);
+	color: var(--shell-primary);
+	box-shadow: none;
+	transition:
+		background-color var(--shell-dur-fast) ease,
+		border-color var(--shell-dur-fast) ease,
+		color var(--shell-dur-fast) ease;
+}
+
+button.ws-audio-badge:hover {
+	background-color: var(--shell-card-hover);
+	border-color: var(--shell-secondary);
+}
+
+button.ws-audio-badge.muted {
+	color: var(--shell-fg-muted);
 }
 
 .ws-card-meta {

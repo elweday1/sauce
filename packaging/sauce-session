@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+# Unified Wayland session launcher for Sauce (Niri, Hyprland, Strata, or auto-detected).
+# Usage: sauce-session [niri|hyprland|strata|auto] [extra compositor args...]
+set -euo pipefail
+
+export PATH="$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin${PATH:+:$PATH}"
+export XDG_SESSION_TYPE="wayland"
+
+COMP="${1:-auto}"
+if [[ $# -gt 0 ]]; then
+  case "$COMP" in
+    niri|hyprland|strata|auto)
+      shift
+      ;;
+    *)
+      COMP="auto"
+      ;;
+  esac
+fi
+
+if [[ "$COMP" == "auto" ]]; then
+  if command -v niri-session >/dev/null 2>&1 || command -v niri >/dev/null 2>&1; then
+    COMP="niri"
+  elif command -v start-hyprland >/dev/null 2>&1 || command -v Hyprland >/dev/null 2>&1 || command -v hyprland >/dev/null 2>&1; then
+    COMP="hyprland"
+  elif command -v strata >/dev/null 2>&1; then
+    COMP="strata"
+  else
+    echo "[sauce-session] No supported Wayland compositor found (checked: niri, hyprland, strata)." >&2
+    exit 1
+  fi
+fi
+
+case "$COMP" in
+  niri)
+    export XDG_CURRENT_DESKTOP="${XDG_CURRENT_DESKTOP:-niri:sauce}"
+    export XDG_SESSION_DESKTOP="${XDG_SESSION_DESKTOP:-niri}"
+    ;;
+  hyprland)
+    export XDG_CURRENT_DESKTOP="${XDG_CURRENT_DESKTOP:-Hyprland:sauce}"
+    export XDG_SESSION_DESKTOP="${XDG_SESSION_DESKTOP:-Hyprland}"
+    ;;
+  strata)
+    export XDG_CURRENT_DESKTOP="${XDG_CURRENT_DESKTOP:-strata:sauce}"
+    export XDG_SESSION_DESKTOP="${XDG_SESSION_DESKTOP:-strata}"
+    ;;
+esac
+
+if command -v dbus-update-activation-environment >/dev/null 2>&1 && [[ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]]; then
+  dbus-update-activation-environment --systemd XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_SESSION_DESKTOP PATH 2>/dev/null || true
+elif command -v systemctl >/dev/null 2>&1; then
+  systemctl --user import-environment XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_SESSION_DESKTOP PATH 2>/dev/null || true
+fi
+
+has_systemd_unit() {
+  command -v systemctl >/dev/null 2>&1 && systemctl --user list-unit-files "$1" >/dev/null 2>&1
+}
+
+launch_sauce_user_services() {
+  if has_systemd_unit sauce.service; then
+    systemctl --user start --no-block sauce.service 2>/dev/null || true
+    if has_systemd_unit sauce-lock.service; then
+      systemctl --user start --no-block sauce-lock.service 2>/dev/null || true
+    fi
+  elif command -v sauce >/dev/null 2>&1; then
+    sauce >/dev/null 2>&1 &
+    sauce lock >/dev/null 2>&1 &
+  fi
+}
+
+case "$COMP" in
+  niri)
+    if command -v niri-session >/dev/null 2>&1 && [[ $# -eq 0 ]]; then
+      exec niri-session
+    elif command -v niri >/dev/null 2>&1; then
+      launch_sauce_user_services
+      exec niri --session "$@"
+    fi
+    echo "[sauce-session] 'niri' executable not found." >&2
+    exit 1
+    ;;
+  hyprland)
+    if command -v start-hyprland >/dev/null 2>&1; then
+      launch_sauce_user_services
+      exec start-hyprland "$@"
+    elif command -v Hyprland >/dev/null 2>&1; then
+      launch_sauce_user_services
+      exec Hyprland "$@"
+    elif command -v hyprland >/dev/null 2>&1; then
+      launch_sauce_user_services
+      exec hyprland "$@"
+    fi
+    echo "[sauce-session] 'Hyprland' executable not found." >&2
+    exit 1
+    ;;
+  strata)
+    if command -v strata >/dev/null 2>&1; then
+      launch_sauce_user_services
+      exec strata "$@"
+    fi
+    echo "[sauce-session] 'strata' executable not found." >&2
+    exit 1
+    ;;
+esac

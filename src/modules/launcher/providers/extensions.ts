@@ -68,6 +68,7 @@ export interface ExtensionRuntimeManager {
 	stopSession(sessionId: string): void;
 	openPreferencesView(extId: string, cmdName?: string): IRFormView | null;
 	findCommandByKey(key: string): { ext: IRExtensionManifest; cmd: IRCommandManifest } | null;
+	resolveIcon?: (ext: IRExtensionManifest, cmd?: IRCommandManifest) => string | undefined;
 	stop(): void;
 }
 
@@ -458,7 +459,8 @@ export function createExtensionRuntime(opts: {
 		try {
 			const child = spawn([nodeBin, hostPath], {
 				stdout: 'pipe',
-				stderr: 'ignore'
+				stderr: 'ignore',
+				isolate: 'background'
 			});
 			workerChild = child;
 
@@ -647,6 +649,7 @@ export function createExtensionRuntime(opts: {
 			return buildPreferencesForm(ext, cmd);
 		},
 		findCommandByKey,
+		resolveIcon: resolveExtIcon,
 		stop() {
 			writeLine({ type: 'shutdown' });
 			cleanupWorker();

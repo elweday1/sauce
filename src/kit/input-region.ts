@@ -81,6 +81,37 @@ export function applyScrimWithHoles(win: any, viewport: Rect, holes: Rect[]): bo
 	}
 }
 
+/**
+ * Sets a Wayland input region restricted exclusively to the union of `rects`,
+ * letting pointer and touch events anywhere outside those rectangles pass cleanly through.
+ */
+export function applyRectsInputRegion(win: any, rects: readonly Rect[]): boolean {
+	try {
+		const surface = getWindowSurface(win);
+		const RegionCtor = getRegionConstructor();
+		if (!surface || !RegionCtor || typeof surface.set_input_region !== 'function') {
+			return false;
+		}
+		const region = new RegionCtor();
+		for (const r of rects) {
+			const w = Math.round(r.width);
+			const h = Math.round(r.height);
+			if (w > 0 && h > 0) {
+				region.unionRectangle({
+					x: Math.round(r.x),
+					y: Math.round(r.y),
+					width: w,
+					height: h
+				});
+			}
+		}
+		surface.set_input_region(region);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
 /** Restores GTK's default full-surface input region on the mapped window. */
 export function clearInputRegion(win: any): boolean {
 	try {

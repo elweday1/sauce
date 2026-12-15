@@ -85,11 +85,19 @@ export class GtkElementNode extends GtkContainerNode {
 	/** User-supplied CSS classes (from `class` / `css-classes`). */
 	userClasses: string[] = [];
 
+	/** Last raw string passed to `class`/`className` for fast unchanged-string skip. */
+	lastClassRaw: string | null = null;
+
 	/** CSS classes currently applied to the widget by svelte-gjs (diffed to avoid clobbering GTK/attachment classes). */
 	appliedClasses: string[] = [];
 
-	/** Unique CSS class ID if this element has inline `style="..."` or `style:*`. */
+	/** Active CSS class ID if this element has non-fast inline `style="..."` or `style:*`. */
 	inlineStyleClass: string | null = null;
+
+	/** Cached combined effective classes to avoid redundant array spreads when unchanged. */
+	private cachedEffectiveUserClasses: string[] | null = null;
+	private cachedEffectiveInlineClass: string | null = null;
+	private cachedEffectiveResult: string[] | null = null;
 
 	/** Active signal / EventController bindings for cleanup on removeEventListener or teardown. */
 	readonly listeners: SignalBinding[] = [];
@@ -151,8 +159,20 @@ export class GtkElementNode extends GtkContainerNode {
 	/** Combined CSS classes (user classes + inline style class if active). */
 	getEffectiveClasses(): string[] {
 		if (!this.inlineStyleClass) return this.userClasses;
-		if (this.userClasses.includes(this.inlineStyleClass)) return this.userClasses;
-		return [...this.userClasses, this.inlineStyleClass];
+		if (
+			this.cachedEffectiveResult &&
+			this.cachedEffectiveUserClasses === this.userClasses &&
+			this.cachedEffectiveInlineClass === this.inlineStyleClass
+		) {
+			return this.cachedEffectiveResult;
+		}
+		const res = this.userClasses.includes(this.inlineStyleClass)
+			? this.userClasses
+			: [...this.userClasses, this.inlineStyleClass];
+		this.cachedEffectiveUserClasses = this.userClasses;
+		this.cachedEffectiveInlineClass = this.inlineStyleClass;
+		this.cachedEffectiveResult = res;
+		return res;
 	}
 }
 

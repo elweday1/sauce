@@ -10,7 +10,7 @@
 	import { onMount } from 'svelte';
 	import { getGI, MonitorQuery } from '#gtk';
 	import type { ActiveModuleHandle, ShellHost } from '#host';
-	import { ShellBoundary } from '#ui';
+	import ShellBoundary from './ui/components/ShellBoundary.svelte';
 
 	let {
 		app,
@@ -82,7 +82,6 @@
 		settingsOpen = true;
 	}
 
-	const PRIORITY_OVERLAY_IDS = new Set(['wallpaper', 'bar', 'dock']);
 	let staggerTimerId: number | ReturnType<typeof setTimeout> | null = null;
 
 	function clearStaggerTimer(): void {
@@ -126,6 +125,7 @@
 					} satisfies MountedOverlay;
 				} catch (err) {
 					console.error(`[shell] Failed loading overlay surface for module "${handle.id}":`, err);
+					void host.quarantineModule(handle.id, err, 'render');
 					return null;
 				}
 			})
@@ -134,12 +134,15 @@
 		if (gen !== syncGeneration) return;
 		const allNext = settled.filter((x): x is MountedOverlay => x !== null);
 
-		// On initial boot (no overlays mounted yet), mount visible desktop chrome first
-		// (wallpaper, bar, dock), then stagger hidden on-demand overlays in small idle batches
-		// so the main loop never stalls during boot!
+		// On initial boot (no overlays mounted yet), mount immediate chrome surfaces first
+		// (`meta.mountPriority === 'immediate'`), then stagger hidden on-demand overlays in small
+		// idle batches so the main loop never stalls during boot.
 		if (overlays.length === 0 && allNext.length > 4) {
-			const priority = allNext.filter((o) => PRIORITY_OVERLAY_IDS.has(o.id));
-			const deferred = allNext.filter((o) => !PRIORITY_OVERLAY_IDS.has(o.id));
+			const isImmediate = (o: MountedOverlay) =>
+				(o.handle.manifest?.meta?.mountPriority ?? o.handle.def.meta?.mountPriority) ===
+				'immediate';
+			const priority = allNext.filter(isImmediate);
+			const deferred = allNext.filter((o) => !isImmediate(o));
 			overlays = priority;
 			if (deferred.length === 0) return;
 
@@ -247,7 +250,15 @@
 {/each}
 
 {#if SettingsWindowComp && settingsOpen}
-	<ShellBoundary name="settings" variant="overlay" monitor={activeMonitor}>
+	<ShellBoundary
+		name="settings"
+		variant="overlay"
+		monitor={activeMonitor}
+		onerror={(err) => {
+			console.error('[shell] Settings window render fault:', err);
+			settingsOpen = false;
+		}}
+	>
 		<SettingsWindowComp
 			{host}
 			open={settingsOpen}

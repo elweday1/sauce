@@ -52,6 +52,16 @@
 		return wifiSignalIcon(wifi.signal, wifi.enabled, wifi.connected);
 	});
 
+	const shortTitle = $derived.by(() => {
+		if (!network || !wifi) return 'Off';
+		if (network.airplaneMode) return 'Plane';
+		if (wifi.hotspot.active) return 'AP';
+		if (wifi.connected) return `${wifi.signal}%`;
+		if (isEthernet) return 'LAN';
+		if (!wifi.enabled) return 'Off';
+		return wifi.scanning ? 'Scan' : 'On';
+	});
+
 	const subtitle = $derived.by(() => {
 		if (!network || !wifi) return 'Unavailable';
 		if (network.airplaneMode) return 'Airplane Mode';
@@ -118,7 +128,7 @@
 			{icon}
 			iconFilled={active}
 			title="Wi-Fi"
-			shortTitle={wifi.connected ? `${wifi.signal}%` : wifi.enabled ? 'On' : 'Off'}
+			{shortTitle}
 			{subtitle}
 			{active}
 			expanded={expanded || localPopOpen}

@@ -17,12 +17,14 @@
  */
 
 import { call, hasDbusBus, t, type DbusCodec } from '#sys/dbus';
-import { apps, clipboard, paths } from '#sys/desktop';
-import { existsSync, listDirSync, readTextSync } from '#sys/fs';
+import { apps, clipboard, env, paths } from '#sys/desktop';
+import { existsSync, listDirSync, readText, readTextSync, stat } from '#sys/fs';
 import { exec, which } from '#sys/process';
 import {
 	launchDesktopActionInScope,
 	launchDesktopAppInScope,
+	openUriInAppScope,
+	parseCommandArgv,
 	spawnInAppScope
 } from './app-scope.ts';
 import type { ClipboardContract } from './deps.types.ts';
@@ -31,6 +33,7 @@ import type { NetworkContract } from './deps.types.ts';
 import type { NightLightContract } from './deps.types.ts';
 import type { NotificationsContract } from './deps.types.ts';
 import type { SessionContract } from './deps.types.ts';
+import type { IRAction, IRActionPanel, IRListItemDetail, IRMetadataItem } from './ir.ts';
 import type {
 	LauncherService,
 	SearchCategory,
@@ -933,18 +936,320 @@ export interface LauncherSearchResult extends SearchResult {
 	readonly imagePath?: string;
 }
 
+export interface ColorSwatchInfo {
+	readonly css: string;
+	readonly hex: string;
+	readonly rgb: string;
+	readonly hsl: string;
+	readonly contrastFg: string;
+}
+
+function srgbToLinear(c: number): number {
+	const v = c / 255;
+	return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+}
+
+function formatRgbToHsl(r: number, g: number, b: number): string {
+	const rn = r / 255;
+	const gn = g / 255;
+	const bn = b / 255;
+	const max = Math.max(rn, gn, bn);
+	const min = Math.min(rn, gn, bn);
+	const l = (max + min) / 2;
+	let h = 0;
+	let s = 0;
+	if (max !== min) {
+		const d = max - min;
+		s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+		if (max === rn) h = (gn - bn) / d + (gn < bn ? 6 : 0);
+		else if (max === gn) h = (bn - rn) / d + 2;
+		else h = (rn - gn) / d + 4;
+		h /= 6;
+	}
+	return `hsl(${Math.round(h * 360)}, ${Math.round(s * 100)}%, ${Math.round(l * 100)}%)`;
+}
+
+function hslToRgb255(h: number, sPct: number, lPct: number): [number, number, number] {
+	const hn = (((h % 360) + 360) % 360) / 360;
+	const s = Math.max(0, Math.min(1, sPct / 100));
+	const l = Math.max(0, Math.min(1, lPct / 100));
+	if (s === 0) {
+		const v = Math.round(l * 255);
+		return [v, v, v];
+	}
+	const hue2rgb = (p: number, q: number, t: number) => {
+		let tn = t;
+		if (tn < 0) tn += 1;
+		if (tn > 1) tn -= 1;
+		if (tn < 1 / 6) return p + (q - p) * 6 * tn;
+		if (tn < 1 / 2) return q;
+		if (tn < 2 / 3) return p + (q - p) * (2 / 3 - tn) * 6;
+		return p;
+	};
+	const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+	const p = 2 * l - q;
+	return [
+		Math.round(hue2rgb(p, q, hn + 1 / 3) * 255),
+		Math.round(hue2rgb(p, q, hn) * 255),
+		Math.round(hue2rgb(p, q, hn - 1 / 3) * 255)
+	];
+}
+
+function makeSwatchFromRgb(r: number, g: number, b: number, a?: number, rawCss?: string): ColorSwatchInfo {
+	const cr = Math.max(0, Math.min(255, Math.round(r)));
+	const cg = Math.max(0, Math.min(255, Math.round(g)));
+	const cb = Math.max(0, Math.min(255, Math.round(b)));
+	const toHex = (n: number) => n.toString(16).padStart(2, '0');
+	const hexBase = `#${toHex(cr)}${toHex(cg)}${toHex(cb)}`.toUpperCase();
+	const alphaClean = a !== undefined && Number.isFinite(a) ? Math.max(0, Math.min(1, a)) : undefined;
+	const hex =
+		alphaClean !== undefined && alphaClean < 0.999
+			? `${hexBase}${toHex(Math.round(alphaClean * 255)).toUpperCase()}`
+			: hexBase;
+	const rgb =
+		alphaClean !== undefined && alphaClean < 0.999
+			? `rgba(${cr}, ${cg}, ${cb}, ${Number(alphaClean.toFixed(2))})`
+			: `rgb(${cr}, ${cg}, ${cb})`;
+	const hsl = formatRgbToHsl(cr, cg, cb);
+	const lum = 0.2126 * srgbToLinear(cr) + 0.7152 * srgbToLinear(cg) + 0.0722 * srgbToLinear(cb);
+	const contrastFg = lum > 0.36 ? '#0b1018' : '#ffffff';
+	return { css: rawCss ?? rgb, hex, rgb, hsl, contrastFg };
+}
+
+/** Parses hex (`#RGB`, `#RRGGBB`, `#RRGGBBAA`), `rgb(...)`, `hsl(...)`, or `oklch(...)` strings. */
+export function parseColorSwatch(raw: string): ColorSwatchInfo | null {
+	const trimmed = raw.trim();
+	if (!trimmed || trimmed.length > 64 || trimmed.includes('\n')) return null;
+
+	const hexMatch = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.exec(trimmed);
+	if (hexMatch) {
+		const body = hexMatch[1];
+		const expanded =
+			body.length <= 4
+				? [...body].map((c) => c + c).join('')
+				: body;
+		const r = Number.parseInt(expanded.slice(0, 2), 16);
+		const g = Number.parseInt(expanded.slice(2, 4), 16);
+		const b = Number.parseInt(expanded.slice(4, 6), 16);
+		const a = expanded.length === 8 ? Number.parseInt(expanded.slice(6, 8), 16) / 255 : undefined;
+		return makeSwatchFromRgb(r, g, b, a, trimmed);
+	}
+
+	const rgbMatch =
+		/^rgba?\(\s*([0-9.]+%?)\s*[,\s]\s*([0-9.]+%?)\s*[,\s]\s*([0-9.]+%?)(?:\s*[,/]\s*([0-9.]+%?))?\s*\)$/i.exec(
+			trimmed
+		);
+	if (rgbMatch) {
+		const parseChan = (s: string) =>
+			s.endsWith('%') ? (Number.parseFloat(s) / 100) * 255 : Number.parseFloat(s);
+		const parseAlpha = (s?: string) =>
+			!s ? undefined : s.endsWith('%') ? Number.parseFloat(s) / 100 : Number.parseFloat(s);
+		const r = parseChan(rgbMatch[1]);
+		const g = parseChan(rgbMatch[2]);
+		const b = parseChan(rgbMatch[3]);
+		const a = parseAlpha(rgbMatch[4]);
+		if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b) && r <= 255 && g <= 255 && b <= 255) {
+			return makeSwatchFromRgb(r, g, b, a, trimmed);
+		}
+	}
+
+	const hslMatch =
+		/^hsla?\(\s*([+-]?[0-9.]+)(?:deg)?\s*[,\s]\s*([0-9.]+)%\s*[,\s]\s*([0-9.]+)%(?:\s*[,/]\s*([0-9.]+%?))?\s*\)$/i.exec(
+			trimmed
+		);
+	if (hslMatch) {
+		const h = Number.parseFloat(hslMatch[1]);
+		const s = Number.parseFloat(hslMatch[2]);
+		const l = Number.parseFloat(hslMatch[3]);
+		const a = hslMatch[4]
+			? hslMatch[4].endsWith('%')
+				? Number.parseFloat(hslMatch[4]) / 100
+				: Number.parseFloat(hslMatch[4])
+			: undefined;
+		if (Number.isFinite(h) && Number.isFinite(s) && Number.isFinite(l)) {
+			const [r, g, b] = hslToRgb255(h, s, l);
+			return makeSwatchFromRgb(r, g, b, a, trimmed);
+		}
+	}
+
+	const oklchMatch = /^oklch\(\s*([0-9.]+%?)\s+([0-9.]+)\s+([0-9.]+)(?:\s*\/\s*([0-9.]+%?))?\s*\)$/i.exec(trimmed);
+	if (oklchMatch) {
+		const rawL = oklchMatch[1];
+		const lVal = rawL.endsWith('%') ? Number.parseFloat(rawL) / 100 : Number.parseFloat(rawL);
+		if (Number.isFinite(lVal)) {
+			return {
+				css: trimmed,
+				hex: trimmed,
+				rgb: trimmed,
+				hsl: trimmed,
+				contrastFg: lVal > 0.68 ? '#0b1018' : '#ffffff'
+			};
+		}
+	}
+
+	return null;
+}
+
+export function formatFileSize(bytes: number): string {
+	if (!Number.isFinite(bytes) || bytes < 0) return '0 B';
+	if (bytes < 1024) return `${Math.round(bytes)} B`;
+	if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+	if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+	return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+export function formatRelativeTime(tsMs: number): string {
+	if (!Number.isFinite(tsMs) || tsMs <= 0) return '';
+	const diffSec = Math.max(0, Math.floor((Date.now() - tsMs) / 1000));
+	if (diffSec < 60) return 'Just now';
+	if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
+	if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
+	if (diffSec < 30 * 86400) return `${Math.floor(diffSec / 86400)}d ago`;
+	try {
+		return new Date(tsMs).toISOString().slice(0, 10);
+	} catch {
+		return '';
+	}
+}
+
+function makeSafeCodeFence(text: string, lang = ''): string {
+	let maxRun = 2;
+	let curRun = 0;
+	for (let i = 0; i < text.length; i++) {
+		if (text[i] === '`') {
+			curRun++;
+			if (curRun > maxRun) maxRun = curRun;
+		} else {
+			curRun = 0;
+		}
+	}
+	const fence = '`'.repeat(maxRun + 1);
+	return `${fence}${lang}\n${text}\n${fence}`;
+}
+
+const IMAGE_FILE_RE = /\.(?:png|jpe?g|webp|gif|svg|bmp|ico|avif)$/i;
+const TEXT_FILE_RE =
+	/\.(?:txt|md|markdown|json|jsonc|kdl|ts|tsx|js|jsx|mjs|cjs|svelte|py|rs|go|c|h|cpp|hpp|css|scss|html|xml|sh|bash|zsh|fish|toml|yaml|yml|ini|conf|service|desktop|env|log|sql)$/i;
+
+const FILE_TYPE_NAMES: Record<string, string> = {
+	ts: 'TypeScript',
+	tsx: 'TypeScript JSX',
+	js: 'JavaScript',
+	mjs: 'ES Module',
+	svelte: 'Svelte Component',
+	json: 'JSON',
+	jsonc: 'JSONC',
+	md: 'Markdown',
+	py: 'Python',
+	rs: 'Rust',
+	go: 'Go',
+	c: 'C Source',
+	h: 'C Header',
+	css: 'Stylesheet',
+	html: 'HTML',
+	sh: 'Shell Script',
+	kdl: 'KDL Config',
+	toml: 'TOML Config',
+	yaml: 'YAML',
+	yml: 'YAML',
+	txt: 'Plain Text',
+	pdf: 'PDF Document',
+	png: 'PNG Image',
+	jpg: 'JPEG Image',
+	jpeg: 'JPEG Image',
+	webp: 'WebP Image',
+	svg: 'SVG Image',
+	gif: 'GIF Image'
+};
+
+function detectFileTypeLabel(name: string, kind: 'file' | 'directory' | 'symlink' | 'other'): string {
+	if (kind === 'directory') return 'Folder';
+	if (kind === 'symlink') return 'Symbolic Link';
+	const dot = name.lastIndexOf('.');
+	if (dot > 0 && dot < name.length - 1) {
+		const ext = name.slice(dot + 1).toLowerCase();
+		if (ext in FILE_TYPE_NAMES) return `${FILE_TYPE_NAMES[ext]} (.${ext})`;
+		return `${ext.toUpperCase()} File`;
+	}
+	return 'File';
+}
+
+const TERMINAL_EMULATOR_IDS = new Set([
+	'foot',
+	'footclient',
+	'kitty',
+	'ghostty',
+	'alacritty',
+	'wezterm',
+	'xterm',
+	'konsole',
+	'gnome-terminal',
+	'kgx',
+	'tilix',
+	'terminator',
+	'st',
+	'urxvt'
+]);
+
+const TERMINAL_FRIENDLY_CATEGORIES = new Set([
+	'ConsoleOnly',
+	'Development',
+	'IDE',
+	'Debugger',
+	'RevisionControl',
+	'System',
+	'Monitor',
+	'PackageManager',
+	'Utility'
+]);
+
+const TERMINAL_CANDIDATES = ['foot', 'ghostty', 'kitty', 'wezterm', 'alacritty', 'xterm'];
+
 interface IndexedDesktopApp {
 	id: string;
 	name: string;
 	description: string;
 	executable: string;
 	keywords: string;
+	categories: readonly string[];
+	terminal: boolean;
 	iconName?: string;
 	desktopActions: readonly { id: string; label: string }[];
 }
 
+function shouldOfferLaunchInTerminal(app: IndexedDesktopApp): boolean {
+	if (!app.executable) return false;
+	const execParts = parseCommandArgv(app.executable);
+	const execBase = (execParts[0]?.split('/').pop() ?? '').toLowerCase();
+	const idBase = app.id.replace(/\.desktop$/i, '').split('.').pop()?.toLowerCase() ?? '';
+	if (TERMINAL_EMULATOR_IDS.has(execBase) || TERMINAL_EMULATOR_IDS.has(idBase)) {
+		return false;
+	}
+	if (app.terminal) return true;
+	if (app.categories.some((c) => TERMINAL_FRIENDLY_CATEGORIES.has(c))) return true;
+	return /\b(?:cli|tui|terminal|console|shell)\b/i.test(app.keywords);
+}
+
+function buildTerminalLaunchArgv(executable: string): string[] | null {
+	const rawArgv = parseCommandArgv(executable).filter((tok) => !/^%[uUfFick]$/.test(tok));
+	if (rawArgv.length === 0) return null;
+
+	const envTerm = (env.get('TERMINAL') ?? '').trim();
+	const candidates = envTerm ? [envTerm, ...TERMINAL_CANDIDATES] : TERMINAL_CANDIDATES;
+	for (const term of candidates) {
+		const bin = which(term);
+		if (!bin) continue;
+		const base = term.split('/').pop() ?? term;
+		if (base === 'wezterm') return [bin, 'start', '--', ...rawArgv];
+		if (base === 'kitty') return [bin, '--', ...rawArgv];
+		return [bin, '-e', ...rawArgv];
+	}
+	return null;
+}
+
 interface PersistedLauncherFrecency {
 	counts: Record<string, number>;
+	lastUsed?: Record<string, number>;
 }
 
 interface GnomeSearchManifest {
@@ -1017,11 +1322,15 @@ class UnifiedLauncher implements LauncherService {
 
 	#ctx: ModuleContext<any>;
 	#started = false;
+	#initialized = false;
+	#deferredInitTimer: ReturnType<typeof setTimeout> | null = null;
+	#eventUnsubs: Unsubscribe[] = [];
 	#providers = new Map<string, SearchProvider>();
 	#builtinUnsubscribes: Unsubscribe[] = [];
 
 	#apps: IndexedDesktopApp[] = [];
-	#appUsageBoost = new Map<string, number>();
+	#usageCounts = new Map<string, number>();
+	#usageLastUsed = new Map<string, number>();
 	#frecencyStore: ReturnType<typeof createShellStore<PersistedLauncherFrecency>> | null = null;
 	#appWatchUnsub: Unsubscribe | null = null;
 	#reindexTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1036,18 +1345,32 @@ class UnifiedLauncher implements LauncherService {
 
 	constructor(ctx: ModuleContext<any>) {
 		this.#ctx = ctx;
-		const cfg = (ctx.config ?? {}) as Record<string, unknown>;
+		this.#enableGnomeSearch = true;
+		this.#externalCmd = null;
+		this.#applyLiveConfig();
+	}
+
+	/** Re-reads `gnomeSearch` / `externalCommand` from the live module config (settings UI + `config.kdl`). */
+	#applyLiveConfig(): void {
+		const cfg = (this.#ctx.config ?? {}) as Record<string, unknown>;
 		this.#enableGnomeSearch = cfg.gnomeSearch !== false && cfg['gnome-search'] !== false;
 		const rawExt = cfg.externalCommand ?? cfg.external ?? cfg.command;
 		const extRaw = Array.isArray(rawExt)
 			? rawExt.map(String).join(' ').trim()
 			: String(rawExt ?? '').trim();
 		this.#externalCmd = extRaw || null;
+		if (this.#initialized && this.#enableGnomeSearch && this.#gnomeProviders.length === 0) {
+			this.#discoverGnomeSearchProviders();
+		}
 	}
 
-	async start(): Promise<void> {
-		if (this.#started) return;
-		this.#started = true;
+	#ensureInitialized(): void {
+		if (!this.#started || this.#initialized) return;
+		this.#initialized = true;
+		if (this.#deferredInitTimer !== null) {
+			clearTimeout(this.#deferredInitTimer);
+			this.#deferredInitTimer = null;
+		}
 
 		this.#loadFrecency();
 		this.#reindexApps();
@@ -1060,9 +1383,57 @@ class UnifiedLauncher implements LauncherService {
 		this.#registerBuiltinProviders();
 	}
 
+	async start(): Promise<void> {
+		if (this.#started) return;
+		this.#started = true;
+
+		if (typeof this.#ctx.on === 'function') {
+			this.#eventUnsubs.push(
+				this.#ctx.on('launcher:open', () => {
+					this.#ensureInitialized();
+				}),
+				this.#ctx.on('launcher:toggle', () => {
+					this.#ensureInitialized();
+				}),
+				this.#ctx.on('launcher:state', (payload: unknown) => {
+					if (payload && typeof payload === 'object' && (payload as { open?: unknown }).open === true) {
+						this.#ensureInitialized();
+					}
+				}),
+				this.#ctx.on('host:setting-changed', (ev) => {
+					if (ev.moduleId === 'launcher') this.#applyLiveConfig();
+				}),
+				this.#ctx.on('host:config-applied', () => {
+					this.#applyLiveConfig();
+				})
+			);
+		}
+
+		// Defer heavy desktop app indexing & GNOME SearchProvider discovery past shell startup
+		this.#deferredInitTimer = setTimeout(() => {
+			this.#deferredInitTimer = null;
+			this.#ensureInitialized();
+		}, 4_000);
+	}
+
 	stop(): void {
 		if (!this.#started) return;
 		this.#started = false;
+		this.#initialized = false;
+
+		if (this.#deferredInitTimer !== null) {
+			clearTimeout(this.#deferredInitTimer);
+			this.#deferredInitTimer = null;
+		}
+
+		for (const unsub of this.#eventUnsubs) {
+			try {
+				unsub();
+			} catch {
+				// ignore
+			}
+		}
+		this.#eventUnsubs = [];
 
 		this.#querySeq++;
 		if (this.#activeAbort) {
@@ -1113,15 +1484,29 @@ class UnifiedLauncher implements LauncherService {
 		try {
 			this.#frecencyStore = createShellStore<PersistedLauncherFrecency>(
 				'launcher_frecency.json',
-				{ counts: {} },
-				{ debounceMs: 250 }
+				{ counts: {}, lastUsed: {} },
+				{ debounceMs: 80 }
 			);
-			const saved = this.#frecencyStore.current?.counts;
-			if (saved && typeof saved === 'object') {
-				for (const [id, rawCount] of Object.entries(saved)) {
+			const rawStore = this.#frecencyStore as unknown as {
+				current?: PersistedLauncherFrecency;
+				load?: () => PersistedLauncherFrecency;
+			};
+			const data = rawStore.current ?? rawStore.load?.();
+			const savedCounts = data?.counts;
+			if (savedCounts && typeof savedCounts === 'object') {
+				for (const [id, rawCount] of Object.entries(savedCounts)) {
 					const n = Number(rawCount);
 					if (id && Number.isFinite(n) && n > 0) {
-						this.#appUsageBoost.set(id, Math.round(n));
+						this.#usageCounts.set(id, Math.round(n));
+					}
+				}
+			}
+			const savedLast = data?.lastUsed;
+			if (savedLast && typeof savedLast === 'object') {
+				for (const [id, rawTs] of Object.entries(savedLast)) {
+					const ts = Number(rawTs);
+					if (id && Number.isFinite(ts) && ts > 0) {
+						this.#usageLastUsed.set(id, Math.round(ts));
 					}
 				}
 			}
@@ -1130,17 +1515,54 @@ class UnifiedLauncher implements LauncherService {
 		}
 	}
 
-	#recordAppUsage(appId: string): void {
-		if (!appId) return;
-		this.#appUsageBoost.set(appId, (this.#appUsageBoost.get(appId) ?? 0) + 1);
+	#getFrecencyBoost(id: string): number {
+		const count = this.#usageCounts.get(id) ?? 0;
+		if (count <= 0) return 0;
+		const freqScore = Math.min(100, Math.round(Math.log2(1 + count) * 28));
+		const ts = this.#usageLastUsed.get(id) ?? 0;
+		const ageMs = ts > 0 ? Math.max(0, Date.now() - ts) : Number.POSITIVE_INFINITY;
+		const recencyBonus =
+			ageMs < 3_600_000
+				? 75
+				: ageMs < 86_400_000
+					? 48
+					: ageMs < 7 * 86_400_000
+						? 24
+						: ageMs < 30 * 86_400_000
+							? 10
+							: 0;
+		return freqScore + recencyBonus;
+	}
+
+	recordUsage(itemId: string): void {
+		const key = String(itemId ?? '').trim();
+		if (!key || key.startsWith('calc:') || key.startsWith('clip:') || key.startsWith('win:')) return;
+		const normKey = key.startsWith('app:') ? key.slice(4) : key;
+		this.#usageCounts.set(normKey, (this.#usageCounts.get(normKey) ?? 0) + 1);
+		this.#usageLastUsed.set(normKey, Date.now());
 		if (!this.#frecencyStore) return;
 		try {
-			const entries = [...this.#appUsageBoost.entries()]
+			const entries = [...this.#usageCounts.keys()]
+				.map((k) => [k, this.#getFrecencyBoost(k)] as const)
 				.sort((a, b) => b[1] - a[1])
 				.slice(0, 256);
 			const counts: Record<string, number> = {};
-			for (const [k, v] of entries) counts[k] = v;
-			this.#frecencyStore.set({ counts });
+			const lastUsed: Record<string, number> = {};
+			for (const [k] of entries) {
+				const c = this.#usageCounts.get(k);
+				if (c !== undefined) counts[k] = c;
+				const t = this.#usageLastUsed.get(k);
+				if (t !== undefined) lastUsed[k] = t;
+			}
+			const rawStore = this.#frecencyStore as unknown as {
+				set?: (v: PersistedLauncherFrecency) => void;
+				save?: (v: PersistedLauncherFrecency) => void;
+			};
+			if (typeof rawStore.set === 'function') {
+				rawStore.set({ counts, lastUsed });
+			} else {
+				rawStore.save?.({ counts, lastUsed });
+			}
 		} catch {
 			// ignore persistence error
 		}
@@ -1161,15 +1583,16 @@ class UnifiedLauncher implements LauncherService {
 	/** Optional helper to open the configured external launcher (`vicinae` / `fuzzel`). */
 	async openExternal(): Promise<boolean> {
 		if (!this.#externalCmd) return false;
-		const parts = this.#externalCmd.split(/\s+/).filter(Boolean);
+		const parts = parseCommandArgv(this.#externalCmd);
 		if (parts.length === 0) return false;
 		const bin = which(parts[0]);
 		if (!bin) return false;
-		if (spawnInAppScope('external-launcher', [bin, ...parts.slice(1)])) {
+		const argv = [bin, ...parts.slice(1)];
+		if (spawnInAppScope('external-launcher', argv)) {
 			return true;
 		}
 		try {
-			const res = await exec([bin, ...parts.slice(1)]);
+			const res = await exec(argv);
 			return res.ok;
 		} catch {
 			return false;
@@ -1194,6 +1617,8 @@ class UnifiedLauncher implements LauncherService {
 					const description = info.description.trim();
 					const executable = String(info.executable ?? '').trim();
 					const keywords = info.keywords.join(' ');
+					const categories = Array.isArray(info.categories) ? info.categories : [];
+					const terminal = Boolean(info.terminal);
 					const iconName = info.icon?.trim() || undefined;
 					const desktopActions = (info.actions ?? []).map((act) => ({
 						id: act.id,
@@ -1206,6 +1631,8 @@ class UnifiedLauncher implements LauncherService {
 						description,
 						executable,
 						keywords,
+						categories,
+						terminal,
 						iconName,
 						desktopActions
 					});
@@ -1279,7 +1706,7 @@ class UnifiedLauncher implements LauncherService {
 			priority: 90,
 			search: (text) => {
 				const q = text.trim();
-				const buildActions = (app: IndexedDesktopApp): readonly DesktopAppAction[] | undefined =>
+				const buildLegacyActions = (app: IndexedDesktopApp): readonly DesktopAppAction[] | undefined =>
 					app.desktopActions.length > 0
 						? app.desktopActions.map((act) => ({
 								id: act.id,
@@ -1288,10 +1715,88 @@ class UnifiedLauncher implements LauncherService {
 							}))
 						: undefined;
 
+				const buildAppActionPanel = (app: IndexedDesktopApp): IRActionPanel => {
+					const items: IRActionPanel['items'][number][] = [
+						{
+							kind: 'action',
+							id: `app-open:${app.id}`,
+							title: 'Launch Application',
+							icon: 'Play',
+							actionType: 'callback',
+							onAction: () => {
+								this.#ctx.emit('launcher:close');
+								this.#launchApp(app);
+							}
+						}
+					];
+					if (shouldOfferLaunchInTerminal(app)) {
+						items.push({
+							kind: 'action',
+							id: `app-term:${app.id}`,
+							title: 'Launch in Terminal',
+							icon: 'Terminal',
+							shortcut: { modifiers: ['ctrl', 'shift'], key: 'return' },
+							actionType: 'callback',
+							onAction: () => {
+								this.#ctx.emit('launcher:close');
+								this.#launchAppInTerminal(app);
+							}
+						});
+					}
+					if (app.desktopActions.length > 0) {
+						items.push({
+							kind: 'section',
+							id: `app-sec-acts:${app.id}`,
+							title: 'App Actions',
+							items: app.desktopActions.map(
+								(act): IRAction => ({
+									kind: 'action',
+									id: `app-act:${app.id}:${act.id}`,
+									title: act.label,
+									icon: 'ArrowRight',
+									actionType: 'callback',
+									onAction: () => {
+										this.#ctx.emit('launcher:close');
+										this.#launchAppAction(app, act.id);
+									}
+								})
+							)
+						});
+					}
+					const copyItems: IRAction[] = [];
+					if (app.executable) {
+						copyItems.push({
+							kind: 'action',
+							id: `app-copy-exec:${app.id}`,
+							title: 'Copy Executable',
+							icon: 'Terminal',
+							shortcut: { modifiers: ['ctrl', 'shift'], key: 'e' },
+							actionType: 'copyToClipboard',
+							content: app.executable
+						});
+					}
+					copyItems.push({
+						kind: 'action',
+						id: `app-copy-id:${app.id}`,
+						title: 'Copy Desktop ID',
+						icon: 'CopyClipboard',
+						shortcut: { modifiers: ['ctrl', 'shift'], key: 'c' },
+						actionType: 'copyToClipboard',
+						content: app.id
+					});
+					items.push({
+						kind: 'section',
+						id: `app-sec-copy:${app.id}`,
+						title: 'Copy',
+						items: copyItems
+					});
+					return { title: app.name, items };
+				};
+
 				if (!q) {
 					const ranked = [...this.#apps].sort(
 						(a, b) =>
-							(this.#appUsageBoost.get(b.id) ?? 0) - (this.#appUsageBoost.get(a.id) ?? 0) ||
+							this.#getFrecencyBoost(b.id) - this.#getFrecencyBoost(a.id) ||
 							a.name.localeCompare(b.name)
 					);
 					return ranked.slice(0, 16).map((app, i): LauncherSearchResult => ({
@@ -1299,10 +1804,13 @@ class UnifiedLauncher implements LauncherService {
 						provider: 'apps',
 						title: app.name,
 						subtitle: app.description || app.executable || undefined,
+						copyValue: app.executable || app.id,
 						icon: app.iconName,
-						score: 500 + (this.#appUsageBoost.get(app.id) ?? 0) * 20 - i,
+						score: 500 + this.#getFrecencyBoost(app.id) - i,
 						category: 'app' as const,
-						actions: buildActions(app),
+						accessories: app.terminal ? [{ tag: 'Terminal' }] : [{ text: 'Application' }],
+						actions: buildLegacyActions(app),
+						actionPanel: buildAppActionPanel(app),
 						activate: () => this.#launchApp(app)
 					}));
 				}
@@ -1316,16 +1824,19 @@ class UnifiedLauncher implements LauncherService {
 					const best = Math.max(nameScore, execScore, kwScore, descScore);
 					if (best <= 0) continue;
 
-					const boost = Math.min(120, (this.#appUsageBoost.get(app.id) ?? 0) * 15);
+					const boost = Math.min(140, this.#getFrecencyBoost(app.id));
 					out.push({
 						id: `app:${app.id}`,
 						provider: 'apps',
 						title: app.name,
 						subtitle: app.description || app.executable || undefined,
+						copyValue: app.executable || app.id,
 						icon: app.iconName,
 						score: best + boost,
 						category: 'app',
-						actions: buildActions(app),
+						accessories: app.terminal ? [{ tag: 'Terminal' }] : [{ text: 'Application' }],
+						actions: buildLegacyActions(app),
+						actionPanel: buildAppActionPanel(app),
 						activate: () => this.#launchApp(app)
 					});
 				}
@@ -1342,6 +1853,85 @@ class UnifiedLauncher implements LauncherService {
 			search: (text) => {
 				const evalRes = evaluateMathOrUnit(text);
 				if (!evalRes) return [];
+
+				const intMatch = /^-?\d+$/.exec(evalRes.result);
+				const intVal = intMatch ? Number(evalRes.result) : Number.NaN;
+				const isSafeInt = Number.isSafeInteger(intVal);
+				const hexVal = isSafeInt ? `0x${(intVal >>> 0).toString(16).toUpperCase()}` : undefined;
+				const binVal = isSafeInt && Math.abs(intVal) <= 0xffffffff ? `0b${(intVal >>> 0).toString(2)}` : undefined;
+
+				const metadata: IRMetadataItem[] = [
+					{ kind: 'label', title: 'Expression', text: evalRes.expression },
+					{
+						kind: 'label',
+						title: 'Result',
+						text: { value: evalRes.result, color: 'green' },
+						icon: 'Calculator'
+					}
+				];
+				if (hexVal) {
+					metadata.push({ kind: 'label', title: 'Hexadecimal', text: hexVal });
+				}
+				if (binVal) {
+					metadata.push({ kind: 'label', title: 'Binary', text: binVal });
+				}
+				metadata.push(
+					{ kind: 'separator' },
+					{ kind: 'label', title: 'Copy', text: 'Enter or Ctrl+C' }
+				);
+
+				const panelItems: IRActionPanel['items'][number][] = [
+					{
+						kind: 'action',
+						id: 'calc-copy-result',
+						title: 'Copy Result',
+						icon: 'CopyClipboard',
+						shortcut: { modifiers: ['ctrl'], key: 'c' },
+						actionType: 'copyToClipboard',
+						content: evalRes.result
+					},
+					{
+						kind: 'action',
+						id: 'calc-copy-expr',
+						title: 'Copy Expression & Result',
+						icon: 'Document',
+						shortcut: { modifiers: ['ctrl', 'shift'], key: 'c' },
+						actionType: 'copyToClipboard',
+						content: `${evalRes.expression} = ${evalRes.result}`
+					}
+				];
+
+				if (hexVal || binVal) {
+					const fmtItems: IRAction[] = [];
+					if (hexVal) {
+						fmtItems.push({
+							kind: 'action',
+							id: 'calc-copy-hex',
+							title: `Copy Hex (${hexVal})`,
+							icon: 'Code',
+							actionType: 'copyToClipboard',
+							content: hexVal
+						});
+					}
+					if (binVal) {
+						fmtItems.push({
+							kind: 'action',
+							id: 'calc-copy-bin',
+							title: `Copy Binary (${binVal})`,
+							icon: 'Code',
+							actionType: 'copyToClipboard',
+							content: binVal
+						});
+					}
+					panelItems.push({
+						kind: 'submenu',
+						id: 'calc-formats',
+						title: 'Other Formats',
+						icon: 'Code',
+						items: fmtItems
+					});
+				}
+
 				return [
 					{
 						id: `calc:${evalRes.result}`,
@@ -1350,8 +1940,18 @@ class UnifiedLauncher implements LauncherService {
 						subtitle: `${evalRes.expression} — Press Enter to copy`,
 						copyValue: evalRes.result,
 						icon: 'accessories-calculator',
+						irIcon: 'Calculator',
 						score: 1200,
 						category: 'calc',
+						accessories: [{ tag: { value: 'Result', color: 'blue' } }, { text: '↵ Copy' }],
+						detail: {
+							markdown: `# ${evalRes.result}\n\n> ${evalRes.expression}`,
+							metadata
+						},
+						actionPanel: {
+							title: evalRes.result,
+							items: panelItems
+						},
 						activate: () => {
 							clipboard.writeText(evalRes.result);
 						}
@@ -1387,6 +1987,28 @@ class UnifiedLauncher implements LauncherService {
 						const hay = `${ws.idx} ${ws.name ?? ''} ${ws.output ?? ''}`;
 						const score = !q ? (ws.focused ? 960 : 900 - ws.idx) : fuzzyScore(q, hay);
 						if (q && score <= 0) continue;
+
+						const wsMeta: IRMetadataItem[] = [
+							{ kind: 'label', title: 'Workspace', text: String(ws.idx), icon: 'AppWindowGrid2x2' }
+						];
+						if (ws.name) wsMeta.push({ kind: 'label', title: 'Name', text: ws.name });
+						if (ws.output) wsMeta.push({ kind: 'label', title: 'Display', text: ws.output, icon: 'Monitor' });
+						if (Number.isFinite(ws.windowCount)) {
+							wsMeta.push({ kind: 'label', title: 'Windows', text: String(ws.windowCount) });
+						}
+						wsMeta.push({
+							kind: 'tagList',
+							title: 'Status',
+							tags: [
+								ws.focused
+									? { text: 'Focused', color: 'green' }
+									: ws.active
+										? { text: 'Active', color: 'blue' }
+										: { text: 'Inactive', color: 'secondary' },
+								...(ws.urgent ? [{ text: 'Urgent', color: 'red' as const }] : [])
+							]
+						});
+
 						out.push({
 							id: `ws:${ws.id}`,
 							provider: 'windows',
@@ -1397,8 +2019,33 @@ class UnifiedLauncher implements LauncherService {
 									? 'Active workspace'
 									: 'Switch workspace',
 							icon: 'view-grid',
+							irIcon: 'AppWindowGrid2x2',
 							score: q ? score + 220 : score,
 							category: 'window',
+							accessories: [
+								...(ws.focused ? [{ tag: { value: 'Active', color: 'green' as const } }] : []),
+								...(ws.output ? [{ text: ws.output }] : [])
+							],
+							detail: {
+								markdown: `### ${wsTitle}\n\nJump to workspace${ws.output ? ` on **${ws.output}**` : ''}.`,
+								metadata: wsMeta
+							},
+							actionPanel: {
+								title: wsTitle,
+								items: [
+									{
+										kind: 'action',
+										id: `ws-focus:${ws.id}`,
+										title: 'Switch to Workspace',
+										icon: 'ArrowRight',
+										actionType: 'callback',
+										onAction: () => {
+											this.#ctx.emit('launcher:close');
+											return comp.focusWorkspace(ws.name || ws.idx);
+										}
+									}
+								]
+							},
 							activate: () => comp.focusWorkspace(ws.name || ws.idx)
 						});
 					}
@@ -1422,6 +2069,34 @@ class UnifiedLauncher implements LauncherService {
 					const ws = win.workspaceId !== null ? wsById.get(win.workspaceId) : undefined;
 					const wsTag = ws ? (ws.name ? ws.name : `WS ${ws.idx}`) : undefined;
 					const subParts = [win.appId, wsTag, win.output].filter(Boolean);
+
+					const stateTags: Array<{ text: string; color?: string }> = [
+						win.focused ? { text: 'Focused', color: 'green' } : { text: 'Background', color: 'secondary' },
+						win.floating ? { text: 'Floating', color: 'blue' } : { text: 'Tiled', color: 'secondary' }
+					];
+					if (win.fullscreen) stateTags.push({ text: 'Fullscreen', color: 'purple' });
+					if (win.urgent) stateTags.push({ text: 'Urgent', color: 'red' });
+
+					const winMeta: IRMetadataItem[] = [
+						{ kind: 'label', title: 'Application', text: win.appId || 'Unknown', icon: win.appId || 'AppWindow' },
+						{ kind: 'label', title: 'Workspace', text: wsTag ?? 'Unassigned', icon: 'AppWindowGrid2x2' },
+						{ kind: 'label', title: 'Display', text: win.output ?? 'Default', icon: 'Monitor' },
+						{ kind: 'separator' },
+						{ kind: 'tagList', title: 'State', tags: stateTags }
+					];
+					if (win.pid !== undefined) {
+						winMeta.push({ kind: 'label', title: 'PID', text: String(win.pid) });
+					}
+
+					const winAccessories: LauncherSearchResult['accessories'] = [
+						...(win.focused
+							? [{ tag: { value: 'Focused', color: 'green' as const } }]
+							: win.urgent
+								? [{ tag: { value: 'Urgent', color: 'red' as const } }]
+								: []),
+						...(wsTag ? [{ text: wsTag }] : [])
+					];
+
 					out.push({
 						id: `win:${win.id}`,
 						provider: 'windows',
@@ -1431,6 +2106,11 @@ class UnifiedLauncher implements LauncherService {
 						icon: win.appId || 'window',
 						score,
 						category: 'window',
+						accessories: winAccessories.length > 0 ? winAccessories : [{ text: 'Window' }],
+						detail: {
+							markdown: `### ${label}${win.appId ? `\n\n\`${win.appId}\`` : ''}`,
+							metadata: winMeta
+						},
 						actions: [
 							{
 								id: `win-float:${win.id}`,
@@ -1448,6 +2128,73 @@ class UnifiedLauncher implements LauncherService {
 								activate: () => comp.closeWindow(win.id)
 							}
 						],
+						actionPanel: {
+							title: label,
+							items: [
+								{
+									kind: 'action',
+									id: `win-focus:${win.id}`,
+									title: 'Focus Window',
+									icon: 'AppWindow',
+									actionType: 'callback',
+									onAction: () => {
+										this.#ctx.emit('launcher:close');
+										return comp.focusWindow(win.id);
+									}
+								},
+								{
+									kind: 'section',
+									id: `win-sec-layout:${win.id}`,
+									title: 'Layout',
+									items: [
+										{
+											kind: 'action',
+											id: `win-float:${win.id}`,
+											title: win.floating ? 'Tile Window' : 'Toggle Floating',
+											icon: 'Layers',
+											shortcut: { modifiers: ['ctrl'], key: 'f' },
+											actionType: 'callback',
+											onAction: () => comp.toggleWindowFloating(win.id)
+										},
+										{
+											kind: 'action',
+											id: `win-fs:${win.id}`,
+											title: win.fullscreen ? 'Exit Fullscreen' : 'Toggle Fullscreen',
+											icon: 'Monitor',
+											shortcut: { modifiers: ['ctrl', 'shift'], key: 'f' },
+											actionType: 'callback',
+											onAction: () => comp.toggleWindowFullscreen(win.id)
+										}
+									]
+								},
+								{
+									kind: 'section',
+									id: `win-sec-manage:${win.id}`,
+									title: 'Manage',
+									items: [
+										{
+											kind: 'action',
+											id: `win-copy:${win.id}`,
+											title: 'Copy Window Title',
+											icon: 'CopyClipboard',
+											shortcut: { modifiers: ['ctrl'], key: 'c' },
+											actionType: 'copyToClipboard',
+											content: label
+										},
+										{
+											kind: 'action',
+											id: `win-close:${win.id}`,
+											title: 'Close Window',
+											icon: 'XmarkCircle',
+											style: 'destructive',
+											shortcut: { modifiers: ['ctrl'], key: 'x' },
+											actionType: 'callback',
+											onAction: () => comp.closeWindow(win.id)
+										}
+									]
+								}
+							]
+						},
 						activate: () => comp.focusWindow(win.id)
 					});
 				}
@@ -1489,6 +2236,192 @@ class UnifiedLauncher implements LauncherService {
 						entry.kind === 'image' && typeof entry.imagePath === 'string' && entry.imagePath.trim()
 							? entry.imagePath.trim()
 							: undefined;
+					const rawText = entry.text ?? entry.preview ?? '';
+					const trimmedText = rawText.trim();
+					const swatch = entry.kind === 'text' ? parseColorSwatch(trimmedText) : null;
+					const isUrl = entry.kind === 'text' && /^https?:\/\/\S+$/i.test(trimmedText);
+					const relTime = formatRelativeTime(entry.timestamp);
+
+					let detail: IRListItemDetail;
+					if (imgPath) {
+						detail = {
+							markdown: `![Clipboard Image](${imgPath})`,
+							metadata: [
+								{ kind: 'label', title: 'Type', text: entry.mime || 'Image', icon: 'Image' },
+								{ kind: 'label', title: 'Size', text: formatFileSize(entry.size) },
+								...(relTime ? [{ kind: 'label' as const, title: 'Copied', text: relTime, icon: 'Clock' }] : []),
+								{
+									kind: 'tagList',
+									title: 'Status',
+									tags: [
+										entry.pinned
+											? { text: 'Pinned', color: 'yellow', icon: 'Pin' }
+											: { text: 'Recent', color: 'secondary' }
+									]
+								},
+								{ kind: 'label', title: 'Path', text: imgPath }
+							]
+						};
+					} else if (swatch) {
+						detail = {
+							markdown: makeSafeCodeFence(trimmedText),
+							metadata: [
+								{
+									kind: 'label',
+									title: 'Color',
+									text: { value: swatch.hex, color: swatch.css },
+									icon: { source: 'Circle', tintColor: swatch.css }
+								},
+								{ kind: 'label', title: 'RGB', text: swatch.rgb },
+								{ kind: 'label', title: 'HSL', text: swatch.hsl },
+								...(relTime ? [{ kind: 'label' as const, title: 'Copied', text: relTime, icon: 'Clock' }] : []),
+								{
+									kind: 'tagList',
+									title: 'Status',
+									tags: [
+										entry.pinned
+											? { text: 'Pinned', color: 'yellow', icon: 'Pin' }
+											: { text: 'Recent', color: 'secondary' }
+									]
+								}
+							]
+						};
+					} else {
+						const lineCount = rawText ? rawText.split(/\r?\n/).length : 0;
+						const wordCount = trimmedText ? trimmedText.split(/\s+/).length : 0;
+						const snippet = rawText.slice(0, 2400);
+						const md = isUrl
+							? `[${trimmedText}](${trimmedText})\n\n${makeSafeCodeFence(snippet)}`
+							: makeSafeCodeFence(snippet);
+						const clipMeta: IRMetadataItem[] = [
+							{
+								kind: 'label',
+								title: 'Type',
+								text: isUrl ? 'URL' : lineCount > 1 ? 'Multi-line Text' : 'Text',
+								icon: isUrl ? 'Globe' : 'Text'
+							},
+							{ kind: 'label', title: 'Length', text: `${rawText.length} chars · ${wordCount} words` }
+						];
+						if (lineCount > 1) {
+							clipMeta.push({ kind: 'label', title: 'Lines', text: String(lineCount) });
+						}
+						if (relTime) {
+							clipMeta.push({ kind: 'label', title: 'Copied', text: relTime, icon: 'Clock' });
+						}
+						clipMeta.push({
+							kind: 'tagList',
+							title: 'Status',
+							tags: [
+								entry.pinned
+									? { text: 'Pinned', color: 'yellow', icon: 'Pin' }
+									: { text: 'Recent', color: 'secondary' }
+							]
+						});
+						detail = { markdown: md, metadata: clipMeta };
+					}
+
+					const clipPanelItems: IRActionPanel['items'][number][] = [
+						{
+							kind: 'action',
+							id: `clip-copy:${entry.id}`,
+							title: 'Copy to Clipboard',
+							icon: 'CopyClipboard',
+							actionType: 'callback',
+							onAction: () => {
+								this.#ctx.emit('launcher:close');
+								return clip.select(entry.id);
+							}
+						},
+						{
+							kind: 'action',
+							id: `clip-paste:${entry.id}`,
+							title: 'Paste',
+							icon: 'Clipboard',
+							shortcut: { modifiers: ['ctrl', 'shift'], key: 'v' },
+							actionType: 'callback',
+							onAction: () => {
+								this.#ctx.emit('launcher:close');
+								return clip.select(entry.id);
+							}
+						}
+					];
+					if (isUrl) {
+						clipPanelItems.push({
+							kind: 'action',
+							id: `clip-open-url:${entry.id}`,
+							title: 'Open URL in Browser',
+							icon: 'Globe',
+							actionType: 'openInBrowser',
+							url: trimmedText
+						});
+					}
+					if (swatch) {
+						clipPanelItems.push({
+							kind: 'submenu',
+							id: `clip-color-fmts:${entry.id}`,
+							title: 'Copy Color Format',
+							icon: 'Brush',
+							items: [
+								{
+									kind: 'action',
+									id: `clip-hex:${entry.id}`,
+									title: `Copy Hex (${swatch.hex})`,
+									icon: 'CopyClipboard',
+									actionType: 'copyToClipboard',
+									content: swatch.hex
+								},
+								{
+									kind: 'action',
+									id: `clip-rgb:${entry.id}`,
+									title: `Copy RGB (${swatch.rgb})`,
+									icon: 'CopyClipboard',
+									actionType: 'copyToClipboard',
+									content: swatch.rgb
+								},
+								{
+									kind: 'action',
+									id: `clip-hsl:${entry.id}`,
+									title: `Copy HSL (${swatch.hsl})`,
+									icon: 'CopyClipboard',
+									actionType: 'copyToClipboard',
+									content: swatch.hsl
+								}
+							]
+						});
+					}
+					clipPanelItems.push({
+						kind: 'section',
+						id: `clip-sec-manage:${entry.id}`,
+						title: 'Manage',
+						items: [
+							{
+								kind: 'action',
+								id: `clip-pin:${entry.id}`,
+								title: entry.pinned ? 'Unpin Entry' : 'Pin Entry',
+								icon: 'Pin',
+								shortcut: { modifiers: ['ctrl', 'shift'], key: 'p' },
+								actionType: 'callback',
+								onAction: () => clip.togglePin(entry.id)
+							},
+							{
+								kind: 'action',
+								id: `clip-rm:${entry.id}`,
+								title: 'Delete Entry',
+								icon: 'Trash',
+								style: 'destructive',
+								shortcut: { modifiers: ['ctrl'], key: 'x' },
+								actionType: 'callback',
+								onAction: () => clip.remove(entry.id)
+							}
+						]
+					});
+
+					const clipAccessories: NonNullable<LauncherSearchResult['accessories']> = [
+						...(entry.pinned ? [{ icon: 'Pin', tag: { value: 'Pinned', color: 'yellow' as const } }] : []),
+						...(swatch ? [{ tag: { value: swatch.hex, color: swatch.css } }] : []),
+						...(entry.timestamp ? [{ date: new Date(entry.timestamp) }] : [])
+					];
+
 					const clipItem: LauncherSearchResult = {
 						id: `clip:${entry.id}`,
 						provider: 'clipboard',
@@ -1496,9 +2429,18 @@ class UnifiedLauncher implements LauncherService {
 						subtitle: entry.pinned ? `Pinned · ${entry.mime}` : entry.mime,
 						copyValue: entry.text || entry.preview,
 						icon: imgPath ?? (entry.kind === 'image' ? 'image-x-generic' : 'edit-paste'),
+						irIcon: swatch
+							? { source: 'Circle', tintColor: swatch.css }
+							: imgPath ?? (entry.kind === 'image' ? 'Image' : isUrl ? 'Globe' : 'Clipboard'),
 						imagePath: imgPath,
 						score,
 						category: 'clipboard',
+						accessories: clipAccessories,
+						detail,
+						actionPanel: {
+							title: entry.kind === 'image' ? 'Clipboard Image' : 'Clipboard Entry',
+							items: clipPanelItems
+						},
 						actions: [
 							{
 								id: `clip-pin:${entry.id}`,
@@ -1515,11 +2457,231 @@ class UnifiedLauncher implements LauncherService {
 					};
 					out.push(clipItem);
 				}
-				return out.slice(0, 12);
+				return out.slice(0, explicitPrefix || category === 'clipboard' ? 16 : 6);
 			}
 		});
 
-		// 5. Curated 200+ Emoji & NerdFont Quick Search
+		// 5. Files & Path Search (non-blocking fd + directory browser)
+		add({
+			id: 'files',
+			name: 'Files',
+			categories: ['file'],
+			priority: 68,
+			search: async (text, category, signal) => {
+				const trimmed = text.trim();
+				const explicitPrefix = /^(?:f|file):/i.test(trimmed);
+				const isPathQuery = trimmed.startsWith('/') || trimmed.startsWith('~/') || trimmed === '~';
+				if (!explicitPrefix && !isPathQuery && category !== 'file') {
+					if (trimmed.length < 3) return [];
+					if (/^(?:cb|clip|w|win|ws|workspace|:|emoji:|icon:|nf:)/i.test(trimmed)) return [];
+					if (evaluateMathOrUnit(trimmed) !== null) return [];
+				}
+
+				const home = paths.home();
+				const candidates: Array<{ fullPath: string; name: string; kindHint: 'file' | 'directory' | 'symlink' | 'other'; score: number }> = [];
+
+				if (isPathQuery) {
+					const expanded =
+						trimmed === '~' ? `${home}/` : trimmed.startsWith('~/') ? `${home}/${trimmed.slice(2)}` : trimmed;
+					const lastSlash = expanded.lastIndexOf('/');
+					const dir = lastSlash <= 0 ? '/' : expanded.slice(0, lastSlash);
+					const leaf = expanded.slice(lastSlash + 1);
+					if (existsSync(dir)) {
+						try {
+							const entries = listDirSync(dir);
+							for (const ent of entries) {
+								if (!leaf && ent.name.startsWith('.')) continue;
+								const s = leaf ? fuzzyScore(leaf, ent.name) : ent.kind === 'directory' ? 860 : 820;
+								if (leaf && s <= 0) continue;
+								candidates.push({
+									fullPath: ent.path,
+									name: ent.name,
+									kindHint: ent.kind,
+									score: s + 120
+								});
+							}
+						} catch {
+							// ignore unreadable directory
+						}
+					}
+				} else {
+					const qBody = explicitPrefix ? trimmed.replace(/^(?:f|file):/i, '').trim() : trimmed;
+					if (!qBody) {
+						try {
+							for (const ent of listDirSync(home)) {
+								if (ent.name.startsWith('.')) continue;
+								candidates.push({
+									fullPath: ent.path,
+									name: ent.name,
+									kindHint: ent.kind,
+									score: ent.kind === 'directory' ? 760 : 720
+								});
+							}
+						} catch {
+							// ignore
+						}
+					} else {
+						const fdBin = which('fd');
+						if (!fdBin) return [];
+						const maxResults = explicitPrefix || category === 'file' ? '12' : '6';
+						try {
+							const res = await exec(
+								[fdBin, '--max-results', maxResults, '--max-depth', '5', '--ignore-case', '--', qBody, home],
+								{ signal, timeoutMs: 450, isolate: false }
+							);
+							if (signal?.aborted || !res.ok || !res.stdout) return [];
+							for (const rawLine of res.stdout.split(/\r?\n/)) {
+								const cleanPath = rawLine.trim().replace(/\/+$/, '');
+								if (!cleanPath) continue;
+								const name = cleanPath.split('/').pop() ?? cleanPath;
+								const nameScore = fuzzyScore(qBody, name);
+								const pathScore = Math.round(fuzzyScore(qBody, cleanPath) * 0.72);
+								const base = Math.max(nameScore, pathScore, 320);
+								const score =
+									explicitPrefix || category === 'file'
+										? base + 120
+										: Math.min(460, Math.round(base * 0.58));
+								candidates.push({
+									fullPath: cleanPath,
+									name,
+									kindHint: rawLine.trim().endsWith('/') ? 'directory' : 'file',
+									score
+								});
+							}
+						} catch {
+							return [];
+						}
+					}
+				}
+
+				candidates.sort((a, b) => b.score - a.score || a.name.localeCompare(b.name));
+				const top = candidates.slice(0, explicitPrefix || isPathQuery || category === 'file' ? 12 : 6);
+
+				const enriched = await Promise.all(
+					top.map(async (cand): Promise<SearchResult | null> => {
+						if (signal?.aborted) return null;
+						const st = await stat(cand.fullPath, { signal }).catch(() => null);
+						if (signal?.aborted) return null;
+
+						const kind = st?.kind ?? cand.kindHint;
+						const isDir = kind === 'directory';
+						const isImg = !isDir && IMAGE_FILE_RE.test(cand.name);
+						const isText = !isDir && TEXT_FILE_RE.test(cand.name);
+						const slash = cand.fullPath.lastIndexOf('/');
+						const parentDir = slash > 0 ? cand.fullPath.slice(0, slash) : '/';
+						const displayPath = cand.fullPath.startsWith(home)
+							? `~${cand.fullPath.slice(home.length)}`
+							: cand.fullPath;
+						const relDir = parentDir.startsWith(home)
+							? (parentDir.length === home.length ? '~' : `~${parentDir.slice(home.length)}`)
+							: parentDir;
+						const typeLabel = detectFileTypeLabel(cand.name, kind);
+						const sizeStr = !isDir && st ? formatFileSize(st.size) : '';
+						const modStr = st?.mtimeMs ? formatRelativeTime(st.mtimeMs) : '';
+
+						let markdown = `### ${cand.name}\n\n\`${displayPath}\``;
+						if (isImg) {
+							markdown = `![${cand.name}](${cand.fullPath})`;
+						} else if (isText && st && st.size > 0 && st.size <= 131_072) {
+							try {
+								const raw = await readText(cand.fullPath, { signal });
+								if (raw) {
+									const ext = cand.name.includes('.') ? cand.name.split('.').pop()?.toLowerCase() ?? '' : '';
+									markdown = makeSafeCodeFence(raw.slice(0, 1400), ext);
+								}
+							} catch {
+								// keep summary markdown
+							}
+						}
+
+						const fileMeta: IRMetadataItem[] = [
+							{ kind: 'label', title: 'Name', text: cand.name },
+							{ kind: 'label', title: 'Type', text: typeLabel },
+							...(sizeStr ? [{ kind: 'label' as const, title: 'Size', text: sizeStr }] : []),
+							...(modStr ? [{ kind: 'label' as const, title: 'Modified', text: modStr, icon: 'Clock' }] : []),
+							{ kind: 'label', title: 'Path', text: displayPath },
+							...(st?.readonly
+								? [{ kind: 'tagList' as const, title: 'Permissions', tags: [{ text: 'Read-only', color: 'orange' as const }] }]
+								: [])
+						];
+
+						return {
+							id: `file:${cand.fullPath}`,
+							provider: 'files',
+							title: cand.name,
+							subtitle: relDir,
+							copyValue: cand.fullPath,
+							icon: isDir ? 'folder' : isImg ? cand.fullPath : 'text-x-generic',
+							irIcon: isDir ? 'Folder' : isImg ? cand.fullPath : 'Document',
+							score: cand.score,
+							category: 'file',
+							accessories: [
+								{ tag: isDir ? 'Folder' : typeLabel.split(' ')[0] },
+								...(sizeStr ? [{ text: sizeStr }] : [])
+							],
+							detail: {
+								markdown,
+								metadata: fileMeta
+							},
+							actionPanel: {
+								title: cand.name,
+								items: [
+									{
+										kind: 'action',
+										id: `file-open:${cand.fullPath}`,
+										title: isDir ? 'Open Folder' : 'Open File',
+										icon: isDir ? 'Folder' : 'ArrowNe',
+										actionType: 'open',
+										target: cand.fullPath
+									},
+									{
+										kind: 'action',
+										id: `file-parent:${cand.fullPath}`,
+										title: 'Open Parent Folder',
+										icon: 'Finder',
+										shortcut: { modifiers: ['ctrl', 'shift'], key: 'o' },
+										actionType: 'showInFinder',
+										target: cand.fullPath
+									},
+									{
+										kind: 'section',
+										id: `file-sec-copy:${cand.fullPath}`,
+										title: 'Copy',
+										items: [
+											{
+												kind: 'action',
+												id: `file-copy-path:${cand.fullPath}`,
+												title: 'Copy Path',
+												icon: 'CopyClipboard',
+												shortcut: { modifiers: ['ctrl', 'shift'], key: '.' },
+												actionType: 'copyToClipboard',
+												content: cand.fullPath
+											},
+											{
+												kind: 'action',
+												id: `file-copy-name:${cand.fullPath}`,
+												title: 'Copy Name',
+												icon: 'Text',
+												shortcut: { modifiers: ['ctrl', 'shift'], key: 'c' },
+												actionType: 'copyToClipboard',
+												content: cand.name
+											}
+										]
+									}
+								]
+							},
+							activate: () => {
+								openUriInAppScope(cand.fullPath);
+							}
+						};
+					})
+				);
+
+				return enriched.filter((r): r is SearchResult => r !== null);
+			}
+		});
+
+		// 6. Curated 200+ Emoji & NerdFont Quick Search
 		add({
 			id: 'emoji',
 			name: 'Emoji & Symbols',
@@ -1545,26 +2707,50 @@ class UnifiedLauncher implements LauncherService {
 						const tagScore = Math.round(fuzzyScore(q, item.tags) * 0.92);
 						const best = Math.max(nameScore, tagScore);
 						if (best <= 0) continue;
-						score = explicitPrefix || category === 'emoji' ? best + 120 : Math.round(best * 0.65);
+						score = explicitPrefix || category === 'emoji' ? best + 120 : Math.round(best * 0.5);
 					}
 					out.push({
 						id: `emoji:${i}:${item.name}`,
 						provider: 'emoji',
 						title: `${item.glyph}  ${item.name}`,
 						subtitle: 'Copy to clipboard',
+						copyValue: item.glyph,
 						icon: item.glyph,
 						score,
 						category: 'emoji',
+						actionPanel: {
+							title: item.name,
+							items: [
+								{
+									kind: 'action',
+									id: `emoji-copy:${i}`,
+									title: 'Copy Symbol',
+									icon: 'CopyClipboard',
+									actionType: 'copyToClipboard',
+									content: item.glyph
+								},
+								{
+									kind: 'action',
+									id: `emoji-copy-name:${i}`,
+									title: 'Copy Name',
+									icon: 'Text',
+									actionType: 'copyToClipboard',
+									content: item.name
+								}
+							]
+						},
 						activate: () => {
 							clipboard.writeText(item.glyph);
 						}
 					});
 				}
-				return out.sort((a, b) => b.score - a.score).slice(0, 20);
+				return out
+					.sort((a, b) => b.score - a.score)
+					.slice(0, explicitPrefix || category === 'emoji' ? 20 : 4);
 			}
 		});
 
-		// 6. Shell Actions (plus optional external launcher bridge)
+		// 7. Shell Actions (plus optional external launcher bridge)
 		add({
 			id: 'actions',
 			name: 'Shell Actions',
@@ -1605,23 +2791,37 @@ class UnifiedLauncher implements LauncherService {
 	}
 
 	#launchApp(app: IndexedDesktopApp): void {
-		this.#recordAppUsage(app.id);
+		this.recordUsage(app.id);
 		if (launchDesktopAppInScope(app.id, undefined)) {
 			return;
 		}
-		if (app.executable && spawnInAppScope(app.id, [app.executable])) {
+		const execArgv = app.executable ? parseCommandArgv(app.executable) : [];
+		if (execArgv.length > 0 && spawnInAppScope(app.id, execArgv)) {
 			return;
 		}
 		if (apps.launch(app.id)) {
 			return;
 		}
-		if (app.executable) {
-			void exec([app.executable]).catch(() => {});
+		if (execArgv.length > 0) {
+			void exec(execArgv).catch(() => {});
 		}
 	}
 
+	#launchAppInTerminal(app: IndexedDesktopApp): void {
+		this.recordUsage(app.id);
+		const termArgv = app.executable ? buildTerminalLaunchArgv(app.executable) : null;
+		if (termArgv && termArgv.length > 0) {
+			if (spawnInAppScope(`${app.id}-term`, termArgv)) {
+				return;
+			}
+			void exec(termArgv).catch(() => {});
+			return;
+		}
+		this.#launchApp(app);
+	}
+
 	#launchAppAction(app: IndexedDesktopApp, actionId: string): void {
-		this.#recordAppUsage(app.id);
+		this.recordUsage(app.id);
 		if (launchDesktopActionInScope(app.id, undefined, actionId)) {
 			return;
 		}
@@ -1800,7 +3000,7 @@ class UnifiedLauncher implements LauncherService {
 				icon: 'preferences-other',
 				keywords: 'control center quick settings wifi bluetooth audio',
 				run: () => {
-					this.#ctx.emit('bar:toggle-panel', { id: 'control-center' });
+					this.#ctx.emit('panel:toggle', { capability: 'control-center' });
 				}
 			},
 			{
@@ -1810,7 +3010,7 @@ class UnifiedLauncher implements LauncherService {
 				icon: 'x-office-calendar',
 				keywords: 'dashboard calendar agenda weather widgets dash',
 				run: () => {
-					this.#ctx.emit('bar:toggle-panel', { id: 'dash' });
+					this.#ctx.emit('panel:toggle', { capability: 'dash' });
 				}
 			},
 			{
@@ -1951,27 +3151,89 @@ class UnifiedLauncher implements LauncherService {
 					const gicon = typeof meta.gicon === 'string' ? meta.gicon : undefined;
 					const providerTag = manifest.desktopId || manifest.busName;
 
+					let localPath: string | undefined;
+					if (resultId.startsWith('file://')) {
+						try {
+							localPath = decodeURIComponent(resultId.slice('file://'.length));
+						} catch {
+							localPath = resultId.slice('file://'.length);
+						}
+					} else if (resultId.startsWith('/')) {
+						localPath = resultId;
+					}
+
+					const activateResult = async () => {
+						const ts = Math.floor(Date.now() / 1000);
+						await callSessionDbusCancellable(
+							manifest.busName,
+							manifest.objectPath,
+							GNOME_SEARCH_IFACE,
+							'ActivateResult',
+							[t.str, t.array(t.str), t.u32],
+							[resultId, terms, ts],
+							null,
+							2000
+						);
+					};
+
+					let detail: IRListItemDetail | undefined;
+					let actionPanel: IRActionPanel | undefined;
+					if (localPath) {
+						const slashIdx = localPath.lastIndexOf('/');
+						const parentDir = slashIdx > 0 ? localPath.slice(0, slashIdx) : '/';
+						detail = {
+							markdown: `### ${name}\n\n\`${localPath}\`${description ? `\n\n${description}` : ''}`,
+							metadata: [
+								{ kind: 'label', title: 'Path', text: localPath },
+								{ kind: 'label', title: 'Source', text: providerTag }
+							]
+						};
+						actionPanel = {
+							items: [
+								{
+									kind: 'action',
+									id: `gnome-open:${resultId}`,
+									title: 'Open',
+									icon: 'OpenInNew',
+									actionType: 'callback',
+									onAction: activateResult
+								},
+								{
+									kind: 'action',
+									id: `gnome-parent:${resultId}`,
+									title: 'Open Parent Folder',
+									icon: 'Folder',
+									shortcut: { modifiers: ['cmd', 'shift'], key: 'o' },
+									actionType: 'callback',
+									onAction: () => {
+										openUriInAppScope(`file://${encodeURI(parentDir)}`);
+									}
+								},
+								{
+									kind: 'action',
+									id: `gnome-copy-path:${resultId}`,
+									title: 'Copy Path',
+									icon: 'CopyClipboard',
+									shortcut: { modifiers: ['cmd', 'shift'], key: '.' },
+									actionType: 'copyToClipboard',
+									content: localPath
+								}
+							]
+						};
+					}
+
 					results.push({
 						id: `gnome:${manifest.busName}:${resultId}`,
 						provider: `gnome:${providerTag}`,
 						title: name,
-						subtitle: description || providerTag,
+						subtitle: description || localPath || providerTag,
 						icon: gicon,
 						score: 480 - i * 10,
 						category: 'file',
-						activate: async () => {
-							const ts = Math.floor(Date.now() / 1000);
-							await callSessionDbusCancellable(
-								manifest.busName,
-								manifest.objectPath,
-								GNOME_SEARCH_IFACE,
-								'ActivateResult',
-								[t.str, t.array(t.str), t.u32],
-								[resultId, terms, ts],
-								null,
-								2000
-							);
-						}
+						copyValue: localPath,
+						detail,
+						actionPanel,
+						activate: activateResult
 					});
 				}
 				if (results.length > 0 && this.#querySeq === seq) {
@@ -2003,9 +3265,10 @@ class UnifiedLauncher implements LauncherService {
 		category?: SearchCategory,
 		onProgress?: (results: SearchResult[], complete: boolean) => void
 	): Promise<SearchResult[]> {
+		this.#ensureInitialized();
 		const seq = ++this.#querySeq;
 
-		// Cancel any in-flight federated D-Bus search from the previous keystroke immediately
+		// Cancel any in-flight federated search or subprocess scan from the previous keystroke immediately
 		if (this.#activeAbort) {
 			try {
 				this.#activeAbort.abort();
@@ -2022,18 +3285,27 @@ class UnifiedLauncher implements LauncherService {
 			(p) => !category || p.categories.includes(category)
 		);
 
-		const providerTasks = matchingProviders.map(async (p) => {
+		const isStreamingAsyncProvider = (id: string) =>
+			id === 'files' || id.startsWith('krunner') || id.startsWith('rofi');
+
+		const fastProviders = matchingProviders.filter((p) => !isStreamingAsyncProvider(p.id));
+		const asyncProviders = matchingProviders.filter((p) => isStreamingAsyncProvider(p.id));
+
+		const runProvider = async (p: SearchProvider): Promise<SearchResult[]> => {
 			try {
-				const res = await p.search(text, category);
+				const res = await p.search(text, category, abort.signal);
 				if (this.#querySeq !== seq) return [];
 				const weight = (p.priority ?? 0) * 0.01;
 				return res
 					.filter((r) => !category || r.category === category)
-					.map((r) => ({ ...r, score: r.score + weight }));
+					.map((r) => {
+						const boost = r.provider === 'apps' ? 0 : this.#getFrecencyBoost(r.id);
+						return { ...r, score: r.score + weight + boost };
+					});
 			} catch {
 				return [];
 			}
-		});
+		};
 
 		const shouldQueryGnome =
 			this.#enableGnomeSearch &&
@@ -2041,46 +3313,60 @@ class UnifiedLauncher implements LauncherService {
 			text.trim().length >= 2 &&
 			(!category || category === 'file' || category === 'app' || category === 'web');
 
-		const progressiveGnomeBatches: SearchResult[][] = [];
+		const progressiveAsyncBatches: SearchResult[][] = [];
 		let localReady = false;
 		let localBatches: SearchResult[][] = [];
 
-		// Kick off async SearchProvider2 D-Bus queries in parallel WITHOUT blocking local results!
-		const gnomeTask = shouldQueryGnome
-			? this.#queryGnomeSearchProviders(text, seq, abort.signal, (batch) => {
-					if (this.#querySeq !== seq) return;
-					progressiveGnomeBatches.push(batch);
-					if (localReady && onProgress) {
-						onProgress(this.#mergeResults([...localBatches, ...progressiveGnomeBatches]), false);
-					}
-				})
-			: Promise.resolve<SearchResult[]>([]);
+		const emitProgressive = () => {
+			if (this.#querySeq !== seq || !localReady || !onProgress) return;
+			onProgress(this.#mergeResults([...localBatches, ...progressiveAsyncBatches]), false);
+		};
 
-		// 1. Emit instant local results (apps, calc, windows, clipboard, emoji, actions) immediately!
-		localBatches = await Promise.all(providerTasks);
+		const backgroundTasks: Promise<SearchResult[]>[] = asyncProviders.map(async (p) => {
+			const batch = await runProvider(p);
+			if (this.#querySeq === seq && batch.length > 0) {
+				progressiveAsyncBatches.push(batch);
+				emitProgressive();
+			}
+			return batch;
+		});
+
+		if (shouldQueryGnome) {
+			backgroundTasks.push(
+				this.#queryGnomeSearchProviders(text, seq, abort.signal, (batch) => {
+					if (this.#querySeq !== seq || batch.length === 0) return;
+					progressiveAsyncBatches.push(batch);
+					emitProgressive();
+				})
+			);
+		}
+
+		// 1. Emit instant local results (apps, calc, windows, clipboard, emoji, actions, scripts) immediately
+		localBatches = await Promise.all(fastProviders.map(runProvider));
 		if (this.#querySeq !== seq) return [];
 		localReady = true;
 
-		const initialMerged = this.#mergeResults([...localBatches, ...progressiveGnomeBatches]);
+		const hasBackgroundWork = backgroundTasks.length > 0;
+		const initialMerged = this.#mergeResults([...localBatches, ...progressiveAsyncBatches]);
 		if (onProgress) {
-			onProgress(initialMerged, !shouldQueryGnome);
+			onProgress(initialMerged, !hasBackgroundWork);
 		}
 
-		if (!shouldQueryGnome) {
+		if (!hasBackgroundWork) {
 			if (this.#activeAbort === abort) {
 				this.#activeAbort = null;
 			}
 			return initialMerged;
 		}
 
-		// 2. Merge async SearchProvider2 D-Bus hits progressively when they settle
-		const gnomeResults = await gnomeTask;
+		// 2. Merge streaming async providers (files/fd, KRunner, Rofi, GNOME SearchProvider2) as they settle
+		const settledBackground = await Promise.all(backgroundTasks);
 		if (this.#querySeq !== seq) return [];
 		if (this.#activeAbort === abort) {
 			this.#activeAbort = null;
 		}
 
-		const finalMerged = this.#mergeResults([...localBatches, gnomeResults]);
+		const finalMerged = this.#mergeResults([...localBatches, ...settledBackground]);
 		if (onProgress) {
 			onProgress(finalMerged, true);
 		}

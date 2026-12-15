@@ -1,41 +1,46 @@
 <script lang="ts">
 	/**
-	 * Flagship PipeWire Audio Mixer Panel (`src/modules/audio/AudioPanel.svelte`).
+	 * Flagship PipeWire Audio Output & Stream Mixer Panel (`src/modules/audio/AudioPanel.svelte`).
 	 *
-	 * - Hero Master Output Card: Active device icon + name + instant mute button + full-width
-	 *   Slider with 100% sticky detent (up to 150% overdrive) + percentage badge +
-	 *   1-click expandable output device list (`<revealer transition-type="slide-down">`).
-	 * - Clean Segmented Tabs (`Output` | `Input` | `Apps`) via `SegmentedControl`:
-	 *   - `Output`: Output Ports, Bluetooth A2DP Codecs, Mono Audio downmix, and collapsible Card Profiles.
-	 *   - `Input`: Microphone hero card (mute, input volume slider, noise suppression) + Input Device switcher.
-	 *   - `Apps`: Per-App Streams Mixer with icon/glyph, name, mute toggle, per-stream slider, and 1-click routing.
+	 * - Clean single-flow Output panel with zero tabs and zero microphone/input duplication
+	 *   (input controls live cleanly in `applets/audio-input/AudioInputPanel.svelte`).
+	 * - Hero Master Output Card: active device header, mute button, Control Center parity slider
+	 *   with 100% sticky detent (up to 150% overdrive), percentage readout, and 100% reset banner.
+	 * - Continuous vertical layout inside `<PanelScroll>`: Output Devices, Output Port,
+	 *   App Volumes (when active streams exist), Bluetooth Codec, Mono Audio, and Card Profiles.
 	 */
-	import type { AudioContract, AudioStreamInfo } from './deps.types.ts';
+	import { useConfigRev } from './config-rev.svelte.ts';
+	import type { AudioContract, AudioEndpoint, AudioStreamInfo } from './deps.types.ts';
 	import { clipboard } from '#sys/desktop';
+	import { shortcut } from '#ui/a11y';
 	import { scaleDuration } from '#ui/motion';
 	import { hasBinary } from '#host';
 	import type { ModuleContext, PresentationMode } from '#host/types';
 	import {
 		ActionRow,
+		ContextMenu,
+		contextMenuTrigger,
 		MatIcon,
-		Slider,
+		PanelScroll,
 		PopoverHeader,
-		SegmentedControl,
+		Slider,
 		truncate,
-		type ContextMenuItem,
-		type SegmentOption
+		type ContextMenuApi,
+		type ContextMenuItem
 	} from '#ui';
 	import {
 		audioVolumeIcon,
 		getAudioContext,
 		resolveEndpointCategory,
 		resolveEndpointIcon,
+		resolveStreamAppIcon,
 		type AudioConfig
 	} from './index.ts';
 
 	let {
 		ctx,
 		host,
+		config,
 		presentation = 'popover',
 		active = true,
 		onBack,
@@ -57,23 +62,138 @@
 		resolvedCtx?.useOptional<AudioContract>('audio') ?? host?.registry?.useOptional<AudioContract>('audio')
 	);
 	const handleBack = $derived(onBack ?? onback);
+	const cfgRev = useConfigRev(() => resolvedCtx);
+	const wheelStep = $derived.by(() => {
+		void cfgRev.value;
+		const raw = Number(config?.stepPercent ?? resolvedCtx?.config?.stepPercent);
+		return Number.isFinite(raw) && raw > 0 ? Math.max(1, Math.min(25, Math.round(raw))) : 5;
+	});
+	const nameMaxChars = $derived(presentation === 'popover' ? 22 : 34);
+	const compactNameMaxChars = $derived(presentation === 'popover' ? 16 : 26);
 
-	type AudioTab = 'output' | 'input' | 'apps';
-
-	let activeTab = $state<AudioTab>('output');
 	let volDragging = $state(false);
-	let micDragging = $state(false);
-	let outputPickerOpen = $state(false);
+	let draggingTargetKey = $state<string | null>(null);
 	let routingStreamId = $state<string | number | null>(null);
+	let routingGroupKey = $state<string | null>(null);
 	let expandedCardIndex = $state<number | null>(null);
+	let expandedAppGroups = $state<Record<string, boolean>>({});
 	let listReady = $state(true);
+	let streamCtxMenus: Record<string, ContextMenuApi | null> = {};
 
-	// Defer heavy tab body mount by 1 frame when popover opens so open animation stays silky
+	const showSections = $derived(presentation === 'settings' ? true : listReady);
+
 	$effect(() => {
+		const liveKeys = new Set((audio?.streams ?? []).map((st) => `stream-${String(st.id)}`));
+		for (const key of Object.keys(streamCtxMenus)) {
+			if (!liveKeys.has(key)) {
+				delete streamCtxMenus[key];
+			}
+		}
+	});
+
+	interface AudioAppGroup {
+		key: string;
+		name: string;
+		appId?: string;
+		iconName?: string | null;
+		streams: AudioStreamInfo[];
+		active: boolean;
+		muted: boolean;
+		volume: number;
+		primaryStream: AudioStreamInfo;
+	}
+
+	const groupedStreams = $derived.by((): AudioAppGroup[] => {
+		const streams = audio?.streams ?? [];
+		const byKey = new Map<string, AudioStreamInfo[]>();
+		for (const st of streams) {
+			const rawKey = (st.appId || st.name || String(st.id)).trim().toLowerCase() || String(st.id);
+			const bucket = byKey.get(rawKey);
+			if (bucket) bucket.push(st);
+			else byKey.set(rawKey, [st]);
+		}
+		const groups: AudioAppGroup[] = [];
+		for (const [key, list] of byKey.entries()) {
+			const primaryStream = list.find((s) => s.active) ?? list[0];
+			const activeStream = list.some((s) => s.active);
+			const allMuted = list.every((s) => s.muted);
+			const volSum = list.reduce((sum, s) => sum + s.volume, 0);
+			const withIcon = list.find((s) => Boolean(s.iconName));
+			groups.push({
+				key,
+				name: primaryStream.name,
+				appId: primaryStream.appId,
+				iconName: withIcon?.iconName ?? primaryStream.iconName,
+				streams: list,
+				active: activeStream,
+				muted: allMuted,
+				volume: Math.round(volSum / Math.max(1, list.length)),
+				primaryStream
+			});
+		}
+		return groups.sort((a, b) => {
+			if (a.active !== b.active) return a.active ? -1 : 1;
+			return a.name.localeCompare(b.name);
+		});
+	});
+
+	async function toggleGroupMute(group: AudioAppGroup): Promise<void> {
+		if (!audio) return;
+		const targetMuted = !group.muted;
+		const toFlip = group.streams.filter((s) => s.muted !== targetMuted);
+		const targets = toFlip.length > 0 ? toFlip : group.streams;
+		await Promise.all(targets.map((s) => audio.toggleStreamMute(s.id)));
+	}
+
+	async function setGroupVolume(group: AudioAppGroup, percent: number): Promise<void> {
+		if (!audio) return;
+		await Promise.all(group.streams.map((s) => audio.setStreamVolume(s.id, percent)));
+	}
+
+	async function routeGroupToSink(group: AudioAppGroup, sinkId: number | string): Promise<void> {
+		if (!audio) return;
+		await Promise.all(group.streams.map((s) => audio.moveStream(s.id, sinkId)));
+	}
+
+	function resolveGroupSink(group: AudioAppGroup): AudioEndpoint | undefined {
+		const ids = new Set(
+			group.streams.map((s) => s.endpointId).filter((id): id is number | string => id !== undefined)
+		);
+		if (ids.size === 1) {
+			const onlyId = [...ids][0];
+			return audio?.sinks.find((s) => s.id === onlyId) ?? audio?.defaultSink ?? undefined;
+		}
+		return audio?.defaultSink ?? undefined;
+	}
+
+	function hasGroupUniformSink(group: AudioAppGroup, sinkId: number | string): boolean {
+		return group.streams.length > 0 && group.streams.every((s) => s.endpointId === sinkId);
+	}
+
+	function toggleAppGroupExpanded(key: string): void {
+		expandedAppGroups = { ...expandedAppGroups, [key]: !expandedAppGroups[key] };
+	}
+
+	function setDragTarget(key: string, dragging: boolean): void {
+		if (dragging) {
+			draggingTargetKey = key;
+		} else if (draggingTargetKey === key) {
+			draggingTargetKey = null;
+		}
+	}
+
+	// Defer heavy section mount by 1 frame when popover wakes so open animation stays silky
+	$effect(() => {
+		if (presentation === 'settings') {
+			listReady = true;
+			return;
+		}
 		if (!active) {
 			listReady = false;
-			outputPickerOpen = false;
 			routingStreamId = null;
+			routingGroupKey = null;
+			expandedCardIndex = null;
+			expandedAppGroups = {};
 			return;
 		}
 		const id = setTimeout(() => {
@@ -81,6 +201,22 @@
 		}, 16);
 		return () => clearTimeout(id);
 	});
+
+	function handlePanelEscape(): boolean {
+		if (routingStreamId !== null) {
+			routingStreamId = null;
+			return true;
+		}
+		if (routingGroupKey !== null) {
+			routingGroupKey = null;
+			return true;
+		}
+		if (expandedCardIndex !== null) {
+			expandedCardIndex = null;
+			return true;
+		}
+		return false;
+	}
 
 	const volIcon = $derived(audio ? audioVolumeIcon(audio.volume, audio.muted) : 'volume_off');
 	const isOverdriveActive = $derived(Boolean(audio && !audio.muted && audio.volume > 100));
@@ -93,15 +229,13 @@
 		audio?.defaultSink ? resolveEndpointCategory(audio.defaultSink, 'sink') : 'Output'
 	);
 
-	const tabOptions = $derived<Array<SegmentOption<AudioTab>>>([
-		{ id: 'output', label: 'Output', icon: 'speaker' },
-		{ id: 'input', label: 'Input', icon: audio?.micMuted ? 'mic_off' : 'mic' },
-		{
-			id: 'apps',
-			label: (audio?.streams.length ?? 0) > 0 ? `Apps (${audio!.streams.length})` : 'Apps',
-			icon: 'graphic_eq'
-		}
-	]);
+	const headerSubtitle = $derived.by(() => {
+		if (!audio) return 'Unavailable';
+		const sinkShort = truncate(audio.defaultSink?.name ?? 'Default Output', presentation === 'popover' ? 22 : 32);
+		if (audio.muted) return `Muted · ${sinkShort}`;
+		if (isOverdriveActive) return `${audio.volume}% Overdrive · ${sinkShort}`;
+		return `${audio.volume}% · ${sinkShort}`;
+	});
 
 	const defaultSinkPorts = $derived(
 		(audio?.defaultSink?.ports ?? []).filter((p) => p.available)
@@ -183,46 +317,252 @@
 	}
 </script>
 
+{#snippet renderAppIcon(
+	hint: { iconName?: string | null; appId?: string; name?: string },
+	muted: boolean,
+	activeStream: boolean,
+	size: number,
+	role: 'playback' | 'capture' = 'playback'
+)}
+	{@const resolved = resolveStreamAppIcon(hint, role)}
+	{@const px = size >= 28 ? 18 : 15}
+	<box
+		class="audio-app-avatar"
+		class:sm={size < 28}
+		class:active={!muted && activeStream}
+		class:muted={muted}
+		width-request={size}
+		height-request={size}
+		hexpand={false}
+		vexpand={false}
+		halign="center"
+		valign="center"
+	>
+		{#if resolved.kind === 'file'}
+			<image file={resolved.value} pixel-size={px} halign="center" valign="center" accessible-role="presentation" />
+		{:else if resolved.kind === 'theme'}
+			<image icon-name={resolved.value} pixel-size={px} halign="center" valign="center" accessible-role="presentation" />
+		{:else}
+			<MatIcon
+				name={muted ? (role === 'capture' ? 'mic_off' : 'volume_off') : resolved.value}
+				size={px - 2}
+				center
+				class={muted ? 'shell-muted' : activeStream ? 'shell-primary-icon' : 'shell-muted'}
+			/>
+		{/if}
+	</box>
+{/snippet}
+
+{#snippet renderStreamRow(st: AudioStreamInfo, compactLabel = false)}
+	{@const currentSink = audio?.sinks.find((s) => s.id === st.endpointId) ?? audio?.defaultSink}
+	{@const isRouting = routingStreamId === st.id && (audio?.sinks.length ?? 0) > 1}
+	{@const displayTitle = compactLabel ? st.mediaName || st.name : st.name}
+	{@const dragKey = `stream-${String(st.id)}`}
+	{@const isDragging = draggingTargetKey === dragKey}
+	{@const isOver = !st.muted && st.volume > 100}
+	<box
+		orientation="vertical"
+		spacing={6}
+		class={compactLabel ? 'audio-substream-row' : 'shell-card compact audio-stream-card'}
+		class:active-stream={!compactLabel && !st.muted && st.active}
+		class:muted-stream={!compactLabel && st.muted}
+		{@attach contextMenuTrigger(() => streamCtxMenus[dragKey] ?? null)}
+	>
+		<centerbox>
+			<box type="start" spacing={8} valign="center">
+				{#if !compactLabel}
+					{@render renderAppIcon(st, st.muted, st.active, 28, 'playback')}
+				{/if}
+				<box orientation="vertical" spacing={0} valign="center">
+					<label
+						xalign={0}
+						class="audio-stream-title"
+						ellipsize="end"
+						width-chars={1}
+						max-width-chars={compactNameMaxChars}
+					>
+						{displayTitle}
+					</label>
+					{#if !compactLabel && (st.mediaName || (currentSink && (audio?.sinks.length ?? 0) === 1))}
+						<label
+							xalign={0}
+							class="shell-pop-sub"
+							ellipsize="end"
+							width-chars={1}
+							max-width-chars={nameMaxChars}
+						>
+							{st.mediaName || currentSink?.name}
+						</label>
+					{/if}
+				</box>
+			</box>
+			<box type="end" spacing={4} valign="center">
+				<label
+					xalign={0.5}
+					class="audio-pct-badge compact shell-num"
+					class:dragging={isDragging}
+					class:overdrive={isOver}
+					class:muted={st.muted}
+				>
+					{st.muted ? 'Mute' : `${st.volume}%`}
+				</label>
+				<button
+					class="shell-micro-btn"
+					valign="center"
+					focusable
+					aria-label={`More actions for ${displayTitle}`}
+					aria-haspopup={true}
+					tooltip="Stream actions"
+					onclick={() => streamCtxMenus[dragKey]?.open()}
+				>
+					<ContextMenu
+						label={`${displayTitle} stream actions`}
+						items={streamMenuItems(st)}
+						onbind={(api) => (streamCtxMenus[dragKey] = api)}
+					/>
+					<MatIcon name="more_vert" size={14} class="shell-muted" />
+				</button>
+			</box>
+		</centerbox>
+
+		<box spacing={6} valign="center">
+			<button
+				class="shell-icon-btn sm"
+				class:on={!st.muted}
+				focusable
+				aria-pressed={!st.muted}
+				aria-label={st.muted ? `Unmute ${displayTitle}` : `Mute ${displayTitle}`}
+				tooltip={st.muted ? `Unmute ${displayTitle}` : `Mute ${displayTitle}`}
+				onclick={() => void audio?.toggleStreamMute(st.id)}
+			>
+				<MatIcon name={st.muted ? 'volume_off' : 'volume_up'} size={14} />
+			</button>
+			<Slider
+				size="sm"
+				label={`${displayTitle} volume`}
+				valueText={st.muted ? 'Muted' : `${st.volume}%`}
+				min={0}
+				max={150}
+				step={1}
+				{wheelStep}
+				stickyDetent={100}
+				detentPullPx={14}
+				muted={st.muted}
+				value={st.volume}
+				oninput={(v: number) => void audio?.setStreamVolume(st.id, v)}
+				ondragstate={(d: boolean) => setDragTarget(dragKey, d)}
+			/>
+			{#if (audio?.sinks.length ?? 0) > 1}
+				<button
+					class="shell-chip sm audio-route-btn"
+					class:on={isRouting}
+					focusable
+					aria-expanded={isRouting}
+					aria-label={`Route ${displayTitle} output device`}
+					tooltip={`Output: ${currentSink?.name ?? 'Default'} · Click to route`}
+					onclick={() => (routingStreamId = routingStreamId === st.id ? null : st.id)}
+				>
+					<box spacing={4} valign="center">
+						<MatIcon name={currentSink ? resolveEndpointIcon(currentSink, 'sink') : 'alt_route'} size={13} />
+						<label>{truncate(currentSink?.name ?? 'Route', 8)}</label>
+						<MatIcon name={isRouting ? 'expand_less' : 'expand_more'} size={13} />
+					</box>
+				</button>
+			{/if}
+		</box>
+
+		<revealer
+			reveal-child={isRouting}
+			transition-type="slide-down"
+			transition-duration={scaleDuration(180)}
+		>
+			<box
+				class="shell-card well compact audio-route-well"
+				orientation="vertical"
+				spacing={3}
+				accessible-role="listbox"
+				aria-label={`Route ${displayTitle} output device`}
+			>
+				<label xalign={0} class="shell-section-label">ROUTE {displayTitle.toUpperCase()} TO</label>
+				{#each audio?.sinks ?? [] as sink (sink.id)}
+					{@const isRouted = st.endpointId === sink.id}
+					<button
+						class="shell-list-btn"
+						class:selected={isRouted}
+						focusable
+						role="option"
+						aria-selected={isRouted}
+						aria-label={`Route ${displayTitle} to ${sink.name}`}
+						tooltip={sink.name}
+						onclick={() => {
+							void audio?.moveStream(st.id, sink.id);
+							routingStreamId = null;
+						}}
+					>
+						<centerbox>
+							<box type="start" spacing={6} valign="center">
+								<MatIcon
+									name={resolveEndpointIcon(sink, 'sink')}
+									size={14}
+									class={isRouted ? 'shell-primary-icon' : 'shell-muted'}
+								/>
+								<label xalign={0} ellipsize="end" width-chars={1} max-width-chars={nameMaxChars}>{sink.name}</label>
+							</box>
+							<box type="end" spacing={4} valign="center">
+								{#if sink.isDefault}
+									<label class="shell-badge">Default</label>
+								{/if}
+								{#if isRouted}
+									<MatIcon name="check_circle" size={14} class="shell-primary-icon" />
+								{/if}
+							</box>
+						</centerbox>
+					</button>
+				{/each}
+			</box>
+		</revealer>
+	</box>
+{/snippet}
+
 <box
+	{@attach shortcut('Escape', handlePanelEscape, { scope: 'local', phase: 'capture' })}
 	class="audio-panel audio-panel-{presentation}"
 	orientation="vertical"
 	spacing={8}
 	width-request={presentation === 'popover' ? 356 : undefined}
 	hexpand={presentation !== 'popover'}
-	vexpand={presentation !== 'popover'}
+	vexpand={presentation !== 'popover' && presentation !== 'settings'}
 	accessible-role="region"
 	aria-label="Audio Mixer and Devices"
 >
-	{#if presentation !== 'popover'}
+	{#if presentation !== 'settings'}
 		<PopoverHeader
 			title="Audio"
-			subtitle={audio ? truncate(audio.defaultSink?.name ?? 'Default Output', 28) : 'Unavailable'}
-			icon="volume_up"
+			subtitle={headerSubtitle}
+			icon={volIcon}
 			showBack={Boolean(handleBack)}
 			onback={handleBack}
-		>
-			{#snippet actions()}
-				{#if audio}
-					<button
-						class="shell-icon-btn sm"
-						class:on={audio.micMuted}
-						focusable
-						aria-pressed={audio.micMuted}
-						aria-label={audio.micMuted ? 'Unmute microphone' : 'Mute microphone'}
-						tooltip={audio.micMuted ? 'Microphone Muted · Click to Unmute' : 'Mute Microphone'}
-						onclick={() => void audio.toggleMicMute()}
-					>
-						<MatIcon name={audio.micMuted ? 'mic_off' : 'mic'} size={15} />
-					</button>
-				{/if}
-			{/snippet}
-		</PopoverHeader>
+		/>
 	{/if}
 
 	{#if !audio}
-		<box class="shell-card audio-empty-state" orientation="vertical" spacing={6} halign="fill">
-			<MatIcon name="volume_off" size={24} class="shell-muted" />
-			<label class="shell-pop-sub" halign="center">No audio provider connected</label>
+		<box
+			class="shell-card audio-empty-state"
+			orientation="vertical"
+			spacing={10}
+			halign="fill"
+			valign={presentation === 'settings' ? 'start' : 'center'}
+			vexpand={presentation !== 'popover' && presentation !== 'settings'}
+		>
+			<box class="cc-device-avatar lg" width-request={38} height-request={38} hexpand={false} vexpand={false} halign="center" valign="center">
+				<MatIcon name="volume_off" size={20} center class="shell-muted" />
+			</box>
+			<box orientation="vertical" spacing={3} halign="center">
+				<label class="shell-pop-title" halign="center">Audio Unavailable</label>
+				<label class="shell-pop-sub" halign="center" wrap max-width-chars={32}>
+					No PipeWire or PulseAudio service is currently connected.
+				</label>
+			</box>
 		</box>
 	{:else}
 		{#if audio.nativeHelperAvailable === false}
@@ -234,59 +574,46 @@
 			</box>
 		{/if}
 
-		<!-- 1. HERO MASTER OUTPUT CARD (with 1-click expandable output device list) -->
+		{#if presentation === 'settings'}
+			<label xalign={0} class="shell-section-label">AUDIO OUTPUT</label>
+		{/if}
+
+		<!-- 1. HERO MASTER OUTPUT CARD -->
 		<box
-			class="audio-hero-card"
+			class="shell-card audio-hero-card"
 			class:overdrive={isOverdriveActive}
 			class:muted={audio.muted}
 			orientation="vertical"
 			spacing={8}
 		>
-			<!-- Active Output Selector Header -->
-			<button
-				class="audio-device-picker-btn"
-				class:open={outputPickerOpen}
-				hexpand
-				focusable
-				disabled={audio.sinks.length === 0}
-				aria-expanded={outputPickerOpen}
-				aria-label={`Active output ${audio.defaultSink?.name ?? 'Default Output'}. Click to switch output device.`}
-				tooltip={audio.sinks.length > 1 ? 'Click to switch output device' : audio.defaultSink?.name ?? 'Default Output'}
-				onclick={() => (outputPickerOpen = !outputPickerOpen)}
-			>
-				<centerbox>
-					<box type="start" spacing={9} valign="center">
-						<box
-							class="cc-device-avatar"
-							class:on={!audio.muted}
-							width-request={30}
-							height-request={30}
-							hexpand={false}
-							vexpand={false}
-							halign="center"
-							valign="center"
-						>
-							<MatIcon name={defaultSinkIcon} size={15} center class={audio.muted ? 'shell-muted' : ''} />
-						</box>
-						<box orientation="vertical" spacing={0} valign="center">
-							<label xalign={0} class="shell-pop-title" ellipsize="end" max-width-chars={23}>
-								{audio.defaultSink?.name ?? 'Default Output'}
-							</label>
-							<label xalign={0} class="shell-pop-sub">
-								{audio.defaultSink?.isBluetooth ? 'Bluetooth' : defaultSinkCategory}{audio.sinks.length > 1 ? ` · ${audio.sinks.length} outputs` : ''}
-							</label>
-						</box>
-					</box>
-					{#if audio.sinks.length > 1}
-						<MatIcon
-							type="end"
-							name={outputPickerOpen ? 'expand_less' : 'expand_more'}
-							size={17}
-							class="shell-muted"
-						/>
-					{/if}
-				</centerbox>
-			</button>
+			<box class="audio-device-static" spacing={9} valign="center">
+				<box
+					class="cc-device-avatar"
+					class:on={!audio.muted}
+					width-request={30}
+					height-request={30}
+					hexpand={false}
+					vexpand={false}
+					halign="center"
+					valign="center"
+				>
+					<MatIcon name={defaultSinkIcon} size={15} center class={audio.muted ? 'shell-muted' : ''} />
+				</box>
+				<box orientation="vertical" spacing={0} hexpand valign="center">
+					<label
+						xalign={0}
+						class="shell-pop-title"
+						ellipsize="end"
+						width-chars={1}
+						max-width-chars={nameMaxChars}
+					>
+						{audio.defaultSink?.name ?? 'Default Output'}
+					</label>
+					<label xalign={0} class="shell-pop-sub">
+						{audio.defaultSink?.isBluetooth ? 'Bluetooth' : defaultSinkCategory}
+					</label>
+				</box>
+			</box>
 
 			<!-- Master Volume Slider Row -->
 			<box spacing={8} valign="center">
@@ -294,20 +621,21 @@
 					class="shell-icon-btn sm"
 					class:on={!audio.muted}
 					focusable
-					aria-pressed={audio.muted}
+					aria-pressed={!audio.muted}
 					aria-label={audio.muted ? 'Unmute audio output' : 'Mute audio output'}
-					tooltip={audio.muted ? 'Unmute' : 'Mute'}
+					tooltip={audio.muted ? 'Unmute Output' : 'Mute Output'}
 					onclick={() => void audio.toggleMute()}
 				>
 					<MatIcon name={volIcon} size={16} />
 				</button>
 				<Slider
+					size="md"
 					label="Master Output Volume"
 					valueText={audio.muted ? 'Muted' : `${audio.volume}%`}
 					min={0}
 					max={150}
 					step={1}
-					wheelStep={5}
+					{wheelStep}
 					stickyDetent={100}
 					detentPullPx={16}
 					muted={audio.muted}
@@ -326,106 +654,55 @@
 				</label>
 			</box>
 
-			{#if isOverdriveActive}
-				<box class="audio-overdrive-warn" spacing={6} valign="center" accessible-role="status">
-					<MatIcon name="bolt" size={14} class="shell-warn-icon" />
-					<label xalign={0} hexpand wrap class="shell-pop-sub">
-						Overdrive {audio.volume}% — pull back to the 100% detent for nominal output.
-					</label>
-				</box>
-			{/if}
-
-			<!-- 1-Click Expandable Output Device List -->
+			<!-- Overdrive Inline Status Banner -->
 			<revealer
-				reveal-child={outputPickerOpen && audio.sinks.length > 0}
+				reveal-child={isOverdriveActive}
 				transition-type="slide-down"
 				transition-duration={scaleDuration(180)}
 			>
-				<box class="audio-picker-reveal" orientation="vertical" spacing={3}>
-					{#each audio.sinks as sink (sink.id)}
-						{@const icon = resolveEndpointIcon(sink, 'sink')}
-						{@const cat = resolveEndpointCategory(sink, 'sink')}
-						<ActionRow
-							selected={sink.isDefault}
-							label={`${sink.name}, ${cat}${sink.isDefault ? ', default output' : ''}`}
-							tooltip={`${sink.name} · ${cat}`}
-							onclick={() => {
-								void audio.setDefaultSink(sink.id);
-								outputPickerOpen = false;
-							}}
-							menuItems={[
-								{
-									id: 'def',
-									label: 'Set as Default Output',
-									icon: 'check_circle',
-									checked: sink.isDefault,
-									action: () => void audio.setDefaultSink(sink.id)
-								},
-								{
-									id: 'copy',
-									label: 'Copy Device Name',
-									icon: 'content_copy',
-									action: () => clipboard.writeText(sink.name)
-								}
-							]}
-						>
-							<centerbox>
-								<box type="start" spacing={8} valign="center">
-									<box
-										class="cc-device-avatar"
-										class:on={sink.isDefault}
-										width-request={26}
-										height-request={26}
-										hexpand={false}
-										vexpand={false}
-										halign="center"
-										valign="center"
-									>
-										<MatIcon name={icon} size={14} center class={sink.isDefault ? '' : 'shell-muted'} />
-									</box>
-									<box orientation="vertical" spacing={0} valign="center">
-										<label xalign={0} ellipsize="end" max-width-chars={22}>{sink.name}</label>
-										<label xalign={0} class="shell-pop-sub">
-											{sink.isBluetooth ? 'Bluetooth' : cat}{sink.muted ? ' · Muted' : sink.volume !== undefined ? ` · ${sink.volume}%` : ''}
-										</label>
-									</box>
-								</box>
-								{#if sink.isDefault}
-									<MatIcon type="end" name="check_circle" size={15} class="shell-primary-icon" />
-								{/if}
-							</centerbox>
-						</ActionRow>
-					{/each}
+				<box class="audio-overdrive-warn" spacing={6} valign="center" accessible-role="status">
+					<MatIcon name="bolt" size={14} class="shell-warn-icon" />
+					<label xalign={0} hexpand wrap class="shell-pop-sub">
+						Overdrive active — amplified above 100% nominal output.
+					</label>
+					<button
+						class="shell-chip sm"
+						focusable
+						aria-label="Reset output volume to 100%"
+						tooltip="Reset to 100%"
+						onclick={() => void audio.setVolume(100)}
+					>
+						100%
+					</button>
 				</box>
 			</revealer>
 		</box>
 
-		<!-- 2. CLEAN SEGMENTED TABS (Output | Input | Apps) -->
-		<SegmentedControl
-			label="Audio section"
-			options={tabOptions}
-			value={activeTab}
-			onchange={(tab: AudioTab) => (activeTab = tab)}
-		/>
-
-		<!-- 3. TAB CONTENT -->
-		<scrolledwindow
-			vexpand={presentation !== 'popover'}
-			min-content-height={presentation === 'subpage' || presentation === 'settings' ? 220 : undefined}
-			max-content-height={presentation === 'subpage' ? 420 : presentation === 'popover' ? 300 : undefined}
-			propagate-natural-height={presentation === 'popover' || presentation === 'subpage' || presentation === 'settings'}
-			vscrollbar-policy="automatic"
-			hscrollbar-policy="never"
+		<!-- 2. CONTINUOUS OUTPUT SECTIONS -->
+		<PanelScroll
+			{presentation}
+			vexpand={presentation !== 'popover' && presentation !== 'settings'}
+			minContentHeight={presentation === 'subpage' ? 220 : undefined}
+			maxContentHeight={presentation === 'subpage' ? 420 : presentation === 'popover' ? 300 : undefined}
+			propagateNaturalHeight={presentation === 'popover' || presentation === 'subpage'}
 		>
-			<box orientation="vertical" spacing={10} valign="start">
-				{#if listReady}
-					{#if activeTab === 'output'}
+			{#if showSections && audio}
+				<box orientation="vertical" spacing={10} valign="start">
+
 						<!-- OUTPUT DEVICES LIST -->
 						<box orientation="vertical" spacing={5}>
 							<label xalign={0} class="shell-section-label">OUTPUT DEVICES ({audio.sinks.length})</label>
 							{#if audio.sinks.length === 0}
-								<box class="shell-card audio-empty-state" orientation="vertical" spacing={4} halign="fill">
-									<label class="shell-pop-sub" halign="center">No output devices detected</label>
+								<box class="shell-card audio-empty-state" orientation="vertical" spacing={8} halign="fill">
+									<box class="cc-device-avatar lg" width-request={36} height-request={36} hexpand={false} vexpand={false} halign="center" valign="center">
+										<MatIcon name="speaker" size={18} center class="shell-muted" />
+									</box>
+									<box orientation="vertical" spacing={2} halign="center">
+										<label class="shell-pop-title" halign="center">No Output Devices</label>
+										<label class="shell-pop-sub" halign="center" wrap max-width-chars={30}>
+											Connect speakers, headphones, or HDMI audio to select an output.
+										</label>
+									</box>
 								</box>
 							{:else}
 								<box class="shell-card compact" orientation="vertical" spacing={2}>
@@ -468,15 +745,18 @@
 														<MatIcon name={icon} size={15} center class={sink.isDefault ? '' : 'shell-muted'} />
 													</box>
 													<box orientation="vertical" spacing={0} valign="center">
-														<label xalign={0} ellipsize="end" max-width-chars={21}>{sink.name}</label>
+														<label xalign={0} ellipsize="end" width-chars={1} max-width-chars={nameMaxChars}>{sink.name}</label>
 														<label xalign={0} class="shell-pop-sub">
 															{sink.isBluetooth ? 'Bluetooth' : cat}{sink.muted ? ' · Muted' : sink.volume !== undefined ? ` · ${sink.volume}%` : ''}
 														</label>
 													</box>
 												</box>
-												{#if sink.isDefault}
-													<MatIcon type="end" name="check_circle" size={15} class="shell-primary-icon" />
-												{/if}
+												<box type="end" spacing={5} valign="center">
+													{#if sink.isDefault}
+														<label class="shell-badge accent">Active</label>
+														<MatIcon name="check_circle" size={15} class="shell-primary-icon" />
+													{/if}
+												</box>
 											</centerbox>
 										</ActionRow>
 									{/each}
@@ -508,10 +788,10 @@
 														size={14}
 														class={isActivePort ? 'shell-primary-icon' : 'shell-muted'}
 													/>
-													<label xalign={0} ellipsize="end" max-width-chars={24}>{port.description}</label>
+													<label xalign={0} ellipsize="end" width-chars={1} max-width-chars={nameMaxChars}>{port.description}</label>
 												</box>
 												{#if isActivePort}
-													<MatIcon type="end" name="check" size={14} class="shell-primary-icon" />
+													<MatIcon type="end" name="check_circle" size={14} class="shell-primary-icon" />
 												{/if}
 											</centerbox>
 										</button>
@@ -520,16 +800,214 @@
 							</box>
 						{/if}
 
+						{#if groupedStreams.length > 0}
+							<box orientation="vertical" spacing={5}>
+								<centerbox>
+									<label type="start" xalign={0} class="shell-section-label">
+										APP VOLUMES ({groupedStreams.length})
+									</label>
+									<label type="end" class="shell-pop-sub shell-num">
+										{audio.streams.length} stream{audio.streams.length === 1 ? '' : 's'}
+									</label>
+								</centerbox>
+								<box orientation="vertical" spacing={6}>
+									{#each groupedStreams as group (group.key)}
+										{#if group.streams.length === 1}
+											{@render renderStreamRow(group.primaryStream, false)}
+										{:else}
+											{@const isGroupOpen = Boolean(expandedAppGroups[group.key])}
+											{@const isRoutingGrp = routingGroupKey === group.key && audio.sinks.length > 1}
+											{@const groupSink = resolveGroupSink(group)}
+											{@const grpDragKey = `group-${group.key}`}
+											{@const grpDragging = draggingTargetKey === grpDragKey}
+											{@const grpOver = !group.muted && group.volume > 100}
+											<box
+												orientation="vertical"
+												spacing={6}
+												class="shell-card compact audio-stream-card"
+												class:active-stream={!group.muted && group.active}
+												class:muted-stream={group.muted}
+											>
+												<centerbox>
+													<box type="start" spacing={8} valign="center">
+														{@render renderAppIcon(group, group.muted, group.active, 28, 'playback')}
+														<box orientation="vertical" spacing={0} valign="center">
+															<box spacing={5} valign="center">
+																<label
+																	xalign={0}
+																	class="audio-stream-title"
+																	ellipsize="end"
+																	width-chars={1}
+																	max-width-chars={compactNameMaxChars}
+																>
+																	{group.name}
+																</label>
+																<label class="shell-badge shell-num">{group.streams.length} streams</label>
+															</box>
+															<label xalign={0} class="shell-pop-sub" ellipsize="end" width-chars={1} max-width-chars={nameMaxChars}>
+																{group.active ? 'Playing' : 'Idle'}{groupSink ? ` · ${groupSink.name}` : ''}
+															</label>
+														</box>
+													</box>
+													<box type="end" spacing={4} valign="center">
+														<label
+															xalign={0.5}
+															class="audio-pct-badge compact shell-num"
+															class:dragging={grpDragging}
+															class:overdrive={grpOver}
+															class:muted={group.muted}
+														>
+															{group.muted ? 'Mute' : `${group.volume}%`}
+														</label>
+														<button
+															class="shell-icon-btn sm"
+															class:on={isGroupOpen}
+															focusable
+															aria-expanded={isGroupOpen}
+															aria-label={`Expand ${group.streams.length} ${group.name} streams`}
+															tooltip={isGroupOpen ? 'Hide individual streams' : 'Show individual streams & routing'}
+															onclick={() => toggleAppGroupExpanded(group.key)}
+														>
+															<MatIcon name={isGroupOpen ? 'expand_less' : 'expand_more'} size={15} />
+														</button>
+													</box>
+												</centerbox>
+
+												<box spacing={6} valign="center">
+													<button
+														class="shell-icon-btn sm"
+														class:on={!group.muted}
+														focusable
+														aria-pressed={!group.muted}
+														aria-label={group.muted ? `Unmute all ${group.name}` : `Mute all ${group.name}`}
+														tooltip={group.muted ? `Unmute all ${group.name}` : `Mute all ${group.name}`}
+														onclick={() => void toggleGroupMute(group)}
+													>
+														<MatIcon name={group.muted ? 'volume_off' : 'volume_up'} size={14} />
+													</button>
+													<Slider
+														size="sm"
+														label={`${group.name} group volume`}
+														valueText={group.muted ? 'Muted' : `${group.volume}%`}
+														min={0}
+														max={150}
+														step={1}
+														{wheelStep}
+														stickyDetent={100}
+														detentPullPx={14}
+														muted={group.muted}
+														value={group.volume}
+														oninput={(v: number) => void setGroupVolume(group, v)}
+														ondragstate={(d: boolean) => setDragTarget(grpDragKey, d)}
+													/>
+													{#if audio.sinks.length > 1}
+														<button
+															class="shell-chip sm audio-route-btn"
+															class:on={isRoutingGrp}
+															focusable
+															aria-expanded={isRoutingGrp}
+															aria-label={`Route all ${group.name} streams`}
+															tooltip={`Route all ${group.name} streams`}
+															onclick={() => (routingGroupKey = isRoutingGrp ? null : group.key)}
+														>
+															<box spacing={4} valign="center">
+																<MatIcon name={groupSink ? resolveEndpointIcon(groupSink, 'sink') : 'alt_route'} size={13} />
+																<label>{truncate(groupSink?.name ?? 'Route', 8)}</label>
+																<MatIcon name={isRoutingGrp ? 'expand_less' : 'expand_more'} size={13} />
+															</box>
+														</button>
+													{/if}
+												</box>
+
+												<revealer
+													reveal-child={isRoutingGrp}
+													transition-type="slide-down"
+													transition-duration={scaleDuration(180)}
+												>
+													<box
+														class="shell-card well compact audio-route-well"
+														orientation="vertical"
+														spacing={3}
+														accessible-role="listbox"
+														aria-label={`Route all ${group.name} streams`}
+													>
+														<label xalign={0} class="shell-section-label">ROUTE ALL {group.name.toUpperCase()} TO</label>
+														{#each audio.sinks as sink (sink.id)}
+															{@const isRouted = hasGroupUniformSink(group, sink.id)}
+															<button
+																class="shell-list-btn"
+																class:selected={isRouted}
+																focusable
+																role="option"
+																aria-selected={isRouted}
+																aria-label={`Route all ${group.name} streams to ${sink.name}`}
+																tooltip={sink.name}
+																onclick={() => {
+																	void routeGroupToSink(group, sink.id);
+																	routingGroupKey = null;
+																}}
+															>
+																<centerbox>
+																	<box type="start" spacing={6} valign="center">
+																		<MatIcon
+																			name={resolveEndpointIcon(sink, 'sink')}
+																			size={14}
+																			class={isRouted ? 'shell-primary-icon' : 'shell-muted'}
+																		/>
+																		<label xalign={0} ellipsize="end" width-chars={1} max-width-chars={nameMaxChars}>{sink.name}</label>
+																	</box>
+																	<box type="end" spacing={4} valign="center">
+																		{#if sink.isDefault}
+																			<label class="shell-badge">Default</label>
+																		{/if}
+																		{#if isRouted}
+																			<MatIcon name="check_circle" size={14} class="shell-primary-icon" />
+																		{/if}
+																	</box>
+																</centerbox>
+															</button>
+														{/each}
+													</box>
+												</revealer>
+
+												<revealer
+													reveal-child={isGroupOpen}
+													transition-type="slide-down"
+													transition-duration={scaleDuration(180)}
+												>
+													<box class="shell-card well compact audio-group-substreams" orientation="vertical" spacing={6}>
+														{#each group.streams as st (st.id)}
+															{@render renderStreamRow(st, true)}
+														{/each}
+													</box>
+												</revealer>
+											</box>
+										{/if}
+									{/each}
+								</box>
+							</box>
+						{/if}
+
 						{#if activeBtCard && activeBtCodecs.length > 0}
+							{@const codecCols = Math.min(3, Math.max(1, activeBtCodecs.length))}
 							<box orientation="vertical" spacing={5}>
 								<label xalign={0} class="shell-section-label">BLUETOOTH CODEC</label>
 								<box class="shell-card compact" orientation="vertical" spacing={4}>
-									<box spacing={5} halign="start" accessible-role="group" aria-label={`A2DP codecs for ${activeBtCard.description}`}>
-										{#each activeBtCodecs as codec (codec.name)}
+									<grid
+										column-homogeneous
+										column-spacing={5}
+										row-spacing={5}
+										accessible-role="group"
+										aria-label={`A2DP codecs for ${activeBtCard.description}`}
+									>
+										{#each activeBtCodecs as codec, idx (codec.name)}
 											{@const selected = activeBtCodec === codec.name}
 											<button
+												col={idx % codecCols}
+												row={Math.floor(idx / codecCols)}
 												class="shell-chip sm"
 												class:on={selected}
+												hexpand
 												focusable
 												aria-pressed={selected}
 												aria-label={`Switch Bluetooth codec to ${codec.description}`}
@@ -539,7 +1017,7 @@
 												{codec.name.toUpperCase().replace(/_/g, '-')}
 											</button>
 										{/each}
-									</box>
+									</grid>
 								</box>
 							</box>
 						{/if}
@@ -549,12 +1027,24 @@
 							<box class="shell-card compact" orientation="vertical" spacing={0}>
 								<centerbox>
 									<box type="start" spacing={8} valign="center">
-										<MatIcon
-											name="hearing"
-											size={15}
-											class={audio.monoAudio ? 'shell-primary-icon' : 'shell-muted'}
-										/>
-										<box orientation="vertical" spacing={0}>
+										<box
+											class="cc-device-avatar"
+											class:on={audio.monoAudio}
+											width-request={28}
+											height-request={28}
+											hexpand={false}
+											vexpand={false}
+											halign="center"
+											valign="center"
+										>
+											<MatIcon
+												name="hearing"
+												size={15}
+												center
+												class={audio.monoAudio ? '' : 'shell-muted'}
+											/>
+										</box>
+										<box orientation="vertical" spacing={0} valign="center">
 											<label xalign={0}>Mono Audio</label>
 											<label xalign={0} class="shell-pop-sub">Combine left &amp; right channels</label>
 										</box>
@@ -599,8 +1089,8 @@
 															class={card.index === audio.defaultSink?.cardIndex ? 'shell-primary-icon' : 'shell-muted'}
 														/>
 														<box orientation="vertical" spacing={0}>
-															<label xalign={0} ellipsize="end" max-width-chars={22}>{card.description}</label>
-															<label xalign={0} class="shell-pop-sub" ellipsize="end" max-width-chars={24}>
+															<label xalign={0} ellipsize="end" width-chars={1} max-width-chars={nameMaxChars}>{card.description}</label>
+															<label xalign={0} class="shell-pop-sub" ellipsize="end" width-chars={1} max-width-chars={nameMaxChars}>
 																{activeProfObj?.description ?? card.activeProfile ?? 'Default'}
 															</label>
 														</box>
@@ -617,9 +1107,9 @@
 											<revealer
 												reveal-child={isExpanded}
 												transition-type="slide-down"
-												transition-duration={scaleDuration(160)}
+												transition-duration={scaleDuration(180)}
 											>
-												<box class="audio-route-well" orientation="vertical" spacing={2}>
+												<box class="shell-card well compact audio-route-well" orientation="vertical" spacing={2}>
 													{#each availableProfiles as prof (prof.name)}
 														{@const isActiveProf = card.activeProfile === prof.name}
 														<button
@@ -636,11 +1126,11 @@
 															}}
 														>
 															<centerbox>
-																<label type="start" xalign={0} ellipsize="end" max-width-chars={25}>
+																<label type="start" xalign={0} ellipsize="end" width-chars={1} max-width-chars={nameMaxChars}>
 																	{prof.description}
 																</label>
 																{#if isActiveProf}
-																	<MatIcon type="end" name="check" size={14} class="shell-primary-icon" />
+																	<MatIcon type="end" name="check_circle" size={14} class="shell-primary-icon" />
 																{/if}
 															</centerbox>
 														</button>
@@ -652,315 +1142,8 @@
 								</box>
 							</box>
 						{/if}
-					{:else if activeTab === 'input'}
-						<!-- INPUT / MICROPHONE CARD -->
-						<box class="audio-hero-card" class:muted={audio.micMuted} orientation="vertical" spacing={8}>
-							<centerbox>
-								<box type="start" spacing={8} valign="center">
-									<box
-										class="cc-device-avatar"
-										class:on={!audio.micMuted}
-										width-request={28}
-										height-request={28}
-										hexpand={false}
-										vexpand={false}
-										halign="center"
-										valign="center"
-									>
-										<MatIcon
-											name={audio.micMuted ? 'mic_off' : 'mic'}
-											size={15}
-											center
-											class={audio.micMuted ? 'shell-muted' : ''}
-										/>
-									</box>
-									<box orientation="vertical" spacing={0}>
-										<label xalign={0} class="shell-pop-title" ellipsize="end" max-width-chars={22}>
-											{audio.defaultSource?.name ?? 'Default Microphone'}
-										</label>
-										<label xalign={0} class="shell-pop-sub">
-											{audio.micMuted ? 'Muted' : audio.privacy.micActive ? 'In use' : 'Ready'}
-										</label>
-									</box>
-								</box>
-								<label
-									type="end"
-									xalign={0.5}
-									class="audio-pct-badge shell-num"
-									class:dragging={micDragging}
-									class:muted={audio.micMuted}
-								>
-									{audio.micMuted ? 'Mute' : `${audio.micVolume}%`}
-								</label>
-							</centerbox>
-
-							<box spacing={8} valign="center">
-								<button
-									class="shell-icon-btn sm"
-									class:on={!audio.micMuted}
-									focusable
-									aria-pressed={audio.micMuted}
-									aria-label={audio.micMuted ? 'Unmute microphone' : 'Mute microphone'}
-									tooltip={audio.micMuted ? 'Unmute Microphone' : 'Mute Microphone'}
-									onclick={() => void audio.toggleMicMute()}
-								>
-									<MatIcon name={audio.micMuted ? 'mic_off' : 'mic'} size={15} />
-								</button>
-								<Slider
-									size="sm"
-									label="Microphone Input Volume"
-									valueText={audio.micMuted ? 'Muted' : `${audio.micVolume}%`}
-									min={0}
-									max={150}
-									step={1}
-									wheelStep={5}
-									stickyDetent={100}
-									detentPullPx={14}
-									muted={audio.micMuted}
-									value={audio.micVolume}
-									oninput={(v: number) => void audio.setMicVolume(v)}
-									ondragstate={(dragging: boolean) => (micDragging = dragging)}
-								/>
-							</box>
-
-							{#if audio.noiseSuppressionAvailable && audio.setNoiseSuppression}
-								<centerbox margin-top={2}>
-									<box type="start" spacing={7} valign="center">
-										<MatIcon
-											name="noise_control_off"
-											size={14}
-											class={audio.noiseSuppression ? 'shell-primary-icon' : 'shell-muted'}
-										/>
-										<label xalign={0} class="shell-pop-sub">Noise Suppression</label>
-									</box>
-									<switch
-										type="end"
-										active={Boolean(audio.noiseSuppression)}
-										valign="center"
-										aria-label="Toggle microphone noise suppression"
-										onstate-set={(_w: any, next: boolean) => {
-											if (next !== Boolean(audio.noiseSuppression)) {
-												void audio.setNoiseSuppression?.(next);
-											}
-											return false;
-										}}
-									/>
-								</centerbox>
-							{/if}
-						</box>
-
-						<!-- INPUT DEVICES SWITCHER -->
-						<box orientation="vertical" spacing={5}>
-							<label xalign={0} class="shell-section-label">INPUT DEVICES ({audio.sources.length})</label>
-							{#if audio.sources.length === 0}
-								<box class="shell-card audio-empty-state" orientation="vertical" spacing={4} halign="fill">
-									<MatIcon name="mic_off" size={22} class="shell-muted" />
-									<label class="shell-pop-sub" halign="center">No input microphones detected</label>
-								</box>
-							{:else}
-								<box class="shell-card compact" orientation="vertical" spacing={2}>
-									{#each audio.sources as src (src.id)}
-										{@const icon = resolveEndpointIcon(src, 'source')}
-										{@const cat = resolveEndpointCategory(src, 'source')}
-										<ActionRow
-											selected={src.isDefault}
-											label={`${src.name}, ${cat}${src.isDefault ? ', default input' : ''}`}
-											tooltip={`${src.name} · ${cat}`}
-											onclick={() => void audio.setDefaultSource(src.id)}
-											menuItems={[
-												{
-													id: 'def-src',
-													label: 'Set as Default Input',
-													icon: 'check_circle',
-													checked: src.isDefault,
-													action: () => void audio.setDefaultSource(src.id)
-												},
-												{
-													id: 'copy-src',
-													label: 'Copy Device Name',
-													icon: 'content_copy',
-													action: () => clipboard.writeText(src.name)
-												}
-											]}
-										>
-											<centerbox>
-												<box type="start" spacing={8} valign="center">
-													<box
-														class="cc-device-avatar"
-														class:on={src.isDefault}
-														width-request={28}
-														height-request={28}
-														hexpand={false}
-														vexpand={false}
-														halign="center"
-														valign="center"
-													>
-														<MatIcon name={icon} size={15} center class={src.isDefault ? '' : 'shell-muted'} />
-													</box>
-													<box orientation="vertical" spacing={0} valign="center">
-														<label xalign={0} ellipsize="end" max-width-chars={21}>{src.name}</label>
-														<label xalign={0} class="shell-pop-sub">
-															{src.isBluetooth ? 'Bluetooth' : cat}{src.muted ? ' · Muted' : src.volume !== undefined ? ` · ${src.volume}%` : ''}
-														</label>
-													</box>
-												</box>
-												{#if src.isDefault}
-													<MatIcon type="end" name="check_circle" size={15} class="shell-primary-icon" />
-												{/if}
-											</centerbox>
-										</ActionRow>
-									{/each}
-								</box>
-							{/if}
-						</box>
-					{:else}
-						<!-- PER-APP STREAMS MIXER -->
-						<box orientation="vertical" spacing={5}>
-							<label xalign={0} class="shell-section-label">ACTIVE STREAMS ({audio.streams.length})</label>
-							{#if audio.streams.length === 0}
-								<box class="shell-card audio-empty-state" orientation="vertical" spacing={6} halign="fill">
-									<MatIcon name="graphic_eq" size={24} class="shell-muted" />
-									<label class="shell-pop-title" halign="center">No Active Audio Streams</label>
-									<label class="shell-pop-sub" halign="center" wrap justify="center">
-										Play audio in any app to control per-app volume and output routing here.
-									</label>
-								</box>
-							{:else}
-								<box orientation="vertical" spacing={6}>
-									{#each audio.streams as st (st.id)}
-										{@const currentSink = audio.sinks.find((s) => s.id === st.endpointId) ?? audio.defaultSink}
-										{@const isRouting = routingStreamId === st.id && audio.sinks.length > 1}
-										<box orientation="vertical" spacing={6} class="audio-stream-card">
-											<ActionRow
-												showMenuButton={true}
-												label={`${st.name}${st.mediaName ? ` — ${st.mediaName}` : ''}, ${st.muted ? 'muted' : `${st.volume}%`}`}
-												tooltip={`${st.name}${st.mediaName ? ` · ${st.mediaName}` : ''} · Click to mute, right-click to route`}
-												menuItems={streamMenuItems(st)}
-												onclick={() => void audio.toggleStreamMute(st.id)}
-											>
-												<centerbox>
-													<box type="start" spacing={8} valign="center">
-														<box
-															class="cc-device-avatar"
-															class:on={!st.muted && st.active}
-															width-request={26}
-															height-request={26}
-															hexpand={false}
-															vexpand={false}
-															halign="center"
-															valign="center"
-														>
-															<MatIcon
-																name={st.muted ? 'volume_off' : 'graphic_eq'}
-																size={14}
-																center
-																class={st.muted ? 'shell-muted' : st.active ? '' : 'shell-primary-icon'}
-															/>
-														</box>
-														<box orientation="vertical" spacing={0}>
-															<label xalign={0} ellipsize="end" max-width-chars={18}>{st.name}</label>
-															{#if st.mediaName}
-																<label xalign={0} class="shell-pop-sub" ellipsize="end" max-width-chars={20}>
-																	{st.mediaName}
-																</label>
-															{/if}
-														</box>
-													</box>
-													<label type="end" class="shell-pop-sub shell-num">
-														{st.muted ? 'Muted' : `${st.volume}%`}
-													</label>
-												</centerbox>
-											</ActionRow>
-
-											<box spacing={6} valign="center">
-												<button
-													class="shell-icon-btn sm"
-													class:on={!st.muted}
-													focusable
-													aria-pressed={st.muted}
-													aria-label={st.muted ? `Unmute ${st.name}` : `Mute ${st.name}`}
-													onclick={() => void audio.toggleStreamMute(st.id)}
-												>
-													<MatIcon name={st.muted ? 'volume_off' : 'volume_up'} size={14} />
-												</button>
-												<Slider
-													size="xs"
-													label={`${st.name} volume`}
-													valueText={st.muted ? 'Muted' : `${st.volume}%`}
-													min={0}
-													max={150}
-													step={1}
-													wheelStep={5}
-													stickyDetent={100}
-													detentPullPx={14}
-													muted={st.muted}
-													value={st.volume}
-													oninput={(v: number) => void audio.setStreamVolume(st.id, v)}
-												/>
-												{#if audio.sinks.length > 1}
-													<button
-														class="shell-chip sm"
-														class:on={isRouting}
-														focusable
-														aria-expanded={isRouting}
-														aria-label={`Route ${st.name} output device`}
-														tooltip={`Output: ${currentSink?.name ?? 'Default'}`}
-														onclick={() => (routingStreamId = routingStreamId === st.id ? null : st.id)}
-													>
-														<box spacing={3} valign="center">
-															<MatIcon name="alt_route" size={13} />
-															<label>{truncate(currentSink?.name ?? 'Route', 8)}</label>
-														</box>
-													</button>
-												{/if}
-											</box>
-
-											<revealer
-												reveal-child={isRouting}
-												transition-type="slide-down"
-												transition-duration={scaleDuration(160)}
-											>
-												<box class="audio-route-well" orientation="vertical" spacing={3}>
-													<label xalign={0} class="shell-section-label">ROUTE {st.name.toUpperCase()} TO</label>
-													{#each audio.sinks as sink (sink.id)}
-														{@const isRouted = st.endpointId === sink.id}
-														<button
-															class="shell-list-btn"
-															class:selected={isRouted}
-															focusable
-															role="option"
-															aria-selected={isRouted}
-															aria-label={`Route ${st.name} to ${sink.name}`}
-															onclick={() => {
-																void audio.moveStream(st.id, sink.id);
-																routingStreamId = null;
-															}}
-														>
-															<centerbox>
-																<box type="start" spacing={6} valign="center">
-																	<MatIcon
-																		name={resolveEndpointIcon(sink, 'sink')}
-																		size={14}
-																		class={isRouted ? 'shell-primary-icon' : 'shell-muted'}
-																	/>
-																	<label xalign={0} ellipsize="end" max-width-chars={24}>{sink.name}</label>
-																</box>
-																{#if isRouted}
-																	<MatIcon type="end" name="check" size={14} class="shell-primary-icon" />
-																{/if}
-															</centerbox>
-														</button>
-													{/each}
-												</box>
-											</revealer>
-										</box>
-									{/each}
-								</box>
-							{/if}
-						</box>
-					{/if}
-				{/if}
-			</box>
-		</scrolledwindow>
+				</box>
+			{/if}
+		</PanelScroll>
 	{/if}
 </box>

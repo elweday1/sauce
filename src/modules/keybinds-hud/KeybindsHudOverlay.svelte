@@ -6,7 +6,7 @@
 	import { setup } from '#ui/surface';
 	import { blurTarget } from '#ui/theme';
 	import type { ModuleContext } from '#host';
-	import { createModalTransition, MatIcon } from '#ui';
+	import { createModalTransition, getA11yStore, MatIcon } from '#ui';
 	import {
 		closeKeybindsHud,
 		getKeybindsHudContext,
@@ -37,7 +37,8 @@
 	const inputMode = $derived(
 		inputModeProp ?? resolvedCtx?.useOptional<InputModeContract>('input-mode') ?? null
 	);
-	const isTablet = $derived(Boolean(inputMode?.tabletMode));
+	const a11yStore = getA11yStore();
+	const isTablet = $derived(Boolean(a11yStore.current.largeTargets));
 	const hasCompositorKeybinds = $derived(Boolean(compositor?.keybinds?.listKeybinds));
 
 	const monitorMetrics = $derived.by(() => {
@@ -107,6 +108,9 @@
 			getClosing: () => exiting
 		},
 		{
+			enterDurationMs: 185,
+			exitDurationMs: 175,
+			spring: true,
 			onEntered: () => {
 				searchWidget?.grab_focus?.();
 				if (dialogWidget) {
@@ -218,10 +222,12 @@
 	}
 
 	function activateBind(bind: MergedKeybindEntry) {
-		clipboard.writeText(bind.combo);
+		const isUnbound = bind.combo.trim().toLowerCase() === 'unbound';
+		const copyValue = isUnbound ? bind.action || bind.description || '' : bind.combo;
+		clipboard.writeText(copyValue);
 		clearCopiedFeedback();
 		copiedId = bind.id;
-		copiedCombo = bind.combo;
+		copiedCombo = copyValue;
 		copiedTimer = setTimeout(() => {
 			copiedTimer = null;
 			copiedId = null;
@@ -229,7 +235,9 @@
 		}, 1600);
 		announce(
 			dialogWidget,
-			`Copied shortcut ${bind.combo}: ${bind.description || bind.action}`,
+			isUnbound
+				? `Copied action command ${copyValue}: ${bind.description || bind.action}`
+				: `Copied shortcut ${bind.combo}: ${bind.description || bind.action}`,
 			'medium'
 		);
 	}
@@ -268,7 +276,7 @@
 		{@attach attachEscape}
 		class={['kh-window', { 'tablet-mode': isTablet }]}
 		namespace="shell-keybinds-hud"
-		layer="overlay"
+		layer="top"
 		anchor="top bottom left right"
 		exclusivity="ignore"
 		keymode={isOpen && !exiting ? 'exclusive' : 'none'}
@@ -289,12 +297,12 @@
 				onclick={() => closeKeybindsHud()}
 			/>
 
-			<box type="overlay" halign="center" valign="center">
+			<fixed type="overlay" overflow="visible" halign="center" valign="center" {@attach modalTransition.attachStage}>
 				<box
 					{@attach attachDialog}
 					{@attach blurTarget('modal')}
 					{@attach attachFocusTrap}
-					class="kh-dialog"
+					class="shell-surface-popover kh-dialog"
 					class:entered
 					class:exiting
 					orientation="vertical"
@@ -478,7 +486,7 @@
 						<label type="end" class="shell-pop-sub">Esc Dismiss</label>
 					</centerbox>
 				</box>
-			</box>
+			</fixed>
 		</overlay>
 	</window>
 {/if}

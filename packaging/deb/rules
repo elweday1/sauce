@@ -1,0 +1,15 @@
+#!/usr/bin/make -f
+%:
+	dh $@
+
+override_dh_auto_configure:
+	npm ci --no-audit --no-fund --prefer-offline || npm install --no-audit --no-fund
+
+override_dh_auto_build:
+	node tools/cli.mjs build
+
+override_dh_auto_install:
+	$(MAKE) PREFIX=/usr DESTDIR=$(CURDIR)/debian/sauce install-core
+	$(MAKE) PREFIX=/usr DESTDIR=$(CURDIR)/debian/sauce-modules install-modules
+	install -dm755 $(CURDIR)/debian/sauce-desktop/usr/share/doc/sauce-desktop
+	cp LICENSE $(CURDIR)/debian/sauce-desktop/usr/share/doc/sauce-desktop/copyright

@@ -30,9 +30,12 @@ import {
 	compositeImageToPng,
 	cropImage,
 	getImageSize,
+	imageToPaintable,
 	loadImage,
 	loadPaintable,
+	probeImageFileSize,
 	releaseImage,
+	releasePaintable,
 	saveImagePng,
 	type ImageHandle,
 	type PaintableHandle
@@ -41,7 +44,7 @@ import { drawCanvasText, measureCanvasText } from '#ui/canvas-text';
 import { renderAnnotationsToCairo, type AnnotationItem } from './annotate.ts';
 
 async function execAsync(argv: string[]): Promise<string> {
-	const res = await exec(argv);
+	const res = await exec(argv, { isolate: 'background' });
 	if (res.code !== 0) {
 		throw new Error(
 			res.stderr.trim() || `${argv[0] ?? 'command'} exited with status ${res.code}`
@@ -70,6 +73,7 @@ export interface CaptureOutputInfo {
 	readonly scale: number;
 	readonly frozenPath: string | null;
 	readonly frozenTexture: PaintableHandle | null;
+	readonly frozenImage?: ImageHandle | null;
 }
 
 export interface CaptureThumbnailToast {
@@ -158,16 +162,36 @@ function spawnDetached(argv: string[]): boolean {
 	}
 }
 
+const trackedWlCopyProcs = new Set<ChildProcess>();
+
+function terminateTrackedWlCopyProcs(): void {
+	for (const p of trackedWlCopyProcs) {
+		trackedWlCopyProcs.delete(p);
+		try {
+			p.kill('SIGTERM');
+		} catch {
+			// ignore
+		}
+	}
+}
+
 /**
  * Pipes raw bytes directly into `wl-copy` via `#sys/process` STDIN pipe — ZERO `bash -c`!
  */
 function pipeBytesToWlCopy(mimeType: string, bytes: Uint8Array): boolean {
 	if (!hasBinary('wl-copy')) return false;
+	terminateTrackedWlCopyProcs();
 	try {
 		const proc = spawn(['wl-copy', '--type', mimeType], {
 			stdout: 'ignore',
 			stderr: 'ignore'
 		});
+		trackedWlCopyProcs.add(proc);
+		void proc.exited
+			.catch(() => {})
+			.finally(() => {
+				trackedWlCopyProcs.delete(proc);
+			});
 		void (async () => {
 			try {
 				const CHUNK = 32 * 1024;
@@ -383,6 +407,11 @@ class CaptureModuleEngine {
 	recordAudio = $state(true);
 	recordMic = $state(false);
 	recordFps = $state<30 | 60>(60);
+	recordFormat = $state<'mp4' | 'gif'>('mp4');
+
+	get hasFfmpeg(): boolean {
+		return hasBinary('ffmpeg');
+	}
 
 	// Per-output frozen frames keyed by connector (supports multi-monitor!)
 	outputs = $state.raw<CaptureOutputInfo[]>([]);
@@ -415,6 +444,9 @@ class CaptureModuleEngine {
 
 	#recProc: ChildProcess | null = null;
 	#recBin: 'gpu-screen-recorder' | 'wf-recorder' = 'gpu-screen-recorder';
+	#recordIsGif = false;
+	#recRawPath = '';
+	#recFinalPath = '';
 	#recTimer: ReturnType<typeof setInterval> | null = null;
 	#countdownTimer: ReturnType<typeof setInterval> | null = null;
 	#delayTimer: ReturnType<typeof setTimeout> | null = null;
@@ -485,6 +517,7 @@ class CaptureModuleEngine {
 			this.#emitActivity = null;
 			this.#emitIdleInhibit = null;
 			if (this.recording) this.stopRecording();
+			terminateTrackedWlCopyProcs();
 			if (this.ctx === ctx) this.ctx = null;
 		};
 	}
@@ -587,16 +620,22 @@ class CaptureModuleEngine {
 			}
 			let width = 0;
 			let height = 0;
-			let img: ImageHandle | null = null;
-			try {
-				img = await loadImage(cropPath);
-				const size = getImageSize(img);
-				width = size.width;
-				height = size.height;
-			} catch {
-				// ignore
-			} finally {
-				if (img) releaseImage(img);
+			const probed = probeImageFileSize(cropPath);
+			if (probed && probed.width > 0 && probed.height > 0) {
+				width = probed.width;
+				height = probed.height;
+			} else {
+				let img: ImageHandle | null = null;
+				try {
+					img = await loadImage(cropPath);
+					const size = getImageSize(img);
+					width = size.width;
+					height = size.height;
+				} catch {
+					// ignore
+				} finally {
+					if (img) releaseImage(img);
+				}
 			}
 			this.lensConfirm = { cropPath, width, height, uploading: false, error: '' };
 		}
@@ -618,34 +657,34 @@ class CaptureModuleEngine {
 		);
 	}
 
-	async #screenshotsDir(): Promise<string> {
+	/** Reads a module option fresh on every use (so Settings changes apply to the very next capture). */
+	#cfgString(key: string): string {
 		const cfg = this.ctx?.config as Record<string, unknown> | undefined;
-		const raw = cfg?.screenshotsDir ?? cfg?.['screenshots-dir'];
-		const cfgDir = typeof raw === 'string' ? raw : '';
+		const kebab = key.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`);
+		const raw = cfg?.[key] ?? cfg?.[kebab];
+		return typeof raw === 'string' ? raw.trim() : '';
+	}
+
+	async #screenshotsDir(): Promise<string> {
+		const cfgDir = this.#cfgString('screenshotsDir');
 		const dir = cfgDir ? cfgDir.replace(/^~(?=\/|$)/, getHomeDir()) : `${getHomeDir()}/Pictures/Screenshots`;
 		await ensureUserMediaDir(dir);
 		return dir;
 	}
 
 	async #recordingsDir(): Promise<string> {
-		const cfg = this.ctx?.config as Record<string, unknown> | undefined;
-		const raw = cfg?.recordingsDir ?? cfg?.['recordings-dir'];
-		const cfgDir = typeof raw === 'string' ? raw : '';
+		const cfgDir = this.#cfgString('recordingsDir');
 		const dir = cfgDir ? cfgDir.replace(/^~(?=\/|$)/, getHomeDir()) : `${getHomeDir()}/Videos/Recordings`;
 		await ensureUserMediaDir(dir);
 		return dir;
 	}
 
 	#ocrLang(): string {
-		const cfg = this.ctx?.config as Record<string, unknown> | undefined;
-		const raw = cfg?.ocrLang ?? cfg?.['ocr-lang'];
-		const cfgLang = typeof raw === 'string' ? raw : '';
-		return cfgLang.trim() || 'eng';
+		return this.#cfgString('ocrLang') || 'eng';
 	}
 
 	#preferredRecorder(): 'auto' | 'gpu-screen-recorder' | 'wf-recorder' {
-		const cfg = this.ctx?.config as Record<string, unknown> | undefined;
-		const raw = typeof cfg?.recorder === 'string' ? cfg.recorder.trim().toLowerCase() : '';
+		const raw = this.#cfgString('recorder').toLowerCase();
 		if (raw === 'gpu-screen-recorder' || raw === 'wf-recorder') return raw;
 		return 'auto';
 	}
@@ -792,13 +831,15 @@ class CaptureModuleEngine {
 		}
 	}
 
-	#clearFrozenOutputs(unlinkFiles = true): void {
+	#clearFrozenOutputs(unlinkFiles = true, keepImages: readonly ImageHandle[] = []): void {
 		const prev = this.outputs;
 		this.outputs = [];
-		if (unlinkFiles) {
-			for (const o of prev) {
-				if (o.frozenPath) unlinkSafe(o.frozenPath);
+		for (const o of prev) {
+			if (o.frozenTexture) releasePaintable(o.frozenTexture);
+			if (o.frozenImage && !keepImages.includes(o.frozenImage)) {
+				releaseImage(o.frozenImage);
 			}
+			if (unlinkFiles && o.frozenPath) unlinkSafe(o.frozenPath);
 		}
 	}
 
@@ -810,6 +851,23 @@ class CaptureModuleEngine {
 
 	setDelay(sec: CaptureDelay): void {
 		this.delaySec = sec;
+	}
+
+	switchMode(nextMode: CaptureMode): void {
+		if (!this.toolbarOpen || this.mode === nextMode) return;
+		this.mode = nextMode;
+		if (nextMode === 'ocr' || nextMode === 'qr' || nextMode === 'lens') {
+			this.scope = 'region';
+		} else if (nextMode === 'record' && this.scope === 'window') {
+			this.scope = 'region';
+		}
+	}
+
+	copyHexToClipboard(hex: string): void {
+		const normalized = hex.trim();
+		if (!normalized) return;
+		copyTextDirect(normalized);
+		this.notify('success', 'Hex Color Copied', normalized);
 	}
 
 	async openMode(
@@ -863,8 +921,16 @@ class CaptureModuleEngine {
 							await execAsync(argv);
 							await setUnixModeAsync(freezePath, 0o600);
 							if (await exists(freezePath)) {
-								const tex = await loadPaintable(freezePath).catch(() => null);
-								return { ...out, frozenPath: freezePath, frozenTexture: tex };
+								const img = await loadImage(freezePath).catch(() => null);
+								const tex = img
+									? imageToPaintable(img)
+									: await loadPaintable(freezePath).catch(() => null);
+								return {
+									...out,
+									frozenPath: freezePath,
+									frozenTexture: tex,
+									frozenImage: img
+								};
 							}
 						} catch {
 							// Fallback cleanly to live transparent scrim or XDG Portal
@@ -874,6 +940,8 @@ class CaptureModuleEngine {
 				);
 				if (gen !== this.#openGen) {
 					for (const o of capturedOutputs) {
+						if (o.frozenTexture) releasePaintable(o.frozenTexture);
+						if (o.frozenImage) releaseImage(o.frozenImage);
 						if (o.frozenPath) unlinkSafe(o.frozenPath);
 					}
 					return;
@@ -1042,12 +1110,13 @@ class CaptureModuleEngine {
 		canvasH: number,
 		destPath: string,
 		privateMode: boolean,
-		annotations: readonly AnnotationItem[] = []
+		annotations: readonly AnnotationItem[] = [],
+		frozenImg: ImageHandle | null = null
 	): Promise<boolean> {
-		let src: ImageHandle | null = null;
+		let src: ImageHandle | null = frozenImg;
 		let sub: ImageHandle | null = null;
 		try {
-			src = await loadImage(freezePath);
+			if (!src) src = await loadImage(freezePath);
 			const { width: imgW, height: imgH } = getImageSize(src);
 			if (imgW <= 0 || imgH <= 0 || canvasW <= 0 || canvasH <= 0) return false;
 
@@ -1059,6 +1128,8 @@ class CaptureModuleEngine {
 			const ph = Math.max(1, Math.min(imgH - py, Math.round(rect.h * sy)));
 
 			sub = cropImage(src, px, py, pw, ph);
+			releaseImage(src);
+			src = null;
 			if (annotations.length > 0) {
 				await this.#compositeOntoImage(sub, destPath, rect, canvasW, canvasH, annotations, privateMode);
 			} else {
@@ -1090,33 +1161,45 @@ class CaptureModuleEngine {
 		rect: CaptureRect | null,
 		canvasW: number,
 		canvasH: number,
-		annotations: readonly AnnotationItem[] = []
+		annotations: readonly AnnotationItem[] = [],
+		opts?: { copyOnly?: boolean; overrideMode?: CaptureMode }
 	): Promise<void> {
-		const mode = this.mode;
+		const mode = opts?.overrideMode ?? this.mode;
 		const scope = this.scope;
 		const delay = this.delaySec;
+		const copyOnly = Boolean(opts?.copyOnly);
 		const targetOut = this.getOutputInfo(connector || this.activeOutputConnector);
 		const allFreezePaths = this.outputs
 			.map((o) => o.frozenPath)
 			.filter((p): p is string => Boolean(p));
 		const targetFreezePath = targetOut.frozenPath;
-		const hasAnnotations = annotations.length > 0;
+		let targetFreezeImg: ImageHandle | null = targetOut.frozenImage ?? null;
+		const releaseTargetFreezeImg = () => {
+			if (targetFreezeImg) {
+				releaseImage(targetFreezeImg);
+				targetFreezeImg = null;
+			}
+		};
+		const hasAnnotations = mode === 'screenshot' && annotations.length > 0;
 
-		// Close overlay immediately while holding frozen files until crop finishes
+		// Close overlay & release GPU textures immediately while keeping targetFreezeImg / files until crop finishes
 		this.toolbarOpen = false;
-		this.outputs = [];
+		this.#clearFrozenOutputs(false, targetFreezeImg ? [targetFreezeImg] : []);
 
 		try {
 			if (mode === 'screenshot') {
-				if (scope === 'window') {
+				if (scope === 'window' && (!rect || rect.w < 4 || rect.h < 4)) {
+					releaseTargetFreezeImg();
 					const okWait = await this.#runCountdown(delay);
 					if (!okWait) return;
 					await this.captureWindowDirect(this.annotateAfter);
 					return;
 				}
 
-				const dir = await this.#screenshotsDir();
-				const file = `${dir}/screenshot_${timestampSlug()}.png`;
+				const dir = copyOnly ? await ensurePrivateRuntimeCaptureDirAsync() : await this.#screenshotsDir();
+				const file = copyOnly
+					? `${dir}/clip-${Date.now()}-${++this.#seq}.png`
+					: `${dir}/screenshot_${timestampSlug()}.png`;
 				const isFullScreenScope = scope === 'screen' || !rect || rect.w < 4 || rect.h < 4;
 				const cropRect = isFullScreenScope
 					? { x: 0, y: 0, w: canvasW, h: canvasH }
@@ -1124,6 +1207,7 @@ class CaptureModuleEngine {
 				let captured = false;
 
 				if (delay > 0 || !targetFreezePath) {
+					releaseTargetFreezeImg();
 					const okWait = await this.#runCountdown(delay);
 					if (!okWait) return;
 					if (hasBinary('grim')) {
@@ -1148,7 +1232,7 @@ class CaptureModuleEngine {
 						}
 					}
 					if (!captured) {
-						captured = await this.#captureViaPortalToFile(file, scope !== 'screen', false);
+						captured = await this.#captureViaPortalToFile(file, scope !== 'screen', copyOnly);
 					}
 					if (captured && hasAnnotations) {
 						await this.#compositeFileAnnotations(file, cropRect, canvasW, canvasH, annotations);
@@ -1163,15 +1247,20 @@ class CaptureModuleEngine {
 						}
 					}
 					if (!captured) {
+						const reusedImg = targetFreezeImg;
+						targetFreezeImg = null;
 						captured = await this.#cropFrozenToFile(
 							targetFreezePath,
 							cropRect,
 							canvasW,
 							canvasH,
 							file,
-							false,
-							annotations
+							copyOnly,
+							annotations,
+							reusedImg
 						);
+					} else {
+						releaseTargetFreezeImg();
 					}
 					if (!captured && hasBinary('grim')) {
 						try {
@@ -1191,7 +1280,7 @@ class CaptureModuleEngine {
 						}
 					}
 					if (!captured) {
-						captured = await this.#captureViaPortalToFile(file, scope !== 'screen', false);
+						captured = await this.#captureViaPortalToFile(file, scope !== 'screen', copyOnly);
 						if (captured && hasAnnotations) {
 							await this.#compositeFileAnnotations(file, cropRect, canvasW, canvasH, annotations);
 						}
@@ -1199,6 +1288,7 @@ class CaptureModuleEngine {
 				}
 
 				if (!captured) {
+					if (copyOnly) unlinkSafe(file);
 					this.notify(
 						'error',
 						'Capture Failed',
@@ -1207,21 +1297,27 @@ class CaptureModuleEngine {
 					return;
 				}
 
+				if (copyOnly) {
+					await setUnixModeAsync(file, 0o600);
+				}
 				await copyPngFileToClipboard(file);
 				this.showThumbnail(
 					file,
-					hasAnnotations
-						? 'Screenshot Annotated'
-						: scope === 'screen'
-							? 'Screen Captured'
-							: 'Screenshot Saved',
-					'Copied to clipboard · Drag to share',
-					true
+					copyOnly
+						? 'Copied to Clipboard'
+						: hasAnnotations
+							? 'Screenshot Annotated'
+							: scope === 'screen'
+								? 'Screen Captured'
+								: 'Screenshot Saved',
+					copyOnly ? 'Clipboard only · Drag or click Save' : 'Copied to clipboard · Drag to share',
+					!copyOnly
 				);
 				return;
 			}
 
 			if (mode === 'record') {
+				releaseTargetFreezeImg();
 				if (this.recording) {
 					this.stopRecording();
 					return;
@@ -1242,21 +1338,28 @@ class CaptureModuleEngine {
 
 			if (mode === 'ocr') {
 				if (!rect || rect.w < 6 || rect.h < 6) return;
-				await this.#runOcrOnRect(targetOut, targetFreezePath, rect, canvasW, canvasH);
+				const reusedImg = targetFreezeImg;
+				targetFreezeImg = null;
+				await this.#runOcrOnRect(targetOut, targetFreezePath, rect, canvasW, canvasH, reusedImg);
 				return;
 			}
 
 			if (mode === 'qr') {
 				if (!rect || rect.w < 6 || rect.h < 6) return;
-				await this.#runQrOnRect(targetOut, targetFreezePath, rect, canvasW, canvasH);
+				const reusedImg = targetFreezeImg;
+				targetFreezeImg = null;
+				await this.#runQrOnRect(targetOut, targetFreezePath, rect, canvasW, canvasH, reusedImg);
 				return;
 			}
 
 			if (mode === 'lens') {
 				if (!rect || rect.w < 6 || rect.h < 6) return;
-				await this.#prepareLensConsent(targetOut, targetFreezePath, rect, canvasW, canvasH);
+				const reusedImg = targetFreezeImg;
+				targetFreezeImg = null;
+				await this.#prepareLensConsent(targetOut, targetFreezePath, rect, canvasW, canvasH, reusedImg);
 			}
 		} finally {
+			releaseTargetFreezeImg();
 			for (const p of allFreezePaths) unlinkSafe(p);
 		}
 	}
@@ -1297,11 +1400,22 @@ class CaptureModuleEngine {
 		rect: CaptureRect,
 		canvasW: number,
 		canvasH: number,
-		destPath: string
+		destPath: string,
+		frozenImg: ImageHandle | null = null
 	): Promise<boolean> {
 		let ready =
-			Boolean(freezePath) &&
-			(await this.#cropFrozenToFile(freezePath!, rect, canvasW, canvasH, destPath, true));
+			Boolean(freezePath || frozenImg) &&
+			(await this.#cropFrozenToFile(
+				freezePath ?? '',
+				rect,
+				canvasW,
+				canvasH,
+				destPath,
+				true,
+				[],
+				frozenImg
+			));
+		if (frozenImg) releaseImage(frozenImg);
 		if (!ready && hasBinary('grim')) {
 			try {
 				await new Promise((r) => setTimeout(r, 120));
@@ -1332,12 +1446,21 @@ class CaptureModuleEngine {
 		freezePath: string | null,
 		rect: CaptureRect,
 		canvasW: number,
-		canvasH: number
+		canvasH: number,
+		frozenImg: ImageHandle | null = null
 	): Promise<string> {
 		const privDir = await ensurePrivateRuntimeCaptureDirAsync();
 		const tmpImg = `${privDir}/ocr-${Date.now()}-${++this.#seq}.png`;
 		try {
-			const ready = await this.#captureRectToPrivateFile(out, freezePath, rect, canvasW, canvasH, tmpImg);
+			const ready = await this.#captureRectToPrivateFile(
+				out,
+				freezePath,
+				rect,
+				canvasW,
+				canvasH,
+				tmpImg,
+				frozenImg
+			);
 			if (!ready) return '';
 			return await this.runOcrOnImageFile(tmpImg);
 		} finally {
@@ -1373,12 +1496,21 @@ class CaptureModuleEngine {
 		freezePath: string | null,
 		rect: CaptureRect,
 		canvasW: number,
-		canvasH: number
+		canvasH: number,
+		frozenImg: ImageHandle | null = null
 	): Promise<string> {
 		const privDir = await ensurePrivateRuntimeCaptureDirAsync();
 		const tmpImg = `${privDir}/qr-${Date.now()}-${++this.#seq}.png`;
 		try {
-			const ready = await this.#captureRectToPrivateFile(out, freezePath, rect, canvasW, canvasH, tmpImg);
+			const ready = await this.#captureRectToPrivateFile(
+				out,
+				freezePath,
+				rect,
+				canvasW,
+				canvasH,
+				tmpImg,
+				frozenImg
+			);
 			if (!ready) return '';
 			return await this.runQrOnImageFile(tmpImg);
 		} finally {
@@ -1395,11 +1527,20 @@ class CaptureModuleEngine {
 		freezePath: string | null,
 		rect: CaptureRect,
 		canvasW: number,
-		canvasH: number
+		canvasH: number,
+		frozenImg: ImageHandle | null = null
 	): Promise<void> {
 		const privDir = await ensurePrivateRuntimeCaptureDirAsync();
 		const cropPath = `${privDir}/lens-${Date.now()}-${++this.#seq}.png`;
-		const ready = await this.#captureRectToPrivateFile(out, freezePath, rect, canvasW, canvasH, cropPath);
+		const ready = await this.#captureRectToPrivateFile(
+			out,
+			freezePath,
+			rect,
+			canvasW,
+			canvasH,
+			cropPath,
+			frozenImg
+		);
 		if (!ready) {
 			unlinkSafe(cropPath);
 			return;
@@ -1607,17 +1748,79 @@ class CaptureModuleEngine {
 		return hrs > 0 ? `${hrs}:${mm}:${ss}` : `${mm}:${ss}`;
 	}
 
+	async #convertRecordingToGif(
+		proc: ChildProcess | null,
+		rawMp4Path: string,
+		finalGifPath: string,
+		elapsedSec: number,
+		recHandle: EventHandle | null
+	): Promise<void> {
+		let encodeHandle = recHandle;
+		try {
+			if (proc) {
+				await Promise.race([
+					proc.exited.catch(() => -1),
+					new Promise<number>((r) => setTimeout(() => r(-1), 4000))
+				]);
+			}
+			if (!(await exists(rawMp4Path))) {
+				encodeHandle?.dispose('gif-missing-source');
+				this.notify('error', 'GIF Conversion Failed', 'Intermediate recording file was not found');
+				this.ctx?.emit('capture:recording-stopped', { path: '', elapsedSec });
+				this.ctx?.emit('capture:state', { recording: false });
+				return;
+			}
+			if (encodeHandle && !encodeHandle.disposed) {
+				encodeHandle.emit({ text: 'Encoding GIF…', subtext: 'Palette pass', tone: 'accent', pulse: false });
+			} else {
+				this.notify('info', 'Converting to GIF', 'Encoding optimized palette…', 4000);
+			}
+			await execAsync([
+				'ffmpeg',
+				'-y',
+				'-i',
+				rawMp4Path,
+				'-vf',
+				'fps=15,scale=min(1280\\,iw):-1:flags=lanczos,split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse',
+				finalGifPath
+			]);
+			copyTextDirect(finalGifPath);
+			const body = finalGifPath.replace(getHomeDir(), '~');
+			this.ctx?.emit('capture:recording-stopped', { path: finalGifPath, elapsedSec });
+			this.ctx?.emit('capture:state', { recording: false });
+			if (encodeHandle && !encodeHandle.disposed && this.#emitToast) {
+				this.#toastHandle = encodeHandle.next(this.#emitToast, {
+					level: 'success',
+					title: 'GIF Saved',
+					body,
+					durationMs: 3200
+				});
+			} else {
+				encodeHandle?.dispose('stopped');
+				this.notify('success', 'GIF Saved', body);
+			}
+		} catch {
+			encodeHandle?.dispose('gif-failed');
+			this.ctx?.emit('capture:recording-stopped', { path: '', elapsedSec });
+			this.ctx?.emit('capture:state', { recording: false });
+			this.notify('error', 'GIF Conversion Failed', 'ffmpeg could not encode recording as GIF');
+		} finally {
+			unlinkSafe(rawMp4Path);
+		}
+	}
+
 	stopRecording(): boolean {
 		if (!this.recording && !this.#recProc) return false;
 		this.#clearRecTimer();
-		const savedPath = this.recordPath;
+		const proc = this.#recProc;
+		const isGif = this.#recordIsGif;
+		const rawPath = this.#recRawPath;
+		const savedPath = this.#recFinalPath || this.recordPath;
 		const elapsedSec = this.elapsedSec;
-		try {
-			this.#recProc?.kill('SIGINT');
-		} catch {
-			void execAsync(['pkill', '-INT', '-x', this.#recBin]).catch(() => {});
-		}
 		this.#recProc = null;
+		this.#recordIsGif = false;
+		this.#recRawPath = '';
+		this.#recFinalPath = '';
 		this.recording = false;
 		this.recordMode = '';
 		this.recordPath = '';
@@ -1627,6 +1830,15 @@ class CaptureModuleEngine {
 		inhibitHandle?.dispose('recording-stopped');
 		const recHandle = this.#recActivityHandle;
 		this.#recActivityHandle = null;
+		try {
+			proc?.kill('SIGINT');
+		} catch {
+			void execAsync(['pkill', '-INT', '-x', this.#recBin]).catch(() => {});
+		}
+		if (isGif && rawPath && savedPath) {
+			void this.#convertRecordingToGif(proc, rawPath, savedPath, elapsedSec, recHandle);
+			return true;
+		}
 		this.ctx?.emit('capture:recording-stopped', { path: savedPath, elapsedSec });
 		this.ctx?.emit('capture:state', { recording: false });
 		if (savedPath) {
@@ -1666,6 +1878,11 @@ class CaptureModuleEngine {
 			return false;
 		}
 
+		const wantsGif = this.recordFormat === 'gif' && hasBinary('ffmpeg');
+		if (this.recordFormat === 'gif' && !wantsGif) {
+			this.notify('warn', 'GIF Unavailable', 'ffmpeg not found — saving MP4 instead');
+		}
+
 		const preferred = this.#preferredRecorder();
 		const useGsr =
 			preferred === 'wf-recorder'
@@ -1675,7 +1892,11 @@ class CaptureModuleEngine {
 					: hasGsr;
 
 		const dir = await this.#recordingsDir();
-		const filePath = `${dir}/recording_${timestampSlug()}.mp4`;
+		const slug = timestampSlug();
+		const finalPath = `${dir}/recording_${slug}.${wantsGif ? 'gif' : 'mp4'}`;
+		const filePath = wantsGif
+			? `${await ensurePrivateRuntimeCaptureDirAsync()}/rec-${Date.now()}-${++this.#seq}.mp4`
+			: finalPath;
 		const geom = explicitGeom ?? '';
 
 		let argv: string[];
@@ -1693,15 +1914,15 @@ class CaptureModuleEngine {
 				argv.push('-w', outputConnector || 'screen');
 			}
 			argv.push('-f', String(this.recordFps), '-q', 'very_high', '-cr', 'full', '-tune', 'quality', '-fm', 'cfr');
-			if (this.recordAudio) argv.push('-a', 'default_output');
-			if (this.recordMic) argv.push('-a', 'default_input');
+			if (!wantsGif && this.recordAudio) argv.push('-a', 'default_output');
+			if (!wantsGif && this.recordMic) argv.push('-a', 'default_input');
 			argv.push('-o', filePath);
 		} else {
 			this.#recBin = 'wf-recorder';
 			argv = ['wf-recorder'];
 			if (mode === 'region' && geom) argv.push('-g', geom);
 			else if (outputConnector) argv.push('-o', outputConnector);
-			if (this.recordAudio || this.recordMic) {
+			if (!wantsGif && (this.recordAudio || this.recordMic)) {
 				const audio = this.getAudio();
 				const micNode = this.recordMic ? audio?.defaultSource?.nodeName : undefined;
 				if (micNode) argv.push(`--audio=${micNode}`);
@@ -1711,14 +1932,17 @@ class CaptureModuleEngine {
 		}
 
 		try {
-			const proc = spawn(argv, { stdout: 'ignore', stderr: 'ignore' });
+			const proc = spawn(argv, { stdout: 'ignore', stderr: 'ignore', isolate: 'background' });
 			void proc.closeStdin();
 			const startedAtMs = Date.now();
-			const label = mode === 'region' ? 'REC Region' : 'REC Screen';
+			const label = mode === 'region' ? (wantsGif ? 'GIF Region' : 'REC Region') : (wantsGif ? 'GIF Screen' : 'REC Screen');
 			this.#recProc = proc;
+			this.#recordIsGif = wantsGif;
+			this.#recRawPath = filePath;
+			this.#recFinalPath = finalPath;
 			this.recording = true;
 			this.recordMode = mode;
-			this.recordPath = filePath;
+			this.recordPath = finalPath;
 			this.elapsedSec = 0;
 
 			const recHandle =
@@ -1748,7 +1972,7 @@ class CaptureModuleEngine {
 				startedAtMs,
 				label,
 				mode,
-				path: filePath
+				path: finalPath
 			});
 			this.ctx?.emit('capture:state', {
 				recording: true,
@@ -1767,9 +1991,14 @@ class CaptureModuleEngine {
 			void proc.exited.then(() => {
 				if (this.#recProc === proc) {
 					const elapsedSec = this.elapsedSec;
-					const savedPath = this.recordPath;
+					const savedPath = this.#recFinalPath || this.recordPath;
+					const wasGif = this.#recordIsGif;
+					const rawPath = this.#recRawPath;
 					this.#clearRecTimer();
 					this.#recProc = null;
+					this.#recordIsGif = false;
+					this.#recRawPath = '';
+					this.#recFinalPath = '';
 					this.recording = false;
 					this.recordMode = '';
 					this.recordPath = '';
@@ -1779,14 +2008,19 @@ class CaptureModuleEngine {
 					inh?.dispose('process-exited');
 					const h = this.#recActivityHandle;
 					this.#recActivityHandle = null;
+					if (wasGif && rawPath && savedPath) {
+						void this.#convertRecordingToGif(null, rawPath, savedPath, elapsedSec, h);
+						return;
+					}
 					h?.dispose('process-exited');
 					this.ctx?.emit('capture:recording-stopped', { path: savedPath, elapsedSec });
 					this.ctx?.emit('capture:state', { recording: false });
 				}
 			});
 
-			const audioLabel =
-				this.recordAudio && this.recordMic
+			const audioLabel = wantsGif
+				? ' · GIF'
+				: this.recordAudio && this.recordMic
 					? ' · Sys + Mic'
 					: this.recordAudio
 						? ' · System Audio'
@@ -1800,6 +2034,9 @@ class CaptureModuleEngine {
 			);
 			return true;
 		} catch {
+			this.#recordIsGif = false;
+			this.#recRawPath = '';
+			this.#recFinalPath = '';
 			this.notify('error', 'Recording Failed', `Could not start ${this.#recBin}`);
 			return false;
 		}

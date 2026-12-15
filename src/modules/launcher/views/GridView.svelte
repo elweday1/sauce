@@ -5,6 +5,7 @@
 	 * Renders `IRGridView` for Raycast/Vicinae Grid extensions (e.g. `awww-switcher`,
 	 * `gif-search`, `@nasser/web` bang grid) as well as built-in Emoji/Symbols grids.
 	 */
+	import { setup } from '#ui/surface';
 	import { resolveIRColor } from '../icons.ts';
 	import type { IRGridAspectRatio, IRGridItem, IRGridView, IRIcon } from '../ir.ts';
 	import LauncherIcon from './LauncherIcon.svelte';
@@ -81,6 +82,31 @@
 	}
 
 	const defaultCols = $derived(Math.max(2, Math.min(8, view.columns ?? 5)));
+	let gridScroller: any = null;
+
+	$effect(() => {
+		const idx = selectedIndex;
+		const cols = defaultCols;
+		const tileH = computeTileHeight(cols, view.aspectRatio);
+		if (!gridScroller) return;
+		try {
+			const adj = gridScroller.get_vadjustment?.();
+			if (!adj) return;
+			const pageSize = Number(adj.get_page_size?.() ?? 0);
+			const upper = Number(adj.get_upper?.() ?? 0);
+			const lower = Number(adj.get_lower?.() ?? 0);
+			const cur = Number(adj.get_value?.() ?? 0);
+			if (pageSize <= 0 || upper <= pageSize) return;
+			const row = Math.floor(Math.max(0, idx) / cols);
+			const rowH = tileH + 56;
+			const estTop = row * rowH + 24;
+			const estBottom = estTop + rowH;
+			if (estTop < cur) adj.set_value(Math.max(lower, estTop - 8));
+			else if (estBottom > cur + pageSize) adj.set_value(Math.min(upper - pageSize, estBottom - pageSize + 8));
+		} catch {
+			// ignore headless
+		}
+	});
 </script>
 
 <scrolledwindow
@@ -89,6 +115,12 @@
 	vexpand={true}
 	hscrollbar-policy="never"
 	vscrollbar-policy="automatic"
+	{@attach setup((w) => {
+		gridScroller = w;
+		return () => {
+			if (gridScroller === w) gridScroller = null;
+		};
+	})}
 >
 	<box class="lnch-grid-root" orientation="vertical" spacing={10} hexpand={true}>
 		{#if flatItems.length === 0}
@@ -102,8 +134,12 @@
 		{:else}
 			{#each view.sections as section, sIdx (`gs-${section.id}-${sIdx}`)}
 				{@const cols = Math.max(2, Math.min(8, section.columns ?? defaultCols))}
-				{@const tileH = computeTileHeight(cols, section.aspectRatio ?? view.aspectRatio)}
-				{@const iconSize = Math.max(36, Math.min(tileH - 12, 112))}
+				{@const aspect = section.aspectRatio ?? view.aspectRatio}
+				{@const tileW = Math.max(72, Math.floor(620 / cols) - 14)}
+				{@const tileH = computeTileHeight(cols, aspect)}
+				{@const isMediaCard = aspect === '16/9' || aspect === '21/9' || aspect === '4/3' || aspect === '3/2'}
+				{@const iconW = isMediaCard ? tileW : Math.max(36, Math.min(tileH - 12, 112))}
+				{@const iconH = isMediaCard ? tileH : iconW}
 				{#if section.items.length > 0}
 					<box orientation="vertical" spacing={6} hexpand={true}>
 						{#if section.title}
@@ -157,7 +193,9 @@
 												<box halign="center" valign="center" hexpand={true} vexpand={true}>
 													<LauncherIcon
 														icon={itemIcon}
-														size={iconSize}
+														size={Math.min(iconW, iconH)}
+														width={iconW}
+														height={iconH}
 														{assetDir}
 														fallback="image"
 														radius={8}
@@ -172,7 +210,7 @@
 														class="lnch-grid-title"
 														label={item.title}
 														ellipsize="end"
-														xalign={0.5}
+														xalign={isMediaCard ? 0 : 0.5}
 														hexpand={true}
 													/>
 												{/if}
@@ -181,7 +219,7 @@
 														class="caption muted"
 														label={item.subtitle}
 														ellipsize="end"
-														xalign={0.5}
+														xalign={isMediaCard ? 0 : 0.5}
 														hexpand={true}
 													/>
 												{/if}

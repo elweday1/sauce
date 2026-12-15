@@ -36,69 +36,87 @@ export const lockModule: ModuleBehavior = {
 			{
 				id: 'security-privacy/screen-security',
 				category: 'security-privacy',
-				label: 'Lock Screen, PAM & Greeter',
-				description: 'Session lockscreen, PAM authentication, fingerprint unlock, and boot greeter',
+				label: 'Lock Screen & Login',
+				description: 'Lock screen appearance, password (PAM) and fingerprint unlock, and the boot login screen (greeter)',
 				icon: 'shield_lock',
-				order: 10
+				order: 10,
+				keywords: [
+					'lock',
+					'lock screen',
+					'lockscreen',
+					'screen lock',
+					'password',
+					'pam',
+					'fingerprint',
+					'fprintd',
+					'greeter',
+					'greetd',
+					'login',
+					'security'
+				],
+				relatedPages: ['hardware/power', 'security-privacy/accounts', 'security-privacy/privacy', 'look-and-feel/wallpaper']
 			}
 		],
 		groups: [
 			{
 				id: 'pam-auth',
 				page: 'security-privacy/screen-security',
-				title: 'PAM & Biometric Authentication',
+				title: 'Unlock Methods',
+				description: 'How you prove who you are on the lock screen. Changes apply the next time the screen locks',
 				order: 10,
 				fields: [
 					owned.text('pamService', 'sauce', {
 						label: 'PAM Service Name',
-						description: 'PAM stack in /etc/pam.d/ used for password verification (defaults to sauce -> login)',
+						description: 'PAM stack in /etc/pam.d/ used to verify your password (falls back to the system login stack if missing)',
 						icon: 'key',
 						placeholder: 'sauce',
-						keywords: ['pam', 'auth', 'password', 'service', 'security', 'lock']
+						advanced: true,
+						keywords: ['pam', 'auth', 'password', 'service', 'security', 'lock', 'login', 'authentication', 'unlock', '/etc/pam.d']
 					}),
 					owned.toggle('fingerprint', true, {
 						label: 'Fingerprint Unlock (fprintd)',
-						description: 'Allow unlocking the session in parallel with biometric fingerprint verification',
+						description: 'Allow unlocking by fingerprint in parallel with the password prompt (requires enrolled fingers in fprintd)',
 						icon: 'fingerprint',
-						keywords: ['lock', 'fingerprint', 'biometric', 'fprintd', 'auth']
+						keywords: ['lock', 'fingerprint', 'biometric', 'fprintd', 'auth', 'finger', 'unlock', 'touch id']
 					})
 				]
 			},
 			{
 				id: 'lock-screen',
 				page: 'security-privacy/screen-security',
-				title: 'Lock Screen Display',
+				title: 'Lock Screen Contents',
+				description: 'What is visible while the session is locked (visible to anyone at your desk)',
 				order: 20,
 				fields: [
 					owned.toggle('showClock', true, {
 						label: 'Show Clock',
 						description: 'Display the large time and date header on the lock screen',
 						icon: 'schedule',
-						keywords: ['lock', 'clock', 'time', 'date']
+						keywords: ['lock', 'clock', 'time', 'date', 'lock screen', 'privacy']
 					}),
 					owned.toggle('showAvatar', true, {
 						label: 'Show User Avatar',
 						description: 'Display your profile photo above the authentication prompt',
 						icon: 'account_circle',
-						keywords: ['lock', 'avatar', 'profile', 'user', 'photo']
+						keywords: ['lock', 'avatar', 'profile', 'user', 'photo', 'picture', 'lock screen']
 					}),
 					owned.toggle('showMedia', true, {
 						label: 'Show Media Controls',
 						description: 'Display active MPRIS playback controls on the lock screen',
 						icon: 'music_note',
-						keywords: ['lock', 'media', 'music', 'mpris', 'playback']
+						keywords: ['lock', 'media', 'music', 'mpris', 'playback', 'player', 'now playing', 'lock screen']
 					}),
 					owned.toggle('showSsid', false, {
 						label: 'Show Wi-Fi Network Name',
-						description: 'Display the connected Wi-Fi SSID in the lock screen status bar',
+						description: 'Display the connected Wi-Fi network name on the lock screen (off by default for privacy)',
 						icon: 'wifi',
-						keywords: ['lock', 'wifi', 'ssid', 'network', 'privacy']
+						keywords: ['lock', 'wifi', 'ssid', 'network', 'privacy', 'network name', 'lock screen']
 					}),
 					owned.toggle('showPowerActions', true, {
 						label: 'Show Power Actions',
 						description: 'Allow suspend, reboot, and power off actions from the lock screen',
 						icon: 'power_settings_new',
-						keywords: ['lock', 'power', 'suspend', 'reboot', 'shutdown']
+						keywords: ['lock', 'power', 'suspend', 'reboot', 'shutdown', 'restart', 'power off', 'lock screen']
 					})
 				]
 			}

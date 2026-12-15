@@ -8,7 +8,7 @@
 	} from '#host';
 	import { createToastController } from '#ui/motion';
 	import { setup, SignalScope } from '#ui/surface';
-	import { applyA11yToWindow, MatIcon, ShellBoundary } from '#ui';
+	import { applyA11yToWindow, MatIcon, PresentationScope, ShellBoundary } from '#ui';
 	import SettingsFieldRow from './SettingsFieldRow.svelte';
 	import SystemPages from './SystemPages.svelte';
 	import ThemeStudioPage from './ThemeStudioPage.svelte';
@@ -31,17 +31,34 @@
 		onClose?: () => void;
 	} = $props();
 
+	interface HistoryEntry {
+		pageId: string;
+		anchor: string | null;
+	}
+
+	const DEFAULT_PAGE_ID = 'look-and-feel/theme';
+	const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 	let registryRev = $state(0);
 	let valueRev = $state(0);
 	let searchQuery = $state('');
-	let selectedPageId = $state<string>('look-and-feel/theme');
+	let activeHitIdx = $state(0);
+	let selectedPageId = $state<string>(DEFAULT_PAGE_ID);
 	let highlightedAnchor = $state<string | null>(null);
+	let highlightSeq = $state(0);
+	let historyStack = $state<HistoryEntry[]>([{ pageId: DEFAULT_PAGE_ID, anchor: null }]);
+	let historyIdx = $state(0);
+	let expandedAdvanced = $state<Record<string, boolean>>({});
 	let loadedPanes = $state<Record<string, any>>({});
 	let paneErrors = $state<Record<string, string>>({});
 	let winWidget: any = null;
 	let searchWidget: any = null;
+	let sidebarScrollWidget: any = null;
+	let searchResultsWidget: any = null;
+	let detailScrollWidget: any = null;
 	let winWidth = $state(1080);
 	let mobilePane = $state<'list' | 'detail'>('list');
+
 	let themeBlurEnabled = $state(true);
 	let reduceTransparency = $state(Boolean(untrack(() => host.config.theme.reduceTransparency)));
 	const blurEnabled = $derived(themeBlurEnabled && !reduceTransparency);
@@ -50,7 +67,13 @@
 	const showRail = $derived(!isCompact || mobilePane === 'list');
 	const showDetail = $derived(!isCompact || mobilePane === 'detail');
 
+	const canGoBack = $derived(historyIdx > 0);
+	const canGoForward = $derived(historyIdx < historyStack.length - 1);
+
 	const paneCache = new Map<string, any>();
+	const searchHitWidgets = new Map<number, any>();
+	const paneWidgets = new Map<string, any>();
+	const toasts = createToastController();
 
 	function refreshThemeBlurState(): void {
 		reduceTransparency = Boolean(host.config.theme.reduceTransparency);
@@ -109,17 +132,68 @@
 		};
 	});
 
+	function normalizePageId(pageId: string): string {
+		const trimmed = pageId.trim();
+		return trimmed === 'home' || !trimmed ? DEFAULT_PAGE_ID : trimmed;
+	}
+
+	function navigateTo(pageId: string, anchor: string | null = null): void {
+		const targetPage = normalizePageId(pageId);
+		const normalizedAnchor = anchor ?? null;
+		const current = historyStack[historyIdx];
+		selectedPageId = targetPage;
+		highlightedAnchor = normalizedAnchor;
+		if (normalizedAnchor) highlightSeq++;
+		mobilePane = 'detail';
+		if (current && current.pageId === targetPage && current.anchor === normalizedAnchor) {
+			return;
+		}
+		const sliced = historyStack.slice(0, historyIdx + 1);
+		const next = [...sliced, { pageId: targetPage, anchor: normalizedAnchor }].slice(-50);
+		historyStack = next;
+		historyIdx = next.length - 1;
+	}
+
+	function goBack(): void {
+		if (!canGoBack) return;
+		const nextIdx = historyIdx - 1;
+		const entry = historyStack[nextIdx];
+		if (!entry) return;
+		historyIdx = nextIdx;
+		selectedPageId = entry.pageId;
+		highlightedAnchor = entry.anchor;
+		if (entry.anchor) highlightSeq++;
+		mobilePane = 'detail';
+	}
+
+	function goForward(): void {
+		if (!canGoForward) return;
+		const nextIdx = historyIdx + 1;
+		const entry = historyStack[nextIdx];
+		if (!entry) return;
+		historyIdx = nextIdx;
+		selectedPageId = entry.pageId;
+		highlightedAnchor = entry.anchor;
+		if (entry.anchor) highlightSeq++;
+		mobilePane = 'detail';
+	}
+
 	$effect(() => {
 		void openSeq;
-		if (initialPage) {
-			selectedPageId = initialPage;
-			mobilePane = 'detail';
+		if (open) {
+			untrack(() => refreshThemeBlurState());
 		}
-		if (initialAnchor) {
+		if (initialPage) {
+			untrack(() => navigateTo(initialPage, initialAnchor ?? null));
+		} else if (initialAnchor) {
 			highlightedAnchor = initialAnchor;
+			untrack(() => {
+				highlightSeq++;
+			});
 		}
 		if (initialSearch !== null && initialSearch !== undefined) {
 			searchQuery = initialSearch;
+			activeHitIdx = 0;
 		}
 	});
 
@@ -128,7 +202,7 @@
 		return host.settings.getResolvedPages();
 	});
 
-	// Always include built-in System pages even if no module contributes to them
+	// Always include built-in pages even if no module contributes to them
 	const allCategories = $derived.by(() => {
 		void registryRev;
 		const pages = resolvedPages;
@@ -170,7 +244,8 @@
 
 	const activePage = $derived.by<ResolvedSettingsPage | null>(() => {
 		const found = allPagesFlat.find((p) => p.page.id === selectedPageId);
-		return found ?? allPagesFlat[0] ?? null;
+		if (found) return found;
+		return allPagesFlat.find((p) => p.page.id === DEFAULT_PAGE_ID) ?? allPagesFlat[0] ?? null;
 	});
 
 	const failedCount = $derived.by(() => {
@@ -178,27 +253,193 @@
 		return host.getFailedModules().length;
 	});
 
+	function isPlainObject(v: unknown): v is Record<string, unknown> {
+		if (!v || typeof v !== 'object' || Array.isArray(v)) return false;
+		const proto = Object.getPrototypeOf(v);
+		return proto === Object.prototype || proto === null;
+	}
+
+	function cloneValue<T>(v: T): T {
+		if (Array.isArray(v)) return v.map((item) => cloneValue(item)) as unknown as T;
+		if (isPlainObject(v)) {
+			const out: Record<string, unknown> = {};
+			for (const [k, val] of Object.entries(v)) {
+				if (UNSAFE_KEYS.has(k)) continue;
+				out[k] = cloneValue(val);
+			}
+			return out as T;
+		}
+		return v;
+	}
+
+	function valuesEqual(a: unknown, b: unknown): boolean {
+		if (Object.is(a, b)) return true;
+		if (a == null || b == null || typeof a !== 'object' || typeof b !== 'object') return false;
+		if (Array.isArray(a) || Array.isArray(b)) {
+			if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+			for (let i = 0; i < a.length; i++) {
+				if (!valuesEqual(a[i], b[i])) return false;
+			}
+			return true;
+		}
+		if (isPlainObject(a) && isPlainObject(b)) {
+			const ka = Object.keys(a);
+			const kb = Object.keys(b);
+			if (ka.length !== kb.length) return false;
+			for (const k of ka) {
+				if (!Object.prototype.hasOwnProperty.call(b, k)) return false;
+				if (!valuesEqual(a[k], b[k])) return false;
+			}
+			return true;
+		}
+		try {
+			return JSON.stringify(a) === JSON.stringify(b);
+		} catch {
+			return false;
+		}
+	}
+
+	function readNestedPath(
+		root: Record<string, unknown> | undefined,
+		key: string
+	): { found: boolean; value: unknown } {
+		if (!root || typeof root !== 'object') return { found: false, value: undefined };
+		if (Object.prototype.hasOwnProperty.call(root, key) && root[key] !== undefined) {
+			return { found: true, value: root[key] };
+		}
+		if (!key.includes('.')) return { found: false, value: undefined };
+		const parts = key.split('.').filter(Boolean);
+		if (parts.length === 0) return { found: false, value: undefined };
+		let cur: unknown = root;
+		for (const part of parts) {
+			if (UNSAFE_KEYS.has(part) || !isPlainObject(cur) || !Object.prototype.hasOwnProperty.call(cur, part)) {
+				return { found: false, value: undefined };
+			}
+			cur = cur[part];
+		}
+		return cur !== undefined ? { found: true, value: cur } : { found: false, value: undefined };
+	}
+
+	function flattenNestedInto(
+		source: Record<string, unknown>,
+		prefix: string,
+		target: Record<string, unknown>
+	): void {
+		for (const [k, v] of Object.entries(source)) {
+			if (UNSAFE_KEYS.has(k) || v === undefined) continue;
+			const dotted = prefix ? `${prefix}.${k}` : k;
+			if (!prefix) {
+				target[k] = cloneValue(v);
+			} else if (!Object.prototype.hasOwnProperty.call(target, dotted)) {
+				target[dotted] = cloneValue(v);
+			}
+			if (isPlainObject(v)) {
+				flattenNestedInto(v, dotted, target);
+			}
+		}
+	}
+
+	function setNestedInto(target: Record<string, unknown>, dottedKey: string, val: unknown): void {
+		const parts = dottedKey.split('.').filter(Boolean);
+		if (parts.length < 2) return;
+		let cur: Record<string, unknown> = target;
+		for (let i = 0; i < parts.length - 1; i++) {
+			const seg = parts[i]!;
+			if (UNSAFE_KEYS.has(seg)) return;
+			const existing = cur[seg];
+			if (!isPlainObject(existing)) {
+				cur[seg] = {};
+			}
+			cur = cur[seg] as Record<string, unknown>;
+		}
+		const leaf = parts[parts.length - 1]!;
+		if (UNSAFE_KEYS.has(leaf)) return;
+		cur[leaf] = cloneValue(val);
+	}
+
+	/**
+	 * Exposes both nested JSON structures (e.g. `values.gameMode.autoFullscreen`) and flat
+	 * dotted keys (e.g. `values['gameMode.autoFullscreen']`) so `visible`/`disabled` predicates
+	 * evaluate accurately regardless of how options were stored.
+	 */
+	function getReactiveModuleSettings(moduleId: string): Record<string, unknown> {
+		void valueRev;
+		void registryRev;
+		const raw = host.getModuleSettings(moduleId);
+		const out: Record<string, unknown> = {};
+		flattenNestedInto(raw, '', out);
+		for (const [k, v] of Object.entries(raw)) {
+			if (UNSAFE_KEYS.has(k) || v === undefined) continue;
+			out[k] = cloneValue(v);
+			if (k.includes('.')) {
+				setNestedInto(out, k, v);
+			}
+		}
+		return out;
+	}
+
+	function getFieldValue(moduleId: string, field: SettingFieldBase<any>): unknown {
+		void valueRev;
+		if (field.get) {
+			const ctx = host.getModuleContext(moduleId);
+			try {
+				const liveVal = field.get(ctx as any);
+				if (liveVal !== undefined || field.source !== 'owned') {
+					return liveVal;
+				}
+			} catch {
+				// fall through to owned setting store
+			}
+		}
+		const raw = host.getModuleSettings(moduleId);
+		if (Object.prototype.hasOwnProperty.call(raw, field.key) && raw[field.key] !== undefined) {
+			return cloneValue(host.getSetting(moduleId, field.key, field.defaultValue));
+		}
+		if (field.key.includes('.')) {
+			const nested = readNestedPath(raw, field.key);
+			if (nested.found && !(moduleId === 'theme' && nested.value === null)) {
+				return cloneValue(nested.value);
+			}
+		}
+		return cloneValue(host.getSetting(moduleId, field.key, field.defaultValue));
+	}
+
+	function isFieldModified(moduleId: string, field: SettingFieldBase<any>): boolean {
+		void valueRev;
+		if (field.source !== 'owned') return false;
+		const cur = getFieldValue(moduleId, field);
+		return cur !== undefined && field.defaultValue !== undefined && !valuesEqual(cur, field.defaultValue);
+	}
+
 	const activePageModifiedCount = $derived.by(() => {
 		void valueRev;
 		const page = activePage;
 		if (!page) return 0;
+		const seen = new Set<string>();
 		let count = 0;
 		for (const group of page.groups) {
 			for (const field of group.fields) {
+				if (field.hidden || field.source !== 'owned') continue;
+				const key = `${group.moduleId}.${field.key}`;
+				if (seen.has(key)) continue;
+				seen.add(key);
 				if (isFieldModified(group.moduleId, field)) count++;
 			}
 		}
 		return count;
 	});
 
-	const toasts = createToastController();
-
 	async function handleResetActivePage() {
 		const page = activePage;
 		if (!page) return;
+		const seen = new Set<string>();
 		let resetCount = 0;
 		for (const group of page.groups) {
 			for (const field of group.fields) {
+				if (field.hidden || field.source !== 'owned') continue;
+				const key = `${group.moduleId}.${field.key}`;
+				if (seen.has(key)) continue;
+				seen.add(key);
 				if (isFieldModified(group.moduleId, field)) {
 					await handleFieldReset(group.moduleId, field);
 					resetCount++;
@@ -218,6 +459,191 @@
 		if (!q) return [];
 		return host.settings.search(q, 24);
 	});
+
+	$effect(() => {
+		const count = searchHits.length;
+		if (count === 0) {
+			activeHitIdx = 0;
+		} else if (activeHitIdx >= count) {
+			activeHitIdx = 0;
+		}
+	});
+
+	function openSearchHit(hit: (typeof searchHits)[number] | undefined): void {
+		if (!hit) return;
+		navigateTo(hit.pageId, hit.anchorKey ?? null);
+		searchQuery = '';
+		activeHitIdx = 0;
+	}
+
+	function scrollHitIntoView(idx: number): void {
+		const w = searchHitWidgets.get(idx);
+		const scroller = sidebarScrollWidget;
+		if (!w || !scroller) return;
+		try {
+			const vadj = scroller.get_vadjustment?.();
+			const child = scroller.get_child?.();
+			if (!vadj || !child || typeof w.compute_bounds !== 'function') return;
+			const res = w.compute_bounds(child);
+			const ok = Array.isArray(res) ? Boolean(res[0]) : false;
+			const rect = Array.isArray(res) ? res[1] : null;
+			if (!ok || !rect) return;
+			const y = Number(rect.origin?.y ?? rect.get_y?.() ?? 0);
+			const h = Number(rect.size?.height ?? rect.get_height?.() ?? 0);
+			const cur = Number(vadj.get_value?.() ?? 0);
+			const page = Number(vadj.get_page_size?.() ?? 0);
+			if (page <= 0) return;
+			if (y < cur + 8) {
+				vadj.set_value?.(Math.max(0, y - 8));
+			} else if (y + h > cur + page - 8) {
+				vadj.set_value?.(Math.max(0, y + h - page + 8));
+			}
+		} catch {
+			// ignore headless mock
+		}
+	}
+
+	function paneMatchesAnchor(pane: ResolvedSettingsPage['panes'][number], anchor: string | null): boolean {
+		if (!anchor) return false;
+		return Boolean(pane.searchEntries?.some((entry) => entry.id === anchor));
+	}
+
+	const hasThemeEntryAnchor = $derived.by(() => {
+		if (activePage?.page.id !== 'look-and-feel/theme' || !highlightedAnchor) return false;
+		return activePage.panes.some(
+			(p) => p.id === 'theme-search-index' && paneMatchesAnchor(p, highlightedAnchor)
+		);
+	});
+
+	// Auto-expand "Advanced Options" once when jumping to an advanced search hit (still allows manual collapse later)
+	$effect(() => {
+		void highlightSeq;
+		const page = activePage;
+		const anchor = highlightedAnchor;
+		if (!page || !anchor) return;
+		for (const group of page.groups) {
+			const groupKey = `${group.moduleId}:${group.id}`;
+			const modCtx = host.getModuleContext(group.moduleId);
+			const modValues = untrack(() => getReactiveModuleSettings(group.moduleId));
+			const hasAdvHit = group.fields.some(
+				(f) =>
+					Boolean((f as any).advanced) &&
+					(!f.visible || f.visible(modValues, modCtx)) &&
+					`${group.moduleId}.${f.key}` === anchor
+			);
+			if (hasAdvHit) {
+				untrack(() => {
+					if (!expandedAdvanced[groupKey]) {
+						expandedAdvanced = { ...expandedAdvanced, [groupKey]: true };
+					}
+				});
+			}
+		}
+	});
+
+	// Scroll to custom-pane searchEntry or reset scroll to top on page switch
+	$effect(() => {
+		void highlightSeq;
+		const page = activePage;
+		const anchor = highlightedAnchor;
+		void loadedPanes;
+		if (!page || !open) return;
+
+		const hasFieldAnchor = Boolean(
+			anchor &&
+				page.groups.some((g) => g.fields.some((f) => `${g.moduleId}.${f.key}` === anchor))
+		);
+		if (hasFieldAnchor) return;
+
+		const targetPane = anchor
+			? page.panes.find((p) => p.id !== 'theme-search-index' && paneMatchesAnchor(p, anchor))
+			: null;
+
+		const tid = setTimeout(() => {
+			const scroller = detailScrollWidget;
+			if (!scroller) return;
+			try {
+				const vadj = scroller.get_vadjustment?.();
+				if (!vadj) return;
+				if (targetPane) {
+					const pw = paneWidgets.get(`${targetPane.moduleId}:${targetPane.id}`);
+					const child = scroller.get_child?.();
+					if (pw && child && typeof pw.compute_bounds === 'function') {
+						const res = pw.compute_bounds(child);
+						const ok = Array.isArray(res) ? Boolean(res[0]) : false;
+						const rect = Array.isArray(res) ? res[1] : null;
+						if (ok && rect) {
+							const y = Number(rect.origin?.y ?? rect.get_y?.() ?? 0);
+							vadj.set_value?.(Math.max(0, y - 24));
+							return;
+						}
+					}
+				}
+				vadj.set_value?.(0);
+			} catch {
+				// ignore headless mock
+			}
+		}, 60);
+		return () => clearTimeout(tid);
+	});
+
+	// Related Settings resolved via host.settings.getRelatedPages?.() with fallback to alsoIn/same-category
+	const relatedPages = $derived.by<ResolvedSettingsPage[]>(() => {
+		void registryRev;
+		const page = activePage;
+		if (!page) return [];
+
+		const fromEngine = (host.settings as any).getRelatedPages?.(page.page.id, 4);
+		if (Array.isArray(fromEngine) && fromEngine.length > 0) {
+			const seen = new Set<string>([page.page.id]);
+			const out: ResolvedSettingsPage[] = [];
+			for (const rp of fromEngine as ResolvedSettingsPage[]) {
+				if (!rp?.page?.id || seen.has(rp.page.id)) continue;
+				seen.add(rp.page.id);
+				out.push(rp);
+				if (out.length >= 4) break;
+			}
+			if (out.length > 0) return out;
+		}
+
+		// Fallback: alsoIn targets/mirrors + sibling pages in the same category
+		const candidateIds: string[] = [];
+		for (const g of page.groups) {
+			if (g.mirroredFrom) candidateIds.push(g.mirroredFrom);
+			for (const f of g.fields) {
+				for (const target of f.alsoIn ?? []) candidateIds.push(target);
+			}
+		}
+		for (const rp of allPagesFlat) {
+			if (rp.category.id === page.category.id && rp.page.id !== page.page.id) {
+				candidateIds.push(rp.page.id);
+			}
+		}
+		const byId = new Map(allPagesFlat.map((rp) => [rp.page.id, rp]));
+		const out: ResolvedSettingsPage[] = [];
+		const seen = new Set<string>([page.page.id]);
+		for (const id of candidateIds) {
+			if (seen.has(id)) continue;
+			const found = byId.get(id);
+			if (found) {
+				seen.add(id);
+				out.push(found);
+				if (out.length >= 4) break;
+			}
+		}
+		return out;
+	});
+
+	function chunkPairs<T>(items: readonly T[], cols: number): T[][] {
+		const size = Math.max(1, cols);
+		const out: T[][] = [];
+		for (let i = 0; i < items.length; i += size) {
+			out.push(items.slice(i, i + size));
+		}
+		return out;
+	}
+
+	const relatedPageRows = $derived(chunkPairs(relatedPages, isCompact ? 1 : 2));
 
 	// Lazy-load any custom `presentation="settings"` panes for the active page
 	$effect(() => {
@@ -268,47 +694,33 @@
 		}
 	});
 
-	function getFieldValue(moduleId: string, field: SettingFieldBase<any>): unknown {
-		void valueRev;
-		if (field.get) {
-			const ctx = host.getModuleContext(moduleId);
-			try {
-				return field.get(ctx as any);
-			} catch {
-				// fall through to owned setting store
-			}
-		}
-		return host.getSetting(moduleId, field.key, field.defaultValue);
-	}
-
-	function isFieldModified(moduleId: string, field: SettingFieldBase<any>): boolean {
-		if (field.source !== 'owned') return false;
-		const cur = getFieldValue(moduleId, field);
-		return cur !== undefined && field.defaultValue !== undefined && cur !== field.defaultValue;
-	}
-
 	async function handleFieldChange(moduleId: string, field: SettingFieldBase<any>, next: unknown) {
+		const safeNext = cloneValue(next);
 		if (field.set) {
 			const ctx = host.getModuleContext(moduleId);
 			try {
-				await field.set(next, ctx as any);
+				await field.set(safeNext, ctx as any);
 			} catch (err) {
 				console.warn(`[settings] Failed setting "${moduleId}.${field.key}":`, err);
+				toasts.show(err instanceof Error ? err.message : `Failed setting "${field.label}"`, {
+					timeout: 3
+				});
 			}
 		}
 		if (field.source === 'owned') {
-			await host.setSetting(moduleId, field.key, next);
+			await host.setSetting(moduleId, field.key, safeNext);
 		}
 		valueRev++;
 	}
 
 	async function handleFieldReset(moduleId: string, field: SettingFieldBase<any>) {
 		if (field.source !== 'owned') return;
-		await host.resetSetting(moduleId, field.key, field.defaultValue);
-		if (field.set && field.defaultValue !== undefined) {
+		const safeDefault = cloneValue(field.defaultValue);
+		await host.resetSetting(moduleId, field.key, safeDefault);
+		if (field.set && safeDefault !== undefined) {
 			const ctx = host.getModuleContext(moduleId);
 			try {
-				await field.set(field.defaultValue, ctx as any);
+				await field.set(safeDefault, ctx as any);
 			} catch (err) {
 				console.warn(`[settings] Failed resetting "${moduleId}.${field.key}":`, err);
 			}
@@ -323,6 +735,9 @@
 				await field.onAction(ctx as any);
 			} catch (err) {
 				console.warn(`[settings] Failed action "${moduleId}.${field.key}":`, err);
+				toasts.show(err instanceof Error ? err.message : `Failed "${field.label}"`, {
+					timeout: 3
+				});
 			}
 			valueRev++;
 		}
@@ -340,6 +755,20 @@
 			}
 		}
 		return rp.page.description;
+	}
+
+	function isFocusInsideWidget(target: any): boolean {
+		if (!winWidget || !target) return false;
+		try {
+			let cur = winWidget.get_focus?.() ?? null;
+			for (let i = 0; i < 8 && cur; i++) {
+				if (cur === target) return true;
+				cur = cur.get_parent?.() ?? null;
+			}
+		} catch {
+			// ignore headless mock
+		}
+		return false;
 	}
 
 	const attachWindow = setup((w: any) => {
@@ -375,6 +804,45 @@
 		};
 	});
 
+	const attachSidebarScroll = setup((w: any) => {
+		sidebarScrollWidget = w;
+		return () => {
+			if (sidebarScrollWidget === w) sidebarScrollWidget = null;
+		};
+	});
+
+	const attachSearchResults = setup((w: any) => {
+		searchResultsWidget = w;
+		return () => {
+			if (searchResultsWidget === w) searchResultsWidget = null;
+		};
+	});
+
+	const attachDetailScroll = setup((w: any) => {
+		detailScrollWidget = w;
+		return () => {
+			if (detailScrollWidget === w) detailScrollWidget = null;
+		};
+	});
+
+	function attachSearchHit(idx: number) {
+		return setup((w: any) => {
+			searchHitWidgets.set(idx, w);
+			return () => {
+				if (searchHitWidgets.get(idx) === w) searchHitWidgets.delete(idx);
+			};
+		});
+	}
+
+	function attachPaneBox(key: string) {
+		return setup((w: any) => {
+			paneWidgets.set(key, w);
+			return () => {
+				if (paneWidgets.get(key) === w) paneWidgets.delete(key);
+			};
+		});
+	}
+
 	$effect(() => {
 		void openSeq;
 		if (winWidget && open) {
@@ -393,15 +861,55 @@
 		default-height={720}
 		resizable={true}
 		onkeydowncapture={(e) => {
-			if (e.ctrlKey && e.key.toLowerCase() === 'f') {
+			if (e.ctrlKey && e.key?.toLowerCase?.() === 'f') {
 				e.preventDefault();
 				searchWidget?.grab_focus?.();
 				return true;
+			}
+			if (e.altKey && e.key === 'ArrowLeft') {
+				if (canGoBack) {
+					e.preventDefault();
+					goBack();
+					return true;
+				}
+			}
+			if (e.altKey && e.key === 'ArrowRight') {
+				if (canGoForward) {
+					e.preventDefault();
+					goForward();
+					return true;
+				}
+			}
+			if (
+				searchQuery.trim().length > 0 &&
+				searchHits.length > 0 &&
+				(isFocusInsideWidget(searchWidget) || isFocusInsideWidget(searchResultsWidget))
+			) {
+				if (e.key === 'ArrowDown') {
+					e.preventDefault();
+					const nextIdx = (activeHitIdx + 1) % searchHits.length;
+					activeHitIdx = nextIdx;
+					scrollHitIntoView(nextIdx);
+					return true;
+				}
+				if (e.key === 'ArrowUp') {
+					e.preventDefault();
+					const nextIdx = (activeHitIdx - 1 + searchHits.length) % searchHits.length;
+					activeHitIdx = nextIdx;
+					scrollHitIntoView(nextIdx);
+					return true;
+				}
+				if (e.key === 'Enter' && isFocusInsideWidget(searchWidget)) {
+					e.preventDefault();
+					openSearchHit(searchHits[activeHitIdx] ?? searchHits[0]);
+					return true;
+				}
 			}
 			if (e.key === 'Escape') {
 				e.preventDefault();
 				if (searchQuery.trim().length > 0) {
 					searchQuery = '';
+					activeHitIdx = 0;
 					return true;
 				}
 				onClose?.();
@@ -416,7 +924,7 @@
 			<box
 				class="m3-settings-rail"
 				orientation="vertical"
-				width-request={isCompact ? undefined : 256}
+				width-request={isCompact ? undefined : 264}
 				hexpand={isCompact}
 				vexpand
 			>
@@ -449,10 +957,16 @@
 					aria-label="Search settings"
 					onsearch-changed={(w: any) => {
 						searchQuery = String(w.get_text?.() ?? '');
+						activeHitIdx = 0;
+					}}
+					onactivate={() => {
+						if (searchQuery.trim().length > 0 && searchHits.length > 0) {
+							openSearchHit(searchHits[activeHitIdx] ?? searchHits[0]);
+						}
 					}}
 				/>
 
-				<scrolledwindow vexpand hscrollbar-policy="never">
+				<scrolledwindow {@attach attachSidebarScroll} vexpand hscrollbar-policy="never">
 					<box orientation="vertical" spacing={4}>
 						{#if searchQuery.trim().length > 0}
 							{#if searchHits.length === 0}
@@ -463,37 +977,43 @@
 									description={`No settings match "${searchQuery.trim()}"`}
 								/>
 							{:else}
-								<label label={`RESULTS (${searchHits.length})`} xalign={0} class="m3-cat-heading" />
-								{#each searchHits as hit (`${hit.pageId}:${hit.anchorKey ?? hit.title}`)}
-									<button
-										class="m3-nav-item"
-										focusable
-										onclick={() => {
-											selectedPageId = hit.pageId;
-											highlightedAnchor = hit.anchorKey ?? null;
-											searchQuery = '';
-											mobilePane = 'detail';
-										}}
-									>
-										<box spacing={10} valign="center">
-											<box
-												class={`m3-cat-badge m3-cat-${hit.categoryColor}`}
-												hexpand={false}
-												vexpand={false}
-												width-request={34}
-												height-request={34}
-												valign="center"
-												halign="center"
-											>
-												<MatIcon name={hit.pageIcon} size={17} center />
+								<box {@attach attachSearchResults} orientation="vertical" spacing={4}>
+									<label label={`RESULTS (${searchHits.length})`} xalign={0} class="m3-cat-heading" />
+									{#each searchHits as hit, idx (`${hit.pageId}:${hit.anchorKey ?? hit.title}:${idx}`)}
+										{@const isAdv = Boolean((hit as any).advanced)}
+										{@const isRestart = Boolean((hit as any).requiresRestart)}
+										<button
+											{@attach attachSearchHit(idx)}
+											class={`m3-nav-item${idx === activeHitIdx ? ' search-active' : ''}`}
+											focusable
+											aria-label={`${hit.title} in ${hit.categoryLabel} ${hit.pageLabel}`}
+											onclick={() => openSearchHit(hit)}
+										>
+											<box spacing={10} valign="center">
+												<box
+													class={`m3-cat-badge m3-cat-${hit.categoryColor}`}
+													hexpand={false}
+													vexpand={false}
+													width-request={34}
+													height-request={34}
+													valign="center"
+													halign="center"
+												>
+													<MatIcon name={hit.pageIcon} size={17} center />
+												</box>
+												<box orientation="vertical" spacing={1} hexpand>
+													<label label={hit.title} xalign={0} class="m3-nav-title" ellipsize="end" />
+													<label label={`${hit.categoryLabel} › ${hit.pageLabel}`} xalign={0} class="m3-nav-sub" ellipsize="end" />
+												</box>
+												{#if isAdv}
+													<label label="Adv" class="m3-hit-tag" valign="center" />
+												{:else if isRestart}
+													<label label="Restart" class="m3-hit-tag" valign="center" />
+												{/if}
 											</box>
-											<box orientation="vertical" spacing={1} hexpand>
-												<label label={hit.title} xalign={0} class="m3-nav-title" ellipsize="end" />
-												<label label={`${hit.categoryLabel} › ${hit.pageLabel}`} xalign={0} class="m3-nav-sub" ellipsize="end" />
-											</box>
-										</box>
-									</button>
-								{/each}
+										</button>
+									{/each}
+								</box>
 							{/if}
 						{:else}
 							{#each allCategories as section (section.category.id)}
@@ -502,12 +1022,9 @@
 									<button
 										class={`m3-nav-item${activePage?.page.id === rp.page.id ? ' active' : ''}`}
 										focusable
+										aria-label={rp.page.label}
 										aria-current={activePage?.page.id === rp.page.id ? 'page' : undefined}
-										onclick={() => {
-											selectedPageId = rp.page.id;
-											highlightedAnchor = null;
-											mobilePane = 'detail';
-										}}
+										onclick={() => navigateTo(rp.page.id)}
 									>
 										<box spacing={10} valign="center">
 											<box
@@ -539,28 +1056,76 @@
 			{/if}
 
 			{#if showDetail}
-			<!-- Right Fluid Detail Pane: pinned top-right window close bar + centered reading column -->
+			<!-- Right Fluid Detail Pane: history nav + breadcrumbs + close bar + centered reading column -->
 			<box orientation="vertical" hexpand vexpand>
 				<windowhandle hexpand>
-					<box class="m3-detail-winbar" spacing={8} valign="center" hexpand>
+					<box class="m3-detail-winbar" spacing={6} valign="center" hexpand>
 						{#if isCompact}
 							<button
-								class="m3-reset-btn"
+								class="m3-nav-hist-btn"
 								focusable
 								hexpand={false}
 								vexpand={false}
-								width-request={32}
-								height-request={32}
+								width-request={30}
+								height-request={30}
 								tooltip="All Settings"
 								aria-label="Back to Settings list"
 								onclick={() => {
 									mobilePane = 'list';
 								}}
 							>
-								<MatIcon name="arrow_back" size={16} />
+								<MatIcon name="menu" size={16} />
 							</button>
 						{/if}
-						<box hexpand />
+						<box class="m3-nav-hist-group" spacing={4} valign="center">
+							<button
+								class="m3-nav-hist-btn"
+								focusable
+								sensitive={canGoBack}
+								hexpand={false}
+								vexpand={false}
+								width-request={28}
+								height-request={28}
+								tooltip="Back (Alt+Left)"
+								aria-label="Go back"
+								onclick={() => goBack()}
+							>
+								<MatIcon name="chevron_left" size={17} />
+							</button>
+							<button
+								class="m3-nav-hist-btn"
+								focusable
+								sensitive={canGoForward}
+								hexpand={false}
+								vexpand={false}
+								width-request={28}
+								height-request={28}
+								tooltip="Forward (Alt+Right)"
+								aria-label="Go forward"
+								onclick={() => goForward()}
+							>
+								<MatIcon name="chevron_right" size={17} />
+							</button>
+						</box>
+
+						<box class="m3-breadcrumbs" spacing={4} valign="center" hexpand>
+							{#if activePage}
+								<button
+									class="m3-crumb-btn"
+									focusable
+									aria-label={`Jump to ${activePage.category.label}`}
+									onclick={() => {
+										const first = allCategories.find((c) => c.category.id === activePage.category.id)?.pages[0];
+										if (first) navigateTo(first.page.id);
+									}}
+								>
+									<label label={activePage.category.label} />
+								</button>
+								<label label="›" class="m3-crumb-sep" />
+								<label label={activePage.page.label} class="m3-crumb-current" xalign={0} ellipsize="end" />
+							{/if}
+						</box>
+
 						<button
 							class="m3-win-close"
 							focusable
@@ -578,7 +1143,7 @@
 					</box>
 				</windowhandle>
 
-				<scrolledwindow class="m3-detail-scroll" hexpand vexpand hscrollbar-policy="never">
+				<scrolledwindow {@attach attachDetailScroll} class="m3-detail-scroll" hexpand vexpand hscrollbar-policy="never">
 					<adw-clamp maximum-size={840} tightening-threshold={600}>
 					<box
 						class="m3-detail-body"
@@ -587,7 +1152,7 @@
 						hexpand
 					>
 						{#if activePage}
-							<box class="m3-page-hero" spacing={14} valign="center" hexpand>
+							<box class={['m3-page-hero', { highlighted: hasThemeEntryAnchor }]} spacing={14} valign="center" hexpand>
 								<box
 									class={`m3-cat-badge-lg m3-cat-${activePage.category.color}`}
 									hexpand={false}
@@ -621,87 +1186,191 @@
 								{/if}
 							</box>
 
-						{#if activePage.page.id === 'system/modules' || activePage.page.id === 'system/about'}
-							<SystemPages {host} pageId={activePage.page.id} />
-						{:else if activePage.page.id === 'look-and-feel/theme'}
-							<ThemeStudioPage {host} />
-						{/if}
+							{#if activePage.page.id === 'system/modules' || activePage.page.id === 'system/about'}
+								<SystemPages {host} pageId={activePage.page.id} />
+							{:else if activePage.page.id === 'look-and-feel/theme'}
+								<ThemeStudioPage {host} />
+							{/if}
 
-						<!-- Custom `presentation="settings"` Panes -->
-						{#each activePage.panes.filter((p) => p.id !== 'theme-search-index') as pane (`${pane.moduleId}:${pane.id}`)}
-							{@const paneKey = `${pane.moduleId}:${pane.id}`}
-							{@const PaneComp = loadedPanes[paneKey]}
-							{@const paneError = paneErrors[paneKey]}
-							{@const modCtx = host.getModuleContext(pane.moduleId)}
-							{#if PaneComp}
-								<box
-									class={pane.seamless ? 'm3-pane-seamless' : 'm3-pane-card'}
-									orientation="vertical"
-									spacing={pane.seamless ? 14 : 10}
-								>
-									<ShellBoundary
-										name={pane.title ?? pane.moduleId}
-										variant="card"
-										onerror={(err) => modCtx?.reportFault?.(err, 'render')}
+							<!-- Custom `presentation="settings"` Panes -->
+							{#each activePage.panes.filter((p) => p.id !== 'theme-search-index') as pane (`${pane.moduleId}:${pane.id}`)}
+								{@const paneKey = `${pane.moduleId}:${pane.id}`}
+								{@const PaneComp = loadedPanes[paneKey]}
+								{@const paneError = paneErrors[paneKey]}
+								{@const modCtx = host.getModuleContext(pane.moduleId)}
+								{@const paneHighlighted = paneMatchesAnchor(pane, highlightedAnchor)}
+								{#if PaneComp}
+									<box
+										{@attach attachPaneBox(paneKey)}
+										class={['m3-pane-seamless', { highlighted: paneHighlighted }]}
+										orientation="vertical"
+										spacing={14}
 									>
-										<PaneComp presentation="settings" ctx={modCtx} />
-									</ShellBoundary>
-								</box>
-							{:else if paneError}
-								<box class="m3-pane-card" orientation="vertical" spacing={8}>
-									<box spacing={8} valign="center">
-										<MatIcon name="error" size={18} class="shell-danger-icon" />
-										<label xalign={0} class="shell-pop-title">Could not load {pane.title ?? pane.id}</label>
+										<ShellBoundary
+											name={pane.title ?? pane.moduleId}
+											variant="card"
+											onerror={(err) => modCtx?.reportFault?.(err, 'render')}
+										>
+											<PresentationScope mode="settings">
+												<PaneComp presentation="settings" ctx={modCtx} />
+											</PresentationScope>
+										</ShellBoundary>
 									</box>
-									<label xalign={0} class="shell-pop-sub" wrap>
-										{paneError}. If Sauce was recently rebuilt, restart sauce.service to load updated chunks.
-									</label>
-									<button
-										class="shell-btn ghost"
-										halign="start"
-										focusable
-										onclick={() => {
-											paneCache.delete(paneKey);
-											const nextErrs = { ...paneErrors };
-											delete nextErrs[paneKey];
-											paneErrors = nextErrs;
-											registryRev++;
-										}}
+								{:else if paneError}
+									<box
+										{@attach attachPaneBox(paneKey)}
+										class="m3-pane-card fault"
+										orientation="vertical"
+										spacing={8}
 									>
-										<label label="Retry" />
-									</button>
+										<box spacing={8} valign="center">
+											<MatIcon name="error" size={18} class="shell-danger-icon" />
+											<label xalign={0} class="shell-pop-title">Could not load {pane.title ?? pane.id}</label>
+										</box>
+										<label xalign={0} class="shell-pop-sub" wrap>
+											{paneError}. If Sauce was recently rebuilt, restart sauce.service to load updated chunks.
+										</label>
+										<button
+											class="shell-btn ghost"
+											halign="start"
+											focusable
+											aria-label={`Retry loading ${pane.title ?? pane.id}`}
+											onclick={() => {
+												paneCache.delete(paneKey);
+												const nextErrs = { ...paneErrors };
+												delete nextErrs[paneKey];
+												paneErrors = nextErrs;
+												registryRev++;
+											}}
+										>
+											<label label="Retry" />
+										</button>
+									</box>
+								{/if}
+							{/each}
+
+							<!-- Native Libadwaita Preference Groups (with Collapsible Advanced Options) -->
+							{#each activePage.groups as group (`${group.moduleId}:${group.id}`)}
+								{@const groupKey = `${group.moduleId}:${group.id}`}
+								{@const modCtx = host.getModuleContext(group.moduleId)}
+								{@const modValues = getReactiveModuleSettings(group.moduleId)}
+								{@const visibleFields = group.fields.filter((f) => !f.visible || f.visible(modValues, modCtx))}
+								{@const primaryFields = visibleFields.filter((f) => !(f as any).advanced)}
+								{@const advancedFields = visibleFields.filter((f) => Boolean((f as any).advanced))}
+								{@const advModifiedCount = advancedFields.filter((f) => isFieldModified(group.moduleId, f)).length}
+								{@const advExpanded = Boolean(expandedAdvanced[groupKey])}
+								{#if visibleFields.length > 0}
+									<adw-preferencesgroup
+										title={group.title}
+										description={group.description ?? ''}
+									>
+										{#each primaryFields as field (`${group.moduleId}.${field.key}`)}
+											<SettingsFieldRow
+												{field}
+												value={getFieldValue(group.moduleId, field)}
+												highlighted={highlightedAnchor === `${group.moduleId}.${field.key}`}
+												{highlightSeq}
+												disabled={Boolean(field.disabled?.(modValues, modCtx))}
+												isModified={isFieldModified(group.moduleId, field)}
+												onChange={(next) => void handleFieldChange(group.moduleId, field, next)}
+												onReset={() => void handleFieldReset(group.moduleId, field)}
+												onAction={() => void handleFieldAction(group.moduleId, field)}
+											/>
+										{/each}
+
+										{#if advancedFields.length > 0}
+											<adw-expanderrow
+												class="m3-advanced-expander"
+												title="Advanced Options"
+												subtitle={`${advancedFields.length} additional option${advancedFields.length === 1 ? '' : 's'}${advModifiedCount > 0 ? ` · ${advModifiedCount} modified` : ''}`}
+												expanded={advExpanded}
+												onnotify-expanded={(w: any) => {
+													const next =
+														typeof w?.get_expanded === 'function'
+															? Boolean(w.get_expanded())
+															: Boolean(w?.expanded);
+													if (Boolean(expandedAdvanced[groupKey]) !== next) {
+														expandedAdvanced = { ...expandedAdvanced, [groupKey]: next };
+													}
+												}}
+											>
+												<box
+													type="prefix"
+													class="m3-pref-icon-well"
+													hexpand={false}
+													vexpand={false}
+													width-request={34}
+													height-request={34}
+													valign="center"
+													halign="center"
+												>
+													<MatIcon name="tune" size={17} center />
+												</box>
+												{#each advancedFields as field (`adv:${group.moduleId}.${field.key}`)}
+													<SettingsFieldRow
+														{field}
+														value={getFieldValue(group.moduleId, field)}
+														highlighted={highlightedAnchor === `${group.moduleId}.${field.key}`}
+														{highlightSeq}
+														disabled={Boolean(field.disabled?.(modValues, modCtx))}
+														isModified={isFieldModified(group.moduleId, field)}
+														onChange={(next) => void handleFieldChange(group.moduleId, field, next)}
+														onReset={() => void handleFieldReset(group.moduleId, field)}
+														onAction={() => void handleFieldAction(group.moduleId, field)}
+													/>
+												{/each}
+											</adw-expanderrow>
+										{/if}
+									</adw-preferencesgroup>
+								{/if}
+							{/each}
+
+							<!-- Related Settings Jump Cards -->
+							{#if relatedPageRows.length > 0}
+								<box class="m3-related-section" orientation="vertical" spacing={8} hexpand>
+									<label label="RELATED SETTINGS" xalign={0} class="m3-group-title" />
+									<box orientation="vertical" spacing={10} hexpand>
+										{#each relatedPageRows as row, rIdx (`relrow:${rIdx}`)}
+											<box spacing={10} homogeneous={!isCompact && row.length === 2} hexpand>
+												{#each row as rp (rp.page.id)}
+													<button
+														class="m3-related-card"
+														focusable
+														hexpand
+														aria-label={`Open related settings: ${rp.page.label}`}
+														onclick={() => navigateTo(rp.page.id)}
+													>
+														<box spacing={12} valign="center" hexpand>
+															<box
+																class={`m3-cat-badge m3-cat-${rp.category.color}`}
+																hexpand={false}
+																vexpand={false}
+																width-request={34}
+																height-request={34}
+																valign="center"
+																halign="center"
+															>
+																<MatIcon name={rp.page.icon} size={17} center />
+															</box>
+															<box orientation="vertical" spacing={2} hexpand valign="center">
+																<label label={rp.page.label} xalign={0} class="m3-related-title" ellipsize="end" />
+																<label label={rp.category.label} xalign={0} class="m3-related-sub" ellipsize="end" />
+															</box>
+															<MatIcon name="arrow_forward" size={16} class="m3-related-arrow" />
+														</box>
+													</button>
+												{/each}
+												{#if !isCompact && row.length === 1}
+													<box hexpand />
+												{/if}
+											</box>
+										{/each}
+									</box>
 								</box>
 							{/if}
-						{/each}
-
-						<!-- Native Libadwaita Preference Groups (styled with Sauce Glass) -->
-						{#each activePage.groups as group (`${group.moduleId}:${group.id}`)}
-							{@const modCtx = host.getModuleContext(group.moduleId)}
-							{@const modValues = host.getModuleSettings(group.moduleId)}
-							{@const visibleFields = group.fields.filter((f) => !f.visible || f.visible(modValues, modCtx))}
-							{#if visibleFields.length > 0}
-								<adw-preferencesgroup
-									title={group.title}
-									description={group.description ?? ''}
-								>
-									{#each visibleFields as field (`${group.moduleId}.${field.key}`)}
-										<SettingsFieldRow
-											{field}
-											value={getFieldValue(group.moduleId, field)}
-											highlighted={highlightedAnchor === `${group.moduleId}.${field.key}`}
-											disabled={Boolean(field.disabled?.(modValues, modCtx))}
-											isModified={isFieldModified(group.moduleId, field)}
-											onChange={(next) => void handleFieldChange(group.moduleId, field, next)}
-											onReset={() => void handleFieldReset(group.moduleId, field)}
-											onAction={() => void handleFieldAction(group.moduleId, field)}
-										/>
-									{/each}
-								</adw-preferencesgroup>
-							{/if}
-						{/each}
-					{/if}
-				</box>
-				</adw-clamp>
+						{/if}
+					</box>
+					</adw-clamp>
 				</scrolledwindow>
 			</box>
 			{/if}

@@ -6,6 +6,7 @@
 	 * - Scroll wheel adjusts volume, middle-click toggles mute, click opens `AudioPanel`,
 	 *   right-click / touch `longPress` opens lazy `ContextMenu`.
 	 */
+	import { useConfigRev } from './config-rev.svelte.ts';
 	import type { AudioContract } from './deps.types.ts';
 	import { animatePopover } from '#ui/motion';
 	import { setup } from '#ui/surface';
@@ -45,11 +46,15 @@
 	} = $props();
 
 	const resolvedCtx = $derived(ctx ?? getAudioContext());
-	const mergedConfig = $derived<AudioConfig>({
-		stepPercent: 5,
-		showPercent: true,
-		...(resolvedCtx?.config ?? {}),
-		...(config ?? {})
+	const cfgRev = useConfigRev(() => resolvedCtx);
+	const mergedConfig = $derived.by<AudioConfig>(() => {
+		void cfgRev.value;
+		return {
+			stepPercent: 5,
+			showPercent: true,
+			...(resolvedCtx?.config ?? {}),
+			...(config ?? {})
+		};
 	});
 	const audio = $derived<AudioContract | undefined>(
 		resolvedCtx?.useOptional<AudioContract>('audio') ?? host?.registry?.useOptional<AudioContract>('audio')
@@ -162,6 +167,7 @@
 	<button
 		class="shell-pill audio-pill"
 		class:warn={isOverdrive}
+		class:muted={audio.muted}
 		class:active={popOpen}
 		valign="center"
 		focusable
@@ -196,6 +202,7 @@
 					{host}
 					{config}
 					presentation="popover"
+					active={popOpen}
 					onClose={closePopover}
 				/>
 			</popover>

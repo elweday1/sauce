@@ -9,27 +9,24 @@ import {
 import tokensCss from '../../styles/tokens.css';
 import kitCss from '../kit.css';
 import glassManifest from '../../../presets/style/themes/glass/theme.json';
-import minimalManifest from '../../../presets/style/themes/minimal/theme.json';
-import brutalistManifest from '../../../presets/style/themes/brutalist/theme.json';
-import expressiveManifest from '../../../presets/style/themes/expressive/theme.json';
-import adwaitaManifest from '../../../presets/style/themes/adwaita/theme.json';
+import paperManifest from '../../../presets/style/themes/paper/theme.json';
+import inkManifest from '../../../presets/style/themes/ink/theme.json';
+import slateManifest from '../../../presets/style/themes/slate/theme.json';
 
-export type LabThemeId = 'glass' | 'minimal' | 'brutalist' | 'expressive' | 'adwaita';
+export type LabThemeId = 'glass' | 'paper' | 'ink' | 'slate';
 
 export const LAB_THEME_OPTIONS: Array<{ value: LabThemeId; label: string; blurDefault: boolean }> = [
-	{ value: 'glass', label: 'Liquid Glass', blurDefault: true },
-	{ value: 'minimal', label: 'Zen Monochrome', blurDefault: false },
-	{ value: 'brutalist', label: 'Swiss Brutalist', blurDefault: false },
-	{ value: 'expressive', label: 'M3 Expressive', blurDefault: true },
-	{ value: 'adwaita', label: 'Adwaita Sleek', blurDefault: true }
+	{ value: 'glass', label: 'Glass', blurDefault: true },
+	{ value: 'paper', label: 'Paper', blurDefault: false },
+	{ value: 'ink', label: 'Ink', blurDefault: false },
+	{ value: 'slate', label: 'Slate', blurDefault: true }
 ];
 
 const MANIFESTS: Record<LabThemeId, ThemeManifest> = {
 	glass: glassManifest as ThemeManifest,
-	minimal: minimalManifest as ThemeManifest,
-	brutalist: brutalistManifest as ThemeManifest,
-	expressive: expressiveManifest as ThemeManifest,
-	adwaita: adwaitaManifest as ThemeManifest
+	paper: paperManifest as ThemeManifest,
+	ink: inkManifest as ThemeManifest,
+	slate: slateManifest as ThemeManifest
 };
 
 const DEFAULT_DARK_PALETTE = {

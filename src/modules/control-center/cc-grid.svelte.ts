@@ -283,6 +283,7 @@ export class CcGridStore {
 
 	#undoStack = $state<CcUndoSnapshot[]>([]);
 	#toastSeq = 0;
+	#returnToEditFromAdd = false;
 
 	ctx = $state.raw<ModuleContext<Record<string, unknown>> | null>(null);
 	compositor = $state.raw<CompositorContract | null>(null);
@@ -418,6 +419,7 @@ export class CcGridStore {
 		this.editMode = false;
 		this.selectedId = null;
 		this.subpageStack = [];
+		this.#returnToEditFromAdd = false;
 		this.isOpen = false;
 		this.lastToast = null;
 		this.#undoStack = [];
@@ -508,6 +510,7 @@ export class CcGridStore {
 	openSubpage(id: string): void {
 		const clean = id.trim();
 		if (!clean) return;
+		this.#returnToEditFromAdd = clean === ADD_SUBPAGE_ID && this.editMode;
 		this.editMode = false;
 		this.selectedId = null;
 		if (this.activeSubpage === clean) return;
@@ -516,11 +519,17 @@ export class CcGridStore {
 
 	popSubpage(): boolean {
 		if (this.subpageStack.length === 0) return false;
+		const popped = this.subpageStack[this.subpageStack.length - 1];
 		this.subpageStack = this.subpageStack.slice(0, -1);
+		if (popped === ADD_SUBPAGE_ID && this.subpageStack.length === 0 && this.#returnToEditFromAdd) {
+			this.#returnToEditFromAdd = false;
+			this.editMode = true;
+		}
 		return true;
 	}
 
 	resetSubpages(): void {
+		this.#returnToEditFromAdd = false;
 		if (this.subpageStack.length > 0) {
 			this.subpageStack = [];
 		}
@@ -532,6 +541,7 @@ export class CcGridStore {
 		if (next) {
 			this.resetSubpages();
 		} else {
+			this.#returnToEditFromAdd = false;
 			this.selectedId = null;
 			this.lastToast = null;
 		}
@@ -620,7 +630,12 @@ export class CcGridStore {
 		if (this.removedIds.includes(id)) {
 			this.removedIds = this.removedIds.filter((x) => x !== id);
 		}
+		if (this.#returnToEditFromAdd || this.editMode) {
+			this.selectedId = id;
+		}
 		this.#persist();
+		const label = this.#getTileLabel(id);
+		this.#showToast(`Added ${label}`, true);
 		return true;
 	}
 
@@ -661,6 +676,9 @@ export class CcGridStore {
 		this.#undoStack = this.#undoStack.slice(0, -1);
 		this.items = prev.items;
 		this.removedIds = prev.removedIds;
+		if (this.selectedId && !prev.items.some((i) => i.id === this.selectedId)) {
+			this.selectedId = null;
+		}
 		this.#persist();
 		this.lastToast = null;
 		return true;

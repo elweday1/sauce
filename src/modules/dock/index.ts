@@ -7,6 +7,7 @@
 import { defineSettings, owned, type ModuleBehavior, type ModuleContext } from '#host';
 import { createWmBusClient } from '#ui';
 import type {
+	AudioContract,
 	CompositorContract,
 	InputModeContract,
 	WindowThumbsContract
@@ -41,16 +42,28 @@ export const dockModule: ModuleBehavior<Record<string, unknown>> = {
 				id: 'workspace/dock',
 				category: 'workspace',
 				label: 'Dock',
-				description: 'Edge placement, dodge-windows, icon size, and magnification',
+				description: 'Edge placement, auto-hide, icon size, folder stacks, and multi-monitor behavior',
 				icon: 'dock_to_bottom',
-				order: 20
+				order: 20,
+				keywords: [
+					'dock',
+					'taskbar',
+					'app bar',
+					'pinned apps',
+					'launcher',
+					'folder stacks',
+					'auto-hide',
+					'dodge'
+				],
+				relatedPages: ['workspace/bar', 'workspace/launcher', 'look-and-feel/theme']
 			}
 		],
 		groups: [
 			{
 				id: 'dock-behavior',
 				page: 'workspace/dock',
-				title: 'Dock Placement & Sizing',
+				title: 'Placement & Size',
+				description: 'Where the dock sits and how large its icons are. Changes apply instantly.',
 				order: 10,
 				fields: [
 					owned.select(
@@ -65,33 +78,111 @@ export const dockModule: ModuleBehavior<Record<string, unknown>> = {
 							label: 'Position',
 							description: 'Screen edge where the app dock is anchored',
 							icon: 'dock_to_bottom',
-							keywords: ['dock', 'position', 'edge', 'bottom', 'left', 'right']
+							keywords: ['dock', 'taskbar', 'position', 'edge', 'bottom', 'left', 'right', 'side']
 						}
 					),
+					owned.slider('iconSize', 38, {
+						label: 'Icon Size',
+						description: 'Size of pinned and running application icons',
+						icon: 'apps',
+						min: 24,
+						max: 72,
+						step: 2,
+						unit: 'px',
+						keywords: ['dock', 'icon', 'size', 'scale', 'big', 'small']
+					}),
+					owned.slider('margin', 8, {
+						label: 'Edge Margin',
+						description: 'Gap between the dock and the screen edge',
+						icon: 'margin',
+						min: 0,
+						max: 32,
+						step: 1,
+						unit: 'px',
+						keywords: ['dock', 'margin', 'gap', 'padding', 'floating', 'edge']
+					}),
+					owned.toggle('showSeparator', true, {
+						label: 'Separator Between Pinned & Running',
+						description: 'Draw a divider between pinned apps and running-only apps',
+						icon: 'horizontal_rule',
+						keywords: ['dock', 'separator', 'divider', 'pinned', 'running', 'line']
+					}),
+					owned.toggle('multiMonitor', false, {
+						label: 'Show on Every Monitor',
+						description: 'Mirror the dock on all displays instead of only the focused one',
+						icon: 'monitor',
+						keywords: ['dock', 'multi-monitor', 'multiple', 'displays', 'every', 'all screens', 'mirror']
+					})
+				]
+			},
+			{
+				id: 'dock-visibility',
+				page: 'workspace/dock',
+				title: 'Auto-Hide Behavior',
+				description: 'Reveal timing applies to Dodge Windows and Auto-Hide modes.',
+				order: 20,
+				fields: [
 					owned.select(
 						'visibility',
 						'dodge-windows',
 						[
-							{ value: 'always', label: 'Always Visible' },
-							{ value: 'dodge-windows', label: 'Dodge Windows' },
-							{ value: 'auto-hide', label: 'Auto-Hide' }
+							{ value: 'always', label: 'Always Visible', description: 'Reserves screen space' },
+							{ value: 'dodge-windows', label: 'Dodge Windows', description: 'Hide when windows overlap' },
+							{ value: 'auto-hide', label: 'Auto-Hide', description: 'Reveal on edge hover' }
 						],
 						{
 							label: 'Visibility',
-							description: 'Control when the dock automatically hides or dodges overlapping windows',
+							description: 'Keep the dock visible, hide it only when windows overlap, or always auto-hide',
 							icon: 'visibility',
-							keywords: ['dock', 'visibility', 'dodge', 'auto-hide', 'always']
+							keywords: ['dock', 'visibility', 'dodge', 'auto-hide', 'autohide', 'always', 'hide', 'reveal']
 						}
 					),
-					owned.slider('iconSize', 44, {
-						label: 'Icon Size',
-						description: 'Size of pinned and running application icons in pixels',
-						icon: 'apps',
-						min: 32,
-						max: 64,
-						step: 2,
-						unit: 'px',
-						keywords: ['dock', 'icon', 'size', 'scale']
+					owned.slider('dwellMs', 60, {
+						label: 'Reveal Delay',
+						description: 'How long the pointer must rest on the screen edge before the dock slides in',
+						icon: 'timer',
+						min: 0,
+						max: 1000,
+						step: 10,
+						unit: 'ms',
+						advanced: true,
+						keywords: ['dock', 'dwell', 'reveal', 'delay', 'hover', 'hot edge'],
+						visible: (v) => (v.visibility ?? 'dodge-windows') !== 'always'
+					}),
+					owned.slider('leaveDelayMs', 220, {
+						label: 'Hide Delay',
+						description: 'How long the dock stays after the pointer leaves before sliding away',
+						icon: 'hourglass_bottom',
+						min: 0,
+						max: 2000,
+						step: 20,
+						unit: 'ms',
+						advanced: true,
+						keywords: ['dock', 'leave', 'hide', 'delay', 'timeout'],
+						visible: (v) => (v.visibility ?? 'dodge-windows') !== 'always'
+					})
+				]
+			},
+			{
+				id: 'dock-stacks',
+				page: 'workspace/dock',
+				title: 'Folder Stacks',
+				description: 'Quick-access folders shown beside the Trash icon.',
+				order: 30,
+				fields: [
+					owned.toggle('showFolderStacks', true, {
+						label: 'Show Folder Stacks',
+						description: 'Show quick-access folder stacks beside Trash',
+						icon: 'folder_special',
+						keywords: ['dock', 'folder', 'stack', 'downloads', 'screenshots', 'fan', 'grid']
+					}),
+					owned.text('folderStacks', '~/Downloads, ~/Pictures/Screenshots', {
+						label: 'Stack Folders',
+						description: 'Comma-separated folder paths shown as stacks (use ~ for your home folder)',
+						icon: 'folder_open',
+						placeholder: '~/Downloads, ~/Pictures/Screenshots',
+						keywords: ['dock', 'folders', 'stacks', 'paths', 'downloads', 'documents'],
+						visible: (v) => v.showFolderStacks !== false
 					})
 				]
 			}
@@ -102,8 +193,9 @@ export const dockModule: ModuleBehavior<Record<string, unknown>> = {
 		const compositor = createWmBusClient(ctx) as unknown as CompositorContract;
 		const inputMode = ctx.useOptional<InputModeContract>('input-mode') ?? null;
 		const thumbs = ctx.useOptional<WindowThumbsContract>('window-thumbs') ?? null;
+		const audio = ctx.useOptional<AudioContract>('audio') ?? null;
 
-		dockStore.configure(ctx.config, ctx, compositor, inputMode, thumbs);
+		dockStore.configure(ctx.config, ctx, compositor, inputMode, thumbs, audio);
 
 		ctx.on('host:setting-changed', (ev) => {
 			if (ev.moduleId !== 'dock') return;

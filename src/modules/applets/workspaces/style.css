@@ -1,6 +1,7 @@
 /* ============================================================================
    WORKSPACES & WINDOW DOCK APPLET STYLES (src/modules/applets/workspaces/style.css)
-   Matches native .shell-pill geometry with zero nested borders across all 6 themes.
+   Unified single-capsule workspace track inside .shell-pill with circular/pill
+   workspace badges and crisp app icons across all themes.
    100% GTK 4.22.5 valid, ZERO `outline: none`.
    ============================================================================ */
 
@@ -8,112 +9,155 @@
 	padding: 0 7px;
 }
 
-.ws-dock,
-.ws-applet-dock {
-	padding: 0;
+box.shell-pill.ws-track {
+	min-height: 28px;
+	padding: 2px;
+	border-radius: var(--shell-radius-pill);
+}
+
+box.shell-pill.ws-track.vertical {
+	min-width: 28px;
+	min-height: 0;
+	padding: 2px;
 }
 
 .ws-panel-standalone {
 	padding: 14px;
 }
 
-box.shell-pill.ws-group {
-	padding: 0 4px;
+/* Occupied workspace segment inside the unified track */
+.ws-segment {
+	padding: 0;
+	border-radius: var(--shell-radius-pill);
+	background-color: transparent;
+	border: none;
+	transition: background-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1);
 }
 
-box.shell-pill.ws-group.vertical {
-	padding: 4px 2px;
+.ws-segment.vertical {
+	padding: 0;
 }
 
-box.shell-pill.ws-group.active {
-	background-color: var(--shell-pill-bg);
-	border-color: var(--shell-border);
-	box-shadow: none;
+.ws-segment.active {
+	background-color: color-mix(in srgb, var(--shell-tint-2) 90%, transparent);
 }
 
-box.shell-pill.ws-group.urgent,
-button.shell-pill.ws-empty-pill.urgent {
-	border-color: color-mix(in srgb, var(--shell-error) 75%, transparent);
+.ws-segment.urgent,
+button.ws-empty-btn.urgent {
+	box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--shell-error) 75%, transparent);
 	background-color: color-mix(in srgb, var(--shell-error) 18%, var(--shell-pill-bg));
 }
 
-button.shell-pill.ws-empty-pill,
-button.shell-pill.ws-overflow-btn {
-	color: var(--shell-fg-muted);
-}
-
-button.ws-idx-btn {
-	min-width: 0;
-	min-height: 21px;
-	padding: 0 4px;
-	border-radius: var(--shell-radius-xs);
+/* Workspace index badges (both occupied & empty) + optional overview toggle */
+button.ws-idx-btn,
+button.ws-empty-btn,
+button.ws-icon-btn {
+	min-width: 22px;
+	min-height: 22px;
+	padding: 0;
+	border-radius: var(--shell-radius-chip);
 	background-color: transparent;
 	background-image: none;
 	border: none;
 	box-shadow: none;
 	color: var(--shell-fg-muted);
 	transition:
-		background-color var(--shell-dur-fast) ease,
-		color var(--shell-dur-fast) ease,
+		background-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
+		box-shadow var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
+		color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
 		transform var(--shell-dur-micro) cubic-bezier(0.2, 0, 0, 1);
 }
 
-button.ws-idx-btn:hover {
+button.ws-overflow-btn {
+	padding: 0 5px;
+}
+
+button.ws-idx-btn:hover,
+button.ws-empty-btn:hover,
+button.ws-icon-btn:hover {
 	background-color: var(--shell-tint-2);
 	color: var(--shell-fg);
 }
 
-button.ws-idx-btn:active {
-	transform: scale(0.92);
+button.ws-idx-btn:active,
+button.ws-empty-btn:active,
+button.ws-icon-btn:active {
+	transform: scale(0.93);
 }
 
 button.ws-idx-btn.active {
-	padding: 0 6px;
-	background-color: var(--shell-primary);
-	color: var(--shell-on-primary);
+	background-color: color-mix(in srgb, var(--shell-primary) 16%, transparent);
+	color: var(--shell-fg);
 	font-weight: 700;
+}
+
+button.ws-empty-btn.active,
+button.ws-icon-btn.active {
+	background-color: color-mix(in srgb, var(--shell-primary) 18%, var(--shell-tint-2));
+	box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--shell-primary) 32%, transparent);
+	color: var(--shell-fg);
+	font-weight: 700;
+}
+
+button.ws-idx-btn.active:hover,
+button.ws-empty-btn.active:hover,
+button.ws-icon-btn.active:hover {
+	background-color: color-mix(in srgb, var(--shell-primary) 24%, var(--shell-tint-2));
+	color: var(--shell-fg);
 }
 
 .ws-idx-label {
-	font-size: var(--shell-text-sm);
-	font-weight: 700;
+	font-size: var(--shell-text-xs);
+	font-weight: 600;
 	color: var(--shell-fg-muted);
+	opacity: 0.78;
 }
 
 .ws-idx-label.active {
-	color: var(--shell-on-primary);
+	color: color-mix(in srgb, var(--shell-primary) 70%, var(--shell-fg));
+	font-weight: 700;
+	opacity: 1;
 }
 
-.ws-sep {
-	min-width: 1px;
-	min-height: 12px;
-	margin: 0 2px 0 1px;
-	background-color: var(--shell-tint-3);
+button.ws-idx-btn:hover .ws-idx-label,
+button.ws-empty-btn:hover .ws-idx-label {
+	opacity: 1;
+	color: var(--shell-fg);
 }
 
-.ws-sep.vertical {
-	min-width: 12px;
-	min-height: 1px;
-	margin: 2px 0 1px 0;
+.ws-overflow-btn {
+	color: var(--shell-fg-muted);
 }
 
+.ws-apps-row {
+	background-color: transparent;
+}
+
+/* App chips */
 button.ws-app-chip {
-	min-width: 0;
+	min-width: 22px;
 	min-height: 22px;
-	padding: 0 3px;
-	border-radius: var(--shell-radius-xs);
+	padding: 0;
+	border-radius: var(--shell-radius-chip);
 	background-color: transparent;
 	background-image: none;
 	border: none;
 	box-shadow: none;
 	color: var(--shell-fg);
+	opacity: 0.58;
 	transition:
-		background-color var(--shell-dur-fast) ease,
-		color var(--shell-dur-fast) ease,
+		opacity var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
+		background-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
+		box-shadow var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
 		transform var(--shell-dur-micro) cubic-bezier(0.2, 0, 0, 1);
 }
 
+button.ws-app-chip.ws-active {
+	opacity: 0.68;
+}
+
 button.ws-app-chip:hover {
+	opacity: 1;
 	background-color: var(--shell-tint-2);
 }
 
@@ -122,16 +166,38 @@ button.ws-app-chip:active {
 }
 
 button.ws-app-chip.focused {
-	padding: 0 6px 0 4px;
-	background-color: var(--shell-tint-3);
+	opacity: 1;
+	background-color: color-mix(in srgb, var(--shell-fg) 16%, var(--shell-tint-3));
+	box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--shell-primary) 58%, transparent);
+}
+
+button.ws-app-chip.focused.has-label {
+	padding: 0 7px 0 4px;
 }
 
 button.ws-app-chip.focused:hover {
-	background-color: var(--shell-tint-3);
+	background-color: color-mix(in srgb, var(--shell-fg) 22%, var(--shell-tint-3));
 }
 
 button.ws-app-chip.urgent {
+	opacity: 1;
 	background-color: var(--shell-danger-bg);
+	box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--shell-danger) 60%, transparent);
+}
+
+.ws-icon-clip {
+	border-radius: var(--shell-radius-xs);
+}
+
+.ws-monogram {
+	border-radius: var(--shell-radius-xs);
+	background-color: color-mix(in srgb, var(--shell-primary) 18%, var(--shell-tint-2));
+}
+
+.ws-monogram-lbl {
+	font-size: var(--shell-text-xs);
+	font-weight: 800;
+	color: var(--shell-fg);
 }
 
 .ws-focused-app {
@@ -145,27 +211,27 @@ button.ws-app-chip.urgent {
 }
 
 .ws-count-badge {
-	font-size: calc(var(--shell-font-size) * 0.67);
-	font-weight: 800;
-	min-width: 0;
-	min-height: 0;
-	padding: 0 3px;
-	border-radius: var(--shell-radius-chip, 999px);
+	font-size: calc(var(--shell-font-size) * 0.58);
+	font-weight: 700;
+	min-width: 11px;
+	min-height: 11px;
+	padding: 0 2px;
+	border-radius: var(--shell-radius-chip);
 	color: var(--shell-fg);
-	background-color: var(--shell-surface);
-	border: 1px solid var(--shell-border-strong);
+	background-color: color-mix(in srgb, var(--shell-surface-solid) 88%, transparent);
+	border: 1px solid var(--shell-border);
 }
 
 .ws-count-badge.focused {
-	background-color: var(--shell-secondary);
-	border-color: var(--shell-surface);
-	color: var(--shell-on-secondary);
+	background-color: color-mix(in srgb, var(--shell-primary) 24%, var(--shell-surface-solid));
+	border-color: color-mix(in srgb, var(--shell-primary) 44%, transparent);
+	color: var(--shell-fg);
 }
 
 .ws-float-dot {
 	min-width: 4px;
 	min-height: 4px;
-	border-radius: var(--shell-radius-chip, 999px);
+	border-radius: var(--shell-radius-chip);
 	background-color: var(--shell-secondary);
 }
 

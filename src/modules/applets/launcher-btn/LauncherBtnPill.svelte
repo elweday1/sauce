@@ -265,9 +265,7 @@
 	}
 
 	function triggerBuiltinOrOverview(): void {
-		const hasLauncher = Boolean(
-			resolvedCtx?.getActiveModules?.().some((m) => m.id === 'launcher')
-		);
+		const hasLauncher = Boolean(resolvedCtx?.hasCapability?.('launcher'));
 		if (hasLauncher) {
 			resolvedCtx?.emit('launcher:toggle');
 			return;
@@ -362,7 +360,7 @@
 				label: 'Clipboard History',
 				icon: 'content_paste',
 				action: () =>
-					resolvedCtx?.emit('bar:open-panel', { id: 'control-center', subpage: 'clipboard' })
+					resolvedCtx?.emit('panel:open', { capability: 'control-center', subpage: 'clipboard' })
 			},
 			{
 				id: 'bar-edit',
@@ -388,7 +386,7 @@
 				label: 'Accessibility',
 				icon: 'accessibility_new',
 				action: () =>
-					resolvedCtx?.emit('bar:open-panel', { id: 'control-center', subpage: 'a11y' })
+					resolvedCtx?.emit('panel:open', { capability: 'control-center', subpage: 'a11y' })
 			},
 			{
 				id: 'lock',

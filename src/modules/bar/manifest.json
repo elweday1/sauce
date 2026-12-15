@@ -1,10 +1,12 @@
 {
   "id": "bar",
   "kind": "ui-host",
+  "provides": "bar-host",
   "meta": {
     "label": "Shell Bar",
     "icon": "toolbar",
-    "description": "Adaptive multi-edge desktop bar with shared lazy popover host"
+    "description": "Adaptive multi-edge desktop bar with shared lazy popover host",
+    "mountPriority": "immediate"
   },
   "optional": {
     "capabilities": ["compositor", "input-mode", "session"]

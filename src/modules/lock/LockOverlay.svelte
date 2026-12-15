@@ -13,6 +13,7 @@
 	import {
 		AuthScreen,
 		CoverImage,
+		getA11yStore,
 		MatIcon,
 		type A11ySettingsState,
 		type AuthScreenMonitor
@@ -42,7 +43,8 @@
 	const inputMode = $derived(lockController.getInputMode(ctx));
 	const portal = $derived(lockController.getPortal(ctx));
 
-	const isTablet = $derived(Boolean(inputMode?.tabletMode));
+	const a11yStore = getA11yStore();
+	const isTablet = $derived(Boolean(a11yStore.current.largeTargets));
 	const showOskBtn = $derived(
 		Boolean(inputMode && (inputMode.oskAvailable || inputMode.tabletMode || inputMode.hasTouch))
 	);
@@ -183,6 +185,13 @@
 		}
 		return '';
 	});
+
+	function formatDurationSec(sec: number): string {
+		const s = Math.max(0, Math.floor(sec));
+		const mins = Math.floor(s / 60);
+		const rem = s % 60;
+		return `${mins}:${rem < 10 ? '0' : ''}${rem}`;
+	}
 
 	async function handleSubmit(pw?: string): Promise<void> {
 		const secret = pw ?? lockController.passwordBuffer;
@@ -326,6 +335,7 @@
 		isLockedOut={lockController.isLockedOut}
 		lockoutRemainingSec={lockController.lockoutRemainingSec}
 		errorMessage={lockController.errorMessage}
+		errorSeq={lockController.errorSeq}
 		statusLine={activeStatusLine}
 		statusClickable={lockController.fingerprintRetryExhausted}
 		statusAriaLabel="Retry fingerprint authentication"
@@ -362,8 +372,13 @@
 	>
 		{#snippet identityExtra()}
 			{#if lockController.fingerprintEnabled && (auth?.fprintAvailable || lockController.fingerprintStatus)}
+				{@const fprintError =
+					lockController.fingerprintState === 'no-match' ||
+					lockController.fingerprintState === 'locked-out'}
 				<button
 					class="lock-fprint-btn"
+					class:error={fprintError}
+					class:retry={lockController.fingerprintRetryExhausted}
 					focusable
 					aria-label={lockController.fingerprintRetryExhausted
 						? 'Retry fingerprint authentication'
@@ -376,10 +391,7 @@
 					<MatIcon
 						name="fingerprint"
 						size={18}
-						class={lockController.fingerprintState === 'no-match' ||
-						lockController.fingerprintState === 'locked-out'
-							? 'shell-danger-icon'
-							: 'shell-primary-icon'}
+						class={fprintError ? 'shell-danger-icon' : 'shell-primary-icon'}
 					/>
 				</button>
 			{/if}
@@ -464,7 +476,17 @@
 							</box>
 						</box>
 						{#if media.durationSec > 0}
-							<progressbar class="lock-media-progress" fraction={mediaFrac} />
+							<box orientation="vertical" spacing={4}>
+								<progressbar class="lock-media-progress" fraction={mediaFrac} />
+								<box>
+									<label class="lock-media-time shell-num" xalign={0} hexpand>
+										{formatDurationSec(media.positionSec)}
+									</label>
+									<label class="lock-media-time shell-num" xalign={1}>
+										{formatDurationSec(media.durationSec)}
+									</label>
+								</box>
+							</box>
 						{/if}
 					</box>
 				</overlay>

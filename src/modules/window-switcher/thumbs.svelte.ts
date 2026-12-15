@@ -8,9 +8,22 @@
  */
 
 import { findNativeBinary } from '#host/native';
+import {
+	createDmabufSocketServer,
+	type DmabufFrameMetadata,
+	type DmabufFramePayload,
+	type DmabufReceiverHandle
+} from '#sys/dmabuf';
 import { readBytes } from '#sys/fs';
 import { spawn, type ChildProcess } from '#sys/process';
-import { paintableFromRgbBytes, releasePaintable, type PaintableHandle } from '#ui/image';
+import {
+	paintableFromDmabuf,
+	paintableFromRgbaBytes,
+	paintableFromRgbBytes,
+	releasePaintable,
+	supportsDmabufTexture,
+	type PaintableHandle
+} from '#ui/image';
 import type {
 	WindowThumbEntry,
 	WindowThumbLookupTarget,
@@ -27,17 +40,20 @@ interface ShellThumbMsg {
 	height?: number;
 }
 
-const MAX_TEXTURE_CACHE_ENTRIES = 48;
+const MAX_TEXTURE_CACHE_ENTRIES = 24;
 const MAX_CAPTURE_APP_CACHE_ENTRIES = 64;
+const IDLE_EXIT_MS = 45_000;
 
 class WindowThumbsService implements WindowThumbsContract {
 	available = $state(true);
 	version = $state(0);
 
 	private proc: ChildProcess | null = null;
+	private dmabufServer: DmabufReceiverHandle | null = null;
 	private ioAbort: AbortController | null = null;
 	private started = false;
 	private destroyed = false;
+	private streaming = false;
 	private entrySeq = 0;
 
 	private readonly byId = new Map<string, WindowThumbEntry>();
@@ -48,6 +64,32 @@ class WindowThumbsService implements WindowThumbsContract {
 	private lastCaptureAllMs = 0;
 	private readonly lastCaptureAppMs = new Map<string, number>();
 	private versionBumpTimer: ReturnType<typeof setTimeout> | null = null;
+	private idleExitTimer: ReturnType<typeof setTimeout> | null = null;
+
+	private clearIdleExitTimer(): void {
+		if (this.idleExitTimer !== null) {
+			clearTimeout(this.idleExitTimer);
+			this.idleExitTimer = null;
+		}
+	}
+
+	private scheduleIdleExit(): void {
+		this.clearIdleExitTimer();
+		if (this.destroyed || this.streaming || !this.started || !this.proc) return;
+		this.idleExitTimer = setTimeout(() => {
+			this.idleExitTimer = null;
+			if (!this.destroyed && !this.streaming && this.started && this.proc) {
+				this.stopIdleProcess();
+			}
+		}, IDLE_EXIT_MS);
+	}
+
+	private clearTextureCache(): void {
+		for (const entry of this.textureCache.values()) {
+			releasePaintable(entry.texture);
+		}
+		this.textureCache.clear();
+	}
 
 	private scheduleVersionBump(): void {
 		if (this.versionBumpTimer !== null) return;
@@ -73,7 +115,19 @@ class WindowThumbsService implements WindowThumbsContract {
 			if (!this.ioAbort) {
 				this.ioAbort = new AbortController();
 			}
-			const proc = spawn([binPath], {
+			this.dmabufServer?.close();
+			const srv = createDmabufSocketServer(null, (meta, payload) =>
+				this.handleDmabufFrame(meta, payload)
+			);
+			this.dmabufServer = srv?.handle ?? null;
+			const args = srv
+				? [
+						'--dmabuf-sock',
+						srv.sockPath,
+						...(supportsDmabufTexture() ? ['--dmabuf-zerocopy'] : [])
+					]
+				: [];
+			const proc = spawn([binPath, ...args], {
 				stdout: 'pipe',
 				stderr: 'ignore',
 				env: { LD_PRELOAD: undefined, FONTCONFIG_FILE: undefined }
@@ -94,12 +148,54 @@ class WindowThumbsService implements WindowThumbsContract {
 		}
 	}
 
-	private cleanupProcess(): void {
+	private shutdownProcess(proc: ChildProcess): void {
+		this.dmabufServer?.close();
+		this.dmabufServer = null;
+		const killTimer = setTimeout(() => {
+			try {
+				proc.kill?.('SIGKILL');
+			} catch {
+				// ignore
+			}
+		}, 350);
+		void proc.exited
+			.finally(() => {
+				clearTimeout(killTimer);
+			})
+			.catch(() => {});
+		void proc
+			.writeStdin('quit\n')
+			.catch(() => {})
+			.finally(() => {
+				try {
+					void proc.closeStdin?.();
+				} catch {
+					// ignore
+				}
+			});
+	}
+
+	private stopIdleProcess(): void {
+		this.clearIdleExitTimer();
 		const proc = this.proc;
+		if (!proc) return;
 		this.proc = null;
 		this.started = false;
 		this.writing = false;
 		this.writeQueue.length = 0;
+		this.shutdownProcess(proc);
+	}
+
+	private cleanupProcess(): void {
+		this.clearIdleExitTimer();
+		const proc = this.proc;
+		this.proc = null;
+		this.started = false;
+		this.streaming = false;
+		this.writing = false;
+		this.writeQueue.length = 0;
+		this.dmabufServer?.close();
+		this.dmabufServer = null;
 
 		try {
 			void proc?.closeStdin?.();
@@ -145,6 +241,8 @@ class WindowThumbsService implements WindowThumbsContract {
 
 		if (msg.type === 'closed' && typeof msg.id === 'string' && msg.id) {
 			const deleted = this.byId.delete(msg.id);
+			const prevTex = this.textureCache.get(msg.id);
+			if (prevTex) releasePaintable(prevTex.texture);
 			this.textureCache.delete(msg.id);
 			if (deleted) {
 				this.scheduleVersionBump();
@@ -185,6 +283,9 @@ class WindowThumbsService implements WindowThumbsContract {
 		}
 		if (!this.writing) {
 			void this.drainWriteQueue();
+		}
+		if (!this.streaming) {
+			this.scheduleIdleExit();
 		}
 	}
 
@@ -243,10 +344,19 @@ class WindowThumbsService implements WindowThumbsContract {
 		this.enqueueCommand(`capture ${clean}`);
 	}
 
+	startStreamAll(): void {
+		if (!this.available || this.destroyed) return;
+		this.streaming = true;
+		this.clearIdleExitTimer();
+		this.enqueueCommand('stream-all');
+	}
+
 	startStreamApp(appId: string): void {
 		if (!this.available || this.destroyed) return;
 		const clean = appId.trim().replace(/[\r\n]/g, '');
 		if (!clean) return;
+		this.streaming = true;
+		this.clearIdleExitTimer();
 		this.enqueueCommand(`stream-app ${clean}`);
 	}
 
@@ -254,12 +364,19 @@ class WindowThumbsService implements WindowThumbsContract {
 		if (!this.available || this.destroyed) return;
 		const clean = String(id).trim().replace(/[\r\n]/g, '');
 		if (!clean) return;
+		this.streaming = true;
+		this.clearIdleExitTimer();
 		this.enqueueCommand(`stream ${clean}`);
 	}
 
 	stopStream(): void {
-		if (!this.available || this.destroyed || !this.started) return;
+		this.streaming = false;
+		if (!this.available || this.destroyed || !this.started) {
+			this.clearIdleExitTimer();
+			return;
+		}
 		this.enqueueCommand('stream-stop');
+		this.scheduleIdleExit();
 	}
 
 	getThumb(win: WindowThumbLookupTarget): WindowThumbEntry | null {
@@ -289,6 +406,71 @@ class WindowThumbsService implements WindowThumbsContract {
 
 	getThumbPath(win: WindowThumbLookupTarget): string | null {
 		return this.getThumb(win)?.path ?? null;
+	}
+
+	/**
+	 * Decodes a binary PPM (`P6`) file directly into an opaque GPU `PaintableHandle` asynchronously —
+	 * ZERO `gdk-pixbuf`, ZERO `glycin`/`bwrap` sandbox subprocesses, ZERO main-thread blocking!
+	 */
+	private cacheTexture(id: string, version: number, tex: PaintableHandle): void {
+		const prev = this.textureCache.get(id);
+		if (prev) releasePaintable(prev.texture);
+		this.textureCache.delete(id);
+		this.textureCache.set(id, { version, texture: tex });
+		while (this.textureCache.size > MAX_TEXTURE_CACHE_ENTRIES) {
+			const oldest = this.textureCache.keys().next().value;
+			if (oldest === undefined) break;
+			const evicted = this.textureCache.get(oldest);
+			this.textureCache.delete(oldest);
+			if (evicted) releasePaintable(evicted.texture);
+		}
+		this.scheduleVersionBump();
+	}
+
+	private handleDmabufFrame(meta: DmabufFrameMetadata, payload: DmabufFramePayload): void {
+		if (payload.kind === 'dmabuf' && (this.destroyed || !meta.id)) {
+			paintableFromDmabuf({
+				width: 0,
+				height: 0,
+				fourcc: 0,
+				modifierLo: 0,
+				modifierHi: 0,
+				fds: payload.fds,
+				offsets: [],
+				strides: []
+			});
+			return;
+		}
+		if (this.destroyed || !meta.id) return;
+
+		const tex: PaintableHandle | null =
+			payload.kind === 'dmabuf'
+				? paintableFromDmabuf({
+						width: meta.width,
+						height: meta.height,
+						fourcc: meta.fourcc ?? 0,
+						modifierLo: meta.modifierLo ?? 0,
+						modifierHi: meta.modifierHi ?? 0,
+						fds: payload.fds,
+						offsets: meta.offsets ?? [],
+						strides: meta.strides ?? [],
+						premultiplied: true
+					})
+				: paintableFromRgbaBytes(payload.rgba, meta.width, meta.height, meta.width * 4);
+		if (!tex) return;
+
+		this.entrySeq += 1;
+		const entry: WindowThumbEntry = {
+			id: meta.id,
+			appId: typeof meta.appId === 'string' ? meta.appId : '',
+			title: typeof meta.title === 'string' ? meta.title : '',
+			path: '',
+			width: typeof meta.width === 'number' && meta.width > 0 ? meta.width : 0,
+			height: typeof meta.height === 'number' && meta.height > 0 ? meta.height : 0,
+			version: this.entrySeq
+		};
+		this.byId.set(entry.id, entry);
+		this.cacheTexture(entry.id, entry.version, tex);
 	}
 
 	/**
@@ -350,18 +532,7 @@ class WindowThumbsService implements WindowThumbsContract {
 				// Only cache if this entry is still current
 				const cur = this.byId.get(entry.id);
 				if (cur && cur.version === entry.version) {
-					const prev = this.textureCache.get(entry.id);
-					if (prev) releasePaintable(prev.texture);
-					this.textureCache.delete(entry.id);
-					this.textureCache.set(entry.id, { version: entry.version, texture: tex });
-					while (this.textureCache.size > MAX_TEXTURE_CACHE_ENTRIES) {
-						const oldest = this.textureCache.keys().next().value;
-						if (oldest === undefined) break;
-						const evicted = this.textureCache.get(oldest);
-						this.textureCache.delete(oldest);
-						if (evicted) releasePaintable(evicted.texture);
-					}
-					this.scheduleVersionBump();
+					this.cacheTexture(entry.id, entry.version, tex);
 				} else {
 					releasePaintable(tex);
 				}
@@ -386,19 +557,25 @@ class WindowThumbsService implements WindowThumbsContract {
 			return cached.texture;
 		}
 
-		// Kick off zero-subprocess async decode; returns cached previous frame (if any) until ready
-		this.decodePpmTextureAsync(entry);
+		// Kick off zero-subprocess async decode for SHM/PPM fallback; DMA-BUF populates cacheTexture directly
+		if (entry.path) {
+			this.decodePpmTextureAsync(entry);
+		}
 		return cached?.texture ?? null;
 	}
 
 	reset(): void {
+		this.clearIdleExitTimer();
 		this.destroyed = false;
 		this.available = true;
+		this.streaming = false;
 		this.lastCaptureAllMs = 0;
 	}
 
 	destroy(): void {
 		this.destroyed = true;
+		this.streaming = false;
+		this.clearIdleExitTimer();
 		if (this.versionBumpTimer !== null) {
 			clearTimeout(this.versionBumpTimer);
 			this.versionBumpTimer = null;
@@ -411,26 +588,12 @@ class WindowThumbsService implements WindowThumbsContract {
 			this.started = false;
 			this.writing = false;
 			this.writeQueue.length = 0;
-			void proc
-				.writeStdin('quit\n')
-				.catch(() => {})
-				.finally(() => {
-					try {
-						void proc.closeStdin?.();
-					} catch {
-						// ignore
-					}
-					try {
-						proc.kill?.('SIGKILL');
-					} catch {
-						// ignore
-					}
-				});
+			this.shutdownProcess(proc);
 		} else {
 			this.cleanupProcess();
 		}
 		this.byId.clear();
-		this.textureCache.clear();
+		this.clearTextureCache();
 		this.pendingLoads.clear();
 		this.lastCaptureAppMs.clear();
 		this.lastCaptureAllMs = 0;

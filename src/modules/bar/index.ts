@@ -5,7 +5,13 @@
  * Uses `children(config)` so ONLY the submodules configured in `config.kdl` are ever loaded.
  */
 
-import { defineSettings, owned, type ModuleBehavior, type ModuleContext } from '#host';
+import {
+	defineSettings,
+	normalizeCapabilityKey,
+	owned,
+	type ModuleBehavior,
+	type ModuleContext
+} from '#host';
 import { createWmBusClient } from '#ui';
 import type { CompositorContract, InputModeContract, SessionContract } from './deps.types.ts';
 import { barPopouts } from './bar-popouts.svelte.ts';
@@ -31,6 +37,18 @@ export {
 } from './bar-state.svelte.ts';
 
 const VALID_SECTIONS = new Set<string>(['start', 'center', 'end']);
+
+/** Config keys (camelCase + KDL kebab-case) that define pill layout rather than look/behavior. */
+const LAYOUT_KEYS = new Set<string>([
+	'start',
+	'center',
+	'end',
+	'pinned',
+	'centerLeft',
+	'center-left',
+	'centerRight',
+	'center-right'
+]);
 
 let barFocusHandler: ((monitorKey?: string) => boolean) | null = null;
 
@@ -70,16 +88,32 @@ export const barModule: ModuleBehavior<Record<string, unknown>> = {
 				id: 'workspace/bar',
 				category: 'workspace',
 				label: 'Bar',
-				description: 'Position, height, floating glass, outer margin, and auto-hide',
+				description:
+					'Edge, size, floating glass, spacing, auto-hide behavior, display notch, and pill layout',
 				icon: 'web_asset',
-				order: 10
+				order: 10,
+				keywords: [
+					'bar',
+					'panel',
+					'topbar',
+					'top bar',
+					'status bar',
+					'statusbar',
+					'pills',
+					'notch',
+					'floating',
+					'auto-hide',
+					'widgets'
+				],
+				relatedPages: ['workspace/dock', 'workspace/clock-weather', 'look-and-feel/theme']
 			}
 		],
 		groups: [
 			{
 				id: 'bar-layout',
 				page: 'workspace/bar',
-				title: 'Bar Layout & Appearance',
+				title: 'Position & Size',
+				description: 'Where the bar sits and how thick it is. Changes apply instantly.',
 				order: 10,
 				fields: [
 					owned.select(
@@ -93,64 +127,161 @@ export const barModule: ModuleBehavior<Record<string, unknown>> = {
 						],
 						{
 							label: 'Position',
-							description: 'Screen edge where the status bar is anchored',
+							description: 'Screen edge where the bar is anchored (Left / Right gives a vertical bar)',
 							icon: 'web_asset',
-							keywords: ['bar', 'position', 'edge', 'top', 'bottom', 'left', 'right']
+							keywords: ['bar', 'panel', 'position', 'edge', 'top', 'bottom', 'left', 'right', 'vertical']
 						}
 					),
-					owned.slider('height', 38, {
+					owned.slider('height', 36, {
 						label: 'Bar Height',
 						description: 'Thickness of the bar in logical pixels',
 						icon: 'height',
-						min: 28,
-						max: 56,
+						min: 24,
+						max: 72,
 						step: 1,
 						unit: 'px',
-						keywords: ['bar', 'height', 'size', 'thickness']
+						keywords: ['bar', 'height', 'size', 'thickness', 'width', 'compact', 'large']
 					}),
+					owned.slider('spacing', 4, {
+						label: 'Pill Spacing',
+						description: 'Gap between neighboring pills inside the bar',
+						icon: 'space_bar',
+						min: 0,
+						max: 24,
+						step: 1,
+						unit: 'px',
+						keywords: ['bar', 'spacing', 'gap', 'pills', 'density', 'padding']
+					}),
+					owned.slider('notchWidth', 0, {
+						label: 'Display Notch Width',
+						description:
+							'Reserve a gap in the center of a horizontal bar for a camera notch or cutout (0 disables)',
+						icon: 'smartphone',
+						min: 0,
+						max: 800,
+						step: 10,
+						unit: 'px',
+						advanced: true,
+						keywords: ['bar', 'notch', 'cutout', 'camera', 'macbook', 'center gap'],
+						visible: (v) => v.position !== 'left' && v.position !== 'right'
+					}),
+					owned.slider('narrowThresholdPx', 1100, {
+						label: 'Narrow-Screen Threshold',
+						description:
+							'Screens narrower than this collapse lower-priority pills into the overflow menu',
+						icon: 'devices',
+						min: 480,
+						max: 2560,
+						step: 20,
+						unit: 'px',
+						advanced: true,
+						keywords: ['bar', 'overflow', 'narrow', 'portrait', 'responsive', 'collapse', 'threshold']
+					})
+				]
+			},
+			{
+				id: 'bar-appearance',
+				page: 'workspace/bar',
+				title: 'Floating Glass & Opacity',
+				order: 20,
+				fields: [
 					owned.toggle('floating', true, {
 						label: 'Floating Glass',
-						description: 'Detach the bar from screen edges with rounded corners',
+						description: 'Detach the bar from screen edges as a rounded glass pill',
 						icon: 'rounded_corner',
-						keywords: ['bar', 'floating', 'pill', 'glass', 'detached']
+						keywords: ['bar', 'floating', 'pill', 'glass', 'detached', 'rounded', 'island']
 					}),
-					owned.slider('margin', 8, {
+					owned.slider('margin', 6, {
 						label: 'Outer Margin',
 						description: 'Gap between the floating bar and screen edges',
 						icon: 'margin',
 						min: 0,
-						max: 20,
+						max: 32,
 						step: 1,
 						unit: 'px',
-						keywords: ['bar', 'margin', 'gap', 'padding', 'floating']
+						keywords: ['bar', 'margin', 'gap', 'padding', 'floating', 'inset'],
+						visible: (v) => v.floating !== false
 					}),
-					owned.toggle('defloatOnMaximize', true, {
+					owned.toggle('defloatOnMaximize', false, {
 						label: 'Defloat on Maximize',
-						description: 'Dock the floating bar flush against the edge when a window is maximized',
+						description: 'Snap the floating bar flush to the edge while a window is maximized',
 						icon: 'fullscreen',
-						keywords: ['bar', 'defloat', 'maximize', 'dock', 'edge']
+						keywords: ['bar', 'defloat', 'maximize', 'dock', 'edge', 'flush', 'fullscreen'],
+						visible: (v) => v.floating !== false
 					}),
-					owned.toggle('adaptiveOpacity', true, {
+					owned.toggle('adaptiveOpacity', false, {
 						label: 'Adaptive Opacity',
-						description: 'Adjust bar glass opacity based on wallpaper luminance and window overlap',
+						description:
+							'Adapt bar glass to wallpaper brightness and make it more opaque over maximized windows',
 						icon: 'opacity',
-						keywords: ['bar', 'opacity', 'adaptive', 'transparency', 'glass']
+						keywords: ['bar', 'opacity', 'adaptive', 'transparency', 'glass', 'luminance', 'light wallpaper']
 					}),
+					owned.toggle('dimInactiveOutputs', true, {
+						label: 'Dim Bars on Other Monitors',
+						description: 'Fade the bar on monitors that do not have keyboard focus (multi-monitor only)',
+						icon: 'monitor',
+						keywords: ['bar', 'dim', 'inactive', 'monitor', 'multi-monitor', 'focus', 'secondary display']
+					})
+				]
+			},
+			{
+				id: 'bar-visibility',
+				page: 'workspace/bar',
+				title: 'Auto-Hide & Behavior',
+				description: 'Reveal timing for Auto-Hide and Dodge modes, plus popover memory caching.',
+				order: 30,
+				fields: [
 					owned.select(
 						'visibility',
 						'always',
 						[
-							{ value: 'always', label: 'Always' },
-							{ value: 'auto-hide', label: 'Auto-Hide' },
-							{ value: 'dodge-windows', label: 'Dodge' }
+							{ value: 'always', label: 'Always Visible', description: 'Reserves screen space' },
+							{ value: 'auto-hide', label: 'Auto-Hide', description: 'Reveal on edge hover' },
+							{ value: 'dodge-windows', label: 'Dodge Windows', description: 'Hide when windows overlap' }
 						],
 						{
 							label: 'Visibility',
-							description: 'Keep bar visible, auto-hide, or dodge maximized windows',
+							description: 'Keep the bar visible, auto-hide it, or hide only when windows overlap it',
 							icon: 'visibility_off',
-							keywords: ['bar', 'autohide', 'auto-hide', 'visibility', 'dodge', 'hide']
+							keywords: ['bar', 'autohide', 'auto-hide', 'visibility', 'dodge', 'hide', 'reveal', 'fullscreen']
 						}
-					)
+					),
+					owned.slider('dwellMs', 150, {
+						label: 'Reveal Delay',
+						description: 'How long the pointer must rest on the screen edge before the bar slides in',
+						icon: 'timer',
+						min: 0,
+						max: 1000,
+						step: 10,
+						unit: 'ms',
+						advanced: true,
+						keywords: ['bar', 'dwell', 'reveal', 'delay', 'hover', 'hot edge', 'auto-hide'],
+						visible: (v) => (v.visibility ?? 'always') !== 'always'
+					}),
+					owned.slider('leaveDelayMs', 320, {
+						label: 'Hide Delay',
+						description: 'How long the bar stays after the pointer leaves before sliding away',
+						icon: 'hourglass_bottom',
+						min: 0,
+						max: 2000,
+						step: 20,
+						unit: 'ms',
+						advanced: true,
+						keywords: ['bar', 'leave', 'hide', 'delay', 'timeout', 'auto-hide'],
+						visible: (v) => (v.visibility ?? 'always') !== 'always'
+					}),
+					owned.slider('idleUnmountMs', 30000, {
+						label: 'Popover Cache Lifetime',
+						description:
+							'How long a closed bar popover stays warm in memory before being released (0 frees immediately)',
+						icon: 'memory',
+						min: 0,
+						max: 600000,
+						step: 1000,
+						unit: 'ms',
+						advanced: true,
+						keywords: ['bar', 'popover', 'idle', 'unmount', 'memory', 'cache', 'panel', 'ram']
+					})
 				]
 			}
 		],
@@ -159,13 +290,13 @@ export const barModule: ModuleBehavior<Record<string, unknown>> = {
 				id: 'bar-sections',
 				page: 'workspace/bar',
 				title: 'Bar Pills & Sections',
-				order: 20,
+				order: 50,
 				searchEntries: [
 					{
 						id: 'bar-pills-sections',
 						title: 'Bar Pills & Sections',
 						description: 'Reorder bar pills, move between Left / Center / Right, or hide pills',
-						keywords: ['bar', 'pills', 'sections', 'reorder', 'widgets', 'layout', 'hide']
+						keywords: ['bar', 'pills', 'sections', 'reorder', 'widgets', 'layout', 'hide', 'edit mode', 'tray', 'clock']
 					}
 				],
 				load: () => import('./BarSectionsPane.svelte').then((m) => m.default)
@@ -204,48 +335,88 @@ export const barModule: ModuleBehavior<Record<string, unknown>> = {
 		barState.configure(ctx.config, ctx, { compositor, inputMode, session });
 		syncBarGeometryCss();
 
+		// Live-apply every owned bar setting. Layout-defining keys (sections / pinned pills) rebuild the
+		// persisted layout; all appearance + behavior knobs only refresh the reactive config (keeps undo history).
 		const offSettingChanged = ctx.on('host:setting-changed', (ev) => {
 			if (ev.moduleId !== 'bar') return;
-			barState.configure(ctx.config, ctx, { compositor, inputMode, session });
+			if (LAYOUT_KEYS.has(ev.key)) {
+				barState.configure(ctx.config, ctx, { compositor, inputMode, session });
+			} else {
+				barState.updateConfig(ctx.config);
+			}
 			syncBarGeometryCss();
 		});
 
-		// Cross-module event bus hooks (Control Center "Pin to Bar", external panel opens, etc.)
-		const offOpen = ctx.on('bar:open-panel', (payload) => {
+		// Cross-module panel bus hooks (normalized capability-first `panel:*` + legacy `bar:*-panel` aliases)
+		const resolvePanelTarget = (
+			payload: unknown
+		): { id: string; subpage?: string; monitorKey?: string } | null => {
 			if (typeof payload === 'string' && payload.trim()) {
-				barPopouts.open(payload.trim());
-				return;
+				return { id: payload.trim() };
 			}
-			if (!payload || typeof payload !== 'object') return;
-			const p = payload as { id?: string; subpage?: string; monitorKey?: string };
-			if (typeof p.id === 'string' && p.id) {
-				barPopouts.open(p.id, p.subpage, { monitorKey: p.monitorKey });
+			if (!payload || typeof payload !== 'object') return null;
+			const p = payload as {
+				id?: unknown;
+				capability?: unknown;
+				subpage?: unknown;
+				monitorKey?: unknown;
+			};
+			let targetId = typeof p.id === 'string' ? p.id.trim() : '';
+			if (!targetId && typeof p.capability === 'string' && p.capability.trim()) {
+				const cap = normalizeCapabilityKey(p.capability);
+				const provider = ctx.getActiveModules().find((m) => m.provides.includes(cap));
+				if (provider) targetId = provider.id;
 			}
-		});
+			if (!targetId) return null;
+			return {
+				id: targetId,
+				subpage: typeof p.subpage === 'string' ? p.subpage : undefined,
+				monitorKey: typeof p.monitorKey === 'string' ? p.monitorKey : undefined
+			};
+		};
 
-		const offToggle = ctx.on('bar:toggle-panel', (payload) => {
-			if (typeof payload === 'string' && payload.trim()) {
-				barPopouts.toggle(payload.trim());
-				return;
+		const handleOpenPanel = (payload: unknown): void => {
+			const target = resolvePanelTarget(payload);
+			if (target) {
+				barPopouts.open(target.id, target.subpage, { monitorKey: target.monitorKey });
 			}
-			if (!payload || typeof payload !== 'object') return;
-			const p = payload as { id?: string; subpage?: string; monitorKey?: string };
-			if (typeof p.id === 'string' && p.id) {
-				barPopouts.toggle(p.id, p.subpage, { monitorKey: p.monitorKey });
-			}
-		});
+		};
 
-		const offClose = ctx.on('bar:close-panel', (payload) => {
-			if (typeof payload === 'string' && payload.trim()) {
-				barPopouts.close(payload.trim());
+		const handleTogglePanel = (payload: unknown): void => {
+			const target = resolvePanelTarget(payload);
+			if (target) {
+				barPopouts.toggle(target.id, target.subpage, { monitorKey: target.monitorKey });
+			}
+		};
+
+		const handleClosePanel = (payload: unknown): void => {
+			const target = resolvePanelTarget(payload);
+			if (target) {
+				barPopouts.close(target.id, target.monitorKey);
 				return;
 			}
-			const p =
-				payload && typeof payload === 'object'
-					? (payload as { id?: string; monitorKey?: string })
-					: {};
-			barPopouts.close(p.id, p.monitorKey);
-		});
+			if (
+				payload &&
+				typeof payload === 'object' &&
+				typeof (payload as { capability?: unknown }).capability === 'string'
+			) {
+				return;
+			}
+			const monitorKey =
+				payload &&
+				typeof payload === 'object' &&
+				typeof (payload as { monitorKey?: unknown }).monitorKey === 'string'
+					? (payload as { monitorKey: string }).monitorKey
+					: undefined;
+			barPopouts.close(undefined, monitorKey);
+		};
+
+		const offPanelOpen = ctx.on('panel:open', handleOpenPanel);
+		const offPanelToggle = ctx.on('panel:toggle', handleTogglePanel);
+		const offPanelClose = ctx.on('panel:close', handleClosePanel);
+		const offOpen = ctx.on('bar:open-panel', handleOpenPanel);
+		const offToggle = ctx.on('bar:toggle-panel', handleTogglePanel);
+		const offClose = ctx.on('bar:close-panel', handleClosePanel);
 
 		const offPin = ctx.on('bar:pin-submodule', (payload) => {
 			if (!payload || typeof payload !== 'object') return;
@@ -291,6 +462,9 @@ export const barModule: ModuleBehavior<Record<string, unknown>> = {
 
 		return () => {
 			offSettingChanged();
+			offPanelOpen();
+			offPanelToggle();
+			offPanelClose();
 			offOpen();
 			offToggle();
 			offClose();

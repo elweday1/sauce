@@ -1,0 +1,76 @@
+// Drop-in Strata integration for `sauce` (Modular Desktop Suite for Wayland)
+// Include from ~/.config/strata/config.kdl after running `sauce install`:
+//   include "sauce/sauce.kdl"
+
+// 1. Native backdrop blur on bar, dock, popovers, OSD & modals
+layer-rule {
+    match namespace="^shell-"
+    background-effect {
+        xray false
+        blur true
+        saturation 1.38
+        noise 0.002
+    }
+    popups {
+        background-effect {
+            xray false
+            blur true
+            saturation 1.36
+            noise 0.002
+        }
+    }
+}
+
+// 2. Privacy shield: hide sensitive overlays from screen shares & recordings
+layer-rule {
+    match namespace="^shell-(bar|notifications|polkit|launcher|clipboard|capture)$"
+    block-out-from "screencast"
+}
+
+// 3. Settings window rule
+window-rule {
+    match app-id="^dev\\.shell\\.Desktop$"
+    background-effect {
+        xray false
+        blur true
+        saturation 1.36
+        noise 0.002
+    }
+}
+
+// 4. Keybinds using the unified `sauce` CLI (native C11 IPC client, ~1 ms)
+binds {
+    Mod+Space { spawn "sauce" "call" "launcher" "toggle"; }
+    Alt+Tab repeat=false { spawn "sauce" "call" "window-switcher" "next"; }
+    Alt+Shift+Tab repeat=false { spawn "sauce" "call" "window-switcher" "prev"; }
+    Mod+Tab repeat=false { spawn "sauce" "call" "window-switcher" "next"; }
+    Mod+Shift+Tab repeat=false { spawn "sauce" "call" "window-switcher" "prev"; }
+    Mod+Alt+Tab { spawn "sauce" "call" "bar" "focus"; }
+    Mod+Alt+D { spawn "sauce" "call" "dock" "focus"; }
+    Mod+Slash { spawn "sauce" "call" "keybinds-hud" "toggle"; }
+    Mod+Comma { spawn "sauce" "settings"; }
+
+    Mod+Alt+L { spawn "loginctl" "lock-session"; }
+    Ctrl+Alt+Delete { spawn "sauce" "call" "powermenu" "toggle"; }
+
+    Mod+N { spawn "sauce" "call" "dash" "open" "media"; }
+    Mod+Y { spawn "sauce" "call" "wallpaper" "open"; }
+    Mod+Shift+N { spawn "sauce" "call" "notifications" "toggle"; }
+    Mod+Shift+C { spawn "sauce" "call" "control-center" "toggle"; }
+    Mod+Shift+S { spawn "sauce" "call" "capture" "region"; }
+    Mod+V { spawn "sauce" "call" "bar" "open" "clipboard"; }
+    Mod+Period { spawn "sauce" "call" "bar" "open" "emoji"; }
+    Mod+Alt+A { spawn "sauce" "call" "bar" "open" "a11y"; }
+    Ctrl+Shift+Escape { spawn "sauce" "call" "bar" "open" "sysmon"; }
+
+    XF86AudioRaiseVolume allow-when-locked=true { spawn "sauce" "call" "audio" "increment" "5"; }
+    XF86AudioLowerVolume allow-when-locked=true { spawn "sauce" "call" "audio" "decrement" "5"; }
+    XF86AudioMute allow-when-locked=true { spawn "sauce" "call" "audio" "mute" "toggle"; }
+    XF86AudioMicMute allow-when-locked=true { spawn "sauce" "call" "audio" "mic-mute" "toggle"; }
+    XF86MonBrightnessUp allow-when-locked=true { spawn "sauce" "call" "displays" "increment" "5"; }
+    XF86MonBrightnessDown allow-when-locked=true { spawn "sauce" "call" "displays" "decrement" "5"; }
+
+    XF86AudioPlay allow-when-locked=true { spawn "sauce" "call" "media" "play-pause"; }
+    XF86AudioNext allow-when-locked=true { spawn "sauce" "call" "media" "next"; }
+    XF86AudioPrev allow-when-locked=true { spawn "sauce" "call" "media" "prev"; }
+}

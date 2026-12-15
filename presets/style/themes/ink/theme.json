@@ -1,6 +1,6 @@
 {
-  "label": "Zen Monochrome",
-  "description": "Zero-radius razor-sharp minimalism with hairline controls, underline tabs, thin sharp icons, and instant motion",
+  "label": "Ink",
+  "description": "Zero-radius architectural monochrome with 1px hairlines, pure B/W hover inversion, and ultra-thin tick sliders",
   "modes": [
     "dark",
     "light"
@@ -60,7 +60,7 @@
     "fill": "outlined"
   },
   "chrome": {
-    "elevation": "bordered",
+    "elevation": "hairline",
     "topology": "attached"
   },
   "wallpaper": {

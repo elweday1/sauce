@@ -93,6 +93,7 @@ export interface ModuleMeta {
 	readonly description?: string;
 	readonly defaultSpan?: number;
 	readonly defaultSection?: 'start' | 'center' | 'end';
+	readonly mountPriority?: 'immediate' | 'deferred';
 }
 
 /** Declarative process isolation and fault-containment metadata in `manifest.json`. */
@@ -272,6 +273,7 @@ export interface IpcActionMeta {
 	readonly description?: string;
 	readonly argsHint?: string;
 	readonly bindable?: boolean;
+	readonly phrases?: readonly string[];
 }
 
 export interface IpcActionDescriptor {
@@ -282,6 +284,7 @@ export interface IpcActionDescriptor {
 	readonly description?: string;
 	readonly argsHint?: string;
 	readonly bindable: boolean;
+	readonly phrases?: readonly string[];
 }
 
 export type IpcActionMetaMap = Record<string, IpcActionMeta>;
@@ -310,6 +313,7 @@ export interface ModuleSurfaces {
 export interface ActiveModuleHandle {
 	readonly id: string;
 	readonly def: ModuleDef<any>;
+	readonly manifest?: ModuleManifest;
 	readonly config: Record<string, unknown>;
 	readonly ctx?: ModuleContext<any>;
 	readonly provides: readonly string[];
@@ -323,7 +327,8 @@ export interface ActiveModuleHandle {
 export interface HostEventMap {
 	'host:started': { mode: string; modules: string[] };
 	'host:stopped': void | undefined;
-	'host:module-reloaded': { id: string };
+	'host:module-reloaded': { id: string; moduleId?: string };
+	'host:module-reload-error': { id: string; moduleId: string; error: string };
 	'host:module-enabled': { id: string };
 	'host:module-disabled': { id: string };
 	'host:module-failed': { id: string; error: string };
@@ -472,6 +477,8 @@ export interface ModuleContext<TConfig = Record<string, unknown>> {
 	use<T = unknown>(key: ServiceKey): T;
 	useOptional<T = unknown>(key: ServiceKey): T | undefined;
 	has(key: ServiceKey): boolean;
+	/** Checks whether an active module provides `capability` (registered service OR manifest `provides`). */
+	hasCapability?(capability: ServiceKey): boolean;
 	setProtected(locked: boolean): void;
 	on<K extends ShellEventName>(
 		event: K,

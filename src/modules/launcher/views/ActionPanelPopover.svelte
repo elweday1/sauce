@@ -36,9 +36,13 @@
 
 	let filterText = $state('');
 	let selectedIdx = $state(0);
-	let activeSubmenu = $state<IRActionSubmenu | null>(null);
+	let submenuStack = $state<IRActionSubmenu[]>([]);
 	let filterEntry: any = null;
+	let actionScrollWidget: any = null;
 
+	const activeSubmenu = $derived(
+		submenuStack.length > 0 ? submenuStack[submenuStack.length - 1] : null
+	);
 	const currentEntries = $derived(activeSubmenu ? activeSubmenu.items : (panel?.items ?? []));
 
 	const flatRows = $derived.by<FlatActionRow[]>(() => {
@@ -72,11 +76,37 @@
 		return out;
 	});
 
+	function scrollActionIntoView(idx: number) {
+		if (!actionScrollWidget) return;
+		try {
+			const adj = actionScrollWidget.get_vadjustment?.();
+			if (!adj) return;
+			const pageSize = Number(adj.get_page_size?.() ?? 0);
+			const upper = Number(adj.get_upper?.() ?? 0);
+			const lower = Number(adj.get_lower?.() ?? 0);
+			const cur = Number(adj.get_value?.() ?? 0);
+			if (pageSize <= 0 || upper <= pageSize) return;
+			if (idx <= 0) {
+				adj.set_value(lower);
+				return;
+			}
+			const estTop = idx * 34;
+			const estBottom = estTop + 42;
+			if (estTop < cur) {
+				adj.set_value(Math.max(lower, estTop - 6));
+			} else if (estBottom > cur + pageSize) {
+				adj.set_value(Math.min(upper - pageSize, estBottom - pageSize + 6));
+			}
+		} catch {
+			// ignore headless
+		}
+	}
+
 	$effect(() => {
 		if (open) {
 			filterText = '';
 			selectedIdx = 0;
-			activeSubmenu = null;
+			submenuStack = [];
 			queueMicrotask(() => filterEntry?.grab_focus?.());
 		}
 	});
@@ -87,11 +117,25 @@
 		}
 	});
 
+	$effect(() => {
+		if (!open) return;
+		const idx = selectedIdx;
+		queueMicrotask(() => scrollActionIntoView(idx));
+	});
+
+	function popSubmenu() {
+		if (submenuStack.length === 0) return false;
+		submenuStack = submenuStack.slice(0, -1);
+		filterText = '';
+		selectedIdx = 0;
+		return true;
+	}
+
 	function triggerRow(row: FlatActionRow | undefined) {
 		if (!row) return;
 		if (row.submenu) {
 			void row.submenu.onOpen?.();
-			activeSubmenu = row.submenu;
+			submenuStack = [...submenuStack, row.submenu];
 			filterText = '';
 			selectedIdx = 0;
 			return;
@@ -102,23 +146,33 @@
 		}
 	}
 
-	interface ActionPanelKeyEvent {
+	export interface ActionPanelKeyEvent {
 		readonly key: string;
 		readonly ctrlKey: boolean;
 		preventDefault(): void;
 	}
 
-	function handleKeyDown(e: ActionPanelKeyEvent) {
+	export function handleEscape(): boolean {
+		if (!open) return false;
+		if (popSubmenu()) return true;
+		onClose();
+		return true;
+	}
+
+	export function handleExternalKey(e: ActionPanelKeyEvent): boolean {
+		return handleKeyDown(e);
+	}
+
+	function handleKeyDown(e: ActionPanelKeyEvent): boolean {
 		if (!open) return false;
 
 		if (e.key === 'Escape') {
-			if (activeSubmenu) {
-				activeSubmenu = null;
-				filterText = '';
-				selectedIdx = 0;
-			} else {
-				onClose();
-			}
+			handleEscape();
+			e.preventDefault();
+			return true;
+		}
+		if (e.key === 'Tab') {
+			onClose();
 			e.preventDefault();
 			return true;
 		}
@@ -131,6 +185,20 @@
 			if (flatRows.length > 0) selectedIdx = (selectedIdx - 1 + flatRows.length) % flatRows.length;
 			e.preventDefault();
 			return true;
+		}
+		if (e.key === 'ArrowRight' && filterText.length === 0) {
+			const row = flatRows[selectedIdx];
+			if (row?.submenu) {
+				triggerRow(row);
+				e.preventDefault();
+				return true;
+			}
+		}
+		if ((e.key === 'ArrowLeft' || e.key === 'Backspace') && filterText.length === 0) {
+			if (popSubmenu()) {
+				e.preventDefault();
+				return true;
+			}
 		}
 		if (e.key === 'Enter') {
 			triggerRow(flatRows[selectedIdx]);
@@ -166,23 +234,21 @@
 		spacing={0}
 		halign="end"
 		valign="end"
-		width-request={310}
-		onkeydown={handleKeyDown}
+		width-request={320}
 	>
 		{#if activeSubmenu}
 			<box class="lnch-action-header" orientation="horizontal" spacing={6} valign="center">
 				<button
 					class="lnch-icon-btn"
-					tooltip="Back to actions"
+					tooltip="Back to actions (←)"
 					aria-label="Back to actions"
 					valign="center"
 					halign="center"
 					width-request={24}
 					height-request={24}
 					onclick={() => {
-						activeSubmenu = null;
-						filterText = '';
-						selectedIdx = 0;
+						popSubmenu();
+						filterEntry?.grab_focus?.();
 					}}
 				>
 					<MatIcon name="arrow_back" size={16} />
@@ -202,8 +268,14 @@
 			class="lnch-action-scroll"
 			hscrollbar-policy="never"
 			vscrollbar-policy="automatic"
-			max-content-height={260}
+			max-content-height={220}
 			propagate-natural-height={true}
+			{@attach setup((w) => {
+				actionScrollWidget = w;
+				return () => {
+					actionScrollWidget = null;
+				};
+			})}
 		>
 			<box class="lnch-action-list" orientation="vertical" spacing={2} hexpand={true}>
 				{#if flatRows.length === 0}

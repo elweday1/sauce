@@ -7,11 +7,27 @@
  */
 
 import type { AudioContract, AudioEndpoint } from './deps.types.ts';
-import { defineSettings, type ModuleBehavior, type ModuleContext } from '#host';
+import { defineSettings, owned, type ModuleBehavior, type ModuleContext } from '#host';
 import { classifyDevice } from '#ui';
+import { watchModuleConfig } from './config-rev.svelte.ts';
 
 export interface AudioInputConfig {
 	stepPercent?: number;
+	'step-percent'?: number;
+}
+
+/** Resolves the mic scroll/arrow-key volume step (1–25 %, default 5) from pill/tile props or module config. */
+export function resolveMicStepPercent(
+	config?: Partial<AudioInputConfig> | null,
+	ctxConfig?: Partial<AudioInputConfig> | null
+): number {
+	const raw = Number(
+		config?.stepPercent ??
+			config?.['step-percent'] ??
+			ctxConfig?.stepPercent ??
+			ctxConfig?.['step-percent']
+	);
+	return Number.isFinite(raw) && raw > 0 ? Math.max(1, Math.min(25, Math.round(raw))) : 5;
 }
 
 let activeCtx: ModuleContext<AudioInputConfig> | null = null;
@@ -72,18 +88,52 @@ export const audioInputModule: ModuleBehavior<AudioInputConfig> = {
 	settings: defineSettings({
 		moduleId: 'audio-input',
 		page: 'hardware/sound',
+		groups: [
+			{
+				id: 'audio-input-prefs',
+				page: 'hardware/sound',
+				title: 'Microphone Controls',
+				description: 'Fine-tune how the microphone slider responds in Control Center',
+				order: 30,
+				fields: [
+					owned.slider('stepPercent', 5, {
+						label: 'Microphone Volume Step',
+						description: 'Percent each scroll tick or arrow key press changes the microphone gain',
+						icon: 'mic',
+						min: 1,
+						max: 25,
+						step: 1,
+						unit: '%',
+						keywords: ['microphone', 'mic', 'volume', 'gain', 'step', 'scroll', 'wheel', 'input']
+					})
+				]
+			}
+		],
 		panes: [
 			{
 				id: 'audio-input-panel',
 				page: 'hardware/sound',
-				title: 'Microphone & Input',
-				order: 20,
+				title: 'Audio Input',
+				order: 15,
+				seamless: true,
 				searchEntries: [
 					{
 						id: 'microphone-device',
 						title: 'Microphone',
 						description: 'Select default input microphone and adjust capture gain',
-						keywords: ['microphone', 'mic', 'input', 'source', 'recording', 'sound']
+						keywords: ['microphone', 'mic', 'input', 'source', 'recording', 'sound', 'gain']
+					},
+					{
+						id: 'microphone-mute',
+						title: 'Mute Microphone',
+						description: 'Mute or unmute the default capture device system-wide',
+						keywords: ['microphone', 'mic', 'mute', 'privacy', 'input']
+					},
+					{
+						id: 'recording-apps',
+						title: 'Recording Apps',
+						description: 'See which apps are capturing audio and route each stream to a microphone',
+						keywords: ['microphone', 'recording', 'apps', 'streams', 'capture', 'route']
 					},
 					{
 						id: 'noise-suppression',
@@ -98,6 +148,8 @@ export const audioInputModule: ModuleBehavior<AudioInputConfig> = {
 	}),
 	start(ctx) {
 		activeCtx = ctx;
+		// `stepPercent` is read reactively by the tile/panel through the shared config revision.
+		watchModuleConfig(ctx);
 		return () => {
 			if (activeCtx === ctx) activeCtx = null;
 		};

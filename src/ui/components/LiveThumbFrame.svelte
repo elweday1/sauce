@@ -115,7 +115,15 @@
 				{#if gicon}
 					<image {gicon} pixel-size={fallbackIconSize} accessible-role="presentation" />
 				{:else if iconName}
-					<image icon-name={iconName} pixel-size={fallbackIconSize} accessible-role="presentation" />
+					{#if iconName.startsWith('/') || iconName.startsWith('file://')}
+						<image
+							file={iconName.startsWith('file://') ? iconName.slice(7) : iconName}
+							pixel-size={fallbackIconSize}
+							accessible-role="presentation"
+						/>
+					{:else}
+						<image icon-name={iconName} pixel-size={fallbackIconSize} accessible-role="presentation" />
+					{/if}
 				{:else}
 					<MatIcon name={fallbackIcon} size={Math.max(20, fallbackIconSize - 8)} class="shell-muted" />
 				{/if}

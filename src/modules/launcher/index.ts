@@ -1,5 +1,5 @@
-import { exec } from '#sys/process';
-import { spawnInAppScope } from './app-scope.ts';
+import { exec, which } from '#sys/process';
+import { parseCommandArgv, spawnInAppScope } from './app-scope.ts';
 import { defineSettings, owned, type ModuleBehavior, type ModuleContext } from '#host';
 import { createLauncherController, type LauncherController } from './controller.svelte.ts';
 import type { LauncherContract, SearchCategory } from './types.ts';
@@ -117,17 +117,21 @@ export function subscribeLauncherState(cb: (next: LauncherOverlayState) => void)
 }
 
 function getExternalLauncherCommand(config?: LauncherModuleConfig): string | string[] | null {
-	const cmd = config?.externalCommand ?? config?.command;
+	const raw = config as Record<string, unknown> | undefined;
+	const cmd = config?.externalCommand ?? raw?.['external-command'] ?? config?.command;
 	if (!cmd) return null;
 	if (typeof cmd === 'string' && cmd.trim()) return cmd.trim();
-	if (Array.isArray(cmd) && cmd.length > 0) return cmd;
+	if (Array.isArray(cmd) && cmd.length > 0) return cmd as string[];
 	return null;
 }
 
 function launchExternalLauncher(cmd: string | string[]): void {
-	if (spawnInAppScope('external-launcher', cmd)) return;
-	const argv = Array.isArray(cmd) ? cmd : ['sh', '-c', cmd];
-	void exec(argv).catch(() => {});
+	const argv = parseCommandArgv(cmd);
+	if (argv.length === 0) return;
+	const bin = which(argv[0]) ?? argv[0];
+	const resolved = [bin, ...argv.slice(1)];
+	if (spawnInAppScope('external-launcher', resolved)) return;
+	void exec(resolved).catch(() => {});
 }
 
 /** Opens the built-in launcher overlay OR delegates to configured external launcher. */
@@ -257,9 +261,24 @@ export const launcherModule: ModuleBehavior<LauncherModuleConfig> = {
 				id: 'workspace/launcher',
 				category: 'workspace',
 				label: 'Launcher',
-				description: 'Compact mini mode, footer bar, window size, and navigation',
+				description:
+					'Command palette (Spotlight / Vicinae style): compact mini mode, footer, size, screen position, keyboard navigation, result limit, and search sources',
 				icon: 'search',
-				order: 25
+				order: 25,
+				keywords: [
+					'launcher',
+					'search',
+					'spotlight',
+					'raycast',
+					'vicinae',
+					'command palette',
+					'apps',
+					'clipboard',
+					'emoji',
+					'calculator',
+					'files'
+				],
+				relatedPages: ['workspace/dock', 'workspace/shortcuts', 'system/apps', 'system/nl-planner']
 			}
 		],
 		groups: [
@@ -267,19 +286,20 @@ export const launcherModule: ModuleBehavior<LauncherModuleConfig> = {
 				id: 'launcher-layout',
 				page: 'workspace/launcher',
 				title: 'Layout & Chrome',
+				description: 'Window size, screen position, mini mode, and footer. Applies instantly to an open launcher.',
 				order: 10,
 				fields: [
 					owned.toggle('compactMode', true, {
 						label: 'Compact Mini Mode',
-						description: 'Show only the 60px search bar when root search is empty',
+						description: 'Collapse to just the search bar until you start typing (press Ctrl+K or Down to expand)',
 						icon: 'compress',
-						keywords: ['launcher', 'compact', 'mini', 'vicinae']
+						keywords: ['launcher', 'compact', 'mini', 'minimal', 'collapse', 'search bar', 'vicinae', 'spotlight']
 					}),
 					owned.toggle('showFooter', false, {
 						label: 'Show Footer Bar',
 						description: 'Display the bottom status bar with primary action and Ctrl+K actions hint',
 						icon: 'dock_to_bottom',
-						keywords: ['launcher', 'footer', 'status', 'actions']
+						keywords: ['launcher', 'footer', 'status bar', 'actions', 'hint', 'ctrl+k']
 					}),
 					owned.select(
 						'position',
@@ -290,30 +310,30 @@ export const launcherModule: ModuleBehavior<LauncherModuleConfig> = {
 						],
 						{
 							label: 'Screen Position',
-							description: 'Vertical alignment of the launcher overlay on screen',
+							description: 'Vertical placement of the launcher: near the top edge or centered on screen',
 							icon: 'align_vertical_center',
-							keywords: ['launcher', 'center', 'top', 'position']
+							keywords: ['launcher', 'center', 'top', 'position', 'alignment', 'placement', 'screen']
 						}
 					),
 					owned.slider('width', 770, {
 						label: 'Window Width',
-						description: 'Preferred width of the launcher dialog',
+						description: 'Width of the launcher dialog (clamped to fit the monitor)',
 						icon: 'width',
 						min: 520,
 						max: 1100,
 						step: 10,
 						unit: 'px',
-						keywords: ['launcher', 'width', 'size']
+						keywords: ['launcher', 'width', 'size', 'wide', 'dialog']
 					}),
 					owned.slider('height', 480, {
 						label: 'Expanded Height',
-						description: 'Height of the launcher when showing results or views',
+						description: 'Height of the launcher once it shows results or an extension view',
 						icon: 'height',
 						min: 320,
 						max: 760,
 						step: 20,
 						unit: 'px',
-						keywords: ['launcher', 'height', 'size']
+						keywords: ['launcher', 'height', 'size', 'tall', 'dialog']
 					})
 				]
 			},
@@ -321,6 +341,7 @@ export const launcherModule: ModuleBehavior<LauncherModuleConfig> = {
 				id: 'launcher-behavior',
 				page: 'workspace/launcher',
 				title: 'Navigation & Search',
+				description: 'Keyboard behavior, result limits, and search sources. Applies instantly.',
 				order: 20,
 				fields: [
 					owned.select(
@@ -332,25 +353,43 @@ export const launcherModule: ModuleBehavior<LauncherModuleConfig> = {
 						],
 						{
 							label: 'Escape Key Behavior',
-							description: 'Action taken when pressing Escape inside a pushed view',
+							description:
+								'When inside an extension or detail view: Escape either closes the whole launcher or steps back one view',
 							icon: 'keyboard_return',
-							keywords: ['launcher', 'escape', 'back', 'close']
+							keywords: ['launcher', 'escape', 'esc', 'back', 'close', 'dismiss', 'keyboard']
 						}
 					),
 					owned.toggle('wrapNavigation', true, {
 						label: 'Wrap Navigation',
-						description: 'Loop selection from the last item back to the first',
+						description: 'Pressing Down on the last result jumps back to the first (and Up on the first to the last)',
 						icon: 'loop',
-						keywords: ['launcher', 'wrap', 'navigation', 'loop']
+						keywords: ['launcher', 'wrap', 'navigation', 'loop', 'cycle', 'arrow keys', 'selection']
 					}),
 					owned.slider('maxResults', 32, {
 						label: 'Max Root Results',
-						description: 'Maximum number of results displayed in root search',
+						description: 'Maximum number of results shown in the root search list',
 						icon: 'format_list_numbered',
 						min: 8,
 						max: 64,
 						step: 4,
-						keywords: ['launcher', 'results', 'limit']
+						keywords: ['launcher', 'results', 'limit', 'count', 'max', 'list length']
+					}),
+					owned.toggle('gnomeSearch', true, {
+						label: 'GNOME Search Providers',
+						description:
+							'Include results from installed GNOME Shell search providers (Files, Contacts, Calculator, …)',
+						icon: 'manage_search',
+						advanced: true,
+						keywords: ['launcher', 'gnome', 'search provider', 'nautilus', 'contacts', 'sources', 'files']
+					}),
+					owned.text('externalCommand', '', {
+						label: 'External Launcher Command',
+						description:
+							'When set, the launcher shortcut runs this command (e.g. vicinae toggle, fuzzel) instead of the built-in palette. Leave empty to use the built-in launcher',
+						icon: 'terminal',
+						placeholder: 'vicinae toggle',
+						advanced: true,
+						keywords: ['launcher', 'external', 'command', 'fuzzel', 'rofi', 'vicinae', 'wofi', 'replace', 'advanced']
 					})
 				]
 			}

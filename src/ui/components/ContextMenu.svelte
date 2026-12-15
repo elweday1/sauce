@@ -20,6 +20,7 @@
 		collectFocusableChildren,
 		getGI,
 		rovingTabIndex,
+		safeRemoveController,
 		setup,
 		SignalScope
 	} from '#gtk';
@@ -104,7 +105,7 @@
 				return false;
 			});
 			widget.add_controller(keyCtrl);
-			scope.add(() => widget.remove_controller?.(keyCtrl));
+			scope.add(() => safeRemoveController(widget, keyCtrl));
 		}
 
 		// Focus first enabled menu item once mapped for immediate arrow-key navigation

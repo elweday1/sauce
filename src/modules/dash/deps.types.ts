@@ -1,10 +1,6 @@
 /** Local self-contained capability interfaces consumed by `dash` (zero cross-module or host domain coupling). */
 
-
-
 import type { Unsubscribe } from '#host/types';
-
-
 
 // Capability: battery
 
