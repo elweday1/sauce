@@ -2,13 +2,12 @@
 	/**
 	 * Modular Bento Dashboard Panel (`src/modules/dash/DashPanel.svelte`).
 	 *
-	 * - Top bar (`dash-header`) with 12h/24h toggle, tabs (`Today`, `Calendar`,
-	 *   `Focus`, `World`, + `config.externalTabs`), and `Customize`.
-	 * - Today view: 2-column Bento grid respecting `dashGrid.items`.
+	 * - Clean header (`dash-header`) with Today/date or subview back-bar and `Customize`.
+	 * - Today view: 2-column Bento grid respecting `dashGrid.items`, with drill-down subviews.
 	 */
 	import { untrack } from 'svelte';
 	import { clipboard } from '#sys/desktop';
-	import { announce, rovingTabIndex } from '#ui/a11y';
+	import { announce } from '#ui/a11y';
 	import { isFocusedEditable, setup } from '#ui/surface';
 	import type { ActiveModuleHandle, ModuleContext, PresentationMode } from '#host';
 	import type {
@@ -25,19 +24,17 @@
 	import { batteryLevelIcon, CoverImage, MatIcon, ShellBoundary } from '#ui';
 	import CalendarWidget from './CalendarWidget.svelte';
 	import FocusView from './FocusView.svelte';
-	import ProgressRing from './ProgressRing.svelte';
 	import WorldClockView from './WorldClockView.svelte';
 	import { dashGrid } from './dash-grid.svelte.ts';
 	import { dashTools, formatMmSs, formatScreenTime, isSafeMeetingUrl, openMeetingUrl } from './dash-tools.svelte.ts';
 
 	interface TabDef { id: string; label: string; icon: string; }
 
-	const BUILTIN_TABS: readonly TabDef[] = [
-		{ id: 'today', label: 'Today', icon: 'space_dashboard' },
-		{ id: 'calendar', label: 'Calendar', icon: 'calendar_month' },
-		{ id: 'focus', label: 'Focus', icon: 'timer' },
-		{ id: 'world', label: 'World', icon: 'public' }
-	];
+	const SUBVIEW_META: Record<string, { label: string; icon: string }> = {
+		calendar: { label: 'Calendar', icon: 'calendar_month' },
+		focus: { label: 'Focus', icon: 'timer' },
+		world: { label: 'World Clocks', icon: 'public' }
+	};
 	const LEFT_IDS = new Set(['clock', 'calendar', 'featured']);
 	const RIGHT_IDS = new Set(['timer', 'media', 'today-summary', 'battery', 'world-clocks']);
 
@@ -87,8 +84,6 @@
 		}
 		return out;
 	});
-	const allTabs = $derived<TabDef[]>([...BUILTIN_TABS, ...externalTabs]);
-	const showTabLabels = $derived(externalTabs.length <= 2 && panelWidth >= 560);
 
 	function mapTabId(raw: string | null | undefined): string {
 		const clean = (raw ?? '').trim();
@@ -98,6 +93,12 @@
 		return externalTabs.some((t) => t.id === clean) ? clean : 'today';
 	}
 	const activeTab = $derived(mapTabId(dashTools.activeTab));
+	const subviewMeta = $derived.by(() => {
+		if (activeTab === 'today') return null;
+		const ext = externalTabs.find((t) => t.id === activeTab);
+		if (ext) return { label: ext.label, icon: ext.icon };
+		return SUBVIEW_META[activeTab] ?? { label: activeTab, icon: 'widgets' };
+	});
 
 	$effect(() => {
 		const isOpen = Boolean(active);
@@ -137,7 +138,7 @@
 	});
 
 	const todayKey = $derived(`${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`);
-	const miniTimeStr = $derived(now.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hour12: !dashTools.format24h }));
+	const shortDate = $derived(now.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' }));
 	const heroTime = $derived(now.toLocaleTimeString(undefined, {
 		hour: '2-digit', minute: '2-digit', ...(cfg.showSeconds ? { second: '2-digit' } : {}), hour12: !dashTools.format24h
 	}));
@@ -218,8 +219,10 @@
 	function handleKeyDownCapture(e: { key: string }): boolean {
 		if (e.key !== 'Escape') return false;
 		if (dashGrid.editMode) { dashGrid.toggleEditMode(false); return true; }
-		if (!isFocusedEditable(panelRoot)) { handleClose(); return true; }
-		return false;
+		if (isFocusedEditable(panelRoot)) return false;
+		if (activeTab !== 'today') { selectTab('today'); return true; }
+		handleClose();
+		return true;
 	}
 	const attachPanelRoot = setup((widget: any) => {
 		panelRoot = widget;
@@ -312,35 +315,36 @@
 			</box>
 		{/each}
 	{:else if cardId === 'timer'}
-		<box class="shell-card dash-card dash-focus-card" orientation="vertical" spacing={10}>
+		<box class="shell-card dash-card dash-focus-card" orientation="vertical" spacing={8}>
 			<centerbox hexpand>
 				<box type="start" spacing={6} valign="center">
 					<MatIcon name={dashTools.timerKind === 'pomodoro' ? 'local_fire_department' : 'timer'} size={15} class="shell-primary-icon" />
 					<label class="dash-card-title">Quick Focus</label>
 					{#if dashTools.pomodoroCycles > 0}<label class="shell-badge accent shell-num">{dashTools.pomodoroCycles}</label>{/if}
 				</box>
-				<button type="end" class="dash-link-btn" focusable aria-label="Open Focus tab" onclick={() => selectTab('focus')}>Focus</button>
+				<box type="end" spacing={5} valign="center">
+					<button class="dash-preset-chip" class:on={dashTools.timerKind === 'pomodoro' && dashTools.pomodoroPhase === 'focus'} focusable aria-label="Start 25 minute focus" onclick={() => dashTools.startPomodoro('focus')}>25m</button>
+					<button class="dash-preset-chip" focusable aria-label="Start 5 minute timer" onclick={() => dashTools.startTimerSec(300, '5m Timer')}>5m</button>
+					<button class="dash-link-btn" focusable aria-label="Open Focus view" onclick={() => selectTab('focus')}>Focus</button>
+				</box>
 			</centerbox>
-			<box spacing={12} valign="center" hexpand>
-				<ProgressRing value={quickTimerProgress} size={84} strokeWidth={7} active={dashTools.timerRunning} tone={dashTools.timerKind === 'pomodoro' && dashTools.pomodoroPhase === 'break' ? 'good' : 'primary'} label={dashTools.timerLabel}>
-					<label class="dash-ring-mini-time shell-num">{formatMmSs(dashTools.timerRemainingSec)}</label>
-				</ProgressRing>
-				<box orientation="vertical" spacing={7} hexpand valign="center">
+			<centerbox hexpand>
+				<box type="start" orientation="vertical" spacing={1} valign="center" hexpand>
+					<label xalign={0} class="dash-quick-focus-time shell-num">{formatMmSs(dashTools.timerRemainingSec)}</label>
 					<label xalign={0} class="shell-pop-sub" ellipsize="end" width-chars={1}>
 						{dashTools.timerKind === 'pomodoro' ? (dashTools.pomodoroPhase === 'break' ? 'Short Break' : 'Pomodoro Focus') : dashTools.timerLabel}{dashTools.timerRunning ? ' · Running' : ''}
 					</label>
-					<box spacing={6} valign="center">
-						<button class="shell-chip sm on" focusable aria-label={dashTools.timerRunning ? 'Pause timer' : 'Start timer'} onclick={() => dashTools.toggleTimer()}>
-							<box spacing={4} valign="center"><MatIcon name={dashTools.timerRunning ? 'pause' : 'play_arrow'} size={14} /><label>{dashTools.timerRunning ? 'Pause' : 'Start'}</label></box>
-						</button>
-						<button class="dash-hdr-icon-btn" focusable aria-label="Reset timer" tooltip="Reset" onclick={() => dashTools.resetTimer()}><MatIcon name="restart_alt" size={14} center /></button>
-					</box>
-					<box spacing={6} valign="center">
-						<button class="dash-preset-chip" class:on={dashTools.timerKind === 'pomodoro' && dashTools.pomodoroPhase === 'focus'} focusable aria-label="Start 25 minute focus" onclick={() => dashTools.startPomodoro('focus')}>25m</button>
-						<button class="dash-preset-chip" focusable aria-label="Start 5 minute timer" onclick={() => dashTools.startTimerSec(300, '5m Timer')}>5m</button>
-					</box>
 				</box>
-			</box>
+				<box type="end" spacing={6} valign="center">
+					<button class="shell-chip sm on" focusable aria-label={dashTools.timerRunning ? 'Pause timer' : 'Start timer'} onclick={() => dashTools.toggleTimer()}>
+						<box spacing={4} valign="center"><MatIcon name={dashTools.timerRunning ? 'pause' : 'play_arrow'} size={14} /><label>{dashTools.timerRunning ? 'Pause' : 'Start'}</label></box>
+					</button>
+					<button class="dash-hdr-icon-btn" focusable aria-label="Reset timer" tooltip="Reset" onclick={() => dashTools.resetTimer()}><MatIcon name="restart_alt" size={14} center /></button>
+				</box>
+			</centerbox>
+			{#if quickTimerProgress > 0 || dashTools.timerRunning}
+				<progressbar class="shell-progress" fraction={quickTimerProgress}></progressbar>
+			{/if}
 		</box>
 	{:else if cardId === 'media' && hasMedia}
 		<box class="shell-card dash-card dash-media-card" spacing={10} valign="center">
@@ -411,21 +415,19 @@
 
 <box {@attach attachPanelRoot} onkeydowncapture={handleKeyDownCapture} class="dash-panel" class:standalone={presentation === 'standalone'} orientation="vertical" spacing={12} width-request={panelWidth} accessible-role="region" aria-label="Dashboard, Calendar, Focus, and World Clocks">
 	<centerbox class="dash-header" hexpand>
-		<box type="start" spacing={6} valign="center">
-			{#if presentation === 'subpage' || onBack || onback}
+		<box type="start" spacing={8} valign="center">
+			{#if activeTab !== 'today' || presentation === 'subpage' || onBack || onback}
 				<button class="dash-hdr-icon-btn" focusable aria-label="Go back" tooltip="Back" onclick={handleBack}><MatIcon name="arrow_back" size={16} center /></button>
 			{/if}
-			<button class="dash-time-pill" focusable aria-label={`Time ${miniTimeStr}, toggle 12h or 24h`} tooltip="Click to toggle 12h / 24h" onclick={() => dashTools.toggleFormat24h()}>
-				<box spacing={5} valign="center"><label class="dash-time-pill-val shell-num">{miniTimeStr}</label><label class="dash-time-pill-mode">{dashTools.format24h ? '24H' : '12H'}</label></box>
-			</button>
-		</box>
-		<box type="center" class="dash-tabs" spacing={2} valign="center" accessible-role="tab-list" aria-label="Dashboard views" {@attach rovingTabIndex({ orientation: 'horizontal', wrap: true })}>
-			{#each allTabs as tab (tab.id)}
-				{@const selected = activeTab === tab.id}
-				<button class="dash-tab-btn" class:on={selected} focusable role="tab" aria-selected={selected} aria-label={tab.label} tooltip={tab.label} onclick={() => selectTab(tab.id)}>
-					<box spacing={5} valign="center" halign="center"><MatIcon name={tab.icon} size={14} />{#if showTabLabels || selected}<label>{tab.label}</label>{/if}</box>
-				</button>
-			{/each}
+			{#if subviewMeta}
+				<box spacing={6} valign="center">
+					<MatIcon name={subviewMeta.icon} size={16} class="shell-primary-icon" />
+					<label class="dash-header-title">{subviewMeta.label}</label>
+				</box>
+			{:else}
+				<label class="dash-header-title">Today</label>
+				<label class="dash-header-sub">{shortDate}</label>
+			{/if}
 		</box>
 		<box type="end" spacing={6} valign="center">
 			{#if activeTab === 'today'}

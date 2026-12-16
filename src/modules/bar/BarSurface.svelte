@@ -518,6 +518,30 @@
 		});
 	});
 
+	$effect(() => {
+		const c = activeCtx;
+		if (!c) return;
+		return c.on('host:module-reloaded', (ev: any) => {
+			const id =
+				typeof ev?.id === 'string'
+					? ev.id
+					: typeof ev?.moduleId === 'string'
+						? ev.moduleId
+						: '';
+			if (!id) return;
+			pillLoading.delete(id);
+			pillFailed.delete(id);
+			if (loadedPills[id]) {
+				const next = { ...loadedPills };
+				delete next[id];
+				loadedPills = next;
+			}
+			if (activeBarModuleIds.includes(id)) {
+				ensurePillLoaded(id);
+			}
+		});
+	});
+
 	function getAnchorFor(monitorKey: string, id: string): any {
 		return pillAnchors.get(monitorKey)?.get(id) ?? null;
 	}

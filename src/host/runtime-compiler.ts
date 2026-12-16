@@ -1004,7 +1004,7 @@ export async function compileUserspaceModule(
 					if (!compiledFiles.has(targetRel)) {
 						pendingQueue.push(targetRel);
 					}
-					return relativePosixPath(curOutRelFromCache, `${safeId}/${targetRel}.mjs`);
+					return `${relativePosixPath(curOutRelFromCache, `${safeId}/${targetRel}.mjs`)}?v=${encodeURIComponent(fingerprint)}`;
 				}
 			}
 			return spec;

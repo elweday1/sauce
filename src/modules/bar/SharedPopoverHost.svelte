@@ -839,6 +839,33 @@
 			}
 		};
 	});
+
+	$effect(() => {
+		const activeCtx = ctx;
+		if (!activeCtx) return;
+		return activeCtx.on('host:module-reloaded', (ev: any) => {
+			const id =
+				typeof ev?.id === 'string'
+					? ev.id
+					: typeof ev?.moduleId === 'string'
+						? ev.moduleId
+						: '';
+			if (!id) return;
+			popoverComponentCache.delete(id);
+			if (keptPanels.some((p) => p.id === id)) {
+				keptPanels = keptPanels.filter((p) => p.id !== id);
+			}
+			if (mountedPanelId === id) {
+				loadedComp = null;
+				if (isOpen) {
+					open(id, activeSubpage ?? undefined);
+				} else {
+					mountedPanelId = null;
+					activePanelId = null;
+				}
+			}
+		});
+	});
 	const attachSharedPopoverAnim = animatePopover({ openDurationMs: 180, closeDurationMs: 115 });
 	const attachPopoverFocusTrap = focusTrap({
 		autoFocus: true,

@@ -78,7 +78,6 @@ button.dash-world-act-btn.danger:hover {
 	color: var(--shell-danger);
 }
 
-button.dash-time-pill,
 button.dash-customize-btn {
 	min-height: 30px;
 	padding: 0 10px;
@@ -92,20 +91,12 @@ button.dash-customize-btn {
 	font-weight: 600;
 	transition: background-color var(--shell-dur-fast) ease, color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease;
 }
-button.dash-time-pill { color: var(--shell-fg); }
-button.dash-time-pill:hover,
 button.dash-customize-btn:hover { background-color: var(--shell-card-hover); border-color: var(--shell-border-strong); color: var(--shell-fg); }
 button.dash-customize-btn.on { background-color: var(--shell-primary); color: var(--shell-on-primary); border-color: var(--shell-tint-3); }
-.dash-time-pill-val { font-size: var(--shell-text-sm); font-weight: 700; }
-.dash-time-pill-mode { font-size: var(--shell-text-xs); font-weight: 700; color: var(--shell-secondary); }
 
-.dash-tabs {
-	padding: 3px;
-	border-radius: var(--shell-radius-pill);
-	background-color: var(--shell-well-bg);
-	border: 1px solid var(--shell-border);
-}
-button.dash-tab-btn,
+.dash-header-title { font-size: var(--shell-text-md); font-weight: 700; color: var(--shell-fg); }
+.dash-header-sub { font-size: var(--shell-text-xs); font-weight: 600; color: var(--shell-fg-muted); }
+
 button.dash-focus-mode-btn {
 	min-height: 26px;
 	padding: 0 10px;
@@ -119,9 +110,7 @@ button.dash-focus-mode-btn {
 	font-weight: 600;
 	transition: background-color var(--shell-dur-fast) ease, color var(--shell-dur-fast) ease;
 }
-button.dash-tab-btn:hover,
 button.dash-focus-mode-btn:hover { background-color: var(--shell-tint-2); color: var(--shell-fg); }
-button.dash-tab-btn.on,
 button.dash-focus-mode-btn.on {
 	background-color: var(--shell-primary);
 	background-image: var(--shell-control-sheen);
@@ -355,6 +344,7 @@ button.dash-cal-source-btn.disabled { opacity: 0.58; }
 .dash-ring-mini-time { font-size: var(--shell-text-md); font-weight: 700; color: var(--shell-fg); }
 .dash-focus-hero { padding: 16px; }
 button.dash-focus-play-btn { min-width: 108px; }
+.dash-quick-focus-time { font-size: var(--shell-text-xl); font-weight: 700; color: var(--shell-fg); }
 .dash-focus-time { font-size: calc(var(--shell-font-size) * 2.3); font-weight: 700; color: var(--shell-fg); letter-spacing: -0.5px; }
 .dash-focus-phase {
 	padding: 2px 9px;
