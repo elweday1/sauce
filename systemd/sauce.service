@@ -8,7 +8,7 @@ StartLimitBurst=10
 
 [Service]
 Type=notify
-Environment=GSK_RENDERER=vulkan
+Environment=GSK_RENDERER=gl
 ExecStart=%h/.local/bin/sauce
 Restart=on-failure
 RestartSec=1
