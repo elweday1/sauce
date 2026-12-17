@@ -148,7 +148,7 @@
 	<window
 		class={['shell-wallpapers-window', { 'tablet-mode': isTablet }]}
 		namespace="shell-wallpapers"
-		layer="top"
+		layer="overlay"
 		anchor="top bottom left right"
 		exclusivity="ignore"
 		keymode={exiting ? 'none' : 'exclusive'}

@@ -276,7 +276,7 @@
 		{@attach attachEscape}
 		class={['kh-window', { 'tablet-mode': isTablet }]}
 		namespace="shell-keybinds-hud"
-		layer="top"
+		layer="overlay"
 		anchor="top bottom left right"
 		exclusivity="ignore"
 		keymode={isOpen && !exiting ? 'exclusive' : 'none'}

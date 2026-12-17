@@ -1186,7 +1186,7 @@
 {#if windowVisible}
 <window
 	class="lnch-window"
-	layer="top"
+	layer="overlay"
 	anchor={['top', 'bottom', 'left', 'right']}
 	exclusivity="ignore"
 	keymode={isOpen ? 'exclusive' : 'none'}

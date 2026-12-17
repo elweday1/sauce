@@ -95,7 +95,7 @@
 					{@attach attachOverlayErrorWindow(err)}
 					class="shell-err-overlay-window"
 					namespace={`shell-err-${name}`}
-					layer="top"
+					layer="overlay"
 					anchor="top"
 					layer-margin-top={16}
 					exclusivity="ignore"

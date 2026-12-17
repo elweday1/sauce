@@ -1478,7 +1478,7 @@
 		{@attach attachEscape}
 		class={['ws-window', { 'tablet-mode': isTablet }]}
 		namespace="shell-window-switcher"
-		layer="top"
+		layer="overlay"
 		anchor="top bottom left right"
 		exclusivity="ignore"
 		keymode={isOpen ? 'exclusive' : 'none'}

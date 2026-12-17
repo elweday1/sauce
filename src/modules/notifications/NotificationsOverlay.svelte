@@ -827,7 +827,7 @@
 		{@attach attachOverlayWindow}
 		class={['shell-notif-popups-window', { 'tablet-mode': isTablet }]}
 		namespace="shell-notifications"
-		layer="top"
+		layer="overlay"
 		anchor="top right"
 		layer-margin-top={20}
 		layer-margin-right={0}
@@ -989,7 +989,7 @@
 	<window
 		class={['shell-notif-center-window', { 'tablet-mode': isTablet }]}
 		namespace="shell-notifications-center"
-		layer="top"
+		layer="overlay"
 		anchor="top right"
 		layer-margin-top={4}
 		layer-margin-right={0}

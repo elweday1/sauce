@@ -837,6 +837,28 @@
 		}
 	}
 
+	function isOutputFullscreen(connector: string | null): boolean {
+		if (!compositor) return false;
+		const target = connector ?? compositor.focusedOutput?.name ?? '';
+		if (!target) return Boolean(compositor.isFullscreen);
+		const activeWsIds = new Set(
+			(compositor.workspaces ?? [])
+				.filter((ws) => (ws.active || ws.focused) && (!ws.output || ws.output === target))
+				.map((ws) => ws.id)
+		);
+		const hasFsWindow = (compositor.windows ?? []).some(
+			(win) =>
+				win.fullscreen &&
+				(!win.output || win.output === target) &&
+				(activeWsIds.size === 0 || win.workspaceId === null || activeWsIds.has(win.workspaceId))
+		);
+		if (hasFsWindow) return true;
+		if (compositor.focusedOutput?.name === target) {
+			return Boolean(compositor.isFullscreen);
+		}
+		return false;
+	}
+
 	function isOutputFocused(connector: string | null): boolean {
 		if (!compositor?.focusedOutput || !connector) return true;
 		return compositor.focusedOutput.name === connector;
@@ -1400,6 +1422,12 @@
 	{@const inactiveOutput =
 		monitorEntries.length > 1 && cfg.dimInactiveOutputs && !isOutputFocused(entry.connector)}
 	{@const revealed = isBarRevealed(entry.key, entry.connector)}
+	{@const barNeedsOverlay =
+		isOutputFullscreen(entry.connector) &&
+		(barPopouts.hasAnyOpen(entry.key) ||
+			Boolean(overflowOpenByMonitor[entry.key]) ||
+			Boolean(focusedByMonitor[entry.key]) ||
+			barState.editMode)}
 	{@const isBarMounted = Boolean(
 		mountedByMonitor[entry.key] ?? (barPopouts.barVisible && (cfg.visibility === 'always' || revealed))
 	)}
@@ -1458,7 +1486,7 @@
 			class:blur-r-0={defloated}
 			class:inactive-output={inactiveOutput}
 			namespace="shell-bar"
-			layer="top"
+			layer={barNeedsOverlay ? 'overlay' : 'top'}
 			anchor={anchorStr}
 			exclusive-edge={cfg.position}
 			exclusivity={cfg.visibility === 'always' ? 'exclusive' : 'normal'}

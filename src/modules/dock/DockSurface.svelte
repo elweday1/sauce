@@ -504,6 +504,28 @@
 		}
 	}
 
+	function isOutputFullscreen(connector: string | null): boolean {
+		if (!compositor) return false;
+		const target = connector ?? compositor.focusedOutput?.name ?? '';
+		if (!target) return Boolean(compositor.isFullscreen);
+		const activeWsIds = new Set(
+			(compositor.workspaces ?? [])
+				.filter((ws) => (ws.active || ws.focused) && (!ws.output || ws.output === target))
+				.map((ws) => ws.id)
+		);
+		const hasFsWindow = (compositor.windows ?? []).some(
+			(win) =>
+				win.fullscreen &&
+				(!win.output || win.output === target) &&
+				(activeWsIds.size === 0 || win.workspaceId === null || activeWsIds.has(win.workspaceId))
+		);
+		if (hasFsWindow) return true;
+		if (compositor.focusedOutput?.name === target) {
+			return Boolean(compositor.isFullscreen);
+		}
+		return false;
+	}
+
 	function isDockRevealed(monKey: string, connector: string | null): boolean {
 		if (!dockStore.visible) return false;
 		if (dockStore.forceReveal) return true;
@@ -2542,6 +2564,12 @@
 		cfg.showSeparator && pinnedCount > 0 && dockStore.runningOnlyEntries.length > 0}
 	{@const viewportCrossSize = cfg.iconSize + 114 + cfg.margin}
 	{@const floatingLabelText = getFloatingLabelText(target.key)}
+	{@const dockNeedsOverlay =
+		isOutputFullscreen(target.connector) &&
+		(dockStore.forceReveal ||
+			Boolean(focusedByMonitor[target.key]) ||
+			Boolean(menuOpenByMonitor[target.key]) ||
+			Boolean(stackOpenByMonitor[target.key]))}
 
 	<!-- Edge Dwell Trigger Hotspot (active whenever dock revealer is closed in dodge-windows / auto-hide) -->
 	{#if dockStore.visible && cfg.visibility !== 'always' && !wantShow && !isRevealerOpen}
@@ -2575,7 +2603,7 @@
 			class:tablet-mode={isTabletMode}
 			class:vertical={isVertical}
 			namespace="shell-dock"
-			layer="top"
+			layer={dockNeedsOverlay ? 'overlay' : 'top'}
 			anchor={cfg.position}
 			exclusive-edge={cfg.position}
 			exclusivity={cfg.visibility === 'always' ? 'exclusive' : 'normal'}

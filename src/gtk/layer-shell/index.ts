@@ -391,6 +391,9 @@ export function applyLayerShellProp(win: GtkWidgetLike, snakeKey: string, value:
 			}
 			if (typeof layerVal === 'number') {
 				ls.set_layer(win, layerVal);
+				if (typeof win.get_mapped === 'function' && win.get_mapped()) {
+					win.queue_draw?.();
+				}
 			}
 			return true;
 		}

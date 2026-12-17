@@ -100,6 +100,7 @@ interface RawNiriWindow {
 	is_focused: boolean;
 	is_floating: boolean;
 	is_urgent: boolean;
+	is_fullscreen?: boolean;
 	icon_name?: string | null;
 	layout?: RawNiriWindowLayout;
 }
@@ -2074,15 +2075,20 @@ class NiriCompositorProvider implements CompositorContract {
 				const output =
 					typeof w.workspace_id === 'number' ? (wsOutputById.get(w.workspace_id) ?? null) : null;
 				const logical = output ? this.#rawOutputs.get(output)?.logical : null;
-				const sz = w.layout?.window_size ?? w.layout?.tile_size;
-				const fullscreen = Boolean(
-					!w.is_floating &&
+				const tileSz = w.layout?.tile_size;
+				const winSz = w.layout?.window_size;
+				const coversOutput = (sz?: [number, number]): boolean =>
+					Boolean(
 						logical &&
-						sz &&
-						sz.length >= 2 &&
-						sz[0] >= logical.width - 2 &&
-						sz[1] >= logical.height - 2
-				);
+							sz &&
+							sz.length >= 2 &&
+							Number(sz[0]) >= logical.width - 2 &&
+							Number(sz[1]) >= logical.height - 2
+					);
+				const fullscreen =
+					typeof w.is_fullscreen === 'boolean'
+						? w.is_fullscreen
+						: coversOutput(tileSz) || coversOutput(winSz);
 				const title = String(w.title ?? '');
 				const appId = String(w.app_id ?? '');
 				const workspaceId = w.workspace_id ?? null;

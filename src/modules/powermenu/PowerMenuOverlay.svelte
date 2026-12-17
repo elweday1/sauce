@@ -258,7 +258,7 @@
 		{@attach attachWindow}
 		class={['shell-powermenu-window', { 'tablet-mode': isTablet }]}
 		namespace="shell-powermenu"
-		layer="top"
+		layer="overlay"
 		anchor={['top', 'bottom', 'left', 'right']}
 		exclusivity="ignore"
 		keymode={powerMenuStore.isOpen && !exiting ? 'exclusive' : 'none'}

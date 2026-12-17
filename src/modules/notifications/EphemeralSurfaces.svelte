@@ -382,7 +382,7 @@
 		{@attach o.interactive ? setup(() => {}) : attachPassthrough}
 		class={['shell-osd-window', { 'tablet-mode': isTablet }]}
 		namespace="shell-osd"
-		layer="top"
+		layer="overlay"
 		anchor="bottom"
 		layer-margin-bottom={58}
 		exclusivity="ignore"
@@ -621,7 +621,7 @@
 		{@attach attachPassthrough}
 		class="shell-visual-flash-window no-blur"
 		namespace="shell-visual-flash"
-		layer="top"
+		layer="overlay"
 		anchor="top bottom left right"
 		exclusivity="ignore"
 		keymode="none"
@@ -649,7 +649,7 @@
 	<window
 		class={['shell-ui-card-window', { 'tablet-mode': isTablet }]}
 		namespace="shell-capture-thumb"
-		layer="top"
+		layer="overlay"
 		anchor="bottom right"
 		layer-margin-bottom={18}
 		layer-margin-right={18}
@@ -886,7 +886,7 @@
 	<window
 		class={['shell-notif-popups-window', { 'tablet-mode': isTablet }]}
 		namespace="shell-notifications"
-		layer="top"
+		layer="overlay"
 		anchor="top right"
 		layer-margin-top={20}
 		layer-margin-right={0}
