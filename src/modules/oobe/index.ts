@@ -110,15 +110,24 @@ export function getCompositorIncludeSnippet(compositorId?: string | null): Compo
 		raw ||
 		(env.get('HYPRLAND_INSTANCE_SIGNATURE') || currentDesktop.includes('hyprland')
 			? 'hyprland'
-			: env.get('NIRI_SOCKET') || currentDesktop.includes('niri')
-				? 'niri'
-				: 'wayland');
+			: env.get('SAUCE_COMPOSITOR_SOCKET') || currentDesktop.includes('sauce-compositor')
+				? 'sauce-compositor'
+				: env.get('NIRI_SOCKET') || currentDesktop.includes('niri')
+					? 'niri'
+					: 'wayland');
 
 	if (resolved.includes('hypr')) {
 		return {
 			compositor: 'hyprland',
 			configPath: '~/.config/hypr/hyprland.conf',
 			includeLine: 'source = ~/.config/hypr/sauce.conf'
+		};
+	}
+	if (resolved.includes('sauce-compositor')) {
+		return {
+			compositor: 'niri',
+			configPath: '~/.config/sauce-compositor/state.json',
+			includeLine: 'JSON-RPC IPC active ($SAUCE_COMPOSITOR_SOCKET)'
 		};
 	}
 	return {

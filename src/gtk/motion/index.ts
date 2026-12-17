@@ -562,7 +562,7 @@ function isCompositorPopupDriven(GLib: any, opts: AnimatePopoverOptions): boolea
 	if (opts.compositorDriven === true) return true;
 	if (opts.compositorDriven === false) return false;
 	try {
-		return Boolean(GLib?.getenv?.('NIRI_SOCKET'));
+		return Boolean(GLib?.getenv?.('SAUCE_COMPOSITOR_SOCKET') || GLib?.getenv?.('NIRI_SOCKET'));
 	} catch {
 		return false;
 	}
