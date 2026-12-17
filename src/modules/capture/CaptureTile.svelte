@@ -26,7 +26,7 @@
 	const subtitle = $derived(
 		captureEngine.recording
 			? `Recording ${captureEngine.elapsedFormatted}`
-			: 'Shot · Record · OCR'
+			: 'Shot · Record · Scan'
 	);
 
 	function handleOpen() {
@@ -48,7 +48,7 @@
 	{subtitle}
 	active={isActive}
 	{expanded}
-	tooltip="Capture · Screenshot, Record, OCR, QR & Visual Lens"
+	tooltip="Capture · Screenshot, Record, Scan Text, Translate & Lens"
 	actionTooltip="Open Screen Capture"
 	onAction={handleOpen}
 />

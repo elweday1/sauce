@@ -678,7 +678,9 @@ export async function bootShellHost(options: BootShellOptions): Promise<void> {
 				forceRecompile: bustCache,
 				beforeBridgeResolve: ensureRuntimeBridge
 			});
-			return res.entryPath;
+			return res.fingerprint
+				? `${res.entryPath}?v=${encodeURIComponent(res.fingerprint)}`
+				: res.entryPath;
 		},
 		onWarn: (msg) => console.warn(`[shell] ${msg}`)
 	});

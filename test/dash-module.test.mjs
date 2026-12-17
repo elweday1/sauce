@@ -333,10 +333,24 @@ test('world clock validation, formatting, add/remove/reorder, and 12h/24h toggle
 		assert.equal(badDisp.isDaytime, false);
 
 		assert.deepEqual(svc.worldClocks.map((w) => w.tz), ['UTC', 'Asia/Tokyo']);
-		assert.equal(svc.addWorldClock({ id: 'london', label: 'London', tz: 'Europe/London' }), true);
+		assert.equal(
+			svc.addWorldClock({
+				id: 'london',
+				label: 'London',
+				tz: 'Europe/London',
+				lat: 51.507,
+				lon: -0.128,
+				country: 'United Kingdom'
+			}),
+			true
+		);
 		assert.equal(svc.addWorldClock('America/New_York', 'NYC'), true);
 		assert.equal(svc.addWorldClock('Europe/London'), false); // duplicate
 		assert.equal(svc.addWorldClock('Not/ATimezone'), false);
+		const londonEntry = svc.worldClocks.find((w) => w.id === 'london');
+		assert.equal(londonEntry?.lat, 51.507);
+		assert.equal(londonEntry?.lon, -0.128);
+		assert.equal(londonEntry?.country, 'United Kingdom');
 
 		assert.equal(svc.moveWorldClock('london', -2), true);
 		assert.equal(svc.worldClocks[0].id, 'london');
@@ -457,16 +471,28 @@ test('dashGrid supports add, remove, toggle, move, undo, reset, and geometry hel
 
 	try {
 		assert.equal(dash.DASH_GRID_COLS, 8);
-		assert.equal(dash.DASH_ROW_HEIGHT, 88);
+		assert.equal(dash.DASH_ROW_HEIGHT, 68);
 		assert.equal(dash.DASH_COL_GAP, 8);
 		assert.equal(dash.DASH_ROW_GAP, 8);
 		assert.equal(dash.DASH_ADD_SUBPAGE_ID, '__add__');
-		assert.equal(dash.computeDashGridWidth(1920), 520);
+		assert.equal(dash.computeDashGridWidth(1920), 600);
 		assert.equal(dash.computeDashGridWidth(300), 360);
-		assert.equal(dash.computeRowSpanHeight(2), 184);
+		assert.equal(dash.computeRowSpanHeight(2), 144);
+		assert.equal(dash.computeRowSpanHeight(3), 220);
 		assert.equal(dash.snapAllowedNumber(6, [4, 5, 8], 4), 5);
 		assert.equal(dash.isDashWidgetId('world-clocks'), true);
 		assert.ok(dash.getDashWidgetDef('clock'));
+
+		assert.deepEqual(grid.getAllowedSpans('timer'), [2, 3, 4, 5, 6, 7, 8]);
+		assert.deepEqual(grid.getAllowedRowSpans('timer'), [1, 2, 3, 4]);
+		assert.equal(grid.setSpan('timer', 4), true);
+		assert.equal(grid.items.find((i) => i.id === 'timer')?.span, 4);
+		assert.equal(grid.setSpan2D('timer', 3, 2), true);
+		assert.equal(grid.items.find((i) => i.id === 'timer')?.span, 3);
+		assert.equal(grid.items.find((i) => i.id === 'timer')?.rowSpan, 2);
+		assert.equal(grid.setSpan2D('timer', 3, 2), false);
+		assert.equal(grid.undo(), true);
+		assert.equal(grid.undo(), true);
 
 		const initialLen = grid.items.length;
 		assert.equal(grid.hasUndo, false);

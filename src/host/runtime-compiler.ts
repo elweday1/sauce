@@ -71,10 +71,52 @@ export interface CompileUserspaceModuleResult {
 	readonly compiled: boolean;
 	readonly cached: boolean;
 	readonly fileCount: number;
+	readonly fingerprint?: string;
 }
 
 const SKIP_DIR_NAMES = new Set(['.git', 'node_modules', 'native', 'dist', '__pycache__']);
 const writtenBridgeKeys = new Set<string>();
+const bridgeSigCache = new WeakMap<object, string>();
+const SIGNATURE_SPECIFIERS = [
+	'#ui',
+	'#host',
+	'#sys',
+	'#gtk',
+	'#kit',
+	'#ui/motion',
+	'#ui/gestures',
+	'#ui/surface',
+	'#ui/image',
+	'#gtk/renderer'
+] as const;
+
+function fnv1a32Hex(input: string): string {
+	let hash = 0x811c9dc5;
+	for (let i = 0; i < input.length; i++) {
+		hash ^= input.charCodeAt(i);
+		hash = Math.imul(hash, 0x01000193) >>> 0;
+	}
+	return hash.toString(16).padStart(8, '0');
+}
+
+function computeRuntimeBridgeSignature(rt: Record<string, any> | null | undefined): string {
+	if (!rt || typeof rt !== 'object') return '';
+	const cached = bridgeSigCache.get(rt);
+	if (cached !== undefined) return cached;
+
+	const parts: string[] = [];
+	for (const spec of SIGNATURE_SPECIFIERS) {
+		const target = resolveRuntimeBridgeEntry(rt, spec);
+		if (!target || (typeof target !== 'object' && typeof target !== 'function')) continue;
+		const keys = Object.keys(target).sort();
+		if (keys.length === 0) continue;
+		parts.push(`${spec}:${keys.join(',')}`);
+	}
+
+	const sig = parts.length > 0 ? fnv1a32Hex(parts.join('\n')) : '';
+	bridgeSigCache.set(rt, sig);
+	return sig;
+}
 
 /** Creates a dual-runtime GJS/Node filesystem adapter for runtime compilation. */
 export function createDefaultCompilerFs(): RuntimeCompilerFs {
@@ -881,6 +923,19 @@ export async function compileUserspaceModule(
 	const fingerprint = computeDirFingerprint(moduleDir, entryRel, fs);
 	const expectedEntryOut = `${modCacheDir}/${entryRel}.mjs`;
 
+	if (opts.beforeBridgeResolve) {
+		await opts.beforeBridgeResolve();
+	}
+	const runtimeObj = (globalThis as Record<string, any>)[runtimeGlobal];
+	const bridgeSig = computeRuntimeBridgeSignature(runtimeObj);
+	const bridgeSigPath = `${bridgeDir}/.bridge-sig`;
+	if (bridgeSig && fs.readText(bridgeSigPath)?.trim() !== bridgeSig) {
+		fs.rmTree?.(bridgeDir);
+		fs.mkdirp(bridgeDir);
+		writtenBridgeKeys.clear();
+		fs.writeText(bridgeSigPath, `${bridgeSig}\n`);
+	}
+
 	if (!opts.forceRecompile) {
 		const rawMeta = fs.readText(metaPath);
 		if (rawMeta) {
@@ -888,12 +943,14 @@ export async function compileUserspaceModule(
 				const meta = JSON.parse(rawMeta) as {
 					fingerprint?: string;
 					abiStamp?: string;
+					bridgeSig?: string;
 					entryOut?: string;
 					fileCount?: number;
 				};
 				if (
 					meta.fingerprint === fingerprint &&
 					meta.abiStamp === SHELL_RUNTIME_ABI_STAMP &&
+					(!bridgeSig || meta.bridgeSig === bridgeSig) &&
 					meta.entryOut === expectedEntryOut &&
 					fs.exists(expectedEntryOut)
 				) {
@@ -901,7 +958,8 @@ export async function compileUserspaceModule(
 						entryPath: expectedEntryOut,
 						compiled: false,
 						cached: true,
-						fileCount: typeof meta.fileCount === 'number' ? meta.fileCount : 1
+						fileCount: typeof meta.fileCount === 'number' ? meta.fileCount : 1,
+						fingerprint
 					};
 				}
 			} catch {
@@ -910,9 +968,6 @@ export async function compileUserspaceModule(
 		}
 	}
 
-	if (opts.beforeBridgeResolve) {
-		await opts.beforeBridgeResolve();
-	}
 	const compiler = await opts.loadCompiler();
 
 	fs.rmTree?.(modCacheDir);
@@ -1020,6 +1075,7 @@ export async function compileUserspaceModule(
 				moduleId: opts.moduleId,
 				fingerprint,
 				abiStamp: SHELL_RUNTIME_ABI_STAMP,
+				...(bridgeSig ? { bridgeSig } : {}),
 				entryRel,
 				entryOut: expectedEntryOut,
 				fileCount: compiledFiles.size
@@ -1033,6 +1089,7 @@ export async function compileUserspaceModule(
 		entryPath: expectedEntryOut,
 		compiled: true,
 		cached: false,
-		fileCount: compiledFiles.size
+		fileCount: compiledFiles.size,
+		fingerprint
 	};
 }

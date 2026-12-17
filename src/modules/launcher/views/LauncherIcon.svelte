@@ -1,15 +1,6 @@
 <script module lang="ts">
-	/* global AbortController, AbortSignal, fetch */
+	/* global AbortSignal, fetch */
 	import { existsSync, listDir, remove, stat, touch, writeBytes } from '#sys/fs';
-	import { requestThumbnailImage } from '#ui';
-	import {
-		imageToPaintable,
-		releaseImage,
-		releasePaintable,
-		unwrapPaintableHandle,
-		type PaintableHandle
-	} from '#ui/image';
-	import { SignalScope, type UiElementLike } from '#ui/surface';
 
 	const MAX_REMOTE_ICON_BYTES = 4 * 1024 * 1024;
 	const CACHE_MAX_FILES = 80;
@@ -99,77 +90,6 @@
 
 		inFlightDownloads.set(target, task);
 		return task;
-	}
-
-	function bindBoundImage(filePath: string, pxSize: number) {
-		return (widget: UiElementLike): (() => void) => {
-			let disposed = false;
-			let activeTex: PaintableHandle | null = null;
-			const ac = new AbortController();
-			const scope = new SignalScope();
-
-			const clearPaintable = (): void => {
-				try {
-					(widget as any)?.set_paintable?.(null);
-					(widget as any)?.set_filename?.(null);
-				} catch {
-					// ignore widget teardown
-				}
-				if (activeTex) {
-					releasePaintable(activeTex);
-					activeTex = null;
-				}
-			};
-
-			scope.connect(widget, 'unmap', () => {
-				ac.abort();
-				clearPaintable();
-			});
-
-			const decodePx = Math.max(24, Math.min(96, Math.round(pxSize * 2)));
-			void requestThumbnailImage(filePath, decodePx, decodePx, {
-				crop: false,
-				signal: ac.signal
-			})
-				.then((img) => {
-					if (!img) {
-						if (!disposed && !ac.signal.aborted && filePath) {
-							try {
-								(widget as any)?.set_filename?.(filePath);
-							} catch {
-								// ignore headless / invalid image
-							}
-						}
-						return;
-					}
-					if (disposed || ac.signal.aborted) {
-						releaseImage(img);
-						return;
-					}
-					try {
-						const tex = imageToPaintable(img);
-						releaseImage(img);
-						if (!tex) return;
-						if (disposed || ac.signal.aborted) {
-							releasePaintable(tex);
-							return;
-						}
-						if (activeTex) releasePaintable(activeTex);
-						activeTex = tex;
-						(widget as any)?.set_paintable?.(unwrapPaintableHandle(tex));
-					} catch {
-						// ignore headless / invalid image
-					}
-				})
-				.catch(() => {});
-
-			return () => {
-				disposed = true;
-				ac.abort();
-				scope.dispose();
-				clearPaintable();
-			};
-		};
 	}
 </script>
 
@@ -280,17 +200,7 @@
 </script>
 
 {#if imageFile}
-	{#if renderW <= 28 && renderH <= 28}
-		<picture
-			width-request={renderW}
-			height-request={renderH}
-			content-fit="contain"
-			can-shrink={true}
-			{@attach bindBoundImage(imageFile, Math.max(renderW, renderH))}
-		/>
-	{:else}
-		<CoverImage file={imageFile} width={renderW} height={renderH} radius={effectiveRadius} />
-	{/if}
+	<CoverImage file={imageFile} width={renderW} height={renderH} radius={effectiveRadius} />
 {:else if resolved.kind === 'emoji'}
 	<label class="lnch-emoji-glyph" label={resolved.value} halign="center" valign="center" />
 {:else if resolved.kind === 'theme' && hasThemeIcon(resolved.value)}

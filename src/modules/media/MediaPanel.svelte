@@ -14,6 +14,7 @@
 	import type { SessionContract } from './deps.types.ts';
 	import type { ModuleContext, PresentationMode } from '#host/types';
 	import { clipboard } from '#sys/desktop';
+	import { existsSync } from '#sys/fs';
 	import {
 		ActionRow,
 		CoverImage,
@@ -168,7 +169,7 @@
 			album: media?.album ?? ''
 		})
 	);
-	const hasArt = $derived(Boolean(media?.artLocalPath));
+	const hasArt = $derived(Boolean(media?.artLocalPath && existsSync(media.artLocalPath)));
 	const accent = $derived(hasArt ? extractArtAccent(media?.artLocalPath ?? null) : null);
 	const accentRgb = $derived<[number, number, number] | undefined>(accent?.rgb);
 	const accentRgb2 = $derived<[number, number, number] | undefined>(
@@ -571,54 +572,104 @@
 							<box orientation="vertical" spacing={4}>
 								{#each media.players as pl (pl.busName)}
 									{@const isCur = pl.busName === media.activePlayer?.busName}
-									<ActionRow
-										selected={isCur}
-										label={`${pl.identity}${pl.title ? `, ${pl.title}` : ''}${isCur ? ', active player' : ''}`}
-										tooltip={`Switch to ${pl.identity}`}
-										menuItems={[
-											{
-												id: 'sel',
-												label: 'Select Player',
-												icon: 'play_circle',
-												checked: isCur,
-												action: () => {
-													void media.selectPlayer(pl.busName);
-													sheet = 'none';
+									{@const plArt = pl.artLocalPath && existsSync(pl.artLocalPath) ? pl.artLocalPath : null}
+									<box spacing={4} valign="center" hexpand>
+										<ActionRow
+											selected={isCur}
+											showMenuButton={false}
+											label={`${pl.identity}${pl.title ? `, ${pl.title}` : ''}${pl.playing ? ', playing' : ', paused'}${isCur ? ', active player' : ''}`}
+											tooltip={`Switch to ${pl.identity}`}
+											menuItems={[
+												{
+													id: 'sel',
+													label: 'Select Player',
+													icon: 'play_circle',
+													checked: isCur,
+													action: () => {
+														void media.selectPlayer(pl.busName);
+														sheet = 'none';
+													}
+												},
+												{
+													id: 'toggle',
+													label: pl.playing ? 'Pause' : 'Play',
+													icon: pl.playing ? 'pause' : 'play_arrow',
+													action: () => void media.playPause(pl.busName)
+												},
+												{
+													id: 'copy',
+													label: 'Copy Player Name',
+													icon: 'content_copy',
+													action: () => clipboard.writeText(pl.identity)
 												}
-											},
-											{
-												id: 'copy',
-												label: 'Copy Player Name',
-												icon: 'content_copy',
-												action: () => clipboard.writeText(pl.identity)
-											}
-										]}
-										onclick={() => {
-											void media.selectPlayer(pl.busName);
-											sheet = 'none';
-										}}
-									>
-										<centerbox>
-											<box type="start" spacing={8} valign="center">
-												<MatIcon
-													name={pl.playing ? 'graphic_eq' : 'music_note'}
-													size={15}
-													class={isCur ? 'shell-primary-icon' : 'shell-muted'}
-												/>
-												<box orientation="vertical" spacing={0}>
-													<label xalign={0} ellipsize="end" max-width-chars={20}>{pl.identity}</label>
+											]}
+											onclick={() => {
+												void media.selectPlayer(pl.busName);
+												sheet = 'none';
+											}}
+										>
+											<box spacing={8} valign="center" hexpand>
+												{#if plArt}
+													<CoverImage
+														file={plArt}
+														width={24}
+														height={24}
+														radius={6}
+														label={`${pl.identity} cover art`}
+													/>
+												{:else}
+													<box width-request={24} height-request={24} halign="center" valign="center">
+														<MatIcon
+															name={pl.playing ? 'graphic_eq' : 'music_note'}
+															size={16}
+															class={isCur ? 'shell-primary-icon' : 'shell-muted'}
+														/>
+													</box>
+												{/if}
+												<box orientation="vertical" spacing={0} hexpand valign="center">
+													<box spacing={4} valign="center">
+														<label
+															xalign={0}
+															ellipsize="end"
+															width-chars={1}
+															max-width-chars={17}
+														>
+															{pl.identity}
+														</label>
+														<MatIcon
+															name={pl.playing ? 'graphic_eq' : 'pause'}
+															size={12}
+															class={pl.playing ? 'shell-primary-icon' : 'shell-muted'}
+														/>
+													</box>
 													{#if pl.title}
-														<label xalign={0} class="shell-pop-sub" ellipsize="end" max-width-chars={20}>
+														<label xalign={0} class="shell-pop-sub" ellipsize="end" width-chars={1} max-width-chars={19}>
 															{pl.title}
 														</label>
 													{/if}
 												</box>
+												{#if isCur}
+													<MatIcon name="check" size={14} class="shell-primary-icon" />
+												{/if}
 											</box>
-											{#if isCur}
-												<MatIcon type="end" name="check" size={14} class="shell-primary-icon" />
-											{/if}
-										</centerbox>
-									</ActionRow>
+										</ActionRow>
+										<button
+											class="mp-mini-icon-btn"
+											class:on={pl.playing}
+											width-request={28}
+											height-request={28}
+											hexpand={false}
+											vexpand={false}
+											valign="center"
+											focusable
+											aria-pressed={pl.playing}
+											aria-label={pl.playing ? `Pause ${pl.identity}` : `Play ${pl.identity}`}
+											tooltip={pl.playing ? `Pause ${pl.identity}` : `Play ${pl.identity}`}
+											onclick={() => void media.playPause(pl.busName)}
+										>
+											<MatIcon name={pl.playing ? 'pause' : 'play_arrow'} size={15} filled />
+										</button>
+									</box>
 								{/each}
 							</box>
 						</scrolledwindow>

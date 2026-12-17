@@ -46,10 +46,12 @@ export interface AudioStreamInfo {
 	readonly mediaName?: string;
 	readonly appId?: string;
 	readonly iconName?: string | null;
+	readonly pid?: number;
 	readonly endpointId?: number | string;
 	readonly volume: number;
 	readonly muted: boolean;
 	readonly active: boolean;
+	readonly audible?: boolean;
 	readonly isMonitor?: boolean;
 }
 

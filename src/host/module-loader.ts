@@ -609,8 +609,15 @@ export class ModuleLoader {
 		if (this.beforeExternalImport) {
 			await this.beforeExternalImport();
 		}
-		const baseUrl = toFileUrl(filePath);
-		const url = bustCache ? `${baseUrl}?v=${Date.now()}-${++this.cacheBustSeq}` : baseUrl;
+		const qIdx = filePath.indexOf('?');
+		const fsPath = qIdx >= 0 ? filePath.slice(0, qIdx) : filePath;
+		const query = qIdx >= 0 ? filePath.slice(qIdx) : '';
+		const baseUrl = toFileUrl(fsPath);
+		const url = query
+			? `${baseUrl}${query}`
+			: bustCache
+				? `${baseUrl}?v=${Date.now()}-${++this.cacheBustSeq}`
+				: baseUrl;
 		return this.importer(url);
 	}
 

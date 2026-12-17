@@ -115,6 +115,16 @@ export {
 } from './lib/desktop-launch.ts';
 
 export {
+	collectWindowMenuItems,
+	registerWindowDecorator,
+	resolveWindowDecoration,
+	type WindowAudioDecoration,
+	type WindowDecoration,
+	type WindowDecorationTarget,
+	type WindowDecorator
+} from './lib/window-decorators.svelte.ts';
+
+export {
 	createModalTransition,
 	type ModalSpringOptions,
 	type ModalTransitionController,

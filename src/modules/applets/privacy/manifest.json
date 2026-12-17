@@ -7,6 +7,6 @@
     "defaultSection": "end"
   },
   "optional": {
-    "capabilities": ["audio", "compositor", "location"]
+    "capabilities": ["audio", "compositor", "location", "browser"]
   }
 }

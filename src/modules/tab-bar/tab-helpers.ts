@@ -1,5 +1,13 @@
 import { apps, icons } from '#sys/desktop';
-import type { ContextMenuItem, WmBusClient, WmColumnInfo, WmColumnTab } from '#ui';
+import { existsSync } from '#sys/fs';
+import {
+	collectWindowMenuItems,
+	type ContextMenuItem,
+	type WindowAudioDecoration,
+	type WmBusClient,
+	type WmColumnInfo,
+	type WmColumnTab
+} from '#ui';
 import type { AudioContract, AudioStreamInfo } from './deps.types.ts';
 
 export type ChromeEdge = 'top' | 'bottom';
@@ -13,7 +21,6 @@ export interface TabBarConfig {
 	readonly showIcons: boolean;
 	readonly showCloseButton: boolean;
 	readonly showPreviews: boolean;
-	readonly showColumnActions: boolean;
 }
 
 export type ResolvedTabIcon =
@@ -27,6 +34,9 @@ const EDITOR_RE = /(?:code|vscodium|neovide|zed|sublime|kate|helix|nvim)/i;
 
 const TRAILING_APP_SUFFIX_RE =
 	/\s+(?:-|—|–)\s+(?:Google Chrome|Mozilla Firefox|Chromium|Helium|Brave|Zen Browser)$/i;
+const MEDIA_TITLE_PREFIX_RE = /^\(\d+\+?\)\s*/;
+const MEDIA_TITLE_SUFFIX_RE =
+	/\s+(?:-|—|–|\|)\s+(?:YouTube Music|YouTube|Google Chrome|Mozilla Firefox|Chromium|Helium|Brave|Zen Browser)$/i;
 
 const CHROMIUM_AUDIO_TOKENS = new Set([
 	'helium',
@@ -70,13 +80,12 @@ export function parseTabBarConfig(rawConfig: Record<string, unknown> | undefined
 	return {
 		enabled: readBool(cfg, 'enabled', 'enabled', true),
 		edge,
-		height: readClampedInt(cfg, 'height', 'height', 34, 26, 44),
-		gap: readClampedInt(cfg, 'gap', 'gap', 5, 0, 16),
+		height: readClampedInt(cfg, 'height', 'height', 32, 26, 44),
+		gap: readClampedInt(cfg, 'gap', 'gap', 0, 0, 16),
 		hideWhenSingleTab: readBool(cfg, 'hideWhenSingleTab', 'hide-when-single-tab', true),
 		showIcons: readBool(cfg, 'showIcons', 'show-icons', true),
 		showCloseButton: readBool(cfg, 'showCloseButton', 'show-close-button', true),
-		showPreviews: readBool(cfg, 'showPreviews', 'show-previews', true),
-		showColumnActions: readBool(cfg, 'showColumnActions', 'show-column-actions', true)
+		showPreviews: readBool(cfg, 'showPreviews', 'show-previews', true)
 	};
 }
 
@@ -144,8 +153,10 @@ export function formatTabSubtitle(tab: WmColumnTab): string {
 	return humanizeAppId(tab.appId || '');
 }
 
-/** Resolves the best available icon for a tab using xdg-toplevel-icon, desktop entry, or Material fallback. */
-export function resolveTabIcon(tab: WmColumnTab): ResolvedTabIcon {
+const TAB_ICON_CACHE = new Map<string, ResolvedTabIcon>();
+const MAX_TAB_ICON_CACHE_ENTRIES = 128;
+
+function resolveTabIconUncached(tab: WmColumnTab): ResolvedTabIcon {
 	const direct = asFileOrThemeIcon(tab.iconName);
 	if (direct) return direct;
 
@@ -179,6 +190,21 @@ export function resolveTabIcon(tab: WmColumnTab): ResolvedTabIcon {
 	return { kind: 'mat', value: 'web_asset' };
 }
 
+/** Resolves the best available icon for a tab using xdg-toplevel-icon, desktop entry, or Material fallback. */
+export function resolveTabIcon(tab: WmColumnTab): ResolvedTabIcon {
+	const cacheKey = `${tab.iconName ?? ''}\0${tab.appId}`;
+	const cached = TAB_ICON_CACHE.get(cacheKey);
+	if (cached) return cached;
+
+	const resolved = resolveTabIconUncached(tab);
+	if (TAB_ICON_CACHE.size >= MAX_TAB_ICON_CACHE_ENTRIES) {
+		const oldestKey = TAB_ICON_CACHE.keys().next().value;
+		if (oldestKey !== undefined) TAB_ICON_CACHE.delete(oldestKey);
+	}
+	TAB_ICON_CACHE.set(cacheKey, resolved);
+	return resolved;
+}
+
 function normAudioTok(raw: string | undefined): string {
 	const clean = (raw || '').trim().replace(/\.desktop$/i, '').toLowerCase();
 	if (!clean) return '';
@@ -186,10 +212,19 @@ function normAudioTok(raw: string | undefined): string {
 	return last.replace(/[-_](desktop|bin|wrapper)$/g, '');
 }
 
+function cleanMediaTitle(raw: string): string {
+	return raw
+		.trim()
+		.replace(MEDIA_TITLE_PREFIX_RE, '')
+		.replace(MEDIA_TITLE_SUFFIX_RE, '')
+		.trim()
+		.toLowerCase();
+}
+
 function directAudioMatch(tab: WmColumnTab, st: AudioStreamInfo): boolean {
 	const stApp = normAudioTok(st.appId);
 	const stName = normAudioTok(st.name);
-	const mediaLower = (st.mediaName || '').trim().toLowerCase();
+	const mediaLower = cleanMediaTitle(st.mediaName || '');
 
 	const tokens = new Set<string>();
 	const desktopApp = findMatchingDesktopApp(tab.appId);
@@ -210,7 +245,7 @@ function directAudioMatch(tab: WmColumnTab, st: AudioStreamInfo): boolean {
 	}
 
 	if (mediaLower.length >= 4) {
-		const titleLower = (tab.title || '').trim().toLowerCase();
+		const titleLower = cleanMediaTitle(tab.title || '');
 		if (titleLower.length >= 4 && (titleLower.includes(mediaLower) || mediaLower.includes(titleLower))) {
 			return true;
 		}
@@ -227,8 +262,11 @@ export function findTabAudioStream(
 	const streams = audio?.streams;
 	if (!streams || streams.length === 0) return null;
 
+	const liveStreams = streams.filter((st) => st.active || st.muted);
+	if (liveStreams.length === 0) return null;
+
 	let fallback: AudioStreamInfo | null = null;
-	for (const st of streams) {
+	for (const st of liveStreams) {
 		if (directAudioMatch(tab, st)) {
 			if (st.active && !st.muted) return st;
 			if (!fallback) fallback = st;
@@ -242,24 +280,105 @@ export function findTabAudioStream(
 	const pwaTabs = allTabs.filter(isPwaTab);
 	if (pwaTabs.length === 0) return null;
 
+	const isMediaPwa = (t: WmColumnTab): boolean =>
+		MEDIA_PWA_RE.test(t.appId) || MEDIA_PWA_RE.test(t.title);
 	const bestPwa =
-		pwaTabs.find((t) => MEDIA_PWA_RE.test(t.appId) || MEDIA_PWA_RE.test(t.title)) ??
+		pwaTabs.find((t) => t.focused && isMediaPwa(t)) ??
 		pwaTabs.find((t) => t.focused) ??
+		pwaTabs.find((t) => isMediaPwa(t)) ??
 		pwaTabs[0];
 	if (!bestPwa || bestPwa.id !== tab.id) return null;
 
-	for (const st of streams) {
+	for (const st of liveStreams) {
 		const stApp = normAudioTok(st.appId);
 		const stName = normAudioTok(st.name);
 		if (!CHROMIUM_AUDIO_TOKENS.has(stApp) && !CHROMIUM_AUDIO_TOKENS.has(stName)) continue;
 
-		const hasDirectBrowserTab = allTabs.some((candidate) => !isPwaTab(candidate) && directAudioMatch(candidate, st));
-		if (hasDirectBrowserTab) continue;
+		const hasDirectTab = allTabs.some(
+			(candidate) => candidate.id !== tab.id && directAudioMatch(candidate, st)
+		);
+		if (hasDirectTab) continue;
 
 		if (st.active && !st.muted) return st;
 		if (!fallback) fallback = st;
 	}
 	return fallback;
+}
+
+const HEX_ACCENT_RE = /^#[0-9a-fA-F]{6}$/;
+
+/** Validates strict 6-digit hex color strings for safe GTK4 accent rendering. */
+export function isValidHexAccent(color: string | null | undefined): color is string {
+	return typeof color === 'string' && HEX_ACCENT_RE.test(color);
+}
+
+/**
+ * Filters out near-achromatic dark/white browser chrome `<meta name="theme-color">`
+ * values (`#131313`, `#212121`, `#ffffff`, etc.) so only vivid brand accents tint active tabs.
+ */
+export function pickVisibleTabThemeAccent(color: string | null | undefined): string | null {
+	if (!isValidHexAccent(color)) return null;
+	const hex = color.slice(1).toLowerCase();
+	const r = parseInt(hex.slice(0, 2), 16) / 255;
+	const g = parseInt(hex.slice(2, 4), 16) / 255;
+	const b = parseInt(hex.slice(4, 6), 16) / 255;
+	const max = Math.max(r, g, b);
+	const min = Math.min(r, g, b);
+	const d = max - min;
+	const l = (max + min) / 2;
+	const s = d === 0 ? 0 : d / (1 - Math.abs(2 * l - 1));
+	if (s < 0.14 || l < 0.08 || l > 0.94) return null;
+	return `#${hex}`;
+}
+
+export interface TabAudioState {
+	readonly muted: boolean;
+	readonly audible: boolean;
+	readonly source: 'decorator' | 'audio';
+	readonly label?: string;
+	readonly toggleMute?: () => void | Promise<void>;
+}
+
+/**
+ * Resolves per-tab audio state, preferring exact window decorator audio metadata over
+ * PipeWire stream heuristics and avoiding cross-window misattribution when `owned` is true.
+ */
+export function resolveDecoratedTabAudioState(
+	decorAudio: WindowAudioDecoration | null | undefined,
+	stream: AudioStreamInfo | null | undefined
+): TabAudioState | null {
+	if (decorAudio?.owned) {
+		if (!decorAudio.audible && !decorAudio.muted) return null;
+		return {
+			muted: Boolean(decorAudio.muted),
+			audible: Boolean(decorAudio.audible),
+			source: 'decorator',
+			label: decorAudio.label,
+			toggleMute: decorAudio.toggleMute
+		};
+	}
+	if (stream && (stream.active || stream.muted)) {
+		return {
+			muted: Boolean(stream.muted),
+			audible: Boolean(stream.active),
+			source: 'audio'
+		};
+	}
+	return null;
+}
+
+/** Resolves a tab icon while filling missing/generic icons from a registered window decorator path. */
+export function resolveEffectiveTabIcon(
+	tab: WmColumnTab,
+	decorIconPath?: string | null,
+	fileExists: (path: string) => boolean = existsSync
+): ResolvedTabIcon {
+	const base = resolveTabIcon(tab);
+	const decIcon = decorIconPath?.trim();
+	if (decIcon && fileExists(decIcon) && (base.kind !== 'file' || !fileExists(base.value))) {
+		return { kind: 'file', value: decIcon };
+	}
+	return base;
 }
 
 /** Builds right-click / long-press actions for an individual window tab. */
@@ -269,7 +388,8 @@ export function buildTabMenuItems(
 	tab: WmColumnTab,
 	tabIndex: number,
 	audioStream: AudioStreamInfo | null,
-	audio: AudioContract | null
+	audio: AudioContract | null,
+	decorAudio?: WindowAudioDecoration | null
 ): ContextMenuItem[] {
 	const hasOtherClosable = col.tabs.some((other) => other.id !== tab.id && !other.pinned);
 	const items: ContextMenuItem[] = [
@@ -282,7 +402,7 @@ export function buildTabMenuItems(
 		}
 	];
 
-	if (audioStream && audio) {
+	if (!decorAudio?.owned && audioStream && audio) {
 		items.push({
 			id: 'mute-audio',
 			label: audioStream.muted ? 'Unmute Tab Audio' : 'Mute Tab Audio',
@@ -291,14 +411,20 @@ export function buildTabMenuItems(
 		});
 	}
 
+	items.push({
+		id: 'pin',
+		label: tab.pinned ? 'Unpin Tab' : 'Pin Tab',
+		icon: 'keep',
+		checked: tab.pinned,
+		action: () => void wm.toggleWindowTabPin(tab.id)
+	});
+
+	const extraItems = collectWindowMenuItems({ id: tab.id, title: tab.title, appId: tab.appId });
+	if (extraItems.length > 0) {
+		items.push(...extraItems);
+	}
+
 	items.push(
-		{
-			id: 'pin',
-			label: tab.pinned ? 'Unpin Tab' : 'Pin Tab',
-			icon: 'keep',
-			checked: tab.pinned,
-			action: () => void wm.toggleWindowTabPin(tab.id)
-		},
 		{ id: 'sep-move', label: '', separator: true },
 		{
 			id: 'move-left',
@@ -374,98 +500,4 @@ export function buildTabMenuItems(
 	);
 
 	return items;
-}
-
-/** Builds column-level actions for the right-edge column menu button. */
-export function buildColumnMenuItems(wm: WmBusClient, col: WmColumnInfo): ContextMenuItem[] {
-	const targetId = col.activeWindowId ?? col.tabs[0]?.id;
-	const hasOtherClosable =
-		targetId !== undefined && col.tabs.some((other) => other.id !== targetId && !other.pinned);
-	return [
-		{
-			id: 'consume-right',
-			label: 'Consume Window to Right',
-			icon: 'add_box',
-			disabled: targetId === undefined,
-			action: () => {
-				if (targetId !== undefined) void wm.consumeWindowIntoColumn(targetId);
-			}
-		},
-		{
-			id: 'unstack',
-			label: 'Unstack to Vertical Split',
-			icon: 'view_agenda',
-			disabled: targetId === undefined,
-			action: () => {
-				if (targetId !== undefined) void wm.toggleColumnTabbedDisplay(targetId);
-			}
-		},
-		{
-			id: 'expel-all',
-			label: 'Expel All Tabs to Columns',
-			icon: 'view_column',
-			disabled: targetId === undefined || col.tabs.length <= 1,
-			action: () => {
-				if (targetId !== undefined) void wm.expelAllTabs(targetId);
-			}
-		},
-		{ id: 'sep-layout', label: '', separator: true },
-		{
-			id: 'cycle-width',
-			label: 'Cycle Column Width',
-			icon: 'aspect_ratio',
-			disabled: targetId === undefined,
-			action: () => {
-				if (targetId !== undefined) void wm.switchPresetColumnWidth(targetId);
-			}
-		},
-		{
-			id: 'max-col',
-			label: 'Maximize / Restore Column',
-			icon: 'open_in_full',
-			disabled: targetId === undefined,
-			action: () => {
-				if (targetId !== undefined) void wm.maximizeColumn(targetId);
-			}
-		},
-		{
-			id: 'move-col-left',
-			label: 'Move Column Left',
-			icon: 'arrow_back',
-			disabled: targetId === undefined,
-			action: () => {
-				if (targetId !== undefined) void wm.moveColumnLeft(targetId);
-			}
-		},
-		{
-			id: 'move-col-right',
-			label: 'Move Column Right',
-			icon: 'arrow_forward',
-			disabled: targetId === undefined,
-			action: () => {
-				if (targetId !== undefined) void wm.moveColumnRight(targetId);
-			}
-		},
-		{ id: 'sep-col-state', label: '', separator: true },
-		{
-			id: 'lock-col',
-			label: col.isTabLocked ? 'Unlock Column Stacking' : 'Lock Column Stacking',
-			icon: col.isTabLocked ? 'lock_open' : 'lock',
-			checked: col.isTabLocked,
-			disabled: targetId === undefined,
-			action: () => {
-				if (targetId !== undefined) void wm.toggleColumnTabLock(targetId);
-			}
-		},
-		{
-			id: 'close-others',
-			label: 'Close Other Tabs',
-			icon: 'tab_close_right',
-			danger: true,
-			disabled: !hasOtherClosable,
-			action: () => {
-				if (targetId !== undefined) void wm.closeOtherTabs(targetId);
-			}
-		}
-	];
 }

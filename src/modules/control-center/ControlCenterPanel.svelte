@@ -273,7 +273,33 @@
 	let loadedTiles = $state.raw<Record<string, Component<any>>>(initialTiles);
 	const tileLoading = new Set<string>();
 	const tileFailed = new Set<string>();
+	let reloadRev = $state(0);
 	let destroyed = false;
+
+	$effect(() => {
+		const c = activeCtx;
+		if (!c) return;
+		return c.on('host:module-reloaded', (ev: any) => {
+			const id =
+				typeof ev?.id === 'string'
+					? ev.id
+					: typeof ev?.moduleId === 'string'
+						? ev.moduleId
+						: '';
+			if (!id) return;
+			subpageComponentCache.delete(id);
+			tileComponentCache.delete(id);
+			tileLoading.delete(id);
+			tileFailed.delete(id);
+			const cur = untrack(() => loadedTiles);
+			if (id in cur) {
+				const next = { ...cur };
+				delete next[id];
+				loadedTiles = next;
+			}
+			reloadRev += 1;
+		});
+	});
 
 	onDestroy(() => {
 		destroyed = true;
@@ -329,6 +355,7 @@
 
 	$effect(() => {
 		void activeCtx;
+		void reloadRev;
 		const items = ccGrid.activeItems;
 		const currentLoaded = untrack(() => loadedTiles);
 		const missing: { id: string; loader: () => Promise<any> }[] = [];
@@ -467,6 +494,7 @@
 	let subpageLoadSeq = 0;
 
 	$effect(() => {
+		void reloadRev;
 		const id = renderedSubpage;
 		if (!id || id === ADD_SUBPAGE_ID) {
 			activeSubpageComp = null;

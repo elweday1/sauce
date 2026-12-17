@@ -1,14 +1,23 @@
 <script lang="ts">
-	/** World Clocks & Timezones View (`src/modules/dash/WorldClockView.svelte`). */
+	/* global AbortController */
+	/** World Clocks, Global City Search & Live Sky View (`src/modules/dash/WorldClockView.svelte`). */
 	import { MatIcon } from '#ui';
 	import { bindProp } from '#ui/surface';
-	import { dashTools, isValidTimezone, WORLD_CLOCK_PRESETS, type WorldClockEntry } from './dash-tools.svelte.ts';
+	import { dashTools } from './dash-tools.svelte.ts';
+	import {
+		matchOfflineCities,
+		searchWorldCities,
+		worldCitySky,
+		type CitySearchResult
+	} from './world-cities.svelte.ts';
 
 	const HOURS_24 = Array.from({ length: 24 }, (_, i) => i);
 
 	let now = $state(new Date());
 	let pickerOpen = $state(false);
 	let searchQuery = $state('');
+	let remoteResults = $state<CitySearchResult[] | null>(null);
+	let searching = $state(false);
 
 	$effect(() => {
 		let tid: ReturnType<typeof setTimeout> | null = null;
@@ -21,31 +30,64 @@
 		return () => { if (tid !== null) clearTimeout(tid); };
 	});
 
+	$effect(() => {
+		worldCitySky.ensureLoaded(dashTools.worldClocks);
+	});
+
+	$effect(() => {
+		if (!pickerOpen) {
+			remoteResults = null;
+			searching = false;
+			return;
+		}
+		const clean = searchQuery.trim();
+		if (clean.length < 2) {
+			remoteResults = null;
+			searching = false;
+			return;
+		}
+		const ac = new AbortController();
+		searching = true;
+		const tid = setTimeout(() => {
+			void searchWorldCities(clean, ac.signal).then((rows) => {
+				if (ac.signal.aborted) return;
+				remoteResults = rows;
+				searching = false;
+			});
+		}, 220);
+		return () => {
+			clearTimeout(tid);
+			ac.abort();
+		};
+	});
+
 	const localTimeText = $derived(
 		now.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hour12: !dashTools.format24h })
 	);
 	const localTzName = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Local';
 	const displays = $derived(dashTools.getWorldClockDisplays(now));
-	const pinnedTzSet = $derived(new Set(dashTools.worldClocks.map((c) => c.tz)));
+	const offlineResults = $derived(matchOfflineCities(searchQuery, 14));
+	const cityResults = $derived(
+		searchQuery.trim().length >= 2 && remoteResults ? remoteResults : offlineResults
+	);
 
-	const filteredPresets = $derived.by(() => {
-		const q = searchQuery.trim().toLowerCase();
-		if (!q) return WORLD_CLOCK_PRESETS;
-		return WORLD_CLOCK_PRESETS.filter((p) => p.label.toLowerCase().includes(q) || p.tz.toLowerCase().includes(q));
-	});
+	function isEntryPinned(entry: CitySearchResult): boolean {
+		return dashTools.worldClocks.some(
+			(w) => w.id === entry.id || (w.tz === entry.tz && w.label.toLowerCase() === entry.label.toLowerCase())
+		);
+	}
 
-	const customZoneCandidate = $derived.by<WorldClockEntry | null>(() => {
-		const raw = searchQuery.trim();
-		if (!raw || !raw.includes('/') || pinnedTzSet.has(raw)) return null;
-		if (WORLD_CLOCK_PRESETS.some((p) => p.tz.toLowerCase() === raw.toLowerCase())) return null;
-		if (!isValidTimezone(raw)) return null;
-		const city = (raw.split('/').pop() || raw).replace(/_/g, ' ');
-		return { id: raw.toLowerCase(), label: city, tz: raw };
-	});
-
-	function selectPreset(entry: WorldClockEntry): void {
-		if (pinnedTzSet.has(entry.tz)) return;
-		dashTools.addWorldClock(entry);
+	function selectCity(entry: CitySearchResult): void {
+		if (isEntryPinned(entry)) return;
+		dashTools.addWorldClock({
+			id: entry.id,
+			label: entry.label,
+			tz: entry.tz,
+			lat: entry.lat,
+			lon: entry.lon,
+			country: entry.country
+		});
+		worldCitySky.ensureLoaded(dashTools.worldClocks);
 		pickerOpen = false;
 		searchQuery = '';
 	}
@@ -65,8 +107,10 @@
 			type="end"
 			class="dash-world-add-btn shell-btn"
 			class:on={pickerOpen}
+			hexpand={false}
 			focusable
 			valign="center"
+			halign="end"
 			aria-label={pickerOpen ? 'Close city picker' : 'Add city clock'}
 			onclick={() => { pickerOpen = !pickerOpen; if (!pickerOpen) searchQuery = ''; }}
 		>
@@ -84,38 +128,32 @@
 				<entry
 					class="dash-world-search"
 					hexpand
-					placeholder-text="Search city or IANA timezone..."
-					aria-label="Search city or timezone"
+					placeholder-text="Search any city worldwide or Region/City..."
+					aria-label="Search any city or timezone"
 					{@attach bindProp('text', () => searchQuery, (v) => (searchQuery = v))}
 				/>
+				{#if searching}
+					<spinner spinning={true} />
+				{/if}
 			</box>
 
-			<scrolledwindow class="dash-world-preset-scroll" hexpand hscrollbar-policy="never" vscrollbar-policy="automatic" overlay-scrolling={true} propagate-natural-height={true} max-content-height={144}>
+			<scrolledwindow class="dash-world-preset-scroll" hexpand hscrollbar-policy="never" vscrollbar-policy="automatic" overlay-scrolling={true} propagate-natural-height={true} max-content-height={164}>
 				<box orientation="vertical" spacing={3} hexpand>
-					{#each filteredPresets as preset (preset.id)}
-						{@const isPinned = pinnedTzSet.has(preset.tz)}
-						<button class="dash-world-preset-btn" class:pinned={isPinned} focusable disabled={isPinned} aria-label={isPinned ? `${preset.label} already pinned` : `Add ${preset.label}`} onclick={() => selectPreset(preset)}>
+					{#each cityResults as city (`${city.id}:${city.tz}`)}
+						{@const isPinned = isEntryPinned(city)}
+						{@const subMeta = [city.region, city.country, city.tz].filter(Boolean).join(' · ')}
+						<button class="dash-world-preset-btn" class:pinned={isPinned} focusable disabled={isPinned} aria-label={isPinned ? `${city.label} already pinned` : `Add ${city.label}`} onclick={() => selectCity(city)}>
 							<centerbox hexpand>
-								<box type="start" orientation="horizontal" spacing={6} valign="center">
-									<label label={preset.label} class="dash-world-preset-city" />
-									<label label={preset.tz} class="dash-world-preset-tz shell-muted" ellipsize="end" />
+								<box type="start" orientation="vertical" spacing={0} valign="center" hexpand>
+									<label label={city.label} class="dash-world-preset-city" xalign={0} ellipsize="end" width-chars={1} />
+									<label label={subMeta} class="dash-world-preset-tz shell-muted" xalign={0} ellipsize="end" width-chars={1} />
 								</box>
 								<MatIcon type="end" name={isPinned ? 'check' : 'add_circle_outline'} size={15} class={isPinned ? 'shell-good-icon' : 'shell-primary-icon'} />
 							</centerbox>
 						</button>
 					{/each}
-					{#if customZoneCandidate}
-						<button class="dash-world-preset-btn" focusable aria-label={`Add custom timezone ${customZoneCandidate.tz}`} onclick={() => selectPreset(customZoneCandidate)}>
-							<centerbox hexpand>
-								<box type="start" orientation="horizontal" spacing={6} valign="center">
-									<label label={customZoneCandidate.label} class="dash-world-preset-city" />
-									<label label={customZoneCandidate.tz} class="dash-world-preset-tz shell-muted" />
-								</box>
-								<MatIcon type="end" name="add_circle_outline" size={15} class="shell-primary-icon" />
-							</centerbox>
-						</button>
-					{:else if filteredPresets.length === 0}
-						<label label="No matching presets (enter Region/City)" class="shell-muted" xalign={0} />
+					{#if cityResults.length === 0 && !searching}
+						<label label="No matching cities found (try another spelling or Region/City)" class="shell-muted" xalign={0} />
 					{/if}
 				</box>
 			</scrolledwindow>
@@ -127,10 +165,15 @@
 			<box class="dash-world-list" orientation="vertical" spacing={8} hexpand>
 				{#each displays as wc, idx (wc.id)}
 					{@const currentHour = ((Math.floor(wc.hourNum) % 24) + 24) % 24}
+					{@const sky = worldCitySky.getForCity(wc)}
 					<box class="dash-world-card shell-card compact" class:daytime={wc.isDaytime} class:nighttime={!wc.isDaytime} orientation="vertical" spacing={6} hexpand>
 						<centerbox hexpand>
 							<box type="start" orientation="horizontal" spacing={8} valign="center" hexpand>
-								<MatIcon name={wc.isDaytime ? 'wb_sunny' : 'dark_mode'} size={18} class="dash-world-icon {wc.isDaytime ? 'day' : 'night'}" />
+								<MatIcon
+									name={sky ? sky.iconName : wc.isDaytime ? 'wb_sunny' : 'dark_mode'}
+									size={18}
+									class={sky ? `dash-sky-icon sky-${sky.skyTone}` : `dash-world-icon ${wc.isDaytime ? 'day' : 'night'}`}
+								/>
 								<box orientation="vertical" spacing={1} valign="center">
 									<box orientation="horizontal" spacing={6} valign="center">
 										<label label={wc.label} class="dash-world-city" ellipsize="end" />
@@ -139,20 +182,26 @@
 											<label label={wc.dayDeltaText} class="dash-world-delta" />
 										{/if}
 									</box>
-									<label label={wc.tz} class="dash-world-tz shell-muted" xalign={0} ellipsize="end" />
+									<label label={wc.country ? `${wc.country} · ${wc.tz}` : wc.tz} class="dash-world-tz shell-muted" xalign={0} ellipsize="end" />
 								</box>
 							</box>
 
-							<box type="end" orientation="horizontal" spacing={4} valign="center">
+							<box type="end" orientation="horizontal" spacing={6} valign="center">
+								{#if sky}
+									<box class="dash-world-sky-chip" spacing={4} valign="center" tooltip={sky.label}>
+										<MatIcon name={sky.iconName} size={13} class="dash-sky-icon sky-{sky.skyTone}" />
+										<label label={sky.tempText} class="dash-world-temp shell-num" />
+									</box>
+								{/if}
 								<label label={wc.timeText} class="dash-world-time shell-num" />
-								<box class="dash-world-actions" orientation="horizontal" spacing={2} valign="center">
-									<button class="dash-world-act-btn" focusable disabled={idx === 0} aria-label={`Move ${wc.label} up`} tooltip="Move up" onclick={() => dashTools.moveWorldClock(wc.id, -1)}>
+								<box class="dash-world-actions" orientation="horizontal" spacing={2} valign="center" hexpand={false}>
+									<button class="dash-world-act-btn" width-request={26} height-request={26} hexpand={false} valign="center" halign="center" focusable disabled={idx === 0} aria-label={`Move ${wc.label} up`} tooltip="Move up" onclick={() => dashTools.moveWorldClock(wc.id, -1)}>
 										<MatIcon name="keyboard_arrow_up" size={15} center />
 									</button>
-									<button class="dash-world-act-btn" focusable disabled={idx === displays.length - 1} aria-label={`Move ${wc.label} down`} tooltip="Move down" onclick={() => dashTools.moveWorldClock(wc.id, 1)}>
+									<button class="dash-world-act-btn" width-request={26} height-request={26} hexpand={false} valign="center" halign="center" focusable disabled={idx === displays.length - 1} aria-label={`Move ${wc.label} down`} tooltip="Move down" onclick={() => dashTools.moveWorldClock(wc.id, 1)}>
 										<MatIcon name="keyboard_arrow_down" size={15} center />
 									</button>
-									<button class="dash-world-act-btn danger" focusable aria-label={`Remove ${wc.label}`} tooltip="Remove" onclick={() => dashTools.removeWorldClock(wc.id)}>
+									<button class="dash-world-act-btn danger" width-request={26} height-request={26} hexpand={false} valign="center" halign="center" focusable aria-label={`Remove ${wc.label}`} tooltip="Remove" onclick={() => dashTools.removeWorldClock(wc.id)}>
 										<MatIcon name="close" size={14} center />
 									</button>
 								</box>

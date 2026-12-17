@@ -10,6 +10,7 @@
   "provides": "audio",
   "priority": 100,
   "optional": {
+    "capabilities": ["browser"],
     "binaries": [
       {
         "bin": "wpctl",

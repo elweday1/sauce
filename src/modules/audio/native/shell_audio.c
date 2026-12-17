@@ -50,14 +50,20 @@
 #include <sys/prctl.h>
 #include <sys/stat.h>
 #include <sys/time.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <pulse/pulseaudio.h>
 
-#define DEBOUNCE_MS            30ULL
-#define RECONNECT_MIN_MS       500ULL
-#define RECONNECT_MAX_MS       5000ULL
-#define MAX_STDIN_LINE_BYTES   65536
+#define DEBOUNCE_MS                30ULL
+#define RECONNECT_MIN_MS           500ULL
+#define RECONNECT_MAX_MS           5000ULL
+#define MAX_STDIN_LINE_BYTES       65536
+#define MAX_STREAM_PROBES          12
+#define STREAM_SILENCE_HOLD_MS     1200ULL
+#define STREAM_PROBE_INIT_GRACE_MS 350ULL
+#define STREAM_PROBE_WATCHDOG_MS   200ULL
+#define STREAM_AUDIBLE_THRESHOLD   0.0005f
 
 typedef struct {
     char *name;
@@ -90,6 +96,7 @@ typedef struct {
     char *name;
     char *description;
     char *active_port;
+    char *monitor_source_name;
     PortEntry *ports;
     size_t port_count;
     char *form_factor;
@@ -105,6 +112,7 @@ typedef struct {
 typedef struct {
     uint32_t index;
     uint32_t target_index; /* sink index for stream, source index for recorder */
+    uint32_t pid;
     char *app_name;
     char *app_id;
     char *media_name;
@@ -146,13 +154,29 @@ typedef struct {
     size_t recorder_cap;
 } AudioSnapshot;
 
+typedef struct App App;
+
 typedef struct {
+    bool in_use;
+    bool failed;
+    bool has_reported;
+    bool audible;
+    uint32_t stream_index;
+    uint32_t sink_index;
+    uint64_t started_ms;
+    uint64_t last_sound_ms;
+    pa_stream *stream;
+    App *app;
+} StreamProbe;
+
+struct App {
     pa_mainloop *mainloop;
     pa_mainloop_api *api;
     pa_context *ctx;
     pa_io_event *stdin_io;
     pa_time_event *debounce_timer;
     pa_time_event *reconnect_timer;
+    pa_time_event *probe_watchdog_timer;
     uint64_t reconnect_delay_ms;
 
     bool connected;
@@ -174,7 +198,9 @@ typedef struct {
     pa_stream *meter_stream;
     bool meter_active;
     char *meter_source;
-} App;
+
+    StreamProbe stream_probes[MAX_STREAM_PROBES];
+};
 
 /* ---------- Helpers ---------- */
 
@@ -316,6 +342,7 @@ static void free_device_entry(DeviceEntry *d) {
     free(d->name);
     free(d->description);
     free(d->active_port);
+    free(d->monitor_source_name);
     for (size_t i = 0; i < d->port_count; i++) {
         free(d->ports[i].name);
         free(d->ports[i].description);
@@ -458,7 +485,38 @@ static void emit_devices_json(const DeviceEntry *arr, size_t count) {
     fputc(']', stdout);
 }
 
-static void emit_streams_json(const StreamEntry *arr, size_t count, bool is_recorder) {
+static uint64_t monotonic_ms(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+    return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)(ts.tv_nsec / 1000000ULL);
+}
+
+static bool is_internal_source_output_index(const App *app, uint32_t idx) {
+    if (!app || idx == PA_INVALID_INDEX) return false;
+    if (app->meter_stream && pa_stream_get_index(app->meter_stream) == idx) {
+        return true;
+    }
+    for (size_t k = 0; k < MAX_STREAM_PROBES; k++) {
+        const StreamProbe *p = &app->stream_probes[k];
+        if (p->in_use && p->stream && pa_stream_get_index(p->stream) == idx) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static const StreamProbe *find_stream_probe(const App *app, uint32_t stream_index) {
+    if (!app) return NULL;
+    for (size_t k = 0; k < MAX_STREAM_PROBES; k++) {
+        const StreamProbe *p = &app->stream_probes[k];
+        if (p->in_use && !p->failed && p->stream_index == stream_index) {
+            return p;
+        }
+    }
+    return NULL;
+}
+
+static void emit_streams_json(const App *app, const StreamEntry *arr, size_t count, bool is_recorder) {
     fputc('[', stdout);
     for (size_t i = 0; i < count; i++) {
         const StreamEntry *s = &arr[i];
@@ -471,6 +529,9 @@ static void emit_streams_json(const StreamEntry *arr, size_t count, bool is_reco
         print_json_str(stdout, s->media_name);
         fputs(",\"iconName\":", stdout);
         print_json_str(stdout, s->icon_name);
+        if (s->pid > 0) {
+            fprintf(stdout, ",\"pid\":%u", s->pid);
+        }
         if (is_recorder) {
             fprintf(stdout, ",\"sourceIndex\":%u,\"volume\":%d,\"muted\":%s,\"corked\":%s,\"isMonitor\":%s}",
                     s->target_index,
@@ -479,15 +540,22 @@ static void emit_streams_json(const StreamEntry *arr, size_t count, bool is_reco
                     s->corked ? "true" : "false",
                     s->is_monitor ? "true" : "false");
         } else {
-            fprintf(stdout, ",\"sinkIndex\":%u,\"volume\":%d,\"muted\":%s,\"corked\":%s}",
+            fprintf(stdout, ",\"sinkIndex\":%u,\"volume\":%d,\"muted\":%s,\"corked\":%s",
                     s->target_index,
                     s->volume,
                     s->muted ? "true" : "false",
                     s->corked ? "true" : "false");
+            const StreamProbe *probe = find_stream_probe(app, s->index);
+            if (probe && probe->has_reported) {
+                fprintf(stdout, ",\"audible\":%s", probe->audible ? "true" : "false");
+            }
+            fputc('}', stdout);
         }
     }
     fputc(']', stdout);
 }
+
+static void sync_stream_probes(App *app);
 
 static void finalize_and_emit_snapshot(App *app) {
     AudioSnapshot *s = &app->staging;
@@ -550,6 +618,8 @@ static void finalize_and_emit_snapshot(App *app) {
     app->current = *s;
     memset(s, 0, sizeof(*s));
 
+    sync_stream_probes(app);
+
     /* Emit full NDJSON snapshot */
     fputs("{\"event\":\"snapshot\",\"connected\":true,\"defaultSink\":", stdout);
     print_json_str(stdout, app->current.default_sink);
@@ -562,9 +632,9 @@ static void finalize_and_emit_snapshot(App *app) {
     fputs(",\"sources\":", stdout);
     emit_devices_json(app->current.sources, app->current.source_count);
     fputs(",\"streams\":", stdout);
-    emit_streams_json(app->current.streams, app->current.stream_count, false);
+    emit_streams_json(app, app->current.streams, app->current.stream_count, false);
     fputs(",\"recorders\":", stdout);
-    emit_streams_json(app->current.recorders, app->current.recorder_count, true);
+    emit_streams_json(app, app->current.recorders, app->current.recorder_count, true);
     fputs("}\n", stdout);
     fflush(stdout);
 }
@@ -708,6 +778,7 @@ static void on_sink_info(pa_context *c, const pa_sink_info *i, int eol, void *us
     dst->name = xstrdup(i->name);
     dst->description = xstrdup(pick_description(i->description, i->proplist, i->name));
     dst->active_port = (i->active_port && i->active_port->name) ? xstrdup(i->active_port->name) : NULL;
+    dst->monitor_source_name = xstrdup(i->monitor_source_name);
     if (i->ports && i->n_ports > 0) {
         dst->ports = (PortEntry *)calloc(i->n_ports, sizeof(PortEntry));
         if (dst->ports) {
@@ -843,6 +914,12 @@ static void on_sink_input_info(pa_context *c, const pa_sink_input_info *i, int e
     if (!icon) icon = prop_str(i->proplist, PA_PROP_APPLICATION_PROCESS_BINARY);
     dst->icon_name = xstrdup(icon);
 
+    const char *pid_str = prop_str(i->proplist, PA_PROP_APPLICATION_PROCESS_ID);
+    uint32_t parsed_pid = 0;
+    if (pid_str && parse_u32(pid_str, &parsed_pid)) {
+        dst->pid = parsed_pid;
+    }
+
     dst->cvolume = i->volume;
     dst->volume = cvolume_to_pct(&i->volume);
     dst->muted = (i->mute != 0);
@@ -859,8 +936,8 @@ static void on_source_output_info(pa_context *c, const pa_source_output_info *i,
     }
     if (!i) return;
 
-    /* Ignore our own internal peak-detect meter stream by exact kernel/PA index. */
-    if (app->meter_stream && pa_stream_get_index(app->meter_stream) == i->index) {
+    /* Ignore our own internal peak-detect meter and per-stream activity probe streams. */
+    if (is_internal_source_output_index(app, i->index)) {
         return;
     }
 
@@ -897,6 +974,12 @@ static void on_source_output_info(pa_context *c, const pa_source_output_info *i,
     const char *icon = prop_str(i->proplist, PA_PROP_APPLICATION_ICON_NAME);
     if (!icon) icon = prop_str(i->proplist, PA_PROP_APPLICATION_PROCESS_BINARY);
     dst->icon_name = xstrdup(icon);
+
+    const char *pid_str = prop_str(i->proplist, PA_PROP_APPLICATION_PROCESS_ID);
+    uint32_t parsed_pid = 0;
+    if (pid_str && parse_u32(pid_str, &parsed_pid)) {
+        dst->pid = parsed_pid;
+    }
 
     dst->cvolume = i->volume;
     dst->volume = cvolume_to_pct(&i->volume);
@@ -978,9 +1061,11 @@ static void schedule_refresh(App *app, uint64_t delay_ms) {
 static void on_subscribe_event(pa_context *c, pa_subscription_event_type_t t,
                                uint32_t idx, void *userdata) {
     (void)c;
-    (void)t;
-    (void)idx;
     App *app = (App *)userdata;
+    if ((t & PA_SUBSCRIPTION_EVENT_FACILITY_MASK) == PA_SUBSCRIPTION_EVENT_SOURCE_OUTPUT &&
+        is_internal_source_output_index(app, idx)) {
+        return;
+    }
     schedule_refresh(app, DEBOUNCE_MS);
 }
 
@@ -1114,6 +1199,271 @@ static void start_mic_meter(App *app, const char *source_name) {
     app->meter_source = target ? xstrdup(target) : NULL;
 }
 
+static void emit_stream_activity(uint32_t stream_index, bool audible) {
+    fprintf(stdout, "{\"event\":\"stream-activity\",\"index\":%u,\"audible\":%s}\n",
+            stream_index, audible ? "true" : "false");
+    fflush(stdout);
+}
+
+static void update_probe_watchdog(App *app);
+
+static void on_probe_watchdog(pa_mainloop_api *api, pa_time_event *e,
+                              const struct timeval *tv, void *userdata) {
+    (void)tv;
+    App *app = (App *)userdata;
+    if (!app) return;
+    if (app->probe_watchdog_timer == e) {
+        api->time_free(e);
+        app->probe_watchdog_timer = NULL;
+    }
+    if (!app->connected || app->quitting) return;
+
+    uint64_t now = monotonic_ms();
+    for (size_t k = 0; k < MAX_STREAM_PROBES; k++) {
+        StreamProbe *p = &app->stream_probes[k];
+        if (!p->in_use || p->failed) continue;
+        if (!p->has_reported && p->started_ms > 0 && (now - p->started_ms) >= STREAM_PROBE_INIT_GRACE_MS) {
+            p->has_reported = true;
+            p->audible = false;
+            emit_stream_activity(p->stream_index, false);
+        } else if (p->audible && (now - p->last_sound_ms) >= STREAM_SILENCE_HOLD_MS) {
+            p->audible = false;
+            emit_stream_activity(p->stream_index, false);
+        }
+    }
+
+    update_probe_watchdog(app);
+}
+
+static void update_probe_watchdog(App *app) {
+    if (!app || !app->api) return;
+    bool need_watchdog = false;
+    if (app->connected && !app->quitting) {
+        for (size_t k = 0; k < MAX_STREAM_PROBES; k++) {
+            const StreamProbe *p = &app->stream_probes[k];
+            if (p->in_use && !p->failed && (!p->has_reported || p->audible)) {
+                need_watchdog = true;
+                break;
+            }
+        }
+    }
+
+    if (!need_watchdog) {
+        if (app->probe_watchdog_timer) {
+            app->api->time_free(app->probe_watchdog_timer);
+            app->probe_watchdog_timer = NULL;
+        }
+        return;
+    }
+
+    if (!app->probe_watchdog_timer) {
+        struct timeval tv;
+        pa_gettimeofday(&tv);
+        pa_timeval_add(&tv, (pa_usec_t)(STREAM_PROBE_WATCHDOG_MS * 1000ULL));
+        app->probe_watchdog_timer = app->api->time_new(app->api, &tv, on_probe_watchdog, app);
+    }
+}
+
+static void stop_stream_probe(StreamProbe *p) {
+    if (!p || !p->in_use) return;
+    if (p->stream) {
+        pa_stream_set_read_callback(p->stream, NULL, NULL);
+        pa_stream_set_state_callback(p->stream, NULL, NULL);
+        pa_stream_disconnect(p->stream);
+        pa_stream_unref(p->stream);
+        p->stream = NULL;
+    }
+    memset(p, 0, sizeof(*p));
+}
+
+static void stop_all_stream_probes(App *app) {
+    if (!app) return;
+    if (app->probe_watchdog_timer && app->api) {
+        app->api->time_free(app->probe_watchdog_timer);
+        app->probe_watchdog_timer = NULL;
+    }
+    for (size_t k = 0; k < MAX_STREAM_PROBES; k++) {
+        if (app->stream_probes[k].in_use) {
+            stop_stream_probe(&app->stream_probes[k]);
+        }
+    }
+}
+
+static void on_stream_probe_read(pa_stream *s, size_t nbytes, void *userdata) {
+    StreamProbe *p = (StreamProbe *)userdata;
+    if (!p || !p->in_use || !p->app || p->app->quitting || s != p->stream || nbytes == 0) {
+        return;
+    }
+
+    const void *data = NULL;
+    size_t len = 0;
+    if (pa_stream_peek(s, &data, &len) < 0) return;
+    if (len == 0) return;
+
+    float peak = 0.0f;
+    if (data && len >= sizeof(float)) {
+        const float *samples = (const float *)data;
+        size_t count = len / sizeof(float);
+        for (size_t i = 0; i < count; i++) {
+            float v = fabsf(samples[i]);
+            if (isfinite(v) && v > peak) peak = v;
+        }
+    }
+    pa_stream_drop(s);
+
+    uint64_t now = monotonic_ms();
+    if (peak > STREAM_AUDIBLE_THRESHOLD) {
+        p->last_sound_ms = now;
+        if (!p->has_reported || !p->audible) {
+            p->has_reported = true;
+            p->audible = true;
+            emit_stream_activity(p->stream_index, true);
+            update_probe_watchdog(p->app);
+        }
+    } else if (!p->has_reported) {
+        if (p->started_ms > 0 && (now - p->started_ms) >= STREAM_PROBE_INIT_GRACE_MS) {
+            p->has_reported = true;
+            p->audible = false;
+            emit_stream_activity(p->stream_index, false);
+            update_probe_watchdog(p->app);
+        }
+    } else if (p->audible && (now - p->last_sound_ms) >= STREAM_SILENCE_HOLD_MS) {
+        p->audible = false;
+        emit_stream_activity(p->stream_index, false);
+        update_probe_watchdog(p->app);
+    }
+}
+
+static void on_stream_probe_state(pa_stream *s, void *userdata) {
+    StreamProbe *p = (StreamProbe *)userdata;
+    if (!p || !p->in_use || s != p->stream) return;
+    pa_stream_state_t st = pa_stream_get_state(s);
+    if (st == PA_STREAM_FAILED || st == PA_STREAM_TERMINATED) {
+        pa_stream_set_read_callback(s, NULL, NULL);
+        pa_stream_set_state_callback(s, NULL, NULL);
+        pa_stream_disconnect(s);
+        pa_stream_unref(s);
+        p->stream = NULL;
+        p->failed = true;
+        update_probe_watchdog(p->app);
+    }
+}
+
+static const char *find_sink_monitor_source(const AudioSnapshot *s, uint32_t sink_index) {
+    for (size_t i = 0; i < s->sink_count; i++) {
+        if (s->sinks[i].index == sink_index) {
+            return s->sinks[i].monitor_source_name;
+        }
+    }
+    return NULL;
+}
+
+static void sync_stream_probes(App *app) {
+    if (!app || !app->connected || !app->ctx || app->quitting) return;
+    const AudioSnapshot *s = &app->current;
+    if (s->stream_count == 0) {
+        stop_all_stream_probes(app);
+        return;
+    }
+
+    bool *wanted = (bool *)calloc(s->stream_count, sizeof(bool));
+    if (!wanted) return;
+
+    for (size_t i = 0; i < s->stream_count; i++) {
+        wanted[i] = !s->streams[i].corked;
+    }
+
+    /* Drop probes for streams no longer wanted or whose output sink changed */
+    for (size_t k = 0; k < MAX_STREAM_PROBES; k++) {
+        StreamProbe *p = &app->stream_probes[k];
+        if (!p->in_use) continue;
+        bool keep = false;
+        for (size_t i = 0; i < s->stream_count; i++) {
+            if (wanted[i] &&
+                s->streams[i].index == p->stream_index &&
+                s->streams[i].target_index == p->sink_index) {
+                keep = true;
+                break;
+            }
+        }
+        if (!keep) {
+            stop_stream_probe(p);
+        }
+    }
+
+    /* Start probes for newly-wanted multi-stream siblings */
+    for (size_t i = 0; i < s->stream_count; i++) {
+        if (!wanted[i]) continue;
+        const StreamEntry *st = &s->streams[i];
+
+        bool exists = false;
+        StreamProbe *free_slot = NULL;
+        for (size_t k = 0; k < MAX_STREAM_PROBES; k++) {
+            StreamProbe *p = &app->stream_probes[k];
+            if (p->in_use && p->stream_index == st->index) {
+                exists = true;
+                break;
+            }
+            if (!p->in_use && !free_slot) {
+                free_slot = p;
+            }
+        }
+        if (exists || !free_slot) continue;
+
+        const char *monitor_src = find_sink_monitor_source(s, st->target_index);
+        if (!monitor_src || !monitor_src[0]) continue;
+
+        pa_sample_spec ss;
+        ss.format = PA_SAMPLE_FLOAT32LE;
+        ss.rate = 10;
+        ss.channels = 1;
+
+        pa_proplist *props = pa_proplist_new();
+        pa_proplist_sets(props, PA_PROP_APPLICATION_NAME, "shell-audio");
+        pa_proplist_sets(props, PA_PROP_APPLICATION_ID, "org.shell.audio-stream-probe");
+        pa_proplist_sets(props, PA_PROP_MEDIA_NAME, "Stream activity probe");
+
+        pa_stream *ps = pa_stream_new_with_proplist(app->ctx, "Stream activity probe", &ss, NULL, props);
+        pa_proplist_free(props);
+        if (!ps) continue;
+
+        memset(free_slot, 0, sizeof(*free_slot));
+        free_slot->in_use = true;
+        free_slot->stream_index = st->index;
+        free_slot->sink_index = st->target_index;
+        free_slot->started_ms = monotonic_ms();
+        free_slot->stream = ps;
+        free_slot->app = app;
+
+        pa_stream_set_read_callback(ps, on_stream_probe_read, free_slot);
+        pa_stream_set_state_callback(ps, on_stream_probe_state, free_slot);
+
+        pa_buffer_attr attr;
+        memset(&attr, 0, sizeof(attr));
+        attr.maxlength = (uint32_t)-1;
+        attr.fragsize = sizeof(float);
+
+        pa_stream_flags_t flags = (pa_stream_flags_t)(
+            PA_STREAM_PEAK_DETECT |
+            PA_STREAM_ADJUST_LATENCY |
+            PA_STREAM_DONT_MOVE |
+            PA_STREAM_DONT_INHIBIT_AUTO_SUSPEND
+        );
+
+        if (pa_stream_set_monitor_stream(ps, st->index) < 0 ||
+            pa_stream_connect_record(ps, monitor_src, &attr, flags) < 0) {
+            pa_stream_set_read_callback(ps, NULL, NULL);
+            pa_stream_set_state_callback(ps, NULL, NULL);
+            pa_stream_unref(ps);
+            free_slot->stream = NULL;
+            free_slot->failed = true;
+        }
+    }
+
+    update_probe_watchdog(app);
+    free(wanted);
+}
+
 typedef struct {
     App *app;
     char *card;
@@ -1199,6 +1549,7 @@ static void on_module_loaded(pa_context *c, uint32_t idx, void *userdata) {
 
 static void teardown_context(App *app) {
     stop_mic_meter(app);
+    stop_all_stream_probes(app);
     if (app->debounce_timer) {
         app->api->time_free(app->debounce_timer);
         app->debounce_timer = NULL;

@@ -41,8 +41,10 @@
 	import type { ModuleContext } from '#host';
 	import {
 		applyA11yToWindow,
+		collectWindowMenuItems,
 		ContextMenu,
 		contextMenuTrigger,
+		CoverImage,
 		getA11yStore,
 		LiveThumbFrame,
 		MatIcon,
@@ -2208,14 +2210,32 @@
 			}
 		}
 
-		const audioStream = dockStore.findAudioStream(entry);
-		if (audioStream) {
+		const entryAudio = dockStore.resolveEntryAudioState(entry);
+		if (entryAudio) {
+			const audioLabel = entryAudio.label
+				? `${entryAudio.muted ? 'Unmute' : 'Mute'} ${entryAudio.label}`
+				: entryAudio.muted
+					? 'Unmute App Audio'
+					: 'Mute App Audio';
 			items.push({
 				id: 'toggle-audio-mute',
-				label: audioStream.muted ? 'Unmute App Audio' : 'Mute App Audio',
-				icon: audioStream.muted ? 'volume_up' : 'volume_off',
+				label: audioLabel,
+				icon: entryAudio.muted ? 'volume_up' : 'volume_off',
 				action: () => void dockStore.toggleEntryAudioMute(entry)
 			});
+		}
+
+		const primaryWin =
+			entry.windows.find((w) => w.focused) ??
+			entry.windows[0] ??
+			(entry.appId ? { appId: entry.appId } : null);
+		const rawDecoratedItems = primaryWin ? collectWindowMenuItems(primaryWin) : [];
+		const decoratedMenuItems =
+			entryAudio?.source === 'decorator'
+				? rawDecoratedItems.filter((item) => item.id !== 'page-mute')
+				: rawDecoratedItems;
+		if (decoratedMenuItems.length > 0) {
+			items.push(...decoratedMenuItems);
 		}
 
 		if (entry.runningCount > 0) {
@@ -2239,7 +2259,7 @@
 	{@const menuKey = `${monKey}\0${entry.key}`}
 	{@const hovIdx = hoveredIndexByMonitor[monKey] ?? -1}
 	{@const dist = hovIdx >= 0 ? Math.abs(visualIdx - hovIdx) : 99}
-	{@const audioStream = dockStore.findAudioStream(entry)}
+	{@const entryAudio = dockStore.resolveEntryAudioState(entry)}
 	{@const showPreview =
 		previewKeyByMonitor[monKey] === entry.key &&
 		entry.runningCount > 0 &&
@@ -2434,10 +2454,11 @@
 									<image class="dock-icon-img" gicon={entry.gicon} pixel-size={cfg.iconSize} />
 								{:else if entry.iconName}
 									{#if entry.iconName.startsWith('/') || entry.iconName.startsWith('file://')}
-										<image
-											class="dock-icon-img"
+										<CoverImage
 											file={entry.iconName.startsWith('file://') ? entry.iconName.slice(7) : entry.iconName}
-											pixel-size={cfg.iconSize}
+											width={cfg.iconSize}
+											height={cfg.iconSize}
+											radius={Math.round(cfg.iconSize * 0.22)}
 										/>
 									{:else}
 										<image class="dock-icon-img" icon-name={entry.iconName} pixel-size={cfg.iconSize} />
@@ -2466,15 +2487,15 @@
 									/>
 								{/if}
 
-								{#if audioStream}
+								{#if entryAudio}
 									<box
 										type="overlay"
-										class={['dock-audio-badge', { muted: audioStream.muted }]}
+										class={['dock-audio-badge', { muted: entryAudio.muted }]}
 										halign={entry.badgeCount > 0 || entry.urgent ? 'start' : 'end'}
 										valign="start"
 										can-target={false}
 									>
-										<MatIcon name={audioStream.muted ? 'volume_off' : 'volume_up'} size={11} center />
+										<MatIcon name={entryAudio.muted ? 'volume_off' : 'volume_up'} size={11} center />
 									</box>
 								{/if}
 
@@ -2658,10 +2679,11 @@
 																<image class="dock-icon-img" gicon={dragEntry.gicon} pixel-size={cfg.iconSize} />
 															{:else if dragEntry.iconName}
 																{#if dragEntry.iconName.startsWith('/') || dragEntry.iconName.startsWith('file://')}
-																	<image
-																		class="dock-icon-img"
+																	<CoverImage
 																		file={dragEntry.iconName.startsWith('file://') ? dragEntry.iconName.slice(7) : dragEntry.iconName}
-																		pixel-size={cfg.iconSize}
+																		width={cfg.iconSize}
+																		height={cfg.iconSize}
+																		radius={Math.round(cfg.iconSize * 0.22)}
 																	/>
 																{:else}
 																	<image class="dock-icon-img" icon-name={dragEntry.iconName} pixel-size={cfg.iconSize} />

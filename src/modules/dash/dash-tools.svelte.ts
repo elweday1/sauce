@@ -19,9 +19,10 @@ export interface LiveActivityItem { readonly id: string; readonly handle: EventH
 export type TimerKind = 'timer' | 'pomodoro';
 export type PomodoroPhase = 'focus' | 'break';
 export type WellbeingReminderKind = 'eyesight' | 'movement' | 'daily-limit';
-export interface WorldClockEntry { id: string; label: string; tz: string; }
+export interface WorldClockEntry { id: string; label: string; tz: string; lat?: number; lon?: number; country?: string; }
 export interface WorldClockDisplay {
-	id: string; label: string; tz: string; timeText: string; offsetText: string;
+	id: string; label: string; tz: string; lat?: number; lon?: number; country?: string;
+	timeText: string; offsetText: string;
 	dayDeltaText: '' | 'Tomorrow' | 'Yesterday'; hourNum: number; isDaytime: boolean;
 }
 export interface StopwatchLap { lapNumber: number; totalMs: number; splitMs: number; totalText: string; splitText: string; }
@@ -34,16 +35,31 @@ export interface DashConfig {
 
 const BUILTIN_TABS = new Set(['today', 'calendar', 'focus', 'world', 'overview', 'clock-tools', 'timer', 'stopwatch', 'wellbeing']);
 export const WORLD_CLOCK_PRESETS: readonly WorldClockEntry[] = [
-	{ id: 'utc', label: 'UTC', tz: 'UTC' }, { id: 'london', label: 'London', tz: 'Europe/London' },
-	{ id: 'paris', label: 'Paris', tz: 'Europe/Paris' }, { id: 'berlin', label: 'Berlin', tz: 'Europe/Berlin' },
-	{ id: 'cairo', label: 'Cairo', tz: 'Africa/Cairo' }, { id: 'new-york', label: 'New York', tz: 'America/New_York' },
-	{ id: 'san-francisco', label: 'San Francisco', tz: 'America/Los_Angeles' }, { id: 'dubai', label: 'Dubai', tz: 'Asia/Dubai' },
-	{ id: 'riyadh', label: 'Riyadh', tz: 'Asia/Riyadh' }, { id: 'singapore', label: 'Singapore', tz: 'Asia/Singapore' },
-	{ id: 'tokyo', label: 'Tokyo', tz: 'Asia/Tokyo' }, { id: 'sydney', label: 'Sydney', tz: 'Australia/Sydney' }
+	{ id: 'london', label: 'London', tz: 'Europe/London', lat: 51.507, lon: -0.128, country: 'United Kingdom' },
+	{ id: 'new-york', label: 'New York', tz: 'America/New_York', lat: 40.713, lon: -74.006, country: 'United States' },
+	{ id: 'tokyo', label: 'Tokyo', tz: 'Asia/Tokyo', lat: 35.676, lon: 139.65, country: 'Japan' },
+	{ id: 'cairo', label: 'Cairo', tz: 'Africa/Cairo', lat: 30.044, lon: 31.236, country: 'Egypt' },
+	{ id: 'paris', label: 'Paris', tz: 'Europe/Paris', lat: 48.857, lon: 2.352, country: 'France' },
+	{ id: 'berlin', label: 'Berlin', tz: 'Europe/Berlin', lat: 52.52, lon: 13.405, country: 'Germany' },
+	{ id: 'dubai', label: 'Dubai', tz: 'Asia/Dubai', lat: 25.205, lon: 55.271, country: 'UAE' },
+	{ id: 'riyadh', label: 'Riyadh', tz: 'Asia/Riyadh', lat: 24.714, lon: 46.675, country: 'Saudi Arabia' },
+	{ id: 'san-francisco', label: 'San Francisco', tz: 'America/Los_Angeles', lat: 37.775, lon: -122.419, country: 'United States' },
+	{ id: 'chicago', label: 'Chicago', tz: 'America/Chicago', lat: 41.878, lon: -87.63, country: 'United States' },
+	{ id: 'toronto', label: 'Toronto', tz: 'America/Toronto', lat: 43.653, lon: -79.383, country: 'Canada' },
+	{ id: 'sao-paulo', label: 'Sao Paulo', tz: 'America/Sao_Paulo', lat: -23.551, lon: -46.633, country: 'Brazil' },
+	{ id: 'istanbul', label: 'Istanbul', tz: 'Europe/Istanbul', lat: 41.008, lon: 28.978, country: 'Turkey' },
+	{ id: 'mumbai', label: 'Mumbai', tz: 'Asia/Kolkata', lat: 19.076, lon: 72.878, country: 'India' },
+	{ id: 'singapore', label: 'Singapore', tz: 'Asia/Singapore', lat: 1.352, lon: 103.82, country: 'Singapore' },
+	{ id: 'seoul', label: 'Seoul', tz: 'Asia/Seoul', lat: 37.567, lon: 126.978, country: 'South Korea' },
+	{ id: 'sydney', label: 'Sydney', tz: 'Australia/Sydney', lat: -33.869, lon: 151.209, country: 'Australia' },
+	{ id: 'utc', label: 'UTC', tz: 'UTC' }
 ];
+const PRESET_BY_TZ = new Map<string, WorldClockEntry>(WORLD_CLOCK_PRESETS.map((p) => [p.tz.toLowerCase(), p]));
 const DEFAULT_CLOCKS: WorldClockEntry[] = [
-	{ id: 'utc', label: 'UTC', tz: 'UTC' }, { id: 'london', label: 'London', tz: 'Europe/London' },
-	{ id: 'new-york', label: 'New York', tz: 'America/New_York' }, { id: 'tokyo', label: 'Tokyo', tz: 'Asia/Tokyo' }
+	{ id: 'london', label: 'London', tz: 'Europe/London', lat: 51.507, lon: -0.128, country: 'United Kingdom' },
+	{ id: 'new-york', label: 'New York', tz: 'America/New_York', lat: 40.713, lon: -74.006, country: 'United States' },
+	{ id: 'tokyo', label: 'Tokyo', tz: 'Asia/Tokyo', lat: 35.676, lon: 139.65, country: 'Japan' },
+	{ id: 'cairo', label: 'Cairo', tz: 'Africa/Cairo', lat: 30.044, lon: 31.236, country: 'Egypt' }
 ];
 
 const cloneClocks = (list: readonly WorldClockEntry[]): WorldClockEntry[] => list.map((w) => ({ ...w }));
@@ -130,7 +146,19 @@ export function formatWorldClock(entry: WorldClockEntry, now: Date = new Date(),
 		const dayDiff = Math.round((Date.UTC(remote.year, remote.month - 1, remote.day) - Date.UTC(local.year, local.month - 1, local.day)) / 86_400_000);
 		dayDeltaText = dayDiff > 0 ? 'Tomorrow' : dayDiff < 0 ? 'Yesterday' : '';
 	} catch { /* fallback to default timeText */ }
-	return { id: entry.id, label: entry.label, tz: entry.tz, timeText, offsetText, dayDeltaText, hourNum, isDaytime };
+	return {
+		id: entry.id,
+		label: entry.label,
+		tz: entry.tz,
+		...(entry.lat !== undefined ? { lat: entry.lat } : {}),
+		...(entry.lon !== undefined ? { lon: entry.lon } : {}),
+		...(entry.country ? { country: entry.country } : {}),
+		timeText,
+		offsetText,
+		dayDeltaText,
+		hourNum,
+		isDaytime
+	};
 }
 
 export function isSafeMeetingUrl(url: string | undefined): url is string {
@@ -374,12 +402,37 @@ export class DashToolsService {
 	}
 	resetStopwatch(): void { this.#stopSwTick(); this.swRunning = false; this.#swBaseMs = this.#swLastLapMs = this.#swLapSeq = this.swElapsedMs = 0; this.swLaps = []; }
 
-	addWorldClock(entry: string | { id?: string; label?: string; tz: string }, label?: string): boolean {
+	addWorldClock(
+		entry: string | { id?: string; label?: string; tz: string; lat?: number; lon?: number; country?: string },
+		label?: string
+	): boolean {
 		const cleanTz = (typeof entry === 'string' ? entry : entry?.tz ?? '').trim();
-		if (!cleanTz || !isValidTimezone(cleanTz) || this.worldClocks.some((w) => w.tz === cleanTz)) return false;
+		if (!cleanTz || !isValidTimezone(cleanTz)) return false;
 		const customLabel = typeof entry === 'object' ? entry.label : label;
+		const resolvedLabel = customLabel?.trim() || deriveLabel(cleanTz);
 		const id = (typeof entry === 'object' && entry.id?.trim()) || cleanTz.toLowerCase();
-		this.worldClocks = [...this.worldClocks, { id, label: customLabel?.trim() || deriveLabel(cleanTz), tz: cleanTz }];
+		if (
+			this.worldClocks.some(
+				(w) => w.id === id || (w.tz === cleanTz && w.label.toLowerCase() === resolvedLabel.toLowerCase())
+			)
+		) {
+			return false;
+		}
+		const preset = PRESET_BY_TZ.get(cleanTz.toLowerCase());
+		const lat = typeof entry === 'object' && typeof entry.lat === 'number' ? entry.lat : preset?.lat;
+		const lon = typeof entry === 'object' && typeof entry.lon === 'number' ? entry.lon : preset?.lon;
+		const country = (typeof entry === 'object' && entry.country?.trim()) || preset?.country;
+		this.worldClocks = [
+			...this.worldClocks,
+			{
+				id,
+				label: resolvedLabel,
+				tz: cleanTz,
+				...(lat !== undefined ? { lat } : {}),
+				...(lon !== undefined ? { lon } : {}),
+				...(country ? { country } : {})
+			}
+		];
 		this.#persist(); return true;
 	}
 	removeWorldClock(id: string): boolean {

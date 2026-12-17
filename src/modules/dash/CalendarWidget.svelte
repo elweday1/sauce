@@ -48,11 +48,13 @@
 	let {
 		calendar = null,
 		compact = false,
+		dense = false,
 		selectedDateKey,
 		onSelectDate
 	}: {
 		calendar?: CalendarContract | null;
 		compact?: boolean;
+		dense?: boolean;
 		selectedDateKey?: string;
 		onSelectDate?: (dateKey: string, date: Date) => void;
 	} = $props();
@@ -210,23 +212,23 @@
 
 {#snippet monthBlock()}
 	<centerbox class="dash-cal-header">
-		<button type="start" class="dash-cal-nav-btn" focusable aria-label="Previous month" tooltip="Previous month" onclick={() => shiftMonth(-1)}><MatIcon name="chevron_left" size={16} center /></button>
+		<button type="start" class="dash-cal-nav-btn" width-request={28} height-request={28} hexpand={false} halign="start" valign="center" focusable aria-label="Previous month" tooltip="Previous month" onclick={() => shiftMonth(-1)}><MatIcon name="chevron_left" size={16} center /></button>
 		<box type="center" spacing={6} valign="center">
 			<label class="dash-cal-month-title shell-num">{monthLabel}</label>
-			{#if showTodayBtn}<button class="dash-cal-today-btn" focusable aria-label="Jump to today" onclick={jumpToToday}>Today</button>{/if}
+			{#if showTodayBtn}<button class="dash-cal-today-btn" hexpand={false} valign="center" focusable aria-label="Jump to today" onclick={jumpToToday}>Today</button>{/if}
 		</box>
-		<button type="end" class="dash-cal-nav-btn" focusable aria-label="Next month" tooltip="Next month" onclick={() => shiftMonth(1)}><MatIcon name="chevron_right" size={16} center /></button>
+		<button type="end" class="dash-cal-nav-btn" width-request={28} height-request={28} hexpand={false} halign="end" valign="center" focusable aria-label="Next month" tooltip="Next month" onclick={() => shiftMonth(1)}><MatIcon name="chevron_right" size={16} center /></button>
 	</centerbox>
 	<grid class="dash-cal-weekdays" column-homogeneous column-spacing={2} hexpand>
 		{#each WEEKDAYS as wd, idx (wd)}<label col={idx} row={0} halign="center" class="dash-cal-weekday" class:weekend={idx === 0 || idx === 6}>{wd}</label>{/each}
 	</grid>
-	<grid class="dash-cal-grid" column-homogeneous row-homogeneous column-spacing={3} row-spacing={3} hexpand>
+	<grid class="dash-cal-grid" column-homogeneous row-homogeneous column-spacing={dense ? 2 : 3} row-spacing={dense ? 2 : 3} hexpand>
 		{#each monthCells as cell (cell.key)}
 			<button col={cell.col} row={cell.row} class="dash-cal-day" class:today={cell.isToday} class:selected={cell.isSelected} class:other-month={!cell.inMonth} class:weekend={cell.isWeekend} focusable aria-pressed={cell.isSelected} aria-label={cell.tooltip} tooltip={cell.tooltip} onclick={() => selectDay(cell.date, cell.key, cell.inMonth)}>
 				<box orientation="vertical" spacing={1} halign="fill" valign="center">
 					<box spacing={2} halign="center" valign="center">
 						<label class="dash-cal-day-num shell-num" class:today={cell.isToday}>{cell.dayNum}</label>
-						{#if cell.badgeIcon || cell.badgeText}
+						{#if !dense && (cell.badgeIcon || cell.badgeText)}
 							<box class="dash-cal-day-badge" spacing={1} valign="center">
 								{#if cell.badgeIcon}<MatIcon name={cell.badgeIcon} size={11} class="dash-cal-day-icon" />{/if}
 								{#if cell.badgeText}<label class="dash-cal-day-sub shell-num" ellipsize="end" max-width-chars={5}>{cell.badgeText}</label>{/if}
@@ -265,7 +267,7 @@
 	</box>
 {/snippet}
 
-<box {@attach attachRoot} class="dash-cal-root" class:compact class:split={!compact} orientation="vertical" spacing={8} hexpand vexpand={!compact} accessible-role="region" aria-label="Calendar" onmap={() => (todayDate = dayAt(new Date()))}>
+<box {@attach attachRoot} class="dash-cal-root" class:compact class:dense class:split={!compact} orientation="vertical" spacing={8} hexpand vexpand={!compact} accessible-role="region" aria-label="Calendar" onmap={() => (todayDate = dayAt(new Date()))}>
 	{#if compact}
 		{@render monthBlock()}
 		<box orientation="vertical" spacing={5} hexpand class="dash-cal-agenda-list">

@@ -12,6 +12,7 @@ import { apps, icons, type DesktopAppInfo } from '#sys/desktop';
 import { existsSync } from '#sys/fs';
 import { defineSettings, owned, type ModuleBehavior, type ModuleContext } from '#host';
 import { pipewireModule } from './pipewire-provider.svelte.ts';
+import { getStreamMediaBinding, startStreamMediaTracker } from './stream-media-tracker.svelte.ts';
 import { classifyDevice } from '#ui';
 
 export interface ResolvedAppIcon {
@@ -105,6 +106,23 @@ function fallbackMaterialForApp(hintBlob: string, role: 'playback' | 'capture'):
 		if (/obs|screen|record|video|zoom|teams|meet|discord|vesktop/i.test(hintBlob)) return 'videocam';
 		return 'mic';
 	}
+	if (/podcast|pocket casts/i.test(hintBlob)) {
+		return 'podcasts';
+	}
+	if (
+		/youtube music|apple music|soundcloud|bandcamp|qobuz|pandora|audiomack|mixcloud|last\.fm|iheart|tunein|radio|spotify|amberol|rhythmbox|clementine|elisa|audacious|mpd|music|tidal|deezer/i.test(
+			hintBlob
+		)
+	) {
+		return 'music_note';
+	}
+	if (
+		/youtube|twitch|kick|netflix|disney|prime video|crunchyroll|vimeo|bilibili|niconico|dailymotion|plex|vlc|mpv|celluloid|totem|kodi|obs|kdenlive|blender/i.test(
+			hintBlob
+		)
+	) {
+		return 'smart_display';
+	}
 	if (/firefox|chrome|chromium|brave|vivaldi|zen|librewolf|epiphany|edge|opera|browser/i.test(hintBlob)) {
 		return 'language';
 	}
@@ -116,12 +134,6 @@ function fallbackMaterialForApp(hintBlob: string, role: 'playback' | 'capture'):
 	}
 	if (/steam|lutris|heroic|wine|proton|retroarch|minecraft|godot|gamescope/i.test(hintBlob)) {
 		return 'sports_esports';
-	}
-	if (/spotify|amberol|rhythmbox|clementine|elisa|audacious|mpd|music|tidal|deezer/i.test(hintBlob)) {
-		return 'music_note';
-	}
-	if (/vlc|mpv|celluloid|totem|kodi|obs|kdenlive|blender/i.test(hintBlob)) {
-		return 'smart_display';
 	}
 	return 'graphic_eq';
 }
@@ -278,7 +290,7 @@ export const audioModule: ModuleBehavior<AudioConfig> = {
 				id: 'hardware/sound',
 				category: 'hardware',
 				label: 'Sound',
-				description: 'Output/input devices, per-app volume, card profiles, codecs, volume step, and microphone',
+				description: 'Output/input devices, per-app volume, card profiles, volume step, and microphone',
 				icon: 'volume_up',
 				order: 20,
 				keywords: [
@@ -292,7 +304,6 @@ export const audioModule: ModuleBehavior<AudioConfig> = {
 					'mic',
 					'pipewire',
 					'wireplumber',
-					'codec',
 					'overdrive',
 					'mono',
 					'privacy'
@@ -366,12 +377,6 @@ export const audioModule: ModuleBehavior<AudioConfig> = {
 						keywords: ['audio', 'sound', 'output', 'sink', 'speakers', 'headphones']
 					},
 					{
-						id: 'a2dp-codec',
-						title: 'A2DP Codec',
-						description: 'Choose Bluetooth audio codec such as LDAC, aptX, AAC, or SBC',
-						keywords: ['audio', 'bluetooth', 'a2dp', 'codec', 'ldac', 'aptx', 'aac']
-					},
-					{
 						id: 'card-profile',
 						title: 'Card Profile',
 						description: 'Switch PipeWire / WirePlumber audio card profiles',
@@ -403,7 +408,9 @@ export const audioModule: ModuleBehavior<AudioConfig> = {
 	async start(ctx) {
 		activeCtx = ctx;
 		const stopPipewire = await pipewireModule.start?.(ctx as unknown as ModuleContext);
+		const stopStreamMedia = startStreamMediaTracker(ctx as unknown as ModuleContext);
 		ctx.scope.add(() => {
+			stopStreamMedia();
 			if (typeof stopPipewire === 'function') void stopPipewire();
 			if (activeCtx === ctx) activeCtx = null;
 		});
@@ -501,6 +508,20 @@ export const audioModule: ModuleBehavior<AudioConfig> = {
 			},
 			status() {
 				return buildStatus(getAudio());
+			},
+			streams() {
+				const audio = getAudio();
+				return audio.streams.map((st) => ({
+					id: st.id,
+					name: st.name,
+					appId: st.appId,
+					active: st.active,
+					audible: st.audible,
+					muted: st.muted,
+					volume: st.volume,
+					pid: st.pid,
+					binding: getStreamMediaBinding(st.id)
+				}));
 			}
 		};
 

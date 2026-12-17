@@ -1040,13 +1040,14 @@ window.shell-visual-flash-window {
 }
 
 /* Rich Draggable Preview Card (`preview`) & Auth Prompt (`prompt`) */
+.ui-card-viewport,
 .ui-card-stage,
 .ui-card-pad {
 	background-color: transparent;
 }
 
 .ui-card-pad {
-	padding: 20px 16px 22px 16px;
+	padding: 16px 10px 16px 10px;
 }
 
 .ui-card {
@@ -1148,6 +1149,20 @@ button.ui-card-close:hover {
 
 .ui-card-drag-frame:hover {
 	border-color: var(--shell-primary);
+}
+
+.ui-card-file-chip {
+	padding: 0 10px;
+}
+
+.ui-card-file-name {
+	font-size: var(--shell-text-xs);
+	font-weight: 600;
+	color: var(--shell-fg);
+}
+
+.ui-card-file-chip .ui-card-drag-hint {
+	margin: 0;
 }
 
 .ui-card-drag-hint {

@@ -52,10 +52,12 @@ export interface AudioStreamInfo {
 	readonly mediaName?: string;
 	readonly appId?: string;
 	readonly iconName?: string | null;
+	readonly pid?: number;
 	readonly endpointId?: number | string;
 	readonly volume: number;
 	readonly muted: boolean;
 	readonly active: boolean;
+	readonly audible?: boolean;
 	readonly isMonitor?: boolean;
 }
 
@@ -129,4 +131,83 @@ export interface AudioContract {
 	killCameraShare?(): Promise<void>;
 	setScreenBlocked?(blocked: boolean): Promise<void>;
 	toggleScreenBlock?(): Promise<void>;
+}
+
+// Optional Capability: media (resolved dynamically via useOptional('media') to avoid manifest cycles)
+
+export interface MediaPlayerInfo {
+	readonly busName: string;
+	readonly identity: string;
+	readonly desktopEntry?: string;
+	readonly pid?: number | null;
+	readonly tabId?: number;
+	readonly url?: string;
+	readonly source?: 'mpris' | 'browser';
+	readonly playing: boolean;
+	readonly title: string;
+	readonly artist: string;
+	readonly album: string;
+	readonly artUrl?: string;
+	readonly artLocalPath: string | null;
+}
+
+export interface MediaContract {
+	readonly id: string;
+	readonly players: readonly MediaPlayerInfo[];
+	readonly activePlayer: MediaPlayerInfo | null;
+	readonly playing: boolean;
+	readonly title: string;
+	readonly artist: string;
+	readonly album: string;
+	readonly artLocalPath: string | null;
+}
+
+// Optional Capability: browser (resolved dynamically via useOptional('browser'))
+
+export interface BrowserTabInfo {
+	readonly id: number;
+	readonly windowId: number;
+	readonly title: string;
+	readonly url: string;
+	readonly hostname: string;
+	readonly siteName: string;
+	readonly iconPath: string | null;
+	readonly favIconUrl: string;
+	readonly active: boolean;
+	readonly focused: boolean;
+	readonly audible: boolean;
+	readonly muted: boolean;
+	readonly loading: boolean;
+	readonly pinned: boolean;
+	readonly themeColor: string | null;
+	readonly lastAudibleAt: number;
+	readonly lastFocusedAt: number;
+}
+
+export interface BrowserPrivacyEntry {
+	readonly tabId: number;
+	readonly windowId: number;
+	readonly origin: string;
+	readonly hostname: string;
+	readonly siteName: string;
+	readonly title: string;
+	readonly iconPath: string | null;
+	readonly mic: boolean;
+	readonly camera: boolean;
+	readonly screen: boolean;
+	readonly isCall: boolean;
+}
+
+export interface BrowserWindowHint {
+	readonly id?: number | string;
+	readonly title?: string;
+	readonly appId?: string;
+}
+
+export interface BrowserContract {
+	readonly id: string;
+	readonly connected: boolean;
+	readonly tabs: BrowserTabInfo[];
+	readonly privacyEntries: BrowserPrivacyEntry[];
+	findTabForWindow(win: BrowserWindowHint): BrowserTabInfo | null;
 }

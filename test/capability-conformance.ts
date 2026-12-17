@@ -11,6 +11,7 @@ type AssertAssignable<Target, Source extends Target> = [Target, Source] extends 
 import type { AudioContract as Prov_pipewire_AudioContract } from '../src/modules/audio/types.ts';
 import type { BatteryContract as Prov_upower_BatteryContract } from '../src/modules/battery/types.ts';
 import type { BluetoothContract as Prov_bluez_BluetoothContract } from '../src/modules/bluetooth/types.ts';
+import type { BrowserContract as Prov_browser_BrowserContract } from '../src/modules/browser/types.ts';
 import type { CalendarContract as Prov_calendar_CalendarContract } from '../src/modules/calendar/types.ts';
 import type { ClipboardContract as Prov_clipboard_daemon_ClipboardContract } from '../src/modules/clipboard-daemon/types.ts';
 import type { CompositorContract as Prov_niri_CompositorContract } from '../src/modules/niri/types.ts';
@@ -246,3 +247,15 @@ export type Check_tablet_sensors_vs_strata_CompositorContract = AssertAssignable
 export type Check_wallpaper_vs_strata_CompositorContract = AssertAssignable<Cons_wallpaper_CompositorContract_124, Prov_strata_CompositorContract>;
 export type Check_window_switcher_vs_strata_CompositorContract = AssertAssignable<Cons_window_switcher_CompositorContract_126, Prov_strata_CompositorContract>;
 export type Check_xdg_portal_vs_strata_CompositorContract = AssertAssignable<Cons_xdg_portal_CompositorContract_128, Prov_strata_CompositorContract>;
+
+/* ---------- BrowserContract conformance across all consumers ---------- */
+import type { BrowserContract as Cons_applets_privacy_BrowserContract } from '../src/modules/applets/privacy/deps.types.ts';
+export type Check_applets_privacy_vs_browser_BrowserContract = AssertAssignable<Cons_applets_privacy_BrowserContract, Prov_browser_BrowserContract>;
+import type { BrowserContract as Cons_audio_BrowserContract } from '../src/modules/audio/deps.types.ts';
+export type Check_audio_vs_browser_BrowserContract = AssertAssignable<Cons_audio_BrowserContract, Prov_browser_BrowserContract>;
+import type { BrowserContract as Cons_launcher_BrowserContract } from '../src/modules/launcher/deps.types.ts';
+export type Check_launcher_vs_browser_BrowserContract = AssertAssignable<Cons_launcher_BrowserContract, Prov_browser_BrowserContract>;
+import type { BrowserContract as Cons_media_BrowserContract } from '../src/modules/media/deps.types.ts';
+export type Check_media_vs_browser_BrowserContract = AssertAssignable<Cons_media_BrowserContract, Prov_browser_BrowserContract>;
+import type { BrowserContract as Cons_window_switcher_BrowserContract } from '../src/modules/window-switcher/deps.types.ts';
+export type Check_window_switcher_vs_browser_BrowserContract = AssertAssignable<Cons_window_switcher_BrowserContract, Prov_browser_BrowserContract>;

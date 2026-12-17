@@ -57,7 +57,7 @@ export const tabBarModule: ModuleBehavior = {
 							keywords: ['tabs', 'edge', 'position', 'top', 'bottom']
 						}
 					),
-					owned.slider('height', 34, {
+					owned.slider('height', 32, {
 						label: 'Tab Bar Height',
 						description: 'Thickness in logical pixels reserved for attached tab bars',
 						icon: 'height',
@@ -67,7 +67,7 @@ export const tabBarModule: ModuleBehavior = {
 						unit: 'px',
 						keywords: ['tabs', 'height', 'size', 'thickness']
 					}),
-					owned.slider('gap', 5, {
+					owned.slider('gap', 0, {
 						label: 'Gap Between Bar & Window',
 						description: 'Spacing in logical pixels between the tab chrome and the column window',
 						icon: 'space_bar',
@@ -100,12 +100,6 @@ export const tabBarModule: ModuleBehavior = {
 						description: 'Preview inactive tab contents on hover when live thumbnails are available',
 						icon: 'preview',
 						keywords: ['tabs', 'preview', 'thumbnail', 'hover']
-					}),
-					owned.toggle('showColumnActions', true, {
-						label: 'Show Column Quick Actions',
-						description: 'Show absorb (+), width cycle, and column menu buttons on the right edge',
-						icon: 'tune',
-						keywords: ['tabs', 'actions', 'column', 'absorb', 'width']
 					})
 				]
 			}

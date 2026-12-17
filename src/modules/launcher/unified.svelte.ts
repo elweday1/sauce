@@ -27,13 +27,27 @@ import {
 	parseCommandArgv,
 	spawnInAppScope
 } from './app-scope.ts';
-import type { ClipboardContract } from './deps.types.ts';
-import type { CompositorContract } from './deps.types.ts';
-import type { NetworkContract } from './deps.types.ts';
-import type { NightLightContract } from './deps.types.ts';
-import type { NotificationsContract } from './deps.types.ts';
-import type { SessionContract } from './deps.types.ts';
-import type { IRAction, IRActionPanel, IRListItemDetail, IRMetadataItem } from './ir.ts';
+import type {
+	BrowserBookmarkEntry,
+	BrowserContract,
+	BrowserDownloadInfo,
+	BrowserHistoryEntry,
+	BrowserSessionEntry,
+	BrowserTabInfo,
+	ClipboardContract,
+	CompositorContract,
+	NetworkContract,
+	NightLightContract,
+	NotificationsContract,
+	SessionContract
+} from './deps.types.ts';
+import type {
+	IRAction,
+	IRActionPanel,
+	IRListAccessory,
+	IRListItemDetail,
+	IRMetadataItem
+} from './ir.ts';
 import type {
 	LauncherService,
 	SearchCategory,
@@ -115,6 +129,687 @@ export function fuzzyScore(query: string, target: string): number {
 		total += s;
 	}
 	return Math.round(total / tokens.length);
+}
+
+// =============================================================================
+// Browser Omnibox & Search Scope Helpers (Pure, Zero-I/O)
+// =============================================================================
+
+export type BrowserSearchScopeKind =
+	| 'all'
+	| 'tabs'
+	| 'bookmarks'
+	| 'history'
+	| 'closed'
+	| 'downloads';
+
+export interface BrowserSearchScope {
+	readonly scope: BrowserSearchScopeKind;
+	readonly explicitPrefix: boolean;
+	readonly queryBody: string;
+}
+
+const NON_DOMAIN_FILE_EXTS = new Set([
+	'json',
+	'ts',
+	'tsx',
+	'js',
+	'jsx',
+	'mjs',
+	'cjs',
+	'svelte',
+	'css',
+	'scss',
+	'less',
+	'md',
+	'txt',
+	'yaml',
+	'yml',
+	'toml',
+	'ini',
+	'conf',
+	'log',
+	'lock',
+	'png',
+	'jpg',
+	'jpeg',
+	'webp',
+	'svg',
+	'gif',
+	'ico',
+	'pdf',
+	'zip',
+	'tar',
+	'gz',
+	'xz',
+	'py',
+	'cpp',
+	'hpp',
+	'java',
+	'kt',
+	'bak',
+	'tmp',
+	'swp',
+	'env'
+]);
+
+function isValidPortStr(rawPort: string | undefined): boolean {
+	if (!rawPort) return true;
+	const n = Number(rawPort);
+	return Number.isInteger(n) && n >= 1 && n <= 65535;
+}
+
+/**
+ * Parses browser-scoped launcher prefixes (`t:`, `tab:`, `tabs:`, `bm:`, `bookmark:`,
+ * `bookmarks:`, `h:`, `hist:`, `history:`, `closed:`, `reopen:`, `dl:`, `download:`, `downloads:`).
+ */
+export function parseBrowserSearchScope(raw: string): BrowserSearchScope {
+	const trimmed = String(raw ?? '').trim();
+	const match =
+		/^(t|tab|tabs|bm|bookmark|bookmarks|h|hist|history|closed|reopen|dl|download|downloads):(.*)$/i.exec(
+			trimmed
+		);
+	if (!match) {
+		return { scope: 'all', explicitPrefix: false, queryBody: trimmed };
+	}
+	const prefix = match[1]!.toLowerCase();
+	const queryBody = (match[2] ?? '').trim();
+	if (prefix === 't' || prefix === 'tab' || prefix === 'tabs') {
+		return { scope: 'tabs', explicitPrefix: true, queryBody };
+	}
+	if (prefix === 'bm' || prefix === 'bookmark' || prefix === 'bookmarks') {
+		return { scope: 'bookmarks', explicitPrefix: true, queryBody };
+	}
+	if (prefix === 'h' || prefix === 'hist' || prefix === 'history') {
+		return { scope: 'history', explicitPrefix: true, queryBody };
+	}
+	if (prefix === 'closed' || prefix === 'reopen') {
+		return { scope: 'closed', explicitPrefix: true, queryBody };
+	}
+	return { scope: 'downloads', explicitPrefix: true, queryBody };
+}
+
+/**
+ * Recognizes explicit HTTP(S) URLs, `localhost[:port][/path]`, IPv4 addresses, or bare
+ * domains (`x.com`, `github.com/foo`) and returns a normalized navigable URL, or `null`.
+ */
+export function looksLikeNavigableUrl(raw: string): string | null {
+	const trimmed = String(raw ?? '').trim();
+	if (!trimmed || /\s/.test(trimmed)) return null;
+	if (trimmed.startsWith('/') || trimmed.startsWith('~') || trimmed.startsWith('.')) {
+		return null;
+	}
+
+	const explicitProto = /^(https?):\/\/([^\s/?#]+)(?:([/?#]\S*))?$/i.exec(trimmed);
+	if (explicitProto) {
+		const scheme = explicitProto[1]!.toLowerCase();
+		const authority = explicitProto[2]!;
+		if (!authority || authority.startsWith(':') || authority.endsWith(':')) return null;
+		return `${scheme}://${trimmed.slice(explicitProto[1]!.length + 3)}`;
+	}
+
+	if (/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) {
+		return null;
+	}
+
+	const localhostMatch = /^localhost(?::(\d{1,5}))?([/?#]\S*)?$/i.exec(trimmed);
+	if (localhostMatch) {
+		if (!isValidPortStr(localhostMatch[1])) return null;
+		return `http://${trimmed}`;
+	}
+
+	const ipv4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?::(\d{1,5}))?([/?#]\S*)?$/.exec(
+		trimmed
+	);
+	if (ipv4Match) {
+		const octets = [ipv4Match[1], ipv4Match[2], ipv4Match[3], ipv4Match[4]].map(Number);
+		if (octets.some((o) => !Number.isInteger(o) || o < 0 || o > 255)) return null;
+		if (!isValidPortStr(ipv4Match[5])) return null;
+		return `http://${trimmed}`;
+	}
+
+	const colonIdx = trimmed.indexOf(':');
+	const slashIdx = trimmed.search(/[/?#]/);
+	const hostEnd = slashIdx >= 0 ? slashIdx : trimmed.length;
+	if (colonIdx >= 0 && colonIdx < hostEnd) {
+		const afterColon = trimmed.slice(colonIdx + 1, hostEnd);
+		if (!/^\d{1,5}$/.test(afterColon)) return null;
+	}
+
+	const domainMatch =
+		/^([a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+)(?::(\d{1,5}))?([/?#]\S*)?$/.exec(
+			trimmed
+		);
+	if (!domainMatch) return null;
+
+	const host = domainMatch[1]!;
+	const port = domainMatch[2];
+	const suffix = domainMatch[3] ?? '';
+	if (!isValidPortStr(port)) return null;
+
+	const labels = host.split('.');
+	const tld = labels[labels.length - 1]!.toLowerCase();
+	if (!/^[a-z]{2,24}$/.test(tld)) return null;
+	if (!port && !suffix && NON_DOMAIN_FILE_EXTS.has(tld)) return null;
+
+	return `https://${trimmed}`;
+}
+
+function safeExistingIconPath(iconPath: string | null | undefined): string | undefined {
+	if (typeof iconPath !== 'string') return undefined;
+	const clean = iconPath.trim();
+	if (!clean) return undefined;
+	return existsSync(clean) ? clean : undefined;
+}
+
+function waitAbortable(ms: number, signal?: AbortSignal): Promise<boolean> {
+	if (signal?.aborted) return Promise.resolve(false);
+	if (ms <= 0) return Promise.resolve(true);
+	return new Promise((resolve) => {
+		let settled = false;
+		let timer: ReturnType<typeof setTimeout> | null = null;
+		const finish = (ok: boolean) => {
+			if (settled) return;
+			settled = true;
+			if (timer !== null) clearTimeout(timer);
+			signal?.removeEventListener('abort', onAbort);
+			resolve(ok);
+		};
+		const onAbort = () => finish(false);
+		timer = setTimeout(() => finish(true), ms);
+		signal?.addEventListener('abort', onAbort, { once: true });
+	});
+}
+
+function buildBrowserUrlResult(
+	ctx: ModuleContext<any>,
+	browser: BrowserContract,
+	url: string
+): LauncherSearchResult {
+	return {
+		id: `browser-url:${url}`,
+		provider: 'browser',
+		title: `Go to ${url}`,
+		subtitle: 'Open URL in browser',
+		copyValue: url,
+		irIcon: 'Globe',
+		score: 1060,
+		category: 'web',
+		accessories: [{ tag: { value: 'URL', color: 'blue' } }],
+		actionPanel: {
+			title: url,
+			items: [
+				{
+					kind: 'action',
+					id: `browser-url-go:${url}`,
+					title: `Go to ${url}`,
+					icon: 'Globe',
+					actionType: 'callback',
+					onAction: () => {
+						ctx.emit('launcher:close');
+						return browser.navigate(url);
+					}
+				},
+				{
+					kind: 'action',
+					id: `browser-url-win:${url}`,
+					title: 'Open in New Window',
+					icon: 'AppWindow',
+					shortcut: { modifiers: ['ctrl', 'shift'], key: 'return' },
+					actionType: 'callback',
+					onAction: () => {
+						ctx.emit('launcher:close');
+						return browser.navigate(url, { newWindow: true });
+					}
+				},
+				{
+					kind: 'action',
+					id: `browser-url-copy:${url}`,
+					title: 'Copy URL',
+					icon: 'CopyClipboard',
+					shortcut: { modifiers: ['ctrl'], key: 'c' },
+					actionType: 'copyToClipboard',
+					content: url
+				},
+				{
+					kind: 'action',
+					id: `browser-url-bm:${url}`,
+					title: 'Bookmark',
+					icon: 'Bookmark',
+					shortcut: { modifiers: ['ctrl'], key: 'd' },
+					actionType: 'callback',
+					onAction: () => browser.bookmarkAdd(url)
+				}
+			]
+		},
+		activate: () => browser.navigate(url)
+	};
+}
+
+function buildBrowserTabResult(
+	ctx: ModuleContext<any>,
+	browser: BrowserContract,
+	tab: BrowserTabInfo,
+	score: number
+): LauncherSearchResult {
+	const safeIcon = safeExistingIconPath(tab.iconPath);
+	const subtitle =
+		[tab.siteName, tab.hostname]
+			.filter((part, idx, arr) => Boolean(part) && arr.indexOf(part) === idx)
+			.join(' · ') || tab.url;
+
+	const accessories: IRListAccessory[] = [];
+	if (tab.muted) {
+		accessories.push({ tag: { value: 'Muted', color: 'orange' } });
+	} else if (tab.audible) {
+		accessories.push({ tag: { value: 'Audible', color: 'green' } });
+	}
+	if (tab.focused) {
+		accessories.push({ tag: { value: 'Focused', color: 'blue' } });
+	}
+	if (accessories.length === 0) {
+		accessories.push({ text: 'Tab' });
+	}
+
+	return {
+		id: `browser-tab:${tab.id}`,
+		provider: 'browser',
+		title: tab.title || tab.hostname || tab.url,
+		subtitle,
+		copyValue: tab.url,
+		...(safeIcon ? { icon: safeIcon } : {}),
+		irIcon: safeIcon ?? 'Globe',
+		score,
+		category: 'web',
+		accessories,
+		actionPanel: {
+			title: tab.title || tab.hostname || 'Browser Tab',
+			items: [
+				{
+					kind: 'action',
+					id: `browser-tab-focus:${tab.id}`,
+					title: 'Focus Tab',
+					icon: 'AppWindow',
+					actionType: 'callback',
+					onAction: () => {
+						ctx.emit('launcher:close');
+						return browser.tabAction(tab.id, 'focus');
+					}
+				},
+				{
+					kind: 'section',
+					id: `browser-tab-sec-controls:${tab.id}`,
+					title: 'Tab Controls',
+					items: [
+						{
+							kind: 'action',
+							id: `browser-tab-mute:${tab.id}`,
+							title: tab.muted ? 'Unmute Tab' : 'Mute Tab',
+							icon: tab.muted ? 'SpeakerOn' : 'SpeakerOff',
+							shortcut: { modifiers: ['ctrl'], key: 'm' },
+							actionType: 'callback',
+							onAction: () => browser.tabAction(tab.id, 'mute_toggle')
+						},
+						{
+							kind: 'action',
+							id: `browser-tab-reload:${tab.id}`,
+							title: 'Reload Tab',
+							icon: 'ArrowClockwise',
+							shortcut: { modifiers: ['ctrl'], key: 'r' },
+							actionType: 'callback',
+							onAction: () => browser.tabAction(tab.id, 'reload')
+						},
+						{
+							kind: 'action',
+							id: `browser-tab-bm:${tab.id}`,
+							title: 'Bookmark Page',
+							icon: 'Bookmark',
+							shortcut: { modifiers: ['ctrl'], key: 'd' },
+							actionType: 'callback',
+							onAction: () => browser.tabAction(tab.id, 'bookmark')
+						},
+						{
+							kind: 'action',
+							id: `browser-tab-dup:${tab.id}`,
+							title: 'Duplicate Window',
+							icon: 'AppWindow',
+							actionType: 'callback',
+							onAction: () => {
+								ctx.emit('launcher:close');
+								return browser.tabAction(tab.id, 'duplicate');
+							}
+						}
+					]
+				},
+				{
+					kind: 'section',
+					id: `browser-tab-sec-manage:${tab.id}`,
+					title: 'Manage',
+					items: [
+						{
+							kind: 'action',
+							id: `browser-tab-copy:${tab.id}`,
+							title: 'Copy URL',
+							icon: 'CopyClipboard',
+							shortcut: { modifiers: ['ctrl'], key: 'c' },
+							actionType: 'copyToClipboard',
+							content: tab.url
+						},
+						{
+							kind: 'action',
+							id: `browser-tab-close:${tab.id}`,
+							title: 'Close Tab',
+							icon: 'XmarkCircle',
+							style: 'destructive',
+							shortcut: { modifiers: ['ctrl'], key: 'x' },
+							actionType: 'callback',
+							onAction: () => browser.tabAction(tab.id, 'close')
+						}
+					]
+				}
+			]
+		},
+		activate: () => browser.tabAction(tab.id, 'focus')
+	};
+}
+
+function buildBrowserBookmarkResult(
+	ctx: ModuleContext<any>,
+	browser: BrowserContract,
+	bm: BrowserBookmarkEntry,
+	score: number
+): LauncherSearchResult {
+	const safeIcon = safeExistingIconPath(bm.iconPath);
+	const key = bm.id || bm.url;
+	return {
+		id: `browser-bm:${key}`,
+		provider: 'browser',
+		title: bm.title || bm.url,
+		subtitle: bm.folder ? `${bm.folder} · ${bm.url}` : bm.url,
+		copyValue: bm.url,
+		...(safeIcon ? { icon: safeIcon } : {}),
+		irIcon: safeIcon ?? 'Bookmark',
+		score,
+		category: 'web',
+		accessories: [
+			{ tag: { value: 'Bookmark', color: 'yellow' } },
+			...(bm.folder ? [{ text: bm.folder }] : [])
+		],
+		actionPanel: {
+			title: bm.title || bm.url,
+			items: [
+				{
+					kind: 'action',
+					id: `browser-bm-open:${key}`,
+					title: 'Open Bookmark',
+					icon: 'Globe',
+					actionType: 'callback',
+					onAction: () => {
+						ctx.emit('launcher:close');
+						return browser.navigate(bm.url);
+					}
+				},
+				{
+					kind: 'action',
+					id: `browser-bm-win:${key}`,
+					title: 'Open in New Window',
+					icon: 'AppWindow',
+					shortcut: { modifiers: ['ctrl', 'shift'], key: 'return' },
+					actionType: 'callback',
+					onAction: () => {
+						ctx.emit('launcher:close');
+						return browser.navigate(bm.url, { newWindow: true });
+					}
+				},
+				{
+					kind: 'action',
+					id: `browser-bm-copy:${key}`,
+					title: 'Copy URL',
+					icon: 'CopyClipboard',
+					shortcut: { modifiers: ['ctrl'], key: 'c' },
+					actionType: 'copyToClipboard',
+					content: bm.url
+				},
+				{
+					kind: 'action',
+					id: `browser-bm-rm:${key}`,
+					title: 'Remove Bookmark',
+					icon: 'Trash',
+					style: 'destructive',
+					shortcut: { modifiers: ['ctrl'], key: 'x' },
+					actionType: 'callback',
+					onAction: () =>
+						browser.bookmarkRemove(bm.id ? { id: bm.id, url: bm.url } : { url: bm.url })
+				}
+			]
+		},
+		activate: () => browser.navigate(bm.url)
+	};
+}
+
+function buildBrowserHistoryResult(
+	ctx: ModuleContext<any>,
+	browser: BrowserContract,
+	entry: BrowserHistoryEntry,
+	score: number
+): LauncherSearchResult {
+	const safeIcon = safeExistingIconPath(entry.iconPath);
+	const key = entry.id || entry.url;
+	return {
+		id: `browser-hist:${key}`,
+		provider: 'browser',
+		title: entry.title || entry.hostname || entry.url,
+		subtitle: entry.hostname ? `${entry.hostname} · ${entry.url}` : entry.url,
+		copyValue: entry.url,
+		...(safeIcon ? { icon: safeIcon } : {}),
+		irIcon: safeIcon ?? 'Clock',
+		score,
+		category: 'web',
+		accessories: [
+			{ tag: 'History' },
+			...(entry.visitCount > 1 ? [{ text: `${entry.visitCount} visits` }] : [])
+		],
+		actionPanel: {
+			title: entry.title || entry.url,
+			items: [
+				{
+					kind: 'action',
+					id: `browser-hist-open:${key}`,
+					title: 'Open in Current Tab',
+					icon: 'Globe',
+					actionType: 'callback',
+					onAction: () => {
+						ctx.emit('launcher:close');
+						return browser.navigate(entry.url);
+					}
+				},
+				{
+					kind: 'action',
+					id: `browser-hist-win:${key}`,
+					title: 'Open in New Window',
+					icon: 'AppWindow',
+					shortcut: { modifiers: ['ctrl', 'shift'], key: 'return' },
+					actionType: 'callback',
+					onAction: () => {
+						ctx.emit('launcher:close');
+						return browser.navigate(entry.url, { newWindow: true });
+					}
+				},
+				{
+					kind: 'action',
+					id: `browser-hist-copy:${key}`,
+					title: 'Copy URL',
+					icon: 'CopyClipboard',
+					shortcut: { modifiers: ['ctrl'], key: 'c' },
+					actionType: 'copyToClipboard',
+					content: entry.url
+				}
+			]
+		},
+		activate: () => browser.navigate(entry.url)
+	};
+}
+
+function buildBrowserSessionResult(
+	ctx: ModuleContext<any>,
+	browser: BrowserContract,
+	session: BrowserSessionEntry,
+	score: number
+): LauncherSearchResult {
+	const safeIcon = safeExistingIconPath(session.iconPath);
+	return {
+		id: `browser-closed:${session.sessionId}`,
+		provider: 'browser',
+		title: session.title || session.hostname || session.url,
+		subtitle: `Reopen closed tab · ${session.hostname || session.url}`,
+		copyValue: session.url,
+		...(safeIcon ? { icon: safeIcon } : {}),
+		irIcon: safeIcon ?? 'RotateClockwise',
+		score,
+		category: 'web',
+		accessories: [
+			{ tag: 'Closed' },
+			...(session.closedAtMs ? [{ date: new Date(session.closedAtMs) }] : [])
+		],
+		actionPanel: {
+			title: session.title || session.url,
+			items: [
+				{
+					kind: 'action',
+					id: `browser-closed-reopen:${session.sessionId}`,
+					title: 'Reopen Tab',
+					icon: 'RotateClockwise',
+					actionType: 'callback',
+					onAction: () => {
+						ctx.emit('launcher:close');
+						return browser.restoreSession(session.sessionId);
+					}
+				},
+				{
+					kind: 'action',
+					id: `browser-closed-copy:${session.sessionId}`,
+					title: 'Copy URL',
+					icon: 'CopyClipboard',
+					shortcut: { modifiers: ['ctrl'], key: 'c' },
+					actionType: 'copyToClipboard',
+					content: session.url
+				}
+			]
+		},
+		activate: () => browser.restoreSession(session.sessionId)
+	};
+}
+
+function buildBrowserDownloadResult(
+	ctx: ModuleContext<any>,
+	browser: BrowserContract,
+	dl: BrowserDownloadInfo,
+	score: number
+): LauncherSearchResult {
+	const primaryAction = dl.state === 'complete' ? 'open' : 'show';
+	const pct = dl.progress !== null ? `${Math.round(dl.progress * 100)}%` : null;
+	const statusLabel =
+		dl.state === 'complete'
+			? 'Complete'
+			: dl.state === 'interrupted'
+				? 'Interrupted'
+				: dl.paused
+					? 'Paused'
+					: pct
+						? `Downloading (${pct})`
+						: 'Downloading';
+
+	const openAct: IRAction = {
+		kind: 'action',
+		id: `browser-dl-open:${dl.id}`,
+		title: 'Open',
+		icon: 'Document',
+		actionType: 'callback',
+		onAction: () => {
+			ctx.emit('launcher:close');
+			return browser.downloadAction(dl.id, 'open');
+		}
+	};
+	const showAct: IRAction = {
+		kind: 'action',
+		id: `browser-dl-show:${dl.id}`,
+		title: 'Show in Folder',
+		icon: 'Folder',
+		actionType: 'callback',
+		onAction: () => {
+			ctx.emit('launcher:close');
+			return browser.downloadAction(dl.id, 'show');
+		}
+	};
+
+	const panelItems: IRAction[] =
+		primaryAction === 'open' ? [openAct, showAct] : [showAct, openAct];
+	if (dl.state === 'in_progress') {
+		panelItems.push(
+			{
+				kind: 'action',
+				id: `browser-dl-toggle:${dl.id}`,
+				title: dl.paused ? 'Resume Download' : 'Pause Download',
+				icon: dl.paused ? 'Play' : 'Pause',
+				shortcut: { modifiers: ['ctrl'], key: 'p' },
+				actionType: 'callback',
+				onAction: () => browser.downloadAction(dl.id, dl.paused ? 'resume' : 'pause')
+			},
+			{
+				kind: 'action',
+				id: `browser-dl-cancel:${dl.id}`,
+				title: 'Cancel Download',
+				icon: 'XmarkCircle',
+				style: 'destructive',
+				shortcut: { modifiers: ['ctrl'], key: 'x' },
+				actionType: 'callback',
+				onAction: () => browser.downloadAction(dl.id, 'cancel')
+			}
+		);
+	}
+	panelItems.push({
+		kind: 'action',
+		id: `browser-dl-copy:${dl.id}`,
+		title: 'Copy Path',
+		icon: 'CopyClipboard',
+		shortcut: { modifiers: ['ctrl'], key: 'c' },
+		actionType: 'copyToClipboard',
+		content: dl.filename || dl.url
+	});
+
+	const tagColor =
+		dl.state === 'complete'
+			? 'green'
+			: dl.state === 'interrupted'
+				? 'red'
+				: dl.paused
+					? 'orange'
+					: 'blue';
+	const tagValue =
+		dl.state === 'complete'
+			? 'Complete'
+			: dl.state === 'interrupted'
+				? 'Interrupted'
+				: dl.paused
+					? 'Paused'
+					: (pct ?? 'Active');
+
+	return {
+		id: `browser-dl:${dl.id}`,
+		provider: 'browser',
+		title: dl.basename || dl.filename || dl.url,
+		subtitle: dl.filename ? `${statusLabel} · ${dl.filename}` : statusLabel,
+		copyValue: dl.filename || dl.url,
+		irIcon: 'Download',
+		score,
+		category: 'web',
+		accessories: [{ tag: { value: tagValue, color: tagColor } }],
+		actionPanel: {
+			title: dl.basename || dl.filename || 'Download',
+			items: panelItems
+		},
+		activate: () => browser.downloadAction(dl.id, primaryAction)
+	};
 }
 
 // =============================================================================
@@ -1392,6 +2087,9 @@ class UnifiedLauncher implements LauncherService {
 				this.#ctx.on('launcher:open', () => {
 					this.#ensureInitialized();
 				}),
+				this.#ctx.on('launcher:omnibox', () => {
+					this.#ensureInitialized();
+				}),
 				this.#ctx.on('launcher:toggle', () => {
 					this.#ensureInitialized();
 				}),
@@ -2103,7 +2801,7 @@ class UnifiedLauncher implements LauncherService {
 						title: label,
 						subtitle: subParts.length > 0 ? subParts.join(' · ') : undefined,
 						copyValue: win.title || win.appId,
-						icon: win.appId || 'window',
+						icon: win.iconName || win.appId || 'window',
 						score,
 						category: 'window',
 						accessories: winAccessories.length > 0 ? winAccessories : [{ text: 'Window' }],
@@ -2788,6 +3486,217 @@ class UnifiedLauncher implements LauncherService {
 				return out;
 			}
 		});
+
+		// 8. Live Browser Integration (Omnibox URLs, Open Tabs, Bookmarks, History, Closed Sessions, Downloads)
+		add({
+			id: 'browser',
+			name: 'Browser',
+			categories: ['web'],
+			priority: 85,
+			search: (text, category) => {
+				const browser = this.#ctx.useOptional<BrowserContract>('browser');
+				if (!browser || !browser.connected) {
+					return [];
+				}
+
+				const trimmed = text.trim();
+				const { scope, explicitPrefix, queryBody } = parseBrowserSearchScope(trimmed);
+				const out: LauncherSearchResult[] = [];
+
+				// 8a. Direct URL / Omnibox navigation
+				if (scope === 'all' && (!category || category === 'web')) {
+					const normalizedUrl = looksLikeNavigableUrl(trimmed);
+					if (normalizedUrl) {
+						out.push(buildBrowserUrlResult(this.#ctx, browser, normalizedUrl));
+					}
+				}
+
+				// 8b. Open Tabs
+				if (
+					(scope === 'tabs' || (scope === 'all' && queryBody.length >= 2)) &&
+					Array.isArray(browser.tabs)
+				) {
+					const tabMatches: LauncherSearchResult[] = [];
+					for (let i = 0; i < browser.tabs.length; i++) {
+						const tab = browser.tabs[i];
+						let score: number;
+						if (!queryBody) {
+							score = (tab.focused ? 960 : tab.active ? 920 : 880) - i;
+						} else {
+							const titleScore = fuzzyScore(queryBody, tab.title);
+							const siteScore = tab.siteName
+								? Math.round(fuzzyScore(queryBody, tab.siteName) * 0.95)
+								: 0;
+							const hostScore = tab.hostname
+								? Math.round(fuzzyScore(queryBody, tab.hostname) * 0.92)
+								: 0;
+							const urlScore = Math.round(fuzzyScore(queryBody, tab.url) * 0.85);
+							const best = Math.max(titleScore, siteScore, hostScore, urlScore);
+							if (best <= 0) continue;
+							score = explicitPrefix
+								? best + 200
+								: Math.round(best * 0.92) + (tab.audible ? 20 : 0);
+						}
+						tabMatches.push(buildBrowserTabResult(this.#ctx, browser, tab, score));
+					}
+					tabMatches.sort((a, b) => b.score - a.score);
+					out.push(...tabMatches.slice(0, explicitPrefix ? 24 : 8));
+				}
+
+				// 8c. Recently Closed Sessions
+				if (
+					(scope === 'closed' || (scope === 'all' && queryBody.length >= 2)) &&
+					Array.isArray(browser.recentSessions)
+				) {
+					const reopenIntent =
+						scope === 'all' &&
+						(/^reopen\b/i.test(queryBody) ||
+							fuzzyScore(queryBody, 'reopen closed tab') >= 620);
+					const sessionMatches: LauncherSearchResult[] = [];
+					for (let i = 0; i < browser.recentSessions.length; i++) {
+						const session = browser.recentSessions[i];
+						let score: number;
+						if (scope === 'closed' && !queryBody) {
+							score = 880 - i * 10;
+						} else if (reopenIntent) {
+							score = 760 - i * 10;
+						} else {
+							const titleScore = fuzzyScore(queryBody, session.title);
+							const hostScore = session.hostname
+								? Math.round(fuzzyScore(queryBody, session.hostname) * 0.9)
+								: 0;
+							const urlScore = Math.round(fuzzyScore(queryBody, session.url) * 0.85);
+							const best = Math.max(titleScore, hostScore, urlScore);
+							if (best <= 0) continue;
+							score = scope === 'closed' ? best + 180 : Math.round(best * 0.78);
+						}
+						sessionMatches.push(buildBrowserSessionResult(this.#ctx, browser, session, score));
+					}
+					sessionMatches.sort((a, b) => b.score - a.score);
+					out.push(...sessionMatches.slice(0, scope === 'closed' ? 16 : 4));
+				}
+
+				// 8d. Downloads (`dl:` / `download:` / `downloads:` prefix)
+				if (scope === 'downloads' && Array.isArray(browser.downloads)) {
+					const dlMatches: LauncherSearchResult[] = [];
+					for (let i = 0; i < browser.downloads.length; i++) {
+						const dl = browser.downloads[i];
+						let score: number;
+						if (!queryBody) {
+							score = (dl.state === 'in_progress' ? 920 : 840) - i * 5;
+						} else {
+							const baseScore = fuzzyScore(queryBody, dl.basename);
+							const fileScore = Math.round(fuzzyScore(queryBody, dl.filename) * 0.85);
+							const urlScore = Math.round(fuzzyScore(queryBody, dl.url) * 0.7);
+							const best = Math.max(baseScore, fileScore, urlScore);
+							if (best <= 0) continue;
+							score = best + 190;
+						}
+						dlMatches.push(buildBrowserDownloadResult(this.#ctx, browser, dl, score));
+					}
+					dlMatches.sort((a, b) => b.score - a.score);
+					out.push(...dlMatches.slice(0, 16));
+				}
+
+				return out;
+			}
+		});
+
+		add({
+			id: 'browser-bookmarks',
+			name: 'Browser Bookmarks',
+			categories: ['web'],
+			priority: 85,
+			search: async (text, _category, signal) => {
+				const browser = this.#ctx.useOptional<BrowserContract>('browser');
+				if (!browser || !browser.connected || signal?.aborted) return [];
+
+				const { scope, queryBody } = parseBrowserSearchScope(text);
+				if (scope !== 'bookmarks' && !(scope === 'all' && queryBody.length >= 2)) {
+					return [];
+				}
+
+				let bookmarks: BrowserBookmarkEntry[];
+				try {
+					bookmarks = await browser.listBookmarks();
+				} catch {
+					return [];
+				}
+				if (signal?.aborted || !Array.isArray(bookmarks)) return [];
+
+				const matches: LauncherSearchResult[] = [];
+				for (let i = 0; i < bookmarks.length; i++) {
+					const bm = bookmarks[i];
+					let score: number;
+					if (scope === 'bookmarks' && !queryBody) {
+						score = 860 - i;
+					} else {
+						const titleScore = fuzzyScore(queryBody, bm.title);
+						const urlScore = Math.round(fuzzyScore(queryBody, bm.url) * 0.88);
+						const folderScore = bm.folder
+							? Math.round(fuzzyScore(queryBody, bm.folder) * 0.8)
+							: 0;
+						const best = Math.max(titleScore, urlScore, folderScore);
+						if (best <= 0) continue;
+						score = scope === 'bookmarks' ? best + 180 : Math.round(best * 0.84);
+					}
+					matches.push(buildBrowserBookmarkResult(this.#ctx, browser, bm, score));
+				}
+				matches.sort((a, b) => b.score - a.score);
+				return matches.slice(0, scope === 'bookmarks' ? 16 : 6);
+			}
+		});
+
+		add({
+			id: 'browser-history',
+			name: 'Browser History',
+			categories: ['web'],
+			priority: 85,
+			search: async (text, _category, signal) => {
+				const browser = this.#ctx.useOptional<BrowserContract>('browser');
+				if (!browser || !browser.connected || signal?.aborted) return [];
+
+				const { scope, queryBody } = parseBrowserSearchScope(text);
+				if (scope !== 'history' && !(scope === 'all' && queryBody.length >= 3)) {
+					return [];
+				}
+
+				const delayMs = scope === 'history' ? 35 : 85;
+				const ready = await waitAbortable(delayMs, signal);
+				if (!ready || signal?.aborted) return [];
+
+				let entries: BrowserHistoryEntry[];
+				try {
+					entries = await browser.searchHistory(queryBody, 12);
+				} catch {
+					return [];
+				}
+				if (signal?.aborted || !Array.isArray(entries)) return [];
+
+				const matches: LauncherSearchResult[] = [];
+				for (let i = 0; i < entries.length; i++) {
+					const entry = entries[i];
+					let score: number;
+					if (!queryBody) {
+						score = 820 - i * 10;
+					} else {
+						const titleScore = fuzzyScore(queryBody, entry.title);
+						const hostScore = entry.hostname
+							? Math.round(fuzzyScore(queryBody, entry.hostname) * 0.9)
+							: 0;
+						const urlScore = Math.round(fuzzyScore(queryBody, entry.url) * 0.82);
+						const best = Math.max(titleScore, hostScore, urlScore);
+						if (scope === 'all' && best <= 0) continue;
+						const freqBonus = Math.min(60, Math.round(Math.log2(1 + (entry.visitCount || 0)) * 12));
+						const base = Math.max(best, 420 - i * 10) + freqBonus;
+						score = scope === 'history' ? base + 150 : Math.round(base * 0.72);
+					}
+					matches.push(buildBrowserHistoryResult(this.#ctx, browser, entry, score));
+				}
+				matches.sort((a, b) => b.score - a.score);
+				return matches.slice(0, scope === 'history' ? 12 : 6);
+			}
+		});
 	}
 
 	#launchApp(app: IndexedDesktopApp): void {
@@ -3286,7 +4195,11 @@ class UnifiedLauncher implements LauncherService {
 		);
 
 		const isStreamingAsyncProvider = (id: string) =>
-			id === 'files' || id.startsWith('krunner') || id.startsWith('rofi');
+			id === 'files' ||
+			id === 'browser-bookmarks' ||
+			id === 'browser-history' ||
+			id.startsWith('krunner') ||
+			id.startsWith('rofi');
 
 		const fastProviders = matchingProviders.filter((p) => !isStreamingAsyncProvider(p.id));
 		const asyncProviders = matchingProviders.filter((p) => isStreamingAsyncProvider(p.id));

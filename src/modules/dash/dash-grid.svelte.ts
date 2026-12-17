@@ -9,7 +9,7 @@ import type { ModuleContext } from '#host';
 import { createShellStore } from '#host/state-store';
 
 export const DASH_GRID_COLS = 8;
-export const DASH_ROW_HEIGHT = 88;
+export const DASH_ROW_HEIGHT = 68;
 export const DASH_COL_GAP = 8;
 export const DASH_ROW_GAP = 8;
 export const DASH_ADD_SUBPAGE_ID = '__add__';
@@ -31,24 +31,34 @@ const def = (
 	defaultSpan: number, defaultRowSpan: number, allowedSpans: readonly number[], allowedRowSpans: readonly number[]
 ): DashWidgetDef => ({ id, label, description, icon, defaultSpan, defaultRowSpan, allowedSpans, allowedRowSpans });
 
+const range = (min: number, max: number): readonly number[] =>
+	Array.from({ length: max - min + 1 }, (_, i) => min + i);
+
+const ALL_SPANS_2_8 = range(2, 8);
+const ALL_ROWS_1_3 = range(1, 3);
+const ALL_ROWS_1_4 = range(1, 4);
+
 export const DASH_WIDGET_CATALOG: readonly DashWidgetDef[] = Object.freeze([
-	def('clock', 'Clock & Next Meeting', 'Hero live clock, full date, screen time, and upcoming meeting countdown', 'schedule', 5, 1, [4, 5, 6, 8], [1, 2]),
-	def('today-summary', 'System & Alerts Glance', 'Battery status, unread notifications, DND toggle, and power state', 'dashboard', 3, 1, [3, 4], [1, 2]),
-	def('featured', 'Featured Card', 'Live countdown and schedule card from active calendar sources', 'auto_awesome', 8, 1, [3, 4, 5, 6, 7, 8], [1, 2, 3]),
-	def('calendar', 'Calendar', 'Month calendar grid with pluggable sources and day agenda', 'calendar_month', 8, 5, [5, 6, 7, 8], [3, 4, 5, 6]),
-	def('timer', 'Timer & Pomodoro', 'Countdown timer with quick presets and 25m/5m Pomodoro focus cycles', 'timer', 4, 2, [3, 4, 5, 6, 7, 8], [2, 3]),
-	def('media', 'Media Player', 'Compact active playback controls with cover art and track details', 'music_note', 4, 1, [3, 4, 5, 6, 7, 8], [1, 2]),
-	def('world-clocks', 'World Clocks', 'Pinned world clock strip with live local offsets', 'public', 4, 1, [3, 4, 5, 6, 8], [1, 2]),
-	def('stopwatch', 'Stopwatch', 'Precision stopwatch with lap splits and instant controls', 'av_timer', 4, 2, [3, 4, 5, 6, 7, 8], [2, 3]),
-	def('battery', 'Battery & Power', 'Charge percentage, power draw in Watts, and estimated time remaining', 'battery_full', 4, 1, [2, 3, 4, 5, 6, 7, 8], [1])
+	def('clock', 'Clock & Next Meeting', 'Hero live clock, full date, screen time, and upcoming meeting countdown', 'schedule', 5, 2, ALL_SPANS_2_8, ALL_ROWS_1_3),
+	def('today-summary', 'System & Alerts Glance', 'Battery status, unread notifications, DND toggle, and power state', 'dashboard', 3, 2, ALL_SPANS_2_8, ALL_ROWS_1_3),
+	def('featured', 'Featured Card', 'Live countdown and schedule card from active calendar sources', 'auto_awesome', 8, 2, ALL_SPANS_2_8, ALL_ROWS_1_4),
+	def('calendar', 'Calendar', 'Month calendar grid with pluggable sources and day agenda', 'calendar_month', 5, 5, range(4, 8), range(3, 6)),
+	def('timer', 'Timer & Pomodoro', 'Square countdown gauge with quick presets and 25m Pomodoro cycles', 'timer', 3, 3, ALL_SPANS_2_8, ALL_ROWS_1_4),
+	def('media', 'Media Player', 'Compact active playback controls with cover art and track details', 'music_note', 3, 2, ALL_SPANS_2_8, ALL_ROWS_1_3),
+	def('world-clocks', 'World Clocks', 'Pinned global cities with live local time and sky conditions', 'public', 8, 2, ALL_SPANS_2_8, ALL_ROWS_1_4),
+	def('stopwatch', 'Stopwatch', 'Precision stopwatch with lap splits and instant controls', 'av_timer', 3, 3, ALL_SPANS_2_8, ALL_ROWS_1_4),
+	def('battery', 'Battery & Power', 'Charge percentage, power draw in Watts, and estimated time remaining', 'battery_full', 3, 1, ALL_SPANS_2_8, ALL_ROWS_1_3)
 ]);
 
 const WIDGET_MAP = new Map<string, DashWidgetDef>(DASH_WIDGET_CATALOG.map((d) => [d.id, d]));
 
 export const DEFAULT_DASH_LAYOUT: readonly DashWidgetItem[] = Object.freeze([
-	{ id: 'clock', span: 5, rowSpan: 1 }, { id: 'today-summary', span: 3, rowSpan: 1 },
-	{ id: 'featured', span: 8, rowSpan: 1 }, { id: 'calendar', span: 8, rowSpan: 5 },
-	{ id: 'timer', span: 4, rowSpan: 2 }, { id: 'media', span: 4, rowSpan: 1 }, { id: 'world-clocks', span: 4, rowSpan: 1 }
+	{ id: 'clock', span: 5, rowSpan: 2 },
+	{ id: 'today-summary', span: 3, rowSpan: 2 },
+	{ id: 'calendar', span: 5, rowSpan: 5 },
+	{ id: 'timer', span: 3, rowSpan: 3 },
+	{ id: 'media', span: 3, rowSpan: 2 },
+	{ id: 'world-clocks', span: 8, rowSpan: 2 }
 ]);
 
 export function isDashWidgetId(id: string): id is DashWidgetId { return WIDGET_MAP.has(id); }
@@ -56,7 +66,7 @@ export function getDashWidgetDef(id: string): DashWidgetDef | undefined { return
 
 export function computeDashGridWidth(monitorWidth: number): number {
 	const vw = Number.isFinite(monitorWidth) && monitorWidth > 0 ? monitorWidth : 1280;
-	return Math.min(520, Math.max(360, Math.floor(vw - 24)));
+	return Math.min(600, Math.max(360, Math.floor(vw - 28)));
 }
 
 export function snapAllowedNumber(raw: number, allowed: readonly number[], fallback: number): number {
@@ -116,7 +126,7 @@ export class DashGridStore {
 			for (const mod of this.ctx.getActiveModules()) {
 				if (known.has(mod.id) || !(mod.surfaces?.card || mod.surfaces?.tile)) continue;
 				known.add(mod.id);
-				out.push(def(mod.id, mod.def.meta?.label || mod.id, mod.def.meta?.description || `Portable ${mod.id} card`, mod.def.meta?.icon || 'widgets', snapAllowedNumber(Number(mod.def.meta?.defaultSpan), [2, 4, 8], 4), 1, [2, 4, 8], [1, 2]));
+				out.push(def(mod.id, mod.def.meta?.label || mod.id, mod.def.meta?.description || `Portable ${mod.id} card`, mod.def.meta?.icon || 'widgets', snapAllowedNumber(Number(mod.def.meta?.defaultSpan), ALL_SPANS_2_8, 4), 2, ALL_SPANS_2_8, ALL_ROWS_1_4));
 			}
 		}
 		return out;
@@ -128,10 +138,22 @@ export class DashGridStore {
 	});
 
 	getWidgetDef(id: string): DashWidgetDef | undefined { return this.catalog.find((d) => d.id === id); }
+	getAllowedSpans(id: string): readonly number[] { return this.getWidgetDef(id)?.allowedSpans ?? [3, 4, 5, 6, 8]; }
+	getAllowedRowSpans(id: string): readonly number[] { return this.getWidgetDef(id)?.allowedRowSpans ?? [1, 2]; }
+	getDefaultSpan(id: string): number { return this.getWidgetDef(id)?.defaultSpan ?? 4; }
+	getDefaultRowSpan(id: string): number { return this.getWidgetDef(id)?.defaultRowSpan ?? 2; }
 
 	#ensureStore(): JsonStore<PersistedDashLayout> {
 		if (!this.#store) {
-			this.#store = createShellStore<PersistedDashLayout>('dash_layout.json', { items: cloneDefaultItems() }, { version: 1, debounceMs: 120 });
+			this.#store = createShellStore<PersistedDashLayout>(
+				'dash_layout.json',
+				{ items: cloneDefaultItems() },
+				{
+					version: 3,
+					migrate: () => ({ items: cloneDefaultItems() }),
+					debounceMs: 120
+				}
+			);
 		}
 		return this.#store;
 	}
@@ -208,6 +230,33 @@ export class DashGridStore {
 
 	toggleWidget(id: DashWidgetId): boolean {
 		return this.items.some((i) => i.id === id) ? this.removeWidget(id) : this.addWidget(id);
+	}
+
+	setSpan(id: DashWidgetId, span: number): boolean {
+		const idx = this.items.findIndex((i) => i.id === id);
+		if (idx < 0) return false;
+		const defEntry = this.getWidgetDef(id);
+		const snapped = snapAllowedNumber(span, defEntry?.allowedSpans ?? [3, 4, 5, 6, 8], this.items[idx].span);
+		if (snapped === this.items[idx].span) return false;
+		this.#pushUndo();
+		this.items = this.items.map((item) => (item.id === id ? { ...item, span: snapped } : item));
+		this.#persist();
+		return true;
+	}
+
+	setSpan2D(id: DashWidgetId, span: number, rowSpan: number): boolean {
+		const idx = this.items.findIndex((i) => i.id === id);
+		if (idx < 0) return false;
+		const defEntry = this.getWidgetDef(id);
+		const snappedSpan = snapAllowedNumber(span, defEntry?.allowedSpans ?? [3, 4, 5, 6, 8], this.items[idx].span);
+		const snappedRow = snapAllowedNumber(rowSpan, defEntry?.allowedRowSpans ?? [1, 2], this.items[idx].rowSpan);
+		if (snappedSpan === this.items[idx].span && snappedRow === this.items[idx].rowSpan) return false;
+		this.#pushUndo();
+		this.items = this.items.map((item) =>
+			item.id === id ? { ...item, span: snappedSpan, rowSpan: snappedRow } : item
+		);
+		this.#persist();
+		return true;
 	}
 
 	undo(): boolean {

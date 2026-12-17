@@ -21,14 +21,24 @@ import {
 	setDbusProperty,
 	subscribeDbusSignal
 } from '#sys/dbus';
-import { existsSync, listDir, remove, stat, touch, writeBytes } from '#sys/fs';
+import { existsSync, listDir, readBytes, remove, stat, touch, writeBytes } from '#sys/fs';
 import { getCacheDir } from '#sys/storage';
 import { getImageSize, loadImage, releaseImage } from '#ui/image';
 import {
 	extractPidFromBusName,
+	hostFromPwaAppId,
+	isGenericBrowserPlayer,
+	matchMediaHost,
+	matchTabForMprisPlayer,
 	resolvePlayerIdentity,
+	siteFromWindowTitle,
 	type WmWindowLite
 } from './player-identity.ts';
+import type {
+	BrowserContract,
+	BrowserMediaPlayerInfo,
+	BrowserTabInfo
+} from './deps.types.ts';
 import type { MediaContract, MediaLoopStatus, MediaPlayerInfo } from './types.ts';
 import type { ModuleBehavior, ModuleContext } from '#host';
 
@@ -51,6 +61,9 @@ interface PlayerRecord {
 	rawIdentity: string;
 	desktopEntry?: string;
 	pid: number | null;
+	tabId?: number;
+	url?: string;
+	source?: 'mpris' | 'browser';
 	matchedWindowId: string | number | null;
 	status: string;
 	playing: boolean;
@@ -74,6 +87,8 @@ interface PlayerRecord {
 	shuffle: boolean;
 	loopStatus: MediaLoopStatus;
 	lastActiveAt: number;
+	browserPositionSec?: number;
+	browserUpdatedAtMs?: number;
 }
 
 function fnv1aHex(input: string): string {
@@ -106,14 +121,36 @@ function upgradeArtUrl(url: string): string {
 	return url;
 }
 
-function decodeLocalArtUrl(artUrl: string): string | null {
+function isEphemeralArtPath(localPath: string): boolean {
+	return (
+		localPath.startsWith('/tmp/') ||
+		localPath.startsWith('/var/tmp/') ||
+		localPath.startsWith('/dev/shm/') ||
+		localPath.startsWith('/run/user/')
+	);
+}
+
+function hashArtBytes(bytes: Uint8Array): string {
+	let h1 = 2166136261;
+	let h2 = 0x811c9dc5 ^ 0x9e3779b9;
+	for (let i = 0; i < bytes.byteLength; i++) {
+		const b = bytes[i];
+		h1 = Math.imul(h1 ^ b, 16777619);
+		h2 = Math.imul(h2 ^ ((b + (i & 0xff)) & 0xff), 2654435761);
+	}
+	return `${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}_${bytes.byteLength.toString(16)}`;
+}
+
+function extractLocalArtFilePath(artUrl: string): string | null {
 	if (!artUrl.startsWith('file://')) return null;
 	const raw = artUrl.slice(7);
+	let decoded: string;
 	try {
-		return decodeURIComponent(raw);
+		decoded = decodeURIComponent(raw);
 	} catch {
-		return raw;
+		decoded = raw;
 	}
+	return decoded || null;
 }
 
 function isMeaningfulPlayer(rec: Pick<PlayerRecord, 'playing' | 'title' | 'artist'>): boolean {
@@ -197,11 +234,49 @@ async function evictArtCacheLru(cacheDir: string, maxFiles = ART_LRU_LIMIT): Pro
 	}
 }
 
+function parseBrowserTabBusId(busName: string): number | null {
+	if (!busName.startsWith('browser:tab:')) return null;
+	const raw = Number(busName.slice('browser:tab:'.length));
+	return Number.isInteger(raw) && raw > 0 ? raw : null;
+}
+
+function isChromiumBrowserMpris(
+	rec: Pick<PlayerRecord, 'busName' | 'rawIdentity' | 'desktopEntry' | 'source'>
+): boolean {
+	if (rec.source === 'browser') return false;
+	if (!isGenericBrowserPlayer(rec.busName, rec.rawIdentity, rec.desktopEntry)) {
+		return false;
+	}
+	const lowerBus = rec.busName.toLowerCase();
+	const lowerId = rec.rawIdentity.trim().toLowerCase();
+	const lowerDesk = (rec.desktopEntry ?? '').trim().toLowerCase();
+	if (
+		lowerBus.startsWith('org.mpris.mediaplayer2.chromium') ||
+		lowerBus.startsWith('org.mpris.mediaplayer2.chrome') ||
+		lowerBus.startsWith('org.mpris.mediaplayer2.helium')
+	) {
+		return true;
+	}
+	return (
+		lowerId === 'helium' ||
+		lowerId === 'chromium' ||
+		lowerId === 'chrome' ||
+		lowerId === 'google chrome' ||
+		lowerDesk.includes('helium') ||
+		lowerDesk.includes('chromium') ||
+		lowerDesk.includes('chrome')
+	);
+}
+
 function toPublicPlayerInfo(rec: PlayerRecord): MediaPlayerInfo {
 	return {
 		busName: rec.busName,
 		identity: rec.identity,
 		...(rec.desktopEntry ? { desktopEntry: rec.desktopEntry } : {}),
+		...(rec.pid !== undefined && (rec.pid !== null || rec.source === 'browser') ? { pid: rec.pid } : {}),
+		...(rec.tabId !== undefined ? { tabId: rec.tabId } : {}),
+		...(rec.url !== undefined ? { url: rec.url } : {}),
+		...(rec.source !== undefined ? { source: rec.source } : {}),
 		playing: rec.playing,
 		title: rec.title,
 		artist: rec.artist,
@@ -231,15 +306,25 @@ class MprisMediaProvider implements MediaContract {
 	#wmWindows: WmWindowLite[] = [];
 	#resolvedSiteByBus = new Map<
 		string,
-		{ identity: string; matchedWindowId: string | number | null }
+		{ identity: string; matchedWindowId: string | number | null; trackKey: string }
 	>();
 	#desktopNameCache = new Map<string, string | null>();
+	#ephemeralArtCache = new Map<string, string>();
+	#winFocusOrder = new Map<string, number>();
+	#focusSeq = 0;
 	#explicitQuitBuses = new Set<string>();
 	#graceTimer: ReturnType<typeof setTimeout> | null = null;
 
 	#playersMap = $state.raw<Record<string, PlayerRecord>>({});
 	#graceRecord = $state.raw<PlayerRecord | null>(null);
 	#selectedBusName = $state<string | null>(null);
+	#browserRev = $state(0);
+	#browserSeekOverride = $state.raw<{
+		busName: string;
+		baseUpdatedAt: number;
+		posSec: number;
+		setAt: number;
+	} | null>(null);
 
 	// 0 Hz position extrapolation anchor (updated ONLY on Seeked / PropertiesChanged / seek / player change)
 	#anchorPosSec = $state(0);
@@ -250,6 +335,11 @@ class MprisMediaProvider implements MediaContract {
 	constructor(ctx: ModuleContext) {
 		this.#ctx = ctx;
 		this.#hdArtLookup = Boolean(ctx.config.hdArtLookup ?? ctx.config['hd-art-lookup'] ?? false);
+	}
+
+	#getBrowser(): BrowserContract | undefined {
+		void this.#browserRev;
+		return this.#ctx.useOptional<BrowserContract>('browser');
 	}
 
 	#getArtCacheDir(): string {
@@ -287,6 +377,9 @@ class MprisMediaProvider implements MediaContract {
 		trackUrl: string;
 		artUrl: string;
 	}) {
+		const browser = this.#getBrowser();
+		const browserTabs =
+			browser?.connected && browser.mediaPlayers.length === 0 ? browser.tabs : undefined;
 		const resolved = resolvePlayerIdentity(
 			{
 				busName: rec.busName,
@@ -302,33 +395,72 @@ class MprisMediaProvider implements MediaContract {
 			this.#wmWindows,
 			{
 				lookupDesktopAppName: (appId) => this.#lookupDesktopAppName(appId),
-				remembered: this.#resolvedSiteByBus.get(rec.busName) ?? null
+				remembered: this.#resolvedSiteByBus.get(rec.busName) ?? null,
+				browserTabs
 			}
 		);
 		if (resolved.fromMediaHint) {
+			const trackKey = `${rec.title.trim().replace(/\s+/g, ' ').toLowerCase()}|${rec.artist.trim().replace(/\s+/g, ' ').toLowerCase()}`;
 			this.#resolvedSiteByBus.set(rec.busName, {
 				identity: resolved.identity,
-				matchedWindowId: resolved.matchedWindowId
+				matchedWindowId: resolved.matchedWindowId,
+				trackKey
 			});
 		}
 		return resolved;
 	}
 
+	#resolveLocalArtImmediate(artUrl: string): string | null {
+		const decoded = extractLocalArtFilePath(artUrl);
+		if (!decoded) return null;
+		if (isEphemeralArtPath(decoded)) {
+			const cached = this.#ephemeralArtCache.get(decoded);
+			if (cached && existsSync(cached)) return cached;
+		}
+		return existsSync(decoded) ? decoded : null;
+	}
+
 	#onWmWindowsChanged(rawWindows: any[]): void {
-		this.#wmWindows = rawWindows
-			.filter((w) => w && typeof w === 'object')
-			.map((w) => ({
-				id: w.id,
-				title: typeof w.title === 'string' ? w.title : '',
-				appId:
-					typeof w.appId === 'string'
-						? w.appId
-						: typeof w.app_id === 'string'
-							? w.app_id
-							: '',
-				pid: typeof w.pid === 'number' ? w.pid : undefined,
-				focused: Boolean(w.focused ?? w.is_focused)
-			}));
+		const validRaw = rawWindows.filter((w) => w && typeof w === 'object');
+		const liveWinKeys = new Set<string>();
+		let prevTopFocusedKey: string | null = null;
+		let prevTopOrder = 0;
+		for (const [k, ord] of this.#winFocusOrder.entries()) {
+			if (ord > prevTopOrder) {
+				prevTopOrder = ord;
+				prevTopFocusedKey = k;
+			}
+		}
+		for (const w of validRaw) {
+			if (w.id === undefined || w.id === null) continue;
+			const k = String(w.id);
+			liveWinKeys.add(k);
+			if (Boolean(w.focused ?? w.is_focused) && k !== prevTopFocusedKey) {
+				this.#focusSeq += 1;
+				this.#winFocusOrder.set(k, this.#focusSeq);
+				prevTopFocusedKey = k;
+			}
+		}
+		for (const k of this.#winFocusOrder.keys()) {
+			if (!liveWinKeys.has(k)) {
+				this.#winFocusOrder.delete(k);
+			}
+		}
+
+		this.#wmWindows = validRaw.map((w) => ({
+			id: w.id,
+			title: typeof w.title === 'string' ? w.title : '',
+			appId:
+				typeof w.appId === 'string'
+					? w.appId
+					: typeof w.app_id === 'string'
+						? w.app_id
+						: '',
+			pid: typeof w.pid === 'number' ? w.pid : undefined,
+			focused: Boolean(w.focused ?? w.is_focused),
+			focusOrder:
+				w.id !== undefined && w.id !== null ? (this.#winFocusOrder.get(String(w.id)) ?? 0) : 0
+		}));
 
 		const currentEntries = Object.entries(this.#playersMap);
 		if (currentEntries.length > 0) {
@@ -429,8 +561,176 @@ class MprisMediaProvider implements MediaContract {
 		return new Uint8Array(buf);
 	}
 
+	#matchWindowForBrowserPlayer(
+		p: BrowserMediaPlayerInfo,
+		tabs: readonly BrowserTabInfo[]
+	): string | number | null {
+		if (this.#wmWindows.length === 0) return null;
+		const tab = tabs.find((t) => t.id === p.tabId) ?? null;
+		const tabTitle = (tab?.title ?? p.title ?? '').trim().toLowerCase();
+		const siteLower = (p.siteName || p.hostname || '').trim().toLowerCase();
+		const hostLower = (p.hostname || '').trim().toLowerCase().replace(/^www\./, '');
+		let bestId: string | number | null = null;
+		let bestScore = 0;
+
+		for (const w of this.#wmWindows) {
+			const wTitle = (w.title ?? '').trim().toLowerCase();
+			const wApp = (w.appId ?? '').trim().toLowerCase();
+			const pwaHost = w.appId ? hostFromPwaAppId(w.appId) : null;
+			const isBrowserOrPwa =
+				Boolean(pwaHost) ||
+				wApp.includes('helium') ||
+				wApp.includes('chromium') ||
+				wApp.includes('chrome');
+			if (!isBrowserOrPwa) continue;
+
+			let score = 5;
+			if (pwaHost && hostLower && (pwaHost === hostLower || pwaHost.endsWith(`.${hostLower}`))) {
+				score += 60;
+			}
+			if (pwaHost && matchMediaHost(pwaHost) === p.siteName) {
+				score += 30;
+			}
+			if (tabTitle && tabTitle.length >= 3 && wTitle.includes(tabTitle)) {
+				score += 50;
+			} else if (
+				p.title &&
+				p.title.trim().length >= 3 &&
+				wTitle.includes(p.title.trim().toLowerCase())
+			) {
+				score += 40;
+			}
+			if (
+				siteLower &&
+				(wTitle.includes(siteLower) || siteFromWindowTitle(w.title ?? '', 'Helium') === p.siteName)
+			) {
+				score += 20;
+			}
+			if (tab?.focused && w.focused) score += 15;
+			else if (w.focused) score += 5;
+
+			if (score > bestScore) {
+				bestScore = score;
+				bestId = w.id ?? null;
+			}
+		}
+		return bestId;
+	}
+
+	#browserPlayerToRecord(p: BrowserMediaPlayerInfo): PlayerRecord {
+		const busName = `browser:tab:${p.tabId}`;
+		const identity = (p.siteName || p.hostname || 'Helium').trim();
+		const durationSec = Number.isFinite(p.durationSec) && p.durationSec > 0 ? p.durationSec : 0;
+		const rate = Number.isFinite(p.rate) && p.rate > 0 ? p.rate : 1;
+		const volume = Number.isFinite(p.volume) ? Math.max(0, Math.min(1, p.volume)) : 1;
+		const updatedAtMs =
+			Number.isFinite(p.updatedAtMs) && p.updatedAtMs > 0 ? p.updatedAtMs : Date.now();
+		const validArtPath =
+			p.artLocalPath && existsSync(p.artLocalPath) ? p.artLocalPath : null;
+		const fallbackIconPath =
+			!p.artUrl && p.iconPath && existsSync(p.iconPath) ? p.iconPath : null;
+		return {
+			busName,
+			identity,
+			rawIdentity: identity,
+			desktopEntry: 'helium',
+			pid: null,
+			tabId: p.tabId,
+			url: p.url,
+			source: 'browser',
+			matchedWindowId: null,
+			status: p.playing ? 'Playing' : 'Paused',
+			playing: Boolean(p.playing),
+			title: p.title ?? '',
+			artist: p.artist ?? '',
+			album: p.album ?? '',
+			trackUrl: p.url ?? '',
+			artUrl: p.artUrl ?? '',
+			artLocalPath: validArtPath ?? fallbackIconPath,
+			trackId: '',
+			durationSec,
+			rate,
+			minRate: 0.5,
+			maxRate: 2,
+			volume,
+			canRaise: true,
+			canQuit: true,
+			canNext: Boolean(p.canNext),
+			canPrev: Boolean(p.canPrev),
+			canSeek: Boolean(p.canSeek || durationSec > 0),
+			shuffle: false,
+			loopStatus: 'None',
+			lastActiveAt: updatedAtMs,
+			browserPositionSec: Math.max(0, Number.isFinite(p.positionSec) ? p.positionSec : 0),
+			browserUpdatedAtMs: updatedAtMs
+		};
+	}
+
+	#resolveEffectiveMprisRecord(
+		rec: PlayerRecord,
+		browser: BrowserContract | undefined
+	): PlayerRecord {
+		if (
+			browser?.connected &&
+			browser.mediaPlayers.length === 0 &&
+			isChromiumBrowserMpris(rec) &&
+			browser.tabs.length > 0
+		) {
+			const input = {
+				busName: rec.busName,
+				rawIdentity: rec.rawIdentity,
+				desktopEntry: rec.desktopEntry,
+				pid: rec.pid,
+				title: rec.title,
+				artist: rec.artist,
+				album: rec.album,
+				trackUrl: rec.trackUrl,
+				artUrl: rec.artUrl
+			};
+			const tabMatch = matchTabForMprisPlayer(input, browser.tabs, this.#wmWindows);
+			const resolved = resolvePlayerIdentity(input, this.#wmWindows, {
+				lookupDesktopAppName: (appId) => this.#lookupDesktopAppName(appId),
+				remembered: this.#resolvedSiteByBus.get(rec.busName) ?? null,
+				browserTabs: browser.tabs
+			});
+			const fallbackIcon =
+				!rec.artLocalPath && tabMatch?.iconPath && existsSync(tabMatch.iconPath)
+					? tabMatch.iconPath
+					: rec.artLocalPath;
+			return {
+				...rec,
+				source: 'mpris',
+				identity: resolved.identity,
+				matchedWindowId: resolved.matchedWindowId ?? rec.matchedWindowId,
+				artLocalPath: fallbackIcon
+			};
+		}
+		return rec.source ? rec : { ...rec, source: 'mpris' };
+	}
+
+	#collectLiveRecords(): PlayerRecord[] {
+		const browser = this.#getBrowser();
+		const browserConnected = Boolean(browser?.connected);
+		const browserMedia = browserConnected ? (browser?.mediaPlayers ?? []) : [];
+		const suppressChromium = browserConnected && browserMedia.length > 0;
+
+		const list: PlayerRecord[] = [];
+		for (const rec of Object.values(this.#playersMap)) {
+			if (suppressChromium && isChromiumBrowserMpris(rec)) continue;
+			if (!isMeaningfulPlayer(rec)) continue;
+			list.push(this.#resolveEffectiveMprisRecord(rec, browser));
+		}
+		for (const p of browserMedia) {
+			const rec = this.#browserPlayerToRecord(p);
+			if (isMeaningfulPlayer(rec)) {
+				list.push(rec);
+			}
+		}
+		return list;
+	}
+
 	#pickRealActiveRecord(): PlayerRecord | null {
-		const meaningful = Object.values(this.#playersMap).filter(isMeaningfulPlayer);
+		const meaningful = this.#collectLiveRecords();
 		if (meaningful.length === 0) return null;
 
 		if (this.#selectedBusName) {
@@ -454,11 +754,16 @@ class MprisMediaProvider implements MediaContract {
 	}
 
 	#pickActiveRecord(): PlayerRecord | null {
-		if (this.#graceRecord) {
-			if (Object.values(this.#playersMap).some((p) => p.playing)) {
+		const browser = this.#getBrowser();
+		const suppressChromium = Boolean(browser?.connected && browser.mediaPlayers.length > 0);
+		if (
+			this.#graceRecord &&
+			!(suppressChromium && isChromiumBrowserMpris(this.#graceRecord))
+		) {
+			if (this.#collectLiveRecords().some((p) => p.playing)) {
 				return this.#pickRealActiveRecord();
 			}
-			return this.#graceRecord;
+			return this.#resolveEffectiveMprisRecord(this.#graceRecord, browser);
 		}
 		return this.#pickRealActiveRecord();
 	}
@@ -477,10 +782,38 @@ class MprisMediaProvider implements MediaContract {
 		return durationSec > 0 ? Math.min(durationSec, extrapolated) : extrapolated;
 	}
 
+	#computeBrowserPosition(rec: PlayerRecord): number {
+		const basePos = rec.browserPositionSec ?? 0;
+		const override = this.#browserSeekOverride;
+		if (
+			override &&
+			override.busName === rec.busName &&
+			override.baseUpdatedAt === (rec.browserUpdatedAtMs ?? 0) &&
+			Date.now() - override.setAt < 1500
+		) {
+			const seekElapsed = rec.playing ? Math.max(0, (Date.now() - override.setAt) / 1000) : 0;
+			const seekPos = override.posSec + seekElapsed * rec.rate;
+			return rec.durationSec > 0 ? Math.min(rec.durationSec, seekPos) : seekPos;
+		}
+		if (!rec.playing) {
+			return rec.durationSec > 0 ? Math.min(rec.durationSec, basePos) : basePos;
+		}
+		const elapsedSec = Math.max(0, (Date.now() - (rec.browserUpdatedAtMs ?? Date.now())) / 1000);
+		const rate = Number.isFinite(rec.rate) && rec.rate > 0 ? rec.rate : 1;
+		const extrapolated = basePos + elapsedSec * rate;
+		return rec.durationSec > 0 ? Math.min(rec.durationSec, extrapolated) : extrapolated;
+	}
+
 	get players(): MediaPlayerInfo[] {
-		const list = Object.values(this.#playersMap).filter(isMeaningfulPlayer);
-		if (this.#graceRecord && !list.some((p) => p.busName === this.#graceRecord!.busName)) {
-			list.push(this.#graceRecord);
+		const browser = this.#getBrowser();
+		const suppressChromium = Boolean(browser?.connected && browser.mediaPlayers.length > 0);
+		const list = this.#collectLiveRecords();
+		if (
+			this.#graceRecord &&
+			!(suppressChromium && isChromiumBrowserMpris(this.#graceRecord)) &&
+			!list.some((p) => p.busName === this.#graceRecord!.busName)
+		) {
+			list.push(this.#resolveEffectiveMprisRecord(this.#graceRecord, browser));
 		}
 		return list
 			.sort((a, b) => Number(b.playing) - Number(a.playing) || b.lastActiveAt - a.lastActiveAt)
@@ -519,6 +852,9 @@ class MprisMediaProvider implements MediaContract {
 	get positionSec(): number {
 		const rec = this.#pickActiveRecord();
 		if (!rec) return 0;
+		if (rec.source === 'browser') {
+			return this.#computeBrowserPosition(rec);
+		}
 		return this.#computeExtrapolatedPosition(rec.durationSec);
 	}
 
@@ -605,6 +941,14 @@ class MprisMediaProvider implements MediaContract {
 				unsubWinDispose?.();
 				activeWinEv = null;
 			});
+
+			const bumpBrowser = () => {
+				this.#browserRev += 1;
+			};
+			this.#signalUnsubs.push(this.#ctx.on('host:module-enabled', bumpBrowser));
+			this.#signalUnsubs.push(this.#ctx.on('host:module-disabled', bumpBrowser));
+			this.#signalUnsubs.push(this.#ctx.on('host:module-reloaded', bumpBrowser));
+			this.#signalUnsubs.push(this.#ctx.on('host:started', bumpBrowser));
 		}
 
 		if (!hasDbusBus('session')) return;
@@ -790,10 +1134,14 @@ class MprisMediaProvider implements MediaContract {
 		this.#explicitQuitBuses.clear();
 		this.#resolvedSiteByBus.clear();
 		this.#desktopNameCache.clear();
+		this.#ephemeralArtCache.clear();
+		this.#winFocusOrder.clear();
+		this.#focusSeq = 0;
 		this.#wmWindows = [];
 		this.#discoverInFlight = false;
 		this.#playersMap = {};
 		this.#selectedBusName = null;
+		this.#browserSeekOverride = null;
 		this.#setPositionAnchor(0, false, 1);
 	}
 
@@ -916,7 +1264,8 @@ class MprisMediaProvider implements MediaContract {
 					prev.artUrl === meta.artUrl &&
 					prev.title === meta.title &&
 					prev.artist === meta.artist &&
-					prev.artLocalPath !== null
+					prev.artLocalPath !== null &&
+					existsSync(prev.artLocalPath)
 			);
 			const nextRate = Number.isFinite(rate) && rate > 0 ? rate : 1;
 			const rawMinRate = Number(playerProps.MinimumRate ?? 1);
@@ -978,7 +1327,7 @@ class MprisMediaProvider implements MediaContract {
 				album: meta.album,
 				trackUrl: meta.trackUrl,
 				artUrl: meta.artUrl,
-				artLocalPath: sameArt ? prev!.artLocalPath : decodeLocalArtUrl(meta.artUrl),
+				artLocalPath: sameArt ? prev!.artLocalPath : this.#resolveLocalArtImmediate(meta.artUrl),
 				trackId: meta.trackId,
 				durationSec: meta.durationSec,
 				rate: nextRate,
@@ -1072,14 +1421,18 @@ class MprisMediaProvider implements MediaContract {
 			if (meta.artUrl !== artUrl || trackChanged) {
 				artChanged = true;
 				identityHintsChanged = true;
-				artLocalPath = decodeLocalArtUrl(meta.artUrl);
+				artLocalPath = this.#resolveLocalArtImmediate(meta.artUrl);
 				anyChanged = true;
 			}
 			if (meta.trackUrl !== trackUrl) {
 				identityHintsChanged = true;
 				anyChanged = true;
 			}
-			if (meta.album !== album || meta.durationSec !== durationSec) {
+			if (meta.album !== album) {
+				identityHintsChanged = true;
+				anyChanged = true;
+			}
+			if (meta.durationSec !== durationSec) {
 				anyChanged = true;
 			}
 			title = meta.title;
@@ -1318,14 +1671,63 @@ class MprisMediaProvider implements MediaContract {
 		}
 
 		if (artUrl.startsWith('file://')) {
-			let localPath = artUrl.slice(7);
-			try {
-				localPath = decodeURIComponent(localPath);
-			} catch {
-				// keep raw path
+			const localPath = extractLocalArtFilePath(artUrl) ?? '';
+
+			if (localPath && isEphemeralArtPath(localPath)) {
+				const cachedPath = this.#ephemeralArtCache.get(localPath);
+				if (cachedPath && existsSync(cachedPath)) {
+					touchFileMtime(cachedPath);
+					this.#setPlayerArtPath(busName, seq, cachedPath);
+					if (this.#hdArtLookup && title && (await isLowResImage(cachedPath))) {
+						await this.#fetchOptInHdArt(busName, seq, cacheDir, title, artist, album);
+					}
+					return;
+				}
 			}
+
+			if (!localPath || !existsSync(localPath)) {
+				this.#setPlayerArtPath(busName, seq, null);
+				if (this.#hdArtLookup && title) {
+					await this.#fetchOptInHdArt(busName, seq, cacheDir, title, artist, album);
+				}
+				return;
+			}
+
+			let effectivePath = localPath;
 			this.#setPlayerArtPath(busName, seq, localPath);
-			if (this.#hdArtLookup && title && (await isLowResImage(localPath))) {
+
+			if (isEphemeralArtPath(localPath)) {
+				try {
+					const bytes = await readBytes(localPath, {
+						signal: this.#stopController?.signal
+					});
+					if (!this.#started) return;
+					if (bytes.byteLength > 0 && bytes.byteLength <= MAX_ART_BYTES) {
+						const destPath = `${cacheDir}/local_${hashArtBytes(bytes)}.img`;
+						if (existsSync(destPath)) {
+							touchFileMtime(destPath);
+						} else {
+							await writeBytes(destPath, bytes, { atomic: true, mkdir: true });
+							if (!this.#started) return;
+						}
+						if (this.#ephemeralArtCache.size >= 64) {
+							this.#ephemeralArtCache.clear();
+						}
+						this.#ephemeralArtCache.set(localPath, destPath);
+						effectivePath = destPath;
+						this.#setPlayerArtPath(busName, seq, destPath);
+						void evictArtCacheLru(cacheDir, ART_LRU_LIMIT);
+					}
+				} catch {
+					if (!this.#started || this.#artRequestSeq.get(busName) !== seq) return;
+					if (!existsSync(localPath)) {
+						effectivePath = '';
+						this.#setPlayerArtPath(busName, seq, null);
+					}
+				}
+			}
+
+			if (this.#hdArtLookup && title && (!effectivePath || (await isLowResImage(effectivePath)))) {
 				await this.#fetchOptInHdArt(busName, seq, cacheDir, title, artist, album);
 			}
 			return;
@@ -1412,9 +1814,31 @@ class MprisMediaProvider implements MediaContract {
 		}
 	}
 
-	async playPause(): Promise<void> {
+	async playPause(busName?: string): Promise<void> {
+		if (busName) {
+			const tabId = parseBrowserTabBusId(busName);
+			if (tabId !== null) {
+				await this.#getBrowser()?.mediaControl(tabId, 'toggle');
+				return;
+			}
+			if (!(busName in this.#playersMap)) return;
+			await callDbusMethod({
+				bus: 'session',
+				name: busName,
+				path: MPRIS_PATH,
+				iface: MPRIS_PLAYER_IFACE,
+				method: 'PlayPause',
+				timeoutMs: 2500
+			});
+			return;
+		}
 		const active = this.#pickActiveRecord();
-		if (!active || !(active.busName in this.#playersMap)) return;
+		if (!active) return;
+		if (active.source === 'browser' && active.tabId !== undefined) {
+			await this.#getBrowser()?.mediaControl(active.tabId, 'toggle');
+			return;
+		}
+		if (!(active.busName in this.#playersMap)) return;
 		await callDbusMethod({
 			bus: 'session',
 			name: active.busName,
@@ -1427,7 +1851,12 @@ class MprisMediaProvider implements MediaContract {
 
 	async next(): Promise<void> {
 		const active = this.#pickActiveRecord();
-		if (!active || !(active.busName in this.#playersMap)) return;
+		if (!active) return;
+		if (active.source === 'browser' && active.tabId !== undefined) {
+			await this.#getBrowser()?.mediaControl(active.tabId, 'next');
+			return;
+		}
+		if (!(active.busName in this.#playersMap)) return;
 		await callDbusMethod({
 			bus: 'session',
 			name: active.busName,
@@ -1440,7 +1869,12 @@ class MprisMediaProvider implements MediaContract {
 
 	async prev(): Promise<void> {
 		const active = this.#pickActiveRecord();
-		if (!active || !(active.busName in this.#playersMap)) return;
+		if (!active) return;
+		if (active.source === 'browser' && active.tabId !== undefined) {
+			await this.#getBrowser()?.mediaControl(active.tabId, 'prev');
+			return;
+		}
+		if (!(active.busName in this.#playersMap)) return;
 		await callDbusMethod({
 			bus: 'session',
 			name: active.busName,
@@ -1454,11 +1888,22 @@ class MprisMediaProvider implements MediaContract {
 	async seek(sec: number): Promise<void> {
 		if (!Number.isFinite(sec)) return;
 		const active = this.#pickActiveRecord();
-		if (!active || !(active.busName in this.#playersMap)) return;
+		if (!active) return;
 		const clamped = Math.max(
 			0,
 			active.durationSec > 0 ? Math.min(active.durationSec, sec) : sec
 		);
+		if (active.source === 'browser' && active.tabId !== undefined) {
+			this.#browserSeekOverride = {
+				busName: active.busName,
+				baseUpdatedAt: active.browserUpdatedAtMs ?? 0,
+				posSec: clamped,
+				setAt: Date.now()
+			};
+			await this.#getBrowser()?.mediaControl(active.tabId, 'seek', clamped);
+			return;
+		}
+		if (!(active.busName in this.#playersMap)) return;
 		const targetUs = Math.round(clamped * 1_000_000);
 
 		if (active.trackId && active.trackId.startsWith('/')) {
@@ -1504,8 +1949,12 @@ class MprisMediaProvider implements MediaContract {
 		}
 		const active = this.#pickActiveRecord();
 		if (active) {
-			this.#setPositionAnchor(0, active.playing, active.rate);
-			await this.#syncPositionForBus(active.busName, true);
+			if (active.source === 'browser') {
+				this.#setPositionAnchor(this.#computeBrowserPosition(active), active.playing, active.rate);
+			} else {
+				this.#setPositionAnchor(0, active.playing, active.rate);
+				await this.#syncPositionForBus(active.busName, true);
+			}
 		} else {
 			this.#setPositionAnchor(0, false, 1);
 		}
@@ -1535,8 +1984,13 @@ class MprisMediaProvider implements MediaContract {
 
 	async setRate(rate: number): Promise<void> {
 		const active = this.#pickActiveRecord();
-		if (!active || !(active.busName in this.#playersMap) || !Number.isFinite(rate) || rate <= 0) return;
+		if (!active || !Number.isFinite(rate) || rate <= 0) return;
 		const clamped = Math.max(active.minRate, Math.min(active.maxRate, rate));
+		if (active.source === 'browser' && active.tabId !== undefined) {
+			await this.#getBrowser()?.mediaControl(active.tabId, 'setRate', clamped);
+			return;
+		}
+		if (!(active.busName in this.#playersMap)) return;
 		await setDbusProperty(
 			{ bus: 'session', name: active.busName, path: MPRIS_PATH, iface: MPRIS_PLAYER_IFACE },
 			'Rate',
@@ -1547,8 +2001,13 @@ class MprisMediaProvider implements MediaContract {
 
 	async setVolume(volume: number): Promise<void> {
 		const active = this.#pickActiveRecord();
-		if (!active || !(active.busName in this.#playersMap) || !Number.isFinite(volume)) return;
+		if (!active || !Number.isFinite(volume)) return;
 		const clamped = Math.max(0, Math.min(1, volume));
+		if (active.source === 'browser' && active.tabId !== undefined) {
+			await this.#getBrowser()?.mediaControl(active.tabId, 'setVolume', clamped);
+			return;
+		}
+		if (!(active.busName in this.#playersMap)) return;
 		await setDbusProperty(
 			{ bus: 'session', name: active.busName, path: MPRIS_PATH, iface: MPRIS_PLAYER_IFACE },
 			'Volume',
@@ -1560,6 +2019,18 @@ class MprisMediaProvider implements MediaContract {
 	async raise(): Promise<void> {
 		const active = this.#pickActiveRecord();
 		if (!active) return;
+		if (active.source === 'browser' && active.tabId !== undefined) {
+			const browser = this.#getBrowser();
+			const bPlayer = browser?.mediaPlayers.find((m) => m.tabId === active.tabId);
+			const winId = bPlayer
+				? this.#matchWindowForBrowserPlayer(bPlayer, browser?.tabs ?? [])
+				: null;
+			if (winId !== null && this.#ctx?.emit) {
+				this.#ctx.emit('wm:focus-window', { id: winId });
+			}
+			await browser?.tabAction(active.tabId, 'focus');
+			return;
+		}
 		if (active.matchedWindowId !== null && this.#ctx?.emit) {
 			this.#ctx.emit('wm:focus-window', { id: active.matchedWindowId });
 			return;
@@ -1578,6 +2049,13 @@ class MprisMediaProvider implements MediaContract {
 	async quit(): Promise<void> {
 		const active = this.#pickActiveRecord();
 		if (!active) return;
+		if (active.source === 'browser' && active.tabId !== undefined) {
+			if (this.#selectedBusName === active.busName) {
+				this.#selectedBusName = null;
+			}
+			await this.#getBrowser()?.tabAction(active.tabId, 'close');
+			return;
+		}
 		this.#explicitQuitBuses.add(active.busName);
 		if (this.#graceRecord?.busName === active.busName) {
 			this.#clearGraceHold();
@@ -1608,20 +2086,42 @@ export const mprisModule: ModuleBehavior = {
 			durationMs: 2200,
 			singleton: true
 		});
-		let prevMedia: { playing: boolean; title: string } | null = null;
+		let prevMedia: { busName: string; playing: boolean; title: string } | null = null;
+		let osdInitialized = false;
 		const stopOsd = $effect.root(() => {
 			$effect(() => {
-				if (!instance.activePlayer) {
+				const active = instance.activePlayer;
+				if (!active) {
 					prevMedia = null;
+					osdInitialized = true;
 					return;
 				}
+				const busName = active.busName;
 				const playing = instance.playing;
-				const title = instance.title || instance.activePlayer.identity || '';
+				const title = instance.title || active.identity || '';
 				const artist = instance.artist || '';
-				const art = instance.artLocalPath ?? null;
+				const rawArt = instance.artLocalPath ?? null;
+				const art = rawArt && existsSync(rawArt) ? rawArt : null;
+				const isChromiumToBrowserHandoff = Boolean(
+					prevMedia &&
+						prevMedia.busName.startsWith('org.mpris.MediaPlayer2.chromium') &&
+						busName.startsWith('browser:tab:') &&
+						prevMedia.playing === playing &&
+						prevMedia.title === title
+				);
+				const switchedPlayer = Boolean(
+					prevMedia &&
+						prevMedia.busName !== busName &&
+						!isChromiumToBrowserHandoff &&
+						(playing || prevMedia.playing)
+				);
+				const startedAfterIdle = osdInitialized && prevMedia === null && playing;
 				if (
-					prevMedia !== null &&
-					(prevMedia.playing !== playing || (playing && prevMedia.title !== title && Boolean(title)))
+					startedAfterIdle ||
+					(prevMedia !== null &&
+						(prevMedia.playing !== playing ||
+							switchedPlayer ||
+							(playing && prevMedia.title !== title && Boolean(title))))
 				) {
 					emitMedia?.({
 						icon: playing ? 'play_arrow' : 'pause',
@@ -1631,7 +2131,8 @@ export const mprisModule: ModuleBehavior = {
 						muted: !playing
 					});
 				}
-				prevMedia = { playing, title };
+				prevMedia = { busName, playing, title };
+				osdInitialized = true;
 			});
 		});
 		return () => {

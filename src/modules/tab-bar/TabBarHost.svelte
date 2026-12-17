@@ -13,9 +13,34 @@
 		config?: Record<string, unknown>;
 	} = $props();
 
+	let capRevision = $state(0);
+
+	$effect(() => {
+		if (!ctx?.on) return;
+		const bump = () => {
+			capRevision += 1;
+		};
+		const offEn = ctx.on('host:module-enabled', bump);
+		const offDis = ctx.on('host:module-disabled', bump);
+		const offRel = ctx.on('host:module-reloaded', bump);
+		const offStart = ctx.on('host:started', bump);
+		return () => {
+			offEn();
+			offDis();
+			offRel();
+			offStart();
+		};
+	});
+
 	const wm = $derived(getSharedWmBusClient(ctx));
-	const audio = $derived(ctx?.useOptional<AudioContract>('audio') ?? null);
-	const thumbs = $derived(ctx?.useOptional<WindowThumbsContract>('window-thumbs') ?? null);
+	const audio = $derived.by(() => {
+		void capRevision;
+		return ctx?.useOptional<AudioContract>('audio') ?? null;
+	});
+	const thumbs = $derived.by(() => {
+		void capRevision;
+		return ctx?.useOptional<WindowThumbsContract>('window-thumbs') ?? null;
+	});
 	const cfg = $derived(
 		parseTabBarConfig(config ?? (ctx?.config as Record<string, unknown> | undefined))
 	);
@@ -36,6 +61,12 @@
 
 {#if wm}
 	{#each visibleColumns as col (col.columnId)}
-		<ColumnTabBar {col} {wm} {cfg} {audio} {thumbs} />
+		<ColumnTabBar
+			{col}
+			{wm}
+			{cfg}
+			{audio}
+			{thumbs}
+		/>
 	{/each}
 {/if}

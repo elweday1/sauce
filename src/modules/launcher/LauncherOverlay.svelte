@@ -190,6 +190,7 @@
 	let activeScroller: any = null;
 	let actionPopoverRef: any = null;
 	let syncingEntryText = false;
+	let initialSelectionEligible = false;
 	let lastFrameId = 'root';
 	let lastNotifiedSelectionKey = '';
 
@@ -457,11 +458,20 @@
 			},
 			onEntered: () => {
 				searchWidget?.grab_focus?.();
+				if (
+					initialSelectionEligible &&
+					!activeFrame &&
+					query &&
+					query === (overlayState.initialQuery ?? '')
+				) {
+					searchWidget?.select_region?.(0, -1);
+				}
 				if (dialogWidget) announce(dialogWidget, 'Launcher opened', 'medium');
 			},
 			onHidden: () => {
 				results = [];
 				expandedFromCompact = false;
+				initialSelectionEligible = false;
 			}
 		}
 	);
@@ -472,19 +482,34 @@
 		void seq;
 		untrack(() => {
 			if (open) {
-				query = '';
+				const initialQuery = overlayState.initialQuery ?? '';
+				query = initialQuery;
 				viewSearchText = '';
-				expandedFromCompact = false;
+				expandedFromCompact = Boolean(initialQuery);
+				initialSelectionEligible = Boolean(overlayState.selectAll && initialQuery);
 				selectedIndex = 0;
 				actionPanelOpen = false;
 				dropdownOpen = false;
 				pendingArgsItem = null;
 				pendingArgs = {};
+				syncSearchEntry(initialQuery);
 				modalTransition.syncOpen(true);
 				// Focus search entry immediately so keystrokes typed during the entrance glide are never lost
-				queueMicrotask(() => searchWidget?.grab_focus?.());
+				queueMicrotask(() => {
+					syncSearchEntry(query);
+					searchWidget?.grab_focus?.();
+					if (
+						initialSelectionEligible &&
+						!activeFrame &&
+						query &&
+						query === (overlayState.initialQuery ?? '')
+					) {
+						searchWidget?.select_region?.(0, -1);
+					}
+				});
 			} else {
 				queryGen++;
+				initialSelectionEligible = false;
 				if (throttleTimer) {
 					clearTimeout(throttleTimer);
 					throttleTimer = null;
@@ -763,6 +788,7 @@
 	function handleSearchInput(val: string) {
 		if (syncingEntryText) return;
 		if (!activeFrame) {
+			initialSelectionEligible = false;
 			query = val;
 			if (val.trim().length === 0) {
 				expandedFromCompact = false;
@@ -896,6 +922,16 @@
 
 		const isCtrl = e.ctrlKey;
 		const lowerKey = e.key.toLowerCase();
+
+		if (
+			initialSelectionEligible &&
+			(e.key === 'ArrowLeft' ||
+				e.key === 'ArrowRight' ||
+				e.key === 'Home' ||
+				e.key === 'End')
+		) {
+			initialSelectionEligible = false;
+		}
 
 		if (e.key === 'Escape') {
 			if (dropdownOpen) {
@@ -1237,6 +1273,16 @@
 						{@attach setup((w) => {
 							searchWidget = w;
 							syncSearchEntry(activeFrame ? viewSearchText : query);
+							if (
+								initialSelectionEligible &&
+								!activeFrame &&
+								isOpen &&
+								query &&
+								query === (overlayState.initialQuery ?? '')
+							) {
+								w.grab_focus?.();
+								w.select_region?.(0, -1);
+							}
 							return () => {
 								searchWidget = null;
 							};

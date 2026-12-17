@@ -361,6 +361,12 @@ button.mp-mini-icon-btn:hover {
 	color: var(--shell-fg);
 }
 
+button.mp-mini-icon-btn.on {
+	color: var(--shell-primary);
+	background-color: color-mix(in srgb, var(--shell-primary) 18%, var(--shell-well-bg));
+	border-color: color-mix(in srgb, var(--shell-primary) 42%, transparent);
+}
+
 .mp-sheet {
 	padding: 10px 12px 12px 12px;
 	color: var(--shell-fg);
@@ -455,7 +461,9 @@ window.reduce-transparency button.mp-mini-icon-btn:hover,
 window.reduce-transparency button.mp-ghost-btn.on,
 .reduce-transparency button.mp-ghost-btn.on,
 window.reduce-transparency button.mp-hdr-icon-btn.on,
-.reduce-transparency button.mp-hdr-icon-btn.on {
+.reduce-transparency button.mp-hdr-icon-btn.on,
+window.reduce-transparency button.mp-mini-icon-btn.on,
+.reduce-transparency button.mp-mini-icon-btn.on {
 	color: var(--shell-primary);
 	background-color: color-mix(in srgb, var(--shell-primary) 18%, var(--shell-tint-2));
 }

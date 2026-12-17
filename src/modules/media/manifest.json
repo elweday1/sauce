@@ -10,7 +10,7 @@
   "provides": "media",
   "priority": 50,
   "optional": {
-    "capabilities": ["audio", "session"],
+    "capabilities": ["audio", "session", "browser"],
     "binaries": [
       {
         "bin": "cava",

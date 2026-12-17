@@ -1,0 +1,58 @@
+{
+  "manifest_version": 3,
+  "name": "Helium NoTabs (Sauce Browser Bridge)",
+  "version": "3.0.0",
+  "description": "Enforces optional one tab per window, exports live page state, media, downloads, privacy origins, and favicons, and provides bidirectional browser control for Sauce Launcher.",
+  "permissions": [
+    "tabs",
+    "nativeMessaging",
+    "bookmarks",
+    "downloads",
+    "management",
+    "history",
+    "sessions",
+    "storage",
+    "scripting"
+  ],
+  "host_permissions": [
+    "http://*/*",
+    "https://*/*"
+  ],
+  "background": {
+    "service_worker": "service-worker.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
+      "js": [
+        "page-hook.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN",
+      "all_frames": true
+    },
+    {
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
+      "js": [
+        "content-bridge.js"
+      ],
+      "run_at": "document_start",
+      "world": "ISOLATED",
+      "all_frames": true
+    }
+  ],
+  "commands": {
+    "toggle-chromeless": {
+      "suggested_key": {
+        "default": "Alt+Shift+C"
+      },
+      "description": "Toggle current window between normal and chromeless popup mode"
+    }
+  }
+}

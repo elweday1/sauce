@@ -41,7 +41,7 @@ import type {
 } from './types.ts';
 import { createDbusClient, type DbusClient } from '#sys/dbus';
 import { monitors } from '#sys/desktop';
-import { existsSync, mkdir, readTextSync, watch } from '#sys/fs';
+import { existsSync, readTextSync } from '#sys/fs';
 import { exec } from '#sys/process';
 import { connectUnix, type UnixSocket } from '#sys/socket';
 import { SignalScope } from '#ui/surface';
@@ -49,6 +49,17 @@ import type { WmColumnInfo, WmColumnTab } from '#ui';
 import { getEnv } from '#host/env';
 import { HOST_API_VERSION, type ModuleBehavior, type ModuleContext } from '#host';
 import { computeBackoffMs } from '#host/native';
+
+interface BrowserWindowIconProvider {
+	readonly connected: boolean;
+	readonly tabs: readonly unknown[];
+	findTabForWindow(win: {
+		id?: string | number | null;
+		appId?: string | null;
+		title?: string | null;
+		pid?: number | null;
+	}): { readonly iconPath?: string | null } | null;
+}
 
 const UPOWER_BUS = 'org.freedesktop.UPower';
 const UPOWER_PATH = '/org/freedesktop/UPower';
@@ -444,6 +455,7 @@ class NiriCompositorProvider implements CompositorContract {
 	#keyboardLayoutNames = $state.raw<string[]>([]);
 	#keyboardLayoutIdx = $state<number>(0);
 	#casts = $state.raw<CastSessionInfo[]>([]);
+	#browserCapRev = $state(0);
 
 	#ctx: ModuleContext;
 	#scope = new SignalScope();
@@ -906,73 +918,42 @@ class NiriCompositorProvider implements CompositorContract {
 		);
 
 		void this.#initClamshellWatcher();
-		this.#initHeliumFaviconWatcher();
+		this.#initBrowserIconWatcher();
 		this.#connectEventStream();
 		this.#installEventBusBridge();
 	}
 
-	#heliumFavicons: { byTitle: Record<string, string>; byHost: Record<string, string> } = {
-		byTitle: {},
-		byHost: {}
-	};
+	#initBrowserIconWatcher(): void {
+		const ctx = this.#ctx;
+		const unsubHost = ctx.on?.('host:started', () => {
+			if (!this.#started) return;
+			this.#browserCapRev += 1;
+		});
+		if (unsubHost) this.#scope.add(unsubHost);
 
-	#getHeliumFaviconDir(): string {
-		const runtimeDir = getEnv('XDG_RUNTIME_DIR') || '/tmp';
-		return `${runtimeDir}/helium-favicons`;
-	}
-
-	#reloadHeliumFavicons(): void {
-		const mapPath = `${this.#getHeliumFaviconDir()}/map.json`;
-		try {
-			if (!existsSync(mapPath)) return;
-			const parsed = JSON.parse(readTextSync(mapPath)) as {
-				byTitle?: Record<string, string>;
-				byHost?: Record<string, string>;
-			};
-			this.#heliumFavicons = {
-				byTitle: parsed.byTitle ?? {},
-				byHost: parsed.byHost ?? {}
-			};
-		} catch {
-			// Ignore transient parse errors while map.json is being replaced.
-		}
-	}
-
-	#initHeliumFaviconWatcher(): void {
-		const dir = this.#getHeliumFaviconDir();
-		void mkdir(dir, { recursive: true })
-			.catch(() => {})
-			.then(() => {
-				if (!this.#started) return;
-				this.#reloadHeliumFavicons();
+		const stopEffect = $effect.root(() => {
+			$effect(() => {
+				void this.#browserCapRev;
+				const browser = ctx.useOptional?.<BrowserWindowIconProvider>('browser');
+				if (!browser?.connected) return;
+				void browser.tabs;
 				this.#dirtyWindows = true;
 				this.#scheduleFlush();
-				this.#scope.add(
-					watch(dir, () => {
-						if (!this.#started) return;
-						this.#reloadHeliumFavicons();
-						this.#dirtyWindows = true;
-						this.#scheduleFlush();
-					})
-				);
 			});
+		});
+		this.#scope.add(stopEffect);
 	}
 
-	#resolveHeliumFavicon(appId: string, title: string): string | null {
-		if (appId !== 'helium' && !appId.startsWith('chrome-')) return null;
-		const { byTitle, byHost } = this.#heliumFavicons;
-		const cleanTitle = title.replace(/\s*[-—]\s*Helium$/i, '').trim();
-		const byTitleHit = byTitle[title] ?? (cleanTitle ? byTitle[cleanTitle] : undefined);
-		if (byTitleHit && existsSync(byTitleHit)) return byTitleHit;
-
-		if (appId.startsWith('chrome-')) {
-			const hostMatch = /^chrome-([^_]+?)(?:__|-Default)/i.exec(appId);
-			const host = hostMatch?.[1]?.toLowerCase();
-			if (host && byHost[host] && existsSync(byHost[host])) {
-				return byHost[host];
-			}
-		}
-		return null;
+	#resolveBrowserWindowIcon(
+		id: number,
+		appId: string,
+		title: string,
+		pid: number | undefined
+	): string | null {
+		const browser = this.#ctx.useOptional?.<BrowserWindowIconProvider>('browser');
+		if (!browser?.connected) return null;
+		const iconPath = browser.findTabForWindow({ id, appId, title, pid })?.iconPath?.trim();
+		return iconPath && existsSync(iconPath) ? iconPath : null;
 	}
 
 	#installEventBusBridge(): void {
@@ -1161,7 +1142,10 @@ class NiriCompositorProvider implements CompositorContract {
 		);
 		this.#scope.add(
 			ctx.on<{ windowId?: WindowId }>('wm:expel-window', (p) => {
-				void sendWindowTargetedAction({ ExpelWindowFromColumn: {} }, p?.windowId);
+				const numId = p?.windowId !== undefined && p?.windowId !== null ? Number(p.windowId) : NaN;
+				void this.#sendAction({
+					ConsumeOrExpelWindowRight: { id: Number.isFinite(numId) ? numId : null }
+				});
 			})
 		);
 		this.#scope.add(
@@ -2107,7 +2091,7 @@ class NiriCompositorProvider implements CompositorContract {
 				const pid = typeof w.pid === 'number' ? w.pid : undefined;
 				const rawIconName =
 					typeof w.icon_name === 'string' && w.icon_name.trim() ? w.icon_name.trim() : null;
-				const iconName = this.#resolveHeliumFavicon(appId, title) ?? rawIconName;
+				const iconName = this.#resolveBrowserWindowIcon(w.id, appId, title, pid) ?? rawIconName;
 				const prev = this.#windowInfoCache.get(w.id);
 				let winInfo: WindowInfo;
 				if (

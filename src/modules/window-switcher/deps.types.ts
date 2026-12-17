@@ -208,3 +208,48 @@ export interface AudioContract {
 	readonly streams: AudioStreamInfo[];
 	toggleStreamMute(streamId: number | string): Promise<void>;
 }
+
+// Optional Capability: browser (used only via ctx.useOptional('browser'))
+
+export type BrowserTabAction =
+	| 'focus'
+	| 'close'
+	| 'reload'
+	| 'hard_reload'
+	| 'back'
+	| 'forward'
+	| 'mute_toggle'
+	| 'set_muted'
+	| 'duplicate'
+	| 'toggle_chrome'
+	| 'bookmark';
+
+export interface BrowserTabInfo {
+	readonly id: number;
+	readonly windowId: number;
+	readonly title: string;
+	readonly url: string;
+	readonly hostname: string;
+	readonly siteName: string;
+	readonly iconPath: string | null;
+	readonly active: boolean;
+	readonly focused: boolean;
+	readonly audible: boolean;
+	readonly muted: boolean;
+	readonly loading: boolean;
+	readonly pinned: boolean;
+	readonly themeColor: string | null;
+}
+
+export interface BrowserWindowHint {
+	readonly id?: number | string;
+	readonly title?: string;
+	readonly appId?: string;
+}
+
+export interface BrowserContract {
+	readonly connected: boolean;
+	readonly tabs: BrowserTabInfo[];
+	findTabForWindow(win: BrowserWindowHint): BrowserTabInfo | null;
+	tabAction(tabId: number, action: BrowserTabAction, opts?: { muted?: boolean }): Promise<void>;
+}

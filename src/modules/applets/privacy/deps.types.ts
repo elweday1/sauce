@@ -99,3 +99,39 @@ export interface LocationContract {
 	killShare?(): Promise<void>;
 	resumeShare?(): Promise<void>;
 }
+
+// Capability: browser
+
+export type BrowserTabAction =
+	| 'focus'
+	| 'close'
+	| 'reload'
+	| 'hard_reload'
+	| 'back'
+	| 'forward'
+	| 'mute_toggle'
+	| 'set_muted'
+	| 'duplicate'
+	| 'toggle_chrome'
+	| 'bookmark';
+
+export interface BrowserPrivacyEntry {
+	readonly tabId: number;
+	readonly windowId: number;
+	readonly origin: string;
+	readonly hostname: string;
+	readonly siteName: string;
+	readonly title: string;
+	readonly iconPath: string | null;
+	readonly mic: boolean;
+	readonly camera: boolean;
+	readonly screen: boolean;
+	readonly isCall: boolean;
+}
+
+export interface BrowserContract {
+	readonly id: string;
+	readonly connected: boolean;
+	readonly privacyEntries: BrowserPrivacyEntry[];
+	tabAction(tabId: number, action: BrowserTabAction, opts?: { muted?: boolean }): Promise<void>;
+}

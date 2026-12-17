@@ -33,12 +33,18 @@
 		items = [],
 		minWidth = 210,
 		label = 'Context menu',
+		autohide = true,
+		onpointerenter,
+		onpointerleave,
 		onbind,
 		onclose
 	}: {
 		items: ContextMenuItem[] | (() => ContextMenuItem[]);
 		minWidth?: number;
 		label?: string;
+		autohide?: boolean;
+		onpointerenter?: () => void;
+		onpointerleave?: () => void;
 		onbind?: (api: ContextMenuApi) => void;
 		onclose?: () => void;
 	} = $props();
@@ -146,7 +152,10 @@
 		{@attach attachPopAnim}
 		{@attach attachPop}
 		class="shell-popover shell-ctx-popover"
+		{autohide}
 		has-arrow={false}
+		{onpointerenter}
+		{onpointerleave}
 		onclosed={handleClosed}
 	>
 		<box

@@ -3,7 +3,7 @@
   "meta": {
     "label": "Capture",
     "icon": "screenshot_region",
-    "description": "Hardened multi-monitor screenshot, screen recorder, OCR, QR scanner, and Visual Lens",
+    "description": "Hardened multi-monitor screenshot, screen recorder, and Scan (Live Text OCR, Translate, QR, Lens & Pin)",
     "defaultSpan": 1
   },
   "optional": {
@@ -16,8 +16,13 @@
       },
       {
         "bin": "tesseract",
-        "purpose": "local on-device OCR text extraction",
-        "fallback": "OCR capture falls back to unavailable notice"
+        "purpose": "local on-device OCR text and word bounding-box extraction",
+        "fallback": "OCR and Live Text fall back to unavailable notice"
+      },
+      {
+        "bin": "zbarimg",
+        "purpose": "local on-device QR code and barcode decoding",
+        "fallback": "QR code auto-detection is skipped"
       },
       {
         "bin": "gpu-screen-recorder",

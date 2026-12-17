@@ -319,6 +319,11 @@ export async function loadManifestFile(manifestPath, rootDir = ROOT) {
 
 async function walkForManifests(baseDir, rootDir, out) {
 	if (!fsSync.existsSync(baseDir)) return;
+	const ownManifest = path.join(baseDir, 'manifest.json');
+	if (fsSync.existsSync(ownManifest)) {
+		out.push(await loadManifestFile(ownManifest, rootDir));
+		return;
+	}
 	const entries = await fs.readdir(baseDir, { withFileTypes: true });
 	entries.sort((a, b) => a.name.localeCompare(b.name));
 	for (const ent of entries) {
@@ -326,8 +331,6 @@ async function walkForManifests(baseDir, rootDir, out) {
 		const full = path.join(baseDir, ent.name);
 		if (ent.isDirectory()) {
 			await walkForManifests(full, rootDir, out);
-		} else if (ent.isFile() && ent.name === 'manifest.json') {
-			out.push(await loadManifestFile(full, rootDir));
 		}
 	}
 }

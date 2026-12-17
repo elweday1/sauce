@@ -33,13 +33,14 @@ import {
 	scaleImage,
 	type ImageHandle
 } from '#ui/image';
-import type { AudioContract } from './daemon-deps.types.ts';
-import type { SessionContract } from './daemon-deps.types.ts';
+import type { AudioContract, SessionContract } from './daemon-deps.types.ts';
 import { extractOtpCode } from './otp-extract.ts';
 import type {
 	FocusModeId,
+	LocalNotificationOptions,
 	NotificationAction,
 	NotificationAppRule,
+	NotificationEnricher,
 	NotificationEntry,
 	NotificationUrgency,
 	NotificationsContract
@@ -527,6 +528,28 @@ async function writeFileTextAsync(filePath: string, content: string): Promise<bo
 	}
 }
 
+export function updateQuietSources(
+	sources: Set<string>,
+	payload: unknown
+): { active: boolean; source: string; quietMode: boolean } {
+	const active = Boolean(
+		payload && typeof payload === 'object'
+			? (payload as { active?: unknown }).active
+			: payload
+	);
+	const rawSource =
+		payload && typeof payload === 'object'
+			? (payload as { source?: unknown }).source
+			: undefined;
+	const source = String(rawSource || 'fullscreen').trim() || 'fullscreen';
+	if (active) {
+		sources.add(source);
+	} else {
+		sources.delete(source);
+	}
+	return { active, source, quietMode: sources.size > 0 };
+}
+
 class NotificationsDaemonProvider implements NotificationsContract {
 	readonly id = 'notifications-daemon';
 	readonly apiVersion = 1 as const;
@@ -549,6 +572,7 @@ class NotificationsDaemonProvider implements NotificationsContract {
 	#dnd = $state(false);
 	#dndUntilMs = $state<number | null>(null);
 	#quietMode = $state(false);
+	#quietSources = new Set<string>();
 	#focusMode = $state<FocusModeId>('none');
 	#privacyMask = $state(false);
 	#privacyMaskOverrideOff = $state(false);
@@ -561,6 +585,14 @@ class NotificationsDaemonProvider implements NotificationsContract {
 	#unsubUnlock: (() => void) | null = null;
 	#unsubSettings: (() => void) | null = null;
 	#lockOverlayEngaged = false;
+
+	// Local notification callbacks, replacement keys, and dynamic enrichers
+	#localCallbacks = new Map<
+		number,
+		{ onAction?: (actionId: string) => void; onDismiss?: () => void }
+	>();
+	#localReplacesKeys = new Map<string, number>();
+	#enrichers = new Set<NotificationEnricher>();
 
 	// 0 Hz single-deadline popup scheduler
 	#popupDeadlines = new Map<string, PopupDeadline>();
@@ -695,6 +727,10 @@ class NotificationsDaemonProvider implements NotificationsContract {
 		return this.#dnd || this.#effectiveFocusMode() === 'dnd';
 	}
 
+	get quietMode(): boolean {
+		return this.#quietMode;
+	}
+
 	get dndUntilMs(): number | null {
 		return this.#dndUntilMs;
 	}
@@ -819,13 +855,8 @@ class NotificationsDaemonProvider implements NotificationsContract {
 
 		this.#unsubQuiet = this.#ctx.on('notifications:quiet', (payload: unknown) => {
 			if (!this.#started) return;
-			const active = Boolean(
-				payload && typeof payload === 'object'
-					? (payload as { active?: unknown }).active
-					: payload
-			);
-			// Transient fullscreen quiet flag: suppresses popup toasts without mutating explicit persistent `#dnd`
-			this.#quietMode = active;
+			// Transient per-source quiet flag: suppresses popup toasts without mutating explicit persistent `#dnd`
+			this.#quietMode = updateQuietSources(this.#quietSources, payload).quietMode;
 		});
 
 		this.#unsubLock = this.#ctx.on('session:locked', (payload) => {
@@ -900,7 +931,11 @@ class NotificationsDaemonProvider implements NotificationsContract {
 			}
 			this.#unsubUnlock = null;
 		}
+		this.#localCallbacks.clear();
+		this.#localReplacesKeys.clear();
+		this.#enrichers.clear();
 		this.#lockOverlayEngaged = false;
+		this.#quietSources.clear();
 		this.#quietMode = false;
 		this.#wmFullscreen = false;
 		this.#wmScreencasting = false;
@@ -1093,7 +1128,7 @@ class NotificationsDaemonProvider implements NotificationsContract {
 			return unpackVariant(v);
 		};
 
-		const cleanApp = String(appName || 'Notification').trim() || 'Notification';
+		let cleanApp = String(appName || 'Notification').trim() || 'Notification';
 		const desktopEntry = String(getHint('desktop-entry', '') ?? '').trim();
 		const urgency = clampUrgency(getHint('urgency', 1));
 		const transient = Boolean(getHint('transient', false));
@@ -1142,8 +1177,48 @@ class NotificationsDaemonProvider implements NotificationsContract {
 		const imagePathRaw = String(getHint('image-path', '') ?? getHint('image_path', '') ?? '');
 		const imageDataRaw =
 			getHint('image-data', null) ?? getHint('image_data', null) ?? getHint('icon_data', null);
-		const imagePath = this.#resolveImagePath(imagePathRaw);
+		let imagePath = this.#resolveImagePath(imagePathRaw);
 		const shouldWriteAsyncThumb = !imagePath && Boolean(imageDataRaw);
+
+		let cleanAppIcon = String(appIcon || '').trim();
+		const category = String(getHint('category', '') ?? '').trim();
+		if (this.#enrichers.size > 0) {
+			const unpackedHints: Record<string, unknown> = {};
+			if (rawHints && typeof rawHints === 'object') {
+				for (const [k, v] of Object.entries(rawHints)) {
+					if (k === 'image-data' || k === 'image_data' || k === 'icon_data') continue;
+					unpackedHints[k] = unpackVariant(v);
+				}
+			}
+			const cleanSummaryRaw = String(summary || '');
+			const cleanBodyRaw = String(body || '');
+			for (const enricher of [...this.#enrichers]) {
+				try {
+					const patch = enricher({
+						appName: cleanApp,
+						summary: cleanSummaryRaw,
+						body: cleanBodyRaw,
+						appIcon: cleanAppIcon,
+						imagePath,
+						desktopEntry,
+						category,
+						hints: unpackedHints
+					});
+					if (!patch) continue;
+					if (typeof patch.appName === 'string' && patch.appName.trim()) {
+						cleanApp = patch.appName.trim();
+					}
+					if (typeof patch.appIcon === 'string' && patch.appIcon.trim()) {
+						cleanAppIcon = patch.appIcon.trim();
+					}
+					if (patch.imagePath !== undefined) {
+						imagePath = patch.imagePath ? this.#resolveImagePath(patch.imagePath) : null;
+					}
+				} catch {
+					// isolate failing enrichers
+				}
+			}
+		}
 		const entryTimestampMs = Date.now();
 
 		const cleanSummary = stripMarkup(String(summary || ''));
@@ -1153,7 +1228,7 @@ class NotificationsDaemonProvider implements NotificationsContract {
 			id,
 			numericId: numId,
 			appName: cleanApp,
-			appIcon: String(appIcon || '').trim() || undefined,
+			appIcon: cleanAppIcon || undefined,
 			desktopEntry: desktopEntry || undefined,
 			summary: cleanSummary,
 			body: sanitizedBody.text,
@@ -1280,9 +1355,94 @@ class NotificationsDaemonProvider implements NotificationsContract {
 		return numId;
 	}
 
+	#cleanupLocalNotification(numericId: number | null | undefined, invokeDismiss: boolean): boolean {
+		if (numericId === null || numericId === undefined) return false;
+		const cb = this.#localCallbacks.get(numericId);
+		if (!cb) return false;
+		this.#localCallbacks.delete(numericId);
+		for (const [key, mappedId] of this.#localReplacesKeys.entries()) {
+			if (mappedId === numericId) {
+				this.#localReplacesKeys.delete(key);
+			}
+		}
+		if (invokeDismiss && cb.onDismiss) {
+			try {
+				cb.onDismiss();
+			} catch {
+				// isolate callback errors
+			}
+		}
+		return true;
+	}
+
+	registerEnricher(enricher: NotificationEnricher): () => void {
+		this.#enrichers.add(enricher);
+		return () => {
+			this.#enrichers.delete(enricher);
+		};
+	}
+
+	notify(options: LocalNotificationOptions): number {
+		if (!this.#started) return 0;
+		const rawKey = String(options.replacesKey ?? '').trim();
+		let replacesId = 0;
+		if (rawKey) {
+			const prevId = this.#localReplacesKeys.get(rawKey);
+			if (
+				prevId !== undefined &&
+				prevId > 0 &&
+				(this.#items.some((n) => n.numericId === prevId) ||
+					this.#popups.some((n) => n.numericId === prevId))
+			) {
+				replacesId = prevId;
+			}
+		}
+		const rawActions: string[] = [];
+		if (Array.isArray(options.actions)) {
+			for (const act of options.actions) {
+				const aid = String(act?.id ?? '').trim();
+				const label = String(act?.label ?? '').trim();
+				if (aid && label) rawActions.push(aid, label);
+			}
+		}
+		const rawHints: Record<string, unknown> = {
+			urgency: options.urgency ?? 1
+		};
+		if (options.desktopEntry?.trim()) rawHints['desktop-entry'] = options.desktopEntry.trim();
+		if (options.category?.trim()) rawHints.category = options.category.trim();
+		if (options.imagePath?.trim()) rawHints['image-path'] = options.imagePath.trim();
+		if (options.silent) rawHints['suppress-sound'] = true;
+		if (options.resident) rawHints.resident = true;
+		if (options.transient) rawHints.transient = true;
+
+		const numId = this.#handleIncomingNotify(
+			options.appName || 'Notification',
+			replacesId,
+			options.appIcon ?? '',
+			options.summary || options.appName || 'Notification',
+			options.body ?? '',
+			rawActions,
+			rawHints,
+			options.expireTimeoutMs !== undefined
+				? Math.round(options.expireTimeoutMs)
+				: options.resident
+					? 0
+					: -1
+		);
+		this.#localCallbacks.set(numId, {
+			onAction: options.onAction,
+			onDismiss: options.onDismiss
+		});
+		if (rawKey) {
+			this.#localReplacesKeys.set(rawKey, numId);
+		}
+		return numId;
+	}
+
 	#handleCloseNotification(numericId: number): void {
 		if (!Number.isFinite(numericId) || numericId <= 0) return;
 
+		const wasLocal = this.#cleanupLocalNotification(numericId, false);
 		const liveHandle = this.#dbusHandles.get(numericId);
 		if (liveHandle) {
 			this.#dbusHandles.delete(numericId);
@@ -1315,11 +1475,13 @@ class NotificationsDaemonProvider implements NotificationsContract {
 			this.#schedulePersist();
 		}
 
-		try {
-			// Reason 3 = closed by CloseNotification call
-			this.#exported?.emitSignal('NotificationClosed', '(uu)', [numericId, 3]);
-		} catch {
-			// ignore
+		if (!wasLocal) {
+			try {
+				// Reason 3 = closed by CloseNotification call
+				this.#exported?.emitSignal('NotificationClosed', '(uu)', [numericId, 3]);
+			} catch {
+				// ignore
+			}
 		}
 	}
 
@@ -1413,16 +1575,19 @@ class NotificationsDaemonProvider implements NotificationsContract {
 			}
 			this.#popups = this.#popups.filter((p) => !expiredIds.has(p.id));
 			for (const numId of expiredNumericIds) {
+				const wasLocal = this.#cleanupLocalNotification(numId, true);
 				const liveHandle = this.#dbusHandles.get(numId);
 				if (liveHandle) {
 					this.#dbusHandles.delete(numId);
 					liveHandle.dispose('expired');
 				}
-				try {
-					// Reason 1 = expired
-					this.#exported?.emitSignal('NotificationClosed', '(uu)', [numId, 1]);
-				} catch {
-					// ignore
+				if (!wasLocal) {
+					try {
+						// Reason 1 = expired
+						this.#exported?.emitSignal('NotificationClosed', '(uu)', [numId, 1]);
+					} catch {
+						// ignore
+					}
 				}
 			}
 		}
@@ -1452,16 +1617,19 @@ class NotificationsDaemonProvider implements NotificationsContract {
 		this.#schedulePersist();
 
 		if (target?.numericId !== null && target?.numericId !== undefined) {
+			const wasLocal = this.#cleanupLocalNotification(target.numericId, true);
 			const liveHandle = this.#dbusHandles.get(target.numericId);
 			if (liveHandle) {
 				this.#dbusHandles.delete(target.numericId);
 				liveHandle.dispose('dismissed');
 			}
-			try {
-				// Reason 2 = dismissed by user
-				this.#exported?.emitSignal('NotificationClosed', '(uu)', [target.numericId, 2]);
-			} catch {
-				// ignore
+			if (!wasLocal) {
+				try {
+					// Reason 2 = dismissed by user
+					this.#exported?.emitSignal('NotificationClosed', '(uu)', [target.numericId, 2]);
+				} catch {
+					// ignore
+				}
 			}
 		}
 	}
@@ -1483,10 +1651,19 @@ class NotificationsDaemonProvider implements NotificationsContract {
 		}
 
 		if (target.numericId !== null) {
-			try {
-				this.#exported?.emitSignal('ActionInvoked', '(us)', [target.numericId, key]);
-			} catch {
-				// ignore
+			const localCb = this.#localCallbacks.get(target.numericId);
+			if (localCb) {
+				try {
+					localCb.onAction?.(key);
+				} catch {
+					// isolate callback errors
+				}
+			} else {
+				try {
+					this.#exported?.emitSignal('ActionInvoked', '(us)', [target.numericId, key]);
+				} catch {
+					// ignore
+				}
 			}
 		}
 
@@ -1606,11 +1783,19 @@ class NotificationsDaemonProvider implements NotificationsContract {
 
 		for (const item of prevItems) {
 			if (item.numericId !== null) {
-				try {
-					this.#exported?.emitSignal('NotificationClosed', '(uu)', [item.numericId, 2]);
-				} catch {
-					// ignore
+				const wasLocal = this.#cleanupLocalNotification(item.numericId, true);
+				if (!wasLocal) {
+					try {
+						this.#exported?.emitSignal('NotificationClosed', '(uu)', [item.numericId, 2]);
+					} catch {
+						// ignore
+					}
 				}
+			}
+		}
+		for (const popup of this.#popups) {
+			if (popup.numericId !== null) {
+				this.#cleanupLocalNotification(popup.numericId, true);
 			}
 		}
 

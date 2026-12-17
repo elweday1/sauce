@@ -33,15 +33,28 @@ import {
 	imageToPaintable,
 	loadImage,
 	loadPaintable,
-	probeImageFileSize,
 	releaseImage,
 	releasePaintable,
 	saveImagePng,
+	scaleImage,
 	type ImageHandle,
 	type PaintableHandle
 } from '#ui/image';
 import { drawCanvasText, measureCanvasText } from '#ui/canvas-text';
 import { renderAnnotationsToCairo, type AnnotationItem } from './annotate.ts';
+import {
+	clampCtsRect,
+	extractCtsEntities,
+	extractSelectedText,
+	parseQrPayload,
+	parseTesseractTsv,
+	type CtsEntity,
+	type CtsLineTranslation,
+	type CtsQrPayload,
+	type CtsTextLine,
+	type CtsWordBox
+} from './cts-analysis.ts';
+import { translateLines } from './translate.ts';
 
 async function execAsync(argv: string[]): Promise<string> {
 	const res = await exec(argv, { isolate: 'background' });
@@ -53,7 +66,7 @@ async function execAsync(argv: string[]): Promise<string> {
 	return res.stdout;
 }
 
-export type CaptureMode = 'screenshot' | 'record' | 'ocr' | 'qr' | 'lens';
+export type CaptureMode = 'screenshot' | 'record';
 export type CaptureScope = 'region' | 'screen' | 'window';
 export type CaptureDelay = 0 | 3 | 5 | 10;
 
@@ -62,6 +75,47 @@ export interface CaptureRect {
 	y: number;
 	w: number;
 	h: number;
+}
+
+export interface LensSessionState {
+	readonly connector: string;
+	readonly rect: CaptureRect;
+	readonly canvasW: number;
+	readonly canvasH: number;
+	readonly cropPath: string | null;
+	readonly cropPixelW: number;
+	readonly cropPixelH: number;
+	readonly analyzing: boolean;
+	readonly fullScreenMode: boolean;
+	readonly words: readonly CtsWordBox[];
+	readonly lines: readonly CtsTextLine[];
+	readonly fullText: string;
+	readonly selectedWordIndices: readonly number[];
+	readonly qrs: readonly CtsQrPayload[];
+	readonly entities: readonly CtsEntity[];
+	readonly translating: boolean;
+	readonly translateLang: string;
+	readonly detectedSourceLang: string;
+	readonly translations: readonly CtsLineTranslation[];
+	readonly translatedFullText: string;
+	readonly showTranslationOverlay: boolean;
+	readonly translateError: string;
+	readonly lensUploading: boolean;
+}
+
+export interface PinnedSnip {
+	readonly id: number;
+	readonly path: string;
+	readonly connector: string;
+	readonly x: number;
+	readonly y: number;
+	readonly width: number;
+	readonly height: number;
+	readonly baseWidth: number;
+	readonly baseHeight: number;
+	readonly scale: number;
+	readonly dimmed: boolean;
+	readonly hasText: boolean;
 }
 
 export interface CaptureOutputInfo {
@@ -83,14 +137,6 @@ export interface CaptureThumbnailToast {
 	readonly label: string;
 	readonly detail: string;
 	readonly statusNote: string;
-}
-
-export interface LensConfirmState {
-	readonly cropPath: string;
-	readonly width: number;
-	readonly height: number;
-	readonly uploading: boolean;
-	readonly error: string;
 }
 
 export interface CaptureFeedbackBanner {
@@ -404,6 +450,8 @@ class CaptureModuleEngine {
 	scope = $state<CaptureScope>('region');
 	delaySec = $state<CaptureDelay>(0);
 	annotateAfter = $state(false);
+	scanEnabled = $state(false);
+	lensUploading = $state(false);
 	recordAudio = $state(true);
 	recordMic = $state(false);
 	recordFps = $state<30 | 60>(60);
@@ -430,17 +478,23 @@ class CaptureModuleEngine {
 	thumbnail = $state<CaptureThumbnailToast | null>(null);
 	thumbnailHovered = $state(false);
 
-	// Explicit Lens upload confirmation modal state
-	lensConfirm = $state<LensConfirmState | null>(null);
-
 	// Ephemeral status feedback pill
 	feedback = $state<CaptureFeedbackBanner | null>(null);
+
+	// Unified Lens session (Live Text, QR, Translate, Direct Lens Search) & Pinned Snips
+	lens = $state<LensSessionState | null>(null);
+	pinnedSnips = $state<PinnedSnip[]>([]);
 
 	elapsedFormatted = $derived.by(() => {
 		const m = Math.floor(this.elapsedSec / 60);
 		const s = this.elapsedSec % 60;
 		return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 	});
+
+	#lensGen = 0;
+	#lensNetAbort: AbortController | null = null;
+	#sessionTranslateLang = '';
+	#lastCfgTranslateLang = '';
 
 	#recProc: ChildProcess | null = null;
 	#recBin: 'gpu-screen-recorder' | 'wf-recorder' = 'gpu-screen-recorder';
@@ -454,6 +508,7 @@ class CaptureModuleEngine {
 	#thumbTimer: ReturnType<typeof setTimeout> | null = null;
 	#feedbackTimer: ReturnType<typeof setTimeout> | null = null;
 	#opening = false;
+	#dismissingCompeting = false;
 	#openGen = 0;
 	#seq = 0;
 	#emitPreview: EventEmitter | null = null;
@@ -464,6 +519,20 @@ class CaptureModuleEngine {
 	#toastHandle: EventHandle | null = null;
 	#recActivityHandle: EventHandle | null = null;
 	#recInhibitHandle: EventHandle | null = null;
+
+	isDismissingCompeting(): boolean {
+		return this.#dismissingCompeting;
+	}
+
+	#dismissCompetingSurfaces(): void {
+		if (!this.ctx || this.#dismissingCompeting) return;
+		this.#dismissingCompeting = true;
+		try {
+			this.ctx.emit('surface:close-all', { except: 'capture', reason: 'capture-open' });
+		} finally {
+			this.#dismissingCompeting = false;
+		}
+	}
 
 	bindContext(ctx: ModuleContext): () => void {
 		this.ctx = ctx;
@@ -501,8 +570,8 @@ class CaptureModuleEngine {
 		return () => {
 			this.#openGen += 1;
 			this.closeToolbar();
+			this.closeAllPinnedSnips();
 			this.cancelCountdown();
-			this.cancelLensConfirm();
 			this.dismissThumbnail();
 			this.#clearFeedbackTimer();
 			this.feedback = null;
@@ -573,7 +642,7 @@ class CaptureModuleEngine {
 		}
 	}
 
-	async #captureViaPortalMode(targetMode: CaptureMode): Promise<void> {
+	async #captureViaPortalMode(targetMode: CaptureMode, wantScan = false): Promise<void> {
 		const portal = this.getPortal();
 		if (!portal?.screenshot) {
 			this.notify(
@@ -581,6 +650,18 @@ class CaptureModuleEngine {
 				'Capture Unavailable',
 				'Install grim or enable the xdg-portal module for screenshots'
 			);
+			return;
+		}
+		if (targetMode === 'screenshot' && wantScan) {
+			const privDir = await ensurePrivateRuntimeCaptureDirAsync();
+			const tmpImg = `${privDir}/lens-${Date.now()}-${++this.#seq}.png`;
+			try {
+				const ok = await this.#captureViaPortalToFile(tmpImg, true, true);
+				if (!ok) return;
+				await this.runOcrOnImageFile(tmpImg);
+			} finally {
+				unlinkSafe(tmpImg);
+			}
 			return;
 		}
 		if (targetMode === 'screenshot') {
@@ -595,49 +676,6 @@ class CaptureModuleEngine {
 				'Captured via Desktop Portal · Copied to clipboard',
 				true
 			);
-			return;
-		}
-		if (targetMode === 'ocr' || targetMode === 'qr') {
-			const privDir = await ensurePrivateRuntimeCaptureDirAsync();
-			const tmpImg = `${privDir}/${targetMode}-${Date.now()}-${++this.#seq}.png`;
-			try {
-				const ok = await this.#captureViaPortalToFile(tmpImg, true, true);
-				if (!ok) return;
-				if (targetMode === 'ocr') await this.runOcrOnImageFile(tmpImg);
-				else await this.runQrOnImageFile(tmpImg);
-			} finally {
-				unlinkSafe(tmpImg);
-			}
-			return;
-		}
-		if (targetMode === 'lens') {
-			const privDir = await ensurePrivateRuntimeCaptureDirAsync();
-			const cropPath = `${privDir}/lens-${Date.now()}-${++this.#seq}.png`;
-			const ok = await this.#captureViaPortalToFile(cropPath, true, true);
-			if (!ok) {
-				unlinkSafe(cropPath);
-				return;
-			}
-			let width = 0;
-			let height = 0;
-			const probed = probeImageFileSize(cropPath);
-			if (probed && probed.width > 0 && probed.height > 0) {
-				width = probed.width;
-				height = probed.height;
-			} else {
-				let img: ImageHandle | null = null;
-				try {
-					img = await loadImage(cropPath);
-					const size = getImageSize(img);
-					width = size.width;
-					height = size.height;
-				} catch {
-					// ignore
-				} finally {
-					if (img) releaseImage(img);
-				}
-			}
-			this.lensConfirm = { cropPath, width, height, uploading: false, error: '' };
 		}
 	}
 
@@ -663,6 +701,15 @@ class CaptureModuleEngine {
 		const kebab = key.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`);
 		const raw = cfg?.[key] ?? cfg?.[kebab];
 		return typeof raw === 'string' ? raw.trim() : '';
+	}
+
+	get translateLang(): string {
+		const cfgLang = this.#cfgString('translateLang') || this.#cfgString('ctsTranslateLang') || 'en';
+		if (cfgLang !== this.#lastCfgTranslateLang) {
+			this.#lastCfgTranslateLang = cfgLang;
+			this.#sessionTranslateLang = '';
+		}
+		return this.#sessionTranslateLang || cfgLang;
 	}
 
 	async #screenshotsDir(): Promise<string> {
@@ -856,11 +903,24 @@ class CaptureModuleEngine {
 	switchMode(nextMode: CaptureMode): void {
 		if (!this.toolbarOpen || this.mode === nextMode) return;
 		this.mode = nextMode;
-		if (nextMode === 'ocr' || nextMode === 'qr' || nextMode === 'lens') {
-			this.scope = 'region';
-		} else if (nextMode === 'record' && this.scope === 'window') {
+		if (nextMode !== 'screenshot') {
+			this.scanEnabled = false;
+			this.clearLensAnalysis();
+			if (this.scope === 'window') {
+				this.scope = 'region';
+			}
+		}
+	}
+
+	toggleScanEnabled(): boolean {
+		if (this.mode !== 'screenshot') return false;
+		this.scanEnabled = !this.scanEnabled;
+		if (!this.scanEnabled) {
+			this.clearLensAnalysis();
+		} else if (this.scope === 'window') {
 			this.scope = 'region';
 		}
+		return this.scanEnabled;
 	}
 
 	copyHexToClipboard(hex: string): void {
@@ -870,10 +930,18 @@ class CaptureModuleEngine {
 		this.notify('success', 'Hex Color Copied', normalized);
 	}
 
+	copyTextWithNotice(text: string, title = 'Copied'): void {
+		const normalized = text.trim();
+		if (!normalized) return;
+		copyTextDirect(normalized);
+		this.notify('success', title, normalized.replace(/\s+/g, ' ').slice(0, 72));
+	}
+
 	async openMode(
 		targetMode: CaptureMode,
 		initialScope?: CaptureScope,
-		initialAnnotate?: boolean
+		initialAnnotate?: boolean,
+		initialScan?: boolean
 	): Promise<void> {
 		if (targetMode === 'record' && this.recording) {
 			this.stopRecording();
@@ -885,19 +953,21 @@ class CaptureModuleEngine {
 
 		try {
 			this.toolbarOpen = false;
+			this.lensUploading = false;
 			this.cancelCountdown();
-			this.cancelLensConfirm();
+			this.clearLensAnalysis();
 			this.#clearFrozenOutputs(true);
 
 			this.mode = targetMode;
-			if (targetMode === 'screenshot') {
-				this.annotateAfter = Boolean(initialAnnotate);
-			}
+			const nextScan = targetMode === 'screenshot' && Boolean(initialScan);
+			this.scanEnabled = nextScan;
+			this.annotateAfter = targetMode === 'screenshot' && Boolean(initialAnnotate);
 			if (initialScope) {
-				this.scope = initialScope;
-			} else if (targetMode === 'ocr' || targetMode === 'qr' || targetMode === 'lens') {
-				this.scope = 'region';
-			} else if (targetMode === 'record' && this.scope === 'window') {
+				this.scope =
+					(targetMode === 'record' || nextScan) && initialScope === 'window'
+						? 'region'
+						: initialScope;
+			} else if (nextScan || (targetMode === 'record' && this.scope === 'window')) {
 				this.scope = 'region';
 			}
 
@@ -952,7 +1022,8 @@ class CaptureModuleEngine {
 					!(targetMode === 'screenshot' && this.scope === 'window' && compositor?.windowCapture?.pickWindow) &&
 					this.getPortal()?.screenshot
 				) {
-					await this.#captureViaPortalMode(targetMode);
+					this.#dismissCompetingSurfaces();
+					await this.#captureViaPortalMode(targetMode, this.scanEnabled);
 					return;
 				}
 				this.outputs = capturedOutputs;
@@ -965,7 +1036,8 @@ class CaptureModuleEngine {
 					await this.captureWindowDirect(this.annotateAfter);
 					return;
 				}
-				await this.#captureViaPortalMode(targetMode);
+				this.#dismissCompetingSurfaces();
+				await this.#captureViaPortalMode(targetMode, this.scanEnabled);
 				return;
 			} else {
 				this.outputs = baseOutputs;
@@ -975,6 +1047,7 @@ class CaptureModuleEngine {
 				this.#clearFrozenOutputs(true);
 				return;
 			}
+			this.#dismissCompetingSurfaces();
 			this.toolbarOpen = true;
 		} finally {
 			this.#opening = false;
@@ -984,6 +1057,9 @@ class CaptureModuleEngine {
 	closeToolbar(): void {
 		this.#openGen += 1;
 		this.toolbarOpen = false;
+		this.scanEnabled = false;
+		this.lensUploading = false;
+		this.clearLensAnalysis();
 		this.#clearFrozenOutputs(true);
 	}
 
@@ -1162,7 +1238,7 @@ class CaptureModuleEngine {
 		canvasW: number,
 		canvasH: number,
 		annotations: readonly AnnotationItem[] = [],
-		opts?: { copyOnly?: boolean; overrideMode?: CaptureMode }
+		opts?: { copyOnly?: boolean; overrideMode?: CaptureMode | 'ocr' | 'qr' }
 	): Promise<void> {
 		const mode = opts?.overrideMode ?? this.mode;
 		const scope = this.scope;
@@ -1353,10 +1429,10 @@ class CaptureModuleEngine {
 			}
 
 			if (mode === 'lens') {
-				if (!rect || rect.w < 6 || rect.h < 6) return;
-				const reusedImg = targetFreezeImg;
-				targetFreezeImg = null;
-				await this.#prepareLensConsent(targetOut, targetFreezePath, rect, canvasW, canvasH, reusedImg);
+				if (this.lens?.cropPath) {
+					await this.searchLensDirect();
+				}
+				return;
 			}
 		} finally {
 			releaseTargetFreezeImg();
@@ -1516,89 +1592,6 @@ class CaptureModuleEngine {
 		} finally {
 			unlinkSafe(tmpImg);
 		}
-	}
-
-	/**
-	 * PRIVACY GATE: saves crop inside 0700/0600 private dir and prompts user explicitly before
-	 * ANY external upload happens!
-	 */
-	async #prepareLensConsent(
-		out: CaptureOutputInfo,
-		freezePath: string | null,
-		rect: CaptureRect,
-		canvasW: number,
-		canvasH: number,
-		frozenImg: ImageHandle | null = null
-	): Promise<void> {
-		const privDir = await ensurePrivateRuntimeCaptureDirAsync();
-		const cropPath = `${privDir}/lens-${Date.now()}-${++this.#seq}.png`;
-		const ready = await this.#captureRectToPrivateFile(
-			out,
-			freezePath,
-			rect,
-			canvasW,
-			canvasH,
-			cropPath,
-			frozenImg
-		);
-		if (!ready) {
-			unlinkSafe(cropPath);
-			return;
-		}
-		this.lensConfirm = {
-			cropPath,
-			width: Math.round(rect.w * out.scale),
-			height: Math.round(rect.h * out.scale),
-			uploading: false,
-			error: ''
-		};
-	}
-
-	async confirmLensUpload(): Promise<void> {
-		const pending = this.lensConfirm;
-		if (!pending || pending.uploading) return;
-		this.lensConfirm = { ...pending, uploading: true, error: '' };
-		try {
-			await copyPngFileToClipboard(pending.cropPath);
-			const url = await uploadCropViaHttp(pending.cropPath);
-			if (this.lensConfirm?.cropPath !== pending.cropPath) return;
-			if (url.startsWith('http')) {
-				spawnDetached([
-					'xdg-open',
-					`https://lens.google.com/uploadbyurl?url=${encodeURIComponent(url)}`
-				]);
-				this.notify('success', 'Visual Lens Opened', 'Uploaded selection to Google Lens');
-			} else {
-				spawnDetached(['xdg-open', 'https://lens.google.com/']);
-				this.notify('warn', 'Upload Unavailable', 'Image copied locally — paste in Google Lens');
-			}
-		} finally {
-			const p = pending.cropPath;
-			if (this.lensConfirm?.cropPath === p) {
-				this.lensConfirm = null;
-			}
-			setTimeout(() => unlinkSafe(p), 2000);
-		}
-	}
-
-	async openLensLocalOnly(): Promise<void> {
-		const pending = this.lensConfirm;
-		if (!pending || pending.uploading) return;
-		await copyPngFileToClipboard(pending.cropPath);
-		spawnDetached(['xdg-open', 'https://lens.google.com/']);
-		this.notify('info', 'Copied Locally (No Upload)', 'Press Ctrl+V in Google Lens');
-		const p = pending.cropPath;
-		if (this.lensConfirm?.cropPath === p) {
-			this.lensConfirm = null;
-		}
-		setTimeout(() => unlinkSafe(p), 2000);
-	}
-
-	cancelLensConfirm(): void {
-		const pending = this.lensConfirm;
-		this.lensConfirm = null;
-		// When an upload is in flight, confirmLensUpload's finally block unlinks the crop safely.
-		if (pending && !pending.uploading) unlinkSafe(pending.cropPath);
 	}
 
 	async copyThumbnailToClipboard(): Promise<void> {
@@ -2040,6 +2033,763 @@ class CaptureModuleEngine {
 			this.notify('error', 'Recording Failed', `Could not start ${this.#recBin}`);
 			return false;
 		}
+	}
+
+	// =========================================================================
+	// Unified Visual Lens (Live Text, QR, Translate, Direct Search & Pin)
+	// =========================================================================
+
+	#abortLensNetwork(): void {
+		if (this.#lensNetAbort) {
+			this.#lensNetAbort.abort();
+			this.#lensNetAbort = null;
+		}
+	}
+
+	clearLensAnalysis(): void {
+		this.#lensGen += 1;
+		this.#abortLensNetwork();
+		const prev = this.lens;
+		this.lens = null;
+		if (prev?.cropPath) unlinkSafe(prev.cropPath);
+	}
+
+	async #prepareLensCrop(
+		out: CaptureOutputInfo,
+		rect: CaptureRect,
+		canvasW: number,
+		canvasH: number,
+		cropPath: string,
+		upscalePath: string | null
+	): Promise<{
+		ok: boolean;
+		pixelW: number;
+		pixelH: number;
+		cropLogicalX: number;
+		cropLogicalY: number;
+		sx: number;
+		sy: number;
+		ocrPath: string;
+		ocrScale: number;
+	}> {
+		const empty = {
+			ok: false,
+			pixelW: 0,
+			pixelH: 0,
+			cropLogicalX: rect.x,
+			cropLogicalY: rect.y,
+			sx: out.scale || 1,
+			sy: out.scale || 1,
+			ocrPath: cropPath,
+			ocrScale: 1
+		};
+
+		let src: ImageHandle | null = out.frozenImage ?? null;
+		let loadedFresh = false;
+		let sub: ImageHandle | null = null;
+		let upscaled: ImageHandle | null = null;
+
+		try {
+			if (!src && out.frozenPath) {
+				src = await loadImage(out.frozenPath);
+				loadedFresh = true;
+			}
+			if (!src) return empty;
+
+			const { width: imgW, height: imgH } = getImageSize(src);
+			if (imgW <= 0 || imgH <= 0 || canvasW <= 0 || canvasH <= 0) return empty;
+
+			const sx = imgW / canvasW;
+			const sy = imgH / canvasH;
+			const px = Math.max(0, Math.min(imgW - 1, Math.round(rect.x * sx)));
+			const py = Math.max(0, Math.min(imgH - 1, Math.round(rect.y * sy)));
+			const pw = Math.max(1, Math.min(imgW - px, Math.round(rect.w * sx)));
+			const ph = Math.max(1, Math.min(imgH - py, Math.round(rect.h * sy)));
+
+			sub = cropImage(src, px, py, pw, ph);
+			await saveImagePng(sub, cropPath, { mode: 0o600 });
+
+			let ocrPath = cropPath;
+			let ocrScale = 1;
+			if (upscalePath && ph < 84) {
+				upscaled = scaleImage(sub, Math.max(2, pw * 2), Math.max(2, ph * 2), { fit: 'fill' });
+				await saveImagePng(upscaled, upscalePath, { mode: 0o600 });
+				ocrPath = upscalePath;
+				ocrScale = 2;
+			}
+
+			return {
+				ok: true,
+				pixelW: pw,
+				pixelH: ph,
+				cropLogicalX: px / sx,
+				cropLogicalY: py / sy,
+				sx,
+				sy,
+				ocrPath,
+				ocrScale
+			};
+		} catch {
+			return empty;
+		} finally {
+			if (upscaled) releaseImage(upscaled);
+			if (sub) releaseImage(sub);
+			if (loadedFresh && src) releaseImage(src);
+		}
+	}
+
+	async #runTesseractTsv(imgPath: string): Promise<string> {
+		if (!hasBinary('tesseract')) return '';
+		const lang = this.#ocrLang();
+		for (const argv of [
+			['tesseract', imgPath, 'stdout', '-l', lang, '--psm', '3', 'tsv'],
+			['tesseract', imgPath, 'stdout', '-l', lang, '--psm', '6', 'tsv'],
+			['tesseract', imgPath, 'stdout', '--psm', '6', 'tsv']
+		]) {
+			try {
+				const out = await execAsync(argv);
+				const lines = out.trim().split(/\r?\n/);
+				if (lines.length > 1) return out;
+			} catch {
+				// Try next fallback psm/language
+			}
+		}
+		return '';
+	}
+
+	async #runZbarQuiet(imgPath: string): Promise<CtsQrPayload[]> {
+		if (!hasBinary('zbarimg')) return [];
+		try {
+			const out = await execAsync(['zbarimg', '--quiet', '--raw', imgPath]);
+			const qrs: CtsQrPayload[] = [];
+			const seen = new Set<string>();
+			for (const line of out.split(/\r?\n/)) {
+				const trimmed = line.trim();
+				if (!trimmed || seen.has(trimmed)) continue;
+				seen.add(trimmed);
+				qrs.push(parseQrPayload(trimmed));
+			}
+			return qrs;
+		} catch {
+			return [];
+		}
+	}
+
+	async analyzeLensRegion(
+		connector: string,
+		rawRect: CaptureRect,
+		canvasW: number,
+		canvasH: number,
+		opts?: { fullScreenMode?: boolean }
+	): Promise<void> {
+		const gen = ++this.#lensGen;
+		this.#abortLensNetwork();
+		const prevCropPath = this.lens?.cropPath;
+
+		const targetConn = connector || this.activeOutputConnector;
+		const out = this.getOutputInfo(targetConn);
+		const clamped = clampCtsRect(rawRect, canvasW, canvasH);
+
+		this.lens = {
+			connector: targetConn,
+			rect: clamped,
+			canvasW,
+			canvasH,
+			cropPath: null,
+			cropPixelW: Math.round(clamped.w * (out.scale || 1)),
+			cropPixelH: Math.round(clamped.h * (out.scale || 1)),
+			analyzing: true,
+			fullScreenMode: Boolean(opts?.fullScreenMode),
+			words: [],
+			lines: [],
+			fullText: '',
+			selectedWordIndices: [],
+			qrs: [],
+			entities: [],
+			translating: false,
+			translateLang: this.translateLang,
+			detectedSourceLang: '',
+			translations: [],
+			translatedFullText: '',
+			showTranslationOverlay: false,
+			translateError: '',
+			lensUploading: false
+		};
+		if (prevCropPath) unlinkSafe(prevCropPath);
+
+		const privDir = await ensurePrivateRuntimeCaptureDirAsync();
+		const cropPath = `${privDir}/lens-crop-${Date.now()}-${++this.#seq}.png`;
+		const upscalePath = `${privDir}/lens-up-${Date.now()}-${++this.#seq}.png`;
+
+		try {
+			const prep = await this.#prepareLensCrop(
+				out,
+				clamped,
+				canvasW,
+				canvasH,
+				cropPath,
+				upscalePath
+			);
+			if (!prep.ok || gen !== this.#lensGen || !this.toolbarOpen || this.mode !== 'screenshot' || !this.scanEnabled) {
+				unlinkSafe(cropPath);
+				if (gen === this.#lensGen && this.lens) {
+					this.lens = { ...this.lens, analyzing: false };
+				}
+				return;
+			}
+
+			const [tsvRaw, qrs] = await Promise.all([
+				this.#runTesseractTsv(prep.ocrPath),
+				this.#runZbarQuiet(cropPath)
+			]);
+			unlinkSafe(upscalePath);
+
+			if (gen !== this.#lensGen || !this.toolbarOpen || this.mode !== 'screenshot' || !this.scanEnabled) {
+				unlinkSafe(cropPath);
+				return;
+			}
+
+			const parsed = parseTesseractTsv(
+				tsvRaw,
+				prep.cropLogicalX,
+				prep.cropLogicalY,
+				prep.sx * prep.ocrScale,
+				prep.sy * prep.ocrScale
+			);
+			const entities = extractCtsEntities(parsed.fullText);
+
+			this.lens = {
+				connector: targetConn,
+				rect: clamped,
+				canvasW,
+				canvasH,
+				cropPath,
+				cropPixelW: prep.pixelW,
+				cropPixelH: prep.pixelH,
+				analyzing: false,
+				fullScreenMode: Boolean(opts?.fullScreenMode),
+				words: parsed.words,
+				lines: parsed.lines,
+				fullText: parsed.fullText,
+				selectedWordIndices: [],
+				qrs,
+				entities,
+				translating: false,
+				translateLang: this.translateLang,
+				detectedSourceLang: '',
+				translations: [],
+				translatedFullText: '',
+				showTranslationOverlay: false,
+				translateError: '',
+				lensUploading: false
+			};
+		} catch {
+			unlinkSafe(upscalePath);
+			unlinkSafe(cropPath);
+			if (gen === this.#lensGen && this.lens) {
+				this.lens = { ...this.lens, analyzing: false };
+			}
+		}
+	}
+
+	async analyzeLensFullScreen(connector: string, canvasW: number, canvasH: number): Promise<void> {
+		await this.analyzeLensRegion(
+			connector,
+			{ x: 0, y: 0, w: canvasW, h: canvasH },
+			canvasW,
+			canvasH,
+			{ fullScreenMode: true }
+		);
+	}
+
+	setLensSelectedWords(indices: readonly number[]): void {
+		if (!this.lens) return;
+		this.lens = {
+			...this.lens,
+			selectedWordIndices: [...indices]
+		};
+	}
+
+	selectAllLensWords(): void {
+		if (!this.lens || this.lens.words.length === 0) return;
+		this.lens = {
+			...this.lens,
+			selectedWordIndices: this.lens.words.map((w) => w.index)
+		};
+	}
+
+	getLensActiveText(onlySelected = false): string {
+		const c = this.lens;
+		if (!c) return '';
+		if (c.selectedWordIndices.length > 0) {
+			return extractSelectedText(c.words, c.lines, c.selectedWordIndices);
+		}
+		return onlySelected ? '' : c.fullText;
+	}
+
+	copyLensText(onlySelected = false): boolean {
+		const c = this.lens;
+		if (!c) return false;
+		const text = this.getLensActiveText(onlySelected).trim();
+		if (!text) return false;
+		copyTextDirect(text);
+		const hadSelection = c.selectedWordIndices.length > 0;
+		this.notify(
+			'success',
+			hadSelection ? 'Selection Copied' : 'OCR Text Copied',
+			text.replace(/\s+/g, ' ').slice(0, 72)
+		);
+		return true;
+	}
+
+	copyLensTranslation(): boolean {
+		const txt = this.lens?.translatedFullText?.trim();
+		if (!txt) return false;
+		copyTextDirect(txt);
+		this.notify('success', 'Translation Copied', txt.replace(/\s+/g, ' ').slice(0, 72));
+		return true;
+	}
+
+	async copyLensImage(): Promise<boolean> {
+		const p = this.lens?.cropPath;
+		if (!p) return false;
+		const ok = await copyPngFileToClipboard(p);
+		if (ok) {
+			this.notify('success', 'Region Copied', 'Image copied to clipboard');
+		}
+		return ok;
+	}
+
+	async saveLensCrop(): Promise<void> {
+		const c = this.lens;
+		if (!c?.cropPath) return;
+		const dir = await this.#screenshotsDir();
+		const dest = `${dir}/screenshot_${timestampSlug()}.png`;
+		const ok = await this.#copyFileAsync(c.cropPath, dest, false);
+		if (!ok) {
+			this.notify('error', 'Save Failed', 'Could not save region capture');
+			return;
+		}
+		await copyPngFileToClipboard(dest);
+		this.closeToolbar();
+		this.showThumbnail(dest, 'Region Saved', 'Copied to clipboard · Drag to share', true);
+	}
+
+	searchLensWeb(explicitQuery?: string): void {
+		const raw = (explicitQuery ?? this.getLensActiveText(false)).trim().replace(/\s+/g, ' ');
+		if (!raw) {
+			void this.searchLensDirect();
+			return;
+		}
+		const query = raw.slice(0, 320);
+		spawnDetached(['xdg-open', `https://www.google.com/search?q=${encodeURIComponent(query)}`]);
+		this.closeToolbar();
+		this.notify('info', 'Web Search Opened', query.slice(0, 64));
+	}
+
+	/**
+	 * Direct 1-click Google Lens search — works on any region selection in Screenshot mode
+	 * (reuses existing scanned crop when available, or crops directly from the frozen output).
+	 */
+	async searchRegionWithLens(
+		connector: string,
+		rect: CaptureRect,
+		canvasW: number,
+		canvasH: number
+	): Promise<void> {
+		if (this.lensUploading || !this.toolbarOpen || this.mode !== 'screenshot') return;
+		const openGen = this.#openGen;
+		const targetConn = connector || this.activeOutputConnector;
+		const out = this.getOutputInfo(targetConn);
+		const clamped = clampCtsRect(rect, canvasW, canvasH);
+		const privDir = await ensurePrivateRuntimeCaptureDirAsync();
+		const upPath = `${privDir}/lens-up-${Date.now()}-${++this.#seq}.png`;
+
+		this.lensUploading = true;
+		if (this.lens) {
+			this.lens = { ...this.lens, lensUploading: true };
+		}
+
+		try {
+			let ready = false;
+			const matchingLens =
+				this.lens?.cropPath &&
+				this.lens.connector === targetConn &&
+				this.lens.rect.x === clamped.x &&
+				this.lens.rect.y === clamped.y &&
+				this.lens.rect.w === clamped.w &&
+				this.lens.rect.h === clamped.h;
+			if (matchingLens && this.lens?.cropPath) {
+				ready = await this.#copyFileAsync(this.lens.cropPath, upPath, true);
+			} else {
+				const prep = await this.#prepareLensCrop(out, clamped, canvasW, canvasH, upPath, '');
+				ready = prep.ok;
+			}
+			if (!ready || openGen !== this.#openGen || !this.toolbarOpen || this.mode !== 'screenshot') {
+				unlinkSafe(upPath);
+				if (!ready) this.notify('error', 'Visual Lens Failed', 'Could not prepare region crop');
+				return;
+			}
+
+			await copyPngFileToClipboard(upPath);
+			const url = await uploadCropViaHttp(upPath);
+			if (openGen !== this.#openGen || !this.toolbarOpen || this.mode !== 'screenshot') {
+				return;
+			}
+			this.closeToolbar();
+			if (url.startsWith('http')) {
+				spawnDetached([
+					'xdg-open',
+					`https://lens.google.com/uploadbyurl?url=${encodeURIComponent(url)}`
+				]);
+				this.notify('success', 'Visual Lens Opened', 'Uploaded selection to Google Lens');
+			} else {
+				spawnDetached(['xdg-open', 'https://lens.google.com/']);
+				this.notify('warn', 'Upload Unavailable', 'Image copied locally — paste in Google Lens');
+			}
+		} finally {
+			if (openGen === this.#openGen) {
+				this.lensUploading = false;
+				if (this.lens?.lensUploading) {
+					this.lens = { ...this.lens, lensUploading: false };
+				}
+			}
+			setTimeout(() => unlinkSafe(upPath), 2000);
+		}
+	}
+
+	async searchLensDirect(): Promise<void> {
+		const c = this.lens;
+		if (!c) return;
+		await this.searchRegionWithLens(c.connector, c.rect, c.canvasW, c.canvasH);
+	}
+
+	openUrlSafe(url: string): boolean {
+		const clean = url.trim();
+		if (!/^(?:https?:\/\/|mailto:|tel:)/i.test(clean)) return false;
+		const ok = spawnDetached(['xdg-open', clean]);
+		if (ok) {
+			this.notify('success', 'Opened Link', clean.replace(/^https?:\/\//i, '').slice(0, 64));
+		}
+		return ok;
+	}
+
+	async connectWifiQr(ssid: string, password: string): Promise<void> {
+		const cleanSsid = ssid.trim();
+		if (!cleanSsid || cleanSsid.startsWith('-') || !hasBinary('nmcli')) {
+			if (password) copyTextDirect(password);
+			this.notify(
+				'warn',
+				'Wi-Fi Connect Unavailable',
+				password ? 'Wi-Fi password copied to clipboard' : `Network: ${cleanSsid || 'Unknown'}`
+			);
+			return;
+		}
+		this.notify('info', 'Connecting Wi-Fi', cleanSsid, 2500);
+		try {
+			const argv = ['nmcli', 'device', 'wifi', 'connect', cleanSsid];
+			if (password) argv.push('password', password);
+			await execAsync(argv);
+			this.notify('success', 'Wi-Fi Connected', cleanSsid);
+		} catch (err) {
+			if (password) copyTextDirect(password);
+			this.notify(
+				'error',
+				'Wi-Fi Connection Failed',
+				err instanceof Error ? err.message.slice(0, 72) : 'Password copied to clipboard'
+			);
+		}
+	}
+
+	toggleLensTranslationOverlay(): void {
+		if (!this.lens || this.lens.translations.length === 0) return;
+		this.lens = {
+			...this.lens,
+			showTranslationOverlay: !this.lens.showTranslationOverlay
+		};
+	}
+
+	async setLensTranslateLang(lang: string): Promise<void> {
+		const clean = lang.trim() || 'en';
+		this.#sessionTranslateLang = clean;
+		if (this.lens) {
+			this.lens = { ...this.lens, translateLang: clean };
+			await this.runLensTranslate(clean);
+		}
+	}
+
+	async runLensTranslate(targetLang?: string): Promise<void> {
+		const c = this.lens;
+		if (!c || c.analyzing) return;
+		if (c.lines.length === 0 && !c.fullText.trim()) {
+			this.notify('warn', 'Translate', 'No readable text detected in selection');
+			return;
+		}
+
+		const lang = (targetLang || c.translateLang || this.translateLang || 'en').trim();
+		const gen = this.#lensGen;
+		this.#abortLensNetwork();
+		const ac = new AbortController();
+		this.#lensNetAbort = ac;
+
+		this.lens = {
+			...c,
+			translating: true,
+			translateLang: lang,
+			translateError: ''
+		};
+
+		const linesInput: CtsTextLine[] =
+			c.lines.length > 0
+				? [...c.lines]
+				: [
+						{
+							id: 0,
+							blockKey: '0-0-0',
+							text: c.fullText.trim(),
+							wordIndices: [],
+							x: c.rect.x + 6,
+							y: c.rect.y + 6,
+							w: Math.max(40, c.rect.w - 12),
+							h: Math.max(18, Math.min(36, c.rect.h - 12))
+						}
+					];
+
+		const res = await translateLines(linesInput, lang, { signal: ac.signal });
+
+		if (this.#lensNetAbort === ac) this.#lensNetAbort = null;
+		if (gen !== this.#lensGen || !this.lens || ac.signal.aborted) return;
+
+		if (!res.ok) {
+			this.lens = {
+				...this.lens,
+				translating: false,
+				translateError: res.error || 'Translation failed'
+			};
+			this.notify('warn', 'Translate Failed', res.error || 'Could not translate text');
+			return;
+		}
+
+		this.lens = {
+			...this.lens,
+			translating: false,
+			detectedSourceLang: res.detectedSourceLang,
+			translations: res.translations,
+			translatedFullText: res.translatedFullText,
+			showTranslationOverlay: true,
+			translateError: ''
+		};
+	}
+
+	async pinLensSelection(): Promise<void> {
+		const c = this.lens;
+		if (!c) return;
+		await this.pinSelectionRect(c.connector, c.rect, c.canvasW, c.canvasH);
+	}
+
+	async pinSelectionRect(
+		connector: string,
+		rect: CaptureRect,
+		canvasW: number,
+		canvasH: number
+	): Promise<void> {
+		const targetConn = connector || this.activeOutputConnector;
+		const out = this.getOutputInfo(targetConn);
+		const privDir = await ensurePrivateRuntimeCaptureDirAsync();
+		const pinPath = `${privDir}/pin-${Date.now()}-${++this.#seq}.png`;
+
+		const matchingLens =
+			this.lens?.cropPath &&
+			this.lens.connector === out.connector &&
+			Math.round(this.lens.rect.x) === Math.round(rect.x) &&
+			Math.round(this.lens.rect.y) === Math.round(rect.y) &&
+			Math.round(this.lens.rect.w) === Math.round(rect.w) &&
+			Math.round(this.lens.rect.h) === Math.round(rect.h)
+				? this.lens
+				: null;
+
+		let frozenImg = out.frozenImage ?? null;
+		let loadedFresh = false;
+		let sub: ImageHandle | null = null;
+		let ok = false;
+		try {
+			if (matchingLens?.cropPath) {
+				ok = await this.#copyFileAsync(matchingLens.cropPath, pinPath, true);
+			}
+			if (!ok) {
+				if (!frozenImg && out.frozenPath) {
+					frozenImg = await loadImage(out.frozenPath);
+					loadedFresh = true;
+				}
+				if (frozenImg) {
+					const { width: imgW, height: imgH } = getImageSize(frozenImg);
+					if (imgW > 0 && imgH > 0 && canvasW > 0 && canvasH > 0) {
+						const sx = imgW / canvasW;
+						const sy = imgH / canvasH;
+						const px = Math.max(0, Math.min(imgW - 1, Math.round(rect.x * sx)));
+						const py = Math.max(0, Math.min(imgH - 1, Math.round(rect.y * sy)));
+						const pw = Math.max(1, Math.min(imgW - px, Math.round(rect.w * sx)));
+						const ph = Math.max(1, Math.min(imgH - py, Math.round(rect.h * sy)));
+						sub = cropImage(frozenImg, px, py, pw, ph);
+						await saveImagePng(sub, pinPath, { mode: 0o600 });
+						ok = true;
+					}
+				}
+			}
+		} catch {
+			ok = false;
+		} finally {
+			if (sub) releaseImage(sub);
+			if (loadedFresh && frozenImg) releaseImage(frozenImg);
+		}
+
+		if (!ok) {
+			unlinkSafe(pinPath);
+			this.notify('error', 'Pin Failed', 'Could not crop region for pin');
+			return;
+		}
+
+		const monW = Math.max(320, out.logicalW || canvasW || 1920);
+		const monH = Math.max(240, out.logicalH || canvasH || 1080);
+		const rawW = Math.max(72, Math.round(rect.w));
+		const rawH = Math.max(48, Math.round(rect.h));
+		const fitScale = Math.min(1, 440 / rawW, 320 / rawH);
+		const baseWidth = Math.max(88, Math.round(rawW * fitScale));
+		const baseHeight = Math.max(56, Math.round(rawH * fitScale));
+
+		const pin: PinnedSnip = {
+			id: ++this.#seq,
+			path: pinPath,
+			connector: out.connector,
+			x: Math.round(Math.max(12, Math.min(monW - baseWidth - 12, rect.x))),
+			y: Math.round(Math.max(12, Math.min(monH - baseHeight - 12, rect.y))),
+			width: baseWidth,
+			height: baseHeight,
+			baseWidth,
+			baseHeight,
+			scale: 1,
+			dimmed: false,
+			hasText: Boolean(matchingLens?.fullText.trim())
+		};
+
+		let nextList = [...this.pinnedSnips, pin];
+		while (nextList.length > 8) {
+			const evicted = nextList.shift();
+			if (evicted) unlinkSafe(evicted.path);
+		}
+		this.pinnedSnips = nextList;
+		this.closeToolbar();
+		this.notify('success', 'Pinned to Screen', 'Drag to move · Scroll to resize');
+	}
+
+	movePinnedSnip(id: number, x: number, y: number): void {
+		const idx = this.pinnedSnips.findIndex((p) => p.id === id);
+		if (idx < 0) return;
+		const pin = this.pinnedSnips[idx];
+		const compOut = this.getCompositor()?.outputs?.find((o) => o.name === pin.connector);
+		const monW = Math.max(320, compOut?.width || this.getOutputInfo(pin.connector).logicalW || 1920);
+		const monH = Math.max(240, compOut?.height || this.getOutputInfo(pin.connector).logicalH || 1080);
+		const nx = Math.round(Math.max(0, Math.min(monW - Math.min(pin.width + 16, monW - 12), x)));
+		const ny = Math.round(Math.max(0, Math.min(monH - Math.min(pin.height + 16, monH - 12), y)));
+		const next = [...this.pinnedSnips];
+		next[idx] = { ...pin, x: nx, y: ny };
+		this.pinnedSnips = next;
+	}
+
+	scalePinnedSnip(id: number, deltaScale: number): void {
+		const idx = this.pinnedSnips.findIndex((p) => p.id === id);
+		if (idx < 0) return;
+		const pin = this.pinnedSnips[idx];
+		const nextScale = Math.max(0.5, Math.min(2.0, Math.round((pin.scale + deltaScale) * 20) / 20));
+		if (nextScale === pin.scale) return;
+		const width = Math.max(72, Math.round(pin.baseWidth * nextScale));
+		const height = Math.max(48, Math.round(pin.baseHeight * nextScale));
+		const next = [...this.pinnedSnips];
+		next[idx] = { ...pin, scale: nextScale, width, height };
+		this.pinnedSnips = next;
+	}
+
+	togglePinOpacity(id: number): void {
+		const idx = this.pinnedSnips.findIndex((p) => p.id === id);
+		if (idx < 0) return;
+		const next = [...this.pinnedSnips];
+		next[idx] = { ...next[idx], dimmed: !next[idx].dimmed };
+		this.pinnedSnips = next;
+	}
+
+	snapPinCorner(id: number): void {
+		const idx = this.pinnedSnips.findIndex((p) => p.id === id);
+		if (idx < 0) return;
+		const pin = this.pinnedSnips[idx];
+		const compOut = this.getCompositor()?.outputs?.find((o) => o.name === pin.connector);
+		const monW = Math.max(320, compOut?.width || this.getOutputInfo(pin.connector).logicalW || 1920);
+		const monH = Math.max(240, compOut?.height || this.getOutputInfo(pin.connector).logicalH || 1080);
+		const m = 18;
+		const frameW = pin.width + 12;
+		const frameH = pin.height + 12;
+		const corners = [
+			{ x: monW - frameW - m, y: m + 42 },
+			{ x: monW - frameW - m, y: monH - frameH - m },
+			{ x: m, y: monH - frameH - m },
+			{ x: m, y: m + 42 }
+		];
+		let curIdx = 0;
+		let bestDist = Infinity;
+		for (let i = 0; i < corners.length; i++) {
+			const d = Math.hypot(pin.x - corners[i].x, pin.y - corners[i].y);
+			if (d < bestDist) {
+				bestDist = d;
+				curIdx = i;
+			}
+		}
+		const target = bestDist < 24 ? corners[(curIdx + 1) % corners.length] : corners[0];
+		const next = [...this.pinnedSnips];
+		next[idx] = {
+			...pin,
+			x: Math.round(Math.max(m, Math.min(monW - frameW - m, target.x))),
+			y: Math.round(Math.max(m, Math.min(monH - frameH - m, target.y)))
+		};
+		this.pinnedSnips = next;
+	}
+
+	async copyPinnedSnip(id: number): Promise<void> {
+		const pin = this.pinnedSnips.find((p) => p.id === id);
+		if (!pin) return;
+		const ok = await copyPngFileToClipboard(pin.path);
+		if (ok) this.notify('success', 'Pinned Image Copied', 'Copied to clipboard');
+	}
+
+	async ocrPinnedSnip(id: number): Promise<void> {
+		const pin = this.pinnedSnips.find((p) => p.id === id);
+		if (!pin) return;
+		await this.runOcrOnImageFile(pin.path);
+	}
+
+	async savePinnedSnip(id: number): Promise<void> {
+		const pin = this.pinnedSnips.find((p) => p.id === id);
+		if (!pin) return;
+		const dir = await this.#screenshotsDir();
+		const dest = `${dir}/pinned_${timestampSlug()}.png`;
+		const ok = await this.#copyFileAsync(pin.path, dest, false);
+		if (ok) {
+			this.notify('success', 'Pinned Snip Saved', dest.replace(getHomeDir(), '~'));
+		} else {
+			this.notify('error', 'Save Failed', 'Could not save pinned image');
+		}
+	}
+
+	closePinnedSnip(id: number): void {
+		const target = this.pinnedSnips.find((p) => p.id === id);
+		if (!target) return;
+		this.pinnedSnips = this.pinnedSnips.filter((p) => p.id !== id);
+		unlinkSafe(target.path);
+	}
+
+	closeAllPinnedSnips(): void {
+		const prev = this.pinnedSnips;
+		if (prev.length === 0) return;
+		this.pinnedSnips = [];
+		for (const p of prev) unlinkSafe(p.path);
 	}
 }
 

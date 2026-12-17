@@ -236,22 +236,61 @@ function createGjsSocketAdapter(): SocketAdapter {
 
 			return new Promise<UnixSocket>((resolve, reject) => {
 				const client = new Gio.SocketClient();
-				if (opts?.timeoutMs !== undefined && opts.timeoutMs > 0) {
-					client.set_timeout?.(Math.max(1, Math.ceil(opts.timeoutMs / 1000)));
-				}
 				const { cancellable, dispose } = bindAbortToCancellable(opts?.signal);
+				let timedOut = false;
+				let timerId: number | null = null;
+				const clearConnectTimer = () => {
+					if (timerId !== null) {
+						const id = timerId;
+						timerId = null;
+						try {
+							GLib.source_remove?.(id);
+						} catch {
+							// ignore
+						}
+					}
+				};
+				if (opts?.timeoutMs !== undefined && opts.timeoutMs > 0) {
+					timerId = GLib.timeout_add(
+						GLib.PRIORITY_DEFAULT ?? 0,
+						Math.max(1, Math.round(opts.timeoutMs)),
+						() => {
+							timerId = null;
+							timedOut = true;
+							try {
+								cancellable?.cancel?.();
+							} catch {
+								// ignore
+							}
+							return GLib.SOURCE_REMOVE ?? false;
+						}
+					);
+				}
 				try {
 					const addr = newUnixAddr(sockPath);
 					client.connect_async(addr, cancellable, (_c: any, res: any) => {
+						clearConnectTimer();
 						dispose();
 						try {
 							const conn = client.connect_finish(res);
+							try {
+								conn.get_socket?.()?.set_timeout?.(0);
+							} catch {
+								// ignore
+							}
 							resolve(createGjsSocketWrapper(conn, Gio, GLib));
 						} catch (err) {
-							reject(err);
+							if (timedOut) {
+								reject(
+									new Error(`Socket connection timed out after ${opts?.timeoutMs}ms`)
+								);
+							} else {
+								reject(err);
+							}
 						}
 					});
 				} catch (err) {
+					clearConnectTimer();
 					dispose();
 					reject(err);
 				}

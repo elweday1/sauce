@@ -10,7 +10,7 @@ import { subscribeDbusSignal } from '#sys/dbus';
 import { apps, paths, type DesktopAppInfo } from '#sys/desktop';
 import { getStateDir, JsonStore } from '#sys/storage';
 import type { ModuleContext } from '#host';
-import { launchDesktopApp } from '#ui';
+import { launchDesktopApp, resolveWindowDecoration, type WindowDecoration } from '#ui';
 import type {
 	AudioContract,
 	AudioStreamInfo,
@@ -19,6 +19,21 @@ import type {
 	WindowInfo,
 	WindowThumbsContract
 } from './deps.types.ts';
+
+export type DockEntryAudioState =
+	| {
+			readonly source: 'decorator';
+			readonly muted: boolean;
+			readonly audible: boolean;
+			readonly label?: string;
+			readonly toggleMute?: () => void | Promise<void>;
+	  }
+	| {
+			readonly source: 'audio';
+			readonly muted: boolean;
+			readonly audible: boolean;
+			readonly stream: AudioStreamInfo;
+	  };
 
 export type DockPosition = 'bottom' | 'left' | 'right';
 export type DockVisibility = 'always' | 'dodge-windows' | 'auto-hide';
@@ -201,13 +216,14 @@ export function parseDockConfig(rawInput: Record<string, unknown> = {}): DockCon
 }
 
 /**
- * Pure consolidation helper merging pinned app IDs and live compositor windows by normalized `appId`.
+ * Pure consolidation helper merging pinned `.desktop` app IDs and live compositor windows by normalized `appId`.
  */
 export function consolidateDockEntries(
 	pinnedIds: readonly string[],
 	windows: readonly WindowInfo[],
 	resolveDesktop: (appId: string) => ResolvedDesktopApp | null,
-	unityByKey?: Readonly<Record<string, UnityLauncherState>>
+	unityByKey?: Readonly<Record<string, UnityLauncherState>>,
+	resolveDecor?: (win: WindowInfo) => WindowDecoration | null
 ): DockAppEntry[] {
 	const byKey = new Map<string, DockAppEntry>();
 	const order: string[] = [];
@@ -256,11 +272,28 @@ export function consolidateDockEntries(
 		entry.indicatorDots = Math.min(3, entry.runningCount);
 		if (win.focused) entry.focused = true;
 		if (win.urgent) entry.urgent = true;
-		if (win.iconName) {
-			const isDynamicPng = win.iconName.startsWith('/');
-			if (isDynamicPng || (!entry.desktopId && entry.iconName === 'application-x-executable')) {
+
+		const decor = resolveDecor?.(win) ?? null;
+		if (decor) {
+			if (typeof decor.badgeCount === 'number' && decor.badgeCount > entry.badgeCount) {
+				entry.badgeCount = Math.round(decor.badgeCount);
+			}
+			if (decor.badgeDot) {
+				entry.urgent = true;
+			}
+		}
+
+		const dynamicIcon = decor?.iconPath?.trim() || null;
+		const effectiveIcon = dynamicIcon || win.iconName || null;
+		if (effectiveIcon) {
+			const isDynamicPng = effectiveIcon.startsWith('/');
+			const hasDecoratorIcon = Boolean(dynamicIcon);
+			if (
+				(isDynamicPng && (!entry.desktopId || hasDecoratorIcon)) ||
+				(!entry.desktopId && entry.iconName === 'application-x-executable')
+			) {
 				if (win.focused || entry.windows.length === 1 || entry.iconName === 'application-x-executable') {
-					entry.iconName = win.iconName;
+					entry.iconName = effectiveIcon;
 					entry.gicon = null;
 				}
 			}
@@ -324,13 +357,17 @@ export class DockStore {
 	inputMode = $state.raw<InputModeContract | null>(null);
 	thumbs = $state.raw<WindowThumbsContract | null>(null);
 	audio = $state.raw<AudioContract | null>(null);
+	#capRevision = $state(0);
+	#capUnsubs: Array<() => void> = [];
 
 	get resolvedThumbs(): WindowThumbsContract | null {
-		return this.thumbs ?? this.ctx?.useOptional<WindowThumbsContract>('window-thumbs') ?? null;
+		void this.#capRevision;
+		return this.ctx?.useOptional<WindowThumbsContract>('window-thumbs') ?? this.thumbs ?? null;
 	}
 
 	get resolvedAudio(): AudioContract | null {
-		return this.audio ?? this.ctx?.useOptional<AudioContract>('audio') ?? null;
+		void this.#capRevision;
+		return this.ctx?.useOptional<AudioContract>('audio') ?? this.audio ?? null;
 	}
 
 	#desktopIndex: Map<string, ResolvedDesktopApp> | null = null;
@@ -347,7 +384,8 @@ export class DockStore {
 			this.pinnedIds,
 			windows,
 			(id) => this.resolveDesktopApp(id),
-			this.#unityByKey
+			this.#unityByKey,
+			(win) => resolveWindowDecoration(win)
 		);
 	});
 
@@ -448,6 +486,26 @@ export class DockStore {
 		this.userSuppressed = false;
 		this.shownOnAnyMonitor = false;
 
+		this.#clearCapListeners();
+		if (typeof ctx?.on === 'function') {
+			const bumpCaps = () => {
+				this.#capRevision += 1;
+			};
+			this.#capUnsubs.push(
+				ctx.on('host:module-enabled', bumpCaps),
+				ctx.on('host:module-disabled', bumpCaps),
+				ctx.on('host:module-reloaded', bumpCaps),
+				ctx.on('host:started', bumpCaps),
+				ctx.on('dock:toggle-pin', (ev) => {
+					const rawAppId = (ev as { appId?: unknown } | null)?.appId;
+					if (typeof rawAppId === 'string' && rawAppId.trim()) {
+						this.refreshDesktopCache();
+						this.togglePin(rawAppId.trim());
+					}
+				})
+			);
+		}
+
 		const persisted = getDockPinStore().current;
 		if (Array.isArray(persisted?.pinned)) {
 			this.pinnedIds = [...persisted.pinned];
@@ -458,6 +516,17 @@ export class DockStore {
 		this.#subscribeUnityLauncher();
 		this.#appsWatchUnsub?.();
 		this.#appsWatchUnsub = apps.watchInstalled(() => this.refreshDesktopCache());
+	}
+
+	#clearCapListeners(): void {
+		for (const unsub of this.#capUnsubs) {
+			try {
+				unsub();
+			} catch {
+				// ignore
+			}
+		}
+		this.#capUnsubs = [];
 	}
 
 	updateConfig(rawConfig: Record<string, unknown>): void {
@@ -471,6 +540,7 @@ export class DockStore {
 
 	teardown(): void {
 		this.#cancelDesktopIndexWarmup();
+		this.#clearCapListeners();
 		this.#unsubscribeUnityLauncher();
 		this.#appsWatchUnsub?.();
 		this.#appsWatchUnsub = null;
@@ -573,6 +643,10 @@ export class DockStore {
 					.toLowerCase();
 				if (execBin && !GENERIC_EXECS.has(execBin) && !index.has(execBin)) {
 					index.set(execBin, record);
+				}
+				const wmClassKey = info.startupWmClass ? normalizeAppKey(info.startupWmClass) : '';
+				if (wmClassKey && !GENERIC_TAILS.has(wmClassKey) && !index.has(wmClassKey)) {
+					index.set(wmClassKey, record);
 				}
 			}
 		} catch {
@@ -889,11 +963,57 @@ export class DockStore {
 		return fallback;
 	}
 
+	resolveEntryAudioState(entry: DockAppEntry): DockEntryAudioState | null {
+		if (entry.windows.length > 0) {
+			let ownedByDecorator = false;
+			let mutedFallback: DockEntryAudioState | null = null;
+			const ordered = [...entry.windows].sort((a, b) => Number(b.focused) - Number(a.focused));
+			for (const win of ordered) {
+				const decorAudio = resolveWindowDecoration(win).audio;
+				if (!decorAudio) continue;
+				if (decorAudio.owned) ownedByDecorator = true;
+				if (decorAudio.audible && !decorAudio.muted) {
+					return {
+						source: 'decorator',
+						muted: false,
+						audible: true,
+						label: decorAudio.label,
+						toggleMute: decorAudio.toggleMute
+					};
+				}
+				if ((decorAudio.audible || decorAudio.muted) && !mutedFallback) {
+					mutedFallback = {
+						source: 'decorator',
+						muted: Boolean(decorAudio.muted),
+						audible: Boolean(decorAudio.audible),
+						label: decorAudio.label,
+						toggleMute: decorAudio.toggleMute
+					};
+				}
+			}
+			if (mutedFallback) return mutedFallback;
+			if (ownedByDecorator) return null;
+		}
+		const stream = this.findAudioStream(entry);
+		if (!stream) return null;
+		return {
+			source: 'audio',
+			muted: Boolean(stream.muted),
+			audible: Boolean(stream.active),
+			stream
+		};
+	}
+
 	async toggleEntryAudioMute(entry: DockAppEntry): Promise<void> {
+		const state = this.resolveEntryAudioState(entry);
+		if (!state) return;
+		if (state.source === 'decorator') {
+			await state.toggleMute?.();
+			return;
+		}
 		const audioApi = this.resolvedAudio;
-		const st = this.findAudioStream(entry);
-		if (!audioApi || !st) return;
-		await audioApi.toggleStreamMute(st.id);
+		if (!audioApi) return;
+		await audioApi.toggleStreamMute(state.stream.id);
 	}
 
 	launchAppWithFiles(appId: string, files: readonly string[]): boolean {

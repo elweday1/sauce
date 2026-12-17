@@ -4,6 +4,10 @@ export interface MediaPlayerInfo {
 	readonly busName: string;
 	readonly identity: string;
 	readonly desktopEntry?: string;
+	readonly pid?: number | null;
+	readonly tabId?: number;
+	readonly url?: string;
+	readonly source?: 'mpris' | 'browser';
 	readonly playing: boolean;
 	readonly title: string;
 	readonly artist: string;
@@ -37,7 +41,7 @@ export interface MediaContract {
 	readonly volume?: number | null;
 	readonly canRaise?: boolean;
 	readonly canQuit?: boolean;
-	playPause(): Promise<void>;
+	playPause(busName?: string): Promise<void>;
 	next(): Promise<void>;
 	prev(): Promise<void>;
 	seek(sec: number): Promise<void>;

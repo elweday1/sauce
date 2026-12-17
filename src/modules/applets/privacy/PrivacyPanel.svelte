@@ -3,17 +3,21 @@
 		AudioContract,
 		AudioPrivacyApp,
 		AudioStreamInfo,
+		BrowserContract,
+		BrowserPrivacyEntry,
 		CastSessionInfo,
 		CompositorContract,
 		LocationContract,
 		WindowInfo
 	} from './deps.types.ts';
 	import { icons } from '#sys/desktop';
+	import { existsSync } from '#sys/fs';
 	import { announce } from '#ui/a11y';
 	import { scaleDuration } from '#ui/motion';
 	import { setup } from '#ui/surface';
 	import type { ModuleContext, PresentationMode } from '#host';
 	import {
+		CoverImage,
 		createWmBusClient,
 		getSharedWmBusClient,
 		MatIcon,
@@ -31,7 +35,8 @@
 		ctx,
 		audio: audioProp,
 		compositor: compositorProp,
-		location: locationProp
+		location: locationProp,
+		browser: browserProp
 	}: {
 		presentation?: PresentationMode;
 		active?: boolean;
@@ -41,10 +46,34 @@
 		audio?: AudioContract | null;
 		compositor?: CompositorContract | null;
 		location?: LocationContract | null;
+		browser?: BrowserContract | null;
 	} = $props();
 
+	let browserRev = $state(0);
 	const resolvedCtx = $derived(ctx ?? getPrivacyContext());
+	$effect(() => {
+		const c = resolvedCtx;
+		if (!c?.on) return;
+		const bump = () => {
+			browserRev += 1;
+		};
+		const offEn = c.on('host:module-enabled', bump);
+		const offDis = c.on('host:module-disabled', bump);
+		const offRel = c.on('host:module-reloaded', bump);
+		const offStart = c.on('host:started', bump);
+		return () => {
+			offEn();
+			offDis();
+			offRel();
+			offStart();
+		};
+	});
+
 	const audio = $derived(audioProp ?? resolvedCtx?.useOptional<AudioContract>('audio') ?? null);
+	const browser = $derived.by<BrowserContract | null>(() => {
+		void browserRev;
+		return browserProp ?? resolvedCtx?.useOptional<BrowserContract>('browser') ?? null;
+	});
 	const directCompositor = $derived(
 		compositorProp ?? resolvedCtx?.useOptional<CompositorContract>('compositor') ?? null
 	);
@@ -106,6 +135,12 @@
 	const screenApps = $derived(
 		[...new Set(privacy.apps.filter((a) => a.kind === 'screen').map((a) => a.name).filter(Boolean))]
 	);
+	const browserPrivacyEntries = $derived<BrowserPrivacyEntry[]>(
+		browser?.connected ? (browser.privacyEntries ?? []) : []
+	);
+	const browserMicEntries = $derived(browserPrivacyEntries.filter((e) => e.mic));
+	const browserCameraEntries = $derived(browserPrivacyEntries.filter((e) => e.camera));
+	const browserScreenEntries = $derived(browserPrivacyEntries.filter((e) => e.screen));
 
 	const screencast = $derived(compositor?.screencast ?? null);
 	const casts = $derived<CastSessionInfo[]>(screencast?.casts ?? []);
@@ -127,22 +162,30 @@
 	);
 	const windows = $derived<WindowInfo[]>(compositor?.windows ?? []);
 
-	const micVisible = $derived(privacy.micActive || Boolean(audio));
+	const micVisible = $derived(privacy.micActive || Boolean(audio) || browserMicEntries.length > 0);
 	const cameraBlocked = $derived(Boolean(privacy.cameraBlocked));
 	const cameraCanBlock = $derived(Boolean(privacy.cameraCanBlock || cameraBlocked));
 	const cameraCanKill = $derived(Boolean(privacy.cameraCanKill || cameraCanBlock));
-	const cameraVisible = $derived(privacy.cameraActive || cameraBlocked);
+	const cameraVisible = $derived(
+		privacy.cameraActive || cameraBlocked || browserCameraEntries.length > 0
+	);
 
 	const screenBlocked = $derived(Boolean(privacy.screenBlocked));
 	const screenCanBlock = $derived(Boolean(privacy.screenCanBlock || screenBlocked));
-	const screenVisible = $derived(privacy.screenShareActive || screenBlocked || casts.length > 0);
+	const screenVisible = $derived(
+		privacy.screenShareActive || screenBlocked || casts.length > 0 || browserScreenEntries.length > 0
+	);
 
 	const locationActive = $derived(Boolean(location?.inUse));
 	const locationBlocked = $derived(Boolean(location?.blocked));
 	const locationVisible = $derived(locationActive || locationBlocked);
 
 	const anySensor = $derived(
-		privacy.micActive || cameraVisible || screenVisible || locationVisible
+		privacy.micActive ||
+			cameraVisible ||
+			screenVisible ||
+			locationVisible ||
+			browserMicEntries.length > 0
 	);
 
 	const singleCast = $derived(casts.length === 1 ? casts[0] : null);
@@ -230,6 +273,16 @@
 
 	const micSubtitle = $derived.by(() => {
 		if (audio?.micMuted) return 'Muted';
+		if (browserMicEntries.length > 0 && activeRecorders.length <= 1) {
+			const siteNames =
+				micApps.length > 0
+					? micApps.join(', ')
+					: browserMicEntries
+							.map((e) => e.siteName || e.hostname)
+							.filter(Boolean)
+							.join(', ');
+			if (siteNames) return activeRecorders[0]?.muted ? `${siteNames} · Muted` : siteNames;
+		}
 		if (activeRecorders.length === 1) {
 			const rec = activeRecorders[0];
 			return rec.muted ? `${rec.name} · Muted` : rec.name;
@@ -240,14 +293,24 @@
 	});
 
 	const cameraSubtitle = $derived.by(() => {
-		const names = cameraApps.join(', ');
+		const names =
+			cameraApps.join(', ') ||
+			browserCameraEntries
+				.map((e) => e.siteName || e.hostname)
+				.filter(Boolean)
+				.join(', ');
 		if (cameraBlocked) return names ? `Paused · ${names}` : 'Paused';
 		if (!cameraCanBlock && !cameraCanKill) return names ? `${names} · Direct` : 'Direct device';
 		return names || 'Active';
 	});
 
 	const screenSubtitle = $derived.by(() => {
-		const names = screenApps.join(', ');
+		const names =
+			screenApps.join(', ') ||
+			browserScreenEntries
+				.map((e) => e.siteName || e.hostname)
+				.filter(Boolean)
+				.join(', ');
 		if (screenBlocked) return names ? `Paused · ${names}` : 'Paused';
 		if (singleCast) {
 			return describeCastTarget(singleCast);
@@ -255,6 +318,27 @@
 		if (casts.length > 1) return `${casts.length} streams`;
 		return names || 'Sharing';
 	});
+
+	function focusBrowserEntry(entry: BrowserPrivacyEntry): void {
+		if (browser?.connected) {
+			void browser.tabAction(entry.tabId, 'focus');
+		}
+		const entryTitle = entry.title.trim().toLowerCase();
+		const entryHost = entry.hostname.trim().toLowerCase();
+		const entrySite = (entry.siteName || entry.hostname).trim().toLowerCase();
+		const matchedWin =
+			windows.find((w) => {
+				const wTitle = (w.title ?? '').trim().toLowerCase();
+				const wApp = (w.appId ?? '').trim().toLowerCase();
+				if (entryTitle && wTitle.includes(entryTitle)) return true;
+				if (entryHost && (wApp.includes(entryHost) || wTitle.includes(entryHost))) return true;
+				if (entrySite && (wTitle.includes(entrySite) || wApp.includes(entrySite))) return true;
+				return false;
+			}) ?? null;
+		if (matchedWin) {
+			resolvedCtx?.emit?.('wm:focus-window', { id: matchedWin.id });
+		}
+	}
 
 	async function toggleMicMute() {
 		if (!audio || busyMic) return;
@@ -415,6 +499,74 @@
 		};
 	});
 </script>
+
+{#snippet browserSiteRows(entries: readonly BrowserPrivacyEntry[], kind: 'mic' | 'camera' | 'screen')}
+	<box class="priv-tray" orientation="vertical" spacing={2}>
+		{#each entries as entry (`${kind}-${entry.tabId}`)}
+			{@const siteLabel = entry.siteName || entry.hostname || entry.origin || 'Browser Tab'}
+			{@const validIcon = entry.iconPath && existsSync(entry.iconPath) ? entry.iconPath : null}
+			{@const sensorIcon = kind === 'mic' ? 'mic' : kind === 'camera' ? 'videocam' : 'screen_share'}
+			{@const sensorClass =
+				kind === 'mic' ? 'priv-mic-icon' : kind === 'camera' ? 'priv-cam-icon' : 'priv-screen-icon'}
+			<button
+				class="shell-list-btn priv-target-btn"
+				focusable
+				aria-label={`Focus ${siteLabel} tab`}
+				tooltip={entry.title
+					? `${siteLabel} — ${entry.title} · Click to focus tab`
+					: `${siteLabel} · Click to focus tab`}
+				onclick={() => focusBrowserEntry(entry)}
+			>
+				<box spacing={8} valign="center" hexpand>
+					<box
+						class="priv-app-icon-box"
+						width-request={22}
+						height-request={22}
+						hexpand={false}
+						vexpand={false}
+						halign="center"
+						valign="center"
+					>
+						{#if validIcon}
+							<CoverImage
+								file={validIcon}
+								width={16}
+								height={16}
+								radius={4}
+								label={`${siteLabel} icon`}
+							/>
+						{:else}
+							<MatIcon name={sensorIcon} size={14} center class={sensorClass} />
+						{/if}
+					</box>
+					<box orientation="vertical" spacing={0} hexpand valign="center">
+						<label
+							xalign={0}
+							ellipsize="end"
+							width-chars={1}
+							max-width-chars={isPopover ? 20 : 40}
+							class="priv-app-name"
+						>
+							{siteLabel}
+						</label>
+						{#if entry.title && entry.title.trim().toLowerCase() !== siteLabel.trim().toLowerCase()}
+							<label
+								xalign={0}
+								ellipsize="end"
+								width-chars={1}
+								max-width-chars={isPopover ? 20 : 40}
+								class="shell-pop-sub"
+							>
+								{entry.title}
+							</label>
+						{/if}
+					</box>
+					<MatIcon name="open_in_new" size={13} class="shell-muted" />
+				</box>
+			</button>
+		{/each}
+	</box>
+{/snippet}
 
 {#snippet castWindowRow(win: WindowInfo)}
 	{@const isTarget =
@@ -695,6 +847,9 @@
 						{/if}
 					</box>
 				{/if}
+				{#if browserMicEntries.length > 0}
+					{@render browserSiteRows(browserMicEntries, 'mic')}
+				{/if}
 			</box>
 		{/if}
 
@@ -703,84 +858,89 @@
 			{#if micVisible}
 				<box class="priv-divider" />
 			{/if}
-			<box class="priv-row-static" spacing={8} valign="center" hexpand>
-				<box spacing={9} valign="center" hexpand>
-					<box
-						class="priv-badge-icon"
-						class:priv-cam-bg={privacy.cameraActive && !cameraBlocked}
-						width-request={30}
-						height-request={30}
-						hexpand={false}
-						vexpand={false}
-						halign="center"
-						valign="center"
-					>
-						<MatIcon
-							name={cameraBlocked ? 'videocam_off' : 'videocam'}
-							size={15}
-							filled={privacy.cameraActive && !cameraBlocked}
-							center
-							class={privacy.cameraActive && !cameraBlocked ? 'priv-cam-icon' : 'shell-muted'}
-						/>
-					</box>
-					<box orientation="vertical" spacing={0} hexpand valign="center">
-						<label xalign={0} class="priv-row-title">Camera</label>
-						<label
-							xalign={0}
-							class="shell-pop-sub"
-							ellipsize="end"
-							width-chars={1}
-							max-width-chars={isPopover ? 16 : 42}
-						>
-							{cameraSubtitle}
-						</label>
-					</box>
-				</box>
-
-				<box spacing={4} valign="center" hexpand={false}>
-					{#if cameraBlocked && audio?.toggleCameraBlock}
-						<button
-							class="priv-action-chip on"
-							disabled={busyCamera}
+			<box orientation="vertical" spacing={4}>
+				<box class="priv-row-static" spacing={8} valign="center" hexpand>
+					<box spacing={9} valign="center" hexpand>
+						<box
+							class="priv-badge-icon"
+							class:priv-cam-bg={privacy.cameraActive && !cameraBlocked}
+							width-request={30}
+							height-request={30}
+							hexpand={false}
+							vexpand={false}
+							halign="center"
 							valign="center"
-							focusable
-							aria-pressed={true}
-							aria-label="Resume camera"
-							tooltip="Resume camera access"
-							onclick={() => void toggleCameraPause()}
 						>
-							Resume
-						</button>
-					{:else}
-						{#if cameraCanBlock && audio?.toggleCameraBlock}
+							<MatIcon
+								name={cameraBlocked ? 'videocam_off' : 'videocam'}
+								size={15}
+								filled={privacy.cameraActive && !cameraBlocked}
+								center
+								class={privacy.cameraActive && !cameraBlocked ? 'priv-cam-icon' : 'shell-muted'}
+							/>
+						</box>
+						<box orientation="vertical" spacing={0} hexpand valign="center">
+							<label xalign={0} class="priv-row-title">Camera</label>
+							<label
+								xalign={0}
+								class="shell-pop-sub"
+								ellipsize="end"
+								width-chars={1}
+								max-width-chars={isPopover ? 16 : 42}
+							>
+								{cameraSubtitle}
+							</label>
+						</box>
+					</box>
+
+					<box spacing={4} valign="center" hexpand={false}>
+						{#if cameraBlocked && audio?.toggleCameraBlock}
 							<button
-								class="priv-action-chip"
+								class="priv-action-chip on"
 								disabled={busyCamera}
 								valign="center"
 								focusable
-								aria-pressed={false}
-								aria-label="Pause camera access until resumed"
-								tooltip="Pause camera until resumed"
+								aria-pressed={true}
+								aria-label="Resume camera"
+								tooltip="Resume camera access"
 								onclick={() => void toggleCameraPause()}
 							>
-								Pause
+								Resume
 							</button>
+						{:else}
+							{#if cameraCanBlock && audio?.toggleCameraBlock}
+								<button
+									class="priv-action-chip"
+									disabled={busyCamera}
+									valign="center"
+									focusable
+									aria-pressed={false}
+									aria-label="Pause camera access until resumed"
+									tooltip="Pause camera until resumed"
+									onclick={() => void toggleCameraPause()}
+								>
+									Pause
+								</button>
+							{/if}
+							{#if cameraCanKill && audio?.killCameraShare}
+								<button
+									class="priv-action-chip danger"
+									disabled={busyCamera}
+									valign="center"
+									focusable
+									aria-label="Stop camera share"
+									tooltip="Stop camera share"
+									onclick={() => void stopCameraShare()}
+								>
+									Stop
+								</button>
+							{/if}
 						{/if}
-						{#if cameraCanKill && audio?.killCameraShare}
-							<button
-								class="priv-action-chip danger"
-								disabled={busyCamera}
-								valign="center"
-								focusable
-								aria-label="Stop camera share"
-								tooltip="Stop camera share"
-								onclick={() => void stopCameraShare()}
-							>
-								Stop
-							</button>
-						{/if}
-					{/if}
+					</box>
 				</box>
+				{#if browserCameraEntries.length > 0}
+					{@render browserSiteRows(browserCameraEntries, 'camera')}
+				{/if}
 			</box>
 		{/if}
 
@@ -1093,6 +1253,10 @@
 							</box>
 						{/if}
 					</revealer>
+				{/if}
+
+				{#if browserScreenEntries.length > 0}
+					{@render browserSiteRows(browserScreenEntries, 'screen')}
 				{/if}
 			</box>
 		{/if}

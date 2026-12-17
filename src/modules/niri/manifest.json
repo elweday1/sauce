@@ -3,6 +3,7 @@
   "provides": "compositor",
   "priority": 100,
   "optional": {
+    "capabilities": ["browser"],
     "binaries": [
       {
         "bin": "niri",

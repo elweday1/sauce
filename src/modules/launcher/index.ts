@@ -2,6 +2,7 @@ import { exec, which } from '#sys/process';
 import { parseCommandArgv, spawnInAppScope } from './app-scope.ts';
 import { defineSettings, owned, type ModuleBehavior, type ModuleContext } from '#host';
 import { createLauncherController, type LauncherController } from './controller.svelte.ts';
+import type { BrowserContract } from './deps.types.ts';
 import type { LauncherContract, SearchCategory } from './types.ts';
 import { createUnifiedLauncher } from './unified.svelte.ts';
 
@@ -17,6 +18,10 @@ export {
 	createUnifiedLauncher,
 	evaluateMathOrUnit,
 	fuzzyScore,
+	looksLikeNavigableUrl,
+	parseBrowserSearchScope,
+	type BrowserSearchScope,
+	type BrowserSearchScopeKind,
 	type CalcEvaluation
 } from './unified.svelte.ts';
 export type { LauncherController } from './controller.svelte.ts';
@@ -42,6 +47,8 @@ export interface LauncherOverlayState {
 	open: boolean;
 	tab: LauncherTabId;
 	openSeq: number;
+	initialQuery?: string;
+	selectAll?: boolean;
 }
 
 export const LAUNCHER_TABS: ReadonlyArray<{
@@ -61,7 +68,13 @@ export const LAUNCHER_TABS: ReadonlyArray<{
 let activeCtx: ModuleContext<LauncherModuleConfig> | null = null;
 let activeLauncher: LauncherContract | null = null;
 let activeController: LauncherController | null = null;
-let state: LauncherOverlayState = { open: false, tab: 'all', openSeq: 0 };
+let state: LauncherOverlayState = {
+	open: false,
+	tab: 'all',
+	openSeq: 0,
+	initialQuery: '',
+	selectAll: false
+};
 const listeners = new Set<(next: LauncherOverlayState) => void>();
 
 function notify(): void {
@@ -136,7 +149,8 @@ function launchExternalLauncher(cmd: string | string[]): void {
 
 /** Opens the built-in launcher overlay OR delegates to configured external launcher. */
 export async function openLauncher(
-	category?: string
+	category?: string,
+	opts?: { initialQuery?: string; selectAll?: boolean }
 ): Promise<{ open: boolean; external: boolean; tab: LauncherTabId }> {
 	const extCmd = getExternalLauncherCommand(activeCtx?.config);
 	const tab = normalizeLauncherTab(category);
@@ -144,7 +158,9 @@ export async function openLauncher(
 		launchExternalLauncher(extCmd);
 		return { open: true, external: true, tab };
 	}
-	state = { open: true, tab, openSeq: state.openSeq + 1 };
+	const initialQuery = typeof opts?.initialQuery === 'string' ? opts.initialQuery : '';
+	const selectAll = Boolean(opts?.selectAll);
+	state = { open: true, tab, openSeq: state.openSeq + 1, initialQuery, selectAll };
 	notify();
 	return { open: true, external: false, tab };
 }
@@ -153,9 +169,29 @@ export async function openLauncher(
 export function closeLauncher(): { open: boolean } {
 	if (!state.open) return { open: false };
 	activeController?.popToRoot();
-	state = { ...state, open: false };
+	state = { ...state, open: false, initialQuery: '', selectAll: false };
 	notify();
 	return { open: false };
+}
+
+async function openBrowserOmnibox(): Promise<{ open: boolean; external: boolean; tab: LauncherTabId }> {
+	const browser = activeCtx?.useOptional<BrowserContract>('browser');
+	return openLauncher('all', {
+		initialQuery: browser?.focusedTab?.url ?? '',
+		selectAll: true
+	});
+}
+
+async function reopenBrowserTab(
+	sessionId?: string
+): Promise<{ restored: boolean; sessionId: string | null }> {
+	const browser = activeCtx?.useOptional<BrowserContract>('browser');
+	const cleanId = typeof sessionId === 'string' && sessionId.trim() ? sessionId.trim() : undefined;
+	if (!browser?.connected) {
+		return { restored: false, sessionId: cleanId ?? null };
+	}
+	await browser.restoreSession(cleanId);
+	return { restored: true, sessionId: cleanId ?? null };
 }
 
 /** Sets the active launcher category tab while open. */
@@ -210,13 +246,27 @@ export const launcherModule: ModuleBehavior<LauncherModuleConfig> = {
 		}
 
 		const offOpen = ctx.on('launcher:open', (payload: unknown) => {
-			const category =
-				typeof payload === 'string'
-					? payload
-					: payload && typeof payload === 'object' && 'category' in payload
-						? String((payload as { category?: unknown }).category ?? '')
-						: undefined;
-			void openLauncher(category);
+			if (typeof payload === 'string') {
+				void openLauncher(payload);
+				return;
+			}
+			if (payload && typeof payload === 'object') {
+				const p = payload as { category?: unknown; initialQuery?: unknown; selectAll?: unknown };
+				const category = p.category !== undefined ? String(p.category ?? '') : undefined;
+				const initialQuery = typeof p.initialQuery === 'string' ? p.initialQuery : undefined;
+				const selectAll = typeof p.selectAll === 'boolean' ? p.selectAll : undefined;
+				void openLauncher(
+					category,
+					initialQuery !== undefined || selectAll !== undefined
+						? { initialQuery, selectAll }
+						: undefined
+				);
+				return;
+			}
+			void openLauncher(undefined);
+		});
+		const offOmnibox = ctx.on('launcher:omnibox', () => {
+			void openBrowserOmnibox();
 		});
 		const offClose = ctx.on('launcher:close', () => {
 			closeLauncher();
@@ -235,10 +285,11 @@ export const launcherModule: ModuleBehavior<LauncherModuleConfig> = {
 		});
 		return () => {
 			offOpen();
+			offOmnibox();
 			offClose();
 			offCloseAll();
 			offToggle();
-			state = { open: false, tab: 'all', openSeq: 0 };
+			state = { open: false, tab: 'all', openSeq: 0, initialQuery: '', selectAll: false };
 			listeners.clear();
 			activeController?.stop();
 			activeController = null;
@@ -399,6 +450,9 @@ export const launcherModule: ModuleBehavior<LauncherModuleConfig> = {
 		return {
 			toggle: (category?: string) => toggleLauncher(category),
 			open: (category?: string) => openLauncher(category),
+			omnibox: () => openBrowserOmnibox(),
+			'reopen-tab': (sessionId?: string) => reopenBrowserTab(sessionId),
+			reopenTab: (sessionId?: string) => reopenBrowserTab(sessionId),
 			close: () => closeLauncher(),
 			launchCommand: async (key: string, fallbackText?: string) => {
 				if (state.open && activeController?.activeFrame) {

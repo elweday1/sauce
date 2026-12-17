@@ -6,6 +6,7 @@
 
 import { defineSettings, owned, type ModuleBehavior, type ModuleContext } from '#host';
 import { captureEngine } from './capture-engine.svelte.ts';
+import { TRANSLATE_LANGUAGES } from './translate.ts';
 
 export const captureModule: ModuleBehavior = {
 	surfaces: {
@@ -23,11 +24,16 @@ export const captureModule: ModuleBehavior = {
 				id: 'workspace/capture',
 				category: 'workspace',
 				label: 'Screenshots & Recording',
-				description: 'Screenshot and recording folders, screen recorder backend, and OCR language',
+				description: 'Screenshots, screen recording, and Scan (Live Text OCR, Translate, QR & Lens)',
 				icon: 'screenshot_region',
 				order: 50,
 				keywords: [
 					'capture',
+					'lens',
+					'visual lens',
+					'live text',
+					'translate',
+					'pin',
 					'screenshot',
 					'screenshots',
 					'screen recording',
@@ -93,8 +99,8 @@ export const captureModule: ModuleBehavior = {
 			{
 				id: 'capture-ocr',
 				page: 'workspace/capture',
-				title: 'Text Recognition (OCR)',
-				description: 'Copy text from any region of the screen (requires tesseract)',
+				title: 'Lens, OCR & Translate',
+				description: 'Text extraction language and default in-place translation target (requires tesseract for OCR)',
 				order: 30,
 				fields: [
 					owned.text('ocrLang', 'eng', {
@@ -103,8 +109,22 @@ export const captureModule: ModuleBehavior = {
 							'Tesseract language code(s) for text extraction, e.g. eng, deu, or eng+ara (language packs must be installed)',
 						icon: 'document_scanner',
 						placeholder: 'eng',
-						keywords: ['capture', 'ocr', 'tesseract', 'language', 'text', 'recognition', 'copy text']
-					})
+						keywords: ['capture', 'lens', 'ocr', 'tesseract', 'language', 'text', 'recognition', 'copy text']
+					}),
+					owned.select(
+						'translateLang',
+						'en',
+						TRANSLATE_LANGUAGES.map((l) => ({
+							value: l.code,
+							label: `${l.name} (${l.code})`
+						})),
+						{
+							label: 'Default Translate Language',
+							description: 'Default target language for in-place Lens text translation',
+							icon: 'translate',
+							keywords: ['lens', 'translate', 'language', 'ocr']
+						}
+					)
 				]
 			}
 		]
@@ -115,33 +135,44 @@ export const captureModule: ModuleBehavior = {
 		const handleOpen = (payload: unknown) => {
 			const opts =
 				payload && typeof payload === 'object'
-					? (payload as { mode?: unknown; scope?: unknown; annotate?: unknown })
+					? (payload as { mode?: unknown; scope?: unknown; annotate?: unknown; scan?: unknown })
 					: {};
-			const mode =
-				opts.mode === 'record' ||
+			const wantScan =
+				opts.mode === 'lens' ||
 				opts.mode === 'ocr' ||
 				opts.mode === 'qr' ||
-				opts.mode === 'lens' ||
-				opts.mode === 'screenshot'
-					? opts.mode
-					: 'screenshot';
-			const scope =
+				opts.mode === 'cts' ||
+				Boolean(opts.scan);
+			const mode = opts.mode === 'record' ? 'record' : 'screenshot';
+			const rawScope =
 				opts.scope === 'screen' || opts.scope === 'window' || opts.scope === 'region'
 					? opts.scope
 					: 'region';
-			void captureEngine.openMode(mode, scope, Boolean(opts.annotate));
+			const scope = mode === 'screenshot' && wantScan && rawScope === 'window' ? 'region' : rawScope;
+			void captureEngine.openMode(
+				mode,
+				scope,
+				Boolean(opts.annotate),
+				mode === 'screenshot' && wantScan
+			);
 		};
 		const offOpen = ctx.on('capture:open', handleOpen);
 		const offShellScreenshot = ctx.on('shell:screenshot', handleOpen);
 		const offClose = ctx.on('capture:close', () => {
 			captureEngine.closeToolbar();
 			captureEngine.cancelCountdown();
-			captureEngine.cancelLensConfirm();
 		});
-		const offCloseAll = ctx.on('surface:close-all', () => {
+		const offCloseAll = ctx.on('surface:close-all', (payload) => {
+			if (
+				captureEngine.isDismissingCompeting() ||
+				(payload &&
+					typeof payload === 'object' &&
+					(payload as { except?: unknown }).except === 'capture')
+			) {
+				return;
+			}
 			captureEngine.closeToolbar();
 			captureEngine.cancelCountdown();
-			captureEngine.cancelLensConfirm();
 		});
 		const offStopRec = ctx.on('capture:stop-recording', () => {
 			captureEngine.stopRecording();
@@ -196,18 +227,54 @@ export const captureModule: ModuleBehavior = {
 			},
 
 			async ocr() {
-				await captureEngine.openMode('ocr', 'region');
-				return { open: captureEngine.toolbarOpen, mode: 'ocr' };
+				await captureEngine.openMode('screenshot', 'region', false, true);
+				return {
+					open: captureEngine.toolbarOpen,
+					mode: captureEngine.mode,
+					scanEnabled: captureEngine.scanEnabled
+				};
 			},
 
 			async qr() {
-				await captureEngine.openMode('qr', 'region');
-				return { open: captureEngine.toolbarOpen, mode: 'qr' };
+				await captureEngine.openMode('screenshot', 'region', false, true);
+				return {
+					open: captureEngine.toolbarOpen,
+					mode: captureEngine.mode,
+					scanEnabled: captureEngine.scanEnabled
+				};
+			},
+
+			async cts() {
+				await captureEngine.openMode('screenshot', 'region', false, true);
+				return {
+					open: captureEngine.toolbarOpen,
+					mode: captureEngine.mode,
+					scanEnabled: captureEngine.scanEnabled
+				};
+			},
+
+			async circle() {
+				await captureEngine.openMode('screenshot', 'region', false, true);
+				return {
+					open: captureEngine.toolbarOpen,
+					mode: captureEngine.mode,
+					scanEnabled: captureEngine.scanEnabled
+				};
+			},
+
+			'unpin-all'() {
+				const closed = captureEngine.pinnedSnips.length;
+				captureEngine.closeAllPinnedSnips();
+				return { closed };
 			},
 
 			async lens() {
-				await captureEngine.openMode('lens', 'region');
-				return { open: captureEngine.toolbarOpen, mode: 'lens' };
+				await captureEngine.openMode('screenshot', 'region', false, true);
+				return {
+					open: captureEngine.toolbarOpen,
+					mode: captureEngine.mode,
+					scanEnabled: captureEngine.scanEnabled
+				};
 			},
 
 			'stop-recording'() {
@@ -220,6 +287,7 @@ export const captureModule: ModuleBehavior = {
 					toolbarOpen: captureEngine.toolbarOpen,
 					mode: captureEngine.mode,
 					scope: captureEngine.scope,
+					scanEnabled: captureEngine.scanEnabled,
 					delaySec: captureEngine.delaySec,
 					recording: captureEngine.recording,
 					elapsedSec: captureEngine.elapsedSec,

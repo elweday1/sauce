@@ -6,6 +6,95 @@ import type { Unsubscribe } from '#host/types';
 
 
 
+// Capability: browser
+
+export type BrowserTabAction =
+	| 'focus'
+	| 'close'
+	| 'reload'
+	| 'hard_reload'
+	| 'back'
+	| 'forward'
+	| 'mute_toggle'
+	| 'set_muted'
+	| 'duplicate'
+	| 'toggle_chrome'
+	| 'bookmark';
+
+export type BrowserDownloadAction = 'open' | 'show' | 'pause' | 'resume' | 'cancel' | 'erase';
+
+export interface BrowserTabInfo {
+	readonly id: number;
+	readonly windowId: number;
+	readonly title: string;
+	readonly url: string;
+	readonly hostname: string;
+	readonly siteName: string;
+	readonly iconPath: string | null;
+	readonly active: boolean;
+	readonly focused: boolean;
+	readonly audible: boolean;
+	readonly muted: boolean;
+	readonly loading: boolean;
+}
+
+export interface BrowserDownloadInfo {
+	readonly id: number;
+	readonly filename: string;
+	readonly basename: string;
+	readonly url: string;
+	readonly state: 'in_progress' | 'complete' | 'interrupted';
+	readonly paused: boolean;
+	readonly progress: number | null;
+	readonly speedBps: number;
+	readonly etaSec: number | null;
+	readonly exists: boolean;
+}
+
+export interface BrowserSessionEntry {
+	readonly sessionId: string;
+	readonly title: string;
+	readonly url: string;
+	readonly hostname: string;
+	readonly iconPath: string | null;
+	readonly closedAtMs: number;
+}
+
+export interface BrowserBookmarkEntry {
+	readonly id: string;
+	readonly title: string;
+	readonly url: string;
+	readonly folder: string;
+	readonly iconPath: string | null;
+}
+
+export interface BrowserHistoryEntry {
+	readonly id: string;
+	readonly title: string;
+	readonly url: string;
+	readonly hostname: string;
+	readonly visitCount: number;
+	readonly lastVisitTime: number;
+	readonly iconPath: string | null;
+}
+
+export interface BrowserContract {
+	readonly id: string;
+	readonly connected: boolean;
+	readonly tabs: BrowserTabInfo[];
+	readonly focusedTab: BrowserTabInfo | null;
+	readonly downloads: BrowserDownloadInfo[];
+	readonly recentSessions: BrowserSessionEntry[];
+	tabAction(tabId: number, action: BrowserTabAction, opts?: { muted?: boolean }): Promise<void>;
+	navigate(url: string, opts?: { tabId?: number; newWindow?: boolean; normal?: boolean }): Promise<void>;
+	downloadAction(downloadId: number, action: BrowserDownloadAction): Promise<void>;
+	listBookmarks(forceRefresh?: boolean): Promise<BrowserBookmarkEntry[]>;
+	bookmarkAdd(url: string, title?: string): Promise<void>;
+	bookmarkRemove(target: { id?: string; url?: string } | string): Promise<void>;
+	searchHistory(query: string, limit?: number): Promise<BrowserHistoryEntry[]>;
+	restoreSession(sessionId?: string): Promise<void>;
+}
+
 // Capability: clipboard
 
 export type ClipboardEntryKind = 'text' | 'image';
@@ -93,6 +182,7 @@ export interface WindowInfo {
 	readonly id: WindowId;
 	readonly title: string;
 	readonly appId: string;
+	readonly iconName?: string | null;
 	readonly workspaceId: WorkspaceId | null;
 	readonly output: string | null;
 	readonly focused: boolean;

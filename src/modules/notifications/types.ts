@@ -15,6 +15,52 @@ export interface NotificationAction {
 	readonly iconName?: string;
 }
 
+export interface LocalNotificationAction {
+	readonly id: string;
+	readonly label: string;
+	readonly iconName?: string;
+}
+
+export interface LocalNotificationOptions {
+	readonly appName: string;
+	readonly summary: string;
+	readonly body?: string;
+	readonly appIcon?: string;
+	readonly imagePath?: string | null;
+	readonly urgency?: NotificationUrgency;
+	readonly category?: string;
+	readonly desktopEntry?: string;
+	readonly replacesKey?: string;
+	readonly silent?: boolean;
+	readonly resident?: boolean;
+	readonly transient?: boolean;
+	readonly expireTimeoutMs?: number;
+	readonly actions?: ReadonlyArray<LocalNotificationAction>;
+	readonly onAction?: (actionId: string) => void;
+	readonly onDismiss?: () => void;
+}
+
+export interface NotificationEnricherInput {
+	readonly appName: string;
+	readonly summary: string;
+	readonly body: string;
+	readonly appIcon: string;
+	readonly imagePath: string | null;
+	readonly desktopEntry: string;
+	readonly category: string;
+	readonly hints: Readonly<Record<string, unknown>>;
+}
+
+export interface NotificationEnricherPatch {
+	readonly appName?: string;
+	readonly appIcon?: string;
+	readonly imagePath?: string | null;
+}
+
+export type NotificationEnricher = (
+	input: NotificationEnricherInput
+) => NotificationEnricherPatch | null | undefined;
+
 export interface NotificationAppRule {
 	readonly muted?: boolean;
 	readonly mutedUntilMs?: number | null;
@@ -69,4 +115,6 @@ export interface NotificationsContract {
 	resumePopup?(id: string): void;
 	getProgressValue?(id: string): number | null;
 	markRead?(id?: string): void;
+	notify?(options: LocalNotificationOptions): number;
+	registerEnricher?(enricher: NotificationEnricher): () => void;
 }

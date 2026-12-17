@@ -16,6 +16,8 @@
  * - ZERO import-time or constructor side effects; clean teardown in `stop()`.
  */
 
+import { untrack } from 'svelte';
+import type { BrowserContract } from './deps.types.ts';
 import type {
 	AudioBluetoothCodec,
 	AudioCardInfo,
@@ -41,6 +43,23 @@ async function execAsync(argv: string[]): Promise<string> {
 
 const MONO_SINK_NAME = 'shell_mono_downmix';
 const RNNOISE_SOURCE_NAME = 'shell_rnnoise_source';
+const CHROMIUM_PRIVACY_RE =
+	/(?:^|[\s._:/-])(helium|chromium|google[- ]chrome|chrome|brave|vivaldi|msedge|edge|opera|thorium|ungoogled-chromium|webrtc\s*voiceengine)(?:$|[\s._:/-])/i;
+
+function isGenericBrowserPrivacyApp(
+	app: Pick<AudioPrivacyApp, 'name' | 'appId' | 'iconName'>
+): boolean {
+	return [app.name, app.appId, app.iconName].some((val) =>
+		Boolean(val && CHROMIUM_PRIVACY_RE.test(val))
+	);
+}
+
+function isGenericFallbackPrivacyName(name: string, kind: 'mic' | 'camera' | 'screen'): boolean {
+	const norm = name.trim().toLowerCase();
+	if (kind === 'camera') return norm === 'video app' || norm === 'camera';
+	if (kind === 'screen') return norm === 'video app' || norm === 'screen share';
+	return false;
+}
 
 function findRnnoisePluginPath(): string | null {
 	const dirs: string[] = [];
@@ -110,11 +129,13 @@ interface ShellAudioStreamMsg {
 	appId?: string | null;
 	mediaName?: string | null;
 	iconName?: string | null;
+	pid?: number;
 	sinkIndex?: number;
 	sourceIndex?: number;
 	volume?: number;
 	muted?: boolean;
 	corked?: boolean;
+	audible?: boolean;
 	isMonitor?: boolean;
 }
 
@@ -286,6 +307,7 @@ function mapStreamMsg(msg: ShellAudioStreamMsg, isRecorder: boolean): AudioStrea
 		mediaName: mediaRaw && mediaRaw.toLowerCase() !== appName.toLowerCase() ? mediaRaw : undefined,
 		appId: msg.appId ? String(msg.appId).trim() : undefined,
 		iconName: msg.iconName ? String(msg.iconName).trim() : null,
+		...(typeof msg.pid === 'number' && Number.isInteger(msg.pid) && msg.pid > 0 ? { pid: msg.pid } : {}),
 		endpointId: isRecorder ? msg.sourceIndex : msg.sinkIndex,
 		volume:
 			typeof msg.volume === 'number' && Number.isFinite(msg.volume)
@@ -293,6 +315,7 @@ function mapStreamMsg(msg: ShellAudioStreamMsg, isRecorder: boolean): AudioStrea
 				: 100,
 		muted: Boolean(msg.muted),
 		active: !msg.corked,
+		...(typeof msg.audible === 'boolean' ? { audible: msg.audible } : {}),
 		...(isRecorder ? { isMonitor: Boolean(msg.isMonitor) } : {})
 	};
 }
@@ -333,6 +356,9 @@ class PipeWireAudioProvider implements AudioContract {
 	#ctx: ModuleContext;
 	#privacyFlushTimer: ReturnType<typeof setTimeout> | null = null;
 	#started = false;
+	#browserRev = $state(0);
+	#browserUnsubs: Array<() => void> = [];
+	#stopBrowserEffect: (() => void) | null = null;
 	#audioDaemon: NdjsonDaemonHandle | null = null;
 	#pwPrivacyDaemon: NdjsonDaemonHandle | null = null;
 	#pwMonDaemon: NdjsonDaemonHandle | null = null;
@@ -393,6 +419,11 @@ class PipeWireAudioProvider implements AudioContract {
 		this.#ctx = ctx;
 	}
 
+	#getBrowser(): BrowserContract | undefined {
+		void this.#browserRev;
+		return this.#ctx.useOptional<BrowserContract>('browser');
+	}
+
 	get defaultSink(): AudioEndpoint | null {
 		return this.sinks.find((s) => s.isDefault) ?? this.sinks[0] ?? null;
 	}
@@ -430,6 +461,27 @@ class PipeWireAudioProvider implements AudioContract {
 		}
 
 		this.#syncVideoPrivacyWatcher();
+
+		if (this.#ctx.on) {
+			const bumpBrowser = () => {
+				this.#browserRev += 1;
+			};
+			this.#browserUnsubs.push(this.#ctx.on('host:module-enabled', bumpBrowser));
+			this.#browserUnsubs.push(this.#ctx.on('host:module-disabled', bumpBrowser));
+			this.#browserUnsubs.push(this.#ctx.on('host:module-reloaded', bumpBrowser));
+			this.#browserUnsubs.push(this.#ctx.on('host:started', bumpBrowser));
+		}
+
+		this.#stopBrowserEffect = $effect.root(() => {
+			$effect(() => {
+				const b = this.#getBrowser();
+				void b?.connected;
+				void b?.privacyEntries;
+				untrack(() => {
+					if (this.#started) this.#recomputePrivacy();
+				});
+			});
+		});
 	}
 
 	/**
@@ -489,6 +541,16 @@ class PipeWireAudioProvider implements AudioContract {
 	stop(): void {
 		if (!this.#started) return;
 		this.#started = false;
+
+		this.#stopBrowserEffect?.();
+		this.#stopBrowserEffect = null;
+		for (const unsub of this.#browserUnsubs.splice(0)) {
+			try {
+				unsub();
+			} catch {
+				// ignore
+			}
+		}
 
 		if (this.#privacyFlushTimer !== null) {
 			clearTimeout(this.#privacyFlushTimer);
@@ -554,6 +616,17 @@ class PipeWireAudioProvider implements AudioContract {
 	#handleAudioDaemonMessage(msg: ShellAudioSnapshotMsg & Record<string, unknown>): void {
 		if (msg.event === 'disconnected') {
 			this.micLevel = 0;
+			return;
+		}
+		if (msg.event === 'stream-activity') {
+			if (typeof msg.index === 'number' && typeof msg.audible === 'boolean') {
+				const idx = this.streams.findIndex((s) => s.id === msg.index);
+				if (idx >= 0 && this.streams[idx].audible !== msg.audible) {
+					const next = this.streams.slice();
+					next[idx] = { ...next[idx], audible: msg.audible };
+					this.streams = next;
+				}
+			}
 			return;
 		}
 		if (msg.event === 'mic-level') {
@@ -949,13 +1022,13 @@ class PipeWireAudioProvider implements AudioContract {
 	}
 
 	#recomputePrivacy(): void {
-		const apps: AudioPrivacyApp[] = [];
-		const seen = new Set<string>();
-		const pushApp = (app: AudioPrivacyApp) => {
-			const key = `${app.kind}:${app.name.toLowerCase()}`;
-			if (seen.has(key)) return;
-			seen.add(key);
-			apps.push(app);
+		const rawAppsByKind: Record<'mic' | 'camera' | 'screen', AudioPrivacyApp[]> = {
+			mic: [],
+			camera: [],
+			screen: []
+		};
+		const pushRawApp = (app: AudioPrivacyApp) => {
+			rawAppsByKind[app.kind].push(app);
 		};
 
 		// 1. Microphone activity directly from live `recorders` (ZERO forks!)
@@ -963,7 +1036,7 @@ class PipeWireAudioProvider implements AudioContract {
 		for (const rec of this.recorders) {
 			if (!isUserMicRecorder(rec)) continue;
 			micActive = true;
-			pushApp({
+			pushRawApp({
 				name: rec.name,
 				appId: rec.appId,
 				iconName: rec.iconName,
@@ -991,7 +1064,7 @@ class PipeWireAudioProvider implements AudioContract {
 			for (const app of this.#nativeVideoPrivacy.cameraApps) {
 				const name = String(app?.name ?? '').trim();
 				if (!name) continue;
-				pushApp({
+				pushRawApp({
 					name,
 					appId: app.appId ? String(app.appId).trim() : undefined,
 					iconName: app.iconName ? String(app.iconName).trim() : null,
@@ -1001,7 +1074,7 @@ class PipeWireAudioProvider implements AudioContract {
 			for (const app of this.#nativeVideoPrivacy.screenShareApps) {
 				const name = String(app?.name ?? '').trim();
 				if (!name) continue;
-				pushApp({
+				pushRawApp({
 					name,
 					appId: app.appId ? String(app.appId).trim() : undefined,
 					iconName: app.iconName ? String(app.iconName).trim() : null,
@@ -1029,7 +1102,7 @@ class PipeWireAudioProvider implements AudioContract {
 
 				if (isCameraVideoSource(outNode.props)) {
 					cameraActive = true;
-					pushApp({
+					pushRawApp({
 						name: consumerName,
 						appId: consumerAppId,
 						iconName: consumerIcon,
@@ -1037,7 +1110,7 @@ class PipeWireAudioProvider implements AudioContract {
 					});
 				} else if (isScreenShareVideoSource(outNode.props)) {
 					screenShareActive = true;
-					pushApp({
+					pushRawApp({
 						name: consumerName,
 						appId: consumerAppId,
 						iconName: consumerIcon,
@@ -1054,7 +1127,7 @@ class PipeWireAudioProvider implements AudioContract {
 					const links = outgoingActiveLinks.get(node.id) ?? [];
 					if (links.length === 0) {
 						const fallbackName = pickPwAppName(node.props) || 'Camera';
-						pushApp({ name: fallbackName, kind: 'camera' });
+						pushRawApp({ name: fallbackName, kind: 'camera' });
 					}
 				} else if (isScreenShareVideoSource(node.props)) {
 					screenShareActive = true;
@@ -1063,7 +1136,7 @@ class PipeWireAudioProvider implements AudioContract {
 						const consumer = l.inputNodeId !== null ? this.#pwNodes.get(l.inputNodeId) : undefined;
 						if (consumer) {
 							const name = pickPwAppName(consumer.props) || 'Screen Share';
-							pushApp({
+							pushRawApp({
 								name,
 								appId: consumer.props['application.process.binary'] || undefined,
 								iconName: consumer.props['application.icon_name'] || null,
@@ -1072,12 +1145,55 @@ class PipeWireAudioProvider implements AudioContract {
 						}
 					}
 					if (links.length === 0) {
-						pushApp({
+						pushRawApp({
 							name: pickPwAppName(node.props) || 'Screen Share',
 							kind: 'screen'
 						});
 					}
 				}
+			}
+		}
+
+		// 3. Enrich / replace generic browser entries using live BrowserContract privacyEntries
+		const browser = this.#getBrowser();
+		const browserEntries = browser?.connected ? (browser.privacyEntries ?? []) : [];
+		const videoWanted = this.#videoPrivacyWanted().enabled;
+
+		if (browserEntries.some((e) => e.mic)) micActive = true;
+		if (videoWanted && browserEntries.some((e) => e.camera)) cameraActive = true;
+		if (videoWanted && browserEntries.some((e) => e.screen)) screenShareActive = true;
+
+		const apps: AudioPrivacyApp[] = [];
+		const seen = new Set<string>();
+		const pushApp = (app: AudioPrivacyApp) => {
+			const key = `${app.kind}:${app.name.toLowerCase()}`;
+			if (seen.has(key)) return;
+			seen.add(key);
+			apps.push(app);
+		};
+
+		for (const kind of ['mic', 'camera', 'screen'] as const) {
+			const kindApps = rawAppsByKind[kind];
+			const tabEntries = browserEntries.filter((e) => e[kind]);
+			if (tabEntries.length === 0) {
+				for (const app of kindApps) pushApp(app);
+				continue;
+			}
+			for (const app of kindApps) {
+				if (isGenericBrowserPrivacyApp(app) || isGenericFallbackPrivacyName(app.name, kind)) {
+					continue;
+				}
+				pushApp(app);
+			}
+			for (const entry of tabEntries) {
+				const siteName = (entry.siteName || entry.hostname || entry.origin || 'Helium').trim();
+				if (!siteName) continue;
+				pushApp({
+					name: siteName,
+					appId: entry.hostname || undefined,
+					iconName: entry.iconPath ?? 'helium',
+					kind
+				});
 			}
 		}
 

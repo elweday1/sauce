@@ -1,0 +1,48 @@
+{
+  "id": "browser",
+  "meta": {
+    "label": "Browser Bridge",
+    "icon": "language",
+    "description": "Live Helium browser integration: per-tab media, downloads, privacy origins, tab chrome, and omnibox",
+    "defaultSection": "end"
+  },
+  "provides": "browser",
+  "priority": 50,
+  "optional": {
+    "binaries": [
+      {
+        "bin": "ffmpeg",
+        "purpose": "Decode AVIF/WebP/ICO browser covers and favicons to cached PNGs",
+        "fallback": "Caches direct PNG/JPEG assets without AVIF/ICO transcoding"
+      },
+      {
+        "bin": "rsvg-convert",
+        "purpose": "Rasterize SVG browser favicons and artwork to PNG",
+        "fallback": "Skips SVG-only artwork rasterization"
+      }
+    ]
+  },
+  "build": {
+    "native": [
+      {
+        "name": "browser-bridge",
+        "sources": ["native/shell_browser_bridge.c"],
+        "optional": false,
+        "description": "Zero-dependency C11 Chromium Native Messaging <-> Unix socket NDJSON relay"
+      }
+    ],
+    "setup": {
+      "script": "setup.sh",
+      "needsRoot": false,
+      "actions": ["install", "uninstall", "status"],
+      "description": "Install, uninstall, or inspect the Chromium/Helium browser extension and C11 native relay"
+    },
+    "assets": [
+      "extension/manifest.json",
+      "extension/service-worker.js",
+      "extension/background.js",
+      "extension/content-bridge.js",
+      "extension/page-hook.js"
+    ]
+  }
+}

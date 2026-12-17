@@ -143,6 +143,10 @@ export interface MediaPlayerInfo {
 	readonly busName: string;
 	readonly identity: string;
 	readonly desktopEntry?: string;
+	readonly pid?: number | null;
+	readonly tabId?: number;
+	readonly url?: string;
+	readonly source?: 'mpris' | 'browser';
 	readonly playing: boolean;
 	readonly title: string;
 	readonly artist: string;
@@ -176,7 +180,7 @@ export interface MediaContract {
 	readonly volume?: number | null;
 	readonly canRaise?: boolean;
 	readonly canQuit?: boolean;
-	playPause(): Promise<void>;
+	playPause(busName?: string): Promise<void>;
 	next(): Promise<void>;
 	prev(): Promise<void>;
 	seek(sec: number): Promise<void>;
@@ -219,4 +223,92 @@ export interface SessionContract {
 	reboot(): Promise<void>;
 	powerOff(): Promise<void>;
 	logout(): Promise<void>;
+}
+
+// Capability: browser
+
+export type BrowserMediaAction =
+	| 'play'
+	| 'pause'
+	| 'toggle'
+	| 'next'
+	| 'prev'
+	| 'seek'
+	| 'setRate'
+	| 'setVolume';
+
+export type BrowserTabAction =
+	| 'focus'
+	| 'close'
+	| 'reload'
+	| 'hard_reload'
+	| 'back'
+	| 'forward'
+	| 'mute_toggle'
+	| 'set_muted'
+	| 'duplicate'
+	| 'toggle_chrome'
+	| 'bookmark';
+
+export interface BrowserTabInfo {
+	readonly id: number;
+	readonly windowId: number;
+	readonly title: string;
+	readonly url: string;
+	readonly hostname: string;
+	readonly siteName: string;
+	readonly iconPath: string | null;
+	readonly favIconUrl: string;
+	readonly active: boolean;
+	readonly focused: boolean;
+	readonly audible: boolean;
+	readonly muted: boolean;
+	readonly loading: boolean;
+	readonly pinned: boolean;
+	readonly themeColor: string | null;
+	readonly lastAudibleAt: number;
+	readonly lastFocusedAt: number;
+}
+
+export interface BrowserMediaPlayerInfo {
+	readonly id: `browser:tab:${number}` | string;
+	readonly tabId: number;
+	readonly windowId: number;
+	readonly url: string;
+	readonly hostname: string;
+	readonly siteName: string;
+	readonly iconPath: string | null;
+	readonly title: string;
+	readonly artist: string;
+	readonly album: string;
+	readonly artUrl: string;
+	readonly artLocalPath: string | null;
+	readonly playing: boolean;
+	readonly muted: boolean;
+	readonly positionSec: number;
+	readonly durationSec: number;
+	readonly rate: number;
+	readonly volume: number;
+	readonly canNext: boolean;
+	readonly canPrev: boolean;
+	readonly canSeek: boolean;
+	readonly updatedAtMs: number;
+	readonly isMusic: boolean;
+	readonly isCall: boolean;
+}
+
+export interface BrowserWindowHint {
+	readonly id?: number | string;
+	readonly title?: string;
+	readonly appId?: string;
+}
+
+export interface BrowserContract {
+	readonly id: string;
+	readonly connected: boolean;
+	readonly tabs: BrowserTabInfo[];
+	readonly mediaPlayers: BrowserMediaPlayerInfo[];
+	findTabForWindow(win: BrowserWindowHint): BrowserTabInfo | null;
+	mediaControl(tabId: number, action: BrowserMediaAction, value?: number): Promise<void>;
+	tabAction(tabId: number, action: BrowserTabAction, opts?: { muted?: boolean }): Promise<void>;
 }

@@ -116,17 +116,17 @@ test('20. Strict clean-architecture layer boundaries & manifest-first 1-concept 
 	}
 });
 
-test('21. Complete auto-discovered manifest catalog (58 modules across 25 shared capabilities)', async () => {
+test('21. Complete auto-discovered manifest catalog (59 modules across 26 shared capabilities)', async () => {
 	const manifests = await discoverManifests(root);
 	const serviceCaps = new Set();
 	for (const m of manifests) {
 		for (const c of m.provides) serviceCaps.add(c);
 		assert.ok(m.behaviorFileAbs, `Module "${m.id}" is missing its behavior index file`);
 	}
-	assert.equal(serviceCaps.size, 25, `Expected 25 shared capabilities, found ${serviceCaps.size}`);
+	assert.equal(serviceCaps.size, 26, `Expected 26 shared capabilities, found ${serviceCaps.size}`);
 	assert.equal(
 		manifests.length,
-		58,
-		`Expected 58 manifest-backed modules (including strata, oobe, and osk), found ${manifests.length}`
+		59,
+		`Expected 59 manifest-backed modules (including browser, strata, oobe, and osk), found ${manifests.length}`
 	);
 });

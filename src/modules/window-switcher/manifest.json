@@ -9,6 +9,9 @@
   "requires": {
     "capabilities": ["compositor"]
   },
+  "optional": {
+    "capabilities": ["browser"]
+  },
   "build": {
     "native": [
       {

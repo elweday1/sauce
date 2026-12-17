@@ -12,11 +12,14 @@
 	import type {
 		AudioContract,
 		AudioStreamInfo,
+		BrowserContract,
+		BrowserTabInfo,
 		CompositorContract,
 		InputModeContract,
 		WindowInfo
 	} from './deps.types.ts';
-	import { icons } from '#sys/desktop';
+	import { clipboard, icons } from '#sys/desktop';
+	import { existsSync } from '#sys/fs';
 	import {
 		announce,
 		collectFocusableChildren,
@@ -65,7 +68,34 @@
 	const resolvedCtx = $derived(ctx ?? getWindowSwitcherContext());
 	const wmBus = $derived(getSharedWmBusClient(resolvedCtx) ?? null);
 	const compositor = $derived((compositorProp ?? wmBus) as unknown as CompositorContract | null);
-	const audio = $derived(resolvedCtx?.useOptional<AudioContract>('audio') ?? null);
+	let capRevision = $state(0);
+
+	$effect(() => {
+		const c = resolvedCtx;
+		if (!c?.on) return;
+		const bump = () => {
+			capRevision += 1;
+		};
+		const offEn = c.on('host:module-enabled', bump);
+		const offDis = c.on('host:module-disabled', bump);
+		const offRel = c.on('host:module-reloaded', bump);
+		const offStart = c.on('host:started', bump);
+		return () => {
+			offEn();
+			offDis();
+			offRel();
+			offStart();
+		};
+	});
+
+	const audio = $derived.by(() => {
+		void capRevision;
+		return resolvedCtx?.useOptional<AudioContract>('audio') ?? null;
+	});
+	const browser = $derived.by(() => {
+		void capRevision;
+		return resolvedCtx?.useOptional<BrowserContract>('browser') ?? null;
+	});
 	const a11yStore = getA11yStore();
 	const isTablet = $derived(Boolean(a11yStore.current.largeTargets));
 
@@ -193,6 +223,24 @@
 
 	const workspaceById = $derived(new Map((compositor?.workspaces ?? []).map((ws) => [ws.id, ws])));
 
+	const browserTabByWinId = $derived.by(() => {
+		const map = new Map<string, BrowserTabInfo | null>();
+		if (!browser) return map;
+		for (const w of allWindows) {
+			map.set(
+				String(w.id),
+				browser.findTabForWindow({ id: w.id, title: w.title, appId: w.appId }) ?? null
+			);
+		}
+		return map;
+	});
+
+	function findBrowserTabForWindow(win: WindowInfo): BrowserTabInfo | null {
+		const cached = browserTabByWinId.get(String(win.id));
+		if (cached !== undefined) return cached;
+		return browser?.findTabForWindow({ id: win.id, title: win.title, appId: win.appId }) ?? null;
+	}
+
 	const workspaceTabs = $derived.by(() => {
 		const present = new Map<number | string, number>();
 		for (const w of allWindows) {
@@ -227,8 +275,18 @@
 				const app = (w.appId || '').toLowerCase();
 				const pretty = formatAppName(w.appId).toLowerCase();
 				const ws = workspaceBadge(w).toLowerCase();
+				const bt = findBrowserTabForWindow(w);
+				const url = (bt?.url || '').toLowerCase();
+				const host = (bt?.hostname || '').toLowerCase();
+				const site = (bt?.siteName || '').toLowerCase();
 				return (
-					title.includes(q) || app.includes(q) || pretty.includes(q) || ws.includes(q)
+					title.includes(q) ||
+					app.includes(q) ||
+					pretty.includes(q) ||
+					ws.includes(q) ||
+					url.includes(q) ||
+					host.includes(q) ||
+					site.includes(q)
 				);
 			});
 		}
@@ -526,13 +584,54 @@
 		return fallback;
 	}
 
-	async function toggleWindowAudioMute(win: WindowInfo | undefined) {
-		if (!win || !audio) return;
+	type WindowAudioState =
+		| {
+				readonly source: 'browser';
+				readonly tabId: number;
+				readonly muted: boolean;
+				readonly active: boolean;
+		  }
+		| {
+				readonly source: 'audio';
+				readonly stream: AudioStreamInfo;
+				readonly muted: boolean;
+				readonly active: boolean;
+		  };
+
+	function resolveWindowAudioState(win: WindowInfo): WindowAudioState | null {
+		const bt = findBrowserTabForWindow(win);
+		if (bt) {
+			if (!bt.audible && !bt.muted) return null;
+			return {
+				source: 'browser',
+				tabId: bt.id,
+				muted: Boolean(bt.muted),
+				active: Boolean(bt.audible)
+			};
+		}
 		const st = findAudioStreamForWindow(win);
-		if (!st) return;
+		if (!st) return null;
+		return {
+			source: 'audio',
+			stream: st,
+			muted: Boolean(st.muted),
+			active: Boolean(st.active)
+		};
+	}
+
+	async function toggleWindowAudioMute(win: WindowInfo | undefined) {
+		if (!win) return;
+		const audioState = resolveWindowAudioState(win);
+		if (!audioState) return;
 		pinSwitcherOpen();
 		try {
-			await audio.toggleStreamMute(st.id);
+			if (audioState.source === 'browser') {
+				if (!browser) return;
+				await browser.tabAction(audioState.tabId, 'mute_toggle');
+			} else {
+				if (!audio) return;
+				await audio.toggleStreamMute(audioState.stream.id);
+			}
 		} catch {
 			// ignore
 		}
@@ -791,7 +890,8 @@
 
 	function menuForWindow(win: WindowInfo): ContextMenuItem[] {
 		const activeWs = compositor?.workspaces.find((w) => w.focused || w.active) ?? null;
-		const audioSt = findAudioStreamForWindow(win);
+		const browserTab = findBrowserTabForWindow(win);
+		const audioState = resolveWindowAudioState(win);
 		return [
 			{ id: 'hdr', label: truncate(win.title || win.appId, 24), section: true },
 			{
@@ -810,14 +910,51 @@
 						}
 					]
 				: []),
-			...(audioSt
+			...(audioState
 				? [
 						{
 							id: 'mute-audio',
-							label: audioSt.muted ? 'Unmute App Audio' : 'Mute App Audio',
-							icon: audioSt.muted ? 'volume_up' : 'volume_off',
-							checked: audioSt.muted,
+							label: audioState.muted
+								? audioState.source === 'browser'
+									? 'Unmute Tab'
+									: 'Unmute App Audio'
+								: audioState.source === 'browser'
+									? 'Mute Tab'
+									: 'Mute App Audio',
+							icon: audioState.muted ? 'volume_up' : 'volume_off',
+							checked: audioState.muted,
 							action: () => void toggleWindowAudioMute(win)
+						}
+					]
+				: []),
+			...(browser && browserTab
+				? [
+						{
+							id: 'web-reload',
+							label: 'Reload',
+							icon: 'refresh',
+							action: () => void browser.tabAction(browserTab.id, 'reload')
+						},
+						{
+							id: 'web-copy-url',
+							label: 'Copy URL',
+							icon: 'content_copy',
+							disabled: !browserTab.url,
+							action: () => {
+								if (browserTab.url) clipboard.writeText(browserTab.url);
+							}
+						},
+						{
+							id: 'web-bookmark',
+							label: 'Bookmark Page',
+							icon: 'bookmark',
+							action: () => void browser.tabAction(browserTab.id, 'bookmark')
+						},
+						{
+							id: 'web-duplicate',
+							label: 'Duplicate Window',
+							icon: 'open_in_new',
+							action: () => void browser.tabAction(browserTab.id, 'duplicate')
 						}
 					]
 				: []),
@@ -1119,9 +1256,15 @@
 					{@const win = item.win}
 					{@const idx = item.idx}
 					{@const selected = idx === selectedIndex}
-					{@const iconName = (win as { iconName?: string | null }).iconName || resolveAppIcon(win.appId)}
+					{@const browserTab = findBrowserTabForWindow(win)}
+					{@const btIconPath = browserTab?.iconPath?.trim() || null}
+					{@const iconName =
+						(win as { iconName?: string | null }).iconName ||
+						(btIconPath && existsSync(btIconPath) ? btIconPath : null) ||
+						resolveAppIcon(win.appId)}
 					{@const wsLabel = workspaceBadge(win)}
-					{@const audioStream = findAudioStreamForWindow(win)}
+					{@const audioState = resolveWindowAudioState(win)}
+					{@const cardSubtitle = browserTab?.hostname || formatAppName(win.appId)}
 					{@const thumbTex = windowThumbsService.getThumbTexture(win)}
 					<overlay
 						{@attach attachCardWrapper(idx)}
@@ -1142,7 +1285,7 @@
 							vexpand
 							role="option"
 							aria-selected={selected}
-							aria-label={`${win.title || win.appId}, ${wsLabel}${win.floating ? ', floating' : ''}${win.fullscreen ? ', fullscreen' : ''}${win.focused ? ', currently focused' : ''}`}
+							aria-label={`${win.title || win.appId}, ${wsLabel}${browserTab?.hostname ? `, ${browserTab.hostname}` : ''}${browserTab?.loading ? ', loading' : ''}${win.floating ? ', floating' : ''}${win.fullscreen ? ', fullscreen' : ''}${win.focused ? ', currently focused' : ''}`}
 							onclick={() => void focusWin(win)}
 							onpointerenter={() => handleCardHover(idx)}
 						>
@@ -1247,9 +1390,12 @@
 											width-chars={1}
 											max-width-chars={24}
 										>
-											{formatAppName(win.appId)}
+											{cardSubtitle}
 										</label>
 									</box>
+									{#if browserTab?.loading}
+										<MatIcon name="progress_activity" size={13} class="shell-primary-icon shell-spin" />
+									{/if}
 									{#if win.focused}
 										<box class="ws-focus-dot" valign="center" can-target={false} />
 									{/if}
@@ -1257,23 +1403,23 @@
 							</box>
 						</button>
 
-						{#if audioStream}
+						{#if audioState}
 							<button
 								type="overlay"
-								class={['ws-audio-badge', { muted: audioStream.muted, active: audioStream.active }]}
+								class={['ws-audio-badge', { muted: audioState.muted, active: audioState.active }]}
 								halign="end"
 								valign="start"
 								margin-top={11}
 								margin-end={37}
 								focusable
-								aria-pressed={audioStream.muted}
-								aria-label={audioStream.muted
+								aria-pressed={audioState.muted}
+								aria-label={audioState.muted
 									? `Unmute ${win.title || win.appId}`
 									: `Mute ${win.title || win.appId}`}
-								tooltip={audioStream.muted ? 'Audio muted · Click or press U to unmute' : 'Playing audio · Click or press U to mute'}
+								tooltip={audioState.muted ? 'Audio muted · Click or press U to unmute' : 'Playing audio · Click or press U to mute'}
 								onclick={() => void toggleWindowAudioMute(win)}
 							>
-								<MatIcon name={audioStream.muted ? 'volume_off' : 'volume_up'} size={12} center />
+								<MatIcon name={audioState.muted ? 'volume_off' : 'volume_up'} size={12} center />
 							</button>
 						{/if}
 
@@ -1532,10 +1678,12 @@
 						{:else}
 							<button
 								class={['ws-ctx-item', { danger: Boolean(item.danger) }]}
+								disabled={Boolean(item.disabled)}
 								focusable
 								hexpand
 								accessible-role={item.checked !== undefined ? 'menu-item-checkbox' : 'menu-item'}
 								aria-checked={item.checked}
+								aria-disabled={item.disabled || undefined}
 								onclick={() => {
 									const fn = item.action;
 									closeContextMenu();

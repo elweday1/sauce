@@ -204,8 +204,12 @@
 		};
 	});
 
+	const IMAGE_EXT_RE = /\.(?:png|jpe?g|webp|gif|bmp|svg|avif|heif|heic|ico|tiff?)$/i;
 	const imageSizeCache = new Map<string, { w: number; h: number }>();
+	const imageStatusCache = new Map<string, 'ok' | 'failed'>();
 	let probedSizeState = $state<{ path: string; w: number; h: number } | null>(null);
+	let imageStatusState = $state<{ path: string; status: 'ok' | 'failed' } | null>(null);
+	let cardWin: any = null;
 
 	function cacheProbedImageSize(path: string, dims: { w: number; h: number }): void {
 		if (imageSizeCache.size >= 32) {
@@ -216,14 +220,37 @@
 		probedSizeState = { path, ...dims };
 	}
 
+	function cacheImageStatus(path: string, status: 'ok' | 'failed'): void {
+		if (imageStatusCache.size >= 32) {
+			const oldest = imageStatusCache.keys().next().value;
+			if (oldest !== undefined) imageStatusCache.delete(oldest);
+		}
+		imageStatusCache.set(path, status);
+		imageStatusState = { path, status };
+	}
+
+	function mediaBasename(filePath: string, fallback: string): string {
+		const clean = filePath.replace(/\/+$/, '');
+		const last = clean.split('/').pop();
+		return last && last.trim() ? last.trim() : fallback;
+	}
+
 	$effect(() => {
 		const path = renderedCard?.media?.path;
-		if (!path || imageSizeCache.has(path)) return;
-		const headerSize = probeImageFileSize(path);
-		if (headerSize && headerSize.width > 0 && headerSize.height > 0) {
-			cacheProbedImageSize(path, { w: headerSize.width, h: headerSize.height });
+		if (!path) return;
+		if (!IMAGE_EXT_RE.test(path)) {
+			if (imageStatusCache.get(path) !== 'failed') {
+				cacheImageStatus(path, 'failed');
+			}
 			return;
 		}
+		if (!imageSizeCache.has(path)) {
+			const headerSize = probeImageFileSize(path);
+			if (headerSize && headerSize.width > 0 && headerSize.height > 0) {
+				cacheProbedImageSize(path, { w: headerSize.width, h: headerSize.height });
+			}
+		}
+		if (imageStatusCache.has(path)) return;
 		const controller = new AbortController();
 		void (async () => {
 			let img: ImageHandle | null = null;
@@ -231,10 +258,16 @@
 				img = await loadImage(path, { signal: controller.signal });
 				if (controller.signal.aborted) return;
 				const { width, height } = getImageSize(img);
-				const dims = width > 0 && height > 0 ? { w: width, h: height } : { w: 16, h: 9 };
-				cacheProbedImageSize(path, dims);
+				if (width > 0 && height > 0) {
+					cacheProbedImageSize(path, { w: width, h: height });
+					cacheImageStatus(path, 'ok');
+				} else {
+					cacheImageStatus(path, 'failed');
+				}
 			} catch {
-				// fallback dimensions remain { w: 16, h: 9 }
+				if (!controller.signal.aborted) {
+					cacheImageStatus(path, 'failed');
+				}
 			} finally {
 				if (img) releaseImage(img);
 			}
@@ -242,9 +275,22 @@
 		return () => controller.abort();
 	});
 
+	const currentImageStatus = $derived.by<'pending' | 'ok' | 'failed'>(() => {
+		const path = renderedCard?.media?.path;
+		if (!path) return 'failed';
+		const cached = imageStatusCache.get(path);
+		if (cached) return cached;
+		if (imageStatusState?.path === path) return imageStatusState.status;
+		return IMAGE_EXT_RE.test(path) ? 'pending' : 'failed';
+	});
+
+	const showVisualThumb = $derived(
+		Boolean(renderedCard?.media?.path && currentImageStatus === 'ok')
+	);
+
 	const cardMetrics = $derived.by(() => {
 		const path = renderedCard?.media?.path;
-		if (!path) return { natW: 0, natH: 0, boxW: 240, boxH: 135 };
+		if (!path || !showVisualThumb) return { natW: 0, natH: 0, boxW: 244, boxH: 48 };
 		const probed =
 			imageSizeCache.get(path) ??
 			(probedSizeState?.path === path ? { w: probedSizeState.w, h: probedSizeState.h } : { w: 16, h: 9 });
@@ -263,6 +309,33 @@
 		boxW = Math.max(minW, Math.min(maxW, boxW));
 		boxH = Math.max(minH, Math.min(maxH, boxH));
 		return { natW, natH, boxW, boxH };
+	});
+
+	const cardW = $derived(
+		Math.max(256, Math.min(280, (showVisualThumb ? cardMetrics.boxW : 244) + 26))
+	);
+	const cardInnerW = $derived(Math.min(showVisualThumb ? cardMetrics.boxW : 244, cardW - 28));
+
+	const attachCardWinRef = setup((win: any) => {
+		cardWin = win;
+		return () => {
+			if (cardWin === win) cardWin = null;
+		};
+	});
+
+	$effect(() => {
+		void renderedCard;
+		void showVisualThumb;
+		void cardMetrics.boxW;
+		void cardMetrics.boxH;
+		if (cardWin) {
+			try {
+				cardWin.set_default_size?.(1, 1);
+				cardWin.queue_resize?.();
+			} catch {
+				// ignore mock
+			}
+		}
 	});
 
 	function attachGrabCursor() {
@@ -578,92 +651,94 @@
 		namespace="shell-capture-thumb"
 		layer="top"
 		anchor="bottom right"
-		layer-margin-bottom={0}
-		layer-margin-right={6}
+		layer-margin-bottom={18}
+		layer-margin-right={18}
 		exclusivity="ignore"
 		keymode="none"
+		resizable={false}
 		{monitor}
 		decorated={false}
 		{@attach cardTransition.attachWindow}
+		{@attach attachCardWinRef}
 		{@attach setup((w: any) => {
 			announce(w, `${card.title}${card.detail ? `. ${card.detail}` : ''}`, 'medium');
 		})}
 	>
 		<overlay class="osd-root">
-			<fixed
+			<box
 				type="child"
-				class="ui-card-stage"
-				overflow="visible"
-				valign="end"
+				class="ui-card-viewport"
 				halign="end"
-				{@attach cardTransition.attachStage}
+				valign="end"
+				hexpand={false}
+				vexpand={false}
 			>
-				<box
-					class={['ui-card-pad', { entered: cardEntered, exiting: cardExiting }]}
-					{@attach cardTransition.attachDialog}
+				<fixed
+					class="ui-card-stage"
+					overflow="visible"
+					valign="end"
+					halign="end"
+					{@attach cardTransition.attachStage}
 				>
 					<box
-						class={['ui-card', { entered: cardEntered, exiting: cardExiting }]}
-						orientation="vertical"
-						spacing={8}
-						width-request={Math.max(244, cardMetrics.boxW + 22)}
-						{@attach blurTarget('modal')}
-						onpointerenter={() => ephemeralStore.setCardHovered(true)}
-						onpointerleave={() => {
-							if (!cardDragging) ephemeralStore.setCardHovered(false);
-						}}
+						class={['ui-card-pad', { entered: cardEntered, exiting: cardExiting }]}
+						{@attach cardTransition.attachDialog}
 					>
-			<centerbox class="ui-card-header" hexpand>
-				<box type="start" spacing={7} valign="center">
-					<MatIcon
-						name={typeof card.icon === 'string' && card.icon ? card.icon : 'check_circle'}
-						size={15}
-						class={typeof card.icon === 'string' && card.icon ? 'shell-primary-icon' : 'shell-good-icon'}
-						filled
-					/>
-					<label xalign={0} class="ui-card-title">{card.title}</label>
-					{#if cardMetrics.natW > 16 && cardMetrics.natH > 16}
-						<label class="ui-card-dims shell-num">
-							{cardMetrics.natW} × {cardMetrics.natH}
+						<box
+							class={['ui-card', { entered: cardEntered, exiting: cardExiting }]}
+							orientation="vertical"
+							spacing={8}
+							width-request={cardW}
+							hexpand={false}
+							{@attach blurTarget('modal')}
+							onpointerenter={() => ephemeralStore.setCardHovered(true)}
+							onpointerleave={() => {
+								if (!cardDragging) ephemeralStore.setCardHovered(false);
+							}}
+						>
+				<centerbox class="ui-card-header" hexpand>
+					<box type="start" spacing={7} valign="center" hexpand>
+						<MatIcon
+							name={typeof card.icon === 'string' && card.icon ? card.icon : 'check_circle'}
+							size={15}
+							class={typeof card.icon === 'string' && card.icon ? 'shell-primary-icon' : 'shell-good-icon'}
+							filled
+						/>
+						<label xalign={0} class="ui-card-title" ellipsize="end" width-chars={1} max-width-chars={20} hexpand>
+							{card.title}
 						</label>
-					{/if}
-				</box>
-				<button
-					type="end"
-					class="ui-card-close"
-					width-request={24}
-					height-request={24}
-					hexpand={false}
-					vexpand={false}
-					valign="center"
-					focusable
-					aria-label="Dismiss preview card"
-					tooltip="Dismiss"
-					onclick={() => ephemeralStore.dismissCard()}
-				>
-					<box hexpand vexpand halign="center" valign="center">
-						<MatIcon name="close" size={14} />
+						{#if showVisualThumb && cardMetrics.natW > 16 && cardMetrics.natH > 16}
+							<label class="ui-card-dims shell-num">
+								{cardMetrics.natW} × {cardMetrics.natH}
+							</label>
+						{/if}
 					</box>
-				</button>
-			</centerbox>
+					<button
+						type="end"
+						class="ui-card-close"
+						width-request={24}
+						height-request={24}
+						hexpand={false}
+						vexpand={false}
+						valign="center"
+						focusable
+						aria-label="Dismiss preview card"
+						tooltip="Dismiss"
+						onclick={() => ephemeralStore.dismissCard()}
+					>
+						<box hexpand vexpand halign="center" valign="center">
+							<MatIcon name="close" size={14} />
+						</box>
+					</button>
+				</centerbox>
 
-			{#if card.media?.path}
-				{@const mediaPath = card.media.path}
-				{@const canDrag = card.media.draggable !== false}
-				<box
-					class="ui-card-drag-frame"
-					overflow="hidden"
-					width-request={cardMetrics.boxW}
-					height-request={cardMetrics.boxH}
-					hexpand={false}
-					vexpand={false}
-					halign="center"
-					tooltip={card.media.tooltip || 'Drag into any app'}
-					{@attach attachGrabCursor()}
-					{@attach nativeDragSource({
+				{#if card.media?.path}
+					{@const mediaPath = card.media.path}
+					{@const canDrag = card.media.draggable !== false}
+					{@const dragAttach = nativeDragSource({
 						action: 'copy',
 						getFiles: () => (canDrag ? [mediaPath] : []),
-						iconName: 'image-x-generic',
+						iconName: showVisualThumb ? 'image-x-generic' : 'text-x-generic',
 						onDragBegin: () => {
 							cardDragging = true;
 							ephemeralStore.setCardHovered(true);
@@ -673,38 +748,84 @@
 							ephemeralStore.setCardHovered(false);
 						}
 					})}
-				>
-					<overlay hexpand vexpand>
-						<CoverImage
-							file={mediaPath}
-							width={cardMetrics.boxW}
-							height={cardMetrics.boxH}
-							radius={0}
-							scrim="none"
-							label={card.title}
-						/>
-						{#if canDrag}
-							<box
-								type="overlay"
-								class="ui-card-drag-hint"
-								halign="end"
-								valign="end"
-								can-target={false}
-								spacing={4}
+					{#if showVisualThumb}
+						<box
+							class="ui-card-drag-frame"
+							overflow="hidden"
+							width-request={cardInnerW}
+							height-request={cardMetrics.boxH}
+							hexpand={false}
+							vexpand={false}
+							halign="center"
+							tooltip={card.media.tooltip || 'Drag into any app'}
+							{@attach attachGrabCursor()}
+							{@attach dragAttach}
+						>
+							<overlay hexpand vexpand>
+								<CoverImage
+									file={mediaPath}
+									width={cardInnerW}
+									height={cardMetrics.boxH}
+									radius={0}
+									scrim="none"
+									label={card.title}
+								/>
+								{#if canDrag}
+									<box
+										type="overlay"
+										class="ui-card-drag-hint"
+										halign="end"
+										valign="end"
+										can-target={false}
+										spacing={4}
+									>
+										<MatIcon name="drag_indicator" size={12} />
+										<label>Drag</label>
+									</box>
+								{/if}
+							</overlay>
+						</box>
+					{:else}
+						<box
+							class="ui-card-drag-frame ui-card-file-chip"
+							orientation="horizontal"
+							spacing={8}
+							width-request={cardInnerW}
+							height-request={48}
+							hexpand={false}
+							vexpand={false}
+							halign="center"
+							valign="center"
+							tooltip={card.media.tooltip || 'Drag into any app'}
+							{@attach attachGrabCursor()}
+							{@attach dragAttach}
+						>
+							<MatIcon name="draft" size={18} class="shell-primary-icon" />
+							<label
+								xalign={0}
+								class="ui-card-file-name"
+								ellipsize="middle"
+								width-chars={1}
+								max-width-chars={20}
+								hexpand
 							>
-								<MatIcon name="drag_indicator" size={12} />
-								<label>Drag</label>
-							</box>
-						{/if}
-					</overlay>
-				</box>
-			{/if}
+								{mediaBasename(mediaPath, card.title)}
+							</label>
+							{#if canDrag}
+								<box class="ui-card-drag-hint" can-target={false} spacing={4} valign="center">
+									<MatIcon name="drag_indicator" size={12} />
+									<label>Drag</label>
+								</box>
+							{/if}
+						</box>
+					{/if}
+				{/if}
 
-			{#if card.statusNote || card.detail}
-				<label xalign={0} class="ui-card-status" ellipsize="end" max-width-chars={38}>
-					{card.statusNote || card.detail}
-				</label>
-			{/if}
+				{#if card.statusNote || card.detail}
+					<label xalign={0} class="ui-card-status" ellipsize="end" width-chars={1} max-width-chars={30}>
+						{card.statusNote || card.detail}
+					</label>
+				{/if}
 
 			{#if primaryAction || secondaryActions.length > 0}
 				<centerbox class="ui-card-actions" hexpand>
@@ -753,7 +874,8 @@
 			{/if}
 					</box>
 				</box>
-			</fixed>
+				</fixed>
+			</box>
 		</overlay>
 	</window>
 {/if}

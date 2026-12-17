@@ -395,6 +395,36 @@ test('#sys/socket transfers real messages over Unix domain socket listener & cli
 	}
 });
 
+test('#sys/socket keeps Unix stream open past timeoutMs when server delays before sending', async () => {
+	const { socket } = await loadTsModule('src/sys/index.ts');
+	const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sauce-sock-idle-'));
+	const sockPath = path.join(tmpDir, 'idle.sock');
+
+	const server = socket.listenUnix(sockPath, (conn) => {
+		setTimeout(() => {
+			void (async () => {
+				await conn.writeLine('delayed-ok');
+				await new Promise((r) => setTimeout(r, 15));
+				conn.close();
+			})();
+		}, 120);
+	});
+
+	try {
+		await new Promise((r) => setTimeout(r, 25));
+		const client = await socket.connectUnix(sockPath, { timeoutMs: 60 });
+		const replies = [];
+		for await (const line of client.lines()) {
+			replies.push(line);
+		}
+		client.close();
+		assert.deepEqual(replies, ['delayed-ok']);
+	} finally {
+		server.close();
+		fs.rmSync(tmpDir, { recursive: true, force: true });
+	}
+});
+
 test('#sys/dbus codecs build valid signatures and adapter client roundtrips typed calls', async () => {
 	const { dbus } = await loadTsModule('src/sys/index.ts');
 	const { t, createDbusClient, setDbusAdapter, resetDbusAdapter } = dbus;
