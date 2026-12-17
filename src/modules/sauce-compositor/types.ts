@@ -56,6 +56,8 @@ export interface WorkspaceInfo {
 	readonly focused: boolean;
 	readonly urgent: boolean;
 	readonly windowCount: number;
+	readonly layoutMode?: WorkspaceLayoutMode;
+	readonly hidden?: boolean;
 }
 
 export interface WindowInfo {
@@ -68,6 +70,9 @@ export interface WindowInfo {
 	readonly floating: boolean;
 	readonly fullscreen: boolean;
 	readonly urgent: boolean;
+	readonly sticky?: boolean;
+	readonly aboveFullscreen?: boolean;
+	readonly minimized?: boolean;
 	readonly pid?: number;
 	readonly iconName?: string | null;
 }
@@ -314,12 +319,105 @@ export interface BindSpec {
 	cooldown_ms?: number | null;
 }
 
+export interface LogicalRect {
+	x: number;
+	y: number;
+	width: number;
+	height: number;
+}
+
+export type WorkspaceLayoutModeWire =
+	| 'ScrollHorizontal'
+	| 'ScrollVertical'
+	| 'SplitTree'
+	| 'Floating';
+
+export type WorkspaceLayoutMode =
+	| WorkspaceLayoutModeWire
+	| 'scroll-horizontal'
+	| 'scroll-vertical'
+	| 'split-tree'
+	| 'floating';
+
+export type ScratchpadEdge = 'Top' | 'Bottom' | 'Left' | 'Right' | 'Center';
+
+export interface ScratchpadConfig {
+	name: string;
+	edge?: ScratchpadEdge;
+	width_proportion?: number;
+	height_proportion?: number;
+	command?: string[] | null;
+}
+
+export interface ScratchpadInfo {
+	name: string;
+	window_id: number | null;
+	visible: boolean;
+	edge: ScratchpadEdge;
+}
+
+export interface GamingModeStatus {
+	active: boolean;
+	window_id: number | null;
+	manual_override: boolean | null;
+}
+
+export interface GamingModeConfig {
+	auto_detect_fullscreen?: boolean;
+	suppress_gestures?: boolean;
+}
+
+export interface OverviewConfig {
+	carousel_mode?: boolean;
+	zoom?: number;
+}
+
+export type ShaderSlotWire =
+	| 'Backdrop'
+	| 'ClipMask'
+	| 'Window'
+	| 'UnfocusedWindow'
+	| 'FocusRing'
+	| 'PostProcess';
+
+export type ShaderSlot =
+	| ShaderSlotWire
+	| 'backdrop'
+	| 'clip-mask'
+	| 'window'
+	| 'unfocused-window'
+	| 'focus-ring'
+	| 'post-process';
+
+export type UniformValue =
+	| { Float: number }
+	| { Vec2: [number, number] }
+	| { Vec3: [number, number, number] }
+	| { Vec4: [number, number, number, number] }
+	| { Int: number };
+
+export interface ShaderProgramSpec {
+	source?: string | null;
+	path?: string | null;
+	enabled?: boolean;
+	uniforms?: Record<string, UniformValue>;
+}
+
+export interface ShaderSlotInfo {
+	slot: ShaderSlotWire;
+	enabled: boolean;
+	revision: number;
+	uniform_count: number;
+	path: string | null;
+}
+
 export interface ShaderConfig {
 	window_open: string | null;
 	window_close: string | null;
 	window_resize: string | null;
 	backdrop: string | null;
 	surface: string | null;
+	slots?: Partial<Record<ShaderSlotWire, ShaderProgramSpec>>;
 }
 
 export interface ShaderPatch {
@@ -328,6 +426,7 @@ export interface ShaderPatch {
 	window_resize?: string | null;
 	backdrop?: string | null;
 	surface?: string | null;
+	slots?: Partial<Record<ShaderSlotWire, ShaderProgramSpec | null>>;
 }
 
 export interface AnimationConfig {
@@ -421,6 +520,9 @@ export interface CompositorContract {
 	/* ---------- Tier-1 Live JSON-RPC State API ---------- */
 	readonly liveState?: CompositorState | null;
 	readonly gamingMode?: boolean;
+	readonly gamingModeActive?: boolean;
+	readonly dwtEnabled?: boolean;
+	readonly minimizedWindowIds?: readonly number[];
 	getState?(): Promise<CompositorState>;
 	patchState?(patch: StatePatch, opts?: { ephemeral?: boolean }): Promise<void>;
 	applyState?(state: CompositorState): Promise<void>;
@@ -430,4 +532,25 @@ export interface CompositorContract {
 	removeBind?(key: string): Promise<void>;
 	addWindowRule?(rule: WindowRule): Promise<void>;
 	addLayerRule?(rule: LayerRule): Promise<void>;
+	/* ---------- Phase 2: Hybrid Layouts, Sticky, Scratchpads, Minimize, DWT, Gaming Mode ---------- */
+	setWindowSticky?(sticky: boolean, id?: WindowId): Promise<void>;
+	toggleWindowSticky?(id?: WindowId): Promise<void>;
+	toggleWindowAboveFullscreen?(id?: WindowId): Promise<void>;
+	setWorkspaceLayout?(mode: WorkspaceLayoutMode, reference?: WorkspaceId): Promise<void>;
+	cycleWorkspaceLayout?(reference?: WorkspaceId): Promise<void>;
+	toggleScratchpad?(name: string): Promise<void>;
+	moveWindowToScratchpad?(name: string, id?: WindowId): Promise<void>;
+	listScratchpads?(): Promise<ScratchpadInfo[]>;
+	minimizeWindow?(id?: WindowId, targetRect?: LogicalRect): Promise<void>;
+	unminimizeWindow?(id: WindowId, originRect?: LogicalRect): Promise<void>;
+	toggleDwt?(): Promise<void>;
+	setDwt?(enabled: boolean): Promise<void>;
+	setGamingMode?(enabled: boolean | null): Promise<void>;
+	getGamingMode?(): Promise<GamingModeStatus>;
+	/* ---------- Phase 3: Programmable GLSL Shader Pipeline & Luminance Probes ---------- */
+	setShader?(slot: ShaderSlot, spec: ShaderProgramSpec): Promise<void>;
+	clearShader?(slot: ShaderSlot): Promise<void>;
+	listShaders?(): Promise<ShaderSlotInfo[]>;
+	registerLuminanceProbe?(id: string, rect: LogicalRect): Promise<void>;
+	unregisterLuminanceProbe?(id: string): Promise<void>;
 }

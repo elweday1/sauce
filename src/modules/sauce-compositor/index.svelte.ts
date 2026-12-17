@@ -44,22 +44,30 @@ import type {
 	CompositorSessionFacet,
 	CompositorState,
 	CompositorWindowCaptureFacet,
+	GamingModeStatus,
 	InputPatch,
 	KeybindEntry,
 	LayerRule,
 	LayoutPatch,
+	LogicalRect,
 	OutputConfig,
 	OutputInfo,
 	OutputMode,
 	OutputTransform,
+	ScratchpadInfo,
 	ShaderPatch,
+	ShaderProgramSpec,
+	ShaderSlot,
+	ShaderSlotInfo,
 	StatePatch,
 	VisibleWindowRect,
 	WindowId,
 	WindowInfo,
 	WindowRule,
 	WorkspaceId,
-	WorkspaceInfo
+	WorkspaceInfo,
+	WorkspaceLayoutMode,
+	WorkspaceLayoutModeWire
 } from './types.ts';
 import { createDbusClient, type DbusClient } from '#sys/dbus';
 import { monitors } from '#sys/desktop';
@@ -427,6 +435,8 @@ export class SauceCompositorProvider implements CompositorContract {
 	#casts = $state.raw<CastSessionInfo[]>([]);
 	#liveState = $state.raw<CompositorState | null>(null);
 	#gamingMode = $state<boolean>(false);
+	#dwtEnabled = $state<boolean>(false);
+	#minimizedWindowIds = $state.raw<number[]>([]);
 	#browserCapRev = $state(0);
 
 	#ctx: ModuleContext;
@@ -805,6 +815,18 @@ export class SauceCompositorProvider implements CompositorContract {
 		return this.#gamingMode;
 	}
 
+	get gamingModeActive(): boolean {
+		return this.#gamingMode;
+	}
+
+	get dwtEnabled(): boolean {
+		return this.#dwtEnabled;
+	}
+
+	get minimizedWindowIds(): readonly number[] {
+		return this.#minimizedWindowIds;
+	}
+
 	hasMaximizedOn(output: string): boolean {
 		if (!output || this.#overviewOpen) return false;
 		return Boolean(this.#maximizedByOutput[output]);
@@ -858,6 +880,108 @@ export class SauceCompositorProvider implements CompositorContract {
 		await this.#ipc.addLayerRule(rule);
 	}
 
+	/* ---------- Phase 2: Hybrid Layouts, Sticky, Scratchpads, Minimize, DWT, Gaming Mode ---------- */
+
+	async setWindowSticky(sticky: boolean, id?: WindowId): Promise<void> {
+		const numId = id !== undefined ? Number(id) : null;
+		await this.#ipc.setWindowSticky(
+			Boolean(sticky),
+			numId !== null && Number.isFinite(numId) ? numId : null
+		);
+	}
+
+	async toggleWindowSticky(id?: WindowId): Promise<void> {
+		const numId = id !== undefined ? Number(id) : null;
+		await this.#ipc.toggleWindowSticky(numId !== null && Number.isFinite(numId) ? numId : null);
+	}
+
+	async toggleWindowAboveFullscreen(id?: WindowId): Promise<void> {
+		const numId = id !== undefined ? Number(id) : null;
+		await this.#ipc.toggleWindowAboveFullscreen(
+			numId !== null && Number.isFinite(numId) ? numId : null
+		);
+	}
+
+	async setWorkspaceLayout(mode: WorkspaceLayoutMode, reference?: WorkspaceId): Promise<void> {
+		const refObj = reference !== undefined ? this.#resolveWorkspaceReference(reference) : null;
+		await this.#ipc.setWorkspaceLayout(mode, refObj);
+	}
+
+	async cycleWorkspaceLayout(reference?: WorkspaceId): Promise<void> {
+		const refObj = reference !== undefined ? this.#resolveWorkspaceReference(reference) : null;
+		await this.#ipc.cycleWorkspaceLayout(refObj);
+	}
+
+	async toggleScratchpad(name: string): Promise<void> {
+		await this.#ipc.toggleScratchpad(name);
+	}
+
+	async moveWindowToScratchpad(name: string, id?: WindowId): Promise<void> {
+		const numId = id !== undefined ? Number(id) : null;
+		await this.#ipc.moveWindowToScratchpad(
+			name,
+			numId !== null && Number.isFinite(numId) ? numId : null
+		);
+	}
+
+	async listScratchpads(): Promise<ScratchpadInfo[]> {
+		return this.#ipc.listScratchpads();
+	}
+
+	async minimizeWindow(id?: WindowId, targetRect?: LogicalRect): Promise<void> {
+		const numId = id !== undefined ? Number(id) : null;
+		await this.#ipc.minimizeWindow(
+			numId !== null && Number.isFinite(numId) ? numId : null,
+			targetRect ?? null
+		);
+	}
+
+	async unminimizeWindow(id: WindowId, originRect?: LogicalRect): Promise<void> {
+		const numId = Number(id);
+		if (!Number.isFinite(numId)) return;
+		await this.#ipc.unminimizeWindow(numId, originRect ?? null);
+	}
+
+	async toggleDwt(): Promise<void> {
+		await this.#ipc.toggleDwt();
+	}
+
+	async setDwt(enabled: boolean): Promise<void> {
+		await this.#ipc.setDwt(Boolean(enabled));
+	}
+
+	async setGamingMode(enabled: boolean | null): Promise<void> {
+		await this.#ipc.setGamingMode(enabled);
+	}
+
+	async getGamingMode(): Promise<GamingModeStatus> {
+		const status = await this.#ipc.getGamingMode();
+		this.#gamingMode = status.active;
+		return status;
+	}
+
+	/* ---------- Phase 3: Programmable GLSL Shader Pipeline & Luminance Probes ---------- */
+
+	async setShader(slot: ShaderSlot, spec: ShaderProgramSpec): Promise<void> {
+		await this.#ipc.setShader(slot, spec);
+	}
+
+	async clearShader(slot: ShaderSlot): Promise<void> {
+		await this.#ipc.clearShader(slot);
+	}
+
+	async listShaders(): Promise<ShaderSlotInfo[]> {
+		return this.#ipc.listShaders();
+	}
+
+	async registerLuminanceProbe(id: string, rect: LogicalRect): Promise<void> {
+		await this.#ipc.registerLuminanceProbe(id, rect);
+	}
+
+	async unregisterLuminanceProbe(id: string): Promise<void> {
+		await this.#ipc.unregisterLuminanceProbe(id);
+	}
+
 	/* ---------- Lifecycle ---------- */
 
 	async start(): Promise<void> {
@@ -900,6 +1024,8 @@ export class SauceCompositorProvider implements CompositorContract {
 		this.#isFullscreen = false;
 		this.#liveState = null;
 		this.#gamingMode = false;
+		this.#dwtEnabled = false;
+		this.#minimizedWindowIds = [];
 
 		if (this.#upowerClient) {
 			this.#upowerClient.dispose();
@@ -1783,12 +1909,71 @@ export class SauceCompositorProvider implements CompositorContract {
 				typeof payload === 'boolean'
 					? payload
 					: Boolean(payload?.active ?? payload?.enabled ?? payload?.on ?? false);
+			const windowId =
+				payload && typeof payload === 'object' && typeof payload.window_id === 'number'
+					? payload.window_id
+					: null;
 			this.#gamingMode = active;
 			this.#ctx.emit('compositor:gaming-mode', {
 				active,
 				enabled: active,
+				windowId,
 				...(payload && typeof payload === 'object' ? payload : {})
 			});
+			return;
+		}
+		if (ev.MinimizedWindowsChanged && typeof ev.MinimizedWindowsChanged === 'object') {
+			const ids = Array.isArray(ev.MinimizedWindowsChanged.window_ids)
+				? (ev.MinimizedWindowsChanged.window_ids as unknown[])
+						.map((x) => Number(x))
+						.filter((x) => Number.isFinite(x))
+				: [];
+			this.#minimizedWindowIds = ids;
+			this.#ctx.emit('compositor:minimized', { windowIds: ids });
+			return;
+		}
+		if (ev.ScratchpadToggled && typeof ev.ScratchpadToggled === 'object') {
+			const name = String(ev.ScratchpadToggled.name ?? '');
+			const visible = Boolean(ev.ScratchpadToggled.visible);
+			const windowId =
+				typeof ev.ScratchpadToggled.window_id === 'number' ? ev.ScratchpadToggled.window_id : null;
+			this.#ctx.emit('compositor:scratchpad', { name, visible, windowId });
+			return;
+		}
+		if (ev.WorkspaceLayoutChanged && typeof ev.WorkspaceLayoutChanged === 'object') {
+			const workspaceId = Number(ev.WorkspaceLayoutChanged.workspace_id);
+			const layoutMode = String(
+				ev.WorkspaceLayoutChanged.layout_mode ?? 'ScrollHorizontal'
+			) as WorkspaceLayoutModeWire;
+			if (Number.isFinite(workspaceId)) {
+				const existing = this.#rawWorkspaces.get(workspaceId);
+				if (existing) {
+					this.#rawWorkspaces.set(workspaceId, { ...existing, layout_mode: layoutMode });
+					this.#dirtyWorkspaces = true;
+					this.#scheduleFlush();
+				}
+			}
+			this.#ctx.emit('compositor:workspace-layout', { workspaceId, layoutMode });
+			return;
+		}
+		if (ev.DwtToggled && typeof ev.DwtToggled === 'object') {
+			const enabled = Boolean(ev.DwtToggled.enabled);
+			this.#dwtEnabled = enabled;
+			this.#ctx.emit('compositor:dwt', { enabled });
+			return;
+		}
+		if (ev.ShaderUpdated && typeof ev.ShaderUpdated === 'object') {
+			const slot = String(ev.ShaderUpdated.slot ?? '');
+			const enabled = Boolean(ev.ShaderUpdated.enabled);
+			const revision = Number(ev.ShaderUpdated.revision ?? 0);
+			this.#ctx.emit('compositor:shader-updated', { slot, enabled, revision });
+			return;
+		}
+		if (ev.BackdropLuminanceChanged && typeof ev.BackdropLuminanceChanged === 'object') {
+			const id = String(ev.BackdropLuminanceChanged.id ?? '');
+			const luminance = Number(ev.BackdropLuminanceChanged.luminance ?? 0);
+			const isLight = Boolean(ev.BackdropLuminanceChanged.is_light);
+			this.#ctx.emit('compositor:backdrop-luminance', { id, luminance, isLight });
 			return;
 		}
 		if (ev.StateChanged && typeof ev.StateChanged === 'object') {
@@ -2217,6 +2402,8 @@ export class SauceCompositorProvider implements CompositorContract {
 				const nextActive = Boolean(ws.is_active);
 				const nextFocused = Boolean(ws.is_focused);
 				const nextUrgent = Boolean(ws.is_urgent);
+				const nextLayoutMode = ws.layout_mode;
+				const nextHidden = ws.hidden;
 				const prev = this.#workspaceInfoCache.get(ws.id);
 				if (
 					prev &&
@@ -2226,7 +2413,9 @@ export class SauceCompositorProvider implements CompositorContract {
 					prev.active === nextActive &&
 					prev.focused === nextFocused &&
 					prev.urgent === nextUrgent &&
-					prev.windowCount === nextCount
+					prev.windowCount === nextCount &&
+					prev.layoutMode === nextLayoutMode &&
+					prev.hidden === nextHidden
 				) {
 					nextWs.push(prev);
 				} else {
@@ -2238,7 +2427,9 @@ export class SauceCompositorProvider implements CompositorContract {
 						active: nextActive,
 						focused: nextFocused,
 						urgent: nextUrgent,
-						windowCount: nextCount
+						windowCount: nextCount,
+						...(nextLayoutMode !== undefined ? { layoutMode: nextLayoutMode } : {}),
+						...(nextHidden !== undefined ? { hidden: nextHidden } : {})
 					};
 					this.#workspaceInfoCache.set(ws.id, created);
 					nextWs.push(created);
@@ -2298,6 +2489,9 @@ export class SauceCompositorProvider implements CompositorContract {
 				const focused = Boolean(w.is_focused);
 				const floating = Boolean(w.is_floating);
 				const urgent = Boolean(w.is_urgent);
+				const sticky = w.sticky;
+				const aboveFullscreen = w.above_fullscreen;
+				const minimized = w.minimized;
 				const pid = typeof w.pid === 'number' ? w.pid : undefined;
 				const rawIconName =
 					typeof w.icon_name === 'string' && w.icon_name.trim() ? w.icon_name.trim() : null;
@@ -2314,6 +2508,9 @@ export class SauceCompositorProvider implements CompositorContract {
 					prev.floating === floating &&
 					prev.fullscreen === fullscreen &&
 					prev.urgent === urgent &&
+					prev.sticky === sticky &&
+					prev.aboveFullscreen === aboveFullscreen &&
+					prev.minimized === minimized &&
 					prev.pid === pid &&
 					prev.iconName === iconName
 				) {
@@ -2329,6 +2526,9 @@ export class SauceCompositorProvider implements CompositorContract {
 						floating,
 						fullscreen,
 						urgent,
+						...(sticky !== undefined ? { sticky } : {}),
+						...(aboveFullscreen !== undefined ? { aboveFullscreen } : {}),
+						...(minimized !== undefined ? { minimized } : {}),
 						pid,
 						iconName
 					};

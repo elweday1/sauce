@@ -13,10 +13,64 @@ import { SignalScope } from '#ui/surface';
 import type {
 	BindSpec,
 	CompositorState,
+	GamingModeStatus,
 	LayerRule,
+	LogicalRect,
+	ScratchpadInfo,
+	ShaderProgramSpec,
+	ShaderSlot,
+	ShaderSlotInfo,
+	ShaderSlotWire,
 	StatePatch,
-	WindowRule
+	WindowRule,
+	WorkspaceLayoutMode,
+	WorkspaceLayoutModeWire
 } from './types.ts';
+
+export function normalizeWorkspaceLayoutMode(mode: WorkspaceLayoutMode): WorkspaceLayoutModeWire {
+	const key = String(mode).trim().toLowerCase().replace(/_/g, '-');
+	switch (key) {
+		case 'scroll-vertical':
+		case 'scrollvertical':
+		case 'vertical':
+		case 'biri':
+			return 'ScrollVertical';
+		case 'split-tree':
+		case 'splittree':
+		case 'bsp':
+		case 'tiri':
+			return 'SplitTree';
+		case 'floating':
+		case 'float':
+			return 'Floating';
+		default:
+			return 'ScrollHorizontal';
+	}
+}
+
+export function normalizeShaderSlot(slot: ShaderSlot): ShaderSlotWire {
+	const key = String(slot).trim().toLowerCase().replace(/_/g, '-');
+	switch (key) {
+		case 'backdrop':
+			return 'Backdrop';
+		case 'clip-mask':
+		case 'clipmask':
+			return 'ClipMask';
+		case 'window':
+			return 'Window';
+		case 'unfocused-window':
+		case 'unfocusedwindow':
+			return 'UnfocusedWindow';
+		case 'focus-ring':
+		case 'focusring':
+			return 'FocusRing';
+		case 'post-process':
+		case 'postprocess':
+			return 'PostProcess';
+		default:
+			throw new Error(`Unknown shader slot "${slot}"`);
+	}
+}
 
 export const SAUCE_SOCKET_ENV = 'SAUCE_COMPOSITOR_SOCKET';
 export const DEFAULT_SAUCE_SOCKET_NAME = 'sauce-compositor.sock';
@@ -30,6 +84,8 @@ export interface RawSauceWorkspace {
 	is_active: boolean;
 	is_focused: boolean;
 	active_window_id: number | null;
+	hidden?: boolean;
+	layout_mode?: WorkspaceLayoutModeWire;
 }
 
 export interface RawSauceWindowLayout {
@@ -56,6 +112,9 @@ export interface RawSauceWindow {
 	is_floating: boolean;
 	is_urgent: boolean;
 	is_fullscreen?: boolean;
+	sticky?: boolean;
+	above_fullscreen?: boolean;
+	minimized?: boolean;
 	icon_name?: string | null;
 	layout?: RawSauceWindowLayout;
 }
@@ -331,6 +390,138 @@ export class SauceIpcClient {
 			return [Number(rgb[0]), Number(rgb[1]), Number(rgb[2])];
 		}
 		return null;
+	}
+
+	/* ---------- Phase 2: Hybrid Layouts, Scratchpads, Sticky, Minimize, DWT, Gaming Mode ---------- */
+
+	async setWindowSticky(sticky: boolean, id?: number | null): Promise<void> {
+		await this.action({ SetWindowSticky: { id: id ?? null, sticky: Boolean(sticky) } });
+	}
+
+	async toggleWindowSticky(id?: number | null): Promise<void> {
+		await this.action({ ToggleWindowSticky: { id: id ?? null } });
+	}
+
+	async toggleWindowAboveFullscreen(id?: number | null): Promise<void> {
+		await this.action({ ToggleWindowAboveFullscreen: { id: id ?? null } });
+	}
+
+	async setWorkspaceLayout(
+		mode: WorkspaceLayoutMode,
+		reference?: Record<string, unknown> | null
+	): Promise<void> {
+		await this.action({
+			SetWorkspaceLayout: {
+				mode: normalizeWorkspaceLayoutMode(mode),
+				reference: reference ?? null
+			}
+		});
+	}
+
+	async cycleWorkspaceLayout(reference?: Record<string, unknown> | null): Promise<void> {
+		await this.action({
+			CycleWorkspaceLayout: { reference: reference ?? null }
+		});
+	}
+
+	async toggleScratchpad(name: string): Promise<void> {
+		await this.action({ ToggleScratchpad: { name } });
+	}
+
+	async moveWindowToScratchpad(name: string, id?: number | null): Promise<void> {
+		await this.action({ MoveWindowToScratchpad: { id: id ?? null, name } });
+	}
+
+	async listScratchpads(): Promise<ScratchpadInfo[]> {
+		const res = await this.request<{ Scratchpads?: ScratchpadInfo[] }>('ListScratchpads');
+		return Array.isArray(res?.Scratchpads) ? res.Scratchpads : [];
+	}
+
+	async minimizeWindow(id?: number | null, targetRect?: LogicalRect | null): Promise<void> {
+		await this.action({
+			MinimizeWindow: {
+				id: id ?? null,
+				target_rect: targetRect ?? null
+			}
+		});
+	}
+
+	async unminimizeWindow(id: number, originRect?: LogicalRect | null): Promise<void> {
+		await this.action({
+			UnminimizeWindow: {
+				id,
+				origin_rect: originRect ?? null
+			}
+		});
+	}
+
+	async toggleDwt(): Promise<void> {
+		await this.action({ ToggleDwt: {} });
+	}
+
+	async setDwt(enabled: boolean): Promise<void> {
+		await this.action({ SetDwt: { enabled: Boolean(enabled) } });
+	}
+
+	async setGamingMode(enabled: boolean | null): Promise<void> {
+		await this.action({ SetGamingMode: { enabled } });
+	}
+
+	async getGamingMode(): Promise<GamingModeStatus> {
+		const res = await this.request<{ GamingMode?: GamingModeStatus }>('GamingModeState');
+		const gm = res?.GamingMode;
+		return {
+			active: Boolean(gm?.active),
+			window_id: typeof gm?.window_id === 'number' ? gm.window_id : null,
+			manual_override: typeof gm?.manual_override === 'boolean' ? gm.manual_override : null
+		};
+	}
+
+	/* ---------- Phase 3: Programmable GLSL Shaders & Luminance Probes ---------- */
+
+	async setShader(slot: ShaderSlot, spec: ShaderProgramSpec): Promise<void> {
+		const wireSlot = normalizeShaderSlot(slot);
+		await this.request({
+			SetShader: {
+				slot: wireSlot,
+				spec: {
+					source: spec.source ?? null,
+					path: spec.path ?? null,
+					enabled: spec.enabled ?? true,
+					uniforms: spec.uniforms ?? {}
+				}
+			}
+		});
+	}
+
+	async clearShader(slot: ShaderSlot): Promise<void> {
+		await this.request({
+			ClearShader: {
+				slot: normalizeShaderSlot(slot)
+			}
+		});
+	}
+
+	async listShaders(): Promise<ShaderSlotInfo[]> {
+		const res = await this.request<{ Shaders?: ShaderSlotInfo[] }>('ListShaders');
+		return Array.isArray(res?.Shaders) ? res.Shaders : [];
+	}
+
+	async registerLuminanceProbe(id: string, rect: LogicalRect): Promise<void> {
+		await this.request({
+			RegisterLuminanceProbe: {
+				id,
+				rect
+			}
+		});
+	}
+
+	async unregisterLuminanceProbe(id: string): Promise<void> {
+		await this.request({
+			UnregisterLuminanceProbe: {
+				id
+			}
+		});
 	}
 
 	/* ---------- NDJSON EventStream Subscription with Reconnect ---------- */
