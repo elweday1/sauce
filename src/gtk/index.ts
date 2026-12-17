@@ -49,6 +49,7 @@ export {
 	unregisterWidget,
 	registerWidgetNamespace,
 	resolveWidgetDefinition,
+	registerWidgetDisposer,
 	GtkBaseNode,
 	GtkContainerNode,
 	GtkFragmentNode,
@@ -60,6 +61,7 @@ export {
 	type GtkBackend,
 	type GtkWidgetLike,
 	type WidgetDefinition,
+	type WidgetDisposerFn,
 	type ContainerKind,
 	type SvelteGtkNodes
 } from './renderer/index.js';

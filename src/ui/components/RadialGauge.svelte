@@ -193,10 +193,20 @@
 		});
 	}
 
+	let pendingDraw = false;
+
 	const attachDraw = setup((widget: any) => {
 		area = widget;
 		widget.set_draw_func?.(draw);
 		const scope = new SignalScope();
+		scope.connect(widget, 'map', () => {
+			if (Math.abs(displayVal - clampedValue) > 0.12) {
+				wakeSpring();
+			} else if (pendingDraw) {
+				pendingDraw = false;
+				widget.queue_draw?.();
+			}
+		});
 		scope.connect(widget, 'unmap', stopTick);
 		wakeSpring();
 		return () => {
@@ -221,8 +231,16 @@
 				displayVal = clampedValue;
 			}
 		}
+		const w = area;
+		if (!w) return;
+		if (typeof w.get_mapped === 'function' && !w.get_mapped()) {
+			pendingDraw = true;
+			wakeSpring();
+			return;
+		}
+		pendingDraw = false;
 		wakeSpring();
-		area?.queue_draw?.();
+		if (tickId === null) w.queue_draw?.();
 	});
 </script>
 

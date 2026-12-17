@@ -41,7 +41,7 @@
 			class:active
 			cursor="pointer"
 			hexpand={orientation === 'vertical'}
-			accessible-role="tab"
+			role="tab"
 			aria-selected={active}
 			aria-label={item.label}
 			onclick={() => select(item.id)}

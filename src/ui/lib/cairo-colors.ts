@@ -8,7 +8,9 @@
  * and custom user themes with ZERO coupling to desktop services.
  */
 
-import { desktopStyle, getGI } from '#gtk';
+import * as gtk from '#gtk';
+
+const { desktopStyle, getGI } = gtk;
 
 export type Rgb01 = [number, number, number];
 export type Rgba01 = [number, number, number, number];
@@ -217,16 +219,48 @@ function getWidgetNativeOrRoot(widget: any): object | null {
 }
 
 function disconnectSignalList(list: Array<{ target: any; id: number }>): void {
+	const GObject = getGI('GObject', '2.0');
 	for (let i = 0; i < list.length; i++) {
 		const { target, id } = list[i];
 		if (!id || !target || typeof target.disconnect !== 'function') continue;
 		try {
+			if (
+				typeof GObject?.signal_handler_is_connected === 'function' &&
+				typeof target === 'object' &&
+				GObject?.Object &&
+				target instanceof GObject.Object &&
+				!GObject.signal_handler_is_connected(target, id)
+			) {
+				continue;
+			}
 			target.disconnect(id);
 		} catch {
 			// ignore destroyed object
 		}
 	}
 	list.length = 0;
+}
+
+/**
+ * Disconnects all cached palette `notify::*` / ancestor signals for `widget` and clears
+ * its `widgetPaletteCache` entry. Called automatically on `unmap` and widget disposal so
+ * GTK4 non-window widgets (`GtkDrawingArea`, etc.) never leak JS signal closures into GC sweep.
+ */
+export function disposeWidgetPalette(widget: any): void {
+	if (!widget || typeof widget !== 'object') return;
+	const entry = widgetPaletteCache.get(widget);
+	if (!entry) return;
+	widgetPaletteCache.delete(widget);
+	disconnectSignalList(entry.ancSignals);
+	disconnectSignalList(entry.widgetSignals);
+	entry.palette = null;
+	entry.parentRef = null;
+	entry.rootRef = null;
+	entry.dirty = true;
+}
+
+if (typeof gtk.registerWidgetDisposer === 'function') {
+	gtk.registerWidgetDisposer(disposeWidgetPalette);
 }
 
 function rebindAncestorPaletteSignals(widget: any, entry: CachedWidgetPaletteEntry): void {
@@ -270,7 +304,12 @@ export function sampleWidgetPalette(widget: any): SampledWidgetPalette {
 	const themeRevision = desktopStyle.themeRevision;
 	const globalHighContrast = desktopStyle.highContrast;
 	const snapSig = readSnapshotSignature();
-	const canSubscribe = Boolean(widget && typeof widget === 'object' && typeof widget.connect === 'function');
+	const canSubscribe = Boolean(
+		widget &&
+			typeof widget === 'object' &&
+			typeof widget.connect === 'function' &&
+			!widget.in_destruction?.()
+	);
 
 	if (canSubscribe) {
 		let entry = widgetPaletteCache.get(widget);
@@ -311,22 +350,20 @@ export function sampleWidgetPalette(widget: any): SampledWidgetPalette {
 				entry!.dirty = true;
 				rebindAncestorPaletteSignals(widget, entry!);
 			};
+			const onUnmap = () => {
+				disposeWidgetPalette(widget);
+			};
 			try {
 				for (const [sig, cb] of [
 					['notify::css-classes', markDirty],
 					['state-flags-changed', markDirty],
 					['notify::parent', onHierarchyChange],
-					['notify::root', onHierarchyChange]
+					['notify::root', onHierarchyChange],
+					['unmap', onUnmap]
 				] as const) {
 					const id = widget.connect(sig, cb);
 					if (id) entry.widgetSignals.push({ target: widget, id });
 				}
-				const destroyId = widget.connect('destroy', () => {
-					disconnectSignalList(entry!.ancSignals);
-					disconnectSignalList(entry!.widgetSignals);
-					widgetPaletteCache.delete(widget);
-				});
-				if (destroyId) entry.widgetSignals.push({ target: widget, id: destroyId });
 			} catch {
 				// ignore mock connect errors
 			}
@@ -399,32 +436,32 @@ function computeWidgetPalette(widget: any): SampledWidgetPalette {
 		};
 	}
 
-	let primary =
-		trySampleNamedColor(widget, 'shell_primary') ??
-		trySampleNamedColor(widget, 'accent_bg_color') ??
-		primaryFallback;
-	let secondary =
-		trySampleNamedColor(widget, 'shell_secondary') ??
-		trySampleNamedColor(widget, 'accent_color') ??
-		secondaryFallback;
+	const sampledPrimary =
+		trySampleNamedColor(widget, 'shell_primary') ?? trySampleNamedColor(widget, 'accent_bg_color');
+	const sampledSecondary =
+		trySampleNamedColor(widget, 'shell_secondary') ?? trySampleNamedColor(widget, 'accent_color');
+	let primary = sampledPrimary ?? primaryFallback;
+	let secondary = sampledSecondary ?? secondaryFallback;
 	const primaryContainer =
 		trySampleNamedColor(widget, 'shell_primary_container') ?? primaryContainerFallback;
 
 	// Custom CSS themes that define `:root { --shell-primary / --shell-secondary }` without
 	// `@define-color shell_primary` still publish their resolved hex palette on the global snapshot.
 	const snap = (globalThis as Record<string, any>).__SHELL_THEME_SNAPSHOT__;
-	if (snap && typeof snap === 'object' && !highContrast) {
-		const styleId = typeof snap.style === 'string' ? snap.style : '';
-		const isCustomStyle =
-			styleId.length > 0 &&
-			styleId !== 'glass' &&
-			styleId !== 'glass-light' &&
-			styleId !== 'high-contrast';
-		if (isCustomStyle && Boolean(snap.isLight) === isLight) {
-			if (typeof snap.primary === 'string' && rgbNear(primary, DEFAULT_PRIMARY)) {
+	if (snap && typeof snap === 'object') {
+		if (Boolean(snap.isLight) === isLight) {
+			if (
+				sampledPrimary === null &&
+				typeof snap.primary === 'string' &&
+				rgbNear(primary, primaryFallback)
+			) {
 				primary = hexToRgb01(snap.primary, primary);
 			}
-			if (typeof snap.secondary === 'string' && rgbNear(secondary, DEFAULT_SECONDARY)) {
+			if (
+				sampledSecondary === null &&
+				typeof snap.secondary === 'string' &&
+				rgbNear(secondary, secondaryFallback)
+			) {
 				secondary = hexToRgb01(snap.secondary, secondary);
 			}
 		}

@@ -7,7 +7,7 @@
 	 *   on dark glass, `paper` light theme, and `high-contrast` AAA.
 	 */
 	import Cairo from 'cairo';
-	import { desktopStyle, setup } from '#gtk';
+	import { desktopStyle, setup, SignalScope } from '#gtk';
 	import { sampleWidgetPalette, type Rgb01 } from '../lib/cairo-colors.ts';
 
 	let {
@@ -132,23 +132,15 @@
 	const attach = setup((w: any) => {
 		area = w;
 		w.set_draw_func?.(draw);
-		const mapId =
-			typeof w.connect === 'function'
-				? w.connect('map', () => {
-						if (pendingDraw) {
-							pendingDraw = false;
-							w.queue_draw?.();
-						}
-					})
-				: 0;
-		return () => {
-			if (mapId && typeof w.disconnect === 'function') {
-				try {
-					w.disconnect(mapId);
-				} catch {
-					// ignore destroyed widget
-				}
+		const scope = new SignalScope();
+		scope.connect(w, 'map', () => {
+			if (pendingDraw) {
+				pendingDraw = false;
+				w.queue_draw?.();
 			}
+		});
+		return () => {
+			scope.dispose();
 			w.set_draw_func?.(null);
 			area = null;
 		};

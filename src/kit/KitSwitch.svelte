@@ -6,6 +6,7 @@
 	 * fluid spring knob travel render identically across all themes while sleeping at 0% idle CPU.
 	 */
 	import { untrack } from 'svelte';
+	import { clickGesture } from '#ui/gestures';
 	import { setup, SignalScope } from '#ui/surface';
 	import { desktopStyle, sampleWidgetPalette } from '#ui/theme';
 	import {
@@ -209,7 +210,7 @@
 	cursor={disabled ? 'default' : 'pointer'}
 	valign="center"
 	halign="end"
-	onclick={toggle}
+	{@attach clickGesture(toggle)}
 	onkeydown={(e) => {
 		if (disabled) return false;
 		if (e.key === ' ' || e.key === 'Enter') {

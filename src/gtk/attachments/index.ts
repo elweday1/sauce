@@ -11,6 +11,7 @@ import { getGI } from '../runtime/gi.js';
 import { desktopStyle } from '../reactivity/desktop.js';
 import { connectManaged, safeRemoveController, SignalScope } from '../runtime/signal-scope.js';
 import { toKebabCase, toSnakeCase } from '../renderer/properties.js';
+import { registerWidgetDisposer } from '../renderer/disposers.js';
 import type { GtkElementNode } from '../renderer/nodes.js';
 import type { GtkWidgetLike } from '../renderer/types.js';
 
@@ -123,12 +124,21 @@ interface BoundPropEntry {
 
 const boundPropsByWidget = new WeakMap<object, Map<string, BoundPropEntry>>();
 
+registerWidgetDisposer((widget) => {
+	const map = boundPropsByWidget.get(widget);
+	if (!map) return;
+	for (const entry of Array.from(map.values())) {
+		entry.pendingTeardown = false;
+		entry.dispose();
+	}
+});
+
 /**
  * Two-way binds a GObject property to Svelte 5 reactive state via `{@attach bindProp(...)}`.
  *
  * Keeps a single persistent `notify::<prop>` signal connection per `(widget, prop)` across
  * reactive updates so typing/keystrokes NEVER tear down and reconnect GObject signals on every
- * frame, while still disconnecting cleanly on conditional detach or widget `destroy`.
+ * frame, while still disconnecting cleanly on conditional detach or widget disposal.
  *
  * ```svelte
  * <entry {@attach bindProp('text', () => query, (v) => (query = v))} />
@@ -189,7 +199,6 @@ export function bindProp<T>(
 					created.set(cur);
 				}
 			});
-			scope.connect(widget, 'destroy', dispose);
 		} else {
 			entry.get = get;
 			entry.set = set;

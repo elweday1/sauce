@@ -6,7 +6,7 @@
 	 * `Gtk.PropertyExpression` string filtering, scroll-to-selected, Wayland popover placement,
 	 * and a `Gtk.SignalListItemFactory` that renders live Pango font previews when `previewFont` is set.
 	 */
-	import { getGI, setup } from '#gtk';
+	import { getGI, setup, SignalScope } from '#gtk';
 	import type { SelectBoxOption } from '../lib/types.ts';
 
 	export type { SelectBoxOption };
@@ -70,16 +70,17 @@
 		}
 
 		// When options have `previewFont`, attach a native SignalListItemFactory to render each font live
+		const scope = new SignalScope();
 		if (hasFontPreview && Gtk.SignalListItemFactory && Gtk.Label) {
 			try {
 				const makeFactory = () => {
 					const factory = new Gtk.SignalListItemFactory();
-					factory.connect('setup', (_f: any, listItem: any) => {
+					scope.connect(factory, 'setup', (_f: any, listItem: any) => {
 						const lbl = new Gtk.Label({ xalign: 0 });
 						if (Pango?.EllipsizeMode) lbl.set_ellipsize(Pango.EllipsizeMode.END);
 						listItem.set_child(lbl);
 					});
-					factory.connect('bind', (_f: any, listItem: any) => {
+					scope.connect(factory, 'bind', (_f: any, listItem: any) => {
 						const lbl = listItem.get_child();
 						const item = listItem.get_item();
 						const text = String(item?.get_string?.() ?? '');
@@ -100,6 +101,15 @@
 				// fallback to default factory
 			}
 		}
+		return () => {
+			scope.dispose();
+			try {
+				widget.set_factory?.(null);
+				widget.set_list_factory?.(null);
+			} catch {
+				// ignore
+			}
+		};
 	});
 </script>
 

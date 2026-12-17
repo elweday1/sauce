@@ -299,7 +299,8 @@ export function createSessionLock(callbacks: SessionLockCallbacks = {}): Session
 				}
 				detachAssignedWindowRecord(monitor);
 				let destroySignalId: number | null = null;
-				if (typeof window.connect === 'function') {
+				const Gtk = getGI('Gtk', '4.0');
+				if (typeof window.connect === 'function' && (!Gtk?.Window || window instanceof Gtk.Window)) {
 					try {
 						destroySignalId = window.connect('destroy', () => {
 							const cur = assignedWindows.get(monitor);

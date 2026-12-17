@@ -6,6 +6,7 @@
 	 *   and CJK+emoji strings never clip vertically or blow out parent popover widths.
 	 */
 	import type { Snippet } from 'svelte';
+	import { clickGesture } from '#ui/gestures';
 	import { isReducedMotion } from '#ui/motion';
 	import KitIcon from './KitIcon.svelte';
 
@@ -45,6 +46,16 @@
 		}
 		onclick?.();
 	}
+
+	function handleRowKeyDown(e: { key: string; preventDefault: () => void }): boolean {
+		if (!isInteractive) return false;
+		if (e.key === 'Enter' || e.key === ' ') {
+			e.preventDefault();
+			handleRowClick();
+			return true;
+		}
+		return false;
+	}
 </script>
 
 <box orientation="vertical" hexpand={true} class="kit-row-wrap {className}">
@@ -59,7 +70,8 @@
 		focusable={isInteractive}
 		accessible-role={isInteractive ? 'button' : 'group'}
 		aria-label={title}
-		onclick={isInteractive ? handleRowClick : undefined}
+		onkeydown={isInteractive ? handleRowKeyDown : undefined}
+		{@attach isInteractive ? clickGesture(handleRowClick) : undefined}
 	>
 		{#if icon}
 			<KitIcon name={icon} size={18} />

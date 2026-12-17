@@ -16,6 +16,22 @@
 
 import { getGI } from '../runtime/gi.js';
 import { safeRemoveSource, SignalScope } from '../runtime/signal-scope.js';
+import { registerWidgetDisposer } from '../renderer/disposers.js';
+
+const animatorCleanupsByWidget = new WeakMap<object, Set<() => void>>();
+
+registerWidgetDisposer((widget) => {
+	const set = animatorCleanupsByWidget.get(widget);
+	if (!set) return;
+	animatorCleanupsByWidget.delete(widget);
+	for (const cleanup of Array.from(set)) {
+		try {
+			cleanup();
+		} catch {
+			// ignore
+		}
+	}
+});
 
 export interface WidgetAnimatorOptions {
 	/** Automatically call `widget.queue_draw()` after each tick (default `true`). */
@@ -292,16 +308,29 @@ export function createWidgetAnimator(
 						cancelActiveSchedule();
 					}
 				});
-				scope.connect(widget, 'destroy', () => {
-					stop();
-					widgetRef = null;
-				});
 			}
-			return () => {
+			let disposed = false;
+			const dispose = () => {
+				if (disposed) return;
+				disposed = true;
+				if (widget && typeof widget === 'object') {
+					const set = animatorCleanupsByWidget.get(widget);
+					set?.delete(dispose);
+					if (set && set.size === 0) animatorCleanupsByWidget.delete(widget);
+				}
 				scope.dispose();
 				stop();
 				widgetRef = null;
 			};
+			if (widget && typeof widget === 'object') {
+				let set = animatorCleanupsByWidget.get(widget);
+				if (!set) {
+					set = new Set();
+					animatorCleanupsByWidget.set(widget, set);
+				}
+				set.add(dispose);
+			}
+			return dispose;
 		},
 		wake,
 		stop,

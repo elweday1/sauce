@@ -442,10 +442,12 @@ export class InlineStyleManager {
 			}
 		} else if (this.opacityWidgets.has(widget)) {
 			this.opacityWidgets.delete(widget);
-			try {
-				widget.set_opacity(1);
-			} catch {
-				// ignore
+			if (!widget.in_destruction?.()) {
+				try {
+					widget.set_opacity(1);
+				} catch {
+					// ignore
+				}
 			}
 		}
 		return remaining;
