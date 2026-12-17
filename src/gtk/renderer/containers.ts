@@ -395,7 +395,12 @@ export function detachChildWidget(
 			childNode.nodeType === 'element' &&
 			(childNode.tag === 'popover' || childNode.tag === 'popovermenu' || childNode.tag === 'popover-menu');
 		if (isPopoverChild && kind !== 'root' && (kind !== 'menubutton' || slot === 'context')) {
-			if (typeof childWidget.unparent === 'function' && childWidget.get_parent?.() === parent) {
+			const surfaceless =
+				typeof childWidget.get_realized === 'function' &&
+				childWidget.get_realized() &&
+				typeof childWidget.get_surface === 'function' &&
+				childWidget.get_surface() == null;
+			if (!surfaceless && typeof childWidget.unparent === 'function' && childWidget.get_parent?.() === parent) {
 				childWidget.unparent();
 			}
 			return;

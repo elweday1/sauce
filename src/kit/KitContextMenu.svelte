@@ -7,7 +7,13 @@
 	import { rovingTabIndex } from '#ui/a11y';
 	import { listenContextMenu } from '#ui/gestures';
 	import { animatePopover, isReducedMotion } from '#ui/motion';
-	import { setPopoverPointingTo, setup, type UiAttachment } from '#ui/surface';
+	import {
+		canUnparentPopover,
+		hasLiveNativeSurface,
+		setPopoverPointingTo,
+		setup,
+		type UiAttachment
+	} from '#ui/surface';
 	import KitIcon from './KitIcon.svelte';
 	import type { KitMenuItem } from './types.ts';
 
@@ -35,7 +41,9 @@
 		pointRect = typeof x === 'number' && typeof y === 'number' ? { x, y } : null;
 		if (mounted && popRef) {
 			applyPointingTo(popRef);
-			popRef.popup?.();
+			if (hasLiveNativeSurface(popRef.get_parent?.())) {
+				popRef.popup?.();
+			}
 			return;
 		}
 		mounted = true;
@@ -56,15 +64,28 @@
 			popRef = pop;
 			if (targetWidget && typeof pop.set_parent === 'function' && pop.get_parent?.() !== targetWidget) {
 				try {
-					if (pop.get_parent?.()) pop.unparent?.();
-					pop.set_parent(targetWidget);
+					const realizedSurfaceless =
+						typeof targetWidget.get_realized === 'function' &&
+						targetWidget.get_realized() &&
+						!hasLiveNativeSurface(targetWidget);
+					if (!realizedSurfaceless) {
+						const curParent = pop.get_parent?.();
+						if (curParent) {
+							if (canUnparentPopover(pop)) pop.unparent?.();
+							else return () => {
+								if (popRef === pop) popRef = null;
+							};
+						}
+						pop.set_parent(targetWidget);
+					}
 				} catch {
 					// ignore
 				}
 			}
 			applyPointingTo(pop);
 			queueMicrotask(() => {
-				if (mounted && popRef === pop && pop.get_parent?.()) {
+				const p = pop.get_parent?.();
+				if (mounted && popRef === pop && p && hasLiveNativeSurface(p)) {
 					pop.popup?.();
 				}
 			});
@@ -77,7 +98,7 @@
 							if (typeof origPopdown === 'function') origPopdown();
 							else pop.popdown?.();
 						}
-						if (pop.get_parent?.()) pop.unparent?.();
+						if (canUnparentPopover(pop)) pop.unparent?.();
 					}
 				} catch {
 					// ignore

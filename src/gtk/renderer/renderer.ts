@@ -169,7 +169,12 @@ function teardownSubtree(node: GtkChildNode): void {
 							node.widget?.popdown?.();
 						}
 					}
-					if (typeof node.widget?.unparent === 'function' && node.widget?.get_parent?.()) {
+					const surfaceless =
+						typeof node.widget?.get_realized === 'function' &&
+						node.widget.get_realized() &&
+						typeof node.widget?.get_surface === 'function' &&
+						node.widget.get_surface() == null;
+					if (!surfaceless && typeof node.widget?.unparent === 'function' && node.widget?.get_parent?.()) {
 						node.widget.unparent();
 					}
 				} catch {

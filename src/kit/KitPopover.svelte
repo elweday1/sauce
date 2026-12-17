@@ -18,6 +18,8 @@
 	import { isReducedMotion, onFrame } from '#ui/motion';
 	import {
 		anchorXdgPopover,
+		canUnparentPopover,
+		hasLiveNativeSurface,
 		measureWidgetHeight,
 		resolveXdgPopoverParent,
 		setup,
@@ -282,7 +284,8 @@
 					if (open && xdgPopoverRef === pop && !pop.in_destruction?.()) {
 						registerCoordinators();
 						syncXdgParentAndAnchoring(pop);
-						if (pop.get_parent?.()) pop.popup?.();
+						const popParent = pop.get_parent?.();
+						if (popParent && hasLiveNativeSurface(popParent)) pop.popup?.();
 					}
 				});
 			}
@@ -294,7 +297,7 @@
 						if (pop.get_visible?.() && pop.get_parent?.()) {
 							pop.popdown?.();
 						}
-						if (pop.get_parent?.()) pop.unparent?.();
+						if (canUnparentPopover(pop)) pop.unparent?.();
 					}
 				} catch {
 					// ignore
@@ -646,7 +649,8 @@
 				registerCoordinators();
 				if (pop && !pop.in_destruction?.()) {
 					syncXdgParentAndAnchoring(pop);
-					if (!pop.get_visible?.() && pop.get_parent?.()) {
+					const popParent = pop.get_parent?.();
+					if (!pop.get_visible?.() && popParent && hasLiveNativeSurface(popParent)) {
 						pop.popup?.();
 					}
 				}

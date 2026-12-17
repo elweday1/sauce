@@ -26,6 +26,8 @@
 		scaleDuration
 	} from '#ui/motion';
 	import {
+		canUnparentPopover,
+		hasLiveNativeSurface,
 		setPopoverPointingTo,
 		setup,
 		SignalScope
@@ -209,7 +211,13 @@
 		try {
 			const curParent = popoverWidget.get_parent?.();
 			if (curParent !== host) {
-				if (curParent) popoverWidget.unparent?.();
+				if (typeof host.get_realized === 'function' && host.get_realized() && !hasLiveNativeSurface(host)) {
+					return null;
+				}
+				if (curParent) {
+					if (!canUnparentPopover(popoverWidget)) return null;
+					popoverWidget.unparent?.();
+				}
 				popoverWidget.set_parent?.(host);
 			}
 		} catch {
@@ -446,7 +454,7 @@
 		try {
 			if (wasAlreadyOpen && popoverWidget.get_visible?.()) {
 				popoverWidget.present?.();
-			} else {
+			} else if (hasLiveNativeSurface(popoverWidget.get_parent?.())) {
 				popoverWidget.popup?.();
 			}
 		} catch {
@@ -729,7 +737,7 @@
 		return () => {
 			scope.dispose();
 			try {
-				if (pop.get_parent?.()) pop.unparent?.();
+				if (canUnparentPopover(pop)) pop.unparent?.();
 			} catch {
 				// ignore
 			}

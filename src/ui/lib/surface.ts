@@ -147,6 +147,46 @@ export function resolveXdgPopoverParent(anchorWidget: any, popover?: any): any |
 }
 
 /**
+ * Returns true if `widget`'s owning `GtkNative` (or `widget` itself) has a live `GdkSurface`,
+ * or if surface introspection methods are absent (e.g. non-GTK mock widgets in unit tests).
+ */
+export function hasLiveNativeSurface(widget: any): boolean {
+	if (!widget || widget.in_destruction?.()) return false;
+	try {
+		const native = typeof widget.get_native === 'function' ? widget.get_native() : widget;
+		if (!native || native.in_destruction?.()) return false;
+		if (typeof native.get_surface === 'function') {
+			return native.get_surface() != null;
+		}
+		if (typeof widget.get_surface === 'function') {
+			return widget.get_surface() != null;
+		}
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Returns true if unparenting `popover` will not trigger GTK4's `gtk_popover_unrealize`
+ * assertion/SEGV on a realized popover whose `GdkSurface` is already null.
+ */
+export function canUnparentPopover(popover: any): boolean {
+	if (!popover || popover.in_destruction?.()) return false;
+	try {
+		if (!popover.get_parent?.()) return false;
+		if (typeof popover.get_realized === 'function' && popover.get_realized()) {
+			if (typeof popover.get_surface === 'function' && popover.get_surface() == null) {
+				return false;
+			}
+		}
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+/**
  * Reparents a standalone `Gtk.Popover` (never a `Gtk.MenuButton`-owned popover) onto the
  * resolved top-level parent and sets `pointing-to` bounds against `anchorWidget`.
  */
@@ -169,8 +209,14 @@ export function anchorXdgPopover(
 			currentParent;
 
 		if (targetParent && typeof popover.set_parent === 'function' && currentParent !== targetParent) {
+			if (typeof targetParent.get_realized === 'function' && targetParent.get_realized() && !hasLiveNativeSurface(targetParent)) {
+				return false;
+			}
 			if (popover.get_visible?.()) popover.popdown?.();
-			if (currentParent) popover.unparent?.();
+			if (currentParent) {
+				if (!canUnparentPopover(popover)) return false;
+				popover.unparent?.();
+			}
 			popover.set_parent(targetParent);
 		}
 
