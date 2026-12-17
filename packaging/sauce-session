@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Unified Wayland session launcher for Sauce (Niri, Hyprland, or auto-detected).
-# Usage: sauce-session [niri|hyprland|auto] [extra compositor args...]
+# Unified Wayland session launcher for Sauce (sauce-compositor, Niri, Hyprland, or auto-detected).
+# Usage: sauce-session [sauce-compositor|niri|hyprland|auto] [extra compositor args...]
 set -euo pipefail
 
 export PATH="$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin${PATH:+:$PATH}"
@@ -9,7 +9,7 @@ export XDG_SESSION_TYPE="wayland"
 COMP="${1:-auto}"
 if [[ $# -gt 0 ]]; then
   case "$COMP" in
-    niri|hyprland|auto)
+    sauce-compositor|niri|hyprland|auto)
       shift
       ;;
     *)
@@ -19,17 +19,23 @@ if [[ $# -gt 0 ]]; then
 fi
 
 if [[ "$COMP" == "auto" ]]; then
-  if command -v niri-session >/dev/null 2>&1 || command -v niri >/dev/null 2>&1; then
+  if command -v sauce-compositor-session >/dev/null 2>&1 || command -v sauce-compositor >/dev/null 2>&1; then
+    COMP="sauce-compositor"
+  elif command -v niri-session >/dev/null 2>&1 || command -v niri >/dev/null 2>&1; then
     COMP="niri"
   elif command -v start-hyprland >/dev/null 2>&1 || command -v Hyprland >/dev/null 2>&1 || command -v hyprland >/dev/null 2>&1; then
     COMP="hyprland"
   else
-    echo "[sauce-session] No supported Wayland compositor found (checked: niri, hyprland)." >&2
+    echo "[sauce-session] No supported Wayland compositor found (checked: sauce-compositor, niri, hyprland)." >&2
     exit 1
   fi
 fi
 
 case "$COMP" in
+  sauce-compositor)
+    export XDG_CURRENT_DESKTOP="${XDG_CURRENT_DESKTOP:-sauce-compositor:sauce}"
+    export XDG_SESSION_DESKTOP="${XDG_SESSION_DESKTOP:-sauce-compositor}"
+    ;;
   niri)
     export XDG_CURRENT_DESKTOP="${XDG_CURRENT_DESKTOP:-niri:sauce}"
     export XDG_SESSION_DESKTOP="${XDG_SESSION_DESKTOP:-niri}"
@@ -63,6 +69,16 @@ launch_sauce_user_services() {
 }
 
 case "$COMP" in
+  sauce-compositor)
+    if command -v sauce-compositor-session >/dev/null 2>&1 && [[ $# -eq 0 ]]; then
+      exec sauce-compositor-session
+    elif command -v sauce-compositor >/dev/null 2>&1; then
+      launch_sauce_user_services
+      exec sauce-compositor --session "$@"
+    fi
+    echo "[sauce-session] 'sauce-compositor' executable not found." >&2
+    exit 1
+    ;;
   niri)
     if command -v niri-session >/dev/null 2>&1 && [[ $# -eq 0 ]]; then
       exec niri-session
