@@ -109,10 +109,17 @@
 
 		const active = host.getActiveModules();
 		const overlayHandles = active.filter((h) => typeof h.surfaces.overlay === 'function');
+		const prevById = new Map(overlays.map((o) => [o.id, o]));
 
 		// Load all overlay JS chunks in parallel (no sequential await waterfall)
 		const settled = await Promise.all(
 			overlayHandles.map(async (handle) => {
+				if (reloadedId && handle.id !== reloadedId) {
+					const existing = prevById.get(handle.id);
+					if (existing && existing.handle === handle) {
+						return existing;
+					}
+				}
 				try {
 					const loaded = await handle.surfaces.overlay!();
 					const component = loaded?.default ?? loaded;

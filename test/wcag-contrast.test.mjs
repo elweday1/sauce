@@ -86,16 +86,22 @@ function resolveColorVar(vars, name, depth = 0) {
 	return parseColor(raw);
 }
 
-test('14. All 4 JSON-first flagship themes meet WCAG 2.1 AA (>=4.5:1) in dark and light modes', async () => {
+test('14. All JSON-first themes meet WCAG 2.1 AA (>=4.5:1) in dark and light modes', async () => {
 	const { compileThemeManifestCss, resolveThemeAxes } = await import('../src/host/theme-compiler.ts');
 	const baseTokens = extractCssVars(
 		fs.readFileSync(path.join(root, 'src', 'styles', 'tokens.css'), 'utf8')
 	);
-	const themeIds = ['glass', 'paper', 'ink', 'slate'];
+	const themesRoot = path.join(root, 'presets', 'style', 'themes');
+	const themeIds = fs
+		.readdirSync(themesRoot, { withFileTypes: true })
+		.filter((d) => d.isDirectory() && fs.existsSync(path.join(themesRoot, d.name, 'theme.json')))
+		.map((d) => d.name)
+		.sort();
+	assert.ok(themeIds.length > 0, 'Expected at least one JSON-first theme under presets/style/themes/');
 
 	for (const id of themeIds) {
 		const manifest = JSON.parse(
-			fs.readFileSync(path.join(root, 'presets', 'style', 'themes', id, 'theme.json'), 'utf8')
+			fs.readFileSync(path.join(themesRoot, id, 'theme.json'), 'utf8')
 		);
 		const axes = resolveThemeAxes(manifest);
 		for (const mode of ['dark', 'light']) {

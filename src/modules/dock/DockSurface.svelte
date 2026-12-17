@@ -2212,8 +2212,9 @@
 
 		const entryAudio = dockStore.resolveEntryAudioState(entry);
 		if (entryAudio) {
-			const audioLabel = entryAudio.label
-				? `${entryAudio.muted ? 'Unmute' : 'Mute'} ${entryAudio.label}`
+			const targetLabel = entryAudio.source === 'decorator' ? entryAudio.label : undefined;
+			const audioLabel = targetLabel
+				? `${entryAudio.muted ? 'Unmute' : 'Mute'} ${targetLabel}`
 				: entryAudio.muted
 					? 'Unmute App Audio'
 					: 'Mute App Audio';

@@ -1,0 +1,14 @@
+{
+  "id": "screen-time",
+  "meta": {
+    "label": "Screen Time",
+    "icon": "hourglass_top",
+    "description": "Local per-app and per-website digital wellbeing analytics, daily goals, and gentle break nudges",
+    "defaultSection": "end"
+  },
+  "provides": "screen-time",
+  "priority": 55,
+  "optional": {
+    "capabilities": ["compositor", "session", "notifications", "launcher"]
+  }
+}

@@ -183,6 +183,8 @@ export interface ResolveModuleGraphOptions {
 	registry: ServiceRegistry;
 	rootModuleIds?: readonly string[];
 	bustCacheFor?: ReadonlySet<string>;
+	/** Excludes capabilities currently registered by a module being candidate-resolved before stopping it. */
+	readonly ignoreCapabilitiesOwnedBy?: string;
 	onWarn?: (message: string) => void;
 }
 
@@ -241,6 +243,7 @@ export async function resolveModuleGraph(
 
 	// Seed already-bound capabilities from live registry (important for incremental enableModule/reloadModule)
 	for (const cap of registry.listCapabilities()) {
+		if (cap.moduleId === opts.ignoreCapabilitiesOwnedBy) continue;
 		capabilityOwners.set(cap.key, cap.moduleId);
 	}
 

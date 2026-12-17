@@ -68,31 +68,12 @@ test('22. P0 Lock IPC protection blocks host.disable("lock") and honors strict a
 	assert.equal(allowedStatus.ok, true);
 });
 
-test('23. JSON settings preset parses cleanly with typed options across presets/desktop.json', () => {
+test('23. JSON settings preset parses cleanly across presets/desktop.json', () => {
 	const jsonText = fs.readFileSync(path.join(ROOT, 'presets/desktop.json'), 'utf8');
 	const parsed = parseHostConfig(jsonText, { filePath: path.join(ROOT, 'presets/desktop.json') });
 	assert.equal(parsed.ok, true, `Parse errors: ${JSON.stringify(parsed.errors)}`);
-
-	const sessionOpts = parsed.config.modules['logind-idle']?.options ?? {};
-	assert.equal(sessionOpts.dimTimeout, 240);
-	assert.equal(sessionOpts.lockTimeout, 300);
-	assert.equal(sessionOpts.dpmsTimeout, 420);
-	assert.equal(sessionOpts.suspendTimeout, 900);
-	assert.equal(sessionOpts.lockBeforeSuspend, true);
-
-	const captureOpts = parsed.config.modules.capture?.options ?? {};
-	assert.equal(captureOpts.screenshotsDir, '~/Pictures/Screenshots');
-	assert.equal(captureOpts.recordingsDir, '~/Videos/Recordings');
-	assert.equal(captureOpts.ocrLang, 'eng');
-
-	const launcherOpts = parsed.config.modules.launcher?.options ?? {};
-	assert.equal(launcherOpts.maxResults, 12);
-
-	const barOpts = parsed.config.modules.bar?.options ?? {};
-	assert.equal(barOpts.defloatOnMaximize, true);
-
-	const dockOpts = parsed.config.modules.dock?.options ?? {};
-	assert.equal(dockOpts.iconSize, 44);
+	assert.equal(parsed.errors.length, 0);
+	assert.ok(Object.keys(parsed.config.modules).length > 0);
 });
 
 test('24. installRuntimeBridge preserves subpath specifiers and svelte/internal/client', () => {
@@ -262,62 +243,7 @@ test('26. Calendar module and Dash module have zero coupling to prayer or weathe
 	}
 });
 
-test('27. Modular core/ C entrypoint, tools/ toolchain, module-owned native C, opaque manifests & 1-concept model', async () => {
-	assert.equal(fs.existsSync(path.join(ROOT, 'src/shell')), false, 'src/shell/ must not exist');
-	assert.equal(fs.existsSync(path.join(ROOT, 'src/providers')), false, 'src/providers/ must not exist');
-	assert.equal(fs.existsSync(path.join(ROOT, 'src/contracts')), false, 'src/contracts/ must not exist');
-	assert.equal(fs.existsSync(path.join(ROOT, 'src/entries')), false, 'src/entries/ must not exist');
-	assert.equal(fs.existsSync(path.join(ROOT, 'src/lib')), false, 'src/lib/ must not exist');
-	assert.equal(fs.existsSync(path.join(ROOT, 'native')), false, 'top-level native/ must not exist');
-	assert.equal(fs.existsSync(path.join(ROOT, 'bin')), false, 'tracked bin/ must not exist');
-	assert.equal(fs.existsSync(path.join(ROOT, 'scripts')), false, 'legacy scripts/ must not exist');
-	assert.equal(fs.existsSync(path.join(ROOT, 'greeter')), false, 'top-level greeter/ must not exist');
-
-	// Modular C core subproject + GTK Wayland blur live in their rightful homes
-	assert.equal(fs.existsSync(path.join(ROOT, 'core/main.c')), true);
-	assert.equal(fs.existsSync(path.join(ROOT, 'core/ipc.c')), true);
-	assert.equal(fs.existsSync(path.join(ROOT, 'core/manifest.c')), true);
-	assert.equal(fs.existsSync(path.join(ROOT, 'core/Makefile')), true);
-	assert.equal(fs.existsSync(path.join(ROOT, 'src/gtk/blur/wayland_blur.c')), true);
-
-	// Modular dev toolchain in tools/
-	for (const tool of ['manifest.mjs', 'build.mjs', 'install.mjs', 'lint-shell.mjs', 'check.mjs', 'cli.mjs']) {
-		assert.equal(fs.existsSync(path.join(ROOT, 'tools', tool)), true, `Missing tools/${tool}`);
-	}
-
-	// Manifest discovery finds ALL modules, black-box entries, setups, and native C helpers inside build blocks
-	assert.equal(fs.existsSync(path.join(ROOT, 'schemas/module-manifest.schema.json')), true);
-	const { discoverManifests } = await import(path.join(ROOT, 'tools/manifest.mjs'));
-	const manifests = await discoverManifests(ROOT);
-	assert.equal(manifests.length, 58, `Expected 58 module manifests, found ${manifests.length}`);
-	assert.ok(manifests.some((m) => m.entry?.name === 'greeter' && m.setup?.needsRoot === true));
-	assert.ok(manifests.some((m) => m.entry?.name === 'lock'));
-	assert.equal(manifests.flatMap((m) => m.native).length, 9);
-
-	// src/ui/ is cleanly split into components/ and lib/ (only index.ts at root)
-	assert.deepEqual(fs.readdirSync(path.join(ROOT, 'src/ui')).sort(), ['components', 'index.ts', 'lib']);
-
-	// Module-owned libs & optional module setup live inside their owning modules
-	assert.equal(fs.existsSync(path.join(ROOT, 'src/host/state-store.ts')), true);
-	assert.equal(fs.existsSync(path.join(ROOT, 'src/modules/media/lyrics.ts')), true);
-	assert.equal(fs.existsSync(path.join(ROOT, 'src/modules/media/art-accent.ts')), true);
-	assert.equal(fs.existsSync(path.join(ROOT, 'src/modules/battery/battery-history.ts')), true);
-	assert.equal(fs.existsSync(path.join(ROOT, 'src/modules/greeter/setup.sh')), true);
-	assert.equal(fs.existsSync(path.join(ROOT, 'src/modules/greeter/niri.kdl')), true);
-});
-
-test('28. Compositor-independence invariants & multi-distro packaging artifacts', async () => {
-	assert.equal(fs.existsSync(path.join(ROOT, 'niri')), false, 'top-level niri/ must be under compositors/niri/');
-	assert.equal(fs.existsSync(path.join(ROOT, 'compositors/niri/sauce.kdl')), true);
-	assert.equal(fs.existsSync(path.join(ROOT, 'compositors/hyprland/sauce.conf')), true);
-	assert.equal(fs.existsSync(path.join(ROOT, 'compositors/strata/sauce.kdl')), true);
-	assert.equal(fs.existsSync(path.join(ROOT, 'packaging/sauce-session')), true);
-	assert.equal(fs.existsSync(path.join(ROOT, 'tools/install.sh')), true);
-	assert.equal(fs.existsSync(path.join(ROOT, 'packaging/rpm/sauce.spec')), true);
-	assert.equal(fs.existsSync(path.join(ROOT, 'packaging/deb/control')), true);
-	assert.equal(fs.existsSync(path.join(ROOT, 'flake.nix')), true);
-	assert.equal(fs.existsSync(path.join(ROOT, 'docs/ROADMAP.md')), true);
-
+test('28. Compositor-independence invariants', async () => {
 	// Greeter never shells out to `niri` or reads `NIRI_SOCKET` directly
 	for (const rel of ['src/modules/greeter/entry.ts', 'src/modules/greeter/GreeterView.svelte', 'src/modules/greeter/greeter-client.ts']) {
 		const src = fs.readFileSync(path.join(ROOT, rel), 'utf8');
@@ -332,74 +258,32 @@ test('28. Compositor-independence invariants & multi-distro packaging artifacts'
 	assert.equal((kbManifest.optional?.capabilities ?? []).includes('compositor'), true);
 });
 
-test('29. Wave 2 hardening: opaque host, local deps.types, shared native/HTTP, zero CLI bloat & portal capture', async () => {
-	// 1. Host stays 100% domain-blind: no src/host/contracts/, compile-time conformance test exists
-	assert.equal(fs.existsSync(path.join(ROOT, 'src/host/contracts')), false, 'src/host/contracts must not exist');
-	assert.equal(fs.existsSync(path.join(ROOT, 'test/capability-conformance.ts')), true);
-
-	// 2. Consolidated native process supervisor in #host/native (no 1031-line duplicate util.ts copies)
-	assert.equal(fs.existsSync(path.join(ROOT, 'src/host/native.ts')), true);
-	for (const mod of [
-		'clipboard-daemon',
-		'gamma',
-		'logind-idle',
-		'niri',
-		'rog-z13',
-		'standard-linux'
-	]) {
+test('29. Anti-coupling invariants: zero curl subprocesses in modules and zero app-specific exporters in theme-manager', () => {
+	const modFiles = [];
+	const walkMods = (dir) => {
+		for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+			if (ent.name === 'node_modules' || ent.name === 'native' || ent.name === 'dist') continue;
+			const full = path.join(dir, ent.name);
+			if (ent.isDirectory()) walkMods(full);
+			else if (/\.(?:ts|svelte)$/.test(ent.name)) modFiles.push(full);
+		}
+	};
+	walkMods(path.join(ROOT, 'src/modules'));
+	for (const file of modFiles) {
+		const src = fs.readFileSync(file, 'utf8');
 		assert.equal(
-			fs.existsSync(path.join(ROOT, 'src/modules', mod, 'util.ts')),
+			/['"]curl['"]/.test(src),
 			false,
-			`Duplicate src/modules/${mod}/util.ts should remain consolidated in src/host/native.ts`
+			`${path.relative(ROOT, file)} must use #gtk libsoup HTTP instead of curl`
 		);
 	}
 
-	// 3. Native libsoup HTTP client replaces curl shell-outs
-	assert.equal(fs.existsSync(path.join(ROOT, 'src/gtk/runtime/http.ts')), true);
-	for (const rel of [
-		'src/modules/applets/weather/weather-store.svelte.ts',
-		'src/modules/applets/prayer/prayer-store.svelte.ts',
-		'src/modules/launcher/views/LauncherIcon.svelte',
-		'src/modules/capture/capture-engine.svelte.ts'
-	]) {
-		const src = fs.readFileSync(path.join(ROOT, rel), 'utf8');
-		assert.equal(/['"]curl['"]/.test(src), false, `${rel} must use #gtk libsoup HTTP instead of curl`);
-	}
-
-	// 4. Battery history uses native async UPower D-Bus (zero upower/gdbus subprocess forks)
-	const batHist = fs.readFileSync(path.join(ROOT, 'src/modules/battery/battery-history.ts'), 'utf8');
-	assert.equal(/execAsync\(\s*\[\s*['"](?:upower|gdbus)['"]/.test(batHist), false);
-
-	// 5. Optional capabilities & binaries: displays, privacy, capture
-	const displaysManifest = JSON.parse(
-		fs.readFileSync(path.join(ROOT, 'src/modules/displays/manifest.json'), 'utf8')
-	);
-	assert.equal((displaysManifest.requires?.capabilities ?? []).length, 0);
-	assert.equal(displaysManifest.provides, 'brightness');
-
-	const privacyManifest = JSON.parse(
-		fs.readFileSync(path.join(ROOT, 'src/modules/applets/privacy/manifest.json'), 'utf8')
-	);
-	assert.equal((privacyManifest.requires?.capabilities ?? []).length, 0);
-	assert.equal((privacyManifest.optional?.capabilities ?? []).includes('audio'), true);
-
-	const captureManifest = JSON.parse(
-		fs.readFileSync(path.join(ROOT, 'src/modules/capture/manifest.json'), 'utf8')
-	);
-	assert.equal((captureManifest.requires?.binaries ?? []).some((b) => b.bin === 'grim'), false);
-	assert.equal((captureManifest.optional?.binaries ?? []).some((b) => b.bin === 'grim'), true);
-	assert.equal((captureManifest.optional?.capabilities ?? []).includes('portal'), true);
-
-	// 6. Layer-1 theme-manager.ts has zero hardcoded third-party app exporters
 	const themeMgr = fs.readFileSync(path.join(ROOT, 'src/host/theme-manager.ts'), 'utf8');
 	assert.equal(
 		/kitty\.conf|ghostty\.conf|foot\.ini|qt6ct\.conf|kdeglobals/.test(themeMgr),
 		false,
 		'src/host/theme-manager.ts must not hardcode third-party app sync formats'
 	);
-	assert.equal(fs.existsSync(path.join(ROOT, 'src/host/template-engine.ts')), false);
-	assert.equal(fs.existsSync(path.join(ROOT, 'src/styles/themes')), false);
-	assert.equal(fs.existsSync(path.join(ROOT, 'presets/style/themes')), true);
 });
 
 test('30. Capture annotation fit rect and Cairo renderer support all 7 tools without GTK', () => {

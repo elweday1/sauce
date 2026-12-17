@@ -22,6 +22,7 @@ import {
 import {
 	SHELL_RUNTIME_ABI_STAMP,
 	SHELL_RUNTIME_BRIDGE_RE,
+	SHELL_RUNTIME_BRIDGE_SPECIFIERS,
 	buildRuntimeEsmBridgeCode,
 	resolveRuntimeBridgeEntry
 } from './runtime-bridge.ts';
@@ -42,6 +43,7 @@ export interface RuntimeCompilerFs {
 	mkdirp(dirPath: string): void;
 	listDir(dirPath: string): string[];
 	statMeta(filePath: string): { readonly size: number; readonly mtimeMs: number } | null;
+	unlink?(filePath: string): void;
 	rmTree?(dirPath: string): void;
 }
 
@@ -72,11 +74,38 @@ export interface CompileUserspaceModuleResult {
 	readonly cached: boolean;
 	readonly fileCount: number;
 	readonly fingerprint?: string;
+	readonly importToken?: string;
 }
 
 const SKIP_DIR_NAMES = new Set(['.git', 'node_modules', 'native', 'dist', '__pycache__']);
-const writtenBridgeKeys = new Set<string>();
+const writtenBridgeKeys = new Map<string, string>();
+const bridgeSyncLocks = new Map<string, Promise<unknown>>();
+const inFlightCompiles = new Map<string, Promise<unknown>>();
 const bridgeSigCache = new WeakMap<object, string>();
+let atomicTmpSeq = 0;
+let compileBustSeq = 0;
+const runtimePidTag = (() => {
+	const proc = (globalThis as { process?: { pid?: unknown } }).process;
+	if (proc && typeof proc.pid === 'number') return String(proc.pid);
+	return Math.floor(Math.random() * 0xffffffff).toString(16);
+})();
+
+async function runSerialized<T>(
+	locks: Map<string, Promise<unknown>>,
+	key: string,
+	fn: () => Promise<T>
+): Promise<T> {
+	const prev = locks.get(key) ?? Promise.resolve();
+	const next = prev.catch(() => {}).then(fn);
+	locks.set(key, next);
+	try {
+		return await next;
+	} finally {
+		if (locks.get(key) === next) {
+			locks.delete(key);
+		}
+	}
+}
 const SIGNATURE_SPECIFIERS = [
 	'#ui',
 	'#host',
@@ -189,21 +218,56 @@ export function createDefaultCompilerFs(): RuntimeCompilerFs {
 			const slash = p.lastIndexOf('/');
 			if (slash > 0) mkdirp(p.slice(0, slash));
 			if (GLib?.file_set_contents && Gio?.File) {
-				const tmp = `${p}.tmp.${Date.now()}`;
-				GLib.file_set_contents(tmp, content);
-				Gio.File.new_for_path(tmp).move(
-					Gio.File.new_for_path(p),
-					Gio.FileCopyFlags.OVERWRITE,
-					null,
-					null
-				);
+				const tmp = `${p}.tmp.${runtimePidTag}.${Date.now()}.${++atomicTmpSeq}`;
+				try {
+					GLib.file_set_contents(tmp, content);
+					Gio.File.new_for_path(tmp).move(
+						Gio.File.new_for_path(p),
+						Gio.FileCopyFlags.OVERWRITE,
+						null,
+						null
+					);
+				} catch (err) {
+					try {
+						const f = Gio.File.new_for_path(tmp);
+						if (f.query_exists(null)) f.delete(null);
+					} catch {
+						// ignore cleanup failure
+					}
+					throw err;
+				}
 				return;
 			}
 			if (nodeFs && nodePath) {
 				nodeFs.mkdirSync(nodePath.dirname(p), { recursive: true });
-				const tmp = `${p}.tmp.${process.pid}.${Date.now()}`;
-				nodeFs.writeFileSync(tmp, content, 'utf8');
-				nodeFs.renameSync(tmp, p);
+				const tmp = `${p}.tmp.${runtimePidTag}.${Date.now()}.${++atomicTmpSeq}`;
+				try {
+					nodeFs.writeFileSync(tmp, content, 'utf8');
+					nodeFs.renameSync(tmp, p);
+				} catch (err) {
+					try {
+						if (nodeFs.existsSync(tmp)) nodeFs.unlinkSync(tmp);
+					} catch {
+						// ignore cleanup failure
+					}
+					throw err;
+				}
+			}
+		},
+		unlink: (filePath) => {
+			if (Gio?.File) {
+				try {
+					const f = Gio.File.new_for_path(filePath);
+					if (f.query_exists(null)) f.delete(null);
+				} catch {
+					// ignore
+				}
+				return;
+			}
+			try {
+				if (nodeFs?.existsSync(filePath)) nodeFs.unlinkSync(filePath);
+			} catch {
+				// ignore
 			}
 		},
 		mkdirp,
@@ -884,6 +948,28 @@ function prebuiltBundleNeedsCompile(rawSource: string): boolean {
 	return needs;
 }
 
+interface StoredModuleMeta {
+	fingerprint?: string;
+	importToken?: string;
+	abiStamp?: string;
+	bridgeSig?: string;
+	entryOut?: string;
+	fileCount?: number;
+	bridgeSpecifiers?: string[];
+	compiledRelFiles?: string[];
+}
+
+function readStoredModuleMeta(fs: RuntimeCompilerFs, metaPath: string): StoredModuleMeta | null {
+	const rawMeta = fs.readText(metaPath);
+	if (!rawMeta) return null;
+	try {
+		const parsed = JSON.parse(rawMeta) as StoredModuleMeta;
+		return parsed && typeof parsed === 'object' ? parsed : null;
+	} catch {
+		return null;
+	}
+}
+
 /**
  * Compiles a userspace drop-in module directory (raw `.svelte`, `.ts`, `.svelte.ts`, `.css`, or `.mjs`)
  * into a hash-cached pure ESM directory ready for native GJS `import()`.
@@ -920,176 +1006,217 @@ export async function compileUserspaceModule(
 	const bridgeDir = `${cacheDir}/_bridge`;
 	const runtimeGlobal = opts.runtimeGlobal ?? '__SHELL_RUNTIME__';
 
-	const fingerprint = computeDirFingerprint(moduleDir, entryRel, fs);
-	const expectedEntryOut = `${modCacheDir}/${entryRel}.mjs`;
-
 	if (opts.beforeBridgeResolve) {
 		await opts.beforeBridgeResolve();
 	}
-	const runtimeObj = (globalThis as Record<string, any>)[runtimeGlobal];
-	const bridgeSig = computeRuntimeBridgeSignature(runtimeObj);
-	const bridgeSigPath = `${bridgeDir}/.bridge-sig`;
-	if (bridgeSig && fs.readText(bridgeSigPath)?.trim() !== bridgeSig) {
-		fs.rmTree?.(bridgeDir);
-		fs.mkdirp(bridgeDir);
-		writtenBridgeKeys.clear();
-		fs.writeText(bridgeSigPath, `${bridgeSig}\n`);
-	}
 
-	if (!opts.forceRecompile) {
-		const rawMeta = fs.readText(metaPath);
-		if (rawMeta) {
-			try {
-				const meta = JSON.parse(rawMeta) as {
-					fingerprint?: string;
-					abiStamp?: string;
-					bridgeSig?: string;
-					entryOut?: string;
-					fileCount?: number;
+	return runSerialized(inFlightCompiles, `${cacheDir}:${safeId}`, async () => {
+		const fingerprint = computeDirFingerprint(moduleDir, entryRel, fs);
+		const expectedEntryOut = `${modCacheDir}/${entryRel}.mjs`;
+		const runtimeObj = (globalThis as Record<string, any>)[runtimeGlobal];
+		const bridgeSig = computeRuntimeBridgeSignature(runtimeObj);
+		const bridgeSigPath = `${bridgeDir}/.bridge-sig`;
+
+		const ensureBridgeFile = (specifier: string): string => {
+			const slug = bridgeSlug(specifier);
+			const outRelFromCache = `_bridge/${slug}.mjs`;
+			const cacheKey = `${bridgeDir}:${specifier}`;
+			const stamp = `${SHELL_RUNTIME_ABI_STAMP}:${bridgeSig}:${runtimeGlobal}`;
+			const outAbs = `${cacheDir}/${outRelFromCache}`;
+			if (writtenBridgeKeys.get(cacheKey) !== stamp || !fs.exists(outAbs)) {
+				const rt = (globalThis as Record<string, any>)[runtimeGlobal];
+				const targetObj = resolveRuntimeBridgeEntry(rt, specifier);
+				const exportKeys =
+					targetObj && (typeof targetObj === 'object' || typeof targetObj === 'function')
+						? Object.keys(targetObj)
+						: [];
+				const shimCode = buildRuntimeEsmBridgeCode(
+					specifier,
+					exportKeys,
+					runtimeGlobal,
+					SHELL_RUNTIME_ABI_STAMP
+				);
+				fs.writeText(outAbs, shimCode);
+				writtenBridgeKeys.set(cacheKey, stamp);
+			}
+			return outRelFromCache;
+		};
+
+		await runSerialized(bridgeSyncLocks, bridgeDir, async () => {
+			if (!fs.isDir(bridgeDir)) {
+				fs.mkdirp(bridgeDir);
+			}
+			if (bridgeSig && fs.readText(bridgeSigPath)?.trim() !== bridgeSig) {
+				const prefix = `${bridgeDir}:`;
+				for (const key of [...writtenBridgeKeys.keys()]) {
+					if (key.startsWith(prefix)) writtenBridgeKeys.delete(key);
+				}
+				// Atomically overwrite existing canonical shims without ever deleting `_bridge/`
+				for (const spec of SHELL_RUNTIME_BRIDGE_SPECIFIERS) {
+					const abs = `${bridgeDir}/${bridgeSlug(spec)}.mjs`;
+					if (fs.exists(abs)) {
+						ensureBridgeFile(spec);
+					}
+				}
+				fs.writeText(bridgeSigPath, `${bridgeSig}\n`);
+			}
+		});
+
+		const prevMeta = readStoredModuleMeta(fs, metaPath);
+
+		if (!opts.forceRecompile && prevMeta) {
+			const allRelsPresent =
+				!Array.isArray(prevMeta.compiledRelFiles) ||
+				prevMeta.compiledRelFiles.every((rel) => fs.exists(`${modCacheDir}/${rel}.mjs`));
+			if (
+				prevMeta.fingerprint === fingerprint &&
+				prevMeta.abiStamp === SHELL_RUNTIME_ABI_STAMP &&
+				(!bridgeSig || prevMeta.bridgeSig === bridgeSig) &&
+				prevMeta.entryOut === expectedEntryOut &&
+				Array.isArray(prevMeta.bridgeSpecifiers) &&
+				allRelsPresent &&
+				fs.exists(expectedEntryOut)
+			) {
+				for (const spec of prevMeta.bridgeSpecifiers) {
+					ensureBridgeFile(spec);
+				}
+				return {
+					entryPath: expectedEntryOut,
+					compiled: false,
+					cached: true,
+					fileCount: typeof prevMeta.fileCount === 'number' ? prevMeta.fileCount : 1,
+					fingerprint,
+					importToken: prevMeta.importToken || fingerprint
 				};
-				if (
-					meta.fingerprint === fingerprint &&
-					meta.abiStamp === SHELL_RUNTIME_ABI_STAMP &&
-					(!bridgeSig || meta.bridgeSig === bridgeSig) &&
-					meta.entryOut === expectedEntryOut &&
-					fs.exists(expectedEntryOut)
-				) {
-					return {
-						entryPath: expectedEntryOut,
-						compiled: false,
-						cached: true,
-						fileCount: typeof meta.fileCount === 'number' ? meta.fileCount : 1,
-						fingerprint
-					};
+			}
+		}
+
+		// Stage 1: Load compiler & compile the entire dependency graph in memory BEFORE mutating disk cache.
+		const compiler = await opts.loadCompiler();
+		const importToken = opts.forceRecompile
+			? `${fingerprint}-${Date.now().toString(36)}-${++compileBustSeq}`
+			: fingerprint;
+
+		const compiledFiles = new Set<string>();
+		const pendingQueue: string[] = [entryRel];
+		const stagedOutputs = new Map<string, string>();
+		const usedBridgeSpecs = new Set<string>();
+
+		while (pendingQueue.length > 0) {
+			const relPath = pendingQueue.shift()!;
+			if (compiledFiles.has(relPath)) continue;
+			compiledFiles.add(relPath);
+
+			const absPath = `${moduleDir}/${relPath}`;
+			const rawSource = fs.readText(absPath);
+			if (rawSource === null) {
+				throw new Error(`Failed reading "${absPath}" while compiling module "${opts.moduleId}".`);
+			}
+
+			let jsCode: string;
+			if (relPath.endsWith('.svelte')) {
+				const compiled = compiler.compile(rawSource, {
+					filename: absPath,
+					generate: 'client',
+					dev: Boolean(opts.dev),
+					css: 'external',
+					experimental: {
+						customRenderer: '#gtk/renderer'
+					}
+				});
+				jsCode = compiled.js.code;
+				const normalizedCss = compiled.css?.code
+					? compiled.css.code.replace(/:where\((\.svelte-[a-z0-9_-]+)\)/gi, '$1')
+					: '';
+				if (normalizedCss.trim()) {
+					const cssId = `${opts.moduleId}:${relPath}`;
+					jsCode =
+						`import { registerComponentCss as __svelte_gjs_reg_css } from '#gtk/css';\n` +
+						`__svelte_gjs_reg_css(${JSON.stringify(cssId)}, ${JSON.stringify(normalizedCss)});\n` +
+						jsCode;
 				}
-			} catch {
-				// Recompile corrupt metadata cleanly
+			} else if (relPath.endsWith('.ts') || relPath.endsWith('.svelte.js')) {
+				jsCode = compileTsOrRuneModule(rawSource, absPath, compiler, Boolean(opts.dev));
+			} else if (relPath.endsWith('.css')) {
+				jsCode = `export default ${JSON.stringify(rawSource)};\n`;
+			} else if (relPath.endsWith('.json')) {
+				const parsedJson = JSON.parse(rawSource.trim() || 'null');
+				jsCode = `export default ${JSON.stringify(parsedJson)};\n`;
+			} else {
+				jsCode = rawSource;
 			}
-		}
-	}
 
-	const compiler = await opts.loadCompiler();
-
-	fs.rmTree?.(modCacheDir);
-	fs.mkdirp(modCacheDir);
-	fs.mkdirp(bridgeDir);
-
-	const ensureBridgeFile = (specifier: string): string => {
-		const slug = bridgeSlug(specifier);
-		const outRelFromCache = `_bridge/${slug}.mjs`;
-		const cacheKey = `${bridgeDir}:${SHELL_RUNTIME_ABI_STAMP}:${specifier}`;
-		const outAbs = `${cacheDir}/${outRelFromCache}`;
-		if (!writtenBridgeKeys.has(cacheKey) || !fs.exists(outAbs)) {
-			const rt = (globalThis as Record<string, any>)[runtimeGlobal];
-			const targetObj = resolveRuntimeBridgeEntry(rt, specifier);
-			const exportKeys =
-				targetObj && (typeof targetObj === 'object' || typeof targetObj === 'function')
-					? Object.keys(targetObj)
-					: [];
-			const shimCode = buildRuntimeEsmBridgeCode(
-				specifier,
-				exportKeys,
-				runtimeGlobal,
-				SHELL_RUNTIME_ABI_STAMP
-			);
-			fs.writeText(outAbs, shimCode);
-			writtenBridgeKeys.add(cacheKey);
-		}
-		return outRelFromCache;
-	};
-
-	const compiledFiles = new Set<string>();
-	const pendingQueue: string[] = [entryRel];
-
-	while (pendingQueue.length > 0) {
-		const relPath = pendingQueue.shift()!;
-		if (compiledFiles.has(relPath)) continue;
-		compiledFiles.add(relPath);
-
-		const absPath = `${moduleDir}/${relPath}`;
-		const rawSource = fs.readText(absPath);
-		if (rawSource === null) {
-			throw new Error(`Failed reading "${absPath}" while compiling module "${opts.moduleId}".`);
-		}
-
-		let jsCode: string;
-		if (relPath.endsWith('.svelte')) {
-			const compiled = compiler.compile(rawSource, {
-				filename: absPath,
-				generate: 'client',
-				dev: Boolean(opts.dev),
-				css: 'external',
-				experimental: {
-					customRenderer: '#gtk/renderer'
+			const curOutRelFromCache = `${safeId}/${relPath}.mjs`;
+			const rewritten = rewriteModuleSpecifiers(jsCode, (spec) => {
+				if (SHELL_RUNTIME_BRIDGE_RE.test(spec)) {
+					usedBridgeSpecs.add(spec);
+					return relativePosixPath(curOutRelFromCache, `_bridge/${bridgeSlug(spec)}.mjs`);
 				}
-			});
-			jsCode = compiled.js.code;
-			const normalizedCss = compiled.css?.code
-				? compiled.css.code.replace(/:where\((\.svelte-[a-z0-9_-]+)\)/gi, '$1')
-				: '';
-			if (normalizedCss.trim()) {
-				const cssId = `${opts.moduleId}:${relPath}`;
-				jsCode =
-					`import { registerComponentCss as __svelte_gjs_reg_css } from '#gtk/css';\n` +
-					`__svelte_gjs_reg_css(${JSON.stringify(cssId)}, ${JSON.stringify(normalizedCss)});\n` +
-					jsCode;
-			}
-		} else if (
-			relPath.endsWith('.ts') ||
-			relPath.endsWith('.svelte.js')
-		) {
-			jsCode = compileTsOrRuneModule(rawSource, absPath, compiler, Boolean(opts.dev));
-		} else if (relPath.endsWith('.css')) {
-			jsCode = `export default ${JSON.stringify(rawSource)};\n`;
-		} else if (relPath.endsWith('.json')) {
-			jsCode = `export default ${rawSource.trim() || 'null'};\n`;
-		} else {
-			jsCode = rawSource;
-		}
-
-		const curOutRelFromCache = `${safeId}/${relPath}.mjs`;
-		const rewritten = rewriteModuleSpecifiers(jsCode, (spec) => {
-			if (SHELL_RUNTIME_BRIDGE_RE.test(spec)) {
-				const bridgeRel = ensureBridgeFile(spec);
-				return relativePosixPath(curOutRelFromCache, bridgeRel);
-			}
-			if (spec.startsWith('./') || spec.startsWith('../')) {
-				const targetRel = resolveLocalModuleFile(moduleDir, relPath, spec, fs);
-				if (targetRel) {
+				if (spec.startsWith('./') || spec.startsWith('../')) {
+					const targetRel = resolveLocalModuleFile(moduleDir, relPath, spec, fs);
+					if (!targetRel) {
+						throw new Error(
+							`Unresolved local import "${spec}" in "${absPath}" while compiling module "${opts.moduleId}".`
+						);
+					}
 					if (!compiledFiles.has(targetRel)) {
 						pendingQueue.push(targetRel);
 					}
-					return `${relativePosixPath(curOutRelFromCache, `${safeId}/${targetRel}.mjs`)}?v=${encodeURIComponent(fingerprint)}`;
+					return `${relativePosixPath(curOutRelFromCache, `${safeId}/${targetRel}.mjs`)}?v=${encodeURIComponent(importToken)}`;
+				}
+				return spec;
+			});
+
+			stagedOutputs.set(curOutRelFromCache, rewritten);
+		}
+
+		// Stage 2: Commit bridge shims, atomic module outputs, `.meta.json`, and clean obsolete files.
+		fs.mkdirp(bridgeDir);
+		for (const spec of usedBridgeSpecs) {
+			ensureBridgeFile(spec);
+		}
+		fs.mkdirp(modCacheDir);
+		for (const [outRelFromCache, rewritten] of stagedOutputs) {
+			fs.writeText(`${cacheDir}/${outRelFromCache}`, rewritten);
+		}
+
+		const compiledRelFiles = [...compiledFiles];
+		const bridgeSpecifiers = [...usedBridgeSpecs];
+		fs.writeText(
+			metaPath,
+			JSON.stringify(
+				{
+					moduleId: opts.moduleId,
+					fingerprint,
+					importToken,
+					abiStamp: SHELL_RUNTIME_ABI_STAMP,
+					...(bridgeSig ? { bridgeSig } : {}),
+					entryRel,
+					entryOut: expectedEntryOut,
+					fileCount: compiledFiles.size,
+					bridgeSpecifiers,
+					compiledRelFiles
+				},
+				null,
+				2
+			) + '\n'
+		);
+
+		if (Array.isArray(prevMeta?.compiledRelFiles)) {
+			for (const prevRel of prevMeta.compiledRelFiles) {
+				if (!compiledFiles.has(prevRel)) {
+					fs.unlink?.(`${modCacheDir}/${prevRel}.mjs`);
 				}
 			}
-			return spec;
-		});
+		}
 
-		fs.writeText(`${cacheDir}/${curOutRelFromCache}`, rewritten);
-	}
-
-	fs.writeText(
-		metaPath,
-		JSON.stringify(
-			{
-				moduleId: opts.moduleId,
-				fingerprint,
-				abiStamp: SHELL_RUNTIME_ABI_STAMP,
-				...(bridgeSig ? { bridgeSig } : {}),
-				entryRel,
-				entryOut: expectedEntryOut,
-				fileCount: compiledFiles.size
-			},
-			null,
-			2
-		) + '\n'
-	);
-
-	return {
-		entryPath: expectedEntryOut,
-		compiled: true,
-		cached: false,
-		fileCount: compiledFiles.size,
-		fingerprint
-	};
+		return {
+			entryPath: expectedEntryOut,
+			compiled: true,
+			cached: false,
+			fileCount: compiledFiles.size,
+			fingerprint,
+			importToken
+		};
+	});
 }

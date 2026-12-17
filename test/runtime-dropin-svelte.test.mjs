@@ -1179,3 +1179,443 @@ test('8. SAUCE_MODULES_DIR / SHELL_MODULES_DIR env parsing and 1-level grouped m
 		await fs.rm(tmpDir, { recursive: true, force: true });
 	}
 });
+
+test('9. Concurrent parallel compiles during bridgeSig invalidation never race on _bridge/ and self-heal on cache hit', async () => {
+	const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'sauce-hmr-bridge-'));
+	const cacheDir = path.join(tmpDir, 'cache');
+	const bridgeDir = path.join(cacheDir, '_bridge');
+	const rt = installMockRuntime();
+
+	try {
+		await fs.mkdir(bridgeDir, { recursive: true });
+		await fs.writeFile(path.join(cacheDir, '.bridge-sig'), 'stale-signature\n', 'utf8');
+		await fs.writeFile(
+			path.join(bridgeDir, '__gtk__renderer.mjs'),
+			'export const __stale = true;\n',
+			'utf8'
+		);
+
+		const modDirs = [];
+		for (let i = 0; i < 10; i++) {
+			const dir = path.join(tmpDir, `mod-${i}`);
+			modDirs.push({ id: `mod-${i}`, dir });
+			await fs.mkdir(dir, { recursive: true });
+			await fs.writeFile(
+				path.join(dir, 'helper.ts'),
+				`export const tag = 'mod-${i}';\n`
+			);
+			await fs.writeFile(
+				path.join(dir, 'index.ts'),
+				`import { mockRenderer } from '#gtk/renderer';
+import { tag } from './helper.ts';
+export default {
+	start(ctx) {
+		ctx.registerIpc({ who: () => tag + ':' + String(Boolean(mockRenderer)) });
+	}
+};
+`
+			);
+		}
+
+		const results = await Promise.all(
+			modDirs.map((m) =>
+				compileUserspaceModule({
+					moduleId: m.id,
+					moduleDir: m.dir,
+					cacheDir,
+					loadCompiler: async () => svelteCompiler
+				})
+			)
+		);
+
+		for (const res of results) {
+			assert.equal(res.compiled, true);
+			const check = spawnSync(process.execPath, ['--check', res.entryPath], { encoding: 'utf8' });
+			assert.equal(check.status, 0, `Entry check failed for ${res.entryPath}: ${check.stderr}`);
+		}
+
+		const bridgeRendererPath = path.join(bridgeDir, '__gtk__renderer.mjs');
+		assert.equal(fsSync.existsSync(bridgeRendererPath), true);
+		const bridgeCheck = spawnSync(process.execPath, ['--check', bridgeRendererPath], {
+			encoding: 'utf8'
+		});
+		assert.equal(bridgeCheck.status, 0, `Bridge check failed: ${bridgeCheck.stderr}`);
+
+		// Delete a bridge shim behind the cache and confirm a warm cache hit self-heals it without invoking compiler
+		await fs.unlink(bridgeRendererPath);
+		assert.equal(fsSync.existsSync(bridgeRendererPath), false);
+
+		const warm = await compileUserspaceModule({
+			moduleId: 'mod-0',
+			moduleDir: modDirs[0].dir,
+			cacheDir,
+			loadCompiler: async () => {
+				throw new Error('Warm cache hit should not re-run Svelte compiler');
+			}
+		});
+		assert.equal(warm.cached, true);
+		assert.equal(fsSync.existsSync(bridgeRendererPath), true, 'Warm cache hit must self-heal _bridge shims');
+	} finally {
+		rt.restore();
+		await fs.rm(tmpDir, { recursive: true, force: true });
+	}
+});
+
+test('10. Transactional compile keeps disk cache and live module intact on TS syntax error, bad JSON, or missing relative import', async () => {
+	const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'sauce-hmr-tx-'));
+	const modRoot = path.join(tmpDir, 'modules');
+	const modDir = path.join(modRoot, 'tx-mod');
+	const cacheDir = path.join(tmpDir, 'cache');
+	const rt = installMockRuntime();
+
+	try {
+		await fs.mkdir(modDir, { recursive: true });
+		await fs.writeFile(
+			path.join(modDir, 'manifest.json'),
+			JSON.stringify({ id: 'tx-mod', apiVersion: HOST_API_VERSION })
+		);
+		const writeWorking = async (ver, label) => {
+			await fs.writeFile(path.join(modDir, 'data.json'), JSON.stringify({ label }));
+			await fs.writeFile(path.join(modDir, 'helper.ts'), `export const ver = ${ver};\n`);
+			await fs.writeFile(
+				path.join(modDir, 'index.ts'),
+				`import data from './data.json';
+import { ver } from './helper.ts';
+export default {
+	start(ctx) {
+		ctx.registerIpc({
+			ver: () => ver,
+			label: () => data.label
+		});
+	}
+};
+`
+			);
+			const t = new Date(Date.now() + ver * 2000);
+			await fs.utimes(path.join(modDir, 'data.json'), t, t);
+			await fs.utimes(path.join(modDir, 'helper.ts'), t, t);
+			await fs.utimes(path.join(modDir, 'index.ts'), t, t);
+		};
+
+		await writeWorking(1, 'v1');
+
+		const loader = new ModuleLoader({
+			moduleRoots: [modRoot],
+			compileExternalModule: async (dir, id, bustCache) => {
+				const compiled = await compileUserspaceModule({
+					moduleId: id,
+					moduleDir: dir,
+					cacheDir,
+					forceRecompile: bustCache,
+					loadCompiler: async () => svelteCompiler
+				});
+				return `${pathToFileURL(compiled.entryPath).href}?v=${encodeURIComponent(
+					compiled.importToken ?? compiled.fingerprint
+				)}`;
+			}
+		});
+		const cfg = parseHostConfig({ mode: 'minimal', modules: { 'tx-mod': true } }).config;
+		const host = new ShellHost({ config: cfg, loader, onWarn: () => {}, onError: () => {} });
+
+		try {
+			await host.start();
+			await writeWorking(2, 'v2');
+			await host.reloadModule('tx-mod');
+			const v2 = await host.ipc.dispatch({ target: 'tx-mod', method: 'ver', args: [] });
+			const l2 = await host.ipc.dispatch({ target: 'tx-mod', method: 'label', args: [] });
+			assert.equal(v2.result, 2);
+			assert.equal(l2.result, 'v2');
+
+			const cachedIndexPath = path.join(cacheDir, 'tx-mod', 'index.ts.mjs');
+			const prevCachedContent = await fs.readFile(cachedIndexPath, 'utf8');
+
+			// (a) Syntax error mid-edit
+			await fs.writeFile(path.join(modDir, 'index.ts'), 'export default { start( { broken ???\n');
+			await fs.utimes(path.join(modDir, 'index.ts'), new Date(Date.now() + 8000), new Date(Date.now() + 8000));
+			await assert.rejects(() => host.reloadModule('tx-mod'));
+			assert.equal(
+				(await host.ipc.dispatch({ target: 'tx-mod', method: 'ver', args: [] })).result,
+				2
+			);
+			assert.equal(await fs.readFile(cachedIndexPath, 'utf8'), prevCachedContent);
+
+			// (b) Invalid JSON
+			await writeWorking(2, 'v2');
+			await fs.writeFile(path.join(modDir, 'data.json'), '{ invalid json ');
+			await fs.utimes(path.join(modDir, 'data.json'), new Date(Date.now() + 10000), new Date(Date.now() + 10000));
+			await assert.rejects(() => host.reloadModule('tx-mod'));
+			assert.equal(
+				(await host.ipc.dispatch({ target: 'tx-mod', method: 'label', args: [] })).result,
+				'v2'
+			);
+			assert.equal(await fs.readFile(cachedIndexPath, 'utf8'), prevCachedContent);
+
+			// (c) Unresolved relative import
+			await writeWorking(2, 'v2');
+			await fs.writeFile(
+				path.join(modDir, 'index.ts'),
+				`import './missing-file.ts';\nexport default { start() {} };\n`
+			);
+			await fs.utimes(path.join(modDir, 'index.ts'), new Date(Date.now() + 12000), new Date(Date.now() + 12000));
+			await assert.rejects(() => host.reloadModule('tx-mod'), /Unresolved local import/);
+			assert.equal(
+				(await host.ipc.dispatch({ target: 'tx-mod', method: 'ver', args: [] })).result,
+				2
+			);
+			assert.equal(await fs.readFile(cachedIndexPath, 'utf8'), prevCachedContent);
+
+			// Fix and verify clean recovery to v3
+			await writeWorking(3, 'v3');
+			await host.reloadModule('tx-mod');
+			assert.equal(
+				(await host.ipc.dispatch({ target: 'tx-mod', method: 'ver', args: [] })).result,
+				3
+			);
+			assert.equal(
+				(await host.ipc.dispatch({ target: 'tx-mod', method: 'label', args: [] })).result,
+				'v3'
+			);
+		} finally {
+			await host.stop();
+		}
+	} finally {
+		rt.restore();
+		await fs.rm(tmpDir, { recursive: true, force: true });
+	}
+});
+
+test('11. ShellHost.reloadModule rolls back automatically to previous working instance when new start() throws', async () => {
+	const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'sauce-hmr-rb-'));
+	const modRoot = path.join(tmpDir, 'modules');
+	const modDir = path.join(modRoot, 'rb-mod');
+	const cacheDir = path.join(tmpDir, 'cache');
+	const rt = installMockRuntime();
+
+	try {
+		await fs.mkdir(modDir, { recursive: true });
+		await fs.writeFile(
+			path.join(modDir, 'manifest.json'),
+			JSON.stringify({ id: 'rb-mod', apiVersion: HOST_API_VERSION, provides: 'rb:cap' })
+		);
+		await fs.writeFile(
+			path.join(modDir, 'index.ts'),
+			`export default {
+	start(ctx) {
+		ctx.provide('rb:cap', { ok: true });
+		ctx.registerIpc({ ver: () => 1 });
+	}
+};
+`
+		);
+
+		const loader = new ModuleLoader({
+			moduleRoots: [modRoot],
+			compileExternalModule: async (dir, id, bustCache) => {
+				const compiled = await compileUserspaceModule({
+					moduleId: id,
+					moduleDir: dir,
+					cacheDir,
+					forceRecompile: bustCache,
+					loadCompiler: async () => svelteCompiler
+				});
+				return `${pathToFileURL(compiled.entryPath).href}?v=${encodeURIComponent(
+					compiled.importToken ?? compiled.fingerprint
+				)}`;
+			}
+		});
+		const cfg = parseHostConfig({ mode: 'minimal', modules: { 'rb-mod': true } }).config;
+		const warnings = [];
+		const reloadEvents = [];
+		const host = new ShellHost({
+			config: cfg,
+			loader,
+			onWarn: (msg) => warnings.push(msg),
+			onError: () => {}
+		});
+		host.on('host:module-reloaded', (ev) => reloadEvents.push(ev.id));
+
+		try {
+			await host.start();
+			assert.equal(host.registry.has('rb:cap'), true);
+			assert.equal((await host.ipc.dispatch({ target: 'rb-mod', method: 'ver', args: [] })).result, 1);
+
+			// Synchronous throw inside start()
+			await fs.writeFile(
+				path.join(modDir, 'index.ts'),
+				`export default {
+	start() {
+		throw new Error('sync boom');
+	}
+};
+`
+			);
+			await fs.utimes(path.join(modDir, 'index.ts'), new Date(Date.now() + 3000), new Date(Date.now() + 3000));
+			await assert.rejects(() => host.reloadModule('rb-mod'), /sync boom/);
+
+			assert.equal(host.registry.has('rb:cap'), true, 'Rollback must restore provided capability');
+			assert.equal(
+				(await host.ipc.dispatch({ target: 'rb-mod', method: 'ver', args: [] })).result,
+				1,
+				'Rollback must keep v1 IPC responding'
+			);
+			assert.equal(host.getFailedModules().length, 0);
+			assert.ok(reloadEvents.includes('rb-mod'));
+			assert.ok(warnings.some((w) => w.includes('rolled back')));
+
+			// Asynchronous rejection inside start()
+			await fs.writeFile(
+				path.join(modDir, 'index.ts'),
+				`export default {
+	async start() {
+		await Promise.resolve();
+		throw new Error('async boom');
+	}
+};
+`
+			);
+			await fs.utimes(path.join(modDir, 'index.ts'), new Date(Date.now() + 6000), new Date(Date.now() + 6000));
+			await assert.rejects(() => host.reloadModule('rb-mod'), /async boom/);
+			assert.equal(host.registry.has('rb:cap'), true);
+			assert.equal(
+				(await host.ipc.dispatch({ target: 'rb-mod', method: 'ver', args: [] })).result,
+				1
+			);
+		} finally {
+			await host.stop();
+		}
+	} finally {
+		rt.restore();
+		await fs.rm(tmpDir, { recursive: true, force: true });
+	}
+});
+
+test('12. forceRecompile mints distinct importToken and rewrites sub-module ?v= query even with identical mtime and size', async () => {
+	const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'sauce-hmr-token-'));
+	const modDir = path.join(tmpDir, 'token-mod');
+	const cacheDir = path.join(tmpDir, 'cache');
+	const rt = installMockRuntime();
+
+	try {
+		await fs.mkdir(modDir, { recursive: true });
+		await fs.writeFile(path.join(modDir, 'sub.ts'), 'export const val = 42;\n');
+		await fs.writeFile(
+			path.join(modDir, 'index.ts'),
+			"import { val } from './sub.ts';\nexport default { start: () => val };\n"
+		);
+
+		const res1 = await compileUserspaceModule({
+			moduleId: 'token-mod',
+			moduleDir: modDir,
+			cacheDir,
+			loadCompiler: async () => svelteCompiler
+		});
+		const code1 = await fs.readFile(res1.entryPath, 'utf8');
+
+		const res2 = await compileUserspaceModule({
+			moduleId: 'token-mod',
+			moduleDir: modDir,
+			cacheDir,
+			forceRecompile: true,
+			loadCompiler: async () => svelteCompiler
+		});
+		const code2 = await fs.readFile(res2.entryPath, 'utf8');
+
+		assert.equal(res2.compiled, true);
+		assert.ok(res1.importToken && res2.importToken);
+		assert.notEqual(res1.importToken, res2.importToken);
+		assert.ok(code1.includes(`?v=${res1.importToken}`));
+		assert.ok(code2.includes(`?v=${res2.importToken}`));
+	} finally {
+		rt.restore();
+		await fs.rm(tmpDir, { recursive: true, force: true });
+	}
+});
+
+test('13. watchUserspaceModules cleans up deleted subtrees, detects pre-populated new subdirs, ignores temp probes, and attaches deferred roots', async () => {
+	const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'sauce-hmr-watch-'));
+	const modRoot = path.join(tmpDir, 'mods');
+	const modDir = path.join(modRoot, 'watch-mod');
+	const deferredRoot = path.join(tmpDir, 'deferred-mods');
+	const reloads = [];
+	const listenersByDir = new Map();
+
+	try {
+		await fs.mkdir(modDir, { recursive: true });
+		await fs.writeFile(
+			path.join(modDir, 'manifest.json'),
+			JSON.stringify({ id: 'watch-mod', apiVersion: HOST_API_VERSION })
+		);
+		await fs.writeFile(path.join(modDir, 'index.ts'), 'export default { start() {} };\n');
+
+		const mockHost = {
+			config: { modules: { 'watch-mod': true, 'later-mod': true } },
+			getActiveModule: () => undefined,
+			isModuleProtected: () => false,
+			enableModule: async (id) => {
+				reloads.push(id);
+				return {};
+			},
+			reloadModule: async (id) => {
+				reloads.push(id);
+				return {};
+			},
+			emit: () => {}
+		};
+
+		const watcher = watchUserspaceModules({
+			host: mockHost,
+			roots: [modRoot, deferredRoot],
+			debounceMs: 15,
+			watchDir: (dirPath, onChange) => {
+				listenersByDir.set(dirPath, onChange);
+				return () => listenersByDir.delete(dirPath);
+			}
+		});
+
+		try {
+			assert.equal(listenersByDir.has(modDir), true);
+			assert.equal(listenersByDir.has(tmpDir), true, 'Parent of non-existent deferredRoot should be watched');
+
+			// Editor temp probes must NOT trigger reload
+			for (const tmpName of ['4913', '.#index.ts', 'index.ts.part', 'foo.tmp']) {
+				listenersByDir.get(modDir)(tmpName, 'changed');
+			}
+			await new Promise((r) => setTimeout(r, 45));
+			assert.equal(reloads.length, 0, 'Editor temp probes should not schedule reloads');
+
+			// Subdir created with source file already inside before CREATED event fires
+			const subDir = path.join(modDir, 'components');
+			await fs.mkdir(subDir, { recursive: true });
+			await fs.writeFile(path.join(subDir, 'Tile.svelte'), '<box />\n');
+			listenersByDir.get(modDir)('components', 'created');
+			await new Promise((r) => setTimeout(r, 45));
+			assert.equal(listenersByDir.has(subDir), true, 'New subdir watcher should attach');
+			assert.ok(reloads.includes('watch-mod'), 'Pre-populated new subdir should trigger reload');
+
+			// Deleted subdir disposes subtree watchers cleanly
+			await fs.rm(subDir, { recursive: true, force: true });
+			listenersByDir.get(modDir)('components', 'deleted');
+			assert.equal(listenersByDir.has(subDir), false, 'Deleted subdir watcher must be disposed');
+
+			// Deferred root created later attaches watcher and detects created drop-in module
+			const laterModDir = path.join(deferredRoot, 'later-mod');
+			await fs.mkdir(laterModDir, { recursive: true });
+			await fs.writeFile(
+				path.join(laterModDir, 'manifest.json'),
+				JSON.stringify({ id: 'later-mod', apiVersion: HOST_API_VERSION })
+			);
+			await fs.writeFile(path.join(laterModDir, 'index.ts'), 'export default { start() {} };\n');
+			reloads.length = 0;
+			listenersByDir.get(tmpDir)(path.basename(deferredRoot), 'created');
+			await new Promise((r) => setTimeout(r, 45));
+			assert.equal(listenersByDir.has(tmpDir), false, 'Parent watcher should dispose once deferredRoot attaches');
+			assert.equal(listenersByDir.has(deferredRoot), true);
+			assert.equal(listenersByDir.has(laterModDir), true);
+			assert.ok(reloads.includes('later-mod'));
+		} finally {
+			watcher.dispose();
+		}
+	} finally {
+		await fs.rm(tmpDir, { recursive: true, force: true });
+	}
+});

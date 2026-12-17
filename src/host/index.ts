@@ -304,6 +304,7 @@ export interface ShellHostOptions {
 interface InternalActiveModule {
 	readonly id: string;
 	readonly handle: ActiveModuleHandle;
+	readonly resolvedNode: ResolvedModuleNode;
 	readonly scope: HostScope;
 	readonly pendingAsyncCleanups: Promise<void>[];
 	readonly configFingerprint: string;
@@ -521,7 +522,22 @@ export class ShellHost {
 	private readonly failedModules = new Map<string, FailedModuleRecord>();
 	private readonly faultWindows = new Map<string, number[]>();
 	private readonly quarantiningModules = new Set<string>();
+	private readonly moduleOpLocks = new Map<string, Promise<unknown>>();
 	private readonly eventListeners = new Map<string, Set<EventListener<any>>>();
+
+	/** Serializes mutating lifecycle operations (`reloadModule`) per module ID to eliminate stop/start races. */
+	private async withModuleLock<T>(id: string, fn: () => Promise<T>): Promise<T> {
+		const prev = this.moduleOpLocks.get(id) ?? Promise.resolve();
+		const next = prev.catch(() => {}).then(fn);
+		this.moduleOpLocks.set(id, next);
+		try {
+			return await next;
+		} finally {
+			if (this.moduleOpLocks.get(id) === next) {
+				this.moduleOpLocks.delete(id);
+			}
+		}
+	}
 
 	private readonly baseCss?: { tokens?: string; primitives?: string; a11y?: string };
 	private readonly deferInitialThemeApply: boolean;
@@ -2708,6 +2724,7 @@ export class ShellHost {
 		const record: InternalActiveModule = {
 			id: node.id,
 			handle,
+			resolvedNode: node,
 			scope: modScope,
 			pendingAsyncCleanups,
 			configFingerprint: stableFingerprint(node.config),
@@ -2860,49 +2877,99 @@ export class ShellHost {
 	 * without disturbing sibling modules.
 	 */
 	async reloadModule(id: string): Promise<ActiveModuleHandle> {
-		if (this.protectedModules.has(id)) {
-			throw new Error(`Security policy forbids reloading protected module "${id}".`);
-		}
-		const wasActive = this.activeModules.has(id);
-		const cfgEntry = this._config.modules[id];
-		if (!wasActive && !cfgEntry) {
-			throw new Error(`Cannot reload unknown module "${id}": it is not active or configured.`);
-		}
-
-		const prevIdx = this.activeOrder.indexOf(id);
-		await this.stopSingleModule(id);
-
-		const graph = await resolveModuleGraph({
-			config: this._config,
-			loader: this.loader,
-			registry: this.registry,
-			rootModuleIds: [id],
-			bustCacheFor: new Set([id]),
-			onWarn: this.onWarn
-		});
-		this.recordQuarantined(graph.failedModules);
-		this.throwIfQuarantined(graph, id);
-
-		for (const node of graph.orderedModules) {
-			if (node.id === id) {
-				await this.startResolvedModule(
-					node,
-					prevIdx >= 0 ? Math.min(prevIdx, this.activeOrder.length) : undefined
-				);
-			} else if (!this.activeModules.has(node.id)) {
-				await this.startResolvedModule(node);
+		return this.withModuleLock(id, async () => {
+			if (this.protectedModules.has(id)) {
+				throw new Error(`Security policy forbids reloading protected module "${id}".`);
 			}
-			this.failedModules.delete(node.id);
-		}
+			const prevRecord = this.activeModules.get(id);
+			const wasActive = Boolean(prevRecord);
+			const cfgEntry = this._config.modules[id];
+			if (!wasActive && !cfgEntry) {
+				throw new Error(`Cannot reload unknown module "${id}": it is not active or configured.`);
+			}
 
-		await this.sweepOrphanedModules();
-		const handle = this.activeModules.get(id)?.handle;
-		if (!handle) {
-			throw new Error(`Module "${id}" did not activate after reloadModule().`);
-		}
-		this.failedModules.delete(id);
-		this.emit('host:module-reloaded', { id, moduleId: id });
-		return handle;
+			const prevIdx = this.activeOrder.indexOf(id);
+
+			// Phase 1: Candidate resolution & compilation BEFORE stopping the live module so
+			// mid-edit syntax errors, bad manifests, or broken dependencies keep the running
+			// module instance intact.
+			const graph = await resolveModuleGraph({
+				config: this._config,
+				loader: this.loader,
+				registry: this.registry,
+				rootModuleIds: [id],
+				bustCacheFor: new Set([id]),
+				ignoreCapabilitiesOwnedBy: wasActive ? id : undefined,
+				onWarn: this.onWarn
+			});
+			const nonTargetFailures = graph.failedModules.filter((f) => f.id !== id);
+			if (nonTargetFailures.length > 0) {
+				this.recordQuarantined(nonTargetFailures);
+			}
+			const targetFailure = graph.failedModules.find((f) => f.id === id);
+			if (targetFailure) {
+				if (!wasActive) {
+					this.recordQuarantined([targetFailure]);
+				}
+				throw new Error(targetFailure.error);
+			}
+
+			// Phase 2: Stop previous live instance and activate new graph with automatic rollback
+			// if runtime `start()` / `ipc()` / `style()` throws.
+			if (wasActive) {
+				await this.stopSingleModule(id);
+			}
+
+			const newlyStartedDepIds: string[] = [];
+			try {
+				for (const node of graph.orderedModules) {
+					if (node.id === id) {
+						await this.startResolvedModule(
+							node,
+							prevIdx >= 0 ? Math.min(prevIdx, this.activeOrder.length) : undefined
+						);
+					} else if (!this.activeModules.has(node.id)) {
+						await this.startResolvedModule(node);
+						newlyStartedDepIds.push(node.id);
+					}
+					this.failedModules.delete(node.id);
+				}
+			} catch (err) {
+				for (let i = newlyStartedDepIds.length - 1; i >= 0; i--) {
+					await this.stopSingleModule(newlyStartedDepIds[i]!).catch(() => {});
+				}
+				if (this.activeModules.has(id)) {
+					await this.stopSingleModule(id).catch(() => {});
+				}
+				if (wasActive && prevRecord) {
+					const errMsg = err instanceof Error ? err.message : String(err);
+					try {
+						await this.startResolvedModule(
+							prevRecord.resolvedNode,
+							prevIdx >= 0 ? Math.min(prevIdx, this.activeOrder.length) : undefined
+						);
+						await this.sweepOrphanedModules();
+						this.onWarn(
+							`Module "${id}" reload failed (${errMsg}); rolled back to previous working instance.`
+						);
+						this.emit('host:module-reloaded', { id, moduleId: id });
+					} catch (rollbackErr) {
+						const rbMsg = rollbackErr instanceof Error ? rollbackErr.message : String(rollbackErr);
+						this.storeFailure(id, 'start-error', `${errMsg} (rollback failed: ${rbMsg})`);
+					}
+				}
+				throw err;
+			}
+
+			await this.sweepOrphanedModules();
+			const handle = this.activeModules.get(id)?.handle;
+			if (!handle) {
+				throw new Error(`Module "${id}" did not activate after reloadModule().`);
+			}
+			this.failedModules.delete(id);
+			this.emit('host:module-reloaded', { id, moduleId: id });
+			return handle;
+		});
 	}
 
 	/** Dynamically enables and starts a module (plus any transitive children & needed service modules). */

@@ -44,7 +44,8 @@ export interface UserspaceModuleWatcherHandle {
 
 const IGNORED_DIRS = new Set(['.git', 'node_modules', 'native', 'dist', '__pycache__']);
 const SOURCE_EXT_RE = /\.(?:svelte|ts|js|mjs|css|json)$/i;
-const TEMP_FILE_RE = /(?:\.tmp\.|\.~$|~$|\.swp$|\.swx$|^#.*#$)/i;
+const TEMP_FILE_RE =
+	/(?:^4913$|^\.#|(?:\.tmp\.|\.~$|\.(?:tmp|part|crdownload|orig|bak|sw[px])$|~$|^#.*#$))/i;
 
 function isConfiguredEnabled(cfgEntry: unknown): boolean {
 	if (cfgEntry === true) return true;
@@ -77,6 +78,7 @@ function createGioWatchDir(): WatchDirFn | null {
 				'changed',
 				(_mon: any, file: any, otherFile: any, eventType: number) => {
 					const interesting =
+						eventType === Gio.FileMonitorEvent.CHANGED ||
 						eventType === Gio.FileMonitorEvent.CHANGES_DONE_HINT ||
 						eventType === Gio.FileMonitorEvent.RENAMED ||
 						eventType === Gio.FileMonitorEvent.MOVED_IN ||
@@ -216,16 +218,62 @@ export function watchUserspaceModules(
 		pendingTimers.set(moduleId, timer);
 	};
 
+	const deferredDisposers = new Map<string, () => void>();
+
+	const disposeSubtree = (prefixPath: string): void => {
+		const normalized = prefixPath.replace(/\/+$/, '');
+		if (!normalized) return;
+		const slashPrefix = `${normalized}/`;
+		for (const [key, disposeFn] of [...dirDisposers.entries()]) {
+			if (key === normalized || key.startsWith(slashPrefix)) {
+				dirDisposers.delete(key);
+				try {
+					disposeFn();
+				} catch {
+					// Ignore watcher disposal errors during subtree cleanup
+				}
+			}
+		}
+	};
+
+	const containsSourceFiles = (dirPath: string): boolean => {
+		if (!fs.isDir(dirPath)) return false;
+		for (const entry of fs.listDir(dirPath)) {
+			if (!entry || entry.startsWith('.') || IGNORED_DIRS.has(entry) || TEMP_FILE_RE.test(entry)) {
+				continue;
+			}
+			const child = `${dirPath}/${entry}`;
+			if (fs.isDir(child)) {
+				if (containsSourceFiles(child)) return true;
+			} else if (SOURCE_EXT_RE.test(entry)) {
+				return true;
+			}
+		}
+		return false;
+	};
+
 	const watchModuleSubtree = (rootDir: string, moduleId: string, dirPath: string): void => {
 		if (disposed || dirDisposers.has(dirPath) || !fs.isDir(dirPath)) return;
 
-		const dispose = watchDir(dirPath, (filename) => {
+		const dispose = watchDir(dirPath, (filename, eventType) => {
 			if (disposed || !filename || filename.startsWith('.') || TEMP_FILE_RE.test(filename)) {
 				return;
 			}
 			const childPath = `${dirPath}/${filename}`;
+			if (eventType === 'deleted' || (!fs.isDir(childPath) && dirDisposers.has(childPath))) {
+				disposeSubtree(childPath);
+				if (SOURCE_EXT_RE.test(filename)) {
+					scheduleModuleReload(moduleId);
+				}
+				return;
+			}
 			if (!IGNORED_DIRS.has(filename) && fs.isDir(childPath)) {
+				const alreadyWatched = dirDisposers.has(childPath);
 				watchModuleSubtree(rootDir, moduleId, childPath);
+				if (!alreadyWatched && containsSourceFiles(childPath)) {
+					scheduleModuleReload(moduleId);
+				}
+				return;
 			}
 			if (SOURCE_EXT_RE.test(filename)) {
 				scheduleModuleReload(moduleId);
@@ -269,12 +317,16 @@ export function watchUserspaceModules(
 	const attachGroupMonitor = (rootDir: string, groupName: string, groupDir: string): void => {
 		if (disposed || dirDisposers.has(groupDir) || !fs.isDir(groupDir)) return;
 
-		const dispose = watchDir(groupDir, (subName) => {
+		const dispose = watchDir(groupDir, (subName, eventType) => {
 			if (disposed || !subName || subName.startsWith('.') || TEMP_FILE_RE.test(subName)) {
 				return;
 			}
 			if (IGNORED_DIRS.has(subName)) return;
 			const subDir = `${groupDir}/${subName}`;
+			if (eventType === 'deleted' || (!fs.isDir(subDir) && dirDisposers.has(subDir))) {
+				disposeSubtree(subDir);
+				return;
+			}
 			if (fs.isDir(subDir) && isDropinModuleDir(subDir)) {
 				const modId = resolveWatchModuleId(subDir, subName);
 				watchModuleSubtree(rootDir, modId, subDir);
@@ -323,8 +375,13 @@ export function watchUserspaceModules(
 			}
 		};
 
-		const dispose = watchDir(rootDir, (entryName) => {
+		const dispose = watchDir(rootDir, (entryName, eventType) => {
 			if (disposed || !entryName || entryName.startsWith('.') || TEMP_FILE_RE.test(entryName)) {
+				return;
+			}
+			const entryPath = `${rootDir}/${entryName}`;
+			if (eventType === 'deleted' || (!fs.isDir(entryPath) && dirDisposers.has(entryPath))) {
+				disposeSubtree(entryPath);
 				return;
 			}
 			inspectTopEntry(entryName, true);
@@ -336,8 +393,51 @@ export function watchUserspaceModules(
 		}
 	};
 
-	for (const root of opts.roots) {
-		attachRootMonitor(root);
+	const attachDeferredRoot = (rootDir: string): void => {
+		if (disposed || dirDisposers.has(rootDir) || deferredDisposers.has(rootDir)) return;
+		const slashIdx = rootDir.lastIndexOf('/');
+		if (slashIdx < 0) return;
+		const parentDir = slashIdx === 0 ? '/' : rootDir.slice(0, slashIdx);
+		const targetName = rootDir.slice(slashIdx + 1);
+		if (!targetName || !fs.isDir(parentDir)) return;
+
+		const parentDispose = watchDir(parentDir, (entryName) => {
+			if (disposed || entryName !== targetName || !fs.isDir(rootDir)) return;
+			deferredDisposers.delete(rootDir);
+			try {
+				parentDispose();
+			} catch {
+				// Ignore watcher disposal error
+			}
+			attachRootMonitor(rootDir);
+			for (const entry of fs.listDir(rootDir)) {
+				if (!entry || entry.startsWith('.') || IGNORED_DIRS.has(entry)) continue;
+				const entryDir = `${rootDir}/${entry}`;
+				if (!fs.isDir(entryDir)) continue;
+				if (isDropinModuleDir(entryDir)) {
+					scheduleModuleReload(resolveWatchModuleId(entryDir, entry));
+				} else {
+					for (const sub of fs.listDir(entryDir)) {
+						if (!sub || sub.startsWith('.') || IGNORED_DIRS.has(sub)) continue;
+						const subDir = `${entryDir}/${sub}`;
+						if (fs.isDir(subDir) && isDropinModuleDir(subDir)) {
+							scheduleModuleReload(resolveWatchModuleId(subDir, sub));
+						}
+					}
+				}
+			}
+		});
+		deferredDisposers.set(rootDir, parentDispose);
+	};
+
+	for (const rawRoot of opts.roots) {
+		const rootDir = rawRoot.replace(/\/+$/, '');
+		if (!rootDir) continue;
+		if (fs.isDir(rootDir)) {
+			attachRootMonitor(rootDir);
+		} else {
+			attachDeferredRoot(rootDir);
+		}
 	}
 
 	return {
@@ -348,6 +448,14 @@ export function watchUserspaceModules(
 				clearTimeout(timer);
 			}
 			pendingTimers.clear();
+			for (const dispose of deferredDisposers.values()) {
+				try {
+					dispose();
+				} catch {
+					// ignore
+				}
+			}
+			deferredDisposers.clear();
 			for (const dispose of dirDisposers.values()) {
 				try {
 					dispose();

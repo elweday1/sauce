@@ -65,6 +65,8 @@ export interface ModuleLoaderOptions {
 	userConfigRoot?: string;
 	/** Ordered search roots for drop-in userspace modules (`<root>/<id>/manifest.json` + entry). */
 	moduleRoots?: readonly string[];
+	/** Subset of `moduleRoots` treated as host-trusted (`source: 'builtin'`); defaults to system root only. */
+	trustedModuleRoots?: readonly string[];
 	fileExists?: (filePath: string) => boolean;
 	listDir?: (dirPath: string) => string[];
 	readFile?: (filePath: string) => string | null;
@@ -251,6 +253,10 @@ const IGNORED_DROPIN_SUBDIRS = new Set(['dist', 'native', 'node_modules', '__pyc
 export class ModuleLoader {
 	private readonly userConfigRoot: string;
 	private readonly moduleRoots: readonly string[];
+	private readonly explicitModuleRootsOption: boolean;
+	private readonly explicitTrustedRootsOption: boolean;
+	private readonly userWritableRoots: ReadonlySet<string>;
+	private readonly trustedRoots: ReadonlySet<string>;
 	private readonly fileExists: (filePath: string) => boolean;
 	private readonly listDir: (dirPath: string) => string[];
 	private readonly readFile: (filePath: string) => string | null;
@@ -290,10 +296,18 @@ export class ModuleLoader {
 		this.userConfigRoot = (
 			options.userConfigRoot ?? `${getUserConfigDir().replace(/\/+$/, '')}/shell`
 		).replace(/\/+$/, '');
+		const userModulesDir = `${this.userConfigRoot}/modules`;
+		const userDataModulesDir = `${getUserDataDir().replace(/\/+$/, '')}/sauce/modules`;
+		this.userWritableRoots = new Set([userModulesDir, userDataModulesDir]);
+		this.explicitModuleRootsOption = options.moduleRoots !== undefined;
+		this.explicitTrustedRootsOption = options.trustedModuleRoots !== undefined;
+
+		const envRoots =
+			!options.moduleRoots && options.userConfigRoot === undefined ? getEnvModuleRoots() : [];
 		const rawRoots = options.moduleRoots ?? [
-			...getEnvModuleRoots(),
-			`${this.userConfigRoot}/modules`,
-			`${getUserDataDir().replace(/\/+$/, '')}/sauce/modules`,
+			...envRoots,
+			userModulesDir,
+			userDataModulesDir,
 			'/usr/share/sauce/modules'
 		];
 		const dedupedRoots: string[] = [];
@@ -302,6 +316,15 @@ export class ModuleLoader {
 			if (clean && !dedupedRoots.includes(clean)) dedupedRoots.push(clean);
 		}
 		this.moduleRoots = dedupedRoots;
+
+		const trusted = new Set<string>();
+		const rawTrusted = [...(options.trustedModuleRoots ?? []), '/usr/share/sauce/modules'];
+		for (const r of rawTrusted) {
+			const clean = r.replace(/\/+$/, '');
+			if (clean && !this.userWritableRoots.has(clean)) trusted.add(clean);
+		}
+		this.trustedRoots = trusted;
+
 		this.fileExists = options.fileExists ?? fileExistsSync;
 		this.listDir = options.listDir ?? defaultListDirSync;
 		this.readFile = options.readFile ?? readTextFileSync;
@@ -621,6 +644,16 @@ export class ModuleLoader {
 		return this.importer(url);
 	}
 
+	private resolveDropinSource(rootIndex: number): 'user' | 'builtin' {
+		const rootDir = this.moduleRoots[rootIndex] ?? '';
+		if (this.userWritableRoots.has(rootDir)) return 'user';
+		if (this.trustedRoots.has(rootDir)) return 'builtin';
+		if (!this.explicitTrustedRootsOption && this.explicitModuleRootsOption) {
+			return rootIndex === 0 ? 'user' : 'builtin';
+		}
+		return 'user';
+	}
+
 	async loadModule<TConfig = Record<string, unknown>>(
 		id: string,
 		opts: { from?: string; bustCache?: boolean } = {}
@@ -670,7 +703,7 @@ export class ModuleLoader {
 				if (validated.ok) {
 					return {
 						def: validated.def as ModuleDef<TConfig>,
-						source: dropin.rootIndex === 0 ? 'user' : 'builtin',
+						source: this.resolveDropinSource(dropin.rootIndex),
 						path: dropin.entryPath
 					};
 				}

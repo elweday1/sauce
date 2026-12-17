@@ -54,10 +54,12 @@ function makeServiceRegistration(
 	};
 }
 
-test('10. All 4 JSON presets parse cleanly with zero errors and zero warnings', () => {
-	const presets = ['desktop.json', 'minimal-bar.json', 'notifications-only.json', 'lock-only.json'];
+test('10. All JSON presets parse cleanly with zero errors and zero warnings', () => {
+	const presetsDir = path.join(root, 'presets');
+	const presets = fs.readdirSync(presetsDir).filter((f) => f.endsWith('.json')).sort();
+	assert.ok(presets.length > 0, 'Expected at least one JSON preset under presets/');
 	for (const name of presets) {
-		const filePath = path.join(root, 'presets', name);
+		const filePath = path.join(presetsDir, name);
 		const text = fs.readFileSync(filePath, 'utf8');
 		const parsed = parseHostConfig(text, {
 			filePath,

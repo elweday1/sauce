@@ -235,7 +235,10 @@ function ensureRuntimeBridge(): Promise<void> {
 			'svelte-gjs/dialogs': GtkDialogs,
 			'svelte-gjs/virtual-list': GtkVirtualList
 		});
-	})();
+	})().catch((err) => {
+		runtimeBridgePromise = null;
+		throw err;
+	});
 	return runtimeBridgePromise;
 }
 
@@ -642,9 +645,12 @@ export async function bootShellHost(options: BootShellOptions): Promise<void> {
 				localPath && GLib.file_test(localPath, GLib.FileTest.EXISTS)
 					? GLib.filename_to_uri(localPath, null)
 					: './svelte-compiler.js';
-			svelteCompilerPromise = HostModule.dynamicImport(
-				compilerUrl
-			) as Promise<HostModule.RuntimeSvelteCompiler>;
+			svelteCompilerPromise = (
+				HostModule.dynamicImport(compilerUrl) as Promise<HostModule.RuntimeSvelteCompiler>
+			).catch((err) => {
+				svelteCompilerPromise = null;
+				throw err;
+			});
 		}
 		return svelteCompilerPromise;
 	};
@@ -665,9 +671,15 @@ export async function bootShellHost(options: BootShellOptions): Promise<void> {
 		'/usr/share/sauce/modules',
 		...(shippedModulesDir ? [shippedModulesDir] : [])
 	];
+	const trustedModuleRoots = [
+		...envModuleRoots,
+		'/usr/share/sauce/modules',
+		...(shippedModulesDir ? [shippedModulesDir] : [])
+	].filter((dir) => dir !== userConfigModulesDir && dir !== userDataModulesDir);
 
 	const loader = new ModuleLoader({
 		moduleRoots,
+		trustedModuleRoots,
 		beforeExternalImport: ensureRuntimeBridge,
 		compileExternalModule: async (moduleDir, id, bustCache) => {
 			const res = await HostModule.compileUserspaceModule({
@@ -678,8 +690,9 @@ export async function bootShellHost(options: BootShellOptions): Promise<void> {
 				forceRecompile: bustCache,
 				beforeBridgeResolve: ensureRuntimeBridge
 			});
-			return res.fingerprint
-				? `${res.entryPath}?v=${encodeURIComponent(res.fingerprint)}`
+			const ver = res.importToken ?? res.fingerprint;
+			return ver
+				? `${res.entryPath}?v=${encodeURIComponent(ver)}`
 				: res.entryPath;
 		},
 		onWarn: (msg) => console.warn(`[shell] ${msg}`)
