@@ -15,6 +15,7 @@ import type { BrowserContract as Prov_browser_BrowserContract } from '../src/mod
 import type { CalendarContract as Prov_calendar_CalendarContract } from '../src/modules/calendar/types.ts';
 import type { ClipboardContract as Prov_clipboard_daemon_ClipboardContract } from '../src/modules/clipboard-daemon/types.ts';
 import type { CompositorContract as Prov_niri_CompositorContract } from '../src/modules/niri/types.ts';
+import type { CompositorContract as Prov_sauce_compositor_CompositorContract } from '../src/modules/sauce-compositor/types.ts';
 import type { HardwareContract as Prov_rog_z13_HardwareContract } from '../src/modules/rog-z13/types.ts';
 import type { HardwareContract as Prov_standard_linux_HardwareContract } from '../src/modules/standard-linux/types.ts';
 import type { InputModeContract as Prov_tablet_sensors_InputModeContract } from '../src/modules/auto-rotate/types.ts';
@@ -246,6 +247,29 @@ import type {
 	SessionContract as Cons_screen_time_SessionContract
 } from '../src/modules/screen-time/deps.types.ts';
 export type Check_screen_time_vs_niri_CompositorContract = AssertAssignable<Cons_screen_time_CompositorContract, Prov_niri_CompositorContract>;
+export type Check_screen_time_vs_sauce_compositor_CompositorContract = AssertAssignable<Cons_screen_time_CompositorContract, Prov_sauce_compositor_CompositorContract>;
 export type Check_screen_time_vs_logind_idle_SessionContract = AssertAssignable<Cons_screen_time_SessionContract, Prov_logind_idle_SessionContract>;
 export type Check_screen_time_vs_notifications_daemon_NotificationsContract = AssertAssignable<Cons_screen_time_NotificationsContract, Prov_notifications_daemon_NotificationsContract>;
 export type Check_screen_time_vs_launcher_LauncherContract = AssertAssignable<Cons_screen_time_LauncherContract, Prov_launcher_LauncherContract>;
+
+/* ---------- Tier-1 sauce-compositor provider conformance across all compositor consumers ---------- */
+export type Check_applets_color_picker_vs_sauce_compositor_CompositorContract = AssertAssignable<Cons_applets_color_picker_CompositorContract_17, Prov_sauce_compositor_CompositorContract>;
+export type Check_applets_keyboard_vs_sauce_compositor_CompositorContract = AssertAssignable<Cons_applets_keyboard_CompositorContract_28, Prov_sauce_compositor_CompositorContract>;
+export type Check_applets_launcher_btn_vs_sauce_compositor_CompositorContract = AssertAssignable<Cons_applets_launcher_btn_CompositorContract_29, Prov_sauce_compositor_CompositorContract>;
+export type Check_applets_workspaces_vs_sauce_compositor_CompositorContract = AssertAssignable<Cons_applets_workspaces_CompositorContract_46, Prov_sauce_compositor_CompositorContract>;
+export type Check_bar_vs_sauce_compositor_CompositorContract = AssertAssignable<Cons_bar_CompositorContract_47, Prov_sauce_compositor_CompositorContract>;
+export type Check_capture_vs_sauce_compositor_CompositorContract = AssertAssignable<Cons_capture_CompositorContract_54, Prov_sauce_compositor_CompositorContract>;
+export type Check_control_center_vs_sauce_compositor_CompositorContract = AssertAssignable<Cons_control_center_CompositorContract_60, Prov_sauce_compositor_CompositorContract>;
+export type Check_dock_vs_sauce_compositor_CompositorContract = AssertAssignable<Cons_dock_CompositorContract_72, Prov_sauce_compositor_CompositorContract>;
+export type Check_greeter_vs_sauce_compositor_CompositorContract = AssertAssignable<Cons_greeter_CompositorContract_77, Prov_sauce_compositor_CompositorContract>;
+export type Check_keybinds_hud_vs_sauce_compositor_CompositorContract = AssertAssignable<Cons_keybinds_hud_CompositorContract_80, Prov_sauce_compositor_CompositorContract>;
+export type Check_launcher_vs_sauce_compositor_CompositorContract = AssertAssignable<Cons_launcher_CompositorContract_83, Prov_sauce_compositor_CompositorContract>;
+export type Check_lock_vs_sauce_compositor_CompositorContract = AssertAssignable<Cons_lock_CompositorContract_94, Prov_sauce_compositor_CompositorContract>;
+export type Check_logind_idle_vs_sauce_compositor_CompositorContract = AssertAssignable<Cons_logind_idle_CompositorContract_101, Prov_sauce_compositor_CompositorContract>;
+export type Check_notifications_vs_sauce_compositor_CompositorContract = AssertAssignable<Cons_notifications_CompositorContract_103, Prov_sauce_compositor_CompositorContract>;
+export type Check_notifications_daemon_vs_sauce_compositor_CompositorContract = AssertAssignable<Cons_notifications_daemon_CompositorContract_108, Prov_sauce_compositor_CompositorContract>;
+export type Check_powermenu_vs_sauce_compositor_CompositorContract = AssertAssignable<Cons_powermenu_CompositorContract_119, Prov_sauce_compositor_CompositorContract>;
+export type Check_tablet_sensors_vs_sauce_compositor_CompositorContract = AssertAssignable<Cons_tablet_sensors_CompositorContract_123, Prov_sauce_compositor_CompositorContract>;
+export type Check_wallpaper_vs_sauce_compositor_CompositorContract = AssertAssignable<Cons_wallpaper_CompositorContract_124, Prov_sauce_compositor_CompositorContract>;
+export type Check_window_switcher_vs_sauce_compositor_CompositorContract = AssertAssignable<Cons_window_switcher_CompositorContract_126, Prov_sauce_compositor_CompositorContract>;
+export type Check_xdg_portal_vs_sauce_compositor_CompositorContract = AssertAssignable<Cons_xdg_portal_CompositorContract_128, Prov_sauce_compositor_CompositorContract>;

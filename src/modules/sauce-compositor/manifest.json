@@ -1,0 +1,19 @@
+{
+  "id": "sauce-compositor",
+  "provides": ["compositor"],
+  "priority": 110,
+  "meta": {
+    "name": "Sauce Compositor",
+    "description": "Tier-1 Sauce Wayland compositor provider over native JSON-RPC Unix socket IPC (zero KDL rewriting)"
+  },
+  "optional": {
+    "capabilities": ["browser"],
+    "binaries": [
+      {
+        "bin": "sauce-compositor",
+        "purpose": "Sauce Wayland compositor with atomic JSON-RPC live state, glass, shaders, and event-driven IPC",
+        "fallback": "Falls back to Niri or Hyprland compositor modules"
+      }
+    ]
+  }
+}

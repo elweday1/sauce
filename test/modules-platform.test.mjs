@@ -55,6 +55,32 @@ async function loadBundle(contents, options = {}) {
 						loader: 'js'
 					}));
 
+					build.onResolve({ filter: /^#ui\/surface$/ }, () => ({
+						path: '#ui/surface',
+						namespace: 'stub-ui-surface'
+					}));
+					build.onLoad({ filter: /.*/, namespace: 'stub-ui-surface' }, () => ({
+						contents: `
+							export class SignalScope {
+								#cleanups = [];
+								connect() {}
+								add(fn) { if (typeof fn === 'function') this.#cleanups.push(fn); }
+								timeout(ms, fn) {
+									const id = setTimeout(() => { fn(); }, ms);
+									const cancel = () => clearTimeout(id);
+									this.#cleanups.push(cancel);
+									return cancel;
+								}
+								dispose() {
+									for (const fn of this.#cleanups.splice(0)) {
+										try { fn(); } catch {}
+									}
+								}
+							}
+						`,
+						loader: 'js'
+					}));
+
 					build.onResolve({ filter: /^#ui$/ }, () => ({
 						path: '#ui',
 						namespace: 'stub-ui'
@@ -1230,6 +1256,348 @@ test('hyprland streams socket2 events over #sys/socket and dispatches hyprctl vi
 		else process.env.HYPRLAND_INSTANCE_SIGNATURE = prevSig;
 		if (prevRuntime === undefined) delete process.env.XDG_RUNTIME_DIR;
 		else process.env.XDG_RUNTIME_DIR = prevRuntime;
+		fs.rmSync(tmpDir, { recursive: true, force: true });
+	}
+});
+
+test('sauce-compositor: probe dormancy, JSON-RPC state patch/revert/save, NDJSON event routing & full compositor conformance', async () => {
+	const {
+		sauceCompositorModule,
+		setSocketAdapter,
+		resetSocketAdapter
+	} = await loadBundle(`
+		export { sauceCompositorModule } from './src/modules/sauce-compositor/index.svelte.ts';
+		export { setSocketAdapter, resetSocketAdapter } from '#sys/socket';
+	`);
+
+	const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sauce-comp-test-'));
+	const fakeSockPath = path.join(tmpDir, 'sauce-compositor.sock');
+
+	const prevSauceSock = process.env.SAUCE_COMPOSITOR_SOCKET;
+	delete process.env.SAUCE_COMPOSITOR_SOCKET;
+
+	// 1. Clean dormancy when SAUCE_COMPOSITOR_SOCKET is absent
+	assert.equal(sauceCompositorModule.probe(), false);
+
+	// Create placeholder file so existsSync(SAUCE_COMPOSITOR_SOCKET) returns true
+	fs.writeFileSync(fakeSockPath, '');
+	process.env.SAUCE_COMPOSITOR_SOCKET = fakeSockPath;
+	assert.equal(sauceCompositorModule.probe(), true);
+
+	// Mock #sys/socket adapter
+	let committedState = {
+		layout: {
+			gaps: 16,
+			center_focused_column: 'never',
+			always_center_single_column: false,
+			default_column_width: null,
+			preset_column_widths: [0.33, 0.5, 0.67],
+			focus_ring_enabled: true,
+			focus_ring_width: 4,
+			focus_ring_active_color: '#7fc8ff',
+			focus_ring_inactive_color: '#505050',
+			border_enabled: false,
+			border_width: 4,
+			border_active_color: '#ffc87f',
+			border_inactive_color: '#505050',
+			shadow_enabled: false,
+			shadow_softness: 30,
+			shadow_spread: 5,
+			shadow_offset_x: 0,
+			shadow_offset_y: 5,
+			shadow_color: '#00000070',
+			background_color: '#1a1b26',
+			struts: { left: 0, right: 0, top: 0, bottom: 0 },
+			tab_indicator_enabled: true
+		},
+		input: {
+			mod_key: null,
+			xkb_layout: 'us',
+			xkb_variant: '',
+			xkb_options: null,
+			repeat_delay: 600,
+			repeat_rate: 25,
+			focus_follows_mouse: false,
+			warp_mouse_to_focus: false,
+			touchpad_tap: true,
+			touchpad_natural_scroll: true,
+			touchpad_dwt: false,
+			mouse_accel_speed: 0,
+			mouse_natural_scroll: false
+		},
+		outputs: [],
+		window_rules: [],
+		layer_rules: [],
+		binds: [
+			{ key: 'Super+Return', action: { SpawnSh: 'foot' }, repeat: true, allow_when_locked: false, cooldown_ms: null },
+			{ key: 'Super+Space', action: { Emit: 'launcher:toggle' }, repeat: false, allow_when_locked: false, cooldown_ms: null }
+		],
+		shaders: { window_open: null, window_close: null, window_resize: null, backdrop: null, surface: null },
+		animations: { off: false, slowdown: 1.0 },
+		glass: { enabled: true, passes: 3, offset: 3.0, noise: 0.02, saturation: 1.5 },
+		prefer_no_csd: true,
+		environment: {},
+		spawn_at_startup: []
+	};
+	let livePreviewState = structuredClone(committedState);
+
+	const sentRequests = [];
+	let pushStreamLine = null;
+	let closeStream = null;
+
+	setSocketAdapter({
+		async connectUnix(sockPath) {
+			assert.equal(sockPath, fakeSockPath);
+			const queued = [];
+			const waiters = [];
+			let closed = false;
+
+			const pushLine = (line) => {
+				if (closed) return;
+				const w = waiters.shift();
+				if (w) w.resolve({ value: line, done: false });
+				else queued.push(line);
+			};
+			const finish = () => {
+				if (closed) return;
+				closed = true;
+				while (waiters.length > 0) {
+					waiters.shift().resolve({ value: undefined, done: true });
+				}
+			};
+
+			return {
+				peerPid: null,
+				peerUid: null,
+				async write(data) {
+					return this.writeLine(typeof data === 'string' ? data.trim() : '');
+				},
+				async writeLine(line) {
+					const req = JSON.parse(line);
+					sentRequests.push(req);
+
+					if (req === 'EventStream') {
+						pushStreamLine = pushLine;
+						closeStream = finish;
+						pushLine(JSON.stringify({ Ok: 'Handled' }));
+						return;
+					}
+					if (req === 'GetState') {
+						pushLine(JSON.stringify({ Ok: { State: livePreviewState } }));
+						return;
+					}
+					if (req === 'Outputs') {
+						pushLine(
+							JSON.stringify({
+								Ok: {
+									Outputs: {
+										'DP-1': {
+											name: 'DP-1',
+											make: 'Dell',
+											model: 'U2723QE',
+											serial: 'S123',
+											modes: [{ width: 3840, height: 2160, refresh_rate: 60000, is_preferred: true }],
+											current_mode: 0,
+											vrr_supported: true,
+											vrr_enabled: false,
+											logical: { x: 0, y: 0, width: 2560, height: 1440, scale: 1.5, transform: 'Normal' }
+										}
+									}
+								}
+							})
+						);
+						return;
+					}
+					if (req && typeof req === 'object' && req.PatchState) {
+						const p = req.PatchState.patch;
+						const next = structuredClone(livePreviewState);
+						if (p.layout) Object.assign(next.layout, p.layout);
+						if (p.animations) Object.assign(next.animations, p.animations);
+						if (p.input) Object.assign(next.input, p.input);
+						livePreviewState = next;
+						if (!p.ephemeral) {
+							committedState = structuredClone(next);
+						}
+						pushLine(JSON.stringify({ Ok: 'Handled' }));
+						return;
+					}
+					if (req === 'RevertState') {
+						livePreviewState = structuredClone(committedState);
+						pushLine(JSON.stringify({ Ok: 'Handled' }));
+						return;
+					}
+					if (req === 'SaveState') {
+						pushLine(JSON.stringify({ Ok: { StateSaved: { path: '/tmp/state.json' } } }));
+						return;
+					}
+					if (req && typeof req === 'object' && req.AddBind) {
+						committedState.binds.push(req.AddBind);
+						livePreviewState = structuredClone(committedState);
+						pushLine(JSON.stringify({ Ok: 'Handled' }));
+						return;
+					}
+					if (req && typeof req === 'object' && req.RemoveBind) {
+						committedState.binds = committedState.binds.filter((b) => b.key !== req.RemoveBind.key);
+						livePreviewState = structuredClone(committedState);
+						pushLine(JSON.stringify({ Ok: 'Handled' }));
+						return;
+					}
+					pushLine(JSON.stringify({ Ok: 'Handled' }));
+				},
+				lines(signal) {
+					return {
+						[Symbol.asyncIterator]() {
+							const onAbort = () => finish();
+							signal?.addEventListener('abort', onAbort, { once: true });
+							return {
+								next() {
+									if (signal?.aborted) return Promise.resolve({ value: undefined, done: true });
+									if (queued.length > 0) return Promise.resolve({ value: queued.shift(), done: false });
+									if (closed) return Promise.resolve({ value: undefined, done: true });
+									return new Promise((resolve) => waiters.push({ resolve }));
+								},
+								return() {
+									signal?.removeEventListener('abort', onAbort);
+									return Promise.resolve({ value: undefined, done: true });
+								}
+							};
+						}
+					};
+				},
+				bytes() {
+					return {
+						[Symbol.asyncIterator]() {
+							return { next: () => Promise.resolve({ value: undefined, done: true }) };
+						}
+					};
+				},
+				close() {
+					finish();
+				}
+			};
+		},
+		listenUnix() {
+			throw new Error('Unexpected listenUnix');
+		}
+	});
+
+	let providedComp = null;
+	const emittedEvents = [];
+	const busListeners = new Map();
+
+	try {
+		const stop = await sauceCompositorModule.start({
+			id: 'sauce-compositor',
+			config: {},
+			scope: { add() {} },
+			provide(cap, impl) {
+				if (cap === 'compositor') providedComp = impl;
+			},
+			register() {
+				const fn = () => ({ emit() {}, dispose() {} });
+				fn.dispose = () => {};
+				return fn;
+			},
+			on(topic, handler) {
+				busListeners.set(topic, handler);
+				return () => busListeners.delete(topic);
+			},
+			emit(topic, data) {
+				emittedEvents.push({ topic, data });
+			}
+		});
+
+		try {
+			assert.ok(providedComp, 'sauce-compositor provided compositor capability');
+			assert.equal(providedComp.id, 'sauce-compositor');
+
+			// Wait for EventStream handshake
+			for (let i = 0; i < 20 && !pushStreamLine; i++) {
+				await new Promise((r) => setTimeout(r, 10));
+			}
+			assert.ok(pushStreamLine, 'EventStream connected');
+
+			// 2. Test GetState, ephemeral PatchState, RevertState, committed PatchState, SaveState
+			const st0 = await providedComp.getState();
+			assert.equal(st0.layout.gaps, 16);
+
+			await providedComp.patchState({ layout: { gaps: 28 } }, { ephemeral: true });
+			const stPreview = await providedComp.getState();
+			assert.equal(stPreview.layout.gaps, 28);
+
+			await providedComp.revertState();
+			const stReverted = await providedComp.getState();
+			assert.equal(stReverted.layout.gaps, 16);
+
+			await providedComp.patchState({ layout: { gaps: 12 } }, { ephemeral: false });
+			const savedPath = await providedComp.saveState();
+			assert.equal(savedPath, '/tmp/state.json');
+
+			// 3. Test keybinds facet (sourced directly from live JSON state, zero KDL!)
+			const binds = await providedComp.keybinds.listKeybinds();
+			assert.equal(binds.length, 2);
+			assert.equal(binds[1].combo, 'Super+Space');
+			assert.equal(binds[1].action, 'emit launcher:toggle');
+
+			// 4. Test NDJSON EventStream reactive state & event-driven IPC hooks
+			pushStreamLine(
+				JSON.stringify({
+					WorkspacesChanged: {
+						workspaces: [
+							{ id: 1, idx: 1, name: 'main', output: 'DP-1', is_urgent: false, is_active: true, is_focused: true, active_window_id: 42 }
+						]
+					}
+				})
+			);
+			pushStreamLine(
+				JSON.stringify({
+					WindowsChanged: {
+						windows: [
+							{ id: 42, title: 'Terminal', app_id: 'foot', workspace_id: 1, is_focused: true, is_floating: false, is_urgent: false }
+						]
+					}
+				})
+			);
+			pushStreamLine(JSON.stringify({ OverviewOpenedOrClosed: { is_open: true } }));
+			pushStreamLine(JSON.stringify('HotkeyOverlayRequested'));
+			pushStreamLine(JSON.stringify('ExitRequested'));
+			pushStreamLine(JSON.stringify({ ScreenshotRequested: { show_pointer: true } }));
+			pushStreamLine(JSON.stringify({ CustomBindTriggered: { topic: 'launcher:toggle' } }));
+			pushStreamLine(JSON.stringify({ GamingModeChanged: { active: true } }));
+
+			// Allow 16ms frame coalescing flush to complete
+			await new Promise((r) => setTimeout(r, 40));
+
+			assert.equal(providedComp.outputs[0]?.name, 'DP-1');
+			assert.equal(providedComp.workspaces.length, 1);
+			assert.equal(providedComp.windows.length, 1);
+			assert.equal(providedComp.focusedWindow?.appId, 'foot');
+			assert.equal(providedComp.overview.isOpen, true);
+			assert.equal(providedComp.gamingMode, true);
+			assert.equal(providedComp.hasMaximizedOrTiledOn('DP-1'), true);
+
+			// Verify event-driven IPC hook routing
+			assert.ok(emittedEvents.some((e) => e.topic === 'keybinds-hud:open'));
+			assert.ok(emittedEvents.some((e) => e.topic === 'powermenu:open'));
+			assert.ok(emittedEvents.some((e) => e.topic === 'capture:open' && e.data?.showPointer === true));
+			assert.ok(emittedEvents.some((e) => e.topic === 'launcher:toggle'));
+			assert.ok(emittedEvents.some((e) => e.topic === 'compositor:gaming-mode' && e.data?.active === true));
+
+			// 5. Verify core compositor actions dispatch JSON-RPC Action payloads
+			await providedComp.focusWorkspace(1);
+			await providedComp.focusWindow(42);
+			await providedComp.closeWindow(42);
+			assert.ok(sentRequests.some((r) => r?.Action?.FocusWorkspace));
+			assert.ok(sentRequests.some((r) => r?.Action?.FocusWindow?.id === 42));
+			assert.ok(sentRequests.some((r) => r?.Action?.CloseWindow?.id === 42));
+		} finally {
+			closeStream?.();
+			stop();
+		}
+	} finally {
+		resetSocketAdapter();
+		if (prevSauceSock === undefined) delete process.env.SAUCE_COMPOSITOR_SOCKET;
+		else process.env.SAUCE_COMPOSITOR_SOCKET = prevSauceSock;
 		fs.rmSync(tmpDir, { recursive: true, force: true });
 	}
 });

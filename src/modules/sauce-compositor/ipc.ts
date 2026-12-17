@@ -1,0 +1,497 @@
+/**
+ * Asynchronous Unix Socket JSON-RPC & NDJSON EventStream Client (`src/modules/sauce-compositor/ipc.ts`).
+ *
+ * Connects to `$SAUCE_COMPOSITOR_SOCKET` (falling back to `$XDG_RUNTIME_DIR/sauce-compositor.sock`
+ * when requested) strictly over `#sys/socket` — zero direct GTK/GI or blocking I/O.
+ */
+
+import { existsSync } from '#sys/fs';
+import { connectUnix, type UnixSocket } from '#sys/socket';
+import { getEnv, getUserRuntimeDir } from '#host/env';
+import { computeBackoffMs } from '#host/native';
+import { SignalScope } from '#ui/surface';
+import type {
+	BindSpec,
+	CompositorState,
+	LayerRule,
+	StatePatch,
+	WindowRule
+} from './types.ts';
+
+export const SAUCE_SOCKET_ENV = 'SAUCE_COMPOSITOR_SOCKET';
+export const DEFAULT_SAUCE_SOCKET_NAME = 'sauce-compositor.sock';
+
+export interface RawSauceWorkspace {
+	id: number;
+	idx: number;
+	name: string | null;
+	output: string | null;
+	is_urgent: boolean;
+	is_active: boolean;
+	is_focused: boolean;
+	active_window_id: number | null;
+}
+
+export interface RawSauceWindowLayout {
+	pos_in_scrolling_layout?: [number, number] | null;
+	tile_size?: [number, number];
+	window_size?: [number, number];
+	tile_pos_in_workspace_view?: [number, number] | null;
+	window_offset_in_tile?: [number, number];
+	column_id?: number | null;
+	is_tabbed?: boolean;
+	tab_count?: number;
+	is_tab_pinned?: boolean;
+	is_column_tab_locked?: boolean;
+	tab_group?: string | null;
+}
+
+export interface RawSauceWindow {
+	id: number;
+	title: string | null;
+	app_id: string | null;
+	pid?: number | null;
+	workspace_id: number | null;
+	is_focused: boolean;
+	is_floating: boolean;
+	is_urgent: boolean;
+	is_fullscreen?: boolean;
+	icon_name?: string | null;
+	layout?: RawSauceWindowLayout;
+}
+
+export interface RawSauceMode {
+	width: number;
+	height: number;
+	refresh_rate: number;
+	is_preferred?: boolean;
+}
+
+export interface RawSauceOutputLogical {
+	x: number;
+	y: number;
+	width: number;
+	height: number;
+	scale: number;
+	transform: string;
+}
+
+export interface RawSauceOutput {
+	name: string;
+	make?: string | null;
+	model?: string | null;
+	serial?: string | null;
+	modes?: RawSauceMode[];
+	current_mode?: number | null;
+	vrr_supported?: boolean;
+	vrr_enabled?: boolean;
+	logical?: RawSauceOutputLogical | null;
+}
+
+export interface RawSauceCast {
+	stream_id: number;
+	session_id?: number;
+	kind?: string;
+	target?:
+		| 'Nothing'
+		| { Window?: { id: number }; Output?: { name: string }; Nothing?: Record<string, never> }
+		| Record<string, unknown>;
+	is_dynamic_target?: boolean;
+	is_active?: boolean;
+	pid?: number | null;
+}
+
+export type SauceEventPayload = string | Record<string, unknown>;
+
+export interface SubscribeOptions {
+	/** Optional external AbortSignal to stop streaming and reconnects. */
+	signal?: AbortSignal;
+	/** Called after a stream connection completes its initial EventStream handshake. */
+	onConnect?: () => void;
+	/** Called when the stream disconnects before scheduling a reconnect. */
+	onDisconnect?: (err?: unknown) => void;
+	/** Base reconnect backoff in milliseconds (default 500). */
+	baseBackoffMs?: number;
+	/** Max reconnect backoff in milliseconds (default 8000). */
+	maxBackoffMs?: number;
+}
+
+export interface SauceEventSubscription {
+	close(): void;
+}
+
+/**
+ * Returns the explicit `$SAUCE_COMPOSITOR_SOCKET` env var if set and non-empty.
+ */
+export function getExplicitSauceSocketPath(): string | null {
+	const raw = getEnv(SAUCE_SOCKET_ENV);
+	return raw && raw.trim().length > 0 ? raw.trim() : null;
+}
+
+/**
+ * Resolves the `sauce-compositor` Unix socket path:
+ * 1. `$SAUCE_COMPOSITOR_SOCKET` when set
+ * 2. `$XDG_RUNTIME_DIR/sauce-compositor.sock` when `allowRuntimeFallback` is true
+ */
+export function resolveSauceSocketPath(allowRuntimeFallback = true): string | null {
+	const explicit = getExplicitSauceSocketPath();
+	if (explicit) return explicit;
+	if (!allowRuntimeFallback) return null;
+	const runtimeDir = getUserRuntimeDir();
+	if (runtimeDir && runtimeDir.trim().length > 0) {
+		return `${runtimeDir.replace(/\/+$/, '')}/${DEFAULT_SAUCE_SOCKET_NAME}`;
+	}
+	return null;
+}
+
+/**
+ * Returns `true` only when `$SAUCE_COMPOSITOR_SOCKET` is explicitly set and exists on disk,
+ * guaranteeing clean dormancy on stock Niri / Hyprland sessions.
+ */
+export function isSauceCompositorAvailable(): boolean {
+	const explicit = getExplicitSauceSocketPath();
+	if (!explicit) return false;
+	return existsSync(explicit);
+}
+
+export interface SauceIpcClientOptions {
+	/** Override socket path resolver (primarily for tests). */
+	resolvePath?: () => string | null;
+	/** Default per-request connect timeout in ms. */
+	timeoutMs?: number;
+}
+
+/**
+ * Clean async JSON-RPC + NDJSON EventStream client for `sauce-compositor`.
+ */
+export class SauceIpcClient {
+	#resolvePath: () => string | null;
+	#timeoutMs: number | undefined;
+	#activeRequests = new Set<AbortController>();
+	#subscriptions = new Set<SauceEventSubscription>();
+	#disposed = false;
+
+	constructor(opts: SauceIpcClientOptions = {}) {
+		this.#resolvePath = opts.resolvePath ?? (() => resolveSauceSocketPath(true));
+		this.#timeoutMs = opts.timeoutMs;
+	}
+
+	get socketPath(): string | null {
+		return this.#resolvePath();
+	}
+
+	/**
+	 * Sends a single JSON-RPC `Request` line and parses the single-line `Reply` (`Ok` | `Err`).
+	 */
+	async request<T = Record<string, unknown>>(payload: unknown, signal?: AbortSignal): Promise<T> {
+		if (this.#disposed) {
+			throw new Error('SauceIpcClient is disposed');
+		}
+		const sockPath = this.#resolvePath();
+		if (!sockPath) {
+			throw new Error(`${SAUCE_SOCKET_ENV} unavailable`);
+		}
+
+		const ac = new AbortController();
+		const onExternalAbort = () => ac.abort();
+		if (signal) {
+			if (signal.aborted) {
+				ac.abort();
+			} else {
+				signal.addEventListener('abort', onExternalAbort, { once: true });
+			}
+		}
+
+		this.#activeRequests.add(ac);
+		let sock: UnixSocket | null = null;
+		try {
+			sock = await connectUnix(sockPath, {
+				signal: ac.signal,
+				timeoutMs: this.#timeoutMs
+			});
+			await sock.writeLine(JSON.stringify(payload));
+			for await (const line of sock.lines(ac.signal)) {
+				if (!line) {
+					throw new Error('Empty sauce-compositor IPC reply');
+				}
+				const parsed = JSON.parse(line) as { Ok?: unknown; Err?: unknown } & Record<string, unknown>;
+				if (parsed && typeof parsed === 'object' && 'Err' in parsed && parsed.Err !== undefined) {
+					throw new Error(String(parsed.Err));
+				}
+				return (('Ok' in parsed ? parsed.Ok : parsed) as T);
+			}
+			throw new Error('Empty sauce-compositor IPC reply');
+		} finally {
+			if (signal) {
+				signal.removeEventListener('abort', onExternalAbort);
+			}
+			this.#activeRequests.delete(ac);
+			try {
+				sock?.close();
+			} catch {
+				// ignore
+			}
+		}
+	}
+
+	/* ---------- Typed Request/Response Commands ---------- */
+
+	async version(): Promise<string> {
+		const res = await this.request<{ Version?: string } | string>('Version');
+		if (typeof res === 'string') return res;
+		return String(res?.Version ?? '');
+	}
+
+	async getState(): Promise<CompositorState> {
+		const res = await this.request<{ State?: CompositorState }>('GetState');
+		if (!res || typeof res !== 'object' || !res.State) {
+			throw new Error('Malformed GetState reply from sauce-compositor');
+		}
+		return res.State;
+	}
+
+	async patchState(patch: StatePatch, opts?: { ephemeral?: boolean }): Promise<void> {
+		const ephemeral = opts?.ephemeral !== undefined ? Boolean(opts.ephemeral) : Boolean(patch.ephemeral);
+		await this.request({
+			PatchState: {
+				patch: {
+					...patch,
+					ephemeral
+				}
+			}
+		});
+	}
+
+	async applyState(state: CompositorState): Promise<void> {
+		await this.request({ ApplyState: { state } });
+	}
+
+	async saveState(): Promise<string> {
+		const res = await this.request<{ StateSaved?: { path?: string } }>('SaveState');
+		return String(res?.StateSaved?.path ?? '');
+	}
+
+	async revertState(): Promise<void> {
+		await this.request('RevertState');
+	}
+
+	async addBind(spec: BindSpec): Promise<void> {
+		await this.request({ AddBind: spec });
+	}
+
+	async removeBind(key: string): Promise<void> {
+		await this.request({ RemoveBind: { key } });
+	}
+
+	async addWindowRule(rule: WindowRule): Promise<void> {
+		await this.request({ AddWindowRule: rule });
+	}
+
+	async addLayerRule(rule: LayerRule): Promise<void> {
+		await this.request({ AddLayerRule: rule });
+	}
+
+	async action(actionPayload: Record<string, unknown>): Promise<void> {
+		await this.request({ Action: actionPayload });
+	}
+
+	async outputAction(output: string, actionPayload: unknown): Promise<unknown> {
+		return this.request({ Output: { output, action: actionPayload } });
+	}
+
+	async windows(): Promise<RawSauceWindow[]> {
+		const res = await this.request<{ Windows?: RawSauceWindow[] }>('Windows');
+		return Array.isArray(res?.Windows) ? res.Windows : [];
+	}
+
+	async workspaces(): Promise<RawSauceWorkspace[]> {
+		const res = await this.request<{ Workspaces?: RawSauceWorkspace[] }>('Workspaces');
+		return Array.isArray(res?.Workspaces) ? res.Workspaces : [];
+	}
+
+	async outputs(): Promise<Record<string, RawSauceOutput>> {
+		const res = await this.request<{ Outputs?: Record<string, RawSauceOutput> }>('Outputs');
+		return res?.Outputs && typeof res.Outputs === 'object' ? res.Outputs : {};
+	}
+
+	async casts(): Promise<RawSauceCast[]> {
+		const res = await this.request<{ Casts?: RawSauceCast[] }>('Casts');
+		return Array.isArray(res?.Casts) ? res.Casts : [];
+	}
+
+	async pickWindow(): Promise<RawSauceWindow | null> {
+		const res = await this.request<{ PickedWindow?: RawSauceWindow | null }>('PickWindow');
+		return res?.PickedWindow ?? null;
+	}
+
+	async pickColor(): Promise<[number, number, number] | null> {
+		const res = await this.request<{ PickedColor?: { rgb?: number[] } | null }>('PickColor');
+		const rgb = res?.PickedColor?.rgb;
+		if (Array.isArray(rgb) && rgb.length >= 3) {
+			return [Number(rgb[0]), Number(rgb[1]), Number(rgb[2])];
+		}
+		return null;
+	}
+
+	/* ---------- NDJSON EventStream Subscription with Reconnect ---------- */
+
+	subscribe(
+		onEvent: (event: SauceEventPayload) => void,
+		opts: SubscribeOptions = {}
+	): SauceEventSubscription {
+		const scope = new SignalScope();
+		const baseBackoff = opts.baseBackoffMs ?? 500;
+		const maxBackoff = opts.maxBackoffMs ?? 8000;
+
+		let closed = false;
+		let reconnectAttempt = 0;
+		let activeSock: UnixSocket | null = null;
+		let activeAbort: AbortController | null = null;
+		let cancelReconnect: (() => void) | null = null;
+
+		const closeActiveStream = () => {
+			if (cancelReconnect) {
+				cancelReconnect();
+				cancelReconnect = null;
+			}
+			if (activeAbort) {
+				try {
+					activeAbort.abort();
+				} catch {
+					// ignore
+				}
+				activeAbort = null;
+			}
+			if (activeSock) {
+				try {
+					activeSock.close();
+				} catch {
+					// ignore
+				}
+				activeSock = null;
+			}
+		};
+
+		const scheduleReconnect = (err?: unknown) => {
+			if (closed || this.#disposed || cancelReconnect) return;
+			closeActiveStream();
+			opts.onDisconnect?.(err);
+			const delay = computeBackoffMs(reconnectAttempt, baseBackoff, maxBackoff);
+			reconnectAttempt += 1;
+			cancelReconnect = scope.timeout(delay, () => {
+				cancelReconnect = null;
+				if (!closed && !this.#disposed) {
+					connectStream();
+				}
+				return false;
+			});
+		};
+
+		const connectStream = () => {
+			if (closed || this.#disposed) return;
+			const sockPath = this.#resolvePath();
+			if (!sockPath) return;
+
+			closeActiveStream();
+			const ac = new AbortController();
+			activeAbort = ac;
+
+			void (async () => {
+				let sock: UnixSocket | null = null;
+				try {
+					sock = await connectUnix(sockPath, { signal: ac.signal });
+					if (closed || this.#disposed || ac.signal.aborted || activeAbort !== ac) {
+						sock.close();
+						return;
+					}
+					activeSock = sock;
+
+					await sock.writeLine('"EventStream"');
+					if (closed || this.#disposed || ac.signal.aborted || activeAbort !== ac) return;
+
+					let gotHandshake = false;
+					for await (const line of sock.lines(ac.signal)) {
+						if (closed || this.#disposed || ac.signal.aborted || activeAbort !== ac) return;
+						if (!line) continue;
+						if (!gotHandshake) {
+							gotHandshake = true;
+							reconnectAttempt = 0;
+							opts.onConnect?.();
+							if (line.includes('"Handled"')) {
+								continue;
+							}
+						}
+						let parsed: SauceEventPayload;
+						try {
+							parsed = JSON.parse(line) as SauceEventPayload;
+						} catch {
+							continue;
+						}
+						onEvent(parsed);
+					}
+
+					if (!closed && !this.#disposed && !ac.signal.aborted && activeAbort === ac) {
+						scheduleReconnect();
+					}
+				} catch (err) {
+					if (!closed && !this.#disposed && !ac.signal.aborted && activeAbort === ac) {
+						scheduleReconnect(err);
+					}
+				} finally {
+					if (sock && activeSock !== sock) {
+						try {
+							sock.close();
+						} catch {
+							// ignore
+						}
+					}
+				}
+			})();
+		};
+
+		const handle: SauceEventSubscription = {
+			close: () => {
+				if (closed) return;
+				closed = true;
+				this.#subscriptions.delete(handle);
+				opts.signal?.removeEventListener('abort', onExternalAbort);
+				closeActiveStream();
+				scope.dispose();
+			}
+		};
+
+		const onExternalAbort = () => handle.close();
+		if (opts.signal) {
+			if (opts.signal.aborted) {
+				closed = true;
+				scope.dispose();
+				return handle;
+			}
+			opts.signal.addEventListener('abort', onExternalAbort, { once: true });
+		}
+
+		this.#subscriptions.add(handle);
+		connectStream();
+		return handle;
+	}
+
+	/**
+	 * Aborts all in-flight requests and closes all active event subscriptions.
+	 */
+	dispose(): void {
+		if (this.#disposed) return;
+		this.#disposed = true;
+		for (const sub of [...this.#subscriptions]) {
+			sub.close();
+		}
+		this.#subscriptions.clear();
+		for (const ac of [...this.#activeRequests]) {
+			try {
+				ac.abort();
+			} catch {
+				// ignore
+			}
+		}
+		this.#activeRequests.clear();
+	}
+}
