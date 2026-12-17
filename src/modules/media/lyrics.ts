@@ -13,7 +13,7 @@
  * - Persistent on-disk cache (`~/.local/state/shell/lyrics_cache/`)
  */
 
-import { existsSync, readTextSync, writeTextSync } from '#sys/fs';
+import { readText, writeText } from '#sys/fs';
 import { getCacheDir, getStateDir } from '#sys/storage';
 
 export type LyricsProviderId = 'auto' | 'sidecar' | 'betterlyrics' | 'lyricsplus' | 'lrclib' | 'embedded';
@@ -504,18 +504,18 @@ function getCachePath(key: string): string {
 	return `${getCacheDir('shell')}/lyrics/${key}`;
 }
 
-function safeReadTextSync(path: string): string | null {
+async function safeReadTextAsync(path: string): Promise<string | null> {
 	try {
-		return existsSync(path) ? readTextSync(path) : null;
+		return await readText(path);
 	} catch {
 		return null;
 	}
 }
 
-function readCachedLyrics(key: string): LyricsResult | null {
+async function readCachedLyrics(key: string): Promise<LyricsResult | null> {
 	const raw =
-		safeReadTextSync(getCachePath(key)) ??
-		safeReadTextSync(`${getStateDir('shell')}/lyrics_cache/${key}`);
+		(await safeReadTextAsync(getCachePath(key))) ??
+		(await safeReadTextAsync(`${getStateDir('shell')}/lyrics_cache/${key}`));
 	if (!raw) return null;
 	try {
 		const parsed = JSON.parse(raw) as LyricsResult;
@@ -532,9 +532,9 @@ function readCachedLyrics(key: string): LyricsResult | null {
 	}
 }
 
-function writeCachedLyrics(key: string, result: LyricsResult): void {
+async function writeCachedLyrics(key: string, result: LyricsResult): Promise<void> {
 	try {
-		writeTextSync(getCachePath(key), JSON.stringify(result), { mkdir: true });
+		await writeText(getCachePath(key), JSON.stringify(result), { mkdir: true });
 	} catch {
 		// ignore cache write errors
 	}
@@ -592,7 +592,7 @@ function encodeParams(params: Record<string, string | number | undefined>): stri
 	return parts.join('&');
 }
 
-function trySidecar(q: LyricsQuery): LyricsResult | null {
+async function trySidecar(q: LyricsQuery): Promise<LyricsResult | null> {
 	if (!q.fileUrl?.startsWith('file://')) return null;
 	let localPath = q.fileUrl.slice(7);
 	try {
@@ -601,7 +601,7 @@ function trySidecar(q: LyricsQuery): LyricsResult | null {
 		return null;
 	}
 	const lrcPath = localPath.replace(/\.[^/.]+$/, '.lrc');
-	const raw = safeReadTextSync(lrcPath);
+	const raw = await safeReadTextAsync(lrcPath);
 	if (!raw) return null;
 	const parsed = parseLrc(raw);
 	const groups = prepareLyricGroups(parsed.lines, {}, q.durationSec ?? 0);
@@ -965,14 +965,14 @@ export async function fetchLyrics(
 
 	// 1. Check local sidecar first when auto or sidecar
 	if (preferred === 'auto' || preferred === 'sidecar') {
-		const local = trySidecar(query);
+		const local = await trySidecar(query);
 		if (local) return local;
 		if (preferred === 'sidecar') return empty;
 	}
 
 	// 2. Check on-disk cache
 	const cKey = cacheKeyFor(query, preferred);
-	const cached = readCachedLyrics(cKey);
+	const cached = await readCachedLyrics(cKey);
 	if (cached) return cached;
 
 	let result: LyricsResult | null = null;
@@ -1013,7 +1013,7 @@ export async function fetchLyrics(
 	}
 
 	if (result) {
-		writeCachedLyrics(cKey, result);
+		void writeCachedLyrics(cKey, result);
 		return result;
 	}
 	return empty;

@@ -2,7 +2,7 @@
 	/* global AbortController */
 	/** World Clocks, Global City Search & Live Sky View (`src/modules/dash/WorldClockView.svelte`). */
 	import { MatIcon } from '#ui';
-	import { bindProp } from '#ui/surface';
+	import { bindProp, setup, SignalScope } from '#ui/surface';
 	import { dashTools } from './dash-tools.svelte.ts';
 	import {
 		matchOfflineCities,
@@ -13,21 +13,47 @@
 
 	const HOURS_24 = Array.from({ length: 24 }, (_, i) => i);
 
+	let { active = true }: { active?: boolean } = $props();
+
 	let now = $state(new Date());
+	let mapped = $state(false);
 	let pickerOpen = $state(false);
 	let searchQuery = $state('');
 	let remoteResults = $state<CitySearchResult[] | null>(null);
 	let searching = $state(false);
 
+	const attachRoot = setup((widget: any) => {
+		const scope = new SignalScope();
+		mapped = typeof widget.get_mapped === 'function' ? Boolean(widget.get_mapped()) : true;
+		scope.connect(widget, 'map', () => (mapped = true));
+		scope.connect(widget, 'unmap', () => (mapped = false));
+		return () => {
+			scope.dispose();
+			mapped = false;
+		};
+	});
+
 	$effect(() => {
+		if (!active || !mapped) return;
+		now = new Date();
 		let tid: ReturnType<typeof setTimeout> | null = null;
+		let cancelled = false;
 		const scheduleNext = () => {
+			if (cancelled) return;
 			const d = new Date();
 			const ms = Math.max(500, (60 - d.getSeconds()) * 1000 - d.getMilliseconds() + 50);
-			tid = setTimeout(() => { now = new Date(); scheduleNext(); }, ms);
+			tid = setTimeout(() => {
+				tid = null;
+				if (cancelled) return;
+				now = new Date();
+				scheduleNext();
+			}, ms);
 		};
 		scheduleNext();
-		return () => { if (tid !== null) clearTimeout(tid); };
+		return () => {
+			cancelled = true;
+			if (tid !== null) clearTimeout(tid);
+		};
 	});
 
 	$effect(() => {
@@ -93,7 +119,7 @@
 	}
 </script>
 
-<box class="dash-world-root" orientation="vertical" spacing={10} hexpand vexpand>
+<box {@attach attachRoot} class="dash-world-root" orientation="vertical" spacing={10} hexpand vexpand>
 	<centerbox class="dash-world-header shell-card compact" hexpand>
 		<box type="start" orientation="vertical" spacing={1} valign="center">
 			<box orientation="horizontal" spacing={6} valign="center">

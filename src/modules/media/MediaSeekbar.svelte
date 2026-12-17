@@ -48,6 +48,7 @@
 	} = $props();
 
 	let area: any = null;
+	let mapped = $state(false);
 	let dragging = false;
 	let hover = false;
 	let keyboardFocused = false;
@@ -459,17 +460,28 @@
 			detectedTablet = isTabletModeWidget(widget);
 		};
 		syncTablet();
-		scope.connect(widget, 'map', syncTablet);
-		scope.connect(widget, 'state-flags-changed', () => {
+		mapped = typeof widget.get_mapped === 'function' ? Boolean(widget.get_mapped()) : true;
+		scope.connect(widget, 'map', () => {
+			mapped = true;
+			syncTablet();
+			if (!paused) animator.wake();
 			widget.queue_draw?.();
 		});
+		scope.connect(widget, 'unmap', () => {
+			mapped = false;
+			animator.stop();
+		});
+		scope.connect(widget, 'state-flags-changed', () => {
+			if (mapped) widget.queue_draw?.();
+		});
 
-		if (!paused) animator.wake();
+		if (!paused && mapped) animator.wake();
 
 		return () => {
 			clearDragState();
 			disposeAnim();
 			scope.dispose();
+			mapped = false;
 			widget.set_draw_func?.(null);
 			area = null;
 		};
@@ -483,8 +495,13 @@
 		void accentRgb;
 		void widgetHeight;
 		void desktopStyle.themeRevision;
-		if (!paused) animator.wake();
-		area?.queue_draw?.();
+		if (!mapped || !area) return;
+		if (paused) {
+			animator.stop();
+		} else {
+			animator.wake();
+		}
+		area.queue_draw?.();
 	});
 </script>
 

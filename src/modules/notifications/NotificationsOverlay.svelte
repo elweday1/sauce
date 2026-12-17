@@ -16,7 +16,7 @@
 	import { announce, shortcut } from '#ui/a11y';
 	import { nativeDragSource, swipeToDismiss } from '#ui/gestures';
 	import { animateMount, createWidgetAnimator, isReducedMotion, scaleDuration } from '#ui/motion';
-	import { MonitorQuery, setup } from '#ui/surface';
+	import { MonitorQuery, setup, SignalScope } from '#ui/surface';
 	import { blurTarget, desktopStyle } from '#ui/theme';
 	import type { ModuleContext } from '#host';
 	import type { NotificationEntry } from './deps.types.ts';
@@ -109,6 +109,7 @@
 	let copiedOtpTimer: ReturnType<typeof setTimeout> | null = null;
 	let stackHovered = $state(false);
 	let overlayWindowWidget: any = null;
+	let overlayMapped = $state(false);
 	let centerMounted = $state(false);
 	let centerEntered = $state(false);
 	let centerExiting = $state(false);
@@ -150,11 +151,16 @@
 
 	const resetStackHover = setup(() => () => {
 		stackHovered = false;
-		if (copiedOtpTimer !== null) {
-			clearTimeout(copiedOtpTimer);
-			copiedOtpTimer = null;
-		}
-		centerTransition.dispose();
+	});
+
+	$effect(() => {
+		return () => {
+			if (copiedOtpTimer !== null) {
+				clearTimeout(copiedOtpTimer);
+				copiedOtpTimer = null;
+			}
+			centerTransition.dispose();
+		};
 	});
 	let nowMs = $state(Date.now());
 	const announcedIds = new Set<string>();
@@ -172,9 +178,9 @@
 		return `+${overflowAlertCount} more · ${appPart}`;
 	});
 
-	// Refresh relative popup timestamps cleanly ONLY while popups are visible and session is awake/unlocked
+	// Refresh relative popup timestamps cleanly ONLY while popups are visible/mapped and session is awake/unlocked
 	$effect(() => {
-		if (allGroups.length === 0 || isSessionPaused) return;
+		if (visibleGroups.length === 0 || !overlayMapped || isSessionPaused) return;
 		nowMs = Date.now();
 		const timer = setInterval(() => {
 			nowMs = Date.now();
@@ -395,7 +401,17 @@
 	const attachOverlayWindow = setup((win: any) => {
 		overlayWindowWidget = win;
 		applyA11yToWindow(win);
+		const scope = new SignalScope();
+		overlayMapped = typeof win.get_mapped === 'function' ? Boolean(win.get_mapped()) : true;
+		scope.connect(win, 'map', () => {
+			overlayMapped = true;
+		});
+		scope.connect(win, 'unmap', () => {
+			overlayMapped = false;
+		});
 		return () => {
+			scope.dispose();
+			overlayMapped = false;
 			if (overlayWindowWidget === win) overlayWindowWidget = null;
 		};
 	});

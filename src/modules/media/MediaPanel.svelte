@@ -23,6 +23,7 @@
 		PopoverHeader
 	} from '#ui';
 	import { scaleDuration } from '#ui/motion';
+	import { setup, SignalScope } from '#ui/surface';
 	import { extractArtAccent } from './art-accent.ts';
 	import { normalizeTrackQuery } from './lyrics.ts';
 	import LyricsView from './LyricsView.svelte';
@@ -97,6 +98,22 @@
 	let previewSec = $state<number | null>(null);
 	let liveTick = $state(0);
 	let contentReady = $state(false);
+	let panelMapped = $state(false);
+
+	const attachPanelRoot = setup((widget: any) => {
+		const scope = new SignalScope();
+		panelMapped = typeof widget.get_mapped === 'function' ? Boolean(widget.get_mapped()) : true;
+		scope.connect(widget, 'map', () => {
+			panelMapped = true;
+		});
+		scope.connect(widget, 'unmap', () => {
+			panelMapped = false;
+		});
+		return () => {
+			scope.dispose();
+			panelMapped = false;
+		};
+	});
 
 	// Defer heavy lyrics hydration & Pango layout by 1 frame so popover open animation stays 60 fps
 	$effect(() => {
@@ -126,12 +143,22 @@
 		posAnchorTimeMs = Date.now();
 	});
 
-	const isPaused = $derived(Boolean(!active || session?.dpmsOff || session?.locked));
+	const isPaused = $derived(
+		Boolean(!active || !panelMapped || session?.dpmsOff || session?.suspended || session?.locked)
+	);
 	const isActive = $derived(Boolean(media?.activePlayer));
+	const isPlaying = $derived(
+		Boolean(
+			media?.playing &&
+				(!media?.activePlayer ||
+					!('status' in media.activePlayer) ||
+					(media.activePlayer as { status?: string }).status === 'Playing')
+		)
+	);
 
 	function getLivePositionSec(): number {
 		if (!media) return 0;
-		if (!media.playing || isPaused) return media.positionSec;
+		if (!isPlaying || isPaused) return media.positionSec;
 		const elapsed = (Date.now() - posAnchorTimeMs) / 1000;
 		const rate = Math.max(0.25, media.rate ?? 1);
 		const next = posAnchorSec + Math.max(0, elapsed) * rate;
@@ -143,7 +170,7 @@
 		if (
 			isPaused ||
 			!isActive ||
-			!media?.playing ||
+			!isPlaying ||
 			(media?.durationSec ?? 0) <= 0 ||
 			sheet !== 'none' ||
 			previewSec !== null
@@ -247,6 +274,7 @@
 </script>
 
 <box
+	{@attach attachPanelRoot}
 	onkeydowncapture={handlePanelKeyDownCapture}
 	class="media-panel media-panel-{presentation}"
 	orientation="vertical"
@@ -386,7 +414,7 @@
 								plainLines={lyrics.plainLines}
 								syncKind={lyrics.syncKind}
 								attributionName={lyrics.attributionName}
-								playing={media.playing}
+								playing={isPlaying}
 								paused={isPaused}
 								canSeek={media.canSeek}
 								getTime={getLivePositionSec}
@@ -405,7 +433,7 @@
 							<MediaSeekbar
 								value={shownPos}
 								max={media.durationSec}
-								playing={media.playing}
+								playing={isPlaying}
 								paused={isPaused}
 								canSeek={media.canSeek}
 								{accentRgb}

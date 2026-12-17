@@ -113,8 +113,12 @@ const VALID_ROW_SPANS: readonly CcTileRowSpan[] = [1, 2, 3, 4];
 const SLIDER_TILES = new Set(['displays', 'brightness', 'audio', 'audio-input']);
 const TALL_METER_TILES = new Set(['battery', 'disk', 'storage']);
 
-export function snapCcSpan(raw: number, allowed: readonly CcTileSpan[] = VALID_SPANS): CcTileSpan {
-	const list = allowed.length > 0 ? allowed : VALID_SPANS;
+function snapToAllowed<T extends number>(
+	raw: number,
+	allowed: readonly T[],
+	fallback: readonly T[]
+): T {
+	const list = allowed.length > 0 ? allowed : fallback;
 	let best = list[0];
 	let bestDiff = Math.abs(raw - best);
 	for (const s of list) {
@@ -127,21 +131,15 @@ export function snapCcSpan(raw: number, allowed: readonly CcTileSpan[] = VALID_S
 	return best;
 }
 
+export function snapCcSpan(raw: number, allowed: readonly CcTileSpan[] = VALID_SPANS): CcTileSpan {
+	return snapToAllowed(raw, allowed, VALID_SPANS);
+}
+
 export function snapCcRowSpan(
 	raw: number,
 	allowed: readonly CcTileRowSpan[] = VALID_ROW_SPANS
 ): CcTileRowSpan {
-	const list = allowed.length > 0 ? allowed : VALID_ROW_SPANS;
-	let best = list[0];
-	let bestDiff = Math.abs(raw - best);
-	for (const s of list) {
-		const d = Math.abs(raw - s);
-		if (d < bestDiff) {
-			best = s;
-			bestDiff = d;
-		}
-	}
-	return best;
+	return snapToAllowed(raw, allowed, VALID_ROW_SPANS);
 }
 
 /**

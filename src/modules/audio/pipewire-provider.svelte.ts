@@ -364,6 +364,16 @@ class PipeWireAudioProvider implements AudioContract {
 	#pwMonDaemon: NdjsonDaemonHandle | null = null;
 	#usingNativeDaemon = false;
 	#usingNativeVideoPrivacy = false;
+	#hasPactlCache: boolean | null = null;
+	#hasWpctlCache: boolean | null = null;
+
+	#hasPactl(): boolean {
+		return (this.#hasPactlCache ??= Boolean(findProgramInPathSync('pactl')));
+	}
+
+	#hasWpctl(): boolean {
+		return (this.#hasWpctlCache ??= Boolean(findProgramInPathSync('wpctl')));
+	}
 
 	#nativeVideoPrivacy: {
 		cameraActive: boolean;
@@ -590,7 +600,7 @@ class PipeWireAudioProvider implements AudioContract {
 			const modId = this.#monoModuleId;
 			this.#monoModuleId = null;
 			this.monoAudio = false;
-			if (findProgramInPathSync('pactl')) {
+			if (this.#hasPactl()) {
 				void execAsync(['pactl', 'unload-module', String(modId)]).catch(() => {});
 			}
 		}
@@ -598,10 +608,13 @@ class PipeWireAudioProvider implements AudioContract {
 			const modId = this.#rnnoiseModuleId;
 			this.#rnnoiseModuleId = null;
 			this.noiseSuppression = false;
-			if (findProgramInPathSync('pactl')) {
+			if (this.#hasPactl()) {
 				void execAsync(['pactl', 'unload-module', String(modId)]).catch(() => {});
 			}
 		}
+
+		this.#hasPactlCache = null;
+		this.#hasWpctlCache = null;
 
 		this.#pwNodes.clear();
 		this.#pwLinks.clear();
@@ -1237,7 +1250,7 @@ class PipeWireAudioProvider implements AudioContract {
 	/* ---------- `wpctl` Fallback (when `shell-audio` binary is absent) ---------- */
 
 	async #refreshWpctlFallback(): Promise<void> {
-		if (!this.#started || !findProgramInPathSync('wpctl')) return;
+		if (!this.#started || !this.#hasWpctl()) return;
 		try {
 			const [sinkOut, srcOut] = await Promise.all([
 				execAsync(['wpctl', 'get-volume', '@DEFAULT_AUDIO_SINK@']).catch(() => ''),
@@ -1411,7 +1424,7 @@ class PipeWireAudioProvider implements AudioContract {
 			this.#audioDaemon.sendLine(`move-stream ${Math.round(idNum)} ${sinkTarget}`);
 			return;
 		}
-		if (findProgramInPathSync('pactl')) {
+		if (this.#hasPactl()) {
 			await execAsync(['pactl', 'move-sink-input', String(Math.round(idNum)), sinkTarget]).catch(
 				() => {}
 			);
@@ -1432,7 +1445,7 @@ class PipeWireAudioProvider implements AudioContract {
 			this.#audioDaemon.sendLine(`set-recorder-volume ${Math.round(idNum)} ${clamped}`);
 			return;
 		}
-		if (findProgramInPathSync('pactl')) {
+		if (this.#hasPactl()) {
 			await execAsync(['pactl', 'set-source-output-volume', String(Math.round(idNum)), `${clamped}%`]).catch(
 				() => {}
 			);
@@ -1451,7 +1464,7 @@ class PipeWireAudioProvider implements AudioContract {
 			this.#audioDaemon.sendLine(`set-recorder-mute ${Math.round(idNum)} toggle`);
 			return;
 		}
-		if (findProgramInPathSync('pactl')) {
+		if (this.#hasPactl()) {
 			await execAsync(['pactl', 'set-source-output-mute', String(Math.round(idNum)), 'toggle']).catch(
 				() => {}
 			);
@@ -1467,7 +1480,7 @@ class PipeWireAudioProvider implements AudioContract {
 			this.#audioDaemon.sendLine(`move-recorder ${Math.round(idNum)} ${sourceTarget}`);
 			return;
 		}
-		if (findProgramInPathSync('pactl')) {
+		if (this.#hasPactl()) {
 			await execAsync(['pactl', 'move-source-output', String(Math.round(idNum)), sourceTarget]).catch(
 				() => {}
 			);
@@ -1487,7 +1500,7 @@ class PipeWireAudioProvider implements AudioContract {
 			this.#audioDaemon.sendLine(`set-card-profile ${idx} ${cleanProfile}`);
 			return;
 		}
-		if (findProgramInPathSync('pactl')) {
+		if (this.#hasPactl()) {
 			await execAsync(['pactl', 'set-card-profile', String(idx), cleanProfile]).catch(() => {});
 		}
 	}
@@ -1505,7 +1518,7 @@ class PipeWireAudioProvider implements AudioContract {
 			this.#audioDaemon.sendLine(`set-sink-port ${target} ${cleanPort}`);
 			return;
 		}
-		if (findProgramInPathSync('pactl')) {
+		if (this.#hasPactl()) {
 			await execAsync(['pactl', 'set-sink-port', target, cleanPort]).catch(() => {});
 		}
 	}
@@ -1523,7 +1536,7 @@ class PipeWireAudioProvider implements AudioContract {
 			this.#audioDaemon.sendLine(`set-source-port ${target} ${cleanPort}`);
 			return;
 		}
-		if (findProgramInPathSync('pactl')) {
+		if (this.#hasPactl()) {
 			await execAsync(['pactl', 'set-source-port', target, cleanPort]).catch(() => {});
 		}
 	}
@@ -1548,7 +1561,7 @@ class PipeWireAudioProvider implements AudioContract {
 				this.#audioDaemon!.sendLine(`load-module ${moduleName} ${args.join(' ')}`);
 			});
 		}
-		if (!findProgramInPathSync('pactl')) return null;
+		if (!this.#hasPactl()) return null;
 		try {
 			const out = await execAsync(['pactl', 'load-module', moduleName, ...args]);
 			const modId = Number(out.trim());
@@ -1563,7 +1576,7 @@ class PipeWireAudioProvider implements AudioContract {
 			this.#audioDaemon.sendLine(`unload-module ${modId}`);
 			return;
 		}
-		if (findProgramInPathSync('pactl')) {
+		if (this.#hasPactl()) {
 			await execAsync(['pactl', 'unload-module', String(modId)]).catch(() => {});
 		}
 	}
@@ -1599,7 +1612,7 @@ class PipeWireAudioProvider implements AudioContract {
 			this.monoAudio = true;
 			if (this.#usingNativeDaemon && this.#audioDaemon) {
 				this.#audioDaemon.sendLine(`set-default-sink ${MONO_SINK_NAME}`);
-			} else if (findProgramInPathSync('pactl')) {
+			} else if (this.#hasPactl()) {
 				await execAsync(['pactl', 'set-default-sink', MONO_SINK_NAME]).catch(() => {});
 			}
 		} finally {
@@ -1608,7 +1621,7 @@ class PipeWireAudioProvider implements AudioContract {
 	}
 
 	async setMonoAudio(enabled: boolean): Promise<void> {
-		if (!this.#usingNativeDaemon && !findProgramInPathSync('pactl')) return;
+		if (!this.#usingNativeDaemon && !this.#hasPactl()) return;
 
 		if (!enabled) {
 			const modId = this.#monoModuleId;
@@ -1623,7 +1636,7 @@ class PipeWireAudioProvider implements AudioContract {
 			if (restoreMaster) {
 				if (this.#usingNativeDaemon && this.#audioDaemon) {
 					this.#audioDaemon.sendLine(`set-default-sink ${restoreMaster}`);
-				} else if (findProgramInPathSync('pactl')) {
+				} else if (this.#hasPactl()) {
 					await execAsync(['pactl', 'set-default-sink', restoreMaster]).catch(() => {});
 				}
 			}
@@ -1701,7 +1714,7 @@ class PipeWireAudioProvider implements AudioContract {
 			if (restoreMaster) {
 				if (this.#usingNativeDaemon && this.#audioDaemon) {
 					this.#audioDaemon.sendLine(`set-default-source ${restoreMaster}`);
-				} else if (findProgramInPathSync('pactl')) {
+				} else if (this.#hasPactl()) {
 					await execAsync(['pactl', 'set-default-source', restoreMaster]).catch(() => {});
 				}
 			}
@@ -1741,7 +1754,7 @@ class PipeWireAudioProvider implements AudioContract {
 		this.noiseSuppression = true;
 		if (this.#usingNativeDaemon && this.#audioDaemon) {
 			this.#audioDaemon.sendLine(`set-default-source ${RNNOISE_SOURCE_NAME}`);
-		} else if (findProgramInPathSync('pactl')) {
+		} else if (this.#hasPactl()) {
 			await execAsync(['pactl', 'set-default-source', RNNOISE_SOURCE_NAME]).catch(() => {});
 		}
 	}
