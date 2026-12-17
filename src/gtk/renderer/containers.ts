@@ -406,10 +406,29 @@ export function detachChildWidget(
 				if (typeof childWidget.in_destruction === 'function' && childWidget.in_destruction()) {
 					return;
 				}
-				if (typeof childWidget.destroy === 'function') {
-					childWidget.destroy();
-				} else if (typeof childWidget.close === 'function') {
-					childWidget.close();
+				const destroyNow = () => {
+					if (typeof childWidget.in_destruction === 'function' && childWidget.in_destruction()) {
+						return;
+					}
+					if (typeof childWidget.destroy === 'function') {
+						childWidget.destroy();
+					} else if (typeof childWidget.close === 'function') {
+						childWidget.close();
+					}
+				};
+				if (typeof childWidget.set_visible === 'function') {
+					childWidget.set_visible(false);
+				} else if (typeof childWidget.hide === 'function') {
+					childWidget.hide();
+				}
+				const GLib = getGI('GLib', '2.0');
+				if (typeof GLib?.idle_add === 'function') {
+					GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE ?? 200, () => {
+						destroyNow();
+						return GLib.SOURCE_REMOVE ?? false;
+					});
+				} else {
+					destroyNow();
 				}
 				return;
 			}

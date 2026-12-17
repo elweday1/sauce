@@ -17,7 +17,7 @@ TimeoutStartSec=20
 TimeoutStopSec=5
 # Dock-launched desktop apps escape into app.slice via `systemd-run --user --scope --slice=app.slice`,
 # so KillMode and memory limits below apply strictly to the desktop suite and its internal helpers.
-KillMode=mixed
+KillMode=process
 LimitCORE=0
 MemoryHigh=768M
 MemoryMax=1536M

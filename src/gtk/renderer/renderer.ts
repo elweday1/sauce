@@ -704,6 +704,12 @@ const baseRenderer = createRenderer<SvelteGtkNodes>({
 		const parent = node.parent;
 		if (!parent) return;
 
+		const isRootChild = parent.nodeType === 'element' && parent.containerKind === 'root';
+		if (isRootChild) {
+			// Teardown popovers, signals, and setup cleanups while GtkNative is still alive
+			teardownSubtree(node);
+		}
+
 		// Detach from GTK widget parent
 		if (parent.nodeType === 'element') {
 			if (node.nodeType === 'element' && node.attached) {
@@ -723,8 +729,10 @@ const baseRenderer = createRenderer<SvelteGtkNodes>({
 			syncElementTextContent(parent);
 		}
 
-		// Recursively clean up signals, controllers, inline CSS, and setup hooks
-		teardownSubtree(node);
+		if (!isRootChild) {
+			// Recursively clean up signals, controllers, inline CSS, and setup hooks
+			teardownSubtree(node);
+		}
 	},
 
 	addEventListener(
