@@ -257,5 +257,19 @@ import type { BrowserContract as Cons_launcher_BrowserContract } from '../src/mo
 export type Check_launcher_vs_browser_BrowserContract = AssertAssignable<Cons_launcher_BrowserContract, Prov_browser_BrowserContract>;
 import type { BrowserContract as Cons_media_BrowserContract } from '../src/modules/media/deps.types.ts';
 export type Check_media_vs_browser_BrowserContract = AssertAssignable<Cons_media_BrowserContract, Prov_browser_BrowserContract>;
+import type { LauncherContract as Prov_launcher_LauncherContract } from '../src/modules/launcher/types.ts';
 import type { BrowserContract as Cons_window_switcher_BrowserContract } from '../src/modules/window-switcher/deps.types.ts';
 export type Check_window_switcher_vs_browser_BrowserContract = AssertAssignable<Cons_window_switcher_BrowserContract, Prov_browser_BrowserContract>;
+
+/* ---------- Screen Time consumer contract conformance ---------- */
+import type {
+	CompositorContract as Cons_screen_time_CompositorContract,
+	LauncherContract as Cons_screen_time_LauncherContract,
+	NotificationsContract as Cons_screen_time_NotificationsContract,
+	SessionContract as Cons_screen_time_SessionContract
+} from '../src/modules/screen-time/deps.types.ts';
+export type Check_screen_time_vs_niri_CompositorContract = AssertAssignable<Cons_screen_time_CompositorContract, Prov_niri_CompositorContract>;
+export type Check_screen_time_vs_strata_CompositorContract = AssertAssignable<Cons_screen_time_CompositorContract, Prov_strata_CompositorContract>;
+export type Check_screen_time_vs_logind_idle_SessionContract = AssertAssignable<Cons_screen_time_SessionContract, Prov_logind_idle_SessionContract>;
+export type Check_screen_time_vs_notifications_daemon_NotificationsContract = AssertAssignable<Cons_screen_time_NotificationsContract, Prov_notifications_daemon_NotificationsContract>;
+export type Check_screen_time_vs_launcher_LauncherContract = AssertAssignable<Cons_screen_time_LauncherContract, Prov_launcher_LauncherContract>;
