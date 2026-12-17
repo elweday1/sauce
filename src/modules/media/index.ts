@@ -226,8 +226,8 @@ export const mediaModule: ModuleBehavior<MediaConfig> = {
 				return buildMediaStatus(getMedia());
 			}
 		};
-		if (ctx.registerIpc) {
-			ctx.registerIpc(handlers, ctx.id || 'media', MEDIA_IPC_META);
+		if (typeof ctx?.registerIpc === 'function') {
+			ctx.registerIpc(handlers, ctx?.id || 'media', MEDIA_IPC_META);
 			ctx.registerIpc(
 				{
 					...handlers,

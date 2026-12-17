@@ -629,8 +629,8 @@ export const audioModule: ModuleBehavior<AudioConfig> = {
 			status: () => handlers.status()
 		};
 
-		if (ctx.registerIpc) {
-			ctx.registerIpc(handlers, ctx.id || 'audio', AUDIO_IPC_META);
+		if (typeof ctx?.registerIpc === 'function') {
+			ctx.registerIpc(handlers, ctx?.id || 'audio', AUDIO_IPC_META);
 			ctx.registerIpc(micHandlers, 'mic', MIC_IPC_META);
 			return {};
 		}

@@ -261,7 +261,7 @@ function createScreenTimeLauncherProvider(
 	const closeLauncher = () => ctx.emit('launcher:close');
 	const openPanel = () => {
 		closeLauncher();
-		ctx.emit('bar:open-panel', { id: 'screen-time' });
+		ctx.emit('panel:open', { id: 'screen-time' });
 	};
 
 	return {

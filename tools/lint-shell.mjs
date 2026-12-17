@@ -716,10 +716,14 @@ export async function runShellLinter(targets = [], opts = {}) {
 					});
 				}
 			}
+			const sourceForIsoCheck = codeOnly.replace(
+				/\b(?:conditions\s*=\s*\[[^\]]*\]|mainFields\s*:\s*\[[^\]]*\])/gs,
+				''
+			);
 			for (const iso of isolatedIds) {
 				const esc = iso.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 				const re = new RegExp(`(['"\`]${esc}['"\`]|--${esc}\\b)`);
-				const match = re.exec(codeOnly);
+				const match = re.exec(sourceForIsoCheck);
 				if (match) {
 					if (rel === 'src/gtk/layer-shell/index.ts') continue;
 					issues.push({

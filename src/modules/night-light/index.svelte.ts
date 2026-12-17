@@ -769,7 +769,7 @@ export const nightLightModule: ModuleBehavior = {
 			}
 		};
 
-		if (typeof ctx.registerIpc === 'function') {
+		if (typeof ctx?.registerIpc === 'function') {
 			ctx.registerIpc(handlers, 'night-light', meta);
 			return {};
 		}

@@ -489,7 +489,7 @@ export const oskModule: ModuleBehavior<OskModuleConfig> = {
 			}
 		};
 
-		if (typeof ctx.registerIpc === 'function') {
+		if (typeof ctx?.registerIpc === 'function') {
 			ctx.registerIpc(handlers, 'osk', meta);
 			return {};
 		}

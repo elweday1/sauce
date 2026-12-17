@@ -34,7 +34,7 @@ window.shell-osk-window {
 	min-height: 4px;
 	border-radius: var(--shell-radius-track);
 	background-color: var(--shell-border-strong);
-	transition: background-color 90ms ease-out;
+	transition: background-color var(--shell-dur-micro) var(--shell-ease-standard);
 }
 
 .osk-handle-zone:hover .osk-handle-bar {
@@ -54,9 +54,9 @@ button.osk-key {
 	color: var(--shell-fg);
 	box-shadow: none;
 	transition:
-		background-color 65ms ease-out,
-		border-color 65ms ease-out,
-		color 65ms ease-out;
+		background-color var(--shell-dur-micro) var(--shell-ease-standard),
+		border-color var(--shell-dur-micro) var(--shell-ease-standard),
+		color var(--shell-dur-micro) var(--shell-ease-standard);
 }
 
 button.osk-key:hover {

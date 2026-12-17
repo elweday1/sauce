@@ -453,7 +453,7 @@ export const displaysModule: ModuleBehavior<DisplaysConfig> = {
 			}
 		};
 
-		if (typeof ctx.registerIpc === 'function') {
+		if (typeof ctx?.registerIpc === 'function') {
 			ctx.registerIpc(handlers, 'displays', displayMeta);
 			ctx.registerIpc(
 				{

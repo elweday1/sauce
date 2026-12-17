@@ -464,7 +464,7 @@ export const notificationsModule: ModuleBehavior = {
 			}
 		};
 
-		if (ctx.registerIpc) {
+		if (typeof ctx?.registerIpc === 'function') {
 			ctx.registerIpc(handlers, ctx.id || 'notifications', NOTIFICATIONS_IPC_META);
 			return {};
 		}

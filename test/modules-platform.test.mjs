@@ -427,7 +427,7 @@ test('software-depot executes update checks and streams line-by-line logs via #s
 			}
 			return { ok: true, code: 0, stdout: '', stderr: '' };
 		},
-		spawn(argv) {
+		spawn(_argv) {
 			async function* linesOf(items) {
 				for (const item of items) yield item;
 			}

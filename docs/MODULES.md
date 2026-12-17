@@ -75,7 +75,7 @@ Swappable headless backends and unified capability+UI modules under `src/modules
 | [`niri`](../src/modules/niri/README.md) | `compositor` | 100 | headless | Event-driven Niri compositor backend over `$NIRI_SOCKET` `EventStream` (workspaces, windows, outputs, screencasts, Dynamic Cast & KDL keybinds) |
 | [`nl-planner`](../src/modules/nl-planner/manifest.json) | `command-planner` | — | headless | Optional Tier-2 local or remote LLM fallback for natural-language shell commands (`sauce do`) |
 | [`rog-z13`](../src/modules/rog-z13/README.md) | `hardware` | 100 | headless | ASUS ROG Flow Z13 (`z13ctl`) provider composing `standard-linux` with APU temperature, TDP, fan RPM, charge cap & overdrive |
-| [`screen-time`](../src/modules/screen-time/manifest.json) | `screen-time` | 55 | `pill` + Settings | Local per-app and per-website digital wellbeing analytics, daily goals, and gentle break nudges |
+| [`screen-time`](../src/modules/screen-time/manifest.json) | `screen-time` | 55 | `pill`, `panel` + Settings | Local per-app and per-website digital wellbeing analytics, daily goals, and gentle break nudges |
 | [`standard-linux`](../src/modules/standard-linux/README.md) | `hardware` | 10 | headless | Portable hardware provider using `UPower.PowerProfiles`, generic sysfs charge thresholds & keyboard backlight |
 | [`strata`](../src/modules/strata/README.md) | `compositor` | 110 | headless | Event-driven Strata compositor backend over `$STRATA_SOCKET` NDJSON IPC |
 | [`wifi`](../src/modules/wifi/README.md) | `network` | 50 | `pill`, `tile`, `panel` | Direct `org.freedesktop.NetworkManager` D-Bus (zero `nmcli` forks): Wi-Fi, WPA3/802.1X/Hidden, QR sharing, hotspots & captive portals |
