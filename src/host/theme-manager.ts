@@ -3050,128 +3050,221 @@ export class HostThemeManager {
 	}
 
 	private registerIpc(): void {
-		const disposeIpc = this.host.ipc.registerTarget('theme', {
-			style: async (name?: string) => {
-				const arg = (name ?? '').trim();
-				if (!arg || arg === 'list') {
+		const disposeIpc = this.host.ipc.registerTarget(
+			'theme',
+			{
+				style: async (name?: string) => {
+					const arg = (name ?? '').trim();
+					if (!arg || arg === 'list') {
+						const snap = this.getSnapshot();
+						return {
+							active: snap.style,
+							label: snap.label,
+							themesDir: snap.themesDir,
+							available: snap.available
+						};
+					}
+					if (arg === 'cycle' || arg === 'toggle' || arg === 'next') {
+						const active = await this.cycleStyle(true);
+						const snap = this.getSnapshot();
+						return { active, label: snap.label, isLight: snap.isLight };
+					}
+					const active = await this.setStyle(arg, true);
 					const snap = this.getSnapshot();
+					return { active, label: snap.label, isLight: snap.isLight };
+				},
+
+				list: () => {
+					this.customStyles = scanCustomThemesDir(this.themesDir);
+					const snap = this.publishSnapshot();
 					return {
 						active: snap.style,
-						label: snap.label,
 						themesDir: snap.themesDir,
 						available: snap.available
 					};
-				}
-				if (arg === 'cycle' || arg === 'toggle' || arg === 'next') {
-					const active = await this.cycleStyle(true);
+				},
+
+				export: async (source?: string, targetName?: string) => {
+					const file = await this.exportStyle(source || this.activeStyle, targetName);
+					return { exported: true, file, themesDir: this.themesDir };
+				},
+
+				'export-base': async () => {
+					const res = await this.exportBaseTheme();
+					return { exported: true, ...res };
+				},
+
+				reload: async () => {
+					this.liveManifestPatch = null;
+					const customThemes = await this.reloadCustomThemes(true);
+					return { active: this.activeStyle, mode: this.polarity, customThemes };
+				},
+
+				patch: async (patchJson?: string) => {
+					const raw = typeof patchJson === 'string' ? JSON.parse(patchJson) : patchJson;
+					if (!raw || typeof raw !== 'object') {
+						throw new Error('theme.patch requires a JSON object.');
+					}
+					return this.patchActiveManifest(raw as Partial<ThemeManifest>);
+				},
+
+				save: async (targetId?: string, manifestJson?: string) => {
+					const explicit =
+						typeof manifestJson === 'string' && manifestJson.trim()
+							? (JSON.parse(manifestJson) as ThemeManifest)
+							: undefined;
+					return this.saveManifest(targetId, explicit);
+				},
+
+				create: async (newId?: string, manifestJson?: string) => {
+					if (!newId?.trim()) throw new Error('theme.create requires a theme name.');
+					const explicit =
+						typeof manifestJson === 'string' && manifestJson.trim()
+							? (JSON.parse(manifestJson) as ThemeManifest)
+							: undefined;
+					return this.createTheme(newId, explicit);
+				},
+
+				delete: async (targetId?: string) => {
+					if (!targetId?.trim()) throw new Error('theme.delete requires a theme id.');
+					return this.deleteTheme(targetId);
+				},
+
+				extract: async (path?: string) => {
+					const patch = await this.extractFromWallpaper(path, true);
+					return { extracted: Boolean(patch), patch };
+				},
+
+				reset: async () => {
+					await this.resetPalette(true);
 					const snap = this.getSnapshot();
-					return { active, label: snap.label, isLight: snap.isLight };
+					return { reset: true, style: snap.style, primary: snap.primary, secondary: snap.secondary };
+				},
+
+				auto: async (mode?: string) => ({
+					autoWallpaperTheme: await this.toggleAutoWallpaperTheme(mode)
+				}),
+
+				dark: async () => {
+					await this.setDarkMode(true, true);
+					const snap = this.getSnapshot();
+					return { dark: !snap.isLight, style: snap.style, isLight: snap.isLight };
+				},
+
+				light: async () => {
+					await this.setDarkMode(false, true);
+					const snap = this.getSnapshot();
+					return { dark: !snap.isLight, style: snap.style, isLight: snap.isLight };
+				},
+
+				toggle: async () => {
+					await this.toggleDarkMode(true);
+					const snap = this.getSnapshot();
+					return { dark: !snap.isLight, style: snap.style, isLight: snap.isLight };
+				},
+
+				getMode: () => (this.isLight ? 'light' : 'dark'),
+
+				status: () => {
+					const snap = this.getSnapshot();
+					return {
+						dark: !snap.isLight,
+						...snap,
+						availableStyles: snap.available
+					};
 				}
-				const active = await this.setStyle(arg, true);
-				const snap = this.getSnapshot();
-				return { active, label: snap.label, isLight: snap.isLight };
 			},
-
-			list: () => {
-				this.customStyles = scanCustomThemesDir(this.themesDir);
-				const snap = this.publishSnapshot();
-				return {
-					active: snap.style,
-					themesDir: snap.themesDir,
-					available: snap.available
-				};
-			},
-
-			export: async (source?: string, targetName?: string) => {
-				const file = await this.exportStyle(source || this.activeStyle, targetName);
-				return { exported: true, file, themesDir: this.themesDir };
-			},
-
-			'export-base': async () => {
-				const res = await this.exportBaseTheme();
-				return { exported: true, ...res };
-			},
-
-			reload: async () => {
-				this.liveManifestPatch = null;
-				const customThemes = await this.reloadCustomThemes(true);
-				return { active: this.activeStyle, mode: this.polarity, customThemes };
-			},
-
-			patch: async (patchJson?: string) => {
-				const raw = typeof patchJson === 'string' ? JSON.parse(patchJson) : patchJson;
-				if (!raw || typeof raw !== 'object') {
-					throw new Error('theme.patch requires a JSON object.');
+			{
+				style: {
+					label: 'Set Theme Style',
+					description: 'Switch active theme preset, cycle presets, or list available themes',
+					argsHint: '[name|cycle|list]'
+				},
+				list: {
+					label: 'List Themes',
+					description: 'List active theme, themes directory, and available theme manifests',
+					bindable: false
+				},
+				export: {
+					label: 'Export Theme',
+					description: 'Export a theme manifest to the user themes directory',
+					argsHint: '[source] [targetName]',
+					bindable: false
+				},
+				'export-base': {
+					label: 'Export Base CSS',
+					description: 'Export base shell CSS stylesheets to the user styles directory',
+					bindable: false
+				},
+				reload: {
+					label: 'Reload Themes',
+					description: 'Reload custom theme manifests and stylesheets from disk'
+				},
+				patch: {
+					label: 'Patch Active Theme',
+					description: 'Apply a live JSON manifest patch over the active theme',
+					argsHint: '<json>',
+					bindable: false
+				},
+				save: {
+					label: 'Save Theme',
+					description: 'Persist active or provided theme manifest to disk',
+					argsHint: '[targetId] [manifestJson]',
+					bindable: false
+				},
+				create: {
+					label: 'Create Theme',
+					description: 'Create a new custom theme manifest in the user themes directory',
+					argsHint: '<newId> [manifestJson]',
+					bindable: false
+				},
+				delete: {
+					label: 'Delete Theme',
+					description: 'Delete a custom user theme by ID',
+					argsHint: '<targetId>',
+					bindable: false
+				},
+				extract: {
+					label: 'Extract Wallpaper Palette',
+					description: 'Extract dynamic OKLCH accent palette from current or given wallpaper image',
+					argsHint: '[imagePath]'
+				},
+				reset: {
+					label: 'Reset Theme Palette',
+					description: 'Clear extracted wallpaper palette overrides and restore preset defaults'
+				},
+				auto: {
+					label: 'Toggle Auto Wallpaper Palette',
+					description: 'Toggle or set automatic wallpaper palette extraction (on|off|toggle)',
+					argsHint: '[on|off|toggle]'
+				},
+				dark: {
+					label: 'Dark Mode',
+					description: 'Switch theme polarity to dark mode',
+					phrases: ['dark mode', 'enable dark mode', 'switch to dark mode']
+				},
+				light: {
+					label: 'Light Mode',
+					description: 'Switch theme polarity to light mode',
+					phrases: ['light mode', 'enable light mode', 'switch to light mode']
+				},
+				toggle: {
+					label: 'Toggle Dark/Light Mode',
+					description: 'Toggle between dark and light theme polarity',
+					phrases: ['toggle dark mode', 'toggle theme mode']
+				},
+				getMode: {
+					label: 'Get Polarity Mode',
+					description: 'Return current theme polarity (dark or light)',
+					bindable: false
+				},
+				status: {
+					label: 'Theme Status',
+					description: 'Return active theme snapshot, polarity, tokens, and available styles',
+					bindable: false
 				}
-				return this.patchActiveManifest(raw as Partial<ThemeManifest>);
-			},
-
-			save: async (targetId?: string, manifestJson?: string) => {
-				const explicit =
-					typeof manifestJson === 'string' && manifestJson.trim()
-						? (JSON.parse(manifestJson) as ThemeManifest)
-						: undefined;
-				return this.saveManifest(targetId, explicit);
-			},
-
-			create: async (newId?: string, manifestJson?: string) => {
-				if (!newId?.trim()) throw new Error('theme.create requires a theme name.');
-				const explicit =
-					typeof manifestJson === 'string' && manifestJson.trim()
-						? (JSON.parse(manifestJson) as ThemeManifest)
-						: undefined;
-				return this.createTheme(newId, explicit);
-			},
-
-			delete: async (targetId?: string) => {
-				if (!targetId?.trim()) throw new Error('theme.delete requires a theme id.');
-				return this.deleteTheme(targetId);
-			},
-
-			extract: async (path?: string) => {
-				const patch = await this.extractFromWallpaper(path, true);
-				return { extracted: Boolean(patch), patch };
-			},
-
-			reset: async () => {
-				await this.resetPalette(true);
-				const snap = this.getSnapshot();
-				return { reset: true, style: snap.style, primary: snap.primary, secondary: snap.secondary };
-			},
-
-			auto: async (mode?: string) => ({
-				autoWallpaperTheme: await this.toggleAutoWallpaperTheme(mode)
-			}),
-
-			dark: async () => {
-				await this.setDarkMode(true, true);
-				const snap = this.getSnapshot();
-				return { dark: !snap.isLight, style: snap.style, isLight: snap.isLight };
-			},
-
-			light: async () => {
-				await this.setDarkMode(false, true);
-				const snap = this.getSnapshot();
-				return { dark: !snap.isLight, style: snap.style, isLight: snap.isLight };
-			},
-
-			toggle: async () => {
-				await this.toggleDarkMode(true);
-				const snap = this.getSnapshot();
-				return { dark: !snap.isLight, style: snap.style, isLight: snap.isLight };
-			},
-
-			getMode: () => (this.isLight ? 'light' : 'dark'),
-
-			status: () => {
-				const snap = this.getSnapshot();
-				return {
-					dark: !snap.isLight,
-					...snap,
-					availableStyles: snap.available
-				};
 			}
-		});
+		);
 
 		this.unsubs.push(disposeIpc);
 	}

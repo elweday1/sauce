@@ -27,7 +27,7 @@
 #include <unistd.h>
 
 #ifndef SAUCE_VERSION
-#define SAUCE_VERSION "0.2.0"
+#define SAUCE_VERSION "0.3.0"
 #endif
 
 static int exec_dev_tools(const char *root, int argc, char **argv) {
@@ -234,9 +234,11 @@ static void print_help(const char *manifest_json) {
            "  sauce status [--json]                      Show live runtime status\n"
            "  sauce ping                                 Ping the running daemon\n"
            "  sauce subscribe [topic...]                 Stream live NDJSON host events\n"
+           "  sauce events <emit|request|list|watch>     Emit, request, list, or stream external bus events\n"
+           "  sauce ipc <call|list|status|ping|subscribe> Raw IPC subcommand dispatcher\n"
            "  Flags: --timeout <ms>  --socket <path>  --json  --raw\n"
            "\nHealth, Lint & Verification (unified checker):\n"
-           "  sauce check [--json]                       System, daemon, config & module binary health\n"
+           "  sauce check | doctor [--json]              System, daemon, config & module binary health\n"
            "  sauce check --all [--live]                 Full gate: system + TS + Svelte 5 + CSS + GJS/Security + tests\n"
            "  sauce check --only <list> [path...]        Run subset: system,ts,svelte,eslint,css,shell,test\n"
            "  sauce module check <path-or-id>            Run scoped health & lint checks on one module\n"
@@ -248,6 +250,7 @@ static void print_help(const char *manifest_json) {
            "  sauce module remove <id> [--all]           Uninstall a userspace drop-in module\n"
            "  sauce module doctor [id] [--json]          Check manifests, entrypoints, GTK leaks & cache\n"
            "  sauce module setup [id] [action] [args...] Run a module's self-contained setup hook\n"
+           "  sauce module install|uninstall <id>        Run a module's install/uninstall setup hook\n"
            "  sauce module build <path> [outfile]        Compile a user module (+ any native C helper)\n"
            "\nBuild & Service:\n"
            "  sauce build [--dev] [--force] [--only-js|--only-native] [--from-config [path]]\n"
@@ -323,7 +326,7 @@ static int handle_module_command(const char *manifest_json,
                                  int argc,
                                  char **argv) {
     if (argc < 2 || strcmp(argv[1], "-h") == 0 || strcmp(argv[1], "--help") == 0) {
-        printf("Usage: sauce module <list|enable|disable|reload|new|add|remove|doctor|setup|install|init|build|check> [args...]\n");
+        printf("Usage: sauce module <list|enable|disable|reload|new|add|remove|doctor|setup|install|uninstall|init|build|check> [args...]\n");
         return 0;
     }
     const char *sub = argv[1];
@@ -976,7 +979,7 @@ int main(int argc, char **argv) {
                 fprintf(stderr, "Usage: sauce events request [--timeout ms] <topic> [json]\n");
                 rc = 2;
             } else {
-                if (ipc_opts.timeout_ms == 5000) ipc_opts.timeout_ms = 60000;
+                if (ipc_opts.timeout_ms == 4000) ipc_opts.timeout_ms = 60000;
                 rc = ipc_call_target(&ipc_opts, "events", "request", npos - 1, pos + 1, PRETTY_NONE, NULL);
             }
         } else {

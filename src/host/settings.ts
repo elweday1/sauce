@@ -279,10 +279,10 @@ export const BUILTIN_SETTINGS_SEARCH_ENTRIES: Readonly<
 				keywords: ['graph', 'dependency', 'dependencies', 'capability graph']
 			},
 			{
-				id: 'niri-config',
-				title: 'Niri Config Health & Backups',
+				id: 'compositor-config',
+				title: 'Compositor Config Health & Backups',
 				description: 'Validate the compositor config and restore recent backups',
-				keywords: ['niri', 'compositor', 'config', 'kdl', 'backup', 'backups', 'restore', 'validate']
+				keywords: ['compositor', 'config', 'backup', 'backups', 'restore', 'validate']
 			}
 		]
 	}

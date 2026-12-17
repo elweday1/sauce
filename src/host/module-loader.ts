@@ -375,7 +375,16 @@ export class ModuleLoader {
 		}
 	}
 
-	hasModule(id: string): boolean {
+	invalidateCache(): void {
+		this.rootDirCache.clear();
+		this.discoveredRootDropinsCache.clear();
+		this.dropinModuleCache.clear();
+	}
+
+	hasModule(id: string, opts?: { bustCache?: boolean }): boolean {
+		if (opts?.bustCache) {
+			this.invalidateCache();
+		}
 		return this.builtinModules.has(id) || this.resolveDropinModule(id) !== null;
 	}
 
