@@ -89,7 +89,7 @@
 	 * - Accessible: `accessible-role={label ? 'img' : 'presentation'}` so decorative tray icons
 	 *   never speak duplicate labels inside already-labeled tray buttons.
 	 */
-	import { setup } from '../lib/surface.ts';
+	import { setup, SignalScope } from '../lib/surface.ts';
 	import MatIcon from './Icon.svelte';
 	import { requestThumbnailImage } from '../lib/thumbnail-cache.ts';
 
@@ -187,11 +187,21 @@
 		cr.restore();
 	}
 
+	let pendingDraw = false;
+
 	const attachCanvas = setup((widget: any) => {
 		area = widget;
 		widget.set_draw_func?.(draw);
+		const scope = new SignalScope();
+		scope.connect(widget, 'map', () => {
+			if (pendingDraw) {
+				pendingDraw = false;
+				widget.queue_draw?.();
+			}
+		});
 		return () => {
 			loadSeq++;
+			scope.dispose();
 			widget.set_draw_func?.(null);
 			area = null;
 			loadedFilePb = null;
@@ -210,7 +220,14 @@
 			loadedFileKey = '';
 			requestedFileKey = '';
 		}
-		area?.queue_draw?.();
+		const w = area;
+		if (!w) return;
+		if (typeof w.get_mapped === 'function' && !w.get_mapped()) {
+			pendingDraw = true;
+			return;
+		}
+		pendingDraw = false;
+		w.queue_draw?.();
 	});
 </script>
 

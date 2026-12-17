@@ -963,7 +963,7 @@
 							class="shell-list-btn shell-ctx-item lock-picker-row"
 							class:selected={idx === selectedSessionIdx}
 							focusable
-							accessible-role="menu-item-radio"
+							role="menuitemradio"
 							aria-checked={idx === selectedSessionIdx}
 							aria-label={`${s.name}${s.isWayland ? '' : ' (X11)'}`}
 							onclick={() => selectSession(idx)}
@@ -1017,7 +1017,7 @@
 							class="shell-list-btn shell-ctx-item lock-picker-row"
 							class:selected={!manualUserMode && idx === selectedUserIdx}
 							focusable
-							accessible-role="menu-item-radio"
+							role="menuitemradio"
 							aria-checked={!manualUserMode && idx === selectedUserIdx}
 							aria-label={u.displayName}
 							onclick={() => selectUser(idx)}

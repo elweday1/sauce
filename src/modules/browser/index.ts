@@ -460,10 +460,6 @@ export const browserModule: ModuleBehavior<BrowserModuleConfig> = {
 			provider.stop();
 			if (activeCtx === ctx) activeCtx = null;
 		};
-	},
-
-	ipc(ctx: ModuleContext<BrowserModuleConfig>) {
-		return buildBrowserIpcHandlers(ctx);
 	}
 };
 

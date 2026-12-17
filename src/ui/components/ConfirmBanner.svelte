@@ -46,15 +46,15 @@
 	</box>
 
 	<box spacing={6} halign="end" valign="center">
-		<button class="shell-confirm-btn" focusable disabled={busy} onclick={oncancel}>
+		<button class="shell-confirm-btn" focusable disabled={busy} aria-label={cancelLabel} onclick={oncancel}>
 			<label label={cancelLabel} />
 		</button>
 		{#if secondaryLabel && onsecondary}
-			<button class="shell-confirm-btn" focusable disabled={busy} onclick={onsecondary}>
+			<button class="shell-confirm-btn" focusable disabled={busy} aria-label={secondaryLabel} onclick={onsecondary}>
 				<label label={secondaryLabel} />
 			</button>
 		{/if}
-		<button class="shell-confirm-btn primary" focusable disabled={busy} onclick={onconfirm}>
+		<button class="shell-confirm-btn primary" focusable disabled={busy} aria-label={confirmLabel} onclick={onconfirm}>
 			<label label={confirmLabel} />
 		</button>
 	</box>

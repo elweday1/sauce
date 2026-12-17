@@ -16,7 +16,8 @@
 		isFocusedEditable,
 		isPointerInsideButton,
 		pickWidgetHasClass,
-		setup
+		setup,
+		SignalScope
 	} from '#ui/surface';
 	import type { ActiveModuleHandle, ModuleContext, PresentationMode } from '#host';
 	import type {
@@ -113,7 +114,9 @@
 	);
 
 	let panelRoot: any = null;
+	let panelMapped = $state(false);
 	let now = $state(new Date());
+	const isSessionPaused = $derived(Boolean(session?.dpmsOff || session?.suspended || session?.locked));
 	let copiedRowId = $state<string | null>(null);
 	let copiedTimer: ReturnType<typeof setTimeout> | null = null;
 	let addDrawerOpen = $state(false);
@@ -320,7 +323,7 @@
 	});
 
 	$effect(() => {
-		const isOpen = Boolean(active);
+		const isOpen = Boolean(active) && panelMapped;
 		const reqSub = subpage;
 		if (!isOpen) {
 			untrack(() => {
@@ -329,7 +332,6 @@
 			});
 			return;
 		}
-		now = new Date();
 		untrack(() => {
 			dashGrid.ensureInitialized();
 			dashTools.setPanelOpen(true);
@@ -344,14 +346,47 @@
 				dashGrid.toggleEditMode(false);
 			}
 		});
-		const tid = setInterval(() => (now = new Date()), 1000);
 		return () => {
-			clearInterval(tid);
 			untrack(() => {
 				dashTools.setPanelOpen(false);
 				exitEditMode();
 			});
 		};
+	});
+
+	// 0 Hz idle clock: tick at 1 Hz only while Dash is open/visible, awake, on Today, and seconds are shown;
+	// otherwise align cleanly to minute boundaries while open on Today.
+	$effect(() => {
+		const isVisibleToday = Boolean(active) && panelMapped && !isSessionPaused && activeTab === 'today';
+		if (!isVisibleToday) return;
+		now = new Date();
+		if (cfg.showSeconds) {
+			const tid = setInterval(() => (now = new Date()), 1000);
+			return () => clearInterval(tid);
+		}
+		let tid: ReturnType<typeof setTimeout> | null = null;
+		let cancelled = false;
+		const scheduleNextMinute = () => {
+			if (cancelled) return;
+			const d = new Date();
+			const ms = Math.max(500, (60 - d.getSeconds()) * 1000 - d.getMilliseconds() + 50);
+			tid = setTimeout(() => {
+				tid = null;
+				if (cancelled) return;
+				now = new Date();
+				scheduleNextMinute();
+			}, ms);
+		};
+		scheduleNextMinute();
+		return () => {
+			cancelled = true;
+			if (tid !== null) clearTimeout(tid);
+		};
+	});
+
+	$effect(() => {
+		void isSessionPaused;
+		untrack(() => dashTools.syncPowerState());
 	});
 
 	$effect(() => {
@@ -556,7 +591,17 @@
 
 	const attachPanelRoot = setup((widget: any) => {
 		panelRoot = widget;
+		const scope = new SignalScope();
+		panelMapped = typeof widget.get_mapped === 'function' ? Boolean(widget.get_mapped()) : true;
+		scope.connect(widget, 'map', () => {
+			panelMapped = true;
+		});
+		scope.connect(widget, 'unmap', () => {
+			panelMapped = false;
+		});
 		return () => {
+			scope.dispose();
+			panelMapped = false;
 			if (copiedTimer !== null) clearTimeout(copiedTimer);
 			copiedTimer = null;
 			if (panelRoot === widget) panelRoot = null;
@@ -1628,7 +1673,7 @@
 	{:else if activeTab === 'focus'}
 		<FocusView />
 	{:else if activeTab === 'world'}
-		<WorldClockView />
+		<WorldClockView active={Boolean(active) && panelMapped && !isSessionPaused} />
 	{:else}
 		{@const ext = externalTabs.find((t) => t.id === activeTab)}
 		{#if ext}

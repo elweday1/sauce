@@ -249,3 +249,32 @@ export function listenCapturePress(
 	scope.add(() => safeRemoveController(widget, clickCtrl));
 	return () => scope.dispose();
 }
+
+/**
+ * Attaches a pointer/touch click gesture (`Gtk.GestureClick`) onto any non-button container.
+ */
+export function clickGesture(
+	onClick: () => void,
+	opts?: { button?: number; capture?: boolean }
+): GtkAttachment {
+	return setup((widget: any) => {
+		const Gtk = getGI('Gtk', '4.0');
+		if (!Gtk?.GestureClick || typeof widget?.add_controller !== 'function') {
+			return;
+		}
+		const scope = new SignalScope();
+		const click = new Gtk.GestureClick({ button: opts?.button ?? 1 });
+		if (opts?.capture && Gtk.PropagationPhase?.CAPTURE !== undefined) {
+			click.set_propagation_phase?.(Gtk.PropagationPhase.CAPTURE);
+		}
+		scope.connect(click, 'released', (g: any) => {
+			if (Gtk.EventSequenceState?.CLAIMED !== undefined) {
+				g.set_state?.(Gtk.EventSequenceState.CLAIMED);
+			}
+			onClick();
+		});
+		widget.add_controller(click);
+		scope.add(() => safeRemoveController(widget, click));
+		return () => scope.dispose();
+	});
+}

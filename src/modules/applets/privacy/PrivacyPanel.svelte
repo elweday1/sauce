@@ -10,8 +10,9 @@
 		LocationContract,
 		WindowInfo
 	} from './deps.types.ts';
+	import { SvelteMap } from 'svelte/reactivity';
 	import { icons } from '#sys/desktop';
-	import { existsSync } from '#sys/fs';
+	import { exists } from '#sys/fs';
 	import { announce } from '#ui/a11y';
 	import { scaleDuration } from '#ui/motion';
 	import { setup } from '#ui/surface';
@@ -138,6 +139,30 @@
 	const browserPrivacyEntries = $derived<BrowserPrivacyEntry[]>(
 		browser?.connected ? (browser.privacyEntries ?? []) : []
 	);
+	const browserIconExists = new SvelteMap<string, boolean>();
+	$effect(() => {
+		if (!active || browserPrivacyEntries.length === 0) return;
+		const pathsToCheck = [
+			...new Set(
+				browserPrivacyEntries
+					.map((e) => e.iconPath?.trim() || '')
+					.filter((p) => p.length > 0 && !browserIconExists.has(p))
+			)
+		];
+		if (pathsToCheck.length === 0) return;
+		let cancelled = false;
+		void Promise.all(
+			pathsToCheck.map(async (path) => [path, await exists(path)] as const)
+		).then((results) => {
+			if (cancelled) return;
+			for (const [path, ok] of results) {
+				browserIconExists.set(path, ok);
+			}
+		});
+		return () => {
+			cancelled = true;
+		};
+	});
 	const browserMicEntries = $derived(browserPrivacyEntries.filter((e) => e.mic));
 	const browserCameraEntries = $derived(browserPrivacyEntries.filter((e) => e.camera));
 	const browserScreenEntries = $derived(browserPrivacyEntries.filter((e) => e.screen));
@@ -504,7 +529,8 @@
 	<box class="priv-tray" orientation="vertical" spacing={2}>
 		{#each entries as entry (`${kind}-${entry.tabId}`)}
 			{@const siteLabel = entry.siteName || entry.hostname || entry.origin || 'Browser Tab'}
-			{@const validIcon = entry.iconPath && existsSync(entry.iconPath) ? entry.iconPath : null}
+			{@const rawIconPath = entry.iconPath?.trim() || ''}
+			{@const validIcon = rawIconPath && browserIconExists.get(rawIconPath) ? rawIconPath : null}
 			{@const sensorIcon = kind === 'mic' ? 'mic' : kind === 'camera' ? 'videocam' : 'screen_share'}
 			{@const sensorClass =
 				kind === 'mic' ? 'priv-mic-icon' : kind === 'camera' ? 'priv-cam-icon' : 'priv-screen-icon'}

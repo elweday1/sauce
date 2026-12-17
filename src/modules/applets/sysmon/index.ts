@@ -21,6 +21,7 @@ export const sysmonModule: ModuleBehavior<SysmonModuleConfig> = {
 		const store = getSysmonStore(() => ctx.useOptional<SessionContract>('session'));
 		store.configure({ pollIntervalMs: ctx.config.pollIntervalMs });
 		return () => {
+			store.dispose();
 			if (activeCtx === ctx) activeCtx = null;
 		};
 	},

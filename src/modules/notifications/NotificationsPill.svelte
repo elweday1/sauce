@@ -50,6 +50,7 @@
 	let pillWidget: any = null;
 	let pillCtx: ContextMenuApi | null = null;
 	let popWidget: any = null;
+	let popOpen = $state(false);
 
 	const unreadCount = $derived(notifs?.unreadCount ?? 0);
 	const totalCount = $derived(notifs?.items.length ?? 0);
@@ -298,10 +299,19 @@
 			position="bottom"
 			has-arrow={false}
 			onmap={() => {
+				popOpen = true;
 				notifs?.markRead?.();
 			}}
+			onclosed={() => {
+				popOpen = false;
+			}}
 		>
-			<NotificationsPanel {ctx} presentation="popover" onclose={() => popWidget?.popdown?.()} />
+			<NotificationsPanel
+				{ctx}
+				presentation="popover"
+				active={popOpen}
+				onclose={() => popWidget?.popdown?.()}
+			/>
 		</popover>
 	</menubutton>
 {/if}

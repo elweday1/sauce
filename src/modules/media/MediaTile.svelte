@@ -113,6 +113,7 @@
 					{host}
 					{config}
 					presentation="popover"
+					active={localPopOpen}
 					onClose={closePopover}
 				/>
 			</popover>

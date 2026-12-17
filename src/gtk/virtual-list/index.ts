@@ -7,6 +7,7 @@
 
 import { getGI } from '../runtime/gi.js';
 import { SignalScope } from '../runtime/signal-scope.js';
+import { registerWidgetDisposer } from '../renderer/disposers.js';
 import type { GtkElementNode } from '../renderer/nodes.js';
 import type { GtkAttachment } from '../attachments/index.js';
 
@@ -35,6 +36,7 @@ interface VirtualListState {
 	selectionModel: any;
 	boundListItems: Set<any>;
 	scope: SignalScope;
+	pendingTeardown: boolean;
 	dispose: () => void;
 }
 
@@ -43,6 +45,14 @@ interface VirtualListState {
  * reuse the existing model, factory, recycled rows, scroll offset, and selection cleanly.
  */
 const stateByView = new WeakMap<object, VirtualListState>();
+
+registerWidgetDisposer((widget) => {
+	const st = stateByView.get(widget);
+	if (st) {
+		st.pendingTeardown = false;
+		st.dispose();
+	}
+});
 
 /**
  * Svelte 5 `{@attach virtualList({...})}` attachment for `<listview>`.
@@ -102,6 +112,7 @@ export function virtualList<T>(options: VirtualListOptions<T>): GtkAttachment {
 				selectionModel,
 				boundListItems,
 				scope,
+				pendingTeardown: false,
 				dispose
 			};
 			stateByView.set(view, state);
@@ -174,12 +185,10 @@ export function virtualList<T>(options: VirtualListOptions<T>): GtkAttachment {
 				});
 			}
 
-			// Attach permanent teardown to Gtk.Widget::destroy (NOT `!view.get_parent()`, which is
-			// still truthy during Svelte `{@attach}` reactive re-runs and teardown!).
-			scope.connect(view, 'destroy', dispose);
-
 			view.set_factory?.(factory);
 			view.set_model?.(selectionModel);
+		} else {
+			state.pendingTeardown = false;
 		}
 
 		const prevItems = state.items;
@@ -228,14 +237,17 @@ export function virtualList<T>(options: VirtualListOptions<T>): GtkAttachment {
 			}
 		}
 
-		// No-op per-update cleanup; full disposal runs via `view`'s `destroy` signal (or if a mock
-		// widget lacks `connect`, dispose only if explicitly unmounted without `connect`).
-		if (typeof view.connect !== 'function') {
-			return () => {
-				if (!view.get_parent?.()) {
-					state?.dispose();
+		// Defer disposal by one microtask so reactive `items()` re-runs clear `pendingTeardown`
+		// synchronously while genuine unmount/detach disposes cleanly (non-window widgets lack
+		// `GtkWidget::destroy` in GTK4).
+		const currentState = state;
+		return () => {
+			currentState.pendingTeardown = true;
+			queueMicrotask(() => {
+				if (currentState.pendingTeardown) {
+					currentState.dispose();
 				}
-			};
-		}
+			});
+		};
 	};
 }

@@ -166,11 +166,12 @@
 		const useExpressiveShapes =
 			indicatorForm === 'expressive' || indicatorForm === 'wavy';
 		const useSharpSquares = corner === 'sharp' || corner === 'crisp';
+		const instantScale = isReducedMotion() || motionFeel === 'instant';
 
 		for (let i = startIdx; i < safeCount; i++) {
 			const visPos = i - startIdx;
 			const cx = padLeft + visPos * step + radius;
-			const sc = isReducedMotion() || motionFeel === 'instant' ? 1 : Math.max(0.15, scales[i] ?? 1);
+			const sc = instantScale ? 1 : Math.max(0.15, scales[i] ?? 1);
 			const kind = i % 6;
 
 			const mix = useSharpSquares ? 0 : (i % 3) * 0.18;
@@ -236,7 +237,10 @@
 		void visible;
 		void accentRgb;
 		void desktopStyle.themeRevision;
-		area?.queue_draw?.();
+		const w = area;
+		if (w && (typeof w.get_mapped !== 'function' || w.get_mapped())) {
+			w.queue_draw?.();
+		}
 	});
 </script>
 

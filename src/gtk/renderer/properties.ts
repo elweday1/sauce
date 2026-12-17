@@ -13,6 +13,7 @@ import {
 import { inlineStyleManager } from '../css/index.js';
 import { applyLayerShellProp, isLayerShellProp } from '../layer-shell/index.js';
 import { attachChildWidget, detachChildWidget } from './containers.js';
+import { registerWidgetDisposer } from './disposers.js';
 import type { GtkElementNode } from './nodes.js';
 import type { GtkWidgetLike } from './types.js';
 
@@ -46,6 +47,8 @@ interface ManagedTooltipState {
 
 interface RootTooltipManager {
 	suppressed: Set<GtkElementNode>;
+	clickCtrl: any | null;
+	clickSigId: number;
 	motionCtrl: any | null;
 	motionMoveId: number;
 	motionLeaveId: number;
@@ -55,6 +58,42 @@ const managedTooltipStates = new WeakMap<GtkElementNode, ManagedTooltipState>();
 const tooltipWidgetToNode = new WeakMap<object, GtkElementNode>();
 const registeredTooltipRoots = new WeakSet<object>();
 const rootTooltipManagers = new WeakMap<object, RootTooltipManager>();
+
+function safeDisconnectSignal(obj: any, id: number): void {
+	if (!obj || !id || typeof obj.disconnect !== 'function') return;
+	try {
+		const GObject = getGI('GObject', '2.0');
+		if (
+			typeof GObject?.signal_handler_is_connected === 'function' &&
+			typeof obj === 'object' &&
+			GObject?.Object &&
+			obj instanceof GObject.Object &&
+			!GObject.signal_handler_is_connected(obj, id)
+		) {
+			return;
+		}
+		obj.disconnect(id);
+	} catch {
+		// ignore destroyed widget/controller
+	}
+}
+
+registerWidgetDisposer((widget) => {
+	const mgr = rootTooltipManagers.get(widget);
+	if (!mgr) return;
+	rootTooltipManagers.delete(widget);
+	registeredTooltipRoots.delete(widget);
+	mgr.suppressed.clear();
+	detachRootRearmMotion(widget, mgr);
+	if (mgr.clickCtrl) {
+		const ctrl = mgr.clickCtrl;
+		const sigId = mgr.clickSigId;
+		mgr.clickCtrl = null;
+		mgr.clickSigId = 0;
+		safeDisconnectSignal(ctrl, sigId);
+		safeRemoveController(widget, ctrl);
+	}
+});
 
 function setNativeTooltipText(widget: any, text: string | null): void {
 	if (typeof widget.set_tooltip_text === 'function') {
@@ -174,6 +213,8 @@ function registerRootTooltipHandler(root: any): RootTooltipManager | null {
 	registeredTooltipRoots.add(root);
 	const mgr: RootTooltipManager = {
 		suppressed: new Set<GtkElementNode>(),
+		clickCtrl: null,
+		clickSigId: 0,
 		motionCtrl: null,
 		motionMoveId: 0,
 		motionLeaveId: 0
@@ -185,7 +226,8 @@ function registerRootTooltipHandler(root: any): RootTooltipManager | null {
 		if (Gtk.PropagationPhase?.CAPTURE !== undefined) {
 			click.set_propagation_phase?.(Gtk.PropagationPhase.CAPTURE);
 		}
-		click.connect('pressed', (_g: any, _n: number, x: number, y: number) => {
+		mgr.clickCtrl = click;
+		mgr.clickSigId = click.connect('pressed', (_g: any, _n: number, x: number, y: number) => {
 			let cur: any;
 			try {
 				cur = typeof root.pick === 'function' ? root.pick(x, y, Gtk.PickFlags?.DEFAULT ?? 0) : null;
@@ -220,12 +262,8 @@ function registerRootTooltipHandler(root: any): RootTooltipManager | null {
 }
 
 function disconnectNotifyRoot(widget: any, state: ManagedTooltipState): void {
-	if (state.notifyRootSigId && typeof widget.disconnect === 'function') {
-		try {
-			widget.disconnect(state.notifyRootSigId);
-		} catch {
-			// ignore destroyed widget
-		}
+	if (state.notifyRootSigId) {
+		safeDisconnectSignal(widget, state.notifyRootSigId);
 	}
 	state.notifyRootSigId = 0;
 }
@@ -320,6 +358,7 @@ function applyManagedTooltip(node: GtkElementNode, text: string | null): void {
 	if (text == null) {
 		state.text = null;
 		state.suppressed = false;
+		disconnectNotifyRoot(widget, state);
 		if (state.boundRoot) {
 			const mgr = rootTooltipManagers.get(state.boundRoot);
 			if (mgr) {

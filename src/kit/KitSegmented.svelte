@@ -47,7 +47,7 @@
 			sensitive={!disabled}
 			cursor="pointer"
 			hexpand={true}
-			accessible-role="radio"
+			role="radio"
 			aria-checked={active}
 			onclick={() => select(opt.value)}
 		>

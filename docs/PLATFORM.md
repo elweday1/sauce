@@ -9,8 +9,9 @@ Sauce is structured into strict layers so shell modules and UI components never 
 - **`src/modules/*` & `src/settings/*`** — Domain logic and UI panels. Allowed imports:
   - Standard **Web & Svelte 5 APIs** (`fetch`, `Headers`, `Response`, `AbortController`/`AbortSignal` + `AbortSignal.timeout`/`AbortSignal.any`, `setTimeout`, `setInterval`, `requestAnimationFrame`, `URL`/`URLSearchParams`, `TextEncoder`/`TextDecoder`, `crypto.getRandomValues`)
   - **`#sys/*`** — Stateless Linux/desktop OS capabilities (`fs`, `process`, `desktop`, `dbus`, `socket`, `storage`, `dialog`, `types`)
-  - **`#ui`** / **`#ui/*`** — UI primitives, W3C intrinsic events, Cairo/canvas text helpers, OKLCH math, motion, gestures, accessibility, surfaces, images
-  - **`#host`** / **`#host/*`** — Module runtime, capability bus, IPC, settings registry, theme manager, env & native helpers
+  - **`#ui`** / **`#ui/*`** — UI primitives, W3C intrinsic events, generic `window-decorators`, Cairo/canvas text helpers, OKLCH math, motion, gestures, accessibility, surfaces, images
+  - **`#kit`** — Stabilized zero-GTK UI primitives (also promoted onto `#ui`)
+  - **`#host`** / **`#host/*`** — Module runtime, capability bus, IPC, settings registry (`defineSettings`), theme manager, env & native helpers
 - **`src/gtk/*` (Private)** — Toolkit backend (GTK 4, `Gtk4LayerShell`, `GLib`, `Gio`, `PangoCairo`, blur integration). **Never import `#gtk` or call `getGI()` or `gi://` from `src/modules/` or `src/settings/`.**
 
 ---
@@ -123,7 +124,7 @@ Desktop environment, XDG paths, apps, clipboard, icons, monitors, seat hardware,
 
 ---
 
-## 4. UI Visual & Animation Capabilities (`#ui/*`)
+## 4. UI Visual, Window Decoration & Animation Capabilities (`#ui/*`)
 
 - **`#ui/image`**: Branded opaque `ImageHandle` & `PaintableHandle` + `loadImage(path, opts?)`, `imageFromBytes(bytes, opts?)`, `imageFromRgbaBytes(rgba, w, h, rowstride?)`, `scaleImage(img, w, h, opts?)`, `cropImage(img, x, y, w, h)`, `getImageSize(img)`, `saveImagePng(img, path, { mode?, signal? })`, `drawImageToCairo(...)`, `imageToPaintable(img)`, `loadPaintable(path, signal?)`, `paintableFromRgbBytes(rgb, w, h, rowstride?)`, `releaseImage(img)`, `releasePaintable(paintable)`.
 - **`#ui/canvas-text`**: `measureCanvasText`, `drawCanvasText`, `listSystemFontFamilies()`, and `createWrappedTextLayout(cr, text, style)` (word/char wrapping, alignment, `lineCount`, `.draw(...)`).
@@ -132,6 +133,11 @@ Desktop environment, XDG paths, apps, clipboard, icons, monitors, seat hardware,
 - **`#ui/gestures`**: `dragGesture`, `listenContextMenu`, `listenCapturePress`, `hoverIntent`, `longPress`, `pan`, `pinchZoom`, `stylus`, `swipe`, `swipeToDismiss`, `swipeTracker`, `classifySwipe`, `clickOutside`, native DnD (`nativeDragSource`, `nativeDropTarget`), and sortable DnD controllers (`createDndContext`, `createSortableList`, `createSortableGrid`, `computeMagneticResize`, `computeMagneticResize2D`, `placeGridItems`, collision/modifier helpers).
 - **`#ui/a11y`**: `rovingTabIndex`, `focusTrap`, `focusOnMount`, `collectFocusableChildren`, `shortcut`, `announce`, plus `type AnnouncementPriority`, `type FocusTrapOptions`, `type RovingTabIndexOptions`.
 - **`#ui/surface`**: `setup`, `ref`, `bindProp`, `controller`, `glist`, `gprop`, `gsignal`, `hover`, `monitorFile`, `poll`, `presentDialog`, `virtualList`, `SignalScope`, `MonitorQuery`, `createSessionLock`, `isSessionLockSupported`, `noBlur`, `quitApp()`, `setPopoverPointingTo`, `measureWidgetSize`, `measureWidgetHeight`, `getSurfaceMonitorWorkarea`, `getLayerSurfaceGeometry`, `setWidgetCursor`, `setWidgetTransform`, `setFixedChildTransform`, `attachFontPreviewFactory`, `isPointerInsideButton`, `pickWidgetHasClass`, `isFocusedEditable`, `isWidgetRtl`, `watchModifiers`, `inhibitCompositorShortcuts`, `captureKeyController`.
+- **Generic Window Decorators (`#ui` / `window-decorators`)**:
+  - `registerWindowDecorator(decorator: WindowDecorator)` → idempotent `Unsubscribe`
+  - `resolveWindowDecoration(win: WindowDecorationTarget)` → reactive merged `WindowDecoration` (`iconPath`, `subtitle`, `loading`, `themeColor`, `badgeCount`, `badgeDot`, `statusIcon`, `statusTooltip`, `audio`)
+  - `collectWindowMenuItems(win: WindowDecorationTarget)` → merged `ContextMenuItem[]`
+  - Allows providers such as `browser` (or any third-party module) to enrich compositor windows in `dock` and `tab-bar` with zero cross-module imports or hardcoded app checks.
 - **`#ui` Thumbnail Helpers**: `requestThumbnail(path, w, h, { crop?, blur?, signal? })` and `requestThumbnailImage(path, w, h, opts?)` (returning opaque `ImageHandle`).
 - **`Canvas` helpers (`#kit` / `#ui`)**: `KitCanvasDrawContext` provides full Cairo `cr` **plus** `ctx.drawText(text, x, y, style?)`, `ctx.measureText(text, style?)`, and `ctx.drawImage(img, x, y, w?, h?)` (hiding `Pango`, `PangoCairo`, and `GdkPixbuf`).
 
@@ -143,5 +149,26 @@ Stabilized zero-GTK primitives from `#kit` (`src/kit/`) are promoted directly on
 
 - **Interactive controls & layout**: `Button`, `Switch`, `Row`, `Group`, `Segmented`, `Select`, `Input`, `Tabs`, `Tile`, `Toast` (plus explicit `Kit*` aliases including `KitSlider`, `KitContextMenu`, and `KitIcon`).
 - **Visualizations & surfaces**: `Gauge`, `Sparkline`, `Canvas`, `Popover`, `LayerPopover`, `LayerSurface`, `PopoverHost`, `kitCss`, anchoring utilities (`computeAnchoredPosition`, `resolveTriggerRect`, etc.), and `POPOVER_HOST_KEY` / `createPopoverCoordinator`.
-- **External user modules**: `#sys`, `#sys/*`, `#ui`, `#ui/{image,motion,canvas-text,theme,gestures,a11y,surface}`, and `#kit` are all exposed via the host runtime bridge (`globalThis.__SHELL_RUNTIME__`).
+- **External user modules**: `#sys`, `#sys/*`, `#ui`, `#ui/{image,motion,canvas-text,theme,gestures,a11y,surface}`, and `#kit` are all exposed via the host runtime bridge (`globalThis.__SHELL_RUNTIME__`) and auto-synced atomically into the `_bridge/` cache whenever the host runtime ABI stamp changes.
 
+---
+
+## 6. Zero-Toolchain Drop-In Modules & Live HMR (`$SAUCE_MODULES_DIR`)
+
+Modules can be developed, dropped in, edited, and removed at runtime with **zero build step** (no Node.js required at runtime — `dist/svelte-compiler.js` compiles `.svelte` and `.ts` transactionally on load inside GJS):
+
+### Discovery & Resolution Order
+
+1. **`$SAUCE_MODULES_DIR`** (and `$SHELL_MODULES_DIR`) — colon-separated override paths with `~` expansion (highest priority, ideal for pointing directly at a checkout's `src/modules/`).
+2. **`~/.config/shell/modules/`** — local user overrides and hand-dropped modules.
+3. **`~/.local/share/sauce/modules/`** — installed userspace modules.
+4. **`/usr/share/sauce/modules/`** & built-in catalog — system-packaged defaults.
+
+Both flat (`<root>/<id>/`) and 1-level grouped directories (`<root>/applets/<id>/`) are discovered via `manifest.json`, and roots that do not exist yet at boot are watched deferred once created.
+
+### Transactional Reload & Removal Safety
+
+- **Atomic compilation & cache-busting**: Multi-file module edits compile transactionally into a staged cache and rewrite relative imports with version query strings (`?v=...`) so GJS ESM never serves stale chunks.
+- **Two-phase atomic `reloadModule` with rollback**: If a hot-reloaded module fails to compile or start, the host rolls back cleanly to the last good instance without tearing down the desktop.
+- **Automatic cleanup on delete**: Deleting a watched userspace module directory automatically calls `disableModule(id)` (unregistering IPC, CSS, and surfaces) when no fallback copy exists, or calls `reloadModule(id)` to fall back cleanly to a lower-priority/built-in copy.
+- **CLI helpers**: `sauce module new <id>`, `sauce module add <path|git-url>`, `sauce module remove <id>`, and `sauce module doctor [id]` (validates manifests, entrypoints, zero-GTK boundaries, and bridge caches).

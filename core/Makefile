@@ -1,5 +1,6 @@
 CC      ?= cc
-VERSION ?= 0.2.0
+PKG_VERSION := $(strip $(shell sed -n 's/.*"version":[[:space:]]*"\([^"]*\)".*/\1/p' ../package.json 2>/dev/null | head -n1))
+VERSION ?= $(if $(PKG_VERSION),$(PKG_VERSION),0.3.0)
 CFLAGS  ?= -O2 -Wall -Wextra -Werror -std=c11 -D_POSIX_C_SOURCE=200809L
 LDFLAGS ?=
 

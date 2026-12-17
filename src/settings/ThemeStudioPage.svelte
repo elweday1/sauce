@@ -26,8 +26,6 @@
 	const MONO_FONT_RE =
 		/(mono|code|console|terminal|fixed|courier|hack|inconsolata|iosevka|fantasque|terminus|cascadia|victor|menlo|consolas)/i;
 
-	const BUILTIN_STYLE_IDS = new Set(['glass', 'paper', 'ink', 'slate']);
-
 	const ACCENT_SWATCHES = [
 		'#3584e4',
 		'#78aeed',
@@ -186,7 +184,8 @@
 	let preview = $state<Record<string, number>>({});
 	const previewVersion: Record<string, number> = {};
 
-	// System-discovered fonts, XDG icon themes & cursor themes
+	// System-discovered fonts, XDG icon themes, cursor themes, and shipped preset IDs
+	let shippedStyleIds = $state<ReadonlySet<string>>(new Set());
 	let systemSansFonts = $state<SelectBoxOption[]>([]);
 	let systemMonoFonts = $state<SelectBoxOption[]>([]);
 	let systemIconThemes = $state<SelectBoxOption[]>([]);
@@ -421,8 +420,38 @@
 		}
 	}
 
+	function discoverShippedStyleIds(): void {
+		const ids = new Set<string>();
+		try {
+			for (const name of host.css?.getBuiltinThemeNames?.() ?? []) {
+				if (name) ids.add(name);
+			}
+		} catch {
+			// ignore
+		}
+		const shippedRoot = host.css?.getShippedStylesDir?.();
+		const dirs = shippedRoot ? [paths.join(shippedRoot, 'themes')] : ['presets/style/themes'];
+		for (const dir of dirs) {
+			try {
+				if (!existsSync(dir)) continue;
+				for (const entry of listDirSync(dir)) {
+					if (!entry.name || entry.name.startsWith('.')) continue;
+					if (entry.kind === 'directory') {
+						ids.add(entry.name);
+					} else if (entry.name.endsWith('.css')) {
+						ids.add(entry.name.slice(0, -4));
+					}
+				}
+			} catch {
+				// ignore missing shipped themes dir
+			}
+		}
+		shippedStyleIds = ids;
+	}
+
 	onMount(() => {
 		let active = true;
+		discoverShippedStyleIds();
 		void refreshSnapshot();
 		discoverSystemFonts();
 		void refineMonoFonts(() => active);
@@ -465,13 +494,13 @@
 	// ---------------------------------------------------------------------------
 
 	const availableThemes = $derived.by((): readonly ThemeStyleInfo[] => snapshot?.available ?? []);
+	const themesById = $derived(new Map(availableThemes.map((t) => [t.id, t])));
 	const activeMode = $derived<ThemeMode>(snapshot?.mode ?? (snapshot?.isLight ? 'light' : 'dark'));
 	const activeModes = $derived<readonly ThemeMode[]>(snapshot?.modes ?? ['dark']);
 	const supportsBothModes = $derived(activeModes.includes('dark') && activeModes.includes('light'));
 
 	const activeThemeInfo = $derived.by(
-		(): ThemeStyleInfo | null =>
-			(snapshot?.available ?? []).find((t) => t.id === snapshot?.style) ?? null
+		(): ThemeStyleInfo | null => (snapshot?.style ? (themesById.get(snapshot.style) ?? null) : null)
 	);
 
 	const activeManifest = $derived<ThemeManifest | null>(
@@ -479,7 +508,7 @@
 	);
 
 	const pendingTargetLabel = $derived(
-		availableThemes.find((t) => t.id === pendingSwitchId)?.label ?? pendingSwitchId ?? ''
+		(pendingSwitchId ? themesById.get(pendingSwitchId)?.label : undefined) ?? pendingSwitchId ?? ''
 	);
 
 	const matFinish = $derived(activeManifest?.material?.finish ?? 'glass');
@@ -526,7 +555,7 @@
 	const wpScheme = $derived(activeManifest?.wallpaper?.scheme ?? 'tonal-spot');
 	const activePrimary = $derived(snapshot?.primary ?? '#3584e4');
 	const isBuiltinOverride = $derived(
-		Boolean(activeThemeInfo?.custom && snapshot?.style && BUILTIN_STYLE_IDS.has(snapshot.style))
+		Boolean(activeThemeInfo?.custom && snapshot?.style && shippedStyleIds.has(snapshot.style))
 	);
 
 	function ensureOptionPresent(
@@ -824,6 +853,7 @@
 		busy = true;
 		try {
 			await patchChain;
+			discoverShippedStyleIds();
 			await themeCall('list');
 			await refreshSnapshot();
 			setNotice('ok', 'Preset list refreshed');
@@ -1357,34 +1387,55 @@
 	}
 
 	const previewCanvases: Record<string, any> = {};
+	const presetCanvasAttachments = new Map<string, ReturnType<typeof setup>>();
+	const lastCardSigs = new Map<string, string>();
 
 	function attachPresetCanvas(styleId: string) {
-		return setup((widget: any) => {
-			previewCanvases[styleId] = widget;
-			widget.set_draw_func?.((_w: any, cr: any, width: number, height: number) => {
-				const entry = availableThemes.find((item) => item.id === styleId);
-				if (entry) {
-					drawManifestPreview(cr, width, height, entry, entry.id === snapshot?.style);
-				}
+		let fn = presetCanvasAttachments.get(styleId);
+		if (!fn) {
+			fn = setup((widget: any) => {
+				previewCanvases[styleId] = widget;
+				widget.set_draw_func?.((_w: any, cr: any, width: number, height: number) => {
+					const entry = themesById.get(styleId);
+					if (entry) {
+						drawManifestPreview(cr, width, height, entry, entry.id === snapshot?.style);
+					}
+				});
+				return () => {
+					widget.set_draw_func?.(null);
+					if (previewCanvases[styleId] === widget) {
+						delete previewCanvases[styleId];
+					}
+					lastCardSigs.delete(styleId);
+					presetCanvasAttachments.delete(styleId);
+				};
 			});
-			widget.queue_draw?.();
-			return () => {
-				widget.set_draw_func?.(null);
-				if (previewCanvases[styleId] === widget) {
-					delete previewCanvases[styleId];
-				}
-			};
-		});
+			presetCanvasAttachments.set(styleId, fn);
+		}
+		return fn;
 	}
 
 	$effect(() => {
-		void snapshot?.style;
-		void activeMode;
-		void activePrimary;
-		void activeManifest;
-		void availableThemes;
-		for (const area of Object.values(previewCanvases)) {
-			area?.queue_draw?.();
+		const curStyle = snapshot?.style ?? null;
+		const curMode = activeMode;
+		const curPrimary = activePrimary;
+		const curManifest = activeManifest;
+		const themes = availableThemes;
+		const seen = new Set<string>();
+
+		for (const t of themes) {
+			seen.add(t.id);
+			const isActive = t.id === curStyle;
+			const sig = isActive
+				? `1|${curMode}|${curPrimary}|${JSON.stringify(curManifest ?? t.manifest ?? null)}`
+				: `0|${curMode}|${JSON.stringify(t.manifest ?? null)}|${JSON.stringify(t.swatches ?? null)}|${JSON.stringify(t.lightSwatches ?? null)}`;
+			if (lastCardSigs.get(t.id) !== sig) {
+				lastCardSigs.set(t.id, sig);
+				previewCanvases[t.id]?.queue_draw?.();
+			}
+		}
+		for (const id of [...lastCardSigs.keys()]) {
+			if (!seen.has(id)) lastCardSigs.delete(id);
 		}
 	});
 
@@ -1490,13 +1541,20 @@
 				xalign={0}
 				hexpand
 			/>
-			<button class="shell-confirm-btn" focusable disabled={busy} onclick={() => void revertChanges()}>
+			<button
+				class="shell-confirm-btn"
+				focusable
+				disabled={busy}
+				aria-label="Revert theme changes"
+				onclick={() => void revertChanges()}
+			>
 				<label label="Revert" />
 			</button>
 			<button
 				class="shell-confirm-btn"
 				focusable
 				disabled={busy}
+				aria-label="Save theme as new preset"
 				onclick={() => (showSaveAs = !showSaveAs)}
 			>
 				<label label="Save As…" />
@@ -1505,6 +1563,7 @@
 				class="shell-confirm-btn primary"
 				focusable
 				disabled={busy}
+				aria-label="Save active theme"
 				onclick={() => void saveActiveTheme()}
 			>
 				<label label="Save" />
@@ -1531,11 +1590,17 @@
 					class="shell-confirm-btn primary"
 					focusable
 					disabled={busy || !newThemeSlug}
+					aria-label={slugExists ? `Overwrite preset ${newThemeSlug}` : `Create preset ${newThemeSlug}`}
 					onclick={() => void createNewTheme()}
 				>
 					<label label={slugExists ? 'Overwrite' : 'Create'} />
 				</button>
-				<button class="shell-confirm-btn" focusable onclick={() => (showSaveAs = false)}>
+				<button
+					class="shell-confirm-btn"
+					focusable
+					aria-label="Cancel save as preset"
+					onclick={() => (showSaveAs = false)}
+				>
 					<label label="Cancel" />
 				</button>
 			</box>
@@ -1545,7 +1610,7 @@
 					xalign={0}
 					label={slugExists
 						? `A preset named "${newThemeSlug}" already exists and will be replaced.`
-						: `Will be saved as ~/.config/sauce/style/themes/${newThemeSlug}`}
+						: `Will be saved as ${snapshot?.themesDir || '~/.config/sauce/style/themes'}/${newThemeSlug}`}
 				/>
 			{:else if newThemeName.trim()}
 				<label
@@ -1601,7 +1666,7 @@
 				class="theme-action-btn"
 				focusable
 				aria-label="Open presets folder"
-				tooltip="Open ~/.config/sauce/style/themes"
+				tooltip={`Open ${snapshot?.themesDir || '~/.config/sauce/style/themes'}`}
 				onclick={() => void openThemesFolder()}
 			>
 				<Icon name="folder_open" size={14} />
@@ -1625,7 +1690,7 @@
 				<label class="theme-empty-title" label="No presets found" xalign={0} />
 				<label
 					class="theme-empty-desc"
-					label="Presets load from presets/style/themes and ~/.config/sauce/style/themes."
+					label={`Presets load from shipped styles and ${snapshot?.themesDir || '~/.config/sauce/style/themes'}.`}
 					xalign={0}
 					wrap
 				/>
@@ -1637,7 +1702,7 @@
 						{#each pair as t (t.id)}
 							{@const isActive = t.id === snapshot?.style}
 							{@const modeMeta = presetModeMeta(t)}
-							{@const isUserCustom = t.custom && !BUILTIN_STYLE_IDS.has(t.id)}
+							{@const isUserCustom = t.custom && !shippedStyleIds.has(t.id)}
 							<button
 								class={`theme-card${isActive ? ' active' : ''}`}
 								focusable
@@ -1867,6 +1932,7 @@
 						class="shell-confirm-btn primary"
 						focusable
 						disabled={Boolean(cfgAccent) || !accentDraftHex}
+						aria-label="Apply custom accent color"
 						onclick={() => applyAccent(accentDraft)}
 					>
 						<label label="Apply" />

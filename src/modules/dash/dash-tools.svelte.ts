@@ -244,6 +244,7 @@ export class DashToolsService {
 	#timerUiHandle: TimerHandle | null = null;
 	#swHandle: TimerHandle | null = null;
 	#wellbeingHandle: TimerHandle | null = null;
+	#resumeUnsub: (() => void) | null = null;
 	#store: JsonStore<PersistedDashData> | null = null;
 	#swCadenceMs = 0; #swStartMs = 0; #swBaseMs = 0; #swLastLapMs = 0; #swLapSeq = 0;
 	#minsSinceEyesight = 0; #minsSinceMovement = 0; #snoozedUntilMs = 0; #dailyLimitNotifiedDay = '';
@@ -268,10 +269,13 @@ export class DashToolsService {
 	#isDpmsOrSuspended(): boolean { return Boolean(this.session?.dpmsOff || this.session?.suspended); }
 
 	configure(rawConfig: Record<string, unknown>, ctx: ModuleContext<Record<string, unknown>>, deps: { calendar?: CalendarContract | null; notifications?: NotificationsContract | null; session?: SessionContract | null; battery?: BatteryContract | null; media?: MediaContract | null } = {}): void {
+		this.#resumeUnsub?.();
+		this.#resumeUnsub = null;
 		const parsed = parseDashConfig(rawConfig);
 		this.config = parsed; this.#format24hOverride = null; this.ctx = ctx;
 		this.calendar = deps.calendar ?? null; this.notifications = deps.notifications ?? null;
 		this.session = deps.session ?? null; this.battery = deps.battery ?? null; this.media = deps.media ?? null;
+		this.#resumeUnsub = this.session?.onResume?.(() => this.syncPowerState()) ?? null;
 		const persisted = this.#ensureStore().current;
 		this.worldClocks = Array.isArray(persisted?.worldClocks) ? cloneClocks(persisted.worldClocks) : cloneClocks(parsed.worldClocks);
 		this.todayKey = localDateKey();
@@ -284,6 +288,8 @@ export class DashToolsService {
 	}
 
 	teardown(): void {
+		this.#resumeUnsub?.();
+		this.#resumeUnsub = null;
 		this.#stopTimerHandles(); this.#stopSwTick(); this.#stopWellbeingHeartbeat();
 		this.timerRunning = this.swRunning = this.panelOpen = false;
 		this.timerDeadlineMs = this.activeReminder = this.#format24hOverride = null;

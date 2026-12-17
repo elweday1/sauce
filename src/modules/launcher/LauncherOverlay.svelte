@@ -188,7 +188,7 @@
 	let dialogWidget: any = null;
 	let searchWidget: any = null;
 	let activeScroller: any = null;
-	let actionPopoverRef: any = null;
+	let actionPopoverRef = $state<any>(null);
 	let syncingEntryText = false;
 	let initialSelectionEligible = false;
 	let lastFrameId = 'root';

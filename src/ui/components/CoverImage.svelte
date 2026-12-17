@@ -9,7 +9,7 @@
 	 * - Never uses `Gtk.Picture` (preventing unconstrained bar/popover natural-size blowups).
 	 */
 	import Cairo from 'cairo';
-	import { desktopStyle, getGI, setup } from '#gtk';
+	import { desktopStyle, getGI, setup, SignalScope } from '#gtk';
 	import { requestThumbnail } from '../lib/thumbnail-cache.ts';
 
 	let {
@@ -226,12 +226,22 @@
 		}
 	}
 
+	let pendingDraw = false;
+
 	const attachCanvas = setup((widget: any) => {
 		area = widget;
 		widget.set_draw_func?.(draw);
+		const scope = new SignalScope();
+		scope.connect(widget, 'map', () => {
+			if (pendingDraw) {
+				pendingDraw = false;
+				widget.queue_draw?.();
+			}
+		});
 		return () => {
 			loadSeq++;
 			cancelActiveLoad();
+			scope.dispose();
 			widget.set_draw_func?.(null);
 			area = null;
 			loadedPixbuf = null;
@@ -268,7 +278,14 @@
 			cancelActiveLoad();
 			requestedKey = '';
 		}
-		area?.queue_draw?.();
+		const widget = area;
+		if (!widget) return;
+		if (typeof widget.get_mapped === 'function' && !widget.get_mapped()) {
+			pendingDraw = true;
+			return;
+		}
+		pendingDraw = false;
+		widget.queue_draw?.();
 	});
 </script>
 

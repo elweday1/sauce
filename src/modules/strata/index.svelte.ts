@@ -726,6 +726,7 @@ class StrataCompositorProvider implements CompositorContract {
 			backend: 'strata',
 			isFullscreen: this.isFullscreen,
 			overviewOpen: this.#overviewOpen,
+			overviewSupported: true,
 			keyboardLayouts: this.#keyboardNames,
 			keyboardLayoutIdx: this.#keyboardIdx,
 			screencasting: false,

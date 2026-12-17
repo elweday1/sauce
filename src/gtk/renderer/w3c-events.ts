@@ -199,7 +199,8 @@ export function createWidgetHandle(widget: any): WidgetHandle {
 		},
 		get focused(): boolean {
 			try {
-				return Boolean(widget?.has_focus?.());
+				const hf = widget?.has_focus;
+				return Boolean(typeof hf === 'function' ? hf.call(widget) : hf);
 			} catch {
 				return false;
 			}

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { onDestroy } from 'svelte';
 	import { clipboard } from '#sys/desktop';
 	import { announce, rovingTabIndex } from '#ui/a11y';
 	import { setup, type UiAttachment } from '#ui/surface';
@@ -91,6 +92,8 @@
 			lastCopied = '';
 		}, 2500);
 	}
+
+	onDestroy(clearCopyResetTimer);
 
 	$effect(() => {
 		void query;

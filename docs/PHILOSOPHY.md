@@ -10,45 +10,49 @@ Each layer owns exactly one responsibility and stays out of the others:
 
 | Concern | Owner | Never Put Here |
 | --- | --- | --- |
-| Window management, layouts, keybinds | The Wayland compositor (Niri, Sway, Hyprland, etc.) | Hardcoded compositor keybinds or tiling logic inside UI views |
-| Visual appearance & theme variants | CSS (`theme.stylesDir` in `settings.json`, unified dark/light/HC stylesheet) | Hardcoded build-system CSS paths or duplicated per-variant theme files |
+| Window management, layouts, keybinds | The Wayland compositor (Niri, Hyprland, Strata, etc.) | Hardcoded compositor keybinds or tiling logic inside UI views |
+| Visual appearance & theme variants | JSON-first themes (`presets/style/themes/{glass,paper,ink,slate}/theme.json` + `~/.config/shell/themes/`) compiled into CSS tokens | Hardcoded theme names or duplicated per-variant stylesheets inside modules |
 | Composition & runtime behavior | `settings.json` (what modules run and how they are arranged) | Runtime UI mutations corrupting user config |
 | Interactive user state | `$XDG_STATE_HOME/shell/` via `#host/state-store` (tile layouts, pins, DND, prefs) | Hardcoded defaults mixed with user edits |
-| Reactive UI structure | Svelte 5 + native GTK 4 widgets | D-Bus polling loops or shell-out business logic inside views |
+| Reactive UI structure | Zero-GTK Svelte 5 components over `#ui/*`, `#kit`, and `#sys/*` | Direct `gi://`, `getGI()`, D-Bus polling loops, or shell-out business logic inside views |
 
 ---
 
 ## 2. One Concept Only: Everything Is a Module (100% Opaque Core)
 
-Only **one** domain concept exists in the shell — **modules** (`src/modules/`). There is no plugin SDK layer, no separate provider abstraction, and no separate contracts runtime layer:
+Only **one** domain concept exists in `sauce` — **modules** (`src/modules/`). There is no separate plugin runtime or central registry:
 
-- **Total opacity outside modules**: Core (`core/`, `tools/`, `src/host/`, `src/gtk/`, `src/ui/`, `src/main.ts`, `PKGBUILD`) MUST NOT know any module names, capability keys, widget IDs, daemon names, or implementation details. All module IDs, capability keys, event topics, and dependencies are **opaque strings** (`provides: 'compositor'`, `requires: ['compositor']`, `enhances: ['audio']`, `ctx.use<T>('compositor')`).
+- **Total opacity outside modules**: Core (`core/`, `tools/`, `src/host/`, `src/gtk/`, `src/sys/`, `src/ui/`, `src/kit/`, `src/settings/`, `src/main.ts`, `PKGBUILD`) MUST NOT hardcode module names, capability keys, widget IDs, daemon names, or implementation details. All module IDs, capability keys, event topics, and dependencies are **opaque strings** (`provides: 'compositor'`, `requires: ['compositor']`, `enhances: ['audio']`, `ctx.use<T>('compositor')`).
 - **Single-consumer backends live inside their owning module**: If a backend is only used by one module (e.g., PAM/fprintd inside `lock`, UDisks2 inside `disk`, SNI inside `tray`, unified search inside `launcher`), it stays directly inside that module.
-- **Shared backends split cleanly into headless peer modules**: If a capability is consumed by more than one module (or has swappable implementations like `niri` vs `wayland-generic`, `rog-z13` vs `standard-linux`, `pipewire`, `bluez`, `nm`, `upower`, `mpris`, `logind-idle`), it lives as a small UI-less peer module directly in `src/modules/<id>/` declaring `provides: '<capability>'`. This guarantees **strictly acyclic dependencies** (enforced both statically by `tools/lint-shell.mjs` and at runtime by `ShellHost`'s 3-color DAG topological sort).
-- **Zero forced daemons**: Any module can run completely standalone (`shell --only notifications`, `shell lock`, `shell greeter`). Nothing is imported, probed, or started unless reachable from enabled root modules via `children(config)`, `requires`, or `enhances`.
+- **Shared backends expose capabilities cleanly**: Capabilities consumed by multiple modules — or with swappable implementations like `niri` / `hyprland` / `strata`, `rog-z13` / `standard-linux`, `audio`, `bluetooth`, `wifi`, `battery`, `media`, `browser`, `logind-idle` — live as peer modules directly in `src/modules/<id>/` declaring `provides: '<capability>'`. This guarantees **strictly acyclic dependencies** (enforced both statically by `tools/lint-shell.mjs` and at runtime by `ShellHost`'s 3-color DAG topological sort).
+- **Zero forced daemons**: Any module can run completely standalone (`sauce --only notifications`, `sauce lock`, `sauce greeter`). Nothing is imported, probed, or started unless reachable from enabled root modules via `children(config)`, `requires`, or `enhances`.
 - **Every module is a self-contained black box (`manifest.json` + behavior code)**:
   - `manifest.json` (`schemas/module-manifest.schema.json`) is the single source of truth for ALL static module data: `id`, `meta`, `provides`/`priority`, structured `requires`/`optional` (`{ capabilities?, binaries?, dbus? }`), and owned `build` artifacts (`{ native?, entry?, setup?, assets? }`).
-  - `index.ts` / `index.svelte.ts` exports pure executable behavior (`ModuleBehavior`: `probe`, `start`, `check`, `children`, `ipc`, `surfaces`, `style`) with zero duplicated static metadata.
-  - Zero central module registry: `tools/build.mjs` auto-discovers `src/modules/**/manifest.json` into a virtual `#modules/catalog` — adding a module means dropping a folder into `src/modules/` (or `~/.config/shell/modules/`).
+  - `index.ts` / `index.svelte.ts` exports pure executable behavior (`ModuleBehavior`: `probe`, `start`, `check`, `children`, `ipc`, `surfaces`, `settings`, `style`) with zero duplicated static metadata.
+  - Zero central module registry: `tools/build.mjs` auto-discovers `src/modules/**/manifest.json` into a virtual `#modules/catalog`, and the runtime HMR watcher discovers drop-in modules from `$SAUCE_MODULES_DIR` and `~/.config/shell/modules/` (including 1-level grouped subdirectories like `applets/*`) with zero build toolchain required.
 
 ---
 
-## 3. Strict Layer Hierarchy (Zero Runtime Cross-Module Imports)
+## 3. Strict Layer Hierarchy (Zero-GTK Modules & Zero Runtime Cross-Module Imports)
 
-Dependency direction and acyclicity are strictly enforced by `shell check --only shell` (`tools/lint-shell.mjs`):
+Dependency direction, zero-GTK module boundaries, and acyclicity are strictly enforced by `sauce check --only shell` (`tools/lint-shell.mjs`):
 
 ```text
-core/                 Modular native C binary (`dist/shell`): entrypoint, GJS launcher, ~1ms IPC, setup runner
-tools/                Incremental manifest-driven dev toolchain (`build`, `check`, `lint-shell`, `install`)
+core/                 Modular native C11 binary (`dist/sauce`): entrypoint, GJS launcher, ~1ms IPC, setup runner
+tools/                Incremental manifest-driven dev toolchain (`build`, `check`, `lint-shell`, `module-cli`, `install`)
 src/
-├── gtk/              Layer 0 — Svelte 5 <-> GTK 4.22 / Wayland / GSK / motion / storage (+ `gtk/blur/wayland_blur.c`)
-├── host/             Layer 1 — 100% opaque host runtime (`boot`, `config`, `registry`, `css-loader`, `ipc-router`, `checker`, `theme-manager`, `hooks`, `state-store`, `runtime-bridge`)
-├── ui/               Shared generic GTK 4 UI kit (`components/` + `lib/`) — zero module knowledge
-└── modules/          All modules flat as peers (`<id>/` & `applets/<id>/`): UI modules, containers, overlays, and headless capability modules
+├── gtk/              Layer 0 — Private Svelte 5 <-> GTK 4 / Wayland / GSK / motion / blur backend (`wayland_blur.c`)
+├── sys/              Layer 0.5 — Stateless OS capabilities (`#sys/*`: fs, process, desktop, dbus, socket, storage, dialog)
+├── kit/              Layer 0.5 — Zero-GTK UI primitives (`#kit`) promoted onto `#ui`
+├── ui/               Shared generic UI layer (`#ui/*`: components, W3C events, `window-decorators`, motion, image, gestures, a11y)
+├── host/             Layer 1 — 100% opaque host runtime (`boot`, `config`, `registry`, `ipc-router`, `theme-compiler`, `runtime-compiler`, `module-watcher`, `runtime-bridge`)
+├── settings/         Domain-blind Settings v2 window, semantic search, dependency graph & Theme Studio
+└── modules/          All 60 modules flat as peers (`<id>/` & `applets/<id>/`): zero GTK/GI imports
 ```
 
-- **Zero runtime cross-module imports**: Modules never import another module's runtime code or internal store. Cross-module communication uses opaque capability keys (`ctx.provide` / `ctx.use` / `ctx.useOptional`) or opaque host bus events (`ctx.on` / `ctx.emit`), with optional erased `import type` from a module's `types.ts`.
-- **Extensible capability APIs over hardcoded integrations**: Shared capabilities expose generic extension registries (for example, `CalendarSource` on `calendar`) so independent modules integrate without ever knowing each other exist.
+- **Zero GTK/GI imports in modules & settings**: `src/modules/*` and `src/settings/*` consume only standard Web/Svelte 5 APIs, `#sys/*`, `#ui/*`, `#kit`, and `#host/*`. See [docs/PLATFORM.md](PLATFORM.md) for the complete platform contract.
+- **Zero runtime cross-module imports**: Modules never import another module's runtime code or internal store. Cross-module communication uses opaque capability keys (`ctx.provide` / `ctx.use` / `ctx.useOptional`), opaque host bus events (`ctx.on` / `ctx.emit`), and erased `import type` contracts (`deps.types.ts` / `types.ts`).
+- **Extensible registries over hardcoded integrations**: Shared surfaces and capabilities expose generic extension points — for example, `CalendarSource` on `calendar`, `defineSettings` on `#host`, and `window-decorators` on `#ui` (decoupling `dock` and `tab-bar` from `browser`) — so independent modules integrate without ever knowing each other exist.
 
 ---
 
@@ -56,16 +60,17 @@ src/
 
 Operational surface is minimal, fast, and zero-Node at runtime:
 
-- **Single compiled C binary (`core/` → `dist/shell`)**: Handles runtime GJS launching (`LD_PRELOAD` + atomic `0600` fontconfig), dynamic `dist/manifest.json` entry lookup, ~1 ms native Unix-socket IPC (`call`, `list`, `status`, `ping`, `subscribe`), unified `shell check`, zero-Node `module setup` elevation (`sudo`/`pkexec`), systemd shortcuts, and dev delegation to `tools/cli.mjs`.
+- **Single compiled C11 binary (`core/` → `dist/sauce`)**: Handles runtime GJS launching (`LD_PRELOAD` + atomic `0600` fontconfig), dynamic `dist/manifest.json` entry lookup, ~1 ms native Unix-socket IPC (`call`, `list`, `describe`, `status`, `ping`, `subscribe`, `do`, `get`/`set`/`reset`, `ask`), pure-C `sauce --version` and `sauce init`, unified `sauce check`, zero-Node `module setup` elevation (`sudo`/`pkexec`), systemd shortcuts, and dev delegation to `tools/cli.mjs`.
 - **Incremental, manifest-driven dev toolchain (`tools/`)**: Auto-discovers `src/modules/**/manifest.json`, caches `wayland-scanner` protocols and unchanged C objects, compiles both built-in and user module native helpers identically, and emits `dist/manifest.json`.
-- **Unified Checker (`shell check`)**: Merges system/daemon/config/binary health (`shell check`) with TypeScript (`tsc`), ESLint 9 + Svelte 5 runes/async linting, `svelte-check`, real GTK 4.22 `Gtk.CssProvider` validation, custom GJS/Security/Opaque-Boundary/Cycle lint (`tools/lint-shell.mjs`), unit tests, and optional live verification (`--live`), plus our reusable Deep Audit skill (`.agents/skills/shell-audit/SKILL.md`).
+- **Zero-toolchain drop-in HMR**: Userspace modules under `$SAUCE_MODULES_DIR` or `~/.config/shell/modules/` compile transactionally at runtime with atomic `_bridge/` sync, sub-module cache-busting, two-phase atomic `reloadModule` rollback, and automatic disable/fallback on directory deletion.
+- **Unified Checker (`sauce check`)**: Merges system/daemon/config/binary health (`sauce check`) with TypeScript (`tsc`), ESLint 9 + Svelte 5 runes/async linting, `svelte-check` (0-warning gate), real GTK 4 `Gtk.CssProvider` validation, custom GJS/Security/Zero-GTK/Opaque-Boundary/Cycle lint (`tools/lint-shell.mjs`), unit tests, and optional live verification (`--live`).
 
 ---
 
 ## 5. Native Performance, Industry Standards & Security-by-Default
 
-- **Use the right tool for the job**: Prefer standard Linux/Wayland protocols and tools (`ext-session-lock-v1`, `ext-background-effect-v1`, `ext-data-control-v1`, `ext-idle-notify-v1`, `ext-workspace-v1`, `ext-foreign-toplevel-list-v1`, `libpulse`, `UPower`, `NetworkManager`, `BlueZ`, `fprintd`, `greetd`, XDG Desktop Portal).
-- **Zero idle tax**: Event-driven streams, VSync-locked `GdkFrameClock` animations that unregister when settled, and 0 Hz pause when surfaces are hidden or in DPMS sleep.
+- **Use the right tool for the job**: Prefer standard Linux/Wayland protocols and tools (`ext-session-lock-v1`, `ext-background-effect-v1`, `ext-data-control-v1`, `ext-idle-notify-v1`, `zwp_input_method_v2`, `zwp_virtual_keyboard_v1`, `libpulse`, `UPower`, `NetworkManager`, `BlueZ`, `fprintd`, `greetd`, XDG Desktop Portal).
+- **Zero idle tax**: Event-driven streams, VSync-locked `GdkFrameClock` animations that unregister when settled, 0 Hz pause when surfaces are hidden or in DPMS sleep, and leak-free signal teardown on `unmap`/disposal.
 - **Fail-closed security boundaries**:
   - Protected modules call `ctx.setProtected(true)` to block IPC/config disable & reload while engaged, and isolated entries enforce strict `allowedIpcEndpoints` allowlists.
   - `SO_PEERCRED` peer checks, `Object.hasOwn` IPC lookup, `0700`/`0600` sockets and temp fontconfig, zero `/tmp` secret fallbacks, zero `bash -c` / `eval`, sanitized `LD_PRELOAD`/`FONTCONFIG_FILE`, and root-owned non-writable isolated setup staging with privilege dropping (`runuser`).
@@ -76,4 +81,4 @@ Operational surface is minimal, fast, and zero-Node at runtime:
 
 - **Small features shouldn't cast big shadows**: Primary pills, tiles, and popovers show high-signal status and immediate actions; secondary controls and deep telemetry tuck cleanly behind disclosures or subpages.
 - **Fluid, honest motion**: Native GTK 4 transitions (`<revealer>`, VSync `add_tick_callback`, critically damped Material 3 curves) with stationary hitboxes so hover/focus states never jitter.
-- **Accessible by construction**: Every shared primitive enforces `Gtk.Accessible` roles, keyboard operability, visible focus rings (never `outline: none`), WCAG 2.1 AA/AAA contrast, reduced-motion compliance, RTL awareness, and touch-friendly tablet sizing with gesture cancellation cleanup.
+- **Accessible by construction**: Every shared primitive enforces `Gtk.Accessible` roles, keyboard operability, visible focus rings (never `outline: none`), WCAG 2.1 AA contrast across all four flagship themes (`glass`, `paper`, `ink`, `slate`), high-contrast and reduced-motion compliance, RTL awareness, and touch-friendly tablet sizing with gesture cancellation cleanup.

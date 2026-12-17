@@ -91,6 +91,7 @@
 
 	let copyTimer: ReturnType<typeof setTimeout> | null = null;
 	let noticeTimer: ReturnType<typeof setTimeout> | null = null;
+	let healthRefreshTimer: ReturnType<typeof setTimeout> | null = null;
 	let checkSeq = 0;
 	let niriSeq = 0;
 
@@ -100,6 +101,79 @@
 		} catch {
 			return '';
 		}
+	}
+
+	function resolveShellVersion(): string {
+		const candidates: string[] = [];
+		const shippedStylesDir = host.css?.getShippedStylesDir?.();
+		if (shippedStylesDir) {
+			const rootDir = shippedStylesDir.replace(/\/presets\/style\/?$/, '');
+			if (rootDir && rootDir !== shippedStylesDir) {
+				candidates.push(`${rootDir}/package.json`);
+			}
+		}
+		candidates.push('package.json', '/usr/share/sauce/package.json');
+		for (const candidate of candidates) {
+			try {
+				const pkgRaw = readTextFile(candidate);
+				if (!pkgRaw) continue;
+				const parsed = JSON.parse(pkgRaw) as { version?: string };
+				if (parsed?.version) return `v${parsed.version}`;
+			} catch {
+				// try next candidate
+			}
+		}
+		return '';
+	}
+
+	interface StaticSystemSpecs {
+		hostname: string;
+		deviceModel: string;
+		os: string;
+		kernel: string;
+		cpu: string;
+		cpuShort: string;
+		desktop: string;
+		shellVersion: string;
+	}
+
+	let cachedStaticSpecs: StaticSystemSpecs | null = null;
+
+	function getStaticSystemSpecs(): StaticSystemSpecs {
+		if (cachedStaticSpecs) return cachedStaticSpecs;
+		const hostname = env.host || 'linux';
+		const osRel = readTextFile('/etc/os-release');
+		const osMatch = osRel.match(/^PRETTY_NAME=(?:"([^"]+)"|(.+))$/m);
+		const prettyOs = (osMatch?.[1] ?? osMatch?.[2] ?? 'Linux').trim();
+		const product = readTextFile('/sys/class/dmi/id/product_name').trim();
+		const vendor = readTextFile('/sys/class/dmi/id/sys_vendor').trim();
+		const deviceModel =
+			product && vendor && !product.toLowerCase().includes(vendor.toLowerCase())
+				? `${vendor} ${product}`
+				: product || vendor || hostname;
+		const procVer = readTextFile('/proc/version');
+		const kernel = procVer.match(/^Linux version (\S+)/)?.[1] ?? 'Linux';
+		const cpuInfo = readTextFile('/proc/cpuinfo');
+		const cpuModel = (cpuInfo.match(/^model name\s*:\s*(.+)$/m)?.[1] ?? 'Unknown CPU')
+			.replace(/\s+/g, ' ')
+			.trim();
+		const cpuCores = (cpuInfo.match(/^processor\s*:/gm) ?? []).length;
+		const desktop = env.get('XDG_CURRENT_DESKTOP') ?? 'Wayland';
+		const sessionType = env.get('XDG_SESSION_TYPE') ?? 'wayland';
+		const waylandDisplay = env.get('WAYLAND_DISPLAY') ?? '';
+		cachedStaticSpecs = {
+			hostname,
+			deviceModel,
+			os: prettyOs,
+			kernel,
+			cpu: cpuCores > 0 ? `${cpuModel} (${cpuCores} threads)` : cpuModel,
+			cpuShort: cpuCores > 0 ? `${cpuCores} threads` : cpuModel,
+			desktop: waylandDisplay
+				? `${desktop} (${sessionType} · ${waylandDisplay})`
+				: `${desktop} (${sessionType})`,
+			shellVersion: resolveShellVersion()
+		};
+		return cachedStaticSpecs;
 	}
 
 	function setBannerNotice(tone: 'info' | 'warn' | 'danger', text: string, autoHide = true): void {
@@ -131,24 +205,15 @@
 	}
 
 	const systemSpecs = $derived.by(() => {
+		const staticSpecs = getStaticSystemSpecs();
+		if (pageId !== 'system/about') {
+			return {
+				...staticSpecs,
+				memory: 'Unknown',
+				totalMemory: 'Unknown'
+			};
+		}
 		void revision;
-		const hostname = env.host || 'linux';
-		const osRel = readTextFile('/etc/os-release');
-		const osMatch = osRel.match(/^PRETTY_NAME=(?:"([^"]+)"|(.+))$/m);
-		const prettyOs = (osMatch?.[1] ?? osMatch?.[2] ?? 'Linux').trim();
-		const product = readTextFile('/sys/class/dmi/id/product_name').trim();
-		const vendor = readTextFile('/sys/class/dmi/id/sys_vendor').trim();
-		const deviceModel =
-			product && vendor && !product.toLowerCase().includes(vendor.toLowerCase())
-				? `${vendor} ${product}`
-				: product || vendor || hostname;
-		const procVer = readTextFile('/proc/version');
-		const kernel = procVer.match(/^Linux version (\S+)/)?.[1] ?? 'Linux';
-		const cpuInfo = readTextFile('/proc/cpuinfo');
-		const cpuModel = (cpuInfo.match(/^model name\s*:\s*(.+)$/m)?.[1] ?? 'Unknown CPU')
-			.replace(/\s+/g, ' ')
-			.trim();
-		const cpuCores = (cpuInfo.match(/^processor\s*:/gm) ?? []).length;
 		const memInfo = readTextFile('/proc/meminfo');
 		const memTotalKb = Number(memInfo.match(/^MemTotal:\s+(\d+)/m)?.[1] ?? 0);
 		const memAvailKb = Number(memInfo.match(/^MemAvailable:\s+(\d+)/m)?.[1] ?? 0);
@@ -160,34 +225,11 @@
 					? `${usedGib.toFixed(1)} / ${totalGib.toFixed(1)} GiB used`
 					: `${totalGib.toFixed(1)} GiB`
 				: 'Unknown';
-		const desktop = env.get('XDG_CURRENT_DESKTOP') ?? 'Wayland';
-		const sessionType = env.get('XDG_SESSION_TYPE') ?? 'wayland';
-		const waylandDisplay = env.get('WAYLAND_DISPLAY') ?? '';
-
-		let shellVersion = '';
-		try {
-			const pkgRaw = readTextFile('package.json');
-			if (pkgRaw) {
-				const parsed = JSON.parse(pkgRaw) as { version?: string };
-				if (parsed?.version) shellVersion = `v${parsed.version}`;
-			}
-		} catch {
-			// ignore
-		}
 
 		return {
-			hostname,
-			deviceModel,
-			os: prettyOs,
-			kernel,
-			cpu: cpuCores > 0 ? `${cpuModel} (${cpuCores} threads)` : cpuModel,
-			cpuShort: cpuCores > 0 ? `${cpuCores} threads` : cpuModel,
+			...staticSpecs,
 			memory,
-			totalMemory: totalGib > 0 ? `${totalGib.toFixed(1)} GiB` : 'Unknown',
-			desktop: waylandDisplay
-				? `${desktop} (${sessionType} · ${waylandDisplay})`
-				: `${desktop} (${sessionType})`,
-			shellVersion
+			totalMemory: totalGib > 0 ? `${totalGib.toFixed(1)} GiB` : 'Unknown'
 		};
 	});
 
@@ -302,27 +344,32 @@
 		}
 	}
 
+	function scheduleHealthRefresh(): void {
+		if (pageId !== 'system/about') return;
+		if (healthRefreshTimer) clearTimeout(healthRefreshTimer);
+		healthRefreshTimer = setTimeout(() => {
+			healthRefreshTimer = null;
+			if (pageId === 'system/about') void runHealthCheck();
+		}, 220);
+	}
+
 	onMount(() => {
 		if (pendingInspectModuleId) {
 			inspectedId = pendingInspectModuleId;
 			pendingInspectModuleId = null;
 		}
+		const onModuleLifecycle = () => {
+			revision++;
+			scheduleHealthRefresh();
+		};
 		const unsubs = [
-			host.on('host:module-enabled', () => {
-				revision++;
-			}),
-			host.on('host:module-disabled', () => {
-				revision++;
-			}),
-			host.on('host:module-reloaded', () => {
-				revision++;
-			}),
-			host.on('host:module-quarantined', () => {
-				revision++;
-			}),
-			host.on('host:config-applied', () => {
-				revision++;
-			}),
+			host.on('host:module-enabled', onModuleLifecycle),
+			host.on('host:module-disabled', onModuleLifecycle),
+			host.on('host:module-reloaded', onModuleLifecycle),
+			host.on('host:module-failed', onModuleLifecycle),
+			host.on('host:module-quarantined', onModuleLifecycle),
+			host.on('host:module-reload-error', onModuleLifecycle),
+			host.on('host:config-applied', onModuleLifecycle),
 			host.on('host:theme-changed', () => {
 				void refreshThemeSummary();
 			}),
@@ -336,6 +383,7 @@
 		return () => {
 			if (copyTimer) clearTimeout(copyTimer);
 			if (noticeTimer) clearTimeout(noticeTimer);
+			if (healthRefreshTimer) clearTimeout(healthRefreshTimer);
 			for (const u of unsubs) u();
 		};
 	});
@@ -359,16 +407,26 @@
 	const activeById = $derived(new Map(activeModules.map((m) => [m.id, m])));
 	const activeIds = $derived(new Set(activeModules.map((m) => m.id)));
 
-	// A module that successfully recovered via enableModule() is active; filter it out so stale quarantine entries never linger.
+	const registeredIds = $derived.by(() => {
+		void revision;
+		return new Set(host.loader.listRegisteredModules());
+	});
+
+	// Filter out active, explicitly disabled, or removed/unregistered modules so stale quarantine items never linger.
 	const failedModules = $derived.by(() => {
 		void revision;
-		return host.getFailedModules().filter((f) => !activeIds.has(f.id));
+		return host.getFailedModules().filter((f) => {
+			if (activeIds.has(f.id)) return false;
+			const cfg = host.config.modules[f.id];
+			if (cfg && cfg.enabled === false) return false;
+			return registeredIds.has(f.id) || Boolean(cfg?.enabled);
+		});
 	});
 	const failedById = $derived(new Map(failedModules.map((f) => [f.id, f])));
 
 	const modules = $derived.by(() => {
 		void revision;
-		const ids = new Set<string>([...host.loader.listRegisteredModules(), ...activeById.keys()]);
+		const ids = new Set<string>([...registeredIds, ...activeById.keys()]);
 		return [...ids].sort().map((id) => {
 			const handle = activeById.get(id);
 			const manifest = host.loader.getManifest(id);
@@ -439,6 +497,15 @@
 	const inspectedModule = $derived.by(() => {
 		if (!inspectedId) return null;
 		return modules.find((m) => m.id === inspectedId) ?? null;
+	});
+
+	$effect(() => {
+		if (inspectedId && !modules.some((m) => m.id === inspectedId)) {
+			inspectedId = null;
+		}
+		if (pendingInspectModuleId && !modules.some((m) => m.id === pendingInspectModuleId)) {
+			pendingInspectModuleId = null;
+		}
 	});
 
 	const profileCards = $derived.by(() => {
@@ -783,6 +850,7 @@
 											valign="center"
 											focusable
 											disabled={Boolean(busyId) || recoveringAll}
+											aria-label={`${isActive ? 'Re-apply' : 'Apply'} profile ${prof.name}`}
 											onclick={() => void switchProfile(prof.name)}
 										>
 											<label label={isBusy ? 'Applying…' : isActive ? 'Re-apply' : 'Apply'} />
@@ -855,6 +923,7 @@
 							class="shell-confirm-btn primary"
 							focusable
 							disabled={Boolean(busyId) || recoveringAll}
+							aria-label={`Recover module ${im.id}`}
 							onclick={() => void recoverModule(im.id)}
 						>
 							<label label={busyId === im.id ? 'Recovering…' : 'Recover'} />
@@ -865,6 +934,7 @@
 								class="shell-confirm-btn"
 								focusable
 								disabled={Boolean(busyId) || recoveringAll}
+								aria-label={`Reload module ${im.id}`}
 								onclick={() => void reloadSingleModule(im.id)}
 							>
 								<label label={busyId === im.id ? 'Reloading…' : 'Reload'} />
@@ -875,6 +945,7 @@
 								class={im.running ? 'shell-confirm-btn' : 'shell-confirm-btn primary'}
 								focusable
 								disabled={Boolean(busyId) || recoveringAll}
+								aria-label={`${im.running ? 'Disable' : 'Enable'} module ${im.id}`}
 								onclick={() => void toggleModule(im.id, !im.running)}
 							>
 								<label label={im.running ? 'Disable' : 'Enable'} />
@@ -953,6 +1024,7 @@
 							class="m3-page-reset-btn"
 							focusable
 							valign="center"
+							aria-label="Clear module filter"
 							onclick={() => {
 								modQuery = '';
 								modFilter = 'all';
@@ -974,6 +1046,7 @@
 						<button
 							class={`m3-seg-btn${modFilter === tab.id ? ' active' : ''}`}
 							focusable
+							aria-label={tab.label}
 							aria-pressed={modFilter === tab.id}
 							onclick={() => {
 								modFilter = tab.id as ModuleFilter;
@@ -1004,6 +1077,7 @@
 							class="m3-page-reset-btn"
 							halign="center"
 							focusable
+							aria-label="Show all modules"
 							onclick={() => {
 								modQuery = '';
 								modFilter = 'all';
@@ -1074,6 +1148,7 @@
 												valign="center"
 												focusable
 												sensitive={busyId !== mod.id && !recoveringAll}
+												aria-label={`Recover module ${mod.id}`}
 												onclick={() => void recoverModule(mod.id)}
 											>
 												<label label={busyId === mod.id ? '…' : 'Recover'} />
@@ -1183,6 +1258,7 @@
 					<button
 						class="m3-page-reset-btn"
 						focusable
+						aria-label="Copy system specifications"
 						onclick={copySystemSpecs}
 					>
 						<box spacing={5} valign="center">
@@ -1194,6 +1270,7 @@
 						class="shell-confirm-btn primary"
 						focusable
 						disabled={doctorBusy}
+						aria-label="Run host health check"
 						onclick={() => void runHealthCheck()}
 					>
 						<box spacing={5} valign="center">
@@ -1304,7 +1381,12 @@
 					/>
 				</box>
 				{#if doctorReport}
-					<button class="m3-page-reset-btn" focusable onclick={copyDiagnosticsReport}>
+					<button
+						class="m3-page-reset-btn"
+						focusable
+						aria-label="Copy diagnostics report"
+						onclick={copyDiagnosticsReport}
+					>
 						<box spacing={5} valign="center">
 							<MatIcon name={copiedAction === 'report' ? 'check' : 'content_copy'} size={14} />
 							<label label={copiedAction === 'report' ? 'Copied' : 'Copy Report'} />
@@ -1315,6 +1397,7 @@
 					class="m3-seg-btn"
 					focusable
 					disabled={doctorBusy}
+					aria-label="Re-run health check"
 					onclick={() => void runHealthCheck()}
 				>
 					<label label={doctorBusy ? 'Checking…' : 'Re-run'} />
@@ -1351,6 +1434,7 @@
 							<button
 								class="m3-page-reset-btn"
 								focusable
+								aria-label="Reset health check filters"
 								onclick={() => {
 									healthQuery = '';
 									healthStatusFilter = 'all';
@@ -1375,6 +1459,7 @@
 							<button
 								class={`m3-seg-btn${healthStatusFilter === st.id ? ' active' : ''}`}
 								focusable
+								aria-label={st.label}
 								aria-pressed={healthStatusFilter === st.id}
 								onclick={() => (healthStatusFilter = st.id as HealthFilter)}
 							>
@@ -1389,6 +1474,7 @@
 							<button
 								class={`theme-chip-btn${healthCatFilter === 'all' ? ' active' : ''}`}
 								focusable
+								aria-label="Show all check categories"
 								aria-pressed={healthCatFilter === 'all'}
 								onclick={() => (healthCatFilter = 'all')}
 							>
@@ -1398,6 +1484,7 @@
 								<button
 									class={`theme-chip-btn${healthCatFilter === cat ? ' active' : ''}`}
 									focusable
+									aria-label={`Filter checks by ${CATEGORY_LABELS[cat]}`}
 									aria-pressed={healthCatFilter === cat}
 									onclick={() => (healthCatFilter = cat)}
 								>
@@ -1453,6 +1540,7 @@
 												class="m3-recover-btn"
 												focusable
 												sensitive={busyId !== modId && !recoveringAll}
+												aria-label={`Recover module ${modId}`}
 												onclick={() => void recoverModule(modId)}
 											>
 												<label label={busyId === modId ? '…' : 'Recover'} />
@@ -1462,6 +1550,7 @@
 												class="shell-confirm-btn"
 												focusable
 												disabled={Boolean(busyId) || recoveringAll}
+												aria-label={`Reload module ${modId}`}
 												onclick={() => void reloadSingleModule(modId)}
 											>
 												<label label="Reload" />
@@ -1471,6 +1560,7 @@
 											<button
 												class="shell-confirm-btn"
 												focusable
+												aria-label={`Inspect module ${modId}`}
 												onclick={() => openModuleInInspector(modId)}
 											>
 												<label label="Inspect" />
@@ -1480,6 +1570,7 @@
 											<button
 												class="shell-confirm-btn"
 												focusable
+												aria-label={`Copy hint for ${chk.name}`}
 												onclick={() => markCopied(`hint:${chk.id}`, chk.hint!)}
 											>
 												<label label={copiedAction === `hint:${chk.id}` ? 'Copied' : 'Copy Hint'} />
@@ -1528,6 +1619,7 @@
 						valign="center"
 						focusable
 						disabled={niriBusy}
+						aria-label="Re-check Niri config health"
 						onclick={() => void refreshNiriHealth(true)}
 					>
 						<label label={niriBusy ? 'Checking…' : 'Re-check'} />
@@ -1569,6 +1661,7 @@
 									valign="center"
 									focusable
 									disabled={niriBusy}
+									aria-label={`Restore Niri config backup ${bk.id}`}
 									onclick={() => void restoreNiriBackup(bk.id)}
 								>
 									<label label="Restore" />
@@ -1588,6 +1681,7 @@
 					valign="center"
 					focusable
 					disabled={recoveringAll || Boolean(busyId)}
+					aria-label="Recover all quarantined modules"
 					onclick={() => void recoverAllModules()}
 				>
 					<label label={recoveringAll ? 'Recovering…' : 'Recover All'} />
@@ -1601,6 +1695,7 @@
 								valign="center"
 								focusable
 								sensitive={busyId !== fm.id && !recoveringAll}
+								aria-label={`Recover module ${fm.id}`}
 								onclick={() => void recoverModule(fm.id)}
 							>
 								<label label={busyId === fm.id ? '…' : 'Recover'} />

@@ -18,7 +18,7 @@
 
 import type { LocationContract, SessionContract } from './deps.types.ts';
 import type { NightLightContract, NightLightScheduleMode, NightLightScheduleOptions } from './types.ts';
-import type { ModuleBehavior, ModuleContext } from '#host';
+import type { IpcActionMetaMap, ModuleBehavior, ModuleContext } from '#host';
 import { findNativeBinary, spawnNdjsonDaemon, type NdjsonDaemonHandle } from '#host/native';
 
 interface NightLightProviderConfig {
@@ -702,8 +702,8 @@ export const nightLightModule: ModuleBehavior = {
 			if (activeCtx === ctx) activeCtx = null;
 		};
 	},
-	ipc() {
-		return {
+	ipc(ctx) {
+		const handlers = {
 			async toggle() {
 				const nl = activeProvider;
 				if (!nl) return { enabled: false, kelvin: 0 };
@@ -736,6 +736,44 @@ export const nightLightModule: ModuleBehavior = {
 				};
 			}
 		};
+
+		const meta: IpcActionMetaMap = {
+			toggle: {
+				label: 'Toggle Night Light',
+				description: 'Toggle night light warm color filter',
+				bindable: true,
+				phrases: ['toggle night light', 'night light']
+			},
+			on: {
+				label: 'Night Light On',
+				description: 'Enable night light warm color filter',
+				bindable: true,
+				phrases: ['enable night light', 'turn on night light']
+			},
+			off: {
+				label: 'Night Light Off',
+				description: 'Disable night light warm color filter',
+				bindable: true,
+				phrases: ['disable night light', 'turn off night light']
+			},
+			setKelvin: {
+				label: 'Set Color Temperature',
+				description: 'Set night light color temperature in Kelvin',
+				argsHint: '<2000..6500>',
+				bindable: true
+			},
+			status: {
+				label: 'Night Light Status',
+				description: 'Read current night light state and temperature',
+				bindable: false
+			}
+		};
+
+		if (typeof ctx.registerIpc === 'function') {
+			ctx.registerIpc(handlers, 'night-light', meta);
+			return {};
+		}
+		return handlers;
 	}
 };
 

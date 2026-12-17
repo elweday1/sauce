@@ -8,8 +8,11 @@ import { attachChildWidget, detachChildWidget, reorderChildWidget } from './cont
 import { addGtkEventListener } from './events.js';
 import { removeGtkProperty, setGtkProperty, syncCssClasses } from './properties.js';
 import { resolveWidgetDefinition } from './widgets.js';
+import { runWidgetDisposers } from './disposers.js';
 import type { GtkChildNode, GtkElementNode } from './nodes.js';
 import type { GtkBackend, GtkWidgetLike, WidgetDefinition } from './types.js';
+
+export { registerWidgetDisposer, type WidgetDisposerFn } from './disposers.js';
 
 export const gtkBackend: GtkBackend = {
 	createWidget(tag: string): { widget: GtkWidgetLike; def: WidgetDefinition } {
@@ -87,6 +90,7 @@ export const gtkBackend: GtkBackend = {
 	},
 
 	disposeWidget(node: GtkElementNode, widget: GtkWidgetLike): void {
+		runWidgetDisposers(widget, node);
 		// Release DrawingArea Cairo closures to prevent GJS closure/widget reference cycles
 		if (typeof widget?.set_draw_func === 'function') {
 			try {

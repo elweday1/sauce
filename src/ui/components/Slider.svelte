@@ -373,24 +373,31 @@
 							? 0.72 + pressAnim * 0.08
 							: 0.76 + pressAnim * 0.08;
 
-				const fillGrad = isVertical
-					? new Cairo.LinearGradient(0, capY + capH, 0, capY + capH * (1 - ratio))
-					: new Cairo.LinearGradient(
-							rtl ? capX + capW : capX,
-							0,
-							rtl ? capX + capW * (1 - ratio) : capX + capW * ratio,
-							0
-						);
-
 				if (muted || disabled) {
 					cr.setSourceRGBA(fgR, fgG, fgB, fillAlpha);
 				} else if (isGlassCapsule) {
+					const fillGrad = isVertical
+						? new Cairo.LinearGradient(0, capY + capH, 0, capY + capH * (1 - ratio))
+						: new Cairo.LinearGradient(
+								rtl ? capX + capW : capX,
+								0,
+								rtl ? capX + capW * (1 - ratio) : capX + capW * ratio,
+								0
+							);
 					const a0 = pal.isLight ? 0.86 : 0.22 + pressAnim * 0.04;
 					const a1 = pal.isLight ? 0.94 : 0.34 + pressAnim * 0.04;
 					fillGrad.addColorStopRGBA(0, 1, 1, 1, a0);
 					fillGrad.addColorStopRGBA(1, 1, 1, 1, a1);
 					cr.setSource(fillGrad);
 				} else {
+					const fillGrad = isVertical
+						? new Cairo.LinearGradient(0, capY + capH, 0, capY + capH * (1 - ratio))
+						: new Cairo.LinearGradient(
+								rtl ? capX + capW : capX,
+								0,
+								rtl ? capX + capW * (1 - ratio) : capX + capW * ratio,
+								0
+							);
 					fillGrad.addColorStopRGBA(0, ar, ag, ab, fillAlpha * 0.92);
 					fillGrad.addColorStopRGBA(1, ar, ag, ab, fillAlpha);
 					cr.setSource(fillGrad);
@@ -1270,9 +1277,15 @@
 		});
 	}
 
+	let lastContentW = -1;
+	let lastContentH = -1;
+	let pendingDraw = false;
+
 	const attachSlider = setup((widget: any) => {
 		area = widget;
 		widget.set_draw_func?.(draw);
+		lastContentW = minWidth;
+		lastContentH = widgetHeight;
 		widget.set_content_width?.(minWidth);
 		widget.set_content_height?.(widgetHeight);
 
@@ -1282,12 +1295,19 @@
 
 		const syncTablet = () => {
 			detectedTablet = isTabletModeWidget(widget);
+			if (pendingDraw) {
+				pendingDraw = false;
+				if (!dragging) wakeAnimation();
+				widget.queue_draw?.();
+			}
 		};
 		syncTablet();
 		scope.connect(widget, 'map', syncTablet);
 		scope.connect(widget, 'unmap', stopTick);
 		scope.connect(widget, 'state-flags-changed', () => {
-			widget.queue_draw?.();
+			if (typeof widget.get_mapped !== 'function' || widget.get_mapped()) {
+				widget.queue_draw?.();
+			}
 		});
 
 		if (Gtk) {
@@ -1480,12 +1500,27 @@
 		void minWidth;
 		void orientation;
 		void desktopStyle.themeRevision;
-		area?.set_content_width?.(minWidth);
-		area?.set_content_height?.(widgetHeight);
+		const w = area;
+		if (w) {
+			if (minWidth !== lastContentW) {
+				lastContentW = minWidth;
+				w.set_content_width?.(minWidth);
+			}
+			if (widgetHeight !== lastContentH) {
+				lastContentH = widgetHeight;
+				w.set_content_height?.(widgetHeight);
+			}
+		}
 		if (ratioSpring.value < 0) ratioSpring.value = targetRatio;
-		if (!dragging) {
+		if (!dragging && w) {
+			if (typeof w.get_mapped === 'function' && !w.get_mapped()) {
+				pendingDraw = true;
+				wakeAnimation();
+				return;
+			}
+			pendingDraw = false;
 			wakeAnimation();
-			area?.queue_draw?.();
+			if (tickId === null) w.queue_draw?.();
 		}
 	});
 </script>

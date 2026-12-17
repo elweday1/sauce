@@ -33,6 +33,7 @@ async function loadTsModule(relPath) {
 					build.onLoad({ filter: /.*/, namespace: 'stub-gtk' }, () => ({
 						contents: `
 							export function getGI(ns) { return globalThis.__SAUCE_TEST_GI__?.[ns] ?? null; }
+							export function registerWidgetDisposer() { return () => {}; }
 							export function isGjsEnvironment() { return false; }
 							export function announce() {}
 							export function copyToClipboard() {}
@@ -827,4 +828,131 @@ test('#host/native delegates listDirectoryNames, writeTextFileAsync, execWithStd
 	} finally {
 		fs.rmSync(tmpDir, { recursive: true, force: true });
 	}
+});
+
+test('sampleWidgetPalette disconnects all notify::* and ancestor signals on unmap and widget disposal with zero leaks', async () => {
+	const bundled = await esbuild.build({
+		stdin: {
+			contents: `
+				export { sampleWidgetPalette, disposeWidgetPalette } from './src/ui/lib/cairo-colors.ts';
+				export { gtkBackend } from './src/gtk/renderer/gtk-backend.ts';
+			`,
+			resolveDir: root,
+			loader: 'ts'
+		},
+		bundle: true,
+		format: 'esm',
+		platform: 'neutral',
+		mainFields: ['module', 'main'],
+		write: false,
+		plugins: [
+			{
+				name: 'stub-gtk-for-palette-test',
+				setup(build) {
+					build.onResolve({ filter: /^#gtk$/ }, () => ({
+						path: '#gtk',
+						namespace: 'stub-gtk-palette'
+					}));
+					build.onLoad({ filter: /.*/, namespace: 'stub-gtk-palette' }, () => ({
+						contents: `
+							export { getGI } from './src/gtk/runtime/gi.ts';
+							export { registerWidgetDisposer } from './src/gtk/renderer/gtk-backend.ts';
+							export const desktopStyle = { highContrast: false, themeRevision: 1 };
+						`,
+						resolveDir: root,
+						loader: 'ts'
+					}));
+				}
+			}
+		]
+	});
+
+	const mod = await import(
+		`data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString('base64')}`
+	);
+	const { sampleWidgetPalette, disposeWidgetPalette, gtkBackend } = mod;
+
+	const makeEmitter = (name, extras = {}) => {
+		const signals = new Map();
+		const connectedNames = [];
+		let nextId = 1;
+		return {
+			name,
+			signals,
+			connectedNames,
+			connect(sig, cb) {
+				connectedNames.push(sig);
+				const id = nextId++;
+				signals.set(id, { sig, cb });
+				return id;
+			},
+			disconnect(id) {
+				signals.delete(id);
+			},
+			emit(sig, ...args) {
+				for (const entry of Array.from(signals.values())) {
+					if (entry.sig === sig) entry.cb(this, ...args);
+				}
+			},
+			...extras
+		};
+	};
+
+	const rootWin = makeEmitter('rootWin');
+	const parentBox = makeEmitter('parentBox', {
+		get_parent: () => rootWin
+	});
+	const drawingArea = makeEmitter('drawingArea', {
+		get_parent: () => parentBox,
+		get_root: () => rootWin,
+		get_native: () => rootWin,
+		get_color: () => ({ red: 1, green: 1, blue: 1, alpha: 1 }),
+		drawFuncs: ['initial'],
+		set_draw_func(fn) {
+			this.drawFuncs.push(fn);
+		}
+	});
+
+	// 1. Sampling subscribes to widget + ancestor signals, never GTK3 'destroy'
+	const pal1 = sampleWidgetPalette(drawingArea);
+	assert.equal(pal1.isLight, false);
+	assert.equal(drawingArea.connectedNames.includes('destroy'), false);
+	assert.ok(drawingArea.signals.size >= 5, 'Expected notify::* and unmap signals on drawingArea');
+	assert.equal(parentBox.signals.size, 2, 'Expected notify::css-classes + state-flags-changed on parent');
+	assert.equal(rootWin.signals.size, 2, 'Expected notify::css-classes + state-flags-changed on root');
+
+	// Cache hit should not add duplicate signal handlers
+	const countBefore = drawingArea.signals.size;
+	const pal2 = sampleWidgetPalette(drawingArea);
+	assert.equal(pal2, pal1);
+	assert.equal(drawingArea.signals.size, countBefore);
+
+	// 2. Unmap disconnects ALL widget and ancestor signals cleanly
+	drawingArea.emit('unmap');
+	assert.equal(drawingArea.signals.size, 0, 'All drawingArea signals must disconnect on unmap');
+	assert.equal(parentBox.signals.size, 0, 'All parent signals must disconnect on unmap');
+	assert.equal(rootWin.signals.size, 0, 'All root signals must disconnect on unmap');
+
+	// 3. Remapping + sampling lazily re-subscribes
+	const pal3 = sampleWidgetPalette(drawingArea);
+	assert.notEqual(pal3, pal1);
+	assert.ok(drawingArea.signals.size >= 5);
+	assert.equal(parentBox.signals.size, 2);
+	assert.equal(rootWin.signals.size, 2);
+
+	// 4. gtkBackend.disposeWidget() disconnects ALL signals and clears draw_func even without unmap
+	const fakeNode = {
+		inlineStyleClass: null,
+		userClasses: [],
+		appliedClasses: [],
+		getEffectiveClasses() { return []; }
+	};
+	gtkBackend.disposeWidget(fakeNode, drawingArea);
+	assert.equal(drawingArea.signals.size, 0, 'All drawingArea signals must disconnect on disposeWidget');
+	assert.equal(parentBox.signals.size, 0, 'All parent signals must disconnect on disposeWidget');
+	assert.equal(rootWin.signals.size, 0, 'All root signals must disconnect on disposeWidget');
+	assert.equal(drawingArea.drawFuncs.at(-1), null);
+
+	// Idempotent manual call should not throw
+	disposeWidgetPalette(drawingArea);
 });

@@ -680,7 +680,8 @@ export class HostIpcRouter {
 
 	/**
 	 * Registers the built-in `host` IPC target (`status`, `modules`,
-	 * `reload`, `enable`, `disable`, `check`, `doctor`).
+	 * `reload`, `enable`, `disable`, `check`, `doctor`, `describe`,
+	 * `complete`, `schema`, `do`, `undo`).
 	 */
 	registerHostBuiltins(actions: HostBuiltinIpcActions): () => void {
 		const prevGuard = this.moduleProtectionGuard;

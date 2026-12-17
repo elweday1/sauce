@@ -8,7 +8,7 @@
 	 * visualize live percentage fill cleanly across all themes.
 	 */
 	import Cairo from 'cairo';
-	import { desktopStyle, getGI, setup } from '#gtk';
+	import { desktopStyle, getGI, setup, SignalScope } from '#gtk';
 	import { sampleWidgetPalette, type Rgb01 } from '../lib/cairo-colors.ts';
 
 	let {
@@ -112,19 +112,19 @@
 			cr.clip();
 
 			const isVertical = orientation === 'vertical';
-			const fillGrad = isVertical
-				? new Cairo.LinearGradient(0, capY + capH, 0, capY + capH * (1 - clampedRatio))
-				: new Cairo.LinearGradient(
-						rtl ? capX + capW : capX,
-						0,
-						rtl ? capX + capW * (1 - clampedRatio) : capX + capW * clampedRatio,
-						0
-					);
 
 			if (materialFinish === 'glass' && !pal.highContrast) {
 				if (tone === 'error') {
 					cr.setSourceRGBA(fr, fg, fb, 0.32);
 				} else {
+					const fillGrad = isVertical
+						? new Cairo.LinearGradient(0, capY + capH, 0, capY + capH * (1 - clampedRatio))
+						: new Cairo.LinearGradient(
+								rtl ? capX + capW : capX,
+								0,
+								rtl ? capX + capW * (1 - clampedRatio) : capX + capW * clampedRatio,
+								0
+							);
 					const w0 = pal.isLight ? 0.86 : 0.2;
 					const w1 = pal.isLight ? 0.94 : 0.3;
 					fillGrad.addColorStopRGBA(0, 1, 1, 1, w0);
@@ -290,10 +290,20 @@
 		}
 	}
 
+	let pendingDraw = false;
+
 	const attachMeter = setup((widget: any) => {
 		area = widget;
 		widget.set_draw_func?.(draw);
+		const scope = new SignalScope();
+		scope.connect(widget, 'map', () => {
+			if (pendingDraw) {
+				pendingDraw = false;
+				widget.queue_draw?.();
+			}
+		});
 		return () => {
+			scope.dispose();
 			widget.set_draw_func?.(null);
 			area = null;
 		};
@@ -304,7 +314,14 @@
 		void orientation;
 		void tone;
 		void desktopStyle.themeRevision;
-		area?.queue_draw?.();
+		const w = area;
+		if (!w) return;
+		if (typeof w.get_mapped === 'function' && !w.get_mapped()) {
+			pendingDraw = true;
+			return;
+		}
+		pendingDraw = false;
+		w.queue_draw?.();
 	});
 </script>
 

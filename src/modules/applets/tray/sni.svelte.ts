@@ -25,7 +25,7 @@ import {
 	type DbusInterfaceSpec,
 	type ExportedDbusService
 } from '#sys/dbus';
-import { existsSync, readJson, writeJson } from '#sys/fs';
+import { exists, readJson, writeJson } from '#sys/fs';
 import { getStateDir } from '#sys/storage';
 import type { ModuleContext } from '#host';
 import type {
@@ -200,26 +200,26 @@ function decodeSniPixmapToRgba(pixmaps: unknown): TrayIconPixmap | null {
 	};
 }
 
-function findIconInThemePath(themePath: string, iconName: string): string | null {
+async function findIconInThemePath(themePath: string, iconName: string): Promise<string | null> {
 	const base = themePath.replace(/\/+$/, '');
 	if (!base || !iconName) return null;
 	for (const ext of ['', '.svg', '.png']) {
 		const candidate = `${base}/${iconName}${ext}`;
-		if (existsSync(candidate)) return candidate;
+		if (await exists(candidate)) return candidate;
 	}
 	return null;
 }
 
-function resolveIconPair(
+async function resolveIconPair(
 	rawIconName: string,
 	iconThemePath: string,
 	rawPixmaps: unknown
-): { iconName: string | null; iconPixmap: TrayIconPixmap | null } {
+): Promise<{ iconName: string | null; iconPixmap: TrayIconPixmap | null }> {
 	const trimmed = rawIconName.trim();
 
 	// 1. Direct file path
 	if (trimmed.startsWith('/')) {
-		if (existsSync(trimmed)) {
+		if (await exists(trimmed)) {
 			return { iconName: trimmed, iconPixmap: null };
 		}
 		// Non-existent file path: fall back to raw pixmap if provided
@@ -230,7 +230,7 @@ function resolveIconPair(
 	}
 
 	// 2. IconThemePath + IconName
-	const themed = findIconInThemePath(iconThemePath.trim(), trimmed);
+	const themed = await findIconInThemePath(iconThemePath.trim(), trimmed);
 	if (themed) {
 		return { iconName: themed, iconPixmap: null };
 	}
@@ -248,19 +248,19 @@ function resolveIconPair(
 	};
 }
 
-function resolveEffectiveIcon(
+async function resolveEffectiveIcon(
 	status: string,
 	iconThemePath: string,
 	iconName: unknown,
 	iconPixmap: unknown,
 	attentionIconName?: unknown,
 	attentionIconPixmap?: unknown
-): { iconName: string | null; iconPixmap: TrayIconPixmap | null } {
+): Promise<{ iconName: string | null; iconPixmap: TrayIconPixmap | null }> {
 	if (status === 'NeedsAttention') {
 		const attName = String(attentionIconName ?? '').trim();
 		const hasAttPix = Array.isArray(attentionIconPixmap) && attentionIconPixmap.length > 0;
 		if (attName || hasAttPix) {
-			const attResolved = resolveIconPair(attName, iconThemePath, attentionIconPixmap);
+			const attResolved = await resolveIconPair(attName, iconThemePath, attentionIconPixmap);
 			if (attResolved.iconName || attResolved.iconPixmap) {
 				return attResolved;
 			}
@@ -863,11 +863,12 @@ class SniTray implements TrayService {
 						this.#getPropSafe<any>(busName, objectPath, 'IconPixmap')
 					]);
 					if (!isCurrent()) return;
-					const resolved = resolveIconPair(
+					const resolved = await resolveIconPair(
 						String(iconRaw ?? ''),
 						String(themeRaw ?? ''),
 						pixmapsRaw
 					);
+					if (!isCurrent()) return;
 					updated.iconName = resolved.iconName;
 					updated.iconPixmap = resolved.iconPixmap;
 				} else if (signalHint === 'NewAttentionIcon') {
@@ -881,7 +882,7 @@ class SniTray implements TrayService {
 					]);
 					if (!isCurrent()) return;
 					updated.status = String(statusRaw ?? updated.status ?? 'Active');
-					const resolved = resolveEffectiveIcon(
+					const resolved = await resolveEffectiveIcon(
 						updated.status,
 						String(themeRaw ?? ''),
 						iconRaw,
@@ -889,6 +890,7 @@ class SniTray implements TrayService {
 						attNameRaw,
 						attPixRaw
 					);
+					if (!isCurrent()) return;
 					updated.iconName = resolved.iconName;
 					updated.iconPixmap = resolved.iconPixmap;
 				} else if (signalHint === 'NewTitle') {
@@ -917,7 +919,7 @@ class SniTray implements TrayService {
 							this.#getPropSafe<any>(busName, objectPath, 'IconPixmap')
 						]);
 						if (!isCurrent()) return;
-						const resolved = resolveEffectiveIcon(
+						const resolved = await resolveEffectiveIcon(
 							nextStatus,
 							String(themeRaw ?? ''),
 							iconRaw,
@@ -925,6 +927,7 @@ class SniTray implements TrayService {
 							attNameRaw,
 							attPixRaw
 						);
+						if (!isCurrent()) return;
 						updated.iconName = resolved.iconName;
 						updated.iconPixmap = resolved.iconPixmap;
 					}
@@ -1007,7 +1010,7 @@ class SniTray implements TrayService {
 			const menuPath =
 				typeof menuRaw === 'string' && menuRaw.startsWith('/') && menuRaw !== '/' ? menuRaw : null;
 			const status = String(props.Status ?? 'Active');
-			const resolvedIcon = resolveEffectiveIcon(
+			const resolvedIcon = await resolveEffectiveIcon(
 				status,
 				String(props.IconThemePath ?? ''),
 				props.IconName,
@@ -1015,6 +1018,7 @@ class SniTray implements TrayService {
 				props.AttentionIconName,
 				props.AttentionIconPixmap
 			);
+			if (!isCurrent()) return;
 
 			this.#itemMap.set(rawId, {
 				id: rawId,

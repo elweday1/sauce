@@ -857,20 +857,20 @@ popover.kit-popover button.kit-menu-item.danger .mat-icon {
 scale trough {
 	background-color: var(--shell-trough-bg, rgba(255, 255, 255, 0.16));
 	border: var(--shell-stroke-width, 1px) solid var(--shell-border);
-	border-radius: 999px;
+	border-radius: var(--shell-radius-pill, 999px);
 	min-height: 6px;
 }
 
 scale highlight {
 	background-color: var(--shell-primary);
-	border-radius: 999px;
+	border-radius: var(--shell-radius-pill, 999px);
 	min-height: 6px;
 }
 
 scale slider {
 	background-color: var(--shell-fg);
 	border: 2px solid var(--shell-border-strong, var(--shell-primary));
-	border-radius: 999px;
+	border-radius: var(--shell-radius-pill, 999px);
 	min-width: 16px;
 	min-height: 16px;
 	box-shadow: none;

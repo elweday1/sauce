@@ -71,7 +71,7 @@ function pickSingleDropAction(Gdk: any, target: any, allowedMask: number): numbe
 	try {
 		dropActions = Number(target?.get_current_drop?.()?.get_actions?.() ?? 0);
 	} catch {
-		dropActions = 0;
+		// ignore unavailable drop action mask
 	}
 	const common = dropActions ? dropActions & allowedMask : allowedMask;
 	for (const candidate of [DA.COPY, DA.MOVE, DA.LINK]) {

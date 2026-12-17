@@ -8,7 +8,7 @@
 	import { onMount } from 'svelte';
 	import type { ModuleContext } from '#host';
 	import { paths, settings } from '#sys/desktop';
-	import { existsSync, listDirSync, readTextSync } from '#sys/fs';
+	import { exists, listDir, readText } from '#sys/fs';
 	import { createRetainedValue, MatIcon, type SelectBoxOption } from '#ui';
 
 	interface CompositorCursorState {
@@ -61,17 +61,17 @@
 		return () => store.dispose();
 	});
 
-	function readTextFile(path: string): string | null {
+	async function readTextFile(path: string): Promise<string | null> {
 		try {
-			return readTextSync(path);
+			return await readText(path);
 		} catch {
 			return null;
 		}
 	}
 
-	function listSubdirs(dirPath: string): string[] {
+	async function listSubdirs(dirPath: string): Promise<string[]> {
 		try {
-			return listDirSync(dirPath)
+			return (await listDir(dirPath))
 				.filter((e) => e.kind === 'directory')
 				.map((e) => e.name);
 		} catch {
@@ -79,7 +79,7 @@
 		}
 	}
 
-	function loadThemes(): void {
+	async function loadThemes(isCancelled: () => boolean): Promise<void> {
 		const home = paths.home();
 		const searchDirs = [
 			...(home ? [`${home}/.local/share/icons`, `${home}/.icons`] : []),
@@ -92,21 +92,30 @@
 		const cursorsOut: SelectBoxOption[] = [];
 
 		for (const rootDir of searchDirs) {
-			for (const name of listSubdirs(rootDir)) {
-				if (name === 'hicolor' || name === 'default' || name === 'locolor') continue;
-				const themePath = `${rootDir}/${name}`;
-				if (existsSync(`${themePath}/cursors`) && !seenCursors.has(name)) {
-					seenCursors.add(name);
-					cursorsOut.push({ value: name, label: name });
-				}
-				const indexTxt = readTextFile(`${themePath}/index.theme`);
-				if (indexTxt && indexTxt.includes('Directories=') && !seenIcons.has(name)) {
-					seenIcons.add(name);
-					const m = indexTxt.match(/^Name=(.+)$/m);
-					iconsOut.push({ value: name, label: (m?.[1] ?? name).trim() });
-				}
-			}
+			if (isCancelled()) return;
+			const subdirs = await listSubdirs(rootDir);
+			await Promise.all(
+				subdirs.map(async (name) => {
+					if (name === 'hicolor' || name === 'default' || name === 'locolor') return;
+					const themePath = `${rootDir}/${name}`;
+					const [hasCursors, indexTxt] = await Promise.all([
+						exists(`${themePath}/cursors`),
+						readTextFile(`${themePath}/index.theme`)
+					]);
+					if (isCancelled()) return;
+					if (hasCursors && !seenCursors.has(name)) {
+						seenCursors.add(name);
+						cursorsOut.push({ value: name, label: name });
+					}
+					if (indexTxt && indexTxt.includes('Directories=') && !seenIcons.has(name)) {
+						seenIcons.add(name);
+						const m = indexTxt.match(/^Name=(.+)$/m);
+						iconsOut.push({ value: name, label: (m?.[1] ?? name).trim() });
+					}
+				})
+			);
 		}
+		if (isCancelled()) return;
 
 		iconsOut.sort((a, b) => a.label.localeCompare(b.label));
 		cursorsOut.sort((a, b) => a.label.localeCompare(b.label));
@@ -143,7 +152,11 @@
 	}
 
 	onMount(() => {
-		loadThemes();
+		let cancelled = false;
+		void loadThemes(() => cancelled);
+		return () => {
+			cancelled = true;
+		};
 	});
 </script>
 

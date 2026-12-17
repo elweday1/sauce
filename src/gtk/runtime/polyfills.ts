@@ -392,7 +392,10 @@ export function installPolyfills(glibOverride?: GLibLike): void {
 				};
 
 				guardScope.connect(win, 'unmap', onWindowUnmapped);
-				guardScope.connect(win, 'destroy', onWindowUnmapped);
+				const Gtk = getGI('Gtk', '4.0');
+				if (!Gtk?.Window || win instanceof Gtk.Window) {
+					guardScope.connect(win, 'destroy', onWindowUnmapped);
+				}
 
 				activeDriver = { cancel: cancelTick };
 				tickId = win.add_tick_callback((_w: any, clock: any) => {

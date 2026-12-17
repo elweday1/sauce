@@ -749,12 +749,22 @@ export async function bootShellHost(options: BootShellOptions): Promise<void> {
 	// Built-in generic `popouts` (emits opaque `surface:close-all`) & `config` IPC targets
 	const restrictedIpc = Boolean(options.allowedIpcEndpoints);
 	if (!restrictedIpc || options.allowedIpcEndpoints?.popouts) {
-		const disposePopoutsIpc = host.ipc.registerTarget('popouts', {
-			closeAll: () => {
-				host.emit('surface:close-all');
-				return 'closed';
+		const disposePopoutsIpc = host.ipc.registerTarget(
+			'popouts',
+			{
+				closeAll: () => {
+					host.emit('surface:close-all');
+					return 'closed';
+				}
+			},
+			{
+				closeAll: {
+					label: 'Close All Popouts',
+					description: 'Dismiss all open popout surfaces and menus',
+					phrases: ['close popouts', 'close all popouts', 'dismiss popouts']
+				}
 			}
-		});
+		);
 		lifecycleScope.add(disposePopoutsIpc);
 	}
 
@@ -770,49 +780,69 @@ export async function bootShellHost(options: BootShellOptions): Promise<void> {
 		() => Date.now() < suppressConfigWatchUntil
 	);
 
-	// 7b. Live hot-reload watcher for drop-in userspace modules (`$SAUCE_MODULES_DIR` + `~/.config/shell/modules/`)
+	// 7b. Live hot-reload watcher for drop-in userspace modules (`$SAUCE_MODULES_DIR`, `~/.config/shell/modules/`, `~/.local/share/sauce/modules/`)
 	if (!cli.only) {
 		const userModWatcher = HostModule.watchUserspaceModules({
 			host,
-			roots: [...envModuleRoots, userConfigModulesDir],
+			roots: [...envModuleRoots, userConfigModulesDir, userDataModulesDir],
 			onWarn: (msg) => console.warn(msg)
 		});
 		lifecycleScope.add(() => userModWatcher.dispose());
 	}
 
 	if (!restrictedIpc || options.allowedIpcEndpoints?.config) {
-		const disposeConfigIpc = host.ipc.registerTarget('config', {
-			path: () => configPath,
-			validate: () => {
-				const res = loadHostConfig(configPath);
-				return {
-					ok: res.ok,
-					path: configPath,
-					includedFiles: res.includedFiles,
-					errors: res.errors,
-					warnings: res.warnings
-				};
-			},
-			reload: async () => {
-				const res = loadHostConfig(configPath);
-				if (res.errors.length === 0) {
-					updateWatchedConfigFiles(res.includedFiles);
-					const nextCfg = applyCliOverrides(
-						mergeDefaultPresetIfNeeded(res.config, cli, options.defaultPresetConfig),
-						cli
-					);
-					await host.applyConfig(nextCfg);
+		const disposeConfigIpc = host.ipc.registerTarget(
+			'config',
+			{
+				path: () => configPath,
+				validate: () => {
+					const res = loadHostConfig(configPath);
+					return {
+						ok: res.ok,
+						path: configPath,
+						includedFiles: res.includedFiles,
+						errors: res.errors,
+						warnings: res.warnings
+					};
+				},
+				reload: async () => {
+					const res = loadHostConfig(configPath);
+					if (res.errors.length === 0) {
+						updateWatchedConfigFiles(res.includedFiles);
+						const nextCfg = applyCliOverrides(
+							mergeDefaultPresetIfNeeded(res.config, cli, options.defaultPresetConfig),
+							cli
+						);
+						await host.applyConfig(nextCfg);
+					}
+					return {
+						ok: res.ok,
+						applied: res.errors.length === 0,
+						path: configPath,
+						includedFiles: res.includedFiles,
+						errors: res.errors,
+						warnings: res.warnings
+					};
 				}
-				return {
-					ok: res.ok,
-					applied: res.errors.length === 0,
-					path: configPath,
-					includedFiles: res.includedFiles,
-					errors: res.errors,
-					warnings: res.warnings
-				};
+			},
+			{
+				path: {
+					label: 'Config File Path',
+					description: 'Return the active settings.json path',
+					bindable: false
+				},
+				validate: {
+					label: 'Validate Settings File',
+					description: 'Parse and validate settings.json without applying changes',
+					bindable: false
+				},
+				reload: {
+					label: 'Reload Settings File',
+					description: 'Reload and hot-apply settings.json from disk',
+					bindable: false
+				}
 			}
-		});
+		);
 		lifecycleScope.add(disposeConfigIpc);
 	}
 
@@ -967,7 +997,7 @@ export async function bootShellHost(options: BootShellOptions): Promise<void> {
 						} catch {
 							// ignore
 						}
-						// Sync compositor animations (`niri-cfg animations set`)
+						// Sync compositor animations via normalized event bus
 						host.emit('compositor:set-animations', {
 							off: nextState.reduceMotion,
 							slowdown: nextState.reduceMotion ? 1 : cfgScale

@@ -762,38 +762,59 @@ export class HostHooksRunner {
 	}
 
 	private registerIpc(): void {
-		const disposeIpc = this.host.ipc.registerTarget('hooks', {
-			list: () => ({
-				config: this.list(),
-				js: this.listJsHooks(),
-				hooksDir: this.hooksDir
-			}),
-			reload: async () => {
-				const loaded = await this.reloadJsHooks();
-				return { ok: true, count: loaded.length, hooks: loaded };
-			},
-			emit: (eventName?: string, rawPayload?: string) => {
-				const clean = (eventName ?? '').trim();
-				if (!clean) {
-					throw new Error('Usage: hooks emit <user:event> [jsonPayload]');
-				}
-				if (!clean.startsWith('user:') || clean.length <= 'user:'.length) {
-					throw new Error(
-						`Security policy: IPC hooks.emit is restricted to the "user:" event namespace (got "${clean}").`
-					);
-				}
-				let payload: unknown = { timestamp: Date.now() };
-				if (rawPayload && rawPayload.trim()) {
-					try {
-						payload = JSON.parse(rawPayload);
-					} catch {
-						payload = { value: rawPayload };
+		const disposeIpc = this.host.ipc.registerTarget(
+			'hooks',
+			{
+				list: () => ({
+					config: this.list(),
+					js: this.listJsHooks(),
+					hooksDir: this.hooksDir
+				}),
+				reload: async () => {
+					const loaded = await this.reloadJsHooks();
+					return { ok: true, count: loaded.length, hooks: loaded };
+				},
+				emit: (eventName?: string, rawPayload?: string) => {
+					const clean = (eventName ?? '').trim();
+					if (!clean) {
+						throw new Error('Usage: hooks emit <user:event> [jsonPayload]');
 					}
+					if (!clean.startsWith('user:') || clean.length <= 'user:'.length) {
+						throw new Error(
+							`Security policy: IPC hooks.emit is restricted to the "user:" event namespace (got "${clean}").`
+						);
+					}
+					let payload: unknown = { timestamp: Date.now() };
+					if (rawPayload && rawPayload.trim()) {
+						try {
+							payload = JSON.parse(rawPayload);
+						} catch {
+							payload = { value: rawPayload };
+						}
+					}
+					this.host.emit(clean, payload);
+					return { emitted: clean };
 				}
-				this.host.emit(clean, payload);
-				return { emitted: clean };
+			},
+			{
+				list: {
+					label: 'List Hooks',
+					description: 'List configured shell hooks and loaded JS hook modules',
+					bindable: false
+				},
+				reload: {
+					label: 'Reload Hooks',
+					description: 'Reload user JS hook scripts from the hooks directory',
+					bindable: false
+				},
+				emit: {
+					label: 'Emit User Hook Event',
+					description: 'Emit a user:* event onto the shell event bus',
+					argsHint: '<user:event> [jsonPayload]',
+					bindable: false
+				}
 			}
-		});
+		);
 		this.unsubs.push(disposeIpc);
 	}
 }

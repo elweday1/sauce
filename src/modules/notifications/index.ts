@@ -6,12 +6,112 @@
  * zero session provider required!).
  */
 
-import { defineSettings, live, owned, type ModuleBehavior, type ModuleContext } from '#host';
+import {
+	defineSettings,
+	live,
+	owned,
+	type IpcActionMetaMap,
+	type ModuleBehavior,
+	type ModuleContext
+} from '#host';
 import { call, packVariant, t } from '#sys/dbus';
 import type { FocusModeId, NotificationsContract } from './deps.types.ts';
 import { ephemeralStore } from './ephemeral-store.svelte.ts';
 import { notificationsDaemonModule } from './daemon-provider.svelte.ts';
 import { notifStore } from './state.svelte.ts';
+
+const OSD_IPC_META: IpcActionMetaMap = {
+	show: {
+		label: 'Show OSD Meter',
+		description: 'Display a custom OSD meter with icon, label, and optional value',
+		argsHint: '<icon> <label> [value]',
+		bindable: false
+	},
+	hide: {
+		label: 'Hide OSD Meter',
+		description: 'Hide the currently visible OSD meter',
+		bindable: false
+	},
+	status: {
+		label: 'OSD Status',
+		description: 'Report active OSD meter and registered alert sources',
+		bindable: false
+	},
+	sources: {
+		label: 'List OSD Sources',
+		description: 'List configurable OSD and toast alert sources',
+		bindable: false
+	},
+	enable: {
+		label: 'Enable OSD Source',
+		description: 'Enable an OSD or toast alert source by id',
+		argsHint: '<source-id>',
+		bindable: false
+	},
+	disable: {
+		label: 'Disable OSD Source',
+		description: 'Silence an OSD or toast alert source by id',
+		argsHint: '<source-id>',
+		bindable: false
+	},
+	toggle: {
+		label: 'Toggle OSD Source',
+		description: 'Toggle an OSD or toast alert source by id',
+		argsHint: '<source-id>',
+		bindable: true
+	},
+	toast: {
+		label: 'Show Toast',
+		description: 'Display a transient toast banner with optional level and action',
+		argsHint: '<title> [body] [info|success|warn|error] [actionLabel]',
+		bindable: false
+	}
+};
+
+const NOTIFICATIONS_IPC_META: IpcActionMetaMap = {
+	toggle: {
+		label: 'Toggle Notification Center',
+		description: 'Open or close the notification center drawer',
+		bindable: true,
+		phrases: ['toggle notifications', 'notification center', 'open notifications']
+	},
+	dnd: {
+		label: 'Do Not Disturb',
+		description: 'Enable, disable, or toggle Do Not Disturb with optional duration in minutes',
+		argsHint: '[on|off|toggle] [minutes]',
+		bindable: true,
+		phrases: ['do not disturb', 'toggle dnd', 'mute notifications']
+	},
+	focus: {
+		label: 'Set Focus Mode',
+		description: 'Switch notification focus mode (none, dnd, work, gaming, presentation, sleep)',
+		argsHint: '[mode]',
+		bindable: true,
+		phrases: ['focus mode', 'set focus mode']
+	},
+	clear: {
+		label: 'Clear Notifications',
+		description: 'Clear all notifications with undo support',
+		bindable: true,
+		phrases: ['clear notifications', 'dismiss all notifications']
+	},
+	undo: {
+		label: 'Undo Clear Notifications',
+		description: 'Restore recently cleared notifications',
+		bindable: true
+	},
+	dismiss: {
+		label: 'Dismiss Notification',
+		description: 'Dismiss a single notification by id',
+		argsHint: '<id>',
+		bindable: false
+	},
+	status: {
+		label: 'Notification Status',
+		description: 'Report notification counts, DND, focus mode, and per-app rules',
+		bindable: false
+	}
+};
 
 export const notificationsModule: ModuleBehavior = {
 	surfaces: {
@@ -234,7 +334,8 @@ export const notificationsModule: ModuleBehavior = {
 					return { shown: true, title, level: lvl };
 				}
 			},
-			'osd'
+			'osd',
+			OSD_IPC_META
 		);
 		const unsubToggle = ctx.on('notifications:toggle', () => {
 			notifStore.toggleCenter();
@@ -301,7 +402,7 @@ export const notificationsModule: ModuleBehavior = {
 	},
 
 	ipc(ctx: ModuleContext) {
-		return {
+		const handlers = {
 			toggle() {
 				const open = notifStore.toggleCenter();
 				return { open };
@@ -362,6 +463,12 @@ export const notificationsModule: ModuleBehavior = {
 				};
 			}
 		};
+
+		if (ctx.registerIpc) {
+			ctx.registerIpc(handlers, ctx.id || 'notifications', NOTIFICATIONS_IPC_META);
+			return {};
+		}
+		return handlers;
 	}
 };
 

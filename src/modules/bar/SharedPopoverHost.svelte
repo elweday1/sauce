@@ -73,19 +73,6 @@
 
 	const MAX_KEPT_PANELS = 5;
 	const PREMOUNT_PRIORITY_IDS = ['control-center', 'notifications'];
-	const PREWARM_CHUNK_IDS = [
-		'control-center',
-		'notifications',
-		'battery',
-		'sysmon',
-		'weather',
-		'audio',
-		'wifi',
-		'bluetooth',
-		'media',
-		'dash',
-		'calendar'
-	];
 	const LOADING_STACK_NAME = '__loading';
 
 	function isKeptPriority(id: string): boolean {
@@ -776,10 +763,7 @@
 		const currentBarIds = untrack(() => [...barModuleIds]);
 		const orderedPriority = [
 			...PREMOUNT_PRIORITY_IDS,
-			...currentBarIds.filter((id) => !PREMOUNT_PRIORITY_IDS.includes(id)),
-			...PREWARM_CHUNK_IDS.filter(
-				(id) => !PREMOUNT_PRIORITY_IDS.includes(id) && !currentBarIds.includes(id)
-			)
+			...currentBarIds.filter((id) => !PREMOUNT_PRIORITY_IDS.includes(id))
 		];
 		const priorityMods = orderedPriority
 			.map((id) => allPanelMods.find((m) => m.id === id))

@@ -10,6 +10,7 @@
 
 import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -34,10 +35,12 @@ function resolveEnvDirs() {
 	const cacheHome = process.env.XDG_CACHE_HOME || path.join(home, '.cache');
 	return {
 		home,
+		userConfigDir: path.join(cfgHome, 'shell'),
 		userConfigModules: path.join(cfgHome, 'shell', 'modules'),
 		userDataModules: path.join(dataHome, 'sauce', 'modules'),
 		systemModules: '/usr/share/sauce/modules',
 		shippedModules: path.join(ROOT, 'dist', 'modules'),
+		builtinSourceModules: path.join(ROOT, 'src', 'modules'),
 		compiledCacheDir: path.join(cacheHome, 'sauce', 'compiled-modules')
 	};
 }
@@ -330,6 +333,190 @@ export async function cmdModuleAdd(args = []) {
 	}
 }
 
+function resolveModuleSearchRoots(dirs) {
+	const out = [];
+	const pushRoot = (raw) => {
+		if (!raw) return;
+		const expanded = raw.startsWith('~/')
+			? path.join(dirs.home, raw.slice(2))
+			: raw === '~'
+				? dirs.home
+				: raw;
+		const resolved = path.resolve(expanded);
+		if (!out.includes(resolved)) out.push(resolved);
+	};
+
+	for (const envKey of ['SAUCE_MODULES_DIR', 'SHELL_MODULES_DIR']) {
+		const rawVal = process.env[envKey];
+		if (!rawVal) continue;
+		for (const part of rawVal.split(':')) {
+			const trimmed = part.trim();
+			if (trimmed) pushRoot(trimmed);
+		}
+	}
+	pushRoot(dirs.userConfigModules);
+	pushRoot(dirs.userDataModules);
+	pushRoot(dirs.systemModules);
+	pushRoot(dirs.shippedModules);
+	pushRoot(dirs.builtinSourceModules);
+	return out;
+}
+
+async function isMatchingModuleDir(dirPath, modId) {
+	if (!fsSync.existsSync(dirPath)) return false;
+	try {
+		if (!fsSync.statSync(dirPath).isDirectory()) return false;
+	} catch {
+		return false;
+	}
+	const manifestPath = path.join(dirPath, 'manifest.json');
+	const hasEntry = Boolean(findEntrypointInDir(dirPath));
+	if (fsSync.existsSync(manifestPath)) {
+		try {
+			const parsed = JSON.parse(await fs.readFile(manifestPath, 'utf8'));
+			if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+				const id = typeof parsed.id === 'string' && parsed.id.trim() ? parsed.id.trim() : path.basename(dirPath);
+				return id === modId && (hasEntry || fsSync.existsSync(manifestPath));
+			}
+		} catch {
+			// Fall back to directory name check if manifest is temporarily invalid
+		}
+	}
+	return path.basename(dirPath) === modId && hasEntry;
+}
+
+async function hasRemainingModuleCopy(modId, dirs) {
+	for (const rootDir of resolveModuleSearchRoots(dirs)) {
+		if (!fsSync.existsSync(rootDir)) continue;
+		if (await isMatchingModuleDir(path.join(rootDir, modId), modId)) {
+			return true;
+		}
+		let entries;
+		try {
+			entries = await fs.readdir(rootDir, { withFileTypes: true });
+		} catch {
+			continue;
+		}
+		for (const ent of entries) {
+			if (!ent.isDirectory() || ent.name.startsWith('.') || SKIP_DOCTOR_DIRS.has(ent.name)) continue;
+			const groupDir = path.join(rootDir, ent.name);
+			if (fsSync.existsSync(path.join(groupDir, 'manifest.json')) || findEntrypointInDir(groupDir)) {
+				if (await isMatchingModuleDir(groupDir, modId)) return true;
+				continue;
+			}
+			let subEntries;
+			try {
+				subEntries = await fs.readdir(groupDir, { withFileTypes: true });
+			} catch {
+				continue;
+			}
+			for (const sub of subEntries) {
+				if (!sub.isDirectory() || sub.name.startsWith('.') || SKIP_DOCTOR_DIRS.has(sub.name)) continue;
+				if (await isMatchingModuleDir(path.join(groupDir, sub.name), modId)) {
+					return true;
+				}
+			}
+		}
+	}
+	return false;
+}
+
+async function notifyRunningDaemon(target, fn, args = [], timeoutMs = 600) {
+	const envSock = process.env.SHELL_IPC_SOCK;
+	const rtDir = process.env.XDG_RUNTIME_DIR;
+	const sockPath = envSock || (rtDir ? path.join(rtDir, 'shell.sock') : '');
+	if (!sockPath || !fsSync.existsSync(sockPath)) {
+		return false;
+	}
+
+	return await new Promise((resolve) => {
+		let settled = false;
+		const finish = (ok) => {
+			if (settled) return;
+			settled = true;
+			clearTimeout(timer);
+			try {
+				sock.destroy();
+			} catch {
+				// ignore
+			}
+			resolve(ok);
+		};
+
+		let sock;
+		const timer = setTimeout(() => finish(false), timeoutMs);
+		timer.unref?.();
+		try {
+			sock = net.createConnection({ path: sockPath });
+		} catch {
+			finish(false);
+			return;
+		}
+
+		let buf = '';
+		sock.on('connect', () => {
+			try {
+				sock.write(`${JSON.stringify({ target, fn, args })}\n`);
+			} catch {
+				finish(false);
+			}
+		});
+		sock.on('data', (chunk) => {
+			buf += chunk.toString('utf8');
+			const nl = buf.indexOf('\n');
+			if (nl >= 0) {
+				try {
+					const parsed = JSON.parse(buf.slice(0, nl).trim());
+					finish(Boolean(parsed?.ok));
+				} catch {
+					finish(false);
+				}
+			}
+		});
+		sock.on('error', () => finish(false));
+		sock.on('end', () => finish(false));
+	});
+}
+
+async function removeModuleFromUserSettings(userConfigDir, modId) {
+	const updatedFiles = [];
+	for (const fileName of ['settings.json', 'config.json']) {
+		const cfgPath = path.join(userConfigDir, fileName);
+		if (!fsSync.existsSync(cfgPath)) continue;
+		let parsed;
+		try {
+			const raw = await fs.readFile(cfgPath, 'utf8');
+			if (!raw.trim()) continue;
+			parsed = JSON.parse(raw);
+		} catch {
+			continue;
+		}
+		if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+		const doc =
+			typeof parsed.$version === 'number' &&
+			parsed.data &&
+			typeof parsed.data === 'object' &&
+			!Array.isArray(parsed.data)
+				? parsed.data
+				: parsed;
+		if (!doc.modules || typeof doc.modules !== 'object' || Array.isArray(doc.modules)) continue;
+		if (!Object.hasOwn(doc.modules, modId)) continue;
+
+		const entry = doc.modules[modId];
+		const wasEnabled =
+			entry === true ||
+			(entry && typeof entry === 'object' && !Array.isArray(entry) && entry.enabled !== false);
+		if (!wasEnabled) continue;
+
+		delete doc.modules[modId];
+		const tmpPath = `${cfgPath}.tmp.${process.pid}.${Date.now()}`;
+		await fs.writeFile(tmpPath, `${JSON.stringify(parsed, null, 2)}\n`, 'utf8');
+		await fs.rename(tmpPath, cfgPath);
+		updatedFiles.push(cfgPath);
+	}
+	return updatedFiles;
+}
+
 /**
  * Uninstalls a userspace module from config/data module roots and evicts its compiled cache.
  */
@@ -381,6 +568,14 @@ export async function cmdModuleRemove(args = []) {
 
 	const cacheEntry = path.join(dirs.compiledCacheDir, safeCacheId(modId));
 	await fs.rm(cacheEntry, { recursive: true, force: true });
+
+	const fallbackExists = await hasRemainingModuleCopy(modId, dirs);
+	if (fallbackExists) {
+		await notifyRunningDaemon('host', 'reload', [modId], 600);
+	} else {
+		await notifyRunningDaemon('host', 'disable', [modId], 600);
+		await removeModuleFromUserSettings(dirs.userConfigDir, modId);
+	}
 
 	console.log(`[sauce] Removed userspace module "${modId}" (${removed.join(', ')})`);
 	return { id: modId, removed };

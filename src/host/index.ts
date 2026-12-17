@@ -3018,21 +3018,34 @@ export class ShellHost {
 		return handle;
 	}
 
+	/** Checks whether `id` is currently available in built-in registrations or any module root. */
+	hasModule(id: string): boolean {
+		return this.loader.hasModule(id, { bustCache: true });
+	}
+
 	/** Dynamically disables and stops a module, sweeping orphaned children & auto-resolved services. */
 	async disableModule(id: string): Promise<void> {
-		if (this.protectedModules.has(id)) {
-			throw new Error(`Security policy forbids disabling protected module "${id}".`);
-		}
-		const prev = this._config.modules[id];
-		this._config.modules[id] = {
-			enabled: false,
-			...(prev?.from ? { from: prev.from } : {}),
-			options: { ...(prev?.options ?? {}) }
-		};
+		return this.withModuleLock(id, async () => {
+			if (this.protectedModules.has(id)) {
+				throw new Error(`Security policy forbids disabling protected module "${id}".`);
+			}
+			const prev = this._config.modules[id];
+			const wasActive = this.activeModules.has(id);
+			const wasFailed = this.failedModules.has(id);
+			this.loader.invalidateCache();
+			if (prev || wasActive || wasFailed || this.loader.hasModule(id)) {
+				this._config.modules[id] = {
+					enabled: false,
+					...(prev?.from ? { from: prev.from } : {}),
+					options: { ...(prev?.options ?? {}) }
+				};
+			}
 
-		await this.stopSingleModule(id);
-		await this.sweepOrphanedModules();
-		this.emit('host:module-disabled', { id });
+			this.failedModules.delete(id);
+			await this.stopSingleModule(id);
+			await this.sweepOrphanedModules();
+			this.emit('host:module-disabled', { id });
+		});
 	}
 
 	/**

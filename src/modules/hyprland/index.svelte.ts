@@ -1008,6 +1008,7 @@ class HyprlandCompositorProvider implements CompositorContract {
 			backend: 'hyprland',
 			isFullscreen: this.isFullscreen,
 			overviewOpen: false,
+			overviewSupported: false,
 			keyboardLayouts: this.#keyboardNames,
 			keyboardLayoutIdx: this.#keyboardIdx,
 			screencasting: false,

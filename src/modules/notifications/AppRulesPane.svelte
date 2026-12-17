@@ -111,6 +111,7 @@
 				class="m3-seg-btn"
 				focusable
 				sensitive={Boolean(newAppName.trim())}
+				aria-label={newAppName.trim() ? `Mute ${newAppName.trim()}` : 'Mute application'}
 				onclick={() => void addMutedApp()}
 			>
 				<label label="Mute" />
@@ -119,6 +120,7 @@
 				class="m3-seg-btn"
 				focusable
 				sensitive={Boolean(newAppName.trim())}
+				aria-label={newAppName.trim() ? `Bypass Do Not Disturb for ${newAppName.trim()}` : 'Bypass Do Not Disturb for application'}
 				onclick={() => void addBypassApp()}
 			>
 				<label label="Bypass DND" />

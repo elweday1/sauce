@@ -386,7 +386,7 @@
 									class="shell-chip sm"
 									class:on={selected}
 									focusable
-									accessible-role="tab"
+									role="tab"
 									aria-selected={selected}
 									aria-label={`Category ${cat}`}
 									onclick={() => {

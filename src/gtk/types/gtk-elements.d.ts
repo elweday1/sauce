@@ -38,6 +38,7 @@ export interface GtkCommonAttributes {
 	"margin-x"?: number;
 	"margin-y"?: number;
 	cursor?: string;
+	role?: string;
 	"accessible-role"?: string;
 	"aria-label"?: string;
 	"aria-labelledby"?: string;

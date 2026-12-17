@@ -197,12 +197,13 @@ export const dockModule: ModuleBehavior<Record<string, unknown>> = {
 
 		dockStore.configure(ctx.config, ctx, compositor, inputMode, thumbs, audio);
 
-		ctx.on('host:setting-changed', (ev) => {
+		const offSettingChanged = ctx.on('host:setting-changed', (ev) => {
 			if (ev.moduleId !== 'dock') return;
 			dockStore.updateConfig(ctx.config);
 		});
 
 		return () => {
+			offSettingChanged();
 			(compositor as unknown as { dispose?: () => void }).dispose?.();
 			dockStore.teardown();
 		};

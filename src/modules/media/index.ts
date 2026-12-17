@@ -7,7 +7,13 @@
  */
 
 import type { MediaContract, MediaLoopStatus } from './deps.types.ts';
-import { defineSettings, owned, type ModuleBehavior, type ModuleContext } from '#host';
+import {
+	defineSettings,
+	owned,
+	type IpcActionMetaMap,
+	type ModuleBehavior,
+	type ModuleContext
+} from '#host';
 import { mprisModule } from './mpris-provider.svelte.ts';
 import { disposeCavaSpectrumStream } from './cava-stream.svelte.ts';
 import { disposeMediaLyricsStore, getMediaLyricsStore } from './lyrics-state.svelte.ts';
@@ -89,6 +95,41 @@ function buildMediaStatus(media: MediaContract) {
 		playersCount: media.players.length
 	};
 }
+
+const MEDIA_IPC_META: IpcActionMetaMap = {
+	'play-pause': {
+		label: 'Play / Pause Media',
+		description: 'Toggle playback on the active media player',
+		bindable: true,
+		phrases: ['play pause', 'toggle playback', 'pause media', 'resume music']
+	},
+	next: {
+		label: 'Next Track',
+		description: 'Skip to the next media track',
+		bindable: true,
+		phrases: ['next track', 'skip song']
+	},
+	prev: {
+		label: 'Previous Track',
+		description: 'Return to the previous media track',
+		bindable: true,
+		phrases: ['previous track', 'prev song']
+	},
+	status: {
+		label: 'Media Status',
+		description: 'Report active player, track metadata, and playback position',
+		bindable: false
+	}
+};
+
+const MPRIS_IPC_META: IpcActionMetaMap = {
+	...MEDIA_IPC_META,
+	playPause: {
+		label: 'Play / Pause Media',
+		description: 'Alias for play-pause on the active MPRIS player',
+		bindable: false
+	}
+};
 
 export const mediaModule: ModuleBehavior<MediaConfig> = {
 	surfaces: {
@@ -185,13 +226,18 @@ export const mediaModule: ModuleBehavior<MediaConfig> = {
 				return buildMediaStatus(getMedia());
 			}
 		};
-		ctx.registerIpc?.(
-			{
-				...handlers,
-				playPause: () => handlers['play-pause']()
-			},
-			'mpris'
-		);
+		if (ctx.registerIpc) {
+			ctx.registerIpc(handlers, ctx.id || 'media', MEDIA_IPC_META);
+			ctx.registerIpc(
+				{
+					...handlers,
+					playPause: () => handlers['play-pause']()
+				},
+				'mpris',
+				MPRIS_IPC_META
+			);
+			return {};
+		}
 		return handlers;
 	}
 };

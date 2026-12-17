@@ -1068,6 +1068,7 @@
 						{/each}
 					</box>
 				{/if}
+						</box>
 					</box>
 				</box>
 			</fixed>

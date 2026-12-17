@@ -669,6 +669,8 @@
 				{@attach attachCanvas}
 				accessible-role="status"
 				aria-label={containerAriaLabel}
+				focusable={canSeek && synced}
+				can-focus={canSeek && synced}
 				hexpand
 				vexpand
 				onclick={(e: { offsetY: number }) => {
@@ -685,6 +687,47 @@
 							}
 						}
 					}
+				}}
+				onkeydown={(e: { key: string; preventDefault(): void }) => {
+					if (status !== 'ready') return false;
+					const h = area?.get_height?.() || 240;
+					const maxScroll = Math.max(0, totalContentH - h);
+					if (e.key === 'ArrowDown' || e.key === 'PageDown') {
+						const step = e.key === 'PageDown' ? Math.max(96, h * 0.6) : 44;
+						if (synced) following = false;
+						scrollY = Math.max(0, Math.min(maxScroll, scrollY + step));
+						scrollVy = 0;
+						area?.queue_draw?.();
+						e.preventDefault();
+						return true;
+					}
+					if (e.key === 'ArrowUp' || e.key === 'PageUp') {
+						const step = e.key === 'PageUp' ? Math.max(96, h * 0.6) : 44;
+						if (synced) following = false;
+						scrollY = Math.max(0, Math.min(maxScroll, scrollY - step));
+						scrollVy = 0;
+						area?.queue_draw?.();
+						e.preventDefault();
+						return true;
+					}
+					if ((e.key === 'Enter' || e.key === ' ') && canSeek && synced) {
+						const midY = h * 0.45;
+						const targetHit =
+							(hoveredRowIdx >= 0 ? hitRows[hoveredRowIdx] : undefined) ??
+							hitRows.find((r) => r.y1 >= midY) ??
+							hitRows[0];
+						if (targetHit) {
+							following = true;
+							onseek?.(targetHit.timeSec);
+							if (!paused && mapped) {
+								if (isReducedMotion()) area?.queue_draw?.();
+								else animator.wake();
+							}
+							e.preventDefault();
+							return true;
+						}
+					}
+					return false;
 				}}
 				onscroll={(e: { dy: number; preventDefault(): void }) => {
 					if (status !== 'ready') return false;

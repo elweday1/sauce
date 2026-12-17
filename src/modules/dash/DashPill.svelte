@@ -121,6 +121,11 @@
 		});
 	});
 
+	$effect(() => {
+		void isPaused;
+		dashTools.syncPowerState();
+	});
+
 	const timeStr = $derived(
 		now.toLocaleTimeString(undefined, {
 			hour: '2-digit',

@@ -326,6 +326,7 @@
 					{host}
 					{config}
 					presentation="popover"
+					active={popOpen}
 					onClose={closePopover}
 				/>
 			</popover>

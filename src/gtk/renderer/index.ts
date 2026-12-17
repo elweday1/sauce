@@ -26,4 +26,9 @@ export {
 	resolveWidgetDefinition
 } from './widgets.js';
 
+export {
+	registerWidgetDisposer,
+	type WidgetDisposerFn
+} from './disposers.js';
+
 export type { GtkBackend, GtkWidgetLike, WidgetDefinition, ContainerKind } from './types.js';

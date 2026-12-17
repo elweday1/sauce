@@ -18,7 +18,7 @@
 
 import { call, hasDbusBus, t, type DbusCodec } from '#sys/dbus';
 import { apps, clipboard, env, paths } from '#sys/desktop';
-import { existsSync, listDirSync, readText, readTextSync, stat } from '#sys/fs';
+import { existsSync, listDir, listDirSync, readText, readTextSync, stat } from '#sys/fs';
 import { exec, which } from '#sys/process';
 import {
 	launchDesktopActionInScope,
@@ -3184,29 +3184,30 @@ class UnifiedLauncher implements LauncherService {
 					const lastSlash = expanded.lastIndexOf('/');
 					const dir = lastSlash <= 0 ? '/' : expanded.slice(0, lastSlash);
 					const leaf = expanded.slice(lastSlash + 1);
-					if (existsSync(dir)) {
-						try {
-							const entries = listDirSync(dir);
-							for (const ent of entries) {
-								if (!leaf && ent.name.startsWith('.')) continue;
-								const s = leaf ? fuzzyScore(leaf, ent.name) : ent.kind === 'directory' ? 860 : 820;
-								if (leaf && s <= 0) continue;
-								candidates.push({
-									fullPath: ent.path,
-									name: ent.name,
-									kindHint: ent.kind,
-									score: s + 120
-								});
-							}
-						} catch {
-							// ignore unreadable directory
+					try {
+						const entries = await listDir(dir);
+						if (signal?.aborted) return [];
+						for (const ent of entries) {
+							if (!leaf && ent.name.startsWith('.')) continue;
+							const s = leaf ? fuzzyScore(leaf, ent.name) : ent.kind === 'directory' ? 860 : 820;
+							if (leaf && s <= 0) continue;
+							candidates.push({
+								fullPath: ent.path,
+								name: ent.name,
+								kindHint: ent.kind,
+								score: s + 120
+							});
 						}
+					} catch {
+						// ignore missing or unreadable directory
 					}
 				} else {
 					const qBody = explicitPrefix ? trimmed.replace(/^(?:f|file):/i, '').trim() : trimmed;
 					if (!qBody) {
 						try {
-							for (const ent of listDirSync(home)) {
+							const entries = await listDir(home);
+							if (signal?.aborted) return [];
+							for (const ent of entries) {
 								if (ent.name.startsWith('.')) continue;
 								candidates.push({
 									fullPath: ent.path,

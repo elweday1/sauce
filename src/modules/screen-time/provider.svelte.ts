@@ -396,6 +396,19 @@ export class ScreenTimeProvider implements ScreenTimeContract {
 					this.sampleNow(nowMs);
 					this.#syncTimerState();
 				}),
+				this.#ctx.on('session:idle-stage', (ev) => {
+					const stage = (ev as { stage?: string } | null)?.stage;
+					if (stage === 'dpms' || stage === 'lock') {
+						this.sampleNow();
+						this.#syncTimerState();
+					}
+				}),
+				this.#ctx.on('session:idle-resumed', () => {
+					const nowMs = this.#now();
+					this.#lastTickMs = nowMs;
+					this.sampleNow(nowMs);
+					this.#syncTimerState();
+				}),
 				this.#ctx.on('host:setting-changed', (ev) => {
 					const modId = (ev as { moduleId?: unknown } | null)?.moduleId;
 					if (modId === 'screen-time' || modId === this.#ctx?.id) {
@@ -405,7 +418,7 @@ export class ScreenTimeProvider implements ScreenTimeContract {
 			);
 		}
 
-		// Reactively observe both active window changes and active window-decorator site transitions
+		// Reactively observe active window changes, decorator site transitions, and session idle state
 		try {
 			this.#effectCleanup = $effect.root(() => {
 				$effect(() => {
@@ -421,6 +434,20 @@ export class ScreenTimeProvider implements ScreenTimeContract {
 						if (this.#started) {
 							this.sampleNow();
 						}
+					});
+				});
+				$effect(() => {
+					const sess = this.#ctx?.useOptional<SessionContract>('session');
+					const blocked = Boolean(sess?.locked || sess?.dpmsOff || sess?.suspended);
+					untrack(() => {
+						if (!this.#started) return;
+						if (blocked) {
+							this.sampleNow();
+						} else {
+							this.#lastTickMs = this.#now();
+							this.sampleNow(this.#lastTickMs);
+						}
+						this.#syncTimerState();
 					});
 				});
 			});
@@ -492,7 +519,7 @@ export class ScreenTimeProvider implements ScreenTimeContract {
 	}
 
 	#syncTimerState(): void {
-		if (!this.#started || this.#isIdleBlocked()) {
+		if (!this.#started || this.#isIdleBlocked() || !this.#activeTarget) {
 			this.#stopTimer();
 			return;
 		}

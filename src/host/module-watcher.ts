@@ -19,8 +19,10 @@ export interface UserspaceModuleWatcherHost {
 	};
 	getActiveModule(id: string): unknown;
 	isModuleProtected(id: string): boolean;
+	hasModule?(id: string): boolean;
 	reloadModule(id: string): Promise<unknown>;
 	enableModule(id: string): Promise<unknown>;
+	disableModule?(id: string): Promise<unknown>;
 	emit(event: any, payload: any): void;
 }
 
@@ -135,15 +137,30 @@ export function watchUserspaceModules(
 
 	let disposed = false;
 	const dirDisposers = new Map<string, () => void>();
+	const dirToModuleId = new Map<string, string>();
 	const pendingTimers = new Map<string, ReturnType<typeof setTimeout>>();
 	const inFlight = new Set<string>();
-	const rerunQueued = new Set<string>();
+	const queuedActions = new Map<string, 'reload' | 'remove'>();
 	const failedModules = new Set<string>();
+
+	const scheduleQueuedAction = (moduleId: string): void => {
+		if (disposed) return;
+		const nextAction = queuedActions.get(moduleId);
+		if (!nextAction) return;
+		queuedActions.delete(moduleId);
+		if (nextAction === 'remove') {
+			scheduleModuleRemoval(moduleId);
+		} else {
+			scheduleModuleReload(moduleId);
+		}
+	};
 
 	const triggerModuleReload = async (moduleId: string): Promise<void> => {
 		if (disposed) return;
 		if (inFlight.has(moduleId)) {
-			rerunQueued.add(moduleId);
+			if (queuedActions.get(moduleId) !== 'remove') {
+				queuedActions.set(moduleId, 'reload');
+			}
 			return;
 		}
 		inFlight.add(moduleId);
@@ -201,9 +218,50 @@ export function watchUserspaceModules(
 			});
 		} finally {
 			inFlight.delete(moduleId);
-			if (!disposed && rerunQueued.delete(moduleId)) {
-				scheduleModuleReload(moduleId);
+			scheduleQueuedAction(moduleId);
+		}
+	};
+
+	const triggerModuleRemoval = async (moduleId: string): Promise<void> => {
+		if (disposed) return;
+		if (inFlight.has(moduleId)) {
+			queuedActions.set(moduleId, 'remove');
+			return;
+		}
+		inFlight.add(moduleId);
+		try {
+			if (opts.host.isModuleProtected(moduleId)) {
+				warn(`[shell] Skipping removal action for protected userspace module "${moduleId}".`);
+				return;
 			}
+
+			const isActive = Boolean(opts.host.getActiveModule(moduleId));
+			const isEnabledInConfig = isConfiguredEnabled(opts.host.config.modules[moduleId]);
+			const hadFailed = failedModules.has(moduleId);
+			const hasFallback =
+				typeof opts.host.hasModule === 'function' ? opts.host.hasModule(moduleId) : false;
+
+			if (hasFallback) {
+				if (isActive || (hadFailed && isEnabledInConfig)) {
+					await opts.host.reloadModule(moduleId);
+					failedModules.delete(moduleId);
+				}
+				return;
+			}
+
+			failedModules.delete(moduleId);
+			if (
+				(isActive || isEnabledInConfig || hadFailed) &&
+				typeof opts.host.disableModule === 'function'
+			) {
+				await opts.host.disableModule(moduleId);
+			}
+		} catch (err) {
+			const message = err instanceof Error ? err.message : String(err);
+			warn(`[shell] Removal cleanup failed for userspace module "${moduleId}": ${message}`);
+		} finally {
+			inFlight.delete(moduleId);
+			scheduleQueuedAction(moduleId);
 		}
 	};
 
@@ -218,12 +276,35 @@ export function watchUserspaceModules(
 		pendingTimers.set(moduleId, timer);
 	};
 
+	const scheduleModuleRemoval = (moduleId: string): void => {
+		if (disposed || !moduleId || moduleId.startsWith('.')) return;
+		const prev = pendingTimers.get(moduleId);
+		if (prev) clearTimeout(prev);
+		if (queuedActions.get(moduleId) === 'reload') {
+			queuedActions.set(moduleId, 'remove');
+		}
+		const timer = setTimeout(() => {
+			pendingTimers.delete(moduleId);
+			void triggerModuleRemoval(moduleId);
+		}, debounceMs);
+		pendingTimers.set(moduleId, timer);
+	};
+
 	const deferredDisposers = new Map<string, () => void>();
 
-	const disposeSubtree = (prefixPath: string): void => {
+	const disposeSubtree = (prefixPath: string): string[] => {
 		const normalized = prefixPath.replace(/\/+$/, '');
-		if (!normalized) return;
+		if (!normalized) return [];
 		const slashPrefix = `${normalized}/`;
+		const removedModuleIds: string[] = [];
+		for (const [modDir, modId] of [...dirToModuleId.entries()]) {
+			if (modDir === normalized || modDir.startsWith(slashPrefix)) {
+				dirToModuleId.delete(modDir);
+				if (modId && !removedModuleIds.includes(modId)) {
+					removedModuleIds.push(modId);
+				}
+			}
+		}
 		for (const [key, disposeFn] of [...dirDisposers.entries()]) {
 			if (key === normalized || key.startsWith(slashPrefix)) {
 				dirDisposers.delete(key);
@@ -234,6 +315,7 @@ export function watchUserspaceModules(
 				}
 			}
 		}
+		return removedModuleIds;
 	};
 
 	const containsSourceFiles = (dirPath: string): boolean => {
@@ -324,11 +406,14 @@ export function watchUserspaceModules(
 			if (IGNORED_DIRS.has(subName)) return;
 			const subDir = `${groupDir}/${subName}`;
 			if (eventType === 'deleted' || (!fs.isDir(subDir) && dirDisposers.has(subDir))) {
-				disposeSubtree(subDir);
+				for (const removedId of disposeSubtree(subDir)) {
+					scheduleModuleRemoval(removedId);
+				}
 				return;
 			}
 			if (fs.isDir(subDir) && isDropinModuleDir(subDir)) {
 				const modId = resolveWatchModuleId(subDir, subName);
+				dirToModuleId.set(subDir, modId);
 				watchModuleSubtree(rootDir, modId, subDir);
 				scheduleModuleReload(modId);
 				return;
@@ -342,6 +427,7 @@ export function watchUserspaceModules(
 				}
 				dirDisposers.delete(groupDir);
 				const modId = resolveWatchModuleId(groupDir, groupName);
+				dirToModuleId.set(groupDir, modId);
 				watchModuleSubtree(rootDir, modId, groupDir);
 				scheduleModuleReload(modId);
 			}
@@ -353,6 +439,7 @@ export function watchUserspaceModules(
 			const subDir = `${groupDir}/${subName}`;
 			if (fs.isDir(subDir) && isDropinModuleDir(subDir)) {
 				const modId = resolveWatchModuleId(subDir, subName);
+				dirToModuleId.set(subDir, modId);
 				watchModuleSubtree(rootDir, modId, subDir);
 			}
 		}
@@ -368,6 +455,7 @@ export function watchUserspaceModules(
 			if (!fs.isDir(entryDir)) return;
 			if (isDropinModuleDir(entryDir)) {
 				const modId = resolveWatchModuleId(entryDir, entryName);
+				dirToModuleId.set(entryDir, modId);
 				watchModuleSubtree(rootDir, modId, entryDir);
 				if (triggerReload) scheduleModuleReload(modId);
 			} else {
@@ -381,7 +469,9 @@ export function watchUserspaceModules(
 			}
 			const entryPath = `${rootDir}/${entryName}`;
 			if (eventType === 'deleted' || (!fs.isDir(entryPath) && dirDisposers.has(entryPath))) {
-				disposeSubtree(entryPath);
+				for (const removedId of disposeSubtree(entryPath)) {
+					scheduleModuleRemoval(removedId);
+				}
 				return;
 			}
 			inspectTopEntry(entryName, true);
@@ -448,6 +538,8 @@ export function watchUserspaceModules(
 				clearTimeout(timer);
 			}
 			pendingTimers.clear();
+			queuedActions.clear();
+			dirToModuleId.clear();
 			for (const dispose of deferredDisposers.values()) {
 				try {
 					dispose();

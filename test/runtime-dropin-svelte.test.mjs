@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import fsSync from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -862,12 +863,16 @@ test('6. Userspace module CLI (new, add, doctor, remove) manages drop-in modules
 		HOME: process.env.HOME,
 		XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
 		XDG_DATA_HOME: process.env.XDG_DATA_HOME,
-		XDG_CACHE_HOME: process.env.XDG_CACHE_HOME
+		XDG_CACHE_HOME: process.env.XDG_CACHE_HOME,
+		XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR,
+		SHELL_IPC_SOCK: process.env.SHELL_IPC_SOCK
 	};
 	process.env.HOME = homeDir;
 	process.env.XDG_CONFIG_HOME = cfgHome;
 	process.env.XDG_DATA_HOME = dataHome;
 	process.env.XDG_CACHE_HOME = cacheHome;
+	process.env.XDG_RUNTIME_DIR = path.join(tmpDir, 'runtime');
+	delete process.env.SHELL_IPC_SOCK;
 
 	try {
 		await fs.mkdir(homeDir, { recursive: true });
@@ -1616,6 +1621,328 @@ test('13. watchUserspaceModules cleans up deleted subtrees, detects pre-populate
 			watcher.dispose();
 		}
 	} finally {
+		await fs.rm(tmpDir, { recursive: true, force: true });
+	}
+});
+
+test('14. Deleting a watched userspace module dir automatically disables it and unregisters IPC when no fallback exists', async () => {
+	const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'sauce-watch-remove-'));
+	const modRoot = path.join(tmpDir, 'modules');
+	const flatDir = path.join(modRoot, 'removable-mod');
+	const groupDir = path.join(modRoot, 'applets');
+	const groupedDir = path.join(groupDir, 'grouped-removable');
+	const cacheDir = path.join(tmpDir, 'cache');
+	const rt = installMockRuntime();
+
+	try {
+		await fs.mkdir(flatDir, { recursive: true });
+		await fs.writeFile(
+			path.join(flatDir, 'manifest.json'),
+			JSON.stringify({ id: 'removable-mod', apiVersion: HOST_API_VERSION })
+		);
+		await fs.writeFile(
+			path.join(flatDir, 'index.ts'),
+			`export default {
+	start(ctx) {
+		ctx.registerIpc({ ping: () => 'pong-flat' });
+		return () => {};
+	}
+};
+`
+		);
+
+		await fs.mkdir(groupedDir, { recursive: true });
+		await fs.writeFile(
+			path.join(groupedDir, 'manifest.json'),
+			JSON.stringify({ id: 'grouped-removable', apiVersion: HOST_API_VERSION })
+		);
+		await fs.writeFile(
+			path.join(groupedDir, 'index.ts'),
+			`export default {
+	start(ctx) {
+		ctx.registerIpc({ ping: () => 'pong-grouped' });
+		return () => {};
+	}
+};
+`
+		);
+
+		const loader = new ModuleLoader({
+			moduleRoots: [modRoot],
+			compileExternalModule: async (dir, id, bustCache) => {
+				const compiled = await compileUserspaceModule({
+					moduleId: id,
+					moduleDir: dir,
+					cacheDir,
+					forceRecompile: bustCache,
+					loadCompiler: async () => svelteCompiler
+				});
+				return `${pathToFileURL(compiled.entryPath).href}?v=${encodeURIComponent(
+					compiled.importToken ?? compiled.fingerprint
+				)}`;
+			}
+		});
+
+		const cfg = parseHostConfig({
+			mode: 'minimal',
+			modules: { 'removable-mod': true, 'grouped-removable': true }
+		}).config;
+		const host = new ShellHost({ config: cfg, loader, onWarn: () => {}, onError: () => {} });
+		const disabledEvents = [];
+		host.on('host:module-disabled', (ev) => disabledEvents.push(ev.id));
+
+		const listenersByDir = new Map();
+		let watcher;
+		try {
+			await host.start();
+			assert.equal(host.ipc.hasTarget('removable-mod'), true);
+			assert.equal(host.ipc.hasTarget('grouped-removable'), true);
+
+			watcher = watchUserspaceModules({
+				host,
+				roots: [modRoot],
+				debounceMs: 15,
+				watchDir: (dirPath, onChange) => {
+					listenersByDir.set(dirPath, onChange);
+					return () => listenersByDir.delete(dirPath);
+				}
+			});
+
+			const waitDisabled = (id) =>
+				new Promise((resolve) => {
+					const off = host.on('host:module-disabled', (ev) => {
+						if (ev.id === id) {
+							off();
+							resolve(ev);
+						}
+					});
+				});
+
+			// Delete flat userspace module directory
+			const flatDisabledP = waitDisabled('removable-mod');
+			await fs.rm(flatDir, { recursive: true, force: true });
+			listenersByDir.get(modRoot)('removable-mod', 'deleted');
+			assert.equal(listenersByDir.has(flatDir), false, 'Deleted flat module watcher must dispose immediately');
+			await flatDisabledP;
+
+			assert.equal(host.getActiveModule('removable-mod'), undefined);
+			assert.equal(host.ipc.hasTarget('removable-mod'), false);
+			assert.equal(host.config.modules['removable-mod']?.enabled, false);
+			assert.equal(host.hasModule('removable-mod'), false);
+
+			// Delete grouped userspace module directory
+			const groupedDisabledP = waitDisabled('grouped-removable');
+			await fs.rm(groupedDir, { recursive: true, force: true });
+			listenersByDir.get(groupDir)('grouped-removable', 'deleted');
+			assert.equal(listenersByDir.has(groupedDir), false, 'Deleted grouped module watcher must dispose immediately');
+			await groupedDisabledP;
+
+			assert.equal(host.getActiveModule('grouped-removable'), undefined);
+			assert.equal(host.ipc.hasTarget('grouped-removable'), false);
+			assert.equal(host.config.modules['grouped-removable']?.enabled, false);
+			assert.deepEqual(disabledEvents, ['removable-mod', 'grouped-removable']);
+		} finally {
+			watcher?.dispose();
+			await host.stop();
+		}
+	} finally {
+		rt.restore();
+		await fs.rm(tmpDir, { recursive: true, force: true });
+	}
+});
+
+test('15. Deleting a userspace override when a fallback exists calls reloadModule to revert cleanly', async () => {
+	const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'sauce-watch-fallback-'));
+	const userRoot = path.join(tmpDir, 'user-modules');
+	const userModDir = path.join(userRoot, 'overridable');
+	const cacheDir = path.join(tmpDir, 'cache');
+	const rt = installMockRuntime();
+
+	try {
+		await fs.mkdir(userModDir, { recursive: true });
+		await fs.writeFile(
+			path.join(userModDir, 'manifest.json'),
+			JSON.stringify({ id: 'overridable', apiVersion: HOST_API_VERSION })
+		);
+		await fs.writeFile(
+			path.join(userModDir, 'index.ts'),
+			`export default {
+	start(ctx) {
+		ctx.registerIpc({ origin: () => 'user-override' });
+		return () => {};
+	}
+};
+`
+		);
+
+		const loader = new ModuleLoader({
+			moduleRoots: [userRoot],
+			compileExternalModule: async (dir, id, bustCache) => {
+				const compiled = await compileUserspaceModule({
+					moduleId: id,
+					moduleDir: dir,
+					cacheDir,
+					forceRecompile: bustCache,
+					loadCompiler: async () => svelteCompiler
+				});
+				return `${pathToFileURL(compiled.entryPath).href}?v=${encodeURIComponent(
+					compiled.importToken ?? compiled.fingerprint
+				)}`;
+			}
+		});
+		loader.registerModule('overridable', {
+			manifest: { id: 'overridable', apiVersion: HOST_API_VERSION },
+			load: async () => ({
+				start(ctx) {
+					ctx.registerIpc({ origin: () => 'builtin-fallback' });
+				}
+			})
+		});
+
+		const cfg = parseHostConfig({
+			mode: 'minimal',
+			modules: { overridable: true }
+		}).config;
+		const host = new ShellHost({ config: cfg, loader, onWarn: () => {}, onError: () => {} });
+		const disabled = [];
+		host.on('host:module-disabled', (ev) => disabled.push(ev.id));
+
+		const listenersByDir = new Map();
+		let watcher;
+		try {
+			await host.start();
+			const before = await host.ipc.dispatch({ target: 'overridable', method: 'origin', args: [] });
+			assert.equal(before.ok, true);
+			assert.equal(before.result, 'user-override');
+
+			watcher = watchUserspaceModules({
+				host,
+				roots: [userRoot],
+				debounceMs: 15,
+				watchDir: (dirPath, onChange) => {
+					listenersByDir.set(dirPath, onChange);
+					return () => listenersByDir.delete(dirPath);
+				}
+			});
+
+			const reloadedPromise = new Promise((resolve) => {
+				const off = host.on('host:module-reloaded', (ev) => {
+					if (ev.id === 'overridable') {
+						off();
+						resolve(ev);
+					}
+				});
+			});
+
+			await fs.rm(userModDir, { recursive: true, force: true });
+			listenersByDir.get(userRoot)('overridable', 'deleted');
+			await reloadedPromise;
+
+			const after = await host.ipc.dispatch({ target: 'overridable', method: 'origin', args: [] });
+			assert.equal(after.ok, true);
+			assert.equal(after.result, 'builtin-fallback');
+			assert.equal(disabled.length, 0);
+			assert.equal(host.config.modules.overridable?.enabled, true);
+		} finally {
+			watcher?.dispose();
+			await host.stop();
+		}
+	} finally {
+		rt.restore();
+		await fs.rm(tmpDir, { recursive: true, force: true });
+	}
+});
+
+test('16. cmdModuleRemove updates settings.json and notifies running daemon when no fallback remains', async () => {
+	const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'sauce-cli-remove-settings-'));
+	const homeDir = path.join(tmpDir, 'home');
+	const cfgHome = path.join(tmpDir, 'config');
+	const dataHome = path.join(tmpDir, 'data');
+	const cacheHome = path.join(tmpDir, 'cache');
+	const rtDir = path.join(tmpDir, 'runtime');
+	const shellCfgDir = path.join(cfgHome, 'shell');
+	const settingsPath = path.join(shellCfgDir, 'settings.json');
+	const sockPath = path.join(rtDir, 'shell.sock');
+
+	const savedEnv = {
+		HOME: process.env.HOME,
+		XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
+		XDG_DATA_HOME: process.env.XDG_DATA_HOME,
+		XDG_CACHE_HOME: process.env.XDG_CACHE_HOME,
+		XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR,
+		SHELL_IPC_SOCK: process.env.SHELL_IPC_SOCK
+	};
+	process.env.HOME = homeDir;
+	process.env.XDG_CONFIG_HOME = cfgHome;
+	process.env.XDG_DATA_HOME = dataHome;
+	process.env.XDG_CACHE_HOME = cacheHome;
+	process.env.XDG_RUNTIME_DIR = rtDir;
+	delete process.env.SHELL_IPC_SOCK;
+
+	const receivedIpc = [];
+	let server;
+	try {
+		await fs.mkdir(homeDir, { recursive: true });
+		await fs.mkdir(rtDir, { recursive: true });
+
+		// Spin up a lightweight Unix socket server to capture best-effort daemon notification
+		server = net.createServer((conn) => {
+			let buf = '';
+			conn.on('data', (chunk) => {
+				buf += chunk.toString('utf8');
+				const nl = buf.indexOf('\n');
+				if (nl >= 0) {
+					const msg = JSON.parse(buf.slice(0, nl));
+					receivedIpc.push(msg);
+					conn.end(`${JSON.stringify({ ok: true, result: { ok: true } })}\n`);
+				}
+			});
+		});
+		await new Promise((resolve) => server.listen(sockPath, resolve));
+
+		await cmdModuleNew(['custom-mod']);
+		await cmdModuleNew(['fallback-mod']);
+		// Place a second copy of fallback-mod in userDataModules
+		const fallbackDataDir = path.join(dataHome, 'sauce', 'modules', 'fallback-mod');
+		await fs.cp(path.join(shellCfgDir, 'modules', 'fallback-mod'), fallbackDataDir, { recursive: true });
+
+		await fs.writeFile(
+			settingsPath,
+			JSON.stringify(
+				{
+					schemaVersion: 1,
+					mode: 'desktop',
+					modules: {
+						'custom-mod': { enabled: true, options: { foo: 'bar' } },
+						'fallback-mod': { enabled: true, options: {} },
+						clock: { enabled: true, options: {} }
+					}
+				},
+				null,
+				2
+			)
+		);
+
+		// 1. Removing custom-mod (no copy left) notifies daemon host.disable AND removes from settings.json
+		await cmdModuleRemove(['custom-mod']);
+		const afterCustom = JSON.parse(await fs.readFile(settingsPath, 'utf8'));
+		assert.equal(Object.hasOwn(afterCustom.modules, 'custom-mod'), false);
+		assert.equal(afterCustom.modules.clock?.enabled, true);
+		assert.deepEqual(receivedIpc[0], { target: 'host', fn: 'disable', args: ['custom-mod'] });
+
+		// 2. Removing userConfig copy of fallback-mod when dataDir copy still exists notifies host.reload & keeps settings.json
+		await cmdModuleRemove(['fallback-mod']);
+		const afterFallback = JSON.parse(await fs.readFile(settingsPath, 'utf8'));
+		assert.equal(afterFallback.modules['fallback-mod']?.enabled, true);
+		assert.deepEqual(receivedIpc[1], { target: 'host', fn: 'reload', args: ['fallback-mod'] });
+	} finally {
+		if (server) {
+			await new Promise((resolve) => server.close(resolve));
+		}
+		for (const [k, v] of Object.entries(savedEnv)) {
+			if (v === undefined) delete process.env[k];
+			else process.env[k] = v;
+		}
 		await fs.rm(tmpDir, { recursive: true, force: true });
 	}
 });

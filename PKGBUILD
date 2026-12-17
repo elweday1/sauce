@@ -1,9 +1,9 @@
 # Maintainer: elweday1 <41899209+elweday1@users.noreply.github.com>
 pkgbase=sauce
 pkgname=('sauce' 'sauce-modules' 'sauce-desktop')
-pkgver=0.2.0
+pkgver=0.3.0
 pkgrel=1
-pkgdesc="Modular desktop suite for Wayland built on GTK 4, Svelte 5, GJS, and a native C11 core"
+pkgdesc="Modular desktop suite for Wayland built with GTK 4, Svelte 5, GJS, and a native C11 core"
 arch=('x86_64' 'aarch64')
 url="https://github.com/elweday1/sauce"
 license=('MIT')
@@ -32,7 +32,7 @@ pkgver() {
   if git describe --long --tags --abbrev=7 >/dev/null 2>&1; then
     git describe --long --tags --abbrev=7 | sed 's/^v//;s/\([^-]*-g\)/r\1/;s/-/./g'
   else
-    printf "0.2.0.r%s.%s" "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
+    printf "0.3.0.r%s.%s" "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
   fi
 }
 
@@ -53,7 +53,7 @@ build() {
 }
 
 package_sauce() {
-  pkgdesc="Minimal module-free Wayland shell host, Kit UI SDK, Settings, and sauce CLI"
+  pkgdesc="Minimal module-free Wayland shell host, #sys/#ui/#kit platform SDK, Settings, and sauce CLI"
   depends=(
     'gjs'
     'gtk4'
@@ -69,6 +69,7 @@ package_sauce() {
     'sauce-modules: official module pack (bar, dock, launcher, lock, wifi, audio, niri, etc.)'
     'niri: scrolling-tiling Wayland compositor support'
     'hyprland: dynamic tiling Wayland compositor support'
+    'strata: Strata Wayland compositor support'
     'greetd: standalone display manager integration'
     'cage: lightweight Wayland kiosk compositor for greetd'
   )

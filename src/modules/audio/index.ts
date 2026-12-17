@@ -1,16 +1,22 @@
 /**
- * Uniform Audio Applet Module (`src/modules/applets/audio/index.ts`).
+ * Uniform Audio Applet Module (`src/modules/audio/index.ts`).
  *
  * - Requires `'audio'`.
- * - Full IPC control (`volume`, `increment`, `decrement`, `mute`, `mic-mute`, `mono`, `status`)
- *   plus convenience `'mic'` IPC alias (`mute`, `toggle`, `volume`, `status`).
+ * - Full IPC control (`volume`, `increment`, `decrement`, `mute`, `mic-mute`, `mono`, `status`, `streams`)
+ *   plus `'mic'` IPC target (`mute`, `toggle`, `volume`, `status`).
  * - ZERO import-time side effects.
  */
 
 import type { AudioContract, AudioEndpoint } from './deps.types.ts';
 import { apps, icons, type DesktopAppInfo } from '#sys/desktop';
 import { existsSync } from '#sys/fs';
-import { defineSettings, owned, type ModuleBehavior, type ModuleContext } from '#host';
+import {
+	defineSettings,
+	owned,
+	type IpcActionMetaMap,
+	type ModuleBehavior,
+	type ModuleContext
+} from '#host';
 import { pipewireModule } from './pipewire-provider.svelte.ts';
 import { getStreamMediaBinding, startStreamMediaTracker } from './stream-media-tracker.svelte.ts';
 import { classifyDevice } from '#ui';
@@ -275,6 +281,88 @@ function buildStatus(audio: AudioContract) {
 	};
 }
 
+const AUDIO_IPC_META: IpcActionMetaMap = {
+	volume: {
+		label: 'Set Output Volume',
+		description: 'Set default audio output volume percentage (0..150)',
+		argsHint: '<0..150>',
+		bindable: true,
+		phrases: ['set volume', 'audio volume']
+	},
+	increment: {
+		label: 'Volume Up',
+		description: 'Increase output volume by step percent',
+		argsHint: '[percent]',
+		bindable: true,
+		phrases: ['volume up', 'louder', 'increase volume']
+	},
+	decrement: {
+		label: 'Volume Down',
+		description: 'Decrease output volume by step percent',
+		argsHint: '[percent]',
+		bindable: true,
+		phrases: ['volume down', 'quieter', 'decrease volume']
+	},
+	mute: {
+		label: 'Output Mute',
+		description: 'Mute, unmute, or toggle default audio output',
+		argsHint: '[on|off|toggle]',
+		bindable: true,
+		phrases: ['mute audio', 'unmute audio', 'toggle mute']
+	},
+	'mic-mute': {
+		label: 'Microphone Mute',
+		description: 'Mute, unmute, or toggle default microphone input',
+		argsHint: '[on|off|toggle]',
+		bindable: true,
+		phrases: ['mute mic', 'unmute mic', 'toggle mic mute']
+	},
+	mono: {
+		label: 'Mono Audio',
+		description: 'Enable, disable, or toggle mono audio downmix',
+		argsHint: '[on|off|toggle]',
+		bindable: true,
+		phrases: ['toggle mono audio', 'mono audio']
+	},
+	status: {
+		label: 'Audio Status',
+		description: 'Report output/input volume, mute, active sinks, and privacy state',
+		bindable: false
+	},
+	streams: {
+		label: 'List Audio Streams',
+		description: 'List active playback streams and their correlated media bindings',
+		bindable: false
+	}
+};
+
+const MIC_IPC_META: IpcActionMetaMap = {
+	mute: {
+		label: 'Microphone Mute',
+		description: 'Mute, unmute, or toggle default microphone input',
+		argsHint: '[on|off|toggle]',
+		bindable: true,
+		phrases: ['mute microphone', 'unmute microphone']
+	},
+	toggle: {
+		label: 'Toggle Microphone Mute',
+		description: 'Toggle default microphone mute state',
+		bindable: true,
+		phrases: ['toggle microphone']
+	},
+	volume: {
+		label: 'Set Microphone Volume',
+		description: 'Set default microphone input volume percentage (0..100)',
+		argsHint: '<0..100>',
+		bindable: true
+	},
+	status: {
+		label: 'Microphone Status',
+		description: 'Report current audio and microphone status',
+		bindable: false
+	}
+};
+
 export const audioModule: ModuleBehavior<AudioConfig> = {
 	surfaces: {
 		pill: () => import('./AudioPill.svelte').then((m) => m.default),
@@ -525,24 +613,27 @@ export const audioModule: ModuleBehavior<AudioConfig> = {
 			}
 		};
 
-		ctx.registerIpc?.(
-			{
-				mute: (mode?: string) => handlers['mic-mute'](mode),
-				toggle: () => handlers['mic-mute']('toggle'),
-				async volume(raw?: string) {
-					const audio = getAudio();
-					const n = Number(raw);
-					if (!Number.isFinite(n)) {
-						throw new Error('Usage: mic volume <0..100>');
-					}
-					await audio.setMicVolume(Math.max(0, Math.min(100, Math.round(n))));
-					emitMicOsd(audio);
-					return buildStatus(audio);
-				},
-				status: () => handlers.status()
+		const micHandlers = {
+			mute: (mode?: string) => handlers['mic-mute'](mode),
+			toggle: () => handlers['mic-mute']('toggle'),
+			async volume(raw?: string) {
+				const audio = getAudio();
+				const n = Number(raw);
+				if (!Number.isFinite(n)) {
+					throw new Error('Usage: mic volume <0..100>');
+				}
+				await audio.setMicVolume(Math.max(0, Math.min(100, Math.round(n))));
+				emitMicOsd(audio);
+				return buildStatus(audio);
 			},
-			'mic'
-		);
+			status: () => handlers.status()
+		};
+
+		if (ctx.registerIpc) {
+			ctx.registerIpc(handlers, ctx.id || 'audio', AUDIO_IPC_META);
+			ctx.registerIpc(micHandlers, 'mic', MIC_IPC_META);
+			return {};
+		}
 
 		return handlers;
 	}

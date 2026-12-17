@@ -279,6 +279,7 @@
 	// Keep selectedMonitorName synced with available outputs and reset resolution selection on switch
 	let lastMonitorName: string | null = null;
 	$effect(() => {
+		if (!active) return;
 		const outs = compositor?.outputs ?? [];
 		if (outs.length === 0) {
 			selectedMonitorName = null;

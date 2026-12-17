@@ -416,7 +416,7 @@ export async function cmdBuild(rawArgs = []) {
 		const pkgVersion =
 			typeof pkgJson.version === 'string' && /^[0-9A-Za-z.+-]+$/.test(pkgJson.version)
 				? pkgJson.version
-				: '0.2.0';
+				: '0.3.0';
 
 		const blurSource = path.join(ROOT, 'src', 'gtk', 'blur', 'wayland_blur.c');
 

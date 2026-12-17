@@ -13,9 +13,9 @@
 	import { announce } from '#ui/a11y';
 	import { nativeDragSource, swipeToDismiss } from '#ui/gestures';
 	import { scaleDuration } from '#ui/motion';
-	import { setup } from '#ui/surface';
+	import { setup, SignalScope } from '#ui/surface';
 	import type { ModuleContext, PresentationMode } from '#host';
-	import type { FocusModeId, NotificationEntry } from './deps.types.ts';
+	import type { FocusModeId, NotificationEntry, SessionContract } from './deps.types.ts';
 	import {
 		ContextMenu,
 		CoverImage,
@@ -68,9 +68,12 @@
 	const handleClose = $derived(onclose ?? onClose);
 
 	const notifs = $derived(notifStore.getNotifications(ctx));
+	const session = $derived(ctx?.useOptional<SessionContract>('session'));
+	const isSessionPaused = $derived(Boolean(session?.dpmsOff || session?.suspended));
 	const hasFocusModeModule = $derived(Boolean(ctx?.hasCapability?.('focus-mode')));
 
 	let panelWidget: any = null;
+	let panelMapped = $state(false);
 	let page = $state<'main' | 'rules'>('main');
 	let searchQuery = $state('');
 	let groupLimit = $state(24);
@@ -140,7 +143,7 @@
 
 	let clockNowMs = $state(Date.now());
 	$effect(() => {
-		if (!active) return;
+		if (!active || !panelMapped || isSessionPaused) return;
 		clockNowMs = Date.now();
 		if (items.length === 0 && !dndUntilMs) return;
 		const tid = setInterval(() => {
@@ -475,7 +478,17 @@
 
 	const attachPanel = setup((w: any) => {
 		panelWidget = w;
+		const scope = new SignalScope();
+		panelMapped = typeof w.get_mapped === 'function' ? Boolean(w.get_mapped()) : true;
+		scope.connect(w, 'map', () => {
+			panelMapped = true;
+		});
+		scope.connect(w, 'unmap', () => {
+			panelMapped = false;
+		});
 		return () => {
+			scope.dispose();
+			panelMapped = false;
 			if (panelWidget === w) panelWidget = null;
 			if (copiedOtpTimer !== null) {
 				clearTimeout(copiedOtpTimer);

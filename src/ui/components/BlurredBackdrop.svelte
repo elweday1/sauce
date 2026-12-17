@@ -11,7 +11,7 @@
 	 *   `GdkPixbuf.Pixbuf.new_from_stream_at_scale_async` with zero main-thread stutter.
 	 */
 	import Cairo from 'cairo';
-	import { getGI, setup } from '#gtk';
+	import { getGI, setup, SignalScope } from '#gtk';
 	import {
 		blurCacheKey,
 		loadBlurredPixbufAsync,
@@ -144,11 +144,21 @@
 		}
 	}
 
+	let pendingDraw = false;
+
 	const attachCanvas = setup((widget: any) => {
 		area = widget;
 		widget.set_draw_func?.(draw);
+		const scope = new SignalScope();
+		scope.connect(widget, 'map', () => {
+			if (pendingDraw) {
+				pendingDraw = false;
+				widget.queue_draw?.();
+			}
+		});
 		return () => {
 			loadSeq++;
+			scope.dispose();
 			widget.set_draw_func?.(null);
 			area = null;
 			displayPb = null;
@@ -167,7 +177,14 @@
 			displayPb = null;
 			requestedKey = '';
 		}
-		area?.queue_draw?.();
+		const w = area;
+		if (!w) return;
+		if (typeof w.get_mapped === 'function' && !w.get_mapped()) {
+			pendingDraw = true;
+			return;
+		}
+		pendingDraw = false;
+		w.queue_draw?.();
 	});
 </script>
 
