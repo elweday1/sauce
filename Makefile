@@ -88,7 +88,7 @@ install-system: install-core install-modules
 
 uninstall-system:
 	rm -f "$(BINDIR)/sauce" "$(BINDIR)/sauce-session" "$(UNITDIR)/sauce.service" "$(UNITDIR)/sauce-lock.service"
-	rm -f "$(SESSDIR)/sauce-niri.desktop" "$(SESSDIR)/sauce-hyprland.desktop" "$(SESSDIR)/sauce-strata.desktop"
+	rm -f "$(SESSDIR)/sauce-niri.desktop" "$(SESSDIR)/sauce-hyprland.desktop"
 	rm -rf "$(LIBDIR)" "$(SHAREDIR)" "$(LICDIR)"
 
 restart: build

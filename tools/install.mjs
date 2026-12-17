@@ -129,15 +129,6 @@ export async function cmdInstall(args = []) {
 		installedHyprland = true;
 	}
 
-	const strataSrc = path.join(ROOT, 'compositors', 'strata', 'sauce.kdl');
-	const strataConfigDir = path.join(cfgHome, 'strata');
-	let installedStrata = false;
-	if (fsSync.existsSync(strataSrc) && (commandExists('strata') || fsSync.existsSync(strataConfigDir))) {
-		await fs.mkdir(path.join(strataConfigDir, 'sauce'), { recursive: true });
-		await fs.copyFile(strataSrc, path.join(strataConfigDir, 'sauce', 'sauce.kdl'));
-		installedStrata = true;
-	}
-
 	await fs.copyFile(
 		path.join(ROOT, 'systemd', 'sauce.service'),
 		path.join(cfgHome, 'systemd', 'user', 'sauce.service')
@@ -188,9 +179,6 @@ export async function cmdInstall(args = []) {
 	}
 	if (installedHyprland) {
 		console.log('        Hyprland drop-in (~/.config/hypr/sauce.conf),');
-	}
-	if (installedStrata) {
-		console.log('        Strata drop-in (~/.config/strata/sauce/sauce.kdl),');
 	}
 	console.log('        Initialize starter config: `sauce init`');
 	console.log('        List optional module setups: `sauce module setup list`');

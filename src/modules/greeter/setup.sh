@@ -30,8 +30,7 @@ if [[ "$ACTION" == "uninstall" ]]; then
   fi
   rm -f /etc/greetd/shell-niri.kdl /usr/share/wayland-sessions/shell-niri.desktop \
     /usr/share/wayland-sessions/sauce-niri.desktop \
-    /usr/share/wayland-sessions/sauce-hyprland.desktop \
-    /usr/share/wayland-sessions/sauce-strata.desktop
+    /usr/share/wayland-sessions/sauce-hyprland.desktop
   rm -f /etc/systemd/system/greetd.service.d/10-sauce-silent-vt.conf
   rmdir --ignore-fail-on-non-empty /etc/systemd/system/greetd.service.d 2>/dev/null || true
   if command -v systemctl >/dev/null 2>&1; then
@@ -335,20 +334,6 @@ Type=Application
 DesktopNames=Hyprland;sauce
 EOF
   chmod 644 /usr/share/wayland-sessions/sauce-hyprland.desktop
-fi
-
-if command -v strata >/dev/null 2>&1; then
-  STRATA_EXEC="${SAUCE_SESSION_BIN:+$SAUCE_SESSION_BIN strata}"
-  STRATA_EXEC="${STRATA_EXEC:-strata}"
-  cat > /usr/share/wayland-sessions/sauce-strata.desktop <<EOF
-[Desktop Entry]
-Name=Sauce (Strata)
-Comment=Modular GTK4 + Wayland Desktop Suite on Strata
-Exec=$STRATA_EXEC
-Type=Application
-DesktopNames=strata;sauce
-EOF
-  chmod 644 /usr/share/wayland-sessions/sauce-strata.desktop
 fi
 
 # Choose greeter Wayland host: prefer lightweight single-app kiosk `cage` (zero WM dependency),

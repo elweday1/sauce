@@ -77,7 +77,6 @@ Swappable headless backends and unified capability+UI modules under `src/modules
 | [`rog-z13`](../src/modules/rog-z13/README.md) | `hardware` | 100 | headless | ASUS ROG Flow Z13 (`z13ctl`) provider composing `standard-linux` with APU temperature, TDP, fan RPM, charge cap & overdrive |
 | [`screen-time`](../src/modules/screen-time/manifest.json) | `screen-time` | 55 | `pill`, `panel` + Settings | Local per-app and per-website digital wellbeing analytics, daily goals, and gentle break nudges |
 | [`standard-linux`](../src/modules/standard-linux/README.md) | `hardware` | 10 | headless | Portable hardware provider using `UPower.PowerProfiles`, generic sysfs charge thresholds & keyboard backlight |
-| [`strata`](../src/modules/strata/README.md) | `compositor` | 110 | headless | Event-driven Strata compositor backend over `$STRATA_SOCKET` NDJSON IPC |
 | [`wifi`](../src/modules/wifi/README.md) | `network` | 50 | `pill`, `tile`, `panel` | Direct `org.freedesktop.NetworkManager` D-Bus (zero `nmcli` forks): Wi-Fi, WPA3/802.1X/Hidden, QR sharing, hotspots & captive portals |
 | [`xdg`](../src/modules/xdg/manifest.json) | `portal` | 50 | Settings | Default apps, login autostart, XDG user dirs, fonts/icons/cursors, input/keybind/locale/printer settings & XDG Desktop Portal sync |
 
@@ -94,7 +93,7 @@ Swappable headless backends and unified capability+UI modules under `src/modules
 | `calendar` | [`calendar`](../src/modules/calendar/README.md) (50) |
 | `clipboard` | [`clipboard-daemon`](../src/modules/clipboard-daemon/README.md) (100) |
 | `command-planner` | [`nl-planner`](../src/modules/nl-planner/manifest.json) |
-| `compositor` | [`strata`](../src/modules/strata/README.md) (110), [`niri`](../src/modules/niri/README.md) (100), [`hyprland`](../src/modules/hyprland/manifest.json) (90) |
+| `compositor` | [`niri`](../src/modules/niri/README.md) (100), [`hyprland`](../src/modules/hyprland/manifest.json) (90) |
 | `control-center` | [`control-center`](../src/modules/control-center/README.md) |
 | `dash` | [`dash`](../src/modules/dash/README.md) |
 | `focus-mode` | [`focus-mode`](../src/modules/applets/focus-mode/README.md) |

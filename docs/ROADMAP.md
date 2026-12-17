@@ -12,7 +12,7 @@ This document captures the current release posture, product philosophy, distribu
   - Zero-GTK module platform (`#sys/*`, `#ui/*`, `#kit`, normalized W3C intrinsic events, Cairo PNG compositing).
   - Four JSON-first flagship themes (`glass`, `paper`, `ink`, `slate`) with dynamic OKLCH wallpaper palettes, Theme Studio live previews, and automated WCAG AA verification.
   - Deep browser & PWA integration (`browser` + C11 `browser-bridge`) decoupled from `dock` and `tab-bar` via generic `window-decorators`.
-  - Unified Capture overlay (Screenshot + OCR/Lens + Translate + QR + inline 2-toolbar Cairo annotations), Settings v2 (semantic search & unified `defineSettings`), modular 2D Dash grid, `screen-time`, `software-depot`, `oobe`, native Wayland `osk`, and `niri` / `hyprland` / `strata` backends.
+  - Unified Capture overlay (Screenshot + OCR/Lens + Translate + QR + inline 2-toolbar Cairo annotations), Settings v2 (semantic search & unified `defineSettings`), modular 2D Dash grid, `screen-time`, `software-depot`, `oobe`, native Wayland `osk`, and `niri` / `hyprland` backends.
   - Hardened zero-toolchain drop-in HMR (`$SAUCE_MODULES_DIR`, transactional compiler, atomic `_bridge/` sync, two-phase `reloadModule` rollback, auto-disable on module removal, and `sauce module new|add|remove|doctor`).
   - 0-warning TypeScript / `svelte-check` gate, 0 Hz idle hygiene, and leak-free GTK4 controller/drawing-area teardown.
 - **Still ahead before 1.0**:
@@ -38,7 +38,7 @@ Sauce splits distribution cleanly at the packaging boundary while keeping the ho
 | Package / Layer | Install Target | Contents | Purpose |
 | :--- | :--- | :--- | :--- |
 | **`sauce`** (Host Core) | `/usr/bin/sauce`, `/usr/lib/sauce/`, `/usr/bin/sauce-session`, `/usr/share/wayland-sessions/` | Native C11 CLI/launcher, `ShellHost`, `#sys`/`#ui`/`#kit` SDK, Settings v2, `systemd --user` units, compositor session wrappers | Minimalist module-free host runtime; users install only the modules they want. |
-| **`sauce-modules`** (Official Pack) | `/usr/share/sauce/modules/`, `/usr/share/sauce/compositors/` | All 60 official modules (`bar`, `launcher`, `lock`, `wifi`, `niri`, `hyprland`, `strata`, etc.) + precompiled native helpers | Official standalone module pack. |
+| **`sauce-modules`** (Official Pack) | `/usr/share/sauce/modules/`, `/usr/share/sauce/compositors/` | All official modules (`bar`, `launcher`, `lock`, `wifi`, `niri`, `hyprland`, etc.) + precompiled native helpers | Official standalone module pack. |
 | **`sauce-desktop`** (Meta-Package) | Depends on `sauce` + `sauce-modules` | Complete batteries-included desktop suite | Single-command install solving the **Wi-Fi / offline first-boot bootstrap trap** (normal users immediately have `wifi`, `bar`, `launcher`, and `oobe` on first boot). |
 | **Userspace / Store Modules** | `~/.local/share/sauce/modules/` | Individual official and third-party modules | Local path/git installs (`sauce module add`) today; remote registry (`sauce module install <id>` + `software-depot`) in Phase 3. |
 
@@ -58,7 +58,7 @@ Sauce splits distribution cleanly at the packaging boundary while keeping the ho
 
 ## Parked Design: `window-tamer` Drop-In Module
 
-A standalone, optional module (consuming only the `compositor` capability + emitting `toast` / `activity` events) designed so users never manually babysit junk transient windows across Niri, Hyprland, or Strata:
+A standalone, optional module (consuming only the `compositor` capability + emitting `toast` / `activity` events) designed so users never manually babysit junk transient windows across Niri or Hyprland:
 
 ### Three Automatic Classifiers (< 1 ms on `WindowOpenedOrChanged`)
 
@@ -90,7 +90,7 @@ A standalone, optional module (consuming only the `compositor` capability + emit
 
 ### Phase 2 — One-Command Install, Packaging & Onboarding
 - [x] Split `Makefile` targets (`install-core`, `install-modules`, `install-system`), `PKGBUILD` split packages (`sauce`, `sauce-modules`, `sauce-desktop`), RPM spec (`packaging/rpm/sauce.spec`), Debian packaging (`packaging/deb/`), and Nix `flake.nix`.
-- [x] Compositor drop-ins for **Niri**, **Hyprland**, and **Strata** plus universal `tools/install.sh` (`--core` / `--full`).
+- [x] Compositor drop-ins for **Niri** and **Hyprland** plus universal `tools/install.sh` (`--core` / `--full`).
 - [x] Standalone removable **60-second OOBE wizard** (`src/modules/oobe/`) for first-run layout preset, live theme style, and compositor config verification.
 *(Note: external app palette generation is handled via optional `matugen` integration in `wallpaper`, keeping Sauce free of bespoke theme-sync daemons.)*
 

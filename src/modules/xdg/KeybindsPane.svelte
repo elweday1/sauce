@@ -232,7 +232,7 @@
 			status={{
 				tone: 'warn',
 				text: 'No active compositor shortcut service',
-				detail: 'Start a supported compositor module (Niri, Hyprland, or Strata) to view and edit keybindings.'
+				detail: 'Start a supported compositor module (Niri or Hyprland) to view and edit keybindings.'
 			}}
 		/>
 	{:else if !payload.writable}

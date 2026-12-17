@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Unified Wayland session launcher for Sauce (Niri, Hyprland, Strata, or auto-detected).
-# Usage: sauce-session [niri|hyprland|strata|auto] [extra compositor args...]
+# Unified Wayland session launcher for Sauce (Niri, Hyprland, or auto-detected).
+# Usage: sauce-session [niri|hyprland|auto] [extra compositor args...]
 set -euo pipefail
 
 export PATH="$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin${PATH:+:$PATH}"
@@ -9,7 +9,7 @@ export XDG_SESSION_TYPE="wayland"
 COMP="${1:-auto}"
 if [[ $# -gt 0 ]]; then
   case "$COMP" in
-    niri|hyprland|strata|auto)
+    niri|hyprland|auto)
       shift
       ;;
     *)
@@ -23,10 +23,8 @@ if [[ "$COMP" == "auto" ]]; then
     COMP="niri"
   elif command -v start-hyprland >/dev/null 2>&1 || command -v Hyprland >/dev/null 2>&1 || command -v hyprland >/dev/null 2>&1; then
     COMP="hyprland"
-  elif command -v strata >/dev/null 2>&1; then
-    COMP="strata"
   else
-    echo "[sauce-session] No supported Wayland compositor found (checked: niri, hyprland, strata)." >&2
+    echo "[sauce-session] No supported Wayland compositor found (checked: niri, hyprland)." >&2
     exit 1
   fi
 fi
@@ -39,10 +37,6 @@ case "$COMP" in
   hyprland)
     export XDG_CURRENT_DESKTOP="${XDG_CURRENT_DESKTOP:-Hyprland:sauce}"
     export XDG_SESSION_DESKTOP="${XDG_SESSION_DESKTOP:-Hyprland}"
-    ;;
-  strata)
-    export XDG_CURRENT_DESKTOP="${XDG_CURRENT_DESKTOP:-strata:sauce}"
-    export XDG_SESSION_DESKTOP="${XDG_SESSION_DESKTOP:-strata}"
     ;;
 esac
 
@@ -91,14 +85,6 @@ case "$COMP" in
       exec hyprland "$@"
     fi
     echo "[sauce-session] 'Hyprland' executable not found." >&2
-    exit 1
-    ;;
-  strata)
-    if command -v strata >/dev/null 2>&1; then
-      launch_sauce_user_services
-      exec strata "$@"
-    fi
-    echo "[sauce-session] 'strata' executable not found." >&2
     exit 1
     ;;
 esac

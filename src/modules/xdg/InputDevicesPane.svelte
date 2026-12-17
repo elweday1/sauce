@@ -4,7 +4,7 @@
 	 *
 	 * ZERO compositor-specific knowledge:
 	 * - Subscribes to retained `compositor:input` on the event bus (supplied by whichever compositor
-	 *   module is active — Niri, Hyprland, Strata, etc.).
+	 *   module is active — Niri, Hyprland, etc.).
 	 * - Emits `compositor:set-input` patches and mirrors to `org.gnome.desktop.peripherals.*` GSettings.
 	 * - Falls back seamlessly to live GSettings read/write when no compositor input bridge is active.
 	 */

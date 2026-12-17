@@ -79,7 +79,7 @@ export const OOBE_THEMES: ReadonlyArray<OobeChoiceOption<OobeThemeStyle>> = [
 ];
 
 export interface CompositorSnippetInfo {
-	readonly compositor: 'niri' | 'hyprland' | 'strata' | 'wayland';
+	readonly compositor: 'niri' | 'hyprland' | 'wayland';
 	readonly configPath: string;
 	readonly includeLine: string;
 }
@@ -112,22 +112,13 @@ export function getCompositorIncludeSnippet(compositorId?: string | null): Compo
 			? 'hyprland'
 			: env.get('NIRI_SOCKET') || currentDesktop.includes('niri')
 				? 'niri'
-				: currentDesktop.includes('strata')
-					? 'strata'
-					: 'wayland');
+				: 'wayland');
 
 	if (resolved.includes('hypr')) {
 		return {
 			compositor: 'hyprland',
 			configPath: '~/.config/hypr/hyprland.conf',
 			includeLine: 'source = ~/.config/hypr/sauce.conf'
-		};
-	}
-	if (resolved.includes('strata')) {
-		return {
-			compositor: 'strata',
-			configPath: '~/.config/strata/config.kdl',
-			includeLine: 'include "sauce/sauce.kdl"'
 		};
 	}
 	return {

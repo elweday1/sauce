@@ -55,7 +55,7 @@ Recommends:
 Description: Official drop-in module pack for Sauce
  Complete set of standalone Wayland modules (bar, dock, launcher, lock,
  greeter, notifications, control-center, wifi, bluetooth, audio, niri,
- hyprland, strata, oobe) and compositor configurations.
+ hyprland, oobe) and compositor configurations.
 
 Package: sauce-desktop
 Architecture: all

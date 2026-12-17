@@ -49,7 +49,7 @@ Recommends:     tesseract
 %description modules
 Official drop-in desktop modules (bar, dock, launcher, control-center, dash,
 lock, greeter, notifications, wifi, bluetooth, audio, battery, displays, niri,
-hyprland, strata, oobe, etc.) and compiled native helpers for Sauce.
+hyprland, oobe, etc.) and compiled native helpers for Sauce.
 
 %package desktop
 Summary:        Complete Sauce Wayland desktop meta-package (host + official modules)
@@ -87,7 +87,6 @@ make PREFIX=%{_prefix} DESTDIR=%{buildroot} install-core install-modules
 %{_datadir}/sauce/presets/
 %{_datadir}/wayland-sessions/sauce-niri.desktop
 %{_datadir}/wayland-sessions/sauce-hyprland.desktop
-%{_datadir}/wayland-sessions/sauce-strata.desktop
 
 %files modules
 %{_libdir}/sauce/dist/native/

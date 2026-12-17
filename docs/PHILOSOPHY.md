@@ -10,7 +10,7 @@ Each layer owns exactly one responsibility and stays out of the others:
 
 | Concern | Owner | Never Put Here |
 | --- | --- | --- |
-| Window management, layouts, keybinds | The Wayland compositor (Niri, Hyprland, Strata, etc.) | Hardcoded compositor keybinds or tiling logic inside UI views |
+| Window management, layouts, keybinds | The Wayland compositor (Niri, Hyprland, etc.) | Hardcoded compositor keybinds or tiling logic inside UI views |
 | Visual appearance & theme variants | JSON-first themes (`presets/style/themes/{glass,paper,ink,slate}/theme.json` + `~/.config/shell/themes/`) compiled into CSS tokens | Hardcoded theme names or duplicated per-variant stylesheets inside modules |
 | Composition & runtime behavior | `settings.json` (what modules run and how they are arranged) | Runtime UI mutations corrupting user config |
 | Interactive user state | `$XDG_STATE_HOME/shell/` via `#host/state-store` (tile layouts, pins, DND, prefs) | Hardcoded defaults mixed with user edits |
@@ -24,7 +24,7 @@ Only **one** domain concept exists in `sauce` — **modules** (`src/modules/`). 
 
 - **Total opacity outside modules**: Core (`core/`, `tools/`, `src/host/`, `src/gtk/`, `src/sys/`, `src/ui/`, `src/kit/`, `src/settings/`, `src/main.ts`, `PKGBUILD`) MUST NOT hardcode module names, capability keys, widget IDs, daemon names, or implementation details. All module IDs, capability keys, event topics, and dependencies are **opaque strings** (`provides: 'compositor'`, `requires: ['compositor']`, `enhances: ['audio']`, `ctx.use<T>('compositor')`).
 - **Single-consumer backends live inside their owning module**: If a backend is only used by one module (e.g., PAM/fprintd inside `lock`, UDisks2 inside `disk`, SNI inside `tray`, unified search inside `launcher`), it stays directly inside that module.
-- **Shared backends expose capabilities cleanly**: Capabilities consumed by multiple modules — or with swappable implementations like `niri` / `hyprland` / `strata`, `rog-z13` / `standard-linux`, `audio`, `bluetooth`, `wifi`, `battery`, `media`, `browser`, `logind-idle` — live as peer modules directly in `src/modules/<id>/` declaring `provides: '<capability>'`. This guarantees **strictly acyclic dependencies** (enforced both statically by `tools/lint-shell.mjs` and at runtime by `ShellHost`'s 3-color DAG topological sort).
+- **Shared backends expose capabilities cleanly**: Capabilities consumed by multiple modules — or with swappable implementations like `niri` / `hyprland`, `rog-z13` / `standard-linux`, `audio`, `bluetooth`, `wifi`, `battery`, `media`, `browser`, `logind-idle` — live as peer modules directly in `src/modules/<id>/` declaring `provides: '<capability>'`. This guarantees **strictly acyclic dependencies** (enforced both statically by `tools/lint-shell.mjs` and at runtime by `ShellHost`'s 3-color DAG topological sort).
 - **Zero forced daemons**: Any module can run completely standalone (`sauce --only notifications`, `sauce lock`, `sauce greeter`). Nothing is imported, probed, or started unless reachable from enabled root modules via `children(config)`, `requires`, or `enhances`.
 - **Every module is a self-contained black box (`manifest.json` + behavior code)**:
   - `manifest.json` (`schemas/module-manifest.schema.json`) is the single source of truth for ALL static module data: `id`, `meta`, `provides`/`priority`, structured `requires`/`optional` (`{ capabilities?, binaries?, dbus? }`), and owned `build` artifacts (`{ native?, entry?, setup?, assets? }`).

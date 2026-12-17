@@ -6,7 +6,7 @@ Modular desktop suite for Wayland (`wlr-layer-shell`), built with GTK 4, Svelte 
 
 ![Showcase](docs/showcase.gif)
 
-> **Note on Liquid Glass blur & animations:** The refracted glass backdrop blur and edge-aware popup animations shown above come from my **[Niri fork](https://github.com/elweday1/niri)** (custom backdrop surface shaders, popup animations, and `wp_alpha_modifier_v1`). `sauce` works out of the box on stock Niri, Hyprland, Strata, and other `wlr-layer-shell` compositors — without the fork, surfaces simply render with regular GTK 4 styling.
+> **Note on Liquid Glass blur & animations:** The refracted glass backdrop blur and edge-aware popup animations shown above come from my **[Niri fork](https://github.com/elweday1/niri)** (custom backdrop surface shaders, popup animations, and `wp_alpha_modifier_v1`). `sauce` works out of the box on stock Niri, Hyprland, and other `wlr-layer-shell` compositors — without the fork, surfaces simply render with regular GTK 4 styling.
 
 ## Philosophy
 
@@ -14,7 +14,7 @@ Modular desktop suite for Wayland (`wlr-layer-shell`), built with GTK 4, Svelte 
 
 Everything under `src/modules/` — surfaces, overlays, applets, and system backends — is an independent folder with its own `manifest.json`, zero-GTK Svelte 5 / TypeScript code (using `#sys/*`, `#ui/*`, and `#kit`), optional native C helper, and documentation. Modules never import each other at runtime; they talk only through opaque capability keys, events, and generic extension registries (such as `window-decorators`).
 
-Take one piece standalone (`sauce --only notifications`, `sauce lock`, `sauce greeter`), delete everything you don't care about, swap a backend (`niri` ↔ `hyprland` ↔ `strata`, `rog-z13` ↔ `standard-linux`), switch between four flagship JSON-first themes (`glass`, `paper`, `ink`, `slate`), or drop live hot-reloading `.svelte` / `.ts` modules into `~/.config/shell/modules/` (or `$SAUCE_MODULES_DIR`).
+Take one piece standalone (`sauce --only notifications`, `sauce lock`, `sauce greeter`), delete everything you don't care about, swap a backend (`niri` ↔ `hyprland`, `rog-z13` ↔ `standard-linux`), switch between four flagship JSON-first themes (`glass`, `paper`, `ink`, `slate`), or drop live hot-reloading `.svelte` / `.ts` modules into `~/.config/shell/modules/` (or `$SAUCE_MODULES_DIR`).
 
 See **[docs/PHILOSOPHY.md](docs/PHILOSOPHY.md)**, **[docs/PLATFORM.md](docs/PLATFORM.md)**, **[docs/ROADMAP.md](docs/ROADMAP.md)**, and **[CHANGELOG.md](CHANGELOG.md)**.
 
@@ -24,7 +24,7 @@ See **[docs/PHILOSOPHY.md](docs/PHILOSOPHY.md)**, **[docs/PLATFORM.md](docs/PLAT
 
 - **18 surfaces & overlays** (`bar`, `capture`, `control-center`, `dash`, `dock`, `greeter`, `keybinds-hud`, `launcher`, `lock`, `notifications`, `oobe`, `osk`, `polkit`, `powermenu`, `software-depot`, `tab-bar`, `wallpaper`, `window-switcher`)
 - **21 applets** under `src/modules/applets/` (`a11y`, `audio-input`, `bg-apps`, `clock`, `color-picker`, `dark-mode`, `disk`, `emoji`, `focus-mode`, `hardware`, `keep-awake`, `keyboard`, `launcher-btn`, `notes`, `prayer`, `privacy`, `sysmon`, `tray`, `vpn`, `weather`, `workspaces`)
-- **21 system & capability modules** (`audio`, `auto-rotate`, `battery`, `bluetooth`, `browser`, `calendar`, `clipboard-daemon`, `displays`, `geoclue`, `hyprland`, `logind-idle`, `media`, `night-light`, `niri`, `nl-planner`, `rog-z13`, `screen-time`, `standard-linux`, `strata`, `wifi`, `xdg`)
+- **20 system & capability modules** (`audio`, `auto-rotate`, `battery`, `bluetooth`, `browser`, `calendar`, `clipboard-daemon`, `displays`, `geoclue`, `hyprland`, `logind-idle`, `media`, `night-light`, `niri`, `nl-planner`, `rog-z13`, `screen-time`, `standard-linux`, `wifi`, `xdg`)
 
 Browse the full index and capability map in **[docs/MODULES.md](docs/MODULES.md)**.
 

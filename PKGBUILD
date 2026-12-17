@@ -69,7 +69,6 @@ package_sauce() {
     'sauce-modules: official module pack (bar, dock, launcher, lock, wifi, audio, niri, etc.)'
     'niri: scrolling-tiling Wayland compositor support'
     'hyprland: dynamic tiling Wayland compositor support'
-    'strata: Strata Wayland compositor support'
     'greetd: standalone display manager integration'
     'cage: lightweight Wayland kiosk compositor for greetd'
   )
