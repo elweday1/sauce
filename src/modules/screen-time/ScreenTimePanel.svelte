@@ -1,21 +1,18 @@
 <script lang="ts">
+	import { onDestroy } from 'svelte';
 	import type { ModuleContext, PresentationMode } from '#host';
 	import {
 		CoverImage,
+		GpuBarChart,
 		MatIcon,
 		PanelScroll,
 		PopoverHeader,
 		SegmentedControl,
 		SelectBox,
-		sampleWidgetPalette,
-		type Rgb01,
+		type GpuBarChartItem,
 		type SegmentOption,
 		type SelectBoxOption
 	} from '#ui';
-	import { drawCanvasText, measureCanvasText } from '#ui/canvas-text';
-	import { dragGesture } from '#ui/gestures';
-	import { setup } from '#ui/surface';
-	import { theme } from '#ui/theme';
 	import { CATEGORY_LABELS, formatDurationCompact } from './analytics.ts';
 	import { getScreenTimeContext } from './index.ts';
 	import type {
@@ -72,12 +69,15 @@
 
 	let viewMode = $state<'today' | 'week'>('today');
 	let hoverIndex = $state<number | null>(null);
-	let pinnedTouch = $state(false);
 	let confirmReset = $state(false);
 	let resetTimer: ReturnType<typeof setTimeout> | null = null;
-	let area: any = null;
-	let isTouchDragging = false;
-	let dragStartX = 0;
+
+	onDestroy(() => {
+		if (resetTimer !== null) {
+			clearTimeout(resetTimer);
+			resetTimer = null;
+		}
+	});
 
 	const viewOptions: SegmentOption[] = [
 		{ id: 'today', label: 'Today', icon: 'today' },
@@ -241,220 +241,15 @@
 		provider.resetToday();
 	}
 
-	function rgbaCss(rgb: Rgb01, alpha = 1): string {
-		const r = Math.round(rgb[0] * 255);
-		const g = Math.round(rgb[1] * 255);
-		const b = Math.round(rgb[2] * 255);
-		return `rgba(${r}, ${g}, ${b}, ${alpha})`;
-	}
-
-	function traceTopRoundedRect(
-		cr: any,
-		x: number,
-		y: number,
-		w: number,
-		h: number,
-		radius: number
-	): void {
-		const r = Math.max(0, Math.min(radius, w * 0.5, h));
-		cr.newPath();
-		if (r <= 0.5) {
-			cr.rectangle(x, y, w, h);
-			return;
-		}
-		cr.moveTo(x, y + h);
-		cr.lineTo(x, y + r);
-		cr.arc(x + r, y + r, r, Math.PI, Math.PI * 1.5);
-		cr.lineTo(x + w - r, y);
-		cr.arc(x + w - r, y + r, r, Math.PI * 1.5, Math.PI * 2);
-		cr.lineTo(x + w, y + h);
-		cr.closePath();
-	}
-
-	const PAD_L = 6;
-	const PAD_R = 38;
-	const PAD_T = 10;
-	const PAD_B = 20;
-
-	function barIndexAtX(x: number, width: number): number | null {
-		const bars = chartBars;
-		if (bars.length === 0 || width <= PAD_L + PAD_R) return null;
-		const plotW = width - PAD_L - PAD_R;
-		if (x < PAD_L || x > PAD_L + plotW) return null;
-		const idx = Math.floor(((x - PAD_L) / plotW) * bars.length);
-		return idx >= 0 && idx < bars.length ? idx : null;
-	}
-
-	function inspectAtX(x: number): void {
-		const width = Number(area?.get_width?.() ?? 0);
-		if (width <= 0) return;
-		const nextIdx = barIndexAtX(x, width);
-		if (nextIdx !== hoverIndex) {
-			hoverIndex = nextIdx;
-			area?.queue_draw?.();
-		}
-	}
-
-	function drawChart(widget: any, cr: any, w: number, h: number): void {
-		if (w <= PAD_L + PAD_R + 12 || h <= PAD_T + PAD_B + 12) return;
-		const bars = chartBars;
-		if (bars.length === 0) return;
-
-		const pal = sampleWidgetPalette(widget);
-		const fgRgb: Rgb01 = [pal.fg[0], pal.fg[1], pal.fg[2]];
-		const plotW = w - PAD_L - PAD_R;
-		const plotH = h - PAD_T - PAD_B;
-		const plotBottom = PAD_T + plotH;
-
-		const goalSec = viewMode === 'week' && dailyGoalEnabled ? dailyGoalMinutes * 60 : 0;
-		let maxDataSec = 0;
-		for (const bar of bars) {
-			if (bar.seconds > maxDataSec) maxDataSec = bar.seconds;
-		}
-		const minBaseline = viewMode === 'week' ? 3600 : 900;
-		const rawScaleMax = Math.max(minBaseline, maxDataSec * 1.15, goalSec > 0 ? goalSec * 1.12 : 0);
-		const roundUnit = viewMode === 'week' ? 1800 : 300;
-		const scaleMax = Math.ceil(rawScaleMax / roundUnit) * roundUnit;
-
-		cr.save();
-
-		// Horizontal reference lines (0%, 50%, 100%)
-		const gridLevels = [0, 0.5, 1];
-		for (const lvl of gridLevels) {
-			const gy = Math.round(plotBottom - lvl * plotH) + 0.5;
-			cr.setSourceRGBA(
-				fgRgb[0],
-				fgRgb[1],
-				fgRgb[2],
-				pal.highContrast ? 0.34 : pal.isLight ? 0.14 : 0.1
-			);
-			cr.setLineWidth(1);
-			cr.moveTo(PAD_L, gy);
-			cr.lineTo(PAD_L + plotW, gy);
-			cr.stroke();
-
-			if (lvl > 0) {
-				const lbl = formatDurationCompact(Math.round(scaleMax * lvl));
-				const m = measureCanvasText(cr, lbl, { font: '9px sans-serif' });
-				drawCanvasText(cr, lbl, PAD_L + plotW + 6, Math.max(0, gy - m.height * 0.5), {
-					font: '9px sans-serif',
-					color: rgbaCss(fgRgb, pal.highContrast ? 0.9 : 0.58)
-				});
-			}
-		}
-
-		// Bars
-		const slotW = plotW / bars.length;
-		const barPad = bars.length > 12 ? Math.max(1.5, slotW * 0.22) : Math.max(4, slotW * 0.26);
-		const barW = Math.max(3, slotW - barPad);
-
-		for (let i = 0; i < bars.length; i++) {
-			const bar = bars[i];
-			const bx = PAD_L + i * slotW + barPad * 0.5;
-			const isHovered = hoverIndex === i;
-
-			if (bar.seconds <= 0) {
-				cr.setSourceRGBA(fgRgb[0], fgRgb[1], fgRgb[2], isHovered ? 0.28 : 0.1);
-				cr.rectangle(bx, plotBottom - 2, barW, 2);
-				cr.fill();
-			} else {
-				const frac = Math.min(1, bar.seconds / scaleMax);
-				const bh = Math.max(4, frac * plotH);
-				const by = plotBottom - bh;
-				const barRgb = bar.overGoal
-					? pal.error
-					: isHovered || bar.isCurrent
-						? pal.secondary
-						: pal.primary;
-				const alpha = isHovered ? 0.98 : bar.isCurrent ? 0.9 : 0.72;
-
-				traceTopRoundedRect(cr, bx, by, barW, bh, Math.min(4, barW * 0.35, bh));
-				cr.setSourceRGBA(barRgb[0], barRgb[1], barRgb[2], alpha);
-				cr.fill();
-
-				if (isHovered || (pal.highContrast && bar.overGoal)) {
-					traceTopRoundedRect(cr, bx, by, barW, bh, Math.min(4, barW * 0.35, bh));
-					cr.setSourceRGBA(fgRgb[0], fgRgb[1], fgRgb[2], isHovered ? 0.65 : 0.5);
-					cr.setLineWidth(1);
-					cr.stroke();
-				}
-			}
-
-			if (bar.label) {
-				const cx = PAD_L + i * slotW + slotW * 0.5;
-				drawCanvasText(cr, bar.label, cx, plotBottom + 5, {
-					font: bar.isCurrent ? '600 9px sans-serif' : '9px sans-serif',
-					align: 'center',
-					color: rgbaCss(
-						bar.isCurrent ? pal.primary : fgRgb,
-						bar.isCurrent ? 0.95 : pal.highContrast ? 0.88 : 0.6
-					)
-				});
-			}
-		}
-
-		// Dashed daily goal threshold in 7-day mode
-		if (goalSec > 0 && viewMode === 'week') {
-			const goalY = Math.round(plotBottom - Math.min(1, goalSec / scaleMax) * plotH) + 0.5;
-			cr.save();
-			cr.setDash([5, 4], 0);
-			cr.setSourceRGBA(pal.warning[0], pal.warning[1], pal.warning[2], 0.85);
-			cr.setLineWidth(1.25);
-			cr.moveTo(PAD_L, goalY);
-			cr.lineTo(PAD_L + plotW, goalY);
-			cr.stroke();
-			cr.restore();
-
-			drawCanvasText(cr, 'Goal', PAD_L + 3, Math.max(0, goalY - 12), {
-				font: '600 9px sans-serif',
-				color: rgbaCss(pal.warning, 0.95)
-			});
-		}
-
-		cr.restore();
-	}
-
-	const attachCanvas = setup((widget: any) => {
-		area = widget;
-		widget.set_draw_func?.(drawChart);
-		return () => {
-			widget.set_draw_func?.(null);
-			if (area === widget) area = null;
-			if (resetTimer !== null) {
-				clearTimeout(resetTimer);
-				resetTimer = null;
-			}
-		};
-	});
-
-	const attachDrag = dragGesture({
-		button: 1,
-		onStart: (x) => {
-			isTouchDragging = true;
-			pinnedTouch = true;
-			dragStartX = x;
-			inspectAtX(x);
-		},
-		onMove: (dx) => {
-			if (!isTouchDragging) return;
-			inspectAtX(dragStartX + dx);
-		},
-		onEnd: (dx) => {
-			if (!isTouchDragging) return;
-			isTouchDragging = false;
-			inspectAtX(dragStartX + dx);
-		}
-	});
-
-	$effect(() => {
-		void chartBars;
-		void viewMode;
-		void hoverIndex;
-		void dailyGoalEnabled;
-		void dailyGoalMinutes;
-		void theme.themeRevision;
-		area?.queue_draw?.();
-	});
+	const gpuBars = $derived.by<readonly GpuBarChartItem[]>(() =>
+		chartBars.map((bar) => ({
+			index: bar.index,
+			label: bar.label,
+			value: bar.seconds,
+			...(bar.overGoal ? { tone: 'error' as const } : {}),
+			isCurrent: bar.isCurrent
+		}))
+	);
 </script>
 
 <box
@@ -528,7 +323,6 @@
 		onchange={(id) => {
 			viewMode = id === 'week' ? 'week' : 'today';
 			hoverIndex = null;
-			pinnedTouch = false;
 		}}
 	/>
 
@@ -606,36 +400,17 @@
 			{chartHeaderLabel}
 		</label>
 
-		<drawingarea
-			{@attach attachCanvas}
-			{@attach attachDrag}
-			onpointermove={(e) => {
-				if (isTouchDragging) return;
-				pinnedTouch = false;
-				inspectAtX(e.offsetX);
-			}}
-			onpointerleave={() => {
-				if (!pinnedTouch && hoverIndex !== null) {
-					hoverIndex = null;
-					area?.queue_draw?.();
-				}
-			}}
-			onpointerdown={(e) => {
-				if (e.button !== 0) return;
-				pinnedTouch = true;
-				inspectAtX(e.offsetX);
-			}}
-			onpointercancel={() => {
-				isTouchDragging = false;
-				pinnedTouch = false;
-				hoverIndex = null;
-				area?.queue_draw?.();
-			}}
-			accessible-role="img"
-			aria-label={chartAriaLabel}
-			hexpand
-			height-request={118}
-			cursor="pointer"
+		<GpuBarChart
+			bars={gpuBars}
+			goalValue={viewMode === 'week' && dailyGoalEnabled ? dailyGoalMinutes * 60 : 0}
+			goalLabel="Goal"
+			height={118}
+			minBaseline={viewMode === 'week' ? 3600 : 900}
+			roundUnit={viewMode === 'week' ? 1800 : 300}
+			formatAxisValue={(sec) => formatDurationCompact(sec)}
+			ariaLabel={chartAriaLabel}
+			{hoverIndex}
+			onhover={(idx) => (hoverIndex = idx)}
 		/>
 	</box>
 

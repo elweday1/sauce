@@ -1,5 +1,6 @@
 {
   "id": "software-depot",
+  "runtime": "worker",
   "meta": {
     "label": "Software Depot",
     "icon": "deployed_code_update",

@@ -37,6 +37,7 @@ import { sanitizePreloadEnv } from '../gtk/layer-shell/index.ts';
 import { createIpcServer, defaultRuntimeSocketPath, type IpcServer } from '../gtk/ipc/index.ts';
 import { SignalScope } from '../gtk/runtime/signal-scope.ts';
 import { writeJsonAtomicAsync } from '../sys/storage.ts';
+import { spawn as sysSpawn, which as sysWhich } from '../sys/process.ts';
 import {
 	applyA11yGlobally,
 	applyPersistedA11yOnStartup,
@@ -714,6 +715,8 @@ export async function bootShellHost(options: BootShellOptions): Promise<void> {
 	const host = new ShellHost({
 		config,
 		loader,
+		distDir: distDir || undefined,
+		workerProcess: { spawn: sysSpawn, which: sysWhich },
 		baseCss: {
 			tokens: tokensCss,
 			primitives: primitivesCss,
@@ -1087,6 +1090,48 @@ export async function bootShellHost(options: BootShellOptions): Promise<void> {
 	lifecycleScope.add(host.on('host:module-disabled', schedulePersistSettings));
 
 	// 8. Start Theme Manager once host starts, apply persisted A11y settings, notify systemd READY=1
+	let idleGcTimerId = 0;
+	let idleGcFireAt = 0;
+	const scheduleIdleGc = (delayMs = 1500): void => {
+		const delay = Math.max(50, Math.round(delayMs));
+		const targetAt = Date.now() + delay;
+		if (idleGcTimerId !== 0) {
+			if (targetAt >= idleGcFireAt) {
+				return;
+			}
+			try {
+				GLib.Source.remove(idleGcTimerId);
+			} catch {
+				// ignore stale source
+			}
+			idleGcTimerId = 0;
+		}
+		idleGcFireAt = targetAt;
+		if (typeof GLib?.timeout_add !== 'function') return;
+		idleGcTimerId = GLib.timeout_add(GLib.PRIORITY_LOW ?? 300, delay, () => {
+			idleGcTimerId = 0;
+			idleGcFireAt = 0;
+			try {
+				const gc = (globalThis as Record<string, any>).imports?.system?.gc;
+				if (typeof gc === 'function') gc();
+			} catch {
+				// ignore GC failures outside GJS
+			}
+			return GLib.SOURCE_REMOVE ?? false;
+		});
+	};
+	lifecycleScope.add(() => {
+		if (idleGcTimerId !== 0) {
+			try {
+				GLib.Source.remove(idleGcTimerId);
+			} catch {
+				// ignore
+			}
+			idleGcTimerId = 0;
+			idleGcFireAt = 0;
+		}
+	});
+
 	let readyNotified = false;
 	const unsubStarted = host.on('host:started', () => {
 		try {
@@ -1121,6 +1166,7 @@ export async function bootShellHost(options: BootShellOptions): Promise<void> {
 					sendSdNotify('READY=1');
 					startSystemdWatchdog(lifecycleScope);
 				}
+				scheduleIdleGc(4000);
 			});
 	});
 	lifecycleScope.add(unsubStarted);
@@ -1129,6 +1175,7 @@ export async function bootShellHost(options: BootShellOptions): Promise<void> {
 		host.on('suspend', () => {
 			evictThumbnailCache();
 			evictBlurCache();
+			scheduleIdleGc(250);
 		})
 	);
 	lifecycleScope.add(
@@ -1136,6 +1183,7 @@ export async function bootShellHost(options: BootShellOptions): Promise<void> {
 			if (payload?.off || payload?.state === 'off') {
 				evictThumbnailCache();
 				evictBlurCache();
+				scheduleIdleGc(250);
 			}
 		})
 	);
@@ -1143,6 +1191,17 @@ export async function bootShellHost(options: BootShellOptions): Promise<void> {
 		host.on('memory-pressure', () => {
 			evictThumbnailCache();
 			evictBlurCache();
+			scheduleIdleGc(250);
+		})
+	);
+	lifecycleScope.add(
+		host.on('host:module-dehydrated', () => {
+			scheduleIdleGc(1500);
+		})
+	);
+	lifecycleScope.add(
+		host.on('host:memory-trim', () => {
+			scheduleIdleGc(1000);
 		})
 	);
 	lifecycleScope.add(

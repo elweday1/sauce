@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { MatIcon } from '#ui';
+	import { MatIcon, VirtualList } from '#ui';
 	import { normAppKey, notifStore } from './state.svelte.ts';
 
 	const notifs = $derived(notifStore.getNotifications());
@@ -136,64 +136,74 @@
 			description="Apps appear automatically when they send a notification, or add one above."
 		/>
 	{:else}
-		{#each appRows as row (row.key)}
-			<adw-actionrow
-				title={row.appName}
-				subtitle={row.muted
-					? 'Muted — popups and sounds suppressed'
-					: row.bypassDnd
-						? 'Priority — breaks through Do Not Disturb'
-						: row.count > 0
-							? `${row.count} recent notification${row.count === 1 ? '' : 's'}`
-							: 'Normal delivery'}
-			>
-				<box
-					type="prefix"
-					class="m3-pref-icon-well"
-					hexpand={false}
-					vexpand={false}
-					width-request={34}
-					height-request={34}
-					valign="center"
-					halign="center"
+		<VirtualList
+			items={appRows}
+			boxed
+			showSeparators
+			hexpand
+			maxContentHeight={360}
+			propagateNaturalHeight={true}
+			ariaLabel="Per-app notification rules"
+		>
+			{#snippet row(appRow)}
+				<adw-actionrow
+					title={appRow.appName}
+					subtitle={appRow.muted
+						? 'Muted — popups and sounds suppressed'
+						: appRow.bypassDnd
+							? 'Priority — breaks through Do Not Disturb'
+							: appRow.count > 0
+								? `${appRow.count} recent notification${appRow.count === 1 ? '' : 's'}`
+								: 'Normal delivery'}
 				>
-					<MatIcon
-						name={row.muted
-							? 'notifications_off'
-							: row.bypassDnd
-								? 'notifications_active'
-								: 'notifications'}
-						size={17}
-						center
-					/>
-				</box>
-				<box type="suffix" spacing={10} valign="center">
-					<box spacing={6} valign="center">
-						<label label="Bypass DND" class="m3-pref-desc" />
-						<switch
-							valign="center"
-							active={row.bypassDnd}
-							aria-label={`Bypass Do Not Disturb for ${row.appName}`}
-							onstate-set={(_w: any, next: boolean) => {
-								if (next !== row.bypassDnd) void setBypass(row.key, next, row.muted);
-								return false;
-							}}
+					<box
+						type="prefix"
+						class="m3-pref-icon-well"
+						hexpand={false}
+						vexpand={false}
+						width-request={34}
+						height-request={34}
+						valign="center"
+						halign="center"
+					>
+						<MatIcon
+							name={appRow.muted
+								? 'notifications_off'
+								: appRow.bypassDnd
+									? 'notifications_active'
+									: 'notifications'}
+							size={17}
+							center
 						/>
 					</box>
-					<box spacing={6} valign="center">
-						<label label="Mute" class="m3-pref-desc" />
-						<switch
-							valign="center"
-							active={row.muted}
-							aria-label={`Mute ${row.appName}`}
-							onstate-set={(_w: any, next: boolean) => {
-								if (next !== row.muted) void setMuted(row.key, next, row.bypassDnd);
-								return false;
-							}}
-						/>
+					<box type="suffix" spacing={10} valign="center">
+						<box spacing={6} valign="center">
+							<label label="Bypass DND" class="m3-pref-desc" />
+							<switch
+								valign="center"
+								active={appRow.bypassDnd}
+								aria-label={`Bypass Do Not Disturb for ${appRow.appName}`}
+								onstate-set={(_w: any, next: boolean) => {
+									if (next !== appRow.bypassDnd) void setBypass(appRow.key, next, appRow.muted);
+									return false;
+								}}
+							/>
+						</box>
+						<box spacing={6} valign="center">
+							<label label="Mute" class="m3-pref-desc" />
+							<switch
+								valign="center"
+								active={appRow.muted}
+								aria-label={`Mute ${appRow.appName}`}
+								onstate-set={(_w: any, next: boolean) => {
+									if (next !== appRow.muted) void setMuted(appRow.key, next, appRow.bypassDnd);
+									return false;
+								}}
+							/>
+						</box>
 					</box>
-				</box>
-			</adw-actionrow>
-		{/each}
+				</adw-actionrow>
+			{/snippet}
+		</VirtualList>
 	{/if}
 </adw-preferencesgroup>

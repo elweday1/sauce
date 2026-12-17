@@ -9,8 +9,10 @@
 	 */
 	import { onMount } from 'svelte';
 	import { getGI, MonitorQuery } from '#gtk';
-	import type { ActiveModuleHandle, ShellHost } from '#host';
+	import { unrefNodeTimer, type ActiveModuleHandle, type ShellHost } from '#host';
 	import ShellBoundary from './ui/components/ShellBoundary.svelte';
+	import { evictBlurCache } from './ui/lib/blurred-backdrop-cache.ts';
+	import { evictThumbnailCache } from './ui/lib/thumbnail-cache.ts';
 
 	let {
 		app,
@@ -53,8 +55,79 @@
 	let settingsSearch = $state<string | null>(null);
 	let SettingsWindowComp = $state<any>(null);
 	let settingsCssLoaded = false;
+	const SETTINGS_DEHYDRATE_AFTER_MS = 60_000;
+	let settingsIdleTimerId: number | ReturnType<typeof setTimeout> | null = null;
+	let staggerTimerId: number | ReturnType<typeof setTimeout> | null = null;
+
+	function clearHostTimer(id: number | ReturnType<typeof setTimeout> | null): null {
+		if (id === null) return null;
+		const GLib = getGI('GLib', '2.0');
+		if (GLib?.source_remove && typeof id === 'number') {
+			try {
+				GLib.source_remove(id);
+			} catch {
+				// ignore
+			}
+		} else {
+			clearTimeout(id as ReturnType<typeof setTimeout>);
+		}
+		return null;
+	}
+
+	function scheduleSettingsDehydration(): void {
+		settingsIdleTimerId = clearHostTimer(settingsIdleTimerId);
+		const fire = () => {
+			settingsIdleTimerId = null;
+			if (settingsOpen) return;
+			SettingsWindowComp = null;
+			if (settingsCssLoaded) {
+				try {
+					host.css.unregisterModuleCss('host-settings');
+				} catch {
+					// ignore CSS cleanup failure
+				}
+				settingsCssLoaded = false;
+			}
+			try {
+				evictBlurCache();
+			} catch {
+				// ignore blur cache eviction failure
+			}
+			try {
+				evictThumbnailCache();
+			} catch {
+				// ignore thumbnail cache eviction failure
+			}
+			try {
+				host.emit('host:memory-trim', { source: 'settings-dehydrate' });
+			} catch {
+				// ignore memory trim emit failure
+			}
+		};
+		const GLib = getGI('GLib', '2.0');
+		if (GLib?.timeout_add) {
+			settingsIdleTimerId = GLib.timeout_add(
+				GLib.PRIORITY_DEFAULT_IDLE ?? 200,
+				SETTINGS_DEHYDRATE_AFTER_MS,
+				() => {
+					fire();
+					return GLib.SOURCE_REMOVE ?? false;
+				}
+			);
+		} else {
+			const timer = setTimeout(fire, SETTINGS_DEHYDRATE_AFTER_MS);
+			unrefNodeTimer(timer);
+			settingsIdleTimerId = timer;
+		}
+	}
+
+	function closeSettingsWindow(): void {
+		settingsOpen = false;
+		scheduleSettingsDehydration();
+	}
 
 	async function openSettingsWindow(page?: string, anchor?: string, search?: string): Promise<void> {
+		settingsIdleTimerId = clearHostTimer(settingsIdleTimerId);
 		settingsPage = page ?? null;
 		settingsAnchor = anchor ?? null;
 		settingsSearch = search ?? null;
@@ -82,27 +155,9 @@
 		settingsOpen = true;
 	}
 
-	let staggerTimerId: number | ReturnType<typeof setTimeout> | null = null;
-
-	function clearStaggerTimer(): void {
-		if (staggerTimerId === null) return;
-		const id = staggerTimerId;
-		staggerTimerId = null;
-		const GLib = getGI('GLib', '2.0');
-		if (GLib?.source_remove && typeof id === 'number') {
-			try {
-				GLib.source_remove(id);
-			} catch {
-				// ignore
-			}
-		} else {
-			clearTimeout(id as ReturnType<typeof setTimeout>);
-		}
-	}
-
 	async function syncOverlays(reloadedId?: string): Promise<void> {
 		const gen = ++syncGeneration;
-		clearStaggerTimer();
+		staggerTimerId = clearHostTimer(staggerTimerId);
 		if (reloadedId) {
 			revisions.set(reloadedId, (revisions.get(reloadedId) ?? 0) + 1);
 		}
@@ -111,10 +166,10 @@
 		const overlayHandles = active.filter((h) => typeof h.surfaces.overlay === 'function');
 		const prevById = new Map(overlays.map((o) => [o.id, o]));
 
-		// Load all overlay JS chunks in parallel (no sequential await waterfall)
+		// Load all overlay JS chunks in parallel (reusing unchanged active handles across syncs)
 		const settled = await Promise.all(
 			overlayHandles.map(async (handle) => {
-				if (reloadedId && handle.id !== reloadedId) {
+				if (handle.id !== reloadedId) {
 					const existing = prevById.get(handle.id);
 					if (existing && existing.handle === handle) {
 						return existing;
@@ -202,6 +257,8 @@
 			host.on('host:started', () => void syncOverlays()),
 			host.on('host:module-enabled', () => void syncOverlays()),
 			host.on('host:module-disabled', () => void syncOverlays()),
+			host.on('host:module-hydrated', () => void syncOverlays()),
+			host.on('host:module-dehydrated', () => void syncOverlays()),
 			host.on('host:config-applied', () => void syncOverlays()),
 			host.on('host:module-reloaded', (payload: any) => void syncOverlays(payload?.id)),
 			host.on('host:active-monitor', (payload) => {
@@ -227,7 +284,8 @@
 		});
 
 		return () => {
-			clearStaggerTimer();
+			staggerTimerId = clearHostTimer(staggerTimerId);
+			settingsIdleTimerId = clearHostTimer(settingsIdleTimerId);
 			for (const unsub of unsubs) unsub();
 			onShutdown?.();
 			void host.stop();
@@ -263,7 +321,7 @@
 		monitor={activeMonitor}
 		onerror={(err) => {
 			console.error('[shell] Settings window render fault:', err);
-			settingsOpen = false;
+			closeSettingsWindow();
 		}}
 	>
 		<SettingsWindowComp
@@ -274,7 +332,7 @@
 			initialAnchor={settingsAnchor}
 			initialSearch={settingsSearch}
 			onClose={() => {
-				settingsOpen = false;
+				closeSettingsWindow();
 			}}
 		/>
 	</ShellBoundary>

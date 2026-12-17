@@ -8,8 +8,10 @@
  * - Emits a retained `activity` handle in the clock pill while busy, chaining into a `toast` on completion.
  */
 
-import { hasBinary, type EventEmitter, type EventHandle, type ModuleContext } from '#host';
+import { hasBinary, type EventEmitter, type EventHandle, type ModuleContext, type WorkerEventMessage } from '#host';
 import { exec, spawn, type ChildProcess } from '#sys/process';
+import * as ui from '#ui';
+import type { WorkerStateMirror } from '#ui';
 
 export type DepotSource = 'system' | 'flatpak' | 'firmware';
 
@@ -35,6 +37,30 @@ export interface DepotLogEntry {
 	readonly tone: 'info' | 'good' | 'error';
 }
 
+export interface DepotStateSnapshot {
+	readonly checking: boolean;
+	readonly busy: boolean;
+	readonly busyLabel: string;
+	readonly lastCheckedMs: number | null;
+	readonly updates: readonly DepotUpdateItem[];
+	readonly searchResults: readonly DepotSearchResult[];
+	readonly searching: boolean;
+	readonly lastSearchQuery: string;
+	readonly logs: readonly DepotLogEntry[];
+}
+
+const INITIAL_SNAPSHOT: DepotStateSnapshot = {
+	checking: false,
+	busy: false,
+	busyLabel: '',
+	lastCheckedMs: null,
+	updates: [],
+	searchResults: [],
+	searching: false,
+	lastSearchQuery: '',
+	logs: []
+};
+
 const CHECK_INTERVAL_MS = 60 * 60 * 1000; // 1 hour
 const MAX_LOG_ENTRIES = 120;
 const ACTIVITY_EMIT_MIN_INTERVAL_MS = 150;
@@ -57,16 +83,48 @@ async function runSubprocessCapture(argv: string[]): Promise<{ exitCode: number;
 
 class SoftwareDepotEngine {
 	ctx = $state.raw<ModuleContext | null>(null);
-	checking = $state(false);
-	busy = $state(false);
-	busyLabel = $state('');
-	lastCheckedMs = $state<number | null>(null);
+	#localSnapshot = $state.raw<DepotStateSnapshot>(INITIAL_SNAPSHOT);
+	#mirror: WorkerStateMirror<DepotStateSnapshot> | null = null;
 
-	updates = $state.raw<DepotUpdateItem[]>([]);
-	searchResults = $state.raw<DepotSearchResult[]>([]);
-	searching = $state(false);
-	lastSearchQuery = $state('');
-	logs = $state.raw<DepotLogEntry[]>([]);
+	get #snapshot(): DepotStateSnapshot {
+		return this.#mirror ? this.#mirror.value : this.#localSnapshot;
+	}
+
+	get checking(): boolean {
+		return this.#snapshot.checking;
+	}
+
+	get busy(): boolean {
+		return this.#snapshot.busy;
+	}
+
+	get busyLabel(): string {
+		return this.#snapshot.busyLabel;
+	}
+
+	get lastCheckedMs(): number | null {
+		return this.#snapshot.lastCheckedMs;
+	}
+
+	get updates(): DepotUpdateItem[] {
+		return this.#snapshot.updates as DepotUpdateItem[];
+	}
+
+	get searchResults(): DepotSearchResult[] {
+		return this.#snapshot.searchResults as DepotSearchResult[];
+	}
+
+	get searching(): boolean {
+		return this.#snapshot.searching;
+	}
+
+	get lastSearchQuery(): string {
+		return this.#snapshot.lastSearchQuery;
+	}
+
+	get logs(): DepotLogEntry[] {
+		return this.#snapshot.logs as DepotLogEntry[];
+	}
 
 	readonly totalCount = $derived(this.updates.length);
 	readonly systemCount = $derived(this.updates.filter((u) => u.source === 'system').length);
@@ -91,6 +149,8 @@ class SoftwareDepotEngine {
 
 	#emitActivity: EventEmitter | null = null;
 	#emitToast: EventEmitter | null = null;
+	#workerActivityHandle: EventHandle | null = null;
+	#useWorker = false;
 	#initialTimer: ReturnType<typeof setTimeout> | null = null;
 	#intervalTimer: ReturnType<typeof setInterval> | null = null;
 	#activeProc: ChildProcess | null = null;
@@ -99,6 +159,93 @@ class SoftwareDepotEngine {
 	#cancelled = false;
 	#searchSeq = 0;
 	#logSeq = 0;
+
+	#setSnapshot(next: DepotStateSnapshot): void {
+		if (this.#mirror) {
+			this.#mirror.setLocal(next);
+		} else {
+			this.#localSnapshot = next;
+		}
+	}
+
+	#patchState(patch: Partial<DepotStateSnapshot>): void {
+		const cur = this.#mirror ? this.#mirror.value : this.#localSnapshot;
+		this.#setSnapshot({ ...cur, ...patch });
+	}
+
+	#normalizeWorkerSnapshot(raw: unknown, prev: DepotStateSnapshot): DepotStateSnapshot {
+		if (!raw || typeof raw !== 'object') return prev;
+		const s = raw as Record<string, unknown>;
+		return {
+			checking: typeof s.checking === 'boolean' ? s.checking : prev.checking,
+			busy: typeof s.busy === 'boolean' ? s.busy : prev.busy,
+			busyLabel: typeof s.busyLabel === 'string' ? s.busyLabel : prev.busyLabel,
+			lastCheckedMs:
+				s.lastCheckedMs === null || typeof s.lastCheckedMs === 'number'
+					? (s.lastCheckedMs as number | null)
+					: prev.lastCheckedMs,
+			updates: Array.isArray(s.updates) ? (s.updates as DepotUpdateItem[]) : prev.updates,
+			searchResults: Array.isArray(s.searchResults)
+				? (s.searchResults as DepotSearchResult[])
+				: prev.searchResults,
+			searching: typeof s.searching === 'boolean' ? s.searching : prev.searching,
+			lastSearchQuery: typeof s.lastSearchQuery === 'string' ? s.lastSearchQuery : prev.lastSearchQuery,
+			logs: Array.isArray(s.logs) ? (s.logs as DepotLogEntry[]) : prev.logs
+		};
+	}
+
+	#applyWorkerSnapshot(raw: unknown): void {
+		if (!raw || typeof raw !== 'object') return;
+		const cur = this.#mirror ? this.#mirror.value : this.#localSnapshot;
+		this.#setSnapshot(this.#normalizeWorkerSnapshot(raw, cur));
+	}
+
+	#handleWorkerAuxEvent(msg: WorkerEventMessage): void {
+		if (msg.topic === 'toast' && msg.payload && typeof msg.payload === 'object') {
+			this.#emitToast?.(msg.payload as Record<string, unknown>);
+		} else if (msg.topic === 'activity' && msg.payload && typeof msg.payload === 'object') {
+			const act = msg.payload as {
+				op?: string;
+				icon?: string;
+				text?: string;
+				subtext?: string;
+				toast?: Record<string, unknown>;
+			};
+			if (act.op === 'start') {
+				this.#workerActivityHandle?.dispose?.('replaced');
+				this.#workerActivityHandle =
+					this.#emitActivity?.({
+						priority: 75,
+						icon: act.icon || 'deployed_code_update',
+						text: act.text || 'Updating',
+						subtext: act.subtext || '',
+						tone: 'accent',
+						pulse: true,
+						onStop: () => this.cancelActiveTask()
+					}) ?? null;
+			} else if (act.op === 'update' && this.#workerActivityHandle && !this.#workerActivityHandle.disposed) {
+				this.#workerActivityHandle.emit({ subtext: act.subtext ?? '' });
+			} else if (act.op === 'done') {
+				const h = this.#workerActivityHandle;
+				this.#workerActivityHandle = null;
+				if (act.toast && h && !h.disposed && this.#emitToast) {
+					h.next(this.#emitToast, act.toast);
+				} else {
+					h?.dispose('done');
+					if (act.toast) this.#emitToast?.(act.toast);
+				}
+			}
+		}
+	}
+
+	async #syncWorkerSnapshotIfUnobserved(): Promise<void> {
+		if (this.#mirror && !this.#mirror.subscribed) {
+			await this.#mirror.refresh();
+		} else if (!this.#mirror && this.ctx?.worker?.running) {
+			const snap = await this.ctx.worker.call('software-depot', 'getState').catch(() => null);
+			if (snap) this.#applyWorkerSnapshot(snap);
+		}
+	}
 
 	#shouldSkipAutoRefresh(): boolean {
 		const sess = this.ctx?.useOptional<{ locked?: boolean; dpmsOff?: boolean; suspended?: boolean }>(
@@ -155,6 +302,46 @@ class SoftwareDepotEngine {
 				singleton: true
 			}) ?? null;
 
+		this.#mirror?.destroy();
+		this.#mirror = null;
+		this.#useWorker = Boolean(ctx.worker?.running);
+		const mirrorFactoryKey = 'createWorkerStateMirror';
+		const createMirror = (ui as Record<string, unknown>)[mirrorFactoryKey] as
+			| typeof ui.createWorkerStateMirror
+			| undefined;
+		if (ctx.worker && typeof createMirror === 'function') {
+			this.#mirror = createMirror<DepotStateSnapshot>({
+				worker: () => this.ctx?.worker,
+				service: 'software-depot',
+				initial: this.#localSnapshot,
+				topic: 'state',
+				fetchInitial: async (w) => {
+					const raw = await w.call('software-depot', 'getState');
+					return this.#normalizeWorkerSnapshot(raw, this.#localSnapshot);
+				},
+				reduce: (prev, msg) => this.#normalizeWorkerSnapshot(msg.payload, prev),
+				eventBus: typeof ctx.on === 'function' ? ctx : null
+			});
+		}
+
+		if (ctx.worker) {
+			this.#unsubs.push(
+				ctx.worker.subscribe('software-depot', (msg) => {
+					if (msg.topic === 'state') {
+						if (!this.#mirror) this.#applyWorkerSnapshot(msg.payload);
+						return;
+					}
+					this.#handleWorkerAuxEvent(msg);
+				})
+			);
+			if (this.#useWorker && !this.#mirror) {
+				void ctx.worker
+					.call('software-depot', 'getState')
+					.then((snap) => this.#applyWorkerSnapshot(snap))
+					.catch(() => {});
+			}
+		}
+
 		if (typeof ctx.on === 'function') {
 			const onWake = () => {
 				if (this.#pendingBackgroundRefresh && !this.#shouldSkipAutoRefresh()) {
@@ -165,7 +352,13 @@ class SoftwareDepotEngine {
 			this.#unsubs.push(
 				ctx.on('session:unlocked', onWake),
 				ctx.on('session:resume', onWake),
-				ctx.on('session:idle-resumed', onWake)
+				ctx.on('session:idle-resumed', onWake),
+				ctx.on('worker:ready', () => {
+					this.#useWorker = Boolean(this.ctx?.worker?.running);
+					if (this.#useWorker) {
+						void this.#syncWorkerSnapshotIfUnobserved();
+					}
+				})
 			);
 		}
 
@@ -184,6 +377,14 @@ class SoftwareDepotEngine {
 			this.#intervalTimer = null;
 			this.#pendingBackgroundRefresh = false;
 			this.#searchSeq++;
+			this.#workerActivityHandle?.dispose?.('stopped');
+			this.#workerActivityHandle = null;
+			this.#useWorker = false;
+			if (this.#mirror) {
+				this.#localSnapshot = this.#mirror.value;
+				this.#mirror.destroy();
+				this.#mirror = null;
+			}
 			for (const u of this.#unsubs) {
 				try {
 					u();
@@ -208,14 +409,23 @@ class SoftwareDepotEngine {
 			text: clean,
 			tone
 		};
-		this.logs = [...this.logs.slice(-(MAX_LOG_ENTRIES - 1)), entry];
+		this.#patchState({ logs: [...this.logs.slice(-(MAX_LOG_ENTRIES - 1)), entry] });
 	}
 
 	clearLogs(): void {
-		this.logs = [];
+		if (this.#useWorker && this.ctx?.worker?.running) {
+			this.#patchState({ logs: [] });
+			void this.ctx.worker.call('software-depot', 'clearLogs').catch(() => {});
+			return;
+		}
+		this.#patchState({ logs: [] });
 	}
 
 	cancelActiveTask(): void {
+		if (this.#useWorker && this.ctx?.worker?.running) {
+			void this.ctx.worker.call('software-depot', 'cancel').catch(() => {});
+			return;
+		}
 		if (this.#activeProc) {
 			this.#cancelled = true;
 			this.#pushLog('Task cancelled by user.');
@@ -229,8 +439,17 @@ class SoftwareDepotEngine {
 	}
 
 	async refresh(announceIfUpToDate = false): Promise<number> {
+		if (this.#useWorker && this.ctx?.worker?.running) {
+			const count = await this.ctx.worker.call<number>(
+				'software-depot',
+				'refresh',
+				announceIfUpToDate
+			);
+			await this.#syncWorkerSnapshotIfUnobserved();
+			return count;
+		}
 		if (this.checking) return this.updates.length;
-		this.checking = true;
+		this.#patchState({ checking: true });
 		try {
 			const [sys, fp, fw] = await Promise.all([
 				this.#checkDnf(),
@@ -238,8 +457,10 @@ class SoftwareDepotEngine {
 				this.#checkFirmware()
 			]);
 			const combined = [...fw, ...fp, ...sys];
-			this.updates = combined;
-			this.lastCheckedMs = Date.now();
+			this.#patchState({
+				updates: combined,
+				lastCheckedMs: Date.now()
+			});
 			this.#pushLog(
 				`Checked updates: ${sys.length} system, ${fp.length} Flatpak, ${fw.length} firmware.`
 			);
@@ -255,7 +476,7 @@ class SoftwareDepotEngine {
 			}
 			return combined.length;
 		} finally {
-			this.checking = false;
+			this.#patchState({ checking: false });
 		}
 	}
 
@@ -359,15 +580,22 @@ class SoftwareDepotEngine {
 	}
 
 	async searchFlathub(query: string): Promise<void> {
+		if (this.#useWorker && this.ctx?.worker?.running) {
+			await this.ctx.worker.call('software-depot', 'searchFlathub', query);
+			await this.#syncWorkerSnapshotIfUnobserved();
+			return;
+		}
 		const seq = ++this.#searchSeq;
 		const clean = query.trim();
 		if (!clean || !hasBinary('flatpak')) {
-			this.searchResults = [];
-			this.lastSearchQuery = '';
-			this.searching = false;
+			this.#patchState({
+				searchResults: [],
+				lastSearchQuery: '',
+				searching: false
+			});
 			return;
 		}
-		this.searching = true;
+		this.#patchState({ searching: true });
 		try {
 			const { stdout } = await runSubprocessCapture([
 				'flatpak',
@@ -393,11 +621,13 @@ class SoftwareDepotEngine {
 				});
 				if (out.length >= 25) break;
 			}
-			this.searchResults = out;
-			this.lastSearchQuery = clean;
+			this.#patchState({
+				searchResults: out,
+				lastSearchQuery: clean
+			});
 		} finally {
 			if (seq === this.#searchSeq) {
-				this.searching = false;
+				this.#patchState({ searching: false });
 			}
 		}
 	}
@@ -455,10 +685,14 @@ class SoftwareDepotEngine {
 	}
 
 	async updateSingle(item: DepotUpdateItem): Promise<boolean> {
+		if (this.#useWorker && this.ctx?.worker?.running) {
+			const ok = await this.ctx.worker.call<boolean>('software-depot', 'updateSingle', item);
+			await this.#syncWorkerSnapshotIfUnobserved();
+			return ok;
+		}
 		if (this.busy) return false;
-		this.busy = true;
 		this.#cancelled = false;
-		this.busyLabel = `Updating ${item.name}…`;
+		this.#patchState({ busy: true, busyLabel: `Updating ${item.name}…` });
 		const act =
 			this.#emitActivity?.({
 				priority: 75,
@@ -493,12 +727,13 @@ class SoftwareDepotEngine {
 				}
 			}
 			if (ok) {
-				this.updates = this.updates.filter((u) => !(u.source === item.source && u.id === item.id));
+				this.#patchState({
+					updates: this.updates.filter((u) => !(u.source === item.source && u.id === item.id))
+				});
 			}
 		} finally {
 			const cancelled = this.#cancelled;
-			this.busy = false;
-			this.busyLabel = '';
+			this.#patchState({ busy: false, busyLabel: '' });
 			const toastPayload = cancelled
 				? {
 						kind: 'feedback',
@@ -536,10 +771,14 @@ class SoftwareDepotEngine {
 	}
 
 	async updateAll(): Promise<boolean> {
+		if (this.#useWorker && this.ctx?.worker?.running) {
+			const ok = await this.ctx.worker.call<boolean>('software-depot', 'updateAll');
+			await this.#syncWorkerSnapshotIfUnobserved();
+			return ok;
+		}
 		if (this.busy || this.updates.length === 0) return false;
-		this.busy = true;
 		this.#cancelled = false;
-		this.busyLabel = 'Updating all packages…';
+		this.#patchState({ busy: true, busyLabel: 'Updating all packages…' });
 		const act =
 			this.#emitActivity?.({
 				priority: 75,
@@ -554,7 +793,7 @@ class SoftwareDepotEngine {
 		let allOk = true;
 		try {
 			if (!this.#cancelled && this.flatpakCount > 0 && hasBinary('flatpak')) {
-				this.busyLabel = 'Updating Flatpak apps…';
+				this.#patchState({ busyLabel: 'Updating Flatpak apps…' });
 				const ok = await this.#runStreamedCommand(['flatpak', 'update', '-y'], 'Flatpak updates', act);
 				if (!ok) allOk = false;
 			}
@@ -564,7 +803,7 @@ class SoftwareDepotEngine {
 					this.#pushLog('dnf5/dnf or pkexec binary not found.', 'error');
 					allOk = false;
 				} else {
-					this.busyLabel = 'Updating system packages…';
+					this.#patchState({ busyLabel: 'Updating system packages…' });
 					const ok = await this.#runStreamedCommand(['pkexec', dnfBin, 'upgrade', '-y'], 'System updates', act);
 					if (!ok) allOk = false;
 				}
@@ -574,7 +813,7 @@ class SoftwareDepotEngine {
 					this.#pushLog('pkexec binary not found.', 'error');
 					allOk = false;
 				} else {
-					this.busyLabel = 'Updating firmware…';
+					this.#patchState({ busyLabel: 'Updating firmware…' });
 					const ok = await this.#runStreamedCommand(['pkexec', 'fwupdmgr', 'update', '-y'], 'Firmware updates', act);
 					if (!ok) allOk = false;
 				}
@@ -584,8 +823,7 @@ class SoftwareDepotEngine {
 			}
 		} finally {
 			const cancelled = this.#cancelled;
-			this.busy = false;
-			this.busyLabel = '';
+			this.#patchState({ busy: false, busyLabel: '' });
 			const payload = cancelled
 				? {
 						kind: 'feedback',
@@ -623,10 +861,14 @@ class SoftwareDepotEngine {
 	}
 
 	async installFlatpak(app: DepotSearchResult): Promise<boolean> {
+		if (this.#useWorker && this.ctx?.worker?.running) {
+			const ok = await this.ctx.worker.call<boolean>('software-depot', 'installFlatpak', app);
+			await this.#syncWorkerSnapshotIfUnobserved();
+			return ok;
+		}
 		if (this.busy || !hasBinary('flatpak')) return false;
-		this.busy = true;
 		this.#cancelled = false;
-		this.busyLabel = `Installing ${app.name}…`;
+		this.#patchState({ busy: true, busyLabel: `Installing ${app.name}…` });
 		const act =
 			this.#emitActivity?.({
 				priority: 75,
@@ -647,8 +889,7 @@ class SoftwareDepotEngine {
 			);
 		} finally {
 			const cancelled = this.#cancelled;
-			this.busy = false;
-			this.busyLabel = '';
+			this.#patchState({ busy: false, busyLabel: '' });
 			const payload = cancelled
 				? {
 						kind: 'feedback',

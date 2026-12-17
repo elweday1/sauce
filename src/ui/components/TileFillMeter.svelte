@@ -1,15 +1,26 @@
 <script lang="ts">
 	/**
-	 * Theme-native proportional fill meter rendered via Cairo (`src/ui/components/TileFillMeter.svelte`).
+	 * Theme-native proportional fill meter rendered via GPU `Gtk.Snapshot` / `Gsk`
+	 * (`src/ui/components/TileFillMeter.svelte`).
 	 *
 	 * Reads corner geometry (`shape.corner`, `shape.radius`), material finish (`material.finish`),
 	 * stroke width (`stroke.width`), and semantic palette colors (`primary`, `success`, `warning`,
 	 * `error`, `fg`) dynamically from GTK4 styles so non-slider metric tiles (Battery, Storage)
 	 * visualize live percentage fill cleanly across all themes.
 	 */
-	import Cairo from 'cairo';
 	import { desktopStyle, getGI, setup, SignalScope } from '#gtk';
 	import { sampleWidgetPalette, type Rgb01 } from '../lib/cairo-colors.ts';
+	import {
+		clearGskSnapshotFunc,
+		gskBuildRoundedRectPath,
+		gskCreateStroke,
+		gskFillLinearGradient,
+		gskFillRoundedRect,
+		gskRect,
+		gskStrokeLinearGradient,
+		gskStrokeSolid,
+		setGskSnapshotFunc
+	} from '../lib/gsk.ts';
 
 	let {
 		ratio = 0,
@@ -27,27 +38,37 @@
 		Number.isFinite(ratio) ? Math.max(0, Math.min(1, ratio)) : 0
 	);
 
-	function asymRoundedRect(
-		cr: any,
+	function pushRectClip(
+		snapshot: any,
 		x: number,
 		y: number,
 		w: number,
 		h: number,
-		rLeft: number,
-		rRight: number
-	) {
-		if (w <= 0.5 || h <= 0.5) return;
-		const rl = Math.min(rLeft, w / 2, h / 2);
-		const rr = Math.min(rRight, w / 2, h / 2);
-		cr.newSubPath();
-		cr.arc(x + w - rr, y + rr, rr, -Math.PI / 2, 0);
-		cr.arc(x + w - rr, y + h - rr, rr, 0, Math.PI / 2);
-		cr.arc(x + rl, y + h - rl, rl, Math.PI / 2, Math.PI);
-		cr.arc(x + rl, y + rl, rl, Math.PI, (3 * Math.PI) / 2);
-		cr.closePath();
+		radius: number,
+		fallbackPath: any
+	): boolean {
+		const Gsk = getGI('Gsk', '4.0');
+		const rect = gskRect(x, y, w, h);
+		if (rect && radius <= 0 && snapshot?.push_clip && snapshot?.pop) {
+			snapshot.push_clip(rect);
+			return true;
+		}
+		if (rect && Gsk?.RoundedRect && snapshot?.push_rounded_clip && snapshot?.pop) {
+			const rr = new Gsk.RoundedRect();
+			rr.init_from_rect(rect, Math.max(0, Math.min(radius, Math.min(w, h) * 0.5)));
+			snapshot.push_rounded_clip(rr);
+			return true;
+		}
+		if (fallbackPath && Gsk?.FillRule && snapshot?.push_fill && snapshot?.pop) {
+			snapshot.push_fill(fallbackPath, Gsk.FillRule.WINDING);
+			return true;
+		}
+		return false;
 	}
 
-	function draw(widget: any, cr: any, width: number, height: number) {
+	function snapshotDraw(widget: any, snapshot: any, width: number, height: number): void {
+		if (!snapshot || width <= 2 || height <= 2) return;
+
 		const corner = desktopStyle.getToken<string>('shape.corner', 'rounded');
 		const shapeRadius = desktopStyle.getToken<number>('shape.radius', 12);
 		const materialFinish = desktopStyle.getToken<string>('material.finish', 'glass');
@@ -58,12 +79,13 @@
 
 		const pal = sampleWidgetPalette(widget);
 		const [fgR, fgG, fgB] = pal.fg;
+		const fgRgb: Rgb01 = [fgR, fgG, fgB];
 		const Gtk = getGI('Gtk', '4.0');
 		const rtl = Boolean(
 			Gtk?.TextDirection?.RTL !== undefined && widget?.get_direction?.() === Gtk.TextDirection.RTL
 		);
 
-		const [fr, fg, fb]: Rgb01 =
+		const fillRgb: Rgb01 =
 			tone === 'error'
 				? pal.error
 				: tone === 'warning'
@@ -84,209 +106,240 @@
 					? Math.min(shapeRadius, 4, capW / 2, capH / 2)
 					: Math.min(shapeRadius, capW / 2, capH / 2);
 
+		const capPath = gskBuildRoundedRectPath(capX, capY, capW, capH, capR);
+		const bounds = gskRect(-4, -4, width + 8, height + 8);
+		if (!capPath) return;
+
 		// 1. Trough base matching card surface geometry
-		cr.save();
-		asymRoundedRect(cr, capX, capY, capW, capH, capR, capR);
-		if (materialFinish === 'glass') {
-			const baseGrad = new Cairo.LinearGradient(0, capY, 0, capY + capH);
-			if (pal.isLight) {
-				baseGrad.addColorStopRGBA(0, 1, 1, 1, 0.72);
-				baseGrad.addColorStopRGBA(0.55, 1, 1, 1, 0.46);
-				baseGrad.addColorStopRGBA(1, 1, 1, 1, 0.58);
-			} else {
-				baseGrad.addColorStopRGBA(0, 1, 1, 1, 0.13);
-				baseGrad.addColorStopRGBA(0.52, 1, 1, 1, 0.05);
-				baseGrad.addColorStopRGBA(1, 1, 1, 1, 0.08);
-			}
-			cr.setSource(baseGrad);
+		if (materialFinish === 'glass' && bounds) {
+			const white: Rgb01 = [1, 1, 1];
+			gskFillLinearGradient(
+				snapshot,
+				capPath,
+				0,
+				capY,
+				0,
+				capY + capH,
+				pal.isLight
+					? [
+							{ offset: 0, rgb: white, alpha: 0.72 },
+							{ offset: 0.55, rgb: white, alpha: 0.46 },
+							{ offset: 1, rgb: white, alpha: 0.58 }
+						]
+					: [
+							{ offset: 0, rgb: white, alpha: 0.13 },
+							{ offset: 0.52, rgb: white, alpha: 0.05 },
+							{ offset: 1, rgb: white, alpha: 0.08 }
+						],
+				bounds
+			);
 		} else {
-			cr.setSourceRGBA(fgR, fgG, fgB, pal.isLight ? 0.1 : 0.09);
+			gskFillRoundedRect(snapshot, capX, capY, capW, capH, capR, fgRgb, pal.isLight ? 0.1 : 0.09);
 		}
-		cr.fill();
-		cr.restore();
 
 		// 2. Clipped proportional fill (glass full-bleed / segmented LED blocks / hairline tick / continuous bar)
 		if (clampedRatio > 0.004 || (materialFinish !== 'glass' && (isSegmented || isHairline))) {
-			cr.save();
-			asymRoundedRect(cr, capX, capY, capW, capH, capR, capR);
-			cr.clip();
+			const clipped = pushRectClip(snapshot, capX, capY, capW, capH, capR, capPath);
+			try {
+				const isVertical = orientation === 'vertical';
 
-			const isVertical = orientation === 'vertical';
-
-			if (materialFinish === 'glass' && !pal.highContrast) {
-				if (tone === 'error') {
-					cr.setSourceRGBA(fr, fg, fb, 0.32);
-				} else {
-					const fillGrad = isVertical
-						? new Cairo.LinearGradient(0, capY + capH, 0, capY + capH * (1 - clampedRatio))
-						: new Cairo.LinearGradient(
-								rtl ? capX + capW : capX,
-								0,
-								rtl ? capX + capW * (1 - clampedRatio) : capX + capW * clampedRatio,
-								0
-							);
+				if (materialFinish === 'glass' && !pal.highContrast) {
+					const white: Rgb01 = [1, 1, 1];
 					const w0 = pal.isLight ? 0.86 : 0.2;
 					const w1 = pal.isLight ? 0.94 : 0.3;
-					fillGrad.addColorStopRGBA(0, 1, 1, 1, w0);
-					fillGrad.addColorStopRGBA(1, 1, 1, 1, w1);
-					cr.setSource(fillGrad);
-				}
+					const edgeRgb: Rgb01 = pal.isLight ? [0, 0, 0] : white;
+					const edgeAlpha = pal.isLight ? 0.08 : 0.4;
 
-				if (isVertical) {
-					const fillH = Math.max(2, clampedRatio * capH);
-					const fy = capY + capH - fillH;
-					cr.rectangle(capX, fy, capW, fillH);
-					cr.fill();
-					if (clampedRatio > 0.01 && clampedRatio < 0.995) {
-						cr.moveTo(capX, fy + 0.75);
-						cr.lineTo(capX + capW, fy + 0.75);
-						cr.setSourceRGBA(pal.isLight ? 0 : 1, pal.isLight ? 0 : 1, pal.isLight ? 0 : 1, pal.isLight ? 0.08 : 0.4);
-						cr.setLineWidth(1.5);
-						cr.stroke();
+					if (isVertical) {
+						const fillH = Math.max(2, clampedRatio * capH);
+						const fy = capY + capH - fillH;
+						if (tone === 'error') {
+							gskFillRoundedRect(snapshot, capX, fy, capW, fillH, 0, fillRgb, 0.32);
+						} else {
+							const fillPath = gskBuildRoundedRectPath(capX, fy, capW, fillH, 0);
+							const fillBounds = gskRect(capX, fy, capW, fillH);
+							if (fillPath && fillBounds) {
+								gskFillLinearGradient(
+									snapshot,
+									fillPath,
+									0,
+									capY + capH,
+									0,
+									capY + capH * (1 - clampedRatio),
+									[
+										{ offset: 0, rgb: white, alpha: w0 },
+										{ offset: 1, rgb: white, alpha: w1 }
+									],
+									fillBounds
+								);
+							}
+						}
+						if (clampedRatio > 0.01 && clampedRatio < 0.995) {
+							gskFillRoundedRect(snapshot, capX, fy, capW, 1.5, 0, edgeRgb, edgeAlpha);
+						}
+					} else {
+						const fillW = Math.max(2, clampedRatio * capW);
+						const fx = rtl ? capX + capW - fillW : capX;
+						if (tone === 'error') {
+							gskFillRoundedRect(snapshot, fx, capY, fillW, capH, 0, fillRgb, 0.32);
+						} else {
+							const fillPath = gskBuildRoundedRectPath(fx, capY, fillW, capH, 0);
+							const fillBounds = gskRect(fx, capY, fillW, capH);
+							if (fillPath && fillBounds) {
+								gskFillLinearGradient(
+									snapshot,
+									fillPath,
+									rtl ? capX + capW : capX,
+									0,
+									rtl ? capX + capW * (1 - clampedRatio) : capX + capW * clampedRatio,
+									0,
+									[
+										{ offset: 0, rgb: white, alpha: w0 },
+										{ offset: 1, rgb: white, alpha: w1 }
+									],
+									fillBounds
+								);
+							}
+						}
+						if (clampedRatio > 0.01 && clampedRatio < 0.995) {
+							const edgeX = rtl ? fx : fx + fillW - 1.5;
+							gskFillRoundedRect(snapshot, edgeX, capY, 1.5, capH, 0, edgeRgb, edgeAlpha);
+						}
+					}
+				} else if (isSegmented) {
+					const gap = 3;
+					const pad = 8;
+					const rad = corner === 'sharp' ? 0 : Math.min(1.5, shapeRadius);
+					const unlitAlpha = pal.isLight ? 0.16 : 0.18;
+					if (isVertical) {
+						const barW = 5;
+						const barX = capX + Math.max(3, strokeW + 2);
+						const availH = Math.max(8, capH - pad * 2);
+						const segCount = Math.max(6, Math.min(20, Math.floor((availH + gap) / (6 + gap))));
+						const segH = Math.max(3, (availH - gap * (segCount - 1)) / segCount);
+						const lit = Math.round(clampedRatio * segCount);
+						for (let i = 0; i < segCount; i++) {
+							const sy = capY + pad + (segCount - 1 - i) * (segH + gap);
+							const isLit = i < lit;
+							gskFillRoundedRect(
+								snapshot,
+								barX,
+								sy,
+								barW,
+								segH,
+								rad,
+								isLit ? fillRgb : fgRgb,
+								isLit ? 1.0 : unlitAlpha
+							);
+						}
+					} else {
+						const barH = 5;
+						const barY = capY + capH - barH - Math.max(2, strokeW + 2);
+						const availW = Math.max(8, capW - pad * 2);
+						const segCount = Math.max(8, Math.min(24, Math.floor((availW + gap) / (6 + gap))));
+						const segW = Math.max(3, (availW - gap * (segCount - 1)) / segCount);
+						const lit = Math.round(clampedRatio * segCount);
+						for (let i = 0; i < segCount; i++) {
+							const sx = capX + pad + i * (segW + gap);
+							const segIdx = rtl ? segCount - 1 - i : i;
+							const isLit = segIdx < lit;
+							gskFillRoundedRect(
+								snapshot,
+								sx,
+								barY,
+								segW,
+								barH,
+								rad,
+								isLit ? fillRgb : fgRgb,
+								isLit ? 1.0 : unlitAlpha
+							);
+						}
+					}
+				} else if (isHairline) {
+					const meterRgb: Rgb01 = tone === 'error' ? pal.error : pal.primary;
+					const pad = 8;
+					const ruleAlpha = pal.isLight ? 0.16 : 0.18;
+					if (isVertical) {
+						const barX = capX + Math.max(4, strokeW + 3);
+						const availH = Math.max(8, capH - pad * 2);
+						const topY = capY + pad;
+						gskFillRoundedRect(snapshot, barX, topY, 2, availH, 0, fgRgb, ruleAlpha);
+
+						const fillH = Math.max(2, clampedRatio * availH);
+						const fy = topY + availH - fillH;
+						gskFillRoundedRect(snapshot, barX, fy, 2, fillH, 0, meterRgb, 1.0);
+						gskFillRoundedRect(snapshot, barX - 2, fy - 1, 6, 2, 0, meterRgb, 1.0);
+					} else {
+						const barY = capY + capH - 4 - Math.max(1, strokeW);
+						const availW = Math.max(8, capW - pad * 2);
+						const startX = capX + pad;
+						gskFillRoundedRect(snapshot, startX, barY, availW, 2, 0, fgRgb, ruleAlpha);
+
+						const fillW = Math.max(2, clampedRatio * availW);
+						const fx = rtl ? startX + availW - fillW : startX;
+						gskFillRoundedRect(snapshot, fx, barY, fillW, 2, 0, meterRgb, 1.0);
+
+						const tickX = rtl ? fx - 1 : fx + fillW - 1;
+						gskFillRoundedRect(snapshot, tickX, barY - 2, 2, 6, 0, meterRgb, 1.0);
 					}
 				} else {
-					const fillW = Math.max(2, clampedRatio * capW);
-					const fx = rtl ? capX + capW - fillW : capX;
-					cr.rectangle(fx, capY, fillW, capH);
-					cr.fill();
-					if (clampedRatio > 0.01 && clampedRatio < 0.995) {
-						const edgeX = rtl ? fx + 0.75 : fx + fillW - 0.75;
-						cr.moveTo(edgeX, capY);
-						cr.lineTo(edgeX, capY + capH);
-						cr.setSourceRGBA(pal.isLight ? 0 : 1, pal.isLight ? 0 : 1, pal.isLight ? 0 : 1, pal.isLight ? 0.08 : 0.4);
-						cr.setLineWidth(1.5);
-						cr.stroke();
+					const barH = 4;
+					const trackAlpha = pal.isLight ? 0.14 : 0.16;
+					if (isVertical) {
+						const barX = capX + strokeW;
+						const barW = Math.min(barH, Math.max(3, capW - strokeW * 2));
+						const barY = capY + strokeW;
+						const availH = Math.max(4, capH - strokeW * 2);
+						gskFillRoundedRect(snapshot, barX, barY, barW, availH, 0, fgRgb, trackAlpha);
+
+						const fillH = Math.max(2, clampedRatio * availH);
+						gskFillRoundedRect(snapshot, barX, barY + availH - fillH, barW, fillH, 0, fillRgb, 1.0);
+					} else {
+						const barY = capY + capH - barH - Math.max(0, strokeW - 0.5);
+						gskFillRoundedRect(snapshot, capX, barY, capW, barH, 0, fgRgb, trackAlpha);
+
+						const fillW = Math.max(2, clampedRatio * capW);
+						const fx = rtl ? capX + capW - fillW : capX;
+						gskFillRoundedRect(snapshot, fx, barY, fillW, barH, 0, fillRgb, 1.0);
 					}
 				}
-			} else if (isSegmented) {
-				const gap = 3;
-				const pad = 8;
-				const rad = corner === 'sharp' ? 0 : Math.min(1.5, shapeRadius);
-				const unlitAlpha = pal.isLight ? 0.16 : 0.18;
-				if (isVertical) {
-					const barW = 5;
-					const barX = capX + Math.max(3, strokeW + 2);
-					const availH = Math.max(8, capH - pad * 2);
-					const segCount = Math.max(6, Math.min(20, Math.floor((availH + gap) / (6 + gap))));
-					const segH = Math.max(3, (availH - gap * (segCount - 1)) / segCount);
-					const lit = Math.round(clampedRatio * segCount);
-					for (let i = 0; i < segCount; i++) {
-						const sy = capY + pad + (segCount - 1 - i) * (segH + gap);
-						asymRoundedRect(cr, barX, sy, barW, segH, rad, rad);
-						if (i < lit) cr.setSourceRGBA(fr, fg, fb, 1.0);
-						else cr.setSourceRGBA(fgR, fgG, fgB, unlitAlpha);
-						cr.fill();
-					}
-				} else {
-					const barH = 5;
-					const barY = capY + capH - barH - Math.max(2, strokeW + 2);
-					const availW = Math.max(8, capW - pad * 2);
-					const segCount = Math.max(8, Math.min(24, Math.floor((availW + gap) / (6 + gap))));
-					const segW = Math.max(3, (availW - gap * (segCount - 1)) / segCount);
-					const lit = Math.round(clampedRatio * segCount);
-					for (let i = 0; i < segCount; i++) {
-						const sx = capX + pad + i * (segW + gap);
-						const segIdx = rtl ? segCount - 1 - i : i;
-						asymRoundedRect(cr, sx, barY, segW, barH, rad, rad);
-						if (segIdx < lit) cr.setSourceRGBA(fr, fg, fb, 1.0);
-						else cr.setSourceRGBA(fgR, fgG, fgB, unlitAlpha);
-						cr.fill();
-					}
-				}
-			} else if (isHairline) {
-				const [mr, mg, mb]: Rgb01 = tone === 'error' ? pal.error : pal.primary;
-				const pad = 8;
-				const ruleAlpha = pal.isLight ? 0.16 : 0.18;
-				if (isVertical) {
-					const barX = capX + Math.max(4, strokeW + 3);
-					const availH = Math.max(8, capH - pad * 2);
-					const topY = capY + pad;
-					cr.rectangle(barX, topY, 2, availH);
-					cr.setSourceRGBA(fgR, fgG, fgB, ruleAlpha);
-					cr.fill();
-
-					const fillH = Math.max(2, clampedRatio * availH);
-					const fy = topY + availH - fillH;
-					cr.rectangle(barX, fy, 2, fillH);
-					cr.setSourceRGBA(mr, mg, mb, 1.0);
-					cr.fill();
-
-					cr.rectangle(barX - 2, fy - 1, 6, 2);
-					cr.setSourceRGBA(mr, mg, mb, 1.0);
-					cr.fill();
-				} else {
-					const barY = capY + capH - 4 - Math.max(1, strokeW);
-					const availW = Math.max(8, capW - pad * 2);
-					const startX = capX + pad;
-					cr.rectangle(startX, barY, availW, 2);
-					cr.setSourceRGBA(fgR, fgG, fgB, ruleAlpha);
-					cr.fill();
-
-					const fillW = Math.max(2, clampedRatio * availW);
-					const fx = rtl ? startX + availW - fillW : startX;
-					cr.rectangle(fx, barY, fillW, 2);
-					cr.setSourceRGBA(mr, mg, mb, 1.0);
-					cr.fill();
-
-					const tickX = rtl ? fx - 1 : fx + fillW - 1;
-					cr.rectangle(tickX, barY - 2, 2, 6);
-					cr.setSourceRGBA(mr, mg, mb, 1.0);
-					cr.fill();
-				}
-			} else {
-				const barH = 4;
-				const trackAlpha = pal.isLight ? 0.14 : 0.16;
-				if (isVertical) {
-					const barX = capX + strokeW;
-					const barW = Math.min(barH, Math.max(3, capW - strokeW * 2));
-					const barY = capY + strokeW;
-					const availH = Math.max(4, capH - strokeW * 2);
-					cr.rectangle(barX, barY, barW, availH);
-					cr.setSourceRGBA(fgR, fgG, fgB, trackAlpha);
-					cr.fill();
-
-					const fillH = Math.max(2, clampedRatio * availH);
-					cr.rectangle(barX, barY + availH - fillH, barW, fillH);
-					cr.setSourceRGBA(fr, fg, fb, 1.0);
-					cr.fill();
-				} else {
-					const barY = capY + capH - barH - Math.max(0, strokeW - 0.5);
-					cr.rectangle(capX, barY, capW, barH);
-					cr.setSourceRGBA(fgR, fgG, fgB, trackAlpha);
-					cr.fill();
-
-					const fillW = Math.max(2, clampedRatio * capW);
-					const fx = rtl ? capX + capW - fillW : capX;
-					cr.rectangle(fx, barY, fillW, barH);
-					cr.setSourceRGBA(fr, fg, fb, 1.0);
-					cr.fill();
-				}
+			} finally {
+				if (clipped) snapshot.pop();
 			}
-			cr.restore();
 		}
 
 		// 3. Continuous outer rim stroke matching active theme geometry
 		if (strokeW > 0 || materialFinish === 'glass') {
-			cr.save();
-			asymRoundedRect(cr, capX, capY, capW, capH, capR, capR);
-			if (materialFinish === 'glass') {
-				const rimGrad = new Cairo.LinearGradient(0, capY, 0, capY + capH);
-				if (pal.isLight) {
-					rimGrad.addColorStopRGBA(0, 1, 1, 1, 0.48);
-					rimGrad.addColorStopRGBA(0.35, 0, 0, 0, 0.1);
-					rimGrad.addColorStopRGBA(1, 0, 0, 0, 0.1);
+			const rimStroke = gskCreateStroke(Math.max(1, strokeW || 1));
+			if (rimStroke) {
+				if (materialFinish === 'glass' && bounds) {
+					const white: Rgb01 = [1, 1, 1];
+					const black: Rgb01 = [0, 0, 0];
+					gskStrokeLinearGradient(
+						snapshot,
+						capPath,
+						rimStroke,
+						0,
+						capY,
+						0,
+						capY + capH,
+						pal.isLight
+							? [
+									{ offset: 0, rgb: white, alpha: 0.48 },
+									{ offset: 0.35, rgb: black, alpha: 0.1 },
+									{ offset: 1, rgb: black, alpha: 0.1 }
+								]
+							: [
+									{ offset: 0, rgb: white, alpha: 0.26 },
+									{ offset: 0.35, rgb: white, alpha: 0.14 },
+									{ offset: 1, rgb: white, alpha: 0.14 }
+								],
+						bounds
+					);
 				} else {
-					rimGrad.addColorStopRGBA(0, 1, 1, 1, 0.26);
-					rimGrad.addColorStopRGBA(0.35, 1, 1, 1, 0.14);
-					rimGrad.addColorStopRGBA(1, 1, 1, 1, 0.14);
+					gskStrokeSolid(snapshot, capPath, rimStroke, fgRgb, pal.isLight ? 0.18 : 0.16);
 				}
-				cr.setSource(rimGrad);
-			} else {
-				cr.setSourceRGBA(fgR, fgG, fgB, pal.isLight ? 0.18 : 0.16);
 			}
-			cr.setLineWidth(Math.max(1, strokeW || 1));
-			cr.stroke();
-			cr.restore();
 		}
 	}
 
@@ -294,7 +347,7 @@
 
 	const attachMeter = setup((widget: any) => {
 		area = widget;
-		widget.set_draw_func?.(draw);
+		setGskSnapshotFunc(widget, snapshotDraw);
 		const scope = new SignalScope();
 		scope.connect(widget, 'map', () => {
 			if (pendingDraw) {
@@ -304,8 +357,8 @@
 		});
 		return () => {
 			scope.dispose();
-			widget.set_draw_func?.(null);
-			area = null;
+			clearGskSnapshotFunc(widget);
+			if (area === widget) area = null;
 		};
 	});
 
@@ -325,7 +378,7 @@
 	});
 </script>
 
-<drawingarea
+<gsk-canvas
 	{@attach attachMeter}
 	class="shell-slider"
 	hexpand

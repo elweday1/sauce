@@ -1,17 +1,26 @@
 <script lang="ts">
 	/**
-	 * Accessible Spring-Physics Circular Progress Gauge (`src/ui/RadialGauge.svelte`).
+	 * Accessible Spring-Physics Hardware GPU Circular Progress Gauge (`src/ui/components/RadialGauge.svelte`).
 	 *
-	 * - Uses ESM `import Cairo from 'cairo'` and `isReducedMotion()` from `#gtk`.
+	 * - Submits native GPU `GskPath` strokes, linear gradients, and Pango glyph-atlas text directly
+	 *   via `<gsk-canvas>` (`vfunc_snapshot`), eliminating CPU Cairo rasterization.
 	 * - Samples foreground/track/accent colors via `sampleWidgetPalette(widget)` for crisp
 	 *   rendering across dark glass, `paper` light theme, and `high-contrast` AAA.
-	 * - Exposes `accessible-role="meter"`, `aria-label`, `aria-valuenow`, `aria-valuemin`,
-	 *   `aria-valuemax`, and `aria-valuetext` for Orca / AT-SPI2.
 	 * - Sleeps at 0.0% CPU once settled.
 	 */
-	import Cairo from 'cairo';
 	import { desktopStyle, getGI, isReducedMotion, setup, SignalScope } from '#gtk';
 	import { sampleWidgetPalette, type Rgb01 } from '../lib/cairo-colors.ts';
+	import {
+		gskBuildArcPath,
+		gskBuildCirclePath,
+		gskCreateStroke,
+		gskDrawText,
+		gskFillSolid,
+		gskRect,
+		gskStrokeLinearGradient,
+		gskStrokeSolid,
+		setGskSnapshotFunc
+	} from '../lib/gsk.ts';
 
 	let {
 		value = 0,
@@ -42,101 +51,130 @@
 		sublabel ? `${Math.round(clampedValue)}%, ${sublabel}` : `${Math.round(clampedValue)}%`
 	);
 
-	function draw(widget: any, cr: any, width: number, height: number) {
-		const cx = width / 2;
-		const cy = height / 2;
+	function snapshotDraw(widget: any, snapshot: any, width: number, height: number): void {
+		if (!snapshot || width <= 4 || height <= 4) return;
+		const cx = width * 0.5;
+		const cy = height * 0.5;
 		const stroke = Math.max(5.5, size * 0.085);
-		const rad = Math.max(4, Math.min(width, height) / 2 - stroke - 2);
-		const startAngle = -Math.PI / 2;
+		const rad = Math.max(4, Math.min(width, height) * 0.5 - stroke - 2);
+		const startAngle = -Math.PI * 0.5;
 		const clamped = Math.max(0, Math.min(100, displayVal));
 		const endAngle = startAngle + (Math.PI * 2 * clamped) / 100;
 
 		const pal = sampleWidgetPalette(widget);
-		const [fgR, fgG, fgB] = pal.fg;
-		const [ar, ag, ab] = pal.highContrast ? pal.primary : (color ?? pal.secondary);
+		const fgRgb: Rgb01 = [pal.fg[0], pal.fg[1], pal.fg[2]];
+		const accentRgb: Rgb01 = pal.highContrast ? pal.primary : (color ?? pal.secondary);
 
 		// Track ring
-		cr.save();
-		cr.arc(cx, cy, rad, 0, Math.PI * 2);
-		cr.setSourceRGBA(fgR, fgG, fgB, pal.highContrast ? 0.28 : pal.isLight ? 0.14 : 0.1);
-		cr.setLineWidth(stroke);
-		cr.stroke();
-		cr.restore();
+		const trackPath = gskBuildCirclePath(cx, cy, rad);
+		const trackStroke = gskCreateStroke(stroke);
+		gskStrokeSolid(
+			snapshot,
+			trackPath,
+			trackStroke,
+			fgRgb,
+			pal.highContrast ? 0.28 : pal.isLight ? 0.14 : 0.1
+		);
 
-		const shapeCap = desktopStyle.getToken<string>('shape.cap', 'round');
+		const shapeCapToken = desktopStyle.getToken<string>('shape.cap', 'round');
+		const lineCap = shapeCapToken === 'butt' ? 'butt' : shapeCapToken === 'square' ? 'square' : 'round';
 		const glowAmt = desktopStyle.getToken<number>('material.glow', 0.25);
 		const monoFont = desktopStyle.getToken<string>('typography.mono', 'Adwaita Mono');
-		const cairoCap = shapeCap === 'butt' ? 0 : shapeCap === 'square' ? 2 : 1;
 
 		// Active arc + subtle outer glow
 		if (clamped > 0.5) {
-			cr.save();
-			cr.setLineCap(cairoCap);
-			if (glowAmt > 0.05) {
-				cr.arc(cx, cy, rad, startAngle, endAngle);
-				cr.setSourceRGBA(ar, ag, ab, pal.highContrast ? 0.34 : Math.min(0.28, glowAmt * 0.75));
-				cr.setLineWidth(stroke + 5);
-				cr.stroke();
+			const arcPath = gskBuildArcPath(cx, cy, rad, startAngle, endAngle);
+			if (arcPath) {
+				if (glowAmt > 0.05) {
+					const glowStroke = gskCreateStroke(stroke + 5, { cap: lineCap, join: 'round' });
+					gskStrokeSolid(
+						snapshot,
+						arcPath,
+						glowStroke,
+						accentRgb,
+						pal.highContrast ? 0.34 : Math.min(0.28, glowAmt * 0.75)
+					);
+				}
+
+				const arcStroke = gskCreateStroke(stroke, { cap: lineCap, join: 'round' });
+				const bounds = gskRect(0, 0, width, height);
+				const lightAccent: Rgb01 = [
+					Math.min(1, accentRgb[0] * 1.1),
+					Math.min(1, accentRgb[1] * 1.1),
+					Math.min(1, accentRgb[2] * 1.1)
+				];
+				if (bounds) {
+					gskStrokeLinearGradient(
+						snapshot,
+						arcPath,
+						arcStroke,
+						cx - rad,
+						cy - rad,
+						cx + rad,
+						cy + rad,
+						[
+							{ offset: 0, rgb: accentRgb, alpha: 0.92 },
+							{ offset: 1, rgb: lightAccent, alpha: 1.0 }
+						],
+						bounds
+					);
+				} else {
+					gskStrokeSolid(snapshot, arcPath, arcStroke, accentRgb, 0.96);
+				}
 			}
 
-			cr.arc(cx, cy, rad, startAngle, endAngle);
-			try {
-				const grad = new Cairo.LinearGradient(cx - rad, cy - rad, cx + rad, cy + rad);
-				grad.addColorStopRGBA(0, ar, ag, ab, 0.92);
-				grad.addColorStopRGBA(1, Math.min(1, ar * 1.1), Math.min(1, ag * 1.1), Math.min(1, ab * 1.1), 1.0);
-				cr.setSource(grad);
-			} catch {
-				cr.setSourceRGBA(ar, ag, ab, 0.96);
-			}
-			cr.setLineWidth(stroke);
-			cr.stroke();
-
-			// Crisp tip highlight (only when rounded cap)
-			if (cairoCap === 1) {
+			// Crisp tip highlight (only when rounded cap and partial arc)
+			if (lineCap === 'round' && clamped < 99.5) {
 				const tx = cx + Math.cos(endAngle) * rad;
 				const ty = cy + Math.sin(endAngle) * rad;
-				cr.newSubPath();
-				cr.arc(tx, ty, stroke * 0.34, 0, Math.PI * 2);
-				if (pal.highContrast) {
-					cr.setSourceRGBA(0, 0, 0, 0.95);
-				} else {
-					cr.setSourceRGBA(pal.isLight ? 1 : fgR, pal.isLight ? 1 : fgG, pal.isLight ? 1 : fgB, 0.9);
-				}
-				cr.fill();
+				const tipPath = gskBuildCirclePath(tx, ty, stroke * 0.34);
+				const tipRgb: Rgb01 = pal.highContrast
+					? [0, 0, 0]
+					: pal.isLight
+						? [1, 1, 1]
+						: fgRgb;
+				gskFillSolid(snapshot, tipPath, tipRgb, pal.highContrast ? 0.95 : 0.9);
 			}
-			cr.restore();
 		}
 
-		// Centered value text
-		cr.save();
-		cr.selectFontFace(monoFont, 0, 1);
+		// Centered value, label, and optional sublabel text
 		const mainText = `${Math.round(clamped)}%`;
-		const fontSize = size * 0.22;
-		cr.setFontSize(fontSize);
-		const ext = cr.textExtents(mainText);
-		cr.setSourceRGBA(fgR, fgG, fgB, 0.96);
-		cr.moveTo(cx - ext.width / 2 - ext.xBearing, cy + (label ? -1 : ext.height / 2));
-		cr.showText(mainText);
+		const mainPx = size * 0.24;
+		gskDrawText(widget, snapshot, mainText, cx, cy - (label ? mainPx * 0.72 : mainPx * 0.52), {
+			family: monoFont,
+			weight: 'bold',
+			sizePx: mainPx,
+			rgb: fgRgb,
+			alpha: 0.96,
+			align: 'center'
+		});
 
 		if (label) {
-			cr.selectFontFace(monoFont, 0, 0);
-			cr.setFontSize(size * 0.135);
-			const lext = cr.textExtents(label);
-			cr.setSourceRGBA(fgR, fgG, fgB, pal.highContrast ? 0.94 : 0.76);
-			cr.moveTo(cx - lext.width / 2 - lext.xBearing, cy + fontSize * 0.72);
-			cr.showText(label);
+			const labelPx = size * 0.14;
+			gskDrawText(widget, snapshot, label, cx, cy + mainPx * 0.12, {
+				family: monoFont,
+				weight: 'normal',
+				sizePx: labelPx,
+				rgb: fgRgb,
+				alpha: pal.highContrast ? 0.94 : 0.76,
+				align: 'center'
+			});
 		}
+
 		if (sublabel) {
-			cr.setFontSize(size * 0.11);
-			const sext = cr.textExtents(sublabel);
-			cr.setSourceRGBA(ar, ag, ab, 0.96);
-			cr.moveTo(cx - sext.width / 2 - sext.xBearing, cy + fontSize * 1.28);
-			cr.showText(sublabel);
+			const subPx = size * 0.12;
+			gskDrawText(widget, snapshot, sublabel, cx, cy + mainPx * 0.72, {
+				family: monoFont,
+				weight: 'normal',
+				sizePx: subPx,
+				rgb: accentRgb,
+				alpha: 0.96,
+				align: 'center'
+			});
 		}
-		cr.restore();
 	}
 
-	function stopTick() {
+	function stopTick(): void {
 		if (tickId !== null && area) {
 			try {
 				area.remove_tick_callback?.(tickId);
@@ -148,7 +186,7 @@
 		lastUs = 0;
 	}
 
-	function wakeSpring() {
+	function wakeSpring(): void {
 		if (!area) return;
 		const unmapped = typeof area.get_mapped === 'function' && !area.get_mapped();
 		if (isReducedMotion() || unmapped) {
@@ -197,7 +235,7 @@
 
 	const attachDraw = setup((widget: any) => {
 		area = widget;
-		widget.set_draw_func?.(draw);
+		setGskSnapshotFunc(widget, snapshotDraw);
 		const scope = new SignalScope();
 		scope.connect(widget, 'map', () => {
 			if (Math.abs(displayVal - clampedValue) > 0.12) {
@@ -212,8 +250,8 @@
 		return () => {
 			stopTick();
 			scope.dispose();
-			widget.set_draw_func?.(null);
-			area = null;
+			setGskSnapshotFunc(widget, null);
+			if (area === widget) area = null;
 		};
 	});
 
@@ -244,7 +282,7 @@
 	});
 </script>
 
-<drawingarea
+<gsk-canvas
 	{@attach attachDraw}
 	accessible-role="meter"
 	aria-label={ariaLabelText}

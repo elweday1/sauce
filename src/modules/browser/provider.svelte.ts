@@ -52,6 +52,7 @@ const MAX_BACKOFF_MS = 8000;
 const MAX_STALE_CONNECT_ATTEMPTS = 5;
 const MAX_MANIFESTS = 160;
 const MANIFEST_SAVE_DEBOUNCE_MS = 500;
+const WORKER_ASSET_FAILED_TTL_MS = 60_000;
 
 interface PendingRpc {
 	readonly resolve: (value: unknown) => void;
@@ -364,6 +365,14 @@ export class HeliumBrowserProvider implements BrowserContract {
 	#cacheDirOption: string | undefined;
 	#fetchAssetsOption: boolean | undefined;
 	#assetCache: BrowserAssetCache | null = null;
+	#workerUnsub: (() => void) | null = null;
+	#workerReadyUnsub: (() => void) | null = null;
+	#workerInflightFavicons = new Set<string>();
+	#workerInflightArt = new Set<string>();
+	#workerInflightManifests = new Set<string>();
+	#workerFailedAt = new Map<string, number>();
+	#workerHostIcons = new Map<string, string>();
+	#workerTitleIcons = new Map<string, string>();
 	#tabFavById = new Map<number, string>();
 	#sessionFavById = new Map<string, string>();
 	#started = false;
@@ -585,6 +594,7 @@ export class HeliumBrowserProvider implements BrowserContract {
 		if (!this.#assetCache) {
 			this.#assetCache = this.#createAssetCache();
 		}
+		this.#bindWorkerAssets();
 		if (this.#manifests.length > 0) {
 			this.#manifests = this.#enrichManifests(this.#manifests, true);
 		}
@@ -716,6 +726,7 @@ export class HeliumBrowserProvider implements BrowserContract {
 		}
 
 		this.#resetLiveState();
+		this.#unbindWorkerAssets();
 		this.#assetCache?.dispose();
 		this.#assetCache = null;
 		if (this.#callQuietActive) {
@@ -972,6 +983,216 @@ export class HeliumBrowserProvider implements BrowserContract {
 		return this.#assetCache;
 	}
 
+	#bindWorkerAssets(): void {
+		this.#unbindWorkerAssets();
+		const worker = this.#ctx?.worker;
+		if (worker) {
+			if (
+				worker.running &&
+				(this.#cacheDirOption !== undefined || this.#fetchAssetsOption !== undefined)
+			) {
+				void worker
+					.call('browser', 'configure', {
+						...(this.#cacheDirOption ? { cacheDir: this.#cacheDirOption } : {}),
+						...(this.#fetchAssetsOption !== undefined ? { fetchEnabled: this.#fetchAssetsOption } : {})
+					})
+					.catch(() => {});
+			}
+			this.#workerUnsub = worker.subscribe('browser', (msg) => {
+				if (!this.#started || msg.topic !== 'assets:ready') return;
+				const payload =
+					msg.payload && typeof msg.payload === 'object'
+						? (msg.payload as {
+								kind?: string;
+								host?: string;
+								title?: string;
+								path?: string | null;
+							})
+						: null;
+				if (!payload?.path) return;
+				if (payload.kind === 'favicon') {
+					if (payload.host) this.#workerHostIcons.set(payload.host, payload.path);
+					if (payload.title) this.#workerTitleIcons.set(payload.title, payload.path);
+				}
+				this.#reapplyCachedAssets();
+			});
+		}
+		if (typeof this.#ctx?.on === 'function') {
+			this.#workerReadyUnsub = this.#ctx.on('worker:ready', () => {
+				if (!this.#started) return;
+				this.#workerInflightFavicons.clear();
+				this.#workerInflightArt.clear();
+				this.#workerInflightManifests.clear();
+				this.#workerFailedAt.clear();
+				this.#reapplyCachedAssets();
+			});
+		}
+	}
+
+	#unbindWorkerAssets(): void {
+		try {
+			this.#workerUnsub?.();
+		} catch {
+			// ignore
+		}
+		this.#workerUnsub = null;
+		try {
+			this.#workerReadyUnsub?.();
+		} catch {
+			// ignore
+		}
+		this.#workerReadyUnsub = null;
+		this.#workerInflightFavicons.clear();
+		this.#workerInflightArt.clear();
+		this.#workerInflightManifests.clear();
+		this.#workerFailedAt.clear();
+		this.#workerHostIcons.clear();
+		this.#workerTitleIcons.clear();
+	}
+
+	#isWorkerRecentlyFailed(key: string): boolean {
+		const ts = this.#workerFailedAt.get(key);
+		if (ts === undefined) return false;
+		if (Date.now() - ts < WORKER_ASSET_FAILED_TTL_MS) return true;
+		this.#workerFailedAt.delete(key);
+		return false;
+	}
+
+	#resolveIconFast(favUrl: string, pageUrl: string, title = ''): string | null {
+		const cache = this.#getAssetCache();
+		const direct = cache.resolveIconFast(favUrl, pageUrl, title);
+		if (direct) return direct;
+		const host = extractHostname(pageUrl);
+		if (host) {
+			const byHost = this.#workerHostIcons.get(host);
+			if (byHost && existsSync(byHost)) return byHost;
+		}
+		const cleanTitle = title.trim();
+		if (cleanTitle) {
+			const byTitle = this.#workerTitleIcons.get(cleanTitle);
+			if (byTitle && existsSync(byTitle)) return byTitle;
+		}
+		return null;
+	}
+
+	#scheduleFaviconAsset(favUrl: string, pageUrl: string, title = ''): void {
+		const worker = this.#ctx?.worker;
+		if (!worker?.running) {
+			this.#getAssetCache().scheduleFaviconFetch(favUrl, pageUrl, title);
+			return;
+		}
+		if (!this.#started || !favUrl || favUrl.startsWith('chrome://')) return;
+		if (!favUrl.startsWith('http://') && !favUrl.startsWith('https://') && !favUrl.startsWith('data:')) {
+			return;
+		}
+		if (this.#fetchAssetsOption === false && !favUrl.startsWith('data:')) return;
+		const host = extractHostname(pageUrl);
+		const key = `${favUrl}|${host}`;
+		const failKey = `fav:${key}`;
+		if (this.#workerInflightFavicons.has(key) || this.#isWorkerRecentlyFailed(failKey)) return;
+		const gen = this.#runGen;
+		this.#workerInflightFavicons.add(key);
+		void worker
+			.call<{ path?: string | null; host?: string; title?: string }>('browser', 'ensureFavicon', {
+				favUrl,
+				pageUrl,
+				title,
+				...(this.#cacheDirOption ? { cacheDir: this.#cacheDirOption } : {}),
+				...(this.#fetchAssetsOption !== undefined ? { fetchEnabled: this.#fetchAssetsOption } : {})
+			})
+			.then((res) => {
+				if (!this.#started || gen !== this.#runGen) return;
+				if (!res?.path) {
+					this.#workerFailedAt.set(failKey, Date.now());
+					return;
+				}
+				if (host) this.#workerHostIcons.set(host, res.path);
+				const cleanTitle = title.trim();
+				if (cleanTitle) this.#workerTitleIcons.set(cleanTitle, res.path);
+				this.#reapplyCachedAssets();
+			})
+			.catch(() => {
+				this.#workerFailedAt.set(failKey, Date.now());
+			})
+			.finally(() => {
+				this.#workerInflightFavicons.delete(key);
+			});
+	}
+
+	#scheduleArtworkAsset(artUrl: string): void {
+		const worker = this.#ctx?.worker;
+		if (!worker?.running) {
+			this.#getAssetCache().scheduleArtworkFetch(artUrl);
+			return;
+		}
+		if (!this.#started || !artUrl) return;
+		if (!artUrl.startsWith('http://') && !artUrl.startsWith('https://') && !artUrl.startsWith('data:')) {
+			return;
+		}
+		if (this.#fetchAssetsOption === false && !artUrl.startsWith('data:')) return;
+		const failKey = `art:${artUrl}`;
+		if (this.#workerInflightArt.has(artUrl) || this.#isWorkerRecentlyFailed(failKey)) return;
+		const gen = this.#runGen;
+		this.#workerInflightArt.add(artUrl);
+		void worker
+			.call<{ path?: string | null }>('browser', 'ensureArt', {
+				artUrl,
+				...(this.#cacheDirOption ? { cacheDir: this.#cacheDirOption } : {}),
+				...(this.#fetchAssetsOption !== undefined ? { fetchEnabled: this.#fetchAssetsOption } : {})
+			})
+			.then((res) => {
+				if (!this.#started || gen !== this.#runGen) return;
+				if (!res?.path) {
+					this.#workerFailedAt.set(failKey, Date.now());
+					return;
+				}
+				this.#reapplyCachedAssets();
+			})
+			.catch(() => {
+				this.#workerFailedAt.set(failKey, Date.now());
+			})
+			.finally(() => {
+				this.#workerInflightArt.delete(artUrl);
+			});
+	}
+
+	#scheduleManifestIconAsset(iconUrl: string): void {
+		const worker = this.#ctx?.worker;
+		if (!worker?.running) {
+			this.#getAssetCache().scheduleManifestIconFetch(iconUrl);
+			return;
+		}
+		if (!this.#started || !iconUrl) return;
+		if (!iconUrl.startsWith('http://') && !iconUrl.startsWith('https://') && !iconUrl.startsWith('data:')) {
+			return;
+		}
+		if (this.#fetchAssetsOption === false && !iconUrl.startsWith('data:')) return;
+		const failKey = `manifest:${iconUrl}`;
+		if (this.#workerInflightManifests.has(iconUrl) || this.#isWorkerRecentlyFailed(failKey)) return;
+		const gen = this.#runGen;
+		this.#workerInflightManifests.add(iconUrl);
+		void worker
+			.call<{ path?: string | null }>('browser', 'ensureManifestIcon', {
+				iconUrl,
+				...(this.#cacheDirOption ? { cacheDir: this.#cacheDirOption } : {}),
+				...(this.#fetchAssetsOption !== undefined ? { fetchEnabled: this.#fetchAssetsOption } : {})
+			})
+			.then((res) => {
+				if (!this.#started || gen !== this.#runGen) return;
+				if (!res?.path) {
+					this.#workerFailedAt.set(failKey, Date.now());
+					return;
+				}
+				this.#reapplyCachedAssets();
+			})
+			.catch(() => {
+				this.#workerFailedAt.set(failKey, Date.now());
+			})
+			.finally(() => {
+				this.#workerInflightManifests.delete(iconUrl);
+			});
+	}
+
 	#resolveManifestStorePath(cacheDirOpt?: string): string {
 		if (cacheDirOpt?.trim()) {
 			return `${cacheDirOpt.trim().replace(/\/+$/, '')}/manifests.json`;
@@ -1049,7 +1270,7 @@ export class HeliumBrowserProvider implements BrowserContract {
 				if (cached) {
 					iconPath = cached;
 				} else if (schedule) {
-					cache.scheduleManifestIconFetch(m.iconUrl);
+					this.#scheduleManifestIconAsset(m.iconUrl);
 				}
 			}
 
@@ -1061,7 +1282,7 @@ export class HeliumBrowserProvider implements BrowserContract {
 					if (cached) {
 						scIconPath = cached;
 					} else if (schedule) {
-						cache.scheduleManifestIconFetch(sc.iconUrl);
+						this.#scheduleManifestIconAsset(sc.iconUrl);
 					}
 				}
 				if (scIconPath !== sc.iconPath) {
@@ -1102,7 +1323,6 @@ export class HeliumBrowserProvider implements BrowserContract {
 	}
 
 	#enrichTabs(tabs: readonly BrowserTabInfo[], schedule = true): BrowserTabInfo[] {
-		const cache = this.#getAssetCache();
 		const nextTabFavs = new Map<number, string>();
 		const out: BrowserTabInfo[] = [];
 
@@ -1116,11 +1336,11 @@ export class HeliumBrowserProvider implements BrowserContract {
 			let nextIconPath = mf?.iconPath ?? t.iconPath;
 
 			if (!nextIconPath) {
-				const resolved = cache.resolveIconFast(favUrl, t.url, t.title);
+				const resolved = this.#resolveIconFast(favUrl, t.url, t.title);
 				if (resolved) {
 					nextIconPath = resolved;
 				} else if (schedule && favUrl) {
-					cache.scheduleFaviconFetch(favUrl, t.url, t.title);
+					this.#scheduleFaviconAsset(favUrl, t.url, t.title);
 				}
 			}
 
@@ -1151,16 +1371,16 @@ export class HeliumBrowserProvider implements BrowserContract {
 			const favUrl = this.#tabFavById.get(p.tabId) ?? '';
 			let iconPath = p.iconPath;
 			if (!iconPath) {
-				iconPath = cache.resolveIconFast(favUrl, p.url, '');
+				iconPath = this.#resolveIconFast(favUrl, p.url, '');
 				if (!iconPath && schedule && favUrl) {
-					cache.scheduleFaviconFetch(favUrl, p.url, '');
+					this.#scheduleFaviconAsset(favUrl, p.url, '');
 				}
 			}
 			let artLocalPath = p.artLocalPath;
 			if (!artLocalPath && p.artUrl) {
 				artLocalPath = cache.getCachedArtworkPath(p.artUrl);
 				if (!artLocalPath && schedule) {
-					cache.scheduleArtworkFetch(p.artUrl);
+					this.#scheduleArtworkAsset(p.artUrl);
 				}
 			}
 			if (iconPath !== p.iconPath || artLocalPath !== p.artLocalPath) {
@@ -1176,7 +1396,6 @@ export class HeliumBrowserProvider implements BrowserContract {
 		entries: readonly BrowserPrivacyEntry[],
 		schedule = true
 	): BrowserPrivacyEntry[] {
-		const cache = this.#getAssetCache();
 		const out: BrowserPrivacyEntry[] = [];
 		for (const p of entries) {
 			if (p.iconPath) {
@@ -1185,12 +1404,12 @@ export class HeliumBrowserProvider implements BrowserContract {
 			}
 			const favUrl = this.#tabFavById.get(p.tabId) ?? '';
 			const pageUrl = p.origin;
-			const resolved = cache.resolveIconFast(favUrl, pageUrl, p.title);
+			const resolved = this.#resolveIconFast(favUrl, pageUrl, p.title);
 			if (resolved) {
 				out.push({ ...p, iconPath: resolved });
 			} else {
 				if (schedule && favUrl) {
-					cache.scheduleFaviconFetch(favUrl, pageUrl, p.title);
+					this.#scheduleFaviconAsset(favUrl, pageUrl, p.title);
 				}
 				out.push(p);
 			}
@@ -1217,7 +1436,6 @@ export class HeliumBrowserProvider implements BrowserContract {
 		entries: readonly BrowserSessionEntry[],
 		schedule = true
 	): BrowserSessionEntry[] {
-		const cache = this.#getAssetCache();
 		const out: BrowserSessionEntry[] = [];
 		for (const s of entries) {
 			if (s.iconPath) {
@@ -1225,12 +1443,12 @@ export class HeliumBrowserProvider implements BrowserContract {
 				continue;
 			}
 			const favUrl = this.#sessionFavById.get(s.sessionId) ?? '';
-			const resolved = cache.resolveIconFast(favUrl, s.url, s.title);
+			const resolved = this.#resolveIconFast(favUrl, s.url, s.title);
 			if (resolved) {
 				out.push({ ...s, iconPath: resolved });
 			} else {
 				if (schedule && favUrl) {
-					cache.scheduleFaviconFetch(favUrl, s.url, s.title);
+					this.#scheduleFaviconAsset(favUrl, s.url, s.title);
 				}
 				out.push(s);
 			}
@@ -1239,19 +1457,17 @@ export class HeliumBrowserProvider implements BrowserContract {
 	}
 
 	#enrichBookmarks(entries: readonly BrowserBookmarkEntry[]): BrowserBookmarkEntry[] {
-		const cache = this.#getAssetCache();
 		return entries.map((b) => {
 			if (b.iconPath) return b;
-			const iconPath = cache.resolveIconFast('', b.url, b.title);
+			const iconPath = this.#resolveIconFast('', b.url, b.title);
 			return iconPath ? { ...b, iconPath } : b;
 		});
 	}
 
 	#enrichHistory(entries: readonly BrowserHistoryEntry[]): BrowserHistoryEntry[] {
-		const cache = this.#getAssetCache();
 		return entries.map((h) => {
 			if (h.iconPath) return h;
-			const iconPath = cache.resolveIconFast('', h.url, h.title);
+			const iconPath = this.#resolveIconFast('', h.url, h.title);
 			return iconPath ? { ...h, iconPath } : h;
 		});
 	}
@@ -1650,13 +1866,12 @@ export class HeliumBrowserProvider implements BrowserContract {
 				const origin = String(raw.origin ?? '').trim();
 				const lookupUrl = url || origin;
 				const mf = lookupUrl ? matchManifestForUrl(lookupUrl, this.#manifests) : null;
-				const cache = this.#getAssetCache();
 				const iconUrl = String(raw.icon ?? '').trim();
 				let iconPath = mf?.iconPath ?? null;
 				if (!iconPath && lookupUrl) {
-					iconPath = cache.resolveIconFast(iconUrl, lookupUrl, '');
+					iconPath = this.#resolveIconFast(iconUrl, lookupUrl, '');
 					if (!iconPath && iconUrl) {
-						cache.scheduleFaviconFetch(iconUrl, lookupUrl, '');
+						this.#scheduleFaviconAsset(iconUrl, lookupUrl, '');
 					}
 				}
 				const hostname = extractHostname(lookupUrl);

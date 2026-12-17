@@ -9,14 +9,18 @@ import { addGtkEventListener } from './events.js';
 import { removeGtkProperty, setGtkProperty, syncCssClasses } from './properties.js';
 import { resolveWidgetDefinition } from './widgets.js';
 import { runWidgetDisposers } from './disposers.js';
+import { clearGskSnapshotFunc } from './gsk-surface.js';
 import type { GtkChildNode, GtkElementNode } from './nodes.js';
-import type { GtkBackend, GtkWidgetLike, WidgetDefinition } from './types.js';
+import type { GtkBackend, GtkWidgetLike } from './types.js';
 
 export { registerWidgetDisposer, type WidgetDisposerFn } from './disposers.js';
 
 export const gtkBackend: GtkBackend = {
-	createWidget(tag: string): { widget: GtkWidgetLike; def: WidgetDefinition } {
+	createWidget(tag: string) {
 		const def = resolveWidgetDefinition(tag);
+		if (def.deferrable && !def.setProp && !def.isWindow) {
+			return { def, createDeferred: def.create };
+		}
 		const widget = def.create();
 		return { widget, def };
 	},
@@ -91,6 +95,7 @@ export const gtkBackend: GtkBackend = {
 
 	disposeWidget(node: GtkElementNode, widget: GtkWidgetLike): void {
 		runWidgetDisposers(widget, node);
+		clearGskSnapshotFunc(widget);
 		// Release DrawingArea Cairo closures to prevent GJS closure/widget reference cycles
 		if (typeof widget?.set_draw_func === 'function') {
 			try {

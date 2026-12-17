@@ -1567,7 +1567,9 @@
 												hexpand
 												can-target={!dashGrid.editMode}
 											>
-												{@render renderBentoCard(item.id, item.span, rSpan)}
+												<ShellBoundary variant="card" name={meta.label}>
+													{@render renderBentoCard(item.id, item.span, rSpan)}
+												</ShellBoundary>
 											</box>
 										</scrolledwindow>
 
@@ -1659,7 +1661,9 @@
 								{@const dragItem = dashGrid.items.find((i) => i.id === draggingId)}
 								<box {@attach dnd.floatingCard} class="dash-drag-overlay" class:settling={settlingDrag} orientation="vertical" can-target={false}>
 									{#if dragItem}
-										{@render renderBentoCard(dragItem.id, dragItem.span, dragItem.rowSpan ?? 1)}
+										<ShellBoundary variant="card" name={getCardMeta(dragItem.id).label}>
+											{@render renderBentoCard(dragItem.id, dragItem.span, dragItem.rowSpan ?? 1)}
+										</ShellBoundary>
 									{/if}
 								</box>
 							{/if}

@@ -138,12 +138,34 @@ export interface ModuleBuildSpec {
 	readonly assets?: readonly string[];
 }
 
+export type ModuleRuntime = 'ui' | 'worker';
+
+export type ModuleActivationMode = 'eager' | 'on-demand';
+
+/** Declarative module hydration & idle UI dehydration policy in `manifest.json`. */
+export interface ModuleActivationSpec {
+	/** Startup policy (`'eager'` default loads on boot; `'on-demand'` stays dormant until triggered). */
+	readonly mode?: ModuleActivationMode;
+	/** EventBus topics that hydrate a dormant module and receive triggering payload replay. */
+	readonly triggers?: readonly string[];
+	/** Idle delay in ms after `ctx.setSurfaceActive(false)` before dehydrating (`0`/unset disables). */
+	readonly dehydrateAfterMs?: number;
+	/** Optional completion sentinel path (supports `~/` & `$XDG_CONFIG_HOME/`); missing sentinel forces eager boot unless `autoOpen === false`. */
+	readonly sentinel?: string;
+}
+
 /** Pure declarative static metadata stored in `<module>/manifest.json`. */
 export interface ModuleManifest {
 	readonly id: string;
 	readonly apiVersion?: 1;
 	/** Optional architectural role (`'ui-host'` modules must not depend on domain service capabilities). */
 	readonly kind?: ModuleKind;
+	/** Execution runtime for module background logic (`'ui'` in-process default, or `'worker'` supervised Node daemon). */
+	readonly runtime?: 'ui' | 'worker';
+	/** Optional relative worker entrypoint (defaults to sibling `worker.ts` / `worker.mjs`). */
+	readonly worker?: string;
+	/** Optional on-demand hydration & idle UI dehydration policy. */
+	readonly activation?: ModuleActivationSpec;
 	readonly meta?: ModuleMeta;
 	/** Optional opaque capability key(s) provided by this module (e.g. `'compositor'`, `'audio'`). */
 	readonly provides?: ServiceKey | readonly ServiceKey[];
@@ -331,6 +353,9 @@ export interface HostEventMap {
 	'host:module-reload-error': { id: string; moduleId: string; error: string };
 	'host:module-enabled': { id: string };
 	'host:module-disabled': { id: string };
+	'host:module-hydrated': { id: string; trigger?: string; reason?: string };
+	'host:module-dehydrated': { id: string; reason?: string };
+	'host:memory-trim': { source?: string };
 	'host:module-failed': { id: string; error: string };
 	'host:module-quarantined': { id: string; phase: string; error: string; faultCount: number };
 	'host:config-applied': { mode: string; modules: string[] };
@@ -356,6 +381,39 @@ export interface HostEventMap {
 	'host:settings-open': { page?: string; anchor?: string; search?: string };
 	'host:topic-registered': { topic: string; moduleId: string; meta: Readonly<Record<string, unknown>> };
 	'host:topic-unregistered': { topic: string; moduleId: string; meta: Readonly<Record<string, unknown>> };
+	'worker:ready': { pid: number | null; crashCount: number };
+	'worker:restarting': { crashCount: number; backoffMs: number };
+}
+
+export type WorkerRuntimeKind = 'bun-aot' | 'bun-compiled' | 'bun' | 'node';
+
+export interface WorkerRuntimeStatus {
+	readonly running: boolean;
+	readonly pid: number | null;
+	readonly crashCount: number;
+	readonly loadedModules: readonly string[];
+	readonly runtime?: WorkerRuntimeKind;
+}
+
+export interface WorkerEventMessage<T = unknown> {
+	readonly topic: string;
+	readonly payload: T;
+}
+
+export type WorkerRpcHandler = (
+	method: string,
+	payload: Record<string, unknown>
+) => unknown | Promise<unknown>;
+
+export interface WorkerRuntimeBridge {
+	readonly running: boolean;
+	readonly pid: number | null;
+	readonly crashCount: number;
+	call<T = unknown>(service: string, method: string, ...args: unknown[]): Promise<T>;
+	subscribe(service: string, listener: (msg: WorkerEventMessage) => void): Unsubscribe;
+	registerRpcHandler(service: string, handler: WorkerRpcHandler): Unsubscribe;
+	restart(): Promise<boolean>;
+	status(): WorkerRuntimeStatus;
 }
 
 /** Opaque topic declaration registered by a module via `ctx.register(topic, opts)`. */
@@ -466,6 +524,7 @@ export interface AvailableModuleInfo {
 	readonly provides: readonly string[];
 	readonly surfaces: readonly string[];
 	readonly active: boolean;
+	readonly dormant?: boolean;
 }
 
 /** Execution context injected into a module's `start()`, `ipc()`, and `check()` hooks. */
@@ -480,6 +539,8 @@ export interface ModuleContext<TConfig = Record<string, unknown>> {
 	/** Checks whether an active module provides `capability` (registered service OR manifest `provides`). */
 	hasCapability?(capability: ServiceKey): boolean;
 	setProtected(locked: boolean): void;
+	/** Reports whether the module owns an active UI surface/session (`false` starts idle dehydration countdown). */
+	setSurfaceActive(active: boolean): void;
 	on<K extends ShellEventName>(
 		event: K,
 		listener: (payload: HostEventMap[K], ev: EventHandle<any>) => void | boolean,
@@ -526,6 +587,8 @@ export interface ModuleContext<TConfig = Record<string, unknown>> {
 	enableModule?(id: string): Promise<boolean>;
 	/** Reports an unhandled runtime fault in this module so the host can quarantine and unregister it cleanly. */
 	reportFault?(err: unknown, phase?: 'render' | 'event' | 'ipc' | 'runtime'): void;
+	/** Supervised `sauce-core` Node.js worker bridge when `manifest.runtime === 'worker'` (or shared worker access). */
+	readonly worker?: WorkerRuntimeBridge;
 }
 
 /** Pure executable behavior exported by `<module>/index.{ts,svelte.ts}`. */

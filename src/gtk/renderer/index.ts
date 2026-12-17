@@ -1,12 +1,19 @@
 export {
 	default,
 	renderer,
+	assignStaticNodes,
+	createStaticElement,
 	createRootNode,
 	setBackend,
 	resetBackend,
 	getBackend,
 	type SvelteGtkNodes
 } from './renderer.js';
+
+export {
+	hoistStaticGtkProps,
+	type HoistStaticGtkPropsOptions
+} from './hoist-transform.js';
 
 export {
 	GtkBaseNode,
@@ -30,5 +37,37 @@ export {
 	registerWidgetDisposer,
 	type WidgetDisposerFn
 } from './disposers.js';
+
+export {
+	createGskCanvasWidget,
+	setGskSnapshotFunc,
+	clearGskSnapshotFunc,
+	type GskSnapshotCallback
+} from './gsk-surface.js';
+
+export {
+	gskRgba,
+	gskRect,
+	gskPoint,
+	gskBuildCirclePath,
+	gskBuildArcPath,
+	gskBuildRoundedRectPath,
+	gskBuildTopRoundedRectPath,
+	gskBuildPolylinePath,
+	gskBuildAreaPath,
+	gskBuildMarkerPath,
+	gskCreateStroke,
+	gskFillSolid,
+	gskFillRoundedRect,
+	gskStrokeSolid,
+	gskFillLinearGradient,
+	gskStrokeLinearGradient,
+	gskMeasureText,
+	gskDrawText,
+	type GskRgb01,
+	type GskColorStopSpec,
+	type GskStrokeOptions,
+	type GskTextOptions
+} from './gsk-draw.js';
 
 export type { GtkBackend, GtkWidgetLike, WidgetDefinition, ContainerKind } from './types.js';

@@ -12,10 +12,12 @@
  */
 
 import { untrack } from 'svelte';
+import type { WorkerRuntimeBridge } from '#host/types';
 import type { LocationContract } from './deps.types.ts';
 import type { NetworkContract } from './deps.types.ts';
 import type { SessionContract } from './deps.types.ts';
 import { createShellStore } from '#host/state-store';
+import { getWeatherContext } from './index.ts';
 
 export type TempUnit = 'c' | 'f';
 export type WeatherStatus = 'idle' | 'loading' | 'ready' | 'offline' | 'unconfigured' | 'error';
@@ -149,7 +151,7 @@ export class WeatherAppletStore {
 	refreshing = $state(false);
 	errorMessage = $state<string | null>(null);
 	pausedReason = $state<string | null>(null);
-	snapshot = $state<WeatherSnapshot | null>(null);
+	snapshot = $state.raw<WeatherSnapshot | null>(null);
 
 	#revision = $state(0);
 	#diskStore: ReturnType<typeof createShellStore<PersistedWeatherState>> | null = null;
@@ -157,6 +159,7 @@ export class WeatherAppletStore {
 	#timer: ReturnType<typeof setTimeout> | null = null;
 	#stopReactive: (() => void) | null = null;
 	#unsubResume: (() => void) | null = null;
+	#unsubWorkerReady: (() => void) | null = null;
 	#resumeHookedSession: SessionContract | null = null;
 	#microtaskRefreshQueued = false;
 	#refreshSeq = 0;
@@ -172,6 +175,12 @@ export class WeatherAppletStore {
 	#getLocation: () => LocationContract | undefined = () => undefined;
 	#getSession: () => SessionContract | undefined = () => undefined;
 	#getNetwork: () => NetworkContract | undefined = () => undefined;
+	#explicitWorker: Pick<WorkerRuntimeBridge, 'running' | 'call'> | null = null;
+	#getWorker: (() => Pick<WorkerRuntimeBridge, 'running' | 'call'> | null | undefined) | null = null;
+
+	#resolveWorker(): Pick<WorkerRuntimeBridge, 'running' | 'call'> | null {
+		return this.#explicitWorker ?? this.#getWorker?.() ?? getWeatherContext()?.worker ?? null;
+	}
 
 	get revision(): number {
 		return this.#revision;
@@ -361,11 +370,27 @@ export class WeatherAppletStore {
 		getLocation: () => LocationContract | undefined;
 		getSession: () => SessionContract | undefined;
 		getNetwork: () => NetworkContract | undefined;
+		worker?: Pick<WorkerRuntimeBridge, 'running' | 'call'> | null;
+		getWorker?: () => Pick<WorkerRuntimeBridge, 'running' | 'call'> | null | undefined;
 	}): void {
 		this.#disposed = false;
 		this.#getLocation = options.getLocation;
 		this.#getSession = options.getSession;
 		this.#getNetwork = options.getNetwork;
+		if (options.worker !== undefined) this.#explicitWorker = options.worker;
+		if (options.getWorker !== undefined) this.#getWorker = options.getWorker;
+
+		if (!this.#unsubWorkerReady) {
+			const ctx = getWeatherContext();
+			if (ctx && typeof ctx.on === 'function') {
+				this.#unsubWorkerReady = ctx.on('worker:ready', () => {
+					if (this.#disposed || !this.#started || this.isSessionPaused) return;
+					if (!this.snapshot || this.#isSnapshotStale()) {
+						void this.refresh(false);
+					}
+				});
+			}
+		}
 
 		const { coordsChanged, intervalChanged, kdlUnit } = this.#applyConfig(options.config ?? {});
 
@@ -480,6 +505,10 @@ export class WeatherAppletStore {
 		this.#stopReactive = null;
 		this.#unsubResume?.();
 		this.#unsubResume = null;
+		this.#unsubWorkerReady?.();
+		this.#unsubWorkerReady = null;
+		this.#explicitWorker = null;
+		this.#getWorker = null;
 		this.#resumeHookedSession = null;
 		this.#diskStore?.destroy();
 		this.#diskStore = null;
@@ -658,11 +687,53 @@ export class WeatherAppletStore {
 				}
 			}
 
-			if (!coords) {
+			if (!coords && !this.#configCity) {
 				this.status = this.snapshot ? 'ready' : 'unconfigured';
 				this.errorMessage =
 					'Location unavailable. Enable the location provider or configure lat/lon in config.kdl.';
 				return;
+			}
+
+			const worker = this.#resolveWorker();
+			if (worker?.running) {
+				const nextSnapshot = await worker.call<WeatherSnapshot>('weather', 'fetchWeather', {
+					lat: coords?.lat ?? null,
+					lon: coords?.lon ?? null,
+					city: coords?.city ?? this.#configCity ?? null,
+					timeoutSec: 8
+				});
+				if (this.#disposed || seq !== this.#refreshSeq) return;
+				this.snapshot = nextSnapshot;
+				this.status = 'ready';
+				this.errorMessage = null;
+				this.#revision += 1;
+				this.#persist();
+				return;
+			}
+
+			if (!coords) {
+				if (!this.#configCity) {
+					this.status = this.snapshot ? 'ready' : 'unconfigured';
+					this.errorMessage =
+						'Location unavailable. Enable the location provider or configure lat/lon in config.kdl.';
+					return;
+				}
+				const geoUrl =
+					`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(this.#configCity)}` +
+					`&count=1&language=en&format=json`;
+				const geoJson = await this.#fetchJson(geoUrl, 8);
+				if (this.#disposed || seq !== this.#refreshSeq) return;
+				const first = Array.isArray(geoJson?.results) ? geoJson.results[0] : null;
+				const gLat = parseCoord(first?.latitude, -90, 90);
+				const gLon = parseCoord(first?.longitude, -180, 180);
+				if (gLat === null || gLon === null) {
+					throw new Error(`Location not found for "${this.#configCity}"`);
+				}
+				coords = {
+					lat: gLat,
+					lon: gLon,
+					city: typeof first?.name === 'string' && first.name.trim() ? first.name.trim() : this.#configCity
+				};
 			}
 
 			const url =

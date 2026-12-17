@@ -8,7 +8,7 @@
 	} from '#host';
 	import { createToastController } from '#ui/motion';
 	import { setup, SignalScope } from '#ui/surface';
-	import { applyA11yToWindow, MatIcon, PresentationScope, ShellBoundary } from '#ui';
+	import { applyA11yToWindow, MatIcon, PresentationScope, ShellBoundary, VirtualList } from '#ui';
 	import SettingsFieldRow from './SettingsFieldRow.svelte';
 	import SystemPages from './SystemPages.svelte';
 	import ThemeStudioPage from './ThemeStudioPage.svelte';
@@ -53,8 +53,8 @@
 	let paneErrors = $state<Record<string, string>>({});
 	let winWidget: any = null;
 	let searchWidget: any = null;
-	let sidebarScrollWidget: any = null;
 	let searchResultsWidget: any = null;
+	let searchListRef = $state<any>(null);
 	let detailScrollWidget: any = null;
 	let winWidth = $state(1080);
 	let mobilePane = $state<'list' | 'detail'>('list');
@@ -71,9 +71,7 @@
 	const canGoForward = $derived(historyIdx < historyStack.length - 1);
 
 	const paneCache = new Map<string, any>();
-	const searchHitWidgets = new Map<number, any>();
 	const paneWidgets = new Map<string, any>();
-	const searchHitAttachments = new Map<number, ReturnType<typeof setup>>();
 	const paneBoxAttachments = new Map<string, ReturnType<typeof setup>>();
 	const toasts = createToastController();
 
@@ -523,30 +521,7 @@
 	}
 
 	function scrollHitIntoView(idx: number): void {
-		const w = searchHitWidgets.get(idx);
-		const scroller = sidebarScrollWidget;
-		if (!w || !scroller) return;
-		try {
-			const vadj = scroller.get_vadjustment?.();
-			const child = scroller.get_child?.();
-			if (!vadj || !child || typeof w.compute_bounds !== 'function') return;
-			const res = w.compute_bounds(child);
-			const ok = Array.isArray(res) ? Boolean(res[0]) : false;
-			const rect = Array.isArray(res) ? res[1] : null;
-			if (!ok || !rect) return;
-			const y = Number(rect.origin?.y ?? rect.get_y?.() ?? 0);
-			const h = Number(rect.size?.height ?? rect.get_height?.() ?? 0);
-			const cur = Number(vadj.get_value?.() ?? 0);
-			const page = Number(vadj.get_page_size?.() ?? 0);
-			if (page <= 0) return;
-			if (y < cur + 8) {
-				vadj.set_value?.(Math.max(0, y - 8));
-			} else if (y + h > cur + page - 8) {
-				vadj.set_value?.(Math.max(0, y + h - page + 8));
-			}
-		} catch {
-			// ignore headless mock
-		}
+		searchListRef?.scrollToIndex?.(idx);
 	}
 
 	function paneMatchesAnchor(pane: ResolvedSettingsPage['panes'][number], anchor: string | null): boolean {
@@ -807,7 +782,7 @@
 		if (!winWidget || !target) return false;
 		try {
 			let cur = winWidget.get_focus?.() ?? null;
-			for (let i = 0; i < 8 && cur; i++) {
+			for (let i = 0; i < 12 && cur; i++) {
 				if (cur === target) return true;
 				cur = cur.get_parent?.() ?? null;
 			}
@@ -868,13 +843,6 @@
 		};
 	});
 
-	const attachSidebarScroll = setup((w: any) => {
-		sidebarScrollWidget = w;
-		return () => {
-			if (sidebarScrollWidget === w) sidebarScrollWidget = null;
-		};
-	});
-
 	const attachSearchResults = setup((w: any) => {
 		searchResultsWidget = w;
 		return () => {
@@ -888,21 +856,6 @@
 			if (detailScrollWidget === w) detailScrollWidget = null;
 		};
 	});
-
-	function attachSearchHit(idx: number) {
-		let fn = searchHitAttachments.get(idx);
-		if (!fn) {
-			fn = setup((w: any) => {
-				searchHitWidgets.set(idx, w);
-				return () => {
-					if (searchHitWidgets.get(idx) === w) searchHitWidgets.delete(idx);
-					searchHitAttachments.delete(idx);
-				};
-			});
-			searchHitAttachments.set(idx, fn);
-		}
-		return fn;
-	}
 
 	function attachPaneBox(key: string) {
 		let fn = paneBoxAttachments.get(key);
@@ -1042,56 +995,76 @@
 					}}
 				/>
 
-				<scrolledwindow {@attach attachSidebarScroll} vexpand hscrollbar-policy="never">
-					<box orientation="vertical" spacing={4}>
-						{#if searchQuery.trim().length > 0}
-							{#if searchHits.length === 0}
+				{#if searchQuery.trim().length > 0}
+					{#if searchHits.length === 0}
+						<scrolledwindow vexpand hscrollbar-policy="never">
+							<box orientation="vertical" spacing={4}>
 								<adw-statuspage
 									class="compact"
 									icon-name="edit-find-symbolic"
 									title="No Matches"
 									description={`No settings match "${searchQuery.trim()}"`}
 								/>
-							{:else}
-								<box {@attach attachSearchResults} orientation="vertical" spacing={4}>
-									<label label={`RESULTS (${searchHits.length})`} xalign={0} class="m3-cat-heading" />
-									{#each searchHits as hit, idx (`${hit.pageId}:${hit.anchorKey ?? hit.title}:${idx}`)}
-										{@const isAdv = Boolean((hit as any).advanced)}
-										{@const isRestart = Boolean((hit as any).requiresRestart)}
-										<button
-											{@attach attachSearchHit(idx)}
-											class={`m3-nav-item${idx === activeHitIdx ? ' search-active' : ''}`}
-											focusable
-											aria-label={`${hit.title} in ${hit.categoryLabel} ${hit.pageLabel}`}
-											onclick={() => openSearchHit(hit)}
-										>
-											<box spacing={10} valign="center">
-												<box
-													class={`m3-cat-badge m3-cat-${hit.categoryColor}`}
-													hexpand={false}
-													vexpand={false}
-													width-request={34}
-													height-request={34}
-													valign="center"
-													halign="center"
-												>
-													<MatIcon name={hit.pageIcon} size={17} center />
-												</box>
-												<box orientation="vertical" spacing={1} hexpand>
-													<label label={hit.title} xalign={0} class="m3-nav-title" ellipsize="end" />
-													<label label={`${hit.categoryLabel} › ${hit.pageLabel}`} xalign={0} class="m3-nav-sub" ellipsize="end" />
-												</box>
-												{#if isAdv}
-													<label label="Adv" class="m3-hit-tag" valign="center" />
-												{:else if isRestart}
-													<label label="Restart" class="m3-hit-tag" valign="center" />
-												{/if}
+							</box>
+						</scrolledwindow>
+					{:else}
+						<box {@attach attachSearchResults} orientation="vertical" spacing={4} vexpand>
+							<label label={`RESULTS (${searchHits.length})`} xalign={0} class="m3-cat-heading" />
+							<VirtualList
+								bind:this={searchListRef}
+								items={searchHits}
+								selection="single"
+								selectedIndex={activeHitIdx}
+								onselect={(_hit, idx) => {
+									if (idx >= 0) activeHitIdx = idx;
+								}}
+								onactivate={(hit) => openSearchHit(hit)}
+								class="shell-virtual-custom-selection"
+								vexpand
+								hexpand
+								ariaLabel="Settings search results"
+							>
+								{#snippet row(hit, idx)}
+									{@const isAdv = Boolean((hit as any).advanced)}
+									{@const isRestart = Boolean((hit as any).requiresRestart)}
+									<button
+										class={`m3-nav-item${idx === activeHitIdx ? ' search-active' : ''}`}
+										focusable
+										hexpand
+										margin-bottom={4}
+										aria-label={`${hit.title} in ${hit.categoryLabel} ${hit.pageLabel}`}
+										onclick={() => openSearchHit(hit)}
+									>
+										<box spacing={10} valign="center">
+											<box
+												class={`m3-cat-badge m3-cat-${hit.categoryColor}`}
+												hexpand={false}
+												vexpand={false}
+												width-request={34}
+												height-request={34}
+												valign="center"
+												halign="center"
+											>
+												<MatIcon name={hit.pageIcon} size={17} center />
 											</box>
-										</button>
-									{/each}
-								</box>
-							{/if}
-						{:else}
+											<box orientation="vertical" spacing={1} hexpand>
+												<label label={hit.title} xalign={0} class="m3-nav-title" ellipsize="end" />
+												<label label={`${hit.categoryLabel} › ${hit.pageLabel}`} xalign={0} class="m3-nav-sub" ellipsize="end" />
+											</box>
+											{#if isAdv}
+												<label label="Adv" class="m3-hit-tag" valign="center" />
+											{:else if isRestart}
+												<label label="Restart" class="m3-hit-tag" valign="center" />
+											{/if}
+										</box>
+									</button>
+								{/snippet}
+							</VirtualList>
+						</box>
+					{/if}
+				{:else}
+					<scrolledwindow vexpand hscrollbar-policy="never">
+						<box orientation="vertical" spacing={4}>
 							{#each allCategories as section (section.category.id)}
 								<label label={section.category.label.toUpperCase()} xalign={0} class="m3-cat-heading" />
 								{#each section.pages as rp (rp.page.id)}
@@ -1125,9 +1098,9 @@
 									</button>
 								{/each}
 							{/each}
-						{/if}
-					</box>
-				</scrolledwindow>
+						</box>
+					</scrolledwindow>
+				{/if}
 			</box>
 			{/if}
 

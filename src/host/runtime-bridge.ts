@@ -10,7 +10,7 @@
  */
 
 /** Runtime bridge schema version stamped at both host boot and user-module build time. */
-export const SHELL_RUNTIME_BRIDGE_VERSION = 1 as const;
+export const SHELL_RUNTIME_BRIDGE_VERSION = 2 as const;
 
 /**
  * Svelte 5 internal client ABI stamp shared between host boot (`src/host/boot.ts`)

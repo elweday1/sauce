@@ -29,8 +29,11 @@
     "lab:kit": "node tools/build-kit-lab.mjs && LD_PRELOAD=/lib64/libgtk4-layer-shell.so:${PWD}/dist/native/libwayland_blur.so gjs -m dist/kit-lab.mjs",
     "install:user": "node tools/cli.mjs install",
     "check": "node tools/cli.mjs check --all",
+    "check:fast": "node tools/cli.mjs check --all --fast",
     "lint": "eslint src tools",
+    "lint:fast": "oxlint --deny-warnings src tools test",
     "typecheck": "tsc --noEmit",
+    "typecheck:fast": "tsgo --noEmit",
     "test": "node --test test/*.test.mjs",
     "start": "./dist/sauce"
   },
@@ -41,10 +44,12 @@
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@types/node": "^22.0.0",
+    "@typescript/native-preview": "^7.0.0-dev.20260707.2",
     "esbuild": "^0.25.0",
     "eslint": "^10.16.0",
     "eslint-plugin-svelte": "^3.24.1",
     "globals": "^17.14.0",
+    "oxlint": "^1.98.0",
     "svelte-check": "^4.7.8",
     "typescript": "^5.8.0",
     "typescript-eslint": "^8.74.0"

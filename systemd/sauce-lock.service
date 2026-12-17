@@ -7,7 +7,7 @@ StartLimitIntervalSec=0
 
 [Service]
 Type=notify
-Environment=GSK_RENDERER=gl
+Environment=GSK_RENDERER=vulkan
 ExecStart=%h/.local/bin/sauce lock
 Restart=always
 RestartSec=0

@@ -1,19 +1,30 @@
 <script lang="ts">
 	/**
-	 * Accessible Material 3 Expressive Wavy Seekbar rendered in Cairo (`src/modules/media/MediaSeekbar.svelte`).
+	 * Accessible Material 3 Expressive Wavy Seekbar rendered on GPU `<gsk-canvas>`
+	 * (`src/modules/media/MediaSeekbar.svelte`).
 	 *
+	 * - Submits native GPU `GskPath` strokes, linear gradients, and rounded handles via `Gtk.Snapshot`.
 	 * - Fixes missing `GestureDrag::cancel` handler so interrupted drags never leave `dragging = true` stuck.
 	 * - Full AT-SPI2 / keyboard accessibility: `focusable`, `accessible-role="slider"`,
 	 *   `aria-label="Seek media"`, `aria-valuenow`, `aria-valuemin={0}`, `aria-valuemax={duration}`,
 	 *   `Left`/`Right` ±5s (RTL-aware), `PageUp`/`PageDown` ±15s, `Home`/`End`.
 	 * - Respects `isReducedMotion()` and accepts `paused?: boolean` to freeze at 0 Hz when locked/DPMS-off.
-	 * - Uses ESM `import Cairo from 'cairo'` and theme-adaptive widget colors.
 	 */
-	import Cairo from 'cairo';
 	import {
+		clearGskSnapshotFunc,
+		gskBuildCirclePath,
+		gskBuildPolylinePath,
+		gskBuildRoundedRectPath,
+		gskCreateStroke,
+		gskFillRoundedRect,
+		gskFillSolid,
+		gskRect,
+		gskStrokeLinearGradient,
+		gskStrokeSolid,
 		isTabletModeWidget,
 		isWidgetFocusVisible,
 		sampleWidgetPalette,
+		setGskSnapshotFunc,
 		type Rgb01
 	} from '#ui';
 	import { pan } from '#ui/gestures';
@@ -128,7 +139,77 @@
 		{ maxFps: 60, maxDt: 0.05 }
 	);
 
-	function draw(widget: any, cr: any, width: number, height: number) {
+	function syncStaticState(): void {
+		waveAmp = 0;
+		handleMorph = dragging ? 1 : hover ? 0.35 : 0;
+	}
+
+	function wakeOrRedraw(): void {
+		if (isReducedMotion()) {
+			animator.stop();
+			syncStaticState();
+			if (mapped) area?.queue_draw?.();
+			return;
+		}
+		if (paused || !mapped) {
+			animator.stop();
+			if (mapped) area?.queue_draw?.();
+			return;
+		}
+		const needsAnim =
+			(playing && duration > 0) ||
+			dragging ||
+			hover ||
+			waveAmp > 0.01 ||
+			handleMorph > 0.01;
+		if (needsAnim) animator.wake();
+		area?.queue_draw?.();
+	}
+
+	function drawFocusRing(
+		snapshot: any,
+		width: number,
+		height: number,
+		accent: Rgb01,
+		highContrast: boolean
+	): void {
+		const pad = 1.5;
+		const rw = Math.max(4, width - pad * 2);
+		const rh = Math.max(4, height - pad * 2);
+		const rr = Math.min(6, rh / 2);
+		const ringPath = gskBuildRoundedRectPath(pad, pad, rw, rh, rr);
+		const ringStroke = gskCreateStroke(highContrast ? 2.5 : 1.75);
+		gskStrokeSolid(snapshot, ringPath, ringStroke, accent, 0.95);
+	}
+
+	function drawTrackSegment(
+		snapshot: any,
+		x: number,
+		cy: number,
+		len: number,
+		thickness: number,
+		sharpTrack: boolean,
+		rgb: Rgb01,
+		alpha: number
+	): void {
+		if (sharpTrack) {
+			gskFillRoundedRect(snapshot, x, cy - thickness / 2, len, thickness, 0, rgb, alpha);
+			return;
+		}
+		const path = gskBuildPolylinePath(
+			[
+				{ x, y: cy },
+				{ x: x + len, y: cy }
+			],
+			false
+		);
+		const stroke = gskCreateStroke(thickness, { cap: 'round' });
+		gskStrokeSolid(snapshot, path, stroke, rgb, alpha);
+	}
+
+	function snapshotDraw(widget: any, snapshot: any, width: number, height: number): void {
+		if (!snapshot || width <= 2 || height <= 2) return;
+
 		const indicatorForm = desktopStyle.getToken<string>('indicator.form', 'continuous');
 		const indicatorHandle = desktopStyle.getToken<string>('indicator.handle', 'knob');
 		const indicatorThickness = desktopStyle.getToken<number>('indicator.thickness', 5);
@@ -153,7 +234,8 @@
 		const usePrimary = pal.isLight || pal.highContrast || !isWavy;
 		const [r, g, b] =
 			(allowContentTint ? accentRgb : undefined) ?? (usePrimary ? pal.primary : pal.secondary);
-		const [fgR, fgG, fgB] = pal.fg;
+		const accent: Rgb01 = [r, g, b];
+		const fgRgb: Rgb01 = [pal.fg[0], pal.fg[1], pal.fg[2]];
 		const focusVisible = isWidgetFocusVisible(widget, keyboardFocused);
 
 		/* Non-wavy theme track variants (pill / adwaita / fader / hairline) */
@@ -165,71 +247,72 @@
 					: isFader
 						? Math.max(5, Math.min(8, indicatorThickness))
 						: Math.max(4, Math.min(7, indicatorThickness));
-			const ty = cy - th / 2;
 			const sharpTrack = isHairline || isFader || corner === 'sharp';
 
 			// Base track
-			cr.save();
-			if (sharpTrack) {
-				cr.rectangle(PAD_X, ty, travel, th);
-			} else {
-				cr.setLineCap(1);
-				cr.setLineWidth(th);
-				cr.moveTo(PAD_X, cy);
-				cr.lineTo(PAD_X + travel, cy);
-			}
-			cr.setSourceRGBA(fgR, fgG, fgB, pal.isLight ? 0.2 : 0.18);
-			if (sharpTrack) cr.fill();
-			else cr.stroke();
-			cr.restore();
+			drawTrackSegment(
+				snapshot,
+				PAD_X,
+				cy,
+				travel,
+				th,
+				sharpTrack,
+				fgRgb,
+				pal.isLight ? 0.2 : 0.18
+			);
 
 			// Played segment
 			const pStart = rtl ? handleX : PAD_X;
 			const pLen = rtl ? PAD_X + travel - handleX : handleX - PAD_X;
 			if (pLen > 0.5) {
-				cr.save();
-				cr.setSourceRGBA(r, g, b, canSeek ? 1.0 : 0.48);
-				if (sharpTrack) {
-					cr.rectangle(pStart, ty, pLen, th);
-					cr.fill();
-				} else {
-					cr.setLineCap(1);
-					cr.setLineWidth(th);
-					cr.moveTo(pStart, cy);
-					cr.lineTo(pStart + pLen, cy);
-					cr.stroke();
-				}
-				cr.restore();
+				drawTrackSegment(
+					snapshot,
+					pStart,
+					cy,
+					pLen,
+					th,
+					sharpTrack,
+					accent,
+					canSeek ? 1.0 : 0.48
+				);
 			}
 
 			// Playhead handle
-			cr.save();
 			if (isHairline) {
 				const tw = handleMorph > 0.2 ? 3 : 2;
 				const hh = 12 + handleMorph * 3;
-				cr.rectangle(handleX - tw / 2, cy - hh / 2, tw, hh);
-				cr.setSourceRGBA(r, g, b, canSeek ? 1.0 : 0.45);
-				cr.fill();
+				gskFillRoundedRect(
+					snapshot,
+					handleX - tw / 2,
+					cy - hh / 2,
+					tw,
+					hh,
+					0,
+					accent,
+					canSeek ? 1.0 : 0.45
+				);
 			} else if (isFader) {
 				const fw = 8;
 				const fh = 15 + handleMorph * 2;
-				cr.rectangle(handleX - fw / 2, cy - fh / 2, fw, fh);
-				cr.setSourceRGBA(r, g, b, canSeek ? 1.0 : 0.5);
-				cr.fillPreserve();
-				cr.setSourceRGBA(0, 0, 0, 0.7);
-				cr.setLineWidth(1.2);
-				cr.stroke();
+				const faderPath = gskBuildRoundedRectPath(handleX - fw / 2, cy - fh / 2, fw, fh, 0);
+				gskFillSolid(snapshot, faderPath, accent, canSeek ? 1.0 : 0.5);
+				gskStrokeSolid(snapshot, faderPath, gskCreateStroke(1.2), [0, 0, 0], 0.7);
 			} else {
 				const rad = (isAdwaita ? 6.5 : 5.5) + handleMorph * 1.2;
-				cr.newSubPath();
-				cr.arc(handleX, cy, rad, 0, Math.PI * 2);
-				cr.setSourceRGBA(1, 1, 1, canSeek ? 0.98 : 0.5);
-				cr.fillPreserve();
-				cr.setSourceRGBA(r, g, b, isAdwaita ? 0.35 : 0.9);
-				cr.setLineWidth(isAdwaita ? 1.0 : 1.5);
-				cr.stroke();
+				const knobPath = gskBuildCirclePath(handleX, cy, rad);
+				gskFillSolid(snapshot, knobPath, [1, 1, 1], canSeek ? 0.98 : 0.5);
+				gskStrokeSolid(
+					snapshot,
+					knobPath,
+					gskCreateStroke(isAdwaita ? 1.0 : 1.5),
+					accent,
+					isAdwaita ? 0.35 : 0.9
+				);
 			}
-			cr.restore();
+
+			if (focusVisible && canSeek && duration > 0) {
+				drawFocusRing(snapshot, width, height, accent, pal.highContrast);
+			}
 			return;
 		}
 
@@ -237,58 +320,65 @@
 		const unplayedStart = rtl ? PAD_X : Math.min(width - PAD_X, handleX + handleGap);
 		const unplayedEnd = rtl ? Math.max(PAD_X, handleX - handleGap) : width - PAD_X;
 		if (unplayedEnd > unplayedStart + 0.5) {
-			cr.save();
-			cr.setLineCap(1);
-			cr.setLineWidth(3.0);
-			cr.setSourceRGBA(r, g, b, pal.highContrast ? 0.45 : pal.isLight ? 0.3 : 0.24);
-			cr.moveTo(unplayedStart, cy);
-			cr.lineTo(unplayedEnd, cy);
-			cr.stroke();
-			cr.restore();
+			const unplayedPath = gskBuildPolylinePath(
+				[
+					{ x: unplayedStart, y: cy },
+					{ x: unplayedEnd, y: cy }
+				],
+				false
+			);
+			const unplayedStroke = gskCreateStroke(3.0, { cap: 'round' });
+			gskStrokeSolid(
+				snapshot,
+				unplayedPath,
+				unplayedStroke,
+				accent,
+				pal.highContrast ? 0.45 : pal.isLight ? 0.3 : 0.24
+			);
 		}
 
 		// 2. Played expressive wavy track
 		const playedStart = rtl ? Math.min(width - PAD_X, handleX + handleGap) : PAD_X;
 		const playedEnd = rtl ? width - PAD_X : Math.max(PAD_X, handleX - handleGap);
 		if (playedEnd > playedStart + 1) {
-			cr.save();
-			cr.setLineCap(1);
-			cr.setLineJoin(1);
-			cr.setLineWidth(3.0);
-
-			try {
-				const grad = new Cairo.LinearGradient(playedStart, 0, playedEnd, 0);
-				grad.addColorStopRGBA(0, r, g, b, canSeek ? 0.88 : 0.42);
-				grad.addColorStopRGBA(1, r, g, b, canSeek ? 1.0 : 0.48);
-				cr.setSource(grad);
-			} catch {
-				cr.setSourceRGBA(r, g, b, canSeek ? 0.96 : 0.45);
-			}
-
+			const pts: Array<{ x: number; y: number }> = [];
 			if (waveAmp <= 0.03 || isReducedMotion()) {
-				cr.moveTo(playedStart, cy);
-				cr.lineTo(playedEnd, cy);
+				pts.push({ x: playedStart, y: cy }, { x: playedEnd, y: cy });
 			} else {
 				const stepPx = 1.5;
 				const span = playedEnd - playedStart;
-				let first = true;
 				for (let x = playedStart; x <= playedEnd; x += stepPx) {
 					const local = x - playedStart;
 					const edgeFade = Math.min(1, local / 12, (span - local) / 12);
 					const y =
 						cy +
 						Math.sin((local / WAVELENGTH) * Math.PI * 2 - wavePhase) * waveAmp * edgeFade;
-					if (first) {
-						cr.moveTo(x, y);
-						first = false;
-					} else {
-						cr.lineTo(x, y);
-					}
+					pts.push({ x, y });
 				}
-				cr.lineTo(playedEnd, cy);
+				pts.push({ x: playedEnd, y: cy });
 			}
-			cr.stroke();
-			cr.restore();
+
+			const wavePath = gskBuildPolylinePath(pts, false);
+			const waveStroke = gskCreateStroke(3.0, { cap: 'round', join: 'round' });
+			const bounds = gskRect(0, 0, width, height);
+			if (wavePath && bounds && typeof snapshot.push_stroke === 'function') {
+				gskStrokeLinearGradient(
+					snapshot,
+					wavePath,
+					waveStroke,
+					playedStart,
+					0,
+					playedEnd,
+					0,
+					[
+						{ offset: 0, rgb: accent, alpha: canSeek ? 0.88 : 0.42 },
+						{ offset: 1, rgb: accent, alpha: canSeek ? 1.0 : 0.48 }
+					],
+					bounds
+				);
+			} else {
+				gskStrokeSolid(snapshot, wavePath, waveStroke, accent, canSeek ? 0.96 : 0.45);
+			}
 		}
 
 		// 3. Material 3 Expressive vertical pill handle (themed to active wave, narrows 4px -> 2px on press)
@@ -296,35 +386,11 @@
 		const hh = 14 + handleMorph * 4.0;
 		const hx = handleX - hw / 2;
 		const hy = cy - hh / 2;
-		const hr = hw / 2;
-		cr.save();
-		cr.newSubPath();
-		cr.arc(hx + hw - hr, hy + hr, hr, -Math.PI / 2, 0);
-		cr.arc(hx + hw - hr, hy + hh - hr, hr, 0, Math.PI / 2);
-		cr.arc(hx + hr, hy + hh - hr, hr, Math.PI / 2, Math.PI);
-		cr.arc(hx + hr, hy + hr, hr, Math.PI, (3 * Math.PI) / 2);
-		cr.closePath();
-		cr.setSourceRGBA(r, g, b, canSeek ? 1.0 : 0.45);
-		cr.fill();
-		cr.restore();
+		gskFillRoundedRect(snapshot, hx, hy, hw, hh, hw / 2, accent, canSeek ? 1.0 : 0.45);
 
 		// 4. Keyboard-only focus ring (WCAG 2.4.7 — never shown on popover auto-focus or pointer drag)
 		if (focusVisible && canSeek && duration > 0) {
-			cr.save();
-			const pad = 1.5;
-			const rw = Math.max(4, width - pad * 2);
-			const rh = Math.max(4, height - pad * 2);
-			const rr = Math.min(6, rh / 2);
-			cr.newSubPath();
-			cr.arc(pad + rw - rr, pad + rr, rr, -Math.PI / 2, 0);
-			cr.arc(pad + rw - rr, pad + rh - rr, rr, 0, Math.PI / 2);
-			cr.arc(pad + rr, pad + rh - rr, rr, Math.PI / 2, Math.PI);
-			cr.arc(pad + rr, pad + rr, rr, Math.PI, (3 * Math.PI) / 2);
-			cr.closePath();
-			cr.setSourceRGBA(r, g, b, 0.95);
-			cr.setLineWidth(pal.highContrast ? 2.5 : 1.75);
-			cr.stroke();
-			cr.restore();
+			drawFocusRing(snapshot, width, height, accent, pal.highContrast);
 		}
 	}
 
@@ -348,8 +414,7 @@
 		dragging = false;
 		dragRatio = -1;
 		onpreview?.(null);
-		animator.wake();
-		area?.queue_draw?.();
+		wakeOrRedraw();
 	};
 
 	const seekPan = pan({
@@ -365,8 +430,7 @@
 			dragging = true;
 			dragRatio = ratioFromX(x, area);
 			onpreview?.(dragRatio * duration);
-			animator.wake();
-			area?.queue_draw?.();
+			wakeOrRedraw();
 		},
 		onMove({ x }) {
 			if (!dragging || duration <= 0) return;
@@ -383,8 +447,7 @@
 			if (canSeek && duration > 0) {
 				onseek?.(finalRatio * duration);
 			}
-			animator.wake();
-			area?.queue_draw?.();
+			wakeOrRedraw();
 		},
 		onCancel: clearDragState
 	});
@@ -452,7 +515,7 @@
 
 	const attachCanvas = setup((widget: any) => {
 		area = widget;
-		widget.set_draw_func?.(draw);
+		setGskSnapshotFunc(widget, snapshotDraw);
 		const disposeAnim = animator.attach(widget);
 		const scope = new SignalScope();
 
@@ -464,8 +527,7 @@
 		scope.connect(widget, 'map', () => {
 			mapped = true;
 			syncTablet();
-			if (!paused) animator.wake();
-			widget.queue_draw?.();
+			wakeOrRedraw();
 		});
 		scope.connect(widget, 'unmap', () => {
 			mapped = false;
@@ -475,15 +537,15 @@
 			if (mapped) widget.queue_draw?.();
 		});
 
-		if (!paused && mapped) animator.wake();
+		wakeOrRedraw();
 
 		return () => {
 			clearDragState();
 			disposeAnim();
 			scope.dispose();
 			mapped = false;
-			widget.set_draw_func?.(null);
-			area = null;
+			clearGskSnapshotFunc(widget);
+			if (area === widget) area = null;
 		};
 	});
 
@@ -496,16 +558,11 @@
 		void widgetHeight;
 		void desktopStyle.themeRevision;
 		if (!mapped || !area) return;
-		if (paused) {
-			animator.stop();
-		} else {
-			animator.wake();
-		}
-		area.queue_draw?.();
+		wakeOrRedraw();
 	});
 </script>
 
-<drawingarea
+<gsk-canvas
 	{@attach attachCanvas}
 	{@attach canSeek && duration > 0 ? seekPan : clearDragState}
 	class="shell-slider media-wavy-seekbar"
@@ -524,11 +581,11 @@
 	cursor={canSeek && duration > 0 ? 'pointer' : undefined}
 	onpointerenter={() => {
 		hover = true;
-		animator.wake();
+		wakeOrRedraw();
 	}}
 	onpointerleave={() => {
 		hover = false;
-		animator.wake();
+		wakeOrRedraw();
 	}}
 	onscroll={handleScroll}
 	onfocus={() => area?.queue_draw?.()}

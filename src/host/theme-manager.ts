@@ -34,7 +34,7 @@ import {
 import type { ShellHost } from './index.ts';
 import {
 	buildDesignTokenMap,
-	compileThemeManifestCss,
+	compileThemeManifestLayers,
 	deepMergeManifest,
 	resolveInheritedManifest,
 	resolveThemeAxes,
@@ -2251,7 +2251,7 @@ export class HostThemeManager {
 		const dynamicPalette = applyWallpaperTokens ? palette : null;
 
 		const hasCustomCss = Boolean(activeMeta.css && activeMeta.css.trim().length > 0);
-		const compiledCss = compileThemeManifestCss(
+		const { varsCss, structureCss } = compileThemeManifestLayers(
 			axes,
 			{
 				bg: palette.background,
@@ -2270,7 +2270,7 @@ export class HostThemeManager {
 			},
 			hasCustomCss
 		);
-		this.host.css.setManifestThemeCss(compiledCss);
+		this.host.css.setManifestThemeLayers(structureCss, varsCss);
 
 		const effectiveTheme: HostThemeConfig = {
 			...cfgTheme,

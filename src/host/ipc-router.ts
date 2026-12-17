@@ -32,7 +32,13 @@ export interface HostIpcResponse<T = unknown> {
 	ok: boolean;
 	result?: T;
 	error?: string;
-	code?: 'UNKNOWN_TARGET' | 'UNKNOWN_METHOD' | 'BAD_REQUEST' | 'HANDLER_ERROR' | 'FORBIDDEN';
+	code?:
+		| 'UNKNOWN_TARGET'
+		| 'UNKNOWN_METHOD'
+		| 'BAD_REQUEST'
+		| 'HANDLER_ERROR'
+		| 'FORBIDDEN'
+		| 'HYDRATION_FAILED';
 }
 
 /** Structured pub-sub event frame emitted by `broadcast()`. */
@@ -83,8 +89,15 @@ export interface HostBuiltinIpcActions {
 	) => unknown | Promise<unknown>;
 	/** Optional transactional undo handler reverting recent setting mutations. */
 	undo?: (format?: string) => unknown | Promise<unknown>;
-	/** Optional security guard returning `true` when `id` must not be disabled or reloaded over IPC. */
-	isModuleProtected?: (id: string, op: 'disable' | 'reload') => boolean;
+	/** Optional supervised `sauce-core` Node.js worker status & restart handlers. */
+	workerStatus?: () => unknown | Promise<unknown>;
+	workerRestart?: () => unknown | Promise<unknown>;
+	/** Optional on-demand module lifecycle handlers (`host hydrate`, `host dehydrate`, `host dormancy-status`). */
+	hydrate?: (id: string) => unknown | Promise<unknown>;
+	dehydrate?: (id: string) => unknown | Promise<unknown>;
+	dormancyStatus?: () => unknown | Promise<unknown>;
+	/** Optional security guard returning `true` when `id` must not be disabled, reloaded, or dehydrated over IPC. */
+	isModuleProtected?: (id: string, op: 'disable' | 'reload' | 'dehydrate') => boolean;
 }
 
 /**
@@ -364,10 +377,11 @@ export class HostIpcRouter {
 	private readonly handlerTimeoutMs: number;
 	private readonly targets = new Map<string, IpcHandlerMap>();
 	private readonly targetMeta = new Map<string, IpcActionMetaMap>();
+	private readonly dormantTargets = new Map<string, () => Promise<boolean>>();
 	private readonly listeners = new Set<() => void>();
 	private readonly subscribers = new Map<string, Set<(frame: HostIpcEventFrame) => void>>();
 	private externalBroadcaster: ((topic: string, data: unknown) => number) | null = null;
-	private moduleProtectionGuard: ((id: string, op: 'disable' | 'reload') => boolean) | null = null;
+	private moduleProtectionGuard: ((id: string, op: 'disable' | 'reload' | 'dehydrate') => boolean) | null = null;
 	private allowedEndpoints: Map<string, ReadonlySet<string>> | null = null;
 
 	constructor(options?: { handlerTimeoutMs?: number }) {
@@ -383,11 +397,11 @@ export class HostIpcRouter {
 	}
 
 	/**
-	 * Installs a security guard queried before dispatching `host.disable` or `host.reload`
-	 * so active security-critical modules (such as `lock`) cannot be unloaded or bypassed via IPC.
+	 * Installs a security guard queried before dispatching `host.disable`, `host.reload`, or
+	 * `host.dehydrate` so active security-critical modules (such as `lock`) cannot be unloaded or bypassed via IPC.
 	 */
 	setModuleProtectionGuard(
-		guard: ((id: string, op: 'disable' | 'reload') => boolean) | null
+		guard: ((id: string, op: 'disable' | 'reload' | 'dehydrate') => boolean) | null
 	): void {
 		this.moduleProtectionGuard = guard;
 	}
@@ -423,10 +437,33 @@ export class HostIpcRouter {
 	private isProtectedHostModuleOp(target: string, method: string, moduleId: string): boolean {
 		if (target.toLowerCase() !== 'host') return false;
 		const op = method.toLowerCase();
-		if (op !== 'disable' && op !== 'reload') return false;
+		if (op !== 'disable' && op !== 'reload' && op !== 'dehydrate') return false;
 		const cleanMod = moduleId.trim().toLowerCase();
 		if (!cleanMod) return false;
 		return Boolean(this.moduleProtectionGuard?.(cleanMod, op));
+	}
+
+	/**
+	 * Registers a dormant activator for `target` so the first IPC call targeting it
+	 * transparently hydrates the module before dispatching the request.
+	 */
+	registerDormantTarget(target: string, activator: () => boolean | Promise<boolean>): () => void {
+		const cleanTarget = target.trim();
+		if (!cleanTarget) {
+			throw new Error('Dormant IPC target name must be a non-empty string.');
+		}
+		const wrapped = async (): Promise<boolean> => Boolean(await activator());
+		this.dormantTargets.set(cleanTarget, wrapped);
+		return () => {
+			if (this.dormantTargets.get(cleanTarget) === wrapped) {
+				this.dormantTargets.delete(cleanTarget);
+			}
+		};
+	}
+
+	/** Removes a dormant activator for `target`. */
+	unregisterDormantTarget(target: string): void {
+		this.dormantTargets.delete(target.trim());
 	}
 
 	/**
@@ -452,6 +489,7 @@ export class HostIpcRouter {
 			}
 		}
 
+		this.dormantTargets.delete(cleanTarget);
 		this.targets.set(cleanTarget, safeHandlers);
 		if (meta) this.targetMeta.set(cleanTarget, meta);
 		else this.targetMeta.delete(cleanTarget);
@@ -735,7 +773,32 @@ export class HostIpcRouter {
 								actions.do!(query, dryRun, force, format)
 						}
 					: {}),
-				...(actions.undo ? { undo: (format = '') => actions.undo!(format) } : {})
+				...(actions.undo ? { undo: (format = '') => actions.undo!(format) } : {}),
+				...(actions.workerStatus ? { 'worker-status': () => actions.workerStatus!() } : {}),
+				...(actions.workerRestart ? { 'worker-restart': () => actions.workerRestart!() } : {}),
+				...(actions.hydrate
+					? {
+							hydrate: (id?: string) => {
+								if (!id || !id.trim()) throw new Error('Usage: host hydrate <module-id>');
+								return actions.hydrate!(id.trim());
+							}
+						}
+					: {}),
+				...(actions.dehydrate
+					? {
+							dehydrate: (id?: string) => {
+								if (!id || !id.trim()) throw new Error('Usage: host dehydrate <module-id>');
+								const cleanId = id.trim();
+								if (this.isProtectedHostModuleOp('host', 'dehydrate', cleanId)) {
+									throw new Error(
+										`Security policy forbids IPC host.dehydrate on protected module "${cleanId}".`
+									);
+								}
+								return actions.dehydrate!(cleanId);
+							}
+						}
+					: {}),
+				...(actions.dormancyStatus ? { 'dormancy-status': () => actions.dormancyStatus!() } : {})
 			},
 			{
 				status: {
@@ -814,6 +877,53 @@ export class HostIpcRouter {
 								label: 'Undo Last Change',
 								description: 'Revert the most recent batch or setting mutation from host undo stack',
 								argsHint: '[format]',
+								bindable: false
+							}
+						}
+					: {}),
+				...(actions.workerStatus
+					? {
+							'worker-status': {
+								label: 'Worker Process Status',
+								description: 'Report supervised sauce-core Node.js worker PID, loaded modules, and crash count',
+								bindable: false
+							}
+						}
+					: {}),
+				...(actions.workerRestart
+					? {
+							'worker-restart': {
+								label: 'Restart Worker Process',
+								description: 'Restart the supervised sauce-core worker process and reload worker modules live',
+								bindable: false
+							}
+						}
+					: {}),
+				...(actions.hydrate
+					? {
+							hydrate: {
+								label: 'Hydrate Dormant Module',
+								description: 'Hydrate and start a dormant on-demand module immediately by ID',
+								argsHint: '<moduleId>',
+								bindable: false
+							}
+						}
+					: {}),
+				...(actions.dehydrate
+					? {
+							dehydrate: {
+								label: 'Dehydrate Idle Module',
+								description: 'Stop and return an eligible on-demand module to dormant state by ID',
+								argsHint: '<moduleId>',
+								bindable: false
+							}
+						}
+					: {}),
+				...(actions.dormancyStatus
+					? {
+							'dormancy-status': {
+								label: 'Module Dormancy Status',
+								description: 'Report dormant on-demand modules, active surface states, and dehydration counts',
 								bindable: false
 							}
 						}
@@ -927,7 +1037,34 @@ export class HostIpcRouter {
 			});
 		}
 
-		const group = this.targets.get(targetName);
+		let group = this.targets.get(targetName);
+		if (!group) {
+			const dormantKey = this.dormantTargets.has(targetName)
+				? targetName
+				: [...this.dormantTargets.keys()].find(
+						(k) => k.toLowerCase() === targetName.toLowerCase()
+					);
+			if (dormantKey) {
+				const activate = this.dormantTargets.get(dormantKey);
+				if (activate) {
+					try {
+						const hydrated = await activate();
+						if (hydrated) {
+							group = this.targets.get(dormantKey) ?? this.targets.get(targetName);
+							if (group) targetName = dormantKey;
+						}
+					} catch (err) {
+						return reply({
+							ok: false,
+							code: 'HYDRATION_FAILED',
+							error: `Failed to hydrate dormant target "${dormantKey}": ${
+								err instanceof Error ? err.message : String(err)
+							}`
+						});
+					}
+				}
+			}
+		}
 		if (!group) {
 			const avail = Object.keys(this.listTargets());
 			const close = suggestClosest(targetName, avail);
@@ -1070,9 +1207,11 @@ export class HostIpcRouter {
 		return delivered;
 	}
 
-	/** Clears all registered IPC targets and local pub-sub subscribers. */
+	/** Clears all registered IPC targets, dormant activators, and local pub-sub subscribers. */
 	clear(): void {
 		this.targets.clear();
+		this.targetMeta.clear();
+		this.dormantTargets.clear();
 		this.subscribers.clear();
 	}
 }

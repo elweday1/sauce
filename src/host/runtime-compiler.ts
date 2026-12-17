@@ -26,6 +26,7 @@ import {
 	buildRuntimeEsmBridgeCode,
 	resolveRuntimeBridgeEntry
 } from './runtime-bridge.ts';
+import { hoistStaticGtkProps } from '../gtk/renderer/hoist-transform.ts';
 
 export const DROPIN_ENTRY_CANDIDATES = [
 	'index.mjs',
@@ -133,7 +134,7 @@ function computeRuntimeBridgeSignature(rt: Record<string, any> | null | undefine
 	const cached = bridgeSigCache.get(rt);
 	if (cached !== undefined) return cached;
 
-	const parts: string[] = [];
+	const parts: string[] = [`abi:${SHELL_RUNTIME_ABI_STAMP}`];
 	for (const spec of SIGNATURE_SPECIFIERS) {
 		const target = resolveRuntimeBridgeEntry(rt, spec);
 		if (!target || (typeof target !== 'object' && typeof target !== 'function')) continue;
@@ -715,7 +716,7 @@ function compileTsOrRuneModule(
 			customRenderer: '#gtk/renderer'
 		}
 	});
-	let js = stripDummySvelteComponentExport(compiled.js.code);
+	let js = stripDummySvelteComponentExport(hoistStaticGtkProps(compiled.js.code));
 	if (defaultIdent) {
 		js = `${js.trimEnd()}\nexport default ${defaultIdent};\n`;
 	}
@@ -1124,7 +1125,7 @@ export async function compileUserspaceModule(
 						customRenderer: '#gtk/renderer'
 					}
 				});
-				jsCode = compiled.js.code;
+				jsCode = hoistStaticGtkProps(compiled.js.code);
 				const normalizedCss = compiled.css?.code
 					? compiled.css.code.replace(/:where\((\.svelte-[a-z0-9_-]+)\)/gi, '$1')
 					: '';

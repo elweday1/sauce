@@ -726,12 +726,17 @@ function pushInvertedStateRules(lines: string[], selectors: readonly string[], b
 	);
 }
 
+export interface CompiledThemeManifestLayers {
+	readonly varsCss: string;
+	readonly structureCss: string;
+}
+
 /**
- * Compiles `theme.json` axes + active polarity palette into a standalone GTK4 CSS layer.
- * Includes OKLCH elevation surfaces, modular type scale, motion curves, icon font axes,
- * chrome elevation/topology, and Settings chromatic badge rules.
+ * Compiles `theme.json` axes + active polarity palette into two independent GTK4 CSS layers:
+ * - `varsCss`: ~2KB `@define-color` + `:root` token block (fast-swapped on palette/accent/mode changes)
+ * - `structureCss`: selector rules (elevation, morphing, micro-grid, icon axes), unchanged across colors
  */
-export function compileThemeManifestCss(
+export function compileThemeManifestLayers(
 	axes: ResolvedThemeAxes,
 	pal: Required<
 		Pick<
@@ -752,7 +757,7 @@ export function compileThemeManifestCss(
 		>
 	>,
 	hasCustomCss: boolean
-): string {
+): CompiledThemeManifestLayers {
 	const r = axes.shape.radius;
 	const sharp = axes.shape.corner === 'sharp';
 	const rCard = sharp ? 0 : r;
@@ -1055,8 +1060,11 @@ export function compileThemeManifestCss(
 
 	lines.push(`}`);
 
-	// Iconography axis: drives MatIcon family, variable weight, and fill state globally across all 53 modules
-	lines.push(
+	const varsCss = lines.filter(Boolean).join('\n') + '\n';
+	const ruleLines: string[] = [];
+
+	// Iconography axis: drives MatIcon family, variable weight, and fill state globally across all modules
+	ruleLines.push(
 		`.mat-icon {`,
 		`\tfont-family: "${iconFontName}", "Material Symbols Rounded", "Material Symbols Outlined", sans-serif;`,
 		`\tfont-variation-settings: "FILL" ${baseFill}, "wght" ${axes.icons.weight}, "GRAD" 0, "opsz" 24;`,
@@ -1068,7 +1076,7 @@ export function compileThemeManifestCss(
 
 	// SegmentedControl active tab text contrast when emphasis is underline / border / left-bar (not filled pill)
 	if (axes.emphasis.active === 'underline' || axes.emphasis.active === 'border' || axes.emphasis.active === 'left-bar') {
-		lines.push(
+		ruleLines.push(
 			`.shell-segmented-elastic button.shell-seg-btn.on,`,
 			`.shell-segmented-elastic button.shell-seg-btn.on label,`,
 			`.shell-segmented-elastic button.shell-seg-btn.on .mat-icon {`,
@@ -1077,7 +1085,7 @@ export function compileThemeManifestCss(
 		);
 	}
 	if (axes.emphasis.active === 'underline') {
-		lines.push(
+		ruleLines.push(
 			`button.tile.active {`,
 			`\tborder-bottom: 2px solid var(--shell-primary);`,
 			`}`
@@ -1091,7 +1099,7 @@ export function compileThemeManifestCss(
 			...CARD_SURFACE_SELECTORS,
 			...POPOVER_MODAL_SELECTORS
 		];
-		lines.push(
+		ruleLines.push(
 			`${gridSelectors.join(',\n')} {`,
 			`\tbackground-image: ${microGridBg};`,
 			`\tbackground-size: ${gridSize}px ${gridSize}px;`,
@@ -1112,7 +1120,7 @@ export function compileThemeManifestCss(
 			...RAISED_CONTROL_SELECTORS
 		];
 		const cardAndControlSelectors = [...CARD_SURFACE_SELECTORS, ...RAISED_CONTROL_SELECTORS];
-		lines.push(
+		ruleLines.push(
 			`${borderedSelectors.join(',\n')} {`,
 			`\tborder-width: var(--sauce-stroke-width, 2px);`,
 			`}`,
@@ -1139,7 +1147,7 @@ export function compileThemeManifestCss(
 		const hairlineCards = [...CARD_SURFACE_SELECTORS, '.tile', 'button.tile'];
 		const hairlineFrames = [...POPOVER_MODAL_SELECTORS, '.shell-surface-chrome'];
 		const hoverSelectors = HOVER_INVERT_BASE_SELECTORS.map((sel) => `${sel}:hover`);
-		lines.push(
+		ruleLines.push(
 			`${hairlineFrames.join(',\n')} {`,
 			`\tbackground-color: var(--shell-surface-popover);`,
 			`\tborder: 1px solid var(--shell-border-strong);`,
@@ -1153,18 +1161,18 @@ export function compileThemeManifestCss(
 			`\tbox-shadow: none;`,
 			`}`
 		);
-		pushInvertedStateRules(lines, hoverSelectors, 'button.m3-nav-item:hover .m3-cat-badge');
+		pushInvertedStateRules(ruleLines, hoverSelectors, 'button.m3-nav-item:hover .m3-cat-badge');
 	}
 
 	// Hard-inverted Signal Orange active states
 	if (axes.emphasis.active === 'invert') {
-		pushInvertedStateRules(lines, INVERT_ACTIVE_SELECTORS, 'button.m3-nav-item.active .m3-cat-badge');
+		pushInvertedStateRules(ruleLines, INVERT_ACTIVE_SELECTORS, 'button.m3-nav-item.active .m3-cat-badge');
 	}
 
 	// Material 3 Expressive shape-morphing using bounded pixel radii (smooth 4-corner animation, zero clipping)
 	if (axes.shape.morph && !sharp) {
 		const cornerDur = `calc(220ms * var(--shell-anim-scale)) cubic-bezier(0.2, 0.9, 0.3, 1)`;
-		lines.push(
+		ruleLines.push(
 			`${MORPH_TRANSITION_SELECTORS.join(',\n')} {`,
 			`\ttransition: border-top-left-radius ${cornerDur}, border-top-right-radius ${cornerDur}, border-bottom-right-radius ${cornerDur}, border-bottom-left-radius ${cornerDur}, transform calc(140ms * var(--shell-anim-scale)) cubic-bezier(0.2, 0, 0, 1), background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease;`,
 			`}`,
@@ -1191,7 +1199,7 @@ export function compileThemeManifestCss(
 
 	// Square LED indicators & 0px corners on indicator dots/switches when shape.corner is 'sharp'
 	if (sharp) {
-		lines.push(
+		ruleLines.push(
 			`.shell-indicator-dot,`,
 			`.shell-badge,`,
 			`popover.shell-popover switch,`,
@@ -1216,7 +1224,7 @@ export function compileThemeManifestCss(
 
 	// Instant-motion themes: kill all CSS transitions & animations cleanly
 	if (axes.motion.feel === 'instant' || axes.motion.reduceMotion || axes.motion.scale <= 0) {
-		lines.push(
+		ruleLines.push(
 			`* {`,
 			`\ttransition: none;`,
 			`\tanimation-duration: 0ms;`,
@@ -1226,7 +1234,7 @@ export function compileThemeManifestCss(
 
 	// Settings chromatic category badges: only colorful on themes with `emphasis.chromaticBadges: true`!
 	if (!axes.emphasis.chromaticBadges) {
-		lines.push(
+		ruleLines.push(
 			`.m3-cat-badge,`,
 			`.m3-cat-badge-lg {`,
 			`\tborder-radius: var(--shell-radius-control);`,
@@ -1244,7 +1252,25 @@ export function compileThemeManifestCss(
 		);
 	}
 
-	return lines.filter(Boolean).join('\n') + '\n';
+	const filteredRules = ruleLines.filter(Boolean);
+	const structureCss =
+		filteredRules.length > 0
+			? `/* Compiled structural rules from theme.json */\n${filteredRules.join('\n')}\n`
+			: '';
+
+	return { varsCss, structureCss };
+}
+
+/**
+ * Compiles `theme.json` axes + active polarity palette into a single combined GTK4 CSS string.
+ */
+export function compileThemeManifestCss(
+	axes: ResolvedThemeAxes,
+	pal: Parameters<typeof compileThemeManifestLayers>[1],
+	hasCustomCss: boolean
+): string {
+	const { varsCss, structureCss } = compileThemeManifestLayers(axes, pal, hasCustomCss);
+	return structureCss ? `${varsCss}${structureCss}` : varsCss;
 }
 
 export function deepMergeManifest(base: ThemeManifest, patch: Partial<ThemeManifest>): ThemeManifest {

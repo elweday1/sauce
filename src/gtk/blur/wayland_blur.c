@@ -38,6 +38,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 
 #include <gtk/gtk.h>
 #include <gdk/wayland/gdkwayland.h>
@@ -2263,6 +2266,39 @@ static gboolean install_blur_hook(gpointer user_data) {
     return G_SOURCE_REMOVE;
 }
 
+#ifdef __GLIBC__
+static gboolean on_initial_malloc_trim(gpointer data) {
+    (void)data;
+    (void)malloc_trim(0);
+    return G_SOURCE_REMOVE;
+}
+
+static gboolean on_periodic_malloc_trim(gpointer data) {
+    (void)data;
+    (void)malloc_trim(0);
+    return G_SOURCE_CONTINUE;
+}
+
+static void install_malloc_trim_timers(void) {
+    guint interval = 30u;
+    const char *env = getenv("SVELTE_GJS_MALLOC_TRIM_SEC");
+    if (env && *env) {
+        char *end = NULL;
+        errno = 0;
+        long parsed = strtol(env, &end, 10);
+        if (errno == 0 && end && end != env && *end == '\0') {
+            if (parsed <= 0) {
+                return;
+            }
+            interval = (parsed > 3600) ? 3600u : (guint)parsed;
+        }
+    }
+    guint initial_sec = (interval < 5u) ? interval : 5u;
+    g_timeout_add_seconds_full(G_PRIORITY_LOW, initial_sec, on_initial_malloc_trim, NULL, NULL);
+    g_timeout_add_seconds_full(G_PRIORITY_LOW, interval, on_periodic_malloc_trim, NULL, NULL);
+}
+#endif
+
 __attribute__((constructor))
 static void wayland_blur_init(void) {
     blur_debug = (getenv("SVELTE_GJS_BLUR_DEBUG") != NULL);
@@ -2282,4 +2318,7 @@ static void wayland_blur_init(void) {
     }
     /* Lightweight 10ms timeout with bounded retries — installs before first UI capture */
     g_timeout_add(10, install_blur_hook, NULL);
+#ifdef __GLIBC__
+    install_malloc_trim_timers();
+#endif
 }

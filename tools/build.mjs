@@ -260,6 +260,207 @@ async function runWithConcurrency(items, limit, worker) {
 	);
 }
 
+function isExecutableFile(filePath) {
+	try {
+		const st = fsSync.statSync(filePath);
+		if (!st.isFile()) return false;
+		fsSync.accessSync(filePath, fsSync.constants.X_OK);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+async function discoverBunToolchain() {
+	if (process.env.BUN_BIN !== undefined) {
+		const explicit = process.env.BUN_BIN.trim();
+		if (!explicit || explicit === '0' || explicit.toLowerCase() === 'none') {
+			return null;
+		}
+	}
+	const rawCandidates = [];
+	if (process.env.BUN_BIN !== undefined) {
+		rawCandidates.push(process.env.BUN_BIN.trim());
+	} else {
+		rawCandidates.push(path.join(os.homedir(), '.bun', 'bin', 'bun'));
+		for (const dir of (process.env.PATH ?? '').split(path.delimiter)) {
+			if (dir) rawCandidates.push(path.join(dir, 'bun'));
+		}
+	}
+
+	const seenReal = new Set();
+	const probed = [];
+	for (const candidate of rawCandidates) {
+		if (!candidate || !isExecutableFile(candidate)) continue;
+		let real = candidate;
+		try {
+			real = fsSync.realpathSync(candidate);
+		} catch {
+			// keep original path
+		}
+		if (seenReal.has(real)) continue;
+		seenReal.add(real);
+
+		try {
+			const [{ stdout: verOut }, { stdout: helpOut }, revRes] = await Promise.all([
+				execFileAsync(candidate, ['--version'], { timeout: 5000 }),
+				execFileAsync(candidate, ['build', '--help'], { timeout: 5000 }),
+				execFileAsync(candidate, ['--revision'], { timeout: 5000 }).catch(() => ({ stdout: '' }))
+			]);
+			const version = verOut.trim();
+			const revision = revRes.stdout.trim() || version;
+			const hasCompile = /(?:^|\s)--compile(?:\s|$)/m.test(helpOut);
+			if (!hasCompile) continue;
+			const hasAot = /(?:^|\s)--aot(?:\s|$)/m.test(helpOut);
+			const hasAotAllowDisk = helpOut.includes('--aot-allow-code-from-disk');
+			const hasBytecode = /(?:^|\s)--bytecode(?:\s|$)/m.test(helpOut);
+			const score = (hasAot ? 4 : 0) + (hasAotAllowDisk ? 2 : 0) + (hasBytecode ? 1 : 0);
+			probed.push({
+				bin: candidate,
+				version,
+				revision,
+				hasAot,
+				hasAotAllowDisk,
+				hasBytecode,
+				score
+			});
+		} catch {
+			// ignore broken bun binary
+		}
+	}
+
+	if (probed.length === 0) return null;
+	probed.sort((a, b) => b.score - a.score);
+	return probed[0];
+}
+
+async function buildNativeSauceCore({ distDir, manifests }) {
+	const nativeOut = path.join(distDir, 'sauce-core');
+	const metaOut = path.join(distDir, 'sauce-core.meta.json');
+	const bunInfo = await discoverBunToolchain();
+	if (!bunInfo) {
+		fsSync.rmSync(nativeOut, { force: true });
+		fsSync.rmSync(metaOut, { force: true });
+		console.log(
+			'[build] bun not found in PATH or ~/.bun/bin/bun — skipping native dist/sauce-core (dist/sauce-core.mjs uses Node).'
+		);
+		return null;
+	}
+
+	const workerManifests = manifests.filter((m) => m.runtime === 'worker' && m.workerFileAbs);
+	const workerCoreAbs = path.join(ROOT, 'src', 'host', 'sauce-core-worker.ts');
+	const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'sauce-core-aot-'));
+
+	try {
+		const imports = [
+			`import { registerBuiltinWorkers, startSauceCoreWorker } from ${JSON.stringify(workerCoreAbs)};`
+		];
+		const registrations = [];
+		workerManifests.forEach((m, idx) => {
+			const varName = `worker_${idx}`;
+			imports.push(`import * as ${varName} from ${JSON.stringify(m.workerFileAbs)};`);
+			registrations.push(`\t${JSON.stringify(m.id)}: ${varName}`);
+		});
+
+		const entrySource = [
+			...imports,
+			'',
+			'registerBuiltinWorkers({',
+			registrations.join(',\n'),
+			'});',
+			'startSauceCoreWorker();',
+			''
+		].join('\n');
+
+		const tmpEntryPath = path.join(tmpDir, 'sauce-core-entry.ts');
+		await fs.writeFile(tmpEntryPath, entrySource, 'utf8');
+
+		const strategies = [];
+		if (bunInfo.hasAot) {
+			strategies.push({
+				mode: 'aot',
+				runtime: 'bun-aot',
+				allowCodeFromDisk: bunInfo.hasAotAllowDisk,
+				args: [
+					'build',
+					'--compile',
+					'--aot',
+					...(bunInfo.hasAotAllowDisk ? ['--aot-allow-code-from-disk'] : []),
+					tmpEntryPath,
+					'--outfile',
+					nativeOut
+				]
+			});
+		}
+		if (bunInfo.hasBytecode) {
+			strategies.push({
+				mode: 'bytecode',
+				runtime: 'bun-compiled',
+				allowCodeFromDisk: true,
+				args: ['build', '--compile', '--bytecode', tmpEntryPath, '--outfile', nativeOut]
+			});
+		}
+		strategies.push({
+			mode: 'compile',
+			runtime: 'bun-compiled',
+			allowCodeFromDisk: true,
+			args: ['build', '--compile', tmpEntryPath, '--outfile', nativeOut]
+		});
+
+		let lastErr = null;
+		for (const strat of strategies) {
+			try {
+				await execFileAsync(bunInfo.bin, strat.args, {
+					cwd: ROOT,
+					timeout: 120_000,
+					maxBuffer: 16 * 1024 * 1024
+				});
+				await fs.chmod(nativeOut, 0o755);
+				const meta = {
+					runtime: strat.runtime,
+					mode: strat.mode,
+					bunBin: bunInfo.bin,
+					bunVersion: bunInfo.version,
+					bunRevision: bunInfo.revision,
+					allowCodeFromDisk: strat.allowCodeFromDisk,
+					builtinModules: workerManifests.map((m) => m.id)
+				};
+				await fs.writeFile(metaOut, JSON.stringify(meta, null, 2) + '\n', 'utf8');
+				const modeLabel =
+					strat.mode === 'aot'
+						? strat.allowCodeFromDisk
+							? '--compile --aot --aot-allow-code-from-disk'
+							: '--compile --aot'
+						: strat.mode === 'bytecode'
+							? '--compile --bytecode'
+							: '--compile';
+				const modNames = workerManifests.map((m) => m.id).join(', ') || 'none';
+				console.log(
+					`Built native worker binary: dist/sauce-core (bun ${bunInfo.revision}, ${modeLabel}, ${workerManifests.length} built-in worker(s): ${modNames})`
+				);
+				return meta;
+			} catch (err) {
+				lastErr = err;
+			}
+		}
+
+		fsSync.rmSync(nativeOut, { force: true });
+		fsSync.rmSync(metaOut, { force: true });
+		const detail =
+			lastErr && typeof lastErr === 'object' && 'stderr' in lastErr && lastErr.stderr
+				? String(lastErr.stderr).trim()
+				: lastErr instanceof Error
+					? lastErr.message
+					: String(lastErr);
+		console.warn(
+			`[build] Warning: failed compiling native dist/sauce-core with bun (${bunInfo.bin}); continuing with dist/sauce-core.mjs: ${detail}`
+		);
+		return null;
+	} finally {
+		await fs.rm(tmpDir, { recursive: true, force: true });
+	}
+}
+
 /**
  * Full repository build:
  * 1. Discovers all `src/modules/**\/manifest.json`
@@ -351,6 +552,21 @@ export async function cmdBuild(rawArgs = []) {
 			minify: !opts.dev
 		});
 		console.log(`Built lazy Svelte compiler chunk: dist/svelte-compiler.js`);
+
+		// Build generic Node.js `sauce-core` worker host (`dist/sauce-core.mjs`)
+		await esbuild.build({
+			entryPoints: [path.join(ROOT, 'src', 'host', 'sauce-core-worker.ts')],
+			outfile: path.join(distDir, 'sauce-core.mjs'),
+			bundle: true,
+			format: 'esm',
+			platform: 'node',
+			target: 'node22',
+			minify: !opts.dev
+		});
+		console.log(`Built supervised worker daemon: dist/sauce-core.mjs`);
+
+		// Compile native Bun AOT/standalone `dist/sauce-core` with all built-in `"runtime": "worker"` modules
+		await buildNativeSauceCore({ distDir, manifests });
 	} else {
 		for (const m of manifests) {
 			if (!m.entry) continue;
@@ -603,6 +819,25 @@ export async function cmdBuild(rawArgs = []) {
 				const splitSig = `${modSig}:split-min=${!opts.dev ? '1' : '0'}`;
 				if (opts.force || ctx.cache[modKey] !== splitSig || !fsSync.existsSync(prebuiltOut)) {
 					prebuildTasks.push({ m, stageDir, prebuiltOut, modKey, modSig: splitSig });
+				}
+			}
+
+			if (!opts.onlyNative && m.workerFileAbs) {
+				const workerOut = path.join(stageDir, 'worker.mjs');
+				const workerKey = `worker:${m.id}`;
+				const workerSig = `${modSig}:worker-min=${!opts.dev ? '1' : '0'}`;
+				if (opts.force || ctx.cache[workerKey] !== workerSig || !fsSync.existsSync(workerOut)) {
+					await esbuild.build({
+						entryPoints: [m.workerFileAbs],
+						outfile: workerOut,
+						bundle: true,
+						format: 'esm',
+						platform: 'node',
+						target: 'node22',
+						minify: !opts.dev
+					});
+					ctx.cache[workerKey] = workerSig;
+					ctx.dirty = true;
 				}
 			}
 		}

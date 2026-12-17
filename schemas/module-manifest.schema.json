@@ -16,6 +16,35 @@
       "const": 1,
       "default": 1
     },
+    "runtime": {
+      "type": "string",
+      "enum": ["ui", "worker"],
+      "default": "ui"
+    },
+    "worker": { "type": "string", "minLength": 1 },
+    "activation": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": ["eager", "on-demand"],
+          "default": "eager"
+        },
+        "triggers": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "dehydrateAfterMs": {
+          "type": "number",
+          "minimum": 0
+        },
+        "sentinel": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
     "meta": {
       "type": "object",
       "additionalProperties": false,

@@ -872,6 +872,7 @@ export interface GtkElementsMap {
 		"content-height"?: number;
 		"content-width"?: number;
 	};
+	"gsk-canvas": GtkCommonAttributes;
 	"calendar": GtkCommonAttributes & {
 		"date"?: any;
 		"day"?: number;

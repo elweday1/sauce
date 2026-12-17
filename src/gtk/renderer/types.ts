@@ -87,6 +87,8 @@ export interface WidgetDefinition {
 	isWindow?: boolean;
 	/** Optional custom property handler returning true if handled. */
 	setProp?: (widget: GtkWidgetLike, key: string, value: any, node: any) => boolean;
+	/** True when `create(props)` safely accepts batched GObject construct properties. */
+	deferrable?: boolean;
 }
 
 /**
@@ -94,8 +96,12 @@ export interface WidgetDefinition {
  * enabling both real GTK4 execution and fast headless testing.
  */
 export interface GtkBackend {
-	/** Create a GTK widget by tag name. */
-	createWidget(tag: string): { widget: GtkWidgetLike; def: WidgetDefinition };
+	/** Create a GTK widget by tag name (optionally deferred until first widget access). */
+	createWidget(tag: string): {
+		widget?: GtkWidgetLike;
+		def: WidgetDefinition;
+		createDeferred?: (props?: Record<string, any>) => GtkWidgetLike;
+	};
 	/** Create an implicit Gtk.Label for raw text inside a container. */
 	createTextLabel(text: string): GtkWidgetLike;
 	/** Update the text on a text-bearing widget (Gtk.Label, Gtk.Button, Gtk.TextView, etc.). */

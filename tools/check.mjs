@@ -5,7 +5,9 @@
  * Consolidates ALL health, static analysis, lint, test, and live verification gates:
  *   - `system`: live/offline system, daemon, config & active-module binary health (`dist/shell check`)
  *   - `ts`:     TypeScript strict type checking (`tsc --noEmit`)
+ *   - `tsgo`:   Fast Go TypeScript compiler type checking (`tsgo --noEmit`)
  *   - `eslint`: ESLint 9 + typescript-eslint + Svelte 5 runes & async lint (`eslint`)
+ *   - `oxlint`: Fast Rust JS/TS linter (`oxlint --deny-warnings`)
  *   - `svelte`: Svelte 5 compiler & template type diagnostics (`svelte-check`)
  *   - `css`:    Real GTK 4.22 `Gtk.CssProvider` validation + CSS a11y checks
  *   - `shell`:  Custom Shell/GTK4/GJS/Security/Opaque-Architecture linter (`tools/lint-shell.mjs`)
@@ -28,9 +30,9 @@ function printCheckHelp() {
 
 Usage:
   shell check [--json]                       Fast system, config, security & active binary health
-  shell check --all [--live] [--fix]         Run ALL gates (system, ts, eslint, svelte, css, shell, test)
+  shell check --all [--fast] [--live] [--fix] Run ALL gates (system, ts, eslint, svelte, css, shell, test)
   shell check --only <list> [paths...]       Run selected stages (comma-separated):
-                                             system, ts, eslint, svelte, css, shell, test, live
+                                             system, ts, tsgo, eslint, oxlint, svelte, css, shell, test, live
   shell check <path...>                      Run scoped code checks (eslint, css, shell) on path(s)
   shell module check <id-or-path>            Run scoped checks on one module`);
 }
@@ -145,6 +147,7 @@ export async function cmdCheck(rawArgs = [], scopeOverride = null) {
 	let stages = null;
 	let includeLive = false;
 	let fix = false;
+	let fast = false;
 	let jsonOut = false;
 	const paths = [];
 
@@ -158,6 +161,8 @@ export async function cmdCheck(rawArgs = [], scopeOverride = null) {
 			includeLive = true;
 		} else if (a === '--fix') {
 			fix = true;
+		} else if (a === '--fast') {
+			fast = true;
 		} else if (a === '--json') {
 			jsonOut = true;
 		} else if (a === '--only' && i + 1 < rawArgs.length) {
@@ -184,6 +189,13 @@ export async function cmdCheck(rawArgs = [], scopeOverride = null) {
 	}
 	if (includeLive && !stages.includes('live')) {
 		stages.push('live');
+	}
+	if (fast) {
+		stages = stages.map((s) => {
+			if (s === 'ts' && fsSync.existsSync(localBin('tsgo'))) return 'tsgo';
+			if (s === 'eslint' && fsSync.existsSync(localBin('oxlint'))) return 'oxlint';
+			return s;
+		});
 	}
 
 	const resolvedPaths = paths.map((p) => path.resolve(ROOT, p));
@@ -225,15 +237,32 @@ export async function cmdCheck(rawArgs = [], scopeOverride = null) {
 				}
 				record('system', res.code === 0, performance.now() - t0, summary, res.stderr || res.stdout);
 			}
-		} else if (stage === 'ts') {
-			const res = await runSubprocess(localBin('tsc'), ['--noEmit']);
+		} else if (stage === 'ts' || stage === 'tsgo') {
+			const useTsgo = stage === 'tsgo' && fsSync.existsSync(localBin('tsgo'));
+			const bin = useTsgo ? localBin('tsgo') : localBin('tsc');
+			const res = await runSubprocess(bin, ['--noEmit']);
 			const errLines = (res.stdout + '\n' + res.stderr).trim().split('\n').filter(Boolean);
 			record(
-				'ts',
+				stage,
 				res.code === 0,
 				performance.now() - t0,
 				res.code === 0 ? '0 type errors' : `${errLines.length} diagnostic line(s)`,
 				res.stdout || res.stderr
+			);
+		} else if (stage === 'oxlint') {
+			const lintTargets =
+				resolvedPaths.length > 0
+					? resolvedPaths
+					: [path.join(ROOT, 'src'), path.join(ROOT, 'tools'), path.join(ROOT, 'test')];
+			const args = ['--deny-warnings', ...(fix ? ['--fix'] : []), ...lintTargets];
+			const res = await runSubprocess(localBin('oxlint'), args);
+			const out = (res.stdout + '\n' + res.stderr).trim();
+			record(
+				'oxlint',
+				res.code === 0,
+				performance.now() - t0,
+				res.code === 0 ? '0 lint errors, 0 warnings' : 'oxlint errors or warnings found',
+				out
 			);
 		} else if (stage === 'eslint') {
 			const eslintTargets =

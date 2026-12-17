@@ -1,5 +1,6 @@
 {
   "id": "weather",
+  "runtime": "worker",
   "meta": {
     "label": "Weather",
     "icon": "partly_cloudy_day",

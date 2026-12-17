@@ -24,6 +24,7 @@
 		SegmentedControl,
 		TrayIcon,
 		UndoToast,
+		VirtualList,
 		truncate,
 		type ContextMenuApi,
 		type ContextMenuItem,
@@ -1154,43 +1155,42 @@
 					<label class="shell-pop-sub">Right-click or open the menu on any notification</label>
 				</box>
 			{:else}
-				<scrolledwindow
-					height-request={listHeight}
-					vscrollbar-policy="automatic"
-					hscrollbar-policy="never"
+				<VirtualList
+					items={allKnownRuleApps}
+					heightRequest={listHeight}
+					hexpand
+					ariaLabel="Notification app rules"
 				>
-					<box orientation="vertical" spacing={6} margin-end={4}>
-						{#each allKnownRuleApps as app (app.key)}
-							<box class="shell-card compact" spacing={8} valign="center">
-								<label xalign={0} hexpand ellipsize="end" class="notif-summary">
-									{app.label}
-								</label>
-								<button
-									class="shell-chip sm"
-									class:on={app.muted}
-									focusable
-									aria-pressed={app.muted}
-									aria-label={app.muted ? `Unmute ${app.label}` : `Mute ${app.label}`}
-									onclick={() => void notifs?.setAppRule?.(app.key, { muted: !app.muted })}
-								>
-									{app.muted ? 'Muted' : 'Mute'}
-								</button>
-								<button
-									class="shell-chip sm"
-									class:on={app.bypassed}
-									focusable
-									aria-pressed={app.bypassed}
-									aria-label={app.bypassed
-										? `Remove DND bypass for ${app.label}`
-										: `Allow ${app.label} during DND`}
-									onclick={() => void notifs?.setAppRule?.(app.key, { bypassDnd: !app.bypassed })}
-								>
-									{app.bypassed ? 'Bypass DND' : 'Allow DND'}
-								</button>
-							</box>
-						{/each}
-					</box>
-				</scrolledwindow>
+					{#snippet row(app)}
+						<box class="shell-card compact" spacing={8} valign="center" margin-bottom={6} margin-end={4}>
+							<label xalign={0} hexpand ellipsize="end" class="notif-summary">
+								{app.label}
+							</label>
+							<button
+								class="shell-chip sm"
+								class:on={app.muted}
+								focusable
+								aria-pressed={app.muted}
+								aria-label={app.muted ? `Unmute ${app.label}` : `Mute ${app.label}`}
+								onclick={() => void notifs?.setAppRule?.(app.key, { muted: !app.muted })}
+							>
+								{app.muted ? 'Muted' : 'Mute'}
+							</button>
+							<button
+								class="shell-chip sm"
+								class:on={app.bypassed}
+								focusable
+								aria-pressed={app.bypassed}
+								aria-label={app.bypassed
+									? `Remove DND bypass for ${app.label}`
+									: `Allow ${app.label} during DND`}
+								onclick={() => void notifs?.setAppRule?.(app.key, { bypassDnd: !app.bypassed })}
+							>
+								{app.bypassed ? 'Bypass DND' : 'Allow DND'}
+							</button>
+						</box>
+					{/snippet}
+				</VirtualList>
 			{/if}
 		</box>
 	</stack>

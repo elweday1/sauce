@@ -19,6 +19,7 @@ import {
 	SHELL_RUNTIME_BRIDGE_RE,
 	buildRuntimeBridgeModuleCode
 } from '../../host/runtime-bridge.ts';
+import { hoistStaticGtkProps } from '../renderer/hoist-transform.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const GTK_ROOT = path.resolve(__dirname, '..');
@@ -310,7 +311,7 @@ export function svelteGjsPlugin(options: SvelteGjsPluginOptions = {}): Plugin {
 					}
 				});
 
-				let code = compiled.js.code;
+				let code = hoistStaticGtkProps(compiled.js.code);
 				// Rewrite Svelte 5's `:where(.svelte-...)` scoping modifiers into plain `.svelte-...`
 				// class selectors because GTK4's CSS parser rejects `:where(...)`.
 				const normalizedCss = compiled.css?.code

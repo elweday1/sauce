@@ -183,7 +183,7 @@ export const mediaModule: ModuleBehavior<MediaConfig> = {
 	async start(ctx) {
 		activeCtx = ctx;
 		const stopMpris = await mprisModule.start?.(ctx as unknown as ModuleContext);
-		const store = getMediaLyricsStore();
+		const store = getMediaLyricsStore(ctx.worker ?? null);
 		store.setEngineEnabled(isLyricsEngineEnabled(ctx.config));
 		if (store.engineEnabled) {
 			store.initPrefs();

@@ -24,8 +24,24 @@ export interface VirtualListOptions<T> {
 	teardownRow?: (rowWidget: any) => void;
 	/** Selection mode: `'none'` (default) or `'single'`. */
 	selection?: 'none' | 'single';
+	/** Optional reactive getter returning the selected index (`-1` for unselected). */
+	selectedIndex?: () => number | undefined;
 	/** Callback when selection changes (only when `selection: 'single'`). */
 	onSelect?: (item: T | null, index: number) => void;
+	/** Callback when a row is activated via double-click, Enter, or single-click-activate. */
+	onActivate?: (item: T, index: number) => void;
+}
+
+export interface ScrollToIndexOptions {
+	/** Focus the target item when scrolling (GTK 4.12+ `Gtk.ListScrollFlags.FOCUS`). */
+	focus?: boolean;
+	/** Select the target item when scrolling (GTK 4.12+ `Gtk.ListScrollFlags.SELECT`). */
+	select?: boolean;
+}
+
+interface BoundItemRecord {
+	pos: number;
+	item: any;
 }
 
 interface VirtualListState {
@@ -33,9 +49,13 @@ interface VirtualListState {
 	items: readonly any[];
 	options: VirtualListOptions<any>;
 	factory: any;
+	selectionMode: 'none' | 'single';
 	selectionModel: any;
-	boundListItems: Set<any>;
+	selectionScope: SignalScope;
+	boundItems: Map<any, BoundItemRecord>;
+	createdRows: Set<any>;
 	scope: SignalScope;
+	syncingSelection: boolean;
 	pendingTeardown: boolean;
 	dispose: () => void;
 }
@@ -53,6 +73,137 @@ registerWidgetDisposer((widget) => {
 		st.dispose();
 	}
 });
+
+function getListItemPosition(listItem: any): number {
+	const pos =
+		typeof listItem?.get_position === 'function' ? listItem.get_position() : listItem?.position;
+	return typeof pos === 'number' && Number.isFinite(pos) ? pos : -1;
+}
+
+function getListItemChild(listItem: any): any {
+	return typeof listItem?.get_child === 'function' ? listItem.get_child() : listItem?.child;
+}
+
+function createSelectionModel(
+	Gtk: any,
+	store: any,
+	mode: 'none' | 'single',
+	allowUnselect: boolean
+): any {
+	if (mode === 'single' && Gtk.SingleSelection) {
+		const model = new Gtk.SingleSelection(
+			allowUnselect ? { model: store, can_unselect: true, autoselect: false } : { model: store }
+		);
+		if (allowUnselect) {
+			try {
+				model.set_autoselect?.(false);
+				model.set_can_unselect?.(true);
+			} catch {
+				// Ignore mocks without setter methods
+			}
+		}
+		return model;
+	}
+	return Gtk.NoSelection ? new Gtk.NoSelection({ model: store }) : store;
+}
+
+function wireSelectionSignals(
+	view: any,
+	selectionModel: any,
+	mode: 'none' | 'single',
+	selectionScope: SignalScope
+): void {
+	if (mode !== 'single' || typeof selectionModel?.connect !== 'function') return;
+	selectionScope.connect(selectionModel, 'notify::selected', () => {
+		const st = stateByView.get(view);
+		if (!st || st.syncingSelection || !st.options.onSelect) return;
+		const rawIdx =
+			typeof selectionModel.get_selected === 'function'
+				? selectionModel.get_selected()
+				: selectionModel.selected;
+		const idx =
+			typeof rawIdx === 'number' &&
+			Number.isFinite(rawIdx) &&
+			rawIdx >= 0 &&
+			rawIdx < st.items.length
+				? rawIdx
+				: -1;
+		const item = idx >= 0 ? st.items[idx] : null;
+		st.options.onSelect(item, idx);
+	});
+}
+
+/**
+ * Scrolls a `Gtk.ListView` (or its shadow `GtkElementNode`) to `index`.
+ * Uses GTK 4.12+ `Gtk.ListView.scroll_to()` when available and falls back safely to
+ * proportional `Gtk.Adjustment` scrolling on older GTK4 builds or headless mocks.
+ */
+export function scrollToIndex(
+	viewOrNode: any,
+	index: number,
+	options?: ScrollToIndexOptions
+): void {
+	const view: any = viewOrNode?.widget ?? viewOrNode;
+	if (!view || typeof index !== 'number' || !Number.isFinite(index)) return;
+
+	const st = stateByView.get(view);
+	const modelCount = st
+		? st.items.length
+		: (view.get_model?.()?.get_n_items?.() ?? -1);
+	if (modelCount === 0) return;
+
+	const clamped =
+		modelCount > 0
+			? Math.max(0, Math.min(modelCount - 1, Math.floor(index)))
+			: Math.max(0, Math.floor(index));
+
+	if (typeof view.scroll_to === 'function') {
+		const Gtk = getGI('Gtk', '4.0');
+		const LS = Gtk?.ListScrollFlags;
+		let flags = LS?.NONE ?? 0;
+		if (options?.focus) flags |= LS?.FOCUS ?? 1;
+		if (options?.select) flags |= LS?.SELECT ?? 2;
+		try {
+			view.scroll_to(clamped, flags, null);
+			return;
+		} catch {
+			// Fall through to adjustment-based fallback
+		}
+	}
+
+	try {
+		const vadj =
+			view.get_vadjustment?.() ??
+			view.get_parent?.()?.get_vadjustment?.() ??
+			null;
+		if (!vadj || typeof vadj.set_value !== 'function') return;
+		const total = modelCount > 0 ? modelCount : 0;
+		if (total <= 0) return;
+
+		const lower = Number(vadj.get_lower?.() ?? 0);
+		const upper = Number(vadj.get_upper?.() ?? 0);
+		const pageSize = Number(vadj.get_page_size?.() ?? 0);
+		if (!Number.isFinite(upper) || !Number.isFinite(lower) || upper <= lower) return;
+
+		const rowHeight = (upper - lower) / total;
+		const targetTop = lower + clamped * rowHeight;
+		const targetBottom = targetTop + rowHeight;
+		const cur = Number(vadj.get_value?.() ?? lower);
+		const maxVal = Math.max(lower, upper - pageSize);
+
+		if (pageSize > 0) {
+			if (targetTop < cur) {
+				vadj.set_value(Math.max(lower, targetTop));
+			} else if (targetBottom > cur + pageSize) {
+				vadj.set_value(Math.min(maxVal, targetBottom - pageSize));
+			}
+		} else {
+			vadj.set_value(Math.min(maxVal, Math.max(lower, targetTop)));
+		}
+	} catch {
+		// Ignore safely in headless mock environments without scroll adjustments
+	}
+}
 
 /**
  * Svelte 5 `{@attach virtualList({...})}` attachment for `<listview>`.
@@ -76,32 +227,53 @@ export function virtualList<T>(options: VirtualListOptions<T>): GtkAttachment {
 		if (!Gtk?.SignalListItemFactory || !Gtk?.StringList) return;
 
 		const currentItems = options.items() ?? [];
+		const nextSelectionMode: 'none' | 'single' = options.selection === 'single' ? 'single' : 'none';
+		const hasSelectedIndexGetter = typeof options.selectedIndex === 'function';
 		let state = stateByView.get(view);
 
 		if (!state) {
 			const scope = new SignalScope();
+			const selectionScope = new SignalScope();
 			const store = new Gtk.StringList();
 			const factory = new Gtk.SignalListItemFactory();
-			const boundListItems = new Set<any>();
-
-			const selectionModel =
-				options.selection === 'single' && Gtk.SingleSelection
-					? new Gtk.SingleSelection({ model: store })
-					: Gtk.NoSelection
-						? new Gtk.NoSelection({ model: store })
-						: store;
+			const boundItems = new Map<any, BoundItemRecord>();
+			const createdRows = new Set<any>();
+			const selectionModel = createSelectionModel(
+				Gtk,
+				store,
+				nextSelectionMode,
+				hasSelectedIndexGetter
+			);
 
 			const dispose = () => {
-				if (stateByView.get(view) !== state) return;
-				stateByView.delete(view);
-				boundListItems.clear();
-				scope.dispose();
+				const st = state;
+				if (!st || stateByView.get(view) !== st) return;
+				// Detach model & factory first while `state` and `scope` remain live so GTK4
+				// emits `unbind` and `teardown` cleanly on every pooled GtkListItem.
 				try {
 					view.set_model?.(null);
 					view.set_factory?.(null);
 				} catch {
 					// View may already be mid-disposal
 				}
+				// Ensure teardownRow runs for any live row slots even if the view/mock
+				// was disposed without emitting SignalListItemFactory::teardown.
+				if (st.createdRows.size > 0) {
+					for (const row of Array.from(st.createdRows)) {
+						st.createdRows.delete(row);
+						if (st.options.teardownRow) {
+							try {
+								st.options.teardownRow(row);
+							} catch {
+								// ignore
+							}
+						}
+					}
+				}
+				stateByView.delete(view);
+				boundItems.clear();
+				selectionScope.dispose();
+				scope.dispose();
 			};
 
 			state = {
@@ -109,9 +281,13 @@ export function virtualList<T>(options: VirtualListOptions<T>): GtkAttachment {
 				items: currentItems,
 				options,
 				factory,
+				selectionMode: nextSelectionMode,
 				selectionModel,
-				boundListItems,
+				selectionScope,
+				boundItems,
+				createdRows,
 				scope,
+				syncingSelection: false,
 				pendingTeardown: false,
 				dispose
 			};
@@ -122,7 +298,10 @@ export function virtualList<T>(options: VirtualListOptions<T>): GtkAttachment {
 				if (!st) return;
 				try {
 					const row = st.options.createRow();
-					listItem.set_child(row);
+					if (row) {
+						st.createdRows.add(row);
+					}
+					listItem.set_child?.(row);
 				} catch (err) {
 					console.error('[svelte-gjs/virtual-list] createRow failed:', err);
 				}
@@ -131,12 +310,13 @@ export function virtualList<T>(options: VirtualListOptions<T>): GtkAttachment {
 			scope.connect(factory, 'bind', (_f: any, listItem: any) => {
 				const st = stateByView.get(view);
 				if (!st) return;
-				st.boundListItems.add(listItem);
-				const pos = listItem.get_position?.() ?? -1;
-				const row = listItem.get_child?.();
+				const pos = getListItemPosition(listItem);
+				const row = getListItemChild(listItem);
 				if (row && pos >= 0 && pos < st.items.length) {
+					const item = st.items[pos];
+					st.boundItems.set(listItem, { pos, item });
 					try {
-						st.options.bindRow(row, st.items[pos], pos);
+						st.options.bindRow(row, item, pos);
 					} catch (err) {
 						console.error('[svelte-gjs/virtual-list] bindRow failed:', err);
 					}
@@ -146,8 +326,8 @@ export function virtualList<T>(options: VirtualListOptions<T>): GtkAttachment {
 			scope.connect(factory, 'unbind', (_f: any, listItem: any) => {
 				const st = stateByView.get(view);
 				if (!st) return;
-				st.boundListItems.delete(listItem);
-				const row = listItem.get_child?.();
+				st.boundItems.delete(listItem);
+				const row = getListItemChild(listItem);
 				if (row && st.options.unbindRow) {
 					try {
 						st.options.unbindRow(row);
@@ -158,10 +338,11 @@ export function virtualList<T>(options: VirtualListOptions<T>): GtkAttachment {
 			});
 
 			scope.connect(factory, 'teardown', (_f: any, listItem: any) => {
-				const st = stateByView.get(view);
-				st?.boundListItems.delete(listItem);
-				const row = listItem.get_child?.();
-				if (row && st?.options.teardownRow) {
+				const st = stateByView.get(view) ?? state;
+				if (!st) return;
+				st.boundItems.delete(listItem);
+				const row = getListItemChild(listItem);
+				if (row && st.createdRows.delete(row) && st.options.teardownRow) {
 					try {
 						st.options.teardownRow(row);
 					} catch {
@@ -175,13 +356,15 @@ export function virtualList<T>(options: VirtualListOptions<T>): GtkAttachment {
 				}
 			});
 
-			if (options.selection === 'single' && typeof selectionModel.connect === 'function') {
-				scope.connect(selectionModel, 'notify::selected', () => {
+			wireSelectionSignals(view, selectionModel, nextSelectionMode, selectionScope);
+
+			if (typeof view.connect === 'function') {
+				scope.connect(view, 'activate', (_v: any, pos: number) => {
 					const st = stateByView.get(view);
-					if (!st || !st.options.onSelect) return;
-					const idx = selectionModel.get_selected?.() ?? -1;
-					const item = idx >= 0 && idx < st.items.length ? st.items[idx] : null;
-					st.options.onSelect(item, idx);
+					if (!st || !st.options.onActivate) return;
+					if (typeof pos === 'number' && Number.isFinite(pos) && pos >= 0 && pos < st.items.length) {
+						st.options.onActivate(st.items[pos], pos);
+					}
 				});
 			}
 
@@ -189,9 +372,21 @@ export function virtualList<T>(options: VirtualListOptions<T>): GtkAttachment {
 			view.set_model?.(selectionModel);
 		} else {
 			state.pendingTeardown = false;
+			if (state.selectionMode !== nextSelectionMode) {
+				state.selectionScope.dispose();
+				state.selectionScope = new SignalScope();
+				state.selectionMode = nextSelectionMode;
+				state.selectionModel = createSelectionModel(
+					Gtk,
+					state.store,
+					nextSelectionMode,
+					hasSelectedIndexGetter
+				);
+				wireSelectionSignals(view, state.selectionModel, nextSelectionMode, state.selectionScope);
+				view.set_model?.(state.selectionModel);
+			}
 		}
 
-		const prevItems = state.items;
 		state.options = options;
 		state.items = currentItems;
 
@@ -219,18 +414,53 @@ export function virtualList<T>(options: VirtualListOptions<T>): GtkAttachment {
 			}
 		}
 
-		// Re-bind ONLY the currently visible/bound rows whose backing item changed
-		const overlapLen = Math.min(oldLen, newLen);
-		if (overlapLen > 0 && state.boundListItems.size > 0) {
-			for (const listItem of state.boundListItems) {
-				const pos = listItem.get_position?.() ?? -1;
-				if (pos >= 0 && pos < overlapLen && prevItems[pos] !== currentItems[pos]) {
-					const row = listItem.get_child?.();
-					if (row) {
-						try {
-							state.options.bindRow(row, currentItems[pos], pos);
-						} catch (err) {
-							console.error('[svelte-gjs/virtual-list] bindRow failed:', err);
+		// Sync reactive selectedIndex if provided (in `'single'` selection mode)
+		if (state.selectionMode === 'single' && options.selectedIndex) {
+			const rawSelected = options.selectedIndex();
+			if (rawSelected !== undefined) {
+				const invalidPos = Gtk.INVALID_LIST_POSITION ?? -1;
+				const desired =
+					typeof rawSelected === 'number' &&
+					Number.isFinite(rawSelected) &&
+					rawSelected >= 0 &&
+					rawSelected < newLen
+						? Math.floor(rawSelected)
+						: invalidPos;
+				const curSelected =
+					typeof state.selectionModel.get_selected === 'function'
+						? state.selectionModel.get_selected()
+						: state.selectionModel.selected;
+				if (curSelected !== desired) {
+					state.syncingSelection = true;
+					try {
+						if (typeof state.selectionModel.set_selected === 'function') {
+							state.selectionModel.set_selected(desired);
+						} else {
+							state.selectionModel.selected = desired;
+						}
+					} finally {
+						state.syncingSelection = false;
+					}
+				}
+			}
+		}
+
+		// Re-bind ONLY the currently visible/bound rows whose backing item or position changed
+		if (newLen > 0 && state.boundItems.size > 0) {
+			for (const [listItem, prevBound] of state.boundItems.entries()) {
+				const pos = getListItemPosition(listItem);
+				if (pos >= 0 && pos < newLen) {
+					const nextItem = currentItems[pos];
+					if (prevBound.pos !== pos || !Object.is(prevBound.item, nextItem)) {
+						const row = getListItemChild(listItem);
+						prevBound.pos = pos;
+						prevBound.item = nextItem;
+						if (row) {
+							try {
+								state.options.bindRow(row, nextItem, pos);
+							} catch (err) {
+								console.error('[svelte-gjs/virtual-list] bindRow failed:', err);
+							}
 						}
 					}
 				}

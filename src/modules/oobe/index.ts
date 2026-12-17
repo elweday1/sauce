@@ -2,6 +2,7 @@ import { env, paths } from '#sys/desktop';
 import { existsSync, mkdir, remove, writeText } from '#sys/fs';
 import { exec } from '#sys/process';
 import type { ModuleBehavior, ModuleContext } from '#host';
+import { unrefNodeTimer } from '#host/env';
 
 export type OobePresetId = 'desktop' | 'minimal-bar' | 'tablet';
 export type OobeThemeStyle = 'glass' | 'ink' | 'paper' | 'slate';
@@ -157,6 +158,7 @@ function notify(): void {
 			// isolate subscriber errors
 		}
 	}
+	activeCtx?.setSurfaceActive?.(snap.open || autoOpenTimer !== null);
 	activeCtx?.emit('oobe:state', snap);
 }
 
@@ -320,9 +322,13 @@ export const oobeModule: ModuleBehavior<OobeModuleConfig> = {
 				autoOpenTimer = null;
 				if (activeCtx === ctx && !isOobeCompleted(ctx.config)) {
 					openOobe(0);
+				} else {
+					activeCtx?.setSurfaceActive?.(state.open);
 				}
 			}, delayMs);
+			unrefNodeTimer(autoOpenTimer);
 		}
+		ctx.setSurfaceActive?.(state.open || autoOpenTimer !== null);
 
 		return () => {
 			if (autoOpenTimer !== null) {

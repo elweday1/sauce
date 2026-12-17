@@ -1,0 +1,74 @@
+/* Live Frame-Budget & 0 Hz Idle Profiler HUD Scoped Styles (100% semantic tokens) */
+
+window.devhud-window {
+	background-color: transparent;
+}
+
+.devhud-panel {
+	padding: 10px 12px;
+	border-radius: var(--shell-radius-popover);
+	background-color: var(--shell-glass-popover);
+	border: 1px solid var(--shell-border-strong);
+	box-shadow: var(--shell-shadow-popover);
+}
+
+.devhud-badge {
+	padding: 2px 8px;
+	border-radius: var(--shell-radius-chip);
+	background-color: var(--shell-pill-bg);
+	border: 1px solid var(--shell-border);
+	font-size: var(--shell-text-xs);
+	font-weight: 700;
+	color: var(--shell-fg);
+}
+
+.devhud-badge.good {
+	background-color: var(--shell-success-bg);
+	border-color: color-mix(in srgb, var(--shell-success) 48%, transparent);
+	color: var(--shell-success);
+}
+
+.devhud-badge.warn {
+	background-color: var(--shell-warn-bg);
+	border-color: color-mix(in srgb, var(--shell-warn) 52%, transparent);
+	color: var(--shell-warn);
+}
+
+.devhud-badge.danger {
+	background-color: var(--shell-danger-bg);
+	border-color: color-mix(in srgb, var(--shell-danger) 58%, transparent);
+	color: var(--shell-danger);
+}
+
+.devhud-metric-card {
+	padding: 6px 8px;
+	border-radius: var(--shell-radius-control);
+	background-color: var(--shell-card-bg);
+	border: 1px solid var(--shell-border);
+}
+
+.devhud-metric-val {
+	font-family: var(--shell-mono-font);
+	font-size: var(--shell-text-md);
+	font-weight: 700;
+	color: var(--shell-fg);
+}
+
+.devhud-metric-lbl {
+	font-size: var(--shell-text-xs);
+	color: var(--shell-fg-muted);
+}
+
+.devhud-chart-wrap {
+	padding: 8px 10px;
+	border-radius: var(--shell-radius-card);
+	background-color: var(--shell-card-bg);
+	border: 1px solid var(--shell-border);
+}
+
+.devhud-topic-row {
+	padding: 4px 8px;
+	border-radius: var(--shell-radius-control);
+	background-color: var(--shell-tint-1);
+	border: 1px solid var(--shell-border);
+}

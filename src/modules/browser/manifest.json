@@ -1,5 +1,6 @@
 {
   "id": "browser",
+  "runtime": "worker",
   "meta": {
     "label": "Browser Bridge",
     "icon": "language",

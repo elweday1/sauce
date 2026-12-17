@@ -1,5 +1,6 @@
 {
   "id": "media",
+  "runtime": "worker",
   "meta": {
     "label": "Media",
     "icon": "music_note",

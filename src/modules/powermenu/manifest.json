@@ -1,5 +1,10 @@
 {
   "id": "powermenu",
+  "activation": {
+    "mode": "on-demand",
+    "triggers": ["powermenu:open", "powermenu:toggle"],
+    "dehydrateAfterMs": 60000
+  },
   "meta": {
     "label": "Power Menu",
     "icon": "power_settings_new",

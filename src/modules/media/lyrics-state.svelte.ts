@@ -5,6 +5,7 @@
  * - Consumes `#host/state-store` and local `./lyrics.ts`.
  */
 
+import type { WorkerRuntimeBridge } from '#host/types';
 import { createShellStore } from '#host/state-store';
 import {
 	disposeLyricsHttpSession,
@@ -12,6 +13,7 @@ import {
 	normalizeTrackQuery,
 	type LyricGroup,
 	type LyricsProviderId,
+	type LyricsResult,
 	type LyricsSyncKind
 } from './lyrics.ts';
 
@@ -42,9 +44,14 @@ export class MediaLyricsStore {
 	attributionName = $state('');
 
 	#prefsStore: ReturnType<typeof createShellStore<LyricsPrefs>> | null = null;
+	#worker: Pick<WorkerRuntimeBridge, 'running' | 'call'> | null = null;
 	#loadedKey = '';
 	#fetchSeq = 0;
 	#activeAbort: AbortController | null = null;
+
+	setWorker(worker: Pick<WorkerRuntimeBridge, 'running' | 'call'> | null): void {
+		this.#worker = worker;
+	}
 
 	#cancelInFlight(): void {
 		const c = this.#activeAbort;
@@ -97,6 +104,7 @@ export class MediaLyricsStore {
 	dispose(): void {
 		this.#fetchSeq++;
 		this.#cancelInFlight();
+		this.#worker = null;
 		this.#prefsStore?.destroy();
 		this.#prefsStore = null;
 	}
@@ -176,16 +184,18 @@ export class MediaLyricsStore {
 		this.plainLines = [];
 		this.attributionName = '';
 
-		void fetchLyrics(
-			{
-				title: clean.title,
-				artist: clean.artist,
-				album: clean.album,
-				durationSec: track.durationSec > 0 ? track.durationSec : undefined
-			},
-			this.provider,
-			controller.signal
-		)
+		const queryPayload = {
+			title: clean.title,
+			artist: clean.artist,
+			album: clean.album,
+			durationSec: track.durationSec > 0 ? track.durationSec : undefined
+		};
+		const activeWorker = this.#worker;
+		const reqPromise: Promise<LyricsResult> = activeWorker?.running
+			? activeWorker.call<LyricsResult>('media', 'fetchLyrics', queryPayload, this.provider)
+			: fetchLyrics(queryPayload, this.provider, controller.signal);
+
+		void reqPromise
 			.then((res) => {
 				if (this.#activeAbort === controller) {
 					this.#activeAbort = null;
@@ -222,9 +232,14 @@ export class MediaLyricsStore {
 
 let sharedLyrics: MediaLyricsStore | null = null;
 
-export function getMediaLyricsStore(): MediaLyricsStore {
+export function getMediaLyricsStore(
+	worker?: Pick<WorkerRuntimeBridge, 'running' | 'call'> | null
+): MediaLyricsStore {
 	if (!sharedLyrics) {
 		sharedLyrics = new MediaLyricsStore();
+	}
+	if (worker !== undefined) {
+		sharedLyrics.setWorker(worker);
 	}
 	return sharedLyrics;
 }

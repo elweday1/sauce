@@ -37,6 +37,7 @@ function notify(): void {
 			// isolate
 		}
 	}
+	activeCtx?.setSurfaceActive?.(snap.open);
 	activeCtx?.emit('keybinds-hud:state', snap);
 }
 
@@ -188,6 +189,7 @@ export const keybindsHudModule: ModuleBehavior<KeybindsHudModuleConfig> = {
 		const offCloseAll = ctx.on('surface:close-all', () => {
 			closeKeybindsHud();
 		});
+		ctx.setSurfaceActive?.(state.open);
 		return () => {
 			offOpen();
 			offClose();
@@ -206,7 +208,8 @@ export const keybindsHudModule: ModuleBehavior<KeybindsHudModuleConfig> = {
 		return {
 			toggle: () => toggleKeybindsHud(),
 			open: () => openKeybindsHud(),
-			close: () => closeKeybindsHud()
+			close: () => closeKeybindsHud(),
+			status: () => getKeybindsHudState()
 		};
 	}
 };

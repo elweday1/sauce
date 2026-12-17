@@ -272,7 +272,7 @@ export function attachChildWidget(
 			const customId =
 				slot ??
 				(childNode.nodeType === 'element'
-					? (childNode.attributes.get('id') ?? childNode.attributes.get('name'))
+					? (childNode.getAttr('id') ?? childNode.getAttr('name'))
 					: null) ??
 				childWidget.get_name?.() ??
 				`child-${findElementPosition(parentNode, childNode)}`;

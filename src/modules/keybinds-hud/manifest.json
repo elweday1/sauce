@@ -1,5 +1,10 @@
 {
   "id": "keybinds-hud",
+  "activation": {
+    "mode": "on-demand",
+    "triggers": ["keybinds-hud:open", "keybinds-hud:toggle"],
+    "dehydrateAfterMs": 60000
+  },
   "meta": {
     "label": "Keybinds Cheat Sheet",
     "icon": "keyboard_command_key",

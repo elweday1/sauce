@@ -583,11 +583,32 @@ export class HostCssLoader {
 	 * themes work 100% standalone while optional `theme.css` overrides cleanly.
 	 */
 	setManifestThemeCss(css: string | null): void {
+		this.removeLayer('theme:manifest:structure');
+		this.removeLayer('theme:manifest:vars');
 		if (!css || !css.trim()) {
 			this.removeLayer('theme:manifest');
 			return;
 		}
 		this.applyLayer('theme:manifest', css, HOST_CSS_PRIORITY.THEME - 5);
+	}
+
+	/**
+	 * Applies split manifest CSS layers so structural rules (`theme:manifest:structure`) remain
+	 * untouched across pure color/wallpaper/polarity switches and only the small ~2KB `:root`
+	 * token layer (`theme:manifest:vars`) triggers a GTK CSS update.
+	 */
+	setManifestThemeLayers(structureCss: string | null, varsCss: string | null): void {
+		this.removeLayer('theme:manifest');
+		if (!structureCss || !structureCss.trim()) {
+			this.removeLayer('theme:manifest:structure');
+		} else {
+			this.applyLayer('theme:manifest:structure', structureCss, HOST_CSS_PRIORITY.THEME - 6);
+		}
+		if (!varsCss || !varsCss.trim()) {
+			this.removeLayer('theme:manifest:vars');
+		} else {
+			this.applyLayer('theme:manifest:vars', varsCss, HOST_CSS_PRIORITY.THEME - 5);
+		}
 	}
 
 	/**

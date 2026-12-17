@@ -6,6 +6,7 @@
  */
 
 import { getGI } from '../runtime/gi.js';
+import { createGskCanvasWidget } from './gsk-surface.js';
 import type { ContainerKind, WidgetDefinition } from './types.js';
 
 const customRegistry = new Map<string, WidgetDefinition>();
@@ -259,59 +260,78 @@ function inferContainerKind(ctor: any): ContainerKind {
  * Resolves a Svelte tag name into a `WidgetDefinition`.
  */
 export function resolveWidgetDefinition(tagName: string): WidgetDefinition {
+	// Fast path: most tags in Svelte templates are already lowercase and cached
+	let defHit = resolvedDefinitionCache.get(tagName);
+	if (defHit && !customRegistry.has(tagName)) return defHit;
+
 	const key = tagName.toLowerCase();
 
 	// 1. User-registered widget takes highest priority
 	const custom = customRegistry.get(key);
 	if (custom) return custom;
 
-	// 2. Cached resolved definition by tag name
-	const cached = resolvedDefinitionCache.get(key);
-	if (cached) return cached;
+	// 2. Cached resolved definition by lowercase tag name
+	defHit = resolvedDefinitionCache.get(key);
+	if (defHit) return defHit;
+
+	// 2b. Built-in hardware GskRenderNode canvas subclass (`<gsk-canvas>`)
+	if (key === 'gsk-canvas' || key === 'gskcanvas') {
+		const def: WidgetDefinition = {
+			container: 'leaf',
+			textMode: 'none',
+			deferrable: true,
+			create: () => createGskCanvasWidget()
+		};
+		resolvedDefinitionCache.set(key, def);
+		return def;
+	}
 
 	// 3. Built-in GTK4 / Adw definitions
 	const builtin = BUILTIN_WIDGETS[key];
 	if (builtin) {
+		let cachedCtor: (new (props?: Record<string, any>) => any) | null = null;
+		let cachedAdjCtor: (new (props?: Record<string, any>) => any) | null = null;
 		const def: WidgetDefinition = {
 			container: builtin.container,
 			textMode: builtin.textMode ?? 'none',
 			isWindow: builtin.isWindow,
 			defaults: builtin.defaults,
-			create: () => {
-				const mod = getNamespaceForSpec(builtin.ns);
-				if (!mod) {
-					throw new Error(
-						`[svelte-gjs] Cannot create <${tagName}>: GI namespace "${builtin.ns}" is not loaded.`
-					);
+			deferrable: !builtin.isWindow,
+			create: (props?: Record<string, any>) => {
+				let Ctor = cachedCtor;
+				if (Ctor === null) {
+					const mod = getNamespaceForSpec(builtin.ns);
+					if (!mod) {
+						throw new Error(
+							`[svelte-gjs] Cannot create <${tagName}>: GI namespace "${builtin.ns}" is not loaded.`
+						);
+					}
+					const found = mod[builtin.className] as
+						| (new (props?: Record<string, any>) => any)
+						| undefined;
+					if (!found) {
+						throw new Error(
+							`[svelte-gjs] Widget class "${builtin.ns}.${builtin.className}" not found for <${tagName}>.`
+						);
+					}
+					Ctor = found;
+					cachedCtor = found;
+					if (builtin.ns === 'Gtk' && (builtin.className === 'Scale' || builtin.className === 'SpinButton')) {
+						cachedAdjCtor = mod.Adjustment;
+					}
 				}
-				const Ctor = mod[builtin.className];
-				if (!Ctor) {
-					throw new Error(
-						`[svelte-gjs] Widget class "${builtin.ns}.${builtin.className}" not found for <${tagName}>.`
-					);
-				}
-				// Scale needs a default Adjustment so value/min/max work immediately
-				if (builtin.ns === 'Gtk' && builtin.className === 'Scale') {
-					const adj = new mod.Adjustment({
+				// Scale & SpinButton need a default Adjustment so value/min/max work immediately
+				if (cachedAdjCtor !== null) {
+					const adj = new cachedAdjCtor({
 						lower: 0,
 						upper: 100,
 						step_increment: 1,
 						page_increment: 10,
 						value: 0
 					});
-					return new mod.Scale({ adjustment: adj });
+					return new Ctor(props ? { adjustment: adj, ...props } : { adjustment: adj });
 				}
-				if (builtin.ns === 'Gtk' && builtin.className === 'SpinButton') {
-					const adj = new mod.Adjustment({
-						lower: 0,
-						upper: 100,
-						step_increment: 1,
-						page_increment: 10,
-						value: 0
-					});
-					return new mod.SpinButton({ adjustment: adj });
-				}
-				return new Ctor();
+				return props ? new Ctor(props) : new Ctor();
 			}
 		};
 		resolvedDefinitionCache.set(key, def);
@@ -335,7 +355,7 @@ export function resolveWidgetDefinition(tagName: string): WidgetDefinition {
 			const def: WidgetDefinition = {
 				container: inferContainerKind(Ctor),
 				textMode: 'none',
-				create: () => new Ctor()
+				create: (props?: Record<string, any>) => (props ? new Ctor(props) : new Ctor())
 			};
 			resolvedDefinitionCache.set(key, def);
 			return def;
@@ -349,7 +369,7 @@ export function resolveWidgetDefinition(tagName: string): WidgetDefinition {
 		const def: WidgetDefinition = {
 			container: inferContainerKind(DirectCtor),
 			textMode: 'none',
-			create: () => new DirectCtor()
+			create: (props?: Record<string, any>) => (props ? new DirectCtor(props) : new DirectCtor())
 		};
 		resolvedDefinitionCache.set(key, def);
 		return def;

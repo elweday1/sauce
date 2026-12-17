@@ -25,6 +25,9 @@ const ALLOWED_TOP_KEYS = new Set([
 	'id',
 	'apiVersion',
 	'kind',
+	'runtime',
+	'worker',
+	'activation',
 	'meta',
 	'provides',
 	'priority',
@@ -33,8 +36,61 @@ const ALLOWED_TOP_KEYS = new Set([
 	'process',
 	'build'
 ]);
+const ALLOWED_ACTIVATION_KEYS = new Set(['mode', 'triggers', 'dehydrateAfterMs', 'sentinel']);
 const ALLOWED_DEP_KEYS = new Set(['capabilities', 'binaries', 'dbus']);
 const ALLOWED_BUILD_KEYS = new Set(['entry', 'setup', 'native', 'assets']);
+
+function validateActivationSpec(raw, label) {
+	if (raw === undefined) return undefined;
+	if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+		throw new Error(`[manifest] ${label} must be an object ({ mode?, triggers?, dehydrateAfterMs?, sentinel? })`);
+	}
+	for (const k of Object.keys(raw)) {
+		if (!ALLOWED_ACTIVATION_KEYS.has(k)) {
+			throw new Error(`[manifest] Unknown key "${k}" in ${label}`);
+		}
+	}
+	let mode;
+	if (raw.mode !== undefined) {
+		if (raw.mode !== 'eager' && raw.mode !== 'on-demand') {
+			throw new Error(`[manifest] ${label}.mode must be "eager" or "on-demand"`);
+		}
+		mode = raw.mode;
+	}
+	let triggers;
+	if (raw.triggers !== undefined) {
+		if (!Array.isArray(raw.triggers)) {
+			throw new Error(`[manifest] ${label}.triggers must be an array of event names`);
+		}
+		triggers = raw.triggers.map((item, idx) => {
+			if (typeof item !== 'string' || !item.trim()) {
+				throw new Error(`[manifest] ${label}.triggers[${idx}] must be a non-empty string`);
+			}
+			return item.trim();
+		});
+	}
+	let dehydrateAfterMs;
+	if (raw.dehydrateAfterMs !== undefined) {
+		if (typeof raw.dehydrateAfterMs !== 'number' || !Number.isFinite(raw.dehydrateAfterMs) || raw.dehydrateAfterMs < 0) {
+			throw new Error(`[manifest] ${label}.dehydrateAfterMs must be a non-negative finite number`);
+		}
+		dehydrateAfterMs = raw.dehydrateAfterMs;
+	}
+	let sentinel;
+	if (raw.sentinel !== undefined) {
+		if (typeof raw.sentinel !== 'string' || !raw.sentinel.trim()) {
+			throw new Error(`[manifest] ${label}.sentinel must be a non-empty string`);
+		}
+		sentinel = raw.sentinel.trim();
+	}
+	const out = {
+		...(mode !== undefined ? { mode } : {}),
+		...(triggers !== undefined ? { triggers } : {}),
+		...(dehydrateAfterMs !== undefined ? { dehydrateAfterMs } : {}),
+		...(sentinel !== undefined ? { sentinel } : {})
+	};
+	return Object.keys(out).length > 0 ? out : undefined;
+}
 
 function assertSafeRelPath(rel, contextLabel) {
 	if (typeof rel !== 'string' || !rel.trim()) {
@@ -116,6 +172,22 @@ function validateDependencyGroup(raw, label) {
 
 function findModuleBehaviorFile(dir) {
 	for (const candidate of ['index.ts', 'index.svelte.ts', 'index.svelte', 'index.mjs', 'index.js']) {
+		const full = path.join(dir, candidate);
+		if (fsSync.existsSync(full)) return full;
+	}
+	return null;
+}
+
+function findModuleWorkerFile(dir, explicitRel, owner) {
+	if (explicitRel !== undefined) {
+		const rel = assertSafeRelPath(explicitRel, `${owner}.worker`);
+		const full = path.join(dir, rel);
+		if (!fsSync.existsSync(full)) {
+			throw new Error(`[manifest] ${owner}.worker file not found: ${full}`);
+		}
+		return full;
+	}
+	for (const candidate of ['worker.ts', 'worker.mjs', 'worker.js']) {
 		const full = path.join(dir, candidate);
 		if (fsSync.existsSync(full)) return full;
 	}
@@ -271,6 +343,12 @@ export async function loadManifestFile(manifestPath, rootDir = ROOT) {
 		: [];
 
 	const behaviorFileAbs = findModuleBehaviorFile(dir);
+	const runtime =
+		parsed.runtime === 'worker' || parsed.runtime === 'ui' ? parsed.runtime : undefined;
+	if (parsed.runtime !== undefined && !runtime) {
+		throw new Error(`[manifest] ${owner}.runtime must be "ui" or "worker"`);
+	}
+	const workerFileAbs = findModuleWorkerFile(dir, parsed.worker, owner);
 
 	const processSpec =
 		parsed.process && typeof parsed.process === 'object' && !Array.isArray(parsed.process)
@@ -284,10 +362,15 @@ export async function loadManifestFile(manifestPath, rootDir = ROOT) {
 				}
 			: undefined;
 
+	const activation = validateActivationSpec(parsed.activation, `${owner}.activation`);
+
 	/** Clean serializable `ModuleManifest` embedded into the virtual `#modules/catalog`. */
 	const runtimeManifest = {
 		id,
 		apiVersion: 1,
+		...(runtime ? { runtime } : {}),
+		...(typeof parsed.worker === 'string' && parsed.worker.trim() ? { worker: parsed.worker.trim() } : {}),
+		...(activation ? { activation } : {}),
 		...(meta ? { meta } : {}),
 		...(provides.length === 1 ? { provides: provides[0] } : provides.length > 1 ? { provides } : {}),
 		...(priority !== undefined ? { priority } : {}),
@@ -302,9 +385,12 @@ export async function loadManifestFile(manifestPath, rootDir = ROOT) {
 		owner,
 		provides,
 		priority: priority ?? 0,
+		activation,
 		meta,
 		requires,
 		optional,
+		runtime: runtime ?? 'ui',
+		workerFileAbs,
 		runtimeManifest,
 		behaviorFileAbs,
 		dir,

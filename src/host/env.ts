@@ -409,3 +409,20 @@ export function toFileUrl(filePath: string): string {
 		.join('/');
 	return normalized.startsWith('/') ? `file://${encoded}` : `file:///${encoded}`;
 }
+
+/**
+ * Unrefs a Node.js `Timeout` handle so long idle timers do not keep Node processes alive.
+ *
+ * In GJS, `setTimeout()` returns a `GLib.Source` boxed wrapper whose `.unref()` invokes
+ * C `g_source_unref()` prematurely while the boxed wrapper still owns a reference, causing
+ * a double-unref `SIGSEGV` on the next SpiderMonkey GC sweep.
+ */
+export function unrefNodeTimer(timer: unknown): void {
+	if (!timer || typeof timer !== 'object') return;
+	const g = globalThis as { imports?: { gi?: unknown }; process?: { versions?: { node?: string } } };
+	if (g.imports?.gi || typeof g.process?.versions?.node !== 'string') return;
+	const nodeTimer = timer as { hasRef?: unknown; unref?: unknown };
+	if (typeof nodeTimer.hasRef === 'function' && typeof nodeTimer.unref === 'function') {
+		(nodeTimer.unref as () => void)();
+	}
+}

@@ -5,7 +5,7 @@
 	 *
 	 * - Supports `presentation: 'popover' | 'subpage' | 'tab' | 'settings' | 'standalone'` + `onBack?`.
 	 * - Accessible mic gain slider, mute toggle, noise suppression switch, input source switcher,
-	 *   recording apps router, and on-demand Cairo segmented level visualizer (zero idle capture).
+	 *   recording apps router, and on-demand GPU segmented level visualizer (zero idle capture).
 	 */
 	import type { AudioContract } from './deps.types.ts';
 	import { clipboard } from '#sys/desktop';
@@ -16,11 +16,15 @@
 	import type { ModuleContext, PresentationMode } from '#host';
 	import {
 		ActionRow,
+		clearGskSnapshotFunc,
+		gskFillRoundedRect,
 		MatIcon,
 		PanelScroll,
 		PopoverHeader,
+		setGskSnapshotFunc,
 		Slider,
-		truncate
+		truncate,
+		type Rgb01
 	} from '#ui';
 	import { configRevision } from './config-rev.svelte.ts';
 	import {
@@ -70,7 +74,7 @@
 	let busyNoiseSuppression = $state(false);
 	let panelWidget: unknown = null;
 
-	// Cairo segmented level visualizer state (0.0% idle CPU when inactive or unmapped)
+	// GPU segmented level visualizer state (0.0% idle CPU when inactive or unmapped)
 	let meterArea: any = null;
 	let stopMeterFrame: (() => void) | null = null;
 	let targetLevel = 0;
@@ -159,27 +163,10 @@
 		});
 	}
 
-	function roundedRect(
-		cr: any,
-		x: number,
-		y: number,
-		w: number,
-		h: number,
-		r: number
-	): void {
-		const rad = Math.max(0, Math.min(r, w * 0.5, h * 0.5));
-		cr.newSubPath();
-		cr.arc(x + w - rad, y + rad, rad, -Math.PI * 0.5, 0);
-		cr.arc(x + w - rad, y + h - rad, rad, 0, Math.PI * 0.5);
-		cr.arc(x + rad, y + h - rad, rad, Math.PI * 0.5, Math.PI);
-		cr.arc(x + rad, y + rad, rad, Math.PI, Math.PI * 1.5);
-		cr.closePath();
-	}
-
-	function drawMeter(widget: any, cr: any, width: number, height: number): void {
-		if (width <= 8 || height <= 4) return;
+	function snapshotMeter(widget: any, snapshot: any, width: number, height: number): void {
+		if (!snapshot || width <= 8 || height <= 4) return;
 		const pal = sampleWidgetPalette(widget);
-		const [fgR, fgG, fgB] = pal.fg;
+		const fgRgb: Rgb01 = [pal.fg[0], pal.fg[1], pal.fg[2]];
 		const segments = 24;
 		const gap = Math.max(2, Math.min(4, Math.round(width * 0.01)));
 		const segW = Math.max(2, (width - gap * (segments - 1)) / segments);
@@ -190,8 +177,8 @@
 		const peak = Math.max(0, Math.min(1, peakHold));
 		const litCount = level > 0.01 ? Math.max(1, Math.round(level * segments)) : 0;
 		const peakIdx = peak > 0.02 ? Math.min(segments - 1, Math.floor(peak * segments)) : -1;
+		const unlitAlpha = pal.highContrast ? 0.24 : pal.isLight ? 0.13 : 0.1;
 
-		cr.save();
 		for (let i = 0; i < segments; i++) {
 			const x = i * (segW + gap);
 			const ratio = (i + 1) / segments;
@@ -199,22 +186,18 @@
 			const isPeak = !isLit && i === peakIdx;
 
 			if (isLit || isPeak) {
-				const [r, g, b] =
+				const rgb =
 					ratio >= 0.88 ? pal.error : ratio >= 0.68 ? pal.warning : pal.primary;
-				cr.setSourceRGBA(r, g, b, isLit ? 0.94 : 0.72);
+				gskFillRoundedRect(snapshot, x, y, segW, segH, rad, rgb, isLit ? 0.94 : 0.72);
 			} else {
-				cr.setSourceRGBA(fgR, fgG, fgB, pal.highContrast ? 0.24 : pal.isLight ? 0.13 : 0.1);
+				gskFillRoundedRect(snapshot, x, y, segW, segH, rad, fgRgb, unlitAlpha);
 			}
-
-			roundedRect(cr, x, y, segW, segH, rad);
-			cr.fill();
 		}
-		cr.restore();
 	}
 
 	const attachMeterDraw = setup((widget: any) => {
 		meterArea = widget;
-		widget.set_draw_func?.(drawMeter);
+		setGskSnapshotFunc(widget, snapshotMeter);
 		const scope = new SignalScope();
 		scope.connect(widget, 'map', () => syncMeterLoop());
 		scope.connect(widget, 'unmap', () => stopMeterLoop());
@@ -222,7 +205,7 @@
 		return () => {
 			stopMeterLoop();
 			scope.dispose();
-			widget.set_draw_func?.(null);
+			clearGskSnapshotFunc(widget);
 			if (meterArea === widget) meterArea = null;
 		};
 	});
@@ -515,7 +498,7 @@
 								{Math.round(rawMicLevel * 100)}%
 							</label>
 						</centerbox>
-						<drawingarea
+						<gsk-canvas
 							{@attach attachMeterDraw}
 							height-request={14}
 							hexpand

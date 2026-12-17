@@ -2024,6 +2024,7 @@ class UnifiedLauncher implements LauncherService {
 	#builtinUnsubscribes: Unsubscribe[] = [];
 
 	#apps: IndexedDesktopApp[] = [];
+	#appsSyncedToWorker = false;
 	#usageCounts = new Map<string, number>();
 	#usageLastUsed = new Map<string, number>();
 	#frecencyStore: ReturnType<typeof createShellStore<PersistedLauncherFrecency>> | null = null;
@@ -2103,6 +2104,10 @@ class UnifiedLauncher implements LauncherService {
 				}),
 				this.#ctx.on('host:config-applied', () => {
 					this.#applyLiveConfig();
+				}),
+				this.#ctx.on('worker:ready', () => {
+					this.#appsSyncedToWorker = false;
+					this.#syncAppsToWorker();
 				})
 			);
 		}
@@ -2167,6 +2172,7 @@ class UnifiedLauncher implements LauncherService {
 		this.#builtinUnsubscribes = [];
 		this.#providers.clear();
 		this.#apps = [];
+		this.#appsSyncedToWorker = false;
 		this.#gnomeProviders = [];
 		if (this.#frecencyStore) {
 			try {
@@ -2340,9 +2346,31 @@ class UnifiedLauncher implements LauncherService {
 			}
 			indexed.sort((a, b) => a.name.localeCompare(b.name));
 			this.#apps = indexed;
+			this.#syncAppsToWorker();
 		} catch {
 			this.#apps = [];
+			this.#appsSyncedToWorker = false;
 		}
+	}
+
+	#syncAppsToWorker(): void {
+		const bridge = this.#ctx.worker;
+		if (!bridge?.running || this.#apps.length === 0) return;
+		const slim = this.#apps.map((a) => ({
+			id: a.id,
+			name: a.name,
+			...(a.executable ? { executable: a.executable } : {}),
+			...(a.keywords ? { keywords: a.keywords } : {}),
+			...(a.description ? { description: a.description } : {})
+		}));
+		void bridge
+			.call('launcher', 'setAppCatalog', slim)
+			.then(() => {
+				if (this.#started) this.#appsSyncedToWorker = true;
+			})
+			.catch(() => {
+				this.#appsSyncedToWorker = false;
+			});
 	}
 
 	#watchApplicationDirs(): void {
@@ -2491,54 +2519,71 @@ class UnifiedLauncher implements LauncherService {
 					return { title: app.name, items };
 				};
 
+				const toAppResult = (app: IndexedDesktopApp, score: number): LauncherSearchResult => ({
+					id: `app:${app.id}`,
+					provider: 'apps',
+					title: app.name,
+					subtitle: app.description || app.executable || undefined,
+					copyValue: app.executable || app.id,
+					icon: app.iconName,
+					score,
+					category: 'app',
+					accessories: app.terminal ? [{ tag: 'Terminal' }] : [{ text: 'Application' }],
+					actions: buildLegacyActions(app),
+					actionPanel: buildAppActionPanel(app),
+					activate: () => this.#launchApp(app)
+				});
+
 				if (!q) {
 					const ranked = [...this.#apps].sort(
 						(a, b) =>
 							this.#getFrecencyBoost(b.id) - this.#getFrecencyBoost(a.id) ||
 							a.name.localeCompare(b.name)
 					);
-					return ranked.slice(0, 16).map((app, i): LauncherSearchResult => ({
-						id: `app:${app.id}`,
-						provider: 'apps',
-						title: app.name,
-						subtitle: app.description || app.executable || undefined,
-						copyValue: app.executable || app.id,
-						icon: app.iconName,
-						score: 500 + this.#getFrecencyBoost(app.id) - i,
-						category: 'app' as const,
-						accessories: app.terminal ? [{ tag: 'Terminal' }] : [{ text: 'Application' }],
-						actions: buildLegacyActions(app),
-						actionPanel: buildAppActionPanel(app),
-						activate: () => this.#launchApp(app)
-					}));
+					return ranked.slice(0, 16).map((app, i) => toAppResult(app, 500 + this.#getFrecencyBoost(app.id) - i));
 				}
 
-				const out: LauncherSearchResult[] = [];
-				for (const app of this.#apps) {
-					const nameScore = fuzzyScore(q, app.name);
-					const execScore = app.executable ? Math.round(fuzzyScore(q, app.executable) * 0.85) : 0;
-					const kwScore = app.keywords ? Math.round(fuzzyScore(q, app.keywords) * 0.78) : 0;
-					const descScore = app.description ? Math.round(fuzzyScore(q, app.description) * 0.6) : 0;
-					const best = Math.max(nameScore, execScore, kwScore, descScore);
-					if (best <= 0) continue;
+				const scoreAppsLocally = (): LauncherSearchResult[] => {
+					const localOut: LauncherSearchResult[] = [];
+					for (const app of this.#apps) {
+						const nameScore = fuzzyScore(q, app.name);
+						const execScore = app.executable ? Math.round(fuzzyScore(q, app.executable) * 0.85) : 0;
+						const kwScore = app.keywords ? Math.round(fuzzyScore(q, app.keywords) * 0.78) : 0;
+						const descScore = app.description ? Math.round(fuzzyScore(q, app.description) * 0.6) : 0;
+						const best = Math.max(nameScore, execScore, kwScore, descScore);
+						if (best <= 0) continue;
+						const boost = Math.min(140, this.#getFrecencyBoost(app.id));
+						localOut.push(toAppResult(app, best + boost));
+					}
+					return localOut;
+				};
 
-					const boost = Math.min(140, this.#getFrecencyBoost(app.id));
-					out.push({
-						id: `app:${app.id}`,
-						provider: 'apps',
-						title: app.name,
-						subtitle: app.description || app.executable || undefined,
-						copyValue: app.executable || app.id,
-						icon: app.iconName,
-						score: best + boost,
-						category: 'app',
-						accessories: app.terminal ? [{ tag: 'Terminal' }] : [{ text: 'Application' }],
-						actions: buildLegacyActions(app),
-						actionPanel: buildAppActionPanel(app),
-						activate: () => this.#launchApp(app)
-					});
+				if (this.#appsSyncedToWorker && this.#ctx.worker?.running) {
+					return (async (): Promise<LauncherSearchResult[]> => {
+						try {
+							const hits = await this.#ctx.worker!.call<
+								Array<{ readonly id: string; readonly score: number }>
+							>('launcher', 'searchApps', q, 48);
+							if (Array.isArray(hits)) {
+								const byId = new Map<string, IndexedDesktopApp>();
+								for (const a of this.#apps) byId.set(a.id, a);
+								const out: LauncherSearchResult[] = [];
+								for (const h of hits) {
+									const app = byId.get(h.id);
+									if (!app) continue;
+									const boost = Math.min(140, this.#getFrecencyBoost(app.id));
+									out.push(toAppResult(app, h.score + boost));
+								}
+								return out;
+							}
+						} catch {
+							this.#appsSyncedToWorker = false;
+						}
+						return scoreAppsLocally();
+					})();
 				}
-				return out;
+
+				return scoreAppsLocally();
 			}
 		});
 
@@ -2675,6 +2720,7 @@ class UnifiedLauncher implements LauncherService {
 					: winPrefix
 						? trimmed.replace(/^(?:w|win):/i, '').trim()
 						: trimmed;
+
 				const out: LauncherSearchResult[] = [];
 				const wsById = new Map((comp.workspaces ?? []).map((ws) => [ws.id, ws]));
 
@@ -3502,6 +3548,7 @@ class UnifiedLauncher implements LauncherService {
 
 				const trimmed = text.trim();
 				const { scope, explicitPrefix, queryBody } = parseBrowserSearchScope(trimmed);
+
 				const out: LauncherSearchResult[] = [];
 
 				// 8a. Direct URL / Omnibox navigation

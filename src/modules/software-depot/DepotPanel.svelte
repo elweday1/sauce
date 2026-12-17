@@ -2,7 +2,7 @@
 	import type { ModuleContext, PresentationMode } from '#host';
 	import { shortcut } from '#ui/a11y';
 	import { scaleDuration } from '#ui/motion';
-	import { MatIcon, PanelScroll, PopoverHeader, SegmentedControl } from '#ui';
+	import { MatIcon, PanelScroll, PopoverHeader, SegmentedControl, VirtualList } from '#ui';
 	import { depotEngine, type DepotSource } from './depot-engine.svelte.ts';
 
 	let {
@@ -226,41 +226,43 @@
 				/>
 			{/if}
 		{:else}
-			<PanelScroll
-				{presentation}
-				maxContentHeight={scrollMaxHeight}
-				propagateNaturalHeight={presentation !== 'settings'}
+			<VirtualList
+				items={filteredUpdates}
+				boxed
+				showSeparators
+				hexpand
+				maxContentHeight={scrollMaxHeight ?? 420}
+				propagateNaturalHeight={true}
+				ariaLabel="Available updates"
 			>
-				<adw-preferencesgroup>
-					{#each filteredUpdates as item (`${item.source}:${item.id}`)}
-						<adw-actionrow
-							title={escapeMarkup(item.name)}
-							subtitle={escapeMarkup(
-								item.version ? `${item.version} · ${item.description}` : item.description
-							)}
-						>
-							<box type="prefix" valign="center">
-								<MatIcon name={sourceIcon(item.source)} size={17} class="shell-primary-icon" />
-							</box>
-							<box type="suffix" spacing={6} valign="center">
-								<label class="shell-badge">{sourceLabel(item.source)}</label>
-								<button
-									class="shell-chip sm"
-									focusable
-									disabled={depotEngine.busy}
-									aria-label={`Update ${item.name}`}
-									onclick={() => {
-										activeTab = 'log';
-										void depotEngine.updateSingle(item);
-									}}
-								>
-									<label>Update</label>
-								</button>
-							</box>
-						</adw-actionrow>
-					{/each}
-				</adw-preferencesgroup>
-			</PanelScroll>
+				{#snippet row(item)}
+					<adw-actionrow
+						title={escapeMarkup(item.name)}
+						subtitle={escapeMarkup(
+							item.version ? `${item.version} · ${item.description}` : item.description
+						)}
+					>
+						<box type="prefix" valign="center">
+							<MatIcon name={sourceIcon(item.source)} size={17} class="shell-primary-icon" />
+						</box>
+						<box type="suffix" spacing={6} valign="center">
+							<label class="shell-badge">{sourceLabel(item.source)}</label>
+							<button
+								class="shell-chip sm"
+								focusable
+								disabled={depotEngine.busy}
+								aria-label={`Update ${item.name}`}
+								onclick={() => {
+									activeTab = 'log';
+									void depotEngine.updateSingle(item);
+								}}
+							>
+								<label>Update</label>
+							</button>
+						</box>
+					</adw-actionrow>
+				{/snippet}
+			</VirtualList>
 		{/if}
 	{:else if activeTab === 'discover'}
 		<box spacing={6} valign="center">
@@ -328,41 +330,43 @@
 				/>
 			{/if}
 		{:else}
-			<PanelScroll
-				{presentation}
-				maxContentHeight={scrollMaxHeight}
-				propagateNaturalHeight={presentation !== 'settings'}
+			<VirtualList
+				items={depotEngine.searchResults}
+				boxed
+				showSeparators
+				hexpand
+				maxContentHeight={scrollMaxHeight ?? 420}
+				propagateNaturalHeight={true}
+				ariaLabel="Flathub search results"
 			>
-				<adw-preferencesgroup>
-					{#each depotEngine.searchResults as app (app.appId)}
-						<adw-actionrow
-							title={escapeMarkup(app.name)}
-							subtitle={escapeMarkup(app.description ? `${app.appId} · ${app.description}` : app.appId)}
-						>
-							<box type="prefix" valign="center">
-								<MatIcon name="deployed_code" size={17} class="shell-primary-icon" />
-							</box>
-							<box type="suffix" spacing={6} valign="center">
-								{#if app.version}
-									<label class="shell-badge">{app.version}</label>
-								{/if}
-								<button
-									class="shell-chip sm on"
-									focusable
-									disabled={depotEngine.busy || !depotEngine.hasFlatpak}
-									aria-label={`Install ${app.name}`}
-									onclick={() => {
-										activeTab = 'log';
-										void depotEngine.installFlatpak(app);
-									}}
-								>
-									<label>Install</label>
-								</button>
-							</box>
-						</adw-actionrow>
-					{/each}
-				</adw-preferencesgroup>
-			</PanelScroll>
+				{#snippet row(app)}
+					<adw-actionrow
+						title={escapeMarkup(app.name)}
+						subtitle={escapeMarkup(app.description ? `${app.appId} · ${app.description}` : app.appId)}
+					>
+						<box type="prefix" valign="center">
+							<MatIcon name="deployed_code" size={17} class="shell-primary-icon" />
+						</box>
+						<box type="suffix" spacing={6} valign="center">
+							{#if app.version}
+								<label class="shell-badge">{app.version}</label>
+							{/if}
+							<button
+								class="shell-chip sm on"
+								focusable
+								disabled={depotEngine.busy || !depotEngine.hasFlatpak}
+								aria-label={`Install ${app.name}`}
+								onclick={() => {
+									activeTab = 'log';
+									void depotEngine.installFlatpak(app);
+								}}
+							>
+								<label>Install</label>
+							</button>
+						</box>
+					</adw-actionrow>
+				{/snippet}
+			</VirtualList>
 		{/if}
 	{:else}
 		<centerbox hexpand>

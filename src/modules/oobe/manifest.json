@@ -1,5 +1,11 @@
 {
   "id": "oobe",
+  "activation": {
+    "mode": "on-demand",
+    "triggers": ["oobe:open", "oobe:toggle"],
+    "dehydrateAfterMs": 60000,
+    "sentinel": "$XDG_CONFIG_HOME/shell/.oobe-done"
+  },
   "meta": {
     "label": "First-Run Setup",
     "icon": "auto_awesome",

@@ -19,6 +19,8 @@ export { default as ContextMenu } from './components/ContextMenu.svelte';
 export { default as ControlTile } from './components/ControlTile.svelte';
 export { default as CoverImage } from './components/CoverImage.svelte';
 export { default as DBusMenuPopover } from './components/DBusMenuPopover.svelte';
+export { default as GpuBarChart } from './components/GpuBarChart.svelte';
+export { default as GpuLineChart } from './components/GpuLineChart.svelte';
 export { default as Icon } from './components/Icon.svelte';
 export { default as LiveThumbFrame } from './components/LiveThumbFrame.svelte';
 export { default as MatIcon } from './components/Icon.svelte';
@@ -41,6 +43,7 @@ export { default as ShellBoundary } from './components/ShellBoundary.svelte';
 export { default as Slider } from './components/Slider.svelte';
 export { default as TrayIcon } from './components/TrayIcon.svelte';
 export { default as UndoToast } from './components/UndoToast.svelte';
+export { default as VirtualList } from './components/VirtualList.svelte';
 
 // === Shared UI Libraries & Types (`src/ui/lib/*`) ===
 export {
@@ -54,6 +57,13 @@ export {
 	type RetainedValueStore,
 	type RetainedListStore
 } from './lib/bus-state.svelte.ts';
+
+export {
+	createWorkerStateMirror,
+	type WorkerMirrorBridge,
+	type WorkerStateMirror,
+	type WorkerStateMirrorOptions
+} from './lib/worker-mirror.svelte.ts';
 
 export {
 	createHardwareBusClient,
@@ -148,6 +158,41 @@ export {
 	type Rgba01,
 	type SampledWidgetPalette
 } from './lib/cairo-colors.ts';
+
+export {
+	clearGskSnapshotFunc,
+	createGskCanvasWidget,
+	gskBuildArcPath,
+	gskBuildAreaPath,
+	gskBuildCirclePath,
+	gskBuildMarkerPath,
+	gskBuildPolylinePath,
+	gskBuildRoundedRectPath,
+	gskBuildTopRoundedRectPath,
+	gskCreateStroke,
+	gskDrawText,
+	gskFillLinearGradient,
+	gskFillRoundedRect,
+	gskFillSolid,
+	gskMeasureText,
+	gskPoint,
+	gskRect,
+	gskRgba,
+	gskStrokeLinearGradient,
+	gskStrokeSolid,
+	setGskSnapshotFunc,
+	type GskColorStopSpec,
+	type GskRgb01,
+	type GskSnapshotCallback,
+	type GskStrokeOptions,
+	type GskTextOptions,
+	type GpuBarTone,
+	type GpuBarChartItem,
+	type GpuLineMarkerShape,
+	type GpuLineChartSegment,
+	type GpuLineChartTick,
+	type GpuLineChartHoverPoint
+} from './lib/gsk.ts';
 
 export {
 	formatTime12H,

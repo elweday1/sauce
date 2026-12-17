@@ -129,9 +129,40 @@ export function createExtensionRuntime(opts: {
 	let resolveReady: ((ok: boolean) => void) | null = null;
 	let readyTimer: ReturnType<typeof setTimeout> | null = null;
 	let nextSessionSeq = 1;
+	let workerSubscribed = false;
+	let unsubWorkerEvents: (() => void) | null = null;
+	let unsubWorkerRpc: (() => void) | null = null;
 	const activeSessions = new Map<string, { ext: IRExtensionManifest; cmd: IRCommandManifest }>();
 
+	function usingSupervisedWorker(): boolean {
+		return Boolean(opts.ctx.worker?.running);
+	}
+
+	function ensureWorkerBridgeBindings(): void {
+		const bridge = opts.ctx.worker;
+		if (!bridge || workerSubscribed) return;
+		workerSubscribed = true;
+		unsubWorkerEvents = bridge.subscribe('launcher', (msg) => {
+			if (msg.topic === 'ext' && msg.payload && typeof msg.payload === 'object') {
+				handleWorkerMessage(msg.payload as Record<string, unknown>);
+			}
+		});
+		unsubWorkerRpc = bridge.registerRpcHandler('launcher', async (method, payload) => {
+			if (method !== 'extRpc') return {};
+			const rpcMethod = String(payload.method ?? '');
+			const rpcPayload =
+				payload.payload && typeof payload.payload === 'object' && !Array.isArray(payload.payload)
+					? (payload.payload as Record<string, unknown>)
+					: {};
+			return await executeRpcCall(rpcMethod, rpcPayload);
+		});
+	}
+
 	function writeLine(payload: Record<string, unknown>): boolean {
+		if (usingSupervisedWorker()) {
+			void opts.ctx.worker!.call('launcher', 'extSend', payload).catch(() => {});
+			return true;
+		}
 		const target = workerChild;
 		if (!target) return false;
 		const line = `${JSON.stringify(payload)}\n`;
@@ -212,74 +243,72 @@ export function createExtensionRuntime(opts: {
 		};
 	}
 
+	async function executeRpcCall(
+		method: string,
+		payload: Record<string, unknown>
+	): Promise<Record<string, unknown>> {
+		if (method === 'confirmAlert') {
+			const confirmed = await opts.callbacks.onConfirmAlert({
+				title: String(payload.title ?? 'Confirm'),
+				message: typeof payload.message === 'string' ? payload.message : undefined,
+				primaryAction: payload.primaryAction as IRAlertOptions['primaryAction'],
+				dismissAction: payload.dismissAction as IRAlertOptions['dismissAction']
+			});
+			return { confirmed };
+		}
+		if (method === 'clipboardReadText') {
+			const clip = opts.ctx.useOptional<ClipboardContract>('clipboard');
+			const offset = Number(payload.offset ?? 0);
+			const entries = clip?.entries ?? [];
+			const entry = entries[offset];
+			return { text: entry?.text ?? '' };
+		}
+		if (method === 'clipboardReadHistory') {
+			const clip = opts.ctx.useOptional<ClipboardContract>('clipboard');
+			const entries = (clip?.entries ?? []).map((e) => ({
+				id: e.id,
+				text: e.text ?? '',
+				imagePath: e.imagePath,
+				timestamp: e.timestamp,
+				pinned: Boolean(e.pinned)
+			}));
+			return { entries };
+		}
+		if (method === 'getWindows') {
+			const comp = opts.ctx.useOptional<CompositorContract>('compositor');
+			const wins = (comp?.windows ?? []).map((w) => ({
+				id: String(w.id),
+				title: w.title ?? '',
+				application: { name: w.appId ?? '' },
+				focused: Boolean(w.focused)
+			}));
+			return { windows: wins };
+		}
+		if (method === 'getApplications') {
+			const appEntries = apps.list().map((app) => ({
+				name: app.name,
+				path: app.executable,
+				bundleId: app.id
+			}));
+			return { applications: appEntries };
+		}
+		if (method === 'getFrontmostApplication') {
+			const comp = opts.ctx.useOptional<CompositorContract>('compositor');
+			const focused = (comp?.windows ?? []).find((w) => w.focused);
+			return {
+				application: {
+					name: focused?.appId ?? 'Desktop',
+					path: ''
+				}
+			};
+		}
+		return {};
+	}
+
 	async function handleRpc(id: string, method: string, payload: Record<string, unknown>) {
 		try {
-			if (method === 'confirmAlert') {
-				const confirmed = await opts.callbacks.onConfirmAlert({
-					title: String(payload.title ?? 'Confirm'),
-					message: typeof payload.message === 'string' ? payload.message : undefined,
-					primaryAction: payload.primaryAction as IRAlertOptions['primaryAction'],
-					dismissAction: payload.dismissAction as IRAlertOptions['dismissAction']
-				});
-				writeLine({ type: 'rpcReply', id, result: { confirmed } });
-				return;
-			}
-			if (method === 'clipboardReadText') {
-				const clip = opts.ctx.useOptional<ClipboardContract>('clipboard');
-				const offset = Number(payload.offset ?? 0);
-				const entries = clip?.entries ?? [];
-				const entry = entries[offset];
-				writeLine({ type: 'rpcReply', id, result: { text: entry?.text ?? '' } });
-				return;
-			}
-			if (method === 'clipboardReadHistory') {
-				const clip = opts.ctx.useOptional<ClipboardContract>('clipboard');
-				const entries = (clip?.entries ?? []).map((e) => ({
-					id: e.id,
-					text: e.text ?? '',
-					imagePath: e.imagePath,
-					timestamp: e.timestamp,
-					pinned: Boolean(e.pinned)
-				}));
-				writeLine({ type: 'rpcReply', id, result: { entries } });
-				return;
-			}
-			if (method === 'getWindows') {
-				const comp = opts.ctx.useOptional<CompositorContract>('compositor');
-				const wins = (comp?.windows ?? []).map((w) => ({
-					id: String(w.id),
-					title: w.title ?? '',
-					application: { name: w.appId ?? '' },
-					focused: Boolean(w.focused)
-				}));
-				writeLine({ type: 'rpcReply', id, result: { windows: wins } });
-				return;
-			}
-			if (method === 'getApplications') {
-				const appEntries = apps.list().map((app) => ({
-					name: app.name,
-					path: app.executable,
-					bundleId: app.id
-				}));
-				writeLine({ type: 'rpcReply', id, result: { applications: appEntries } });
-				return;
-			}
-			if (method === 'getFrontmostApplication') {
-				const comp = opts.ctx.useOptional<CompositorContract>('compositor');
-				const focused = (comp?.windows ?? []).find((w) => w.focused);
-				writeLine({
-					type: 'rpcReply',
-					id,
-					result: {
-						application: {
-							name: focused?.appId ?? 'Desktop',
-							path: ''
-						}
-					}
-				});
-				return;
-			}
-			writeLine({ type: 'rpcReply', id, result: {} });
+			const result = await executeRpcCall(method, payload);
+			writeLine({ type: 'rpcReply', id, result });
 		} catch (err) {
 			writeLine({
 				type: 'rpcReply',
@@ -487,15 +516,10 @@ export function createExtensionRuntime(opts: {
 		cmd: IRCommandManifest,
 		launchOpts?: { args?: Record<string, string>; fallbackText?: string }
 	): Promise<{ sessionId: string; mode: IRCommandManifest['mode'] } | null> {
-		const ok = await ensureWorker();
-		if (!ok) return null;
-
 		const sessionId = `ext-s-${nextSessionSeq++}`;
 		const commandFile = `${ext.dirPath}/${cmd.name}.js`;
 		const preferences = resolveExtensionPreferences(ext, cmd, vicinaeSettings);
-		activeSessions.set(sessionId, { ext, cmd });
-
-		writeLine({
+		const payload: Record<string, unknown> = {
 			type: 'run',
 			sessionId,
 			extensionId: ext.id,
@@ -507,7 +531,27 @@ export function createExtensionRuntime(opts: {
 			preferences,
 			arguments: launchOpts?.args ?? {},
 			fallbackText: launchOpts?.fallbackText
-		});
+		};
+
+		if (usingSupervisedWorker()) {
+			ensureWorkerBridgeBindings();
+			activeSessions.set(sessionId, { ext, cmd });
+			const hostPath = resolveExtensionHostPath() ?? undefined;
+			const ok = await opts.ctx.worker!
+				.call<boolean>('launcher', 'extLaunch', { hostPath, payload })
+				.catch(() => false);
+			if (!ok) {
+				activeSessions.delete(sessionId);
+				return null;
+			}
+			return { sessionId, mode: cmd.mode };
+		}
+
+		const ok = await ensureWorker();
+		if (!ok) return null;
+
+		activeSessions.set(sessionId, { ext, cmd });
+		writeLine(payload);
 
 		return { sessionId, mode: cmd.mode };
 	}
@@ -651,8 +695,18 @@ export function createExtensionRuntime(opts: {
 		findCommandByKey,
 		resolveIcon: resolveExtIcon,
 		stop() {
-			writeLine({ type: 'shutdown' });
-			cleanupWorker();
+			if (usingSupervisedWorker()) {
+				void opts.ctx.worker!.call('launcher', 'extStopAll').catch(() => {});
+			} else {
+				writeLine({ type: 'shutdown' });
+				cleanupWorker();
+			}
+			unsubWorkerEvents?.();
+			unsubWorkerEvents = null;
+			unsubWorkerRpc?.();
+			unsubWorkerRpc = null;
+			workerSubscribed = false;
+			activeSessions.clear();
 		}
 	};
 }

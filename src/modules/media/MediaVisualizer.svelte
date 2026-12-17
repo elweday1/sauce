@@ -1,14 +1,20 @@
 <script lang="ts">
 	/**
-	 * Real-Spectrum & Power-Aware Cairo Audio Equalizer (`src/ui/MediaVisualizer.svelte`).
+	 * Real-Spectrum & Power-Aware GPU Audio Equalizer (`src/modules/media/MediaVisualizer.svelte`).
 	 *
-	 * - Draws real multi-band spectrum amplitudes streamed from `cava` directly with ZERO
-	 *   internal timer loops or fake sine waves.
+	 * - Draws real multi-band spectrum amplitudes streamed from `cava` directly onto `<gsk-canvas>`
+	 *   via `Gtk.Snapshot` / `Gsk.RoundedRect` with ZERO internal timer loops or fake sine waves.
 	 * - Supports arbitrary bar counts (default 6 mono frequency bands from bass to treble).
 	 * - Respects `desktopStyle.reducedMotion` (clean static bars at 0 Hz).
 	 * - Theme-adaptive accent colors sampled from widget style context.
 	 */
-	import { sampleWidgetPalette, type Rgb01 } from '#ui';
+	import {
+		clearGskSnapshotFunc,
+		gskFillRoundedRect,
+		sampleWidgetPalette,
+		setGskSnapshotFunc,
+		type Rgb01
+	} from '#ui';
 	import { setup, SignalScope } from '#ui/surface';
 	import { theme as desktopStyle } from '#ui/theme';
 
@@ -46,17 +52,8 @@
 		return STATIC_PLAYING_BARS;
 	}
 
-	function roundedBar(cr: any, x: number, y: number, w: number, h: number, r: number) {
-		const rad = Math.min(r, w / 2, h / 2);
-		cr.newSubPath();
-		cr.arc(x + w - rad, y + rad, rad, -Math.PI / 2, 0);
-		cr.arc(x + w - rad, y + h - rad, rad, 0, Math.PI / 2);
-		cr.arc(x + rad, y + h - rad, rad, Math.PI / 2, Math.PI);
-		cr.arc(x + rad, y + rad, rad, Math.PI, (3 * Math.PI) / 2);
-		cr.closePath();
-	}
-
-	function draw(widget: any, cr: any, allocW: number, allocH: number) {
+	function snapshotDraw(widget: any, snapshot: any, allocW: number, allocH: number): void {
+		if (!snapshot || allocW <= 0 || allocH <= 0) return;
 		const indicatorForm = desktopStyle.getToken<string>('indicator.form', 'continuous');
 		const corner = desktopStyle.getToken<string>('shape.corner', 'rounded');
 		const finish = desktopStyle.getToken<string>('material.finish', 'glass');
@@ -82,6 +79,7 @@
 		const [ar, ag, ab] = pal.highContrast
 			? pal.primary
 			: ((allowContentTint ? accentRgb : undefined) ?? (usePrimary ? pal.primary : pal.secondary));
+		const baseRgb: Rgb01 = [ar, ag, ab];
 		const a = playing && !paused ? 0.96 : 0.45;
 
 		for (let i = 0; i < count; i++) {
@@ -102,37 +100,29 @@
 				const segGap = 1.3;
 				const maxSegs = Math.max(2, Math.floor((allocH - 1) / (segH + segGap)));
 				const litSegs = Math.max(1, Math.round(lvl * maxSegs));
-				cr.setSourceRGBA(ar, ag, ab, a);
 				for (let s = 0; s < litSegs; s++) {
 					const sy = allocH - 1 - (s + 1) * segH - s * segGap;
-					cr.rectangle(x, sy, barW, segH);
+					gskFillRoundedRect(snapshot, x, sy, barW, segH, 0, baseRgb, a);
 				}
-				cr.fill();
 			} else if (isHairline) {
 				// Razor-thin 0px bottom-aligned spikes
 				const y = allocH - 1 - h;
-				cr.rectangle(x, y, barW, h);
-				cr.setSourceRGBA(ar, ag, ab, a);
-				cr.fill();
+				gskFillRoundedRect(snapshot, x, y, barW, h, 0, baseRgb, a);
 			} else if (isBars) {
 				// Clean bottom-aligned slightly rounded bars
 				const y = allocH - 1 - h;
-				roundedBar(cr, x, y, barW, h, 1.0);
-				cr.setSourceRGBA(ar, ag, ab, a);
-				cr.fill();
+				gskFillRoundedRect(snapshot, x, y, barW, h, 1.0, baseRgb, a);
 			} else {
 				// Centered capsules
 				const y = (allocH - h) / 2;
-				roundedBar(cr, x, y, barW, h, barW / 2);
-				cr.setSourceRGBA(r, g, b, a);
-				cr.fill();
+				gskFillRoundedRect(snapshot, x, y, barW, h, barW / 2, [r, g, b], a);
 			}
 		}
 	}
 
 	const attachDraw = setup((widget: any) => {
 		area = widget;
-		widget.set_draw_func?.(draw);
+		setGskSnapshotFunc(widget, snapshotDraw);
 		const scope = new SignalScope();
 		mapped = typeof widget.get_mapped === 'function' ? Boolean(widget.get_mapped()) : true;
 		scope.connect(widget, 'map', () => {
@@ -145,8 +135,8 @@
 		return () => {
 			scope.dispose();
 			mapped = false;
-			widget.set_draw_func?.(null);
-			area = null;
+			clearGskSnapshotFunc(widget);
+			if (area === widget) area = null;
 		};
 	});
 
@@ -163,7 +153,7 @@
 	});
 </script>
 
-<drawingarea
+<gsk-canvas
 	{@attach attachDraw}
 	accessible-role="presentation"
 	width-request={width}

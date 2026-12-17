@@ -72,24 +72,51 @@ export class GtkTextNode extends GtkBaseNode {
 	}
 }
 
+const EMPTY_STRINGS: string[] = [];
+
+type DeferFactory = (props?: Record<string, any>) => GtkWidgetLike;
+type MaterializeHook = (node: GtkElementNode) => void;
+type FallbackApplyHook = (node: GtkElementNode, props: Record<string, any>) => void;
+
+let sharedOnMaterialized: MaterializeHook | null = null;
+let sharedFallbackApply: FallbackApplyHook | null = null;
+
+/** Registers shared renderer materialization callbacks once to avoid per-element closures. */
+export function setElementMaterializeHooks(
+	onMaterialized: MaterializeHook,
+	fallbackApply: FallbackApplyHook
+): void {
+	sharedOnMaterialized = onMaterialized;
+	sharedFallbackApply = fallbackApply;
+}
+
 export class GtkElementNode extends GtkContainerNode {
 	readonly nodeType = 'element' as const;
 	readonly tag: string;
-	readonly widget: GtkWidgetLike;
 	readonly def: WidgetDefinition;
 	readonly containerKind: ContainerKind;
 
-	/** Raw attribute store for `getAttribute` / `hasAttribute` compliance. */
-	readonly attributes = new Map<string, any>();
+	private _widget: GtkWidgetLike | null;
+	private _deferCreate: DeferFactory | null;
+
+	/** Queued GObject constructor properties applied atomically on first widget materialization. */
+	pendingCtorProps: Record<string, any> | null = null;
+
+	/** Pre-seeded frozen static attribute reference for zero-alloc `createStaticElement` creation. */
+	private _staticAttrs: Readonly<Record<string, any>> | null = null;
+
+	/** Lazy null-prototype attribute store for zero-alloc element creation. */
+	private _attrs: Record<string, any> | null = null;
+	private _attrsMapView: Map<string, any> | null = null;
 
 	/** User-supplied CSS classes (from `class` / `css-classes`). */
-	userClasses: string[] = [];
+	userClasses: string[] = EMPTY_STRINGS;
 
 	/** Last raw string passed to `class`/`className` for fast unchanged-string skip. */
 	lastClassRaw: string | null = null;
 
 	/** CSS classes currently applied to the widget by svelte-gjs (diffed to avoid clobbering GTK/attachment classes). */
-	appliedClasses: string[] = [];
+	appliedClasses: string[] = EMPTY_STRINGS;
 
 	/** Active CSS class ID if this element has non-fast inline `style="..."` or `style:*`. */
 	inlineStyleClass: string | null = null;
@@ -99,19 +126,19 @@ export class GtkElementNode extends GtkContainerNode {
 	private cachedEffectiveInlineClass: string | null = null;
 	private cachedEffectiveResult: string[] | null = null;
 
-	/** Active signal / EventController bindings for cleanup on removeEventListener or teardown. */
-	readonly listeners: SignalBinding[] = [];
+	/** Active signal / EventController bindings allocated lazily on first listener registration. */
+	private _listeners: SignalBinding[] | null = null;
 
 	/** Setup callback cleanup returned from `setup={(w) => () => ...}`. */
 	setupCleanup: (() => void) | null = null;
 	setupRan = false;
 
-	/** Structural child metadata used by parent containers (CenterBox, Grid, Fixed, Stack, etc.). */
+	/** Structural child metadata used by parent containers (allocated lazily when used). */
 	slot: string | null = null;
-	grid: GridPlacement = {};
+	private _grid: GridPlacement | null = null;
 	fixed: FixedPlacement | null = null;
-	stack: StackChildMeta = {};
-	notebook: NotebookChildMeta = {};
+	private _stack: StackChildMeta | null = null;
+	private _notebook: NotebookChildMeta | null = null;
 
 	/** Whether this element is currently attached to its GTK parent. */
 	attached = false;
@@ -136,17 +163,165 @@ export class GtkElementNode extends GtkContainerNode {
 
 	constructor(
 		tag: string,
-		widget: GtkWidgetLike,
+		widget: GtkWidgetLike | null,
 		def: WidgetDefinition,
-		options?: { isRoot?: boolean; app?: any }
+		optionsOrDefer?:
+			| DeferFactory
+			| {
+					isRoot?: boolean;
+					app?: any;
+					deferCreate?: DeferFactory;
+			  }
 	) {
 		super();
 		this.tag = tag;
-		this.widget = widget;
+		this._widget = widget;
 		this.def = def;
 		this.containerKind = def.container ?? 'leaf';
-		this.isRoot = options?.isRoot ?? false;
-		this.app = options?.app ?? null;
+		if (typeof optionsOrDefer === 'function') {
+			this.isRoot = false;
+			this.app = null;
+			this._deferCreate = widget === null ? optionsOrDefer : null;
+		} else {
+			this.isRoot = optionsOrDefer?.isRoot ?? false;
+			this.app = optionsOrDefer?.app ?? null;
+			this._deferCreate = widget === null ? (optionsOrDefer?.deferCreate ?? null) : null;
+		}
+	}
+
+	get hasListeners(): boolean {
+		return this._listeners !== null && this._listeners.length > 0;
+	}
+
+	get listeners(): SignalBinding[] {
+		return (this._listeners ??= []);
+	}
+
+	get grid(): GridPlacement {
+		return (this._grid ??= {});
+	}
+
+	get stack(): StackChildMeta {
+		return (this._stack ??= {});
+	}
+
+	get notebook(): NotebookChildMeta {
+		return (this._notebook ??= {});
+	}
+
+	setStaticAttrs(attrs: Readonly<Record<string, any>> | null): void {
+		this._staticAttrs = attrs;
+	}
+
+	hasAttr(name: string): boolean {
+		if (this._attrs !== null) return name in this._attrs;
+		return (
+			this._staticAttrs !== null &&
+			Object.prototype.hasOwnProperty.call(this._staticAttrs, name)
+		);
+	}
+
+	getAttr(name: string): any {
+		if (this._attrs !== null) {
+			return name in this._attrs ? this._attrs[name] : undefined;
+		}
+		if (
+			this._staticAttrs !== null &&
+			Object.prototype.hasOwnProperty.call(this._staticAttrs, name)
+		) {
+			return this._staticAttrs[name];
+		}
+		return undefined;
+	}
+
+	setAttrIfChanged(name: string, value: any): boolean {
+		if (this._attrs === null) {
+			if (
+				this._staticAttrs !== null &&
+				Object.prototype.hasOwnProperty.call(this._staticAttrs, name) &&
+				Object.is(this._staticAttrs[name], value)
+			) {
+				return false;
+			}
+			const map = Object.create(null) as Record<string, any>;
+			if (this._staticAttrs !== null) {
+				for (const k of Object.keys(this._staticAttrs)) {
+					map[k] = this._staticAttrs[k];
+				}
+				this._staticAttrs = null;
+			}
+			this._attrs = map;
+		}
+		const map = this._attrs;
+		if (name in map && Object.is(map[name], value)) {
+			return false;
+		}
+		map[name] = value;
+		if (this._attrsMapView) this._attrsMapView.set(name, value);
+		return true;
+	}
+
+	deleteAttr(name: string): void {
+		if (this._attrs === null && this._staticAttrs !== null) {
+			const map = Object.create(null) as Record<string, any>;
+			for (const k of Object.keys(this._staticAttrs)) {
+				map[k] = this._staticAttrs[k];
+			}
+			this._attrs = map;
+			this._staticAttrs = null;
+		}
+		if (this._attrs !== null) {
+			delete this._attrs[name];
+			if (this._attrsMapView) this._attrsMapView.delete(name);
+		}
+	}
+
+	/** Legacy Map view materialized only if external code accesses `node.attributes`. */
+	get attributes(): Map<string, any> {
+		if (!this._attrsMapView) {
+			const m = new Map<string, any>();
+			const src = this._attrs ?? this._staticAttrs;
+			if (src) {
+				for (const k of Object.keys(src)) {
+					m.set(k, src[k]);
+				}
+			}
+			this._attrsMapView = m;
+		}
+		return this._attrsMapView;
+	}
+
+	/** Whether the underlying GTK widget has already been instantiated. */
+	get isMaterialized(): boolean {
+		return this._widget !== null;
+	}
+
+	/** Returns the underlying GTK widget, constructing it lazily with batched props if deferred. */
+	get widget(): GtkWidgetLike {
+		if (this._widget !== null) return this._widget;
+		const factory = this._deferCreate;
+		if (!factory) {
+			throw new Error(`[svelte-gjs] Element <${this.tag}> has no widget or factory.`);
+		}
+		this._deferCreate = null;
+		const queued = this.pendingCtorProps;
+		this.pendingCtorProps = null;
+
+		const ctorProps = queued ?? undefined;
+
+		let created: GtkWidgetLike;
+		try {
+			created = ctorProps ? factory(ctorProps) : factory();
+			this._widget = created;
+		} catch {
+			created = factory();
+			this._widget = created;
+			if (ctorProps && sharedFallbackApply) {
+				sharedFallbackApply(this, ctorProps);
+			}
+		}
+		sharedOnMaterialized?.(this);
+		return created;
 	}
 
 	ensureInlineStyleClass(): string {

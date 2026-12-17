@@ -17,12 +17,18 @@ import { registerWidgetDisposer } from './disposers.js';
 import type { GtkElementNode } from './nodes.js';
 import type { GtkWidgetLike } from './types.js';
 
+const snakeCaseCache = new Map<string, string>();
+
 /** Convert camelCase or kebab-case to snake_case (GJS property convention). */
 export function toSnakeCase(name: string): string {
-	return name
+	let cached = snakeCaseCache.get(name);
+	if (cached !== undefined) return cached;
+	cached = name
 		.replace(/([a-z0-9])([A-Z])/g, '$1_$2')
 		.replace(/-/g, '_')
 		.toLowerCase();
+	if (snakeCaseCache.size < 512) snakeCaseCache.set(name, cached);
+	return cached;
 }
 
 /** Convert camelCase or snake_case to kebab-case (GParamSpec convention). */
@@ -473,125 +479,146 @@ function coerceInputHints(Gtk: any, value: any): any {
 	return matched ? mask : value;
 }
 
-function coerceEnumValue(widget: GtkWidgetLike, snakeKey: string, value: any): any {
-	const Gtk = getGI('Gtk', '4.0');
-	if (snakeKey === 'input_hints' && (typeof value === 'string' || Array.isArray(value))) {
-		return coerceInputHints(Gtk, value);
-	}
-	if (typeof value !== 'string') return value;
+const staticEnumCache = new Map<string, number>();
 
+function resolveStaticEnumValue(snakeKey: string, value: string): any {
+	const cacheKey = `${snakeKey}\0${value}`;
+	const hit = staticEnumCache.get(cacheKey);
+	if (hit !== undefined) return hit;
+
+	if (snakeKey === 'accessible_role') {
+		const role = coerceAccessibleRole(value);
+		if (typeof role === 'number' && staticEnumCache.size < 512) {
+			staticEnumCache.set(cacheKey, role);
+		}
+		return role;
+	}
+
+	const Gtk = getGI('Gtk', '4.0');
 	const Pango = getGI('Pango', '1.0');
 	const Adw = getGI('Adw', '1');
 	const key = normalizeEnumKey(value);
+	let resolved: any = value;
 
 	switch (snakeKey) {
-		case 'accessible_role':
-			return coerceAccessibleRole(value);
-
 		case 'orientation':
-			if (Gtk?.Orientation && key in Gtk.Orientation) return Gtk.Orientation[key];
+			if (Gtk?.Orientation && key in Gtk.Orientation) resolved = Gtk.Orientation[key];
 			break;
 
 		case 'halign':
 		case 'valign':
-			if (Gtk?.Align && key in Gtk.Align) return Gtk.Align[key];
+			if (Gtk?.Align && key in Gtk.Align) resolved = Gtk.Align[key];
 			break;
 
 		case 'ellipsize':
-			if (Pango?.EllipsizeMode && key in Pango.EllipsizeMode) return Pango.EllipsizeMode[key];
+			if (Pango?.EllipsizeMode && key in Pango.EllipsizeMode) resolved = Pango.EllipsizeMode[key];
 			break;
 
 		case 'wrap_mode':
-			if (Pango?.WrapMode && key in Pango.WrapMode) return Pango.WrapMode[key];
+			if (Pango?.WrapMode && key in Pango.WrapMode) resolved = Pango.WrapMode[key];
 			break;
 
 		case 'justify':
-			if (Gtk?.Justification && key in Gtk.Justification) return Gtk.Justification[key];
+			if (Gtk?.Justification && key in Gtk.Justification) resolved = Gtk.Justification[key];
 			break;
 
 		case 'hscrollbar_policy':
 		case 'vscrollbar_policy':
-			if (Gtk?.PolicyType && key in Gtk.PolicyType) return Gtk.PolicyType[key];
+			if (Gtk?.PolicyType && key in Gtk.PolicyType) resolved = Gtk.PolicyType[key];
 			break;
 
 		case 'selection_mode':
-			if (Gtk?.SelectionMode && key in Gtk.SelectionMode) return Gtk.SelectionMode[key];
+			if (Gtk?.SelectionMode && key in Gtk.SelectionMode) resolved = Gtk.SelectionMode[key];
 			break;
 
 		case 'content_fit':
-			if (Gtk?.ContentFit && key in Gtk.ContentFit) return Gtk.ContentFit[key];
+			if (Gtk?.ContentFit && key in Gtk.ContentFit) resolved = Gtk.ContentFit[key];
 			break;
 
 		case 'baseline_position':
-			if (Gtk?.BaselinePosition && key in Gtk.BaselinePosition) return Gtk.BaselinePosition[key];
+			if (Gtk?.BaselinePosition && key in Gtk.BaselinePosition) resolved = Gtk.BaselinePosition[key];
 			break;
 
 		case 'overflow':
-			if (Gtk?.Overflow && key in Gtk.Overflow) return Gtk.Overflow[key];
+			if (Gtk?.Overflow && key in Gtk.Overflow) resolved = Gtk.Overflow[key];
 			break;
 
 		case 'position':
-			if (Gtk?.PositionType && key in Gtk.PositionType) return Gtk.PositionType[key];
+			if (Gtk?.PositionType && key in Gtk.PositionType) resolved = Gtk.PositionType[key];
 			break;
 
 		case 'input_purpose':
-			if (Gtk?.InputPurpose && key in Gtk.InputPurpose) return Gtk.InputPurpose[key];
+			if (Gtk?.InputPurpose && key in Gtk.InputPurpose) resolved = Gtk.InputPurpose[key];
 			break;
 
 		case 'icon_size':
-			if (Gtk?.IconSize && key in Gtk.IconSize) return Gtk.IconSize[key];
+			if (Gtk?.IconSize && key in Gtk.IconSize) resolved = Gtk.IconSize[key];
 			break;
 
 		case 'graphics_offload_enabled':
 			if (Gtk?.GraphicsOffloadEnabled && key in Gtk.GraphicsOffloadEnabled) {
-				return Gtk.GraphicsOffloadEnabled[key];
+				resolved = Gtk.GraphicsOffloadEnabled[key];
 			}
 			break;
 
 		case 'toolbar_style':
 		case 'top_bar_style':
 		case 'bottom_bar_style':
-			if (Adw?.ToolbarStyle && key in Adw.ToolbarStyle) return Adw.ToolbarStyle[key];
+			if (Adw?.ToolbarStyle && key in Adw.ToolbarStyle) resolved = Adw.ToolbarStyle[key];
 			break;
 
 		case 'color_scheme':
-			if (Adw?.ColorScheme && key in Adw.ColorScheme) return Adw.ColorScheme[key];
+			if (Adw?.ColorScheme && key in Adw.ColorScheme) resolved = Adw.ColorScheme[key];
 			break;
 
 		case 'length_unit':
 		case 'unit':
-			if (Adw?.LengthUnit && key in Adw.LengthUnit) return Adw.LengthUnit[key];
+			if (Adw?.LengthUnit && key in Adw.LengthUnit) resolved = Adw.LengthUnit[key];
 			break;
 
 		case 'arrow_type':
-			if (Gtk?.ArrowType && key in Gtk.ArrowType) return Gtk.ArrowType[key];
+			if (Gtk?.ArrowType && key in Gtk.ArrowType) resolved = Gtk.ArrowType[key];
 			break;
 
 		case 'corner_type':
 		case 'window_placement':
-			if (Gtk?.CornerType && key in Gtk.CornerType) return Gtk.CornerType[key];
+			if (Gtk?.CornerType && key in Gtk.CornerType) resolved = Gtk.CornerType[key];
 			break;
-
-		case 'transition_type': {
-			if (Gtk?.Revealer && widget instanceof Gtk.Revealer) {
-				if (Gtk.RevealerTransitionType && key in Gtk.RevealerTransitionType) {
-					return Gtk.RevealerTransitionType[key];
-				}
-			}
-			if (Gtk?.Stack && widget instanceof Gtk.Stack) {
-				if (Gtk.StackTransitionType && key in Gtk.StackTransitionType) {
-					return Gtk.StackTransitionType[key];
-				}
-			}
-			break;
-		}
-
-		case 'cursor': {
-			return getNamedCursor(value);
-		}
 	}
 
-	return value;
+	if (typeof resolved === 'number' && staticEnumCache.size < 512) {
+		staticEnumCache.set(cacheKey, resolved);
+	}
+	return resolved;
+}
+
+function coerceEnumValue(widget: GtkWidgetLike | null, snakeKey: string, value: any): any {
+	if (snakeKey === 'input_hints' && (typeof value === 'string' || Array.isArray(value))) {
+		return coerceInputHints(getGI('Gtk', '4.0'), value);
+	}
+	if (typeof value !== 'string') return value;
+
+	if (snakeKey === 'transition_type') {
+		const Gtk = getGI('Gtk', '4.0');
+		const key = normalizeEnumKey(value);
+		if (Gtk?.Revealer && widget instanceof Gtk.Revealer) {
+			if (Gtk.RevealerTransitionType && key in Gtk.RevealerTransitionType) {
+				return Gtk.RevealerTransitionType[key];
+			}
+		}
+		if (Gtk?.Stack && widget instanceof Gtk.Stack) {
+			if (Gtk.StackTransitionType && key in Gtk.StackTransitionType) {
+				return Gtk.StackTransitionType[key];
+			}
+		}
+		return value;
+	}
+
+	if (snakeKey === 'cursor') {
+		return getNamedCursor(value);
+	}
+
+	return resolveStaticEnumValue(snakeKey, value);
 }
 
 /**
@@ -687,17 +714,25 @@ export function syncCssClasses(node: GtkElementNode): void {
 	}
 }
 
+const EMPTY_CLASS_LIST: string[] = [];
+const classListCache = new Map<string, string[]>();
+
 /**
- * Parses class input (string or string[]) into class tokens.
+ * Parses class input (string or string[]) into class tokens (caches repeated string class lists).
  */
 export function parseClassList(value: any): string[] {
-	if (value == null || value === false) return [];
+	if (value == null || value === false) return EMPTY_CLASS_LIST;
 	if (typeof value === 'string') {
+		const hit = classListCache.get(value);
+		if (hit !== undefined) return hit;
 		const trimmed = value.trim();
-		if (!trimmed) return [];
-		return trimmed.includes(' ') || trimmed.includes('\t') || trimmed.includes('\n')
-			? trimmed.split(/\s+/)
-			: [trimmed];
+		const res = !trimmed
+			? EMPTY_CLASS_LIST
+			: trimmed.includes(' ') || trimmed.includes('\t') || trimmed.includes('\n')
+				? trimmed.split(/\s+/)
+				: [trimmed];
+		if (classListCache.size < 256) classListCache.set(value, res);
+		return res;
 	}
 	if (Array.isArray(value)) {
 		const out: string[] = [];
@@ -717,7 +752,7 @@ export function parseClassList(value: any): string[] {
 		}
 		return out;
 	}
-	return [];
+	return EMPTY_CLASS_LIST;
 }
 
 function coerceBoolAttr(value: any): boolean {
@@ -727,10 +762,265 @@ function coerceBoolAttr(value: any): boolean {
 	return Boolean(value);
 }
 
+type DeferredPropKind =
+	| { readonly kind: 'bool'; readonly target?: string; readonly invert?: boolean }
+	| { readonly kind: 'num'; readonly target?: string }
+	| { readonly kind: 'int'; readonly target?: string }
+	| { readonly kind: 'str'; readonly target?: string }
+	| { readonly kind: 'enum'; readonly target?: string }
+	| { readonly kind: 'opacity' }
+	| { readonly kind: 'visible' }
+	| { readonly kind: 'label' }
+	| { readonly kind: 'name' }
+	| { readonly kind: 'margin'; readonly targets: readonly string[] }
+	| { readonly kind: 'expand' }
+	| { readonly kind: 'revealer_duration' };
+
+const UNIVERSAL_DEFERRED_PROPS: Readonly<Record<string, DeferredPropKind>> = {
+	margin: { kind: 'margin', targets: ['margin_top', 'margin_bottom', 'margin_start', 'margin_end'] },
+	margin_x: { kind: 'margin', targets: ['margin_start', 'margin_end'] },
+	margin_y: { kind: 'margin', targets: ['margin_top', 'margin_bottom'] },
+	margin_top: { kind: 'int' },
+	margin_bottom: { kind: 'int' },
+	margin_start: { kind: 'int' },
+	margin_end: { kind: 'int' },
+	width_request: { kind: 'int' },
+	height_request: { kind: 'int' },
+	opacity: { kind: 'opacity' },
+	disabled: { kind: 'bool', target: 'sensitive', invert: true },
+	sensitive: { kind: 'bool', target: 'sensitive' },
+	visible: { kind: 'visible' },
+	id: { kind: 'name' },
+	name: { kind: 'name' },
+	expand: { kind: 'expand' },
+	hexpand: { kind: 'bool' },
+	vexpand: { kind: 'bool' },
+	focusable: { kind: 'bool' },
+	can_focus: { kind: 'bool' },
+	can_target: { kind: 'bool' },
+	halign: { kind: 'enum' },
+	valign: { kind: 'enum' },
+	overflow: { kind: 'enum' }
+};
+
+const TAG_DEFERRED_PROPS: Readonly<Record<string, Readonly<Record<string, DeferredPropKind>>>> = {
+	box: { orientation: { kind: 'enum' }, spacing: { kind: 'int' }, homogeneous: { kind: 'bool' } },
+	hbox: { orientation: { kind: 'enum' }, spacing: { kind: 'int' }, homogeneous: { kind: 'bool' } },
+	vbox: { orientation: { kind: 'enum' }, spacing: { kind: 'int' }, homogeneous: { kind: 'bool' } },
+	label: {
+		label: { kind: 'label' },
+		xalign: { kind: 'num' },
+		yalign: { kind: 'num' },
+		ellipsize: { kind: 'enum' },
+		wrap: { kind: 'bool' },
+		wrap_mode: { kind: 'enum' },
+		justify: { kind: 'enum' },
+		lines: { kind: 'int' },
+		width_chars: { kind: 'int' },
+		max_width_chars: { kind: 'int' },
+		selectable: { kind: 'bool' }
+	},
+	button: { label: { kind: 'label' }, has_frame: { kind: 'bool' } },
+	togglebutton: {
+		label: { kind: 'label' },
+		has_frame: { kind: 'bool' },
+		active: { kind: 'bool', target: 'active' },
+		checked: { kind: 'bool', target: 'active' }
+	},
+	checkbutton: {
+		label: { kind: 'label' },
+		active: { kind: 'bool', target: 'active' },
+		checked: { kind: 'bool', target: 'active' }
+	},
+	menubutton: {
+		label: { kind: 'label' },
+		has_frame: { kind: 'bool' },
+		icon_name: { kind: 'str' }
+	},
+	image: { icon_name: { kind: 'str' }, pixel_size: { kind: 'int' } },
+	scrolledwindow: {
+		hscrollbar_policy: { kind: 'enum' },
+		vscrollbar_policy: { kind: 'enum' },
+		propagate_natural_width: { kind: 'bool' },
+		propagate_natural_height: { kind: 'bool' },
+		min_content_width: { kind: 'int' },
+		max_content_width: { kind: 'int' },
+		min_content_height: { kind: 'int' },
+		max_content_height: { kind: 'int' },
+		has_frame: { kind: 'bool' }
+	},
+	grid: {
+		column_spacing: { kind: 'int' },
+		row_spacing: { kind: 'int' },
+		column_homogeneous: { kind: 'bool' },
+		row_homogeneous: { kind: 'bool' }
+	},
+	revealer: {
+		reveal_child: { kind: 'bool' },
+		transition_duration: { kind: 'revealer_duration' }
+	},
+	levelbar: {
+		min: { kind: 'num', target: 'min_value' },
+		min_value: { kind: 'num' },
+		max: { kind: 'num', target: 'max_value' },
+		max_value: { kind: 'num' },
+		value: { kind: 'num' }
+	}
+};
+
+function queueCtorProp(node: GtkElementNode, key: string, val: any): void {
+	if (!node.pendingCtorProps) node.pendingCtorProps = {};
+	node.pendingCtorProps[key] = val;
+}
+
+function tryQueueDeferredProperty(node: GtkElementNode, rawKey: string, value: any): boolean {
+	switch (rawKey) {
+		case 'class':
+		case 'className':
+		case 'css-classes':
+		case 'cssClasses':
+		case 'css_classes': {
+			if (typeof value === 'string') {
+				if (node.lastClassRaw === value) return true;
+				node.lastClassRaw = value;
+			} else {
+				node.lastClassRaw = null;
+			}
+			const nextClasses = parseClassList(value);
+			if (!stringArraysEqual(node.userClasses, nextClasses)) {
+				node.userClasses = nextClasses;
+			}
+			return true;
+		}
+		case 'type':
+		case 'area':
+		case 'place':
+		case 'slot':
+			node.slot = value != null ? String(value) : null;
+			return true;
+		case 'col':
+		case 'column':
+			node.grid.col = Number(value);
+			return true;
+		case 'row':
+			node.grid.row = Number(value);
+			return true;
+		case 'colspan':
+		case 'grid-width':
+			node.grid.colspan = Number(value);
+			return true;
+		case 'rowspan':
+		case 'grid-height':
+			node.grid.rowspan = Number(value);
+			return true;
+		case 'stack-name':
+			node.stack.name = value != null ? String(value) : undefined;
+			return true;
+		case 'tab-title':
+		case 'stack-title': {
+			const nextTitle = value != null ? String(value) : undefined;
+			node.stack.title = nextTitle;
+			node.notebook.title = nextTitle;
+			return true;
+		}
+		case 'stack-icon':
+			node.stack.iconName = value != null ? String(value) : undefined;
+			return true;
+	}
+
+	// 3. Construct-safe GObject properties
+	const snakeKey = toSnakeCase(rawKey);
+	const spec = TAG_DEFERRED_PROPS[node.tag]?.[snakeKey] ?? UNIVERSAL_DEFERRED_PROPS[snakeKey];
+	if (!spec) return false;
+
+	const targetKey = 'target' in spec && spec.target ? spec.target : snakeKey;
+
+	switch (spec.kind) {
+		case 'bool': {
+			const b = coerceBoolAttr(value);
+			queueCtorProp(node, targetKey, spec.invert ? !b : b);
+			return true;
+		}
+		case 'num': {
+			const n = Number(value);
+			if (!Number.isFinite(n)) return false;
+			queueCtorProp(node, targetKey, n);
+			return true;
+		}
+		case 'int': {
+			const n = Number(value);
+			if (!Number.isFinite(n)) return false;
+			queueCtorProp(node, targetKey, Math.round(n));
+			return true;
+		}
+		case 'str':
+			if (value == null) return false;
+			queueCtorProp(node, targetKey, String(value));
+			return true;
+		case 'enum': {
+			const coerced = coerceEnumValue(null, snakeKey, value);
+			if (typeof coerced !== 'number') return false;
+			queueCtorProp(node, targetKey, coerced);
+			return true;
+		}
+		case 'opacity': {
+			const n = Number(value);
+			if (!Number.isFinite(n)) return false;
+			queueCtorProp(node, 'opacity', Math.max(0, Math.min(1, n)));
+			return true;
+		}
+		case 'visible': {
+			const vis = coerceBoolAttr(value);
+			node.explicitVisible = vis;
+			queueCtorProp(node, 'visible', vis);
+			return true;
+		}
+		case 'label':
+			node.hasExplicitLabel = value != null;
+			if (value == null) return false;
+			queueCtorProp(node, 'label', String(value));
+			return true;
+		case 'name': {
+			const str = String(value ?? '');
+			if (node.stack.name === undefined) {
+				node.stack.name = value != null ? String(value) : undefined;
+			}
+			queueCtorProp(node, 'name', str);
+			return true;
+		}
+		case 'margin': {
+			const n = Math.round(Number(value) || 0);
+			for (const t of spec.targets) queueCtorProp(node, t, n);
+			return true;
+		}
+		case 'expand': {
+			const b = coerceBoolAttr(value);
+			queueCtorProp(node, 'hexpand', b);
+			queueCtorProp(node, 'vexpand', b);
+			return true;
+		}
+		case 'revealer_duration': {
+			const raw = Math.round(Number(value) || 0);
+			queueCtorProp(node, 'transition_duration', raw <= 0 ? 1 : raw);
+			return true;
+		}
+	}
+}
+
+export function applyBatchedFallbackProps(node: GtkElementNode, props: Record<string, any>): void {
+	for (const [k, v] of Object.entries(props)) {
+		setGtkProperty(node, k, v);
+	}
+}
+
 /**
  * Applies an attribute/property to a `GtkElementNode` and its underlying GTK widget.
  */
 export function setGtkProperty(node: GtkElementNode, rawKey: string, value: any): void {
+	if (!node.isMaterialized && tryQueueDeferredProperty(node, rawKey, value)) {
+		return;
+	}
+
 	const widget = node.widget;
 
 	// 1. Custom widget-level property hook takes first priority
@@ -1498,6 +1788,54 @@ function applyRawProperty(
  * Removes/resets an attribute on a `GtkElementNode`.
  */
 export function removeGtkProperty(node: GtkElementNode, rawKey: string): void {
+	if (!node.isMaterialized) {
+		if (
+			rawKey === 'class' ||
+			rawKey === 'className' ||
+			rawKey === 'css-classes' ||
+			rawKey === 'cssClasses' ||
+			rawKey === 'css_classes'
+		) {
+			node.lastClassRaw = null;
+			node.userClasses = [];
+			return;
+		}
+		const snake = toSnakeCase(rawKey);
+		if (node.pendingCtorProps) {
+			if (snake === 'margin') {
+				delete node.pendingCtorProps.margin_top;
+				delete node.pendingCtorProps.margin_bottom;
+				delete node.pendingCtorProps.margin_start;
+				delete node.pendingCtorProps.margin_end;
+				return;
+			}
+			if (snake === 'margin_x') {
+				delete node.pendingCtorProps.margin_start;
+				delete node.pendingCtorProps.margin_end;
+				return;
+			}
+			if (snake === 'margin_y') {
+				delete node.pendingCtorProps.margin_top;
+				delete node.pendingCtorProps.margin_bottom;
+				return;
+			}
+			if (snake === 'expand') {
+				delete node.pendingCtorProps.hexpand;
+				delete node.pendingCtorProps.vexpand;
+				return;
+			}
+			if (snake === 'disabled') {
+				delete node.pendingCtorProps.sensitive;
+				return;
+			}
+			if (snake === 'label') node.hasExplicitLabel = false;
+			if (snake in node.pendingCtorProps) {
+				delete node.pendingCtorProps[snake];
+				return;
+			}
+		}
+	}
+
 	const widget = node.widget;
 
 	if (

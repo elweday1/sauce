@@ -458,8 +458,10 @@
 		clearIdleTimer();
 		clearFrameDefer();
 		if (isOpen) return;
+		const evictedCount = keptPanels.length;
 		const nextKept = keptPanels.filter((p) => isKeptPriority(p.id));
-		if (nextKept.length !== keptPanels.length) {
+		const evicted = nextKept.length < evictedCount;
+		if (evicted) {
 			keptPanels = nextKept;
 		}
 		if (mountedPanelId && !nextKept.some((p) => p.id === mountedPanelId)) {
@@ -471,6 +473,13 @@
 		loadError = null;
 		pendingAnchorWidget = null;
 		pendingStackTarget = null;
+		if (evicted) {
+			try {
+				ctx?.emit?.('host:memory-trim', { source: 'bar-popover-idle' });
+			} catch {
+				// ignore emit failure
+			}
+		}
 	}
 
 	function scheduleIdleUnmount(): void {

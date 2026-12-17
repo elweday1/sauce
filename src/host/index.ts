@@ -18,9 +18,21 @@ import {
 	type HostConfig
 } from './config.ts';
 import { HostCssLoader, type HostCssLoaderOptions } from './css-loader.ts';
-import { getEnv } from './env.ts';
+import {
+	expandTilde,
+	fileExistsSync,
+	getEnv,
+	getUserConfigDir,
+	normalizePosixPath,
+	unrefNodeTimer
+} from './env.ts';
 import { runHostChecker, type HostCheckerOptions } from './checker.ts';
 import { extractParamHint, HostIpcRouter } from './ipc-router.ts';
+import {
+	SauceCoreWorkerHost,
+	resolveModuleWorkerEntry,
+	type WorkerProcessAdapter
+} from './worker-host.ts';
 import {
 	buildCommandGbnf,
 	isDestructiveCall,
@@ -68,6 +80,7 @@ import {
 	type HostScope,
 	type IpcActionMetaMap,
 	type IpcHandlerMap,
+	type ModuleActivationSpec,
 	type ModuleContext,
 	type ServiceKey,
 	type ShellEventName,
@@ -297,8 +310,21 @@ export interface ShellHostOptions {
 	moduleStopTimeoutMs?: number;
 	/** Optional lazy embedding provider (overrides the `'embedder'` capability) powering `settings.ask`. */
 	semanticEmbedder?: SemanticEmbedder;
+	/** Optional dist directory containing pre-bundled `sauce-core.mjs` & `modules/<id>/worker.mjs`. */
+	distDir?: string;
+	/** Optional process adapter for spawning the `sauce-core` Node worker (defaults to `#sys/process` bridge or Node built-ins). */
+	workerProcess?: WorkerProcessAdapter;
 	onWarn?: (message: string) => void;
 	onError?: (message: string, err?: unknown) => void;
+}
+
+interface DormantModuleRecord {
+	readonly id: string;
+	readonly activation: ModuleActivationSpec;
+	readonly triggers: readonly string[];
+	readonly cleanups: Unsubscribe[];
+	readonly pendingEvents: Array<{ topic: string; data: any; ev: EventHandle<any> }>;
+	hydrating: Promise<ActiveModuleHandle> | null;
 }
 
 interface InternalActiveModule {
@@ -310,6 +336,8 @@ interface InternalActiveModule {
 	readonly configFingerprint: string;
 	readonly fromPath?: string;
 	readonly autoResolved: boolean;
+	readonly eventHandlers: Map<string, Set<EventListener<any>>>;
+	readonly deliveredEvents: WeakSet<EventHandle<any>>;
 }
 
 function stableFingerprint(value: unknown): string {
@@ -505,6 +533,9 @@ export class ShellHost {
 	readonly css: HostCssLoader;
 	readonly ipc: HostIpcRouter;
 	readonly settings = new SettingsRegistry();
+	readonly workerHost: SauceCoreWorkerHost;
+
+	private readonly distDir?: string;
 
 	private _config: HostConfig;
 	private _running = false;
@@ -519,6 +550,10 @@ export class ShellHost {
 
 	private readonly activeModules = new Map<string, InternalActiveModule>();
 	private readonly activeOrder: string[] = [];
+	private readonly dormantModules = new Map<string, DormantModuleRecord>();
+	private readonly dehydrationTimers = new Map<string, ReturnType<typeof setTimeout>>();
+	private readonly surfaceActiveState = new Map<string, boolean>();
+	private _dehydratedCount = 0;
 	private readonly failedModules = new Map<string, FailedModuleRecord>();
 	private readonly faultWindows = new Map<string, number[]>();
 	private readonly quarantiningModules = new Set<string>();
@@ -568,6 +603,16 @@ export class ShellHost {
 		this.checkerOptions = options.checkerOptions ?? options.doctorOptions ?? {};
 		this.moduleStartTimeoutMs = options.moduleStartTimeoutMs ?? 10_000;
 		this.moduleStopTimeoutMs = options.moduleStopTimeoutMs ?? 3_000;
+		this.distDir = options.distDir;
+		this.workerHost = new SauceCoreWorkerHost({
+			distDir: options.distDir,
+			processAdapter: options.workerProcess,
+			onWarn: this.onWarn,
+			onError: this.onError,
+			onEvent: (topic, payload) => {
+				this.emit(topic, payload);
+			}
+		});
 		const fallbackEmbedder = options.semanticEmbedder ?? null;
 		this.semantic = new SemanticSettingsEngine(async (texts, mode) => {
 			if (fallbackEmbedder) {
@@ -1652,6 +1697,72 @@ export class ShellHost {
 			.filter((h): h is ActiveModuleHandle => Boolean(h));
 	}
 
+	/** Returns the list of module IDs currently dormant (waiting for trigger/IPC hydration). */
+	getDormantModules(): readonly string[] {
+		return [...this.dormantModules.keys()].sort();
+	}
+
+	/** Returns host runtime status summary including active/failed counts and dormant on-demand modules. */
+	status(): {
+		readonly running: boolean;
+		readonly mode: string;
+		readonly uptimeMs: number;
+		readonly moduleCount: number;
+		readonly failedModuleCount: number;
+		readonly capabilityCount: number;
+		readonly dormantModules: readonly string[];
+		readonly dehydratedCount: number;
+		readonly worker: ReturnType<SauceCoreWorkerHost['status']>;
+	} {
+		return {
+			running: this._running,
+			mode: this._config.mode,
+			uptimeMs: this._startedAt ? Date.now() - this._startedAt : 0,
+			moduleCount: this.activeModules.size,
+			failedModuleCount: this.failedModules.size,
+			capabilityCount: this.registry.listCapabilities().length,
+			dormantModules: this.getDormantModules(),
+			dehydratedCount: this._dehydratedCount,
+			worker: this.workerHost.status()
+		};
+	}
+
+	/** Returns detailed on-demand module dormancy state for IPC inspection (`host dormancy-status`). */
+	getDormancyStatus(): {
+		readonly dormantModules: readonly string[];
+		readonly activeOnDemandModules: readonly {
+			readonly id: string;
+			readonly surfaceActive: boolean;
+			readonly dehydrateAfterMs: number;
+			readonly dehydrationPending: boolean;
+		}[];
+		readonly dehydratedCount: number;
+	} {
+		const activeOnDemandModules: Array<{
+			readonly id: string;
+			readonly surfaceActive: boolean;
+			readonly dehydrateAfterMs: number;
+			readonly dehydrationPending: boolean;
+		}> = [];
+		for (const rec of this.activeModules.values()) {
+			const activation =
+				rec.resolvedNode.loaded.def.activation ?? this.loader.getManifest(rec.id)?.activation;
+			if (activation?.mode !== 'on-demand') continue;
+			activeOnDemandModules.push({
+				id: rec.id,
+				surfaceActive: Boolean(this.surfaceActiveState.get(rec.id)),
+				dehydrateAfterMs: activation.dehydrateAfterMs ?? 0,
+				dehydrationPending: this.dehydrationTimers.has(rec.id)
+			});
+		}
+		activeOnDemandModules.sort((a, b) => a.id.localeCompare(b.id));
+		return {
+			dormantModules: this.getDormantModules(),
+			activeOnDemandModules,
+			dehydratedCount: this._dehydratedCount
+		};
+	}
+
 	/** Lists all known module manifests (pure metadata, zero JS imported) for dynamic UI host pickers. */
 	listAvailableModules(): readonly AvailableModuleInfo[] {
 		const ids = this.loader.listRegisteredModules();
@@ -1666,6 +1777,7 @@ export class ShellHost {
 				| undefined;
 			if (!manifest) continue;
 			const activeRec = this.activeModules.get(id);
+			const isDormant = this.dormantModules.has(id);
 			const activeSurfaces = activeRec?.handle.surfaces
 				? Object.keys(activeRec.handle.surfaces)
 				: [];
@@ -1681,7 +1793,8 @@ export class ShellHost {
 				meta: Object.freeze({ ...(manifest.meta ?? {}) }),
 				provides: this.loader.getProvides(id),
 				surfaces,
-				active: Boolean(activeRec)
+				active: Boolean(activeRec),
+				...(isDormant ? { dormant: true } : {})
 			});
 		}
 		return out;
@@ -1769,6 +1882,7 @@ export class ShellHost {
 		if (this._running) return;
 
 		this.failedModules.clear();
+		this._dehydratedCount = 0;
 		this.hostScope = createHostScope((err) => this.onError('Host scope cleanup error', err));
 
 		try {
@@ -1779,10 +1893,12 @@ export class ShellHost {
 				await this.css.applyTheme(this._config.theme);
 			}
 
+			const { eagerRootIds, dormantCandidates } = this.resolveBootPartitions(this._config, false);
 			const graph = await resolveModuleGraph({
 				config: this._config,
 				loader: this.loader,
 				registry: this.registry,
+				rootModuleIds: eagerRootIds,
 				onWarn: this.onWarn
 			});
 			this.recordQuarantined(graph.failedModules);
@@ -1888,14 +2004,7 @@ export class ShellHost {
 			);
 
 			const removeHostIpc = this.ipc.registerHostBuiltins({
-				status: () => ({
-					running: this._running,
-					mode: this._config.mode,
-					uptimeMs: this._startedAt ? Date.now() - this._startedAt : 0,
-					moduleCount: this.activeModules.size,
-					failedModuleCount: this.failedModules.size,
-					capabilityCount: this.registry.listCapabilities().length
-				}),
+				status: () => this.status(),
 				modules: () =>
 					this.getActiveModules().map((m) => ({
 						id: m.id,
@@ -1916,6 +2025,15 @@ export class ShellHost {
 					await this.disableModule(id);
 					return { disabled: id };
 				},
+				hydrate: async (id) => {
+					const handle = await this.hydrateModule(id, undefined, 'ipc');
+					return { hydrated: handle.id };
+				},
+				dehydrate: async (id) => {
+					const dehydrated = await this.dehydrateModule(id, { reason: 'ipc' });
+					return { id, dehydrated };
+				},
+				dormancyStatus: () => this.getDormancyStatus(),
 				doctor: () => this.check(),
 				complete: (kind = '', prefix = '', arg = '') => {
 					const cleanKind = kind.trim().toLowerCase();
@@ -1973,6 +2091,11 @@ export class ShellHost {
 						return `Undid "${res.undone}" (${res.steps.length} setting${res.steps.length === 1 ? '' : 's'} reverted).`;
 					}
 					return res;
+				},
+				workerStatus: () => this.workerHost.status(),
+				workerRestart: async () => {
+					const ok = await this.workerHost.restart();
+					return { ok, ...this.workerHost.status() };
 				},
 				isModuleProtected: (id) => this.protectedModules.has(id)
 			});
@@ -2337,6 +2460,17 @@ export class ShellHost {
 				}
 			}
 
+			for (const [dormantId, activation] of dormantCandidates) {
+				if (
+					graph.moduleMap.has(dormantId) ||
+					this.activeModules.has(dormantId) ||
+					this.failedModules.has(dormantId)
+				) {
+					continue;
+				}
+				this.armDormantModule(dormantId, activation);
+			}
+
 			this._running = true;
 			this._startedAt = Date.now();
 			this.emit('host:started', {
@@ -2349,9 +2483,16 @@ export class ShellHost {
 		}
 	}
 
-	/** Cleanly stops all active modules (LIFO), IPC targets, and CSS layers. */
+	/** Cleanly stops all active modules (LIFO), clears dormancy state & timers, IPC targets, and CSS layers. */
 	async stop(): Promise<void> {
-		if (!this._running && this.activeOrder.length === 0) return;
+		if (
+			!this._running &&
+			this.activeOrder.length === 0 &&
+			this.dormantModules.size === 0 &&
+			this.dehydrationTimers.size === 0
+		) {
+			return;
+		}
 		this._running = false;
 		this._startedAt = null;
 		this.failedModules.clear();
@@ -2362,14 +2503,350 @@ export class ShellHost {
 	}
 
 	private async teardownAll(): Promise<void> {
+		for (const timer of this.dehydrationTimers.values()) {
+			clearTimeout(timer);
+		}
+		this.dehydrationTimers.clear();
+		for (const dormantId of [...this.dormantModules.keys()]) {
+			this.disarmDormantModule(dormantId);
+		}
+		this.surfaceActiveState.clear();
 		while (this.activeOrder.length > 0) {
 			const id = this.activeOrder[this.activeOrder.length - 1];
 			await this.stopSingleModule(id);
 		}
+		await this.workerHost.stop();
 		this.hostScope?.dispose();
 		this.hostScope = null;
 		this.registry.clear();
 		this.css.dispose();
+	}
+
+	private resolveActivationSentinelPath(
+		id: string,
+		config: HostConfig,
+		activation?: ModuleActivationSpec
+	): string | null {
+		const modOpts = config.modules[id]?.options as Record<string, unknown> | undefined;
+		const override =
+			typeof modOpts?.sentinelPath === 'string' && modOpts.sentinelPath.trim()
+				? modOpts.sentinelPath.trim()
+				: null;
+		const raw = override ?? (typeof activation?.sentinel === 'string' ? activation.sentinel.trim() : '');
+		if (!raw) return null;
+		let expanded = raw;
+		if (expanded === '$XDG_CONFIG_HOME' || expanded.startsWith('$XDG_CONFIG_HOME/')) {
+			const cfgDir = getUserConfigDir();
+			expanded =
+				expanded === '$XDG_CONFIG_HOME'
+					? cfgDir
+					: `${cfgDir}/${expanded.slice('$XDG_CONFIG_HOME/'.length)}`;
+		} else {
+			expanded = expandTilde(expanded);
+		}
+		return normalizePosixPath(expanded);
+	}
+
+	private shouldBootDormantForConfig(
+		id: string,
+		config: HostConfig,
+		activation?: ModuleActivationSpec
+	): boolean {
+		const cfg = config.modules[id];
+		if (!cfg || cfg.enabled === false) return false;
+		if (!activation || activation.mode !== 'on-demand') return false;
+		const opts = cfg.options as Record<string, unknown> | undefined;
+		if (opts?.eager === true || opts?.dormant === false) return false;
+		if (opts?.dormant === true) return true;
+		const sentinelPath = this.resolveActivationSentinelPath(id, config, activation);
+		if (sentinelPath) {
+			const autoOpen = opts?.autoOpen !== false;
+			if (autoOpen && !fileExistsSync(sentinelPath)) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	private resolveBootPartitions(
+		config: HostConfig,
+		preserveActive: boolean
+	): { eagerRootIds: string[]; dormantCandidates: Map<string, ModuleActivationSpec> } {
+		const enabledRoots = getEnabledRootModuleIds(config);
+		const eagerRootIds: string[] = [];
+		const dormantCandidates = new Map<string, ModuleActivationSpec>();
+		for (const id of enabledRoots) {
+			if (preserveActive && this.activeModules.has(id)) {
+				eagerRootIds.push(id);
+				continue;
+			}
+			const activation = this.loader.getManifest(id)?.activation;
+			if (
+				activation?.mode === 'on-demand' &&
+				this.shouldBootDormantForConfig(id, config, activation)
+			) {
+				dormantCandidates.set(id, activation);
+			} else {
+				eagerRootIds.push(id);
+			}
+		}
+		return { eagerRootIds, dormantCandidates };
+	}
+
+	private clearDehydrationTimer(id: string): void {
+		const timer = this.dehydrationTimers.get(id);
+		if (timer !== undefined) {
+			clearTimeout(timer);
+			this.dehydrationTimers.delete(id);
+		}
+	}
+
+	private scheduleDehydrationTimer(id: string, delayMs: number): void {
+		this.clearDehydrationTimer(id);
+		if (!this._running || !Number.isFinite(delayMs) || delayMs <= 0) return;
+		const timer = setTimeout(() => {
+			if (this.dehydrationTimers.get(id) === timer) {
+				this.dehydrationTimers.delete(id);
+			}
+			if (!this._running || !this.activeModules.has(id)) return;
+			if (this.surfaceActiveState.get(id) === true) return;
+			if (this.moduleOpLocks.has(id) || this.dormantModules.get(id)?.hydrating) return;
+			void this.dehydrateModule(id, { reason: 'idle-timeout' }).catch((err) => {
+				this.onWarn(
+					`Idle dehydration failed for "${id}": ${err instanceof Error ? err.message : String(err)}`
+				);
+			});
+		}, delayMs);
+		unrefNodeTimer(timer);
+		this.dehydrationTimers.set(id, timer);
+	}
+
+	private hasActiveDependent(id: string): boolean {
+		for (const other of this.activeModules.values()) {
+			if (other.id === id) continue;
+			if (other.handle.children.includes(id) || other.resolvedNode.deps.includes(id)) {
+				return true;
+			}
+			const depCaps = [
+				...getRequiredCapabilities(other.handle.def),
+				...getOptionalCapabilities(other.handle.def)
+			];
+			for (const cap of depCaps) {
+				if (this.registry.getOwner(normalizeCapabilityKey(cap)) === id) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	private armDormantModule(id: string, activation: ModuleActivationSpec): void {
+		if (this.activeModules.has(id)) return;
+		this.disarmDormantModule(id);
+		const seenTopics = new Set<string>();
+		const triggers: string[] = [];
+		for (const raw of activation.triggers ?? []) {
+			const topic = typeof raw === 'string' ? raw.trim() : '';
+			if (!topic || seenTopics.has(topic)) continue;
+			seenTopics.add(topic);
+			triggers.push(topic);
+		}
+		const record: DormantModuleRecord = {
+			id,
+			activation,
+			triggers,
+			cleanups: [],
+			pendingEvents: [],
+			hydrating: null
+		};
+		const disposeIpc = this.ipc.registerDormantTarget(id, async () => {
+			await this.hydrateModule(id, undefined, 'ipc');
+			return this.activeModules.has(id);
+		});
+		record.cleanups.push(disposeIpc);
+
+		for (const topic of triggers) {
+			const unsub = this.on(topic, (data, ev) => {
+				record.pendingEvents.push({ topic, data, ev });
+				void this.hydrateModule(id, topic, 'event-trigger').catch((err) => {
+					this.onError(`On-demand hydration failed for "${id}" on "${topic}"`, err);
+				});
+			});
+			record.cleanups.push(unsub);
+		}
+		this.dormantModules.set(id, record);
+	}
+
+	private disarmDormantModule(id: string): DormantModuleRecord | undefined {
+		const record = this.dormantModules.get(id);
+		if (!record) return undefined;
+		this.dormantModules.delete(id);
+		for (const fn of record.cleanups) {
+			try {
+				fn();
+			} catch {
+				// ignore cleanup failure
+			}
+		}
+		record.cleanups.length = 0;
+		return record;
+	}
+
+	/**
+	 * Hydrates a dormant `on-demand` module (plus any missing DAG dependencies), replays queued
+	 * triggering events onto the newly started module's listeners, and emits `'host:module-hydrated'`.
+	 */
+	async hydrateModule(
+		id: string,
+		trigger?: string,
+		reason = 'manual'
+	): Promise<ActiveModuleHandle> {
+		if (!this._running) {
+			throw new Error(`Cannot hydrate module "${id}" while host is stopped.`);
+		}
+		return this.withModuleLock(id, async () => {
+			const existing = this.activeModules.get(id);
+			if (existing) {
+				const staleDormant = this.disarmDormantModule(id);
+				if (staleDormant && staleDormant.pendingEvents.length > 0) {
+					this.replayDormantEvents(existing, staleDormant.pendingEvents);
+				}
+				return existing.handle;
+			}
+
+			this.clearDehydrationTimer(id);
+			const cfgEntry = this._config.modules[id];
+			if (cfgEntry?.enabled === false) {
+				this.disarmDormantModule(id);
+				throw new Error(`Cannot hydrate disabled module "${id}" — enable it first.`);
+			}
+			if (!this.loader.hasModule(id)) {
+				this.disarmDormantModule(id);
+				throw new Error(`Cannot hydrate unknown module "${id}".`);
+			}
+
+			const dormantSnapshot = this.dormantModules.get(id);
+			const graph = await resolveModuleGraph({
+				config: this._config,
+				loader: this.loader,
+				registry: this.registry,
+				rootModuleIds: [id],
+				onWarn: this.onWarn
+			});
+			this.recordQuarantined(graph.failedModules);
+			this.throwIfQuarantined(graph, id);
+
+			for (const node of graph.orderedModules) {
+				if (!this.activeModules.has(node.id)) {
+					if (node.id !== id) {
+						this.disarmDormantModule(node.id);
+					}
+					try {
+						await this.startResolvedModule(node);
+					} catch (err) {
+						if (node.id === id) {
+							this.disarmDormantModule(id);
+						}
+						throw err;
+					}
+				}
+				this.failedModules.delete(node.id);
+			}
+
+			const finalizedDormant = this.disarmDormantModule(id) ?? dormantSnapshot;
+			const activeRec = this.activeModules.get(id);
+			if (!activeRec) {
+				throw new Error(`Module "${id}" did not activate after hydrateModule().`);
+			}
+
+			const queued = finalizedDormant?.pendingEvents
+				? finalizedDormant.pendingEvents.splice(0, finalizedDormant.pendingEvents.length)
+				: [];
+			if (queued.length > 0) {
+				this.replayDormantEvents(activeRec, queued);
+			}
+
+			const effectiveTrigger = trigger ?? queued[0]?.topic;
+			this.failedModules.delete(id);
+			this.emit('host:module-hydrated', {
+				id,
+				...(effectiveTrigger ? { trigger: effectiveTrigger } : {}),
+				...(reason ? { reason } : {})
+			});
+			return activeRec.handle;
+		});
+	}
+
+	private replayDormantEvents(
+		rec: InternalActiveModule,
+		queued: readonly { topic: string; data: any; ev: EventHandle<any> }[]
+	): void {
+		for (const item of queued) {
+			if (item.ev && typeof item.ev === 'object' && rec.deliveredEvents.has(item.ev)) {
+				continue;
+			}
+			const handlers = rec.eventHandlers.get(item.topic);
+			if (!handlers || handlers.size === 0) continue;
+			if (item.ev && typeof item.ev === 'object') {
+				rec.deliveredEvents.add(item.ev);
+			}
+			for (const fn of [...handlers]) {
+				try {
+					fn(item.data, item.ev);
+				} catch (err) {
+					this.recordModuleFault(rec.id, err, 'event', false);
+				}
+			}
+		}
+	}
+
+	/**
+	 * Stops an active `on-demand` module once idle, sweeps orphaned dependencies, re-arms dormant
+	 * activators, increments `dehydratedCount`, and emits `'host:module-dehydrated'`.
+	 */
+	async dehydrateModule(
+		id: string,
+		opts: { reason?: string; force?: boolean } = {}
+	): Promise<boolean> {
+		const reason = opts.reason ?? 'manual';
+		return this.withModuleLock(id, async () => {
+			this.clearDehydrationTimer(id);
+			const rec = this.activeModules.get(id);
+			if (!rec || !this._running) return false;
+
+			const activation =
+				rec.resolvedNode.loaded.def.activation ?? this.loader.getManifest(id)?.activation;
+			if (activation?.mode !== 'on-demand') {
+				if (reason === 'idle-timeout') return false;
+				throw new Error(
+					`Module "${id}" does not opt into activation.mode = "on-demand" and cannot be dehydrated.`
+				);
+			}
+
+			if (this.protectedModules.has(id)) {
+				if (reason === 'idle-timeout') return false;
+				throw new Error(`Security policy forbids dehydrating protected module "${id}".`);
+			}
+
+			if (this.hasActiveDependent(id)) {
+				return false;
+			}
+
+			if (!opts.force && reason === 'idle-timeout' && this.surfaceActiveState.get(id) === true) {
+				return false;
+			}
+
+			await this.stopSingleModule(id);
+			await this.sweepOrphanedModules();
+			this._dehydratedCount += 1;
+
+			if (this._running && this._config.modules[id]?.enabled !== false) {
+				this.armDormantModule(id, activation);
+			}
+
+			this.emit('host:module-dehydrated', { id, reason });
+			return true;
+		});
 	}
 
 	private async startResolvedModule(
@@ -2384,6 +2861,9 @@ export class ShellHost {
 			this.onError(`Module "${node.id}" cleanup error`, err)
 		);
 		const pendingAsyncCleanups: Promise<void>[] = [];
+		const eventHandlers = new Map<string, Set<EventListener<any>>>();
+		const deliveredEvents = new WeakSet<EventHandle<any>>();
+		this.surfaceActiveState.delete(node.id);
 
 		const ctx: ModuleContext<Record<string, unknown>> = {
 			id: node.id,
@@ -2433,6 +2913,24 @@ export class ShellHost {
 					this.protectedModules.delete(node.id);
 				}
 			},
+			setSurfaceActive: (active: boolean) => {
+				const isActive = Boolean(active);
+				this.surfaceActiveState.set(node.id, isActive);
+				if (isActive) {
+					this.clearDehydrationTimer(node.id);
+					return;
+				}
+				const activation =
+					def.activation ?? this.loader.getManifest(node.id)?.activation;
+				const delayMs = activation?.dehydrateAfterMs ?? 0;
+				if (
+					activation?.mode === 'on-demand' &&
+					Number.isFinite(delayMs) &&
+					delayMs > 0
+				) {
+					this.scheduleDehydrationTimer(node.id, delayMs);
+				}
+			},
 			on: ((
 				event: string,
 				listener: (data: any, ev: EventHandle<any>) => void | boolean,
@@ -2451,7 +2949,32 @@ export class ShellHost {
 						this.recordModuleFault(node.id, err, 'event', false);
 					}
 				};
-				const unsub = this.on(event, guardedListener, opts);
+				if (opts?.hook) {
+					const unsubHook = this.on(event, guardedListener, opts);
+					modScope.add(unsubHook);
+					return unsubHook;
+				}
+				const wrappedListener: EventListener<any> = (data, ev) => {
+					if (ev && typeof ev === 'object') {
+						deliveredEvents.add(ev);
+					}
+					return guardedListener(data, ev);
+				};
+				let bucket = eventHandlers.get(event);
+				if (!bucket) {
+					bucket = new Set();
+					eventHandlers.set(event, bucket);
+				}
+				bucket.add(wrappedListener);
+				const rawUnsub = this.on(event, wrappedListener, opts);
+				const unsub = () => {
+					rawUnsub();
+					const b = eventHandlers.get(event);
+					if (b) {
+						b.delete(wrappedListener);
+						if (b.size === 0) eventHandlers.delete(event);
+					}
+				};
 				modScope.add(unsub);
 				return unsub;
 			}) as ModuleContext<Record<string, unknown>>['on'],
@@ -2644,13 +3167,34 @@ export class ShellHost {
 			},
 			reportFault: (err: unknown, phase: 'render' | 'event' | 'ipc' | 'runtime' = 'runtime') => {
 				this.recordModuleFault(node.id, err, phase, true);
-			}
+			},
+			worker: this.workerHost.createScopedBridge(node.id, modScope)
 		};
 		modScope.add(() => {
 			this.protectedModules.delete(node.id);
 		});
 
 		try {
+			const manifestRuntime = (this.loader.getManifest(node.id)?.runtime ?? def.runtime) === 'worker';
+			if (manifestRuntime) {
+				const workerEntry = resolveModuleWorkerEntry(node.id, node.loaded.path, this.distDir);
+				if (workerEntry) {
+					try {
+						const loadedWorker = await this.workerHost.loadModule(node.id, workerEntry);
+						if (loadedWorker) {
+							modScope.add(() => {
+								void this.workerHost.unloadModule(node.id);
+							});
+						}
+					} catch (err) {
+						this.onWarn(
+							`Module "${node.id}" worker startup failed (falling back in-process): ${err instanceof Error ? err.message : String(err)}`
+						);
+					}
+				} else {
+					this.onWarn(`Module "${node.id}" declares runtime="worker" but no worker.mjs was found; running in-process.`);
+				}
+			}
 			if (def.style) {
 				const rawStyle = def.style();
 				const cssText = isPromiseLike<string>(rawStyle)
@@ -2729,7 +3273,9 @@ export class ShellHost {
 			pendingAsyncCleanups,
 			configFingerprint: stableFingerprint(node.config),
 			fromPath: this._config.modules[node.id]?.from,
-			autoResolved: node.autoResolved
+			autoResolved: node.autoResolved,
+			eventHandlers,
+			deliveredEvents
 		};
 
 		this.activeModules.set(node.id, record);
@@ -2759,6 +3305,8 @@ export class ShellHost {
 	}
 
 	private async stopSingleModule(id: string): Promise<void> {
+		this.clearDehydrationTimer(id);
+		this.surfaceActiveState.delete(id);
 		const record = this.activeModules.get(id);
 		if (!record) return;
 
@@ -2883,10 +3431,13 @@ export class ShellHost {
 			}
 			const prevRecord = this.activeModules.get(id);
 			const wasActive = Boolean(prevRecord);
+			const wasDormant = this.dormantModules.has(id);
 			const cfgEntry = this._config.modules[id];
-			if (!wasActive && !cfgEntry) {
+			if (!wasActive && !wasDormant && !cfgEntry) {
 				throw new Error(`Cannot reload unknown module "${id}": it is not active or configured.`);
 			}
+			this.clearDehydrationTimer(id);
+			this.disarmDormantModule(id);
 
 			const prevIdx = this.activeOrder.indexOf(id);
 
@@ -3003,6 +3554,7 @@ export class ShellHost {
 		this.throwIfQuarantined(graph, id);
 
 		for (const node of graph.orderedModules) {
+			this.disarmDormantModule(node.id);
 			if (!this.activeModules.has(node.id)) {
 				await this.startResolvedModule(node);
 			}
@@ -3031,9 +3583,10 @@ export class ShellHost {
 			}
 			const prev = this._config.modules[id];
 			const wasActive = this.activeModules.has(id);
+			const wasDormant = this.dormantModules.has(id);
 			const wasFailed = this.failedModules.has(id);
 			this.loader.invalidateCache();
-			if (prev || wasActive || wasFailed || this.loader.hasModule(id)) {
+			if (prev || wasActive || wasDormant || wasFailed || this.loader.hasModule(id)) {
 				this._config.modules[id] = {
 					enabled: false,
 					...(prev?.from ? { from: prev.from } : {}),
@@ -3041,6 +3594,9 @@ export class ShellHost {
 				};
 			}
 
+			this.clearDehydrationTimer(id);
+			this.disarmDormantModule(id);
+			this.surfaceActiveState.delete(id);
 			this.failedModules.delete(id);
 			await this.stopSingleModule(id);
 			await this.sweepOrphanedModules();
@@ -3067,10 +3623,12 @@ export class ShellHost {
 			return;
 		}
 
+		const { eagerRootIds, dormantCandidates } = this.resolveBootPartitions(nextConfig, true);
 		const nextGraph = await resolveModuleGraph({
 			config: nextConfig,
 			loader: this.loader,
 			registry: this.registry,
+			rootModuleIds: eagerRootIds,
 			onWarn: this.onWarn
 		});
 
@@ -3078,6 +3636,12 @@ export class ShellHost {
 
 		if (prevThemeFp !== nextThemeFp) {
 			await this.css.applyTheme(this._config.theme);
+		}
+
+		for (const dormantId of [...this.dormantModules.keys()]) {
+			if (!dormantCandidates.has(dormantId) || nextGraph.moduleMap.has(dormantId)) {
+				this.disarmDormantModule(dormantId);
+			}
 		}
 
 		// 1. Stop modules no longer in the resolved graph (LIFO)
@@ -3150,6 +3714,19 @@ export class ShellHost {
 			} catch (err) {
 				const errorMsg = err instanceof Error ? err.message : String(err);
 				this.recordModuleFailure(node, 'start-error', errorMsg, failedIds, failedCapabilities, err);
+			}
+		}
+
+		for (const [dormantId, activation] of dormantCandidates) {
+			if (
+				nextGraph.moduleMap.has(dormantId) ||
+				this.activeModules.has(dormantId) ||
+				this.failedModules.has(dormantId)
+			) {
+				continue;
+			}
+			if (!this.dormantModules.has(dormantId)) {
+				this.armDormantModule(dormantId, activation);
 			}
 		}
 
@@ -3257,6 +3834,8 @@ export {
 	type LoadSource,
 	type ManifestBinaryDep,
 	type ManifestDbusDep,
+	type ModuleActivationMode,
+	type ModuleActivationSpec,
 	type ModuleBehavior,
 	type ModuleBuildSpec,
 	type ModuleContext,
@@ -3407,7 +3986,8 @@ export {
 	getEnvModuleRoots,
 	getUserCacheDir,
 	getUserConfigDir,
-	getUserDataDir
+	getUserDataDir,
+	unrefNodeTimer
 } from './env.ts';
 
 export {
@@ -3491,3 +4071,18 @@ export {
 	type UserspaceModuleWatcherOptions,
 	type WatchDirFn
 } from './module-watcher.ts';
+
+export {
+	SauceCoreWorkerHost,
+	resolveModuleWorkerEntry,
+	type SauceCoreWorkerHostOptions,
+	type WorkerChildProcess,
+	type WorkerProcessAdapter
+} from './worker-host.ts';
+
+export type {
+	WorkerRuntimeBridge,
+	WorkerRuntimeStatus,
+	WorkerEventMessage,
+	WorkerRpcHandler
+} from './types.ts';

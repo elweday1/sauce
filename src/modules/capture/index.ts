@@ -8,6 +8,64 @@ import { defineSettings, owned, type ModuleBehavior, type ModuleContext } from '
 import { captureEngine } from './capture-engine.svelte.ts';
 import { TRANSLATE_LANGUAGES } from './translate.ts';
 
+function isCaptureSurfaceActive(): boolean {
+	return Boolean(
+		captureEngine.toolbarOpen ||
+			captureEngine.countdownRemaining > 0 ||
+			captureEngine.recording ||
+			captureEngine.thumbnail !== null ||
+			captureEngine.feedback !== null ||
+			captureEngine.pinnedSnips.length > 0 ||
+			captureEngine.lensUploading
+	);
+}
+
+function watchCaptureFields(
+	fields: readonly (keyof typeof captureEngine)[],
+	onChange: () => void
+): () => void {
+	const restores: Array<() => void> = [];
+	const proto = Object.getPrototypeOf(captureEngine) as object | null;
+	for (const key of fields) {
+		const ownDesc = Object.getOwnPropertyDescriptor(captureEngine, key);
+		const protoDesc = proto ? Object.getOwnPropertyDescriptor(proto, key) : undefined;
+		if (protoDesc && protoDesc.configurable && (protoDesc.get || protoDesc.set)) {
+			Object.defineProperty(captureEngine, key, {
+				configurable: true,
+				enumerable: protoDesc.enumerable,
+				...(protoDesc.get ? { get: () => protoDesc.get!.call(captureEngine) } : {}),
+				...(protoDesc.set
+					? {
+							set: (value: unknown) => {
+								protoDesc.set!.call(captureEngine, value);
+								onChange();
+							}
+						}
+					: {})
+			});
+			restores.push(() => {
+				if (ownDesc) Object.defineProperty(captureEngine, key, ownDesc);
+				else Reflect.deleteProperty(captureEngine, key);
+			});
+		} else if (ownDesc && ownDesc.configurable && 'value' in ownDesc && ownDesc.writable) {
+			let current = ownDesc.value;
+			Object.defineProperty(captureEngine, key, {
+				configurable: true,
+				enumerable: ownDesc.enumerable,
+				get: () => current,
+				set: (value: unknown) => {
+					current = value;
+					onChange();
+				}
+			});
+			restores.push(() => Object.defineProperty(captureEngine, key, ownDesc));
+		}
+	}
+	return () => {
+		for (let i = restores.length - 1; i >= 0; i--) restores[i]!();
+	};
+}
+
 export const captureModule: ModuleBehavior = {
 	surfaces: {
 		overlay: () => import('./CaptureOverlay.svelte'),
@@ -131,7 +189,22 @@ export const captureModule: ModuleBehavior = {
 	}),
 
 	start(ctx: ModuleContext) {
+		const syncSurface = () => {
+			ctx.setSurfaceActive?.(isCaptureSurfaceActive());
+		};
 		const unbind = captureEngine.bindContext(ctx);
+		const unwatch = watchCaptureFields(
+			[
+				'toolbarOpen',
+				'countdownRemaining',
+				'recording',
+				'thumbnail',
+				'feedback',
+				'pinnedSnips',
+				'lensUploading'
+			],
+			syncSurface
+		);
 		const handleOpen = (payload: unknown) => {
 			const opts =
 				payload && typeof payload === 'object'
@@ -177,12 +250,14 @@ export const captureModule: ModuleBehavior = {
 		const offStopRec = ctx.on('capture:stop-recording', () => {
 			captureEngine.stopRecording();
 		});
+		syncSurface();
 		return () => {
 			offOpen();
 			offShellScreenshot();
 			offClose();
 			offCloseAll();
 			offStopRec();
+			unwatch();
 			unbind();
 		};
 	},
