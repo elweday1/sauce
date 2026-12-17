@@ -10,7 +10,7 @@
 	 */
 	import { onDestroy } from 'svelte';
 	import { exec } from '#sys/process';
-	import type { ModuleContext, UiHostContext } from '#host';
+	import type { ModuleContext } from '#host';
 	import {
 		ContextMenu,
 		contextMenuTrigger,
@@ -27,24 +27,6 @@
 		readonly isLight?: boolean;
 		readonly custom?: boolean;
 	}
-
-	type LegacyLauncherHost = UiHostContext & {
-		readonly config?: {
-			readonly modules?: {
-				readonly launcher?: {
-					readonly options?: {
-						readonly command?: unknown;
-					};
-				};
-			};
-		};
-	};
-
-	const FALLBACK_THEME_STYLES: readonly ThemeStyleOption[] = [
-		{ id: 'glass', label: 'Glass', isLight: false },
-		{ id: 'glass-light', label: 'Glass Light', isLight: true },
-		{ id: 'high-contrast', label: 'High Contrast', isLight: false }
-	];
 
 	function readGlobalThemeSnapshot(): unknown {
 		return (globalThis as Record<string, unknown>).__SHELL_THEME_SNAPSHOT__;
@@ -63,8 +45,6 @@
 	}
 
 	function formatStyleLabel(id: string): string {
-		const known = FALLBACK_THEME_STYLES.find((s) => s.id === id);
-		if (known) return known.label;
 		return id
 			.replace(/[-_]+/g, ' ')
 			.replace(/\b\w/g, (ch) => ch.toUpperCase());
@@ -86,12 +66,12 @@
 			readNonEmptyString(obj?.activeStyle) ??
 			readNonEmptyString(snapObj?.style) ??
 			readNonEmptyString(snapObj?.activeStyle) ??
-			'glass';
+			'';
 
 		const rawStyles = readStyleArray(obj) ?? readStyleArray(snapObj);
 
 		if (!rawStyles || rawStyles.length === 0) {
-			return { activeStyle, styles: [...FALLBACK_THEME_STYLES], hasStylesList: false };
+			return { activeStyle, styles: [], hasStylesList: false };
 		}
 
 		const styles: ThemeStyleOption[] = [];
@@ -119,19 +99,17 @@
 
 		return {
 			activeStyle,
-			styles: styles.length > 0 ? styles : [...FALLBACK_THEME_STYLES],
+			styles,
 			hasStylesList: styles.length > 0
 		};
 	}
 
 	let {
 		ctx = null,
-		host = null,
 		config,
 		active = false
 	}: {
 		ctx?: ModuleContext<LauncherBtnConfig> | null;
-		host?: LegacyLauncherHost | null;
 		config?: Partial<LauncherBtnConfig>;
 		active?: boolean;
 	} = $props();
@@ -139,7 +117,7 @@
 	const ownCtx = $derived(getLauncherBtnContext());
 	const resolvedCtx = $derived(ctx ?? ownCtx);
 	const mergedConfig = $derived<LauncherBtnConfig>({
-		...(ownCtx?.config ?? (ctx?.id === 'launcher-btn' ? ctx.config : undefined) ?? {}),
+		...(ownCtx?.config ?? (!ownCtx ? ctx?.config : undefined) ?? {}),
 		...(config ?? {})
 	});
 	const compositor = $derived(
@@ -203,16 +181,20 @@
 		let offWmUpdate: (() => void) | null = null;
 		let offWmDispose: (() => void) | null = null;
 		const syncWmOverview = (
-			statePayload?: { backend?: string; overviewOpen?: boolean } | null
+			statePayload?: { overviewOpen?: boolean; overviewSupported?: boolean } | null
 		) => {
 			const supportsOverview = comp
 				? Boolean(comp.overview)
-				: !statePayload?.backend || statePayload.backend === 'niri';
+				: typeof statePayload?.overviewSupported === 'boolean'
+					? statePayload.overviewSupported
+					: false;
 			wmHasOverview = supportsOverview;
 			wmOverviewOpen = supportsOverview && Boolean(statePayload?.overviewOpen);
 		};
 
-		const offWmState = c.on<{ backend?: string; overviewOpen?: boolean }>('wm:state', (d, ev) => {
+		const offWmState = c.on<{ overviewOpen?: boolean; overviewSupported?: boolean }>(
+			'wm:state',
+			(d, ev) => {
 			offWmUpdate?.();
 			offWmDispose?.();
 			syncWmOverview(d);
@@ -242,7 +224,7 @@
 	});
 
 	function resolveCustomCommand(): string[] | null {
-		const raw = mergedConfig.command ?? host?.config?.modules?.launcher?.options?.command;
+		const raw = mergedConfig.command;
 		if (Array.isArray(raw)) {
 			const cleaned = raw
 				.map((part) => (typeof part === 'string' ? part.trim() : ''))
@@ -294,7 +276,7 @@
 
 	function styleMenuIcon(st: ThemeStyleOption): string {
 		if (st.id === 'high-contrast') return 'contrast';
-		if (st.isLight || st.id === 'glass-light' || st.id.endsWith('-light')) return 'light_mode';
+		if (st.isLight || st.id === 'paper' || st.id.endsWith('-light')) return 'light_mode';
 		if (st.custom) return 'palette';
 		return 'blur_on';
 	}
@@ -368,17 +350,21 @@
 				icon: 'view_week',
 				action: () => resolvedCtx?.emit('bar:edit')
 			},
-			{ id: 'sep-theme', label: '', separator: true },
-			{ id: 'hdr-theme', label: 'Theme Style', section: true },
-			...themeStyles.map(
-				(st): ContextMenuItem => ({
-					id: `theme-${st.id}`,
-					label: st.custom ? `${st.label} (Custom)` : st.label,
-					icon: styleMenuIcon(st),
-					checked: activeThemeStyle === st.id,
-					action: () => resolvedCtx?.emit('theme:set-style', { style: st.id, notify: true })
-				})
-			),
+			...(themeStyles.length > 0
+				? [
+						{ id: 'sep-theme', label: '', separator: true } satisfies ContextMenuItem,
+						{ id: 'hdr-theme', label: 'Theme Style', section: true } satisfies ContextMenuItem,
+						...themeStyles.map(
+							(st): ContextMenuItem => ({
+								id: `theme-${st.id}`,
+								label: st.custom ? `${st.label} (Custom)` : st.label,
+								icon: styleMenuIcon(st),
+								checked: activeThemeStyle === st.id,
+								action: () => resolvedCtx?.emit('theme:set-style', { style: st.id, notify: true })
+							})
+						)
+					]
+				: []),
 			{ id: 'sep-session', label: '', separator: true },
 			{ id: 'hdr-session', label: 'Session', section: true },
 			{

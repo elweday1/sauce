@@ -10,7 +10,7 @@
 import type { BrightnessContract } from './deps.types.ts';
 import type { CompositorContract, OutputTransform } from './deps.types.ts';
 import type { NightLightContract } from './deps.types.ts';
-import { defineSettings, live, owned, type ModuleBehavior, type ModuleContext } from '#host';
+import { defineSettings, live, owned, type IpcActionMetaMap, type ModuleBehavior, type ModuleContext } from '#host';
 import { getSharedWmBusClient } from '#ui';
 import { brightnessModule } from './brightness-provider.svelte.ts';
 
@@ -35,13 +35,6 @@ export function brightnessIcon(percent: number): string {
 	if (percent <= 25) return 'brightness_low';
 	if (percent <= 65) return 'brightness_medium';
 	return 'brightness_high';
-}
-
-const ROTATION_CYCLE: readonly OutputTransform[] = ['normal', '90', '180', '270'];
-
-export function nextOutputTransform(current: OutputTransform): OutputTransform {
-	const idx = ROTATION_CYCLE.indexOf(current);
-	return ROTATION_CYCLE[(idx + 1) % ROTATION_CYCLE.length] ?? 'normal';
 }
 
 export function formatTransformLabel(transform: OutputTransform): string {
@@ -356,27 +349,136 @@ export const displaysModule: ModuleBehavior<DisplaysConfig> = {
 			}
 		};
 
-		ctx.registerIpc?.(
-			{
-				set: (raw?: string) => handlers.brightness(raw),
-				brightness: (raw?: string) => handlers.brightness(raw),
-				increment: (delta?: string) => handlers.increment(delta),
-				decrement: (delta?: string) => handlers.decrement(delta),
-				status: () => handlers.status()
+		const displayMeta: IpcActionMetaMap = {
+			brightness: {
+				label: 'Set Brightness',
+				description: 'Set primary display brightness percentage',
+				argsHint: '<0..100>',
+				bindable: true,
+				phrases: ['set brightness', 'screen brightness']
 			},
-			'brightness'
-		);
+			increment: {
+				label: 'Brightness Up',
+				description: 'Increase primary display brightness',
+				argsHint: '[delta]',
+				bindable: true,
+				phrases: ['brightness up', 'brighter']
+			},
+			decrement: {
+				label: 'Brightness Down',
+				description: 'Decrease primary display brightness',
+				argsHint: '[delta]',
+				bindable: true,
+				phrases: ['brightness down', 'dimmer']
+			},
+			'night-light': {
+				label: 'Night Light',
+				description: 'Toggle or set night light warm color filter',
+				argsHint: '[on|off|toggle]',
+				bindable: true,
+				phrases: ['toggle night light', 'night light']
+			},
+			kelvin: {
+				label: 'Set Color Temperature',
+				description: 'Set night light color temperature in Kelvin',
+				argsHint: '<2000..6500>',
+				bindable: true,
+				phrases: ['night light temperature', 'set color temperature']
+			},
+			status: {
+				label: 'Display Status',
+				description: 'Read current brightness, night light, and output state',
+				bindable: false
+			}
+		};
 
-		ctx.registerIpc?.(
-			{
-				toggle: () => handlers['night-light']('toggle'),
-				on: () => handlers['night-light']('on'),
-				off: () => handlers['night-light']('off'),
-				kelvin: (raw?: string) => handlers.kelvin(raw),
-				status: () => handlers.status()
+		const brightnessMeta: IpcActionMetaMap = {
+			set: {
+				label: 'Set Brightness',
+				description: 'Set primary display brightness percentage',
+				argsHint: '<0..100>',
+				bindable: true
 			},
-			'night'
-		);
+			brightness: {
+				label: 'Set Brightness',
+				description: 'Set primary display brightness percentage',
+				argsHint: '<0..100>',
+				bindable: false
+			},
+			increment: {
+				label: 'Brightness Up',
+				description: 'Increase primary display brightness',
+				argsHint: '[delta]',
+				bindable: true
+			},
+			decrement: {
+				label: 'Brightness Down',
+				description: 'Decrease primary display brightness',
+				argsHint: '[delta]',
+				bindable: true
+			},
+			status: {
+				label: 'Brightness Status',
+				description: 'Read current brightness and display status',
+				bindable: false
+			}
+		};
+
+		const nightMeta: IpcActionMetaMap = {
+			toggle: {
+				label: 'Toggle Night Light',
+				description: 'Toggle night light warm color filter',
+				bindable: true
+			},
+			on: {
+				label: 'Night Light On',
+				description: 'Enable night light warm color filter',
+				bindable: true
+			},
+			off: {
+				label: 'Night Light Off',
+				description: 'Disable night light warm color filter',
+				bindable: true
+			},
+			kelvin: {
+				label: 'Set Color Temperature',
+				description: 'Set night light color temperature in Kelvin',
+				argsHint: '<2000..6500>',
+				bindable: true
+			},
+			status: {
+				label: 'Night Light Status',
+				description: 'Read current night light status',
+				bindable: false
+			}
+		};
+
+		if (typeof ctx.registerIpc === 'function') {
+			ctx.registerIpc(handlers, 'displays', displayMeta);
+			ctx.registerIpc(
+				{
+					set: (raw?: string) => handlers.brightness(raw),
+					brightness: (raw?: string) => handlers.brightness(raw),
+					increment: (delta?: string) => handlers.increment(delta),
+					decrement: (delta?: string) => handlers.decrement(delta),
+					status: () => handlers.status()
+				},
+				'brightness',
+				brightnessMeta
+			);
+			ctx.registerIpc(
+				{
+					toggle: () => handlers['night-light']('toggle'),
+					on: () => handlers['night-light']('on'),
+					off: () => handlers['night-light']('off'),
+					kelvin: (raw?: string) => handlers.kelvin(raw),
+					status: () => handlers.status()
+				},
+				'night',
+				nightMeta
+			);
+			return {};
+		}
 
 		return handlers;
 	}

@@ -1,8 +1,7 @@
 import type { InputModeContract } from './deps.types.ts';
-import type { ModuleBehavior, ModuleContext } from '#host';
+import type { IpcActionMetaMap, ModuleBehavior, ModuleContext } from '#host';
 import { findNativeBinary, spawnNdjsonDaemon, type NdjsonDaemonHandle } from '#host/native';
 import {
-	EVDEV_BACKSPACE,
 	purposeToLayout,
 	resolveKeyCommit,
 	type OskKeyDef,
@@ -324,13 +323,6 @@ export function pressOskKey(key: OskKeyDef): void {
 	}
 }
 
-export function deleteBefore(bytes = 1): boolean {
-	return (
-		sendDaemonCommand({ cmd: 'delete_before', bytes: Math.max(1, Math.trunc(bytes)) }) ||
-		sendKeycode(EVDEV_BACKSPACE)
-	);
-}
-
 function handleDaemonMessage(msg: NativeOskEvent): void {
 	if (!msg || typeof msg !== 'object') return;
 	if (msg.type === 'ready') {
@@ -436,8 +428,8 @@ export const oskModule: ModuleBehavior<OskModuleConfig> = {
 		overlay: () => import('./OskOverlay.svelte').then((m) => m.default)
 	},
 	style: () => import('./style.css').then((m) => m.default),
-	ipc() {
-		return {
+	ipc(ctx) {
+		const handlers = {
 			show: () => showOsk(true),
 			hide: () => hideOsk(),
 			toggle: () => toggleOsk(),
@@ -460,6 +452,48 @@ export const oskModule: ModuleBehavior<OskModuleConfig> = {
 				ok: sendKeycode(Number(code ?? 0), Number(mods ?? 0) || 0)
 			})
 		};
+
+		const meta: IpcActionMetaMap = {
+			show: { label: 'Show Keyboard', description: 'Show the on-screen keyboard', bindable: true },
+			hide: { label: 'Hide Keyboard', description: 'Hide the on-screen keyboard', bindable: true },
+			toggle: {
+				label: 'Toggle Keyboard',
+				description: 'Toggle the on-screen keyboard',
+				bindable: true,
+				phrases: ['toggle keyboard', 'on-screen keyboard', 'osk']
+			},
+			status: { label: 'Keyboard Status', description: 'Read current OSK state', bindable: false },
+			setMode: {
+				label: 'Set Keyboard Mode',
+				description: 'Switch between full, split, or toggle mode',
+				argsHint: '<full|split|toggle>',
+				bindable: true
+			},
+			setLayout: {
+				label: 'Set Keyboard Layout',
+				description: 'Switch OSK layout page',
+				argsHint: '<alpha|symbols|symbols2|numeric>',
+				bindable: true
+			},
+			commit: {
+				label: 'Commit Text',
+				description: 'Commit UTF-8 text to focused text input',
+				argsHint: '<text>',
+				bindable: false
+			},
+			key: {
+				label: 'Send Keycode',
+				description: 'Send evdev keycode and modifier bitmask',
+				argsHint: '<keycode> [mods]',
+				bindable: false
+			}
+		};
+
+		if (typeof ctx.registerIpc === 'function') {
+			ctx.registerIpc(handlers, 'osk', meta);
+			return {};
+		}
+		return handlers;
 	}
 };
 

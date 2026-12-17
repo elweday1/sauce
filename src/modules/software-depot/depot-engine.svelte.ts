@@ -94,15 +94,49 @@ class SoftwareDepotEngine {
 	#initialTimer: ReturnType<typeof setTimeout> | null = null;
 	#intervalTimer: ReturnType<typeof setInterval> | null = null;
 	#activeProc: ChildProcess | null = null;
+	#unsubs: Array<() => void> = [];
+	#pendingBackgroundRefresh = false;
 	#cancelled = false;
 	#searchSeq = 0;
 	#logSeq = 0;
+
+	#shouldSkipAutoRefresh(): boolean {
+		const sess = this.ctx?.useOptional<{ locked?: boolean; dpmsOff?: boolean; suspended?: boolean }>(
+			'session'
+		);
+		if (sess?.locked || sess?.dpmsOff || sess?.suspended) return true;
+		const net = this.ctx?.useOptional<{
+			online?: boolean;
+			wifi?: { metered?: boolean } | null;
+			ethernet?: { metered?: boolean } | null;
+		}>('network');
+		if (net && (net.online === false || net.wifi?.metered || net.ethernet?.metered)) return true;
+		return false;
+	}
+
+	#runBackgroundRefresh(): void {
+		if (this.#shouldSkipAutoRefresh()) {
+			this.#pendingBackgroundRefresh = true;
+			return;
+		}
+		this.#pendingBackgroundRefresh = false;
+		void this.refresh(false);
+	}
 
 	start(ctx: ModuleContext): () => void {
 		if (this.#initialTimer !== null) clearTimeout(this.#initialTimer);
 		if (this.#intervalTimer !== null) clearInterval(this.#intervalTimer);
 		this.#initialTimer = null;
 		this.#intervalTimer = null;
+		for (const u of this.#unsubs) {
+			try {
+				u();
+			} catch {
+				// ignore
+			}
+		}
+		this.#unsubs = [];
+		this.#pendingBackgroundRefresh = false;
 
 		this.ctx = ctx;
 		this.#emitActivity =
@@ -121,12 +155,26 @@ class SoftwareDepotEngine {
 				singleton: true
 			}) ?? null;
 
+		if (typeof ctx.on === 'function') {
+			const onWake = () => {
+				if (this.#pendingBackgroundRefresh && !this.#shouldSkipAutoRefresh()) {
+					this.#pendingBackgroundRefresh = false;
+					void this.refresh(false);
+				}
+			};
+			this.#unsubs.push(
+				ctx.on('session:unlocked', onWake),
+				ctx.on('session:resume', onWake),
+				ctx.on('session:idle-resumed', onWake)
+			);
+		}
+
 		this.#initialTimer = setTimeout(() => {
 			this.#initialTimer = null;
-			void this.refresh(false);
+			this.#runBackgroundRefresh();
 		}, 22_000);
 		this.#intervalTimer = setInterval(() => {
-			void this.refresh(false);
+			this.#runBackgroundRefresh();
 		}, CHECK_INTERVAL_MS);
 
 		return () => {
@@ -134,6 +182,16 @@ class SoftwareDepotEngine {
 			if (this.#intervalTimer !== null) clearInterval(this.#intervalTimer);
 			this.#initialTimer = null;
 			this.#intervalTimer = null;
+			this.#pendingBackgroundRefresh = false;
+			this.#searchSeq++;
+			for (const u of this.#unsubs) {
+				try {
+					u();
+				} catch {
+					// ignore
+				}
+			}
+			this.#unsubs = [];
 			this.cancelActiveTask();
 			this.#emitActivity = null;
 			this.#emitToast = null;
@@ -174,9 +232,11 @@ class SoftwareDepotEngine {
 		if (this.checking) return this.updates.length;
 		this.checking = true;
 		try {
-			const sys = await this.#checkDnf();
-			const fp = await this.#checkFlatpak();
-			const fw = await this.#checkFirmware();
+			const [sys, fp, fw] = await Promise.all([
+				this.#checkDnf(),
+				this.#checkFlatpak(),
+				this.#checkFirmware()
+			]);
 			const combined = [...fw, ...fp, ...sys];
 			this.updates = combined;
 			this.lastCheckedMs = Date.now();

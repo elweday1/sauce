@@ -11,7 +11,7 @@
 import { untrack } from 'svelte';
 import type { SessionContract } from './deps.types.ts';
 import { env, icons } from '#sys/desktop';
-import { listDirSync, readText } from '#sys/fs';
+import { listDir, readText } from '#sys/fs';
 import { exec } from '#sys/process';
 import { poll, type ReactiveBox } from '#ui/surface';
 import { resolveBinary } from '#host';
@@ -375,9 +375,9 @@ function resolveDgopBinary(): string | null {
 	return resolveBinary('dgop');
 }
 
-function listDirNames(dirPath: string): string[] {
+async function listDirNames(dirPath: string): Promise<string[]> {
 	try {
-		return listDirSync(dirPath).map((entry) => entry.name);
+		return (await listDir(dirPath)).map((entry) => entry.name);
 	} catch {
 		return [];
 	}
@@ -475,6 +475,15 @@ class SysmonStore {
 
 	bindSession(getter: () => SessionContract | undefined): void {
 		this.#sessionGetter = getter;
+	}
+
+	dispose(): void {
+		if (this.#postActionTimer !== null) {
+			clearTimeout(this.#postActionTimer);
+			this.#postActionTimer = null;
+		}
+		this.#inspectedPid = null;
+		this.#panelRefCount = 0;
 	}
 
 	configure(opts: { pollIntervalMs?: number }): void {
@@ -735,7 +744,7 @@ class SysmonStore {
 		if (this.#cpuTempPath !== undefined) return this.#cpuTempPath;
 		const preferred = ['k10temp', 'coretemp', 'zenpower', 'cpu_thermal', 'acpitz'];
 		const candidates: Array<{ priority: number; path: string }> = [];
-		const hwmons = listDirNames('/sys/class/hwmon').filter((d) => d.startsWith('hwmon'));
+		const hwmons = (await listDirNames('/sys/class/hwmon')).filter((d) => d.startsWith('hwmon'));
 		for (const hw of hwmons) {
 			const nameRaw = await readFileTextAsync(`/sys/class/hwmon/${hw}/name`);
 			if (!nameRaw) continue;
@@ -754,7 +763,7 @@ class SysmonStore {
 
 	async #findCardHwmonTemp(cardBase: string): Promise<string | null> {
 		const hwDir = `${cardBase}/device/hwmon`;
-		const entries = listDirNames(hwDir).filter((d) => d.startsWith('hwmon'));
+		const entries = (await listDirNames(hwDir)).filter((d) => d.startsWith('hwmon'));
 		for (const hw of entries) {
 			const p = `${hwDir}/${hw}/temp1_input`;
 			if ((await readFileTextAsync(p)) !== null) {
@@ -765,7 +774,7 @@ class SysmonStore {
 	}
 
 	async #findHwmonTempByNames(names: readonly string[]): Promise<string | null> {
-		const hwmons = listDirNames('/sys/class/hwmon').filter((d) => d.startsWith('hwmon'));
+		const hwmons = (await listDirNames('/sys/class/hwmon')).filter((d) => d.startsWith('hwmon'));
 		for (const hw of hwmons) {
 			const rawName = await readFileTextAsync(`/sys/class/hwmon/${hw}/name`);
 			if (!rawName) continue;
@@ -780,7 +789,7 @@ class SysmonStore {
 	async #detectGpuBackend(): Promise<GpuBackend> {
 		if (this.#gpuBackend !== null) return this.#gpuBackend;
 
-		const cards = listDirNames('/sys/class/drm')
+		const cards = (await listDirNames('/sys/class/drm'))
 			.filter((d) => /^card\d+$/.test(d))
 			.sort((a, b) => Number(a.slice(4)) - Number(b.slice(4)));
 

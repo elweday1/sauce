@@ -507,6 +507,8 @@ class CaptureModuleEngine {
 	#countdownCancel: (() => void) | null = null;
 	#thumbTimer: ReturnType<typeof setTimeout> | null = null;
 	#feedbackTimer: ReturnType<typeof setTimeout> | null = null;
+	#tempCleanupTimers = new Set<ReturnType<typeof setTimeout>>();
+	#pendingTempUnlinks = new Set<string>();
 	#opening = false;
 	#dismissingCompeting = false;
 	#openGen = 0;
@@ -585,10 +587,33 @@ class CaptureModuleEngine {
 			this.#emitToast = null;
 			this.#emitActivity = null;
 			this.#emitIdleInhibit = null;
-			if (this.recording) this.stopRecording();
+			this.#flushTempUnlinks();
+			if (this.recording) this.stopRecording(true);
 			terminateTrackedWlCopyProcs();
 			if (this.ctx === ctx) this.ctx = null;
 		};
+	}
+
+	#scheduleTempUnlink(path: string, delayMs = 2000): void {
+		if (!path) return;
+		this.#pendingTempUnlinks.add(path);
+		const timer = setTimeout(() => {
+			this.#tempCleanupTimers.delete(timer);
+			this.#pendingTempUnlinks.delete(path);
+			unlinkSafe(path);
+		}, delayMs);
+		this.#tempCleanupTimers.add(timer);
+	}
+
+	#flushTempUnlinks(): void {
+		for (const timer of this.#tempCleanupTimers) {
+			clearTimeout(timer);
+		}
+		this.#tempCleanupTimers.clear();
+		for (const path of this.#pendingTempUnlinks) {
+			unlinkSafe(path);
+		}
+		this.#pendingTempUnlinks.clear();
 	}
 
 	getCompositor(explicitCtx?: ModuleContext): CompositorContract | undefined {
@@ -1802,7 +1827,7 @@ class CaptureModuleEngine {
 		}
 	}
 
-	stopRecording(): boolean {
+	stopRecording(forShutdown = false): boolean {
 		if (!this.recording && !this.#recProc) return false;
 		this.#clearRecTimer();
 		const proc = this.#recProc;
@@ -1820,13 +1845,18 @@ class CaptureModuleEngine {
 		this.elapsedSec = 0;
 		const inhibitHandle = this.#recInhibitHandle;
 		this.#recInhibitHandle = null;
-		inhibitHandle?.dispose('recording-stopped');
+		inhibitHandle?.dispose(forShutdown ? 'module-stopped' : 'recording-stopped');
 		const recHandle = this.#recActivityHandle;
 		this.#recActivityHandle = null;
 		try {
 			proc?.kill('SIGINT');
 		} catch {
 			void execAsync(['pkill', '-INT', '-x', this.#recBin]).catch(() => {});
+		}
+		if (forShutdown) {
+			if (rawPath) this.#scheduleTempUnlink(rawPath, 500);
+			recHandle?.dispose('module-stopped');
+			return true;
 		}
 		if (isGif && rawPath && savedPath) {
 			void this.#convertRecordingToGif(proc, rawPath, savedPath, elapsedSec, recHandle);
@@ -2454,7 +2484,7 @@ class CaptureModuleEngine {
 					this.lens = { ...this.lens, lensUploading: false };
 				}
 			}
-			setTimeout(() => unlinkSafe(upPath), 2000);
+			this.#scheduleTempUnlink(upPath, 2000);
 		}
 	}
 

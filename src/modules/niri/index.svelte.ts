@@ -1086,6 +1086,7 @@ class NiriCompositorProvider implements CompositorContract {
 					backend: 'niri' as const,
 					isFullscreen,
 					overviewOpen,
+					overviewSupported: true,
 					keyboardLayouts,
 					keyboardLayoutIdx,
 					screencasting,

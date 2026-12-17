@@ -18,7 +18,7 @@
 		stepSpring,
 		type SpringState
 	} from '#ui/motion';
-	import { getSurfaceMonitorWorkarea, setFixedChildTransform, setup } from '#ui/surface';
+	import { getSurfaceMonitorWorkarea, setFixedChildTransform, setup, SignalScope } from '#ui/surface';
 	import type { ModuleContext } from '#host';
 	import {
 		getOskState,
@@ -86,8 +86,6 @@
 	let stageChildWidget: any = null;
 	let stopSlideTick: (() => void) | null = null;
 	let stopMapTick: (() => void) | null = null;
-	let mapSigId: number | null = null;
-	let widthSigId: number | null = null;
 	let currentY = 0;
 	const ySpring: SpringState = { value: 0, velocity: 0 };
 	let closing = false;
@@ -135,18 +133,21 @@
 	}
 
 	function handleKeyPointerDown(key: OskKeyDef, ev?: { button?: number }): void {
-		if (closing) return;
+		if (closing || !windowVisible || !osk.visible) return;
 		if (ev?.button !== undefined && ev.button !== 0) return;
+		stopRepeat();
 		setKeyPressed(key.id, true);
 		pressOskKey(key);
 		if (key.repeatable) {
-			stopRepeat();
 			activeRepeatKeyId = key.id;
 			repeatDelayTimer = setTimeout(() => {
 				repeatDelayTimer = null;
-				if (activeRepeatKeyId !== key.id || closing) return;
+				if (activeRepeatKeyId !== key.id || closing || !windowVisible || !osk.visible) {
+					stopRepeat(key.id);
+					return;
+				}
 				repeatIntervalTimer = setInterval(() => {
-					if (activeRepeatKeyId !== key.id || closing) {
+					if (activeRepeatKeyId !== key.id || closing || !windowVisible || !osk.visible) {
 						stopRepeat(key.id);
 						return;
 					}
@@ -330,37 +331,22 @@
 		if (dims.height !== monitorHeight) monitorHeight = dims.height;
 		syncAutoOskMode(dims.width, dims.height);
 
-		if (typeof w.connect === 'function') {
-			mapSigId = w.connect('map', () => handleMapped());
-			widthSigId = w.connect('notify::default-width', () => {
-				const nw = Number(w.get_width?.() ?? 0);
-				if (nw > 0 && nw !== monitorWidth) {
-					monitorWidth = nw;
-					syncAutoOskMode(nw, monitorHeight);
-					syncInputRegion(currentY);
-				}
-			});
-		}
+		const scope = new SignalScope();
+		scope.connect(w, 'map', () => handleMapped());
+		scope.connect(w, 'notify::default-width', () => {
+			const nw = Number(w.get_width?.() ?? 0);
+			if (nw > 0 && nw !== monitorWidth) {
+				monitorWidth = nw;
+				syncAutoOskMode(nw, monitorHeight);
+				syncInputRegion(currentY);
+			}
+		});
 
 		return () => {
+			stopRepeat();
 			cancelMapTick();
 			cancelSlideTick();
-			if (mapSigId !== null) {
-				try {
-					w.disconnect?.(mapSigId);
-				} catch {
-					// ignore
-				}
-				mapSigId = null;
-			}
-			if (widthSigId !== null) {
-				try {
-					w.disconnect?.(widthSigId);
-				} catch {
-					// ignore
-				}
-				widthSigId = null;
-			}
+			scope.dispose();
 			if (winWidget === w) winWidget = null;
 		};
 	});

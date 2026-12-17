@@ -9,6 +9,7 @@
 	 *   and rock-solid `Alt`/`Super` modifier-release commit (including fast taps).
 	 */
 	import { onDestroy, untrack } from 'svelte';
+	import { SvelteMap } from 'svelte/reactivity';
 	import type {
 		AudioContract,
 		AudioStreamInfo,
@@ -19,7 +20,7 @@
 		WindowInfo
 	} from './deps.types.ts';
 	import { clipboard, icons } from '#sys/desktop';
-	import { existsSync } from '#sys/fs';
+	import { exists } from '#sys/fs';
 	import {
 		announce,
 		collectFocusableChildren,
@@ -233,6 +234,30 @@
 			);
 		}
 		return map;
+	});
+
+	const browserTabIconExists = new SvelteMap<string, boolean>();
+	$effect(() => {
+		const pathsToCheck: string[] = [];
+		for (const tab of browserTabByWinId.values()) {
+			const p = tab?.iconPath?.trim() || '';
+			if (p && !browserTabIconExists.has(p) && !pathsToCheck.includes(p)) {
+				pathsToCheck.push(p);
+			}
+		}
+		if (pathsToCheck.length === 0) return;
+		let cancelled = false;
+		void Promise.all(
+			pathsToCheck.map(async (path) => [path, await exists(path)] as const)
+		).then((results) => {
+			if (cancelled) return;
+			for (const [path, ok] of results) {
+				browserTabIconExists.set(path, ok);
+			}
+		});
+		return () => {
+			cancelled = true;
+		};
 	});
 
 	function findBrowserTabForWindow(win: WindowInfo): BrowserTabInfo | null {
@@ -1260,7 +1285,7 @@
 					{@const btIconPath = browserTab?.iconPath?.trim() || null}
 					{@const iconName =
 						(win as { iconName?: string | null }).iconName ||
-						(btIconPath && existsSync(btIconPath) ? btIconPath : null) ||
+						(btIconPath && browserTabIconExists.get(btIconPath) ? btIconPath : null) ||
 						resolveAppIcon(win.appId)}
 					{@const wsLabel = workspaceBadge(win)}
 					{@const audioState = resolveWindowAudioState(win)}
@@ -1681,7 +1706,7 @@
 								disabled={Boolean(item.disabled)}
 								focusable
 								hexpand
-								accessible-role={item.checked !== undefined ? 'menu-item-checkbox' : 'menu-item'}
+								role={item.checked !== undefined ? 'menuitemcheckbox' : 'menuitem'}
 								aria-checked={item.checked}
 								aria-disabled={item.disabled || undefined}
 								onclick={() => {

@@ -307,7 +307,7 @@
 							class="shell-chip sm prayer-day-chip"
 							class:on={isSelected}
 							focusable
-							accessible-role="tab"
+							role="tab"
 							aria-selected={isSelected}
 							aria-label={`${day.shortLabel}, ${day.dateHijri || day.dateGreg}`}
 							onclick={() => (selectedDayIdx = idx)}

@@ -68,7 +68,7 @@ export function resolveIsLightTheme(
 		if (typeof snap.darkMode === 'boolean') return !snap.darkMode;
 		const style = snap.style ?? snap.activeStyle;
 		if (typeof style === 'string' && style.length > 0) {
-			return style === 'glass-light' || style.endsWith('-light');
+			return style === 'paper' || style.endsWith('-light');
 		}
 	}
 	return portalScheme === 'prefer-light';
