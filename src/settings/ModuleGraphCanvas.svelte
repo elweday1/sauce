@@ -74,13 +74,19 @@
 	const graphData = $derived.by(() => {
 		void revision;
 		const activeMap = new Map(host.getActiveModules().map((m) => [m.id, m]));
+		const registeredIds = new Set(host.loader.listRegisteredModules());
 		const failedSet = new Set(
 			host
 				.getFailedModules()
-				.filter((f) => !activeMap.has(f.id))
+				.filter((f) => {
+					if (activeMap.has(f.id)) return false;
+					const cfg = host.config.modules[f.id];
+					if (cfg && cfg.enabled === false) return false;
+					return registeredIds.has(f.id) || Boolean(cfg?.enabled);
+				})
 				.map((f) => f.id)
 		);
-		const allIds = [...new Set([...host.loader.listRegisteredModules(), ...activeMap.keys()])].sort();
+		const allIds = [...new Set([...registeredIds, ...activeMap.keys()])].sort();
 
 		const nodes: GraphNode[] = [];
 		const capToProviders = new Map<string, string[]>();
@@ -292,7 +298,7 @@
 		}
 
 		const byId = new Map(graphData.nodes.map((n) => [n.id, n]));
-		const activeFocus = selectedId ?? hoveredId;
+		const activeFocus = focusNode?.id ?? null;
 		const related = new Set<string>();
 		if (activeFocus) {
 			related.add(activeFocus);
@@ -480,6 +486,12 @@
 	});
 
 	$effect(() => {
+		const nodeIds = new Set(graphData.nodes.map((n) => n.id));
+		if (selectedId && !nodeIds.has(selectedId)) selectedId = null;
+		if (hoveredId && !nodeIds.has(hoveredId)) hoveredId = null;
+	});
+
+	$effect(() => {
 		void desktopStyle.themeRevision;
 		void graphData;
 		void showOptional;
@@ -503,6 +515,7 @@
 			<button
 				class={`m3-seg-btn${activeOnly ? ' active' : ''}`}
 				focusable
+				aria-label="Show active modules only"
 				aria-pressed={activeOnly}
 				onclick={() => (activeOnly = true)}
 			>
@@ -511,6 +524,7 @@
 			<button
 				class={`m3-seg-btn${!activeOnly ? ' active' : ''}`}
 				focusable
+				aria-label="Show all modules"
 				aria-pressed={!activeOnly}
 				onclick={() => (activeOnly = false)}
 			>
@@ -520,6 +534,7 @@
 		<button
 			class={`m3-seg-btn m3-seg-chip${showOptional ? ' active' : ''}`}
 			focusable
+			aria-label="Toggle optional capability links"
 			aria-pressed={showOptional}
 			tooltip="Include optional capability links (dashed lines)"
 			onclick={() => (showOptional = !showOptional)}
@@ -530,6 +545,7 @@
 			<button
 				class="m3-seg-btn m3-seg-chip"
 				focusable
+				aria-label="Clear node selection"
 				tooltip="Clear node selection"
 				onclick={() => (selectedId = null)}
 			>
@@ -600,6 +616,7 @@
 				<button
 					class="shell-confirm-btn"
 					focusable
+					aria-label={`Inspect module ${n.id}`}
 					onclick={() => oninspect?.(n.id)}
 				>
 					<label label="Inspect" />
@@ -636,21 +653,18 @@
 				if (e.key === 'Escape' && selectedId) {
 					e.preventDefault();
 					selectedId = null;
-					canvasWidget?.queue_draw?.();
 					return true;
 				}
 				if (e.key === 'ArrowDown' || e.key === 'ArrowRight') {
 					e.preventDefault();
 					const idx = selectedId ? nodes.findIndex((n) => n.id === selectedId) : -1;
 					selectedId = nodes[(idx + 1) % nodes.length].id;
-					canvasWidget?.queue_draw?.();
 					return true;
 				}
 				if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') {
 					e.preventDefault();
 					const idx = selectedId ? nodes.findIndex((n) => n.id === selectedId) : 0;
 					selectedId = nodes[(idx - 1 + nodes.length) % nodes.length].id;
-					canvasWidget?.queue_draw?.();
 					return true;
 				}
 			}}
@@ -659,19 +673,19 @@
 				const next = hit?.id ?? null;
 				if (next !== hoveredId) {
 					hoveredId = next;
-					canvasWidget?.queue_draw?.();
 				}
 			}}
 			onpointerleave={() => {
 				if (hoveredId !== null) {
 					hoveredId = null;
-					canvasWidget?.queue_draw?.();
 				}
 			}}
 			onclick={(e) => {
 				const hit = hitNode(e.offsetX, e.offsetY);
-				selectedId = hit ? (selectedId === hit.id ? null : hit.id) : null;
-				canvasWidget?.queue_draw?.();
+				const next = hit ? (selectedId === hit.id ? null : hit.id) : null;
+				if (next !== selectedId) {
+					selectedId = next;
+				}
 			}}
 		/>
 	</scrolledwindow>

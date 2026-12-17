@@ -73,7 +73,36 @@
 	const paneCache = new Map<string, any>();
 	const searchHitWidgets = new Map<number, any>();
 	const paneWidgets = new Map<string, any>();
+	const searchHitAttachments = new Map<number, ReturnType<typeof setup>>();
+	const paneBoxAttachments = new Map<string, ReturnType<typeof setup>>();
 	const toasts = createToastController();
+
+	function invalidateModulePanes(moduleId?: string): void {
+		if (!moduleId) return;
+		const prefix = `${moduleId}:`;
+		for (const key of [...paneCache.keys()]) {
+			if (key.startsWith(prefix)) paneCache.delete(key);
+		}
+		let changedLoaded = false;
+		const nextLoaded = { ...loadedPanes };
+		for (const key of Object.keys(nextLoaded)) {
+			if (key.startsWith(prefix)) {
+				delete nextLoaded[key];
+				changedLoaded = true;
+			}
+		}
+		if (changedLoaded) loadedPanes = nextLoaded;
+
+		let changedErrors = false;
+		const nextErrors = { ...paneErrors };
+		for (const key of Object.keys(nextErrors)) {
+			if (key.startsWith(prefix)) {
+				delete nextErrors[key];
+				changedErrors = true;
+			}
+		}
+		if (changedErrors) paneErrors = nextErrors;
+	}
 
 	function refreshThemeBlurState(): void {
 		reduceTransparency = Boolean(host.config.theme.reduceTransparency);
@@ -115,7 +144,15 @@
 		const unsubEn = host.on('host:module-enabled', () => {
 			registryRev++;
 		});
-		const unsubDis = host.on('host:module-disabled', () => {
+		const unsubDis = host.on('host:module-disabled', (ev: any) => {
+			invalidateModulePanes(ev?.id);
+			registryRev++;
+		});
+		const unsubRel = host.on('host:module-reloaded', (ev: any) => {
+			invalidateModulePanes(ev?.id ?? ev?.moduleId);
+			registryRev++;
+		});
+		const unsubFail = host.on('host:module-failed', () => {
 			registryRev++;
 		});
 		const unsubQuar = host.on('host:module-quarantined', () => {
@@ -128,6 +165,8 @@
 			unsubCfg();
 			unsubEn();
 			unsubDis();
+			unsubRel();
+			unsubFail();
 			unsubQuar();
 		};
 	});
@@ -250,7 +289,14 @@
 
 	const failedCount = $derived.by(() => {
 		void registryRev;
-		return host.getFailedModules().length;
+		const activeIds = new Set(host.getActiveModules().map((m) => m.id));
+		const registeredIds = new Set(host.loader.listRegisteredModules());
+		return host.getFailedModules().filter((f) => {
+			if (activeIds.has(f.id)) return false;
+			const cfg = host.config.modules[f.id];
+			if (cfg && cfg.enabled === false) return false;
+			return registeredIds.has(f.id) || Boolean(cfg?.enabled);
+		}).length;
 	});
 
 	function isPlainObject(v: unknown): v is Record<string, unknown> {
@@ -775,6 +821,9 @@
 		winWidget = w;
 		applyA11yToWindow(w);
 		const scope = new SignalScope();
+		let surfScope: SignalScope | null = null;
+		let connectedSurface: any = null;
+		let closeTimer: ReturnType<typeof setTimeout> | null = null;
 		const syncWidth = () => {
 			const allocW = Number(w.get_width?.() ?? w.get_default_size?.()?.[0] ?? 0);
 			if (allocW > 0 && allocW !== winWidth) winWidth = allocW;
@@ -783,15 +832,30 @@
 		scope.connect(w, 'map', () => {
 			syncWidth();
 			const surf = w.get_surface?.();
-			if (surf) {
-				scope.connect(surf, 'notify::width', syncWidth);
+			if (surf && surf !== connectedSurface) {
+				surfScope?.dispose();
+				surfScope = new SignalScope();
+				connectedSurface = surf;
+				surfScope.connect(surf, 'notify::width', syncWidth);
 			}
 		});
 		scope.connect(w, 'close-request', () => {
-			setTimeout(() => onClose?.(), 0);
+			if (closeTimer === null) {
+				closeTimer = setTimeout(() => {
+					closeTimer = null;
+					onClose?.();
+				}, 0);
+			}
 			return true; // defer unmount until GTK4 finishes close-request emission
 		});
 		return () => {
+			if (closeTimer !== null) {
+				clearTimeout(closeTimer);
+				closeTimer = null;
+			}
+			surfScope?.dispose();
+			surfScope = null;
+			connectedSurface = null;
 			scope.dispose();
 			if (winWidget === w) winWidget = null;
 		};
@@ -826,21 +890,33 @@
 	});
 
 	function attachSearchHit(idx: number) {
-		return setup((w: any) => {
-			searchHitWidgets.set(idx, w);
-			return () => {
-				if (searchHitWidgets.get(idx) === w) searchHitWidgets.delete(idx);
-			};
-		});
+		let fn = searchHitAttachments.get(idx);
+		if (!fn) {
+			fn = setup((w: any) => {
+				searchHitWidgets.set(idx, w);
+				return () => {
+					if (searchHitWidgets.get(idx) === w) searchHitWidgets.delete(idx);
+					searchHitAttachments.delete(idx);
+				};
+			});
+			searchHitAttachments.set(idx, fn);
+		}
+		return fn;
 	}
 
 	function attachPaneBox(key: string) {
-		return setup((w: any) => {
-			paneWidgets.set(key, w);
-			return () => {
-				if (paneWidgets.get(key) === w) paneWidgets.delete(key);
-			};
-		});
+		let fn = paneBoxAttachments.get(key);
+		if (!fn) {
+			fn = setup((w: any) => {
+				paneWidgets.set(key, w);
+				return () => {
+					if (paneWidgets.get(key) === w) paneWidgets.delete(key);
+					paneBoxAttachments.delete(key);
+				};
+			});
+			paneBoxAttachments.set(key, fn);
+		}
+		return fn;
 	}
 
 	$effect(() => {

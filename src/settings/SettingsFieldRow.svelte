@@ -1,48 +1,6 @@
-<script lang="ts">
-	/**
-	 * Native Libadwaita Settings Field Row (`src/settings/SettingsFieldRow.svelte`),
-	 * skinned with Sauce Glass CSS tokens (`primitives.css` + `settings/style.css`).
-	 *
-	 * Maps every `SettingFieldKind` onto its native C-backed Libadwaita row:
-	 * - `toggle`  → `<adw-switchrow>`
-	 * - `font`    → `<adw-comborow>` (`enable-search` + live Pango font preview factory)
-	 * - `select`  → `<adw-comborow>` (>4 items) or `<adw-actionrow>` + segmented pills (2–4 items)
-	 * - `action`  → `<adw-actionrow>` (`activatable` + primary button suffix)
-	 * - `slider`  → `<adw-actionrow>` with smooth local draft preview during drag
-	 * - `number`  → `<adw-actionrow>` with crisp `-` / tabular value + unit / `+` stepper
-	 * - `color`   → `<adw-expanderrow>` with swatch preview, native picker, live hex validation, & swatches
-	 * - `path`    → `<adw-actionrow>` with path entry, clear button, format hint, & file/folder picker
-	 * - `text`    → `<adw-actionrow>` with crisp inline entry
-	 */
-	import type { SettingFieldBase } from '#host';
-	import { paths } from '#sys/desktop';
-	import { openFile, pickColor, pickFolder } from '#sys/dialog';
-	import { MatIcon, Slider, type SelectBoxOption } from '#ui';
+<script module lang="ts">
+	import type { SelectBoxOption } from '#ui';
 	import { listSystemFontFamilies } from '#ui/canvas-text';
-	import { attachFontPreviewFactory, ref, setup } from '#ui/surface';
-
-	let {
-		field,
-		value,
-		highlighted = false,
-		highlightSeq = 0,
-		disabled = false,
-		isModified = false,
-		onChange,
-		onReset,
-		onAction
-	}: {
-		field: SettingFieldBase<any>;
-		value: unknown;
-		position?: 'single' | 'first' | 'middle' | 'last';
-		highlighted?: boolean;
-		highlightSeq?: number;
-		disabled?: boolean;
-		isModified?: boolean;
-		onChange: (next: unknown) => void;
-		onReset?: () => void;
-		onAction?: () => void;
-	} = $props();
 
 	const DEFAULT_SWATCHES = [
 		'#60a5fa',
@@ -85,6 +43,52 @@
 		if (BARE_HEX_RE.test(s)) return `#${s}`;
 		return null;
 	}
+</script>
+
+<script lang="ts">
+	/**
+	 * Native Libadwaita Settings Field Row (`src/settings/SettingsFieldRow.svelte`),
+	 * skinned with Sauce Glass CSS tokens (`primitives.css` + `settings/style.css`).
+	 *
+	 * Maps every `SettingFieldKind` onto its native C-backed Libadwaita row:
+	 * - `toggle`  → `<adw-switchrow>`
+	 * - `font`    → `<adw-comborow>` (`enable-search` + live Pango font preview factory)
+	 * - `select`  → `<adw-comborow>` (>4 items) or `<adw-actionrow>` + segmented pills (2–4 items)
+	 * - `action`  → `<adw-actionrow>` (`activatable` + primary button suffix)
+	 * - `slider`  → `<adw-actionrow>` with smooth local draft preview during drag
+	 * - `number`  → `<adw-actionrow>` with crisp `-` / tabular value + unit / `+` stepper
+	 * - `color`   → `<adw-expanderrow>` with swatch preview, native picker, live hex validation, & swatches
+	 * - `path`    → `<adw-actionrow>` with path entry, clear button, format hint, & file/folder picker
+	 * - `text`    → `<adw-actionrow>` with crisp inline entry
+	 */
+	import type { SettingFieldBase } from '#host';
+	import { paths } from '#sys/desktop';
+	import { openFile, pickColor, pickFolder } from '#sys/dialog';
+	import { MatIcon, Slider } from '#ui';
+	import { attachFontPreviewFactory, ref, setup } from '#ui/surface';
+
+	let {
+		field,
+		value,
+		highlighted = false,
+		highlightSeq = 0,
+		disabled = false,
+		isModified = false,
+		onChange,
+		onReset,
+		onAction
+	}: {
+		field: SettingFieldBase<any>;
+		value: unknown;
+		position?: 'single' | 'first' | 'middle' | 'last';
+		highlighted?: boolean;
+		highlightSeq?: number;
+		disabled?: boolean;
+		isModified?: boolean;
+		onChange: (next: unknown) => void;
+		onReset?: () => void;
+		onAction?: () => void;
+	} = $props();
 
 	const rawVal = $derived(value !== undefined ? value : field.defaultValue);
 	const boolVal = $derived(Boolean(value ?? field.defaultValue ?? false));
@@ -171,6 +175,12 @@
 		rowWidget = w;
 		attachFontPreviewFactory(w);
 		return () => {
+			try {
+				w.set_factory?.(null);
+				w.set_list_factory?.(null);
+			} catch {
+				// ignore during teardown
+			}
 			if (rowWidget === w) rowWidget = null;
 		};
 	});
@@ -246,6 +256,9 @@
 	});
 
 	let entryWidget: any = null;
+	const attachEntry = ref((w: any) => {
+		entryWidget = w;
+	});
 
 	function commitEntry(w: any): void {
 		const next = String(w?.get_text?.() ?? '').trim();
@@ -646,7 +659,7 @@
 				/>
 			</button>
 			<entry
-				{@attach ref((w) => (entryWidget = w))}
+				{@attach attachEntry}
 				class={['m3-entry', { invalid: colorHasError }]}
 				width-chars={9}
 				text={draftColor}
@@ -820,7 +833,7 @@
 					{/if}
 					<box class="m3-path-input-box" spacing={4} valign="center">
 						<entry
-							{@attach ref((w) => (entryWidget = w))}
+							{@attach attachEntry}
 							class={['m3-entry', 'm3-path-entry', { invalid: pathInvalid }]}
 							width-chars={20}
 							text={draftPath}
@@ -867,7 +880,7 @@
 				</box>
 			{:else if field.kind === 'text'}
 				<entry
-					{@attach ref((w) => (entryWidget = w))}
+					{@attach attachEntry}
 					class="m3-entry"
 					width-chars={24}
 					text={strVal}
