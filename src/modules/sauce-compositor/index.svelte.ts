@@ -705,7 +705,7 @@ export class SauceCompositorProvider implements CompositorContract {
 						return [];
 					}
 				}
-				return (state.binds ?? []).map((b) => {
+				return (state.keybinds ?? []).map((b) => {
 					const fmt = formatBindAction(b.action);
 					return {
 						combo: b.key,
@@ -1183,11 +1183,11 @@ export class SauceCompositorProvider implements CompositorContract {
 				mouseNaturalScroll: state.input.mouse_natural_scroll
 			});
 		}
-		if (Array.isArray(state.binds)) {
+		if (Array.isArray(state.keybinds)) {
 			this.#emitKeybinds?.({
 				backend: 'sauce-compositor',
 				writable: true,
-				binds: state.binds.map((b) => {
+				binds: state.keybinds.map((b) => {
 					const fmt = formatBindAction(b.action);
 					return {
 						key: b.key,

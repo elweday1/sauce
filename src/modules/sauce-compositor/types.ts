@@ -461,7 +461,7 @@ export interface CompositorState {
 	outputs: OutputConfig[];
 	window_rules: WindowRule[];
 	layer_rules: LayerRule[];
-	binds: BindSpec[];
+	keybinds: BindSpec[];
 	shaders: ShaderConfig;
 	animations: AnimationConfig;
 	glass: GlassConfig;
@@ -477,7 +477,7 @@ export interface StatePatch {
 	outputs?: OutputConfig[];
 	window_rules?: WindowRule[];
 	layer_rules?: LayerRule[];
-	binds?: BindSpec[];
+	keybinds?: BindSpec[];
 	shaders?: ShaderPatch;
 	animations?: AnimationPatch;
 	glass?: GlassPatch;

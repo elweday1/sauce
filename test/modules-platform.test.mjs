@@ -1328,7 +1328,7 @@ test('sauce-compositor: probe dormancy, JSON-RPC state patch/revert/save, NDJSON
 		outputs: [],
 		window_rules: [],
 		layer_rules: [],
-		binds: [
+		keybinds: [
 			{ key: 'Super+Return', action: { SpawnSh: 'foot' }, repeat: true, allow_when_locked: false, cooldown_ms: null },
 			{ key: 'Super+Space', action: { Emit: 'launcher:toggle' }, repeat: false, allow_when_locked: false, cooldown_ms: null }
 		],
@@ -1431,13 +1431,13 @@ test('sauce-compositor: probe dormancy, JSON-RPC state patch/revert/save, NDJSON
 						return;
 					}
 					if (req && typeof req === 'object' && req.AddBind) {
-						committedState.binds.push(req.AddBind);
+						committedState.keybinds.push(req.AddBind);
 						livePreviewState = structuredClone(committedState);
 						pushLine(JSON.stringify({ Ok: 'Handled' }));
 						return;
 					}
 					if (req && typeof req === 'object' && req.RemoveBind) {
-						committedState.binds = committedState.binds.filter((b) => b.key !== req.RemoveBind.key);
+						committedState.keybinds = committedState.keybinds.filter((b) => b.key !== req.RemoveBind.key);
 						livePreviewState = structuredClone(committedState);
 						pushLine(JSON.stringify({ Ok: 'Handled' }));
 						return;
