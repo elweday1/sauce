@@ -67,6 +67,9 @@ export function normalizeShaderSlot(slot: ShaderSlot): ShaderSlotWire {
 		case 'post-process':
 		case 'postprocess':
 			return 'PostProcess';
+		case 'blur-kernel':
+		case 'blurkernel':
+			return 'BlurKernel';
 		default:
 			throw new Error(`Unknown shader slot "${slot}"`);
 	}

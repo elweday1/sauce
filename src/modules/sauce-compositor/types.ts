@@ -380,7 +380,8 @@ export type ShaderSlotWire =
 	| 'Window'
 	| 'UnfocusedWindow'
 	| 'FocusRing'
-	| 'PostProcess';
+	| 'PostProcess'
+	| 'BlurKernel';
 
 export type ShaderSlot =
 	| ShaderSlotWire
@@ -389,7 +390,8 @@ export type ShaderSlot =
 	| 'window'
 	| 'unfocused-window'
 	| 'focus-ring'
-	| 'post-process';
+	| 'post-process'
+	| 'blur-kernel';
 
 export type UniformValue =
 	| { Float: number }
