@@ -23,7 +23,6 @@
 		createSortableList,
 		nativeDropTarget,
 		swipe,
-		type NativeDropPayload,
 		type SortableListController
 	} from '#ui/gestures';
 	import {
@@ -58,6 +57,24 @@
 		type DockAppEntry
 	} from './dock-store.svelte.ts';
 	import type { CompositorOriginRect } from './deps.types.ts';
+	import {
+		collectOriginAppIds,
+		compositeSplitFirst,
+		computeFloatingLabelPosition,
+		computeOriginRectFromBounds,
+		computePopoverMagOffset,
+		computePreviewDimensions,
+		estimateDockItemOutputRect,
+		extractDropTargets,
+		formatDockItemAriaLabel,
+		formatOriginRectSig,
+		getFolderStackLabel,
+		getHotspotSwipeDirection,
+		getRevealTransitionType,
+		isPointerDraggedOutsideDock,
+		parseBoundsResult,
+		pruneRecordKeys
+	} from './dock-geometry.ts';
 	import DockFolderStack from './DockFolderStack.svelte';
 	import { MagneticDockWave } from './magnetic-wave.ts';
 
@@ -80,11 +97,7 @@
 	const isVertical = $derived(dockStore.isVertical);
 	const isTabletMode = $derived(Boolean(a11yStore.current.largeTargets));
 
-	const revealTransitionType = $derived.by(() => {
-		if (cfg.position === 'left') return 'slide-right';
-		if (cfg.position === 'right') return 'slide-left';
-		return 'slide-up';
-	});
+	const revealTransitionType = $derived(getRevealTransitionType(cfg.position));
 
 	const monitorQuery = new MonitorQuery();
 	const monitorTargets = $derived.by<DockMonitorTarget[]>(() => {
@@ -169,12 +182,6 @@
 	const latestEntryByKey = new Map<string, DockAppEntry>();
 	const latestIdxByKey = new Map<string, number>();
 
-	function compositeSplitFirst(key: string): [string, string] {
-		const sep = key.indexOf('\0');
-		if (sep === -1) return [key, ''];
-		return [key.slice(0, sep), key.slice(sep + 1)];
-	}
-
 	function pruneEntryCaches(activeEntryKeys: Set<string>, activeAppIds: Set<string>): void {
 		for (const k of lastScrollMsByEntry.keys()) {
 			if (!activeEntryKeys.has(k)) lastScrollMsByEntry.delete(k);
@@ -210,22 +217,6 @@
 			const [, appId] = compositeSplitFirst(k);
 			if (!activeAppIds.has(appId)) lastReportedOriginSig.delete(k);
 		}
-	}
-
-	function pruneRecordKeys<T>(rec: Record<string, T>, activeKeys: Set<string>): Record<string, T> {
-		let dirty = false;
-		for (const k of Object.keys(rec)) {
-			if (!activeKeys.has(k)) {
-				dirty = true;
-				break;
-			}
-		}
-		if (!dirty) return rec;
-		const next: Record<string, T> = {};
-		for (const k of Object.keys(rec)) {
-			if (activeKeys.has(k)) next[k] = rec[k];
-		}
-		return next;
 	}
 
 	$effect(() => {
@@ -1195,10 +1186,8 @@
 	}
 
 	function applyPopoverMagOffset(widget: any, extraPx = 0): void {
-		const dist = Math.round(cfg.iconSize * 0.28) + extraPx;
-		if (cfg.position === 'left') widget.set_offset?.(dist, 0);
-		else if (cfg.position === 'right') widget.set_offset?.(-dist, 0);
-		else widget.set_offset?.(0, -dist);
+		const { x, y } = computePopoverMagOffset(cfg.position, cfg.iconSize, extraPx);
+		widget.set_offset?.(x, y);
 	}
 
 	function attachPreviewPopover(monKey: string) {
@@ -1239,9 +1228,7 @@
 		}
 		if (hoveredKey === '__trash__') return 'Trash';
 		if (hoveredKey.startsWith('__stack__:')) {
-			const folderPath = hoveredKey.slice('__stack__:'.length);
-			const parts = folderPath.split('/').filter(Boolean);
-			return parts[parts.length - 1] || folderPath || 'Folder';
+			return getFolderStackLabel(hoveredKey.slice('__stack__:'.length));
 		}
 		return latestEntryByKey.get(hoveredKey)?.name ?? null;
 	}
@@ -1253,35 +1240,21 @@
 		const btn = itemButtonWidgets.get(`${monKey}\0${hoveredKey}`);
 		if (!stage || !fixed || !pill || !btn || typeof btn.compute_bounds !== 'function') return;
 		try {
-			const res = btn.compute_bounds(stage);
-			const ok = Array.isArray(res) ? Boolean(res[0]) : false;
-			const bounds = Array.isArray(res) ? res[1] : null;
-			if (!ok || !bounds) return;
-			const bx = Number(bounds.origin?.x ?? bounds.get_x?.() ?? 0);
-			const by = Number(bounds.origin?.y ?? bounds.get_y?.() ?? 0);
-			const bw = Number(bounds.size?.width ?? bounds.get_width?.() ?? 0);
-			const bh = Number(bounds.size?.height ?? bounds.get_height?.() ?? 0);
-			const pillW = Number(pill.get_width?.() ?? 0) || Math.max(48, text.length * 7.5 + 22);
-			const pillH = Number(pill.get_height?.() ?? 0) || 26;
-			const stageW = Number(stage.get_width?.() ?? 0);
-			const stageH = Number(stage.get_height?.() ?? 0);
-
-			let x = 0;
-			let y = 0;
-			const gap = Math.round(cfg.iconSize * 0.48 + 10);
-			if (cfg.position === 'left') {
-				x = Math.round(bx + bw + gap);
-				y = Math.max(2, Math.round(by + bh * 0.5 - pillH * 0.5));
-				if (stageH > pillH + 4) y = Math.min(stageH - pillH - 2, y);
-			} else if (cfg.position === 'right') {
-				x = Math.max(2, Math.round(bx - gap - pillW));
-				y = Math.max(2, Math.round(by + bh * 0.5 - pillH * 0.5));
-				if (stageH > pillH + 4) y = Math.min(stageH - pillH - 2, y);
-			} else {
-				x = Math.max(2, Math.round(bx + bw * 0.5 - pillW * 0.5));
-				if (stageW > pillW + 4) x = Math.min(stageW - pillW - 2, x);
-				y = Math.max(2, Math.round(by - gap - pillH));
-			}
+			const bounds = parseBoundsResult(btn.compute_bounds(stage));
+			if (!bounds) return;
+			const pillWidth = Number(pill.get_width?.() ?? 0) || Math.max(48, text.length * 7.5 + 22);
+			const pillHeight = Number(pill.get_height?.() ?? 0) || 26;
+			const stageWidth = Number(stage.get_width?.() ?? 0);
+			const stageHeight = Number(stage.get_height?.() ?? 0);
+			const { x, y } = computeFloatingLabelPosition({
+				bounds,
+				pillWidth,
+				pillHeight,
+				stageWidth,
+				stageHeight,
+				iconSize: cfg.iconSize,
+				position: cfg.position
+			});
 			setFixedChildTransform(fixed, pill, { x, y, originX: 0, originY: 0 });
 		} catch {
 			// ignore
@@ -1439,38 +1412,20 @@
 			typeof win.get_height === 'function'
 		) {
 			try {
-				const winW = Number(win.get_width() ?? 0);
-				const winH = Number(win.get_height() ?? 0);
-				const res = btn.compute_bounds(win);
-				const ok = Array.isArray(res) ? Boolean(res[0]) : false;
-				const bounds = Array.isArray(res) ? res[1] : null;
-				if (ok && bounds && winW > 0 && winH > 0) {
-					const bx = Number(bounds.origin?.x ?? bounds.get_x?.() ?? 0);
-					const by = Number(bounds.origin?.y ?? bounds.get_y?.() ?? 0);
-					const bw = Number(bounds.size?.width ?? bounds.get_width?.() ?? 0);
-					const bh = Number(bounds.size?.height ?? bounds.get_height?.() ?? 0);
-					if (bw >= 8 && bh >= 8) {
-						let winX = 0;
-						let winY = 0;
-						if (cfg.position === 'bottom') {
-							winX = (meta.width - winW) * 0.5;
-							winY = meta.height - winH;
-						} else if (cfg.position === 'left') {
-							winX = 0;
-							winY = (meta.height - winH) * 0.5;
-						} else if (cfg.position === 'right') {
-							winX = meta.width - winW;
-							winY = (meta.height - winH) * 0.5;
-						}
-						const rect: CompositorOriginRect = {
-							x: winX + bx,
-							y: winY + by,
-							width: bw,
-							height: bh
-						};
-						cachedOriginRects.set(cacheKey, rect);
-						return rect;
-					}
+				const winWidth = Number(win.get_width() ?? 0);
+				const winHeight = Number(win.get_height() ?? 0);
+				const bounds = parseBoundsResult(btn.compute_bounds(win));
+				if (bounds && winWidth > 0 && winHeight > 0 && bounds.width >= 8 && bounds.height >= 8) {
+					const rect = computeOriginRectFromBounds({
+						bounds,
+						winWidth,
+						winHeight,
+						outputWidth: meta.width,
+						outputHeight: meta.height,
+						position: cfg.position
+					});
+					cachedOriginRects.set(cacheKey, rect);
+					return rect;
 				}
 			} catch {
 				// Fall back to cached or estimated slot geometry
@@ -1481,65 +1436,16 @@
 		if (cached) return cached;
 
 		// Slot geometry estimate when the dock hasn't been hovered/revealed yet
-		const total = Math.max(1, latestEntriesRef.entries.length);
-		const idx = Math.max(0, latestIdxByKey.get(entryKey) ?? Math.floor(total * 0.5));
-		const step = cfg.iconSize + 14;
-		if (cfg.position === 'left') {
-			const totalH = total * step;
-			return {
-				x: cfg.margin + 8,
-				y: (meta.height - totalH) * 0.5 + idx * step + 7,
-				width: cfg.iconSize,
-				height: cfg.iconSize
-			};
-		}
-		if (cfg.position === 'right') {
-			const totalH = total * step;
-			return {
-				x: meta.width - cfg.margin - cfg.iconSize - 8,
-				y: (meta.height - totalH) * 0.5 + idx * step + 7,
-				width: cfg.iconSize,
-				height: cfg.iconSize
-			};
-		}
-		const totalW = total * step;
-		return {
-			x: (meta.width - totalW) * 0.5 + idx * step + 7,
-			y: meta.height - cfg.margin - cfg.iconSize - 8,
-			width: cfg.iconSize,
-			height: cfg.iconSize
-		};
-	}
-
-	function collectOriginAppIds(entry: DockAppEntry): string[] {
-		const ids = new Set<string>();
-		const add = (raw?: string | null) => {
-			const clean = String(raw ?? '').trim().replace(/\.desktop$/i, '');
-			if (clean) {
-				ids.add(clean);
-				ids.add(clean.toLowerCase());
-			}
-		};
-		add(entry.key);
-		add(entry.appId);
-		add(entry.desktopId);
-		if (entry.windows.length > 0) {
-			for (const w of entry.windows) add(w.appId);
-		}
-		const desktopStem = String(entry.desktopId ?? entry.appId ?? '')
-			.trim()
-			.replace(/\.desktop$/i, '');
-		const dotIdx = desktopStem.lastIndexOf('.');
-		if (dotIdx >= 0 && dotIdx + 1 < desktopStem.length) {
-			add(desktopStem.slice(dotIdx + 1));
-		}
-		if (entry.name) {
-			const cleanName = entry.name.trim();
-			if (cleanName && !/\s/.test(cleanName)) add(cleanName);
-			const slug = cleanName.toLowerCase().replace(/[^a-z0-9]+/g, '');
-			if (slug.length >= 2) add(slug);
-		}
-		return Array.from(ids);
+		const totalEntries = Math.max(1, latestEntriesRef.entries.length);
+		return estimateDockItemOutputRect({
+			totalEntries,
+			entryIndex: latestIdxByKey.get(entryKey) ?? Math.floor(totalEntries * 0.5),
+			iconSize: cfg.iconSize,
+			margin: cfg.margin,
+			outputWidth: meta.width,
+			outputHeight: meta.height,
+			position: cfg.position
+		});
 	}
 
 	function reportOriginForEntry(
@@ -1551,7 +1457,7 @@
 		if (!facet) return;
 		const rect = computeDockItemOutputRect(monKey, entry.key);
 		const output = getMonitorOutputMeta(monKey).connector ?? undefined;
-		const sig = `${Math.round(rect.x)},${Math.round(rect.y)},${Math.round(rect.width)},${Math.round(rect.height)}`;
+		const sig = formatOriginRectSig(rect);
 		for (const appId of collectOriginAppIds(entry)) {
 			const dedupKey = `${output ?? ''}\0${appId.toLowerCase()}`;
 			if (lastReportedOriginSig.get(dedupKey) !== sig) {
@@ -1584,21 +1490,9 @@
 		let outside = false;
 		if (win && surface && typeof surface.compute_bounds === 'function') {
 			try {
-				const res = surface.compute_bounds(win);
-				const ok = Array.isArray(res) ? Boolean(res[0]) : false;
-				const bounds = Array.isArray(res) ? res[1] : null;
-				if (ok && bounds) {
-					const bx = Number(bounds.origin?.x ?? bounds.get_x?.() ?? 0);
-					const by = Number(bounds.origin?.y ?? bounds.get_y?.() ?? 0);
-					const bw = Number(bounds.size?.width ?? bounds.get_width?.() ?? 0);
-					const pad = 42;
-					if (cfg.position === 'bottom') {
-						outside = y < by - pad;
-					} else if (cfg.position === 'left') {
-						outside = x > bx + bw + pad;
-					} else if (cfg.position === 'right') {
-						outside = x < bx - pad;
-					}
+				const bounds = parseBoundsResult(surface.compute_bounds(win));
+				if (bounds) {
+					outside = isPointerDraggedOutsideDock(cfg.position, bounds, x, y, 42);
 				}
 			} catch {
 				// ignore
@@ -1768,13 +1662,7 @@
 			touchOnly: true,
 			minVelocity: 60,
 			onSwipe: (ev) => {
-				const wanted =
-					cfg.position === 'left'
-						? 'right'
-						: cfg.position === 'right'
-							? 'left'
-							: 'up';
-				if (ev.direction === wanted) {
+				if (ev.direction === getHotspotSwipeDirection(cfg.position)) {
 					cancelHotspotDwell(monKey);
 					revealFromEdge(monKey);
 				}
@@ -1966,35 +1854,6 @@
 		});
 		itemButtonAttachments.set(menuKey, fn);
 		return fn;
-	}
-
-	function extractDropTargets(payload: NativeDropPayload, allowAnyUri = false): string[] {
-		const raw =
-			payload.files.length > 0
-				? payload.files
-				: payload.text
-					? payload.text
-							.split(/\r?\n/)
-							.map((line) => line.trim())
-							.filter(Boolean)
-					: [];
-
-		const out: string[] = [];
-		for (const item of raw) {
-			if (item.startsWith('/')) {
-				out.push(item);
-			} else if (/^file:\/\//i.test(item)) {
-				const stripped = item.replace(/^file:\/\//i, '');
-				try {
-					out.push(decodeURIComponent(stripped));
-				} catch {
-					out.push(stripped);
-				}
-			} else if (allowAnyUri && /^[a-z][a-z0-9+.-]*:\/\//i.test(item)) {
-				out.push(item);
-			}
-		}
-		return out;
 	}
 
 	function cancelSpringLoad(cacheKey: string): void {
@@ -2318,8 +2177,9 @@
 
 		{#if showPreview}
 			{@const visibleWindows = entry.windows.slice(0, 4)}
-			{@const previewW = visibleWindows.length <= 2 ? 228 : 202}
-			{@const previewH = visibleWindows.length <= 2 ? 140 : 124}
+			{@const previewDims = computePreviewDimensions(visibleWindows.length)}
+			{@const previewW = previewDims.width}
+			{@const previewH = previewDims.height}
 			<popover
 				type="context"
 				class="shell-popover dock-preview-popover blur-r-card"
@@ -2429,7 +2289,7 @@
 			hexpand
 			vexpand
 			focusable
-			aria-label={`${entry.name}${entry.runningCount > 0 ? `, ${entry.runningCount} open ${entry.runningCount === 1 ? 'window' : 'windows'}` : ''}${entry.badgeCount > 0 ? `, ${entry.badgeCount} unread` : ''}${entry.progress !== null ? `, ${Math.round(entry.progress * 100)}% progress` : ''}${entry.focused ? ', focused' : ''}${entry.urgent ? ', needs attention' : ''}`}
+			aria-label={formatDockItemAriaLabel(entry)}
 			onclick={() => handleActivate(monKey, entry)}
 			onpointerenter={() => handleItemPointerEnter(monKey, entry.key)}
 			onpointerleave={() => handleItemPointerLeave(monKey, entry.key)}
