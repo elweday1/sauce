@@ -41,6 +41,8 @@ window.shell-column-chrome-window {
 .tab-chrome-shell.docked {
 	border: none;
 	box-shadow: none;
+	background-color: color-mix(in srgb, var(--shell-surface-solid) 88%, transparent);
+	background-image: none;
 }
 
 .tab-chrome-shell.docked.edge-top {
@@ -91,15 +93,13 @@ scrolledwindow.tab-strip-scroll undershoot.right {
 	min-width: 0;
 	padding: 0 4px;
 	border-radius: var(--shell-radius-xs);
-	background-color: color-mix(in srgb, var(--shell-fg) 4%, transparent);
+	background-color: color-mix(in srgb, var(--shell-fg) 10%, transparent);
 	background-image: none;
-	border: 1px solid color-mix(in srgb, var(--shell-fg) 10%, transparent);
+	border: 1px solid color-mix(in srgb, var(--shell-fg) 14%, transparent);
 	box-shadow: none;
 	transition:
 		background-color var(--shell-dur-fast) var(--shell-ease-standard),
-		border-color var(--shell-dur-fast) var(--shell-ease-standard),
-		transform var(--shell-dur-fast) var(--shell-ease-standard),
-		opacity var(--shell-dur-fast) ease;
+		border-color var(--shell-dur-fast) var(--shell-ease-standard);
 }
 
 .tab-pill.pinned-compact {
@@ -124,31 +124,31 @@ scrolledwindow.tab-strip-scroll undershoot.right {
 }
 
 .tab-pill:hover {
-	background-color: color-mix(in srgb, var(--shell-fg) 9%, transparent);
-	border-color: color-mix(in srgb, var(--shell-fg) 18%, transparent);
+	background-color: color-mix(in srgb, var(--shell-fg) 18%, transparent);
+	border-color: color-mix(in srgb, var(--shell-fg) 26%, transparent);
 }
 
 .tab-pill.active {
-	background-color: color-mix(in srgb, var(--shell-fg) 15%, transparent);
-	border-color: color-mix(in srgb, var(--shell-fg) 24%, transparent);
+	background-color: color-mix(in srgb, var(--shell-fg) 24%, transparent);
+	border-color: color-mix(in srgb, var(--shell-fg) 34%, transparent);
 	box-shadow: none;
 }
 
 .tab-pill.active.focused {
-	background-color: color-mix(in srgb, var(--shell-fg) 18%, transparent);
-	border-color: color-mix(in srgb, var(--shell-primary) 48%, color-mix(in srgb, var(--shell-fg) 24%, transparent));
+	background-color: color-mix(in srgb, var(--shell-fg) 28%, transparent);
+	border-color: var(--shell-primary);
 	box-shadow: none;
 }
 
 .tab-chrome-shell.dragging-active .tab-pill:not(.dragging) {
-	opacity: 0.55;
+	opacity: 0.6;
 }
 
 .tab-pill.dragging {
 	opacity: 1;
-	background-color: color-mix(in srgb, var(--shell-primary) 22%, var(--shell-surface-solid));
+	background-color: color-mix(in srgb, var(--shell-primary) 26%, var(--shell-surface-solid));
 	border-color: var(--shell-primary);
-	transform: scale(1.02);
+	transition: none;
 }
 
 .tab-pill.tear-off {

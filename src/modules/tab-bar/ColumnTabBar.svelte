@@ -500,7 +500,8 @@
 					handedOffDrag = false;
 					lastSwapAt = 0;
 					if (tabId !== col.activeWindowId) {
-						void wm.focusWindow(tabId);
+						// Defer focus to onEnd when the pointer isn't dragging so clicks stay snappy
+						// and drags never steal focus mid-reorder.
 					}
 				},
 				onMove: (dx, dy) => {
@@ -511,21 +512,14 @@
 					const totalDx =
 						startIdx >= 0 && currentIdx >= 0 ? dx + (currentIdx - startIdx) * step : dx;
 
-					if (!didDrag && Math.hypot(totalDx, dy) < 8) return;
+					if (!didDrag && Math.hypot(totalDx, dy) < 6) return;
 
 					didDrag = true;
 					draggingTabId = tabId;
 
 					const vDelta = cfg.edge === 'bottom' ? -dy : dy;
-					if (col.tabs.length > 1 && vDelta > 42 && vDelta > Math.abs(totalDx) * 1.4) {
+					if (col.tabs.length > 1 && vDelta > 28 && vDelta > Math.abs(totalDx) * 0.9) {
 						tearOff = true;
-						if (typeof wm.startTabDrag === 'function') {
-							handedOffDrag = true;
-							draggingTabId = null;
-							tearOffTabId = null;
-							void wm.startTabDrag(tabId);
-							return;
-						}
 						tearOffTabId = tabId;
 						return;
 					}
@@ -533,7 +527,7 @@
 					tearOff = false;
 
 					const now = Date.now();
-					if (group.length <= 1 || startIdx < 0 || currentIdx < 0 || now - lastSwapAt < 110) {
+					if (group.length <= 1 || startIdx < 0 || currentIdx < 0 || now - lastSwapAt < 60) {
 						return;
 					}
 
