@@ -149,7 +149,7 @@
 	<popover
 		type="context"
 		{@attach attachPop}
-		class="shell-popover shell-ctx-popover blur-r-card"
+		class="shell-popover shell-ctx-popover"
 		{autohide}
 		has-arrow={false}
 		{onpointerenter}
