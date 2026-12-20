@@ -1334,7 +1334,6 @@ test('sauce-compositor: probe dormancy, JSON-RPC state patch/revert/save, NDJSON
 		],
 		shaders: { window_open: null, window_close: null, window_resize: null, backdrop: null, surface: null },
 		animations: { off: false, slowdown: 1.0 },
-		glass: { enabled: true, passes: 3, offset: 3.0, noise: 0.02, saturation: 1.5 },
 		prefer_no_csd: true,
 		environment: {},
 		spawn_at_startup: []

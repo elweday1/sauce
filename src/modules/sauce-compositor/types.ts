@@ -439,22 +439,6 @@ export interface AnimationPatch {
 	slowdown?: number;
 }
 
-export interface GlassConfig {
-	enabled: boolean;
-	passes: number;
-	offset: number;
-	noise: number;
-	saturation: number;
-}
-
-export interface GlassPatch {
-	enabled?: boolean;
-	passes?: number;
-	offset?: number;
-	noise?: number;
-	saturation?: number;
-}
-
 export interface CompositorState {
 	layout: LayoutConfig;
 	input: InputConfig;
@@ -464,7 +448,6 @@ export interface CompositorState {
 	keybinds: BindSpec[];
 	shaders: ShaderConfig;
 	animations: AnimationConfig;
-	glass: GlassConfig;
 	prefer_no_csd: boolean;
 	environment: Record<string, string | null>;
 	spawn_at_startup: string[][];
@@ -480,7 +463,6 @@ export interface StatePatch {
 	keybinds?: BindSpec[];
 	shaders?: ShaderPatch;
 	animations?: AnimationPatch;
-	glass?: GlassPatch;
 	prefer_no_csd?: boolean;
 	environment?: Record<string, string | null>;
 }
