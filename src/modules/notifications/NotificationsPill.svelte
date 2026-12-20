@@ -9,13 +9,13 @@
 	 * - Middle-click (`Gtk.GestureClick` button 2) toggles Do Not Disturb immediately.
 	 */
 	import { announce } from '#ui/a11y';
-	import { animatePopover } from '#ui/motion';
 	import { setup } from '#ui/surface';
 	import type { ModuleContext } from '#host';
 	import {
 		ContextMenu,
 		contextMenuTrigger,
 		MatIcon,
+		PillPopover,
 		type ContextMenuApi,
 		type ContextMenuItem
 	} from '#ui';
@@ -189,9 +189,14 @@
 		};
 	});
 
-	const attachPopover = setup((w: any) => {
+	let popUnregister: (() => void) | null = null;
+
+	function handlePopoverBind(w: any | null): void {
+		popUnregister?.();
+		popUnregister = null;
 		popWidget = w;
-		const unregister = notifStore.registerPillController({
+		if (!w) return;
+		popUnregister = notifStore.registerPillController({
 			open: () => w.popup?.(),
 			close: () => w.popdown?.(),
 			toggle: () => {
@@ -200,11 +205,7 @@
 			},
 			isOpen: () => Boolean(w.get_visible?.())
 		});
-		return () => {
-			unregister();
-			if (popWidget === w) popWidget = null;
-		};
-	});
+	}
 </script>
 
 {#if hasSharedPopover}
@@ -292,17 +293,18 @@
 			{/if}
 		</box>
 
-		<popover
-			{@attach animatePopover()}
-			{@attach attachPopover}
-			class="shell-popover"
+		<PillPopover
+			eager
+			bind:open={popOpen}
 			position="bottom"
-			has-arrow={false}
+			hasArrow={false}
+			trapFocus={false}
+			onbind={handlePopoverBind}
 			onmap={() => {
 				popOpen = true;
 				notifs?.markRead?.();
 			}}
-			onclosed={() => {
+			onclose={() => {
 				popOpen = false;
 			}}
 		>
@@ -312,6 +314,6 @@
 				active={popOpen}
 				onclose={() => popWidget?.popdown?.()}
 			/>
-		</popover>
+		</PillPopover>
 	</menubutton>
 {/if}

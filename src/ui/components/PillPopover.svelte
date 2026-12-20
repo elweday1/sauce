@@ -5,9 +5,10 @@
 	 * Consolidates the repeated `<popover>` + `animatePopover` + `focusTrap` + `shell-popover`
 	 * pattern shared across bar pill and tile applets.
 	 *
-	 * - TRUE LAZY MOUNTING: renders zero GTK4 widgets while `open` is `false`.
-	 * - Calls `popup()` on the next microtask after mount so GTK positions it against the parent.
-	 * - Supports `bind:open` for declarative control, plus optional `onbind` for imperative `popdown()`.
+	 * - TRUE LAZY MOUNTING (default): renders zero GTK4 widgets while `open` is `false`.
+	 * - Optional `eager` mode: always mounts `<popover>` so GTK `<menubutton>` owns its child popover lifecycle.
+	 * - Calls `popup()` on the next microtask after mount (lazy mode) so GTK positions it against the parent.
+	 * - Supports `bind:open` for declarative control, plus optional `onmap`/`onclose`/`onbind` hooks.
 	 */
 	import type { Snippet } from 'svelte';
 	import {
@@ -21,6 +22,7 @@
 
 	let {
 		open = $bindable(false),
+		eager = false,
 		position = 'bottom',
 		autohide = true,
 		hasArrow = false,
@@ -32,11 +34,13 @@
 		autoFocus = true,
 		restoreFocus = true,
 		ariaLabel,
+		onmap,
 		onclose,
 		onbind,
 		children
 	}: {
 		open?: boolean;
+		eager?: boolean;
 		position?: PillPopoverPosition;
 		autohide?: boolean;
 		hasArrow?: boolean;
@@ -48,6 +52,7 @@
 		autoFocus?: boolean;
 		restoreFocus?: boolean;
 		ariaLabel?: string;
+		onmap?: () => void;
 		onclose?: () => void;
 		onbind?: (widget: any | null) => void;
 		children?: Snippet;
@@ -58,6 +63,11 @@
 	const resolvedClass = $derived(
 		className.trim() ? `shell-popover ${className.trim()}` : 'shell-popover'
 	);
+
+	function handleMap(): void {
+		if (eager && !open) open = true;
+		onmap?.();
+	}
 
 	function handleClosed(): void {
 		if (open) open = false;
@@ -96,9 +106,11 @@
 	const attachPopover = setup((widget: any) => {
 		popoverWidget = widget;
 		onbind?.(widget);
-		queueMicrotask(() => {
-			if (open && popoverWidget === widget) widget.popup?.();
-		});
+		if (!eager) {
+			queueMicrotask(() => {
+				if (open && popoverWidget === widget) widget.popup?.();
+			});
+		}
 		return () => {
 			if (popoverWidget === widget) {
 				popoverWidget = null;
@@ -108,7 +120,7 @@
 	});
 </script>
 
-{#if open}
+{#if eager || open}
 	<popover
 		{@attach attachAnim}
 		{@attach attachPopover}
@@ -118,6 +130,7 @@
 		{position}
 		has-arrow={hasArrow}
 		aria-label={ariaLabel}
+		onmap={handleMap}
 		onclosed={handleClosed}
 	>
 		{@render children?.()}

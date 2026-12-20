@@ -1,13 +1,13 @@
 <script lang="ts">
 	import type { TrayContract, TrayItemInfo } from './types.ts';
 	import { announce } from '#ui/a11y';
-	import { animatePopover } from '#ui/motion';
 	import { setup } from '#ui/surface';
 	import type { ModuleContext } from '#host';
 	import {
 		contextMenuTrigger,
 		DBusMenuPopover,
 		MatIcon,
+		PillPopover,
 		TrayIcon,
 		type DBusMenuApi
 	} from '#ui';
@@ -146,20 +146,17 @@
 		};
 	});
 
-	const attachOverflowPop = setup((w: any) => {
+	function handleOverflowBind(w: any | null) {
 		overflowPopover = w;
-		return () => {
-			if (overflowPopover === w) {
-				overflowPopover = null;
-				queueMicrotask(() => {
-					if (!overflowPopover) {
-						overflowOpen = false;
-						showManageView = false;
-					}
-				});
-			}
-		};
-	});
+		if (!w) {
+			queueMicrotask(() => {
+				if (!overflowPopover) {
+					overflowOpen = false;
+					showManageView = false;
+				}
+			});
+		}
+	}
 </script>
 
 {#if hasAnyVisibleUi}
@@ -224,17 +221,19 @@
 					/>
 				</box>
 
-				<popover
-					{@attach animatePopover()}
-					{@attach attachOverflowPop}
-					class="shell-popover tray-overflow-popover"
+				<PillPopover
+					eager
+					bind:open={overflowOpen}
+					class="tray-overflow-popover"
 					position="bottom"
-					has-arrow={false}
+					hasArrow={false}
+					trapFocus={false}
+					onbind={handleOverflowBind}
 					onmap={() => {
 						overflowOpen = true;
 						showManageView = false;
 					}}
-					onclosed={() => {
+					onclose={() => {
 						overflowOpen = false;
 						showManageView = false;
 					}}
@@ -317,7 +316,7 @@
 							</box>
 						{/if}
 					{/if}
-				</popover>
+				</PillPopover>
 			</menubutton>
 		{/if}
 	</box>
