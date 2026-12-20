@@ -6,6 +6,7 @@
  */
 
 import { env } from '#sys/desktop';
+import { existsSync, remove } from '#sys/fs';
 import { defineSettings, owned, type ModuleBehavior, type ModuleContext } from '#host';
 import type { AuthContract } from './auth-types.ts';
 import { lockController } from './controller.svelte.ts';
@@ -140,6 +141,13 @@ export const lockModule: ModuleBehavior = {
 
 		if (env.get('SHELL_LOCK_DEMO') === '1') {
 			lockController.openDemo();
+		} else {
+			const runtimeDir = env.get('XDG_RUNTIME_DIR')?.trim();
+			const bootSentinel = runtimeDir ? `${runtimeDir}/sauce-lock-on-boot` : '';
+			if (bootSentinel && existsSync(bootSentinel)) {
+				void remove(bootSentinel).catch(() => {});
+				lockController.lock();
+			}
 		}
 
 		return async () => {

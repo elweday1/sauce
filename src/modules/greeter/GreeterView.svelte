@@ -654,7 +654,7 @@
 			discoverSessionsAsync().then((s) => {
 				if (disposed || s.length === 0) return;
 				sessions = s;
-				const prefIdx = findPreferredSessionIdx(s, defaultSessionPref);
+				const prefIdx = findPreferredSessionIdx(s, defaultSessionPref || 'sauce-compositor');
 				selectedSessionIdx = prefIdx >= 0 ? prefIdx : Math.min(selectedSessionIdx, s.length - 1);
 			}),
 			resolveGreeterWallpaperAsync().then((w) => {
