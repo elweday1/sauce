@@ -386,7 +386,7 @@ popover.shell-popover.tab-preview-popover.background > contents {
 	margin: 4px 8px 6px 8px;
 	padding: 6px;
 	border-radius: var(--shell-radius-card);
-	background-color: color-mix(in srgb, var(--shell-surface-solid) 94%, transparent);
+	background-color: var(--shell-surface-popover);
 	background-image: var(--shell-glass-sheen);
 	border: 1px solid var(--shell-border-strong);
 	box-shadow: var(--shell-shadow-popover);
