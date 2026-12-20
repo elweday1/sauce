@@ -729,7 +729,8 @@ export async function bootShellHost(options: BootShellOptions): Promise<void> {
 		trustedModuleRoots,
 		beforeExternalImport: ensureRuntimeBridge,
 		compileExternalModule: async (moduleDir, id, bustCache) => {
-			const res = await HostModule.compileUserspaceModule({
+			const { compileUserspaceModule } = await import('./runtime-compiler.ts');
+			const res = await compileUserspaceModule({
 				moduleId: id,
 				moduleDir,
 				cacheDir: compiledCacheDir,
@@ -831,12 +832,23 @@ export async function bootShellHost(options: BootShellOptions): Promise<void> {
 
 	// 7b. Live hot-reload watcher for drop-in userspace modules (`$SAUCE_MODULES_DIR`, `~/.config/shell/modules/`, `~/.local/share/sauce/modules/`)
 	if (!cli.only) {
-		const userModWatcher = HostModule.watchUserspaceModules({
-			host,
-			roots: [...envModuleRoots, userConfigModulesDir, userDataModulesDir],
-			onWarn: (msg) => console.warn(msg)
+		let watcherDisposed = false;
+		let userModWatcher: { dispose(): void } | null = null;
+		lifecycleScope.add(() => {
+			watcherDisposed = true;
+			userModWatcher?.dispose();
+			userModWatcher = null;
 		});
-		lifecycleScope.add(() => userModWatcher.dispose());
+		void import('./module-watcher.ts').then(({ watchUserspaceModules }) => {
+			if (watcherDisposed) return;
+			userModWatcher = watchUserspaceModules({
+				host,
+				roots: [...envModuleRoots, userConfigModulesDir, userDataModulesDir],
+				onWarn: (msg) => console.warn(msg)
+			});
+		}).catch((err) => {
+			console.warn('[shell] Failed to start userspace module watcher:', err);
+		});
 	}
 
 	if (!restrictedIpc || options.allowedIpcEndpoints?.config) {
