@@ -54,7 +54,6 @@
 	const resolvedItems = $derived<ContextMenuItem[]>(
 		!isOpen ? [] : typeof items === 'function' ? items() : items
 	);
-	const attachPopAnim = animatePopover();
 	const attachMenuRoving = rovingTabIndex({ orientation: 'vertical', wrap: true });
 
 	function open() {
@@ -149,7 +148,6 @@
 {#if isOpen}
 	<popover
 		type="context"
-		{@attach attachPopAnim}
 		{@attach attachPop}
 		class="shell-popover shell-ctx-popover"
 		{autohide}

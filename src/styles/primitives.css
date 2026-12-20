@@ -945,6 +945,11 @@ popover.shell-ctx-popover > contents,
 .shell-context-menu {
 	padding: 6px;
 	border-radius: var(--shell-radius-card);
+	background-color: color-mix(in srgb, var(--shell-surface-solid) 94%, transparent);
+	background-image: var(--shell-glass-sheen);
+	border: 1px solid var(--shell-border-strong);
+	box-shadow: var(--shell-shadow-popover);
+	color: var(--shell-fg);
 }
 
 button.shell-select-btn {
