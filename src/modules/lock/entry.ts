@@ -23,9 +23,10 @@ void bootShellHost({
 					lock: ['lock', 'status']
 				}
 			}),
-	// Never load notifications, audio, bluetooth, or auto-rotate in the isolated lock process:
+	// Never load notifications, audio, bluetooth, browser, or auto-rotate in the isolated lock process:
 	// notifications claims the singleton org.freedesktop.Notifications bus name and mounts a
 	// duplicate shell-osd surface, audio spawns duplicate PipeWire/pw-privacy native daemons,
+	// browser is an unnecessary optional dependency pulled in by compositor/media,
 	// and auto-rotate spawns a duplicate tablet-switch helper & sensor watcher. In demo mode also
 	// skip logind-idle so preview never acquires a systemd-logind sleep inhibitor.
 	forceCliArgs: [
@@ -33,7 +34,7 @@ void bootShellHost({
 		'lock',
 		'--without',
 		isDemo
-			? 'notifications,audio,bluetooth,auto-rotate,logind-idle'
-			: 'notifications,audio,bluetooth,auto-rotate'
+			? 'notifications,audio,bluetooth,browser,auto-rotate,logind-idle'
+			: 'notifications,audio,bluetooth,browser,auto-rotate'
 	]
 });
