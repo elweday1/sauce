@@ -82,3 +82,16 @@ Operational surface is minimal, fast, and zero-Node at runtime:
 - **Small features shouldn't cast big shadows**: Primary pills, tiles, and popovers show high-signal status and immediate actions; secondary controls and deep telemetry tuck cleanly behind disclosures or subpages.
 - **Fluid, honest motion**: Native GTK 4 transitions (`<revealer>`, VSync `add_tick_callback`, critically damped Material 3 curves) with stationary hitboxes so hover/focus states never jitter.
 - **Accessible by construction**: Every shared primitive enforces `Gtk.Accessible` roles, keyboard operability, visible focus rings (never `outline: none`), WCAG 2.1 AA contrast across all four flagship themes (`glass`, `paper`, `ink`, `slate`), high-contrast and reduced-motion compliance, RTL awareness, and touch-friendly tablet sizing with gesture cancellation cleanup.
+
+---
+
+## 7. App-Agnostic Shell — Integration, Not Applications
+
+Sauce is a **desktop shell and system integration layer**, not an application suite. It is deliberately indifferent to which terminal, file manager, editor, browser, AI assistant, messaging/email client, media player, or other app the user chooses.
+
+- **No built-in app layers**: Sauce does not ship app-like replacements or bundled apps — no terminal emulator, file manager, text editor, browser, AI assistant, messaging/chat client, email client, or similar content/account-driven applications.
+- **The user pulls what they want**: Applications are installed and chosen by the user independently. Sauce discovers and launches them through standard XDG desktop entries/default applications and integrates via standard protocols, portals, capabilities, and events.
+- **Integrate, don't own**: Shell modules expose and consume generic capabilities — notifications, clipboard, media transport (MPRIS), launcher commands, window/compositor state, portals, capture, themes, and app integration bridges. A module may integrate with an app the user already runs (e.g., a browser bridge or a media transport provider), but it must not require Sauce to own or recreate that app.
+- **App-specific behavior belongs to app layers**: AI, messaging, email, file management, terminal emulation, and similar application categories are external apps or opt-in third-party modules. They are not official Sauce modules, not core responsibilities, and not part of the shell roadmap.
+- **No preferred-app coupling**: Do not hardcode defaults for terminals, file managers, browsers, editors, or messaging/AI clients in core or official modules. Respect user/XDG defaults and let the user choose. Integration points must remain implementation-agnostic and replaceable.
+- **Roadmap filter**: Before adding a module, ask: *"Is this a desktop-shell/system capability or integration layer, or is it an application?"* If it needs accounts, content libraries, document editing, chat/AI UX, or an app suite, it belongs outside Sauce's official modules.

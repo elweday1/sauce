@@ -2,6 +2,8 @@
 
 This document captures the current release posture, product philosophy, distribution model, parked feature designs, and multi-phase engineering roadmap for **Sauce** (`sauce` — Modular Desktop Suite for Wayland).
 
+See also [`INDEXER_HOOKS_AUTOMATION.md`](INDEXER_HOOKS_AUTOMATION.md) for the design direction covering ShowMe-backed semantic indexing, hooks improvements, automation workflows, and retirement of `nl-planner`, and [`MEMORY.md`](MEMORY.md) for the local-first desktop memory / work timeline design.
+
 ---
 
 ## Current Release: Sauce 0.3 (`0.3.0`) — Pre-1.0
@@ -28,6 +30,7 @@ This document captures the current release posture, product philosophy, distribu
 - **100% Standalone, Zero-Coupling Modules**: Every module (`bar`, `dock`, `lock`, `greeter`, `launcher`, `wifi`, `oobe`, etc.) runs independently without depending on sibling modules, and can be enabled, disabled, or replaced via capability contracts, opaque host events, and generic registries (`window-decorators`, `CalendarSource`).
 - **No Monolithic Desktop Daemon Bloat**: Core layers (`src/host/`, `src/HostApp.svelte`, `src/kit/`, `src/ui/`, `src/sys/`) stay 100% domain-blind.
 - **Explicit Non-Goal — No `xdg-desktop-portal-sauce` Backend**: Sauce deliberately remains a **portal consumer** rather than shipping its own portal implementation daemon. Standard desktop portals (`xdg-desktop-portal-gtk`, `xdg-desktop-portal-gnome`, `xdg-desktop-portal-wlr`) handle file choosing, screencasting, secrets, and inhibit requests without adding monolithic coupling into Sauce.
+- **Explicit Non-Goal — App-Agnostic Shell, No Built-In App Suite**: Sauce does not ship terminals, file managers, editors, browsers, AI assistants, messaging/email clients, or other app layers. Users choose and install the apps they want; Sauce integrates through XDG defaults, portals, capabilities, and events and stays indifferent to which terminal/file manager/AI/messaging app is used. See [`PHILOSOPHY.md`](PHILOSOPHY.md#7-app-agnostic-shell--integration-not-applications).
 
 ---
 
