@@ -237,8 +237,10 @@ export function decodeDataUri(url: string): { bytes: Uint8Array; mime: string } 
 }
 
 export function defaultBrowserCacheDir(): string {
-	const rt = (getEnv('XDG_RUNTIME_DIR') || '/tmp').replace(/\/+$/, '');
-	return `${rt}/sauce-browser-cache`;
+	const cacheHome = (getEnv('XDG_CACHE_HOME') || '').replace(/\/+$/, '');
+	if (cacheHome) return `${cacheHome}/sauce/browser-cache`;
+	const home = (getEnv('HOME') || '/tmp').replace(/\/+$/, '');
+	return `${home}/.cache/sauce/browser-cache`;
 }
 
 export class BrowserAssetCache {

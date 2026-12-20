@@ -268,8 +268,10 @@ function decodeDataUri(url: string): { bytes: Uint8Array; mime: string } | null 
 }
 
 function defaultBrowserCacheDir(): string {
-	const rt = (process.env.XDG_RUNTIME_DIR || '/tmp').replace(/\/+$/, '');
-	return `${rt}/sauce-browser-cache`;
+	const cacheHome = (process.env.XDG_CACHE_HOME || '').replace(/\/+$/, '');
+	if (cacheHome) return `${cacheHome}/sauce/browser-cache`;
+	const home = (process.env.HOME || '/tmp').replace(/\/+$/, '');
+	return `${home}/.cache/sauce/browser-cache`;
 }
 
 function findBinary(bin: string): string | null {
