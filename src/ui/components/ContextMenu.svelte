@@ -59,11 +59,18 @@
 	function open() {
 		const list = typeof items === 'function' ? items() : items;
 		if (list.length === 0) return;
-		if (isOpen && pop) {
-			pop.popup?.();
-			return;
-		}
 		isOpen = true;
+		if (pop) {
+			queueMicrotask(() => {
+				if (isOpen && pop) {
+					try {
+						pop.popup?.();
+					} catch {
+						// ignore if unparented before tick
+					}
+				}
+			});
+		}
 	}
 
 	function close() {
@@ -145,17 +152,17 @@
 	});
 </script>
 
-{#if isOpen}
-	<popover
-		type="context"
-		{@attach attachPop}
-		class="shell-popover shell-ctx-popover"
-		{autohide}
-		has-arrow={false}
-		{onpointerenter}
-		{onpointerleave}
-		onclosed={handleClosed}
-	>
+<popover
+	type="context"
+	{@attach attachPop}
+	class="shell-popover shell-ctx-popover"
+	{autohide}
+	has-arrow={false}
+	{onpointerenter}
+	{onpointerleave}
+	onclosed={handleClosed}
+>
+	{#if isOpen}
 		<box
 			orientation="vertical"
 			spacing={2}
@@ -203,5 +210,5 @@
 				{/if}
 			{/each}
 		</box>
-	</popover>
-{/if}
+	{/if}
+</popover>
