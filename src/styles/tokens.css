@@ -173,4 +173,12 @@
 	--shell-ease-enter: cubic-bezier(0.16, 1, 0.3, 1);
 	--shell-ease-exit: cubic-bezier(0.4, 0, 1, 1);
 	--shell-ease-spring: cubic-bezier(0.22, 1.35, 0.36, 1);
+	--shell-ease-soft: cubic-bezier(0.22, 1, 0.36, 1);
+	--shell-ease-corner: cubic-bezier(0.2, 0.9, 0.3, 1);
+	--shell-dur-fade-in: calc(185ms * var(--shell-anim-scale));
+	--shell-dur-fade-out: calc(175ms * var(--shell-anim-scale));
+	--shell-dur-loop: calc(850ms * var(--shell-anim-scale));
+	--shell-motion-micro: var(--shell-dur-micro) var(--shell-ease-standard);
+	--shell-motion-standard: var(--shell-dur-fast) var(--shell-ease-standard);
+	--shell-motion-emphasized: var(--shell-dur-med) var(--shell-ease-enter);
 }

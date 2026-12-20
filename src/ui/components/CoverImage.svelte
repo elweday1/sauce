@@ -10,6 +10,7 @@
 	 */
 	import Cairo from 'cairo';
 	import { desktopStyle, getGI, setup, SignalScope } from '#gtk';
+	import { sampleWidgetColor } from '../lib/cairo-colors.ts';
 	import { requestThumbnail } from '../lib/thumbnail-cache.ts';
 
 	let {
@@ -20,6 +21,7 @@
 		radius = undefined,
 		scrim = 'none',
 		blur = 0,
+		tint = undefined,
 		hexpand = false,
 		vexpand = false,
 		label,
@@ -32,11 +34,94 @@
 		radius?: number;
 		scrim?: 'none' | 'bottom' | 'full';
 		blur?: number;
+		tint?: string | null;
 		hexpand?: boolean;
 		vexpand?: boolean;
 		label?: string;
 		type?: 'start' | 'center' | 'end' | 'child' | 'overlay' | 'label';
 	} = $props();
+
+	function parseTintCss(value: string): [number, number, number, number] | null {
+		const raw = value.trim();
+		if (!raw) return null;
+		const hex = raw.match(/^#([0-9a-f]{3,8})$/i)?.[1];
+		if (hex) {
+			const expand = (s: string) =>
+				s.length === 1 ? `${s}${s}` : s;
+			if (hex.length === 3 || hex.length === 4) {
+				return [
+					parseInt(expand(hex[0]), 16) / 255,
+					parseInt(expand(hex[1]), 16) / 255,
+					parseInt(expand(hex[2]), 16) / 255,
+					hex.length === 4 ? parseInt(expand(hex[3]), 16) / 255 : 1
+				];
+			}
+			if (hex.length === 6 || hex.length === 8) {
+				return [
+					parseInt(hex.slice(0, 2), 16) / 255,
+					parseInt(hex.slice(2, 4), 16) / 255,
+					parseInt(hex.slice(4, 6), 16) / 255,
+					hex.length === 8 ? parseInt(hex.slice(6, 8), 16) / 255 : 1
+				];
+			}
+			return null;
+		}
+		const fn = raw.match(/^rgba?\(([^)]+)\)$/i)?.[1];
+		if (fn) {
+			const parts = fn.split(/[\s,/]+/).filter(Boolean);
+			if (parts.length >= 3) {
+				const channel = (part: string) =>
+					part.endsWith('%')
+						? Math.max(0, Math.min(1, Number.parseFloat(part) / 100))
+						: Math.max(0, Math.min(1, Number.parseFloat(part) / 255));
+				const alpha =
+					parts[3] === undefined
+						? 1
+						: parts[3].endsWith('%')
+							? Math.max(0, Math.min(1, Number.parseFloat(parts[3]) / 100))
+							: Math.max(0, Math.min(1, Number.parseFloat(parts[3])));
+				const out: [number, number, number, number] = [
+					channel(parts[0]),
+					channel(parts[1]),
+					channel(parts[2]),
+					Number.isFinite(alpha) ? alpha : 1
+				];
+				return out.every((n) => Number.isFinite(n)) ? out : null;
+			}
+		}
+		if (raw === 'white') return [1, 1, 1, 1];
+		if (raw === 'black') return [0, 0, 0, 1];
+		if (raw === 'transparent') return [0, 0, 0, 0];
+		return null;
+	}
+
+	function resolveTintRgba(
+		widget: any,
+		raw: string | null | undefined
+	): [number, number, number, number] | null {
+		if (!raw) return null;
+		const value = raw.trim();
+		if (value.startsWith('var(')) {
+			const fg = sampleWidgetColor(widget, [1, 1, 1, 1]);
+			const muted = value.includes('muted') || value.includes('secondary');
+			return [fg[0], fg[1], fg[2], muted ? Math.min(fg[3], 0.72) : fg[3]];
+		}
+		return parseTintCss(value);
+	}
+
+	function applyTint(cr: any, widget: any, raw: string | null | undefined) {
+		const rgba = resolveTintRgba(widget, raw);
+		if (!rgba) return;
+		try {
+			cr.save();
+			cr.setOperator((Cairo as any)?.Operator?.ATOP ?? 12);
+			cr.setSourceRGBA(rgba[0], rgba[1], rgba[2], rgba[3]);
+			cr.paint();
+			cr.restore();
+		} catch {
+			// ignore tint failures; keep original image visible
+		}
+	}
 
 	const resolvedFile = $derived(file ?? path ?? null);
 	const accessibleLabel = $derived(label?.trim() ? label.trim() : undefined);
@@ -187,6 +272,7 @@
 					}
 					cr.paint();
 					cr.restore();
+					applyTint(cr, widget, tint);
 				} else {
 					cr.setSourceRGBA(0.16, 0.18, 0.23, 0.9);
 					cr.paint();
@@ -254,20 +340,24 @@
 	let lastW = -1;
 	let lastH = -1;
 	let lastBlur = -1;
+	let lastTint: string | null = null;
 
 	$effect(() => {
 		const src = resolvedFile;
 		const w = width;
 		const h = height;
 		const b = blur;
+		const t = tint ?? null;
 		void radius;
 		void scrim;
 		void desktopStyle.themeRevision;
-		const sourceChanged = src !== lastSrc || w !== lastW || h !== lastH || b !== lastBlur;
+		const sourceChanged =
+			src !== lastSrc || w !== lastW || h !== lastH || b !== lastBlur || t !== lastTint;
 		lastSrc = src;
 		lastW = w;
 		lastH = h;
 		lastBlur = b;
+		lastTint = t;
 		if (!src) {
 			loadSeq++;
 			cancelActiveLoad();

@@ -270,7 +270,15 @@ function rebindAncestorPaletteSignals(widget: any, entry: CachedWidgetPaletteEnt
 	entry.parentRef = parent ?? null;
 	entry.rootRef = root ?? null;
 
+	// Ancestor signal closures hold the widget only weakly so a long-lived parent/root never pins a
+	// destroyed child (and its `entry`); once the widget is gone the handlers disconnect themselves.
+	const widgetRef = new WeakRef<object>(widget);
 	const markDirty = () => {
+		const w = widgetRef.deref() as any;
+		if (!w || w.in_destruction?.()) {
+			disconnectSignalList(entry.ancSignals);
+			return;
+		}
 		entry.dirty = true;
 	};
 
@@ -343,15 +351,19 @@ export function sampleWidgetPalette(widget: any): SampledWidgetPalette {
 			};
 			widgetPaletteCache.set(widget, entry);
 
+			const widgetRef = new WeakRef<object>(widget);
 			const markDirty = () => {
 				entry!.dirty = true;
 			};
 			const onHierarchyChange = () => {
+				const w = widgetRef.deref();
+				if (!w) return;
 				entry!.dirty = true;
-				rebindAncestorPaletteSignals(widget, entry!);
+				rebindAncestorPaletteSignals(w, entry!);
 			};
 			const onUnmap = () => {
-				disposeWidgetPalette(widget);
+				const w = widgetRef.deref();
+				if (w) disposeWidgetPalette(w);
 			};
 			try {
 				for (const [sig, cb] of [

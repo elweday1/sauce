@@ -35,7 +35,8 @@
 		formatAxisValue = (v: number) => String(Math.round(v)),
 		ariaLabel = 'Bar chart',
 		hoverIndex,
-		onhover
+		onhover,
+		onselect
 	}: {
 		bars: readonly GpuBarChartItem[];
 		goalValue?: number;
@@ -47,6 +48,7 @@
 		ariaLabel?: string;
 		hoverIndex?: number | null;
 		onhover?: (index: number | null) => void;
+		onselect?: (index: number) => void;
 	} = $props();
 
 	const PAD_L = 6;
@@ -58,6 +60,7 @@
 	let internalHover = $state<number | null>(null);
 	let pinnedTouch = false;
 	let isTouchDragging = false;
+	let dragMoved = false;
 	let dragStartX = 0;
 
 	const activeHoverIndex = $derived(hoverIndex !== undefined ? hoverIndex : internalHover);
@@ -223,18 +226,29 @@
 		button: 1,
 		onStart: (x) => {
 			isTouchDragging = true;
+			dragMoved = false;
 			pinnedTouch = true;
 			dragStartX = x;
 			inspectAtX(x);
 		},
 		onMove: (dx) => {
 			if (!isTouchDragging) return;
+			if (Math.abs(dx) > 6) dragMoved = true;
 			inspectAtX(dragStartX + dx);
 		},
 		onEnd: (dx) => {
 			if (!isTouchDragging) return;
+			const wasClick = !dragMoved && Math.abs(dx) <= 6;
 			isTouchDragging = false;
+			dragMoved = false;
 			inspectAtX(dragStartX + dx);
+			if (wasClick && onselect) {
+				const width = Number(area?.get_width?.() ?? 0);
+				if (width > 0) {
+					const idx = barIndexAtX(dragStartX + dx, width);
+					if (idx !== null) onselect(idx);
+				}
+			}
 		}
 	});
 

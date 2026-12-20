@@ -191,6 +191,8 @@
 	let errorShake = $state(false);
 	let themeAccentRgb = $state<[number, number, number] | undefined>(undefined);
 	let entryWidget: any = null;
+	let a11yCardWidget: any = null;
+	let a11yToggleWidget: any = null;
 	let activeWindowWidget: any = null;
 	const mountedWindows = new Set<any>();
 	const pendingEnterByMonitor = new Map<string, Set<() => void>>();
@@ -334,6 +336,60 @@
 		if (seqChanged || appeared) {
 			triggerAuthErrorFeedback();
 		}
+	});
+
+	function isPointInsideWidget(target: any, container: any, x: number, y: number): boolean {
+		if (!target || !container || typeof target.compute_bounds !== 'function') return false;
+		if (!target.get_mapped?.()) return false;
+		try {
+			const [ok, rect] = target.compute_bounds(container);
+			if (!ok || !rect) return false;
+			const rx = rect.origin?.x ?? 0;
+			const ry = rect.origin?.y ?? 0;
+			const rw = rect.size?.width ?? 0;
+			const rh = rect.size?.height ?? 0;
+			return x >= rx && x <= rx + rw && y >= ry && y <= ry + rh;
+		} catch {
+			return false;
+		}
+	}
+
+	const attachA11yCard = setup((widget: any) => {
+		a11yCardWidget = widget;
+		return () => {
+			if (a11yCardWidget === widget) a11yCardWidget = null;
+		};
+	});
+
+	const attachA11yToggle = setup((widget: any) => {
+		a11yToggleWidget = widget;
+		return () => {
+			if (a11yToggleWidget === widget) a11yToggleWidget = null;
+		};
+	});
+
+	const attachScrimDismiss = setup((scrim: any) => {
+		const Gtk = getGI('Gtk', '4.0');
+		if (!Gtk?.GestureClick) return;
+		const scope = new SignalScope();
+		const clickCtrl = new Gtk.GestureClick();
+		clickCtrl.set_button?.(1);
+		clickCtrl.set_propagation_phase?.(Gtk.PropagationPhase.BUBBLE);
+		scope.connect(clickCtrl, 'pressed', (_g: any, _n: number, x: number, y: number) => {
+			if (!a11yOpen || !onCloseA11y) return;
+			if (isPointInsideWidget(a11yCardWidget, scrim, x, y)) return;
+			if (isPointInsideWidget(a11yToggleWidget, scrim, x, y)) return;
+			onCloseA11y();
+		});
+		scrim.add_controller?.(clickCtrl);
+		return () => {
+			scope.dispose();
+			try {
+				scrim.remove_controller?.(clickCtrl);
+			} catch {
+				// ignore if disposed
+			}
+		};
 	});
 
 	// Return focus smoothly to password entry when closing A11y panel
@@ -1007,6 +1063,7 @@
 				vexpand
 				halign="fill"
 				valign="fill"
+				{@attach attachScrimDismiss}
 			>
 				<!-- Top Bar (Liquid Glass stadium pills) -->
 				<centerbox class="lock-topbar" hexpand vexpand={false} valign="start">
@@ -1096,6 +1153,7 @@
 									aria-label="Accessibility quick settings"
 									tooltip="Accessibility"
 									onclick={() => onToggleA11y?.()}
+									{@attach attachA11yToggle}
 								>
 									<MatIcon name="accessibility_new" size={16} />
 								</button>
@@ -1166,7 +1224,14 @@
 									vexpand={false}
 									halign="center"
 									valign="center"
+									{@attach attachA11yCard}
 									{@attach attachFixedSpring('panel', mon.key)}
+									{@attach focusTrap({
+										active: () => a11yOpen,
+										autoFocus: true,
+										restoreFocus: false,
+										onEscape: () => onCloseA11y?.()
+									})}
 									{@attach liquidGlassBackdrop({
 										getStage: () => stageByMonitor[mon.key] ?? null,
 										getTexture: () => glassTexByMonitor[mon.key] ?? null,

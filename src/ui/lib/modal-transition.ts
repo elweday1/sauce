@@ -124,7 +124,15 @@ export function createModalTransition(
 	}
 
 	function applySpringTransform(x: number, y: number) {
-		if (!springCfg || !stageWidget || !dialogWidget) return;
+		if (
+			!springCfg ||
+			!stageWidget ||
+			!dialogWidget ||
+			stageWidget.in_destruction?.() ||
+			dialogWidget.in_destruction?.()
+		) {
+			return;
+		}
 		if (Math.abs(x) < 0.05 && Math.abs(y) < 0.05) {
 			setFixedChildTransform(stageWidget, dialogWidget, null);
 		} else {
@@ -149,7 +157,13 @@ export function createModalTransition(
 		const GLib = getGI('GLib', '2.0');
 		let prevUs: number | null = null;
 		springTickId = stageWidget.add_tick_callback((_w: any, clock: any) => {
-			if (!stageWidget || !dialogWidget) {
+			if (
+				!stageWidget ||
+				!dialogWidget ||
+				stageWidget.in_destruction?.() ||
+				dialogWidget.in_destruction?.() ||
+				stageWidget.get_mapped?.() === false
+			) {
 				springTickId = null;
 				return GLib?.SOURCE_REMOVE ?? false;
 			}
@@ -190,6 +204,7 @@ export function createModalTransition(
 	function isWidgetAllocated(w: any): boolean {
 		if (!w) return false;
 		try {
+			if (typeof w.in_destruction === 'function' && w.in_destruction()) return false;
 			if (typeof w.get_mapped === 'function' && !w.get_mapped()) return false;
 			if (typeof w.get_width === 'function' && w.get_width() <= 0) return false;
 			if (typeof w.get_height === 'function' && w.get_height() <= 0) return false;
@@ -202,7 +217,7 @@ export function createModalTransition(
 	function setDriverAlpha(alpha: number) {
 		const clamped = Math.max(0, Math.min(1, alpha));
 		currentAlpha = clamped;
-		if (!alphaDriver) return;
+		if (!alphaDriver || alphaDriver.in_destruction?.()) return;
 		try {
 			alphaDriver.set_opacity?.(clamped);
 			if (isWidgetAllocated(windowWidget)) {
@@ -225,7 +240,13 @@ export function createModalTransition(
 		let startUs = 0;
 		setDriverAlpha(from);
 		alphaTickId = windowWidget.add_tick_callback((_w: any, clock: any) => {
-			if (!alphaDriver || !windowWidget) {
+			if (
+				!alphaDriver ||
+				!windowWidget ||
+				alphaDriver.in_destruction?.() ||
+				windowWidget.in_destruction?.() ||
+				windowWidget.get_mapped?.() === false
+			) {
 				alphaTickId = null;
 				return GLib?.SOURCE_REMOVE ?? false;
 			}

@@ -73,9 +73,10 @@ test('HostThemeManager discovers user CSS themes, variants, swatches, and opaque
 			assert.equal(patched.manifest?.shape?.corner, 'sharp');
 			assert.equal(patched.manifest?.emphasis?.active, 'underline');
 			assert.equal(patched.manifest?.icons?.family, 'sharp');
-			const manifestLayer = host.css.getLayer('theme:manifest')?.css ?? '';
-			assert.ok(manifestLayer.includes('Material Symbols Sharp'), 'compiled CSS must drive MatIcon family');
-			assert.ok(manifestLayer.includes('--shell-surface-1:'), 'compiled CSS must derive OKLCH tonal surfaces');
+			const manifestStructure = host.css.getLayer('theme:manifest:structure')?.css ?? '';
+			const manifestVars = host.css.getLayer('theme:manifest:vars')?.css ?? '';
+			assert.ok(manifestStructure.includes('Material Symbols Sharp'), 'compiled CSS must drive MatIcon family');
+			assert.ok(manifestVars.includes('--shell-surface-1:'), 'compiled CSS must derive OKLCH tonal surfaces');
 
 			// Create a second custom theme inheriting shape from brutalist and delete it cleanly
 			const created = await mgr.createTheme('custom-mix', {

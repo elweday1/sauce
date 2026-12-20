@@ -934,6 +934,8 @@
 					return true;
 				}
 			}
+		}}
+		onkeydown={(e) => {
 			if (e.key === 'Escape') {
 				e.preventDefault();
 				if (searchQuery.trim().length > 0) {
@@ -959,7 +961,7 @@
 			>
 				<windowhandle hexpand>
 					<box class="m3-rail-header" spacing={8} valign="center">
-						<label label="Settings" xalign={0} class="m3-rail-title" hexpand />
+						<label label="Settings" xalign={0} class="m3-rail-title" accessible-role="heading" hexpand />
 						{#if isCompact}
 							<button
 								class="m3-win-close"
@@ -1215,7 +1217,7 @@
 								</box>
 								<box orientation="vertical" spacing={2} hexpand valign="center">
 									<label label={activePage.category.label.toUpperCase()} xalign={0} class="m3-page-crumb" />
-									<label label={activePage.page.label} xalign={0} class="m3-page-title" />
+									<label label={activePage.page.label} xalign={0} class="m3-page-title" accessible-role="heading" />
 									<label label={activePage.page.description} xalign={0} class="m3-page-desc" wrap />
 								</box>
 								{#if activePageModifiedCount > 0}

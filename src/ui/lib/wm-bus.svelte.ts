@@ -107,6 +107,7 @@ export interface WmBusClient {
 	toggleWindowTabPin(windowId?: string | number): Promise<void>;
 	closeOtherTabs(windowId?: string | number): Promise<void>;
 	expelWindow(windowId?: string | number): Promise<void>;
+	startTabDrag?(windowId?: string | number): Promise<void>;
 	moveTabLeft(windowId?: string | number): Promise<void>;
 	moveTabRight(windowId?: string | number): Promise<void>;
 	consumeWindowIntoColumn(windowId?: string | number): Promise<void>;
@@ -324,6 +325,9 @@ export function createWmBusClient(
 		},
 		async expelWindow(windowId?: string | number) {
 			ctx?.emit('wm:expel-window', { windowId });
+		},
+		async startTabDrag(windowId?: string | number) {
+			ctx?.emit('wm:start-tab-drag', { windowId });
 		},
 		async moveTabLeft(windowId?: string | number) {
 			ctx?.emit('wm:move-tab-left', { windowId });

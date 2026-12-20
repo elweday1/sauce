@@ -10,7 +10,7 @@
  */
 
 import { getCacheDir, getGI } from '#gtk';
-import { wrapImageHandle, type ImageHandle } from './image.ts';
+import { probeImageFileSize, wrapImageHandle, type ImageHandle } from './image.ts';
 
 export interface ThumbnailRequestOptions {
 	/** Aspect-fill center crop to exact `(width, height)` dimensions (default `false` = aspect-fit). */
@@ -234,21 +234,25 @@ function closeStreamAsync(GLib: any, stream: any): void {
 /**
  * Computes aspect-fill cover decode dimensions bounded safely by source resolution and memory limits
  * so high-DPI wallpapers never downscale to 1280px and upscale back up.
+ *
+ * Async: probes dimensions via the pure-JS header parser (`probeImageFileSize`, first 64 KiB over an async
+ * Gio stream) so no synchronous `GdkPixbuf.Pixbuf.get_file_info()` / glycin spawn blocks the GTK main thread.
+ * The leading `_GdkPixbuf` parameter is retained (unused) for call-site compatibility.
  */
-export function computeCoverDecodeSize(
-	GdkPixbuf: any,
+export async function computeCoverDecodeSize(
+	_GdkPixbuf: any,
 	filePath: string,
 	targetW: number,
 	targetH: number,
-	crop: boolean
-): { decodeW: number; decodeH: number } {
+	crop: boolean,
+	signal?: AbortSignal
+): Promise<{ decodeW: number; decodeH: number }> {
 	if (!crop) return { decodeW: targetW, decodeH: targetH };
 	try {
-		const info = GdkPixbuf?.Pixbuf?.get_file_info?.(filePath);
-		const fmt = Array.isArray(info) ? info[0] : null;
-		const srcW = Number(Array.isArray(info) ? info[1] : 0);
-		const srcH = Number(Array.isArray(info) ? info[2] : 0);
-		if (fmt && srcW > 0 && srcH > 0) {
+		const info = await probeImageFileSize(filePath, signal);
+		const srcW = Number(info?.width ?? 0);
+		const srcH = Number(info?.height ?? 0);
+		if (srcW > 0 && srcH > 0) {
 			const coverScale = Math.max(targetW / srcW, targetH / srcH);
 			const effScale = Math.min(1, coverScale);
 			return {
@@ -332,15 +336,14 @@ function postProcessPixbuf(
 	if (sw <= 0 || sh <= 0) return null;
 
 	const bilinear = GdkPixbuf.InterpType?.BILINEAR ?? 2;
-	const hyper = GdkPixbuf.InterpType?.HYPER ?? bilinear;
 	let out = src;
 
 	if (crop) {
 		const scale = Math.max(targetW / sw, targetH / sh);
 		const scaledW = Math.max(targetW, Math.round(sw * scale));
 		const scaledH = Math.max(targetH, Math.round(sh * scale));
-		const interp = blur > 0 ? bilinear : hyper;
-		const scaled = scaledW === sw && scaledH === sh ? src : src.scale_simple?.(scaledW, scaledH, interp);
+		const scaled =
+			scaledW === sw && scaledH === sh ? src : src.scale_simple?.(scaledW, scaledH, bilinear);
 		if (!scaled) return null;
 
 		const offX = Math.max(0, Math.floor((scaledW - targetW) / 2));
@@ -734,7 +737,7 @@ export async function requestThumbnail(
 
 		let decoded: any;
 		try {
-			const { decodeW, decodeH } = computeCoverDecodeSize(
+			const { decodeW, decodeH } = await computeCoverDecodeSize(
 				GdkPixbuf,
 				normalized,
 				targetW,

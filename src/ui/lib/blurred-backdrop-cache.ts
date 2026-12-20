@@ -18,6 +18,7 @@ import { computeCoverDecodeSize } from './thumbnail-cache.ts';
 
 const MAX_BLUR_CACHE_ENTRIES = 2;
 const MAX_BLURRED_TARGET_WIDTH = 960;
+const MAX_UNBLURRED_TARGET_EDGE = 2560;
 
 interface CachedBlurEntry {
 	pb: any;
@@ -81,7 +82,24 @@ function normalizeTargetDims(
 			h: Math.max(1, Math.round(rawH * scale))
 		};
 	}
+	// Unblurred backdrops keep full fidelity but never pin a >2560px CPU pixbuf (e.g. 5K/8K outputs)
+	const longest = Math.max(rawW, rawH);
+	if (blurRadius <= 0 && longest > MAX_UNBLURRED_TARGET_EDGE) {
+		const scale = MAX_UNBLURRED_TARGET_EDGE / longest;
+		return {
+			w: Math.max(1, Math.round(rawW * scale)),
+			h: Math.max(1, Math.round(rawH * scale))
+		};
+	}
 	return { w: rawW, h: rawH };
+}
+
+/** Drops the CPU-side pixbuf for `key` once its GPU `Gdk.Texture` copy owns the pixels. */
+function dropBlurCpuEntry(key: string): void {
+	const entry = blurCache.get(key);
+	if (!entry) return;
+	blurCache.delete(key);
+	releaseImage(entry.handle);
 }
 
 /** Evicts all cached blurred wallpaper backdrops & GPU textures (callable on memory pressure). */
@@ -315,7 +333,14 @@ export async function loadBlurredPixbufAsync(
 			const workH = Math.max(120, Math.round(workW / targetAspect));
 			const reqW = blurRadius <= 0 ? effW : workW;
 			const reqH = blurRadius <= 0 ? effH : workH;
-			const { decodeW, decodeH } = computeCoverDecodeSize(GdkPixbuf, normalized, reqW, reqH, true);
+			// `computeCoverDecodeSize` may be sync or async (header probing); `await` handles both.
+			const { decodeW, decodeH } = await computeCoverDecodeSize(
+				GdkPixbuf,
+				normalized,
+				reqW,
+				reqH,
+				true
+			);
 
 			const src = await withBlurDecodeSlot(() => decodeWallpaperAsync(normalized, decodeW, decodeH));
 			if (!src) return null;
@@ -337,14 +362,13 @@ export async function loadBlurredPixbufAsync(
 			}
 			const cropped = src.new_subpixbuf(cropX, cropY, Math.max(1, cropW), Math.max(1, cropH));
 			const bilinear = GdkPixbuf.InterpType?.BILINEAR ?? 2;
-			const hyper = GdkPixbuf.InterpType?.HYPER ?? bilinear;
 
 			if (blurRadius <= 0) {
 				const cw = Number(cropped?.get_width?.() ?? cropW);
 				const ch = Number(cropped?.get_height?.() ?? cropH);
 				const detached =
 					cw > effW || ch > effH
-						? (cropped.scale_simple?.(effW, effH, hyper) ?? cropped.copy?.() ?? cropped)
+						? (cropped.scale_simple?.(effW, effH, bilinear) ?? cropped.copy?.() ?? cropped)
 						: (cropped.copy?.() ?? cropped);
 				if (epoch === cacheEpoch) putBlurCache(key, detached);
 				return detached;
@@ -456,7 +480,11 @@ export async function loadBlurredTextureAsync(
 			if (!Gdk?.Texture?.new_for_pixbuf) return null;
 			const tex = Gdk.Texture.new_for_pixbuf(pb);
 			if (!tex) return null;
-			if (epoch === cacheEpoch) putBlurTextureCache(key, tex);
+			if (epoch === cacheEpoch) {
+				putBlurTextureCache(key, tex);
+				// GPU texture now owns the pixels; free the redundant CPU pixbuf copy
+				dropBlurCpuEntry(key);
+			}
 			return tex;
 		} catch {
 			return null;

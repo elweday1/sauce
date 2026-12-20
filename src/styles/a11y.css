@@ -776,8 +776,9 @@ window.high-contrast button.sp-expand-btn,
 	min-height: 48px;
 }
 
-.tablet-mode .cc-slider-card drawingarea,
-.tablet-mode .shell-slider drawingarea {
+.tablet-mode .cc-slider-card .shell-slider,
+.tablet-mode .cc-slider-card gsk-canvas,
+.tablet-mode .cc-slider-card drawingarea {
 	min-height: 44px;
 }
 

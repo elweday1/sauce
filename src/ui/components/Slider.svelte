@@ -143,8 +143,8 @@
 				: size === 'xs' || size === 'tile'
 					? 56
 					: size === 'sm'
-						? 96
-						: 88
+						? 76
+						: 96
 	);
 	const resolvedValueText = $derived(
 		valueText || (step < 1 ? value.toFixed(1) : `${Math.round(value)}`)

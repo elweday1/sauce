@@ -1,0 +1,125 @@
+<script lang="ts">
+	/**
+	 * Reusable Lazy-Mounted Pill Popover (`src/ui/components/PillPopover.svelte`).
+	 *
+	 * Consolidates the repeated `<popover>` + `animatePopover` + `focusTrap` + `shell-popover`
+	 * pattern shared across bar pill and tile applets.
+	 *
+	 * - TRUE LAZY MOUNTING: renders zero GTK4 widgets while `open` is `false`.
+	 * - Calls `popup()` on the next microtask after mount so GTK positions it against the parent.
+	 * - Supports `bind:open` for declarative control, plus optional `onbind` for imperative `popdown()`.
+	 */
+	import type { Snippet } from 'svelte';
+	import {
+		animatePopover,
+		focusTrap,
+		setup,
+		type AnimatePopoverOptions
+	} from '#gtk';
+
+	export type PillPopoverPosition = 'top' | 'bottom' | 'left' | 'right';
+
+	let {
+		open = $bindable(false),
+		position = 'bottom',
+		autohide = true,
+		hasArrow = false,
+		class: className = '',
+		openDuration,
+		closeDuration,
+		compositorDriven,
+		trapFocus = true,
+		autoFocus = true,
+		restoreFocus = true,
+		ariaLabel,
+		onclose,
+		onbind,
+		children
+	}: {
+		open?: boolean;
+		position?: PillPopoverPosition;
+		autohide?: boolean;
+		hasArrow?: boolean;
+		class?: string;
+		openDuration?: number;
+		closeDuration?: number;
+		compositorDriven?: boolean;
+		trapFocus?: boolean;
+		autoFocus?: boolean;
+		restoreFocus?: boolean;
+		ariaLabel?: string;
+		onclose?: () => void;
+		onbind?: (widget: any | null) => void;
+		children?: Snippet;
+	} = $props();
+
+	let popoverWidget: any = null;
+
+	const resolvedClass = $derived(
+		className.trim() ? `shell-popover ${className.trim()}` : 'shell-popover'
+	);
+
+	function handleClosed(): void {
+		if (open) open = false;
+		onclose?.();
+	}
+
+	function requestClose(): void {
+		if (popoverWidget?.popdown) {
+			popoverWidget.popdown();
+		} else {
+			handleClosed();
+		}
+	}
+
+	const noopAttach = () => {};
+
+	const attachAnim = $derived.by(() => {
+		const opts: AnimatePopoverOptions = {};
+		if (openDuration !== undefined) opts.openDurationMs = openDuration;
+		if (closeDuration !== undefined) opts.closeDurationMs = closeDuration;
+		if (compositorDriven !== undefined) opts.compositorDriven = compositorDriven;
+		return animatePopover(Object.keys(opts).length > 0 ? opts : undefined);
+	});
+
+	const attachFocus = $derived(
+		trapFocus
+			? focusTrap({
+					autoFocus,
+					restoreFocus,
+					active: () => open,
+					onEscape: requestClose
+				})
+			: noopAttach
+	);
+
+	const attachPopover = setup((widget: any) => {
+		popoverWidget = widget;
+		onbind?.(widget);
+		queueMicrotask(() => {
+			if (open && popoverWidget === widget) widget.popup?.();
+		});
+		return () => {
+			if (popoverWidget === widget) {
+				popoverWidget = null;
+				onbind?.(null);
+			}
+		};
+	});
+</script>
+
+{#if open}
+	<popover
+		{@attach attachAnim}
+		{@attach attachPopover}
+		{@attach attachFocus}
+		{autohide}
+		class={resolvedClass}
+		{position}
+		has-arrow={hasArrow}
+		aria-label={ariaLabel}
+		onclosed={handleClosed}
+	>
+		{@render children?.()}
+	</popover>
+{/if}

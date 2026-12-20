@@ -71,7 +71,7 @@ export function createRetainedList<T extends object>(
 ): RetainedListStore<T> {
 	const map = new Map<string, T>();
 	let list = $state.raw<T[]>([]);
-	const cleanups: Array<() => void> = [];
+	const cleanups = new Map<string, () => void>();
 
 	const sync = () => {
 		list = [...map.values()];
@@ -79,6 +79,9 @@ export function createRetainedList<T extends object>(
 
 	const unsub =
 		ctx?.on(topic, (data, ev) => {
+			// A re-announced handle id replaces its previous subscriptions instead of stacking them
+			cleanups.get(ev.id)?.();
+			cleanups.delete(ev.id);
 			map.set(ev.id, { ...(data as T) });
 			sync();
 			const u1 = ev.onUpdate((next) => {
@@ -89,9 +92,13 @@ export function createRetainedList<T extends object>(
 			});
 			const u2 = ev.onDispose(() => {
 				if (map.delete(ev.id)) sync();
+				cleanups.delete(ev.id);
 				u1();
 			});
-			cleanups.push(u1, u2);
+			cleanups.set(ev.id, () => {
+				u1();
+				u2();
+			});
 		}) ?? null;
 
 	return {
@@ -100,8 +107,8 @@ export function createRetainedList<T extends object>(
 		},
 		dispose() {
 			unsub?.();
-			for (const fn of cleanups) fn();
-			cleanups.length = 0;
+			for (const fn of [...cleanups.values()]) fn();
+			cleanups.clear();
 			map.clear();
 		}
 	};

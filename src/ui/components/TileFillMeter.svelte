@@ -53,14 +53,14 @@
 			snapshot.push_clip(rect);
 			return true;
 		}
+		if (fallbackPath && Gsk?.FillRule && snapshot?.push_fill && snapshot?.pop) {
+			snapshot.push_fill(fallbackPath, Gsk.FillRule.WINDING);
+			return true;
+		}
 		if (rect && Gsk?.RoundedRect && snapshot?.push_rounded_clip && snapshot?.pop) {
 			const rr = new Gsk.RoundedRect();
 			rr.init_from_rect(rect, Math.max(0, Math.min(radius, Math.min(w, h) * 0.5)));
 			snapshot.push_rounded_clip(rr);
-			return true;
-		}
-		if (fallbackPath && Gsk?.FillRule && snapshot?.push_fill && snapshot?.pop) {
-			snapshot.push_fill(fallbackPath, Gsk.FillRule.WINDING);
 			return true;
 		}
 		return false;

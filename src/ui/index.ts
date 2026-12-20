@@ -27,6 +27,8 @@ export { default as MatIcon } from './components/Icon.svelte';
 export { default as MiniMetricChart } from './components/MiniMetricChart.svelte';
 export { default as PanelScroll } from './components/PanelScroll.svelte';
 export { default as PasswordIndicator } from './components/PasswordIndicator.svelte';
+export type PillPopoverPosition = 'top' | 'bottom' | 'left' | 'right';
+export { default as PillPopover } from './components/PillPopover.svelte';
 export { default as PopoverHeader } from './components/PopoverHeader.svelte';
 export { default as PresentationScope } from './components/PresentationScope.svelte';
 export { default as RadialGauge } from './components/RadialGauge.svelte';
@@ -46,6 +48,7 @@ export { default as UndoToast } from './components/UndoToast.svelte';
 export { default as VirtualList } from './components/VirtualList.svelte';
 
 // === Shared UI Libraries & Types (`src/ui/lib/*`) ===
+export { useModuleConfig, type ModuleConfigHandle } from './lib/module-config.svelte.ts';
 export {
 	providePresentation,
 	usePresentation
@@ -125,6 +128,11 @@ export {
 } from './lib/desktop-launch.ts';
 
 export {
+	pickFiles,
+	type FilePickerOptions
+} from './lib/file-picker.ts';
+
+export {
 	collectWindowMenuItems,
 	registerWindowDecorator,
 	resolveWindowDecoration,
@@ -142,6 +150,12 @@ export {
 } from './lib/modal-transition.ts';
 
 export { passthroughInputRegion } from './lib/input-region.ts';
+
+export {
+	POPOVER_WIDTH_COMPACT,
+	POPOVER_WIDTH_WIDE,
+	popoverMaxBodyHeight
+} from './lib/popover-metrics.ts';
 
 export {
 	hexToRgb01,
@@ -166,12 +180,15 @@ export {
 	gskBuildAreaPath,
 	gskBuildCirclePath,
 	gskBuildMarkerPath,
+	gskBuildPolygonPath,
 	gskBuildPolylinePath,
 	gskBuildRoundedRectPath,
+	gskBuildSquirclePath,
 	gskBuildTopRoundedRectPath,
 	gskCreateStroke,
 	gskDrawText,
 	gskFillLinearGradient,
+	gskFillRadialGradient,
 	gskFillRoundedRect,
 	gskFillSolid,
 	gskMeasureText,
@@ -179,6 +196,7 @@ export {
 	gskRect,
 	gskRgba,
 	gskStrokeLinearGradient,
+	gskStrokeRadialGradient,
 	gskStrokeSolid,
 	setGskSnapshotFunc,
 	type GskColorStopSpec,

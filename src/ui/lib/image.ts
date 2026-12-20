@@ -58,7 +58,7 @@ export interface ImageAdapter {
 	scaleImage(img: ImageHandle, width: number, height: number, opts?: ImageScaleOptions): ImageHandle;
 	cropImage?(img: ImageHandle, x: number, y: number, width: number, height: number): ImageHandle;
 	getImageSize(img: ImageHandle): ImageSize;
-	probeImageFileSize?(path: string): ImageSize | null;
+	probeImageFileSize?(path: string, signal?: AbortSignal): Promise<ImageSize | null>;
 	saveImagePng(img: ImageHandle, path: string, opts?: ImageSaveOptions): Promise<void>;
 	compositeImageToPng?(
 		img: ImageHandle,
@@ -101,6 +101,110 @@ export interface ImageAdapter {
 const handleToNative = new WeakMap<object, any>();
 const paintableToNative = new WeakMap<object, any>();
 
+/** Header bytes read for async dimension probing (covers PNG/GIF/BMP/WebP immediately, JPEG SOF in practice). */
+const IMAGE_HEADER_PROBE_BYTES = 64 * 1024;
+/** Cumulative released native pixel bytes that triggers an immediate (rate-limited) GC. */
+const NATIVE_RELEASE_GC_BYTES = 32 * 1024 * 1024;
+/** Cumulative released pixbuf/texture count that triggers an immediate (rate-limited) GC. */
+const NATIVE_RELEASE_GC_COUNT = 64;
+/** Cumulative released DMABUF textures that triggers an immediate (rate-limited) GC. */
+const DMABUF_RELEASE_GC_COUNT = 12;
+const NATIVE_RELEASE_GC_MIN_INTERVAL_MS = 250;
+/** Debounced idle sweep delay after the last release. */
+const NATIVE_RELEASE_SWEEP_DELAY_MS = 150;
+/** Skip the debounced sweep for trivially small releases (icons) to avoid pointless full GCs. */
+const NATIVE_RELEASE_SWEEP_MIN_BYTES = 256 * 1024;
+
+const u16be = (b: Uint8Array, o: number): number => (b[o] << 8) | b[o + 1];
+const u16le = (b: Uint8Array, o: number): number => b[o] | (b[o + 1] << 8);
+const u24le = (b: Uint8Array, o: number): number => b[o] | (b[o + 1] << 8) | (b[o + 2] << 16);
+const u32be = (b: Uint8Array, o: number): number =>
+	((b[o] << 24) | (b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3]) >>> 0;
+const u32le = (b: Uint8Array, o: number): number =>
+	(b[o] | (b[o + 1] << 8) | (b[o + 2] << 16) | (b[o + 3] << 24)) >>> 0;
+const ascii = (b: Uint8Array, o: number, s: string): boolean => {
+	if (o + s.length > b.length) return false;
+	for (let i = 0; i < s.length; i++) if (b[o + i] !== s.charCodeAt(i)) return false;
+	return true;
+};
+
+/** Returns true when `b` starts with a PNG/JPEG/GIF/BMP/WebP signature. */
+export function hasKnownImageMagic(b: Uint8Array): boolean {
+	if (b.length >= 8 && b[0] === 0x89 && ascii(b, 1, 'PNG')) return true;
+	if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return true;
+	if (ascii(b, 0, 'GIF8') || ascii(b, 0, 'BM')) return true;
+	return ascii(b, 0, 'RIFF') && b.length >= 12 && ascii(b, 8, 'WEBP');
+}
+
+/**
+ * Pure-JS image header dimension parser (PNG, JPEG, WebP, GIF, BMP). Returns `null` when the format is
+ * unrecognised or `b` does not yet contain the dimension fields. Ignores EXIF orientation (like
+ * `GdkPixbuf.Pixbuf.get_file_info`).
+ */
+export function parseImageHeaderSize(b: Uint8Array): ImageSize | null {
+	const ok = (width: number, height: number): ImageSize | null =>
+		Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0 ? { width, height } : null;
+	const n = b.length;
+
+	// PNG: signature + IHDR
+	if (n >= 24 && b[0] === 0x89 && ascii(b, 1, 'PNG') && ascii(b, 12, 'IHDR')) {
+		return ok(u32be(b, 16), u32be(b, 20));
+	}
+	// GIF87a / GIF89a
+	if (n >= 10 && ascii(b, 0, 'GIF8')) {
+		return ok(u16le(b, 6), u16le(b, 8));
+	}
+	// BMP
+	if (n >= 26 && b[0] === 0x42 && b[1] === 0x4d) {
+		const dibSize = u32le(b, 14);
+		if (dibSize === 12) return ok(u16le(b, 18), u16le(b, 20));
+		const w = u32le(b, 18) | 0;
+		const h = u32le(b, 22) | 0;
+		return ok(Math.abs(w), Math.abs(h));
+	}
+	// WebP (RIFF....WEBP + VP8 / VP8L / VP8X)
+	if (n >= 30 && ascii(b, 0, 'RIFF') && ascii(b, 8, 'WEBP')) {
+		if (ascii(b, 12, 'VP8X')) return ok(1 + u24le(b, 24), 1 + u24le(b, 27));
+		if (ascii(b, 12, 'VP8L') && b[20] === 0x2f) {
+			const bits = u32le(b, 21);
+			return ok((bits & 0x3fff) + 1, ((bits >>> 14) & 0x3fff) + 1);
+		}
+		if (ascii(b, 12, 'VP8 ') && b[23] === 0x9d && b[24] === 0x01 && b[25] === 0x2a) {
+			return ok(u16le(b, 26) & 0x3fff, u16le(b, 28) & 0x3fff);
+		}
+		return null;
+	}
+	// JPEG: walk markers until a Start-Of-Frame segment
+	if (n >= 4 && b[0] === 0xff && b[1] === 0xd8) {
+		let p = 2;
+		while (p + 4 <= n) {
+			if (b[p] !== 0xff) {
+				p++;
+				continue;
+			}
+			let marker = b[p + 1];
+			while (marker === 0xff && p + 2 < n) {
+				p++;
+				marker = b[p + 1];
+			}
+			if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7) || marker === 0x00) {
+				p += 2;
+				continue;
+			}
+			if (marker === 0xd9 || marker === 0xda) return null;
+			const isSof = marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc;
+			if (isSof) {
+				if (p + 9 > n) return null;
+				return ok(u16be(b, p + 7), u16be(b, p + 5));
+			}
+			const len = u16be(b, p + 2);
+			if (len < 2) return null;
+			p += 2 + len;
+		}
+	}
+	return null;
+}
+
 export function wrapImageHandle(native: any): ImageHandle {
 	const handle = {} as ImageHandle;
 	handleToNative.set(handle, native);
@@ -131,8 +235,11 @@ function createGjsImageAdapter(): ImageAdapter {
 	let scratchDmabufPic: any = null;
 	let dmabufBridgeVerified = false;
 	let gcFn: (() => void) | null = null;
-	let dmabufIdleSweepTimer: ReturnType<typeof setTimeout> | null = null;
+	let nativeIdleSweepTimer: ReturnType<typeof setTimeout> | null = null;
+	let nativeReleasedBytes = 0;
+	let nativeReleasedCount = 0;
 	let dmabufReleasedSinceGc = 0;
+	let lastNativeGcMs = 0;
 	const dmabufHandles = new WeakSet<PaintableHandle>();
 
 	void import('system')
@@ -140,6 +247,63 @@ function createGjsImageAdapter(): ImageAdapter {
 			gcFn = typeof m?.default?.gc === 'function' ? () => m.default.gc() : null;
 		})
 		.catch(() => {});
+
+	const estimateNativeBytes = (native: any): number => {
+		if (!native) return 0;
+		try {
+			const w = Number(native.get_width?.() ?? 0);
+			const h = Number(native.get_height?.() ?? 0);
+			if (!(w > 0) || !(h > 0)) return 0;
+			const stride = Number(native.get_rowstride?.() ?? 0);
+			return stride > 0 ? stride * h : w * h * 4;
+		} catch {
+			return 0;
+		}
+	};
+
+	const runNativeGc = () => {
+		if (nativeIdleSweepTimer !== null) {
+			clearTimeout(nativeIdleSweepTimer);
+			nativeIdleSweepTimer = null;
+		}
+		nativeReleasedBytes = 0;
+		nativeReleasedCount = 0;
+		dmabufReleasedSinceGc = 0;
+		lastNativeGcMs = Date.now();
+		gcFn?.();
+	};
+
+	/**
+	 * Tracks cumulative native pixel memory (pixbufs, textures, DMABUF) dropped by releases. GJS only
+	 * frees the C-side allocation when the JS wrapper is collected, which the GC may not schedule
+	 * until much later because the wrapper itself is tiny; force a debounced collection instead.
+	 */
+	const noteNativeRelease = (native: any, isDmabuf: boolean) => {
+		const bytes = estimateNativeBytes(native);
+		if (bytes <= 0 && !isDmabuf) return;
+		nativeReleasedBytes += bytes;
+		nativeReleasedCount += 1;
+		if (isDmabuf) dmabufReleasedSinceGc += 1;
+		const overThreshold =
+			nativeReleasedBytes >= NATIVE_RELEASE_GC_BYTES ||
+			nativeReleasedCount >= NATIVE_RELEASE_GC_COUNT ||
+			dmabufReleasedSinceGc >= DMABUF_RELEASE_GC_COUNT;
+		if (overThreshold && Date.now() - lastNativeGcMs >= NATIVE_RELEASE_GC_MIN_INTERVAL_MS) {
+			runNativeGc();
+			return;
+		}
+		if (nativeIdleSweepTimer === null) {
+			nativeIdleSweepTimer = setTimeout(() => {
+				nativeIdleSweepTimer = null;
+				if (nativeReleasedBytes >= NATIVE_RELEASE_SWEEP_MIN_BYTES || dmabufReleasedSinceGc > 0) {
+					runNativeGc();
+				} else {
+					nativeReleasedBytes = 0;
+					nativeReleasedCount = 0;
+				}
+			}, NATIVE_RELEASE_SWEEP_DELAY_MS);
+		}
+	};
 
 	const closeDmabufFds = (fds: readonly number[]) => {
 		for (const fd of fds) {
@@ -198,7 +362,7 @@ function createGjsImageAdapter(): ImageAdapter {
 		};
 	};
 
-	return {
+	const adapter: ImageAdapter = {
 		async loadImage(filePath, opts) {
 			throwIfAborted(opts?.signal, filePath);
 			if (!GdkPixbuf?.Pixbuf) throw new Error('[#ui/image] GdkPixbuf unavailable');
@@ -369,8 +533,8 @@ function createGjsImageAdapter(): ImageAdapter {
 			};
 		},
 
-		probeImageFileSize(filePath) {
-			if (!filePath || typeof GdkPixbuf?.Pixbuf?.get_file_info !== 'function') return null;
+		async probeImageFileSize(filePath, signal) {
+			if (!filePath || !Gio?.File?.new_for_path) return null;
 			let normalized = String(filePath).trim();
 			if (!normalized) return null;
 			if (normalized.startsWith('file://')) {
@@ -380,18 +544,77 @@ function createGjsImageAdapter(): ImageAdapter {
 					normalized = normalized.slice(7);
 				}
 			}
+			if (signal?.aborted) return null;
+
+			// Pure-JS header parse over the first 64 KiB via async Gio stream: never enters
+			// GdkPixbuf/glycin on the GTK main thread (no sandboxed loader spawn + blocking wait).
+			const { cancellable, dispose } = bindAbortToCancellable(signal);
+			const priority = GLib?.PRIORITY_DEFAULT_IDLE ?? 200;
+			let stream: any = null;
 			try {
-				const info = GdkPixbuf.Pixbuf.get_file_info(normalized);
-				const fmt = Array.isArray(info) ? info[0] : null;
-				const width = Number(Array.isArray(info) ? info[1] : 0);
-				const height = Number(Array.isArray(info) ? info[2] : 0);
-				if (fmt && Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0) {
-					return { width, height };
+				const file = Gio.File.new_for_path(normalized);
+				if (typeof file.read_async !== 'function') return null;
+				stream = await new Promise<any>((resolve, reject) => {
+					file.read_async(priority, cancellable, (f: any, res: any) => {
+						try {
+							resolve(f.read_finish(res));
+						} catch (e) {
+							reject(e);
+						}
+					});
+				});
+				if (!stream || typeof stream.read_bytes_async !== 'function') return null;
+
+				const buf = new Uint8Array(IMAGE_HEADER_PROBE_BYTES);
+				let total = 0;
+				while (total < IMAGE_HEADER_PROBE_BYTES) {
+					const gbytes = await new Promise<any>((resolve, reject) => {
+						stream.read_bytes_async(
+							IMAGE_HEADER_PROBE_BYTES - total,
+							priority,
+							cancellable,
+							(s: any, res: any) => {
+								try {
+									resolve(s.read_bytes_finish(res));
+								} catch (e) {
+									reject(e);
+								}
+							}
+						);
+					});
+					const chunk: Uint8Array | null = gbytes?.get_data?.() ?? gbytes?.toArray?.() ?? null;
+					if (!chunk || chunk.length === 0) break;
+					const take = Math.min(chunk.length, IMAGE_HEADER_PROBE_BYTES - total);
+					buf.set(take === chunk.length ? chunk : chunk.subarray(0, take), total);
+					total += take;
+					const head = buf.subarray(0, total);
+					const size = parseImageHeaderSize(head);
+					if (size) return size;
+					if (total >= 16 && !hasKnownImageMagic(head)) break;
 				}
+				return parseImageHeaderSize(buf.subarray(0, total));
 			} catch {
-				// ignore probe errors
+				return null;
+			} finally {
+				dispose();
+				if (stream) {
+					try {
+						if (typeof stream.close_async === 'function') {
+							stream.close_async(priority, null, (s: any, res: any) => {
+								try {
+									s.close_finish?.(res);
+								} catch {
+									// ignore
+								}
+							});
+						} else {
+							stream.close?.(null);
+						}
+					} catch {
+						// ignore
+					}
+				}
 			}
-			return null;
 		},
 
 		async saveImagePng(img, destPath, opts) {
@@ -520,40 +743,18 @@ function createGjsImageAdapter(): ImageAdapter {
 
 		async loadPaintable(filePath, signal) {
 			throwIfAborted(signal, filePath);
-			if (!Gio?.File?.new_for_path || !Gdk?.Texture?.new_from_bytes) return null;
-			const { cancellable, dispose } = bindAbortToCancellable(signal);
+			if (!Gdk?.Texture?.new_for_pixbuf) return null;
+			// Async stream decode on a GIO worker thread (never `Gdk.Texture.new_from_bytes()` /
+			// sync `load_contents()` which run glycin on the GTK main thread), then wrap the pixbuf.
+			let img: ImageHandle | null = null;
 			try {
-				const file = Gio.File.new_for_path(filePath);
-				if (typeof file.load_bytes_async === 'function') {
-					return await new Promise<PaintableHandle | null>((resolve) => {
-						try {
-							file.load_bytes_async(cancellable, (src: any, res: any) => {
-								try {
-									const [bytes] = src.load_bytes_finish(res);
-									if (!bytes) {
-										resolve(null);
-										return;
-									}
-									const tex = Gdk.Texture.new_from_bytes(bytes);
-									resolve(tex ? wrapPaintableHandle(tex) : null);
-								} catch {
-									resolve(null);
-								}
-							});
-						} catch {
-							resolve(null);
-						}
-					});
-				}
-				const [ok, raw] = file.load_contents(cancellable);
-				if (!ok || !raw || !GLib?.Bytes) return null;
-				const gbytes = GLib.Bytes.new ? GLib.Bytes.new(raw) : new GLib.Bytes(raw);
-				const tex = Gdk.Texture.new_from_bytes(gbytes);
-				return tex ? wrapPaintableHandle(tex) : null;
+				img = await adapter.loadImage(filePath, { signal });
+				if (signal?.aborted) return null;
+				return adapter.imageToPaintable?.(img) ?? null;
 			} catch {
 				return null;
 			} finally {
-				dispose();
+				if (img) adapter.releaseImage(img);
 			}
 		},
 
@@ -704,32 +905,17 @@ function createGjsImageAdapter(): ImageAdapter {
 		},
 
 		releaseImage(img) {
+			noteNativeRelease(handleToNative.get(img), false);
 			handleToNative.delete(img);
 		},
 
 		releasePaintable(paintable) {
+			const native = paintableToNative.get(paintable);
 			paintableToNative.delete(paintable);
-			if (dmabufHandles.delete(paintable)) {
-				dmabufReleasedSinceGc += 1;
-				if (dmabufReleasedSinceGc >= 12) {
-					dmabufReleasedSinceGc = 0;
-					if (dmabufIdleSweepTimer !== null) {
-						clearTimeout(dmabufIdleSweepTimer);
-						dmabufIdleSweepTimer = null;
-					}
-					gcFn?.();
-				} else if (dmabufIdleSweepTimer === null) {
-					dmabufIdleSweepTimer = setTimeout(() => {
-						dmabufIdleSweepTimer = null;
-						if (dmabufReleasedSinceGc > 0) {
-							dmabufReleasedSinceGc = 0;
-							gcFn?.();
-						}
-					}, 120);
-				}
-			}
+			noteNativeRelease(native, dmabufHandles.delete(paintable));
 		}
 	};
+	return adapter;
 }
 
 function createNoopImageAdapter(): ImageAdapter {
@@ -743,7 +929,7 @@ function createNoopImageAdapter(): ImageAdapter {
 		scaleImage: () => unavail(),
 		cropImage: () => unavail(),
 		getImageSize: () => ({ width: 0, height: 0 }),
-		probeImageFileSize: () => null,
+		probeImageFileSize: async () => null,
 		saveImagePng: async () => unavail(),
 		compositeImageToPng: async () => unavail(),
 		imageToPaintable: () => null,
@@ -798,8 +984,9 @@ export const scaleImage = (img: ImageHandle, width: number, height: number, opts
 export const cropImage = (img: ImageHandle, x: number, y: number, width: number, height: number) =>
 	getAdapter().cropImage ? getAdapter().cropImage!(img, x, y, width, height) : img;
 export const getImageSize = (img: ImageHandle) => getAdapter().getImageSize(img);
-export const probeImageFileSize = (path: string): ImageSize | null =>
-	getAdapter().probeImageFileSize?.(path) ?? null;
+/** Async header-only dimension probe (pure JS over first 64 KiB; never decodes via glycin). */
+export const probeImageFileSize = (path: string, signal?: AbortSignal): Promise<ImageSize | null> =>
+	getAdapter().probeImageFileSize?.(path, signal) ?? Promise.resolve(null);
 export const saveImagePng = (img: ImageHandle, path: string, opts?: ImageSaveOptions) =>
 	getAdapter().saveImagePng(img, path, opts);
 export const compositeImageToPng = (
