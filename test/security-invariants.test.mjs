@@ -158,12 +158,19 @@ test('18. Unified launcher calculator evaluates math & units safely without eval
 		path.join(root, 'src', 'modules', 'launcher', 'unified.svelte.ts'),
 		'utf8'
 	);
+	const helperSrc = fs.readFileSync(
+		path.join(root, 'src', 'modules', 'launcher', 'result-helpers.ts'),
+		'utf8'
+	);
 	const src = rawSrc.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+	const cleanHelperSrc = helperSrc.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
 	assert.equal(/\beval\s*\(/.test(src), false, 'Calculator must NEVER use eval()');
 	assert.equal(/\bnew\s+Function\s*\(/.test(src), false, 'Calculator must NEVER use new Function()');
+	assert.equal(/\beval\s*\(/.test(cleanHelperSrc), false, 'result-helpers must NEVER use eval()');
+	assert.equal(/\bnew\s+Function\s*\(/.test(cleanHelperSrc), false, 'result-helpers must NEVER use new Function()');
 
 	// Extract & execute the pure recursive-descent evaluator in isolation via esbuild
-	const startIdx = src.indexOf('export function evaluateMathOrUnit');
+	const startIdx = cleanHelperSrc.indexOf('export function evaluateMathOrUnit');
 	assert.ok(startIdx > 0, 'evaluateMathOrUnit must be exported');
 	const res = await esbuild.build({
 		entryPoints: [path.join(root, 'src', 'modules', 'launcher', 'unified.svelte.ts')],
