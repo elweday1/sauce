@@ -11,11 +11,12 @@
 	 */
 	import { untrack } from 'svelte';
 	import { paths } from '#sys/desktop';
-	import { listDir, mkdir, watch } from '#sys/fs';
+	import { listDir, mkdir, trash, watch } from '#sys/fs';
 	import { exec } from '#sys/process';
 	import {
 		announce,
 		collectFocusableChildren,
+		focusTrap,
 		rovingTabIndex
 	} from '#ui/a11y';
 	import {
@@ -329,6 +330,21 @@
 	// Memoized stable Svelte `{@attach}` callbacks so reactive window-focus / thumbnail updates
 	// NEVER tear down and re-mount controllers, hover timers, drop targets, or wave hooks!
 	const dockWindowAttachments = new Map<string, UiAttachment>();
+	const previewEscapeTraps = new Map<string, UiAttachment>();
+	/** Popup has its own Escape handling: autohide=false popups never see the window keydown. */
+	function previewEscapeTrap(monKey: string): UiAttachment {
+		let fn = previewEscapeTraps.get(monKey);
+		if (!fn) {
+			fn = focusTrap({
+				autoFocus: false,
+				restoreFocus: false,
+				active: () => !!previewKeyByMonitor[monKey],
+				onEscape: () => closePreview(monKey)
+			});
+			previewEscapeTraps.set(monKey, fn);
+		}
+		return fn;
+	}
 	const attachPreviewPopAnim = animatePopover({ openDurationMs: 160, closeDurationMs: 105 });
 	const dockPresenceAttachments = new Map<string, UiAttachment>();
 	const edgeHotspotSwipeAttachments = new Map<string, UiAttachment>();
@@ -1557,7 +1573,8 @@
 		closePreview(monKey);
 		triggerLaunchHop(entry);
 		reportOriginForEntry(monKey, entry, entry.runningCount === 0);
-		void dockStore.activateEntry(entry);
+		const originRect = computeDockItemOutputRect(monKey, entry.key);
+		void dockStore.activateEntry(entry, originRect);
 	}
 
 	function handleWindowPointerMove(monKey: string, x: number, y: number): void {
@@ -2145,8 +2162,8 @@
 				clearExternalDragImmediately(monKey);
 				const targets = extractDropTargets(payload, false);
 				if (targets.length === 0) return false;
-				void exec(['gio', 'trash', ...targets]).then((res) => {
-					if (res.ok) void recountTrash();
+				void Promise.all(targets.map((target) => trash(target))).then((results) => {
+					if (results.some(Boolean)) void recountTrash();
 				});
 				return true;
 			}
@@ -2313,6 +2330,7 @@
 				onpointerleave={() => schedulePreviewHide(monKey)}
 				{@attach attachPreviewPopAnim}
 				{@attach attachPreviewPopover(monKey)}
+				{@attach previewEscapeTrap(monKey)}
 			>
 				<box
 					class="dock-preview-strip"

@@ -10,14 +10,13 @@
 	 */
 	import type { BatteryContract, BrightnessContract, SessionContract } from './deps.types.ts';
 	import { clipboard } from '#sys/desktop';
-	import { animatePopover } from '#ui/motion';
-	import { setup } from '#ui/surface';
 	import type { ModuleContext } from '#host/types';
 	import {
 		ContextMenu,
 		contextMenuTrigger,
 		createHardwareBusClient,
 		MatIcon,
+		PillPopover,
 		type ContextMenuApi,
 		type ContextMenuItem,
 		type HardwareBusClient
@@ -240,16 +239,6 @@
 		if (popoverWidget?.popdown) popoverWidget.popdown();
 		else popOpen = false;
 	}
-
-	const attachPopover = setup((widget: any) => {
-		popoverWidget = widget;
-		queueMicrotask(() => {
-			if (popOpen && popoverWidget === widget) widget.popup?.();
-		});
-		return () => {
-			if (popoverWidget === widget) popoverWidget = null;
-		};
-	});
 </script>
 
 {#if battery && battery.present}
@@ -277,16 +266,8 @@
 	>
 		<ContextMenu label="Battery and power actions" items={ctxItems} onbind={(api) => (ctxMenu = api)} />
 
-		{#if popOpen && !externalToggle}
-			<popover
-				{@attach animatePopover()}
-				{@attach attachPopover}
-				autohide={true}
-				class="shell-popover"
-				position="bottom"
-				has-arrow={false}
-				onclosed={() => (popOpen = false)}
-			>
+		{#if !externalToggle}
+			<PillPopover bind:open={popOpen} onbind={(w) => (popoverWidget = w)}>
 				<BatteryPanel
 					ctx={resolvedCtx}
 					{host}
@@ -294,7 +275,7 @@
 					presentation="popover"
 					onClose={closePopover}
 				/>
-			</popover>
+			</PillPopover>
 		{/if}
 
 		{#if orientation === 'vertical'}

@@ -1,5 +1,6 @@
 import type { FocusModeId, NotificationsContract } from './deps.types.ts';
 import type { ModuleBehavior, ModuleContext } from '#host';
+import { useModuleConfig, type ModuleConfigHandle } from '#ui';
 
 export interface FocusModeModuleConfig {
 	defaultMode?: FocusModeId;
@@ -85,6 +86,7 @@ export const FOCUS_DURATION_PRESETS: readonly FocusDurationPreset[] = Object.fre
 ]);
 
 let activeCtx: ModuleContext<FocusModeModuleConfig> | null = null;
+let cfg: ModuleConfigHandle<{ defaultMode: FocusModeId }> | null = null;
 
 /** Returns the active module context while focus-mode is started. */
 export function getFocusModeContext(): ModuleContext<FocusModeModuleConfig> | null {
@@ -183,7 +185,9 @@ export async function applyFocusMode(
 export const focusModeModule: ModuleBehavior<FocusModeModuleConfig> = {
 	start(ctx) {
 		activeCtx = ctx;
+		cfg = useModuleConfig(ctx, { defaultMode: 'dnd' as FocusModeId });
 		return () => {
+			cfg = null;
 			if (activeCtx === ctx) activeCtx = null;
 		};
 	},
@@ -223,7 +227,7 @@ export const focusModeModule: ModuleBehavior<FocusModeModuleConfig> = {
 			toggle: async () => {
 				const notifications = getNotifications();
 				const active = notifications.focusMode !== 'none' || notifications.dnd;
-				const next: FocusModeId = active ? 'none' : (ctx.config.defaultMode ?? 'dnd');
+				const next: FocusModeId = active ? 'none' : (cfg?.get('defaultMode') ?? ctx.config.defaultMode ?? 'dnd');
 				await applyFocusMode(notifications, next, 'indefinite', ctx);
 				return { mode: notifications.focusMode, dnd: notifications.dnd };
 			}

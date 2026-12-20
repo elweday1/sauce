@@ -14,6 +14,12 @@ layer-rule {
 // 2. Native Wayland backdrop blur on bar, dock, popovers, OSD & modals
 layer-rule {
     match namespace="^shell-"
+    open-animation {
+        off
+    }
+    close-animation {
+        off
+    }
     background-effect {
         xray false
         blur true

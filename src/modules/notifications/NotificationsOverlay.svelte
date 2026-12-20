@@ -13,7 +13,7 @@
 	 */
 	import { untrack } from 'svelte';
 	import { clipboard } from '#sys/desktop';
-	import { announce, shortcut } from '#ui/a11y';
+	import { announce, focusTrap } from '#ui/a11y';
 	import { nativeDragSource, swipeToDismiss } from '#ui/gestures';
 	import { animateMount, createWidgetAnimator, isReducedMotion, scaleDuration } from '#ui/motion';
 	import { MonitorQuery, setup, SignalScope } from '#ui/surface';
@@ -998,7 +998,12 @@
 		{monitor}
 		decorated={false}
 		{@attach centerTransition.attachWindow}
-		{@attach shortcut('Escape', () => notifStore.closeCenter())}
+		{@attach focusTrap({
+			autoFocus: true,
+			restoreFocus: true,
+			active: () => notifStore.standaloneCenterOpen && !centerExiting,
+			onEscape: () => notifStore.closeCenter()
+		})}
 	>
 		<overlay class="osd-root">
 			<fixed

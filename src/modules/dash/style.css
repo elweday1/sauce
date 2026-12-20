@@ -34,7 +34,7 @@
 	border-radius: var(--shell-radius-popover);
 	background-color: var(--shell-surface-popover);
 	background-image: var(--shell-glass-sheen);
-	border: 1px solid var(--shell-border-strong);
+	border: 1px solid var(--shell-glass-border, var(--shell-border-strong));
 	box-shadow: var(--shell-shadow-popover);
 }
 .dash-header { min-height: 34px; }

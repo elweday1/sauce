@@ -281,7 +281,17 @@
 			lockController.cancelDpmsFade();
 			return;
 		}
-		if (lockController.isPreview) lockController.closeDemo();
+		if (lockController.isPreview) {
+			lockController.closeDemo();
+			return;
+		}
+		lockController.setPasswordBuffer('');
+		try {
+			entryWidget?.set_text?.('');
+			entryWidget?.grab_focus?.();
+		} catch {
+			// ignore
+		}
 	}
 </script>
 

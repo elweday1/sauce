@@ -11,13 +11,12 @@
 	import type { NetworkContract } from './deps.types.ts';
 	import type { SessionContract } from './deps.types.ts';
 	import { clipboard } from '#sys/desktop';
-	import { animatePopover } from '#ui/motion';
-	import { setup } from '#ui/surface';
 	import type { ModuleContext, ServiceKey } from '#host/types';
 	import {
 		ContextMenu,
 		contextMenuTrigger,
 		MatIcon,
+		PillPopover,
 		type ContextMenuApi,
 		type ContextMenuItem
 	} from '#ui';
@@ -154,16 +153,6 @@
 		if (popoverWidget?.popdown) popoverWidget.popdown();
 		else popOpen = false;
 	}
-
-	const attachPopover = setup((widget: any) => {
-		popoverWidget = widget;
-		queueMicrotask(() => {
-			if (popOpen && popoverWidget === widget) widget.popup?.();
-		});
-		return () => {
-			if (popoverWidget === widget) popoverWidget = null;
-		};
-	});
 </script>
 
 <button
@@ -181,26 +170,16 @@
 >
 	<ContextMenu label="Weather options" items={ctxItems} onbind={(api) => (ctxMenu = api)} />
 
-	{#if popOpen}
-		<popover
-			{@attach animatePopover()}
-			{@attach attachPopover}
-			autohide={true}
-			class="shell-popover"
-			position="bottom"
-			has-arrow={false}
-			onclosed={() => (popOpen = false)}
-		>
-			<WeatherPanel
-				ctx={resolvedCtx}
-				{host}
-				{config}
-				presentation="popover"
-				active={popOpen}
-				onClose={closePopover}
-			/>
-		</popover>
-	{/if}
+	<PillPopover bind:open={popOpen} onbind={(w) => (popoverWidget = w)}>
+		<WeatherPanel
+			ctx={resolvedCtx}
+			{host}
+			{config}
+			presentation="popover"
+			active={popOpen}
+			onClose={closePopover}
+		/>
+	</PillPopover>
 
 	<box spacing={5} valign="center">
 		<MatIcon

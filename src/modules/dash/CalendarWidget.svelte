@@ -6,7 +6,16 @@
 	import { untrack } from 'svelte';
 	import { announce, focusOnMount } from '#ui/a11y';
 	import { setup } from '#ui/surface';
-	import { MatIcon } from '#ui';
+	import {
+		clearGskSnapshotFunc,
+		gskBuildCirclePath,
+		gskFillRoundedRect,
+		gskFillSolid,
+		hexToRgb01,
+		MatIcon,
+		setGskSnapshotFunc,
+		type Rgb01
+	} from '#ui';
 	import type { CalendarContract, CalendarDayDecoration, CalendarEvent, CalendarSourceSummary } from './deps.types.ts';
 	import { dashTools, isSafeMeetingUrl, openMeetingUrl } from './dash-tools.svelte.ts';
 
@@ -15,8 +24,44 @@
 	const toDateKey = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 	const safeColor = (raw?: string): string | null => {
 		const v = raw?.trim() ?? '';
-		return /^#[0-9a-fA-F]{3,8}$/.test(v) || /^[a-z]{3,24}$/i.test(v) || /^(?:rgb|hsl)a?\([^;{}]+\)$/i.test(v) ? v : null;
+		return /^#[0-9a-fA-F]{3,8}$/.test(v) || /^(?:rgb)a?\([^;{}]+\)$/i.test(v) ? v : null;
 	};
+	function parseSwatchRgb(raw: string | null | undefined): Rgb01 | null {
+		if (!raw) return null;
+		const v = raw.trim();
+		if (/^#[0-9a-fA-F]{3,8}$/.test(v)) {
+			const clean = v.slice(1);
+			const full =
+				clean.length === 3 || clean.length === 4
+					? `${clean[0]}${clean[0]}${clean[1]}${clean[1]}${clean[2]}${clean[2]}`
+					: clean.slice(0, 6);
+			return hexToRgb01(`#${full}`);
+		}
+		const m = v.match(/^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)/i);
+		if (m) {
+			return [
+				Math.max(0, Math.min(1, Number(m[1]) / 255)),
+				Math.max(0, Math.min(1, Number(m[2]) / 255)),
+				Math.max(0, Math.min(1, Number(m[3]) / 255))
+			];
+		}
+		return null;
+	}
+	function attachSwatch(color: string, shape: 'dot' | 'bar') {
+		return setup((widget: any) => {
+			const rgb = parseSwatchRgb(color);
+			setGskSnapshotFunc(widget, (_w: any, snapshot: any, w: number, h: number) => {
+				if (!rgb || !snapshot || w <= 0 || h <= 0) return;
+				if (shape === 'dot') {
+					const path = gskBuildCirclePath(w * 0.5, h * 0.5, Math.min(w, h) * 0.5);
+					if (path) gskFillSolid(snapshot, path, rgb, 1);
+				} else {
+					gskFillRoundedRect(snapshot, 0, 0, w, h, Math.min(w, h) * 0.5, rgb, 1);
+				}
+			});
+			return () => clearGskSnapshotFunc(widget);
+		});
+	}
 	const overlaps = (ev: CalendarEvent, s: number, e: number) =>
 		ev.endMs <= ev.startMs ? ev.startMs >= s && ev.startMs < e : ev.startMs < e && ev.endMs > s;
 
@@ -237,7 +282,9 @@
 					</box>
 					{#if cell.subText}<label class="dash-cal-day-sub shell-num" halign="center" ellipsize="end" max-width-chars={compact ? 6 : 9}>{cell.subText}</label>{/if}
 					<box class="dash-cal-dots" spacing={2} halign="center" valign="end">
-						{#each cell.dotColors as dotColor, i (`${cell.key}-d${i}`)}<box class="dash-cal-dot" style={dotColor ? `background-color: ${dotColor};` : undefined} />{/each}
+						{#each cell.dotColors as dotColor, i (`${cell.key}-d${i}`)}
+							{#if dotColor}<gsk-canvas width-request={5} height-request={5} valign="center" can-target={false} {@attach attachSwatch(dotColor, 'dot')} />{:else}<box class="dash-cal-dot" />{/if}
+						{/each}
 					</box>
 				</box>
 			</button>
@@ -248,7 +295,7 @@
 {#snippet eventRow(ev: CalendarEvent, isCompact: boolean)}
 	{@const evColor = resolveColor(ev)}
 	<box class="dash-cal-event-row" spacing={8} valign="center" hexpand>
-		<box class="dash-cal-accent-bar" valign="fill" style={evColor ? `background-color: ${evColor};` : undefined} />
+		{#if evColor}<gsk-canvas width-request={3} valign="fill" can-target={false} {@attach attachSwatch(evColor, 'bar')} />{:else}<box class="dash-cal-accent-bar" valign="fill" />{/if}
 		<box orientation="vertical" spacing={1} hexpand valign="center">
 			<box spacing={6} valign="center">
 				<label class="dash-cal-event-time shell-num" xalign={0}>{formatRange(ev)}</label>
@@ -305,7 +352,7 @@
 									<button class="dash-cal-source-btn" class:enabled class:disabled={!enabled} focusable aria-pressed={enabled} aria-label={`${enabled ? 'Disable' : 'Enable'} ${s.label}`} onclick={() => calendar?.setSourceEnabled(s.id, !enabled)}>
 										<centerbox hexpand>
 											<box type="start" spacing={7} valign="center" hexpand>
-												<box class="dash-cal-source-dot" valign="center" style={sColor ? `background-color: ${sColor};` : undefined} />
+												{#if sColor}<gsk-canvas width-request={8} height-request={8} valign="center" can-target={false} {@attach attachSwatch(sColor, 'dot')} />{:else}<box class="dash-cal-source-dot" valign="center" />{/if}
 												<label class="dash-cal-source-label" xalign={0} hexpand ellipsize="end" width-chars={1}>{s.label}</label>
 											</box>
 											<label type="end" class="dash-cal-source-state shell-num">{enabled ? 'On' : 'Off'}</label>

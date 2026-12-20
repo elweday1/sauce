@@ -35,14 +35,6 @@ export function normalizeWorkspaceLayoutMode(mode: WorkspaceLayoutMode): Workspa
 		case 'vertical':
 		case 'biri':
 			return 'ScrollVertical';
-		case 'split-tree':
-		case 'splittree':
-		case 'bsp':
-		case 'tiri':
-			return 'SplitTree';
-		case 'floating':
-		case 'float':
-			return 'Floating';
 		default:
 			return 'ScrollHorizontal';
 	}
@@ -213,10 +205,12 @@ export function isSauceCompositorAvailable(): boolean {
 	return existsSync(explicit);
 }
 
+export const DEFAULT_SAUCE_REQUEST_TIMEOUT_MS = 5000;
+
 export interface SauceIpcClientOptions {
 	/** Override socket path resolver (primarily for tests). */
 	resolvePath?: () => string | null;
-	/** Default per-request connect timeout in ms. */
+	/** Default per-request total deadline timeout in ms (defaults to 5000; 0 disables). */
 	timeoutMs?: number;
 }
 
@@ -252,23 +246,54 @@ export class SauceIpcClient {
 		}
 
 		const ac = new AbortController();
-		const onExternalAbort = () => ac.abort();
+		const deadlineMs =
+			this.#timeoutMs === undefined ? DEFAULT_SAUCE_REQUEST_TIMEOUT_MS : this.#timeoutMs;
+		let timedOut = false;
+		let deadlineTimer: ReturnType<typeof setTimeout> | null = null;
+		let sock: UnixSocket | null = null;
+
+		const abortWithSocketClose = (reason?: unknown) => {
+			if (!ac.signal.aborted) {
+				ac.abort(reason);
+			}
+			try {
+				sock?.close();
+			} catch {
+				// ignore
+			}
+		};
+		const onExternalAbort = () => abortWithSocketClose(signal?.reason);
 		if (signal) {
 			if (signal.aborted) {
-				ac.abort();
+				abortWithSocketClose(signal.reason);
 			} else {
 				signal.addEventListener('abort', onExternalAbort, { once: true });
 			}
 		}
 
+		if (deadlineMs > 0 && !ac.signal.aborted) {
+			deadlineTimer = setTimeout(() => {
+				deadlineTimer = null;
+				timedOut = true;
+				abortWithSocketClose(new Error(`sauce-compositor IPC request timed out after ${deadlineMs}ms`));
+			}, deadlineMs);
+		}
+
 		this.#activeRequests.add(ac);
-		let sock: UnixSocket | null = null;
 		try {
 			sock = await connectUnix(sockPath, {
 				signal: ac.signal,
-				timeoutMs: this.#timeoutMs
+				timeoutMs: deadlineMs > 0 ? deadlineMs : undefined
 			});
-			await sock.writeLine(JSON.stringify(payload));
+			if (ac.signal.aborted) {
+				throw timedOut
+					? new Error(`sauce-compositor IPC request timed out after ${deadlineMs}ms`)
+					: new Error('sauce-compositor IPC request aborted');
+			}
+			await (sock.writeLine as (line: string, sig?: AbortSignal) => Promise<void>)(
+				JSON.stringify(payload),
+				ac.signal
+			);
 			for await (const line of sock.lines(ac.signal)) {
 				if (!line) {
 					throw new Error('Empty sauce-compositor IPC reply');
@@ -279,8 +304,21 @@ export class SauceIpcClient {
 				}
 				return (('Ok' in parsed ? parsed.Ok : parsed) as T);
 			}
+			if (timedOut) {
+				throw new Error(`sauce-compositor IPC request timed out after ${deadlineMs}ms`);
+			}
 			throw new Error('Empty sauce-compositor IPC reply');
+		} catch (err) {
+			if (timedOut) {
+				throw new Error(`sauce-compositor IPC request timed out after ${deadlineMs}ms`, {
+					cause: err
+				});
+			}
+			throw err;
 		} finally {
+			if (deadlineTimer !== null) {
+				clearTimeout(deadlineTimer);
+			}
 			if (signal) {
 				signal.removeEventListener('abort', onExternalAbort);
 			}
@@ -453,6 +491,10 @@ export class SauceIpcClient {
 				origin_rect: originRect ?? null
 			}
 		});
+	}
+
+	async startTabDrag(id?: number | null): Promise<void> {
+		await this.action({ StartTabDrag: { id: id ?? null } });
 	}
 
 	async toggleDwt(): Promise<void> {

@@ -10,7 +10,7 @@
 	 * 4. `prompt` — persistent exclusive-keyboard modal (Polkit auth, Bluetooth PIN).
 	 */
 	import { untrack } from 'svelte';
-	import { announce, shortcut } from '#ui/a11y';
+	import { announce, focusTrap, shortcut } from '#ui/a11y';
 	import { nativeDragSource } from '#ui/gestures';
 	import { getImageSize, loadImage, releaseImage, type ImageHandle } from '#ui/image';
 	import { setWidgetCursor, setup, SignalScope } from '#ui/surface';
@@ -31,6 +31,26 @@
 		monitor?: any;
 		isTablet?: boolean;
 	} = $props();
+
+	const monitorWidth = $derived.by(() => {
+		try {
+			const g = monitor?.get_geometry?.();
+			if (g && g.width > 0) return g.width;
+		} catch {
+			// fallback
+		}
+		return 1280;
+	});
+	const promptWidth = $derived(Math.min(410, monitorWidth - 24));
+	const attachPromptFocusTrap = focusTrap({
+		autoFocus: true,
+		restoreFocus: false,
+		active: () => Boolean(ephemeralStore.prompt && !promptExiting),
+		onEscape: () => {
+			if (ephemeralStore.prompt?.busy) return;
+			ephemeralStore.dismissPrompt('dismissed');
+		}
+	});
 
 	/* === 1. Unified Toast / OSD Capsule Lifecycle === */
 	let meterMounted = $state(false);
@@ -244,15 +264,23 @@
 			}
 			return;
 		}
-		if (!imageSizeCache.has(path)) {
-			const headerSize = probeImageFileSize(path);
-			if (headerSize && headerSize.width > 0 && headerSize.height > 0) {
-				cacheProbedImageSize(path, { w: headerSize.width, h: headerSize.height });
-			}
-		}
-		if (imageStatusCache.has(path)) return;
+		const needsHeaderProbe = !imageSizeCache.has(path);
+		const needsImageLoad = !imageStatusCache.has(path);
+		if (!needsHeaderProbe && !needsImageLoad) return;
 		const controller = new AbortController();
 		void (async () => {
+			if (needsHeaderProbe) {
+				try {
+					const headerSize = await probeImageFileSize(path, controller.signal);
+					if (controller.signal.aborted) return;
+					if (headerSize && headerSize.width > 0 && headerSize.height > 0) {
+						cacheProbedImageSize(path, { w: headerSize.width, h: headerSize.height });
+					}
+				} catch {
+					// ignore header probe failures; full load handles status
+				}
+			}
+			if (!needsImageLoad || controller.signal.aborted) return;
 			let img: ImageHandle | null = null;
 			try {
 				img = await loadImage(path, { signal: controller.signal });
@@ -895,10 +923,14 @@
 		{monitor}
 		decorated={false}
 		{@attach promptTransition.attachWindow}
+		{@attach attachPromptFocusTrap}
 		{@attach setup((w: any) => {
 			announce(w, `${p.title}${p.message ? `. ${p.message}` : ''}`, 'high');
 		})}
-		{@attach shortcut('Escape', () => ephemeralStore.dismissPrompt('dismissed'))}
+		{@attach shortcut('Escape', () => {
+			if (ephemeralStore.prompt?.busy) return true;
+			ephemeralStore.dismissPrompt('dismissed');
+		})}
 	>
 		<overlay class="osd-root">
 			<fixed
@@ -912,7 +944,7 @@
 				<box
 					class={['np-window-pad', 'np-stack-unfurled', 'np-prompt-pad', { entered: promptEntered, exiting: promptExiting }]}
 					orientation="vertical"
-					width-request={410}
+					width-request={promptWidth}
 					{@attach promptTransition.attachDialog}
 				>
 					<box

@@ -326,18 +326,12 @@ export interface LogicalRect {
 	height: number;
 }
 
-export type WorkspaceLayoutModeWire =
-	| 'ScrollHorizontal'
-	| 'ScrollVertical'
-	| 'SplitTree'
-	| 'Floating';
+export type WorkspaceLayoutModeWire = 'ScrollHorizontal' | 'ScrollVertical';
 
 export type WorkspaceLayoutMode =
 	| WorkspaceLayoutModeWire
 	| 'scroll-horizontal'
-	| 'scroll-vertical'
-	| 'split-tree'
-	| 'floating';
+	| 'scroll-vertical';
 
 export type ScratchpadEdge = 'Top' | 'Bottom' | 'Left' | 'Right' | 'Center';
 
@@ -543,6 +537,7 @@ export interface CompositorContract {
 	listScratchpads?(): Promise<ScratchpadInfo[]>;
 	minimizeWindow?(id?: WindowId, targetRect?: LogicalRect): Promise<void>;
 	unminimizeWindow?(id: WindowId, originRect?: LogicalRect): Promise<void>;
+	startTabDrag?(id?: WindowId): Promise<void>;
 	toggleDwt?(): Promise<void>;
 	setDwt?(enabled: boolean): Promise<void>;
 	setGamingMode?(enabled: boolean | null): Promise<void>;

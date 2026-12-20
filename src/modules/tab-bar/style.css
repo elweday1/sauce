@@ -91,9 +91,9 @@ scrolledwindow.tab-strip-scroll undershoot.right {
 	border: 1px solid color-mix(in srgb, var(--shell-fg) 10%, transparent);
 	box-shadow: none;
 	transition:
-		background-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
-		border-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
-		transform var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
+		background-color var(--shell-dur-fast) var(--shell-ease-standard),
+		border-color var(--shell-dur-fast) var(--shell-ease-standard),
+		transform var(--shell-dur-fast) var(--shell-ease-standard),
 		opacity var(--shell-dur-fast) ease;
 }
 
@@ -280,8 +280,8 @@ scrolledwindow.tab-strip-scroll undershoot.right {
 }
 
 button.tab-audio-btn {
-	min-width: 20px;
-	min-height: 20px;
+	min-width: 24px;
+	min-height: 24px;
 	padding: 0;
 	border: none;
 	border-radius: var(--shell-radius-pill);
@@ -309,8 +309,8 @@ button.tab-audio-btn:focus-visible {
 }
 
 button.tab-close-btn {
-	min-height: 18px;
-	min-width: 18px;
+	min-height: 22px;
+	min-width: 22px;
 	padding: 0;
 	margin-right: 2px;
 	border: none;
@@ -343,8 +343,8 @@ button.tab-close-btn:focus-visible {
 }
 
 button.tab-action-btn {
-	min-height: 22px;
-	min-width: 22px;
+	min-height: 24px;
+	min-width: 24px;
 	padding: 0 4px;
 	border: 1px solid transparent;
 	border-radius: var(--shell-radius-pill);

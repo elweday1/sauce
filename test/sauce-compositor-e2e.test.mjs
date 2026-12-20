@@ -253,8 +253,8 @@ test('sauce-compositor E2E: live --headless Rust binary over real Unix socket (P
 			assert.ok(savedPath.endsWith('state.json'), `expected state.json path, got ${savedPath}`);
 			assert.ok(fs.existsSync(savedPath), `expected persisted state file at ${savedPath}`);
 
-			// --- Phase 2: Hybrid workspace layouts, scratchpads, gaming mode, DWT ---
-			await provider.setWorkspaceLayout('split-tree');
+			// --- Phase 2: Workspace layouts, scratchpads, gaming mode, DWT ---
+			await provider.setWorkspaceLayout('scroll-vertical');
 			await provider.cycleWorkspaceLayout();
 			assert.ok(
 				await waitFor(
@@ -267,8 +267,10 @@ test('sauce-compositor E2E: live --headless Rust binary over real Unix socket (P
 			const layoutModes = busEvents
 				.filter((e) => e.topic === 'compositor:workspace-layout')
 				.map((e) => e.data?.layoutMode);
-			assert.ok(layoutModes.includes('SplitTree'), `expected SplitTree in ${JSON.stringify(layoutModes)}`);
-			assert.ok(layoutModes.includes('Floating'), `expected Floating in ${JSON.stringify(layoutModes)}`);
+			assert.ok(
+				layoutModes.includes('ScrollHorizontal'),
+				`expected ScrollHorizontal in ${JSON.stringify(layoutModes)}`
+			);
 
 			await provider.toggleScratchpad('term');
 			const pads = await provider.listScratchpads();

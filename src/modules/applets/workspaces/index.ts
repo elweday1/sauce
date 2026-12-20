@@ -226,9 +226,17 @@ export function resolveWindowDisplay(
 	const displayName = entry.matchedDesktop
 		? entry.displayName
 		: prettifyAppId(win.appId || '', win.title);
+	// Prefer live compositor image files (e.g. xdg-toplevel-icon PNGs, browser favicons),
+	// but let an exact `.desktop` file icon beat a compositor-guessed bare theme name.
+	const iconName =
+		liveIcon?.startsWith('/')
+			? liveIcon
+			: entry.matchedDesktop && entry.iconName?.startsWith('/')
+				? entry.iconName
+				: (liveIcon ?? entry.iconName);
 	return {
 		displayName,
-		iconName: liveIcon ?? entry.iconName
+		iconName
 	};
 }
 

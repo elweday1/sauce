@@ -17,6 +17,7 @@
 	import {
 		announce,
 		collectFocusableChildren,
+		focusTrap,
 		rovingTabIndex,
 		shortcut
 	} from '#ui/a11y';
@@ -214,7 +215,8 @@
 			hotspotAttachCache,
 			swipeDownAttachCache,
 			barShortcutCache,
-			overflowPopoverAttachCache
+			overflowPopoverAttachCache,
+			overflowPopoverFocusTrapCache
 		] as const) {
 			for (const k of m.keys()) {
 				if (!activeKeys.has(k)) m.delete(k);
@@ -307,6 +309,7 @@
 			barRovingCache.clear();
 			editMenuAttachCache.clear();
 			overflowPopoverAttachCache.clear();
+			overflowPopoverFocusTrapCache.clear();
 			scrubPending.clear();
 			pillLoading.clear();
 			pillFailed.clear();
@@ -624,7 +627,38 @@
 	const barRovingCache = new Map<string, ReturnType<typeof rovingTabIndex>>();
 	const editMenuAttachCache = new Map<string, ReturnType<typeof contextMenuTrigger>>();
 	const overflowPopoverAttachCache = new Map<string, ReturnType<typeof setup>>();
+	const overflowPopoverFocusTrapCache = new Map<string, ReturnType<typeof focusTrap>>();
 	const attachOverflowPopoverAnim = animatePopover();
+
+	const overflowPopoverPos = $derived(
+		cfg.position === 'bottom'
+			? 'top'
+			: cfg.position === 'left'
+				? 'right'
+				: cfg.position === 'right'
+					? 'left'
+					: 'bottom'
+	);
+
+	function attachOverflowPopoverFocusTrap(monitorKey: string) {
+		let fn = overflowPopoverFocusTrapCache.get(monitorKey);
+		if (!fn) {
+			fn = focusTrap({
+				autoFocus: true,
+				restoreFocus: true,
+				active: () => Boolean(overflowOpenByMonitor[monitorKey]),
+				onEscape: () => {
+					try {
+						overflowPopovers.get(monitorKey)?.popdown?.();
+					} catch {
+						// ignore
+					}
+				}
+			});
+			overflowPopoverFocusTrapCache.set(monitorKey, fn);
+		}
+		return fn;
+	}
 
 	function attachOverflowPopover(monitorKey: string) {
 		let fn = overflowPopoverAttachCache.get(monitorKey);
@@ -810,6 +844,17 @@
 		if (pos === 'left') return { top: margin, bottom: margin, left: margin, right: 0 };
 		return { top: margin, bottom: margin, left: 0, right: margin };
 	}
+
+	/**
+	 * Bottom margin for the undo toast. A bottom bar with `visibility: always` is exclusive, so the
+	 * normal-exclusivity toast already sits above it; auto-hiding bars reserve no zone, so clear
+	 * their footprint (height + floating margin) explicitly to avoid overlap when revealed.
+	 */
+	const toastBottomMargin = $derived(
+		cfg.position === 'bottom' && cfg.visibility !== 'always'
+			? 20 + cfg.height + (cfg.floating ? cfg.margin : 0)
+			: 20
+	);
 
 	function isOutputMaximized(connector: string | null): boolean {
 		if (!compositor || !cfg.defloatOnMaximize) return false;
@@ -1679,8 +1724,9 @@
 							<popover
 								{@attach attachOverflowPopoverAnim}
 								{@attach attachOverflowPopover(entry.key)}
+								{@attach attachOverflowPopoverFocusTrap(entry.key)}
 								class="shell-popover bar-overflow-popover blur-r-popover"
-								position={cfg.position === 'bottom' ? 'top' : 'bottom'}
+								position={overflowPopoverPos}
 								has-arrow={false}
 								onmap={() => {
 									overflowOpenByMonitor = { ...overflowOpenByMonitor, [entry.key]: true };
@@ -1765,7 +1811,7 @@
 		anchor="bottom"
 		exclusivity="normal"
 		keymode="none"
-		layer-margin-bottom={20}
+		layer-margin-bottom={toastBottomMargin}
 		decorated={false}
 	>
 		<UndoToast

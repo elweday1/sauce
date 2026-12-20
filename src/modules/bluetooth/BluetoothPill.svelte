@@ -8,14 +8,13 @@
 	 */
 	import { useConfigRev } from './config-rev.svelte.ts';
 	import type { BluetoothContract } from './deps.types.ts';
-	import { animatePopover } from '#ui/motion';
-	import { setup } from '#ui/surface';
 	import type { ModuleContext } from '#host/types';
 	import {
 		batteryLevelIcon,
 		ContextMenu,
 		contextMenuTrigger,
 		MatIcon,
+		PillPopover,
 		truncate,
 		type ContextMenuApi,
 		type ContextMenuItem
@@ -172,16 +171,6 @@
 		if (popoverWidget?.popdown) popoverWidget.popdown();
 		else popOpen = false;
 	}
-
-	const attachPopover = setup((widget: any) => {
-		popoverWidget = widget;
-		queueMicrotask(() => {
-			if (popOpen && popoverWidget === widget) widget.popup?.();
-		});
-		return () => {
-			if (popoverWidget === widget) popoverWidget = null;
-		};
-	});
 </script>
 
 {#if bt && bt.available}
@@ -200,26 +189,16 @@
 	>
 		<ContextMenu label="Bluetooth quick actions" items={ctxItems} onbind={(api) => (ctxMenu = api)} />
 
-		{#if popOpen}
-			<popover
-				{@attach animatePopover()}
-				{@attach attachPopover}
-				autohide={true}
-				class="shell-popover"
-				position="bottom"
-				has-arrow={false}
-				onclosed={() => (popOpen = false)}
-			>
-				<BluetoothPanel
-					ctx={resolvedCtx}
-					{host}
-					{config}
-					presentation="popover"
-					active={popOpen}
-					onClose={closePopover}
-				/>
-			</popover>
-		{/if}
+		<PillPopover bind:open={popOpen} onbind={(w) => (popoverWidget = w)}>
+			<BluetoothPanel
+				ctx={resolvedCtx}
+				{host}
+				{config}
+				presentation="popover"
+				active={popOpen}
+				onClose={closePopover}
+			/>
+		</PillPopover>
 
 		<box spacing={5} valign="center">
 			<MatIcon

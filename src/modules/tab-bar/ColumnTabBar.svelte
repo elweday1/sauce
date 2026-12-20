@@ -1,13 +1,18 @@
 <script lang="ts">
 	import {
 		applyA11yToWindow,
+		clearGskSnapshotFunc,
 		ContextMenu,
 		contextMenuTrigger,
 		CoverImage,
+		gskFillRoundedRect,
+		hexToRgb01,
 		LiveThumbFrame,
 		MatIcon,
 		resolveWindowDecoration,
+		setGskSnapshotFunc,
 		type ContextMenuApi,
+		type Rgb01,
 		type WmBusClient,
 		type WmColumnInfo,
 		type WmColumnTab
@@ -49,6 +54,39 @@
 			? Math.round(col.width)
 			: null
 	);
+	function parseAccentRgb(raw: string | null | undefined): Rgb01 | null {
+		if (!raw) return null;
+		const v = raw.trim();
+		if (/^#[0-9a-fA-F]{3,8}$/.test(v)) {
+			const clean = v.slice(1);
+			const full =
+				clean.length === 3 || clean.length === 4
+					? `${clean[0]}${clean[0]}${clean[1]}${clean[1]}${clean[2]}${clean[2]}`
+					: clean.slice(0, 6);
+			return hexToRgb01(`#${full}`);
+		}
+		const m = v.match(/^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)/i);
+		if (m) {
+			return [
+				Math.max(0, Math.min(1, Number(m[1]) / 255)),
+				Math.max(0, Math.min(1, Number(m[2]) / 255)),
+				Math.max(0, Math.min(1, Number(m[3]) / 255))
+			];
+		}
+		return null;
+	}
+
+	function attachThemeBarSwatch(color: string): UiAttachment {
+		return setup((widget: any) => {
+			const rgb = parseAccentRgb(color);
+			setGskSnapshotFunc(widget, (_w: any, snapshot: any, w: number, h: number) => {
+				if (!rgb || !snapshot || w <= 0 || h <= 0) return;
+				gskFillRoundedRect(snapshot, 0, 0, w, h, Math.min(w, h) * 0.5, rgb, 1);
+			});
+			return () => clearGskSnapshotFunc(widget);
+		});
+	}
+
 	const TAB_MAX_W = 210;
 	const TAB_MIN_W = 84;
 	const PINNED_W = 34;
@@ -403,6 +441,43 @@
 		}
 	}
 
+	function handleTabKeyDown(
+		tab: WmColumnTab,
+		e: { key?: string; preventDefault?: () => void }
+	): boolean {
+		const key = e.key;
+		if (key === 'Enter' || key === ' ') {
+			e.preventDefault?.();
+			closeAllMenus();
+			closePreview();
+			void wm.focusWindow(tab.id);
+			return true;
+		}
+		if (key === 'Delete' && !tab.pinned) {
+			e.preventDefault?.();
+			closeAllMenus();
+			closePreview();
+			void wm.closeWindow(tab.id);
+			return true;
+		}
+		if (key === 'ArrowLeft' || key === 'ArrowRight') {
+			const tabs = col.tabs;
+			if (tabs.length < 2) return false;
+			const curIdx = tabs.findIndex((t) => t.id === tab.id);
+			if (curIdx < 0) return false;
+			const step = key === 'ArrowRight' ? 1 : -1;
+			const target = tabs[(curIdx + step + tabs.length) % tabs.length];
+			if (target) {
+				e.preventDefault?.();
+				closeAllMenus();
+				closePreview();
+				void wm.focusWindow(target.id);
+				return true;
+			}
+		}
+		return false;
+	}
+
 	function getTabDragAttach(tabId: number): UiAttachment {
 		let attach = tabDragAttachCache.get(tabId);
 		if (!attach) {
@@ -410,6 +485,7 @@
 			let isPinnedGroup = false;
 			let didDrag = false;
 			let tearOff = false;
+			let handedOffDrag = false;
 			let lastSwapAt = 0;
 			attach = dragGesture({
 				button: 1,
@@ -421,12 +497,14 @@
 					startIdx = (isPinnedGroup ? pinnedTabs : regularTabs).findIndex((t) => t.id === tabId);
 					didDrag = false;
 					tearOff = false;
+					handedOffDrag = false;
 					lastSwapAt = 0;
 					if (tabId !== col.activeWindowId) {
 						void wm.focusWindow(tabId);
 					}
 				},
 				onMove: (dx, dy) => {
+					if (handedOffDrag) return;
 					const group = isPinnedGroup ? pinnedTabs : regularTabs;
 					const currentIdx = group.findIndex((t) => t.id === tabId);
 					const step = isPinnedGroup ? PINNED_W + 2 : regularTabWidth + 3;
@@ -441,6 +519,13 @@
 					const vDelta = cfg.edge === 'bottom' ? -dy : dy;
 					if (col.tabs.length > 1 && vDelta > 42 && vDelta > Math.abs(totalDx) * 1.4) {
 						tearOff = true;
+						if (typeof wm.startTabDrag === 'function') {
+							handedOffDrag = true;
+							draggingTabId = null;
+							tearOffTabId = null;
+							void wm.startTabDrag(tabId);
+							return;
+						}
 						tearOffTabId = tabId;
 						return;
 					}
@@ -467,11 +552,12 @@
 				onEnd: () => {
 					draggingTabId = null;
 					tearOffTabId = null;
-					if (tearOff && col.tabs.length > 1) {
+					if (tearOff && !handedOffDrag && col.tabs.length > 1) {
 						void wm.expelWindow(tabId);
-					} else if (!didDrag && tabId !== col.activeWindowId) {
+					} else if (!didDrag && !handedOffDrag && tabId !== col.activeWindowId) {
 						void wm.focusWindow(tabId);
 					}
+					handedOffDrag = false;
 				}
 			});
 			tabDragAttachCache.set(tabId, attach);
@@ -653,6 +739,7 @@
 					orientation="horizontal"
 					hexpand={true}
 					valign="fill"
+					focusable={true}
 					accessible-role="tab"
 					cursor="pointer"
 					tooltip={isTearOff
@@ -665,6 +752,7 @@
 					aria-label={fullTitle}
 					aria-current={isActive ? 'true' : undefined}
 					onpointerup={(e: { button?: number }) => handleTabPointerUp(tab, e)}
+					onkeydown={(e: { key?: string; preventDefault?: () => void }) => handleTabKeyDown(tab, e)}
 					{@attach getTabDragAttach(tab.id)}
 					{@attach getMenuTrigger(tab.id)}
 				>
@@ -749,12 +837,12 @@
 					{#if tabAudio && canToggleAudio}
 						<button
 							class={['tab-audio-btn', { muted: tabAudio.muted }]}
-							width-request={20}
-							height-request={20}
+							width-request={24}
+							height-request={24}
 							hexpand={false}
 							vexpand={false}
 							valign="center"
-							focusable={false}
+							focusable={true}
 							tooltip={tabAudio.muted ? `Unmute ${displayTitle}` : `Mute ${displayTitle}`}
 							aria-label={tabAudio.muted ? `Unmute ${displayTitle}` : `Mute ${displayTitle}`}
 							onclick={() => {
@@ -772,12 +860,12 @@
 					{#if cfg.showCloseButton && !tab.pinned}
 						<button
 							class="tab-close-btn"
-							width-request={18}
-							height-request={18}
+							width-request={22}
+							height-request={22}
 							hexpand={false}
 							vexpand={false}
 							valign="center"
-							focusable={false}
+							focusable={true}
 							tooltip="Close tab (Middle-click)"
 							aria-label={`Close ${fullTitle}`}
 							onclick={() => void wm.closeWindow(tab.id)}
@@ -789,13 +877,14 @@
 			</box>
 
 			{#if themeAccent}
-				<box
+				<gsk-canvas
 					type="overlay"
 					class={['tab-theme-bar', { compact: compactPinned }]}
+					height-request={3}
 					halign="fill"
 					valign={cfg.edge === 'bottom' ? 'end' : 'start'}
 					can-target={false}
-					style={`background-color: ${themeAccent};`}
+					{@attach attachThemeBarSwatch(themeAccent)}
 				/>
 			{/if}
 		</overlay>
@@ -901,12 +990,12 @@
 		{#if col.isTabLocked}
 			<button
 				class="tab-action-btn locked"
-				width-request={22}
-				height-request={22}
+				width-request={24}
+				height-request={24}
 				hexpand={false}
 				vexpand={false}
 				valign="center"
-				focusable={false}
+				focusable={true}
 				tooltip="Column stacking locked (click to unlock)"
 				aria-label="Unlock column auto-stacking"
 				aria-pressed={true}

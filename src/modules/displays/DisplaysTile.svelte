@@ -5,10 +5,8 @@
 	import { useConfigRev } from './config-rev.svelte.ts';
 	import type { BrightnessContract } from './deps.types.ts';
 	import type { CompositorContract } from './deps.types.ts';
-	import { animatePopover } from '#ui/motion';
-	import { setup } from '#ui/surface';
 	import type { ModuleContext } from '#host/types';
-	import { ControlTile, getSharedWmBusClient } from '#ui';
+	import { ControlTile, PillPopover, getSharedWmBusClient } from '#ui';
 	import { brightnessIcon, getDisplaysContext, type DisplaysConfig } from './index.ts';
 	import DisplaysPanel from './DisplaysPanel.svelte';
 
@@ -84,30 +82,12 @@
 		if (popoverWidget) popoverWidget.popdown?.();
 		localPopOpen = false;
 	}
-
-	const attachPop = setup((widget: any) => {
-		popoverWidget = widget;
-		queueMicrotask(() => {
-			if (localPopOpen && popoverWidget === widget) widget.popup?.();
-		});
-		return () => {
-			if (popoverWidget === widget) popoverWidget = null;
-		};
-	});
 </script>
 
 {#if hasAnyDisplayControl}
 	<box hexpand vexpand>
-		{#if localPopOpen && !externalExpand}
-			<popover
-				{@attach animatePopover()}
-				{@attach attachPop}
-				autohide={true}
-				class="shell-popover"
-				position="bottom"
-				has-arrow={false}
-				onclosed={() => (localPopOpen = false)}
-			>
+		{#if !externalExpand}
+			<PillPopover bind:open={localPopOpen} onbind={(w) => (popoverWidget = w)}>
 				<DisplaysPanel
 					ctx={resolvedCtx}
 					{host}
@@ -116,7 +96,7 @@
 					active={localPopOpen}
 					onClose={closePopover}
 				/>
-			</popover>
+			</PillPopover>
 		{/if}
 
 		<ControlTile

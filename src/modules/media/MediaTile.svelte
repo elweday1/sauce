@@ -4,9 +4,7 @@
 	 */
 	import type { MediaContract } from './deps.types.ts';
 	import type { ModuleContext } from '#host/types';
-	import { ControlTile, CoverImage, MatIcon, truncate } from '#ui';
-	import { animatePopover } from '#ui/motion';
-	import { setup } from '#ui/surface';
+	import { ControlTile, PillPopover, CoverImage, MatIcon, truncate } from '#ui';
 	import { getMediaContext, type MediaConfig } from './index.ts';
 	import { normalizeTrackQuery } from './lyrics.ts';
 	import MediaPanel from './MediaPanel.svelte';
@@ -84,30 +82,12 @@
 		if (popoverWidget?.popdown) popoverWidget.popdown();
 		else localPopOpen = false;
 	}
-
-	const attachPop = setup((widget: any) => {
-		popoverWidget = widget;
-		queueMicrotask(() => {
-			if (localPopOpen && popoverWidget === widget) widget.popup?.();
-		});
-		return () => {
-			if (popoverWidget === widget) popoverWidget = null;
-		};
-	});
 </script>
 
 {#if media}
 	<box hexpand vexpand>
-		{#if localPopOpen && !externalExpand}
-			<popover
-				{@attach animatePopover()}
-				{@attach attachPop}
-				autohide={true}
-				class="shell-popover media-popover media-applet-popover"
-				position="bottom"
-				has-arrow={false}
-				onclosed={() => (localPopOpen = false)}
-			>
+		{#if !externalExpand}
+			<PillPopover bind:open={localPopOpen} class="media-popover media-applet-popover" onbind={(w) => (popoverWidget = w)}>
 				<MediaPanel
 					ctx={resolvedCtx}
 					{host}
@@ -116,7 +96,7 @@
 					active={localPopOpen}
 					onClose={closePopover}
 				/>
-			</popover>
+			</PillPopover>
 		{/if}
 
 		{#if is2D}

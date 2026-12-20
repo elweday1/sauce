@@ -11,10 +11,7 @@
 	 */
 	import { onDestroy } from 'svelte';
 	import type { CompositorContract, WindowInfo, WorkspaceId, WorkspaceInfo } from './deps.types.ts';
-	import { focusTrap } from '#ui/a11y';
 	import { swipe } from '#ui/gestures';
-	import { animatePopover } from '#ui/motion';
-	import { setup } from '#ui/surface';
 	import type { ModuleContext, ServiceKey } from '#host/types';
 	import {
 		ContextMenu,
@@ -22,6 +19,7 @@
 		createWmBusClient,
 		getSharedWmBusClient,
 		MatIcon,
+		PillPopover,
 		truncate,
 		type ContextMenuApi,
 		type WmBusClient
@@ -201,13 +199,6 @@
 	const wsMenuAttachCache = new Map<string, ReturnType<typeof contextMenuTrigger>>();
 	const groupMenuAttachCache = new Map<string, ReturnType<typeof contextMenuTrigger>>();
 	const attachDockMenu = contextMenuTrigger(() => dockCtxMenu);
-	const attachPopoverAnim = animatePopover();
-	const attachPopoverFocusTrap = focusTrap({
-		autoFocus: true,
-		restoreFocus: true,
-		active: () => popOpen,
-		onEscape: () => closePopover()
-	});
 	const attachWsSwipe = swipe({
 		minVelocity: 160,
 		onSwipe: (ev) => {
@@ -289,18 +280,6 @@
 			popOpen = false;
 		}
 	}
-
-	const attachPopover = setup((widget: PopoverWidgetLike) => {
-		popoverWidget = widget;
-		queueMicrotask(() => {
-			if (popOpen && popoverWidget === widget) {
-				widget.popup?.();
-			}
-		});
-		return () => {
-			if (popoverWidget === widget) popoverWidget = null;
-		};
-	});
 
 	let lastWheelMs = 0;
 
@@ -396,29 +375,23 @@
 			onbind={(api) => (dockCtxMenu = api)}
 		/>
 
-		{#if popOpen}
-			<popover
-				{@attach attachPopoverAnim}
-				{@attach attachPopover}
-				{@attach attachPopoverFocusTrap}
-				autohide={true}
-				class="shell-popover ws-applet-popover"
-				position={isVertical ? 'right' : 'bottom'}
-				has-arrow={false}
-				onclosed={() => (popOpen = false)}
-			>
-				<WorkspacesPanel
-					ctx={resolvedCtx}
-					{host}
-					{config}
-					output={effectiveOutput}
-					compositor={directCompositor}
-					active={popOpen}
-					presentation="popover"
-					onClose={closePopover}
-				/>
-			</popover>
-		{/if}
+		<PillPopover
+			bind:open={popOpen}
+			class="ws-applet-popover"
+			position={isVertical ? 'right' : 'bottom'}
+			onbind={(w) => (popoverWidget = w)}
+		>
+			<WorkspacesPanel
+				ctx={resolvedCtx}
+				{host}
+				{config}
+				output={effectiveOutput}
+				compositor={directCompositor}
+				active={popOpen}
+				presentation="popover"
+				onClose={closePopover}
+			/>
+		</PillPopover>
 
 		{#if opts.showOverviewButton && typeof compositor.overview?.toggle === 'function'}
 			<button

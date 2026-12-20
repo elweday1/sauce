@@ -44,7 +44,7 @@ window.dock-edge-hotspot {
 	border-radius: var(--shell-radius-card);
 	background-color: var(--shell-glass-bar);
 	background-image: var(--shell-glass-sheen);
-	border: 1px solid var(--shell-border);
+	border: 1px solid var(--shell-glass-border, var(--shell-border));
 	box-shadow: var(--shell-shadow-bar);
 }
 
@@ -225,7 +225,7 @@ popover.shell-popover.dock-stack-popover.background > contents {
 	border-radius: var(--shell-radius-card);
 	background-color: var(--shell-surface-popover);
 	background-image: var(--shell-glass-sheen);
-	border: 1px solid var(--shell-border-strong);
+	border: 1px solid var(--shell-glass-border, var(--shell-border-strong));
 	box-shadow: none;
 	color: var(--shell-fg);
 }
@@ -285,8 +285,8 @@ button.dock-stack-open-btn:focus-visible {
 }
 
 button.dock-stack-act-btn {
-	min-width: 26px;
-	min-height: 26px;
+	min-width: 28px;
+	min-height: 28px;
 	padding: 0;
 	border-radius: var(--shell-radius-chip);
 	background-color: transparent;
@@ -377,7 +377,7 @@ popover.shell-popover.dock-preview-popover.background > contents {
 	border-radius: var(--shell-radius-card);
 	background-color: var(--shell-surface-popover);
 	background-image: var(--shell-glass-sheen);
-	border: 1px solid var(--shell-border-strong);
+	border: 1px solid var(--shell-glass-border, var(--shell-border-strong));
 	box-shadow: none;
 	color: var(--shell-fg);
 }
@@ -442,8 +442,8 @@ button.dock-preview-btn:active {
 }
 
 button.dock-preview-close {
-	min-width: 20px;
-	min-height: 20px;
+	min-width: 28px;
+	min-height: 28px;
 	padding: 0;
 	border-radius: var(--shell-radius-chip);
 	background-color: rgba(14, 16, 22, 0.84);

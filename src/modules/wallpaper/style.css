@@ -30,7 +30,7 @@ button.wp-backdrop-dismiss:active {
 	padding: 0;
 	margin: 0;
 	opacity: 0;
-	transition: opacity calc(180ms * var(--shell-anim-scale)) cubic-bezier(0.2, 0, 0, 1);
+	transition: opacity var(--shell-dur-fade-in) var(--shell-ease-standard);
 }
 
 button.wp-backdrop-dismiss.entered {
@@ -39,7 +39,7 @@ button.wp-backdrop-dismiss.entered {
 
 button.wp-backdrop-dismiss.exiting {
 	opacity: 0;
-	transition: opacity calc(130ms * var(--shell-anim-scale)) cubic-bezier(0.4, 0, 1, 1);
+	transition: opacity var(--shell-dur-exit) var(--shell-ease-exit);
 }
 
 .wp-modal-dialog {
@@ -50,7 +50,7 @@ button.wp-backdrop-dismiss.exiting {
 	border: 1px solid var(--shell-border-strong);
 	box-shadow: var(--shell-shadow-modal);
 	opacity: 0;
-	transition: opacity calc(185ms * var(--shell-anim-scale)) var(--shell-ease-enter);
+	transition: opacity var(--shell-dur-fade-in) var(--shell-ease-enter);
 }
 
 .wp-modal-dialog.entered {
@@ -59,7 +59,7 @@ button.wp-backdrop-dismiss.exiting {
 
 .wp-modal-dialog.exiting {
 	opacity: 0;
-	transition: opacity calc(175ms * var(--shell-anim-scale)) var(--shell-ease-exit);
+	transition: opacity var(--shell-dur-fade-out) var(--shell-ease-exit);
 }
 
 .reduce-motion button.wp-backdrop-dismiss,
@@ -187,7 +187,7 @@ button.wp-card {
 	background-image: none;
 	border: 2px solid var(--shell-tint-2);
 	box-shadow: none;
-	transition: border-color var(--shell-dur-fast) ease, transform var(--shell-dur-micro) cubic-bezier(0.2, 0, 0, 1);
+	transition: border-color var(--shell-dur-fast) ease, transform var(--shell-dur-micro) var(--shell-ease-standard);
 }
 
 button.wp-card:hover {

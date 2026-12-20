@@ -10,13 +10,12 @@
 	import { onDestroy } from 'svelte';
 	import type { CalendarContract, SessionContract } from './deps.types.ts';
 	import { clipboard } from '#sys/desktop';
-	import { animatePopover } from '#ui/motion';
-	import { setup } from '#ui/surface';
 	import type { EventHandle, ModuleContext, ServiceKey } from '#host/types';
 	import {
 		ContextMenu,
 		contextMenuTrigger,
 		MatIcon,
+		PillPopover,
 		PopoverHeader,
 		truncate,
 		type ContextMenuApi,
@@ -303,100 +302,84 @@
 			handleClockClick();
 		}
 	}
-
-	const attachPopover = setup((widget: any) => {
-		popoverWidget = widget;
-		queueMicrotask(() => {
-			if (popOpen && popoverWidget === widget) widget.popup?.();
-		});
-		return () => {
-			if (popoverWidget === widget) popoverWidget = null;
-		};
-	});
 </script>
 
 <box class="clock-applet-wrap" spacing={5} valign="center">
 	<ContextMenu label="Clock actions" items={ctxItems} onbind={(api) => (ctxMenu = api)} />
 
-	{#if popOpen}
-		<popover
-			{@attach animatePopover()}
-			{@attach attachPopover}
-			autohide={true}
-			class="shell-popover"
-			position="bottom"
-			has-arrow={false}
-			onclosed={() => (popOpen = false)}
-		>
-			<box orientation="vertical" spacing={10} width-request={336} accessible-role="region" aria-label="Clock and Calendar">
-				<PopoverHeader title={timeWithSeconds} subtitle={fullDate} icon="schedule">
-					{#snippet actions()}
+	<PillPopover
+		bind:open={popOpen}
+		position="bottom"
+		onbind={(widget) => (popoverWidget = widget)}
+	>
+		<box orientation="vertical" spacing={10} width-request={336} accessible-role="region" aria-label="Clock and Calendar">
+			<PopoverHeader title={timeWithSeconds} subtitle={fullDate} icon="schedule">
+				{#snippet actions()}
+					<button
+						class="shell-chip sm"
+						focusable
+						aria-label={use24h ? 'Switch to 12-hour format' : 'Switch to 24-hour format'}
+						tooltip={use24h ? 'Switch to 12-hour clock' : 'Switch to 24-hour clock'}
+						onclick={() => (format24Override = !use24h)}
+					>
+						{use24h ? '24H' : '12H'}
+					</button>
+					{#if calendar}
 						<button
-							class="shell-chip sm"
+							class="shell-icon-btn sm"
 							focusable
-							aria-label={use24h ? 'Switch to 12-hour format' : 'Switch to 24-hour format'}
-							tooltip={use24h ? 'Switch to 12-hour clock' : 'Switch to 24-hour clock'}
-							onclick={() => (format24Override = !use24h)}
+							sensitive={!refreshingCalendar}
+							aria-label="Refresh calendar events"
+							tooltip="Refresh calendar events"
+							onclick={() => void refreshCalendar()}
 						>
-							{use24h ? '24H' : '12H'}
+							<MatIcon name="refresh" size={15} class={refreshingCalendar ? 'shell-spin' : ''} />
 						</button>
-						{#if calendar}
-							<button
-								class="shell-icon-btn sm"
-								focusable
-								sensitive={!refreshingCalendar}
-								aria-label="Refresh calendar events"
-								tooltip="Refresh calendar events"
-								onclick={() => void refreshCalendar()}
-							>
-								<MatIcon name="refresh" size={15} class={refreshingCalendar ? 'shell-spin' : ''} />
-							</button>
-						{/if}
-					{/snippet}
-				</PopoverHeader>
+					{/if}
+				{/snippet}
+			</PopoverHeader>
 
-				<calendar />
+			<calendar />
 
-				{#if calendar}
-					<box class="shell-card compact" orientation="vertical" spacing={6}>
-						<label xalign={0} class="shell-section-label">UPCOMING AGENDA</label>
-						{#if upcomingEvents.length > 0}
-							{#each upcomingEvents as ev (`${ev.id}:${ev.startMs}`)}
-								<centerbox>
-									<box type="start" spacing={7} valign="center" hexpand>
-										<MatIcon name={ev.meetingUrl ? 'videocam' : 'event'} size={14} class="shell-primary-icon" />
-										<box orientation="vertical" spacing={0} hexpand>
-											<label xalign={0} ellipsize="end" max-width-chars={26}>{ev.title}</label>
-											<label xalign={0} class="shell-pop-sub shell-num" ellipsize="end">
-												{ev.allDay ? 'All day' : `${formatEventTime(ev.startMs)} – ${formatEventTime(ev.endMs)}`}{ev.location ? ` · ${truncate(ev.location, 14)}` : ''}
-											</label>
-										</box>
+			{#if calendar}
+				<box class="shell-card compact" orientation="vertical" spacing={6}>
+					<label xalign={0} class="shell-section-label">UPCOMING AGENDA</label>
+					{#if upcomingEvents.length > 0}
+						{#each upcomingEvents as ev (`${ev.id}:${ev.startMs}`)}
+							<centerbox>
+								<box type="start" spacing={7} valign="center" hexpand>
+									<MatIcon name={ev.meetingUrl ? 'videocam' : 'event'} size={14} class="shell-primary-icon" />
+									<box orientation="vertical" spacing={0} hexpand>
+										<label xalign={0} ellipsize="end" max-width-chars={26}>{ev.title}</label>
+										<label xalign={0} class="shell-pop-sub shell-num" ellipsize="end">
+											{ev.allDay ? 'All day' : `${formatEventTime(ev.startMs)} – ${formatEventTime(ev.endMs)}`}{ev.location ? ` · ${truncate(ev.location, 14)}` : ''}
+										</label>
 									</box>
-									{#if ev.meetingUrl}
-										<button
-											type="end"
-											class="shell-chip sm on"
-											focusable
-											aria-label={`Join ${ev.title}`}
-											tooltip={`Join ${ev.title}`}
-											onclick={() => {
-												closePopover();
-												void launchMeetingUrl(ev.meetingUrl!);
-											}}
-										>
-											Join
-										</button>
-									{/if}
-								</centerbox>
-							{/each}
-						{:else}
-							<label xalign={0} class="clock-empty-note">No upcoming events</label>
-						{/if}
-					</box>
-				{/if}
-			</box>
-		</popover>
-	{/if}
+								</box>
+								{#if ev.meetingUrl}
+									<button
+										type="end"
+										class="shell-chip sm on"
+										focusable
+										aria-label={`Join ${ev.title}`}
+										tooltip={`Join ${ev.title}`}
+										onclick={() => {
+											closePopover();
+											void launchMeetingUrl(ev.meetingUrl!);
+										}}
+									>
+										Join
+									</button>
+								{/if}
+							</centerbox>
+						{/each}
+					{:else}
+						<label xalign={0} class="clock-empty-note">No upcoming events</label>
+					{/if}
+				</box>
+			{/if}
+		</box>
+	</PillPopover>
 
 	<button
 		class="shell-pill clock-pill"

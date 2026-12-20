@@ -450,6 +450,21 @@ export const barModule: ModuleBehavior<Record<string, unknown>> = {
 			barPopouts.close();
 		});
 
+		const offGestureScrub = ctx.on<{
+			target?: string;
+			phase?: string;
+			progress?: number;
+		}>('compositor:gesture-scrub', (ev) => {
+			if (!ev || ev.phase !== 'End') return;
+			const t = String(ev.target ?? '').trim();
+			if (
+				(t === 'control-center' || t === 'dash' || t === 'notifications') &&
+				Number(ev.progress ?? 0) >= 0.42
+			) {
+				barPopouts.toggle(t);
+			}
+		});
+
 		const offFocus = ctx.on('bar:focus', (payload) => {
 			const monKey =
 				typeof payload === 'string'
@@ -468,6 +483,7 @@ export const barModule: ModuleBehavior<Record<string, unknown>> = {
 			offOpen();
 			offToggle();
 			offClose();
+			offGestureScrub();
 			offPin();
 			offUnpin();
 			offEdit();

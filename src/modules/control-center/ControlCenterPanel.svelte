@@ -82,6 +82,7 @@
 		active = true,
 		subpage = null,
 		monitorWidth = 1280,
+		monitorHeight = 900,
 		onClose,
 		onclose,
 		onBack,
@@ -92,6 +93,7 @@
 		active?: boolean;
 		subpage?: string | null;
 		monitorWidth?: number;
+		monitorHeight?: number;
 		onClose?: () => void;
 		onclose?: () => void;
 		onBack?: () => void;
@@ -111,6 +113,7 @@
 		activeCtx?.useOptional<NotificationsContract>('notifications') ?? ccGrid.notifications
 	);
 	const gridWidth = $derived(computeResponsiveGridWidth(monitorWidth, ccGrid.config.maxWidth));
+	const gridMaxHeight = $derived(Math.max(240, Math.min(640, monitorHeight - 180)));
 
 	const username = env.user || 'user';
 	const hostname = env.host || 'wayland';
@@ -801,11 +804,16 @@
 	// Keyboard Navigation (`Alt+Left` / RTL `Alt+Right`, `Backspace` outside entries, `Escape` stack pop)
 	function handleKeyDownCapture(e: { key: string; altKey?: boolean; ctrlKey?: boolean }): boolean {
 		if (e.key === 'Escape') {
+			if (isFocusedEditable(panelRoot)) return false;
 			if (ccGrid.activeSubpage !== null) {
 				handleBack();
 				return true;
 			}
 			if (ccGrid.editMode) {
+				if (ccGrid.selectedId) {
+					ccGrid.selectedId = null;
+					return true;
+				}
 				ccGrid.toggleEditMode(false);
 				resetDragState();
 				return true;
@@ -1251,6 +1259,15 @@
 		{/if}
 
 		<!-- Responsive 8-Column Spring DnD Grid -->
+		<scrolledwindow
+			class="cc-grid-scroll"
+			hscrollbar-policy="never"
+			vscrollbar-policy="automatic"
+			propagate-natural-height={true}
+			max-content-height={gridMaxHeight}
+			kinetic-scrolling={!ccGrid.editMode}
+			vexpand
+		>
 		{#key gridWidth}
 			<overlay vexpand valign="start">
 				<box
@@ -1464,6 +1481,7 @@
 				</box>
 			</overlay>
 		{/key}
+		</scrolledwindow>
 		</box>
 
 		<!-- ==================== LAZY SUBPAGE STACK SLOT ==================== -->
@@ -1503,7 +1521,7 @@
 						hscrollbar-policy="never"
 						vscrollbar-policy="automatic"
 						propagate-natural-height={true}
-						max-content-height={380}
+						max-content-height={Math.min(380, gridMaxHeight)}
 					>
 						<box class="shell-card compact cc-add-list" orientation="vertical" spacing={4}>
 							{#each ccGrid.availableToAdd as availId (availId)}

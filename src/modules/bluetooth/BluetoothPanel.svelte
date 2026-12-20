@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { POPOVER_WIDTH_COMPACT, popoverMaxBodyHeight } from '#ui/lib/popover-metrics.ts';
 	/**
 	 * Flagship Bluetooth Panel (`src/modules/bluetooth/BluetoothPanel.svelte`).
 	 *
@@ -39,6 +40,7 @@
 		ctx,
 		host,
 		presentation = 'popover',
+		monitorHeight = 1080,
 		active = true,
 		onBack,
 		onback
@@ -47,6 +49,7 @@
 		host?: { registry?: { useOptional<T>(token: any): T | undefined } } | null;
 		config?: Partial<BluetoothConfig>;
 		presentation?: PresentationMode;
+		monitorHeight?: number;
 		active?: boolean;
 		onBack?: () => void;
 		onback?: () => void;
@@ -445,7 +448,7 @@
 	class="bt-panel bt-panel-{presentation}"
 	orientation="vertical"
 	spacing={8}
-	width-request={presentation === 'popover' ? 352 : undefined}
+	width-request={presentation === 'popover' ? POPOVER_WIDTH_COMPACT : undefined}
 	hexpand={presentation !== 'popover'}
 	vexpand={presentation !== 'popover' && presentation !== 'settings'}
 	accessible-role="region"
@@ -1315,12 +1318,14 @@
 			<scrolledwindow
 				vexpand={presentation !== 'popover'}
 				min-content-height={presentation === 'subpage' ? 240 : undefined}
-				max-content-height={presentation === 'subpage' ? 410 : presentation === 'popover' ? 350 : undefined}
+				max-content-height={presentation === 'subpage' ? popoverMaxBodyHeight(monitorHeight, 410) : presentation === 'popover' ? popoverMaxBodyHeight(monitorHeight, 350) : undefined}
 				propagate-natural-height={presentation === 'popover' || presentation === 'subpage'}
 				vscrollbar-policy="automatic"
 				hscrollbar-policy="never"
 			>
-				{@render panelBody()}
+				<box orientation="vertical" margin-end={8} margin-bottom={4}>
+					{@render panelBody()}
+				</box>
 			</scrolledwindow>
 		{/if}
 	{/if}

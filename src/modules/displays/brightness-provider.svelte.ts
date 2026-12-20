@@ -22,7 +22,7 @@ import type { InputModeContract } from './brightness-deps.types.ts';
 import type { SessionContract } from './brightness-deps.types.ts';
 import { call, t } from '#sys/dbus';
 import { monitors, paths, udev } from '#sys/desktop';
-import { listDir, readText, watch, writeText } from '#sys/fs';
+import { listDir, readLink, readText, watch, writeText } from '#sys/fs';
 import { exec } from '#sys/process';
 import { hasBinary } from '#host/binaries';
 import type { ModuleBehavior, ModuleContext } from '#host';
@@ -182,9 +182,9 @@ async function resolveConnectorI2cBus(basePath: string, signal?: AbortSignal): P
 	}
 
 	try {
-		const res = await exec(['readlink', `${basePath}/ddc`], signal ? { signal } : undefined);
-		if (res.ok) {
-			const m = res.stdout.match(/i2c-(\d+)(?:\/|$|\s)/);
+		const target = await readLink(`${basePath}/ddc`, signal ? { signal } : undefined);
+		if (target) {
+			const m = target.match(/i2c-(\d+)(?:\/|$|\s)/);
 			if (m) {
 				const parsed = Number(m[1]);
 				if (Number.isFinite(parsed)) return parsed;

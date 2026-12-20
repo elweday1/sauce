@@ -13,7 +13,7 @@
 	import { announce } from '#ui/a11y';
 	import { nativeDragSource, swipeToDismiss } from '#ui/gestures';
 	import { scaleDuration } from '#ui/motion';
-	import { setup, SignalScope } from '#ui/surface';
+	import { isFocusedEditable, isWidgetRtl, setup, SignalScope } from '#ui/surface';
 	import type { ModuleContext, PresentationMode } from '#host';
 	import type { FocusModeId, NotificationEntry, SessionContract } from './deps.types.ts';
 	import {
@@ -497,6 +497,32 @@
 			}
 		};
 	});
+	function handleKeyDownCapture(e: { key: string; altKey?: boolean; ctrlKey?: boolean }): boolean {
+		if (e.key === 'Escape') {
+			if (isFocusedEditable(panelWidget)) {
+				if (searchQuery.trim().length > 0) {
+					searchQuery = '';
+					return true;
+				}
+				return false;
+			}
+			if (page !== 'main') {
+				page = 'main';
+				return true;
+			}
+			if (searchQuery.trim().length > 0) {
+				searchQuery = '';
+				return true;
+			}
+			return false;
+		}
+		const backKey = isWidgetRtl(panelWidget) ? 'ArrowRight' : 'ArrowLeft';
+		if (e.altKey && e.key === backKey && page !== 'main') {
+			page = 'main';
+			return true;
+		}
+		return false;
+	}
 </script>
 
 {#snippet historyCard(
@@ -792,8 +818,10 @@
 
 <box
 	{@attach attachPanel}
+	onkeydowncapture={handleKeyDownCapture}
 	class={['notif-panel', `pres-${presentation}`]}
 	orientation="vertical"
+	hexpand
 	spacing={10}
 	width-request={panelWidth}
 	accessible-role="region"
@@ -1000,7 +1028,8 @@
 			<!-- Grouped Notification History -->
 			{#if groups.length > 0}
 				<scrolledwindow
-					height-request={listHeight}
+					propagate-natural-height={true}
+					max-content-height={listHeight}
 					vscrollbar-policy="automatic"
 					hscrollbar-policy="never"
 				>

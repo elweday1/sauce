@@ -67,6 +67,7 @@ export interface WindowInfo {
 	readonly floating: boolean;
 	readonly fullscreen: boolean;
 	readonly urgent: boolean;
+	readonly minimized?: boolean;
 	readonly pid?: number;
 	readonly iconName?: string | null;
 }
@@ -182,6 +183,10 @@ export interface CompositorContract {
 	hasMaximizedOrTiledOn(output: string): boolean;
 	focusWorkspace(idOrIdx: WorkspaceId): Promise<void>;
 	focusWindow(id: WindowId): Promise<void>;
+	unminimizeWindow?(
+		id: WindowId,
+		originRect?: { x: number; y: number; width: number; height: number }
+	): Promise<void>;
 	closeWindow(id: WindowId): Promise<void>;
 	moveWindowToWorkspace(windowId: WindowId, workspaceIdOrIdx: WorkspaceId): Promise<void>;
 	toggleWindowFloating(id?: WindowId): Promise<void>;

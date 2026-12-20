@@ -15,8 +15,8 @@ box.media-pill {
 	min-height: 28px;
 	padding: 0 4px 0 7px;
 	transition:
-		background-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
-		border-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1);
+		background-color var(--shell-dur-fast) var(--shell-ease-standard),
+		border-color var(--shell-dur-fast) var(--shell-ease-standard);
 }
 
 box.shell-pill.media-applet-pill:hover,
@@ -78,7 +78,7 @@ button.media-bar-nav-btn {
 	transition:
 		background-color var(--shell-dur-fast) ease,
 		color var(--shell-dur-fast) ease,
-		transform var(--shell-dur-micro) cubic-bezier(0.2, 0, 0, 1);
+		transform var(--shell-dur-micro) var(--shell-ease-standard);
 }
 
 button.media-bar-nav-btn:hover {
@@ -102,7 +102,7 @@ button.media-bar-vis-btn {
 	box-shadow: none;
 	transition:
 		background-color var(--shell-dur-fast) ease,
-		transform var(--shell-dur-micro) cubic-bezier(0.2, 0, 0, 1);
+		transform var(--shell-dur-micro) var(--shell-ease-standard);
 }
 
 button.media-bar-vis-btn:hover {
@@ -128,7 +128,7 @@ button.media-bar-play-btn {
 		border-radius var(--shell-dur-fast) ease,
 		background-color var(--shell-dur-fast) ease,
 		color var(--shell-dur-fast) ease,
-		transform var(--shell-dur-micro) cubic-bezier(0.2, 0, 0, 1);
+		transform var(--shell-dur-micro) var(--shell-ease-standard);
 }
 
 button.media-bar-play-btn.playing {
@@ -204,9 +204,9 @@ button.mp-hdr-icon-btn {
 	box-shadow: none;
 	color: var(--shell-fg-muted);
 	transition:
-		background-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
+		background-color var(--shell-dur-fast) var(--shell-ease-standard),
 		color var(--shell-dur-fast) ease,
-		transform var(--shell-dur-micro) cubic-bezier(0.2, 0, 0, 1);
+		transform var(--shell-dur-micro) var(--shell-ease-standard);
 }
 
 button.mp-hdr-icon-btn:hover {
@@ -284,9 +284,9 @@ button.mp-ghost-btn {
 	box-shadow: none;
 	color: var(--shell-fg-muted);
 	transition:
-		background-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
+		background-color var(--shell-dur-fast) var(--shell-ease-standard),
 		color var(--shell-dur-fast) ease,
-		transform var(--shell-dur-micro) cubic-bezier(0.2, 0, 0, 1);
+		transform var(--shell-dur-micro) var(--shell-ease-standard);
 }
 
 button.mp-ghost-btn.mp-rate-btn {
@@ -323,9 +323,9 @@ button.mp-play-btn {
 	box-shadow: none;
 	color: var(--shell-on-primary);
 	transition:
-		border-radius var(--shell-dur-med) cubic-bezier(0.16, 1, 0.3, 1),
+		border-radius var(--shell-dur-med) var(--shell-ease-enter),
 		background-color var(--shell-dur-fast) ease,
-		transform var(--shell-dur-micro) cubic-bezier(0.2, 0, 0, 1);
+		transform var(--shell-dur-micro) var(--shell-ease-standard);
 }
 
 button.mp-play-btn.playing {

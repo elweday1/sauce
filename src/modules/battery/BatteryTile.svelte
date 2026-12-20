@@ -3,10 +3,8 @@
 	 * Uniform Battery ControlTile (`src/modules/battery/BatteryTile.svelte`).
 	 */
 	import type { BatteryContract, SessionContract } from './deps.types.ts';
-	import { animatePopover } from '#ui/motion';
-	import { setup } from '#ui/surface';
 	import type { ModuleContext } from '#host/types';
-	import { ControlTile, createHardwareBusClient, type HardwareBusClient } from '#ui';
+	import { ControlTile, PillPopover, createHardwareBusClient, type HardwareBusClient } from '#ui';
 	import {
 		getBatteryContext,
 		resolveBatteryIcon,
@@ -101,30 +99,12 @@
 		if (localPopOpen && popoverWidget) popoverWidget.popdown?.();
 		else localPopOpen = true;
 	}
-
-	const attachPop = setup((widget: any) => {
-		popoverWidget = widget;
-		queueMicrotask(() => {
-			if (localPopOpen && popoverWidget === widget) widget.popup?.();
-		});
-		return () => {
-			if (popoverWidget === widget) popoverWidget = null;
-		};
-	});
 </script>
 
 {#if battery}
 	<box hexpand vexpand>
-		{#if localPopOpen && !externalExpand}
-			<popover
-				{@attach animatePopover()}
-				{@attach attachPop}
-				autohide={true}
-				class="shell-popover"
-				position="bottom"
-				has-arrow={false}
-				onclosed={() => (localPopOpen = false)}
-			>
+		{#if !externalExpand}
+			<PillPopover bind:open={localPopOpen} onbind={(w) => (popoverWidget = w)}>
 				<BatteryPanel
 					ctx={resolvedCtx}
 					{host}
@@ -132,7 +112,7 @@
 					presentation="popover"
 					onClose={closePopover}
 				/>
-			</popover>
+			</PillPopover>
 		{/if}
 
 		<ControlTile

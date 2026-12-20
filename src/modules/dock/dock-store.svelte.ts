@@ -601,7 +601,8 @@ export class DockStore {
 			'client',
 			'browser',
 			'launcher',
-			'gui'
+			'gui',
+			'shell'
 		]);
 		const GENERIC_EXECS = new Set([
 			'sh',
@@ -1042,38 +1043,65 @@ export class DockStore {
 	/**
 	 * Smart dock click behavior:
 	 * - 0 windows: launches app via `Gio.AppInfo.launch`
-	 * - 1 window: focuses that window
-	 * - 2+ windows: cycles cleanly across open windows of this app!
+	 * - 1 window: restores if minimized, otherwise focuses that window
+	 * - 2+ windows: cycles across open windows (restoring minimized ones)
 	 */
-	async activateEntry(entry: DockAppEntry): Promise<void> {
+	async activateEntry(
+		entry: DockAppEntry,
+		originRect?: { x: number; y: number; width: number; height: number }
+	): Promise<void> {
 		const comp = this.compositor;
 		if (!comp || entry.windows.length === 0) {
 			this.launchApp(entry.desktopId ?? entry.appId);
 			return;
 		}
 		if (entry.windows.length === 1) {
-			await comp.focusWindow(entry.windows[0].id);
+			await this.focusOrRestoreWindow(entry.windows[0], originRect);
 			return;
 		}
-		await this.cycleEntryWindows(entry, 1);
+		const nonMinimized = entry.windows.filter((w) => !w.minimized);
+		if (nonMinimized.length === 0) {
+			await this.focusOrRestoreWindow(entry.windows[0], originRect);
+			return;
+		}
+		await this.cycleEntryWindows(entry, 1, originRect);
 	}
 
-	async cycleEntryWindows(entry: DockAppEntry, delta: 1 | -1): Promise<void> {
+	async cycleEntryWindows(
+		entry: DockAppEntry,
+		delta: 1 | -1,
+		originRect?: { x: number; y: number; width: number; height: number }
+	): Promise<void> {
 		const comp = this.compositor;
 		if (!comp || entry.windows.length === 0) return;
 		if (entry.windows.length === 1) {
-			await comp.focusWindow(entry.windows[0].id);
+			await this.focusOrRestoreWindow(entry.windows[0], originRect);
 			return;
 		}
 		const focusedIdx = entry.windows.findIndex((w) => w.focused);
 		const baseIdx = focusedIdx >= 0 ? focusedIdx : delta > 0 ? -1 : 0;
 		const nextIdx = (baseIdx + delta + entry.windows.length) % entry.windows.length;
-		await comp.focusWindow(entry.windows[nextIdx].id);
+		await this.focusOrRestoreWindow(entry.windows[nextIdx], originRect);
 	}
 
-	async focusWindow(win: WindowInfo): Promise<void> {
-		if (!this.compositor) return;
-		await this.compositor.focusWindow(win.id);
+	async focusOrRestoreWindow(
+		win: WindowInfo,
+		originRect?: { x: number; y: number; width: number; height: number }
+	): Promise<void> {
+		const comp = this.compositor;
+		if (!comp) return;
+		if (win.minimized && typeof comp.unminimizeWindow === 'function') {
+			await comp.unminimizeWindow(win.id, originRect);
+			return;
+		}
+		await comp.focusWindow(win.id);
+	}
+
+	async focusWindow(
+		win: WindowInfo,
+		originRect?: { x: number; y: number; width: number; height: number }
+	): Promise<void> {
+		await this.focusOrRestoreWindow(win, originRect);
 	}
 
 	async closeAllWindows(entry: DockAppEntry): Promise<void> {

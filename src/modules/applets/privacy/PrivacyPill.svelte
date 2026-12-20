@@ -1,7 +1,6 @@
 <script lang="ts">
 	import type { AudioContract, CompositorContract, LocationContract } from './deps.types.ts';
 	import { announce } from '#ui/a11y';
-	import { animatePopover } from '#ui/motion';
 	import { setup } from '#ui/surface';
 	import type { ModuleContext } from '#host';
 	import {
@@ -10,6 +9,7 @@
 		createWmBusClient,
 		getSharedWmBusClient,
 		MatIcon,
+		PillPopover,
 		type ContextMenuApi,
 		type ContextMenuItem,
 		type WmBusClient
@@ -344,16 +344,6 @@
 			if (pillWidget === w) pillWidget = null;
 		};
 	});
-
-	const attachPopover = setup((w: any) => {
-		popoverWidget = w;
-		queueMicrotask(() => {
-			if (popoverOpen && popoverWidget === w) w.popup?.();
-		});
-		return () => {
-			if (popoverWidget === w) popoverWidget = null;
-		};
-	});
 </script>
 
 {#if anyActive}
@@ -375,26 +365,20 @@
 	>
 		<ContextMenu items={ctxItems} label="Privacy quick actions" onbind={(api) => (ctxMenu = api)} />
 
-		{#if popoverOpen}
-			<popover
-				{@attach animatePopover()}
-				{@attach attachPopover}
-				autohide={true}
-				class="shell-popover"
-				position="bottom"
-				has-arrow={false}
-				onclosed={() => (popoverOpen = false)}
-			>
-				<PrivacyPanel
-					presentation="popover"
-					active={popoverOpen}
-					ctx={resolvedCtx ?? undefined}
-					{audio}
-					{compositor}
-					{location}
-				/>
-			</popover>
-		{/if}
+		<PillPopover
+			bind:open={popoverOpen}
+			position="bottom"
+			onbind={(w) => (popoverWidget = w)}
+		>
+			<PrivacyPanel
+				presentation="popover"
+				active={popoverOpen}
+				ctx={resolvedCtx ?? undefined}
+				{audio}
+				{compositor}
+				{location}
+			/>
+		</PillPopover>
 
 		<box {orientation} spacing={5} valign="center" halign="center">
 			{#if micActive}

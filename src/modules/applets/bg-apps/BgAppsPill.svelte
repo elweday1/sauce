@@ -1,13 +1,13 @@
 <script lang="ts">
 	import type { BackgroundApp, PortalContract } from './deps.types.ts';
 	import { announce } from '#ui/a11y';
-	import { animatePopover } from '#ui/motion';
 	import { setup } from '#ui/surface';
 	import type { ModuleContext } from '#host';
 	import {
 		ContextMenu,
 		contextMenuTrigger,
 		MatIcon,
+		PillPopover,
 		truncate,
 		type ContextMenuApi,
 		type ContextMenuItem
@@ -98,14 +98,8 @@
 	});
 
 	function closePopover() {
-		if (popoverWidget && typeof popoverWidget.popdown === 'function') {
-			popoverWidget.popdown();
-			if (!popoverWidget.get_visible?.()) {
-				popoverOpen = false;
-			}
-		} else {
-			popoverOpen = false;
-		}
+		if (popoverWidget?.popdown) popoverWidget.popdown();
+		else popoverOpen = false;
 	}
 
 	function handleClick() {
@@ -121,16 +115,6 @@
 		pillWidget = w;
 		return () => {
 			if (pillWidget === w) pillWidget = null;
-		};
-	});
-
-	const attachPopover = setup((w: PopoverWidgetLike) => {
-		popoverWidget = w;
-		queueMicrotask(() => {
-			if (popoverOpen && popoverWidget === w) w.popup?.();
-		});
-		return () => {
-			if (popoverWidget === w) popoverWidget = null;
 		};
 	});
 </script>
@@ -153,23 +137,13 @@
 		<ContextMenu items={ctxItems} label="Background apps quick quit" onbind={(api) => (ctxMenu = api)} />
 
 		{#if popoverOpen && !delegateOpen}
-			<popover
-				{@attach animatePopover()}
-				{@attach attachPopover}
-				autohide={true}
-				class="shell-popover"
+			<PillPopover
+				bind:open={popoverOpen}
 				position={isVertical ? 'right' : 'bottom'}
-				has-arrow={false}
-				onkeydown={(e) => {
-					if (e.key === 'Escape') {
-						e.preventDefault();
-						closePopover();
-					}
-				}}
-				onclosed={() => (popoverOpen = false)}
+				onbind={(w) => (popoverWidget = w)}
 			>
 				<BgAppsPanel presentation="popover" active={popoverOpen} ctx={resolvedCtx ?? undefined} {portal} />
-			</popover>
+			</PillPopover>
 		{/if}
 
 		<box

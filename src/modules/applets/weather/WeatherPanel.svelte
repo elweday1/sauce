@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { POPOVER_WIDTH_COMPACT, popoverMaxBodyHeight } from '#ui/lib/popover-metrics.ts';
 	/**
 	 * Uniform Weather Panel (`src/modules/applets/weather/WeatherPanel.svelte`).
 	 *
@@ -20,6 +21,7 @@
 		host,
 		config,
 		presentation = 'popover',
+		monitorHeight = 1080,
 		active: _active = true,
 		onBack,
 		onback
@@ -28,6 +30,7 @@
 		host?: { registry?: { useOptional<T>(token: ServiceKey): T | undefined } } | null;
 		config?: Partial<WeatherConfig>;
 		presentation?: PresentationMode;
+		monitorHeight?: number;
 		active?: boolean;
 		onBack?: () => void;
 		onback?: () => void;
@@ -151,7 +154,7 @@
 	class="weather-panel weather-panel-{presentation}"
 	orientation="vertical"
 	spacing={10}
-	width-request={presentation === 'popover' ? 336 : undefined}
+	width-request={presentation === 'popover' ? POPOVER_WIDTH_COMPACT : undefined}
 	hexpand={presentation !== 'popover'}
 	vexpand={presentation !== 'popover'}
 	accessible-role="region"
@@ -187,6 +190,15 @@
 		{/snippet}
 	</PopoverHeader>
 
+	<scrolledwindow
+		class="weather-scroll"
+		hscrollbar-policy="never"
+		vscrollbar-policy="automatic"
+		propagate-natural-height={presentation === 'popover' || presentation === 'subpage'}
+		max-content-height={presentation === 'popover' || presentation === 'subpage' ? popoverMaxBodyHeight(monitorHeight, 460) : undefined}
+		vexpand
+	>
+	<box orientation="vertical" spacing={10}>
 	<!-- EXPLICIT OFFLINE / UNCONFIGURED / ERROR BANNER WITH 1-CLICK RETRY -->
 	{#if statusBanner}
 		<box
@@ -351,4 +363,6 @@
 			</button>
 		</box>
 	{/if}
+	</box>
+	</scrolledwindow>
 </box>

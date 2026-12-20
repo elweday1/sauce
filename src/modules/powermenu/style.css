@@ -30,10 +30,10 @@ button.pm-dismiss-layer:active {
 	border-radius: var(--shell-radius-modal);
 	background-color: var(--shell-glass-modal);
 	background-image: var(--shell-modal-sheen);
-	border: 1px solid var(--shell-border-strong);
+	border: 1px solid var(--shell-glass-border, var(--shell-border-strong));
 	box-shadow: var(--shell-shadow-modal);
 	opacity: 0;
-	transition: opacity calc(185ms * var(--shell-anim-scale)) var(--shell-ease-enter);
+	transition: opacity var(--shell-dur-fade-in) var(--shell-ease-enter);
 }
 
 .pm-dialog.entered {
@@ -42,7 +42,7 @@ button.pm-dismiss-layer:active {
 
 .pm-dialog.exiting {
 	opacity: 0;
-	transition: opacity calc(175ms * var(--shell-anim-scale)) var(--shell-ease-exit);
+	transition: opacity var(--shell-dur-fade-out) var(--shell-ease-exit);
 }
 
 .reduce-motion .pm-dialog,
@@ -105,7 +105,7 @@ button.pm-card {
 	transition:
 		background-color var(--shell-dur-fast) ease,
 		border-color var(--shell-dur-fast) ease,
-		transform var(--shell-dur-micro) cubic-bezier(0.2, 0, 0, 1);
+		transform var(--shell-dur-micro) var(--shell-ease-standard);
 }
 
 .pm-card-content {

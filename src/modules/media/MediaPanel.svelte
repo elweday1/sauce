@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { POPOVER_WIDTH_COMPACT, popoverMaxBodyHeight } from '#ui/lib/popover-metrics.ts';
 	/**
 	 * Uniform Full Media Player Panel (`src/modules/media/MediaPanel.svelte`).
 	 *
@@ -208,7 +209,7 @@
 		return getLivePositionSec();
 	});
 
-	const cardW = $derived(presentation === 'popover' ? 332 : 340);
+	const cardW = $derived(presentation === 'popover' ? POPOVER_WIDTH_COMPACT : 340);
 	const lyricsH = $derived(presentation === 'popover' ? 164 : 196);
 	// Only expand lyrics stage when engine is enabled, user toggled it open, AND lyrics actually exist
 	const hasFoundLyrics = $derived(lyricsEnabled && lyrics.hasLyrics);
@@ -596,7 +597,7 @@
 					</box>
 
 					{#if sheet === 'players'}
-						<scrolledwindow height-request={156} vscrollbar-policy="automatic" hscrollbar-policy="never">
+						<scrolledwindow propagate-natural-height={true} max-content-height={156} vscrollbar-policy="automatic" hscrollbar-policy="never">
 							<box orientation="vertical" spacing={4}>
 								{#each media.players as pl (pl.busName)}
 									{@const isCur = pl.busName === media.activePlayer?.busName}
@@ -732,7 +733,7 @@
 							</label>
 						</box>
 
-						<scrolledwindow height-request={118} vscrollbar-policy="automatic" hscrollbar-policy="never">
+						<scrolledwindow propagate-natural-height={true} max-content-height={118} vscrollbar-policy="automatic" hscrollbar-policy="never">
 							<box orientation="vertical" spacing={3}>
 								{#if audio.sinks.length === 0}
 									<label class="shell-pop-sub" halign="center" margin-top={18}>

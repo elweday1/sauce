@@ -447,6 +447,10 @@ class SysmonStore {
 	#sortBy = $state<ProcessSortKey>('memory');
 	#sortAsc = $state(false);
 	#panelRefCount = 0;
+	#panelOpen = $state(false);
+	#pillRefCount = $state(0);
+	#pillVisibilityManaged = $state(false);
+	#disposed = $state(false);
 	#psTick = 0;
 	#totalTasks = $state(0);
 	#pollIntervalMs = 3000;
@@ -478,12 +482,47 @@ class SysmonStore {
 	}
 
 	dispose(): void {
+		this.#disposed = true;
 		if (this.#postActionTimer !== null) {
 			clearTimeout(this.#postActionTimer);
 			this.#postActionTimer = null;
 		}
 		this.#inspectedPid = null;
 		this.#panelRefCount = 0;
+		this.#panelOpen = false;
+		this.#pillRefCount = 0;
+		this.#telemetryBox = null;
+	}
+
+	#hasActiveConsumer(): boolean {
+		if (this.#disposed) return false;
+		if (this.#pillVisibilityManaged) {
+			return this.#pillRefCount > 0 || this.#panelOpen;
+		}
+		return true;
+	}
+
+	acquirePill(): () => void {
+		this.#pillVisibilityManaged = true;
+		const wasIdle = this.#pillRefCount === 0 && !this.#panelOpen;
+		this.#pillRefCount++;
+		if (wasIdle && !this.#disposed) {
+			const s = this.#sessionGetter();
+			if (!s?.locked && !s?.dpmsOff) {
+				const prev = untrack(() => this.#manualSnap ?? this.#telemetryBox?.current ?? createInitialTelemetry());
+				void this.#readPillBasics(prev).then((next) => {
+					if (!this.#disposed && this.#hasActiveConsumer() && this.#panelRefCount <= 0) {
+						this.#manualSnap = next;
+					}
+				});
+			}
+		}
+		let released = false;
+		return () => {
+			if (released) return;
+			released = true;
+			this.#pillRefCount = Math.max(0, this.#pillRefCount - 1);
+		};
 	}
 
 	configure(opts: { pollIntervalMs?: number }): void {
@@ -527,6 +566,7 @@ class SysmonStore {
 				},
 				{
 					paused: () => {
+						if (!this.#hasActiveConsumer()) return true;
 						const s = this.#sessionGetter();
 						return Boolean(s?.locked || s?.dpmsOff);
 					}
@@ -537,8 +577,9 @@ class SysmonStore {
 	}
 
 	get current(): SysmonState {
-		const box = this.#ensurePoller();
-		const snap = this.#manualSnap ?? box.current;
+		const snap = this.#disposed
+			? (this.#manualSnap ?? createInitialTelemetry())
+			: (this.#manualSnap ?? this.#ensurePoller().current);
 		if (!this.#currentUser) this.#currentUser = getCurrentUsername();
 		return {
 			...snap,
@@ -552,6 +593,7 @@ class SysmonStore {
 
 	acquirePanel(): () => void {
 		this.#panelRefCount++;
+		this.#panelOpen = true;
 		if (this.#panelRefCount === 1) {
 			this.#psTick = 0;
 			this.#lastPanelSampleAt = 0;
@@ -562,6 +604,7 @@ class SysmonStore {
 			if (released) return;
 			released = true;
 			this.#panelRefCount = Math.max(0, this.#panelRefCount - 1);
+			this.#panelOpen = this.#panelRefCount > 0;
 			if (this.#panelRefCount === 0) {
 				this.#inspectedPid = null;
 				if (this.#postActionTimer !== null) {
@@ -1089,6 +1132,7 @@ class SysmonStore {
 	}
 
 	async #readPillBasics(prev: SysmonTelemetry): Promise<SysmonTelemetry> {
+		if (!this.#hasActiveConsumer()) return prev;
 		const [basics, cpuPercent, loadAvg] = await Promise.all([
 			this.#readMemBasics(),
 			this.#readCpuPercent(),

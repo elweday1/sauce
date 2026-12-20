@@ -19,12 +19,12 @@
 		contextMenuTrigger,
 		CoverImage,
 		MatIcon,
+		PillPopover,
 		truncate,
 		type ContextMenuApi,
 		type ContextMenuItem
 	} from '#ui';
 	import { swipe } from '#ui/gestures';
-	import { animatePopover } from '#ui/motion';
 	import { setup, SignalScope } from '#ui/surface';
 	import { extractArtAccent } from './art-accent.ts';
 	import BarLyricLine from './BarLyricLine.svelte';
@@ -276,16 +276,6 @@
 		if (popoverWidget?.popdown) popoverWidget.popdown();
 		else popOpen = false;
 	}
-
-	const attachPopover = setup((widget: any) => {
-		popoverWidget = widget;
-		queueMicrotask(() => {
-			if (popOpen && popoverWidget === widget) widget.popup?.();
-		});
-		return () => {
-			if (popoverWidget === widget) popoverWidget = null;
-		};
-	});
 </script>
 
 {#if media && isActive}
@@ -311,26 +301,20 @@
 			else if (dy > 0) void audio.adjustVolume(-5);
 		}}
 	>
-		{#if popOpen}
-			<popover
-				{@attach animatePopover()}
-				{@attach attachPopover}
-				autohide={true}
-				class="shell-popover media-popover media-applet-popover"
-				position="bottom"
-				has-arrow={false}
-				onclosed={() => (popOpen = false)}
-			>
-				<MediaPanel
-					ctx={resolvedCtx}
-					{host}
-					{config}
-					presentation="popover"
-					active={popOpen}
-					onClose={closePopover}
-				/>
-			</popover>
-		{/if}
+		<PillPopover
+			bind:open={popOpen}
+			class="media-popover media-applet-popover"
+			onbind={(w) => (popoverWidget = w)}
+		>
+			<MediaPanel
+				ctx={resolvedCtx}
+				{host}
+				{config}
+				presentation="popover"
+				active={popOpen}
+				onClose={closePopover}
+			/>
+		</PillPopover>
 
 		<!-- Primary semantic <button>: Cover Art + Wide Title/Live Lyrics (+ CAVA Visualizer at end when enabled) -->
 		<button

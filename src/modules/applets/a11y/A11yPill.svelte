@@ -1,7 +1,6 @@
 <script lang="ts">
 	import type { InputModeContract, PortalContract } from './deps.types.ts';
 	import { announce } from '#ui/a11y';
-	import { animatePopover } from '#ui/motion';
 	import { setup } from '#ui/surface';
 	import type { ModuleContext } from '#host';
 	import {
@@ -9,6 +8,7 @@
 		contextMenuTrigger,
 		getA11yStore,
 		MatIcon,
+		PillPopover,
 		type ContextMenuApi,
 		type ContextMenuItem
 	} from '#ui';
@@ -216,16 +216,6 @@
 			if (pillWidget === w) pillWidget = null;
 		};
 	});
-
-	const attachPopover = setup((w: any) => {
-		popoverWidget = w;
-		queueMicrotask(() => {
-			if (popoverOpen && popoverWidget === w) w.popup?.();
-		});
-		return () => {
-			if (popoverWidget === w) popoverWidget = null;
-		};
-	});
 </script>
 
 {#if hasActiveAssist || active || popoverOpen || showWhenDefault}
@@ -248,24 +238,18 @@
 	>
 		<ContextMenu items={ctxItems} label="Accessibility quick toggles" onbind={(api) => (ctxMenu = api)} />
 
-		{#if popoverOpen}
-			<popover
-				{@attach animatePopover()}
-				{@attach attachPopover}
-				autohide={true}
-				class="shell-popover"
-				position="bottom"
-				has-arrow={false}
-				onclosed={() => (popoverOpen = false)}
-			>
-				<A11yPanel
-					presentation="popover"
-					ctx={resolvedCtx ?? undefined}
-					{portal}
-					{inputMode}
-				/>
-			</popover>
-		{/if}
+		<PillPopover
+			bind:open={popoverOpen}
+			position="bottom"
+			onbind={(w) => (popoverWidget = w)}
+		>
+			<A11yPanel
+				presentation="popover"
+				ctx={resolvedCtx ?? undefined}
+				{portal}
+				{inputMode}
+			/>
+		</PillPopover>
 
 		<MatIcon
 			name="accessibility_new"

@@ -9,13 +9,12 @@
 	import { useConfigRev } from './config-rev.svelte.ts';
 	import type { NetworkContract } from './deps.types.ts';
 	import { clipboard } from '#sys/desktop';
-	import { animatePopover } from '#ui/motion';
-	import { setup } from '#ui/surface';
 	import type { ModuleContext } from '#host/types';
 	import {
 		ContextMenu,
 		contextMenuTrigger,
 		MatIcon,
+		PillPopover,
 		truncate,
 		type ContextMenuApi,
 		type ContextMenuItem
@@ -205,16 +204,6 @@
 		if (popoverWidget?.popdown) popoverWidget.popdown();
 		else popOpen = false;
 	}
-
-	const attachPopover = setup((widget: any) => {
-		popoverWidget = widget;
-		queueMicrotask(() => {
-			if (popOpen && popoverWidget === widget) widget.popup?.();
-		});
-		return () => {
-			if (popoverWidget === widget) popoverWidget = null;
-		};
-	});
 </script>
 
 {#if network && wifi}
@@ -233,26 +222,16 @@
 	>
 		<ContextMenu label="Wi-Fi quick actions" items={ctxItems} onbind={(api) => (ctxMenu = api)} />
 
-		{#if popOpen}
-			<popover
-				{@attach animatePopover()}
-				{@attach attachPopover}
-				autohide={true}
-				class="shell-popover"
-				position="bottom"
-				has-arrow={false}
-				onclosed={() => (popOpen = false)}
-			>
-				<WifiPanel
-					ctx={resolvedCtx}
-					{host}
-					{config}
-					presentation="popover"
-					active={popOpen}
-					onClose={closePopover}
-				/>
-			</popover>
-		{/if}
+		<PillPopover bind:open={popOpen} onbind={(w) => (popoverWidget = w)}>
+			<WifiPanel
+				ctx={resolvedCtx}
+				{host}
+				{config}
+				presentation="popover"
+				active={popOpen}
+				onClose={closePopover}
+			/>
+		</PillPopover>
 
 		<box spacing={5} valign="center">
 			<MatIcon

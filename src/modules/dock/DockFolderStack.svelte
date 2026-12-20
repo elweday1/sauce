@@ -10,11 +10,10 @@
 	 */
 	import { untrack } from 'svelte';
 	import { clipboard, icons } from '#sys/desktop';
-	import { listDir, stat, watch } from '#sys/fs';
-	import { exec } from '#sys/process';
+	import { copyNoClobber, listDir, stat, trash, watch } from '#sys/fs';
 	import { nativeDragSource, nativeDropTarget, type NativeDropPayload } from '#ui/gestures';
-	import { animatePopover } from '#ui/motion';
-	import { setup, type UiAttachment } from '#ui/surface';
+	import PillPopover from '#ui/components/PillPopover.svelte';
+	import type { UiAttachment } from '#ui/surface';
 	import { CoverImage, MatIcon, openUriInAppScope } from '#ui';
 	import type { DockPosition } from './dock-store.svelte.ts';
 
@@ -63,7 +62,6 @@
 	let copiedTimer: ReturnType<typeof setTimeout> | null = null;
 	const dragSourceCache = new Map<string, UiAttachment>();
 
-	const attachStackPopAnim = animatePopover({ openDurationMs: 160, closeDurationMs: 105 });
 	const isVertical = $derived(position === 'left' || position === 'right');
 	const popPosition = $derived<'top' | 'right' | 'left'>(
 		position === 'left' ? 'right' : position === 'right' ? 'left' : 'top'
@@ -243,26 +241,13 @@
 		}
 	}
 
-	const attachStackPopover = setup((widget: any) => {
+	function onStackBind(widget: any | null): void {
+		if (!widget) return;
 		const dist = Math.round(iconSize * 0.28);
-		if (position === 'left') widget?.set_offset?.(dist, 0);
-		else if (position === 'right') widget?.set_offset?.(-dist, 0);
-		else widget?.set_offset?.(0, -dist);
-		queueMicrotask(() => {
-			try {
-				widget?.popup?.();
-			} catch {
-				// ignore headless
-			}
-		});
-		return () => {
-			try {
-				widget?.popdown?.();
-			} catch {
-				// ignore
-			}
-		};
-	});
+		if (position === 'left') widget.set_offset?.(dist, 0);
+		else if (position === 'right') widget.set_offset?.(-dist, 0);
+		else widget.set_offset?.(0, -dist);
+	}
 
 	function getRowDragSource(path: string, isDir: boolean): UiAttachment {
 		const key = `${path}:${isDir ? 'd' : 'f'}`;
@@ -287,7 +272,15 @@
 		onDrop: (payload) => {
 			const targets = extractLocalPaths(payload);
 			if (targets.length === 0) return false;
-			void exec(['cp', '-rn', ...targets, folderPath]).then(() => {
+			const destDir = folderPath.replace(/\/+$/, '');
+			void Promise.all(
+				targets.map((src) => {
+					const clean = src.replace(/\/+$/, '');
+					const name = clean.slice(clean.lastIndexOf('/') + 1);
+					if (!name) return Promise.resolve(false);
+					return copyNoClobber(src, `${destDir}/${name}`);
+				})
+			).then(() => {
 				void refreshFolder();
 			});
 			return true;
@@ -306,7 +299,7 @@
 
 	async function trashItem(path: string): Promise<void> {
 		try {
-			await exec(['gio', 'trash', path]);
+			await trash(path);
 			void refreshFolder();
 		} catch {
 			// ignore
@@ -316,21 +309,19 @@
 
 <box class="dock-item-wrap" hexpand vexpand>
 	{#if isOpen}
-		<popover
-			type="context"
-			class="shell-popover dock-stack-popover blur-r-card"
-			autohide={true}
-			has-arrow={false}
+		<PillPopover
+			bind:open={() => isOpen, setOpen}
+			class="dock-stack-popover blur-r-card"
 			position={popPosition}
-			onclosed={() => setOpen(false)}
-			{@attach attachStackPopAnim}
-			{@attach attachStackPopover}
+			openDuration={160}
+			closeDuration={105}
+			onbind={onStackBind}
 		>
 			<box class="dock-stack-popover-body" orientation="vertical" spacing={8} width-request={304}>
 				<centerbox class="dock-stack-header">
 					<box type="start" spacing={6} valign="center">
 						<MatIcon name="folder_special" size={16} class="shell-primary-icon" />
-						<label class="shell-pop-title" ellipsize="end" max-width-chars={18}>{folderTitle}</label>
+						<label class="shell-pop-title" accessible-role="heading" ellipsize="end" max-width-chars={18}>{folderTitle}</label>
 						{#if totalCount > 0}
 							<label class="shell-badge shell-num">{totalCount}</label>
 						{/if}
@@ -464,7 +455,7 @@
 					</scrolledwindow>
 				{/if}
 			</box>
-		</popover>
+		</PillPopover>
 	{/if}
 
 	<button

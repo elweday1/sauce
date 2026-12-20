@@ -3,10 +3,8 @@
 	 * Uniform Bluetooth Split ControlTile (`src/modules/applets/bluetooth/BluetoothTile.svelte`).
 	 */
 	import type { BluetoothContract } from './deps.types.ts';
-	import { animatePopover } from '#ui/motion';
-	import { setup } from '#ui/surface';
 	import type { ModuleContext } from '#host/types';
-	import { ControlTile, truncate } from '#ui';
+	import { ControlTile, PillPopover, truncate } from '#ui';
 	import { getBluetoothContext, type BluetoothConfig } from './index.ts';
 	import BluetoothPanel from './BluetoothPanel.svelte';
 
@@ -83,30 +81,12 @@
 		if (popoverWidget?.popdown) popoverWidget.popdown();
 		else localPopOpen = false;
 	}
-
-	const attachPop = setup((widget: any) => {
-		popoverWidget = widget;
-		queueMicrotask(() => {
-			if (localPopOpen && popoverWidget === widget) widget.popup?.();
-		});
-		return () => {
-			if (popoverWidget === widget) popoverWidget = null;
-		};
-	});
 </script>
 
 {#if bt && bt.available}
 	<box hexpand vexpand>
-		{#if localPopOpen && !externalExpand}
-			<popover
-				{@attach animatePopover()}
-				{@attach attachPop}
-				autohide={true}
-				class="shell-popover"
-				position="bottom"
-				has-arrow={false}
-				onclosed={() => (localPopOpen = false)}
-			>
+		{#if !externalExpand}
+			<PillPopover bind:open={localPopOpen} onbind={(w) => (popoverWidget = w)}>
 				<BluetoothPanel
 					ctx={resolvedCtx}
 					{host}
@@ -115,7 +95,7 @@
 					active={localPopOpen}
 					onClose={closePopover}
 				/>
-			</popover>
+			</PillPopover>
 		{/if}
 
 		<ControlTile

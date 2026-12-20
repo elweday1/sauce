@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { POPOVER_WIDTH_WIDE, popoverMaxBodyHeight } from '#ui/lib/popover-metrics.ts';
 	import { scaleDuration } from '#ui/motion';
 	/**
 	 * Flagship Displays, Brightness & Night Light Panel (`src/modules/displays/DisplaysPanel.svelte`).
@@ -41,6 +42,7 @@
 		host,
 		config,
 		presentation = 'popover',
+		monitorHeight = 1080,
 		active = true,
 		onBack,
 		onback
@@ -49,6 +51,7 @@
 		host?: { registry?: { useOptional<T>(token: any): T | undefined } } | null;
 		config?: Partial<DisplaysConfig>;
 		presentation?: PresentationMode;
+		monitorHeight?: number;
 		active?: boolean;
 		onBack?: () => void;
 		onback?: () => void;
@@ -613,7 +616,7 @@
 	class="disp-panel disp-panel-{presentation}"
 	orientation="vertical"
 	spacing={8}
-	width-request={presentation === 'popover' ? 364 : undefined}
+	width-request={presentation === 'popover' ? POPOVER_WIDTH_WIDE : undefined}
 	hexpand={presentation !== 'popover'}
 	vexpand={presentation !== 'popover' && presentation !== 'settings'}
 	accessible-role="region"
@@ -1503,15 +1506,17 @@
 				vexpand={presentation !== 'popover'}
 				min-content-height={presentation === 'subpage' ? 280 : undefined}
 				max-content-height={presentation === 'subpage'
-					? 460
+					? popoverMaxBodyHeight(monitorHeight, 460)
 					: presentation === 'popover'
-						? 460
+						? popoverMaxBodyHeight(monitorHeight, 460)
 						: undefined}
 				propagate-natural-height={presentation === 'popover' || presentation === 'subpage'}
 				vscrollbar-policy="automatic"
 				hscrollbar-policy="never"
 			>
-				{@render panelBody()}
+				<box orientation="vertical" margin-end={8} margin-bottom={4}>
+					{@render panelBody()}
+				</box>
 			</scrolledwindow>
 		{/if}
 	{/if}

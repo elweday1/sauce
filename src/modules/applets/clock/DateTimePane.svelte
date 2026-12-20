@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onDestroy, onMount } from 'svelte';
 	import { callDbusMethod, hasDbusBus } from '#sys/dbus';
+	import { readText } from '#sys/fs';
 	import { exec } from '#sys/process';
 	import { scaleDuration } from '#ui/motion';
 	import { MatIcon } from '#ui';
@@ -77,18 +78,39 @@
 		}
 	}
 
+	function parseZone1970Tab(raw: string): string[] {
+		const zones = new Set<string>();
+		for (const line of raw.split('\n')) {
+			if (!line || line.startsWith('#')) continue;
+			const cols = line.split('\t');
+			const tz = cols[2]?.trim();
+			if (tz) zones.add(tz);
+		}
+		return [...zones].sort((a, b) => a.localeCompare(b));
+	}
+
 	async function loadTimezones(): Promise<void> {
 		if (allTimezones.length > 0 || loadingTimezones) return;
 		loadingTimezones = true;
 		try {
-			const res = await exec(['timedatectl', 'list-timezones']);
-			if (destroyed) return;
-			const list = res.ok
-				? res.stdout
-						.split('\n')
-						.map((s) => s.trim())
-						.filter(Boolean)
-				: [];
+			let list: string[] = [];
+			try {
+				const raw = await readText('/usr/share/zoneinfo/zone1970.tab');
+				if (destroyed) return;
+				list = parseZone1970Tab(raw);
+			} catch {
+				// Fall back to timedatectl if zone1970.tab is missing or unreadable
+			}
+			if (list.length === 0) {
+				const res = await exec(['timedatectl', 'list-timezones']);
+				if (destroyed) return;
+				list = res.ok
+					? res.stdout
+							.split('\n')
+							.map((s) => s.trim())
+							.filter(Boolean)
+					: [];
+			}
 			allTimezones = list.length > 0 ? list : fallbackTimezoneList();
 		} catch {
 			if (!destroyed) allTimezones = fallbackTimezoneList();

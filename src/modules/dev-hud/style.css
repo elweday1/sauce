@@ -8,7 +8,7 @@ window.devhud-window {
 	padding: 10px 12px;
 	border-radius: var(--shell-radius-popover);
 	background-color: var(--shell-glass-popover);
-	border: 1px solid var(--shell-border-strong);
+	border: 1px solid var(--shell-glass-border, var(--shell-border-strong));
 	box-shadow: var(--shell-shadow-popover);
 }
 

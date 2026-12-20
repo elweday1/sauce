@@ -6,7 +6,7 @@ Tier-1 Wayland compositor capability provider (`provides: ["compositor"]`, `prio
 
 - **Zero KDL rewriting**: All configuration reads and mutations flow through atomic JSON-RPC calls (`GetState`, `PatchState` with `ephemeral: true` for 60fps interactive preview, `ApplyState`, `SaveState`, `RevertState`, `AddBind`, `RemoveBind`, `AddWindowRule`, `AddLayerRule`).
 - **Full `CompositorContract` parity**: Implements reactive `outputs`, `workspaces`, `windows`, `columns`, `focusedOutput`, `focusedWindow`, `isFullscreen`, `overview`, `keyboardLayouts`, `outputConfig`, `screencast`, `colorPicker`, `windowCapture`, `keybinds`, `launchOrigins`, and `session`.
-- **Phase 2 Hybrid WM APIs**: `setWindowSticky`, `toggleWindowSticky`, `toggleWindowAboveFullscreen`, `setWorkspaceLayout` (`scroll-horizontal` | `scroll-vertical` | `split-tree` | `floating`), `cycleWorkspaceLayout`, `toggleScratchpad`, `moveWindowToScratchpad`, `listScratchpads`, `minimizeWindow` (with optional `targetRect`), `unminimizeWindow`, `toggleDwt`, `setDwt`, `setGamingMode`, `getGamingMode`, plus reactive `gamingModeActive`, `dwtEnabled`, `minimizedWindowIds`, and per-workspace `layoutMode`.
+- **Phase 2 Hybrid WM APIs**: `setWindowSticky`, `toggleWindowSticky`, `toggleWindowAboveFullscreen`, `setWorkspaceLayout` (`scroll-horizontal` | `scroll-vertical`), `cycleWorkspaceLayout`, `toggleScratchpad`, `moveWindowToScratchpad`, `listScratchpads`, `minimizeWindow` (with optional `targetRect`), `unminimizeWindow`, `toggleDwt`, `setDwt`, `setGamingMode`, `getGamingMode`, plus reactive `gamingModeActive`, `dwtEnabled`, `minimizedWindowIds`, and per-workspace `layoutMode`.
 - **Phase 3 Programmable GLSL Shader Pipeline & Luminance Probes**: `setShader(slot, spec)`, `clearShader(slot)`, `listShaders()`, `registerLuminanceProbe(id, rect)`, `unregisterLuminanceProbe(id)`.
 - **Event-driven shell hooks**:
   - `HotkeyOverlayRequested` → `keybinds-hud:open`
@@ -34,7 +34,7 @@ Tier-1 Wayland compositor capability provider (`provides: ["compositor"]`, `prio
 # In another terminal, inspect or hot-configure live over IPC:
 sauce-compositor get-state
 sauce-compositor bind "Super+Space" --emit "launcher:toggle" && sauce-compositor save
-sauce-compositor ctl set-workspace-layout split-tree
+sauce-compositor ctl set-workspace-layout scroll-vertical
 sauce-compositor ctl shader set backdrop --file /home/nasser/.gemini/antigravity/scratch/sauce-compositor/shaders/liquid-glass.frag
 ```
 

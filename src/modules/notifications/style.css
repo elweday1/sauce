@@ -30,7 +30,7 @@ window.shell-notif-center-window {
 	border-radius: var(--shell-radius-popover);
 	background-color: var(--shell-glass-modal);
 	background-image: var(--shell-modal-sheen);
-	border: 1px solid var(--shell-border-strong);
+	border: 1px solid var(--shell-glass-border, var(--shell-border-strong));
 	box-shadow: var(--shell-shadow-modal);
 	opacity: 0;
 	transition: opacity calc(190ms * var(--shell-anim-scale)) var(--shell-ease-enter);
@@ -123,14 +123,16 @@ menubutton.shell-pill.notif-bar-pill > button:checked .mat-icon {
 }
 
 /* === Popup Entrance, Swipe & Exit Motion (pure opacity keeps blur_target 1:1) === */
-.np-group-slot,
+.np-group-slot {
+	opacity: 1;
+}
+
 .np-tail-slot,
 .np-overflow-pill {
 	opacity: 1;
 	transition: opacity calc(190ms * var(--shell-anim-scale)) var(--shell-ease-enter);
 }
 
-.np-group-slot.np-enter,
 .np-overflow-pill.np-enter {
 	opacity: 0;
 }
@@ -146,7 +148,7 @@ menubutton.shell-pill.notif-bar-pill > button:checked .mat-icon {
 	border-radius: var(--shell-radius-popover);
 	background-color: var(--shell-glass-modal);
 	background-image: var(--shell-modal-sheen);
-	border: 1px solid color-mix(in srgb, var(--shell-border-strong) 90%, var(--shell-tint-2));
+	border: 1px solid var(--shell-glass-border, var(--shell-border-strong));
 	box-shadow: var(--shell-shadow-popover);
 	transition:
 		border-color var(--shell-dur-med) cubic-bezier(0.2, 0, 0, 1),
@@ -889,7 +891,7 @@ window.shell-ui-toast-window {
 	border-radius: var(--shell-radius-pill);
 	background-color: var(--shell-glass-modal);
 	background-image: var(--shell-modal-sheen);
-	border: 1px solid var(--shell-border-strong);
+	border: 1px solid var(--shell-glass-border, var(--shell-border-strong));
 	box-shadow: none;
 	opacity: 0;
 	transition: opacity calc(220ms * var(--shell-anim-scale)) cubic-bezier(0.16, 1, 0.3, 1);
@@ -910,7 +912,7 @@ window.shell-ui-toast-window {
 
 .osd-media-capsule {
 	border-radius: var(--shell-radius-popover);
-	border: 1px solid var(--shell-border-strong);
+	border: 1px solid var(--shell-glass-border, var(--shell-border-strong));
 	box-shadow: none;
 	opacity: 0;
 	transition: opacity calc(220ms * var(--shell-anim-scale)) cubic-bezier(0.16, 1, 0.3, 1);
@@ -1055,7 +1057,7 @@ window.shell-visual-flash-window {
 	border-radius: var(--shell-radius-modal);
 	background-color: var(--shell-glass-modal);
 	background-image: var(--shell-modal-sheen);
-	border: 1px solid var(--shell-border-strong);
+	border: 1px solid var(--shell-glass-border, var(--shell-border-strong));
 	box-shadow: var(--shell-shadow-modal);
 	opacity: 0;
 	transition: opacity calc(200ms * var(--shell-anim-scale)) var(--shell-ease-enter);

@@ -1,13 +1,13 @@
 <script lang="ts">
 	import type { FocusModeId, NotificationsContract } from './deps.types.ts';
 	import { announce } from '#ui/a11y';
-	import { animatePopover } from '#ui/motion';
 	import { poll, setup } from '#ui/surface';
 	import type { ModuleContext } from '#host';
 	import {
 		ContextMenu,
 		contextMenuTrigger,
 		MatIcon,
+		PillPopover,
 		type ContextMenuApi,
 		type ContextMenuItem
 	} from '#ui';
@@ -145,16 +145,6 @@
 			if (pillWidget === w) pillWidget = null;
 		};
 	});
-
-	const attachPopover = setup((w: any) => {
-		popoverWidget = w;
-		queueMicrotask(() => {
-			if (popoverOpen && popoverWidget === w) w.popup?.();
-		});
-		return () => {
-			if (popoverWidget === w) popoverWidget = null;
-		};
-	});
 </script>
 
 {#if isVisible}
@@ -182,23 +172,17 @@
 	>
 		<ContextMenu items={ctxItems} label="Switch focus mode" onbind={(api) => (ctxMenu = api)} />
 
-		{#if popoverOpen}
-			<popover
-				{@attach animatePopover()}
-				{@attach attachPopover}
-				autohide={true}
-				class="shell-popover"
-				position="bottom"
-				has-arrow={false}
-				onclosed={() => (popoverOpen = false)}
-			>
-				<FocusModePanel
-					presentation="popover"
-					ctx={resolvedCtx ?? undefined}
-					{notifications}
-				/>
-			</popover>
-		{/if}
+		<PillPopover
+			bind:open={popoverOpen}
+			position="bottom"
+			onbind={(w) => (popoverWidget = w)}
+		>
+			<FocusModePanel
+				presentation="popover"
+				ctx={resolvedCtx ?? undefined}
+				{notifications}
+			/>
+		</PillPopover>
 
 		<box spacing={5} valign="center" halign="center">
 			<MatIcon

@@ -6,10 +6,8 @@
 	 * - Works in Control Center, Dash, or standalone (mounts lazy popover if no `onExpand` provided).
 	 */
 	import type { NetworkContract } from './deps.types.ts';
-	import { animatePopover } from '#ui/motion';
-	import { setup } from '#ui/surface';
 	import type { ModuleContext } from '#host/types';
-	import { ControlTile, truncate } from '#ui';
+	import { ControlTile, PillPopover, truncate } from '#ui';
 	import { getWifiContext, wifiSignalIcon, type WifiConfig } from './index.ts';
 	import WifiPanel from './WifiPanel.svelte';
 
@@ -88,30 +86,12 @@
 		if (popoverWidget?.popdown) popoverWidget.popdown();
 		else localPopOpen = false;
 	}
-
-	const attachPop = setup((widget: any) => {
-		popoverWidget = widget;
-		queueMicrotask(() => {
-			if (localPopOpen && popoverWidget === widget) widget.popup?.();
-		});
-		return () => {
-			if (popoverWidget === widget) popoverWidget = null;
-		};
-	});
 </script>
 
 {#if network && wifi}
 	<box hexpand vexpand>
-		{#if localPopOpen && !externalExpand}
-			<popover
-				{@attach animatePopover()}
-				{@attach attachPop}
-				autohide={true}
-				class="shell-popover"
-				position="bottom"
-				has-arrow={false}
-				onclosed={() => (localPopOpen = false)}
-			>
+		{#if !externalExpand}
+			<PillPopover bind:open={localPopOpen} onbind={(w) => (popoverWidget = w)}>
 				<WifiPanel
 					ctx={resolvedCtx}
 					{host}
@@ -120,7 +100,7 @@
 					active={localPopOpen}
 					onClose={closeLocalPopover}
 				/>
-			</popover>
+			</PillPopover>
 		{/if}
 
 		<ControlTile

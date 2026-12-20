@@ -15,6 +15,7 @@
 	import {
 		isFocusedEditable,
 		isPointerInsideButton,
+		isWidgetRtl,
 		pickWidgetHasClass,
 		setup,
 		SignalScope
@@ -563,7 +564,7 @@
 		return items;
 	}
 
-	function handleKeyDownCapture(e: { key: string; ctrlKey?: boolean }): boolean {
+	function handleKeyDownCapture(e: { key: string; altKey?: boolean; ctrlKey?: boolean }): boolean {
 		if (e.key === 'Escape') {
 			if (addDrawerOpen) {
 				addDrawerOpen = false;
@@ -580,6 +581,11 @@
 				return true;
 			}
 			handleClose();
+			return true;
+		}
+		const backKey = isWidgetRtl(panelRoot) ? 'ArrowRight' : 'ArrowLeft';
+		if (e.altKey && e.key === backKey && activeTab !== 'today') {
+			selectTab('today');
 			return true;
 		}
 		if (e.ctrlKey && (e.key === 'z' || e.key === 'Z') && dashGrid.editMode && dashGrid.undo()) {
@@ -1392,7 +1398,7 @@
 					<MatIcon name="arrow_back" size={16} center />
 				</button>
 				<MatIcon name={subviewMeta.icon} size={16} class="shell-primary-icon" />
-				<label class="dash-header-title">{subviewMeta.label}</label>
+				<label class="dash-header-title" accessible-role="heading">{subviewMeta.label}</label>
 			</box>
 		</centerbox>
 	{:else if dashGrid.editMode}
@@ -1402,7 +1408,7 @@
 				<MatIcon name="dashboard_customize" size={16} center class="shell-primary-icon" />
 			</box>
 			<box orientation="vertical" spacing={0} hexpand valign="center">
-				<label xalign={0} class="dash-header-title" ellipsize="end" width-chars={1}>Customize Dash</label>
+				<label xalign={0} class="dash-header-title" ellipsize="end" width-chars={1} accessible-role="heading">Customize Dash</label>
 				<label xalign={0} class="dash-header-sub shell-num" ellipsize="end" width-chars={1}>
 					{dashGrid.selectedId
 						? `${getCardMeta(dashGrid.selectedId).label}${selectedItem ? ` · ${selectedItem.span}×${selectedItem.rowSpan}` : ''} · Drag or pull grip`
