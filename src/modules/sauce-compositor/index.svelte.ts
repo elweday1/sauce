@@ -481,7 +481,11 @@ export class SauceCompositorProvider implements CompositorContract {
 
 		this.session = {
 			async quit(): Promise<void> {
-				await self.#ipc.action({ Quit: { skip_confirmation: true } });
+				try {
+					await self.#ipc.action({ Quit: { skip_confirmation: true } });
+				} catch {
+					// Compositor may close the IPC socket immediately on quit before sending a reply.
+				}
 			}
 		};
 	}
