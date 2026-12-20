@@ -216,6 +216,27 @@
 		popupPending = null;
 	});
 
+	const blurKernelStore = createRetainedValue<PopupAnimationState>(
+		untrack(() => host),
+		'compositor:blur-kernel',
+		{}
+	);
+	const blurKernel = $derived(blurKernelStore.value);
+	const blurKernelOptions = $derived<SelectBoxOption[]>(
+		(blurKernel?.presets ?? []).map((p) => ({ value: p.id, label: p.label }))
+	);
+	let blurKernelPending = $state<string | null>(null);
+	const blurKernelShown = $derived(blurKernelPending ?? blurKernel?.preset ?? 'default');
+	const blurKernelDescription = $derived(
+		blurKernel?.presets?.find((p) => p.id === blurKernelShown)?.description ??
+			'Compositor GLSL kernel used for multi-pass backdrop blur'
+	);
+
+	$effect(() => {
+		void blurKernel?.preset;
+		blurKernelPending = null;
+	});
+
 	// ---------------------------------------------------------------------------
 	// IPC plumbing (serialized patches, out-of-order-safe refresh)
 	// ---------------------------------------------------------------------------
@@ -902,6 +923,11 @@
 	function changePopupAnimation(val: string): void {
 		popupPending = val;
 		host.emit('compositor:set-popup-animation', { preset: val });
+	}
+
+	function changeBlurKernel(val: string): void {
+		blurKernelPending = val;
+		host.emit('compositor:set-blur-kernel', { preset: val });
 	}
 
 	// ---------------------------------------------------------------------------
@@ -1818,6 +1844,20 @@
 				disabled={!isGlass}
 				onchange={(next) => void applyPatch({ material: { blur: { enabled: next } } })}
 			/>
+
+			{#if blurKernelOptions.length > 0}
+				<SettingSelectRow
+					title="Blur Kernel"
+					description={isGlass && matBlur
+						? blurKernelDescription
+						: 'Enable Glass finish and Background Blur to switch kernels'}
+					icon="auto_fix_high"
+					options={blurKernelOptions}
+					value={blurKernelShown}
+					disabled={!isGlass || !matBlur}
+					onchange={changeBlurKernel}
+				/>
+			{/if}
 
 			{@render sliderRow({
 				key: 'opacity',

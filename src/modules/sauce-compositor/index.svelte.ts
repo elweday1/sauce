@@ -27,6 +27,10 @@ import {
 	type SauceEventPayload,
 	type SauceEventSubscription
 } from './ipc.ts';
+import {
+	blurKernelPresetsPayload,
+	findBlurKernelPreset
+} from './blur-presets.ts';
 import type {
 	BindAction,
 	BindSpec,
@@ -918,6 +922,13 @@ export class SauceCompositorProvider implements CompositorContract {
 			retain: true,
 			singleton: true
 		});
+		const regBlurKernel = ctx.register?.<Record<string, unknown>>('compositor:blur-kernel', {
+			retain: true,
+			singleton: true
+		});
+
+		let activeBlurKernel = 'default';
+		regBlurKernel?.(blurKernelPresetsPayload(activeBlurKernel));
 
 		this.#emitInput = regInput ? (v) => regInput(v) : null;
 		this.#emitKeybinds = regKeybinds ? (v) => regKeybinds(v) : null;
@@ -927,10 +938,29 @@ export class SauceCompositorProvider implements CompositorContract {
 			regInput?.dispose();
 			regKeybinds?.dispose();
 			regState?.dispose();
+			regBlurKernel?.dispose();
 			this.#emitInput = null;
 			this.#emitKeybinds = null;
 			this.#emitLiveState = null;
 		});
+
+		this.#scope.add(
+			ctx.on<{ preset?: string }>('compositor:set-blur-kernel', (payload) => {
+				if (!this.#started) return;
+				const preset = findBlurKernelPreset(payload?.preset);
+				if (!preset) return;
+				activeBlurKernel = preset.id;
+				regBlurKernel?.(blurKernelPresetsPayload(activeBlurKernel));
+				if (preset.source === null) {
+					void this.clearShader('blur-kernel').catch(() => {});
+				} else {
+					void this.setShader('blur-kernel', {
+						source: preset.source,
+						enabled: true
+					}).catch(() => {});
+				}
+			})
+		);
 
 		// Direct JSON-RPC state patch / apply / save / revert intents
 		this.#scope.add(
