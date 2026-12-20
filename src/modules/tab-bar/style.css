@@ -38,6 +38,11 @@ window.shell-column-chrome-window {
 	border-color: var(--shell-primary);
 }
 
+.tab-chrome-shell.docked {
+	border: none;
+	box-shadow: none;
+}
+
 .tab-chrome-shell.docked.edge-top {
 	padding: 4px 4px 3px 4px;
 	border-radius: var(--shell-radius-card) var(--shell-radius-card) 0 0;
