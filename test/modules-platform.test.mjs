@@ -1290,6 +1290,7 @@ test('sauce-compositor: probe dormancy, JSON-RPC state patch/revert/save, NDJSON
 			gaps: 16,
 			center_focused_column: 'never',
 			always_center_single_column: false,
+			prefer_no_csd: true,
 			default_column_width: null,
 			preset_column_widths: [0.33, 0.5, 0.67],
 			focus_ring_enabled: true,
@@ -1334,7 +1335,6 @@ test('sauce-compositor: probe dormancy, JSON-RPC state patch/revert/save, NDJSON
 		],
 		shaders: { window_open: null, window_close: null, window_resize: null, backdrop: null, surface: null },
 		animations: { off: false, slowdown: 1.0 },
-		prefer_no_csd: true,
 		environment: {},
 		spawn_at_startup: []
 	};

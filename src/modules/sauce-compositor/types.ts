@@ -190,6 +190,7 @@ export interface LayoutConfig {
 	gaps: number;
 	center_focused_column: 'never' | 'always' | 'on-overflow' | string;
 	always_center_single_column: boolean;
+	prefer_no_csd: boolean;
 	default_column_width: number | null;
 	preset_column_widths: number[];
 	focus_ring_enabled: boolean;
@@ -215,6 +216,7 @@ export interface LayoutPatch {
 	gaps?: number;
 	center_focused_column?: 'never' | 'always' | 'on-overflow' | string;
 	always_center_single_column?: boolean;
+	prefer_no_csd?: boolean;
 	default_column_width?: number | null;
 	preset_column_widths?: number[];
 	focus_ring_enabled?: boolean;
@@ -448,7 +450,6 @@ export interface CompositorState {
 	keybinds: BindSpec[];
 	shaders: ShaderConfig;
 	animations: AnimationConfig;
-	prefer_no_csd: boolean;
 	environment: Record<string, string | null>;
 	spawn_at_startup: string[][];
 }
@@ -463,7 +464,6 @@ export interface StatePatch {
 	keybinds?: BindSpec[];
 	shaders?: ShaderPatch;
 	animations?: AnimationPatch;
-	prefer_no_csd?: boolean;
 	environment?: Record<string, string | null>;
 }
 
