@@ -379,7 +379,9 @@ export class HostHooksRunner {
 			})
 		);
 		this.registerIpc();
-		void this.reloadJsHooks();
+		void this.reloadJsHooks().catch((err) => {
+			this.onWarn(`reloadJsHooks failed: ${err}`);
+		});
 		if (this.watchHooksDir) {
 			this.startHooksDirWatcher();
 		}
@@ -606,7 +608,9 @@ export class HostHooksRunner {
 				this.jsReloadTimer?.cancel();
 				this.jsReloadTimer = scheduleTimer(250, () => {
 					this.jsReloadTimer = null;
-					void this.reloadJsHooks();
+					void this.reloadJsHooks().catch((err) => {
+						this.onWarn(`reloadJsHooks failed: ${err}`);
+					});
 				});
 			});
 			this.hooksMonitorCleanup = () => {

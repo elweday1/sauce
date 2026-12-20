@@ -76,6 +76,7 @@ export interface CompileUserspaceModuleResult {
 	readonly fileCount: number;
 	readonly fingerprint?: string;
 	readonly importToken?: string;
+	readonly cssIds?: readonly string[];
 }
 
 const SKIP_DIR_NAMES = new Set(['.git', 'node_modules', 'native', 'dist', '__pycache__']);
@@ -83,6 +84,37 @@ const writtenBridgeKeys = new Map<string, string>();
 const bridgeSyncLocks = new Map<string, Promise<unknown>>();
 const inFlightCompiles = new Map<string, Promise<unknown>>();
 const bridgeSigCache = new WeakMap<object, string>();
+const moduleComponentCssIds = new Map<string, Set<string>>();
+
+/** Returns tracked component CSS IDs registered by a compiled userspace module. */
+export function getModuleComponentCssIds(moduleId: string): readonly string[] {
+	const set = moduleComponentCssIds.get(moduleId);
+	return set ? [...set] : [];
+}
+
+function invokeUnregisterComponentCss(cssIds: Iterable<string>): void {
+	const rt = (globalThis as Record<string, any>).__SHELL_RUNTIME__;
+	const cssBridge = resolveRuntimeBridgeEntry(rt, '#gtk/css') as
+		| { unregisterComponentCss?: (id: string) => boolean }
+		| undefined;
+	const unregister = cssBridge?.unregisterComponentCss;
+	if (typeof unregister !== 'function') return;
+	for (const cssId of cssIds) {
+		try {
+			unregister(cssId);
+		} catch {
+			// ignore cleanup errors during module stop/reload
+		}
+	}
+}
+
+/** Unregisters and clears all tracked component CSS IDs registered for `moduleId`. */
+export function unregisterModuleComponentCssIds(moduleId: string): void {
+	const set = moduleComponentCssIds.get(moduleId);
+	if (!set) return;
+	moduleComponentCssIds.delete(moduleId);
+	invokeUnregisterComponentCss(set);
+}
 let atomicTmpSeq = 0;
 let compileBustSeq = 0;
 const runtimePidTag = (() => {
@@ -958,6 +990,7 @@ interface StoredModuleMeta {
 	fileCount?: number;
 	bridgeSpecifiers?: string[];
 	compiledRelFiles?: string[];
+	cssIds?: string[];
 }
 
 function readStoredModuleMeta(fs: RuntimeCompilerFs, metaPath: string): StoredModuleMeta | null {
@@ -1081,13 +1114,20 @@ export async function compileUserspaceModule(
 				for (const spec of prevMeta.bridgeSpecifiers) {
 					ensureBridgeFile(spec);
 				}
+				const cachedCssIds = Array.isArray(prevMeta.cssIds) ? prevMeta.cssIds : [];
+				if (cachedCssIds.length > 0) {
+					moduleComponentCssIds.set(opts.moduleId, new Set(cachedCssIds));
+				} else {
+					moduleComponentCssIds.delete(opts.moduleId);
+				}
 				return {
 					entryPath: expectedEntryOut,
 					compiled: false,
 					cached: true,
 					fileCount: typeof prevMeta.fileCount === 'number' ? prevMeta.fileCount : 1,
 					fingerprint,
-					importToken: prevMeta.importToken || fingerprint
+					importToken: prevMeta.importToken || fingerprint,
+					cssIds: cachedCssIds
 				};
 			}
 		}
@@ -1102,6 +1142,7 @@ export async function compileUserspaceModule(
 		const pendingQueue: string[] = [entryRel];
 		const stagedOutputs = new Map<string, string>();
 		const usedBridgeSpecs = new Set<string>();
+		const cssIds: string[] = [];
 
 		while (pendingQueue.length > 0) {
 			const relPath = pendingQueue.shift()!;
@@ -1131,6 +1172,7 @@ export async function compileUserspaceModule(
 					: '';
 				if (normalizedCss.trim()) {
 					const cssId = `${opts.moduleId}:${relPath}`;
+					cssIds.push(cssId);
 					jsCode =
 						`import { registerComponentCss as __svelte_gjs_reg_css } from '#gtk/css';\n` +
 						`__svelte_gjs_reg_css(${JSON.stringify(cssId)}, ${JSON.stringify(normalizedCss)});\n` +
@@ -1196,12 +1238,26 @@ export async function compileUserspaceModule(
 					entryOut: expectedEntryOut,
 					fileCount: compiledFiles.size,
 					bridgeSpecifiers,
-					compiledRelFiles
+					compiledRelFiles,
+					cssIds
 				},
 				null,
 				2
 			) + '\n'
 		);
+
+		const nextCssIdSet = new Set(cssIds);
+		if (Array.isArray(prevMeta?.cssIds)) {
+			const staleCssIds = prevMeta.cssIds.filter((prevId) => !nextCssIdSet.has(prevId));
+			if (staleCssIds.length > 0) {
+				invokeUnregisterComponentCss(staleCssIds);
+			}
+		}
+		if (nextCssIdSet.size > 0) {
+			moduleComponentCssIds.set(opts.moduleId, nextCssIdSet);
+		} else {
+			moduleComponentCssIds.delete(opts.moduleId);
+		}
 
 		if (Array.isArray(prevMeta?.compiledRelFiles)) {
 			for (const prevRel of prevMeta.compiledRelFiles) {
@@ -1217,7 +1273,8 @@ export async function compileUserspaceModule(
 			cached: false,
 			fileCount: compiledFiles.size,
 			fingerprint,
-			importToken
+			importToken,
+			cssIds
 		};
 	});
 }

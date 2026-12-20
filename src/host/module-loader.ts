@@ -18,7 +18,7 @@ import {
 	readTextFileSync,
 	toFileUrl
 } from './env.ts';
-import { DROPIN_ENTRY_CANDIDATES } from './runtime-compiler.ts';
+import { DROPIN_ENTRY_CANDIDATES, unregisterModuleComponentCssIds } from './runtime-compiler.ts';
 import {
 	HOST_API_VERSION,
 	type LoadSource,
@@ -663,12 +663,18 @@ export class ModuleLoader {
 		return 'user';
 	}
 
+	/** Unregisters any component CSS sheets registered by a compiled userspace module. */
+	unregisterModuleComponentCss(id: string): void {
+		unregisterModuleComponentCssIds(id);
+	}
+
 	async loadModule<TConfig = Record<string, unknown>>(
 		id: string,
 		opts: { from?: string; bustCache?: boolean } = {}
 	): Promise<LoadedModuleResult<TConfig>> {
 		const bustCache = Boolean(opts.bustCache);
 		if (bustCache) {
+			this.unregisterModuleComponentCss(id);
 			this.rootDirCache.clear();
 			this.discoveredRootDropinsCache.clear();
 			this.dropinModuleCache.clear();

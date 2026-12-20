@@ -220,6 +220,15 @@ async function unloadModule(moduleId: string): Promise<void> {
 	}
 }
 
+let lifecycleQueue: Promise<unknown> = Promise.resolve();
+
+/** Serializes load/unload/shutdown so concurrent hot-reload frames cannot race. */
+function enqueueLifecycle<T>(task: () => Promise<T>): Promise<T> {
+	const run = lifecycleQueue.then(task, task);
+	lifecycleQueue = run.catch(() => {});
+	return run;
+}
+
 async function loadModule(
 	moduleId: string,
 	entryPath = ''
@@ -334,7 +343,7 @@ async function handleFrame(msg: Record<string, unknown>): Promise<void> {
 			if (!moduleId || (!entryPath && !getBuiltinWorker(moduleId))) {
 				throw new Error('loadModule requires moduleId and entryPath');
 			}
-			const result = await loadModule(moduleId, entryPath);
+			const result = await enqueueLifecycle(() => loadModule(moduleId, entryPath));
 			sendFrame({ type: 'reply', id, result });
 		} catch (err) {
 			sendFrame({
@@ -349,7 +358,7 @@ async function handleFrame(msg: Record<string, unknown>): Promise<void> {
 	if (type === 'unloadModule') {
 		try {
 			const moduleId = String(msg.moduleId ?? '').trim();
-			await unloadModule(moduleId);
+			await enqueueLifecycle(() => unloadModule(moduleId));
 			sendFrame({ type: 'reply', id, result: { ok: true } });
 		} catch (err) {
 			sendFrame({
@@ -405,7 +414,7 @@ async function handleFrame(msg: Record<string, unknown>): Promise<void> {
 	}
 
 	if (type === 'shutdown') {
-		await shutdownAll();
+		await enqueueLifecycle(() => shutdownAll());
 		if (id !== undefined) {
 			sendFrame({ type: 'reply', id, result: { ok: true } });
 		}
@@ -440,6 +449,7 @@ export function startSauceCoreWorker(): boolean {
 
 	process.on('uncaughtException', (err) => {
 		process.stderr.write(`[sauce-core] uncaughtException: ${err.stack ?? err.message}\n`);
+		process.exit(1);
 	});
 
 	process.on('unhandledRejection', (reason) => {
@@ -462,7 +472,7 @@ export function startSauceCoreWorker(): boolean {
 	});
 
 	rl.on('close', () => {
-		void shutdownAll().finally(() => {
+		void enqueueLifecycle(() => shutdownAll()).finally(() => {
 			process.exit(0);
 		});
 	});

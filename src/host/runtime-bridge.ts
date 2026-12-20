@@ -79,6 +79,7 @@ export const SHELL_UI_BRIDGED_LIB_SUBPATHS = [
 	'desktop-launch',
 	'device-icons',
 	'format',
+	'popover-metrics',
 	'qr',
 	'thumbnail-cache',
 	'types'

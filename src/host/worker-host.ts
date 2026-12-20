@@ -50,11 +50,33 @@ export interface WorkerProcessAdapter {
 	which(binary: string): string | null;
 }
 
+const DEFAULT_CALL_TIMEOUT_MS = 15_000;
+const MAX_WRITE_QUEUE_DEPTH = 1024;
+const SHUTDOWN_WRITE_TIMEOUT_MS = 1500;
+const SIGKILL_ESCALATION_MS = 2000;
+
+function withTimeout(promise: Promise<void>, ms: number): Promise<void> {
+	return new Promise<void>((resolve) => {
+		const timer = setTimeout(resolve, ms);
+		promise.then(
+			() => {
+				clearTimeout(timer);
+				resolve();
+			},
+			() => {
+				clearTimeout(timer);
+				resolve();
+			}
+		);
+	});
+}
+
 export interface SauceCoreWorkerHostOptions {
 	readonly distDir?: string;
 	readonly coreScriptPath?: string;
 	readonly nativeCorePath?: string;
 	readonly processAdapter?: WorkerProcessAdapter;
+	readonly defaultCallTimeoutMs?: number;
 	readonly onWarn?: (message: string) => void;
 	readonly onError?: (message: string, err?: unknown) => void;
 	readonly onEvent?: (topic: 'worker:ready' | 'worker:restarting', payload: any) => void;
@@ -221,6 +243,7 @@ function resolveProcessAdapter(explicit?: WorkerProcessAdapter): WorkerProcessAd
 interface PendingCall {
 	readonly resolve: (value: unknown) => void;
 	readonly reject: (err: Error) => void;
+	readonly timer?: ReturnType<typeof setTimeout>;
 }
 
 function getScriptDirFromMeta(): string {
@@ -317,6 +340,7 @@ export class SauceCoreWorkerHost {
 	private readonly explicitCorePath?: string;
 	private readonly explicitNativeCorePath?: string;
 	private readonly explicitProcessAdapter?: WorkerProcessAdapter;
+	private readonly defaultCallTimeoutMs: number;
 	private readonly onWarn: (msg: string) => void;
 	private readonly onError: (msg: string, err?: unknown) => void;
 	private readonly onEvent?: (topic: 'worker:ready' | 'worker:restarting', payload: any) => void;
@@ -336,6 +360,7 @@ export class SauceCoreWorkerHost {
 	private readyResolve: ((ok: boolean) => void) | null = null;
 	private readyTimer: ReturnType<typeof setTimeout> | null = null;
 	private writeChain: Promise<void> = Promise.resolve();
+	private writeQueueDepth = 0;
 	private reqSeq = 0;
 
 	private readonly pendingCalls = new Map<string, PendingCall>();
@@ -348,6 +373,7 @@ export class SauceCoreWorkerHost {
 		this.explicitCorePath = options.coreScriptPath;
 		this.explicitNativeCorePath = options.nativeCorePath;
 		this.explicitProcessAdapter = options.processAdapter;
+		this.defaultCallTimeoutMs = options.defaultCallTimeoutMs ?? DEFAULT_CALL_TIMEOUT_MS;
 		this.onWarn = options.onWarn ?? ((m) => console.warn(`[worker-host] ${m}`));
 		this.onError = options.onError ?? ((m, err) => console.error(`[worker-host] ${m}`, err));
 		this.onEvent = options.onEvent;
@@ -545,7 +571,12 @@ export class SauceCoreWorkerHost {
 	private sendFrame(frame: Record<string, unknown>): boolean {
 		const target = this.child;
 		if (!target) return false;
+		if (this.writeQueueDepth >= MAX_WRITE_QUEUE_DEPTH) {
+			this.onWarn('sauce-core worker write queue full; dropping frame.');
+			return false;
+		}
 		const line = `${JSON.stringify(frame)}\n`;
+		this.writeQueueDepth += 1;
 		this.writeChain = this.writeChain.then(
 			() => {
 				if (this.child !== target) return;
@@ -555,7 +586,9 @@ export class SauceCoreWorkerHost {
 				if (this.child !== target) return;
 				return target.writeStdin(line).catch(() => {});
 			}
-		);
+		).finally(() => {
+			this.writeQueueDepth -= 1;
+		});
 		return true;
 	}
 
@@ -597,8 +630,25 @@ export class SauceCoreWorkerHost {
 					const fn = this.readyResolve;
 					this.readyResolve = null;
 					fn(false);
-					void this.cleanupChildOnly();
 				}
+				// Route through watchExit() so crash accounting / recovery still run.
+				this.onWarn('sauce-core worker did not become ready within 5000ms; terminating.');
+				try {
+					child.kill('SIGTERM');
+				} catch {
+					// ignore
+				}
+				const killTimer = setTimeout(() => {
+					try {
+						child.kill('SIGKILL');
+					} catch {
+						// ignore
+					}
+				}, 2000);
+				void child.exited.then(
+					() => clearTimeout(killTimer),
+					() => clearTimeout(killTimer)
+				);
 			}, 5000);
 		});
 
@@ -675,31 +725,41 @@ export class SauceCoreWorkerHost {
 
 	private rejectAllPending(message: string): void {
 		for (const p of this.pendingCalls.values()) {
+			if (p.timer) clearTimeout(p.timer);
 			p.reject(new Error(message));
 		}
 		this.pendingCalls.clear();
 	}
 
-	private async recoverAfterCrash(): Promise<void> {
-		const now = Date.now();
-		this._crashCount += 1;
-		this.crashTimestamps.push(now);
-		while (this.crashTimestamps.length > 0 && now - this.crashTimestamps[0]! > 60_000) {
-			this.crashTimestamps.shift();
-		}
+	private recoverAfterCrash(): Promise<boolean> {
+		if (this.restartPromise) return this.restartPromise;
+		const promise = (async () => {
+			const now = Date.now();
+			this._crashCount += 1;
+			this.crashTimestamps.push(now);
+			while (this.crashTimestamps.length > 0 && now - this.crashTimestamps[0]! > 60_000) {
+				this.crashTimestamps.shift();
+			}
 
-		if (this.crashTimestamps.length > 5) {
-			this.onError('sauce-core crashed more than 5 times in 60s; halting auto-restart.');
-			return;
-		}
+			if (this.crashTimestamps.length > 5) {
+				this.onError('sauce-core crashed more than 5 times in 60s; halting auto-restart.');
+				return false;
+			}
 
-		const backoffMs = [200, 500, 1500, 3000][Math.min(3, this.crashTimestamps.length - 1)] ?? 1500;
-		this.onEvent?.('worker:restarting', { crashCount: this._crashCount, backoffMs });
+			const backoffMs = [200, 500, 1500, 3000][Math.min(3, this.crashTimestamps.length - 1)] ?? 1500;
+			this.onEvent?.('worker:restarting', { crashCount: this._crashCount, backoffMs });
 
-		await new Promise<void>((r) => setTimeout(r, backoffMs));
-		if (this.disposed || this.manualStopping) return;
+			await new Promise<void>((r) => setTimeout(r, backoffMs));
+			if (this.disposed || this.manualStopping) return false;
 
-		await this.reloadRegisteredModules();
+			return this.reloadRegisteredModules();
+		})().finally(() => {
+			if (this.restartPromise === promise) {
+				this.restartPromise = null;
+			}
+		});
+		this.restartPromise = promise;
+		return promise;
 	}
 
 	private async reloadRegisteredModules(): Promise<boolean> {
@@ -749,6 +809,7 @@ export class SauceCoreWorkerHost {
 			const pending = this.pendingCalls.get(id);
 			if (!pending) return;
 			this.pendingCalls.delete(id);
+			if (pending.timer) clearTimeout(pending.timer);
 			if (typeof msg.error === 'string' && msg.error) {
 				pending.reject(new Error(msg.error));
 			} else {
@@ -807,11 +868,23 @@ export class SauceCoreWorkerHost {
 		}
 	}
 
-	private sendControl(type: string, extra: Record<string, unknown>): Promise<unknown> {
+	private sendControl(
+		type: string,
+		extra: Record<string, unknown>,
+		timeoutMs: number = this.defaultCallTimeoutMs
+	): Promise<unknown> {
 		const id = `ctl-${++this.reqSeq}`;
 		return new Promise((resolve, reject) => {
-			this.pendingCalls.set(id, { resolve, reject });
+			const timer =
+				timeoutMs > 0
+					? setTimeout(() => {
+							this.pendingCalls.delete(id);
+							reject(new Error(`sauce-core control "${type}" timed out after ${timeoutMs}ms`));
+						}, timeoutMs)
+					: undefined;
+			this.pendingCalls.set(id, { resolve, reject, timer });
 			if (!this.sendFrame({ type, id, ...extra })) {
+				if (timer) clearTimeout(timer);
 				this.pendingCalls.delete(id);
 				reject(new Error(`sauce-core worker is not running for "${type}"`));
 			}
@@ -836,26 +909,73 @@ export class SauceCoreWorkerHost {
 		}
 	}
 
-	async call<T = unknown>(service: string, method: string, ...args: unknown[]): Promise<T> {
+	private async dispatchCall<T = unknown>(
+		service: string,
+		method: string,
+		timeoutMs: number,
+		args: unknown[]
+	): Promise<T> {
+		while (this.restartPromise) {
+			const ok = await this.restartPromise;
+			if (!ok) {
+				throw new Error(`sauce-core worker unavailable for "${service}.${method}"`);
+			}
+		}
 		if (!this.running) {
 			if (this.registeredModules.has(service)) {
-				const ok = await this.ensureStarted();
+				const promise = this.reloadRegisteredModules().finally(() => {
+					if (this.restartPromise === promise) {
+						this.restartPromise = null;
+					}
+				});
+				this.restartPromise = promise;
+				const ok = await promise;
 				if (!ok) throw new Error(`sauce-core worker unavailable for "${service}.${method}"`);
 			} else {
 				throw new Error(`sauce-core worker is not running for "${service}.${method}"`);
 			}
 		}
+		if (this.startPromise) {
+			const ok = await this.startPromise;
+			if (!ok) throw new Error(`sauce-core worker unavailable for "${service}.${method}"`);
+		}
 		const id = `req-${++this.reqSeq}`;
 		return new Promise<T>((resolve, reject) => {
+			const timer =
+				timeoutMs > 0
+					? setTimeout(() => {
+							this.pendingCalls.delete(id);
+							reject(
+								new Error(
+									`sauce-core worker call "${service}.${method}" timed out after ${timeoutMs}ms`
+								)
+							);
+						}, timeoutMs)
+					: undefined;
 			this.pendingCalls.set(id, {
 				resolve: resolve as (value: unknown) => void,
-				reject
+				reject,
+				timer
 			});
 			if (!this.sendFrame({ type: 'call', id, service, method, args })) {
+				if (timer) clearTimeout(timer);
 				this.pendingCalls.delete(id);
 				reject(new Error(`Failed writing worker call "${service}.${method}"`));
 			}
 		});
+	}
+
+	call<T = unknown>(service: string, method: string, ...args: unknown[]): Promise<T> {
+		return this.dispatchCall<T>(service, method, this.defaultCallTimeoutMs, args);
+	}
+
+	callWithTimeout<T = unknown>(
+		service: string,
+		method: string,
+		timeoutMs: number,
+		...args: unknown[]
+	): Promise<T> {
+		return this.dispatchCall<T>(service, method, timeoutMs, args);
 	}
 
 	subscribe(service: string, listener: (msg: WorkerEventMessage) => void): () => void {
@@ -901,8 +1021,13 @@ export class SauceCoreWorkerHost {
 		if (!target) return;
 
 		try {
-			await target.writeStdin(`${JSON.stringify({ type: 'shutdown' })}\n`).catch(() => {});
-			await target.closeStdin().catch(() => {});
+			await withTimeout(
+				(async () => {
+					await target.writeStdin(`${JSON.stringify({ type: 'shutdown' })}\n`).catch(() => {});
+					await target.closeStdin().catch(() => {});
+				})(),
+				SHUTDOWN_WRITE_TIMEOUT_MS
+			);
 		} catch {
 			// ignore
 		}
@@ -912,23 +1037,37 @@ export class SauceCoreWorkerHost {
 		} catch {
 			// ignore
 		}
+		const killTimer = setTimeout(() => {
+			try {
+				target.kill('SIGKILL');
+			} catch {
+				// ignore
+			}
+		}, SIGKILL_ESCALATION_MS);
+		void target.exited.then(
+			() => clearTimeout(killTimer),
+			() => clearTimeout(killTimer)
+		);
 	}
 
 	async restart(): Promise<boolean> {
 		if (this.disposed) return false;
 		if (this.restartPromise) return this.restartPromise;
-		this.restartPromise = (async () => {
+		const promise = (async () => {
 			this.manualStopping = true;
 			try {
 				await this.cleanupChildOnly();
 			} finally {
 				this.manualStopping = false;
 			}
-			const ok = await this.reloadRegisteredModules();
-			this.restartPromise = null;
-			return ok;
-		})();
-		return this.restartPromise;
+			return this.reloadRegisteredModules();
+		})().finally(() => {
+			if (this.restartPromise === promise) {
+				this.restartPromise = null;
+			}
+		});
+		this.restartPromise = promise;
+		return promise;
 	}
 
 	/** Simulates an abrupt worker crash (SIGKILL) for supervisor recovery tests without toggling manualStopping. */

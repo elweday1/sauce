@@ -305,26 +305,54 @@ function startSystemdWatchdog(scope: SignalScope): void {
 	const usecRaw = GLib.getenv('WATCHDOG_USEC');
 	const usec = usecRaw ? Number(usecRaw) : 0;
 	if (!Number.isFinite(usec) || usec <= 0) return;
-	// Ping at 1/3 WatchdogSec (~10s for 30s limit) at high priority so frame bursts never starve heartbeats
+	// Probe event-loop lag every 1s (high priority) and send WATCHDOG=1 once per `intervalSec`
+	// ticks (1/3 WatchdogSec, ~10s for a 30s limit) so frame bursts never starve heartbeats while
+	// stalls > LAG_WARN_MS are still logged promptly with the last IPC handler for attribution.
 	const intervalSec = Math.max(1, Math.floor(usec / 3_000_000));
+	const LAG_WARN_MS = 250;
 	let lastTickUs = GLib.get_monotonic_time();
+	let ticksSincePing = 0;
 	sendSdNotify('WATCHDOG=1');
 	scope.timeoutSeconds(
-		intervalSec,
+		1,
 		() => {
 			const nowUs = GLib.get_monotonic_time();
 			const elapsedMs = Math.round((nowUs - lastTickUs) / 1000);
 			lastTickUs = nowUs;
-			if (elapsedMs > intervalSec * 1000 + 2500) {
+			const lagMs = elapsedMs - 1000;
+			if (lagMs > LAG_WARN_MS) {
+				const recent = lastSlowIpc && nowUs - lastSlowIpc.atUs < 5_000_000 ? lastSlowIpc : null;
 				console.warn(
-					`[shell] Event loop stall detected: ${elapsedMs}ms between watchdog ticks (expected ~${intervalSec * 1000}ms)`
+					`[shell] Event loop stall detected: ${elapsedMs}ms between 1s lag probes (lag ~${lagMs}ms)` +
+						(recent ? ` (last slow IPC: ${recent.label} took ${recent.ms}ms)` : '')
 				);
 			}
-			sendSdNotify('WATCHDOG=1');
+			ticksSincePing += 1;
+			if (ticksSincePing >= intervalSec) {
+				ticksSincePing = 0;
+				sendSdNotify('WATCHDOG=1');
+			}
 			return true;
 		},
 		GLib.PRIORITY_HIGH
 	);
+}
+
+const SLOW_IPC_WARN_MS = 150;
+let lastSlowIpc: { label: string; ms: number; atUs: number } | null = null;
+
+function describeIpcRequest(raw: HostModule.HostIpcRequest | string): string {
+	try {
+		const req =
+			typeof raw === 'string' ? (JSON.parse(raw) as Partial<HostModule.HostIpcRequest>) : raw;
+		const r = (req ?? {}) as Record<string, unknown>;
+		const fn =
+			typeof r.fn === 'string' ? r.fn : typeof r.method === 'string' ? r.method : '';
+		const target = typeof r.target === 'string' ? r.target : '';
+		return target ? `${target}.${fn}` : fn || 'unknown';
+	} catch {
+		return 'unparseable';
+	}
 }
 
 function getBundledFontsDir(): string {
@@ -390,6 +418,24 @@ function mergeDefaultPresetIfNeeded(
  * dispatches every other target directly through `host.ipc`. Zero hardcoded module aliases.
  */
 async function dispatchHostIpc(
+	host: HostModule.ShellHost,
+	raw: HostModule.HostIpcRequest | string
+): Promise<HostModule.HostIpcResponse> {
+	const startUs = GLib.get_monotonic_time();
+	try {
+		return await dispatchHostIpcInner(host, raw);
+	} finally {
+		const nowUs = GLib.get_monotonic_time();
+		const ms = Math.round((nowUs - startUs) / 1000);
+		if (ms > SLOW_IPC_WARN_MS) {
+			const label = describeIpcRequest(raw);
+			lastSlowIpc = { label, ms, atUs: nowUs };
+			console.warn(`[shell] Slow IPC handler: ${label} took ${ms}ms (> ${SLOW_IPC_WARN_MS}ms)`);
+		}
+	}
+}
+
+async function dispatchHostIpcInner(
 	host: HostModule.ShellHost,
 	raw: HostModule.HostIpcRequest | string
 ): Promise<HostModule.HostIpcResponse> {
@@ -1092,6 +1138,14 @@ export async function bootShellHost(options: BootShellOptions): Promise<void> {
 	// 8. Start Theme Manager once host starts, apply persisted A11y settings, notify systemd READY=1
 	let idleGcTimerId = 0;
 	let idleGcFireAt = 0;
+	// Cached `System.gc()` (`imports.system` is undefined under `gjs -m` ESM; resolve via `import('system')`).
+	let systemGc: (() => void) | null = null;
+	void import('system')
+		.then((m: any) => {
+			const sys = m?.default ?? m;
+			if (typeof sys?.gc === 'function') systemGc = () => sys.gc();
+		})
+		.catch(() => {});
 	const scheduleIdleGc = (delayMs = 1500): void => {
 		const delay = Math.max(50, Math.round(delayMs));
 		const targetAt = Date.now() + delay;
@@ -1112,8 +1166,19 @@ export async function bootShellHost(options: BootShellOptions): Promise<void> {
 			idleGcTimerId = 0;
 			idleGcFireAt = 0;
 			try {
-				const gc = (globalThis as Record<string, any>).imports?.system?.gc;
-				if (typeof gc === 'function') gc();
+				if (systemGc) {
+					systemGc();
+				} else {
+					void import('system')
+						.then((m: any) => {
+							const sys = m?.default ?? m;
+							if (typeof sys?.gc === 'function') {
+								systemGc = () => sys.gc();
+								systemGc();
+							}
+						})
+						.catch(() => {});
+				}
 			} catch {
 				// ignore GC failures outside GJS
 			}

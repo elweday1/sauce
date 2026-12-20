@@ -282,9 +282,20 @@ function createDefaultCssBackend(): HostCssBackend {
 	}
 
 	const MODULE_BUNDLE_KEY = '__module_bundle__';
+	const EPHEMERAL_MODULE_PREFIXES = ['module:host-settings'];
 	const moduleLayerTexts = new Map<string, string>();
 	let moduleBundlePriority: number = HOST_CSS_PRIORITY.MODULE;
 	let moduleFlushScheduled = false;
+	let lastBundleCss: string | null = null;
+	let lastBundlePriority: number = HOST_CSS_PRIORITY.MODULE;
+
+	function isBundledModuleLayer(layerId: string): boolean {
+		if (!layerId.startsWith('module:')) return false;
+		for (const prefix of EPHEMERAL_MODULE_PREFIXES) {
+			if (layerId === prefix || layerId.startsWith(`${prefix}:`)) return false;
+		}
+		return true;
+	}
 
 	function applySingleProvider(layerId: string, css: string, priority: number): void {
 		const Gtk = getHostGI('Gtk', '4.0');
@@ -316,6 +327,7 @@ function createDefaultCssBackend(): HostCssBackend {
 	function flushModuleBundle(): void {
 		moduleFlushScheduled = false;
 		if (moduleLayerTexts.size === 0) {
+			lastBundleCss = null;
 			const existing = providers.get(MODULE_BUNDLE_KEY);
 			if (existing) {
 				providers.delete(MODULE_BUNDLE_KEY);
@@ -331,7 +343,16 @@ function createDefaultCssBackend(): HostCssBackend {
 			return;
 		}
 		const combined = [...moduleLayerTexts.values()].join('\n');
+		if (
+			combined === lastBundleCss &&
+			moduleBundlePriority === lastBundlePriority &&
+			providers.has(MODULE_BUNDLE_KEY)
+		) {
+			return;
+		}
 		applySingleProvider(MODULE_BUNDLE_KEY, combined, moduleBundlePriority);
+		lastBundleCss = combined;
+		lastBundlePriority = moduleBundlePriority;
 	}
 
 	function scheduleModuleFlush(): void {
@@ -342,7 +363,7 @@ function createDefaultCssBackend(): HostCssBackend {
 
 	return {
 		applyCss(layerId: string, css: string, priority: number): void {
-			if (layerId.startsWith('module:')) {
+			if (isBundledModuleLayer(layerId)) {
 				moduleBundlePriority = priority;
 				moduleLayerTexts.set(layerId, css);
 				scheduleModuleFlush();
@@ -352,7 +373,7 @@ function createDefaultCssBackend(): HostCssBackend {
 		},
 
 		removeCss(layerId: string): void {
-			if (layerId.startsWith('module:')) {
+			if (isBundledModuleLayer(layerId)) {
 				if (moduleLayerTexts.delete(layerId)) {
 					scheduleModuleFlush();
 				}
@@ -373,6 +394,7 @@ function createDefaultCssBackend(): HostCssBackend {
 		dispose(): void {
 			moduleLayerTexts.clear();
 			moduleFlushScheduled = false;
+			lastBundleCss = null;
 			for (const layerId of [...providers.keys()]) {
 				const existing = providers.get(layerId);
 				if (!existing) continue;

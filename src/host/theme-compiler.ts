@@ -807,23 +807,28 @@ export function compileThemeManifestLayers(
 	const activeFill = axes.icons.fill === 'outlined' ? 0 : 1;
 
 	// Elevation model & surface texture
+	const isGlass = axes.material.finish === 'glass' && !axes.material.opaque;
 	const isOffsetElevation = axes.chrome.elevation === 'offset';
 	const isHairlineElevation = axes.chrome.elevation === 'hairline';
 	const hardShadowColor = bgIsLight ? '#111114' : '#2a2a34';
 	const shadowPop =
-		isOffsetElevation
-			? `4px 4px 0px ${hardShadowColor}`
-			: axes.chrome.elevation === 'shadow'
-				? '0 10px 28px rgba(0, 0, 0, 0.28)'
-				: axes.chrome.elevation === 'glass-rim'
-					? '0 12px 32px rgba(0, 0, 0, 0.32)'
-					: 'none';
+		isGlass
+			? 'none'
+			: isOffsetElevation
+				? `4px 4px 0px ${hardShadowColor}`
+				: axes.chrome.elevation === 'shadow'
+					? '0 10px 28px rgba(0, 0, 0, 0.28)'
+					: axes.chrome.elevation === 'glass-rim'
+						? '0 12px 32px rgba(0, 0, 0, 0.32)'
+						: 'none';
 	const shadowBar =
-		isOffsetElevation
-			? `0px 2px 0px ${hardShadowColor}`
-			: axes.chrome.elevation === 'shadow'
-				? '0 4px 14px rgba(0, 0, 0, 0.2)'
-				: 'none';
+		isGlass
+			? 'none'
+			: isOffsetElevation
+				? `0px 2px 0px ${hardShadowColor}`
+				: axes.chrome.elevation === 'shadow'
+					? '0 4px 14px rgba(0, 0, 0, 0.2)'
+					: 'none';
 	const hasMicroGrid = axes.material.texture.kind === 'micro-grid';
 	const gridSize = Math.max(6, Math.round(axes.material.texture.size));
 	const gridAlpha = clamp(axes.material.texture.opacity, 0.01, 0.3);
@@ -868,12 +873,20 @@ export function compileThemeManifestLayers(
 		`\t--shell-ease-enter: ${durScale <= 0 ? 'linear' : 'cubic-bezier(0.16, 1, 0.3, 1)'};`,
 		`\t--shell-ease-exit: ${durScale <= 0 ? 'linear' : 'cubic-bezier(0.4, 0, 1, 1)'};`,
 		`\t--shell-ease-spring: ${durScale <= 0 ? 'linear' : 'cubic-bezier(0.22, 1.35, 0.36, 1)'};`,
+		`\t--shell-ease-soft: ${durScale <= 0 ? 'linear' : 'cubic-bezier(0.22, 1, 0.36, 1)'};`,
+		`\t--shell-ease-corner: ${durScale <= 0 ? 'linear' : 'cubic-bezier(0.2, 0.9, 0.3, 1)'};`,
+		`\t--shell-dur-fade-in: calc(185ms * var(--shell-anim-scale));`,
+		`\t--shell-dur-fade-out: calc(175ms * var(--shell-anim-scale));`,
+		`\t--shell-dur-loop: calc(850ms * var(--shell-anim-scale));`,
+		`\t--shell-motion-micro: var(--shell-dur-micro) var(--shell-ease-standard);`,
+		`\t--shell-motion-standard: var(--shell-dur-fast) var(--shell-ease-standard);`,
+		`\t--shell-motion-emphasized: var(--shell-dur-med) var(--shell-ease-enter);`,
 		`\t--shell-anim-scale: ${durScale};`,
-		`\t--shell-dur-micro: ${Math.round(90 * durScale)}ms;`,
-		`\t--shell-dur-fast: ${Math.round(120 * durScale)}ms;`,
-		`\t--shell-dur-med: ${Math.round(200 * durScale)}ms;`,
-		`\t--shell-dur-slow: ${Math.round(320 * durScale)}ms;`,
-		`\t--shell-dur-exit: ${Math.round(150 * durScale)}ms;`,
+		`\t--shell-dur-micro: calc(90ms * var(--shell-anim-scale));`,
+		`\t--shell-dur-fast: calc(120ms * var(--shell-anim-scale));`,
+		`\t--shell-dur-med: calc(200ms * var(--shell-anim-scale));`,
+		`\t--shell-dur-slow: calc(320ms * var(--shell-anim-scale));`,
+		`\t--shell-dur-exit: calc(150ms * var(--shell-anim-scale));`,
 		`\t--shell-text-xs: ${textXs}px;`,
 		`\t--shell-text-sm: ${textSm}px;`,
 		`\t--shell-text-md: ${textMd}px;`,
@@ -900,7 +913,7 @@ export function compileThemeManifestLayers(
 		`\t--shell-radius-card: ${rCard}px;`,
 		`\t--shell-radius-popover: ${rPop}px;`,
 		`\t--shell-radius-modal: ${rPop}px;`,
-		`\t--shell-radius-bar: ${axes.chrome.topology === 'attached' ? 0 : rPill}px;`,
+		`\t--shell-radius-bar: ${axes.chrome.topology === 'attached' ? 0 : Math.min(13, rPill)}px;`,
 		`\t--shell-radius-pill: ${rPill}px;`,
 		`\t--shell-radius-control: ${rCtrl}px;`,
 		`\t--shell-radius-chip: ${rChip}px;`,
@@ -913,19 +926,20 @@ export function compileThemeManifestLayers(
 
 	// When a theme has NO custom `theme.css`, emit the full `:root` surface/palette tokens directly!
 	if (!hasCustomCss) {
-		const isGlass = axes.material.finish === 'glass' && !axes.material.opaque;
 		const surfBg = axes.material.opaque
 			? pal.surface
-			: `color-mix(in srgb, ${pal.surface} ${Math.round(axes.material.opacity * 100)}%, transparent)`;
+			: isGlass
+				? 'transparent'
+				: `color-mix(in srgb, ${pal.surface} ${Math.round(axes.material.opacity * 100)}%, transparent)`;
 		const popBg = axes.material.opaque
 			? pal.surface
 			: isGlass
-				? `color-mix(in srgb, ${pal.surface} ${Math.min(48, Math.round((axes.material.opacity + 0.1) * 100))}%, transparent)`
+				? 'transparent'
 				: `color-mix(in srgb, ${pal.surface} ${Math.min(96, Math.round((axes.material.opacity + 0.14) * 100))}%, transparent)`;
 		const modalBg = axes.material.opaque
 			? pal.surface
 			: isGlass
-				? `color-mix(in srgb, ${pal.surface} ${Math.min(54, Math.round((axes.material.opacity + 0.16) * 100))}%, transparent)`
+				? 'transparent'
 				: popBg;
 		const cardBg = axes.material.opaque
 			? pal.card
@@ -1171,10 +1185,10 @@ export function compileThemeManifestLayers(
 
 	// Material 3 Expressive shape-morphing using bounded pixel radii (smooth 4-corner animation, zero clipping)
 	if (axes.shape.morph && !sharp) {
-		const cornerDur = `calc(220ms * var(--shell-anim-scale)) cubic-bezier(0.2, 0.9, 0.3, 1)`;
+		const cornerDur = `var(--shell-dur-med) var(--shell-ease-corner)`;
 		ruleLines.push(
 			`${MORPH_TRANSITION_SELECTORS.join(',\n')} {`,
-			`\ttransition: border-top-left-radius ${cornerDur}, border-top-right-radius ${cornerDur}, border-bottom-right-radius ${cornerDur}, border-bottom-left-radius ${cornerDur}, transform calc(140ms * var(--shell-anim-scale)) cubic-bezier(0.2, 0, 0, 1), background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease;`,
+			`\ttransition: border-top-left-radius ${cornerDur}, border-top-right-radius ${cornerDur}, border-bottom-right-radius ${cornerDur}, border-bottom-left-radius ${cornerDur}, transform var(--shell-dur-fast) var(--shell-ease-standard), background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease;`,
 			`}`,
 			`${MORPH_REST_PILL_SELECTORS.join(',\n')} {`,
 			`\tborder-radius: 28px;`,

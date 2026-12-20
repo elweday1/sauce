@@ -334,7 +334,57 @@ async function discoverBunToolchain() {
 	return probed[0];
 }
 
-async function buildNativeSauceCore({ distDir, manifests }) {
+async function computeSauceCoreInputSignature({
+	bunInfo,
+	strategies,
+	workerManifests,
+	tmpEntryPath,
+	nativeOut
+}) {
+	const metaResult = await esbuild.build({
+		entryPoints: [tmpEntryPath],
+		absWorkingDir: ROOT,
+		bundle: true,
+		platform: 'node',
+		format: 'esm',
+		write: false,
+		metafile: true,
+		logLevel: 'silent'
+	});
+
+	const h = crypto.createHash('sha256');
+	h.update(`bun:${bunInfo.version}:${bunInfo.revision}\n`);
+	h.update(
+		`flags:${bunInfo.hasAot ? 1 : 0}:${bunInfo.hasAotAllowDisk ? 1 : 0}:${bunInfo.hasBytecode ? 1 : 0}\n`
+	);
+	for (const strat of strategies) {
+		const flags = strat.args.filter((arg) => arg !== tmpEntryPath && arg !== nativeOut);
+		h.update(
+			`strat:${strat.mode}:${strat.runtime}:${strat.allowCodeFromDisk ? 1 : 0}:${flags.join(' ')}\n`
+		);
+	}
+	for (const m of [...workerManifests].sort((a, b) => a.id.localeCompare(b.id))) {
+		h.update(`manifest:${m.id}:${m.workerFileAbs}\n`);
+	}
+
+	const inputEntries = Object.keys(metaResult.metafile.inputs)
+		.map((inputKey) => {
+			const absPath = path.resolve(ROOT, inputKey);
+			const logicalKey = absPath === tmpEntryPath ? '<sauce-core-entry>' : path.relative(ROOT, absPath);
+			return { absPath, logicalKey };
+		})
+		.sort((a, b) => a.logicalKey.localeCompare(b.logicalKey));
+
+	for (const { absPath, logicalKey } of inputEntries) {
+		const content = await fs.readFile(absPath);
+		const fileHash = crypto.createHash('sha256').update(content).digest('hex');
+		h.update(`input:${logicalKey}:${content.byteLength}:${fileHash}\n`);
+	}
+
+	return h.digest('hex');
+}
+
+async function buildNativeSauceCore({ distDir, manifests, force = false }) {
 	const nativeOut = path.join(distDir, 'sauce-core');
 	const metaOut = path.join(distDir, 'sauce-core.meta.json');
 	const bunInfo = await discoverBunToolchain();
@@ -407,6 +457,33 @@ async function buildNativeSauceCore({ distDir, manifests }) {
 			args: ['build', '--compile', tmpEntryPath, '--outfile', nativeOut]
 		});
 
+		let inputSignature = null;
+		try {
+			inputSignature = await computeSauceCoreInputSignature({
+				bunInfo,
+				strategies,
+				workerManifests,
+				tmpEntryPath,
+				nativeOut
+			});
+		} catch (err) {
+			console.warn(
+				`[build] Warning: unable to compute dist/sauce-core input signature; rebuilding: ${err instanceof Error ? err.message : String(err)}`
+			);
+		}
+
+		if (!force && inputSignature && fsSync.existsSync(nativeOut) && fsSync.existsSync(metaOut)) {
+			try {
+				const existingMeta = JSON.parse(await fs.readFile(metaOut, 'utf8'));
+				if (existingMeta && existingMeta.inputSignature === inputSignature) {
+					console.log('Skipped up-to-date native worker binary: dist/sauce-core');
+					return existingMeta;
+				}
+			} catch {
+				// ignore corrupt or unreadable meta file and rebuild
+			}
+		}
+
 		let lastErr = null;
 		for (const strat of strategies) {
 			try {
@@ -423,7 +500,8 @@ async function buildNativeSauceCore({ distDir, manifests }) {
 					bunVersion: bunInfo.version,
 					bunRevision: bunInfo.revision,
 					allowCodeFromDisk: strat.allowCodeFromDisk,
-					builtinModules: workerManifests.map((m) => m.id)
+					builtinModules: workerManifests.map((m) => m.id),
+					...(inputSignature ? { inputSignature } : {})
 				};
 				await fs.writeFile(metaOut, JSON.stringify(meta, null, 2) + '\n', 'utf8');
 				const modeLabel =
@@ -566,7 +644,7 @@ export async function cmdBuild(rawArgs = []) {
 		console.log(`Built supervised worker daemon: dist/sauce-core.mjs`);
 
 		// Compile native Bun AOT/standalone `dist/sauce-core` with all built-in `"runtime": "worker"` modules
-		await buildNativeSauceCore({ distDir, manifests });
+		await buildNativeSauceCore({ distDir, manifests, force: opts.force });
 	} else {
 		for (const m of manifests) {
 			if (!m.entry) continue;
@@ -751,6 +829,7 @@ export async function cmdBuild(rawArgs = []) {
 				modSig = await ctx.computeInputSignature(stageFiles, [
 					'module-stage',
 					m.id,
+					'module-sources-v1',
 					opts.dev ? 'dev' : 'prod',
 					builderSig
 				]);
@@ -877,9 +956,47 @@ export async function cmdBuild(rawArgs = []) {
 					);
 				}
 			});
+			// Prune raw sources for pre-bundled stock modules (prod only). The runtime compiler
+			// short-circuits on a `@sauce-prebuilt` index.mjs and never reads .ts/.svelte/.css.
+			// Userspace drop-ins are not staged here, so they are unaffected. Idempotent.
+			let prunedBytes = 0;
+			if (!opts.dev && process.env.SAUCE_PRUNE_MODULE_SOURCES === '1') {
+				for (const m of manifests) {
+					const stageDir = path.join(distModulesDir, m.id);
+					const entry = path.join(stageDir, 'index.mjs');
+					if (!m.behaviorFileAbs || !fsSync.existsSync(entry)) continue;
+					let head = '';
+					try {
+						const fd = fsSync.openSync(entry, 'r');
+						const buf = Buffer.alloc(32);
+						fsSync.readSync(fd, buf, 0, 32, 0);
+						fsSync.closeSync(fd);
+						head = buf.toString('utf8');
+					} catch {
+						continue;
+					}
+					if (!head.startsWith('/* @sauce-prebuilt */')) continue;
+					const keep = new Set(m.assets.map((a) => path.normalize(a.rel)));
+					const walk = (dir) => {
+						for (const ent of fsSync.readdirSync(dir, { withFileTypes: true })) {
+							const abs = path.join(dir, ent.name);
+							const rel = path.relative(stageDir, abs);
+							if (ent.isDirectory()) {
+								if (rel === 'chunks' || rel === 'native') continue;
+								walk(abs);
+								continue;
+							}
+							if (!/\.(ts|svelte|css)$/.test(ent.name) || keep.has(rel)) continue;
+							prunedBytes += fsSync.statSync(abs).size;
+							fsSync.rmSync(abs, { force: true });
+						}
+					};
+					walk(stageDir);
+				}
+			}
 			const cachedPrebuilt = Math.max(0, prebuildEligible - prebuildTasks.length);
 			console.log(
-				`Staged ${manifests.length} drop-in module(s) in dist/modules/ (${builtPrebuilt} pre-bundled, ${cachedPrebuilt} cached${failedPrebuilt > 0 ? `, ${failedPrebuilt} fallback` : ''})`
+				`Staged ${manifests.length} drop-in module(s) in dist/modules/ (${builtPrebuilt} pre-bundled, ${cachedPrebuilt} cached${failedPrebuilt > 0 ? `, ${failedPrebuilt} fallback` : ''}${prunedBytes > 0 ? `, pruned ${(prunedBytes / 1048576).toFixed(1)} MiB sources` : ''})`
 			);
 		}
 	}

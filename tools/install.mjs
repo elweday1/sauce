@@ -76,6 +76,16 @@ export async function cmdInstall(args = []) {
 		installedSessionWrapper = true;
 	}
 
+	const vicinaeShimSrc = path.join(ROOT, 'packaging', 'vicinae');
+	let installedVicinaeShim = false;
+	if (fsSync.existsSync(vicinaeShimSrc)) {
+		const vicinaeShimDst = path.join(localBin, 'vicinae');
+		await fs.chmod(vicinaeShimSrc, 0o755);
+		await fs.rm(vicinaeShimDst, { force: true });
+		await fs.symlink(vicinaeShimSrc, vicinaeShimDst);
+		installedVicinaeShim = true;
+	}
+
 	// Clean up legacy split-binary symlinks pointing into this repository
 	for (const legacy of ['shell-ipc', 'shell-lock', 'shell-greeter']) {
 		const linkPath = path.join(localBin, legacy);
@@ -106,6 +116,21 @@ export async function cmdInstall(args = []) {
 			recursive: true,
 			force: true
 		});
+	}
+
+	const launcherExtensionsSrc = path.join(ROOT, 'presets', 'launcher-extensions');
+	const launcherExtensionsDst = path.join(cfgHome, 'shell', 'launcher', 'extensions');
+	if (fsSync.existsSync(launcherExtensionsSrc)) {
+		await fs.mkdir(launcherExtensionsDst, { recursive: true });
+		for (const ent of await fs.readdir(launcherExtensionsSrc, { withFileTypes: true })) {
+			if (!ent.isDirectory()) continue;
+			const dst = path.join(launcherExtensionsDst, ent.name);
+			if (fsSync.existsSync(dst)) continue;
+			await fs.cp(path.join(launcherExtensionsSrc, ent.name), dst, {
+				recursive: true,
+				force: true
+			});
+		}
 	}
 
 	const niriSrc = path.join(ROOT, 'compositors', 'niri', 'sauce.kdl');

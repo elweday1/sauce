@@ -175,14 +175,17 @@ export function watchUserspaceModules(
 					return;
 				}
 				await opts.host.reloadModule(moduleId);
+				if (disposed) return;
 				reloaded = true;
 			} else if (hadFailed || isConfiguredEnabled(opts.host.config.modules[moduleId])) {
 				if (hadFailed && opts.host.config.modules[moduleId]) {
 					await opts.host.reloadModule(moduleId);
 				} else {
 					await opts.host.enableModule(moduleId);
+					if (disposed) return;
 					opts.host.emit('host:module-reloaded', { id: moduleId, moduleId });
 				}
+				if (disposed) return;
 				reloaded = true;
 			}
 
@@ -198,6 +201,7 @@ export function watchUserspaceModules(
 				});
 			}
 		} catch (err) {
+			if (disposed) return;
 			const message = err instanceof Error ? err.message : String(err);
 			failedModules.add(moduleId);
 			warn(`[shell] Hot-reload failed for userspace module "${moduleId}": ${message}`);

@@ -542,7 +542,7 @@ export async function execWithStdin(
 /**
  * @deprecated Use `#sys/process` instead (retained for legacy M4 callers).
  * Runs a subprocess with optional binary `Uint8Array` stdin and returns raw binary stdout
- * (used for safe zero-shell binary clipboard pipelines like `cliphist decode` -> `wl-copy`).
+ * (used for safe zero-shell binary clipboard pipelines like `cliphist decode` piped into Gdk.Clipboard).
  */
 export function execBinaryWithStdin(
 	argv: readonly string[],
@@ -853,16 +853,22 @@ export function spawnNdjsonDaemon(options: NdjsonDaemonOptions): NdjsonDaemonHan
 			}
 		})();
 
-		void currentChild.exited.then(async (exitRes) => {
-			procExited = true;
-			clearKillTimer();
-			await Promise.race([
-				drainStdout,
-				new Promise<void>((r) => setTimeout(r, 50))
-			]);
-			const status = Number.isFinite(exitRes.code) && exitRes.code >= 0 ? exitRes.code : null;
-			notifyEnded(status);
-		});
+		void currentChild.exited
+			.then(async (exitRes) => {
+				procExited = true;
+				clearKillTimer();
+				await Promise.race([
+					drainStdout,
+					new Promise<void>((r) => setTimeout(r, 50))
+				]);
+				const status = Number.isFinite(exitRes.code) && exitRes.code >= 0 ? exitRes.code : null;
+				notifyEnded(status);
+			})
+			.catch(() => {
+				procExited = true;
+				clearKillTimer();
+				notifyEnded(null);
+			});
 	};
 
 	spawnNow();

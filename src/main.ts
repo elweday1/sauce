@@ -10,7 +10,7 @@ import desktopPreset from '../presets/desktop.json';
 import { bootShellHost } from './host/boot.ts';
 
 void bootShellHost({
-	applicationId: 'dev.shell.Desktop',
+	applicationId: 'dev.sauce.shell',
 	socketName: 'shell',
 	defaultPresetConfig: desktopPreset
 });
