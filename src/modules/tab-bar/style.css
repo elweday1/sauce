@@ -41,8 +41,8 @@ window.shell-column-chrome-window {
 .tab-chrome-shell.docked {
 	border: none;
 	box-shadow: none;
-	background-color: color-mix(in srgb, var(--shell-surface-solid) 88%, transparent);
-	background-image: none;
+	background-color: var(--shell-glass-bar);
+	background-image: var(--shell-glass-sheen);
 }
 
 .tab-chrome-shell.docked.edge-top {
@@ -386,7 +386,7 @@ popover.shell-popover.tab-preview-popover.background > contents {
 	margin: 4px 8px 6px 8px;
 	padding: 6px;
 	border-radius: var(--shell-radius-card);
-	background-color: var(--shell-surface-popover);
+	background-color: color-mix(in srgb, var(--shell-surface-solid) 94%, transparent);
 	background-image: var(--shell-glass-sheen);
 	border: 1px solid var(--shell-border-strong);
 	box-shadow: var(--shell-shadow-popover);
