@@ -42,6 +42,11 @@
 		type BoxDragKind
 	} from './selection.ts';
 	import { filterTranslateLanguages } from './translate.ts';
+	import { drawCaptureCanvas } from './draw.ts';
+	import CaptureAnnotationToolsRow from './CaptureAnnotationToolsRow.svelte';
+	import CaptureCountdownPill from './CaptureCountdownPill.svelte';
+	import CaptureRecordingPill from './CaptureRecordingPill.svelte';
+	import CapturePinWindow from './CapturePinWindow.svelte';
 	import {
 		captureEngine,
 		type CaptureMode,
@@ -324,47 +329,6 @@
 		clearSelection();
 	}
 
-	function attachPinDrag(pinId: number) {
-		let dragActive = false;
-		let lastApplyAt = 0;
-		let prevDx = 0;
-		let prevDy = 0;
-		let movedOnLatest = false;
-		return dragGesture({
-			button: 1,
-			onStart: () => {
-				dragActive = true;
-				lastApplyAt = 0;
-				prevDx = 0;
-				prevDy = 0;
-				movedOnLatest = false;
-			},
-			onMove: (dx, dy) => {
-				if (!dragActive) return;
-				if (dx !== prevDx || dy !== prevDy) {
-					prevDx = dx;
-					prevDy = dy;
-					movedOnLatest = false;
-				}
-				const now = Date.now();
-				if (now - lastApplyAt < 18) return;
-				const pin = captureEngine.pinnedSnips.find((p) => p.id === pinId);
-				if (!pin) return;
-				lastApplyAt = now;
-				movedOnLatest = true;
-				captureEngine.movePinnedSnip(pinId, pin.x + dx, pin.y + dy);
-			},
-			onEnd: (dx, dy) => {
-				if (!dragActive) return;
-				dragActive = false;
-				const tailChanged = dx !== prevDx || dy !== prevDy || !movedOnLatest;
-				if (tailChanged && (Math.abs(dx) >= 1 || Math.abs(dy) >= 1)) {
-					const pin = captureEngine.pinnedSnips.find((p) => p.id === pinId);
-					if (pin) captureEngine.movePinnedSnip(pinId, pin.x + dx, pin.y + dy);
-				}
-			}
-		});
-	}
 
 	$effect(() => {
 		const mode = captureEngine.mode;
@@ -545,16 +509,6 @@
 		});
 	}
 
-	function roundedPath(cr: any, x: number, y: number, w: number, h: number, r: number): void {
-		const rad = Math.min(r, w / 2, h / 2);
-		cr.newSubPath();
-		cr.arc(x + w - rad, y + rad, rad, -Math.PI / 2, 0);
-		cr.arc(x + w - rad, y + h - rad, rad, 0, Math.PI / 2);
-		cr.arc(x + rad, y + h - rad, rad, Math.PI / 2, Math.PI);
-		cr.arc(x + rad, y + rad, rad, Math.PI, (3 * Math.PI) / 2);
-		cr.closePath();
-	}
-
 	function redrawAllCanvases(): void {
 		for (const area of activeAreas.values()) {
 			area?.queue_draw?.();
@@ -603,6 +557,15 @@
 			pendingTextPos = null;
 			textDraft = '';
 		}
+		redrawAllCanvases();
+	}
+
+	function closeAnnotToolbar(): void {
+		if (!annotToolbarOpen) return;
+		annotToolbarOpen = false;
+		annotTool = 'select';
+		pendingTextPos = null;
+		textDraft = '';
 		redrawAllCanvases();
 	}
 
@@ -1082,181 +1045,6 @@
 			};
 		});
 	}
-
-	function drawCornerBrackets(
-		cr: any,
-		x: number,
-		y: number,
-		w: number,
-		h: number,
-		rad: number,
-		r: number,
-		g: number,
-		b: number
-	): void {
-		const brLen = Math.max(10, Math.min(22, w * 0.24, h * 0.24));
-		const brR = Math.min(rad, brLen * 0.7);
-		const x2 = x + w;
-		const y2 = y + h;
-
-		cr.save();
-		cr.setLineCap?.(1);
-		cr.setLineJoin?.(1);
-		cr.setSourceRGBA(r, g, b, 0.98);
-		cr.setLineWidth(3);
-
-		cr.newPath();
-		cr.moveTo(x, y + brLen);
-		if (brR > 0) cr.arc(x + brR, y + brR, brR, Math.PI, (3 * Math.PI) / 2);
-		else cr.lineTo(x, y);
-		cr.lineTo(x + brLen, y);
-		cr.stroke();
-
-		cr.newPath();
-		cr.moveTo(x2 - brLen, y);
-		if (brR > 0) cr.arc(x2 - brR, y + brR, brR, -Math.PI / 2, 0);
-		else cr.lineTo(x2, y);
-		cr.lineTo(x2, y + brLen);
-		cr.stroke();
-
-		cr.newPath();
-		cr.moveTo(x2, y2 - brLen);
-		if (brR > 0) cr.arc(x2 - brR, y2 - brR, brR, 0, Math.PI / 2);
-		else cr.lineTo(x2, y2);
-		cr.lineTo(x2 - brLen, y2);
-		cr.stroke();
-
-		cr.newPath();
-		cr.moveTo(x + brLen, y2);
-		if (brR > 0) cr.arc(x + brR, y2 - brR, brR, Math.PI / 2, Math.PI);
-		else cr.lineTo(x, y2);
-		cr.lineTo(x, y2 - brLen);
-		cr.stroke();
-		cr.restore();
-	}
-
-	function drawScanAnalysis(
-		cr: any,
-		clipRect: CaptureRect,
-		rad: number,
-		lens: NonNullable<typeof captureEngine.lens>,
-		pal: ReturnType<typeof sampleWidgetPalette>,
-		corner: string
-	): void {
-		const [pr, pg, pb] = pal.primary;
-		const [sr, sg, sb] = pal.secondary;
-
-		// Analyzing shimmer sweep inside viewfinder
-		if (lens.analyzing && !isReducedMotion()) {
-			cr.save();
-			cr.newPath();
-			if (rad > 0) roundedPath(cr, clipRect.x, clipRect.y, clipRect.w, clipRect.h, rad);
-			else cr.rectangle(clipRect.x, clipRect.y, clipRect.w, clipRect.h);
-			cr.clip();
-			const sweepX = clipRect.x - clipRect.w * 0.4 + lensScanPhase * clipRect.w * 1.8;
-			const bandW = Math.max(48, clipRect.w * 0.35);
-			cr.newPath();
-			cr.moveTo(sweepX, clipRect.y);
-			cr.lineTo(sweepX + bandW, clipRect.y);
-			cr.lineTo(sweepX + bandW - clipRect.h * 0.35, clipRect.y + clipRect.h);
-			cr.lineTo(sweepX - clipRect.h * 0.35, clipRect.y + clipRect.h);
-			cr.closePath();
-			cr.setSourceRGBA(sr, sg, sb, 0.14);
-			cr.fill();
-			cr.restore();
-		}
-
-		// Live Text uniform line ribbons & in-place translated plates (hidden during drag or drawing)
-		if (activeDrag !== 'none' || annotTool !== 'select') return;
-
-		if (lens.showTranslationOverlay && lens.translations.length > 0) {
-			const sansFont = desktopStyle.getToken<string>('typography.font', 'Adwaita Sans');
-			const lineById = new Map(lens.lines.map((l) => [l.id, l]));
-			const inkColor = 'rgba(246, 249, 255, 0.98)';
-			const plateRad = corner === 'sharp' ? 0 : 6;
-
-			for (const tr of lens.translations) {
-				const line = lineById.get(tr.lineId);
-				if (!line || !tr.translated) continue;
-
-				const padX = 4;
-				const padY = 2;
-				const bx = Math.max(clipRect.x + 2, line.x - padX);
-				const by = Math.max(clipRect.y + 2, line.y - padY);
-				const bw = Math.min(clipRect.x + clipRect.w - bx - 2, line.w + padX * 2);
-				const bh = Math.max(16, line.h + padY * 2);
-
-				cr.newPath();
-				roundedPath(cr, bx, by, bw, bh, plateRad);
-				cr.setSourceRGBA(0.055, 0.067, 0.094, 0.92);
-				cr.fill();
-
-				cr.newPath();
-				roundedPath(cr, bx, by, bw, bh, plateRad);
-				cr.setSourceRGBA(sr, sg, sb, 0.36);
-				cr.setLineWidth(1);
-				cr.stroke();
-
-				const pxFont = Math.max(10, Math.min(24, Math.round(line.h * 0.72)));
-				const layout = createWrappedTextLayout(cr, tr.translated, {
-					fontFamily: sansFont,
-					fontWeight: 'medium',
-					fontSizePx: pxFont,
-					maxWidth: Math.max(24, bw - 6)
-				});
-				cr.save();
-				cr.newPath();
-				roundedPath(cr, bx, by, bw, bh, plateRad);
-				cr.clip();
-				if (layout) {
-					const textY = by + Math.max(1, Math.round((bh - Math.min(bh, layout.height)) / 2));
-					layout.draw(cr, bx + 4, textY, inkColor);
-				} else {
-					drawCanvasText(cr, tr.translated, bx + 4, by + 2, {
-						font: `${sansFont} Medium ${Math.max(8, Math.round(pxFont * 0.75))}`,
-						color: inkColor,
-						maxWidth: Math.max(24, bw - 6),
-						ellipsis: true
-					});
-				}
-				cr.restore();
-			}
-			return;
-		}
-
-		if (lensSegments.length > 0) {
-			const segRad = corner === 'sharp' ? 0 : 4;
-			for (let si = 0; si < lensSegments.length; si++) {
-				const seg = lensSegments[si];
-				const isHovered = lensHoveredSegmentIdx === si;
-				cr.newPath();
-				roundedPath(cr, seg.x - 4, seg.y - 2, seg.w + 8, seg.h + 4, segRad);
-				if (isHovered) {
-					cr.setSourceRGBA(sr, sg, sb, 0.18);
-					cr.fillPreserve();
-					cr.setSourceRGBA(sr, sg, sb, 0.52);
-					cr.setLineWidth(1);
-					cr.stroke();
-				} else {
-					cr.setSourceRGBA(pr, pg, pb, 0.11);
-					cr.fillPreserve();
-					cr.setSourceRGBA(sr, sg, sb, 0.28);
-					cr.setLineWidth(1);
-					cr.stroke();
-				}
-			}
-			for (const bar of lensSelectedRects) {
-				cr.newPath();
-				roundedPath(cr, bar.x - 2, bar.y - 2, bar.w + 4, bar.h + 4, segRad);
-				cr.setSourceRGBA(pr, pg, pb, 0.44);
-				cr.fillPreserve();
-				cr.setSourceRGBA(sr, sg, sb, 0.92);
-				cr.setLineWidth(1.4);
-				cr.stroke();
-			}
-		}
-	}
-
 	function attachCanvasFor(connector: string) {
 		return setup((widget: any) => {
 			activeAreas.set(connector, widget);
@@ -1267,236 +1055,24 @@
 					canvasW = width;
 					canvasH = height;
 				}
-				const isScan = captureEngine.mode === 'screenshot' && captureEngine.scanEnabled;
-				const activeLens =
-					isScan && captureEngine.lens && captureEngine.lens.connector === connector
-						? captureEngine.lens
-						: null;
-				const pal = isScan ? sampleWidgetPalette(widget) : null;
-				const [ar, ag, ab] = pal ? pal.secondary : modeMeta.accent;
-				const monoFont = desktopStyle.getToken<string>('typography.mono', 'Adwaita Mono');
-				const corner = desktopStyle.getToken<string>('shape.corner', 'rounded');
-				const boxRad = corner === 'sharp' ? 0 : corner === 'crisp' ? 4 : isScan ? 10 : 8;
-				const badgeRadBase = corner === 'sharp' ? 0 : corner === 'crisp' ? 3 : 999;
-
-				cr.save();
-
-				// Opening Scan perimeter shimmer wave when scanEnabled is active
-				if (isScan && pal && lensShimmerElapsed < 0.52 && !isReducedMotion()) {
-					const t = lensShimmerElapsed / 0.52;
-					const fade = Math.max(0, 1 - t);
-					for (let ring = 0; ring < 3; ring++) {
-						const inset = 2 + ring * 5;
-						const a = fade * (0.34 - ring * 0.09);
-						cr.newPath();
-						roundedPath(
-							cr,
-							inset,
-							inset,
-							Math.max(8, width - inset * 2),
-							Math.max(8, height - inset * 2),
-							Math.max(0, boxRad + 6 - ring * 2)
-						);
-						cr.setSourceRGBA(ar, ag, ab, a);
-						cr.setLineWidth(4 - ring);
-						cr.stroke();
-					}
-				}
-
-				const isSelectedOutput =
-					connector === captureEngine.activeOutputConnector || !captureEngine.activeOutputConnector;
-
-				if (captureEngine.scope === 'screen') {
-					if (activeLens && pal) {
-						drawScanAnalysis(cr, { x: 0, y: 0, w: width, h: height }, 0, activeLens, pal, corner);
-					}
-					drawOverlayAnnotations(cr, width, height, connector);
-					if (isSelectedOutput) {
-						cr.setSourceRGBA(ar, ag, ab, 0.08);
-						cr.rectangle(0, 0, width, height);
-						cr.fill();
-						cr.setSourceRGBA(ar, ag, ab, 0.9);
-						cr.setLineWidth(4);
-						cr.rectangle(2, 2, width - 4, height - 4);
-						cr.stroke();
-					} else {
-						cr.setSourceRGBA(0.03, 0.04, 0.07, 0.42);
-						cr.rectangle(0, 0, width, height);
-						cr.fill();
-					}
-					cr.restore();
-					return;
-				}
-
-				if (captureEngine.scope === 'window') {
-					drawOverlayAnnotations(cr, width, height, connector);
-					cr.setSourceRGBA(0.04, 0.05, 0.08, 0.28);
-					cr.rectangle(0, 0, width, height);
-					cr.fill();
-					cr.restore();
-					return;
-				}
-
-				const sel =
-					liveConnector === connector && liveSel
-						? liveSel
-						: activeLens
-							? activeLens.rect
-							: null;
-				const hasRect = Boolean(sel && sel.w >= 4 && sel.h >= 4);
-				const winSnap =
-					!hasRect &&
-					activeDrag === 'none' &&
-					!annotToolbarOpen &&
-					hoverConnector === connector
-						? hoveredWinRect
-						: null;
-
-				if (hasRect && sel) {
-					cr.setFillRule?.(1); // EVEN_ODD
-					cr.newPath();
-					cr.rectangle(0, 0, width, height);
-					roundedPath(cr, sel.x, sel.y, sel.w, sel.h, boxRad);
-					cr.setSourceRGBA(0.03, 0.04, 0.07, isScan ? 0.46 : 0.48);
-					cr.fill();
-					cr.setFillRule?.(0);
-
-					if (activeLens && pal) {
-						drawScanAnalysis(cr, sel, boxRad, activeLens, pal, corner);
-					}
-
-					// Rule-of-thirds guides during drag/resize
-					if (activeDrag !== 'none' && sel.w >= 80 && sel.h >= 80) {
-						cr.setSourceRGBA(1, 1, 1, 0.16);
-						cr.setLineWidth(1);
-						for (let k = 1; k <= 2; k++) {
-							const gx = Math.round(sel.x + (sel.w * k) / 3) + 0.5;
-							const gy = Math.round(sel.y + (sel.h * k) / 3) + 0.5;
-							cr.moveTo(gx, sel.y + 4);
-							cr.lineTo(gx, sel.y + sel.h - 4);
-							cr.moveTo(sel.x + 4, gy);
-							cr.lineTo(sel.x + sel.w - 4, gy);
-						}
-						cr.stroke();
-					}
-
-					// Selection rim (+ crisp Lens corner brackets when Scan is enabled)
-					cr.newPath();
-					roundedPath(cr, sel.x + 0.5, sel.y + 0.5, sel.w - 1, sel.h - 1, boxRad);
-					cr.setSourceRGBA(ar, ag, ab, isScan ? 0.56 : 0.95);
-					cr.setLineWidth(isScan ? 1.4 : 2);
-					cr.stroke();
-
-					if (isScan) {
-						drawCornerBrackets(cr, sel.x, sel.y, sel.w, sel.h, boxRad, ar, ag, ab);
-					}
-
-					// Resize grip dots (hidden during active scan sweep)
-					if (!activeLens?.analyzing && sel.w >= MIN_SEL && sel.h >= MIN_SEL) {
-						const rOuter = touchFriendly || stylusActive ? 8.5 : 5;
-						const rInner = touchFriendly || stylusActive ? 6.0 : 3.5;
-						const corners = [
-							[sel.x, sel.y],
-							[sel.x + sel.w, sel.y],
-							[sel.x, sel.y + sel.h],
-							[sel.x + sel.w, sel.y + sel.h]
-						];
-						for (const [cx, cy] of corners) {
-							cr.newSubPath();
-							cr.arc(cx, cy, rOuter, 0, Math.PI * 2);
-							cr.setSourceRGBA(0.08, 0.1, 0.14, 0.92);
-							cr.fill();
-
-							cr.newSubPath();
-							cr.arc(cx, cy, rInner, 0, Math.PI * 2);
-							cr.setSourceRGBA(1, 1, 1, 0.96);
-							cr.fill();
-
-							cr.newSubPath();
-							cr.arc(cx, cy, rInner, 0, Math.PI * 2);
-							cr.setSourceRGBA(ar, ag, ab, 0.96);
-							cr.setLineWidth(1.5);
-							cr.stroke();
-						}
-					}
-
-					// Dimension badge (in Scan mode only while dragging to keep scanned text uncluttered)
-					if (!isScan || activeDrag !== 'none') {
-						const outInfo = captureEngine.getOutputInfo(connector);
-						const physW = Math.round(sel.w * (outInfo.scale || 1));
-						const physH = Math.round(sel.h * (outInfo.scale || 1));
-						const badgeText = `${physW} × ${physH}`;
-						const font = `${monoFont} Medium 9.5`;
-						const metrics = measureCanvasText(cr, badgeText, { font });
-						if (metrics.width > 0 && metrics.height > 0) {
-							const padX = 9;
-							const padY = 4;
-							const pillW = metrics.width + padX * 2;
-							const pillH = metrics.height + padY * 2;
-							const pillX = Math.max(8, Math.min(width - pillW - 8, sel.x));
-							const pillY = sel.y - pillH - 8 >= 8 ? sel.y - pillH - 8 : sel.y + 8;
-
-							cr.newPath();
-							roundedPath(cr, pillX, pillY, pillW, pillH, Math.min(badgeRadBase, pillH / 2));
-							cr.setSourceRGBA(0.08, 0.09, 0.13, 0.88);
-							cr.fill();
-							drawCanvasText(cr, badgeText, pillX + padX, pillY + padY, {
-								font,
-								color: 'rgba(242, 247, 255, 0.96)'
-							});
-						}
-					}
-				} else if (winSnap) {
-					cr.setFillRule?.(1); // EVEN_ODD
-					cr.newPath();
-					cr.rectangle(0, 0, width, height);
-					roundedPath(cr, winSnap.x, winSnap.y, winSnap.w, winSnap.h, boxRad);
-					cr.setSourceRGBA(0.03, 0.04, 0.07, 0.42);
-					cr.fill();
-					cr.setFillRule?.(0);
-
-					cr.newPath();
-					roundedPath(
-						cr,
-						winSnap.x + 1,
-						winSnap.y + 1,
-						Math.max(2, winSnap.w - 2),
-						Math.max(2, winSnap.h - 2),
-						boxRad
-					);
-					cr.setSourceRGBA(ar, ag, ab, 0.92);
-					cr.setLineWidth(2.4);
-					cr.stroke();
-
-					const rawName = winSnap.title || winSnap.appId || 'Window';
-					const shortName = rawName.length > 34 ? `${rawName.slice(0, 33)}…` : rawName;
-					const winLabel = `${shortName} · Click to snap`;
-					const font = `${monoFont} Medium 9`;
-					const metrics = measureCanvasText(cr, winLabel, { font });
-					if (metrics.width > 0 && metrics.height > 0) {
-						const padX = 10;
-						const padY = 5;
-						const pillW = metrics.width + padX * 2;
-						const pillH = metrics.height + padY * 2;
-						const pillX = Math.max(8, Math.min(width - pillW - 8, winSnap.x + 10));
-						const pillY = winSnap.y - pillH - 8 >= 8 ? winSnap.y - pillH - 8 : winSnap.y + 10;
-						cr.newPath();
-						roundedPath(cr, pillX, pillY, pillW, pillH, Math.min(badgeRadBase, pillH / 2));
-						cr.setSourceRGBA(0.08, 0.09, 0.13, 0.9);
-						cr.fill();
-						drawCanvasText(cr, winLabel, pillX + padX, pillY + padY, {
-							font,
-							color: 'rgba(242, 247, 255, 0.96)'
-						});
-					}
-				} else {
-					cr.setSourceRGBA(0.03, 0.04, 0.07, isScan ? 0.22 : 0.36);
-					cr.rectangle(0, 0, width, height);
-					cr.fill();
-				}
-
-				drawOverlayAnnotations(cr, width, height, connector);
-				cr.restore();
+				drawCaptureCanvas(widget, cr, width, height, connector, {
+					liveConnector,
+					liveSel,
+					activeDrag,
+					annotToolbarOpen,
+					annotTool,
+					hoverConnector,
+					hoveredWinRect,
+					lensShimmerElapsed,
+					lensScanPhase,
+					lensSegments,
+					lensSelectedRects,
+					lensHoveredSegmentIdx,
+					touchFriendly,
+					stylusActive,
+					accent: modeMeta.accent,
+					drawAnnotations: drawOverlayAnnotations
+				});
 			};
 
 			widget.set_draw_func?.(draw);
@@ -2273,168 +1849,6 @@
 	});
 </script>
 
-{#snippet annotationToolsRow()}
-	<box
-		class="cap-annot-row"
-		spacing={6}
-		valign="center"
-		accessible-role="toolbar"
-		aria-label="Annotation tools"
-	>
-		<button
-			class="cap-tool-btn"
-			class:on={annotTool === 'select'}
-			width-request={30}
-			height-request={30}
-			hexpand={false}
-			vexpand={false}
-			focusable
-			aria-pressed={annotTool === 'select'}
-			aria-label="Select and resize region"
-			tooltip="Select / Resize Region (V or 0)"
-			onclick={() => selectAnnotTool('select')}
-		>
-			<box hexpand vexpand halign="center" valign="center">
-				<MatIcon name="crop_free" size={16} />
-			</box>
-		</button>
-
-		<box class="cap-divider" />
-
-		<box spacing={3} valign="center">
-			{#each ANNOTATION_TOOLS as tool (tool.id)}
-				<button
-					class="cap-tool-btn"
-					class:on={annotTool === tool.id}
-					width-request={30}
-					height-request={30}
-					hexpand={false}
-					vexpand={false}
-					focusable
-					aria-pressed={annotTool === tool.id}
-					aria-label={tool.label}
-					tooltip={`${tool.label} (${tool.shortcut})`}
-					onclick={() => selectAnnotTool(tool.id)}
-				>
-					<box hexpand vexpand halign="center" valign="center">
-						<MatIcon name={tool.icon} size={16} />
-					</box>
-				</button>
-			{/each}
-		</box>
-
-		<box class="cap-divider" />
-
-		<box spacing={3} valign="center">
-			{#each ANNOTATION_COLORS as col, idx (col.id)}
-				<button
-					class="cap-annot-swatch"
-					class:active={annotColorIdx === idx}
-					width-request={22}
-					height-request={22}
-					hexpand={false}
-					vexpand={false}
-					focusable
-					aria-pressed={annotColorIdx === idx}
-					aria-label={`${col.label} ink`}
-					tooltip={col.label}
-					onclick={() => (annotColorIdx = idx)}
-				>
-					<box
-						class="shell-indicator-dot cap-annot-swatch-dot"
-						style={`background-color: ${col.hex};`}
-						width-request={14}
-						height-request={14}
-						hexpand={false}
-						vexpand={false}
-						halign="center"
-						valign="center"
-					/>
-				</button>
-			{/each}
-
-			<button
-				class="cap-pill-opt"
-				focusable
-				aria-label={`Stroke size ${currentAnnotWidth.label}`}
-				tooltip="Cycle stroke thickness"
-				onclick={() => (annotWidthIdx = (annotWidthIdx + 1) % ANNOTATION_WIDTHS.length)}
-			>
-				<label class="shell-num">{currentAnnotWidth.label}</label>
-			</button>
-		</box>
-
-		<box class="cap-divider" />
-
-		<box spacing={3} valign="center">
-			<button
-				class="cap-tool-btn"
-				width-request={30}
-				height-request={30}
-				focusable
-				disabled={annotItems.length === 0}
-				aria-label="Undo annotation"
-				tooltip="Undo (Ctrl+Z)"
-				onclick={undoAnnot}
-			>
-				<box hexpand vexpand halign="center" valign="center">
-					<MatIcon name="undo" size={16} />
-				</box>
-			</button>
-			<button
-				class="cap-tool-btn"
-				width-request={30}
-				height-request={30}
-				focusable
-				disabled={annotRedoStack.length === 0}
-				aria-label="Redo annotation"
-				tooltip="Redo (Ctrl+Shift+Z)"
-				onclick={redoAnnot}
-			>
-				<box hexpand vexpand halign="center" valign="center">
-					<MatIcon name="redo" size={16} />
-				</box>
-			</button>
-			<button
-				class="cap-tool-btn"
-				width-request={30}
-				height-request={30}
-				focusable
-				disabled={annotItems.length === 0}
-				aria-label="Clear annotations"
-				tooltip="Clear all"
-				onclick={clearAnnots}
-			>
-				<box hexpand vexpand halign="center" valign="center">
-					<MatIcon name="delete_sweep" size={16} />
-				</box>
-			</button>
-		</box>
-
-		<button
-			class="cap-close-btn"
-			width-request={28}
-			height-request={28}
-			hexpand={false}
-			vexpand={false}
-			focusable
-			aria-label="Hide annotation tools"
-			tooltip="Close annotation tools (Esc)"
-			onclick={() => {
-				annotToolbarOpen = false;
-				annotTool = 'select';
-				pendingTextPos = null;
-				textDraft = '';
-				redrawAllCanvases();
-			}}
-		>
-			<box hexpand vexpand halign="center" valign="center">
-				<MatIcon name="close" size={14} />
-			</box>
-		</button>
-	</box>
-{/snippet}
-
 <!-- 1. Multi-Monitor Interactive Capture Selection Overlays -->
 {#if dockMounted}
 	{@const showAnnotInSel = captureEngine.mode === 'screenshot' && annotToolbarOpen && annotAnchor === 'sel'}
@@ -3069,7 +2483,18 @@
 
 						{#if showAnnotInSel}
 							<box class="cap-bar-sep" hexpand />
-							{@render annotationToolsRow()}
+							<CaptureAnnotationToolsRow
+								{annotTool}
+								bind:colorIdx={annotColorIdx}
+								bind:widthIdx={annotWidthIdx}
+								itemCount={annotItems.length}
+								redoCount={annotRedoStack.length}
+								onSelectTool={selectAnnotTool}
+								onUndo={undoAnnot}
+								onRedo={redoAnnot}
+								onClear={clearAnnots}
+								onClose={closeAnnotToolbar}
+							/>
 						{/if}
 					</box>
 
@@ -3266,7 +2691,18 @@
 						aria-label={`${modeMeta.title} capture toolbar`}
 					>
 						{#if showAnnotInDock}
-							{@render annotationToolsRow()}
+							<CaptureAnnotationToolsRow
+								{annotTool}
+								bind:colorIdx={annotColorIdx}
+								bind:widthIdx={annotWidthIdx}
+								itemCount={annotItems.length}
+								redoCount={annotRedoStack.length}
+								onSelectTool={selectAnnotTool}
+								onUndo={undoAnnot}
+								onRedo={redoAnnot}
+								onClear={clearAnnots}
+								onClose={closeAnnotToolbar}
+							/>
 							<box class="cap-bar-sep" hexpand />
 						{/if}
 
@@ -3508,217 +2944,19 @@
 
 <!-- 2. Live Countdown Pill Overlay -->
 {#if captureEngine.countdownRemaining > 0}
-	<window
-		class={['shell-capture-window', { 'tablet-mode': isTablet }]}
-		namespace="shell-capture-countdown"
-		layer="overlay"
-		anchor="top"
-		layer-margin-top={28}
-		exclusivity="ignore"
-		keymode="on-demand"
-		{monitor}
-		decorated={false}
-		{@attach setup((w: any) => {
-			applyA11yToWindow(w);
-			announce(w, `Capturing in ${captureEngine.countdownRemaining} seconds`, 'high');
-		})}
-		{@attach shortcut('Escape', () => captureEngine.cancelCountdown())}
-	>
-		<box class="shell-surface-popover cap-countdown-pill" spacing={10} valign="center" {@attach blurTarget('pill')}>
-			<MatIcon name="timer" size={18} class="shell-primary-icon" />
-			<label class="cap-countdown-text shell-num">
-				Capturing in {captureEngine.countdownRemaining}s…
-			</label>
-			<button
-				class="shell-chip sm"
-				focusable
-				aria-label="Cancel capture countdown"
-				onclick={() => captureEngine.cancelCountdown()}
-			>
-				Cancel
-			</button>
-		</box>
-	</window>
+	<CaptureCountdownPill {monitor} {isTablet} />
 {/if}
 
 <!-- 3. Live Screen Recording Floating Pill -->
 {#if captureEngine.recording}
-	<window
-		class={['shell-capture-window', { 'tablet-mode': isTablet }]}
-		namespace="shell-capture-recording"
-		layer="overlay"
-		anchor="top right"
-		layer-margin-top={18}
-		layer-margin-right={18}
-		exclusivity="ignore"
-		keymode="none"
-		{monitor}
-		decorated={false}
-		{@attach setup((w: any) => applyA11yToWindow(w))}
-	>
-		<button
-			class="cap-rec-pill"
-			{@attach blurTarget('pill')}
-			focusable
-			aria-label={`Recording ${captureEngine.elapsedFormatted}. Activate to stop recording`}
-			tooltip="Click to stop recording"
-			onclick={() => captureEngine.stopRecording()}
-		>
-			<box spacing={8} valign="center">
-				<MatIcon name="radio_button_checked" size={16} class="shell-danger-icon" />
-				<label class="cap-rec-time shell-num">{captureEngine.elapsedFormatted}</label>
-				<label class="cap-rec-stop">Stop</label>
-			</box>
-		</button>
-	</window>
+	<CaptureRecordingPill {monitor} {isTablet} />
 {/if}
 
 <!-- 5. Floating Always-on-Top Pinned Screen Snippets -->
 {#each captureEngine.pinnedSnips as pin (pin.id)}
-	{@const pinMon = displayEntries.find((d) => d.connector === pin.connector)?.monitor ?? monitor}
-	<window
-		class={['shell-capture-window', { 'tablet-mode': isTablet }]}
-		namespace="shell-capture-pin"
-		layer="top"
-		anchor="top left"
-		layer-margin-left={pin.x}
-		layer-margin-top={pin.y}
-		exclusivity="ignore"
-		keymode="none"
-		monitor={pinMon}
-		decorated={false}
-		{@attach setup((w: any) => applyA11yToWindow(w))}
-	>
-		<box
-			class={['shell-surface-popover', 'cap-pin-card', { dimmed: pin.dimmed }]}
-			{@attach blurTarget('popover')}
-			onscroll={({ dy }: { dy: number }) => {
-				if (dy !== 0) captureEngine.scalePinnedSnip(pin.id, dy < 0 ? 0.1 : -0.1);
-				return true;
-			}}
-		>
-			<overlay>
-				<box
-					type="child"
-					class="cap-pin-drag-surface"
-					{@attach attachPinDrag(pin.id)}
-					{@attach setup((w: any) => setWidgetCursor(w, 'grab'))}
-				>
-					<CoverImage
-						file={pin.path}
-						width={pin.width}
-						height={pin.height}
-						radius={8}
-						label="Pinned screen snippet"
-					/>
-				</box>
-
-				<box
-					type="overlay"
-					class="cap-pin-controls"
-					halign="end"
-					valign="start"
-					margin-top={6}
-					margin-end={6}
-					spacing={3}
-				>
-					{#if Math.round(pin.scale * 100) !== 100}
-						<label class="cap-pin-scale-badge shell-num">{Math.round(pin.scale * 100)}%</label>
-					{/if}
-					<button
-						class="cap-pin-btn"
-						width-request={26}
-						height-request={26}
-						hexpand={false}
-						vexpand={false}
-						focusable
-						aria-label="Snap pinned snippet to corner"
-						tooltip="Snap to screen corner"
-						onclick={() => captureEngine.snapPinCorner(pin.id)}
-					>
-						<box hexpand vexpand halign="center" valign="center">
-							<MatIcon name="picture_in_picture_alt" size={13} />
-						</box>
-					</button>
-					<button
-						class="cap-pin-btn"
-						class:on={pin.dimmed}
-						width-request={26}
-						height-request={26}
-						hexpand={false}
-						vexpand={false}
-						focusable
-						aria-pressed={pin.dimmed}
-						aria-label="Toggle translucent ghost mode"
-						tooltip="Toggle ghost opacity"
-						onclick={() => captureEngine.togglePinOpacity(pin.id)}
-					>
-						<box hexpand vexpand halign="center" valign="center">
-							<MatIcon name="opacity" size={13} />
-						</box>
-					</button>
-					<button
-						class="cap-pin-btn"
-						width-request={26}
-						height-request={26}
-						hexpand={false}
-						vexpand={false}
-						focusable
-						aria-label="Copy pinned image"
-						tooltip="Copy image"
-						onclick={() => void captureEngine.copyPinnedSnip(pin.id)}
-					>
-						<box hexpand vexpand halign="center" valign="center">
-							<MatIcon name="content_copy" size={13} />
-						</box>
-					</button>
-					<button
-						class="cap-pin-btn"
-						width-request={26}
-						height-request={26}
-						hexpand={false}
-						vexpand={false}
-						focusable
-						aria-label="Extract text with OCR"
-						tooltip="OCR text to clipboard"
-						onclick={() => void captureEngine.ocrPinnedSnip(pin.id)}
-					>
-						<box hexpand vexpand halign="center" valign="center">
-							<MatIcon name="document_scanner" size={13} />
-						</box>
-					</button>
-					<button
-						class="cap-pin-btn"
-						width-request={26}
-						height-request={26}
-						hexpand={false}
-						vexpand={false}
-						focusable
-						aria-label="Save pinned image"
-						tooltip="Save to Screenshots"
-						onclick={() => void captureEngine.savePinnedSnip(pin.id)}
-					>
-						<box hexpand vexpand halign="center" valign="center">
-							<MatIcon name="save" size={13} />
-						</box>
-					</button>
-					<button
-						class="cap-pin-btn close"
-						width-request={26}
-						height-request={26}
-						hexpand={false}
-						vexpand={false}
-						focusable
-						aria-label="Close pinned snippet"
-						tooltip="Unpin"
-						onclick={() => captureEngine.closePinnedSnip(pin.id)}
-					>
-						<box hexpand vexpand halign="center" valign="center">
-							<MatIcon name="close" size={13} />
-						</box>
-					</button>
-				</box>
-			</overlay>
-		</box>
-	</window>
+	<CapturePinWindow
+		{pin}
+		pinMon={displayEntries.find((d) => d.connector === pin.connector)?.monitor ?? monitor}
+		{isTablet}
+	/>
 {/each}

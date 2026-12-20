@@ -24,6 +24,7 @@
  * Input (stdin, line-delimited):
  *   set <id>
  *   delete <id>
+ *   put <mime> <b64>
  *   wipe
  *   list
  *   quit
@@ -56,7 +57,8 @@
 #define MAX_IMAGE_BYTES       (10u * 1024u * 1024u)
 #define MAX_PENDING_SENDS     16
 #define TRANSFER_TIMEOUT_MS   3000LL
-#define MAX_STDIN_LINE_BYTES  65536
+#define MAX_STDIN_LINE_BYTES  (32u * 1024u * 1024u)
+#define STDIN_IDLE_CAP_BYTES  4096
 #define SELF_MARKER_MIME      "application/x-shell-clip-self"
 
 static volatile sig_atomic_t g_stop = 0;
@@ -1114,6 +1116,120 @@ static void cmd_list(const App *app) {
     fflush(stdout);
 }
 
+static int b64_val(unsigned char c) {
+    if (c >= 'A' && c <= 'Z') return (int)(c - 'A');
+    if (c >= 'a' && c <= 'z') return (int)(c - 'a' + 26);
+    if (c >= '0' && c <= '9') return (int)(c - '0' + 52);
+    if (c == '+') return 62;
+    if (c == '/') return 63;
+    return -1;
+}
+
+static bool decode_base64(const char *src, size_t src_len,
+                          uint8_t *dst, size_t dst_cap, size_t *out_len) {
+    if (!src || !dst || !out_len || src_len == 0 || (src_len % 4) != 0) {
+        return false;
+    }
+    size_t pos = 0;
+    for (size_t i = 0; i < src_len; i += 4) {
+        unsigned char c0 = (unsigned char)src[i];
+        unsigned char c1 = (unsigned char)src[i + 1];
+        unsigned char c2 = (unsigned char)src[i + 2];
+        unsigned char c3 = (unsigned char)src[i + 3];
+        int v0 = b64_val(c0);
+        int v1 = b64_val(c1);
+        if (v0 < 0 || v1 < 0) return false;
+
+        bool pad2 = (c2 == '=');
+        bool pad3 = (c3 == '=');
+        if (pad2 && !pad3) return false;
+        if ((pad2 || pad3) && i + 4 != src_len) return false;
+
+        int v2 = pad2 ? 0 : b64_val(c2);
+        int v3 = pad3 ? 0 : b64_val(c3);
+        if (v2 < 0 || v3 < 0) return false;
+
+        if (pos >= dst_cap) return false;
+        dst[pos++] = (uint8_t)((v0 << 2) | (v1 >> 4));
+        if (!pad2) {
+            if (pos >= dst_cap) return false;
+            dst[pos++] = (uint8_t)(((v1 & 0x0f) << 4) | (v2 >> 2));
+        }
+        if (!pad3) {
+            if (pos >= dst_cap) return false;
+            dst[pos++] = (uint8_t)(((v2 & 0x03) << 6) | v3);
+        }
+    }
+    *out_len = pos;
+    return true;
+}
+
+static void cmd_put(App *app, const char *mime, const char *b64) {
+    if (!app->mgr || !app->device || !mime || !b64 || !b64[0]) return;
+
+    ClipKind kind;
+    size_t max_bytes;
+    if (strcmp(mime, "image/png") == 0 ||
+        strcmp(mime, "image/jpeg") == 0 ||
+        strcmp(mime, "image/webp") == 0) {
+        kind = CLIP_IMAGE;
+        max_bytes = MAX_IMAGE_BYTES;
+    } else if (strcasecmp(mime, "text/plain;charset=utf-8") == 0 ||
+               strcmp(mime, "text/plain") == 0 ||
+               strcmp(mime, "text/html") == 0 ||
+               strcmp(mime, "text/uri-list") == 0 ||
+               strcmp(mime, "UTF8_STRING") == 0) {
+        kind = CLIP_TEXT;
+        max_bytes = MAX_TEXT_BYTES;
+    } else {
+        return;
+    }
+
+    size_t b64_len = strlen(b64);
+    if (b64_len == 0 || b64_len >= MAX_STDIN_LINE_BYTES || (b64_len % 4) != 0) {
+        return;
+    }
+
+    size_t dst_cap = (b64_len / 4) * 3;
+    uint8_t *decoded = (uint8_t *)malloc(dst_cap > 0 ? dst_cap : 1);
+    if (!decoded) return;
+
+    size_t decoded_len = 0;
+    if (!decode_base64(b64, b64_len, decoded, dst_cap, &decoded_len) ||
+        decoded_len == 0 || decoded_len > max_bytes) {
+        free(decoded);
+        return;
+    }
+
+    size_t effective_len = decoded_len;
+    if (kind == CLIP_IMAGE) {
+        if (!has_valid_image_magic(mime, decoded, decoded_len)) {
+            free(decoded);
+            return;
+        }
+    } else {
+        effective_len = strnlen((const char *)decoded, decoded_len);
+        if (effective_len == 0) {
+            free(decoded);
+            return;
+        }
+    }
+
+    uint64_t prev_id = app->item_count > 0 ? app->items[0].id : 0;
+    uint64_t hash = fnv1a_64(decoded, effective_len);
+    app->last_selection_was_secret = false;
+    store_received_item(app, kind, mime, decoded, decoded_len, NULL, 0);
+    free(decoded);
+
+    if (app->item_count > 0 &&
+        (app->items[0].id != prev_id ||
+         (app->items[0].kind == kind &&
+          app->items[0].size == effective_len &&
+          app->items[0].hash == hash))) {
+        offer_item_as_selection(app, &app->items[0], true);
+    }
+}
+
 static void handle_stdin_line(App *app, char *line) {
     size_t len = strlen(line);
     while (len > 0 && (line[len - 1] == '\r' || line[len - 1] == ' ' || line[len - 1] == '\t')) {
@@ -1121,6 +1237,22 @@ static void handle_stdin_line(App *app, char *line) {
     }
     while (*line == ' ' || *line == '\t') line++;
     if (!*line) return;
+
+    if (strncmp(line, "put ", 4) == 0 || strncmp(line, "put\t", 4) == 0) {
+        char *p = line + 4;
+        while (*p == ' ' || *p == '\t') p++;
+        char mime[128] = {0};
+        size_t mlen = 0;
+        while (*p && *p != ' ' && *p != '\t' && mlen + 1 < sizeof(mime)) {
+            mime[mlen++] = *p++;
+        }
+        mime[mlen] = '\0';
+        if (mlen == 0 || (*p != ' ' && *p != '\t')) return;
+        while (*p == ' ' || *p == '\t') p++;
+        if (!*p) return;
+        cmd_put(app, mime, p);
+        return;
+    }
 
     char cmd[32] = {0};
     unsigned long long id = 0;
@@ -1495,6 +1627,14 @@ int main(void) {
                         }
                         stdin_len = 0;
                         stdin_discard = false;
+                        if (stdin_cap > STDIN_IDLE_CAP_BYTES) {
+                            /* Release large put-line buffers; keep steady-state memory small. */
+                            char *sb = (char *)realloc(stdin_buf, STDIN_IDLE_CAP_BYTES);
+                            if (sb) {
+                                stdin_buf = sb;
+                                stdin_cap = STDIN_IDLE_CAP_BYTES;
+                            }
+                        }
                         if (g_stop) break;
                         continue;
                     }

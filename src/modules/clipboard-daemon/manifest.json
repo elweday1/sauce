@@ -15,11 +15,6 @@
         "fallback": "Uses compiled native dist/native/clipboard helper"
       },
       {
-        "bin": "wl-copy",
-        "purpose": "Restore pinned entries or cliphist items to the Wayland clipboard",
-        "fallback": "Uses Gdk.Clipboard content provider"
-      },
-      {
         "bin": "wl-paste",
         "purpose": "Inspect x-kde-passwordManagerHint MIME offers in cliphist fallback mode",
         "fallback": "Native clipboard helper inspects MIME offers directly over Wayland"

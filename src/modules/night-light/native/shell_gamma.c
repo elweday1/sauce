@@ -41,6 +41,7 @@
 
 #include <wayland-client.h>
 #include "wlr-gamma-control-unstable-v1-client-protocol.h"
+#include "../../../native/wl_common.h"
 
 #define MAX_OUTPUTS           32
 #define MAX_STDIN_LINE_BYTES  65536
@@ -83,38 +84,8 @@ static int64_t now_monotonic_ms(void) {
     return (int64_t)ts.tv_sec * 1000LL + (int64_t)(ts.tv_nsec / 1000000L);
 }
 
-static void print_json_escaped(FILE *out, const char *s) {
-    fputc('"', out);
-    if (s) {
-        for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
-            switch (*p) {
-                case '"':  fputs("\\\"", out); break;
-                case '\\': fputs("\\\\", out); break;
-                case '\b': fputs("\\b", out); break;
-                case '\f': fputs("\\f", out); break;
-                case '\n': fputs("\\n", out); break;
-                case '\r': fputs("\\r", out); break;
-                case '\t': fputs("\\t", out); break;
-                default:
-                    if (*p < 0x20) {
-                        fprintf(out, "\\u%04x", *p);
-                    } else {
-                        fputc((int)*p, out);
-                    }
-                    break;
-            }
-        }
-    }
-    fputc('"', out);
-}
-
 static void emit_output_event(const char *ev, const char *output_name) {
-    fputs("{\"event\":", stdout);
-    print_json_escaped(stdout, ev);
-    fputs(",\"output\":", stdout);
-    print_json_escaped(stdout, output_name ? output_name : "");
-    fputs("}\n", stdout);
-    fflush(stdout);
+    wl_emit_json_pair(stdout, "event", ev, "output", output_name);
 }
 
 static void flush_display_nonblock(void) {
@@ -663,8 +634,7 @@ int main(int argc, char **argv) {
     }
 
     int wl_fd = wl_display_get_fd(g_display);
-    int flags = fcntl(STDIN_FILENO, F_GETFL, 0);
-    if (flags >= 0) (void)fcntl(STDIN_FILENO, F_SETFL, flags | O_NONBLOCK);
+    (void)wl_set_nonblocking(STDIN_FILENO);
 
     size_t buf_cap = 1024;
     size_t buf_len = 0;

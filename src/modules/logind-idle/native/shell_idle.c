@@ -34,6 +34,7 @@
 
 #include <wayland-client.h>
 #include "ext-idle-notify-v1-client-protocol.h"
+#include "../../../native/wl_common.h"
 
 static volatile sig_atomic_t g_stop = 0;
 
@@ -61,8 +62,7 @@ struct app_state {
 };
 
 static void emit_event(const char *ev, const char *stage) {
-    printf("{\"event\":\"%s\",\"stage\":\"%s\"}\n", ev, stage);
-    fflush(stdout);
+    wl_emit_json_pair(stdout, "event", ev, "stage", stage);
 }
 
 static void on_idled(void *data, struct ext_idle_notification_v1 *notif) {
@@ -281,8 +281,7 @@ int main(int argc, char **argv) {
     bool stdin_is_stream = (fstat(STDIN_FILENO, &stdin_sb) == 0 &&
                             (S_ISFIFO(stdin_sb.st_mode) || S_ISSOCK(stdin_sb.st_mode)));
     if (stdin_is_stream) {
-        int fl = fcntl(STDIN_FILENO, F_GETFL, 0);
-        if (fl >= 0) (void)fcntl(STDIN_FILENO, F_SETFL, fl | O_NONBLOCK);
+        (void)wl_set_nonblocking(STDIN_FILENO);
     }
 
     int wl_fd = wl_display_get_fd(st.display);

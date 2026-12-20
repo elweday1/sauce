@@ -208,56 +208,6 @@ function spawnDetached(argv: string[]): boolean {
 	}
 }
 
-const trackedWlCopyProcs = new Set<ChildProcess>();
-
-function terminateTrackedWlCopyProcs(): void {
-	for (const p of trackedWlCopyProcs) {
-		trackedWlCopyProcs.delete(p);
-		try {
-			p.kill('SIGTERM');
-		} catch {
-			// ignore
-		}
-	}
-}
-
-/**
- * Pipes raw bytes directly into `wl-copy` via `#sys/process` STDIN pipe — ZERO `bash -c`!
- */
-function pipeBytesToWlCopy(mimeType: string, bytes: Uint8Array): boolean {
-	if (!hasBinary('wl-copy')) return false;
-	terminateTrackedWlCopyProcs();
-	try {
-		const proc = spawn(['wl-copy', '--type', mimeType], {
-			stdout: 'ignore',
-			stderr: 'ignore'
-		});
-		trackedWlCopyProcs.add(proc);
-		void proc.exited
-			.catch(() => {})
-			.finally(() => {
-				trackedWlCopyProcs.delete(proc);
-			});
-		void (async () => {
-			try {
-				const CHUNK = 32 * 1024;
-				for (let offset = 0; offset < bytes.byteLength; offset += CHUNK) {
-					await proc.writeStdin(
-						bytes.slice(offset, Math.min(bytes.byteLength, offset + CHUNK))
-					);
-				}
-			} catch {
-				// ignore
-			} finally {
-				await proc.closeStdin();
-			}
-		})();
-		return true;
-	} catch {
-		return false;
-	}
-}
-
 async function readFileBytesAsync(filePath: string): Promise<Uint8Array | null> {
 	try {
 		return await readBytes(filePath);
@@ -269,15 +219,12 @@ async function readFileBytesAsync(filePath: string): Promise<Uint8Array | null> 
 async function copyPngFileToClipboard(filePath: string): Promise<boolean> {
 	const bytes = await readFileBytesAsync(filePath);
 	if (!bytes || bytes.length === 0) return false;
-	if (pipeBytesToWlCopy('image/png', bytes)) return true;
-	return clipboard.writeBytes?.('image/png', bytes) ?? false;
+	if (clipboard.writeBytes?.('image/png', bytes)) return true;
+	return false;
 }
 
 function copyTextDirect(text: string): void {
-	const bytes = new TextEncoder().encode(text);
-	if (!pipeBytesToWlCopy('text/plain;charset=utf-8', bytes)) {
-		clipboard.writeText(text);
-	}
+	clipboard.writeText(text);
 }
 
 async function postMultipartFormAsync(
@@ -589,7 +536,6 @@ class CaptureModuleEngine {
 			this.#emitIdleInhibit = null;
 			this.#flushTempUnlinks();
 			if (this.recording) this.stopRecording(true);
-			terminateTrackedWlCopyProcs();
 			if (this.ctx === ctx) this.ctx = null;
 		};
 	}

@@ -21,7 +21,7 @@ import type {
 import type { SessionContract } from './deps.types.ts';
 import { clipboard } from '#sys/desktop';
 import { readBytes, remove, writeBytes } from '#sys/fs';
-import { exec, spawn, type ChildProcess } from '#sys/process';
+import { exec } from '#sys/process';
 import { getStateDir, JsonStore } from '#sys/storage';
 import { fileExistsSync, findProgramInPathSync } from '#host/env';
 import {
@@ -69,10 +69,44 @@ interface PersistedPin {
 
 const MAX_PINS = 32;
 const MAX_HISTORY = 60;
+const NATIVE_MAX_STDIN_LINE_BYTES = 32 * 1024 * 1024;
+const NATIVE_MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+const NATIVE_MAX_TEXT_BYTES = 256 * 1024;
+const NATIVE_PUT_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp']);
+const NATIVE_PUT_TEXT_MIMES = new Set([
+	'text/plain;charset=utf-8',
+	'text/plain',
+	'text/html',
+	'text/uri-list',
+	'UTF8_STRING'
+]);
+const BASE64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 const PASSWORD_MANAGER_HINT_MIMES = new Set([
 	'x-kde-passwordmanagerhint',
 	'application/x-kde-passwordmanagerhint'
 ]);
+
+function isNativePutMimeAllowed(mime: string): boolean {
+	if (NATIVE_PUT_IMAGE_MIMES.has(mime)) return true;
+	if (NATIVE_PUT_TEXT_MIMES.has(mime)) return true;
+	return mime.toLowerCase() === 'text/plain;charset=utf-8';
+}
+
+function encodeBase64(bytes: Uint8Array): string {
+	let out = '';
+	const len = bytes.length;
+	for (let i = 0; i < len; i += 3) {
+		const b0 = bytes[i];
+		const b1 = i + 1 < len ? bytes[i + 1] : 0;
+		const b2 = i + 2 < len ? bytes[i + 2] : 0;
+		const triplet = (b0 << 16) | (b1 << 8) | b2;
+		out += BASE64_ALPHABET[(triplet >> 18) & 0x3f];
+		out += BASE64_ALPHABET[(triplet >> 12) & 0x3f];
+		out += i + 1 < len ? BASE64_ALPHABET[(triplet >> 6) & 0x3f] : '=';
+		out += i + 2 < len ? BASE64_ALPHABET[triplet & 0x3f] : '=';
+	}
+	return out;
+}
 
 async function currentClipboardHasPasswordManagerHint(): Promise<boolean> {
 	if (!findProgramInPathSync('wl-paste')) return false;
@@ -126,66 +160,6 @@ function mapNativeItem(raw: ShellClipboardItemMsg): ClipboardEntry {
 	};
 }
 
-const trackedWlCopyProcs = new Set<ChildProcess>();
-
-function terminateTrackedWlCopyProcs(): void {
-	for (const proc of trackedWlCopyProcs) {
-		try {
-			proc.kill('SIGTERM');
-		} catch {
-			// ignore
-		}
-		try {
-			proc.kill('SIGKILL');
-		} catch {
-			// ignore
-		}
-	}
-	trackedWlCopyProcs.clear();
-}
-
-/**
- * Fallback helper that pipes raw bytes into `wl-copy` over `STDIN_PIPE` with zero shell invocation.
- * Tracks spawned children so superseded or stopped clipboard holders never leak.
- */
-async function pipeBytesToWlCopy(bytes: Uint8Array, mime?: string): Promise<boolean> {
-	const wlCopyBin = findProgramInPathSync('wl-copy');
-	if (!wlCopyBin) return false;
-
-	terminateTrackedWlCopyProcs();
-	const safeMime = mime && !mime.startsWith('-') ? mime : undefined;
-	const argv = safeMime ? [wlCopyBin, '--type', safeMime] : [wlCopyBin];
-	let proc: ChildProcess | null = null;
-	try {
-		proc = spawn(argv, { stdout: 'ignore', stderr: 'ignore' });
-		const spawned = proc;
-		trackedWlCopyProcs.add(spawned);
-		void spawned.exited
-			.then(() => {
-				trackedWlCopyProcs.delete(spawned);
-			})
-			.catch(() => {
-				trackedWlCopyProcs.delete(spawned);
-			});
-		await spawned.writeStdin(bytes);
-		return true;
-	} catch {
-		if (proc) {
-			try {
-				proc.kill('SIGKILL');
-			} catch {
-				// ignore
-			}
-			trackedWlCopyProcs.delete(proc);
-		}
-		return false;
-	} finally {
-		if (proc) {
-			await proc.closeStdin().catch(() => {});
-		}
-	}
-}
-
 async function readFileBytesAsync(filePath: string): Promise<Uint8Array | null> {
 	try {
 		const bytes = await readBytes(filePath);
@@ -204,7 +178,7 @@ async function copyImageFileToClipboard(filePath: string, mime: string): Promise
 	if (!bytes || bytes.length === 0) return false;
 	const targetMime = mime || 'image/png';
 	if (copyImageBytesViaDesktop(bytes, targetMime)) return true;
-	return await pipeBytesToWlCopy(bytes, targetMime);
+	return false;
 }
 
 function copyTextViaDesktop(text: string): boolean {
@@ -219,8 +193,7 @@ function copyTextViaDesktop(text: string): boolean {
 
 async function copyTextToClipboard(text: string): Promise<void> {
 	if (copyTextViaDesktop(text)) return;
-	const ok = await pipeBytesToWlCopy(new TextEncoder().encode(text), 'text/plain;charset=utf-8');
-	if (!ok) clipboard.writeText(text);
+	clipboard.writeText(text);
 }
 
 function getPinnedImagesDir(): string {
@@ -426,7 +399,6 @@ class NativeClipboardProvider implements ClipboardContract {
 			this.#daemon.stop();
 			this.#daemon = null;
 		}
-		terminateTrackedWlCopyProcs();
 		if (this.#pinStore) {
 			this.#pinStore.destroy();
 			this.#pinStore = null;
@@ -581,6 +553,23 @@ class NativeClipboardProvider implements ClipboardContract {
 
 	/* ---------- Contract Methods ---------- */
 
+	#putViaNativeDaemon(mime: string, bytes: Uint8Array): boolean {
+		if (!this.#usingNativeDaemon || !this.#daemon || !this.#daemon.running) return false;
+		if (bytes.byteLength === 0 || !isNativePutMimeAllowed(mime)) return false;
+		// Match shell_clipboard.c MAX_STDIN_LINE_BYTES (32 MiB) / MAX_IMAGE_BYTES / MAX_TEXT_BYTES before encoding base64
+		const maxBytes = NATIVE_PUT_IMAGE_MIMES.has(mime) ? NATIVE_MAX_IMAGE_BYTES : NATIVE_MAX_TEXT_BYTES;
+		if (bytes.byteLength > maxBytes) return false;
+		const estimatedB64Len = Math.ceil(bytes.byteLength / 3) * 4;
+		const headerLen = 4 + mime.length + 1;
+		if (headerLen + estimatedB64Len >= NATIVE_MAX_STDIN_LINE_BYTES) return false;
+		// Match shell_clipboard.c text check: strnlen((const char *)decoded, decoded_len) > 0
+		if (!NATIVE_PUT_IMAGE_MIMES.has(mime) && bytes[0] === 0) return false;
+		const line = `put ${mime} ${encodeBase64(bytes)}`;
+		if (line.length >= NATIVE_MAX_STDIN_LINE_BYTES) return false;
+		this.#daemon.sendLine(line);
+		return true;
+	}
+
 	async select(id: string): Promise<void> {
 		if (!this.#started) return;
 		const entry = this.entries.find((e) => e.id === id);
@@ -593,12 +582,20 @@ class NativeClipboardProvider implements ClipboardContract {
 				this.#daemon.sendLine(`set ${id}`);
 				return;
 			}
-			// Restored pinned snippet or image not yet in current daemon session: prefer in-process Gdk.Clipboard
-			// (shell-clipboard immediately captures Wayland clipboard updates over ext-data-control-v1)
+			// Restored pinned snippet or image not yet in current daemon session:
+			// push directly via native `put <mime> <b64>` when supported & within stdin line bounds,
+			// falling back to Gdk.Clipboard otherwise.
 			if (entry.kind === 'text' && typeof entry.text === 'string') {
+				const mime = entry.mime || 'text/plain;charset=utf-8';
+				const bytes = new TextEncoder().encode(entry.text);
+				if (this.#putViaNativeDaemon(mime, bytes)) return;
 				await copyTextToClipboard(entry.text);
 			} else if (entry.kind === 'image' && entry.imagePath && fileExistsSync(entry.imagePath)) {
-				await copyImageFileToClipboard(entry.imagePath, entry.mime || 'image/png');
+				const mime = entry.mime || 'image/png';
+				const bytes = await readFileBytesAsync(entry.imagePath);
+				if (!bytes || bytes.byteLength === 0) return;
+				if (this.#putViaNativeDaemon(mime, bytes)) return;
+				copyImageBytesViaDesktop(bytes, mime);
 			}
 			return;
 		}
@@ -619,9 +616,7 @@ class NativeClipboardProvider implements ClipboardContract {
 			if (decoded.ok && decoded.stdout.byteLength > 0) {
 				if (entry.kind === 'image') {
 					const targetMime = entry.mime || 'image/png';
-					if (!copyImageBytesViaDesktop(decoded.stdout, targetMime)) {
-						await pipeBytesToWlCopy(decoded.stdout, targetMime);
-					}
+					copyImageBytesViaDesktop(decoded.stdout, targetMime);
 				} else {
 					await copyTextToClipboard(new TextDecoder('utf-8').decode(decoded.stdout));
 				}
@@ -869,7 +864,6 @@ export const clipboardDaemonModule: ModuleBehavior = {
 	check(): DoctorCheck[] {
 		const nativeBin = findNativeBinary('clipboard');
 		const cliphistBin = findProgramInPathSync('cliphist');
-		const wlCopyBin = findProgramInPathSync('wl-copy');
 
 		if (nativeBin) {
 			return [
@@ -878,8 +872,7 @@ export const clipboardDaemonModule: ModuleBehavior = {
 					category: 'modules',
 					name: 'Clipboard Backend',
 					status: 'ok',
-					message: `Native Wayland ext-data-control helper ready (${nativeBin})`,
-					...(wlCopyBin ? {} : { detail: 'wl-copy not found; restored pins use Gdk.Clipboard' })
+					message: `Native Wayland ext-data-control helper ready (${nativeBin})`
 				}
 			];
 		}
