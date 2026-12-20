@@ -10,6 +10,36 @@ export type ScreenTimeCategory =
 
 export type ScreenTimeTargetKind = 'app' | 'site';
 
+export type ScreenTimeRangeMode = 'day' | 'week' | 'month';
+
+export interface ScreenTimePeriodBar {
+	readonly index: number;
+	readonly label: string;
+	readonly tooltip: string;
+	readonly seconds: number;
+	readonly isCurrent: boolean;
+	readonly dateKey?: string;
+	readonly topLabel?: string | null;
+}
+
+export interface ScreenTimePeriodSummary {
+	readonly mode: ScreenTimeRangeMode;
+	readonly anchorDateKey: string;
+	readonly startDateKey: string;
+	readonly endDateKey: string;
+	readonly label: string;
+	readonly isCurrent: boolean;
+	readonly totalSeconds: number;
+	readonly averageSeconds: number;
+	readonly activeDays: number;
+	readonly switches: number;
+	readonly longestFocusSeconds: number;
+	readonly hourlySeconds: readonly number[];
+	readonly entries: readonly ScreenTimeUsageEntry[];
+	readonly categories: readonly ScreenTimeCategorySummary[];
+	readonly bars: readonly ScreenTimePeriodBar[];
+}
+
 export interface ScreenTimeTarget {
 	readonly key: string;
 	readonly kind: ScreenTimeTargetKind;
@@ -131,6 +161,8 @@ export interface ScreenTimeContract {
 	snoozeTargetLimit(key: string, minutes?: number): void;
 	setTargetCategory(key: string, category: ScreenTimeCategory): void;
 	resetToday(): void;
+	getDaySnapshot(dateKey: string): ScreenTimePeriodSummary;
+	getRangeSummary(mode: ScreenTimeRangeMode, anchorDateKey?: string): ScreenTimePeriodSummary;
 	exportJson(): string;
 	syncSettings(): void;
 }

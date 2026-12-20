@@ -1,8 +1,6 @@
 <script lang="ts">
 	import type { ModuleContext } from '#host';
-	import { MatIcon } from '#ui';
-	import { animatePopover } from '#ui/motion';
-	import { setup } from '#ui/surface';
+	import { MatIcon, PillPopover } from '#ui';
 	import { formatDurationCompact } from './analytics.ts';
 	import { getScreenTimeContext } from './index.ts';
 	import ScreenTimePanel from './ScreenTimePanel.svelte';
@@ -72,38 +70,22 @@
 		if (popoverWidget?.popdown) popoverWidget.popdown();
 		else popOpen = false;
 	}
-
-	const attachPopover = setup((widget: any) => {
-		popoverWidget = widget;
-		queueMicrotask(() => {
-			if (popOpen && popoverWidget === widget) widget.popup?.();
-		});
-		return () => {
-			if (popoverWidget === widget) popoverWidget = null;
-		};
-	});
 </script>
 
 <box class="st-pill-wrap" valign="center">
-	{#if popOpen}
-		<popover
-			{@attach animatePopover()}
-			{@attach attachPopover}
-			autohide={true}
-			class="shell-popover"
-			position="bottom"
-			has-arrow={false}
-			onclosed={() => (popOpen = false)}
-		>
-			<ScreenTimePanel
-				ctx={resolvedCtx}
-				{host}
-				presentation="popover"
-				onClose={closePopover}
-				onclose={closePopover}
-			/>
-		</popover>
-	{/if}
+	<PillPopover
+		bind:open={popOpen}
+		position="bottom"
+		onbind={(widget) => (popoverWidget = widget)}
+	>
+		<ScreenTimePanel
+			ctx={resolvedCtx}
+			{host}
+			presentation="popover"
+			onClose={closePopover}
+			onclose={closePopover}
+		/>
+	</PillPopover>
 
 	<button
 		class="shell-pill st-pill"

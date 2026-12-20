@@ -6,9 +6,12 @@ import { createWmBusClient, resolveWindowDecoration, type WmBusClient } from '#u
 import {
 	addElapsedToHourlyBuckets,
 	buildCategoryBreakdown,
+	buildPeriodSummary,
 	buildWeekSummary,
 	createEmptyDailyRecord,
+	deriveWindowTitleLabel,
 	formatDurationCompact,
+	humanizeAppLabel,
 	localDateKey,
 	pruneDailyHistory,
 	resolveTrackingTarget,
@@ -27,12 +30,13 @@ import type {
 	ScreenTimeDailyRecord,
 	ScreenTimeDaySummary,
 	ScreenTimeLimitRule,
+	ScreenTimePeriodSummary,
+	ScreenTimeRangeMode,
 	ScreenTimeTarget,
 	ScreenTimeUsageEntry
 } from './types.ts';
 
-const TICK_INTERVAL_MS = 15_000;
-const MAX_TICK_STEP_SEC = 120;
+const MAX_DEADLINE_MS = 2_147_483_647;
 const AWAY_BREAK_RESET_MS = 180_000;
 const DEFAULT_RETENTION_DAYS = 30;
 const DEFAULT_DAILY_GOAL_MIN = 480;
@@ -94,7 +98,7 @@ export class ScreenTimeProvider implements ScreenTimeContract {
 	#effectCleanup: (() => void) | null = null;
 	#appsWatchUnsub: (() => void) | null = null;
 	#unsubs: Array<() => void> = [];
-	#tickTimer: ReturnType<typeof setInterval> | null = null;
+	#deadlineTimer: ReturnType<typeof setTimeout> | null = null;
 
 	#desktopCache = new Map<string, { name: string; icon: string | null } | null>();
 	#lastTickMs = 0;
@@ -170,8 +174,15 @@ export class ScreenTimeProvider implements ScreenTimeContract {
 		return this.#daysByDate[this.#todayKey] ?? createEmptyDailyRecord();
 	}
 
+	#liveActiveElapsedSec(nowMs = this.#now()): number {
+		if (!this.#started || this.#isIdleBlocked() || !this.#activeTarget || this.#lastTickMs <= 0) {
+			return 0;
+		}
+		return Math.max(0, (nowMs - this.#lastTickMs) / 1000);
+	}
+
 	get todayTotalSeconds(): number {
-		return Math.round(this.#todayRecord.totalSeconds);
+		return Math.round(this.#todayRecord.totalSeconds + this.#liveActiveElapsedSec());
 	}
 
 	get todayHourlySeconds(): readonly number[] {
@@ -183,24 +194,29 @@ export class ScreenTimeProvider implements ScreenTimeContract {
 	}
 
 	get todayLongestFocusSeconds(): number {
-		return Math.round(this.#todayRecord.longestFocusSeconds);
+		const live = this.#liveActiveElapsedSec();
+		return Math.round(Math.max(this.#todayRecord.longestFocusSeconds, this.#currentFocusSeconds + live));
 	}
 
 	todayEntries = $derived.by<readonly ScreenTimeUsageEntry[]>(() => {
 		const rec = this.#daysByDate[this.#todayKey];
 		if (!rec?.byTarget) return [];
 		const nowMs = this.#now();
-		const total = Math.max(1, rec.totalSeconds);
+		const liveSec = this.#liveActiveElapsedSec(nowMs);
+		const activeKey = this.#activeTarget?.key ?? null;
+		const total = Math.max(1, rec.totalSeconds + liveSec);
 		const out: ScreenTimeUsageEntry[] = [];
 		for (const item of Object.values(rec.byTarget)) {
-			if (!item || item.seconds <= 0) continue;
-			const roundedSec = Math.round(item.seconds);
+			if (!item) continue;
+			const itemSec = item.seconds + (activeKey === item.key ? liveSec : 0);
+			if (itemSec <= 0) continue;
+			const roundedSec = Math.round(itemSec);
 			const rule = this.#limits[item.key];
 			const limitMinutes = rule && rule.limitMinutes > 0 ? rule.limitMinutes : null;
 			const snoozedUntilMs = rule?.snoozedUntilMs ?? null;
 			const limitSec = limitMinutes !== null ? limitMinutes * 60 : null;
 			const remainingSeconds =
-				limitSec !== null ? Math.max(0, Math.round(limitSec - item.seconds)) : null;
+				limitSec !== null ? Math.max(0, Math.round(limitSec - itemSec)) : null;
 			const isSnoozed = Boolean(snoozedUntilMs && snoozedUntilMs > nowMs);
 			out.push({
 				key: item.key,
@@ -210,14 +226,14 @@ export class ScreenTimeProvider implements ScreenTimeContract {
 				...(item.host ? { host: item.host } : {}),
 				category: this.#categoryOverrides[item.key] ?? item.category,
 				seconds: roundedSec,
-				share: Math.max(0, Math.min(1, item.seconds / total)),
+				share: Math.max(0, Math.min(1, itemSec / total)),
 				launches: item.launches,
 				iconName: item.iconName ?? null,
 				iconPath: item.iconPath ?? null,
 				limitMinutes,
 				snoozedUntilMs: isSnoozed ? snoozedUntilMs : null,
 				remainingSeconds,
-				overLimit: Boolean(limitSec !== null && item.seconds >= limitSec && !isSnoozed)
+				overLimit: Boolean(limitSec !== null && itemSec >= limitSec && !isSnoozed)
 			});
 		}
 		out.sort((a, b) => b.seconds - a.seconds);
@@ -269,7 +285,7 @@ export class ScreenTimeProvider implements ScreenTimeContract {
 	}
 
 	get breakElapsedSeconds(): number {
-		return Math.round(this.#breakElapsedSeconds);
+		return Math.round(this.#breakElapsedSeconds + this.#liveActiveElapsedSec());
 	}
 
 	get limits(): Readonly<Record<string, ScreenTimeLimitRule>> {
@@ -518,55 +534,147 @@ export class ScreenTimeProvider implements ScreenTimeContract {
 		return Boolean(sess?.locked || sess?.dpmsOff || sess?.suspended);
 	}
 
+	#computeNextDeadlineMs(nowMs: number): number | null {
+		if (!this.#activeTarget) return null;
+		let minDelayMs = Infinity;
+		const consider = (delayMs: number) => {
+			if (Number.isFinite(delayMs) && delayMs >= 0 && delayMs < minDelayMs) {
+				minDelayMs = delayMs;
+			}
+		};
+
+		const liveSec = this.#liveActiveElapsedSec(nowMs);
+		const dayKey = this.#todayKey;
+
+		// 1. Daily goal nudge (85% warn, 100% hit)
+		if (this.#dailyGoalEnabled && this.#dailyGoalMinutes > 0 && this.#dailyGoalHitDay !== dayKey) {
+			const goalSec = this.#dailyGoalMinutes * 60;
+			const todaySec = this.#todayRecord.totalSeconds + liveSec;
+			if (this.#dailyGoalWarnDay !== dayKey && todaySec < goalSec * 0.85) {
+				consider((goalSec * 0.85 - todaySec) * 1000);
+			} else if (todaySec < goalSec) {
+				consider((goalSec - todaySec) * 1000);
+			}
+		}
+
+		// 2. Active target per-app / per-site limit nudge
+		const targetKey = this.#activeTarget.key;
+		const rule = this.#limits[targetKey];
+		if (rule && rule.limitMinutes > 0 && this.#targetHitDay.get(targetKey) !== dayKey) {
+			if (rule.snoozedUntilMs && rule.snoozedUntilMs > nowMs) {
+				consider(rule.snoozedUntilMs - nowMs);
+			} else {
+				const usedSec = (this.#daysByDate[dayKey]?.byTarget[targetKey]?.seconds ?? 0) + liveSec;
+				const limitSec = rule.limitMinutes * 60;
+				const warnThreshold = limitSec - 300;
+				if (
+					rule.limitMinutes >= 10 &&
+					this.#targetWarnDay.get(targetKey) !== dayKey &&
+					usedSec < warnThreshold
+				) {
+					consider((warnThreshold - usedSec) * 1000);
+				} else if (usedSec < limitSec) {
+					consider((limitSec - usedSec) * 1000);
+				}
+			}
+		}
+
+		// 3. Eye-break interval reminder (20-20-20)
+		if (this.#breakRemindersEnabled && this.#breakIntervalMinutes > 0) {
+			const intervalSec = this.#breakIntervalMinutes * 60;
+			const breakSec = this.#breakElapsedSeconds + liveSec;
+			if (breakSec < intervalSec) {
+				consider((intervalSec - breakSec) * 1000);
+			}
+		}
+
+		// 4. Local midnight rollover so todayKey stays fresh across midnight
+		const nextMidnight = new Date(nowMs);
+		nextMidnight.setHours(24, 0, 0, 500);
+		consider(nextMidnight.getTime() - nowMs);
+
+		return Number.isFinite(minDelayMs) ? Math.max(1000, Math.min(Math.ceil(minDelayMs), MAX_DEADLINE_MS)) : null;
+	}
+
 	#syncTimerState(): void {
+		this.#stopTimer();
 		if (!this.#started || this.#isIdleBlocked() || !this.#activeTarget) {
-			this.#stopTimer();
 			return;
 		}
-		if (this.#tickTimer === null) {
-			this.#tickTimer = setInterval(() => {
-				if (this.#started) {
-					this.sampleNow();
-				}
-			}, TICK_INTERVAL_MS);
-		}
+		const delayMs = this.#computeNextDeadlineMs(this.#now());
+		if (delayMs === null) return;
+		this.#deadlineTimer = setTimeout(() => {
+			this.#deadlineTimer = null;
+			if (this.#started) {
+				this.sampleNow();
+			}
+		}, delayMs);
 	}
 
 	#stopTimer(): void {
-		if (this.#tickTimer !== null) {
-			clearInterval(this.#tickTimer);
-			this.#tickTimer = null;
+		if (this.#deadlineTimer !== null) {
+			clearTimeout(this.#deadlineTimer);
+			this.#deadlineTimer = null;
 		}
 	}
 
-	#lookupDesktopMeta(appId: string): { name: string; icon: string | null } | null {
+	#lookupDesktopMeta(
+		appId: string,
+		title?: string | null
+	): { name: string; icon: string | null } | null {
 		const clean = appId.trim();
 		if (!clean) return null;
-		if (this.#desktopCache.has(clean)) {
-			return this.#desktopCache.get(clean) ?? null;
-		}
 		let hit: { name: string; icon: string | null } | null = null;
-		try {
-			const candidate = clean.endsWith('.desktop') ? clean : `${clean}.desktop`;
-			const info = apps.find(candidate);
-			if (info?.name) {
-				hit = { name: info.name, icon: info.icon ?? null };
-			} else {
-				const normTarget = clean.replace(/\.desktop$/i, '').toLowerCase();
-				for (const item of apps.list()) {
-					const itemNorm = String(item.id ?? '').replace(/\.desktop$/i, '').toLowerCase();
-					const wmNorm = String(item.startupWmClass ?? '').toLowerCase();
-					if (itemNorm === normTarget || (wmNorm && wmNorm === normTarget)) {
-						hit = { name: item.name, icon: item.icon ?? null };
-						break;
+		if (this.#desktopCache.has(clean)) {
+			hit = this.#desktopCache.get(clean) ?? null;
+		} else {
+			try {
+				const candidate = clean.endsWith('.desktop') ? clean : `${clean}.desktop`;
+				const info = apps.find(candidate);
+				if (info?.name) {
+					hit = { name: info.name, icon: info.icon ?? null };
+				} else {
+					const normTarget = clean.replace(/\.desktop$/i, '').toLowerCase();
+					for (const item of apps.list()) {
+						const itemNorm = String(item.id ?? '').replace(/\.desktop$/i, '').toLowerCase();
+						const wmNorm = String(item.startupWmClass ?? '').toLowerCase();
+						if (itemNorm === normTarget || (wmNorm && wmNorm === normTarget)) {
+							hit = { name: item.name, icon: item.icon ?? null };
+							break;
+						}
 					}
+				}
+			} catch {
+				// headless / desktop registry unavailable
+			}
+			this.#desktopCache.set(clean, hit);
+		}
+		if (hit) return hit;
+
+		// Generic fallback for apps/games whose .desktop file omits StartupWMClass
+		// (e.g. "Marvel Rivals.desktop" with app_id "steam_app_2767030"):
+		// match the normalized window title against installed .desktop Name= entries.
+		const titleLabel = deriveWindowTitleLabel(title);
+		const normTitle = titleLabel?.trim().toLowerCase() ?? '';
+		if (!normTitle) return null;
+		const titleKey = `${clean}\0${normTitle}`;
+		if (this.#desktopCache.has(titleKey)) {
+			return this.#desktopCache.get(titleKey) ?? null;
+		}
+		let titleHit: { name: string; icon: string | null } | null = null;
+		try {
+			for (const item of apps.list()) {
+				const nameNorm = String(item.name ?? '').trim().toLowerCase();
+				if (nameNorm && nameNorm === normTitle) {
+					titleHit = { name: item.name, icon: item.icon ?? null };
+					break;
 				}
 			}
 		} catch {
 			// headless / desktop registry unavailable
 		}
-		this.#desktopCache.set(clean, hit);
-		return hit;
+		this.#desktopCache.set(titleKey, titleHit);
+		return titleHit;
 	}
 
 	/** Samples active window/site state and attributes elapsed time since the previous sample. */
@@ -589,13 +697,12 @@ export class ScreenTimeProvider implements ScreenTimeContract {
 		this.#lastTickMs = nowMs;
 
 		const rawDeltaSec = Math.max(0, (nowMs - prevMs) / 1000);
-		const clampedDeltaSec = Math.min(MAX_TICK_STEP_SEC, rawDeltaSec);
 		const blocked = this.#isIdleBlocked();
 
-		if (!blocked && this.#activeTarget && clampedDeltaSec > 0.05) {
-			const spanStart = nowMs - clampedDeltaSec * 1000;
+		if (!blocked && this.#activeTarget && rawDeltaSec > 0.05) {
+			const spanStart = nowMs - rawDeltaSec * 1000;
 			this.#creditElapsed(this.#activeTarget, spanStart, nowMs);
-			this.#breakElapsedSeconds += clampedDeltaSec;
+			this.#breakElapsedSeconds += rawDeltaSec;
 			this.#checkNudges(this.#activeTarget, nowMs);
 			this.#dirty = true;
 		}
@@ -619,7 +726,7 @@ export class ScreenTimeProvider implements ScreenTimeContract {
 		const nextTarget = resolveTrackingTarget(
 			win,
 			decor,
-			(id) => this.#lookupDesktopMeta(id),
+			(id) => this.#lookupDesktopMeta(id, win?.title),
 			this.#categoryOverrides
 		);
 
@@ -632,14 +739,20 @@ export class ScreenTimeProvider implements ScreenTimeContract {
 			this.#currentFocusSeconds = 0;
 			this.#dirty = true;
 		} else {
+			const effectiveLabel = this.#pickBetterTargetLabel(nextTarget, this.#activeTarget.label);
 			if (
-				nextTarget.label !== this.#activeTarget.label ||
+				effectiveLabel !== this.#activeTarget.label ||
 				nextTarget.iconPath !== this.#activeTarget.iconPath ||
 				nextTarget.iconName !== this.#activeTarget.iconName ||
 				nextTarget.category !== this.#activeTarget.category
 			) {
-				this.#activeTarget = nextTarget;
-				this.#syncTargetMetadata(nextTarget, currentDayKey);
+				const updatedTarget =
+					effectiveLabel !== nextTarget.label
+						? { ...nextTarget, label: effectiveLabel }
+						: nextTarget;
+				this.#activeTarget = updatedTarget;
+				this.#syncTargetMetadata(updatedTarget, currentDayKey);
+				this.#dirty = true;
 			}
 		}
 
@@ -663,6 +776,14 @@ export class ScreenTimeProvider implements ScreenTimeContract {
 		return createEmptyDailyRecord();
 	}
 
+	#pickBetterTargetLabel(target: ScreenTimeTarget, prevLabel?: string | null): string {
+		if (!prevLabel || target.kind !== 'app') return target.label;
+		const fallback = humanizeAppLabel(target.appId);
+		if (target.label !== fallback) return target.label;
+		if (prevLabel !== fallback) return prevLabel;
+		return target.label;
+	}
+
 	#recordSwitchAndLaunch(target: ScreenTimeTarget, dateKey: string, nowMs: number): void {
 		const day = this.#ensureDay(dateKey);
 		day.switches += 1;
@@ -670,7 +791,7 @@ export class ScreenTimeProvider implements ScreenTimeContract {
 		day.byTarget[target.key] = {
 			key: target.key,
 			kind: target.kind,
-			label: target.label,
+			label: this.#pickBetterTargetLabel(target, prev?.label),
 			appId: target.appId,
 			...(target.host ? { host: target.host } : {}),
 			category: this.#categoryOverrides[target.key] ?? target.category,
@@ -687,10 +808,11 @@ export class ScreenTimeProvider implements ScreenTimeContract {
 		const rec = this.#daysByDate[dateKey];
 		const prev = rec?.byTarget[target.key];
 		if (!rec || !prev) return;
+		const nextLabel = this.#pickBetterTargetLabel(target, prev.label);
 		const day = this.#ensureDay(dateKey);
 		day.byTarget[target.key] = {
 			...prev,
-			label: target.label,
+			label: nextLabel,
 			category: this.#categoryOverrides[target.key] ?? target.category,
 			iconName: target.iconName ?? prev.iconName ?? null,
 			iconPath: target.iconPath ?? prev.iconPath ?? null
@@ -729,7 +851,7 @@ export class ScreenTimeProvider implements ScreenTimeContract {
 			day.byTarget[target.key] = {
 				key: target.key,
 				kind: target.kind,
-				label: target.label,
+				label: this.#pickBetterTargetLabel(target, prev?.label),
 				appId: target.appId,
 				...(target.host ? { host: target.host } : {}),
 				category: this.#categoryOverrides[target.key] ?? target.category,
@@ -867,6 +989,7 @@ export class ScreenTimeProvider implements ScreenTimeContract {
 		if (minutes !== undefined && Number.isFinite(minutes)) {
 			this.#dailyGoalMinutes = Math.max(15, Math.min(1440, Math.round(minutes)));
 		}
+		if (this.#started) this.#syncTimerState();
 		this.#persistNow();
 	}
 
@@ -886,6 +1009,7 @@ export class ScreenTimeProvider implements ScreenTimeContract {
 		this.#targetWarnDay.delete(clean);
 		this.#targetHitDay.delete(clean);
 		this.#limits = next;
+		if (this.#started) this.#syncTimerState();
 		this.#persistNow();
 	}
 
@@ -902,6 +1026,7 @@ export class ScreenTimeProvider implements ScreenTimeContract {
 			}
 		};
 		this.#targetHitDay.delete(clean);
+		if (this.#started) this.#syncTimerState();
 		this.#persistNow();
 	}
 
@@ -928,6 +1053,26 @@ export class ScreenTimeProvider implements ScreenTimeContract {
 		this.#targetHitDay.clear();
 		this.#lastTickMs = this.#now();
 		this.#persistNow();
+	}
+
+	getDaySnapshot(dateKey: string): ScreenTimePeriodSummary {
+		return this.getRangeSummary('day', dateKey);
+	}
+
+	getRangeSummary(
+		mode: ScreenTimeRangeMode,
+		anchorDateKey: string = this.#todayKey
+	): ScreenTimePeriodSummary {
+		const nowMs = this.#now();
+		const liveSec = this.#liveActiveElapsedSec(nowMs);
+		return buildPeriodSummary(this.#daysByDate, mode, anchorDateKey, this.#todayKey, {
+			activeTargetKey: this.#activeTarget?.key ?? null,
+			liveSec,
+			liveLongestFocusSeconds: this.#currentFocusSeconds + liveSec,
+			nowMs,
+			limits: this.#limits,
+			categoryOverrides: this.#categoryOverrides
+		});
 	}
 
 	exportJson(): string {

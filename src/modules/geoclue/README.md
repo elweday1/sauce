@@ -27,7 +27,7 @@ To force or configure this provider in `~/.config/shell/settings.json`:
 
 - `lat` / `latitude`, `lon` / `longitude`, `city`: Manual coordinates (takes priority with zero D-Bus or network requests).
 - `allowIpLocation` (`allow-ip-location`): Opt-in IP geolocation fallback (`false` by default).
-- `desktopId` (`desktop-id`): GeoClue2 client `DesktopId` (defaults to `dev.shell.Desktop`).
+- `desktopId` (`desktop-id`): GeoClue2 client `DesktopId` (defaults to `dev.sauce.shell`).
 
 ### Events
 

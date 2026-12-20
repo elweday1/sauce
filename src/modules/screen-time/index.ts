@@ -7,6 +7,7 @@ import {
 	type ModuleBehavior,
 	type ModuleContext
 } from '#host';
+import { useModuleConfig } from '#ui';
 import { CATEGORY_LABELS, formatDurationCompact } from './analytics.ts';
 import type {
 	LauncherContract,
@@ -538,13 +539,7 @@ export const screenTimeModule: ModuleBehavior<ScreenTimeModuleConfig> = {
 		const handlers = buildScreenTimeIpcHandlers(ctx);
 		ctx.registerIpc?.(handlers, 'screen-time', SCREEN_TIME_IPC_META);
 
-		const offSetting = ctx.on('host:setting-changed', (ev) => {
-			if (!ev || (ev.moduleId !== 'screen-time' && ev.moduleId !== ctx.id)) return;
-			provider.syncSettings();
-		});
-		const offConfig = ctx.on('host:config-applied', () => {
-			provider.syncSettings();
-		});
+		useModuleConfig(ctx, {}, () => provider.syncSettings());
 
 		const launcherProvider = createScreenTimeLauncherProvider(provider, ctx);
 		let unsubLauncherProvider: (() => void) | null = null;
@@ -595,8 +590,6 @@ export const screenTimeModule: ModuleBehavior<ScreenTimeModuleConfig> = {
 			offModReloaded();
 			offModDisabled();
 			unbindLauncher();
-			offSetting();
-			offConfig();
 			provider.stop();
 			if (activeCtx === ctx) activeCtx = null;
 		};

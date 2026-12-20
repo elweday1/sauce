@@ -35,7 +35,7 @@ const SYSTEMD_USER_BUS = 'org.freedesktop.systemd1';
 const SYSTEMD_USER_PATH = '/org/freedesktop/systemd1';
 const SYSTEMD_MANAGER_IFACE = 'org.freedesktop.systemd1.Manager';
 
-const DEFAULT_DESKTOP_ID = 'dev.shell.Desktop';
+const DEFAULT_DESKTOP_ID = 'dev.sauce.shell';
 const GCLUE_ACCURACY_CITY = 4;
 const GEOCLUE_DISTANCE_THRESHOLD_M = 1000;
 const GEOCLUE_CLIENT_TIMEOUT_SEC = 12;
