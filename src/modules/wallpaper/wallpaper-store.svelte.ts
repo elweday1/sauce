@@ -510,12 +510,22 @@ class WallpaperModuleStore {
 		}
 	}
 
+	#stopExternalWallpaperDaemons(): void {
+		if (findBinary('awww')) {
+			void execAsync(['awww', 'kill']).catch(() => {});
+		}
+		if (findBinary('swww')) {
+			void execAsync(['swww', 'kill']).catch(() => {});
+		}
+	}
+
 	stop(): void {
 		this.#scanSeq++;
 		this.#applySeq++;
 		this.#startupSyncSeq++;
 		this.#lumSeq.clear();
 		this.#killSwaybg();
+		this.#stopExternalWallpaperDaemons();
 		if (this.#statusTimer !== null) {
 			clearTimeout(this.#statusTimer);
 			this.#statusTimer = null;
