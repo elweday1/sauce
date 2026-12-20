@@ -451,7 +451,6 @@ export interface CompositorState {
 	shaders: ShaderConfig;
 	animations: AnimationConfig;
 	environment: Record<string, string | null>;
-	spawn_at_startup: string[][];
 }
 
 export interface StatePatch {

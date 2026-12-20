@@ -1335,8 +1335,7 @@ test('sauce-compositor: probe dormancy, JSON-RPC state patch/revert/save, NDJSON
 		],
 		shaders: { window_open: null, window_close: null, window_resize: null, backdrop: null, surface: null },
 		animations: { off: false, slowdown: 1.0 },
-		environment: {},
-		spawn_at_startup: []
+		environment: {}
 	};
 	let livePreviewState = structuredClone(committedState);
 
