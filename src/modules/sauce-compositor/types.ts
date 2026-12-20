@@ -190,6 +190,7 @@ export interface LayoutConfig {
 	gaps: number;
 	center_focused_column: 'never' | 'always' | 'on-overflow' | string;
 	always_center_single_column: boolean;
+	prefer_no_csd: boolean;
 	default_column_width: number | null;
 	preset_column_widths: number[];
 	focus_ring_enabled: boolean;
@@ -215,6 +216,7 @@ export interface LayoutPatch {
 	gaps?: number;
 	center_focused_column?: 'never' | 'always' | 'on-overflow' | string;
 	always_center_single_column?: boolean;
+	prefer_no_csd?: boolean;
 	default_column_width?: number | null;
 	preset_column_widths?: number[];
 	focus_ring_enabled?: boolean;
@@ -372,7 +374,8 @@ export type ShaderSlotWire =
 	| 'Window'
 	| 'UnfocusedWindow'
 	| 'FocusRing'
-	| 'PostProcess';
+	| 'PostProcess'
+	| 'BlurKernel';
 
 export type ShaderSlot =
 	| ShaderSlotWire
@@ -381,7 +384,8 @@ export type ShaderSlot =
 	| 'window'
 	| 'unfocused-window'
 	| 'focus-ring'
-	| 'post-process';
+	| 'post-process'
+	| 'blur-kernel';
 
 export type UniformValue =
 	| { Float: number }
@@ -433,22 +437,6 @@ export interface AnimationPatch {
 	slowdown?: number;
 }
 
-export interface GlassConfig {
-	enabled: boolean;
-	passes: number;
-	offset: number;
-	noise: number;
-	saturation: number;
-}
-
-export interface GlassPatch {
-	enabled?: boolean;
-	passes?: number;
-	offset?: number;
-	noise?: number;
-	saturation?: number;
-}
-
 export interface CompositorState {
 	layout: LayoutConfig;
 	input: InputConfig;
@@ -458,10 +446,7 @@ export interface CompositorState {
 	keybinds: BindSpec[];
 	shaders: ShaderConfig;
 	animations: AnimationConfig;
-	glass: GlassConfig;
-	prefer_no_csd: boolean;
 	environment: Record<string, string | null>;
-	spawn_at_startup: string[][];
 }
 
 export interface StatePatch {
@@ -474,8 +459,6 @@ export interface StatePatch {
 	keybinds?: BindSpec[];
 	shaders?: ShaderPatch;
 	animations?: AnimationPatch;
-	glass?: GlassPatch;
-	prefer_no_csd?: boolean;
 	environment?: Record<string, string | null>;
 }
 
