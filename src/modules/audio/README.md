@@ -22,7 +22,8 @@ sauce module disable audio
 ## Dependencies
 
 - **Requires capabilities:** `audio`
-- **Optional binary:** `pactl`: Mono Audio downmix module management — fallback: Mono Audio downmix button is hidden
+- **Native helper (optional, built via `manifest.json`):** `dist/native/pw-privacy` (`native/shell_pw_privacy.c`, `libpipewire-0.3`) — single unified zero-idle-CPU PipeWire daemon providing audio state/control, live mic meter, mono/RNNoise filters, and camera/screen-share privacy (no `libpulse`, `pactl`, or `wpctl` required).
+- **Optional capability:** `browser`
 
 ## IPC
 
@@ -42,7 +43,13 @@ Mounts its interactive panel under Settings → `hardware/sound`.
 - `AudioPanel.svelte`
 - `AudioPill.svelte`
 - `AudioTile.svelte`
+- `config-rev.svelte.ts`
 - `deps.types.ts`
 - `index.ts`
 - `manifest.json`
+- `native/shell_pw_privacy.c`
+- `pipewire-provider.svelte.ts`
+- `stream-media-tracker.svelte.ts`
+- `stream-media.ts`
 - `style.css`
+- `types.ts`

@@ -4,10 +4,8 @@
 	 */
 	import { useConfigRev } from './config-rev.svelte.ts';
 	import type { AudioContract } from './deps.types.ts';
-	import { animatePopover } from '#ui/motion';
-	import { setup } from '#ui/surface';
 	import type { ModuleContext } from '#host/types';
-	import { ControlTile, truncate } from '#ui';
+	import { ControlTile, PillPopover, truncate } from '#ui';
 	import { audioVolumeIcon, getAudioContext, type AudioConfig } from './index.ts';
 	import AudioPanel from './AudioPanel.svelte';
 
@@ -71,30 +69,12 @@
 		if (popoverWidget?.popdown) popoverWidget.popdown();
 		else localPopOpen = false;
 	}
-
-	const attachPop = setup((widget: PopoverLike) => {
-		popoverWidget = widget;
-		queueMicrotask(() => {
-			if (localPopOpen && popoverWidget === widget) widget.popup?.();
-		});
-		return () => {
-			if (popoverWidget === widget) popoverWidget = null;
-		};
-	});
 </script>
 
 {#if audio}
 	<box hexpand vexpand>
-		{#if localPopOpen && !externalExpand}
-			<popover
-				{@attach animatePopover()}
-				{@attach attachPop}
-				autohide={true}
-				class="shell-popover"
-				position="bottom"
-				has-arrow={false}
-				onclosed={() => (localPopOpen = false)}
-			>
+		{#if !externalExpand}
+			<PillPopover bind:open={localPopOpen} onbind={(w) => (popoverWidget = w)}>
 				<AudioPanel
 					ctx={resolvedCtx}
 					{host}
@@ -103,7 +83,7 @@
 					active={localPopOpen}
 					onClose={closePopover}
 				/>
-			</popover>
+			</PillPopover>
 		{/if}
 
 		<ControlTile

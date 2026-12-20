@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { POPOVER_WIDTH_COMPACT, popoverMaxBodyHeight } from '#ui/lib/popover-metrics.ts';
 	/**
 	 * Flagship PipeWire Audio Output & Stream Mixer Panel (`src/modules/audio/AudioPanel.svelte`).
 	 *
@@ -29,7 +30,6 @@
 	import { existsSync } from '#sys/fs';
 	import { shortcut } from '#ui/a11y';
 	import { scaleDuration } from '#ui/motion';
-	import { hasBinary } from '#host';
 	import type { ModuleContext, PresentationMode } from '#host/types';
 	import {
 		ActionRow,
@@ -216,7 +216,6 @@
 
 	const volIcon = $derived(audio ? audioVolumeIcon(audio.volume, audio.muted) : 'volume_off');
 	const isOverdriveActive = $derived(Boolean(audio && !audio.muted && audio.volume > 100));
-	const hasPactl = hasBinary('pactl');
 
 	const defaultSinkIcon = $derived(
 		audio?.defaultSink ? resolveEndpointIcon(audio.defaultSink, 'sink') : 'speaker'
@@ -738,7 +737,7 @@
 	class="audio-panel audio-panel-{presentation}"
 	orientation="vertical"
 	spacing={8}
-	width-request={presentation === 'popover' ? 356 : undefined}
+	width-request={presentation === 'popover' ? POPOVER_WIDTH_COMPACT : undefined}
 	hexpand={presentation !== 'popover'}
 	vexpand={presentation !== 'popover' && presentation !== 'settings'}
 	accessible-role="region"
@@ -751,7 +750,7 @@
 			icon={volIcon}
 			showBack={Boolean(handleBack)}
 			onback={handleBack}
-			actions={audio && (audio.nativeHelperAvailable || hasPactl) ? headerActions : undefined}
+			actions={audio && (audio.nativeHelperAvailable) ? headerActions : undefined}
 		/>
 	{/if}
 
@@ -779,7 +778,7 @@
 			<box class="shell-card accent compact" spacing={8} valign="center" accessible-role="status">
 				<MatIcon name="warning" size={16} class="shell-warn-icon" />
 				<label xalign={0} hexpand wrap class="shell-pop-sub">
-					Native audio helper missing — using basic wpctl fallback.
+					Native audio helper (pw-privacy) missing — audio controls unavailable.
 				</label>
 			</box>
 		{/if}
@@ -1057,7 +1056,7 @@
 						{/if}
 
 						<!-- MONO AUDIO (SETTINGS MODE; IN POPOVER LIVES IN HEADER) -->
-						{#if presentation === 'settings' && (audio.nativeHelperAvailable || hasPactl)}
+						{#if presentation === 'settings' && (audio.nativeHelperAvailable)}
 							<box orientation="vertical" spacing={5}>
 								<label xalign={0} class="shell-section-label">OPTIONS</label>
 								<box class="shell-card compact" orientation="vertical" spacing={0}>

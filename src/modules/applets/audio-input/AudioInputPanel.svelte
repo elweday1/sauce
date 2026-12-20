@@ -137,6 +137,11 @@
 			meterArea.queue_draw?.();
 			return;
 		}
+		if (targetLevel === 0 && displayLevel === 0 && peakHold === 0) {
+			stopMeterLoop();
+			meterArea.queue_draw?.();
+			return;
+		}
 		if (stopMeterFrame !== null) return;
 		const wRef = meterArea;
 		stopMeterFrame = onFrame(wRef, (dt) => {
@@ -159,6 +164,11 @@
 				}
 			}
 			wRef.queue_draw?.();
+			if (targetLevel === 0 && displayLevel === 0 && peakHold === 0) {
+				peakAge = 0;
+				stopMeterFrame = null;
+				return false;
+			}
 			return true;
 		});
 	}
@@ -352,14 +362,16 @@
 	accessible-role="region"
 	aria-label="Audio Input and Microphone Settings"
 >
-	<PopoverHeader
-		title="Audio Input"
-		subtitle={audio ? truncate(audio.defaultSource?.name ?? 'Default Microphone', 28) : 'Unavailable'}
-		icon="mic"
-		showBack={Boolean(handleBack)}
-		onback={handleBack}
-		actions={presentation !== 'settings' ? headerActions : undefined}
-	/>
+	{#if presentation !== 'settings'}
+		<PopoverHeader
+			title="Audio Input"
+			subtitle={audio ? truncate(audio.defaultSource?.name ?? 'Default Microphone', 28) : 'Unavailable'}
+			icon="mic"
+			showBack={Boolean(handleBack)}
+			onback={handleBack}
+			actions={headerActions}
+		/>
+	{/if}
 
 	{#if !audio}
 		<box class="shell-card audio-input-empty" orientation="vertical" spacing={6} halign="fill">
@@ -371,7 +383,7 @@
 			<box class="shell-card accent compact" spacing={8} valign="center" accessible-role="status">
 				<MatIcon name="warning" size={16} class="shell-warn-icon" />
 				<label xalign={0} hexpand wrap class="shell-pop-sub">
-					Native audio helper missing — using basic wpctl fallback (build dist/native/audio for input lists &amp; live mic test).
+					Native audio helper (pw-privacy) missing — input lists &amp; live mic test unavailable.
 				</label>
 			</box>
 		{/if}

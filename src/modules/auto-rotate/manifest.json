@@ -9,14 +9,6 @@
   "provides": "input-mode",
   "priority": 50,
   "optional": {
-    "binaries": [
-      {
-        "bin": "phosh-osk-stevia",
-        "alternatives": ["wvkbd-mobintl", "wvkbd", "maliit-keyboard"],
-        "purpose": "on-screen keyboard (OSK)",
-        "fallback": "Touch OSK disabled"
-      }
-    ],
     "dbus": [
       {
         "id": "daemon.iio-sensor-proxy",

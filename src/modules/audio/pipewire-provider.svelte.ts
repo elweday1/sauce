@@ -1,18 +1,17 @@
 /**
- * Zero-Fork PipeWire / PulseAudio Audio & Privacy Capability Provider (`src/providers/audio/pipewire.svelte.ts`).
+/**
+ * Zero-Fork PipeWire Audio & Privacy Capability Provider (`src/modules/audio/pipewire-provider.svelte.ts`).
  *
  * Architecture:
- * - Primary backend: persistent native `dist/native/shell-audio` (`libpulse` -> `pipewire-pulse`),
- *   giving 0.00% idle CPU and ZERO subprocess forks on every volume, sink, source, and stream event
- *   or mutation (`set-sink-volume`, `set-sink-mute`, `set-default-sink`, `set-source-*`, `set-stream-*`,
- *   `move-stream` all dispatched asynchronously over stdin pipe).
- * - Graceful `wpctl` fallback when `shell-audio` binary is not yet compiled.
- * - Real accessibility mono audio downmixing via Pulse/PipeWire `module-remap-sink`, tracking the
- *   loaded module ID and cleanly unloading on toggle-off or `stop()`.
- * - Real-time privacy indicators (`micActive`, `cameraActive`, `screenShareActive`, `apps`):
- *   - Microphone activity computed with ZERO forks directly from live `recorders`.
- *   - Camera & screen-share activity parsed incrementally in-process from a persistent `pw-mon -N`
- *     stream with auto-reconnect on PipeWire restarts (ZERO `pw-dump` forks!).
+ * - Single unified native `dist/native/pw-privacy` daemon (`libpipewire-0.3`): ZERO `libpulse`, ZERO
+ *   `pactl` / `wpctl` shell-outs. One persistent NDJSON process provides:
+ *   - audio state (`audio-snapshot`: sinks, sources, streams, recorders, cards/profiles/routes),
+ *   - every audio mutation over stdin (`audio-set-volume`, `audio-set-mute`, `audio-set-default-*`,
+ *     `audio-move-*`, `audio-set-card-profile`, `audio-set-port`),
+ *   - mic level metering (`audio-mic-level`) and mono / RNNoise filter-chains (`audio-filter-state`),
+ *   - camera & screen-share privacy (`privacy`).
+ * - Microphone activity computed with ZERO forks directly from live `recorders`.
+ * - Optional `pw-mon -N` camera/screen-share fallback when the native daemon is absent.
  * - ZERO import-time or constructor side effects; clean teardown in `stop()`.
  */
 
@@ -29,20 +28,14 @@ import type {
 	AudioPrivacyState,
 	AudioStreamInfo
 } from './types.ts';
-import { exec } from '#sys/process';
 import { fileExistsSync, findProgramInPathSync, getEnv } from '#host/env';
 import { HOST_API_VERSION, type ModuleBehavior, type ModuleContext } from '#host';
 import { classifyDevice } from '#ui';
 import { findNativeBinary, spawnNdjsonDaemon, type NdjsonDaemonHandle } from '#host/native';
 
-async function execAsync(argv: string[]): Promise<string> {
-	const res = await exec(argv);
-	if (!res.ok) throw new Error(res.stderr || `Command exited with ${res.code}`);
-	return res.stdout;
-}
 
-const MONO_SINK_NAME = 'shell_mono_downmix';
-const RNNOISE_SOURCE_NAME = 'shell_rnnoise_source';
+const MONO_SINK_NAME = 'effect_input.sauce_mono';
+const RNNOISE_SOURCE_NAME = 'effect_output.sauce_rnnoise';
 const CHROMIUM_PRIVACY_RE =
 	/(?:^|[\s._:/-])(helium|chromium|google[- ]chrome|chrome|brave|vivaldi|msedge|edge|opera|thorium|ungoogled-chromium|webrtc\s*voiceengine)(?:$|[\s._:/-])/i;
 
@@ -84,71 +77,65 @@ function findRnnoisePluginPath(): string | null {
 	return null;
 }
 
-interface ShellAudioPortMsg {
+interface PwAudioRouteMsg {
+	index?: number;
 	name?: string;
 	description?: string;
-	available?: boolean;
+	direction?: string;
+	device?: number;
+	available?: string | boolean;
+	active?: boolean;
 }
 
-interface ShellAudioProfileMsg {
+interface PwAudioProfileMsg {
+	index?: number;
 	name?: string;
 	description?: string;
-	available?: boolean;
+	available?: string | boolean;
 }
 
-interface ShellAudioCardMsg {
-	index: number;
+interface PwAudioCardMsg {
+	id: number;
 	name?: string;
 	description?: string;
-	activeProfile?: string | null;
+	api?: string | null;
 	isBluetooth?: boolean;
-	profiles?: ShellAudioProfileMsg[];
+	activeProfileIndex?: number;
+	activeProfileName?: string | null;
+	profiles?: PwAudioProfileMsg[];
+	routes?: PwAudioRouteMsg[];
 }
 
-interface ShellAudioDeviceMsg {
-	id?: number;
-	index: number;
-	card?: number | null;
-	name: string;
+interface PwAudioNodeMsg {
+	id: number;
+	name?: string;
 	description?: string;
 	volume?: number;
 	muted?: boolean;
-	activePort?: string | null;
-	ports?: ShellAudioPortMsg[];
-	isDefault?: boolean;
-	isBluetooth?: boolean;
-	formFactor?: string | null;
-	iconName?: string | null;
 	channels?: number;
-}
-
-interface ShellAudioStreamMsg {
-	id?: number;
-	index: number;
+	corked?: boolean;
+	cardIndex?: number;
 	appName?: string;
 	appId?: string | null;
-	mediaName?: string | null;
 	iconName?: string | null;
-	pid?: number;
-	sinkIndex?: number;
-	sourceIndex?: number;
-	volume?: number;
-	muted?: boolean;
-	corked?: boolean;
+	mediaName?: string;
 	audible?: boolean;
+	pid?: number;
+	formFactor?: string | null;
+	endpointId?: number;
 	isMonitor?: boolean;
 }
 
-interface ShellAudioSnapshotMsg {
+interface PwAudioSnapshotMsg {
 	event?: string;
 	connected?: boolean;
 	defaultSink?: string | null;
 	defaultSource?: string | null;
-	cards?: ShellAudioCardMsg[];
-	sinks?: ShellAudioDeviceMsg[];
-	sources?: ShellAudioDeviceMsg[];
-	streams?: ShellAudioStreamMsg[];
-	recorders?: ShellAudioStreamMsg[];
+	cards?: PwAudioCardMsg[];
+	sinks?: PwAudioNodeMsg[];
+	sources?: PwAudioNodeMsg[];
+	streams?: PwAudioNodeMsg[];
+	recorders?: PwAudioNodeMsg[];
 }
 
 interface ShellPwPrivacyAppMsg {
@@ -236,8 +223,12 @@ function unquotePwValue(raw: string): string {
 	return trimmed;
 }
 
-function mapCardMsg(card: ShellAudioCardMsg): AudioCardInfo {
-	const name = String(card.name ?? `card-${card.index}`).trim();
+function isAvailable(v: string | boolean | undefined): boolean {
+	return v !== false && v !== 'no';
+}
+
+function mapCardMsg(card: PwAudioCardMsg): AudioCardInfo {
+	const name = String(card.name ?? `card-${card.id}`).trim();
 	const description = String(card.description || name).trim();
 	const profiles: AudioCardProfile[] = Array.isArray(card.profiles)
 		? card.profiles
@@ -245,78 +236,95 @@ function mapCardMsg(card: ShellAudioCardMsg): AudioCardInfo {
 				.map((p) => ({
 					name: String(p.name).trim(),
 					description: String(p.description || p.name).trim(),
-					available: p.available !== false
+					available: isAvailable(p.available)
 				}))
 		: [];
+	const activeName = card.activeProfileName ? String(card.activeProfileName).trim() : '';
 	return {
-		index: Number(card.index),
+		index: Number(card.id),
 		name,
 		description,
-		activeProfile: card.activeProfile ? String(card.activeProfile).trim() : null,
+		activeProfile: activeName || null,
 		isBluetooth: Boolean(card.isBluetooth),
 		profiles
 	};
 }
 
-function mapDeviceToEndpoint(dev: ShellAudioDeviceMsg, role: 'sink' | 'source'): AudioEndpoint {
+function mapNodeToEndpoint(
+	dev: PwAudioNodeMsg,
+	role: 'sink' | 'source',
+	defaultName: string | null,
+	cardsById: Map<number, PwAudioCardMsg>
+): AudioEndpoint {
 	const nodeName = String(dev.name ?? '').trim();
-	const friendly = String(dev.description || nodeName || `${role} ${dev.index}`).trim();
-	const formFactor = dev.formFactor ? String(dev.formFactor).trim() : undefined;
-	const isBluetooth = Boolean(dev.isBluetooth);
+	const friendly = String(dev.description || nodeName || `${role} ${dev.id}`).trim();
+	const cardIndex =
+		typeof dev.cardIndex === 'number' && Number.isFinite(dev.cardIndex) ? dev.cardIndex : undefined;
+	const card = cardIndex !== undefined ? cardsById.get(cardIndex) : undefined;
+	const isBluetooth = Boolean(card?.isBluetooth) || /^bluez_/i.test(nodeName);
 	const classified = classifyDevice({
 		name: friendly,
 		nodeName,
-		iconHint: dev.iconName ?? undefined,
-		formFactor,
+		formFactor: typeof dev.formFactor === 'string' && dev.formFactor.trim() ? dev.formFactor.trim() : undefined,
 		mediaRole: role,
 		isBluetooth
 	});
-	const ports: AudioPortInfo[] = Array.isArray(dev.ports)
-		? dev.ports
-				.filter((p) => p && typeof p.name === 'string' && p.name.trim().length > 0)
-				.map((p) => ({
-					name: String(p.name).trim(),
-					description: String(p.description || p.name).trim(),
-					available: p.available !== false
-				}))
-		: [];
+	const wantDir = role === 'sink' ? 'output' : 'input';
+	const routes = (card?.routes ?? []).filter(
+		(r) => r && typeof r.name === 'string' && r.name.trim().length > 0 && r.direction === wantDir
+	);
+	const ports: AudioPortInfo[] = routes.map((r) => ({
+		name: String(r.name).trim(),
+		description: String(r.description || r.name).trim(),
+		available: isAvailable(r.available)
+	}));
+	const activeRoute = routes.find((r) => r.active);
 
 	return {
-		id: dev.index,
+		id: dev.id,
 		name: friendly,
 		nodeName,
-		cardIndex: typeof dev.card === 'number' && Number.isFinite(dev.card) ? dev.card : undefined,
-		activePort: dev.activePort ? String(dev.activePort).trim() : null,
+		cardIndex,
+		activePort: activeRoute?.name ? String(activeRoute.name).trim() : null,
 		ports: ports.length > 0 ? ports : undefined,
-		isDefault: Boolean(dev.isDefault),
+		isDefault: Boolean(defaultName) && nodeName === defaultName,
 		volume: typeof dev.volume === 'number' ? Math.max(0, Math.min(150, Math.round(dev.volume))) : 100,
 		muted: Boolean(dev.muted),
 		isBluetooth,
-		formFactor,
 		icon: classified.icon,
-		categoryLabel: classified.label
+		categoryLabel: classified.label,
+		...(typeof dev.formFactor === 'string' && dev.formFactor.trim()
+			? { formFactor: dev.formFactor.trim() }
+			: {})
 	};
 }
 
-function mapStreamMsg(msg: ShellAudioStreamMsg, isRecorder: boolean): AudioStreamInfo {
-	const appName = String(msg.appName || msg.mediaName || `Stream ${msg.index}`).trim();
+function mapStreamMsg(msg: PwAudioNodeMsg): AudioStreamInfo {
+	const appName = String(msg.appName || msg.mediaName || msg.description || msg.name || `Stream ${msg.id}`).trim();
 	const mediaRaw = String(msg.mediaName ?? '').trim();
+	const appId = typeof msg.appId === 'string' && msg.appId.trim() ? msg.appId.trim() : undefined;
+	const iconName =
+		typeof msg.iconName === 'string' && msg.iconName.trim() ? msg.iconName.trim() : null;
+	const active = !msg.corked;
+	const audible = typeof msg.audible === 'boolean' ? msg.audible : active;
 	return {
-		id: msg.index,
+		id: msg.id,
 		name: appName,
 		mediaName: mediaRaw && mediaRaw.toLowerCase() !== appName.toLowerCase() ? mediaRaw : undefined,
-		appId: msg.appId ? String(msg.appId).trim() : undefined,
-		iconName: msg.iconName ? String(msg.iconName).trim() : null,
+		...(appId ? { appId } : {}),
+		iconName,
 		...(typeof msg.pid === 'number' && Number.isInteger(msg.pid) && msg.pid > 0 ? { pid: msg.pid } : {}),
-		endpointId: isRecorder ? msg.sourceIndex : msg.sinkIndex,
 		volume:
 			typeof msg.volume === 'number' && Number.isFinite(msg.volume)
 				? Math.max(0, Math.min(150, Math.round(msg.volume)))
 				: 100,
 		muted: Boolean(msg.muted),
-		active: !msg.corked,
-		...(typeof msg.audible === 'boolean' ? { audible: msg.audible } : {}),
-		...(isRecorder ? { isMonitor: Boolean(msg.isMonitor) } : {})
+		active,
+		audible,
+		...(typeof msg.endpointId === 'number' && Number.isFinite(msg.endpointId)
+			? { endpointId: msg.endpointId }
+			: {}),
+		...(typeof msg.isMonitor === 'boolean' ? { isMonitor: msg.isMonitor } : {})
 	};
 }
 
@@ -359,22 +367,9 @@ class PipeWireAudioProvider implements AudioContract {
 	#browserRev = $state(0);
 	#browserUnsubs: Array<() => void> = [];
 	#stopBrowserEffect: (() => void) | null = null;
-	#audioDaemon: NdjsonDaemonHandle | null = null;
 	#pwPrivacyDaemon: NdjsonDaemonHandle | null = null;
 	#pwMonDaemon: NdjsonDaemonHandle | null = null;
-	#usingNativeDaemon = false;
 	#usingNativeVideoPrivacy = false;
-	#hasPactlCache: boolean | null = null;
-	#hasWpctlCache: boolean | null = null;
-
-	#hasPactl(): boolean {
-		return (this.#hasPactlCache ??= Boolean(findProgramInPathSync('pactl')));
-	}
-
-	#hasWpctl(): boolean {
-		return (this.#hasWpctlCache ??= Boolean(findProgramInPathSync('wpctl')));
-	}
-
 	#nativeVideoPrivacy: {
 		cameraActive: boolean;
 		cameraBlocked: boolean;
@@ -397,25 +392,17 @@ class PipeWireAudioProvider implements AudioContract {
 		screenShareApps: []
 	};
 
-	// Mono remap sink module tracking
-	#monoModuleId: number | null = null;
-	#monoMasterSink: string | null = null;
-	#monoRebinding = false;
-
-	// Noise suppression LADSPA source tracking
+	// Mono / noise-suppression filter-chain state (reported by `audio-filter-state`)
+	#monoRestoreSink: string | null = null;
+	#rnnoiseRestoreSource: string | null = null;
+	#pendingMonoDefault = false;
+	#pendingRnnoiseDefault = false;
 	#rnnoisePluginPath: string | null = null;
-	#rnnoiseModuleId: number | null = null;
-	#rnnoiseMasterSource: string | null = null;
 
 	// Mic peak-detect meter state
 	#micMeterActive = false;
 	#micMeterSource: string | null = null;
 
-	// Bluetooth codec query cache (cardName -> last activeProfile queried)
-	#btCodecQueriedProfile = new Map<string, string>();
-
-	// Pending libpulse load-module waiters
-	#pendingModuleLoads: Array<{ module: string; resolve: (idx: number | null) => void }> = [];
 
 	// Incremental `pw-mon -N` graph state for camera & screen-share privacy
 	#pwNodes = new Map<number, PwNodeRecord>();
@@ -451,24 +438,14 @@ class PipeWireAudioProvider implements AudioContract {
 		this.#rnnoisePluginPath = rnnoisePath;
 		this.noiseSuppressionAvailable = rnnoisePath !== null;
 
-		const audioBin = findNativeBinary('audio');
-		if (audioBin) {
-			this.#usingNativeDaemon = true;
+		const pwPrivacyBin = findNativeBinary('pw-privacy');
+		if (pwPrivacyBin) {
 			this.nativeHelperAvailable = true;
-			this.#audioDaemon = spawnNdjsonDaemon({
-				argv: [audioBin],
-				initialBackoffMs: 500,
-				maxBackoffMs: 8000,
-				onMessage: (msg) => {
-					if (!this.#started || !msg || typeof msg !== 'object') return;
-					this.#handleAudioDaemonMessage(msg as ShellAudioSnapshotMsg & Record<string, unknown>);
-				}
-			});
+			this.#startNativeDaemon(pwPrivacyBin);
 		} else {
-			this.#usingNativeDaemon = false;
 			this.nativeHelperAvailable = false;
-			await this.#refreshWpctlFallback();
 		}
+
 
 		this.#syncVideoPrivacyWatcher();
 
@@ -511,15 +488,14 @@ class PipeWireAudioProvider implements AudioContract {
 	}
 
 	#stopVideoPrivacyWatchers(): void {
-		if (this.#pwPrivacyDaemon) {
-			this.#pwPrivacyDaemon.stop();
-			this.#pwPrivacyDaemon = null;
-		}
 		if (this.#pwMonDaemon) {
 			this.#pwMonDaemon.stop();
 			this.#pwMonDaemon = null;
 		}
 		this.#usingNativeVideoPrivacy = false;
+	}
+
+	#resetNativeVideoPrivacy(): void {
 		this.#nativeVideoPrivacy = {
 			cameraActive: false,
 			cameraBlocked: false,
@@ -534,17 +510,17 @@ class PipeWireAudioProvider implements AudioContract {
 	}
 
 	#syncVideoPrivacyWatcher(): void {
-		// Camera & screen-share privacy is enabled BY DEFAULT via the zero-idle-CPU native `shell-pw-privacy`
-		// (binds ONLY video nodes in libpipewire-0.3 with zero `pw-mon` burst).
+		// Camera & screen-share privacy is ENABLED BY DEFAULT via the unified native `pw-privacy` daemon
+		// (binds ONLY video nodes in libpipewire-0.3 with zero `pw-mon` burst). The daemon itself always
+		// runs for audio; this only gates whether its video-privacy data is consumed.
 		const want = this.#videoPrivacyWanted();
-		const running = this.#pwPrivacyDaemon !== null || this.#pwMonDaemon !== null;
-		const pwPrivacyBin = want.enabled ? findNativeBinary('pw-privacy') : null;
-		const nextMode = !want.enabled ? 'off' : pwPrivacyBin ? 'native' : want.pwMonFallback ? 'pw-mon' : 'off';
-		const curMode = this.#pwPrivacyDaemon ? 'native' : this.#pwMonDaemon ? 'pw-mon' : 'off';
-		if (running && nextMode === curMode) return;
+		const nativeVideo = want.enabled && this.#pwPrivacyDaemon !== null;
+		const wantPwMon = want.enabled && !nativeVideo && want.pwMonFallback;
+		const curPwMon = this.#pwMonDaemon !== null;
+		if (nativeVideo === this.#usingNativeVideoPrivacy && wantPwMon === curPwMon) return;
 		this.#stopVideoPrivacyWatchers();
-		if (nextMode === 'native' && pwPrivacyBin) this.#startNativeVideoPrivacyWatcher(pwPrivacyBin);
-		else if (nextMode === 'pw-mon') this.#startPwMonPrivacyWatcher();
+		this.#usingNativeVideoPrivacy = nativeVideo;
+		if (wantPwMon) this.#startPwMonPrivacyWatcher();
 		this.#recomputePrivacy();
 	}
 
@@ -567,54 +543,26 @@ class PipeWireAudioProvider implements AudioContract {
 			this.#privacyFlushTimer = null;
 		}
 
-		if (this.#audioDaemon) {
-			if (this.#micMeterActive) {
-				this.#audioDaemon.sendLine('stop-mic-meter');
-			}
-			if (this.#monoModuleId !== null) {
-				this.#audioDaemon.sendLine(`unload-module ${this.#monoModuleId}`);
-				this.#monoModuleId = null;
-				this.#monoMasterSink = null;
-				this.monoAudio = false;
-			}
-			if (this.#rnnoiseModuleId !== null) {
-				this.#audioDaemon.sendLine(`unload-module ${this.#rnnoiseModuleId}`);
-				this.#rnnoiseModuleId = null;
-				this.#rnnoiseMasterSource = null;
-				this.noiseSuppression = false;
-			}
-			this.#audioDaemon.stop();
-			this.#audioDaemon = null;
+		if (this.#pwPrivacyDaemon) {
+			if (this.#micMeterActive) this.#pwPrivacyDaemon.sendLine('audio-stop-mic-meter');
+			if (this.monoAudio) this.#pwPrivacyDaemon.sendLine('audio-set-mono 0');
+			if (this.noiseSuppression) this.#pwPrivacyDaemon.sendLine('audio-set-rnnoise 0');
+			this.#pwPrivacyDaemon.sendLine('audio-unsubscribe');
+			this.#pwPrivacyDaemon.stop();
+			this.#pwPrivacyDaemon = null;
 		}
+		this.monoAudio = false;
+		this.noiseSuppression = false;
+		this.#monoRestoreSink = null;
+		this.#rnnoiseRestoreSource = null;
+		this.#pendingMonoDefault = false;
+		this.#pendingRnnoiseDefault = false;
 		this.#micMeterActive = false;
 		this.#micMeterSource = null;
 		this.micLevel = 0;
-		for (const waiter of this.#pendingModuleLoads.splice(0)) {
-			waiter.resolve(null);
-		}
-		this.#btCodecQueriedProfile.clear();
 		this.#stopVideoPrivacyWatchers();
+		this.#resetNativeVideoPrivacy();
 
-		// Cleanly unload any mono remap / rnnoise module we created (fallback if daemon already exited)
-		if (this.#monoModuleId !== null) {
-			const modId = this.#monoModuleId;
-			this.#monoModuleId = null;
-			this.monoAudio = false;
-			if (this.#hasPactl()) {
-				void execAsync(['pactl', 'unload-module', String(modId)]).catch(() => {});
-			}
-		}
-		if (this.#rnnoiseModuleId !== null) {
-			const modId = this.#rnnoiseModuleId;
-			this.#rnnoiseModuleId = null;
-			this.noiseSuppression = false;
-			if (this.#hasPactl()) {
-				void execAsync(['pactl', 'unload-module', String(modId)]).catch(() => {});
-			}
-		}
-
-		this.#hasPactlCache = null;
-		this.#hasWpctlCache = null;
 
 		this.#pwNodes.clear();
 		this.#pwLinks.clear();
@@ -624,113 +572,88 @@ class PipeWireAudioProvider implements AudioContract {
 		}
 	}
 
-	/* ---------- `shell-audio` NDJSON Snapshot Handling ---------- */
+	/* ---------- Unified `pw-privacy` Audio NDJSON Handling ---------- */
 
-	#handleAudioDaemonMessage(msg: ShellAudioSnapshotMsg & Record<string, unknown>): void {
-		if (msg.event === 'disconnected') {
-			this.micLevel = 0;
-			return;
-		}
-		if (msg.event === 'stream-activity') {
-			if (typeof msg.index === 'number' && typeof msg.audible === 'boolean') {
-				const idx = this.streams.findIndex((s) => s.id === msg.index);
-				if (idx >= 0 && this.streams[idx].audible !== msg.audible) {
-					const next = this.streams.slice();
-					next[idx] = { ...next[idx], audible: msg.audible };
-					this.streams = next;
-				}
-			}
-			return;
-		}
-		if (msg.event === 'mic-level') {
-			if (this.#micMeterActive) {
+	#send(line: string): void {
+		this.#pwPrivacyDaemon?.sendLine(line);
+	}
+
+	#handleDaemonMessage(msg: Record<string, unknown>): void {
+		switch (msg.event) {
+			case 'audio-snapshot':
+				this.#applyAudioSnapshot(msg as PwAudioSnapshotMsg);
+				return;
+			case 'audio-mic-level': {
+				if (!this.#micMeterActive) return;
 				const lvl = Number(msg.level);
 				const raw = Number.isFinite(lvl) ? Math.max(0, Math.min(1, lvl)) : 0;
-				const prev = this.micLevel;
-				// Smooth asymmetric attack/release EMA so VU meters never jitter
-				const alpha = raw > prev ? 0.35 : 0.14;
-				const smoothed = prev + (raw - prev) * alpha;
-				this.micLevel = smoothed < 0.008 ? 0 : smoothed;
+				// Daemon already emits a windowed, dB-mapped, smoothed level; the panel only
+				// interpolates between 20 Hz samples. No extra thresholding or EMA here.
+				this.micLevel = raw;
+				return;
 			}
-			return;
-		}
-		if (msg.event === 'module-loaded') {
-			const modName = String(msg.module ?? '');
-			const idx = Number(msg.index);
-			const resolved = Number.isFinite(idx) && idx >= 0 ? idx : null;
-			const pos = this.#pendingModuleLoads.findIndex((w) => w.module === modName);
-			if (pos >= 0) {
-				const [waiter] = this.#pendingModuleLoads.splice(pos, 1);
-				waiter.resolve(resolved);
-			}
-			return;
-		}
-		if (msg.event === 'bt-codecs') {
-			const card = String(msg.card ?? '');
-			if (!card) return;
-			if (msg.ok && typeof msg.response === 'string' && msg.response.trim()) {
-				try {
-					const parsed = JSON.parse(msg.response);
-					if (Array.isArray(parsed)) {
-						const list: AudioBluetoothCodec[] = parsed
-							.filter(
-								(c: unknown): c is { name: string; description?: unknown } =>
-									Boolean(c) &&
-									typeof c === 'object' &&
-									typeof (c as { name?: unknown }).name === 'string' &&
-									(c as { name: string }).name.trim().length > 0
-							)
-							.map((c) => ({
-								name: c.name,
-								description: typeof c.description === 'string' && c.description ? c.description : c.name
-							}));
-						this.btCodecs = { ...this.btCodecs, [card]: list };
-					}
-				} catch {
-					// ignore malformed codec JSON
+			case 'audio-filter-state': {
+				const mono = Boolean(msg.mono);
+				const rnnoise = Boolean(msg.rnnoise);
+				this.monoAudio = mono;
+				this.noiseSuppression = rnnoise;
+				if (mono && this.#pendingMonoDefault) {
+					this.#pendingMonoDefault = false;
+					this.#send(`audio-set-default-sink ${MONO_SINK_NAME}`);
 				}
-			}
-			return;
-		}
-		if (msg.event === 'bt-codec') {
-			const card = String(msg.card ?? '');
-			if (!card) return;
-			if (msg.ok && typeof msg.response === 'string' && msg.response.trim()) {
-				let codec: string | null = null;
-				try {
-					const parsed = JSON.parse(msg.response);
-					if (typeof parsed === 'string' && parsed.trim()) codec = parsed.trim();
-				} catch {
-					codec = msg.response.trim().replace(/^"|"$/g, '') || null;
+				if (!mono) this.#pendingMonoDefault = false;
+				if (rnnoise && this.#pendingRnnoiseDefault) {
+					this.#pendingRnnoiseDefault = false;
+					this.#send(`audio-set-default-source ${RNNOISE_SOURCE_NAME}`);
 				}
-				this.btActiveCodec = { ...this.btActiveCodec, [card]: codec };
+				if (!rnnoise) this.#pendingRnnoiseDefault = false;
+				return;
 			}
-			return;
+			case 'privacy':
+				this.#applyNativeVideoPrivacy(msg as ShellPwPrivacyMsg);
+				return;
+			default:
+				return;
 		}
-		if (msg.event !== 'snapshot') return;
+	}
+
+	#applyAudioSnapshot(msg: PwAudioSnapshotMsg): void {
+		if (msg.connected === false) this.micLevel = 0;
 
 		const rawCards = Array.isArray(msg.cards) ? msg.cards : [];
 		const rawSinks = Array.isArray(msg.sinks) ? msg.sinks : [];
 		const rawSources = Array.isArray(msg.sources) ? msg.sources : [];
 		const rawStreams = Array.isArray(msg.streams) ? msg.streams : [];
 		const rawRecorders = Array.isArray(msg.recorders) ? msg.recorders : [];
+		const defSinkName = msg.defaultSink ? String(msg.defaultSink) : null;
+		const defSourceName = msg.defaultSource ? String(msg.defaultSource) : null;
 
+		const cardsById = new Map<number, PwAudioCardMsg>();
+		for (const c of rawCards) cardsById.set(Number(c.id), c);
 		const nextCards = rawCards.map(mapCardMsg);
 
 		const nextSinks: AudioEndpoint[] = [];
 		for (const d of rawSinks) {
 			if (!d.name || d.name === 'auto_null' || d.name.includes('dummy')) continue;
-			nextSinks.push(mapDeviceToEndpoint(d, 'sink'));
+			nextSinks.push(mapNodeToEndpoint(d, 'sink', defSinkName, cardsById));
 		}
 
 		const nextSources: AudioEndpoint[] = [];
 		for (const d of rawSources) {
 			if (!d.name || d.name === 'auto_null' || d.name.endsWith('.monitor')) continue;
-			nextSources.push(mapDeviceToEndpoint(d, 'source'));
+			nextSources.push(mapNodeToEndpoint(d, 'source', defSourceName, cardsById));
 		}
 
-		const nextStreams = rawStreams.map((s) => mapStreamMsg(s, false));
-		const nextRecorders = rawRecorders.map((r) => mapStreamMsg(r, true));
+		const nextStreams = rawStreams.map((s) => mapStreamMsg(s));
+		const nextRecorders = rawRecorders
+			.filter((r) => {
+				const app = String(r.appName ?? '').trim().toLowerCase();
+				const media = String(r.mediaName ?? '').trim().toLowerCase();
+				if (media === 'sauce-audio-mic-meter') return false;
+				if (app === 'shell-audio' && (!media || media === 'peak detect')) return false;
+				return true;
+			})
+			.map((r) => ({ ...mapStreamMsg(r), isMonitor: Boolean(r.isMonitor) }));
 
 		this.cards = nextCards;
 		this.sinks = nextSinks;
@@ -752,115 +675,73 @@ class PipeWireAudioProvider implements AudioContract {
 			this.micMuted = Boolean(defSource.muted);
 		}
 
-		// Sync monoAudio flag & follow default-sink changes so mono never stays pinned to an old master
-		if (this.#monoModuleId !== null && !this.#monoRebinding) {
-			const hasMonoSink = nextSinks.some((s) => s.nodeName === MONO_SINK_NAME);
-			const masterStillPresent = this.#monoMasterSink
-				? nextSinks.some((s) => s.nodeName === this.#monoMasterSink)
-				: false;
-			const switchedToOtherPhysical =
-				Boolean(defSink?.nodeName) && defSink!.nodeName !== MONO_SINK_NAME;
-
-			if (!hasMonoSink) {
-				this.#monoModuleId = null;
-				this.#monoMasterSink = null;
-				this.monoAudio = false;
-			} else if (switchedToOtherPhysical && defSink?.nodeName) {
-				void this.#rebindMonoToMaster(defSink.nodeName);
-			} else if (!masterStillPresent) {
-				const fallbackPhysical = nextSinks.find(
-					(s) => s.nodeName && s.nodeName !== MONO_SINK_NAME
-				);
-				if (fallbackPhysical?.nodeName) {
-					void this.#rebindMonoToMaster(fallbackPhysical.nodeName);
-				}
-			}
-		}
-
-		// Sync noiseSuppression flag if our LADSPA source was externally removed
-		if (
-			this.#rnnoiseModuleId !== null &&
-			!nextSources.some((s) => s.nodeName === RNNOISE_SOURCE_NAME)
-		) {
-			this.#rnnoiseModuleId = null;
-			this.#rnnoiseMasterSource = null;
-			this.noiseSuppression = false;
-		}
-
 		// Re-target active mic peak meter if default source changed
-		if (this.#micMeterActive && this.#audioDaemon) {
+		if (this.#micMeterActive) {
 			const nextSrc = defSource?.nodeName ?? null;
 			if (nextSrc !== this.#micMeterSource) {
 				this.#micMeterSource = nextSrc;
-				this.#audioDaemon.sendLine(nextSrc ? `start-mic-meter ${nextSrc}` : 'start-mic-meter');
+				this.#send(nextSrc ? `audio-start-mic-meter ${nextSrc}` : 'audio-start-mic-meter');
 			}
 		}
 
-		// Auto-query A2DP codecs for active Bluetooth cards when card or activeProfile changes
-		if (this.#audioDaemon) {
-			const seenBt = new Set<string>();
-			for (const card of nextCards) {
-				if (!card.isBluetooth || !card.name) continue;
-				seenBt.add(card.name);
-				const prof = card.activeProfile ?? '';
-				if (this.#btCodecQueriedProfile.get(card.name) !== prof) {
-					this.#btCodecQueriedProfile.set(card.name, prof);
-					if (prof.includes('a2dp')) {
-						this.#audioDaemon.sendLine(`bt-list-codecs ${card.name}`);
-					}
-				}
-			}
-			for (const cachedCard of this.#btCodecQueriedProfile.keys()) {
-				if (!seenBt.has(cachedCard)) {
-					this.#btCodecQueriedProfile.delete(cachedCard);
-				}
-			}
+		// Bluetooth codecs map to card profiles (A2DP codec profiles / HFP) via `audio-set-card-profile`
+		const nextCodecs: Record<string, AudioBluetoothCodec[]> = {};
+		const nextActive: Record<string, string | null> = {};
+		for (const card of nextCards) {
+			if (!card.isBluetooth || !card.name) continue;
+			nextCodecs[card.name] = card.profiles
+				.filter((p) => p.available && p.name !== 'off')
+				.map((p) => ({ name: p.name, description: p.description }));
+			nextActive[card.name] = card.activeProfile;
 		}
+		if (JSON.stringify(nextCodecs) !== JSON.stringify(this.btCodecs)) this.btCodecs = nextCodecs;
+		if (JSON.stringify(nextActive) !== JSON.stringify(this.btActiveCodec)) this.btActiveCodec = nextActive;
 
 		this.#recomputePrivacy();
 	}
 
-	/* ---------- Native Zero-Idle-CPU `shell-pw-privacy` Video Privacy Watcher ---------- */
+	/* ---------- Unified Native `pw-privacy` Daemon (audio + video privacy) ---------- */
 
-	#startNativeVideoPrivacyWatcher(binPath: string): void {
-		this.#usingNativeVideoPrivacy = true;
+	#startNativeDaemon(binPath: string): void {
 		this.#pwPrivacyDaemon = spawnNdjsonDaemon({
 			argv: [binPath],
 			initialBackoffMs: 600,
 			maxBackoffMs: 8000,
 			onStart: () => {
-				this.#nativeVideoPrivacy = {
-					cameraActive: false,
-					cameraBlocked: false,
-					cameraCanBlock: false,
-					cameraCanKill: false,
-					cameraApps: [],
-					screenShareActive: false,
-					screenBlocked: false,
-					screenCanBlock: false,
-					screenShareApps: []
-				};
+				this.#resetNativeVideoPrivacy();
 				this.#recomputePrivacy();
+				// First spawn runs before the handle is assigned; sendLine queues, so defer one microtask.
+				queueMicrotask(() => {
+					if (!this.#started) return;
+					this.#send('audio-subscribe');
+					if (this.#micMeterActive) {
+						const src = this.#micMeterSource;
+						this.#send(src ? `audio-start-mic-meter ${src}` : 'audio-start-mic-meter');
+					}
+				});
 			},
 			onMessage: (msg) => {
 				if (!this.#started || !msg || typeof msg !== 'object') return;
-				const ev = msg as ShellPwPrivacyMsg;
-				if (ev.event !== 'privacy') return;
-				this.#nativeVideoPrivacy = {
-					cameraActive: Boolean(ev.cameraActive),
-					cameraBlocked: Boolean(ev.cameraBlocked),
-					cameraCanBlock: Boolean(ev.cameraCanBlock),
-					cameraCanKill: Boolean(ev.cameraCanKill),
-					cameraApps: Array.isArray(ev.cameraApps) ? ev.cameraApps : [],
-					screenShareActive: Boolean(ev.screenShareActive),
-					screenBlocked: Boolean(ev.screenBlocked),
-					screenCanBlock: Boolean(ev.screenCanBlock),
-					screenShareApps: Array.isArray(ev.screenShareApps) ? ev.screenShareApps : []
-				};
-				this.#recomputePrivacy();
+				this.#handleDaemonMessage(msg as Record<string, unknown>);
 			}
 		});
 	}
+
+	#applyNativeVideoPrivacy(ev: ShellPwPrivacyMsg): void {
+		this.#nativeVideoPrivacy = {
+			cameraActive: Boolean(ev.cameraActive),
+			cameraBlocked: Boolean(ev.cameraBlocked),
+			cameraCanBlock: Boolean(ev.cameraCanBlock),
+			cameraCanKill: Boolean(ev.cameraCanKill),
+			cameraApps: Array.isArray(ev.cameraApps) ? ev.cameraApps : [],
+			screenShareActive: Boolean(ev.screenShareActive),
+			screenBlocked: Boolean(ev.screenBlocked),
+			screenCanBlock: Boolean(ev.screenCanBlock),
+			screenShareApps: Array.isArray(ev.screenShareApps) ? ev.screenShareApps : []
+		};
+		this.#recomputePrivacy();
+	}
+
 
 	/* ---------- Lightweight Event-Driven `pw-mon -N` Video Privacy Parser (Fallback) ---------- */
 
@@ -1247,32 +1128,6 @@ class PipeWireAudioProvider implements AudioContract {
 		};
 	}
 
-	/* ---------- `wpctl` Fallback (when `shell-audio` binary is absent) ---------- */
-
-	async #refreshWpctlFallback(): Promise<void> {
-		if (!this.#started || !this.#hasWpctl()) return;
-		try {
-			const [sinkOut, srcOut] = await Promise.all([
-				execAsync(['wpctl', 'get-volume', '@DEFAULT_AUDIO_SINK@']).catch(() => ''),
-				execAsync(['wpctl', 'get-volume', '@DEFAULT_AUDIO_SOURCE@']).catch(() => '')
-			]);
-			if (!this.#started) return;
-			const vm = sinkOut.match(/Volume:\s*([0-9.]+)/);
-			if (vm) {
-				const maxVol = this.overdriveEnabled ? 150 : 100;
-				this.volume = Math.max(0, Math.min(maxVol, Math.round(Number(vm[1]) * 100)));
-				this.muted = sinkOut.includes('[MUTED]');
-			}
-			const sm = srcOut.match(/Volume:\s*([0-9.]+)/);
-			if (sm) {
-				this.micVolume = Math.max(0, Math.min(100, Math.round(Number(sm[1]) * 100)));
-				this.micMuted = srcOut.includes('[MUTED]');
-			}
-		} catch {
-			// ignore
-		}
-	}
-
 	/* ---------- Contract Mutation Methods (Zero-Fork via Daemon Stdin) ---------- */
 
 	#resolveSinkSelector(sinkId: number | string): string {
@@ -1294,24 +1149,13 @@ class PipeWireAudioProvider implements AudioContract {
 		const clamped = Math.max(0, Math.min(150, Number.isFinite(rounded) ? rounded : 0));
 		this.overdriveEnabled = clamped > 100;
 		this.volume = clamped;
-		if (this.#usingNativeDaemon && this.#audioDaemon) {
-			this.#audioDaemon.sendLine(`set-sink-volume @DEFAULT_SINK@ ${clamped}`);
-			return;
-		}
-		const limit = clamped > 100 ? '1.5' : '1.0';
-		await execAsync(['wpctl', 'set-volume', '-l', limit, '@DEFAULT_AUDIO_SINK@', `${clamped}%`]).catch(
-			() => {}
-		);
+		this.#send(`audio-set-volume @DEFAULT_SINK@ ${clamped}`);
 	}
 
 	async adjustVolume(deltaPercent: number): Promise<void> {
 		if (deltaPercent > 0 && this.muted) {
 			this.muted = false;
-			if (this.#usingNativeDaemon && this.#audioDaemon) {
-				this.#audioDaemon.sendLine('set-sink-mute @DEFAULT_SINK@ 0');
-			} else {
-				void execAsync(['wpctl', 'set-mute', '@DEFAULT_AUDIO_SINK@', '0']).catch(() => {});
-			}
+			this.#send('audio-set-mute @DEFAULT_SINK@ 0');
 		}
 		const raw = this.volume + deltaPercent;
 		// Hardware volume keys stop cleanly at 100% nominal ceiling unless already boosted in overdrive
@@ -1322,65 +1166,48 @@ class PipeWireAudioProvider implements AudioContract {
 
 	async toggleMute(): Promise<void> {
 		this.muted = !this.muted;
-		if (this.#usingNativeDaemon && this.#audioDaemon) {
-			this.#audioDaemon.sendLine('set-sink-mute @DEFAULT_SINK@ toggle');
-			return;
-		}
-		await execAsync(['wpctl', 'set-mute', '@DEFAULT_AUDIO_SINK@', 'toggle']).catch(() => {});
+		this.#send('audio-set-mute @DEFAULT_SINK@ toggle');
 	}
 
 	async setDefaultSink(sinkId: number | string): Promise<void> {
 		const target = this.#resolveSinkSelector(sinkId);
 		if (!target) return;
-		if (this.monoAudio && this.#monoModuleId !== null && target !== MONO_SINK_NAME) {
-			await this.#rebindMonoToMaster(target);
+		if (this.monoAudio && target !== MONO_SINK_NAME) {
+			// Mono stays the default output; remember the physical sink to restore on toggle-off.
+			this.#monoRestoreSink = target;
 			return;
 		}
 		this.sinks = this.sinks.map((s) => ({
 			...s,
 			isDefault: String(s.id) === String(sinkId) || s.nodeName === target
 		}));
-		if (this.#usingNativeDaemon && this.#audioDaemon) {
-			this.#audioDaemon.sendLine(`set-default-sink ${target}`);
-			return;
-		}
-		await execAsync(['wpctl', 'set-default', String(sinkId)]).catch(() => {});
+		this.#send(`audio-set-default-sink ${target}`);
 	}
 
 	async setMicVolume(percent: number): Promise<void> {
 		if (!Number.isFinite(percent)) return;
 		const clamped = Math.max(0, Math.min(100, Math.round(percent)));
 		this.micVolume = clamped;
-		if (this.#usingNativeDaemon && this.#audioDaemon) {
-			this.#audioDaemon.sendLine(`set-source-volume @DEFAULT_SOURCE@ ${clamped}`);
-			return;
-		}
-		await execAsync(['wpctl', 'set-volume', '-l', '1.0', '@DEFAULT_AUDIO_SOURCE@', `${clamped}%`]).catch(
-			() => {}
-		);
+		this.#send(`audio-set-volume @DEFAULT_SOURCE@ ${clamped}`);
 	}
 
 	async toggleMicMute(): Promise<void> {
 		this.micMuted = !this.micMuted;
-		if (this.#usingNativeDaemon && this.#audioDaemon) {
-			this.#audioDaemon.sendLine('set-source-mute @DEFAULT_SOURCE@ toggle');
-			return;
-		}
-		await execAsync(['wpctl', 'set-mute', '@DEFAULT_AUDIO_SOURCE@', 'toggle']).catch(() => {});
+		this.#send('audio-set-mute @DEFAULT_SOURCE@ toggle');
 	}
 
 	async setDefaultSource(sourceId: number | string): Promise<void> {
 		const target = this.#resolveSourceSelector(sourceId);
 		if (!target) return;
+		if (this.noiseSuppression && target !== RNNOISE_SOURCE_NAME) {
+			this.#rnnoiseRestoreSource = target;
+			return;
+		}
 		this.sources = this.sources.map((s) => ({
 			...s,
 			isDefault: String(s.id) === String(sourceId) || s.nodeName === target
 		}));
-		if (this.#usingNativeDaemon && this.#audioDaemon) {
-			this.#audioDaemon.sendLine(`set-default-source ${target}`);
-			return;
-		}
-		await execAsync(['wpctl', 'set-default', String(sourceId)]).catch(() => {});
+		this.#send(`audio-set-default-source ${target}`);
 	}
 
 	async setStreamVolume(streamId: number | string, percent: number): Promise<void> {
@@ -1392,12 +1219,7 @@ class PipeWireAudioProvider implements AudioContract {
 		this.streams = this.streams.map((st) =>
 			String(st.id) === String(streamId) ? { ...st, volume: clamped } : st
 		);
-
-		if (this.#usingNativeDaemon && this.#audioDaemon) {
-			this.#audioDaemon.sendLine(`set-stream-volume ${Math.round(idNum)} ${clamped}`);
-			return;
-		}
-		await execAsync(['wpctl', 'set-volume', String(Math.round(idNum)), `${clamped}%`]).catch(() => {});
+		this.#send(`audio-set-volume ${Math.round(idNum)} ${clamped}`);
 	}
 
 	async toggleStreamMute(streamId: number | string): Promise<void> {
@@ -1407,28 +1229,14 @@ class PipeWireAudioProvider implements AudioContract {
 		this.streams = this.streams.map((st) =>
 			String(st.id) === String(streamId) ? { ...st, muted: !st.muted } : st
 		);
-
-		if (this.#usingNativeDaemon && this.#audioDaemon) {
-			this.#audioDaemon.sendLine(`set-stream-mute ${Math.round(idNum)} toggle`);
-			return;
-		}
-		await execAsync(['wpctl', 'set-mute', String(Math.round(idNum)), 'toggle']).catch(() => {});
+		this.#send(`audio-set-mute ${Math.round(idNum)} toggle`);
 	}
 
 	async moveStream(streamId: number | string, sinkId: number | string): Promise<void> {
 		const idNum = Number(streamId);
 		const sinkTarget = this.#resolveSinkSelector(sinkId);
 		if (!Number.isFinite(idNum) || !sinkTarget) return;
-
-		if (this.#usingNativeDaemon && this.#audioDaemon) {
-			this.#audioDaemon.sendLine(`move-stream ${Math.round(idNum)} ${sinkTarget}`);
-			return;
-		}
-		if (this.#hasPactl()) {
-			await execAsync(['pactl', 'move-sink-input', String(Math.round(idNum)), sinkTarget]).catch(
-				() => {}
-			);
-		}
+		this.#send(`audio-move-stream ${Math.round(idNum)} ${sinkTarget}`);
 	}
 
 	async setRecorderVolume(recorderId: number | string, percent: number): Promise<void> {
@@ -1440,16 +1248,7 @@ class PipeWireAudioProvider implements AudioContract {
 		this.recorders = this.recorders.map((rec) =>
 			String(rec.id) === String(recorderId) ? { ...rec, volume: clamped } : rec
 		);
-
-		if (this.#usingNativeDaemon && this.#audioDaemon) {
-			this.#audioDaemon.sendLine(`set-recorder-volume ${Math.round(idNum)} ${clamped}`);
-			return;
-		}
-		if (this.#hasPactl()) {
-			await execAsync(['pactl', 'set-source-output-volume', String(Math.round(idNum)), `${clamped}%`]).catch(
-				() => {}
-			);
-		}
+		this.#send(`audio-set-volume ${Math.round(idNum)} ${clamped}`);
 	}
 
 	async toggleRecorderMute(recorderId: number | string): Promise<void> {
@@ -1459,204 +1258,78 @@ class PipeWireAudioProvider implements AudioContract {
 		this.recorders = this.recorders.map((rec) =>
 			String(rec.id) === String(recorderId) ? { ...rec, muted: !rec.muted } : rec
 		);
-
-		if (this.#usingNativeDaemon && this.#audioDaemon) {
-			this.#audioDaemon.sendLine(`set-recorder-mute ${Math.round(idNum)} toggle`);
-			return;
-		}
-		if (this.#hasPactl()) {
-			await execAsync(['pactl', 'set-source-output-mute', String(Math.round(idNum)), 'toggle']).catch(
-				() => {}
-			);
-		}
+		this.#send(`audio-set-mute ${Math.round(idNum)} toggle`);
 	}
 
 	async moveRecorder(recorderId: number | string, sourceId: number | string): Promise<void> {
 		const idNum = Number(recorderId);
 		const sourceTarget = this.#resolveSourceSelector(sourceId);
 		if (!Number.isFinite(idNum) || !sourceTarget) return;
-
-		if (this.#usingNativeDaemon && this.#audioDaemon) {
-			this.#audioDaemon.sendLine(`move-recorder ${Math.round(idNum)} ${sourceTarget}`);
-			return;
-		}
-		if (this.#hasPactl()) {
-			await execAsync(['pactl', 'move-source-output', String(Math.round(idNum)), sourceTarget]).catch(
-				() => {}
-			);
-		}
+		this.#send(`audio-move-recorder ${Math.round(idNum)} ${sourceTarget}`);
 	}
 
 	async setCardProfile(cardIndex: number, profileName: string): Promise<void> {
 		const idx = Math.round(Number(cardIndex));
-		const cleanProfile = String(profileName ?? '').replace(/[\r\n]/g, '').trim();
+		const cleanProfile = String(profileName ?? '').replace(/[\r\n\s]/g, '');
 		if (!Number.isFinite(idx) || !cleanProfile) return;
 
 		this.cards = this.cards.map((c) =>
 			c.index === idx ? { ...c, activeProfile: cleanProfile } : c
 		);
-
-		if (this.#usingNativeDaemon && this.#audioDaemon) {
-			this.#audioDaemon.sendLine(`set-card-profile ${idx} ${cleanProfile}`);
-			return;
-		}
-		if (this.#hasPactl()) {
-			await execAsync(['pactl', 'set-card-profile', String(idx), cleanProfile]).catch(() => {});
-		}
+		this.#send(`audio-set-card-profile ${idx} ${cleanProfile}`);
 	}
 
 	async setSinkPort(sinkId: number | string, portName: string): Promise<void> {
 		const target = this.#resolveSinkSelector(sinkId);
-		const cleanPort = String(portName ?? '').replace(/[\r\n]/g, '').trim();
+		const cleanPort = String(portName ?? '').replace(/[\r\n\s]/g, '');
 		if (!target || !cleanPort) return;
+		const ep = this.sinks.find((s) => String(s.id) === String(sinkId) || s.nodeName === target);
+		if (ep?.cardIndex === undefined) return;
+		const cardIndex = ep.cardIndex;
 
-		this.sinks = this.sinks.map((s) =>
-			String(s.id) === String(sinkId) || s.nodeName === target ? { ...s, activePort: cleanPort } : s
-		);
-
-		if (this.#usingNativeDaemon && this.#audioDaemon) {
-			this.#audioDaemon.sendLine(`set-sink-port ${target} ${cleanPort}`);
-			return;
-		}
-		if (this.#hasPactl()) {
-			await execAsync(['pactl', 'set-sink-port', target, cleanPort]).catch(() => {});
-		}
+		this.sinks = this.sinks.map((s) => (s === ep ? { ...s, activePort: cleanPort } : s));
+		this.#send(`audio-set-port ${cardIndex} ${cleanPort}`);
 	}
 
 	async setSourcePort(sourceId: number | string, portName: string): Promise<void> {
 		const target = this.#resolveSourceSelector(sourceId);
-		const cleanPort = String(portName ?? '').replace(/[\r\n]/g, '').trim();
+		const cleanPort = String(portName ?? '').replace(/[\r\n\s]/g, '');
 		if (!target || !cleanPort) return;
+		const ep = this.sources.find((s) => String(s.id) === String(sourceId) || s.nodeName === target);
+		if (ep?.cardIndex === undefined) return;
+		const cardIndex = ep.cardIndex;
 
-		this.sources = this.sources.map((s) =>
-			String(s.id) === String(sourceId) || s.nodeName === target ? { ...s, activePort: cleanPort } : s
-		);
-
-		if (this.#usingNativeDaemon && this.#audioDaemon) {
-			this.#audioDaemon.sendLine(`set-source-port ${target} ${cleanPort}`);
-			return;
-		}
-		if (this.#hasPactl()) {
-			await execAsync(['pactl', 'set-source-port', target, cleanPort]).catch(() => {});
-		}
-	}
-
-	async #loadPulseModule(moduleName: string, args: string[]): Promise<number | null> {
-		if (this.#usingNativeDaemon && this.#audioDaemon) {
-			return new Promise<number | null>((resolve) => {
-				let settled = false;
-				const finish = (idx: number | null) => {
-					if (settled) return;
-					settled = true;
-					clearTimeout(timer);
-					resolve(idx);
-				};
-				const waiter = { module: moduleName, resolve: finish };
-				const timer = setTimeout(() => {
-					const pos = this.#pendingModuleLoads.indexOf(waiter);
-					if (pos >= 0) this.#pendingModuleLoads.splice(pos, 1);
-					finish(null);
-				}, 3000);
-				this.#pendingModuleLoads.push(waiter);
-				this.#audioDaemon!.sendLine(`load-module ${moduleName} ${args.join(' ')}`);
-			});
-		}
-		if (!this.#hasPactl()) return null;
-		try {
-			const out = await execAsync(['pactl', 'load-module', moduleName, ...args]);
-			const modId = Number(out.trim());
-			return Number.isFinite(modId) && modId >= 0 ? modId : null;
-		} catch {
-			return null;
-		}
-	}
-
-	async #unloadPulseModule(modId: number): Promise<void> {
-		if (this.#usingNativeDaemon && this.#audioDaemon) {
-			this.#audioDaemon.sendLine(`unload-module ${modId}`);
-			return;
-		}
-		if (this.#hasPactl()) {
-			await execAsync(['pactl', 'unload-module', String(modId)]).catch(() => {});
-		}
-	}
-
-	async #rebindMonoToMaster(newMasterName: string): Promise<void> {
-		if (!newMasterName || newMasterName === MONO_SINK_NAME || this.#monoRebinding) return;
-		this.#monoRebinding = true;
-		try {
-			const oldModId = this.#monoModuleId;
-			this.#monoModuleId = null;
-			if (oldModId !== null) {
-				await this.#unloadPulseModule(oldModId);
-			}
-			const args = [
-				`sink_name=${MONO_SINK_NAME}`,
-				`master=${newMasterName}`,
-				'channels=2',
-				'channel_map=mono,mono',
-				'sink_properties=device.description="Mono Audio"'
-			];
-			const modId = await this.#loadPulseModule('module-remap-sink', args);
-			if (modId === null) {
-				this.#monoMasterSink = null;
-				this.monoAudio = false;
-				return;
-			}
-			if (!this.#started) {
-				await this.#unloadPulseModule(modId);
-				return;
-			}
-			this.#monoModuleId = modId;
-			this.#monoMasterSink = newMasterName;
-			this.monoAudio = true;
-			if (this.#usingNativeDaemon && this.#audioDaemon) {
-				this.#audioDaemon.sendLine(`set-default-sink ${MONO_SINK_NAME}`);
-			} else if (this.#hasPactl()) {
-				await execAsync(['pactl', 'set-default-sink', MONO_SINK_NAME]).catch(() => {});
-			}
-		} finally {
-			this.#monoRebinding = false;
+		this.sources = this.sources.map((s) => (s === ep ? { ...s, activePort: cleanPort } : s));
+		this.#send(`audio-set-port ${cardIndex} ${cleanPort}`);
+		if (this.#micMeterActive && this.#pwPrivacyDaemon) {
+			this.micLevel = 0;
+			this.#micMeterSource = target;
+			this.#send(`audio-start-mic-meter ${target}`);
 		}
 	}
 
 	async setMonoAudio(enabled: boolean): Promise<void> {
-		if (!this.#usingNativeDaemon && !this.#hasPactl()) return;
+		if (!this.#pwPrivacyDaemon) return;
 
 		if (!enabled) {
-			const modId = this.#monoModuleId;
-			const restoreMaster = this.#monoMasterSink;
-			this.#monoModuleId = null;
-			this.#monoMasterSink = null;
-			this.monoAudio = false;
-
-			if (modId !== null) {
-				await this.#unloadPulseModule(modId);
-			}
-			if (restoreMaster) {
-				if (this.#usingNativeDaemon && this.#audioDaemon) {
-					this.#audioDaemon.sendLine(`set-default-sink ${restoreMaster}`);
-				} else if (this.#hasPactl()) {
-					await execAsync(['pactl', 'set-default-sink', restoreMaster]).catch(() => {});
-				}
-			}
+			const restore = this.#monoRestoreSink;
+			this.#monoRestoreSink = null;
+			this.#pendingMonoDefault = false;
+			if (restore) this.#send(`audio-set-default-sink ${restore}`);
+			this.#send('audio-set-mono 0');
 			return;
 		}
 
-		// Already enabled
-		if (this.#monoModuleId !== null) {
-			this.monoAudio = true;
-			return;
-		}
+		if (this.monoAudio) return;
 
-		// Pick the active physical master sink (never remap on top of our own mono sink)
+		// Remember the active physical sink (never remap on top of our own mono sink)
 		const physical =
 			this.sinks.find((s) => s.isDefault && s.nodeName !== MONO_SINK_NAME) ??
 			this.sinks.find((s) => s.nodeName && s.nodeName !== MONO_SINK_NAME);
-		const masterName = physical?.nodeName;
-		if (!masterName) return;
-
-		await this.#rebindMonoToMaster(masterName);
+		if (!physical?.nodeName) return;
+		this.#monoRestoreSink = physical.nodeName;
+		this.#pendingMonoDefault = true;
+		this.#send('audio-set-mono 1');
 	}
 
 	async setOverdrive(enabled: boolean): Promise<void> {
@@ -1667,17 +1340,19 @@ class PipeWireAudioProvider implements AudioContract {
 	}
 
 	async listBluetoothCodecs(cardName: string): Promise<void> {
+		// Codecs are card profiles, delivered in every `audio-snapshot`; ask for a fresh one.
 		const clean = String(cardName ?? '').replace(/[\r\n\s]/g, '');
-		if (!clean || !this.#usingNativeDaemon || !this.#audioDaemon) return;
-		this.#audioDaemon.sendLine(`bt-list-codecs ${clean}`);
+		if (!clean) return;
+		this.#send('audio-refresh');
 	}
 
 	async setBluetoothCodec(cardName: string, codec: string): Promise<void> {
 		const cleanCard = String(cardName ?? '').replace(/[\r\n\s]/g, '');
 		const cleanCodec = String(codec ?? '').replace(/[\r\n\s]/g, '');
-		if (!cleanCard || !cleanCodec || !this.#usingNativeDaemon || !this.#audioDaemon) return;
-		this.btActiveCodec = { ...this.btActiveCodec, [cleanCard]: cleanCodec };
-		this.#audioDaemon.sendLine(`bt-switch-codec ${cleanCard} ${cleanCodec}`);
+		if (!cleanCard || !cleanCodec) return;
+		const card = this.cards.find((c) => c.name === cleanCard && c.isBluetooth);
+		if (!card) return;
+		await this.setCardProfile(card.index, cleanCodec);
 	}
 
 	setMicMeterActive(active: boolean): void {
@@ -1687,76 +1362,35 @@ class PipeWireAudioProvider implements AudioContract {
 		if (!next) {
 			this.micLevel = 0;
 			this.#micMeterSource = null;
-			if (this.#usingNativeDaemon && this.#audioDaemon) {
-				this.#audioDaemon.sendLine('stop-mic-meter');
-			}
+			this.#send('audio-stop-mic-meter');
 			return;
 		}
-		if (this.#usingNativeDaemon && this.#audioDaemon) {
-			const src = this.defaultSource?.nodeName ?? null;
-			this.#micMeterSource = src;
-			this.#audioDaemon.sendLine(src ? `start-mic-meter ${src}` : 'start-mic-meter');
-		}
+		const src = this.defaultSource?.nodeName ?? null;
+		this.#micMeterSource = src;
+		this.#send(src ? `audio-start-mic-meter ${src}` : 'audio-start-mic-meter');
 	}
 
 	async setNoiseSuppression(enabled: boolean): Promise<void> {
-		if (!this.noiseSuppressionAvailable || !this.#rnnoisePluginPath) return;
+		if (!this.noiseSuppressionAvailable || !this.#rnnoisePluginPath || !this.#pwPrivacyDaemon) return;
 
 		if (!enabled) {
-			const modId = this.#rnnoiseModuleId;
-			const restoreMaster = this.#rnnoiseMasterSource;
-			this.#rnnoiseModuleId = null;
-			this.#rnnoiseMasterSource = null;
-			this.noiseSuppression = false;
-			if (modId !== null) {
-				await this.#unloadPulseModule(modId);
-			}
-			if (restoreMaster) {
-				if (this.#usingNativeDaemon && this.#audioDaemon) {
-					this.#audioDaemon.sendLine(`set-default-source ${restoreMaster}`);
-				} else if (this.#hasPactl()) {
-					await execAsync(['pactl', 'set-default-source', restoreMaster]).catch(() => {});
-				}
-			}
+			const restore = this.#rnnoiseRestoreSource;
+			this.#rnnoiseRestoreSource = null;
+			this.#pendingRnnoiseDefault = false;
+			if (restore) this.#send(`audio-set-default-source ${restore}`);
+			this.#send('audio-set-rnnoise 0');
 			return;
 		}
 
-		if (this.#rnnoiseModuleId !== null) {
-			this.noiseSuppression = true;
-			return;
-		}
+		if (this.noiseSuppression) return;
 
 		const physical =
 			this.sources.find((s) => s.isDefault && s.nodeName !== RNNOISE_SOURCE_NAME) ??
 			this.sources.find((s) => s.nodeName && s.nodeName !== RNNOISE_SOURCE_NAME);
-		const masterName = physical?.nodeName;
-		if (!masterName) return;
-
-		const args = [
-			`source_name=${RNNOISE_SOURCE_NAME}`,
-			`master=${masterName}`,
-			`plugin=${this.#rnnoisePluginPath}`,
-			'label=noise_suppressor_mono',
-			'control=50',
-			'source_properties=device.description="Noise Suppressed Mic"'
-		];
-		const modId = await this.#loadPulseModule('module-ladspa-source', args);
-		if (modId === null) {
-			this.noiseSuppression = false;
-			return;
-		}
-		if (!this.#started) {
-			await this.#unloadPulseModule(modId);
-			return;
-		}
-		this.#rnnoiseModuleId = modId;
-		this.#rnnoiseMasterSource = masterName;
-		this.noiseSuppression = true;
-		if (this.#usingNativeDaemon && this.#audioDaemon) {
-			this.#audioDaemon.sendLine(`set-default-source ${RNNOISE_SOURCE_NAME}`);
-		} else if (this.#hasPactl()) {
-			await execAsync(['pactl', 'set-default-source', RNNOISE_SOURCE_NAME]).catch(() => {});
-		}
+		if (!physical?.nodeName) return;
+		this.#rnnoiseRestoreSource = physical.nodeName;
+		this.#pendingRnnoiseDefault = true;
+		this.#send(`audio-set-rnnoise 1 ${this.#rnnoisePluginPath}`);
 	}
 
 	async setCameraBlocked(blocked: boolean): Promise<void> {
@@ -1786,7 +1420,7 @@ class PipeWireAudioProvider implements AudioContract {
 /** Headless module for PipeWire / PulseAudio audio & privacy (`provides: 'audio'`). */
 export const pipewireModule: ModuleBehavior = {
 	probe(): boolean {
-		return findNativeBinary('audio') !== null || findProgramInPathSync('wpctl') !== null;
+		return findNativeBinary('pw-privacy') !== null;
 	},
 
 	async start(ctx: ModuleContext) {

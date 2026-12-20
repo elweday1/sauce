@@ -8,14 +8,12 @@
 	 */
 	import { useConfigRev } from './config-rev.svelte.ts';
 	import type { AudioContract } from './deps.types.ts';
-	import { animatePopover } from '#ui/motion';
-	import { setup } from '#ui/surface';
-	import { hasBinary } from '#host';
 	import type { ModuleContext } from '#host/types';
 	import {
 		ContextMenu,
 		contextMenuTrigger,
 		MatIcon,
+		PillPopover,
 		truncate,
 		type ContextMenuApi,
 		type ContextMenuItem
@@ -59,7 +57,6 @@
 	const audio = $derived<AudioContract | undefined>(
 		resolvedCtx?.useOptional<AudioContract>('audio') ?? host?.registry?.useOptional<AudioContract>('audio')
 	);
-	const hasPactl = hasBinary('pactl');
 
 	let popOpen = $state(false);
 	let popoverWidget: PopoverLike | null = null;
@@ -102,7 +99,7 @@
 				action: () => void audio.toggleMicMute()
 			},
 			{ id: 'sep1', label: '', separator: true },
-			...(audio.nativeHelperAvailable || hasPactl
+			...(audio.nativeHelperAvailable
 				? [
 						{
 							id: 'mono',
@@ -151,16 +148,6 @@
 		if (popoverWidget?.popdown) popoverWidget.popdown();
 		else popOpen = false;
 	}
-
-	const attachPopover = setup((widget: PopoverLike) => {
-		popoverWidget = widget;
-		queueMicrotask(() => {
-			if (popOpen && popoverWidget === widget) widget.popup?.();
-		});
-		return () => {
-			if (popoverWidget === widget) popoverWidget = null;
-		};
-	});
 </script>
 
 {#if audio}
@@ -187,26 +174,16 @@
 	>
 		<ContextMenu label="Audio quick actions" items={ctxItems} onbind={(api) => (ctxMenu = api)} />
 
-		{#if popOpen}
-			<popover
-				{@attach animatePopover()}
-				{@attach attachPopover}
-				autohide={true}
-				class="shell-popover"
-				position="bottom"
-				has-arrow={false}
-				onclosed={() => (popOpen = false)}
-			>
-				<AudioPanel
-					ctx={resolvedCtx}
-					{host}
-					{config}
-					presentation="popover"
-					active={popOpen}
-					onClose={closePopover}
-				/>
-			</popover>
-		{/if}
+		<PillPopover bind:open={popOpen} onbind={(w) => (popoverWidget = w)}>
+			<AudioPanel
+				ctx={resolvedCtx}
+				{host}
+				{config}
+				presentation="popover"
+				active={popOpen}
+				onClose={closePopover}
+			/>
+		</PillPopover>
 
 		<box spacing={4} valign="center">
 			<MatIcon

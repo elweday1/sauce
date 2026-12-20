@@ -8,8 +8,8 @@
 
 import type { AudioContract, AudioEndpoint } from './deps.types.ts';
 import { defineSettings, owned, type ModuleBehavior, type ModuleContext } from '#host';
-import { classifyDevice } from '#ui';
-import { watchModuleConfig } from './config-rev.svelte.ts';
+import { classifyDevice, useModuleConfig } from '#ui';
+import { bumpConfigRevision } from './config-rev.svelte.ts';
 
 export interface AudioInputConfig {
 	stepPercent?: number;
@@ -149,7 +149,7 @@ export const audioInputModule: ModuleBehavior<AudioInputConfig> = {
 	start(ctx) {
 		activeCtx = ctx;
 		// `stepPercent` is read reactively by the tile/panel through the shared config revision.
-		watchModuleConfig(ctx);
+		useModuleConfig(ctx, { stepPercent: 5 }, bumpConfigRevision);
 		return () => {
 			if (activeCtx === ctx) activeCtx = null;
 		};

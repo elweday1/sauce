@@ -656,10 +656,12 @@ test('addGtkEventListener catches sync throws and async rejections and routes to
 	}
 });
 
-test('audio pipewire-provider dispatches wpctl volume, mute, and default-sink mutations cleanly via #sys/process adapter', async () => {
+test('audio pipewire-provider drives unified pw-privacy libpipewire daemon for snapshot, volume, mute, and default-sink', async () => {
+	const sentLines = [];
+	let daemonOnMessage = null;
+	let daemonOnStart = null;
 	const bundle = await loadBundle(
 		`
-			export { setProcessAdapter, resetProcessAdapter } from '#sys/process';
 			export { hasDbusBus, subscribeDbusSignal } from '#sys/dbus';
 			export { pipewireModule } from './src/modules/audio/pipewire-provider.svelte.ts';
 		`,
@@ -667,13 +669,22 @@ test('audio pipewire-provider dispatches wpctl volume, mute, and default-sink mu
 			setupPlugin(build) {
 				build.onResolve({ filter: /^#host\/native$/ }, () => ({
 					path: '#host/native',
-					namespace: 'stub-host-native-no-bins'
+					namespace: 'stub-host-native-pw-unified'
 				}));
-				build.onLoad({ filter: /.*/, namespace: 'stub-host-native-no-bins' }, () => ({
+				build.onLoad({ filter: /.*/, namespace: 'stub-host-native-pw-unified' }, () => ({
 					contents: `
-						export function findNativeBinary() { return null; }
-						export function spawnNdjsonDaemon() {
-							throw new Error('Unexpected native daemon start in wpctl fallback test');
+						export function findNativeBinary(name) {
+							return name === 'pw-privacy' ? '/fake/pw-privacy' : null;
+						}
+						export function spawnNdjsonDaemon(opts) {
+							globalThis.__pwTestHooks.onStart = opts.onStart ?? null;
+							globalThis.__pwTestHooks.onMessage = opts.onMessage ?? null;
+							opts.onStart?.();
+							return {
+								running: true,
+								sendLine(line) { globalThis.__pwTestHooks.sent.push(line); },
+								stop() { globalThis.__pwTestHooks.stopped = true; }
+							};
 						}
 					`,
 					loader: 'js'
@@ -681,26 +692,11 @@ test('audio pipewire-provider dispatches wpctl volume, mute, and default-sink mu
 			}
 		}
 	);
-	const { pipewireModule, setProcessAdapter, resetProcessAdapter, hasDbusBus, subscribeDbusSignal } = bundle;
+	globalThis.__pwTestHooks = { sent: sentLines, onStart: null, onMessage: null, stopped: false };
+	const { pipewireModule, hasDbusBus, subscribeDbusSignal } = bundle;
 
 	assert.equal(hasDbusBus('system'), false);
 	assert.equal(typeof subscribeDbusSignal('system', { member: 'Test' }, () => {}), 'function');
-
-	const calls = [];
-	setProcessAdapter({
-		async exec(argv) {
-			calls.push([...argv]);
-			if (argv[0] === 'wpctl' && argv[1] === 'get-volume') {
-				return { ok: true, code: 0, stdout: 'Volume: 0.45\n', stderr: '' };
-			}
-			return { ok: true, code: 0, stdout: '', stderr: '' };
-		},
-		spawn() {
-			throw new Error('Unexpected daemon spawn in test');
-		},
-		launchDetached() {},
-		which: () => null
-	});
 
 	let providedAudio = null;
 	try {
@@ -722,7 +718,46 @@ test('audio pipewire-provider dispatches wpctl volume, mute, and default-sink mu
 		});
 
 		try {
+			await Promise.resolve();
+			daemonOnStart = globalThis.__pwTestHooks.onStart;
+			daemonOnMessage = globalThis.__pwTestHooks.onMessage;
 			assert.ok(providedAudio);
+			assert.ok(daemonOnStart && daemonOnMessage);
+			assert.ok(sentLines.includes('audio-subscribe'));
+
+			daemonOnMessage({
+				event: 'audio-snapshot',
+				connected: true,
+				defaultSink: 'alsa_output.test',
+				defaultSource: 'alsa_input.test',
+				sinks: [
+					{
+						id: 10,
+						name: 'alsa_output.test',
+						description: 'Test Speakers',
+						volume: 45,
+						muted: false,
+						channels: 2,
+						corked: false,
+						cardIndex: 1
+					},
+					{
+						id: 42,
+						name: 'alsa_output.hdmi',
+						description: 'HDMI Output',
+						volume: 80,
+						muted: false,
+						channels: 2,
+						corked: false,
+						cardIndex: 2
+					}
+				],
+				sources: [],
+				streams: [],
+				recorders: [],
+				cards: []
+			});
+
 			assert.equal(providedAudio.volume, 45);
 			await providedAudio.setVolume(72);
 			await providedAudio.toggleMute();
@@ -730,21 +765,20 @@ test('audio pipewire-provider dispatches wpctl volume, mute, and default-sink mu
 
 			assert.equal(providedAudio.volume, 72);
 			assert.equal(providedAudio.muted, true);
+			assert.ok(sentLines.includes('audio-set-volume @DEFAULT_SINK@ 72'));
+			assert.ok(sentLines.includes('audio-set-mute @DEFAULT_SINK@ toggle'));
 			assert.ok(
-				calls.some(
-					(argv) =>
-						argv.join(' ') === 'wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 72%'
+				sentLines.some(
+					(line) =>
+						line === 'audio-set-default-sink alsa_output.hdmi' ||
+						line === 'audio-set-default-sink 42'
 				)
 			);
-			assert.ok(
-				calls.some((argv) => argv.join(' ') === 'wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle')
-			);
-			assert.ok(calls.some((argv) => argv.join(' ') === 'wpctl set-default 42'));
 		} finally {
 			stop();
 		}
 	} finally {
-		resetProcessAdapter();
+		delete globalThis.__pwTestHooks;
 	}
 });
 

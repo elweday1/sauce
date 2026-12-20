@@ -9,8 +9,8 @@
  * - 0 Hz event-driven `net.hadess.SensorProxy` (`iio-sensor-proxy`) D-Bus for accelerometer
  *   orientation (`ClaimAccelerometer`/`ReleaseAccelerometer`) and ambient light lux
  *   (`ClaimLight`/`ReleaseLight`), rotating internal displays via optional `'compositor'` provider.
- * - Multi-backend Wayland OSK controller: `sm.puri.OSK0` (`phosh-osk-stevia`/`squeekboard`),
- *   `wvkbd-mobintl`/`wvkbd` (`SIGUSR2` show / `SIGUSR1` hide), and `maliit-keyboard` (`org.maliit.server`).
+ * - Native Sauce OSK controller (`sauce-osk`): routes `showOsk()` / `hideOsk()` via the
+ *   in-process `'osk'` capability and `osk:show` / `osk:hide` / `osk:state` IPC events.
  * - ZERO import-time or constructor side effects; all claims, monitors, and proxies release in `stop()`.
  */
 
@@ -25,31 +25,20 @@ import {
 } from '#sys/dbus';
 import { seat } from '#sys/desktop';
 import { exists, readLink, readText, watch } from '#sys/fs';
-import { exec, spawn, type ChildProcess } from '#sys/process';
+import { spawn, type ChildProcess } from '#sys/process';
 import type { Unsubscribe } from '#sys/types';
 import type { ModuleBehavior, ModuleContext } from '#host';
-import { hasBinary, resolveAnyBinary } from '#host/binaries';
 import { getSharedWmBusClient } from '#ui';
 import { findNativeBinary, listDirNamesAsync } from '#host/native';
 
 interface InputModeProviderConfig {
 	autoRotate?: boolean;
 	tabletMode?: boolean;
-	preferredOsk?: 'sauce-osk' | 'squeekboard' | 'phosh-osk-stevia' | 'wvkbd' | 'maliit';
-	wvkbdArgs?: string[];
 }
 
 const SENSOR_PROXY_NAME = 'net.hadess.SensorProxy';
 const SENSOR_PROXY_PATH = '/net/hadess/SensorProxy';
 const SENSOR_PROXY_IFACE = 'net.hadess.SensorProxy';
-
-const PURI_OSK_NAME = 'sm.puri.OSK0';
-const PURI_OSK_PATH = '/sm/puri/OSK0';
-const PURI_OSK_IFACE = 'sm.puri.OSK0';
-
-const MALIIT_NAME = 'org.maliit.server';
-const MALIIT_PATH = '/org/maliit/server';
-const MALIIT_IFACE = 'org.maliit.Server';
 
 const SENSOR_PROXY_SCHEMA = {
 	methods: {
@@ -63,15 +52,6 @@ const SENSOR_PROXY_SCHEMA = {
 		HasAmbientLight: { type: t.bool },
 		AccelerometerOrientation: { type: t.str },
 		LightLevel: { type: t.f64 }
-	}
-} as const;
-
-const PURI_OSK_SCHEMA = {
-	methods: {
-		SetVisible: { args: [t.bool] }
-	},
-	properties: {
-		Visible: { type: t.bool }
 	}
 } as const;
 
@@ -310,10 +290,6 @@ async function checkDbusNameOwned(bus: 'system' | 'session', name: string): Prom
 	}
 }
 
-function findWvkbdBinary(): string | null {
-	return resolveAnyBinary(['wvkbd-mobintl', 'wvkbd'])?.path ?? null;
-}
-
 class TabletSensorsInputProvider implements InputModeContract {
 	readonly id = 'tablet-sensors';
 	readonly apiVersion = 1 as const;
@@ -354,17 +330,10 @@ class TabletSensorsInputProvider implements InputModeContract {
 	#claimedAccel = false;
 	#claimedLight = false;
 
-	// OSK backends
-	#oskProxy: DbusClient<typeof PURI_OSK_SCHEMA> | null = null;
-	#unwatchPuriOsk: (() => void) | null = null;
-	#unwatchMaliitOsk: (() => void) | null = null;
+	// Native Sauce OSK backend
 	#unsubOskState: Unsubscribe | null = null;
 	#unsubOskEnable: Unsubscribe | null = null;
 	#unsubOskDisable: Unsubscribe | null = null;
-	#wvkbdBinary: string | null = null;
-	#wvkbdProc: ChildProcess | null = null;
-	#wvkbdAlive = false;
-	#wvkbdPending: Promise<void> | null = null;
 
 	constructor(ctx: ModuleContext) {
 		this.#ctx = ctx;
@@ -418,21 +387,12 @@ class TabletSensorsInputProvider implements InputModeContract {
 		this.#sensorProxy?.dispose();
 		this.#sensorProxy = null;
 
-		this.#unwatchPuriOsk?.();
-		this.#unwatchPuriOsk = null;
-		this.#unwatchMaliitOsk?.();
-		this.#unwatchMaliitOsk = null;
 		this.#unsubOskState?.();
 		this.#unsubOskState = null;
 		this.#unsubOskEnable?.();
 		this.#unsubOskEnable = null;
 		this.#unsubOskDisable?.();
 		this.#unsubOskDisable = null;
-		this.#oskProxy?.dispose();
-		this.#oskProxy = null;
-
-		this.#stopManagedWvkbd();
-		this.#wvkbdBinary = null;
 		this.hasAccelerometer = false;
 		this.ambientLux = null;
 		this.oskAvailable = false;
@@ -450,85 +410,15 @@ class TabletSensorsInputProvider implements InputModeContract {
 	}
 
 	async showOsk(): Promise<void> {
-		if (!this.oskAvailable || !this.oskBackend) return;
-
-		if (this.oskBackend === 'sauce-osk') {
-			this.#ctx.emit('osk:show');
-			this.oskVisible = true;
-			return;
-		}
-
-		if (this.oskBackend === 'squeekboard' || this.oskBackend === 'phosh-osk-stevia') {
-			try {
-				await this.#oskProxy?.call('SetVisible', true);
-				this.oskVisible = true;
-			} catch {
-				// ignore
-			}
-			return;
-		}
-
-		if (this.oskBackend === 'wvkbd') {
-			await this.#setWvkbdVisible(true);
-			return;
-		}
-
-		if (this.oskBackend === 'maliit') {
-			try {
-				await callDbusMethod({
-					bus: 'session',
-					name: MALIIT_NAME,
-					path: MALIIT_PATH,
-					iface: MALIIT_IFACE,
-					method: 'Show',
-					timeoutMs: 2000
-				});
-				this.oskVisible = true;
-			} catch {
-				// ignore
-			}
-		}
+		if (!this.oskAvailable || this.oskBackend !== 'sauce-osk') return;
+		this.#ctx.emit('osk:show');
+		this.oskVisible = true;
 	}
 
 	async hideOsk(): Promise<void> {
-		if (!this.oskAvailable || !this.oskBackend) return;
-
-		if (this.oskBackend === 'sauce-osk') {
-			this.#ctx.emit('osk:hide');
-			this.oskVisible = false;
-			return;
-		}
-
-		if (this.oskBackend === 'squeekboard' || this.oskBackend === 'phosh-osk-stevia') {
-			try {
-				await this.#oskProxy?.call('SetVisible', false);
-				this.oskVisible = false;
-			} catch {
-				// ignore
-			}
-			return;
-		}
-
-		if (this.oskBackend === 'wvkbd') {
-			await this.#setWvkbdVisible(false);
-			return;
-		}
-
-		if (this.oskBackend === 'maliit') {
-			try {
-				await callDbusMethod({
-					bus: 'session',
-					name: MALIIT_NAME,
-					path: MALIIT_PATH,
-					iface: MALIIT_IFACE,
-					method: 'Hide',
-					timeoutMs: 2000
-				});
-				this.oskVisible = false;
-			} catch {
-				// ignore
-			}
-		}
+		if (!this.oskAvailable || this.oskBackend !== 'sauce-osk') return;
+		this.#ctx.emit('osk:hide');
+		this.oskVisible = false;
 	}
 
 	async toggleOsk(): Promise<void> {
@@ -989,62 +879,22 @@ class TabletSensorsInputProvider implements InputModeContract {
 	}
 
 	// -------------------------------------------------------------------------
-	// Wayland OSK Controller (`sm.puri.OSK0`, `wvkbd`, `org.maliit.server`)
+	// Native Sauce OSK Controller (`sauce-osk` capability / IPC events)
 	// -------------------------------------------------------------------------
 
 	#setupOskWatchers(seq: number): void {
-		this.#unwatchPuriOsk = watchDbusName(
-			PURI_OSK_NAME,
-			{
-				onAppeared: () => {
-					if (this.#started && this.#runSeq === seq) {
-						void this.#detectOskBackend(seq);
-					}
-				},
-				onVanished: () => {
-					if (
-						this.#started &&
-						this.#runSeq === seq &&
-						(this.oskBackend === 'squeekboard' || this.oskBackend === 'phosh-osk-stevia')
-					) {
-						this.#oskProxy?.dispose();
-						this.#oskProxy = null;
-						void this.#detectOskBackend(seq);
-					}
-				}
-			},
-			'session'
-		);
-
-		this.#unwatchMaliitOsk = watchDbusName(
-			MALIIT_NAME,
-			{
-				onAppeared: () => {
-					if (
-						this.#started &&
-						this.#runSeq === seq &&
-						(!this.oskAvailable || this.#cfg.preferredOsk === 'maliit')
-					) {
-						void this.#detectOskBackend(seq);
-					}
-				},
-				onVanished: () => {
-					if (this.#started && this.#runSeq === seq && this.oskBackend === 'maliit') {
-						void this.#detectOskBackend(seq);
-					}
-				}
-			},
-			'session'
-		);
-
 		this.#unsubOskState?.();
 		this.#unsubOskState = this.#ctx.on('osk:state', (payload) => {
 			if (!this.#started || this.#runSeq !== seq || !payload || typeof payload !== 'object') return;
 			const p = payload as { available?: unknown; visible?: unknown };
-			if (p.available === true && (!this.oskAvailable || this.oskBackend === 'sauce-osk' || !this.#cfg.preferredOsk)) {
+			if (p.available === true) {
 				this.oskAvailable = true;
 				this.oskBackend = 'sauce-osk';
 				if (typeof p.visible === 'boolean') this.oskVisible = p.visible;
+			} else if (p.available === false) {
+				this.oskAvailable = false;
+				this.oskBackend = null;
+				this.oskVisible = false;
 			} else if (this.oskBackend === 'sauce-osk' && typeof p.visible === 'boolean') {
 				this.oskVisible = p.visible;
 			}
@@ -1063,191 +913,17 @@ class TabletSensorsInputProvider implements InputModeContract {
 		});
 	}
 
-	async #detectOskBackend(seq: number): Promise<void> {
-		const trySauceOsk = (): boolean => {
-			if (!this.#ctx.hasCapability?.('osk')) return false;
-			this.#oskProxy?.dispose();
-			this.#oskProxy = null;
-			this.#wvkbdBinary = null;
+	#detectOskBackend(seq: number): Promise<void> {
+		if (!this.#started || this.#runSeq !== seq) return Promise.resolve();
+		if (this.#ctx.hasCapability?.('osk')) {
 			this.oskAvailable = true;
 			this.oskBackend = 'sauce-osk';
-			return true;
-		};
-
-		const tryPuri = async (): Promise<boolean> => {
-			const hasPuriOsk = await checkDbusNameOwned('session', PURI_OSK_NAME);
-			if (!this.#started || this.#runSeq !== seq) return true;
-			if (!hasPuriOsk) return false;
-			const backendName = hasBinary('phosh-osk-stevia')
-				? 'phosh-osk-stevia'
-				: 'squeekboard';
-			this.#wvkbdBinary = null;
-			this.#bindPuriOsk(seq, backendName);
-			return true;
-		};
-
-		const tryWvkbd = (): boolean => {
-			const wvkbdBin = findWvkbdBinary();
-			if (!wvkbdBin) return false;
-			this.#oskProxy?.dispose();
-			this.#oskProxy = null;
-			this.#wvkbdBinary = wvkbdBin;
-			this.oskAvailable = true;
-			this.oskBackend = 'wvkbd';
-			return true;
-		};
-
-		const tryMaliit = async (): Promise<boolean> => {
-			const hasMaliit = await checkDbusNameOwned('session', MALIIT_NAME);
-			if (!this.#started || this.#runSeq !== seq) return true;
-			if (!hasMaliit) return false;
-			this.#oskProxy?.dispose();
-			this.#oskProxy = null;
-			this.#wvkbdBinary = null;
-			this.oskAvailable = true;
-			this.oskBackend = 'maliit';
-			return true;
-		};
-
-		const order: Array<'sauce-osk' | 'puri' | 'wvkbd' | 'maliit'> =
-			this.#cfg.preferredOsk === 'wvkbd'
-				? ['wvkbd', 'sauce-osk', 'puri', 'maliit']
-				: this.#cfg.preferredOsk === 'maliit'
-					? ['maliit', 'sauce-osk', 'puri', 'wvkbd']
-					: this.#cfg.preferredOsk === 'squeekboard' || this.#cfg.preferredOsk === 'phosh-osk-stevia'
-						? ['puri', 'sauce-osk', 'wvkbd', 'maliit']
-						: ['sauce-osk', 'puri', 'wvkbd', 'maliit'];
-
-		for (const candidate of order) {
-			const matched =
-				candidate === 'sauce-osk'
-					? trySauceOsk()
-					: candidate === 'puri'
-						? await tryPuri()
-						: candidate === 'wvkbd'
-							? tryWvkbd()
-							: await tryMaliit();
-			if (matched || !this.#started || this.#runSeq !== seq) return;
+			return Promise.resolve();
 		}
-
-		this.#oskProxy?.dispose();
-		this.#oskProxy = null;
-		this.#wvkbdBinary = null;
 		this.oskAvailable = false;
 		this.oskBackend = null;
 		this.oskVisible = false;
-	}
-
-	#bindPuriOsk(seq: number, backendName: string): void {
-		this.#oskProxy?.dispose();
-		const proxy = createDbusClient(
-			{
-				bus: 'session',
-				name: PURI_OSK_NAME,
-				path: PURI_OSK_PATH,
-				iface: PURI_OSK_IFACE
-			},
-			PURI_OSK_SCHEMA
-		);
-		this.#oskProxy = proxy;
-		this.oskAvailable = true;
-		this.oskBackend = backendName;
-
-		proxy.watchProps((changed) => {
-			if (!this.#started || this.#runSeq !== seq) return;
-			if ('Visible' in changed) {
-				this.oskVisible = Boolean(changed.Visible);
-			}
-		});
-
-		void proxy
-			.getProp('Visible', this.#abortController?.signal)
-			.then((visible) => {
-				if (!this.#started || this.#runSeq !== seq || this.#oskProxy !== proxy) return;
-				this.oskVisible = Boolean(visible);
-			})
-			.catch(() => {
-				// ignore
-			});
-	}
-
-	async #setWvkbdVisible(visible: boolean): Promise<void> {
-		const run = async () => {
-			// If we already manage a live wvkbd process, signal it directly (0 forks!)
-			if (this.#wvkbdProc && this.#wvkbdAlive) {
-				try {
-					this.#wvkbdProc.kill(visible ? 'SIGUSR2' : 'SIGUSR1');
-					this.oskVisible = visible;
-					return;
-				} catch {
-					this.#wvkbdProc = null;
-					this.#wvkbdAlive = false;
-				}
-			}
-
-			const binName = this.#wvkbdBinary?.split('/').pop() ?? 'wvkbd-mobintl';
-
-			// Check if an external wvkbd instance is already running
-			try {
-				const res = await exec(['pkill', visible ? '-USR2' : '-USR1', '-x', binName]);
-				if (res.ok) {
-					this.oskVisible = visible;
-					return;
-				}
-			} catch {
-				// No running external wvkbd process
-			}
-
-			if (!visible || !this.#started) {
-				this.oskVisible = false;
-				return;
-			}
-
-			// Spawn wvkbd cleanly on first show request
-			if (this.#wvkbdBinary && !this.#wvkbdProc) {
-				try {
-					const extraArgs = Array.isArray(this.#cfg.wvkbdArgs)
-						? this.#cfg.wvkbdArgs.map(String)
-						: [];
-					const proc = spawn([this.#wvkbdBinary, ...extraArgs], {
-						stdout: 'ignore',
-						stderr: 'ignore'
-					});
-					void proc.closeStdin().catch(() => {});
-					this.#wvkbdProc = proc;
-					this.#wvkbdAlive = true;
-					this.oskVisible = true;
-					void proc.exited.then(() => {
-						if (this.#wvkbdProc === proc) {
-							this.#wvkbdProc = null;
-							this.#wvkbdAlive = false;
-							this.oskVisible = false;
-						}
-					});
-				} catch {
-					this.oskVisible = false;
-				}
-			}
-		};
-
-		const prev = this.#wvkbdPending ?? Promise.resolve();
-		const next = prev.then(run, run);
-		this.#wvkbdPending = next;
-		try {
-			await next;
-		} finally {
-			if (this.#wvkbdPending === next) {
-				this.#wvkbdPending = null;
-			}
-		}
-	}
-
-	#stopManagedWvkbd(): void {
-		const proc = this.#wvkbdProc;
-		this.#wvkbdProc = null;
-		this.#wvkbdAlive = false;
-		if (!proc) return;
-		proc.kill('SIGTERM');
+		return Promise.resolve();
 	}
 }
 
@@ -1266,11 +942,6 @@ async function probeTabletOrSensorsAvailable(): Promise<boolean> {
 	// 3. Hardware tablet_mode switch or evdev SW_TABLET_MODE present?
 	if ((await findPlatformTabletSwitchPath()) !== null) return true;
 	if (await hasEvdevTabletModeSwitch()) return true;
-
-	// 4. Wayland OSK available?
-	if (findWvkbdBinary() !== null) return true;
-	if (await checkDbusNameOwned('session', PURI_OSK_NAME)) return true;
-	if (await checkDbusNameOwned('session', MALIIT_NAME)) return true;
 
 	return false;
 }

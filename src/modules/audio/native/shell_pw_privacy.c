@@ -40,14 +40,27 @@
 #include <linux/videodev2.h>
 
 #include <pipewire/pipewire.h>
+#include <pipewire/extensions/metadata.h>
+#include <pipewire/impl-module.h>
+#include <spa/param/audio/format-utils.h>
+#include <spa/param/param.h>
+#include <spa/param/profile.h>
+#include <spa/param/props.h>
+#include <spa/param/route.h>
+#include <spa/pod/builder.h>
+#include <spa/pod/iter.h>
+#include <spa/pod/parser.h>
 #include <spa/utils/dict.h>
 #include <spa/utils/hook.h>
 
 #define DEBOUNCE_MS 30LL
+#define AUDIO_DEBOUNCE_MS 40LL
+#define V4L2_SCAN_DEBOUNCE_MS 40LL
 #define MAX_V4L2_LOCKS 16
 #define V4L2_RETRY_MS 25LL
 #define V4L2_RETRY_MAX 40
 #define KILL_GUARD_MS 3000LL
+#define MAX_AUDIO_CHANNELS 32
 
 typedef enum {
     NODE_KIND_CAMERA = 1,
@@ -55,7 +68,96 @@ typedef enum {
     NODE_KIND_CONSUMER = 3,
 } VideoNodeKind;
 
+typedef enum {
+    AUDIO_KIND_SINK = 1,
+    AUDIO_KIND_SOURCE = 2,
+    AUDIO_KIND_STREAM = 3,
+    AUDIO_KIND_RECORDER = 4,
+} AudioNodeKind;
+
 typedef struct App App;
+
+typedef struct AudioNode {
+    App *app;
+    uint32_t id;
+    AudioNodeKind kind;
+    struct pw_proxy *proxy;
+    struct spa_hook node_listener;
+    struct spa_hook proxy_listener;
+    char *name;
+    char *description;
+    char *app_name;
+    char *app_id;
+    char *icon_name;
+    char *media_name;
+    char *form_factor;
+    char *target_object;
+    bool capture_sink;
+    float volume_linear;
+    int volume_pct;
+    uint32_t channels;
+    uint32_t pid;
+    uint32_t card_id;
+    bool muted;
+    bool corked;
+    struct AudioNode *next;
+} AudioNode;
+
+typedef struct AudioLink {
+    uint32_t id;
+    uint32_t output_node_id;
+    uint32_t input_node_id;
+    struct AudioLink *next;
+} AudioLink;
+
+typedef struct AudioProfile {
+    int32_t index;
+    char *name;
+    char *description;
+    uint32_t available; /* enum spa_param_availability */
+    struct AudioProfile *next;
+} AudioProfile;
+
+typedef struct AudioRoute {
+    int32_t index;
+    int32_t device;
+    uint32_t direction; /* enum spa_direction */
+    uint32_t available; /* enum spa_param_availability */
+    char *name;
+    char *description;
+    bool active;
+    struct AudioRoute *next;
+} AudioRoute;
+
+typedef struct AudioActiveRoute {
+    int32_t index;
+    int32_t device;
+    struct AudioActiveRoute *next;
+} AudioActiveRoute;
+
+typedef struct AudioDevice {
+    App *app;
+    uint32_t id;
+    struct pw_proxy *proxy;
+    struct spa_hook device_listener;
+    struct spa_hook proxy_listener;
+    char *name;
+    char *description;
+    char *api;
+    int32_t active_profile_index;
+    char *active_profile_name;
+    bool has_active_profile;
+    int enum_profile_seq;
+    bool has_enum_profile_seq;
+    int enum_route_seq;
+    bool has_enum_route_seq;
+    int active_route_seq;
+    bool has_active_route_seq;
+    AudioProfile *profiles;
+    AudioRoute *routes;
+    AudioActiveRoute *active_routes;
+    struct AudioDevice *next;
+} AudioDevice;
 
 typedef struct VideoNode {
     App *app;
@@ -129,6 +231,7 @@ struct App {
     struct spa_source *stdin_src;
     struct spa_source *inotify_src;
     struct spa_source *debounce_timer;
+    struct spa_source *v4l2_scan_timer;
     struct spa_source *v4l2_retry_timer;
     struct spa_source *kill_guard_timer;
 
@@ -137,6 +240,7 @@ struct App {
 
     VideoNode *nodes;
     VideoLink *links;
+    AudioLink *audio_links;
     BlockedLink *blocked_links;
     V4l2Holder *v4l2_holders;
     V4l2Lock v4l2_locks[MAX_V4L2_LOCKS];
@@ -145,6 +249,32 @@ struct App {
     size_t v4l2_skip_count;
     int v4l2_retry_remaining;
     bool v4l2_needs_lock;
+
+    /* Phase A unified audio tracking (passive until audio-* stdin commands) */
+    struct pw_proxy *audio_meta_proxy;
+    struct spa_hook audio_meta_listener;
+    struct spa_hook audio_meta_proxy_listener;
+    uint32_t audio_meta_id;
+    char *audio_default_sink;
+    char *audio_default_source;
+    AudioNode *audio_nodes;
+    AudioDevice *audio_devices;
+    bool audio_subscribed;
+    struct spa_source *audio_emit_timer;
+    bool audio_emit_pending;
+
+    /* Phase C passive mic level meter & in-process filter-chain modules */
+    struct pw_stream *mic_meter_stream;
+    struct spa_hook mic_meter_listener;
+    int mic_meter_last_pct;
+    int64_t mic_meter_last_emit_ms;
+    int64_t mic_meter_window_start_ms;
+    float mic_meter_ema;
+    double mic_meter_sum_sq;
+    size_t mic_meter_count;
+    uint32_t mic_meter_format;
+    struct pw_impl_module *mono_module;
+    struct pw_impl_module *rnnoise_module;
 
     bool camera_blocked;
     bool camera_kill_guard;
@@ -156,7 +286,7 @@ struct App {
     int exit_code;
 
     char *last_json;
-    char stdin_buf[256];
+    char stdin_buf[1024];
     size_t stdin_len;
 };
 
@@ -535,7 +665,10 @@ static void prune_blocked_links_for_node(App *app, uint32_t node_id) {
 }
 
 static void emit_privacy_snapshot(App *app, bool force);
+static void schedule_audio_emit(App *app);
 static void scan_v4l2_proc_holders(App *app);
+static void schedule_v4l2_scan(App *app);
+static void drain_self_v4l2_inotify(App *app);
 static bool is_video_dev_name(const char *name);
 
 /* ---------- Kernel V4L2 Capture Queue Lock (Zero LED, Zero CPU, Returns -EBUSY) ---------- */
@@ -653,6 +786,7 @@ static bool acquire_v4l2_locks(App *app) {
         }
     }
     closedir(dir);
+    drain_self_v4l2_inotify(app);
     app->v4l2_needs_lock = any_busy;
     return any_busy;
 }
@@ -1121,6 +1255,60 @@ static void schedule_emit(App *app) {
     pw_loop_update_timer(app->pwloop, app->debounce_timer, &value, &zero, false);
 }
 
+static void on_v4l2_scan_timer(void *data, uint64_t expirations) {
+    (void)expirations;
+    App *app = (App *)data;
+    if (!app || app->quitting) return;
+    scan_v4l2_proc_holders(app);
+    schedule_emit(app);
+}
+
+static void schedule_v4l2_scan(App *app) {
+    if (!app || app->quitting || !app->v4l2_scan_timer) return;
+    arm_timer_ms(app, app->v4l2_scan_timer, V4L2_SCAN_DEBOUNCE_MS);
+}
+
+/* Drains self-triggered IN_OPEN / IN_CLOSE / IN_ATTRIB events queued by our own
+ * open()/close() calls inside acquire_v4l2_locks(), while preserving any
+ * hotplug IN_CREATE events for /dev/video*. */
+static void drain_self_v4l2_inotify(App *app) {
+    if (!app || app->inotify_fd < 0) return;
+    char buf[4096] __attribute__((aligned(__alignof__(struct inotify_event))));
+    bool need_scan = false;
+
+    for (;;) {
+        ssize_t len = read(app->inotify_fd, buf, sizeof(buf));
+        if (len < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (len == 0) break;
+
+        const char *ptr = buf;
+        while (ptr < buf + len) {
+            const struct inotify_event *ev = (const struct inotify_event *)ptr;
+            if (ev->wd == app->dev_wd && (ev->mask & IN_CREATE) && ev->len > 0 &&
+                is_video_dev_name(ev->name)) {
+                char dev_path[320];
+                snprintf(dev_path, sizeof(dev_path), "/dev/%s", ev->name);
+                (void)inotify_add_watch(app->inotify_fd, dev_path,
+                                        IN_OPEN | IN_CLOSE | IN_ATTRIB | IN_DELETE_SELF);
+                if (app->camera_blocked || app->camera_kill_guard) {
+                    app->v4l2_needs_lock = true;
+                }
+                need_scan = true;
+            } else if (ev->wd != app->dev_wd && (ev->mask & IN_DELETE_SELF)) {
+                need_scan = true;
+            }
+            ptr += sizeof(struct inotify_event) + ev->len;
+        }
+    }
+
+    if (need_scan) {
+        schedule_v4l2_scan(app);
+    }
+}
+
 /* ---------- PipeWire Node & Link Proxies ---------- */
 
 static void on_node_info(void *data, const struct pw_node_info *info) {
@@ -1244,6 +1432,1438 @@ static const struct pw_proxy_events g_link_proxy_events = {
     .destroy = on_link_proxy_destroy,
 };
 
+/* ---------- Phase A Audio Tracking (Metadata, Nodes, Cubic Volume, Props) ---------- */
+
+static double audio_cbrt(double x) {
+    if (x <= 0.0) return 0.0;
+    double g = x > 1.0 ? x : 1.0;
+    for (int i = 0; i < 40; i++) {
+        double next = (2.0 * g + x / (g * g)) / 3.0;
+        double diff = next - g;
+        if (diff < 0.0) diff = -diff;
+        g = next;
+        if (diff <= 1e-12 * g) break;
+    }
+    return g;
+}
+
+static int audio_linear_to_pct(float linear) {
+    if (linear <= 0.0f) return 0;
+    double pct = audio_cbrt((double)linear) * 100.0;
+    if (pct < 0.0) pct = 0.0;
+    if (pct > 150.0) pct = 150.0;
+    return (int)(pct + 0.5);
+}
+
+static float audio_pct_to_linear(double pct) {
+    if (pct < 0.0) pct = 0.0;
+    if (pct > 150.0) pct = 150.0;
+    double t = pct / 100.0;
+    return (float)(t * t * t);
+}
+
+static bool has_suffix_ci(const char *s, const char *suf) {
+    if (!s || !suf) return false;
+    size_t slen = strlen(s);
+    size_t flen = strlen(suf);
+    if (slen < flen) return false;
+    return str_eq_ci(s + slen - flen, suf);
+}
+
+static bool classify_audio_node(const struct spa_dict *props, AudioNodeKind *out_kind) {
+    if (!props) return false;
+    const char *mc = spa_dict_lookup(props, PW_KEY_MEDIA_CLASS);
+    if (!mc) return false;
+
+    if (strcmp(mc, "Audio/Sink") == 0) {
+        *out_kind = AUDIO_KIND_SINK;
+        return true;
+    }
+    if (strcmp(mc, "Audio/Source") == 0) {
+        const char *name = spa_dict_lookup(props, PW_KEY_NODE_NAME);
+        if (name && has_suffix_ci(name, ".monitor")) return false;
+        *out_kind = AUDIO_KIND_SOURCE;
+        return true;
+    }
+    if (strcmp(mc, "Stream/Output/Audio") == 0) {
+        *out_kind = AUDIO_KIND_STREAM;
+        return true;
+    }
+    if (strcmp(mc, "Stream/Input/Audio") == 0) {
+        const char *name = spa_dict_lookup(props, PW_KEY_NODE_NAME);
+        if (name && strcmp(name, "sauce-audio-mic-meter") == 0) return false;
+        const char *app_name = spa_dict_lookup(props, PW_KEY_APP_NAME);
+        const char *media_name = spa_dict_lookup(props, PW_KEY_MEDIA_NAME);
+        if (app_name && strcmp(app_name, "shell-audio") == 0 &&
+            media_name && strcmp(media_name, "Peak detect") == 0) {
+            return false;
+        }
+        *out_kind = AUDIO_KIND_RECORDER;
+        return true;
+    }
+    return false;
+}
+
+static AudioLink *find_audio_link(const App *app, uint32_t id) {
+    for (AudioLink *l = app->audio_links; l; l = l->next) {
+        if (l->id == id) return l;
+    }
+    return NULL;
+}
+
+static AudioNode *find_audio_node(const App *app, uint32_t id) {
+    for (AudioNode *n = app->audio_nodes; n; n = n->next) {
+        if (n->id == id) return n;
+    }
+    return NULL;
+}
+
+static AudioNode *find_audio_node_by_target(const App *app, const char *target) {
+    if (!target || !target[0]) return NULL;
+    if (strcmp(target, "@DEFAULT_SINK@") == 0) {
+        target = app->audio_default_sink;
+        if (!target || !target[0]) return NULL;
+    } else if (strcmp(target, "@DEFAULT_SOURCE@") == 0) {
+        target = app->audio_default_source;
+        if (!target || !target[0]) return NULL;
+    }
+    uint32_t id = 0;
+    if (parse_u32(target, &id)) {
+        AudioNode *by_id = find_audio_node(app, id);
+        if (by_id) return by_id;
+    }
+    for (AudioNode *n = app->audio_nodes; n; n = n->next) {
+        if (n->name && strcmp(n->name, target) == 0) return n;
+    }
+    return NULL;
+}
+
+static void update_audio_node_props(AudioNode *node, const struct spa_dict *props) {
+    if (!props) return;
+    AudioNodeKind next_kind;
+    if (classify_audio_node(props, &next_kind)) {
+        node->kind = next_kind;
+    }
+    const char *v = spa_dict_lookup(props, PW_KEY_NODE_NAME);
+    if (v) replace_str(&node->name, v);
+    v = spa_dict_lookup(props, PW_KEY_NODE_DESCRIPTION);
+    if (v) replace_str(&node->description, v);
+    v = spa_dict_lookup(props, PW_KEY_APP_NAME);
+    if (v) replace_str(&node->app_name, v);
+    v = spa_dict_lookup(props, PW_KEY_APP_ID);
+    if (v) replace_str(&node->app_id, v);
+    v = spa_dict_lookup(props, PW_KEY_APP_ICON_NAME);
+    if (!v || !v[0]) {
+        v = spa_dict_lookup(props, "node.icon-name");
+    }
+    if (v) replace_str(&node->icon_name, v);
+    v = spa_dict_lookup(props, PW_KEY_MEDIA_NAME);
+    if (v) replace_str(&node->media_name, v);
+    v = spa_dict_lookup(props, "application.process.id");
+    if (!v || !v[0]) {
+        v = spa_dict_lookup(props, "pipewire.sec.pid");
+    }
+    uint32_t parsed_pid = 0;
+    if (v && parse_u32(v, &parsed_pid)) {
+        node->pid = parsed_pid;
+    }
+    v = spa_dict_lookup(props, "device.form-factor");
+    if (v) replace_str(&node->form_factor, v);
+    v = spa_dict_lookup(props, PW_KEY_TARGET_OBJECT);
+    if (!v || !v[0]) v = spa_dict_lookup(props, "node.target");
+    if (v) replace_str(&node->target_object, v);
+    v = spa_dict_lookup(props, "stream.capture.sink");
+    if (v) node->capture_sink = (strcmp(v, "true") == 0 || strcmp(v, "1") == 0);
+    v = spa_dict_lookup(props, "device.id");
+    uint32_t parsed_card = 0;
+    if (v && parse_u32(v, &parsed_card)) {
+        node->card_id = parsed_card;
+    }
+}
+
+static void parse_metadata_name(const char *raw, char *out, size_t cap) {
+    if (cap == 0) return;
+    out[0] = '\0';
+    if (!raw) return;
+    const char *p = raw;
+    while (*p && isspace((unsigned char)*p)) p++;
+    if (*p == '{') {
+        const char *k = strstr(p, "\"name\"");
+        if (!k) return;
+        p = k + 6;
+        while (*p && isspace((unsigned char)*p)) p++;
+        if (*p != ':') return;
+        p++;
+        while (*p && isspace((unsigned char)*p)) p++;
+        if (*p != '"') return;
+        p++;
+        size_t i = 0;
+        while (*p && *p != '"' && i + 1 < cap) {
+            if (*p == '\\' && p[1] != '\0') p++;
+            out[i++] = *p++;
+        }
+        out[i] = '\0';
+        return;
+    }
+    size_t len = strlen(p);
+    while (len > 0 && isspace((unsigned char)p[len - 1])) len--;
+    if (len >= cap) len = cap - 1;
+    memcpy(out, p, len);
+    out[len] = '\0';
+}
+
+static int on_audio_metadata_property(void *data, uint32_t subject,
+                                      const char *key, const char *type,
+                                      const char *value) {
+    (void)subject;
+    (void)type;
+    App *app = (App *)data;
+    if (!key) return 0;
+
+    if (strcmp(key, "default.audio.sink") == 0) {
+        if (!value || !value[0]) {
+            replace_str(&app->audio_default_sink, NULL);
+        } else {
+            char name[256];
+            parse_metadata_name(value, name, sizeof(name));
+            replace_str(&app->audio_default_sink, name[0] ? name : NULL);
+        }
+        schedule_audio_emit(app);
+    } else if (strcmp(key, "default.audio.source") == 0) {
+        if (!value || !value[0]) {
+            replace_str(&app->audio_default_source, NULL);
+        } else {
+            char name[256];
+            parse_metadata_name(value, name, sizeof(name));
+            replace_str(&app->audio_default_source, name[0] ? name : NULL);
+        }
+        schedule_audio_emit(app);
+    }
+    return 0;
+}
+
+static const struct pw_metadata_events g_audio_metadata_events = {
+    PW_VERSION_METADATA_EVENTS,
+    .property = on_audio_metadata_property,
+};
+
+static void on_audio_meta_proxy_removed(void *data) {
+    App *app = (App *)data;
+    if (app->audio_meta_proxy) pw_proxy_destroy(app->audio_meta_proxy);
+}
+
+static void on_audio_meta_proxy_destroy(void *data) {
+    App *app = (App *)data;
+    spa_hook_remove(&app->audio_meta_listener);
+    spa_hook_remove(&app->audio_meta_proxy_listener);
+    app->audio_meta_proxy = NULL;
+    app->audio_meta_id = 0;
+    schedule_audio_emit(app);
+}
+
+static const struct pw_proxy_events g_audio_meta_proxy_events = {
+    PW_VERSION_PROXY_EVENTS,
+    .removed = on_audio_meta_proxy_removed,
+    .destroy = on_audio_meta_proxy_destroy,
+};
+
+static void on_audio_node_info(void *data, const struct pw_node_info *info) {
+    AudioNode *node = (AudioNode *)data;
+    if (!info) return;
+    bool changed = false;
+    bool next_corked = (info->state != PW_NODE_STATE_RUNNING);
+    if (node->corked != next_corked) {
+        node->corked = next_corked;
+        changed = true;
+    }
+    if ((info->change_mask & PW_NODE_CHANGE_MASK_PROPS) && info->props) {
+        update_audio_node_props(node, info->props);
+        changed = true;
+    }
+    if (changed) {
+        schedule_audio_emit(node->app);
+    }
+}
+
+static void on_audio_node_param(void *data, int seq, uint32_t id,
+                                uint32_t index, uint32_t next,
+                                const struct spa_pod *param) {
+    (void)seq;
+    (void)index;
+    (void)next;
+    AudioNode *node = (AudioNode *)data;
+    if (id != SPA_PARAM_Props || !param || !spa_pod_is_object(param)) return;
+
+    const struct spa_pod_object *obj = (const struct spa_pod_object *)param;
+    const struct spa_pod_prop *prop;
+    bool has_channel_vols = false;
+    bool has_fallback_vol = false;
+    float fallback_vol = 0.0f;
+
+    SPA_POD_OBJECT_FOREACH(obj, prop) {
+        if (prop->key == SPA_PROP_channelVolumes && spa_pod_is_array(&prop->value)) {
+            const struct spa_pod_array *arr = (const struct spa_pod_array *)&prop->value;
+            if (arr->body.child.type == SPA_TYPE_Float &&
+                arr->body.child.size == sizeof(float)) {
+                uint32_t n_vals = SPA_POD_ARRAY_N_VALUES(arr);
+                const float *vals = (const float *)SPA_POD_ARRAY_VALUES(arr);
+                if (n_vals > 0 && vals) {
+                    double sum = 0.0;
+                    for (uint32_t i = 0; i < n_vals; i++) {
+                        sum += (double)vals[i];
+                    }
+                    node->channels = n_vals;
+                    node->volume_linear = (float)(sum / (double)n_vals);
+                    node->volume_pct = audio_linear_to_pct(node->volume_linear);
+                    has_channel_vols = true;
+                }
+            }
+        } else if (prop->key == SPA_PROP_volume) {
+            float v = 0.0f;
+            if (spa_pod_get_float(&prop->value, &v) == 0) {
+                fallback_vol = v;
+                has_fallback_vol = true;
+            }
+        } else if (prop->key == SPA_PROP_mute) {
+            bool m = false;
+            if (spa_pod_get_bool(&prop->value, &m) == 0) {
+                node->muted = m;
+            }
+        }
+    }
+
+    if (!has_channel_vols && has_fallback_vol) {
+        node->volume_linear = fallback_vol;
+        node->volume_pct = audio_linear_to_pct(fallback_vol);
+    }
+    schedule_audio_emit(node->app);
+}
+
+static const struct pw_node_events g_audio_node_events = {
+    PW_VERSION_NODE_EVENTS,
+    .info = on_audio_node_info,
+    .param = on_audio_node_param,
+};
+
+static void on_audio_node_proxy_removed(void *data) {
+    AudioNode *node = (AudioNode *)data;
+    if (node->proxy) pw_proxy_destroy(node->proxy);
+}
+
+static void on_audio_node_proxy_destroy(void *data) {
+    AudioNode *node = (AudioNode *)data;
+    App *app = node->app;
+    spa_hook_remove(&node->node_listener);
+    spa_hook_remove(&node->proxy_listener);
+    node->proxy = NULL;
+
+    AudioNode **pp = &app->audio_nodes;
+    while (*pp) {
+        if (*pp == node) {
+            *pp = node->next;
+            break;
+        }
+        pp = &(*pp)->next;
+    }
+    free(node->name);
+    free(node->description);
+    free(node->app_name);
+    free(node->app_id);
+    free(node->icon_name);
+    free(node->media_name);
+    free(node->form_factor);
+    free(node->target_object);
+    free(node);
+    schedule_audio_emit(app);
+}
+
+static const struct pw_proxy_events g_audio_node_proxy_events = {
+    PW_VERSION_PROXY_EVENTS,
+    .removed = on_audio_node_proxy_removed,
+    .destroy = on_audio_node_proxy_destroy,
+};
+
+static const AudioNode *audio_stream_endpoint(const App *app, const AudioNode *n) {
+    bool recorder = (n->kind == AUDIO_KIND_RECORDER);
+    for (const AudioLink *l = app->audio_links; l; l = l->next) {
+        uint32_t peer = recorder ? (l->input_node_id == n->id ? l->output_node_id : 0)
+                                 : (l->output_node_id == n->id ? l->input_node_id : 0);
+        if (!peer) continue;
+        const AudioNode *p = find_audio_node(app, peer);
+        if (p && (p->kind == AUDIO_KIND_SINK || p->kind == AUDIO_KIND_SOURCE)) return p;
+    }
+    if (n->target_object && n->target_object[0]) {
+        const AudioNode *p = find_audio_node_by_target(app, n->target_object);
+        if (p && (p->kind == AUDIO_KIND_SINK || p->kind == AUDIO_KIND_SOURCE)) return p;
+    }
+    return NULL;
+}
+
+static void emit_audio_node_group(FILE *out, const App *app, AudioNodeKind kind, bool is_stream) {
+    fputc('[', out);
+    bool first = true;
+    for (const AudioNode *n = app->audio_nodes; n; n = n->next) {
+        if (n->kind != kind) continue;
+        if (kind == AUDIO_KIND_RECORDER) {
+            if (n->name && strcmp(n->name, "sauce-audio-mic-meter") == 0) continue;
+            if (n->app_name && strcmp(n->app_name, "shell-audio") == 0 &&
+                (!n->media_name || strcmp(n->media_name, "Peak detect") == 0)) {
+                continue;
+            }
+        }
+        if (!first) fputc(',', out);
+        first = false;
+        fprintf(out, "{\"id\":%u,\"name\":", n->id);
+        print_json_str(out, n->name);
+        fputs(",\"description\":", out);
+        print_json_str(out, n->description);
+        fprintf(out, ",\"volume\":%d,\"muted\":%s,\"channels\":%u,\"corked\":%s",
+                n->volume_pct,
+                n->muted ? "true" : "false",
+                n->channels,
+                n->corked ? "true" : "false");
+        if (is_stream) {
+            fputs(",\"appName\":", out);
+            print_json_str(out, n->app_name);
+            fputs(",\"appId\":", out);
+            print_json_str(out, n->app_id);
+            fputs(",\"iconName\":", out);
+            print_json_str(out, n->icon_name);
+            fputs(",\"mediaName\":", out);
+            print_json_str(out, n->media_name);
+            fprintf(out, ",\"audible\":%s", !n->corked ? "true" : "false");
+            const AudioNode *ep = audio_stream_endpoint(app, n);
+            if (ep) fprintf(out, ",\"endpointId\":%u", ep->id);
+            if (kind == AUDIO_KIND_RECORDER) {
+                bool mon = n->capture_sink || (ep && ep->kind == AUDIO_KIND_SINK);
+                fprintf(out, ",\"isMonitor\":%s", mon ? "true" : "false");
+            }
+            if (n->pid > 0) {
+                fprintf(out, ",\"pid\":%u", n->pid);
+            }
+        } else {
+            fprintf(out, ",\"cardIndex\":%u", n->card_id);
+            fputs(",\"formFactor\":", out);
+            print_json_str(out, n->form_factor);
+        }
+        fputc('}', out);
+    }
+    fputc(']', out);
+}
+
+static void emit_audio_cards_array(FILE *out, const App *app);
+
+static void emit_audio_snapshot(App *app) {
+    if (!app) return;
+    fputs("{\"event\":\"audio-snapshot\",\"connected\":", stdout);
+    fputs(app->core ? "true" : "false", stdout);
+    fputs(",\"defaultSink\":", stdout);
+    print_json_str(stdout, app->audio_default_sink);
+    fputs(",\"defaultSource\":", stdout);
+    print_json_str(stdout, app->audio_default_source);
+    fputs(",\"sinks\":", stdout);
+    emit_audio_node_group(stdout, app, AUDIO_KIND_SINK, false);
+    fputs(",\"sources\":", stdout);
+    emit_audio_node_group(stdout, app, AUDIO_KIND_SOURCE, false);
+    fputs(",\"streams\":", stdout);
+    emit_audio_node_group(stdout, app, AUDIO_KIND_STREAM, true);
+    fputs(",\"recorders\":", stdout);
+    emit_audio_node_group(stdout, app, AUDIO_KIND_RECORDER, true);
+    fputs(",\"cards\":", stdout);
+    emit_audio_cards_array(stdout, app);
+    fputs("}\n", stdout);
+    fflush(stdout);
+}
+
+static void on_audio_emit_timer(void *data, uint64_t expirations) {
+    (void)expirations;
+    App *app = (App *)data;
+    if (!app) return;
+    app->audio_emit_pending = false;
+    if (app->quitting || !app->audio_subscribed) return;
+    emit_audio_snapshot(app);
+}
+
+static void schedule_audio_emit(App *app) {
+    if (!app || app->quitting || !app->audio_subscribed || !app->audio_emit_timer) return;
+    app->audio_emit_pending = true;
+    arm_timer_ms(app, app->audio_emit_timer, AUDIO_DEBOUNCE_MS);
+}
+
+static void audio_set_volume(App *app, const char *args) {
+    if (!app || !args) return;
+    while (*args == ' ' || *args == '\t') args++;
+    const char *sp = args;
+    while (*sp && *sp != ' ' && *sp != '\t') sp++;
+    if (sp == args || !*sp) return;
+
+    char target[256];
+    size_t tlen = (size_t)(sp - args);
+    if (tlen >= sizeof(target)) return;
+    memcpy(target, args, tlen);
+    target[tlen] = '\0';
+
+    while (*sp == ' ' || *sp == '\t') sp++;
+    if (!*sp) return;
+
+    errno = 0;
+    char *end = NULL;
+    double pct = strtod(sp, &end);
+    if (errno == ERANGE || end == sp) return;
+    if (pct < 0.0) pct = 0.0;
+    if (pct > 150.0) pct = 150.0;
+
+    AudioNode *node = find_audio_node_by_target(app, target);
+    if (!node || !node->proxy) return;
+
+    uint32_t n_ch = node->channels > 0 ? node->channels : 2;
+    if (n_ch > MAX_AUDIO_CHANNELS) n_ch = MAX_AUDIO_CHANNELS;
+    float linear = audio_pct_to_linear(pct);
+    float vols[MAX_AUDIO_CHANNELS];
+    for (uint32_t i = 0; i < n_ch; i++) vols[i] = linear;
+
+    uint8_t buf[1024];
+    struct spa_pod_builder b = SPA_POD_BUILDER_INIT(buf, sizeof(buf));
+    struct spa_pod_frame f;
+    spa_pod_builder_push_object(&b, &f, SPA_TYPE_OBJECT_Props, SPA_PARAM_Props);
+    spa_pod_builder_prop(&b, SPA_PROP_channelVolumes, 0);
+    spa_pod_builder_array(&b, sizeof(float), SPA_TYPE_Float, n_ch, vols);
+    struct spa_pod *param = spa_pod_builder_pop(&b, &f);
+    if (!param) return;
+
+    pw_node_set_param((struct pw_node *)node->proxy, SPA_PARAM_Props, 0, param);
+    node->volume_linear = linear;
+    node->volume_pct = (int)(pct + 0.5);
+}
+
+static void audio_set_mute(App *app, const char *args) {
+    if (!app || !args) return;
+    while (*args == ' ' || *args == '\t') args++;
+    const char *sp = args;
+    while (*sp && *sp != ' ' && *sp != '\t') sp++;
+    if (sp == args || !*sp) return;
+
+    char target[256];
+    size_t tlen = (size_t)(sp - args);
+    if (tlen >= sizeof(target)) return;
+    memcpy(target, args, tlen);
+    target[tlen] = '\0';
+
+    while (*sp == ' ' || *sp == '\t') sp++;
+    if (!*sp) return;
+
+    AudioNode *node = find_audio_node_by_target(app, target);
+    if (!node || !node->proxy) return;
+
+    bool next_muted = node->muted;
+    if (strcmp(sp, "1") == 0 || str_eq_ci(sp, "true")) {
+        next_muted = true;
+    } else if (strcmp(sp, "0") == 0 || str_eq_ci(sp, "false")) {
+        next_muted = false;
+    } else if (str_eq_ci(sp, "toggle")) {
+        next_muted = !node->muted;
+    } else {
+        return;
+    }
+
+    uint8_t buf[256];
+    struct spa_pod_builder b = SPA_POD_BUILDER_INIT(buf, sizeof(buf));
+    struct spa_pod *param = spa_pod_builder_add_object(
+        &b, SPA_TYPE_OBJECT_Props, SPA_PARAM_Props,
+        SPA_PROP_mute, SPA_POD_Bool(next_muted));
+    if (!param) return;
+
+    pw_node_set_param((struct pw_node *)node->proxy, SPA_PARAM_Props, 0, param);
+    node->muted = next_muted;
+}
+
+/* ---------- Phase B Audio Devices, Cards, Routing & Metadata Control ---------- */
+
+static const char *spa_avail_str(uint32_t avail) {
+    switch (avail) {
+        case SPA_PARAM_AVAILABILITY_yes: return "yes";
+        case SPA_PARAM_AVAILABILITY_no:  return "no";
+        default:                         return "unknown";
+    }
+}
+
+static const char *spa_dir_str(uint32_t dir) {
+    switch (dir) {
+        case SPA_DIRECTION_INPUT:  return "input";
+        case SPA_DIRECTION_OUTPUT: return "output";
+        default:                   return "unknown";
+    }
+}
+
+static bool json_escape_buf(char *dst, size_t cap, const char *src) {
+    if (!dst || cap == 0 || !src) return false;
+    size_t pos = 0;
+    for (const unsigned char *p = (const unsigned char *)src; *p; p++) {
+        const char *esc = NULL;
+        char ubuf[7];
+        switch (*p) {
+            case '"':  esc = "\\\""; break;
+            case '\\': esc = "\\\\"; break;
+            case '\b': esc = "\\b";  break;
+            case '\f': esc = "\\f";  break;
+            case '\n': esc = "\\n";  break;
+            case '\r': esc = "\\r";  break;
+            case '\t': esc = "\\t";  break;
+            default:
+                if (*p < 0x20) {
+                    snprintf(ubuf, sizeof(ubuf), "\\u%04x", *p);
+                    esc = ubuf;
+                }
+                break;
+        }
+        if (esc) {
+            size_t elen = strlen(esc);
+            if (pos + elen >= cap) return false;
+            memcpy(dst + pos, esc, elen);
+            pos += elen;
+        } else {
+            if (pos + 1 >= cap) return false;
+            dst[pos++] = (char)*p;
+        }
+    }
+    dst[pos] = '\0';
+    return true;
+}
+
+static bool split_two_args(const char *args, char *a, size_t a_cap, char *b, size_t b_cap) {
+    if (!args || !a || !b || a_cap == 0 || b_cap == 0) return false;
+    while (*args == ' ' || *args == '\t') args++;
+    const char *sp = args;
+    while (*sp && *sp != ' ' && *sp != '\t') sp++;
+    if (sp == args || !*sp) return false;
+    size_t alen = (size_t)(sp - args);
+    if (alen >= a_cap) return false;
+    memcpy(a, args, alen);
+    a[alen] = '\0';
+
+    while (*sp == ' ' || *sp == '\t') sp++;
+    if (!*sp) return false;
+    size_t blen = strlen(sp);
+    while (blen > 0 && (sp[blen - 1] == ' ' || sp[blen - 1] == '\t' || sp[blen - 1] == '\r')) {
+        blen--;
+    }
+    if (blen == 0 || blen >= b_cap) return false;
+    memcpy(b, sp, blen);
+    b[blen] = '\0';
+    return true;
+}
+
+static bool parse_i32(const char *s, int32_t *out) {
+    if (!s || !s[0]) return false;
+    errno = 0;
+    char *end = NULL;
+    long v = strtol(s, &end, 10);
+    if (errno == ERANGE || end == s || *end != '\0' || v < INT32_MIN || v > INT32_MAX) return false;
+    *out = (int32_t)v;
+    return true;
+}
+
+static void free_audio_profiles(AudioProfile *list) {
+    while (list) {
+        AudioProfile *next = list->next;
+        free(list->name);
+        free(list->description);
+        free(list);
+        list = next;
+    }
+}
+
+static void free_audio_routes(AudioRoute *list) {
+    while (list) {
+        AudioRoute *next = list->next;
+        free(list->name);
+        free(list->description);
+        free(list);
+        list = next;
+    }
+}
+
+static void free_audio_active_routes(AudioActiveRoute *list) {
+    while (list) {
+        AudioActiveRoute *next = list->next;
+        free(list);
+        list = next;
+    }
+}
+
+static void sync_device_active_routes(AudioDevice *dev) {
+    for (AudioRoute *r = dev->routes; r; r = r->next) {
+        bool act = false;
+        for (AudioActiveRoute *ar = dev->active_routes; ar; ar = ar->next) {
+            if (ar->index == r->index && ar->device == r->device) {
+                act = true;
+                break;
+            }
+        }
+        r->active = act;
+    }
+}
+
+static AudioDevice *find_audio_device(const App *app, uint32_t id) {
+    for (AudioDevice *d = app->audio_devices; d; d = d->next) {
+        if (d->id == id) return d;
+    }
+    return NULL;
+}
+
+static AudioDevice *find_audio_device_by_target(const App *app, const char *target) {
+    if (!target || !target[0]) return NULL;
+    uint32_t id = 0;
+    if (parse_u32(target, &id)) {
+        AudioDevice *by_id = find_audio_device(app, id);
+        if (by_id) return by_id;
+    }
+    for (AudioDevice *d = app->audio_devices; d; d = d->next) {
+        if (d->name && strcmp(d->name, target) == 0) return d;
+    }
+    return NULL;
+}
+
+static void update_audio_device_props(AudioDevice *dev, const struct spa_dict *props) {
+    if (!props) return;
+    const char *v = spa_dict_lookup(props, PW_KEY_DEVICE_NAME);
+    if (v) replace_str(&dev->name, v);
+    v = spa_dict_lookup(props, PW_KEY_DEVICE_DESCRIPTION);
+    if (v) replace_str(&dev->description, v);
+    v = spa_dict_lookup(props, PW_KEY_DEVICE_API);
+    if (v) replace_str(&dev->api, v);
+}
+
+static void on_audio_device_info(void *data, const struct pw_device_info *info) {
+    AudioDevice *dev = (AudioDevice *)data;
+    if (!info) return;
+    if ((info->change_mask & PW_DEVICE_CHANGE_MASK_PROPS) && info->props) {
+        update_audio_device_props(dev, info->props);
+        schedule_audio_emit(dev->app);
+    }
+}
+
+static void on_audio_device_param(void *data, int seq, uint32_t id,
+                                  uint32_t index, uint32_t next,
+                                  const struct spa_pod *param) {
+    (void)index;
+    (void)next;
+    AudioDevice *dev = (AudioDevice *)data;
+    if (!param || !spa_pod_is_object(param)) return;
+    const struct spa_pod_object *obj = (const struct spa_pod_object *)param;
+    const struct spa_pod_prop *prop;
+
+    if (id == SPA_PARAM_Profile) {
+        int32_t prof_idx = -1;
+        const char *prof_name = NULL;
+        SPA_POD_OBJECT_FOREACH(obj, prop) {
+            if (prop->key == SPA_PARAM_PROFILE_index) {
+                (void)spa_pod_get_int(&prop->value, &prof_idx);
+            } else if (prop->key == SPA_PARAM_PROFILE_name) {
+                (void)spa_pod_get_string(&prop->value, &prof_name);
+            }
+        }
+        if (prof_idx >= 0) {
+            dev->active_profile_index = prof_idx;
+            dev->has_active_profile = true;
+            replace_str(&dev->active_profile_name, prof_name);
+            schedule_audio_emit(dev->app);
+        }
+        return;
+    }
+
+    if (id == SPA_PARAM_EnumProfile) {
+        if (!dev->has_enum_profile_seq || dev->enum_profile_seq != seq) {
+            free_audio_profiles(dev->profiles);
+            dev->profiles = NULL;
+            dev->enum_profile_seq = seq;
+            dev->has_enum_profile_seq = true;
+        }
+        int32_t prof_idx = -1;
+        const char *prof_name = NULL;
+        const char *prof_desc = NULL;
+        uint32_t avail = SPA_PARAM_AVAILABILITY_unknown;
+        SPA_POD_OBJECT_FOREACH(obj, prop) {
+            if (prop->key == SPA_PARAM_PROFILE_index) {
+                (void)spa_pod_get_int(&prop->value, &prof_idx);
+            } else if (prop->key == SPA_PARAM_PROFILE_name) {
+                (void)spa_pod_get_string(&prop->value, &prof_name);
+            } else if (prop->key == SPA_PARAM_PROFILE_description) {
+                (void)spa_pod_get_string(&prop->value, &prof_desc);
+            } else if (prop->key == SPA_PARAM_PROFILE_available) {
+                (void)spa_pod_get_id(&prop->value, &avail);
+            }
+        }
+        if (prof_idx < 0) return;
+        AudioProfile *p = NULL;
+        for (AudioProfile *cur = dev->profiles; cur; cur = cur->next) {
+            if (cur->index == prof_idx) {
+                p = cur;
+                break;
+            }
+        }
+        if (!p) {
+            p = (AudioProfile *)calloc(1, sizeof(AudioProfile));
+            if (!p) return;
+            p->index = prof_idx;
+            AudioProfile **pp = &dev->profiles;
+            while (*pp) pp = &(*pp)->next;
+            *pp = p;
+        }
+        replace_str(&p->name, prof_name);
+        replace_str(&p->description, prof_desc);
+        p->available = avail;
+        schedule_audio_emit(dev->app);
+        return;
+    }
+
+    if (id == SPA_PARAM_EnumRoute) {
+        if (!dev->has_enum_route_seq || dev->enum_route_seq != seq) {
+            free_audio_routes(dev->routes);
+            dev->routes = NULL;
+            dev->enum_route_seq = seq;
+            dev->has_enum_route_seq = true;
+        }
+        int32_t r_idx = -1;
+        int32_t r_dev = 0;
+        uint32_t r_dir = SPA_DIRECTION_OUTPUT;
+        uint32_t r_avail = SPA_PARAM_AVAILABILITY_unknown;
+        const char *r_name = NULL;
+        const char *r_desc = NULL;
+        SPA_POD_OBJECT_FOREACH(obj, prop) {
+            if (prop->key == SPA_PARAM_ROUTE_index) {
+                (void)spa_pod_get_int(&prop->value, &r_idx);
+            } else if (prop->key == SPA_PARAM_ROUTE_device) {
+                (void)spa_pod_get_int(&prop->value, &r_dev);
+            } else if (prop->key == SPA_PARAM_ROUTE_direction) {
+                (void)spa_pod_get_id(&prop->value, &r_dir);
+            } else if (prop->key == SPA_PARAM_ROUTE_available) {
+                (void)spa_pod_get_id(&prop->value, &r_avail);
+            } else if (prop->key == SPA_PARAM_ROUTE_name) {
+                (void)spa_pod_get_string(&prop->value, &r_name);
+            } else if (prop->key == SPA_PARAM_ROUTE_description) {
+                (void)spa_pod_get_string(&prop->value, &r_desc);
+            }
+        }
+        if (r_idx < 0) return;
+        AudioRoute *r = NULL;
+        for (AudioRoute *cur = dev->routes; cur; cur = cur->next) {
+            if (cur->index == r_idx && cur->device == r_dev) {
+                r = cur;
+                break;
+            }
+        }
+        if (!r) {
+            r = (AudioRoute *)calloc(1, sizeof(AudioRoute));
+            if (!r) return;
+            r->index = r_idx;
+            r->device = r_dev;
+            AudioRoute **pp = &dev->routes;
+            while (*pp) pp = &(*pp)->next;
+            *pp = r;
+        }
+        r->direction = r_dir;
+        r->available = r_avail;
+        replace_str(&r->name, r_name);
+        replace_str(&r->description, r_desc);
+        sync_device_active_routes(dev);
+        schedule_audio_emit(dev->app);
+        return;
+    }
+
+    if (id == SPA_PARAM_Route) {
+        if (!dev->has_active_route_seq || dev->active_route_seq != seq) {
+            free_audio_active_routes(dev->active_routes);
+            dev->active_routes = NULL;
+            dev->active_route_seq = seq;
+            dev->has_active_route_seq = true;
+        }
+        int32_t r_idx = -1;
+        int32_t r_dev = 0;
+        SPA_POD_OBJECT_FOREACH(obj, prop) {
+            if (prop->key == SPA_PARAM_ROUTE_index) {
+                (void)spa_pod_get_int(&prop->value, &r_idx);
+            } else if (prop->key == SPA_PARAM_ROUTE_device) {
+                (void)spa_pod_get_int(&prop->value, &r_dev);
+            }
+        }
+        if (r_idx < 0) return;
+        bool exists = false;
+        for (AudioActiveRoute *ar = dev->active_routes; ar; ar = ar->next) {
+            if (ar->index == r_idx && ar->device == r_dev) {
+                exists = true;
+                break;
+            }
+        }
+        if (!exists) {
+            AudioActiveRoute *ar = (AudioActiveRoute *)calloc(1, sizeof(AudioActiveRoute));
+            if (ar) {
+                ar->index = r_idx;
+                ar->device = r_dev;
+                ar->next = dev->active_routes;
+                dev->active_routes = ar;
+            }
+        }
+        sync_device_active_routes(dev);
+        schedule_audio_emit(dev->app);
+    }
+}
+
+static const struct pw_device_events g_audio_device_events = {
+    PW_VERSION_DEVICE_EVENTS,
+    .info = on_audio_device_info,
+    .param = on_audio_device_param,
+};
+
+static void on_audio_device_proxy_removed(void *data) {
+    AudioDevice *dev = (AudioDevice *)data;
+    if (dev->proxy) pw_proxy_destroy(dev->proxy);
+}
+
+static void on_audio_device_proxy_destroy(void *data) {
+    AudioDevice *dev = (AudioDevice *)data;
+    App *app = dev->app;
+    spa_hook_remove(&dev->device_listener);
+    spa_hook_remove(&dev->proxy_listener);
+    dev->proxy = NULL;
+
+    AudioDevice **pp = &app->audio_devices;
+    while (*pp) {
+        if (*pp == dev) {
+            *pp = dev->next;
+            break;
+        }
+        pp = &(*pp)->next;
+    }
+    free(dev->name);
+    free(dev->description);
+    free(dev->api);
+    free(dev->active_profile_name);
+    free_audio_profiles(dev->profiles);
+    free_audio_routes(dev->routes);
+    free_audio_active_routes(dev->active_routes);
+    free(dev);
+    schedule_audio_emit(app);
+}
+
+static const struct pw_proxy_events g_audio_device_proxy_events = {
+    PW_VERSION_PROXY_EVENTS,
+    .removed = on_audio_device_proxy_removed,
+    .destroy = on_audio_device_proxy_destroy,
+};
+
+static void emit_audio_cards_array(FILE *out, const App *app) {
+    fputc('[', out);
+    bool first_dev = true;
+    for (const AudioDevice *d = app->audio_devices; d; d = d->next) {
+        if (!first_dev) fputc(',', out);
+        first_dev = false;
+        bool is_bt = (d->api && strcmp(d->api, "bluez5") == 0);
+        fprintf(out, "{\"id\":%u,\"name\":", d->id);
+        print_json_str(out, d->name);
+        fputs(",\"description\":", out);
+        print_json_str(out, d->description);
+        fputs(",\"api\":", out);
+        print_json_str(out, d->api);
+        fprintf(out, ",\"isBluetooth\":%s,\"activeProfileIndex\":%d,\"activeProfileName\":",
+                is_bt ? "true" : "false",
+                d->has_active_profile ? d->active_profile_index : -1);
+        print_json_str(out, d->active_profile_name);
+
+        fputs(",\"profiles\":[", out);
+        bool first_p = true;
+        for (const AudioProfile *p = d->profiles; p; p = p->next) {
+            if (!first_p) fputc(',', out);
+            first_p = false;
+            fprintf(out, "{\"index\":%d,\"name\":", p->index);
+            print_json_str(out, p->name);
+            fputs(",\"description\":", out);
+            print_json_str(out, p->description);
+            fputs(",\"available\":", out);
+            print_json_str(out, spa_avail_str(p->available));
+            fputc('}', out);
+        }
+        fputs("],\"routes\":[", out);
+        bool first_r = true;
+        for (const AudioRoute *r = d->routes; r; r = r->next) {
+            if (!first_r) fputc(',', out);
+            first_r = false;
+            fprintf(out, "{\"index\":%d,\"name\":", r->index);
+            print_json_str(out, r->name);
+            fputs(",\"description\":", out);
+            print_json_str(out, r->description);
+            fputs(",\"direction\":", out);
+            print_json_str(out, spa_dir_str(r->direction));
+            fprintf(out, ",\"device\":%d,\"available\":", r->device);
+            print_json_str(out, spa_avail_str(r->available));
+            fprintf(out, ",\"active\":%s}", r->active ? "true" : "false");
+        }
+        fputs("]}", out);
+    }
+    fputc(']', out);
+}
+
+static void emit_audio_cards(App *app) {
+    if (!app) return;
+    fputs("{\"event\":\"audio-cards\",\"cards\":", stdout);
+    emit_audio_cards_array(stdout, app);
+    fputs("}\n", stdout);
+    fflush(stdout);
+}
+
+static void audio_set_default_node(App *app, const char *args,
+                                   AudioNodeKind kind, const char *meta_key) {
+    if (!app || !app->audio_meta_proxy || !args) return;
+    while (*args == ' ' || *args == '\t') args++;
+    if (!*args) return;
+
+    char target[256];
+    size_t len = strlen(args);
+    while (len > 0 && (args[len - 1] == ' ' || args[len - 1] == '\t' || args[len - 1] == '\r')) {
+        len--;
+    }
+    if (len == 0 || len >= sizeof(target)) return;
+    memcpy(target, args, len);
+    target[len] = '\0';
+
+    const char *node_name = target;
+    AudioNode *node = find_audio_node_by_target(app, target);
+    if (node) {
+        if (node->kind != kind) return;
+        if (node->name && node->name[0]) node_name = node->name;
+    }
+
+    char escaped[512];
+    if (!json_escape_buf(escaped, sizeof(escaped), node_name)) return;
+    char json_val[540];
+    int n = snprintf(json_val, sizeof(json_val), "{\"name\":\"%s\"}", escaped);
+    if (n <= 0 || (size_t)n >= sizeof(json_val)) return;
+
+    pw_metadata_set_property((struct pw_metadata *)app->audio_meta_proxy,
+                             PW_ID_CORE, meta_key, "Spa:String:JSON", json_val);
+}
+
+static void audio_move_node(App *app, const char *args,
+                            AudioNodeKind stream_kind, AudioNodeKind dest_kind) {
+    if (!app || !app->audio_meta_proxy || !args) return;
+    char stream_arg[256];
+    char dest_arg[256];
+    if (!split_two_args(args, stream_arg, sizeof(stream_arg), dest_arg, sizeof(dest_arg))) {
+        return;
+    }
+
+    AudioNode *stream = find_audio_node_by_target(app, stream_arg);
+    if (!stream || stream->kind != stream_kind) return;
+
+    AudioNode *dest = find_audio_node_by_target(app, dest_arg);
+    if (dest && dest->kind != dest_kind) return;
+
+    const char *dest_val = (dest && dest->name && dest->name[0]) ? dest->name : dest_arg;
+    char escaped[512];
+    if (!json_escape_buf(escaped, sizeof(escaped), dest_val)) return;
+    char json_val[520];
+    int n = snprintf(json_val, sizeof(json_val), "\"%s\"", escaped);
+    if (n <= 0 || (size_t)n >= sizeof(json_val)) return;
+
+    pw_metadata_set_property((struct pw_metadata *)app->audio_meta_proxy,
+                             stream->id, "target.object", "Spa:String:JSON", json_val);
+}
+
+static void audio_set_card_profile(App *app, const char *args) {
+    if (!app || !args) return;
+    char dev_arg[256];
+    char prof_arg[256];
+    if (!split_two_args(args, dev_arg, sizeof(dev_arg), prof_arg, sizeof(prof_arg))) {
+        return;
+    }
+
+    AudioDevice *dev = find_audio_device_by_target(app, dev_arg);
+    if (!dev || !dev->proxy) return;
+
+    int32_t prof_idx = -1;
+    if (!parse_i32(prof_arg, &prof_idx) || prof_idx < 0) {
+        for (const AudioProfile *p = dev->profiles; p; p = p->next) {
+            if (p->name && strcmp(p->name, prof_arg) == 0) {
+                prof_idx = p->index;
+                break;
+            }
+        }
+    }
+    if (prof_idx < 0) return;
+
+    uint8_t buf[256];
+    struct spa_pod_builder b = SPA_POD_BUILDER_INIT(buf, sizeof(buf));
+    struct spa_pod *param = spa_pod_builder_add_object(
+        &b, SPA_TYPE_OBJECT_ParamProfile, SPA_PARAM_Profile,
+        SPA_PARAM_PROFILE_index, SPA_POD_Int(prof_idx),
+        SPA_PARAM_PROFILE_save, SPA_POD_Bool(true));
+    if (!param) return;
+
+    pw_device_set_param((struct pw_device *)dev->proxy, SPA_PARAM_Profile, 0, param);
+}
+
+static void audio_set_port(App *app, const char *args) {
+    if (!app || !args) return;
+    char dev_arg[256];
+    char route_arg[256];
+    if (!split_two_args(args, dev_arg, sizeof(dev_arg), route_arg, sizeof(route_arg))) {
+        return;
+    }
+
+    AudioDevice *dev = find_audio_device_by_target(app, dev_arg);
+    if (!dev || !dev->proxy) return;
+
+    const AudioRoute *route = NULL;
+    int32_t r_idx = -1;
+    if (parse_i32(route_arg, &r_idx) && r_idx >= 0) {
+        for (const AudioRoute *r = dev->routes; r; r = r->next) {
+            if (r->index == r_idx) {
+                route = r;
+                break;
+            }
+        }
+    }
+    if (!route) {
+        for (const AudioRoute *r = dev->routes; r; r = r->next) {
+            if (r->name && strcmp(r->name, route_arg) == 0) {
+                route = r;
+                break;
+            }
+        }
+    }
+    if (!route) return;
+
+    uint8_t buf[256];
+    struct spa_pod_builder b = SPA_POD_BUILDER_INIT(buf, sizeof(buf));
+    struct spa_pod *param = spa_pod_builder_add_object(
+        &b, SPA_TYPE_OBJECT_ParamRoute, SPA_PARAM_Route,
+        SPA_PARAM_ROUTE_index, SPA_POD_Int(route->index),
+        SPA_PARAM_ROUTE_device, SPA_POD_Int(route->device),
+        SPA_PARAM_ROUTE_save, SPA_POD_Bool(true));
+    if (!param) return;
+
+    pw_device_set_param((struct pw_device *)dev->proxy, SPA_PARAM_Route, 0, param);
+}
+
+/* ---------- Phase C: Mic Level Meter & Filter-Chain Toggles ---------- */
+
+#define MIC_METER_MIN_INTERVAL_MS 50LL
+
+static int64_t now_monotonic_ms(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+    return (int64_t)ts.tv_sec * 1000LL + (int64_t)(ts.tv_nsec / 1000000LL);
+}
+
+static double audio_sqrt(double x) {
+    if (x <= 0.0) return 0.0;
+    double g = x > 1.0 ? x : 1.0;
+    for (int i = 0; i < 24; i++) {
+        double next = 0.5 * (g + x / g);
+        double diff = next - g;
+        if (diff < 0.0) diff = -diff;
+        g = next;
+        if (diff <= 1e-9 * g) break;
+    }
+    return g;
+}
+
+/* libm-free log2 approximation (accurate to ~0.01, ample for a level meter). */
+static float audio_log2f(float x) {
+    if (!(x > 0.0f)) return -100.0f;
+    uint32_t bits;
+    memcpy(&bits, &x, sizeof(bits));
+    int e = (int)((bits >> 23) & 0xffu) - 127;
+    bits = (bits & 0x007fffffu) | 0x3f800000u;
+    float m;
+    memcpy(&m, &bits, sizeof(m));
+    return (float)e + (-0.34484843f * m + 2.02466578f) * m - 0.67487759f;
+}
+
+static void on_mic_meter_param_changed(void *userdata, uint32_t id, const struct spa_pod *param) {
+    App *app = (App *)userdata;
+    if (!app || !param || id != SPA_PARAM_Format) return;
+    struct spa_audio_info info;
+    memset(&info, 0, sizeof(info));
+    if (spa_format_parse(param, &info.media_type, &info.media_subtype) < 0) return;
+    if (info.media_type != SPA_MEDIA_TYPE_audio || info.media_subtype != SPA_MEDIA_SUBTYPE_raw) return;
+    if (spa_format_audio_raw_parse(param, &info.info.raw) < 0) return;
+    app->mic_meter_format = info.info.raw.format;
+}
+
+static void on_mic_meter_process(void *userdata) {
+    App *app = (App *)userdata;
+    if (!app || !app->mic_meter_stream) return;
+
+    struct pw_buffer *b = pw_stream_dequeue_buffer(app->mic_meter_stream);
+    if (!b) return;
+
+    double sum_sq = 0.0;
+    size_t valid_count = 0;
+    struct spa_buffer *buf = b->buffer;
+    if (buf && buf->n_datas > 0) {
+        struct spa_data *d = &buf->datas[0];
+        if (d->data != NULL && d->chunk != NULL && d->maxsize > 0 &&
+            d->chunk->size > 0 && d->chunk->offset < d->maxsize) {
+            uint32_t offset = d->chunk->offset;
+            uint32_t size = d->chunk->size;
+            uint32_t avail = d->maxsize - offset;
+            if (size > avail) size = avail;
+            const uint8_t *bytes = (const uint8_t *)d->data + offset;
+            if (app->mic_meter_format == SPA_AUDIO_FORMAT_S16) {
+                size_t count = size / sizeof(int16_t);
+                for (size_t i = 0; i < count; i++) {
+                    int16_t s = 0;
+                    memcpy(&s, bytes + i * sizeof(int16_t), sizeof(int16_t));
+                    double v = (double)s / 32768.0;
+                    sum_sq += v * v;
+                    valid_count++;
+                }
+            } else {
+                size_t count = size / sizeof(float);
+                for (size_t i = 0; i < count; i++) {
+                    float v = 0.0f;
+                    memcpy(&v, bytes + i * sizeof(float), sizeof(float));
+                    if (!(v == v) || (v - v) != 0.0f) continue;
+                    if (v > 1.5f || v < -1.5f) continue;
+                    if (v > 1.0f) v = 1.0f;
+                    if (v < -1.0f) v = -1.0f;
+                    sum_sq += (double)v * (double)v;
+                    valid_count++;
+                }
+            }
+        }
+    }
+    pw_stream_queue_buffer(app->mic_meter_stream, b);
+
+    app->mic_meter_sum_sq += sum_sq;
+    app->mic_meter_count += valid_count;
+
+    /* Integrate RMS over a whole emit window (not per quantum) so 20 Hz sampling does not alias
+     * the per-buffer ripple of speech, then map to a perceptual dB scale (-60..0 dBFS). */
+    int64_t now_ms = now_monotonic_ms();
+    if (app->mic_meter_last_emit_ms == 0 && app->mic_meter_window_start_ms == 0) {
+        app->mic_meter_window_start_ms = now_ms;
+    }
+    if (now_ms - app->mic_meter_window_start_ms < MIC_METER_MIN_INTERVAL_MS) return;
+    app->mic_meter_window_start_ms = now_ms;
+
+    float rms = app->mic_meter_count > 0
+                    ? (float)audio_sqrt(app->mic_meter_sum_sq / (double)app->mic_meter_count)
+                    : 0.0f;
+    app->mic_meter_sum_sq = 0.0;
+    app->mic_meter_count = 0;
+    if (!(rms == rms) || (rms - rms) != 0.0f || rms < 0.0f) rms = 0.0f;
+    if (rms > 1.0f) rms = 1.0f;
+
+    float level = 0.0f;
+    if (rms > 0.001f) {
+        level = (6.0206f * audio_log2f(rms) + 60.0f) / 60.0f;
+        if (level < 0.0f) level = 0.0f;
+        if (level > 1.0f) level = 1.0f;
+    }
+    float alpha = level > app->mic_meter_ema ? 0.7f : 0.3f;
+    app->mic_meter_ema += (level - app->mic_meter_ema) * alpha;
+    if (app->mic_meter_ema < 0.01f) app->mic_meter_ema = 0.0f;
+
+    int pct = (int)(app->mic_meter_ema * 100.0f + 0.5f);
+    if (pct < 0) pct = 0;
+    if (pct > 100) pct = 100;
+
+    if (pct != app->mic_meter_last_pct) {
+        app->mic_meter_last_pct = pct;
+        app->mic_meter_last_emit_ms = now_ms;
+        fprintf(stdout, "{\"event\":\"audio-mic-level\",\"level\":%.2f}\n", (double)pct / 100.0);
+        fflush(stdout);
+    }
+}
+
+static const struct pw_stream_events g_mic_meter_events = {
+    PW_VERSION_STREAM_EVENTS,
+    .param_changed = on_mic_meter_param_changed,
+    .process = on_mic_meter_process,
+};
+
+static void audio_stop_mic_meter(App *app) {
+    if (!app) return;
+    if (app->mic_meter_stream) {
+        spa_hook_remove(&app->mic_meter_listener);
+        pw_stream_destroy(app->mic_meter_stream);
+        app->mic_meter_stream = NULL;
+    }
+    app->mic_meter_last_pct = -1;
+    app->mic_meter_last_emit_ms = 0;
+    app->mic_meter_ema = 0.0f;
+    app->mic_meter_sum_sq = 0.0;
+    app->mic_meter_count = 0;
+    app->mic_meter_window_start_ms = 0;
+}
+
+static void audio_start_mic_meter(App *app, const char *target) {
+    if (!app || !app->core) return;
+    audio_stop_mic_meter(app);
+
+    while (target && (*target == ' ' || *target == '\t')) target++;
+    if (target && target[0] == '\0') target = NULL;
+
+    struct pw_properties *props = pw_properties_new(
+        PW_KEY_MEDIA_TYPE, "Audio",
+        PW_KEY_MEDIA_CATEGORY, "Capture",
+        PW_KEY_MEDIA_ROLE, "DSP",
+        PW_KEY_NODE_NAME, "sauce-audio-mic-meter",
+        NULL);
+    if (!props) return;
+    if (target) {
+        pw_properties_set(props, PW_KEY_TARGET_OBJECT, target);
+    }
+
+    struct pw_stream *stream = pw_stream_new(app->core, "sauce-audio-mic-meter", props);
+    if (!stream) return;
+
+    app->mic_meter_stream = stream;
+    app->mic_meter_last_pct = -1;
+    app->mic_meter_last_emit_ms = 0;
+    pw_stream_add_listener(stream, &app->mic_meter_listener, &g_mic_meter_events, app);
+
+    uint8_t pod_buf[256];
+    struct spa_pod_builder b = SPA_POD_BUILDER_INIT(pod_buf, sizeof(pod_buf));
+    struct spa_audio_info_raw info = SPA_AUDIO_INFO_RAW_INIT(
+        .format = SPA_AUDIO_FORMAT_F32,
+        .channels = 1,
+        .rate = 48000);
+    const struct spa_pod *params[1];
+    params[0] = spa_format_audio_raw_build(&b, SPA_PARAM_EnumFormat, &info);
+
+    if (!params[0] ||
+        pw_stream_connect(stream,
+                          PW_DIRECTION_INPUT,
+                          PW_ID_ANY,
+                          PW_STREAM_FLAG_AUTOCONNECT | PW_STREAM_FLAG_MAP_BUFFERS,
+                          params, 1) < 0) {
+        audio_stop_mic_meter(app);
+    }
+}
+
+static void emit_audio_filter_state(App *app) {
+    if (!app) return;
+    fprintf(stdout,
+            "{\"event\":\"audio-filter-state\",\"mono\":%s,\"rnnoise\":%s}\n",
+            app->mono_module ? "true" : "false",
+            app->rnnoise_module ? "true" : "false");
+    fflush(stdout);
+}
+
+static void audio_set_mono(App *app, const char *arg) {
+    if (!app || !app->context || !arg) return;
+    while (*arg == ' ' || *arg == '\t') arg++;
+    bool enable = (strcmp(arg, "1") == 0);
+    bool disable = (strcmp(arg, "0") == 0);
+    if (!enable && !disable) return;
+
+    bool was_enabled = (app->mono_module != NULL);
+    if (enable && !app->mono_module) {
+        static const char *const mono_args =
+            "{ "
+            "node.description = \"Sauce Mono Output\" "
+            "media.name = \"Sauce Mono Output\" "
+            "filter.graph = { "
+            "  nodes = [ { type = builtin name = copy label = copy } ] "
+            "} "
+            "audio.channels = 1 "
+            "audio.position = [ MONO ] "
+            "capture.props = { "
+            "  node.name = \"effect_input.sauce_mono\" "
+            "  media.class = Audio/Sink "
+            "  audio.channels = 1 "
+            "  audio.position = [ MONO ] "
+            "} "
+            "playback.props = { "
+            "  node.name = \"effect_output.sauce_mono\" "
+            "  node.passive = true "
+            "  audio.channels = 1 "
+            "  audio.position = [ MONO ] "
+            "} "
+            "}";
+        app->mono_module = pw_context_load_module(
+            app->context, "libpipewire-module-filter-chain", mono_args, NULL);
+    } else if (disable && app->mono_module) {
+        pw_impl_module_destroy(app->mono_module);
+        app->mono_module = NULL;
+    }
+
+    bool is_enabled = (app->mono_module != NULL);
+    if (is_enabled != was_enabled || (enable && !is_enabled)) {
+        emit_audio_filter_state(app);
+    }
+}
+
+static void audio_set_rnnoise(App *app, const char *arg) {
+    if (!app || !app->context || !arg) return;
+    while (*arg == ' ' || *arg == '\t') arg++;
+
+    char flag[16] = {0};
+    char plugin_path[PATH_MAX] = {0};
+    bool has_path = split_two_args(arg, flag, sizeof(flag), plugin_path, sizeof(plugin_path));
+    if (!has_path) {
+        size_t flen = strlen(arg);
+        if (flen == 0 || flen >= sizeof(flag)) return;
+        memcpy(flag, arg, flen + 1);
+    }
+
+    bool enable = (strcmp(flag, "1") == 0);
+    bool disable = (strcmp(flag, "0") == 0);
+    if (!enable && !disable) return;
+
+    bool was_enabled = (app->rnnoise_module != NULL);
+    if (enable && !app->rnnoise_module) {
+        const char *raw_path = has_path ? plugin_path : "librnnoise_ladspa.so";
+        char esc_path[PATH_MAX * 2];
+        if (!json_escape_buf(esc_path, sizeof(esc_path), raw_path)) {
+            emit_audio_filter_state(app);
+            return;
+        }
+        char rnnoise_args[PATH_MAX * 2 + 512];
+        int n = snprintf(
+            rnnoise_args, sizeof(rnnoise_args),
+            "{ "
+            "node.description = \"Sauce Noise Canceling Source\" "
+            "media.name = \"Sauce Noise Canceling Source\" "
+            "filter.graph = { "
+            "  nodes = [ { "
+            "    type = ladspa "
+            "    name = rnnoise "
+            "    plugin = \"%s\" "
+            "    label = noise_suppressor_mono "
+            "    control = { \"VAD Threshold (%%)\" = 50.0 } "
+            "  } ] "
+            "} "
+            "capture.props = { "
+            "  node.name = \"effect_input.sauce_rnnoise\" "
+            "  node.passive = true "
+            "  audio.rate = 48000 "
+            "} "
+            "playback.props = { "
+            "  node.name = \"effect_output.sauce_rnnoise\" "
+            "  media.class = Audio/Source "
+            "  audio.rate = 48000 "
+            "} "
+            "}",
+            esc_path);
+        if (n > 0 && (size_t)n < sizeof(rnnoise_args)) {
+            app->rnnoise_module = pw_context_load_module(
+                app->context, "libpipewire-module-filter-chain", rnnoise_args, NULL);
+        }
+    } else if (disable && app->rnnoise_module) {
+        pw_impl_module_destroy(app->rnnoise_module);
+        app->rnnoise_module = NULL;
+    }
+
+    bool is_enabled = (app->rnnoise_module != NULL);
+    if (is_enabled != was_enabled || (enable && !is_enabled)) {
+        emit_audio_filter_state(app);
+    }
+}
+
 /* ---------- Registry & Core Events ---------- */
 
 static void on_registry_global(void *data, uint32_t id, uint32_t permissions,
@@ -1253,7 +2873,99 @@ static void on_registry_global(void *data, uint32_t id, uint32_t permissions,
     App *app = (App *)data;
     if (!type || !props) return;
 
+    if (strcmp(type, PW_TYPE_INTERFACE_Metadata) == 0) {
+        const char *mname = spa_dict_lookup(props, "metadata.name");
+        if (mname && strcmp(mname, "default") == 0 && !app->audio_meta_proxy) {
+            uint32_t bind_ver = version < PW_VERSION_METADATA ? version : PW_VERSION_METADATA;
+            struct pw_proxy *proxy = (struct pw_proxy *)pw_registry_bind(
+                app->registry, id, type, bind_ver, 0);
+            if (!proxy) return;
+            app->audio_meta_proxy = proxy;
+            app->audio_meta_id = id;
+            pw_proxy_add_object_listener(proxy, &app->audio_meta_listener,
+                                         &g_audio_metadata_events, app);
+            pw_proxy_add_listener(proxy, &app->audio_meta_proxy_listener,
+                                  &g_audio_meta_proxy_events, app);
+        }
+        return;
+    }
+
+    if (strcmp(type, PW_TYPE_INTERFACE_Device) == 0) {
+        const char *mclass = spa_dict_lookup(props, PW_KEY_MEDIA_CLASS);
+        const char *api = spa_dict_lookup(props, PW_KEY_DEVICE_API);
+        bool is_audio_class = mclass && strncmp(mclass, "Audio/", 6) == 0;
+        bool is_video_api = api && (strcmp(api, "v4l2") == 0 || strcmp(api, "libcamera") == 0);
+        if (!is_audio_class && is_video_api) return;
+        if (find_audio_device(app, id) != NULL) return;
+        uint32_t bind_ver = version < PW_VERSION_DEVICE ? version : PW_VERSION_DEVICE;
+        struct pw_proxy *proxy = (struct pw_proxy *)pw_registry_bind(
+            app->registry, id, type, bind_ver, 0);
+        if (!proxy) return;
+
+        AudioDevice *dev = (AudioDevice *)calloc(1, sizeof(AudioDevice));
+        if (!dev) {
+            pw_proxy_destroy(proxy);
+            return;
+        }
+        dev->app = app;
+        dev->id = id;
+        dev->proxy = proxy;
+        dev->active_profile_index = -1;
+        update_audio_device_props(dev, props);
+
+        dev->next = app->audio_devices;
+        app->audio_devices = dev;
+
+        pw_proxy_add_object_listener(proxy, &dev->device_listener,
+                                     &g_audio_device_events, dev);
+        pw_proxy_add_listener(proxy, &dev->proxy_listener,
+                              &g_audio_device_proxy_events, dev);
+
+        uint32_t param_ids[] = {
+            SPA_PARAM_Profile,
+            SPA_PARAM_EnumProfile,
+            SPA_PARAM_Route,
+            SPA_PARAM_EnumRoute,
+        };
+        pw_device_subscribe_params((struct pw_device *)proxy, param_ids, 4);
+        schedule_audio_emit(app);
+        return;
+    }
+
     if (strcmp(type, PW_TYPE_INTERFACE_Node) == 0) {
+        AudioNodeKind audio_kind;
+        if (classify_audio_node(props, &audio_kind)) {
+            if (find_audio_node(app, id) != NULL) return;
+            uint32_t bind_ver = version < PW_VERSION_NODE ? version : PW_VERSION_NODE;
+            struct pw_proxy *proxy = (struct pw_proxy *)pw_registry_bind(
+                app->registry, id, type, bind_ver, 0);
+            if (!proxy) return;
+
+            AudioNode *anode = (AudioNode *)calloc(1, sizeof(AudioNode));
+            if (!anode) {
+                pw_proxy_destroy(proxy);
+                return;
+            }
+            anode->app = app;
+            anode->id = id;
+            anode->kind = audio_kind;
+            anode->proxy = proxy;
+            update_audio_node_props(anode, props);
+
+            anode->next = app->audio_nodes;
+            app->audio_nodes = anode;
+
+            pw_proxy_add_object_listener(proxy, &anode->node_listener,
+                                         &g_audio_node_events, anode);
+            pw_proxy_add_listener(proxy, &anode->proxy_listener,
+                                  &g_audio_node_proxy_events, anode);
+
+            uint32_t param_ids[] = { SPA_PARAM_Props };
+            pw_node_subscribe_params((struct pw_node *)proxy, param_ids, 1);
+            schedule_audio_emit(app);
+            return;
+        }
+
         VideoNodeKind kind;
         if (!classify_video_node(props, &kind)) return;
         if (find_node(app, id) != NULL) return;
@@ -1304,6 +3016,17 @@ static void on_registry_global(void *data, uint32_t id, uint32_t permissions,
         if (!parse_u32(out_s, &out_id) || !parse_u32(in_s, &in_id)) return;
         (void)parse_u32(out_port_s, &out_port);
         (void)parse_u32(in_port_s, &in_port);
+        if (out_id && in_id && !find_audio_link(app, id)) {
+            AudioLink *al = (AudioLink *)calloc(1, sizeof(AudioLink));
+            if (al) {
+                al->id = id;
+                al->output_node_id = out_id;
+                al->input_node_id = in_id;
+                al->next = app->audio_links;
+                app->audio_links = al;
+                schedule_audio_emit(app);
+            }
+        }
         /* Ignore links unrelated to tracked video nodes (0% audio churn) */
         if (!find_node(app, out_id) && !find_node(app, in_id)) return;
         if (find_link(app, id) != NULL) return;
@@ -1341,6 +3064,29 @@ static void on_registry_global(void *data, uint32_t id, uint32_t permissions,
 
 static void on_registry_global_remove(void *data, uint32_t id) {
     App *app = (App *)data;
+    for (AudioLink **pp = &app->audio_links; *pp; pp = &(*pp)->next) {
+        if ((*pp)->id == id) {
+            AudioLink *dead = *pp;
+            *pp = dead->next;
+            free(dead);
+            schedule_audio_emit(app);
+            break;
+        }
+    }
+    if (app->audio_meta_proxy && app->audio_meta_id == id) {
+        pw_proxy_destroy(app->audio_meta_proxy);
+        return;
+    }
+    AudioDevice *ad = find_audio_device(app, id);
+    if (ad && ad->proxy) {
+        pw_proxy_destroy(ad->proxy);
+        return;
+    }
+    AudioNode *an = find_audio_node(app, id);
+    if (an && an->proxy) {
+        pw_proxy_destroy(an->proxy);
+        return;
+    }
     VideoNode *n = find_node(app, id);
     if (n && n->proxy) {
         pw_proxy_destroy(n->proxy);
@@ -1466,6 +3212,45 @@ static void handle_stdin_line(App *app, char *line) {
         set_kind_blocked(app, NODE_KIND_SCREEN, true);
     } else if (strcmp(line, "unblock-screen") == 0) {
         set_kind_blocked(app, NODE_KIND_SCREEN, false);
+    } else if (strcmp(line, "audio-refresh") == 0) {
+        emit_audio_snapshot(app);
+    } else if (strcmp(line, "audio-subscribe") == 0) {
+        app->audio_subscribed = true;
+        app->audio_emit_pending = false;
+        arm_timer_ms(app, app->audio_emit_timer, 0);
+        emit_audio_snapshot(app);
+    } else if (strcmp(line, "audio-unsubscribe") == 0) {
+        app->audio_subscribed = false;
+        app->audio_emit_pending = false;
+        arm_timer_ms(app, app->audio_emit_timer, 0);
+    } else if (strcmp(line, "audio-list-cards") == 0) {
+        emit_audio_cards(app);
+    } else if (strncmp(line, "audio-set-volume ", 17) == 0) {
+        audio_set_volume(app, line + 17);
+    } else if (strncmp(line, "audio-set-mute ", 15) == 0) {
+        audio_set_mute(app, line + 15);
+    } else if (strncmp(line, "audio-set-default-sink ", 23) == 0) {
+        audio_set_default_node(app, line + 23, AUDIO_KIND_SINK, "default.configured.audio.sink");
+    } else if (strncmp(line, "audio-set-default-source ", 25) == 0) {
+        audio_set_default_node(app, line + 25, AUDIO_KIND_SOURCE, "default.configured.audio.source");
+    } else if (strncmp(line, "audio-move-stream ", 18) == 0) {
+        audio_move_node(app, line + 18, AUDIO_KIND_STREAM, AUDIO_KIND_SINK);
+    } else if (strncmp(line, "audio-move-recorder ", 20) == 0) {
+        audio_move_node(app, line + 20, AUDIO_KIND_RECORDER, AUDIO_KIND_SOURCE);
+    } else if (strncmp(line, "audio-set-card-profile ", 23) == 0) {
+        audio_set_card_profile(app, line + 23);
+    } else if (strncmp(line, "audio-set-port ", 15) == 0) {
+        audio_set_port(app, line + 15);
+    } else if (strcmp(line, "audio-start-mic-meter") == 0) {
+        audio_start_mic_meter(app, NULL);
+    } else if (strncmp(line, "audio-start-mic-meter ", 22) == 0) {
+        audio_start_mic_meter(app, line + 22);
+    } else if (strcmp(line, "audio-stop-mic-meter") == 0) {
+        audio_stop_mic_meter(app);
+    } else if (strncmp(line, "audio-set-mono ", 15) == 0) {
+        audio_set_mono(app, line + 15);
+    } else if (strncmp(line, "audio-set-rnnoise ", 18) == 0) {
+        audio_set_rnnoise(app, line + 18);
     }
 }
 
@@ -1513,8 +3298,7 @@ static void on_inotify_io(void *data, int fd, uint32_t mask) {
                 arm_timer_ms(app, app->v4l2_retry_timer, 0);
             }
         }
-        scan_v4l2_proc_holders(app);
-        schedule_emit(app);
+        schedule_v4l2_scan(app);
     }
 }
 
@@ -1568,6 +3352,7 @@ int main(int argc, char *argv[]) {
     memset(&app, 0, sizeof(app));
     app.inotify_fd = -1;
     app.dev_wd = -1;
+    app.mic_meter_last_pct = -1;
 
     app.loop = pw_main_loop_new(NULL);
     if (!app.loop) {
@@ -1579,6 +3364,8 @@ int main(int argc, char *argv[]) {
     app.sigterm_src = pw_loop_add_signal(app.pwloop, SIGTERM, on_signal, &app);
     app.sigint_src = pw_loop_add_signal(app.pwloop, SIGINT, on_signal, &app);
     app.debounce_timer = pw_loop_add_timer(app.pwloop, on_debounce_timer, &app);
+    app.audio_emit_timer = pw_loop_add_timer(app.pwloop, on_audio_emit_timer, &app);
+    app.v4l2_scan_timer = pw_loop_add_timer(app.pwloop, on_v4l2_scan_timer, &app);
     app.v4l2_retry_timer = pw_loop_add_timer(app.pwloop, on_v4l2_retry_timer, &app);
     app.kill_guard_timer = pw_loop_add_timer(app.pwloop, on_kill_guard_timer, &app);
 
@@ -1633,6 +3420,15 @@ int main(int argc, char *argv[]) {
 
 cleanup:
     app.quitting = true;
+    audio_stop_mic_meter(&app);
+    if (app.mono_module) {
+        pw_impl_module_destroy(app.mono_module);
+        app.mono_module = NULL;
+    }
+    if (app.rnnoise_module) {
+        pw_impl_module_destroy(app.rnnoise_module);
+        app.rnnoise_module = NULL;
+    }
     while (app.links) {
         VideoLink *l = app.links;
         if (l->proxy) {
@@ -1654,6 +3450,42 @@ cleanup:
             free(n);
         }
     }
+    while (app.audio_devices) {
+        AudioDevice *ad = app.audio_devices;
+        if (ad->proxy) {
+            pw_proxy_destroy(ad->proxy);
+        } else {
+            app.audio_devices = ad->next;
+            free(ad->name);
+            free(ad->description);
+            free(ad->api);
+            free(ad->active_profile_name);
+            free_audio_profiles(ad->profiles);
+            free_audio_routes(ad->routes);
+            free_audio_active_routes(ad->active_routes);
+            free(ad);
+        }
+    }
+    while (app.audio_nodes) {
+        AudioNode *an = app.audio_nodes;
+        if (an->proxy) {
+            pw_proxy_destroy(an->proxy);
+        } else {
+            app.audio_nodes = an->next;
+            free(an->name);
+            free(an->description);
+            free(an->app_name);
+            free(an->app_id);
+            free(an->icon_name);
+            free(an->media_name);
+            free(an);
+        }
+    }
+    if (app.audio_meta_proxy) {
+        pw_proxy_destroy(app.audio_meta_proxy);
+    }
+    free(app.audio_default_sink);
+    free(app.audio_default_source);
     if (app.registry) {
         spa_hook_remove(&app.registry_listener);
         pw_proxy_destroy((struct pw_proxy *)app.registry);
@@ -1670,6 +3502,8 @@ cleanup:
     free_v4l2_holders(&app);
     if (app.stdin_src) pw_loop_destroy_source(app.pwloop, app.stdin_src);
     if (app.debounce_timer) pw_loop_destroy_source(app.pwloop, app.debounce_timer);
+    if (app.audio_emit_timer) pw_loop_destroy_source(app.pwloop, app.audio_emit_timer);
+    if (app.v4l2_scan_timer) pw_loop_destroy_source(app.pwloop, app.v4l2_scan_timer);
     if (app.v4l2_retry_timer) pw_loop_destroy_source(app.pwloop, app.v4l2_retry_timer);
     if (app.kill_guard_timer) pw_loop_destroy_source(app.pwloop, app.kill_guard_timer);
     if (app.sigterm_src) pw_loop_destroy_source(app.pwloop, app.sigterm_src);
