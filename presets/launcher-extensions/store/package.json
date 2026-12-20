@@ -1,0 +1,18 @@
+{
+  "$schema": "https://raw.githubusercontent.com/vicinaehq/vicinae/refs/heads/main/extra/schemas/extension.json",
+  "name": "extension-manager",
+  "title": "Extensions",
+  "description": "One page for Raycast Store, Vicinae Store, and installed extension management",
+  "icon": "Plug",
+  "categories": ["System"],
+  "commands": [
+    {
+      "name": "extensions",
+      "title": "Extensions",
+      "subtitle": "Raycast · Vicinae · Installed",
+      "description": "Browse Raycast and Vicinae stores and manage installed extensions in one page",
+      "icon": "Plug",
+      "mode": "view"
+    }
+  ]
+}

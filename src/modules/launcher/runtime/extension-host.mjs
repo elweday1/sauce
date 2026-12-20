@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 /**
  * Self-Contained Zero-Dependency Raycast & Vicinae Extension Host
  * (`src/modules/launcher/runtime/extension-host.mjs`).
@@ -28,23 +27,68 @@ import path from 'node:path';
 import os from 'node:os';
 import http from 'node:http';
 import crypto from 'node:crypto';
-import { execFile } from 'node:child_process';
+import * as childProcess from 'node:child_process';
 import readline from 'node:readline';
+import vm from 'node:vm';
+import { fileURLToPath } from 'node:url';
 
 // =============================================================================
 // NDJSON IPC Transport (stdout = protocol, stderr = diagnostics)
 // =============================================================================
 
-function sendMsg(msg) {
+const execFile = childProcess.execFile;
+
+let transportSend = (msg) => {
 	try {
 		process.stdout.write(`${JSON.stringify(msg)}\n`);
 	} catch {
 		// stdout closed
 	}
+};
+
+function sendMsg(msg) {
+	try {
+		transportSend(msg);
+	} catch {
+		// transport closed
+	}
 }
 
 let nextRpcId = 1;
 const pendingRpc = new Map();
+
+// Large repeated render strings (inline SVG/data-URI icons etc.) are sent once to the UI
+// process and referenced by a tiny marker afterwards so rerenders/duplicate icons do not
+// reserialize the same payload over the worker IPC boundary.
+const RENDER_PAYLOAD_PREFIX = '\u0000sauce-payload:';
+const RENDER_PAYLOAD_SUFFIX = '\u0000';
+const RENDER_PAYLOAD_MIN_LENGTH = 48;
+const sentRenderPayloadIds = new Set();
+
+function encodeRenderPayloadStrings(value) {
+	if (typeof value === 'string') {
+		if (value.length < RENDER_PAYLOAD_MIN_LENGTH) return value;
+		const id = crypto.createHash('sha1').update(value).digest('hex').slice(0, 20);
+		if (!sentRenderPayloadIds.has(id)) {
+			sentRenderPayloadIds.add(id);
+			sendMsg({ type: 'payload', id, value });
+		}
+		return `${RENDER_PAYLOAD_PREFIX}${id}${RENDER_PAYLOAD_SUFFIX}`;
+	}
+	if (Array.isArray(value)) {
+		for (let i = 0; i < value.length; i++) {
+			value[i] = encodeRenderPayloadStrings(value[i]);
+		}
+		return value;
+	}
+	if (value && typeof value === 'object') {
+		for (const key of Object.keys(value)) {
+			value[key] = encodeRenderPayloadStrings(value[key]);
+		}
+		return value;
+	}
+	return value;
+}
 
 function callHostRpc(method, payload = {}) {
 	const id = `rpc-${nextRpcId++}`;
@@ -450,6 +494,7 @@ Form.DatePicker.Type = { Date: 'date', DateTime: 'dateTime' };
 Form.FilePicker = makeTagComponent('Form.FilePicker');
 Form.Separator = makeTagComponent('Form.Separator');
 Form.Description = makeTagComponent('Form.Description');
+Form.LinkAccessory = makeTagComponent('Form.LinkAccessory');
 
 // ActionPanel & Action
 const ActionPanel = makeTagComponent('ActionPanel');
@@ -538,14 +583,27 @@ class Toast {
 		this.primaryAction = opts.primaryAction;
 		this.secondaryAction = opts.secondaryAction;
 	}
+	_serializeAction(action) {
+		if (!action || typeof action !== 'object') return undefined;
+		const fn = action.onAction ?? action.action;
+		return {
+			title: String(action.title ?? 'Action'),
+			handlerId:
+				typeof fn === 'function' ? activeSession?.registerPersistentHandler(fn) : undefined
+		};
+	}
 	async show() {
 		sendMsg({
 			type: 'toast',
+			sessionId: activeSession?.id,
 			toast: {
 				id: this.id,
+				sessionId: activeSession?.id,
 				style: this.style,
 				title: this.title,
-				message: this.message
+				message: this.message,
+				primaryAction: this._serializeAction(this.primaryAction),
+				secondaryAction: this._serializeAction(this.secondaryAction)
 			}
 		});
 	}
@@ -605,18 +663,26 @@ function writeJsonFileSafe(filePath, data) {
 	}
 }
 
+function readStorageValue(extName, key) {
+	const data = readJsonFileSafe(getStorageFile(extName), {});
+	return Object.prototype.hasOwnProperty.call(data, key) ? data[key] : undefined;
+}
+
+function writeStorageValue(extName, key, value) {
+	const file = getStorageFile(extName);
+	const data = readJsonFileSafe(file, {});
+	data[key] = value;
+	writeJsonFileSafe(file, data);
+}
+
 const LocalStorage = {
 	async getItem(key) {
 		const ext = activeSession?.extName ?? 'default';
-		const data = readJsonFileSafe(getStorageFile(ext), {});
-		return data[key];
+		return readStorageValue(ext, key);
 	},
 	async setItem(key, value) {
 		const ext = activeSession?.extName ?? 'default';
-		const file = getStorageFile(ext);
-		const data = readJsonFileSafe(file, {});
-		data[key] = value;
-		writeJsonFileSafe(file, data);
+		writeStorageValue(ext, key, value);
 	},
 	async removeItem(key) {
 		const ext = activeSession?.extName ?? 'default';
@@ -1070,6 +1136,26 @@ function useNavigation() {
 	};
 }
 
+function windowIdOf(win) {
+	return typeof win === 'object' && win !== null ? win.id : win;
+}
+
+function workspaceRefOf(workspace) {
+	if (typeof workspace === 'object' && workspace !== null) {
+		return workspace.id ?? workspace.idx ?? workspace.index ?? workspace.name;
+	}
+	return workspace;
+}
+
+async function windowAction(action, payload = {}) {
+	try {
+		const res = await callHostRpc('windowAction', { action, ...payload });
+		return res ?? {};
+	} catch {
+		return {};
+	}
+}
+
 const WindowManagement = {
 	async getWindows() {
 		const res = await callHostRpc('getWindows', {});
@@ -1079,9 +1165,52 @@ const WindowManagement = {
 		const wins = await WindowManagement.getWindows();
 		return wins.find((w) => w.focused) ?? wins[0];
 	},
+	async getFocusedWindow() {
+		return WindowManagement.getActiveWindow();
+	},
+	async getScreens() {
+		const res = await callHostRpc('getScreens', {});
+		return Array.isArray(res?.screens) ? res.screens : [];
+	},
 	async focusWindow(win) {
-		const id = typeof win === 'object' ? win?.id : win;
-		sendMsg({ type: 'focusWindow', id });
+		await windowAction('focus', { windowId: windowIdOf(win) });
+	},
+	async closeWindow(win) {
+		await windowAction('close', { windowId: windowIdOf(win) });
+	},
+	async toggleFullscreen(win) {
+		await windowAction('toggleFullscreen', { windowId: windowIdOf(win) });
+	},
+	async toggleWindowFullscreen(win) {
+		return WindowManagement.toggleFullscreen(win);
+	},
+	async toggleFloating(win) {
+		await windowAction('toggleFloating', { windowId: windowIdOf(win) });
+	},
+	async toggleWindowFloating(win) {
+		return WindowManagement.toggleFloating(win);
+	},
+	async moveToWorkspace(win, workspace) {
+		await windowAction('moveToWorkspace', {
+			windowId: windowIdOf(win),
+			workspaceIdOrIdx: workspaceRefOf(workspace)
+		});
+	},
+	async moveWindowToWorkspace(win, workspace) {
+		return WindowManagement.moveToWorkspace(win, workspace);
+	},
+	async setWindowBounds(win, bounds) {
+		await windowAction('setBounds', { windowId: windowIdOf(win), bounds });
+	},
+	async moveWindow(win, bounds) {
+		return WindowManagement.setWindowBounds(win, bounds);
+	},
+	async resizeWindow(win, bounds) {
+		return WindowManagement.setWindowBounds(win, bounds);
+	},
+	async getWindowBounds(win) {
+		const res = await windowAction('getBounds', { windowId: windowIdOf(win) });
+		return res?.bounds ?? null;
 	}
 };
 
@@ -1179,42 +1308,118 @@ const RaycastCompatProxy = new Proxy(RaycastApiShim, {
 });
 
 const origLoad = Module._load;
+
 // macOS -> Linux child_process command shims (pbcopy, pbpaste, open)
-const realChildProcess = origLoad.call(Module, 'node:child_process', null, false);
 function mapMacCommand(file, args) {
+	// Last-resort extension-compat shim only (macOS pbcopy/pbpaste have no native equivalent for child_process);
+	// shell runtime paths use the native clipboard helper / Gdk.Clipboard instead.
 	if (file === 'pbcopy') return ['wl-copy', args];
 	if (file === 'pbpaste') return ['wl-paste', args];
 	if (file === 'open') return ['xdg-open', args];
 	return [file, args];
 }
+
 const shimmedChildProcess = {
-	...realChildProcess,
+	...childProcess,
 	execFile(file, args, options, callback) {
 		const [mapped] = mapMacCommand(file, args);
-		return realChildProcess.execFile(mapped, args, options, callback);
+		return childProcess.execFile(mapped, args, options, callback);
 	},
 	execFileSync(file, args, options) {
 		const [mapped] = mapMacCommand(file, args);
-		return realChildProcess.execFileSync(mapped, args, options);
+		return childProcess.execFileSync(mapped, args, options);
 	},
 	spawn(file, args, options) {
 		const [mapped] = mapMacCommand(file, args);
-		return realChildProcess.spawn(mapped, args, options);
+		return childProcess.spawn(mapped, args, options);
 	},
 	spawnSync(file, args, options) {
 		const [mapped] = mapMacCommand(file, args);
-		return realChildProcess.spawnSync(mapped, args, options);
+		return childProcess.spawnSync(mapped, args, options);
 	}
 };
 
+// Generic data-driven module contract overrides for extension bundles.
+// No extension is referenced by name — only the public runtime API packages
+// that Raycast/Vicinae bundles import.
+const EXTENSION_MODULE_SHIMS = new Map([
+	['react', ReactShim],
+	['react/jsx-runtime', ReactJsxRuntime],
+	['react/jsx-dev-runtime', ReactJsxRuntime],
+	['@vicinae/api', RaycastApiShim],
+	['@raycast/api', RaycastCompatProxy],
+	['child_process', shimmedChildProcess],
+	['node:child_process', shimmedChildProcess]
+]);
+
+function resolveExtensionModuleShim(request) {
+	return EXTENSION_MODULE_SHIMS.get(request);
+}
+
 Module._load = function patchedLoad(request, parent, isMain) {
-	if (request === 'react') return ReactShim;
-	if (request === 'react/jsx-runtime' || request === 'react/jsx-dev-runtime') return ReactJsxRuntime;
-	if (request === '@vicinae/api') return RaycastApiShim;
-	if (request === '@raycast/api') return RaycastCompatProxy;
-	if (request === 'child_process' || request === 'node:child_process') return shimmedChildProcess;
+	const shim = resolveExtensionModuleShim(request);
+	if (shim !== undefined) return shim;
 	return origLoad.call(this, request, parent, isMain);
 };
+
+// Bun's `Module.createRequire` bypasses `Module._load` hooks, so execute extension
+// CommonJS bundles through an explicit loader that injects the registered shims.
+const extensionModuleCache = new Map();
+
+function loadExtensionFile(filename, extensionDir) {
+	const resolved = path.resolve(filename);
+	const cached = extensionModuleCache.get(resolved);
+	if (cached) return cached.exports;
+	const ext = path.extname(resolved).toLowerCase();
+	const nativeRequire = Module.createRequire(
+		path.join(extensionDir, 'package.json')
+	);
+	if (ext === '.json') {
+		const json = JSON.parse(fs.readFileSync(resolved, 'utf8'));
+		extensionModuleCache.set(resolved, { exports: json, loaded: true });
+		return json;
+	}
+	if (ext === '.node') return nativeRequire(resolved);
+
+	const code = fs.readFileSync(resolved, 'utf8');
+	const mod = new Module(resolved, null);
+	mod.filename = resolved;
+	mod.paths = Module._nodeModulePaths?.(path.dirname(resolved)) ?? [];
+	mod.loaded = false;
+	extensionModuleCache.set(resolved, mod);
+
+	const localRequire = (request) => {
+		const shim = resolveExtensionModuleShim(request);
+		if (shim !== undefined) return shim;
+		if (request.startsWith('.') || request.startsWith('/')) {
+			const target = nativeRequire.resolve(request);
+			if (target.endsWith('.node')) return nativeRequire(target);
+			return loadExtensionFile(target, extensionDir);
+		}
+		return nativeRequire(request);
+	};
+	localRequire.resolve = (request) => {
+		if (EXTENSION_MODULE_SHIMS.has(request)) return request;
+		return nativeRequire.resolve(request);
+	};
+	localRequire.cache = nativeRequire.cache;
+	localRequire.main = nativeRequire.main;
+	localRequire.extensions = nativeRequire.extensions;
+	mod.require = localRequire;
+
+	try {
+		const wrapper = vm.runInThisContext(
+			`(function (exports, require, module, __filename, __dirname) {${code}\n})`,
+			{ filename: resolved }
+		);
+		wrapper.call(mod.exports, mod.exports, localRequire, mod, resolved, path.dirname(resolved));
+		mod.loaded = true;
+	} catch (err) {
+		extensionModuleCache.delete(resolved);
+		throw err;
+	}
+	return mod.exports;
+}
 
 // =============================================================================
 // Tree Reconciler & IR Serializer
@@ -1237,6 +1442,45 @@ function normalizeIcon(icon) {
 	return undefined;
 }
 
+function extractLinkAccessory(node) {
+	if (!node || typeof node !== 'object') return undefined;
+	if (Array.isArray(node)) {
+		for (const child of node) {
+			const found = extractLinkAccessory(child);
+			if (found) return found;
+		}
+		return undefined;
+	}
+	if (node._tag === 'Form.LinkAccessory') {
+		const props = node.props ?? {};
+		const target = String(props.target ?? props.url ?? '').trim();
+		if (!target) return undefined;
+		return {
+			target,
+			text: props.text !== undefined && props.text !== null ? String(props.text) : undefined
+		};
+	}
+	if (Array.isArray(node.children)) {
+		for (const child of node.children) {
+			const found = extractLinkAccessory(child);
+			if (found) return found;
+		}
+	}
+	return undefined;
+}
+
+function normalizeAccessoryValue(value) {
+	if (value === undefined || value === null) return undefined;
+	if (typeof value === 'object') {
+		const raw = value.value instanceof Date ? value.value.toISOString() : value.value;
+		return {
+			value: raw === undefined || raw === null ? '' : String(raw),
+			color: value.color
+		};
+	}
+	return String(value);
+}
+
 class ExtensionSession {
 	constructor(opts) {
 		this.id = opts.sessionId;
@@ -1256,6 +1500,44 @@ class ExtensionSession {
 		this.pendingEffects = [];
 		this.renderScheduled = false;
 		this.disposed = false;
+		this.formValidators = new Map();
+		this.formErrors = new Map();
+		this.storedDropdownSynced = new Set();
+		this.pendingStoredDropdownSync = [];
+		this.persistentHandlers = new Map();
+		this.nextPersistentHandlerId = 1;
+	}
+
+	registerPersistentHandler(fn) {
+		if (typeof fn !== 'function') return undefined;
+		const id = `p-${this.nextPersistentHandlerId++}`;
+		this.persistentHandlers.set(id, fn);
+		return id;
+	}
+
+	async _validateForm(values) {
+		const errors = new Map();
+		for (const [fieldId, validate] of this.formValidators.entries()) {
+			try {
+				let result = validate(values[fieldId], values);
+				if (result && typeof result.then === 'function') {
+					result = await result;
+				}
+				if (result instanceof Error) {
+					errors.set(fieldId, result.message || 'Invalid value');
+				} else if (typeof result === 'string' && result.trim()) {
+					errors.set(fieldId, result.trim());
+				}
+			} catch (err) {
+				errors.set(fieldId, err instanceof Error ? err.message : String(err));
+			}
+		}
+		this.formErrors = errors;
+		if (errors.size > 0) {
+			this.scheduleRender();
+			return false;
+		}
+		return true;
 	}
 
 	_mergeManifestDefaults(extDir, cmdName, provided) {
@@ -1324,6 +1606,7 @@ class ExtensionSession {
 		for (const frame of this.navStack) this._cleanupFrame(frame);
 		this.navStack = [];
 		this.handlers.clear();
+		this.persistentHandlers.clear();
 	}
 
 	scheduleRender() {
@@ -1386,15 +1669,35 @@ class ExtensionSession {
 			const tag = type._irTag;
 			const resolvedProps = { ...props };
 			delete resolvedProps.children;
-			// Reconcile element-valued props (actions, detail, searchBarAccessory, target, etc.)
-			for (const propKey of ['actions', 'detail', 'searchBarAccessory', 'metadata', 'emptyView']) {
-				if (resolvedProps[propKey] && isValidElement(resolvedProps[propKey])) {
+			// Reconcile element-valued props (actions, detail, searchBarAccessory, metadata, emptyView, etc.)
+			for (const propKey of [
+				'actions',
+				'detail',
+				'searchBarAccessory',
+				'metadata',
+				'emptyView',
+				'accessory'
+			]) {
+				const propValue = resolvedProps[propKey];
+				if (propValue && isValidElement(propValue)) {
 					resolvedProps[propKey] = this._reconcileNode(
-						resolvedProps[propKey],
+						propValue,
 						`${pathKey}.p:${propKey}`,
 						frame,
 						visited,
 						contextMap
+					);
+				} else if (Array.isArray(propValue)) {
+					resolvedProps[propKey] = propValue.map((entry, idx) =>
+						isValidElement(entry)
+							? this._reconcileNode(
+									entry,
+									`${pathKey}.p:${propKey}:${idx}`,
+									frame,
+									visited,
+									contextMap
+								)
+							: entry
 					);
 				}
 			}
@@ -1517,7 +1820,7 @@ class ExtensionSession {
 						title: base.title || 'Open in Browser',
 						icon: base.icon ?? 'Globe',
 						actionType: 'openInBrowser',
-						url: String(p.url ?? ''),
+						url: String(p.url ?? p.href ?? ''),
 						handlerId: this.registerHandler(p.onOpen)
 					};
 				case 'Action.Open':
@@ -1526,7 +1829,7 @@ class ExtensionSession {
 						title: base.title || 'Open',
 						icon: base.icon ?? 'ArrowNe',
 						actionType: 'open',
-						target: String(p.target ?? ''),
+						target: String(p.target ?? p.path ?? p.url ?? ''),
 						handlerId: this.registerHandler(p.onOpen)
 					};
 				case 'Action.ShowInFinder':
@@ -1535,28 +1838,45 @@ class ExtensionSession {
 						title: base.title || 'Show in Files',
 						icon: base.icon ?? 'Finder',
 						actionType: 'showInFinder',
-						target: String(p.path ?? ''),
-						handlerId: this.registerHandler(p.onShow)
+						target: String(
+							p.path ??
+								p.target ??
+								(Array.isArray(p.paths) ? p.paths[0] : undefined) ??
+								''
+						),
+						handlerId: this.registerHandler(p.onShow ?? p.onOpen)
 					};
-				case 'Action.CopyToClipboard':
+				case 'Action.CopyToClipboard': {
+					const rawContent = p.content;
+					const content =
+						typeof rawContent === 'string' || typeof rawContent === 'number'
+							? String(rawContent)
+							: String(rawContent?.text ?? rawContent?.html ?? rawContent?.file ?? '');
 					return {
 						...base,
 						title: base.title || 'Copy to Clipboard',
 						icon: base.icon ?? 'CopyClipboard',
 						actionType: 'copyToClipboard',
-						content: String(p.content ?? ''),
+						content,
 						concealed: Boolean(p.concealed),
 						handlerId: this.registerHandler(p.onCopy)
 					};
-				case 'Action.Paste':
+				}
+				case 'Action.Paste': {
+					const rawContent = p.content;
+					const content =
+						typeof rawContent === 'string' || typeof rawContent === 'number'
+							? String(rawContent)
+							: String(rawContent?.text ?? rawContent?.html ?? rawContent?.file ?? '');
 					return {
 						...base,
 						title: base.title || 'Paste',
 						icon: base.icon ?? 'Clipboard',
 						actionType: 'paste',
-						content: String(p.content ?? ''),
+						content,
 						handlerId: this.registerHandler(p.onPaste)
 					};
+				}
 				case 'Action.Push': {
 					const targetEl = p.target;
 					return {
@@ -1570,13 +1890,29 @@ class ExtensionSession {
 						})
 					};
 				}
-				case 'Action.SubmitForm':
+				case 'Action.SubmitForm': {
+					const submit = p.onSubmit;
 					return {
 						...base,
 						title: base.title || 'Submit',
 						icon: base.icon ?? 'CheckCircle',
 						actionType: 'submitForm',
-						handlerId: this.registerHandler(p.onSubmit)
+						handlerId: this.registerHandler(async (values) => {
+							const submitted =
+								values && typeof values === 'object' && !Array.isArray(values) ? values : {};
+							if (!(await this._validateForm(submitted))) return;
+							if (typeof submit === 'function') await submit(submitted);
+						})
+					};
+				}
+				case 'Action.ToggleQuickLook':
+					return {
+						...base,
+						title: base.title || 'Quick Look',
+						icon: base.icon ?? 'Eye',
+						actionType: 'toggleQuickLook',
+						target: String(p.path ?? p.target ?? p.url ?? ''),
+						handlerId: this.registerHandler(p.onAction ?? p.onToggle)
 					};
 				case 'Action.Trash':
 					return {
@@ -1586,8 +1922,8 @@ class ExtensionSession {
 						style: 'destructive',
 						actionType: 'callback',
 						handlerId: this.registerHandler(async () => {
-							await trash(p.paths);
-							if (typeof p.onTrash === 'function') p.onTrash(p.paths);
+							await trash(p.paths ?? p.path);
+							if (typeof p.onTrash === 'function') p.onTrash(p.paths ?? p.path);
 						})
 					};
 				case 'Action.OpenWith':
@@ -1596,7 +1932,7 @@ class ExtensionSession {
 						title: base.title || 'Open With…',
 						icon: base.icon ?? 'ArrowNe',
 						actionType: 'open',
-						target: String(p.path ?? ''),
+						target: String(p.path ?? p.target ?? p.url ?? ''),
 						handlerId: this.registerHandler(p.onOpen)
 					};
 				case 'Action.CreateQuicklink':
@@ -1632,18 +1968,42 @@ class ExtensionSession {
 	}
 
 	_serializeMetadata(node) {
-		if (!node || node._tag !== 'Metadata') return undefined;
+		if (!node) return undefined;
+		const nodes = [];
+		const pushMetadataNode = (entry) => {
+			if (!entry || typeof entry !== 'object') return;
+			if (entry._tag === 'Metadata') {
+				for (const child of entry.children ?? []) nodes.push(child);
+			} else if (typeof entry._tag === 'string' && entry._tag.startsWith('Metadata.')) {
+				nodes.push(entry);
+			} else if (Array.isArray(entry)) {
+				for (const item of entry) pushMetadataNode(item);
+			}
+		};
+		if (Array.isArray(node)) {
+			for (const entry of node) pushMetadataNode(entry);
+		} else {
+			pushMetadataNode(node);
+		}
+		if (nodes.length === 0) return undefined;
 		const out = [];
-		for (const child of node.children) {
+		for (const child of nodes) {
 			if (!child?._tag) continue;
 			const p = child.props ?? {};
 			if (child._tag === 'Metadata.Separator') {
 				out.push({ kind: 'separator' });
 			} else if (child._tag === 'Metadata.Label') {
+				const rawText = p.text;
+				const normalizedText =
+					rawText && typeof rawText === 'object'
+						? { value: String(rawText.value ?? ''), color: rawText.color }
+						: rawText === undefined || rawText === null
+							? undefined
+							: String(rawText);
 				out.push({
 					kind: 'label',
 					title: String(p.title ?? ''),
-					text: p.text,
+					text: normalizedText,
 					icon: normalizeIcon(p.icon)
 				});
 			} else if (child._tag === 'Metadata.Link') {
@@ -1654,7 +2014,7 @@ class ExtensionSession {
 					target: String(p.target ?? '')
 				});
 			} else if (child._tag === 'Metadata.TagList') {
-				const tags = child.children
+				const tags = (child.children ?? [])
 					.filter((t) => t?._tag === 'Metadata.TagList.Item')
 					.map((t) => ({
 						text: String(t.props?.text ?? ''),
@@ -1672,39 +2032,90 @@ class ExtensionSession {
 		if (!node || node._tag !== 'Dropdown') return undefined;
 		const p = node.props ?? {};
 		const items = [];
-		for (const c of node.children) {
-			if (!c?._tag) continue;
-			if (c._tag === 'Dropdown.Item') {
-				items.push({
-					title: String(c.props?.title ?? ''),
-					value: String(c.props?.value ?? ''),
-					icon: normalizeIcon(c.props?.icon),
-					keywords: c.props?.keywords
-				});
-			} else if (c._tag === 'Dropdown.Section') {
-				items.push({
-					title: c.props?.title,
-					items: c.children
-						.filter((sc) => sc?._tag === 'Dropdown.Item')
-						.map((sc) => ({
-							title: String(sc.props?.title ?? ''),
-							value: String(sc.props?.value ?? ''),
-							icon: normalizeIcon(sc.props?.icon),
-							keywords: sc.props?.keywords
-						}))
-				});
+		const flattenItems = (list) => {
+			for (const c of list ?? []) {
+				if (!c?._tag) continue;
+				if (c._tag === 'Dropdown.Item') {
+					items.push({
+						title: String(c.props?.title ?? ''),
+						value: String(c.props?.value ?? c.props?.title ?? ''),
+						icon: normalizeIcon(c.props?.icon),
+						keywords: c.props?.keywords
+					});
+				} else if (c._tag === 'Dropdown.Section') {
+					items.push({
+						title: c.props?.title,
+						items: (c.children ?? [])
+							.filter((sc) => sc?._tag === 'Dropdown.Item')
+							.map((sc) => ({
+								title: String(sc.props?.title ?? ''),
+								value: String(sc.props?.value ?? sc.props?.title ?? ''),
+								icon: normalizeIcon(sc.props?.icon),
+								keywords: sc.props?.keywords
+							}))
+					});
+				}
+			}
+		};
+		flattenItems(node.children);
+		const firstOptionValue = (() => {
+			for (const item of items) {
+				if ('items' in item && Array.isArray(item.items)) {
+					if (item.items[0]?.value !== undefined) return item.items[0].value;
+				} else if (item.value !== undefined) {
+					return item.value;
+				}
+			}
+			return undefined;
+		})();
+		const session = activeSession;
+		const storageKey =
+			p.storeValue && session
+				? `dropdown:${session.commandName ?? ''}:${String(p.id ?? p.tooltip ?? 'default')}`
+				: '';
+		let storedValue;
+		if (storageKey) {
+			storedValue = readStorageValue(session.extName, storageKey);
+			if (storedValue !== undefined) storedValue = String(storedValue);
+		}
+		const currentValue =
+			storedValue !== undefined
+				? storedValue
+				: p.value !== undefined
+					? String(p.value)
+					: p.defaultValue !== undefined
+						? String(p.defaultValue)
+						: firstOptionValue;
+		if (
+			storageKey &&
+			storedValue !== undefined &&
+			typeof p.onChange === 'function' &&
+			session &&
+			!session.storedDropdownSynced.has(storageKey)
+		) {
+			session.storedDropdownSynced.add(storageKey);
+			const renderedValue = p.value !== undefined ? String(p.value) : p.defaultValue !== undefined ? String(p.defaultValue) : '';
+			if (renderedValue !== storedValue) {
+				session.pendingStoredDropdownSync.push(() => p.onChange(storedValue));
 			}
 		}
+		const onChange = p.onChange;
+		const handlerId = this.registerHandler(async (value) => {
+			const next = String(value ?? '');
+			if (storageKey && session) writeStorageValue(session.extName, storageKey, next);
+			if (typeof onChange === 'function') return onChange(next);
+			return undefined;
+		});
 		return {
 			id: p.id,
 			tooltip: p.tooltip,
 			placeholder: p.placeholder,
-			value: p.value,
+			value: currentValue,
 			defaultValue: p.defaultValue,
 			storeValue: Boolean(p.storeValue),
 			isLoading: Boolean(p.isLoading),
 			items,
-			handlerId: this.registerHandler(p.onChange)
+			handlerId
 		};
 	}
 
@@ -1724,15 +2135,17 @@ class ExtensionSession {
 			title: typeof p.title === 'object' ? String(p.title?.value ?? '') : String(p.title ?? ''),
 			subtitle:
 				typeof p.subtitle === 'object' ? String(p.subtitle?.value ?? '') : p.subtitle ? String(p.subtitle) : undefined,
+			subtitleColor:
+				p.subtitle && typeof p.subtitle === 'object' ? p.subtitle.color : undefined,
 			icon: normalizeIcon(p.icon),
 			keywords: Array.isArray(p.keywords) ? p.keywords.map(String) : undefined,
 			accessories: Array.isArray(p.accessories)
 				? p.accessories.map((a) => ({
-						text: a.text,
-						tag: a.tag,
-						date: a.date instanceof Date ? a.date.toISOString() : a.date,
-						icon: normalizeIcon(a.icon),
-						tooltip: a.tooltip
+						text: normalizeAccessoryValue(a?.text),
+						tag: normalizeAccessoryValue(a?.tag),
+						date: a?.date instanceof Date ? a.date.toISOString() : a?.date,
+						icon: normalizeIcon(a?.icon),
+						tooltip: a?.tooltip
 					}))
 				: undefined,
 			detail,
@@ -1774,6 +2187,10 @@ class ExtensionSession {
 			};
 		}
 		const p = root.props ?? {};
+		if (root._tag !== 'Form') {
+			this.formValidators = new Map();
+			this.formErrors = new Map();
+		}
 
 		if (root._tag === 'List') {
 			const sections = [];
@@ -1916,7 +2333,7 @@ class ExtensionSession {
 				type: 'detail',
 				navigationTitle: p.navigationTitle,
 				isLoading: Boolean(p.isLoading),
-				markdown: p.markdown ?? '',
+				markdown: String(p.markdown ?? ''),
 				metadata: this._serializeMetadata(p.metadata),
 				actions: this._serializeActionPanel(p.actions)
 			};
@@ -1924,6 +2341,7 @@ class ExtensionSession {
 
 		if (root._tag === 'Form') {
 			const fields = [];
+			const validators = new Map();
 			const tagToKind = {
 				'Form.TextField': 'textField',
 				'Form.PasswordField': 'passwordField',
@@ -1933,6 +2351,7 @@ class ExtensionSession {
 				'Form.TagPicker': 'tagPicker',
 				'Form.DatePicker': 'datePicker',
 				'Form.FilePicker': 'filePicker',
+				'Form.LinkAccessory': 'linkAccessory',
 				'Form.Separator': 'separator',
 				'Form.Description': 'description'
 			};
@@ -1940,6 +2359,8 @@ class ExtensionSession {
 				const c = root.children[i];
 				if (!c?._tag || !(c._tag in tagToKind)) continue;
 				const cp = c.props ?? {};
+				const fieldId = String(cp.id ?? `field-${i}`);
+				if (typeof cp.validate === 'function') validators.set(fieldId, cp.validate);
 				const options =
 					c._tag === 'Form.Dropdown' || c._tag === 'Form.TagPicker'
 						? c.children
@@ -1951,28 +2372,53 @@ class ExtensionSession {
 									icon: normalizeIcon(opt.props?.icon)
 								}))
 						: undefined;
+				const originalOnChange = cp.onChange;
+				let onChangeHandlerId;
+				if (typeof originalOnChange === 'function') {
+					onChangeHandlerId = this.registerHandler((val) => {
+						if (this.formErrors.delete(fieldId)) this.scheduleRender();
+						return originalOnChange(val);
+					});
+				} else if (this.formErrors.has(fieldId)) {
+					onChangeHandlerId = this.registerHandler(() => {
+						if (this.formErrors.delete(fieldId)) this.scheduleRender();
+					});
+				}
+				const accessory =
+					extractLinkAccessory(cp.accessory) ??
+					extractLinkAccessory(c.children);
 				fields.push({
 					kind: tagToKind[c._tag],
-					id: String(cp.id ?? `field-${i}`),
+					id: fieldId,
 					title: cp.title,
 					label: cp.label,
 					text: cp.text,
 					placeholder: cp.placeholder,
 					info: cp.info,
-					error: cp.error,
+					error: cp.error ?? this.formErrors.get(fieldId),
 					value: cp.value,
 					defaultValue: cp.defaultValue,
+					required: Boolean(cp.required),
 					autoFocus: Boolean(cp.autoFocus),
+					badge: cp.badge !== undefined && cp.badge !== null ? String(cp.badge) : undefined,
+					badgeTone: cp.badgeTone,
+					accessory,
+					target: cp.target !== undefined ? String(cp.target) : cp.url !== undefined ? String(cp.url) : undefined,
 					options,
 					allowMultipleSelection: cp.allowMultipleSelection,
 					canChooseDirectories: cp.canChooseDirectories,
 					canChooseFiles: cp.canChooseFiles,
-					onChangeHandlerId: this.registerHandler(cp.onChange),
+					onChangeHandlerId,
 					onBlurHandlerId: this.registerHandler(cp.onBlur)
 				});
 			}
+			this.formValidators = validators;
+			for (const fieldId of [...this.formErrors.keys()]) {
+				if (!validators.has(fieldId)) this.formErrors.delete(fieldId);
+			}
 			return {
 				type: 'form',
+				id: p.id,
 				navigationTitle: p.navigationTitle,
 				isLoading: Boolean(p.isLoading),
 				enableDrafts: Boolean(p.enableDrafts),
@@ -2030,7 +2476,7 @@ class ExtensionSession {
 			type: 'render',
 			sessionId: this.id,
 			depth: this.navStack.length,
-			view
+			view: encodeRenderPayloadStrings(view)
 		});
 
 		const effectsToRun = this.pendingEffects;
@@ -2054,13 +2500,26 @@ class ExtensionSession {
 			}
 		}
 
+		const storedSyncs = this.pendingStoredDropdownSync;
+		this.pendingStoredDropdownSync = [];
+		for (const sync of storedSyncs) {
+			queueMicrotask(() => {
+				try {
+					const result = sync();
+					if (result && typeof result.catch === 'function') result.catch(() => {});
+				} catch (err) {
+					process.stderr.write(`[extension-host] stored dropdown sync error: ${err?.stack ?? err}\n`);
+				}
+			});
+		}
+
 		// Keep activeSession set to this session if prevSession was null so async callbacks
 		// (fetch/Promise/setTimeout) still resolve environment & preferences cleanly.
 		if (prevSession) activeSession = prevSession;
 	}
 
 	async invokeHandler(handlerId, args = []) {
-		const fn = this.handlers.get(handlerId);
+		const fn = this.handlers.get(handlerId) ?? this.persistentHandlers.get(handlerId);
 		if (!fn) return;
 		const prevSession = activeSession;
 		activeSession = this;
@@ -2097,8 +2556,8 @@ async function handleRun(msg) {
 		const extRequire = Module.createRequire(path.join(msg.extensionDir, 'package.json'));
 		// Clear cache entry so re-running picks up fresh module state
 		const resolvedPath = extRequire.resolve(msg.commandFile);
-		delete extRequire.cache[resolvedPath];
-		const mod = extRequire(resolvedPath);
+		extensionModuleCache.delete(path.resolve(resolvedPath));
+		const mod = loadExtensionFile(resolvedPath, msg.extensionDir);
 		const entry = mod?.default ?? mod;
 
 		if (typeof entry !== 'function') {
@@ -2135,16 +2594,8 @@ async function handleRun(msg) {
 	}
 }
 
-const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
-rl.on('line', (line) => {
-	const trimmed = line.trim();
-	if (!trimmed) return;
-	let msg;
-	try {
-		msg = JSON.parse(trimmed);
-	} catch {
-		return;
-	}
+function handleHostMessage(msg) {
+	if (!msg || typeof msg !== 'object') return false;
 
 	if (msg.type === 'rpcReply') {
 		const pending = pendingRpc.get(msg.id);
@@ -2153,24 +2604,24 @@ rl.on('line', (line) => {
 			if (msg.error) pending.reject(new Error(msg.error));
 			else pending.resolve(msg.result);
 		}
-		return;
+		return true;
 	}
 
 	if (msg.type === 'run') {
 		void handleRun(msg);
-		return;
+		return true;
 	}
 
 	if (msg.type === 'event') {
 		const s = sessions.get(msg.sessionId);
 		if (s) void s.invokeHandler(msg.handlerId, msg.args ?? []);
-		return;
+		return true;
 	}
 
 	if (msg.type === 'pop') {
 		const s = sessions.get(msg.sessionId);
 		if (s) s.popElement();
-		return;
+		return true;
 	}
 
 	if (msg.type === 'stop') {
@@ -2179,15 +2630,82 @@ rl.on('line', (line) => {
 			s.dispose();
 			sessions.delete(msg.sessionId);
 		}
-		return;
+		return true;
 	}
 
 	if (msg.type === 'shutdown') {
 		for (const s of sessions.values()) s.dispose();
 		sessions.clear();
-		process.exit(0);
+		pendingRpc.clear();
+		extensionModuleCache.clear();
+		return true;
 	}
-});
 
-// Signal readiness to GJS host
-sendMsg({ type: 'ready', nodeVersion: process.version });
+	return false;
+}
+
+function disposeExtensionHost() {
+	for (const s of sessions.values()) {
+		try {
+			s.dispose();
+		} catch {
+			// ignore teardown errors
+		}
+	}
+	sessions.clear();
+	pendingRpc.clear();
+	extensionModuleCache.clear();
+}
+
+/**
+ * Attaches the extension host as an in-process service (used by the `sauce-core`
+ * worker daemon) without spawning a separate Node child process or reading stdin.
+ */
+export function attachExtensionHost(options = {}) {
+	if (typeof options.send === 'function') {
+		transportSend = options.send;
+	}
+	return {
+		handleMessage(msg) {
+			return handleHostMessage(msg);
+		},
+		dispose() {
+			disposeExtensionHost();
+		}
+	};
+}
+
+async function runCli() {
+	const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+	rl.on('line', (line) => {
+		const trimmed = line.trim();
+		if (!trimmed) return;
+		let msg;
+		try {
+			msg = JSON.parse(trimmed);
+		} catch {
+			return;
+		}
+		const wasShutdown = msg?.type === 'shutdown';
+		handleHostMessage(msg);
+		if (wasShutdown) process.exit(0);
+	});
+	sendMsg({
+		type: 'ready',
+		nodeVersion: process.version,
+		bunVersion: process.versions?.bun
+	});
+}
+
+const isCliEntry = (() => {
+	try {
+		const argv1 = process.argv[1];
+		return Boolean(argv1) && path.resolve(argv1) === fileURLToPath(import.meta.url);
+	} catch {
+		return false;
+	}
+})();
+
+if (isCliEntry) {
+	void runCli();
+}

@@ -68,7 +68,8 @@ export interface IRAction {
 		| 'showInFinder'
 		| 'openWith'
 		| 'submitForm'
-		| 'runCommand';
+		| 'runCommand'
+		| 'toggleQuickLook';
 	readonly url?: string;
 	readonly target?: string;
 	readonly content?: string;
@@ -204,6 +205,7 @@ export interface IRListItem {
 	readonly id: string;
 	readonly title: string;
 	readonly subtitle?: string;
+	readonly subtitleColor?: IRColor;
 	readonly icon?: IRIcon;
 	readonly keywords?: readonly string[];
 	readonly accessories?: ReadonlyArray<IRListAccessory>;
@@ -334,8 +336,14 @@ export type IRFormFieldKind =
 	| 'tagPicker'
 	| 'datePicker'
 	| 'filePicker'
+	| 'linkAccessory'
 	| 'separator'
 	| 'description';
+
+export interface IRFormLinkAccessory {
+	readonly target: string;
+	readonly text?: string;
+}
 
 export interface IRFormField {
 	readonly kind: IRFormFieldKind;
@@ -348,7 +356,12 @@ export interface IRFormField {
 	readonly error?: string;
 	readonly value?: unknown;
 	readonly defaultValue?: unknown;
+	readonly required?: boolean;
 	readonly autoFocus?: boolean;
+	readonly badge?: string;
+	readonly badgeTone?: 'default' | 'accent' | 'warn';
+	readonly accessory?: IRFormLinkAccessory;
+	readonly target?: string;
 	readonly options?: ReadonlyArray<IRDropdownOption>;
 	readonly allowMultipleSelection?: boolean;
 	readonly canChooseDirectories?: boolean;
@@ -380,6 +393,7 @@ export interface IRToast {
 	readonly style: IRToastStyle;
 	readonly title: string;
 	readonly message?: string;
+	readonly sessionId?: string;
 	readonly primaryAction?: { title: string; onAction?: () => void; handlerId?: string };
 	readonly secondaryAction?: { title: string; onAction?: () => void; handlerId?: string };
 }

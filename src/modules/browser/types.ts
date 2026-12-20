@@ -199,6 +199,12 @@ export interface BrowserWindowHint {
 	readonly appId?: string;
 }
 
+export interface BrowserPipInfo {
+	tabId: number;
+	title: string;
+	active: boolean;
+}
+
 export interface BrowserContract {
 	readonly id: string;
 	readonly connected: boolean;
@@ -209,6 +215,8 @@ export interface BrowserContract {
 	readonly mediaPlayers: BrowserMediaPlayerInfo[];
 	readonly downloads: BrowserDownloadInfo[];
 	readonly activeDownloads: BrowserDownloadInfo[];
+	readonly pip?: BrowserPipInfo | null;
+	pipToggle?(): Promise<void>;
 	readonly privacyEntries: BrowserPrivacyEntry[];
 	readonly activeCallTabs: BrowserPrivacyEntry[];
 	readonly recentSessions: BrowserSessionEntry[];

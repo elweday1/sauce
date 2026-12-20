@@ -1,8 +1,6 @@
 <script lang="ts">
 	import type { ModuleContext } from '#host';
-	import { MatIcon } from '#ui';
-	import { animatePopover } from '#ui/motion';
-	import { setup } from '#ui/surface';
+	import { MatIcon, PillPopover } from '#ui';
 	import BrowserDownloadsPanel from './BrowserDownloadsPanel.svelte';
 	import { getBrowserContext } from './index.ts';
 	import { formatBytesCompact } from './provider.svelte.ts';
@@ -112,19 +110,21 @@
 			closePopover();
 		}
 	});
-
-	const attachPopover = setup((widget: any) => {
-		popoverWidget = widget;
-		queueMicrotask(() => {
-			if (popOpen && popoverWidget === widget) widget.popup?.();
-		});
-		return () => {
-			if (popoverWidget === widget) popoverWidget = null;
-		};
-	});
 </script>
 
-{#if activeDownloads.length > 0}
+{#if browser?.pip}
+	<button
+		class="shell-pill bpip-pill"
+		class:active={true}
+		valign="center"
+		focusable
+		aria-label={`Picture-in-picture${browser.pip.title ? `: ${browser.pip.title}` : ''}. Activate to exit.`}
+		tooltip="Exit picture-in-picture"
+		onclick={() => void browser?.pipToggle?.()}
+	>
+		<MatIcon name="picture_in_picture_alt" size={15} class="shell-primary-icon" />
+	</button>
+{:else if activeDownloads.length > 0}
 	<button
 		class="shell-pill bdown-pill"
 		class:active={isExpanded}
@@ -137,23 +137,15 @@
 		tooltip={tooltipText}
 		onclick={handleClick}
 	>
-		{#if popOpen && !externalToggle}
-			<popover
-				{@attach animatePopover()}
-				{@attach attachPopover}
-				autohide={true}
-				class="shell-popover"
-				position="bottom"
-				has-arrow={false}
-				onclosed={() => (popOpen = false)}
-			>
+		{#if !externalToggle}
+			<PillPopover bind:open={popOpen} onbind={(w) => (popoverWidget = w)}>
 				<BrowserDownloadsPanel
 					ctx={resolvedCtx}
 					{host}
 					presentation="popover"
 					onClose={closePopover}
 				/>
-			</popover>
+			</PillPopover>
 		{/if}
 
 		{#if orientation === 'vertical'}

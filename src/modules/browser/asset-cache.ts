@@ -24,6 +24,9 @@ const FAVICON_MAX_BYTES = 2 * 1024 * 1024;
 const ART_MAX_BYTES = 4 * 1024 * 1024;
 const MANIFEST_ICON_MAX_BYTES = 4 * 1024 * 1024;
 const FAILED_TTL_MS = 60_000;
+const HOST_ICON_LIMIT = 256;
+const TITLE_ICON_LIMIT = 256;
+const FAILED_LIMIT = 512;
 const FETCH_TIMEOUT_MS = 4000;
 const MAX_CONCURRENT_FETCHES = 3;
 const BROWSER_USER_AGENT =
@@ -276,6 +279,8 @@ export class BrowserAssetCache {
 		this.#inflightArt.clear();
 		this.#inflightManifestIcons.clear();
 		this.#failedAt.clear();
+		this.#hostIcons.clear();
+		this.#titleIcons.clear();
 	}
 
 	faviconCachePath(favUrl: string, pageUrl = ''): string {
@@ -349,15 +354,15 @@ export class BrowserAssetCache {
 				const outPath = await this.#ensureFaviconPng(favUrl, pageUrl);
 				if (this.#disposed) return;
 				if (!outPath) {
-					this.#failedAt.set(failKey, Date.now());
+					this.#markFailed(failKey);
 					return;
 				}
-				if (host) this.#hostIcons.set(host, outPath);
+				if (host) this.#setCapped(this.#hostIcons, host, outPath, HOST_ICON_LIMIT);
 				const cleanTitle = title.trim();
-				if (cleanTitle) this.#titleIcons.set(cleanTitle, outPath);
+				if (cleanTitle) this.#setCapped(this.#titleIcons, cleanTitle, outPath, TITLE_ICON_LIMIT);
 				this.#onAssetReady?.();
 			} catch {
-				this.#failedAt.set(failKey, Date.now());
+				this.#markFailed(failKey);
 			} finally {
 				this.#inflightFavicons.delete(key);
 			}
@@ -379,12 +384,12 @@ export class BrowserAssetCache {
 				const outPath = await this.#ensureArtworkPng(artUrl);
 				if (this.#disposed) return;
 				if (!outPath) {
-					this.#failedAt.set(failKey, Date.now());
+					this.#markFailed(failKey);
 					return;
 				}
 				this.#onAssetReady?.();
 			} catch {
-				this.#failedAt.set(failKey, Date.now());
+				this.#markFailed(failKey);
 			} finally {
 				this.#inflightArt.delete(artUrl);
 			}
@@ -410,16 +415,43 @@ export class BrowserAssetCache {
 				const outPath = await this.#ensureManifestIconPng(iconUrl);
 				if (this.#disposed) return;
 				if (!outPath) {
-					this.#failedAt.set(failKey, Date.now());
+					this.#markFailed(failKey);
 					return;
 				}
 				this.#onAssetReady?.();
 			} catch {
-				this.#failedAt.set(failKey, Date.now());
+				this.#markFailed(failKey);
 			} finally {
 				this.#inflightManifestIcons.delete(iconUrl);
 			}
 		});
+	}
+
+	/** Inserts `key` as most-recent and evicts the oldest entries beyond `limit` (Map insertion-order LRU). */
+	#setCapped(map: Map<string, string>, key: string, value: string, limit: number): void {
+		map.delete(key);
+		map.set(key, value);
+		while (map.size > limit) {
+			const oldest = map.keys().next();
+			if (oldest.done) break;
+			map.delete(oldest.value);
+		}
+	}
+
+	#markFailed(key: string): void {
+		const now = Date.now();
+		// Sweep expired entries on write (insertion order == age order) so the map can't grow unbounded
+		for (const [k, ts] of this.#failedAt) {
+			if (now - ts < FAILED_TTL_MS) break;
+			this.#failedAt.delete(k);
+		}
+		this.#failedAt.delete(key);
+		this.#failedAt.set(key, now);
+		while (this.#failedAt.size > FAILED_LIMIT) {
+			const oldest = this.#failedAt.keys().next();
+			if (oldest.done) break;
+			this.#failedAt.delete(oldest.value);
+		}
 	}
 
 	#isRecentlyFailed(key: string): boolean {

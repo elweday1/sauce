@@ -59,7 +59,7 @@
 	);
 
 	const subtitle = $derived.by(() => {
-		if (!browser?.connected) return 'Helium bridge disconnected';
+		if (!browser?.connected) return 'Browser bridge disconnected';
 		if (activeDownloads.length > 0) {
 			const speed = totalSpeedBps > 0 ? ` · ${formatBytesCompact(totalSpeedBps)}/s` : '';
 			return `${activeDownloads.length} active${speed}`;
@@ -183,12 +183,12 @@
 				class="shell-muted"
 			/>
 			<label class="bdown-empty-title" halign="center">
-				{browser?.connected ? 'No recent downloads' : 'Helium bridge not connected'}
+				{browser?.connected ? 'No recent downloads' : 'Browser bridge not connected'}
 			</label>
 			<label class="shell-pop-sub" halign="center" wrap max-width-chars={38}>
 				{browser?.connected
-					? 'Active and completed Helium downloads appear here with live speed and quick actions.'
-					: 'Launch Helium with Sauce Browser Bridge enabled to manage downloads and tabs.'}
+					? 'Active and completed browser downloads appear here with live speed and quick actions.'
+					: 'Launch a Chromium-family browser with Sauce Browser Bridge enabled to manage downloads and tabs.'}
 			</label>
 		</box>
 	{:else}

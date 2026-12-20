@@ -15,6 +15,7 @@
 
 	interface FlatActionRow {
 		readonly id: string;
+		readonly key: string;
 		readonly sectionTitle?: string;
 		readonly action?: IRAction;
 		readonly submenu?: IRActionSubmenu;
@@ -36,9 +37,58 @@
 
 	let filterText = $state('');
 	let selectedIdx = $state(0);
+	let selectionSource = $state<'keyboard' | 'pointer'>('keyboard');
 	let submenuStack = $state<IRActionSubmenu[]>([]);
 	let filterEntry: any = null;
 	let actionScrollWidget: any = null;
+	let lastPointerX: number | null = null;
+	let lastPointerY: number | null = null;
+	let keyboardNavActive = false;
+	let pointerHoverAllowed = false;
+
+	function dedupeKey(seen: Map<string, number>, raw: string): string {
+		const count = seen.get(raw) ?? 0;
+		seen.set(raw, count + 1);
+		return count === 0 ? raw : `${raw}~${count}`;
+	}
+
+	function resetPointerGuard() {
+		lastPointerX = null;
+		lastPointerY = null;
+		keyboardNavActive = false;
+		pointerHoverAllowed = false;
+	}
+
+	function handlePointerMove(e: { clientX?: number; clientY?: number }) {
+		const x = Number(e?.clientX);
+		const y = Number(e?.clientY);
+		if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+		if (lastPointerX === null || lastPointerY === null) {
+			lastPointerX = x;
+			lastPointerY = y;
+			return;
+		}
+		if (Math.hypot(x - lastPointerX, y - lastPointerY) > 2) {
+			lastPointerX = x;
+			lastPointerY = y;
+			keyboardNavActive = false;
+			pointerHoverAllowed = true;
+		}
+	}
+
+	function handleRowPointerEnter(idx: number, e: { clientX?: number; clientY?: number }) {
+		handlePointerMove(e);
+		if (keyboardNavActive || !pointerHoverAllowed) return;
+		selectionSource = 'pointer';
+		selectedIdx = idx;
+	}
+
+	function setKeyboardIndex(nextIdx: number) {
+		selectionSource = 'keyboard';
+		keyboardNavActive = true;
+		pointerHoverAllowed = false;
+		selectedIdx = nextIdx;
+	}
 
 	const activeSubmenu = $derived(
 		submenuStack.length > 0 ? submenuStack[submenuStack.length - 1] : null
@@ -47,6 +97,7 @@
 
 	const flatRows = $derived.by<FlatActionRow[]>(() => {
 		const out: FlatActionRow[] = [];
+		const seenIds = new Map<string, number>();
 		const q = filterText.trim().toLowerCase();
 
 		const pushEntry = (
@@ -54,10 +105,11 @@
 			sectionTitle?: string
 		) => {
 			if (q && !entry.title.toLowerCase().includes(q)) return;
+			const key = dedupeKey(seenIds, entry.id);
 			if (entry.kind === 'action') {
-				out.push({ id: entry.id, sectionTitle, action: entry });
+				out.push({ id: entry.id, key, sectionTitle, action: entry });
 			} else {
-				out.push({ id: entry.id, sectionTitle, submenu: entry });
+				out.push({ id: entry.id, key, sectionTitle, submenu: entry });
 			}
 		};
 
@@ -105,9 +157,13 @@
 	$effect(() => {
 		if (open) {
 			filterText = '';
+			selectionSource = 'keyboard';
 			selectedIdx = 0;
 			submenuStack = [];
+			resetPointerGuard();
 			queueMicrotask(() => filterEntry?.grab_focus?.());
+		} else {
+			resetPointerGuard();
 		}
 	});
 
@@ -118,7 +174,7 @@
 	});
 
 	$effect(() => {
-		if (!open) return;
+		if (!open || selectionSource !== 'keyboard') return;
 		const idx = selectedIdx;
 		queueMicrotask(() => scrollActionIntoView(idx));
 	});
@@ -127,7 +183,8 @@
 		if (submenuStack.length === 0) return false;
 		submenuStack = submenuStack.slice(0, -1);
 		filterText = '';
-		selectedIdx = 0;
+		resetPointerGuard();
+		setKeyboardIndex(0);
 		return true;
 	}
 
@@ -137,7 +194,8 @@
 			void row.submenu.onOpen?.();
 			submenuStack = [...submenuStack, row.submenu];
 			filterText = '';
-			selectedIdx = 0;
+			resetPointerGuard();
+			setKeyboardIndex(0);
 			return;
 		}
 		if (row.action) {
@@ -177,12 +235,12 @@
 			return true;
 		}
 		if (e.key === 'ArrowDown') {
-			if (flatRows.length > 0) selectedIdx = (selectedIdx + 1) % flatRows.length;
+			if (flatRows.length > 0) setKeyboardIndex((selectedIdx + 1) % flatRows.length);
 			e.preventDefault();
 			return true;
 		}
 		if (e.key === 'ArrowUp') {
-			if (flatRows.length > 0) selectedIdx = (selectedIdx - 1 + flatRows.length) % flatRows.length;
+			if (flatRows.length > 0) setKeyboardIndex((selectedIdx - 1 + flatRows.length) % flatRows.length);
 			e.preventDefault();
 			return true;
 		}
@@ -208,12 +266,12 @@
 		if (e.ctrlKey) {
 			const lower = e.key.toLowerCase();
 			if (lower === 'n') {
-				if (flatRows.length > 0) selectedIdx = (selectedIdx + 1) % flatRows.length;
+				if (flatRows.length > 0) setKeyboardIndex((selectedIdx + 1) % flatRows.length);
 				e.preventDefault();
 				return true;
 			}
 			if (lower === 'p') {
-				if (flatRows.length > 0) selectedIdx = (selectedIdx - 1 + flatRows.length) % flatRows.length;
+				if (flatRows.length > 0) setKeyboardIndex((selectedIdx - 1 + flatRows.length) % flatRows.length);
 				e.preventDefault();
 				return true;
 			}
@@ -235,6 +293,7 @@
 		halign="end"
 		valign="end"
 		width-request={320}
+		onpointermovecapture={handlePointerMove}
 	>
 		{#if activeSubmenu}
 			<box class="lnch-action-header" orientation="horizontal" spacing={6} valign="center">
@@ -270,6 +329,9 @@
 			vscrollbar-policy="automatic"
 			max-content-height={220}
 			propagate-natural-height={true}
+			onwheelcapture={() => {
+				pointerHoverAllowed = false;
+			}}
 			{@attach setup((w) => {
 				actionScrollWidget = w;
 				return () => {
@@ -281,7 +343,7 @@
 				{#if flatRows.length === 0}
 					<label class="muted lnch-action-empty" label="No matching actions" xalign={0.5} />
 				{:else}
-					{#each flatRows as row, idx (`act-${row.id}-${idx}`)}
+					{#each flatRows as row, idx (`act-${row.key}`)}
 						{#if row.sectionTitle}
 							<label class="lnch-section-header" label={row.sectionTitle} xalign={0} />
 						{/if}
@@ -294,9 +356,7 @@
 							aria-label={entry?.title ?? 'Action'}
 							hexpand={true}
 							onclick={() => triggerRow(row)}
-							onpointerenter={() => {
-								selectedIdx = idx;
-							}}
+							onpointerenter={(e: any) => handleRowPointerEnter(idx, e)}
 						>
 							<box orientation="horizontal" spacing={8} hexpand={true} valign="center">
 								<LauncherIcon
@@ -341,7 +401,7 @@
 				hexpand={true}
 				oninput={(val: string) => {
 					filterText = val;
-					selectedIdx = 0;
+					setKeyboardIndex(0);
 				}}
 				onactivate={() => triggerRow(flatRows[selectedIdx])}
 			/>

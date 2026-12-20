@@ -143,7 +143,7 @@ const NON_MUSIC_ALBUM_LABELS = new Set([
 
 const GENERIC_SITE_NAMES = new Set(['home', 'index', 'untitled', 'new tab', 'helium', 'chrome']);
 const SECOND_LEVEL_TLDS = new Set(['co', 'com', 'org', 'net', 'edu', 'gov', 'ac']);
-const BROWSER_SUFFIX_RE = /\s*[-—–]\s*(?:Helium|Chromium|Google Chrome)$/i;
+const BROWSER_SUFFIX_RE = /\s*[-—–]\s*(?:Helium|Chromium|Google Chrome|Brave|Vivaldi|Microsoft Edge)$/i;
 const NOTIF_PREFIX_RE = /^(?:\(\d+\+?\)|\[\d+\+?\])\s+/;
 const PWA_HOST_RE = /^(?:chrome|chromium|helium)-([a-z0-9.-]+\.[a-z]{2,})(?:__|[-_]|$)/i;
 const BARE_HOSTNAME_RE = /^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i;

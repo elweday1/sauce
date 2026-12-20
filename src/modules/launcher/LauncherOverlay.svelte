@@ -32,7 +32,9 @@
 		type IRDropdownOption,
 		type IRGridItem,
 		type IRListItem,
+		type IRListItemDetail,
 		type IRListSection,
+		type IRToast,
 		type IRViewNode
 	} from './ir.ts';
 	import type { LauncherContract, SearchResult } from './types.ts';
@@ -43,8 +45,11 @@
 		getLauncherController,
 		getLauncherService,
 		getLauncherState,
+		LAUNCHER_TABS,
+		setLauncherTab,
 		subscribeLauncherState,
-		type LauncherModuleConfig
+		type LauncherModuleConfig,
+		type LauncherTabId
 	} from './index.ts';
 	import ActionPanelPopover from './views/ActionPanelPopover.svelte';
 	import DetailView from './views/DetailView.svelte';
@@ -176,6 +181,9 @@
 	let expandedFromCompact = $state(false);
 	let results = $state<LauncherSearchResult[]>([]);
 	let selectedIndex = $state(0);
+	let selectionSource = $state<'keyboard' | 'pointer'>('keyboard');
+	let rootDetailVisible = $state(false);
+	let stickyRootDetail = $state<IRListItemDetail | null>(null);
 	let loading = $state(false);
 	let actionPanelOpen = $state(false);
 	let dropdownOpen = $state(false);
@@ -193,6 +201,82 @@
 	let initialSelectionEligible = false;
 	let lastFrameId = 'root';
 	let lastNotifiedSelectionKey = '';
+	let lastPointerX: number | null = null;
+	let lastPointerY: number | null = null;
+	let keyboardNavActive = false;
+	let pointerHoverAllowed = false;
+	let rootSearchTimer: ReturnType<typeof setTimeout> | null = null;
+	let pinRev = $state(0);
+	const tabMemory = new Map<
+		LauncherTabId,
+		{ query: string; viewSearchText: string; selectedIndex: number }
+	>();
+
+	function switchLauncherTab(tabId: LauncherTabId): void {
+		if (activeTab === tabId) return;
+		tabMemory.set(activeTab, { query, viewSearchText, selectedIndex });
+		setLauncherTab(tabId);
+		const saved = tabMemory.get(tabId);
+		untrack(() => {
+			query = saved?.query ?? '';
+			viewSearchText = saved?.viewSearchText ?? '';
+			selectedIndex = saved?.selectedIndex ?? 0;
+			expandedFromCompact = query.trim().length > 0;
+			lastDispatchedSearchText = viewSearchText;
+			syncSearchEntry(query);
+		});
+		selectionSource = 'keyboard';
+		queueMicrotask(() => searchWidget?.grab_focus?.());
+	}
+
+	function scheduleRootSearch(q: string, tabId: LauncherTabId = overlayState.tab): void {
+		if (rootSearchTimer) {
+			clearTimeout(rootSearchTimer);
+			rootSearchTimer = null;
+		}
+		const delay = q.trim().length > 0 ? 24 : 0;
+		rootSearchTimer = setTimeout(() => {
+			rootSearchTimer = null;
+			void runRootSearch(q, tabId);
+		}, delay);
+	}
+
+	function dedupeKey(seen: Map<string, number>, raw: string): string {
+		const count = seen.get(raw) ?? 0;
+		seen.set(raw, count + 1);
+		return count === 0 ? raw : `${raw}~${count}`;
+	}
+
+	function resetPointerGuard() {
+		lastPointerX = null;
+		lastPointerY = null;
+		keyboardNavActive = false;
+		pointerHoverAllowed = false;
+	}
+
+	function handleDialogPointerMove(e: { clientX?: number; clientY?: number }) {
+		const x = Number(e?.clientX);
+		const y = Number(e?.clientY);
+		if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+		if (lastPointerX === null || lastPointerY === null) {
+			lastPointerX = x;
+			lastPointerY = y;
+			return;
+		}
+		if (Math.hypot(x - lastPointerX, y - lastPointerY) > 2) {
+			lastPointerX = x;
+			lastPointerY = y;
+			keyboardNavActive = false;
+			pointerHoverAllowed = true;
+		}
+	}
+
+	function handleRowPointerEnter(flatIdx: number, e: { clientX?: number; clientY?: number }) {
+		handleDialogPointerMove(e);
+		if (keyboardNavActive || !pointerHoverAllowed) return;
+		selectionSource = 'pointer';
+		selectedIndex = flatIdx;
+	}
 
 	function syncSearchEntry(nextText: string) {
 		if (!searchWidget || typeof searchWidget.set_text !== 'function') return;
@@ -210,6 +294,10 @@
 	const isOpen = $derived(overlayState.open);
 	const activeFrame = $derived(controller?.activeFrame ?? null);
 	const activeView = $derived<IRViewNode | null>(activeFrame?.view ?? null);
+	const activeTab = $derived<LauncherTabId>(overlayState.tab);
+	const activeTabCategory = $derived(
+		LAUNCHER_TABS.find((t) => t.id === activeTab)?.category
+	);
 	const activeToast = $derived(controller?.activeToast ?? null);
 	const activeHud = $derived(controller?.activeHud ?? null);
 	const activeAlert = $derived(controller?.activeAlert ?? null);
@@ -226,23 +314,54 @@
 
 	const activeAssetDir = $derived(activeFrame?.assetDir);
 
-	// Build Vicinae-style Root Search Sections: Favorites, Results/Suggestions, Fallbacks
+	const matchesActiveTab = (item: LauncherSearchResult): boolean =>
+		!activeTabCategory || item.category === activeTabCategory;
+
+	// Build Vicinae-style Root Search Sections: Pinned/Recent/Favorites/Suggestions
 	const rootSections = $derived.by<RootSection[]>(() => {
+		void pinRev;
 		if (activeFrame || isCompacted) return [];
 		const q = query.trim();
-		const allowed = controller
+		const allowed = (controller
 			? results.filter((r) => controller.isResultAllowedBySettings(r))
-			: results;
+			: results
+		).filter(matchesActiveTab);
 
 		const sections: RootSection[] = [];
 
 		if (!q) {
-			const favs = (controller?.getFavoriteItems() ?? []) as LauncherSearchResult[];
-			const favIds = new Set(favs.map((f) => f.id));
+			const seen = new Set<string>();
+			const pinnedRaw = (launcher?.getPinnedItems?.() ?? []) as LauncherSearchResult[];
+			const pinned = pinnedRaw
+				.filter((r) => matchesActiveTab(r) && !seen.has(r.id))
+				.slice(0, 8);
+			for (const p of pinned) seen.add(p.id);
+			if (pinned.length > 0) {
+				sections.push({ id: 'sec-pinned', title: 'Pinned', items: pinned });
+			}
+
+			const recentRaw = (launcher?.getRecentResults?.() ?? []) as LauncherSearchResult[];
+			const recent = recentRaw
+				.filter(
+					(r) =>
+						matchesActiveTab(r) &&
+						!seen.has(r.id) &&
+						(!controller || controller.isResultAllowedBySettings(r))
+				)
+				.slice(0, 8);
+			for (const r of recent) seen.add(r.id);
+			if (recent.length > 0) {
+				sections.push({ id: 'sec-recent', title: 'Recently Used', items: recent });
+			}
+
+			const favs = ((controller?.getFavoriteItems() ?? []) as LauncherSearchResult[]).filter(
+				(r) => matchesActiveTab(r) && !seen.has(r.id)
+			);
+			for (const f of favs) seen.add(f.id);
 			if (favs.length > 0) {
 				sections.push({ id: 'sec-favorites', title: 'Favorites', items: favs });
 			}
-			const suggestions = allowed.filter((r) => !favIds.has(r.id)).slice(0, 14);
+			const suggestions = allowed.filter((r) => !seen.has(r.id)).slice(0, 14);
 			if (suggestions.length > 0) {
 				sections.push({ id: 'sec-suggestions', title: 'Suggestions', items: suggestions });
 			}
@@ -250,15 +369,45 @@
 		}
 
 		if (allowed.length > 0) {
-			sections.push({ id: 'sec-results', title: 'Results', items: allowed });
+			const sectionTitle =
+				activeTab === 'all'
+					? 'Results'
+					: LAUNCHER_TABS.find((t) => t.id === activeTab)?.label ?? 'Results';
+			sections.push({ id: 'sec-results', title: sectionTitle, items: allowed });
 		}
 
-		const fallbacks = (controller?.getFallbackItems(q) ?? []) as LauncherSearchResult[];
+		const fallbacks = ((controller?.getFallbackItems(q) ?? []) as LauncherSearchResult[]).filter(
+			matchesActiveTab
+		);
 		if (fallbacks.length > 0) {
 			sections.push({ id: 'sec-fallbacks', title: 'Fallbacks', items: fallbacks });
 		}
 
 		return sections;
+	});
+
+	const keyedRootSections = $derived.by(() => {
+		const seenSec = new Map<string, number>();
+		const seenItem = new Map<string, number>();
+		const out: Array<{
+			key: string;
+			title: string;
+			items: Array<{ key: string; item: LauncherSearchResult; flatIdx: number }>;
+		}> = [];
+		let flatIdx = 0;
+		for (const sec of rootSections) {
+			const secKey = dedupeKey(seenSec, sec.id);
+			const items: Array<{ key: string; item: LauncherSearchResult; flatIdx: number }> = [];
+			for (const item of sec.items) {
+				items.push({
+					key: dedupeKey(seenItem, `${secKey}:${item.id}`),
+					item,
+					flatIdx: flatIdx++
+				});
+			}
+			out.push({ key: secKey, title: sec.title, items });
+		}
+		return out;
 	});
 
 	const flatRootItems = $derived.by<LauncherSearchResult[]>(() =>
@@ -281,6 +430,31 @@
 			if (matched.length > 0) {
 				out.push({ ...sec, items: matched });
 			}
+		}
+		return out;
+	});
+
+	const keyedListSections = $derived.by(() => {
+		const seenSec = new Map<string, number>();
+		const seenItem = new Map<string, number>();
+		const out: Array<{
+			key: string;
+			title?: string;
+			subtitle?: string;
+			items: Array<{ key: string; item: IRListItem; flatIdx: number }>;
+		}> = [];
+		let flatIdx = 0;
+		for (const sec of filteredListSections) {
+			const secKey = dedupeKey(seenSec, sec.id);
+			const items: Array<{ key: string; item: IRListItem; flatIdx: number }> = [];
+			for (const item of sec.items) {
+				items.push({
+					key: dedupeKey(seenItem, `${secKey}:${item.id}`),
+					item,
+					flatIdx: flatIdx++
+				});
+			}
+			out.push({ key: secKey, title: sec.title, subtitle: sec.subtitle, items });
 		}
 		return out;
 	});
@@ -330,7 +504,23 @@
 	const selectedRootItem = $derived<LauncherSearchResult | null>(
 		!activeFrame ? (flatRootItems[selectedIndex] ?? null) : null
 	);
-	const showRootDetail = $derived(!activeFrame && !isCompacted && Boolean(selectedRootItem?.detail));
+	$effect(() => {
+		if (activeFrame || isCompacted) {
+			rootDetailVisible = false;
+			stickyRootDetail = null;
+			return;
+		}
+		if (selectionSource === 'pointer') return;
+		const det = selectedRootItem?.detail ?? null;
+		rootDetailVisible = Boolean(det);
+		stickyRootDetail = det;
+	});
+	const showRootDetail = $derived(!activeFrame && !isCompacted && rootDetailVisible);
+	const activeRootDetail = $derived(
+		selectionSource === 'pointer'
+			? (stickyRootDetail ?? selectedRootItem?.detail ?? null)
+			: (selectedRootItem?.detail ?? null)
+	);
 
 	async function runPanelAction(act: IRAction) {
 		if (!controller) return;
@@ -341,6 +531,21 @@
 		if (isOpen && !activeFrame && !isCompacted) {
 			void runRootSearch(query);
 		}
+	}
+
+	function runToastAction(action: IRToast['primaryAction'] | undefined) {
+		if (!action) return;
+		const sid = activeToast?.sessionId ?? activeFrame?.sessionId;
+		if (action.handlerId && sid) {
+			controller?.extensionRuntime.sendEvent(sid, action.handlerId, []);
+		} else if (typeof action.onAction === 'function') {
+			try {
+				void action.onAction();
+			} catch {
+				// ignore toast action errors
+			}
+		}
+		controller?.dismissToast();
 	}
 
 	const currentActionPanel = $derived.by<IRActionPanel | undefined>(() => {
@@ -395,6 +600,21 @@
 					onAction: () => {
 						clipboard.writeText(selectedRootItem.copyValue ?? selectedRootItem.title);
 						controller?.showHud('Copied to Clipboard');
+					}
+				});
+			}
+			if (launcher?.togglePin) {
+				const pinned = launcher.isPinned?.(selectedRootItem.id) ?? false;
+				items.push({
+					kind: 'action',
+					id: 'toggle-pin',
+					title: pinned ? 'Unpin Result' : 'Pin Result',
+					icon: pinned ? 'PinOff' : 'Pin',
+					shortcut: { modifiers: ['ctrl', 'shift'], key: 'p' },
+					onAction: () => {
+						launcher?.togglePin?.(selectedRootItem.id);
+						pinRev += 1;
+						controller?.showHud(pinned ? 'Unpinned Result' : 'Pinned Result');
 					}
 				});
 			}
@@ -476,18 +696,31 @@
 		}
 	);
 
+	let lastOpenSeq = -1;
+	let lastOpenState = false;
 	$effect(() => {
 		const open = isOpen;
 		const seq = overlayState.openSeq;
-		void seq;
+		if (open) {
+			if (seq === lastOpenSeq && lastOpenState) return;
+			lastOpenSeq = seq;
+			lastOpenState = true;
+		} else {
+			if (!lastOpenState) return;
+			lastOpenState = false;
+		}
 		untrack(() => {
 			if (open) {
+				tabMemory.clear();
+				controller?.refreshAll();
 				const initialQuery = overlayState.initialQuery ?? '';
 				query = initialQuery;
 				viewSearchText = '';
 				expandedFromCompact = Boolean(initialQuery);
 				initialSelectionEligible = Boolean(overlayState.selectAll && initialQuery);
+				selectionSource = 'keyboard';
 				selectedIndex = 0;
+				resetPointerGuard();
 				actionPanelOpen = false;
 				dropdownOpen = false;
 				pendingArgsItem = null;
@@ -510,6 +743,10 @@
 			} else {
 				queryGen++;
 				initialSelectionEligible = false;
+				if (rootSearchTimer) {
+					clearTimeout(rootSearchTimer);
+					rootSearchTimer = null;
+				}
 				if (throttleTimer) {
 					clearTimeout(throttleTimer);
 					throttleTimer = null;
@@ -517,6 +754,7 @@
 				actionPanelOpen = false;
 				dropdownOpen = false;
 				pendingArgsItem = null;
+				resetPointerGuard();
 				if (!windowVisible) {
 					results = [];
 					expandedFromCompact = false;
@@ -528,6 +766,10 @@
 
 	$effect(() => {
 		return () => {
+			if (rootSearchTimer) {
+				clearTimeout(rootSearchTimer);
+				rootSearchTimer = null;
+			}
 			if (throttleTimer) {
 				clearTimeout(throttleTimer);
 				throttleTimer = null;
@@ -579,7 +821,9 @@
 				clearTimeout(throttleTimer);
 				throttleTimer = null;
 			}
+			selectionSource = 'keyboard';
 			selectedIndex = 0;
+			resetPointerGuard();
 			actionPanelOpen = false;
 			dropdownOpen = false;
 			dropdownValue = '';
@@ -613,20 +857,77 @@
 			return;
 		}
 		const currentQuery = query;
+		const tab = activeTab;
 		// When opening directly in expanded (non-compact) mode with an empty query, yield 1 idle tick
 		// so the modal entrance glide paints Frame 1 smoothly before running the full provider query.
 		if (!entered && currentQuery.trim().length === 0 && !isReducedMotion()) {
 			let cancelled = false;
 			const cancelIdle = scheduleIdle(() => {
 				if (cancelled || !isOpen || activeFrame || isCompacted) return;
-				void runRootSearch(currentQuery);
+				scheduleRootSearch(currentQuery, tab);
 			});
 			return () => {
 				cancelled = true;
 				cancelIdle();
 			};
 		}
-		void runRootSearch(currentQuery);
+		scheduleRootSearch(currentQuery, tab);
+		return () => {
+			if (rootSearchTimer) {
+				clearTimeout(rootSearchTimer);
+				rootSearchTimer = null;
+			}
+		};
+	});
+
+	// Re-query root results immediately when the extension catalog changes while launcher is open
+	$effect(() => {
+		const rev = controller?.extensionsRevision ?? 0;
+		if (!rev || !isOpen || activeFrame || isCompacted) return;
+		untrack(() => {
+			scheduleRootSearch(query, activeTab);
+		});
+	});
+
+	// Announce result count / empty state for assistive technologies
+	let lastAnnouncedResultKey = '';
+	$effect(() => {
+		if (!isOpen) return;
+		const count = activeFrame ? getItemCount() : flatRootItems.length;
+		const viewKey = activeFrame
+			? `frame:${activeFrame.id}:${count}`
+			: `root:${activeTab}:${count}:${loading ? 'loading' : 'ready'}`;
+		if (viewKey === lastAnnouncedResultKey) return;
+		lastAnnouncedResultKey = viewKey;
+		if (!dialogWidget || activeFrame && loading) return;
+		const target = dialogWidget;
+		const label = activeFrame ? activeFrame.title : activeTab === 'all' ? 'launcher' : activeTab;
+		const message = count === 0 ? `No ${label} results` : `${count} ${label} results`;
+		queueMicrotask(() => {
+			if (dialogWidget === target) announce(target, message, 'medium');
+		});
+	});
+
+	let lastAnnouncedSelectionKey = '';
+	$effect(() => {
+		if (!isOpen || selectionSource !== 'keyboard') return;
+		const item =
+			activeView?.type === 'list'
+				? selectedListItem
+				: activeView?.type === 'grid'
+					? selectedGridItem
+					: !activeFrame
+						? selectedRootItem
+						: null;
+		if (!item) return;
+		const key = `${activeFrame?.id ?? 'root'}:${item.id}`;
+		if (key === lastAnnouncedSelectionKey) return;
+		lastAnnouncedSelectionKey = key;
+		const target = dialogWidget;
+		if (!target) return;
+		queueMicrotask(() => {
+			if (dialogWidget === target) announce(target, String(item.title ?? 'Selected'), 'medium');
+		});
 	});
 
 	// Notify extension host of selection changes ONLY when the selected item ID actually changes
@@ -651,23 +952,24 @@
 		});
 	});
 
-	async function runRootSearch(q: string) {
+	async function runRootSearch(q: string, tabId: LauncherTabId = overlayState.tab) {
 		if (!launcher || !isOpen) {
 			results = [];
 			return;
 		}
 		const gen = ++queryGen;
+		const category = LAUNCHER_TABS.find((t) => t.id === tabId)?.category;
 		loading = true;
 		let hasLocal = false;
 
 		const applyBatch = (list: SearchResult[], isFinal: boolean) => {
 			if (gen !== queryGen || !isOpen) return;
 			const sliced = list.slice(0, maxResults) as LauncherSearchResult[];
-			const prevId = hasLocal ? results[selectedIndex]?.id : undefined;
+			const prevId = hasLocal ? flatRootItems[selectedIndex]?.id : undefined;
 			results = sliced;
 			if (prevId) {
-				const kept = sliced.findIndex((r) => r.id === prevId);
-				selectedIndex = kept >= 0 ? kept : Math.min(selectedIndex, Math.max(0, sliced.length - 1));
+				const kept = flatRootItems.findIndex((r) => r.id === prevId);
+				selectedIndex = kept >= 0 ? kept : Math.min(selectedIndex, Math.max(0, flatRootItems.length - 1));
 			} else {
 				selectedIndex = 0;
 			}
@@ -676,10 +978,12 @@
 		};
 
 		try {
-			const list = await launcher.query(q, undefined, (batch, complete) => {
+			let sawFinal = false;
+			const list = await launcher.query(q, category, (batch, complete) => {
+				if (complete) sawFinal = true;
 				applyBatch(batch, complete);
 			});
-			applyBatch(list, true);
+			if (!sawFinal) applyBatch(list, true);
 		} catch {
 			if (gen === queryGen && !hasLocal) results = [];
 		} finally {
@@ -723,6 +1027,9 @@
 	function moveSelection(delta: number) {
 		const count = getItemCount();
 		if (count === 0) return;
+		selectionSource = 'keyboard';
+		keyboardNavActive = true;
+		pointerHoverAllowed = false;
 		if (wrapNavigation) {
 			selectedIndex = (selectedIndex + delta + count) % count;
 		} else {
@@ -748,11 +1055,17 @@
 		}
 	}
 
+	let lastActivationAt = 0;
+
 	async function activateRootItem(item: SearchResult | null | undefined) {
 		if (!item || !controller) return;
+		const now = Date.now();
+		if (now - lastActivationAt < 180) return;
+		lastActivationAt = now;
 		if (item.arguments && item.arguments.length > 0 && pendingArgsItem?.id !== item.id) {
 			const requiredMissing = item.arguments.some((a) => a.required !== false);
 			if (requiredMissing) {
+				lastActivationAt = 0;
 				pendingArgsItem = item;
 				pendingArgs = {};
 				return;
@@ -761,7 +1074,17 @@
 		const argsToPass = pendingArgsItem?.id === item.id ? { ...pendingArgs } : undefined;
 		pendingArgsItem = null;
 		pendingArgs = {};
-		await controller.openResult(item, argsToPass);
+		try {
+			await controller.openResult(item, argsToPass);
+		} catch (err) {
+			lastActivationAt = 0;
+			controller.showToast({
+				id: `launch-err-${Date.now()}`,
+				style: 'failure',
+				title: `Could not open ${item.title}`,
+				message: err instanceof Error ? err.message : String(err)
+			});
+		}
 	}
 
 	async function triggerPrimaryAction() {
@@ -793,12 +1116,16 @@
 			if (val.trim().length === 0) {
 				expandedFromCompact = false;
 			}
+			selectionSource = 'keyboard';
+			pointerHoverAllowed = false;
 			selectedIndex = 0;
 			return;
 		}
 		if (val.length > 0) lastNonEmptyInputAt = Date.now();
 		viewSearchText = val;
 		lastDispatchedSearchText = val;
+		selectionSource = 'keyboard';
+		pointerHoverAllowed = false;
 		selectedIndex = 0;
 		if (activeView && (activeView.type === 'list' || activeView.type === 'grid')) {
 			const dispatchSearch = () => {
@@ -961,6 +1288,21 @@
 			return true;
 		}
 
+		if (
+			isCtrl &&
+			!e.altKey &&
+			!e.shiftKey &&
+			!activeFrame &&
+			/^[1-5]$/.test(e.key)
+		) {
+			const tab = LAUNCHER_TABS[Number(e.key) - 1];
+			if (tab) {
+				switchLauncherTab(tab.id);
+				e.preventDefault();
+				return true;
+			}
+		}
+
 		if (isCtrl && lowerKey === 'k') {
 			if (isCompacted) {
 				expandedFromCompact = true;
@@ -1059,6 +1401,16 @@
 					e.preventDefault();
 					return true;
 				}
+				if (e.key === 'Home' && (isCtrl || viewSearchText.length === 0)) {
+					moveSelection(-selectedIndex);
+					e.preventDefault();
+					return true;
+				}
+				if (e.key === 'End' && (isCtrl || viewSearchText.length === 0)) {
+					moveSelection(getItemCount() - 1 - selectedIndex);
+					e.preventDefault();
+					return true;
+				}
 			}
 		}
 
@@ -1134,22 +1486,6 @@
 	);
 
 	const isViewLoading = $derived(!activeFrame ? loading : Boolean(activeView?.isLoading));
-
-	function getRootFlatIdx(sectionIdx: number, itemIdx: number): number {
-		let offset = 0;
-		for (let i = 0; i < sectionIdx; i++) {
-			offset += rootSections[i].items.length;
-		}
-		return offset + itemIdx;
-	}
-
-	function getListFlatIdx(sectionIdx: number, itemIdx: number): number {
-		let offset = 0;
-		for (let i = 0; i < sectionIdx; i++) {
-			offset += filteredListSections[i].items.length;
-		}
-		return offset + itemIdx;
-	}
 
 	function categoryAccessoryLabel(cat: string): string {
 		switch (cat) {
@@ -1227,6 +1563,7 @@
 			orientation="vertical"
 			spacing={0}
 			width-request={dialogWidth}
+			onpointermovecapture={handleDialogPointerMove}
 			{@attach modalTransition.attachDialog}
 			{@attach setup((w) => {
 				dialogWidget = w;
@@ -1384,7 +1721,7 @@
 
 			<revealer
 				transition-type="slide-down"
-				transition-duration={scaleDuration(130)}
+				transition-duration={isCompacted ? 0 : scaleDuration(130)}
 				reveal-child={!isCompacted}
 				hexpand={true}
 			>
@@ -1412,6 +1749,9 @@
 								vexpand={true}
 								hscrollbar-policy="never"
 								vscrollbar-policy="automatic"
+								onwheelcapture={() => {
+									pointerHoverAllowed = false;
+								}}
 								{@attach setup((w) => {
 									activeScroller = w;
 									return () => {
@@ -1420,7 +1760,19 @@
 								})}
 							>
 								<box class="lnch-results-list" orientation="vertical" spacing={2} hexpand={true}>
-									{#if flatRootItems.length === 0 && !loading}
+									{#if flatRootItems.length === 0 && loading}
+										<box
+											class="lnch-empty-state"
+											orientation="vertical"
+											spacing={6}
+											halign="center"
+											valign="center"
+											vexpand={true}
+										>
+											<spinner spinning={true} />
+											<label class="lnch-empty-title" label="Searching…" />
+										</box>
+									{:else if flatRootItems.length === 0 && !loading}
 										<box
 											class="lnch-empty-state"
 											orientation="vertical"
@@ -1430,25 +1782,33 @@
 											vexpand={true}
 										>
 											<MatIcon name="search_off" size={28} />
-											<label class="lnch-empty-title" label="No results found" />
+											<label
+												class="lnch-empty-title"
+												label={query.trim() ? `No results for "${query.trim()}"` : 'No results found'}
+											/>
+											<label
+												class="caption muted"
+												label="Try prefixes: ext: app: cb: emoji: file: web: — or switch tabs with Ctrl+1…5"
+												wrap={true}
+											/>
 										</box>
 									{:else}
-										{#each rootSections as sec, sIdx (`rsec-${sec.id}`)}
+										{#each keyedRootSections as sec (`rsec-${sec.key}`)}
 											<label class="lnch-section-header" label={sec.title} xalign={0} />
-											{#each sec.items as item, iIdx (`root-${sec.id}-${item.id}-${iIdx}`)}
-												{@const flatIdx = getRootFlatIdx(sIdx, iIdx)}
+											{#each sec.items as entry (`root-${sec.key}-${entry.key}`)}
+												{@const item = entry.item}
+												{@const flatIdx = entry.flatIdx}
 												<button
 													class="lnch-result-btn"
 													class:selected={flatIdx === selectedIndex}
 													aria-label={item.title}
 													hexpand={true}
 													onclick={() => {
+														selectionSource = 'keyboard';
 														selectedIndex = flatIdx;
 														void activateRootItem(item);
 													}}
-													onpointerenter={() => {
-														selectedIndex = flatIdx;
-													}}
+													onpointerenter={(e: any) => handleRowPointerEnter(flatIdx, e)}
 												>
 													<!-- Exact 38px single-line Vicinae ListItemDelegate -->
 													<box orientation="horizontal" spacing={10} hexpand={true} valign="center">
@@ -1496,12 +1856,22 @@
 																			<label
 																				class="lnch-accessory-pill"
 																				label={tagStr}
+																				tooltip={acc.tooltip}
 																				style={tagCol ? `color: ${tagCol}; border-color: ${tagCol};` : undefined}
 																			/>
 																		{/if}
+																		{#if acc.date}
+																			<label class="lnch-accessory-text" label={formatAccessoryDate(acc.date)} />
+																		{/if}
 																		{#if acc.text}
 																			{@const txtStr = typeof acc.text === 'string' ? acc.text : acc.text.value}
-																			<label class="lnch-accessory-text" label={txtStr} />
+																			{@const txtCol = typeof acc.text === 'object' ? resolveIRColor(acc.text.color) : undefined}
+																			<label
+																				class="lnch-accessory-text"
+																				label={txtStr}
+																				tooltip={acc.tooltip}
+																				style={txtCol ? `color: ${txtCol};` : undefined}
+																			/>
 																		{/if}
 																	{/each}
 																{:else}
@@ -1520,13 +1890,13 @@
 								</box>
 							</scrolledwindow>
 
-							{#if showRootDetail && selectedRootItem?.detail}
+							{#if showRootDetail && activeRootDetail}
 								<separator orientation="vertical" />
 								<box class="lnch-split-detail" hexpand={true} vexpand={true}>
 									<DetailView
-										markdown={selectedRootItem.detail.markdown ?? ''}
-										metadata={selectedRootItem.detail.metadata ?? []}
-										isLoading={Boolean(selectedRootItem.detail.isLoading)}
+										markdown={activeRootDetail.markdown ?? ''}
+										metadata={activeRootDetail.metadata ?? []}
+										isLoading={Boolean(activeRootDetail.isLoading)}
 										compact={true}
 										maxImageWidth={Math.max(200, dialogWidth - rootListWidth - 56)}
 										primaryActionLabel={primaryAction?.title}
@@ -1546,6 +1916,9 @@
 								vexpand={true}
 								hscrollbar-policy="never"
 								vscrollbar-policy="automatic"
+								onwheelcapture={() => {
+									pointerHoverAllowed = false;
+								}}
 								{@attach setup((w) => {
 									activeScroller = w;
 									return () => {
@@ -1575,7 +1948,7 @@
 											{/if}
 										</box>
 									{:else}
-										{#each filteredListSections as sec, sIdx (`ls-${sec.id}-${sIdx}`)}
+										{#each keyedListSections as sec (`ls-${sec.key}`)}
 											{#if sec.title}
 												<box orientation="horizontal" spacing={6} valign="center">
 													<label class="lnch-section-header" label={sec.title} xalign={0} />
@@ -1584,14 +1957,16 @@
 													{/if}
 												</box>
 											{/if}
-											{#each sec.items as item, iIdx (`li-${item.id}-${iIdx}`)}
-												{@const flatIdx = getListFlatIdx(sIdx, iIdx)}
+											{#each sec.items as entry (`li-${entry.key}`)}
+												{@const item = entry.item}
+												{@const flatIdx = entry.flatIdx}
 												<button
 													class="lnch-result-btn"
 													class:selected={flatIdx === selectedIndex}
 													aria-label={item.title}
 													hexpand={true}
 													onclick={() => {
+														selectionSource = 'keyboard';
 														selectedIndex = flatIdx;
 														const act = flattenActionPanel(item.actions ?? activeView.actions)[0];
 														if (act && controller) {
@@ -1600,9 +1975,7 @@
 															});
 														}
 													}}
-													onpointerenter={() => {
-														selectedIndex = flatIdx;
-													}}
+													onpointerenter={(e: any) => handleRowPointerEnter(flatIdx, e)}
 												>
 													<box orientation="horizontal" spacing={10} hexpand={true} valign="center">
 														{#if item.icon}
@@ -1635,6 +2008,9 @@
 																	xalign={0}
 																	ellipsize="end"
 																	hexpand={true}
+																	style={item.subtitleColor
+																		? `color: ${resolveIRColor(item.subtitleColor)};`
+																		: undefined}
 																/>
 															{/if}
 														</box>
@@ -1650,6 +2026,7 @@
 																		<label
 																			class="lnch-accessory-pill"
 																			label={tagVal}
+																			tooltip={acc.tooltip}
 																			style={tagCol ? `color: ${tagCol}; border-color: ${tagCol};` : undefined}
 																		/>
 																	{/if}
@@ -1658,7 +2035,13 @@
 																	{/if}
 																	{#if acc.text}
 																		{@const txtVal = typeof acc.text === 'string' ? acc.text : acc.text.value}
-																		<label class="lnch-accessory-text" label={txtVal} />
+																		{@const txtCol = typeof acc.text === 'object' ? resolveIRColor(acc.text.color) : undefined}
+																		<label
+																			class="lnch-accessory-text"
+																			label={txtVal}
+																			tooltip={acc.tooltip}
+																			style={txtCol ? `color: ${txtCol};` : undefined}
+																		/>
 																	{/if}
 																{/each}
 															</box>
@@ -1694,14 +2077,23 @@
 						<GridView
 							view={filteredGridView}
 							{selectedIndex}
+							{selectionSource}
 							assetDir={activeAssetDir}
-							onSelectIndex={(idx) => {
+							onSelectIndex={(idx, source = 'pointer') => {
+								selectionSource = source;
 								selectedIndex = idx;
 							}}
 							onActivateItem={(item) => {
 								const act = flattenActionPanel(item.actions ?? activeView.actions)[0];
 								if (act && controller) {
 									void controller.executeAction(act, { sessionId: activeFrame.sessionId });
+								}
+							}}
+							onRunAction={(action) => {
+								if (controller) {
+									void controller.executeAction(action, {
+										sessionId: activeFrame.sessionId
+									});
 								}
 							}}
 						/>
@@ -1775,6 +2167,34 @@
 									hexpand={true}
 									xalign={0}
 								/>
+							{/if}
+							{#if activeToast.secondaryAction}
+								<button
+									class="lnch-footer-btn"
+									valign="center"
+									height-request={28}
+									aria-label={activeToast.secondaryAction.title}
+									onclick={() => runToastAction(activeToast.secondaryAction)}
+								>
+									<label
+										class="lnch-footer-btn-label"
+										label={activeToast.secondaryAction.title}
+									/>
+								</button>
+							{/if}
+							{#if activeToast.primaryAction}
+								<button
+									class="lnch-footer-btn primary"
+									valign="center"
+									height-request={28}
+									aria-label={activeToast.primaryAction.title}
+									onclick={() => runToastAction(activeToast.primaryAction)}
+								>
+									<label
+										class="lnch-footer-btn-label"
+										label={activeToast.primaryAction.title}
+									/>
+								</button>
 							{/if}
 						</box>
 					{:else}
@@ -1872,6 +2292,9 @@
 		{#if activeAlert}
 			<box type="overlay" class="lnch-alert-backdrop" halign="center" valign="center">
 				<box class="lnch-alert-card" orientation="vertical" spacing={10} width-request={360}>
+					{#if activeAlert.options.icon}
+						<LauncherIcon icon={activeAlert.options.icon} size={24} assetDir={activeAssetDir} />
+					{/if}
 					<label class="lnch-alert-title" label={activeAlert.options.title} xalign={0} wrap={true} />
 					{#if activeAlert.options.message}
 						<label class="muted" label={activeAlert.options.message} xalign={0} wrap={true} />

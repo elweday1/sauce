@@ -167,10 +167,10 @@ export async function openLauncher(
 
 /** Closes the launcher overlay. */
 export function closeLauncher(): { open: boolean } {
-	if (!state.open) return { open: false };
 	activeController?.popToRoot();
+	const wasOpen = state.open;
 	state = { ...state, open: false, initialQuery: '', selectAll: false };
-	notify();
+	if (wasOpen) notify();
 	return { open: false };
 }
 
@@ -234,6 +234,9 @@ export const launcherModule: ModuleBehavior<LauncherModuleConfig> = {
 		}
 		const resolved = override ?? owned;
 		activeLauncher = resolved;
+		if (resolved && !override) {
+			ctx.provide<LauncherContract>('launcher', resolved);
+		}
 
 		if (resolved) {
 			activeController = createLauncherController({
@@ -283,12 +286,22 @@ export const launcherModule: ModuleBehavior<LauncherModuleConfig> = {
 						: undefined;
 			void toggleLauncher(category);
 		});
+		const offGestureScrub = ctx.on<{
+			target?: string;
+			phase?: string;
+			progress?: number;
+		}>('compositor:gesture-scrub', (ev) => {
+			if (ev?.phase === 'End' && ev?.target === 'launcher' && Number(ev.progress ?? 0) >= 0.42) {
+				void toggleLauncher(undefined);
+			}
+		});
 		return () => {
 			offOpen();
 			offOmnibox();
 			offClose();
 			offCloseAll();
 			offToggle();
+			offGestureScrub();
 			state = { open: false, tab: 'all', openSeq: 0, initialQuery: '', selectAll: false };
 			listeners.clear();
 			activeController?.stop();
@@ -465,6 +478,15 @@ export const launcherModule: ModuleBehavior<LauncherModuleConfig> = {
 			refresh: () => {
 				activeController?.refreshAll();
 				return { ok: true };
+			},
+			restartExtensions: async () => {
+				const ok = (await activeController?.extensionRuntime.restartHost()) ?? false;
+				activeController?.refreshAll();
+				return { ok };
+			},
+			extensionLogs: async () => {
+				const logs = (await activeController?.extensionRuntime.getHostLogs()) ?? [];
+				return { logs };
 			}
 		};
 	}

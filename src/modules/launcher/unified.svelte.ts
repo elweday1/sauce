@@ -46,7 +46,8 @@ import type {
 	IRActionPanel,
 	IRListAccessory,
 	IRListItemDetail,
-	IRMetadataItem
+	IRMetadataItem,
+	IRViewNode
 } from './ir.ts';
 import type {
 	LauncherService,
@@ -60,240 +61,24 @@ import type { ModuleContext, Unsubscribe } from '#host';
 const GNOME_SEARCH_IFACE = 'org.gnome.Shell.SearchProvider2';
 const GNOME_SEARCH_TIMEOUT_MS = 350;
 
-// =============================================================================
-// Fast In-Memory Fuzzy Scoring Engine
-// =============================================================================
+import {
+	detectFileTypeLabel,
+	formatFileSize,
+	formatRelativeTime,
+	fuzzyScore,
+	looksLikeNavigableUrl,
+	makeSafeCodeFence,
+	parseBrowserSearchScope
+} from './text-helpers.ts';
+export {
+	formatFileSize,
+	formatRelativeTime,
+	fuzzyScore,
+	looksLikeNavigableUrl,
+	parseBrowserSearchScope
+} from './text-helpers.ts';
+export type { BrowserSearchScope, BrowserSearchScopeKind } from './text-helpers.ts';
 
-function scoreSingleToken(token: string, target: string): number {
-	if (!token || !target) return 0;
-	const q = token.toLowerCase();
-	const t = target.toLowerCase();
-
-	if (t === q) return 1000;
-	if (t.startsWith(q)) return 860 - Math.min(80, t.length - q.length);
-
-	const subIdx = t.indexOf(q);
-	if (subIdx >= 0) {
-		const prev = target[subIdx - 1];
-		const isBoundary =
-			prev === ' ' || prev === '-' || prev === '_' || prev === '.' || prev === '/' ||
-			(target[subIdx] >= 'A' && target[subIdx] <= 'Z');
-		return (isBoundary ? 740 : 620) - Math.min(100, subIdx * 2);
-	}
-
-	// Subsequence fuzzy match with consecutive-run & word-boundary bonuses
-	let qi = 0;
-	let score = 0;
-	let run = 0;
-	let firstMatchIdx = -1;
-
-	for (let ti = 0; ti < t.length && qi < q.length; ti++) {
-		if (t[ti] === q[qi]) {
-			if (firstMatchIdx === -1) firstMatchIdx = ti;
-			run++;
-			const prev = ti > 0 ? target[ti - 1] : ' ';
-			const boundary =
-				ti === 0 ||
-				prev === ' ' ||
-				prev === '-' ||
-				prev === '_' ||
-				prev === '.' ||
-				prev === '/' ||
-				(target[ti] >= 'A' && target[ti] <= 'Z');
-			score += 18 + run * 12 + (boundary ? 24 : 0);
-			qi++;
-		} else {
-			run = 0;
-		}
-	}
-
-	if (qi < q.length) return 0;
-	const spanPenalty = Math.min(120, Math.max(0, t.length - q.length) * 1.5);
-	const startPenalty = Math.min(80, firstMatchIdx * 2);
-	return Math.max(40, Math.min(580, Math.round(score - spanPenalty - startPenalty)));
-}
-
-/** Multi-token fuzzy matcher returning `0` on non-match and `1..1000` on match. */
-export function fuzzyScore(query: string, target: string): number {
-	const trimmed = query.trim();
-	if (!trimmed || !target) return 0;
-	const tokens = trimmed.split(/\s+/).filter(Boolean);
-	if (tokens.length === 1) {
-		return scoreSingleToken(tokens[0], target);
-	}
-
-	let total = 0;
-	for (const tok of tokens) {
-		const s = scoreSingleToken(tok, target);
-		if (s <= 0) return 0;
-		total += s;
-	}
-	return Math.round(total / tokens.length);
-}
-
-// =============================================================================
-// Browser Omnibox & Search Scope Helpers (Pure, Zero-I/O)
-// =============================================================================
-
-export type BrowserSearchScopeKind =
-	| 'all'
-	| 'tabs'
-	| 'bookmarks'
-	| 'history'
-	| 'closed'
-	| 'downloads';
-
-export interface BrowserSearchScope {
-	readonly scope: BrowserSearchScopeKind;
-	readonly explicitPrefix: boolean;
-	readonly queryBody: string;
-}
-
-const NON_DOMAIN_FILE_EXTS = new Set([
-	'json',
-	'ts',
-	'tsx',
-	'js',
-	'jsx',
-	'mjs',
-	'cjs',
-	'svelte',
-	'css',
-	'scss',
-	'less',
-	'md',
-	'txt',
-	'yaml',
-	'yml',
-	'toml',
-	'ini',
-	'conf',
-	'log',
-	'lock',
-	'png',
-	'jpg',
-	'jpeg',
-	'webp',
-	'svg',
-	'gif',
-	'ico',
-	'pdf',
-	'zip',
-	'tar',
-	'gz',
-	'xz',
-	'py',
-	'cpp',
-	'hpp',
-	'java',
-	'kt',
-	'bak',
-	'tmp',
-	'swp',
-	'env'
-]);
-
-function isValidPortStr(rawPort: string | undefined): boolean {
-	if (!rawPort) return true;
-	const n = Number(rawPort);
-	return Number.isInteger(n) && n >= 1 && n <= 65535;
-}
-
-/**
- * Parses browser-scoped launcher prefixes (`t:`, `tab:`, `tabs:`, `bm:`, `bookmark:`,
- * `bookmarks:`, `h:`, `hist:`, `history:`, `closed:`, `reopen:`, `dl:`, `download:`, `downloads:`).
- */
-export function parseBrowserSearchScope(raw: string): BrowserSearchScope {
-	const trimmed = String(raw ?? '').trim();
-	const match =
-		/^(t|tab|tabs|bm|bookmark|bookmarks|h|hist|history|closed|reopen|dl|download|downloads):(.*)$/i.exec(
-			trimmed
-		);
-	if (!match) {
-		return { scope: 'all', explicitPrefix: false, queryBody: trimmed };
-	}
-	const prefix = match[1]!.toLowerCase();
-	const queryBody = (match[2] ?? '').trim();
-	if (prefix === 't' || prefix === 'tab' || prefix === 'tabs') {
-		return { scope: 'tabs', explicitPrefix: true, queryBody };
-	}
-	if (prefix === 'bm' || prefix === 'bookmark' || prefix === 'bookmarks') {
-		return { scope: 'bookmarks', explicitPrefix: true, queryBody };
-	}
-	if (prefix === 'h' || prefix === 'hist' || prefix === 'history') {
-		return { scope: 'history', explicitPrefix: true, queryBody };
-	}
-	if (prefix === 'closed' || prefix === 'reopen') {
-		return { scope: 'closed', explicitPrefix: true, queryBody };
-	}
-	return { scope: 'downloads', explicitPrefix: true, queryBody };
-}
-
-/**
- * Recognizes explicit HTTP(S) URLs, `localhost[:port][/path]`, IPv4 addresses, or bare
- * domains (`x.com`, `github.com/foo`) and returns a normalized navigable URL, or `null`.
- */
-export function looksLikeNavigableUrl(raw: string): string | null {
-	const trimmed = String(raw ?? '').trim();
-	if (!trimmed || /\s/.test(trimmed)) return null;
-	if (trimmed.startsWith('/') || trimmed.startsWith('~') || trimmed.startsWith('.')) {
-		return null;
-	}
-
-	const explicitProto = /^(https?):\/\/([^\s/?#]+)(?:([/?#]\S*))?$/i.exec(trimmed);
-	if (explicitProto) {
-		const scheme = explicitProto[1]!.toLowerCase();
-		const authority = explicitProto[2]!;
-		if (!authority || authority.startsWith(':') || authority.endsWith(':')) return null;
-		return `${scheme}://${trimmed.slice(explicitProto[1]!.length + 3)}`;
-	}
-
-	if (/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) {
-		return null;
-	}
-
-	const localhostMatch = /^localhost(?::(\d{1,5}))?([/?#]\S*)?$/i.exec(trimmed);
-	if (localhostMatch) {
-		if (!isValidPortStr(localhostMatch[1])) return null;
-		return `http://${trimmed}`;
-	}
-
-	const ipv4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?::(\d{1,5}))?([/?#]\S*)?$/.exec(
-		trimmed
-	);
-	if (ipv4Match) {
-		const octets = [ipv4Match[1], ipv4Match[2], ipv4Match[3], ipv4Match[4]].map(Number);
-		if (octets.some((o) => !Number.isInteger(o) || o < 0 || o > 255)) return null;
-		if (!isValidPortStr(ipv4Match[5])) return null;
-		return `http://${trimmed}`;
-	}
-
-	const colonIdx = trimmed.indexOf(':');
-	const slashIdx = trimmed.search(/[/?#]/);
-	const hostEnd = slashIdx >= 0 ? slashIdx : trimmed.length;
-	if (colonIdx >= 0 && colonIdx < hostEnd) {
-		const afterColon = trimmed.slice(colonIdx + 1, hostEnd);
-		if (!/^\d{1,5}$/.test(afterColon)) return null;
-	}
-
-	const domainMatch =
-		/^([a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+)(?::(\d{1,5}))?([/?#]\S*)?$/.exec(
-			trimmed
-		);
-	if (!domainMatch) return null;
-
-	const host = domainMatch[1]!;
-	const port = domainMatch[2];
-	const suffix = domainMatch[3] ?? '';
-	if (!isValidPortStr(port)) return null;
-
-	const labels = host.split('.');
-	const tld = labels[labels.length - 1]!.toLowerCase();
-	if (!/^[a-z]{2,24}$/.test(tld)) return null;
-	if (!port && !suffix && NON_DOMAIN_FILE_EXTS.has(tld)) return null;
-
-	return `https://${trimmed}`;
-}
 
 function safeExistingIconPath(iconPath: string | null | undefined): string | undefined {
 	if (typeof iconPath !== 'string') return undefined;
@@ -323,14 +108,68 @@ function waitAbortable(ms: number, signal?: AbortSignal): Promise<boolean> {
 
 function buildBrowserUrlResult(
 	ctx: ModuleContext<any>,
-	browser: BrowserContract,
+	browser: BrowserContract | null,
 	url: string
 ): LauncherSearchResult {
+	const connected = Boolean(browser?.connected);
+	const openUrl = () => {
+		if (browser?.connected) {
+			return browser.navigate(url);
+		}
+		return apps.openUri(url).then(() => undefined);
+	};
+	const items: IRAction[] = [
+		{
+			kind: 'action',
+			id: `browser-url-go:${url}`,
+			title: `Go to ${url}`,
+			icon: 'Globe',
+			actionType: 'callback',
+			onAction: () => {
+				ctx.emit('launcher:close');
+				return openUrl();
+			}
+		}
+	];
+	if (connected && browser) {
+		items.push({
+			kind: 'action',
+			id: `browser-url-win:${url}`,
+			title: 'Open in New Window',
+			icon: 'AppWindow',
+			shortcut: { modifiers: ['ctrl', 'shift'], key: 'return' },
+			actionType: 'callback',
+			onAction: () => {
+				ctx.emit('launcher:close');
+				return browser.navigate(url, { newWindow: true });
+			}
+		});
+	}
+	items.push({
+		kind: 'action',
+		id: `browser-url-copy:${url}`,
+		title: 'Copy URL',
+		icon: 'CopyClipboard',
+		shortcut: { modifiers: ['ctrl'], key: 'c' },
+		actionType: 'copyToClipboard',
+		content: url
+	});
+	if (connected && browser) {
+		items.push({
+			kind: 'action',
+			id: `browser-url-bm:${url}`,
+			title: 'Bookmark',
+			icon: 'Bookmark',
+			shortcut: { modifiers: ['ctrl'], key: 'd' },
+			actionType: 'callback',
+			onAction: () => browser.bookmarkAdd(url)
+		});
+	}
 	return {
 		id: `browser-url:${url}`,
 		provider: 'browser',
 		title: `Go to ${url}`,
-		subtitle: 'Open URL in browser',
+		subtitle: connected ? 'Open URL in browser' : 'Open URL in default browser',
 		copyValue: url,
 		irIcon: 'Globe',
 		score: 1060,
@@ -338,51 +177,9 @@ function buildBrowserUrlResult(
 		accessories: [{ tag: { value: 'URL', color: 'blue' } }],
 		actionPanel: {
 			title: url,
-			items: [
-				{
-					kind: 'action',
-					id: `browser-url-go:${url}`,
-					title: `Go to ${url}`,
-					icon: 'Globe',
-					actionType: 'callback',
-					onAction: () => {
-						ctx.emit('launcher:close');
-						return browser.navigate(url);
-					}
-				},
-				{
-					kind: 'action',
-					id: `browser-url-win:${url}`,
-					title: 'Open in New Window',
-					icon: 'AppWindow',
-					shortcut: { modifiers: ['ctrl', 'shift'], key: 'return' },
-					actionType: 'callback',
-					onAction: () => {
-						ctx.emit('launcher:close');
-						return browser.navigate(url, { newWindow: true });
-					}
-				},
-				{
-					kind: 'action',
-					id: `browser-url-copy:${url}`,
-					title: 'Copy URL',
-					icon: 'CopyClipboard',
-					shortcut: { modifiers: ['ctrl'], key: 'c' },
-					actionType: 'copyToClipboard',
-					content: url
-				},
-				{
-					kind: 'action',
-					id: `browser-url-bm:${url}`,
-					title: 'Bookmark',
-					icon: 'Bookmark',
-					shortcut: { modifiers: ['ctrl'], key: 'd' },
-					actionType: 'callback',
-					onAction: () => browser.bookmarkAdd(url)
-				}
-			]
+			items
 		},
-		activate: () => browser.navigate(url)
+		activate: openUrl
 	};
 }
 
@@ -1785,89 +1582,11 @@ export function parseColorSwatch(raw: string): ColorSwatchInfo | null {
 	return null;
 }
 
-export function formatFileSize(bytes: number): string {
-	if (!Number.isFinite(bytes) || bytes < 0) return '0 B';
-	if (bytes < 1024) return `${Math.round(bytes)} B`;
-	if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-	if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-	return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
-}
-
-export function formatRelativeTime(tsMs: number): string {
-	if (!Number.isFinite(tsMs) || tsMs <= 0) return '';
-	const diffSec = Math.max(0, Math.floor((Date.now() - tsMs) / 1000));
-	if (diffSec < 60) return 'Just now';
-	if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
-	if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
-	if (diffSec < 30 * 86400) return `${Math.floor(diffSec / 86400)}d ago`;
-	try {
-		return new Date(tsMs).toISOString().slice(0, 10);
-	} catch {
-		return '';
-	}
-}
-
-function makeSafeCodeFence(text: string, lang = ''): string {
-	let maxRun = 2;
-	let curRun = 0;
-	for (let i = 0; i < text.length; i++) {
-		if (text[i] === '`') {
-			curRun++;
-			if (curRun > maxRun) maxRun = curRun;
-		} else {
-			curRun = 0;
-		}
-	}
-	const fence = '`'.repeat(maxRun + 1);
-	return `${fence}${lang}\n${text}\n${fence}`;
-}
 
 const IMAGE_FILE_RE = /\.(?:png|jpe?g|webp|gif|svg|bmp|ico|avif)$/i;
 const TEXT_FILE_RE =
 	/\.(?:txt|md|markdown|json|jsonc|kdl|ts|tsx|js|jsx|mjs|cjs|svelte|py|rs|go|c|h|cpp|hpp|css|scss|html|xml|sh|bash|zsh|fish|toml|yaml|yml|ini|conf|service|desktop|env|log|sql)$/i;
 
-const FILE_TYPE_NAMES: Record<string, string> = {
-	ts: 'TypeScript',
-	tsx: 'TypeScript JSX',
-	js: 'JavaScript',
-	mjs: 'ES Module',
-	svelte: 'Svelte Component',
-	json: 'JSON',
-	jsonc: 'JSONC',
-	md: 'Markdown',
-	py: 'Python',
-	rs: 'Rust',
-	go: 'Go',
-	c: 'C Source',
-	h: 'C Header',
-	css: 'Stylesheet',
-	html: 'HTML',
-	sh: 'Shell Script',
-	kdl: 'KDL Config',
-	toml: 'TOML Config',
-	yaml: 'YAML',
-	yml: 'YAML',
-	txt: 'Plain Text',
-	pdf: 'PDF Document',
-	png: 'PNG Image',
-	jpg: 'JPEG Image',
-	jpeg: 'JPEG Image',
-	webp: 'WebP Image',
-	svg: 'SVG Image',
-	gif: 'GIF Image'
-};
-
-function detectFileTypeLabel(name: string, kind: 'file' | 'directory' | 'symlink' | 'other'): string {
-	if (kind === 'directory') return 'Folder';
-	if (kind === 'symlink') return 'Symbolic Link';
-	const dot = name.lastIndexOf('.');
-	if (dot > 0 && dot < name.length - 1) {
-		const ext = name.slice(dot + 1).toLowerCase();
-		if (ext in FILE_TYPE_NAMES) return `${FILE_TYPE_NAMES[ext]} (.${ext})`;
-		return `${ext.toUpperCase()} File`;
-	}
-	return 'File';
-}
 
 const TERMINAL_EMULATOR_IDS = new Set([
 	'foot',
@@ -1945,6 +1664,7 @@ function buildTerminalLaunchArgv(executable: string): string[] | null {
 interface PersistedLauncherFrecency {
 	counts: Record<string, number>;
 	lastUsed?: Record<string, number>;
+	pinned?: string[];
 }
 
 interface GnomeSearchManifest {
@@ -2027,6 +1747,8 @@ class UnifiedLauncher implements LauncherService {
 	#appsSyncedToWorker = false;
 	#usageCounts = new Map<string, number>();
 	#usageLastUsed = new Map<string, number>();
+	#pinnedIds = new Set<string>();
+	#recentResults = new Map<string, { result: SearchResult; ts: number }>();
 	#frecencyStore: ReturnType<typeof createShellStore<PersistedLauncherFrecency>> | null = null;
 	#appWatchUnsub: Unsubscribe | null = null;
 	#reindexTimer: ReturnType<typeof setTimeout> | null = null;
@@ -2188,7 +1910,7 @@ class UnifiedLauncher implements LauncherService {
 		try {
 			this.#frecencyStore = createShellStore<PersistedLauncherFrecency>(
 				'launcher_frecency.json',
-				{ counts: {}, lastUsed: {} },
+				{ counts: {}, lastUsed: {}, pinned: [] },
 				{ debounceMs: 80 }
 			);
 			const rawStore = this.#frecencyStore as unknown as {
@@ -2214,9 +1936,91 @@ class UnifiedLauncher implements LauncherService {
 					}
 				}
 			}
+			if (Array.isArray(data?.pinned)) {
+				for (const id of data.pinned) {
+					if (typeof id === 'string' && id) this.#pinnedIds.add(id);
+				}
+			}
 		} catch {
 			this.#frecencyStore = null;
 		}
+	}
+
+	#persistFrecency(): void {
+		if (!this.#frecencyStore) return;
+		try {
+			const entries = [...this.#usageCounts.keys()]
+				.map((k) => [k, this.#getFrecencyBoost(k)] as const)
+				.sort((a, b) => b[1] - a[1])
+				.slice(0, 256);
+			const counts: Record<string, number> = {};
+			const lastUsed: Record<string, number> = {};
+			for (const [k] of entries) {
+				const c = this.#usageCounts.get(k);
+				if (c !== undefined) counts[k] = c;
+				const t = this.#usageLastUsed.get(k);
+				if (t !== undefined) lastUsed[k] = t;
+			}
+			const payload: PersistedLauncherFrecency = {
+				counts,
+				lastUsed,
+				pinned: [...this.#pinnedIds].slice(0, 128)
+			};
+			const rawStore = this.#frecencyStore as unknown as {
+				set?: (v: PersistedLauncherFrecency) => void;
+				save?: (v: PersistedLauncherFrecency) => void;
+			};
+			if (typeof rawStore.set === 'function') rawStore.set(payload);
+			else rawStore.save?.(payload);
+		} catch {
+			// ignore persistence error
+		}
+	}
+
+	#rememberResult(result: SearchResult): void {
+		if (!result?.id) return;
+		this.#recentResults.set(result.id, { result, ts: Date.now() });
+		if (this.#recentResults.size > 320) {
+			const oldest = [...this.#recentResults.entries()]
+				.sort((a, b) => a[1].ts - b[1].ts)
+				.slice(0, 64)
+				.map(([id]) => id);
+			for (const id of oldest) this.#recentResults.delete(id);
+		}
+	}
+
+	getRecentResults(): SearchResult[] {
+		return [...this.#recentResults.entries()]
+			.map(([id, entry]) => ({
+				result: entry.result,
+				ts: this.#usageLastUsed.get(id) ?? entry.ts
+			}))
+			.sort((a, b) => b.ts - a.ts)
+			.map((entry) => entry.result)
+			.slice(0, 24);
+	}
+
+	getPinnedItems(): SearchResult[] {
+		const out: SearchResult[] = [];
+		for (const id of this.#pinnedIds) {
+			const cached = this.#recentResults.get(id)?.result;
+			if (cached) out.push(cached);
+		}
+		return out;
+	}
+
+	togglePin(itemId: string): boolean {
+		const key = String(itemId ?? '').trim();
+		if (!key) return false;
+		if (this.#pinnedIds.has(key)) this.#pinnedIds.delete(key);
+		else this.#pinnedIds.add(key);
+		const pinned = this.#pinnedIds.has(key);
+		this.#persistFrecency();
+		return pinned;
+	}
+
+	isPinned(itemId: string): boolean {
+		return this.#pinnedIds.has(String(itemId ?? '').trim());
 	}
 
 	#getFrecencyBoost(id: string): number {
@@ -2240,36 +2044,13 @@ class UnifiedLauncher implements LauncherService {
 
 	recordUsage(itemId: string): void {
 		const key = String(itemId ?? '').trim();
-		if (!key || key.startsWith('calc:') || key.startsWith('clip:') || key.startsWith('win:')) return;
+		if (!key || key.startsWith('calc:') || key.startsWith('win:')) return;
 		const normKey = key.startsWith('app:') ? key.slice(4) : key;
 		this.#usageCounts.set(normKey, (this.#usageCounts.get(normKey) ?? 0) + 1);
 		this.#usageLastUsed.set(normKey, Date.now());
-		if (!this.#frecencyStore) return;
-		try {
-			const entries = [...this.#usageCounts.keys()]
-				.map((k) => [k, this.#getFrecencyBoost(k)] as const)
-				.sort((a, b) => b[1] - a[1])
-				.slice(0, 256);
-			const counts: Record<string, number> = {};
-			const lastUsed: Record<string, number> = {};
-			for (const [k] of entries) {
-				const c = this.#usageCounts.get(k);
-				if (c !== undefined) counts[k] = c;
-				const t = this.#usageLastUsed.get(k);
-				if (t !== undefined) lastUsed[k] = t;
-			}
-			const rawStore = this.#frecencyStore as unknown as {
-				set?: (v: PersistedLauncherFrecency) => void;
-				save?: (v: PersistedLauncherFrecency) => void;
-			};
-			if (typeof rawStore.set === 'function') {
-				rawStore.set({ counts, lastUsed });
-			} else {
-				rawStore.save?.({ counts, lastUsed });
-			}
-		} catch {
-			// ignore persistence error
-		}
+		const cached = this.#recentResults.get(key);
+		if (cached) cached.ts = Date.now();
+		this.#persistFrecency();
 	}
 
 	registerProvider(provider: SearchProvider): Unsubscribe {
@@ -2519,20 +2300,38 @@ class UnifiedLauncher implements LauncherService {
 					return { title: app.name, items };
 				};
 
-				const toAppResult = (app: IndexedDesktopApp, score: number): LauncherSearchResult => ({
-					id: `app:${app.id}`,
-					provider: 'apps',
-					title: app.name,
-					subtitle: app.description || app.executable || undefined,
-					copyValue: app.executable || app.id,
-					icon: app.iconName,
-					score,
-					category: 'app',
-					accessories: app.terminal ? [{ tag: 'Terminal' }] : [{ text: 'Application' }],
-					actions: buildLegacyActions(app),
-					actionPanel: buildAppActionPanel(app),
-					activate: () => this.#launchApp(app)
-				});
+				const toAppResult = (app: IndexedDesktopApp, score: number): LauncherSearchResult => {
+					const meta: IRMetadataItem[] = [
+						{ kind: 'label', title: 'Desktop ID', text: app.id, icon: 'AppWindow' }
+					];
+					if (app.executable) {
+						meta.push({ kind: 'label', title: 'Executable', text: app.executable, icon: 'Terminal' });
+					}
+					if (app.description) {
+						meta.push({ kind: 'label', title: 'Description', text: app.description });
+					}
+					if (app.terminal) {
+						meta.push({ kind: 'label', title: 'Terminal', text: 'Yes', icon: 'Terminal' });
+					}
+					return {
+						id: `app:${app.id}`,
+						provider: 'apps',
+						title: app.name,
+						subtitle: app.description || app.executable || undefined,
+						copyValue: app.executable || app.id,
+						icon: app.iconName,
+						score,
+						category: 'app',
+						accessories: app.terminal ? [{ tag: 'Terminal' }] : [{ text: 'Application' }],
+						detail: {
+							markdown: `### ${app.name}${app.description ? `\n\n${app.description}` : ''}`,
+							metadata: meta
+						},
+						actions: buildLegacyActions(app),
+						actionPanel: buildAppActionPanel(app),
+						activate: () => this.#launchApp(app)
+					};
+				};
 
 				if (!q) {
 					const ranked = [...this.#apps].sort(
@@ -2560,11 +2359,19 @@ class UnifiedLauncher implements LauncherService {
 
 				if (this.#appsSyncedToWorker && this.#ctx.worker?.running) {
 					return (async (): Promise<LauncherSearchResult[]> => {
+						let timer: ReturnType<typeof setTimeout> | null = null;
 						try {
-							const hits = await this.#ctx.worker!.call<
+							const workerCall = this.#ctx.worker!.call<
 								Array<{ readonly id: string; readonly score: number }>
 							>('launcher', 'searchApps', q, 48);
-							if (Array.isArray(hits)) {
+							const timeout = new Promise<null>((resolve) => {
+								timer = setTimeout(() => resolve(null), 800);
+							});
+							const hits = await Promise.race([workerCall, timeout]);
+							if (hits === null) {
+								workerCall.catch(() => {});
+								this.#appsSyncedToWorker = false;
+							} else if (Array.isArray(hits)) {
 								const byId = new Map<string, IndexedDesktopApp>();
 								for (const a of this.#apps) byId.set(a.id, a);
 								const out: LauncherSearchResult[] = [];
@@ -2578,6 +2385,8 @@ class UnifiedLauncher implements LauncherService {
 							}
 						} catch {
 							this.#appsSyncedToWorker = false;
+						} finally {
+							if (timer) clearTimeout(timer);
 						}
 						return scoreAppsLocally();
 					})();
@@ -3527,6 +3336,7 @@ class UnifiedLauncher implements LauncherService {
 						icon: act.icon,
 						score,
 						category: 'action',
+						...(act.openView ? { openView: act.openView } : {}),
 						activate: act.run
 					});
 				}
@@ -3542,21 +3352,27 @@ class UnifiedLauncher implements LauncherService {
 			priority: 85,
 			search: (text, category) => {
 				const browser = this.#ctx.useOptional<BrowserContract>('browser');
-				if (!browser || !browser.connected) {
-					return [];
-				}
-
 				const trimmed = text.trim();
 				const { scope, explicitPrefix, queryBody } = parseBrowserSearchScope(trimmed);
 
 				const out: LauncherSearchResult[] = [];
 
-				// 8a. Direct URL / Omnibox navigation
+				// 8a. Direct URL / Omnibox navigation (falls back to apps.openUri when browser bridge is disconnected)
 				if (scope === 'all' && (!category || category === 'web')) {
 					const normalizedUrl = looksLikeNavigableUrl(trimmed);
 					if (normalizedUrl) {
-						out.push(buildBrowserUrlResult(this.#ctx, browser, normalizedUrl));
+						out.push(
+							buildBrowserUrlResult(
+								this.#ctx,
+								browser?.connected ? browser : null,
+								normalizedUrl
+							)
+						);
 					}
+				}
+
+				if (!browser || !browser.connected) {
+					return out;
 				}
 
 				// 8b. Open Tabs
@@ -3795,6 +3611,7 @@ class UnifiedLauncher implements LauncherService {
 		icon: string;
 		keywords: string;
 		run: () => void | Promise<void>;
+		openView?: () => Promise<IRViewNode>;
 	}> {
 		const session = this.#ctx.useOptional<SessionContract>('session');
 		const comp = this.#ctx.useOptional<CompositorContract>('compositor');
@@ -3809,6 +3626,7 @@ class UnifiedLauncher implements LauncherService {
 			icon: string;
 			keywords: string;
 			run: () => void | Promise<void>;
+			openView?: () => Promise<IRViewNode>;
 		}> = [
 			{
 				id: 'lock',
@@ -3859,6 +3677,45 @@ class UnifiedLauncher implements LauncherService {
 				icon: 'night-light',
 				keywords: 'night light blue filter gamma temperature warm redshift',
 				run: () => nightLight?.setEnabled(!nightLight.enabled)
+			},
+			{
+				id: 'restart-extensions',
+				title: 'Restart Extension Host',
+				subtitle: 'Reset Raycast / Vicinae extension sessions and reload commands',
+				icon: 'view-refresh',
+				keywords: 'extension raycast vicinae restart reload reset host commands',
+				run: async () => {
+					try {
+						await this.#ctx.worker?.call('launcher', 'extRestart');
+					} catch {
+						// ignore when worker unavailable
+					}
+				}
+			},
+			{
+				id: 'extension-logs',
+				title: 'Extension Host Logs',
+				subtitle: 'Inspect recent Raycast / Vicinae extension runtime errors and activity',
+				icon: 'article',
+				keywords: 'extension logs debug errors diagnostics raycast vicinae host console',
+				run: () => {},
+				openView: async () => {
+					let logs: string[] = [];
+					try {
+						const res = await this.#ctx.worker?.call<string[]>('launcher', 'extGetLogs');
+						if (Array.isArray(res)) logs = res.map(String);
+					} catch {
+						// ignore
+					}
+					const body = logs.length
+						? makeSafeCodeFence(logs.join('\n'))
+						: 'No extension host activity has been recorded yet.';
+					return {
+						type: 'detail',
+						navigationTitle: 'Extension Host Logs',
+						markdown: `## Extension Host Logs\n\n${body}`
+					};
+				}
 			},
 			{
 				id: 'switch-theme',
@@ -4223,7 +4080,38 @@ class UnifiedLauncher implements LauncherService {
 		onProgress?: (results: SearchResult[], complete: boolean) => void
 	): Promise<SearchResult[]> {
 		this.#ensureInitialized();
+		const queryStartedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
 		const seq = ++this.#querySeq;
+
+		// Quick-filter prefixes (`ext:`, `app:`, `cb:`, `emoji:`, `file:`, `web:`, `win:`)
+		let queryText = String(text ?? '');
+		let effectiveCategory = category;
+		if (!effectiveCategory) {
+			const trimmed = queryText.trim();
+			const prefix = /^(ext|extension|extensions|app|apps|application|applications|cb|clip|clipboard|emoji|file|files|web|win|window|windows):\s*([\s\S]*)$/i.exec(
+				trimmed
+			);
+			if (prefix) {
+				const key = prefix[1]!.toLowerCase();
+				queryText = prefix[2] ?? '';
+				effectiveCategory =
+					key.startsWith('ext')
+						? 'extension'
+						: key.startsWith('app')
+							? 'app'
+							: key === 'cb' || key.startsWith('clip')
+								? 'clipboard'
+								: key === 'emoji'
+									? 'emoji'
+									: key.startsWith('file')
+										? 'file'
+										: key === 'web'
+											? 'web'
+											: 'window';
+			}
+		}
+		text = queryText;
+		category = effectiveCategory;
 
 		// Cancel any in-flight federated search or subprocess scan from the previous keystroke immediately
 		if (this.#activeAbort) {
@@ -4257,12 +4145,18 @@ class UnifiedLauncher implements LauncherService {
 				const res = await p.search(text, category, abort.signal);
 				if (this.#querySeq !== seq) return [];
 				const weight = (p.priority ?? 0) * 0.01;
-				return res
+				const mapped = res
 					.filter((r) => !category || r.category === category)
 					.map((r) => {
 						const boost = r.provider === 'apps' ? 0 : this.#getFrecencyBoost(r.id);
 						return { ...r, score: r.score + weight + boost };
 					});
+				for (const item of mapped) {
+					if (item.category === 'app' || item.category === 'extension' || item.category === 'clipboard') {
+						this.#rememberResult(item);
+					}
+				}
+				return mapped;
 			} catch {
 				return [];
 			}
@@ -4330,6 +4224,16 @@ class UnifiedLauncher implements LauncherService {
 		const finalMerged = this.#mergeResults([...localBatches, ...settledBackground]);
 		if (onProgress) {
 			onProgress(finalMerged, true);
+		}
+		if (typeof performance !== 'undefined') {
+			const elapsed = performance.now() - queryStartedAt;
+			if (elapsed > 300) {
+				try {
+					console.warn(`[launcher] slow query "${text}" (${Math.round(elapsed)}ms)`);
+				} catch {
+					// ignore logging failures
+				}
+			}
 		}
 		return finalMerged;
 	}

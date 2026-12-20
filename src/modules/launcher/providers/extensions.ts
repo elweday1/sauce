@@ -3,16 +3,16 @@
  *
  * Bridges GJS (`shell` launcher module) <-> Node.js `extension-host.mjs`:
  * - Discovers installed extensions from `~/.local/share/vicinae/extensions/`
- *   and `~/.config/shell/launcher/extensions/`.
- * - Spawns the Node.js extension host LAZILY on first extension command launch
- *   (zero idle CPU/RAM overhead when unused).
- * - Streams NDJSON asynchronously over `#sys/process` `spawn()` stdin/stdout pipes.
+ *   and `~/.config/shell/launcher/extensions/`, watching both roots for live changes.
+ * - Attaches the extension host INSIDE the supervised `sauce-core` Node/Bun worker on
+ *   first command launch (zero external Node child process, zero idle overhead).
+ * - Falls back to the standalone NDJSON extension-host process only when the worker is absent.
  * - Bridges host APIs (`Clipboard`, `WindowManagement`, `open`, `showToast`,
  *   `showHUD`, `confirmAlert`, `openExtensionPreferences`) directly into `shell`.
  */
 
-import { apps, clipboard, env, paths } from '#sys/desktop';
-import { existsSync } from '#sys/fs';
+import { apps, clipboard, env, monitors, paths } from '#sys/desktop';
+import { existsSync, watch } from '#sys/fs';
 import { spawn, which, type ChildProcess } from '#sys/process';
 import { openUriInAppScope } from '../app-scope.ts';
 import type { ModuleContext } from '#host';
@@ -31,6 +31,9 @@ import type { SearchProvider, SearchResult } from '../types.ts';
 import {
 	discoverInstalledExtensions,
 	getExtensionCommandKeys,
+	getShellLauncherConfigDir,
+	getVicinaeDataDir,
+	isExtensionDisabled,
 	isExtensionEntrypointEnabled,
 	loadVicinaeSettings,
 	resolveExtensionPreferences,
@@ -49,6 +52,46 @@ export interface ExtensionHostCallbacks {
 	onOpenPreferences(view: IRFormView, title: string, icon?: string): void;
 	onConfirmAlert(opts: IRAlertOptions): Promise<boolean>;
 	onClearSearchBar(sessionId: string): void;
+	onExtensionsChanged?(): void;
+}
+
+const RENDER_PAYLOAD_PREFIX = '\u0000sauce-payload:';
+const RENDER_PAYLOAD_SUFFIX = '\u0000';
+
+function getRenderPayloadCache(): Map<string, string> {
+	const g = globalThis as Record<string, any>;
+	if (!(g.__SAUCE_EXT_RENDER_PAYLOAD_CACHE__ instanceof Map)) {
+		g.__SAUCE_EXT_RENDER_PAYLOAD_CACHE__ = new Map<string, string>();
+	}
+	return g.__SAUCE_EXT_RENDER_PAYLOAD_CACHE__ as Map<string, string>;
+}
+
+function hydrateRenderPayloadStrings<T>(value: T): T {
+	if (typeof value === 'string') {
+		if (
+			value.startsWith(RENDER_PAYLOAD_PREFIX) &&
+			value.endsWith(RENDER_PAYLOAD_SUFFIX) &&
+			value.length > RENDER_PAYLOAD_PREFIX.length + RENDER_PAYLOAD_SUFFIX.length
+		) {
+			const id = value.slice(RENDER_PAYLOAD_PREFIX.length, -RENDER_PAYLOAD_SUFFIX.length);
+			return (getRenderPayloadCache().get(id) ?? '') as unknown as T;
+		}
+		return value;
+	}
+	if (Array.isArray(value)) {
+		for (let i = 0; i < value.length; i++) {
+			value[i] = hydrateRenderPayloadStrings(value[i]);
+		}
+		return value;
+	}
+	if (value && typeof value === 'object') {
+		const obj = value as Record<string, unknown>;
+		for (const key of Object.keys(obj)) {
+			obj[key] = hydrateRenderPayloadStrings(obj[key]);
+		}
+		return value;
+	}
+	return value;
 }
 
 export interface ExtensionRuntimeManager {
@@ -69,6 +112,8 @@ export interface ExtensionRuntimeManager {
 	openPreferencesView(extId: string, cmdName?: string): IRFormView | null;
 	findCommandByKey(key: string): { ext: IRExtensionManifest; cmd: IRCommandManifest } | null;
 	resolveIcon?: (ext: IRExtensionManifest, cmd?: IRCommandManifest) => string | undefined;
+	restartHost(): Promise<boolean>;
+	getHostLogs(): Promise<string[]>;
 	stop(): void;
 }
 
@@ -132,7 +177,116 @@ export function createExtensionRuntime(opts: {
 	let workerSubscribed = false;
 	let unsubWorkerEvents: (() => void) | null = null;
 	let unsubWorkerRpc: (() => void) | null = null;
-	const activeSessions = new Map<string, { ext: IRExtensionManifest; cmd: IRCommandManifest }>();
+	let refreshDebounce: ReturnType<typeof setTimeout> | null = null;
+	const extensionWatchers = new Map<string, () => void>();
+	const activeSessions = new Map<
+		string,
+		{
+			ext: IRExtensionManifest;
+			cmd: IRCommandManifest;
+			supervised: boolean;
+			startedAt: number;
+			startupTimer: ReturnType<typeof setTimeout> | null;
+		}
+	>();
+
+	function clearSession(sessionId: string): void {
+		const session = activeSessions.get(sessionId);
+		if (session?.startupTimer) {
+			clearTimeout(session.startupTimer);
+			session.startupTimer = null;
+		}
+		activeSessions.delete(sessionId);
+	}
+
+	function touchSession(sessionId: string): void {
+		const session = activeSessions.get(sessionId);
+		if (!session) return;
+		if (session.startupTimer) {
+			clearTimeout(session.startupTimer);
+			session.startupTimer = null;
+		}
+	}
+
+	function armStartupWatchdog(
+		sessionId: string,
+		session: {
+			ext: IRExtensionManifest;
+			cmd: IRCommandManifest;
+			supervised: boolean;
+			startedAt: number;
+			startupTimer: ReturnType<typeof setTimeout> | null;
+		}
+	): void {
+		session.startupTimer = setTimeout(() => {
+			const live = activeSessions.get(sessionId);
+			if (!live || live !== session) return;
+			clearSession(sessionId);
+			writeLine({ type: 'stop', sessionId });
+			opts.callbacks.onToast({
+				id: `ext-timeout-${Date.now()}`,
+				style: 'failure',
+				title: `${session.ext.title} timed out`,
+				message: `No response from extension within 12 seconds (${session.cmd.name}).`
+			});
+		}, 12_000);
+	}
+
+	function extensionSignature(list: readonly IRExtensionManifest[]): string {
+		return list
+			.map((e) => `${e.id}:${e.dirPath}:${e.title}:${e.commands.map((c) => c.name).join(',')}`)
+			.sort()
+			.join('\n');
+	}
+
+	function refreshRuntime(notify = false): void {
+		const previous = extensionSignature(extensions);
+		extensions = discoverInstalledExtensions();
+		vicinaeSettings = loadVicinaeSettings();
+		watchExtensionDir(`${shellLauncherDir}/extensions`, shellLauncherDir);
+		watchExtensionDir(`${vicinaeDataDir}/extensions`, vicinaeDataDir);
+		for (const ext of extensions) {
+			watchExtensionDir(ext.dirPath, ext.dirPath);
+		}
+		if (notify && extensionSignature(extensions) !== previous) {
+			try {
+				opts.callbacks.onExtensionsChanged?.();
+			} catch {
+				// ignore listener failure
+			}
+		}
+	}
+
+	function scheduleRefresh(): void {
+		if (refreshDebounce) clearTimeout(refreshDebounce);
+		refreshDebounce = setTimeout(() => {
+			refreshDebounce = null;
+			refreshRuntime(true);
+		}, 120);
+	}
+
+	function watchExtensionDir(dirPath: string, parentDir: string): void {
+		const watchTarget = existsSync(dirPath) ? dirPath : parentDir;
+		if (!watchTarget || extensionWatchers.has(watchTarget)) return;
+		try {
+			const unsub = watch(watchTarget, (ev) => {
+				const changed = `${ev.path ?? ''}\n${ev.otherPath ?? ''}`;
+				if (!changed.includes(dirPath)) return;
+				scheduleRefresh();
+				if (!extensionWatchers.has(dirPath) && existsSync(dirPath)) {
+					watchExtensionDir(dirPath, parentDir);
+				}
+			});
+			if (typeof unsub === 'function') extensionWatchers.set(watchTarget, unsub);
+		} catch {
+			// Filesystem watches are best-effort (e.g. read-only/headless environments)
+		}
+	}
+
+	const shellLauncherDir = getShellLauncherConfigDir();
+	const vicinaeDataDir = getVicinaeDataDir();
+	watchExtensionDir(`${shellLauncherDir}/extensions`, shellLauncherDir);
+	watchExtensionDir(`${vicinaeDataDir}/extensions`, vicinaeDataDir);
 
 	function usingSupervisedWorker(): boolean {
 		return Boolean(opts.ctx.worker?.running);
@@ -158,9 +312,12 @@ export function createExtensionRuntime(opts: {
 		});
 	}
 
-	function writeLine(payload: Record<string, unknown>): boolean {
-		if (usingSupervisedWorker()) {
-			void opts.ctx.worker!.call('launcher', 'extSend', payload).catch(() => {});
+	function writeLine(payload: Record<string, unknown>, forceLocal = false): boolean {
+		const sid = typeof payload.sessionId === 'string' ? payload.sessionId : '';
+		const session = sid ? activeSessions.get(sid) : undefined;
+		const useWorker = !forceLocal && (session ? session.supervised : usingSupervisedWorker());
+		if (useWorker && opts.ctx.worker?.running) {
+			void opts.ctx.worker.call('launcher', 'extSend', payload).catch(() => {});
 			return true;
 		}
 		const target = workerChild;
@@ -208,6 +365,11 @@ export function createExtensionRuntime(opts: {
 			else if (d.type === 'dropdown') kind = 'dropdown';
 			else if (d.type === 'file' || d.type === 'directory') kind = 'filePicker';
 
+			const rawValue = current[d.name] ?? d.default ?? (kind === 'checkbox' ? false : undefined);
+			const value =
+				kind === 'dropdown' && (rawValue === undefined || rawValue === null || rawValue === '')
+					? d.data?.[0]?.value
+					: rawValue;
 			return {
 				kind,
 				id: d.name,
@@ -215,7 +377,9 @@ export function createExtensionRuntime(opts: {
 				label: d.label ?? d.description,
 				placeholder: d.placeholder,
 				info: d.description,
-				value: current[d.name] ?? d.default,
+				required: Boolean(d.required),
+				value,
+				defaultValue: d.default,
 				options: d.data?.map((o) => ({ title: o.title, value: o.value }))
 			};
 		});
@@ -279,10 +443,77 @@ export function createExtensionRuntime(opts: {
 			const wins = (comp?.windows ?? []).map((w) => ({
 				id: String(w.id),
 				title: w.title ?? '',
-				application: { name: w.appId ?? '' },
-				focused: Boolean(w.focused)
+				application: { name: w.appId ?? '', path: '', bundleId: w.appId ?? '' },
+				focused: Boolean(w.focused),
+				workspaceId: w.workspaceId ?? null,
+				output: w.output ?? null,
+				floating: Boolean(w.floating),
+				fullscreen: Boolean(w.fullscreen),
+				urgent: Boolean(w.urgent),
+				pid: w.pid
 			}));
 			return { windows: wins };
+		}
+		if (method === 'windowAction') {
+			const comp = opts.ctx.useOptional<CompositorContract>('compositor');
+			if (!comp) return { ok: false };
+			const action = String(payload.action ?? '');
+			const rawId = payload.windowId;
+			const numericId = Number(rawId);
+			const hasNumericId = rawId !== undefined && rawId !== null && Number.isFinite(numericId);
+			const targetId = hasNumericId ? numericId : (rawId as any);
+			const targetWindow =
+				hasNumericId && action === 'getBounds'
+					? (comp.windows ?? []).find((w) => String(w.id) === String(rawId))
+					: undefined;
+			switch (action) {
+				case 'focus':
+					if (hasNumericId) await comp.focusWindow?.(numericId);
+					return { ok: true };
+				case 'close':
+					if (hasNumericId) await comp.closeWindow?.(numericId);
+					return { ok: true };
+				case 'toggleFullscreen':
+					await comp.toggleWindowFullscreen?.(targetId);
+					return { ok: true };
+				case 'toggleFloating':
+					await comp.toggleWindowFloating?.(targetId);
+					return { ok: true };
+				case 'moveToWorkspace':
+					if (hasNumericId && payload.workspaceIdOrIdx !== undefined) {
+						await comp.moveWindowToWorkspace?.(numericId, payload.workspaceIdOrIdx as any);
+					}
+					return { ok: true };
+				case 'setBounds': {
+					const bounds =
+						payload.bounds && typeof payload.bounds === 'object'
+							? (payload.bounds as Record<string, unknown>)
+							: {};
+					const optionalComp = comp as any;
+					const apply =
+						typeof optionalComp?.setWindowBounds === 'function'
+							? optionalComp.setWindowBounds.bind(optionalComp)
+							: typeof optionalComp?.moveResizeWindow === 'function'
+								? optionalComp.moveResizeWindow.bind(optionalComp)
+								: null;
+					if (apply) {
+						await apply(targetId, bounds);
+						return { ok: true };
+					}
+					return { ok: false, unsupported: true };
+				}
+				case 'getBounds': {
+					if (!targetWindow) return { ok: true, bounds: null };
+					const geometry =
+						(targetWindow as any).bounds ??
+						(targetWindow as any).geometry ??
+						(targetWindow as any).rect ??
+						null;
+					return { ok: true, bounds: geometry };
+				}
+				default:
+					return { ok: false };
+			}
 		}
 		if (method === 'getApplications') {
 			const appEntries = apps.list().map((app) => ({
@@ -291,6 +522,35 @@ export function createExtensionRuntime(opts: {
 				bundleId: app.id
 			}));
 			return { applications: appEntries };
+		}
+		if (method === 'getScreens') {
+			let monitorList: readonly any[];
+			try {
+				monitorList = monitors.all;
+			} catch {
+				monitorList = [];
+			}
+			const screens = monitorList.map((m, idx) => {
+				const geometry = m.geometry ?? { x: 0, y: 0, width: 1920, height: 1080 };
+				const bounds = {
+					x: Number(geometry.x ?? 0),
+					y: Number(geometry.y ?? 0),
+					width: Number(geometry.width ?? 1920),
+					height: Number(geometry.height ?? 1080)
+				};
+				const name = m.connector || m.model || `Screen ${idx + 1}`;
+				return {
+					id: m.connector || m.id || String(idx + 1),
+					name,
+					bounds,
+					workArea: { ...bounds },
+					visibleBounds: { ...bounds },
+					scaleFactor: Number(m.scaleFactor ?? 1),
+					primary: idx === 0,
+					mirroring: null
+				};
+			});
+			return { screens };
 		}
 		if (method === 'getFrontmostApplication') {
 			const comp = opts.ctx.useOptional<CompositorContract>('compositor');
@@ -320,6 +580,8 @@ export function createExtensionRuntime(opts: {
 
 	function handleWorkerMessage(msg: Record<string, unknown>) {
 		const type = String(msg.type ?? '');
+		const incomingSid = typeof msg.sessionId === 'string' ? msg.sessionId : '';
+		if (incomingSid) touchSession(incomingSid);
 		if (type === 'ready') {
 			if (readyTimer) {
 				clearTimeout(readyTimer);
@@ -329,13 +591,21 @@ export function createExtensionRuntime(opts: {
 			resolveReady = null;
 			return;
 		}
+		if (type === 'payload') {
+			const id = typeof msg.id === 'string' ? msg.id : '';
+			const value = typeof msg.value === 'string' ? msg.value : '';
+			if (id) getRenderPayloadCache().set(id, value);
+			return;
+		}
 		if (type === 'render') {
 			const sid = String(msg.sessionId ?? '');
 			const view = msg.view as IRViewNode | undefined;
 			const depth = Number(msg.depth ?? 1);
 			const meta = activeSessions.get(sid);
 			const assetDir = meta ? `${meta.ext.dirPath}/assets` : undefined;
-			if (sid && view) opts.callbacks.onRender(sid, view, depth, assetDir);
+			if (sid && view) {
+				opts.callbacks.onRender(sid, hydrateRenderPayloadStrings(view), depth, assetDir);
+			}
 			return;
 		}
 		if (type === 'pop') {
@@ -413,7 +683,7 @@ export function createExtensionRuntime(opts: {
 		}
 		if (type === 'done') {
 			const sid = String(msg.sessionId ?? '');
-			activeSessions.delete(sid);
+			clearSession(sid);
 			if (typeof msg.error === 'string' && msg.error) {
 				opts.callbacks.onToast({
 					id: `ext-err-${Date.now()}`,
@@ -465,6 +735,9 @@ export function createExtensionRuntime(opts: {
 		resolveReady?.(false);
 		resolveReady = null;
 		readyPromise = null;
+		for (const session of activeSessions.values()) {
+			if (session.startupTimer) clearTimeout(session.startupTimer);
+		}
 		activeSessions.clear();
 	}
 
@@ -516,6 +789,16 @@ export function createExtensionRuntime(opts: {
 		cmd: IRCommandManifest,
 		launchOpts?: { args?: Record<string, string>; fallbackText?: string }
 	): Promise<{ sessionId: string; mode: IRCommandManifest['mode'] } | null> {
+		const dirName = ext.dirPath.split('/').pop() ?? ext.name;
+		if (isExtensionDisabled(ext.id) || isExtensionDisabled(dirName)) {
+			opts.callbacks.onToast({
+				id: `ext-disabled-${Date.now()}`,
+				style: 'failure',
+				title: `${ext.title} is disabled`,
+				message: 'Enable it from Installed Extensions to run its commands.'
+			});
+			return null;
+		}
 		const sessionId = `ext-s-${nextSessionSeq++}`;
 		const commandFile = `${ext.dirPath}/${cmd.name}.js`;
 		const preferences = resolveExtensionPreferences(ext, cmd, vicinaeSettings);
@@ -533,25 +816,65 @@ export function createExtensionRuntime(opts: {
 			fallbackText: launchOpts?.fallbackText
 		};
 
+		while (activeSessions.size >= 12) {
+			const oldest = [...activeSessions.entries()].sort(
+				(a, b) => a[1].startedAt - b[1].startedAt
+			)[0]?.[0];
+			if (!oldest) break;
+			writeLine({ type: 'stop', sessionId: oldest });
+			clearSession(oldest);
+		}
+
 		if (usingSupervisedWorker()) {
 			ensureWorkerBridgeBindings();
-			activeSessions.set(sessionId, { ext, cmd });
+			const session = {
+				ext,
+				cmd,
+				supervised: true,
+				startedAt: Date.now(),
+				startupTimer: null as ReturnType<typeof setTimeout> | null
+			};
+			activeSessions.set(sessionId, session);
+			armStartupWatchdog(sessionId, session);
 			const hostPath = resolveExtensionHostPath() ?? undefined;
-			const ok = await opts.ctx.worker!
-				.call<boolean>('launcher', 'extLaunch', { hostPath, payload })
-				.catch(() => false);
-			if (!ok) {
-				activeSessions.delete(sessionId);
-				return null;
+			let timer: ReturnType<typeof setTimeout> | null = null;
+			let ok: boolean;
+			try {
+				const workerCall = opts.ctx.worker!.call<boolean>('launcher', 'extLaunch', {
+					hostPath,
+					payload
+				});
+				const timeout = new Promise<false>((resolve) => {
+					timer = setTimeout(() => resolve(false), 5000);
+				});
+				ok = Boolean(await Promise.race([workerCall, timeout]));
+				if (!ok) {
+					workerCall.catch(() => {});
+				}
+			} catch {
+				ok = false;
+			} finally {
+				if (timer) clearTimeout(timer);
 			}
-			return { sessionId, mode: cmd.mode };
+			if (ok) {
+				return { sessionId, mode: cmd.mode };
+			}
+			clearSession(sessionId);
 		}
 
 		const ok = await ensureWorker();
 		if (!ok) return null;
 
-		activeSessions.set(sessionId, { ext, cmd });
-		writeLine(payload);
+		const session = {
+			ext,
+			cmd,
+			supervised: false,
+			startedAt: Date.now(),
+			startupTimer: null as ReturnType<typeof setTimeout> | null
+		};
+		activeSessions.set(sessionId, session);
+		armStartupWatchdog(sessionId, session);
+		writeLine(payload, true);
 
 		return { sessionId, mode: cmd.mode };
 	}
@@ -561,6 +884,8 @@ export function createExtensionRuntime(opts: {
 	): { ext: IRExtensionManifest; cmd: IRCommandManifest } | null {
 		const norm = key.trim();
 		for (const ext of extensions) {
+			const dirName = ext.dirPath.split('/').pop() ?? ext.name;
+			if (isExtensionDisabled(ext.id) || isExtensionDisabled(dirName)) continue;
 			for (const cmd of ext.commands) {
 				const keys = getExtensionCommandKeys(ext, cmd);
 				if (keys.includes(norm)) return { ext, cmd };
@@ -671,10 +996,7 @@ export function createExtensionRuntime(opts: {
 		get extensions() {
 			return extensions;
 		},
-		refresh() {
-			extensions = discoverInstalledExtensions();
-			vicinaeSettings = loadVicinaeSettings();
-		},
+		refresh: () => refreshRuntime(false),
 		launchExtensionCommand,
 		sendEvent(sessionId: string, handlerId: string, args: unknown[] = []) {
 			writeLine({ type: 'event', sessionId, handlerId, args });
@@ -683,8 +1005,8 @@ export function createExtensionRuntime(opts: {
 			writeLine({ type: 'pop', sessionId });
 		},
 		stopSession(sessionId: string) {
-			activeSessions.delete(sessionId);
 			writeLine({ type: 'stop', sessionId });
+			clearSession(sessionId);
 		},
 		openPreferencesView(extId: string, cmdName?: string): IRFormView | null {
 			const ext = extensions.find((e) => e.id === extId);
@@ -694,11 +1016,53 @@ export function createExtensionRuntime(opts: {
 		},
 		findCommandByKey,
 		resolveIcon: resolveExtIcon,
+		async restartHost(): Promise<boolean> {
+			for (const [sid] of activeSessions) {
+				clearSession(sid);
+			}
+			if (usingSupervisedWorker()) {
+				try {
+					return Boolean(await opts.ctx.worker!.call<boolean>('launcher', 'extRestart'));
+				} catch {
+					return false;
+				}
+			}
+			if (workerChild) {
+				writeLine({ type: 'shutdown' }, true);
+				cleanupWorker();
+			}
+			return true;
+		},
+		async getHostLogs(): Promise<string[]> {
+			if (usingSupervisedWorker()) {
+				try {
+					const logs = await opts.ctx.worker!.call<string[]>('launcher', 'extGetLogs');
+					return Array.isArray(logs) ? logs.map(String) : [];
+				} catch {
+					return [];
+				}
+			}
+			return [];
+		},
 		stop() {
+			if (refreshDebounce) {
+				clearTimeout(refreshDebounce);
+				refreshDebounce = null;
+			}
+			for (const sid of [...activeSessions.keys()]) clearSession(sid);
+			for (const unsub of extensionWatchers.values()) {
+				try {
+					unsub();
+				} catch {
+					// ignore cleanup errors
+				}
+			}
+			extensionWatchers.clear();
 			if (usingSupervisedWorker()) {
 				void opts.ctx.worker!.call('launcher', 'extStopAll').catch(() => {});
-			} else {
-				writeLine({ type: 'shutdown' });
+			}
+			if (workerChild) {
+				writeLine({ type: 'shutdown' }, true);
 				cleanupWorker();
 			}
 			unsubWorkerEvents?.();

@@ -60,6 +60,7 @@ const FAVICON_MAX_BYTES = 2 * 1024 * 1024;
 const ART_MAX_BYTES = 4 * 1024 * 1024;
 const MANIFEST_ICON_MAX_BYTES = 4 * 1024 * 1024;
 const FAILED_TTL_MS = 60_000;
+const FAILED_LIMIT = 512;
 const FETCH_TIMEOUT_MS = 4000;
 const MAX_CONCURRENT_FETCHES = 3;
 const BROWSER_USER_AGENT =
@@ -325,6 +326,22 @@ export function createWorkerService(ctx: WorkerServiceContext) {
 	function resolveBaseDir(override?: string): string {
 		const raw = override?.trim() ? override.trim() : defaultCacheDir;
 		return raw.replace(/\/+$/, '');
+	}
+
+	function markFailed(key: string): void {
+		const now = Date.now();
+		// Sweep expired entries on write (insertion order == age order) so the map can't grow unbounded
+		for (const [k, ts] of failedAt) {
+			if (now - ts < FAILED_TTL_MS) break;
+			failedAt.delete(k);
+		}
+		failedAt.delete(key);
+		failedAt.set(key, now);
+		while (failedAt.size > FAILED_LIMIT) {
+			const oldest = failedAt.keys().next();
+			if (oldest.done) break;
+			failedAt.delete(oldest.value);
+		}
 	}
 
 	function isRecentlyFailed(key: string): boolean {
@@ -861,7 +878,7 @@ export function createWorkerService(ctx: WorkerServiceContext) {
 				const res = await ensureFaviconPng(favUrl, pageUrl, cacheDir, fetchEnabled);
 				if (disposed) return { path: null, uri: null, cached: false, host, title };
 				if (!res.path) {
-					failedAt.set(failKey, Date.now());
+					markFailed(failKey);
 					return { path: null, uri: null, cached: false, host, title };
 				}
 				const uri = toFileUri(res.path);
@@ -877,7 +894,7 @@ export function createWorkerService(ctx: WorkerServiceContext) {
 				});
 				return { path: res.path, uri, cached: res.cached, host, title };
 			} catch {
-				failedAt.set(failKey, Date.now());
+				markFailed(failKey);
 				return { path: null, uri: null, cached: false, host, title };
 			} finally {
 				inflight.delete(failKey);
@@ -921,7 +938,7 @@ export function createWorkerService(ctx: WorkerServiceContext) {
 				const res = await ensureArtworkPng(artUrl, cacheDir, fetchEnabled);
 				if (disposed) return { path: null, uri: null, cached: false };
 				if (!res.path) {
-					failedAt.set(failKey, Date.now());
+					markFailed(failKey);
 					return { path: null, uri: null, cached: false };
 				}
 				const uri = toFileUri(res.path);
@@ -934,7 +951,7 @@ export function createWorkerService(ctx: WorkerServiceContext) {
 				});
 				return { path: res.path, uri, cached: res.cached };
 			} catch {
-				failedAt.set(failKey, Date.now());
+				markFailed(failKey);
 				return { path: null, uri: null, cached: false };
 			} finally {
 				inflight.delete(failKey);
@@ -978,7 +995,7 @@ export function createWorkerService(ctx: WorkerServiceContext) {
 				const res = await ensureManifestIconPng(iconUrl, cacheDir, fetchEnabled);
 				if (disposed) return { path: null, uri: null, cached: false };
 				if (!res.path) {
-					failedAt.set(failKey, Date.now());
+					markFailed(failKey);
 					return { path: null, uri: null, cached: false };
 				}
 				const uri = toFileUri(res.path);
@@ -991,7 +1008,7 @@ export function createWorkerService(ctx: WorkerServiceContext) {
 				});
 				return { path: res.path, uri, cached: res.cached };
 			} catch {
-				failedAt.set(failKey, Date.now());
+				markFailed(failKey);
 				return { path: null, uri: null, cached: false };
 			} finally {
 				inflight.delete(failKey);

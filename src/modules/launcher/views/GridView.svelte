@@ -2,46 +2,126 @@
 	/**
 	 * Universal Grid View Renderer (`src/modules/launcher/views/GridView.svelte`).
 	 *
-	 * Renders `IRGridView` for Raycast/Vicinae Grid extensions (e.g. `awww-switcher`,
-	 * `gif-search`, `@nasser/web` bang grid) as well as built-in Emoji/Symbols grids.
+	 * Renders `IRGridView` for any Raycast/Vicinae Grid extension as well as built-in grids.
+	 * Uses the native virtualized `Gtk.ListView` wrapper (`VirtualList`) with row descriptors
+	 * so only visible grid rows are mounted and recycled while scrolling thousands of icons.
 	 */
-	import { setup } from '#ui/surface';
+	import { VirtualList } from '#ui';
 	import { resolveIRColor } from '../icons.ts';
-	import type { IRGridAspectRatio, IRGridItem, IRGridView, IRIcon } from '../ir.ts';
+	import {
+		flattenActionPanel,
+		type IRAction,
+		type IRGridAspectRatio,
+		type IRGridItem,
+		type IRGridSection,
+		type IRGridView,
+		type IRIcon
+	} from '../ir.ts';
 	import LauncherIcon from './LauncherIcon.svelte';
 
 	let {
 		view,
 		selectedIndex = 0,
+		selectionSource = 'keyboard',
 		assetDir,
 		onSelectIndex,
-		onActivateItem
+		onActivateItem,
+		onRunAction
 	}: {
 		view: IRGridView;
 		selectedIndex?: number;
+		selectionSource?: 'keyboard' | 'pointer';
 		assetDir?: string;
-		onSelectIndex: (idx: number) => void;
+		onSelectIndex: (idx: number, source?: 'keyboard' | 'pointer') => void;
 		onActivateItem: (item: IRGridItem) => void;
+		onRunAction?: (action: IRAction) => void;
 	} = $props();
 
-	const flatItems = $derived.by(() => {
-		const out: Array<{ item: IRGridItem; flatIdx: number; sectionIdx: number }> = [];
-		let idx = 0;
-		for (let s = 0; s < view.sections.length; s++) {
-			for (const item of view.sections[s].items) {
-				out.push({ item, flatIdx: idx++, sectionIdx: s });
+	let lastPointerX: number | null = null;
+	let lastPointerY: number | null = null;
+	let keyboardNavActive = false;
+	let pointerHoverAllowed = false;
+	let virtualListRef = $state<any>(null);
+
+	interface GridEntry {
+		key: string;
+		item: IRGridItem;
+		flatIdx: number;
+	}
+
+	type GridRow =
+		| {
+				kind: 'header';
+				key: string;
+				title?: string;
+				subtitle?: string;
+		  }
+		| {
+				kind: 'items';
+				key: string;
+				cols: number;
+				tileH: number;
+				iconW: number;
+				iconH: number;
+				isMediaCard: boolean;
+				entries: GridEntry[];
+				padding: number;
+		  };
+
+	function dedupeKey(seen: Map<string, number>, raw: string): string {
+		const count = seen.get(raw) ?? 0;
+		seen.set(raw, count + 1);
+		return count === 0 ? raw : `${raw}~${count}`;
+	}
+
+	function handlePointerMove(e: { clientX?: number; clientY?: number }) {
+		const x = Number(e?.clientX);
+		const y = Number(e?.clientY);
+		if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+		if (lastPointerX === null || lastPointerY === null) {
+			lastPointerX = x;
+			lastPointerY = y;
+			return;
+		}
+		if (Math.hypot(x - lastPointerX, y - lastPointerY) > 2) {
+			lastPointerX = x;
+			lastPointerY = y;
+			keyboardNavActive = false;
+			pointerHoverAllowed = true;
+		}
+	}
+
+	function handleTilePointerEnter(flatIdx: number, e: { clientX?: number; clientY?: number }) {
+		handlePointerMove(e);
+		if (keyboardNavActive || !pointerHoverAllowed) return;
+		onSelectIndex(flatIdx, 'pointer');
+	}
+
+	const keyedSections = $derived.by(() => {
+		const seenSec = new Map<string, number>();
+		const seenItem = new Map<string, number>();
+		const out: Array<{
+			key: string;
+			section: IRGridSection;
+			items: Array<{ key: string; item: IRGridItem; flatIdx: number }>;
+		}> = [];
+		let flatIdx = 0;
+		for (const section of view.sections) {
+			const secKey = dedupeKey(seenSec, section.id);
+			const items: Array<{ key: string; item: IRGridItem; flatIdx: number }> = [];
+			for (const item of section.items) {
+				items.push({
+					key: dedupeKey(seenItem, `${secKey}:${item.id}`),
+					item,
+					flatIdx: flatIdx++
+				});
 			}
+			out.push({ key: secKey, section, items });
 		}
 		return out;
 	});
 
-	function getFlatIndex(sectionIdx: number, itemIdx: number): number {
-		let offset = 0;
-		for (let s = 0; s < sectionIdx; s++) {
-			offset += view.sections[s].items.length;
-		}
-		return offset + itemIdx;
-	}
+	const totalItems = $derived(keyedSections.reduce((sum, s) => sum + s.items.length, 0));
 
 	function computeTileHeight(cols: number, aspect?: IRGridAspectRatio): number {
 		const baseW = Math.max(72, Math.floor(660 / Math.max(2, Math.min(8, cols))));
@@ -82,156 +162,208 @@
 	}
 
 	const defaultCols = $derived(Math.max(2, Math.min(8, view.columns ?? 5)));
-	let gridScroller: any = null;
+
+	const gridModel = $derived.by(() => {
+		const rows: GridRow[] = [];
+		const flatToRow = new Map<number, number>();
+		for (const sec of keyedSections) {
+			const section = sec.section;
+			if (sec.items.length === 0) continue;
+			const cols = Math.max(2, Math.min(8, section.columns ?? defaultCols));
+			const aspect = section.aspectRatio ?? view.aspectRatio;
+			const tileW = Math.max(72, Math.floor(620 / cols) - 14);
+			const tileH = computeTileHeight(cols, aspect);
+			const isMediaCard =
+				aspect === '16/9' || aspect === '21/9' || aspect === '4/3' || aspect === '3/2';
+			const iconW = isMediaCard ? tileW : Math.max(36, Math.min(tileH - 12, 112));
+			const iconH = isMediaCard ? tileH : iconW;
+			if (section.title || section.subtitle) {
+				rows.push({
+					kind: 'header',
+					key: `h:${sec.key}`,
+					title: section.title,
+					subtitle: section.subtitle
+				});
+			}
+			for (let i = 0; i < sec.items.length; i += cols) {
+				const entries = sec.items.slice(i, i + cols);
+				const rowIndex = rows.length;
+				for (const entry of entries) flatToRow.set(entry.flatIdx, rowIndex);
+				rows.push({
+					kind: 'items',
+					key: `r:${sec.key}:${i}`,
+					cols,
+					tileH,
+					iconW,
+					iconH,
+					isMediaCard,
+					entries,
+					padding: Math.max(0, cols - entries.length)
+				});
+			}
+		}
+		return { rows, flatToRow };
+	});
+
+	const gridRows = $derived(gridModel.rows);
 
 	$effect(() => {
 		const idx = selectedIndex;
-		const cols = defaultCols;
-		const tileH = computeTileHeight(cols, view.aspectRatio);
-		if (!gridScroller) return;
-		try {
-			const adj = gridScroller.get_vadjustment?.();
-			if (!adj) return;
-			const pageSize = Number(adj.get_page_size?.() ?? 0);
-			const upper = Number(adj.get_upper?.() ?? 0);
-			const lower = Number(adj.get_lower?.() ?? 0);
-			const cur = Number(adj.get_value?.() ?? 0);
-			if (pageSize <= 0 || upper <= pageSize) return;
-			const row = Math.floor(Math.max(0, idx) / cols);
-			const rowH = tileH + 56;
-			const estTop = row * rowH + 24;
-			const estBottom = estTop + rowH;
-			if (estTop < cur) adj.set_value(Math.max(lower, estTop - 8));
-			else if (estBottom > cur + pageSize) adj.set_value(Math.min(upper - pageSize, estBottom - pageSize + 8));
-		} catch {
-			// ignore headless
+		const src = selectionSource;
+		if (src !== 'keyboard') return;
+		keyboardNavActive = true;
+		pointerHoverAllowed = false;
+		const rowIndex = gridModel.flatToRow.get(idx);
+		if (rowIndex !== undefined && typeof virtualListRef?.scrollToIndex === 'function') {
+			try {
+				virtualListRef.scrollToIndex(rowIndex);
+			} catch {
+				// ignore headless scroll errors
+			}
 		}
 	});
 </script>
 
-<scrolledwindow
-	class="lnch-grid-scroll"
-	hexpand={true}
-	vexpand={true}
-	hscrollbar-policy="never"
-	vscrollbar-policy="automatic"
-	{@attach setup((w) => {
-		gridScroller = w;
-		return () => {
-			if (gridScroller === w) gridScroller = null;
-		};
-	})}
->
-	<box class="lnch-grid-root" orientation="vertical" spacing={10} hexpand={true}>
-		{#if flatItems.length === 0}
+{#if totalItems === 0}
+	{@const emptyActions = flattenActionPanel(view.emptyView?.actions)}
+	<scrolledwindow
+		class="lnch-grid-scroll"
+		hexpand={true}
+		vexpand={true}
+		hscrollbar-policy="never"
+		vscrollbar-policy="automatic"
+	>
+		<box class="lnch-grid-root" orientation="vertical" spacing={10} hexpand={true}>
 			<box class="lnch-empty-state" orientation="vertical" spacing={6} halign="center" valign="center" vexpand={true}>
 				<LauncherIcon icon={view.emptyView?.icon} size={32} {assetDir} fallback="grid_view" />
 				<label class="lnch-empty-title" label={view.emptyView?.title ?? 'No results'} />
 				{#if view.emptyView?.description}
 					<label class="muted" label={view.emptyView.description} wrap={true} />
 				{/if}
-			</box>
-		{:else}
-			{#each view.sections as section, sIdx (`gs-${section.id}-${sIdx}`)}
-				{@const cols = Math.max(2, Math.min(8, section.columns ?? defaultCols))}
-				{@const aspect = section.aspectRatio ?? view.aspectRatio}
-				{@const tileW = Math.max(72, Math.floor(620 / cols) - 14)}
-				{@const tileH = computeTileHeight(cols, aspect)}
-				{@const isMediaCard = aspect === '16/9' || aspect === '21/9' || aspect === '4/3' || aspect === '3/2'}
-				{@const iconW = isMediaCard ? tileW : Math.max(36, Math.min(tileH - 12, 112))}
-				{@const iconH = isMediaCard ? tileH : iconW}
-				{#if section.items.length > 0}
-					<box orientation="vertical" spacing={6} hexpand={true}>
-						{#if section.title}
-							<box orientation="horizontal" spacing={8} valign="center">
-								<label class="lnch-section-header" label={section.title} xalign={0} />
-								{#if section.subtitle}
-									<label class="caption muted" label={section.subtitle} xalign={0} />
-								{/if}
-							</box>
+				{#if emptyActions.length > 0 && onRunAction}
+					<button
+						class="shell-chip sm on"
+						focusable
+						aria-label={emptyActions[0].title}
+						onclick={() => onRunAction?.(emptyActions[0])}
+					>
+						{#if emptyActions[0].icon}
+							<LauncherIcon icon={emptyActions[0].icon} size={14} {assetDir} fallback="refresh" />
 						{/if}
-						<flowbox
-							class="lnch-grid-flow"
-							selection-mode="none"
-							homogeneous={true}
-							min-children-per-line={cols}
-							max-children-per-line={cols}
-							column-spacing={8}
-							row-spacing={8}
+						<label label={emptyActions[0].title} />
+					</button>
+				{/if}
+			</box>
+		</box>
+	</scrolledwindow>
+{:else}
+	<VirtualList
+		bind:this={virtualListRef}
+		items={gridRows}
+		class="lnch-grid-list"
+		scrollClass="lnch-grid-scroll"
+		hexpand={true}
+		vexpand={true}
+		ariaLabel={view.navigationTitle ?? 'Grid results'}
+	>
+		{#snippet row(row: GridRow)}
+			{#if row.kind === 'header'}
+				<box
+					class="lnch-grid-section-row"
+					orientation="horizontal"
+					spacing={8}
+					valign="center"
+					hexpand={true}
+				>
+					{#if row.title}
+						<label class="lnch-section-header" label={row.title} xalign={0} />
+					{/if}
+					{#if row.subtitle}
+						<label class="caption muted" label={row.subtitle} xalign={0} />
+					{/if}
+				</box>
+			{:else}
+				<box
+					class="lnch-grid-row"
+					orientation="horizontal"
+					spacing={8}
+					homogeneous={true}
+					hexpand={true}
+				>
+					{#each row.entries as entry (`gi-${entry.key}`)}
+						{@const item = entry.item}
+						{@const flatIdx = entry.flatIdx}
+						{@const swatchColor = extractContentColor(item.content)}
+						{@const itemIcon = extractContentIcon(item.content)}
+						{@const tileTooltip =
+							(item.content && typeof item.content === 'object' && 'tooltip' in item.content
+								? item.content.tooltip
+								: undefined) ?? item.accessory?.tooltip}
+						<button
+							class="lnch-grid-tile"
+							class:selected={flatIdx === selectedIndex}
+							tooltip={tileTooltip}
+							aria-label={item.title ?? item.subtitle ?? 'Grid item'}
 							hexpand={true}
+							onclick={() => {
+								onSelectIndex(flatIdx, 'pointer');
+								onActivateItem(item);
+							}}
+							onpointerenter={(e: any) => handleTilePointerEnter(flatIdx, e)}
 						>
-							{#each section.items as item, iIdx (`gi-${item.id}-${iIdx}`)}
-								{@const flatIdx = getFlatIndex(sIdx, iIdx)}
-								{@const swatchColor = extractContentColor(item.content)}
-								{@const itemIcon = extractContentIcon(item.content)}
-								{@const tileTooltip =
-									(item.content && typeof item.content === 'object' && 'tooltip' in item.content
-										? item.content.tooltip
-										: undefined) ?? item.accessory?.tooltip}
-								<button
-									class="lnch-grid-tile"
-									class:selected={flatIdx === selectedIndex}
-									tooltip={tileTooltip}
-									aria-label={item.title ?? item.subtitle ?? 'Grid item'}
+							<box orientation="vertical" spacing={4} hexpand={true} halign="fill">
+								<box
+									class="lnch-grid-media"
+									height-request={row.tileH}
 									hexpand={true}
-									onclick={() => {
-										onSelectIndex(flatIdx);
-										onActivateItem(item);
-									}}
-									onpointerenter={() => onSelectIndex(flatIdx)}
+									halign="fill"
+									valign="center"
+									style={swatchColor ? `background-color: ${swatchColor};` : undefined}
 								>
-									<box orientation="vertical" spacing={4} hexpand={true} halign="fill">
-										<box
-											class="lnch-grid-media"
-											height-request={tileH}
-											hexpand={true}
-											halign="fill"
-											valign="center"
-											style={swatchColor ? `background-color: ${swatchColor};` : undefined}
-										>
-											{#if !swatchColor}
-												<box halign="center" valign="center" hexpand={true} vexpand={true}>
-													<LauncherIcon
-														icon={itemIcon}
-														size={Math.min(iconW, iconH)}
-														width={iconW}
-														height={iconH}
-														{assetDir}
-														fallback="image"
-														radius={8}
-													/>
-												</box>
-											{/if}
+									{#if !swatchColor}
+										<box halign="center" valign="center" hexpand={true} vexpand={true}>
+											<LauncherIcon
+												icon={itemIcon}
+												size={Math.min(row.iconW, row.iconH)}
+												width={row.iconW}
+												height={row.iconH}
+												{assetDir}
+												fallback="image"
+												radius={8}
+											/>
 										</box>
-										{#if item.title || item.subtitle}
-											<box orientation="vertical" spacing={1} hexpand={true}>
-												{#if item.title}
-													<label
-														class="lnch-grid-title"
-														label={item.title}
-														ellipsize="end"
-														xalign={isMediaCard ? 0 : 0.5}
-														hexpand={true}
-													/>
-												{/if}
-												{#if item.subtitle}
-													<label
-														class="caption muted"
-														label={item.subtitle}
-														ellipsize="end"
-														xalign={isMediaCard ? 0 : 0.5}
-														hexpand={true}
-													/>
-												{/if}
-											</box>
+									{/if}
+								</box>
+								{#if item.title || item.subtitle}
+									<box orientation="vertical" spacing={1} hexpand={true}>
+										{#if item.title}
+											<label
+												class="lnch-grid-title"
+												label={item.title}
+												ellipsize="end"
+												xalign={row.isMediaCard ? 0 : 0.5}
+												hexpand={true}
+											/>
+										{/if}
+										{#if item.subtitle}
+											<label
+												class="caption muted"
+												label={item.subtitle}
+												ellipsize="end"
+												xalign={row.isMediaCard ? 0 : 0.5}
+												hexpand={true}
+											/>
 										{/if}
 									</box>
-								</button>
-							{/each}
-						</flowbox>
-					</box>
-				{/if}
-			{/each}
-		{/if}
-	</box>
-</scrolledwindow>
+								{/if}
+							</box>
+						</button>
+					{/each}
+					{#each Array.from({ length: row.padding }) as _, padIdx (`pad-${padIdx}`)}
+						<box class="lnch-grid-filler" hexpand={true} />
+					{/each}
+				</box>
+			{/if}
+		{/snippet}
+	</VirtualList>
+{/if}

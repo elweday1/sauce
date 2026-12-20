@@ -1,0 +1,131 @@
+#!/bin/sh
+# Vicinae CLI compatibility shim for the Sauce launcher (drop-in replacement).
+# Routes toggle/open/close/deeplink/launch commands to Sauce IPC instead of
+# spawning the upstream vicinae-server daemon or toggling the real Vicinae UI.
+
+SAUCE_BIN="${SAUCE_BIN:-}"
+if [ -z "$SAUCE_BIN" ]; then
+	SAUCE_BIN="$(command -v sauce 2>/dev/null || true)"
+fi
+if [ -z "$SAUCE_BIN" ] && [ -x "$HOME/.local/bin/sauce" ]; then
+	SAUCE_BIN="$HOME/.local/bin/sauce"
+fi
+if [ -z "$SAUCE_BIN" ]; then
+	exit 0
+fi
+
+action=""
+category=""
+uri=""
+cmd_key=""
+
+if [ "$#" -gt 0 ]; then
+	case "$1" in
+		server|serve)
+			# The Sauce launcher replaces the Vicinae daemon; never start another server.
+			exit 0
+			;;
+		--version|-v|version)
+			echo "sauce launcher (vicinae-compatible)"
+			exit 0
+			;;
+		toggle|--toggle)
+			action="toggle"
+			;;
+		open|show)
+			action="open"
+			category="${2:-}"
+			;;
+		close|hide)
+			action="close"
+			;;
+		deeplink|open-url)
+			uri="${2:-}"
+			;;
+		cmd)
+			if [ "${2:-}" = "launch" ] && [ -n "${3:-}" ]; then
+				cmd_key="$3"
+			fi
+			;;
+		launch)
+			if [ -n "${2:-}" ]; then
+				cmd_key="$2"
+			fi
+			;;
+		vicinae://*)
+			uri="$1"
+			;;
+	esac
+fi
+
+if [ -z "$action" ] && [ -z "$uri" ] && [ -z "$cmd_key" ]; then
+	for arg in "$@"; do
+		case "$arg" in
+			vicinae://*)
+				uri="$arg"
+				break
+				;;
+		esac
+	done
+fi
+
+if [ -n "$uri" ]; then
+	path="${uri#vicinae://}"
+	path="${path%%\?*}"
+	case "$path" in
+		toggle)
+			action="toggle"
+			;;
+		open|show)
+			action="open"
+			;;
+		close|hide)
+			action="close"
+			;;
+		launch/*)
+			target="${path#launch/}"
+			case "$target" in
+				*:*)
+					cmd_key="$target"
+					;;
+				clipboard*)
+					category="clipboard"
+					action="open"
+					;;
+				emoji*)
+					category="emoji"
+					action="open"
+					;;
+				*)
+					category="${target%%/*}"
+					action="open"
+					;;
+			esac
+			;;
+		*)
+			action="open"
+			;;
+	esac
+fi
+
+if [ -n "$cmd_key" ]; then
+	exec "$SAUCE_BIN" call launcher launchCommand "$cmd_key"
+fi
+
+case "$action" in
+	toggle)
+		exec "$SAUCE_BIN" call launcher toggle
+		;;
+	open)
+		if [ -n "$category" ] && [ "$category" != "all" ]; then
+			exec "$SAUCE_BIN" call launcher open "$category"
+		fi
+		exec "$SAUCE_BIN" call launcher open
+		;;
+	close)
+		exec "$SAUCE_BIN" call launcher close
+		;;
+esac
+
+# Unknown/deprecated commands are accepted as no-ops to avoid spawning real Vicinae.
+exit 0

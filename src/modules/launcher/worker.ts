@@ -1,17 +1,13 @@
 /**
  * Launcher Supervised Worker (`src/modules/launcher/worker.ts`).
  *
- * Runs inside the `sauce-core` Node.js worker daemon so:
- * 1. Raycast / Vicinae extensions execute off the GTK/GJS UI thread with crash isolation.
- * 2. Fuzzy scoring across the desktop application catalog runs in V8 with zero GJS GC pauses.
+ * Runs inside the `sauce-core` Node/Bun worker daemon so:
+ * 1. Raycast / Vicinae extensions execute in-process off the GTK/GJS UI thread,
+ *    with native Node/Bun builtins and no extra Node child process.
+ * 2. Fuzzy scoring across the desktop application catalog runs in the worker with zero GJS GC pauses.
  */
 
-import { spawn, type ChildProcess } from 'node:child_process';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
-import readline from 'node:readline';
-import { fileURLToPath } from 'node:url';
+import { attachExtensionHost } from './runtime/extension-host.mjs';
 
 interface WorkerServiceContext {
 	readonly moduleId: string;
@@ -82,7 +78,35 @@ function scoreSingleToken(token: string, target: string): number {
 		}
 	}
 
-	if (qi < q.length) return 0;
+	if (qi < q.length) {
+		if (q.length >= 4) {
+			const words = t.split(/[\s\-_./]+/).filter(Boolean);
+			for (const word of words) {
+				if (Math.abs(word.length - q.length) > 1) continue;
+				let i = 0;
+				let j = 0;
+				let edits = 0;
+				while (i < q.length && j < word.length) {
+					if (q[i] === word[j]) {
+						i++;
+						j++;
+					} else {
+						edits++;
+						if (edits > 1) break;
+						if (q.length > word.length) i++;
+						else if (word.length > q.length) j++;
+						else {
+							i++;
+							j++;
+						}
+					}
+				}
+				if (i < q.length || j < word.length) edits++;
+				if (edits <= 1) return 300;
+			}
+		}
+		return 0;
+	}
 	const spanPenalty = Math.min(120, Math.max(0, t.length - q.length) * 1.5);
 	const startPenalty = Math.min(80, firstMatchIdx * 2);
 	return Math.max(40, Math.min(580, Math.round(score - spanPenalty - startPenalty)));
@@ -104,85 +128,56 @@ function fuzzyScore(query: string, target: string): number {
 	return Math.round(total / tokens.length);
 }
 
-function resolveDefaultExtensionHostPath(): string | null {
-	const scriptDir = path.dirname(fileURLToPath(import.meta.url));
-	const home = os.homedir();
-	const pwd = process.env.PWD ?? '';
-	const candidates = [
-		path.join(scriptDir, 'runtime', 'extension-host.mjs'),
-		path.join(scriptDir, '..', 'runtime', 'extension-host.mjs'),
-		...(pwd
-			? [
-					path.join(pwd, 'dist', 'modules', 'launcher', 'runtime', 'extension-host.mjs'),
-					path.join(pwd, 'src', 'modules', 'launcher', 'runtime', 'extension-host.mjs')
-				]
-			: []),
-		path.join(home, '.local', 'share', 'shell', 'modules', 'launcher', 'runtime', 'extension-host.mjs')
-	];
-	for (const p of candidates) {
-		try {
-			if (fs.existsSync(p)) return p;
-		} catch {
-			// ignore
-		}
-	}
-	return null;
+interface InProcessExtensionHost {
+	handleMessage(msg: Record<string, unknown>): boolean;
+	dispose(): void;
 }
 
 export function createWorkerService(ctx: WorkerServiceContext) {
 	let catalog: WorkerCatalogApp[] = [];
-	let extChild: ChildProcess | null = null;
-	let readyPromise: Promise<boolean> | null = null;
-	let resolveReady: ((ok: boolean) => void) | null = null;
-	let readyTimer: ReturnType<typeof setTimeout> | null = null;
+	let extHost: InProcessExtensionHost | null = null;
+	let extHostReady: Promise<boolean> | null = null;
+	const extLogs: string[] = [];
 
-	function writeExtLine(payload: Record<string, unknown>): boolean {
-		const target = extChild;
-		if (!target?.stdin || target.stdin.destroyed) return false;
+	function appendLog(level: string, message: string): void {
+		const line = `[${new Date().toISOString()}] [${level}] ${message}`;
+		extLogs.push(line);
+		if (extLogs.length > 200) extLogs.splice(0, extLogs.length - 200);
+	}
+
+	function sendExtMessage(payload: Record<string, unknown>): boolean {
+		if (!extHost) return false;
 		try {
-			target.stdin.write(`${JSON.stringify(payload)}\n`);
-			return true;
-		} catch {
+			return extHost.handleMessage(payload);
+		} catch (err) {
+			const message = err instanceof Error ? err.stack ?? err.message : String(err);
+			appendLog('error', `Extension host message failed: ${message}`);
 			return false;
 		}
 	}
 
-	function cleanupExtHost(): void {
-		if (readyTimer) {
-			clearTimeout(readyTimer);
-			readyTimer = null;
-		}
-		const target = extChild;
-		extChild = null;
-		if (target) {
+	function cleanupExtHost(dispose = true): void {
+		const host = extHost;
+		extHost = null;
+		extHostReady = null;
+		if (host) {
 			try {
-				target.stdin?.end();
+				host.handleMessage({ type: 'shutdown' });
 			} catch {
 				// ignore
 			}
-			try {
-				target.kill('SIGKILL');
-			} catch {
-				// ignore
+			if (dispose) {
+				try {
+					host.dispose();
+				} catch {
+					// ignore
+				}
 			}
 		}
-		resolveReady?.(false);
-		resolveReady = null;
-		readyPromise = null;
 	}
 
 	function handleExtMessage(msg: Record<string, unknown>): void {
 		const type = String(msg.type ?? '');
-		if (type === 'ready') {
-			if (readyTimer) {
-				clearTimeout(readyTimer);
-				readyTimer = null;
-			}
-			resolveReady?.(true);
-			resolveReady = null;
-			return;
-		}
-
 		if (type === 'rpc') {
 			const id = String(msg.id ?? '');
 			const method = String(msg.method ?? '');
@@ -192,10 +187,11 @@ export function createWorkerService(ctx: WorkerServiceContext) {
 					: {};
 			ctx.invokeHost('extRpc', { method, payload }).then(
 				(result) => {
-					writeExtLine({ type: 'rpcReply', id, result });
+					sendExtMessage({ type: 'rpcReply', id, result });
 				},
 				(err) => {
-					writeExtLine({
+					appendLog('error', `Extension RPC "${method}" failed: ${err instanceof Error ? err.message : String(err)}`);
+					sendExtMessage({
 						type: 'rpcReply',
 						id,
 						error: err instanceof Error ? err.message : String(err)
@@ -204,65 +200,46 @@ export function createWorkerService(ctx: WorkerServiceContext) {
 			);
 			return;
 		}
-
+		if (type === 'done' && typeof msg.error === 'string' && msg.error) {
+			appendLog('error', `Extension session error: ${msg.error}`);
+		}
+		if (type === 'toast' && msg.toast && typeof msg.toast === 'object') {
+			const toast = msg.toast as Record<string, unknown>;
+			if (toast.style === 'failure') {
+				appendLog('error', `Extension toast: ${String(toast.title ?? '')} ${String(toast.message ?? '')}`.trim());
+			}
+		}
 		ctx.emit('ext', msg);
 	}
 
-	async function ensureExtHost(explicitHostPath?: string): Promise<boolean> {
-		if (extChild && readyPromise) return readyPromise;
+	async function ensureExtHost(): Promise<boolean> {
+		if (extHost) return true;
+		if (extHostReady) return extHostReady;
 
-		const hostPath =
-			explicitHostPath && fs.existsSync(explicitHostPath)
-				? explicitHostPath
-				: resolveDefaultExtensionHostPath();
-		if (!hostPath) {
-			return false;
-		}
-
-		let child: ChildProcess;
-		try {
-			child = spawn(process.execPath, [hostPath], {
-				stdio: ['pipe', 'pipe', 'ignore']
-			});
-		} catch {
-			cleanupExtHost();
-			return false;
-		}
-
-		extChild = child;
-		readyPromise = new Promise<boolean>((resolve) => {
-			resolveReady = resolve;
-			readyTimer = setTimeout(() => {
-				readyTimer = null;
-				if (resolveReady) {
-					cleanupExtHost();
-				}
-			}, 4000);
-		});
-
-		if (child.stdout) {
-			readline
-				.createInterface({ input: child.stdout, crlfDelay: Infinity })
-				.on('line', (raw) => {
-					if (extChild !== child) return;
-					const line = raw.trim();
-					if (!line) return;
-					try {
-						const parsed = JSON.parse(line) as Record<string, unknown>;
-						handleExtMessage(parsed);
-					} catch {
-						// ignore non-JSON line
-					}
+		const load = (async () => {
+			try {
+				const host = attachExtensionHost({
+					send: (msg: Record<string, unknown>) => handleExtMessage(msg)
+				}) as InProcessExtensionHost;
+				extHost = host;
+				appendLog('info', `Extension host attached in sauce-core worker (${process.versions?.bun ? `bun ${process.versions.bun}` : `node ${process.version}`})`);
+				handleExtMessage({
+					type: 'ready',
+					nodeVersion: process.version,
+					bunVersion: process.versions?.bun
 				});
-		}
-
-		child.on('exit', () => {
-			if (extChild === child) {
-				cleanupExtHost();
+				return true;
+			} catch (err) {
+				const message = err instanceof Error ? err.stack ?? err.message : String(err);
+				appendLog('error', `Failed to attach in-process extension host: ${message}`);
+				extHost = null;
+				return false;
+			} finally {
+				extHostReady = null;
 			}
-		});
-
-		return readyPromise;
+		})();
+		extHostReady = load;
+		return load;
 	}
 
 	return {
@@ -294,24 +271,34 @@ export function createWorkerService(ctx: WorkerServiceContext) {
 				hostPath?: string;
 				payload: Record<string, unknown>;
 			}): Promise<boolean> {
-				const ok = await ensureExtHost(opts.hostPath);
+				void opts.hostPath;
+				const ok = await ensureExtHost();
 				if (!ok) return false;
-				return writeExtLine({ ...opts.payload, type: 'run' });
+				return sendExtMessage({ ...opts.payload, type: 'run' });
 			},
 
 			extSend(payload: Record<string, unknown>): boolean {
-				return writeExtLine(payload);
+				return sendExtMessage(payload);
 			},
 
 			extStopAll(): void {
-				writeExtLine({ type: 'shutdown' });
-				cleanupExtHost();
+				cleanupExtHost(true);
+			},
+
+			extRestart(): boolean {
+				cleanupExtHost(true);
+				appendLog('info', 'Extension host reset requested');
+				return true;
+			},
+
+			extGetLogs(): string[] {
+				return [...extLogs];
 			}
 		},
 		dispose() {
-			writeExtLine({ type: 'shutdown' });
-			cleanupExtHost();
+			cleanupExtHost(true);
 			catalog = [];
+			extLogs.length = 0;
 		}
 	};
 }

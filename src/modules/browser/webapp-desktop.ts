@@ -86,13 +86,16 @@ export function formatWebAppDesktopEntry(
 	);
 	const comment = sanitizeDesktopString(manifest.description || `${appName} Web App`);
 	const targetUrl = manifest.startUrl || manifest.origin;
+	const rawIconPath = manifest.iconPath?.trim() || '';
 	const iconVal =
-		manifest.iconPath && existsSync(manifest.iconPath)
-			? sanitizeDesktopString(manifest.iconPath)
+		rawIconPath && existsSync(rawIconPath)
+			? sanitizeDesktopString(rawIconPath)
 			: 'applications-internet';
 	const wmClass = computeStartupWmClass(manifest);
 
-	const shortcuts = manifest.shortcuts.filter((s) => Boolean(s.url?.trim())).slice(0, 6);
+	const shortcuts = (Array.isArray(manifest.shortcuts) ? manifest.shortcuts : [])
+		.filter((s) => Boolean(s.url?.trim()))
+		.slice(0, 6);
 	const actionIds = shortcuts.map((_, i) => `shortcut-${i}`);
 
 	const lines: string[] = [
@@ -142,9 +145,16 @@ export function ensureWebAppDesktopEntry(
 	manifest: BrowserAppManifest,
 	opts?: EnsureWebAppDesktopOptions
 ): string | null {
-	const targetUrl = (manifest.startUrl || manifest.origin).trim();
-	if (!/^https?:\/\//i.test(targetUrl)) return null;
-	const desktopId = webappDesktopIdForOrigin(manifest.origin || targetUrl);
+	const targetUrl = (manifest.startUrl || manifest.origin || '').trim();
+	let parsed: URL;
+	try {
+		parsed = new URL(targetUrl);
+	} catch {
+		return null;
+	}
+	if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+	const origin = (manifest.origin || parsed.origin).trim();
+	const desktopId = webappDesktopIdForOrigin(origin || targetUrl);
 	const appsDir = opts?.applicationsDir?.trim() || paths.data('applications');
 	const filePath = paths.join(appsDir, desktopId);
 	const content = formatWebAppDesktopEntry(manifest, opts?.bridgeBinPath);

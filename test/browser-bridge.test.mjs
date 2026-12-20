@@ -532,7 +532,7 @@ test('match.ts: detectDownloadTransitions tracks active, progress, and complete'
 	);
 });
 
-test('HeliumBrowserProvider: NDJSON subscribe, multiplexed RPCs, alerts, call DND, auto-pause & stop', async (t) => {
+test('BrowserBridgeProvider: NDJSON subscribe, multiplexed RPCs, alerts, call DND, auto-pause & stop', async (t) => {
 	const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'browser-bridge-test-'));
 	const sockPath = path.join(tmpDir, 'sauce-browser.sock');
 	t.after(() => {
@@ -633,7 +633,7 @@ test('HeliumBrowserProvider: NDJSON subscribe, multiplexed RPCs, alerts, call DN
 		autoCallDnd: true,
 		autoPauseMusic: true
 	});
-	const provider = new mod.HeliumBrowserProvider(mock.ctx, {
+	const provider = new mod.BrowserBridgeProvider(mock.ctx, {
 		sockPath,
 		rpcTimeoutMs: 1500,
 		cacheDir: path.join(tmpDir, 'cache'),
@@ -1021,7 +1021,7 @@ test('BrowserAssetCache: format sniffing, dimension probing, data URI cache, LRU
 	t.after(() => srv.close());
 
 	const mock = createMockCtx();
-	const prov = new mod.HeliumBrowserProvider(mock.ctx, {
+	const prov = new mod.BrowserBridgeProvider(mock.ctx, {
 		sockPath,
 		cacheDir,
 		fetchAssets: false
@@ -1346,7 +1346,7 @@ test('Web App Manifests: normalizeBrowserManifest, matchManifestForUrl & buildSh
 	assert.equal(mod.buildShareTargetUrl(null, { text: 'hi' }), null);
 });
 
-test('HeliumBrowserProvider: manifest persistence, cold hydration, window matching & shareToManifest', async (t) => {
+test('BrowserBridgeProvider: manifest persistence, cold hydration, window matching & shareToManifest', async (t) => {
 	const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'browser-manifest-prov-'));
 	const cacheDir = path.join(tmpDir, 'cache');
 	const sockPath = path.join(tmpDir, 'sauce-browser.sock');
@@ -1406,7 +1406,7 @@ test('HeliumBrowserProvider: manifest persistence, cold hydration, window matchi
 	t.after(() => srv.close());
 
 	const mock = createMockCtx();
-	const prov = new mod.HeliumBrowserProvider(mock.ctx, {
+	const prov = new mod.BrowserBridgeProvider(mock.ctx, {
 		sockPath,
 		cacheDir,
 		fetchAssets: false
@@ -1444,7 +1444,7 @@ test('HeliumBrowserProvider: manifest persistence, cold hydration, window matchi
 	prov.stop();
 	assert.ok(fs.existsSync(path.join(cacheDir, 'manifests.json')));
 
-	const coldProv = new mod.HeliumBrowserProvider(mock.ctx, {
+	const coldProv = new mod.BrowserBridgeProvider(mock.ctx, {
 		sockPath: path.join(tmpDir, 'offline.sock'),
 		cacheDir,
 		fetchAssets: false
@@ -1538,7 +1538,7 @@ test('PWA helpers: isLikelyWebApp, resolveProtocolUri & normalizeBrowserTab badg
 	assert.equal(dotOnly?.wakeLockActive, false);
 });
 
-test('HeliumBrowserProvider: wake lock idle-inhibit, web_notification bridge, openAppWindow & protocol routing', async (t) => {
+test('BrowserBridgeProvider: wake lock idle-inhibit, web_notification bridge, openAppWindow & protocol routing', async (t) => {
 	const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'browser-pwa-caps-'));
 	const sockPath = path.join(tmpDir, 'sauce-browser.sock');
 	t.after(() => {
@@ -1614,7 +1614,7 @@ test('HeliumBrowserProvider: wake lock idle-inhibit, web_notification bridge, op
 		return wrap;
 	};
 
-	const prov = new mod.HeliumBrowserProvider(mock.ctx, {
+	const prov = new mod.BrowserBridgeProvider(mock.ctx, {
 		sockPath,
 		cacheDir: path.join(tmpDir, 'cache'),
 		fetchAssets: false

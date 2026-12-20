@@ -6,7 +6,7 @@
 	 * editing, and multi-argument Script Commands.
 	 */
 	import { untrack } from 'svelte';
-	import { MatIcon } from '#ui';
+	import { MatIcon, openUriInAppScope, pickFiles } from '#ui';
 	import type { IRFormField, IRFormView } from '../ir.ts';
 
 	let {
@@ -23,33 +23,37 @@
 		onSubmit?: (vals: Record<string, unknown>) => void;
 	} = $props();
 
+	let lastFormIdentity = '';
+	let pickingField = $state<string | null>(null);
+
+	function initialFieldValue(field: IRFormField): unknown {
+		if (field.value !== undefined) return field.value;
+		if (field.defaultValue !== undefined) return field.defaultValue;
+		if (field.kind === 'checkbox') return false;
+		if (field.kind === 'tagPicker' || field.kind === 'filePicker') return [];
+		if (field.kind === 'dropdown' && field.options?.[0]) return field.options[0].value;
+		return '';
+	}
+
 	$effect(() => {
 		const fields = view.fields;
+		const identity = `${view.id ?? ''}|${view.navigationTitle ?? ''}`;
+		const isNewForm = identity !== lastFormIdentity;
+		if (isNewForm) lastFormIdentity = identity;
 		untrack(() => {
-			const next: Record<string, unknown> = { ...values };
-			let changed = false;
+			const next: Record<string, unknown> = isNewForm ? {} : { ...values };
+			let changed = isNewForm;
 			for (const field of fields) {
-				if (field.kind === 'separator' || field.kind === 'description') continue;
-				if (!(field.id in next)) {
-					if (field.value !== undefined) {
-						next[field.id] = field.value;
-						changed = true;
-					} else if (field.defaultValue !== undefined) {
-						next[field.id] = field.defaultValue;
-						changed = true;
-					} else if (field.kind === 'checkbox') {
-						next[field.id] = false;
-						changed = true;
-					} else if (field.kind === 'tagPicker' || field.kind === 'filePicker') {
-						next[field.id] = [];
-						changed = true;
-					} else if (field.kind === 'dropdown' && field.options?.[0]) {
-						next[field.id] = field.options[0].value;
-						changed = true;
-					} else {
-						next[field.id] = '';
-						changed = true;
-					}
+				if (
+					field.kind === 'separator' ||
+					field.kind === 'description' ||
+					field.kind === 'linkAccessory'
+				) {
+					continue;
+				}
+				if (isNewForm || !(field.id in next)) {
+					next[field.id] = initialFieldValue(field);
+					changed = true;
 				}
 			}
 			if (changed) {
@@ -70,6 +74,48 @@
 			? current.filter((v) => v !== tagVal)
 			: [...current, tagVal];
 		setVal(field, next);
+	}
+
+	function displayEntryValue(field: IRFormField): string {
+		const val = values[field.id];
+		if (Array.isArray(val)) return val.join(', ');
+		return String(val ?? '');
+	}
+
+	async function browseFile(field: IRFormField) {
+		if (pickingField) return;
+		pickingField = field.id;
+		try {
+			const directoriesOnly = Boolean(field.canChooseDirectories && !field.canChooseFiles);
+			const allowsFiles = field.canChooseFiles !== false;
+			const picked = await pickFiles({
+				title: `Choose ${field.title ?? field.id}`,
+				directories: directoriesOnly || (Boolean(field.canChooseDirectories) && !allowsFiles),
+				files: allowsFiles,
+				multiple: Boolean(field.allowMultipleSelection)
+			});
+			if (picked.length === 0) return;
+			const current = values[field.id];
+			if (typeof current === 'string') {
+				const next = field.allowMultipleSelection
+					? Array.from(new Set([current, ...picked].filter(Boolean))).join(', ')
+					: picked[0];
+				setVal(field, next);
+				return;
+			}
+			const currentList = Array.isArray(current) ? (current as string[]) : [];
+			const next = field.allowMultipleSelection
+				? Array.from(new Set([...currentList, ...picked]))
+				: picked.slice(0, 1);
+			setVal(field, next);
+		} finally {
+			pickingField = null;
+		}
+	}
+
+	function openLink(target: string | undefined) {
+		if (!target) return;
+		openUriInAppScope(target);
 	}
 </script>
 
@@ -95,16 +141,47 @@
 						hexpand={true}
 					/>
 				</box>
+			{:else if field.kind === 'linkAccessory'}
+				<box class="lnch-form-row" orientation="horizontal" spacing={12} hexpand={true} valign="center">
+					<label
+						class="lnch-form-label"
+						label={field.title ?? field.text ?? 'Link'}
+						width-request={150}
+						xalign={1}
+						valign="center"
+					/>
+					<button
+						class="lnch-meta-link"
+						tooltip={field.target ?? ''}
+						aria-label={field.text ?? field.target ?? 'Open link'}
+						halign="start"
+						onclick={() => openLink(field.target)}
+					>
+						<box orientation="horizontal" spacing={4} valign="center">
+							<label label={field.text ?? field.target ?? 'Open'} ellipsize="end" />
+							<MatIcon name="open_in_new" size={12} />
+						</box>
+					</button>
+				</box>
 			{:else}
 				<box class="lnch-form-row" orientation="horizontal" spacing={12} hexpand={true} valign="start">
 					<label
 						class="lnch-form-label"
-						label={field.title ?? field.id}
+						label={field.required ? `${field.title ?? field.id} *` : (field.title ?? field.id)}
 						width-request={150}
 						xalign={1}
 						valign="center"
 					/>
 					<box orientation="vertical" spacing={4} hexpand={true}>
+						{#if field.badge}
+							<label
+								class="lnch-form-badge"
+								class:accent={field.badgeTone === 'accent'}
+								class:warn={field.badgeTone === 'warn'}
+								label={field.badge}
+								halign="start"
+							/>
+						{/if}
 						{#if field.kind === 'checkbox'}
 							<checkbutton
 								label={field.label ?? ''}
@@ -171,25 +248,45 @@
 									</button>
 								{/each}
 							</flowbox>
+						{:else if field.kind === 'filePicker'}
+							<box orientation="horizontal" spacing={6} hexpand={true}>
+								<entry
+									class="lnch-form-entry"
+									aria-label={field.title ?? field.id}
+									text={displayEntryValue(field)}
+									placeholder-text={field.placeholder ?? ''}
+									hexpand={true}
+									oninput={(v: string) =>
+										setVal(
+											field,
+											typeof values[field.id] === 'string'
+												? v
+												: v
+														.split(',')
+														.map((s) => s.trim())
+														.filter(Boolean)
+										)}
+									onactivate={() => onSubmit?.(values)}
+								/>
+								<button
+									class="lnch-tab-btn"
+									aria-label={`Browse for ${field.title ?? field.id}`}
+									onclick={() => void browseFile(field)}
+								>
+									<label
+										class="lnch-tab-label"
+										label={pickingField === field.id ? '…' : 'Browse'}
+									/>
+								</button>
+							</box>
 						{:else}
 							<entry
 								class="lnch-form-entry"
 								aria-label={field.title ?? field.id}
-								text={Array.isArray(values[field.id])
-									? (values[field.id] as string[]).join(', ')
-									: String(values[field.id] ?? '')}
+								text={displayEntryValue(field)}
 								placeholder-text={field.placeholder ?? (field.kind === 'datePicker' ? 'YYYY-MM-DD' : '')}
 								hexpand={true}
-								oninput={(v: string) =>
-									setVal(
-										field,
-										field.kind === 'filePicker'
-											? v
-													.split(',')
-													.map((s) => s.trim())
-													.filter(Boolean)
-											: v
-									)}
+								oninput={(v: string) => setVal(field, v)}
 								onactivate={() => onSubmit?.(values)}
 							/>
 						{/if}
@@ -201,6 +298,20 @@
 							</box>
 						{:else if field.info}
 							<label class="caption muted" label={field.info} xalign={0} wrap={true} />
+						{/if}
+						{#if field.accessory?.target}
+							<button
+								class="lnch-meta-link"
+								tooltip={field.accessory.target}
+								aria-label={field.accessory.text ?? field.accessory.target}
+								halign="start"
+								onclick={() => openLink(field.accessory?.target)}
+							>
+								<box orientation="horizontal" spacing={4} valign="center">
+									<label label={field.accessory.text ?? field.accessory.target} ellipsize="end" />
+									<MatIcon name="open_in_new" size={12} />
+								</box>
+							</button>
 						{/if}
 					</box>
 				</box>

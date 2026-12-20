@@ -1,6 +1,6 @@
 {
   "manifest_version": 3,
-  "name": "Helium NoTabs (Sauce Browser Bridge)",
+  "name": "Sauce Browser Bridge (NoTabs)",
   "version": "3.0.0",
   "description": "Enforces optional one tab per window, exports live page state, media, downloads, privacy origins, and favicons, and provides bidirectional browser control for Sauce Launcher.",
   "permissions": [
@@ -43,6 +43,18 @@
         "content-bridge.js"
       ],
       "run_at": "document_start",
+      "world": "ISOLATED",
+      "all_frames": true
+    },
+    {
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
+      "js": [
+        "pip.js"
+      ],
+      "run_at": "document_idle",
       "world": "ISOLATED",
       "all_frames": true
     }

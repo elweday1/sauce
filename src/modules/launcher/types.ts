@@ -76,6 +76,10 @@ export interface LauncherContract {
 	registerProvider(provider: SearchProvider): Unsubscribe;
 	recordUsage?(itemId: string): void;
 	openExternal?(): Promise<boolean>;
+	getRecentResults?(): SearchResult[];
+	getPinnedItems?(): SearchResult[];
+	togglePin?(itemId: string): boolean;
+	isPinned?(itemId: string): boolean;
 }
 
 export interface LauncherService extends LauncherContract {

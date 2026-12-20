@@ -4,7 +4,7 @@
   "meta": {
     "label": "Browser Bridge",
     "icon": "language",
-    "description": "Live Helium browser integration: per-tab media, downloads, privacy origins, tab chrome, and omnibox",
+    "description": "Live Chromium-family browser integration: per-tab media, downloads, privacy origins, tab chrome, and omnibox",
     "defaultSection": "end"
   },
   "provides": "browser",
@@ -36,7 +36,7 @@
       "script": "setup.sh",
       "needsRoot": false,
       "actions": ["install", "uninstall", "status"],
-      "description": "Install, uninstall, or inspect the Chromium/Helium browser extension and C11 native relay"
+      "description": "Install, uninstall, or inspect the Chromium-family browser extension and C11 native relay"
     },
     "assets": [
       "extension/manifest.json",

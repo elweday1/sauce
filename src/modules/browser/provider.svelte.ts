@@ -32,6 +32,7 @@ import type {
 	BrowserContract,
 	BrowserDownloadAction,
 	BrowserDownloadInfo,
+	BrowserPipInfo,
 	BrowserHistoryEntry,
 	BrowserMediaAction,
 	BrowserMediaPlayerInfo,
@@ -356,7 +357,7 @@ function sameBrowserManifests(
 	return true;
 }
 
-export class HeliumBrowserProvider implements BrowserContract {
+export class BrowserBridgeProvider implements BrowserContract {
 	readonly id = 'browser-bridge';
 
 	#ctx: ModuleContext<any> | null;
@@ -392,6 +393,7 @@ export class HeliumBrowserProvider implements BrowserContract {
 	#tabs = $state.raw<BrowserTabInfo[]>([]);
 	#mediaPlayers = $state.raw<BrowserMediaPlayerInfo[]>([]);
 	#downloads = $state.raw<BrowserDownloadInfo[]>([]);
+	#pip = $state.raw<BrowserPipInfo | null>(null);
 	#privacyEntries = $state.raw<BrowserPrivacyEntry[]>([]);
 	#recentSessions = $state.raw<BrowserSessionEntry[]>([]);
 	#manifests = $state.raw<BrowserAppManifest[]>([]);
@@ -452,6 +454,10 @@ export class HeliumBrowserProvider implements BrowserContract {
 
 	get downloads(): BrowserDownloadInfo[] {
 		return this.#downloads;
+	}
+
+	get pip(): BrowserPipInfo | null {
+		return this.#pip;
 	}
 
 	get activeDownloads(): BrowserDownloadInfo[] {
@@ -820,6 +826,10 @@ export class HeliumBrowserProvider implements BrowserContract {
 				...(!input.imagePath && mf.iconPath ? { imagePath: mf.iconPath } : {})
 			};
 		});
+	}
+
+	async pipToggle(): Promise<void> {
+		await this.#rpc('pip_toggle', {});
 	}
 
 	async mediaControl(tabId: number, action: BrowserMediaAction, value?: number): Promise<void> {
@@ -1791,6 +1801,20 @@ export class HeliumBrowserProvider implements BrowserContract {
 						);
 					}
 				}
+				break;
+			}
+
+			case 'pip_updated': {
+				this.#connected = true;
+				const pip = msg.pip as { tabId?: unknown; title?: unknown } | null | undefined;
+				this.#pip =
+					pip && typeof pip === 'object' && pip.tabId != null
+						? {
+								tabId: Number(pip.tabId),
+								title: String(pip.title ?? ''),
+								active: true
+							}
+						: null;
 				break;
 			}
 

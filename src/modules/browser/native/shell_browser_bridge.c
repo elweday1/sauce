@@ -91,7 +91,7 @@ static bool write_all_fd(int fd, const void *data, size_t len) {
     return true;
 }
 
-static bool try_send_reload(const char *sock_path) {
+static bool try_send_cmd(const char *sock_path, const char *msg) {
     int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (fd < 0) return false;
 
@@ -109,8 +109,7 @@ static bool try_send_reload(const char *sock_path) {
         return false;
     }
 
-    static const char msg[] = "{\"cmd\":\"reload_extension\"}\n";
-    bool ok = write_all_fd(fd, msg, sizeof(msg) - 1);
+    bool ok = write_all_fd(fd, msg, strlen(msg));
     if (ok) {
         struct pollfd pfd = {.fd = fd, .events = POLLIN, .revents = 0};
         if (poll(&pfd, 1, 1500) > 0 && (pfd.revents & POLLIN)) {
@@ -122,17 +121,17 @@ static bool try_send_reload(const char *sock_path) {
     return ok;
 }
 
-static int run_reload_cli(void) {
+static int run_cli_cmd(const char *msg) {
     char primary[PATH_MAX];
     resolve_primary_sock_path(primary, sizeof(primary));
-    if (try_send_reload(primary)) return 0;
+    if (try_send_cmd(primary, msg)) return 0;
 
     if (!getenv("SAUCE_BROWSER_SOCK")) {
         char legacy[PATH_MAX];
         resolve_sock_path(legacy, sizeof(legacy), "helium-bridge.sock");
-        (void)try_send_reload(legacy);
+        if (try_send_cmd(legacy, msg)) return 0;
     }
-    return 0;
+    return 1;
 }
 
 /* ── Minimal Strict RFC-8259 JSON Scanner ───────────────────────────────── */
@@ -418,7 +417,8 @@ enum ChannelIndex {
     CH_SESSIONS = 4,
     CH_CONFIG = 5,
     CH_MANIFESTS = 6,
-    CH_COUNT = 7
+    CH_PIP = 7,
+    CH_COUNT = 8
 };
 
 static const char *CHANNEL_NAMES[CH_COUNT] = {
@@ -429,6 +429,7 @@ static const char *CHANNEL_NAMES[CH_COUNT] = {
     "sessions",
     "config",
     "manifests",
+    "pip",
 };
 
 static const char *CHANNEL_EVENTS[CH_COUNT] = {
@@ -439,6 +440,7 @@ static const char *CHANNEL_EVENTS[CH_COUNT] = {
     "sessions_updated",
     "config_updated",
     "manifests_updated",
+    "pip_updated",
 };
 
 typedef struct {
@@ -482,6 +484,19 @@ static void close_client(BridgeState *st, int slot) {
     free(c->wbuf);
     memset(c, 0, sizeof(*c));
     c->fd = -1;
+}
+
+#define CLIENT_BUF_BASE_CAP 4096
+#define CLIENT_BUF_SHRINK_THRESHOLD (64 * 1024)
+
+static void shrink_client_buf_if_idle(char **buf, size_t *cap) {
+    if (*cap > CLIENT_BUF_SHRINK_THRESHOLD) {
+        char *nb = realloc(*buf, CLIENT_BUF_BASE_CAP);
+        if (nb) {
+            *buf = nb;
+            *cap = CLIENT_BUF_BASE_CAP;
+        }
+    }
 }
 
 static bool enqueue_client_bytes(BridgeState *st, int slot, const char *data, size_t len) {
@@ -1098,7 +1113,11 @@ static void pump_client_read(BridgeState *st, int slot) {
             }
             if (c->active && scan_start > 0) {
                 size_t rem = c->rlen - scan_start;
-                if (rem > 0) memmove(c->rbuf, c->rbuf + scan_start, rem);
+                if (rem > 0) {
+                    memmove(c->rbuf, c->rbuf + scan_start, rem);
+                } else {
+                    shrink_client_buf_if_idle(&c->rbuf, &c->rcap);
+                }
                 c->rlen = rem;
             }
         } else if (n == 0) {
@@ -1135,6 +1154,8 @@ static void pump_client_write(BridgeState *st, int slot) {
         c->wlen = 0;
         if (c->close_after_write) {
             close_client(st, slot);
+        } else {
+            shrink_client_buf_if_idle(&c->wbuf, &c->wcap);
         }
     }
 }
@@ -1174,7 +1195,10 @@ static void check_timeouts(BridgeState *st, bool *need_tick) {
 
 int main(int argc, char **argv) {
     if (argc >= 2 && strcmp(argv[1], "--reload") == 0) {
-        return run_reload_cli();
+        return run_cli_cmd("{\"cmd\":\"reload_extension\"}\n");
+    }
+    if (argc >= 2 && strcmp(argv[1], "--pip-toggle") == 0) {
+        return run_cli_cmd("{\"cmd\":\"pip_toggle\"}\n");
     }
     if (argc >= 3 && strcmp(argv[1], "--open-app") == 0 && argv[2][0]) {
         BridgeState st = {0};

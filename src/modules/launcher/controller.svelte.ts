@@ -48,6 +48,7 @@ export interface LauncherController {
 	readonly activeAlert: ActiveAlertState | null;
 	readonly vicinaeSettings: VicinaeSettings;
 	readonly extensionRuntime: ExtensionRuntimeManager;
+	readonly extensionsRevision: number;
 	pushFrame(frame: IRNavigationFrame): void;
 	replaceTopView(view: IRViewNode): void;
 	popFrame(): boolean;
@@ -78,6 +79,7 @@ export function createLauncherController(opts: {
 	onClearSearchBar?: () => void;
 }): LauncherController {
 	let frames = $state<IRNavigationFrame[]>([]);
+	let extensionsRevision = $state(0);
 	let activeToast = $state<IRToast | null>(null);
 	let activeHud = $state<string | null>(null);
 	let activeAlert = $state<ActiveAlertState | null>(null);
@@ -227,6 +229,9 @@ export function createLauncherController(opts: {
 			onClearSearchBar() {
 				opts.onClearSearchBar?.();
 				opts.ctx.emit('launcher:clear-search');
+			},
+			onExtensionsChanged() {
+				extensionsRevision += 1;
 			}
 		}
 	});
@@ -333,6 +338,25 @@ export function createLauncherController(opts: {
 		if (action.actionType === 'submitForm' && topFrame?.source === 'preferences') {
 			const extId = topFrame.id.replace(/^prefs:/, '');
 			if (execOpts?.formValues) {
+				const formView = topFrame.view.type === 'form' ? topFrame.view : null;
+				const missing = (formView?.fields ?? []).filter((field) => {
+					if (!field.required) return false;
+					if (field.kind === 'checkbox' || field.kind === 'separator' || field.kind === 'description') {
+						return false;
+					}
+					const value = execOpts.formValues?.[field.id];
+					if (Array.isArray(value)) return value.length === 0;
+					return value === undefined || value === null || String(value).trim() === '';
+				});
+				if (missing.length > 0) {
+					showToast({
+						id: `prefs-required-${Date.now()}`,
+						style: 'failure',
+						title: 'Required Preferences Missing',
+						message: missing.map((field) => field.title ?? field.id).join(', ')
+					});
+					return;
+				}
 				saveShellPreferenceOverrides(extId, execOpts.formValues);
 				extensionRuntime.refresh();
 				showToast({
@@ -368,6 +392,9 @@ export function createLauncherController(opts: {
 				? action.target.slice(0, action.target.lastIndexOf('/')) || '/'
 				: action.target;
 			openUriInAppScope(dir);
+			if (action.handlerId && sessionId) {
+				extensionRuntime.sendEvent(sessionId, action.handlerId, [action.target]);
+			}
 			opts.onCloseLauncher();
 			return;
 		}
@@ -387,6 +414,19 @@ export function createLauncherController(opts: {
 			showHud('Copied to Clipboard');
 			if (action.handlerId && sessionId) {
 				extensionRuntime.sendEvent(sessionId, action.handlerId, [action.content]);
+			}
+			opts.onCloseLauncher();
+			return;
+		}
+
+		if (action.actionType === 'toggleQuickLook') {
+			if (action.target) {
+				openUriInAppScope(action.target);
+			} else {
+				showHud('Quick Look unavailable');
+			}
+			if (action.handlerId && sessionId) {
+				extensionRuntime.sendEvent(sessionId, action.handlerId, [action.target ?? '']);
 			}
 			opts.onCloseLauncher();
 			return;
@@ -452,7 +492,17 @@ export function createLauncherController(opts: {
 		}
 
 		opts.onCloseLauncher();
-		await item.activate(args);
+		try {
+			await item.activate(args);
+		} catch (err) {
+			showToast({
+				id: `launch-error-${Date.now()}`,
+				style: 'failure',
+				title: `Failed to open ${item.title}`,
+				message: err instanceof Error ? err.message : String(err)
+			});
+			throw err;
+		}
 	}
 
 	async function launchCommandByKey(key: string, fallbackText?: string): Promise<boolean> {
@@ -520,6 +570,9 @@ export function createLauncherController(opts: {
 			return vicinaeSettings;
 		},
 		extensionRuntime,
+		get extensionsRevision() {
+			return extensionsRevision;
+		},
 		pushFrame,
 		replaceTopView,
 		popFrame,

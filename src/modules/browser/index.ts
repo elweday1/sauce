@@ -11,7 +11,7 @@ import {
 	createBrowserWebAppsLauncherProvider,
 	type LauncherRegistryBridge
 } from './launcher-provider.ts';
-import { HeliumBrowserProvider } from './provider.svelte.ts';
+import { BrowserBridgeProvider } from './provider.svelte.ts';
 import type { BrowserContract, BrowserMediaAction } from './types.ts';
 import { createBrowserWindowDecorator } from './window-decorator.ts';
 
@@ -43,17 +43,17 @@ const VALID_MEDIA_ACTIONS = new Set<BrowserMediaAction>([
 const BROWSER_IPC_META: IpcActionMetaMap = {
 	status: {
 		label: 'Browser Status',
-		description: 'Report Helium bridge connection status and live counts',
+		description: 'Report browser bridge connection status and live counts',
 		bindable: false
 	},
 	tabs: {
 		label: 'List Browser Tabs',
-		description: 'List all live Helium browser tabs with host, icon, and theme metadata',
+		description: 'List all live browser tabs with host, icon, and theme metadata',
 		bindable: false
 	},
 	media: {
 		label: 'List Browser Media Players',
-		description: 'List per-tab MediaSession / HTML5 media players inside Helium',
+		description: 'List per-tab MediaSession / HTML5 media players inside the browser',
 		bindable: false
 	},
 	downloads: {
@@ -80,20 +80,20 @@ const BROWSER_IPC_META: IpcActionMetaMap = {
 	},
 	mute: {
 		label: 'Toggle Browser Tab Mute',
-		description: 'Mute, unmute, or toggle mute on a Helium tab (defaults to focused tab)',
+		description: 'Mute, unmute, or toggle mute on a browser tab (defaults to focused tab)',
 		argsHint: '[tabId] [on|off|toggle]',
 		bindable: true,
 		phrases: ['mute browser tab', 'unmute browser tab', 'toggle tab mute']
 	},
 	navigate: {
-		label: 'Open URL in Helium',
+		label: 'Open URL in Browser',
 		description: 'Navigate focused tab or open a URL in a new browser window',
 		argsHint: '<url> [new-window|normal|tabId]',
 		bindable: false
 	},
 	'media-control': {
 		label: 'Control Browser Tab Media',
-		description: 'Control playback in a Helium tab (play, pause, toggle, next, prev, seek, setRate, setVolume)',
+		description: 'Control playback in a browser tab (play, pause, toggle, next, prev, seek, setRate, setVolume)',
 		argsHint: '<tabId|action> [action|value] [value]',
 		bindable: true
 	},
@@ -294,12 +294,12 @@ export const browserModule: ModuleBehavior<BrowserModuleConfig> = {
 				category: 'workspace',
 				label: 'Browser Bridge',
 				description:
-					'Helium single-tab windowing, live download alerts, call quiet mode, and media integration',
+					'Single-tab windowing, live download alerts, call quiet mode, and media integration for Chromium-family browsers',
 				icon: 'language',
 				order: 48,
 				keywords: [
 					'browser',
-					'helium',
+					'chromium',
 					'notabs',
 					'downloads',
 					'media',
@@ -322,15 +322,15 @@ export const browserModule: ModuleBehavior<BrowserModuleConfig> = {
 				id: 'browser-windowing',
 				page: 'workspace/browser',
 				title: 'Windowing & Chrome',
-				description: 'Control how Helium browser tabs behave with your Wayland workspace',
+				description: 'Control how browser tabs behave with your Wayland workspace',
 				order: 10,
 				fields: [
 					owned.toggle('noTabsEnabled', true, {
 						label: 'One Tab Per Window (NoTabs)',
 						description:
-							'Automatically pop new Helium tabs out into chromeless single-tab windows',
+							'Automatically pop new browser tabs out into chromeless single-tab windows',
 						icon: 'tab_unselected',
-						keywords: ['browser', 'helium', 'notabs', 'tabs', 'windows', 'chromeless']
+						keywords: ['browser', 'chromium', 'notabs', 'tabs', 'windows', 'chromeless']
 					}),
 					owned.toggle('tabThemeTint', true, {
 						label: 'Tab Theme-Color Tinting',
@@ -351,7 +351,7 @@ export const browserModule: ModuleBehavior<BrowserModuleConfig> = {
 					owned.toggle('showDownloadAlerts', true, {
 						label: 'Download Progress & Completion Alerts',
 						description:
-							'Show live progress OSD meters and draggable completion cards for Helium downloads',
+							'Show live progress OSD meters and draggable completion cards for browser downloads',
 						icon: 'downloading',
 						keywords: ['browser', 'download', 'downloads', 'toast', 'preview', 'alerts']
 					}),
@@ -378,7 +378,7 @@ export const browserModule: ModuleBehavior<BrowserModuleConfig> = {
 
 	async start(ctx: ModuleContext<BrowserModuleConfig>) {
 		activeCtx = ctx;
-		const provider = new HeliumBrowserProvider(ctx);
+		const provider = new BrowserBridgeProvider(ctx);
 		await provider.start();
 		ctx.provide<BrowserContract>('browser', provider);
 

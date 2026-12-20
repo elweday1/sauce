@@ -96,6 +96,7 @@ async function loadTestBundle(stateDir) {
 								writeText: (text) => { globalThis.__LAST_CLIPBOARD__ = text; }
 							};
 							export const env = {};
+							export const monitors = { all: [], primary: null };
 							export const paths = {
 								config: (...parts) => '/tmp/' + parts.join('/'),
 								data: (...parts) => '/tmp/' + parts.join('/'),

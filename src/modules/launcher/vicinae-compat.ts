@@ -154,6 +154,40 @@ export function getShellLauncherConfigDir(): string {
 	return `${getHomeDir()}/.config/shell/launcher`;
 }
 
+export function loadExtensionDisabledState(): Record<string, boolean> {
+	const raw = readTextFileSync(`${getShellLauncherConfigDir()}/extensions-disabled.json`);
+	if (!raw) return {};
+	const parsed = parseJsonc<Record<string, unknown>>(raw);
+	if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+	const out: Record<string, boolean> = {};
+	for (const [id, value] of Object.entries(parsed)) {
+		if (id && typeof value === 'boolean') out[id] = value;
+	}
+	return out;
+}
+
+export function isExtensionDisabled(extId: string): boolean {
+	return Boolean(loadExtensionDisabledState()[extId]);
+}
+
+export function setExtensionDisabled(extId: string, disabled: boolean): boolean {
+	const id = String(extId ?? '').trim();
+	if (!id) return false;
+	try {
+		const state = loadExtensionDisabledState();
+		if (disabled) state[id] = true;
+		else delete state[id];
+		writeTextSync(
+			`${getShellLauncherConfigDir()}/extensions-disabled.json`,
+			JSON.stringify(state, null, 2),
+			{ mkdir: true, atomic: true, mode: 0o600 }
+		);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
 export function loadVicinaeSettings(): VicinaeSettings {
 	const raw = readTextFileSync(`${getVicinaeConfigDir()}/settings.json`);
 	const parsed = raw ? parseJsonc<Partial<VicinaeSettings>>(raw) : null;
@@ -286,7 +320,25 @@ export function resolveExtensionPreferences(
 
 	const overrides = loadShellPreferenceOverrides();
 	for (const key of candidateKeys) {
-		if (overrides[key]) Object.assign(merged, overrides[key]);
+		const entry = overrides[key];
+		if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+		for (const [name, value] of Object.entries(entry)) {
+			if (name === '$entrypoints') continue;
+			merged[name] = value;
+		}
+		if (cmd) {
+			const entrypoints = (entry as Record<string, unknown>).$entrypoints;
+			if (entrypoints && typeof entrypoints === 'object' && !Array.isArray(entrypoints)) {
+				const commandOverrides = (entrypoints as Record<string, unknown>)[cmd.name];
+				if (
+					commandOverrides &&
+					typeof commandOverrides === 'object' &&
+					!Array.isArray(commandOverrides)
+				) {
+					Object.assign(merged, commandOverrides);
+				}
+			}
+		}
 	}
 
 	return merged;
@@ -297,9 +349,10 @@ export function isExtensionEntrypointEnabled(
 	cmd: IRCommandManifest,
 	settings?: VicinaeSettings
 ): boolean {
+	const dirName = ext.dirPath.split('/').pop() ?? ext.name;
+	if (isExtensionDisabled(ext.id) || isExtensionDisabled(dirName)) return false;
 	const cfg = settings ?? loadVicinaeSettings();
 	const providers = cfg.providers ?? {};
-	const dirName = ext.dirPath.split('/').pop() ?? ext.name;
 	const candidateKeys = [
 		ext.author ? `@${ext.author}/${dirName}` : '',
 		ext.author ? `@${ext.author}/${ext.name}` : '',
@@ -341,6 +394,11 @@ function listSubdirs(dirPath: string): string[] {
 	}
 }
 
+const extensionManifestCache = new Map<
+	string,
+	{ raw: string; pkg: Record<string, unknown> | null }
+>();
+
 export function discoverInstalledExtensions(): IRExtensionManifest[] {
 	const roots: Array<{ path: string; source: 'vicinae' | 'shell' }> = [
 		{ path: `${getShellLauncherConfigDir()}/extensions`, source: 'shell' },
@@ -348,12 +406,19 @@ export function discoverInstalledExtensions(): IRExtensionManifest[] {
 	];
 
 	const byId = new Map<string, IRExtensionManifest>();
+	const seenDirs = new Set<string>();
 
 	for (const root of roots) {
 		for (const dirPath of listSubdirs(root.path)) {
+			seenDirs.add(dirPath);
 			const pkgRaw = readTextFileSync(`${dirPath}/package.json`);
 			if (!pkgRaw) continue;
-			const pkg = parseJsonc<Record<string, unknown>>(pkgRaw);
+			let cached = extensionManifestCache.get(dirPath);
+			if (!cached || cached.raw !== pkgRaw) {
+				cached = { raw: pkgRaw, pkg: parseJsonc<Record<string, unknown>>(pkgRaw) };
+				extensionManifestCache.set(dirPath, cached);
+			}
+			const pkg = cached.pkg;
 			if (!pkg || !Array.isArray(pkg.commands)) continue;
 
 			const dirName = dirPath.split('/').pop() ?? String(pkg.name ?? 'ext');
@@ -366,7 +431,7 @@ export function discoverInstalledExtensions(): IRExtensionManifest[] {
 			const source: 'vicinae' | 'raycast' | 'shell' =
 				root.source === 'shell'
 					? 'shell'
-					: schema.includes('raycast.com') || dirName.startsWith('store.raycast.')
+					: schema.includes('raycast.com')
 						? 'raycast'
 						: 'vicinae';
 
@@ -415,6 +480,10 @@ export function discoverInstalledExtensions(): IRExtensionManifest[] {
 				source
 			});
 		}
+	}
+
+	for (const cachedDir of [...extensionManifestCache.keys()]) {
+		if (!seenDirs.has(cachedDir)) extensionManifestCache.delete(cachedDir);
 	}
 
 	return [...byId.values()];

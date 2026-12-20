@@ -60,11 +60,11 @@ button.lnch-scrim {
 	border-radius: var(--shell-radius-modal);
 	background-color: var(--shell-glass-modal);
 	background-image: var(--shell-modal-sheen);
-	border: var(--sauce-stroke-width, 1px) solid var(--shell-border-strong);
+	border: var(--sauce-stroke-width, 1px) solid var(--shell-glass-border, var(--shell-border-strong));
 	box-shadow: var(--shell-shadow-modal);
 	color: var(--shell-fg);
 	opacity: 0;
-	transition: opacity calc(185ms * var(--shell-anim-scale)) var(--shell-ease-enter);
+	transition: opacity var(--shell-dur-fade-in) var(--shell-ease-enter);
 }
 
 .lnch-dialog.entered {
@@ -73,7 +73,7 @@ button.lnch-scrim {
 
 .lnch-dialog.closing {
 	opacity: 0;
-	transition: opacity calc(165ms * var(--shell-anim-scale)) var(--shell-ease-exit);
+	transition: opacity var(--shell-dur-fade-out) var(--shell-ease-exit);
 }
 
 .reduce-motion .lnch-dialog,
@@ -83,7 +83,7 @@ button.lnch-scrim {
 .reduce-motion .lnch-hud-pill,
 .reduce-motion .lnch-loading-bar.loading {
 	animation: none;
-	transition-duration: 0ms;
+	transition-duration: 0s;
 	opacity: 1;
 }
 
@@ -247,7 +247,7 @@ window.lnch-window button.lnch-actions-trigger.active {
 	background-color: var(--shell-surface-elevated);
 	border: var(--sauce-stroke-width, 1px) solid var(--shell-border-strong);
 	box-shadow: var(--shell-shadow-popover);
-	animation: lnch-pop-in var(--shell-dur-fast) cubic-bezier(0.16, 1, 0.3, 1) forwards;
+	animation: lnch-pop-in var(--shell-dur-fast) var(--shell-ease-enter) forwards;
 }
 
 /* 1px HorizontalLoadingBar divider */
@@ -258,7 +258,7 @@ window.lnch-window button.lnch-actions-trigger.active {
 
 .lnch-loading-bar.loading {
 	background-color: var(--shell-secondary);
-	animation: lnch-loading-pulse calc(850ms * var(--shell-anim-scale)) ease-in-out infinite;
+	animation: lnch-loading-pulse var(--shell-dur-loop) ease-in-out infinite;
 }
 
 .lnch-args-row {
@@ -324,6 +324,8 @@ window.lnch-window button.lnch-tab-btn.on.destructive {
 	font-size: 12px;
 }
 
+
+
 /* List container */
 .lnch-results-list {
 	padding: 6px 8px;
@@ -348,7 +350,7 @@ window.lnch-window button.lnch-result-btn {
 	box-shadow: none;
 	color: var(--shell-fg);
 	transition:
-		background-color var(--shell-dur-micro) cubic-bezier(0.22, 1, 0.36, 1),
+		background-color var(--shell-dur-micro) var(--shell-ease-soft),
 		border-color var(--shell-dur-micro) ease;
 }
 
@@ -584,6 +586,40 @@ window.lnch-window button.lnch-detail-primary-btn:hover {
 	padding: 10px;
 }
 
+listview.lnch-grid-list {
+	background-color: transparent;
+	border: none;
+	box-shadow: none;
+}
+
+listview.lnch-grid-list > row {
+	padding: 0;
+	margin: 0;
+	background-color: transparent;
+	border-radius: 0;
+}
+
+listview.lnch-grid-list > row:hover {
+	background-color: transparent;
+}
+
+.lnch-grid-section-row {
+	padding: 0 10px;
+}
+
+.lnch-grid-section-row .lnch-section-header {
+	padding: 6px 0 4px 0;
+}
+
+.lnch-grid-row {
+	padding: 0 10px;
+	margin-bottom: 8px;
+}
+
+.lnch-grid-filler {
+	background-color: transparent;
+}
+
 window.lnch-window button.lnch-grid-tile {
 	padding: 6px;
 	border-radius: var(--shell-radius-control);
@@ -627,6 +663,26 @@ window.lnch-window button.lnch-grid-tile.selected {
 	font-size: 13px;
 	font-weight: 500;
 	color: var(--shell-fg-muted);
+}
+
+.lnch-form-badge {
+	padding: 2px 7px;
+	border-radius: var(--shell-radius-chip);
+	background-color: var(--shell-pill-bg);
+	border: 1px solid var(--shell-border);
+	font-size: 10px;
+	font-weight: 600;
+	color: var(--shell-fg-muted);
+}
+
+.lnch-form-badge.accent {
+	color: var(--shell-secondary);
+	border-color: color-mix(in srgb, var(--shell-secondary) 44%, var(--shell-border));
+}
+
+.lnch-form-badge.warn {
+	color: var(--shell-warn);
+	border-color: color-mix(in srgb, var(--shell-warn) 44%, var(--shell-border));
 }
 
 .lnch-form-error {
@@ -721,7 +777,7 @@ window.lnch-window button.lnch-footer-btn.active {
 	border: var(--sauce-stroke-width, 1px) solid var(--shell-border-strong);
 	box-shadow: var(--shell-shadow-popover);
 	color: var(--shell-fg);
-	animation: lnch-pop-in var(--shell-dur-fast) cubic-bezier(0.16, 1, 0.3, 1) forwards;
+	animation: lnch-pop-in var(--shell-dur-fast) var(--shell-ease-enter) forwards;
 }
 
 .lnch-action-header {
@@ -791,7 +847,7 @@ window.lnch-window button.lnch-action-row.destructive {
 	border: var(--sauce-stroke-width, 1px) solid var(--shell-border-strong);
 	box-shadow: var(--shell-shadow-modal);
 	color: var(--shell-fg);
-	animation: lnch-pop-in calc(140ms * var(--shell-anim-scale)) cubic-bezier(0.16, 1, 0.3, 1) forwards;
+	animation: lnch-pop-in var(--shell-dur-fast) var(--shell-ease-enter) forwards;
 }
 
 .lnch-alert-title {
@@ -806,7 +862,7 @@ window.lnch-window button.lnch-action-row.destructive {
 	background-color: var(--shell-surface-elevated);
 	border: var(--sauce-stroke-width, 1px) solid var(--shell-border-strong);
 	box-shadow: var(--shell-shadow-popover);
-	animation: lnch-pop-in calc(140ms * var(--shell-anim-scale)) cubic-bezier(0.16, 1, 0.3, 1) forwards;
+	animation: lnch-pop-in var(--shell-dur-fast) var(--shell-ease-enter) forwards;
 }
 
 .lnch-hud-label {

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Self-contained setup hook for `browser` (`sauce module setup browser [install|uninstall|status]`).
-# Installs the Chromium/Helium extension, compiles/copies C11 Native Messaging relay, and writes host manifest.
+# Installs the Chromium-family extension, compiles/copies C11 Native Messaging relay, and writes host manifest.
 
 set -euo pipefail
 
@@ -24,6 +24,7 @@ EXT_FILES=(
   background.js
   content-bridge.js
   page-hook.js
+  pip.js
 )
 
 find_bridge_src() {

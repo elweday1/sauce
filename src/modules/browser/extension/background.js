@@ -1,6 +1,6 @@
 /* global chrome, URL */
 
-// Helium NoTabs 3.0 (Sauce Browser Bridge):
+// NoTabs 3.0 (Sauce Browser Bridge):
 // 1. Optional 1 tab = 1 chromeless compositor window ("popup" type), gated by persisted noTabsEnabled.
 // 2. Maintains a persistent Native Messaging port to com.sauce.browser_bridge
 //    ($XDG_RUNTIME_DIR/sauce-browser.sock) for live state streaming (tabs, media,
@@ -101,7 +101,7 @@ function ensurePort() {
     }
     pushFullSyncSoon();
   } catch (err) {
-    console.warn("[helium-notabs] connectNative failed:", err);
+    console.warn("[sauce-browser-bridge] connectNative failed:", err);
     port = null;
   }
   return port;
@@ -113,7 +113,7 @@ function postNative(obj) {
   try {
     p.postMessage(obj);
   } catch (err) {
-    console.warn("[helium-notabs] postMessage failed:", err);
+    console.warn("[sauce-browser-bridge] postMessage failed:", err);
     port = null;
   }
 }
@@ -602,7 +602,7 @@ async function syncTabsAndMediaNow() {
       }
     }
   } catch (err) {
-    console.warn("[helium-notabs] tabs sync failed:", err);
+    console.warn("[sauce-browser-bridge] tabs sync failed:", err);
   }
 }
 
@@ -617,7 +617,7 @@ async function syncMediaNow() {
     lastSentMediaSig = mediaSig;
     postNative({ type: "media_updated", media });
   } catch (err) {
-    console.warn("[helium-notabs] media sync failed:", err);
+    console.warn("[sauce-browser-bridge] media sync failed:", err);
   }
 }
 
@@ -638,7 +638,7 @@ async function syncDownloadsNow() {
       }
     } while (downloadsPendingResync);
   } catch (err) {
-    console.warn("[helium-notabs] downloads sync failed:", err);
+    console.warn("[sauce-browser-bridge] downloads sync failed:", err);
   } finally {
     downloadsSyncing = false;
   }
@@ -652,7 +652,7 @@ async function syncPrivacyNow() {
     lastSentPrivacySig = privacySig;
     postNative({ type: "privacy_updated", privacy });
   } catch (err) {
-    console.warn("[helium-notabs] privacy sync failed:", err);
+    console.warn("[sauce-browser-bridge] privacy sync failed:", err);
   }
 }
 
@@ -664,7 +664,7 @@ async function syncSessionsNow() {
     lastSentSessionsSig = sessionsSig;
     postNative({ type: "sessions_updated", sessions });
   } catch (err) {
-    console.warn("[helium-notabs] sessions sync failed:", err);
+    console.warn("[sauce-browser-bridge] sessions sync failed:", err);
   }
 }
 
@@ -934,7 +934,7 @@ async function executeRpc(cmd, params) {
 
     case "page_action": {
       const tab = await resolveTargetTab(params.tabId, false);
-      if (!tab?.id) throw new Error("No active Helium tab");
+      if (!tab?.id) throw new Error("No active browser tab");
       const action = String(params.action || "");
       switch (action) {
         case "back":
@@ -1102,6 +1102,13 @@ async function executeRpc(cmd, params) {
       setTimeout(() => chrome.runtime.reload(), 50);
       return { reloading: true };
 
+    case "pip_toggle": {
+      const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+      if (!tab?.id) throw new Error("No active browser tab");
+      const res = await chrome.tabs.sendMessage(tab.id, { type: "pip_toggle" }).catch(() => null);
+      return { handled: res?.handled === true, action: res?.action ?? null, error: res?.error ?? null };
+    }
+
     case "open_app": {
       const url = String(params.url || "").trim();
       if (!isHttpUrl(url)) throw new Error("Invalid http(s) url");
@@ -1189,7 +1196,7 @@ async function enforcePopup(tabId, attempt = 0) {
       await sleep(60 * (attempt + 1));
       return enforcePopup(tabId, attempt + 1);
     }
-    console.warn("[helium-notabs] failed to detach tab", tabId, err);
+    console.warn("[sauce-browser-bridge] failed to detach tab", tabId, err);
   } finally {
     if (attempt === 0) detaching.delete(tabId);
   }
@@ -1225,7 +1232,7 @@ async function convertAllNormalWindows() {
       }
     }
   } catch (err) {
-    console.warn("[helium-notabs] startup sweep failed:", err);
+    console.warn("[sauce-browser-bridge] startup sweep failed:", err);
   }
 }
 
@@ -1278,7 +1285,23 @@ function pruneTabEntries(tabId, newUrl) {
   if (privacyChanged) syncPrivacyNow();
 }
 
+let pipState = null;
+
+function setPipState(next) {
+  pipState = next;
+  postNative({ type: "pip_updated", pip: pipState });
+}
+
 chrome.runtime.onMessage.addListener((msg, sender) => {
+  if (msg && typeof msg === "object" && msg.type === "pip_state" && sender?.tab?.id != null) {
+    const tabId = sender.tab.id;
+    if (msg.active) {
+      setPipState({ tabId, title: sender.tab.title || "", active: true });
+    } else if (pipState?.tabId === tabId) {
+      setPipState(null);
+    }
+    return false;
+  }
   if (!msg || typeof msg !== "object" || msg.type !== "page_bridge_event") {
     return false;
   }
@@ -1538,6 +1561,7 @@ chrome.tabs.onActivated.addListener((activeInfo) => {
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   ensurePort();
+  if (pipState?.tabId === tabId) setPipState(null);
   tabLastFocusedAt.delete(tabId);
   tabLastAudibleAt.delete(tabId);
   tabPrevAudible.delete(tabId);
@@ -1624,7 +1648,7 @@ chrome.commands.onCommand.addListener(async (command) => {
   try {
     await executeRpc("page_action", { action: "toggle_chrome" });
   } catch (err) {
-    console.warn("[helium-notabs] toggle failed:", err);
+    console.warn("[sauce-browser-bridge] toggle failed:", err);
   }
 });
 
