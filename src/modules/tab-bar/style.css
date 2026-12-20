@@ -410,7 +410,7 @@ button.tab-preview-btn:focus-visible {
 .tab-preview-frame,
 .tab-preview-thumb {
 	border-radius: var(--shell-radius-inner);
-	background-color: var(--shell-well-bg);
+	background-color: var(--shell-surface-solid);
 }
 
 .tab-preview-badges {
