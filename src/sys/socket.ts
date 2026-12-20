@@ -105,18 +105,40 @@ function createGjsSocketWrapper(conn: any, Gio: any, GLib: any): UnixSocket {
 	let lineQueue: BufferedQueue<string> | null = null;
 	let byteQueue: BufferedQueue<Uint8Array> | null = null;
 	let readingMode: 'lines' | 'bytes' | null = null;
+	const activeCancellables = new Set<any>();
 
-	const startLinePump = () => {
+	const acquireCancellable = (signal?: AbortSignal) => {
+		const bound = bindAbortToCancellable(signal);
+		if (bound.cancellable) {
+			activeCancellables.add(bound.cancellable);
+		}
+		return {
+			cancellable: bound.cancellable,
+			dispose() {
+				if (bound.cancellable) {
+					activeCancellables.delete(bound.cancellable);
+				}
+				bound.dispose();
+			}
+		};
+	};
+
+	const startLinePump = (signal?: AbortSignal) => {
 		if (readingMode !== null || !inStream || !Gio?.DataInputStream) return;
 		readingMode = 'lines';
 		lineQueue = createBufferedQueue<string>();
 		const dis = new Gio.DataInputStream({ base_stream: inStream });
+		const { cancellable, dispose } = acquireCancellable(signal);
+		const stop = () => {
+			dispose();
+			lineQueue?.close();
+		};
 		const readNext = () => {
-			if (closed) {
-				lineQueue?.close();
+			if (closed || signal?.aborted) {
+				stop();
 				return;
 			}
-			dis.read_line_async(GLib.PRIORITY_DEFAULT ?? 0, null, (s: any, res: any) => {
+			dis.read_line_async(GLib.PRIORITY_DEFAULT ?? 0, cancellable, (s: any, res: any) => {
 				try {
 					let line: string | null = null;
 					if (typeof s.read_line_finish_utf8 === 'function') {
@@ -126,40 +148,45 @@ function createGjsSocketWrapper(conn: any, Gio: any, GLib: any): UnixSocket {
 						line = raw ? textDecoder.decode(raw) : null;
 					}
 					if (line === null) {
-						lineQueue?.close();
+						stop();
 						return;
 					}
 					lineQueue?.push(String(line));
 					readNext();
 				} catch {
-					lineQueue?.close();
+					stop();
 				}
 			});
 		};
 		readNext();
 	};
 
-	const startBytePump = () => {
+	const startBytePump = (signal?: AbortSignal) => {
 		if (readingMode !== null || !inStream) return;
 		readingMode = 'bytes';
 		byteQueue = createBufferedQueue<Uint8Array>();
+		const { cancellable, dispose } = acquireCancellable(signal);
+		const stop = () => {
+			dispose();
+			byteQueue?.close();
+		};
 		const readNext = () => {
-			if (closed) {
-				byteQueue?.close();
+			if (closed || signal?.aborted) {
+				stop();
 				return;
 			}
-			inStream.read_bytes_async(4096, GLib.PRIORITY_DEFAULT ?? 0, null, (s: any, res: any) => {
+			inStream.read_bytes_async(4096, GLib.PRIORITY_DEFAULT ?? 0, cancellable, (s: any, res: any) => {
 				try {
 					const gbytes = s.read_bytes_finish(res);
 					const data = gbytes?.get_data?.();
 					if (!data || data.length === 0) {
-						byteQueue?.close();
+						stop();
 						return;
 					}
 					byteQueue?.push(data instanceof Uint8Array ? data : Uint8Array.from(data));
 					readNext();
 				} catch {
-					byteQueue?.close();
+					stop();
 				}
 			});
 		};
@@ -169,39 +196,57 @@ function createGjsSocketWrapper(conn: any, Gio: any, GLib: any): UnixSocket {
 	return {
 		peerPid,
 		peerUid,
-		async write(data) {
+		async write(data, signal?: AbortSignal) {
 			if (closed || !outStream) return;
+			if (signal?.aborted) {
+				const err = new Error('Socket write aborted');
+				err.name = 'AbortError';
+				throw err;
+			}
 			const bytes = typeof data === 'string' ? textEncoder.encode(data) : data;
-			await new Promise<void>((resolve, reject) => {
-				outStream.write_all_async(
-					bytes,
-					GLib.PRIORITY_DEFAULT ?? 0,
-					null,
-					(s: any, res: any) => {
-						try {
-							s.write_all_finish(res);
-							resolve();
-						} catch (err) {
-							reject(err);
+			const { cancellable, dispose } = acquireCancellable(signal);
+			try {
+				await new Promise<void>((resolve, reject) => {
+					outStream.write_all_async(
+						bytes,
+						GLib.PRIORITY_DEFAULT ?? 0,
+						cancellable,
+						(s: any, res: any) => {
+							try {
+								s.write_all_finish(res);
+								resolve();
+							} catch (err) {
+								reject(err);
+							}
 						}
-					}
-				);
-			});
+					);
+				});
+			} finally {
+				dispose();
+			}
 		},
-		writeLine(line) {
-			return this.write(`${line}\n`);
+		writeLine(line, signal?: AbortSignal) {
+			return (this.write as (d: string, s?: AbortSignal) => Promise<void>)(`${line}\n`, signal);
 		},
 		lines(signal) {
-			startLinePump();
+			startLinePump(signal);
 			return lineQueue!.iterable(signal);
 		},
 		bytes(signal) {
-			startBytePump();
+			startBytePump(signal);
 			return byteQueue!.iterable(signal);
 		},
 		close() {
 			if (closed) return;
 			closed = true;
+			for (const c of [...activeCancellables]) {
+				try {
+					c.cancel?.();
+				} catch {
+					// ignore
+				}
+			}
+			activeCancellables.clear();
 			try {
 				conn.close?.(null);
 			} catch {

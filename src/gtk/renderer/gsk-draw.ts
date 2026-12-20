@@ -121,13 +121,48 @@ export function gskBuildArcPath(
 	return pb.to_path();
 }
 
-/** Builds a closed GPU `GskPath` rounded rectangle, clamping `radius <= min(w, h) / 2`. */
-export function gskBuildRoundedRectPath(
+const SQUIRCLE_UNIT_CACHE_MAX = 32;
+const squircleUnitCache = new Map<string, ReadonlyArray<readonly [number, number]>>();
+
+function getSquircleUnitQuarter(steps: number, exponent: number): ReadonlyArray<readonly [number, number]> {
+	const key = `${steps}:${exponent}`;
+	const cached = squircleUnitCache.get(key);
+	if (cached) return cached;
+	const n = exponent > 0 ? exponent : 4.5;
+	const halfSteps = Math.max(4, Math.round(steps));
+	const mid = Math.pow(0.5, 1 / n);
+	const pts: Array<readonly [number, number]> = [];
+	// Segment 1: y linear 0 -> mid (vertical tangent at (1, 0) transitions cleanly to 45 deg)
+	for (let i = 1; i <= halfSteps; i++) {
+		const y = (mid * i) / halfSteps;
+		const x = Math.pow(Math.max(0, 1 - Math.pow(y, n)), 1 / n);
+		pts.push([x, y]);
+	}
+	// Segment 2: x linear mid -> 0 (45 deg transitions cleanly to horizontal tangent at (0, 1))
+	for (let i = 1; i <= halfSteps; i++) {
+		const x = mid * (1 - i / halfSteps);
+		const y = i === halfSteps ? 1 : Math.pow(Math.max(0, 1 - Math.pow(x, n)), 1 / n);
+		pts.push([x, y]);
+	}
+	if (squircleUnitCache.size >= SQUIRCLE_UNIT_CACHE_MAX) {
+		const oldest = squircleUnitCache.keys().next().value;
+		if (oldest !== undefined) squircleUnitCache.delete(oldest);
+	}
+	squircleUnitCache.set(key, pts);
+	return pts;
+}
+
+/**
+ * Builds a closed GPU `GskPath` G2 superellipse (squircle) rectangle (`n = 4.5` default),
+ * clamping `radius <= min(w, h) / 2`.
+ */
+export function gskBuildSquirclePath(
 	x: number,
 	y: number,
 	w: number,
 	h: number,
-	radius: number
+	radius: number,
+	exponent = 4.5
 ): any {
 	const Gsk = getGI('Gsk', '4.0');
 	if (!Gsk?.PathBuilder || !Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) {
@@ -138,14 +173,58 @@ export function gskBuildRoundedRectPath(
 	const safeRadius = Number.isFinite(radius) ? radius : 0;
 	const r = Math.max(0, Math.min(safeRadius, Math.min(w, h) * 0.5));
 	const pb = new Gsk.PathBuilder();
-	if (r <= 0 || !Gsk.RoundedRect) {
+	if (r <= 0.5) {
 		pb.add_rect(rect);
 		return pb.to_path();
 	}
-	const rr = new Gsk.RoundedRect();
-	rr.init_from_rect(rect, r);
-	pb.add_rounded_rect(rr);
+
+	const pts = getSquircleUnitQuarter(16, exponent > 0 ? exponent : 4.5);
+
+	// Top-left corner: (x, y + r) -> (x + r, y)
+	pb.move_to(x, y + r);
+	const tlCx = x + r;
+	const tlCy = y + r;
+	for (const [cx, sy] of pts) {
+		pb.line_to(tlCx - r * cx, tlCy - r * sy);
+	}
+
+	// Top edge -> Top-right corner: (x + w - r, y) -> (x + w, y + r)
+	pb.line_to(x + w - r, y);
+	const trCx = x + w - r;
+	const trCy = y + r;
+	for (const [cx, sy] of pts) {
+		pb.line_to(trCx + r * sy, trCy - r * cx);
+	}
+
+	// Right edge -> Bottom-right corner: (x + w, y + h - r) -> (x + w - r, y + h)
+	pb.line_to(x + w, y + h - r);
+	const brCx = x + w - r;
+	const brCy = y + h - r;
+	for (const [cx, sy] of pts) {
+		pb.line_to(brCx + r * cx, brCy + r * sy);
+	}
+
+	// Bottom edge -> Bottom-left corner: (x + r, y + h) -> (x, y + h - r)
+	pb.line_to(x + r, y + h);
+	const blCx = x + r;
+	const blCy = y + h - r;
+	for (const [cx, sy] of pts) {
+		pb.line_to(blCx - r * sy, blCy + r * cx);
+	}
+
+	pb.close();
 	return pb.to_path();
+}
+
+/** Builds a closed GPU `GskPath` rounded rectangle (G2 squircle), clamping `radius <= min(w, h) / 2`. */
+export function gskBuildRoundedRectPath(
+	x: number,
+	y: number,
+	w: number,
+	h: number,
+	radius: number
+): any {
+	return gskBuildSquirclePath(x, y, w, h, radius);
 }
 
 /** Builds a bar rectangle path with rounded top corners and a flat bottom edge. */
@@ -208,7 +287,7 @@ export function gskBuildPolylinePath(
 	return pb.to_path();
 }
 
-/** Builds a closed GPU area-under-curve `GskPath` down to `baselineY`. */
+/** Builds a closed GPU Area-under-curve `GskPath` down to `baselineY`. */
 export function gskBuildAreaPath(
 	pts: ReadonlyArray<{ readonly x: number; readonly y: number }>,
 	baselineY: number,
@@ -220,6 +299,21 @@ export function gskBuildAreaPath(
 	tracePointsIntoBuilder(pb, pts, smooth);
 	pb.line_to(pts[pts.length - 1]!.x, baselineY);
 	pb.line_to(pts[0]!.x, baselineY);
+	pb.close();
+	return pb.to_path();
+}
+
+/** Builds a closed GPU `GskPath` from an ordered polygon contour. */
+export function gskBuildPolygonPath(
+	pts: ReadonlyArray<{ readonly x: number; readonly y: number }>
+): any {
+	const Gsk = getGI('Gsk', '4.0');
+	if (!Gsk?.PathBuilder || pts.length < 3) return null;
+	const pb = new Gsk.PathBuilder();
+	pb.move_to(pts[0]!.x, pts[0]!.y);
+	for (let i = 1; i < pts.length; i++) {
+		pb.line_to(pts[i]!.x, pts[i]!.y);
+	}
 	pb.close();
 	return pb.to_path();
 }
@@ -292,7 +386,7 @@ export function gskFillSolid(snapshot: any, path: any, rgb: GskRgb01, alpha = 1)
 	snapshot.append_fill(path, Gsk.FillRule.WINDING, rgba);
 }
 
-/** Fills a GPU rounded rectangle onto `snapshot` using `Gsk.RoundedRect` clip or path fallback. */
+/** Fills a GPU rounded squircle rectangle onto `snapshot`. */
 export function gskFillRoundedRect(
 	snapshot: any,
 	x: number,
@@ -314,7 +408,6 @@ export function gskFillRoundedRect(
 	) {
 		return;
 	}
-	const Gsk = getGI('Gsk', '4.0');
 	const rect = gskRect(x, y, w, h);
 	const rgba = gskRgba(rgb, alpha);
 	if (!rect || !rgba) return;
@@ -324,15 +417,7 @@ export function gskFillRoundedRect(
 		snapshot.append_color(rgba, rect);
 		return;
 	}
-	if (Gsk?.RoundedRect && snapshot?.push_rounded_clip && snapshot?.append_color && snapshot?.pop) {
-		const rr = new Gsk.RoundedRect();
-		rr.init_from_rect(rect, r);
-		snapshot.push_rounded_clip(rr);
-		snapshot.append_color(rgba, rect);
-		snapshot.pop();
-		return;
-	}
-	const path = gskBuildRoundedRectPath(x, y, w, h, r);
+	const path = gskBuildSquirclePath(x, y, w, h, r);
 	if (path) {
 		gskFillSolid(snapshot, path, rgb, alpha);
 	}
@@ -418,6 +503,68 @@ export function gskStrokeLinearGradient(
 	}
 	snapshot.push_stroke(path, stroke);
 	snapshot.append_linear_gradient(bounds, p0, p1, gskStops);
+	snapshot.pop();
+}
+
+/** Fills `path` on the GPU with an isotropic radial gradient centered at `(cx, cy)`. */
+export function gskFillRadialGradient(
+	snapshot: any,
+	path: any,
+	cx: number,
+	cy: number,
+	radius: number,
+	stops: readonly GskColorStopSpec[],
+	bounds: any
+): void {
+	const Gsk = getGI('Gsk', '4.0');
+	const center = gskPoint(cx, cy);
+	const gskStops = toGskColorStops(stops);
+	const r = Number.isFinite(radius) ? Math.max(0.5, radius) : 0;
+	if (
+		!snapshot?.push_fill ||
+		!snapshot?.append_radial_gradient ||
+		!path ||
+		!bounds ||
+		!center ||
+		!gskStops ||
+		r <= 0 ||
+		!Gsk?.FillRule
+	) {
+		return;
+	}
+	snapshot.push_fill(path, Gsk.FillRule.WINDING);
+	snapshot.append_radial_gradient(bounds, center, r, r, 0, 1, gskStops);
+	snapshot.pop();
+}
+
+/** Strokes `path` on the GPU with an isotropic radial gradient centered at `(cx, cy)`. */
+export function gskStrokeRadialGradient(
+	snapshot: any,
+	path: any,
+	stroke: any,
+	cx: number,
+	cy: number,
+	radius: number,
+	stops: readonly GskColorStopSpec[],
+	bounds: any
+): void {
+	const center = gskPoint(cx, cy);
+	const gskStops = toGskColorStops(stops);
+	const r = Number.isFinite(radius) ? Math.max(0.5, radius) : 0;
+	if (
+		!snapshot?.push_stroke ||
+		!snapshot?.append_radial_gradient ||
+		!path ||
+		!stroke ||
+		!bounds ||
+		!center ||
+		!gskStops ||
+		r <= 0
+	) {
+		return;
+	}
+	snapshot.push_stroke(path, stroke);
+	snapshot.append_radial_gradient(bounds, center, r, r, 0, 1, gskStops);
 	snapshot.pop();
 }
 

@@ -102,9 +102,82 @@ export function packVariant(signature: string, value: unknown): any {
 	return new GLib.Variant(signature, value);
 }
 
+const MIN_SAFE_INT64 = BigInt(Number.MIN_SAFE_INTEGER);
+const MAX_SAFE_INT64 = BigInt(Number.MAX_SAFE_INTEGER);
+
+function unpackSafeInt64Variant(v: any): number | string {
+	const raw = typeof v.print === 'function' ? String(v.print(false)).trim() : '';
+	const normalized = raw.replace(/^(?:u?int64)\s+/, '');
+	if (/^-?\d+$/.test(normalized)) {
+		const big = BigInt(normalized);
+		if (big >= MIN_SAFE_INT64 && big <= MAX_SAFE_INT64) {
+			return Number(big);
+		}
+		return normalized;
+	}
+	if (typeof v.recursiveUnpack === 'function') return v.recursiveUnpack();
+	if (typeof v.unpack === 'function') return v.unpack();
+	return v;
+}
+
+function unpackGlibVariant(v: any): any {
+	const sig = String(v.get_type_string());
+	if (sig === 't' || sig === 'x') {
+		return unpackSafeInt64Variant(v);
+	}
+	if (sig === 'v') {
+		const inner = typeof v.get_variant === 'function' ? v.get_variant() : v.unpack?.();
+		return unpackVariant(inner);
+	}
+	if (!sig.includes('t') && !sig.includes('x') && !sig.includes('v')) {
+		if (typeof v.recursiveUnpack === 'function') return v.recursiveUnpack();
+		if (typeof v.deepUnpack === 'function') return unpackVariant(v.deepUnpack());
+		if (typeof v.unpack === 'function') return unpackVariant(v.unpack());
+	}
+	if (sig.startsWith('m')) {
+		const maybe = typeof v.get_maybe === 'function' ? v.get_maybe() : null;
+		return maybe === null || maybe === undefined ? null : unpackVariant(maybe);
+	}
+	if (
+		sig.startsWith('a{') &&
+		typeof v.n_children === 'function' &&
+		typeof v.get_child_value === 'function'
+	) {
+		const out: Record<string, any> = {};
+		const n = v.n_children();
+		for (let i = 0; i < n; i++) {
+			const entry = v.get_child_value(i);
+			const key = unpackVariant(entry.get_child_value(0));
+			const val = unpackVariant(entry.get_child_value(1));
+			out[String(key)] = val;
+		}
+		return out;
+	}
+	if (
+		(sig.startsWith('a') || sig.startsWith('(') || sig.startsWith('{')) &&
+		typeof v.n_children === 'function' &&
+		typeof v.get_child_value === 'function'
+	) {
+		const n = v.n_children();
+		const out = new Array(n);
+		for (let i = 0; i < n; i++) {
+			out[i] = unpackVariant(v.get_child_value(i));
+		}
+		return out;
+	}
+	if (typeof v.recursiveUnpack === 'function') return v.recursiveUnpack();
+	if (typeof v.deepUnpack === 'function') return unpackVariant(v.deepUnpack());
+	if (typeof v.unpack === 'function') return unpackVariant(v.unpack());
+	return v;
+}
+
 /**
  * Recursively unpacks a `GLib.Variant` (including nested `v` variants and `a{sv}` dicts)
  * into plain JavaScript primitives, arrays, and objects.
+ *
+ * `t` (`uint64`) / `x` (`int64`) values within `[Number.MIN_SAFE_INTEGER, Number.MAX_SAFE_INTEGER]`
+ * are returned as JS `number`; values outside that range are returned as lossless decimal strings
+ * without calling GJS's lossy `Number` coercion (avoiding `cannot be safely stored in a JS Number` warnings).
  */
 export function unpackVariant(input: unknown): any {
 	if (input === null || input === undefined) return input;
@@ -112,7 +185,11 @@ export function unpackVariant(input: unknown): any {
 
 	if (v.__mockVariant) return unpackVariant(v.value);
 
-	// GLib.Variant has recursiveUnpack() in modern GJS, and deepUnpack() / unpack() as fallbacks
+	if (typeof v.get_type_string === 'function') {
+		return unpackGlibVariant(v);
+	}
+
+	// Non-GLib fallback variants (e.g. mocks without get_type_string)
 	if (typeof v.recursiveUnpack === 'function') {
 		return v.recursiveUnpack();
 	}

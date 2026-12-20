@@ -655,17 +655,23 @@ export function monitorFile<T>(
 			cancelPendingRead();
 			const cancellable = Gio.Cancellable ? new Gio.Cancellable() : null;
 			activeCancellable = cancellable;
-			void readFileTextAsync(path, cancellable).then((content) => {
-				if (disposed || seq !== readSeq) return;
-				if (activeCancellable === cancellable) {
-					activeCancellable = null;
-				}
-				const next = reader(content, value);
-				if (next !== value) {
-					value = next;
-					update();
-				}
-			});
+			void readFileTextAsync(path, cancellable)
+				.then((content) => {
+					if (disposed || seq !== readSeq) return;
+					if (activeCancellable === cancellable) {
+						activeCancellable = null;
+					}
+					const next = reader(content, value);
+					if (next !== value) {
+						value = next;
+						update();
+					}
+				})
+				.catch(() => {
+					if (activeCancellable === cancellable) {
+						activeCancellable = null;
+					}
+				});
 		};
 
 		refresh();

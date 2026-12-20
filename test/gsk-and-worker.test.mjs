@@ -396,6 +396,65 @@ test('4. Compiled software-depot and launcher workers run inside sauce-core daem
 		assert.ok(Array.isArray(hits) && hits.length >= 1);
 		assert.equal(hits[0].id, 'org.mozilla.firefox');
 		assert.ok(hits[0].score > 0);
+
+		// In-process extension host: executes Raycast-style CJS bundles inside the worker
+		// without spawning a separate Node extension-host process.
+		const extDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sauce-inproc-ext-'));
+		try {
+			fs.writeFileSync(
+				path.join(extDir, 'package.json'),
+				JSON.stringify({
+					name: 'inproc-fixture',
+					title: 'In-Process Fixture',
+					commands: [{ name: 'ping', title: 'Ping', mode: 'no-view' }]
+				})
+			);
+			fs.writeFileSync(
+				path.join(extDir, 'ping.js'),
+				`
+const React = require('react');
+const { List } = require('@raycast/api');
+const cp = require('node:child_process');
+module.exports.default = async function Ping() {
+	await new Promise((resolve, reject) => {
+		cp.execFile('true', [], (err) => (err ? reject(err) : resolve()));
+	});
+	globalThis.__sauceInprocSeen = Boolean(React && List && cp.execFile);
+};
+`
+			);
+			let doneEvent = null;
+			const unsub = workerHost.subscribe('launcher', (msg) => {
+				if (msg.topic === 'ext' && msg.payload?.type === 'done') doneEvent = msg.payload;
+			});
+			try {
+				const launched = await workerHost.call('launcher', 'extLaunch', {
+					payload: {
+						sessionId: 'inproc-1',
+						extensionId: 'inproc-fixture',
+						extensionName: 'inproc-fixture',
+						extensionDir: extDir,
+						commandFile: path.join(extDir, 'ping.js'),
+						commandName: 'ping',
+						mode: 'no-view'
+					}
+				});
+				assert.equal(launched, true);
+				const deadline = Date.now() + 3000;
+				while (!doneEvent && Date.now() < deadline) {
+					await new Promise((r) => setTimeout(r, 20));
+				}
+				assert.ok(doneEvent, 'expected extension done event');
+				assert.equal(doneEvent.error, undefined);
+				const logs = await workerHost.call('launcher', 'extGetLogs');
+				assert.ok(Array.isArray(logs) && logs.some((l) => /Extension host attached/.test(l)));
+				assert.equal(await workerHost.call('launcher', 'extRestart'), true);
+			} finally {
+				unsub();
+			}
+		} finally {
+			fs.rmSync(extDir, { recursive: true, force: true });
+		}
 	} finally {
 		await workerHost.stop();
 	}

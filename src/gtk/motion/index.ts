@@ -897,10 +897,22 @@ export function animatePopover(
 			}
 		}
 
+		function hasValidAllocation(): boolean {
+			if (widget.in_destruction?.()) return false;
+			if (typeof widget.get_width === 'function' && !(Number(widget.get_width()) > 0)) return false;
+			if (typeof widget.get_height === 'function' && !(Number(widget.get_height()) > 0)) return false;
+			return true;
+		}
+
 		function teardownAlphaDriver() {
-			if (alphaDriver && alphaParent) {
+			const destroyed = Boolean(widget.in_destruction?.());
+			if (alphaDriver && alphaParent && !destroyed) {
 				try {
-					if (typeof alphaDriver.get_parent !== 'function' || alphaDriver.get_parent() === alphaParent) {
+					if (
+						!alphaDriver.in_destruction?.() &&
+						!alphaParent.in_destruction?.() &&
+						(typeof alphaDriver.get_parent !== 'function' || alphaDriver.get_parent() === alphaParent)
+					) {
 						if (alphaViaOverlay) alphaParent.remove_overlay?.(alphaDriver);
 						else alphaParent.remove?.(alphaDriver);
 					}
@@ -911,11 +923,15 @@ export function animatePopover(
 			alphaDriver = null;
 			alphaParent = null;
 			alphaViaOverlay = false;
-			widget.remove_css_class?.('compositor-alpha-driven');
+			if (!destroyed && !widget.in_destruction?.()) {
+				widget.remove_css_class?.('compositor-alpha-driven');
+			}
 		}
 
 		function applyOpacityFrame(t: number) {
+			if (!hasValidAllocation()) return;
 			if (alphaDriver) {
+				if (alphaDriver.in_destruction?.()) return;
 				const clampedOp = Math.max(0, Math.min(1, t));
 				alphaDriver.set_opacity?.(clampedOp);
 				widget.set_opacity?.(1);
@@ -992,14 +1008,22 @@ export function animatePopover(
 			onSettled: () => void
 		) {
 			stopAnim();
+			if (widget.in_destruction?.()) return;
 			let lastUs = 0;
 			let firstFrame = true;
 			widget.add_css_class?.('pop-animating');
 
 			const step = (nowUs: number, clock?: any): boolean => {
+				if (widget.in_destruction?.()) {
+					stopAnim();
+					return false;
+				}
 				if (!widget.get_visible?.() || !widget.get_parent?.() || !widget.get_mapped?.()) {
 					resetClosedState();
 					return false;
+				}
+				if (!hasValidAllocation()) {
+					return true;
 				}
 				if (firstFrame) {
 					firstFrame = false;
@@ -1019,8 +1043,10 @@ export function animatePopover(
 				const moving = stepSpring(springState, target, scaleSpringDt(rawDt), physics);
 				applyOpacityFrame(springState.value);
 				if (!moving) {
-					widget.remove_css_class?.('pop-animating');
-					onSettled();
+					if (!widget.in_destruction?.()) {
+						widget.remove_css_class?.('pop-animating');
+						onSettled();
+					}
 					return false;
 				}
 				return true;
@@ -1029,6 +1055,10 @@ export function animatePopover(
 			if (typeof widget.add_tick_callback === 'function') {
 				if (widget.get_mapped?.()) {
 					animTickId = widget.add_tick_callback((_w: any, clock: any) => {
+						if (widget.in_destruction?.()) {
+							animTickId = null;
+							return GLib?.SOURCE_REMOVE ?? false;
+						}
 						const keep = step(monotonicNowUs(GLib, clock), clock);
 						if (!keep) {
 							animTickId = null;
@@ -1043,6 +1073,7 @@ export function animatePopover(
 							deferredMapDispose = null;
 							d();
 						}
+						if (widget.in_destruction?.()) return;
 						driveOpacitySpring(target, physics, onFirstFrame, onSettled);
 					});
 				}
@@ -1051,6 +1082,10 @@ export function animatePopover(
 
 			// Headless / mock fallback when `add_tick_callback` is unavailable
 			fallbackTimerDispose = scope.timeout(16, () => {
+				if (widget.in_destruction?.()) {
+					fallbackTimerDispose = null;
+					return false;
+				}
 				const keep = step(monotonicNowUs(GLib));
 				if (!keep) fallbackTimerDispose = null;
 				return keep;

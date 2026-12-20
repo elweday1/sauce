@@ -77,7 +77,9 @@ export const NON_CTOR_TAG_SET: ReadonlySet<string> = new Set([
 	'adw-applicationwindow',
 	'adw-application-window',
 	'gsk-canvas',
-	'gskcanvas'
+	'gskcanvas',
+	'squircle-box',
+	'squirclebox'
 ]);
 
 const SHADOW_METADATA_KEYS: ReadonlySet<string> = new Set([

@@ -131,6 +131,9 @@ function joinSharedBucket(intervalMs: number, tickFn: () => boolean): () => void
 				b.dispatching = false;
 				if (!keepTimer) {
 					b.timerId = null;
+					if (b.members.size === 0 && sharedBuckets.get(intervalMs) === b) {
+						sharedBuckets.delete(intervalMs);
+					}
 				}
 			}
 		});
@@ -140,10 +143,15 @@ function joinSharedBucket(intervalMs: number, tickFn: () => boolean): () => void
 		const b = sharedBuckets.get(intervalMs);
 		if (!b) return;
 		b.members.delete(tickFn);
-		if (b.members.size === 0 && b.timerId !== null && !b.dispatching) {
-			const id = b.timerId;
-			b.timerId = null;
-			safeRemoveSource(GLib, id);
+		if (b.members.size === 0 && !b.dispatching) {
+			if (b.timerId !== null) {
+				const id = b.timerId;
+				b.timerId = null;
+				safeRemoveSource(GLib, id);
+			}
+			if (sharedBuckets.get(intervalMs) === b) {
+				sharedBuckets.delete(intervalMs);
+			}
 		}
 	};
 }

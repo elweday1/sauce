@@ -94,7 +94,7 @@ function getElasticBoundsClass(): any {
 				this._radius = radius;
 				if (w <= 2) {
 					this._visible = false;
-					this.queue_draw();
+					if (!this.in_destruction?.() && this.get_mapped?.() !== false) this.queue_draw();
 					return;
 				}
 				this._visible = true;
@@ -108,7 +108,7 @@ function getElasticBoundsClass(): any {
 					this._right.velocity = 0;
 					this._leftTarget = nx0;
 					this._rightTarget = nx1;
-					this.queue_draw();
+					if (!this.in_destruction?.() && this.get_mapped?.() !== false) this.queue_draw();
 					return;
 				}
 				const prevCenter = (this._leftTarget + this._rightTarget) * 0.5;
@@ -131,7 +131,7 @@ function getElasticBoundsClass(): any {
 
 			hideIndicator(): void {
 				this._visible = false;
-				this.queue_draw();
+				if (!this.in_destruction?.() && this.get_mapped?.() !== false) this.queue_draw();
 			}
 
 			private _stopTick(): void {
@@ -150,6 +150,10 @@ function getElasticBoundsClass(): any {
 				if (this._tickId !== 0) return;
 				this._lastUs = 0;
 				this._tickId = this.add_tick_callback((_w: any, clock: any) => {
+					if (this.in_destruction?.() || this.get_mapped?.() === false) {
+						this._tickId = 0;
+						return GLib?.SOURCE_REMOVE ?? false;
+					}
 					const us = clock?.get_frame_time?.() ?? 0;
 					const dt = scaleSpringDt(
 						this._lastUs > 0 && us > this._lastUs
@@ -409,6 +413,10 @@ function getSpotlightClass(): any {
 				if (this._tickId !== 0) return;
 				this._lastUs = 0;
 				this._tickId = this.add_tick_callback((_w: any, clock: any) => {
+					if (this.in_destruction?.() || this.get_mapped?.() === false) {
+						this._tickId = 0;
+						return GLib?.SOURCE_REMOVE ?? false;
+					}
 					const us = clock?.get_frame_time?.() ?? 0;
 					const dt = scaleSpringDt(
 						this._lastUs > 0 && us > this._lastUs
@@ -561,7 +569,7 @@ function getLiquidMeterClass(): any {
 					this._target = clamped;
 					this._glow.value = clamped >= 0.99 || clamped <= 0.01 ? 1 : 0.25;
 					this._glowTarget = this._glow.value;
-					this.queue_draw();
+					if (!this.in_destruction?.() && this.get_mapped?.() !== false) this.queue_draw();
 					return;
 				}
 				this._target = clamped;
@@ -585,6 +593,10 @@ function getLiquidMeterClass(): any {
 				if (this._tickId !== 0) return;
 				this._lastUs = 0;
 				this._tickId = this.add_tick_callback((_w: any, clock: any) => {
+					if (this.in_destruction?.() || this.get_mapped?.() === false) {
+						this._tickId = 0;
+						return GLib?.SOURCE_REMOVE ?? false;
+					}
 					const us = clock?.get_frame_time?.() ?? 0;
 					const dt = scaleSpringDt(
 						this._lastUs > 0 && us > this._lastUs
@@ -888,7 +900,7 @@ function getWavySeekbarClass(): any {
 				if (reduced) {
 					this._prog.value = p;
 					this._amp.value = 0;
-					this.queue_draw();
+					if (!this.in_destruction?.() && this.get_mapped?.() !== false) this.queue_draw();
 					return;
 				}
 				this._ensureTick();
@@ -910,6 +922,10 @@ function getWavySeekbarClass(): any {
 				if (this._tickId !== 0) return;
 				this._lastUs = 0;
 				this._tickId = this.add_tick_callback((_w: any, clock: any) => {
+					if (this.in_destruction?.() || this.get_mapped?.() === false) {
+						this._tickId = 0;
+						return GLib?.SOURCE_REMOVE ?? false;
+					}
 					const us = clock?.get_frame_time?.() ?? 0;
 					const dt = scaleSpringDt(
 						this._lastUs > 0 && us > this._lastUs
@@ -1094,7 +1110,7 @@ function getReactiveAuraClass(): any {
 				if (paused || isReducedMotion()) {
 					this._ripples = [];
 					this._stopTick();
-					this.queue_draw();
+					if (!this.in_destruction?.() && this.get_mapped?.() !== false) this.queue_draw();
 					return;
 				}
 				if (this._lastKeySeq >= 0 && keySeq !== this._lastKeySeq) {
@@ -1135,7 +1151,7 @@ function getReactiveAuraClass(): any {
 				if (this._tickId !== 0 || this._paused) return;
 				this._lastUs = 0;
 				this._tickId = this.add_tick_callback((_w: any, clock: any) => {
-					if (this._paused) {
+					if (this._paused || this.in_destruction?.() || this.get_mapped?.() === false) {
 						this._tickId = 0;
 						return GLib?.SOURCE_REMOVE ?? false;
 					}
@@ -1271,7 +1287,7 @@ function getIslandRimClass(): any {
 				this._active = active && !isReducedMotion();
 				if (this._active) this._ensureTick();
 				else this._stopTick();
-				this.queue_draw();
+				if (!this.in_destruction?.() && this.get_mapped?.() !== false) this.queue_draw();
 			}
 
 			private _stopTick(): void {
@@ -1290,7 +1306,7 @@ function getIslandRimClass(): any {
 				if (this._tickId !== 0) return;
 				this._lastUs = 0;
 				this._tickId = this.add_tick_callback((_w: any, clock: any) => {
-					if (!this._active) {
+					if (!this._active || this.in_destruction?.() || this.get_mapped?.() === false) {
 						this._tickId = 0;
 						return GLib?.SOURCE_REMOVE ?? false;
 					}
@@ -1420,7 +1436,7 @@ function getLiquidGlassClass(): any {
 				this._isLight = opts.isLight ?? null;
 				this._radius = opts.radius;
 				this._surface = opts.surface ?? 'card';
-				this.queue_draw();
+				if (!this.in_destruction?.() && this.get_mapped?.() !== false) this.queue_draw();
 			}
 
 			vfunc_snapshot(snapshot: any): void {

@@ -13,7 +13,7 @@
     Software.
   </copyright>
 
-  <interface name="ext_column_chrome_manager_v1" version="1">
+  <interface name="ext_column_chrome_manager_v1" version="2">
     <description summary="attach external surfaces as scrolling column chrome">
       Allows a privileged desktop shell to attach an xdg_toplevel surface as
       column chrome along an edge of a compositor scrolling column. The
@@ -41,7 +41,7 @@
     </request>
   </interface>
 
-  <interface name="ext_column_chrome_v1" version="1">
+  <interface name="ext_column_chrome_v1" version="2">
     <description summary="column chrome handle for an attached xdg_toplevel">
       Handle returned by ext_column_chrome_manager_v1.attach_toplevel.
     </description>
@@ -62,6 +62,15 @@
       <arg name="edge" type="uint" enum="edge"/>
       <arg name="thickness" type="uint"/>
       <arg name="gap" type="uint"/>
+    </request>
+
+    <request name="start_tab_drag" since="2">
+      <description summary="hand off a torn-off tab to compositor interactive move">
+        Starts an interactive compositor window move for the given window ID
+        torn out of an attached tabbed column.
+      </description>
+      <arg name="window_id_hi" type="uint"/>
+      <arg name="window_id_lo" type="uint"/>
     </request>
 
     <event name="closed">

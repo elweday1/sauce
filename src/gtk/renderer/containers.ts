@@ -444,6 +444,7 @@ export function detachChildWidget(
 			case 'stack':
 			case 'viewstack':
 			case 'preferences-container': {
+				if (parent.in_destruction?.() || childWidget.in_destruction?.()) return;
 				if (slot === 'header-suffix' && typeof parent.set_header_suffix === 'function') {
 					if (parent.get_header_suffix?.() === childWidget) parent.set_header_suffix(null);
 				} else if (typeof parent.remove === 'function') {
@@ -454,10 +455,13 @@ export function detachChildWidget(
 
 			case 'flowbox':
 			case 'listbox': {
+				if (parent.in_destruction?.() || childWidget.in_destruction?.()) return;
 				// GTK4 FlowBox/ListBox wraps inserted children inside a FlowBoxChild/ListBoxRow automatically!
 				const wrapper = childWidget.get_parent?.();
 				if (wrapper && wrapper !== parent && wrapper.get_parent?.() === parent) {
-					parent.remove(wrapper);
+					if (!wrapper.in_destruction?.()) {
+						parent.remove(wrapper);
+					}
 				} else if (typeof parent.remove === 'function') {
 					parent.remove(childWidget);
 				}
@@ -465,6 +469,7 @@ export function detachChildWidget(
 			}
 
 			case 'single': {
+				if (parent.in_destruction?.() || childWidget.in_destruction?.()) return;
 				if (parent.get_child?.() === childWidget && typeof parent.set_child === 'function') {
 					parent.set_child(null);
 				}
@@ -472,6 +477,7 @@ export function detachChildWidget(
 			}
 
 			case 'window': {
+				if (parent.in_destruction?.() || childWidget.in_destruction?.()) return;
 				if (slot === 'titlebar') {
 					if (parent.get_titlebar?.() === childWidget) parent.set_titlebar(null);
 				} else if (parent.get_child?.() === childWidget) {
@@ -481,6 +487,7 @@ export function detachChildWidget(
 			}
 
 			case 'adw-window': {
+				if (parent.in_destruction?.() || childWidget.in_destruction?.()) return;
 				if (parent.get_content?.() === childWidget && typeof parent.set_content === 'function') {
 					parent.set_content(null);
 				}

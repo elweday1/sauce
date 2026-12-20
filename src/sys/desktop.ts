@@ -409,6 +409,7 @@ function createGjsDesktopAdapter(): DesktopAdapter {
 		}
 	};
 
+	const SETTINGS_CACHE_MAX = 64;
 	const settingsCache = new Map<string, any>();
 	const getGSettings = (schema: string) => {
 		if (!Gio?.Settings) return null;
@@ -417,6 +418,10 @@ function createGjsDesktopAdapter(): DesktopAdapter {
 			const src = Gio.SettingsSchemaSource?.get_default?.();
 			if (src && !src.lookup(schema, true)) return null;
 			const s = new Gio.Settings({ schema_id: schema });
+			if (settingsCache.size >= SETTINGS_CACHE_MAX) {
+				const oldest = settingsCache.keys().next().value;
+				if (oldest !== undefined) settingsCache.delete(oldest);
+			}
 			settingsCache.set(schema, s);
 			return s;
 		} catch {

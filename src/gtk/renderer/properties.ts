@@ -101,6 +101,150 @@ registerWidgetDisposer((widget) => {
 	}
 });
 
+interface PendingImageFileLoad {
+	token: number;
+	cancellable: any | null;
+}
+
+/** Per-widget generation/cancellation guard for async `<picture file=...>` / `<image file=...>` loads. */
+const pendingImageFileLoads = new WeakMap<object, PendingImageFileLoad>();
+let imageFileLoadSeq = 0;
+
+function cancelPendingImageFileLoad(widget: object): void {
+	const prev = pendingImageFileLoads.get(widget);
+	if (!prev) return;
+	pendingImageFileLoads.delete(widget);
+	try {
+		prev.cancellable?.cancel?.();
+	} catch {
+		// ignore
+	}
+}
+
+registerWidgetDisposer((widget) => cancelPendingImageFileLoad(widget));
+
+/** SVG, symbolic and non-absolute (icon-name-like) values stay on the synchronous GTK fast path. */
+function needsSyncImageFile(value: string): boolean {
+	if (!value.startsWith('/') && !value.startsWith('file://')) return true;
+	return /\.svgz?$|symbolic(\.png)?$/i.test(value);
+}
+
+/**
+ * Decodes a raster file off the main thread (`Gio.File.read_async` + `GdkPixbuf.Pixbuf.new_from_stream_async`)
+ * and applies the resulting texture if this is still the widget's latest `file` assignment.
+ * Returns `false` when async APIs are unavailable so the caller can fall back to the sync path.
+ */
+function startImageFileLoadAsync(widget: any, tag: string, rawPath: string): boolean {
+	const Gio = getGI('Gio', '2.0');
+	const GLib = getGI('GLib', '2.0');
+	const Gdk = getGI('Gdk', '4.0');
+	const GdkPixbuf = getGI('GdkPixbuf', '2.0');
+	if (
+		!Gio?.File?.new_for_path ||
+		typeof GdkPixbuf?.Pixbuf?.new_from_stream_async !== 'function' ||
+		typeof Gdk?.Texture?.new_for_pixbuf !== 'function'
+	) {
+		return false;
+	}
+	const applyTexture =
+		tag === 'picture'
+			? typeof widget.set_paintable === 'function'
+				? (tex: any) => widget.set_paintable(tex)
+				: null
+			: typeof widget.set_from_paintable === 'function'
+				? (tex: any) => widget.set_from_paintable(tex)
+				: null;
+	if (!applyTexture) return false;
+
+	let path = rawPath;
+	if (path.startsWith('file://')) {
+		try {
+			path = decodeURIComponent(path.slice(7));
+		} catch {
+			path = path.slice(7);
+		}
+	}
+
+	const token = ++imageFileLoadSeq;
+	const cancellable = Gio.Cancellable ? new Gio.Cancellable() : null;
+	pendingImageFileLoads.set(widget, { token, cancellable });
+	const isCurrent = (): boolean => {
+		if (pendingImageFileLoads.get(widget)?.token !== token) return false;
+		try {
+			return !widget.in_destruction?.();
+		} catch {
+			return false;
+		}
+	};
+	const finish = (): void => {
+		if (pendingImageFileLoads.get(widget)?.token === token) pendingImageFileLoads.delete(widget);
+	};
+	const priority = GLib?.PRIORITY_DEFAULT_IDLE ?? 200;
+	const closeStream = (stream: any): void => {
+		if (!stream) return;
+		try {
+			if (typeof stream.close_async === 'function') {
+				stream.close_async(priority, null, (s: any, res: any) => {
+					try {
+						s.close_finish?.(res);
+					} catch {
+						// ignore
+					}
+				});
+			} else {
+				stream.close?.(null);
+			}
+		} catch {
+			// ignore
+		}
+	};
+
+	try {
+		Gio.File.new_for_path(path).read_async(priority, cancellable, (f: any, openRes: any) => {
+			let stream: any = null;
+			try {
+				stream = f.read_finish(openRes);
+			} catch {
+				finish();
+				return;
+			}
+			if (!stream || !isCurrent()) {
+				closeStream(stream);
+				finish();
+				return;
+			}
+			try {
+				GdkPixbuf.Pixbuf.new_from_stream_async(stream, cancellable, (_s: any, decodeRes: any) => {
+					let pixbuf: any;
+					try {
+						pixbuf = GdkPixbuf.Pixbuf.new_from_stream_finish(decodeRes);
+					} catch {
+						pixbuf = null;
+					}
+					closeStream(stream);
+					try {
+						if (pixbuf && isCurrent()) {
+							const tex = Gdk.Texture.new_for_pixbuf(pixbuf);
+							if (tex) applyTexture(tex);
+						}
+					} catch {
+						// widget may have been finalized mid-decode
+					} finally {
+						finish();
+					}
+				});
+			} catch {
+				closeStream(stream);
+				finish();
+			}
+		});
+	} catch {
+		finish();
+		return false;
+	}
+	return true;
+}
+
 function setNativeTooltipText(widget: any, text: string | null): void {
 	if (typeof widget.set_tooltip_text === 'function') {
 		widget.set_tooltip_text(text);
@@ -414,6 +558,7 @@ export const INTERACTIVE_CURSOR_TAGS = new Set([
 	'adw-expanderrow'
 ]);
 
+const CURSOR_CACHE_MAX = 32;
 const cursorCache = new Map<string, any>();
 
 function getNamedCursor(name: string): any {
@@ -423,7 +568,13 @@ function getNamedCursor(name: string): any {
 	if (!Gdk?.Cursor?.new_from_name) return null;
 	try {
 		const c = Gdk.Cursor.new_from_name(name, null);
-		if (c) cursorCache.set(name, c);
+		if (c) {
+			if (cursorCache.size >= CURSOR_CACHE_MAX) {
+				const oldest = cursorCache.keys().next().value;
+				if (oldest !== undefined) cursorCache.delete(oldest);
+			}
+			cursorCache.set(name, c);
+		}
 		return c ?? null;
 	} catch {
 		return null;
@@ -1667,6 +1818,13 @@ function applyWidgetSpecificProperty(
 
 	// Picture / Image: allow string file paths on `file` prop
 	if ((tag === 'picture' || tag === 'image') && snakeKey === 'file' && typeof value === 'string') {
+		// A newer assignment always supersedes any in-flight async decode for this widget.
+		cancelPendingImageFileLoad(widget);
+		// Arbitrary raster paths decode asynchronously (GTK's sync `set_file()` / `set_from_file()` runs
+		// glycin on the main thread). SVG / symbolic / relative (icon-name-like) values keep the sync fast path.
+		if (value && !needsSyncImageFile(value) && startImageFileLoadAsync(widget, tag, value)) {
+			return true;
+		}
 		const Gio = getGI('Gio', '2.0');
 		if (Gio?.File?.new_for_path && typeof widget.set_file === 'function') {
 			widget.set_file(value ? Gio.File.new_for_path(value) : null);

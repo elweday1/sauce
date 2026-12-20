@@ -287,7 +287,8 @@ export function createDbusProxy(target: DbusTarget): DbusProxy {
 	function subscribeSignal(
 		iface: string,
 		signalName: string | null,
-		cb: (params: any[]) => void
+		cb: (params: any[]) => void,
+		arg0: string | null = null
 	): () => void {
 		const conn = getDbusConnection(bus);
 		const Gio = getGI('Gio', '2.0');
@@ -298,7 +299,7 @@ export function createDbusProxy(target: DbusTarget): DbusProxy {
 			iface,
 			signalName,
 			target.path,
-			null,
+			arg0,
 			Gio.DBusSignalFlags?.NONE ?? 0,
 			(_c: any, _sender: string, _path: string, _iface: string, _sig: string, params: any) => {
 				const unpacked = unpackVariant(params);
@@ -323,19 +324,24 @@ export function createDbusProxy(target: DbusTarget): DbusProxy {
 
 	function ensureSharedPropsSubscription(): void {
 		if (sharedPropsUnsub !== null || propsChangedListeners.size === 0) return;
-		sharedPropsUnsub = subscribeSignal('org.freedesktop.DBus.Properties', 'PropertiesChanged', (args) => {
-			const [ifaceName, changed, invalidated] = args;
-			if (ifaceName && ifaceName !== target.iface) return;
-			const changedObj = changed && typeof changed === 'object' ? changed : {};
-			const invList = Array.isArray(invalidated) ? invalidated : [];
-			for (const listener of [...propsChangedListeners]) {
-				try {
-					listener(changedObj, invList);
-				} catch (err) {
-					console.error('[svelte-gjs/dbus] PropertiesChanged listener error:', err);
+		sharedPropsUnsub = subscribeSignal(
+			'org.freedesktop.DBus.Properties',
+			'PropertiesChanged',
+			(args) => {
+				const [ifaceName, changed, invalidated] = args;
+				if (ifaceName && ifaceName !== target.iface) return;
+				const changedObj = changed && typeof changed === 'object' ? changed : {};
+				const invList = Array.isArray(invalidated) ? invalidated : [];
+				for (const listener of [...propsChangedListeners]) {
+					try {
+						listener(changedObj, invList);
+					} catch (err) {
+						console.error('[svelte-gjs/dbus] PropertiesChanged listener error:', err);
+					}
 				}
-			}
-		});
+			},
+			target.iface
+		);
 	}
 
 	function releaseSharedPropsSubscriptionIfEmpty(): void {

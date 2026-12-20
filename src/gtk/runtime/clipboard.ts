@@ -1,12 +1,11 @@
 /**
  * Cross-compositor GTK4 / Wayland clipboard helpers for `svelte-gjs` apps.
  * Uses native `Gdk.Display.get_default().get_clipboard()` (zero subprocesses),
- * falling back to `wl-copy` / `wl-paste` if no default GDK display is initialized.
+ * (no subprocess fallback; no-ops / resolves `null` if no default GDK display is initialized).
  */
 
 import { getGI } from './gi.js';
 import { connectManaged } from './signal-scope.js';
-import { execAsync } from '../reactivity/gobject.js';
 
 function getDefaultClipboard(): any | null {
 	try {
@@ -28,7 +27,7 @@ export interface CopyToClipboardOptions {
 
 /**
  * Copies plain text to the default clipboard synchronously via `Gdk.Clipboard`
- * (falling back to `wl-copy` if no default GDK display exists).
+ * (no-op if no default GDK display exists).
  *
  * When `options.sensitive` is `true`, advertises `x-kde-passwordManagerHint` alongside
  * `text/plain;charset=utf-8` via `Gdk.ContentProvider.new_union` so clipboard history
@@ -86,9 +85,8 @@ export function copyToClipboard(text: string, options?: CopyToClipboardOptions):
 			return;
 		}
 	} catch {
-		// fall through to wl-copy
+		// no GDK display; nothing else to try
 	}
-	execAsync(['wl-copy', '--', text]).catch(() => {});
 }
 
 /**
@@ -101,7 +99,7 @@ export function copySecretToClipboard(text: string): void {
 
 /**
  * Asynchronously reads plain text from the default `Gdk.Clipboard`
- * (falling back to `wl-paste --no-newline` if headless / no GDK display).
+ * (resolves `null` if headless / no GDK display).
  */
 export function readClipboardText(): Promise<string | null> {
 	const clipboard = getDefaultClipboard();
@@ -121,9 +119,7 @@ export function readClipboardText(): Promise<string | null> {
 			}
 		});
 	}
-	return execAsync(['wl-paste', '--no-newline'])
-		.then((out) => (typeof out === 'string' ? out : null))
-		.catch(() => null);
+	return Promise.resolve(null);
 }
 
 /**

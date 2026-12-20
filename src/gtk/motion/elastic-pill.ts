@@ -144,7 +144,7 @@ function getElasticPillWidgetClass(): any {
 
 				if (safeIdx < 0) {
 					this._activeIdx = -1;
-					this.queue_draw();
+					if (!this.in_destruction?.() && this.get_mapped?.() !== false) this.queue_draw();
 					return;
 				}
 
@@ -158,12 +158,12 @@ function getElasticPillWidgetClass(): any {
 					this._right.velocity = 0;
 					this._leftTarget = safeIdx;
 					this._rightTarget = safeIdx + 1;
-					this.queue_draw();
+					if (!this.in_destruction?.() && this.get_mapped?.() !== false) this.queue_draw();
 					return;
 				}
 
 				if (safeIdx === this._activeIdx) {
-					this.queue_draw();
+					if (!this.in_destruction?.() && this.get_mapped?.() !== false) this.queue_draw();
 					return;
 				}
 
@@ -204,6 +204,10 @@ function getElasticPillWidgetClass(): any {
 				if (this._tickId !== 0) return;
 				this._lastUs = 0;
 				this._tickId = this.add_tick_callback((_w: any, clock: any) => {
+					if (this.in_destruction?.() || this.get_mapped?.() === false) {
+						this._tickId = 0;
+						return GLib?.SOURCE_REMOVE ?? false;
+					}
 					const us = clock?.get_frame_time?.() ?? 0;
 					const rawDt =
 						this._lastUs > 0 && us > this._lastUs

@@ -710,6 +710,10 @@ const baseRenderer = createRenderer<SvelteGtkNodes>({
 		if (!parent) return;
 
 		const isRootChild = parent.nodeType === 'element' && parent.containerKind === 'root';
+		// Capture attached state BEFORE teardownSubtree() clears `node.attached = false`,
+		// otherwise root `<window>` children are never detached/hidden/destroyed!
+		const wasAttached =
+			(node.nodeType === 'element' || node.nodeType === 'text') && node.attached;
 		if (isRootChild) {
 			// Teardown popovers, signals, and setup cleanups while GtkNative is still alive
 			teardownSubtree(node);
@@ -717,10 +721,10 @@ const baseRenderer = createRenderer<SvelteGtkNodes>({
 
 		// Detach from GTK widget parent
 		if (parent.nodeType === 'element') {
-			if (node.nodeType === 'element' && node.attached) {
+			if (node.nodeType === 'element' && wasAttached) {
 				activeBackend.detachChild(parent, node, node.widget);
 				node.attached = false;
-			} else if (node.nodeType === 'text' && node.attached && node.widget) {
+			} else if (node.nodeType === 'text' && wasAttached && node.widget) {
 				activeBackend.detachChild(parent, node, node.widget);
 				node.attached = false;
 			}
