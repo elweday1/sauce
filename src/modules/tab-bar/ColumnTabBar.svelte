@@ -18,7 +18,6 @@
 		type WmColumnTab
 	} from '#ui';
 	import { dragGesture } from '#ui/gestures';
-	import { animatePopover } from '#ui/motion';
 	import { setup, type UiAttachment } from '#ui/surface';
 	import type { AudioContract, WindowThumbsContract } from './deps.types.ts';
 	import {
@@ -169,7 +168,6 @@
 		return attach;
 	}
 
-	const attachPreviewPopAnim = animatePopover({ openDurationMs: 110, closeDurationMs: 0 });
 	const attachPreviewPopover = setup((widget: any) => {
 		const yOff = cfg.edge === 'bottom' ? -6 : 6;
 		try {
@@ -617,7 +615,6 @@
 					position={cfg.edge === 'bottom' ? 'top' : 'bottom'}
 					onpointerenter={cancelPreviewHide}
 					onpointerleave={() => schedulePreviewHide(tab.id)}
-					{@attach attachPreviewPopAnim}
 					{@attach attachPreviewPopover}
 				>
 					<button
