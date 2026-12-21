@@ -549,15 +549,16 @@ export function createBrowserWebAppsLauncherProvider(
 	return {
 		id: 'browser-webapps',
 		name: 'Web Apps & Handlers',
-		categories: ['web'],
+		categories: ['web', 'app'],
 		priority: 85,
 		search: (text: string, category?: string, signal?: AbortSignal): BrowserLauncherResult[] => {
 			if (signal?.aborted) return [];
-			if (category && category !== 'web') return [];
+			if (category && category !== 'web' && category !== 'app') return [];
 
 			const trimmed = String(text ?? '').trim();
 			const { scope, queryBody } = parseWebAppSearchScope(trimmed);
 			if (scope === 'builtin-browser-subscope') return [];
+			if (category === 'app' && scope === 'all' && queryBody.length < 2) return [];
 
 			const manifests = Array.isArray(browser.manifests) ? browser.manifests : [];
 			const out: BrowserLauncherResult[] = [];
