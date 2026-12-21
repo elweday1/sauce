@@ -1,90 +1,95 @@
-/* Corner Deck — Floating bottom-left (+ / media) & bottom-right (status → Control Center) pills */
+/* Corner Deck — Thin bottom-corner host sharing dock's glass & bar's native PillPopover.
+ * Uses valid GTK4 border-radius (`--shell-radius-xs`, 8px) for crisp concentric hover rects. */
 
-.cdeck-window {
-	background: transparent;
+window.cdeck-window {
+	background-color: transparent;
+	background-image: none;
+	border: none;
+	box-shadow: none;
 }
 
-.cdeck-row {
-	background: transparent;
+.cdeck-glass-surface {
+	padding: 4px;
+	border-radius: var(--shell-radius-card);
+	background-color: var(--shell-glass-bar);
+	background-image: var(--shell-glass-sheen);
+	border: 1px solid var(--shell-glass-border, var(--shell-border));
+	box-shadow: var(--shell-shadow-bar);
+	color: var(--shell-fg);
 }
 
-.cdeck-launcher-btn {
+button.cdeck-pill-btn,
+button.cdeck-pill-btn:focus {
+	min-width: 0;
+	min-height: 0;
+	padding: 0 9px;
+	border-radius: var(--shell-radius-xs, 8px);
+	background-color: transparent;
+	background-image: none;
+	border: none;
+	box-shadow: none;
+	color: var(--shell-fg);
+	transition: background-color var(--shell-dur-fast) var(--shell-ease-standard),
+		transform var(--shell-dur-micro) var(--shell-ease-standard);
+}
+
+button.cdeck-pill-btn:hover {
+	background-color: var(--shell-pill-hover-bg);
+}
+
+button.cdeck-pill-btn:active {
+	background-color: var(--shell-pill-active-bg);
+	transform: scale(0.97);
+}
+
+button.cdeck-launcher-hit {
+	padding: 0;
+}
+
+button.cdeck-compact-btn {
+	padding: 0 7px;
+}
+
+.cdeck-divider {
+	min-width: 1px;
+	background-color: var(--shell-glass-border, var(--shell-border));
+	margin: 7px 2px;
+	opacity: 0.65;
+}
+
+.cdeck-media-shell {
+	padding: 4px;
+}
+
+/* Strip bar-pill outer chrome inside the corner-deck glass card with crisp concentric hover */
+.cdeck-media-shell .shell-pill.media-pill {
+	min-height: 0;
+	padding: 0 8px 0 4px;
+	margin: 0;
+	border-radius: var(--shell-radius-xs, 8px);
+	background-color: transparent;
+	background-image: none;
+	border: none;
+	box-shadow: none;
+	transition: background-color var(--shell-dur-fast) var(--shell-ease-standard);
+}
+
+.cdeck-media-shell .shell-pill.media-pill:hover {
+	background-color: var(--shell-pill-hover-bg);
+}
+
+.cdeck-media-shell .shell-pill.media-pill:active {
+	background-color: var(--shell-pill-active-bg);
+}
+
+.cdeck-inner-transparent {
 	min-width: 0;
 	min-height: 0;
 	padding: 0;
-	border-radius: 999px;
-	background: var(--shell-surface-bg);
-	border: 1px solid var(--shell-border);
-	color: var(--shell-fg);
-	box-shadow: var(--shell-shadow-sm);
-	transition: background 140ms ease, transform 120ms ease;
-}
-
-.cdeck-launcher-btn:hover {
-	background: var(--shell-surface-hover);
-	transform: scale(1.04);
-}
-
-.cdeck-launcher-btn:active {
-	transform: scale(0.96);
-}
-
-.cdeck-pill {
-	border-radius: 999px;
-	background: var(--shell-surface-bg);
-	border: 1px solid var(--shell-border);
-	color: var(--shell-fg);
-	box-shadow: var(--shell-shadow-sm);
-	padding: 0 14px;
-}
-
-.cdeck-media-pill {
-	padding: 0 10px 0 6px;
-}
-
-.cdeck-media-art {
-	border-radius: 999px;
-}
-
-.cdeck-media-title {
-	font-size: 12px;
-	font-weight: 600;
-	color: var(--shell-fg);
-}
-
-.cdeck-media-artist {
-	font-size: 11px;
-	color: var(--shell-fg-muted);
-}
-
-.cdeck-icon-btn {
-	min-width: 26px;
-	min-height: 26px;
-	padding: 0;
-	border-radius: 999px;
-	background: transparent;
+	background-color: transparent;
+	background-image: none;
 	border: none;
-	color: var(--shell-fg);
-	transition: background 120ms ease;
-}
-
-.cdeck-icon-btn:hover {
-	background: var(--shell-surface-hover);
-}
-
-.cdeck-status-btn {
-	min-height: 0;
-	padding: 0 16px;
-	border-radius: 999px;
-	background: var(--shell-surface-bg);
-	border: 1px solid var(--shell-border);
-	color: var(--shell-fg);
-	box-shadow: var(--shell-shadow-sm);
-	transition: background 140ms ease;
-}
-
-.cdeck-status-btn:hover {
-	background: var(--shell-surface-hover);
+	box-shadow: none;
 }
 
 .cdeck-status-time {
@@ -92,12 +97,15 @@
 	font-weight: 700;
 	font-variant-numeric: tabular-nums;
 	color: var(--shell-fg);
+	line-height: 1.05;
 }
 
 .cdeck-status-date {
 	font-size: 10px;
+	font-weight: 500;
 	color: var(--shell-fg-muted);
 	font-variant-numeric: tabular-nums;
+	line-height: 1.05;
 }
 
 .cdeck-status-bat {
@@ -107,9 +115,14 @@
 	color: var(--shell-fg-muted);
 }
 
-.cdeck-notif-dot {
-	min-width: 6px;
-	min-height: 6px;
+.cdeck-notif-badge {
+	min-width: 15px;
+	min-height: 15px;
+	padding: 0 4px;
 	border-radius: 999px;
-	background: var(--shell-accent);
+	background-color: var(--shell-accent);
+	color: var(--shell-on-accent, #0b0e14);
+	font-size: 9px;
+	font-weight: 800;
+	font-variant-numeric: tabular-nums;
 }

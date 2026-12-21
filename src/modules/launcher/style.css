@@ -76,6 +76,40 @@ button.lnch-scrim {
 	transition: opacity var(--shell-dur-fade-out) var(--shell-ease-exit);
 }
 
+.lnch-dialog.start-menu {
+	border-radius: var(--shell-radius-card);
+	background-color: var(--shell-glass-bar);
+	background-image: var(--shell-glass-sheen);
+	border: 1px solid var(--shell-glass-border, var(--shell-border));
+	box-shadow: var(--shell-shadow-bar);
+	opacity: 1;
+	transition: none;
+}
+
+.lnch-dialog.start-menu.entered {
+	opacity: 1;
+}
+
+.lnch-dialog.start-menu.closing {
+	opacity: 1;
+	transition: none;
+}
+
+.lnch-search-row.lnch-search-morph {
+	padding: 0;
+}
+
+.lnch-morph-fields {
+	padding: 0 14px 0 0;
+	opacity: 0;
+	transition: opacity 90ms ease-out;
+}
+
+.lnch-morph-fields.revealed {
+	opacity: 1;
+	transition: opacity 130ms ease-out 30ms;
+}
+
 .reduce-motion .lnch-dialog,
 .reduce-motion .lnch-action-drawer,
 .reduce-motion .lnch-dd-popover,

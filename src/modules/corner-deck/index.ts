@@ -23,6 +23,50 @@ export function getCornerDeckContext(): ModuleContext<CornerDeckConfig> | null {
 	return activeCtx;
 }
 
+interface CompositorRulesLike {
+	getState?(): Promise<{ layer_rules?: Array<Record<string, any>> }>;
+	patchState?(patch: { layer_rules?: Array<Record<string, any>> }, opts?: { ephemeral?: boolean }): Promise<void>;
+	saveState?(): Promise<string>;
+}
+
+const NS_CDECK_LAUNCHER = '^shell-corner-deck-launcher$';
+const NS_CDECK_MEDIA = '^shell-corner-deck-media-pill$';
+
+async function syncCornerDeckLayerRules(ctx: ModuleContext<CornerDeckConfig>): Promise<void> {
+	const comp = ctx.useOptional<CompositorRulesLike>('compositor');
+	if (!comp?.getState || !comp?.patchState) return;
+	try {
+		const live = await comp.getState();
+		const current = Array.isArray(live?.layer_rules) ? live.layer_rules : [];
+		const existingLauncher = current.find((r) => r?.namespace === NS_CDECK_LAUNCHER);
+		const existingMedia = current.find((r) => r?.namespace === NS_CDECK_MEDIA);
+		const launcherOk =
+			existingLauncher?.open_animation_off === true &&
+			existingLauncher?.close_animation_off === true;
+		const mediaOk = existingMedia?.close_animation_off === true;
+		if (launcherOk && mediaOk) return;
+
+		const next = current.filter(
+			(r) => r?.namespace !== NS_CDECK_LAUNCHER && r?.namespace !== NS_CDECK_MEDIA
+		);
+		next.push({
+			...(existingLauncher ?? {}),
+			namespace: NS_CDECK_LAUNCHER,
+			open_animation_off: true,
+			close_animation_off: true
+		});
+		next.push({
+			...(existingMedia ?? {}),
+			namespace: NS_CDECK_MEDIA,
+			close_animation_off: true
+		});
+		await comp.patchState({ layer_rules: next }, { ephemeral: false });
+		await comp.saveState?.();
+	} catch (err) {
+		console.warn('[corner-deck] Failed to sync compositor layer rules:', err);
+	}
+}
+
 export const cornerDeckModule: ModuleBehavior<CornerDeckConfig> = {
 	surfaces: {
 		overlay: () => import('./CornerDeckSurface.svelte')
@@ -53,16 +97,16 @@ export const cornerDeckModule: ModuleBehavior<CornerDeckConfig> = {
 				description: 'Match height and margins to the app dock for one clean baseline.',
 				order: 10,
 				fields: [
-					owned.slider('height', 50, {
+					owned.slider('height', 64, {
 						label: 'Pill Height',
-						description: 'Height of the launcher button, media pill, and status capsule',
+						description: 'Height of the launcher button, media pill, and status capsule (match dock height)',
 						icon: 'height',
-						min: 36,
-						max: 72,
+						min: 40,
+						max: 84,
 						step: 2,
 						unit: 'px'
 					}),
-					owned.slider('marginBottom', 12, {
+					owned.slider('marginBottom', 4, {
 						label: 'Bottom Margin',
 						description: 'Gap from the bottom edge of the screen',
 						icon: 'vertical_align_bottom',
@@ -107,6 +151,7 @@ export const cornerDeckModule: ModuleBehavior<CornerDeckConfig> = {
 
 	start(ctx) {
 		activeCtx = ctx;
+		void syncCornerDeckLayerRules(ctx);
 		return () => {
 			if (activeCtx === ctx) activeCtx = null;
 		};

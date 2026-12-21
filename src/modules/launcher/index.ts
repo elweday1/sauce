@@ -33,6 +33,7 @@ export interface LauncherModuleConfig {
 	compactMode?: boolean;
 	showFooter?: boolean;
 	position?: 'center' | 'top' | 'bottom-left';
+	searchPosition?: 'auto' | 'top' | 'bottom';
 	width?: number;
 	height?: number;
 	escapeBehavior?: 'close_window' | 'navigate_back';
@@ -43,12 +44,20 @@ export interface LauncherModuleConfig {
 	'gnome-search'?: boolean;
 }
 
+export type LauncherPosition = 'center' | 'top' | 'bottom-left';
+
 export interface LauncherOverlayState {
 	open: boolean;
 	tab: LauncherTabId;
 	openSeq: number;
 	initialQuery?: string;
 	selectAll?: boolean;
+	positionOverride: LauncherPosition | null;
+}
+
+function normalizePosition(raw?: unknown): LauncherPosition | null {
+	if (raw === 'center' || raw === 'top' || raw === 'bottom-left') return raw;
+	return null;
 }
 
 export const LAUNCHER_TABS: ReadonlyArray<{
@@ -73,7 +82,8 @@ let state: LauncherOverlayState = {
 	tab: 'all',
 	openSeq: 0,
 	initialQuery: '',
-	selectAll: false
+	selectAll: false,
+	positionOverride: null
 };
 const listeners = new Set<(next: LauncherOverlayState) => void>();
 
@@ -150,7 +160,7 @@ function launchExternalLauncher(cmd: string | string[]): void {
 /** Opens the built-in launcher overlay OR delegates to configured external launcher. */
 export async function openLauncher(
 	category?: string,
-	opts?: { initialQuery?: string; selectAll?: boolean }
+	opts?: { initialQuery?: string; selectAll?: boolean; position?: LauncherPosition | null }
 ): Promise<{ open: boolean; external: boolean; tab: LauncherTabId }> {
 	const extCmd = getExternalLauncherCommand(activeCtx?.config);
 	const tab = normalizeLauncherTab(category);
@@ -160,7 +170,14 @@ export async function openLauncher(
 	}
 	const initialQuery = typeof opts?.initialQuery === 'string' ? opts.initialQuery : '';
 	const selectAll = Boolean(opts?.selectAll);
-	state = { open: true, tab, openSeq: state.openSeq + 1, initialQuery, selectAll };
+	state = {
+		open: true,
+		tab,
+		openSeq: state.openSeq + 1,
+		initialQuery,
+		selectAll,
+		positionOverride: opts?.position ?? null
+	};
 	notify();
 	return { open: true, external: false, tab };
 }
@@ -203,7 +220,8 @@ export function setLauncherTab(tab: LauncherTabId): void {
 
 /** Toggles the launcher overlay (or switches category if already open on a different tab). */
 export async function toggleLauncher(
-	category?: string
+	category?: string,
+	opts?: { position?: LauncherPosition | null }
 ): Promise<{ open: boolean; external: boolean; tab: LauncherTabId }> {
 	const extCmd = getExternalLauncherCommand(activeCtx?.config);
 	const targetTab = category !== undefined ? normalizeLauncherTab(category) : state.tab;
@@ -215,12 +233,57 @@ export async function toggleLauncher(
 		closeLauncher();
 		return { open: false, external: false, tab: state.tab };
 	}
-	return openLauncher(category ?? 'all');
+	return openLauncher(category ?? 'all', opts);
+}
+
+interface CompositorRulesLike {
+	getState?(): Promise<{ layer_rules?: Array<Record<string, any>> }>;
+	patchState?(patch: { layer_rules?: Array<Record<string, any>> }, opts?: { ephemeral?: boolean }): Promise<void>;
+	saveState?(): Promise<string>;
+}
+
+const NS_LAUNCHER = '^shell-launcher$';
+const NS_LAUNCHER_SCRIM = '^shell-launcher-scrim$';
+
+async function syncLauncherLayerRules(ctx: ModuleContext<LauncherModuleConfig>): Promise<void> {
+	const comp = ctx.useOptional<CompositorRulesLike>('compositor');
+	if (!comp?.getState || !comp?.patchState) return;
+	try {
+		const live = await comp.getState();
+		const current = Array.isArray(live?.layer_rules) ? live.layer_rules : [];
+		const existing = current.find((r) => r?.namespace === NS_LAUNCHER);
+		const existingScrim = current.find((r) => r?.namespace === NS_LAUNCHER_SCRIM);
+		const mainOk =
+			existing?.open_animation_off === true && existing?.close_animation_off === true;
+		const scrimOk =
+			existingScrim?.open_animation_off === true && existingScrim?.close_animation_off === true;
+		if (mainOk && scrimOk) return;
+		const next = current.filter(
+			(r) => r?.namespace !== NS_LAUNCHER && r?.namespace !== NS_LAUNCHER_SCRIM
+		);
+		next.push({
+			...(existing ?? {}),
+			namespace: NS_LAUNCHER,
+			open_animation_off: true,
+			close_animation_off: true
+		});
+		next.push({
+			...(existingScrim ?? {}),
+			namespace: NS_LAUNCHER_SCRIM,
+			open_animation_off: true,
+			close_animation_off: true
+		});
+		await comp.patchState({ layer_rules: next }, { ephemeral: false });
+		await comp.saveState?.();
+	} catch (err) {
+		console.warn('[launcher] Failed to sync compositor layer rules:', err);
+	}
 }
 
 export const launcherModule: ModuleBehavior<LauncherModuleConfig> = {
 	async start(ctx) {
 		activeCtx = ctx;
+		void syncLauncherLayerRules(ctx);
 		const override = ctx.useOptional<LauncherContract>('launcher');
 		const owned = override ? null : createUnifiedLauncher(ctx);
 		if (owned) {
@@ -254,14 +317,20 @@ export const launcherModule: ModuleBehavior<LauncherModuleConfig> = {
 				return;
 			}
 			if (payload && typeof payload === 'object') {
-				const p = payload as { category?: unknown; initialQuery?: unknown; selectAll?: unknown };
+				const p = payload as {
+					category?: unknown;
+					initialQuery?: unknown;
+					selectAll?: unknown;
+					position?: unknown;
+				};
 				const category = p.category !== undefined ? String(p.category ?? '') : undefined;
 				const initialQuery = typeof p.initialQuery === 'string' ? p.initialQuery : undefined;
 				const selectAll = typeof p.selectAll === 'boolean' ? p.selectAll : undefined;
+				const position = normalizePosition(p.position);
 				void openLauncher(
 					category,
-					initialQuery !== undefined || selectAll !== undefined
-						? { initialQuery, selectAll }
+					initialQuery !== undefined || selectAll !== undefined || position !== null
+						? { initialQuery, selectAll, position }
 						: undefined
 				);
 				return;
@@ -284,7 +353,11 @@ export const launcherModule: ModuleBehavior<LauncherModuleConfig> = {
 					: payload && typeof payload === 'object' && 'category' in payload
 						? String((payload as { category?: unknown }).category ?? '')
 						: undefined;
-			void toggleLauncher(category);
+			const position =
+				payload && typeof payload === 'object'
+					? normalizePosition((payload as { position?: unknown }).position)
+					: null;
+			void toggleLauncher(category, position !== null ? { position } : undefined);
 		});
 		const offGestureScrub = ctx.on<{
 			target?: string;
@@ -302,7 +375,14 @@ export const launcherModule: ModuleBehavior<LauncherModuleConfig> = {
 			offCloseAll();
 			offToggle();
 			offGestureScrub();
-			state = { open: false, tab: 'all', openSeq: 0, initialQuery: '', selectAll: false };
+			state = {
+				open: false,
+				tab: 'all',
+				openSeq: 0,
+				initialQuery: '',
+				selectAll: false,
+				positionOverride: null
+			};
 			listeners.clear();
 			activeController?.stop();
 			activeController = null;
@@ -378,6 +458,21 @@ export const launcherModule: ModuleBehavior<LauncherModuleConfig> = {
 							description: 'Placement of the launcher: top edge, centered, or bottom-left above the corner deck',
 							icon: 'align_vertical_center',
 							keywords: ['launcher', 'center', 'top', 'bottom', 'start', 'menu', 'position', 'alignment', 'placement', 'screen']
+						}
+					),
+					owned.select(
+						'searchPosition',
+						'auto',
+						[
+							{ value: 'auto', label: 'Auto (Bottom for Start Menu)' },
+							{ value: 'top', label: 'Top' },
+							{ value: 'bottom', label: 'Bottom' }
+						],
+						{
+							label: 'Search Input Position',
+							description: 'Place the launcher textbox at the top or bottom of the dialog',
+							icon: 'vertical_align_bottom',
+							keywords: ['launcher', 'search', 'input', 'textbox', 'bottom', 'top', 'start menu']
 						}
 					),
 					owned.slider('width', 770, {
@@ -461,9 +556,53 @@ export const launcherModule: ModuleBehavior<LauncherModuleConfig> = {
 		]
 	}),
 	ipc() {
+		const parseIpcArg = (
+			raw?: unknown
+		): { category?: string; position: LauncherPosition | null; initialQuery?: string; selectAll?: boolean } => {
+			if (!raw) return { position: null };
+			let obj: Record<string, unknown> | null = null;
+			if (typeof raw === 'string') {
+				const trimmed = raw.trim();
+				if (trimmed.startsWith('{')) {
+					try {
+						const parsed = JSON.parse(trimmed);
+						if (parsed && typeof parsed === 'object') obj = parsed as Record<string, unknown>;
+					} catch {
+						return { category: raw, position: null };
+					}
+				} else {
+					return { category: raw, position: null };
+				}
+			} else if (typeof raw === 'object') {
+				obj = raw as Record<string, unknown>;
+			}
+			if (!obj) return { position: null };
+			return {
+				category: obj.category !== undefined ? String(obj.category ?? '') : undefined,
+				position: normalizePosition(obj.position),
+				initialQuery:
+					typeof obj.initialQuery === 'string'
+						? obj.initialQuery
+						: typeof obj.query === 'string'
+							? obj.query
+							: undefined,
+				selectAll: typeof obj.selectAll === 'boolean' ? obj.selectAll : undefined
+			};
+		};
 		return {
-			toggle: (category?: string) => toggleLauncher(category),
-			open: (category?: string) => openLauncher(category),
+			toggle: (arg?: unknown) => {
+				const { category, position } = parseIpcArg(arg);
+				return toggleLauncher(category, position !== null ? { position } : undefined);
+			},
+			open: (arg?: unknown) => {
+				const { category, position, initialQuery, selectAll } = parseIpcArg(arg);
+				return openLauncher(
+					category,
+					initialQuery !== undefined || selectAll !== undefined || position !== null
+						? { initialQuery, selectAll, position }
+						: undefined
+				);
+			},
 			omnibox: () => openBrowserOmnibox(),
 			'reopen-tab': (sessionId?: string) => reopenBrowserTab(sessionId),
 			reopenTab: (sessionId?: string) => reopenBrowserTab(sessionId),

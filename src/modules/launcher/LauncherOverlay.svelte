@@ -17,7 +17,7 @@
 	import type { InputModeContract } from './deps.types.ts';
 	import { clipboard, monitors, scheduleIdle } from '#sys/desktop';
 	import { announce, focusTrap } from '#ui/a11y';
-	import { isReducedMotion, scaleDuration } from '#ui/motion';
+	import { isReducedMotion, onFrame, scaleDuration } from '#ui/motion';
 	import { setup } from '#ui/surface';
 	import { blurTarget } from '#ui/theme';
 	import type { ModuleContext } from '#host';
@@ -143,13 +143,71 @@
 	);
 	const showFooter = $derived(typeof liveCfg.showFooter === 'boolean' ? liveCfg.showFooter : false);
 	const screenPosition = $derived<'center' | 'top' | 'bottom-left'>(
-		liveCfg.position === 'center'
-			? 'center'
-			: liveCfg.position === 'bottom-left'
-				? 'bottom-left'
-				: 'top'
+		overlayState.positionOverride ??
+			(liveCfg.position === 'center'
+				? 'center'
+				: liveCfg.position === 'bottom-left'
+					? 'bottom-left'
+					: 'top')
 	);
 	const isStartMenu = $derived(screenPosition === 'bottom-left');
+	const searchBarBottom = $derived(
+		liveCfg.searchPosition === 'bottom'
+			? true
+			: liveCfg.searchPosition === 'top'
+				? false
+				: isStartMenu
+	);
+
+	const cornerDeckCfg = $derived.by(() => {
+		void settingsRev;
+		return resolvedCtx?.getActiveModules?.().find((m) => m.id === 'corner-deck')?.config as
+			| { height?: number; marginBottom?: number; marginSide?: number }
+			| undefined;
+	});
+	const startBtnSize = $derived(Number(cornerDeckCfg?.height ?? 46));
+	const startInnerSize = $derived(Math.max(36, startBtnSize - 2));
+	const startMarginLeft = $derived(Number(cornerDeckCfg?.marginSide ?? 16));
+	const startMarginBottom = $derived(Number(cornerDeckCfg?.marginBottom ?? 0));
+
+	// Native 2-stage GTK4 Revealer choreography for bottom-left start menu:
+	// 1. Search bar slides purely rightward from the 46x46 button.
+	// 2. Results body slides upward at full width (and collapses cleanly before shrinking on close).
+	let startBarRevealed = $state(false);
+	let startBodyMounted = $state(false);
+	let startBodyRevealed = $state(false);
+	let startScrimReady = $state(false);
+	let closingFromExpanded = $state(false);
+	let startChoreoTimer: ReturnType<typeof setTimeout> | null = null;
+	let startScrimTimer: ReturnType<typeof setTimeout> | null = null;
+	let startRevealFrameCancel: (() => void) | null = null;
+	let deferredRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+
+	function clearStartScrimTimer() {
+		if (startScrimTimer) {
+			clearTimeout(startScrimTimer);
+			startScrimTimer = null;
+		}
+	}
+
+	function clearDeferredRefreshTimer() {
+		if (deferredRefreshTimer) {
+			clearTimeout(deferredRefreshTimer);
+			deferredRefreshTimer = null;
+		}
+	}
+
+	function clearStartChoreoTimer() {
+		if (startRevealFrameCancel) {
+			startRevealFrameCancel();
+			startRevealFrameCancel = null;
+		}
+		if (startChoreoTimer) {
+			clearTimeout(startChoreoTimer);
+			startChoreoTimer = null;
+		}
+		clearStartScrimTimer();
+	}
 	const escapeBehavior = $derived<'close_window' | 'navigate_back'>(
 		liveCfg.escapeBehavior === 'navigate_back'
 			? 'navigate_back'
@@ -184,6 +242,8 @@
 		}
 		return Math.max(320, Math.min(targetW, monWidth - 32));
 	});
+	const startDialogWidth = $derived(Math.max(360, Math.round(dialogWidth * 0.8)));
+	const activeDialogWidth = $derived(isStartMenu ? startDialogWidth : dialogWidth);
 
 	const expandedHeight = $derived.by(() => {
 		const cfgH = Number(liveCfg.height);
@@ -346,6 +406,34 @@
 			!pendingArgsItem &&
 			!activeToast
 	);
+	const showExpandedBody = $derived(isStartMenu ? startBodyRevealed : !isCompacted);
+
+	$effect(() => {
+		if (!isStartMenu || !isOpen || !startBarRevealed) return;
+		const compacted = isCompacted;
+		untrack(() => {
+			if (!compacted) {
+				if (startChoreoTimer && !startBodyMounted) return;
+				clearStartChoreoTimer();
+				if (!startBodyMounted) {
+					startBodyMounted = true;
+					queueMicrotask(() => {
+						if (isOpen && !isCompacted) startBodyRevealed = true;
+					});
+				} else {
+					startBodyRevealed = true;
+				}
+			} else {
+				startBodyRevealed = false;
+				if (startBodyMounted && !startChoreoTimer) {
+					startChoreoTimer = setTimeout(() => {
+						startChoreoTimer = null;
+						if (isCompacted) startBodyMounted = false;
+					}, scaleDuration(130));
+				}
+			}
+		});
+	});
 
 	const activeAssetDir = $derived(activeFrame?.assetDir);
 
@@ -705,14 +793,67 @@
 			enterDurationMs: 185,
 			exitDurationMs: 165,
 			blurFadeMs: 125,
+			getSkipAlphaFade: () => isStartMenu,
+			getExitDurationMs: () => (isStartMenu ? (closingFromExpanded ? 290 : 185) : 165),
 			spring: {
 				fromY: 16,
 				exitY: 10,
-				enterDurationSec: 0.30,
-				enterBounce: 0.20,
-				exitDurationSec: 0.16
+				// In bottom-left start-menu mode, disable vertical slide/scale so native slide-right owns the motion cleanly.
+				getMorphFrom: () => (isStartMenu ? { scaleX: 1, scaleY: 1, originX: 0, originY: 0 } : null),
+				enterDurationSec: 0.24,
+				enterBounce: 0.14,
+				exitDurationSec: 0.15
 			},
 			onEntered: () => {
+				if (isStartMenu) {
+					resolvedCtx?.emit('launcher:surface', { visible: true });
+					if (isReducedMotion()) {
+						startBarRevealed = true;
+						startScrimReady = true;
+						if (!isCompacted) {
+							startBodyMounted = true;
+							startBodyRevealed = true;
+						}
+					} else {
+						if (startRevealFrameCancel) {
+							startRevealFrameCancel();
+							startRevealFrameCancel = null;
+						}
+						// Prime 3 swapchain frames while sitting pixel-identical over the 46x46 button
+						// so Mesa buffers are warm before the rightward GtkRevealer clock begins.
+						let primed = 0;
+						startRevealFrameCancel = onFrame(dialogWidget ?? null, () => {
+							if (!isOpen) {
+								startRevealFrameCancel = null;
+								return false;
+							}
+							primed += 1;
+							if (primed < 3) {
+								dialogWidget?.queue_draw?.();
+								return true;
+							}
+							startRevealFrameCancel = null;
+							startBarRevealed = true;
+							clearStartChoreoTimer();
+							startScrimTimer = setTimeout(() => {
+								startScrimTimer = null;
+								if (isOpen && isStartMenu) startScrimReady = true;
+							}, scaleDuration(240));
+							if (!isCompacted) {
+								startChoreoTimer = setTimeout(() => {
+									startChoreoTimer = null;
+									if (isOpen && !isCompacted) {
+										startBodyMounted = true;
+										queueMicrotask(() => {
+											if (isOpen && !isCompacted) startBodyRevealed = true;
+										});
+									}
+								}, scaleDuration(110));
+							}
+							return false;
+						});
+					}
+				}
 				searchWidget?.grab_focus?.();
 				if (
 					initialSelectionEligible &&
@@ -722,9 +863,22 @@
 				) {
 					searchWidget?.select_region?.(0, -1);
 				}
-				if (dialogWidget) announce(dialogWidget, 'Launcher opened', 'medium');
+				if (dialogWidget) {
+					scheduleIdle(() => {
+						if (isOpen && dialogWidget) announce(dialogWidget, 'Launcher opened', 'medium');
+					});
+				}
 			},
 			onHidden: () => {
+				clearStartChoreoTimer();
+				clearStartScrimTimer();
+				clearDeferredRefreshTimer();
+				resolvedCtx?.emit('launcher:surface', { visible: false });
+				startBarRevealed = false;
+				startBodyRevealed = false;
+				startBodyMounted = false;
+				startScrimReady = false;
+				closingFromExpanded = false;
 				results = [];
 				expandedFromCompact = false;
 				initialSelectionEligible = false;
@@ -748,7 +902,15 @@
 		untrack(() => {
 			if (open) {
 				tabMemory.clear();
-				controller?.refreshAll();
+				clearDeferredRefreshTimer();
+				deferredRefreshTimer = setTimeout(() => {
+					deferredRefreshTimer = null;
+					if (isOpen) {
+						scheduleIdle(() => {
+							if (isOpen) controller?.refreshAll();
+						});
+					}
+				}, isStartMenu ? scaleDuration(260) : scaleDuration(200));
 				const initialQuery = overlayState.initialQuery ?? '';
 				query = initialQuery;
 				viewSearchText = '';
@@ -762,6 +924,14 @@
 				pendingArgsItem = null;
 				pendingArgs = {};
 				syncSearchEntry(initialQuery);
+				clearStartChoreoTimer();
+				closingFromExpanded = false;
+				if (isStartMenu && !windowVisible) {
+					startBarRevealed = false;
+					startBodyRevealed = false;
+					startBodyMounted = false;
+					startScrimReady = false;
+				}
 				modalTransition.syncOpen(true);
 				// Focus search entry immediately so keystrokes typed during the entrance glide are never lost
 				queueMicrotask(() => {
@@ -795,6 +965,25 @@
 					results = [];
 					expandedFromCompact = false;
 				}
+				clearStartChoreoTimer();
+				clearStartScrimTimer();
+				clearDeferredRefreshTimer();
+				startScrimReady = false;
+				if (isStartMenu && windowVisible) {
+					const wasExpanded = startBodyMounted || startBodyRevealed || !isCompacted;
+					closingFromExpanded = wasExpanded;
+					if (wasExpanded) {
+						startBodyRevealed = false;
+						startChoreoTimer = setTimeout(() => {
+							startChoreoTimer = null;
+							startBodyMounted = false;
+							startBarRevealed = false;
+						}, scaleDuration(105));
+					} else {
+						startBodyMounted = false;
+						startBarRevealed = false;
+					}
+				}
 				modalTransition.syncOpen(false);
 			}
 		});
@@ -810,6 +999,10 @@
 				clearTimeout(throttleTimer);
 				throttleTimer = null;
 			}
+			clearStartChoreoTimer();
+			clearStartScrimTimer();
+			clearDeferredRefreshTimer();
+			resolvedCtx?.emit('launcher:surface', { visible: false });
 			modalTransition.dispose();
 		};
 	});
@@ -1681,10 +1874,36 @@
 </script>
 
 {#if windowVisible}
+{#if isStartMenu && startScrimReady}
+<window
+	class="lnch-window lnch-scrim-window no-blur"
+	layer="top"
+	anchor={['top', 'bottom', 'left', 'right']}
+	exclusivity="ignore"
+	keymode="none"
+	namespace="shell-launcher-scrim"
+	{monitor}
+	visible={true}
+	title="Launcher Scrim"
+>
+	<button
+		class="lnch-scrim"
+		hexpand={true}
+		vexpand={true}
+		focusable={false}
+		aria-label="Dismiss launcher"
+		onclick={() => closeLauncher()}
+	>
+		<box hexpand={true} vexpand={true} />
+	</button>
+</window>
+{/if}
 <window
 	class="lnch-window"
 	layer="overlay"
-	anchor={['top', 'bottom', 'left', 'right']}
+	anchor={isStartMenu ? ['bottom', 'left'] : ['top', 'bottom', 'left', 'right']}
+	layer-margin-left={isStartMenu ? startMarginLeft : 0}
+	layer-margin-bottom={isStartMenu ? startMarginBottom : 0}
 	exclusivity="ignore"
 	keymode={isOpen ? 'exclusive' : 'none'}
 	namespace="shell-launcher"
@@ -1696,16 +1915,23 @@
 	onkeydown={handleKeyDown}
 >
 	<overlay hexpand={true} vexpand={true}>
-		<button
-			class="lnch-scrim"
-			hexpand={true}
-			vexpand={true}
-			focusable={false}
-			aria-label="Dismiss launcher"
-			onclick={() => closeLauncher()}
-		>
-			<box hexpand={true} vexpand={true} />
-		</button>
+		{#if isStartMenu}
+			<box
+				width-request={startDialogWidth}
+				height-request={startBodyMounted ? expandedHeight : startBtnSize}
+			/>
+		{:else}
+			<button
+				class="lnch-scrim"
+				hexpand={true}
+				vexpand={true}
+				focusable={false}
+				aria-label="Dismiss launcher"
+				onclick={() => closeLauncher()}
+			>
+				<box hexpand={true} vexpand={true} />
+			</button>
+		{/if}
 
 		<fixed
 			type="overlay"
@@ -1713,8 +1939,8 @@
 			halign={isStartMenu ? 'start' : 'center'}
 			valign={screenPosition === 'center' ? 'center' : isStartMenu ? 'end' : 'start'}
 			margin-top={screenPosition === 'center' || isStartMenu ? 0 : isTablet ? 40 : 120}
-			margin-left={isStartMenu ? 16 : 0}
-			margin-bottom={isStartMenu ? 74 : 0}
+			margin-start={0}
+			margin-bottom={0}
 			{@attach modalTransition.attachStage}
 		>
 		<box
@@ -1724,9 +1950,10 @@
 			class:closing={closing}
 			class:tablet-mode={isTablet}
 			class:start-menu={isStartMenu}
+			overflow={isStartMenu ? 'hidden' : 'visible'}
 			orientation="vertical"
 			spacing={0}
-			width-request={dialogWidth}
+			width-request={isStartMenu ? -1 : dialogWidth}
 			onpointermovecapture={handleDialogPointerMove}
 			{@attach modalTransition.attachDialog}
 			{@attach setup((w) => {
@@ -1735,42 +1962,37 @@
 					dialogWidget = null;
 				};
 			})}
-			{@attach blurTarget('modal')}
+			{@attach blurTarget(isStartMenu ? 'bar' : 'modal')}
 			{@attach focusTrap({ active: () => isOpen })}
 		>
-			<!-- Vicinae 60px Flush Search Bar -->
-			<box
-				class="lnch-search-row"
-				orientation="horizontal"
-				spacing={10}
-				height-request={60}
-				valign="center"
-			>
-				{#if activeFrame}
-					<button
-						class="lnch-icon-btn"
-						tooltip="Back"
-						aria-label="Back"
-						valign="center"
-						halign="center"
-						width-request={28}
-						height-request={28}
-						onclick={() => {
-							if (activeFrame.source === 'extension' && activeFrame.sessionId) {
-								controller?.extensionRuntime.popSession(activeFrame.sessionId);
-							} else {
-								controller?.popFrame();
-							}
-						}}
-					>
-						<MatIcon name="arrow_back" size={18} />
-					</button>
-				{/if}
+			<!-- Vicinae 60px Flush Search Bar (Top or Bottom, configurable) -->
+			{#snippet searchBackButton()}
+				<button
+					class="lnch-icon-btn"
+					tooltip="Back"
+					aria-label="Back"
+					valign="center"
+					halign="center"
+					width-request={28}
+					height-request={28}
+					onclick={() => {
+						if (activeFrame?.source === 'extension' && activeFrame.sessionId) {
+							controller?.extensionRuntime.popSession(activeFrame.sessionId);
+						} else {
+							controller?.popFrame();
+						}
+					}}
+				>
+					<MatIcon name="arrow_back" size={18} />
+				</button>
+			{/snippet}
 
+			{#snippet searchFields()}
 				{#if showSearchBar}
 					<entry
 						class="lnch-input"
 						aria-label={searchPlaceholder}
+						width-chars={isStartMenu ? 1 : -1}
 						{@attach setup((w) => {
 							searchWidget = w;
 							syncSearchEntry(activeFrame ? viewSearchText : query);
@@ -1783,6 +2005,8 @@
 							) {
 								w.grab_focus?.();
 								w.select_region?.(0, -1);
+							} else if (isOpen) {
+								focusSearchWithoutSelecting();
 							}
 							return () => {
 								searchWidget = null;
@@ -1859,7 +2083,86 @@
 						</box>
 					</button>
 				{/if}
-			</box>
+			{/snippet}
+
+			{#snippet searchBarRow()}
+				{#if isStartMenu}
+					<overlay
+						class="lnch-search-row lnch-search-morph"
+						height-request={startInnerSize}
+						overflow="hidden"
+					>
+						<!-- Base sizing child: fixed lead + native C GtkRevealer wrapping an EMPTY spacer box (0 widgets to map on reveal!) -->
+						<box orientation="horizontal" spacing={0} height-request={startInnerSize} valign="center">
+							<box width-request={startInnerSize} height-request={startInnerSize} />
+							<revealer
+								transition-type="slide-left"
+								transition-duration={scaleDuration(isOpen ? 200 : 165)}
+								reveal-child={startBarRevealed}
+								valign="center"
+							>
+								<box
+									width-request={Math.max(160, startDialogWidth - startBtnSize)}
+									height-request={startInnerSize}
+								/>
+							</revealer>
+						</box>
+
+						<!-- Overlay 1: stationary search/back icon -->
+						<box
+							type="overlay"
+							class="lnch-morph-lead"
+							width-request={startInnerSize}
+							height-request={startInnerSize}
+							halign="start"
+							valign="center"
+						>
+							{#if activeFrame}
+								<box hexpand={true} vexpand={true} halign="center" valign="center">
+									{@render searchBackButton()}
+								</box>
+							{:else}
+								<box hexpand={true} vexpand={true} halign="center" valign="center">
+									<MatIcon name="search" size={19} />
+								</box>
+							{/if}
+						</box>
+
+						<!-- Overlay 2: already-mapped, already-focused, already-shaped search fields clipped cleanly by overflow="hidden" -->
+						<box
+							type="overlay"
+							class="lnch-morph-fields"
+							class:revealed={startBarRevealed}
+							orientation="horizontal"
+							spacing={10}
+							halign="start"
+							valign="center"
+							width-request={Math.max(160, startDialogWidth - startBtnSize)}
+							margin-start={startInnerSize}
+							can-target={startBarRevealed}
+						>
+							{@render searchFields()}
+						</box>
+					</overlay>
+				{:else}
+					<box
+						class="lnch-search-row"
+						orientation="horizontal"
+						spacing={10}
+						height-request={searchBarBottom ? 46 : 60}
+						valign="center"
+					>
+						{#if activeFrame}
+							{@render searchBackButton()}
+						{/if}
+						{@render searchFields()}
+					</box>
+				{/if}
+			{/snippet}
+
+			{#if !searchBarBottom}
+				{@render searchBarRow()}
+			{/if}
 
 			<!-- Inline Command Arguments Bar (Vicinae ArgCompleter) -->
 			{#if pendingArgsItem?.arguments}
@@ -1888,10 +2191,11 @@
 				</box>
 			{/if}
 
+			{#if !isStartMenu || startBodyMounted}
 			<revealer
-				transition-type="slide-down"
-				transition-duration={isCompacted ? 0 : scaleDuration(130)}
-				reveal-child={!isCompacted}
+				transition-type={searchBarBottom ? 'slide-up' : 'slide-down'}
+				transition-duration={scaleDuration(isOpen ? 160 : 100)}
+				reveal-child={showExpandedBody}
 				hexpand={true}
 			>
 				<overlay hexpand={true} overflow="hidden">
@@ -1909,7 +2213,7 @@
 				<box class="lnch-content" orientation="horizontal" spacing={0} hexpand={true} vexpand={true}>
 					{#if !activeFrame}
 						<!-- VICINAE ROOT SEARCH LIST (with optional Split-Pane IR Detail Preview) -->
-						{@const rootListWidth = Math.min(330, Math.round(dialogWidth * 0.43))}
+						{@const rootListWidth = Math.min(330, Math.round(activeDialogWidth * 0.43))}
 						<box orientation="horizontal" spacing={0} hexpand={true} vexpand={true}>
 							<scrolledwindow
 								class="lnch-results-scroll"
@@ -2534,6 +2838,11 @@
 					</revealer>
 				</overlay>
 			</revealer>
+			{/if}
+
+			{#if searchBarBottom}
+				{@render searchBarRow()}
+			{/if}
 		</box>
 		</fixed>
 
@@ -2582,9 +2891,9 @@
 				halign={isStartMenu ? 'start' : 'center'}
 				valign={screenPosition === 'center' ? 'center' : isStartMenu ? 'end' : 'start'}
 				margin-top={screenPosition === 'center' || isStartMenu ? 0 : isTablet ? 40 : 120}
-				margin-left={isStartMenu ? 16 : 0}
-				margin-bottom={isStartMenu ? 74 : 0}
-				width-request={dialogWidth}
+				margin-start={0}
+				margin-bottom={0}
+				width-request={activeDialogWidth}
 				height-request={expandedHeight}
 			>
 				<box

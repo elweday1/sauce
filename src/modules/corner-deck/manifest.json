@@ -14,6 +14,7 @@
       "audio",
       "battery",
       "notifications",
+      "tray",
       "input-mode",
       "compositor"
     ]
