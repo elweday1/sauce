@@ -80,6 +80,9 @@ export class MagneticDockWave {
 	private targetsDirty = false;
 	private disposed = false;
 
+	private draggedKey: string | null = null;
+	private draggedUnpinHint = false;
+
 	setDragState(
 		draggedKey: string | null,
 		dx: number,
@@ -89,11 +92,20 @@ export class MagneticDockWave {
 	): void {
 		if (this.disposed) return;
 		const isVert = this.position === 'left' || this.position === 'right';
+		this.draggedKey = draggedKey;
+		this.draggedUnpinHint = unpinHint;
 		if (!draggedKey) {
 			for (const item of this.items.values()) {
 				item.dragXTarget = 0;
 				item.dragYTarget = 0;
+				item.dragX.value = 0;
+				item.dragX.velocity = 0;
+				item.dragY.value = 0;
+				item.dragY.velocity = 0;
 				item.dragImmediate = false;
+			}
+			if (this.inside) {
+				this.targetsDirty = true;
 			}
 			this.ensureTick();
 			return;
@@ -264,10 +276,20 @@ export class MagneticDockWave {
 				const vh = (typeof item.visual?.get_height === 'function' ? item.visual.get_height() : 0) || 44;
 				const baseSize = isVert ? vh : vw;
 
-				const dist = Math.abs(center - this.pointerMain);
+				const dist =
+					item.key === this.draggedKey
+						? 0
+						: Math.abs(center - this.pointerMain);
 				const bell =
-					dist < MAG_RADIUS ? Math.pow(Math.cos((dist / MAG_RADIUS) * Math.PI * 0.5), 2) : 0;
-				item.scaleTarget = 1 + bell * MAX_EXTRA_SCALE;
+					item.key === this.draggedKey && this.draggedUnpinHint
+						? 0
+						: dist < MAG_RADIUS
+							? Math.pow(Math.cos((dist / MAG_RADIUS) * Math.PI * 0.5), 2)
+							: 0;
+				item.scaleTarget =
+					item.key === this.draggedKey && this.draggedUnpinHint
+						? 0.92
+						: 1 + bell * MAX_EXTRA_SCALE;
 				item.liftTarget = bell * 6.0;
 				item.spreadTarget = 0;
 				measured.push({ item, center, baseSize });
