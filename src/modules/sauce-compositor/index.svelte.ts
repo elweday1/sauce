@@ -930,23 +930,151 @@ export class SauceCompositorProvider implements CompositorContract {
 			retain: true,
 			singleton: true
 		});
+		const regOptics = ctx.register?.<Record<string, unknown>>('compositor:optics', {
+			retain: true,
+			singleton: true
+		});
 
 		let activeBlurKernel = 'default';
 		regBlurKernel?.(blurKernelPresetsPayload(activeBlurKernel));
 
+		const readOptics = () => {
+			const s = this.#liveState as Record<string, any> | null;
+			const borderWidth =
+				typeof s?.layout?.border_width === 'number' ? s.layout.border_width : 2;
+			const rules: any[] = Array.isArray(s?.window_rules) ? s.window_rules : [];
+			const mainRule = rules.find(
+				(r) =>
+					!r?.app_id &&
+					!r?.title &&
+					typeof r?.corner_radius === 'number' &&
+					r?.surface_shader?.enabled
+			);
+			const cornerRadius =
+				typeof mainRule?.corner_radius === 'number' ? mainRule.corner_radius : 16;
+			const glossStrength =
+				typeof mainRule?.surface_shader?.uniforms?.strength?.Float === 'number'
+					? mainRule.surface_shader.uniforms.strength.Float
+					: 0.24;
+			return {
+				borderWidth,
+				cornerRadius,
+				glossStrength,
+				hasSurfaceShader: Boolean(mainRule?.surface_shader)
+			};
+		};
+		regOptics?.(readOptics());
+
 		this.#emitInput = regInput ? (v) => regInput(v) : null;
 		this.#emitKeybinds = regKeybinds ? (v) => regKeybinds(v) : null;
-		this.#emitLiveState = regState ? (v) => regState(v) : null;
+		this.#emitLiveState = regState
+			? (v) => {
+					regState(v);
+					regOptics?.(readOptics());
+				}
+			: null;
 
 		this.#scope.add(() => {
 			regInput?.dispose();
 			regKeybinds?.dispose();
 			regState?.dispose();
 			regBlurKernel?.dispose();
+			regOptics?.dispose();
 			this.#emitInput = null;
 			this.#emitKeybinds = null;
 			this.#emitLiveState = null;
 		});
+
+		this.#scope.add(
+			ctx.on<{ borderWidth?: number; cornerRadius?: number; glossStrength?: number }>(
+				'compositor:set-optics',
+				(payload) => {
+					if (!this.#started || !payload || typeof payload !== 'object') return;
+					void (async () => {
+						try {
+							const state = (this.#liveState ?? (await this.getState())) as Record<
+								string,
+								any
+							>;
+							const patch: Record<string, any> = {};
+							if (
+								typeof payload.borderWidth === 'number' &&
+								Number.isFinite(payload.borderWidth)
+							) {
+								patch.layout = {
+									...(state.layout ?? {}),
+									border_width: Math.max(0, Math.min(8, payload.borderWidth))
+								};
+							}
+							if (
+								typeof payload.cornerRadius === 'number' ||
+								typeof payload.glossStrength === 'number'
+							) {
+								const rules: any[] = Array.isArray(state.window_rules)
+									? state.window_rules.map((r: any) => ({ ...r }))
+									: [];
+								const idx = rules.findIndex(
+									(r) =>
+										!r?.app_id &&
+										!r?.title &&
+										typeof r?.corner_radius === 'number' &&
+										r?.surface_shader?.enabled
+								);
+								if (idx >= 0) {
+									const nextRule = { ...rules[idx] };
+									if (
+										typeof payload.cornerRadius === 'number' &&
+										Number.isFinite(payload.cornerRadius)
+									) {
+										nextRule.corner_radius = Math.max(
+											0,
+											Math.min(32, payload.cornerRadius)
+										);
+									}
+									if (
+										typeof payload.glossStrength === 'number' &&
+										Number.isFinite(payload.glossStrength) &&
+										nextRule.surface_shader
+									) {
+										nextRule.surface_shader = {
+											...nextRule.surface_shader,
+											uniforms: {
+												...(nextRule.surface_shader.uniforms ?? {}),
+												strength: {
+													Float: Math.max(
+														0,
+														Math.min(1, payload.glossStrength)
+													)
+												}
+											}
+										};
+									}
+									rules[idx] = nextRule;
+									patch.window_rules = rules;
+								}
+							}
+							if (Object.keys(patch).length === 0) return;
+							await this.patchState(patch as StatePatch, { ephemeral: false });
+							await this.saveState();
+							regOptics?.({
+								...readOptics(),
+								...(typeof payload.borderWidth === 'number'
+									? { borderWidth: Math.max(0, Math.min(8, payload.borderWidth)) }
+									: {}),
+								...(typeof payload.cornerRadius === 'number'
+									? { cornerRadius: Math.max(0, Math.min(32, payload.cornerRadius)) }
+									: {}),
+								...(typeof payload.glossStrength === 'number'
+									? { glossStrength: Math.max(0, Math.min(1, payload.glossStrength)) }
+									: {})
+							});
+						} catch {
+							// ignore transient IPC failures
+						}
+					})();
+				}
+			)
+		);
 
 		this.#scope.add(
 			ctx.on<{ preset?: string }>('compositor:set-blur-kernel', (payload) => {

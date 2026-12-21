@@ -237,6 +237,35 @@
 		blurKernelPending = null;
 	});
 
+	interface CompositorOpticsState {
+		borderWidth?: number;
+		cornerRadius?: number;
+		glossStrength?: number;
+		hasSurfaceShader?: boolean;
+	}
+	const opticsStore = createRetainedValue<CompositorOpticsState>(
+		untrack(() => host),
+		'compositor:optics',
+		{}
+	);
+	const optics = $derived(opticsStore.value);
+	let opticsPreview = $state<Partial<CompositorOpticsState>>({});
+	const opticsBorderWidth = $derived(opticsPreview.borderWidth ?? optics?.borderWidth ?? 2);
+	const opticsCornerRadius = $derived(opticsPreview.cornerRadius ?? optics?.cornerRadius ?? 16);
+	const opticsGlossStrength = $derived(
+		opticsPreview.glossStrength ?? optics?.glossStrength ?? 0.24
+	);
+	function commitOptics(patch: Partial<CompositorOpticsState>): void {
+		opticsPreview = { ...opticsPreview, ...patch };
+		host.emit('compositor:set-optics', patch);
+	}
+	$effect(() => {
+		void optics?.borderWidth;
+		void optics?.cornerRadius;
+		void optics?.glossStrength;
+		opticsPreview = {};
+	});
+
 	// ---------------------------------------------------------------------------
 	// IPC plumbing (serialized patches, out-of-order-safe refresh)
 	// ---------------------------------------------------------------------------
@@ -1857,6 +1886,68 @@
 					disabled={!isGlass || !matBlur}
 					onchange={changeBlurKernel}
 				/>
+			{/if}
+
+			<SettingRow
+				title="Window Corner Radius"
+				description={`${Math.round(opticsCornerRadius)} px (live compositor SDF)`}
+				icon="rounded_corner"
+			>
+				<box width-request={190}>
+					<Slider
+						value={opticsCornerRadius}
+						min={0}
+						max={32}
+						step={1}
+						size="sm"
+						label="Window Corner Radius"
+						valueText={`${Math.round(opticsCornerRadius)} px`}
+						oninput={(v) => (opticsPreview = { ...opticsPreview, cornerRadius: v })}
+						onchange={(v) => commitOptics({ cornerRadius: Math.round(v) })}
+					/>
+				</box>
+			</SettingRow>
+
+			<SettingRow
+				title="Border Width"
+				description={`${opticsBorderWidth.toFixed(1)} px (single-pass SDF ring)`}
+				icon="border_outer"
+			>
+				<box width-request={190}>
+					<Slider
+						value={opticsBorderWidth}
+						min={0}
+						max={6}
+						step={0.5}
+						size="sm"
+						label="Border Width"
+						valueText={`${opticsBorderWidth.toFixed(1)} px`}
+						oninput={(v) => (opticsPreview = { ...opticsPreview, borderWidth: v })}
+						onchange={(v) => commitOptics({ borderWidth: v })}
+					/>
+				</box>
+			</SettingRow>
+
+			{#if optics?.hasSurfaceShader}
+				<SettingRow
+					title="Surface Gloss"
+					description={`${Math.round(opticsGlossStrength * 100)}% (live shader uniform)`}
+					icon="flare"
+				>
+					<box width-request={190}>
+						<Slider
+							value={opticsGlossStrength}
+							min={0}
+							max={0.6}
+							step={0.02}
+							size="sm"
+							label="Surface Gloss"
+							valueText={`${Math.round(opticsGlossStrength * 100)}%`}
+							oninput={(v) => (opticsPreview = { ...opticsPreview, glossStrength: v })}
+							onchange={(v) => commitOptics({ glossStrength: v })}
+						/>
+					</box>
+				</SettingRow>
 			{/if}
 
 			{@render sliderRow({
