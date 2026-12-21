@@ -15,6 +15,7 @@
 	 *   `rovingTabIndex({ orientation: 'vertical' })`, Escape dismiss, auto-focus first item.
 	 * - Pairs with `contextMenuTrigger(() => api)` for touch `longPress` + right-click triggers.
 	 */
+	import { tick } from 'svelte';
 	import {
 		animatePopover,
 		collectFocusableChildren,
@@ -61,12 +62,12 @@
 		if (list.length === 0) return;
 		isOpen = true;
 		if (pop) {
-			queueMicrotask(() => {
+			void tick().then(() => {
 				if (isOpen && pop) {
 					try {
 						pop.popup?.();
-					} catch {
-						// ignore if unparented before tick
+					} catch (err) {
+						console.warn('[ContextMenu] pop.popup() failed:', err);
 					}
 				}
 			});
