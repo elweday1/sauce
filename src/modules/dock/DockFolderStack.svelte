@@ -249,8 +249,6 @@
 		else widget.set_offset?.(0, -dist);
 	}
 
-	let isDraggingItem = $state(false);
-
 	function getRowDragSource(path: string, isDir: boolean): UiAttachment {
 		const key = `${path}:${isDir ? 'd' : 'f'}`;
 		let fn = dragSourceCache.get(key);
@@ -259,13 +257,7 @@
 			fn = nativeDragSource({
 				action: 'copy',
 				getFiles: () => [path],
-				iconName: isDir ? 'folder' : 'image-x-generic',
-				onDragBegin: () => {
-					isDraggingItem = true;
-				},
-				onDragEnd: () => {
-					isDraggingItem = false;
-				}
+				iconName: isDir ? 'folder' : 'image-x-generic'
 			});
 			dragSourceCache.set(key, fn);
 		}
@@ -322,7 +314,6 @@
 			bind:open={() => isOpen, setOpen}
 			class="dock-stack-popover blur-r-card"
 			position={popPosition}
-			autohide={!isDraggingItem}
 			openDuration={160}
 			closeDuration={105}
 			onbind={onStackBind}
