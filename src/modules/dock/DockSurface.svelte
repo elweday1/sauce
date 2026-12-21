@@ -1899,7 +1899,6 @@
 			return () => {
 				if (itemButtonWidgets.get(menuKey) === widget) {
 					itemButtonWidgets.delete(menuKey);
-					itemMenus.delete(menuKey);
 				}
 			};
 		});
@@ -2088,7 +2087,10 @@
 		if (cached) return cached;
 		const fn = contextMenuTrigger(() => {
 			const api = itemMenus.get(menuKey);
-			if (!api) return undefined;
+			if (!api) {
+				console.warn('[dock] context menu missing for', menuKey, 'keys=', [...itemMenus.keys()]);
+				return undefined;
+			}
 			closePreview(monKey);
 			clearHoveredItem(monKey);
 			menuOpenByMonitor = { ...menuOpenByMonitor, [monKey]: true };
