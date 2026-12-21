@@ -1881,8 +1881,7 @@
 		if (!current || current.windows.length === 0 || Math.abs(dy) < 0.001) return false;
 		// Always pop open the live preview strip on first scroll tick (mouse wheel or touchpad).
 		if (!menuOpenByMonitor[monKey] && !draggingKeyByMonitor[monKey]) {
-			cancelPreviewShow(monKey);
-			cancelPreviewHide(monKey);
+			cancelPreviewTimers(monKey);
 			if (previewKeyByMonitor[monKey] !== current.key) {
 				previewKeyByMonitor = { ...previewKeyByMonitor, [monKey]: current.key };
 				requestThumbsForEntry(current);
