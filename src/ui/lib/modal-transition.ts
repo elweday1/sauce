@@ -26,6 +26,13 @@ import {
 import { applyA11yToWindow } from './a11y-state.ts';
 import { setFixedChildTransform } from './surface.ts';
 
+export interface ModalMorphSpec {
+	readonly scaleX: number;
+	readonly scaleY: number;
+	readonly originX?: number;
+	readonly originY?: number;
+}
+
 export interface ModalSpringOptions {
 	/** Initial horizontal offset in logical px before enter (default `0`). */
 	fromX?: number;
@@ -37,6 +44,8 @@ export interface ModalSpringOptions {
 	exitY?: number;
 	/** Optional dynamic exit offset callback evaluated right when exit begins. */
 	getExitOffset?: () => { x: number; y: number } | null;
+	/** Optional GPU scale-morph origin & initial/exit scale (e.g. morph from a 46x46 button). */
+	getMorphFrom?: () => ModalMorphSpec | null;
 	/** Perceptual spring duration in seconds for enter (default `0.32`). */
 	enterDurationSec?: number;
 	/** Perceptual bounce for enter spring in `[-1, 1]` (default `0.22`). */
@@ -58,6 +67,10 @@ export interface ModalTransitionOptions {
 	onEntered?: () => void;
 	/** Optional callback fired when exit completes and the window unmounts. */
 	onHidden?: () => void;
+	/** Skip compositor/dialog alpha fade (e.g. solid geometric width morphs). */
+	getSkipAlphaFade?: () => boolean;
+	/** Optional dynamic exit duration override in ms (evaluated when exit begins). */
+	getExitDurationMs?: () => number;
 }
 
 export interface ModalTransitionController {
@@ -91,6 +104,7 @@ export function createModalTransition(
 				exitX: (typeof rawSpring === 'object' ? rawSpring.exitX : undefined) ?? 0,
 				exitY: (typeof rawSpring === 'object' ? rawSpring.exitY : undefined) ?? 10,
 				getExitOffset: typeof rawSpring === 'object' ? rawSpring.getExitOffset : undefined,
+				getMorphFrom: typeof rawSpring === 'object' ? rawSpring.getMorphFrom : undefined,
 				enterDurationSec:
 					(typeof rawSpring === 'object' ? rawSpring.enterDurationSec : undefined) ?? 0.32,
 				enterBounce: (typeof rawSpring === 'object' ? rawSpring.enterBounce : undefined) ?? 0.22,
@@ -108,6 +122,9 @@ export function createModalTransition(
 	let currentAlpha = 0;
 	const xSpring: SpringState = { value: springCfg ? springCfg.fromX : 0, velocity: 0 };
 	const ySpring: SpringState = { value: springCfg ? springCfg.fromY : 0, velocity: 0 };
+	const sxSpring: SpringState = { value: 1, velocity: 0 };
+	const sySpring: SpringState = { value: 1, velocity: 0 };
+	let activeMorphOrigin: { x: number; y: number } | null = null;
 	let closeAnimTimer: ReturnType<typeof setTimeout> | null = null;
 	let closeBlurTimer: ReturnType<typeof setTimeout> | null = null;
 	let enterFallbackTimer: ReturnType<typeof setTimeout> | null = null;
@@ -126,7 +143,7 @@ export function createModalTransition(
 		}
 	}
 
-	function applySpringTransform(x: number, y: number) {
+	function applySpringTransform(x: number, y: number, sx = sxSpring.value, sy = sySpring.value) {
 		if (
 			!springCfg ||
 			!stageWidget ||
@@ -136,14 +153,32 @@ export function createModalTransition(
 		) {
 			return;
 		}
-		if (Math.abs(x) < 0.05 && Math.abs(y) < 0.05) {
+		const hasScale = Math.abs(sx - 1) >= 0.002 || Math.abs(sy - 1) >= 0.002;
+		if (Math.abs(x) < 0.05 && Math.abs(y) < 0.05 && !hasScale) {
 			setFixedChildTransform(stageWidget, dialogWidget, null);
 		} else {
-			setFixedChildTransform(stageWidget, dialogWidget, { x, y });
+			setFixedChildTransform(stageWidget, dialogWidget, {
+				x,
+				y,
+				...(hasScale
+					? {
+							scaleX: Math.max(0.05, sx),
+							scaleY: Math.max(0.05, sy),
+							originX: activeMorphOrigin?.x ?? 0,
+							originY: activeMorphOrigin?.y ?? 0
+						}
+					: {})
+			});
 		}
 	}
 
-	function driveSpring(targetX: number, targetY: number, exiting: boolean) {
+	function driveSpring(
+		targetX: number,
+		targetY: number,
+		exiting: boolean,
+		targetSx = 1,
+		targetSy = 1
+	) {
 		stopSpringTick();
 		if (!springCfg || !stageWidget || !dialogWidget) return;
 		if (isReducedMotion() || typeof stageWidget.add_tick_callback !== 'function') {
@@ -151,7 +186,11 @@ export function createModalTransition(
 			xSpring.velocity = 0;
 			ySpring.value = targetY;
 			ySpring.velocity = 0;
-			applySpringTransform(targetX, targetY);
+			sxSpring.value = targetSx;
+			sxSpring.velocity = 0;
+			sySpring.value = targetSy;
+			sySpring.velocity = 0;
+			applySpringTransform(targetX, targetY, targetSx, targetSy);
 			return;
 		}
 		const physics = exiting
@@ -180,10 +219,12 @@ export function createModalTransition(
 			const dt = scaleSpringDt(rawDt);
 			const moveX = stepSpring(xSpring, targetX, dt, physics);
 			const moveY = stepSpring(ySpring, targetY, dt, physics);
-			applySpringTransform(xSpring.value, ySpring.value);
-			if (!moveX && !moveY) {
+			const moveSx = stepSpring(sxSpring, targetSx, dt, physics);
+			const moveSy = stepSpring(sySpring, targetSy, dt, physics);
+			applySpringTransform(xSpring.value, ySpring.value, sxSpring.value, sySpring.value);
+			if (!moveX && !moveY && !moveSx && !moveSy) {
 				springTickId = null;
-				applySpringTransform(targetX, targetY);
+				applySpringTransform(targetX, targetY, targetSx, targetSy);
 				return GLib?.SOURCE_REMOVE ?? false;
 			}
 			return GLib?.SOURCE_CONTINUE ?? true;
@@ -300,9 +341,13 @@ export function createModalTransition(
 				callbacks.setWindowVisible(true);
 				callbacks.setEntered(true);
 				if (alphaDriver) {
-					const remFraction = Math.max(0.2, 1 - currentAlpha);
-					const revEnterMs = Math.max(40, Math.round(enterDurationMs * remFraction));
-					animateCompositorAlpha(isReducedMotion() ? 1 : currentAlpha, 1, revEnterMs, false);
+					if (options.getSkipAlphaFade?.()) {
+						setDriverAlpha(1);
+					} else {
+						const remFraction = Math.max(0.2, 1 - currentAlpha);
+						const revEnterMs = Math.max(40, Math.round(enterDurationMs * remFraction));
+						animateCompositorAlpha(isReducedMotion() ? 1 : currentAlpha, 1, revEnterMs, false);
+					}
 				}
 				if (
 					springCfg &&
@@ -316,17 +361,37 @@ export function createModalTransition(
 				queueMicrotask(() => options.onEntered?.());
 			} else {
 				if (springCfg) {
-					xSpring.value = springCfg.fromX;
-					xSpring.velocity = 0;
-					ySpring.value = springCfg.fromY;
-					ySpring.velocity = 0;
+					const morph = springCfg.getMorphFrom?.();
+					if (morph) {
+						xSpring.value = 0;
+						xSpring.velocity = 0;
+						ySpring.value = 0;
+						ySpring.velocity = 0;
+						sxSpring.value = morph.scaleX;
+						sxSpring.velocity = 0;
+						sySpring.value = morph.scaleY;
+						sySpring.velocity = 0;
+						activeMorphOrigin = { x: morph.originX ?? 0, y: morph.originY ?? 0 };
+					} else {
+						xSpring.value = springCfg.fromX;
+						xSpring.velocity = 0;
+						ySpring.value = springCfg.fromY;
+						ySpring.velocity = 0;
+						sxSpring.value = 1;
+						sxSpring.velocity = 0;
+						sySpring.value = 1;
+						sySpring.velocity = 0;
+						activeMorphOrigin = null;
+					}
 				}
 				callbacks.setEntered(false);
 				callbacks.setWindowVisible(true);
 			}
 		} else if (callbacks.getWindowVisible()) {
-			const scaledExitMs = scaleDuration(exitDurationMs);
+			const baseExitMs = options.getExitDurationMs?.() ?? exitDurationMs;
+			const scaledExitMs = scaleDuration(baseExitMs);
 			const scaledBlurMs = scaleDuration(blurFadeMs);
+			const skipAlphaFade = Boolean(options.getSkipAlphaFade?.());
 			if (isReducedMotion() || scaledExitMs <= 0) {
 				if (springCfg) {
 					xSpring.value = 0;
@@ -343,18 +408,34 @@ export function createModalTransition(
 				callbacks.setEntered(false);
 				callbacks.setClosing(true);
 				if (springCfg) {
-					const dynExit = springCfg.getExitOffset?.();
-					driveSpring(
-						dynExit ? dynExit.x : springCfg.exitX,
-						dynExit ? dynExit.y : springCfg.exitY,
-						true
-					);
+					const morph = springCfg.getMorphFrom?.();
+					if (morph) {
+						activeMorphOrigin = { x: morph.originX ?? 0, y: morph.originY ?? 0 };
+						driveSpring(0, 0, true, morph.scaleX, morph.scaleY);
+					} else {
+						const dynExit = springCfg.getExitOffset?.();
+						driveSpring(
+							dynExit ? dynExit.x : springCfg.exitX,
+							dynExit ? dynExit.y : springCfg.exitY,
+							true
+						);
+					}
 				}
-				if (alphaDriver) {
+				if (skipAlphaFade) {
+					if (alphaDriver) setDriverAlpha(1);
+					closeAnimTimer = setTimeout(() => {
+						closeAnimTimer = null;
+						stopAlphaTick();
+						stopSpringTick();
+						callbacks.setWindowVisible(false);
+						callbacks.setClosing(false);
+						options.onHidden?.();
+					}, scaledExitMs);
+				} else if (alphaDriver) {
 					// Smooth GPU-synchronized surface + m3-glass.glsl fade via wp_alpha_modifier_v1
 					const startA = currentAlpha > 0 ? currentAlpha : 1;
 					const remFraction = Math.max(0.25, startA);
-					const propExitBase = Math.max(35, Math.round(exitDurationMs * remFraction));
+					const propExitBase = Math.max(35, Math.round(baseExitMs * remFraction));
 					const propExitScaled = scaleDuration(propExitBase);
 					animateCompositorAlpha(startA, 0, propExitBase, true);
 					closeAnimTimer = setTimeout(() => {
@@ -439,7 +520,8 @@ export function createModalTransition(
 				driver.add_css_class?.('blur-alpha-driver');
 				driver.set_visible?.(false);
 				driver.set_can_target?.(false);
-				driver.set_opacity?.(0);
+				const initialAlpha = options.getSkipAlphaFade?.() ? 1 : 0;
+				driver.set_opacity?.(initialAlpha);
 				root.add_overlay(driver);
 				win.add_css_class?.('compositor-alpha-driven');
 				dialogWidget?.add_css_class?.('compositor-alpha-surface');
@@ -448,7 +530,7 @@ export function createModalTransition(
 				localDriver = driver;
 				localOverlay = root;
 				alphaDriver = driver;
-				currentAlpha = 0;
+				currentAlpha = initialAlpha;
 			} catch {
 				// ignore headless or non-overlay windows
 			}
@@ -481,7 +563,11 @@ export function createModalTransition(
 			}
 			callbacks.setEntered(true);
 			if (alphaDriver) {
-				animateCompositorAlpha(0, 1, enterDurationMs, false);
+				if (options.getSkipAlphaFade?.()) {
+					setDriverAlpha(1);
+				} else {
+					animateCompositorAlpha(0, 1, enterDurationMs, false);
+				}
 			}
 			if (springCfg) {
 				driveSpring(0, 0, false);

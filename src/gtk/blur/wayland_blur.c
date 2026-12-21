@@ -1932,6 +1932,9 @@ static void on_frame_clock_layout(GdkFrameClock *clock, gpointer user_data) {
     }
 
     if (!bs->dirty && !geom_changed) {
+        if (bs->has_blur_targets && bs->cached_target_count > 0) {
+            sync_blur_region(bs, TRUE, FALSE, FALSE);
+        }
         return;
     }
 
