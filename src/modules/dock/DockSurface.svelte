@@ -2161,7 +2161,12 @@
 			}
 		}
 
-		const entryAudio = dockStore.resolveEntryAudioState(entry);
+		let entryAudio: ReturnType<typeof dockStore.resolveEntryAudioState> = null;
+		try {
+			entryAudio = dockStore.resolveEntryAudioState(entry);
+		} catch {
+			entryAudio = null;
+		}
 		if (entryAudio) {
 			const targetLabel = entryAudio.source === 'decorator' ? entryAudio.label : undefined;
 			const audioLabel = targetLabel
@@ -2181,7 +2186,12 @@
 			entry.windows.find((w) => w.focused) ??
 			entry.windows[0] ??
 			(entry.appId ? { appId: entry.appId } : null);
-		const rawDecoratedItems = primaryWin ? collectWindowMenuItems(primaryWin) : [];
+		let rawDecoratedItems: ContextMenuItem[] = [];
+		try {
+			rawDecoratedItems = primaryWin ? collectWindowMenuItems(primaryWin) : [];
+		} catch {
+			rawDecoratedItems = [];
+		}
 		const decoratedMenuItems =
 			entryAudio?.source === 'decorator'
 				? rawDecoratedItems.filter((item) => item.id !== 'page-mute')
@@ -2203,7 +2213,22 @@
 			);
 		}
 
-		return items;
+		// Guarantee unique item IDs so Svelte `{#each ... (item.id)}` can never fail on
+		// colliding desktop action or browser decorator IDs.
+		const seenIds = new Set<string>();
+		const uniqueItems: ContextMenuItem[] = [];
+		for (const item of items) {
+			const baseId = item.id || 'item';
+			let id = baseId;
+			let n = 1;
+			while (seenIds.has(id)) {
+				n += 1;
+				id = `${baseId}-${n}`;
+			}
+			seenIds.add(id);
+			uniqueItems.push(id === item.id ? item : { ...item, id });
+		}
+		return uniqueItems;
 	}
 </script>
 
