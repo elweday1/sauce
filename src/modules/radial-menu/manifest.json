@@ -1,0 +1,13 @@
+{
+  "id": "radial-menu",
+  "kind": "ui-host",
+  "meta": {
+    "label": "Radial Action Wheel",
+    "icon": "donut_large",
+    "description": "Half-circle launcher fan and full-circle stylus quick-action wheel with Liquid Glass",
+    "mountPriority": "deferred"
+  },
+  "optional": {
+    "capabilities": ["media", "notifications", "session"]
+  }
+}
