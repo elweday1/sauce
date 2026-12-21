@@ -43,6 +43,7 @@ import type {
 } from './deps.types.ts';
 import type {
 	IRAction,
+	IRActionEntry,
 	IRActionPanel,
 	IRListAccessory,
 	IRListItemDetail,
@@ -62,7 +63,9 @@ const GNOME_SEARCH_IFACE = 'org.gnome.Shell.SearchProvider2';
 const GNOME_SEARCH_TIMEOUT_MS = 350;
 
 import {
+	canonicalizeUrl,
 	detectFileTypeLabel,
+	formatCleanUrl,
 	formatFileSize,
 	formatRelativeTime,
 	fuzzyScore,
@@ -71,6 +74,8 @@ import {
 	parseBrowserSearchScope
 } from './text-helpers.ts';
 export {
+	canonicalizeUrl,
+	formatCleanUrl,
 	formatFileSize,
 	formatRelativeTime,
 	fuzzyScore,
@@ -193,22 +198,18 @@ function buildBrowserTabResult(
 	score: number
 ): LauncherSearchResult {
 	const safeIcon = safeExistingIconPath(tab.iconPath);
-	const subtitle =
-		[tab.siteName, tab.hostname]
-			.filter((part, idx, arr) => Boolean(part) && arr.indexOf(part) === idx)
-			.join(' · ') || tab.url;
+	const subtitle = formatCleanUrl(tab.url) || tab.hostname || tab.url;
 
 	const accessories: IRListAccessory[] = [];
+	if (tab.focused) {
+		accessories.push({ tag: { value: 'Focused', color: 'blue' } });
+	} else {
+		accessories.push({ tag: { value: 'Open', color: 'blue' } });
+	}
 	if (tab.muted) {
 		accessories.push({ tag: { value: 'Muted', color: 'orange' } });
 	} else if (tab.audible) {
 		accessories.push({ tag: { value: 'Audible', color: 'green' } });
-	}
-	if (tab.focused) {
-		accessories.push({ tag: { value: 'Focused', color: 'blue' } });
-	}
-	if (accessories.length === 0) {
-		accessories.push({ text: 'Tab' });
 	}
 
 	return {
@@ -321,11 +322,12 @@ function buildBrowserBookmarkResult(
 ): LauncherSearchResult {
 	const safeIcon = safeExistingIconPath(bm.iconPath);
 	const key = bm.id || bm.url;
+	const cleanUrl = formatCleanUrl(bm.url) || bm.url;
 	return {
 		id: `browser-bm:${key}`,
 		provider: 'browser',
-		title: bm.title || bm.url,
-		subtitle: bm.folder ? `${bm.folder} · ${bm.url}` : bm.url,
+		title: bm.title || cleanUrl,
+		subtitle: bm.folder ? `${bm.folder} · ${cleanUrl}` : cleanUrl,
 		copyValue: bm.url,
 		...(safeIcon ? { icon: safeIcon } : {}),
 		irIcon: safeIcon ?? 'Bookmark',
@@ -395,22 +397,20 @@ function buildBrowserHistoryResult(
 ): LauncherSearchResult {
 	const safeIcon = safeExistingIconPath(entry.iconPath);
 	const key = entry.id || entry.url;
+	const cleanUrl = formatCleanUrl(entry.url) || entry.hostname || entry.url;
 	return {
 		id: `browser-hist:${key}`,
 		provider: 'browser',
-		title: entry.title || entry.hostname || entry.url,
-		subtitle: entry.hostname ? `${entry.hostname} · ${entry.url}` : entry.url,
+		title: entry.title || entry.hostname || cleanUrl,
+		subtitle: cleanUrl,
 		copyValue: entry.url,
 		...(safeIcon ? { icon: safeIcon } : {}),
 		irIcon: safeIcon ?? 'Clock',
 		score,
 		category: 'web',
-		accessories: [
-			{ tag: 'History' },
-			...(entry.visitCount > 1 ? [{ text: `${entry.visitCount} visits` }] : [])
-		],
+		accessories: [{ tag: 'History' }],
 		actionPanel: {
-			title: entry.title || entry.url,
+			title: entry.title || cleanUrl,
 			items: [
 				{
 					kind: 'action',
@@ -443,6 +443,15 @@ function buildBrowserHistoryResult(
 					shortcut: { modifiers: ['ctrl'], key: 'c' },
 					actionType: 'copyToClipboard',
 					content: entry.url
+				},
+				{
+					kind: 'action',
+					id: `browser-hist-bm:${key}`,
+					title: 'Bookmark',
+					icon: 'Bookmark',
+					shortcut: { modifiers: ['ctrl'], key: 'd' },
+					actionType: 'callback',
+					onAction: () => browser.bookmarkAdd(entry.url, entry.title)
 				}
 			]
 		},
@@ -457,11 +466,12 @@ function buildBrowserSessionResult(
 	score: number
 ): LauncherSearchResult {
 	const safeIcon = safeExistingIconPath(session.iconPath);
+	const cleanUrl = formatCleanUrl(session.url) || session.hostname || session.url;
 	return {
 		id: `browser-closed:${session.sessionId}`,
 		provider: 'browser',
-		title: session.title || session.hostname || session.url,
-		subtitle: `Reopen closed tab · ${session.hostname || session.url}`,
+		title: session.title || session.hostname || cleanUrl,
+		subtitle: cleanUrl,
 		copyValue: session.url,
 		...(safeIcon ? { icon: safeIcon } : {}),
 		irIcon: safeIcon ?? 'RotateClockwise',
@@ -2833,34 +2843,67 @@ class UnifiedLauncher implements LauncherService {
 
 				let entries: BrowserHistoryEntry[];
 				try {
-					entries = await browser.searchHistory(queryBody, 12);
+					entries = await browser.searchHistory(queryBody, 40);
 				} catch {
 					return [];
 				}
 				if (signal?.aborted || !Array.isArray(entries)) return [];
 
+				// Dedupe by canonical URL before scoring/slicing, keeping the most recent visit & best title.
+				const deduped = new Map<string, BrowserHistoryEntry>();
+				for (const entry of entries) {
+					const key = canonicalizeUrl(entry.url) || entry.url;
+					const prev = deduped.get(key);
+					if (!prev) {
+						deduped.set(key, entry);
+						continue;
+					}
+					const prevTime = prev.lastVisitTime ?? 0;
+					const curTime = entry.lastVisitTime ?? 0;
+					const winner = curTime >= prevTime ? entry : prev;
+					const loser = winner === entry ? prev : entry;
+					const winnerTitle =
+						winner.title && winner.title !== winner.url
+							? winner.title
+							: loser.title || winner.title;
+					deduped.set(key, {
+						...winner,
+						title: winnerTitle,
+						iconPath: winner.iconPath || loser.iconPath,
+						visitCount: Math.max(prev.visitCount || 0, entry.visitCount || 0),
+						lastVisitTime: Math.max(prevTime, curTime)
+					});
+				}
+
+				const nowMs = Date.now();
 				const matches: LauncherSearchResult[] = [];
-				for (let i = 0; i < entries.length; i++) {
-					const entry = entries[i];
+				for (const entry of deduped.values()) {
+					const ageDays =
+						entry.lastVisitTime && entry.lastVisitTime > 0
+							? Math.max(0, (nowMs - entry.lastVisitTime) / 86_400_000)
+							: 30;
+					const recencyBonus = Math.round(60 * Math.exp(-ageDays / 10));
+					const freqBonus = Math.min(28, Math.round(Math.log2(1 + (entry.visitCount || 0)) * 6));
+
 					let score: number;
 					if (!queryBody) {
-						score = 820 - i * 10;
+						score = 760 + recencyBonus + Math.round(freqBonus * 0.5);
 					} else {
 						const titleScore = fuzzyScore(queryBody, entry.title);
 						const hostScore = entry.hostname
 							? Math.round(fuzzyScore(queryBody, entry.hostname) * 0.9)
 							: 0;
-						const urlScore = Math.round(fuzzyScore(queryBody, entry.url) * 0.82);
+						const cleanUrl = formatCleanUrl(entry.url);
+						const urlScore = Math.round(fuzzyScore(queryBody, cleanUrl) * 0.82);
 						const best = Math.max(titleScore, hostScore, urlScore);
-						if (scope === 'all' && best <= 0) continue;
-						const freqBonus = Math.min(60, Math.round(Math.log2(1 + (entry.visitCount || 0)) * 12));
-						const base = Math.max(best, 420 - i * 10) + freqBonus;
+						if (best <= 0) continue;
+						const base = best + recencyBonus + freqBonus;
 						score = scope === 'history' ? base + 150 : Math.round(base * 0.72);
 					}
 					matches.push(buildBrowserHistoryResult(this.#ctx, browser, entry, score));
 				}
 				matches.sort((a, b) => b.score - a.score);
-				return matches.slice(0, scope === 'history' ? 12 : 6);
+				return matches.slice(0, scope === 'history' ? 16 : 6);
 			}
 		});
 	}
@@ -3362,13 +3405,147 @@ class UnifiedLauncher implements LauncherService {
 		return perProvider.flat();
 	}
 
+	#webEntityPriority(item: SearchResult): number {
+		if (item.id.startsWith('browser-tab:')) return 50;
+		if (item.id.startsWith('browser-url:')) return 40;
+		if (item.id.startsWith('browser-closed:')) return 35;
+		if (item.id.startsWith('browser-bm:')) return 30;
+		if (item.id.startsWith('browser-hist:')) return 20;
+		return 10;
+	}
+
+	#isMergeableWebResult(item: SearchResult): string | null {
+		if (item.category !== 'web') return null;
+		if (item.id.startsWith('browser-dl:') || item.id.startsWith('browser-proto:')) return null;
+		if (item.id.startsWith('browser-shortcut:') || item.id.startsWith('browser-share:')) return null;
+		if (typeof item.copyValue !== 'string' || !item.copyValue) return null;
+		return canonicalizeUrl(item.copyValue);
+	}
+
+	#extractTagLabel(acc: IRListAccessory): string | null {
+		if (!acc || !('tag' in acc) || acc.tag == null) return null;
+		if (typeof acc.tag === 'string') return acc.tag;
+		return typeof acc.tag.value === 'string' ? acc.tag.value : null;
+	}
+
+	#mergeTwoWebResults(a: SearchResult, b: SearchResult): SearchResult {
+		const aPrio = this.#webEntityPriority(a);
+		const bPrio = this.#webEntityPriority(b);
+		const primary = aPrio >= bPrio ? a : b;
+		const secondary = primary === a ? b : a;
+
+		// Combine tags without duplicates; drop redundant "History" tag when already Open/Focused/Bookmark/Closed.
+		const mergedAcc: IRListAccessory[] = [];
+		const seenTags = new Set<string>();
+		const hasStrongerTag = [...(primary.accessories ?? []), ...(secondary.accessories ?? [])].some(
+			(acc) => {
+				const label = this.#extractTagLabel(acc)?.toLowerCase();
+				return (
+					label === 'open' ||
+					label === 'focused' ||
+					label === 'audible' ||
+					label === 'muted' ||
+					label === 'bookmark' ||
+					label === 'closed' ||
+					label === 'app'
+				);
+			}
+		);
+		for (const acc of [...(primary.accessories ?? []), ...(secondary.accessories ?? [])]) {
+			const label = this.#extractTagLabel(acc);
+			if (label) {
+				const key = label.toLowerCase();
+				if (key === 'history' && hasStrongerTag) continue;
+				if (seenTags.has(key)) continue;
+				seenTags.add(key);
+			}
+			mergedAcc.push(acc);
+		}
+
+		// Merge unique action items (by lowercase title) from secondary into primary's action panel.
+		let actionPanel = primary.actionPanel;
+		if (primary.actionPanel && secondary.actionPanel) {
+			const seenTitles = new Set<string>();
+			const collectTitles = (entries: readonly IRActionEntry[]) => {
+				for (const entry of entries) {
+					if (entry.kind === 'section') collectTitles(entry.items);
+					else if (entry.kind === 'action') seenTitles.add(entry.title.trim().toLowerCase());
+				}
+			};
+			collectTitles(primary.actionPanel.items);
+
+			const extras: IRAction[] = [];
+			const collectExtras = (entries: readonly IRActionEntry[]) => {
+				for (const entry of entries) {
+					if (entry.kind === 'section') {
+						collectExtras(entry.items);
+						continue;
+					}
+					if (entry.kind !== 'action') continue;
+					const k = entry.title.trim().toLowerCase();
+					// Avoid redundant "Open Bookmark"/"Open in Current Tab" when primary already focuses/opens.
+					if (
+						seenTitles.has(k) ||
+						k === 'open bookmark' ||
+						k === 'open in current tab' ||
+						k === 'focus tab'
+					) {
+						continue;
+					}
+					if (k === 'bookmark' && seenTitles.has('bookmark page')) continue;
+					if (k === 'bookmark page' && seenTitles.has('bookmark')) continue;
+					if (k === 'bookmark' && seenTitles.has('remove bookmark')) continue;
+					seenTitles.add(k);
+					extras.push(entry);
+				}
+			};
+			collectExtras(secondary.actionPanel.items);
+			if (extras.length > 0) {
+				actionPanel = {
+					...primary.actionPanel,
+					items: [...primary.actionPanel.items, ...extras]
+				};
+			}
+		}
+
+		const icon = primary.icon ?? secondary.icon;
+		const irIcon = primary.icon ? primary.irIcon : secondary.icon ? secondary.irIcon : primary.irIcon;
+		const title =
+			primary.title && !/^https?:\/\//i.test(primary.title)
+				? primary.title
+				: secondary.title || primary.title;
+		const subtitle = primary.subtitle || secondary.subtitle;
+		const score = Math.max(primary.score, secondary.score) + 12;
+
+		return {
+			...primary,
+			title,
+			subtitle,
+			...(icon ? { icon } : {}),
+			irIcon,
+			accessories: mergedAcc,
+			actionPanel,
+			score
+		};
+	}
+
 	#mergeResults(batches: readonly (readonly SearchResult[])[]): SearchResult[] {
 		const merged: SearchResult[] = [];
 		const seenIds = new Set<string>();
+		const webByCanonical = new Map<string, number>();
 		for (const batch of batches) {
 			for (const item of batch) {
 				if (seenIds.has(item.id)) continue;
 				seenIds.add(item.id);
+				const canonical = this.#isMergeableWebResult(item);
+				if (canonical) {
+					const existingIdx = webByCanonical.get(canonical);
+					if (existingIdx !== undefined) {
+						merged[existingIdx] = this.#mergeTwoWebResults(merged[existingIdx]!, item);
+						continue;
+					}
+					webByCanonical.set(canonical, merged.length);
+				}
 				merged.push(item);
 			}
 		}
@@ -3448,7 +3625,7 @@ class UnifiedLauncher implements LauncherService {
 				if (this.#querySeq !== seq) return [];
 				const weight = (p.priority ?? 0) * 0.01;
 				const mapped = res
-					.filter((r) => !category || r.category === category)
+					.filter((r) => !category || r.category === category || (category === 'app' && p.id === 'browser-webapps'))
 					.map((r) => {
 						const boost = r.provider === 'apps' ? 0 : this.#getFrecencyBoost(r.id);
 						return { ...r, score: r.score + weight + boost };

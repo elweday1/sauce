@@ -121,7 +121,9 @@ export type BrowserSearchScopeKind =
 	| 'bookmarks'
 	| 'history'
 	| 'closed'
-	| 'downloads';
+	| 'downloads'
+	| 'apps'
+	| 'share';
 
 export interface BrowserSearchScope {
 	readonly scope: BrowserSearchScopeKind;
@@ -181,12 +183,13 @@ function isValidPortStr(rawPort: string | undefined): boolean {
 
 /**
  * Parses browser-scoped launcher prefixes (`t:`, `tab:`, `tabs:`, `bm:`, `bookmark:`,
- * `bookmarks:`, `h:`, `hist:`, `history:`, `closed:`, `reopen:`, `dl:`, `download:`, `downloads:`).
+ * `bookmarks:`, `h:`, `hist:`, `history:`, `closed:`, `reopen:`, `dl:`, `download:`,
+ * `downloads:`, `app:`, `apps:`, `wa:`, `webapp:`, `share:`).
  */
 export function parseBrowserSearchScope(raw: string): BrowserSearchScope {
 	const trimmed = String(raw ?? '').trim();
 	const match =
-		/^(t|tab|tabs|bm|bookmark|bookmarks|h|hist|history|closed|reopen|dl|download|downloads):(.*)$/i.exec(
+		/^(t|tab|tabs|bm|bookmark|bookmarks|h|hist|history|closed|reopen|dl|download|downloads|app|apps|wa|webapp|share):(.*)$/i.exec(
 			trimmed
 		);
 	if (!match) {
@@ -206,7 +209,77 @@ export function parseBrowserSearchScope(raw: string): BrowserSearchScope {
 	if (prefix === 'closed' || prefix === 'reopen') {
 		return { scope: 'closed', explicitPrefix: true, queryBody };
 	}
-	return { scope: 'downloads', explicitPrefix: true, queryBody };
+	if (prefix === 'dl' || prefix === 'download' || prefix === 'downloads') {
+		return { scope: 'downloads', explicitPrefix: true, queryBody };
+	}
+	if (prefix === 'app' || prefix === 'apps' || prefix === 'wa' || prefix === 'webapp') {
+		return { scope: 'apps', explicitPrefix: true, queryBody };
+	}
+	return { scope: 'share', explicitPrefix: true, queryBody };
+}
+
+const TRACKING_QUERY_PARAMS = new Set([
+	'fbclid',
+	'gclid',
+	'dclid',
+	'msclkid',
+	'mc_cid',
+	'mc_eid',
+	'igshid',
+	'ref',
+	'ref_src',
+	'ref_url',
+	'spm'
+]);
+
+/**
+ * Produces a canonical comparison key for deduplicating HTTP(S) URLs across tabs,
+ * bookmarks, history, closed sessions, and direct omnibox URLs.
+ */
+export function canonicalizeUrl(raw: string | null | undefined): string | null {
+	const input = String(raw ?? '').trim();
+	if (!input) return null;
+	let url: URL;
+	try {
+		url = new URL(input);
+	} catch {
+		return null;
+	}
+	if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+	const host = url.hostname.toLowerCase().replace(/^www\./, '');
+	const port =
+		(url.protocol === 'http:' && url.port === '80') ||
+		(url.protocol === 'https:' && url.port === '443')
+			? ''
+			: url.port
+				? `:${url.port}`
+				: '';
+	const path = url.pathname.replace(/\/+$/, '') || '';
+	const kept: Array<[string, string]> = [];
+	url.searchParams.forEach((value, key) => {
+		const lower = key.toLowerCase();
+		if (lower.startsWith('utm_') || TRACKING_QUERY_PARAMS.has(lower)) return;
+		kept.push([key, value]);
+	});
+	kept.sort((a, b) => a[0].localeCompare(b[0]) || a[1].localeCompare(b[1]));
+	const search = kept.length > 0 ? `?${new URLSearchParams(kept).toString()}` : '';
+	return `${host}${port}${path}${search}`;
+}
+
+/** Formats a URL cleanly for compact subtitles (`github.com/owner/repo`). */
+export function formatCleanUrl(raw: string | null | undefined): string {
+	const input = String(raw ?? '').trim();
+	if (!input) return '';
+	try {
+		const url = new URL(input);
+		if (url.protocol !== 'http:' && url.protocol !== 'https:') return input;
+		const host = url.hostname.toLowerCase().replace(/^www\./, '');
+		const path = url.pathname.replace(/\/+$/, '');
+		const search = url.search || '';
+		return `${host}${path}${search}`;
+	} catch {
+		return input.replace(/^https?:\/\//i, '').replace(/^www\./i, '').replace(/\/+$/, '');
+	}
 }
 
 /**
