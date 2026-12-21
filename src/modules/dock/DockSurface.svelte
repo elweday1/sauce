@@ -477,6 +477,13 @@
 			return sp;
 		};
 
+		// Match MagneticDockWave's exact magnification curve (MAX_EXTRA_SCALE = 0.52, sigma ≈ stride * 1.15)
+		// so hover -> drag has zero collapse or jump.
+		const MAG_EXTRA = 0.52;
+		const MAG_SIGMA = Math.max(1, stride * 1.15);
+		const bellAt = (distPx: number): number =>
+			Math.exp(-(distPx * distPx) / (2 * MAG_SIGMA * MAG_SIGMA));
+
 		// Estimate dragged icon's visual index along the pinned axis for smooth neighbor magnification.
 		let dragVisualPos = -99;
 		if (snap.activeKey && !snap.unpinHint) {
@@ -496,7 +503,7 @@
 			if (snap.activeKey === e.key) {
 				sp.tx = isVertical ? snap.crossDelta : snap.primaryDelta;
 				sp.ty = isVertical ? snap.primaryDelta : snap.crossDelta;
-				sp.ts = snap.unpinHint ? 0.92 : 1.14;
+				sp.ts = snap.unpinHint ? 0.92 : 1.0 + MAG_EXTRA;
 				// Dragged icon tracks the pointer 1:1 with zero lag.
 				sp.x = sp.tx;
 				sp.y = sp.ty;
@@ -506,8 +513,8 @@
 				const shift = computeDockSlotShiftPx(i, snap, stride);
 				sp.tx = isVertical ? 0 : shift;
 				sp.ty = isVertical ? shift : 0;
-				const dist = dragVisualPos > -50 ? Math.abs(i - dragVisualPos) : 99;
-				sp.ts = dist < 2.2 ? 1.0 + 0.16 * Math.exp(-(dist * dist) / 1.5) : 1;
+				const distPx = dragVisualPos > -50 ? Math.abs(i - dragVisualPos) * stride : 9999;
+				sp.ts = distPx < 160 ? 1.0 + MAG_EXTRA * bellAt(distPx) : 1;
 			} else {
 				sp.tx = 0;
 				sp.ty = 0;
@@ -520,7 +527,7 @@
 			if (snap.activeKey === e.key) {
 				sp.tx = isVertical ? snap.crossDelta : snap.primaryDelta;
 				sp.ty = isVertical ? snap.primaryDelta : snap.crossDelta;
-				sp.ts = 1.14;
+				sp.ts = 1.0 + MAG_EXTRA;
 				sp.x = sp.tx;
 				sp.y = sp.ty;
 				sp.vx = 0;
@@ -638,6 +645,7 @@
 				applyDockDndVisuals(monKey, snapshot);
 			},
 			onDragStart: (key) => {
+				magneticWaves.get(monKey)?.setSuspended(true);
 				draggingKeyByMonitor = { ...draggingKeyByMonitor, [monKey]: key };
 				dragOffByMonitor = { ...dragOffByMonitor, [monKey]: false };
 				closePreview(monKey);
@@ -659,6 +667,7 @@
 				}
 			},
 			onDragEnd: () => {
+				magneticWaves.get(monKey)?.setSuspended(false);
 				draggingKeyByMonitor = { ...draggingKeyByMonitor, [monKey]: null };
 				dragOffByMonitor = { ...dragOffByMonitor, [monKey]: false };
 			}

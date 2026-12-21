@@ -74,6 +74,14 @@ export class MagneticDockWave {
 	private inside = false;
 	private targetsDirty = false;
 	private disposed = false;
+	private suspended = false;
+
+	setSuspended(suspended: boolean): void {
+		this.suspended = suspended;
+		if (suspended) {
+			this.stopTick();
+		}
+	}
 
 	attachSurface(surface: any, position: DockPosition): void {
 		if (this.surface && this.surface !== surface) {
@@ -124,7 +132,7 @@ export class MagneticDockWave {
 	}
 
 	onPointerMotion(x: number, y: number): void {
-		if (this.disposed || isReducedMotion()) return;
+		if (this.disposed || this.suspended || isReducedMotion()) return;
 		this.inside = true;
 		this.pointerMain = this.position === 'bottom' ? x : y;
 		this.targetsDirty = true;
@@ -132,7 +140,7 @@ export class MagneticDockWave {
 	}
 
 	onPointerLeave(): void {
-		if (this.disposed) return;
+		if (this.disposed || this.suspended) return;
 		this.inside = false;
 		this.targetsDirty = false;
 		this.pointerMain = -9999;
