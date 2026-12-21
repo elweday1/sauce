@@ -347,14 +347,42 @@ class NativeClipboardProvider implements ClipboardContract {
 		const savedHist = this.#historyStore.current;
 		if (Array.isArray(savedHist) && savedHist.length > 0) {
 			const restored: ClipboardEntry[] = [];
+			const seenIds = new Set<string>();
+			const seenContent = new Set<string>();
+			let normalizedDirty = false;
+			let seq = 1;
 			for (const item of savedHist.slice(0, 40)) {
-				if (!item || typeof item.id !== 'string' || typeof item.preview !== 'string') continue;
-				if (item.kind === 'image' && (!item.imagePath || !fileExistsSync(item.imagePath))) continue;
-				// Namespace restored IDs so they never collide with fresh daemon integer IDs.
-				const id = item.id.startsWith('hist-') ? item.id : `hist-${item.id}`;
+				if (!item || typeof item.id !== 'string' || typeof item.preview !== 'string') {
+					normalizedDirty = true;
+					continue;
+				}
+				if (item.kind === 'image' && (!item.imagePath || !fileExistsSync(item.imagePath))) {
+					normalizedDirty = true;
+					continue;
+				}
+				const contentKey = `${item.kind}\0${item.text ?? item.preview}\0${item.size}`;
+				if (seenContent.has(contentKey)) {
+					normalizedDirty = true;
+					continue;
+				}
+				seenContent.add(contentKey);
+				// Namespace restored IDs so they never collide with fresh daemon integer IDs or duplicates.
+				let id = item.id.startsWith('hist-') ? item.id : `hist-${item.id}`;
+				if (seenIds.has(id)) {
+					normalizedDirty = true;
+					while (seenIds.has(`hist-${seq}`)) seq += 1;
+					id = `hist-${seq++}`;
+				} else if (id !== item.id) {
+					normalizedDirty = true;
+				}
+				seenIds.add(id);
 				restored.push({ ...item, id, pinned: false });
 			}
+			if (savedHist.length > 40) normalizedDirty = true;
 			this.#history = restored;
+			if (normalizedDirty) {
+				this.#persistHistory();
+			}
 		}
 		this.#rebuildEntries();
 
@@ -520,14 +548,19 @@ class NativeClipboardProvider implements ClipboardContract {
 					mapped.push(item);
 				}
 				// Merge live daemon items ahead of restored history from previous sessions.
+				const seenIds = new Set(mapped.map((it) => it.id));
 				const seenKeys = new Set(
 					mapped.map((it) => `${it.kind}\0${it.text ?? it.preview}\0${it.size}`)
 				);
-				const carried = this.#history.filter(
-					(it) =>
-						it.id.startsWith('hist-') &&
-						!seenKeys.has(`${it.kind}\0${it.text ?? it.preview}\0${it.size}`)
-				);
+				const carried: ClipboardEntry[] = [];
+				for (const it of this.#history) {
+					if (!it.id.startsWith('hist-') || seenIds.has(it.id)) continue;
+					const ck = `${it.kind}\0${it.text ?? it.preview}\0${it.size}`;
+					if (seenKeys.has(ck)) continue;
+					seenIds.add(it.id);
+					seenKeys.add(ck);
+					carried.push(it);
+				}
 				this.#history = [...mapped, ...carried].slice(0, MAX_HISTORY);
 				this.#persistHistory();
 				this.#rebuildEntries();
@@ -546,7 +579,15 @@ class NativeClipboardProvider implements ClipboardContract {
 				if (typeof rawItem.hash === 'string' && rawItem.hash.length > 0) {
 					this.#liveHashes.set(item.id, rawItem.hash);
 				}
-				const next = [item, ...this.#history.filter((h) => h.id !== item.id)];
+				const contentKey = `${item.kind}\0${item.text ?? item.preview}\0${item.size}`;
+				const next = [
+					item,
+					...this.#history.filter(
+						(h) =>
+							h.id !== item.id &&
+							!(h.id.startsWith('hist-') && `${h.kind}\0${h.text ?? h.preview}\0${h.size}` === contentKey)
+					)
+				];
 				if (next.length > MAX_HISTORY) {
 					for (const dropped of next.slice(MAX_HISTORY)) {
 						this.#liveHashes.delete(dropped.id);
