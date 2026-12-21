@@ -456,11 +456,13 @@
 	}
 
 	function applyDockDndVisuals(monKey: string, snap: DockDndSnapshot): void {
+		const wasIdle = !dndLastSnap.get(monKey)?.activeKey;
 		dndLastSnap.set(monKey, snap);
 		const stride = pinItemSize + DOCK_DEFAULT_GAP_PX;
 		const half = cfg.iconSize / 2;
 		const pinned = dockStore.pinnedEntries;
 		const running = dockStore.runningOnlyEntries;
+		const wave = magneticWaves.get(monKey);
 
 		let springs = dndSpringsByMonitor.get(monKey);
 		if (!springs) {
@@ -468,11 +470,34 @@
 			dndSpringsByMonitor.set(monKey, springs);
 		}
 
+		const liftSign = cfg.position === 'left' || cfg.position === 'top' ? 1 : -1;
 		const getSpring = (key: string): DockDragSpring => {
 			let sp = springs!.get(key);
 			if (!sp) {
-				sp = { x: 0, vx: 0, y: 0, vy: 0, s: 1, vs: 0, tx: 0, ty: 0, ts: 1 };
+				const live = snap.activeKey ? wave?.getItemVisual(key) : null;
+				const initLift = live ? live.lift * liftSign : 0;
+				const initSpread = live ? live.spread : 0;
+				sp = {
+					x: isVertical ? initLift : initSpread,
+					vx: 0,
+					y: isVertical ? initSpread : initLift,
+					vy: 0,
+					s: live ? live.scale : 1,
+					vs: 0,
+					tx: 0,
+					ty: 0,
+					ts: 1
+				};
 				springs!.set(key, sp);
+			} else if (wasIdle && snap.activeKey) {
+				const live = wave?.getItemVisual(key);
+				if (live) {
+					const initLift = live.lift * liftSign;
+					sp.x = isVertical ? initLift : live.spread;
+					sp.y = isVertical ? live.spread : initLift;
+					sp.s = live.scale;
+					sp.vx = sp.vy = sp.vs = 0;
+				}
 			}
 			return sp;
 		};
@@ -483,7 +508,6 @@
 		const MAG_EXTRA = 0.52;
 		const bellAt = (distPx: number): number =>
 			distPx < MAG_RADIUS ? Math.pow(Math.cos((distPx / MAG_RADIUS) * Math.PI * 0.5), 2) : 0;
-		const liftSign = cfg.position === 'left' || cfg.position === 'top' ? 1 : -1;
 
 		// Estimate dragged icon's visual index along the pinned axis for smooth neighbor magnification.
 		let dragVisualPos = -99;

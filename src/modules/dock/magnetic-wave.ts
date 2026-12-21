@@ -83,6 +83,16 @@ export class MagneticDockWave {
 		}
 	}
 
+	getItemVisual(key: string): { scale: number; lift: number; spread: number } | null {
+		const item = this.items.get(key);
+		if (!item) return null;
+		return {
+			scale: item.scale.value,
+			lift: item.lift.value,
+			spread: item.spread.value
+		};
+	}
+
 	attachSurface(surface: any, position: DockPosition): void {
 		if (this.surface && this.surface !== surface) {
 			this.stopTick();
