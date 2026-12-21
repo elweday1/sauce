@@ -127,11 +127,19 @@ function parseNum(raw: unknown, fallback: number, min: number, max: number): num
 	return Math.max(min, Math.min(max, n));
 }
 
+const CHROMIUM_PWA_ID_RE =
+	/^(chrome|chromium|brave|edge|msedge|vivaldi|opera|helium|arc)-([a-z0-9.-]+)__.*-(default|profile\s+\d+|[^-]+)$/i;
+
 export function normalizeAppKey(rawAppId: string): string {
-	return rawAppId
+	const base = rawAppId
 		.trim()
 		.replace(/\.desktop$/i, '')
 		.toLowerCase();
+	const m = base.match(CHROMIUM_PWA_ID_RE);
+	if (m) {
+		return `${m[1]}-${m[2]}__-${m[3]}`;
+	}
+	return base;
 }
 
 function humanizeAppId(rawAppId: string): string {
