@@ -142,9 +142,14 @@
 			: vicinaeCfg?.launcher_window.compact_mode.enabled !== false
 	);
 	const showFooter = $derived(typeof liveCfg.showFooter === 'boolean' ? liveCfg.showFooter : false);
-	const screenPosition = $derived<'center' | 'top'>(
-		liveCfg.position === 'center' ? 'center' : 'top'
+	const screenPosition = $derived<'center' | 'top' | 'bottom-left'>(
+		liveCfg.position === 'center'
+			? 'center'
+			: liveCfg.position === 'bottom-left'
+				? 'bottom-left'
+				: 'top'
 	);
+	const isStartMenu = $derived(screenPosition === 'bottom-left');
 	const escapeBehavior = $derived<'close_window' | 'navigate_back'>(
 		liveCfg.escapeBehavior === 'navigate_back'
 			? 'navigate_back'
@@ -1705,9 +1710,11 @@
 		<fixed
 			type="overlay"
 			overflow="visible"
-			halign="center"
-			valign={screenPosition === 'center' ? 'center' : 'start'}
-			margin-top={screenPosition === 'center' ? 0 : isTablet ? 40 : 120}
+			halign={isStartMenu ? 'start' : 'center'}
+			valign={screenPosition === 'center' ? 'center' : isStartMenu ? 'end' : 'start'}
+			margin-top={screenPosition === 'center' || isStartMenu ? 0 : isTablet ? 40 : 120}
+			margin-left={isStartMenu ? 16 : 0}
+			margin-bottom={isStartMenu ? 74 : 0}
 			{@attach modalTransition.attachStage}
 		>
 		<box
@@ -1716,6 +1723,7 @@
 			class:compacted={isCompacted}
 			class:closing={closing}
 			class:tablet-mode={isTablet}
+			class:start-menu={isStartMenu}
 			orientation="vertical"
 			spacing={0}
 			width-request={dialogWidth}
@@ -2571,9 +2579,11 @@
 		{#if dropdownOpen && searchBarAccessory && flatDropdownOptions.length > 0 && !isCompacted}
 			<box
 				type="overlay"
-				halign="center"
-				valign={screenPosition === 'center' ? 'center' : 'start'}
-				margin-top={screenPosition === 'center' ? 0 : isTablet ? 40 : 120}
+				halign={isStartMenu ? 'start' : 'center'}
+				valign={screenPosition === 'center' ? 'center' : isStartMenu ? 'end' : 'start'}
+				margin-top={screenPosition === 'center' || isStartMenu ? 0 : isTablet ? 40 : 120}
+				margin-left={isStartMenu ? 16 : 0}
+				margin-bottom={isStartMenu ? 74 : 0}
 				width-request={dialogWidth}
 				height-request={expandedHeight}
 			>

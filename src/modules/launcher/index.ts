@@ -32,7 +32,7 @@ export interface LauncherModuleConfig {
 	maxResults?: number;
 	compactMode?: boolean;
 	showFooter?: boolean;
-	position?: 'center' | 'top';
+	position?: 'center' | 'top' | 'bottom-left';
 	width?: number;
 	height?: number;
 	escapeBehavior?: 'close_window' | 'navigate_back';
@@ -370,13 +370,14 @@ export const launcherModule: ModuleBehavior<LauncherModuleConfig> = {
 						'top',
 						[
 							{ value: 'top', label: 'Top' },
-							{ value: 'center', label: 'Center' }
+							{ value: 'center', label: 'Center' },
+							{ value: 'bottom-left', label: 'Bottom-Left (Start Menu)' }
 						],
 						{
 							label: 'Screen Position',
-							description: 'Vertical placement of the launcher: near the top edge or centered on screen',
+							description: 'Placement of the launcher: top edge, centered, or bottom-left above the corner deck',
 							icon: 'align_vertical_center',
-							keywords: ['launcher', 'center', 'top', 'position', 'alignment', 'placement', 'screen']
+							keywords: ['launcher', 'center', 'top', 'bottom', 'start', 'menu', 'position', 'alignment', 'placement', 'screen']
 						}
 					),
 					owned.slider('width', 770, {
