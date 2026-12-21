@@ -1871,6 +1871,7 @@
 	}
 
 	function handleItemWheel(
+		monKey: string,
 		entryKey: string,
 		e: { deltaY?: number; preventDefault?: () => void }
 	): boolean {
@@ -1884,6 +1885,13 @@
 			return true;
 		}
 		lastScrollMsByEntry.set(entryKey, nowMs);
+		// Live hover-scrub: open the preview strip while cycling through the app's windows.
+		if (!menuOpenByMonitor[monKey] && !draggingKeyByMonitor[monKey]) {
+			cancelPreviewShow(monKey);
+			cancelPreviewHide(monKey);
+			previewKeyByMonitor = { ...previewKeyByMonitor, [monKey]: current.key };
+			requestThumbsForEntry(current);
+		}
 		void dockStore.cycleEntryWindows(current, dy > 0 ? 1 : -1);
 		e.preventDefault?.();
 		return true;
@@ -2380,7 +2388,7 @@
 			onpointerenter={() => handleItemPointerEnter(monKey, entry.key)}
 			onpointerleave={() => handleItemPointerLeave(monKey, entry.key)}
 			onpointerup={(e: { button?: number }) => handleItemPointerUp(monKey, entry.key, e)}
-			onwheel={(e: { deltaY?: number; preventDefault?: () => void }) => handleItemWheel(entry.key, e)}
+			onwheel={(e: { deltaY?: number; preventDefault?: () => void }) => handleItemWheel(monKey, entry.key, e)}
 			{@attach attachItemButton(monKey, entry.key)}
 			{@attach attachItemDrop(monKey, entry.key)}
 			{@attach attachItemMenu(monKey, entry.key)}
