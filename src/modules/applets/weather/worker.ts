@@ -114,6 +114,24 @@ function fmtIsoTime(iso: string | undefined): string {
 	return parts ? parts.slice(0, 5) : '';
 }
 
+const GEOCLUE_TECH_DESC_RE =
+	/^(geoip|gps|gnss|wifi|wi-fi|3g|4g|5g|modem|cdma|gsm|nmea|static|ichnaea|mls|beacon)\b/i;
+const GEOCLUE_TECH_TAG_RE = /\((?:ichnaea|mls|geoip)\)/i;
+
+function sanitizeLocationLabel(raw: unknown): string {
+	if (typeof raw !== 'string') return '';
+	const clean = raw.trim();
+	if (!clean) return '';
+	if (GEOCLUE_TECH_DESC_RE.test(clean) || GEOCLUE_TECH_TAG_RE.test(clean)) return '';
+	return clean;
+}
+
+function timezoneToCity(tz: unknown): string {
+	if (typeof tz !== 'string') return '';
+	const clean = tz.trim();
+	return clean ? clean.replace(/_/g, ' ') : '';
+}
+
 function assertHttpUrl(url: string): string {
 	const trimmed = String(url ?? '').trim();
 	if (!trimmed.startsWith('http://') && !trimmed.startsWith('https://')) {
@@ -211,7 +229,7 @@ export function normalizeOpenMeteoForecast(
 	const humVal = parseFiniteNum(cur.relative_humidity_2m);
 	const windVal = parseFiniteNum(cur.wind_speed_10m);
 	const uvVal = parseFiniteNum(json?.daily?.uv_index_max?.[0]);
-	const cleanCity = typeof coords.city === 'string' && coords.city.trim() ? coords.city.trim() : '';
+	const cleanCity = sanitizeLocationLabel(coords.city);
 
 	return {
 		tempC: Math.round(curTemp),
@@ -226,9 +244,8 @@ export function normalizeOpenMeteoForecast(
 		iconName,
 		location:
 			cleanCity ||
-			(typeof json?.timezone === 'string'
-				? json.timezone.replace(/_/g, ' ')
-				: `${coords.lat.toFixed(2)}, ${coords.lon.toFixed(2)}`),
+			timezoneToCity(json?.timezone) ||
+			`${coords.lat.toFixed(2)}, ${coords.lon.toFixed(2)}`,
 		hourly,
 		daily,
 		fetchedAtMs: nowMs
@@ -343,7 +360,7 @@ export function createWorkerService(_ctx?: WorkerServiceContext) {
 	async function fetchWeather(params: WeatherFetchParams = {}): Promise<WeatherSnapshot> {
 		let lat = parseCoord(params.lat, -90, 90);
 		let lon = parseCoord(params.lon, -180, 180);
-		let city = typeof params.city === 'string' && params.city.trim() ? params.city.trim() : null;
+		let city = sanitizeLocationLabel(params.city) || null;
 		const timeoutSec = params.timeoutSec ?? 8;
 
 		if (lat === null || lon === null) {

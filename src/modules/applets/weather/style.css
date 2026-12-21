@@ -55,3 +55,35 @@
 .weather-empty-card {
 	padding: 20px 14px;
 }
+
+.weather-tile-tall {
+	padding: 12px 14px;
+}
+
+.weather-tile-icon {
+	color: var(--shell-primary);
+}
+
+.weather-tile-loc {
+	font-size: var(--shell-text-xs);
+	font-weight: 600;
+	color: var(--shell-fg-muted);
+}
+
+.weather-tile-temp {
+	font-size: 22px;
+	font-weight: 700;
+	color: var(--shell-fg);
+}
+
+.weather-tile-cond {
+	font-size: var(--shell-text-sm);
+	font-weight: 600;
+	color: var(--shell-fg);
+}
+
+.weather-tile-meta {
+	font-size: var(--shell-text-xs);
+	font-weight: 500;
+	color: var(--shell-fg-muted);
+}

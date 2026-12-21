@@ -452,3 +452,68 @@ window.high-contrast button.sm-quick-btn,
 	min-width: 44px;
 	min-height: 44px;
 }
+
+/* === Control Center Sysmon Telemetry Tiles === */
+.sysmon-tile-wide {
+	min-width: 0;
+	padding: 0 12px;
+}
+
+.sysmon-tile-tall {
+	min-width: 0;
+	padding: 10px 14px;
+}
+
+.sysmon-metric-col {
+	min-width: 0;
+}
+
+.sysmon-metric-key {
+	font-size: var(--shell-text-xs);
+	font-weight: 700;
+	color: var(--shell-fg-muted);
+}
+
+.sysmon-metric-val {
+	font-size: var(--shell-text-sm);
+	font-weight: 700;
+	color: var(--shell-fg);
+}
+
+.sysmon-metric-sub {
+	font-size: var(--shell-text-xs);
+	font-weight: 500;
+	color: var(--shell-fg-muted);
+}
+
+progressbar.sysmon-mini-bar {
+	min-width: 0;
+	margin: 0;
+	padding: 0;
+}
+
+progressbar.sysmon-mini-bar trough {
+	min-width: 0;
+	min-height: 4px;
+	margin: 0;
+	padding: 0;
+	border-radius: 999px;
+	background-color: var(--shell-trough-bg);
+}
+
+progressbar.sysmon-mini-bar progress {
+	min-width: 0;
+	min-height: 4px;
+	margin: 0;
+	padding: 0;
+	border-radius: 999px;
+	background-color: var(--shell-primary);
+}
+
+progressbar.sysmon-mini-bar.warn progress {
+	background-color: var(--shell-warn);
+}
+
+progressbar.sysmon-mini-bar.danger progress {
+	background-color: var(--shell-danger);
+}

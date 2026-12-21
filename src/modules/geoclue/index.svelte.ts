@@ -117,6 +117,18 @@ function parseFiniteCoord(val: unknown, min: number, max: number): number | null
 	return null;
 }
 
+const GEOCLUE_TECH_DESC_RE =
+	/^(geoip|gps|gnss|wifi|wi-fi|3g|4g|5g|modem|cdma|gsm|nmea|static|ichnaea|mls|beacon)\b/i;
+const GEOCLUE_TECH_TAG_RE = /\((?:ichnaea|mls|geoip)\)/i;
+
+function sanitizeGeoclueCity(raw: unknown): string {
+	if (typeof raw !== 'string') return '';
+	const clean = raw.trim();
+	if (!clean) return '';
+	if (GEOCLUE_TECH_DESC_RE.test(clean) || GEOCLUE_TECH_TAG_RE.test(clean)) return '';
+	return clean;
+}
+
 class GeoclueLocationProvider implements LocationContract {
 	readonly id = 'geoclue';
 	readonly apiVersion = 1 as const;
@@ -541,7 +553,7 @@ class GeoclueLocationProvider implements LocationContract {
 			const lat = parseFiniteCoord(props.Latitude, -90, 90);
 			const lon = parseFiniteCoord(props.Longitude, -180, 180);
 			if (lat === null || lon === null) return false;
-			const city = typeof props.Description === 'string' ? props.Description.trim() : '';
+			const city = sanitizeGeoclueCity(props.Description);
 			this.#setLocation(lat, lon, city, 'geoclue');
 			return true;
 		} catch {

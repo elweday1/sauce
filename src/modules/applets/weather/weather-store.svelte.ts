@@ -76,6 +76,23 @@ export interface WeatherStoreConfig {
 
 const SNAPSHOT_MAX_AGE_MS = 6 * 3600_000;
 const FETCH_MAX_BYTES = 512 * 1024;
+const GEOCLUE_TECH_DESC_RE =
+	/^(geoip|gps|gnss|wifi|wi-fi|3g|4g|5g|modem|cdma|gsm|nmea|static|ichnaea|mls|beacon)\b/i;
+const GEOCLUE_TECH_TAG_RE = /\((?:ichnaea|mls|geoip)\)/i;
+
+function sanitizeLocationLabel(raw: unknown): string {
+	if (typeof raw !== 'string') return '';
+	const clean = raw.trim();
+	if (!clean) return '';
+	if (GEOCLUE_TECH_DESC_RE.test(clean) || GEOCLUE_TECH_TAG_RE.test(clean)) return '';
+	return clean;
+}
+
+function timezoneToCity(tz: unknown): string {
+	if (typeof tz !== 'string') return '';
+	const clean = tz.trim();
+	return clean ? clean.replace(/_/g, ' ') : '';
+}
 
 function parseCoord(val: unknown, min: number, max: number): number | null {
 	if (typeof val === 'number') {
@@ -414,7 +431,10 @@ export class WeatherAppletStore {
 					isValidPersistedSnapshot(saved.snapshot) &&
 					Date.now() - saved.snapshot.fetchedAtMs < SNAPSHOT_MAX_AGE_MS
 				) {
-					this.snapshot = saved.snapshot;
+					const cleanLoc = sanitizeLocationLabel(saved.snapshot.location);
+					this.snapshot = cleanLoc
+						? saved.snapshot
+						: { ...saved.snapshot, location: '', fetchedAtMs: 0 };
 					this.status = 'ready';
 					this.#revision += 1;
 				}
@@ -845,10 +865,9 @@ export class WeatherAppletStore {
 				condition,
 				iconName,
 				location:
-					coords.city ||
-					(typeof json?.timezone === 'string'
-						? json.timezone.replace(/_/g, ' ')
-						: `${coords.lat.toFixed(2)}, ${coords.lon.toFixed(2)}`),
+					sanitizeLocationLabel(coords.city) ||
+					timezoneToCity(json?.timezone) ||
+					`${coords.lat.toFixed(2)}, ${coords.lon.toFixed(2)}`,
 				hourly,
 				daily,
 				fetchedAtMs: Date.now()
