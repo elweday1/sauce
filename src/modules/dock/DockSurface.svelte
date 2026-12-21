@@ -639,15 +639,14 @@
 		}
 		if (!dndFrameStops.has(monKey)) {
 			const surface = surfaceWidgets.get(monKey);
-			const stop = onFrame(
-				(dtMs) => {
-					const dt = Math.min(0.032, Math.max(0.001, dtMs / 1000));
-					if (!renderNow(dt)) {
-						stopDockDndFrame(monKey);
-					}
-				},
-				surface
-			);
+			const stop = onFrame(surface, (dtSec) => {
+				const dt = Math.min(0.032, Math.max(0.001, dtSec));
+				const keepGoing = renderNow(dt);
+				if (!keepGoing) {
+					dndFrameStops.delete(monKey);
+				}
+				return keepGoing;
+			});
 			dndFrameStops.set(monKey, stop);
 		}
 	}
