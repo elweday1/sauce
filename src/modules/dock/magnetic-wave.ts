@@ -88,7 +88,9 @@ export class MagneticDockWave {
 		dx: number,
 		dy: number,
 		siblingShifts: ReadonlyMap<string, number>,
-		unpinHint = false
+		unpinHint = false,
+		/** Optional residual offset (in px) to smoothly spring-settle from after a committed reorder. */
+		dropResidual?: { key: string; dx: number; dy: number } | null
 	): void {
 		if (this.disposed) return;
 		const isVert = this.position === 'left' || this.position === 'right';
@@ -96,13 +98,22 @@ export class MagneticDockWave {
 		this.draggedUnpinHint = unpinHint;
 		if (!draggedKey) {
 			for (const item of this.items.values()) {
+				item.dragImmediate = false;
 				item.dragXTarget = 0;
 				item.dragYTarget = 0;
-				item.dragX.value = 0;
-				item.dragX.velocity = 0;
-				item.dragY.value = 0;
-				item.dragY.velocity = 0;
-				item.dragImmediate = false;
+				if (dropResidual && item.key === dropResidual.key) {
+					// Seed exact remaining pixel offset relative to the NEW slot so drop has zero jump.
+					item.dragX.value = dropResidual.dx;
+					item.dragX.velocity = 0;
+					item.dragY.value = dropResidual.dy;
+					item.dragY.velocity = 0;
+				} else {
+					// Siblings already animated to their shifted positions, which match their new DOM slots.
+					item.dragX.value = 0;
+					item.dragX.velocity = 0;
+					item.dragY.value = 0;
+					item.dragY.velocity = 0;
+				}
 			}
 			if (this.inside) {
 				this.targetsDirty = true;

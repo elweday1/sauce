@@ -463,6 +463,13 @@
 			onVisualFrame: (snapshot) => {
 				applyDockDndVisuals(monKey, snapshot);
 			},
+			onDropSettle: (key, residualPrimary, residualCross) => {
+				const wave = magneticWaves.get(monKey);
+				if (!wave) return;
+				const dx = isVertical ? residualCross : residualPrimary;
+				const dy = isVertical ? residualPrimary : residualCross;
+				wave.setDragState(null, 0, 0, new Map(), false, { key, dx, dy });
+			},
 			onDragStart: (key) => {
 				draggingKeyByMonitor = { ...draggingKeyByMonitor, [monKey]: key };
 				dragOffByMonitor = { ...dragOffByMonitor, [monKey]: false };

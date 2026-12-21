@@ -47,6 +47,8 @@ export interface DockDndOptions {
 	onStateChange: (snapshot: DockDndSnapshot) => void;
 	/** Called on every pointer frame to apply pure GPU transforms without Svelte re-renders. */
 	onVisualFrame?: (snapshot: DockDndSnapshot) => void;
+	/** Called right after a committed reorder so the visual layer can spring-settle the exact residual offset. */
+	onDropSettle?: (key: string, residualPrimaryPx: number, residualCrossPx: number) => void;
 	onReorderPinned: (key: string, targetIndex: number) => void;
 	onPinAtIndex: (key: string, targetIndex: number) => void;
 	onUnpin: (key: string) => void;
@@ -96,12 +98,12 @@ export function createDockDndController(options: DockDndOptions): DockDndControl
 		options.onVisualFrame?.(state);
 	};
 
-	const reset = () => {
+	const reset = (skipVisual = false) => {
 		const prevKey = state.activeKey;
 		dragging = false;
 		armedKey = null;
 		state = { ...IDLE_SNAPSHOT };
-		emitVisuals();
+		if (!skipVisual) emitVisuals();
 		emit();
 		if (prevKey) options.onDragEnd?.(prevKey);
 	};
@@ -196,21 +198,37 @@ export function createDockDndController(options: DockDndOptions): DockDndControl
 					return;
 				}
 
-				const { activePinned, initialIndex, targetIndex, unpinHint } = state;
+				const { activePinned, initialIndex, targetIndex, unpinHint, primaryDelta, crossDelta } =
+					state;
+				const stride = options.getItemStride();
+				let residualPrimary = primaryDelta;
+				let residualCross = crossDelta;
+				let settledViaCallback = false;
 
-				// Commit the reorder/pin/unpin BEFORE resetting dragX/dragY so the icon
-				// lands directly in its new slot without a 1-frame flash back to its old slot.
+				// Commit the reorder/pin/unpin BEFORE settling dragX/dragY so the icon
+				// stays at its exact screen pixel on the drop frame and spring-glides to center.
 				if (activePinned) {
 					if (unpinHint) {
 						options.onUnpin(key);
 					} else if (targetIndex >= 0 && targetIndex !== initialIndex) {
 						options.onReorderPinned(key, targetIndex);
+						residualPrimary = primaryDelta - (targetIndex - initialIndex) * stride;
+						if (options.onDropSettle) {
+							options.onDropSettle(key, residualPrimary, residualCross);
+							settledViaCallback = true;
+						}
+					} else if (options.onDropSettle) {
+						options.onDropSettle(key, residualPrimary, residualCross);
+						settledViaCallback = true;
 					}
 				} else if (targetIndex >= 0) {
 					options.onPinAtIndex(key, targetIndex);
+				} else if (options.onDropSettle) {
+					options.onDropSettle(key, residualPrimary, residualCross);
+					settledViaCallback = true;
 				}
 
-				reset();
+				reset(settledViaCallback);
 			}
 		});
 
