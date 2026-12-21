@@ -27,6 +27,7 @@ export const sysmonModule: ModuleBehavior<SysmonModuleConfig> = {
 	},
 	surfaces: {
 		pill: () => import('./SysmonPill.svelte').then((m) => m.default),
+		tile: () => import('./SysmonTile.svelte').then((m) => m.default),
 		panel: () => import('./SysmonPanel.svelte').then((m) => m.default)
 	},
 	style: () => import('./style.css').then((m) => m.default),

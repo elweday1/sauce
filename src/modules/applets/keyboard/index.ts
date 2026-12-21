@@ -169,7 +169,8 @@ export const keyboardModule: ModuleBehavior<KeyboardModuleConfig> = {
 		};
 	},
 	surfaces: {
-		pill: () => import('./KeyboardPill.svelte').then((m) => m.default)
+		pill: () => import('./KeyboardPill.svelte').then((m) => m.default),
+		tile: () => import('./KeyboardTile.svelte').then((m) => m.default)
 	},
 	style: () => import('./style.css').then((m) => m.default),
 	ipc(ctx) {

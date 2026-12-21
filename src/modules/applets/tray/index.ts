@@ -101,6 +101,7 @@ export const trayModule: ModuleBehavior<TrayModuleConfig> = {
 	},
 	surfaces: {
 		pill: () => import('./TrayPill.svelte').then((m) => m.default),
+		tile: () => import('./TrayTile.svelte').then((m) => m.default),
 		panel: () => import('./TrayPanel.svelte').then((m) => m.default)
 	},
 	style: () => import('./style.css').then((m) => m.default),

@@ -75,7 +75,15 @@ const VIRTUAL_CC_LABELS: Record<string, string> = {
 };
 
 /** Optional tiles kept ready in the Edit Mode "Add Tile" catalog without cluttering the default grid. */
-export const DEFAULT_CC_CATALOG_EXTRAS: readonly string[] = ['media', 'vpn', 'bg-apps'];
+export const DEFAULT_CC_CATALOG_EXTRAS: readonly string[] = [
+	'media',
+	'vpn',
+	'bg-apps',
+	'weather',
+	'keyboard',
+	'sysmon',
+	'tray'
+];
 
 const BUILTIN_DEFAULT_SPANS: Record<string, CcTileSpan> = {
 	displays: 4,
@@ -101,6 +109,10 @@ const BUILTIN_DEFAULT_SPANS: Record<string, CcTileSpan> = {
 	vpn: 4,
 	'bg-apps': 4,
 	media: 4,
+	weather: 4,
+	keyboard: 1,
+	sysmon: 4,
+	tray: 4,
 	hardware: 4
 };
 

@@ -342,6 +342,7 @@ const CLOCK_WEATHER_PAGE = {
 export const weatherModule: ModuleBehavior<WeatherConfig> = {
 	surfaces: {
 		pill: () => import('./WeatherPill.svelte').then((m) => m.default),
+		tile: () => import('./WeatherTile.svelte').then((m) => m.default),
 		panel: () => import('./WeatherPanel.svelte').then((m) => m.default)
 	},
 	style: () => import('./style.css').then((m) => m.default),

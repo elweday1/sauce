@@ -47,6 +47,10 @@
 		host,
 		config,
 		active = false,
+		popoverPosition = 'bottom',
+		artSize = 18,
+		artRadius = 4,
+		fillHeight = false,
 		onOpenPanel,
 		onTogglePanel
 	}: {
@@ -54,6 +58,10 @@
 		host?: { registry?: { useOptional<T>(token: any): T | undefined } } | null;
 		config?: Partial<MediaConfig>;
 		active?: boolean;
+		popoverPosition?: 'top' | 'bottom' | 'left' | 'right';
+		artSize?: number;
+		artRadius?: number;
+		fillHeight?: boolean;
 		onOpenPanel?: () => void;
 		onTogglePanel?: () => void;
 	} = $props();
@@ -287,7 +295,8 @@
 		class:active={isPanelOpen}
 		spacing={4}
 		hexpand={false}
-		valign="center"
+		vexpand={fillHeight}
+		valign={fillHeight ? 'fill' : 'center'}
 		{@attach swipe({
 			minVelocity: 160,
 			onSwipe: (ev) => {
@@ -303,6 +312,7 @@
 	>
 		<PillPopover
 			bind:open={popOpen}
+			position={popoverPosition}
 			class="media-popover media-applet-popover"
 			onbind={(w) => (popoverWidget = w)}
 		>
@@ -319,7 +329,8 @@
 		<!-- Primary semantic <button>: Cover Art + Wide Title/Live Lyrics (+ CAVA Visualizer at end when enabled) -->
 		<button
 			class="media-pill-main-btn"
-			valign="center"
+			vexpand={fillHeight}
+			valign={fillHeight ? 'fill' : 'center'}
 			focusable
 			cursor="pointer"
 			aria-label={`${media.playing ? 'Playing' : 'Paused'}: ${clean.title || playerIdentity}${clean.artist ? ` by ${clean.artist}` : ''}, open media player`}
@@ -336,11 +347,11 @@
 			onclick={openPanelOrPopover}
 		>
 			<ContextMenu label="Media player actions" items={ctxItems} onbind={(api) => (ctxMenu = api)} />
-			<box class="media-info-strip" spacing={7} valign="center">
+			<box class="media-info-strip" spacing={fillHeight ? 9 : 7} valign="center">
 				{#if media.artLocalPath}
-					<CoverImage file={media.artLocalPath} width={18} height={18} radius={4} />
+					<CoverImage file={media.artLocalPath} width={artSize} height={artSize} radius={artRadius} />
 				{:else}
-					<MatIcon name="music_note" size={15} class="shell-primary-icon" />
+					<MatIcon name="music_note" size={Math.max(15, Math.round(artSize * 0.65))} class="shell-primary-icon" />
 				{/if}
 
 				{#if showBarLyric}
