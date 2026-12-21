@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
 	computeDockDragTargetIndex,
+	computeFolderDropTargetKey,
 	computePinDropIndexFromUnpinned,
 	computeSlotShiftPx,
 	isDragOutsideDock
@@ -67,4 +68,39 @@ test('isDragOutsideDock respects perpendicular threshold', () => {
 	assert.equal(isDragOutsideDock(-55, 56), false);
 	assert.equal(isDragOutsideDock(56, 56), true);
 	assert.equal(isDragOutsideDock(-72, 56), true);
+});
+
+test('computeFolderDropTargetKey detects drops centered over folders only for non-folders', () => {
+	const folders = new Map([[1, '__folder__:work']]);
+	// Dragging pinned slot 0 right by 56px lands dead center on folder slot 1 (within ±0.34*56 = ±19px).
+	assert.equal(computeFolderDropTargetKey('foot', true, false, 0, 56, 56, 3, folders, false), '__folder__:work');
+	assert.equal(computeFolderDropTargetKey('foot', true, false, 0, 40, 56, 3, folders, false), '__folder__:work');
+	// Too far left/right does not trigger folder drop (stays reorder).
+	assert.equal(computeFolderDropTargetKey('foot', true, false, 0, 30, 56, 3, folders, false), null);
+	// Dragging past unpin threshold cancels folder drop.
+	assert.equal(computeFolderDropTargetKey('foot', true, false, 0, 56, 56, 3, folders, true), null);
+	// Folders cannot drop into folders.
+	assert.equal(
+		computeFolderDropTargetKey('__folder__:other', true, true, 0, 56, 56, 3, folders, false),
+		null
+	);
+	// Unpinned running app index 0 (virtual start = 3*56 + 14 = 182) dragged -126px lands on slot 1 (56).
+	assert.equal(computeFolderDropTargetKey('gimp', false, false, 0, -126, 56, 3, folders, false), '__folder__:work');
+});
+
+test('computeSlotShiftPx pauses sibling shift while hovering a folder drop target', () => {
+	const folderHoverDrag = {
+		activeKey: 'foot',
+		activePinned: true,
+		activeIsFolder: false,
+		initialIndex: 0,
+		targetIndex: 0,
+		dropIntoFolderKey: '__folder__:work',
+		unpinHint: false,
+		primaryDelta: 56,
+		crossDelta: 0
+	};
+	assert.equal(computeSlotShiftPx(0, folderHoverDrag, 56), 0);
+	assert.equal(computeSlotShiftPx(1, folderHoverDrag, 56), 0);
+	assert.equal(computeSlotShiftPx(2, folderHoverDrag, 56), 0);
 });

@@ -46,6 +46,9 @@
 	import type { ModuleContext } from '#host';
 	import {
 		applyA11yToWindow,
+		applyEmptyInputRegion,
+		applyRectsInputRegion,
+		clearInputRegion,
 		collectWindowMenuItems,
 		ContextMenu,
 		contextMenuTrigger,
@@ -59,7 +62,10 @@
 	} from '#ui';
 	import {
 		dockStore,
-		type DockAppEntry
+		parseFolderSlotKey,
+		type DockAppEntry,
+		type DockFolderAppItem,
+		type DockPinnedSlot
 	} from './dock-store.svelte.ts';
 	import type { CompositorOriginRect } from './deps.types.ts';
 	import {
@@ -80,6 +86,8 @@
 		parseBoundsResult,
 		pruneRecordKeys
 	} from './dock-geometry.ts';
+	import DockAppFolderItem from './DockAppFolderItem.svelte';
+	import DockAppFolderWindow from './DockAppFolderWindow.svelte';
 	import DockFolderStack from './DockFolderStack.svelte';
 	import DockFolderStackWindow from './DockFolderStackWindow.svelte';
 	import { dispatchTrashDrop } from './dock-drop-actions.ts';
@@ -144,6 +152,23 @@
 	let focusedByMonitor = $state<Record<string, boolean>>({});
 	let menuOpenByMonitor = $state<Record<string, boolean>>({});
 	let stackOpenByMonitor = $state<Record<string, string | null>>({});
+	let openFolderByMonitor = $state<Record<string, string | null>>({});
+	let folderOpenOptsByMonitor = $state<
+		Record<string, { focusRename?: boolean; openPicker?: boolean; seq: number } | null>
+	>({});
+	let folderOpenSeq = 0;
+	let folderAnchorByMonitor = $state<
+		Record<
+			string,
+			{
+				anchor: string;
+				marginLeft: number;
+				marginRight: number;
+				marginTop: number;
+				marginBottom: number;
+			} | null
+		>
+	>({});
 	let shelvedPreviews = $state<
 		Array<{
 			id: string;
@@ -206,6 +231,9 @@
 	// Per-monitor surface widgets, magnetic wave controllers & pinned sortable controllers
 	const windowWidgets = new Map<string, any>();
 	const surfaceWidgets = new Map<string, any>();
+	const shelfWidgets = new Map<string, any>();
+	const dockShelfAttachments = new Map<string, UiAttachment>();
+	const inputRegionFrameStops = new Map<string, () => void>();
 	const magneticWaves = new Map<string, MagneticDockWave>();
 	const itemButtonWidgets = new Map<string, any>();
 	const dockDndControllers = new Map<string, DockDndController>();
@@ -220,8 +248,9 @@
 	const lastScrollMsByEntry = new Map<string, number>();
 	const scrollAccumByEntry = new Map<string, number>();
 
-	// Latest reactive entry + visual index lookup so memoized `{@attach}` handlers never churn
+	// Latest reactive entry + folder + visual index lookup so memoized `{@attach}` handlers never churn
 	const latestEntryByKey = new Map<string, DockAppEntry>();
+	const latestFolderByKey = new Map<string, Extract<DockPinnedSlot, { kind: 'folder' }>>();
 	const latestIdxByKey = new Map<string, number>();
 
 	function pruneEntryCaches(activeEntryKeys: Set<string>, activeAppIds: Set<string>): void {
@@ -263,25 +292,43 @@
 
 	$effect(() => {
 		const entries = dockStore.entries;
+		const slots = dockStore.pinnedSlots;
 		const folderStacks = cfg.showFolderStacks ? cfg.folderStacks : [];
 		latestEntriesRef.entries = entries;
-		const pinned = dockStore.pinnedEntries;
 		const running = dockStore.runningOnlyEntries;
 		latestEntryByKey.clear();
+		latestFolderByKey.clear();
 		latestIdxByKey.clear();
 		const activeEntryKeys = new Set<string>(['__trash__']);
 		const activeOriginAppIds = new Set<string>();
 		for (const folderPath of folderStacks) {
 			activeEntryKeys.add(`__stack__:${folderPath}`);
 		}
-		for (let i = 0; i < pinned.length; i++) {
-			latestEntryByKey.set(pinned[i].key, pinned[i]);
-			latestIdxByKey.set(pinned[i].key, i);
+		for (let i = 0; i < slots.length; i++) {
+			const slot = slots[i]!;
+			activeEntryKeys.add(slot.key);
+			latestIdxByKey.set(slot.key, i);
+			if (slot.kind === 'app') {
+				latestEntryByKey.set(slot.key, slot.entry);
+			} else {
+				latestFolderByKey.set(slot.key, slot);
+			}
 		}
 		for (let j = 0; j < running.length; j++) {
 			latestEntryByKey.set(running[j].key, running[j]);
-			latestIdxByKey.set(running[j].key, pinned.length + j);
+			latestIdxByKey.set(running[j].key, slots.length + j);
 		}
+		// Close stale folder popovers if a folder was deleted/ungrouped
+		untrack(() => {
+			for (const [monKey, fid] of Object.entries(openFolderByMonitor)) {
+				if (!fid) continue;
+				if (!slots.some((s) => s.kind === 'folder' && s.id === fid)) {
+					openFolderByMonitor = { ...openFolderByMonitor, [monKey]: null };
+					folderAnchorByMonitor = { ...folderAnchorByMonitor, [monKey]: null };
+					folderOpenOptsByMonitor = { ...folderOpenOptsByMonitor, [monKey]: null };
+				}
+			}
+		});
 		// Stop active launch bounce once a window appears; close stale preview popovers
 		untrack(() => {
 			for (const entry of entries) {
@@ -463,12 +510,12 @@
 		}
 		const stride = pinItemSize + DOCK_DEFAULT_GAP_PX;
 		const shifts = new Map<string, number>();
-		const pinned = dockStore.pinnedEntries;
-		for (let i = 0; i < pinned.length; i++) {
-			const e = pinned[i]!;
-			if (e.key === snap.activeKey) continue;
+		const slots = dockStore.pinnedSlots;
+		for (let i = 0; i < slots.length; i++) {
+			const s = slots[i]!;
+			if (s.key === snap.activeKey) continue;
 			const shift = computeDockSlotShiftPx(i, snap, stride);
-			if (shift !== 0) shifts.set(e.key, shift);
+			if (shift !== 0) shifts.set(s.key, shift);
 		}
 		const dx = isVertical ? snap.crossDelta : snap.primaryDelta;
 		const dy = isVertical ? snap.primaryDelta : snap.crossDelta;
@@ -483,9 +530,19 @@
 			isVertical: () => isVertical,
 			getItemStride: () => pinItemSize + DOCK_DEFAULT_GAP_PX,
 			getUnpinThreshold: () => Math.max(48, Math.round(cfg.iconSize * 1.4)),
-			getPinnedCount: () => dockStore.pinnedEntries.length,
+			getPinnedCount: () => dockStore.pinnedSlots.length,
+			isFolderKey: (key) => parseFolderSlotKey(key) !== null,
+			getFolderIndices: () => {
+				const map = new Map<number, string>();
+				const slots = dockStore.pinnedSlots;
+				for (let i = 0; i < slots.length; i++) {
+					const s = slots[i]!;
+					if (s.kind === 'folder') map.set(i, s.key);
+				}
+				return map;
+			},
 			getItemInfo: (key) => {
-				const pinnedIdx = dockStore.pinnedEntries.findIndex((e) => e.key === key);
+				const pinnedIdx = dockStore.pinnedSlots.findIndex((s) => s.key === key);
 				if (pinnedIdx >= 0) return { key, pinned: true, index: pinnedIdx };
 				const runningIdx = dockStore.runningOnlyEntries.findIndex((e) => e.key === key);
 				if (runningIdx >= 0) return { key, pinned: false, index: runningIdx };
@@ -494,6 +551,9 @@
 			onStateChange: (snapshot) => {
 				dndSnapshotByMonitor = { ...dndSnapshotByMonitor, [monKey]: snapshot };
 				dragOffByMonitor = { ...dragOffByMonitor, [monKey]: snapshot.unpinHint };
+				if (snapshot.dropIntoFolderKey) {
+					scheduleLabelPosition(monKey);
+				}
 			},
 			onVisualFrame: (snapshot) => {
 				applyDockDndVisuals(monKey, snapshot);
@@ -509,21 +569,44 @@
 				draggingKeyByMonitor = { ...draggingKeyByMonitor, [monKey]: key };
 				dragOffByMonitor = { ...dragOffByMonitor, [monKey]: false };
 				closePreview(monKey);
+				closeAppFolder(monKey);
+				if (stackOpenByMonitor[monKey]) {
+					stackOpenByMonitor = { ...stackOpenByMonitor, [monKey]: null };
+					stackAnchorByMonitor = { ...stackAnchorByMonitor, [monKey]: null };
+				}
 			},
 			onReorderPinned: (key, targetIdx) => {
-				dockStore.movePinned(key, targetIdx);
+				dockStore.movePinnedSlot(key, targetIdx);
 			},
 			onPinAtIndex: (key, targetIdx) => {
 				const entry = latestEntryByKey.get(key);
 				const pinId = entry?.desktopId ?? entry?.appId ?? key;
-				if (dockStore.pin(pinId)) {
-					dockStore.movePinned(pinId, targetIdx);
+				if (dockStore.pinAtIndex(pinId, targetIdx)) {
 					announce(surfaceWidgets.get(monKey), 'Pinned app to dock', 'medium');
 				}
 			},
+			onDropIntoFolder: (draggedKey, draggedWasPinned, folderKey) => {
+				const folderId = parseFolderSlotKey(folderKey);
+				if (!folderId) return;
+				const entry = latestEntryByKey.get(draggedKey);
+				const appId = entry?.desktopId ?? entry?.appId ?? draggedKey;
+				const folder = latestFolderByKey.get(folderKey);
+				if (dockStore.addAppToFolder(folderId, appId, draggedWasPinned)) {
+					announce(
+						surfaceWidgets.get(monKey),
+						`Added ${entry?.name ?? 'app'} to ${folder?.name ?? 'folder'}`,
+						'medium'
+					);
+				}
+			},
 			onUnpin: (key) => {
-				if (dockStore.unpin(key)) {
-					announce(surfaceWidgets.get(monKey), 'Unpinned app from dock', 'medium');
+				if (dockStore.unpinSlot(key)) {
+					const isFolder = parseFolderSlotKey(key) !== null;
+					announce(
+						surfaceWidgets.get(monKey),
+						isFolder ? 'Removed folder from dock' : 'Unpinned app from dock',
+						'medium'
+					);
 				}
 			},
 			onDragEnd: () => {
@@ -567,7 +650,7 @@
 
 	function focusDockSurface(preferredKey?: string): boolean {
 		const targetKey = resolveTargetMonitorKey(preferredKey);
-		if (!targetKey || dockStore.entries.length === 0) return false;
+		if (!targetKey || (dockStore.entries.length === 0 && dockStore.pinnedSlots.length === 0)) return false;
 		dockStore.clearSuppressed();
 		revealedByMonitor = { ...revealedByMonitor, [targetKey]: true };
 		focusedByMonitor = { ...focusedByMonitor, [targetKey]: true };
@@ -629,6 +712,7 @@
 		if (externalDragByMonitor[monKey]) return true;
 		if (menuOpenByMonitor[monKey]) return true;
 		if (stackOpenByMonitor[monKey]) return true;
+		if (openFolderByMonitor[monKey]) return true;
 		if (previewKeyByMonitor[monKey]) return true;
 		if (focusedByMonitor[monKey]) return true;
 		if (revealedByMonitor[monKey]) return true;
@@ -641,7 +725,10 @@
 	}
 
 	function shouldShowDock(monKey: string, connector: string | null): boolean {
-		return Boolean(dockStore.entries.length > 0 && isDockRevealed(monKey, connector));
+		return Boolean(
+			(dockStore.entries.length > 0 || dockStore.pinnedSlots.length > 0) &&
+				isDockRevealed(monKey, connector)
+		);
 	}
 
 	// React immediately to `dock toggle off` IPC hide requests
@@ -783,6 +870,10 @@
 		focusedByMonitor = pruneRecordKeys(focusedByMonitor, activeKeys);
 		menuOpenByMonitor = pruneRecordKeys(menuOpenByMonitor, activeKeys);
 		stackOpenByMonitor = pruneRecordKeys(stackOpenByMonitor, activeKeys);
+		stackAnchorByMonitor = pruneRecordKeys(stackAnchorByMonitor, activeKeys);
+		openFolderByMonitor = pruneRecordKeys(openFolderByMonitor, activeKeys);
+		folderAnchorByMonitor = pruneRecordKeys(folderAnchorByMonitor, activeKeys);
+		folderOpenOptsByMonitor = pruneRecordKeys(folderOpenOptsByMonitor, activeKeys);
 		externalDragByMonitor = pruneRecordKeys(externalDragByMonitor, activeKeys);
 		draggingKeyByMonitor = pruneRecordKeys(draggingKeyByMonitor, activeKeys);
 		dragOffByMonitor = pruneRecordKeys(dragOffByMonitor, activeKeys);
@@ -798,7 +889,7 @@
 	// Sync `<revealer>` reveal / hide / delayed unmount lifecycle
 	$effect(() => {
 		const targets = monitorTargets;
-		const hasEntries = dockStore.entries.length > 0;
+		const hasEntries = dockStore.entries.length > 0 || dockStore.pinnedSlots.length > 0;
 		const desired: Record<string, boolean> = {};
 		let anyDesired = false;
 		for (const t of targets) {
@@ -872,16 +963,26 @@
 	// (never on routine window focus changes!).
 	let lastPinnedOrderSig = '';
 	$effect(() => {
-		const sig = dockStore.pinnedEntries.map((e) => e.key).join('\0');
+		const sig = dockStore.pinnedSlots.map((s) => s.key).join('\0');
 		if (sig === lastPinnedOrderSig) return;
 		lastPinnedOrderSig = sig;
 	});
 
-	// Register `dock.focus` handler & cleanup timers on component unmount
+	// Register `dock.focus` & `dock.open-folder` handlers & cleanup timers on component unmount
 	$effect(() => {
 		const unregisterFocus = dockStore.registerFocusHandler(focusDockSurface);
+		const unregisterOpenFolder = dockStore.registerOpenFolderHandler((folderId, opts) => {
+			const targetKey = resolveTargetMonitorKey();
+			if (!targetKey) return false;
+			if (!dockStore.appFolders.some((f) => f.id === folderId)) return false;
+			dockStore.clearSuppressed();
+			revealedByMonitor = { ...revealedByMonitor, [targetKey]: true };
+			openAppFolder(targetKey, folderId, undefined, opts);
+			return true;
+		});
 		return () => {
 			unregisterFocus();
+			unregisterOpenFolder();
 			if (pendingFocusTimer) {
 				clearTimeout(pendingFocusTimer);
 				pendingFocusTimer = null;
@@ -910,6 +1011,16 @@
 			pointerInsideDock.clear();
 			windowWidgets.clear();
 			surfaceWidgets.clear();
+			shelfWidgets.clear();
+			for (const stop of inputRegionFrameStops.values()) {
+				try {
+					stop();
+				} catch {
+					// ignore
+				}
+			}
+			inputRegionFrameStops.clear();
+			dockShelfAttachments.clear();
 			for (const wave of magneticWaves.values()) {
 				try {
 					wave.dispose();
@@ -922,6 +1033,7 @@
 			itemMenus.clear();
 			trashMenus.clear();
 			latestEntryByKey.clear();
+			latestFolderByKey.clear();
 			latestIdxByKey.clear();
 			dockWindowAttachments.clear();
 			dockPresenceAttachments.clear();
@@ -1023,6 +1135,7 @@
 			pointerInsideDock.get(monKey) ||
 			menuOpenByMonitor[monKey] ||
 			stackOpenByMonitor[monKey] ||
+			openFolderByMonitor[monKey] ||
 			previewKeyByMonitor[monKey] ||
 			focusedByMonitor[monKey] ||
 			draggingKeyByMonitor[monKey] ||
@@ -1303,27 +1416,45 @@
 		return fn;
 	}
 
-	function getFloatingLabelText(monKey: string): string | null {
+	function getFloatingLabelInfo(monKey: string): { key: string; text: string } | null {
+		const dropFolderKey = dndSnapshotByMonitor[monKey]?.dropIntoFolderKey;
+		if (dropFolderKey) {
+			const folder = latestFolderByKey.get(dropFolderKey);
+			if (folder) {
+				return { key: dropFolderKey, text: `Add to ${folder.name}` };
+			}
+		}
 		const hoveredKey = hoveredEntryKeyByMonitor[monKey];
 		if (!hoveredKey) return null;
 		if (
 			previewKeyByMonitor[monKey] ||
 			menuOpenByMonitor[monKey] ||
 			stackOpenByMonitor[monKey] ||
+			openFolderByMonitor[monKey] ||
 			draggingKeyByMonitor[monKey]
 		) {
 			return null;
 		}
-		if (hoveredKey === '__trash__') return 'Trash';
+		if (hoveredKey === '__trash__') return { key: hoveredKey, text: 'Trash' };
 		if (hoveredKey === '__stack__:__recents__') {
-			return cfg.folderStacks.length === 1
-				? getFolderStackLabel(cfg.folderStacks[0])
-				: 'Recents';
+			return {
+				key: hoveredKey,
+				text: cfg.folderStacks.length === 1
+					? getFolderStackLabel(cfg.folderStacks[0])
+					: 'Recents'
+			};
 		}
 		if (hoveredKey.startsWith('__stack__:')) {
-			return getFolderStackLabel(hoveredKey.slice('__stack__:'.length));
+			return { key: hoveredKey, text: getFolderStackLabel(hoveredKey.slice('__stack__:'.length)) };
 		}
-		return latestEntryByKey.get(hoveredKey)?.name ?? null;
+		const folder = latestFolderByKey.get(hoveredKey);
+		if (folder) return { key: hoveredKey, text: folder.name };
+		const name = latestEntryByKey.get(hoveredKey)?.name;
+		return name ? { key: hoveredKey, text: name } : null;
+	}
+
+	function getFloatingLabelText(monKey: string): string | null {
+		return getFloatingLabelInfo(monKey)?.text ?? null;
 	}
 
 	function positionFloatingLabel(monKey: string, hoveredKey: string, text: string): void {
@@ -1442,20 +1573,17 @@
 		}
 	}
 
-	function computeStackWindowAnchor(
+	function computePopupAnchor(
 		monKey: string,
-		stackId: string,
-		explicitBtn?: any
+		buttonKey: string,
+		popupW: number,
+		popupH: number,
+		explicitBtn?: any,
+		emitRecentsOrigin = false
 	): { anchor: string; marginLeft: number; marginRight: number; marginTop: number; marginBottom: number } {
-		const POPUP_W = 320;
-		const POPUP_H_EST = 350;
 		const EDGE_PAD = 12;
 		const crossOffset = Math.max(76, cfg.margin + cfg.iconSize + 38);
-		const btn =
-			explicitBtn ??
-			itemButtonWidgets.get(
-				stackId === '__trash__' ? `${monKey}\0__trash__` : `${monKey}\0__stack__:${stackId}`
-			);
+		const btn = explicitBtn ?? itemButtonWidgets.get(`${monKey}\0${buttonKey}`);
 		const win = windowWidgets.get(monKey);
 		const meta = getMonitorOutputMeta(monKey);
 		const monW = meta.width;
@@ -1483,13 +1611,13 @@
 						outputHeight: monH,
 						position: cfg.position
 					});
-					if (stackId === '__recents__') {
+					if (emitRecentsOrigin) {
 						ctx?.emit('dock:recents-origin', { output: meta.connector, rect });
 					}
 					if (cfg.position === 'left') {
 						const btnCenterY = rect.y + rect.height / 2;
 						const marginTop = Math.round(
-							Math.max(EDGE_PAD, Math.min(monH - POPUP_H_EST - EDGE_PAD, btnCenterY - POPUP_H_EST / 2))
+							Math.max(EDGE_PAD, Math.min(monH - popupH - EDGE_PAD, btnCenterY - popupH / 2))
 						);
 						return {
 							anchor: 'top left',
@@ -1502,7 +1630,7 @@
 					if (cfg.position === 'right') {
 						const btnCenterY = rect.y + rect.height / 2;
 						const marginTop = Math.round(
-							Math.max(EDGE_PAD, Math.min(monH - POPUP_H_EST - EDGE_PAD, btnCenterY - POPUP_H_EST / 2))
+							Math.max(EDGE_PAD, Math.min(monH - popupH - EDGE_PAD, btnCenterY - popupH / 2))
 						);
 						return {
 							anchor: 'top right',
@@ -1512,10 +1640,9 @@
 							marginBottom: 0
 						};
 					}
-					// Bottom (centered horizontally on output).
 					const btnCenterX = rect.x + rect.width / 2;
 					const marginLeft = Math.round(
-						Math.max(EDGE_PAD, Math.min(monW - POPUP_W - EDGE_PAD, btnCenterX - POPUP_W / 2))
+						Math.max(EDGE_PAD, Math.min(monW - popupW - EDGE_PAD, btnCenterX - popupW / 2))
 					);
 					return {
 						anchor: 'bottom left',
@@ -1526,7 +1653,7 @@
 					};
 				}
 			} catch (err) {
-				console.warn('[stack-anchor] compute failed:', err);
+				console.warn('[popup-anchor] compute failed:', err);
 			}
 		}
 
@@ -1536,7 +1663,121 @@
 		if (cfg.position === 'right') {
 			return { anchor: 'right bottom', marginLeft: 0, marginRight: crossOffset, marginTop: 0, marginBottom: 24 };
 		}
-		return { anchor: 'bottom right', marginLeft: 0, marginRight: 24, marginTop: 0, marginBottom: crossOffset };
+		return { anchor: 'bottom left', marginLeft: 24, marginRight: 0, marginTop: 0, marginBottom: crossOffset };
+	}
+
+	function computeStackWindowAnchor(
+		monKey: string,
+		stackId: string,
+		explicitBtn?: any
+	): { anchor: string; marginLeft: number; marginRight: number; marginTop: number; marginBottom: number } {
+		const buttonKey = stackId === '__trash__' ? '__trash__' : `__stack__:${stackId}`;
+		return computePopupAnchor(monKey, buttonKey, 320, 350, explicitBtn, stackId === '__recents__');
+	}
+
+	function computeAppFolderAnchor(
+		monKey: string,
+		folderId: string,
+		explicitBtn?: any
+	): { anchor: string; marginLeft: number; marginRight: number; marginTop: number; marginBottom: number } {
+		const folder = dockStore.appFolders.find((f) => f.id === folderId);
+		const appCount = folder?.apps.length ?? 0;
+		const cols = appCount > 9 ? 4 : 3;
+		const popupW = cols === 4 ? 404 : 318;
+		const rows = Math.max(1, Math.ceil(appCount / cols));
+		const popupH = Math.min(410, 78 + rows * 88);
+		return computePopupAnchor(monKey, `__folder__:${folderId}`, popupW, popupH, explicitBtn);
+	}
+
+	function closeAppFolder(monKey: string): void {
+		if (!openFolderByMonitor[monKey]) return;
+		openFolderByMonitor = { ...openFolderByMonitor, [monKey]: null };
+		folderAnchorByMonitor = { ...folderAnchorByMonitor, [monKey]: null };
+		folderOpenOptsByMonitor = { ...folderOpenOptsByMonitor, [monKey]: null };
+		dockStore.clearForceReveal();
+		queueMicrotask(() => maybeClearStickyReveal(monKey));
+	}
+
+	function openAppFolder(
+		monKey: string,
+		folderId: string,
+		explicitBtn?: any,
+		opts?: { focusRename?: boolean; openPicker?: boolean }
+	): void {
+		closePreview(monKey);
+		if (stackOpenByMonitor[monKey]) {
+			stackOpenByMonitor = { ...stackOpenByMonitor, [monKey]: null };
+			stackAnchorByMonitor = { ...stackAnchorByMonitor, [monKey]: null };
+		}
+		const anchorSpec = computeAppFolderAnchor(monKey, folderId, explicitBtn);
+		folderAnchorByMonitor = { ...folderAnchorByMonitor, [monKey]: anchorSpec };
+		folderOpenSeq += 1;
+		folderOpenOptsByMonitor = {
+			...folderOpenOptsByMonitor,
+			[monKey]: { ...(opts ?? {}), seq: folderOpenSeq }
+		};
+		openFolderByMonitor = { ...openFolderByMonitor, [monKey]: folderId };
+	}
+
+	// Re-anchor an open folder if its column/row bucket changes while open (e.g., 9 -> 10 apps).
+	let lastOpenFolderShapeSig = '';
+	$effect(() => {
+		const openMap = openFolderByMonitor;
+		const folders = dockStore.appFolders;
+		const parts: string[] = [];
+		const activeEntries: Array<{ monKey: string; folderId: string }> = [];
+		for (const [monKey, fid] of Object.entries(openMap)) {
+			if (!fid) continue;
+			const f = folders.find((item) => item.id === fid);
+			if (!f) continue;
+			const cols = f.apps.length > 9 ? 4 : 3;
+			const rows = Math.max(1, Math.ceil(f.apps.length / cols));
+			parts.push(`${monKey}:${fid}:${cols}x${rows}`);
+			activeEntries.push({ monKey, folderId: fid });
+		}
+		const sig = parts.join('|');
+		if (sig === lastOpenFolderShapeSig) return;
+		const prevSig = lastOpenFolderShapeSig;
+		lastOpenFolderShapeSig = sig;
+		if (!prevSig || activeEntries.length === 0) return;
+		untrack(() => {
+			for (const { monKey, folderId } of activeEntries) {
+				const btn = itemButtonWidgets.get(`${monKey}\0__folder__:${folderId}`);
+				const nextAnchor = computeAppFolderAnchor(monKey, folderId, btn);
+				folderAnchorByMonitor = { ...folderAnchorByMonitor, [monKey]: nextAnchor };
+			}
+		});
+	});
+
+	function toggleAppFolder(monKey: string, folderId: string, explicitBtn?: any): void {
+		if (openFolderByMonitor[monKey] === folderId) {
+			closeAppFolder(monKey);
+		} else {
+			openAppFolder(monKey, folderId, explicitBtn);
+		}
+	}
+
+	function handleFolderPointerEnter(monKey: string, folderKey: string): void {
+		if (draggingKeyByMonitor[monKey]) return;
+		closePreview(monKey);
+		const idx = latestIdxByKey.get(folderKey) ?? -1;
+		if (idx >= 0) setHoveredItem(monKey, idx);
+		if (hoveredEntryKeyByMonitor[monKey] !== folderKey) {
+			hoveredEntryKeyByMonitor = { ...hoveredEntryKeyByMonitor, [monKey]: folderKey };
+		}
+	}
+
+	function handleFolderPointerLeave(monKey: string, folderKey: string): void {
+		if (hoveredEntryKeyByMonitor[monKey] === folderKey) {
+			hoveredEntryKeyByMonitor = { ...hoveredEntryKeyByMonitor, [monKey]: null };
+		}
+	}
+
+	function handleFolderAppDropFiles(monKey: string, item: DockFolderAppItem, payload: any): void {
+		const { files } = extractDropTargets(payload);
+		if (files.length === 0) return;
+		dockStore.launchAppWithFiles(item.desktopId ?? item.appId, files);
+		announce(surfaceWidgets.get(monKey), `Opened ${files.length} item(s) with ${item.name}`, 'medium');
 	}
 
 	function scheduleLabelPosition(monKey: string): void {
@@ -1549,18 +1790,16 @@
 				// ignore
 			}
 		}
-		const hoveredKey = hoveredEntryKeyByMonitor[monKey];
-		const text = getFloatingLabelText(monKey);
-		if (!hoveredKey || !text) return;
-		positionFloatingLabel(monKey, hoveredKey, text);
+		const info = getFloatingLabelInfo(monKey);
+		if (!info) return;
+		positionFloatingLabel(monKey, info.key, info.text);
 		const pill = labelPillWidgets.get(monKey);
 		if (!pill || typeof pill.add_tick_callback !== 'function') return;
 		let frames = 0;
 		const stop = onFrame(pill, () => {
-			const curKey = hoveredEntryKeyByMonitor[monKey];
-			const curText = getFloatingLabelText(monKey);
-			if (curKey && curText) {
-				positionFloatingLabel(monKey, curKey, curText);
+			const cur = getFloatingLabelInfo(monKey);
+			if (cur) {
+				positionFloatingLabel(monKey, cur.key, cur.text);
 			}
 			frames += 1;
 			if (frames >= 2) {
@@ -1582,6 +1821,8 @@
 		const _prev = previewKeyByMonitor;
 		const _menu = menuOpenByMonitor;
 		const _stack = stackOpenByMonitor;
+		const _folder = openFolderByMonitor;
+		const _dnd = dndSnapshotByMonitor;
 		const _drag = draggingKeyByMonitor;
 		const _entries = dockStore.entries;
 		void _pos;
@@ -1590,6 +1831,8 @@
 		void _prev;
 		void _menu;
 		void _stack;
+		void _folder;
+		void _dnd;
 		void _drag;
 		void _entries;
 		untrack(() => {
@@ -1793,6 +2036,11 @@
 		e: { key?: string; preventDefault?: () => void }
 	): boolean {
 		if (e.key !== 'Escape') return false;
+		if (openFolderByMonitor[monKey]) {
+			closeAppFolder(monKey);
+			e.preventDefault?.();
+			return true;
+		}
 		if (previewKeyByMonitor[monKey]) {
 			closePreview(monKey);
 			e.preventDefault?.();
@@ -1808,6 +2056,100 @@
 		return false;
 	}
 
+	function syncDockInputRegion(monKey: string): void {
+		const win = windowWidgets.get(monKey);
+		if (!win || !win.get_mapped?.()) return;
+		if (!revealOpenByMonitor[monKey]) {
+			applyEmptyInputRegion(win);
+			return;
+		}
+		if (draggingKeyByMonitor[monKey]) {
+			clearInputRegion(win);
+			return;
+		}
+		const shelf = shelfWidgets.get(monKey);
+		if (shelf && typeof shelf.compute_bounds === 'function') {
+			try {
+				const bounds = parseBoundsResult(shelf.compute_bounds(win));
+				if (bounds && bounds.width > 1 && bounds.height > 1) {
+					applyRectsInputRegion(win, [bounds]);
+				}
+			} catch {
+				// ignore during teardown
+			}
+		}
+	}
+
+	function scheduleInputRegionSync(monKey: string): void {
+		const prev = inputRegionFrameStops.get(monKey);
+		if (prev) {
+			inputRegionFrameStops.delete(monKey);
+			try {
+				prev();
+			} catch {
+				// ignore
+			}
+		}
+		const win = windowWidgets.get(monKey);
+		if (!win || !win.get_mapped?.()) return;
+		let ticks = 0;
+		const stop = onFrame(win, () => {
+			ticks += 1;
+			syncDockInputRegion(monKey);
+			if (ticks >= 2) {
+				if (inputRegionFrameStops.get(monKey) === stop) {
+					inputRegionFrameStops.delete(monKey);
+				}
+				return false;
+			}
+			return true;
+		});
+		inputRegionFrameStops.set(monKey, stop);
+	}
+
+	function attachDockShelf(monKey: string) {
+		const cached = dockShelfAttachments.get(monKey);
+		if (cached) return cached;
+		const fn = setup((widget: any) => {
+			shelfWidgets.set(monKey, widget);
+			scheduleInputRegionSync(monKey);
+			return () => {
+				if (shelfWidgets.get(monKey) === widget) shelfWidgets.delete(monKey);
+			};
+		});
+		dockShelfAttachments.set(monKey, fn);
+		return fn;
+	}
+
+	$effect(() => {
+		const _targets = monitorTargets;
+		const _reveal = revealOpenByMonitor;
+		const _drag = draggingKeyByMonitor;
+		const _count = dockStore.entries.length;
+		const _slotCount = dockStore.pinnedSlots.length;
+		const _icon = cfg.iconSize;
+		const _margin = cfg.margin;
+		const _pos = cfg.position;
+		const _folders = cfg.showFolderStacks;
+		const _trash = cfg.showTrashStack;
+		const _sep = cfg.showSeparator;
+		void _reveal;
+		void _drag;
+		void _count;
+		void _slotCount;
+		void _icon;
+		void _margin;
+		void _pos;
+		void _folders;
+		void _trash;
+		void _sep;
+		untrack(() => {
+			for (const t of _targets) {
+				scheduleInputRegionSync(t.key);
+			}
+		});
+	});
+
 	/**
 	 * Opens the `<revealer>` strictly AFTER the Wayland LayerShell window maps + 1 frame,
 	 * ensuring a silky 180Hz slide-in every time with zero snap or jitter.
@@ -1822,6 +2164,14 @@
 			let stopFrames: (() => void) | null = null;
 			let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
 			let started = false;
+			let hookedSurface: any = null;
+
+			const hookSurfaceLayout = () => {
+				const gdkSurface = win.get_surface?.() ?? null;
+				if (!gdkSurface || gdkSurface === hookedSurface) return;
+				hookedSurface = gdkSurface;
+				scope.connect(gdkSurface, 'layout', () => scheduleInputRegionSync(monKey));
+			};
 
 			const clearHandles = () => {
 				if (stopFrames) {
@@ -1844,6 +2194,7 @@
 				if (desiredByMonitor.get(monKey)) {
 					revealOpenByMonitor = { ...revealOpenByMonitor, [monKey]: true };
 				}
+				scheduleInputRegionSync(monKey);
 				if (pendingFocusMonitorKey === monKey) {
 					queueMicrotask(() => {
 						if (focusFirstDockItem(monKey)) {
@@ -1854,6 +2205,8 @@
 			};
 
 			const scheduleOpen = () => {
+				hookSurfaceLayout();
+				scheduleInputRegionSync(monKey);
 				if (started) return;
 				started = true;
 				if (isReducedMotion()) {
@@ -1880,6 +2233,15 @@
 
 			scope.add(() => {
 				clearHandles();
+				const stopInput = inputRegionFrameStops.get(monKey);
+				if (stopInput) {
+					inputRegionFrameStops.delete(monKey);
+					try {
+						stopInput();
+					} catch {
+						// ignore
+					}
+				}
 				if (windowWidgets.get(monKey) === win) {
 					windowWidgets.delete(monKey);
 				}
@@ -1905,6 +2267,7 @@
 					!pointerInsideDock.get(monKey) &&
 					!menuOpenByMonitor[monKey] &&
 					!stackOpenByMonitor[monKey] &&
+					!openFolderByMonitor[monKey] &&
 					!previewKeyByMonitor[monKey] &&
 					!focusedByMonitor[monKey] &&
 					!draggingKeyByMonitor[monKey] &&
@@ -1982,6 +2345,7 @@
 			if (
 				menuOpenByMonitor[monKey] ||
 				stackOpenByMonitor[monKey] ||
+				openFolderByMonitor[monKey] ||
 				previewKeyByMonitor[monKey] ||
 				focusedByMonitor[monKey] ||
 				draggingKeyByMonitor[monKey] ||
@@ -2440,6 +2804,48 @@
 			checked: entry.pinned,
 			action: () => dockStore.togglePin(entry.desktopId ?? entry.appId)
 		});
+		items.push({
+			id: 'new-folder-with-app',
+			label: 'New Folder with App',
+			icon: 'create_new_folder',
+			action: () => {
+				const folder = dockStore.createFolderFromApp(entry.desktopId ?? entry.appId, 'New Folder');
+				const win = windowWidgets.get(monKey);
+				let opened = false;
+				const openNow = () => {
+					if (opened) return;
+					opened = true;
+					openAppFolder(monKey, folder.id, undefined, { focusRename: true });
+				};
+				if (win) {
+					let ticks = 0;
+					onFrame(win, () => {
+						ticks += 1;
+						if (ticks >= 2) {
+							openNow();
+							return false;
+						}
+						return true;
+					});
+					setTimeout(openNow, 50);
+				} else {
+					setTimeout(openNow, 50);
+				}
+			}
+		});
+		const availableFolders = dockStore.appFolders
+			.filter((f) => !f.apps.some((a) => a.key === entry.key))
+			.slice(0, 4);
+		for (const f of availableFolders) {
+			items.push({
+				id: `to-folder-${f.id}`,
+				label: entry.pinned ? `Move to "${f.name}"` : `Add to "${f.name}"`,
+				icon: 'drive_file_move',
+				action: () => {
+					dockStore.addAppToFolder(f.id, entry.desktopId ?? entry.appId, entry.pinned);
+				}
+			});
+		}
 
 		if (entry.actions.length > 0) {
 			items.push({ id: 'sep-actions', label: '', separator: true });
@@ -2684,7 +3090,7 @@
 			<box
 				class="dock-item-inner"
 				orientation={isVertical ? 'horizontal' : 'vertical'}
-				spacing={3}
+				spacing={2}
 				halign="center"
 				valign="center"
 			>
@@ -2736,7 +3142,17 @@
 								{#if entry.gicon}
 									<image class="dock-icon-img" gicon={entry.gicon} pixel-size={cfg.iconSize} />
 								{:else if entry.iconName}
-									{#if entry.iconName.startsWith('/') || entry.iconName.startsWith('file://')}
+									{#if entry.iconName === 'applications-internet' || entry.iconName === 'internet-web-browser' || entry.iconName === 'web-browser'}
+										<box
+											class="dock-fallback-globe"
+											width-request={cfg.iconSize}
+											height-request={cfg.iconSize}
+											halign="center"
+											valign="center"
+										>
+											<MatIcon name="public" size={Math.round(cfg.iconSize * 0.64)} center />
+										</box>
+									{:else if entry.iconName.startsWith('/') || entry.iconName.startsWith('file://')}
 										<CoverImage
 											file={entry.iconName.startsWith('file://') ? entry.iconName.slice(7) : entry.iconName}
 											width={cfg.iconSize}
@@ -2746,6 +3162,16 @@
 									{:else}
 										<image class="dock-icon-img" icon-name={entry.iconName} pixel-size={cfg.iconSize} />
 									{/if}
+								{:else if entry.appId.startsWith('chrome-')}
+									<box
+										class="dock-fallback-globe"
+										width-request={cfg.iconSize}
+										height-request={cfg.iconSize}
+										halign="center"
+										valign="center"
+									>
+										<MatIcon name="public" size={Math.round(cfg.iconSize * 0.64)} center />
+									</box>
 								{:else}
 									<MatIcon name="apps" size={Math.round(cfg.iconSize * 0.65)} />
 								{/if}
@@ -2778,7 +3204,7 @@
 										valign="start"
 										can-target={false}
 									>
-										<MatIcon name={entryAudio.muted ? 'volume_off' : 'volume_up'} size={11} center />
+										<MatIcon name={entryAudio.muted ? 'volume_off' : 'volume_up'} size={9} center />
 									</box>
 								{/if}
 
@@ -2819,7 +3245,7 @@
 	{@const wantShow = shouldShowDock(target.key, target.connector)}
 	{@const isMounted = Boolean(mountedByMonitor[target.key])}
 	{@const isRevealerOpen = Boolean(revealOpenByMonitor[target.key])}
-	{@const pinnedCount = dockStore.pinnedEntries.length}
+	{@const pinnedCount = dockStore.pinnedSlots.length}
 	{@const showSep =
 		cfg.showSeparator && pinnedCount > 0 && dockStore.runningOnlyEntries.length > 0}
 	{@const viewportCrossSize = cfg.iconSize + 114 + cfg.margin}
@@ -2829,7 +3255,8 @@
 		(dockStore.forceReveal ||
 			Boolean(focusedByMonitor[target.key]) ||
 			Boolean(menuOpenByMonitor[target.key]) ||
-			Boolean(stackOpenByMonitor[target.key]))}
+			Boolean(stackOpenByMonitor[target.key]) ||
+			Boolean(openFolderByMonitor[target.key]))}
 
 	<!-- Edge Dwell Trigger Hotspot (active whenever dock revealer is closed in dodge-windows / auto-hide) -->
 	{#if dockStore.visible && cfg.visibility !== 'always' && !wantShow && !isRevealerOpen}
@@ -2857,7 +3284,7 @@
 		</window>
 	{/if}
 
-	{#if isMounted && dockStore.entries.length > 0}
+	{#if isMounted && (dockStore.entries.length > 0 || dockStore.pinnedSlots.length > 0)}
 		<window
 			class="shell-dock-window dock-pos-{cfg.position}"
 			class:tablet-mode={isTabletMode}
@@ -2866,7 +3293,7 @@
 			layer={dockNeedsOverlay ? 'overlay' : 'top'}
 			anchor={cfg.position}
 			exclusive-edge={cfg.position}
-			exclusivity={cfg.visibility === 'always' ? 'exclusive' : 'normal'}
+			exclusivity={cfg.visibility === 'always' ? Math.max(40, cfg.iconSize + 12) + cfg.margin : 'normal'}
 			keymode="on-demand"
 			layer-margin-top={0}
 			layer-margin-bottom={0}
@@ -2910,6 +3337,7 @@
 					>
 						<box
 							{@attach attachRoving(target.key, isVertical)}
+							{@attach attachDockShelf(target.key)}
 							class="shell-surface-chrome shell-dock-surface blur-target blur-r-18 dock-pos-{cfg.position}"
 							margin-bottom={cfg.position === 'bottom' ? cfg.margin : 0}
 							margin-left={cfg.position === 'left' ? cfg.margin : 0}
@@ -2922,9 +3350,10 @@
 							accessible-role="toolbar"
 							aria-label="Application Dock"
 						>
-							{#if dockStore.pinnedEntries.length > 0}
+							{#if dockStore.pinnedSlots.length > 0}
 								{@const dragSnap = dndSnapshotByMonitor[target.key] ?? null}
 								{@const dragKey = dragSnap?.activeKey ?? null}
+								{@const dropFolderKey = dragSnap?.dropIntoFolderKey ?? null}
 								<box
 									class="dock-pinned-list"
 									class:is-dragging={dragKey !== null}
@@ -2933,8 +3362,8 @@
 									halign="center"
 									valign="center"
 								>
-									{#each dockStore.pinnedEntries as entry, i (entry.key)}
-										{@const isDragged = dragKey === entry.key}
+									{#each dockStore.pinnedSlots as slot, i (slot.key)}
+										{@const isDragged = dragKey === slot.key}
 										<box
 											class="dock-pinned-slot"
 											class:dragging={isDragged}
@@ -2942,7 +3371,64 @@
 											halign="fill"
 											valign="fill"
 										>
-											{@render renderDockItem(entry, target.key, i)}
+											{#if slot.kind === 'app'}
+												{@render renderDockItem(slot.entry, target.key, i)}
+											{:else}
+												<DockAppFolderItem
+													folder={slot}
+													monKey={target.key}
+													iconSize={cfg.iconSize}
+													position={cfg.position}
+													isOpen={openFolderByMonitor[target.key] === slot.id}
+													isDropTarget={dropFolderKey === slot.key}
+													attachButton={attachItemButton(target.key, slot.key)}
+													attachVisual={attachMagneticVisual(target.key, slot.key)}
+													attachDnd={getDockDnd(target.key).attachItem(slot.key)}
+													onButtonReady={(btn) => {
+														if (btn) {
+															itemButtonWidgets.set(`${target.key}\0${slot.key}`, btn);
+															if (openFolderByMonitor[target.key] === slot.id) {
+																onFrame(btn, () => {
+																	if (openFolderByMonitor[target.key] === slot.id) {
+																		const anchorSpec = computeAppFolderAnchor(target.key, slot.id, btn);
+																		folderAnchorByMonitor = {
+																			...folderAnchorByMonitor,
+																			[target.key]: anchorSpec
+																		};
+																	}
+																	return false;
+																});
+															}
+														} else {
+															itemButtonWidgets.delete(`${target.key}\0${slot.key}`);
+														}
+													}}
+													onHoverEnter={() => handleFolderPointerEnter(target.key, slot.key)}
+													onHoverLeave={() => handleFolderPointerLeave(target.key, slot.key)}
+													onMenuOpenChange={(open) => {
+														menuOpenByMonitor = { ...menuOpenByMonitor, [target.key]: open };
+														if (!open) queueMicrotask(() => maybeClearStickyReveal(target.key));
+													}}
+													onToggleOpen={(fid, btn) => toggleAppFolder(target.key, fid, btn)}
+													onOpenRename={(fid, btn) =>
+														openAppFolder(target.key, fid, btn, { focusRename: true })}
+													onOpenPicker={(fid, btn) =>
+														openAppFolder(target.key, fid, btn, { openPicker: true })}
+													onSpringOpen={(fid, btn) => {
+														if (openFolderByMonitor[target.key] !== fid) {
+															openAppFolder(target.key, fid, btn);
+														}
+													}}
+													onUngroup={(fid) => {
+														closeAppFolder(target.key);
+														dockStore.ungroupFolder(fid);
+													}}
+													onDelete={(fid) => {
+														closeAppFolder(target.key);
+														dockStore.deleteFolder(fid);
+													}}
+												/>
+											{/if}
 										</box>
 									{/each}
 								</box>
@@ -3006,6 +3492,7 @@
 									onHoverLeave={() => handleStackPointerLeave(target.key, recentsId)}
 									onOpenChange={(open, btn) => {
 										if (open) {
+											closeAppFolder(target.key);
 											const anchorSpec = computeStackWindowAnchor(target.key, recentsId, btn);
 											stackAnchorByMonitor = {
 												...stackAnchorByMonitor,
@@ -3049,6 +3536,7 @@
 											stackAnchorByMonitor = { ...stackAnchorByMonitor, [target.key]: null };
 											queueMicrotask(() => maybeClearStickyReveal(target.key));
 										} else {
+											closeAppFolder(target.key);
 											const anchorSpec = computeStackWindowAnchor(target.key, '__trash__');
 											stackAnchorByMonitor = {
 												...stackAnchorByMonitor,
@@ -3176,6 +3664,50 @@
 						queueMicrotask(() => maybeClearStickyReveal(target.key));
 					}}
 				/>
+			{/if}
+		{/if}
+
+		{#if openFolderByMonitor[target.key]}
+			{@const activeFolderId = openFolderByMonitor[target.key]!}
+			{@const activeFolder = dockStore.appFolders.find((f) => f.id === activeFolderId)}
+			{@const folderAnchor = folderAnchorByMonitor[target.key]}
+			{@const folderOpts = folderOpenOptsByMonitor[target.key]}
+			{#if activeFolder}
+				{#key activeFolder.id}
+					<DockAppFolderWindow
+						folder={activeFolder}
+						allFolders={dockStore.appFolders}
+						iconSize={cfg.iconSize}
+						position={cfg.position}
+						monitor={target.monitor}
+						anchor={folderAnchor?.anchor}
+						marginLeft={folderAnchor?.marginLeft}
+						marginRight={folderAnchor?.marginRight}
+						marginTop={folderAnchor?.marginTop}
+						marginBottom={folderAnchor?.marginBottom}
+						initialRename={Boolean(folderOpts?.focusRename)}
+						initialPicker={Boolean(folderOpts?.openPicker)}
+						openRequestSeq={folderOpts?.seq ?? 0}
+						onLaunchApp={(item) => void dockStore.launchOrActivateFolderApp(item)}
+						onNewWindow={(item) => {
+							dockStore.launchApp(item.desktopId ?? item.appId);
+						}}
+						onLaunchAction={(item, actionId) => {
+							dockStore.launchAppAction(item.desktopId ?? item.appId, actionId);
+						}}
+						onDropFilesOnApp={(item, payload) =>
+							handleFolderAppDropFiles(target.key, item, payload)}
+						onRename={(fid, name) => dockStore.renameFolder(fid, name)}
+						onAddApp={(fid, appId) => dockStore.addAppToFolder(fid, appId, false)}
+						onRemoveApp={(fid, appKey) => dockStore.removeAppFromFolder(fid, appKey)}
+						onMoveOutToDock={(fid, appKey) => dockStore.moveAppOutOfFolderToDock(fid, appKey)}
+						onMoveInside={(fid, appKey, targetIdx) =>
+							dockStore.moveAppInsideFolder(fid, appKey, targetIdx)}
+						onMoveBetweenFolders={(fromId, toId, appKey) =>
+							dockStore.moveAppBetweenFolders(fromId, toId, appKey)}
+						onclose={() => closeAppFolder(target.key)}
+					/>
+				{/key}
 			{/if}
 		{/if}
 	{/if}

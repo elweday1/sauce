@@ -318,8 +318,8 @@
 								<overlay
 									type="overlay"
 									class="dock-recents-dl-badge"
-									width-request={20}
-									height-request={20}
+									width-request={15}
+									height-request={15}
 									halign="end"
 									valign="start"
 									can-target={false}
@@ -327,14 +327,14 @@
 									<image
 										class="dock-recents-dl-ring"
 										file={downloadRingSvg}
-										pixel-size={20}
+										pixel-size={15}
 										can-target={false}
 									/>
 									<image
 										type="overlay"
 										class="dock-recents-dl-arrow"
 										icon-name="folder-download-symbolic"
-										pixel-size={11}
+										pixel-size={8}
 										halign="center"
 										valign="center"
 										can-target={false}

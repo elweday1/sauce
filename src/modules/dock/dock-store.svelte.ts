@@ -19,6 +19,38 @@ import type {
 	WindowInfo,
 	WindowThumbsContract
 } from './deps.types.ts';
+import {
+	addAppToFolderSpec,
+	createFolderFromAppSpec,
+	createFolderSpec,
+	deleteFolderSpec,
+	extractStandalonePinIds,
+	FOLDER_SLOT_PREFIX,
+	insertStandalonePinAt,
+	isDockAppFolder,
+	makeFolderSlotKey,
+	moveAppBetweenFoldersSpec,
+	moveAppInsideFolderSpec,
+	moveAppOutOfFolderSpec,
+	movePinSpec,
+	normalizePinSpecs,
+	parseFolderSlotKey,
+	removeAppFromFolderSpec,
+	removePinSpecByKey,
+	renameFolderSpec,
+	ungroupFolderSpec,
+	type DockAppFolder,
+	type DockPinSpec
+} from './dock-folder-ops.ts';
+
+export {
+	FOLDER_SLOT_PREFIX,
+	isDockAppFolder,
+	makeFolderSlotKey,
+	parseFolderSlotKey,
+	type DockAppFolder,
+	type DockPinSpec
+};
 
 export type DockEntryAudioState =
 	| {
@@ -56,8 +88,28 @@ export interface DockConfig {
 	folderStacks: string[];
 	recentsBadgeMode: 'unseen' | '24h' | 'off';
 	showTrashStack: boolean;
-	pinned: string[];
+	pinned: DockPinSpec[];
 }
+
+export interface DockFolderAppItem {
+	readonly key: string;
+	readonly appId: string;
+	readonly desktopId: string | null;
+	readonly name: string;
+	readonly iconName: string;
+	readonly gicon: any | null;
+	readonly actions: readonly DockDesktopAction[];
+}
+
+export type DockPinnedSlot =
+	| { readonly kind: 'app'; readonly key: string; readonly entry: DockAppEntry }
+	| {
+			readonly kind: 'folder';
+			readonly key: string;
+			readonly id: string;
+			readonly name: string;
+			readonly apps: readonly DockFolderAppItem[];
+	  };
 
 export interface ResolvedDesktopApp {
 	desktopId: string;
@@ -201,20 +253,16 @@ export function parseDockConfig(rawInput: Record<string, unknown> = {}): DockCon
 	const visibility: DockVisibility =
 		vis === 'always' || vis === 'dodge-windows' || vis === 'auto-hide' ? vis : 'dodge-windows';
 
-	const seen = new Set<string>();
-	const pinned: string[] = [];
-	for (const p of toStringList(raw.pinned)) {
-		const k = normalizeAppKey(p);
-		if (!k || seen.has(k)) continue;
-		seen.add(k);
-		pinned.push(p);
-	}
+	const pinned = normalizePinSpecs(
+		Array.isArray(raw.pinned) ? raw.pinned : toStringList(raw.pinned),
+		normalizeAppKey
+	);
 
 	return {
 		position,
 		visibility,
 		iconSize: parseNum(readOpt(raw, 'iconSize', 'icon-size'), 38, 24, 72),
-		margin: parseNum(raw.margin, 8, 0, 32),
+		margin: parseNum(raw.margin, 0, 0, 32),
 		dwellMs: parseNum(readOpt(raw, 'dwellMs', 'dwell-ms'), 60, 0, 1000),
 		leaveDelayMs: parseNum(readOpt(raw, 'leaveDelayMs', 'leave-delay-ms'), 220, 0, 2000),
 		showSeparator: parseBool(readOpt(raw, 'showSeparator', 'show-separator'), true),
@@ -344,7 +392,7 @@ export function consolidateDockEntries(
 }
 
 interface PersistedDockPins {
-	pinned: string[] | null;
+	pinned: DockPinSpec[] | null;
 }
 
 let _dockPinStore: JsonStore<PersistedDockPins> | null = null;
@@ -367,7 +415,8 @@ export class DockStore {
 	userSuppressed = $state(false);
 	hideSignalSeq = $state(0);
 	shownOnAnyMonitor = $state(false);
-	pinnedIds = $state<string[]>([]);
+	pinnedSpecs = $state<DockPinSpec[]>([]);
+	pinnedIds = $derived<string[]>(extractStandalonePinIds(this.pinnedSpecs));
 
 	ctx = $state.raw<ModuleContext<Record<string, unknown>> | null>(null);
 	compositor = $state.raw<CompositorContract | null>(null);
@@ -389,6 +438,9 @@ export class DockStore {
 
 	#desktopIndex: Map<string, ResolvedDesktopApp> | null = null;
 	#focusHandler: ((monitorKey?: string) => boolean) | null = null;
+	#openFolderHandler:
+		| ((folderId: string, opts?: { focusRename?: boolean; openPicker?: boolean }) => boolean)
+		| null = null;
 	#unityUnsub: (() => void) | null = null;
 	#appsWatchUnsub: (() => void) | null = null;
 	#unityByKey = $state<Record<string, UnityLauncherState>>({});
@@ -408,6 +460,52 @@ export class DockStore {
 
 	pinnedEntries = $derived(this.entries.filter((e) => e.pinned));
 	runningOnlyEntries = $derived(this.entries.filter((e) => !e.pinned));
+
+	pinnedSlots = $derived.by<DockPinnedSlot[]>(() => {
+		const pinnedByKey = new Map<string, DockAppEntry>();
+		for (const e of this.pinnedEntries) {
+			pinnedByKey.set(e.key, e);
+		}
+		const slots: DockPinnedSlot[] = [];
+		for (const spec of this.pinnedSpecs) {
+			if (isDockAppFolder(spec)) {
+				const appsResolved: DockFolderAppItem[] = spec.apps.map((rawAppId) => {
+					const resolved = this.resolveDesktopApp(rawAppId);
+					const key = resolved?.key || normalizeAppKey(rawAppId);
+					return {
+						key,
+						appId: resolved?.desktopId ?? rawAppId,
+						desktopId: resolved?.desktopId ?? null,
+						name: resolved?.name ?? humanizeAppId(rawAppId),
+						iconName: resolved?.iconName ?? 'application-x-executable',
+						gicon: resolved?.gicon ?? null,
+						actions: resolved?.actions ?? []
+					};
+				});
+				slots.push({
+					kind: 'folder',
+					key: makeFolderSlotKey(spec.id),
+					id: spec.id,
+					name: spec.name,
+					apps: appsResolved
+				});
+				continue;
+			}
+			const resolved = this.resolveDesktopApp(spec);
+			const key = resolved?.key || normalizeAppKey(spec);
+			const entry = pinnedByKey.get(key);
+			if (entry) {
+				slots.push({ kind: 'app', key: entry.key, entry });
+			}
+		}
+		return slots;
+	});
+
+	appFolders = $derived(
+		this.pinnedSlots.filter(
+			(s): s is Extract<DockPinnedSlot, { kind: 'folder' }> => s.kind === 'folder'
+		)
+	);
 
 	#subscribeUnityLauncher(): void {
 		this.#unsubscribeUnityLauncher();
@@ -525,9 +623,9 @@ export class DockStore {
 
 		const persisted = getDockPinStore().current;
 		if (Array.isArray(persisted?.pinned)) {
-			this.pinnedIds = [...persisted.pinned];
+			this.pinnedSpecs = normalizePinSpecs(persisted.pinned, (id) => this.#keyOf(id));
 		} else {
-			this.pinnedIds = [...parsed.pinned];
+			this.pinnedSpecs = normalizePinSpecs(parsed.pinned, (id) => this.#keyOf(id));
 		}
 
 		this.#subscribeUnityLauncher();
@@ -551,7 +649,7 @@ export class DockStore {
 		this.config = parsed;
 		const persisted = getDockPinStore().current;
 		if (!Array.isArray(persisted?.pinned)) {
-			this.pinnedIds = [...parsed.pinned];
+			this.pinnedSpecs = normalizePinSpecs(parsed.pinned, (id) => this.#keyOf(id));
 		}
 	}
 
@@ -565,6 +663,7 @@ export class DockStore {
 		this.#desktopIndex = null;
 		this.#directLookupCache.clear();
 		this.#focusHandler = null;
+		this.#openFolderHandler = null;
 		this.ctx = null;
 		this.compositor = null;
 		this.inputMode = null;
@@ -586,6 +685,27 @@ export class DockStore {
 		this.userSuppressed = false;
 		this.forceReveal = true;
 		return this.#focusHandler ? Boolean(this.#focusHandler(monitorKey)) : false;
+	}
+
+	registerOpenFolderHandler(
+		handler: (folderId: string, opts?: { focusRename?: boolean; openPicker?: boolean }) => boolean
+	): () => void {
+		this.#openFolderHandler = handler;
+		return () => {
+			if (this.#openFolderHandler === handler) {
+				this.#openFolderHandler = null;
+			}
+		};
+	}
+
+	requestOpenFolder(
+		folderId: string,
+		opts?: { focusRename?: boolean; openPicker?: boolean }
+	): boolean {
+		this.visible = true;
+		this.userSuppressed = false;
+		this.forceReveal = true;
+		return this.#openFolderHandler ? Boolean(this.#openFolderHandler(folderId, opts)) : false;
 	}
 
 	#toResolvedApp(info: DesktopAppInfo, fallbackId?: string): ResolvedDesktopApp {
@@ -775,8 +895,44 @@ export class DockStore {
 		if (this.userSuppressed) this.userSuppressed = false;
 	}
 
+	#keyOf(rawAppId: string): string {
+		const resolved = this.resolveDesktopApp(rawAppId);
+		return resolved?.key || normalizeAppKey(rawAppId);
+	}
+
+	#canonicalAppId(rawAppId: string): string {
+		const clean = rawAppId.trim();
+		if (!clean) return '';
+		const resolved = this.resolveDesktopApp(clean);
+		return resolved?.desktopId ?? clean;
+	}
+
+	#makeFolderId(name: string): string {
+		const existing = new Set(
+			this.pinnedSpecs.filter(isDockAppFolder).map((f) => f.id)
+		);
+		const slug =
+			name
+				.toLowerCase()
+				.replace(/[^a-z0-9]+/g, '-')
+				.replace(/^-+|-+$/g, '')
+				.slice(0, 18) || 'folder';
+		let candidate = `${slug}-${Math.random().toString(36).slice(2, 6)}`;
+		let guard = 0;
+		while (existing.has(candidate) && guard < 16) {
+			candidate = `${slug}-${Date.now().toString(36).slice(-4)}-${guard++}`;
+		}
+		return candidate;
+	}
+
 	#persistPins(): void {
-		getDockPinStore().set({ pinned: [...this.pinnedIds] });
+		getDockPinStore().set({
+			pinned: this.pinnedSpecs.map((s) =>
+				isDockAppFolder(s)
+					? { type: 'folder', id: s.id, name: s.name, apps: [...s.apps] }
+					: s
+			)
+		});
 	}
 
 	#matchesPinnedItem(rawPinned: string, targetKey: string): boolean {
@@ -786,48 +942,69 @@ export class DockStore {
 	}
 
 	isPinned(appId: string): boolean {
-		const resolvedTarget = this.resolveDesktopApp(appId);
-		const targetKey = resolvedTarget?.key || normalizeAppKey(appId);
-		return this.pinnedIds.some((p) => this.#matchesPinnedItem(p, targetKey));
+		const targetKey = this.#keyOf(appId);
+		return this.pinnedSpecs.some(
+			(p) => typeof p === 'string' && this.#matchesPinnedItem(p, targetKey)
+		);
 	}
 
 	pin(appId: string): boolean {
-		const clean = appId.trim();
-		if (!clean) return false;
-		const resolved = this.resolveDesktopApp(clean);
-		const canonical = resolved?.desktopId ?? clean;
-		const targetKey = resolved?.key || normalizeAppKey(canonical);
-		if (this.pinnedIds.some((p) => this.#matchesPinnedItem(p, targetKey))) {
-			return false;
-		}
-		this.pinnedIds = [...this.pinnedIds, canonical];
+		const canonical = this.#canonicalAppId(appId);
+		if (!canonical) return false;
+		const next = insertStandalonePinAt(
+			this.pinnedSpecs,
+			canonical,
+			this.pinnedSpecs.length,
+			(id) => this.#keyOf(id)
+		);
+		if (!next) return false;
+		this.pinnedSpecs = next;
+		this.#persistPins();
+		return true;
+	}
+
+	pinAtIndex(appId: string, targetIndex: number): boolean {
+		const canonical = this.#canonicalAppId(appId);
+		if (!canonical) return false;
+		const next = insertStandalonePinAt(
+			this.pinnedSpecs,
+			canonical,
+			targetIndex,
+			(id) => this.#keyOf(id)
+		);
+		if (!next) return false;
+		this.pinnedSpecs = next;
 		this.#persistPins();
 		return true;
 	}
 
 	unpin(appId: string): boolean {
-		const resolvedTarget = this.resolveDesktopApp(appId);
-		const targetKey = resolvedTarget?.key || normalizeAppKey(appId);
-		const before = this.pinnedIds.length;
-		this.pinnedIds = this.pinnedIds.filter((p) => !this.#matchesPinnedItem(p, targetKey));
-		if (this.pinnedIds.length === before) return false;
+		const targetKey = this.#keyOf(appId);
+		const next = removePinSpecByKey(this.pinnedSpecs, targetKey, (id) => this.#keyOf(id));
+		if (!next) return false;
+		this.pinnedSpecs = next;
+		this.#persistPins();
+		return true;
+	}
+
+	unpinSlot(slotKey: string): boolean {
+		const next = removePinSpecByKey(this.pinnedSpecs, slotKey, (id) => this.#keyOf(id));
+		if (!next) return false;
+		this.pinnedSpecs = next;
+		this.#persistPins();
+		return true;
+	}
+
+	movePinnedSlot(slotKey: string, targetIndex: number): boolean {
+		const next = movePinSpec(this.pinnedSpecs, slotKey, targetIndex, (id) => this.#keyOf(id));
+		if (!next) return false;
+		this.pinnedSpecs = next;
 		this.#persistPins();
 		return true;
 	}
 
 	movePinned(appIdOrKey: string, targetIndex: number): boolean {
-		const resolvedTarget = this.resolveDesktopApp(appIdOrKey);
-		const targetKey = resolvedTarget?.key || normalizeAppKey(appIdOrKey);
-		const fromIdx = this.pinnedIds.findIndex((p) => this.#matchesPinnedItem(p, targetKey));
-		if (fromIdx < 0 || this.pinnedIds.length < 2) return false;
-		const toIdx = Math.max(0, Math.min(this.pinnedIds.length - 1, Math.round(targetIndex)));
-		if (fromIdx === toIdx) return false;
-		const next = [...this.pinnedIds];
-		const [moved] = next.splice(fromIdx, 1);
-		next.splice(toIdx, 0, moved);
-		this.pinnedIds = next;
-		this.#persistPins();
-		return true;
+		return this.movePinnedSlot(appIdOrKey, targetIndex);
 	}
 
 	togglePin(appId: string): boolean {
@@ -837,6 +1014,149 @@ export class DockStore {
 		}
 		this.pin(appId);
 		return true;
+	}
+
+	createFolder(name: string, initialApps: readonly string[] = [], insertAtIndex?: number): DockAppFolder {
+		const cleanName = name.trim() || 'Folder';
+		const id = this.#makeFolderId(cleanName);
+		const canonicalApps = initialApps.map((a) => this.#canonicalAppId(a)).filter(Boolean);
+		const next = createFolderSpec(
+			this.pinnedSpecs,
+			id,
+			cleanName,
+			canonicalApps,
+			(appId) => this.#keyOf(appId),
+			insertAtIndex
+		);
+		this.pinnedSpecs = next;
+		this.#persistPins();
+		return next.find((s): s is DockAppFolder => isDockAppFolder(s) && s.id === id)!;
+	}
+
+	createFolderFromApp(appId: string, name = 'New Folder'): DockAppFolder {
+		const canonical = this.#canonicalAppId(appId);
+		const cleanName = name.trim() || 'New Folder';
+		const id = this.#makeFolderId(cleanName);
+		const { next, folder } = createFolderFromAppSpec(
+			this.pinnedSpecs,
+			id,
+			canonical,
+			cleanName,
+			(raw) => this.#keyOf(raw)
+		);
+		this.pinnedSpecs = next;
+		this.#persistPins();
+		return folder;
+	}
+
+	renameFolder(folderId: string, name: string): boolean {
+		const next = renameFolderSpec(this.pinnedSpecs, folderId, name);
+		if (!next) return false;
+		this.pinnedSpecs = next;
+		this.#persistPins();
+		return true;
+	}
+
+	deleteFolder(folderId: string): boolean {
+		const next = deleteFolderSpec(this.pinnedSpecs, folderId);
+		if (!next) return false;
+		this.pinnedSpecs = next;
+		this.#persistPins();
+		return true;
+	}
+
+	ungroupFolder(folderId: string): boolean {
+		const next = ungroupFolderSpec(this.pinnedSpecs, folderId, (id) => this.#keyOf(id));
+		if (!next) return false;
+		this.pinnedSpecs = next;
+		this.#persistPins();
+		return true;
+	}
+
+	addAppToFolder(folderId: string, appId: string, removeStandalone = false): boolean {
+		const canonical = this.#canonicalAppId(appId);
+		if (!canonical) return false;
+		const next = addAppToFolderSpec(
+			this.pinnedSpecs,
+			folderId,
+			canonical,
+			removeStandalone,
+			(id) => this.#keyOf(id)
+		);
+		if (!next) return false;
+		this.pinnedSpecs = next;
+		this.#persistPins();
+		return true;
+	}
+
+	removeAppFromFolder(folderId: string, appIdOrKey: string): boolean {
+		const next = removeAppFromFolderSpec(
+			this.pinnedSpecs,
+			folderId,
+			appIdOrKey,
+			(id) => this.#keyOf(id)
+		);
+		if (!next) return false;
+		this.pinnedSpecs = next;
+		this.#persistPins();
+		return true;
+	}
+
+	moveAppOutOfFolderToDock(folderId: string, appIdOrKey: string): boolean {
+		const canonical = this.#canonicalAppId(appIdOrKey);
+		const next = moveAppOutOfFolderSpec(
+			this.pinnedSpecs,
+			folderId,
+			appIdOrKey,
+			canonical,
+			(id) => this.#keyOf(id)
+		);
+		if (!next) return false;
+		this.pinnedSpecs = next;
+		this.#persistPins();
+		return true;
+	}
+
+	moveAppInsideFolder(folderId: string, appIdOrKey: string, targetIndex: number): boolean {
+		const next = moveAppInsideFolderSpec(
+			this.pinnedSpecs,
+			folderId,
+			appIdOrKey,
+			targetIndex,
+			(id) => this.#keyOf(id)
+		);
+		if (!next) return false;
+		this.pinnedSpecs = next;
+		this.#persistPins();
+		return true;
+	}
+
+	moveAppBetweenFolders(fromFolderId: string, toFolderId: string, appIdOrKey: string): boolean {
+		const canonical = this.#canonicalAppId(appIdOrKey);
+		const next = moveAppBetweenFoldersSpec(
+			this.pinnedSpecs,
+			fromFolderId,
+			toFolderId,
+			appIdOrKey,
+			canonical,
+			(id) => this.#keyOf(id)
+		);
+		if (!next) return false;
+		this.pinnedSpecs = next;
+		this.#persistPins();
+		return true;
+	}
+
+	async launchOrActivateFolderApp(
+		item: DockFolderAppItem,
+		originRect?: { x: number; y: number; width: number; height: number }
+	): Promise<void> {
+		const live = this.entries.find((e) => e.key === item.key && e.runningCount > 0);
+		if (live) {
+			await this.activateEntry(live, originRect);
+			return;
+		}
+		this.launchApp(item.desktopId ?? item.appId);
 	}
 
 	launchApp(appId: string): boolean {

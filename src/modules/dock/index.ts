@@ -18,10 +18,18 @@ export {
 	consolidateDockEntries,
 	dockStore,
 	DockStore,
+	FOLDER_SLOT_PREFIX,
+	isDockAppFolder,
+	makeFolderSlotKey,
 	normalizeAppKey,
 	parseDockConfig,
+	parseFolderSlotKey,
 	type DockAppEntry,
+	type DockAppFolder,
 	type DockConfig,
+	type DockFolderAppItem,
+	type DockPinnedSlot,
+	type DockPinSpec,
 	type DockPosition,
 	type DockVisibility,
 	type ResolvedDesktopApp
@@ -91,7 +99,7 @@ export const dockModule: ModuleBehavior<Record<string, unknown>> = {
 						unit: 'px',
 						keywords: ['dock', 'icon', 'size', 'scale', 'big', 'small']
 					}),
-					owned.slider('margin', 8, {
+					owned.slider('margin', 0, {
 						label: 'Edge Margin',
 						description: 'Gap between the dock and the screen edge',
 						icon: 'margin',
@@ -266,6 +274,120 @@ export const dockModule: ModuleBehavior<Record<string, unknown>> = {
 					revealed: dockStore.shownOnAnyMonitor || dockStore.forceReveal
 				};
 			},
+			folders: () => ({
+				ok: true,
+				folders: dockStore.appFolders.map((f) => ({
+					id: f.id,
+					key: f.key,
+					name: f.name,
+					apps: f.apps.map((a) => ({ key: a.key, appId: a.appId, name: a.name }))
+				}))
+			}),
+			...(() => {
+				const parseArg = (raw: unknown): Record<string, unknown> | null => {
+					if (!raw) return null;
+					if (typeof raw === 'object') return raw as Record<string, unknown>;
+					if (typeof raw === 'string') {
+						const trimmed = raw.trim();
+						if (trimmed.startsWith('{')) {
+							try {
+								const parsed = JSON.parse(trimmed);
+								return parsed && typeof parsed === 'object'
+									? (parsed as Record<string, unknown>)
+									: null;
+							} catch {
+								return null;
+							}
+						}
+					}
+					return null;
+				};
+				const toApps = (raw: unknown): string[] => {
+					if (Array.isArray(raw)) {
+						return raw.filter((x): x is string => typeof x === 'string').map((x) => x.trim()).filter(Boolean);
+					}
+					if (typeof raw === 'string') {
+						return raw.split(',').map((x) => x.trim()).filter(Boolean);
+					}
+					return [];
+				};
+				const createFolder = (arg?: unknown, appsArg?: unknown) => {
+					const obj = parseArg(arg);
+					const name = obj
+						? String(obj.name ?? 'Folder')
+						: typeof arg === 'string' && arg.trim()
+							? arg.trim()
+							: 'Folder';
+					const appsList = obj ? toApps(obj.apps) : toApps(appsArg);
+					const folder = dockStore.createFolder(name, appsList);
+					return { ok: true, folder };
+				};
+				const renameFolder = (arg?: unknown, nameArg?: unknown) => {
+					const obj = parseArg(arg);
+					const id = obj ? String(obj.id ?? '').trim() : String(arg ?? '').trim();
+					const name = obj ? String(obj.name ?? '') : String(nameArg ?? '');
+					if (!id || !name.trim()) {
+						return { ok: false, error: 'Usage: dock rename-folder <id> <name>' };
+					}
+					return { ok: true, renamed: dockStore.renameFolder(id, name), id, name: name.trim() };
+				};
+				const deleteFolder = (arg?: unknown) => {
+					const obj = parseArg(arg);
+					const id = obj ? String(obj.id ?? '').trim() : String(arg ?? '').trim();
+					if (!id) return { ok: false, error: 'Usage: dock delete-folder <id>' };
+					return { ok: true, deleted: dockStore.deleteFolder(id), id };
+				};
+				const ungroupFolder = (arg?: unknown) => {
+					const obj = parseArg(arg);
+					const id = obj ? String(obj.id ?? '').trim() : String(arg ?? '').trim();
+					if (!id) return { ok: false, error: 'Usage: dock ungroup-folder <id>' };
+					return { ok: true, ungrouped: dockStore.ungroupFolder(id), id };
+				};
+				const addToFolder = (arg?: unknown, appArg?: unknown, rmArg?: unknown) => {
+					const obj = parseArg(arg);
+					const id = obj ? String(obj.id ?? obj.folderId ?? '').trim() : String(arg ?? '').trim();
+					const appId = obj ? String(obj.appId ?? '').trim() : String(appArg ?? '').trim();
+					const removeStandalone = obj ? Boolean(obj.removeStandalone) : rmArg === 'true' || rmArg === true;
+					if (!id || !appId) {
+						return { ok: false, error: 'Usage: dock add-to-folder <id> <appId>' };
+					}
+					return { ok: true, added: dockStore.addAppToFolder(id, appId, removeStandalone), id, appId };
+				};
+				const removeFromFolder = (arg?: unknown, appArg?: unknown) => {
+					const obj = parseArg(arg);
+					const id = obj ? String(obj.id ?? obj.folderId ?? '').trim() : String(arg ?? '').trim();
+					const appId = obj ? String(obj.appId ?? obj.key ?? '').trim() : String(appArg ?? '').trim();
+					if (!id || !appId) {
+						return { ok: false, error: 'Usage: dock remove-from-folder <id> <appId>' };
+					}
+					return { ok: true, removed: dockStore.removeAppFromFolder(id, appId), id, appId };
+				};
+				const openFolder = (arg?: unknown) => {
+					const obj = parseArg(arg);
+					const id = obj ? String(obj.id ?? obj.folderId ?? '').trim() : String(arg ?? '').trim();
+					if (!id) return { ok: false, error: 'Usage: dock open-folder <id>' };
+					const focusRename = Boolean(obj?.focusRename);
+					const openPicker = Boolean(obj?.openPicker);
+					const opened = dockStore.requestOpenFolder(id, { focusRename, openPicker });
+					return { ok: true, opened, id };
+				};
+				return {
+					'create-folder': createFolder,
+					createFolder,
+					'rename-folder': renameFolder,
+					renameFolder,
+					'delete-folder': deleteFolder,
+					deleteFolder,
+					'ungroup-folder': ungroupFolder,
+					ungroupFolder,
+					'add-to-folder': addToFolder,
+					addToFolder,
+					'remove-from-folder': removeFromFolder,
+					removeFromFolder,
+					'open-folder': openFolder,
+					openFolder
+				};
+			})(),
 			status: () => ({
 				visible: dockStore.visible,
 				revealed: dockStore.shownOnAnyMonitor,
@@ -274,6 +396,11 @@ export const dockModule: ModuleBehavior<Record<string, unknown>> = {
 				visibility: dockStore.config.visibility,
 				iconSize: dockStore.config.iconSize,
 				pinned: dockStore.pinnedIds,
+				folders: dockStore.appFolders.map((f) => ({
+					id: f.id,
+					name: f.name,
+					count: f.apps.length
+				})),
 				items: dockStore.entries.map((e) => ({
 					key: e.key,
 					appId: e.appId,

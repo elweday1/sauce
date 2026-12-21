@@ -6,11 +6,49 @@
 export interface DockDndSnapshot {
 	activeKey: string | null;
 	activePinned: boolean;
+	activeIsFolder?: boolean;
 	initialIndex: number;
 	targetIndex: number;
+	dropIntoFolderKey: string | null;
 	unpinHint: boolean;
 	primaryDelta: number;
 	crossDelta: number;
+}
+
+/**
+ * Returns a folder's slot key when dragging a non-folder app within `±0.34 * itemStride`
+ * of that folder slot's center (and not in unpin mode); otherwise `null`.
+ */
+export function computeFolderDropTargetKey(
+	activeKey: string,
+	activePinned: boolean,
+	activeIsFolder: boolean,
+	initialIndex: number,
+	primaryDelta: number,
+	itemStride: number,
+	pinnedCount: number,
+	folderIndices: ReadonlyMap<number, string>,
+	unpinHint: boolean,
+	separatorExtraPx = 14
+): string | null {
+	if (!activeKey || activeIsFolder || unpinHint || itemStride <= 0 || folderIndices.size === 0) {
+		return null;
+	}
+	const cursorPos = activePinned
+		? initialIndex * itemStride + primaryDelta
+		: pinnedCount * itemStride + separatorExtraPx + initialIndex * itemStride + primaryDelta;
+	const hitRadius = itemStride * 0.34;
+	let bestKey: string | null = null;
+	let bestDist = hitRadius;
+	for (const [slotIdx, folderKey] of folderIndices.entries()) {
+		if (folderKey === activeKey) continue;
+		const dist = Math.abs(cursorPos - slotIdx * itemStride);
+		if (dist <= bestDist) {
+			bestDist = dist;
+			bestKey = folderKey;
+		}
+	}
+	return bestKey;
 }
 
 /**
@@ -65,7 +103,7 @@ export function computeSlotShiftPx(
 	drag: DockDndSnapshot,
 	itemStride: number
 ): number {
-	if (!drag.activeKey || itemStride <= 0 || drag.unpinHint) return 0;
+	if (!drag.activeKey || itemStride <= 0 || drag.unpinHint || drag.dropIntoFolderKey) return 0;
 	if (drag.activePinned) {
 		if (drag.targetIndex < 0 || drag.targetIndex === drag.initialIndex) return 0;
 		if (slotIndex === drag.initialIndex) return 0;

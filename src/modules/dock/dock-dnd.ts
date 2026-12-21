@@ -14,6 +14,7 @@ import { dragGesture } from '#ui/gestures';
 import type { UiAttachment } from '#ui/surface';
 import {
 	computeDockDragTargetIndex,
+	computeFolderDropTargetKey,
 	computePinDropIndexFromUnpinned,
 	computeSlotShiftPx,
 	isDragOutsideDock,
@@ -22,6 +23,7 @@ import {
 
 export {
 	computeDockDragTargetIndex,
+	computeFolderDropTargetKey,
 	computePinDropIndexFromUnpinned,
 	computeSlotShiftPx,
 	isDragOutsideDock,
@@ -44,6 +46,8 @@ export interface DockDndOptions {
 	getUnpinThreshold: () => number;
 	getPinnedCount: () => number;
 	getItemInfo: (key: string) => DockDndItemInfo | null;
+	isFolderKey?: (key: string) => boolean;
+	getFolderIndices?: () => ReadonlyMap<number, string>;
 	onStateChange: (snapshot: DockDndSnapshot) => void;
 	/** Called on every pointer frame to apply pure GPU transforms without Svelte re-renders. */
 	onVisualFrame?: (snapshot: DockDndSnapshot) => void;
@@ -51,6 +55,7 @@ export interface DockDndOptions {
 	onDropSettle?: (key: string, residualPrimaryPx: number, residualCrossPx: number) => void;
 	onReorderPinned: (key: string, targetIndex: number) => void;
 	onPinAtIndex: (key: string, targetIndex: number) => void;
+	onDropIntoFolder?: (draggedKey: string, draggedWasPinned: boolean, folderKey: string) => void;
 	onUnpin: (key: string) => void;
 	onDragStart?: (key: string) => void;
 	onDragEnd?: (key: string) => void;
@@ -73,8 +78,10 @@ export interface DockDndController {
 const IDLE_SNAPSHOT: DockDndSnapshot = {
 	activeKey: null,
 	activePinned: false,
+	activeIsFolder: false,
 	initialIndex: -1,
 	targetIndex: -1,
+	dropIntoFolderKey: null,
 	unpinHint: false,
 	primaryDelta: 0,
 	crossDelta: 0
@@ -122,8 +129,10 @@ export function createDockDndController(options: DockDndOptions): DockDndControl
 				state = {
 					activeKey: null,
 					activePinned: info.pinned,
+					activeIsFolder: Boolean(options.isFolderKey?.(key)),
 					initialIndex: info.index,
 					targetIndex: info.pinned ? info.index : -1,
+					dropIntoFolderKey: null,
 					unpinHint: false,
 					primaryDelta: 0,
 					crossDelta: 0
@@ -146,8 +155,10 @@ export function createDockDndController(options: DockDndOptions): DockDndControl
 					state = {
 						activeKey: key,
 						activePinned: info.pinned,
+						activeIsFolder: Boolean(options.isFolderKey?.(key)),
 						initialIndex: info.index,
 						targetIndex: info.pinned ? info.index : -1,
+						dropIntoFolderKey: null,
 						unpinHint: false,
 						primaryDelta: primary,
 						crossDelta: cross
@@ -162,31 +173,53 @@ export function createDockDndController(options: DockDndOptions): DockDndControl
 				const pinnedCount = options.getPinnedCount();
 				const unpinHint =
 					state.activePinned && isDragOutsideDock(cross, options.getUnpinThreshold());
-				const targetIndex = state.activePinned
-					? unpinHint
+				const folderIndices = options.getFolderIndices?.();
+				const dropIntoFolderKey =
+					folderIndices && folderIndices.size > 0
+						? computeFolderDropTargetKey(
+								key,
+								state.activePinned,
+								Boolean(state.activeIsFolder),
+								state.initialIndex,
+								primary,
+								stride,
+								pinnedCount,
+								folderIndices,
+								unpinHint
+							)
+						: null;
+				const targetIndex = dropIntoFolderKey
+					? state.activePinned
 						? state.initialIndex
-						: computeDockDragTargetIndex(
+						: -1
+					: state.activePinned
+						? unpinHint
+							? state.initialIndex
+							: computeDockDragTargetIndex(
+									state.initialIndex,
+									primary,
+									stride,
+									pinnedCount
+								)
+						: computePinDropIndexFromUnpinned(
 								state.initialIndex,
 								primary,
 								stride,
 								pinnedCount
-							)
-					: computePinDropIndexFromUnpinned(
-							state.initialIndex,
-							primary,
-							stride,
-							pinnedCount
-						);
+							);
 
 				const changed =
-					targetIndex !== state.targetIndex || unpinHint !== state.unpinHint;
+					targetIndex !== state.targetIndex ||
+					unpinHint !== state.unpinHint ||
+					dropIntoFolderKey !== state.dropIntoFolderKey;
 
 				state = {
 					...state,
 					primaryDelta: primary,
 					crossDelta: cross,
 					unpinHint,
-					targetIndex
+					targetIndex,
+					dropIntoFolderKey
 				};
 				emitVisuals();
 				if (changed) emit();
@@ -198,8 +231,15 @@ export function createDockDndController(options: DockDndOptions): DockDndControl
 					return;
 				}
 
-				const { activePinned, initialIndex, targetIndex, unpinHint, primaryDelta, crossDelta } =
-					state;
+				const {
+					activePinned,
+					initialIndex,
+					targetIndex,
+					dropIntoFolderKey,
+					unpinHint,
+					primaryDelta,
+					crossDelta
+				} = state;
 				const stride = options.getItemStride();
 				let residualPrimary = primaryDelta;
 				let residualCross = crossDelta;
@@ -207,7 +247,9 @@ export function createDockDndController(options: DockDndOptions): DockDndControl
 
 				// Commit the reorder/pin/unpin BEFORE settling dragX/dragY so the icon
 				// stays at its exact screen pixel on the drop frame and spring-glides to center.
-				if (activePinned) {
+				if (!unpinHint && dropIntoFolderKey && options.onDropIntoFolder) {
+					options.onDropIntoFolder(key, activePinned, dropIntoFolderKey);
+				} else if (activePinned) {
 					if (unpinHint) {
 						options.onUnpin(key);
 					} else if (targetIndex >= 0 && targetIndex !== initialIndex) {
