@@ -197,8 +197,9 @@ export function createDockDndController(options: DockDndOptions): DockDndControl
 				}
 
 				const { activePinned, initialIndex, targetIndex, unpinHint } = state;
-				reset();
 
+				// Commit the reorder/pin/unpin BEFORE resetting dragX/dragY so the icon
+				// lands directly in its new slot without a 1-frame flash back to its old slot.
 				if (activePinned) {
 					if (unpinHint) {
 						options.onUnpin(key);
@@ -208,6 +209,8 @@ export function createDockDndController(options: DockDndOptions): DockDndControl
 				} else if (targetIndex >= 0) {
 					options.onPinAtIndex(key, targetIndex);
 				}
+
+				reset();
 			}
 		});
 
