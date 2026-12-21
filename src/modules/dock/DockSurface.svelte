@@ -184,6 +184,7 @@
 	const externalDragLeaveTimers = new Map<string, ReturnType<typeof setTimeout>>();
 	const SPRING_LOAD_DELAY_MS = 450;
 	const lastScrollMsByEntry = new Map<string, number>();
+	const scrollAccumByEntry = new Map<string, number>();
 
 	// Latest reactive entry + visual index lookup so memoized `{@attach}` handlers never churn
 	const latestEntryByKey = new Map<string, DockAppEntry>();
@@ -1877,22 +1878,28 @@
 	): boolean {
 		const dy = Number(e.deltaY ?? 0);
 		const current = latestEntryByKey.get(entryKey);
-		if (!current || current.windows.length === 0 || Math.abs(dy) < 0.05) return false;
-		const nowMs = Date.now();
-		const lastMs = lastScrollMsByEntry.get(entryKey) ?? 0;
-		if (nowMs - lastMs < 120) {
-			e.preventDefault?.();
-			return true;
-		}
-		lastScrollMsByEntry.set(entryKey, nowMs);
-		// Live hover-scrub: open the preview strip while cycling through the app's windows.
+		if (!current || current.windows.length === 0 || Math.abs(dy) < 0.001) return false;
+		// Always pop open the live preview strip on first scroll tick (mouse wheel or touchpad).
 		if (!menuOpenByMonitor[monKey] && !draggingKeyByMonitor[monKey]) {
 			cancelPreviewShow(monKey);
 			cancelPreviewHide(monKey);
-			previewKeyByMonitor = { ...previewKeyByMonitor, [monKey]: current.key };
-			requestThumbsForEntry(current);
+			if (previewKeyByMonitor[monKey] !== current.key) {
+				previewKeyByMonitor = { ...previewKeyByMonitor, [monKey]: current.key };
+				requestThumbsForEntry(current);
+			}
 		}
-		void dockStore.cycleEntryWindows(current, dy > 0 ? 1 : -1);
+		const acc = (scrollAccumByEntry.get(entryKey) ?? 0) + dy;
+		const nowMs = Date.now();
+		const lastMs = lastScrollMsByEntry.get(entryKey) ?? 0;
+		// Discrete wheel ticks have |dy| >= 1; touchpad smooth scrolls accumulate until >= 0.8.
+		if (Math.abs(acc) < 0.8 || nowMs - lastMs < 110) {
+			scrollAccumByEntry.set(entryKey, acc);
+			e.preventDefault?.();
+			return true;
+		}
+		scrollAccumByEntry.set(entryKey, 0);
+		lastScrollMsByEntry.set(entryKey, nowMs);
+		void dockStore.cycleEntryWindows(current, acc > 0 ? 1 : -1);
 		e.preventDefault?.();
 		return true;
 	}
@@ -2389,6 +2396,7 @@
 			onpointerleave={() => handleItemPointerLeave(monKey, entry.key)}
 			onpointerup={(e: { button?: number }) => handleItemPointerUp(monKey, entry.key, e)}
 			onwheel={(e: { deltaY?: number; preventDefault?: () => void }) => handleItemWheel(monKey, entry.key, e)}
+			onscroll={(e: { deltaY?: number; preventDefault?: () => void }) => handleItemWheel(monKey, entry.key, e)}
 			{@attach attachItemButton(monKey, entry.key)}
 			{@attach attachItemDrop(monKey, entry.key)}
 			{@attach attachItemMenu(monKey, entry.key)}

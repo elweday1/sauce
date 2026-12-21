@@ -362,14 +362,18 @@
 								{@const meta = [formatRelTime(it.mtimeMs), formatBytes(it.size)]
 									.filter(Boolean)
 									.join(' · ')}
-								<box class="dock-stack-row" spacing={6} valign="center">
+								<box
+									class="dock-stack-row"
+									spacing={6}
+									valign="center"
+									{@attach getRowDragSource(it.path, it.isDir)}
+								>
 									<button
 										class="dock-stack-open-btn"
 										hexpand
 										focusable
 										aria-label={`Open ${it.name}`}
 										tooltip={`${it.name} · Drag into any app or click to open`}
-										{@attach getRowDragSource(it.path, it.isDir)}
 										onclick={() => {
 											setOpen(false);
 											void openUriInAppScope(`file://${it.path}`);
