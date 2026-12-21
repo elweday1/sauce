@@ -58,8 +58,46 @@
 	const notifications = $derived(ctx?.useOptional<NotificationsLike>('notifications') ?? null);
 	const tray = $derived(ctx?.useOptional<TrayLike>('tray') ?? null);
 
+	let mediaPopOpen = $state(false);
+	let mediaPauseGrace = $state(false);
+	let wasMediaPlaying = false;
+	let mediaPauseTimer: ReturnType<typeof setTimeout> | null = null;
+
+	function clearMediaPauseTimer(): void {
+		if (mediaPauseTimer !== null) {
+			clearTimeout(mediaPauseTimer);
+			mediaPauseTimer = null;
+		}
+	}
+
+	$effect(() => {
+		const active = Boolean(media?.activePlayer);
+		const playing = Boolean(media?.playing);
+		const popOpen = mediaPopOpen;
+		if (!active) {
+			clearMediaPauseTimer();
+			wasMediaPlaying = false;
+			mediaPauseGrace = false;
+			return;
+		}
+		if (playing || popOpen) {
+			clearMediaPauseTimer();
+			if (playing) wasMediaPlaying = true;
+			mediaPauseGrace = false;
+			return;
+		}
+		if (wasMediaPlaying && mediaPauseTimer === null) {
+			mediaPauseGrace = true;
+			mediaPauseTimer = setTimeout(() => {
+				mediaPauseTimer = null;
+				mediaPauseGrace = false;
+				wasMediaPlaying = false;
+			}, 18_000);
+		}
+	});
+
 	const hasActiveMedia = $derived(
-		Boolean(media?.activePlayer && media.playing && (media.title || media.artist))
+		Boolean(media?.activePlayer && (media.playing || mediaPopOpen || mediaPauseGrace))
 	);
 	const trayCount = $derived(
 		Array.isArray(tray?.items)
@@ -130,6 +168,7 @@
 		});
 		return () => {
 			clearInterval(timer);
+			clearMediaPauseTimer();
 			offCloseAll?.();
 			offLauncher?.();
 			offLauncherSurface?.();
@@ -314,9 +353,10 @@
 			<MediaPillComp
 				ctx={mediaCtx}
 				popoverPosition="top"
-				artSize={Math.max(24, pillHeight - 12)}
-				artRadius={7}
+				artSize={Math.max(26, pillHeight - 10)}
+				artRadius={8}
 				fillHeight={true}
+				onPopoverOpenChange={(o: boolean) => (mediaPopOpen = o)}
 			/>
 		</box>
 	</window>

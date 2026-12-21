@@ -98,7 +98,7 @@
 	let sheet = $state<SheetId>('none');
 	let previewSec = $state<number | null>(null);
 	let liveTick = $state(0);
-	let contentReady = $state(false);
+	let revealAnimated = $state(false);
 	let panelMapped = $state(false);
 
 	const attachPanelRoot = setup((widget: any) => {
@@ -116,33 +116,27 @@
 		};
 	});
 
-	// Defer heavy lyrics hydration & Pango layout by 1 frame so popover open animation stays 60 fps
+	// Mount at final height on Frame 0 (transition-duration=0); enable smooth toggle animation after open settles
 	$effect(() => {
 		if (!active) {
-			contentReady = false;
+			revealAnimated = false;
 			return;
 		}
 		let cancelled = false;
 		const t = setTimeout(() => {
-			if (!cancelled) contentReady = true;
-		}, 16);
+			if (!cancelled) revealAnimated = true;
+		}, 32);
 		return () => {
 			cancelled = true;
 			clearTimeout(t);
 		};
 	});
 
-	// Smooth local position interpolation between provider updates
-	let posAnchorSec = 0;
-	let posAnchorTimeMs = Date.now();
-	$effect(() => {
-		if (!active) return;
-		void media?.playing;
-		void media?.rate;
-		void media?.activePlayer?.busName;
-		posAnchorSec = media?.positionSec ?? 0;
-		posAnchorTimeMs = Date.now();
-	});
+	function handleSeek(sec: number) {
+		if (!media) return;
+		void media.seek(sec);
+		liveTick++;
+	}
 
 	const isPaused = $derived(
 		Boolean(!active || !panelMapped || session?.dpmsOff || session?.suspended || session?.locked)
@@ -158,12 +152,7 @@
 	);
 
 	function getLivePositionSec(): number {
-		if (!media) return 0;
-		if (!isPlaying || isPaused) return media.positionSec;
-		const elapsed = (Date.now() - posAnchorTimeMs) / 1000;
-		const rate = Math.max(0.25, media.rate ?? 1);
-		const next = posAnchorSec + Math.max(0, elapsed) * rate;
-		return media.durationSec > 0 ? Math.min(media.durationSec, next) : next;
+		return media ? media.positionSec : 0;
 	}
 
 	// Keep the elapsed timestamp label advancing smoothly at 1 Hz ONLY while visible & playing (0 Hz idle)
@@ -226,9 +215,9 @@
 		sheet = sheet === target ? 'none' : target;
 	}
 
-	// Fetch lyrics silently in the background ONLY after 1-frame open settle when lyrics engine is enabled
+	// Fetch lyrics silently in the background when lyrics engine is enabled
 	$effect(() => {
-		if (!active || !contentReady || !isActive || !media || !lyricsEnabled || isPaused) return;
+		if (!active || !isActive || !media || !lyricsEnabled || isPaused) return;
 		const track = {
 			title: media.title,
 			artist: media.artist,
@@ -401,13 +390,13 @@
 					</box>
 				</box>
 
-				<!-- INTEGRATED SYNCHRONIZED LYRICS VIEW (deferred 1 frame on open, smooth revealer) -->
+				<!-- INTEGRATED SYNCHRONIZED LYRICS VIEW (instant final height on open, animated on manual toggle) -->
 				<revealer
-					reveal-child={showLyrics && contentReady}
+					reveal-child={showLyrics}
 					transition-type="slide-down"
-					transition-duration={scaleDuration(200)}
+					transition-duration={revealAnimated ? scaleDuration(200) : 0}
 				>
-					{#if showLyrics && contentReady}
+					{#if hasFoundLyrics && sheet === 'none'}
 						<box class="mp-lyrics-stage" height-request={lyricsH} hexpand>
 							<LyricsView
 								status={lyrics.status}
@@ -416,12 +405,13 @@
 								syncKind={lyrics.syncKind}
 								attributionName={lyrics.attributionName}
 								playing={isPlaying}
-								paused={isPaused}
+								paused={isPaused || !showLyrics}
+								rate={media.rate ?? 1}
 								canSeek={media.canSeek}
 								getTime={getLivePositionSec}
 								{accentRgb}
 								{accentRgb2}
-								onseek={(t) => void media.seek(t)}
+								onseek={handleSeek}
 							/>
 						</box>
 					{/if}
@@ -440,7 +430,7 @@
 								{accentRgb}
 								getTime={getLivePositionSec}
 								onpreview={(s) => (previewSec = s)}
-								onseek={(s) => void media.seek(s)}
+								onseek={handleSeek}
 							/>
 							<centerbox margin-start={3} margin-end={3}>
 								<label type="start" class="mp-time shell-num">{formatMediaDuration(shownPos)}</label>
@@ -468,7 +458,7 @@
 									<MatIcon name={volIcon} size={16} />
 								</button>
 							{/if}
-							{#if media.setShuffle}
+							{#if media.canShuffle && media.setShuffle}
 								<button
 									class="mp-ghost-btn"
 									class:on={media.shuffle}
@@ -526,7 +516,7 @@
 						</box>
 
 						<box type="end" spacing={2} valign="center">
-							{#if media.setLoopStatus}
+							{#if media.canLoop && media.setLoopStatus}
 								<button
 									class="mp-ghost-btn"
 									class:on={media.loopStatus !== 'None'}

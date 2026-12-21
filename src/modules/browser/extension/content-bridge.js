@@ -1,10 +1,13 @@
 /* global chrome, window */
 
 (() => {
-  if (window.__sauceContentBridgeInstalled) return;
+  const CONTENT_BRIDGE_VERSION = 4;
+  if ((window.__sauceContentBridgeVersion || 0) >= CONTENT_BRIDGE_VERSION) return;
+  window.__sauceContentBridgeVersion = CONTENT_BRIDGE_VERSION;
   window.__sauceContentBridgeInstalled = true;
 
   let sentBridgeEvent = false;
+  let activeHookVersion = 1;
   const isTop = window === window.top;
 
   function sendToBackground(msg) {
@@ -22,6 +25,12 @@
     if (event.source !== window) return;
     const data = event.data;
     if (!data || data.__sauceBridge !== 1) return;
+    const hookVersion = Number(data.__sauceBridgeV || 0);
+    if (hookVersion >= 4) {
+      activeHookVersion = hookVersion;
+    } else if (activeHookVersion >= 4 && data.kind === 'media') {
+      return;
+    }
     sentBridgeEvent = true;
     sendToBackground({
       type: 'page_bridge_event',
@@ -36,7 +45,7 @@
     if (msg.type === 'media_control') {
       window.postMessage(
         {
-          __sauceBridgeCmd: 1,
+          __sauceBridgeCmd: activeHookVersion >= 4 ? 4 : 1,
           action: msg.action,
           value: msg.value,
         },

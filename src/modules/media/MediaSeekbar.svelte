@@ -64,6 +64,9 @@
 	let hover = false;
 	let keyboardFocused = false;
 	let dragRatio = -1;
+	let pendingSeekRatio = -1;
+	let pendingSeekUntil = 0;
+	let pendingSeekTimer: ReturnType<typeof setTimeout> | null = null;
 	let wavePhase = 0;
 	let waveAmp = 0;
 	let handleMorph = 0;
@@ -93,10 +96,39 @@
 		return desktopStyle.isRtl;
 	}
 
+	function clearPendingSeekLock(): void {
+		if (pendingSeekTimer !== null) {
+			clearTimeout(pendingSeekTimer);
+			pendingSeekTimer = null;
+		}
+		pendingSeekRatio = -1;
+		pendingSeekUntil = 0;
+	}
+
+	function lockPendingSeek(ratio: number): void {
+		if (pendingSeekTimer !== null) {
+			clearTimeout(pendingSeekTimer);
+		}
+		pendingSeekRatio = Math.max(0, Math.min(1, ratio));
+		pendingSeekUntil = Date.now() + 450;
+		pendingSeekTimer = setTimeout(() => {
+			pendingSeekTimer = null;
+			pendingSeekRatio = -1;
+			pendingSeekUntil = 0;
+			area?.queue_draw?.();
+		}, 460);
+	}
+
 	function currentRatio(): number {
 		if (dragRatio >= 0) return dragRatio;
 		if (duration <= 0) return 0;
 		const sec = playing && !paused && getTime ? getTime() : value;
+		if (pendingSeekRatio >= 0) {
+			if (Date.now() < pendingSeekUntil && Math.abs(sec - pendingSeekRatio * duration) > 1.5) {
+				return pendingSeekRatio;
+			}
+			clearPendingSeekLock();
+		}
 		return Math.max(0, Math.min(1, sec / duration));
 	}
 
@@ -403,8 +435,14 @@
 
 	function seekByDelta(deltaSec: number) {
 		if (!canSeek || duration <= 0) return;
-		const base = playing && !paused && getTime ? getTime() : value;
+		const base =
+			pendingSeekRatio >= 0 && Date.now() < pendingSeekUntil
+				? pendingSeekRatio * duration
+				: playing && !paused && getTime
+					? getTime()
+					: value;
 		const next = Math.max(0, Math.min(duration, base + deltaSec));
+		lockPendingSeek(next / duration);
 		onseek?.(next);
 		area?.queue_draw?.();
 	}
@@ -443,10 +481,11 @@
 			const finalRatio = ratioFromX(x, area);
 			dragging = false;
 			dragRatio = -1;
-			onpreview?.(null);
 			if (canSeek && duration > 0) {
+				lockPendingSeek(finalRatio);
 				onseek?.(finalRatio * duration);
 			}
+			onpreview?.(null);
 			wakeOrRedraw();
 		},
 		onCancel: clearDragState
@@ -454,6 +493,7 @@
 
 	interface SeekWheelEvent {
 		readonly deltaY: number;
+		readonly unit?: unknown;
 		preventDefault(): void;
 	}
 
@@ -462,9 +502,36 @@
 		preventDefault(): void;
 	}
 
+	let scrollAccumPx = 0;
+	let scrollAccumWheel = 0;
+	let lastScrollAt = 0;
+
 	function handleScroll(e: SeekWheelEvent) {
 		if (!canSeek || duration <= 0 || e.deltaY === 0) return false;
-		seekByDelta(e.deltaY < 0 ? 5 : -5);
+		const now = Date.now();
+		if (now - lastScrollAt > 260) {
+			scrollAccumPx = 0;
+			scrollAccumWheel = 0;
+		}
+		lastScrollAt = now;
+		const isPixel = e.unit === 1 || (e.unit !== 0 && Math.abs(e.deltaY) > 3);
+		if (isPixel) {
+			scrollAccumPx += e.deltaY;
+			const STEP_PX = 42;
+			if (Math.abs(scrollAccumPx) >= STEP_PX) {
+				const steps = Math.trunc(scrollAccumPx / STEP_PX);
+				scrollAccumPx -= steps * STEP_PX;
+				seekByDelta(steps > 0 ? -5 : 5);
+			}
+		} else {
+			scrollAccumWheel += e.deltaY;
+			const STEP_WHEEL = 0.95;
+			if (Math.abs(scrollAccumWheel) >= STEP_WHEEL) {
+				const steps = Math.trunc(scrollAccumWheel / STEP_WHEEL);
+				scrollAccumWheel -= steps * STEP_WHEEL;
+				seekByDelta(steps > 0 ? -5 : 5);
+			}
+		}
 		e.preventDefault();
 		return true;
 	}
@@ -499,11 +566,13 @@
 				e.preventDefault();
 				return true;
 			case 'Home':
+				lockPendingSeek(0);
 				onseek?.(0);
 				area?.queue_draw?.();
 				e.preventDefault();
 				return true;
 			case 'End':
+				lockPendingSeek(1);
 				onseek?.(duration);
 				area?.queue_draw?.();
 				e.preventDefault();
@@ -540,6 +609,7 @@
 		wakeOrRedraw();
 
 		return () => {
+			clearPendingSeekLock();
 			clearDragState();
 			disposeAnim();
 			scope.dispose();

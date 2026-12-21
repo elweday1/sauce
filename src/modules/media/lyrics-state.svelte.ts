@@ -46,11 +46,22 @@ export class MediaLyricsStore {
 	#prefsStore: ReturnType<typeof createShellStore<LyricsPrefs>> | null = null;
 	#worker: Pick<WorkerRuntimeBridge, 'running' | 'call'> | null = null;
 	#loadedKey = '';
+	#loadedDurBucket = 0;
+	#pendingZeroKey = '';
+	#zeroDurTimer: ReturnType<typeof setTimeout> | null = null;
 	#fetchSeq = 0;
 	#activeAbort: AbortController | null = null;
 
 	setWorker(worker: Pick<WorkerRuntimeBridge, 'running' | 'call'> | null): void {
 		this.#worker = worker;
+	}
+
+	#clearZeroDurTimer(): void {
+		if (this.#zeroDurTimer !== null) {
+			clearTimeout(this.#zeroDurTimer);
+			this.#zeroDurTimer = null;
+		}
+		this.#pendingZeroKey = '';
 	}
 
 	#cancelInFlight(): void {
@@ -103,6 +114,7 @@ export class MediaLyricsStore {
 
 	dispose(): void {
 		this.#fetchSeq++;
+		this.#clearZeroDurTimer();
 		this.#cancelInFlight();
 		this.#worker = null;
 		this.#prefsStore?.destroy();
@@ -137,47 +149,35 @@ export class MediaLyricsStore {
 		if (this.provider === provider) return;
 		this.provider = provider;
 		this.#loadedKey = '';
+		this.#loadedDurBucket = 0;
 		this.#savePrefs();
 	}
 
 	clear(): void {
 		this.#fetchSeq++;
+		this.#clearZeroDurTimer();
 		this.#cancelInFlight();
 		this.#loadedKey = '';
+		this.#loadedDurBucket = 0;
 		this.status = 'idle';
 		this.groups = [];
 		this.plainLines = [];
 		this.attributionName = '';
 	}
 
-	ensureLoaded(
-		track: { title: string; artist: string; album: string; durationSec: number },
-		force = false
+	#startFetch(
+		clean: { title: string; artist: string; album: string },
+		key: string,
+		rawDur: number,
+		durBucket: number
 	): void {
-		if (!this.engineEnabled) {
-			if (this.status !== 'idle') this.clear();
-			return;
-		}
-		const clean = normalizeTrackQuery({
-			title: track.title,
-			artist: track.artist,
-			album: track.album
-		});
-		if (!clean.title) {
-			if (this.status !== 'idle') this.clear();
-			return;
-		}
-
-		const key = `${this.provider}|${clean.title}|${clean.artist}|${clean.album}`;
-		if (!force && key === this.#loadedKey && this.status !== 'error') {
-			return;
-		}
-
+		this.#clearZeroDurTimer();
 		this.#cancelInFlight();
 		const controller = new AbortController();
 		this.#activeAbort = controller;
 
 		this.#loadedKey = key;
+		this.#loadedDurBucket = durBucket;
 		const seq = ++this.#fetchSeq;
 		this.status = 'loading';
 		this.groups = [];
@@ -188,7 +188,7 @@ export class MediaLyricsStore {
 			title: clean.title,
 			artist: clean.artist,
 			album: clean.album,
-			durationSec: track.durationSec > 0 ? track.durationSec : undefined
+			durationSec: rawDur > 0 ? rawDur : undefined
 		};
 		const activeWorker = this.#worker;
 		const reqPromise: Promise<LyricsResult> = activeWorker?.running
@@ -227,6 +227,51 @@ export class MediaLyricsStore {
 				if (seq !== this.#fetchSeq) return;
 				this.status = 'error';
 			});
+	}
+
+	ensureLoaded(
+		track: { title: string; artist: string; album: string; durationSec: number },
+		force = false
+	): void {
+		if (!this.engineEnabled) {
+			if (this.status !== 'idle') this.clear();
+			return;
+		}
+		const clean = normalizeTrackQuery({
+			title: track.title,
+			artist: track.artist,
+			album: track.album
+		});
+		if (!clean.title) {
+			if (this.status !== 'idle') this.clear();
+			return;
+		}
+
+		const rawDur =
+			Number.isFinite(track.durationSec) && track.durationSec > 0 ? track.durationSec : 0;
+		const hasRealDur = rawDur > 0 && rawDur <= 1200;
+		const durBucket = hasRealDur ? Math.round(rawDur / 5) * 5 : 0;
+		const key = `${this.provider}|${clean.title}|${clean.artist}|${clean.album}`;
+
+		if (!force && key === this.#loadedKey && this.status !== 'error') {
+			if (!(this.#loadedDurBucket === 0 && hasRealDur)) {
+				return;
+			}
+		}
+
+		if (!force && rawDur <= 0) {
+			if (this.#pendingZeroKey === key && this.#zeroDurTimer !== null) return;
+			this.#clearZeroDurTimer();
+			this.#pendingZeroKey = key;
+			this.#zeroDurTimer = setTimeout(() => {
+				this.#zeroDurTimer = null;
+				this.#pendingZeroKey = '';
+				this.#startFetch(clean, key, 0, 0);
+			}, 180);
+			return;
+		}
+
+		this.#startFetch(clean, key, rawDur, durBucket);
 	}
 }
 

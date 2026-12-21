@@ -52,7 +52,8 @@
 		artRadius = 4,
 		fillHeight = false,
 		onOpenPanel,
-		onTogglePanel
+		onTogglePanel,
+		onPopoverOpenChange
 	}: {
 		ctx?: ModuleContext<MediaConfig> | null;
 		host?: { registry?: { useOptional<T>(token: any): T | undefined } } | null;
@@ -64,6 +65,7 @@
 		fillHeight?: boolean;
 		onOpenPanel?: () => void;
 		onTogglePanel?: () => void;
+		onPopoverOpenChange?: (open: boolean) => void;
 	} = $props();
 
 	let cfgRev = $state(0);
@@ -99,28 +101,54 @@
 	const cava = getCavaSpectrumStream();
 
 	let popOpen = $state(false);
+	let visHover = $state(false);
 	let popoverWidget: any = null;
 	let ctxMenu: ContextMenuApi | null = null;
 	const isPanelOpen = $derived(Boolean(active || popOpen));
 
-	// Track monotonic position anchor for smooth 0-timer interpolation
-	let posAnchorSec = 0;
-	let posAnchorTimeMs = Date.now();
 	$effect(() => {
-		void media?.playing;
-		void media?.rate;
-		void media?.activePlayer?.busName;
-		posAnchorSec = media?.positionSec ?? 0;
-		posAnchorTimeMs = Date.now();
+		onPopoverOpenChange?.(isPanelOpen);
 	});
 
+	let scrollAccumPx = 0;
+	let scrollAccumWheel = 0;
+	let lastScrollAt = 0;
+
+	function handlePillScroll(e: { deltaY: number; unit?: unknown; preventDefault(): void }): boolean {
+		if (!audio || e.deltaY === 0) return false;
+		const now = Date.now();
+		if (now - lastScrollAt > 260) {
+			scrollAccumPx = 0;
+			scrollAccumWheel = 0;
+		}
+		lastScrollAt = now;
+		const isPixel = e.unit === 1 || (e.unit !== 0 && Math.abs(e.deltaY) > 3);
+		let steps = 0;
+		if (isPixel) {
+			scrollAccumPx += e.deltaY;
+			const STEP_PX = 36;
+			if (Math.abs(scrollAccumPx) >= STEP_PX) {
+				steps = Math.trunc(scrollAccumPx / STEP_PX);
+				scrollAccumPx -= steps * STEP_PX;
+			}
+		} else {
+			scrollAccumWheel += e.deltaY;
+			const STEP_WHEEL = 0.95;
+			if (Math.abs(scrollAccumWheel) >= STEP_WHEEL) {
+				steps = Math.trunc(scrollAccumWheel / STEP_WHEEL);
+				scrollAccumWheel -= steps * STEP_WHEEL;
+			}
+		}
+		if (steps !== 0) {
+			const clamped = Math.max(-3, Math.min(3, steps));
+			void audio.adjustVolume(-5 * clamped);
+		}
+		e.preventDefault();
+		return true;
+	}
+
 	function getLivePositionSec(): number {
-		if (!media) return 0;
-		if (!media.playing || isPaused) return media.positionSec;
-		const elapsed = (Date.now() - posAnchorTimeMs) / 1000;
-		const rate = Math.max(0.25, media.rate ?? 1);
-		const next = posAnchorSec + Math.max(0, elapsed) * rate;
-		return media.durationSec > 0 ? Math.min(media.durationSec, next) : next;
+		return media ? media.positionSec : 0;
 	}
 
 	const isActive = $derived(Boolean(media?.activePlayer));
@@ -186,9 +214,9 @@
 		)
 	);
 
-	// Load lyrics lazily when lyrics engine & lyrics display are enabled and track changes
+	// Load lyrics lazily when lyrics engine & either bar or popover lyrics are enabled and track changes
 	$effect(() => {
-		if (!isActive || !media || !lyricsEnabled || !wantsBarLyrics || isPaused) return;
+		if (!isActive || !media || !lyricsEnabled || !(wantsBarLyrics || lyrics.lyricsOpen) || isPaused) return;
 		const track = {
 			title: media.title,
 			artist: media.artist,
@@ -236,7 +264,7 @@
 						} satisfies ContextMenuItem
 					]
 				: []),
-			...(media.setShuffle
+			...(media.canShuffle && media.setShuffle
 				? [
 						{
 							id: 'shuffle',
@@ -247,7 +275,7 @@
 						} satisfies ContextMenuItem
 					]
 				: []),
-			...(media.setLoopStatus
+			...(media.canLoop && media.setLoopStatus
 				? [
 						{
 							id: 'loop',
@@ -293,7 +321,8 @@
 		class="shell-pill media-pill media-applet-pill"
 		class:open={isPanelOpen}
 		class:active={isPanelOpen}
-		spacing={4}
+		class:paused={!media.playing}
+		spacing={fillHeight ? 6 : 4}
 		hexpand={false}
 		vexpand={fillHeight}
 		valign={fillHeight ? 'fill' : 'center'}
@@ -304,11 +333,7 @@
 				else if (ev.direction === 'right' && media.canPrev) void media.prev();
 			}
 		})}
-		onscroll={({ dy }: { dy: number }) => {
-			if (!audio) return;
-			if (dy < 0) void audio.adjustVolume(5);
-			else if (dy > 0) void audio.adjustVolume(-5);
-		}}
+		onscroll={handlePillScroll}
 	>
 		<PillPopover
 			bind:open={popOpen}
@@ -348,11 +373,25 @@
 		>
 			<ContextMenu label="Media player actions" items={ctxItems} onbind={(api) => (ctxMenu = api)} />
 			<box class="media-info-strip" spacing={fillHeight ? 9 : 7} valign="center">
-				{#if media.artLocalPath}
-					<CoverImage file={media.artLocalPath} width={artSize} height={artSize} radius={artRadius} />
-				{:else}
-					<MatIcon name="music_note" size={Math.max(15, Math.round(artSize * 0.65))} class="shell-primary-icon" />
-				{/if}
+				<box class="media-pill-art-wrap" valign="center">
+					{#if media.artLocalPath}
+						<CoverImage file={media.artLocalPath} width={artSize} height={artSize} radius={artRadius} />
+					{:else}
+						<box
+							class="media-pill-art-fallback"
+							width-request={artSize}
+							height-request={artSize}
+							halign="center"
+							valign="center"
+						>
+							<MatIcon
+								name="music_note"
+								size={Math.max(14, Math.round(artSize * 0.56))}
+								class="shell-primary-icon"
+							/>
+						</box>
+					{/if}
+				</box>
 
 				{#if showBarLyric}
 					<BarLyricLine
@@ -360,11 +399,34 @@
 						playing={media.playing}
 						paused={isPaused}
 						rate={media.rate ?? 1}
-						maxWidth={210}
+						fontSizePx={fillHeight ? 13 : 12.5}
+						maxWidth={fillHeight ? 228 : 210}
+						height={fillHeight ? 24 : 22}
 						{accentRgb}
 						fallbackText={summary}
 						getTime={getLivePositionSec}
 					/>
+				{:else if fillHeight}
+					<box class="media-pill-stack" orientation="vertical" valign="center" spacing={1}>
+						<label
+							class="media-pill-title"
+							xalign={0}
+							ellipsize="end"
+							max-width-chars={24}
+						>
+							{clean.title || playerIdentity}
+						</label>
+						{#if clean.artist}
+							<label
+								class="media-pill-artist"
+								xalign={0}
+								ellipsize="end"
+								max-width-chars={26}
+							>
+								{clean.artist}
+							</label>
+						{/if}
+					</box>
 				{:else}
 					<label class="media-summary media-pill-summary" ellipsize="end" max-width-chars={30}>
 						{summary}
@@ -373,9 +435,11 @@
 			</box>
 		</button>
 
-		<!-- Single unified Play/Pause button: swaps inner content without recreating GTK widgets/controllers -->
+		<!-- Single fixed-size Play/Pause & Visualizer action button (zero horizontal jump on hover/pause) -->
 		<button
-			class={showLiveVisualizer ? 'media-bar-vis-btn' : 'media-bar-play-btn'}
+			class="media-bar-action-btn"
+			class:compact={!fillHeight}
+			class:vis={showLiveVisualizer}
 			class:playing={!showLiveVisualizer && media.playing}
 			valign="center"
 			focusable
@@ -383,20 +447,22 @@
 			aria-label={media.playing ? 'Pause playback' : 'Resume playback'}
 			aria-pressed={media.playing}
 			tooltip={showLiveVisualizer ? 'Pause playback' : media.playing ? 'Pause' : 'Play'}
+			onpointerenter={() => (visHover = true)}
+			onpointerleave={() => (visHover = false)}
 			onclick={() => void media.playPause()}
 		>
-			{#if showLiveVisualizer}
+			{#if showLiveVisualizer && !visHover}
 				<MediaVisualizer
 					playing={media.playing}
 					paused={isPaused}
 					levels={cava.levels}
 					barCount={6}
-					width={24}
+					width={22}
 					height={15}
 					{accentRgb}
 				/>
 			{:else}
-				<MatIcon name={media.playing ? 'pause' : 'play_arrow'} size={14} filled />
+				<MatIcon name={media.playing ? 'pause' : 'play_arrow'} size={15} filled />
 			{/if}
 		</button>
 	</box>

@@ -61,24 +61,57 @@ button.cdeck-compact-btn {
 	padding: 4px;
 }
 
-/* Strip bar-pill outer chrome inside the corner-deck glass card with crisp concentric hover */
-.cdeck-media-shell .shell-pill.media-pill {
+/* Strip bar-pill outer chrome inside the corner-deck glass card so only inner buttons hover/tint */
+.cdeck-media-shell box.shell-pill.media-pill,
+.cdeck-media-shell box.shell-pill.media-pill:hover,
+.cdeck-media-shell box.shell-pill.media-pill:active,
+.cdeck-media-shell box.shell-pill.media-pill.open,
+.cdeck-media-shell box.shell-pill.media-pill.active,
+.cdeck-media-shell box.shell-pill.media-applet-pill.open,
+.cdeck-media-shell box.shell-pill.media-applet-pill.active,
+.cdeck-media-shell box.shell-pill.media-applet-pill:hover {
 	min-height: 0;
-	padding: 0 8px 0 4px;
+	padding: 0;
 	margin: 0;
 	border-radius: var(--shell-radius-xs, 8px);
 	background-color: transparent;
 	background-image: none;
 	border: none;
 	box-shadow: none;
+}
+
+.cdeck-media-shell box.shell-pill.media-pill.open button.media-pill-main-btn {
+	background-color: var(--shell-tint-1);
+}
+
+.cdeck-media-shell button.media-pill-main-btn {
+	padding: 0 8px 0 0;
+	border-radius: var(--shell-radius-xs, 8px);
 	transition: background-color var(--shell-dur-fast) var(--shell-ease-standard);
 }
 
-.cdeck-media-shell .shell-pill.media-pill:hover {
+.cdeck-media-shell button.media-pill-main-btn:hover {
 	background-color: var(--shell-pill-hover-bg);
 }
 
-.cdeck-media-shell .shell-pill.media-pill:active {
+.cdeck-media-shell button.media-pill-main-btn:active {
+	background-color: var(--shell-pill-active-bg);
+}
+
+.cdeck-media-shell .media-info-strip {
+	padding: 0;
+}
+
+.cdeck-media-shell button.media-bar-action-btn {
+	margin-right: 2px;
+	border-radius: var(--shell-radius-xs, 8px);
+}
+
+.cdeck-media-shell button.media-bar-action-btn:hover {
+	background-color: var(--shell-pill-hover-bg);
+}
+
+.cdeck-media-shell button.media-bar-action-btn:active {
 	background-color: var(--shell-pill-active-bg);
 }
 

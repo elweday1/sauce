@@ -53,7 +53,7 @@ const MPRIS_PLAYER_IFACE = 'org.mpris.MediaPlayer2.Player';
 
 const MAX_ART_BYTES = 5 * 1024 * 1024; // 5 MiB hard cap
 const ART_LRU_LIMIT = 100;
-const TRACK_SWITCH_GRACE_MS = 2500;
+const TRACK_SWITCH_GRACE_MS = 1200;
 
 interface PlayerRecord {
 	busName: string;
@@ -81,9 +81,12 @@ interface PlayerRecord {
 	volume: number | null;
 	canRaise: boolean;
 	canQuit: boolean;
+	canControl: boolean;
 	canNext: boolean;
 	canPrev: boolean;
 	canSeek: boolean;
+	canShuffle: boolean;
+	canLoop: boolean;
 	shuffle: boolean;
 	loopStatus: MediaLoopStatus;
 	lastActiveAt: number;
@@ -299,6 +302,7 @@ class MprisMediaProvider implements MediaContract {
 	#discoverInFlight = false;
 	#lastPosSyncByBus = new Map<string, number>();
 	#posSyncInFlight = new Set<string>();
+	#inspectInFlight = new Set<string>();
 	#stopController: AbortController | null = null;
 	#hdArtLookup: boolean;
 	#artRequestSeq = new Map<string, number>();
@@ -321,10 +325,13 @@ class MprisMediaProvider implements MediaContract {
 	#browserRev = $state(0);
 	#browserSeekOverride = $state.raw<{
 		busName: string;
-		baseUpdatedAt: number;
+		prevPosSec: number;
 		posSec: number;
+		baseUpdatedAt: number;
+		trackSig: string;
 		setAt: number;
 	} | null>(null);
+	#browserSeekTimer: ReturnType<typeof setTimeout> | null = null;
 
 	// 0 Hz position extrapolation anchor (updated ONLY on Seeked / PropertiesChanged / seek / player change)
 	#anchorPosSec = $state(0);
@@ -655,9 +662,12 @@ class MprisMediaProvider implements MediaContract {
 			volume,
 			canRaise: true,
 			canQuit: true,
+			canControl: true,
 			canNext: Boolean(p.canNext),
 			canPrev: Boolean(p.canPrev),
 			canSeek: Boolean(p.canSeek || durationSec > 0),
+			canShuffle: false,
+			canLoop: false,
 			shuffle: false,
 			loopStatus: 'None',
 			lastActiveAt: updatedAtMs,
@@ -782,18 +792,35 @@ class MprisMediaProvider implements MediaContract {
 		return durationSec > 0 ? Math.min(durationSec, extrapolated) : extrapolated;
 	}
 
+	#clearBrowserSeekOverride(): void {
+		if (this.#browserSeekTimer !== null) {
+			clearTimeout(this.#browserSeekTimer);
+			this.#browserSeekTimer = null;
+		}
+		this.#browserSeekOverride = null;
+	}
+
 	#computeBrowserPosition(rec: PlayerRecord): number {
 		const basePos = rec.browserPositionSec ?? 0;
 		const override = this.#browserSeekOverride;
+		const trackSig = `${rec.title}|${rec.artist}`;
 		if (
 			override &&
 			override.busName === rec.busName &&
-			override.baseUpdatedAt === (rec.browserUpdatedAtMs ?? 0) &&
-			Date.now() - override.setAt < 1500
+			override.trackSig === trackSig &&
+			Date.now() - override.setAt < 1600
 		) {
-			const seekElapsed = rec.playing ? Math.max(0, (Date.now() - override.setAt) / 1000) : 0;
-			const seekPos = override.posSec + seekElapsed * rec.rate;
-			return rec.durationSec > 0 ? Math.min(rec.durationSec, seekPos) : seekPos;
+			const hasNewerPacket = (rec.browserUpdatedAtMs ?? 0) > override.baseUpdatedAt;
+			const converged =
+				hasNewerPacket &&
+				(Math.abs(basePos - override.posSec) <= 2.0 ||
+					Math.abs(basePos - override.posSec) < Math.abs(override.prevPosSec - override.posSec) * 0.5);
+			if (!converged) {
+				const seekElapsed = rec.playing ? Math.max(0, (Date.now() - override.setAt) / 1000) : 0;
+				const seekRate = Number.isFinite(rec.rate) && rec.rate > 0 ? rec.rate : 1;
+				const seekPos = override.posSec + seekElapsed * seekRate;
+				return rec.durationSec > 0 ? Math.min(rec.durationSec, seekPos) : seekPos;
+			}
 		}
 		if (!rec.playing) {
 			return rec.durationSec > 0 ? Math.min(rec.durationSec, basePos) : basePos;
@@ -873,6 +900,14 @@ class MprisMediaProvider implements MediaContract {
 	get canSeek(): boolean {
 		const rec = this.#pickActiveRecord();
 		return rec ? rec.canSeek || rec.durationSec > 0 : false;
+	}
+
+	get canShuffle(): boolean {
+		return Boolean(this.#pickActiveRecord()?.canShuffle);
+	}
+
+	get canLoop(): boolean {
+		return Boolean(this.#pickActiveRecord()?.canLoop);
 	}
 
 	get shuffle(): boolean {
@@ -976,10 +1011,11 @@ class MprisMediaProvider implements MediaContract {
 
 					if (oldOwner) this.#ownerToBus.delete(String(oldOwner));
 					if (newOwner) {
-						this.#ownerToBus.set(String(newOwner), name);
+						const ownerStr = String(newOwner);
+						this.#ownerToBus.set(ownerStr, name);
 						this.#busEpochs.set(name, (this.#busEpochs.get(name) ?? 0) + 1);
 						this.#ensurePlayerSignals(name);
-						void this.#inspectPlayer(name);
+						void this.#inspectPlayer(name, ownerStr);
 					} else {
 						this.#detachPlayerSignals(name);
 						this.#busEpochs.set(name, (this.#busEpochs.get(name) ?? 0) + 1);
@@ -1129,6 +1165,7 @@ class MprisMediaProvider implements MediaContract {
 		this.#ignoredSenders.clear();
 		this.#lastPosSyncByBus.clear();
 		this.#posSyncInFlight.clear();
+		this.#inspectInFlight.clear();
 		this.#artRequestSeq.clear();
 		this.#busEpochs.clear();
 		this.#explicitQuitBuses.clear();
@@ -1141,7 +1178,7 @@ class MprisMediaProvider implements MediaContract {
 		this.#discoverInFlight = false;
 		this.#playersMap = {};
 		this.#selectedBusName = null;
-		this.#browserSeekOverride = null;
+		this.#clearBrowserSeekOverride();
 		this.#setPositionAnchor(0, false, 1);
 	}
 
@@ -1159,30 +1196,35 @@ class MprisMediaProvider implements MediaContract {
 			});
 			if (!this.#started || !Array.isArray(names)) return;
 
-			// Cache playerctld's unique bus owner so its mirrored MPRIS signals are dropped in O(1)
+			const tasks: Array<Promise<unknown>> = [];
+			// Cache playerctld's unique bus owner in parallel so its mirrored MPRIS signals are dropped in O(1)
 			if (names.includes('org.mpris.MediaPlayer2.playerctld')) {
-				const pcOwner = await callDbusMethod<string>({
-					bus: 'session',
-					name: DBUS_NAME,
-					path: DBUS_PATH,
-					iface: DBUS_NAME,
-					method: 'GetNameOwner',
-					signature: '(s)',
-					args: ['org.mpris.MediaPlayer2.playerctld'],
-					timeoutMs: 1200
-				}).catch(() => '');
-				if (pcOwner) this.#ignoredSenders.add(pcOwner);
+				tasks.push(
+					callDbusMethod<string>({
+						bus: 'session',
+						name: DBUS_NAME,
+						path: DBUS_PATH,
+						iface: DBUS_NAME,
+						method: 'GetNameOwner',
+						signature: '(s)',
+						args: ['org.mpris.MediaPlayer2.playerctld'],
+						timeoutMs: 1200
+					})
+						.then((pcOwner) => {
+							if (pcOwner) this.#ignoredSenders.add(pcOwner);
+						})
+						.catch(() => {})
+				);
 			}
 
 			const mprisNames = names.filter(
 				(n) => n.startsWith(MPRIS_PREFIX) && n !== 'org.mpris.MediaPlayer2.playerctld'
 			);
-			await Promise.all(
-				mprisNames.map((n) => {
-					this.#ensurePlayerSignals(n);
-					return this.#inspectPlayer(n);
-				})
-			);
+			for (const n of mprisNames) {
+				this.#ensurePlayerSignals(n);
+				tasks.push(this.#inspectPlayer(n));
+			}
+			await Promise.all(tasks);
 		} catch {
 			// Session bus unavailable
 		} finally {
@@ -1190,8 +1232,10 @@ class MprisMediaProvider implements MediaContract {
 		}
 	}
 
-	async #inspectPlayer(busName: string): Promise<void> {
+	async #inspectPlayer(busName: string, knownOwner?: string): Promise<void> {
 		if (!this.#started || busName === 'org.mpris.MediaPlayer2.playerctld') return;
+		if (this.#inspectInFlight.has(busName)) return;
+		this.#inspectInFlight.add(busName);
 		const epoch = this.#busEpochs.get(busName) ?? 0;
 		const busPid = extractPidFromBusName(busName);
 		try {
@@ -1208,16 +1252,18 @@ class MprisMediaProvider implements MediaContract {
 					path: MPRIS_PATH,
 					iface: MPRIS_ROOT_IFACE
 				}).catch(() => ({} as Record<string, any>)),
-				callDbusMethod<string>({
-					bus: 'session',
-					name: DBUS_NAME,
-					path: DBUS_PATH,
-					iface: DBUS_NAME,
-					method: 'GetNameOwner',
-					signature: '(s)',
-					args: [busName],
-					timeoutMs: 1500
-				}).catch(() => ''),
+				knownOwner
+					? Promise.resolve(knownOwner)
+					: callDbusMethod<string>({
+							bus: 'session',
+							name: DBUS_NAME,
+							path: DBUS_PATH,
+							iface: DBUS_NAME,
+							method: 'GetNameOwner',
+							signature: '(s)',
+							args: [busName],
+							timeoutMs: 1500
+						}).catch(() => ''),
 				busPid === null
 					? callDbusMethod<number | [number]>({
 							bus: 'session',
@@ -1267,20 +1313,29 @@ class MprisMediaProvider implements MediaContract {
 					prev.artLocalPath !== null &&
 					existsSync(prev.artLocalPath)
 			);
+			const canControl = Boolean(playerProps.CanControl ?? true);
 			const nextRate = Number.isFinite(rate) && rate > 0 ? rate : 1;
 			const rawMinRate = Number(playerProps.MinimumRate ?? 1);
 			const rawMaxRate = Number(playerProps.MaximumRate ?? 1);
-			const minRate = Number.isFinite(rawMinRate) && rawMinRate > 0 ? rawMinRate : 1;
-			const maxRate = Number.isFinite(rawMaxRate) && rawMaxRate >= minRate ? rawMaxRate : Math.max(1, minRate);
+			const minRate =
+				canControl && Number.isFinite(rawMinRate) && rawMinRate > 0 ? rawMinRate : 1;
+			const maxRate =
+				canControl && Number.isFinite(rawMaxRate) && rawMaxRate >= minRate
+					? rawMaxRate
+					: Math.max(1, minRate);
 			const hasVolume = 'Volume' in playerProps && Number.isFinite(Number(playerProps.Volume));
 			const volume = hasVolume ? Math.max(0, Math.min(1, Number(playerProps.Volume))) : null;
 			const canRaise = Boolean(rootProps.CanRaise);
 			const canQuit = Boolean(rootProps.CanQuit);
-			const canNext = Boolean(playerProps.CanGoNext ?? true);
-			const canPrev = Boolean(playerProps.CanGoPrevious ?? true);
-			const canSeek = Boolean(playerProps.CanSeek ?? meta.durationSec > 0);
-			const shuffle = Boolean(playerProps.Shuffle ?? false);
-			const loopStatus = normalizeLoopStatus(playerProps.LoopStatus);
+			const canNext = canControl && Boolean(playerProps.CanGoNext ?? false);
+			const canPrev = canControl && Boolean(playerProps.CanGoPrevious ?? false);
+			const canSeek = canControl && Boolean(playerProps.CanSeek ?? meta.durationSec > 0);
+			const canShuffle =
+				canControl && 'Shuffle' in playerProps && typeof playerProps.Shuffle === 'boolean';
+			const canLoop =
+				canControl && 'LoopStatus' in playerProps && typeof playerProps.LoopStatus === 'string';
+			const shuffle = canShuffle ? Boolean(playerProps.Shuffle) : false;
+			const loopStatus = canLoop ? normalizeLoopStatus(playerProps.LoopStatus) : 'None';
 
 			if (
 				prev &&
@@ -1304,9 +1359,12 @@ class MprisMediaProvider implements MediaContract {
 				prev.volume === volume &&
 				prev.canRaise === canRaise &&
 				prev.canQuit === canQuit &&
+				prev.canControl === canControl &&
 				prev.canNext === canNext &&
 				prev.canPrev === canPrev &&
 				prev.canSeek === canSeek &&
+				prev.canShuffle === canShuffle &&
+				prev.canLoop === canLoop &&
 				prev.shuffle === shuffle &&
 				prev.loopStatus === loopStatus
 			) {
@@ -1336,9 +1394,12 @@ class MprisMediaProvider implements MediaContract {
 				volume,
 				canRaise,
 				canQuit,
+				canControl,
 				canNext,
 				canPrev,
 				canSeek,
+				canShuffle,
+				canLoop,
 				shuffle,
 				loopStatus,
 				lastActiveAt: prev && !playing && !meta.title ? prev.lastActiveAt : Date.now()
@@ -1365,13 +1426,17 @@ class MprisMediaProvider implements MediaContract {
 			}
 		} catch {
 			// Player exited mid-inspection
+		} finally {
+			this.#inspectInFlight.delete(busName);
 		}
 	}
 
 	#applyPlayerPatch(busName: string, changed: Record<string, any>): void {
 		const existing = this.#playersMap[busName];
 		if (!existing) {
-			void this.#inspectPlayer(busName);
+			if (!this.#inspectInFlight.has(busName)) {
+				void this.#inspectPlayer(busName);
+			}
 			return;
 		}
 
@@ -1386,9 +1451,12 @@ class MprisMediaProvider implements MediaContract {
 		let trackId = existing.trackId;
 		let durationSec = existing.durationSec;
 		let rate = existing.rate;
+		let canControl = existing.canControl;
 		let canNext = existing.canNext;
 		let canPrev = existing.canPrev;
 		let canSeek = existing.canSeek;
+		let canShuffle = existing.canShuffle;
+		let canLoop = existing.canLoop;
 		let shuffle = existing.shuffle;
 		let loopStatus = existing.loopStatus;
 		let lastActiveAt = existing.lastActiveAt;
@@ -1479,37 +1547,57 @@ class MprisMediaProvider implements MediaContract {
 				}
 			}
 		}
+		if ('CanControl' in changed) {
+			const v = Boolean(changed.CanControl);
+			if (v !== canControl) {
+				canControl = v;
+				if (!canControl) {
+					canNext = false;
+					canPrev = false;
+					canSeek = false;
+					canShuffle = false;
+					canLoop = false;
+					minRate = 1;
+					maxRate = 1;
+				}
+				anyChanged = true;
+			}
+		}
 		if ('CanGoNext' in changed) {
-			const v = Boolean(changed.CanGoNext);
+			const v = canControl && Boolean(changed.CanGoNext);
 			if (v !== canNext) {
 				canNext = v;
 				anyChanged = true;
 			}
 		}
 		if ('CanGoPrevious' in changed) {
-			const v = Boolean(changed.CanGoPrevious);
+			const v = canControl && Boolean(changed.CanGoPrevious);
 			if (v !== canPrev) {
 				canPrev = v;
 				anyChanged = true;
 			}
 		}
 		if ('CanSeek' in changed) {
-			const v = Boolean(changed.CanSeek);
+			const v = canControl && Boolean(changed.CanSeek);
 			if (v !== canSeek) {
 				canSeek = v;
 				anyChanged = true;
 			}
 		}
 		if ('Shuffle' in changed) {
-			const v = Boolean(changed.Shuffle);
-			if (v !== shuffle) {
+			const nextCanShuffle = canControl && typeof changed.Shuffle === 'boolean';
+			const v = nextCanShuffle ? Boolean(changed.Shuffle) : false;
+			if (nextCanShuffle !== canShuffle || v !== shuffle) {
+				canShuffle = nextCanShuffle;
 				shuffle = v;
 				anyChanged = true;
 			}
 		}
 		if ('LoopStatus' in changed) {
-			const v = normalizeLoopStatus(changed.LoopStatus);
-			if (v !== loopStatus) {
+			const nextCanLoop = canControl && typeof changed.LoopStatus === 'string';
+			const v = nextCanLoop ? normalizeLoopStatus(changed.LoopStatus) : 'None';
+			if (nextCanLoop !== canLoop || v !== loopStatus) {
+				canLoop = nextCanLoop;
 				loopStatus = v;
 				anyChanged = true;
 			}
@@ -1553,9 +1641,12 @@ class MprisMediaProvider implements MediaContract {
 			minRate,
 			maxRate,
 			volume,
+			canControl,
 			canNext,
 			canPrev,
 			canSeek,
+			canShuffle,
+			canLoop,
 			shuffle,
 			loopStatus,
 			lastActiveAt
@@ -1894,17 +1985,31 @@ class MprisMediaProvider implements MediaContract {
 			active.durationSec > 0 ? Math.min(active.durationSec, sec) : sec
 		);
 		if (active.source === 'browser' && active.tabId !== undefined) {
+			const trackSig = `${active.title}|${active.artist}`;
+			const prevPosSec = this.#computeBrowserPosition(active);
+			if (this.#browserSeekTimer !== null) {
+				clearTimeout(this.#browserSeekTimer);
+				this.#browserSeekTimer = null;
+			}
 			this.#browserSeekOverride = {
 				busName: active.busName,
-				baseUpdatedAt: active.browserUpdatedAtMs ?? 0,
+				prevPosSec,
 				posSec: clamped,
+				baseUpdatedAt: active.browserUpdatedAtMs ?? 0,
+				trackSig,
 				setAt: Date.now()
 			};
+			this.#browserSeekTimer = setTimeout(() => {
+				this.#browserSeekTimer = null;
+				this.#browserSeekOverride = null;
+			}, 1650);
 			await this.#getBrowser()?.mediaControl(active.tabId, 'seek', clamped);
 			return;
 		}
 		if (!(active.busName in this.#playersMap)) return;
 		const targetUs = Math.round(clamped * 1_000_000);
+		const current = this.#computeExtrapolatedPosition(active.durationSec);
+		this.#setPositionAnchor(clamped, active.playing, active.rate);
 
 		if (active.trackId && active.trackId.startsWith('/')) {
 			try {
@@ -1918,26 +2023,27 @@ class MprisMediaProvider implements MediaContract {
 					args: [active.trackId, targetUs],
 					timeoutMs: 2500
 				});
-				this.#setPositionAnchor(clamped, active.playing, active.rate);
 				return;
 			} catch {
 				// Fall back to relative Seek if player rejects SetPosition
 			}
 		}
 
-		const current = this.#computeExtrapolatedPosition(active.durationSec);
 		const deltaUs = Math.round((clamped - current) * 1_000_000);
-		await callDbusMethod({
-			bus: 'session',
-			name: active.busName,
-			path: MPRIS_PATH,
-			iface: MPRIS_PLAYER_IFACE,
-			method: 'Seek',
-			signature: '(x)',
-			args: [deltaUs],
-			timeoutMs: 2500
-		});
-		this.#setPositionAnchor(clamped, active.playing, active.rate);
+		try {
+			await callDbusMethod({
+				bus: 'session',
+				name: active.busName,
+				path: MPRIS_PATH,
+				iface: MPRIS_PLAYER_IFACE,
+				method: 'Seek',
+				signature: '(x)',
+				args: [deltaUs],
+				timeoutMs: 2500
+			});
+		} catch {
+			void this.#syncPositionForBus(active.busName, true);
+		}
 	}
 
 	async selectPlayer(busName: string): Promise<void> {
@@ -1962,7 +2068,7 @@ class MprisMediaProvider implements MediaContract {
 
 	async setShuffle(enabled: boolean): Promise<void> {
 		const active = this.#pickActiveRecord();
-		if (!active || !(active.busName in this.#playersMap)) return;
+		if (!active || !active.canShuffle || !(active.busName in this.#playersMap)) return;
 		await setDbusProperty(
 			{ bus: 'session', name: active.busName, path: MPRIS_PATH, iface: MPRIS_PLAYER_IFACE },
 			'Shuffle',
@@ -1973,7 +2079,7 @@ class MprisMediaProvider implements MediaContract {
 
 	async setLoopStatus(status: MediaLoopStatus): Promise<void> {
 		const active = this.#pickActiveRecord();
-		if (!active || !(active.busName in this.#playersMap)) return;
+		if (!active || !active.canLoop || !(active.busName in this.#playersMap)) return;
 		await setDbusProperty(
 			{ bus: 'session', name: active.busName, path: MPRIS_PATH, iface: MPRIS_PLAYER_IFACE },
 			'LoopStatus',

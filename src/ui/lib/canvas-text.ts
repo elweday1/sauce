@@ -21,10 +21,20 @@ export interface WrappedCanvasTextStyle {
 	align?: 'left' | 'center' | 'right';
 }
 
+export interface WrappedTextLineMetric {
+	readonly x: number;
+	readonly y: number;
+	readonly width: number;
+	readonly height: number;
+	readonly charStart: number;
+	readonly charEnd: number;
+}
+
 export interface WrappedTextLayoutHandle {
 	readonly width: number;
 	readonly height: number;
 	readonly lineCount: number;
+	readonly lines: readonly WrappedTextLineMetric[];
 	draw(cr: any, x: number, y: number, color?: readonly [number, number, number, number] | string): void;
 }
 
@@ -154,6 +164,62 @@ export function listSystemFontFamilies(): string[] {
 
 const wrappedFontDescCache = new Map<string, any>();
 
+function buildUtf8ByteToUtf16Map(str: string): Uint32Array {
+	const bytes: number[] = [];
+	for (let i = 0; i < str.length; i++) {
+		const code = str.codePointAt(i) ?? 0;
+		const charUnits = code > 0xffff ? 2 : 1;
+		let byteLen = 1;
+		if (code > 0xffff) byteLen = 4;
+		else if (code > 0x7ff) byteLen = 3;
+		else if (code > 0x7f) byteLen = 2;
+		for (let b = 0; b < byteLen; b++) {
+			bytes.push(i);
+		}
+		if (charUnits === 2) i++;
+	}
+	bytes.push(str.length);
+	return Uint32Array.from(bytes);
+}
+
+function collectWrappedLineMetrics(
+	layout: any,
+	str: string,
+	scale: number
+): WrappedTextLineMetric[] {
+	const lines: WrappedTextLineMetric[] = [];
+	try {
+		const iter = layout.get_iter?.();
+		if (!iter) return lines;
+		const byteToUtf16 = buildUtf8ByteToUtf16Map(str);
+		const maxByte = byteToUtf16.length - 1;
+		const mapByte = (raw: number): number => {
+			if (!Number.isFinite(raw) || raw <= 0) return 0;
+			if (raw >= maxByte) return str.length;
+			return byteToUtf16[raw] ?? str.length;
+		};
+		do {
+			const [, logicalRect] = iter.get_line_extents?.() ?? [null, null];
+			const pLine = iter.get_line_readonly?.() ?? iter.get_line?.();
+			const startByte = Number(pLine?.start_index ?? 0);
+			const byteLen = Number(pLine?.length ?? 0);
+			const charStart = mapByte(startByte);
+			const charEnd = mapByte(startByte + Math.max(0, byteLen));
+			lines.push({
+				x: Number(logicalRect?.x ?? 0) / scale,
+				y: Number(logicalRect?.y ?? 0) / scale,
+				width: Number(logicalRect?.width ?? 0) / scale,
+				height: Number(logicalRect?.height ?? 0) / scale,
+				charStart,
+				charEnd: Math.max(charStart, charEnd)
+			});
+		} while (iter.next_line?.());
+	} catch {
+		return [];
+	}
+	return lines;
+}
+
 /**
  * Creates a reusable word/char-wrapped text layout for multi-line canvas rendering (e.g. lyrics),
  * exposing measured dimensions, wrapped line count, and clipped/alpha-safe drawing without exposing Pango.
@@ -201,17 +267,21 @@ export function createWrappedTextLayout(
 						: Pango.Alignment.LEFT;
 			layout.set_alignment(alignVal);
 		}
-		layout.set_text(String(text), -1);
+		const str = String(text);
+		layout.set_text(str, -1);
 
 		const [, logical] = layout.get_pixel_extents?.() ?? [null, null];
 		const width = Number(logical?.width ?? 0) || 0;
 		const height = Number(logical?.height ?? 0) || 0;
 		const lineCount = Math.max(1, Number(layout.get_line_count?.() ?? 1));
+		const scale = Number(Pango.SCALE ?? 1024) || 1024;
+		const lines = collectWrappedLineMetrics(layout, str, scale);
 
 		return {
 			width,
 			height,
 			lineCount,
+			lines,
 			draw(targetCr, x, y, color) {
 				targetCr.save?.();
 				try {

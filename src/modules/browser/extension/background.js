@@ -27,12 +27,14 @@ const tabWakeLock = new Map();
 const siteManifests = new Map();
 const tabFrameMedia = new Map();
 const tabFramePrivacy = new Map();
+const tabInfoCache = new Map();
 const downloadStats = new Map();
 
 let noTabsEnabled = true;
 let focusedWindowId = chrome.windows.WINDOW_ID_NONE;
 let port = null;
 let reconnectTimer = null;
+let reconnectDelayMs = 250;
 
 let lastSentTabsSig = "";
 let lastSentMediaSig = "";
@@ -43,10 +45,24 @@ let lastSentManifestsSig = "";
 
 let tabsTimer = null;
 let mediaTimer = null;
+let mediaCoalesceTimer = null;
+let mediaPendingFlush = false;
 let manifestPersistTimer = null;
 let downloadsPollTimer = null;
 let downloadsSyncing = false;
 let downloadsPendingResync = false;
+
+function updateTabInfoCache(tab) {
+  if (!tab || tab.id == null || tab.id < 0) return;
+  const prev = tabInfoCache.get(tab.id);
+  tabInfoCache.set(tab.id, {
+    id: tab.id,
+    windowId: tab.windowId ?? prev?.windowId,
+    url: tab.url !== undefined ? tab.url : (prev?.url || ""),
+    title: tab.title !== undefined ? tab.title : (prev?.title || ""),
+    mutedInfo: tab.mutedInfo !== undefined ? tab.mutedInfo : prev?.mutedInfo,
+  });
+}
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -87,13 +103,17 @@ function ensurePort() {
   if (port) return port;
   try {
     port = chrome.runtime.connectNative(NATIVE_HOST);
+    reconnectDelayMs = 250;
     port.onMessage.addListener((msg) => {
+      reconnectDelayMs = 250;
       handleRpc(msg);
     });
     port.onDisconnect.addListener(() => {
       port = null;
       if (reconnectTimer) clearTimeout(reconnectTimer);
-      reconnectTimer = setTimeout(ensurePort, 2000);
+      const delay = reconnectDelayMs;
+      reconnectDelayMs = Math.min(2000, reconnectDelayMs * 2);
+      reconnectTimer = setTimeout(ensurePort, delay);
     });
     if (reconnectTimer) {
       clearTimeout(reconnectTimer);
@@ -142,10 +162,7 @@ function pushFullSyncSoon() {
         await Promise.all(
           tabs.map(async (t) => {
             if (t.id == null || !isHttpUrl(t.url)) return;
-            try {
-              await chrome.tabs.sendMessage(t.id, { type: "media_control", action: "sync" });
-            } catch {
-              if (!chrome.scripting?.executeScript) return;
+            if (chrome.scripting?.executeScript) {
               try {
                 await chrome.scripting.executeScript({
                   target: { tabId: t.id, allFrames: true },
@@ -157,10 +174,14 @@ function pushFullSyncSoon() {
                   files: ["content-bridge.js"],
                   world: "ISOLATED",
                 });
-                await chrome.tabs.sendMessage(t.id, { type: "media_control", action: "sync" });
               } catch {
                 // Ignore restricted frames/tabs.
               }
+            }
+            try {
+              await chrome.tabs.sendMessage(t.id, { type: "media_control", action: "sync" });
+            } catch {
+              // Ignore tabs without an active bridge.
             }
           })
         );
@@ -191,7 +212,10 @@ async function buildTabsState() {
   }
 
   const now = Date.now();
+  const seenTabIds = new Set();
   const normalized = tabs.map((t) => {
+    seenTabIds.add(t.id);
+    updateTabInfoCache(t);
     const isFocused = Boolean(t.active) && t.windowId === focusedWindowId;
     if (isFocused && !tabLastFocusedAt.has(t.id)) {
       tabLastFocusedAt.set(t.id, now);
@@ -228,6 +252,10 @@ async function buildTabsState() {
       lastFocusedAt: tabLastFocusedAt.get(t.id) || 0,
     };
   });
+
+  for (const cachedId of Array.from(tabInfoCache.keys())) {
+    if (!seenTabIds.has(cachedId)) tabInfoCache.delete(cachedId);
+  }
 
   return { rawTabs: tabs, tabs: normalized };
 }
@@ -578,9 +606,57 @@ function scheduleTabsSync() {
   tabsTimer = setTimeout(syncTabsAndMediaNow, 60);
 }
 
-function scheduleMediaSync() {
+function scheduleMediaSync(immediate = false) {
+  if (immediate) {
+    if (mediaTimer) {
+      clearTimeout(mediaTimer);
+      mediaTimer = null;
+    }
+    if (mediaCoalesceTimer) {
+      mediaPendingFlush = true;
+      return;
+    }
+    void syncMediaFast();
+    mediaCoalesceTimer = setTimeout(() => {
+      mediaCoalesceTimer = null;
+      if (mediaPendingFlush) {
+        mediaPendingFlush = false;
+        void syncMediaFast();
+      }
+    }, 16);
+    return;
+  }
   if (mediaTimer) clearTimeout(mediaTimer);
-  mediaTimer = setTimeout(syncMediaNow, 40);
+  mediaTimer = setTimeout(() => {
+    mediaTimer = null;
+    void syncMediaFast();
+  }, 25);
+}
+
+async function syncMediaFast() {
+  try {
+    let allCached = true;
+    for (const tabId of tabFrameMedia.keys()) {
+      if (!tabInfoCache.has(tabId)) {
+        allCached = false;
+        break;
+      }
+    }
+    const rawTabs = allCached
+      ? Array.from(tabInfoCache.values())
+      : await chrome.tabs.query({});
+    if (!allCached) {
+      for (const t of rawTabs) updateTabInfoCache(t);
+    }
+    didMediaTabsChange(rawTabs);
+    const media = await buildMediaState(rawTabs);
+    const mediaSig = computeMediaSig(media);
+    if (mediaSig === lastSentMediaSig) return;
+    lastSentMediaSig = mediaSig;
+    postNative({ type: "media_updated", media });
+  } catch (err) {
+    console.warn("[sauce-browser-bridge] media sync failed:", err);
+  }
 }
 
 async function syncTabsAndMediaNow() {
@@ -1316,6 +1392,7 @@ chrome.runtime.onMessage.addListener((msg, sender) => {
   const frameUrl = String(msg.frameUrl || tab.url || "");
 
   if (msg.kind === "media" && msg.payload) {
+    updateTabInfoCache(tab);
     const p = msg.payload;
     const isActiveMedia = Boolean(
       p.playing ||
@@ -1326,6 +1403,12 @@ chrome.runtime.onMessage.addListener((msg, sender) => {
         p.artUrl
     );
     let frames = tabFrameMedia.get(tabId);
+    const prevEntry = frames?.get(frameId);
+    const isImmediate =
+      !prevEntry ||
+      Boolean(prevEntry.playing) !== Boolean(p.playing) ||
+      prevEntry.title !== p.title ||
+      prevEntry.artist !== p.artist;
     if (isActiveMedia) {
       if (!frames) {
         frames = new Map();
@@ -1341,7 +1424,7 @@ chrome.runtime.onMessage.addListener((msg, sender) => {
       frames.delete(frameId);
       if (frames.size === 0) tabFrameMedia.delete(tabId);
     }
-    scheduleMediaSync();
+    scheduleMediaSync(isImmediate);
   } else if (msg.kind === "meta" && msg.payload && msg.isTop) {
     tabMeta.set(tabId, {
       themeColor: msg.payload.themeColor || null,
@@ -1490,6 +1573,7 @@ chrome.runtime.onMessage.addListener((msg, sender) => {
 
 chrome.tabs.onCreated.addListener((tab) => {
   ensurePort();
+  updateTabInfoCache(tab);
   enforcePopup(tab.id);
   scheduleTabsSync();
 });
@@ -1502,6 +1586,7 @@ chrome.tabs.onAttached.addListener((tabId) => {
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   ensurePort();
+  updateTabInfoCache(tab);
   const prevUrl = tabLastUrl.get(tabId);
   const urlChanged =
     changeInfo.url !== undefined && changeInfo.url !== prevUrl;
@@ -1543,6 +1628,30 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   if (changeInfo.audible) {
     tabLastAudibleAt.set(tabId, Date.now());
     tabPrevAudible.set(tabId, true);
+    if (!tabFrameMedia.has(tabId) && isHttpUrl(tab?.url)) {
+      void (async () => {
+        try {
+          await chrome.tabs.sendMessage(tabId, { type: "media_control", action: "sync" });
+        } catch {
+          if (!chrome.scripting?.executeScript) return;
+          try {
+            await chrome.scripting.executeScript({
+              target: { tabId, allFrames: true },
+              files: ["page-hook.js"],
+              world: "MAIN",
+            });
+            await chrome.scripting.executeScript({
+              target: { tabId, allFrames: true },
+              files: ["content-bridge.js"],
+              world: "ISOLATED",
+            });
+            await chrome.tabs.sendMessage(tabId, { type: "media_control", action: "sync" });
+          } catch {
+            // Ignore restricted frames/tabs.
+          }
+        }
+      })();
+    }
   } else if (changeInfo.audible === false) {
     tabPrevAudible.set(tabId, false);
   }
@@ -1572,12 +1681,13 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   tabMeta.delete(tabId);
   tabBadge.delete(tabId);
   tabWakeLock.delete(tabId);
+  tabInfoCache.delete(tabId);
 
   const hadMedia = tabFrameMedia.delete(tabId);
   const hadPrivacy = tabFramePrivacy.delete(tabId);
 
   scheduleTabsSync();
-  if (hadMedia) scheduleMediaSync();
+  if (hadMedia) scheduleMediaSync(true);
   if (hadPrivacy) syncPrivacyNow();
 });
 

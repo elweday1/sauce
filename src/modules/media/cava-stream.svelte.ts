@@ -17,7 +17,7 @@ const REST_LEVELS: readonly number[] = Object.freeze([0.18, 0.18, 0.18, 0.18, 0.
 
 const CAVA_CONFIG_TEXT = `[general]
 bars = ${CAVA_BAR_COUNT}
-framerate = 20
+framerate = 25
 sleep_timer = 1
 lower_cutoff_freq = 75
 higher_cutoff_freq = 9000
@@ -33,7 +33,7 @@ bar_delimiter = 59
 [smoothing]
 monstercat = 0
 waves = 0
-noise_reduction = 22
+noise_reduction = 28
 [eq]
 1 = 1.0
 2 = 1.0

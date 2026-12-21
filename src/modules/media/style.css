@@ -60,6 +60,78 @@ button.media-pill-main-btn:hover {
 	color: var(--shell-fg);
 }
 
+.media-pill-art-wrap {
+	transition: opacity var(--shell-dur-fast) var(--shell-ease-standard);
+}
+
+.media-pill.paused .media-pill-art-wrap {
+	opacity: 0.82;
+}
+
+.media-pill-art-fallback {
+	border-radius: var(--shell-radius-xs, 8px);
+	background-color: var(--shell-tint-2);
+}
+
+.media-pill-stack {
+	min-width: 0;
+}
+
+.media-pill-title {
+	font-size: 12.5px;
+	font-weight: 600;
+	color: var(--shell-fg);
+	line-height: 1.15;
+}
+
+.media-pill-artist {
+	font-size: 11px;
+	font-weight: 500;
+	color: var(--shell-fg-muted);
+	line-height: 1.1;
+}
+
+button.media-bar-action-btn {
+	min-width: 32px;
+	min-height: 32px;
+	padding: 0;
+	margin: 0;
+	border-radius: var(--shell-radius-xs, 8px);
+	background-color: transparent;
+	background-image: none;
+	border: none;
+	box-shadow: none;
+	color: var(--shell-fg);
+	transition:
+		background-color var(--shell-dur-fast) var(--shell-ease-standard),
+		color var(--shell-dur-fast) ease,
+		transform var(--shell-dur-micro) var(--shell-ease-standard);
+}
+
+button.media-bar-action-btn.compact {
+	min-width: 26px;
+	min-height: 22px;
+	border-radius: var(--shell-radius-chip);
+}
+
+button.media-bar-action-btn:hover {
+	background-color: var(--shell-tint-2);
+}
+
+button.media-bar-action-btn:active {
+	opacity: 0.86;
+}
+
+button.media-bar-action-btn.playing {
+	background-color: var(--shell-primary);
+	color: var(--shell-on-primary);
+}
+
+button.media-bar-action-btn.playing:hover {
+	background-color: var(--shell-secondary);
+	color: var(--shell-on-secondary);
+}
+
 .media-transport-strip {
 	margin-left: 2px;
 }
@@ -787,4 +859,100 @@ button.media-tile-2d-play {
 
 button.media-tile-2d-play:hover {
 	background-color: color-mix(in srgb, var(--shell-primary) 88%, white);
+}
+
+/* === Native GTK4 ScrolledWindow Lyrics View === */
+.lyrics-scroller {
+	background-color: transparent;
+	border: none;
+	box-shadow: none;
+}
+
+.lyrics-list {
+	padding: 0 12px;
+}
+
+button.lyrics-row {
+	min-width: 0;
+	min-height: 0;
+	padding: 5px 8px;
+	margin: 0;
+	border-radius: var(--shell-radius-sm);
+	background-color: transparent;
+	background-image: none;
+	border: none;
+	box-shadow: none;
+	transition:
+		background-color var(--shell-dur-fast) ease,
+		opacity var(--shell-dur-fast) ease;
+}
+
+button.lyrics-row:hover {
+	background-color: var(--shell-tint-1);
+}
+
+button.lyrics-row:active {
+	background-color: var(--shell-tint-2);
+}
+
+.lyrics-row-text {
+	font-size: 15px;
+	font-weight: 600;
+	color: var(--shell-fg);
+	opacity: 0.42;
+	transition:
+		opacity var(--shell-dur-fast) ease,
+		color var(--shell-dur-fast) ease;
+}
+
+.lyrics-row.past .lyrics-row-text {
+	opacity: 0.48;
+}
+
+.lyrics-row.manual .lyrics-row-text {
+	opacity: 0.74;
+}
+
+.lyrics-row.active .lyrics-row-text,
+.lyrics-row-text.active {
+	opacity: 1;
+}
+
+.lyrics-row-text.bg {
+	font-size: 12px;
+	font-weight: 500;
+}
+
+.lyrics-row-text.plain {
+	font-size: 13px;
+	font-weight: 500;
+	opacity: 0.88;
+}
+
+.lyrics-break-dot {
+	border-radius: 999px;
+	background-color: var(--shell-fg-muted);
+	opacity: 0.35;
+	transition:
+		background-color var(--shell-dur-fast) ease,
+		opacity var(--shell-dur-fast) ease;
+}
+
+.lyrics-break-dot.lit {
+	background-color: var(--shell-primary);
+	opacity: 0.96;
+}
+
+.lyrics-attribution {
+	font-size: 11px;
+	color: var(--shell-fg-muted);
+	opacity: 0.6;
+}
+
+.reduce-motion button.lyrics-row,
+.reduce-motion .lyrics-row-text,
+.reduce-motion .lyrics-break-dot,
+.reduce-motion .media-pill-art-wrap,
+.reduce-motion button.media-bar-action-btn {
+	transition: none;
 }

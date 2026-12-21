@@ -619,3 +619,167 @@ export function gskDrawText(
 	snapshot.restore();
 	return { width, height };
 }
+
+export interface GskTextLayoutHandle {
+	readonly width: number;
+	readonly height: number;
+	draw(snapshot: any, x: number, y: number, rgb: GskRgb01, alpha?: number): void;
+	sweptWidthAtRatio(ratio: number, rtl?: boolean): number;
+}
+
+function buildCodePointByteOffsets(str: string): Uint32Array {
+	const offsets: number[] = [];
+	let bytePos = 0;
+	for (let i = 0; i < str.length; i++) {
+		offsets.push(bytePos);
+		const code = str.codePointAt(i) ?? 0;
+		if (code > 0xffff) {
+			bytePos += 4;
+			i++;
+		} else if (code > 0x7ff) {
+			bytePos += 3;
+		} else if (code > 0x7f) {
+			bytePos += 2;
+		} else {
+			bytePos += 1;
+		}
+	}
+	offsets.push(bytePos);
+	return Uint32Array.from(offsets);
+}
+
+/**
+ * Shapes a reusable GPU Pango layout once and exposes glyph-accurate surrogate-safe
+ * karaoke sweep widths (`index_to_pos`) plus zero-allocation `snapshot.append_layout` drawing.
+ */
+export function gskCreateTextLayout(
+	widget: any,
+	text: string,
+	opts?: Pick<GskTextOptions, 'family' | 'weight' | 'sizePx'>
+): GskTextLayoutHandle | null {
+	const Pango = getGI('Pango', '1.0');
+	if (!widget?.create_pango_layout || !Pango) return null;
+	const str = String(text ?? '');
+	const layout = widget.create_pango_layout(str);
+	const fd = resolveFontDesc(Pango, opts);
+	if (fd) layout.set_font_description(fd);
+	const [rawW, rawH] = layout.get_pixel_size();
+	const width = Math.max(1, Number(rawW) || 1);
+	const height = Math.max(1, Number(rawH) || 1);
+	const scale = Number(Pango.SCALE ?? 1024) || 1024;
+	const byteOffsets = buildCodePointByteOffsets(str);
+	const cpCount = Math.max(0, byteOffsets.length - 1);
+
+	return {
+		width,
+		height,
+		draw(snapshot: any, x: number, y: number, rgb: GskRgb01, alpha = 1): void {
+			if (!snapshot?.append_layout) return;
+			const rgba = gskRgba(rgb, alpha);
+			const pt = gskPoint(x, y);
+			if (!rgba || !pt) return;
+			snapshot.save();
+			snapshot.translate(pt);
+			snapshot.append_layout(layout, rgba);
+			snapshot.restore();
+		},
+		sweptWidthAtRatio(ratio: number, rtl = false): number {
+			if (ratio <= 0) return 0;
+			if (ratio >= 1) return width;
+			if (cpCount === 0 || typeof layout.index_to_pos !== 'function') {
+				return width * Math.max(0, Math.min(1, ratio));
+			}
+			try {
+				const exact = ratio * cpCount;
+				const i0 = Math.max(0, Math.min(cpCount - 1, Math.floor(exact)));
+				const frac = exact - i0;
+				const rect = layout.index_to_pos(byteOffsets[i0]!);
+				if (!rect) return width * ratio;
+				const x0 = Number(rect.x ?? 0) / scale;
+				const cw = Number(rect.width ?? 0) / scale;
+				if (cw < 0) {
+					return Math.max(0, Math.min(width, width - (x0 + cw * frac)));
+				}
+				return rtl
+					? Math.max(0, Math.min(width, width - (x0 + cw * frac)))
+					: Math.max(0, Math.min(width, x0 + cw * frac));
+			} catch {
+				return width * Math.max(0, Math.min(1, ratio));
+			}
+		}
+	};
+}
+
+/**
+ * Clips `drawContent()` to `[0, 0, width, height]` on the GPU with optional soft horizontal
+ * alpha fade masks using GTK4's `Gsk.MaskMode.ALPHA` order (mask first, source second).
+ */
+export function gskWithHorizontalFadeMask(
+	snapshot: any,
+	width: number,
+	height: number,
+	fadeLeft: boolean,
+	fadeRight: boolean,
+	fadeWidth: number,
+	drawContent: () => void
+): void {
+	const bounds = gskRect(0, 0, width, height);
+	if (!bounds || !snapshot?.push_clip || !snapshot?.pop) {
+		drawContent();
+		return;
+	}
+	const Gsk = getGI('Gsk', '4.0');
+	if (
+		(!fadeLeft && !fadeRight) ||
+		!snapshot.push_mask ||
+		!snapshot.append_linear_gradient ||
+		!Gsk?.MaskMode ||
+		width <= 4
+	) {
+		snapshot.push_clip(bounds);
+		try {
+			drawContent();
+		} finally {
+			snapshot.pop();
+		}
+		return;
+	}
+
+	const fadeFrac = Math.max(0.01, Math.min(0.45, fadeWidth / width));
+	const stops: GskColorStopSpec[] = [];
+	if (fadeLeft) {
+		stops.push({ offset: 0, rgb: [1, 1, 1], alpha: 0 });
+		stops.push({ offset: fadeFrac, rgb: [1, 1, 1], alpha: 1 });
+	} else {
+		stops.push({ offset: 0, rgb: [1, 1, 1], alpha: 1 });
+	}
+	if (fadeRight) {
+		stops.push({ offset: 1 - fadeFrac, rgb: [1, 1, 1], alpha: 1 });
+		stops.push({ offset: 1, rgb: [1, 1, 1], alpha: 0 });
+	} else {
+		stops.push({ offset: 1, rgb: [1, 1, 1], alpha: 1 });
+	}
+	const p0 = gskPoint(0, 0);
+	const p1 = gskPoint(width, 0);
+	const gskStops = toGskColorStops(stops);
+	if (!p0 || !p1 || !gskStops) {
+		snapshot.push_clip(bounds);
+		try {
+			drawContent();
+		} finally {
+			snapshot.pop();
+		}
+		return;
+	}
+
+	snapshot.push_mask(Gsk.MaskMode.ALPHA);
+	snapshot.append_linear_gradient(bounds, p0, p1, gskStops);
+	snapshot.pop();
+	snapshot.push_clip(bounds);
+	try {
+		drawContent();
+	} finally {
+		snapshot.pop();
+		snapshot.pop();
+	}
+}

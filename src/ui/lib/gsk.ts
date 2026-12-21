@@ -11,6 +11,7 @@ export {
 	gskBuildSquirclePath,
 	gskBuildTopRoundedRectPath,
 	gskCreateStroke,
+	gskCreateTextLayout,
 	gskDrawText,
 	gskFillLinearGradient,
 	gskFillRadialGradient,
@@ -23,11 +24,13 @@ export {
 	gskStrokeLinearGradient,
 	gskStrokeRadialGradient,
 	gskStrokeSolid,
+	gskWithHorizontalFadeMask,
 	setGskSnapshotFunc,
 	type GskColorStopSpec,
 	type GskRgb01,
 	type GskSnapshotCallback,
 	type GskStrokeOptions,
+	type GskTextLayoutHandle,
 	type GskTextOptions
 } from '#gtk';
 

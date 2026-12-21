@@ -68,10 +68,13 @@ export {
 	gskStrokeRadialGradient,
 	gskMeasureText,
 	gskDrawText,
+	gskCreateTextLayout,
+	gskWithHorizontalFadeMask,
 	type GskRgb01,
 	type GskColorStopSpec,
 	type GskStrokeOptions,
-	type GskTextOptions
+	type GskTextOptions,
+	type GskTextLayoutHandle
 } from './gsk-draw.js';
 
 export type { GtkBackend, GtkWidgetLike, WidgetDefinition, ContainerKind } from './types.js';

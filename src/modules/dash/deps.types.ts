@@ -253,6 +253,8 @@ export interface MediaContract {
 	readonly canNext: boolean;
 	readonly canPrev: boolean;
 	readonly canSeek: boolean;
+	readonly canShuffle?: boolean;
+	readonly canLoop?: boolean;
 	readonly shuffle: boolean;
 	readonly loopStatus: MediaLoopStatus;
 	readonly rate?: number;

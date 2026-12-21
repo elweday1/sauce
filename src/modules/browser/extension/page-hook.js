@@ -1,7 +1,7 @@
 /* global window, document, navigator, HTMLMediaElement, MediaStream, MediaStreamTrack, MutationObserver, URL, location, fetch, AbortController, EventTarget, Event */
 
 (() => {
-  const PAGE_HOOK_VERSION = 3;
+  const PAGE_HOOK_VERSION = 4;
   const prevVersion =
     window.__saucePageHookVersion || (window.__saucePageHookInstalled ? 1 : 0);
   if (prevVersion >= PAGE_HOOK_VERSION) return;
@@ -10,7 +10,10 @@
 
   function emit(kind, payload) {
     try {
-      window.postMessage({ __sauceBridge: 1, kind, payload }, '*');
+      window.postMessage(
+        { __sauceBridge: 1, __sauceBridgeV: PAGE_HOOK_VERSION, kind, payload },
+        '*'
+      );
     } catch {
       // Ignore postMessage errors in restricted or detached frames.
     }
@@ -686,25 +689,18 @@
     }
   };
 
-  if (prevVersion > 0) {
-    if (prevVersion < 2 && typeof MutationObserver !== 'undefined' && document.head) {
-      const upgradeHeadObs = new MutationObserver(() => scheduleManifestCheck());
-      upgradeHeadObs.observe(document.head, {
-        childList: true,
-        subtree: true,
-        attributes: true,
-        attributeFilter: ['href', 'rel'],
-      });
-    }
-    window.addEventListener('message', (event) => {
-      if (event.source !== window) return;
-      const data = event.data;
-      if (!data || data.__sauceBridgeCmd !== 1 || data.action !== 'sync') return;
-      if (prevVersion < 2) emitManifestOnSync();
-      window.__sauceEmitBadgeWakeSync?.();
+  if (prevVersion > 0 && prevVersion < 2 && typeof MutationObserver !== 'undefined' && document.head) {
+    const upgradeHeadObs = new MutationObserver(() => scheduleManifestCheck());
+    upgradeHeadObs.observe(document.head, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['href', 'rel'],
     });
-    return;
   }
+
+  // Upgrading v1-v3 -> v4 installs v4 media hooks (guarded with __sauceWrappedV4)
+  // without re-wrapping unrelated meta/privacy prototypes.
 
   // ── MediaSession & HTML5 media tracking (0 Hz idle) ──────────────────────────
 
@@ -720,27 +716,62 @@
     'emptied',
     'seeking',
     'seeked',
+    'waiting',
+    'stalled',
   ];
 
   const mediaElements = new Set();
   const everConnected = new WeakSet();
   const hookedDetached = new WeakSet();
+  const elStalled = new WeakSet();
   const lastElementEventAt = new WeakMap();
   const actionHandlers = new Map();
 
   let msMetadata = null;
   let msPlaybackState = 'none';
+  let msPosState = null;
+  let pendingSeek = null;
   let lastElStateMs = 0;
   let lastMsStateMs = 0;
   let mediaScheduled = false;
   let mediaForcePending = false;
   let mediaUserCmdPending = false;
   let lastMediaSig = '';
-  let lastTrackSig = '';
   let lastEmittedPlaying = false;
   let lastEmittedPosSec = 0;
-  let lastMeaningfulUpdateMs = 0;
+  let lastEmittedRate = 1;
+  let lastEmittedAtMs = 0;
+  let lastTimeUpdateCheckMs = 0;
   let emittedMediaOnce = false;
+
+  function clearPendingSeek() {
+    if (!pendingSeek) return;
+    if (pendingSeek.timer) {
+      clearTimeout(pendingSeek.timer);
+    }
+    pendingSeek = null;
+  }
+
+  function metaIdentityKey(meta) {
+    if (!meta) return '||';
+    return `${String(meta.title || '').trim()}|${String(meta.artist || '').trim()}|${String(meta.album || '').trim()}`;
+  }
+
+  function scanExistingMediaElements() {
+    try {
+      const nodes = document.querySelectorAll('video, audio');
+      let foundNew = false;
+      for (const el of nodes) {
+        if (!mediaElements.has(el)) {
+          registerMediaElement(el, false);
+          foundNew = true;
+        }
+      }
+      if (foundNew) scheduleMediaEmit(false);
+    } catch {
+      // Ignore query errors on restricted documents.
+    }
+  }
 
   function readArtworkUrl(artwork) {
     if (!artwork || typeof artwork[Symbol.iterator] !== 'function') return '';
@@ -851,6 +882,40 @@
     return best;
   }
 
+  function readHostPlayerTime(elRate) {
+    try {
+      const mp = document.getElementById('movie_player');
+      if (
+        !mp ||
+        typeof mp.getCurrentTime !== 'function' ||
+        typeof mp.getDuration !== 'function'
+      ) {
+        return null;
+      }
+      const duration = Number(mp.getDuration());
+      const position = Number(mp.getCurrentTime());
+      if (
+        !Number.isFinite(duration) ||
+        duration <= 0 ||
+        !Number.isFinite(position) ||
+        position < 0
+      ) {
+        return null;
+      }
+      const rawRate =
+        typeof mp.getPlaybackRate === 'function' ? Number(mp.getPlaybackRate()) : NaN;
+      const rate = Number.isFinite(rawRate) && rawRate > 0 ? rawRate : elRate;
+      return {
+        duration,
+        position: Math.max(0, Math.min(duration, position)),
+        rate,
+        seek: typeof mp.seekTo === 'function' ? (sec) => mp.seekTo(sec, true) : null,
+      };
+    } catch {
+      return null;
+    }
+  }
+
   function buildMediaPayload() {
     const primaryEl = pruneAndPickPrimary();
     const meta = readMediaSessionMetadata();
@@ -875,18 +940,50 @@
       playing = sessionState === 'playing';
     }
 
-    const durationSec =
+    const elDurationSec =
       primaryEl && Number.isFinite(primaryEl.duration) && primaryEl.duration > 0
         ? primaryEl.duration
         : 0;
-    const positionSec =
+    const elPositionSec =
       primaryEl && Number.isFinite(primaryEl.currentTime) && primaryEl.currentTime >= 0
         ? primaryEl.currentTime
         : 0;
-    const rate =
+    const elRate =
       primaryEl && Number.isFinite(primaryEl.playbackRate) && primaryEl.playbackRate > 0
         ? primaryEl.playbackRate
         : 1;
+
+    let durationSec = elDurationSec;
+    let positionSec = elPositionSec;
+    let rate = elRate;
+
+    const hostPlayer = readHostPlayerTime(elRate);
+    if (hostPlayer) {
+      durationSec = hostPlayer.duration;
+      positionSec = hostPlayer.position;
+      rate = hostPlayer.rate;
+    } else if (msPosState && Number.isFinite(msPosState.duration) && msPosState.duration > 0) {
+      durationSec = msPosState.duration;
+      rate = msPosState.playbackRate > 0 ? msPosState.playbackRate : elRate;
+      if (
+        primaryEl &&
+        primaryEl === msPosState.el &&
+        Number.isFinite(primaryEl.currentTime) &&
+        Number.isFinite(msPosState.elTimeAtSet)
+      ) {
+        const elOffset = msPosState.elTimeAtSet - msPosState.position;
+        const derived = primaryEl.currentTime - elOffset;
+        if (derived >= -0.75 && derived <= msPosState.duration + 1.5) {
+          positionSec = Math.max(0, Math.min(msPosState.duration, derived));
+        } else {
+          const elapsed = playing ? Math.max(0, (Date.now() - msPosState.updatedAtMs) / 1000) * rate : 0;
+          positionSec = Math.max(0, Math.min(msPosState.duration, msPosState.position + elapsed));
+        }
+      } else {
+        const elapsed = playing ? Math.max(0, (Date.now() - msPosState.updatedAtMs) / 1000) * rate : 0;
+        positionSec = Math.max(0, Math.min(msPosState.duration, msPosState.position + elapsed));
+      }
+    }
     const volume =
       primaryEl && Number.isFinite(primaryEl.volume) ? primaryEl.volume : 1;
     const muted = primaryEl ? Boolean(primaryEl.muted) : false;
@@ -944,10 +1041,10 @@
       if (!emittedMediaOnce) return;
       emittedMediaOnce = false;
       lastMediaSig = '';
-      lastTrackSig = '';
       lastEmittedPlaying = false;
       lastEmittedPosSec = 0;
-      lastMeaningfulUpdateMs = 0;
+      lastEmittedRate = 1;
+      lastEmittedAtMs = 0;
       emit('media', {
         playing: false,
         muted: false,
@@ -982,29 +1079,25 @@
       payload.canSeek,
     ].join('|');
 
-    const trackSig = `${payload.title}|${payload.artist}|${payload.artUrl}`;
-    const posDelta = Math.abs(payload.positionSec - lastEmittedPosSec);
+    const now = Date.now();
+    const expectedPos =
+      lastEmittedPlaying && lastEmittedAtMs > 0
+        ? lastEmittedPosSec + ((now - lastEmittedAtMs) / 1000) * lastEmittedRate
+        : lastEmittedPosSec;
+    const drift = Math.abs(payload.positionSec - expectedPos);
 
     if (!forceEmit && coreSig === lastMediaSig) return;
-    if (forceEmit && !isSync && !fromUserCmd && coreSig === lastMediaSig && posDelta < 0.5) {
+    if (forceEmit && !isSync && !fromUserCmd && coreSig === lastMediaSig && drift < 0.25) {
       return;
     }
 
-    if (
-      fromUserCmd ||
-      !lastMeaningfulUpdateMs ||
-      (payload.playing && !lastEmittedPlaying) ||
-      trackSig !== lastTrackSig ||
-      posDelta >= 0.5
-    ) {
-      lastMeaningfulUpdateMs = Date.now();
-    }
-    payload.updatedAtMs = lastMeaningfulUpdateMs;
+    payload.updatedAtMs = now;
 
     lastMediaSig = coreSig;
-    lastTrackSig = trackSig;
     lastEmittedPlaying = payload.playing;
     lastEmittedPosSec = payload.positionSec;
+    lastEmittedRate = payload.rate;
+    lastEmittedAtMs = now;
     emittedMediaOnce = true;
     emit('media', payload);
   }
@@ -1017,11 +1110,36 @@
     queueMicrotask(() => emitMedia(false));
   }
 
+  function onTimeUpdate(ev) {
+    if (!emittedMediaOnce || !lastEmittedPlaying) return;
+    const target = ev?.target;
+    if (!(target instanceof HTMLMediaElement)) return;
+    const now = Date.now();
+    if (now - lastTimeUpdateCheckMs < 500) return;
+    lastTimeUpdateCheckMs = now;
+    const { active, payload } = buildMediaPayload();
+    if (!active || !payload.playing) return;
+    const expectedPos =
+      lastEmittedAtMs > 0
+        ? lastEmittedPosSec + ((now - lastEmittedAtMs) / 1000) * lastEmittedRate
+        : lastEmittedPosSec;
+    if (Math.abs(payload.positionSec - expectedPos) >= 0.75) {
+      scheduleMediaEmit(true);
+    }
+  }
+
   function onMediaEvent(ev) {
     const target = ev?.target;
     if (!(target instanceof HTMLMediaElement)) return;
     const now = Date.now();
     lastElementEventAt.set(target, now);
+    if (ev.type === 'waiting' || ev.type === 'stalled') {
+      elStalled.add(target);
+      registerMediaElement(target, false);
+      return;
+    }
+    const wasStalled = ev.type === 'playing' && elStalled.has(target);
+    if (wasStalled) elStalled.delete(target);
     if (
       ev.type === 'play' ||
       ev.type === 'playing' ||
@@ -1030,8 +1148,11 @@
     ) {
       lastElStateMs = now;
     }
+    if (ev.type === 'seeked') {
+      clearPendingSeek();
+    }
     registerMediaElement(target, ev.type === 'play');
-    scheduleMediaEmit(ev.type === 'seeked');
+    scheduleMediaEmit(ev.type === 'seeked' || ev.type === 'playing' || wasStalled);
   }
 
   function registerMediaElement(el, fromPlay) {
@@ -1043,6 +1164,7 @@
       for (const type of MEDIA_EVENTS) {
         el.addEventListener(type, onMediaEvent, { passive: true });
       }
+      el.addEventListener('timeupdate', onTimeUpdate, { passive: true });
     }
     if (fromPlay && !lastElementEventAt.has(el)) {
       lastElementEventAt.set(el, Date.now());
@@ -1053,89 +1175,177 @@
   for (const type of MEDIA_EVENTS) {
     document.addEventListener(type, onMediaEvent, { capture: true, passive: true });
   }
+  document.addEventListener('timeupdate', onTimeUpdate, { capture: true, passive: true });
 
   if (typeof HTMLMediaElement !== 'undefined' && HTMLMediaElement.prototype) {
     const proto = HTMLMediaElement.prototype;
     const origPlay = proto.play;
     const origPause = proto.pause;
 
-    if (typeof origPlay === 'function') {
-      proto.play = function play() {
+    if (typeof origPlay === 'function' && !origPlay.__sauceWrappedV4) {
+      const wrappedPlay = function play() {
         lastElStateMs = Date.now();
         lastElementEventAt.set(this, lastElStateMs);
         registerMediaElement(this, true);
-        scheduleMediaEmit(false);
         const res = origPlay.apply(this, arguments);
+        scheduleMediaEmit(false);
         if (res && typeof res.then === 'function') {
           res.then(
-            () => scheduleMediaEmit(false),
+            () => scheduleMediaEmit(true),
             () => scheduleMediaEmit(false)
           );
         }
         return res;
       };
+      wrappedPlay.__sauceWrappedV4 = true;
+      proto.play = wrappedPlay;
     }
 
-    if (typeof origPause === 'function') {
-      proto.pause = function pause() {
+    if (typeof origPause === 'function' && !origPause.__sauceWrappedV4) {
+      const wrappedPause = function pause() {
         lastElStateMs = Date.now();
         lastElementEventAt.set(this, lastElStateMs);
         registerMediaElement(this, false);
         scheduleMediaEmit(false);
         return origPause.apply(this, arguments);
       };
+      wrappedPause.__sauceWrappedV4 = true;
+      proto.pause = wrappedPause;
+    }
+  }
+
+  let inSetPositionStateV4 = false;
+  function recordPositionStateV4(state) {
+    if (
+      !state ||
+      typeof state !== 'object' ||
+      !Number.isFinite(Number(state.duration)) ||
+      Number(state.duration) <= 0
+    ) {
+      msPosState = null;
+    } else {
+      const duration = Number(state.duration);
+      const position = Math.max(0, Math.min(duration, Number(state.position) || 0));
+      const playbackRate =
+        Number.isFinite(Number(state.playbackRate)) && Number(state.playbackRate) > 0
+          ? Number(state.playbackRate)
+          : 1;
+      const el = pruneAndPickPrimary();
+      const elTimeAtSet = el && Number.isFinite(el.currentTime) ? el.currentTime : null;
+      msPosState = {
+        duration,
+        position,
+        playbackRate,
+        updatedAtMs: Date.now(),
+        el,
+        elTimeAtSet,
+      };
+      if (pendingSeek && Math.abs(position - pendingSeek.target) <= 2.0) {
+        clearPendingSeek();
+      }
+    }
+    scheduleMediaEmit(true);
+  }
+
+  function wrapSetPositionStateV4(targetObj) {
+    if (!targetObj) return;
+    const desc = Object.getOwnPropertyDescriptor(targetObj, 'setPositionState');
+    if (desc && desc.configurable === false && desc.writable === false) return;
+    const orig = targetObj.setPositionState;
+    if (typeof orig !== 'function' || orig.__sauceWrappedV4) return;
+    const wrapped = function setPositionState(state) {
+      if (inSetPositionStateV4) {
+        return orig.apply(this, arguments);
+      }
+      inSetPositionStateV4 = true;
+      try {
+        const result = orig.apply(this, arguments);
+        recordPositionStateV4(state);
+        return result;
+      } finally {
+        inSetPositionStateV4 = false;
+      }
+    };
+    wrapped.__sauceWrappedV4 = true;
+    try {
+      targetObj.setPositionState = wrapped;
+    } catch {
+      try {
+        Object.defineProperty(targetObj, 'setPositionState', {
+          configurable: true,
+          writable: true,
+          value: wrapped,
+        });
+      } catch {
+        // Ignore non-configurable setPositionState
+      }
     }
   }
 
   try {
+    if (typeof MediaSession !== 'undefined' && MediaSession.prototype) {
+      wrapSetPositionStateV4(MediaSession.prototype);
+    }
     const ms = navigator.mediaSession;
     if (ms) {
       msMetadata = ms.metadata || null;
       msPlaybackState = typeof ms.playbackState === 'string' ? ms.playbackState : 'none';
       const msProto = Object.getPrototypeOf(ms);
 
-      const metaDesc =
-        Object.getOwnPropertyDescriptor(ms, 'metadata') ||
-        (msProto ? Object.getOwnPropertyDescriptor(msProto, 'metadata') : null);
-      if (!metaDesc || metaDesc.configurable !== false) {
+      const metaDesc = Object.getOwnPropertyDescriptor(ms, 'metadata');
+      const protoMetaDesc = msProto ? Object.getOwnPropertyDescriptor(msProto, 'metadata') : null;
+      const metaBaseDesc = metaDesc || protoMetaDesc;
+      if (!metaDesc?.get?.__sauceWrappedV4 && (!metaBaseDesc || metaBaseDesc.configurable !== false)) {
+        const metaGetter = function get() {
+          return metaBaseDesc?.get ? metaBaseDesc.get.call(this) : msMetadata;
+        };
+        metaGetter.__sauceWrappedV4 = true;
         Object.defineProperty(ms, 'metadata', {
           configurable: true,
           enumerable: true,
-          get() {
-            return metaDesc?.get ? metaDesc.get.call(this) : msMetadata;
-          },
+          get: metaGetter,
           set(val) {
+            const prevKey = metaIdentityKey(msMetadata);
+            const nextKey = metaIdentityKey(val || null);
             msMetadata = val || null;
-            if (metaDesc?.set) metaDesc.set.call(this, val);
-            scheduleMediaEmit(false);
+            if (prevKey !== nextKey) {
+              msPosState = null;
+              clearPendingSeek();
+            }
+            if (metaBaseDesc?.set) metaBaseDesc.set.call(this, val);
+            scheduleMediaEmit(prevKey !== nextKey);
           },
         });
       }
 
-      const pbDesc =
-        Object.getOwnPropertyDescriptor(ms, 'playbackState') ||
-        (msProto ? Object.getOwnPropertyDescriptor(msProto, 'playbackState') : null);
-      if (!pbDesc || pbDesc.configurable !== false) {
+      wrapSetPositionStateV4(ms);
+
+      const pbDesc = Object.getOwnPropertyDescriptor(ms, 'playbackState');
+      const protoPbDesc = msProto ? Object.getOwnPropertyDescriptor(msProto, 'playbackState') : null;
+      const pbBaseDesc = pbDesc || protoPbDesc;
+      if (!pbDesc?.get?.__sauceWrappedV4 && (!pbBaseDesc || pbBaseDesc.configurable !== false)) {
+        const pbGetter = function get() {
+          return pbBaseDesc?.get ? pbBaseDesc.get.call(this) : msPlaybackState;
+        };
+        pbGetter.__sauceWrappedV4 = true;
         Object.defineProperty(ms, 'playbackState', {
           configurable: true,
           enumerable: true,
-          get() {
-            return pbDesc?.get ? pbDesc.get.call(this) : msPlaybackState;
-          },
+          get: pbGetter,
           set(val) {
             msPlaybackState = String(val || 'none');
             lastMsStateMs = Date.now();
-            if (pbDesc?.set) pbDesc.set.call(this, val);
+            if (pbBaseDesc?.set) pbBaseDesc.set.call(this, val);
             scheduleMediaEmit(false);
           },
         });
       }
 
       const origSetActionHandler =
-        typeof ms.setActionHandler === 'function' ? ms.setActionHandler.bind(ms) : null;
-      if (origSetActionHandler) {
-        ms.setActionHandler = function setActionHandler(action, handler) {
-          const result = origSetActionHandler(action, handler);
+        typeof ms.setActionHandler === 'function' ? ms.setActionHandler : null;
+      if (origSetActionHandler && !origSetActionHandler.__sauceWrappedV4) {
+        const wrappedSetActionHandler = function setActionHandler(action, handler) {
+          const result = origSetActionHandler.apply(this, arguments);
           if (typeof handler === 'function') {
             actionHandlers.set(action, handler);
           } else {
@@ -1144,6 +1354,8 @@
           scheduleMediaEmit(false);
           return result;
         };
+        wrappedSetActionHandler.__sauceWrappedV4 = true;
+        ms.setActionHandler = wrappedSetActionHandler;
       }
     }
   } catch (err) {
@@ -1194,10 +1406,46 @@
       case 'seek':
       case 'seekto': {
         const seekTime = Math.max(0, Number(value) || 0);
-        if (!invokeMediaHandler('seekto', { seekTime }) && primaryEl) {
-          const dur = primaryEl.duration;
-          primaryEl.currentTime =
-            Number.isFinite(dur) && dur > 0 ? Math.min(dur, seekTime) : seekTime;
+        const hostPlayer = readHostPlayerTime(1);
+        if (hostPlayer?.seek) {
+          const clamped = Math.max(0, Math.min(hostPlayer.duration, seekTime));
+          hostPlayer.seek(clamped);
+          clearPendingSeek();
+          const timer = setTimeout(() => {
+            pendingSeek = null;
+            emitMedia(true, { fromUserCmd: true });
+          }, 350);
+          pendingSeek = { target: clamped, at: Date.now(), timer };
+          return;
+        }
+        if (invokeMediaHandler('seekto', { seekTime })) {
+          clearPendingSeek();
+          const timer = setTimeout(() => {
+            pendingSeek = null;
+            emitMedia(true, { fromUserCmd: true });
+          }, 350);
+          pendingSeek = { target: seekTime, at: Date.now(), timer };
+          return;
+        }
+        if (primaryEl) {
+          if (msPosState && msPosState.el === primaryEl && Number.isFinite(msPosState.elTimeAtSet)) {
+            const clampedTrack = Math.min(msPosState.duration, seekTime);
+            const elOffset = msPosState.elTimeAtSet - msPosState.position;
+            const rawElTarget = Math.max(0, clampedTrack + elOffset);
+            const dur = primaryEl.duration;
+            primaryEl.currentTime =
+              Number.isFinite(dur) && dur > 0 ? Math.min(dur, rawElTarget) : rawElTarget;
+            msPosState = {
+              ...msPosState,
+              position: clampedTrack,
+              updatedAtMs: Date.now(),
+              elTimeAtSet: primaryEl.currentTime,
+            };
+          } else {
+            const dur = primaryEl.duration;
+            primaryEl.currentTime =
+              Number.isFinite(dur) && dur > 0 ? Math.min(dur, seekTime) : seekTime;
+          }
         }
         break;
       }
@@ -1237,11 +1485,12 @@
         if (primaryEl) primaryEl.muted = Boolean(value);
         break;
       case 'sync':
+        scanExistingMediaElements();
         emitMedia(true, { isSync: true });
-        emitMeta(true);
+        if (prevVersion === 0) emitMeta(true);
         emitManifestOnSync();
         window.__sauceEmitBadgeWakeSync?.();
-        emitPrivacy(true);
+        if (prevVersion === 0) emitPrivacy(true);
         return;
       default:
         return;
@@ -1367,21 +1616,25 @@
     }
   }
 
-  attachHeadObserver();
-  queueMicrotask(() => {
+  if (prevVersion === 0) {
     attachHeadObserver();
-    emitMeta(false);
-    scheduleManifestCheck();
-  });
-  document.addEventListener(
-    'DOMContentLoaded',
-    () => {
+    queueMicrotask(() => {
       attachHeadObserver();
+      scanExistingMediaElements();
       emitMeta(false);
-      void discoverAndEmitManifest(false);
-    },
-    { once: true, passive: true }
-  );
+      scheduleManifestCheck();
+    });
+    document.addEventListener(
+      'DOMContentLoaded',
+      () => {
+        attachHeadObserver();
+        scanExistingMediaElements();
+        emitMeta(false);
+        void discoverAndEmitManifest(false);
+      },
+      { once: true, passive: true }
+    );
+  }
 
   // ── WebRTC / Screen-share privacy tracking ───────────────────────────────────
 
@@ -1426,7 +1679,7 @@
     }
   }
 
-  if (typeof MediaStreamTrack !== 'undefined' && MediaStreamTrack.prototype) {
+  if (prevVersion === 0 && typeof MediaStreamTrack !== 'undefined' && MediaStreamTrack.prototype) {
     const trackProto = MediaStreamTrack.prototype;
     const origStop = trackProto.stop;
     if (typeof origStop === 'function') {
@@ -1543,7 +1796,17 @@
   window.addEventListener('message', (event) => {
     if (event.source !== window) return;
     const data = event.data;
-    if (!data || data.__sauceBridgeCmd !== 1) return;
+    if (!data) return;
+    if (prevVersion > 0) {
+      if (data.__sauceBridgeCmd !== 4) return;
+    } else if (data.__sauceBridgeCmd !== 1 && data.__sauceBridgeCmd !== 4) {
+      return;
+    }
     handleMediaCommand(String(data.action || ''), data.value);
   });
+
+  if (prevVersion > 0) {
+    scanExistingMediaElements();
+    emitMedia(true, { isSync: true });
+  }
 })();
