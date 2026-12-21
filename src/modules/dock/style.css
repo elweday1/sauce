@@ -91,9 +91,20 @@ button.dock-item.dnd-drop-over .dock-icon-visual {
 	transform: scale(1.12);
 }
 
-/* Subtle drag-to-reorder & drag-off unpin states */
+/* Unified in-dock spring drag-to-reorder, pin-on-drop & drag-off unpin states */
+.dock-pinned-slot {
+	transition:
+		transform 160ms var(--shell-ease-standard),
+		opacity 120ms ease;
+}
+
 .dock-pinned-slot.dragging {
-	opacity: 0;
+	opacity: 0.96;
+	transition: opacity 120ms ease;
+}
+
+.dock-pinned-slot.dragging.unpin-hint {
+	opacity: 0.42;
 }
 
 .dock-drop-shadow {

@@ -1,0 +1,237 @@
+/**
+ * Unified in-dock spring drag-and-drop controller (`src/modules/dock/dock-dnd.ts`).
+ *
+ * Replaces `SortableListController` + `{#key}` remount wrappers in `DockSurface.svelte`:
+ * - Zero `#gtk` imports (uses `#ui/gestures` and `#ui/surface`).
+ * - Snappy 8px drag threshold (down from 18px).
+ * - Zero DOM remounts when `iconSize` or `position` changes (reads live config via getters).
+ * - Supports dragging pinned items to reorder, dragging unpinned running items into the
+ *   pinned section to pin at that exact slot, and dragging pinned items off the dock
+ *   perpendicularly to unpin.
+ */
+
+import { dragGesture } from '#ui/gestures';
+import type { UiAttachment } from '#ui/surface';
+import {
+	computeDockDragTargetIndex,
+	computePinDropIndexFromUnpinned,
+	computeSlotShiftPx,
+	isDragOutsideDock,
+	type DockDndSnapshot
+} from './dock-dnd-math.ts';
+
+export {
+	computeDockDragTargetIndex,
+	computePinDropIndexFromUnpinned,
+	computeSlotShiftPx,
+	isDragOutsideDock,
+	type DockDndSnapshot
+};
+
+export const DOCK_DRAG_THRESHOLD_PX = 8;
+export const DOCK_DEFAULT_GAP_PX = 4;
+
+export interface DockDndItemInfo {
+	key: string;
+	pinned: boolean;
+	/** 0-based index within pinned items if `pinned`, else within running-only items. */
+	index: number;
+}
+
+export interface DockDndOptions {
+	isVertical: () => boolean;
+	getItemStride: () => number;
+	getUnpinThreshold: () => number;
+	getPinnedCount: () => number;
+	getItemInfo: (key: string) => DockDndItemInfo | null;
+	onStateChange: (snapshot: DockDndSnapshot) => void;
+	onReorderPinned: (key: string, targetIndex: number) => void;
+	onPinAtIndex: (key: string, targetIndex: number) => void;
+	onUnpin: (key: string) => void;
+	onDragStart?: (key: string) => void;
+	onDragEnd?: (key: string) => void;
+	thresholdPx?: number;
+}
+
+export interface DockDndController {
+	/** Attach drag gesture directly onto a dock item button (pinned or unpinned). */
+	attachItem(key: string): UiAttachment;
+	/** Compute CSS/widget translation in px along the dock's primary axis for a given slot. */
+	getSlotShiftPx(key: string): number;
+	/** Cancel any active drag without committing changes. */
+	cancel(): void;
+	/** Snapshot of current drag state. */
+	getSnapshot(): DockDndSnapshot;
+	/** Dispose cached attachment factories. */
+	dispose(): void;
+}
+
+const IDLE_SNAPSHOT: DockDndSnapshot = {
+	activeKey: null,
+	activePinned: false,
+	initialIndex: -1,
+	targetIndex: -1,
+	unpinHint: false,
+	primaryDelta: 0,
+	crossDelta: 0
+};
+
+/**
+ * Creates a single unified DnD controller for one dock monitor surface.
+ */
+export function createDockDndController(options: DockDndOptions): DockDndController {
+	const threshold = options.thresholdPx ?? DOCK_DRAG_THRESHOLD_PX;
+	const attachments = new Map<string, UiAttachment>();
+	let state: DockDndSnapshot = { ...IDLE_SNAPSHOT };
+	let dragging = false;
+	let armedKey: string | null = null;
+
+	const emit = () => {
+		options.onStateChange({ ...state });
+	};
+
+	const reset = () => {
+		const prevKey = state.activeKey;
+		dragging = false;
+		armedKey = null;
+		state = { ...IDLE_SNAPSHOT };
+		emit();
+		if (prevKey) options.onDragEnd?.(prevKey);
+	};
+
+	const attachItem = (key: string): UiAttachment => {
+		const existing = attachments.get(key);
+		if (existing) return existing;
+
+		const fn = dragGesture({
+			button: 1,
+			onStart: () => {
+				const info = options.getItemInfo(key);
+				if (!info) return;
+				armedKey = key;
+				dragging = false;
+				state = {
+					activeKey: null,
+					activePinned: info.pinned,
+					initialIndex: info.index,
+					targetIndex: info.pinned ? info.index : -1,
+					unpinHint: false,
+					primaryDelta: 0,
+					crossDelta: 0
+				};
+			},
+			onMove: (dx, dy) => {
+				if (armedKey !== key) return;
+				const vertical = options.isVertical();
+				const primary = vertical ? dy : dx;
+				const cross = vertical ? dx : dy;
+
+				if (!dragging) {
+					if (Math.hypot(dx, dy) < threshold) return;
+					const info = options.getItemInfo(key);
+					if (!info) {
+						armedKey = null;
+						return;
+					}
+					dragging = true;
+					state = {
+						activeKey: key,
+						activePinned: info.pinned,
+						initialIndex: info.index,
+						targetIndex: info.pinned ? info.index : -1,
+						unpinHint: false,
+						primaryDelta: primary,
+						crossDelta: cross
+					};
+					options.onDragStart?.(key);
+					emit();
+					return;
+				}
+
+				const stride = options.getItemStride();
+				const pinnedCount = options.getPinnedCount();
+				const unpinHint =
+					state.activePinned && isDragOutsideDock(cross, options.getUnpinThreshold());
+				const targetIndex = state.activePinned
+					? unpinHint
+						? state.initialIndex
+						: computeDockDragTargetIndex(
+								state.initialIndex,
+								primary,
+								stride,
+								pinnedCount
+							)
+					: computePinDropIndexFromUnpinned(
+							state.initialIndex,
+							primary,
+							stride,
+							pinnedCount
+						);
+
+				const changed =
+					targetIndex !== state.targetIndex ||
+					unpinHint !== state.unpinHint ||
+					Math.abs(primary - state.primaryDelta) >= 1 ||
+					Math.abs(cross - state.crossDelta) >= 1;
+
+				state = {
+					...state,
+					primaryDelta: primary,
+					crossDelta: cross,
+					unpinHint,
+					targetIndex
+				};
+				if (changed) emit();
+			},
+			onEnd: () => {
+				if (armedKey !== key) return;
+				if (!dragging || state.activeKey !== key) {
+					armedKey = null;
+					return;
+				}
+
+				const { activePinned, initialIndex, targetIndex, unpinHint } = state;
+				reset();
+
+				if (activePinned) {
+					if (unpinHint) {
+						options.onUnpin(key);
+					} else if (targetIndex >= 0 && targetIndex !== initialIndex) {
+						options.onReorderPinned(key, targetIndex);
+					}
+				} else if (targetIndex >= 0) {
+					options.onPinAtIndex(key, targetIndex);
+				}
+			}
+		});
+
+		attachments.set(key, fn);
+		return fn;
+	};
+
+	return {
+		attachItem,
+		getSlotShiftPx(key: string): number {
+			if (!state.activeKey) return 0;
+			const info = options.getItemInfo(key);
+			if (!info || !info.pinned) return 0;
+			return computeSlotShiftPx(info.index, state, options.getItemStride());
+		},
+		cancel() {
+			if (dragging || state.activeKey) {
+				reset();
+			} else {
+				armedKey = null;
+			}
+		},
+		getSnapshot() {
+			return { ...state };
+		},
+		dispose() {
+			attachments.clear();
+			dragging = false;
+			armedKey = null;
+			state = { ...IDLE_SNAPSHOT };
+		}
+	};
+}

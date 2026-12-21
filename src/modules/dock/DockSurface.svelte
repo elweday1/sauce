@@ -20,11 +20,15 @@
 		rovingTabIndex
 	} from '#ui/a11y';
 	import {
-		createSortableList,
 		nativeDropTarget,
-		swipe,
-		type SortableListController
+		swipe
 	} from '#ui/gestures';
+	import {
+		createDockDndController,
+		DOCK_DEFAULT_GAP_PX,
+		type DockDndController,
+		type DockDndSnapshot
+	} from './dock-dnd.ts';
 	import {
 		animatePopover,
 		isReducedMotion,
@@ -169,7 +173,8 @@
 	const surfaceWidgets = new Map<string, any>();
 	const magneticWaves = new Map<string, MagneticDockWave>();
 	const itemButtonWidgets = new Map<string, any>();
-	const pinDndControllers = new Map<string, { sig: string; ctrl: SortableListController<string> }>();
+	const dockDndControllers = new Map<string, DockDndController>();
+	let dndSnapshotByMonitor = $state<Record<string, DockDndSnapshot>>({});
 	const hotspotDwellTimers = new Map<string, ReturnType<typeof setTimeout>>();
 	const hotspotGraceTimers = new Map<string, ReturnType<typeof setTimeout>>();
 	const dockLeaveTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -405,44 +410,54 @@
 	const pinCrossSize = $derived(Math.max(isTabletMode ? 62 : 56, cfg.iconSize + 14));
 	const pinItemSize = $derived(Math.max(isTabletMode ? 58 : 52, cfg.iconSize + 10));
 
-	function getPinDnd(monKey: string): SortableListController<string> {
-		const sig = `${isVertical}:${pinCrossSize}:${pinItemSize}:${cfg.position}`;
-		const cached = pinDndControllers.get(monKey);
-		if (cached && cached.sig === sig) return cached.ctrl;
-		if (cached) cached.ctrl.cancel();
+	function getDockDnd(monKey: string): DockDndController {
+		const cached = dockDndControllers.get(monKey);
+		if (cached) return cached;
 
-		const ctrl = createSortableList<string>({
-			orientation: isVertical ? 'vertical' : 'horizontal',
-			crossSize: pinCrossSize,
-			itemSize: pinItemSize,
-			gap: 4,
-			clipItems: false,
-			dragThreshold: 18,
-			liftScale: 1.08,
-			enabled: () => dockStore.pinnedEntries.length > 0,
-			getItems: () => dockStore.pinnedEntries.map((e) => e.key),
+		const ctrl = createDockDndController({
+			isVertical: () => isVertical,
+			getItemStride: () => pinItemSize + DOCK_DEFAULT_GAP_PX,
+			getUnpinThreshold: () => Math.max(48, Math.round(cfg.iconSize * 1.4)),
+			getPinnedCount: () => dockStore.pinnedEntries.length,
+			getItemInfo: (key) => {
+				const pinnedIdx = dockStore.pinnedEntries.findIndex((e) => e.key === key);
+				if (pinnedIdx >= 0) return { key, pinned: true, index: pinnedIdx };
+				const runningIdx = dockStore.runningOnlyEntries.findIndex((e) => e.key === key);
+				if (runningIdx >= 0) return { key, pinned: false, index: runningIdx };
+				return null;
+			},
+			onStateChange: (snapshot) => {
+				dndSnapshotByMonitor = { ...dndSnapshotByMonitor, [monKey]: snapshot };
+				dragOffByMonitor = { ...dragOffByMonitor, [monKey]: snapshot.unpinHint };
+			},
 			onDragStart: (key) => {
 				draggingKeyByMonitor = { ...draggingKeyByMonitor, [monKey]: key };
 				dragOffByMonitor = { ...dragOffByMonitor, [monKey]: false };
 				closePreview(monKey);
 				clearHoveredItem(monKey);
 			},
-			onMoveCommit: (key, targetIdx) => {
-				if (dragOffByMonitor[monKey]) return;
+			onReorderPinned: (key, targetIdx) => {
 				dockStore.movePinned(key, targetIdx);
 			},
-			onDragEnd: (key) => {
-				const shouldUnpin =
-					Boolean(dragOffByMonitor[monKey]) &&
-					Boolean(surfaceWidgets.get(monKey)?.get_mapped?.());
-				draggingKeyByMonitor = { ...draggingKeyByMonitor, [monKey]: null };
-				dragOffByMonitor = { ...dragOffByMonitor, [monKey]: false };
-				if (shouldUnpin && dockStore.unpin(key)) {
+			onPinAtIndex: (key, targetIdx) => {
+				const entry = latestEntryByKey.get(key);
+				const pinId = entry?.desktopId ?? entry?.appId ?? key;
+				if (dockStore.pin(pinId)) {
+					dockStore.movePinned(pinId, targetIdx);
+					announce(surfaceWidgets.get(monKey), 'Pinned app to dock', 'medium');
+				}
+			},
+			onUnpin: (key) => {
+				if (dockStore.unpin(key)) {
 					announce(surfaceWidgets.get(monKey), 'Unpinned app from dock', 'medium');
 				}
+			},
+			onDragEnd: () => {
+				draggingKeyByMonitor = { ...draggingKeyByMonitor, [monKey]: null };
+				dragOffByMonitor = { ...dragOffByMonitor, [monKey]: false };
 			}
 		});
-		pinDndControllers.set(monKey, { sig, ctrl });
+		dockDndControllers.set(monKey, ctrl);
 		return ctrl;
 	}
 
@@ -616,10 +631,10 @@
 				magneticWaves.delete(k);
 			}
 		}
-		for (const [k, entry] of pinDndControllers.entries()) {
+		for (const [k, ctrl] of dockDndControllers.entries()) {
 			if (!activeKeys.has(k)) {
-				entry.ctrl.cancel();
-				pinDndControllers.delete(k);
+				ctrl.dispose();
+				dockDndControllers.delete(k);
 			}
 		}
 		for (const [k, stop] of labelFrameStops.entries()) {
@@ -786,11 +801,6 @@
 		const sig = dockStore.pinnedEntries.map((e) => e.key).join('\0');
 		if (sig === lastPinnedOrderSig) return;
 		lastPinnedOrderSig = sig;
-		untrack(() => {
-			for (const entry of pinDndControllers.values()) {
-				entry.ctrl.sync();
-			}
-		});
 	});
 
 	// Register `dock.focus` handler & cleanup timers on component unmount
@@ -810,8 +820,8 @@
 			for (const t of hotspotGraceTimers.values()) clearTimeout(t);
 			for (const t of dockLeaveTimers.values()) clearTimeout(t);
 			for (const t of springLoadTimers.values()) clearTimeout(t);
-			for (const entry of pinDndControllers.values()) entry.ctrl.cancel();
-			pinDndControllers.clear();
+			for (const ctrl of dockDndControllers.values()) ctrl.dispose();
+			dockDndControllers.clear();
 			unmountTimers.clear();
 			animTimers.clear();
 			previewShowTimers.clear();
@@ -2302,6 +2312,7 @@
 			{@attach attachItemButton(monKey, entry.key)}
 			{@attach attachItemDrop(monKey, entry.key)}
 			{@attach attachItemMenu(monKey, entry.key)}
+			{@attach getDockDnd(monKey).attachItem(entry.key)}
 		>
 			<box
 				class="dock-item-inner"
@@ -2545,70 +2556,34 @@
 							aria-label="Application Dock"
 						>
 							{#if dockStore.pinnedEntries.length > 0}
-								{@const pinDnd = getPinDnd(target.key)}
-								{@const dragKey = draggingKeyByMonitor[target.key] ?? null}
-								{@const dragOff = Boolean(dragOffByMonitor[target.key])}
-								{@const dragEntry = dragKey
-									? (dockStore.pinnedEntries.find((e) => e.key === dragKey) ?? null)
-									: null}
-								{#key `${isVertical}:${pinCrossSize}:${pinItemSize}`}
-									<overlay class="dock-pinned-dnd-wrap" halign="center" valign="center">
+								{@const dnd = getDockDnd(target.key)}
+								{@const dragSnap = dndSnapshotByMonitor[target.key] ?? null}
+								{@const dragKey = dragSnap?.activeKey ?? null}
+								<box
+									class="dock-pinned-list"
+									class:is-dragging={dragKey !== null}
+									orientation={isVertical ? 'vertical' : 'horizontal'}
+									spacing={DOCK_DEFAULT_GAP_PX}
+									halign="center"
+									valign="center"
+								>
+									{#each dockStore.pinnedEntries as entry, i (entry.key)}
+										{@const isDragged = dragKey === entry.key}
+										{@const shiftPx = dnd.getSlotShiftPx(entry.key)}
+										{@const tx = isDragged ? (isVertical ? dragSnap!.crossDelta : dragSnap!.primaryDelta) : isVertical ? 0 : shiftPx}
+										{@const ty = isDragged ? (isVertical ? dragSnap!.primaryDelta : dragSnap!.crossDelta) : isVertical ? shiftPx : 0}
 										<box
-											{@attach pinDnd.list}
-											class="dock-pinned-list"
-											class:is-dragging={dragKey !== null}
-											halign="center"
-											valign="center"
+											class="dock-pinned-slot"
+											class:dragging={isDragged}
+											class:unpin-hint={isDragged && Boolean(dragSnap?.unpinHint)}
+											style={`transform: translate3d(${tx}px, ${ty}px, 0)${isDragged ? ' scale(1.08)' : ''};`}
+											halign="fill"
+											valign="fill"
 										>
-											{#each dockStore.pinnedEntries as entry, i (entry.key)}
-												<box
-													{@attach pinDnd.item(entry.key)}
-													class="dock-pinned-slot"
-													class:dragging={dragKey === entry.key}
-													halign="fill"
-													valign="fill"
-												>
-													{@render renderDockItem(entry, target.key, i)}
-												</box>
-											{/each}
+											{@render renderDockItem(entry, target.key, i)}
 										</box>
-
-										<box type="overlay" can-target={false} {@attach pinDnd.overlay}>
-											{#if dragKey}
-												<box {@attach pinDnd.dropShadow} class="dock-drop-shadow" can-target={false} />
-												<box
-													{@attach pinDnd.floatingCard}
-													class="dock-drag-overlay"
-													class:unpin-hint={dragOff}
-													halign="center"
-													valign="center"
-													can-target={false}
-												>
-													{#if dragEntry}
-														<box class="dock-icon-visual" can-target={false} halign="center" valign="center">
-															{#if dragEntry.gicon}
-																<image class="dock-icon-img" gicon={dragEntry.gicon} pixel-size={cfg.iconSize} />
-															{:else if dragEntry.iconName}
-																{#if dragEntry.iconName.startsWith('/') || dragEntry.iconName.startsWith('file://')}
-																	<CoverImage
-																		file={dragEntry.iconName.startsWith('file://') ? dragEntry.iconName.slice(7) : dragEntry.iconName}
-																		width={cfg.iconSize}
-																		height={cfg.iconSize}
-																		radius={Math.round(cfg.iconSize * 0.22)}
-																	/>
-																{:else}
-																	<image class="dock-icon-img" icon-name={dragEntry.iconName} pixel-size={cfg.iconSize} />
-																{/if}
-															{:else}
-																<MatIcon name="apps" size={Math.round(cfg.iconSize * 0.65)} />
-															{/if}
-														</box>
-													{/if}
-												</box>
-											{/if}
-										</box>
-									</overlay>
-								{/key}
+									{/each}
+								</box>
 							{/if}
 
 							{#if showSep}
@@ -2620,7 +2595,19 @@
 							{/if}
 
 							{#each dockStore.runningOnlyEntries as entry, j (entry.key)}
-								{@render renderDockItem(entry, target.key, pinnedCount + j)}
+								{@const dragSnap = dndSnapshotByMonitor[target.key] ?? null}
+								{@const isDragged = dragSnap?.activeKey === entry.key}
+								{@const tx = isDragged ? (isVertical ? dragSnap!.crossDelta : dragSnap!.primaryDelta) : 0}
+								{@const ty = isDragged ? (isVertical ? dragSnap!.primaryDelta : dragSnap!.crossDelta) : 0}
+								<box
+									class="dock-pinned-slot"
+									class:dragging={isDragged}
+									style={isDragged ? `transform: translate3d(${tx}px, ${ty}px, 0) scale(1.08);` : undefined}
+									halign="fill"
+									valign="fill"
+								>
+									{@render renderDockItem(entry, target.key, pinnedCount + j)}
+								</box>
 							{/each}
 
 							<separator
