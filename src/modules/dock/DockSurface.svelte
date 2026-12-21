@@ -419,236 +419,25 @@
 	const pinCrossSize = $derived(Math.max(isTabletMode ? 62 : 56, cfg.iconSize + 14));
 	const pinItemSize = $derived(Math.max(isTabletMode ? 58 : 52, cfg.iconSize + 10));
 
-	interface DockDragSpring {
-		x: number;
-		vx: number;
-		y: number;
-		vy: number;
-		s: number;
-		vs: number;
-		tx: number;
-		ty: number;
-		ts: number;
-	}
-	const dndSpringsByMonitor = new Map<string, Map<string, DockDragSpring>>();
-	const dndFrameStops = new Map<string, () => void>();
-	const dndLastSnap = new Map<string, DockDndSnapshot>();
-
-	function stopDockDndFrame(monKey: string): void {
-		const stop = dndFrameStops.get(monKey);
-		if (stop) {
-			try {
-				stop();
-			} catch {
-				// ignore
-			}
-			dndFrameStops.delete(monKey);
-		}
-	}
-
-	function stepSpring1D(pos: number, vel: number, target: number, dt: number): [number, number] {
-		const stiffness = 360;
-		const damping = 28;
-		const acc = (target - pos) * stiffness - vel * damping;
-		const nextVel = vel + acc * dt;
-		const nextPos = pos + nextVel * dt;
-		return [nextPos, nextVel];
-	}
-
 	function applyDockDndVisuals(monKey: string, snap: DockDndSnapshot): void {
-		const wasIdle = !dndLastSnap.get(monKey)?.activeKey;
-		dndLastSnap.set(monKey, snap);
-		const stride = pinItemSize + DOCK_DEFAULT_GAP_PX;
-		const half = cfg.iconSize / 2;
-		const pinned = dockStore.pinnedEntries;
-		const running = dockStore.runningOnlyEntries;
 		const wave = magneticWaves.get(monKey);
-
-		let springs = dndSpringsByMonitor.get(monKey);
-		if (!springs) {
-			springs = new Map();
-			dndSpringsByMonitor.set(monKey, springs);
-		}
-
-		const liftSign = cfg.position === 'left' || cfg.position === 'top' ? 1 : -1;
-		const getSpring = (key: string): DockDragSpring => {
-			let sp = springs!.get(key);
-			if (!sp) {
-				const live = snap.activeKey ? wave?.getItemVisual(key) : null;
-				const initLift = live ? live.lift * liftSign : 0;
-				const initSpread = live ? live.spread : 0;
-				sp = {
-					x: isVertical ? initLift : initSpread,
-					vx: 0,
-					y: isVertical ? initSpread : initLift,
-					vy: 0,
-					s: live ? live.scale : 1,
-					vs: 0,
-					tx: 0,
-					ty: 0,
-					ts: 1
-				};
-				springs!.set(key, sp);
-			} else if (wasIdle && snap.activeKey) {
-				const live = wave?.getItemVisual(key);
-				if (live) {
-					const initLift = live.lift * liftSign;
-					sp.x = isVertical ? initLift : live.spread;
-					sp.y = isVertical ? live.spread : initLift;
-					sp.s = live.scale;
-					sp.vx = sp.vy = sp.vs = 0;
-				}
-			}
-			return sp;
-		};
-
-		// Mirror MagneticDockWave's exact cos^2 bell (MAG_RADIUS = 150, MAX_EXTRA_SCALE = 0.52,
-		// perpendicular lift = 6px) so hover -> drag feels like one continuous gesture.
-		const MAG_RADIUS = 150;
-		const MAG_EXTRA = 0.52;
-		const bellAt = (distPx: number): number =>
-			distPx < MAG_RADIUS ? Math.pow(Math.cos((distPx / MAG_RADIUS) * Math.PI * 0.5), 2) : 0;
-
-		// Estimate dragged icon's visual index along the pinned axis for smooth neighbor magnification.
-		let dragVisualPos = -99;
-		if (snap.activeKey && !snap.unpinHint) {
-			if (snap.activePinned) {
-				dragVisualPos = snap.initialIndex + snap.primaryDelta / Math.max(1, stride);
-			} else if (snap.targetIndex >= 0) {
-				dragVisualPos = snap.targetIndex;
-			}
-		}
-
-		// Update spring targets for all pinned and running items.
-		const activeKeys = new Set<string>();
-		for (let i = 0; i < pinned.length; i++) {
-			const e = pinned[i]!;
-			activeKeys.add(e.key);
-			const sp = getSpring(e.key);
-			if (snap.activeKey === e.key) {
-				const lift = snap.unpinHint ? 0 : 6.0 * liftSign;
-				sp.tx = isVertical ? snap.crossDelta + lift : snap.primaryDelta;
-				sp.ty = isVertical ? snap.primaryDelta : snap.crossDelta + lift;
-				sp.ts = snap.unpinHint ? 0.92 : 1.0 + MAG_EXTRA;
-				// Dragged icon tracks the pointer 1:1 with zero lag.
-				sp.x = sp.tx;
-				sp.y = sp.ty;
-				sp.vx = 0;
-				sp.vy = 0;
-			} else if (snap.activeKey) {
-				const shift = computeDockSlotShiftPx(i, snap, stride);
-				const distPx = dragVisualPos > -50 ? Math.abs(i - dragVisualPos) * stride : 9999;
-				const bell = bellAt(distPx);
-				const lift = bell * 6.0 * liftSign;
-				const spreadDir = i > dragVisualPos ? 1 : -1;
-				const spread = bell * cfg.iconSize * 0.16 * spreadDir;
-				sp.tx = isVertical ? lift : shift + spread;
-				sp.ty = isVertical ? shift + spread : lift;
-				sp.ts = 1.0 + bell * MAG_EXTRA;
-			} else {
-				sp.tx = 0;
-				sp.ty = 0;
-				sp.ts = 1;
-			}
-		}
-		for (const e of running) {
-			activeKeys.add(e.key);
-			const sp = getSpring(e.key);
-			if (snap.activeKey === e.key) {
-				const lift = 6.0 * liftSign;
-				sp.tx = isVertical ? snap.crossDelta + lift : snap.primaryDelta;
-				sp.ty = isVertical ? snap.primaryDelta : snap.crossDelta + lift;
-				sp.ts = 1.0 + MAG_EXTRA;
-				sp.x = sp.tx;
-				sp.y = sp.ty;
-				sp.vx = 0;
-				sp.vy = 0;
-			} else {
-				sp.tx = 0;
-				sp.ty = 0;
-				sp.ts = 1;
-			}
-		}
-		for (const k of springs.keys()) {
-			if (!activeKeys.has(k)) springs.delete(k);
-		}
-
-		const renderNow = (dt: number): boolean => {
-			let moving = false;
-			const reduced = isReducedMotion();
-			const curSnap = dndLastSnap.get(monKey);
-			for (const [key, sp] of springs!.entries()) {
-				const ref = itemVisualRefs.get(`${monKey}\0${key}`);
-				if (!ref) continue;
-				if (curSnap?.activeKey === key) {
-					sp.x = sp.tx;
-					sp.y = sp.ty;
-					[sp.s, sp.vs] = reduced ? [sp.ts, 0] : stepSpring1D(sp.s, sp.vs, sp.ts, dt);
-					moving = true;
-				} else if (reduced) {
-					sp.x = sp.tx;
-					sp.y = sp.ty;
-					sp.s = sp.ts;
-					sp.vx = sp.vy = sp.vs = 0;
-				} else {
-					[sp.x, sp.vx] = stepSpring1D(sp.x, sp.vx, sp.tx, dt);
-					[sp.y, sp.vy] = stepSpring1D(sp.y, sp.vy, sp.ty, dt);
-					[sp.s, sp.vs] = stepSpring1D(sp.s, sp.vs, sp.ts, dt);
-					if (
-						Math.abs(sp.tx - sp.x) > 0.25 ||
-						Math.abs(sp.ty - sp.y) > 0.25 ||
-						Math.abs(sp.ts - sp.s) > 0.004 ||
-						Math.abs(sp.vx) > 0.5 ||
-						Math.abs(sp.vy) > 0.5 ||
-						Math.abs(sp.vs) > 0.01
-					) {
-						moving = true;
-					} else {
-						sp.x = sp.tx;
-						sp.y = sp.ty;
-						sp.s = sp.ts;
-						sp.vx = sp.vy = sp.vs = 0;
-					}
-				}
-
-				const isRest =
-					Math.abs(sp.x) < 0.05 && Math.abs(sp.y) < 0.05 && Math.abs(sp.s - 1) < 0.002;
-				if (isRest && !curSnap?.activeKey) {
-					try {
-						ref.fixed?.set_child_transform?.(ref.visual, null);
-					} catch {
-						// ignore
-					}
-				} else {
-					setFixedChildTransform(ref.fixed, ref.visual, {
-						x: sp.x,
-						y: sp.y,
-						scale: sp.s,
-						originX: half,
-						originY: half
-					});
-				}
-			}
-			return moving || Boolean(curSnap?.activeKey);
-		};
-
-		// Apply immediately for zero-latency pointer tracking, then spin onFrame until settled.
-		if (!renderNow(1 / 120)) {
-			stopDockDndFrame(monKey);
+		if (!wave) return;
+		if (!snap.activeKey) {
+			wave.setDragState(null, 0, 0, new Map(), false);
 			return;
 		}
-		if (!dndFrameStops.has(monKey)) {
-			const surface = surfaceWidgets.get(monKey);
-			const stop = onFrame(surface, (dtSec) => {
-				const dt = Math.min(0.032, Math.max(0.001, dtSec));
-				const keepGoing = renderNow(dt);
-				if (!keepGoing) {
-					dndFrameStops.delete(monKey);
-				}
-				return keepGoing;
-			});
-			dndFrameStops.set(monKey, stop);
+		const stride = pinItemSize + DOCK_DEFAULT_GAP_PX;
+		const shifts = new Map<string, number>();
+		const pinned = dockStore.pinnedEntries;
+		for (let i = 0; i < pinned.length; i++) {
+			const e = pinned[i]!;
+			if (e.key === snap.activeKey) continue;
+			const shift = computeDockSlotShiftPx(i, snap, stride);
+			if (shift !== 0) shifts.set(e.key, shift);
 		}
+		const dx = isVertical ? snap.crossDelta : snap.primaryDelta;
+		const dy = isVertical ? snap.primaryDelta : snap.crossDelta;
+		wave.setDragState(snap.activeKey, dx, dy, shifts, snap.unpinHint);
 	}
 
 	function getDockDnd(monKey: string): DockDndController {
@@ -675,7 +464,6 @@
 				applyDockDndVisuals(monKey, snapshot);
 			},
 			onDragStart: (key) => {
-				magneticWaves.get(monKey)?.setSuspended(true);
 				draggingKeyByMonitor = { ...draggingKeyByMonitor, [monKey]: key };
 				dragOffByMonitor = { ...dragOffByMonitor, [monKey]: false };
 				closePreview(monKey);
@@ -697,7 +485,6 @@
 				}
 			},
 			onDragEnd: () => {
-				magneticWaves.get(monKey)?.setSuspended(false);
 				draggingKeyByMonitor = { ...draggingKeyByMonitor, [monKey]: null };
 				dragOffByMonitor = { ...dragOffByMonitor, [monKey]: false };
 			}
@@ -1067,16 +854,6 @@
 			for (const t of springLoadTimers.values()) clearTimeout(t);
 			for (const ctrl of dockDndControllers.values()) ctrl.dispose();
 			dockDndControllers.clear();
-			for (const stop of dndFrameStops.values()) {
-				try {
-					stop();
-				} catch {
-					// ignore
-				}
-			}
-			dndFrameStops.clear();
-			dndSpringsByMonitor.clear();
-			dndLastSnap.clear();
 			unmountTimers.clear();
 			animTimers.clear();
 			previewShowTimers.clear();

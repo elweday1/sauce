@@ -27,10 +27,15 @@ interface MagneticItemState {
 	scale: SpringState;
 	lift: SpringState;
 	spread: SpringState;
+	dragX: SpringState;
+	dragY: SpringState;
 	bounce: SpringState;
 	scaleTarget: number;
 	liftTarget: number;
 	spreadTarget: number;
+	dragXTarget: number;
+	dragYTarget: number;
+	dragImmediate: boolean;
 	bounceActive: boolean;
 	bounceStopAfterHop: number;
 	bounceElapsedSec: number;
@@ -74,23 +79,65 @@ export class MagneticDockWave {
 	private inside = false;
 	private targetsDirty = false;
 	private disposed = false;
-	private suspended = false;
 
-	setSuspended(suspended: boolean): void {
-		this.suspended = suspended;
-		if (suspended) {
-			this.stopTick();
+	setDragState(
+		draggedKey: string | null,
+		dx: number,
+		dy: number,
+		siblingShifts: ReadonlyMap<string, number>,
+		unpinHint = false
+	): void {
+		if (this.disposed) return;
+		const isVert = this.position === 'left' || this.position === 'right';
+		if (!draggedKey) {
+			for (const item of this.items.values()) {
+				item.dragXTarget = 0;
+				item.dragYTarget = 0;
+				item.dragImmediate = false;
+			}
+			this.ensureTick();
+			return;
 		}
-	}
 
-	getItemVisual(key: string): { scale: number; lift: number; spread: number } | null {
-		const item = this.items.get(key);
-		if (!item) return null;
-		return {
-			scale: item.scale.value,
-			lift: item.lift.value,
-			spread: item.spread.value
-		};
+		// Keep the wave centered on the dragged icon's live position so neighbors expand smoothly
+		// using the exact same hover rules with zero jump or separate spring system.
+		const dragged = this.items.get(draggedKey);
+		if (dragged && !unpinHint && dragged.button && typeof dragged.button.compute_bounds === 'function' && this.surface) {
+			try {
+				const res = dragged.button.compute_bounds(this.surface);
+				const ok = Array.isArray(res) ? Boolean(res[0]) : false;
+				const bounds = Array.isArray(res) ? res[1] : null;
+				if (ok && bounds) {
+					const bx = Number(bounds.origin?.x ?? bounds.get_x?.() ?? 0);
+					const by = Number(bounds.origin?.y ?? bounds.get_y?.() ?? 0);
+					const bw = Number(bounds.size?.width ?? bounds.get_width?.() ?? 0);
+					const bh = Number(bounds.size?.height ?? bounds.get_height?.() ?? 0);
+					this.inside = true;
+					this.pointerMain = isVert ? by + bh * 0.5 + dy : bx + bw * 0.5 + dx;
+					this.targetsDirty = true;
+				}
+			} catch {
+				// ignore
+			}
+		}
+
+		for (const item of this.items.values()) {
+			if (item.key === draggedKey) {
+				item.dragXTarget = dx;
+				item.dragYTarget = dy;
+				item.dragX.value = dx;
+				item.dragX.velocity = 0;
+				item.dragY.value = dy;
+				item.dragY.velocity = 0;
+				item.dragImmediate = true;
+			} else {
+				const shift = siblingShifts.get(item.key) ?? 0;
+				item.dragXTarget = isVert ? 0 : shift;
+				item.dragYTarget = isVert ? shift : 0;
+				item.dragImmediate = false;
+			}
+		}
+		this.ensureTick();
 	}
 
 	attachSurface(surface: any, position: DockPosition): void {
@@ -114,10 +161,15 @@ export class MagneticDockWave {
 			scale: { value: 1, velocity: 0 },
 			lift: { value: 0, velocity: 0 },
 			spread: { value: 0, velocity: 0 },
+			dragX: { value: 0, velocity: 0 },
+			dragY: { value: 0, velocity: 0 },
 			bounce: { value: 0, velocity: 0 },
 			scaleTarget: 1,
 			liftTarget: 0,
 			spreadTarget: 0,
+			dragXTarget: 0,
+			dragYTarget: 0,
+			dragImmediate: false,
 			bounceActive: false,
 			bounceStopAfterHop: BOUNCE_MAX_HOPS,
 			bounceElapsedSec: 0,
@@ -142,7 +194,7 @@ export class MagneticDockWave {
 	}
 
 	onPointerMotion(x: number, y: number): void {
-		if (this.disposed || this.suspended || isReducedMotion()) return;
+		if (this.disposed || isReducedMotion()) return;
 		this.inside = true;
 		this.pointerMain = this.position === 'bottom' ? x : y;
 		this.targetsDirty = true;
@@ -150,7 +202,7 @@ export class MagneticDockWave {
 	}
 
 	onPointerLeave(): void {
-		if (this.disposed || this.suspended) return;
+		if (this.disposed) return;
 		this.inside = false;
 		this.targetsDirty = false;
 		this.pointerMain = -9999;
@@ -268,10 +320,15 @@ export class MagneticDockWave {
 			const s = item.scale.value;
 			const l = item.lift.value - item.bounce.value + item.bounceHeight;
 			const sp = item.spread.value;
+			const dx = item.dragX.value;
+			const dy = item.dragY.value;
 			const atRest =
 				Math.abs(s - 1) < 0.0015 &&
 				Math.abs(l) < 0.04 &&
 				Math.abs(sp) < 0.04 &&
+				Math.abs(dx) < 0.04 &&
+				Math.abs(dy) < 0.04 &&
+				!item.dragImmediate &&
 				!item.bounceActive;
 
 			if (atRest) {
@@ -286,8 +343,8 @@ export class MagneticDockWave {
 			const vh = (typeof visual.get_height === 'function' ? visual.get_height() : 0) || 44;
 			const originX = this.position === 'left' ? 0 : this.position === 'right' ? vw : vw * 0.5;
 			const originY = isVert ? vh * 0.5 : vh;
-			const tx = isVert ? liftSign * l : sp;
-			const ty = isVert ? sp : liftSign * l;
+			const tx = (isVert ? liftSign * l : sp) + dx;
+			const ty = (isVert ? sp : liftSign * l) + dy;
 
 			setFixedChildTransform(fixed, visual, {
 				x: tx,
@@ -330,6 +387,12 @@ export class MagneticDockWave {
 				anyMoving = stepSpring(item.scale, item.scaleTarget, dt, WAVE_PHYS) || anyMoving;
 				anyMoving = stepSpring(item.lift, item.liftTarget, dt, LIFT_PHYS) || anyMoving;
 				anyMoving = stepSpring(item.spread, item.spreadTarget, dt, LIFT_PHYS) || anyMoving;
+				if (!item.dragImmediate) {
+					anyMoving = stepSpring(item.dragX, item.dragXTarget, dt, LIFT_PHYS) || anyMoving;
+					anyMoving = stepSpring(item.dragY, item.dragYTarget, dt, LIFT_PHYS) || anyMoving;
+				} else {
+					anyMoving = true;
+				}
 				anyMoving = stepSpring(item.bounce, 0, dt, BOUNCE_PHYS) || anyMoving;
 
 				if (item.bounceActive) {
