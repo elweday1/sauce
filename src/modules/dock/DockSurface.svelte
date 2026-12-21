@@ -477,12 +477,13 @@
 			return sp;
 		};
 
-		// Match MagneticDockWave's exact magnification curve (MAX_EXTRA_SCALE = 0.52, sigma ≈ stride * 1.15)
-		// so hover -> drag has zero collapse or jump.
+		// Mirror MagneticDockWave's exact cos^2 bell (MAG_RADIUS = 150, MAX_EXTRA_SCALE = 0.52,
+		// perpendicular lift = 6px) so hover -> drag feels like one continuous gesture.
+		const MAG_RADIUS = 150;
 		const MAG_EXTRA = 0.52;
-		const MAG_SIGMA = Math.max(1, stride * 1.15);
 		const bellAt = (distPx: number): number =>
-			Math.exp(-(distPx * distPx) / (2 * MAG_SIGMA * MAG_SIGMA));
+			distPx < MAG_RADIUS ? Math.pow(Math.cos((distPx / MAG_RADIUS) * Math.PI * 0.5), 2) : 0;
+		const liftSign = cfg.position === 'left' || cfg.position === 'top' ? 1 : -1;
 
 		// Estimate dragged icon's visual index along the pinned axis for smooth neighbor magnification.
 		let dragVisualPos = -99;
@@ -501,8 +502,9 @@
 			activeKeys.add(e.key);
 			const sp = getSpring(e.key);
 			if (snap.activeKey === e.key) {
-				sp.tx = isVertical ? snap.crossDelta : snap.primaryDelta;
-				sp.ty = isVertical ? snap.primaryDelta : snap.crossDelta;
+				const lift = snap.unpinHint ? 0 : 6.0 * liftSign;
+				sp.tx = isVertical ? snap.crossDelta + lift : snap.primaryDelta;
+				sp.ty = isVertical ? snap.primaryDelta : snap.crossDelta + lift;
 				sp.ts = snap.unpinHint ? 0.92 : 1.0 + MAG_EXTRA;
 				// Dragged icon tracks the pointer 1:1 with zero lag.
 				sp.x = sp.tx;
@@ -511,10 +513,14 @@
 				sp.vy = 0;
 			} else if (snap.activeKey) {
 				const shift = computeDockSlotShiftPx(i, snap, stride);
-				sp.tx = isVertical ? 0 : shift;
-				sp.ty = isVertical ? shift : 0;
 				const distPx = dragVisualPos > -50 ? Math.abs(i - dragVisualPos) * stride : 9999;
-				sp.ts = distPx < 160 ? 1.0 + MAG_EXTRA * bellAt(distPx) : 1;
+				const bell = bellAt(distPx);
+				const lift = bell * 6.0 * liftSign;
+				const spreadDir = i > dragVisualPos ? 1 : -1;
+				const spread = bell * cfg.iconSize * 0.16 * spreadDir;
+				sp.tx = isVertical ? lift : shift + spread;
+				sp.ty = isVertical ? shift + spread : lift;
+				sp.ts = 1.0 + bell * MAG_EXTRA;
 			} else {
 				sp.tx = 0;
 				sp.ty = 0;
@@ -525,8 +531,9 @@
 			activeKeys.add(e.key);
 			const sp = getSpring(e.key);
 			if (snap.activeKey === e.key) {
-				sp.tx = isVertical ? snap.crossDelta : snap.primaryDelta;
-				sp.ty = isVertical ? snap.primaryDelta : snap.crossDelta;
+				const lift = 6.0 * liftSign;
+				sp.tx = isVertical ? snap.crossDelta + lift : snap.primaryDelta;
+				sp.ty = isVertical ? snap.primaryDelta : snap.crossDelta + lift;
 				sp.ts = 1.0 + MAG_EXTRA;
 				sp.x = sp.tx;
 				sp.y = sp.ty;
