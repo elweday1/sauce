@@ -363,16 +363,19 @@
 								{@const meta = [formatRelTime(it.mtimeMs), formatBytes(it.size)]
 									.filter(Boolean)
 									.join(' · ')}
-								<box class="dock-stack-row" spacing={6} valign="center">
-									<!-- Standalone non-button drag handle matching notifications' proven `np-thumb-drag` pattern -->
+								<box
+									class="dock-stack-row"
+									spacing={6}
+									valign="center"
+									tooltip={`Drag ${it.name} to another app`}
+									{@attach getRowDragSource(it.path, it.isDir)}
+								>
 									<box
 										class="dock-stack-thumb-drag"
 										width-request={30}
 										height-request={30}
 										overflow="hidden"
 										valign="center"
-										tooltip={`Drag ${it.name} to another app`}
-										{@attach getRowDragSource(it.path, it.isDir)}
 									>
 										{#if it.isImage}
 											<CoverImage
