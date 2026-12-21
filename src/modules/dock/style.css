@@ -226,6 +226,19 @@ button.dock-item.urgent .dock-icon-visual {
 	font-weight: 700;
 }
 
+window.dock-stack-layer-window {
+	background-color: transparent;
+}
+
+.dock-stack-layer-body {
+	padding: 10px;
+	border-radius: var(--shell-radius-card);
+	background-color: var(--shell-surface-popover);
+	background-image: var(--shell-glass-sheen);
+	border: 1px solid var(--shell-glass-border, var(--shell-border-strong));
+	color: var(--shell-fg);
+}
+
 popover.shell-popover.dock-stack-popover > contents,
 popover.shell-popover.dock-stack-popover.background > contents {
 	margin: 6px 10px 8px 10px;

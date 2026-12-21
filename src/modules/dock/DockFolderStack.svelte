@@ -12,7 +12,6 @@
 	import { clipboard, icons } from '#sys/desktop';
 	import { copyNoClobber, listDir, stat, trash, watch } from '#sys/fs';
 	import { nativeDragSource, nativeDropTarget, type NativeDropPayload } from '#ui/gestures';
-	import PillPopover from '#ui/components/PillPopover.svelte';
 	import type { UiAttachment } from '#ui/surface';
 	import { CoverImage, MatIcon, openUriInAppScope } from '#ui';
 	import type { DockPosition } from './dock-store.svelte.ts';
@@ -232,39 +231,13 @@
 		};
 	});
 
-	let popoverRef: any = null;
-
 	function setOpen(next: boolean): void {
 		if (isOpen === next) return;
 		isOpen = next;
 		onOpenChange?.(next);
 		if (next) {
 			void refreshFolder();
-			queueMicrotask(() => {
-				if (isOpen && popoverRef) {
-					try {
-						popoverRef.popup?.();
-					} catch {
-						// ignore if unparented
-					}
-				}
-			});
-		} else if (popoverRef?.get_visible?.()) {
-			try {
-				popoverRef.popdown?.();
-			} catch {
-				// ignore
-			}
 		}
-	}
-
-	function onStackBind(widget: any | null): void {
-		popoverRef = widget;
-		if (!widget) return;
-		const dist = Math.round(iconSize * 0.28);
-		if (position === 'left') widget.set_offset?.(dist, 0);
-		else if (position === 'right') widget.set_offset?.(-dist, 0);
-		else widget.set_offset?.(0, -dist);
 	}
 
 	function getRowDragSource(path: string, isDir: boolean): UiAttachment {
@@ -327,17 +300,25 @@
 </script>
 
 <box class="dock-item-wrap" hexpand vexpand>
-	<PillPopover
-		eager={true}
-		trapFocus={false}
-		bind:open={() => isOpen, setOpen}
-		class="dock-stack-popover blur-r-card"
-		position={popPosition}
-		openDuration={160}
-		closeDuration={105}
-		onbind={onStackBind}
-	>
-			<box class="dock-stack-popover-body" orientation="vertical" spacing={8} width-request={304}>
+	{#if isOpen}
+		<window
+			class="shell-popover dock-stack-layer-window blur-r-card"
+			namespace="shell-dock-stack"
+			layer="overlay"
+			anchor={position === 'left'
+				? 'left bottom'
+				: position === 'right'
+					? 'right bottom'
+					: 'bottom right'}
+			layer-margin-bottom={position === 'bottom' ? Math.max(76, iconSize + 36) : 24}
+			layer-margin-right={position === 'bottom' || position === 'right' ? 24 : 0}
+			layer-margin-left={position === 'left' ? 24 : 0}
+			exclusivity="ignore"
+			keymode="on-demand"
+			decorated={false}
+			oncloserequest={() => setOpen(false)}
+		>
+			<box class="dock-stack-popover-body dock-stack-layer-body" orientation="vertical" spacing={8} width-request={304}>
 				<centerbox class="dock-stack-header">
 					<box type="start" spacing={6} valign="center">
 						<MatIcon name="folder_special" size={16} class="shell-primary-icon" />
@@ -346,21 +327,31 @@
 							<label class="shell-badge shell-num">{totalCount}</label>
 						{/if}
 					</box>
-					<button
-						type="end"
-						class="shell-chip sm"
-						focusable
-						aria-label={`Open ${folderTitle} in file manager`}
-						onclick={() => {
-							setOpen(false);
-							void openUriInAppScope(`file://${folderPath}`);
-						}}
-					>
-						<box spacing={4} valign="center">
-							<MatIcon name="open_in_new" size={13} />
-							<label>Open</label>
-						</box>
-					</button>
+					<box type="end" spacing={4} valign="center">
+						<button
+							class="shell-chip sm"
+							focusable
+							aria-label={`Open ${folderTitle} in file manager`}
+							onclick={() => {
+								setOpen(false);
+								void openUriInAppScope(`file://${folderPath}`);
+							}}
+						>
+							<box spacing={4} valign="center">
+								<MatIcon name="open_in_new" size={13} />
+								<label>Open</label>
+							</box>
+						</button>
+						<button
+							class="shell-icon-btn sm"
+							focusable
+							aria-label={`Close ${folderTitle}`}
+							tooltip="Close"
+							onclick={() => setOpen(false)}
+						>
+							<MatIcon name="close" size={14} />
+						</button>
+					</box>
 				</centerbox>
 
 				{#if !folderExists || items.length === 0}
@@ -486,7 +477,8 @@
 					</scrolledwindow>
 				{/if}
 			</box>
-		</PillPopover>
+		</window>
+	{/if}
 
 	<button
 		class="dock-item dock-stack-btn"
