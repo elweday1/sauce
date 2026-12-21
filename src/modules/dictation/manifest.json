@@ -1,0 +1,25 @@
+{
+  "id": "dictation",
+  "kind": "service",
+  "meta": {
+    "label": "Live Dictation",
+    "icon": "mic",
+    "description": "Local real-time streaming speech-to-text via native sherpa-onnx C API and unified shell OSD",
+    "mountPriority": "deferred"
+  },
+  "optional": {
+    "capabilities": ["compositor"]
+  },
+  "build": {
+    "native": [
+      {
+        "name": "dictation",
+        "sources": ["native/shell_dictation.c"],
+        "cflags": ["-O2", "-Wall", "-Wextra", "-std=c11"],
+        "libs": ["-lm", "-lpthread", "-ldl"],
+        "optional": true,
+        "description": "Native C streaming dictation helper dlopening libsherpa-onnx-c-api.so"
+      }
+    ]
+  }
+}

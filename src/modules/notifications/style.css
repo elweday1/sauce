@@ -1005,6 +1005,56 @@ window.compositor-alpha-driven .osd-media-capsule.exiting {
 	color: var(--shell-fg-muted);
 }
 
+.osd-live-pill {
+	min-height: 44px;
+	padding: 9px 18px 9px 16px;
+}
+
+.osd-live-pill.active {
+	border-color: color-mix(in srgb, var(--shell-primary) 42%, var(--shell-glass-border, var(--shell-border-strong)));
+}
+
+.osd-live-vis {
+	background-color: transparent;
+}
+
+.osd-live-sep {
+	min-width: 1px;
+	min-height: 14px;
+	background-color: color-mix(in srgb, var(--shell-fg) 14%, transparent);
+	border-radius: 1px;
+}
+
+.osd-live-scroll,
+.osd-live-scroll > viewport,
+.osd-live-scroll undershoot.left,
+.osd-live-scroll undershoot.right,
+.osd-live-scroll undershoot.top,
+.osd-live-scroll undershoot.bottom {
+	background-color: transparent;
+	background-image: none;
+	border: none;
+	box-shadow: none;
+}
+
+.osd-live-text {
+	font-size: 13.5px;
+	font-weight: 500;
+	letter-spacing: 0.1px;
+	color: var(--shell-fg);
+	padding-right: 6px;
+}
+
+.osd-live-text.placeholder {
+	font-weight: 400;
+	color: var(--shell-fg-muted);
+	opacity: 0.66;
+}
+
+.osd-live-text.error {
+	color: var(--shell-error);
+}
+
 window.shell-visual-flash-window {
 	background-color: transparent;
 	background-image: none;

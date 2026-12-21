@@ -13,15 +13,20 @@
 	import { announce, focusTrap, shortcut } from '#ui/a11y';
 	import { nativeDragSource } from '#ui/gestures';
 	import { getImageSize, loadImage, releaseImage, type ImageHandle } from '#ui/image';
-	import { onFrame } from '#ui/motion';
+	import { onFrame, isReducedMotion } from '#ui/motion';
 	import { setWidgetCursor, setup, SignalScope } from '#ui/surface';
-	import { blurTarget, liquidMeterBar } from '#ui/theme';
+	import { blurTarget, liquidMeterBar, sampleWidgetPalette, theme as desktopStyle } from '#ui/theme';
 	import {
+		clearGskSnapshotFunc,
 		CoverImage,
 		createModalTransition,
+		gskFillRoundedRect,
 		MatIcon,
 		passthroughInputRegion,
-		probeImageFileSize
+		probeImageFileSize,
+		setGskSnapshotFunc,
+		type Rgb01,
+		type WidgetPalette
 	} from '#ui';
 	import { ephemeralStore, type PreviewPayload, type PromptPayload } from './ephemeral-store.svelte.ts';
 
@@ -59,6 +64,214 @@
 	let meterExiting = $state(false);
 	let meterWin: any = null;
 	let lastMeterAnnouncedSeq = 0;
+
+	/* Live waveform + tail-scrolling transcript OSD helpers (`kind: 'live'`) */
+	const LIVE_BAR_COUNT = 7;
+	const LIVE_BAR_ENVELOPE = [0.55, 0.74, 0.9, 1.0, 0.9, 0.74, 0.55];
+	const liveSmoothBands = new Array<number>(LIVE_BAR_COUNT).fill(0.16);
+	let liveVisArea: any = null;
+	let liveScrollWidget: any = null;
+	let stopLiveAnim: (() => void) | null = null;
+	let cachedLivePalette: WidgetPalette | null = null;
+	let cachedLiveIndicatorForm = 'continuous';
+	let cachedLiveCorner = 'rounded';
+	let cachedLiveFinish = 'glass';
+
+	function refreshLiveThemeCache(widget?: any): void {
+		cachedLiveIndicatorForm = desktopStyle.getToken<string>('indicator.form', 'continuous');
+		cachedLiveCorner = desktopStyle.getToken<string>('shape.corner', 'rounded');
+		cachedLiveFinish = desktopStyle.getToken<string>('material.finish', 'glass');
+		const target = widget ?? liveVisArea;
+		if (target) {
+			cachedLivePalette = sampleWidgetPalette(target);
+		}
+	}
+
+	function snapshotLiveVisualizer(widget: any, snapshot: any, allocW: number, allocH: number): void {
+		if (!snapshot || allocW <= 0 || allocH <= 0) return;
+
+		const isSegmented = cachedLiveIndicatorForm === 'segmented';
+		const isHairline =
+			!isSegmented && (cachedLiveIndicatorForm === 'hairline' || cachedLiveCorner === 'sharp');
+		const isBars =
+			!isSegmented && !isHairline && (cachedLiveFinish === 'matte' || cachedLiveCorner === 'crisp');
+
+		const count = LIVE_BAR_COUNT;
+		const toast = ephemeralStore.activeToast;
+		const active = Boolean(toast.active);
+		const isError = toast.level === 'error' || Boolean(toast.danger);
+		const isSuccess = toast.level === 'success';
+		const gap = isHairline ? 2.4 : 2.2;
+		const barW = isHairline ? 1.5 : Math.max(2.0, (allocW - gap * (count - 1)) / count);
+		const totalW = barW * count + gap * (count - 1);
+		const offsetX = Math.max(0, (allocW - totalW) / 2);
+		const maxH = Math.max(4, allocH - 2);
+
+		const pal = cachedLivePalette ?? (cachedLivePalette = sampleWidgetPalette(widget));
+		const usePrimary = pal.highContrast || pal.isLight || isSegmented || isHairline || isBars;
+		const baseRgb: Rgb01 = isError
+			? pal.error
+			: active
+				? pal.highContrast
+					? pal.primary
+					: usePrimary
+						? pal.primary
+						: pal.secondary
+				: isSuccess
+					? pal.primary
+					: pal.fg;
+		const [ar, ag, ab] = baseRgb;
+		const alpha = isError ? 0.92 : active ? 0.96 : isSuccess ? 0.45 : 0.34;
+
+		for (let i = 0; i < count; i++) {
+			const lvl = Math.max(0.14, Math.min(1, liveSmoothBands[i] ?? 0.16));
+			const h = Math.max(2.6, Math.min(maxH, maxH * lvl));
+			const x = offsetX + i * (barW + gap);
+			const t = count > 1 ? i / (count - 1) : 0.5;
+
+			if (isSegmented) {
+				const segH = 2.2;
+				const segGap = 1.3;
+				const maxSegs = Math.max(2, Math.floor((allocH - 1) / (segH + segGap)));
+				const litSegs = Math.max(1, Math.round(lvl * maxSegs));
+				for (let s = 0; s < litSegs; s++) {
+					const sy = allocH - 1 - (s + 1) * segH - s * segGap;
+					gskFillRoundedRect(snapshot, x, sy, barW, segH, 0, baseRgb, alpha);
+				}
+			} else if (isHairline) {
+				const y = allocH - 1 - h;
+				gskFillRoundedRect(snapshot, x, y, barW, h, 0, baseRgb, alpha);
+			} else if (isBars) {
+				const y = allocH - 1 - h;
+				gskFillRoundedRect(snapshot, x, y, barW, h, 1.0, baseRgb, alpha);
+			} else {
+				const y = (allocH - h) / 2;
+				const r = Math.min(1, ar * (0.88 + t * 0.18));
+				const g = Math.min(1, ag * (0.88 + t * 0.18));
+				const b = Math.min(1, ab * (0.88 + t * 0.18));
+				const barRgb: Rgb01 = [r, g, b];
+				if (active && lvl > 0.24) {
+					gskFillRoundedRect(
+						snapshot,
+						x - 1.2,
+						y - 1.2,
+						barW + 2.4,
+						h + 2.4,
+						barW / 2 + 1.2,
+						barRgb,
+						0.14 * lvl
+					);
+				}
+				gskFillRoundedRect(snapshot, x, y, barW, h, barW / 2, barRgb, alpha);
+			}
+		}
+	}
+
+	function ensureLiveAnimLoop() {
+		if (stopLiveAnim) return;
+		const target = liveVisArea ?? liveScrollWidget;
+		if (!target) return;
+		stopLiveAnim = onFrame(target, () => {
+			if (!meterMounted || ephemeralStore.activeToast.kind !== 'live') {
+				stopLiveAnim = null;
+				return false;
+			}
+			const hadj = liveScrollWidget?.get_hadjustment?.();
+			if (hadj) {
+				const maxScroll = Math.max(
+					0,
+					Number(hadj.get_upper?.() ?? 0) - Number(hadj.get_page_size?.() ?? 0)
+				);
+				const cur = Number(hadj.get_value?.() ?? 0);
+				if (maxScroll > 0.5) {
+					const diff = maxScroll - cur;
+					if (Math.abs(diff) > 0.4) hadj.set_value(cur + diff * 0.24);
+					else if (cur !== maxScroll) hadj.set_value(maxScroll);
+				} else if (cur > 0.5) {
+					hadj.set_value(0);
+				}
+			}
+			const live = ephemeralStore.activeToast.bands ?? [];
+			const isActive = Boolean(ephemeralStore.activeToast.active);
+			const reduced = isReducedMotion();
+			const t = Date.now() * 0.0042;
+			let moving = false;
+			for (let i = 0; i < LIVE_BAR_COUNT; i++) {
+				const raw = isActive ? Math.max(0, Math.min(1, live[i] ?? 0)) : 0;
+				const floor =
+					isActive && !reduced ? 0.14 + 0.05 * (0.5 + 0.5 * Math.sin(t + i * 0.75)) : 0.16;
+				const shaped = isActive ? Math.max(floor, raw * LIVE_BAR_ENVELOPE[i]) : 0.16;
+				if (reduced) {
+					if (Math.abs(shaped - liveSmoothBands[i]) > 0.004) {
+						liveSmoothBands[i] = shaped;
+						moving = true;
+					} else {
+						liveSmoothBands[i] = shaped;
+					}
+					continue;
+				}
+				const cur = liveSmoothBands[i];
+				const speed = shaped > cur ? 0.52 : 0.18;
+				const next = cur + (shaped - cur) * speed;
+				if (Math.abs(next - cur) > 0.004) {
+					liveSmoothBands[i] = next;
+					moving = true;
+				} else {
+					liveSmoothBands[i] = shaped;
+				}
+			}
+			if (moving || (isActive && !reduced)) liveVisArea?.queue_draw?.();
+			return true;
+		});
+	}
+
+	const attachLiveVis = setup((w: any) => {
+		liveVisArea = w;
+		const scope = new SignalScope();
+		refreshLiveThemeCache(w);
+		setGskSnapshotFunc(w, snapshotLiveVisualizer);
+		scope.connect(w, 'map', () => {
+			refreshLiveThemeCache(w);
+			w?.queue_draw?.();
+		});
+		scope.connect(w, 'style-updated', () => {
+			refreshLiveThemeCache(w);
+			w?.queue_draw?.();
+		});
+		ensureLiveAnimLoop();
+		w?.queue_draw?.();
+		return () => {
+			scope.dispose();
+			stopLiveAnim?.();
+			stopLiveAnim = null;
+			cachedLivePalette = null;
+			clearGskSnapshotFunc(w);
+			if (liveVisArea === w) liveVisArea = null;
+		};
+	});
+
+	const attachLiveScroll = setup((w: any) => {
+		liveScrollWidget = w;
+		ensureLiveAnimLoop();
+		return () => {
+			if (liveScrollWidget === w) liveScrollWidget = null;
+		};
+	});
+
+	$effect(() => {
+		const isLive = meterMounted && ephemeralStore.activeToast.kind === 'live';
+		void ephemeralStore.activeToast.bands;
+		void ephemeralStore.activeToast.title;
+		void desktopStyle.themeRevision;
+		refreshLiveThemeCache();
+		if (isLive) {
+			ensureLiveAnimLoop();
+			liveVisArea?.queue_draw?.();
+		} else {
+			stopLiveAnim?.();
+			stopLiveAnim = null;
+		}
+	});
 
 	const osdTransition = createModalTransition(
 		{
@@ -671,6 +884,50 @@
 									<label>{o.action.label}</label>
 								</button>
 							{/if}
+						</box>
+					{:else if o.kind === 'live'}
+						{@const liveText = o.title || o.displayText || o.placeholder || ''}
+						<box
+							class={['shell-surface-chrome', 'osd-meter-pill', 'osd-live-pill', o.level, { active: Boolean(o.active), danger: o.danger, exiting: meterExiting }]}
+							{@attach blurTarget('pill')}
+							spacing={12}
+							width-request={360}
+							valign="center"
+							can-target={false}
+							accessible-role="status"
+							aria-label={liveText}
+						>
+							<gsk-canvas
+								class="osd-live-vis"
+								width-request={36}
+								height-request={18}
+								valign="center"
+								can-target={false}
+								{@attach attachLiveVis}
+							/>
+							<box class="osd-live-sep" valign="center" can-target={false} />
+							<scrolledwindow
+								class="osd-live-scroll"
+								hscrollbar-policy="external"
+								vscrollbar-policy="never"
+								kinetic-scrolling={false}
+								hexpand
+								valign="center"
+								height-request={24}
+								can-target={false}
+								{@attach attachLiveScroll}
+							>
+								<label
+									class="osd-live-text"
+									class:placeholder={!o.title && !o.displayText}
+									class:error={o.level === 'error' || o.danger}
+									xalign={0}
+									valign="center"
+									single-line-mode={true}
+								>
+									{liveText}
+								</label>
+							</scrolledwindow>
 						</box>
 					{:else}
 						<box

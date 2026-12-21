@@ -21,7 +21,7 @@ export interface ToastAction {
 export interface ToastPayload extends Record<string, unknown> {
 	readonly id?: string;
 	readonly source?: string;
-	readonly kind?: 'meter' | 'info' | 'media' | 'feedback';
+	readonly kind?: 'meter' | 'info' | 'media' | 'feedback' | 'live';
 	readonly level?: 'info' | 'success' | 'warn' | 'error';
 	readonly icon?: string;
 	/** Primary title (alias: `label`). */
@@ -35,6 +35,9 @@ export interface ToastPayload extends Record<string, unknown> {
 	readonly value?: number;
 	readonly maxValue?: number;
 	readonly displayText?: string;
+	readonly placeholder?: string;
+	readonly bands?: readonly number[];
+	readonly active?: boolean;
 	readonly muted?: boolean;
 	readonly danger?: boolean;
 	readonly announceText?: string;
@@ -128,7 +131,7 @@ interface PersistedAlertRules {
 
 export interface ActiveToastState {
 	readonly id: string;
-	readonly kind: 'meter' | 'info' | 'media' | 'feedback';
+	readonly kind: 'meter' | 'info' | 'media' | 'feedback' | 'live';
 	readonly level: 'info' | 'success' | 'warn' | 'error';
 	readonly icon: string;
 	readonly title: string;
@@ -137,6 +140,9 @@ export interface ActiveToastState {
 	readonly value: number;
 	readonly maxValue: number;
 	readonly displayText?: string;
+	readonly placeholder?: string;
+	readonly bands?: readonly number[];
+	readonly active?: boolean;
 	readonly muted: boolean;
 	readonly danger: boolean;
 	readonly announceText?: string;
@@ -514,8 +520,15 @@ class EphemeralSurfaceStore {
 			: undefined;
 		const interactive = Boolean(resolvedAction);
 
+		const nextId = payload.id || fallbackId;
+		const inPlaceLiveUpdate =
+			kind === 'live' &&
+			this.toastVisible &&
+			this.activeToast.kind === 'live' &&
+			this.activeToast.id === nextId;
+
 		this.activeToast = {
-			id: payload.id || fallbackId,
+			id: nextId,
 			kind,
 			level,
 			icon: payload.icon || defaultIconForLevel(level),
@@ -525,16 +538,27 @@ class EphemeralSurfaceStore {
 			value: clampedVal,
 			maxValue: maxVal,
 			displayText: payload.displayText,
+			placeholder: payload.placeholder,
+			bands: payload.bands,
+			active: payload.active,
 			muted: Boolean(payload.muted),
 			danger: Boolean(payload.danger) || level === 'error',
 			announceText: payload.announceText,
 			interactive,
 			action: resolvedAction
 		};
-		this.toastSeq += 1;
+		if (!inPlaceLiveUpdate) {
+			this.toastSeq += 1;
+		}
 		this.toastVisible = true;
 
-		if (this.#toastTimer !== null) clearTimeout(this.#toastTimer);
+		if (this.#toastTimer !== null) {
+			clearTimeout(this.#toastTimer);
+			this.#toastTimer = null;
+		}
+		if (payload.durationMs === 0) {
+			return;
+		}
 		const defaultDur =
 			kind === 'feedback' || interactive ? 3600 : this.defaultToastTimeoutMs;
 		const dur =
