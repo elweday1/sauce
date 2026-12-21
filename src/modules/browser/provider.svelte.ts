@@ -1993,10 +1993,6 @@ export class BrowserBridgeProvider implements BrowserContract {
 		}
 
 		if (transitions.newlyCompleted.length > 0) {
-			if (!next.some((d) => d.state === 'in_progress')) {
-				this.#activeToastHandle?.dispose('completed');
-				this.#activeToastHandle = null;
-			}
 			for (const done of transitions.newlyCompleted) {
 				this.#emitCompletionPreview(done);
 			}
@@ -2004,22 +2000,47 @@ export class BrowserBridgeProvider implements BrowserContract {
 	}
 
 	#emitProgressToast(d: BrowserDownloadInfo): void {
-		const pct = d.progress !== null ? Math.round(d.progress * 100) : 0;
+		const pct = d.progress !== null ? Math.round(d.progress * 100) : null;
+		const statusNote = [
+			d.basename || 'Downloading…',
+			pct !== null ? `${pct}%` : formatBytesCompact(d.bytesReceived)
+		]
+			.filter(Boolean)
+			.join(' · ');
 		const payload = {
-			id: 'browser-download-progress',
+			id: 'browser-download',
 			source: 'browser-download',
-			kind: 'meter' as const,
 			icon: d.paused ? 'pause_circle' : 'downloading',
-			title: d.basename || 'Downloading…',
-			label: d.basename || 'Downloading…',
-			body: formatDownloadToastBody(d),
-			value: d.progress !== null ? pct : 0,
-			maxValue: 100,
-			displayText: d.progress !== null ? `${pct}%` : formatBytesCompact(d.bytesReceived),
-			durationMs: 2200
+			title: d.paused ? 'Download Paused' : 'Downloading…',
+			detail: formatDownloadToastBody(d),
+			statusNote,
+			status: 'active' as const,
+			progress: d.progress !== null ? Math.max(0, Math.min(1, d.progress)) : -1,
+			persistent: true,
+			shelvable: true,
+			actions: [
+				{
+					id: d.paused ? 'resume' : 'pause',
+					label: d.paused ? 'Resume' : 'Pause',
+					icon: d.paused ? 'play_arrow' : 'pause',
+					primary: true,
+					onActivate: () =>
+						void this.downloadAction(d.id, d.paused ? 'resume' : 'pause').catch(() => {})
+				},
+				{
+					id: 'cancel',
+					label: 'Cancel',
+					icon: 'close',
+					onActivate: () => void this.downloadAction(d.id, 'cancel').catch(() => {})
+				}
+			]
 		};
-		this.#activeToastHandle =
-			this.#emitDownloadToast?.(payload) ?? this.#ctx?.emit('toast', payload) ?? null;
+		if (this.#activeToastHandle && !this.#activeToastHandle.disposed) {
+			this.#activeToastHandle.emit(payload);
+		} else {
+			this.#activeToastHandle =
+				this.#emitDownloadPreview?.(payload) ?? this.#ctx?.emit('preview', payload) ?? null;
+		}
 	}
 
 	#emitCompletionPreview(d: BrowserDownloadInfo): void {
@@ -2032,6 +2053,9 @@ export class BrowserBridgeProvider implements BrowserContract {
 			title: 'Download Complete',
 			detail: d.filename || d.url,
 			statusNote,
+			status: 'done' as const,
+			persistent: false,
+			shelvable: true,
 			durationMs: 6500,
 			...(d.filename && d.exists !== false
 				? {
@@ -2069,7 +2093,10 @@ export class BrowserBridgeProvider implements BrowserContract {
 				}
 			]
 		};
-		if (this.#emitDownloadPreview) {
+		if (this.#activeToastHandle && !this.#activeToastHandle.disposed) {
+			this.#activeToastHandle.emit(payload);
+			this.#activeToastHandle = null;
+		} else if (this.#emitDownloadPreview) {
 			this.#emitDownloadPreview(payload);
 		} else {
 			this.#ctx?.emit('preview', payload);

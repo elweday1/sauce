@@ -1,213 +1,182 @@
 <script lang="ts">
 	/**
-	 * Quick-Access Dock Folder Stack (`src/modules/dock/DockFolderStack.svelte`).
+	 * Unified Recents Dock Stack Trigger (`src/modules/dock/DockFolderStack.svelte`).
 	 *
-	 * Renders a stacked macOS-style dock item beside Trash with:
-	 * - Live non-polling directory watch (`#sys/fs` `watch`) showing newest items.
-	 * - Thumbnail/icon stack preview + item count badge + OS file-drop copy target.
-	 * - Click popover with draggable rows (`nativeDragSource`) into any Wayland app,
-	 *   click-to-open, Copy Path, and Move to Trash.
+	 * Watches all configured folders with non-polling `#sys/fs` watchers:
+	 * - Displays a smart badge (unseen arrivals since last open, or last-24h count).
+	 * - Triggers a snappy bounce + badge pulse when a genuinely new non-temp file arrives.
+	 * - Accepts OS file drops (copies into the primary watched folder).
+	 * - Popup window is rendered as a top-level LayerShell sibling (`DockFolderStackWindow.svelte`).
 	 */
 	import { untrack } from 'svelte';
-	import { clipboard, icons } from '#sys/desktop';
-	import { copyNoClobber, listDir, stat, trash, watch } from '#sys/fs';
-	import { nativeDragSource, nativeDropTarget, type NativeDropPayload } from '#ui/gestures';
-	import type { UiAttachment } from '#ui/surface';
-	import { CoverImage, MatIcon, openUriInAppScope } from '#ui';
+	import { icons } from '#sys/desktop';
+	import { paths } from '#sys/desktop';
+	import { watch } from '#sys/fs';
+	import { nativeDropTarget } from '#ui/gestures';
+	import { isReducedMotion } from '#ui/motion';
+	import { setup, type UiAttachment } from '#ui/surface';
 	import type { DockPosition } from './dock-store.svelte.ts';
-
-	interface StackItem {
-		readonly name: string;
-		readonly path: string;
-		readonly isDir: boolean;
-		readonly isImage: boolean;
-		readonly mtimeMs: number;
-		readonly size: number;
-	}
-
-	const MAX_DISPLAY_ITEMS = 16;
-	const MAX_STAT_ITEMS = 320;
-	const STAT_BATCH_SIZE = 64;
-	const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif|avif)$/i;
+	import {
+		classifyDropPayload,
+		dispatchRecentsDrop,
+		type DropActionResult
+	} from './dock-drop-actions.ts';
+	import {
+		countRecentWithinWindow,
+		fetchRecentItems,
+		resolveRecentsIconName,
+		resolveWatchedFolders
+	} from './recents-helper.ts';
 
 	let {
-		folderPath,
+		folderPaths,
 		iconSize,
 		position,
 		monKey: _monKey = '',
+		isOpen = false,
 		attachVisual,
 		attachButton,
 		onOpenChange,
+		onButtonReady,
+		onDropStart,
+		onDropFeedback,
 		onHoverEnter,
 		onHoverLeave
 	}: {
-		folderPath: string;
+		folderPaths: readonly string[];
 		iconSize: number;
 		position: DockPosition;
 		monKey?: string;
+		isOpen?: boolean;
 		attachVisual: UiAttachment;
 		attachButton: UiAttachment;
-		onOpenChange?: (open: boolean) => void;
+		onOpenChange?: (open: boolean, buttonWidget?: any) => void;
+		onButtonReady?: (buttonWidget: any | null) => void;
+		onDropStart?: (info: { urlCount: number; destDir: string; firstUrl?: string }) => void;
+		onDropFeedback?: (result: DropActionResult) => void;
 		onHoverEnter?: () => void;
 		onHoverLeave?: () => void;
 	} = $props();
 
-	let items = $state<StackItem[]>([]);
-	let totalCount = $state(0);
-	let folderExists = $state(true);
-	let isOpen = $state(false);
-	let copiedPath = $state<string | null>(null);
-	let refreshGen = 0;
-	let copiedTimer: ReturnType<typeof setTimeout> | null = null;
-	const dragSourceCache = new Map<string, UiAttachment>();
-
-	const isVertical = $derived(position === 'left' || position === 'right');
-	const popPosition = $derived<'top' | 'right' | 'left'>(
-		position === 'left' ? 'right' : position === 'right' ? 'left' : 'top'
-	);
-	const folderTitle = $derived.by(() => {
-		const parts = folderPath.split('/').filter(Boolean);
-		return parts[parts.length - 1] || 'Folder';
+	let btnRef: any = null;
+	const attachOwnBtnRef = setup((w: any) => {
+		btnRef = w;
+		onButtonReady?.(w);
+		return () => {
+			if (btnRef === w) {
+				btnRef = null;
+				onButtonReady?.(null);
+			}
+		};
 	});
 
-	function resolveFolderIconName(path: string): string {
-		const base = (path.split('/').filter(Boolean).pop() || '').toLowerCase();
-		let candidates: string[];
-		if (base === 'downloads') candidates = ['folder-download', 'folder'];
-		else if (
-			base === 'screenshots' ||
-			base === 'pictures' ||
-			base === 'photos' ||
-			base === 'images'
-		) {
-			candidates = ['folder-pictures', 'folder'];
-		} else if (base === 'documents' || base === 'docs') candidates = ['folder-documents', 'folder'];
-		else if (base === 'music' || base === 'audio') candidates = ['folder-music', 'folder'];
-		else if (base === 'videos' || base === 'movies') candidates = ['folder-videos', 'folder'];
-		else if (base === 'desktop') candidates = ['user-desktop', 'folder'];
-		else candidates = ['folder'];
-		for (const candidate of candidates) {
-			if (icons.exists(candidate)) return candidate;
-		}
+	let recentCount = $state(0);
+	let unseenCount = $state(0);
+	let activeDownloads = $state(0);
+	let bounceActive = $state(false);
+	let refreshGen = 0;
+	let initialized = false;
+	let knownPaths = new Set<string>();
+	let bounceTimer: ReturnType<typeof setTimeout> | null = null;
+	const downloadRingSvg = `${paths.home()}/.gemini/antigravity/scratch/shell/src/modules/dock/downloading-ring.svg`;
+
+	const isVertical = $derived(position === 'left' || position === 'right');
+	const watchedFolders = $derived(resolveWatchedFolders(folderPaths));
+	const stackTitle = $derived(
+		watchedFolders.length === 1 ? watchedFolders[0].label : 'Recents'
+	);
+	const iconName = $derived.by(() => {
+		const preferred = resolveRecentsIconName(watchedFolders);
+		if (icons.exists(preferred)) return preferred;
+		if (icons.exists('folder-recent')) return 'folder-recent';
+		if (icons.exists('folder-download')) return 'folder-download';
 		return 'folder';
+	});
+	const badgeCount = $derived(unseenCount > 0 ? unseenCount : recentCount);
+	const badgeLabel = $derived(badgeCount > 99 ? '99+' : String(badgeCount));
+
+	function triggerArrivalBounce(): void {
+		if (isReducedMotion()) return;
+		bounceActive = false;
+		queueMicrotask(() => {
+			bounceActive = true;
+			if (bounceTimer !== null) clearTimeout(bounceTimer);
+			bounceTimer = setTimeout(() => {
+				bounceTimer = null;
+				bounceActive = false;
+			}, 420);
+		});
 	}
 
-	const folderIconName = $derived(resolveFolderIconName(folderPath));
-
-	function extractLocalPaths(payload: NativeDropPayload): string[] {
-		const raw =
-			payload.files.length > 0
-				? payload.files
-				: payload.text
-					? payload.text
-							.split(/\r?\n/)
-							.map((line) => line.trim())
-							.filter(Boolean)
-					: [];
-
-		const out: string[] = [];
-		for (const item of raw) {
-			if (item.startsWith('/')) {
-				out.push(item);
-			} else if (/^file:\/\//i.test(item)) {
-				try {
-					out.push(decodeURIComponent(item.replace(/^file:\/\//i, '')));
-				} catch {
-					out.push(item.replace(/^file:\/\//i, ''));
-				}
-			}
-		}
-		return out;
-	}
-
-	function formatBytes(bytes: number): string {
-		if (!Number.isFinite(bytes) || bytes <= 0) return '';
-		if (bytes < 1024) return `${bytes} B`;
-		if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
-		if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-		return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB`;
-	}
-
-	function formatRelTime(mtimeMs: number): string {
-		if (!mtimeMs) return '';
-		const diffSec = Math.max(0, Math.floor((Date.now() - mtimeMs) / 1000));
-		if (diffSec < 60) return 'just now';
-		const mins = Math.floor(diffSec / 60);
-		if (mins < 60) return `${mins}m`;
-		const hrs = Math.floor(mins / 60);
-		if (hrs < 24) return `${hrs}h`;
-		const days = Math.floor(hrs / 24);
-		return `${days}d`;
-	}
-
-	async function refreshFolder(): Promise<void> {
-		const targetPath = folderPath;
+	async function refreshCounts(): Promise<void> {
+		const folders = watchedFolders;
 		const gen = ++refreshGen;
-		if (!targetPath) {
-			items = [];
-			totalCount = 0;
-			folderExists = false;
+		if (folders.length === 0) {
+			recentCount = 0;
+			unseenCount = 0;
 			return;
 		}
-		try {
-			const rawEntries = await listDir(targetPath);
-			if (gen !== refreshGen) return;
-			const visible = rawEntries.filter((e) => !e.name.startsWith('.'));
-			totalCount = visible.length;
-			folderExists = true;
+		const { items } = await fetchRecentItems(folders, {
+			perFolderStatLimit: 48,
+			totalLimit: 96,
+			isStale: () => gen !== refreshGen
+		});
+		if (gen !== refreshGen) return;
 
-			const toInspect = visible.slice(0, MAX_STAT_ITEMS);
-			const inspected: StackItem[] = [];
-			for (let i = 0; i < toInspect.length; i += STAT_BATCH_SIZE) {
-				const slice = toInspect.slice(i, i + STAT_BATCH_SIZE);
-				const batchStats = await Promise.all(
-					slice.map(async (entry) => {
-						const st = await stat(entry.path).catch(() => null);
-						const isDir = entry.kind === 'directory' || st?.kind === 'directory';
-						return {
-							name: entry.name,
-							path: entry.path,
-							isDir,
-							isImage: !isDir && IMAGE_EXT_RE.test(entry.name),
-							mtimeMs: st?.mtimeMs ?? 0,
-							size: st?.size ?? 0
-						};
-					})
-				);
-				if (gen !== refreshGen) return;
-				inspected.push(...batchStats);
+		const nextSet = new Set(items.map((it) => it.path));
+		if (initialized) {
+			let arrived = 0;
+			for (const it of items) {
+				if (!knownPaths.has(it.path)) arrived += 1;
 			}
-			inspected.sort((a, b) => b.mtimeMs - a.mtimeMs || a.name.localeCompare(b.name));
-			items = inspected.slice(0, MAX_DISPLAY_ITEMS);
-		} catch {
-			if (gen !== refreshGen) return;
-			items = [];
-			totalCount = 0;
-			folderExists = false;
+			// Ignore bulk burst reloads (>12 at once) so syncing doesn't spam bounces.
+			if (arrived > 0 && arrived <= 12) {
+				if (!isOpen) unseenCount += arrived;
+				triggerArrivalBounce();
+			}
+		} else {
+			initialized = true;
 		}
+		knownPaths = nextSet;
+		recentCount = countRecentWithinWindow(items);
 	}
 
 	$effect(() => {
-		const path = folderPath;
+		if (isOpen && unseenCount > 0) {
+			unseenCount = 0;
+		}
+	});
+
+	$effect(() => {
+		const key = watchedFolders.map((f) => f.path).join('\0');
+		void key;
+		const folders = watchedFolders;
 		let disposed = false;
 		let debounceTimer: ReturnType<typeof setTimeout> | null = null;
-		let stopWatch: (() => void) | null = null;
+		const stops: Array<() => void> = [];
+		initialized = false;
+		knownPaths = new Set();
 
 		untrack(() => {
-			void refreshFolder();
+			void refreshCounts();
 		});
 
-		try {
-			stopWatch = watch(path, () => {
-				if (disposed) return;
-				if (debounceTimer !== null) clearTimeout(debounceTimer);
-				debounceTimer = setTimeout(() => {
-					debounceTimer = null;
-					if (!disposed) void refreshFolder();
-				}, 180);
-			});
-		} catch {
-			stopWatch = null;
+		const scheduleRefresh = () => {
+			if (disposed) return;
+			if (debounceTimer !== null) clearTimeout(debounceTimer);
+			debounceTimer = setTimeout(() => {
+				debounceTimer = null;
+				if (!disposed) void refreshCounts();
+			}, 220);
+		};
+
+		for (const folder of folders) {
+			try {
+				const stop = watch(folder.path, scheduleRefresh);
+				if (stop) stops.push(stop);
+			} catch {
+				// Missing folder — ignore cleanly.
+			}
 		}
 
 		return () => {
@@ -217,280 +186,80 @@
 				clearTimeout(debounceTimer);
 				debounceTimer = null;
 			}
-			if (copiedTimer !== null) {
-				clearTimeout(copiedTimer);
-				copiedTimer = null;
+			if (bounceTimer !== null) {
+				clearTimeout(bounceTimer);
+				bounceTimer = null;
 			}
-			try {
-				stopWatch?.();
-			} catch {
-				// ignore
+			for (const stop of stops) {
+				try {
+					stop();
+				} catch {
+					// ignore
+				}
 			}
-			stopWatch = null;
-			dragSourceCache.clear();
 		};
 	});
 
-	function setOpen(next: boolean): void {
-		if (isOpen === next) return;
-		isOpen = next;
-		onOpenChange?.(next);
-		if (next) {
-			void refreshFolder();
-		}
-	}
-
-	function getRowDragSource(path: string, isDir: boolean): UiAttachment {
-		const key = `${path}:${isDir ? 'd' : 'f'}`;
-		let fn = dragSourceCache.get(key);
-		if (!fn) {
-			// Match notifications' proven `nativeDragSource` pattern (`action: 'copy'`, non-button widget).
-			fn = nativeDragSource({
-				action: 'copy',
-				getFiles: () => [path],
-				iconName: isDir ? 'folder' : 'image-x-generic'
-			});
-			dragSourceCache.set(key, fn);
-		}
-		return fn;
-	}
-
 	const attachDrop = nativeDropTarget({
 		accept: ['files', 'text'],
-		action: 'copy',
+		action: 'all',
+		readHtml: true,
 		hoverClass: 'dnd-drop-over',
 		onEnter: () => onHoverEnter?.(),
 		onLeave: () => onHoverLeave?.(),
 		onDrop: (payload) => {
-			const targets = extractLocalPaths(payload);
-			if (targets.length === 0) return false;
-			const destDir = folderPath.replace(/\/+$/, '');
-			void Promise.all(
-				targets.map((src) => {
-					const clean = src.replace(/\/+$/, '');
-					const name = clean.slice(clean.lastIndexOf('/') + 1);
-					if (!name) return Promise.resolve(false);
-					return copyNoClobber(src, `${destDir}/${name}`);
+			const downloadsFolder = watchedFolders.find(
+				(f) => f.label.toLowerCase() === 'downloads'
+			);
+			const targetFolder = downloadsFolder?.path ?? watchedFolders[0]?.path;
+			if (!targetFolder) return false;
+			const classified = classifyDropPayload(payload);
+			const urlCount = classified.remoteUrls.length;
+			console.info(
+				`[recents-drop] files=${classified.localFiles.length} urls=${urlCount} text=${Boolean(classified.plainText)} dest=${targetFolder}`
+			);
+			if (urlCount > 0) {
+				activeDownloads += urlCount;
+				onDropStart?.({
+					urlCount,
+					destDir: targetFolder,
+					firstUrl: classified.remoteUrls[0]
+				});
+			}
+			void dispatchRecentsDrop(payload, targetFolder)
+				.then((result) => {
+					if (result.handled) {
+						onDropFeedback?.(result);
+						void refreshCounts();
+					}
 				})
-			).then(() => {
-				void refreshFolder();
-			});
+				.finally(() => {
+					if (urlCount > 0) {
+						activeDownloads = Math.max(0, activeDownloads - urlCount);
+					}
+				});
 			return true;
 		}
 	});
-
-	function copyItemPath(path: string): void {
-		void clipboard.writeText(path);
-		copiedPath = path;
-		if (copiedTimer !== null) clearTimeout(copiedTimer);
-		copiedTimer = setTimeout(() => {
-			copiedTimer = null;
-			if (copiedPath === path) copiedPath = null;
-		}, 1000);
-	}
-
-	async function trashItem(path: string): Promise<void> {
-		try {
-			await trash(path);
-			void refreshFolder();
-		} catch {
-			// ignore
-		}
-	}
 </script>
 
 <box class="dock-item-wrap" hexpand vexpand>
-	{#if isOpen}
-		<window
-			class="shell-popover dock-stack-layer-window blur-r-card"
-			namespace="shell-dock-stack"
-			layer="overlay"
-			anchor={position === 'left'
-				? 'left bottom'
-				: position === 'right'
-					? 'right bottom'
-					: 'bottom right'}
-			layer-margin-bottom={position === 'bottom' ? Math.max(76, iconSize + 36) : 24}
-			layer-margin-right={position === 'bottom' || position === 'right' ? 24 : 0}
-			layer-margin-left={position === 'left' ? 24 : 0}
-			exclusivity="ignore"
-			keymode="on-demand"
-			decorated={false}
-			oncloserequest={() => setOpen(false)}
-		>
-			<box class="dock-stack-popover-body dock-stack-layer-body" orientation="vertical" spacing={8} width-request={304}>
-				<centerbox class="dock-stack-header">
-					<box type="start" spacing={6} valign="center">
-						<MatIcon name="folder_special" size={16} class="shell-primary-icon" />
-						<label class="shell-pop-title" accessible-role="heading" ellipsize="end" max-width-chars={18}>{folderTitle}</label>
-						{#if totalCount > 0}
-							<label class="shell-badge shell-num">{totalCount}</label>
-						{/if}
-					</box>
-					<box type="end" spacing={4} valign="center">
-						<button
-							class="shell-chip sm"
-							focusable
-							aria-label={`Open ${folderTitle} in file manager`}
-							onclick={() => {
-								setOpen(false);
-								void openUriInAppScope(`file://${folderPath}`);
-							}}
-						>
-							<box spacing={4} valign="center">
-								<MatIcon name="open_in_new" size={13} />
-								<label>Open</label>
-							</box>
-						</button>
-						<button
-							class="shell-icon-btn sm"
-							focusable
-							aria-label={`Close ${folderTitle}`}
-							tooltip="Close"
-							onclick={() => setOpen(false)}
-						>
-							<MatIcon name="close" size={14} />
-						</button>
-					</box>
-				</centerbox>
-
-				{#if !folderExists || items.length === 0}
-					<box class="dock-stack-empty" orientation="vertical" spacing={4} halign="fill">
-						<MatIcon name="folder_open" size={22} class="shell-muted" />
-						<label class="shell-pop-sub" halign="center">
-							{folderExists ? 'Folder is empty' : 'Folder not found'}
-						</label>
-					</box>
-				{:else}
-					<scrolledwindow
-						max-content-height={310}
-						propagate-natural-height={true}
-						vscrollbar-policy="automatic"
-						hscrollbar-policy="never"
-					>
-						<box orientation="vertical" spacing={3}>
-							{#each items as it (it.path)}
-								{@const meta = [formatRelTime(it.mtimeMs), formatBytes(it.size)]
-									.filter(Boolean)
-									.join(' · ')}
-								<box
-									class="dock-stack-row"
-									spacing={6}
-									valign="center"
-									tooltip={`Drag ${it.name} to another app`}
-									{@attach getRowDragSource(it.path, it.isDir)}
-								>
-									<box
-										class="dock-stack-thumb-drag"
-										width-request={30}
-										height-request={30}
-										overflow="hidden"
-										valign="center"
-									>
-										{#if it.isImage}
-											<CoverImage
-												file={it.path}
-												width={30}
-												height={30}
-												radius={6}
-												label={it.name}
-											/>
-										{:else}
-											<box
-												class="dock-stack-item-icon"
-												width-request={30}
-												height-request={30}
-												hexpand={false}
-												vexpand={false}
-												halign="center"
-												valign="center"
-											>
-												<MatIcon
-													name={it.isDir ? 'folder' : 'description'}
-													size={16}
-													center
-													class={it.isDir ? 'shell-primary-icon' : 'shell-muted'}
-												/>
-											</box>
-										{/if}
-									</box>
-									<button
-										class="dock-stack-open-btn"
-										hexpand
-										focusable
-										aria-label={`Open ${it.name}`}
-										tooltip={`${it.name} · Click to open, drag thumbnail to share`}
-										onclick={() => {
-											setOpen(false);
-											void openUriInAppScope(`file://${it.path}`);
-										}}
-									>
-										<box orientation="vertical" spacing={0} hexpand valign="center">
-												<label
-													class="dock-stack-item-name"
-													xalign={0}
-													ellipsize="end"
-													max-width-chars={21}
-												>
-													{it.name}
-												</label>
-												{#if meta}
-													<label class="shell-pop-sub shell-num" xalign={0}>{meta}</label>
-												{/if}
-											</box>
-									</button>
-
-									<button
-										class="dock-stack-act-btn"
-										width-request={26}
-										height-request={26}
-										hexpand={false}
-										vexpand={false}
-										focusable
-										aria-label={`Copy path for ${it.name}`}
-										tooltip="Copy path"
-										onclick={() => copyItemPath(it.path)}
-									>
-										<MatIcon
-											name={copiedPath === it.path ? 'check' : 'content_copy'}
-											size={13}
-											center
-											class={copiedPath === it.path ? 'shell-primary-icon' : 'shell-muted'}
-										/>
-									</button>
-									<button
-										class="dock-stack-act-btn danger"
-										width-request={26}
-										height-request={26}
-										hexpand={false}
-										vexpand={false}
-										focusable
-										aria-label={`Move ${it.name} to Trash`}
-										tooltip="Move to Trash"
-										onclick={() => void trashItem(it.path)}
-									>
-										<MatIcon name="delete" size={13} center />
-									</button>
-								</box>
-							{/each}
-						</box>
-					</scrolledwindow>
-				{/if}
-			</box>
-		</window>
-	{/if}
-
 	<button
 		class="dock-item dock-stack-btn"
 		class:active={isOpen}
+		class:dock-recents-bounce={bounceActive}
 		hexpand
 		vexpand
 		focusable
-		aria-label={totalCount > 0 ? `${folderTitle} stack (${totalCount} items)` : `${folderTitle} stack (empty)`}
-		onclick={() => setOpen(!isOpen)}
+		aria-label={badgeCount > 0 ? `${stackTitle} (${badgeCount} recent)` : stackTitle}
+		onclick={() => {
+			unseenCount = 0;
+			onOpenChange?.(!isOpen, btnRef);
+		}}
 		onpointerenter={() => onHoverEnter?.()}
 		onpointerleave={() => onHoverLeave?.()}
 		{@attach attachButton}
+		{@attach attachOwnBtnRef}
 		{@attach attachDrop}
 	>
 		<box
@@ -538,18 +307,46 @@
 						>
 							<image
 								class="dock-icon-img"
-								icon-name={folderIconName}
+								icon-name={iconName}
 								pixel-size={iconSize}
 							/>
-							{#if totalCount > 0}
-								<label
+							{#if activeDownloads > 0}
+								<overlay
 									type="overlay"
-									class="dock-stack-count-badge shell-num"
+									class="dock-recents-dl-badge"
+									width-request={20}
+									height-request={20}
 									halign="end"
 									valign="start"
 									can-target={false}
 								>
-									{totalCount > 99 ? '99+' : String(totalCount)}
+									<image
+										class="dock-recents-dl-ring"
+										file={downloadRingSvg}
+										pixel-size={20}
+										can-target={false}
+									/>
+									<image
+										type="overlay"
+										class="dock-recents-dl-arrow"
+										icon-name="folder-download-symbolic"
+										pixel-size={11}
+										halign="center"
+										valign="center"
+										can-target={false}
+									/>
+								</overlay>
+							{:else if badgeCount > 0}
+								<label
+									type="overlay"
+									class="dock-stack-count-badge shell-num"
+									class:dock-recents-unseen={unseenCount > 0}
+									class:dock-recents-pulse={bounceActive}
+									halign="end"
+									valign="start"
+									can-target={false}
+								>
+									{badgeLabel}
 								</label>
 							{/if}
 						</overlay>

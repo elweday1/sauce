@@ -17,7 +17,9 @@ export interface NativeDropPayload {
 	files: string[];
 	/** Raw string text (when text or URI list is dropped). */
 	text: string | null;
-	/** Underlying GJS value from `Gtk.DropTarget`. */
+	/** Optional HTML fragment (when `readHtml: true` and the sender offers `text/html`). */
+	html?: string | null;
+	/** Underlying GJS value from `Gtk.DropTarget` or `Gdk.Drop`. */
 	raw: unknown;
 }
 
@@ -28,6 +30,8 @@ export interface NativeDropTargetOptions {
 	action?: NativeDragAction;
 	/** CSS class toggled while a valid OS drag hovers over the widget (default `'dnd-drop-over'`). */
 	hoverClass?: string;
+	/** Use `Gtk.DropTargetAsync` to also read `text/html` (e.g. real `<img src>` from browser drags). */
+	readHtml?: boolean;
 	onEnter?: (x: number, y: number) => void;
 	onMotion?: (x: number, y: number) => void;
 	onLeave?: () => void;
@@ -123,6 +127,210 @@ function decodeDropValue(value: any): NativeDropPayload {
 	return { files, text, raw: value };
 }
 
+function decodeMimeBytes(bytes: Uint8Array): string {
+	if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
+		// UTF-16LE BOM (common in Chromium/Electron text/html drag offers).
+		let out = '';
+		for (let i = 2; i + 1 < bytes.length; i += 2) {
+			const code = bytes[i] | (bytes[i + 1] << 8);
+			if (code === 0) continue;
+			out += String.fromCharCode(code);
+		}
+		return out;
+	}
+	try {
+		return new TextDecoder('utf-8').decode(bytes);
+	} catch {
+		let out = '';
+		for (let i = 0; i < bytes.length; i += 1) {
+			const ch = bytes[i];
+			if (ch !== 0) out += String.fromCharCode(ch);
+		}
+		return out;
+	}
+}
+
+function readDropMimeAsync(
+	drop: any,
+	mimeTypes: string[],
+	Gio: any,
+	GLib: any
+): Promise<string | null> {
+	return new Promise((resolve) => {
+		try {
+			drop.read_async(
+				mimeTypes,
+				GLib?.PRIORITY_DEFAULT ?? 0,
+				null,
+				(_source: any, res: any) => {
+					let stream: any = null;
+					try {
+						const out = drop.read_finish(res);
+						stream = Array.isArray(out) ? out[0] : out;
+					} catch {
+						resolve(null);
+						return;
+					}
+					if (!stream) {
+						resolve(null);
+						return;
+					}
+					const chunks: Uint8Array[] = [];
+					let total = 0;
+					const MAX_BYTES = 512 * 1024;
+					const readNext = () => {
+						stream.read_bytes_async(
+							16384,
+							GLib?.PRIORITY_DEFAULT ?? 0,
+							null,
+							(_s: any, r2: any) => {
+								try {
+									const gbytes = stream.read_bytes_finish(r2);
+									const arr: Uint8Array | null = gbytes?.get_data?.() ?? null;
+									if (arr && arr.length > 0 && total < MAX_BYTES) {
+										chunks.push(arr);
+										total += arr.length;
+										readNext();
+										return;
+									}
+								} catch {
+									// finish with collected bytes
+								}
+								try {
+									stream.close(null);
+								} catch {
+									// ignore
+								}
+								if (total === 0) {
+									resolve(null);
+									return;
+								}
+								const merged = new Uint8Array(total);
+								let off = 0;
+								for (const c of chunks) {
+									merged.set(c, off);
+									off += c.length;
+								}
+								resolve(decodeMimeBytes(merged));
+							}
+						);
+					};
+					void Gio;
+					readNext();
+				}
+			);
+		} catch {
+			resolve(null);
+		}
+	});
+}
+
+function attachAsyncDropTarget(
+	widget: any,
+	options: NativeDropTargetOptions,
+	hoverClass: string,
+	action: number,
+	accept: readonly ('files' | 'text')[],
+	Gtk: any,
+	Gdk: any,
+	Gio: any
+) {
+	const GLib = getGI('GLib', '2.0');
+	const mimes: string[] = [];
+	if (accept.includes('files')) mimes.push('text/uri-list');
+	if (accept.includes('text')) {
+		mimes.push('text/html', 'text/plain;charset=utf-8', 'text/plain');
+	}
+	const formats = Gdk.ContentFormats.new(mimes);
+	const target = Gtk.DropTargetAsync.new(formats, action);
+	const scope = new SignalScope();
+
+	const pickAction = (drop: any): number => {
+		const offered = Number(drop?.get_actions?.() ?? 0);
+		const compat = offered & action;
+		if (compat & Gdk.DragAction.COPY) return Gdk.DragAction.COPY;
+		if (compat & Gdk.DragAction.MOVE) return Gdk.DragAction.MOVE;
+		if (compat & Gdk.DragAction.LINK) return Gdk.DragAction.LINK;
+		return 0;
+	};
+
+	scope.connect(target, 'drag-enter', (_t: any, drop: any, x: number, y: number) => {
+		if (hoverClass) widget.add_css_class?.(hoverClass);
+		options.onEnter?.(x, y);
+		return pickAction(drop);
+	});
+
+	scope.connect(target, 'drag-motion', (_t: any, drop: any, x: number, y: number) => {
+		options.onMotion?.(x, y);
+		return pickAction(drop);
+	});
+
+	scope.connect(target, 'drag-leave', () => {
+		if (hoverClass) widget.remove_css_class?.(hoverClass);
+		options.onLeave?.();
+	});
+
+	scope.connect(target, 'drop', (_t: any, drop: any, x: number, y: number) => {
+		if (hoverClass) widget.remove_css_class?.(hoverClass);
+		const chosen = pickAction(drop);
+		const offered = drop?.get_formats?.();
+		const hasMime = (m: string) => Boolean(offered?.contain_mime_type?.(m));
+
+		void (async () => {
+			const files: string[] = [];
+			let text: string | null = null;
+			let html: string | null = null;
+
+			if (accept.includes('files') && hasMime('text/uri-list')) {
+				const uriRaw = await readDropMimeAsync(drop, ['text/uri-list'], Gio, GLib);
+				if (uriRaw) {
+					for (const line of uriRaw.split(/\r?\n/)) {
+						const t = line.trim();
+						if (!t || t.startsWith('#')) continue;
+						if (/^file:\/\//i.test(t)) {
+							try {
+								files.push(decodeURIComponent(t.replace(/^file:\/\//i, '')));
+							} catch {
+								files.push(t.replace(/^file:\/\//i, ''));
+							}
+						} else if (t.startsWith('/')) {
+							files.push(t);
+						} else if (!text) {
+							text = t;
+						}
+					}
+				}
+			}
+
+			if (accept.includes('text') && hasMime('text/html')) {
+				html = await readDropMimeAsync(drop, ['text/html'], Gio, GLib);
+			}
+
+			if (accept.includes('text') && (hasMime('text/plain;charset=utf-8') || hasMime('text/plain'))) {
+				const plainMimes = ['text/plain;charset=utf-8', 'text/plain'].filter(hasMime);
+				const plain = await readDropMimeAsync(drop, plainMimes, Gio, GLib);
+				if (plain && plain.trim()) text = plain;
+			}
+
+			const accepted = options.onDrop({ files, text, html, raw: drop }, x, y) !== false;
+			try {
+				drop.finish(accepted ? chosen || Gdk.DragAction.COPY : 0);
+			} catch {
+				// ignore
+			}
+		})();
+
+		return true;
+	});
+
+	widget.add_controller(target);
+	scope.add(() => {
+		if (hoverClass) widget.remove_css_class?.(hoverClass);
+		safeRemoveController(widget, target);
+	});
+	return () => scope.dispose();
+}
+
 /**
  * Svelte 5 `{@attach}` that turns any GTK4 widget into a native OS drop target
  * (accepting files from file managers, text from browsers/editors, etc.).
@@ -139,6 +347,9 @@ export function nativeDropTarget(options: NativeDropTargetOptions): GtkAttachmen
 		if (!Gtk?.DropTarget || !Gdk) return;
 
 		const action = resolveGdkAction(Gdk, options.action ?? 'copy');
+		if (options.readHtml && Gtk.DropTargetAsync && Gdk.ContentFormats) {
+			return attachAsyncDropTarget(widget, options, hoverClass, action, accept, Gtk, Gdk, Gio);
+		}
 		const gtypes: any[] = [];
 		if (accept.includes('files')) {
 			if (Gdk.FileList?.$gtype) gtypes.push(Gdk.FileList.$gtype);

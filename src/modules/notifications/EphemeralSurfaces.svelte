@@ -13,6 +13,7 @@
 	import { announce, focusTrap, shortcut } from '#ui/a11y';
 	import { nativeDragSource } from '#ui/gestures';
 	import { getImageSize, loadImage, releaseImage, type ImageHandle } from '#ui/image';
+	import { onFrame } from '#ui/motion';
 	import { setWidgetCursor, setup, SignalScope } from '#ui/surface';
 	import { blurTarget, liquidMeterBar } from '#ui/theme';
 	import {
@@ -133,11 +134,62 @@
 	let cardExiting = $state(false);
 	let cardDragging = false;
 
+	let cardExitRafStop: (() => void) | null = null;
+	let cardExitStartMs = 0;
+	let cardMarginRight = $state(18);
+	let cardMarginBottom = $state(18);
+
+	function stopCardExitGlide(): void {
+		cardExitRafStop?.();
+		cardExitRafStop = null;
+	}
+
+	function resetCardMargins(): void {
+		stopCardExitGlide();
+		cardMarginRight = 18;
+		cardMarginBottom = 18;
+	}
+
+	function startCardExitGlide(): void {
+		stopCardExitGlide();
+		if (!cardWin || !ephemeralStore.recentsOrigin?.rect) return;
+		const win = cardWin;
+		const target = ephemeralStore.recentsOrigin.rect;
+		const monGeo = typeof monitor?.get_geometry === 'function' ? monitor.get_geometry() : null;
+		const monW = Number(monGeo?.width ?? 0) || 1706;
+		const cardWVal = Number(win.get_width?.() ?? 0) || 320;
+		const startRight = 18;
+		const startCenterX = monW - startRight - cardWVal / 2;
+		const targetCenterX = target.x + target.width / 2;
+		const deltaRight = Math.max(0, Math.min(monW - cardWVal - 24, startCenterX - targetCenterX));
+		if (deltaRight < 24) return;
+
+		const durationMs = 230;
+		cardExitStartMs = Date.now();
+		cardExitRafStop = onFrame(win, () => {
+			if (!cardWin || !cardExiting) {
+				cardExitRafStop = null;
+				return false;
+			}
+			const t = Math.min(1, (Date.now() - cardExitStartMs) / durationMs);
+			// Cubic ease-in-out glide straight toward the Recents dock icon.
+			const eased = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+			cardMarginRight = Math.round(startRight + deltaRight * eased);
+			cardMarginBottom = Math.round(18 + 6 * Math.sin(t * Math.PI));
+			if (t >= 1) {
+				cardExitRafStop = null;
+				return false;
+			}
+			return true;
+		});
+	}
+
 	const cardTransition = createModalTransition(
 		{
 			getOpen: () => Boolean(ephemeralStore.card),
 			setWindowVisible: (v) => {
 				cardMounted = v;
+				if (!v) resetCardMargins();
 			},
 			getWindowVisible: () => cardMounted,
 			setEntered: (v) => {
@@ -145,20 +197,24 @@
 			},
 			setClosing: (v) => {
 				cardExiting = v;
+				if (v) startCardExitGlide();
+				else resetCardMargins();
 			},
 			getClosing: () => cardExiting
 		},
 		{
 			enterDurationMs: 200,
-			exitDurationMs: 185,
+			exitDurationMs: 240,
 			spring: {
 				fromY: 20,
-				exitY: 14,
+				exitX: -12,
+				exitY: 12,
 				enterDurationSec: 0.34,
 				enterBounce: 0.24,
-				exitDurationSec: 0.18
+				exitDurationSec: 0.23
 			},
 			onHidden: () => {
+				stopCardExitGlide();
 				if (!ephemeralStore.card) renderedCard = null;
 			}
 		}
@@ -679,8 +735,8 @@
 		namespace="shell-capture-thumb"
 		layer="overlay"
 		anchor="bottom right"
-		layer-margin-bottom={18}
-		layer-margin-right={18}
+		layer-margin-bottom={cardMarginBottom}
+		layer-margin-right={cardMarginRight}
 		exclusivity="ignore"
 		keymode="none"
 		resizable={false}
@@ -741,24 +797,73 @@
 							</label>
 						{/if}
 					</box>
-					<button
-						type="end"
-						class="ui-card-close"
-						width-request={24}
-						height-request={24}
-						hexpand={false}
-						vexpand={false}
-						valign="center"
-						focusable
-						aria-label="Dismiss preview card"
-						tooltip="Dismiss"
-						onclick={() => ephemeralStore.dismissCard()}
-					>
-						<box hexpand vexpand halign="center" valign="center">
-							<MatIcon name="close" size={14} />
-						</box>
-					</button>
+					<box type="end" spacing={2} valign="center">
+						{#if card.persistent}
+							<button
+								class="ui-card-close"
+								width-request={24}
+								height-request={24}
+								hexpand={false}
+								vexpand={false}
+								valign="center"
+								focusable
+								aria-label="Shelve to Recents"
+								tooltip="Shelve to Recents"
+								onclick={() => ephemeralStore.shelveCard()}
+							>
+								<box hexpand vexpand halign="center" valign="center">
+									<MatIcon name="south_west" size={14} />
+								</box>
+							</button>
+						{:else}
+							<button
+								class={['ui-card-close', { active: ephemeralStore.cardPinned }]}
+								width-request={24}
+								height-request={24}
+								hexpand={false}
+								vexpand={false}
+								valign="center"
+								focusable
+								aria-label={ephemeralStore.cardPinned ? 'Unpin preview card' : 'Pin preview card'}
+								tooltip={ephemeralStore.cardPinned ? 'Unpin' : 'Keep open'}
+								onclick={() => ephemeralStore.toggleCardPinned()}
+							>
+								<box hexpand vexpand halign="center" valign="center">
+									<MatIcon name="keep" size={13} filled={ephemeralStore.cardPinned} />
+								</box>
+							</button>
+							<button
+								class="ui-card-close"
+								width-request={24}
+								height-request={24}
+								hexpand={false}
+								vexpand={false}
+								valign="center"
+								focusable
+								aria-label="Dismiss preview card"
+								tooltip="Dismiss"
+								onclick={() => ephemeralStore.dismissCard()}
+							>
+								<box hexpand vexpand halign="center" valign="center">
+									<MatIcon name="close" size={14} />
+								</box>
+							</button>
+						{/if}
+					</box>
 				</centerbox>
+
+				{#if typeof card.progress === 'number'}
+					<box class="ui-card-progress-track" hexpand overflow="hidden">
+						{#if card.progress < 0}
+							<box class="ui-card-progress-indeterminate" hexpand />
+						{:else}
+							<box
+								class="ui-card-progress-fill"
+								width-request={Math.max(4, Math.round(Math.max(0, Math.min(1, card.progress)) * cardInnerW))}
+							/>
+						{/if}
+					</box>
+				{/if}
 
 				{#if card.media?.path}
 					{@const mediaPath = card.media.path}

@@ -1069,7 +1069,45 @@ window.shell-visual-flash-window {
 
 .ui-card.exiting {
 	opacity: 0;
-	transition: opacity calc(185ms * var(--shell-anim-scale)) var(--shell-ease-exit);
+	transform: scale(0.28);
+	transition:
+		opacity calc(220ms * var(--shell-anim-scale)) var(--shell-ease-exit),
+		transform calc(230ms * var(--shell-anim-scale)) cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+button.ui-card-close.active {
+	background-color: var(--shell-primary-soft);
+	color: var(--shell-primary);
+}
+
+.ui-card-progress-track {
+	min-height: 3px;
+	border-radius: 999px;
+	background-color: var(--shell-well-bg);
+}
+
+.ui-card-progress-fill {
+	min-height: 3px;
+	border-radius: 999px;
+	background-color: var(--shell-primary);
+	transition: width 160ms ease;
+}
+
+@keyframes ui-card-progress-slide {
+	0% {
+		transform: translateX(-96px);
+	}
+	100% {
+		transform: translateX(260px);
+	}
+}
+
+.ui-card-progress-indeterminate {
+	min-height: 3px;
+	min-width: 96px;
+	border-radius: 999px;
+	background-color: var(--shell-primary);
+	animation: ui-card-progress-slide 1100ms ease-in-out infinite;
 }
 
 .np-prompt-pad .np-card {

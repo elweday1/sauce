@@ -63,12 +63,21 @@ export interface PreviewPayload extends Record<string, unknown> {
 	readonly detail?: string;
 	readonly statusNote?: string;
 	readonly durationMs?: number;
+	/** Progress fraction in `[0, 1]`, or `-1` for indeterminate while active. */
+	readonly progress?: number;
+	/** Keeps the card open without auto-dismissing (e.g. active download/recording). */
+	readonly persistent?: boolean;
+	/** Shows the Shelve button to tuck the card into the Recents dock stack. */
+	readonly shelvable?: boolean;
+	/** Lifecycle hint for the card's icon/accent styling. */
+	readonly status?: 'active' | 'done' | 'error';
 	readonly media?: {
 		readonly path: string;
 		readonly draggable?: boolean;
 		readonly tooltip?: string;
 	};
 	readonly actions?: readonly PreviewAction[];
+	readonly onShelve?: () => void;
 	readonly onDismiss?: () => void;
 }
 
@@ -179,6 +188,11 @@ class EphemeralSurfaceStore {
 	// 3. Draggable preview card (screenshots, downloads, removable drives)
 	card = $state<PreviewPayload | null>(null);
 	cardHovered = $state(false);
+	cardPinned = $state(false);
+	recentsOrigin = $state<{
+		output: string | null;
+		rect: { x: number; y: number; width: number; height: number };
+	} | null>(null);
 
 	// 4. Persistent exclusive-keyboard prompt modal (Polkit auth, Bluetooth PIN; never saved to history)
 	prompt = $state<PromptPayload | null>(null);
@@ -377,6 +391,29 @@ class EphemeralSurfaceStore {
 			}),
 			ctx.on<PreviewPayload>('preview', (_data, ev) => this.#attachPreviewHandle(ev)),
 			ctx.on<PromptPayload>('prompt', (_data, ev) => this.#attachPromptHandle(ev)),
+			ctx.on('preview:shelved-request', () => {
+				this.#emitShelvedList();
+			}),
+			ctx.on<{ id?: string }>('preview:unshelve', (data) => {
+				const id = typeof data?.id === 'string' ? data.id.trim() : '';
+				if (!id || !this.#shelvedCardIds.has(id)) return;
+				const handle = this.#shelvedHandles.get(id);
+				this.#shelvedCardIds.delete(id);
+				this.#shelvedHandles.delete(id);
+				this.#shelvedData.delete(id);
+				this.#emitShelvedList();
+				if (handle && !handle.disposed) {
+					this.#attachPreviewHandle(handle);
+				}
+			}),
+			ctx.on<{
+				output?: string | null;
+				rect?: { x: number; y: number; width: number; height: number };
+			}>('dock:recents-origin', (data) => {
+				if (data?.rect && Number.isFinite(data.rect.x) && Number.isFinite(data.rect.y)) {
+					this.recentsOrigin = { output: data.output ?? null, rect: data.rect };
+				}
+			}),
 
 			// Backwards-compatible legacy aliases for external scripts / IPC
 			ctx.on('osd:show', (payload) => {
@@ -602,7 +639,63 @@ class EphemeralSurfaceStore {
 		return { ...raw, id: raw.id || ev.id, media, actions };
 	}
 
+	// Track active card IDs tucked into Recents so progress ticks don't pop them back open.
+	#shelvedCardIds = new Set<string>();
+	#shelvedHandles = new Map<string, EventHandle<PreviewPayload>>();
+	#shelvedData = new Map<string, PreviewPayload>();
+
+	#emitShelvedList(): void {
+		const list = [...this.#shelvedData.values()];
+		this.ctx?.emit('preview:shelved', {
+			items: list.map((it) => ({
+				id: it.id ?? '',
+				title: it.title,
+				detail: it.detail ?? '',
+				statusNote: it.statusNote ?? '',
+				icon: typeof it.icon === 'string' ? it.icon : 'downloading',
+				progress: typeof it.progress === 'number' ? it.progress : -1,
+				actions: it.actions ?? []
+			}))
+		});
+	}
+
 	#attachPreviewHandle(ev: EventHandle<PreviewPayload>): void {
+		const incomingId = typeof ev.data?.id === 'string' ? ev.data.id.trim() : '';
+		if (incomingId && this.#shelvedCardIds.has(incomingId)) {
+			if (ev.data?.status === 'done' || ev.data?.status === 'error') {
+				this.#shelvedCardIds.delete(incomingId);
+				this.#shelvedHandles.delete(incomingId);
+				this.#shelvedData.delete(incomingId);
+				this.#emitShelvedList();
+			} else {
+				// Stay tucked in Recents while still active, syncing live progress.
+				this.#shelvedHandles.set(incomingId, ev);
+				this.#shelvedData.set(incomingId, this.#normalizePreviewData(ev, ev.data));
+				this.#emitShelvedList();
+				ev.onUpdate((data) => {
+					if (data?.status === 'done' || data?.status === 'error') {
+						this.#shelvedCardIds.delete(incomingId);
+						this.#shelvedHandles.delete(incomingId);
+						this.#shelvedData.delete(incomingId);
+						this.#emitShelvedList();
+						this.#attachPreviewHandle(ev);
+					} else if (this.#shelvedCardIds.has(incomingId)) {
+						this.#shelvedData.set(incomingId, this.#normalizePreviewData(ev, data));
+						this.#emitShelvedList();
+					}
+				});
+				ev.onDispose(() => {
+					if (this.#shelvedHandles.get(incomingId) === ev) {
+						this.#shelvedCardIds.delete(incomingId);
+						this.#shelvedHandles.delete(incomingId);
+						this.#shelvedData.delete(incomingId);
+						this.#emitShelvedList();
+					}
+				});
+				return;
+			}
+		}
+
 		const prev = this.#activePreviewHandle;
 		if (prev && prev !== ev && !prev.disposed) {
 			prev.dispose('superseded');
@@ -613,12 +706,21 @@ class EphemeralSurfaceStore {
 			this.#cardTimer = null;
 		}
 		this.cardHovered = false;
+		this.cardPinned = false;
 		this.card = this.#normalizePreviewData(ev, ev.data);
 		this.#armCardTimer();
 
 		ev.onUpdate((data) => {
 			if (this.#activePreviewHandle === ev) {
 				this.card = this.#normalizePreviewData(ev, data);
+				if (this.card.persistent) {
+					if (this.#cardTimer !== null) {
+						clearTimeout(this.#cardTimer);
+						this.#cardTimer = null;
+					}
+				} else {
+					this.#armCardTimer();
+				}
 			}
 		});
 		ev.onDispose(() => {
@@ -649,11 +751,50 @@ class EphemeralSurfaceStore {
 		const prev = this.card;
 		this.card = null;
 		this.cardHovered = false;
+		this.cardPinned = false;
 		try {
 			prev?.onDismiss?.();
 		} catch {
 			// ignore
 		}
+	}
+
+	toggleCardPinned(): void {
+		this.cardPinned = !this.cardPinned;
+		if (this.cardPinned) {
+			if (this.#cardTimer !== null) {
+				clearTimeout(this.#cardTimer);
+				this.#cardTimer = null;
+			}
+		} else {
+			this.#armCardTimer();
+		}
+	}
+
+	shelveCard(): void {
+		const prev = this.card;
+		const prevId = typeof prev?.id === 'string' ? prev.id.trim() : '';
+		if (prevId && prev?.status === 'active') {
+			this.#shelvedCardIds.add(prevId);
+			if (this.#activePreviewHandle) {
+				this.#shelvedHandles.set(prevId, this.#activePreviewHandle);
+			}
+			this.#shelvedData.set(prevId, prev);
+			this.#emitShelvedList();
+		}
+		try {
+			prev?.onShelve?.();
+		} catch {
+			// ignore
+		}
+		const handle = this.#activePreviewHandle;
+		this.#activePreviewHandle = null;
+		this.#clearCardVisual();
+		if (prevId && this.#shelvedCardIds.has(prevId)) {
+			// Keep handle alive so updates continue feeding Recents until completion.
+			return;
+		}
+		if (handle && !handle.disposed) handle.dispose('dismissed');
 	}
 
 	dismissCard(): void {
@@ -664,12 +805,12 @@ class EphemeralSurfaceStore {
 	}
 
 	#armCardTimer(): void {
-		if (!this.card || this.cardHovered) return;
+		if (!this.card || this.cardHovered || this.card.persistent || this.cardPinned) return;
 		if (this.#cardTimer !== null) clearTimeout(this.#cardTimer);
 		const dur = Math.max(1500, this.card.durationMs ?? 5500);
 		this.#cardTimer = setTimeout(() => {
 			this.#cardTimer = null;
-			if (!this.cardHovered) this.dismissCard();
+			if (!this.cardHovered && !this.card?.persistent && !this.cardPinned) this.dismissCard();
 		}, dur);
 	}
 

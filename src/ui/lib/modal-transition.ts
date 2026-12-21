@@ -35,6 +35,8 @@ export interface ModalSpringOptions {
 	exitX?: number;
 	/** Target vertical offset in logical px during exit (default `10`). */
 	exitY?: number;
+	/** Optional dynamic exit offset callback evaluated right when exit begins. */
+	getExitOffset?: () => { x: number; y: number } | null;
 	/** Perceptual spring duration in seconds for enter (default `0.32`). */
 	enterDurationSec?: number;
 	/** Perceptual bounce for enter spring in `[-1, 1]` (default `0.22`). */
@@ -88,6 +90,7 @@ export function createModalTransition(
 				fromY: (typeof rawSpring === 'object' ? rawSpring.fromY : undefined) ?? 16,
 				exitX: (typeof rawSpring === 'object' ? rawSpring.exitX : undefined) ?? 0,
 				exitY: (typeof rawSpring === 'object' ? rawSpring.exitY : undefined) ?? 10,
+				getExitOffset: typeof rawSpring === 'object' ? rawSpring.getExitOffset : undefined,
 				enterDurationSec:
 					(typeof rawSpring === 'object' ? rawSpring.enterDurationSec : undefined) ?? 0.32,
 				enterBounce: (typeof rawSpring === 'object' ? rawSpring.enterBounce : undefined) ?? 0.22,
@@ -340,7 +343,12 @@ export function createModalTransition(
 				callbacks.setEntered(false);
 				callbacks.setClosing(true);
 				if (springCfg) {
-					driveSpring(springCfg.exitX, springCfg.exitY, true);
+					const dynExit = springCfg.getExitOffset?.();
+					driveSpring(
+						dynExit ? dynExit.x : springCfg.exitX,
+						dynExit ? dynExit.y : springCfg.exitY,
+						true
+					);
 				}
 				if (alphaDriver) {
 					// Smooth GPU-synchronized surface + m3-glass.glsl fade via wp_alpha_modifier_v1

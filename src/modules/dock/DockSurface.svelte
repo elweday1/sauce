@@ -81,6 +81,8 @@
 		pruneRecordKeys
 	} from './dock-geometry.ts';
 	import DockFolderStack from './DockFolderStack.svelte';
+	import DockFolderStackWindow from './DockFolderStackWindow.svelte';
+	import { dispatchTrashDrop } from './dock-drop-actions.ts';
 	import { MagneticDockWave } from './magnetic-wave.ts';
 
 	interface DockMonitorTarget {
@@ -142,6 +144,38 @@
 	let focusedByMonitor = $state<Record<string, boolean>>({});
 	let menuOpenByMonitor = $state<Record<string, boolean>>({});
 	let stackOpenByMonitor = $state<Record<string, string | null>>({});
+	let shelvedPreviews = $state<
+		Array<{
+			id: string;
+			title: string;
+			detail: string;
+			statusNote: string;
+			icon: string;
+			progress: number;
+			actions: ReadonlyArray<{ id: string; label: string; icon?: string; onActivate: () => void | Promise<void> }>;
+		}>
+	>([]);
+	$effect(() => {
+		const modCtx = ctx;
+		if (!modCtx?.on) return;
+		const off = modCtx.on<{ items?: typeof shelvedPreviews }>('preview:shelved', (data) => {
+			shelvedPreviews = Array.isArray(data?.items) ? data.items : [];
+		});
+		modCtx.emit?.('preview:shelved-request', {});
+		return () => off();
+	});
+	let stackAnchorByMonitor = $state<
+		Record<
+			string,
+			{
+				anchor: string;
+				marginLeft: number;
+				marginRight: number;
+				marginTop: number;
+				marginBottom: number;
+			} | null
+		>
+	>({});
 	let externalDragByMonitor = $state<Record<string, boolean>>({});
 	let draggingKeyByMonitor = $state<Record<string, string | null>>({});
 	let dragOffByMonitor = $state<Record<string, boolean>>({});
@@ -1084,8 +1118,12 @@
 	const trashMenus = new Map<string, ContextMenuApi>();
 
 	function getTrashFilesDir(): string | null {
-		const dataDir = paths.data;
-		return dataDir ? `${dataDir}/Trash/files` : null;
+		try {
+			const p = typeof paths.data === 'function' ? paths.data('Trash', 'files') : String(paths.data ?? '');
+			return p ? (p.endsWith('Trash/files') ? p : `${p}/Trash/files`) : null;
+		} catch {
+			return null;
+		}
 	}
 
 	async function recountTrash(): Promise<void> {
@@ -1277,6 +1315,11 @@
 			return null;
 		}
 		if (hoveredKey === '__trash__') return 'Trash';
+		if (hoveredKey === '__stack__:__recents__') {
+			return cfg.folderStacks.length === 1
+				? getFolderStackLabel(cfg.folderStacks[0])
+				: 'Recents';
+		}
 		if (hoveredKey.startsWith('__stack__:')) {
 			return getFolderStackLabel(hoveredKey.slice('__stack__:'.length));
 		}
@@ -1309,6 +1352,191 @@
 		} catch {
 			// ignore
 		}
+	}
+
+	let activeDownloadPreview: any = null;
+
+	function showDownloadPreviewStart(info: { urlCount: number; destDir: string; firstUrl?: string }): void {
+		const folderName = info.destDir.slice(info.destDir.lastIndexOf('/') + 1) || 'Downloads';
+		const label =
+			info.urlCount === 1 ? `Downloading to ${folderName}…` : `Downloading ${info.urlCount} files…`;
+		const handle = ctx?.emit('preview', {
+			id: 'recents-download',
+			source: 'dock-recents',
+			icon: 'downloading',
+			title: label,
+			detail: info.firstUrl ?? '',
+			status: 'active',
+			progress: -1,
+			persistent: true,
+			shelvable: true
+		});
+		if (handle) activeDownloadPreview = handle;
+	}
+
+	function showDownloadPreviewResult(result: {
+		handled: boolean;
+		summary?: string;
+		tone?: 'default' | 'error';
+		savedPaths?: string[];
+		destDir?: string;
+		isHtmlOnly?: boolean;
+	}): void {
+		const savedPath = result.savedPaths?.[0];
+		const folderDir = result.destDir ?? '';
+		const fileName = savedPath ? savedPath.slice(savedPath.lastIndexOf('/') + 1) : '';
+		const payload: Record<string, unknown> =
+			result.tone === 'error'
+				? {
+						id: 'recents-download',
+						source: 'dock-recents',
+						icon: 'error',
+						title: 'Download failed',
+						detail: result.summary ?? 'Could not save dropped item',
+						status: 'error',
+						persistent: false,
+						durationMs: 4200
+					}
+				: {
+						id: 'recents-download',
+						source: 'dock-recents',
+						icon: result.isHtmlOnly ? 'language' : 'download_done',
+						title: result.isHtmlOnly ? 'Saved webpage' : fileName || 'Downloaded',
+						detail: result.summary ?? fileName,
+						status: 'done',
+						persistent: false,
+						shelvable: true,
+						durationMs: 5500,
+						...(savedPath
+							? {
+									media: {
+										path: savedPath,
+										draggable: true,
+										tooltip: 'Drag into any app'
+									},
+									actions: [
+										{
+											id: 'open-file',
+											label: 'Open',
+											primary: true,
+											onActivate: () => void openUriInAppScope(`file://${savedPath}`)
+										},
+										...(folderDir
+											? [
+													{
+														id: 'show-folder',
+														label: 'Folder',
+														onActivate: () => void openUriInAppScope(`file://${folderDir}`)
+													}
+												]
+											: [])
+									]
+								}
+							: {})
+					};
+
+		if (activeDownloadPreview && !activeDownloadPreview.disposed && typeof activeDownloadPreview.emit === 'function') {
+			activeDownloadPreview.emit(payload);
+		} else {
+			activeDownloadPreview = ctx?.emit('preview', payload) ?? null;
+		}
+	}
+
+	function computeStackWindowAnchor(
+		monKey: string,
+		stackId: string,
+		explicitBtn?: any
+	): { anchor: string; marginLeft: number; marginRight: number; marginTop: number; marginBottom: number } {
+		const POPUP_W = 320;
+		const POPUP_H_EST = 350;
+		const EDGE_PAD = 12;
+		const crossOffset = Math.max(76, cfg.margin + cfg.iconSize + 38);
+		const btn =
+			explicitBtn ??
+			itemButtonWidgets.get(
+				stackId === '__trash__' ? `${monKey}\0__trash__` : `${monKey}\0__stack__:${stackId}`
+			);
+		const win = windowWidgets.get(monKey);
+		const meta = getMonitorOutputMeta(monKey);
+		const monW = meta.width;
+		const monH = meta.height;
+
+		if (
+			btn &&
+			win &&
+			monW > 0 &&
+			monH > 0 &&
+			typeof btn.compute_bounds === 'function' &&
+			typeof win.get_width === 'function' &&
+			typeof win.get_height === 'function'
+		) {
+			try {
+				const bounds = parseBoundsResult(btn.compute_bounds(win));
+				const winWidth = Number(win.get_width() ?? 0);
+				const winHeight = Number(win.get_height() ?? 0);
+				if (bounds && winWidth > 0 && winHeight > 0 && bounds.width >= 8 && bounds.height >= 8) {
+					const rect = computeOriginRectFromBounds({
+						bounds,
+						winWidth,
+						winHeight,
+						outputWidth: monW,
+						outputHeight: monH,
+						position: cfg.position
+					});
+					if (stackId === '__recents__') {
+						ctx?.emit('dock:recents-origin', { output: meta.connector, rect });
+					}
+					if (cfg.position === 'left') {
+						const btnCenterY = rect.y + rect.height / 2;
+						const marginTop = Math.round(
+							Math.max(EDGE_PAD, Math.min(monH - POPUP_H_EST - EDGE_PAD, btnCenterY - POPUP_H_EST / 2))
+						);
+						return {
+							anchor: 'top left',
+							marginLeft: crossOffset,
+							marginRight: 0,
+							marginTop,
+							marginBottom: 0
+						};
+					}
+					if (cfg.position === 'right') {
+						const btnCenterY = rect.y + rect.height / 2;
+						const marginTop = Math.round(
+							Math.max(EDGE_PAD, Math.min(monH - POPUP_H_EST - EDGE_PAD, btnCenterY - POPUP_H_EST / 2))
+						);
+						return {
+							anchor: 'top right',
+							marginLeft: 0,
+							marginRight: crossOffset,
+							marginTop,
+							marginBottom: 0
+						};
+					}
+					// Bottom (centered horizontally on output).
+					const btnCenterX = rect.x + rect.width / 2;
+					const marginLeft = Math.round(
+						Math.max(EDGE_PAD, Math.min(monW - POPUP_W - EDGE_PAD, btnCenterX - POPUP_W / 2))
+					);
+					return {
+						anchor: 'bottom left',
+						marginLeft,
+						marginRight: 0,
+						marginTop: 0,
+						marginBottom: crossOffset
+					};
+				}
+			} catch (err) {
+				console.warn('[stack-anchor] compute failed:', err);
+			}
+		}
+
+		if (cfg.position === 'left') {
+			return { anchor: 'left bottom', marginLeft: crossOffset, marginRight: 0, marginTop: 0, marginBottom: 24 };
+		}
+		if (cfg.position === 'right') {
+			return { anchor: 'right bottom', marginLeft: 0, marginRight: crossOffset, marginTop: 0, marginBottom: 24 };
+		}
+		return { anchor: 'bottom right', marginLeft: 0, marginRight: 24, marginTop: 0, marginBottom: crossOffset };
 	}
 
 	function scheduleLabelPosition(monKey: string): void {
@@ -1920,6 +2148,45 @@
 		return fn;
 	}
 
+	const previewDropAttachments = new Map<string, UiAttachment>();
+
+	function attachPreviewDrop(monKey: string, win: DockWindowInfo): UiAttachment {
+		const cacheKey = `${monKey}\0preview\0${win.id}`;
+		const cached = previewDropAttachments.get(cacheKey);
+		if (cached) return cached;
+		const fn = nativeDropTarget({
+			accept: ['files', 'text'],
+			action: 'copy',
+			hoverClass: 'dnd-drop-over',
+			onEnter: () => {
+				setExternalDragActive(monKey, true);
+				cancelPreviewTimers(monKey);
+				cancelSpringLoad(cacheKey);
+				springLoadTimers.set(
+					cacheKey,
+					setTimeout(() => {
+						springLoadTimers.delete(cacheKey);
+						void dockStore.focusWindow(win);
+						closePreview(monKey);
+					}, 260)
+				);
+			},
+			onLeave: () => {
+				cancelSpringLoad(cacheKey);
+				setExternalDragActive(monKey, false);
+			},
+			onDrop: () => {
+				cancelSpringLoad(cacheKey);
+				setExternalDragActive(monKey, false);
+				void dockStore.focusWindow(win);
+				closePreview(monKey);
+				return false;
+			}
+		});
+		previewDropAttachments.set(cacheKey, fn);
+		return fn;
+	}
+
 	function cancelSpringLoad(cacheKey: string): void {
 		const t = springLoadTimers.get(cacheKey);
 		if (!t) return;
@@ -2039,10 +2306,15 @@
 							springLoadTimers.delete(cacheKey);
 							const latest = latestEntryByKey.get(entryKey);
 							if (!latest || latest.runningCount === 0) return;
-							const targetWin =
-								latest.windows.find((w) => w.focused) ?? latest.windows[0];
-							if (targetWin) {
-								void dockStore.focusWindow(targetWin);
+							if (latest.windows.length > 1) {
+								cancelPreviewTimers(monKey);
+								previewKeyByMonitor = { ...previewKeyByMonitor, [monKey]: entryKey };
+								requestThumbsForEntry(latest);
+							} else {
+								const targetWin = latest.windows[0];
+								if (targetWin) {
+									void dockStore.focusWindow(targetWin);
+								}
 							}
 						}, SPRING_LOAD_DELAY_MS)
 					);
@@ -2083,10 +2355,17 @@
 			},
 			onDrop: (payload) => {
 				clearExternalDragImmediately(monKey);
-				const targets = extractDropTargets(payload, false);
-				if (targets.length === 0) return false;
-				void Promise.all(targets.map((target) => trash(target))).then((results) => {
-					if (results.some(Boolean)) void recountTrash();
+				void dispatchTrashDrop(payload).then((result) => {
+					if (!result.handled) return;
+					void recountTrash();
+					if (result.summary) {
+						ctx?.emit('toast', {
+							id: 'dock-trash',
+							label: 'Trash',
+							text: result.summary,
+							icon: result.tone === 'error' ? 'error' : 'delete'
+						});
+					}
 				});
 				return true;
 			}
@@ -2318,6 +2597,7 @@
 									closePreview(monKey);
 									void dockStore.focusWindow(win);
 								}}
+								{@attach attachPreviewDrop(monKey, win)}
 							>
 								<overlay
 									class="dock-preview-frame"
@@ -2695,27 +2975,49 @@
 								accessible-role="separator"
 							/>
 							{#if cfg.showFolderStacks && cfg.folderStacks.length > 0}
-								{#each cfg.folderStacks as folderPath, sIdx (folderPath)}
-									{@const stackKey = `__stack__:${folderPath}`}
-									<DockFolderStack
-										monKey={target.key}
-										{folderPath}
-										iconSize={cfg.iconSize}
-										position={cfg.position}
-										attachButton={attachItemButton(target.key, stackKey)}
-										attachVisual={attachMagneticVisual(target.key, stackKey)}
-										onHoverEnter={() => handleStackPointerEnter(target.key, folderPath, sIdx)}
-										onHoverLeave={() => handleStackPointerLeave(target.key, folderPath)}
-										onOpenChange={(open) => {
-											if (open) {
-												stackOpenByMonitor = { ...stackOpenByMonitor, [target.key]: folderPath };
-											} else if (stackOpenByMonitor[target.key] === folderPath) {
-												stackOpenByMonitor = { ...stackOpenByMonitor, [target.key]: null };
-												queueMicrotask(() => maybeClearStickyReveal(target.key));
-											}
-										}}
-									/>
-								{/each}
+								{@const recentsId = '__recents__'}
+								{@const stackKey = `__stack__:${recentsId}`}
+								<DockFolderStack
+									monKey={target.key}
+									folderPaths={cfg.folderStacks}
+									iconSize={cfg.iconSize}
+									position={cfg.position}
+									isOpen={stackOpenByMonitor[target.key] === recentsId}
+									attachButton={attachItemButton(target.key, stackKey)}
+									attachVisual={attachMagneticVisual(target.key, stackKey)}
+									onButtonReady={(btn) => {
+										if (btn) {
+											itemButtonWidgets.set(`${target.key}\0${stackKey}`, btn);
+											const emitSoon = () => computeStackWindowAnchor(target.key, recentsId, btn);
+											queueMicrotask(emitSoon);
+											onFrame(btn, () => {
+												emitSoon();
+												return false;
+											});
+										}
+									}}
+									onDropStart={(info) => showDownloadPreviewStart(info)}
+									onDropFeedback={(result) => showDownloadPreviewResult(result)}
+									onHoverEnter={() => {
+										computeStackWindowAnchor(target.key, recentsId);
+										handleStackPointerEnter(target.key, recentsId, 0);
+									}}
+									onHoverLeave={() => handleStackPointerLeave(target.key, recentsId)}
+									onOpenChange={(open, btn) => {
+										if (open) {
+											const anchorSpec = computeStackWindowAnchor(target.key, recentsId, btn);
+											stackAnchorByMonitor = {
+												...stackAnchorByMonitor,
+												[target.key]: anchorSpec
+											};
+											stackOpenByMonitor = { ...stackOpenByMonitor, [target.key]: recentsId };
+										} else if (stackOpenByMonitor[target.key] === recentsId) {
+											stackOpenByMonitor = { ...stackOpenByMonitor, [target.key]: null };
+											stackAnchorByMonitor = { ...stackAnchorByMonitor, [target.key]: null };
+											queueMicrotask(() => maybeClearStickyReveal(target.key));
+										}
+									}}
+								/>
 							{/if}
 							<box class="dock-item-wrap" hexpand vexpand>
 								<ContextMenu
@@ -2730,11 +3032,30 @@
 
 								<button
 									class="dock-item dock-trash-btn"
+									class:active={stackOpenByMonitor[target.key] === '__trash__'}
 									hexpand
 									vexpand
 									focusable
 									aria-label={trashCount > 0 ? `Trash (${trashCount} items)` : 'Trash (empty)'}
-									onclick={() => void openUriInAppScope('trash:///')}
+									onclick={() => {
+										const trashDir = getTrashFilesDir();
+										if (!trashDir) {
+											void openUriInAppScope('trash:///');
+											return;
+										}
+										if (stackOpenByMonitor[target.key] === '__trash__') {
+											stackOpenByMonitor = { ...stackOpenByMonitor, [target.key]: null };
+											stackAnchorByMonitor = { ...stackAnchorByMonitor, [target.key]: null };
+											queueMicrotask(() => maybeClearStickyReveal(target.key));
+										} else {
+											const anchorSpec = computeStackWindowAnchor(target.key, '__trash__');
+											stackAnchorByMonitor = {
+												...stackAnchorByMonitor,
+												[target.key]: anchorSpec
+											};
+											stackOpenByMonitor = { ...stackOpenByMonitor, [target.key]: '__trash__' };
+										}
+									}}
 									onpointerenter={() => handleTrashPointerEnter(target.key)}
 									onpointerleave={() => handleTrashPointerLeave(target.key)}
 									{@attach attachItemButton(target.key, '__trash__')}
@@ -2823,5 +3144,38 @@
 				</revealer>
 			</box>
 		</window>
+
+		{#if stackOpenByMonitor[target.key]}
+			{@const activeStackId = stackOpenByMonitor[target.key]!}
+			{@const isTrashStack = activeStackId === '__trash__'}
+			{@const trashDir = getTrashFilesDir()}
+			{@const stackPaths = isTrashStack ? (trashDir ? [trashDir] : []) : cfg.folderStacks}
+			{@const stackAnchor = stackAnchorByMonitor[target.key]}
+			{#if stackPaths.length > 0}
+				<DockFolderStackWindow
+					folderPaths={stackPaths}
+					iconSize={cfg.iconSize}
+					position={cfg.position}
+					monitor={target.monitor}
+					anchor={stackAnchor?.anchor}
+					marginLeft={stackAnchor?.marginLeft}
+					marginRight={stackAnchor?.marginRight}
+					marginTop={stackAnchor?.marginTop}
+					marginBottom={stackAnchor?.marginBottom}
+					titleOverride={isTrashStack ? 'Trash' : undefined}
+					openUriOverride={isTrashStack ? 'trash:///' : undefined}
+					isTrash={isTrashStack}
+					onEmptyTrash={isTrashStack ? () => void emptyTrash() : undefined}
+					clipboardService={isTrashStack ? null : (ctx?.useOptional?.('clipboard') ?? null)}
+					shelvedItems={isTrashStack ? [] : shelvedPreviews}
+					onUnshelve={isTrashStack ? undefined : (id) => ctx?.emit('preview:unshelve', { id })}
+					onclose={() => {
+						stackOpenByMonitor = { ...stackOpenByMonitor, [target.key]: null };
+						stackAnchorByMonitor = { ...stackAnchorByMonitor, [target.key]: null };
+						queueMicrotask(() => maybeClearStickyReveal(target.key));
+					}}
+				/>
+			{/if}
+		{/if}
 	{/if}
 {/each}
