@@ -54,6 +54,8 @@ export interface DockConfig {
 	multiMonitor: boolean;
 	showFolderStacks: boolean;
 	folderStacks: string[];
+	recentsBadgeMode: 'unseen' | '24h' | 'off';
+	showTrashStack: boolean;
 	pinned: string[];
 }
 
@@ -219,6 +221,13 @@ export function parseDockConfig(rawInput: Record<string, unknown> = {}): DockCon
 		multiMonitor: parseBool(readOpt(raw, 'multiMonitor', 'multi-monitor'), false),
 		showFolderStacks: parseBool(readOpt(raw, 'showFolderStacks', 'show-folder-stacks'), true),
 		folderStacks: parseFolderStacks(raw),
+		recentsBadgeMode: (() => {
+			const mode = String(readOpt(raw, 'recentsBadgeMode', 'recents-badge-mode') ?? 'unseen')
+				.trim()
+				.toLowerCase();
+			return mode === '24h' || mode === 'off' ? mode : 'unseen';
+		})(),
+		showTrashStack: parseBool(readOpt(raw, 'showTrashStack', 'show-trash-stack'), true),
 		pinned
 	};
 }

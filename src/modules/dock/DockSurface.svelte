@@ -2983,6 +2983,7 @@
 									iconSize={cfg.iconSize}
 									position={cfg.position}
 									isOpen={stackOpenByMonitor[target.key] === recentsId}
+									badgeMode={cfg.recentsBadgeMode}
 									attachButton={attachItemButton(target.key, stackKey)}
 									attachVisual={attachMagneticVisual(target.key, stackKey)}
 									onButtonReady={(btn) => {
@@ -3039,7 +3040,7 @@
 									aria-label={trashCount > 0 ? `Trash (${trashCount} items)` : 'Trash (empty)'}
 									onclick={() => {
 										const trashDir = getTrashFilesDir();
-										if (!trashDir) {
+										if (!cfg.showTrashStack || !trashDir) {
 											void openUriInAppScope('trash:///');
 											return;
 										}

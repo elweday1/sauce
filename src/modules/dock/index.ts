@@ -166,23 +166,45 @@ export const dockModule: ModuleBehavior<Record<string, unknown>> = {
 			{
 				id: 'dock-stacks',
 				page: 'workspace/dock',
-				title: 'Folder Stacks',
-				description: 'Quick-access folders shown beside the Trash icon.',
+				title: 'Recents & Trash',
+				description: 'Configure the unified Recents stack, its badge mode, and Trash popup behavior.',
 				order: 30,
 				fields: [
 					owned.toggle('showFolderStacks', true, {
-						label: 'Show Folder Stacks',
-						description: 'Show quick-access folder stacks beside Trash',
-						icon: 'folder_special',
-						keywords: ['dock', 'folder', 'stack', 'downloads', 'screenshots', 'fan', 'grid']
+						label: 'Show Recents Stack',
+						description: 'Show the unified Recents stack beside Trash',
+						icon: 'history',
+						keywords: ['dock', 'recents', 'folder', 'stack', 'downloads', 'screenshots']
 					}),
 					owned.text('folderStacks', '~/Downloads, ~/Pictures/Screenshots', {
-						label: 'Stack Folders',
-						description: 'Comma-separated folder paths shown as stacks (use ~ for your home folder)',
+						label: 'Watched Folders',
+						description: 'Comma-separated folder paths merged into Recents (use ~ for your home folder)',
 						icon: 'folder_open',
 						placeholder: '~/Downloads, ~/Pictures/Screenshots',
-						keywords: ['dock', 'folders', 'stacks', 'paths', 'downloads', 'documents'],
+						keywords: ['dock', 'recents', 'folders', 'stacks', 'paths', 'downloads', 'documents'],
 						visible: (v) => v.showFolderStacks !== false
+					}),
+					owned.select(
+						'recentsBadgeMode',
+						'unseen',
+						[
+							{ value: 'unseen', label: 'Unseen + 24h', description: 'Highlight new arrivals, fall back to last 24h count' },
+							{ value: '24h', label: 'Last 24h Count', description: 'Always show items modified in the last 24 hours' },
+							{ value: 'off', label: 'Off', description: 'Hide the count badge (download spinner still shows)' }
+						],
+						{
+							label: 'Recents Badge',
+							description: 'Which count to display on the Recents dock icon',
+							icon: 'notifications_active',
+							keywords: ['dock', 'recents', 'badge', 'count', 'unseen', 'off'],
+							visible: (v) => v.showFolderStacks !== false
+						}
+					),
+					owned.toggle('showTrashStack', true, {
+						label: 'Open Trash as Stack Popup',
+						description: 'Clicking Trash opens the quick popup with Restore/Empty instead of launching the file manager',
+						icon: 'delete',
+						keywords: ['dock', 'trash', 'stack', 'popup', 'restore']
 					})
 				]
 			}

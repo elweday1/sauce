@@ -242,6 +242,7 @@ class NativeClipboardProvider implements ClipboardContract {
 	#usingNativeDaemon = false;
 	#daemon: NdjsonDaemonHandle | null = null;
 	#pinStore: JsonStore<PersistedPin[]> | null = null;
+	#historyStore: JsonStore<ClipboardEntry[]> | null = null;
 	#lockOverlayEngaged = false;
 	#pendingListOnUnlock = false;
 	#unsubLock: (() => void) | null = null;
@@ -333,6 +334,27 @@ class NativeClipboardProvider implements ClipboardContract {
 		this.#pins = validPins.slice(0, MAX_PINS);
 		if (Array.isArray(saved) && this.#pins.length !== saved.length) {
 			this.#persistPins();
+		}
+
+		// Persist recent unpinned clipboard history across restarts (text + existing image cache paths).
+		const historyPath = `${getStateDir('shell')}/clipboard-history.json`;
+		this.#historyStore = new JsonStore<ClipboardEntry[]>({
+			path: historyPath,
+			defaults: [],
+			version: 1,
+			debounceMs: 250
+		});
+		const savedHist = this.#historyStore.current;
+		if (Array.isArray(savedHist) && savedHist.length > 0) {
+			const restored: ClipboardEntry[] = [];
+			for (const item of savedHist.slice(0, 40)) {
+				if (!item || typeof item.id !== 'string' || typeof item.preview !== 'string') continue;
+				if (item.kind === 'image' && (!item.imagePath || !fileExistsSync(item.imagePath))) continue;
+				// Namespace restored IDs so they never collide with fresh daemon integer IDs.
+				const id = item.id.startsWith('hist-') ? item.id : `hist-${item.id}`;
+				restored.push({ ...item, id, pinned: false });
+			}
+			this.#history = restored;
 		}
 		this.#rebuildEntries();
 
@@ -463,6 +485,14 @@ class NativeClipboardProvider implements ClipboardContract {
 		this.#pinStore?.set([...this.#pins]);
 	}
 
+	#persistHistory(): void {
+		if (!this.#historyStore) return;
+		const toSave = this.#history
+			.slice(0, 40)
+			.filter((it) => it.kind === 'text' || (it.kind === 'image' && Boolean(it.imagePath)));
+		this.#historyStore.set(toSave);
+	}
+
 	/* ---------- `shell-clipboard` Daemon Event Handling ---------- */
 
 	#handleNativeEvent(ev: ShellClipboardEventMsg): void {
@@ -489,7 +519,17 @@ class NativeClipboardProvider implements ClipboardContract {
 					}
 					mapped.push(item);
 				}
-				this.#history = mapped;
+				// Merge live daemon items ahead of restored history from previous sessions.
+				const seenKeys = new Set(
+					mapped.map((it) => `${it.kind}\0${it.text ?? it.preview}\0${it.size}`)
+				);
+				const carried = this.#history.filter(
+					(it) =>
+						it.id.startsWith('hist-') &&
+						!seenKeys.has(`${it.kind}\0${it.text ?? it.preview}\0${it.size}`)
+				);
+				this.#history = [...mapped, ...carried].slice(0, MAX_HISTORY);
+				this.#persistHistory();
 				this.#rebuildEntries();
 				break;
 			}
@@ -513,6 +553,7 @@ class NativeClipboardProvider implements ClipboardContract {
 					}
 				}
 				this.#history = next.slice(0, MAX_HISTORY);
+				this.#persistHistory();
 				this.#rebuildEntries();
 				break;
 			}
@@ -537,6 +578,7 @@ class NativeClipboardProvider implements ClipboardContract {
 					if (liveId === did) this.#pinLiveIds.delete(pinId);
 				}
 				this.#history = this.#history.filter((h) => h.id !== did);
+				this.#persistHistory();
 				this.#rebuildEntries();
 				break;
 			}
@@ -545,6 +587,7 @@ class NativeClipboardProvider implements ClipboardContract {
 				this.#liveHashes.clear();
 				this.#pinLiveIds.clear();
 				this.#history = [];
+				this.#persistHistory();
 				this.#rebuildEntries();
 				break;
 			}

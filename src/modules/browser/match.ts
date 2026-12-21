@@ -936,7 +936,14 @@ export function matchManifestForUrl(
 	}
 	if (best) return best;
 
-	return [...sameOrigin].sort((a, b) => (b.updatedAtMs || 0) - (a.updatedAtMs || 0))[0];
+	// Never leak a subpath-scoped manifest (e.g. `https://www.google.com/maps`) onto
+	// unrelated pages on the same origin (like `www.google.com/search`).
+	const rootOriginScoped = sameOrigin.filter((m) => {
+		const sc = (m.scope ?? '').trim().replace(/\/+$/, '');
+		return !sc || sc === targetOrigin;
+	});
+	if (rootOriginScoped.length === 0) return null;
+	return [...rootOriginScoped].sort((a, b) => (b.updatedAtMs || 0) - (a.updatedAtMs || 0))[0];
 }
 
 export function buildShareTargetUrl(

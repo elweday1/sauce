@@ -2016,7 +2016,8 @@ export class BrowserBridgeProvider implements BrowserContract {
 			statusNote,
 			status: 'active' as const,
 			progress: d.progress !== null ? Math.max(0, Math.min(1, d.progress)) : -1,
-			persistent: true,
+			persistent: !d.paused,
+			durationMs: 8000,
 			shelvable: true,
 			actions: [
 				{
@@ -2031,7 +2032,12 @@ export class BrowserBridgeProvider implements BrowserContract {
 					id: 'cancel',
 					label: 'Cancel',
 					icon: 'close',
-					onActivate: () => void this.downloadAction(d.id, 'cancel').catch(() => {})
+					onActivate: () => {
+						const h = this.#activeToastHandle;
+						this.#activeToastHandle = null;
+						if (h && !h.disposed) h.dispose('cancelled');
+						void this.downloadAction(d.id, 'cancel').catch(() => {});
+					}
 				}
 			]
 		};

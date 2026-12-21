@@ -34,6 +34,7 @@
 		position,
 		monKey: _monKey = '',
 		isOpen = false,
+		badgeMode = 'unseen',
 		attachVisual,
 		attachButton,
 		onOpenChange,
@@ -48,6 +49,7 @@
 		position: DockPosition;
 		monKey?: string;
 		isOpen?: boolean;
+		badgeMode?: 'unseen' | '24h' | 'off';
 		attachVisual: UiAttachment;
 		attachButton: UiAttachment;
 		onOpenChange?: (open: boolean, buttonWidget?: any) => void;
@@ -92,7 +94,9 @@
 		if (icons.exists('folder-download')) return 'folder-download';
 		return 'folder';
 	});
-	const badgeCount = $derived(unseenCount > 0 ? unseenCount : recentCount);
+	const badgeCount = $derived(
+		badgeMode === 'off' ? 0 : badgeMode === '24h' ? recentCount : unseenCount > 0 ? unseenCount : recentCount
+	);
 	const badgeLabel = $derived(badgeCount > 99 ? '99+' : String(badgeCount));
 
 	function triggerArrivalBounce(): void {

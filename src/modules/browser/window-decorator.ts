@@ -95,6 +95,33 @@ function synthesizeSiteManifest(tab: BrowserTabInfo): BrowserAppManifest | null 
 	};
 }
 
+const CHROME_PAGE_ICONS: ReadonlyArray<readonly [RegExp, string]> = [
+	[/^(?:chrome|edge|brave|helium|vivaldi):\/\/downloads\b/i, '/usr/share/icons/breeze/places/64/folder-download.svg'],
+	[/^(?:chrome|edge|brave|helium|vivaldi):\/\/extensions\b/i, '/usr/share/icons/breeze/preferences/32/preferences-plugin.svg'],
+	[/^(?:chrome|edge|brave|helium|vivaldi):\/\/settings\b/i, '/usr/share/icons/breeze/apps/48/preferences-system.svg'],
+	[/^(?:chrome|edge|brave|helium|vivaldi):\/\/history\b/i, '/usr/share/icons/breeze/places/64/folder-recent.svg'],
+	[/^(?:chrome|edge|brave|helium|vivaldi):\/\/flags\b/i, '/usr/share/icons/breeze/categories/32/applications-science.svg']
+];
+
+function resolveChromePageIconPath(url?: string | null, title?: string | null): string | null {
+	const u = (url ?? '').trim();
+	if (u) {
+		for (const [re, path] of CHROME_PAGE_ICONS) {
+			if (re.test(u) && existsSync(path)) return path;
+		}
+	}
+	const t = (title ?? '').trim().toLowerCase();
+	if (t === 'download history' || t === 'downloads') {
+		const p = '/usr/share/icons/breeze/places/64/folder-download.svg';
+		if (existsSync(p)) return p;
+	}
+	if (t === 'extensions' || t === 'manage extensions') {
+		const p = '/usr/share/icons/breeze/preferences/32/preferences-plugin.svg';
+		if (existsSync(p)) return p;
+	}
+	return null;
+}
+
 function resolveTarget(
 	browser: BrowserContract,
 	win: WindowDecorationTarget
@@ -133,7 +160,8 @@ export function createBrowserWindowDecorator(
 			const manifestIcon = rawManifestIcon && existsSync(rawManifestIcon) ? rawManifestIcon : null;
 			const rawTabIcon = tab?.iconPath?.trim() || null;
 			const tabIcon = rawTabIcon && existsSync(rawTabIcon) ? rawTabIcon : null;
-			const iconPath = manifestIcon || tabIcon || null;
+			const chromePageIcon = resolveChromePageIconPath(tab?.url, tab?.title || win.title);
+			const iconPath = chromePageIcon || manifestIcon || tabIcon || null;
 
 			const subtitle =
 				normalizeHostname(tab?.hostname, tab?.url) ||
