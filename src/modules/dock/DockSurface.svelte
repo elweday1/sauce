@@ -1848,8 +1848,10 @@
 		const fn = setup((widget: any) => {
 			itemButtonWidgets.set(menuKey, widget);
 			return () => {
-				if (itemButtonWidgets.get(menuKey) === widget) itemButtonWidgets.delete(menuKey);
-				itemMenus.delete(menuKey);
+				if (itemButtonWidgets.get(menuKey) === widget) {
+					itemButtonWidgets.delete(menuKey);
+					itemMenus.delete(menuKey);
+				}
 			};
 		});
 		itemButtonAttachments.set(menuKey, fn);
@@ -2036,10 +2038,12 @@
 		const cached = itemMenuAttachments.get(menuKey);
 		if (cached) return cached;
 		const fn = contextMenuTrigger(() => {
+			const api = itemMenus.get(menuKey);
+			if (!api) return undefined;
 			closePreview(monKey);
 			clearHoveredItem(monKey);
 			menuOpenByMonitor = { ...menuOpenByMonitor, [monKey]: true };
-			return itemMenus.get(menuKey);
+			return api;
 		});
 		itemMenuAttachments.set(menuKey, fn);
 		return fn;
