@@ -234,12 +234,14 @@
 							{/each}
 						</box>
 					{:else if block.kind === 'image'}
+						{@const imgW = maxImageWidth ?? (compact ? 280 : 340)}
+						{@const imgH = compact ? 140 : 180}
 						{#if block.src.startsWith('/') || block.src.startsWith('file://')}
 							{@const localImg = block.src.replace(/^file:\/\//, '')}
 							{#if existsSync(localImg)}
 								<CoverImage
 									file={localImg}
-									width={maxImageWidth ?? (compact ? 280 : 340)}
+									width={imgW}
 									height={160}
 									radius={8}
 								/>
@@ -247,7 +249,14 @@
 								<label class="muted" label="Image preview unavailable" xalign={0} />
 							{/if}
 						{:else}
-							<LauncherIcon icon={block.src} size={compact ? 140 : 180} {assetDir} radius={8} />
+							<LauncherIcon
+								icon={block.src}
+								size={Math.min(imgW, imgH)}
+								width={imgW}
+								height={imgH}
+								{assetDir}
+								radius={8}
+							/>
 						{/if}
 					{:else if block.kind === 'hr'}
 						<separator orientation="horizontal" hexpand={true} />
@@ -325,19 +334,34 @@
 							>
 								{#each item.tags as tag, tIdx (`t-${tIdx}`)}
 									{@const tagColor = resolveIRColor(tag.color)}
-									<button
-										class="lnch-meta-tag"
-										aria-label={tag.text}
-										style={tagColor ? `border-color: ${tagColor}; color: ${tagColor};` : undefined}
-										onclick={() => onTagAction?.(tag.handlerId, tag.onAction)}
-									>
-										<box orientation="horizontal" spacing={4} valign="center">
+									{#if tag.onAction || tag.handlerId}
+										<button
+											class="lnch-meta-tag"
+											aria-label={tag.text}
+											style={tagColor ? `border-color: ${tagColor}; color: ${tagColor};` : undefined}
+											onclick={() => onTagAction?.(tag.handlerId, tag.onAction)}
+										>
+											<box orientation="horizontal" spacing={4} valign="center">
+												{#if tag.icon}
+													<LauncherIcon icon={tag.icon} size={12} {assetDir} />
+												{/if}
+												<label label={tag.text} />
+											</box>
+										</button>
+									{:else}
+										<box
+											class="lnch-meta-tag"
+											orientation="horizontal"
+											spacing={4}
+											valign="center"
+											style={tagColor ? `border-color: ${tagColor}; color: ${tagColor};` : undefined}
+										>
 											{#if tag.icon}
 												<LauncherIcon icon={tag.icon} size={12} {assetDir} />
 											{/if}
 											<label label={tag.text} />
 										</box>
-									</button>
+									{/if}
 								{/each}
 							</flowbox>
 						</box>

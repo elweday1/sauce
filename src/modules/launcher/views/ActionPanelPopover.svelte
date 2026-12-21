@@ -9,7 +9,7 @@
 	 */
 	import { setup } from '#ui/surface';
 	import { MatIcon } from '#ui';
-	import type { IRAction, IRActionPanel, IRActionSubmenu } from '../ir.ts';
+	import type { IRAction, IRActionEntry, IRActionPanel, IRActionSubmenu } from '../ir.ts';
 	import { formatShortcutLabel } from '../ir.ts';
 	import LauncherIcon from './LauncherIcon.svelte';
 
@@ -38,7 +38,8 @@
 	let filterText = $state('');
 	let selectedIdx = $state(0);
 	let selectionSource = $state<'keyboard' | 'pointer'>('keyboard');
-	let submenuStack = $state<IRActionSubmenu[]>([]);
+	let submenuStack = $state<string[]>([]);
+	let pendingSubmenuId: string | null = null;
 	let filterEntry: any = null;
 	let actionScrollWidget: any = null;
 	let lastPointerX: number | null = null;
@@ -90,9 +91,33 @@
 		selectedIdx = nextIdx;
 	}
 
-	const activeSubmenu = $derived(
-		submenuStack.length > 0 ? submenuStack[submenuStack.length - 1] : null
-	);
+	function findSubmenuById(
+		items: ReadonlyArray<IRActionEntry>,
+		id: string
+	): IRActionSubmenu | null {
+		for (const item of items) {
+			if (item.kind === 'submenu' && item.id === id) return item;
+			if (item.kind === 'section') {
+				for (const sub of item.items) {
+					if (sub.kind === 'submenu' && sub.id === id) return sub;
+				}
+			}
+		}
+		return null;
+	}
+
+	const activeSubmenu = $derived.by<IRActionSubmenu | null>(() => {
+		if (submenuStack.length === 0) return null;
+		let entries: ReadonlyArray<IRActionEntry> = panel?.items ?? [];
+		let current: IRActionSubmenu | null = null;
+		for (const id of submenuStack) {
+			const next = findSubmenuById(entries, id);
+			if (!next) return null;
+			current = next;
+			entries = next.items;
+		}
+		return current;
+	});
 	const currentEntries = $derived(activeSubmenu ? activeSubmenu.items : (panel?.items ?? []));
 
 	const flatRows = $derived.by<FlatActionRow[]>(() => {
@@ -159,10 +184,22 @@
 			filterText = '';
 			selectionSource = 'keyboard';
 			selectedIdx = 0;
-			submenuStack = [];
+			if (pendingSubmenuId) {
+				const target = findSubmenuById(panel?.items ?? [], pendingSubmenuId);
+				pendingSubmenuId = null;
+				if (target) {
+					void target.onOpen?.();
+					submenuStack = [target.id];
+				} else {
+					submenuStack = [];
+				}
+			} else {
+				submenuStack = [];
+			}
 			resetPointerGuard();
 			queueMicrotask(() => filterEntry?.grab_focus?.());
 		} else {
+			pendingSubmenuId = null;
 			resetPointerGuard();
 		}
 	});
@@ -192,7 +229,7 @@
 		if (!row) return;
 		if (row.submenu) {
 			void row.submenu.onOpen?.();
-			submenuStack = [...submenuStack, row.submenu];
+			submenuStack = [...submenuStack, row.submenu.id];
 			filterText = '';
 			resetPointerGuard();
 			setKeyboardIndex(0);
@@ -202,6 +239,21 @@
 			onSelectAction(row.action);
 			onClose();
 		}
+	}
+
+	export function openSubmenuById(id: string): boolean {
+		if (!open) {
+			pendingSubmenuId = id;
+			return true;
+		}
+		const target = findSubmenuById(currentEntries, id) ?? findSubmenuById(panel?.items ?? [], id);
+		if (!target) return false;
+		void target.onOpen?.();
+		submenuStack = [target.id];
+		filterText = '';
+		resetPointerGuard();
+		setKeyboardIndex(0);
+		return true;
 	}
 
 	export interface ActionPanelKeyEvent {
@@ -319,6 +371,9 @@
 					hexpand={true}
 					ellipsize="end"
 				/>
+				{#if activeSubmenu.isLoading}
+					<spinner spinning={true} />
+				{/if}
 			</box>
 			<box class="lnch-action-divider" height-request={1} hexpand={true} />
 		{/if}
@@ -340,7 +395,12 @@
 			})}
 		>
 			<box class="lnch-action-list" orientation="vertical" spacing={2} hexpand={true}>
-				{#if flatRows.length === 0}
+				{#if activeSubmenu?.isLoading && flatRows.length === 0}
+					<box orientation="horizontal" spacing={8} halign="center" valign="center">
+						<spinner spinning={true} />
+						<label class="muted lnch-action-empty" label="Loading actions…" xalign={0.5} />
+					</box>
+				{:else if flatRows.length === 0}
 					<label class="muted lnch-action-empty" label="No matching actions" xalign={0.5} />
 				{:else}
 					{#each flatRows as row, idx (`act-${row.key}`)}

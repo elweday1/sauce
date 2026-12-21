@@ -146,8 +146,18 @@
 	}
 
 	function extractContentColor(content: IRGridItem['content']): string | undefined {
-		if (content && typeof content === 'object' && 'color' in content && !('source' in content)) {
+		if (!content || typeof content !== 'object') return undefined;
+		if ('color' in content && !('source' in content)) {
 			return resolveIRColor(content.color);
+		}
+		if (
+			'value' in content &&
+			content.value &&
+			typeof content.value === 'object' &&
+			'color' in content.value &&
+			!('source' in content.value)
+		) {
+			return resolveIRColor(content.value.color);
 		}
 		return undefined;
 	}
@@ -155,7 +165,11 @@
 	function extractContentIcon(content: IRGridItem['content']): IRIcon | undefined {
 		if (typeof content === 'string') return content;
 		if (content && typeof content === 'object') {
-			if ('value' in content) return content.value;
+			if ('value' in content) {
+				const v = content.value;
+				if (v && typeof v === 'object' && 'color' in v && !('source' in v)) return undefined;
+				return v as IRIcon;
+			}
 			if ('source' in content) return content;
 		}
 		return undefined;
@@ -224,7 +238,22 @@
 	});
 </script>
 
-{#if totalItems === 0}
+{#if totalItems === 0 && view.isLoading}
+	<scrolledwindow
+		class="lnch-grid-scroll"
+		hexpand={true}
+		vexpand={true}
+		hscrollbar-policy="never"
+		vscrollbar-policy="automatic"
+	>
+		<box class="lnch-grid-root" orientation="vertical" spacing={10} hexpand={true}>
+			<box class="lnch-empty-state" orientation="vertical" spacing={6} halign="center" valign="center" vexpand={true}>
+				<spinner spinning={true} />
+				<label class="lnch-empty-title" label="Loading…" />
+			</box>
+		</box>
+	</scrolledwindow>
+{:else if totalItems === 0}
 	{@const emptyActions = flattenActionPanel(view.emptyView?.actions)}
 	<scrolledwindow
 		class="lnch-grid-scroll"
@@ -257,6 +286,14 @@
 		</box>
 	</scrolledwindow>
 {:else}
+	<box
+		hexpand={true}
+		vexpand={true}
+		onpointermovecapture={handlePointerMove}
+		onwheelcapture={() => {
+			pointerHoverAllowed = false;
+		}}
+	>
 	<VirtualList
 		bind:this={virtualListRef}
 		items={gridRows}
@@ -334,24 +371,35 @@
 										</box>
 									{/if}
 								</box>
-								{#if item.title || item.subtitle}
-									<box orientation="vertical" spacing={1} hexpand={true}>
-										{#if item.title}
-											<label
-												class="lnch-grid-title"
-												label={item.title}
-												ellipsize="end"
-												xalign={row.isMediaCard ? 0 : 0.5}
-												hexpand={true}
-											/>
-										{/if}
-										{#if item.subtitle}
-											<label
-												class="caption muted"
-												label={item.subtitle}
-												ellipsize="end"
-												xalign={row.isMediaCard ? 0 : 0.5}
-												hexpand={true}
+								{#if item.title || item.subtitle || item.accessory?.icon}
+									<box orientation="horizontal" spacing={4} valign="center" hexpand={true}>
+										<box orientation="vertical" spacing={1} hexpand={true}>
+											{#if item.title}
+												<label
+													class="lnch-grid-title"
+													label={item.title}
+													ellipsize="end"
+													xalign={row.isMediaCard || item.accessory?.icon ? 0 : 0.5}
+													hexpand={true}
+												/>
+											{/if}
+											{#if item.subtitle}
+												<label
+													class="caption muted"
+													label={item.subtitle}
+													ellipsize="end"
+													xalign={row.isMediaCard || item.accessory?.icon ? 0 : 0.5}
+													hexpand={true}
+												/>
+											{/if}
+										</box>
+										{#if item.accessory?.icon}
+											<LauncherIcon
+												icon={item.accessory.icon}
+												size={14}
+												{assetDir}
+												fallback="info"
+												radius={3}
 											/>
 										{/if}
 									</box>
@@ -366,4 +414,5 @@
 			{/if}
 		{/snippet}
 	</VirtualList>
+	</box>
 {/if}

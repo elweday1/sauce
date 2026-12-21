@@ -30,6 +30,7 @@ import type { LauncherContract, SearchResult } from './types.ts';
 import { fuzzyScore } from './unified.svelte.ts';
 import {
 	isBuiltinProviderEnabled,
+	isExtensionDisabled,
 	loadVicinaeSettings,
 	saveShellPreferenceOverrides,
 	type VicinaeSettings
@@ -167,7 +168,7 @@ export function createLauncherController(opts: {
 		ctx: opts.ctx,
 		scoreText: fuzzyScore,
 		callbacks: {
-			onRender(sessionId, view, _depth, assetDir) {
+			onRender(sessionId, view, depth, assetDir) {
 				const idx = frames.findIndex((f) => f.sessionId === sessionId);
 				if (idx >= 0) {
 					const existing = frames[idx];
@@ -175,6 +176,7 @@ export function createLauncherController(opts: {
 					next[idx] = {
 						...existing,
 						title: view.navigationTitle || existing.title,
+						depth,
 						assetDir: assetDir ?? existing.assetDir,
 						view
 					};
@@ -187,6 +189,7 @@ export function createLauncherController(opts: {
 							title: view.navigationTitle || 'Extension',
 							source: 'extension',
 							sessionId,
+							depth,
 							assetDir,
 							view
 						}
@@ -196,11 +199,20 @@ export function createLauncherController(opts: {
 			onPop(sessionId) {
 				const idx = frames.findIndex((f) => f.sessionId === sessionId);
 				if (idx >= 0) {
+					const removed = frames[idx];
+					if (removed.source === 'extension' && removed.sessionId) {
+						extensionRuntime.stopSession(removed.sessionId);
+					}
+					removed.onPop?.();
 					frames = frames.filter((_, i) => i !== idx);
 				}
 			},
-			onPopToRoot() {
+			onPopToRoot(clearSearch) {
 				popToRoot();
+				if (clearSearch) {
+					opts.onClearSearchBar?.();
+					opts.ctx.emit('launcher:clear-search');
+				}
 			},
 			onToast(toast) {
 				showToast(toast);
@@ -211,7 +223,11 @@ export function createLauncherController(opts: {
 			onHud(title) {
 				showHud(title);
 			},
-			onCloseMainWindow() {
+			onCloseMainWindow(clearRootSearch) {
+				if (clearRootSearch) {
+					opts.onClearSearchBar?.();
+					opts.ctx.emit('launcher:clear-search');
+				}
 				opts.onCloseLauncher();
 			},
 			onOpenPreferences(form: IRFormView, title: string, icon?: string) {
@@ -226,9 +242,72 @@ export function createLauncherController(opts: {
 			onConfirmAlert(alertOpts) {
 				return confirmAlert(alertOpts);
 			},
-			onClearSearchBar() {
+			onClearSearchBar(sessionId) {
+				const top = frames[frames.length - 1];
+				if (sessionId && top?.sessionId && top.sessionId !== sessionId) return;
 				opts.onClearSearchBar?.();
 				opts.ctx.emit('launcher:clear-search');
+			},
+			onLaunchCommand(cmdOpts) {
+				const findTarget = () => {
+					if (cmdOpts.extensionName) {
+						const ext = extensionRuntime.extensions.find((e) => {
+							const dirName = e.dirPath.split('/').pop() ?? e.name;
+							if (isExtensionDisabled(e.id) || isExtensionDisabled(dirName)) return false;
+							return e.name === cmdOpts.extensionName || e.id === cmdOpts.extensionName;
+						});
+						const cmd = ext?.commands.find((c) => c.name === cmdOpts.name);
+						if (ext && cmd) return { ext, cmd };
+						const byCombined = extensionRuntime.findCommandByKey(
+							`${cmdOpts.extensionName}:${cmdOpts.name}`
+						);
+						if (byCombined) return byCombined;
+					}
+					const byKey = extensionRuntime.findCommandByKey(cmdOpts.name);
+					if (byKey) return byKey;
+					for (const ext of extensionRuntime.extensions) {
+						const dirName = ext.dirPath.split('/').pop() ?? ext.name;
+						if (isExtensionDisabled(ext.id) || isExtensionDisabled(dirName)) continue;
+						const cmd = ext.commands.find((c) => c.name === cmdOpts.name);
+						if (cmd) return { ext, cmd };
+					}
+					return null;
+				};
+				const target = findTarget();
+				if (!target) {
+					const label = cmdOpts.extensionName
+						? `${cmdOpts.extensionName}:${cmdOpts.name}`
+						: cmdOpts.name;
+					showToast({
+						id: `launch-cmd-missing-${Date.now()}`,
+						style: 'failure',
+						title: 'Command not found',
+						message: `Could not find command "${label}".`
+					});
+					return;
+				}
+				void extensionRuntime.launchExtensionCommand(target.ext, target.cmd, {
+					args: cmdOpts.arguments,
+					fallbackText: cmdOpts.fallbackText,
+					launchType: cmdOpts.type,
+					context: cmdOpts.context
+				});
+			},
+			onUpdateCommandMetadata(sessionId, metadata) {
+				if (!sessionId) return;
+				const idx = frames.findIndex((f) => f.sessionId === sessionId);
+				if (idx < 0) return;
+				const existing = frames[idx];
+				const nextSubtitle =
+					metadata.subtitle === null
+						? undefined
+						: metadata.subtitle !== undefined
+							? metadata.subtitle
+							: existing.subtitle;
+				if (nextSubtitle === existing.subtitle) return;
+				const next = [...frames];
+				next[idx] = { ...existing, subtitle: nextSubtitle };
+				frames = next;
 			},
 			onExtensionsChanged() {
 				extensionsRevision += 1;

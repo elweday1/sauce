@@ -41,17 +41,29 @@ import {
 	type VicinaeSettings
 } from '../vicinae-compat.ts';
 
+export interface ExtensionLaunchCommandOptions {
+	name: string;
+	extensionName?: string;
+	type?: 'userInitiated' | 'background';
+	arguments?: Record<string, string>;
+	context?: Record<string, unknown>;
+	fallbackText?: string;
+	sourceSessionId?: string;
+}
+
 export interface ExtensionHostCallbacks {
 	onRender(sessionId: string, view: IRViewNode, depth: number, assetDir?: string): void;
 	onPop(sessionId: string): void;
-	onPopToRoot(): void;
+	onPopToRoot(clearSearchBar?: boolean): void;
 	onToast(toast: IRToast): void;
 	onDismissToast?(id?: string): void;
 	onHud(title: string): void;
-	onCloseMainWindow(): void;
+	onCloseMainWindow(clearRootSearch?: boolean): void;
 	onOpenPreferences(view: IRFormView, title: string, icon?: string): void;
 	onConfirmAlert(opts: IRAlertOptions): Promise<boolean>;
 	onClearSearchBar(sessionId: string): void;
+	onLaunchCommand?(options: ExtensionLaunchCommandOptions): void;
+	onUpdateCommandMetadata?(sessionId: string, metadata: { subtitle?: string | null }): void;
 	onExtensionsChanged?(): void;
 }
 
@@ -104,6 +116,8 @@ export interface ExtensionRuntimeManager {
 		opts?: {
 			args?: Record<string, string>;
 			fallbackText?: string;
+			launchType?: 'userInitiated' | 'background';
+			context?: Record<string, unknown>;
 		}
 	): Promise<{ sessionId: string; mode: IRCommandManifest['mode'] } | null>;
 	sendEvent(sessionId: string, handlerId: string, args?: unknown[]): void;
@@ -415,6 +429,7 @@ export function createExtensionRuntime(opts: {
 			const confirmed = await opts.callbacks.onConfirmAlert({
 				title: String(payload.title ?? 'Confirm'),
 				message: typeof payload.message === 'string' ? payload.message : undefined,
+				icon: payload.icon as IRAlertOptions['icon'],
 				primaryAction: payload.primaryAction as IRAlertOptions['primaryAction'],
 				dismissAction: payload.dismissAction as IRAlertOptions['dismissAction']
 			});
@@ -613,7 +628,7 @@ export function createExtensionRuntime(opts: {
 			return;
 		}
 		if (type === 'popToRoot') {
-			opts.callbacks.onPopToRoot();
+			opts.callbacks.onPopToRoot(Boolean(msg.clearSearchBar));
 			return;
 		}
 		if (type === 'toast' && msg.toast && typeof msg.toast === 'object') {
@@ -629,11 +644,65 @@ export function createExtensionRuntime(opts: {
 			return;
 		}
 		if (type === 'closeMainWindow') {
-			opts.callbacks.onCloseMainWindow();
+			opts.callbacks.onCloseMainWindow(Boolean(msg.clearRootSearch));
 			return;
 		}
 		if (type === 'clearSearchBar') {
 			opts.callbacks.onClearSearchBar(String(msg.sessionId ?? ''));
+			return;
+		}
+		if (type === 'launchCommand') {
+			const rawOpts =
+				msg.options && typeof msg.options === 'object'
+					? (msg.options as Record<string, unknown>)
+					: {};
+			const name = String(rawOpts.name ?? '').trim();
+			if (!name) return;
+			const sourceSessionId = typeof msg.sessionId === 'string' ? msg.sessionId : undefined;
+			const sourceExtName = sourceSessionId ? activeSessions.get(sourceSessionId)?.ext.name : undefined;
+			const extensionName =
+				typeof rawOpts.extensionName === 'string' && rawOpts.extensionName.trim()
+					? rawOpts.extensionName.trim()
+					: sourceExtName;
+			const launchType =
+				rawOpts.type === 'background' ? 'background' : 'userInitiated';
+			let args: Record<string, string> | undefined;
+			if (rawOpts.arguments && typeof rawOpts.arguments === 'object' && !Array.isArray(rawOpts.arguments)) {
+				args = {};
+				for (const [k, v] of Object.entries(rawOpts.arguments as Record<string, unknown>)) {
+					if (v !== undefined && v !== null) args[k] = String(v);
+				}
+			}
+			const context =
+				rawOpts.context && typeof rawOpts.context === 'object' && !Array.isArray(rawOpts.context)
+					? (rawOpts.context as Record<string, unknown>)
+					: undefined;
+			const fallbackText =
+				typeof rawOpts.fallbackText === 'string' ? rawOpts.fallbackText : undefined;
+			opts.callbacks.onLaunchCommand?.({
+				name,
+				extensionName,
+				type: launchType,
+				arguments: args,
+				context,
+				fallbackText,
+				sourceSessionId
+			});
+			return;
+		}
+		if (type === 'updateCommandMetadata') {
+			const sid = String(msg.sessionId ?? '');
+			const rawMeta =
+				msg.metadata && typeof msg.metadata === 'object'
+					? (msg.metadata as Record<string, unknown>)
+					: {};
+			const subtitle =
+				rawMeta.subtitle === null
+					? null
+					: typeof rawMeta.subtitle === 'string'
+						? rawMeta.subtitle
+						: undefined;
+			opts.callbacks.onUpdateCommandMetadata?.(sid, { subtitle });
 			return;
 		}
 		if (type === 'clipboard') {
@@ -787,7 +856,12 @@ export function createExtensionRuntime(opts: {
 	async function launchExtensionCommand(
 		ext: IRExtensionManifest,
 		cmd: IRCommandManifest,
-		launchOpts?: { args?: Record<string, string>; fallbackText?: string }
+		launchOpts?: {
+			args?: Record<string, string>;
+			fallbackText?: string;
+			launchType?: 'userInitiated' | 'background';
+			context?: Record<string, unknown>;
+		}
 	): Promise<{ sessionId: string; mode: IRCommandManifest['mode'] } | null> {
 		const dirName = ext.dirPath.split('/').pop() ?? ext.name;
 		if (isExtensionDisabled(ext.id) || isExtensionDisabled(dirName)) {
@@ -808,12 +882,15 @@ export function createExtensionRuntime(opts: {
 			extensionId: ext.id,
 			extensionName: ext.name,
 			extensionDir: ext.dirPath,
+			ownerOrAuthorName: ext.author,
 			commandFile,
 			commandName: cmd.name,
 			mode: cmd.mode,
 			preferences,
 			arguments: launchOpts?.args ?? {},
-			fallbackText: launchOpts?.fallbackText
+			fallbackText: launchOpts?.fallbackText,
+			launchType: launchOpts?.launchType,
+			launchContext: launchOpts?.context
 		};
 
 		while (activeSessions.size >= 12) {

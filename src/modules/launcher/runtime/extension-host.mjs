@@ -465,7 +465,7 @@ Grid.Dropdown = makeTagComponent('Dropdown');
 Grid.Dropdown.Section = makeTagComponent('Dropdown.Section');
 Grid.Dropdown.Item = makeTagComponent('Dropdown.Item');
 Grid.EmptyView = makeTagComponent('EmptyView');
-Grid.Inset = { Zero: 'none', Small: 'small', Medium: 'medium', Large: 'large' };
+Grid.Inset = { Zero: 'zero', Small: 'small', Medium: 'medium', Large: 'large' };
 Grid.Fit = { Contain: 'contain', Fill: 'fill' };
 Grid.ItemSize = { Small: 'small', Medium: 'medium', Large: 'large' };
 
@@ -535,8 +535,8 @@ const Color = {
 	Purple: 'purple',
 	Red: 'red',
 	Yellow: 'yellow',
-	PrimaryText: 'primary',
-	SecondaryText: 'secondary'
+	PrimaryText: 'primary-text',
+	SecondaryText: 'secondary-text'
 };
 
 const Image = {
@@ -577,11 +577,47 @@ class Toast {
 	static Style = ToastStyle;
 	constructor(opts = {}) {
 		this.id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-		this.style = opts.style ?? ToastStyle.Success;
-		this.title = opts.title ?? '';
-		this.message = opts.message;
-		this.primaryAction = opts.primaryAction;
-		this.secondaryAction = opts.secondaryAction;
+		this._style = opts.style ?? ToastStyle.Success;
+		this._title = opts.title ?? '';
+		this._message = opts.message;
+		this._primaryAction = opts.primaryAction;
+		this._secondaryAction = opts.secondaryAction;
+		this._shown = false;
+	}
+	get style() {
+		return this._style;
+	}
+	set style(v) {
+		this._style = v;
+		if (this._shown) void this.update();
+	}
+	get title() {
+		return this._title;
+	}
+	set title(v) {
+		this._title = v;
+		if (this._shown) void this.update();
+	}
+	get message() {
+		return this._message;
+	}
+	set message(v) {
+		this._message = v;
+		if (this._shown) void this.update();
+	}
+	get primaryAction() {
+		return this._primaryAction;
+	}
+	set primaryAction(v) {
+		this._primaryAction = v;
+		if (this._shown) void this.update();
+	}
+	get secondaryAction() {
+		return this._secondaryAction;
+	}
+	set secondaryAction(v) {
+		this._secondaryAction = v;
+		if (this._shown) void this.update();
 	}
 	_serializeAction(action) {
 		if (!action || typeof action !== 'object') return undefined;
@@ -592,31 +628,39 @@ class Toast {
 				typeof fn === 'function' ? activeSession?.registerPersistentHandler(fn) : undefined
 		};
 	}
-	async show() {
+	_emitToast() {
 		sendMsg({
 			type: 'toast',
 			sessionId: activeSession?.id,
 			toast: {
 				id: this.id,
 				sessionId: activeSession?.id,
-				style: this.style,
-				title: this.title,
-				message: this.message,
-				primaryAction: this._serializeAction(this.primaryAction),
-				secondaryAction: this._serializeAction(this.secondaryAction)
+				style: this._style,
+				title: this._title,
+				message: this._message,
+				primaryAction: this._serializeAction(this._primaryAction),
+				secondaryAction: this._serializeAction(this._secondaryAction)
 			}
 		});
 	}
+	async show() {
+		this._shown = true;
+		this._emitToast();
+	}
+	async update() {
+		this._emitToast();
+	}
 	async hide() {
+		this._shown = false;
 		sendMsg({ type: 'toastHide', id: this.id });
 	}
 }
 
 const Alert = {
 	ActionStyle: {
-		Default: 'regular',
+		Default: 'default',
 		Destructive: 'destructive',
-		Cancel: 'regular'
+		Cancel: 'cancel'
 	}
 };
 
@@ -705,6 +749,7 @@ class Cache {
 	constructor(options = {}) {
 		this.namespace = options.namespace ?? 'default';
 		this.capacity = options.capacity ?? 10 * 1024 * 1024;
+		this.ttl = typeof options.ttl === 'number' && options.ttl > 0 ? options.ttl : undefined;
 		this._subs = new Set();
 		this.get = this.get.bind(this);
 		this.has = this.has.bind(this);
@@ -716,25 +761,52 @@ class Cache {
 	_file() {
 		return getCacheFile(activeSession?.extName ?? 'default', this.namespace);
 	}
+	_isExpired(entry) {
+		if (!this.ttl || !entry || typeof entry !== 'object') return false;
+		if (typeof entry.t !== 'number') return false;
+		return Date.now() - entry.t > this.ttl;
+	}
 	get storageDirectory() {
 		return path.dirname(this._file());
 	}
+	get isEmpty() {
+		const data = readJsonFileSafe(this._file(), {});
+		return Object.keys(data).length === 0;
+	}
 	get(key) {
 		const data = readJsonFileSafe(this._file(), {});
-		return typeof data[key] === 'string' ? data[key] : undefined;
+		const raw = data[key];
+		if (typeof raw === 'string') return raw;
+		if (raw && typeof raw === 'object' && typeof raw.v === 'string') {
+			if (this._isExpired(raw)) {
+				delete data[key];
+				writeJsonFileSafe(this._file(), data);
+				return undefined;
+			}
+			return raw.v;
+		}
+		return undefined;
 	}
 	has(key) {
 		const data = readJsonFileSafe(this._file(), {});
-		return Object.prototype.hasOwnProperty.call(data, key);
+		if (!Object.prototype.hasOwnProperty.call(data, key)) return false;
+		const raw = data[key];
+		if (raw && typeof raw === 'object' && this._isExpired(raw)) {
+			delete data[key];
+			writeJsonFileSafe(this._file(), data);
+			return false;
+		}
+		return true;
 	}
 	set(key, value) {
 		const file = this._file();
 		const data = readJsonFileSafe(file, {});
-		data[key] = String(value);
+		const str = String(value);
+		data[key] = this.ttl ? { v: str, t: Date.now() } : str;
 		writeJsonFileSafe(file, data);
 		for (const cb of this._subs) {
 			try {
-				cb(key, String(value));
+				cb(key, str);
 			} catch {
 				// isolate subscriber errors
 			}
@@ -757,13 +829,15 @@ class Cache {
 		}
 		return existed;
 	}
-	clear() {
+	clear(options) {
 		writeJsonFileSafe(this._file(), {});
-		for (const cb of this._subs) {
-			try {
-				cb(undefined, undefined);
-			} catch {
-				// isolate
+		if (options?.notifySubscribers !== false) {
+			for (const cb of this._subs) {
+				try {
+					cb(undefined, undefined);
+				} catch {
+					// isolate
+				}
 			}
 		}
 	}
@@ -794,7 +868,7 @@ const Clipboard = {
 	},
 	async readText(options) {
 		const res = await callHostRpc('clipboardReadText', { offset: options?.offset ?? 0 });
-		return typeof res?.text === 'string' ? res.text : undefined;
+		return typeof res?.text === 'string' ? res.text : '';
 	},
 	async read(options) {
 		const text = await Clipboard.readText(options);
@@ -812,14 +886,18 @@ const Clipboard = {
 class PKCEClient {
 	constructor(options) {
 		this.options = options ?? {};
+		this._port = 43819;
 		this._tokenKey = `oauth_tokens_${this.options.providerId ?? this.options.providerName ?? 'default'}`;
+	}
+	getRedirectURI() {
+		return `http://127.0.0.1:${this._port}/oauth/callback`;
 	}
 	async authorizationRequest(opts) {
 		const codeVerifier = crypto.randomBytes(32).toString('base64url');
 		const codeChallenge = crypto.createHash('sha256').update(codeVerifier).digest('base64url');
 		const state = crypto.randomBytes(16).toString('hex');
-		const port = 43819;
-		const redirectURI = `http://127.0.0.1:${port}/oauth/callback`;
+		const port = this._port;
+		const redirectURI = this.getRedirectURI();
 		const url = new URL(opts.endpoint);
 		url.searchParams.set('client_id', opts.clientId);
 		url.searchParams.set('redirect_uri', redirectURI);
@@ -836,7 +914,12 @@ class PKCEClient {
 		return { toURL: () => url.toString(), state, codeVerifier, codeChallenge, redirectURI, _port: port };
 	}
 	async authorize(req) {
-		const url = typeof req.toURL === 'function' ? req.toURL() : String(req);
+		const url =
+			typeof req === 'string'
+				? req
+				: typeof req?.toURL === 'function'
+					? req.toURL()
+					: String(req?.url ?? req ?? '');
 		return new Promise((resolve, reject) => {
 			let settled = false;
 			let timer = null;
@@ -871,7 +954,7 @@ class PKCEClient {
 			server.on('error', (err) => {
 				finish(err);
 			});
-			server.listen(req._port ?? 43819, '127.0.0.1', () => {
+			server.listen(req?._port ?? this._port, '127.0.0.1', () => {
 				sendMsg({ type: 'open', target: url });
 			});
 			timer = setTimeout(() => {
@@ -879,23 +962,34 @@ class PKCEClient {
 			}, 120_000);
 		});
 	}
-	async setTokens(tokens) {
-		await LocalStorage.setItem(
-			this._tokenKey,
-			JSON.stringify({ ...tokens, updatedAt: Date.now() })
-		);
+	async setTokens(tokens = {}) {
+		const normalized = {
+			...tokens,
+			accessToken: tokens.accessToken ?? tokens.access_token,
+			refreshToken: tokens.refreshToken ?? tokens.refresh_token,
+			idToken: tokens.idToken ?? tokens.id_token,
+			expiresIn: tokens.expiresIn ?? tokens.expires_in,
+			scope: tokens.scope,
+			updatedAt: Date.now()
+		};
+		await LocalStorage.setItem(this._tokenKey, JSON.stringify(normalized));
 	}
 	async getTokens() {
 		const raw = await LocalStorage.getItem(this._tokenKey);
 		if (!raw) return undefined;
 		try {
 			const parsed = JSON.parse(raw);
+			const updatedMs = typeof parsed.updatedAt === 'number' ? parsed.updatedAt : Date.parse(parsed.updatedAt) || Date.now();
+			const expiresIn = parsed.expiresIn ?? parsed.expires_in;
 			return {
 				...parsed,
+				accessToken: parsed.accessToken ?? parsed.access_token,
+				refreshToken: parsed.refreshToken ?? parsed.refresh_token,
+				idToken: parsed.idToken ?? parsed.id_token,
+				expiresIn,
+				updatedAt: new Date(updatedMs),
 				isExpired: () =>
-					typeof parsed.expiresIn === 'number'
-						? Date.now() > parsed.updatedAt + parsed.expiresIn * 1000
-						: false
+					typeof expiresIn === 'number' ? Date.now() > updatedMs + expiresIn * 1000 : false
 			};
 		} catch {
 			return undefined;
@@ -946,10 +1040,16 @@ const environment = new Proxy(
 					return 'dark';
 				case 'launchType':
 					return s?.launchType ?? LaunchType.UserInitiated;
+				case 'launchContext':
+					return s?.launchContext;
 				case 'raycastVersion':
 					return '1.85.0';
 				case 'vicinaeVersion':
-					return '0.16.0';
+					return { tag: '0.16.0', commit: 'sauce' };
+				case 'ownerOrAuthorName':
+					return s?.ownerOrAuthorName ?? '';
+				case 'isRaycast':
+					return false;
 				case 'textSize':
 					return 'medium';
 				case 'canAccess':
@@ -995,10 +1095,21 @@ async function confirmAlert(options) {
 	const res = await callHostRpc('confirmAlert', {
 		title: options?.title ?? 'Confirm',
 		message: options?.message,
-		primaryAction: options?.primaryAction,
+		icon: normalizeIcon(options?.icon),
+		primaryAction: options?.primaryAction
+			? { title: options.primaryAction.title, style: options.primaryAction.style }
+			: undefined,
 		dismissAction: options?.dismissAction
+			? { title: options.dismissAction.title, style: options.dismissAction.style }
+			: undefined
 	});
-	return Boolean(res?.confirmed);
+	const confirmed = Boolean(res?.confirmed);
+	if (confirmed && typeof options?.primaryAction?.onAction === 'function') {
+		await options.primaryAction.onAction();
+	} else if (!confirmed && typeof options?.dismissAction?.onAction === 'function') {
+		await options.dismissAction.onAction();
+	}
+	return confirmed;
 }
 
 async function open(target, application) {
@@ -1006,7 +1117,10 @@ async function open(target, application) {
 }
 
 async function showInFinder(targetPath) {
-	const dir = path.dirname(String(targetPath ?? ''));
+	const raw = String(targetPath ?? '').trim();
+	if (!raw) return;
+	const dir = path.dirname(raw);
+	if (!dir || dir === '.') return;
 	sendMsg({ type: 'open', target: dir });
 }
 
@@ -1045,7 +1159,7 @@ const FileSearch = {
 							.split(/\r?\n/)
 							.map((s) => s.trim())
 							.filter(Boolean)
-							.map((p) => ({ path: p, name: path.basename(p) }))
+							.map((p) => ({ path: p, name: path.basename(p), mimeType: '' }))
 					);
 				}
 			);
@@ -1076,8 +1190,123 @@ async function getApplications() {
 	return Array.isArray(res?.applications) ? res.applications : [];
 }
 
-async function getDefaultApplication() {
-	return { name: 'Default', path: '/usr/bin/xdg-open' };
+function execText(cmd, args, timeout = 1500) {
+	return new Promise((resolve) => {
+		execFile(cmd, args, { encoding: 'utf8', timeout }, (err, stdout) => {
+			resolve(err ? '' : String(stdout ?? '').trim());
+		});
+	});
+}
+
+function findDesktopFile(desktopId) {
+	if (!desktopId || desktopId.includes('/') || desktopId.includes('..')) return null;
+	const xdgDataHome = process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share');
+	const xdgDataDirs = (process.env.XDG_DATA_DIRS || '/usr/local/share:/usr/share')
+		.split(':')
+		.filter(Boolean);
+	for (const base of [xdgDataHome, ...xdgDataDirs]) {
+		const candidate = path.join(base, 'applications', desktopId);
+		try {
+			if (fs.existsSync(candidate)) return candidate;
+		} catch {
+			// ignore unreadable dir
+		}
+	}
+	return null;
+}
+
+function resolveExecutablePath(execLine) {
+	const trimmed = String(execLine ?? '').trim();
+	if (!trimmed) return '';
+	// Extract first token, handling simple quotes
+	const match = trimmed.match(/^(?:"([^"]+)"|'([^']+)'|(\S+))/);
+	const bin = (match?.[1] ?? match?.[2] ?? match?.[3] ?? '').replace(/%[fFuUdDnNickvm]/g, '').trim();
+	if (!bin) return '';
+	if (path.isAbsolute(bin)) return bin;
+	for (const dir of (process.env.PATH || '').split(':').filter(Boolean)) {
+		const full = path.join(dir, bin);
+		try {
+			fs.accessSync(full, fs.constants.X_OK);
+			return full;
+		} catch {
+			// continue searching PATH
+		}
+	}
+	return bin;
+}
+
+function parseDesktopEntry(desktopPath, desktopId) {
+	try {
+		const content = fs.readFileSync(desktopPath, 'utf8');
+		let inDesktopEntry = false;
+		let name = '';
+		let exec = '';
+		for (const rawLine of content.split(/\r?\n/)) {
+			const line = rawLine.trim();
+			if (!line || line.startsWith('#')) continue;
+			if (line.startsWith('[')) {
+				inDesktopEntry = line === '[Desktop Entry]';
+				continue;
+			}
+			if (!inDesktopEntry) continue;
+			if (!name && line.startsWith('Name=')) name = line.slice(5).trim();
+			else if (!exec && line.startsWith('Exec=')) exec = line.slice(5).trim();
+			if (name && exec) break;
+		}
+		const execPath = resolveExecutablePath(exec);
+		if (!name && !execPath) return null;
+		return {
+			name: name || desktopId.replace(/\.desktop$/i, ''),
+			path: execPath || '/usr/bin/xdg-open',
+			bundleId: desktopId.replace(/\.desktop$/i, '')
+		};
+	} catch {
+		return null;
+	}
+}
+
+async function getDefaultApplication(filePath) {
+	const fallback = { name: 'Default', path: '/usr/bin/xdg-open' };
+	const raw = String(filePath ?? '').trim();
+	if (!raw) return fallback;
+
+	try {
+		let mime = '';
+		const schemeMatch = raw.match(/^([a-zA-Z][a-zA-Z0-9+.-]*):\/\//);
+		if (schemeMatch && schemeMatch[1].toLowerCase() !== 'file') {
+			mime = `x-scheme-handler/${schemeMatch[1].toLowerCase()}`;
+		} else {
+			const localPath = raw.startsWith('file://') ? fileURLToPath(raw) : raw;
+			mime = await execText('xdg-mime', ['query', 'filetype', localPath]);
+			if (!mime) {
+				const gioOut = await execText('gio', ['info', '--attributes=standard::content-type', localPath]);
+				const m = gioOut.match(/standard::content-type:\s*(\S+)/);
+				if (m) mime = m[1];
+			}
+		}
+
+		if (!mime) return fallback;
+		let desktopId = await execText('xdg-mime', ['query', 'default', mime]);
+		if (!desktopId) {
+			const gioMime = await execText('gio', ['mime', mime]);
+			const m = gioMime.match(/Default application for .*?:\s*(\S+\.desktop)/i);
+			if (m) desktopId = m[1];
+		}
+		if (!desktopId) return fallback;
+
+		const desktopPath = findDesktopFile(desktopId);
+		if (desktopPath) {
+			const parsed = parseDesktopEntry(desktopPath, desktopId);
+			if (parsed) return parsed;
+		}
+		return {
+			name: desktopId.replace(/\.desktop$/i, ''),
+			path: '/usr/bin/xdg-open',
+			bundleId: desktopId.replace(/\.desktop$/i, '')
+		};
+	} catch {
+		return fallback;
+	}
 }
 
 async function getFrontmostApplication() {
@@ -1111,7 +1340,19 @@ async function clearSearchBar() {
 }
 
 async function launchCommand(options) {
-	sendMsg({ type: 'launchCommand', options });
+	if (!options || typeof options !== 'object' || !options.name) return;
+	sendMsg({
+		type: 'launchCommand',
+		sessionId: activeSession?.id,
+		options: {
+			name: String(options.name),
+			extensionName: typeof options.extensionName === 'string' ? options.extensionName : undefined,
+			type: options.type === LaunchType.Background ? LaunchType.Background : LaunchType.UserInitiated,
+			arguments: options.arguments && typeof options.arguments === 'object' ? options.arguments : undefined,
+			context: options.context && typeof options.context === 'object' ? options.context : undefined,
+			fallbackText: typeof options.fallbackText === 'string' ? options.fallbackText : undefined
+		}
+	});
 }
 
 async function updateCommandMetadata(metadata) {
@@ -1237,6 +1478,7 @@ const RaycastApiShim = {
 	Image,
 	Keyboard,
 	Toast,
+	ToastStyle,
 	Alert,
 	LaunchType,
 	PopToRootType,
@@ -1438,6 +1680,7 @@ function normalizeIcon(icon) {
 			};
 		}
 		if (icon.fileIcon) return icon.fileIcon;
+		if ('value' in icon) return normalizeIcon(icon.value);
 	}
 	return undefined;
 }
@@ -1491,7 +1734,9 @@ class ExtensionSession {
 		this.mode = opts.mode ?? 'view';
 		this.preferences = this._mergeManifestDefaults(opts.extensionDir, opts.commandName, opts.preferences ?? {});
 		this.arguments = opts.arguments ?? {};
+		this.ownerOrAuthorName = opts.ownerOrAuthorName ?? '';
 		this.launchType = opts.launchType ?? LaunchType.UserInitiated;
+		this.launchContext = opts.launchContext;
 		this.fallbackText = opts.fallbackText;
 
 		this.navStack = [];
@@ -1942,7 +2187,11 @@ class ExtensionSession {
 						icon: base.icon ?? 'Link',
 						actionType: 'callback',
 						handlerId: this.registerHandler(() => {
-							sendMsg({ type: 'createQuicklink', quicklink: p.quicklink ?? {} });
+							const ql = p.quicklink && typeof p.quicklink === 'object' ? { ...p.quicklink } : {};
+							if (ql.application && typeof ql.application === 'object') {
+								ql.application = ql.application.name ?? ql.application.bundleId ?? ql.application.path;
+							}
+							sendMsg({ type: 'createQuicklink', quicklink: ql });
 						})
 					};
 				default:
@@ -2574,6 +2823,7 @@ async function handleRun(msg) {
 		if (msg.mode === 'no-view') {
 			await entry(launchProps);
 			sendMsg({ type: 'done', sessionId: session.id });
+			session.dispose();
 			sessions.delete(session.id);
 			return;
 		}

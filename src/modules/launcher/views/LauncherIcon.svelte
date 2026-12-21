@@ -76,6 +76,24 @@
 		return (h >>> 0).toString(16);
 	}
 
+	function decodeBase64Bytes(payload: string): Uint8Array {
+		const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+		const clean = payload.replace(/[^A-Za-z0-9+/=]/g, '');
+		const out: number[] = [];
+		for (let i = 0; i < clean.length; i += 4) {
+			const a = alphabet.indexOf(clean[i] ?? 'A');
+			const b = alphabet.indexOf(clean[i + 1] ?? 'A');
+			const c = clean[i + 2] === '=' ? 0 : alphabet.indexOf(clean[i + 2] ?? 'A');
+			const d = clean[i + 3] === '=' ? 0 : alphabet.indexOf(clean[i + 3] ?? 'A');
+			if (a < 0 || b < 0 || c < 0 || d < 0) continue;
+			const n = (a << 18) | (b << 12) | (c << 6) | d;
+			out.push((n >> 16) & 255);
+			if (clean[i + 2] !== '=') out.push((n >> 8) & 255);
+			if (clean[i + 3] !== '=') out.push(n & 255);
+		}
+		return new Uint8Array(out);
+	}
+
 	function decodeDataUriText(uri: string): string | null {
 		const comma = uri.indexOf(',');
 		if (comma < 0) return null;
@@ -83,24 +101,24 @@
 		const payload = uri.slice(comma + 1);
 		try {
 			if (/;base64/i.test(meta)) {
-				const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-				const clean = payload.replace(/[^A-Za-z0-9+/=]/g, '');
-				let binary = '';
-				for (let i = 0; i < clean.length; i += 4) {
-					const a = alphabet.indexOf(clean[i] ?? 'A');
-					const b = alphabet.indexOf(clean[i + 1] ?? 'A');
-					const c = clean[i + 2] === '=' ? 0 : alphabet.indexOf(clean[i + 2] ?? 'A');
-					const d = clean[i + 3] === '=' ? 0 : alphabet.indexOf(clean[i + 3] ?? 'A');
-					const n = (a << 18) | (b << 12) | (c << 6) | d;
-					binary += String.fromCharCode((n >> 16) & 255);
-					if (clean[i + 2] !== '=') binary += String.fromCharCode((n >> 8) & 255);
-					if (clean[i + 3] !== '=') binary += String.fromCharCode(n & 255);
-				}
-				const bytes = new Uint8Array(binary.length);
-				for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i) & 255;
-				return new TextDecoder('utf-8').decode(bytes);
+				return new TextDecoder('utf-8').decode(decodeBase64Bytes(payload));
 			}
 			return decodeURIComponent(payload);
+		} catch {
+			return null;
+		}
+	}
+
+	function decodeDataUriBytes(uri: string): Uint8Array | null {
+		const comma = uri.indexOf(',');
+		if (comma < 0) return null;
+		const meta = uri.slice(5, comma);
+		const payload = uri.slice(comma + 1);
+		try {
+			if (/;base64/i.test(meta)) {
+				return decodeBase64Bytes(payload);
+			}
+			return new TextEncoder().encode(decodeURIComponent(payload));
 		} catch {
 			return null;
 		}
@@ -146,7 +164,11 @@
 				? 'png'
 				: meta.includes('webp')
 					? 'webp'
-					: 'img';
+					: meta.includes('jpeg') || meta.includes('jpg')
+						? 'jpg'
+						: meta.includes('gif')
+							? 'gif'
+							: 'img';
 		return { ext, target: `${cacheDir}/data-v2-${hashIconUrl(uri)}.${ext}` };
 	}
 
@@ -163,10 +185,19 @@
 
 		const task = (async (): Promise<string | null> => {
 			try {
-				const decoded = decodeDataUriText(uri);
-				if (decoded === null) return null;
-				const text = ext === 'svg' ? sanitizeSvgText(decoded) : decoded;
-				await writeText(target, text, { mkdir: true, atomic: true, mode: 0o600 });
+				if (ext === 'svg') {
+					const decoded = decodeDataUriText(uri);
+					if (decoded === null) return null;
+					await writeText(target, sanitizeSvgText(decoded), {
+						mkdir: true,
+						atomic: true,
+						mode: 0o600
+					});
+				} else {
+					const bytes = decodeDataUriBytes(uri);
+					if (bytes === null || bytes.byteLength === 0) return null;
+					await writeBytes(target, bytes, { mkdir: true, atomic: true, mode: 0o600 });
+				}
 				scheduleLauncherImgPrune(cacheDir, true);
 				if (existsSync(target)) {
 					resolvedRemoteCache.set(target, target);

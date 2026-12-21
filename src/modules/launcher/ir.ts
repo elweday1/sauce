@@ -22,6 +22,8 @@ export type IRColor =
 	| 'yellow'
 	| 'primary'
 	| 'secondary'
+	| 'primary-text'
+	| 'secondary-text'
 	| (string & {});
 
 export type IRImageMask = 'circle' | 'roundedRectangle' | 'none';
@@ -257,13 +259,16 @@ export interface IRListView {
 
 export type IRGridAspectRatio = '1' | '3/2' | '2/3' | '4/3' | '3/4' | '16/9' | '9/16' | '21/9';
 export type IRGridFit = 'contain' | 'fill';
-export type IRGridInset = 'none' | 'small' | 'medium' | 'large';
+export type IRGridInset = 'none' | 'zero' | 'small' | 'medium' | 'large';
 
 export interface IRGridItem {
 	readonly id: string;
 	readonly title?: string;
 	readonly subtitle?: string;
-	readonly content: IRIcon | { color: IRColor } | { value: IRIcon; tooltip?: string };
+	readonly content:
+		| IRIcon
+		| { color: IRColor }
+		| { value: IRIcon | { color: IRColor }; tooltip?: string };
 	readonly keywords?: readonly string[];
 	readonly accessory?: { icon?: IRIcon; tooltip?: string };
 	readonly actions?: IRActionPanel;
@@ -398,12 +403,14 @@ export interface IRToast {
 	readonly secondaryAction?: { title: string; onAction?: () => void; handlerId?: string };
 }
 
+export type IRAlertActionStyle = IRActionStyle | 'default' | 'cancel';
+
 export interface IRAlertOptions {
 	readonly title: string;
 	readonly message?: string;
 	readonly icon?: IRIcon;
-	readonly primaryAction?: { title: string; style?: IRActionStyle };
-	readonly dismissAction?: { title: string; style?: IRActionStyle };
+	readonly primaryAction?: { title: string; style?: IRAlertActionStyle };
+	readonly dismissAction?: { title: string; style?: IRAlertActionStyle };
 }
 
 export interface IRNavigationFrame {
@@ -414,6 +421,8 @@ export interface IRNavigationFrame {
 	readonly source: 'root' | 'native' | 'extension' | 'script' | 'rofi' | 'preferences';
 	/** Active extension session ID when backed by the Node.js extension host */
 	readonly sessionId?: string;
+	/** Push/pop stack depth inside an extension session (0 = command root) */
+	readonly depth?: number;
 	readonly assetDir?: string;
 	readonly view: IRViewNode;
 	readonly onPop?: () => void;
@@ -499,6 +508,37 @@ export interface IRSnippet {
 // Helper Constructors (for concise native/adapter IR building)
 // =============================================================================
 
+export interface IRGridRowRange {
+	readonly start: number;
+	readonly count: number;
+	readonly cols: number;
+}
+
+/**
+ * Computes row ranges for an `IRGridView` using the same `[2, 8]` clamp and
+ * per-section `section.columns` rule as `GridView.svelte`, so keyboard vertical
+ * navigation always lands on the visually adjacent row.
+ */
+export function buildGridRowRanges(view: IRGridView): IRGridRowRange[] {
+	const defaultCols = Math.max(2, Math.min(8, view.columns ?? 5));
+	const rows: IRGridRowRange[] = [];
+	let flatIdx = 0;
+	for (const section of view.sections) {
+		const len = section.items.length;
+		if (len === 0) continue;
+		const cols = Math.max(2, Math.min(8, section.columns ?? defaultCols));
+		for (let i = 0; i < len; i += cols) {
+			rows.push({
+				start: flatIdx + i,
+				count: Math.min(cols, len - i),
+				cols
+			});
+		}
+		flatIdx += len;
+	}
+	return rows;
+}
+
 export function flattenActionPanel(panel?: IRActionPanel): IRAction[] {
 	if (!panel?.items) return [];
 	const out: IRAction[] = [];
@@ -514,15 +554,41 @@ export function flattenActionPanel(panel?: IRActionPanel): IRAction[] {
 	return out;
 }
 
+/**
+ * Collects all actions and submenu triggers (including actions nested inside
+ * submenus) for keyboard shortcut matching without altering `flattenActionPanel`
+ * primary-action ordering.
+ */
+export function collectActionPanelShortcuts(
+	panel?: IRActionPanel
+): Array<IRAction | IRActionSubmenu> {
+	if (!panel?.items) return [];
+	const out: Array<IRAction | IRActionSubmenu> = [];
+	const walk = (items: ReadonlyArray<IRActionEntry>) => {
+		for (const entry of items) {
+			if (entry.kind === 'action') {
+				out.push(entry);
+			} else if (entry.kind === 'section') {
+				walk(entry.items);
+			} else if (entry.kind === 'submenu') {
+				out.push(entry);
+				walk(entry.items);
+			}
+		}
+	};
+	walk(panel.items);
+	return out;
+}
+
 export function formatShortcutLabel(shortcut?: IRKeyboardShortcut): string {
 	if (!shortcut) return '';
 	const mods = (shortcut.modifiers ?? []).map((m) => {
 		switch (m) {
 			case 'cmd':
-			case 'super':
-				return 'Super';
 			case 'ctrl':
 				return 'Ctrl';
+			case 'super':
+				return 'Super';
 			case 'opt':
 			case 'alt':
 				return 'Alt';
