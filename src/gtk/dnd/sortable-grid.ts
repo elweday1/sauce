@@ -90,8 +90,12 @@ export interface SortableGridOptions<TId extends string = string> {
 	onSelect?: (id: TId | null) => void;
 	/** Called when a drag lifts off after crossing `dragThreshold`. */
 	onDragStart?: (id: TId, initialIndex: number) => void;
+	/** Called on every pointer update while dragging with grid-relative `(px, py)`. */
+	onDragMove?: (id: TId, px: number, py: number, gridWidget: any) => void;
 	/** Called whenever the preview drop target index changes during drag. */
 	onDragOver?: (id: TId, previewIndex: number) => void;
+	/** Called on release before commit/revert; return `true` to claim the drop externally (e.g. cross-page move). */
+	onExternalDrop?: (id: TId, px: number, py: number, gridWidget: any) => boolean;
 	/** Called ONLY when the user releases to confirm a move to a new index. */
 	onMoveCommit?: (id: TId, targetIndex: number) => void;
 	/** Called synchronously on drag release (whether committed or reverted) right as settle begins. */
@@ -1559,6 +1563,7 @@ export function createSortableGrid<TId extends string = string>(
 			floatingState.targetY = fy;
 			floatingState.targetW = dragCardW;
 			floatingState.targetH = dragCardH;
+			options.onDragMove?.(draggingId, px, py, gridWidget);
 
 			// Optional Android-style drag-to-trash detection
 			const nowTrash = isPointOverTrash(px, py);
@@ -1723,6 +1728,18 @@ export function createSortableGrid<TId extends string = string>(
 
 				shadowState.active = false;
 				shadowState.initialized = false;
+
+				const endPx = dragOriginX + (typeof endDx === 'number' && Number.isFinite(endDx) ? endDx : 0);
+				const endPy = dragOriginY + (typeof endDy === 'number' && Number.isFinite(endDy) ? endDy : 0);
+				if (!wasTrash && options.onExternalDrop?.(did, endPx, endPy, gridWidget)) {
+					floatingState.active = false;
+					floatingState.settling = false;
+					floatingState.initialized = false;
+					options.onDragRelease?.(did, true);
+					options.onDragEnd?.(did, true);
+					applyPlacedSlots(placeGridItems(options.getItems(), cols));
+					return;
+				}
 
 				if (wasTrash) {
 					floatingState.active = false;

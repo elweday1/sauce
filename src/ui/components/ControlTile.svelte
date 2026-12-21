@@ -88,7 +88,7 @@
 
 	onDestroy(() => clearLongPress());
 
-	const isCapsule = $derived(desktopStyle.getToken<string>('indicator.form', 'continuous') === 'capsule');
+	const isCapsule = $derived(desktopStyle.getToken<string>('indicator.form', 'capsule') === 'capsule');
 
 	const interactive = $derived(Boolean(onExpand || onAction));
 	const compactLabel = $derived(shortTitle || slider?.valueLabel || title);
@@ -104,14 +104,15 @@
 	});
 	const meterLabel = $derived(meter?.label || shortTitle || `${Math.round(meterRatio * 100)}%`);
 
-	function handleScroll({ dy }: { dy: number }) {
-		if (!slider || slider.disabled) return;
+	function handleScroll({ dy }: { dy: number }): boolean {
+		if (!slider || slider.disabled) return false;
 		const step = slider.wheelStep ?? 5;
 		const min = slider.min ?? 0;
 		const max = slider.max ?? 100;
 		const next = Math.max(min, Math.min(max, Math.round(slider.value + (dy < 0 ? step : -step))));
 		slider.oninput(next);
 		slider.onchange?.(next);
+		return true;
 	}
 </script>
 

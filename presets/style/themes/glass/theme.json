@@ -28,10 +28,10 @@
     "emphasis": "hairline"
   },
   "indicator": {
-    "form": "wavy",
+    "form": "capsule",
     "thickness": 14,
-    "handle": "bar",
-    "stops": true
+    "handle": "none",
+    "stops": false
   },
   "emphasis": {
     "active": "fill",

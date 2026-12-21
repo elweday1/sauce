@@ -409,7 +409,7 @@ export function resolveThemeAxes(manifest: ThemeManifest | null | undefined): Re
 	const strokeWidth = typeof m.stroke?.width === 'number' ? clamp(m.stroke.width, 0, 4) : 1;
 	const strokeEmphasis = m.stroke?.emphasis ?? (strokeWidth === 0 ? 'none' : strokeWidth >= 1.5 ? 'crisp' : 'hairline');
 
-	const form = m.indicator?.form ?? 'continuous';
+	const form = m.indicator?.form ?? 'capsule';
 	const thickness =
 		typeof m.indicator?.thickness === 'number'
 			? clamp(m.indicator.thickness, 2, 20)
