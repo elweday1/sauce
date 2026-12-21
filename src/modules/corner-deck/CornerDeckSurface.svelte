@@ -1,7 +1,14 @@
 <script lang="ts">
 	import type { Component } from 'svelte';
 	import { onMount } from 'svelte';
-	import { MatIcon, PillPopover } from '#ui';
+	import {
+		ContextMenu,
+		contextMenuTrigger,
+		MatIcon,
+		PillPopover,
+		type ContextMenuApi,
+		type ContextMenuItem
+	} from '#ui';
 	import { blurTarget } from '#ui/theme';
 	import { getCornerDeckContext, type CornerDeckConfig } from './index.ts';
 
@@ -37,6 +44,11 @@
 	interface NotificationsLike {
 		readonly unreadCount?: number;
 		readonly dnd?: boolean;
+		readonly dndUntilMs?: number | null;
+		readonly items?: readonly unknown[];
+		setDnd?(on: boolean, durationMs?: number): Promise<void>;
+		clearAll?(): Promise<void>;
+		markRead?(): void;
 	}
 	interface TrayLike {
 		readonly items?: ReadonlyArray<{ readonly visibility?: string }>;
@@ -111,6 +123,7 @@
 	let ccOpen = $state(false);
 	let ccPopoverWidget: any = null;
 	let notifOpen = $state(false);
+	let notifPendingOpen = false;
 	let notifPopoverWidget: any = null;
 	let launcherOpen = $state(false);
 	let launcherSurfaceVisible = $state(false);
@@ -124,6 +137,59 @@
 	let ccCtx = $state<any>(null);
 	let notifCtx = $state<any>(null);
 	let mediaCtx = $state<any>(null);
+	let notifCtxMenu: ContextMenuApi | null = null;
+
+	function msUntilTomorrow(hour = 8): number {
+		const cur = new Date();
+		const target = new Date(cur);
+		target.setDate(cur.getDate() + 1);
+		target.setHours(hour, 0, 0, 0);
+		return Math.max(60_000, target.getTime() - cur.getTime());
+	}
+
+	const notifMenuItems = $derived<ContextMenuItem[]>([
+		{ id: 'hdr', label: 'Do Not Disturb', section: true },
+		{
+			id: 'dnd-off',
+			label: 'Off',
+			icon: 'notifications_active',
+			checked: !isDnd,
+			action: () => void notifications?.setDnd?.(false)
+		},
+		{
+			id: 'dnd-15m',
+			label: 'For 15 minutes',
+			icon: 'timer',
+			action: () => void notifications?.setDnd?.(true, 15 * 60_000)
+		},
+		{
+			id: 'dnd-1h',
+			label: 'For 1 hour',
+			icon: 'schedule',
+			action: () => void notifications?.setDnd?.(true, 60 * 60_000)
+		},
+		{
+			id: 'dnd-tomorrow',
+			label: 'Until tomorrow, 8:00 AM',
+			icon: 'bedtime',
+			action: () => void notifications?.setDnd?.(true, msUntilTomorrow(8))
+		},
+		{
+			id: 'dnd-indef',
+			label: 'Until turned off',
+			icon: 'do_not_disturb_on',
+			action: () => void notifications?.setDnd?.(true)
+		},
+		{ id: 'sep1', label: '', separator: true },
+		{
+			id: 'clear',
+			label: 'Clear All Notifications',
+			icon: 'delete_sweep',
+			danger: true,
+			disabled: (notifications?.items?.length ?? 0) === 0,
+			action: () => void notifications?.clearAll?.()
+		}
+	]);
 
 	async function loadModuleSurface(
 		moduleId: string,
@@ -166,12 +232,145 @@
 			hasSeenLauncherSurfaceEvent = true;
 			launcherSurfaceVisible = Boolean(payload?.visible);
 		});
+		const applyPopoverDrag = (widget: any, progress: number) => {
+			if (!widget) return;
+			const p = Math.max(0, Math.min(1, Number(progress) || 0));
+			try {
+				widget.set_opacity?.(0.25 + 0.75 * p);
+				widget.set_offset?.(0, Math.round((1 - p) * 28));
+			} catch {
+				// ignore unsupported popover methods
+			}
+		};
+		const resetPopoverDrag = (widget: any) => {
+			if (!widget) return;
+			try {
+				widget.set_opacity?.(1);
+				widget.set_offset?.(0, 0);
+			} catch {
+				// ignore
+			}
+		};
+		const ensureCcLoaded = async () => {
+			if (ControlCenterPanelComp) return true;
+			const loaded = await loadModuleSurface('control-center', 'panel');
+			if (!loaded) return false;
+			ControlCenterPanelComp = loaded.comp;
+			ccCtx = loaded.ctx;
+			return true;
+		};
+		const ensureNotifLoaded = async () => {
+			if (NotificationsPanelComp) return true;
+			const loaded = await loadModuleSurface('notifications', 'panel');
+			if (!loaded) return false;
+			NotificationsPanelComp = loaded.comp;
+			notifCtx = loaded.ctx;
+			return true;
+		};
+		let ccGestureActive = false;
+		let notifGestureActive = false;
+		const offGesture = ctx?.on('compositor:gesture', (ev: any) => {
+			if (!ev || typeof ev !== 'object') return;
+			const id = String(ev.id ?? '');
+			const phase = String(ev.phase ?? '');
+			const progress = Number(ev.progress ?? 0);
+			const committed = Boolean(ev.committed);
+
+			if (id === 'shell:control-center') {
+				if (phase === 'begin' || phase === 'update') {
+					ccGestureActive = true;
+					closeAllPopovers('cc');
+					if (!ccOpen) {
+						void ensureCcLoaded().then((ok) => {
+							if (ok && ccGestureActive) {
+								ccOpen = true;
+								applyPopoverDrag(ccPopoverWidget, progress);
+							}
+						});
+					} else {
+						applyPopoverDrag(ccPopoverWidget, progress);
+					}
+				} else if (phase === 'end') {
+					ccGestureActive = false;
+					resetPopoverDrag(ccPopoverWidget);
+					if (!committed) {
+						closeControlCenter();
+					} else if (!ccOpen) {
+						void ensureCcLoaded().then((ok) => {
+							if (ok) {
+								resetPopoverDrag(ccPopoverWidget);
+								ccOpen = true;
+							}
+						});
+					}
+				} else if (phase === 'cancel') {
+					ccGestureActive = false;
+					resetPopoverDrag(ccPopoverWidget);
+					closeControlCenter();
+				}
+			} else if (id === 'shell:notifications') {
+				if (phase === 'begin' || phase === 'update') {
+					notifGestureActive = true;
+					closeAllPopovers('notif');
+					if (!notifOpen) {
+						void ensureNotifLoaded().then((ok) => {
+							if (ok && notifGestureActive) {
+								notifOpen = true;
+								applyPopoverDrag(notifPopoverWidget, progress);
+							}
+						});
+					} else {
+						applyPopoverDrag(notifPopoverWidget, progress);
+					}
+				} else if (phase === 'end') {
+					notifGestureActive = false;
+					resetPopoverDrag(notifPopoverWidget);
+					if (!committed) {
+						closeNotifs();
+					} else if (!notifOpen) {
+						void ensureNotifLoaded().then((ok) => {
+							if (ok) {
+								resetPopoverDrag(notifPopoverWidget);
+								notifications?.markRead?.();
+								notifOpen = true;
+							}
+						});
+					} else {
+						notifications?.markRead?.();
+					}
+				} else if (phase === 'cancel') {
+					notifGestureActive = false;
+					resetPopoverDrag(notifPopoverWidget);
+					closeNotifs();
+				}
+			}
+		});
+		const notifController = {
+			open: () => {
+				if (!notifOpen && !notifPendingOpen) void toggleNotifs();
+			},
+			close: () => {
+				notifPendingOpen = false;
+				closeNotifs();
+			},
+			toggle: () => void toggleNotifs(),
+			isOpen: () => Boolean(notifOpen || notifPendingOpen)
+		};
+		ctx?.emit('notifications:register-controller', {
+			id: 'corner-deck',
+			controller: notifController
+		});
 		return () => {
 			clearInterval(timer);
 			clearMediaPauseTimer();
+			ctx?.emit('notifications:register-controller', {
+				id: 'corner-deck',
+				unregister: true
+			});
 			offCloseAll?.();
 			offLauncher?.();
 			offLauncherSurface?.();
+			offGesture?.();
 		};
 	});
 
@@ -279,16 +478,24 @@
 	async function toggleNotifs() {
 		closeAllPopovers('notif');
 		if (notifOpen) {
+			notifPendingOpen = false;
 			closeNotifs();
 			return;
 		}
-		if (!NotificationsPanelComp) {
-			const loaded = await loadModuleSurface('notifications', 'panel');
-			if (!loaded) return;
-			NotificationsPanelComp = loaded.comp;
-			notifCtx = loaded.ctx;
+		if (notifPendingOpen) return;
+		notifPendingOpen = true;
+		try {
+			if (!NotificationsPanelComp) {
+				const loaded = await loadModuleSurface('notifications', 'panel');
+				if (!loaded || !notifPendingOpen) return;
+				NotificationsPanelComp = loaded.comp;
+				notifCtx = loaded.ctx;
+			}
+			notifications?.markRead?.();
+			notifOpen = true;
+		} finally {
+			notifPendingOpen = false;
 		}
-		notifOpen = true;
 	}
 </script>
 
@@ -481,9 +688,27 @@
 					class="cdeck-pill-btn"
 					vexpand={true}
 					aria-label="Notifications and clock"
-					tooltip={isDnd ? 'Do Not Disturb' : unreadCount > 0 ? `${unreadCount} unread notifications` : 'Notifications'}
+					tooltip={isDnd
+						? 'Do Not Disturb · Middle-click: Toggle DND · Right-click: Presets'
+						: unreadCount > 0
+							? `${unreadCount} unread notifications · Middle-click: DND · Right-click: Presets`
+							: 'Notifications · Middle-click: DND · Right-click: Presets'}
+					{@attach contextMenuTrigger(() => notifCtxMenu)}
+					onpointerdowncapture={(e: { button?: number; preventDefault?(): void; stopPropagation?(): void }) => {
+						if (e.button === 1) {
+							e.preventDefault?.();
+							e.stopPropagation?.();
+							void notifications?.setDnd?.(!isDnd);
+						}
+					}}
 					onclick={() => void toggleNotifs()}
 				>
+					<ContextMenu
+						items={notifMenuItems}
+						minWidth={228}
+						label="Notification options"
+						onbind={(api) => (notifCtxMenu = api)}
+					/>
 					<box class="cdeck-inner-transparent" orientation="horizontal" spacing={8} valign="center">
 						<box class="cdeck-inner-transparent" orientation="vertical" spacing={1} valign="center">
 							<label class="cdeck-status-time" label={timeLabel} xalign={1} />

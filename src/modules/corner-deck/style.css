@@ -151,11 +151,13 @@ button.cdeck-compact-btn {
 .cdeck-notif-badge {
 	min-width: 15px;
 	min-height: 15px;
-	padding: 0 4px;
+	padding: 0 3.5px;
 	border-radius: 999px;
-	background-color: var(--shell-accent);
-	color: var(--shell-on-accent, #0b0e14);
-	font-size: 9px;
-	font-weight: 800;
+	background-color: var(--shell-surface-solid);
+	border: 1px solid color-mix(in srgb, var(--shell-accent) 52%, var(--shell-border));
+	color: var(--shell-fg);
+	font-size: 9.5px;
+	font-weight: 700;
+	line-height: 1;
 	font-variant-numeric: tabular-nums;
 }

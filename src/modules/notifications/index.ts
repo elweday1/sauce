@@ -337,6 +337,19 @@ export const notificationsModule: ModuleBehavior = {
 			'osd',
 			OSD_IPC_META
 		);
+		const controllerUnregs = new Map<string, () => void>();
+		const unsubRegCtrl = ctx.on('notifications:register-controller', (payload: any) => {
+			const id = String(payload?.id || 'default');
+			if (payload?.unregister) {
+				controllerUnregs.get(id)?.();
+				controllerUnregs.delete(id);
+				return;
+			}
+			const ctrl = payload?.controller;
+			if (!ctrl || typeof ctrl.toggle !== 'function') return;
+			controllerUnregs.get(id)?.();
+			controllerUnregs.set(id, notifStore.registerPillController(ctrl));
+		});
 		const unsubToggle = ctx.on('notifications:toggle', () => {
 			notifStore.toggleCenter();
 		});
@@ -389,6 +402,9 @@ export const notificationsModule: ModuleBehavior = {
 		});
 
 		return () => {
+			unsubRegCtrl();
+			for (const off of controllerUnregs.values()) off();
+			controllerUnregs.clear();
 			unsubToggle();
 			unsubOpen();
 			unsubClose();

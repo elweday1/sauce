@@ -100,7 +100,7 @@ const NOTIF_IFACE_SPEC: DbusInterfaceSpec = {
 	]
 };
 
-interface InternalNotification extends NotificationEntry {
+interface InternalNotification extends Omit<NotificationEntry, 'bodyMarkup'> {
 	numericId: number | null;
 	bodyMarkup?: string | null;
 	transient: boolean;
@@ -314,12 +314,20 @@ function fnv1aHex(input: string): string {
 function parseActions(
 	rawActions: unknown,
 	useActionIcons: boolean
-): { actions: NotificationAction[]; supportsReply: boolean; replyLabel: string } {
+): {
+	actions: NotificationAction[];
+	supportsReply: boolean;
+	replyLabel: string;
+	hasDefaultAction: boolean;
+} {
 	const actions: NotificationAction[] = [];
 	let supportsReply = false;
 	let replyLabel = '';
+	let hasDefaultAction = false;
 
-	if (!Array.isArray(rawActions)) return { actions, supportsReply, replyLabel };
+	if (!Array.isArray(rawActions)) {
+		return { actions, supportsReply, replyLabel, hasDefaultAction };
+	}
 
 	for (let i = 0; i + 1 < rawActions.length; i += 2) {
 		const key = String(rawActions[i] ?? '').trim();
@@ -330,7 +338,10 @@ function parseActions(
 			if (label) replyLabel = label;
 			continue;
 		}
-		if (key === 'default' && !label) continue;
+		if (key === 'default') {
+			hasDefaultAction = true;
+			if (!label) continue;
+		}
 		actions.push({
 			key,
 			label: label || 'Open',
@@ -338,7 +349,7 @@ function parseActions(
 		});
 	}
 
-	return { actions, supportsReply, replyLabel };
+	return { actions, supportsReply, replyLabel, hasDefaultAction };
 }
 
 const MAX_IMAGE_DATA_DIM = 4096;
@@ -697,6 +708,7 @@ class NotificationsDaemonProvider implements NotificationsContract {
 			read: !this.#unseenIds.has(item.id),
 			imagePath: item.imagePath ?? null,
 			actions: item.actions,
+			...(item.hasDefaultAction ? { hasDefaultAction: true } : {}),
 			...(item.supportsReply ? { supportsReply: true } : {}),
 			...(item.replyPlaceholder ? { replyPlaceholder: item.replyPlaceholder } : {}),
 			...(item.repliedText !== undefined ? { repliedText: item.repliedText } : {}),
@@ -1169,7 +1181,10 @@ class NotificationsDaemonProvider implements NotificationsContract {
 		}
 		const id = matchedExisting?.id ?? `live_${this.#bootNonce}_${numId}`;
 
-		const { actions, supportsReply, replyLabel } = parseActions(rawActions, actionIcons);
+		const { actions, supportsReply, replyLabel, hasDefaultAction } = parseActions(
+			rawActions,
+			actionIcons
+		);
 		const replyPlaceholder = String(
 			getHint('x-kde-reply-placeholder-text', '') || replyLabel || 'Reply…'
 		);
@@ -1238,6 +1253,7 @@ class NotificationsDaemonProvider implements NotificationsContract {
 			read: false,
 			imagePath,
 			actions,
+			...(hasDefaultAction ? { hasDefaultAction: true } : {}),
 			supportsReply,
 			replyPlaceholder: supportsReply ? replyPlaceholder : undefined,
 			repliedText: null,
@@ -1402,7 +1418,7 @@ class NotificationsDaemonProvider implements NotificationsContract {
 			for (const act of options.actions) {
 				const aid = String(act?.id ?? '').trim();
 				const label = String(act?.label ?? '').trim();
-				if (aid && label) rawActions.push(aid, label);
+				if (aid && (label || aid === 'default')) rawActions.push(aid, label);
 			}
 		}
 		const rawHints: Record<string, unknown> = {

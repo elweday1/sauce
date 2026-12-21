@@ -1404,10 +1404,17 @@ export {
 	type WavySeekbarOptions,
 	type LiquidGlassBackdropOptions
 } from './gsk-effects.js';
+import { clearWidgetChildOffset, setWidgetChildOffset } from './child-transform.js';
+
+export { clearWidgetChildOffset, setWidgetChildOffset };
 
 export interface AnimateMountOptions {
 	/** Initial opacity before settling to 1 (default `0.01`). */
 	fromOpacity?: number;
+	/** Optional initial GPU horizontal offset in pixels before settling to 0. */
+	fromX?: number;
+	/** Optional initial GPU vertical offset in pixels before settling to 0. */
+	fromY?: number;
 	/** Spring stiffness (default `340`, overridden when `duration` is set). */
 	stiffness?: number;
 	/** Spring damping (default `28`, overridden when `duration` is set). */
@@ -1422,6 +1429,103 @@ export interface AnimateMountOptions {
 	once?: boolean;
 }
 
+export interface AnimateWidgetExitOptions {
+	/** Target GPU horizontal offset in pixels (default `0`). */
+	toX?: number;
+	/** Target GPU vertical offset in pixels (default `0`). */
+	toY?: number;
+	/** Exit animation duration in milliseconds before animation scaling (default `170`). */
+	durationMs?: number;
+}
+
+/**
+ * Interruptible GPU slide+fade exit animation using the shared child-transform driver.
+ * Resolves immediately under `prefers-reduced-motion` or when `widget` has no tick callback.
+ */
+export function animateWidgetExit(
+	widget: any,
+	options: AnimateWidgetExitOptions = {}
+): Promise<void> {
+	const toX = options.toX ?? 0;
+	const toY = options.toY ?? 0;
+	const durationMs = scaleDuration(options.durationMs ?? 170);
+	if (
+		!widget ||
+		durationMs <= 0 ||
+		isReducedMotion() ||
+		typeof widget.add_tick_callback !== 'function' ||
+		!widget.get_mapped?.()
+	) {
+		return Promise.resolve();
+	}
+
+	const GLib = getGI('GLib', '2.0');
+	const durationSec = Math.max(0.04, durationMs / 1000);
+	return new Promise<void>((resolve) => {
+		let finished = false;
+		let elapsed = 0;
+		let lastUs = 0;
+		let tickId: number | null = null;
+		let unmapId: number | null = null;
+
+		const done = () => {
+			if (finished) return;
+			finished = true;
+			if (tickId !== null) {
+				try {
+					widget.remove_tick_callback?.(tickId);
+				} catch {
+					// ignore
+				}
+				tickId = null;
+			}
+			if (unmapId !== null) {
+				try {
+					widget.disconnect?.(unmapId);
+				} catch {
+					// ignore
+				}
+				unmapId = null;
+			}
+			clearWidgetChildOffset(widget, 'exit');
+			resolve();
+		};
+
+		try {
+			if (typeof widget.connect === 'function') {
+				unmapId = widget.connect('unmap', done);
+			}
+		} catch {
+			unmapId = null;
+		}
+
+		tickId = widget.add_tick_callback((_w: any, clock: any) => {
+			if (finished || widget.in_destruction?.()) {
+				done();
+				return GLib?.SOURCE_REMOVE ?? false;
+			}
+			const nowUs = monotonicNowUs(GLib, clock);
+			const dt =
+				lastUs === 0
+					? getRefreshRateDt(clock, nowUs, 0)
+					: Math.min(0.04, Math.max(0.001, (nowUs - lastUs) / 1_000_000));
+			lastUs = nowUs;
+			elapsed += dt;
+			const t = Math.min(1, elapsed / durationSec);
+			const eased = 1 - Math.pow(1 - t, 3);
+			if (toX !== 0 || toY !== 0) {
+				setWidgetChildOffset(widget, 'exit', toX * eased, toY * eased);
+			}
+			widget.set_opacity?.(Math.max(0, 1 - t));
+			if (t >= 1) {
+				done();
+				return GLib?.SOURCE_REMOVE ?? false;
+			}
+			return GLib?.SOURCE_CONTINUE ?? true;
+		});
+	});
+}
+
 /**
  * Interruptible spring-driven entrance animation for any GTK4 widget or modal overlay.
  * Automatically honors `prefers-reduced-motion`, cancels cleanly on `unmap`, and sleeps
@@ -1431,6 +1535,9 @@ export function animateMount(
 	options: AnimateMountOptions = {}
 ): (node: GtkElementNode) => void | (() => void) {
 	const fromOpacity = options.fromOpacity ?? 0.01;
+	const fromX = options.fromX ?? 0;
+	const fromY = options.fromY ?? 0;
+	const hasOffset = fromX !== 0 || fromY !== 0;
 	const perceptual =
 		options.duration !== undefined
 			? springFromDurationBounce(options.duration, options.bounce ?? 0)
@@ -1456,7 +1563,7 @@ export function animateMount(
 		let timerDispose: (() => void) | null = null;
 		let tickId: number | null = null;
 		let hasPlayed = false;
-		const springState: SpringState = { value: fromOpacity, velocity: 0 };
+		const springState: SpringState = { value: hasOffset ? 0 : fromOpacity, velocity: 0 };
 		let lastUs = 0;
 
 		function stop() {
@@ -1474,6 +1581,9 @@ export function animateMount(
 				timerDispose = null;
 				d();
 			}
+			if (hasOffset) {
+				clearWidgetChildOffset(widget, 'mount');
+			}
 			lastUs = 0;
 		}
 
@@ -1484,13 +1594,17 @@ export function animateMount(
 
 			if (isReducedMotion()) {
 				if (fromClass) widget.remove_css_class?.(fromClass);
+				if (hasOffset) clearWidgetChildOffset(widget, 'mount');
 				widget.set_opacity(1);
 				return;
 			}
 
-			springState.value = fromOpacity;
+			springState.value = hasOffset ? 0 : fromOpacity;
 			springState.velocity = 0;
 			widget.set_opacity(fromOpacity);
+			if (hasOffset) {
+				setWidgetChildOffset(widget, 'mount', fromX, fromY);
+			}
 			if (fromClass) widget.add_css_class?.(fromClass);
 
 			let firstFrame = true;
@@ -1506,10 +1620,19 @@ export function animateMount(
 					if (fromClass) widget.remove_css_class?.(fromClass);
 				}
 				const moving = stepSpring(springState, 1, scaleSpringDt(dt), physics);
-				const clamped = Math.max(0.01, Math.min(1, springState.value));
-				widget.set_opacity(clamped);
+				if (hasOffset) {
+					const p = springState.value;
+					const rem = 1 - p;
+					setWidgetChildOffset(widget, 'mount', fromX * rem, fromY * rem);
+					const op = fromOpacity + (1 - fromOpacity) * Math.max(0, Math.min(1, p));
+					widget.set_opacity(Math.max(0.01, Math.min(1, op)));
+				} else {
+					const clamped = Math.max(0.01, Math.min(1, springState.value));
+					widget.set_opacity(clamped);
+				}
 
 				if (!moving) {
+					if (hasOffset) clearWidgetChildOffset(widget, 'mount');
 					widget.set_opacity(1);
 					if (hasBlur) widget.queue_allocate?.();
 					tickId = null;

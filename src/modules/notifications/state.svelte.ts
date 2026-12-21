@@ -189,6 +189,37 @@ export function groupNotifications(items: readonly NotificationEntry[]): Notific
 	});
 }
 
+export interface NotificationDayBucket {
+	readonly id: 'today' | 'earlier';
+	readonly label: string;
+	readonly groups: NotificationGroup[];
+}
+
+/** Splits notification groups into `Today` and `Earlier` sections when spanning multiple days. */
+export function splitNotificationDayBuckets(
+	groups: readonly NotificationGroup[],
+	nowMs = Date.now()
+): NotificationDayBucket[] {
+	if (groups.length === 0) return [];
+	const startOfToday = new Date(nowMs);
+	startOfToday.setHours(0, 0, 0, 0);
+	const cutoffMs = startOfToday.getTime();
+
+	const today: NotificationGroup[] = [];
+	const earlier: NotificationGroup[] = [];
+	for (const g of groups) {
+		if (g.latest.timestampMs >= cutoffMs) today.push(g);
+		else earlier.push(g);
+	}
+	if (earlier.length === 0) {
+		return [{ id: 'today', label: '', groups: today }];
+	}
+	const buckets: NotificationDayBucket[] = [];
+	if (today.length > 0) buckets.push({ id: 'today', label: 'Today', groups: today });
+	buckets.push({ id: 'earlier', label: 'Earlier', groups: earlier });
+	return buckets;
+}
+
 export function extractProgressValue(
 	provider: NotificationsHandle | null | undefined,
 	item: NotificationEntry
@@ -319,6 +350,10 @@ class NotificationsModuleStore {
 
 	getInputMode(explicitCtx?: ModuleContext): InputModeContract | undefined {
 		return (explicitCtx ?? this.ctx)?.useOptional<InputModeContract>('input-mode');
+	}
+
+	get hasExternalController(): boolean {
+		return this.#pillController !== null;
 	}
 
 	toggleCenter(): boolean {

@@ -11,8 +11,8 @@
 	import { untrack } from 'svelte';
 	import { clipboard } from '#sys/desktop';
 	import { announce } from '#ui/a11y';
-	import { nativeDragSource, swipeToDismiss } from '#ui/gestures';
-	import { scaleDuration } from '#ui/motion';
+	import { clickGesture, nativeDragSource, swipeToDismiss } from '#ui/gestures';
+	import { animateWidgetExit, scaleDuration } from '#ui/motion';
 	import { isFocusedEditable, isWidgetRtl, setup, SignalScope } from '#ui/surface';
 	import type { ModuleContext, PresentationMode } from '#host';
 	import type { FocusModeId, NotificationEntry, SessionContract } from './deps.types.ts';
@@ -44,6 +44,7 @@
 		resolveNotificationIconFile,
 		resolveNotificationIconName,
 		SNOOZE_PRESETS,
+		splitNotificationDayBuckets,
 		type NotificationGroup
 	} from './state.svelte.ts';
 
@@ -74,12 +75,22 @@
 	const hasFocusModeModule = $derived(Boolean(ctx?.hasCapability?.('focus-mode')));
 
 	let panelWidget: any = null;
+	let searchEntryWidget: any = null;
 	let panelMapped = $state(false);
 	let page = $state<'main' | 'rules'>('main');
+	let searchOpen = $state(false);
 	let searchQuery = $state('');
+	let activeFilter = $state<'all' | 'unread' | 'urgent'>('all');
+	let sessionUnreadIds = $state.raw<Set<string>>(new Set());
+	let didMarkReadThisOpen = false;
 	let groupLimit = $state(24);
+	let tailLimits = $state<Record<string, number>>({});
 	let expandedGroups = $state<Record<string, boolean>>({});
 	let mountedGroups = $state<Record<string, boolean>>({});
+	const cardWidgets = new Map<string, any>();
+	const groupWidgets = new Map<string, any>();
+	const dismissingIds = new Set<string>();
+	const dismissingGroups = new Set<string>();
 	const expandGroupTimers = new Map<string, ReturnType<typeof setTimeout>>();
 	const collapseGroupTimers = new Map<string, ReturnType<typeof setTimeout>>();
 	let expandedMsgs = $state<Record<string, boolean>>({});
@@ -91,6 +102,7 @@
 
 	$effect(() => {
 		void searchQuery;
+		void activeFilter;
 		groupLimit = 24;
 	});
 
@@ -142,6 +154,32 @@
 	const mutedApps = $derived(active ? (notifs?.mutedApps ?? []) : frozenSnap.mutedApps);
 	const bypassApps = $derived(active ? (notifs?.bypassApps ?? []) : frozenSnap.bypassApps);
 
+	// Snapshot unseen items for this visit and mark read when panel opens
+	$effect(() => {
+		const isOpen = active && panelMapped;
+		const provider = notifs;
+		if (!isOpen) {
+			didMarkReadThisOpen = false;
+			untrack(() => {
+				searchOpen = false;
+				searchQuery = '';
+				activeFilter = 'all';
+				tailLimits = {};
+			});
+			return;
+		}
+		if (!provider || didMarkReadThisOpen) return;
+		didMarkReadThisOpen = true;
+		untrack(() => {
+			const unread = new Set<string>();
+			for (const it of provider.items) {
+				if (!it.read) unread.add(it.id);
+			}
+			sessionUnreadIds = unread;
+			provider.markRead?.();
+		});
+	});
+
 	let clockNowMs = $state(Date.now());
 	$effect(() => {
 		if (!active || !panelMapped || isSessionPaused) return;
@@ -153,19 +191,38 @@
 		return () => clearInterval(tid);
 	});
 
+	const sessionUnreadCount = $derived.by(() => {
+		let c = 0;
+		for (const it of items) {
+			if (sessionUnreadIds.has(it.id)) c++;
+		}
+		return c;
+	});
+	const urgentCount = $derived.by(() => {
+		let c = 0;
+		for (const it of items) {
+			if (it.urgency >= 2) c++;
+		}
+		return c;
+	});
+
 	const filteredItems = $derived.by(() => {
 		const q = searchQuery.trim().toLowerCase();
-		if (!q) return items;
-		return items.filter(
-			(it) =>
+		return items.filter((it) => {
+			if (activeFilter === 'unread' && !sessionUnreadIds.has(it.id)) return false;
+			if (activeFilter === 'urgent' && it.urgency < 2) return false;
+			if (!q) return true;
+			return (
 				it.appName.toLowerCase().includes(q) ||
 				it.summary.toLowerCase().includes(q) ||
 				it.body.toLowerCase().includes(q)
-		);
+			);
+		});
 	});
 
 	const groups = $derived(groupNotifications(filteredItems));
 	const visibleGroups = $derived(groups.slice(0, groupLimit));
+	const dayBuckets = $derived(splitNotificationDayBuckets(visibleGroups, clockNowMs));
 	const remainingGroups = $derived(Math.max(0, groups.length - visibleGroups.length));
 	const totalCount = $derived(items.length);
 
@@ -219,6 +276,10 @@
 			expandGroupTimers.clear();
 			for (const t of collapseGroupTimers.values()) clearTimeout(t);
 			collapseGroupTimers.clear();
+			dismissingIds.clear();
+			dismissingGroups.clear();
+			cardWidgets.clear();
+			groupWidgets.clear();
 		};
 	});
 	const activeFocusMeta = $derived(getFocusModeMeta(focusMode));
@@ -330,6 +391,11 @@
 			}
 		} else {
 			expandedGroups = { ...expandedGroups, [key]: false };
+			if (tailLimits[key] !== undefined) {
+				const nextLimits = { ...tailLimits };
+				delete nextLimits[key];
+				tailLimits = nextLimits;
+			}
 			if (animMs <= 0) {
 				const next = { ...mountedGroups };
 				delete next[key];
@@ -372,12 +438,90 @@
 		}, 1200);
 	}
 
-	function clearGroup(group: NotificationGroup): void {
-		for (const it of group.items) {
-			void notifs?.dismiss(it.id);
-		}
-		announce(panelWidget, `Cleared notifications from ${group.appName}`, 'medium');
+	function resolveBodyMarkup(item: NotificationEntry): string | null {
+		const provider = notifs as
+			| (typeof notifs & { getBodyMarkup?: (id: string) => string | null })
+			| null;
+		const fromProvider = provider?.getBodyMarkup?.(item.id);
+		if (typeof fromProvider === 'string' && fromProvider.length > 0) return fromProvider;
+		return typeof item.bodyMarkup === 'string' && item.bodyMarkup.length > 0
+			? item.bodyMarkup
+			: null;
 	}
+
+	function bindCardWidget(id: string) {
+		return setup((w: any) => {
+			cardWidgets.set(id, w);
+			return () => {
+				if (cardWidgets.get(id) === w) cardWidgets.delete(id);
+			};
+		});
+	}
+
+	function bindGroupWidget(key: string) {
+		return setup((w: any) => {
+			groupWidgets.set(key, w);
+			return () => {
+				if (groupWidgets.get(key) === w) groupWidgets.delete(key);
+			};
+		});
+	}
+
+	function dismissItemAnimated(id: string): void {
+		if (dismissingIds.has(id)) return;
+		const animMs = scaleDuration(140);
+		if (animMs <= 0) {
+			void notifs?.dismiss(id);
+			return;
+		}
+		dismissingIds.add(id);
+		void animateWidgetExit(cardWidgets.get(id), { toX: 48, durationMs: 140 }).finally(() => {
+			dismissingIds.delete(id);
+			void notifs?.dismiss(id);
+		});
+	}
+
+	function clearGroup(group: NotificationGroup, immediate = false): void {
+		if (immediate) {
+			for (const it of group.items) void notifs?.dismiss(it.id);
+			announce(panelWidget, `Cleared notifications from ${group.appName}`, 'medium');
+			return;
+		}
+		if (dismissingGroups.has(group.key)) return;
+		const animMs = scaleDuration(140);
+		if (animMs <= 0) {
+			for (const it of group.items) void notifs?.dismiss(it.id);
+			announce(panelWidget, `Cleared notifications from ${group.appName}`, 'medium');
+			return;
+		}
+		dismissingGroups.add(group.key);
+		void animateWidgetExit(groupWidgets.get(group.key), { toX: 48, durationMs: 140 }).finally(
+			() => {
+				dismissingGroups.delete(group.key);
+				for (const it of group.items) void notifs?.dismiss(it.id);
+				announce(panelWidget, `Cleared notifications from ${group.appName}`, 'medium');
+			}
+		);
+	}
+
+	function toggleSearch(): void {
+		if (searchOpen) {
+			searchOpen = false;
+			searchQuery = '';
+		} else {
+			searchOpen = true;
+			queueMicrotask(() => {
+				searchEntryWidget?.grab_focus?.();
+			});
+		}
+	}
+
+	const attachSearchEntry = setup((w: any) => {
+		searchEntryWidget = w;
+		return () => {
+			if (searchEntryWidget === w) searchEntryWidget = null;
+		};
+	});
 
 	function snoozeItem(item: NotificationEntry, label: string, durationMs: number): void {
 		void notifs?.snooze?.(item.id, durationMs);
@@ -498,20 +642,38 @@
 		};
 	});
 	function handleKeyDownCapture(e: { key: string; altKey?: boolean; ctrlKey?: boolean }): boolean {
+		if (e.ctrlKey && e.key.toLowerCase() === 'f' && page === 'main') {
+			searchOpen = true;
+			queueMicrotask(() => searchEntryWidget?.grab_focus?.());
+			return true;
+		}
+		if (e.key === '/' && page === 'main' && !isFocusedEditable(panelWidget)) {
+			searchOpen = true;
+			queueMicrotask(() => searchEntryWidget?.grab_focus?.());
+			return true;
+		}
 		if (e.key === 'Escape') {
 			if (isFocusedEditable(panelWidget)) {
 				if (searchQuery.trim().length > 0) {
 					searchQuery = '';
 					return true;
 				}
+				if (searchOpen) {
+					searchOpen = false;
+					return true;
+				}
 				return false;
-			}
-			if (page !== 'main') {
-				page = 'main';
-				return true;
 			}
 			if (searchQuery.trim().length > 0) {
 				searchQuery = '';
+				return true;
+			}
+			if (searchOpen) {
+				searchOpen = false;
+				return true;
+			}
+			if (page !== 'main') {
+				page = 'main';
 				return true;
 			}
 			return false;
@@ -534,6 +696,9 @@
 )}
 	{@const isCollapsedGroup = isGroupHead && group.count > 1 && !isGroupExpanded}
 	{@const isMsgExpanded = Boolean(expandedMsgs[item.id])}
+	{@const isUnread = sessionUnreadIds.has(item.id)}
+	{@const hasOpenBtn =
+		Boolean(item.hasDefaultAction) && !item.actions.some((a) => a.key === 'default')}
 	{@const showSummary =
 		Boolean(item.summary) &&
 		item.summary.trim().toLowerCase() !== item.appName.trim().toLowerCase()}
@@ -544,9 +709,17 @@
 	{@const semanticGlyph = hasNativeIcon ? null : resolveNotificationGlyph(item.appName, item.summary)}
 	{@const progressVal = extractProgressValue(notifs, item)}
 	<box
-		class={['notif-card', posCls, { critical: item.urgency >= 2, interactive: true }]}
+		{@attach bindCardWidget(item.id)}
+		class={['notif-card', posCls, { critical: item.urgency >= 2, interactive: true, unread: isUnread }]}
 		spacing={10}
 		valign="start"
+		{@attach clickGesture(
+			() => {
+				if (isCollapsedGroup) clearGroup(group);
+				else dismissItemAnimated(item.id);
+			},
+			{ button: 2, capture: true }
+		)}
 		{@attach swipeToDismiss({
 			direction: 'both',
 			threshold: 84,
@@ -556,7 +729,7 @@
 		onrightclick={() => itemCtxMenus[item.id]?.open()}
 	>
 		<ContextMenu
-			items={buildItemMenu(item)}
+			items={() => buildItemMenu(item)}
 			minWidth={244}
 			label={`Options for ${item.appName}`}
 			onbind={(api) => (itemCtxMenus[item.id] = api)}
@@ -606,6 +779,9 @@
 
 						<box orientation="vertical" spacing={2} hexpand>
 							<box spacing={5} valign="center">
+								{#if isUnread}
+									<box class="notif-unread-dot" width-request={6} height-request={6} valign="center" />
+								{/if}
 								<label xalign={0} class="notif-app" ellipsize="end" max-width-chars={16}>
 									{item.appName}
 								</label>
@@ -631,15 +807,28 @@
 							{/if}
 
 							{#if item.body}
-								<label
-									xalign={0}
-									class="notif-body"
-									wrap
-									lines={isMsgExpanded ? 0 : 2}
-									ellipsize={isMsgExpanded ? 'none' : 'end'}
-								>
-									{privacyMask && !isMsgExpanded ? 'Notification content hidden' : item.body}
-								</label>
+								{@const bodyMarkup = privacyMask && !isMsgExpanded ? null : resolveBodyMarkup(item)}
+								{#if bodyMarkup}
+									<label
+										xalign={0}
+										class="notif-body"
+										wrap
+										lines={isMsgExpanded ? 0 : 2}
+										ellipsize={isMsgExpanded ? 'none' : 'end'}
+										use-markup={true}
+										markup={bodyMarkup}
+									/>
+								{:else}
+									<label
+										xalign={0}
+										class="notif-body"
+										wrap
+										lines={isMsgExpanded ? 0 : 2}
+										ellipsize={isMsgExpanded ? 'none' : 'end'}
+									>
+										{privacyMask && !isMsgExpanded ? 'Notification content hidden' : item.body}
+									</label>
+								{/if}
 							{/if}
 
 							{#if progressVal !== null && !privacyMask}
@@ -671,7 +860,7 @@
 							iconName: 'image-x-generic'
 						})}
 					>
-						<CoverImage file={item.imagePath} width={44} height={44} radius={0} />
+						<CoverImage file={item.imagePath} width={44} height={44} radius={8} />
 					</box>
 				{/if}
 
@@ -721,7 +910,7 @@
 						tooltip={isCollapsedGroup ? `Clear all ${group.count}` : 'Dismiss'}
 						onclick={() => {
 							if (isCollapsedGroup) clearGroup(group);
-							else void notifs?.dismiss(item.id);
+							else dismissItemAnimated(item.id);
 						}}
 					>
 						<MatIcon name="close" size={14} class="shell-muted" />
@@ -742,7 +931,7 @@
 						iconName: 'image-x-generic'
 					})}
 				>
-					<CoverImage file={item.imagePath} width={300} height={148} radius={0} />
+					<CoverImage file={item.imagePath} width={300} height={148} radius={10} />
 				</box>
 			{/if}
 
@@ -798,8 +987,24 @@
 				</box>
 			{/if}
 
-			{#if item.actions.length > 0 && !isCollapsedGroup}
+			{#if (item.actions.length > 0 || hasOpenBtn) && !isCollapsedGroup}
 				<box spacing={6} margin-top={2} valign="center">
+					{#if hasOpenBtn}
+						<button
+							class="notif-action-btn"
+							focusable
+							aria-label={`Open ${item.appName}`}
+							onclick={() => {
+								void notifs?.invokeAction(item.id, 'default');
+								handleClose?.();
+							}}
+						>
+							<box spacing={4} valign="center">
+								<MatIcon name="open_in_new" size={13} />
+								<label>Open</label>
+							</box>
+						</button>
+					{/if}
 					{#each item.actions.slice(0, 3) as act (act.key)}
 						<button
 							class="notif-action-btn"
@@ -850,6 +1055,20 @@
 				onback={() => handleBack?.()}
 			>
 				{#snippet actions()}
+					<button
+						class="shell-icon-btn sm"
+						class:on={searchOpen || searchQuery.trim().length > 0}
+						width-request={32}
+						height-request={32}
+						focusable
+						aria-pressed={searchOpen}
+						aria-label={searchOpen ? 'Close search' : 'Search notifications'}
+						tooltip="Search (Ctrl+F or /)"
+						onclick={toggleSearch}
+					>
+						<MatIcon name="search" size={16} />
+					</button>
+
 					<box valign="center">
 						<ContextMenu
 							items={dndPresetItems}
@@ -1025,6 +1244,77 @@
 				</box>
 			{/if}
 
+			<!-- Collapsible Search Bar & Quick Filter Chips -->
+			<revealer
+				reveal-child={searchOpen}
+				transition-type="slide-down"
+				transition-duration={scaleDuration(170)}
+			>
+				<box class="notif-search-box" spacing={6} valign="center">
+					<MatIcon name="search" size={15} class="shell-muted" />
+					<entry
+						{@attach attachSearchEntry}
+						class="notif-search-input"
+						hexpand
+						placeholder-text="Filter by app, title, or text…"
+						aria-label="Filter notifications"
+						text={searchQuery}
+						oninput={(v: string) => (searchQuery = v ?? '')}
+					/>
+					{#if searchQuery.trim().length > 0}
+						<button
+							class="shell-icon-btn sm np-mini-btn"
+							width-request={22}
+							height-request={22}
+							focusable
+							aria-label="Clear search query"
+							onclick={() => {
+								searchQuery = '';
+								searchEntryWidget?.grab_focus?.();
+							}}
+						>
+							<MatIcon name="close" size={13} />
+						</button>
+					{/if}
+				</box>
+			</revealer>
+
+			{#if totalCount > 0 && (sessionUnreadCount > 0 || urgentCount > 0)}
+				<box class="notif-filter-row" spacing={6} valign="center">
+					<button
+						class="shell-chip sm notif-filter-chip"
+						class:on={activeFilter === 'all'}
+						focusable
+						aria-pressed={activeFilter === 'all'}
+						onclick={() => (activeFilter = 'all')}
+					>
+						All
+					</button>
+					{#if sessionUnreadCount > 0}
+						<button
+							class="shell-chip sm notif-filter-chip"
+							class:on={activeFilter === 'unread'}
+							focusable
+							aria-pressed={activeFilter === 'unread'}
+							onclick={() => (activeFilter = activeFilter === 'unread' ? 'all' : 'unread')}
+						>
+							Unread · {sessionUnreadCount}
+						</button>
+					{/if}
+					{#if urgentCount > 0}
+						<button
+							class="shell-chip sm notif-filter-chip"
+							class:on={activeFilter === 'urgent'}
+							focusable
+							aria-pressed={activeFilter === 'urgent'}
+							onclick={() => (activeFilter = activeFilter === 'urgent' ? 'all' : 'urgent')}
+						>
+							Urgent · {urgentCount}
+						</button>
+					{/if}
+				</box>
+			{/if}
+
 			<!-- Grouped Notification History -->
 			{#if groups.length > 0}
 				<scrolledwindow
@@ -1034,80 +1324,103 @@
 					hscrollbar-policy="never"
 				>
 					<box orientation="vertical" spacing={8} margin-end={4}>
-						{#each visibleGroups as group (group.key)}
-							{@const isMulti = group.count > 1}
-							{@const isGroupExpanded = isMulti && Boolean(expandedGroups[group.key])}
-							<box
-								class="notif-group-wrap"
-								orientation="vertical"
-								spacing={0}
-								{@attach swipeToDismiss({
-									direction: 'both',
-									threshold: 88,
-									enabled: () => isMulti && !isGroupExpanded,
-									onDismiss: () => clearGroup(group)
-								})}
-							>
-								{@render historyCard(
-									group.latest,
-									group,
-									isGroupExpanded ? 'group-first' : 'single',
-									true,
-									isGroupExpanded
-								)}
+						{#each dayBuckets as bucket (bucket.id)}
+							{#if bucket.label}
+								<label class="notif-section-lbl" xalign={0}>{bucket.label}</label>
+							{/if}
+							{#each bucket.groups as group (group.key)}
+								{@const isMulti = group.count > 1}
+								{@const isGroupExpanded = isMulti && Boolean(expandedGroups[group.key])}
+								{@const tailLimit = tailLimits[group.key] ?? 12}
+								{@const visibleTail = isMulti ? group.items.slice(1, 1 + tailLimit) : []}
+								{@const remainingTail = isMulti ? Math.max(0, group.items.length - 1 - visibleTail.length) : 0}
+								<box
+									{@attach bindGroupWidget(group.key)}
+									class="notif-group-wrap"
+									orientation="vertical"
+									spacing={0}
+									{@attach swipeToDismiss({
+										direction: 'both',
+										threshold: 88,
+										enabled: () => isMulti && !isGroupExpanded,
+										onDismiss: () => clearGroup(group, true)
+									})}
+								>
+									{@render historyCard(
+										group.latest,
+										group,
+										isGroupExpanded ? 'group-first' : 'single',
+										true,
+										isGroupExpanded
+									)}
 
-								{#if isMulti}
-									<revealer
-										reveal-child={!isGroupExpanded}
-										transition-type="slide-up"
-										transition-duration={scaleDuration(180)}
-									>
-										<button
-											class="np-stack-peek-btn"
-											focusable
-											aria-label={`Show ${group.count} notifications from ${group.appName}`}
-											onclick={() => toggleGroup(group.key)}
+									{#if isMulti}
+										<revealer
+											reveal-child={!isGroupExpanded}
+											transition-type="slide-up"
+											transition-duration={scaleDuration(180)}
 										>
-											<box orientation="vertical" spacing={0}>
-												<box class="notif-stack-peek" />
-												{#if group.count > 2}
-													<box class="notif-stack-peek-2" />
-												{/if}
-											</box>
-										</button>
-									</revealer>
-
-									<revealer
-										reveal-child={isGroupExpanded}
-										transition-type="slide-down"
-										transition-duration={scaleDuration(180)}
-									>
-										{#if mountedGroups[group.key]}
-											<box orientation="vertical" spacing={2} margin-top={2}>
-												{#each group.items.slice(1) as item, idx (item.id)}
-													{@render historyCard(
-														item,
-														group,
-														idx === group.items.length - 2 ? 'group-last' : 'group-mid',
-														false,
-														true
-													)}
-												{/each}
-												<box halign="end" margin-top={2}>
-													<button
-														class="notif-action-btn muted"
-														focusable
-														aria-label={`Clear all ${group.count} notifications from ${group.appName}`}
-														onclick={() => clearGroup(group)}
-													>
-														Clear all {group.count} from {truncate(group.appName, 14)}
-													</button>
+											<button
+												class="np-stack-peek-btn"
+												focusable
+												aria-label={`Show ${group.count} notifications from ${group.appName}`}
+												onclick={() => toggleGroup(group.key)}
+											>
+												<box orientation="vertical" spacing={0}>
+													<box class="notif-stack-peek" />
+													{#if group.count > 2}
+														<box class="notif-stack-peek-2" />
+													{/if}
 												</box>
-											</box>
-										{/if}
-									</revealer>
-								{/if}
-							</box>
+											</button>
+										</revealer>
+
+										<revealer
+											reveal-child={isGroupExpanded}
+											transition-type="slide-down"
+											transition-duration={scaleDuration(180)}
+										>
+											{#if mountedGroups[group.key]}
+												<box orientation="vertical" spacing={2} margin-top={2}>
+													{#each visibleTail as item, idx (item.id)}
+														{@render historyCard(
+															item,
+															group,
+															remainingTail === 0 && idx === visibleTail.length - 1
+																? 'group-last'
+																: 'group-mid',
+															false,
+															true
+														)}
+													{/each}
+													<box spacing={6} halign="end" margin-top={2}>
+														{#if remainingTail > 0}
+															<button
+																class="notif-action-btn"
+																focusable
+																aria-label={`Show more notifications from ${group.appName} (${remainingTail} more)`}
+																onclick={() => {
+																	tailLimits = { ...tailLimits, [group.key]: tailLimit + 20 };
+																}}
+															>
+																Show more ({remainingTail} more)
+															</button>
+														{/if}
+														<button
+															class="notif-action-btn muted"
+															focusable
+															aria-label={`Clear all ${group.count} notifications from ${group.appName}`}
+															onclick={() => clearGroup(group)}
+														>
+															Clear all {group.count} from {truncate(group.appName, 14)}
+														</button>
+													</box>
+												</box>
+											{/if}
+										</revealer>
+									{/if}
+								</box>
+							{/each}
 						{/each}
 						{#if remainingGroups > 0}
 							<button

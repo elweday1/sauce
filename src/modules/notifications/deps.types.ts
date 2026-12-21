@@ -229,11 +229,13 @@ export interface NotificationEntry {
 	readonly desktopEntry?: string;
 	readonly summary: string;
 	readonly body: string;
+	readonly bodyMarkup?: string;
 	readonly urgency: NotificationUrgency;
 	readonly timestampMs: number;
 	readonly read: boolean;
 	readonly imagePath: string | null;
 	readonly actions: NotificationAction[];
+	readonly hasDefaultAction?: boolean;
 	readonly supportsReply?: boolean;
 	readonly replyPlaceholder?: string;
 	readonly repliedText?: string | null;

@@ -2,33 +2,44 @@
 	/**
 	 * Standalone Notification Popups Overlay (`src/modules/notifications/NotificationsOverlay.svelte`).
 	 *
-	 * - 100% standalone-capable: requires ONLY the `'notifications'` provider (zero bar, zero compositor,
-	 *   zero session provider needed!).
-	 * - Accessible: semantic `<button>` cards (ZERO `<box onclick>`!), `announce()` on critical/high
-	 *   urgency arrivals, keyboard-navigable actions & inline reply.
-	 * - Zero 62.5 Hz polling: countdown hairline uses single expiry deadline via frame-clock
-	 *   `createWidgetAnimator` ONLY while visible & unpaused (auto-disabled under reduced motion).
-	 * - GPU `swipeToDismiss`, tap-or-hover pause, draggable `nativeDragSource` thumbnails,
-	 *   Freedesktop `value` (0-100%) progress bar, `.tablet-mode` support, and viewport width clamping.
+	 * - 100% standalone-capable: requires ONLY the `'notifications'` provider.
+	 * - GPU spring entrance (`animateMount` with `fromX`/`fromY` over shared child-transform driver,
+	 *   keeping Wayland frosted blur locked 1:1) and smooth slide+fade+collapse exits on manual
+	 *   dismiss, action invoke, OTP copy, and auto-expiry.
+	 * - GPU `<gsk-canvas>` countdown hairline with cached palette/corner tokens and native VSync
+	 *   (0 Hz idle when paused, locked, DPMS-off, persistent, or reduced motion).
+	 * - Click-to-open Freedesktop `default` action, explicit pin toggle, clamped long bodies with
+	 *   tap-to-expand, draggable `nativeDragSource` thumbnails, and sleek critical accent rail.
 	 */
 	import { untrack } from 'svelte';
 	import { clipboard } from '#sys/desktop';
 	import { announce, focusTrap } from '#ui/a11y';
 	import { nativeDragSource, swipeToDismiss } from '#ui/gestures';
-	import { animateMount, createWidgetAnimator, isReducedMotion, scaleDuration } from '#ui/motion';
+	import {
+		animateMount,
+		animateWidgetExit,
+		createWidgetAnimator,
+		isReducedMotion,
+		scaleDuration
+	} from '#ui/motion';
 	import { MonitorQuery, setup, SignalScope } from '#ui/surface';
 	import { blurTarget, desktopStyle } from '#ui/theme';
 	import type { ModuleContext } from '#host';
 	import type { NotificationEntry } from './deps.types.ts';
 	import {
 		applyA11yToWindow,
+		clearGskSnapshotFunc,
 		CoverImage,
 		createModalTransition,
 		getA11yStore,
+		gskFillRoundedRect,
 		MatIcon,
 		sampleWidgetPalette,
+		setGskSnapshotFunc,
 		TrayIcon,
-		UndoToast
+		UndoToast,
+		type Rgb01,
+		type WidgetPalette
 	} from '#ui';
 	import NotificationsPanel from './NotificationsPanel.svelte';
 	import EphemeralSurfaces from './EphemeralSurfaces.svelte';
@@ -88,7 +99,7 @@
 		};
 	});
 
-	// Clamp popup column cleanly to monitor viewport (`Math.min(410, monitorWidth - 24)`)
+	// Clamp popup column cleanly to monitor viewport (`Math.min(404, monitorWidth - 24)`)
 	const monitorWidth = $derived.by(() => {
 		try {
 			const g = monitor?.get_geometry?.();
@@ -100,9 +111,10 @@
 		if (first && first.width > 0) return first.width;
 		return 1920;
 	});
-	const popupWidth = $derived(Math.max(260, Math.min(410, monitorWidth - 24)));
+	const popupWidth = $derived(Math.max(260, Math.min(404, monitorWidth - 24)));
 
 	let expandedGroups = $state<Record<string, boolean>>({});
+	let expandedBodies = $state<Record<string, boolean>>({});
 	let pinnedPopups = $state<Record<string, boolean>>({});
 	let drafts = $state<Record<string, string>>({});
 	let copiedOtpId = $state<string | null>(null);
@@ -113,6 +125,16 @@
 	let centerMounted = $state(false);
 	let centerEntered = $state(false);
 	let centerExiting = $state(false);
+
+	// Smooth exit animation + height collapse state
+	let displayedPopups = $state.raw<NotificationEntry[]>([]);
+	let exitingIds = $state<Record<string, boolean>>({});
+	let exitingGroupKeys = $state<Record<string, boolean>>({});
+	const swipedIds = new Set<string>();
+	const exitTimers = new Map<string, ReturnType<typeof setTimeout>>();
+	const groupExitTimers = new Map<string, ReturnType<typeof setTimeout>>();
+	const groupSlotWidgets = new Map<string, any>();
+	const cardWidgets = new Map<string, any>();
 
 	const centerTransition = createModalTransition(
 		{
@@ -136,7 +158,7 @@
 				fromX: 24,
 				exitX: 16,
 				enterDurationSec: 0.32,
-				enterBounce: 0.20,
+				enterBounce: 0.2,
 				exitDurationSec: 0.17
 			}
 		}
@@ -149,9 +171,61 @@
 		});
 	});
 
+	$effect(() => {
+		if (!ctx?.on) return;
+		return ctx.on('compositor:gesture', (ev: any) => {
+			if (!ev || ev.id !== 'shell:notifications' || notifStore.hasExternalController) return;
+			if (ev.phase === 'begin') {
+				notifStore.openCenter();
+			} else if (ev.phase === 'end' && !ev.committed) {
+				notifStore.closeCenter();
+			} else if (ev.phase === 'cancel') {
+				notifStore.closeCenter();
+			}
+		});
+	});
+
 	const resetStackHover = setup(() => () => {
 		stackHovered = false;
 	});
+
+	function bindGroupSlot(groupKey: string) {
+		return setup((widget: any) => {
+			groupSlotWidgets.set(groupKey, widget);
+			return () => {
+				if (groupSlotWidgets.get(groupKey) === widget) {
+					groupSlotWidgets.delete(groupKey);
+				}
+			};
+		});
+	}
+
+	function bindCardWidget(itemId: string) {
+		return setup((widget: any) => {
+			cardWidgets.set(itemId, widget);
+			return () => {
+				if (cardWidgets.get(itemId) === widget) {
+					cardWidgets.delete(itemId);
+				}
+			};
+		});
+	}
+
+	function clearExitTimer(id: string): void {
+		const t = exitTimers.get(id);
+		if (t) {
+			clearTimeout(t);
+			exitTimers.delete(id);
+		}
+	}
+
+	function clearGroupExitTimer(key: string): void {
+		const t = groupExitTimers.get(key);
+		if (t) {
+			clearTimeout(t);
+			groupExitTimers.delete(key);
+		}
+	}
 
 	$effect(() => {
 		return () => {
@@ -159,14 +233,163 @@
 				clearTimeout(copiedOtpTimer);
 				copiedOtpTimer = null;
 			}
+			for (const t of exitTimers.values()) clearTimeout(t);
+			exitTimers.clear();
+			for (const t of groupExitTimers.values()) clearTimeout(t);
+			groupExitTimers.clear();
 			centerTransition.dispose();
 		};
 	});
+
 	let nowMs = $state(Date.now());
 	const announcedIds = new Set<string>();
 
-	const popups = $derived(notifs?.popups ?? []);
-	const allGroups = $derived(groupNotifications(popups));
+	const livePopups = $derived(notifs?.popups ?? []);
+
+	// Keep displayedPopups synced with livePopups while animating non-swiped exits cleanly
+	$effect(() => {
+		const live = livePopups;
+		untrack(() => {
+			const liveById = new Map<string, NotificationEntry>();
+			for (const p of live) liveById.set(p.id, p);
+
+			const prev = displayedPopups;
+			const next: NotificationEntry[] = [];
+			const seen = new Set<string>();
+
+			// Keep live entries in their updated order, preserving exiting ghosts in-place
+			let li = 0;
+			for (const oldItem of prev) {
+				if (liveById.has(oldItem.id)) {
+					// If an exiting notification was updated/replaced with the same ID, revive it
+					if (exitingIds[oldItem.id]) {
+						clearExitTimer(oldItem.id);
+						const copy = { ...exitingIds };
+						delete copy[oldItem.id];
+						exitingIds = copy;
+					}
+					const fresh = liveById.get(oldItem.id)!;
+					while (li < live.length && !seen.has(live[li]!.id) && live[li]!.id !== oldItem.id) {
+						const incoming = live[li]!;
+						if (!prev.some((p) => p.id === incoming.id)) {
+							next.push(incoming);
+							seen.add(incoming.id);
+						}
+						li++;
+					}
+					next.push(fresh);
+					seen.add(oldItem.id);
+					continue;
+				}
+				if (swipedIds.has(oldItem.id) || isReducedMotion()) {
+					swipedIds.delete(oldItem.id);
+					clearExitTimer(oldItem.id);
+					if (exitingIds[oldItem.id]) {
+						const copy = { ...exitingIds };
+						delete copy[oldItem.id];
+						exitingIds = copy;
+					}
+					continue;
+				}
+				next.push(oldItem);
+				seen.add(oldItem.id);
+				if (!exitingIds[oldItem.id]) {
+					schedulePassiveExit(oldItem.id);
+				}
+			}
+
+			for (const p of live) {
+				if (!seen.has(p.id)) {
+					next.push(p);
+					seen.add(p.id);
+				}
+			}
+			displayedPopups = next;
+		});
+	});
+
+	function schedulePassiveExit(id: string): void {
+		if (exitingIds[id]) return;
+		const exitMs = scaleDuration(165);
+		if (exitMs <= 0) {
+			displayedPopups = displayedPopups.filter((p) => p.id !== id);
+			return;
+		}
+		exitingIds = { ...exitingIds, [id]: true };
+		void animateWidgetExit(cardWidgets.get(id), { toX: 44, durationMs: 165 });
+		const t = setTimeout(() => {
+			exitTimers.delete(id);
+			displayedPopups = displayedPopups.filter((p) => p.id !== id);
+			if (exitingIds[id]) {
+				const copy = { ...exitingIds };
+				delete copy[id];
+				exitingIds = copy;
+			}
+		}, exitMs + 25);
+		exitTimers.set(id, t);
+	}
+
+	function dismissPopupAnimated(id: string): void {
+		if (exitingIds[id]) return;
+		const exitMs = scaleDuration(165);
+		if (exitMs <= 0) {
+			swipedIds.add(id);
+			void notifs?.dismissPopup(id);
+			return;
+		}
+		exitingIds = { ...exitingIds, [id]: true };
+		void animateWidgetExit(cardWidgets.get(id), { toX: 46, durationMs: 165 });
+		clearExitTimer(id);
+		const t = setTimeout(() => {
+			exitTimers.delete(id);
+			swipedIds.add(id);
+			displayedPopups = displayedPopups.filter((p) => p.id !== id);
+			if (exitingIds[id]) {
+				const copy = { ...exitingIds };
+				delete copy[id];
+				exitingIds = copy;
+			}
+			void notifs?.dismissPopup(id);
+		}, exitMs + 20);
+		exitTimers.set(id, t);
+	}
+
+	function dismissGroupAnimated(group: NotificationGroup): void {
+		if (exitingGroupKeys[group.key]) return;
+		const exitMs = scaleDuration(165);
+		if (exitMs <= 0) {
+			for (const item of group.items) {
+				swipedIds.add(item.id);
+				void notifs?.dismissPopup(item.id);
+			}
+			return;
+		}
+		exitingGroupKeys = { ...exitingGroupKeys, [group.key]: true };
+		const nextExit = { ...exitingIds };
+		for (const item of group.items) nextExit[item.id] = true;
+		exitingIds = nextExit;
+		void animateWidgetExit(groupSlotWidgets.get(group.key), { toX: 48, durationMs: 165 });
+		clearGroupExitTimer(group.key);
+		const t = setTimeout(() => {
+			groupExitTimers.delete(group.key);
+			const dropIds = new Set(group.items.map((i) => i.id));
+			for (const id of dropIds) {
+				clearExitTimer(id);
+				swipedIds.add(id);
+			}
+			displayedPopups = displayedPopups.filter((p) => !dropIds.has(p.id));
+			const remExit = { ...exitingIds };
+			for (const id of dropIds) delete remExit[id];
+			exitingIds = remExit;
+			const remGroups = { ...exitingGroupKeys };
+			delete remGroups[group.key];
+			exitingGroupKeys = remGroups;
+			for (const item of group.items) void notifs?.dismissPopup(item.id);
+		}, exitMs + 20);
+		groupExitTimers.set(group.key, t);
+	}
+
+	const allGroups = $derived(groupNotifications(displayedPopups));
 	const visibleGroups = $derived(allGroups.slice(0, maxVisibleGroups));
 	const overflowGroups = $derived(allGroups.slice(maxVisibleGroups));
 	const overflowAlertCount = $derived(overflowGroups.reduce((sum, g) => sum + g.count, 0));
@@ -190,7 +413,7 @@
 
 	function formatPopupRelativeTime(timestampMs: number, currentMs: number): string {
 		const diffSec = Math.max(0, Math.floor((currentMs - timestampMs) / 1000));
-		if (diffSec < 45) return 'just now';
+		if (diffSec < 45) return 'now';
 		const mins = Math.floor(diffSec / 60);
 		if (mins < 60) return `${mins}m`;
 		const hrs = Math.floor(mins / 60);
@@ -205,8 +428,9 @@
 			| null;
 		const fromProvider = provider?.getBodyMarkup?.(item.id);
 		if (typeof fromProvider === 'string' && fromProvider.length > 0) return fromProvider;
-		const fromEntry = (item as NotificationEntry & { bodyMarkup?: string | null }).bodyMarkup;
-		return typeof fromEntry === 'string' && fromEntry.length > 0 ? fromEntry : null;
+		return typeof item.bodyMarkup === 'string' && item.bodyMarkup.length > 0
+			? item.bodyMarkup
+			: null;
 	}
 
 	const hasReplyPopup = $derived(
@@ -226,7 +450,11 @@
 
 	function resumeGroup(group: NotificationGroup): void {
 		for (const item of group.items) {
-			if (!pinnedPopups[item.id] && !(drafts[item.id] ?? '').trim()) {
+			if (
+				!pinnedPopups[item.id] &&
+				!expandedBodies[item.id] &&
+				!(drafts[item.id] ?? '').trim()
+			) {
 				notifs?.resumePopup?.(item.id);
 			}
 		}
@@ -248,22 +476,19 @@
 				announce(overlayWindowWidget, `Notification from ${item.appName} paused`, 'low');
 			}
 		} else {
-			notifs?.resumePopup?.(item.id);
+			if (!expandedBodies[item.id]) notifs?.resumePopup?.(item.id);
 			if (!session?.locked) {
 				announce(overlayWindowWidget, `Notification from ${item.appName} resumed`, 'low');
 			}
 		}
 	}
 
-	function dismissGroup(group: NotificationGroup): void {
-		for (const item of group.items) {
-			void notifs?.dismissPopup(item.id);
-		}
-	}
-
 	function dismissOverflow(): void {
 		for (const g of overflowGroups) {
-			dismissGroup(g);
+			for (const item of g.items) {
+				swipedIds.add(item.id);
+				void notifs?.dismissPopup(item.id);
+			}
 		}
 	}
 
@@ -278,27 +503,33 @@
 
 	function copyOtpFromPopup(item: NotificationEntry): void {
 		if (!item.otpCode) return;
-		clipboard.writeText(item.otpCode);
+		void clipboard.writeText(item.otpCode);
 		copiedOtpId = item.id;
 		notifs?.pausePopup?.(item.id);
 		if (copiedOtpTimer !== null) clearTimeout(copiedOtpTimer);
 		copiedOtpTimer = setTimeout(() => {
 			copiedOtpTimer = null;
 			if (copiedOtpId === item.id) copiedOtpId = null;
-			void notifs?.dismissPopup(item.id);
+			dismissPopupAnimated(item.id);
 		}, 550);
 	}
 
 	const countdownSyncByNode = new WeakMap<object, () => void>();
 
 	/**
-	 * Zero-polling countdown hairline drawn via Cairo + GTK4 frame-clock `createWidgetAnimator`
-	 * using the provider's single expiry timestamp (`expiresAtMs` + `durationMs`).
-	 * Stops animating immediately when paused, locked/DPMS-off, persistent, or reduced-motion is enabled.
+	 * GPU `<gsk-canvas>` countdown hairline with cached palette & corner tokens,
+	 * running at native monitor VSync while unpaused and 0 Hz idle otherwise.
 	 */
 	function attachCountdownBar(itemId: string, isCritical: boolean, isPausedFn: () => boolean) {
 		return setup((widget: any, node: any) => {
 			let currentFrac = 1;
+			let cachedPalette: WidgetPalette | null = null;
+			let cachedCorner = 'rounded';
+
+			const refreshStyleCache = () => {
+				cachedPalette = sampleWidgetPalette(widget);
+				cachedCorner = desktopStyle.getToken<string>('shape.corner', 'rounded');
+			};
 
 			const computeFraction = (): { frac: number; active: boolean } => {
 				const dl = notifs?.getPopupDeadline?.(itemId);
@@ -319,53 +550,38 @@
 				};
 			};
 
-			const draw = (wgt: any, cr: any, w: number, h: number) => {
-				if (w <= 2 || h <= 0) return;
+			const snapshotDraw = (wgt: any, snapshot: any, w: number, h: number) => {
+				if (!snapshot || w <= 2 || h <= 0) return;
 				const { frac } = computeFraction();
 				currentFrac = frac;
-				const r = h / 2;
-				const pal = sampleWidgetPalette(wgt);
+				const pal = cachedPalette ?? (cachedPalette = sampleWidgetPalette(wgt));
+				const sharp = cachedCorner === 'sharp' || cachedCorner === 'crisp';
+				const r = sharp ? 0 : h / 2;
 
-				// Trough (adapts automatically across dark, light, and high-contrast themes)
-				const [fgR, fgG, fgB] = pal.fg;
+				const fgRgb: Rgb01 = [pal.fg[0], pal.fg[1], pal.fg[2]];
 				const troughAlpha = pal.highContrast ? 0.34 : pal.isLight ? 0.16 : 0.14;
-				cr.setSourceRGBA(fgR, fgG, fgB, troughAlpha);
-				cr.newSubPath();
-				cr.arc(w - r, r, r, -Math.PI / 2, Math.PI / 2);
-				cr.arc(r, r, r, Math.PI / 2, (3 * Math.PI) / 2);
-				cr.closePath();
-				cr.fill();
+				gskFillRoundedRect(snapshot, 0, 0, w, h, r, fgRgb, troughAlpha);
 
-				// Active remaining fill
-				const corner = desktopStyle.getToken<string>('shape.corner', 'rounded');
-				const fillW = Math.max(h, w * currentFrac);
 				if (currentFrac > 0.005) {
-					const [fillR, fillG, fillB] = isCritical ? pal.error : pal.secondary;
+					const fillW = Math.max(h, w * currentFrac);
+					const fillSrc = isCritical ? pal.error : pal.secondary;
+					const fillRgb: Rgb01 = [fillSrc[0], fillSrc[1], fillSrc[2]];
+					const pausedNow = isPausedFn();
 					const fillAlpha = pal.highContrast
 						? 1.0
-						: isCritical
-							? isPausedFn()
-								? 0.96
-								: 0.88
-							: isPausedFn()
-								? 0.96
+						: pausedNow
+							? 0.96
+							: isCritical
+								? 0.88
 								: pal.isLight
 									? 0.88
 									: 0.78;
-					cr.setSourceRGBA(fillR, fillG, fillB, fillAlpha);
-					if (corner === 'sharp' || corner === 'crisp') {
-						cr.rectangle(0, 0, fillW, h);
-					} else {
-						cr.newSubPath();
-						cr.arc(fillW - r, r, r, -Math.PI / 2, Math.PI / 2);
-						cr.arc(r, r, r, Math.PI / 2, (3 * Math.PI) / 2);
-						cr.closePath();
-					}
-					cr.fill();
+					gskFillRoundedRect(snapshot, 0, 0, fillW, h, r, fillRgb, fillAlpha);
 				}
 			};
 
-			widget.set_draw_func?.(draw);
+			refreshStyleCache();
+			setGskSnapshotFunc(widget, snapshotDraw);
 
 			const animator = createWidgetAnimator(
 				() => {
@@ -373,17 +589,27 @@
 					currentFrac = st.frac;
 					return st.active;
 				},
-				{ maxFps: 30, maxDt: 0.05 }
+				{ maxFps: 0, maxDt: 0.05 }
 			);
 			const detachAnim = animator.attach(widget);
+			const scope = new SignalScope();
+			scope.connect(widget, 'map', () => {
+				refreshStyleCache();
+				const st = computeFraction();
+				currentFrac = st.frac;
+				if (st.active) animator.wake();
+				widget.queue_draw?.();
+			});
+			scope.connect(widget, 'style-updated', () => {
+				refreshStyleCache();
+				widget.queue_draw?.();
+			});
+
 			const syncAnimator = () => {
 				const st = computeFraction();
 				currentFrac = st.frac;
-				if (st.active) {
-					animator.wake();
-				} else {
-					animator.stop();
-				}
+				if (st.active) animator.wake();
+				else animator.stop();
 				widget.queue_draw?.();
 			};
 			if (node) countdownSyncByNode.set(node, syncAnimator);
@@ -392,8 +618,9 @@
 
 			return () => {
 				if (node) countdownSyncByNode.delete(node);
+				scope.dispose();
 				detachAnim();
-				widget.set_draw_func?.(null);
+				clearGskSnapshotFunc(widget);
 			};
 		});
 	}
@@ -419,26 +646,35 @@
 	// Announce incoming critical/high-urgency notifications to Orca / AT-SPI2 (NEVER while locked!)
 	// and prune per-popup UI state maps when popups expire/dismiss.
 	$effect(() => {
-		const live = popups;
+		const live = livePopups;
 		const liveIds = new Set(live.map((n) => n.id));
+		const shownIds = new Set(displayedPopups.map((n) => n.id));
 		const liveGroupKeys = new Set(allGroups.map((g) => g.key));
 		for (const id of [...announcedIds]) {
 			if (!liveIds.has(id)) announcedIds.delete(id);
 		}
 		untrack(() => {
 			const pinnedKeys = Object.keys(pinnedPopups);
-			if (pinnedKeys.some((k) => !liveIds.has(k))) {
+			if (pinnedKeys.some((k) => !shownIds.has(k))) {
 				const next: Record<string, boolean> = {};
 				for (const k of pinnedKeys) {
-					if (liveIds.has(k)) next[k] = pinnedPopups[k];
+					if (shownIds.has(k)) next[k] = pinnedPopups[k];
 				}
 				pinnedPopups = next;
 			}
+			const expBodyKeys = Object.keys(expandedBodies);
+			if (expBodyKeys.some((k) => !shownIds.has(k))) {
+				const next: Record<string, boolean> = {};
+				for (const k of expBodyKeys) {
+					if (shownIds.has(k)) next[k] = expandedBodies[k];
+				}
+				expandedBodies = next;
+			}
 			const draftKeys = Object.keys(drafts);
-			if (draftKeys.some((k) => !liveIds.has(k))) {
+			if (draftKeys.some((k) => !shownIds.has(k))) {
 				const next: Record<string, string> = {};
 				for (const k of draftKeys) {
-					if (liveIds.has(k)) next[k] = drafts[k];
+					if (shownIds.has(k)) next[k] = drafts[k];
 				}
 				drafts = next;
 			}
@@ -489,18 +725,20 @@
 	{@const semanticGlyph = hasNativeIcon ? null : resolveNotificationGlyph(item.appName, item.summary)}
 	{@const progressVal = extractProgressValue(notifs, item)}
 	{@const isPinned = Boolean(pinnedPopups[item.id])}
-	{@const hasDeadline = Boolean(notifs?.getPopupDeadline?.(item.id)?.expiresAtMs !== null)}
+	{@const isBodyExpanded = Boolean(expandedBodies[item.id])}
+	{@const hasDeadline = notifs?.getPopupDeadline?.(item.id)?.expiresAtMs != null}
 	{let hovered = $state(false)}
 	{let swiping = $state(false)}
 	<box
+		{@attach bindCardWidget(item.id)}
 		class={[
 			'shell-surface-popover',
 			'np-card',
 			posCls,
 			{
 				critical: item.urgency >= 2,
-				interactive: isGroupHead && isMulti,
-				paused: hovered || swiping || isGroupExpanded || isPinned,
+				interactive: (isGroupHead && isMulti) || Boolean(item.hasDefaultAction),
+				paused: hovered || swiping || isGroupExpanded || isPinned || isBodyExpanded,
 				swiping
 			}
 		]}
@@ -514,13 +752,22 @@
 			onSwipeState: (active) => {
 				swiping = active;
 				if (active) notifs?.pausePopup?.(item.id);
-				else if (!hovered && !isGroupExpanded && !isPinned && !(drafts[item.id] ?? '').trim()) {
+				else if (
+					!hovered &&
+					!isGroupExpanded &&
+					!isPinned &&
+					!isBodyExpanded &&
+					!(drafts[item.id] ?? '').trim()
+				) {
 					notifs?.resumePopup?.(item.id);
 				}
 			},
-			onDismiss: () => void notifs?.dismissPopup(item.id)
+			onDismiss: () => {
+				swipedIds.add(item.id);
+				void notifs?.dismissPopup(item.id);
+			}
 		})}
-		orientation="vertical"
+		orientation="horizontal"
 		spacing={0}
 		onpointerenter={() => {
 			hovered = true;
@@ -529,295 +776,358 @@
 		}}
 		onpointerleave={() => {
 			hovered = false;
-			if (!swiping && !isGroupExpanded && !isPinned && !(drafts[item.id] ?? '').trim()) {
+			if (
+				!swiping &&
+				!isGroupExpanded &&
+				!isPinned &&
+				!isBodyExpanded &&
+				!(drafts[item.id] ?? '').trim()
+			) {
 				if (isCollapsedHead) resumeGroup(group);
 				else notifs?.resumePopup?.(item.id);
 			}
 		}}
 	>
-		<box class="np-body-pad" orientation="vertical" spacing={9}>
-			<box spacing={10} valign="start">
-				<!-- Semantic Keyboard-Accessible Card Header/Body Button (ZERO <box onclick>!) -->
-				<button
-					class="np-card-hit"
-					hexpand
-					focusable
-					aria-expanded={isGroupHead && isMulti ? isGroupExpanded : undefined}
-					aria-pressed={!(isGroupHead && isMulti) ? isPinned : undefined}
-					aria-label={isGroupHead && isMulti
-						? `${item.appName}, ${group.count} notifications. ${isGroupExpanded ? 'Collapse stack' : 'Expand stack'}`
-						: `${item.appName}: ${item.summary}. ${isPinned ? 'Resume auto-dismiss' : 'Pause auto-dismiss'}`}
-					onclick={() => {
-						if (isGroupHead && isMulti) toggleGroup(group);
-						else togglePinPopup(item);
-					}}
-				>
-					<box spacing={11} valign="start" hexpand>
-						<!-- Circular App Avatar / Semantic Glyph / Monogram -->
+		{#if item.urgency >= 2}
+			<box class="np-critical-rail" vexpand margin-top={10} margin-bottom={10} margin-start={5} />
+		{/if}
+
+		<box orientation="vertical" spacing={0} hexpand>
+			<box class="np-body-pad" orientation="vertical" spacing={9}>
+				<box spacing={10} valign="start">
+					<!-- Semantic Keyboard-Accessible Card Header/Body Button -->
+					<button
+						class="np-card-hit"
+						hexpand
+						focusable
+						aria-expanded={isGroupHead && isMulti ? isGroupExpanded : undefined}
+						aria-pressed={!(isGroupHead && isMulti) && !item.hasDefaultAction ? isPinned : undefined}
+						aria-label={isGroupHead && isMulti
+							? `${item.appName}, ${group.count} notifications. ${isGroupExpanded ? 'Collapse stack' : 'Expand stack'}`
+							: item.hasDefaultAction
+								? `${item.appName}: ${item.summary}. Open`
+								: `${item.appName}: ${item.summary}`}
+						onclick={() => {
+							if (isGroupHead && isMulti) {
+								toggleGroup(group);
+							} else if (item.hasDefaultAction) {
+								void notifs?.invokeAction(item.id, 'default');
+							} else if ((item.body?.length ?? 0) > 120) {
+								const next = !expandedBodies[item.id];
+								expandedBodies = { ...expandedBodies, [item.id]: next };
+								if (next) notifs?.pausePopup?.(item.id);
+								else if (!hovered && !isPinned) notifs?.resumePopup?.(item.id);
+							} else {
+								togglePinPopup(item);
+							}
+						}}
+					>
+						<box spacing={11} valign="start" hexpand>
+							<!-- Rounded App Avatar / Semantic Glyph / Monogram -->
+							<box
+								class={[
+									'np-avatar',
+									{
+										critical: item.urgency >= 2,
+										tinted: !hasNativeIcon && item.urgency < 2
+									}
+								]}
+								width-request={36}
+								height-request={36}
+								hexpand={false}
+								vexpand={false}
+								halign="start"
+								valign="start"
+							>
+								<box hexpand vexpand halign="center" valign="center">
+									{#if hasNativeIcon}
+										<TrayIcon
+											file={iconFile}
+											iconName={iconName}
+											size={22}
+											radius={6}
+										/>
+									{:else if item.urgency >= 2}
+										<MatIcon name="priority_high" size={18} class="shell-danger-icon" />
+									{:else if semanticGlyph}
+										<MatIcon name={semanticGlyph} size={17} class="shell-primary-icon" />
+									{:else}
+										<label class="np-monogram-letter" xalign={0.5} yalign={0.5}>
+											{(item.appName || '?').charAt(0).toUpperCase()}
+										</label>
+									{/if}
+								</box>
+							</box>
+
+							<!-- Content Column -->
+							<box orientation="vertical" spacing={2} hexpand valign="center">
+								<box spacing={5} valign="center">
+									<label xalign={0} ellipsize="end" max-width-chars={18} class="np-app">
+										{item.appName}
+									</label>
+									<label class="np-time shell-num">· {formatPopupRelativeTime(item.timestampMs, nowMs)}</label>
+									{#if item.urgency >= 2}
+										<label class="np-urgent-pill">URGENT</label>
+									{/if}
+									{#if isPinned}
+										<label class="np-paused-pill">PINNED</label>
+									{/if}
+								</box>
+
+								{#if showSummary}
+									<label xalign={0} wrap={true} max-width-chars={30} class="np-summary">
+										{item.summary}
+									</label>
+								{/if}
+								{#if item.body}
+									{@const bodyMarkup = privacyMasked ? null : resolveBodyMarkup(item)}
+									{#if bodyMarkup}
+										<label
+											xalign={0}
+											wrap={true}
+											lines={isBodyExpanded ? 0 : 4}
+											ellipsize={isBodyExpanded ? 'none' : 'end'}
+											max-width-chars={32}
+											class="np-body"
+											use-markup={true}
+											markup={bodyMarkup}
+										/>
+									{:else}
+										<label
+											xalign={0}
+											wrap={true}
+											lines={isBodyExpanded ? 0 : 4}
+											ellipsize={isBodyExpanded ? 'none' : 'end'}
+											max-width-chars={32}
+											class="np-body"
+										>
+											{privacyMasked ? 'Notification content hidden' : item.body}
+										</label>
+									{/if}
+								{/if}
+
+								<!-- Optional Freedesktop `value` (0–100%) Progress Bar -->
+								{#if progressVal !== null && !privacyMasked}
+									<box spacing={6} valign="center" margin-top={2}>
+										<progressbar
+											class="np-value-bar"
+											fraction={progressVal / 100}
+											hexpand
+											aria-label={`${item.summary || item.appName} progress`}
+											aria-valuenow={progressVal}
+											aria-valuemin={0}
+											aria-valuemax={100}
+										/>
+										<label class="np-time shell-num">{progressVal}%</label>
+									</box>
+								{/if}
+							</box>
+						</box>
+					</button>
+
+					<!-- Optional Draggable Image Thumbnail (`nativeDragSource`) -->
+					{#if !privacyMasked && item.imagePath}
 						<box
-							class={[
-								'np-avatar',
-								{
-									critical: item.urgency >= 2,
-									tinted: !hasNativeIcon && item.urgency < 2
-								}
-							]}
-							width-request={36}
-							height-request={36}
+							class="np-thumb-drag"
+							overflow="hidden"
+							tooltip="Drag image to another app"
+							valign="start"
+							{@attach nativeDragSource({
+								action: 'copy',
+								getFiles: () => (item.imagePath ? [item.imagePath] : []),
+								iconName: 'image-x-generic'
+							})}
+						>
+							<CoverImage
+								file={item.imagePath}
+								width={48}
+								height={48}
+								radius={8}
+								label={`Attachment from ${item.appName}`}
+							/>
+						</box>
+					{/if}
+
+					<!-- Stack Count Toggle, Pin & Dismiss Controls -->
+					<box spacing={3} valign="start">
+						{#if isGroupHead && isMulti}
+							<button
+								class="np-stack-toggle"
+								focusable
+								aria-expanded={isGroupExpanded}
+								aria-label={isGroupExpanded
+									? `Collapse ${group.count} notifications from ${group.appName}`
+									: `Expand ${group.count} notifications from ${group.appName}`}
+								tooltip={isGroupExpanded
+									? `Collapse ${group.count} from ${group.appName}`
+									: `Show ${group.count} from ${group.appName}`}
+								onclick={() => toggleGroup(group)}
+							>
+								<box spacing={2} valign="center">
+									<label class="np-count-pill shell-num" class:expanded={isGroupExpanded}>
+										{group.count}
+									</label>
+									<MatIcon
+										name="keyboard_arrow_down"
+										size={15}
+										class={isGroupExpanded ? 'np-chevron expanded' : 'np-chevron'}
+									/>
+								</box>
+							</button>
+						{/if}
+						{#if hasDeadline && !isCollapsedHead}
+							<button
+								class={['np-pin-btn', { pinned: isPinned }]}
+								width-request={24}
+								height-request={24}
+								hexpand={false}
+								vexpand={false}
+								valign="center"
+								focusable
+								aria-pressed={isPinned}
+								aria-label={isPinned ? 'Unpin notification' : 'Keep notification open'}
+								tooltip={isPinned ? 'Unpin (resume timer)' : 'Keep open'}
+								onclick={() => togglePinPopup(item)}
+							>
+								<MatIcon name="push_pin" size={12} filled={isPinned} />
+							</button>
+						{/if}
+						<button
+							class="np-close-btn"
+							width-request={24}
+							height-request={24}
 							hexpand={false}
 							vexpand={false}
-							halign="start"
-							valign="start"
+							valign="center"
+							focusable
+							aria-label={isCollapsedHead
+								? `Dismiss all ${group.count} notifications from ${group.appName}`
+								: `Dismiss notification from ${item.appName}`}
+							tooltip={isCollapsedHead
+								? `Dismiss all ${group.count} from ${group.appName} (or swipe right)`
+								: 'Dismiss (or swipe right)'}
+							onclick={() => {
+								if (isCollapsedHead) dismissGroupAnimated(group);
+								else dismissPopupAnimated(item.id);
+							}}
 						>
-							<box hexpand vexpand halign="center" valign="center">
-								{#if hasNativeIcon}
-									<TrayIcon
-										file={iconFile}
-										iconName={iconName}
-										size={22}
-										radius={6}
-									/>
-								{:else if item.urgency >= 2}
-									<MatIcon name="priority_high" size={18} class="shell-danger-icon" />
-								{:else if semanticGlyph}
-									<MatIcon name={semanticGlyph} size={17} class="shell-primary-icon" />
-								{:else}
-									<label class="np-monogram-letter" xalign={0.5} yalign={0.5}>
-										{(item.appName || '?').charAt(0).toUpperCase()}
-									</label>
-								{/if}
-							</box>
-						</box>
-
-						<!-- Content Column -->
-						<box orientation="vertical" spacing={3} hexpand valign="center">
-							<box spacing={5} valign="center">
-								<label xalign={0} ellipsize="end" max-width-chars={18} class="np-app">
-									{item.appName}
-								</label>
-								<label class="np-time shell-num">· {formatPopupRelativeTime(item.timestampMs, nowMs)}</label>
-								{#if item.urgency >= 2}
-									<label class="np-urgent-pill">URGENT</label>
-								{/if}
-								{#if isPinned}
-									<label class="np-paused-pill">PAUSED</label>
-								{/if}
-							</box>
-
-							{#if showSummary}
-								<label xalign={0} wrap={true} max-width-chars={30} class="np-summary">
-									{item.summary}
-								</label>
-							{/if}
-							{#if item.body}
-								{@const bodyMarkup = privacyMasked ? null : resolveBodyMarkup(item)}
-								{#if bodyMarkup}
-									<label
-										xalign={0}
-										wrap={true}
-										max-width-chars={32}
-										class="np-body"
-										use-markup={true}
-										label={bodyMarkup}
-									/>
-								{:else}
-									<label xalign={0} wrap={true} max-width-chars={32} class="np-body">
-										{privacyMasked ? 'Notification content hidden' : item.body}
-									</label>
-								{/if}
-							{/if}
-
-							<!-- Optional Freedesktop `value` (0–100%) Progress Bar -->
-							{#if progressVal !== null && !privacyMasked}
-								<box spacing={6} valign="center" margin-top={2}>
-									<progressbar
-										class="np-value-bar"
-										fraction={progressVal / 100}
-										hexpand
-										aria-label={`${item.summary || item.appName} progress`}
-										aria-valuenow={progressVal}
-										aria-valuemin={0}
-										aria-valuemax={100}
-									/>
-									<label class="np-time shell-num">{progressVal}%</label>
-								</box>
-							{/if}
-						</box>
+							<MatIcon name="close" size={13} />
+						</button>
 					</box>
-				</button>
+				</box>
 
-				<!-- Optional Draggable Image Thumbnail (`nativeDragSource`) -->
-				{#if !privacyMasked && item.imagePath}
-					<box
-						class="np-thumb-drag"
-						overflow="hidden"
-						tooltip="Drag image to another app"
-						valign="start"
-						{@attach nativeDragSource({
-							action: 'copy',
-							getFiles: () => (item.imagePath ? [item.imagePath] : []),
-							iconName: 'image-x-generic'
-						})}
+				<!-- Sleek Monospace Verification Code Chip -->
+				{#if item.otpCode && !isCollapsedHead && !privacyMasked}
+					<button
+						class={['np-otp-btn', { copied: copiedOtpId === item.id }]}
+						focusable
+						aria-label={`Copy verification code ${item.otpCode}`}
+						tooltip={`Copy ${item.otpCode} to clipboard`}
+						onclick={() => copyOtpFromPopup(item)}
 					>
-						<CoverImage
-							file={item.imagePath}
-							width={48}
-							height={48}
-							radius={0}
-							label={`Attachment from ${item.appName}`}
+						<box spacing={6} halign="center" valign="center">
+							<MatIcon name={copiedOtpId === item.id ? 'check' : 'content_copy'} size={13} />
+							<label class="np-otp-code shell-num">
+								{copiedOtpId === item.id ? 'Copied' : (item.otpDisplay ?? item.otpCode)}
+							</label>
+						</box>
+					</button>
+				{/if}
+
+				<!-- Inline Reply Input Bar -->
+				{#if item.supportsReply && !isCollapsedHead && !privacyMasked}
+					<box class="np-reply-row" spacing={6} valign="center">
+						<entry
+							class="np-reply-input"
+							hexpand
+							placeholder-text={item.replyPlaceholder || 'Reply…'}
+							aria-label={`Reply to ${item.appName}`}
+							text={drafts[item.id] ?? ''}
+							onfocus={() => {
+								notifs?.pausePopup?.(item.id);
+								if (inputMode?.tabletMode && inputMode?.oskAvailable) {
+									void inputMode.showOsk?.();
+								}
+							}}
+							oninput={(v: string) => {
+								notifs?.pausePopup?.(item.id);
+								drafts = { ...drafts, [item.id]: v ?? '' };
+							}}
+							onactivate={() => submitReply(item)}
 						/>
+						<button
+							class="np-reply-send"
+							width-request={31}
+							height-request={31}
+							hexpand={false}
+							vexpand={false}
+							valign="center"
+							focusable
+							aria-label="Send reply"
+							tooltip="Send reply"
+							disabled={!(drafts[item.id] ?? '').trim()}
+							onclick={() => submitReply(item)}
+						>
+							<MatIcon name="send" size={14} />
+						</button>
 					</box>
 				{/if}
 
-				<!-- Stack Count Toggle & Dismiss Controls -->
-				<box spacing={4} valign="start">
-					{#if isGroupHead && isMulti}
-						<button
-							class="np-stack-toggle"
-							focusable
-							aria-expanded={isGroupExpanded}
-							aria-label={isGroupExpanded
-								? `Collapse ${group.count} notifications from ${group.appName}`
-								: `Expand ${group.count} notifications from ${group.appName}`}
-							tooltip={isGroupExpanded
-								? `Collapse ${group.count} from ${group.appName}`
-								: `Show ${group.count} from ${group.appName}`}
-							onclick={() => toggleGroup(group)}
-						>
-							<box spacing={2} valign="center">
-								<label class="np-count-pill shell-num" class:expanded={isGroupExpanded}>
-									{group.count}
-								</label>
-								<MatIcon
-									name="keyboard_arrow_down"
-									size={15}
-									class={isGroupExpanded ? 'np-chevron expanded' : 'np-chevron'}
-								/>
-							</box>
-						</button>
-					{/if}
-					<button
-						class="np-close-btn"
-						width-request={26}
-						height-request={26}
-						hexpand={false}
-						vexpand={false}
-						valign="center"
-						focusable
-						aria-label={isCollapsedHead
-							? `Dismiss all ${group.count} notifications from ${group.appName}`
-							: `Dismiss notification from ${item.appName}`}
-						tooltip={isCollapsedHead
-							? `Dismiss all ${group.count} from ${group.appName} (or swipe right)`
-							: 'Dismiss (or swipe right)'}
-						onclick={() => {
-							if (isCollapsedHead) dismissGroup(group);
-							else void notifs?.dismissPopup(item.id);
-						}}
-					>
-						<MatIcon name="close" size={13} />
-					</button>
-				</box>
+				<!-- Action Buttons -->
+				{#if item.actions && item.actions.length > 0 && !isCollapsedHead}
+					<box spacing={6} homogeneous={true}>
+						{#each item.actions.slice(0, 3) as act (act.key)}
+							<button
+								class="np-action-btn"
+								focusable
+								aria-label={act.label}
+								onclick={() => void notifs?.invokeAction(item.id, act.key)}
+							>
+								<box spacing={5} halign="center" valign="center">
+									{#if act.iconName}
+										<TrayIcon iconName={act.iconName} size={14} radius={3} />
+									{/if}
+									<label ellipsize="end" max-width-chars={14}>{act.label}</label>
+								</box>
+							</button>
+						{/each}
+					</box>
+				{/if}
 			</box>
 
-			<!-- Quick Copy Verification Code Pill -->
-			{#if item.otpCode && !isCollapsedHead && !privacyMasked}
-				<button
-					class={['np-otp-btn', { copied: copiedOtpId === item.id }]}
-					focusable
-					aria-label={`Copy verification code ${item.otpCode}`}
-					tooltip={`Copy ${item.otpCode} to clipboard`}
-					onclick={() => copyOtpFromPopup(item)}
-				>
-					<box spacing={6} halign="center" valign="center">
-						<MatIcon name={copiedOtpId === item.id ? 'check' : 'content_copy'} size={14} />
-						<label class="shell-num">
-							{copiedOtpId === item.id ? 'Copied' : `Copy ${item.otpDisplay ?? item.otpCode}`}
-						</label>
-					</box>
-				</button>
-			{/if}
-
-			<!-- Inline Reply Input Bar -->
-			{#if item.supportsReply && !isCollapsedHead && !privacyMasked}
-				<box class="np-reply-row" spacing={6} valign="center">
-					<entry
-						class="np-reply-input"
+			<!-- Zero-Polling GPU Countdown Hairline -->
+			{#if hasDeadline && (!isGroupExpanded || isGroupHead)}
+				<box margin-start={14} margin-end={14} margin-bottom={6}>
+					<gsk-canvas
+						height-request={3}
 						hexpand
-						placeholder-text={item.replyPlaceholder || 'Reply…'}
-						aria-label={`Reply to ${item.appName}`}
-						text={drafts[item.id] ?? ''}
-						onfocus={() => {
-							notifs?.pausePopup?.(item.id);
-							if (inputMode?.tabletMode && inputMode?.oskAvailable) {
-								void inputMode.showOsk?.();
-							}
+						accessible-role="presentation"
+						{@attach attachCountdownBar(
+							item.id,
+							item.urgency >= 2,
+							() =>
+								hovered ||
+								swiping ||
+								isGroupExpanded ||
+								isPinned ||
+								isBodyExpanded ||
+								isSessionPaused
+						)}
+						{@attach (node: any) => {
+							void (
+								hovered ||
+								swiping ||
+								isGroupExpanded ||
+								isPinned ||
+								isBodyExpanded ||
+								isSessionPaused
+							);
+							countdownSyncByNode.get(node)?.();
 						}}
-						oninput={(v: string) => {
-							notifs?.pausePopup?.(item.id);
-							drafts = { ...drafts, [item.id]: v ?? '' };
-						}}
-						onactivate={() => submitReply(item)}
 					/>
-					<button
-						class="np-reply-send"
-						width-request={32}
-						height-request={32}
-						hexpand={false}
-						vexpand={false}
-						valign="center"
-						focusable
-						aria-label="Send reply"
-						tooltip="Send reply"
-						disabled={!(drafts[item.id] ?? '').trim()}
-						onclick={() => submitReply(item)}
-					>
-						<MatIcon name="send" size={14} />
-					</button>
-				</box>
-			{/if}
-
-			<!-- Action Buttons -->
-			{#if item.actions && item.actions.length > 0 && !isCollapsedHead}
-				<box spacing={6} homogeneous={true}>
-					{#each item.actions.slice(0, 3) as act (act.key)}
-						<button
-							class="np-action-btn"
-							focusable
-							aria-label={act.label}
-							onclick={() => void notifs?.invokeAction(item.id, act.key)}
-						>
-							<box spacing={5} halign="center" valign="center">
-								{#if act.iconName}
-									<TrayIcon iconName={act.iconName} size={14} radius={3} />
-								{/if}
-								<label ellipsize="end" max-width-chars={14}>{act.label}</label>
-							</box>
-						</button>
-					{/each}
 				</box>
 			{/if}
 		</box>
-
-		<!-- Zero-Polling Frame-Clock Countdown Hairline -->
-		{#if hasDeadline && (!isGroupExpanded || isGroupHead)}
-			<box margin-start={16} margin-end={16} margin-bottom={5}>
-				<drawingarea
-					height-request={3}
-					hexpand
-					accessible-role="presentation"
-					{@attach attachCountdownBar(
-						item.id,
-						item.urgency >= 2,
-						() => hovered || swiping || isGroupExpanded || isPinned || isSessionPaused
-					)}
-					{@attach (node: any) => {
-						void (hovered || swiping || isGroupExpanded || isPinned || isSessionPaused);
-						countdownSyncByNode.get(node)?.();
-					}}
-				/>
-			</box>
-		{/if}
 	</box>
 {/snippet}
 
@@ -861,12 +1171,20 @@
 				{@const isMulti = group.count > 1}
 				{@const isGroupExpanded = isMulti && Boolean(expandedGroups[group.key])}
 				{@const tailItems = isMulti ? group.items.slice(1, 5) : []}
+				{@const groupExiting =
+					Boolean(exitingGroupKeys[group.key]) ||
+					group.items.every((it) => Boolean(exitingIds[it.id]))}
 				{let deckSwiping = $state(false)}
 				<box
-					class={['np-group-slot', `np-depth-${Math.min(2, groupIdx)}`, { swiping: deckSwiping }]}
+					{@attach bindGroupSlot(group.key)}
+					class={[
+						'np-group-slot',
+						`np-depth-${Math.min(2, groupIdx)}`,
+						{ swiping: deckSwiping, closing: groupExiting }
+					]}
 					orientation="vertical"
 					spacing={0}
-					{@attach animateMount({ fromClass: 'np-enter', once: true, stiffness: 320, damping: 28 })}
+					{@attach animateMount({ fromX: 34, fromY: -4, duration: 0.34, bounce: 0.14, once: true })}
 					{@attach swipeToDismiss({
 						direction: 'right',
 						threshold: 84,
@@ -876,7 +1194,12 @@
 							if (active) pauseGroup(group);
 							else if (!isGroupExpanded) resumeGroup(group);
 						},
-						onDismiss: () => dismissGroup(group)
+						onDismiss: () => {
+							for (const item of group.items) {
+								swipedIds.add(item.id);
+								void notifs?.dismissPopup(item.id);
+							}
+						}
 					})}
 				>
 					{@render popupCard(
@@ -916,7 +1239,10 @@
 						>
 							<box orientation="vertical" spacing={6} margin-top={6}>
 								{#each tailItems as tailItem, idx (tailItem.id)}
-									<box class="np-tail-slot" orientation="vertical">
+									<box
+										class={['np-tail-slot', { closing: Boolean(exitingIds[tailItem.id]) }]}
+										orientation="vertical"
+									>
 										{@render popupCard(
 											tailItem,
 											group,
@@ -939,7 +1265,7 @@
 					spacing={6}
 					valign="center"
 					{@attach blurTarget('pill')}
-					{@attach animateMount({ fromClass: 'np-enter', once: true, stiffness: 320, damping: 28 })}
+					{@attach animateMount({ fromX: 28, fromY: -2, duration: 0.3, bounce: 0.12, once: true })}
 					{@attach swipeToDismiss({
 						direction: 'right',
 						threshold: 76,
@@ -952,7 +1278,10 @@
 						focusable
 						aria-label={`${overflowSummary}. Open notification center`}
 						onclick={() => {
-							for (const p of popups) void notifs?.dismissPopup(p.id);
+							for (const p of livePopups) {
+								swipedIds.add(p.id);
+								void notifs?.dismissPopup(p.id);
+							}
 							notifStore.openCenter();
 						}}
 					>
