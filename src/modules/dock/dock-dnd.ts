@@ -45,6 +45,8 @@ export interface DockDndOptions {
 	getPinnedCount: () => number;
 	getItemInfo: (key: string) => DockDndItemInfo | null;
 	onStateChange: (snapshot: DockDndSnapshot) => void;
+	/** Called on every pointer frame to apply pure GPU transforms without Svelte re-renders. */
+	onVisualFrame?: (snapshot: DockDndSnapshot) => void;
 	onReorderPinned: (key: string, targetIndex: number) => void;
 	onPinAtIndex: (key: string, targetIndex: number) => void;
 	onUnpin: (key: string) => void;
@@ -90,11 +92,16 @@ export function createDockDndController(options: DockDndOptions): DockDndControl
 		options.onStateChange({ ...state });
 	};
 
+	const emitVisuals = () => {
+		options.onVisualFrame?.(state);
+	};
+
 	const reset = () => {
 		const prevKey = state.activeKey;
 		dragging = false;
 		armedKey = null;
 		state = { ...IDLE_SNAPSHOT };
+		emitVisuals();
 		emit();
 		if (prevKey) options.onDragEnd?.(prevKey);
 	};
@@ -144,6 +151,7 @@ export function createDockDndController(options: DockDndOptions): DockDndControl
 						crossDelta: cross
 					};
 					options.onDragStart?.(key);
+					emitVisuals();
 					emit();
 					return;
 				}
@@ -169,10 +177,7 @@ export function createDockDndController(options: DockDndOptions): DockDndControl
 						);
 
 				const changed =
-					targetIndex !== state.targetIndex ||
-					unpinHint !== state.unpinHint ||
-					Math.abs(primary - state.primaryDelta) >= 1 ||
-					Math.abs(cross - state.crossDelta) >= 1;
+					targetIndex !== state.targetIndex || unpinHint !== state.unpinHint;
 
 				state = {
 					...state,
@@ -181,6 +186,7 @@ export function createDockDndController(options: DockDndOptions): DockDndControl
 					unpinHint,
 					targetIndex
 				};
+				emitVisuals();
 				if (changed) emit();
 			},
 			onEnd: () => {

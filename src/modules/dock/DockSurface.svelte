@@ -24,6 +24,7 @@
 		swipe
 	} from '#ui/gestures';
 	import {
+		computeSlotShiftPx as computeDockSlotShiftPx,
 		createDockDndController,
 		DOCK_DEFAULT_GAP_PX,
 		type DockDndController,
@@ -174,6 +175,7 @@
 	const magneticWaves = new Map<string, MagneticDockWave>();
 	const itemButtonWidgets = new Map<string, any>();
 	const dockDndControllers = new Map<string, DockDndController>();
+	const itemVisualRefs = new Map<string, { fixed: any; visual: any }>();
 	let dndSnapshotByMonitor = $state<Record<string, DockDndSnapshot>>({});
 	const hotspotDwellTimers = new Map<string, ReturnType<typeof setTimeout>>();
 	const hotspotGraceTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -394,7 +396,14 @@
 					}
 				}
 				if (!btn || !fixed || !visual) return;
-				return getMagneticWave(monKey).registerItem(entryKey, btn, fixed, visual);
+				itemVisualRefs.set(cacheKey, { fixed, visual });
+				const unregWave = getMagneticWave(monKey).registerItem(entryKey, btn, fixed, visual);
+				return () => {
+					unregWave();
+					if (itemVisualRefs.get(cacheKey)?.visual === visual) {
+						itemVisualRefs.delete(cacheKey);
+					}
+				};
 			});
 			magneticVisualAttachments.set(cacheKey, fn);
 		}
@@ -409,6 +418,77 @@
 
 	const pinCrossSize = $derived(Math.max(isTabletMode ? 62 : 56, cfg.iconSize + 14));
 	const pinItemSize = $derived(Math.max(isTabletMode ? 58 : 52, cfg.iconSize + 10));
+
+	function applyDockDndVisuals(monKey: string, snap: DockDndSnapshot): void {
+		const stride = pinItemSize + DOCK_DEFAULT_GAP_PX;
+		const half = cfg.iconSize / 2;
+		const pinned = dockStore.pinnedEntries;
+		const running = dockStore.runningOnlyEntries;
+
+		const resetVisual = (key: string) => {
+			const ref = itemVisualRefs.get(`${monKey}\0${key}`);
+			if (!ref) return;
+			try {
+				ref.fixed?.set_child_transform?.(ref.visual, null);
+			} catch {
+				// ignore
+			}
+		};
+
+		if (!snap.activeKey) {
+			for (const e of pinned) resetVisual(e.key);
+			for (const e of running) resetVisual(e.key);
+			return;
+		}
+
+		for (let i = 0; i < pinned.length; i++) {
+			const e = pinned[i]!;
+			const ref = itemVisualRefs.get(`${monKey}\0${e.key}`);
+			if (!ref) continue;
+			if (snap.activeKey === e.key) {
+				const tx = isVertical ? snap.crossDelta : snap.primaryDelta;
+				const ty = isVertical ? snap.primaryDelta : snap.crossDelta;
+				setFixedChildTransform(ref.fixed, ref.visual, {
+					x: tx,
+					y: ty,
+					scale: snap.unpinHint ? 0.92 : 1.1,
+					originX: half,
+					originY: half
+				});
+			} else {
+				const shift = computeDockSlotShiftPx(i, snap, stride);
+				if (shift === 0) {
+					resetVisual(e.key);
+				} else {
+					setFixedChildTransform(ref.fixed, ref.visual, {
+						x: isVertical ? 0 : shift,
+						y: isVertical ? shift : 0,
+						scale: 1,
+						originX: half,
+						originY: half
+					});
+				}
+			}
+		}
+
+		for (const e of running) {
+			const ref = itemVisualRefs.get(`${monKey}\0${e.key}`);
+			if (!ref) continue;
+			if (snap.activeKey === e.key) {
+				const tx = isVertical ? snap.crossDelta : snap.primaryDelta;
+				const ty = isVertical ? snap.primaryDelta : snap.crossDelta;
+				setFixedChildTransform(ref.fixed, ref.visual, {
+					x: tx,
+					y: ty,
+					scale: 1.1,
+					originX: half,
+					originY: half
+				});
+			} else {
+				resetVisual(e.key);
+			}
+		}
+	}
 
 	function getDockDnd(monKey: string): DockDndController {
 		const cached = dockDndControllers.get(monKey);
@@ -429,6 +509,9 @@
 			onStateChange: (snapshot) => {
 				dndSnapshotByMonitor = { ...dndSnapshotByMonitor, [monKey]: snapshot };
 				dragOffByMonitor = { ...dragOffByMonitor, [monKey]: snapshot.unpinHint };
+			},
+			onVisualFrame: (snapshot) => {
+				applyDockDndVisuals(monKey, snapshot);
 			},
 			onDragStart: (key) => {
 				draggingKeyByMonitor = { ...draggingKeyByMonitor, [monKey]: key };
@@ -2556,7 +2639,6 @@
 							aria-label="Application Dock"
 						>
 							{#if dockStore.pinnedEntries.length > 0}
-								{@const dnd = getDockDnd(target.key)}
 								{@const dragSnap = dndSnapshotByMonitor[target.key] ?? null}
 								{@const dragKey = dragSnap?.activeKey ?? null}
 								<box
@@ -2569,14 +2651,10 @@
 								>
 									{#each dockStore.pinnedEntries as entry, i (entry.key)}
 										{@const isDragged = dragKey === entry.key}
-										{@const shiftPx = dnd.getSlotShiftPx(entry.key)}
-										{@const tx = isDragged ? (isVertical ? dragSnap!.crossDelta : dragSnap!.primaryDelta) : isVertical ? 0 : shiftPx}
-										{@const ty = isDragged ? (isVertical ? dragSnap!.primaryDelta : dragSnap!.crossDelta) : isVertical ? shiftPx : 0}
 										<box
 											class="dock-pinned-slot"
 											class:dragging={isDragged}
 											class:unpin-hint={isDragged && Boolean(dragSnap?.unpinHint)}
-											style={`transform: translate3d(${tx}px, ${ty}px, 0)${isDragged ? ' scale(1.08)' : ''};`}
 											halign="fill"
 											valign="fill"
 										>
@@ -2597,12 +2675,9 @@
 							{#each dockStore.runningOnlyEntries as entry, j (entry.key)}
 								{@const dragSnap = dndSnapshotByMonitor[target.key] ?? null}
 								{@const isDragged = dragSnap?.activeKey === entry.key}
-								{@const tx = isDragged ? (isVertical ? dragSnap!.crossDelta : dragSnap!.primaryDelta) : 0}
-								{@const ty = isDragged ? (isVertical ? dragSnap!.primaryDelta : dragSnap!.crossDelta) : 0}
 								<box
 									class="dock-pinned-slot"
 									class:dragging={isDragged}
-									style={isDragged ? `transform: translate3d(${tx}px, ${ty}px, 0) scale(1.08);` : undefined}
 									halign="fill"
 									valign="fill"
 								>
