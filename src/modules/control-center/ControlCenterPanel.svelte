@@ -6,6 +6,9 @@
 	const tileComponentCache = new Map<string, Component<any>>();
 	/** Cached user avatar path (`undefined` = unresolved, `null` = none found) to avoid sync filesystem/D-Bus probes on remount. */
 	let cachedUserAvatarPath: string | null | undefined = undefined;
+	/** Brief page memory across quick close/reopen cycles. */
+	let lastClosedAt = 0;
+	const PAGE_MEMORY_MS = 15_000;
 </script>
 
 <script lang="ts">
@@ -223,9 +226,15 @@
 		untrack(() => {
 			ccGrid.isOpen = isOpenNow;
 			if (!isOpenNow) {
+				lastClosedAt = Date.now();
 				ccGrid.resetSubpages();
 				ccGrid.toggleEditMode(false);
 				return;
+			}
+			if (lastClosedAt > 0 && Date.now() - lastClosedAt > PAGE_MEMORY_MS) {
+				ccGrid.setPage(0);
+			} else {
+				ccGrid.setPage(ccGrid.activePage);
 			}
 			if (requestedSub) {
 				if (requestedSub === 'edit') {
@@ -306,6 +315,16 @@
 
 	onDestroy(() => {
 		destroyed = true;
+		if (bounceTimer !== null) {
+			clearTimeout(bounceTimer);
+			bounceTimer = null;
+		}
+		if (inlineSwitchTimer !== null) {
+			clearTimeout(inlineSwitchTimer);
+			inlineSwitchTimer = null;
+		}
+		pageTabWidgets.clear();
+		addPageBtnWidget = null;
 		tileCtxMenus.clear();
 		tileWrapWidgets.clear();
 	});
@@ -567,11 +586,208 @@
 		};
 	});
 
+	// TRUE LAZY INLINE QUICK-EXPAND LOADER: shares `subpageComponentCache` so promoting to full view is 0ms instant
+	let renderedInlineId = $state<string | null>(null);
+	let inlineUnmountTimer: ReturnType<typeof setTimeout> | null = null;
+	let activeInlineComp = $state.raw<Component<any> | null>(null);
+	let inlineLoading = $state(false);
+	let inlineError = $state<string | null>(null);
+	let inlineSwitching = $state(false);
+	let lastInlineId: string | null = null;
+	let inlineSwitchTimer: ReturnType<typeof setTimeout> | null = null;
+	let inlineLoadSeq = 0;
+
+	$effect(() => {
+		const id = renderedInlineId;
+		const prev = lastInlineId;
+		lastInlineId = id;
+		if (inlineSwitchTimer !== null) {
+			clearTimeout(inlineSwitchTimer);
+			inlineSwitchTimer = null;
+		}
+		if (prev !== null && id !== null && prev !== id && !reducedMotion) {
+			inlineSwitching = true;
+			inlineSwitchTimer = setTimeout(() => {
+				inlineSwitchTimer = null;
+				inlineSwitching = false;
+			}, 30);
+		} else {
+			inlineSwitching = false;
+		}
+		return () => {
+			if (inlineSwitchTimer !== null) {
+				clearTimeout(inlineSwitchTimer);
+				inlineSwitchTimer = null;
+			}
+		};
+	});
+
+	$effect(() => {
+		const next = ccGrid.inlineExpandedId;
+		const transitionMs = reducedMotion ? 0 : scaleDuration(190);
+		if (inlineUnmountTimer !== null) {
+			clearTimeout(inlineUnmountTimer);
+			inlineUnmountTimer = null;
+		}
+		if (next !== null) {
+			renderedInlineId = next;
+		} else if (renderedInlineId !== null) {
+			const delay = transitionMs > 0 ? transitionMs + 20 : 0;
+			if (delay === 0) {
+				renderedInlineId = null;
+			} else {
+				inlineUnmountTimer = setTimeout(() => {
+					inlineUnmountTimer = null;
+					if (ccGrid.inlineExpandedId === null) renderedInlineId = null;
+				}, delay);
+			}
+		}
+		return () => {
+			if (inlineUnmountTimer !== null) {
+				clearTimeout(inlineUnmountTimer);
+				inlineUnmountTimer = null;
+			}
+		};
+	});
+
+	$effect(() => {
+		void reloadRev;
+		const id = renderedInlineId;
+		if (!id) {
+			activeInlineComp = null;
+			inlineLoading = false;
+			inlineError = null;
+			return;
+		}
+		const cached = subpageComponentCache.get(id);
+		if (cached) {
+			inlineLoadSeq += 1;
+			activeInlineComp = cached;
+			inlineLoading = false;
+			inlineError = null;
+			return;
+		}
+		const handle = resolveHandle(id);
+		const loader = handle?.surfaces?.detail ?? handle?.surfaces?.panel;
+		if (!loader) {
+			activeInlineComp = null;
+			inlineLoading = false;
+			inlineError = id === 'a11y' ? null : `Module "${id}" does not provide a detail panel.`;
+			return;
+		}
+		const seq = ++inlineLoadSeq;
+		inlineLoading = false;
+		inlineError = null;
+		activeInlineComp = null;
+		const loadDelayTimer = setTimeout(() => {
+			if (seq === inlineLoadSeq && renderedInlineId === id && !activeInlineComp && !inlineError) {
+				inlineLoading = true;
+			}
+		}, 220);
+		const loadTimeoutTimer = setTimeout(() => {
+			if (seq === inlineLoadSeq && renderedInlineId === id && !activeInlineComp && !inlineError) {
+				inlineLoadSeq += 1;
+				inlineError = `Timed out loading "${id}" detail.`;
+				inlineLoading = false;
+			}
+		}, 5000);
+
+		void Promise.resolve()
+			.then(() => loader())
+			.then((mod) => {
+				clearTimeout(loadDelayTimer);
+				clearTimeout(loadTimeoutTimer);
+				if (destroyed || seq !== inlineLoadSeq || renderedInlineId !== id) return;
+				const comp = mod?.default ?? mod;
+				if (!comp) {
+					inlineError = `Module "${id}" panel did not export a component.`;
+				} else {
+					subpageComponentCache.set(id, comp);
+					activeInlineComp = comp;
+				}
+				inlineLoading = false;
+			})
+			.catch((err) => {
+				clearTimeout(loadDelayTimer);
+				clearTimeout(loadTimeoutTimer);
+				if (destroyed || seq !== inlineLoadSeq || renderedInlineId !== id) return;
+				inlineError = err instanceof Error ? err.message : String(err);
+				inlineLoading = false;
+			});
+		return () => {
+			clearTimeout(loadDelayTimer);
+			clearTimeout(loadTimeoutTimer);
+		};
+	});
+
 	let panelRoot: any = null;
 	let rootBoxWidget: any = null;
 	let subpageWrapWidget: any = null;
 	const tileCtxMenus = new Map<string, ContextMenuApi>();
 	const tileWrapWidgets = new Map<string, any>();
+	const pageTabWidgets = new Map<number, any>();
+	let addPageBtnWidget: any = null;
+	let dragHoverPage = $state<number | 'new' | null>(null);
+	let dragEdgeTarget = $state<'prev' | 'next' | null>(null);
+	let overscrollBounce = $state<'left' | 'right' | null>(null);
+	let bounceTimer: ReturnType<typeof setTimeout> | null = null;
+
+	function triggerOverscrollBounce(dir: 'left' | 'right'): void {
+		if (reducedMotion) return;
+		if (bounceTimer !== null) clearTimeout(bounceTimer);
+		overscrollBounce = dir;
+		bounceTimer = setTimeout(() => {
+			bounceTimer = null;
+			overscrollBounce = null;
+		}, 160);
+	}
+
+	function attachPageTabWidget(p: number) {
+		return setup((widget: any) => {
+			pageTabWidgets.set(p, widget);
+			return () => {
+				if (pageTabWidgets.get(p) === widget) pageTabWidgets.delete(p);
+			};
+		});
+	}
+
+	const attachAddPageBtn = setup((widget: any) => {
+		addPageBtnWidget = widget;
+		return () => {
+			if (addPageBtnWidget === widget) addPageBtnWidget = null;
+		};
+	});
+
+	function hitTestBounds(widget: any, gridWidget: any, px: number, py: number, pad = 6): boolean {
+		if (!widget || !gridWidget || typeof widget.compute_bounds !== 'function') return false;
+		try {
+			const [ok, rect] = widget.compute_bounds(gridWidget);
+			if (!ok || !rect) return false;
+			const rx = rect.origin?.x ?? 0;
+			const ry = rect.origin?.y ?? 0;
+			const rw = rect.size?.width ?? 0;
+			const rh = rect.size?.height ?? 0;
+			return px >= rx - pad && px <= rx + rw + pad && py >= ry - pad && py <= ry + rh + pad;
+		} catch {
+			return false;
+		}
+	}
+
+	function hitTestPageTarget(px: number, py: number, gridWidget: any): number | 'new' | null {
+		for (const [p, widget] of pageTabWidgets) {
+			if (p === ccGrid.activePage) continue;
+			if (hitTestBounds(widget, gridWidget, px, py, 10)) return p;
+		}
+		if (hitTestBounds(addPageBtnWidget, gridWidget, px, py, 10)) return 'new';
+		return null;
+	}
+
+	function hitTestEdgeTarget(px: number, py: number): 'prev' | 'next' | null {
+		if (py < -12) return null;
+		if (px <= 18 && ccGrid.activePage > 0) return 'prev';
+		if (px >= gridWidth - 18) return 'next';
+		return null;
+	}
 
 	const attachRootBox = setup((widget: any) => {
 		rootBoxWidget = widget;
@@ -625,6 +841,47 @@
 			if (to >= 0.5 && ccGrid.activeSubpage !== null) {
 				handleBack();
 			}
+		}
+	});
+
+	let lastPageWheelAt = 0;
+	function handlePageWheel(ev: {
+		dx?: number;
+		dy?: number;
+		deltaX?: number;
+		deltaY?: number;
+		preventDefault?: () => void;
+	}): boolean {
+		if (ccGrid.activeSubpage !== null || ccGrid.editMode || ccGrid.pageCount <= 1) return false;
+		const dx = Number(ev?.dx ?? ev?.deltaX ?? 0);
+		const dy = Number(ev?.dy ?? ev?.deltaY ?? 0);
+		const delta = Math.abs(dx) > Math.abs(dy) ? dx : dy;
+		if (Math.abs(delta) < 0.05) return false;
+		ev?.preventDefault?.();
+		const now = Date.now();
+		if (now - lastPageWheelAt < 220) return true;
+		lastPageWheelAt = now;
+		if (delta > 0) {
+			if (ccGrid.activePage >= ccGrid.pageCount - 1) triggerOverscrollBounce('right');
+			else ccGrid.nextPage();
+		} else {
+			if (ccGrid.activePage === 0) triggerOverscrollBounce('left');
+			else ccGrid.prevPage();
+		}
+		return true;
+	}
+
+	const attachPageSwipe = swipeTracker({
+		orientation: 'horizontal',
+		allowMouseDrag: false,
+		rtlAware: true,
+		snapPoints: [-1, 0, 1],
+		enabled: () => ccGrid.activeSubpage === null && !ccGrid.editMode && ccGrid.pageCount > 1,
+		getInitialProgress: () => 0,
+		onEnd: ({ to }) => {
+			if (ccGrid.activeSubpage !== null || ccGrid.editMode) return;
+			if (to >= 0.5) ccGrid.prevPage();
+			else if (to <= -0.5) ccGrid.nextPage();
 		}
 	});
 
@@ -703,6 +960,33 @@
 				ccGrid.selectedId = id;
 				draggingId = id;
 				settlingDrag = false;
+				dragHoverPage = null;
+				dragEdgeTarget = null;
+			},
+			onDragMove: (_id, px, py, gridWidget) => {
+				const tabHit = hitTestPageTarget(px, py, gridWidget);
+				dragHoverPage = tabHit;
+				dragEdgeTarget = tabHit === null ? hitTestEdgeTarget(px, py) : null;
+			},
+			onExternalDrop: (id, px, py, gridWidget) => {
+				const tabHit = hitTestPageTarget(px, py, gridWidget);
+				const edgeHit = tabHit === null ? hitTestEdgeTarget(px, py) : null;
+				dragHoverPage = null;
+				dragEdgeTarget = null;
+				if (tabHit === 'new') {
+					const target = ccGrid.pageCount;
+					return ccGrid.moveToPage(id, target, true);
+				}
+				if (typeof tabHit === 'number') {
+					return ccGrid.moveToPage(id, tabHit, true);
+				}
+				if (edgeHit === 'prev' && ccGrid.activePage > 0) {
+					return ccGrid.moveToPage(id, ccGrid.activePage - 1, true);
+				}
+				if (edgeHit === 'next') {
+					return ccGrid.moveToPage(id, ccGrid.activePage + 1, true);
+				}
+				return false;
 			},
 			onMoveCommit: (id, targetIdx) => {
 				settlingDrag = true;
@@ -710,10 +994,14 @@
 			},
 			onDragRelease: () => {
 				settlingDrag = true;
+				dragHoverPage = null;
+				dragEdgeTarget = null;
 			},
 			onDragEnd: () => {
 				draggingId = null;
 				settlingDrag = false;
+				dragHoverPage = null;
+				dragEdgeTarget = null;
 			},
 			onResizeStart: (id, initialSpan) => {
 				ccGrid.selectedId = id;
@@ -774,10 +1062,27 @@
 
 	const dnd = $derived(makeDndController(gridWidth));
 
+	function makeStaticPageGrid(width: number, pageIdx: number) {
+		return createSortableGrid<string>({
+			cols: CC_GRID_COLS,
+			fixedWidth: width,
+			rowHeight: TILE_HEIGHT,
+			colGap: 8,
+			rowGap: ROW_GAP,
+			enabled: () => false,
+			getItems: () => ccGrid.getPlacedForPage(pageIdx)
+		});
+	}
+
+	const pageIndices = $derived(Array.from({ length: ccGrid.pageCount }, (_, i) => i));
+	const staticPageGrids = $derived(pageIndices.map((p) => makeStaticPageGrid(gridWidth, p)));
+
 	function resetDragState(): void {
 		dnd.cancel();
 		draggingId = null;
 		settlingDrag = false;
+		dragHoverPage = null;
+		dragEdgeTarget = null;
 		resizingId = null;
 		activeResizeAxis = null;
 		settlingResize = false;
@@ -785,6 +1090,7 @@
 
 	$effect(() => {
 		void ccGrid.activeItems;
+		void ccGrid.activePage;
 		const editing = ccGrid.editMode;
 		void ccGrid.activeSubpage;
 		untrack(() => {
@@ -797,16 +1103,31 @@
 		});
 	});
 
+	$effect(() => {
+		void ccGrid.allActiveItems;
+		void gridWidth;
+		const editing = ccGrid.editMode;
+		const grids = staticPageGrids;
+		if (editing) return;
+		untrack(() => {
+			for (const g of grids) g.sync();
+		});
+	});
+
 	const attachPanelRoot = ref((widget: any) => {
 		panelRoot = widget;
 	});
 
-	// Keyboard Navigation (`Alt+Left` / RTL `Alt+Right`, `Backspace` outside entries, `Escape` stack pop)
-	function handleKeyDownCapture(e: { key: string; altKey?: boolean; ctrlKey?: boolean }): boolean {
+	// Keyboard Navigation (`Alt+Left` / RTL `Alt+Right`, `Backspace` outside entries, `Escape` stack pop, `Page_Up`/`Page_Down`/`Ctrl+Tab` page switch)
+	function handleKeyDownCapture(e: { key: string; altKey?: boolean; ctrlKey?: boolean; shiftKey?: boolean }): boolean {
 		if (e.key === 'Escape') {
 			if (isFocusedEditable(panelRoot)) return false;
 			if (ccGrid.activeSubpage !== null) {
 				handleBack();
+				return true;
+			}
+			if (ccGrid.inlineExpandedId !== null) {
+				ccGrid.closeInline();
 				return true;
 			}
 			if (ccGrid.editMode) {
@@ -840,6 +1161,24 @@
 		if (e.ctrlKey && (e.key === 'z' || e.key === 'Z') && ccGrid.editMode) {
 			if (ccGrid.undo()) {
 				announce(panelRoot, 'Undid Control Center change', 'medium');
+				return true;
+			}
+		}
+
+		if (
+			ccGrid.activeSubpage === null &&
+			ccGrid.pageCount > 1 &&
+			!isFocusedEditable(panelRoot)
+		) {
+			if (e.key === 'Page_Down' || (e.ctrlKey && e.key === 'Tab' && !e.shiftKey)) {
+				ccGrid.nextPage();
+				return true;
+			}
+			if (
+				e.key === 'Page_Up' ||
+				(e.ctrlKey && (e.key === 'ISO_Left_Tab' || (e.key === 'Tab' && e.shiftKey)))
+			) {
+				ccGrid.prevPage();
 				return true;
 			}
 		}
@@ -948,11 +1287,11 @@
 				shortTitle="DND"
 				subtitle={notifications ? (dndOn ? 'On' : 'Off') : 'Unavailable'}
 				active={dndOn}
-				expanded={ccGrid.activeSubpage === 'notifications'}
+				expanded={ccGrid.inlineExpandedId === 'notifications' || ccGrid.activeSubpage === 'notifications'}
 				tooltip={dndOn ? 'Do Not Disturb: On · Click to disable' : 'Enable Do Not Disturb'}
 				actionTooltip={dndOn ? 'Disable Do Not Disturb' : 'Enable Do Not Disturb'}
 				onAction={notifications ? () => void notifications.setDnd(!dndOn) : undefined}
-				onExpand={() => ccGrid.openSubpage('notifications')}
+				onExpand={() => ccGrid.toggleInline('notifications')}
 			/>
 		{:else if id === 'display-profiles'}
 			{@const focusedOut = compositor?.focusedOutput ?? null}
@@ -967,13 +1306,13 @@
 				shortTitle="Displays"
 				subtitle={displaySub}
 				active={false}
-				expanded={ccGrid.activeSubpage === 'displays'}
+				expanded={ccGrid.inlineExpandedId === 'displays' || ccGrid.activeSubpage === 'displays'}
 				tooltip={focusedOut
 					? `${focusedOut.name}: ${focusedOut.width}×${focusedOut.height} @ ${Math.round(focusedOut.refreshHz)} Hz`
 					: 'Display Resolution, Scale & VRR'}
 				actionTooltip="Display Settings"
-				onAction={() => ccGrid.openSubpage('displays')}
-				onExpand={() => ccGrid.openSubpage('displays')}
+				onAction={() => ccGrid.toggleInline('displays')}
+				onExpand={() => ccGrid.toggleInline('displays')}
 			/>
 		{:else if TileComp}
 			<TileComp
@@ -984,19 +1323,19 @@
 					orientation: 'vertical',
 					density: a11yStore.current.largeTargets ? 'touch' : 'normal',
 					editing: ccGrid.editMode,
-					openDetail: (target?: string) => ccGrid.openSubpage(target || id),
+					openDetail: (target?: string) => ccGrid.toggleInline(target || id),
 					close: handleClose
 				}}
 				{span}
 				{rowSpan}
-				expanded={ccGrid.activeSubpage === id}
+				expanded={ccGrid.inlineExpandedId === id || ccGrid.activeSubpage === id}
 				editing={ccGrid.editMode}
-				onOpenSubpage={(target?: string) => ccGrid.openSubpage(target || id)}
+				onOpenSubpage={(target?: string) => ccGrid.toggleInline(target || id)}
 				onOpenPanel={(target?: string) => {
-					if (target || hasPanel) ccGrid.openSubpage(target || id);
+					if (target || hasPanel) ccGrid.toggleInline(target || id);
 				}}
 				onExpand={() => {
-					if (hasPanel) ccGrid.openSubpage(id);
+					if (hasPanel) ccGrid.toggleInline(id);
 				}}
 				onClose={handleClose}
 				onclose={handleClose}
@@ -1009,7 +1348,8 @@
 				title={meta.label}
 				shortTitle={meta.label}
 				subtitle={hasPanel ? 'Settings' : ''}
-				onExpand={hasPanel ? () => ccGrid.openSubpage(id) : undefined}
+				expanded={ccGrid.inlineExpandedId === id || ccGrid.activeSubpage === id}
+				onExpand={hasPanel ? () => ccGrid.toggleInline(id) : undefined}
 			/>
 		{/if}
 	</ShellBoundary>
@@ -1040,7 +1380,7 @@
 		visible-child-name={ccGrid.activeSubpage === null ? 'root' : 'subpage'}
 	>
 		<!-- ==================== ROOT CONTROL CENTER GRID ==================== -->
-		<box {@attach attachRootBox} stack-name="root" orientation="vertical" spacing={10}>
+		<box {@attach attachRootBox} {@attach attachPageSwipe} stack-name="root" orientation="vertical" spacing={10}>
 		{#if ccGrid.editMode}
 			{@const selectedItem = ccGrid.selectedId
 				? ccGrid.activeItems.find((i) => i.id === ccGrid.selectedId)
@@ -1126,7 +1466,7 @@
 				</box>
 			</box>
 		{:else}
-			<box class="cc-header-bar" hexpand spacing={10} valign="center">
+			<box class="cc-header-bar" hexpand spacing={10} valign="center" onscroll={handlePageWheel}>
 				{#if userAvatarPath}
 					<box
 						class="cc-user-avatar photo"
@@ -1258,17 +1598,18 @@
 			</box>
 		{/if}
 
-		<!-- Responsive 8-Column Spring DnD Grid -->
+		<!-- Responsive 8-Column Grid (native slide-left-right stack in view mode, spring DnD in edit mode) -->
+		{#if ccGrid.editMode}
 		<scrolledwindow
 			class="cc-grid-scroll"
 			hscrollbar-policy="never"
 			vscrollbar-policy="automatic"
 			propagate-natural-height={true}
 			max-content-height={gridMaxHeight}
-			kinetic-scrolling={!ccGrid.editMode}
+			kinetic-scrolling={false}
 			vexpand
 		>
-		{#key gridWidth}
+		{#key `${gridWidth}:${ccGrid.activePage}`}
 			<overlay vexpand valign="start">
 				<box
 					{@attach dnd.grid}
@@ -1293,6 +1634,7 @@
 							class:editing={ccGrid.editMode}
 							class:compact={item.span === 1}
 							class:selected={isSelected}
+							class:inline-active={ccGrid.inlineExpandedId === item.id && !ccGrid.editMode}
 							class:dragging={draggingId === item.id}
 							class:resizing={resizingId === item.id}
 							orientation="vertical"
@@ -1359,7 +1701,7 @@
 											>
 												<MatIcon name="push_pin" size={11} filled={isPinned} center />
 											</button>
-											{#if ccGrid.activeItems.length > 1}
+											{#if ccGrid.allActiveItems.length > 1}
 												<button
 													class="cc-edit-remove"
 													focusable
@@ -1479,9 +1821,257 @@
 						</box>
 					{/if}
 				</box>
+
+				{#if draggingId !== null && dragEdgeTarget === 'prev'}
+					<box
+						type="overlay"
+						class="cc-edge-drop-hint left"
+						orientation="vertical"
+						spacing={4}
+						halign="start"
+						valign="fill"
+						can-target={false}
+					>
+						<box orientation="vertical" spacing={2} valign="center" vexpand halign="center">
+							<MatIcon name="chevron_left" size={18} center />
+							<label class="cc-edge-drop-label shell-num">Page {ccGrid.activePage}</label>
+						</box>
+					</box>
+				{:else if draggingId !== null && dragEdgeTarget === 'next'}
+					<box
+						type="overlay"
+						class="cc-edge-drop-hint right"
+						orientation="vertical"
+						spacing={4}
+						halign="end"
+						valign="fill"
+						can-target={false}
+					>
+						<box orientation="vertical" spacing={2} valign="center" vexpand halign="center">
+							<MatIcon name="chevron_right" size={18} center />
+							<label class="cc-edge-drop-label shell-num">
+								{ccGrid.activePage + 1 < ccGrid.pageCount ? `Page ${ccGrid.activePage + 2}` : 'New Page'}
+							</label>
+						</box>
+					</box>
+				{/if}
+
+				{#if ccGrid.placed.length === 0}
+					<box
+						type="overlay"
+						class="cc-empty-page-zone"
+						orientation="vertical"
+						spacing={6}
+						halign="fill"
+						valign="fill"
+						height-request={112}
+						can-target={false}
+					>
+						<box orientation="vertical" spacing={4} valign="center" vexpand halign="center">
+							<MatIcon name="add_box" size={22} class="cc-avatar-icon" center />
+							<label class="shell-pop-title">Empty Page</label>
+							<label class="shell-pop-sub">
+								Drag a tile onto Page {ccGrid.activePage + 1} or click + to add
+							</label>
+						</box>
+					</box>
+				{/if}
 			</overlay>
 		{/key}
 		</scrolledwindow>
+		{:else}
+		<stack
+			class="cc-page-stack"
+			class:bounce-left={overscrollBounce === 'left'}
+			class:bounce-right={overscrollBounce === 'right'}
+			transition-type={reducedMotion ? 'none' : 'slide-left-right'}
+			transition-duration={reducedMotion ? 0 : scaleDuration(220)}
+			vhomogeneous={false}
+			hhomogeneous={true}
+			interpolate-size={!reducedMotion}
+			visible-child-name={`page-${ccGrid.activePage}`}
+			onscroll={handlePageWheel}
+		>
+			{#each pageIndices as pageIdx (pageIdx)}
+				{@const pagePlaced = ccGrid.getPlacedForPage(pageIdx)}
+				{@const pageGrid = staticPageGrids[pageIdx]}
+				<box
+					stack-name={`page-${pageIdx}`}
+					orientation="vertical"
+					valign="start"
+					halign="start"
+					width-request={gridWidth}
+				>
+					{#key `${gridWidth}:${pageIdx}`}
+						<box
+							{@attach pageGrid.grid}
+							class="cc-spring-grid"
+							valign="start"
+							halign="start"
+						>
+							{#each pagePlaced as item (item.id)}
+								{@const rSpan = item.rowspan ?? item.rowSpan ?? 1}
+								{@const tileH = rSpan * TILE_HEIGHT + (rSpan - 1) * ROW_GAP}
+								<box
+									{@attach pageGrid.item(item.id)}
+									height-request={tileH}
+									class="cc-tile-wrap"
+									class:compact={item.span === 1}
+									class:inline-active={ccGrid.inlineExpandedId === item.id}
+									orientation="vertical"
+									spacing={0}
+								>
+									{@render renderTileBody(item.id, item.span, rSpan)}
+								</box>
+							{/each}
+						</box>
+					{/key}
+				</box>
+			{/each}
+		</stack>
+		{/if}
+
+		<!-- Inline Quick-Expand Drawer (above page dots so dots stay anchored at bottom) -->
+		<revealer
+			class="cc-inline-revealer"
+			transition-type="slide-down"
+			transition-duration={reducedMotion ? 0 : scaleDuration(190)}
+			reveal-child={ccGrid.inlineExpandedId !== null && !ccGrid.editMode}
+			visible={ccGrid.inlineExpandedId !== null || renderedInlineId !== null}
+			hexpand
+		>
+			{#if renderedInlineId !== null}
+				{@const inlineId = renderedInlineId}
+				{@const inlineHandle = resolveHandle(inlineId)}
+				{@const inlineMeta = getTileMeta(inlineId)}
+				<box
+					class="shell-card compact cc-inline-drawer"
+					orientation="vertical"
+					spacing={8}
+					hexpand
+				>
+					<box class="cc-inline-header" spacing={8} valign="center" hexpand>
+						<MatIcon name={inlineMeta.icon} size={16} class="cc-badge-icon" center />
+						<label
+							xalign={0}
+							class="cc-inline-title"
+							hexpand
+							ellipsize="end"
+							width-chars={1}
+						>
+							{inlineMeta.label}
+						</label>
+						<button
+							class="shell-icon-btn sm cc-inline-btn"
+							width-request={26}
+							height-request={26}
+							valign="center"
+							focusable
+							aria-label={`Open full ${inlineMeta.label} view`}
+							tooltip="Full View"
+							onclick={() => ccGrid.promoteInlineToSubpage()}
+						>
+							<MatIcon name="open_in_full" size={13} center />
+						</button>
+						<button
+							class="shell-icon-btn sm cc-inline-btn"
+							width-request={26}
+							height-request={26}
+							valign="center"
+							focusable
+							aria-label={`Collapse ${inlineMeta.label}`}
+							tooltip="Collapse"
+							onclick={() => ccGrid.closeInline()}
+						>
+							<MatIcon name="close" size={14} center />
+						</button>
+					</box>
+
+					<scrolledwindow
+						class="cc-inline-scroll"
+						class:switching={inlineSwitching}
+						hscrollbar-policy="never"
+						vscrollbar-policy="automatic"
+						propagate-natural-height={true}
+						max-content-height={Math.min(340, Math.round(gridMaxHeight * 0.58))}
+					>
+						{#if inlineLoading}
+							<box spacing={8} halign="center" valign="center" height-request={88}>
+								<spinner spinning={true} />
+								<label class="shell-pop-sub">Loading {inlineMeta.label}…</label>
+							</box>
+						{:else if activeInlineComp}
+							<ShellBoundary
+								name={inlineMeta.label}
+								variant="card"
+								onBack={() => ccGrid.closeInline()}
+								onerror={(err) => {
+									try {
+										inlineHandle?.ctx?.reportFault?.(err, 'render');
+									} catch {
+										// Fault reporting must never destabilize Control Center
+									}
+								}}
+							>
+								{@const InlineComp = activeInlineComp}
+								<InlineComp
+									ctx={activeCtx}
+									config={inlineHandle?.config ?? {}}
+									presentation="subpage"
+									onBack={() => ccGrid.closeInline()}
+									onback={() => ccGrid.closeInline()}
+									onClose={handleClose}
+									onclose={handleClose}
+								/>
+							</ShellBoundary>
+						{:else if inlineId === 'a11y'}
+							<ShellBoundary name="Accessibility" variant="card">
+								<A11yQuickPanel showHeader={false} showBack={false} {inputMode} onback={() => ccGrid.closeInline()} />
+							</ShellBoundary>
+						{:else}
+							<label xalign={0} class="shell-pop-sub" wrap max-width-chars={44}>
+								{inlineError ?? `${inlineMeta.label} detail is unavailable.`}
+							</label>
+						{/if}
+					</scrolledwindow>
+				</box>
+			{/if}
+		</revealer>
+
+		<!-- Unified Page Dots (same pill dots in view and edit modes, plus drop targets & + in edit mode) -->
+		{#if ccGrid.pageCount > 1 || ccGrid.editMode}
+			<box class="cc-page-dots" orientation="horizontal" spacing={4} halign="center" valign="center" onscroll={handlePageWheel}>
+				{#each pageIndices as p (p)}
+					{@const isCur = p === ccGrid.activePage}
+					<button
+						{@attach attachPageTabWidget(p)}
+						class="cc-page-dot"
+						class:active={isCur}
+						class:drop-target={ccGrid.editMode && draggingId !== null && dragHoverPage === p}
+						focusable
+						aria-pressed={isCur}
+						aria-label={`Page ${p + 1} of ${ccGrid.pageCount}`}
+						tooltip={ccGrid.editMode ? `Page ${p + 1} (drop tile to move)` : `Page ${p + 1} of ${ccGrid.pageCount}`}
+						onclick={() => ccGrid.setPage(p)}
+					>
+						<box class="cc-page-dot-pill" halign="center" valign="center" />
+					</button>
+				{/each}
+				{#if ccGrid.editMode}
+					<button
+						{@attach attachAddPageBtn}
+						class="cc-page-dot cc-page-dot-add"
+						class:drop-target={draggingId !== null && dragHoverPage === 'new'}
+						focusable
+						aria-label="Add page"
+						tooltip="Add Page (or drop tile here)"
+						onclick={() => ccGrid.addPage()}
+					>
+						<MatIcon name="add" size={12} center />
+					</button>
+				{/if}
+			</box>
+		{/if}
 		</box>
 
 		<!-- ==================== LAZY SUBPAGE STACK SLOT ==================== -->

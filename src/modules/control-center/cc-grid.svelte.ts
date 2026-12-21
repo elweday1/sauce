@@ -29,6 +29,7 @@ export interface CcTileItem {
 	id: string;
 	span: CcTileSpan;
 	rowSpan?: CcTileRowSpan;
+	page?: number;
 }
 
 export interface CcConfig {
@@ -86,10 +87,10 @@ export const DEFAULT_CC_CATALOG_EXTRAS: readonly string[] = [
 ];
 
 const BUILTIN_DEFAULT_SPANS: Record<string, CcTileSpan> = {
-	displays: 4,
+	displays: 2,
 	brightness: 4,
 	'display-profiles': 4,
-	audio: 4,
+	audio: 2,
 	'audio-input': 4,
 	battery: 4,
 	bluetooth: 4,
@@ -117,6 +118,8 @@ const BUILTIN_DEFAULT_SPANS: Record<string, CcTileSpan> = {
 };
 
 const BUILTIN_DEFAULT_ROW_SPANS: Record<string, CcTileRowSpan> = {
+	displays: 2,
+	audio: 2,
 	media: 2
 };
 
@@ -288,6 +291,9 @@ export class CcGridStore {
 	editMode = $state(false);
 	selectedId = $state<string | null>(null);
 	subpageStack = $state<string[]>([]);
+	inlineExpandedId = $state<string | null>(null);
+	activePage = $state(0);
+	extraPages = $state(0);
 	isOpen = $state(false);
 	lastToast = $state<{ id: number; title: string; canUndo: boolean } | null>(null);
 
@@ -331,18 +337,39 @@ export class CcGridStore {
 		return out;
 	});
 
-	/** Active tile items currently visible in the 8-column grid. */
-	activeItems = $derived.by<CcTileItem[]>(() => {
+	/** All active tile items across all pages. */
+	allActiveItems = $derived.by<CcTileItem[]>(() => {
 		const allowed = new Set(this.activeConfiguredIds);
 		return this.items.filter((item) => allowed.has(item.id));
 	});
 
-	/** Packed 8-column grid coordinates for active tiles. */
+	/** Total number of Control Center pages (dynamic 1..N). */
+	pageCount = $derived.by<number>(() => {
+		let maxPage = Math.max(1, this.extraPages);
+		for (const item of this.allActiveItems) {
+			const needed = (item.page ?? 0) + 1;
+			if (needed > maxPage) maxPage = needed;
+		}
+		return maxPage;
+	});
+
+	/** Active tile items currently visible on `activePage` in the 8-column grid. */
+	activeItems = $derived.by<CcTileItem[]>(() =>
+		this.allActiveItems.filter((item) => (item.page ?? 0) === this.activePage)
+	);
+
+	/** Packed 8-column grid coordinates for active tiles on the current page. */
 	placed = $derived<PlacedGridItem<string>[]>(placeGridItems(this.activeItems, CC_GRID_COLS));
 
-	/** Active tile modules not currently on the grid and available in the Add Tile page. */
+	/** Returns packed 8-column grid coordinates for any page index (for animated stack transitions). */
+	getPlacedForPage(page: number): PlacedGridItem<string>[] {
+		const pageItems = this.allActiveItems.filter((item) => (item.page ?? 0) === page);
+		return placeGridItems(pageItems, CC_GRID_COLS);
+	}
+
+	/** Active tile modules not currently on any page and available in the Add Tile page. */
 	availableToAdd = $derived.by<string[]>(() => {
-		const visible = new Set(this.activeItems.map((i) => i.id));
+		const visible = new Set(this.allActiveItems.map((i) => i.id));
 		return this.activeConfiguredIds.filter((id) => !visible.has(id));
 	});
 
@@ -445,6 +472,20 @@ export class CcGridStore {
 		this.inputMode = null;
 	}
 
+	#autoPaginate(items: CcTileItem[], maxRowsPerPage = 3): CcTileItem[] {
+		if (items.length === 0) return items;
+		const packed = placeGridItems(items, CC_GRID_COLS);
+		const rowById = new Map<string, number>();
+		for (const p of packed) {
+			rowById.set(p.id, p.row);
+		}
+		return items.map((item) => {
+			const row = rowById.get(item.id) ?? 0;
+			const page = Math.max(0, Math.floor(row / Math.max(1, maxRowsPerPage)));
+			return { ...item, page };
+		});
+	}
+
 	#reconcileItems(saved: unknown, removedIds: readonly string[]): CcTileItem[] {
 		const configured = this.config.tiles;
 		const allowedSet = new Set<string>([...configured, ...this.config.catalog]);
@@ -454,24 +495,33 @@ export class CcGridStore {
 			}
 		}
 		const removedSet = new Set(removedIds);
-		const out: CcTileItem[] = [];
+		let out: CcTileItem[] = [];
 		const seen = new Set<string>();
+		let hasAnyExplicitPage = false;
 
 		if (Array.isArray(saved)) {
 			for (const entry of saved) {
 				if (!entry || typeof entry !== 'object') continue;
-				const id = (entry as { id?: unknown }).id;
+				const rec = entry as { id?: unknown; span?: unknown; rowSpan?: unknown; page?: unknown };
+				const id = rec.id;
 				if (typeof id !== 'string' || !allowedSet.has(id) || seen.has(id)) continue;
 				seen.add(id);
-				const rawSpan = Number((entry as { span?: unknown }).span);
-				const rawRowSpan = Number((entry as { rowSpan?: unknown }).rowSpan);
+				const rawSpan = Number(rec.span);
+				const rawRowSpan = Number(rec.rowSpan);
 				const span = Number.isFinite(rawSpan)
 					? snapCcSpan(rawSpan, this.getAllowedSpans(id))
 					: this.getDefaultSpan(id);
 				const rowSpan = Number.isFinite(rawRowSpan)
 					? snapCcRowSpan(rawRowSpan, this.getAllowedRowSpans(id))
 					: 1;
-				out.push(rowSpan > 1 ? { id, span, rowSpan } : { id, span });
+				const page =
+					typeof rec.page === 'number' && Number.isFinite(rec.page) && rec.page >= 0
+						? Math.floor(rec.page)
+						: undefined;
+				if (page !== undefined) hasAnyExplicitPage = true;
+				const next: CcTileItem = rowSpan > 1 ? { id, span, rowSpan } : { id, span };
+				if (page !== undefined) next.page = page;
+				out.push(next);
 			}
 		}
 
@@ -480,8 +530,18 @@ export class CcGridStore {
 				seen.add(id);
 				const span = this.getDefaultSpan(id);
 				const rowSpan = this.getDefaultRowSpan(id);
-				out.push(rowSpan > 1 ? { id, span, rowSpan } : { id, span });
+				const next: CcTileItem = rowSpan > 1 ? { id, span, rowSpan } : { id, span };
+				if (hasAnyExplicitPage) {
+					const lastPage = out.reduce((acc, item) => Math.max(acc, item.page ?? 0), 0);
+					const lastCount = out.filter((item) => (item.page ?? 0) === lastPage).length;
+					next.page = lastCount < 6 ? lastPage : lastPage + 1;
+				}
+				out.push(next);
 			}
+		}
+
+		if (!hasAnyExplicitPage) {
+			out = this.#autoPaginate(out);
 		}
 
 		return out;
@@ -521,6 +581,7 @@ export class CcGridStore {
 		const clean = id.trim();
 		if (!clean) return;
 		this.#returnToEditFromAdd = clean === ADD_SUBPAGE_ID && this.editMode;
+		this.inlineExpandedId = null;
 		this.editMode = false;
 		this.selectedId = null;
 		if (this.activeSubpage === clean) return;
@@ -538,8 +599,126 @@ export class CcGridStore {
 		return true;
 	}
 
+	toggleInline(id: string): void {
+		const clean = id.trim();
+		if (!clean) return;
+		if (this.inlineExpandedId === clean) {
+			this.inlineExpandedId = null;
+			return;
+		}
+		this.editMode = false;
+		this.selectedId = null;
+		this.inlineExpandedId = clean;
+	}
+
+	closeInline(): void {
+		this.inlineExpandedId = null;
+	}
+
+	promoteInlineToSubpage(): void {
+		if (!this.inlineExpandedId) return;
+		const id = this.inlineExpandedId;
+		this.inlineExpandedId = null;
+		this.openSubpage(id);
+	}
+
+	setPage(idx: number): void {
+		const clamped = Math.max(0, Math.min(this.pageCount - 1, Math.floor(idx)));
+		if (this.activePage === clamped) return;
+		this.inlineExpandedId = null;
+		this.selectedId = null;
+		this.activePage = clamped;
+	}
+
+	nextPage(): void {
+		this.setPage(this.activePage + 1);
+	}
+
+	prevPage(): void {
+		this.setPage(this.activePage - 1);
+	}
+
+	addPage(): void {
+		const nextCount = this.pageCount + 1;
+		this.extraPages = Math.max(this.extraPages, nextCount);
+		this.inlineExpandedId = null;
+		this.selectedId = null;
+		this.activePage = nextCount - 1;
+	}
+
+	moveToPage(id: string, targetPage: number, switchToPage = false): boolean {
+		const cur = this.items.find((i) => i.id === id);
+		if (!cur) return false;
+		const cleanPage = Math.max(0, Math.floor(targetPage));
+		if ((cur.page ?? 0) === cleanPage) return false;
+		this.#pushUndo();
+		this.items = this.items.map((i) => (i.id === id ? { ...i, page: cleanPage } : i));
+		if (this.selectedId === id) this.selectedId = null;
+		if (switchToPage) {
+			this.activePage = cleanPage;
+		}
+		this.#persist();
+		this.#showToast(`Moved ${this.#getTileLabel(id)} to Page ${cleanPage + 1}`, true);
+		return true;
+	}
+
+	pruneEmptyPages(): void {
+		const nonEmptySet = new Set<number>();
+		for (const item of this.allActiveItems) {
+			nonEmptySet.add(Math.max(0, Math.floor(item.page ?? 0)));
+		}
+		const nonEmptyPages = Array.from(nonEmptySet).sort((a, b) => a - b);
+		if (nonEmptyPages.length === 0) {
+			this.extraPages = 0;
+			this.activePage = 0;
+			return;
+		}
+		const remap = new Map<number, number>();
+		let needsRemap = false;
+		for (let i = 0; i < nonEmptyPages.length; i++) {
+			const oldIdx = nonEmptyPages[i];
+			remap.set(oldIdx, i);
+			if (oldIdx !== i) needsRemap = true;
+		}
+		if (needsRemap) {
+			this.items = this.items.map((item) => {
+				const oldP = Math.max(0, Math.floor(item.page ?? 0));
+				const nextP = remap.get(oldP);
+				return nextP !== undefined && nextP !== oldP ? { ...item, page: nextP } : item;
+			});
+			this.#persist();
+		}
+		const mappedActive = remap.get(this.activePage);
+		this.activePage =
+			mappedActive !== undefined
+				? mappedActive
+				: Math.min(this.activePage, Math.max(0, nonEmptyPages.length - 1));
+		this.extraPages = 0;
+	}
+
+	removePage(pageIdx: number): boolean {
+		if (this.pageCount <= 1) return false;
+		const cleanIdx = Math.max(0, Math.floor(pageIdx));
+		if (this.allActiveItems.some((item) => (item.page ?? 0) === cleanIdx)) return false;
+		this.#pushUndo();
+		this.items = this.items.map((item) => {
+			const p = item.page ?? 0;
+			return p > cleanIdx ? { ...item, page: p - 1 } : item;
+		});
+		if (this.extraPages > 1) {
+			this.extraPages = Math.max(0, this.extraPages - 1);
+		}
+		if (this.activePage >= this.pageCount) {
+			this.activePage = Math.max(0, this.pageCount - 1);
+		}
+		this.#persist();
+		this.#showToast(`Removed empty Page ${cleanIdx + 1}`, true);
+		return true;
+	}
+
 	resetSubpages(): void {
 		this.#returnToEditFromAdd = false;
+		this.inlineExpandedId = null;
 		if (this.subpageStack.length > 0) {
 			this.subpageStack = [];
 		}
@@ -554,6 +733,7 @@ export class CcGridStore {
 			this.#returnToEditFromAdd = false;
 			this.selectedId = null;
 			this.lastToast = null;
+			this.pruneEmptyPages();
 		}
 		return next;
 	}
@@ -597,9 +777,10 @@ export class CcGridStore {
 		this.#pushUndo();
 		this.items = this.items.map((i) => {
 			if (i.id !== id) return i;
+			const pageProp = i.page !== undefined ? { page: i.page } : {};
 			return snappedRowSpan > 1
-				? { id: i.id, span: snappedSpan, rowSpan: snappedRowSpan }
-				: { id: i.id, span: snappedSpan };
+				? { id: i.id, span: snappedSpan, rowSpan: snappedRowSpan, ...pageProp }
+				: { id: i.id, span: snappedSpan, ...pageProp };
 		});
 		this.#persist();
 		return true;
@@ -616,7 +797,7 @@ export class CcGridStore {
 	}
 
 	removeTile(id: string): boolean {
-		if (this.activeItems.length <= 1) return false;
+		if (this.allActiveItems.length <= 1) return false;
 		const exists = this.items.some((i) => i.id === id);
 		if (!exists) return false;
 		this.#pushUndo();
@@ -636,7 +817,11 @@ export class CcGridStore {
 		this.#pushUndo();
 		const span = this.getDefaultSpan(id);
 		const rowSpan = this.getDefaultRowSpan(id);
-		this.items = [...this.items, rowSpan > 1 ? { id, span, rowSpan } : { id, span }];
+		const pageProp = this.activePage > 0 ? { page: this.activePage } : { page: 0 };
+		this.items = [
+			...this.items,
+			rowSpan > 1 ? { id, span, rowSpan, ...pageProp } : { id, span, ...pageProp }
+		];
 		if (this.removedIds.includes(id)) {
 			this.removedIds = this.removedIds.filter((x) => x !== id);
 		}
@@ -696,13 +881,16 @@ export class CcGridStore {
 
 	reset(): void {
 		this.#pushUndo();
-		this.items = this.config.tiles.map((id) => {
+		const base = this.config.tiles.map((id) => {
 			const span = this.getDefaultSpan(id);
 			const rowSpan = this.getDefaultRowSpan(id);
 			return rowSpan > 1 ? { id, span, rowSpan } : { id, span };
 		});
+		this.items = this.#autoPaginate(base);
 		this.removedIds = [];
 		this.selectedId = null;
+		this.activePage = 0;
+		this.extraPages = 0;
 		this.#persist();
 		this.#showToast('Control Center layout reset', true);
 	}

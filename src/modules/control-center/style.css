@@ -571,3 +571,169 @@ button.tile-capsule-expand-btn:hover {
 button.tile-capsule-expand-btn:active {
 	opacity: 0.86;
 }
+
+/* === Inline Quick-Expand Drawer === */
+.cc-tile-wrap.inline-active {
+	border-radius: var(--shell-radius-card);
+	outline: 1px solid color-mix(in srgb, var(--shell-primary) 55%, var(--shell-border-strong));
+	outline-offset: -1px;
+}
+
+.cc-inline-revealer {
+	margin: 0;
+}
+
+.cc-inline-drawer {
+	padding: 8px 10px 10px 10px;
+	margin-top: 2px;
+	border-radius: var(--shell-radius-card);
+	background-color: var(--shell-card-bg);
+	border: 1px solid var(--shell-border-strong);
+	box-shadow: none;
+}
+
+.cc-inline-header {
+	min-height: 28px;
+	padding-bottom: 6px;
+	border-bottom: 1px solid var(--shell-border);
+}
+
+.cc-inline-title {
+	font-size: var(--shell-text-sm);
+	font-weight: 700;
+	color: var(--shell-fg);
+}
+
+button.cc-inline-btn {
+	min-width: 26px;
+	min-height: 26px;
+	padding: 0;
+	border-radius: var(--shell-radius-chip);
+}
+
+.cc-inline-scroll {
+	background-color: transparent;
+	opacity: 1;
+	transition: opacity 140ms ease;
+}
+
+.cc-inline-scroll.switching {
+	opacity: 0.25;
+	transition: none;
+}
+
+/* === Multi-Page Indicators (minimal pill dots in view mode, tabs in edit mode) === */
+.cc-page-stack {
+	background-color: transparent;
+	transition: transform var(--shell-dur-fast) cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.cc-page-stack.bounce-left {
+	transform: translateX(10px);
+}
+
+.cc-page-stack.bounce-right {
+	transform: translateX(-10px);
+}
+
+.cc-page-dots {
+	padding: 0;
+	margin-top: -3px;
+	margin-bottom: 0;
+}
+
+button.cc-page-dot {
+	min-width: 0;
+	min-height: 0;
+	padding: 4px 3px;
+	margin: 0;
+	border-radius: 999px;
+	background-color: transparent;
+	background-image: none;
+	border: none;
+	box-shadow: none;
+}
+
+.cc-page-dot-pill {
+	min-width: 6px;
+	min-height: 6px;
+	border-radius: 999px;
+	background-color: var(--shell-tint-4);
+	transition:
+		min-width var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
+		min-height var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
+		background-color var(--shell-dur-fast) ease,
+		box-shadow var(--shell-dur-fast) ease;
+}
+
+button.cc-page-dot:hover .cc-page-dot-pill {
+	background-color: color-mix(in srgb, var(--shell-fg) 56%, transparent);
+}
+
+button.cc-page-dot.active .cc-page-dot-pill {
+	min-width: 20px;
+	background-color: var(--shell-primary);
+}
+
+button.cc-page-dot.drop-target .cc-page-dot-pill {
+	min-width: 24px;
+	min-height: 8px;
+	background-color: var(--shell-primary);
+	box-shadow: 0 0 0 2px color-mix(in srgb, var(--shell-primary) 35%, transparent);
+}
+
+button.cc-page-dot.cc-page-dot-add {
+	min-width: 18px;
+	min-height: 18px;
+	padding: 0;
+	margin-left: 2px;
+	border-radius: 999px;
+	background-color: var(--shell-tint-2);
+	border: 1px solid var(--shell-border);
+	color: var(--shell-fg-muted);
+	transition:
+		background-color var(--shell-dur-fast) ease,
+		border-color var(--shell-dur-fast) ease,
+		color var(--shell-dur-fast) ease,
+		box-shadow var(--shell-dur-fast) ease,
+		transform var(--shell-dur-fast) ease;
+}
+
+button.cc-page-dot.cc-page-dot-add:hover {
+	background-color: var(--shell-tint-3);
+	color: var(--shell-fg);
+}
+
+button.cc-page-dot.cc-page-dot-add.drop-target {
+	background-color: color-mix(in srgb, var(--shell-primary) 28%, var(--shell-card-bg));
+	border-color: var(--shell-primary);
+	color: var(--shell-fg);
+	box-shadow: 0 0 0 2px color-mix(in srgb, var(--shell-primary) 35%, transparent);
+	transform: scale(1.12);
+}
+
+/* === Cross-Page Drop Targets & Empty Page Zone (Edit Mode) === */
+
+.cc-edge-drop-hint {
+	min-width: 56px;
+	padding: 8px 6px;
+	border-radius: var(--shell-radius-card);
+	background-color: color-mix(in srgb, var(--shell-primary) 22%, var(--shell-surface-elevated));
+	border: 1.5px solid var(--shell-primary);
+	color: var(--shell-fg);
+	box-shadow: var(--shell-shadow-bar);
+}
+
+.cc-edge-drop-label {
+	font-size: var(--shell-text-xs);
+	font-weight: 700;
+	color: var(--shell-fg);
+}
+
+.cc-empty-page-zone {
+	min-height: 112px;
+	padding: 16px;
+	border-radius: var(--shell-radius-card);
+	border: 1.5px dashed color-mix(in srgb, var(--shell-primary) 42%, var(--shell-border-strong));
+	background-color: color-mix(in srgb, var(--shell-primary) 5%, transparent);
+}
