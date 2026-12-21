@@ -4,10 +4,13 @@
   "meta": {
     "label": "Radial Action Wheel",
     "icon": "donut_large",
-    "description": "Half-circle launcher fan and full-circle stylus quick-action wheel with Liquid Glass",
+    "description": "Right-edge half-circle hardware-button wheel and full-circle stylus quick-action donut",
     "mountPriority": "deferred"
   },
   "optional": {
-    "capabilities": ["media", "notifications", "session"]
+    "capabilities": ["media", "notifications", "session", "compositor"]
+  },
+  "build": {
+    "assets": ["assets/radial-donut.glsl"]
   }
 }
