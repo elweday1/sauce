@@ -141,6 +141,9 @@ export function buildInputPatch(patch: Record<string, unknown>): InputPatch {
 	if (typeof patch.mouseNaturalScroll === 'boolean') {
 		input.mouse_natural_scroll = patch.mouseNaturalScroll;
 	}
+	if (typeof patch.hotCornersOff === 'boolean') {
+		input.hot_corners_off = patch.hotCornersOff;
+	}
 	return input;
 
 }

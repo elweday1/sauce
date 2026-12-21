@@ -41,7 +41,7 @@ vec4 backdrop_color(vec2 coords_geo, vec2 size_geo) {
 
     float d_ann = sd_annulus_only(pos, size_geo, pad_px, ratio, is_half);
     float d_shape = (is_half >= 0.5) ? max(d_ann, pos.x - size_geo.x) : d_ann;
-    float px = 1.0 / max(niri_scale, 0.5);
+    float px = 1.0 / max(sauce_scale, 0.5);
     float mask = 1.0 - smoothstep(-0.65 * px, 0.45 * px, d_shape);
     if (mask <= 0.001) {
         return vec4(0.0);
@@ -68,28 +68,28 @@ vec4 backdrop_color(vec2 coords_geo, vec2 size_geo) {
     // 9-tap circular bokeh blur on top of Dual-Kawase for deep creamy Flowerfield frost over text & bright scenes.
     float r1 = 7.5;
     float r2 = 13.5;
-    vec3 blur_col = niri_sample_blur(refract_shift) * 0.24
-        + (niri_sample_blur(refract_shift + vec2( r1,  0.0))
-         + niri_sample_blur(refract_shift + vec2(-r1,  0.0))
-         + niri_sample_blur(refract_shift + vec2( 0.0,  r1))
-         + niri_sample_blur(refract_shift + vec2( 0.0, -r1))) * 0.11
-        + (niri_sample_blur(refract_shift + vec2( r2 * 0.707,  r2 * 0.707))
-         + niri_sample_blur(refract_shift + vec2(-r2 * 0.707,  r2 * 0.707))
-         + niri_sample_blur(refract_shift + vec2( r2 * 0.707, -r2 * 0.707))
-         + niri_sample_blur(refract_shift + vec2(-r2 * 0.707, -r2 * 0.707))) * 0.08;
+    vec3 blur_col = sauce_sample_blur(refract_shift) * 0.24
+        + (sauce_sample_blur(refract_shift + vec2( r1,  0.0))
+         + sauce_sample_blur(refract_shift + vec2(-r1,  0.0))
+         + sauce_sample_blur(refract_shift + vec2( 0.0,  r1))
+         + sauce_sample_blur(refract_shift + vec2( 0.0, -r1))) * 0.11
+        + (sauce_sample_blur(refract_shift + vec2( r2 * 0.707,  r2 * 0.707))
+         + sauce_sample_blur(refract_shift + vec2(-r2 * 0.707,  r2 * 0.707))
+         + sauce_sample_blur(refract_shift + vec2( r2 * 0.707, -r2 * 0.707))
+         + sauce_sample_blur(refract_shift + vec2(-r2 * 0.707, -r2 * 0.707))) * 0.08;
 
     float rim_crystal = smoothstep(0.62, 1.0, rim_u) * 0.16;
     vec3 rgb = (rim_crystal > 0.005)
-        ? mix(blur_col, niri_sample_sharp(refract_shift), rim_crystal)
+        ? mix(blur_col, sauce_sample_sharp(refract_shift), rim_crystal)
         : blur_col;
 
     // Preserve natural wallpaper color bloom through the frost without garish oversaturation.
-    float sat = clamp(max(niri_saturation * 0.82, 1.24), 1.15, 1.45);
+    float sat = clamp(max(sauce_saturation * 0.82, 1.24), 1.15, 1.45);
     float luma = dot(rgb, LUMA_W);
     rgb = clamp(mix(vec3(luma), rgb, sat), 0.0, 1.0);
 
     // Adaptive Flowerfield smoked-glass veil so crisp white glyphs pop over any wallpaper.
-    float bg_luma = dot(niri_sample_ambient(vec2(0.0)), LUMA_W);
+    float bg_luma = dot(sauce_sample_ambient(vec2(0.0)), LUMA_W);
     float is_light = clamp(light_mode, 0.0, 1.0);
     float base_tint = (tint_alpha > 0.001) ? clamp(tint_alpha, 0.05, 0.75) : 0.36;
 
@@ -116,8 +116,8 @@ vec4 backdrop_color(vec2 coords_geo, vec2 size_geo) {
     float rim_gain = (0.24 + 0.34 * lobe_tl + 0.22 * lobe_br) * p_rim;
     rgb = mix(rgb, rim_col, clamp(rim_line * rim_gain + soft_bevel * (0.25 + 0.45 * lobe_tl) * p_rim, 0.0, 0.72));
 
-    if (niri_noise > 0.0) {
-        rgb += (niri_hash12(gl_FragCoord.xy) - 0.5) * niri_noise;
+    if (sauce_noise > 0.0) {
+        rgb += (sauce_hash12(gl_FragCoord.xy) - 0.5) * sauce_noise;
     }
 
     rgb = clamp(rgb, 0.0, 1.0);

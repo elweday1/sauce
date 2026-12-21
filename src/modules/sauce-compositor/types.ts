@@ -238,6 +238,79 @@ export interface LayoutPatch {
 	tab_indicator_enabled?: boolean;
 }
 
+export type GestureDevice = 'touchpad' | 'touchscreen' | 'any';
+export type GestureKind = 'swipe' | 'edge_swipe';
+export type GestureDirection = 'up' | 'down' | 'left' | 'right';
+export type GestureEdge = 'top' | 'bottom' | 'left' | 'right';
+export type GesturePhase = 'begin' | 'update' | 'end' | 'cancel';
+export type BuiltInGestureAction =
+	| 'view_scroll'
+	| 'workspace_switch'
+	| 'overview_toggle'
+	| 'close_window'
+	| 'maximize_column'
+	| 'toggle_floating'
+	| 'switch_workspace_up'
+	| 'switch_workspace_down'
+	| 'focus_column_left'
+	| 'focus_column_right';
+
+export type GestureAction =
+	| { type: 'built_in'; action: BuiltInGestureAction }
+	| { type: 'spawn'; command: string[] }
+	| { type: 'stream'; id: string };
+
+export interface GestureBindSpec {
+	id: string;
+	enabled: boolean;
+	device: GestureDevice;
+	kind: GestureKind;
+	fingers: number;
+	direction: GestureDirection;
+	edge?: GestureEdge | null;
+	action: GestureAction;
+	invert: boolean;
+	sensitivity?: number | null;
+	threshold?: number | null;
+}
+
+export interface GesturesConfig {
+	enabled: boolean;
+	natural_direction: boolean;
+	sensitivity: number;
+	deadzone_px: number;
+	commit_threshold: number;
+	velocity_threshold: number;
+	axis_lock_ratio: number;
+	edge_zone_px: number;
+	bindings: GestureBindSpec[];
+}
+
+export interface GesturesPatch {
+	enabled?: boolean;
+	natural_direction?: boolean;
+	sensitivity?: number;
+	deadzone_px?: number;
+	commit_threshold?: number;
+	velocity_threshold?: number;
+	axis_lock_ratio?: number;
+	edge_zone_px?: number;
+	bindings?: GestureBindSpec[];
+}
+
+export interface GestureEvent {
+	id: string;
+	device: GestureDevice;
+	kind: GestureKind;
+	fingers: number;
+	direction: GestureDirection;
+	phase: GesturePhase;
+	progress: number;
+	delta: number;
+	velocity: number;
+	committed: boolean;
+}
+
 export interface InputConfig {
 	mod_key: string | null;
 	xkb_layout: string;
@@ -252,6 +325,8 @@ export interface InputConfig {
 	touchpad_dwt: boolean;
 	mouse_accel_speed: number;
 	mouse_natural_scroll: boolean;
+	hot_corners_off?: boolean;
+	gestures?: GesturesConfig;
 }
 
 export interface InputPatch {
@@ -268,6 +343,8 @@ export interface InputPatch {
 	touchpad_dwt?: boolean;
 	mouse_accel_speed?: number;
 	mouse_natural_scroll?: boolean;
+	hot_corners_off?: boolean;
+	gestures?: GesturesPatch;
 }
 
 export interface OutputConfig {

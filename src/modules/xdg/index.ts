@@ -179,7 +179,28 @@ export const xdgModule: ModuleBehavior<XdgConfig> = {
 					'repeat rate',
 					'repeat delay'
 				],
-				relatedPages: ['workspace/shortcuts', 'accessibility/vision', 'look-and-feel/theme']
+				relatedPages: ['workspace/shortcuts', 'hardware/gestures', 'accessibility/vision', 'look-and-feel/theme']
+			},
+			{
+				id: 'hardware/gestures',
+				category: 'hardware',
+				label: 'Gestures',
+				description: 'Touchpad multi-finger swipes, touchscreen edge swipes, hot corners, and sensitivity',
+				icon: 'swipe',
+				order: 26,
+				keywords: [
+					'gestures',
+					'swipe',
+					'touchpad',
+					'touchscreen',
+					'edge',
+					'hot corners',
+					'three finger',
+					'four finger',
+					'sensitivity',
+					'deadzone'
+				],
+				relatedPages: ['hardware/input', 'workspace/shortcuts']
 			},
 			{
 				id: 'workspace/shortcuts',
@@ -378,6 +399,34 @@ export const xdgModule: ModuleBehavior<XdgConfig> = {
 					}
 				],
 				load: () => import('./InputDevicesPane.svelte')
+			},
+			{
+				id: 'xdg-gestures-pane',
+				page: 'hardware/gestures',
+				title: 'Gestures',
+				order: 10,
+				seamless: true,
+				searchEntries: [
+					{
+						id: 'gesture-tuning',
+						title: 'Gesture Sensitivity, Deadzone & Thresholds',
+						description: 'Tune swipe feel, commit threshold, flick velocity, axis lock ratio, and edge zone width',
+						keywords: ['gestures', 'sensitivity', 'deadzone', 'threshold', 'velocity', 'axis lock', 'edge zone']
+					},
+					{
+						id: 'gesture-touchpad',
+						title: 'Touchpad Multi-Finger Swipes',
+						description: 'Customize 3-finger and 4-finger swipe actions and live shell drags',
+						keywords: ['touchpad', 'swipe', 'three finger', 'four finger', 'overview', 'control center', 'notifications']
+					},
+					{
+						id: 'gesture-edges',
+						title: 'Touchscreen Edge Swipes & Hot Corners',
+						description: 'Assign actions to top, bottom, left, and right screen edge drags and toggle hot corners',
+						keywords: ['touchscreen', 'edge', 'swipe', 'hot corners']
+					}
+				],
+				load: () => import('./GesturesPane.svelte')
 			},
 			{
 				id: 'xdg-keybinds-pane',

@@ -172,6 +172,7 @@ export class SauceCompositorProvider implements CompositorContract {
 
 	// Retained state emitters for config bridge
 	#emitInput: ((v: Record<string, unknown>) => unknown) | null = null;
+	#emitGestures: ((v: Record<string, unknown>) => unknown) | null = null;
 	#emitKeybinds: ((v: Record<string, unknown>) => unknown) | null = null;
 	#emitLiveState: ((v: Record<string, unknown>) => unknown) | null = null;
 
@@ -892,6 +893,12 @@ export class SauceCompositorProvider implements CompositorContract {
 				mouseAccelSpeed: state.input.mouse_accel_speed,
 				mouseNaturalScroll: state.input.mouse_natural_scroll
 			});
+			this.#emitGestures?.({
+				backend: 'sauce-compositor',
+				writable: true,
+				hotCornersOff: Boolean(state.input.hot_corners_off),
+				gestures: state.input.gestures ?? null
+			});
 		}
 		if (Array.isArray(state.keybinds)) {
 			this.#emitKeybinds?.({
@@ -915,6 +922,10 @@ export class SauceCompositorProvider implements CompositorContract {
 		if (!ctx.on) return;
 
 		const regInput = ctx.register?.<Record<string, unknown>>('compositor:input', {
+			retain: true,
+			singleton: true
+		});
+		const regGestures = ctx.register?.<Record<string, unknown>>('compositor:gestures', {
 			retain: true,
 			singleton: true
 		});
@@ -966,6 +977,7 @@ export class SauceCompositorProvider implements CompositorContract {
 		regOptics?.(readOptics());
 
 		this.#emitInput = regInput ? (v) => regInput(v) : null;
+		this.#emitGestures = regGestures ? (v) => regGestures(v) : null;
 		this.#emitKeybinds = regKeybinds ? (v) => regKeybinds(v) : null;
 		this.#emitLiveState = regState
 			? (v) => {
@@ -976,11 +988,13 @@ export class SauceCompositorProvider implements CompositorContract {
 
 		this.#scope.add(() => {
 			regInput?.dispose();
+			regGestures?.dispose();
 			regKeybinds?.dispose();
 			regState?.dispose();
 			regBlurKernel?.dispose();
 			regOptics?.dispose();
 			this.#emitInput = null;
+			this.#emitGestures = null;
 			this.#emitKeybinds = null;
 			this.#emitLiveState = null;
 		});
@@ -1125,6 +1139,39 @@ export class SauceCompositorProvider implements CompositorContract {
 			})
 		);
 
+		// Forward compositor:set-reactive-uniforms -> SetReactiveUniforms (throttled ~30 Hz for energy)
+		let lastEnergySentAt = 0;
+		this.#scope.add(
+			ctx.on<{ accentRgb?: [number, number, number]; lightMode?: number; energy?: number }>(
+				'compositor:set-reactive-uniforms',
+				(payload) => {
+					if (!this.#started || !payload || typeof payload !== 'object') return;
+					const hasStatic =
+						Array.isArray(payload.accentRgb) || typeof payload.lightMode === 'number';
+					if (!hasStatic && typeof payload.energy === 'number') {
+						const now = Date.now();
+						if (now - lastEnergySentAt < 33) return;
+						lastEnergySentAt = now;
+					}
+					const req: Record<string, unknown> = {
+						accent_rgb:
+							Array.isArray(payload.accentRgb) && payload.accentRgb.length === 3
+								? payload.accentRgb.map((c) => Math.max(0, Math.min(1, Number(c) || 0)))
+								: null,
+						light_mode:
+							typeof payload.lightMode === 'number'
+								? Math.max(0, Math.min(1, payload.lightMode))
+								: null,
+						energy:
+							typeof payload.energy === 'number'
+								? Math.max(0, Math.min(1, payload.energy))
+								: null
+					};
+					void this.#ipc.request({ SetReactiveUniforms: req }).catch(() => {});
+				}
+			)
+		);
+
 		// Forward generic compositor:set-input -> PatchState({ input })
 		this.#scope.add(
 			ctx.on<Record<string, unknown>>('compositor:set-input', (patch) => {
@@ -1132,6 +1179,29 @@ export class SauceCompositorProvider implements CompositorContract {
 				const input = buildInputPatch(patch);
 				if (Object.keys(input).length === 0) return;
 				void this.patchState({ input }, { ephemeral: false })
+					.then(() => this.saveState())
+					.then(() => this.#refreshLiveState())
+					.catch(() => {});
+			})
+		);
+
+		// Forward generic compositor:gestures:patch -> PatchState({ input: { gestures, hot_corners_off } })
+		this.#scope.add(
+			ctx.on<Record<string, unknown>>('compositor:gestures:patch', (patch) => {
+				if (!this.#started || !patch || typeof patch !== 'object') return;
+				const { hotCornersOff, ...gestureFields } = patch as {
+					hotCornersOff?: boolean;
+					[key: string]: unknown;
+				};
+				const input: Record<string, unknown> = {};
+				if (typeof hotCornersOff === 'boolean') {
+					input.hot_corners_off = hotCornersOff;
+				}
+				if (Object.keys(gestureFields).length > 0) {
+					input.gestures = gestureFields;
+				}
+				if (Object.keys(input).length === 0) return;
+				void this.patchState({ input } as any, { ephemeral: false })
 					.then(() => this.saveState())
 					.then(() => this.#refreshLiveState())
 					.catch(() => {});
@@ -2006,6 +2076,11 @@ export class SauceCompositorProvider implements CompositorContract {
 
 		if (ev.TouchpadToggled && typeof ev.TouchpadToggled.on === 'boolean') {
 			this.#touchpadEnabled = ev.TouchpadToggled.on;
+			return;
+		}
+
+		if (ev.Gesture) {
+			this.#ctx?.emit?.('compositor:gesture', ev.Gesture);
 			return;
 		}
 
