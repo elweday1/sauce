@@ -198,59 +198,60 @@ export function createBrowserWindowDecorator(
 			if (tab) {
 				items.push(
 					{ id: 'sep-page', label: '', separator: true },
-					{ id: 'hdr-page', label: tab.hostname || 'Page', section: true },
 					{
-						id: 'page-back',
-						label: 'Back',
-						icon: 'arrow_back',
-						action: () => void browser.tabAction(tab.id, 'back')
-					},
-					{
-						id: 'page-forward',
-						label: 'Forward',
-						icon: 'arrow_forward',
-						action: () => void browser.tabAction(tab.id, 'forward')
-					},
-					{
-						id: 'page-reload',
-						label: 'Reload',
-						icon: 'refresh',
-						action: () => void browser.tabAction(tab.id, 'reload')
-					},
-					{
+						id: 'page-quick-row',
+						label: 'Page Controls',
+						iconRow: [
+							{
+								id: 'page-back',
+								label: 'Back',
+								icon: 'arrow_back',
+								action: () => void browser.tabAction(tab.id, 'back')
+							},
+							{
+								id: 'page-forward',
+								label: 'Forward',
+								icon: 'arrow_forward',
+								action: () => void browser.tabAction(tab.id, 'forward')
+							},
+							{
+								id: 'page-reload',
+								label: 'Reload',
+								icon: 'refresh',
+								action: () => void browser.tabAction(tab.id, 'reload')
+							},
+							{
+								id: 'page-bookmark',
+								label: 'Bookmark Page',
+								icon: 'bookmark',
+								action: () => void browser.tabAction(tab.id, 'bookmark')
+							},
+							{
+								id: 'page-toggle-chrome',
+								label: 'Toggle Browser Chrome',
+								icon: 'tab_unselected',
+								action: () => void browser.tabAction(tab.id, 'toggle_chrome')
+							}
+						]
+					}
+				);
+				if (tab.audible || tab.muted) {
+					items.push({
 						id: 'page-mute',
 						label: tab.muted ? 'Unmute Tab' : 'Mute Tab',
 						icon: tab.muted ? 'volume_up' : 'volume_off',
 						action: () => void browser.tabAction(tab.id, 'mute_toggle')
-					},
-					{
-						id: 'page-copy-url',
-						label: 'Copy URL',
-						icon: 'content_copy',
-						disabled: !tab.url,
-						action: () => {
-							if (tab.url) clipboard.writeText(tab.url);
-						}
-					},
-					{
-						id: 'page-duplicate',
-						label: 'Duplicate Window',
-						icon: 'open_in_new',
-						action: () => void browser.tabAction(tab.id, 'duplicate')
-					},
-					{
-						id: 'page-bookmark',
-						label: 'Bookmark Page',
-						icon: 'bookmark',
-						action: () => void browser.tabAction(tab.id, 'bookmark')
-					},
-					{
-						id: 'page-toggle-chrome',
-						label: 'Toggle Browser Chrome',
-						icon: 'tab_unselected',
-						action: () => void browser.tabAction(tab.id, 'toggle_chrome')
+					});
+				}
+				items.push({
+					id: 'page-copy-url',
+					label: 'Copy URL',
+					icon: 'content_copy',
+					disabled: !tab.url,
+					action: () => {
+						if (tab.url) clipboard.writeText(tab.url);
 					}
-				);
+				});
 			}
 
 			const pinManifest = manifest ?? (tab ? synthesizeSiteManifest(tab) : null);
@@ -262,12 +263,11 @@ export function createBrowserWindowDecorator(
 						{ id: 'sep-webapp-shortcuts', label: '', separator: true },
 						{ id: 'hdr-webapp-shortcuts', label: `${appLabel} Shortcuts`, section: true }
 					);
-					for (let i = 0; i < Math.min(6, manifest.shortcuts.length); i++) {
+					for (let i = 0; i < Math.min(4, manifest.shortcuts.length); i++) {
 						const sc = manifest.shortcuts[i]!;
 						items.push({
 							id: `webapp-shortcut-${i}`,
 							label: sc.name,
-							...(sc.description ? { subtitle: sc.description } : {}),
 							icon: 'bolt',
 							action: () => void browser.launchManifestApp(manifest, { url: sc.url })
 						});

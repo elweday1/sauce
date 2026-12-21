@@ -952,6 +952,17 @@ popover.shell-ctx-popover > contents,
 	color: var(--shell-fg);
 }
 
+.shell-ctx-icon-row {
+	padding: 2px 0;
+}
+
+button.shell-ctx-icon-btn {
+	min-width: 32px;
+	min-height: 30px;
+	padding: 4px;
+	border-radius: var(--shell-radius-xs);
+}
+
 button.shell-select-btn {
 	min-height: 36px;
 	padding: 6px 10px 6px 13px;

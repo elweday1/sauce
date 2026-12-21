@@ -184,6 +184,24 @@
 					<separator class="shell-ctx-sep" accessible-role="separator" margin-y={3} />
 				{:else if item.section}
 					<label xalign={0} class="shell-ctx-section" accessible-role="presentation">{item.label}</label>
+				{:else if item.iconRow && item.iconRow.length > 0}
+					<box class="shell-ctx-icon-row" orientation="horizontal" spacing={2} homogeneous hexpand>
+						{#each item.iconRow as act (act.id)}
+							<button
+								class="shell-list-btn shell-ctx-icon-btn"
+								disabled={act.disabled}
+								tooltip-text={act.label}
+								aria-label={act.label}
+								hexpand
+								onclick={() => {
+									close();
+									act.action();
+								}}
+							>
+								<MatIcon name={act.icon} size={16} />
+							</button>
+						{/each}
+					</box>
 				{:else}
 					<button
 						class="shell-list-btn shell-ctx-item"

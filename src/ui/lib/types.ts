@@ -2,6 +2,14 @@
  * Shared TypeScript UI contracts for `#ui` (`src/ui/*`) reusable desktop-shell primitives.
  */
 
+export interface ContextMenuIconAction {
+	id: string;
+	icon: string;
+	label: string;
+	disabled?: boolean;
+	action: () => void;
+}
+
 export interface ContextMenuItem {
 	id: string;
 	label: string;
@@ -12,6 +20,8 @@ export interface ContextMenuItem {
 	disabled?: boolean;
 	separator?: boolean;
 	section?: boolean;
+	/** Optional compact horizontal row of icon-only quick actions. */
+	iconRow?: readonly ContextMenuIconAction[];
 	action?: () => void;
 }
 
