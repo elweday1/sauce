@@ -441,8 +441,8 @@ export class SauceCompositorProvider implements CompositorContract {
 							ttl_ms: opts.ttlMs ?? 5000
 						}
 					});
-				} catch {
-					// Optional extension
+				} catch (err) {
+					console.warn('[sauce-compositor] registerLaunchOrigin failed:', err);
 				}
 			},
 			async setAppOrigin(appId: string, rect: CompositorOriginRect, output?: string): Promise<void> {
@@ -460,8 +460,8 @@ export class SauceCompositorProvider implements CompositorContract {
 							}
 						}
 					});
-				} catch {
-					// Optional extension
+				} catch (err) {
+					console.warn('[sauce-compositor] setAppOrigin failed:', appId, err);
 				}
 			},
 			async clearAppOrigin(appId: string, output?: string): Promise<void> {
@@ -473,8 +473,8 @@ export class SauceCompositorProvider implements CompositorContract {
 							output: output ?? null
 						}
 					});
-				} catch {
-					// Optional extension
+				} catch (err) {
+					console.warn('[sauce-compositor] registerLaunchOrigin failed:', err);
 				}
 			}
 		};

@@ -283,7 +283,8 @@ export function nativeDragSource(options: NativeDragSourceOptions): GtkAttachmen
 				if (providers.length > 1 && typeof Gdk.ContentProvider.new_union === 'function') {
 					try {
 						return Gdk.ContentProvider.new_union(providers);
-					} catch {
+					} catch (err) {
+						console.warn('[nativeDragSource] new_union failed:', err);
 						return providers[0];
 					}
 				}
