@@ -2129,24 +2129,24 @@
 			items.push({ id: 'sep-wins', label: '', separator: true });
 		}
 
-		items.push(
-			{
+		if (entry.desktopId) {
+			items.push({
 				id: 'new-win',
 				label: 'New Window',
 				icon: 'open_in_new',
 				action: () => {
 					reportOriginForEntry(monKey, entry, true);
-					dockStore.launchApp(entry.desktopId ?? entry.appId);
+					dockStore.launchApp(entry.desktopId!);
 				}
-			},
-			{
-				id: 'pin',
-				label: entry.pinned ? 'Unpin from Dock' : 'Pin to Dock',
-				icon: 'push_pin',
-				checked: entry.pinned,
-				action: () => dockStore.togglePin(entry.desktopId ?? entry.appId)
-			}
-		);
+			});
+		}
+		items.push({
+			id: 'pin',
+			label: entry.pinned ? 'Unpin from Dock' : 'Pin to Dock',
+			icon: 'push_pin',
+			checked: entry.pinned,
+			action: () => dockStore.togglePin(entry.desktopId ?? entry.appId)
+		});
 
 		if (entry.actions.length > 0) {
 			items.push({ id: 'sep-actions', label: '', separator: true });
