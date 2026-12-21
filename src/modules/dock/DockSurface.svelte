@@ -2194,10 +2194,16 @@
 		} catch {
 			rawDecoratedItems = [];
 		}
-		const decoratedMenuItems =
-			entryAudio?.source === 'decorator'
-				? rawDecoratedItems.filter((item) => item.id !== 'page-mute')
-				: rawDecoratedItems;
+		const decoratedMenuItems = rawDecoratedItems.filter((item) => {
+			if (entryAudio?.source === 'decorator' && item.id === 'page-mute') return false;
+			// Avoid duplicating .desktop Actions with browser manifest shortcuts or Pin-to-Dock.
+			if (entry.actions.length > 0 && item.id.startsWith('webapp-shortcut-')) return false;
+			if (entry.actions.length > 0 && item.id === 'hdr-webapp-shortcuts') return false;
+			if (entry.actions.length > 0 && item.id === 'sep-webapp-shortcuts') return false;
+			if (entry.pinned && item.id === 'webapp-pin-dock') return false;
+			if (entry.pinned && item.id === 'sep-webapp-pin') return false;
+			return true;
+		});
 		if (decoratedMenuItems.length > 0) {
 			items.push(...decoratedMenuItems);
 		}

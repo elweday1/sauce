@@ -164,6 +164,13 @@
 	onclosed={handleClosed}
 >
 	{#if isOpen}
+		<scrolledwindow
+			hscrollbar-policy="never"
+			vscrollbar-policy="automatic"
+			propagate-natural-width={true}
+			propagate-natural-height={true}
+			max-content-height={460}
+		>
 		<box
 			orientation="vertical"
 			spacing={2}
@@ -211,5 +218,6 @@
 				{/if}
 			{/each}
 		</box>
+		</scrolledwindow>
 	{/if}
 </popover>
