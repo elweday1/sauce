@@ -12,6 +12,7 @@
 // === Shared UI Components (`src/ui/components/*`) ===
 export { default as A11yQuickPanel } from './components/A11yQuickPanel.svelte';
 export { default as ActionRow } from './components/ActionRow.svelte';
+export { default as AudioVisualizer } from './components/AudioVisualizer.svelte';
 export { default as AuthScreen } from './components/AuthScreen.svelte';
 export { default as BlurredBackdrop } from './components/BlurredBackdrop.svelte';
 export { default as ConfirmBanner } from './components/ConfirmBanner.svelte';
