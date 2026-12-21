@@ -48,7 +48,11 @@ export async function startResolvedModule(
 	const existing = this.activeModules.get(node.id);
 	if (existing) return existing.handle;
 
-	const { def, source } = node.loaded;
+	const { def, source, path: loadedPath } = node.loaded;
+	const moduleDir =
+		typeof loadedPath === 'string' && loadedPath.includes('/')
+			? loadedPath.slice(0, loadedPath.lastIndexOf('/'))
+			: undefined;
 	const modScope = createHostScope((err) =>
 		this.onError(`Module "${node.id}" cleanup error`, err)
 	);
@@ -59,6 +63,7 @@ export async function startResolvedModule(
 
 	const ctx: ModuleContext<Record<string, unknown>> = {
 		id: node.id,
+		...(moduleDir ? { moduleDir } : {}),
 		config: node.config,
 		scope: modScope,
 		provide: <T = unknown>(key: ServiceKey, impl: T) => {

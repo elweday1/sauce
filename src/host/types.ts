@@ -530,6 +530,8 @@ export interface AvailableModuleInfo {
 /** Execution context injected into a module's `start()`, `ipc()`, and `check()` hooks. */
 export interface ModuleContext<TConfig = Record<string, unknown>> {
 	readonly id: string;
+	/** Filesystem directory containing the loaded drop-in module (for resolving `build.assets`). */
+	readonly moduleDir?: string;
 	readonly config: TConfig;
 	readonly scope: HostScope;
 	provide<T = unknown>(key: ServiceKey, impl: T): void;
