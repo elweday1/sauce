@@ -1,0 +1,115 @@
+/* Corner Deck — Floating bottom-left (+ / media) & bottom-right (status → Control Center) pills */
+
+.cdeck-window {
+	background: transparent;
+}
+
+.cdeck-row {
+	background: transparent;
+}
+
+.cdeck-launcher-btn {
+	min-width: 0;
+	min-height: 0;
+	padding: 0;
+	border-radius: 999px;
+	background: var(--shell-surface-bg);
+	border: 1px solid var(--shell-border);
+	color: var(--shell-fg);
+	box-shadow: var(--shell-shadow-sm);
+	transition: background 140ms ease, transform 120ms ease;
+}
+
+.cdeck-launcher-btn:hover {
+	background: var(--shell-surface-hover);
+	transform: scale(1.04);
+}
+
+.cdeck-launcher-btn:active {
+	transform: scale(0.96);
+}
+
+.cdeck-pill {
+	border-radius: 999px;
+	background: var(--shell-surface-bg);
+	border: 1px solid var(--shell-border);
+	color: var(--shell-fg);
+	box-shadow: var(--shell-shadow-sm);
+	padding: 0 14px;
+}
+
+.cdeck-media-pill {
+	padding: 0 10px 0 6px;
+}
+
+.cdeck-media-art {
+	border-radius: 999px;
+}
+
+.cdeck-media-title {
+	font-size: 12px;
+	font-weight: 600;
+	color: var(--shell-fg);
+}
+
+.cdeck-media-artist {
+	font-size: 11px;
+	color: var(--shell-fg-muted);
+}
+
+.cdeck-icon-btn {
+	min-width: 26px;
+	min-height: 26px;
+	padding: 0;
+	border-radius: 999px;
+	background: transparent;
+	border: none;
+	color: var(--shell-fg);
+	transition: background 120ms ease;
+}
+
+.cdeck-icon-btn:hover {
+	background: var(--shell-surface-hover);
+}
+
+.cdeck-status-btn {
+	min-height: 0;
+	padding: 0 16px;
+	border-radius: 999px;
+	background: var(--shell-surface-bg);
+	border: 1px solid var(--shell-border);
+	color: var(--shell-fg);
+	box-shadow: var(--shell-shadow-sm);
+	transition: background 140ms ease;
+}
+
+.cdeck-status-btn:hover {
+	background: var(--shell-surface-hover);
+}
+
+.cdeck-status-time {
+	font-size: 12px;
+	font-weight: 700;
+	font-variant-numeric: tabular-nums;
+	color: var(--shell-fg);
+}
+
+.cdeck-status-date {
+	font-size: 10px;
+	color: var(--shell-fg-muted);
+	font-variant-numeric: tabular-nums;
+}
+
+.cdeck-status-bat {
+	font-size: 11px;
+	font-weight: 600;
+	font-variant-numeric: tabular-nums;
+	color: var(--shell-fg-muted);
+}
+
+.cdeck-notif-dot {
+	min-width: 6px;
+	min-height: 6px;
+	border-radius: 999px;
+	background: var(--shell-accent);
+}

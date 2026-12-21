@@ -1,0 +1,21 @@
+{
+  "id": "corner-deck",
+  "kind": "ui-host",
+  "meta": {
+    "label": "Corner Deck",
+    "icon": "dock_to_bottom",
+    "description": "Floating bottom-left launcher & media pill and bottom-right status/control-center pill matching dock height",
+    "mountPriority": "deferred"
+  },
+  "optional": {
+    "capabilities": [
+      "media",
+      "network",
+      "audio",
+      "battery",
+      "notifications",
+      "input-mode",
+      "compositor"
+    ]
+  }
+}
