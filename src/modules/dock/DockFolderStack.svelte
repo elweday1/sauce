@@ -253,10 +253,11 @@
 		const key = `${path}:${isDir ? 'd' : 'f'}`;
 		let fn = dragSourceCache.get(key);
 		if (!fn) {
+			// Match notifications' proven `nativeDragSource` pattern (`action: 'copy'`, non-button widget).
 			fn = nativeDragSource({
-				action: 'all',
+				action: 'copy',
 				getFiles: () => [path],
-				iconName: isDir ? 'folder' : 'text-x-generic'
+				iconName: isDir ? 'folder' : 'image-x-generic'
 			});
 			dragSourceCache.set(key, fn);
 		}
@@ -362,51 +363,54 @@
 								{@const meta = [formatRelTime(it.mtimeMs), formatBytes(it.size)]
 									.filter(Boolean)
 									.join(' · ')}
-								<box
-									class="dock-stack-row"
-									spacing={6}
-									valign="center"
-									{@attach getRowDragSource(it.path, it.isDir)}
-								>
+								<box class="dock-stack-row" spacing={6} valign="center">
+									<!-- Standalone non-button drag handle matching notifications' proven `np-thumb-drag` pattern -->
+									<box
+										class="dock-stack-thumb-drag"
+										overflow="hidden"
+										valign="center"
+										tooltip={`Drag ${it.name} to another app`}
+										{@attach getRowDragSource(it.path, it.isDir)}
+									>
+										{#if it.isImage}
+											<CoverImage
+												file={it.path}
+												width={30}
+												height={30}
+												radius={6}
+												label={it.name}
+											/>
+										{:else}
+											<box
+												class="dock-stack-item-icon"
+												width-request={30}
+												height-request={30}
+												hexpand={false}
+												vexpand={false}
+												halign="center"
+												valign="center"
+											>
+												<MatIcon
+													name={it.isDir ? 'folder' : 'description'}
+													size={16}
+													center
+													class={it.isDir ? 'shell-primary-icon' : 'shell-muted'}
+												/>
+											</box>
+										{/if}
+									</box>
 									<button
 										class="dock-stack-open-btn"
 										hexpand
 										focusable
 										aria-label={`Open ${it.name}`}
-										tooltip={`${it.name} · Drag into any app or click to open`}
+										tooltip={`${it.name} · Click to open, drag thumbnail to share`}
 										onclick={() => {
 											setOpen(false);
 											void openUriInAppScope(`file://${it.path}`);
 										}}
 									>
-										<box spacing={8} valign="center">
-											{#if it.isImage}
-												<CoverImage
-													file={it.path}
-													width={30}
-													height={30}
-													radius={6}
-													label={it.name}
-												/>
-											{:else}
-												<box
-													class="dock-stack-item-icon"
-													width-request={30}
-													height-request={30}
-													hexpand={false}
-													vexpand={false}
-													halign="center"
-													valign="center"
-												>
-													<MatIcon
-														name={it.isDir ? 'folder' : 'description'}
-														size={16}
-														center
-														class={it.isDir ? 'shell-primary-icon' : 'shell-muted'}
-													/>
-												</box>
-											{/if}
-											<box orientation="vertical" spacing={0} hexpand valign="center">
+										<box orientation="vertical" spacing={0} hexpand valign="center">
 												<label
 													class="dock-stack-item-name"
 													xalign={0}
@@ -419,7 +423,6 @@
 													<label class="shell-pop-sub shell-num" xalign={0}>{meta}</label>
 												{/if}
 											</box>
-										</box>
 									</button>
 
 									<button
