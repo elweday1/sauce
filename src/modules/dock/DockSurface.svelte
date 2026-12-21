@@ -419,74 +419,198 @@
 	const pinCrossSize = $derived(Math.max(isTabletMode ? 62 : 56, cfg.iconSize + 14));
 	const pinItemSize = $derived(Math.max(isTabletMode ? 58 : 52, cfg.iconSize + 10));
 
+	interface DockDragSpring {
+		x: number;
+		vx: number;
+		y: number;
+		vy: number;
+		s: number;
+		vs: number;
+		tx: number;
+		ty: number;
+		ts: number;
+	}
+	const dndSpringsByMonitor = new Map<string, Map<string, DockDragSpring>>();
+	const dndFrameStops = new Map<string, () => void>();
+	const dndLastSnap = new Map<string, DockDndSnapshot>();
+
+	function stopDockDndFrame(monKey: string): void {
+		const stop = dndFrameStops.get(monKey);
+		if (stop) {
+			try {
+				stop();
+			} catch {
+				// ignore
+			}
+			dndFrameStops.delete(monKey);
+		}
+	}
+
+	function stepSpring1D(pos: number, vel: number, target: number, dt: number): [number, number] {
+		const stiffness = 360;
+		const damping = 28;
+		const acc = (target - pos) * stiffness - vel * damping;
+		const nextVel = vel + acc * dt;
+		const nextPos = pos + nextVel * dt;
+		return [nextPos, nextVel];
+	}
+
 	function applyDockDndVisuals(monKey: string, snap: DockDndSnapshot): void {
+		dndLastSnap.set(monKey, snap);
 		const stride = pinItemSize + DOCK_DEFAULT_GAP_PX;
 		const half = cfg.iconSize / 2;
 		const pinned = dockStore.pinnedEntries;
 		const running = dockStore.runningOnlyEntries;
 
-		const resetVisual = (key: string) => {
-			const ref = itemVisualRefs.get(`${monKey}\0${key}`);
-			if (!ref) return;
-			try {
-				ref.fixed?.set_child_transform?.(ref.visual, null);
-			} catch {
-				// ignore
-			}
-		};
-
-		if (!snap.activeKey) {
-			for (const e of pinned) resetVisual(e.key);
-			for (const e of running) resetVisual(e.key);
-			return;
+		let springs = dndSpringsByMonitor.get(monKey);
+		if (!springs) {
+			springs = new Map();
+			dndSpringsByMonitor.set(monKey, springs);
 		}
 
+		const getSpring = (key: string): DockDragSpring => {
+			let sp = springs!.get(key);
+			if (!sp) {
+				sp = { x: 0, vx: 0, y: 0, vy: 0, s: 1, vs: 0, tx: 0, ty: 0, ts: 1 };
+				springs!.set(key, sp);
+			}
+			return sp;
+		};
+
+		// Estimate dragged icon's visual index along the pinned axis for smooth neighbor magnification.
+		let dragVisualPos = -99;
+		if (snap.activeKey && !snap.unpinHint) {
+			if (snap.activePinned) {
+				dragVisualPos = snap.initialIndex + snap.primaryDelta / Math.max(1, stride);
+			} else if (snap.targetIndex >= 0) {
+				dragVisualPos = snap.targetIndex;
+			}
+		}
+
+		// Update spring targets for all pinned and running items.
+		const activeKeys = new Set<string>();
 		for (let i = 0; i < pinned.length; i++) {
 			const e = pinned[i]!;
-			const ref = itemVisualRefs.get(`${monKey}\0${e.key}`);
-			if (!ref) continue;
+			activeKeys.add(e.key);
+			const sp = getSpring(e.key);
 			if (snap.activeKey === e.key) {
-				const tx = isVertical ? snap.crossDelta : snap.primaryDelta;
-				const ty = isVertical ? snap.primaryDelta : snap.crossDelta;
-				setFixedChildTransform(ref.fixed, ref.visual, {
-					x: tx,
-					y: ty,
-					scale: snap.unpinHint ? 0.92 : 1.1,
-					originX: half,
-					originY: half
-				});
-			} else {
+				sp.tx = isVertical ? snap.crossDelta : snap.primaryDelta;
+				sp.ty = isVertical ? snap.primaryDelta : snap.crossDelta;
+				sp.ts = snap.unpinHint ? 0.92 : 1.14;
+				// Dragged icon tracks the pointer 1:1 with zero lag.
+				sp.x = sp.tx;
+				sp.y = sp.ty;
+				sp.vx = 0;
+				sp.vy = 0;
+			} else if (snap.activeKey) {
 				const shift = computeDockSlotShiftPx(i, snap, stride);
-				if (shift === 0) {
-					resetVisual(e.key);
+				sp.tx = isVertical ? 0 : shift;
+				sp.ty = isVertical ? shift : 0;
+				const dist = dragVisualPos > -50 ? Math.abs(i - dragVisualPos) : 99;
+				sp.ts = dist < 2.2 ? 1.0 + 0.16 * Math.exp(-(dist * dist) / 1.5) : 1;
+			} else {
+				sp.tx = 0;
+				sp.ty = 0;
+				sp.ts = 1;
+			}
+		}
+		for (const e of running) {
+			activeKeys.add(e.key);
+			const sp = getSpring(e.key);
+			if (snap.activeKey === e.key) {
+				sp.tx = isVertical ? snap.crossDelta : snap.primaryDelta;
+				sp.ty = isVertical ? snap.primaryDelta : snap.crossDelta;
+				sp.ts = 1.14;
+				sp.x = sp.tx;
+				sp.y = sp.ty;
+				sp.vx = 0;
+				sp.vy = 0;
+			} else {
+				sp.tx = 0;
+				sp.ty = 0;
+				sp.ts = 1;
+			}
+		}
+		for (const k of springs.keys()) {
+			if (!activeKeys.has(k)) springs.delete(k);
+		}
+
+		const renderNow = (dt: number): boolean => {
+			let moving = false;
+			const reduced = isReducedMotion();
+			const curSnap = dndLastSnap.get(monKey);
+			for (const [key, sp] of springs!.entries()) {
+				const ref = itemVisualRefs.get(`${monKey}\0${key}`);
+				if (!ref) continue;
+				if (curSnap?.activeKey === key) {
+					sp.x = sp.tx;
+					sp.y = sp.ty;
+					[sp.s, sp.vs] = reduced ? [sp.ts, 0] : stepSpring1D(sp.s, sp.vs, sp.ts, dt);
+					moving = true;
+				} else if (reduced) {
+					sp.x = sp.tx;
+					sp.y = sp.ty;
+					sp.s = sp.ts;
+					sp.vx = sp.vy = sp.vs = 0;
+				} else {
+					[sp.x, sp.vx] = stepSpring1D(sp.x, sp.vx, sp.tx, dt);
+					[sp.y, sp.vy] = stepSpring1D(sp.y, sp.vy, sp.ty, dt);
+					[sp.s, sp.vs] = stepSpring1D(sp.s, sp.vs, sp.ts, dt);
+					if (
+						Math.abs(sp.tx - sp.x) > 0.25 ||
+						Math.abs(sp.ty - sp.y) > 0.25 ||
+						Math.abs(sp.ts - sp.s) > 0.004 ||
+						Math.abs(sp.vx) > 0.5 ||
+						Math.abs(sp.vy) > 0.5 ||
+						Math.abs(sp.vs) > 0.01
+					) {
+						moving = true;
+					} else {
+						sp.x = sp.tx;
+						sp.y = sp.ty;
+						sp.s = sp.ts;
+						sp.vx = sp.vy = sp.vs = 0;
+					}
+				}
+
+				const isRest =
+					Math.abs(sp.x) < 0.05 && Math.abs(sp.y) < 0.05 && Math.abs(sp.s - 1) < 0.002;
+				if (isRest && !curSnap?.activeKey) {
+					try {
+						ref.fixed?.set_child_transform?.(ref.visual, null);
+					} catch {
+						// ignore
+					}
 				} else {
 					setFixedChildTransform(ref.fixed, ref.visual, {
-						x: isVertical ? 0 : shift,
-						y: isVertical ? shift : 0,
-						scale: 1,
+						x: sp.x,
+						y: sp.y,
+						scale: sp.s,
 						originX: half,
 						originY: half
 					});
 				}
 			}
-		}
+			return moving || Boolean(curSnap?.activeKey);
+		};
 
-		for (const e of running) {
-			const ref = itemVisualRefs.get(`${monKey}\0${e.key}`);
-			if (!ref) continue;
-			if (snap.activeKey === e.key) {
-				const tx = isVertical ? snap.crossDelta : snap.primaryDelta;
-				const ty = isVertical ? snap.primaryDelta : snap.crossDelta;
-				setFixedChildTransform(ref.fixed, ref.visual, {
-					x: tx,
-					y: ty,
-					scale: 1.1,
-					originX: half,
-					originY: half
-				});
-			} else {
-				resetVisual(e.key);
-			}
+		// Apply immediately for zero-latency pointer tracking, then spin onFrame until settled.
+		if (!renderNow(1 / 120)) {
+			stopDockDndFrame(monKey);
+			return;
+		}
+		if (!dndFrameStops.has(monKey)) {
+			const surface = surfaceWidgets.get(monKey);
+			const stop = onFrame(
+				(dtMs) => {
+					const dt = Math.min(0.032, Math.max(0.001, dtMs / 1000));
+					if (!renderNow(dt)) {
+						stopDockDndFrame(monKey);
+					}
+				},
+				surface
+			);
+			dndFrameStops.set(monKey, stop);
 		}
 	}
 
@@ -517,7 +641,6 @@
 				draggingKeyByMonitor = { ...draggingKeyByMonitor, [monKey]: key };
 				dragOffByMonitor = { ...dragOffByMonitor, [monKey]: false };
 				closePreview(monKey);
-				clearHoveredItem(monKey);
 			},
 			onReorderPinned: (key, targetIdx) => {
 				dockStore.movePinned(key, targetIdx);
@@ -905,6 +1028,16 @@
 			for (const t of springLoadTimers.values()) clearTimeout(t);
 			for (const ctrl of dockDndControllers.values()) ctrl.dispose();
 			dockDndControllers.clear();
+			for (const stop of dndFrameStops.values()) {
+				try {
+					stop();
+				} catch {
+					// ignore
+				}
+			}
+			dndFrameStops.clear();
+			dndSpringsByMonitor.clear();
+			dndLastSnap.clear();
 			unmountTimers.clear();
 			animTimers.clear();
 			previewShowTimers.clear();
