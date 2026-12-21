@@ -662,8 +662,8 @@ export function createWorkerService(ctx: WorkerServiceContext) {
 				const parsed = new URL(pageUrl);
 				const origin = parsed.origin;
 				const candidates = [
-					`https://www.google.com/s2/favicons?sz=${FAVICON_SIZE}&domain_url=${encodeURIComponent(origin)}`,
-					`${origin}/apple-touch-icon.png`
+					`${origin}/apple-touch-icon.png`,
+					`https://www.google.com/s2/favicons?sz=${FAVICON_SIZE}&domain_url=${encodeURIComponent(origin)}`
 				];
 				for (const candUrl of candidates) {
 					if (disposed || candUrl === favUrl) continue;
@@ -674,6 +674,15 @@ export function createWorkerService(ctx: WorkerServiceContext) {
 						if (res === 'svg-written') {
 							await pruneLru(faviconsDir, FAVICON_LRU_LIMIT);
 							return { path: outPath, cached: false };
+						}
+						// Reject Google S2's tiny 16x16 generic blurry globe returned when a site has no favicon.
+						if (
+							candUrl.includes('google.com/s2/favicons') &&
+							res &&
+							'edge' in res &&
+							res.edge <= 16
+						) {
+							continue;
 						}
 						if (res && 'edge' in res) {
 							if (!bestRaster || res.edge > bestRaster.edge) {
