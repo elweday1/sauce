@@ -22,46 +22,11 @@ import type {
 	PowerProfileId
 } from './types.ts';
 import type { SessionContract } from './deps.types.ts';
-import { exec } from '#sys/process';
+import { exec, execAsync } from '#sys/process';
 import { findProgramInPathSync, readTextFileSync } from '#host/env';
 import { HOST_API_VERSION, type ModuleBehavior, type ModuleContext } from '#host';
-import { StandardLinuxHardwareProvider } from './standard-base.svelte.ts';
-
-class DisposerBag {
-	readonly #items = new Set<() => void>();
-
-	add(fn: (() => void) | null | undefined): () => void {
-		if (!fn) return () => {};
-		this.#items.add(fn);
-		return () => {
-			this.#items.delete(fn);
-			try {
-				fn();
-			} catch {
-				// ignore
-			}
-		};
-	}
-
-	dispose(): void {
-		for (const fn of [...this.#items]) {
-			this.#items.delete(fn);
-			try {
-				fn();
-			} catch {
-				// ignore
-			}
-		}
-	}
-}
-
-async function execAsync(argv: readonly string[]): Promise<string> {
-	const res = await exec(argv);
-	if (!res.ok) {
-		throw new Error(res.stderr.trim() || `${argv[0] ?? 'command'} exited with status ${res.code}`);
-	}
-	return res.stdout;
-}
+import { DisposerBag } from '#sys/util';
+import { StandardLinuxHardwareProvider } from '#ui/lib/standard-linux-hardware.svelte.ts';
 
 type Z13Profile = 'quiet' | 'balanced' | 'performance';
 
