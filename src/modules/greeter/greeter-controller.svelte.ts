@@ -127,6 +127,7 @@ export class GreeterController implements LockSessionProvider {
 	userPickerOpen = $state(false);
 	confirmPower = $state<'suspend' | 'reboot' | 'poweroff' | null>(null);
 	powerNotice = $state('');
+	sleeping = $state(false);
 	defaultSessionPref = $state('');
 	showHostname = $state(true);
 	showPowerActions = $state(true);
@@ -234,6 +235,12 @@ export class GreeterController implements LockSessionProvider {
 
 	get batPercent(): number | null {
 		return this.battery.present ? this.battery.percent : null;
+	}
+
+	get batTooltip(): string {
+		if (!this.battery.present) return '';
+		const pct = Math.round(this.battery.percent);
+		return this.battery.charging ? `Battery: ${pct}% · Charging` : `Battery: ${pct}%`;
 	}
 
 	get statusLine(): string {
@@ -685,18 +692,40 @@ export class GreeterController implements LockSessionProvider {
 	}
 
 	onPowerAction(action: 'suspend' | 'reboot' | 'poweroff'): void {
+		const label = action === 'suspend' ? 'Sleep' : action === 'reboot' ? 'Reboot' : 'Shut Down';
 		if (this.isPreview) {
-			this.powerNotice = `Preview mode: "${action}" is disabled`;
+			this.powerNotice = `Preview mode: "${label}" is disabled`;
 			if (this.#powerNoticeTimer !== null) clearTimeout(this.#powerNoticeTimer);
 			this.#powerNoticeTimer = setTimeout(() => {
 				this.#powerNoticeTimer = null;
-				if (this.powerNotice.includes(action)) this.powerNotice = '';
+				if (this.powerNotice.includes(label)) this.powerNotice = '';
 			}, 2200);
+			return;
+		}
+		if (action === 'suspend') {
+			if (this.sleeping) return;
+			this.confirmPower = null;
+			this.a11yOpen = false;
+			this.sessionPickerOpen = false;
+			this.userPickerOpen = false;
+			this.sleeping = true;
+			setTimeout(() => {
+				void triggerLogindPowerAsync('suspend')
+					.then(() => {
+						setTimeout(() => {
+							this.sleeping = false;
+						}, 1500);
+					})
+					.catch((err) => {
+						this.sleeping = false;
+						this.setError(err instanceof Error ? err.message : 'Failed to enter sleep', 'none');
+					});
+			}, 260);
 			return;
 		}
 		if (this.confirmPower !== action) {
 			this.confirmPower = action;
-			announce(this.#activeWindowWidget, `Activate ${action} again to confirm`, 'high');
+			announce(this.#activeWindowWidget, `Activate ${label} again to confirm`, 'high');
 			if (this.#confirmPowerTimer !== null) clearTimeout(this.#confirmPowerTimer);
 			this.#confirmPowerTimer = setTimeout(() => {
 				this.#confirmPowerTimer = null;
@@ -710,13 +739,14 @@ export class GreeterController implements LockSessionProvider {
 		}
 		this.confirmPower = null;
 		void triggerLogindPowerAsync(action).catch((err) => {
-			this.setError(err instanceof Error ? err.message : `Failed to ${action}`, 'none');
+			this.setError(err instanceof Error ? err.message : `Failed to ${label.toLowerCase()}`, 'none');
 		});
 	}
 
 	onScrimClick = (): void => {
 		if (this.sessionPickerOpen) this.sessionPickerOpen = false;
 		if (this.userPickerOpen) this.userPickerOpen = false;
+		if (this.confirmPower) this.confirmPower = null;
 	};
 
 	onEscape(): void {

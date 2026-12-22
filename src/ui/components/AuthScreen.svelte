@@ -37,6 +37,7 @@
 	import type {
 		A11ySettingsState,
 		AuthScreenGlassContext,
+		AuthScreenHintZone,
 		AuthScreenMonitor,
 		OskControllerLike
 	} from '../lib/types.ts';
@@ -58,7 +59,10 @@
 		isTablet = false,
 		dpmsPaused = false,
 		dpmsFading = false,
+		sleeping = false,
+		resumeSeq = 0,
 		onCancelDpms,
+		onUserActivity,
 		showClock = true,
 		showAvatar = true,
 		displayName = 'User',
@@ -70,6 +74,7 @@
 		netTooltip = '',
 		batIcon = '',
 		batPercent = null,
+		batTooltip = '',
 		a11yOpen = false,
 		onToggleA11y,
 		onCloseA11y,
@@ -135,7 +140,10 @@
 		isTablet?: boolean;
 		dpmsPaused?: boolean;
 		dpmsFading?: boolean;
+		sleeping?: boolean;
+		resumeSeq?: number;
 		onCancelDpms?: () => void;
+		onUserActivity?: () => void;
 		showClock?: boolean;
 		showAvatar?: boolean;
 		displayName: string;
@@ -147,6 +155,7 @@
 		netTooltip?: string;
 		batIcon?: string;
 		batPercent?: number | null;
+		batTooltip?: string;
 		a11yOpen?: boolean;
 		onToggleA11y?: () => void;
 		onCloseA11y?: () => void;
@@ -211,11 +220,117 @@
 	let identityBtnWidget: any = null;
 	let belowCapsuleSlotWidget: any = null;
 	let afterAuthWrapWidget: any = null;
+	let powerDockWidget: any = null;
 	let activeWindowWidget: any = null;
 	const mountedWindows = new Set<any>();
 	const pendingEnterByMonitor = new Map<string, Set<() => void>>();
 	const activeExitRunners = new Set<() => void>();
 	let lastSpokenSeq = 0;
+
+	let hoverHints = $state<Record<AuthScreenHintZone, string>>({
+		'top-start': '',
+		'top-end': '',
+		auth: '',
+		power: ''
+	});
+	const hintTimers = new Map<AuthScreenHintZone, ReturnType<typeof setTimeout>>();
+	let dpmsShownAtMs = 0;
+
+	function clearHintTimer(zone: AuthScreenHintZone): void {
+		const t = hintTimers.get(zone);
+		if (t !== undefined) {
+			clearTimeout(t);
+			hintTimers.delete(zone);
+		}
+	}
+
+	function setHoverHint(zone: AuthScreenHintZone, text: string): void {
+		const trimmed = (text || '').trim();
+		clearHintTimer(zone);
+		if (!trimmed) {
+			if (hoverHints[zone]) {
+				hoverHints = { ...hoverHints, [zone]: '' };
+			}
+			return;
+		}
+		// If a label is already visible in this zone (moving between adjacent icons), switch immediately.
+		if (hoverHints[zone]) {
+			if (hoverHints[zone] !== trimmed) {
+				hoverHints = { ...hoverHints, [zone]: trimmed };
+			}
+			return;
+		}
+		hintTimers.set(
+			zone,
+			setTimeout(() => {
+				hintTimers.delete(zone);
+				if (hoverHints[zone] !== trimmed) {
+					hoverHints = { ...hoverHints, [zone]: trimmed };
+				}
+			}, 220)
+		);
+	}
+
+	function clearAllHoverHints(): void {
+		for (const zone of ['top-start', 'top-end', 'auth', 'power'] as AuthScreenHintZone[]) {
+			clearHintTimer(zone);
+		}
+		if (hoverHints['top-start'] || hoverHints['top-end'] || hoverHints.auth || hoverHints.power) {
+			hoverHints = { 'top-start': '', 'top-end': '', auth: '', power: '' };
+		}
+	}
+
+	function attachHint(zone: AuthScreenHintZone, getLabel: () => string) {
+		return setup((widget: any) => {
+			const Gtk = getGI('Gtk', '4.0');
+			if (!Gtk?.EventControllerMotion) return;
+			const scope = new SignalScope();
+			let hovered = false;
+			const motion = new Gtk.EventControllerMotion();
+			scope.connect(motion, 'enter', () => {
+				hovered = true;
+				setHoverHint(zone, getLabel());
+			});
+			scope.connect(motion, 'leave', () => {
+				hovered = false;
+				setHoverHint(zone, '');
+			});
+			widget.add_controller?.(motion);
+			return () => {
+				if (hovered) {
+					hovered = false;
+					setHoverHint(zone, '');
+				}
+				scope.dispose();
+				try {
+					widget.remove_controller?.(motion);
+				} catch {
+					// ignore
+				}
+			};
+		});
+	}
+
+	function formatPowerActionName(action: 'suspend' | 'reboot' | 'poweroff'): string {
+		if (action === 'suspend') return 'Sleep';
+		if (action === 'reboot') return 'Reboot';
+		return 'Shut Down';
+	}
+
+	$effect(() => {
+		if (dpmsFading) {
+			dpmsShownAtMs = Date.now();
+			clearAllHoverHints();
+		} else {
+			dpmsShownAtMs = 0;
+		}
+	});
+
+	$effect(() => {
+		if (sleeping) {
+			clearAllHoverHints();
+		}
+	});
 
 	const a11yStore = getA11yStore();
 
@@ -412,6 +527,123 @@
 		};
 	});
 
+	const attachPowerDock = setup((widget: any) => {
+		powerDockWidget = widget;
+		return () => {
+			if (powerDockWidget === widget) powerDockWidget = null;
+		};
+	});
+
+	const attachActivityAndWake = setup((win: any) => {
+		const Gtk = getGI('Gtk', '4.0');
+		if (!Gtk) return;
+		const scope = new SignalScope();
+		const controllers: any[] = [];
+		let lastX: number | null = null;
+		let lastY: number | null = null;
+		let wakeMotionAccum = 0;
+		let activityMotionAccum = 0;
+
+		const wakeFromDpms = () => {
+			wakeMotionAccum = 0;
+			onCancelDpms?.();
+			try {
+				entryWidget?.grab_focus?.();
+			} catch {
+				// ignore
+			}
+		};
+
+		if (Gtk.EventControllerKey) {
+			const keyCtrl = new Gtk.EventControllerKey();
+			keyCtrl.set_propagation_phase?.(Gtk.PropagationPhase.CAPTURE);
+			scope.connect(keyCtrl, 'key-pressed', (_ctrl: any, keyval: number) => {
+				if (untrack(() => sleeping)) return true;
+				onUserActivity?.();
+				if (untrack(() => dpmsFading)) {
+					const elapsed = Date.now() - dpmsShownAtMs;
+					if (elapsed >= 220) {
+						wakeFromDpms();
+						// Consume wake key (Shift/Ctrl/Alt/Space/Escape/etc.) so waking doesn't insert noise
+						const isWakeOnlyKey =
+							keyval === 0xff1b || // Escape
+							keyval === 0x0020 || // Space
+							keyval === 0xff0d || // Return
+							(keyval >= 0xffe1 && keyval <= 0xffee); // Modifiers
+						return isWakeOnlyKey;
+					}
+					return true;
+				}
+				return false;
+			});
+			win.add_controller?.(keyCtrl);
+			controllers.push(keyCtrl);
+		}
+
+		if (Gtk.GestureClick) {
+			const clickCtrl = new Gtk.GestureClick();
+			clickCtrl.set_propagation_phase?.(Gtk.PropagationPhase.CAPTURE);
+			scope.connect(clickCtrl, 'pressed', () => {
+				if (untrack(() => sleeping)) return;
+				onUserActivity?.();
+				if (untrack(() => dpmsFading)) {
+					if (Date.now() - dpmsShownAtMs >= 220) {
+						wakeFromDpms();
+					}
+				}
+			});
+			win.add_controller?.(clickCtrl);
+			controllers.push(clickCtrl);
+		}
+
+		if (Gtk.EventControllerMotion) {
+			const motionCtrl = new Gtk.EventControllerMotion();
+			motionCtrl.set_propagation_phase?.(Gtk.PropagationPhase.CAPTURE);
+			scope.connect(motionCtrl, 'motion', (_ctrl: any, x: number, y: number) => {
+				if (untrack(() => sleeping)) return;
+				if (lastX === null || lastY === null) {
+					lastX = x;
+					lastY = y;
+					return;
+				}
+				const dist = Math.hypot(x - lastX, y - lastY);
+				lastX = x;
+				lastY = y;
+				if (!Number.isFinite(dist) || dist <= 0) return;
+
+				if (untrack(() => dpmsFading)) {
+					// Ignore post-click mouse lift / wireless micro-jitter during initial settle window
+					if (Date.now() - dpmsShownAtMs < 700) return;
+					wakeMotionAccum += dist;
+					if (wakeMotionAccum >= 28) {
+						wakeFromDpms();
+					}
+					return;
+				}
+
+				wakeMotionAccum = 0;
+				activityMotionAccum += dist;
+				if (activityMotionAccum >= 18) {
+					activityMotionAccum = 0;
+					onUserActivity?.();
+				}
+			});
+			win.add_controller?.(motionCtrl);
+			controllers.push(motionCtrl);
+		}
+
+		return () => {
+			scope.dispose();
+			for (const c of controllers) {
+				try {
+					win.remove_controller?.(c);
+				} catch {
+					// ignore
+				}
+			}
+		};
+	});
+
 	function isPointInsideChildren(container: any, root: any, x: number, y: number): boolean {
 		let child = container?.get_first_child?.() ?? null;
 		while (child) {
@@ -438,6 +670,7 @@
 			// Do not dismiss open pickers on mouse-down inside interactive controls
 			// (otherwise the drawer starts collapsing before GtkButton's release `clicked` fires).
 			if (isPointInsideWidget(identityBtnWidget, scrim, x, y)) return;
+			if (isPointInsideWidget(powerDockWidget, scrim, x, y)) return;
 			if (isPointInsideChildren(belowCapsuleSlotWidget, scrim, x, y)) return;
 			if (isPointInsideChildren(afterAuthWrapWidget, scrim, x, y)) return;
 			onScrimClick?.();
@@ -562,6 +795,7 @@
 	}
 
 	$effect(() => {
+		void resumeSeq;
 		if (monitors.length === 0 || dpmsPaused) return;
 		updateClockStrings();
 		let timer: ReturnType<typeof setTimeout> | null = null;
@@ -576,6 +810,22 @@
 		return () => {
 			if (timer !== null) clearTimeout(timer);
 		};
+	});
+
+	// Immediately refresh Caps Lock, clear stale hints, and refocus password input on system resume
+	let lastHandledResumeSeq = 0;
+	$effect(() => {
+		if (resumeSeq !== lastHandledResumeSeq) {
+			lastHandledResumeSeq = resumeSeq;
+			clearAllHoverHints();
+			refreshCapsLock(false);
+			updateClockStrings();
+			try {
+				entryWidget?.grab_focus?.();
+			} catch {
+				// ignore
+			}
+		}
 	});
 
 	// Forward announcements to Orca / AT-SPI2 on the active window
@@ -1067,7 +1317,8 @@
 	{@const glassCtx: AuthScreenGlassContext = {
 		stage: stageByMonitor[mon.key] ?? null,
 		texture: glassTexByMonitor[mon.key] ?? null,
-		monitorKey: mon.key
+		monitorKey: mon.key,
+		setHint: setHoverHint
 	}}
 	<window
 		class={[
@@ -1090,6 +1341,7 @@
 		accessible-role="dialog"
 		aria-label={ariaLabel}
 		{@attach attachSurfaceWindow(mon.key)}
+		{@attach attachActivityAndWake}
 		{@attach focusTrap({ autoFocus: false, restoreFocus: false })}
 		{@attach shortcut('Escape', () => onEscape?.())}
 		onpointerenter={() => onSelectMonitor?.(mon, idx)}
@@ -1199,6 +1451,7 @@
 											focusable
 											aria-label={`Switch keyboard layout, current ${kbdFullName || kbdShortCode}`}
 											tooltip={`Keyboard: ${kbdFullName || kbdShortCode}`}
+											{@attach attachHint('top-end', () => `Keyboard: ${kbdFullName || kbdShortCode}`)}
 											onclick={() => onSwitchKbd?.()}
 										>
 											<label class="lock-pill-text">{kbdShortCode}</label>
@@ -1211,12 +1464,24 @@
 										{/if}
 										<box class="lock-cluster-status" spacing={8} valign="center">
 											{#if netIcon}
-												<box valign="center" tooltip={netTooltip} aria-label={netTooltip}>
+												<box
+													valign="center"
+													tooltip={netTooltip}
+													aria-label={netTooltip}
+													{@attach attachHint('top-end', () => netTooltip)}
+												>
 													<MatIcon name={netIcon} size={14} />
 												</box>
 											{/if}
 											{#if batIcon && batPercent !== null}
-												<box spacing={4} valign="center" aria-label={`Battery ${batPercent} percent`}>
+												{@const resolvedBatTip = batTooltip || `Battery: ${batPercent}%`}
+												<box
+													spacing={4}
+													valign="center"
+													tooltip={resolvedBatTip}
+													aria-label={resolvedBatTip}
+													{@attach attachHint('top-end', () => batTooltip || `Battery: ${batPercent}%`)}
+												>
 													<MatIcon name={batIcon} size={14} class="lock-bat-icon" />
 													<label class="lock-pill-text shell-num">{batPercent}%</label>
 												</box>
@@ -1237,6 +1502,7 @@
 											aria-expanded={a11yOpen}
 											aria-label="Accessibility quick settings"
 											tooltip="Accessibility"
+											{@attach attachHint('top-end', () => 'Accessibility')}
 											onclick={() => onToggleA11y?.()}
 											{@attach attachA11yToggle}
 										>
@@ -1667,11 +1933,15 @@
 					{#if confirmPower}
 						<box class="lock-confirm-pill" spacing={7} halign="end" valign="center">
 							<MatIcon name="warning" size={13} />
-							<label>Click {confirmPower} again to confirm</label>
+							<label>Click {formatPowerActionName(confirmPower)} again to confirm</label>
 						</box>
 					{:else if powerNotice}
 						<box class="lock-notice-pill" halign="end">
 							<label class="lock-pill-sub">{powerNotice}</label>
+						</box>
+					{:else if hoverHints.power}
+						<box class="lock-hover-tooltip" halign="end" can-target={false}>
+							<label>{hoverHints.power}</label>
 						</box>
 					{/if}
 
@@ -1681,6 +1951,7 @@
 						vexpand={false}
 						halign="end"
 						valign="end"
+						{@attach attachPowerDock}
 						{@attach liquidGlassBackdrop({
 							getStage: () => stageByMonitor[mon.key] ?? null,
 							getTexture: () => glassTexByMonitor[mon.key] ?? null,
@@ -1695,11 +1966,12 @@
 									width-request={isTablet ? 40 : 30}
 									height-request={isTablet ? 40 : 30}
 									focusable
-									aria-label="Turn off display"
-									tooltip="Display Off"
+									aria-label="Turn Off Display"
+									tooltip="Turn Off Display"
+									{@attach attachHint('power', () => 'Turn Off Display')}
 									onclick={() => onDisplayOff?.()}
 								>
-									<MatIcon name="monitor" size={15} />
+									<MatIcon name="desktop_access_disabled" size={15} />
 								</button>
 							{/if}
 							{#if onPowerAction}
@@ -1709,8 +1981,9 @@
 									width-request={isTablet ? 40 : 30}
 									height-request={isTablet ? 40 : 30}
 									focusable
-									aria-label="Suspend"
-									tooltip="Suspend"
+									aria-label="Sleep"
+									tooltip="Sleep"
+									{@attach attachHint('power', () => 'Sleep')}
 									onclick={() => onPowerAction?.('suspend')}
 								>
 									<MatIcon name="bedtime" size={15} />
@@ -1723,6 +1996,7 @@
 									focusable
 									aria-label="Reboot"
 									tooltip="Reboot"
+									{@attach attachHint('power', () => 'Reboot')}
 									onclick={() => onPowerAction?.('reboot')}
 								>
 									<MatIcon name="restart_alt" size={15} />
@@ -1735,6 +2009,7 @@
 									focusable
 									aria-label="Shut Down"
 									tooltip="Shut Down"
+									{@attach attachHint('power', () => 'Shut Down')}
 									onclick={() => onPowerAction?.('poweroff')}
 								>
 									<MatIcon name="power_settings_new" size={15} />
@@ -1804,15 +2079,52 @@
 				</box>
 			{/if}
 
-			<!-- Cancellable DPMS Blackout Curtain -->
-			{#if dpmsFading}
+			<!-- Inline Frosted Hover Tooltips (icon-only controls; works natively under ext-session-lock-v1) -->
+			{#if isFocusedMon && hoverHints['top-end'] && !a11yOpen && !dpmsFading && !sleeping}
+				<box
+					type="overlay"
+					class="lock-top-end-hint-layer"
+					halign="end"
+					valign="start"
+					hexpand={false}
+					vexpand={false}
+					can-target={false}
+				>
+					<box class="lock-hover-tooltip" can-target={false}>
+						<label>{hoverHints['top-end']}</label>
+					</box>
+				</box>
+			{/if}
+
+			<!-- Smooth Sleep / Cancellable DPMS Blackout Curtain -->
+			{#if sleeping}
+				<box
+					type="overlay"
+					class="lock-dpms-fade sleeping"
+					hexpand
+					vexpand
+					halign="fill"
+					valign="fill"
+					accessible-role="status"
+					aria-label="Entering sleep"
+				>
+					<box hexpand vexpand halign="center" valign="center" spacing={10}>
+						<MatIcon name="bedtime" size={20} class="lock-sleep-status" />
+						<label class="lock-sleep-status">Sleeping…</label>
+					</box>
+				</box>
+			{:else if dpmsFading}
 				<button
 					type="overlay"
 					class="lock-dpms-fade"
 					hexpand
 					vexpand
-					aria-label="Cancel display sleep"
-					onclick={() => onCancelDpms?.()}
+					aria-label="Wake display"
+					onclick={() => {
+						if (Date.now() - dpmsShownAtMs >= 220) {
+							onCancelDpms?.();
+						}
+					}}
 				/>
 			{/if}
 		</overlay>

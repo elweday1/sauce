@@ -46,7 +46,9 @@ export interface LockSessionProvider {
 	readonly netTooltip: string;
 	readonly batIcon: string;
 	readonly batPercent: number | null;
+	readonly batTooltip?: string;
 	readonly a11yOpen: boolean;
+	readonly sleeping?: boolean;
 	readonly promptStyle: 'secret' | 'visible';
 	readonly promptLabel: string;
 	readonly awaitingSecondFactor: boolean;

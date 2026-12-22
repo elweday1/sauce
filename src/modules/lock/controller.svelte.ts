@@ -81,6 +81,8 @@ class LockModuleController {
 	showPassword = $state(false);
 	dpmsFading = $state(false);
 	monitorsOff = $state(false);
+	sleeping = $state(false);
+	resumeSeq = $state(0);
 	wallpaperPath = $state('');
 	wallpaperByOutput = $state.raw<Record<string, string>>({});
 	a11yOpen = $state(false);
@@ -112,6 +114,10 @@ class LockModuleController {
 	#errorTimer: ReturnType<typeof setTimeout> | null = null;
 	#lockoutTimer: ReturnType<typeof setInterval> | null = null;
 	#dpmsTimer: ReturnType<typeof setTimeout> | null = null;
+	#lockIdleTimer: ReturnType<typeof setTimeout> | null = null;
+	#sleepFadeTimer: ReturnType<typeof setTimeout> | null = null;
+	#sleepSafetyTimer: ReturnType<typeof setTimeout> | null = null;
+	#resumeFprintTimer: ReturnType<typeof setTimeout> | null = null;
 	#retryTimer: ReturnType<typeof setTimeout> | null = null;
 	#fprintRetryTimer: ReturnType<typeof setTimeout> | null = null;
 	#unlockAnimTimer: ReturnType<typeof setTimeout> | null = null;
@@ -320,6 +326,18 @@ class LockModuleController {
 		const cfg = this.ctx?.config as Record<string, unknown> | undefined;
 		const raw = cfg?.showPowerActions ?? cfg?.['show-power-actions'];
 		return raw === undefined ? true : Boolean(raw);
+	}
+
+	/** Seconds of inactivity on the active lock screen before displays fade off automatically (0 disables). */
+	get lockDpmsTimeoutSec(): number {
+		void this.cfgRev;
+		const cfg = this.ctx?.config as Record<string, unknown> | undefined;
+		const raw = cfg?.lockDpmsTimeout ?? cfg?.['lock-dpms-timeout'];
+		if (typeof raw === 'number' && Number.isFinite(raw)) {
+			return Math.max(0, Math.round(raw));
+		}
+		const onBattery = Boolean(this.getSession()?.onBattery);
+		return onBattery ? 30 : 45;
 	}
 
 	getAuth(explicitCtx?: ModuleContext): AuthContract | null {
@@ -629,12 +647,54 @@ class LockModuleController {
 		this.fingerprintState = 'idle';
 	}
 
+	#clearLockIdleTimer(): void {
+		if (this.#lockIdleTimer !== null) {
+			clearTimeout(this.#lockIdleTimer);
+			this.#lockIdleTimer = null;
+		}
+	}
+
+	#clearSleepTimers(): void {
+		if (this.#sleepFadeTimer !== null) {
+			clearTimeout(this.#sleepFadeTimer);
+			this.#sleepFadeTimer = null;
+		}
+		if (this.#sleepSafetyTimer !== null) {
+			clearTimeout(this.#sleepSafetyTimer);
+			this.#sleepSafetyTimer = null;
+		}
+	}
+
+	/** Reset the automatic display-off timer while locked so idle lock screens turn off cleanly. */
+	noteUserActivity(): void {
+		if (this.mode !== 'locked' || this.unlocking || this.sleeping) {
+			this.#clearLockIdleTimer();
+			return;
+		}
+		const sec = this.lockDpmsTimeoutSec;
+		this.#clearLockIdleTimer();
+		if (sec <= 0 || this.dpmsFading || this.monitorsOff) return;
+		this.#lockIdleTimer = setTimeout(() => {
+			this.#lockIdleTimer = null;
+			if (this.mode !== 'locked' || this.unlocking || this.sleeping || this.dpmsFading || this.monitorsOff) {
+				return;
+			}
+			// Defer while actively authenticating, adjusting A11y settings, or in lockout backoff
+			if (this.authenticating || this.a11yOpen || this.isLockedOut) {
+				this.noteUserActivity();
+				return;
+			}
+			this.#beginDpmsFade(440);
+		}, sec * 1000);
+	}
+
 	cancelDpmsFade(): void {
 		if (this.#dpmsTimer !== null) {
 			clearTimeout(this.#dpmsTimer);
 			this.#dpmsTimer = null;
 		}
 		this.#wantOutputsOff = false;
+		const wasFadingOrOff = this.dpmsFading || this.monitorsOff;
 		this.dpmsFading = false;
 		if (this.monitorsOff) {
 			this.monitorsOff = false;
@@ -643,20 +703,77 @@ class LockModuleController {
 				void Promise.resolve(comp.setOutputsPower(true)).catch(() => {});
 			}
 		}
+		if (wasFadingOrOff && this.mode === 'locked' && !this.unlocking && !this.sleeping) {
+			this.resumeSeq += 1;
+			this.noteUserActivity();
+		}
 	}
 
-	#beginDpmsFade(graceMs = 1800): void {
-		this.cancelDpmsFade();
+	#beginDpmsFade(graceMs = 440): void {
+		if (this.dpmsFading || this.sleeping) return;
+		this.#clearLockIdleTimer();
+		if (this.#dpmsTimer !== null) {
+			clearTimeout(this.#dpmsTimer);
+			this.#dpmsTimer = null;
+		}
+		this.a11yOpen = false;
 		this.dpmsFading = true;
+		const delay = isReducedMotion() ? 60 : graceMs;
 		this.#dpmsTimer = setTimeout(() => {
 			this.#dpmsTimer = null;
-			if (this.mode !== 'locked') {
-				this.dpmsFading = false;
+			if (this.mode !== 'locked' || this.sleeping || !this.dpmsFading) {
+				if (!this.sleeping) this.dpmsFading = false;
 				return;
 			}
 			this.monitorsOff = true;
 			void this.getCompositor()?.setOutputsPower(false).catch(() => {});
-		}, graceMs);
+		}, delay);
+	}
+
+	/** Single-click smooth Sleep from the lock screen (fade to black -> logind Suspend). */
+	suspendFromLock(): Promise<boolean> {
+		const session = this.getSession();
+		if (!session || this.mode !== 'locked' || this.unlocking || this.sleeping) {
+			return Promise.resolve(false);
+		}
+		this.#clearLockIdleTimer();
+		this.#clearSleepTimers();
+		this.cancelDpmsFade();
+		this.a11yOpen = false;
+		this.passwordBuffer = '';
+		this.showPassword = false;
+		this.sleeping = true;
+
+		const fadeMs = isReducedMotion() ? 40 : 260;
+		return new Promise((resolve) => {
+			this.#sleepFadeTimer = setTimeout(() => {
+				this.#sleepFadeTimer = null;
+				if (!this.sleeping) {
+					resolve(false);
+					return;
+				}
+				// Safety recovery if suspend is rejected/inhibited and never fires PrepareForSleep(false)
+				this.#sleepSafetyTimer = setTimeout(() => {
+					this.#sleepSafetyTimer = null;
+					if (this.sleeping && !session.suspended) {
+						this.sleeping = false;
+						this.noteUserActivity();
+					}
+				}, 6000);
+				void session
+					.suspend()
+					.then(() => resolve(true))
+					.catch((err) => {
+						this.#clearSleepTimers();
+						this.sleeping = false;
+						this.#setTemporaryError(
+							err instanceof Error ? err.message : 'Unable to enter sleep'
+						);
+						this.noteUserActivity();
+						resolve(false);
+					});
+			}, fadeMs);
+		});
 	}
 
 	#cleanupLockInstance(): void {
@@ -664,6 +781,13 @@ class LockModuleController {
 		this.#stopFingerprint();
 		this.getAuth()?.cancelPamConversation?.();
 		this.#clearLockout();
+		this.#clearLockIdleTimer();
+		this.#clearSleepTimers();
+		if (this.#resumeFprintTimer !== null) {
+			clearTimeout(this.#resumeFprintTimer);
+			this.#resumeFprintTimer = null;
+		}
+		this.sleeping = false;
 		this.cancelDpmsFade();
 		if (this.#unlockAnimTimer !== null) {
 			clearTimeout(this.#unlockAnimTimer);
@@ -760,7 +884,9 @@ class LockModuleController {
 				this.#scheduleSleepWaiterResolve(this.#lockWindows.size > 0 ? 220 : 1200);
 				if (this.#wantOutputsOff) {
 					this.#wantOutputsOff = false;
-					this.#beginDpmsFade(1600);
+					this.#beginDpmsFade(440);
+				} else {
+					this.noteUserActivity();
 				}
 			},
 			onUnlocked: () => {
@@ -869,7 +995,7 @@ class LockModuleController {
 
 	lockAndOutputsOff(): void {
 		if (this.mode === 'locked' && this.secure) {
-			this.#beginDpmsFade(1200);
+			this.#beginDpmsFade(440);
 			return;
 		}
 		this.#wantOutputsOff = true;
@@ -880,6 +1006,16 @@ class LockModuleController {
 		console.info(
 			`[shell:lock] lockForSleep() invoked (mode=${this.mode}, secure=${this.secure})`
 		);
+		this.#clearLockIdleTimer();
+		this.#clearSleepTimers();
+		if (this.#dpmsTimer !== null) {
+			clearTimeout(this.#dpmsTimer);
+			this.#dpmsTimer = null;
+		}
+		this.dpmsFading = false;
+		this.a11yOpen = false;
+		this.passwordBuffer = '';
+		this.showPassword = false;
 		if (this.mode === 'locked' && this.secure) return Promise.resolve();
 		return new Promise((resolve) => {
 			this.#sleepWaiters.push(resolve);
@@ -888,12 +1024,34 @@ class LockModuleController {
 	}
 
 	#handleResumeFromSleep(): void {
-		this.cancelDpmsFade();
+		this.#clearSleepTimers();
+		this.sleeping = false;
+		this.dpmsFading = false;
+		this.monitorsOff = false;
+		this.#wantOutputsOff = false;
+		if (this.#dpmsTimer !== null) {
+			clearTimeout(this.#dpmsTimer);
+			this.#dpmsTimer = null;
+		}
 		void this.getCompositor()?.setOutputsPower(true).catch(() => {});
-		if (this.mode === 'locked' && this.#sessionLock?.isSupported && !this.#sessionLock.isLocked()) {
-			this.#retryCount = 0;
-			this.secure = false;
-			this.#engageNativeLock();
+		if (this.mode === 'locked') {
+			if (this.#sessionLock?.isSupported && !this.#sessionLock.isLocked()) {
+				this.#retryCount = 0;
+				this.secure = false;
+				this.#engageNativeLock();
+			}
+			this.resumeSeq += 1;
+			this.noteUserActivity();
+			// Re-arm fprintd after brief USB resume settle so fingerprint works cleanly after lid open
+			if (this.#resumeFprintTimer !== null) clearTimeout(this.#resumeFprintTimer);
+			this.#resumeFprintTimer = setTimeout(() => {
+				this.#resumeFprintTimer = null;
+				if (this.mode === 'locked' && !this.unlocking && !this.sleeping) {
+					this.#fprintNoMatchCount = 0;
+					this.fingerprintRetryExhausted = false;
+					this.#startFingerprint();
+				}
+			}, 450);
 		}
 	}
 
@@ -985,6 +1143,7 @@ class LockModuleController {
 
 	setPasswordBuffer(next: string): void {
 		if (this.dpmsFading) this.cancelDpmsFade();
+		this.noteUserActivity();
 		if (next.length > 0 && this.errorMessage && !this.isLockedOut) {
 			this.#clearError();
 		}

@@ -8,6 +8,7 @@
 	 */
 	import { onDestroy } from 'svelte';
 	import { announce } from '#ui/a11y';
+	import { getGI, setup, SignalScope } from '#ui/surface';
 	import { liquidGlassBackdrop } from '#ui/theme';
 	import type { ModuleContext } from '#host';
 	import {
@@ -16,6 +17,7 @@
 		getA11yStore,
 		MatIcon,
 		type A11ySettingsState,
+		type AuthScreenGlassContext,
 		type AuthScreenMonitor
 	} from '#ui';
 	import { getMonitorKey, lockController } from './controller.svelte.ts';
@@ -182,6 +184,63 @@
 		return 'battery_alert';
 	});
 
+	const batTooltip = $derived.by(() => {
+		if (!battery || !battery.present) return '';
+		const pct = Math.round(battery.percent);
+		return battery.charging ? `Battery: ${pct}% · Charging` : `Battery: ${pct}%`;
+	});
+
+	function attachSlotHint(glass: AuthScreenGlassContext, getLabel: () => string) {
+		return setup((widget: any) => {
+			const Gtk = getGI('Gtk', '4.0');
+			if (!Gtk || !glass.setHint) return;
+			const scope = new SignalScope();
+			const controllers: any[] = [];
+			let hovered = false;
+			let focused = false;
+			const sync = () => {
+				glass.setHint?.('auth', hovered || focused ? getLabel() : '');
+			};
+			if (Gtk.EventControllerMotion) {
+				const motion = new Gtk.EventControllerMotion();
+				scope.connect(motion, 'enter', () => {
+					hovered = true;
+					sync();
+				});
+				scope.connect(motion, 'leave', () => {
+					hovered = false;
+					sync();
+				});
+				widget.add_controller?.(motion);
+				controllers.push(motion);
+			}
+			if (Gtk.EventControllerFocus) {
+				const focusCtrl = new Gtk.EventControllerFocus();
+				scope.connect(focusCtrl, 'enter', () => {
+					focused = true;
+					sync();
+				});
+				scope.connect(focusCtrl, 'leave', () => {
+					focused = false;
+					sync();
+				});
+				widget.add_controller?.(focusCtrl);
+				controllers.push(focusCtrl);
+			}
+			return () => {
+				if (hovered || focused) glass.setHint?.('auth', '');
+				scope.dispose();
+				for (const c of controllers) {
+					try {
+						widget.remove_controller?.(c);
+					} catch {
+						// ignore
+					}
+				}
+			};
+		});
+	}
+
 	const activeStatusLine = $derived.by(() => {
 		if (lockController.authenticating) {
 			return lockController.infoMessage || 'Verifying…';
@@ -227,18 +286,26 @@
 
 	function triggerPowerAction(action: 'suspend' | 'reboot' | 'poweroff'): void {
 		if (lockController.isPreview) {
-			setTemporaryPowerNotice(`Preview mode: "${action}" is disabled`);
+			const label = action === 'suspend' ? 'Sleep' : action === 'reboot' ? 'Reboot' : 'Shut Down';
+			setTemporaryPowerNotice(`Preview mode: "${label}" is disabled`);
 			return;
 		}
 		if (!session) {
 			setTemporaryPowerNotice('Session power provider unavailable');
 			return;
 		}
+		// Sleep is non-destructive: execute immediately with a smooth blackout fade.
+		if (action === 'suspend') {
+			clearConfirmPower();
+			void lockController.suspendFromLock();
+			return;
+		}
 		if (confirmPower !== action) {
 			clearConfirmPower();
 			confirmPower = action;
+			const label = action === 'reboot' ? 'Reboot' : 'Shut Down';
 			if (activeWindowWidget) {
-				announce(activeWindowWidget, `Activate ${action} again to confirm`, 'high');
+				announce(activeWindowWidget, `Activate ${label} again to confirm`, 'high');
 			}
 			confirmPowerTimer = setTimeout(() => {
 				confirmPowerTimer = null;
@@ -247,8 +314,7 @@
 			return;
 		}
 		clearConfirmPower();
-		if (action === 'suspend') void session.suspend().catch(() => {});
-		else if (action === 'reboot') void session.reboot().catch(() => {});
+		if (action === 'reboot') void session.reboot().catch(() => {});
 		else if (action === 'poweroff') void session.powerOff().catch(() => {});
 	}
 
@@ -337,6 +403,8 @@
 		netTooltip={extProvider.netTooltip}
 		batIcon={extProvider.batIcon}
 		batPercent={extProvider.batPercent}
+		batTooltip={extProvider.batTooltip ?? ''}
+		sleeping={Boolean(extProvider.sleeping)}
 		a11yOpen={extProvider.a11yOpen}
 		onToggleA11y={() => extProvider.onToggleA11y()}
 		onCloseA11y={() => extProvider.onCloseA11y()}
@@ -435,7 +503,10 @@
 		{isTablet}
 		{dpmsPaused}
 		dpmsFading={lockController.dpmsFading}
+		sleeping={lockController.sleeping}
+		resumeSeq={lockController.resumeSeq}
 		onCancelDpms={() => lockController.cancelDpmsFade()}
+		onUserActivity={() => lockController.noteUserActivity()}
 		showClock={lockController.showClock}
 		showAvatar={lockController.showAvatar}
 		{displayName}
@@ -447,6 +518,7 @@
 		{netTooltip}
 		{batIcon}
 		batPercent={battery && battery.present ? battery.percent : null}
+		{batTooltip}
 		a11yOpen={lockController.a11yOpen}
 		onToggleA11y={() => (lockController.a11yOpen = !lockController.a11yOpen)}
 		onCloseA11y={() => (lockController.a11yOpen = false)}
@@ -478,6 +550,7 @@
 		{confirmPower}
 		{powerNotice}
 		onPowerAction={session || lockController.isPreview ? triggerPowerAction : undefined}
+		onScrimClick={() => clearConfirmPower()}
 		onEscape={handleEscape}
 		onWindowAttach={(win, mon, isFocused) => {
 			const unregister = lockController.registerWindow(win);

@@ -102,11 +102,14 @@ export interface AuthScreenMonitor {
 	readonly wallpaperPath: string;
 }
 
+export type AuthScreenHintZone = 'top-start' | 'top-end' | 'auth' | 'power';
+
 /** Shared frosted GPU glass context passed to `AuthScreen` snippet slots (`topStart`, `beforeCapsule`, `afterAuth`). */
 export interface AuthScreenGlassContext {
 	readonly stage: any;
 	readonly texture: any;
 	readonly monitorKey: string;
+	readonly setHint?: (zone: AuthScreenHintZone, text: string) => void;
 }
 
 export interface SelectBoxOption {

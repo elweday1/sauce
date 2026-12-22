@@ -125,6 +125,16 @@ export const lockModule: ModuleBehavior = {
 						description: 'Allow suspend, reboot, and power off actions from the lock screen',
 						icon: 'power_settings_new',
 						keywords: ['lock', 'power', 'suspend', 'reboot', 'shutdown', 'restart', 'power off', 'lock screen']
+					}),
+					owned.slider('lockDpmsTimeout', 30, {
+						label: 'Turn Off Display While Locked',
+						description: 'Seconds of inactivity on the lock screen before fading displays off (0 to disable)',
+						icon: 'desktop_access_disabled',
+						min: 0,
+						max: 300,
+						step: 5,
+						unit: 's',
+						keywords: ['lock', 'dpms', 'display off', 'screen off', 'timeout', 'idle', 'power']
 					})
 				]
 			}
