@@ -843,7 +843,7 @@
 	<window
 		class={['shell-ui-card-window', { 'tablet-mode': isTablet }]}
 		namespace="shell-capture-thumb"
-		layer="overlay"
+		layer="top"
 		anchor="bottom right"
 		layer-margin-bottom={cardMarginBottom}
 		layer-margin-right={cardMarginRight}

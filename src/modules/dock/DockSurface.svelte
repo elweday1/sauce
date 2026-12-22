@@ -3253,7 +3253,6 @@
 	{@const dockNeedsOverlay =
 		isOutputFullscreen(target.connector) &&
 		(dockStore.forceReveal ||
-			Boolean(focusedByMonitor[target.key]) ||
 			Boolean(menuOpenByMonitor[target.key]) ||
 			Boolean(stackOpenByMonitor[target.key]) ||
 			Boolean(openFolderByMonitor[target.key]))}

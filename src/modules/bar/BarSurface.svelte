@@ -1471,7 +1471,6 @@
 		isOutputFullscreen(entry.connector) &&
 		(barPopouts.hasAnyOpen(entry.key) ||
 			Boolean(overflowOpenByMonitor[entry.key]) ||
-			Boolean(focusedByMonitor[entry.key]) ||
 			barState.editMode)}
 	{@const isBarMounted = Boolean(
 		mountedByMonitor[entry.key] ?? (barPopouts.barVisible && (cfg.visibility === 'always' || revealed))

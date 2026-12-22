@@ -72,7 +72,7 @@
 		{@attach attachWindow}
 		class="devhud-window"
 		namespace="shell-dev-hud"
-		layer="overlay"
+		layer="top"
 		anchor="top right"
 		exclusivity="ignore"
 		keymode="none"

@@ -393,6 +393,7 @@
 	const visibleGroups = $derived(allGroups.slice(0, maxVisibleGroups));
 	const overflowGroups = $derived(allGroups.slice(maxVisibleGroups));
 	const overflowAlertCount = $derived(overflowGroups.reduce((sum, g) => sum + g.count, 0));
+	const hasCriticalPopup = $derived(displayedPopups.some((item) => item.urgency >= 2));
 	const overflowSummary = $derived.by(() => {
 		if (overflowGroups.length === 0) return '';
 		const names = overflowGroups.slice(0, 2).map((g) => g.appName);
@@ -1137,7 +1138,7 @@
 		{@attach attachOverlayWindow}
 		class={['shell-notif-popups-window', { 'tablet-mode': isTablet }]}
 		namespace="shell-notifications"
-		layer="overlay"
+		layer={hasCriticalPopup || hasReplyPopup ? 'overlay' : 'top'}
 		anchor="top right"
 		layer-margin-top={20}
 		layer-margin-right={0}
