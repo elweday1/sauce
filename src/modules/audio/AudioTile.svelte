@@ -1,18 +1,12 @@
 <script lang="ts">
 	/**
-	 * Uniform Audio Slider ControlTile (`src/modules/applets/audio/AudioTile.svelte`).
+	 * Uniform Audio Slider ControlTile (`src/modules/audio/AudioTile.svelte`).
 	 */
-	import { useConfigRev } from '#ui';
 	import type { AudioContract } from './deps.types.ts';
 	import type { ModuleContext } from '#host/types';
-	import { ControlTile, PillPopover, truncate } from '#ui';
+	import { ControlTile, truncate, useCapability, useConfigRev, type CapabilityHostLike } from '#ui';
 	import { audioVolumeIcon, getAudioContext, type AudioConfig } from './index.ts';
 	import AudioPanel from './AudioPanel.svelte';
-
-	interface PopoverLike {
-		popup?: () => void;
-		popdown?: () => void;
-	}
 
 	let {
 		ctx,
@@ -25,7 +19,7 @@
 		onOpenPanel
 	}: {
 		ctx?: ModuleContext<AudioConfig> | null;
-		host?: { registry?: { useOptional<T>(token: string): T | undefined } } | null;
+		host?: CapabilityHostLike | null;
 		config?: Partial<AudioConfig>;
 		span?: number;
 		rowSpan?: number;
@@ -35,9 +29,8 @@
 	} = $props();
 
 	const resolvedCtx = $derived(ctx ?? getAudioContext());
-	const audio = $derived<AudioContract | undefined>(
-		resolvedCtx?.useOptional<AudioContract>('audio') ?? host?.registry?.useOptional<AudioContract>('audio')
-	);
+	const audioCap = useCapability<AudioContract>(() => resolvedCtx, () => host, 'audio');
+	const audio = $derived(audioCap.value);
 	const externalExpand = $derived(onExpand ?? onOpenPanel);
 	const cfgRev = useConfigRev(() => resolvedCtx);
 	const wheelStep = $derived.by(() => {
@@ -46,72 +39,42 @@
 		return Number.isFinite(raw) && raw > 0 ? Math.max(1, Math.min(25, Math.round(raw))) : 5;
 	});
 
-	let localPopOpen = $state(false);
-	let popoverWidget: PopoverLike | null = null;
-
 	const icon = $derived(audio ? audioVolumeIcon(audio.volume, audio.muted) : 'volume_off');
 	const fullSinkName = $derived(audio?.defaultSink?.name ?? 'Audio Output');
-	const sinkLabel = $derived(
-		audio ? truncate(fullSinkName, span >= 6 ? 28 : 18) : 'Unavailable'
-	);
+	const sinkLabel = $derived(audio ? truncate(fullSinkName, span >= 6 ? 28 : 18) : 'Unavailable');
 	const isOverdrive = $derived(Boolean(audio && !audio.muted && audio.volume > 100));
-
-	function handleExpand() {
-		if (externalExpand) {
-			externalExpand();
-			return;
-		}
-		if (localPopOpen && popoverWidget) popoverWidget.popdown?.();
-		else localPopOpen = true;
-	}
-
-	function closePopover() {
-		if (popoverWidget?.popdown) popoverWidget.popdown();
-		else localPopOpen = false;
-	}
 </script>
 
 {#if audio}
-	<box hexpand vexpand>
-		{#if !externalExpand}
-			<PillPopover bind:open={localPopOpen} onbind={(w) => (popoverWidget = w)}>
-				<AudioPanel
-					ctx={resolvedCtx}
-					{host}
-					{config}
-					presentation="popover"
-					active={localPopOpen}
-					onClose={closePopover}
-				/>
-			</PillPopover>
-		{/if}
-
-		<ControlTile
-			{span}
-			{rowSpan}
-			{icon}
-			iconFilled={!audio.muted}
-			title={fullSinkName}
-			shortTitle={audio.muted ? 'Mute' : `${audio.volume}%`}
-			subtitle={sinkLabel}
-			active={!audio.muted}
-			expanded={expanded || localPopOpen}
-			actionTooltip={audio.muted ? 'Unmute Audio' : 'Mute Audio'}
-			tooltip={`Audio: ${audio.muted ? 'Muted' : `${audio.volume}%${isOverdrive ? ' (Overdrive)' : ''}`} · ${fullSinkName}${audio.monoAudio ? ' · Mono' : ''}`}
-			slider={{
-				value: audio.volume,
-				min: 0,
-				max: 150,
-				step: 1,
-				wheelStep,
-				stickyDetent: 100,
-				detentPullPx: 14,
-				muted: audio.muted,
-				valueLabel: audio.muted ? 'Muted' : `${audio.volume}%`,
-				oninput: (v) => void audio.setVolume(v)
-			}}
-			onAction={() => void audio.toggleMute()}
-			onExpand={handleExpand}
-		/>
-	</box>
+	<ControlTile
+		{span}
+		{rowSpan}
+		{icon}
+		iconFilled={!audio.muted}
+		title={fullSinkName}
+		shortTitle={audio.muted ? 'Mute' : `${audio.volume}%`}
+		subtitle={sinkLabel}
+		active={!audio.muted}
+		{expanded}
+		actionTooltip={audio.muted ? 'Unmute Audio' : 'Mute Audio'}
+		tooltip={`Audio: ${audio.muted ? 'Muted' : `${audio.volume}%${isOverdrive ? ' (Overdrive)' : ''}`} · ${fullSinkName}${audio.monoAudio ? ' · Mono' : ''}`}
+		slider={{
+			value: audio.volume,
+			min: 0,
+			max: 150,
+			step: 1,
+			wheelStep,
+			stickyDetent: 100,
+			detentPullPx: 14,
+			muted: audio.muted,
+			valueLabel: audio.muted ? 'Muted' : `${audio.volume}%`,
+			oninput: (v) => void audio.setVolume(v)
+		}}
+		onAction={() => void audio.toggleMute()}
+		onExpand={externalExpand}
+	>
+		{#snippet panel(close)}
+			<AudioPanel ctx={resolvedCtx} {host} {config} presentation="popover" active onClose={close} />
+		{/snippet}
+	</ControlTile>
 {/if}

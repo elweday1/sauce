@@ -1,16 +1,9 @@
 <script lang="ts">
 	import type { FocusModeId, NotificationsContract } from './deps.types.ts';
 	import { announce } from '#ui/a11y';
-	import { poll, setup } from '#ui/surface';
+	import { poll } from '#ui/surface';
 	import type { ModuleContext } from '#host';
-	import {
-		ContextMenu,
-		contextMenuTrigger,
-		MatIcon,
-		PillPopover,
-		type ContextMenuApi,
-		type ContextMenuItem
-	} from '#ui';
+	import { MatIcon, StatusPill, useCapability, type ContextMenuItem } from '#ui';
 	import {
 		applyFocusMode,
 		FOCUS_MODES,
@@ -40,28 +33,23 @@
 	} = $props();
 
 	const resolvedCtx = $derived(ctx ?? getFocusModeContext());
-	const notifications = $derived(
-		notificationsProp ?? resolvedCtx?.useOptional<NotificationsContract>('notifications') ?? null
-	);
-	const showWhenOff = $derived(
-		Boolean(config?.showPillWhenOff ?? resolvedCtx?.config?.showPillWhenOff)
-	);
+	const notifCap = useCapability<NotificationsContract>(() => resolvedCtx, null, 'notifications');
+	const notifications = $derived(notificationsProp ?? notifCap.value ?? null);
+	const showWhenOff = $derived(Boolean(config?.showPillWhenOff ?? resolvedCtx?.config?.showPillWhenOff));
 	const delegateOpen = $derived(onTogglePanel ?? onOpenPanel);
 
-	let ctxMenu: ContextMenuApi | null = null;
 	let pillWidget: any = null;
-	let popoverWidget: any = null;
 	let popoverOpen = $state(false);
 	let busy = $state(false);
 
 	const effectiveMode = $derived<FocusModeId>(
-		notifications
-			? notifications.focusMode !== 'none'
+		!notifications
+			? 'none'
+			: notifications.focusMode !== 'none'
 				? notifications.focusMode
 				: notifications.dnd
 					? 'dnd'
 					: 'none'
-			: 'none'
 	);
 	const isActive = $derived(effectiveMode !== 'none');
 	const activeDef = $derived(getFocusModeDef(effectiveMode));
@@ -72,16 +60,11 @@
 		paused: () => !isActive || !notifications?.dndUntilMs || notifications.dndUntilMs <= Date.now()
 	});
 	const remainingText = $derived(
-		isActive && notifications?.dndUntilMs
-			? formatFocusRemaining(notifications.dndUntilMs, clockTick.current)
-			: ''
+		isActive && notifications?.dndUntilMs ? formatFocusRemaining(notifications.dndUntilMs, clockTick.current) : ''
 	);
 
 	$effect(() => {
-		if (!isActive && !active && !showWhenOff && popoverOpen) {
-			popoverWidget?.popdown?.();
-			popoverOpen = false;
-		}
+		if (!isActive && !active && !showWhenOff && popoverOpen) popoverOpen = false;
 	});
 
 	async function quickSelect(mode: FocusModeId, preset: 'indefinite' | '1h' = 'indefinite') {
@@ -114,75 +97,43 @@
 		})),
 		...(isActive && notifications
 			? [
-					{ id: 'sep', label: '', separator: true },
+					{ id: 'sep', label: '', separator: true } satisfies ContextMenuItem,
 					{
 						id: 'fm-1h',
 						label: `Set ${activeDef.shortLabel} for 1 hour`,
 						icon: 'schedule',
 						disabled: busy,
 						action: () => void quickSelect(effectiveMode, '1h')
-					}
+					} satisfies ContextMenuItem
 				]
 			: [])
 	]);
-
-	function handleClick() {
-		if (delegateOpen) {
-			delegateOpen();
-			return;
-		}
-		if (popoverOpen) {
-			if (popoverWidget?.popdown) popoverWidget.popdown();
-			else popoverOpen = false;
-			return;
-		}
-		popoverOpen = true;
-	}
-
-	const attachPill = setup((w: any) => {
-		pillWidget = w;
-		return () => {
-			if (pillWidget === w) pillWidget = null;
-		};
-	});
 </script>
 
 {#if isVisible}
-	<button
-		{@attach attachPill}
-		class="shell-pill fm-pill"
-		class:icon-only={!showLabels}
-		class:active={isActive || active || popoverOpen}
-		valign="center"
-		focusable
-		aria-label={isActive
+	<StatusPill
+		bind:open={popoverOpen}
+		class={['fm-pill', { 'icon-only': !showLabels }]}
+		active={isActive || active}
+		ariaExpanded={active || popoverOpen}
+		ariaLabel={isActive
 			? `Focus Mode active: ${activeDef.label}${remainingText ? `, ${remainingText}` : ''}`
 			: 'Focus Mode off'}
-		aria-expanded={active || popoverOpen}
-		aria-haspopup={true}
 		tooltip={active || popoverOpen
-			? undefined
+			? ''
 			: isActive
 				? `Focus: ${activeDef.label}${remainingText ? ` (${remainingText})` : ''} · Right-click or long-press: Quick switch`
 				: notifications
 					? 'Focus Mode (Off) · Right-click or long-press: Quick switch'
 					: 'Focus Mode (Notifications unavailable)'}
-		onclick={handleClick}
-		{@attach contextMenuTrigger(() => ctxMenu)}
+		onOpenPanel={delegateOpen}
+		menuItems={ctxItems}
+		menuLabel="Switch focus mode"
+		onbind={(w) => (pillWidget = w)}
 	>
-		<ContextMenu items={ctxItems} label="Switch focus mode" onbind={(api) => (ctxMenu = api)} />
-
-		<PillPopover
-			bind:open={popoverOpen}
-			position="bottom"
-			onbind={(w) => (popoverWidget = w)}
-		>
-			<FocusModePanel
-				presentation="popover"
-				ctx={resolvedCtx ?? undefined}
-				{notifications}
-			/>
-		</PillPopover>
+		{#snippet popover()}
+			<FocusModePanel presentation="popover" ctx={resolvedCtx ?? undefined} {notifications} />
+		{/snippet}
 
 		<box spacing={5} valign="center" halign="center">
 			<MatIcon
@@ -198,5 +149,5 @@
 				{/if}
 			{/if}
 		</box>
-	</button>
+	</StatusPill>
 {/if}

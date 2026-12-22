@@ -1,13 +1,10 @@
 <script lang="ts">
 	/**
-	 * Uniform Wi-Fi Split ControlTile (`src/modules/applets/wifi/WifiTile.svelte`).
-	 *
-	 * - Split `ControlTile`: primary button toggles Wi-Fi radio; chevron expands `WifiPanel`.
-	 * - Works in Control Center, Dash, or standalone (mounts lazy popover if no `onExpand` provided).
+	 * Uniform Wi-Fi Split ControlTile (`src/modules/wifi/WifiTile.svelte`).
 	 */
 	import type { NetworkContract } from './deps.types.ts';
 	import type { ModuleContext } from '#host/types';
-	import { ControlTile, PillPopover, truncate } from '#ui';
+	import { ControlTile, truncate, useCapability, type CapabilityHostLike } from '#ui';
 	import { getWifiContext, wifiSignalIcon, type WifiConfig } from './index.ts';
 	import WifiPanel from './WifiPanel.svelte';
 
@@ -21,7 +18,7 @@
 		onOpenPanel
 	}: {
 		ctx?: ModuleContext<WifiConfig> | null;
-		host?: { registry?: { useOptional<T>(token: any): T | undefined } } | null;
+		host?: CapabilityHostLike | null;
 		config?: Partial<WifiConfig>;
 		span?: number;
 		expanded?: boolean;
@@ -30,14 +27,10 @@
 	} = $props();
 
 	const resolvedCtx = $derived(ctx ?? getWifiContext());
-	const network = $derived<NetworkContract | undefined>(
-		resolvedCtx?.useOptional<NetworkContract>('network') ?? host?.registry?.useOptional<NetworkContract>('network')
-	);
+	const networkCap = useCapability<NetworkContract>(() => resolvedCtx, () => host, 'network');
+	const network = $derived(networkCap.value);
 	const wifi = $derived(network?.wifi);
 	const externalExpand = $derived(onExpand ?? onOpenPanel);
-
-	let localPopOpen = $state(false);
-	let popoverWidget: any = null;
 
 	const isEthernet = $derived(network?.primaryKind === 'ethernet' && Boolean(network?.ethernet.connected));
 	const active = $derived(Boolean(wifi?.enabled && (wifi.connected || wifi.hotspot.active || !network?.airplaneMode)));
@@ -72,50 +65,25 @@
 		if (isEthernet) return 'Ethernet Connected';
 		return wifi.scanning ? 'Scanning…' : 'Not connected';
 	});
-
-	function handleExpand() {
-		if (externalExpand) {
-			externalExpand();
-			return;
-		}
-		if (localPopOpen && popoverWidget) popoverWidget.popdown?.();
-		else localPopOpen = true;
-	}
-
-	function closeLocalPopover() {
-		if (popoverWidget?.popdown) popoverWidget.popdown();
-		else localPopOpen = false;
-	}
 </script>
 
 {#if network && wifi}
-	<box hexpand vexpand>
-		{#if !externalExpand}
-			<PillPopover bind:open={localPopOpen} onbind={(w) => (popoverWidget = w)}>
-				<WifiPanel
-					ctx={resolvedCtx}
-					{host}
-					{config}
-					presentation="popover"
-					active={localPopOpen}
-					onClose={closeLocalPopover}
-				/>
-			</PillPopover>
-		{/if}
-
-		<ControlTile
-			{span}
-			{icon}
-			iconFilled={active}
-			title="Wi-Fi"
-			{shortTitle}
-			{subtitle}
-			{active}
-			expanded={expanded || localPopOpen}
-			actionTooltip={wifi.enabled ? 'Turn Off Wi-Fi' : 'Turn On Wi-Fi'}
-			tooltip={`Wi-Fi: ${subtitle}`}
-			onAction={() => void wifi.setEnabled(!wifi.enabled).catch(() => {})}
-			onExpand={handleExpand}
-		/>
-	</box>
+	<ControlTile
+		{span}
+		{icon}
+		iconFilled={active}
+		title="Wi-Fi"
+		{shortTitle}
+		{subtitle}
+		{active}
+		{expanded}
+		actionTooltip={wifi.enabled ? 'Turn Off Wi-Fi' : 'Turn On Wi-Fi'}
+		tooltip={`Wi-Fi: ${subtitle}`}
+		onAction={() => void wifi.setEnabled(!wifi.enabled).catch(() => {})}
+		onExpand={externalExpand}
+	>
+		{#snippet panel(close)}
+			<WifiPanel ctx={resolvedCtx} {host} {config} presentation="popover" active onClose={close} />
+		{/snippet}
+	</ControlTile>
 {/if}

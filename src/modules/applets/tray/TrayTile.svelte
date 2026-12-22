@@ -1,7 +1,7 @@
 <script lang="ts">
 	import type { TrayContract, TrayItemInfo } from './types.ts';
 	import type { ModuleContext } from '#host';
-	import { ControlTile } from '#ui';
+	import { ControlTile, useCapability } from '#ui';
 	import { getTrayContext, getTrayService, type TrayModuleConfig } from './index.ts';
 
 	let {
@@ -23,19 +23,14 @@
 	} = $props();
 
 	const resolvedCtx = $derived(ctx ?? getTrayContext());
-	const tray = $derived(
-		trayProp ?? resolvedCtx?.useOptional<TrayContract>('tray') ?? getTrayService() ?? null
-	);
+	const trayCap = useCapability<TrayContract>(() => resolvedCtx, null, 'tray');
+	const tray = $derived(trayProp ?? trayCap.value ?? getTrayService() ?? null);
 	const triggerExpand = $derived(onExpand ?? onexpand ?? onOpenPanel);
 
-	const items = $derived<TrayItemInfo[]>(
-		(tray?.items ?? []).filter((i) => i.visibility !== 'disabled')
+	const items = $derived<TrayItemInfo[]>((tray?.items ?? []).filter((i) => i.visibility !== 'disabled'));
+	const subtitle = $derived(
+		items.length === 0 ? 'No active icons' : items.length === 1 ? items[0].title || items[0].id : `${items.length} tray apps`
 	);
-	const subtitle = $derived.by(() => {
-		if (items.length === 0) return 'No active icons';
-		if (items.length === 1) return items[0].title || items[0].id;
-		return `${items.length} tray apps`;
-	});
 </script>
 
 <ControlTile

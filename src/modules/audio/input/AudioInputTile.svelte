@@ -1,19 +1,12 @@
 <script lang="ts">
 	/**
-	 * Uniform Microphone / Audio Input Slider ControlTile
-	 * (`src/modules/applets/audio-input/AudioInputTile.svelte`).
+	 * Uniform Microphone / Audio Input Slider ControlTile (`src/modules/audio/input/AudioInputTile.svelte`).
 	 */
 	import type { AudioContract } from './deps.types.ts';
 	import type { ModuleContext } from '#host';
-	import { ControlTile, PillPopover, truncate } from '#ui';
-	import { configRevision } from './index.ts';
-	import { getAudioInputContext, resolveMicStepPercent, type AudioInputConfig } from './index.ts';
+	import { ControlTile, truncate, useCapability, type CapabilityHostLike } from '#ui';
+	import { configRevision, getAudioInputContext, resolveMicStepPercent, type AudioInputConfig } from './index.ts';
 	import AudioInputPanel from './AudioInputPanel.svelte';
-
-	interface PopoverLike {
-		popup?: () => void;
-		popdown?: () => void;
-	}
 
 	let {
 		ctx,
@@ -27,7 +20,7 @@
 		onOpenPanel
 	}: {
 		ctx?: ModuleContext<AudioInputConfig> | null;
-		host?: { registry?: { useOptional<T>(token: string): T | undefined } } | null;
+		host?: CapabilityHostLike | null;
 		config?: Partial<AudioInputConfig>;
 		span?: number;
 		rowSpan?: number;
@@ -38,77 +31,45 @@
 	} = $props();
 
 	const resolvedCtx = $derived(ctx ?? getAudioInputContext());
-	const audio = $derived<AudioContract | undefined>(
-		resolvedCtx?.useOptional<AudioContract>('audio') ?? host?.registry?.useOptional<AudioContract>('audio')
-	);
+	const audioCap = useCapability<AudioContract>(() => resolvedCtx, () => host, 'audio');
+	const audio = $derived(audioCap.value);
 	const externalExpand = $derived(onExpand ?? onexpand ?? onOpenPanel);
 	const wheelStep = $derived.by(() => {
 		void configRevision();
 		return resolveMicStepPercent(config, resolvedCtx?.config);
 	});
-
-	let localPopOpen = $state(false);
-	let popoverWidget: PopoverLike | null = null;
-
-	const icon = $derived(audio?.micMuted ? 'mic_off' : 'mic');
 	const fullSourceName = $derived(audio?.defaultSource?.name ?? 'Default Microphone');
-	const sourceLabel = $derived(
-		audio ? truncate(audio.defaultSource?.name ?? 'Microphone', 18) : 'Unavailable'
-	);
-
-	function handleExpand() {
-		if (externalExpand) {
-			externalExpand();
-			return;
-		}
-		if (localPopOpen && popoverWidget) popoverWidget.popdown?.();
-		else localPopOpen = true;
-	}
-
-	function closePopover() {
-		if (popoverWidget?.popdown) popoverWidget.popdown();
-		else localPopOpen = false;
-	}
+	const sourceLabel = $derived(audio ? truncate(audio.defaultSource?.name ?? 'Microphone', 18) : 'Unavailable');
 </script>
 
 {#if audio}
-	<box hexpand vexpand>
-		{#if !externalExpand}
-			<PillPopover bind:open={localPopOpen} onbind={(w) => (popoverWidget = w)}>
-				<AudioInputPanel
-					ctx={resolvedCtx}
-					{host}
-					{config}
-					presentation="popover"
-					onClose={closePopover}
-				/>
-			</PillPopover>
-		{/if}
-
-		<ControlTile
-			{span}
-			{rowSpan}
-			{icon}
-			iconFilled={!audio.micMuted}
-			title="Microphone"
-			shortTitle={audio.micMuted ? 'Muted' : `${audio.micVolume}%`}
-			subtitle={sourceLabel}
-			active={!audio.micMuted}
-			expanded={expanded || localPopOpen}
-			actionTooltip={audio.micMuted ? 'Unmute Microphone' : 'Mute Microphone'}
-			tooltip={`Microphone: ${audio.micMuted ? 'Muted' : `${audio.micVolume}%`} · ${fullSourceName}${audio.noiseSuppression ? ' · Noise Suppression' : ''}`}
-			slider={{
-				value: audio.micVolume,
-				min: 0,
-				max: 100,
-				step: 1,
-				wheelStep,
-				muted: audio.micMuted,
-				valueLabel: audio.micMuted ? 'Muted' : `${audio.micVolume}%`,
-				oninput: (v) => void audio.setMicVolume(v)
-			}}
-			onAction={() => void audio.toggleMicMute()}
-			onExpand={handleExpand}
-		/>
-	</box>
+	<ControlTile
+		{span}
+		{rowSpan}
+		icon={audio.micMuted ? 'mic_off' : 'mic'}
+		iconFilled={!audio.micMuted}
+		title="Microphone"
+		shortTitle={audio.micMuted ? 'Muted' : `${audio.micVolume}%`}
+		subtitle={sourceLabel}
+		active={!audio.micMuted}
+		{expanded}
+		actionTooltip={audio.micMuted ? 'Unmute Microphone' : 'Mute Microphone'}
+		tooltip={`Microphone: ${audio.micMuted ? 'Muted' : `${audio.micVolume}%`} · ${fullSourceName}${audio.noiseSuppression ? ' · Noise Suppression' : ''}`}
+		slider={{
+			value: audio.micVolume,
+			min: 0,
+			max: 100,
+			step: 1,
+			wheelStep,
+			muted: audio.micMuted,
+			valueLabel: audio.micMuted ? 'Muted' : `${audio.micVolume}%`,
+			oninput: (v) => void audio.setMicVolume(v)
+		}}
+		onAction={() => void audio.toggleMicMute()}
+		onExpand={externalExpand}
+	>
+		{#snippet panel(close)}
+			<AudioInputPanel ctx={resolvedCtx} {host} {config} presentation="popover" onClose={close} />
+		{/snippet}
+	</ControlTile>
 {/if}

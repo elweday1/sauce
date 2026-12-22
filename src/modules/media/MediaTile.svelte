@@ -4,7 +4,15 @@
 	 */
 	import type { MediaContract } from './deps.types.ts';
 	import type { ModuleContext } from '#host/types';
-	import { ControlTile, PillPopover, CoverImage, MatIcon, truncate } from '#ui';
+	import {
+		ControlTile,
+		CoverImage,
+		MatIcon,
+		PillPopover,
+		truncate,
+		useCapability,
+		type CapabilityHostLike
+	} from '#ui';
 	import { getMediaContext, type MediaConfig } from './index.ts';
 	import { normalizeTrackQuery } from './lyrics.ts';
 	import MediaPanel from './MediaPanel.svelte';
@@ -20,7 +28,7 @@
 		onOpenPanel
 	}: {
 		ctx?: ModuleContext<MediaConfig> | null;
-		host?: { registry?: { useOptional<T>(token: any): T | undefined } } | null;
+		host?: CapabilityHostLike | null;
 		config?: Partial<MediaConfig>;
 		span?: number;
 		rowSpan?: number;
@@ -30,9 +38,8 @@
 	} = $props();
 
 	const resolvedCtx = $derived(ctx ?? getMediaContext());
-	const media = $derived<MediaContract | undefined>(
-		resolvedCtx?.useOptional<MediaContract>('media') ?? host?.registry?.useOptional<MediaContract>('media')
-	);
+	const mediaCap = useCapability<MediaContract>(() => resolvedCtx, () => host, 'media');
+	const media = $derived(mediaCap.value);
 	const externalExpand = $derived(onExpand ?? onOpenPanel);
 
 	let localPopOpen = $state(false);
@@ -65,42 +72,32 @@
 				)
 			: 'Nothing playing'
 	);
-	const playerIdentity = $derived(
-		truncate(media?.activePlayer?.identity || 'Media Player', 14)
-	);
+	const playerIdentity = $derived(truncate(media?.activePlayer?.identity || 'Media Player', 14));
 
-	function handleExpand() {
-		if (externalExpand) {
-			externalExpand();
-			return;
-		}
-		if (localPopOpen && popoverWidget) popoverWidget.popdown?.();
+	const closePopover = () => (popoverWidget?.popdown ? popoverWidget.popdown() : (localPopOpen = false));
+	function handle2DExpand() {
+		if (externalExpand) externalExpand();
+		else if (localPopOpen && popoverWidget) popoverWidget.popdown?.();
 		else localPopOpen = true;
-	}
-
-	function closePopover() {
-		if (popoverWidget?.popdown) popoverWidget.popdown();
-		else localPopOpen = false;
 	}
 </script>
 
-{#if media}
-	<box hexpand vexpand>
-		{#if !externalExpand}
-			<PillPopover bind:open={localPopOpen} class="media-popover media-applet-popover" onbind={(w) => (popoverWidget = w)}>
-				<MediaPanel
-					ctx={resolvedCtx}
-					{host}
-					{config}
-					presentation="popover"
-					active={localPopOpen}
-					onClose={closePopover}
-				/>
-			</PillPopover>
-		{/if}
+{#snippet mediaPanel(close: () => void)}
+	<MediaPanel ctx={resolvedCtx} {host} {config} presentation="popover" active onClose={close} />
+{/snippet}
 
-		{#if is2D}
-			<!-- 2D Square / Wide Media Player Tile (rowSpan >= 2, span >= 4) -->
+{#if media}
+	{#if is2D}
+		{@const pad = isCompactSquare ? 7 : 10}
+		{@const navSz = isCompactSquare ? 24 : 28}
+		{@const playSz = isCompactSquare ? 26 : 30}
+		<box hexpand vexpand>
+			{#if !externalExpand}
+				<PillPopover bind:open={localPopOpen} class="media-popover media-applet-popover" onbind={(w) => (popoverWidget = w)}>
+					{@render mediaPanel(closePopover)}
+				</PillPopover>
+			{/if}
+
 			<overlay
 				class="tile media-tile-2d"
 				class:has-art={hasArt}
@@ -127,7 +124,6 @@
 					</box>
 				{/if}
 
-				<!-- Full-card clickable backdrop opens Media subpage / popover -->
 				<button
 					type="overlay"
 					class="media-tile-2d-backdrop"
@@ -138,10 +134,9 @@
 					cursor="pointer"
 					aria-expanded={expanded || localPopOpen}
 					aria-label={`${title} — open media player`}
-					onclick={handleExpand}
+					onclick={handle2DExpand}
 				/>
 
-				<!-- Top overlay strip: player identity (omitted on compact 2×2) + expand chevron -->
 				<box
 					type="overlay"
 					hexpand
@@ -157,9 +152,7 @@
 					{#if !isCompactSquare}
 						<box class="media-tile-2d-badge" class:on-art={hasArt} spacing={5} valign="center">
 							<MatIcon name="music_note" size={12} filled={Boolean(media.playing)} />
-							<label class="media-tile-2d-source" ellipsize="end" max-width-chars={14}>
-								{playerIdentity}
-							</label>
+							<label class="media-tile-2d-source" ellipsize="end" max-width-chars={14}>{playerIdentity}</label>
 						</box>
 					{/if}
 					<box hexpand />
@@ -168,38 +161,23 @@
 					</box>
 				</box>
 
-				<!-- Centered bottom overlay: track metadata + transport controls -->
 				<box
 					type="overlay"
 					orientation="vertical"
 					hexpand
 					vexpand={false}
 					valign="end"
-					margin-bottom={isCompactSquare ? 7 : 10}
-					margin-start={isCompactSquare ? 7 : 10}
-					margin-end={isCompactSquare ? 7 : 10}
+					margin-bottom={pad}
+					margin-start={pad}
+					margin-end={pad}
 					spacing={isCompactSquare ? 4 : 6}
 					can-target={false}
 				>
 					<box orientation="vertical" spacing={1} hexpand halign="fill" can-target={false}>
-						<label
-							xalign={0.5}
-							halign="center"
-							class="media-tile-2d-title"
-							class:on-art={hasArt}
-							ellipsize="end"
-							width-chars={1}
-						>
+						<label xalign={0.5} halign="center" class="media-tile-2d-title" class:on-art={hasArt} ellipsize="end" width-chars={1}>
 							{title}
 						</label>
-						<label
-							xalign={0.5}
-							halign="center"
-							class="media-tile-2d-artist"
-							class:on-art={hasArt}
-							ellipsize="end"
-							width-chars={1}
-						>
+						<label xalign={0.5} halign="center" class="media-tile-2d-artist" class:on-art={hasArt} ellipsize="end" width-chars={1}>
 							{subtitle}
 						</label>
 					</box>
@@ -207,8 +185,8 @@
 						<button
 							class="media-tile-2d-btn"
 							class:on-art={hasArt}
-							width-request={isCompactSquare ? 24 : 28}
-							height-request={isCompactSquare ? 24 : 28}
+							width-request={navSz}
+							height-request={navSz}
 							focusable
 							sensitive={Boolean(isActive && media.canPrev)}
 							aria-label="Previous track"
@@ -220,8 +198,8 @@
 						<button
 							class="media-tile-2d-play"
 							class:on={Boolean(isActive && media.playing)}
-							width-request={isCompactSquare ? 26 : 30}
-							height-request={isCompactSquare ? 26 : 30}
+							width-request={playSz}
+							height-request={playSz}
 							focusable
 							sensitive={isActive}
 							aria-label={media.playing ? 'Pause playback' : 'Play playback'}
@@ -233,8 +211,8 @@
 						<button
 							class="media-tile-2d-btn"
 							class:on-art={hasArt}
-							width-request={isCompactSquare ? 24 : 28}
-							height-request={isCompactSquare ? 24 : 28}
+							width-request={navSz}
+							height-request={navSz}
 							focusable
 							sensitive={Boolean(isActive && media.canNext)}
 							aria-label="Next track"
@@ -246,22 +224,24 @@
 					</box>
 				</box>
 			</overlay>
-		{:else}
-			<ControlTile
-				{span}
-				{rowSpan}
-				icon={isActive ? (media.playing ? 'pause' : 'play_arrow') : 'music_note'}
-				iconFilled={Boolean(media.playing)}
-				{title}
-				shortTitle={media.playing ? 'Playing' : 'Media'}
-				{subtitle}
-				active={Boolean(isActive && media.playing)}
-				expanded={expanded || localPopOpen}
-				actionTooltip={media.playing ? 'Pause Playback' : 'Play Media'}
-				tooltip={`${title} · ${subtitle}`}
-				onAction={isActive ? () => void media.playPause() : undefined}
-				onExpand={handleExpand}
-			/>
-		{/if}
-	</box>
+		</box>
+	{:else}
+		<ControlTile
+			{span}
+			{rowSpan}
+			icon={isActive ? (media.playing ? 'pause' : 'play_arrow') : 'music_note'}
+			iconFilled={Boolean(media.playing)}
+			{title}
+			shortTitle={media.playing ? 'Playing' : 'Media'}
+			{subtitle}
+			active={Boolean(isActive && media.playing)}
+			{expanded}
+			actionTooltip={media.playing ? 'Pause Playback' : 'Play Media'}
+			tooltip={`${title} · ${subtitle}`}
+			popoverClass="media-popover media-applet-popover"
+			onAction={isActive ? () => void media.playPause() : undefined}
+			onExpand={externalExpand}
+			panel={mediaPanel}
+		/>
+	{/if}
 {/if}

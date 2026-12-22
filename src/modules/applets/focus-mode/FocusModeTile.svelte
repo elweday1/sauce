@@ -2,7 +2,7 @@
 	import type { FocusModeId, NotificationsContract } from './deps.types.ts';
 	import { poll } from '#ui/surface';
 	import type { ModuleContext } from '#host';
-	import { ControlTile } from '#ui';
+	import { ControlTile, useCapability } from '#ui';
 	import {
 		applyFocusMode,
 		formatFocusRemaining,
@@ -32,22 +32,19 @@
 	} = $props();
 
 	const resolvedCtx = $derived(ctx ?? getFocusModeContext());
-	const notifications = $derived(
-		notificationsProp ?? resolvedCtx?.useOptional<NotificationsContract>('notifications') ?? null
-	);
+	const notifCap = useCapability<NotificationsContract>(() => resolvedCtx, null, 'notifications');
+	const notifications = $derived(notificationsProp ?? notifCap.value ?? null);
 	const triggerExpand = $derived(onExpand ?? onexpand ?? onOpenPanel);
-	const defaultMode = $derived<FocusModeId>(
-		config?.defaultMode ?? resolvedCtx?.config?.defaultMode ?? 'dnd'
-	);
+	const defaultMode = $derived<FocusModeId>(config?.defaultMode ?? resolvedCtx?.config?.defaultMode ?? 'dnd');
 
 	const effectiveMode = $derived<FocusModeId>(
-		notifications
-			? notifications.focusMode !== 'none'
+		!notifications
+			? 'none'
+			: notifications.focusMode !== 'none'
 				? notifications.focusMode
 				: notifications.dnd
 					? 'dnd'
 					: 'none'
-			: 'none'
 	);
 	const isActive = $derived(effectiveMode !== 'none');
 	const activeDef = $derived(getFocusModeDef(effectiveMode));
@@ -56,11 +53,8 @@
 		paused: () => !isActive || !notifications?.dndUntilMs || notifications.dndUntilMs <= Date.now()
 	});
 	const remaining = $derived(
-		isActive && notifications?.dndUntilMs
-			? formatFocusRemaining(notifications.dndUntilMs, clockTick.current)
-			: ''
+		isActive && notifications?.dndUntilMs ? formatFocusRemaining(notifications.dndUntilMs, clockTick.current) : ''
 	);
-
 	const subtitle = $derived(
 		!notifications
 			? 'Unavailable'
@@ -72,13 +66,11 @@
 	);
 
 	let busy = false;
-
 	async function handleQuickToggle() {
 		if (!notifications || busy) return;
 		busy = true;
 		try {
-			const next: FocusModeId = isActive ? 'none' : defaultMode;
-			await applyFocusMode(notifications, next, 'indefinite', resolvedCtx);
+			await applyFocusMode(notifications, isActive ? 'none' : defaultMode, 'indefinite', resolvedCtx);
 		} catch {
 			// Ignore transient notification daemon errors on quick-toggle tile
 		} finally {

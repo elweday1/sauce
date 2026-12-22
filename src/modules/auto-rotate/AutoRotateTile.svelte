@@ -1,14 +1,18 @@
 <script lang="ts">
 	/**
-	 * Uniform Auto-Rotate Quick-Toggle ControlTile
-	 * (`src/modules/auto-rotate/AutoRotateTile.svelte`).
-	 *
-	 * - Rendered only when `inputMode.hasAccelerometer` is true.
+	 * Uniform Auto-Rotate Quick-Toggle ControlTile (`src/modules/auto-rotate/AutoRotateTile.svelte`).
 	 */
 	import type { DeviceOrientation, InputModeContract } from './deps.types.ts';
 	import type { ModuleContext } from '#host';
-	import { ControlTile } from '#ui';
+	import { ControlTile, useCapability, type CapabilityHostLike } from '#ui';
 	import { getAutoRotateContext, type AutoRotateTileConfig } from './index.ts';
+
+	const ORIENTATION_LABELS: Record<DeviceOrientation, string> = {
+		'left-up': 'Left Up',
+		'right-up': 'Right Up',
+		'bottom-up': 'Inverted',
+		normal: 'Normal'
+	};
 
 	let {
 		ctx,
@@ -17,35 +21,16 @@
 		expanded = false
 	}: {
 		ctx?: ModuleContext<AutoRotateTileConfig> | null;
-		host?: { registry?: { useOptional<T>(token: string): T | undefined } } | null;
+		host?: CapabilityHostLike | null;
 		config?: Partial<AutoRotateTileConfig>;
 		span?: number;
 		expanded?: boolean;
 	} = $props();
 
 	const resolvedCtx = $derived(ctx ?? getAutoRotateContext());
-	const inputMode = $derived<InputModeContract | undefined>(
-		resolvedCtx?.useOptional<InputModeContract>('input-mode') ??
-			host?.registry?.useOptional<InputModeContract>('input-mode')
-	);
-
-	function formatOrientation(orient: DeviceOrientation): string {
-		switch (orient) {
-			case 'left-up':
-				return 'Left Up';
-			case 'right-up':
-				return 'Right Up';
-			case 'bottom-up':
-				return 'Inverted';
-			case 'normal':
-			default:
-				return 'Normal';
-		}
-	}
-
-	const orientationLabel = $derived(
-		inputMode ? formatOrientation(inputMode.orientation) : 'Normal'
-	);
+	const inputModeCap = useCapability<InputModeContract>(() => resolvedCtx, () => host, 'input-mode');
+	const inputMode = $derived(inputModeCap.value);
+	const orientationLabel = $derived(inputMode ? (ORIENTATION_LABELS[inputMode.orientation] ?? 'Normal') : 'Normal');
 </script>
 
 {#if inputMode?.hasAccelerometer}
@@ -62,9 +47,7 @@
 			? `Auto-Rotate: On (${orientationLabel}) · Right-click for Displays`
 			: 'Auto-Rotate: Locked · Click to enable · Right-click for Displays'}
 		actionTooltip={inputMode.autoRotate ? 'Lock screen rotation' : 'Enable automatic screen rotation'}
-		onAction={inputMode.setAutoRotate
-			? () => void inputMode.setAutoRotate?.(!inputMode.autoRotate)
-			: undefined}
+		onAction={inputMode.setAutoRotate ? () => void inputMode.setAutoRotate?.(!inputMode.autoRotate) : undefined}
 		onExpand={() => resolvedCtx?.emit('cc:subpage', 'displays')}
 	/>
 {/if}

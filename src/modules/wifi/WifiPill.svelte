@@ -1,30 +1,20 @@
 <script lang="ts">
 	/**
-	 * Uniform Wi-Fi Bar Pill (`src/modules/applets/wifi/WifiPill.svelte`).
-	 *
-	 * - Semantic `<button>` pill with signal icon, optional SSID, metered & captive-portal badges.
-	 * - Lazy `ContextMenu` + touch `longPress` & right-click via `contextMenuTrigger`.
-	 * - Works directly in Bar (opens lazy popover hosting `WifiPanel`) or delegates via `onOpenPanel`.
+	 * Uniform Wi-Fi Bar Pill (`src/modules/wifi/WifiPill.svelte`).
 	 */
-	import { useConfigRev } from '#ui';
 	import type { NetworkContract } from './deps.types.ts';
 	import { clipboard } from '#sys/desktop';
 	import type { ModuleContext } from '#host/types';
 	import {
-		ContextMenu,
-		contextMenuTrigger,
 		MatIcon,
-		PillPopover,
+		StatusPill,
 		truncate,
-		type ContextMenuApi,
+		useCapability,
+		useConfigRev,
+		type CapabilityHostLike,
 		type ContextMenuItem
 	} from '#ui';
-	import {
-		getWifiContext,
-		launchCaptivePortal,
-		wifiSignalIcon,
-		type WifiConfig
-	} from './index.ts';
+	import { getWifiContext, launchCaptivePortal, wifiSignalIcon, type WifiConfig } from './index.ts';
 	import WifiPanel from './WifiPanel.svelte';
 
 	let {
@@ -34,7 +24,7 @@
 		onOpenPanel
 	}: {
 		ctx?: ModuleContext<WifiConfig> | null;
-		host?: { registry?: { useOptional<T>(token: any): T | undefined } } | null;
+		host?: CapabilityHostLike | null;
 		config?: Partial<WifiConfig>;
 		onOpenPanel?: () => void;
 	} = $props();
@@ -43,22 +33,18 @@
 	const cfgRev = useConfigRev(() => resolvedCtx);
 	const mergedConfig = $derived.by<WifiConfig>(() => {
 		void cfgRev.value;
-		return {
-			showSsid: true,
-			...(resolvedCtx?.config ?? {}),
-			...(config ?? {})
-		};
+		return { showSsid: true, ...(resolvedCtx?.config ?? {}), ...(config ?? {}) };
 	});
-	const network = $derived<NetworkContract | undefined>(
-		resolvedCtx?.useOptional<NetworkContract>('network') ?? host?.registry?.useOptional<NetworkContract>('network')
-	);
+	const networkCap = useCapability<NetworkContract>(() => resolvedCtx, () => host, 'network');
+	const network = $derived(networkCap.value);
 
 	let popOpen = $state(false);
-	let popoverWidget: any = null;
-	let ctxMenu: ContextMenuApi | null = null;
-
 	const wifi = $derived(network?.wifi);
 	const isEthernet = $derived(network?.primaryKind === 'ethernet' && Boolean(network?.ethernet.connected));
+	const isConnected = $derived(Boolean(wifi?.connected || isEthernet || wifi?.hotspot.active));
+	const isMetered = $derived(Boolean(wifi?.metered || (isEthernet && network?.ethernet.metered)));
+	const hasPortal = $derived(Boolean(wifi?.captivePortal));
+
 	const iconName = $derived.by(() => {
 		if (!network || !wifi) return 'wifi_off';
 		if (network.airplaneMode) return 'airplanemode_active';
@@ -73,38 +59,21 @@
 		if (isEthernet) return 'Wired';
 		if (wifi.hotspot.active) return wifi.hotspot.ssid || 'Hotspot';
 		if (!wifi.enabled) return 'Off';
-		if (wifi.connected) return truncate(wifi.ssid || 'Wi-Fi', 14);
-		return 'Wi-Fi';
+		return wifi.connected ? truncate(wifi.ssid || 'Wi-Fi', 14) : 'Wi-Fi';
 	});
-
-	const isMetered = $derived(Boolean(wifi?.metered || (isEthernet && network?.ethernet.metered)));
-	const hasPortal = $derived(Boolean(wifi?.captivePortal));
 
 	const ariaSummary = $derived.by(() => {
 		if (!network || !wifi) return 'Wi-Fi unavailable';
 		if (network.airplaneMode) return 'Airplane mode active';
 		if (isEthernet) {
-			return [
-				'Ethernet connected',
-				network.ethernet.speedMbps > 0 ? `${network.ethernet.speedMbps} Mbps` : '',
-				network.ethernet.ipAddress
-			]
+			return ['Ethernet connected', network.ethernet.speedMbps > 0 ? `${network.ethernet.speedMbps} Mbps` : '', network.ethernet.ipAddress]
 				.filter(Boolean)
 				.join(' · ');
 		}
-		if (wifi.hotspot.active) {
-			return `Hotspot active${wifi.hotspot.ssid ? ` · ${wifi.hotspot.ssid}` : ''}`;
-		}
+		if (wifi.hotspot.active) return `Hotspot active${wifi.hotspot.ssid ? ` · ${wifi.hotspot.ssid}` : ''}`;
 		if (!wifi.enabled) return 'Wi-Fi off';
 		if (wifi.connected) {
-			return [
-				wifi.ssid || 'Wi-Fi',
-				`${wifi.signal}%`,
-				wifi.band,
-				wifi.ipAddress,
-				hasPortal ? 'Sign in required' : '',
-				isMetered ? 'Metered' : ''
-			]
+			return [wifi.ssid || 'Wi-Fi', `${wifi.signal}%`, wifi.band, wifi.ipAddress, hasPortal ? 'Sign in required' : '', isMetered ? 'Metered' : '']
 				.filter(Boolean)
 				.join(' · ');
 		}
@@ -187,61 +156,30 @@
 				: [])
 		];
 	});
-
-	function handleClick() {
-		if (onOpenPanel) {
-			onOpenPanel();
-			return;
-		}
-		if (popOpen && popoverWidget) {
-			popoverWidget.popdown?.();
-		} else {
-			popOpen = true;
-		}
-	}
-
-	function closePopover() {
-		if (popoverWidget?.popdown) popoverWidget.popdown();
-		else popOpen = false;
-	}
 </script>
 
 {#if network && wifi}
-	<button
-		class="shell-pill wifi-pill"
-		class:active={wifi.connected || isEthernet || wifi.hotspot.active}
-		class:warn={hasPortal}
-		valign="center"
-		focusable
-		aria-label={ariaSummary}
-		aria-expanded={popOpen}
-		aria-haspopup={true}
+	<StatusPill
+		bind:open={popOpen}
+		class="wifi-pill"
+		active={isConnected}
+		warn={hasPortal}
+		ariaExpanded={popOpen}
+		ariaLabel={ariaSummary}
 		tooltip={ariaSummary}
-		{@attach contextMenuTrigger(() => ctxMenu)}
-		onclick={handleClick}
+		{onOpenPanel}
+		menuItems={ctxItems}
+		menuLabel="Wi-Fi quick actions"
 	>
-		<ContextMenu label="Wi-Fi quick actions" items={ctxItems} onbind={(api) => (ctxMenu = api)} />
-
-		<PillPopover bind:open={popOpen} onbind={(w) => (popoverWidget = w)}>
-			<WifiPanel
-				ctx={resolvedCtx}
-				{host}
-				{config}
-				presentation="popover"
-				active={popOpen}
-				onClose={closePopover}
-			/>
-		</PillPopover>
+		{#snippet popover(close)}
+			<WifiPanel ctx={resolvedCtx} {host} {config} presentation="popover" active onClose={close} />
+		{/snippet}
 
 		<box spacing={5} valign="center">
 			<MatIcon
 				name={iconName}
 				size={15}
-				class={hasPortal
-					? 'shell-warn-icon'
-					: wifi.connected || isEthernet || wifi.hotspot.active
-						? 'shell-primary-icon'
-						: 'shell-muted'}
+				class={hasPortal ? 'shell-warn-icon' : isConnected ? 'shell-primary-icon' : 'shell-muted'}
 			/>
 			{#if mergedConfig.showSsid && pillLabel}
 				<label class="wifi-pill-ssid" ellipsize="end" max-width-chars={14}>{pillLabel}</label>
@@ -258,5 +196,5 @@
 				</box>
 			{/if}
 		</box>
-	</button>
+	</StatusPill>
 {/if}

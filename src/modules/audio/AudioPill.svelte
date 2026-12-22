@@ -1,35 +1,20 @@
 <script lang="ts">
 	/**
-	 * Uniform Audio Bar Pill (`src/modules/applets/audio/AudioPill.svelte`).
-	 *
-	 * - Semantic `<button>` pill showing volume icon, percentage, overdrive/mono indicators.
-	 * - Scroll wheel adjusts volume, middle-click toggles mute, click opens `AudioPanel`,
-	 *   right-click / touch `longPress` opens lazy `ContextMenu`.
+	 * Uniform Audio Bar Pill (`src/modules/audio/AudioPill.svelte`).
 	 */
-	import { useConfigRev } from '#ui';
 	import type { AudioContract } from './deps.types.ts';
 	import type { ModuleContext } from '#host/types';
 	import {
-		ContextMenu,
-		contextMenuTrigger,
 		MatIcon,
-		PillPopover,
+		StatusPill,
 		truncate,
-		type ContextMenuApi,
+		useCapability,
+		useConfigRev,
+		type CapabilityHostLike,
 		type ContextMenuItem
 	} from '#ui';
-	import {
-		audioVolumeIcon,
-		getAudioContext,
-		resolveEndpointIcon,
-		type AudioConfig
-	} from './index.ts';
+	import { audioVolumeIcon, getAudioContext, resolveEndpointIcon, type AudioConfig } from './index.ts';
 	import AudioPanel from './AudioPanel.svelte';
-
-	interface PopoverLike {
-		popup?: () => void;
-		popdown?: () => void;
-	}
 
 	let {
 		ctx,
@@ -38,7 +23,7 @@
 		onOpenPanel
 	}: {
 		ctx?: ModuleContext<AudioConfig> | null;
-		host?: { registry?: { useOptional<T>(token: string): T | undefined } } | null;
+		host?: CapabilityHostLike | null;
 		config?: Partial<AudioConfig>;
 		onOpenPanel?: () => void;
 	} = $props();
@@ -47,21 +32,12 @@
 	const cfgRev = useConfigRev(() => resolvedCtx);
 	const mergedConfig = $derived.by<AudioConfig>(() => {
 		void cfgRev.value;
-		return {
-			stepPercent: 5,
-			showPercent: true,
-			...(resolvedCtx?.config ?? {}),
-			...(config ?? {})
-		};
+		return { stepPercent: 5, showPercent: true, ...(resolvedCtx?.config ?? {}), ...(config ?? {}) };
 	});
-	const audio = $derived<AudioContract | undefined>(
-		resolvedCtx?.useOptional<AudioContract>('audio') ?? host?.registry?.useOptional<AudioContract>('audio')
-	);
+	const audioCap = useCapability<AudioContract>(() => resolvedCtx, () => host, 'audio');
+	const audio = $derived(audioCap.value);
 
 	let popOpen = $state(false);
-	let popoverWidget: PopoverLike | null = null;
-	let ctxMenu: ContextMenuApi | null = null;
-
 	const iconName = $derived(audio ? audioVolumeIcon(audio.volume, audio.muted) : 'volume_off');
 	const isOverdrive = $derived(Boolean(audio && !audio.muted && audio.volume > 100));
 	const step = $derived(mergedConfig.stepPercent ?? 5);
@@ -134,56 +110,29 @@
 				: [])
 		];
 	});
-
-	function handleClick() {
-		if (onOpenPanel) {
-			onOpenPanel();
-			return;
-		}
-		if (popOpen && popoverWidget) popoverWidget.popdown?.();
-		else popOpen = true;
-	}
-
-	function closePopover() {
-		if (popoverWidget?.popdown) popoverWidget.popdown();
-		else popOpen = false;
-	}
 </script>
 
 {#if audio}
-	<button
-		class="shell-pill audio-pill"
-		class:warn={isOverdrive}
-		class:muted={audio.muted}
-		class:active={popOpen}
-		valign="center"
-		focusable
-		aria-label={ariaLabel}
-		aria-expanded={popOpen}
-		aria-haspopup={true}
+	<StatusPill
+		bind:open={popOpen}
+		class="audio-pill"
+		warn={isOverdrive}
+		muted={audio.muted}
+		ariaExpanded={popOpen}
+		{ariaLabel}
 		tooltip={`${ariaLabel} · Scroll: Volume · Middle-click: Mute`}
-		onmiddleclick={() => {
-			if (audio) void audio.toggleMute();
-		}}
-		{@attach contextMenuTrigger(() => ctxMenu)}
-		onclick={handleClick}
-		onscroll={({ dy }: { dy: number }) => {
+		{onOpenPanel}
+		onmiddleclick={() => void audio.toggleMute()}
+		onscroll={({ dy }) => {
 			if (dy < 0) void audio.adjustVolume(step);
 			else if (dy > 0) void audio.adjustVolume(-step);
 		}}
+		menuItems={ctxItems}
+		menuLabel="Audio quick actions"
 	>
-		<ContextMenu label="Audio quick actions" items={ctxItems} onbind={(api) => (ctxMenu = api)} />
-
-		<PillPopover bind:open={popOpen} onbind={(w) => (popoverWidget = w)}>
-			<AudioPanel
-				ctx={resolvedCtx}
-				{host}
-				{config}
-				presentation="popover"
-				active={popOpen}
-				onClose={closePopover}
-			/>
-		</PillPopover>
+		{#snippet popover(close)}
+			<AudioPanel ctx={resolvedCtx} {host} {config} presentation="popover" active onClose={close} />
+		{/snippet}
 
 		<box spacing={4} valign="center">
 			<MatIcon
@@ -203,5 +152,5 @@
 				<label class="shell-badge audio-mono-tag">M</label>
 			{/if}
 		</box>
-	</button>
+	</StatusPill>
 {/if}

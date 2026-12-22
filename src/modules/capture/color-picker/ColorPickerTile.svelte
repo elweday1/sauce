@@ -1,9 +1,8 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
-	import type { CompositorContract } from './deps.types.ts';
-	import type { PortalContract } from './deps.types.ts';
+	import type { CompositorContract, PortalContract } from './deps.types.ts';
 	import type { ModuleContext } from '#host';
-	import { ControlTile } from '#ui';
+	import { ControlTile, useCapability } from '#ui';
 	import {
 		getColorPickerContext,
 		getColorPickerStore,
@@ -35,8 +34,10 @@
 	} = $props();
 
 	const resolvedCtx = $derived(ctx ?? getColorPickerContext());
-	const portal = $derived(portalProp ?? resolvedCtx?.useOptional<PortalContract>('portal') ?? null);
-	const compositor = $derived(compositorProp ?? resolvedCtx?.useOptional<CompositorContract>('compositor') ?? null);
+	const portalCap = useCapability<PortalContract>(() => resolvedCtx, null, 'portal');
+	const compCap = useCapability<CompositorContract>(() => resolvedCtx, null, 'compositor');
+	const portal = $derived(portalProp ?? portalCap.value ?? null);
+	const compositor = $derived(compositorProp ?? compCap.value ?? null);
 	const triggerExpand = $derived(onExpand ?? onexpand ?? onOpenPanel);
 	const effectiveConfig = $derived(config ?? resolvedCtx?.config ?? {});
 
@@ -46,7 +47,6 @@
 
 	let picking = $state(false);
 	let destroyed = false;
-
 	onDestroy(() => {
 		destroyed = true;
 	});

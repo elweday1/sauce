@@ -55,17 +55,12 @@
 <script lang="ts">
 	/**
 	 * Dash & Clock Bar Pill (`src/modules/dash/DashPill.svelte`).
-	 *
-	 * - Shared minute-aligned clock timer across monitors (0.017 Hz idle) when
-	 *   `showSeconds` is false and neither timer nor stopwatch is running; steps to 1 Hz when active.
-	 * - Pauses cleanly when locked, DPMS-off, suspended, or unmapped.
-	 * - Vertical-bar support, live badge for activities/timers/imminent meetings, and `ContextMenu`.
 	 */
 	import { clipboard } from '#sys/desktop';
 	import type { ModuleContext, UiHostContext } from '#host';
 	import type { CalendarContract, SessionContract } from './deps.types.ts';
-	import { ContextMenu, contextMenuTrigger, MatIcon, type ContextMenuApi, type ContextMenuItem } from '#ui';
-	import { setup, SignalScope } from '#ui/surface';
+	import { MatIcon, StatusPill, useCapability, type ContextMenuItem } from '#ui';
+	import { SignalScope } from '#ui/surface';
 	import { dashTools, formatMmSs, formatStopwatch } from './dash-tools.svelte.ts';
 
 	let {
@@ -85,22 +80,29 @@
 	} = $props();
 
 	const activeCtx = $derived(ctx ?? dashTools.ctx);
-	const calendar = $derived(activeCtx?.useOptional<CalendarContract>('calendar') ?? dashTools.calendar);
-	const session = $derived(activeCtx?.useOptional<SessionContract>('session') ?? dashTools.session);
+	const calCap = useCapability<CalendarContract>(() => activeCtx, null, 'calendar');
+	const sessCap = useCapability<SessionContract>(() => activeCtx, null, 'session');
+	const calendar = $derived(calCap.value ?? dashTools.calendar);
+	const session = $derived(sessCap.value ?? dashTools.session);
 	const isPaused = $derived(Boolean(session?.locked || session?.dpmsOff || session?.suspended));
 	const cfg = $derived(dashTools.config);
 
 	let clockNowMs = $state(Date.now());
 	const now = $derived(new Date(clockNowMs));
+	let pillWidget = $state<any>(null);
 	let pillMapped = $state(false);
-	let ctxMenu: ContextMenuApi | null = null;
 	const needSecondTick = $derived(Boolean(cfg.showSeconds || dashTools.timerRunning || dashTools.swRunning));
 
-	const attachPill = setup((widget: any) => {
+	$effect(() => {
+		const w = pillWidget;
+		if (!w) {
+			pillMapped = false;
+			return;
+		}
 		const scope = new SignalScope();
-		pillMapped = typeof widget.get_mapped === 'function' ? Boolean(widget.get_mapped()) : true;
-		scope.connect(widget, 'map', () => (pillMapped = true));
-		scope.connect(widget, 'unmap', () => (pillMapped = false));
+		pillMapped = typeof w.get_mapped === 'function' ? Boolean(w.get_mapped()) : true;
+		scope.connect(w, 'map', () => (pillMapped = true));
+		scope.connect(w, 'unmap', () => (pillMapped = false));
 		return () => {
 			scope.dispose();
 			pillMapped = false;
@@ -113,13 +115,9 @@
 		return subscribeDashClock({ needsSeconds: oneHz, update: (ms) => (clockNowMs = ms) });
 	});
 
-	$effect(() => {
-		const s = session;
-		if (!s?.onResume) return;
-		return s.onResume(() => {
-			if (!isPaused && pillMapped) syncDashClockNow();
-		});
-	});
+	$effect(() => session?.onResume?.(() => {
+		if (!isPaused && pillMapped) syncDashClockNow();
+	}));
 
 	$effect(() => {
 		void isPaused;
@@ -134,9 +132,7 @@
 			hour12: !dashTools.format24h
 		})
 	);
-	const hourStr = $derived(
-		String(dashTools.format24h ? now.getHours() : now.getHours() % 12 || 12).padStart(2, '0')
-	);
+	const hourStr = $derived(String(dashTools.format24h ? now.getHours() : now.getHours() % 12 || 12).padStart(2, '0'));
 	const minStr = $derived(String(now.getMinutes()).padStart(2, '0'));
 	const dateStr = $derived(`${now.toLocaleDateString(undefined, { weekday: 'short' })} ${now.getDate()}`);
 	const fullDateStr = $derived(
@@ -191,33 +187,39 @@
 	]);
 </script>
 
-<button
-	{@attach attachPill}
-	{@attach contextMenuTrigger(() => ctxMenu)}
-	class="shell-pill dash-pill"
-	class:active
-	focusable
-	aria-label={`Clock ${timeStr}, ${fullDateStr}`}
-	aria-expanded={active}
-	aria-haspopup="dialog"
-	tooltip={active ? undefined : `${timeStr} · ${fullDateStr} · Right-click for Dash actions`}
+<StatusPill
+	class="dash-pill"
+	{active}
+	ariaLabel={`Clock ${timeStr}, ${fullDateStr}`}
+	ariaExpanded={active}
+	ariaHaspopup={true}
+	tooltip={active ? '' : `${timeStr} · ${fullDateStr} · Right-click for Dash actions`}
 	onclick={toggleDash}
+	menuItems={ctxItems}
+	menuLabel="Clock and Dash actions"
+	onbind={(w) => (pillWidget = w)}
 >
-	<ContextMenu label="Clock and Dash actions" items={ctxItems} onbind={(api) => (ctxMenu = api)} />
 	{#if orientation === 'vertical'}
+		{@const vertIcon = primaryActivity
+			? (primaryActivity.data.icon ?? 'bolt')
+			: dashTools.timerRunning
+				? (dashTools.timerKind === 'pomodoro' ? 'local_fire_department' : 'timer')
+				: dashTools.swRunning
+					? 'av_timer'
+					: imminentMeeting
+						? 'videocam'
+						: dashTools.activeReminder
+							? 'self_improvement'
+							: ''}
 		<box orientation="vertical" spacing={1} halign="center" valign="center">
 			<label class="shell-num dash-vert-time">{hourStr}</label>
 			<label class="shell-num dash-vert-time">{minStr}</label>
-			{#if primaryActivity}
-				<MatIcon name={primaryActivity.data.icon ?? 'bolt'} size={12} class="shell-primary-icon" />
-			{:else if dashTools.timerRunning}
-				<MatIcon name={dashTools.timerKind === 'pomodoro' ? 'local_fire_department' : 'timer'} size={12} class="shell-primary-icon" />
-			{:else if dashTools.swRunning}
-				<MatIcon name="av_timer" size={12} class="shell-primary-icon" />
-			{:else if imminentMeeting}
-				<MatIcon name="videocam" size={12} class="shell-primary-icon" />
-			{:else if dashTools.activeReminder}
-				<MatIcon name="self_improvement" size={12} class="shell-warn-icon" />
+			{#if vertIcon}
+				<MatIcon
+					name={vertIcon}
+					size={12}
+					class={!primaryActivity && !dashTools.timerRunning && !dashTools.swRunning && !imminentMeeting && dashTools.activeReminder ? 'shell-warn-icon' : 'shell-primary-icon'}
+				/>
 			{/if}
 		</box>
 	{:else}
@@ -253,4 +255,4 @@
 			{/if}
 		</box>
 	{/if}
-</button>
+</StatusPill>

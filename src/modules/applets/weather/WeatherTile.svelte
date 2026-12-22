@@ -27,48 +27,38 @@
 	const snap = $derived(weather.snapshot);
 	const triggerExpand = $derived(onExpand ?? onexpand ?? onOpenPanel);
 
-	const iconName = $derived.by(() => {
-		if (snap?.iconName) return snap.iconName;
-		if (weather.status === 'offline') return 'cloud_off';
-		if (weather.status === 'unconfigured') return 'location_off';
-		if (weather.status === 'error') return 'error_outline';
-		return 'partly_cloudy_day';
-	});
+	const STATUS_ICONS: Record<string, string> = {
+		offline: 'cloud_off',
+		unconfigured: 'location_off',
+		error: 'error_outline'
+	};
+	const STATUS_SUBS: Record<string, string> = {
+		loading: 'Loading…',
+		offline: 'Offline',
+		unconfigured: 'No location',
+		error: 'Retry'
+	};
 
+	const iconName = $derived(snap?.iconName || STATUS_ICONS[weather.status] || 'partly_cloudy_day');
 	const today = $derived(snap?.daily?.[0] ?? null);
-	const hiLo = $derived(
-		today ? `H:${weather.formatTemp(today.highC)}  L:${weather.formatTemp(today.lowC)}` : ''
-	);
+	const hiLo = $derived(today ? `H:${weather.formatTemp(today.highC)}  L:${weather.formatTemp(today.lowC)}` : '');
 	const locationText = $derived.by(() => {
 		const raw = snap?.location?.trim() || '';
-		if (!raw) return '';
-		if (/^(geoip|gps|gnss|wifi|wi-fi|ichnaea)\b/i.test(raw) || /\((?:ichnaea|mls|geoip)\)/i.test(raw)) {
-			return '';
-		}
-		return raw;
+		return !raw || /^(geoip|gps|gnss|wifi|wi-fi|ichnaea)\b/i.test(raw) || /\((?:ichnaea|mls|geoip)\)/i.test(raw)
+			? ''
+			: raw;
 	});
 	const feelsText = $derived(snap ? `Feels ${weather.formatTemp(snap.feelsLikeC)}` : '');
 	const titleText = $derived(snap ? weather.formatTemp(snap.tempC) : 'Weather');
-	const rowTitle = $derived(
-		snap && span >= 4 && locationText ? `${titleText} · ${locationText}` : titleText
+	const rowTitle = $derived(snap && span >= 4 && locationText ? `${titleText} · ${locationText}` : titleText);
+	const subtitleText = $derived(
+		snap
+			? [snap.condition || 'Current', feelsText, span >= 5 ? hiLo : ''].filter(Boolean).join(' · ')
+			: (STATUS_SUBS[weather.status] ?? (resolvedCtx ? 'Tap to view' : 'Unavailable'))
 	);
-	const subtitleText = $derived.by(() => {
-		if (snap) {
-			return [snap.condition || 'Current', feelsText, span >= 5 ? hiLo : '']
-				.filter(Boolean)
-				.join(' · ');
-		}
-		if (weather.status === 'loading') return 'Loading…';
-		if (weather.status === 'offline') return 'Offline';
-		if (weather.status === 'unconfigured') return 'No location';
-		if (weather.status === 'error') return 'Retry';
-		return resolvedCtx ? 'Tap to view' : 'Unavailable';
-	});
-	const tallMeta = $derived.by(() => {
-		if (!snap) return '';
-		const hum = span >= 4 ? `${Math.round(snap.humidity)}%` : '';
-		return [feelsText, hiLo, hum].filter(Boolean).join(' · ');
-	});
+	const tallMeta = $derived(
+		snap ? [feelsText, hiLo, span >= 4 ? `${Math.round(snap.humidity)}%` : ''].filter(Boolean).join(' · ') : ''
+	);
 	const tooltipText = $derived(
 		snap
 			? `${snap.location}: ${weather.formatTemp(snap.tempC, true)}, ${snap.condition} · ${feelsText}${hiLo ? ` (${hiLo})` : ''}`
@@ -100,21 +90,12 @@
 			</box>
 			<box spacing={8} valign="end" hexpand>
 				<label xalign={0} class="weather-tile-temp shell-num">{titleText}</label>
-				<label
-					xalign={0}
-					class="weather-tile-cond"
-					hexpand
-					ellipsize="end"
-					width-chars={1}
-					valign="end"
-				>
+				<label xalign={0} class="weather-tile-cond" hexpand ellipsize="end" width-chars={1} valign="end">
 					{snap.condition || 'Current'}
 				</label>
 			</box>
 			{#if tallMeta}
-				<label xalign={0} class="weather-tile-meta shell-num" ellipsize="end" width-chars={1}>
-					{tallMeta}
-				</label>
+				<label xalign={0} class="weather-tile-meta shell-num" ellipsize="end" width-chars={1}>{tallMeta}</label>
 			{/if}
 		</box>
 	</button>

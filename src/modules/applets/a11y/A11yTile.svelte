@@ -1,7 +1,7 @@
 <script lang="ts">
 	import type { InputModeContract, PortalContract } from './deps.types.ts';
 	import type { ModuleContext } from '#host';
-	import { ControlTile, getA11yStore } from '#ui';
+	import { ControlTile, getA11yStore, useCapability } from '#ui';
 	import { getA11yContext, getActiveA11yFeatures, type A11yModuleConfig } from './index.ts';
 
 	let {
@@ -27,29 +27,21 @@
 	} = $props();
 
 	const resolvedCtx = $derived(ctx ?? getA11yContext());
-	const portal = $derived(portalProp ?? resolvedCtx?.useOptional<PortalContract>('portal') ?? null);
-	const inputMode = $derived(inputModeProp ?? resolvedCtx?.useOptional<InputModeContract>('input-mode') ?? null);
+	const portalCap = useCapability<PortalContract>(() => resolvedCtx, null, 'portal');
+	const inputModeCap = useCapability<InputModeContract>(() => resolvedCtx, null, 'input-mode');
+	const portal = $derived(portalProp ?? portalCap.value ?? null);
+	const inputMode = $derived(inputModeProp ?? inputModeCap.value ?? null);
 	const triggerExpand = $derived(onExpand ?? onexpand ?? onOpenPanel ?? onOpenSubpage);
 
-	const a11yStore = (() => {
-		try {
-			return getA11yStore();
-		} catch {
-			return null;
-		}
-	})();
+	let a11yStore: ReturnType<typeof getA11yStore> | null = null;
+	try {
+		a11yStore = getA11yStore();
+	} catch {
+		// ignore outside shell host
+	}
 
-	const summary = $derived(
-		getActiveA11yFeatures({
-			portal,
-			inputMode,
-			store: a11yStore?.current ?? null
-		})
-	);
+	const summary = $derived(getActiveA11yFeatures({ portal, inputMode, store: a11yStore?.current ?? null }));
 	const isActive = $derived(summary.hasAny);
-	const subtitle = $derived(
-		isActive ? summary.tags.slice(0, 2).join(' · ') : 'Contrast · Text · Motion'
-	);
 </script>
 
 <ControlTile
@@ -58,7 +50,7 @@
 	iconFilled={isActive}
 	title="Accessibility"
 	shortTitle="A11y"
-	{subtitle}
+	subtitle={isActive ? summary.tags.slice(0, 2).join(' · ') : 'Contrast · Text · Motion'}
 	active={isActive}
 	{expanded}
 	tooltip={isActive ? `Active: ${summary.tags.join(', ')}` : 'Vision, motion & assistive tools'}

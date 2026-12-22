@@ -1,11 +1,10 @@
 <script lang="ts">
 	/**
-	 * Uniform Keep Awake Quick-Toggle ControlTile
-	 * (`src/modules/applets/keep-awake/KeepAwakeTile.svelte`).
+	 * Uniform Keep Awake Quick-Toggle ControlTile (`src/modules/applets/keep-awake/KeepAwakeTile.svelte`).
 	 */
 	import type { SessionContract } from './deps.types.ts';
 	import type { ModuleContext } from '#host';
-	import { ControlTile } from '#ui';
+	import { ControlTile, useCapability, useConfigRev, type CapabilityHostLike } from '#ui';
 	import { gameModeController } from './game-mode.svelte.ts';
 	import { getKeepAwakeContext, resolveInhibitReason, type KeepAwakeConfig } from './index.ts';
 
@@ -18,44 +17,19 @@
 		expanded = false
 	}: {
 		ctx?: ModuleContext<KeepAwakeConfig> | null;
-		host?: { registry?: { useOptional<T>(token: string): T | undefined } } | null;
+		host?: CapabilityHostLike | null;
 		config?: Partial<KeepAwakeConfig>;
 		span?: number;
 		rowSpan?: number;
 		expanded?: boolean;
 	} = $props();
 
-	let cfgRev = $state(0);
-
 	const resolvedCtx = $derived(ctx ?? getKeepAwakeContext());
-
-	$effect(() => {
-		const c = resolvedCtx;
-		if (!c) return;
-		const offChanged = c.on('host:setting-changed', (ev) => {
-			if (
-				!ev?.moduleId ||
-				ev.moduleId === c.id ||
-				ev.moduleId === 'keep-awake' ||
-				ev.moduleId === 'applets/keep-awake'
-			) {
-				cfgRev++;
-			}
-		});
-		const offApplied = c.on('host:config-applied', () => {
-			cfgRev++;
-		});
-		return () => {
-			offChanged();
-			offApplied();
-		};
-	});
-
-	const session = $derived<SessionContract | undefined>(
-		resolvedCtx?.useOptional<SessionContract>('session') ?? host?.registry?.useOptional<SessionContract>('session')
-	);
+	const cfgRev = useConfigRev(() => resolvedCtx);
+	const sessionCap = useCapability<SessionContract>(() => resolvedCtx, () => host, 'session');
+	const session = $derived(sessionCap.value);
 	const inhibitReason = $derived.by(() => {
-		void cfgRev;
+		void cfgRev.value;
 		return resolveInhibitReason(resolvedCtx, config);
 	});
 
@@ -64,9 +38,7 @@
 	const subtitle = $derived(inhibited ? (gameModeOn ? 'Game Mode' : 'Active') : 'Off');
 	const tooltip = $derived(
 		inhibited
-			? gameModeOn
-				? 'Keep Awake: Active (Game Mode) · Idle lock & suspend inhibited'
-				: 'Keep Awake: Active · Idle lock & suspend inhibited'
+			? `Keep Awake: Active${gameModeOn ? ' (Game Mode)' : ''} · Idle lock & suspend inhibited`
 			: 'Keep Awake: Off · Click to keep screen awake'
 	);
 

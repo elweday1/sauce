@@ -1,12 +1,17 @@
 <script lang="ts">
 	/**
 	 * Unified Night Light Quick-Toggle ControlTile (`src/modules/night-light/NightLightTile.svelte`).
-	 * Directly bound to the module-local Night Light provider with capability registry fallback.
 	 */
 	import type { ModuleContext } from '#host';
-	import { ControlTile } from '#ui';
+	import { ControlTile, useCapability, type CapabilityHostLike } from '#ui';
 	import { getNightLightContext, getNightLightProvider } from './index.svelte.ts';
 	import type { NightLightContract, NightLightScheduleMode } from './types.ts';
+
+	const SCHEDULE_LABELS: Record<NightLightScheduleMode, string> = {
+		sunset: 'Sunset',
+		custom: 'Custom',
+		manual: 'Manual'
+	};
 
 	let {
 		ctx,
@@ -16,7 +21,7 @@
 		onOpenSubpage
 	}: {
 		ctx?: ModuleContext | null;
-		host?: { registry?: { useOptional<T>(token: any): T | undefined } } | null;
+		host?: CapabilityHostLike | null;
 		config?: Record<string, unknown>;
 		span?: number;
 		expanded?: boolean;
@@ -24,34 +29,13 @@
 	} = $props();
 
 	const resolvedCtx = $derived(ctx ?? getNightLightContext());
-	const nl = $derived<NightLightContract | undefined>(
-		getNightLightProvider() ??
-			resolvedCtx?.useOptional<NightLightContract>('night-light') ??
-			host?.registry?.useOptional<NightLightContract>('night-light')
+	const nlCap = useCapability<NightLightContract>(() => resolvedCtx, () => host, 'night-light');
+	const nl = $derived(getNightLightProvider() ?? nlCap.value);
+
+	const scheduleLabel = $derived(nl ? (SCHEDULE_LABELS[nl.scheduleMode] ?? 'Manual') : 'Manual');
+	const subtitle = $derived(
+		!nl || !nl.enabled ? 'Off' : span >= 4 ? (nl.hdrConflict ? 'HDR limited' : scheduleLabel) : `${nl.kelvin}K`
 	);
-
-	function formatScheduleMode(mode: NightLightScheduleMode): string {
-		if (mode === 'sunset') return 'Sunset';
-		if (mode === 'custom') return 'Custom';
-		return 'Manual';
-	}
-
-	function openDisplays() {
-		if (onOpenSubpage) {
-			onOpenSubpage('displays');
-		} else {
-			resolvedCtx?.emit('cc:subpage', 'displays');
-		}
-	}
-
-	const scheduleLabel = $derived(nl ? formatScheduleMode(nl.scheduleMode) : 'Manual');
-	const subtitle = $derived.by(() => {
-		if (!nl || !nl.enabled) return 'Off';
-		if (span >= 4) {
-			return nl.hdrConflict ? 'HDR limited' : scheduleLabel;
-		}
-		return `${nl.kelvin}K`;
-	});
 
 	const tooltip = $derived.by(() => {
 		if (!nl) return 'Night Light';
@@ -61,12 +45,8 @@
 			return 'Night Light: Off · Click icon to enable · Click card for Displays';
 		}
 		const hdrNote = nl.hdrConflict ? ' · HDR active (gamma limited)' : '';
-		if (span === 1) {
-			return `Night Light: ${nl.kelvin}K${hdrNote} · Click to turn off · Scroll to adjust · Right-click for Displays`;
-		}
-		if (span === 2) {
-			return `Night Light: ${nl.kelvin}K${hdrNote} · Click for Displays · Right-click to turn off · Scroll to adjust`;
-		}
+		if (span === 1) return `Night Light: ${nl.kelvin}K${hdrNote} · Click to turn off · Scroll to adjust · Right-click for Displays`;
+		if (span === 2) return `Night Light: ${nl.kelvin}K${hdrNote} · Click for Displays · Right-click to turn off · Scroll to adjust`;
 		return `Night Light: ${nl.kelvin}K (${scheduleLabel})${hdrNote} · Click for Displays`;
 	});
 </script>
@@ -96,6 +76,6 @@
 				}
 			: null}
 		onAction={() => void nl.setEnabled(!nl.enabled)}
-		onExpand={openDisplays}
+		onExpand={() => (onOpenSubpage ? onOpenSubpage('displays') : resolvedCtx?.emit('cc:subpage', 'displays'))}
 	/>
 {/if}

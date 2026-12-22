@@ -1,7 +1,7 @@
 <script lang="ts">
 	import type { SessionContract } from './deps.types.ts';
 	import type { ModuleContext } from '#host';
-	import { ControlTile, MatIcon } from '#ui';
+	import { ControlTile, MatIcon, useCapability } from '#ui';
 	import { getSysmonContext, type SysmonModuleConfig } from './index.ts';
 	import { getSysmonStore } from './sysmon-store.svelte.ts';
 
@@ -26,7 +26,8 @@
 	} = $props();
 
 	const resolvedCtx = $derived(ctx ?? getSysmonContext());
-	const session = $derived(sessionProp ?? resolvedCtx?.useOptional<SessionContract>('session') ?? null);
+	const sessionCap = useCapability<SessionContract>(() => resolvedCtx, null, 'session');
+	const session = $derived(sessionProp ?? sessionCap.value ?? null);
 	const store = getSysmonStore(() => session);
 	const m = $derived(store.current);
 	const hasSample = $derived(m.totalGb > 0);
@@ -42,11 +43,43 @@
 	const subtitle = $derived.by(() => {
 		if (!hasSample) return 'Sampling…';
 		if (span <= 3) return `CPU ${cpuPct}% · RAM ${ramPct}%`;
-		const temp = cpuTemp ? ` (${cpuTemp})` : '';
-		const gpu = m.hasGpu ? ` · GPU ${gpuPct}%` : '';
-		return `CPU ${cpuPct}%${temp} · RAM ${ramDetail}${gpu}`;
+		return `CPU ${cpuPct}%${cpuTemp ? ` (${cpuTemp})` : ''} · RAM ${ramDetail}${m.hasGpu ? ` · GPU ${gpuPct}%` : ''}`;
 	});
-	const shortTitle = $derived(hasSample ? `${ramPct}%` : 'Sys');
+
+	const metrics = $derived([
+		{
+			id: 'cpu',
+			key: 'CPU',
+			pct: cpuPct,
+			wideSub: cpuTemp,
+			tallSub: `${cpuPct}%${cpuTemp ? ` · ${cpuTemp}` : ''}`,
+			warn: cpuPct >= 75 && cpuPct < 90,
+			danger: cpuPct >= 90
+		},
+		{
+			id: 'ram',
+			key: 'RAM',
+			pct: ramPct,
+			wideSub: span >= 5 && !m.hasGpu ? ramDetail : '',
+			tallSub: `${ramPct}% · ${ramDetail}`,
+			warn: m.level === 'warn',
+			danger: m.level === 'danger'
+		},
+		...(m.hasGpu
+			? [
+					{
+						id: 'gpu',
+						key: 'GPU',
+						pct: gpuPct,
+						wideSub: gpuTemp,
+						tallSub: `${gpuPct}%${gpuTemp ? ` · ${gpuTemp}` : ''}`,
+						warn: gpuPct >= 75 && gpuPct < 90,
+						danger: gpuPct >= 90
+					}
+				]
+			: [])
+	]);
+
 	const meter = $derived(
 		hasSample
 			? {
@@ -62,9 +95,10 @@
 	);
 </script>
 
-{#if hasSample && rowSpan === 1 && span >= 4}
+{#if hasSample && ((rowSpan === 1 && span >= 4) || (rowSpan >= 2 && span >= 3))}
+	{@const isWide = rowSpan === 1 && span >= 4}
 	<button
-		class="tile tile-card-btn interactive sysmon-tile-wide"
+		class={['tile', 'tile-card-btn', 'interactive', isWide ? 'sysmon-tile-wide' : 'sysmon-tile-tall']}
 		class:active={ramPct >= 75 || cpuPct >= 80}
 		vexpand
 		hexpand
@@ -77,145 +111,54 @@
 		tooltip={subtitle}
 		onclick={() => triggerExpand?.()}
 	>
-		<box spacing={8} hexpand valign="center">
-			<box
-				class="tile-icon-circle"
-				width-request={34}
-				height-request={34}
-				hexpand={false}
-				vexpand={false}
-				valign="center"
-				halign="center"
-			>
-				<MatIcon name="monitoring" size={18} filled={ramPct >= 80} center />
-			</box>
-			<box class="sysmon-metric-col" orientation="vertical" spacing={4} hexpand valign="center">
-				<box spacing={4} valign="center" hexpand>
-					<label xalign={0} class="sysmon-metric-key">CPU</label>
-					<label xalign={0} class="sysmon-metric-val shell-num">{cpuPct}%</label>
-					{#if cpuTemp}
-						<label xalign={1} class="sysmon-metric-sub shell-num" hexpand ellipsize="end" width-chars={1}>{cpuTemp}</label>
-					{/if}
+		{#if isWide}
+			<box spacing={8} hexpand valign="center">
+				<box
+					class="tile-icon-circle"
+					width-request={34}
+					height-request={34}
+					hexpand={false}
+					vexpand={false}
+					valign="center"
+					halign="center"
+				>
+					<MatIcon name="monitoring" size={18} filled={ramPct >= 80} center />
 				</box>
-				<progressbar
-					class="sysmon-mini-bar"
-					class:warn={cpuPct >= 75 && cpuPct < 90}
-					class:danger={cpuPct >= 90}
-					fraction={cpuPct / 100}
-					hexpand
-				/>
-			</box>
-			<box class="sysmon-metric-col" orientation="vertical" spacing={4} hexpand valign="center">
-				<box spacing={4} valign="center" hexpand>
-					<label xalign={0} class="sysmon-metric-key">RAM</label>
-					<label xalign={0} class="sysmon-metric-val shell-num">{ramPct}%</label>
-					{#if span >= 5 && !m.hasGpu}
-						<label xalign={1} class="sysmon-metric-sub shell-num" hexpand ellipsize="end" width-chars={1}>{ramDetail}</label>
-					{/if}
-				</box>
-				<progressbar
-					class="sysmon-mini-bar"
-					class:warn={m.level === 'warn'}
-					class:danger={m.level === 'danger'}
-					fraction={ramPct / 100}
-					hexpand
-				/>
-			</box>
-			{#if m.hasGpu}
-				<box class="sysmon-metric-col" orientation="vertical" spacing={4} hexpand valign="center">
-					<box spacing={4} valign="center" hexpand>
-						<label xalign={0} class="sysmon-metric-key">GPU</label>
-						<label xalign={0} class="sysmon-metric-val shell-num">{gpuPct}%</label>
-						{#if gpuTemp}
-							<label xalign={1} class="sysmon-metric-sub shell-num" hexpand ellipsize="end" width-chars={1}>{gpuTemp}</label>
-						{/if}
+				{#each metrics as row (row.id)}
+					<box class="sysmon-metric-col" orientation="vertical" spacing={4} hexpand valign="center">
+						<box spacing={4} valign="center" hexpand>
+							<label xalign={0} class="sysmon-metric-key">{row.key}</label>
+							<label xalign={0} class="sysmon-metric-val shell-num">{row.pct}%</label>
+							{#if row.wideSub}
+								<label xalign={1} class="sysmon-metric-sub shell-num" hexpand ellipsize="end" width-chars={1}>{row.wideSub}</label>
+							{/if}
+						</box>
+						<progressbar class="sysmon-mini-bar" class:warn={row.warn} class:danger={row.danger} fraction={row.pct / 100} hexpand />
 					</box>
-					<progressbar
-						class="sysmon-mini-bar"
-						class:warn={gpuPct >= 75 && gpuPct < 90}
-						class:danger={gpuPct >= 90}
-						fraction={gpuPct / 100}
-						hexpand
-					/>
-				</box>
-			{/if}
-			<MatIcon name="chevron_right" size={16} class="tile-chevron" />
-		</box>
-	</button>
-{:else if hasSample && rowSpan >= 2 && span >= 3}
-	<button
-		class="tile tile-card-btn interactive sysmon-tile-tall"
-		class:active={ramPct >= 75 || cpuPct >= 80}
-		vexpand
-		hexpand
-		valign="fill"
-		halign="fill"
-		overflow="hidden"
-		focusable
-		aria-expanded={expanded}
-		aria-label="System Monitor"
-		tooltip={subtitle}
-		onclick={() => triggerExpand?.()}
-	>
-		<box orientation="vertical" spacing={6} hexpand vexpand valign="center">
-			<box spacing={6} valign="center" hexpand>
-				<MatIcon name="monitoring" size={17} filled={ramPct >= 80} />
-				<label xalign={0} class="sysmon-metric-val" hexpand ellipsize="end" width-chars={1}>
-					System Monitor
-				</label>
-				{#if m.loadAvg}
-					<label xalign={1} class="sysmon-metric-sub shell-num" ellipsize="end" width-chars={1}>{m.loadAvg}</label>
-				{/if}
+				{/each}
 				<MatIcon name="chevron_right" size={16} class="tile-chevron" />
 			</box>
-			<box orientation="vertical" spacing={2} hexpand>
-				<box spacing={4} valign="center" hexpand>
-					<label xalign={0} class="sysmon-metric-key">CPU</label>
-					<label xalign={1} class="sysmon-metric-sub shell-num" hexpand ellipsize="end" width-chars={1}>
-						{cpuPct}%{cpuTemp ? ` · ${cpuTemp}` : ''}
-					</label>
+		{:else}
+			<box orientation="vertical" spacing={6} hexpand vexpand valign="center">
+				<box spacing={6} valign="center" hexpand>
+					<MatIcon name="monitoring" size={17} filled={ramPct >= 80} />
+					<label xalign={0} class="sysmon-metric-val" hexpand ellipsize="end" width-chars={1}>System Monitor</label>
+					{#if m.loadAvg}
+						<label xalign={1} class="sysmon-metric-sub shell-num" ellipsize="end" width-chars={1}>{m.loadAvg}</label>
+					{/if}
+					<MatIcon name="chevron_right" size={16} class="tile-chevron" />
 				</box>
-				<progressbar
-					class="sysmon-mini-bar"
-					class:warn={cpuPct >= 75 && cpuPct < 90}
-					class:danger={cpuPct >= 90}
-					fraction={cpuPct / 100}
-					hexpand
-				/>
-			</box>
-			<box orientation="vertical" spacing={2} hexpand>
-				<box spacing={4} valign="center" hexpand>
-					<label xalign={0} class="sysmon-metric-key">RAM</label>
-					<label xalign={1} class="sysmon-metric-sub shell-num" hexpand ellipsize="end" width-chars={1}>
-						{ramPct}% · {ramDetail}
-					</label>
-				</box>
-				<progressbar
-					class="sysmon-mini-bar"
-					class:warn={m.level === 'warn'}
-					class:danger={m.level === 'danger'}
-					fraction={ramPct / 100}
-					hexpand
-				/>
-			</box>
-			{#if m.hasGpu}
-				<box orientation="vertical" spacing={2} hexpand>
-					<box spacing={4} valign="center" hexpand>
-						<label xalign={0} class="sysmon-metric-key">GPU</label>
-						<label xalign={1} class="sysmon-metric-sub shell-num" hexpand ellipsize="end" width-chars={1}>
-							{gpuPct}%{gpuTemp ? ` · ${gpuTemp}` : ''}
-						</label>
+				{#each metrics as row (row.id)}
+					<box orientation="vertical" spacing={2} hexpand>
+						<box spacing={4} valign="center" hexpand>
+							<label xalign={0} class="sysmon-metric-key">{row.key}</label>
+							<label xalign={1} class="sysmon-metric-sub shell-num" hexpand ellipsize="end" width-chars={1}>{row.tallSub}</label>
+						</box>
+						<progressbar class="sysmon-mini-bar" class:warn={row.warn} class:danger={row.danger} fraction={row.pct / 100} hexpand />
 					</box>
-					<progressbar
-						class="sysmon-mini-bar"
-						class:warn={gpuPct >= 75 && gpuPct < 90}
-						class:danger={gpuPct >= 90}
-						fraction={gpuPct / 100}
-						hexpand
-					/>
-				</box>
-			{/if}
-		</box>
+				{/each}
+			</box>
+		{/if}
 	</button>
 {:else}
 	<ControlTile
@@ -224,7 +167,7 @@
 		icon="monitoring"
 		iconFilled={hasSample && m.percent >= 80}
 		title="System Monitor"
-		{shortTitle}
+		shortTitle={hasSample ? `${ramPct}%` : 'Sys'}
 		{subtitle}
 		active={hasSample && m.percent >= 75}
 		{expanded}

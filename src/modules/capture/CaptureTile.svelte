@@ -1,7 +1,6 @@
 <script lang="ts">
 	/**
-	 * Uniform Screen Capture Quick-Tool ControlTile
-	 * (`src/modules/capture/CaptureTile.svelte`).
+	 * Uniform Screen Capture Quick-Tool ControlTile (`src/modules/capture/CaptureTile.svelte`).
 	 */
 	import type { ModuleContext } from '#host';
 	import { ControlTile } from '#ui';
@@ -23,19 +22,11 @@
 
 	const resolvedCtx = $derived(ctx ?? captureEngine.ctx);
 	const isActive = $derived(captureEngine.toolbarOpen || captureEngine.recording);
-	const subtitle = $derived(
-		captureEngine.recording
-			? `Recording ${captureEngine.elapsedFormatted}`
-			: 'Shot · Record · Scan'
-	);
 
 	function handleOpen() {
 		(onClose ?? onclose)?.();
-		if (resolvedCtx) {
-			resolvedCtx.emit('capture:open');
-		} else {
-			void captureEngine.openMode('screenshot', 'region', false);
-		}
+		if (resolvedCtx) resolvedCtx.emit('capture:open');
+		else void captureEngine.openMode('screenshot', 'region', false);
 	}
 </script>
 
@@ -45,7 +36,7 @@
 	iconFilled={isActive}
 	title="Capture"
 	shortTitle="Capture"
-	{subtitle}
+	subtitle={captureEngine.recording ? `Recording ${captureEngine.elapsedFormatted}` : 'Shot · Record · Scan'}
 	active={isActive}
 	{expanded}
 	tooltip="Capture · Screenshot, Record, Scan Text, Translate & Lens"

@@ -1,25 +1,17 @@
 <script lang="ts">
-	import type { AudioContract, CompositorContract, LocationContract } from './deps.types.ts';
+	import type { AudioContract, AudioPrivacyState, CompositorContract, LocationContract } from './deps.types.ts';
 	import { announce } from '#ui/a11y';
-	import { setup } from '#ui/surface';
 	import type { ModuleContext } from '#host';
 	import {
-		ContextMenu,
-		contextMenuTrigger,
 		createWmBusClient,
 		getSharedWmBusClient,
 		MatIcon,
-		PillPopover,
-		type ContextMenuApi,
+		StatusPill,
+		useCapability,
 		type ContextMenuItem,
 		type WmBusClient
 	} from '#ui';
-	import { configRevision } from './index.ts';
-	import {
-		getPrivacyContext,
-		resolveShowAppNamesInTooltip,
-		type PrivacyModuleConfig
-	} from './index.ts';
+	import { configRevision, getPrivacyContext, resolveShowAppNamesInTooltip, type PrivacyModuleConfig } from './index.ts';
 	import PrivacyPanel from './PrivacyPanel.svelte';
 
 	let {
@@ -45,10 +37,12 @@
 	} = $props();
 
 	const resolvedCtx = $derived(ctx ?? getPrivacyContext());
-	const audio = $derived(audioProp ?? resolvedCtx?.useOptional<AudioContract>('audio') ?? null);
-	const directCompositor = $derived(
-		compositorProp ?? resolvedCtx?.useOptional<CompositorContract>('compositor') ?? null
-	);
+	const audioCap = useCapability<AudioContract>(() => resolvedCtx, null, 'audio');
+	const compCap = useCapability<CompositorContract>(() => resolvedCtx, null, 'compositor');
+	const locCap = useCapability<LocationContract>(() => resolvedCtx, null, 'location');
+	const audio = $derived(audioProp ?? audioCap.value ?? null);
+	const directCompositor = $derived(compositorProp ?? compCap.value ?? null);
+	const location = $derived(locationProp ?? locCap.value ?? null);
 
 	let fallbackWmBus = $state<WmBusClient | null>(null);
 	$effect(() => {
@@ -69,65 +63,48 @@
 		};
 	});
 
-	const compositor = $derived(
-		directCompositor ?? (fallbackWmBus as unknown as CompositorContract | null)
-	);
-	const location = $derived(
-		locationProp ?? resolvedCtx?.useOptional<LocationContract>('location') ?? null
-	);
+	const compositor = $derived(directCompositor ?? (fallbackWmBus as unknown as CompositorContract | null));
 	const delegateOpen = $derived(onTogglePanel ?? onOpenPanel);
 	const includeApps = $derived.by(() => {
 		void configRevision();
 		return resolveShowAppNamesInTooltip(config, resolvedCtx?.config);
 	});
 
-	const privacy = $derived(
-		audio?.privacy ?? {
-			micActive: false,
-			cameraActive: false,
-			cameraBlocked: false,
-			cameraCanBlock: false,
-			cameraCanKill: false,
-			screenShareActive: false,
-			screenBlocked: false,
-			screenCanBlock: false,
-			apps: []
-		}
-	);
+	const EMPTY_PRIVACY: AudioPrivacyState = {
+		micActive: false,
+		cameraActive: false,
+		cameraBlocked: false,
+		cameraCanBlock: false,
+		cameraCanKill: false,
+		screenShareActive: false,
+		screenBlocked: false,
+		screenCanBlock: false,
+		apps: []
+	};
+	const privacy = $derived(audio?.privacy ?? EMPTY_PRIVACY);
 	const allCasts = $derived(compositor?.screencast?.casts ?? []);
 	const dynamicCasts = $derived(allCasts.filter((c) => c.isDynamicTarget));
 	const activeCasts = $derived(allCasts.filter((c) => c.isActive || c.isDynamicTarget));
 	const hasDynamicCast = $derived(dynamicCasts.length > 0);
-	const isDynamicBlank = $derived(
-		hasDynamicCast && dynamicCasts.every((c) => c.kind === 'nothing')
-	);
+	const isDynamicBlank = $derived(hasDynamicCast && dynamicCasts.every((c) => c.kind === 'nothing'));
+
 	const micActive = $derived(privacy.micActive);
 	const cameraBlocked = $derived(Boolean(privacy.cameraBlocked));
 	const cameraActive = $derived(privacy.cameraActive || cameraBlocked);
 	const screenBlocked = $derived(Boolean(privacy.screenBlocked));
-	const screenActive = $derived(
-		privacy.screenShareActive || screenBlocked || activeCasts.length > 0
-	);
+	const screenActive = $derived(privacy.screenShareActive || screenBlocked || activeCasts.length > 0);
 	const locationBlocked = $derived(Boolean(location?.blocked));
 	const locationActive = $derived(Boolean(location?.inUse) || locationBlocked);
-	const anyActive = $derived(micActive || cameraActive || screenActive || locationActive);
 	const activeCount = $derived(
-		(micActive ? 1 : 0) +
-			(cameraActive ? 1 : 0) +
-			(screenActive ? 1 : 0) +
-			(locationActive ? 1 : 0)
+		Number(micActive) + Number(cameraActive) + Number(screenActive) + Number(locationActive)
 	);
+	const anyActive = $derived(activeCount > 0);
 
-	let ctxMenu: ContextMenuApi | null = null;
 	let pillWidget: any = null;
-	let popoverWidget: any = null;
 	let popoverOpen = $state(false);
 
 	$effect(() => {
-		if (!anyActive && popoverOpen) {
-			popoverWidget?.popdown?.();
-			popoverOpen = false;
-		}
+		if (!anyActive && popoverOpen) popoverOpen = false;
 	});
 
 	function formatSensorApps(kind: 'mic' | 'camera' | 'screen'): string {
@@ -136,24 +113,18 @@
 		return names.length > 0 ? ` (${names.join(', ')})` : '';
 	}
 
-	const statusSummary = $derived.by(() => {
-		const parts: string[] = [];
-		if (micActive) {
-			parts.push(`${audio?.micMuted ? 'Microphone muted' : 'Microphone in use'}${formatSensorApps('mic')}`);
-		}
-		if (cameraActive) {
-			parts.push(`${cameraBlocked ? 'Camera paused' : 'Camera in use'}${formatSensorApps('camera')}`);
-		}
-		if (screenActive) {
-			parts.push(
-				`${screenBlocked || isDynamicBlank ? 'Screen share paused' : 'Screen sharing active'}${formatSensorApps('screen')}`
-			);
-		}
-		if (locationActive) {
-			parts.push(locationBlocked ? 'Location paused' : 'Location in use');
-		}
-		return parts.join(', ');
-	});
+	const statusSummary = $derived(
+		[
+			micActive ? `${audio?.micMuted ? 'Microphone muted' : 'Microphone in use'}${formatSensorApps('mic')}` : '',
+			cameraActive ? `${cameraBlocked ? 'Camera paused' : 'Camera in use'}${formatSensorApps('camera')}` : '',
+			screenActive
+				? `${screenBlocked || isDynamicBlank ? 'Screen share paused' : 'Screen sharing active'}${formatSensorApps('screen')}`
+				: '',
+			locationActive ? (locationBlocked ? 'Location paused' : 'Location in use') : ''
+		]
+			.filter(Boolean)
+			.join(', ')
+	);
 
 	async function runMenuAction(
 		action: (() => Promise<unknown> | unknown) | undefined,
@@ -162,8 +133,7 @@
 		if (!action) return;
 		try {
 			await action();
-			const msg = typeof announcement === 'function' ? announcement() : announcement;
-			announce(pillWidget, msg, 'medium');
+			announce(pillWidget, typeof announcement === 'function' ? announcement() : announcement, 'medium');
 		} catch {
 			// Ignore transient backend failures so pill quick actions never throw unhandled rejections
 		}
@@ -171,7 +141,6 @@
 
 	const ctxItems = $derived.by<ContextMenuItem[]>(() => {
 		const items: ContextMenuItem[] = [{ id: 'hdr', label: 'Privacy Controls', section: true }];
-
 		if (audio) {
 			items.push({
 				id: 'mic-mute',
@@ -187,43 +156,30 @@
 				}
 			});
 		}
-
 		if (audio?.toggleCameraBlock && (privacy.cameraCanBlock || cameraBlocked)) {
 			items.push({
 				id: 'cam-pause',
 				label: cameraBlocked ? 'Resume Camera' : 'Pause Camera',
 				icon: cameraBlocked ? 'videocam' : 'videocam_off',
 				checked: cameraBlocked,
-				action: () => {
-					const next = !cameraBlocked;
-					void runMenuAction(
-						() => audio.toggleCameraBlock?.(),
-						next ? 'Camera paused' : 'Camera resumed'
-					);
-				}
+				action: () => void runMenuAction(() => audio.toggleCameraBlock?.(), !cameraBlocked ? 'Camera paused' : 'Camera resumed')
 			});
 		}
-
 		if (audio?.killCameraShare && (privacy.cameraCanKill || privacy.cameraCanBlock || cameraBlocked)) {
 			items.push({
 				id: 'cam-kill',
 				label: 'Stop Camera',
 				icon: 'videocam_off',
 				danger: true,
-				action: () => {
-					void runMenuAction(() => audio.killCameraShare?.(), 'Camera stopped');
-				}
+				action: () => void runMenuAction(() => audio.killCameraShare?.(), 'Camera stopped')
 			});
 		}
-
 		if (locationBlocked && location?.resumeShare) {
 			items.push({
 				id: 'loc-resume',
 				label: 'Resume Location',
 				icon: 'location_on',
-				action: () => {
-					void runMenuAction(() => location.resumeShare?.(), 'Location resumed');
-				}
+				action: () => void runMenuAction(() => location.resumeShare?.(), 'Location resumed')
 			});
 		} else if (location?.inUse && location?.killShare) {
 			items.push({
@@ -231,28 +187,19 @@
 				label: 'Stop Location',
 				icon: 'location_off',
 				danger: true,
-				action: () => {
-					void runMenuAction(() => location.killShare?.(), 'Location stopped');
-				}
+				action: () => void runMenuAction(() => location.killShare?.(), 'Location stopped')
 			});
 		}
-
 		if (!hasDynamicCast && audio?.toggleScreenBlock && (privacy.screenCanBlock || screenBlocked)) {
 			items.push({
 				id: 'scr-pause',
 				label: screenBlocked ? 'Resume Screen Share' : 'Pause Screen Share',
 				icon: screenBlocked ? 'screen_share' : 'stop_screen_share',
 				checked: screenBlocked,
-				action: () => {
-					const next = !screenBlocked;
-					void runMenuAction(
-						() => audio.toggleScreenBlock?.(),
-						next ? 'Screen share paused' : 'Screen share resumed'
-					);
-				}
+				action: () =>
+					void runMenuAction(() => audio.toggleScreenBlock?.(), !screenBlocked ? 'Screen share paused' : 'Screen share resumed')
 			});
 		}
-
 		const sc = compositor?.screencast;
 		if (sc && hasDynamicCast) {
 			const castActions: ContextMenuItem[] = [];
@@ -261,12 +208,7 @@
 					id: 'cast-win',
 					label: 'Cast Focused Window',
 					icon: 'cast_connected',
-					action: () => {
-						void runMenuAction(
-							() => sc.setDynamicCastWindow?.(),
-							'Dynamic cast bound to focused window'
-						);
-					}
+					action: () => void runMenuAction(() => sc.setDynamicCastWindow?.(), 'Dynamic cast bound to focused window')
 				});
 			}
 			if (typeof sc.setDynamicCastOutput === 'function') {
@@ -274,12 +216,7 @@
 					id: 'cast-out',
 					label: 'Cast Active Display',
 					icon: 'desktop_windows',
-					action: () => {
-						void runMenuAction(
-							() => sc.setDynamicCastOutput?.(),
-							'Dynamic cast bound to active display'
-						);
-					}
+					action: () => void runMenuAction(() => sc.setDynamicCastOutput?.(), 'Dynamic cast bound to active display')
 				});
 			}
 			if (!isDynamicBlank && typeof sc.clearDynamicCast === 'function') {
@@ -287,9 +224,7 @@
 					id: 'cast-clear',
 					label: 'Pause Screen Share',
 					icon: 'visibility_off',
-					action: () => {
-						void runMenuAction(() => sc.clearDynamicCast(), 'Screen share paused');
-					}
+					action: () => void runMenuAction(() => sc.clearDynamicCast(), 'Screen share paused')
 				});
 			}
 			if (castActions.length > 0) {
@@ -300,14 +235,7 @@
 				);
 			}
 		}
-
-		const stoppableIds = [
-			...new Set(
-				allCasts
-					.map((c) => c.sessionId)
-					.filter((id): id is number => typeof id === 'number')
-			)
-		];
+		const stoppableIds = [...new Set(allCasts.map((c) => c.sessionId).filter((id): id is number => typeof id === 'number'))];
 		if (sc?.stopCast && stoppableIds.length > 0) {
 			items.push(
 				{ id: 'sep-stop', label: '', separator: true },
@@ -316,111 +244,49 @@
 					label: stoppableIds.length > 1 ? 'Stop All Screen Shares' : 'Stop Screen Share',
 					icon: 'stop_screen_share',
 					danger: true,
-					action: () => {
-						void runMenuAction(
-							() => Promise.all(stoppableIds.map((id) => sc.stopCast?.(id))),
-							'Screen share stopped'
-						);
-					}
+					action: () => void runMenuAction(() => Promise.all(stoppableIds.map((id) => sc.stopCast?.(id))), 'Screen share stopped')
 				}
 			);
 		}
-
 		return items.length > 1 ? items : [];
-	});
-
-	function handleClick() {
-		if (delegateOpen) {
-			delegateOpen();
-			return;
-		}
-		if (popoverOpen && popoverWidget) popoverWidget.popdown?.();
-		else popoverOpen = true;
-	}
-
-	const attachPill = setup((w: any) => {
-		pillWidget = w;
-		return () => {
-			if (pillWidget === w) pillWidget = null;
-		};
 	});
 </script>
 
-{#if anyActive}
-	<button
-		{@attach attachPill}
-		class="shell-pill priv-pill"
-		class:icon-only={activeCount === 1}
-		class:active={active || popoverOpen}
-		valign="center"
-		focusable
-		aria-label={`Privacy indicators: ${statusSummary}`}
-		aria-expanded={active || popoverOpen}
-		aria-haspopup={true}
-		tooltip={active || popoverOpen
-			? undefined
-			: `${statusSummary} (Click: Details · Right-click or long-press: Quick Actions)`}
-		onclick={handleClick}
-		{@attach contextMenuTrigger(() => ctxMenu)}
-	>
-		<ContextMenu items={ctxItems} label="Privacy quick actions" onbind={(api) => (ctxMenu = api)} />
+{#snippet dot(cls: string, icon: string, filled: boolean, iconCls: string)}
+	<box class={`priv-dot ${cls}`} valign="center">
+		<MatIcon name={icon} size={15} {filled} class={iconCls} />
+	</box>
+{/snippet}
 
-		<PillPopover
-			bind:open={popoverOpen}
-			position="bottom"
-			onbind={(w) => (popoverWidget = w)}
-		>
-			<PrivacyPanel
-				presentation="popover"
-				active={popoverOpen}
-				ctx={resolvedCtx ?? undefined}
-				{audio}
-				{compositor}
-				{location}
-			/>
-		</PillPopover>
+{#if anyActive}
+	<StatusPill
+		bind:open={popoverOpen}
+		class={['priv-pill', { 'icon-only': activeCount === 1 }]}
+		{active}
+		ariaLabel={`Privacy indicators: ${statusSummary}`}
+		tooltip={active || popoverOpen ? '' : `${statusSummary} (Click: Details · Right-click or long-press: Quick Actions)`}
+		onOpenPanel={delegateOpen}
+		menuItems={ctxItems}
+		menuLabel="Privacy quick actions"
+		onbind={(w) => (pillWidget = w)}
+	>
+		{#snippet popover()}
+			<PrivacyPanel presentation="popover" active ctx={resolvedCtx ?? undefined} {audio} {compositor} {location} />
+		{/snippet}
 
 		<box {orientation} spacing={5} valign="center" halign="center">
 			{#if micActive}
-				<box class="priv-dot priv-mic" valign="center">
-					<MatIcon
-						name={audio?.micMuted ? 'mic_off' : 'mic'}
-						size={15}
-						filled
-						class={audio?.micMuted ? 'shell-muted' : 'priv-mic-icon'}
-					/>
-				</box>
+				{@render dot('priv-mic', audio?.micMuted ? 'mic_off' : 'mic', true, audio?.micMuted ? 'shell-muted' : 'priv-mic-icon')}
 			{/if}
 			{#if cameraActive}
-				<box class="priv-dot priv-cam" valign="center">
-					<MatIcon
-						name={cameraBlocked ? 'videocam_off' : 'videocam'}
-						size={15}
-						filled={!cameraBlocked}
-						class={cameraBlocked ? 'shell-muted' : 'priv-cam-icon'}
-					/>
-				</box>
+				{@render dot('priv-cam', cameraBlocked ? 'videocam_off' : 'videocam', !cameraBlocked, cameraBlocked ? 'shell-muted' : 'priv-cam-icon')}
 			{/if}
 			{#if screenActive}
-				<box class="priv-dot priv-screen" valign="center">
-					<MatIcon
-						name={screenBlocked || isDynamicBlank ? 'stop_screen_share' : 'screen_share'}
-						size={15}
-						filled={!screenBlocked && !isDynamicBlank}
-						class={screenBlocked || isDynamicBlank ? 'shell-muted' : 'priv-screen-icon'}
-					/>
-				</box>
+				{@render dot('priv-screen', screenBlocked || isDynamicBlank ? 'stop_screen_share' : 'screen_share', !screenBlocked && !isDynamicBlank, screenBlocked || isDynamicBlank ? 'shell-muted' : 'priv-screen-icon')}
 			{/if}
 			{#if locationActive}
-				<box class="priv-dot priv-loc" valign="center">
-					<MatIcon
-						name={locationBlocked ? 'location_off' : 'location_on'}
-						size={15}
-						filled={!locationBlocked}
-						class={locationBlocked ? 'shell-muted' : 'shell-primary-icon'}
-					/>
-				</box>
+				{@render dot('priv-loc', locationBlocked ? 'location_off' : 'location_on', !locationBlocked, locationBlocked ? 'shell-muted' : 'shell-primary-icon')}
 			{/if}
 		</box>
-	</button>
+	</StatusPill>
 {/if}

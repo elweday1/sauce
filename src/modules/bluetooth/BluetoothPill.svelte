@@ -1,22 +1,17 @@
 <script lang="ts">
 	/**
-	 * Uniform Bluetooth Bar Pill (`src/modules/applets/bluetooth/BluetoothPill.svelte`).
-	 *
-	 * - Semantic `<button>` pill showing adapter power, connected device / count + battery %,
-	 *   and prominent non-color-only pairing alert badge when `pendingPairing` is active.
-	 * - Lazy `ContextMenu` + touch `longPress` & right-click via `contextMenuTrigger`.
+	 * Uniform Bluetooth Bar Pill (`src/modules/bluetooth/BluetoothPill.svelte`).
 	 */
-	import { useConfigRev } from '#ui';
 	import type { BluetoothContract } from './deps.types.ts';
 	import type { ModuleContext } from '#host/types';
 	import {
 		batteryLevelIcon,
-		ContextMenu,
-		contextMenuTrigger,
 		MatIcon,
-		PillPopover,
+		StatusPill,
 		truncate,
-		type ContextMenuApi,
+		useCapability,
+		useConfigRev,
+		type CapabilityHostLike,
 		type ContextMenuItem
 	} from '#ui';
 	import { getBluetoothContext, type BluetoothConfig } from './index.ts';
@@ -29,7 +24,7 @@
 		onOpenPanel
 	}: {
 		ctx?: ModuleContext<BluetoothConfig> | null;
-		host?: { registry?: { useOptional<T>(token: string): T | undefined } } | null;
+		host?: CapabilityHostLike | null;
 		config?: Partial<BluetoothConfig>;
 		onOpenPanel?: () => void;
 	} = $props();
@@ -38,37 +33,22 @@
 	const cfgRev = useConfigRev(() => resolvedCtx);
 	const mergedConfig = $derived.by<BluetoothConfig>(() => {
 		void cfgRev.value;
-		return {
-			showLabel: true,
-			...(resolvedCtx?.config ?? {}),
-			...(config ?? {})
-		};
+		return { showLabel: true, ...(resolvedCtx?.config ?? {}), ...(config ?? {}) };
 	});
-	const bt = $derived<BluetoothContract | undefined>(
-		resolvedCtx?.useOptional<BluetoothContract>('bluetooth') ?? host?.registry?.useOptional<BluetoothContract>('bluetooth')
-	);
-
-	type PopoverLike = { popup?: () => void; popdown?: () => void };
+	const btCap = useCapability<BluetoothContract>(() => resolvedCtx, () => host, 'bluetooth');
+	const bt = $derived(btCap.value);
 
 	let popOpen = $state(false);
-	let popoverWidget: PopoverLike | null = null;
-	let ctxMenu: ContextMenuApi | null = null;
-
 	const connected = $derived((bt?.devices ?? []).filter((d) => d.connected));
 	const singleConnected = $derived(connected.length === 1 ? connected[0] : null);
-	const singleBat = $derived(
-		singleConnected?.batteryPercent !== undefined && singleConnected?.batteryPercent !== null
-			? singleConnected.batteryPercent
-			: null
-	);
+	const singleBat = $derived(singleConnected?.batteryPercent ?? null);
 	const pending = $derived(bt?.pendingPairing ?? null);
 
 	const iconName = $derived.by(() => {
 		if (!bt || !bt.available || !bt.powered) return 'bluetooth_disabled';
 		if (pending) return 'key';
 		if (bt.discovering) return 'bluetooth_searching';
-		if (connected.length > 0) return 'bluetooth_connected';
-		return 'bluetooth';
+		return connected.length > 0 ? 'bluetooth_connected' : 'bluetooth';
 	});
 
 	const summaryLabel = $derived.by(() => {
@@ -90,11 +70,7 @@
 		if (connected.length > 1) {
 			const details = connected
 				.slice(0, 3)
-				.map((d) =>
-					d.batteryPercent !== null && d.batteryPercent !== undefined
-						? `${d.name} (${d.batteryPercent}%)`
-						: d.name
-				)
+				.map((d) => (d.batteryPercent != null ? `${d.name} (${d.batteryPercent}%)` : d.name))
 				.join(', ');
 			return `Bluetooth, ${connected.length} devices connected: ${details}`;
 		}
@@ -143,72 +119,42 @@
 								id: `dev-${dev.address}`,
 								label: truncate(dev.name, 22),
 								subtitle: dev.connected
-									? dev.batteryPercent !== null && dev.batteryPercent !== undefined
+									? dev.batteryPercent != null
 										? `Connected · ${dev.batteryPercent}%`
 										: 'Connected'
 									: undefined,
 								icon: dev.connected ? 'bluetooth_connected' : 'bluetooth',
 								checked: dev.connected,
-								action: () =>
-									void (dev.connected ? bt.disconnect(dev.address) : bt.connect(dev.address)).catch(() => {})
+								action: () => void (dev.connected ? bt.disconnect(dev.address) : bt.connect(dev.address)).catch(() => {})
 							})
 						)
 					]
 				: [])
 		];
 	});
-
-	function handleClick() {
-		if (onOpenPanel) {
-			onOpenPanel();
-			return;
-		}
-		if (popOpen && popoverWidget) popoverWidget.popdown?.();
-		else popOpen = true;
-	}
-
-	function closePopover() {
-		if (popoverWidget?.popdown) popoverWidget.popdown();
-		else popOpen = false;
-	}
 </script>
 
 {#if bt && bt.available}
-	<button
-		class="shell-pill bt-pill"
-		class:active={bt.powered && connected.length > 0}
-		class:accent={Boolean(pending)}
-		valign="center"
-		focusable
-		aria-label={ariaLabel}
-		aria-expanded={popOpen}
-		aria-haspopup={true}
+	<StatusPill
+		bind:open={popOpen}
+		class={['bt-pill', { accent: Boolean(pending) }]}
+		active={bt.powered && connected.length > 0}
+		ariaExpanded={popOpen}
+		{ariaLabel}
 		tooltip={ariaLabel}
-		{@attach contextMenuTrigger(() => ctxMenu)}
-		onclick={handleClick}
+		{onOpenPanel}
+		menuItems={ctxItems}
+		menuLabel="Bluetooth quick actions"
 	>
-		<ContextMenu label="Bluetooth quick actions" items={ctxItems} onbind={(api) => (ctxMenu = api)} />
-
-		<PillPopover bind:open={popOpen} onbind={(w) => (popoverWidget = w)}>
-			<BluetoothPanel
-				ctx={resolvedCtx}
-				{host}
-				{config}
-				presentation="popover"
-				active={popOpen}
-				onClose={closePopover}
-			/>
-		</PillPopover>
+		{#snippet popover(close)}
+			<BluetoothPanel ctx={resolvedCtx} {host} {config} presentation="popover" active onClose={close} />
+		{/snippet}
 
 		<box spacing={5} valign="center">
 			<MatIcon
 				name={iconName}
 				size={15}
-				class={pending
-					? 'shell-warn-icon'
-					: bt.powered && connected.length > 0
-						? 'shell-primary-icon'
-						: 'shell-muted'}
+				class={pending ? 'shell-warn-icon' : bt.powered && connected.length > 0 ? 'shell-primary-icon' : 'shell-muted'}
 			/>
 			{#if pending}
 				<box class="shell-badge warn bt-pill-pair-badge" spacing={3} valign="center">
@@ -228,5 +174,5 @@
 				</box>
 			{/if}
 		</box>
-	</button>
+	</StatusPill>
 {/if}

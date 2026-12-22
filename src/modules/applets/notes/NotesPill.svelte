@@ -2,31 +2,16 @@
 	import { onDestroy } from 'svelte';
 	import { clipboard } from '#sys/desktop';
 	import { announce } from '#ui/a11y';
-	import { setup } from '#ui/surface';
 	import type { ModuleContext } from '#host';
-	import {
-		ContextMenu,
-		contextMenuTrigger,
-		MatIcon,
-		PillPopover,
-		truncate,
-		type ContextMenuApi,
-		type ContextMenuItem
-	} from '#ui';
+	import { MatIcon, StatusPill, truncate, type ContextMenuItem } from '#ui';
 	import { getNotesContext } from './index.ts';
 	import { formatNotePreview, notesStore } from './notes-store.svelte.ts';
 	import NotesPanel from './NotesPanel.svelte';
 
-	interface PopoverWidgetLike {
-		popup?: () => void;
-		popdown?: () => void;
-		get_visible?: () => boolean;
-	}
-
 	let {
 		ctx,
 		active = false,
-		orientation = 'horizontal',
+		orientation: _orientation = 'horizontal',
 		onOpenPanel,
 		onTogglePanel
 	}: {
@@ -41,56 +26,30 @@
 
 	const resolvedCtx = $derived(ctx ?? getNotesContext());
 	const delegateOpen = $derived(onTogglePanel ?? onOpenPanel);
-	const isVertical = $derived(orientation === 'vertical');
 	const notes = $derived(notesStore.notes);
 	const count = $derived(notes.length);
-	const latest = $derived(notes[0] ?? null);
-	const latestPreview = $derived(latest ? formatNotePreview(latest.text) : '');
+	const latestPreview = $derived(notes[0] ? formatNotePreview(notes[0].text) : '');
 
 	let popoverOpen = $state(false);
-	let popoverWidget: PopoverWidgetLike | null = null;
 	let pillWidget: unknown = null;
-	let ctxMenu: ContextMenuApi | null = null;
 	let destroyed = false;
-
 	onDestroy(() => {
 		destroyed = true;
 	});
 
 	$effect(() => {
-		if (delegateOpen && popoverOpen) {
-			popoverOpen = false;
-		}
+		if (delegateOpen && popoverOpen) popoverOpen = false;
 	});
 
 	$effect(() => {
 		const activeCtx = resolvedCtx;
 		if (!activeCtx || delegateOpen) return;
 		return activeCtx.on('notes:toggle', () => {
-			handleClick();
+			popoverOpen = !popoverOpen;
 		});
 	});
 
-	$effect(() => {
-		const activeCtx = resolvedCtx;
-		if (!activeCtx) return;
-		return activeCtx.on('surface:close-all', () => {
-			closePopover();
-			ctxMenu?.close();
-		});
-	});
-
-	const pillAriaLabel = $derived(
-		latestPreview
-			? `Quick Notes (${count}): ${truncate(latestPreview, 48)}`
-			: 'Quick Notes (empty)'
-	);
-
-	const pillTooltip = $derived(
-		latestPreview
-			? `Quick Notes (${count}): ${truncate(latestPreview, 56)} · Right-click for actions`
-			: 'Quick Notes · Click to jot down a note'
-	);
+	$effect(() => resolvedCtx?.on('surface:close-all', () => (popoverOpen = false)));
 
 	async function saveClipboardAsNote(): Promise<void> {
 		try {
@@ -111,18 +70,12 @@
 	}
 
 	const ctxItems = $derived<ContextMenuItem[]>([
-		{
-			id: 'hdr',
-			label: count > 0 ? `Quick Notes (${count})` : 'Quick Notes',
-			section: true
-		},
+		{ id: 'hdr', label: count > 0 ? `Quick Notes (${count})` : 'Quick Notes', section: true },
 		{
 			id: 'paste-note',
 			label: 'Save Clipboard as Note',
 			icon: 'content_paste',
-			action: () => {
-				void saveClipboardAsNote();
-			}
+			action: () => void saveClipboardAsNote()
 		},
 		...(notes.length > 0
 			? [
@@ -152,58 +105,26 @@
 				]
 			: [])
 	]);
-
-	function closePopover(): void {
-		if (popoverWidget?.popdown) popoverWidget.popdown();
-		else popoverOpen = false;
-	}
-
-	function handleClick(): void {
-		if (delegateOpen) {
-			delegateOpen();
-			return;
-		}
-		if (popoverOpen) closePopover();
-		else popoverOpen = true;
-	}
-
-	const attachPill = setup((w: unknown) => {
-		pillWidget = w;
-		return () => {
-			if (pillWidget === w) pillWidget = null;
-		};
-	});
 </script>
 
-<button
-	{@attach attachPill}
-	class="shell-pill notes-pill"
-	class:icon-only={count === 0}
-	class:active={active || popoverOpen}
-	valign="center"
-	halign={isVertical ? 'center' : undefined}
-	focusable
-	aria-label={pillAriaLabel}
-	aria-expanded={active || popoverOpen}
-	aria-haspopup={true}
-	tooltip={active || popoverOpen ? undefined : pillTooltip}
-	onclick={handleClick}
-	{@attach contextMenuTrigger(() => ctxMenu)}
+<StatusPill
+	bind:open={popoverOpen}
+	class={['notes-pill', { 'icon-only': count === 0 }]}
+	{active}
+	ariaLabel={latestPreview ? `Quick Notes (${count}): ${truncate(latestPreview, 48)}` : 'Quick Notes (empty)'}
+	tooltip={active || popoverOpen
+		? ''
+		: latestPreview
+			? `Quick Notes (${count}): ${truncate(latestPreview, 56)} · Right-click for actions`
+			: 'Quick Notes · Click to jot down a note'}
+	onOpenPanel={delegateOpen}
+	menuItems={ctxItems}
+	menuLabel="Quick Notes actions"
+	onbind={(w) => (pillWidget = w)}
 >
-	<ContextMenu items={ctxItems} label="Quick Notes actions" onbind={(api) => (ctxMenu = api)} />
-
-	<PillPopover
-		bind:open={popoverOpen}
-		position="bottom"
-		onbind={(w) => (popoverWidget = w)}
-	>
-		<NotesPanel
-			presentation="popover"
-			active={popoverOpen}
-			ctx={resolvedCtx ?? undefined}
-			onClose={closePopover}
-		/>
-	</PillPopover>
+	{#snippet popover(close)}
+		<NotesPanel presentation="popover" active ctx={resolvedCtx ?? undefined} onClose={close} />
+	{/snippet}
 
 	<box spacing={5} valign="center" halign="center">
 		<MatIcon
@@ -216,4 +137,4 @@
 			<label class="shell-num">{count}</label>
 		{/if}
 	</box>
-</button>
+</StatusPill>

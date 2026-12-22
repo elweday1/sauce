@@ -1,12 +1,6 @@
 <script lang="ts">
 	/**
 	 * Iconic 9-Dot App Launcher Bar Pill (`src/modules/applets/launcher-btn/LauncherBtnPill.svelte`).
-	 *
-	 * - Matches `docs/themes.png` far-left `shell-pill icon-only` with `<MatIcon name="apps" size={18} />`.
-	 * - Left-click launches optional custom `config.command`, emits `launcher:toggle`,
-	 *   or falls back to compositor overview when available.
-	 * - Right-click & touch `longPress` (`contextMenuTrigger`) open a lazy `ContextMenu`
-	 *   with Navigation, Quick Tools, live Theme Style switcher, and Session controls.
 	 */
 	import { onDestroy } from 'svelte';
 	import { exec } from '#sys/process';
@@ -14,9 +8,12 @@
 	import {
 		ContextMenu,
 		contextMenuTrigger,
+		createRetainedValue,
 		MatIcon,
+		useCapability,
 		type ContextMenuApi,
-		type ContextMenuItem
+		type ContextMenuItem,
+		type RetainedValueStore
 	} from '#ui';
 	import type { CompositorContract } from './deps.types.ts';
 	import { getLauncherBtnContext, type LauncherBtnConfig } from './index.ts';
@@ -28,80 +25,44 @@
 		readonly custom?: boolean;
 	}
 
-	function readGlobalThemeSnapshot(): unknown {
-		return (globalThis as Record<string, unknown>).__SHELL_THEME_SNAPSHOT__;
+	interface WmOverviewState {
+		overviewOpen?: boolean;
+		overviewSupported?: boolean;
 	}
 
-	function readNonEmptyString(value: unknown): string | null {
-		return typeof value === 'string' && value.trim() ? value.trim() : null;
-	}
+	const readGlobalThemeSnapshot = (): unknown => (globalThis as Record<string, unknown>).__SHELL_THEME_SNAPSHOT__;
+	const readStr = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim() : null);
+	const formatStyleLabel = (id: string): string =>
+		id.replace(/[-_]+/g, ' ').replace(/\b\w/g, (ch) => ch.toUpperCase());
 
-	function readStyleArray(obj: Record<string, unknown> | null): unknown[] | null {
-		if (!obj) return null;
-		if (Array.isArray(obj.available)) return obj.available;
-		if (Array.isArray(obj.availableStyles)) return obj.availableStyles;
-		if (Array.isArray(obj.styles)) return obj.styles;
-		return null;
-	}
-
-	function formatStyleLabel(id: string): string {
-		return id
-			.replace(/[-_]+/g, ' ')
-			.replace(/\b\w/g, (ch) => ch.toUpperCase());
-	}
-
-	function parseThemeSnapshot(raw: unknown): {
-		activeStyle: string;
-		styles: ThemeStyleOption[];
-		hasStylesList: boolean;
-	} {
+	function parseThemeSnapshot(raw: unknown): { activeStyle: string; styles: ThemeStyleOption[]; hasStylesList: boolean } {
 		const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : null;
-		const snapObj =
-			obj?.snapshot && typeof obj.snapshot === 'object'
-				? (obj.snapshot as Record<string, unknown>)
-				: null;
-
+		const snap = obj?.snapshot && typeof obj.snapshot === 'object' ? (obj.snapshot as Record<string, unknown>) : null;
 		const activeStyle =
-			readNonEmptyString(obj?.style) ??
-			readNonEmptyString(obj?.activeStyle) ??
-			readNonEmptyString(snapObj?.style) ??
-			readNonEmptyString(snapObj?.activeStyle) ??
-			'';
-
-		const rawStyles = readStyleArray(obj) ?? readStyleArray(snapObj);
-
-		if (!rawStyles || rawStyles.length === 0) {
-			return { activeStyle, styles: [], hasStylesList: false };
-		}
+			readStr(obj?.style) ?? readStr(obj?.activeStyle) ?? readStr(snap?.style) ?? readStr(snap?.activeStyle) ?? '';
+		const pickArr = (o: Record<string, unknown> | null) =>
+			(Array.isArray(o?.available) && o.available) ||
+			(Array.isArray(o?.availableStyles) && o.availableStyles) ||
+			(Array.isArray(o?.styles) && o.styles) ||
+			null;
+		const rawStyles = pickArr(obj) ?? pickArr(snap);
+		if (!rawStyles || rawStyles.length === 0) return { activeStyle, styles: [], hasStylesList: false };
 
 		const styles: ThemeStyleOption[] = [];
 		const seen = new Set<string>();
 		for (const item of rawStyles) {
-			if (typeof item === 'string' && item.trim()) {
-				const id = item.trim();
-				if (seen.has(id)) continue;
-				seen.add(id);
-				styles.push({ id, label: formatStyleLabel(id) });
-			} else if (item && typeof item === 'object') {
-				const rec = item as Record<string, unknown>;
-				const id = readNonEmptyString(rec.id);
-				if (!id || seen.has(id)) continue;
-				seen.add(id);
-				const label = readNonEmptyString(rec.label) ?? formatStyleLabel(id);
-				styles.push({
-					id,
-					label,
-					...(typeof rec.isLight === 'boolean' ? { isLight: rec.isLight } : {}),
-					...(typeof rec.custom === 'boolean' ? { custom: rec.custom } : {})
-				});
-			}
+			const rec = item && typeof item === 'object' ? (item as Record<string, unknown>) : null;
+			const id = rec ? readStr(rec.id) : readStr(item);
+			if (!id || seen.has(id)) continue;
+			seen.add(id);
+			styles.push({
+				id,
+				label: (rec && readStr(rec.label)) ?? formatStyleLabel(id),
+				...(rec && typeof rec.isLight === 'boolean' ? { isLight: rec.isLight } : {}),
+				...(rec && typeof rec.custom === 'boolean' ? { custom: rec.custom } : {})
+			});
 		}
-
-		return {
-			activeStyle,
-			styles,
-			hasStylesList: styles.length > 0
-		};
+		return { activeStyle, styles, hasStylesList: styles.length > 0 };
 	}
 
 	let {
@@ -120,16 +81,13 @@
 		...(ownCtx?.config ?? (!ownCtx ? ctx?.config : undefined) ?? {}),
 		...(config ?? {})
 	});
-	const compositor = $derived(
-		resolvedCtx?.useOptional<CompositorContract>('compositor') ?? null
-	);
+	const compCap = useCapability<CompositorContract>(() => resolvedCtx, null, 'compositor');
+	const compositor = $derived(compCap.value ?? null);
 
-	let wmHasOverview = $state(false);
-	let wmOverviewOpen = $state(false);
 	let ctxMenu: ContextMenuApi | null = null;
 	let launcherOpen = $state(false);
+	let wmStore = $state.raw<RetainedValueStore<WmOverviewState> | null>(null);
 	let destroyed = false;
-
 	onDestroy(() => {
 		destroyed = true;
 	});
@@ -140,123 +98,67 @@
 
 	$effect(() => {
 		const c = resolvedCtx;
-		const comp = compositor;
 		const snap = readGlobalThemeSnapshot();
 		if (snap) {
 			const parsed = parseThemeSnapshot(snap);
 			activeThemeStyle = parsed.activeStyle;
-			if (parsed.hasStylesList) {
-				themeStyles = parsed.styles;
-			}
+			if (parsed.hasStylesList) themeStyles = parsed.styles;
 		}
-
-		wmHasOverview = Boolean(comp?.overview);
-		wmOverviewOpen = Boolean(comp?.overview?.isOpen);
-
 		if (!c) {
 			launcherOpen = false;
+			wmStore = null;
 			return;
 		}
-
 		const offTheme = c.on('theme:changed', (payload) => {
 			const globalSnap = readGlobalThemeSnapshot();
-			const parsed = parseThemeSnapshot(
-				payload && typeof payload === 'object' ? payload : globalSnap
-			);
+			const parsed = parseThemeSnapshot(payload && typeof payload === 'object' ? payload : globalSnap);
 			activeThemeStyle = parsed.activeStyle;
-			if (parsed.hasStylesList) {
-				themeStyles = parsed.styles;
-			} else if (globalSnap) {
-				const globalParsed = parseThemeSnapshot(globalSnap);
-				themeStyles = globalParsed.styles;
-			}
+			if (parsed.hasStylesList) themeStyles = parsed.styles;
+			else if (globalSnap) themeStyles = parseThemeSnapshot(globalSnap).styles;
 		});
-
 		const offLauncherState = c.on('launcher:state', (payload) => {
 			if (payload && typeof payload === 'object' && 'open' in payload) {
 				launcherOpen = Boolean((payload as { open?: unknown }).open);
 			}
 		});
-
-		let offWmUpdate: (() => void) | null = null;
-		let offWmDispose: (() => void) | null = null;
-		const syncWmOverview = (
-			statePayload?: { overviewOpen?: boolean; overviewSupported?: boolean } | null
-		) => {
-			const supportsOverview = comp
-				? Boolean(comp.overview)
-				: typeof statePayload?.overviewSupported === 'boolean'
-					? statePayload.overviewSupported
-					: false;
-			wmHasOverview = supportsOverview;
-			wmOverviewOpen = supportsOverview && Boolean(statePayload?.overviewOpen);
-		};
-
-		const offWmState = c.on<{ overviewOpen?: boolean; overviewSupported?: boolean }>(
-			'wm:state',
-			(d, ev) => {
-			offWmUpdate?.();
-			offWmDispose?.();
-			syncWmOverview(d);
-			offWmUpdate = ev.onUpdate((next) => {
-				syncWmOverview(next);
-			});
-			offWmDispose = ev.onDispose(() => {
-				offWmUpdate = null;
-				offWmDispose = null;
-				wmHasOverview = Boolean(comp?.overview);
-				wmOverviewOpen = false;
-			});
-		});
-
+		const store = createRetainedValue<WmOverviewState>(c, 'wm:state', {});
+		wmStore = store;
 		return () => {
 			offTheme();
 			offLauncherState();
-			offWmState();
-			offWmUpdate?.();
-			offWmDispose?.();
-			offWmUpdate = null;
-			offWmDispose = null;
+			store.dispose();
+			if (wmStore === store) wmStore = null;
 			launcherOpen = false;
-			wmHasOverview = false;
-			wmOverviewOpen = false;
 		};
 	});
 
+	const wmHasOverview = $derived(
+		compositor ? Boolean(compositor.overview) : Boolean(wmStore?.active && wmStore.value.overviewSupported)
+	);
+	const wmOverviewOpen = $derived(
+		wmHasOverview && Boolean(wmStore?.active ? wmStore.value.overviewOpen : compositor?.overview?.isOpen)
+	);
+	const isHighlighted = $derived(Boolean(active || launcherOpen || wmOverviewOpen));
+
 	function resolveCustomCommand(): string[] | null {
 		const raw = mergedConfig.command;
-		if (Array.isArray(raw)) {
-			const cleaned = raw
-				.map((part) => (typeof part === 'string' ? part.trim() : ''))
-				.filter(Boolean);
-			return cleaned.length > 0 ? cleaned : null;
-		}
-		if (typeof raw === 'string' && raw.trim()) {
-			const parts = raw.trim().split(/\s+/).filter(Boolean);
-			return parts.length > 0 ? parts : null;
-		}
-		return null;
+		const parts = Array.isArray(raw)
+			? raw.map((p) => (typeof p === 'string' ? p.trim() : '')).filter(Boolean)
+			: typeof raw === 'string'
+				? raw.trim().split(/\s+/).filter(Boolean)
+				: [];
+		return parts.length > 0 ? parts : null;
 	}
 
 	function toggleOverview(): void {
-		if (resolvedCtx) {
-			resolvedCtx.emit('wm:toggle-overview', {});
-		} else if (compositor?.overview) {
-			void compositor.overview.toggle().catch(() => {});
-		}
+		if (resolvedCtx) resolvedCtx.emit('wm:toggle-overview', {});
+		else if (compositor?.overview) void compositor.overview.toggle().catch(() => {});
 	}
 
 	function triggerBuiltinOrOverview(): void {
-		const hasLauncher = Boolean(resolvedCtx?.hasCapability?.('launcher'));
-		if (hasLauncher) {
-			resolvedCtx?.emit('launcher:toggle');
-			return;
-		}
-		if (wmHasOverview) {
-			toggleOverview();
-			return;
-		}
-		resolvedCtx?.emit('launcher:toggle');
+		if (resolvedCtx?.hasCapability?.('launcher')) resolvedCtx.emit('launcher:toggle');
+		else if (wmHasOverview) toggleOverview();
+		else resolvedCtx?.emit('launcher:toggle');
 	}
 
 	function launchAppLauncher(): void {
@@ -277,79 +179,38 @@
 	function styleMenuIcon(st: ThemeStyleOption): string {
 		if (st.id === 'high-contrast') return 'contrast';
 		if (st.isLight || st.id === 'paper' || st.id.endsWith('-light')) return 'light_mode';
-		if (st.custom) return 'palette';
-		return 'blur_on';
+		return st.custom ? 'palette' : 'blur_on';
 	}
 
-	const isHighlighted = $derived(Boolean(active || launcherOpen || wmOverviewOpen));
-
 	function buildCtxItems(): ContextMenuItem[] {
-		const items: ContextMenuItem[] = [
+		return [
 			{ id: 'hdr-nav', label: 'Navigation', section: true },
-			{
-				id: 'apps',
-				label: 'App Launcher',
-				icon: 'apps',
-				action: () => launchAppLauncher()
-			}
-		];
-
-		if (wmHasOverview) {
-			items.push({
-				id: 'overview',
-				label: 'Workspace Overview',
-				icon: 'view_carousel',
-				checked: wmOverviewOpen,
-				action: () => toggleOverview()
-			});
-		}
-
-		items.push(
-			{
-				id: 'window-switcher',
-				label: 'Window Switcher',
-				icon: 'layers',
-				action: () => resolvedCtx?.emit('window-switcher:open')
-			},
-			{
-				id: 'keybinds-hud',
-				label: 'Keybinds HUD',
-				icon: 'keyboard_command_key',
-				action: () => resolvedCtx?.emit('keybinds-hud:open')
-			},
+			{ id: 'apps', label: 'App Launcher', icon: 'apps', action: launchAppLauncher },
+			...(wmHasOverview
+				? [
+						{
+							id: 'overview',
+							label: 'Workspace Overview',
+							icon: 'view_carousel',
+							checked: wmOverviewOpen,
+							action: toggleOverview
+						} satisfies ContextMenuItem
+					]
+				: []),
+			{ id: 'window-switcher', label: 'Window Switcher', icon: 'layers', action: () => resolvedCtx?.emit('window-switcher:open') },
+			{ id: 'keybinds-hud', label: 'Keybinds HUD', icon: 'keyboard_command_key', action: () => resolvedCtx?.emit('keybinds-hud:open') },
 			{ id: 'sep-tools', label: '', separator: true },
 			{ id: 'hdr-tools', label: 'Quick Tools', section: true },
-			{
-				id: 'wallpaper-next',
-				label: 'Next Wallpaper',
-				icon: 'wallpaper',
-				action: () => resolvedCtx?.emit('wallpaper:next')
-			},
-			{
-				id: 'capture-open',
-				label: 'Screen Capture',
-				icon: 'screenshot_region',
-				action: () => resolvedCtx?.emit('capture:open')
-			},
-			{
-				id: 'color-picker',
-				label: 'Color Picker',
-				icon: 'colorize',
-				action: () => resolvedCtx?.emit('color-picker:pick')
-			},
+			{ id: 'wallpaper-next', label: 'Next Wallpaper', icon: 'wallpaper', action: () => resolvedCtx?.emit('wallpaper:next') },
+			{ id: 'capture-open', label: 'Screen Capture', icon: 'screenshot_region', action: () => resolvedCtx?.emit('capture:open') },
+			{ id: 'color-picker', label: 'Color Picker', icon: 'colorize', action: () => resolvedCtx?.emit('color-picker:pick') },
 			{
 				id: 'clipboard',
 				label: 'Clipboard History',
 				icon: 'content_paste',
-				action: () =>
-					resolvedCtx?.emit('panel:open', { capability: 'control-center', subpage: 'clipboard' })
+				action: () => resolvedCtx?.emit('panel:open', { capability: 'control-center', subpage: 'clipboard' })
 			},
-			{
-				id: 'bar-edit',
-				label: 'Customize Top Bar',
-				icon: 'view_week',
-				action: () => resolvedCtx?.emit('bar:edit')
-			},
+			{ id: 'bar-edit', label: 'Customize Top Bar', icon: 'view_week', action: () => resolvedCtx?.emit('bar:edit') },
 			...(themeStyles.length > 0
 				? [
 						{ id: 'sep-theme', label: '', separator: true } satisfies ContextMenuItem,
@@ -371,25 +232,11 @@
 				id: 'a11y',
 				label: 'Accessibility',
 				icon: 'accessibility_new',
-				action: () =>
-					resolvedCtx?.emit('panel:open', { capability: 'control-center', subpage: 'a11y' })
+				action: () => resolvedCtx?.emit('panel:open', { capability: 'control-center', subpage: 'a11y' })
 			},
-			{
-				id: 'lock',
-				label: 'Lock Screen',
-				icon: 'lock',
-				action: () => resolvedCtx?.emit('lock:request', { source: 'launcher-btn' })
-			},
-			{
-				id: 'powermenu',
-				label: 'Power Menu',
-				icon: 'power_settings_new',
-				danger: true,
-				action: () => resolvedCtx?.emit('powermenu:open')
-			}
-		);
-
-		return items;
+			{ id: 'lock', label: 'Lock Screen', icon: 'lock', action: () => resolvedCtx?.emit('lock:request', { source: 'launcher-btn' }) },
+			{ id: 'powermenu', label: 'Power Menu', icon: 'power_settings_new', danger: true, action: () => resolvedCtx?.emit('powermenu:open') }
+		];
 	}
 </script>
 
@@ -405,11 +252,6 @@
 	{@attach contextMenuTrigger(() => ctxMenu)}
 	onclick={launchAppLauncher}
 >
-	<ContextMenu
-		label="App launcher menu"
-		items={buildCtxItems}
-		minWidth={232}
-		onbind={(api) => (ctxMenu = api)}
-	/>
+	<ContextMenu label="App launcher menu" items={buildCtxItems} minWidth={232} onbind={(api) => (ctxMenu = api)} />
 	<MatIcon name="apps" size={18} />
 </button>

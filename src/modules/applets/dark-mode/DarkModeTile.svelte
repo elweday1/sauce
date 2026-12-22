@@ -4,7 +4,7 @@
 	 */
 	import type { PortalContract } from './deps.types.ts';
 	import type { ModuleContext } from '#host';
-	import { ControlTile } from '#ui';
+	import { ControlTile, useCapability, type CapabilityHostLike } from '#ui';
 	import {
 		getDarkModeContext,
 		readThemeSnapshot,
@@ -21,60 +21,43 @@
 		expanded = false
 	}: {
 		ctx?: ModuleContext<DarkModeConfig> | null;
-		host?: { registry?: { useOptional<T>(token: string): T | undefined } } | null;
+		host?: CapabilityHostLike | null;
 		config?: Partial<DarkModeConfig>;
 		span?: number;
 		expanded?: boolean;
 	} = $props();
 
 	const resolvedCtx = $derived(ctx ?? getDarkModeContext());
-	const portal = $derived<PortalContract | undefined>(
-		resolvedCtx?.useOptional<PortalContract>('portal') ??
-			host?.registry?.useOptional<PortalContract>('portal')
-	);
+	const portalCap = useCapability<PortalContract>(() => resolvedCtx, () => host, 'portal');
+	const portal = $derived(portalCap.value);
 
 	let themeSnap = $state<ThemeSnapshotLike | null>(readThemeSnapshot());
-
 	$effect(() => {
 		const c = resolvedCtx;
 		themeSnap = readThemeSnapshot();
-		if (!c) return;
-		return c.on('theme:changed', (payload) => {
-			if (payload && typeof payload === 'object') {
-				themeSnap = payload as ThemeSnapshotLike;
-			} else {
-				themeSnap = readThemeSnapshot();
-			}
+		return c?.on('theme:changed', (payload) => {
+			themeSnap = payload && typeof payload === 'object' ? (payload as ThemeSnapshotLike) : readThemeSnapshot();
 		});
 	});
 
-	const isLight = $derived(resolveIsLightTheme(themeSnap, portal?.colorScheme));
-	const isDark = $derived(!isLight);
+	const isDark = $derived(!resolveIsLightTheme(themeSnap, portal?.colorScheme));
 	const canToggle = $derived(Boolean(resolvedCtx || portal));
 	const styleLabel = $derived(resolveSnapshotLabel(themeSnap));
-
-	const subtitle = $derived(canToggle ? (isDark ? 'On' : 'Off') : 'Unavailable');
-	const tooltip = $derived.by(() => {
-		if (!canToggle) return 'Dark Mode · Theme controls unavailable';
-		const stateLabel = isDark ? 'On' : 'Off';
-		const styleNote = styleLabel ? ` (${styleLabel})` : '';
-		const actionHint = isDark ? 'Click for Light Mode' : 'Click for Dark Mode';
-		return `Dark Mode: ${stateLabel}${styleNote} · ${actionHint}`;
-	});
+	const tooltip = $derived(
+		!canToggle
+			? 'Dark Mode · Theme controls unavailable'
+			: `Dark Mode: ${isDark ? 'On' : 'Off'}${styleLabel ? ` (${styleLabel})` : ''} · ${isDark ? 'Click for Light Mode' : 'Click for Dark Mode'}`
+	);
 
 	function handleToggle() {
 		if (resolvedCtx && themeSnap) {
 			resolvedCtx.emit('theme:toggle-dark');
-			return;
-		}
-		if (portal) {
+		} else if (portal) {
 			void portal.setColorScheme(isDark ? 'prefer-light' : 'prefer-dark').catch((err) => {
 				console.warn('[dark-mode] setColorScheme failed:', err);
 			});
-			return;
-		}
-		if (resolvedCtx) {
-			resolvedCtx.emit('theme:toggle-dark');
+		} else {
+			resolvedCtx?.emit('theme:toggle-dark');
 		}
 	}
 </script>
@@ -85,7 +68,7 @@
 	iconFilled={isDark}
 	title="Dark Mode"
 	shortTitle="Dark"
-	{subtitle}
+	subtitle={canToggle ? (isDark ? 'On' : 'Off') : 'Unavailable'}
 	active={isDark}
 	{expanded}
 	{tooltip}

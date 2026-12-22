@@ -1,6 +1,6 @@
 <script lang="ts">
 	import type { ModuleContext } from '#host';
-	import { MatIcon, PillPopover } from '#ui';
+	import { MatIcon, StatusPill, useCapability, type CapabilityHostLike } from '#ui';
 	import { formatDurationCompact } from './analytics.ts';
 	import { getScreenTimeContext } from './index.ts';
 	import ScreenTimePanel from './ScreenTimePanel.svelte';
@@ -15,7 +15,7 @@
 		onOpenPanel
 	}: {
 		ctx?: ModuleContext<ScreenTimeModuleConfig> | null;
-		host?: { registry?: { useOptional<T>(token: any): T | undefined } } | null;
+		host?: CapabilityHostLike | null;
 		active?: boolean;
 		orientation?: 'horizontal' | 'vertical';
 		onTogglePanel?: () => boolean | void;
@@ -23,17 +23,12 @@
 	} = $props();
 
 	const resolvedCtx = $derived(ctx ?? getScreenTimeContext());
-	const provider = $derived<ScreenTimeContract | undefined>(
-		resolvedCtx?.useOptional<ScreenTimeContract>('screen-time') ??
-			host?.registry?.useOptional<ScreenTimeContract>('screen-time')
-	);
-
-	let popOpen = $state(false);
-	let popoverWidget: any = null;
+	const providerCap = useCapability<ScreenTimeContract>(() => resolvedCtx, () => host, 'screen-time');
+	const provider = $derived(providerCap.value);
+	const delegateOpen = $derived(onTogglePanel ?? onOpenPanel);
 
 	const isPaused = $derived(Boolean(provider?.paused));
-	const totalSeconds = $derived(provider?.todayTotalSeconds ?? 0);
-	const totalLabel = $derived(formatDurationCompact(totalSeconds));
+	const totalLabel = $derived(formatDurationCompact(provider?.todayTotalSeconds ?? 0));
 	const activeLabel = $derived(provider?.activeTarget?.label ?? null);
 	const hasOverLimit = $derived(
 		Boolean(provider?.dailyGoalExceeded || provider?.todayEntries.some((entry) => entry.overLimit))
@@ -43,68 +38,35 @@
 		if (!provider) return 'Screen Time';
 		if (isPaused) return `Screen Time: Paused · ${totalLabel} today`;
 		if (hasOverLimit) {
-			return activeLabel
-				? `Screen Time: Limit reached · ${totalLabel} today (${activeLabel})`
-				: `Screen Time: Limit reached · ${totalLabel} today`;
+			return `Screen Time: Limit reached · ${totalLabel} today${activeLabel ? ` (${activeLabel})` : ''}`;
 		}
-		if (activeLabel) return `Screen Time: ${totalLabel} today · Active: ${activeLabel}`;
-		return `Screen Time: ${totalLabel} today`;
+		return `Screen Time: ${totalLabel} today${activeLabel ? ` · Active: ${activeLabel}` : ''}`;
 	});
 
-	const ariaLabel = $derived.by(() => {
-		if (isPaused) return `Screen Time paused, ${totalLabel} today`;
-		if (hasOverLimit) return `Screen Time limit reached, ${totalLabel} today`;
-		return `Screen Time, ${totalLabel} today`;
-	});
-
-	function handleClick(): void {
-		const delegate = onTogglePanel ?? onOpenPanel;
-		if (delegate) {
-			const handled = delegate();
-			if (handled !== false) return;
-		}
-		popOpen = !popOpen;
-	}
-
-	function closePopover(): void {
-		if (popoverWidget?.popdown) popoverWidget.popdown();
-		else popOpen = false;
-	}
+	const ariaLabel = $derived(
+		isPaused
+			? `Screen Time paused, ${totalLabel} today`
+			: hasOverLimit
+				? `Screen Time limit reached, ${totalLabel} today`
+				: `Screen Time, ${totalLabel} today`
+	);
 </script>
 
-<box class="st-pill-wrap" valign="center">
-	<PillPopover
-		bind:open={popOpen}
-		position="bottom"
-		onbind={(widget) => (popoverWidget = widget)}
-	>
-		<ScreenTimePanel
-			ctx={resolvedCtx}
-			{host}
-			presentation="popover"
-			onClose={closePopover}
-			onclose={closePopover}
-		/>
-	</PillPopover>
+<StatusPill
+	class={['st-pill', { paused: isPaused, 'over-limit': hasOverLimit && !isPaused }]}
+	{active}
+	{ariaLabel}
+	tooltip={pillTooltip}
+	onOpenPanel={delegateOpen ? () => void delegateOpen() : undefined}
+>
+	{#snippet popover(close)}
+		<ScreenTimePanel ctx={resolvedCtx} {host} presentation="popover" onClose={close} onclose={close} />
+	{/snippet}
 
-	<button
-		class="shell-pill st-pill"
-		class:active={active || popOpen}
-		class:paused={isPaused}
-		class:over-limit={hasOverLimit && !isPaused}
-		valign="center"
-		focusable
-		aria-label={ariaLabel}
-		aria-expanded={Boolean(active || popOpen)}
-		aria-haspopup={true}
-		tooltip={pillTooltip}
-		onclick={handleClick}
-	>
-		<box spacing={5} valign="center">
-			<MatIcon name={isPaused ? 'pause_circle' : 'hourglass_top'} size={14} />
-			{#if orientation !== 'vertical'}
-				<label class="shell-num st-pill-time">{totalLabel}</label>
-			{/if}
-		</box>
-	</button>
-</box>
+	<box spacing={5} valign="center">
+		<MatIcon name={isPaused ? 'pause_circle' : 'hourglass_top'} size={14} />
+		{#if orientation !== 'vertical'}
+			<label class="shell-num st-pill-time">{totalLabel}</label>
+		{/if}
+	</box>
+</StatusPill>

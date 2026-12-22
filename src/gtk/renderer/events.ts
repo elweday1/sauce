@@ -479,6 +479,38 @@ function attachGtkEventListener(
 		);
 	}
 
+	// 3b. `middleclick` (button 2 release)
+	if (
+		resolvedType === 'middleclick' &&
+		Gtk?.GestureClick &&
+		typeof widget.add_controller === 'function'
+	) {
+		const phaseKey = effectiveCapture ? '1' : '0';
+		return addMultiplexedControllerListener(
+			node,
+			widget,
+			`click:${phaseKey}:2`,
+			() => new Gtk.GestureClick({ button: 2 }),
+			effectiveCapture,
+			'released',
+			(gesture, nPress, x, y) => {
+				const state = Number(gesture.get_current_event_state?.() ?? 0);
+				const ev = makeMouseEvent(widget, {
+					gtkButton: 2,
+					offsetX: x,
+					offsetY: y,
+					nPress,
+					state,
+					Gdk
+				});
+				handler(ev);
+				if ((ev.defaultPrevented || ev.propagationStopped || !effectiveCapture) && Gtk?.EventSequenceState) {
+					gesture.set_state?.(Gtk.EventSequenceState.CLAIMED);
+				}
+			}
+		);
+	}
+
 	// 4. `contextmenu` (right-click + Shift+F10 / Menu key) and legacy `rightclick`
 	if (
 		(resolvedType === 'contextmenu' || resolvedType === 'rightclick') &&

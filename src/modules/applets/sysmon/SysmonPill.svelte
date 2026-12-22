@@ -2,16 +2,8 @@
 	import type { SessionContract } from './deps.types.ts';
 	import { clipboard } from '#sys/desktop';
 	import { announce } from '#ui/a11y';
-	import { setup } from '#ui/surface';
 	import type { ModuleContext } from '#host';
-	import {
-		ContextMenu,
-		contextMenuTrigger,
-		MatIcon,
-		PillPopover,
-		type ContextMenuApi,
-		type ContextMenuItem
-	} from '#ui';
+	import { MatIcon, StatusPill, useCapability, type ContextMenuItem } from '#ui';
 	import { getSysmonContext, type SysmonModuleConfig } from './index.ts';
 	import { getSysmonStore } from './sysmon-store.svelte.ts';
 	import SysmonPanel from './SysmonPanel.svelte';
@@ -37,7 +29,8 @@
 	} = $props();
 
 	const resolvedCtx = $derived(ctx ?? getSysmonContext());
-	const session = $derived(sessionProp ?? resolvedCtx?.useOptional<SessionContract>('session') ?? undefined);
+	const sessionCap = useCapability<SessionContract>(() => resolvedCtx, null, 'session');
+	const session = $derived(sessionProp ?? sessionCap.value);
 	const useGb = $derived(showInGb ?? config?.showInGb ?? resolvedCtx?.config?.showInGb ?? true);
 	const useSwap = $derived(showSwap ?? config?.showSwap ?? resolvedCtx?.config?.showSwap ?? false);
 	const delegateOpen = $derived(onTogglePanel ?? onOpenPanel);
@@ -45,6 +38,7 @@
 	const store = getSysmonStore(() => session);
 	const m = $derived(store.current);
 	const hasSample = $derived(m.totalGb > 0);
+	let pillWidget: any = null;
 
 	$effect(() => {
 		const ms = config?.pollIntervalMs ?? resolvedCtx?.config?.pollIntervalMs;
@@ -56,11 +50,6 @@
 		const base = useGb ? `${m.usedGb.toFixed(1)} GB` : `${m.percent}%`;
 		return useSwap && m.swapTotalGb > 0 ? `${base} · ${m.swapPercent}%` : base;
 	});
-
-	let pillCtx: ContextMenuApi | null = null;
-	let pillWidget: any = null;
-	let popoverWidget: any = null;
-	let popoverOpen = $state(false);
 
 	const ctxItems = $derived<ContextMenuItem[]>([
 		{ id: 'hdr', label: 'System Monitor', section: true },
@@ -79,12 +68,7 @@
 			action: () => store.selectSort('cpu')
 		},
 		{ id: 'sep1', label: '', separator: true },
-		{
-			id: 'refresh',
-			label: 'Refresh Telemetry',
-			icon: 'refresh',
-			action: () => void store.refreshNow()
-		},
+		{ id: 'refresh', label: 'Refresh Telemetry', icon: 'refresh', action: () => void store.refreshNow() },
 		{
 			id: 'copy',
 			label: 'Copy System Summary',
@@ -97,48 +81,27 @@
 			}
 		}
 	]);
-
-	function handleClick() {
-		if (delegateOpen) {
-			delegateOpen();
-			return;
-		}
-		if (popoverOpen && popoverWidget) popoverWidget.popdown?.();
-		else popoverOpen = true;
-	}
-
-	const attachPill = setup((w: any) => {
-		pillWidget = w;
-		return () => {
-			if (pillWidget === w) pillWidget = null;
-		};
-	});
 </script>
 
-<button
-	{@attach attachPill}
-	class="shell-pill sm-pill"
-	class:active={active || popoverOpen}
-	class:warn={m.level === 'warn'}
-	class:danger={m.level === 'danger'}
-	valign="center"
-	focusable
-	aria-label={hasSample
+<StatusPill
+	class="sm-pill"
+	{active}
+	warn={m.level === 'warn'}
+	danger={m.level === 'danger'}
+	ariaLabel={hasSample
 		? `Memory ${m.usedGb.toFixed(1)} of ${m.totalGb.toFixed(1)} GB (${m.percent}%), CPU ${m.cpuPercent}%`
 		: 'System Monitor: loading telemetry'}
-	aria-expanded={active || popoverOpen}
-	aria-haspopup={true}
 	tooltip={hasSample
 		? `RAM: ${m.usedGb.toFixed(1)} / ${m.totalGb.toFixed(1)} GB (${m.percent}%) · CPU: ${m.cpuPercent}%${m.cpuTempC !== null ? ` · ${m.cpuTempC}°C` : ''} (Right-click or long-press: Menu)`
 		: 'System Monitor (Right-click or long-press: Menu)'}
-	onclick={handleClick}
-	{@attach contextMenuTrigger(() => pillCtx)}
+	onOpenPanel={delegateOpen}
+	menuItems={ctxItems}
+	menuLabel="System monitor quick actions"
+	onbind={(w) => (pillWidget = w)}
 >
-	<ContextMenu items={ctxItems} label="System monitor quick actions" onbind={(api) => (pillCtx = api)} />
-
-	<PillPopover bind:open={popoverOpen} onbind={(w) => (popoverWidget = w)}>
+	{#snippet popover()}
 		<SysmonPanel presentation="popover" ctx={resolvedCtx ?? undefined} {session} />
-	</PillPopover>
+	{/snippet}
 
 	<box spacing={6} valign="center">
 		<MatIcon
@@ -148,4 +111,4 @@
 		/>
 		<label class="shell-num" width-chars={useSwap ? 14 : 7} xalign={1}>{barText}</label>
 	</box>
-</button>
+</StatusPill>

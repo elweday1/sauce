@@ -1,15 +1,7 @@
 <script lang="ts">
 	import { announce } from '#ui/a11y';
-	import { setup } from '#ui/surface';
 	import type { ModuleContext } from '#host';
-	import {
-		ContextMenu,
-		contextMenuTrigger,
-		MatIcon,
-		PillPopover,
-		type ContextMenuApi,
-		type ContextMenuItem
-	} from '#ui';
+	import { MatIcon, StatusPill, type ContextMenuItem } from '#ui';
 	import {
 		clearRecentEmojiHistory,
 		getEmojiContext,
@@ -20,17 +12,11 @@
 	} from './index.ts';
 	import EmojiPanel from './EmojiPanel.svelte';
 
-	interface PopoverWidgetLike {
-		popup?: () => void;
-		popdown?: () => void;
-		get_visible?: () => boolean;
-	}
-
 	let {
 		ctx,
 		config,
 		active = false,
-		orientation = 'horizontal',
+		orientation: _orientation = 'horizontal',
 		onOpenPanel,
 		onTogglePanel
 	}: {
@@ -45,26 +31,21 @@
 	const resolvedCtx = $derived(ctx ?? getEmojiContext());
 	const effectiveConfig = $derived(config ?? resolvedCtx?.config ?? {});
 	const delegateOpen = $derived(onTogglePanel ?? onOpenPanel);
-	const isVertical = $derived(orientation === 'vertical');
 	const store = getEmojiStore();
 	const recentEntries = $derived(getRecentEmojiEntries(store.current?.recentIds).slice(0, 6));
 
-	let ctxMenu: ContextMenuApi | null = null;
-	let popoverWidget: PopoverWidgetLike | null = null;
 	let pillWidget: unknown = null;
 	let popoverOpen = $state(false);
 
 	$effect(() => {
-		if (delegateOpen && popoverOpen) {
-			popoverOpen = false;
-		}
+		if (delegateOpen && popoverOpen) popoverOpen = false;
 	});
 
 	$effect(() => {
 		const activeCtx = resolvedCtx;
 		if (!activeCtx || delegateOpen) return;
 		return activeCtx.on('emoji:toggle', () => {
-			handleClick();
+			popoverOpen = !popoverOpen;
 		});
 	});
 
@@ -94,60 +75,28 @@
 			}
 		}
 	]);
-
-	function closePopover() {
-		if (popoverWidget?.popdown) popoverWidget.popdown();
-		else popoverOpen = false;
-	}
-
-	function handleClick() {
-		if (delegateOpen) {
-			delegateOpen();
-			return;
-		}
-		if (popoverOpen) closePopover();
-		else popoverOpen = true;
-	}
-
-	const attachPill = setup((w: unknown) => {
-		pillWidget = w;
-		return () => {
-			if (pillWidget === w) pillWidget = null;
-		};
-	});
 </script>
 
-<button
-	{@attach attachPill}
-	class="shell-pill icon-only em-pill"
-	class:active={active || popoverOpen}
-	valign="center"
-	halign={isVertical ? 'center' : undefined}
-	focusable
-	aria-label="Emoji and symbols picker"
-	aria-expanded={active || popoverOpen}
-	aria-haspopup={true}
-	tooltip={active || popoverOpen
-		? undefined
-		: 'Emoji, NerdFont & Material Symbols (Right-click or long-press: Recent)'}
-	onclick={handleClick}
-	{@attach contextMenuTrigger(() => ctxMenu)}
+<StatusPill
+	bind:open={popoverOpen}
+	class="icon-only em-pill"
+	{active}
+	ariaLabel="Emoji and symbols picker"
+	tooltip={active || popoverOpen ? '' : 'Emoji, NerdFont & Material Symbols (Right-click or long-press: Recent)'}
+	onOpenPanel={delegateOpen}
+	menuItems={ctxItems}
+	menuLabel="Recent emoji quick copy"
+	onbind={(w) => (pillWidget = w)}
 >
-	<ContextMenu items={ctxItems} label="Recent emoji quick copy" onbind={(api) => (ctxMenu = api)} />
-
-	<PillPopover
-		bind:open={popoverOpen}
-		position="bottom"
-		onbind={(w) => (popoverWidget = w)}
-	>
+	{#snippet popover(close)}
 		<EmojiPanel
 			presentation="popover"
-			active={popoverOpen}
+			active
 			ctx={resolvedCtx ?? undefined}
 			config={effectiveConfig}
-			onClose={closePopover}
+			onClose={close}
 		/>
-	</PillPopover>
+	{/snippet}
 
 	<MatIcon name="mood" size={16} class={active || popoverOpen ? 'shell-primary-icon' : ''} />
-</button>
+</StatusPill>

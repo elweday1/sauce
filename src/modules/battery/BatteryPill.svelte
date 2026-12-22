@@ -1,23 +1,17 @@
 <script lang="ts">
 	/**
 	 * Uniform Battery Bar Pill (`src/modules/battery/BatteryPill.svelte`).
-	 *
-	 * - Sleek `42%` bar pill by default matching flagship themes (`show-watts #true` opts in to inline wattage;
-	 *   wattage is always shown in tooltip, aria-label & BatteryPanel).
-	 * - Ergonomics: scroll wheel adjusts primary display brightness (`brightness.adjustPrimary(±5)`),
-	 *   middle-click cycles power profiles (`hardware.powerProfiles`), and right-click / touch `longPress`
-	 *   open the lazy accessible `ContextMenu`.
 	 */
 	import type { BatteryContract, BrightnessContract, SessionContract } from './deps.types.ts';
 	import { clipboard } from '#sys/desktop';
 	import type { ModuleContext } from '#host/types';
 	import {
-		ContextMenu,
-		contextMenuTrigger,
 		createHardwareBusClient,
 		MatIcon,
-		PillPopover,
-		type ContextMenuApi,
+		StatusPill,
+		useCapability,
+		useConfigRev,
+		type CapabilityHostLike,
 		type ContextMenuItem,
 		type HardwareBusClient
 	} from '#ui';
@@ -42,7 +36,7 @@
 		onOpenPanel
 	}: {
 		ctx?: ModuleContext<BatteryConfig> | null;
-		host?: { registry?: { useOptional<T>(token: any): T | undefined } } | null;
+		host?: CapabilityHostLike | null;
 		config?: Partial<BatteryConfig>;
 		active?: boolean;
 		orientation?: 'horizontal' | 'vertical';
@@ -51,37 +45,23 @@
 	} = $props();
 
 	const resolvedCtx = $derived(ctx ?? getBatteryContext());
-	// `ctx.config` is mutated in place by the host, so bump a revision to re-derive on live changes.
-	let cfgRev = $state(0);
-	$effect(() => {
-		const c = resolvedCtx;
-		if (!c) return;
-		const bump = (): void => {
-			cfgRev++;
-		};
-		const offSetting = c.on('host:setting-changed', (ev: { moduleId?: string }) => {
-			if (ev?.moduleId === 'battery' || ev?.moduleId === c.id) bump();
-		});
-		const offApplied = c.on('host:config-applied', bump);
-		return () => {
-			offSetting();
-			offApplied();
-		};
-	});
+	const cfgRev = useConfigRev(() => resolvedCtx);
 	const mergedConfig = $derived.by(() => {
-		void cfgRev;
+		void cfgRev.value;
 		const cCtx = resolvedCtx?.config;
-		const cProp = config;
 		const showWatts = Boolean(
-			cProp?.showWatts ?? cProp?.['show-watts'] ?? cCtx?.showWatts ?? cCtx?.['show-watts'] ?? false
+			config?.showWatts ?? config?.['show-watts'] ?? cCtx?.showWatts ?? cCtx?.['show-watts'] ?? false
 		);
-		const { lowThreshold, criticalThreshold } = resolveBatteryThresholds(cProp, cCtx);
-		return { showWatts, lowThreshold, criticalThreshold };
+		return { showWatts, ...resolveBatteryThresholds(config, cCtx) };
 	});
 
-	const battery = $derived<BatteryContract | undefined>(
-		resolvedCtx?.useOptional<BatteryContract>('battery') ?? host?.registry?.useOptional<BatteryContract>('battery')
-	);
+	const batteryCap = useCapability<BatteryContract>(() => resolvedCtx, () => host, 'battery');
+	const brightnessCap = useCapability<BrightnessContract>(() => resolvedCtx, () => host, 'brightness');
+	const sessionCap = useCapability<SessionContract>(() => resolvedCtx, () => host, 'session');
+	const battery = $derived(batteryCap.value);
+	const brightness = $derived(brightnessCap.value);
+	const session = $derived(sessionCap.value);
+
 	let hardware = $state.raw<HardwareBusClient | null>(null);
 	$effect(() => {
 		const client = createHardwareBusClient(resolvedCtx);
@@ -91,40 +71,17 @@
 			if (hardware === client) hardware = null;
 		};
 	});
-	const brightness = $derived<BrightnessContract | undefined>(
-		resolvedCtx?.useOptional<BrightnessContract>('brightness') ?? host?.registry?.useOptional<BrightnessContract>('brightness')
-	);
-	const session = $derived<SessionContract | undefined>(
-		resolvedCtx?.useOptional<SessionContract>('session') ?? host?.registry?.useOptional<SessionContract>('session')
-	);
 
 	const externalToggle = $derived(onTogglePanel ?? onOpenPanel);
-
-	let popOpen = $state(false);
-	let popoverWidget: any = null;
-	let ctxMenu: ContextMenuApi | null = null;
-
-	const isExpanded = $derived(active || popOpen);
 	const pct = $derived(Math.round(battery?.percent ?? 0));
-	const isLow = $derived(
-		Boolean(
-			battery?.present &&
-				!battery.charging &&
-				!battery.pluggedIn &&
-				pct <= mergedConfig.lowThreshold &&
-				pct > mergedConfig.criticalThreshold
-		)
-	);
-	const isCritical = $derived(
-		Boolean(
-			battery?.present &&
-				!battery.charging &&
-				!battery.pluggedIn &&
-				pct <= mergedConfig.criticalThreshold
-		)
-	);
+	const onBattery = $derived(Boolean(battery?.present && !battery.charging && !battery.pluggedIn));
+	const isCritical = $derived(onBattery && pct <= mergedConfig.criticalThreshold);
+	const isLow = $derived(onBattery && !isCritical && pct <= mergedConfig.lowThreshold);
 	const iconName = $derived(
 		battery ? resolveBatteryIcon(pct, battery.charging, battery.pluggedIn) : 'battery_unknown'
+	);
+	const iconClass = $derived(
+		isCritical ? 'shell-danger-icon' : isLow ? 'shell-warn-icon' : battery?.charging ? 'shell-primary-icon' : ''
 	);
 	const liveWattsText = $derived(
 		battery && battery.powerWatts >= 0.5
@@ -134,10 +91,7 @@
 	const pillWattsText = $derived(mergedConfig.showWatts ? liveWattsText : '');
 	const remaining = $derived(
 		battery
-			? formatRemainingTime(
-					battery.charging ? battery.timeToFullSec : battery.timeToEmptySec,
-					battery.charging
-				)
+			? formatRemainingTime(battery.charging ? battery.timeToFullSec : battery.timeToEmptySec, battery.charging)
 			: ''
 	);
 
@@ -155,19 +109,20 @@
 		return `Battery ${pct}%, ${state}${remaining ? `, ${remaining}` : ''}${liveWattsText ? `, ${liveWattsText}` : ''}`;
 	});
 
-	const tooltipText = $derived.by(() => {
-		const hints: string[] = [];
-		if (brightness) hints.push('Scroll: Brightness');
-		if ((hardware?.powerProfiles?.available.length ?? 0) > 1) hints.push('Middle-click: Profile');
-		hints.push('Right-click: Menu');
-		return `${ariaLabel} (${hints.join(' · ')})`;
-	});
+	const tooltipText = $derived(
+		`${ariaLabel} (${[
+			brightness ? 'Scroll: Brightness' : '',
+			(hardware?.powerProfiles?.available.length ?? 0) > 1 ? 'Middle-click: Profile' : '',
+			'Right-click: Menu'
+		]
+			.filter(Boolean)
+			.join(' · ')})`
+	);
 
 	function cyclePowerProfile() {
 		const profs = hardware?.powerProfiles;
 		if (!profs || profs.available.length < 2) return;
-		const idx = profs.available.indexOf(profs.active);
-		const next = profs.available[(idx + 1) % profs.available.length];
+		const next = profs.available[(profs.available.indexOf(profs.active) + 1) % profs.available.length];
 		if (next) void profs.set(next);
 	}
 
@@ -182,17 +137,17 @@
 		const items: ContextMenuItem[] = [];
 		const profs = hardware?.powerProfiles;
 		if (profs && profs.available.length > 0) {
-			items.push({ id: 'hdr-prof', label: 'Power Profile', section: true });
-			for (const p of profs.available) {
-				items.push({
+			items.push(
+				{ id: 'hdr-prof', label: 'Power Profile', section: true },
+				...profs.available.map((p) => ({
 					id: `prof-${p}`,
 					label: formatProfileLabel(p),
 					icon: formatProfileIcon(p),
 					checked: profs.active === p,
 					action: () => void profs.set(p)
-				});
-			}
-			items.push({ id: 'sep1', label: '', separator: true });
+				})),
+				{ id: 'sep1', label: '', separator: true }
+			);
 		}
 		if (hardware?.chargeLimit?.supported) {
 			const cl = hardware.chargeLimit;
@@ -225,88 +180,35 @@
 		});
 		return items;
 	});
-
-	function handleClick() {
-		if (externalToggle) {
-			externalToggle();
-			return;
-		}
-		if (popOpen && popoverWidget) popoverWidget.popdown?.();
-		else popOpen = true;
-	}
-
-	function closePopover() {
-		if (popoverWidget?.popdown) popoverWidget.popdown();
-		else popOpen = false;
-	}
 </script>
 
 {#if battery && battery.present}
-	<button
-		class="shell-pill bat-pill"
-		class:warn={isLow}
-		class:danger={isCritical}
-		class:active={isExpanded}
-		valign="center"
-		focusable
-		aria-label={ariaLabel}
-		aria-expanded={isExpanded}
-		aria-haspopup={true}
+	<StatusPill
+		class="bat-pill"
+		warn={isLow}
+		danger={isCritical}
+		{active}
+		{ariaLabel}
 		tooltip={tooltipText}
-		{@attach contextMenuTrigger(() => ctxMenu)}
-		onpointerdowncapture={(e: { button: number; preventDefault(): void; stopPropagation(): void }) => {
-			if (e.button === 1) {
-				e.preventDefault();
-				e.stopPropagation();
-				cyclePowerProfile();
-			}
-		}}
+		onOpenPanel={externalToggle}
+		onmiddleclick={cyclePowerProfile}
 		onscroll={handleScroll}
-		onclick={handleClick}
+		menuItems={ctxItems}
+		menuLabel="Battery and power actions"
 	>
-		<ContextMenu label="Battery and power actions" items={ctxItems} onbind={(api) => (ctxMenu = api)} />
+		{#snippet popover(close)}
+			<BatteryPanel ctx={resolvedCtx} {host} {config} presentation="popover" onClose={close} />
+		{/snippet}
 
-		{#if !externalToggle}
-			<PillPopover bind:open={popOpen} onbind={(w) => (popoverWidget = w)}>
-				<BatteryPanel
-					ctx={resolvedCtx}
-					{host}
-					{config}
-					presentation="popover"
-					onClose={closePopover}
-				/>
-			</PillPopover>
-		{/if}
-
-		{#if orientation === 'vertical'}
-			<box orientation="vertical" spacing={2} halign="center" valign="center">
-				<MatIcon
-					name={iconName}
-					size={15}
-					class={isCritical
-						? 'shell-danger-icon'
-						: isLow
-							? 'shell-warn-icon'
-							: battery.charging
-								? 'shell-primary-icon'
-								: ''}
-				/>
-				<label class="shell-num bat-pill-pct">{pct}%</label>
-			</box>
-		{:else}
-			<box spacing={4} valign="center">
-				<MatIcon
-					name={iconName}
-					size={16}
-					class={isCritical
-						? 'shell-danger-icon'
-						: isLow
-							? 'shell-warn-icon'
-							: battery.charging
-								? 'shell-primary-icon'
-								: ''}
-				/>
-				<label class="shell-num bat-pill-pct">{pct}%</label>
+		<box
+			orientation={orientation === 'vertical' ? 'vertical' : 'horizontal'}
+			spacing={orientation === 'vertical' ? 2 : 4}
+			halign={orientation === 'vertical' ? 'center' : undefined}
+			valign="center"
+		>
+			<MatIcon name={iconName} size={orientation === 'vertical' ? 15 : 16} class={iconClass} />
+			<label class="shell-num bat-pill-pct">{pct}%</label>
+			{#if orientation !== 'vertical'}
 				{#if pillWattsText}
 					<label class="shell-num shell-pop-sub bat-pill-watts">{pillWattsText}</label>
 				{/if}
@@ -316,7 +218,7 @@
 				{#if session?.idleInhibited}
 					<MatIcon name="coffee" size={13} class="shell-primary-icon" />
 				{/if}
-			</box>
-		{/if}
-	</button>
+			{/if}
+		</box>
+	</StatusPill>
 {/if}

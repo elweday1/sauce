@@ -4,12 +4,14 @@
 	 */
 	import type { BatteryContract, SessionContract } from './deps.types.ts';
 	import type { ModuleContext } from '#host/types';
-	import { ControlTile, PillPopover, createHardwareBusClient, type HardwareBusClient } from '#ui';
 	import {
-		getBatteryContext,
-		resolveBatteryIcon,
-		type BatteryConfig
-	} from './index.ts';
+		ControlTile,
+		createHardwareBusClient,
+		useCapability,
+		type CapabilityHostLike,
+		type HardwareBusClient
+	} from '#ui';
+	import { getBatteryContext, resolveBatteryIcon, type BatteryConfig } from './index.ts';
 	import BatteryPanel from './BatteryPanel.svelte';
 
 	let {
@@ -23,7 +25,7 @@
 		onOpenPanel
 	}: {
 		ctx?: ModuleContext<BatteryConfig> | null;
-		host?: { registry?: { useOptional<T>(token: any): T | undefined } } | null;
+		host?: CapabilityHostLike | null;
 		config?: Partial<BatteryConfig>;
 		span?: number;
 		rowSpan?: number;
@@ -33,9 +35,11 @@
 	} = $props();
 
 	const resolvedCtx = $derived(ctx ?? getBatteryContext());
-	const battery = $derived<BatteryContract | undefined>(
-		resolvedCtx?.useOptional<BatteryContract>('battery') ?? host?.registry?.useOptional<BatteryContract>('battery')
-	);
+	const batteryCap = useCapability<BatteryContract>(() => resolvedCtx, () => host, 'battery');
+	const sessionCap = useCapability<SessionContract>(() => resolvedCtx, () => host, 'session');
+	const battery = $derived(batteryCap.value);
+	const session = $derived(sessionCap.value);
+
 	let hardware = $state.raw<HardwareBusClient | null>(null);
 	$effect(() => {
 		const client = createHardwareBusClient(resolvedCtx);
@@ -45,15 +49,9 @@
 			if (hardware === client) hardware = null;
 		};
 	});
-	const session = $derived<SessionContract | undefined>(
-		resolvedCtx?.useOptional<SessionContract>('session') ?? host?.registry?.useOptional<SessionContract>('session')
-	);
+
 	const externalExpand = $derived(onExpand ?? onOpenPanel);
 	const canCycleProfiles = $derived((hardware?.powerProfiles?.available.length ?? 0) > 1);
-
-	let localPopOpen = $state(false);
-	let popoverWidget: any = null;
-
 	const pct = $derived(Math.round(battery?.percent ?? 0));
 	const icon = $derived(
 		battery ? resolveBatteryIcon(pct, battery.charging, battery.pluggedIn) : 'battery_unknown'
@@ -73,8 +71,7 @@
 	function cycleProfileOrKeepAwake() {
 		const profs = hardware?.powerProfiles;
 		if (profs && profs.available.length > 1) {
-			const idx = profs.available.indexOf(profs.active);
-			const next = profs.available[(idx + 1) % profs.available.length];
+			const next = profs.available[(profs.available.indexOf(profs.active) + 1) % profs.available.length];
 			if (next) void profs.set(next);
 			return;
 		}
@@ -85,65 +82,41 @@
 			);
 		}
 	}
-
-	function closePopover() {
-		if (popoverWidget?.popdown) popoverWidget.popdown();
-		else localPopOpen = false;
-	}
-
-	function handleExpand() {
-		if (externalExpand) {
-			externalExpand();
-			return;
-		}
-		if (localPopOpen && popoverWidget) popoverWidget.popdown?.();
-		else localPopOpen = true;
-	}
 </script>
 
 {#if battery}
-	<box hexpand vexpand>
-		{#if !externalExpand}
-			<PillPopover bind:open={localPopOpen} onbind={(w) => (popoverWidget = w)}>
-				<BatteryPanel
-					ctx={resolvedCtx}
-					{host}
-					{config}
-					presentation="popover"
-					onClose={closePopover}
-				/>
-			</PillPopover>
-		{/if}
-
-		<ControlTile
-			{span}
-			{rowSpan}
-			{icon}
-			iconFilled={battery.charging || Boolean(session?.idleInhibited)}
-			title={battery.present ? `Battery ${pct}%` : 'AC Power'}
-			shortTitle={battery.present ? `${pct}%` : 'AC'}
-			{subtitle}
-			active={battery.charging || Boolean(session?.idleInhibited)}
-			expanded={expanded || localPopOpen}
-			actionTooltip={canCycleProfiles ? 'Cycle Power Profile' : 'Toggle Keep Awake'}
-			tooltip={battery.present ? `Battery ${pct}% · ${subtitle}` : `AC Power · ${subtitle}`}
-			meter={battery.present
-				? {
-						value: pct,
-						max: 100,
-						label: `${pct}%`,
-						tone:
-							pct <= 12 && !battery.charging
-								? 'error'
-								: pct <= 25 && !battery.charging
-									? 'warning'
-									: battery.charging
-										? 'success'
-										: 'primary'
-					}
-				: null}
-			onAction={canCycleProfiles || session ? cycleProfileOrKeepAwake : undefined}
-			onExpand={handleExpand}
-		/>
-	</box>
+	<ControlTile
+		{span}
+		{rowSpan}
+		{icon}
+		iconFilled={battery.charging || Boolean(session?.idleInhibited)}
+		title={battery.present ? `Battery ${pct}%` : 'AC Power'}
+		shortTitle={battery.present ? `${pct}%` : 'AC'}
+		{subtitle}
+		active={battery.charging || Boolean(session?.idleInhibited)}
+		{expanded}
+		actionTooltip={canCycleProfiles ? 'Cycle Power Profile' : 'Toggle Keep Awake'}
+		tooltip={battery.present ? `Battery ${pct}% · ${subtitle}` : `AC Power · ${subtitle}`}
+		meter={battery.present
+			? {
+					value: pct,
+					max: 100,
+					label: `${pct}%`,
+					tone:
+						pct <= 12 && !battery.charging
+							? 'error'
+							: pct <= 25 && !battery.charging
+								? 'warning'
+								: battery.charging
+									? 'success'
+									: 'primary'
+				}
+			: null}
+		onAction={canCycleProfiles || session ? cycleProfileOrKeepAwake : undefined}
+		onExpand={externalExpand}
+	>
+		{#snippet panel(close)}
+			<BatteryPanel ctx={resolvedCtx} {host} {config} presentation="popover" onClose={close} />
+		{/snippet}
+	</ControlTile>
 {/if}

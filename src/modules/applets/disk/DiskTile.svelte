@@ -1,7 +1,7 @@
 <script lang="ts">
 	import type { StorageContract } from './types.ts';
 	import type { ModuleContext } from '#host';
-	import { ControlTile } from '#ui';
+	import { ControlTile, useCapability } from '#ui';
 	import { formatBytes, getDiskContext, getDiskStorage, type DiskModuleConfig } from './index.ts';
 
 	let {
@@ -25,14 +25,12 @@
 	} = $props();
 
 	const resolvedCtx = $derived(ctx ?? getDiskContext());
-	const storage = $derived(
-		storageProp ?? resolvedCtx?.useOptional<StorageContract>('storage') ?? getDiskStorage() ?? null
-	);
+	const storageCap = useCapability<StorageContract>(() => resolvedCtx, null, 'storage');
+	const storage = $derived(storageProp ?? storageCap.value ?? getDiskStorage() ?? null);
 	const triggerExpand = $derived(onExpand ?? onexpand ?? onOpenPanel);
 
-	const rootMount = $derived(
-		storage?.mounts.find((m) => m.mountPoint === '/') ?? storage?.mounts[0] ?? null
-	);
+	const rootMount = $derived(storage?.mounts.find((m) => m.mountPoint === '/') ?? storage?.mounts[0] ?? null);
+	const rootPct = $derived(rootMount ? Math.round(rootMount.percentUsed) : 0);
 	const removableCount = $derived(
 		(storage?.drives ?? []).filter((d) => d.removable || (d.encrypted && !d.unlocked)).length
 	);
@@ -40,39 +38,24 @@
 	const unhealthyCount = $derived((storage?.driveHealth ?? []).filter((h) => !h.healthy).length);
 
 	const subtitle = $derived.by(() => {
-		if (lockedCount > 0) {
-			return rootMount ? `${lockedCount} locked · ${Math.round(rootMount.percentUsed)}%` : `${lockedCount} locked`;
-		}
-		if (removableCount > 0) {
-			return rootMount ? `${removableCount} removable · ${Math.round(rootMount.percentUsed)}%` : `${removableCount} removable`;
-		}
-		if (unhealthyCount > 0) {
-			return `${unhealthyCount} SMART warning${unhealthyCount === 1 ? '' : 's'}`;
-		}
+		if (lockedCount > 0) return rootMount ? `${lockedCount} locked · ${rootPct}%` : `${lockedCount} locked`;
+		if (removableCount > 0) return rootMount ? `${removableCount} removable · ${rootPct}%` : `${removableCount} removable`;
+		if (unhealthyCount > 0) return `${unhealthyCount} SMART warning${unhealthyCount === 1 ? '' : 's'}`;
 		if (rootMount) return `${formatBytes(rootMount.usedBytes)} / ${formatBytes(rootMount.sizeBytes)}`;
 		return storage ? 'No mounts' : 'Unavailable';
 	});
 
-	const shortTitle = $derived(rootMount ? `${Math.round(rootMount.percentUsed)}%` : 'Disk');
-	const isDanger = $derived(
-		unhealthyCount > 0 || Boolean(rootMount && rootMount.percentUsed >= 92)
-	);
+	const isDanger = $derived(unhealthyCount > 0 || Boolean(rootMount && rootMount.percentUsed >= 92));
 	const isWarn = $derived(!isDanger && Boolean(rootMount && rootMount.percentUsed >= 80));
 
 	const tileTooltip = $derived.by(() => {
 		const parts: string[] = [];
 		if (rootMount) {
 			const label = rootMount.mountPoint === '/' ? 'Root' : rootMount.mountPoint;
-			parts.push(
-				`${label}: ${formatBytes(rootMount.usedBytes)} / ${formatBytes(rootMount.sizeBytes)} (${Math.round(rootMount.percentUsed)}%)`
-			);
+			parts.push(`${label}: ${formatBytes(rootMount.usedBytes)} / ${formatBytes(rootMount.sizeBytes)} (${rootPct}%)`);
 		}
-		if (removableCount > 0) {
-			parts.push(`${removableCount} removable${lockedCount > 0 ? ` (${lockedCount} locked)` : ''}`);
-		}
-		if (unhealthyCount > 0) {
-			parts.push(`${unhealthyCount} SMART warning${unhealthyCount === 1 ? '' : 's'}`);
-		}
+		if (removableCount > 0) parts.push(`${removableCount} removable${lockedCount > 0 ? ` (${lockedCount} locked)` : ''}`);
+		if (unhealthyCount > 0) parts.push(`${unhealthyCount} SMART warning${unhealthyCount === 1 ? '' : 's'}`);
 		return parts.length > 0 ? parts.join(' · ') : 'Storage & removable drives';
 	});
 </script>
@@ -83,18 +66,13 @@
 	icon={unhealthyCount > 0 ? 'warning' : removableCount > 0 ? 'usb' : 'hard_drive'}
 	iconClass={isDanger ? 'shell-danger-icon' : isWarn ? 'shell-warn-icon' : ''}
 	title="Storage"
-	{shortTitle}
+	shortTitle={rootMount ? `${rootPct}%` : 'Disk'}
 	{subtitle}
 	active={removableCount > 0}
 	{expanded}
 	tooltip={tileTooltip}
 	meter={rootMount
-		? {
-				value: Math.round(rootMount.percentUsed),
-				max: 100,
-				label: `${Math.round(rootMount.percentUsed)}%`,
-				tone: isDanger ? 'error' : isWarn ? 'warning' : 'primary'
-			}
+		? { value: rootPct, max: 100, label: `${rootPct}%`, tone: isDanger ? 'error' : isWarn ? 'warning' : 'primary' }
 		: null}
 	onExpand={triggerExpand}
 />

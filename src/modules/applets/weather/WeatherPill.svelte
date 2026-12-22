@@ -1,28 +1,27 @@
 <script lang="ts">
 	/**
 	 * Uniform Weather Bar Pill (`src/modules/applets/weather/WeatherPill.svelte`).
-	 *
-	 * - Semantic `<button>` pill with weather icon + temperature (or explicit Offline / Retry indicator —
-	 *   never permanently stuck on "Loading…").
-	 * - Lazy `ContextMenu` + touch `longPress` & right-click via `contextMenuTrigger`.
 	 */
 	import { untrack } from 'svelte';
-	import type { LocationContract } from './deps.types.ts';
-	import type { NetworkContract } from './deps.types.ts';
-	import type { SessionContract } from './deps.types.ts';
+	import type { LocationContract, NetworkContract, SessionContract } from './deps.types.ts';
 	import { clipboard } from '#sys/desktop';
-	import type { ModuleContext, ServiceKey } from '#host/types';
-	import {
-		ContextMenu,
-		contextMenuTrigger,
-		MatIcon,
-		PillPopover,
-		type ContextMenuApi,
-		type ContextMenuItem
-	} from '#ui';
+	import type { ModuleContext } from '#host/types';
+	import { MatIcon, StatusPill, type CapabilityHostLike, type ContextMenuItem } from '#ui';
 	import { getWeatherContext, type WeatherConfig } from './index.ts';
 	import { getWeatherStore } from './weather-store.svelte.ts';
 	import WeatherPanel from './WeatherPanel.svelte';
+
+	const STATUS_ICONS: Record<string, string> = {
+		offline: 'cloud_off',
+		unconfigured: 'location_off',
+		error: 'error_outline'
+	};
+	const STATUS_LABELS: Record<string, string> = {
+		loading: '…',
+		offline: 'Offline',
+		unconfigured: 'No loc',
+		error: 'Retry'
+	};
 
 	let {
 		ctx,
@@ -31,15 +30,15 @@
 		onOpenPanel
 	}: {
 		ctx?: ModuleContext<WeatherConfig> | null;
-		host?: { registry?: { useOptional<T>(token: ServiceKey): T | undefined } } | null;
+		host?: CapabilityHostLike | null;
 		config?: Partial<WeatherConfig>;
 		onOpenPanel?: () => void;
 	} = $props();
 
 	const resolvedCtx = $derived(ctx ?? getWeatherContext());
 	const weather = getWeatherStore();
+	let popOpen = $state(false);
 
-	// Ensure store is initialized even when mounted standalone outside `start()`
 	$effect(() => {
 		const merged = { ...(resolvedCtx?.config ?? {}), ...(config ?? {}) };
 		const c = resolvedCtx;
@@ -54,62 +53,31 @@
 		});
 	});
 
-	let popOpen = $state(false);
-	let popoverWidget: any = null;
-	let ctxMenu: ContextMenuApi | null = null;
-
-	$effect(() => {
-		const c = resolvedCtx;
-		if (!c) return;
-		return c.on('surface:close-all', () => {
-			closePopover();
-			ctxMenu?.close();
-		});
-	});
+	$effect(() => resolvedCtx?.on('surface:close-all', () => (popOpen = false)));
 
 	const snap = $derived(weather.snapshot);
 	const isWarnState = $derived(
-		!snap &&
-			(weather.status === 'offline' ||
-				weather.status === 'error' ||
-				weather.status === 'unconfigured')
+		!snap && (weather.status === 'offline' || weather.status === 'error' || weather.status === 'unconfigured')
+	);
+	const pillIcon = $derived(snap ? snap.iconName : (STATUS_ICONS[weather.status] ?? 'partly_cloudy_day'));
+	const pillText = $derived(snap ? weather.formatTemp(snap.tempC) : (STATUS_LABELS[weather.status] ?? '--°'));
+
+	const ariaLabel = $derived(
+		snap
+			? `Weather in ${snap.location}: ${weather.formatTemp(snap.tempC, true)}, ${snap.condition}`
+			: weather.errorMessage
+				? `Weather unavailable: ${weather.errorMessage}`
+				: 'Weather forecast'
 	);
 
-	const pillIcon = $derived.by(() => {
-		if (snap) return snap.iconName;
-		if (weather.status === 'offline') return 'cloud_off';
-		if (weather.status === 'unconfigured') return 'location_off';
-		if (weather.status === 'error') return 'error_outline';
-		return 'partly_cloudy_day';
-	});
-
-	const pillText = $derived.by(() => {
-		if (snap) return weather.formatTemp(snap.tempC);
-		if (weather.status === 'loading') return '…';
-		if (weather.status === 'offline') return 'Offline';
-		if (weather.status === 'unconfigured') return 'No loc';
-		if (weather.status === 'error') return 'Retry';
-		return '--°';
-	});
-
-	const ariaLabel = $derived.by(() => {
-		if (snap) {
-			return `Weather in ${snap.location}: ${weather.formatTemp(snap.tempC, true)}, ${snap.condition}`;
-		}
-		if (weather.errorMessage) return `Weather unavailable: ${weather.errorMessage}`;
-		return 'Weather forecast';
-	});
-
 	const pillTooltip = $derived.by(() => {
-		if (snap) {
-			const base = `${snap.location}: ${weather.formatTemp(snap.tempC, true)}, ${snap.condition} (Feels ${weather.formatTemp(snap.feelsLikeC, true)})`;
-			const note = weather.pausedReason || weather.errorMessage;
-			return note ? `${base} · ${note}` : base;
-		}
-		return ariaLabel;
+		if (!snap) return ariaLabel;
+		const base = `${snap.location}: ${weather.formatTemp(snap.tempC, true)}, ${snap.condition} (Feels ${weather.formatTemp(snap.feelsLikeC, true)})`;
+		const note = weather.pausedReason || weather.errorMessage;
+		return note ? `${base} · ${note}` : base;
 	});
 
-	const ctxItems = $derived.by<ContextMenuItem[]>(() => [
+	const ctxItems = $derived<ContextMenuItem[]>([
 		{ id: 'hdr', label: snap?.location || 'Weather', section: true },
 		{
 			id: 'unit',
@@ -139,54 +107,25 @@
 				]
 			: [])
 	]);
-
-	function handleClick() {
-		if (onOpenPanel) {
-			onOpenPanel();
-			return;
-		}
-		if (popOpen) closePopover();
-		else popOpen = true;
-	}
-
-	function closePopover() {
-		if (popoverWidget?.popdown) popoverWidget.popdown();
-		else popOpen = false;
-	}
 </script>
 
-<button
-	class="shell-pill weather-pill"
-	class:warn={isWarnState}
-	class:active={popOpen}
-	valign="center"
-	focusable
-	aria-label={ariaLabel}
-	aria-expanded={popOpen}
-	aria-haspopup={true}
+<StatusPill
+	bind:open={popOpen}
+	class="weather-pill"
+	warn={isWarnState}
+	ariaExpanded={popOpen}
+	{ariaLabel}
 	tooltip={pillTooltip}
-	{@attach contextMenuTrigger(() => ctxMenu)}
-	onclick={handleClick}
+	{onOpenPanel}
+	menuItems={ctxItems}
+	menuLabel="Weather options"
 >
-	<ContextMenu label="Weather options" items={ctxItems} onbind={(api) => (ctxMenu = api)} />
-
-	<PillPopover bind:open={popOpen} onbind={(w) => (popoverWidget = w)}>
-		<WeatherPanel
-			ctx={resolvedCtx}
-			{host}
-			{config}
-			presentation="popover"
-			active={popOpen}
-			onClose={closePopover}
-		/>
-	</PillPopover>
+	{#snippet popover(close)}
+		<WeatherPanel ctx={resolvedCtx} {host} {config} presentation="popover" active onClose={close} />
+	{/snippet}
 
 	<box spacing={5} valign="center">
-		<MatIcon
-			name={pillIcon}
-			size={15}
-			class={isWarnState ? 'shell-warn-icon' : 'shell-primary-icon'}
-		/>
+		<MatIcon name={pillIcon} size={15} class={isWarnState ? 'shell-warn-icon' : 'shell-primary-icon'} />
 		<label class="shell-num weather-pill-temp">{pillText}</label>
 	</box>
-</button>
+</StatusPill>

@@ -1,12 +1,16 @@
 <script lang="ts">
 	/**
-	 * Uniform Displays Brightness Slider ControlTile (`src/modules/applets/displays/DisplaysTile.svelte`).
+	 * Uniform Displays Brightness Slider ControlTile (`src/modules/displays/DisplaysTile.svelte`).
 	 */
-	import { useConfigRev } from '#ui';
-	import type { BrightnessContract } from './deps.types.ts';
-	import type { CompositorContract } from './deps.types.ts';
+	import type { BrightnessContract, CompositorContract } from './deps.types.ts';
 	import type { ModuleContext } from '#host/types';
-	import { ControlTile, PillPopover, getSharedWmBusClient } from '#ui';
+	import {
+		ControlTile,
+		getSharedWmBusClient,
+		useCapability,
+		useConfigRev,
+		type CapabilityHostLike
+	} from '#ui';
 	import { brightnessIcon, getDisplaysContext, type DisplaysConfig } from './index.ts';
 	import DisplaysPanel from './DisplaysPanel.svelte';
 
@@ -21,7 +25,7 @@
 		onOpenPanel
 	}: {
 		ctx?: ModuleContext<DisplaysConfig> | null;
-		host?: { registry?: { useOptional<T>(token: any): T | undefined } } | null;
+		host?: CapabilityHostLike | null;
 		config?: Partial<DisplaysConfig>;
 		span?: number;
 		rowSpan?: number;
@@ -31,9 +35,8 @@
 	} = $props();
 
 	const resolvedCtx = $derived(ctx ?? getDisplaysContext());
-	const brightness = $derived<BrightnessContract | undefined>(
-		resolvedCtx?.useOptional<BrightnessContract>('brightness') ?? host?.registry?.useOptional<BrightnessContract>('brightness')
-	);
+	const brightnessCap = useCapability<BrightnessContract>(() => resolvedCtx, () => host, 'brightness');
+	const brightness = $derived(brightnessCap.value);
 	const compositor = $derived<CompositorContract | undefined>(
 		getSharedWmBusClient(resolvedCtx) as unknown as CompositorContract | undefined
 	);
@@ -44,88 +47,52 @@
 		return Math.max(1, Math.min(20, Math.round(config?.stepPercent ?? resolvedCtx?.config?.stepPercent ?? 5)));
 	});
 
-	let localPopOpen = $state(false);
-	let popoverWidget: any = null;
-
 	const pct = $derived(Math.round(brightness?.primaryPercent ?? 0));
 	const primaryDisplay = $derived(
 		brightness?.displays.find((d) => d.kind === 'internal') ?? brightness?.displays[0] ?? null
 	);
-	const displayCount = $derived(
-		Math.max(brightness?.displays.length ?? 0, compositor?.outputs.length ?? 0)
-	);
-	const icon = $derived(brightness ? brightnessIcon(pct) : 'monitor');
-	const subtitle = $derived(
-		displayCount > 1 ? `${displayCount} Displays` : (primaryDisplay?.name || 'Display')
-	);
+	const displayCount = $derived(Math.max(brightness?.displays.length ?? 0, compositor?.outputs.length ?? 0));
+	const subtitle = $derived(displayCount > 1 ? `${displayCount} Displays` : primaryDisplay?.name || 'Display');
 	const hasAnyDisplayControl = $derived(Boolean(brightness || (compositor?.outputs.length ?? 0) > 0));
 
 	function setPrimary(val: number) {
 		if (!brightness) return;
-		if (primaryDisplay) {
-			void brightness.setDisplay(primaryDisplay.id, val);
-		} else {
-			void brightness.adjustPrimary(val - brightness.primaryPercent);
-		}
-	}
-
-	function handleExpand() {
-		if (externalExpand) {
-			externalExpand();
-			return;
-		}
-		if (localPopOpen && popoverWidget) popoverWidget.popdown?.();
-		else localPopOpen = true;
-	}
-
-	function closePopover() {
-		if (popoverWidget) popoverWidget.popdown?.();
-		localPopOpen = false;
+		if (primaryDisplay) void brightness.setDisplay(primaryDisplay.id, val);
+		else void brightness.adjustPrimary(val - brightness.primaryPercent);
 	}
 </script>
 
 {#if hasAnyDisplayControl}
-	<box hexpand vexpand>
-		{#if !externalExpand}
-			<PillPopover bind:open={localPopOpen} onbind={(w) => (popoverWidget = w)}>
-				<DisplaysPanel
-					ctx={resolvedCtx}
-					{host}
-					{config}
-					presentation="popover"
-					active={localPopOpen}
-					onClose={closePopover}
-				/>
-			</PillPopover>
-		{/if}
-
-		<ControlTile
-			{span}
-			{rowSpan}
-			{icon}
-			iconFilled={brightness ? pct > 25 : displayCount > 0}
-			title="Display"
-			shortTitle={brightness ? `${pct}%` : subtitle}
-			{subtitle}
-			active={true}
-			expanded={expanded || localPopOpen}
-			actionTooltip="Displays & Brightness"
-			tooltip={brightness
-				? `${subtitle} · ${pct}% Brightness · Click for Displays & DDC/CI`
-				: `${subtitle} · Click for Display Settings`}
-			slider={brightness
-				? {
-						value: pct,
-						min: primaryDisplay?.kind === 'ddc' ? 0 : 5,
-						max: 100,
-						step: 1,
-						wheelStep,
-						valueLabel: `${pct}%`,
-						oninput: setPrimary
-					}
-				: undefined}
-			onAction={handleExpand}
-			onExpand={handleExpand}
-		/>
-	</box>
+	<ControlTile
+		{span}
+		{rowSpan}
+		icon={brightness ? brightnessIcon(pct) : 'monitor'}
+		iconFilled={brightness ? pct > 25 : displayCount > 0}
+		title="Display"
+		shortTitle={brightness ? `${pct}%` : subtitle}
+		{subtitle}
+		active={true}
+		{expanded}
+		actionTooltip="Displays & Brightness"
+		tooltip={brightness
+			? `${subtitle} · ${pct}% Brightness · Click for Displays & DDC/CI`
+			: `${subtitle} · Click for Display Settings`}
+		slider={brightness
+			? {
+					value: pct,
+					min: primaryDisplay?.kind === 'ddc' ? 0 : 5,
+					max: 100,
+					step: 1,
+					wheelStep,
+					valueLabel: `${pct}%`,
+					oninput: setPrimary
+				}
+			: undefined}
+		onAction={externalExpand}
+		onExpand={externalExpand}
+	>
+		{#snippet panel(close)}
+			<DisplaysPanel ctx={resolvedCtx} {host} {config} presentation="popover" active onClose={close} />
+		{/snippet}
+	</ControlTile>
 {/if}

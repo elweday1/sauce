@@ -48,7 +48,7 @@
 		danger?: boolean;
 		muted?: boolean;
 		disabled?: boolean;
-		class?: string;
+		class?: any;
 		ariaLabel?: string;
 		ariaExpanded?: boolean;
 		ariaHaspopup?: boolean;
@@ -136,7 +136,7 @@
 	aria-label={ariaLabel || undefined}
 	aria-expanded={isExpanded}
 	aria-haspopup={hasPopup}
-	tooltip={tooltip ?? (ariaLabel || undefined)}
+	tooltip={tooltip === '' ? undefined : (tooltip ?? (ariaLabel || undefined))}
 	onclick={handleClick}
 	{onscroll}
 	{onmiddleclick}

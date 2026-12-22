@@ -1,25 +1,10 @@
 <script lang="ts">
 	import type { BackgroundApp, PortalContract } from './deps.types.ts';
 	import { announce } from '#ui/a11y';
-	import { setup } from '#ui/surface';
 	import type { ModuleContext } from '#host';
-	import {
-		ContextMenu,
-		contextMenuTrigger,
-		MatIcon,
-		PillPopover,
-		truncate,
-		type ContextMenuApi,
-		type ContextMenuItem
-	} from '#ui';
+	import { MatIcon, StatusPill, truncate, useCapability, type ContextMenuItem } from '#ui';
 	import { getBgAppsContext, type BgAppsModuleConfig } from './index.ts';
 	import BgAppsPanel from './BgAppsPanel.svelte';
-
-	interface PopoverWidgetLike {
-		popup?: () => void;
-		popdown?: () => void;
-		get_visible?: () => boolean;
-	}
 
 	let {
 		ctx,
@@ -40,111 +25,70 @@
 	} = $props();
 
 	const resolvedCtx = $derived(ctx ?? getBgAppsContext());
-	const portal = $derived(portalProp ?? resolvedCtx?.useOptional<PortalContract>('portal') ?? null);
+	const portalCap = useCapability<PortalContract>(() => resolvedCtx, null, 'portal');
+	const portal = $derived(portalProp ?? portalCap.value ?? null);
 	const delegateOpen = $derived(onTogglePanel ?? onOpenPanel);
 	const apps = $derived<BackgroundApp[]>(portal?.backgroundApps ?? []);
 	const canKill = $derived(Boolean(portal?.killBackgroundApp));
 	const isVertical = $derived(orientation === 'vertical');
 
-	let ctxMenu: ContextMenuApi | null = null;
 	let pillWidget: unknown = null;
-	let popoverWidget: PopoverWidgetLike | null = null;
 	let popoverOpen = $state(false);
 
 	$effect(() => {
-		if ((apps.length === 0 || Boolean(delegateOpen)) && popoverOpen) {
-			popoverOpen = false;
-		}
+		if ((apps.length === 0 || Boolean(delegateOpen)) && popoverOpen) popoverOpen = false;
 	});
 
 	async function killFromMenu(app: BackgroundApp) {
 		if (!portal?.killBackgroundApp) return;
 		try {
 			await portal.killBackgroundApp(app.appId, app.instance);
-			if (pillWidget) {
-				announce(pillWidget, `Stopped background app ${app.name}`, 'medium');
-			}
+			if (pillWidget) announce(pillWidget, `Stopped background app ${app.name}`, 'medium');
 		} catch {
-			if (pillWidget) {
-				announce(pillWidget, `Could not stop ${app.name}`, 'high');
-			}
+			if (pillWidget) announce(pillWidget, `Could not stop ${app.name}`, 'high');
 		}
 	}
 
-	const ctxItems = $derived.by<ContextMenuItem[]>(() => {
-		const items: ContextMenuItem[] = [
-			{ id: 'hdr', label: `Background Apps (${apps.length})`, section: true },
-			...apps.slice(0, 6).map((app, idx) => ({
-				id: `kill-${idx}-${app.appId}-${app.instance}`,
-				label: `Quit ${truncate(app.name, 22)}`,
-				icon: 'close',
-				danger: true,
-				disabled: !canKill,
-				action: () => void killFromMenu(app)
-			}))
-		];
-		if (apps.length > 6) {
-			items.push(
-				{ id: 'sep-more', label: '', separator: true },
-				{
-					id: 'inspect-all',
-					label: `Inspect All (${apps.length})…`,
-					icon: 'open_in_new',
-					action: () => handleClick()
-				}
-			);
-		}
-		return items;
-	});
-
-	function closePopover() {
-		if (popoverWidget?.popdown) popoverWidget.popdown();
-		else popoverOpen = false;
-	}
-
-	function handleClick() {
-		if (delegateOpen) {
-			delegateOpen();
-			return;
-		}
-		if (popoverOpen) closePopover();
-		else popoverOpen = true;
-	}
-
-	const attachPill = setup((w: unknown) => {
-		pillWidget = w;
-		return () => {
-			if (pillWidget === w) pillWidget = null;
-		};
-	});
+	const ctxItems = $derived.by<ContextMenuItem[]>(() => [
+		{ id: 'hdr', label: `Background Apps (${apps.length})`, section: true },
+		...apps.slice(0, 6).map((app, idx) => ({
+			id: `kill-${idx}-${app.appId}-${app.instance}`,
+			label: `Quit ${truncate(app.name, 22)}`,
+			icon: 'close',
+			danger: true,
+			disabled: !canKill,
+			action: () => void killFromMenu(app)
+		})),
+		...(apps.length > 6
+			? [
+					{ id: 'sep-more', label: '', separator: true } satisfies ContextMenuItem,
+					{
+						id: 'inspect-all',
+						label: `Inspect All (${apps.length})…`,
+						icon: 'open_in_new',
+						action: () => (delegateOpen ? delegateOpen() : (popoverOpen = !popoverOpen))
+					} satisfies ContextMenuItem
+				]
+			: [])
+	]);
 </script>
 
 {#if apps.length > 0}
-	<button
-		{@attach attachPill}
-		class="shell-pill bgapps-pill"
-		class:active={active || popoverOpen}
-		valign="center"
-		halign={isVertical ? 'center' : undefined}
-		focusable
-		aria-label={`${apps.length} background app${apps.length === 1 ? '' : 's'} running`}
-		aria-expanded={active || popoverOpen}
-		aria-haspopup={true}
+	<StatusPill
+		bind:open={popoverOpen}
+		class="bgapps-pill"
+		{active}
+		popoverPosition={isVertical ? 'right' : 'bottom'}
+		ariaLabel={`${apps.length} background app${apps.length === 1 ? '' : 's'} running`}
 		tooltip={`${apps.length} background app${apps.length === 1 ? '' : 's'} running (Click: Inspect · Right-click or long-press: Quick Quit)`}
-		onclick={handleClick}
-		{@attach contextMenuTrigger(() => ctxMenu)}
+		onOpenPanel={delegateOpen}
+		menuItems={ctxItems}
+		menuLabel="Background apps quick quit"
+		onbind={(w) => (pillWidget = w)}
 	>
-		<ContextMenu items={ctxItems} label="Background apps quick quit" onbind={(api) => (ctxMenu = api)} />
-
-		{#if popoverOpen && !delegateOpen}
-			<PillPopover
-				bind:open={popoverOpen}
-				position={isVertical ? 'right' : 'bottom'}
-				onbind={(w) => (popoverWidget = w)}
-			>
-				<BgAppsPanel presentation="popover" active={popoverOpen} ctx={resolvedCtx ?? undefined} {portal} />
-			</PillPopover>
-		{/if}
+		{#snippet popover()}
+			<BgAppsPanel presentation="popover" active ctx={resolvedCtx ?? undefined} {portal} />
+		{/snippet}
 
 		<box
 			orientation={isVertical ? 'vertical' : 'horizontal'}
@@ -155,5 +99,5 @@
 			<MatIcon name="deployed_code" size={15} class="shell-primary-icon" />
 			<label class="shell-num bgapps-count">{apps.length}</label>
 		</box>
-	</button>
+	</StatusPill>
 {/if}

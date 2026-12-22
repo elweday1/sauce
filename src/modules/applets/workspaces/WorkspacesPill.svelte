@@ -1,18 +1,11 @@
 <script lang="ts">
 	/**
 	 * Uniform Workspaces & Window Dock Bar Pill (`src/modules/applets/workspaces/WorkspacesPill.svelte`).
-	 *
-	 * - Per-monitor workspace chips + grouped app chips with count & floating indicators.
-	 * - Non-color-only urgency badge (icon + text + distinct border).
-	 * - Scroll wheel + horizontal touch swipe workspace switching.
-	 * - Accessible Overview toggle button when `compositor.overview` is present.
-	 * - Lazy `ContextMenu` + `contextMenuTrigger` (right-click & touch `longPress`) on windows/groups/workspaces.
-	 * - 100% semantic `<button>` controls (ZERO `<box onclick>`).
 	 */
 	import { onDestroy } from 'svelte';
 	import type { CompositorContract, WindowInfo, WorkspaceId, WorkspaceInfo } from './deps.types.ts';
 	import { swipe } from '#ui/gestures';
-	import type { ModuleContext, ServiceKey } from '#host/types';
+	import type { ModuleContext } from '#host/types';
 	import {
 		ContextMenu,
 		contextMenuTrigger,
@@ -21,6 +14,9 @@
 		MatIcon,
 		PillPopover,
 		truncate,
+		useCapability,
+		useConfigRev,
+		type CapabilityHostLike,
 		type ContextMenuApi,
 		type WmBusClient
 	} from '#ui';
@@ -43,11 +39,6 @@
 	} from './index.ts';
 	import WorkspacesPanel from './WorkspacesPanel.svelte';
 
-	interface PopoverWidgetLike {
-		popup?(): void;
-		popdown?(): void;
-	}
-
 	let {
 		ctx,
 		host,
@@ -61,7 +52,7 @@
 		onTogglePanel
 	}: {
 		ctx?: ModuleContext<WorkspacesConfig> | null;
-		host?: { registry?: { useOptional<T>(token: ServiceKey): T | undefined } } | null;
+		host?: CapabilityHostLike | null;
 		config?: Partial<WorkspacesConfig>;
 		output?: string | null;
 		monitorConnector?: string | null;
@@ -72,26 +63,22 @@
 		onTogglePanel?: () => void;
 	} = $props();
 
-	let cfgRev = $state(0);
 	const ownCtx = $derived(getWorkspacesContext());
 	const resolvedCtx = $derived(ctx ?? ownCtx);
+	const cfgRev = useConfigRev(() => ownCtx ?? resolvedCtx);
 	const baseConfig = $derived(
 		ownCtx?.config ?? (resolvedCtx?.id?.endsWith('workspaces') ? resolvedCtx.config : undefined)
 	);
 	const opts = $derived.by(() => {
-		void cfgRev;
+		void cfgRev.value;
 		return resolveWorkspacesOptions(baseConfig, config);
 	});
 	const effectiveOutput = $derived(output ?? monitorConnector);
 	const isVertical = $derived(orientation === 'vertical');
 
-	const directCompositor = $derived(
-		compositorProp ??
-			ownCtx?.useOptional?.<CompositorContract>('compositor') ??
-			resolvedCtx?.useOptional?.<CompositorContract>('compositor') ??
-			host?.registry?.useOptional<CompositorContract>('compositor') ??
-			null
-	);
+	const ownCompCap = useCapability<CompositorContract>(() => ownCtx, null, 'compositor');
+	const resCompCap = useCapability<CompositorContract>(() => resolvedCtx, () => host, 'compositor');
+	const directCompositor = $derived(compositorProp ?? ownCompCap.value ?? resCompCap.value ?? null);
 
 	let fallbackWmBus = $state<WmBusClient | null>(null);
 	$effect(() => {
@@ -112,69 +99,47 @@
 		};
 	});
 
-	const compositor = $derived(
-		directCompositor ?? (fallbackWmBus as unknown as CompositorContract | null)
-	);
+	const compositor = $derived(directCompositor ?? (fallbackWmBus as unknown as CompositorContract | null));
 	const delegateToggle = $derived(onTogglePanel ?? onOpenPanel);
 
 	let popOpen = $state(false);
-	let popoverWidget: PopoverWidgetLike | null = null;
+	let popoverWidget: { popup?(): void; popdown?(): void } | null = null;
 	let dockCtxMenu: ContextMenuApi | null = null;
 	const wsCtxMenus = new Map<string, ContextMenuApi>();
 	const groupCtxMenus = new Map<string, ContextMenuApi>();
-
+	const wsMenuAttachCache = new Map<string, ReturnType<typeof contextMenuTrigger>>();
+	const groupMenuAttachCache = new Map<string, ReturnType<typeof contextMenuTrigger>>();
 	const isPanelOpen = $derived(Boolean(active || popOpen));
 
-	function fire(promise: Promise<unknown> | undefined): void {
-		void promise?.catch(() => {});
+	const fire = (promise: Promise<unknown> | undefined) => void promise?.catch(() => {});
+	const closePopover = () => (popoverWidget?.popdown ? popoverWidget.popdown() : (popOpen = false));
+
+	function openPanelOrPopover() {
+		if (delegateToggle) delegateToggle();
+		else if (popOpen && popoverWidget) popoverWidget.popdown?.();
+		else popOpen = true;
 	}
 
 	$effect(() => {
 		const c = ownCtx ?? resolvedCtx;
 		if (!c || typeof c.on !== 'function') return;
-		const offSetting = c.on('host:setting-changed', (ev: { moduleId?: string }) => {
-			if (ev?.moduleId === 'workspaces' || ev?.moduleId === 'applets/workspaces' || ev?.moduleId === c.id) {
-				cfgRev++;
-			}
-		});
-		const offClose = c.on('surface:close-all', () => {
+		return c.on('surface:close-all', () => {
 			closePopover();
 			dockCtxMenu?.close();
 			for (const menu of wsCtxMenus.values()) menu.close();
 			for (const menu of groupCtxMenus.values()) menu.close();
 		});
-		return () => {
-			offSetting();
-			offClose();
-		};
 	});
 
 	const workspaces = $derived.by<WorkspaceInfo[]>(() => {
 		if (!compositor) return [];
 		const list = filterWorkspacesForOutput(compositor.workspaces, effectiveOutput);
-		if (list.length > 0) return list;
-		return [
-			{
-				id: 1,
-				idx: 1,
-				name: null,
-				output: effectiveOutput ?? null,
-				active: true,
-				focused: true,
-				urgent: false,
-				windowCount: 0
-			}
-		];
+		return list.length > 0
+			? list
+			: [{ id: 1, idx: 1, name: null, output: effectiveOutput ?? null, active: true, focused: true, urgent: false, windowCount: 0 }];
 	});
 
-	const smart = $derived(
-		selectSmartWorkspaces(
-			workspaces,
-			compositor?.windows ?? [],
-			opts.maxVisible,
-			opts.showEmpty
-		)
-	);
+	const smart = $derived(selectSmartWorkspaces(workspaces, compositor?.windows ?? [], opts.maxVisible, opts.showEmpty));
 
 	const windowsByWs = $derived.by(() => {
 		const map = new Map<WorkspaceId, WindowInfo[]>();
@@ -190,24 +155,17 @@
 	const visibleEntries = $derived(
 		smart.visible.map((ws) => {
 			const wsWindows = windowsByWs.get(ws.id) ?? [];
-			const groups = groupWorkspaceWindows(wsWindows);
-			const hasUrgent = ws.urgent || wsWindows.some((w) => w.urgent);
-			return { ws, wsWindows, groups, hasUrgent };
+			return { ws, wsWindows, groups: groupWorkspaceWindows(wsWindows), hasUrgent: ws.urgent || wsWindows.some((w) => w.urgent) };
 		})
 	);
 
-	const wsMenuAttachCache = new Map<string, ReturnType<typeof contextMenuTrigger>>();
-	const groupMenuAttachCache = new Map<string, ReturnType<typeof contextMenuTrigger>>();
 	const attachDockMenu = contextMenuTrigger(() => dockCtxMenu);
 	const attachWsSwipe = swipe({
 		minVelocity: 160,
 		onSwipe: (ev) => {
 			if (!compositor) return;
-			if (ev.direction === 'left' || (isVertical && ev.direction === 'up')) {
-				focusAdjacentWorkspace(compositor, workspaces, 1);
-			} else if (ev.direction === 'right' || (isVertical && ev.direction === 'down')) {
-				focusAdjacentWorkspace(compositor, workspaces, -1);
-			}
+			if (ev.direction === 'left' || (isVertical && ev.direction === 'up')) focusAdjacentWorkspace(compositor, workspaces, 1);
+			else if (ev.direction === 'right' || (isVertical && ev.direction === 'down')) focusAdjacentWorkspace(compositor, workspaces, -1);
 		}
 	});
 
@@ -220,20 +178,15 @@
 		popoverWidget = null;
 	});
 
-	function getWsMenuTrigger(wsKey: string) {
-		let fn = wsMenuAttachCache.get(wsKey);
+	function getCachedMenuTrigger(
+		cache: Map<string, ReturnType<typeof contextMenuTrigger>>,
+		menus: Map<string, ContextMenuApi>,
+		key: string
+	) {
+		let fn = cache.get(key);
 		if (!fn) {
-			fn = contextMenuTrigger(() => wsCtxMenus.get(wsKey));
-			wsMenuAttachCache.set(wsKey, fn);
-		}
-		return fn;
-	}
-
-	function getGroupMenuTrigger(menuKey: string) {
-		let fn = groupMenuAttachCache.get(menuKey);
-		if (!fn) {
-			fn = contextMenuTrigger(() => groupCtxMenus.get(menuKey));
-			groupMenuAttachCache.set(menuKey, fn);
+			fn = contextMenuTrigger(() => menus.get(key));
+			cache.set(key, fn);
 		}
 		return fn;
 	}
@@ -243,9 +196,7 @@
 		const activeGroupKeys = new Set<string>();
 		for (const e of visibleEntries) {
 			activeWsKeys.add(String(e.ws.id));
-			for (const g of e.groups) {
-				activeGroupKeys.add(`${String(e.ws.id)}:${g.key}`);
-			}
+			for (const g of e.groups) activeGroupKeys.add(`${String(e.ws.id)}:${g.key}`);
 		}
 		for (const key of groupMenuAttachCache.keys()) {
 			if (!activeGroupKeys.has(key)) {
@@ -261,99 +212,99 @@
 		}
 	});
 
-	function openPanelOrPopover() {
-		if (delegateToggle) {
-			delegateToggle();
-			return;
-		}
-		if (popOpen && popoverWidget) {
-			popoverWidget.popdown?.();
-		} else {
-			popOpen = true;
-		}
-	}
-
-	function closePopover() {
-		if (popoverWidget?.popdown) {
-			popoverWidget.popdown();
-		} else {
-			popOpen = false;
-		}
-	}
-
 	let lastWheelMs = 0;
-
 	function handleDockWheel(e: { deltaY: number; deltaX?: number; preventDefault?: () => void }): void {
 		if (!compositor) return;
 		const dy = Number(e.deltaY ?? 0);
 		const dx = Number(e.deltaX ?? 0);
 		const delta = Math.abs(dy) >= Math.abs(dx) ? dy : dx;
-		if (delta === 0) return;
 		const now = Date.now();
-		if (now - lastWheelMs < 140) return;
+		if (delta === 0 || now - lastWheelMs < 140) return;
 		lastWheelMs = now;
 		e.preventDefault?.();
 		focusAdjacentWorkspace(compositor, workspaces, delta > 0 ? 1 : -1);
 	}
 
-	function handleChipWheel(
-		group: AppWindowGroup,
-		e: { deltaY: number; preventDefault: () => void }
-	): boolean {
+	function handleChipWheel(group: AppWindowGroup, e: { deltaY: number; preventDefault: () => void }): boolean {
 		if (group.count < 2 || e.deltaY === 0 || !compositor) return false;
 		lastWheelMs = Date.now();
 		e.preventDefault();
-		const next = pickCycledGroupWindow(
-			group,
-			compositor.focusedWindow?.id ?? null,
-			e.deltaY > 0 ? 1 : -1
-		);
-		fire(compositor.focusWindow(next.id));
+		fire(compositor.focusWindow(pickCycledGroupWindow(group, compositor.focusedWindow?.id ?? null, e.deltaY > 0 ? 1 : -1).id));
 		return true;
 	}
 
 	function handleWorkspaceClick(ws: WorkspaceInfo, isWsActive: boolean): void {
 		if (!compositor) return;
-		if (isWsActive) {
-			openPanelOrPopover();
-		} else {
-			fire(compositor.focusWorkspace(ws.id));
-		}
+		if (isWsActive) openPanelOrPopover();
+		else fire(compositor.focusWorkspace(ws.id));
 	}
 
 	function handleGroupClick(group: AppWindowGroup): void {
 		if (!compositor) return;
-		if (!group.isFocused) {
-			fire(compositor.focusWindow(group.primaryWindow.id));
-		} else if (group.count > 1) {
-			const next = pickCycledGroupWindow(group, compositor.focusedWindow?.id ?? null, 1);
-			fire(compositor.focusWindow(next.id));
-		} else {
-			openPanelOrPopover();
-		}
+		if (!group.isFocused) fire(compositor.focusWindow(group.primaryWindow.id));
+		else if (group.count > 1) fire(compositor.focusWindow(pickCycledGroupWindow(group, compositor.focusedWindow?.id ?? null, 1).id));
+		else openPanelOrPopover();
 	}
 
-	function formatFocusedAppLabel(group: AppWindowGroup, info?: AppDisplayInfo): string {
-		const resolved = info ?? resolveGroupDisplay(group);
-		return truncate(resolved.displayName || group.appId || 'Window', 14);
-	}
-
-	function chipTooltip(group: AppWindowGroup, ws: WorkspaceInfo, info?: AppDisplayInfo): string {
-		const resolved = info ?? resolveGroupDisplay(group);
-		const name = resolved.displayName || group.appId || 'Window';
+	function chipTooltip(group: AppWindowGroup, ws: WorkspaceInfo, info: AppDisplayInfo): string {
+		const name = info.displayName || group.appId || 'Window';
 		const urgentTag = group.isUrgent ? ' [URGENT]' : '';
 		if (group.count > 1) {
-			const titles = group.windows
-				.slice(0, 4)
-				.map((w) => `• ${truncate(w.title || name, 36)}`)
-				.join('\n');
+			const titles = group.windows.slice(0, 4).map((w) => `• ${truncate(w.title || name, 36)}`).join('\n');
 			return `${name} (${group.count} in WS ${ws.idx})${urgentTag}\n${titles}`;
 		}
-		const w = group.primaryWindow;
-		const titlePart = w.title && w.title !== name ? ` — ${w.title}` : '';
+		const titlePart = group.primaryWindow.title && group.primaryWindow.title !== name ? ` — ${group.primaryWindow.title}` : '';
 		return `${name}${titlePart} (WS ${ws.idx})${urgentTag}`;
 	}
 </script>
+
+{#snippet wsIdxButton(entry: (typeof visibleEntries)[number], wsKey: string, isWsActive: boolean, isEmpty: boolean)}
+	{@const winDesc = isEmpty ? 'Empty' : `${entry.wsWindows.length} window${entry.wsWindows.length === 1 ? '' : 's'}`}
+	<button
+		class={isEmpty ? 'ws-empty-btn' : 'ws-idx-btn'}
+		class:active={isWsActive}
+		class:urgent={isEmpty && entry.hasUrgent}
+		hexpand={false}
+		vexpand={false}
+		valign="center"
+		halign="center"
+		focusable
+		aria-label={`Workspace ${entry.ws.idx}${entry.ws.name ? ` ${entry.ws.name}` : ''}, ${winDesc.toLowerCase()}${entry.hasUrgent ? ', urgent' : ''}`}
+		aria-pressed={isWsActive}
+		tooltip={`Workspace ${entry.ws.idx}${entry.ws.name ? ` (${entry.ws.name})` : ''} · ${winDesc}`}
+		{@attach getCachedMenuTrigger(wsMenuAttachCache, wsCtxMenus, wsKey)}
+		onclick={() => handleWorkspaceClick(entry.ws, isWsActive)}
+	>
+		<ContextMenu
+			label={`Workspace ${entry.ws.idx} actions`}
+			items={() => buildWorkspaceMenuItems(entry.ws, entry.wsWindows, compositor!)}
+			onbind={(api) => wsCtxMenus.set(wsKey, api)}
+		/>
+		<box spacing={isEmpty ? 3 : 2} valign="center" halign="center">
+			<label class="ws-idx-label shell-num" class:active={isWsActive}>{entry.ws.idx}</label>
+			{#if entry.hasUrgent}
+				<MatIcon name="priority_high" size={11} class="shell-danger-icon" />
+			{/if}
+		</box>
+	</button>
+{/snippet}
+
+{#snippet appIcon(info: AppDisplayInfo, multi: boolean)}
+	{@const align = multi ? 'start' : 'center'}
+	{#if info.iconName?.startsWith('/')}
+		<box class="ws-icon-clip" overflow="hidden" width-request={16} height-request={16} valign={align} halign={align}>
+			<image file={info.iconName} pixel-size={16} accessible-role="presentation" />
+		</box>
+	{:else if info.iconName}
+		<image icon-name={info.iconName} pixel-size={16} accessible-role="presentation" halign={align} valign={align} />
+	{:else}
+		<box class="ws-monogram" width-request={16} height-request={16} halign={align} valign={align}>
+			<label class="ws-monogram-lbl" hexpand vexpand halign="center" valign="center">
+				{(info.displayName || 'W').slice(0, 1).toUpperCase()}
+			</label>
+		</box>
+	{/if}
+{/snippet}
 
 {#if compositor}
 	<box
@@ -387,7 +338,7 @@
 				{config}
 				output={effectiveOutput}
 				compositor={directCompositor}
-				active={popOpen}
+				active
 				presentation="popover"
 				onClose={closePopover}
 			/>
@@ -412,37 +363,8 @@
 		{#each visibleEntries as entry (entry.ws.id)}
 			{@const wsKey = String(entry.ws.id)}
 			{@const isWsActive = entry.ws.focused || entry.ws.active}
-			{@const isEmpty = entry.groups.length === 0}
-			{#if isEmpty}
-				<button
-					class="ws-empty-btn"
-					class:active={isWsActive}
-					class:urgent={entry.hasUrgent}
-					hexpand={false}
-					vexpand={false}
-					valign="center"
-					halign="center"
-					focusable
-					aria-label={`Workspace ${entry.ws.idx}${entry.ws.name ? ` ${entry.ws.name}` : ''}, empty${entry.hasUrgent ? ', urgent' : ''}`}
-					aria-pressed={isWsActive}
-					tooltip={entry.ws.name
-						? `Workspace ${entry.ws.idx} (${entry.ws.name}) · Empty`
-						: `Workspace ${entry.ws.idx} · Empty`}
-					{@attach getWsMenuTrigger(wsKey)}
-					onclick={() => handleWorkspaceClick(entry.ws, isWsActive)}
-				>
-					<ContextMenu
-						label={`Workspace ${entry.ws.idx} actions`}
-						items={() => buildWorkspaceMenuItems(entry.ws, entry.wsWindows, compositor)}
-						onbind={(api) => wsCtxMenus.set(wsKey, api)}
-					/>
-					<box spacing={3} valign="center" halign="center">
-						<label class="ws-idx-label shell-num" class:active={isWsActive}>{entry.ws.idx}</label>
-						{#if entry.hasUrgent}
-							<MatIcon name="priority_high" size={11} class="shell-danger-icon" />
-						{/if}
-					</box>
-				</button>
+			{#if entry.groups.length === 0}
+				{@render wsIdxButton(entry, wsKey, isWsActive, true)}
 			{:else}
 				<box
 					class="ws-segment"
@@ -454,42 +376,9 @@
 					valign="center"
 					halign="center"
 				>
-					<button
-						class="ws-idx-btn"
-						class:active={isWsActive}
-						hexpand={false}
-						vexpand={false}
-						valign="center"
-						halign="center"
-						focusable
-						aria-label={`Workspace ${entry.ws.idx}${entry.ws.name ? ` ${entry.ws.name}` : ''}, ${entry.wsWindows.length} window${entry.wsWindows.length === 1 ? '' : 's'}${entry.hasUrgent ? ', urgent' : ''}`}
-						aria-pressed={isWsActive}
-						tooltip={entry.ws.name
-							? `Workspace ${entry.ws.idx} (${entry.ws.name}) · ${entry.wsWindows.length} window${entry.wsWindows.length === 1 ? '' : 's'}`
-							: `Workspace ${entry.ws.idx} · ${entry.wsWindows.length} window${entry.wsWindows.length === 1 ? '' : 's'}`}
-						{@attach getWsMenuTrigger(wsKey)}
-						onclick={() => handleWorkspaceClick(entry.ws, isWsActive)}
-					>
-						<ContextMenu
-							label={`Workspace ${entry.ws.idx} actions`}
-							items={() => buildWorkspaceMenuItems(entry.ws, entry.wsWindows, compositor)}
-							onbind={(api) => wsCtxMenus.set(wsKey, api)}
-						/>
-						<box spacing={2} valign="center" halign="center">
-							<label class="ws-idx-label shell-num" class:active={isWsActive}>{entry.ws.idx}</label>
-							{#if entry.hasUrgent}
-								<MatIcon name="priority_high" size={11} class="shell-danger-icon" />
-							{/if}
-						</box>
-					</button>
+					{@render wsIdxButton(entry, wsKey, isWsActive, false)}
 
-					<box
-						class="ws-apps-row"
-						orientation={isVertical ? 'vertical' : 'horizontal'}
-						spacing={2}
-						valign="center"
-					>
-
+					<box class="ws-apps-row" orientation={isVertical ? 'vertical' : 'horizontal'} spacing={2} valign="center">
 						{#each entry.groups as group (`${wsKey}:${group.key}`)}
 							{@const menuKey = `${wsKey}:${group.key}`}
 							{@const info = resolveGroupDisplay(group)}
@@ -514,7 +403,7 @@
 									}
 								}}
 								onwheel={(e: { deltaY: number; preventDefault(): void }) => handleChipWheel(group, e)}
-								{@attach getGroupMenuTrigger(menuKey)}
+								{@attach getCachedMenuTrigger(groupMenuAttachCache, groupCtxMenus, menuKey)}
 								onclick={() => handleGroupClick(group)}
 							>
 								<ContextMenu
@@ -532,72 +421,19 @@
 										valign="center"
 										halign="center"
 									>
-										{#if info.iconName}
-											{#if info.iconName.startsWith('/')}
-												<box
-													class="ws-icon-clip"
-													overflow="hidden"
-													width-request={16}
-													height-request={16}
-													valign={group.count > 1 ? 'start' : 'center'}
-													halign={group.count > 1 ? 'start' : 'center'}
-												>
-													<image
-														file={info.iconName}
-														pixel-size={16}
-														accessible-role="presentation"
-													/>
-												</box>
-											{:else}
-												<image
-													icon-name={info.iconName}
-													pixel-size={16}
-													accessible-role="presentation"
-													halign={group.count > 1 ? 'start' : 'center'}
-													valign={group.count > 1 ? 'start' : 'center'}
-												/>
-											{/if}
-										{:else}
-											<box
-												class="ws-monogram"
-												width-request={16}
-												height-request={16}
-												halign={group.count > 1 ? 'start' : 'center'}
-												valign={group.count > 1 ? 'start' : 'center'}
-											>
-												<label class="ws-monogram-lbl" hexpand vexpand halign="center" valign="center">
-													{(info.displayName || 'W').slice(0, 1).toUpperCase()}
-												</label>
-											</box>
+										{@render appIcon(info, group.count > 1)}
+										{#if group.count > 1}
+											<label type="overlay" class="ws-count-badge shell-num" class:focused={group.isFocused} halign="end" valign="end">
+												{group.count}
+											</label>
 										{/if}
-
-									{#if group.count > 1}
-										<label
-											type="overlay"
-											class="ws-count-badge shell-num"
-											class:focused={group.isFocused}
-											halign="end"
-											valign="end"
-										>
-											{group.count}
-										</label>
-									{/if}
-
-									{#if group.hasFloating}
-										<box
-											type="overlay"
-											class="ws-float-dot"
-											halign="end"
-											valign="start"
-											accessible-role="presentation"
-										/>
-									{/if}
-								</overlay>
-
+										{#if group.hasFloating}
+											<box type="overlay" class="ws-float-dot" halign="end" valign="start" accessible-role="presentation" />
+										{/if}
+									</overlay>
 									{#if opts.showFocusedLabel && !isVertical && group.isFocused}
-										<label class="ws-focused-app">{formatFocusedAppLabel(group, info)}</label>
+										<label class="ws-focused-app">{truncate(info.displayName || group.appId || 'Window', 14)}</label>
 									{/if}
-
 									{#if group.isUrgent}
 										<box class="ws-urgent-tag" spacing={2} valign="center">
 											<MatIcon name="notifications_active" size={12} class="shell-danger-icon" />

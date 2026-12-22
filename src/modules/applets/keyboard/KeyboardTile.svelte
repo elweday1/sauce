@@ -15,13 +15,7 @@
 		keyboardLayoutIdx?: number;
 	}
 
-	let {
-		span = 1,
-		ctx
-	}: {
-		span?: number;
-		ctx?: ModuleContext<KeyboardModuleConfig> | null;
-	} = $props();
+	let { span = 1, ctx }: { span?: number; ctx?: ModuleContext<KeyboardModuleConfig> | null } = $props();
 
 	let locale1Names = $state.raw<string[]>(getCachedLocale1Layouts());
 	onMount(() => {
@@ -50,28 +44,21 @@
 		};
 	});
 
-	const liveNames = $derived(
-		Array.isArray(wmStore?.value.keyboardLayouts) ? wmStore.value.keyboardLayouts : []
-	);
+	const liveNames = $derived(Array.isArray(wmStore?.value.keyboardLayouts) ? wmStore.value.keyboardLayouts : []);
 	const names = $derived(liveNames.length > 0 ? liveNames : locale1Names);
 	const currentIdx = $derived(
 		names.length > 0 ? Math.max(0, Math.min(names.length - 1, Number(wmStore?.value.keyboardLayoutIdx ?? 0))) : 0
 	);
 	const currentName = $derived(names[currentIdx] ?? 'Default');
-	const shortCode = $derived(formatLayoutShortCode(currentName));
-
-	function cycleLayout() {
-		resolvedCtx?.emit('wm:switch-keyboard', {});
-	}
 </script>
 
 <ControlTile
 	{span}
 	icon="language"
 	title="Language"
-	shortTitle={shortCode}
+	shortTitle={formatLayoutShortCode(currentName)}
 	subtitle={currentName}
 	active={names.length > 1}
 	tooltip={`Keyboard layout: ${currentName} (Click to switch)`}
-	onToggle={cycleLayout}
+	onAction={() => resolvedCtx?.emit('wm:switch-keyboard', {})}
 />

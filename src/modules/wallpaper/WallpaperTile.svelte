@@ -1,7 +1,6 @@
 <script lang="ts">
 	/**
-	 * Uniform Wallpaper Quick-Tool ControlTile
-	 * (`src/modules/wallpaper/WallpaperTile.svelte`).
+	 * Uniform Wallpaper Quick-Tool ControlTile (`src/modules/wallpaper/WallpaperTile.svelte`).
 	 */
 	import type { ModuleContext } from '#host';
 	import { ControlTile } from '#ui';
@@ -26,11 +25,8 @@
 
 	function handleOpen() {
 		(onClose ?? onclose)?.();
-		if (resolvedCtx) {
-			resolvedCtx.emit('wallpaper:open');
-		} else {
-			wallpaperStore.openPicker();
-		}
+		if (resolvedCtx) resolvedCtx.emit('wallpaper:open');
+		else wallpaperStore.openPicker();
 	}
 </script>
 
