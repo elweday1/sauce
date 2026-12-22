@@ -144,7 +144,6 @@ const SIGNATURE_SPECIFIERS = [
 	'#host',
 	'#sys',
 	'#gtk',
-	'#kit',
 	'#ui/motion',
 	'#ui/gestures',
 	'#ui/surface',

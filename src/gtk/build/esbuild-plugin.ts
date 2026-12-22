@@ -240,7 +240,6 @@ export function svelteGjsPlugin(options: SvelteGjsPluginOptions = {}): Plugin {
 	const SRC_ALIAS_DIRS: Record<string, string> = {
 		'#gtk': gtkRoot,
 		'#host': path.join(srcRoot, 'host'),
-		'#kit': path.join(srcRoot, 'kit'),
 		'#modules': path.join(srcRoot, 'modules'),
 		'#sys': path.join(srcRoot, 'sys'),
 		'#ui': path.join(srcRoot, 'ui')

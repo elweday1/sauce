@@ -65,7 +65,6 @@ function getLayer(relPath) {
 	if (relPath.startsWith('src/gtk/')) return 'gtk';
 	if (relPath.startsWith('src/host/')) return 'host';
 	if (relPath.startsWith('src/ui/')) return 'ui';
-	if (relPath.startsWith('src/kit/')) return 'kit';
 	if (relPath.startsWith('src/settings/')) return 'settings';
 	if (relPath.startsWith('src/modules/')) return 'modules';
 	if (relPath.startsWith('core/')) return 'core-c';

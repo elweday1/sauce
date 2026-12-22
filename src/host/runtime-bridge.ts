@@ -64,8 +64,7 @@ export const SHELL_RUNTIME_BRIDGE_SPECIFIERS = [
 	'#ui/theme',
 	'#ui/gestures',
 	'#ui/a11y',
-	'#ui/surface',
-	'#kit'
+	'#ui/surface'
 ] as const;
 
 export type ShellRuntimeBridgeSpecifier = (typeof SHELL_RUNTIME_BRIDGE_SPECIFIERS)[number];
@@ -89,7 +88,7 @@ const UI_BRIDGED_LIB_SET = new Set<string>(SHELL_UI_BRIDGED_LIB_SUBPATHS);
 
 /** Regex matching every bare or subpath specifier redirected to `globalThis.__SHELL_RUNTIME__`. */
 export const SHELL_RUNTIME_BRIDGE_RE =
-	/^(?:svelte(?:\/.*)?|#gtk(?:\/.*)?|svelte-gjs(?:\/.*)?|#host(?:\/.*)?|#sys(?:\/.*)?|#kit(?:\/.*)?|#ui(?:\/.*)?)$/;
+	/^(?:svelte(?:\/.*)?|#gtk(?:\/.*)?|svelte-gjs(?:\/.*)?|#host(?:\/.*)?|#sys(?:\/.*)?|#ui(?:\/.*)?)$/;
 
 /** Normalizes legacy `svelte-gjs*` specifiers to their canonical `#gtk*` key. */
 export function canonicalizeBridgeSpecifier(specifier: string): {
@@ -222,8 +221,6 @@ export function buildRuntimeBridgeModuleCode(
 		const sub = canonical.slice('#sys/'.length);
 		const parts = sub.split('/');
 		fallbacks.push(`rt.sys${parts.map((p) => `?.[${JSON.stringify(p)}]`).join('')}`);
-	} else if (canonical === '#kit') {
-		fallbacks.push('rt.kit');
 	} else if (canonical === '#ui') {
 		fallbacks.push('rt.ui');
 	}
@@ -296,7 +293,6 @@ export function resolveRuntimeBridgeEntry(
 			.split('/')
 			.reduce((acc, part) => acc?.[part], rt.sys);
 	}
-	if (canonical === '#kit') return rt.kit;
 	if (canonical === '#ui') return rt.ui;
 	return undefined;
 }
@@ -364,8 +360,7 @@ export function buildRuntimeEsmBridgeCode(
 	else if (canonical.startsWith('#sys/')) {
 		const parts = canonical.slice('#sys/'.length).split('/');
 		fallbacks.push(`rt.sys${parts.map((p) => `?.[${JSON.stringify(p)}]`).join('')}`);
-	} else if (canonical === '#kit') fallbacks.push('rt.kit');
-	else if (canonical === '#ui') fallbacks.push('rt.ui');
+	} else if (canonical === '#ui') fallbacks.push('rt.ui');
 	else if (canonical.startsWith('#ui/')) {
 		fallbacks.push('rt["#ui"]', 'rt.ui');
 	}

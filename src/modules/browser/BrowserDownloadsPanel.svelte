@@ -1,7 +1,7 @@
 <script lang="ts">
 	import type { ModuleContext, PresentationMode } from '#host';
 	import { clipboard } from '#sys/desktop';
-	import { MatIcon, PanelScroll, PopoverHeader, Switch } from '#ui';
+	import { MatIcon, PanelScroll, PopoverHeader } from '#ui';
 	import { getBrowserContext } from './index.ts';
 	import { formatBytesCompact, formatEtaCompact } from './provider.svelte.ts';
 	import type { BrowserContract, BrowserDownloadInfo } from './types.ts';
@@ -326,11 +326,14 @@
 				</box>
 			</box>
 			<box type="end" valign="center">
-				<Switch
-					checked={Boolean(browser?.noTabsEnabled)}
-					disabled={!browser?.connected || togglingNoTabs}
-					label="One Tab Per Window (NoTabs)"
-					onchange={(next: boolean) => void toggleNoTabs(next)}
+				<switch
+					active={Boolean(browser?.noTabsEnabled)}
+					sensitive={Boolean(browser?.connected) && !togglingNoTabs}
+					aria-label="One Tab Per Window (NoTabs)"
+					onstate-set={(_w: unknown, next: boolean) => {
+						void toggleNoTabs(Boolean(next));
+						return true;
+					}}
 				/>
 			</box>
 		</centerbox>

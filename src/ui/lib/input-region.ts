@@ -1,31 +1,100 @@
 /**
- * Wayland / GTK4 Pass-Through Input Region Helper (`src/ui/lib/input-region.ts`).
+ * Wayland / GTK4 Input Region Helpers (`src/ui/lib/input-region.ts`).
  *
- * Sets an empty `cairo.Region` on a mapped `Gdk.Surface` (`gdkSurface.set_input_region(empty)`)
- * so non-interactive overlays (OSD, full-screen visual flash, decorative backdrops) NEVER
- * swallow pointer clicks or hover events meant for underlying desktop windows.
+ * Sets `Cairo.Region` masks on a mapped `Gdk.Surface` so non-interactive overlays pass clicks
+ * through (`applyEmptyInputRegion` / `passthroughInputRegion`), or restricts pointer/touch input
+ * to explicit rectangles (`applyRectsInputRegion`) and restores default input (`clearInputRegion`).
  */
 
 import Cairo from 'cairo';
 import { setup, SignalScope } from '#gtk';
 
-function applyEmptyInputRegion(win: any): void {
+export interface Rect {
+	x: number;
+	y: number;
+	width: number;
+	height: number;
+}
+
+interface CairoRegionLike {
+	unionRectangle(rect: Rect): void;
+}
+
+type CairoRegionConstructor = new () => CairoRegionLike;
+
+function getRegionConstructor(): CairoRegionConstructor | null {
+	const ctor = (Cairo as unknown as { Region?: CairoRegionConstructor }).Region;
+	return typeof ctor === 'function' ? ctor : null;
+}
+
+function getWindowSurface(win: any): any | null {
+	if (!win) return null;
+	return win.get_surface?.() ?? win.get_native?.()?.get_surface?.() ?? null;
+}
+
+/** Sets an empty `Cairo.Region` so pointer clicks pass cleanly through the window. */
+export function applyEmptyInputRegion(win: any): boolean {
 	try {
-		const surface = win?.get_surface?.() ?? win?.get_native?.()?.get_surface?.() ?? null;
-		if (!surface || typeof surface.set_input_region !== 'function') return;
-		const RegionCtor = (Cairo as any)?.Region;
-		if (typeof RegionCtor !== 'function') return;
-		const empty = new RegionCtor();
-		surface.set_input_region(empty);
+		const surface = getWindowSurface(win);
+		const RegionCtor = getRegionConstructor();
+		if (!surface || !RegionCtor || typeof surface.set_input_region !== 'function') {
+			return false;
+		}
+		surface.set_input_region(new RegionCtor());
+		return true;
 	} catch {
-		// headless or compositor without region support
+		return false;
+	}
+}
+
+/** Restricts Wayland pointer/touch input exclusively to the union of `rects`. */
+export function applyRectsInputRegion(win: any, rects: readonly Rect[]): boolean {
+	try {
+		const surface = getWindowSurface(win);
+		const RegionCtor = getRegionConstructor();
+		if (!surface || !RegionCtor || typeof surface.set_input_region !== 'function') {
+			return false;
+		}
+		const region = new RegionCtor();
+		for (const r of rects) {
+			const w = Math.round(r.width);
+			const h = Math.round(r.height);
+			if (w > 0 && h > 0) {
+				region.unionRectangle({
+					x: Math.round(r.x),
+					y: Math.round(r.y),
+					width: w,
+					height: h
+				});
+			}
+		}
+		surface.set_input_region(region);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+/** Restores GTK's default full-surface input region on the mapped window. */
+export function clearInputRegion(win: any): boolean {
+	try {
+		const surface = getWindowSurface(win);
+		if (!surface || typeof surface.set_input_region !== 'function') {
+			return false;
+		}
+		surface.set_input_region(null);
+		return true;
+	} catch {
+		return false;
 	}
 }
 
 export function passthroughInputRegion(): ReturnType<typeof setup> {
 	return setup((win: any) => {
 		const scope = new SignalScope();
-		const sync = () => applyEmptyInputRegion(win);
+		const sync = () => {
+			applyEmptyInputRegion(win);
+		};
 
 		scope.connect(win, 'map', () => {
 			sync();

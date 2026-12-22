@@ -664,30 +664,7 @@ test('#ui/gestures and #ui/surface fall back safely in Node and wire controllers
 	}
 });
 
-test('src/kit/ components and helpers have zero #gtk, getGI(, or gi:// leakage (excluding lab/main.ts)', () => {
-	const kitDir = path.join(root, 'src/kit');
-	const violations = [];
-	const walk = (dir) => {
-		for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-			const full = path.join(dir, entry.name);
-			if (entry.isDirectory()) {
-				walk(full);
-				continue;
-			}
-			if (!entry.name.endsWith('.ts') && !entry.name.endsWith('.svelte')) continue;
-			const rel = path.relative(root, full);
-			if (rel === 'src/kit/lab/main.ts') continue;
-			const src = fs.readFileSync(full, 'utf8');
-			if (/from\s+['"]#gtk['"]/.test(src) || /\bgetGI\s*\(/.test(src) || /['"]gi:\/\//.test(src)) {
-				violations.push(rel);
-			}
-		}
-	};
-	walk(kitDir);
-	assert.deepEqual(violations, []);
-});
-
-test('runtime-bridge resolves #sys/*, #ui/*, and #kit specifiers cleanly with ABI checks', async () => {
+test('runtime-bridge resolves #sys/* and #ui/* specifiers cleanly with ABI checks', async () => {
 	const bridge = await loadTsModule('src/host/runtime-bridge.ts');
 	const runBridge = (specifier, runtimeObj) => {
 		const code = bridge.buildRuntimeBridgeModuleCode(specifier, '__TEST_PLATFORM_RT__');
@@ -706,7 +683,6 @@ test('runtime-bridge resolves #sys/*, #ui/*, and #kit specifiers cleanly with AB
 	const fakeGestures = { sentinel: 'ui-gestures' };
 	const fakeSurface = { sentinel: 'ui-surface' };
 	const fakeMotion = { sentinel: 'ui-motion' };
-	const fakeKit = { sentinel: 'kit' };
 
 	const validRt = {
 		bridgeVersion: bridge.SHELL_RUNTIME_BRIDGE_VERSION,
@@ -718,8 +694,7 @@ test('runtime-bridge resolves #sys/*, #ui/*, and #kit specifiers cleanly with AB
 		'#ui/theme': fakeTheme,
 		'#ui/gestures': fakeGestures,
 		'#ui/surface': fakeSurface,
-		'#ui/motion': fakeMotion,
-		'#kit': fakeKit
+		'#ui/motion': fakeMotion
 	};
 
 	for (const spec of [
@@ -729,8 +704,7 @@ test('runtime-bridge resolves #sys/*, #ui/*, and #kit specifiers cleanly with AB
 		'#ui/theme',
 		'#ui/gestures',
 		'#ui/surface',
-		'#ui/motion',
-		'#kit'
+		'#ui/motion'
 	]) {
 		assert.equal(bridge.SHELL_RUNTIME_BRIDGE_RE.test(spec), true, `Expected BRIDGE_RE to match ${spec}`);
 	}
@@ -741,7 +715,6 @@ test('runtime-bridge resolves #sys/*, #ui/*, and #kit specifiers cleanly with AB
 	assert.equal(runBridge('#ui/gestures', validRt), fakeGestures);
 	assert.equal(runBridge('#ui/surface', validRt), fakeSurface);
 	assert.equal(runBridge('#ui/motion', validRt), fakeMotion);
-	assert.equal(runBridge('#kit', validRt), fakeKit);
 
 	assert.throws(
 		() => runBridge('#sys/fs', { ...validRt, abiStamp: '1:svelte-5.0' }),

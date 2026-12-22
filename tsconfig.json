@@ -14,8 +14,6 @@
       "#gtk/*": ["./src/gtk/*/index.ts"],
       "#host": ["./src/host/index.ts"],
       "#host/*": ["./src/host/*.ts"],
-      "#kit": ["./src/kit/index.ts"],
-      "#kit/*": ["./src/kit/*"],
       "#modules/*": ["./src/modules/*"],
       "#modules/*/types": ["./src/modules/*/types.ts"],
       "#sys": ["./src/sys/index.ts"],
