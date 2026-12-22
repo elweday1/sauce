@@ -6,7 +6,7 @@
 	 *   and prominent non-color-only pairing alert badge when `pendingPairing` is active.
 	 * - Lazy `ContextMenu` + touch `longPress` & right-click via `contextMenuTrigger`.
 	 */
-	import { useConfigRev } from './config-rev.svelte.ts';
+	import { useConfigRev } from '#ui';
 	import type { BluetoothContract } from './deps.types.ts';
 	import type { ModuleContext } from '#host/types';
 	import {

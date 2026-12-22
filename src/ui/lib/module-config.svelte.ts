@@ -67,3 +67,72 @@ export function useModuleConfig<T extends Record<string, unknown>>(
 	};
 	return handle;
 }
+
+/**
+ * Reactive config revision for Svelte surfaces.
+ *
+ * `ctx.config` is mutated in place on `host:setting-changed`, so `$derived` blocks reading it
+ * won't re-run unless they read `.value`. Call `useConfigRev(() => ctx)` during component init.
+ */
+export function useConfigRev(
+	getCtx: () => ModuleContext<any> | null | undefined
+): { readonly value: number } {
+	let rev = $state(0);
+	$effect(() => {
+		const c = getCtx();
+		if (!c) return;
+		const bump = () => {
+			rev += 1;
+		};
+		const offChanged = c.on('host:setting-changed', (ev: any) => {
+			if (ev?.moduleId === c.id) bump();
+		});
+		const offApplied = c.on('host:config-applied', bump);
+		return () => {
+			offChanged?.();
+			offApplied?.();
+		};
+	});
+	return {
+		get value() {
+			return rev;
+		}
+	};
+}
+
+export interface ConfigRevisionHandle {
+	/** Read inside `$derived` / `$effect` so config-derived values re-evaluate on live setting changes. */
+	configRevision(): number;
+	/** Manually bump the revision (e.g. from `useModuleConfig`'s `onChange`). */
+	bumpConfigRevision(): void;
+	/** Subscribe to `host:setting-changed` (this module) and `host:config-applied` for `ctx.scope`. */
+	watchModuleConfig(ctx: ModuleContext<any>, onChange?: (key: string | null) => void): void;
+}
+
+/**
+ * Creates a module-scoped reactive config revision counter replacing per-module `config-rev.svelte.ts`.
+ */
+export function createConfigRevision(): ConfigRevisionHandle {
+	let revision = $state(0);
+	return {
+		configRevision: () => revision,
+		bumpConfigRevision: () => {
+			revision += 1;
+		},
+		watchModuleConfig: (ctx, onChange) => {
+			ctx.scope.add(
+				ctx.on('host:setting-changed', (ev: any) => {
+					if (ev?.moduleId !== ctx.id) return;
+					revision += 1;
+					onChange?.(ev.key ?? null);
+				})
+			);
+			ctx.scope.add(
+				ctx.on('host:config-applied', () => {
+					revision += 1;
+					onChange?.(null);
+				})
+			);
+		}
+	};
+}

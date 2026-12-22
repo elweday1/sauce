@@ -9,7 +9,9 @@
 
 import type { HardwareSensor, PowerProfileId } from './deps.types.ts';
 import { defineSettings, owned, type ModuleBehavior, type ModuleContext } from '#host';
-import { watchModuleConfig } from './config-rev.svelte.ts';
+import { createConfigRevision } from '#ui';
+
+export const { configRevision, watchModuleConfig } = createConfigRevision();
 
 export interface HardwarePillConfig {
 	/** Optional preferred sensor ID from `hardware.telemetry` to feature on the bar pill. */

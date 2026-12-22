@@ -12,7 +12,7 @@
 	 * - Clear Saved vs Available network grouping (with collapsible out-of-range saved profiles).
 	 */
 	import { untrack } from 'svelte';
-	import { useConfigRev } from './config-rev.svelte.ts';
+	import { useConfigRev } from '#ui';
 	import type { InputModeContract } from './deps.types.ts';
 	import type {
 		NetworkContract,

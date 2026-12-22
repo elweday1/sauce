@@ -6,7 +6,7 @@
 	 * - Lazy `ContextMenu` + touch `longPress` & right-click via `contextMenuTrigger`.
 	 * - Works directly in Bar (opens lazy popover hosting `WifiPanel`) or delegates via `onOpenPanel`.
 	 */
-	import { useConfigRev } from './config-rev.svelte.ts';
+	import { useConfigRev } from '#ui';
 	import type { NetworkContract } from './deps.types.ts';
 	import { clipboard } from '#sys/desktop';
 	import type { ModuleContext } from '#host/types';

@@ -2,7 +2,7 @@
 	/**
 	 * Uniform Audio Slider ControlTile (`src/modules/applets/audio/AudioTile.svelte`).
 	 */
-	import { useConfigRev } from './config-rev.svelte.ts';
+	import { useConfigRev } from '#ui';
 	import type { AudioContract } from './deps.types.ts';
 	import type { ModuleContext } from '#host/types';
 	import { ControlTile, PillPopover, truncate } from '#ui';

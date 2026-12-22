@@ -27,7 +27,7 @@
 		type RetainedListStore,
 		type RetainedValueStore
 	} from '#ui';
-	import { configRevision } from './config-rev.svelte.ts';
+	import { configRevision } from './index.ts';
 	import {
 		formatHardwareProfileIcon,
 		formatHardwareProfileLabel,

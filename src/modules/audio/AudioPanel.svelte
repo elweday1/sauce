@@ -10,7 +10,7 @@
 	 * - Continuous vertical layout inside `<PanelScroll>`: Output Devices, Output Port,
 	 *   App Volumes (when active streams exist), Mono Audio, and Card Profiles.
 	 */
-	import { useConfigRev } from './config-rev.svelte.ts';
+	import { useConfigRev } from '#ui';
 	import type {
 		AudioContract,
 		AudioStreamInfo,

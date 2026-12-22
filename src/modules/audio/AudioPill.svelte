@@ -6,7 +6,7 @@
 	 * - Scroll wheel adjusts volume, middle-click toggles mute, click opens `AudioPanel`,
 	 *   right-click / touch `longPress` opens lazy `ContextMenu`.
 	 */
-	import { useConfigRev } from './config-rev.svelte.ts';
+	import { useConfigRev } from '#ui';
 	import type { AudioContract } from './deps.types.ts';
 	import type { ModuleContext } from '#host/types';
 	import {

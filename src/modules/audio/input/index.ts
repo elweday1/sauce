@@ -8,8 +8,9 @@
 
 import type { AudioContract, AudioEndpoint } from './deps.types.ts';
 import { defineSettings, owned, type ModuleBehavior, type ModuleContext } from '#host';
-import { classifyDevice, useModuleConfig } from '#ui';
-import { bumpConfigRevision } from './config-rev.svelte.ts';
+import { classifyDevice, createConfigRevision, useModuleConfig } from '#ui';
+
+export const { configRevision, bumpConfigRevision } = createConfigRevision();
 
 export interface AudioInputConfig {
 	stepPercent?: number;

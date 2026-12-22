@@ -14,7 +14,7 @@
 	 * - Preserves 15s revert safety confirmation and `compositor:save-output` (`niri-cfg outputs set`) persistence.
 	 */
 	import { onDestroy } from 'svelte';
-	import { useConfigRev } from './config-rev.svelte.ts';
+	import { useConfigRev } from '#ui';
 	import type { BrightnessContract, BrightnessDisplay } from './deps.types.ts';
 	import type { CompositorContract, OutputInfo, OutputMode, OutputTransform } from './deps.types.ts';
 	import type { InputModeContract } from './deps.types.ts';

@@ -26,7 +26,7 @@
 		truncate,
 		type Rgb01
 	} from '#ui';
-	import { configRevision } from './config-rev.svelte.ts';
+	import { configRevision } from './index.ts';
 	import {
 		getAudioInputContext,
 		resolveMicStepPercent,

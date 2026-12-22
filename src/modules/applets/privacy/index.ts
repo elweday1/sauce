@@ -1,7 +1,8 @@
 import type { AudioContract, CompositorContract, LocationContract } from './deps.types.ts';
 import { defineSettings, owned, type ModuleBehavior, type ModuleContext } from '#host';
-import { getSharedWmBusClient } from '#ui';
-import { watchModuleConfig } from './config-rev.svelte.ts';
+import { createConfigRevision, getSharedWmBusClient } from '#ui';
+
+export const { configRevision, watchModuleConfig } = createConfigRevision();
 
 export interface PrivacyModuleConfig {
 	showAppNamesInTooltip?: boolean;

@@ -6,7 +6,7 @@
 	import type { AudioContract } from './deps.types.ts';
 	import type { ModuleContext } from '#host';
 	import { ControlTile, PillPopover, truncate } from '#ui';
-	import { configRevision } from './config-rev.svelte.ts';
+	import { configRevision } from './index.ts';
 	import { getAudioInputContext, resolveMicStepPercent, type AudioInputConfig } from './index.ts';
 	import AudioInputPanel from './AudioInputPanel.svelte';
 

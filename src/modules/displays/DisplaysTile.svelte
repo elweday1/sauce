@@ -2,7 +2,7 @@
 	/**
 	 * Uniform Displays Brightness Slider ControlTile (`src/modules/applets/displays/DisplaysTile.svelte`).
 	 */
-	import { useConfigRev } from './config-rev.svelte.ts';
+	import { useConfigRev } from '#ui';
 	import type { BrightnessContract } from './deps.types.ts';
 	import type { CompositorContract } from './deps.types.ts';
 	import type { ModuleContext } from '#host/types';

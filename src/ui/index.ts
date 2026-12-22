@@ -49,7 +49,13 @@ export { default as UndoToast } from './components/UndoToast.svelte';
 export { default as VirtualList } from './components/VirtualList.svelte';
 
 // === Shared UI Libraries & Types (`src/ui/lib/*`) ===
-export { useModuleConfig, type ModuleConfigHandle } from './lib/module-config.svelte.ts';
+export {
+	useModuleConfig,
+	useConfigRev,
+	createConfigRevision,
+	type ModuleConfigHandle,
+	type ConfigRevisionHandle
+} from './lib/module-config.svelte.ts';
 export {
 	providePresentation,
 	usePresentation

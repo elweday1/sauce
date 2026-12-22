@@ -2,8 +2,9 @@ import type { InputModeContract } from './deps.types.ts';
 import type { PortalContract } from './deps.types.ts';
 import { desktopStyle } from '#ui/theme';
 import { defineSettings, owned, type ModuleBehavior, type ModuleContext } from '#host';
-import { applyA11yGlobally, getA11yStore, type A11ySettingsState } from '#ui';
-import { watchModuleConfig } from './config-rev.svelte.ts';
+import { applyA11yGlobally, createConfigRevision, getA11yStore, type A11ySettingsState } from '#ui';
+
+export const { configRevision, watchModuleConfig } = createConfigRevision();
 
 export interface A11yModuleConfig {
 	showPillWhenDefault?: boolean;
