@@ -1460,15 +1460,36 @@ export const pipewireModule: ModuleBehavior = {
 			maxValue: 100,
 			singleton: true
 		});
+		const sinkDeviceKey = (sink: AudioEndpoint | null): string | null => {
+			if (!sink) return null;
+			if (sink.isBluetooth) {
+				if (typeof sink.cardIndex === 'number') return `bt-card:${sink.cardIndex}`;
+				const mac = sink.nodeName?.match(/([0-9a-f]{2}[:_-]){5}[0-9a-f]{2}/i)?.[0];
+				if (mac) return `bt-mac:${mac.toLowerCase().replace(/[_-]/g, ':')}`;
+				return `bt-name:${sink.name.trim().toLowerCase()}`;
+			}
+			if (typeof sink.cardIndex === 'number') {
+				return `card:${sink.cardIndex}:${sink.activePort ?? sink.name}`;
+			}
+			return `id:${sink.id}`;
+		};
 		let prevVol: { volume: number; muted: boolean } | null = null;
-		let prevSinkId: string | number | null | undefined = undefined;
+		let prevVolSinkId: string | number | null | undefined = undefined;
+		let prevSinkKey: string | null | undefined = undefined;
 		let prevMic: { volume: number; muted: boolean } | null = null;
+		let prevMicSourceId: string | number | null | undefined = undefined;
 		const stopOsd = $effect.root(() => {
 			$effect(() => {
 				const vol = instance.volume;
 				const muted = instance.muted;
+				const sinkId = instance.defaultSink?.id ?? null;
 				const overdrive = instance.overdriveEnabled || vol > 100;
-				if (prevVol !== null && (prevVol.volume !== vol || prevVol.muted !== muted)) {
+				if (
+					prevVol !== null &&
+					sinkId !== null &&
+					prevVolSinkId === sinkId &&
+					(prevVol.volume !== vol || prevVol.muted !== muted)
+				) {
 					const icon = muted || vol <= 0 ? 'volume_off' : vol < 50 ? 'volume_down' : 'volume_up';
 					emitVolume?.({
 						icon,
@@ -1480,11 +1501,12 @@ export const pipewireModule: ModuleBehavior = {
 					});
 				}
 				prevVol = { volume: vol, muted };
+				if (sinkId !== null) prevVolSinkId = sinkId;
 			});
 			$effect(() => {
 				const sink = instance.defaultSink;
-				const id = sink?.id ?? null;
-				if (prevSinkId !== undefined && id !== null && prevSinkId !== id && sink?.name) {
+				const key = sinkDeviceKey(sink);
+				if (prevSinkKey !== undefined && key !== null && prevSinkKey !== key && sink?.name) {
 					const icon = sink.isBluetooth || /headphone|headset/i.test(sink.name)
 						? 'headphones'
 						: /hdmi|displayport/i.test(sink.name)
@@ -1496,12 +1518,18 @@ export const pipewireModule: ModuleBehavior = {
 						displayText: sink.name
 					});
 				}
-				prevSinkId = id;
+				if (key !== null) prevSinkKey = key;
 			});
 			$effect(() => {
 				const micVol = instance.micVolume;
 				const micMuted = instance.micMuted;
-				if (prevMic !== null && (prevMic.volume !== micVol || prevMic.muted !== micMuted)) {
+				const sourceId = instance.defaultSource?.id ?? null;
+				if (
+					prevMic !== null &&
+					sourceId !== null &&
+					prevMicSourceId === sourceId &&
+					(prevMic.volume !== micVol || prevMic.muted !== micMuted)
+				) {
 					emitMic?.({
 						icon: micMuted ? 'mic_off' : 'mic',
 						value: micMuted ? 0 : micVol,
@@ -1511,6 +1539,7 @@ export const pipewireModule: ModuleBehavior = {
 					});
 				}
 				prevMic = { volume: micVol, muted: micMuted };
+				if (sourceId !== null) prevMicSourceId = sourceId;
 			});
 		});
 		return () => {
