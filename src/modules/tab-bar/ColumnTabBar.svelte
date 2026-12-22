@@ -20,7 +20,7 @@
 		type WmColumnInfo,
 		type WmColumnTab
 	} from '#ui';
-	import { dragGesture } from '#ui/gestures';
+	import { dragGesture, nativeDragHover } from '#ui/gestures';
 	import { setup, type UiAttachment } from '#ui/surface';
 	import type { AudioContract, WindowThumbsContract } from './deps.types.ts';
 	import {
@@ -153,6 +153,7 @@
 	const tabSlotWidgets = new Map<number, any>();
 	const tabSlotAttachCache = new Map<number, ReturnType<typeof setup>>();
 	const tabDragAttachCache = new Map<number, UiAttachment>();
+	const tabSpringHoverCache = new Map<number, UiAttachment>();
 	let scrollWidget: any = null;
 	let stripWidget: any = null;
 	let cornerPopoverWidget: any = null;
@@ -204,6 +205,40 @@
 		}
 		return attach;
 	}
+
+	function getTabSpringHoverAttach(tabId: number): UiAttachment {
+		let attach = tabSpringHoverCache.get(tabId);
+		if (!attach) {
+			attach = nativeDragHover({
+				hoverClass: 'dnd-spring-hover',
+				dwellMs: 380,
+				enabled: () => tabId !== activeTargetId,
+				onDwell: () => {
+					if (tabId !== activeTargetId) {
+						void wm.focusWindow(tabId);
+					}
+				}
+			});
+			tabSpringHoverCache.set(tabId, attach);
+		}
+		return attach;
+	}
+
+	const cornerSpringHoverAttach = nativeDragHover({
+		hoverClass: 'dnd-spring-hover',
+		dwellMs: 320,
+		enabled: () => !cornerOpen,
+		onDwell: () => {
+			if (!cornerOpen) {
+				cornerOpen = true;
+				try {
+					cornerPopoverWidget?.popup?.();
+				} catch {
+					// ignore
+				}
+			}
+		}
+	});
 
 	const attachPreviewPopover = setup((widget: any) => {
 		const yOff = isRail ? 0 : cfg.edge === 'bottom' ? -6 : 6;
@@ -409,6 +444,11 @@
 				tabDragAttachCache.delete(id);
 			}
 		}
+		for (const id of tabSpringHoverCache.keys()) {
+			if (!activeIds.has(id)) {
+				tabSpringHoverCache.delete(id);
+			}
+		}
 		if (
 			previewTabId !== null &&
 			(!activeIds.has(previewTabId) || previewTabId === activeWinId || !focusedCol)
@@ -484,6 +524,7 @@
 			menuApis.clear();
 			tabSlotAttachCache.clear();
 			tabDragAttachCache.clear();
+			tabSpringHoverCache.clear();
 			tabSlotWidgets.clear();
 			scrollWidget = null;
 			stripWidget = null;
@@ -877,6 +918,7 @@
 					onpointerup={(e: { button?: number }) => handleTabPointerUp(tab, e)}
 					onkeydown={(e: { key?: string; preventDefault?: () => void }) => handleTabKeyDown(tab, e)}
 					{@attach getTabDragAttach(tab.id)}
+					{@attach getTabSpringHoverAttach(tab.id)}
 					{@attach getMenuTrigger(tab.id)}
 				>
 					{#if compactMode}
@@ -1071,6 +1113,7 @@
 				onwheel={handleWheel}
 				onpointerup={handleStripPointerUp}
 				{@attach cornerDragAttach}
+				{@attach cornerSpringHoverAttach}
 			>
 				{#if cornerIcon?.kind === 'file'}
 					<CoverImage file={cornerIcon.value} width={14} height={14} radius={3} />
@@ -1116,6 +1159,7 @@
 										}
 										void wm.focusWindow(tab.id);
 									}}
+									{@attach getTabSpringHoverAttach(tab.id)}
 								>
 									<box orientation="horizontal" spacing={8} valign="center">
 										{#if icon?.kind === 'file'}

@@ -78,9 +78,11 @@ export {
 } from './dnd-context.js';
 
 export {
+	nativeDragHover,
 	nativeDragSource,
 	nativeDropTarget,
 	type NativeDragAction,
+	type NativeDragHoverOptions,
 	type NativeDropPayload,
 	type NativeDropTargetOptions,
 	type NativeDragSourceOptions

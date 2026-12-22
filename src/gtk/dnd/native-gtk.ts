@@ -570,3 +570,95 @@ export function nativeDragSource(options: NativeDragSourceOptions): GtkAttachmen
 		return () => scope.dispose();
 	});
 }
+
+export interface NativeDragHoverOptions {
+	/** CSS class toggled while any OS drag hovers over the widget (default `'dnd-spring-hover'`). */
+	hoverClass?: string;
+	/** Optional spring-load dwell duration in milliseconds before firing `onDwell`. */
+	dwellMs?: number;
+	/** Guard evaluated on enter/dwell; return `false` to skip highlighting & spring-loading. */
+	enabled?: () => boolean;
+	onEnter?: (x: number, y: number) => void;
+	onMotion?: (x: number, y: number) => void;
+	onLeave?: () => void;
+	/** Fired once after hovering continuously for `dwellMs` milliseconds. */
+	onDwell?: () => void;
+}
+
+/**
+ * Spring-loaded OS drag hover observer (`Gtk.DropControllerMotion`).
+ *
+ * Fires on ANY incoming Wayland `wl_data_device` drag regardless of MIME type (files, URLs,
+ * images, browser tabs, etc.) without advertising drop acceptance.
+ */
+export function nativeDragHover(options: NativeDragHoverOptions): GtkAttachment {
+	return setup((widget: any) => {
+		const Gtk = getGI('Gtk');
+		if (!Gtk?.DropControllerMotion) return;
+
+		const scope = new SignalScope();
+		const motion = new Gtk.DropControllerMotion();
+		const hoverClass = options.hoverClass ?? 'dnd-spring-hover';
+		const dwellMs = options.dwellMs ?? 380;
+		let dwellTimer: ReturnType<typeof setTimeout> | null = null;
+		let active = false;
+
+		const clearDwell = () => {
+			if (dwellTimer !== null) {
+				clearTimeout(dwellTimer);
+				dwellTimer = null;
+			}
+		};
+
+		const setHover = (next: boolean) => {
+			if (active === next) return;
+			active = next;
+			try {
+				if (next) widget.add_css_class?.(hoverClass);
+				else widget.remove_css_class?.(hoverClass);
+			} catch {
+				// ignore disposed widget
+			}
+		};
+
+		scope.connect(motion, 'enter', (_c: any, x: number, y: number) => {
+			if (options.enabled && !options.enabled()) return;
+			setHover(true);
+			options.onEnter?.(x, y);
+			clearDwell();
+			if (options.onDwell && dwellMs >= 0) {
+				dwellTimer = setTimeout(() => {
+					dwellTimer = null;
+					if (!active) return;
+					if (options.enabled && !options.enabled()) {
+						setHover(false);
+						return;
+					}
+					setHover(false);
+					options.onDwell?.();
+				}, dwellMs);
+			}
+		});
+
+		scope.connect(motion, 'motion', (_c: any, x: number, y: number) => {
+			if (!active) return;
+			options.onMotion?.(x, y);
+		});
+
+		scope.connect(motion, 'leave', () => {
+			clearDwell();
+			if (active) {
+				setHover(false);
+				options.onLeave?.();
+			}
+		});
+
+		widget.add_controller(motion);
+		scope.add(() => {
+			clearDwell();
+			setHover(false);
+			safeRemoveController(widget, motion);
+		});
+		return () => scope.dispose();
+	});
+}

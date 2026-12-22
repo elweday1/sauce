@@ -212,6 +212,7 @@ export {
 	createSortableGrid,
 	createSortableList,
 	createDndContext,
+	nativeDragHover,
 	nativeDragSource,
 	nativeDropTarget,
 	placeGridItems,
@@ -247,6 +248,7 @@ export {
 	type DndContextState,
 	type DndContextController,
 	type NativeDragAction,
+	type NativeDragHoverOptions,
 	type NativeDropPayload,
 	type NativeDropTargetOptions,
 	type NativeDragSourceOptions
