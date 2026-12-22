@@ -180,7 +180,6 @@ function createDefaultExecutor(
 	return async (argv, envPatch, timeoutMs) => {
 		const Gio = getHostGI('Gio', '2.0');
 		const GLib = getHostGI('GLib', '2.0');
-
 		if (Gio?.Subprocess && Gio?.SubprocessLauncher && GLib) {
 			return await new Promise<HookExecutionResult>((resolve) => {
 				let proc: any;
@@ -188,143 +187,60 @@ function createDefaultExecutor(
 					const launcher = new Gio.SubprocessLauncher({
 						flags: Gio.SubprocessFlags.STDOUT_SILENCE | Gio.SubprocessFlags.STDERR_PIPE
 					});
-					for (const [k, v] of Object.entries(envPatch)) {
-						launcher.setenv(k, v, true);
-					}
+					for (const [k, v] of Object.entries(envPatch)) launcher.setenv(k, v, true);
 					proc = launcher.spawnv(argv);
 				} catch (err) {
-					resolve({
-						ok: false,
-						exitCode: null,
-						timedOut: false,
-						stderr: err instanceof Error ? err.message : String(err)
-					});
+					resolve({ ok: false, exitCode: null, timedOut: false, stderr: err instanceof Error ? err.message : String(err) });
 					return;
 				}
-
 				let settled = false;
 				let timedOut = false;
-				const handle: ActiveHookProcess = {
-					kill() {
-						try {
-							proc.force_exit();
-						} catch {
-							// Ignore
-						}
-					}
-				};
+				const handle: ActiveHookProcess = { kill() { try { proc.force_exit(); } catch {} } };
 				activeProcs.add(handle);
-
-				const timer =
-					timeoutMs > 0
-						? scheduleTimer(timeoutMs, () => {
-								if (settled) return;
-								timedOut = true;
-								handle.kill();
-							})
-						: null;
-
+				const timer = timeoutMs > 0 ? scheduleTimer(timeoutMs, () => { if (!settled) { timedOut = true; handle.kill(); } }) : null;
 				proc.communicate_utf8_async(null, null, (p: any, res: any) => {
 					timer?.cancel();
 					activeProcs.delete(handle);
 					if (settled) return;
 					settled = true;
 					let stderr = '';
-					try {
-						const [, , errText] = p.communicate_utf8_finish(res);
-						if (typeof errText === 'string') {
-							stderr = errText.slice(0, MAX_STDERR_BYTES);
-						}
-					} catch {
-						// Ignore communicate errors after force_exit
-					}
-					let exitCode: number | null;
-					try {
-						exitCode = p.get_if_exited() ? Number(p.get_exit_status()) : null;
-					} catch {
-						exitCode = null;
-					}
-					resolve({
-						ok: !timedOut && exitCode === 0,
-						exitCode,
-						timedOut,
-						stderr
-					});
+					try { const [, , errText] = p.communicate_utf8_finish(res); if (typeof errText === 'string') stderr = errText.slice(0, MAX_STDERR_BYTES); } catch {}
+					let exitCode: number | null = null;
+					try { exitCode = p.get_if_exited() ? Number(p.get_exit_status()) : null; } catch {}
+					resolve({ ok: !timedOut && exitCode === 0, exitCode, timedOut, stderr });
 				});
 			});
 		}
-
 		const cp = getNodeBuiltin<typeof import('node:child_process')>('node:child_process');
 		if (cp) {
 			return await new Promise<HookExecutionResult>((resolve) => {
 				let child: ReturnType<typeof cp.spawn>;
 				try {
-					child = cp.spawn(argv[0], argv.slice(1), {
-						stdio: ['ignore', 'ignore', 'pipe'],
-						env: { ...process.env, ...envPatch }
-					});
+					child = cp.spawn(argv[0], argv.slice(1), { stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, ...envPatch } });
 				} catch (err) {
-					resolve({
-						ok: false,
-						exitCode: null,
-						timedOut: false,
-						stderr: err instanceof Error ? err.message : String(err)
-					});
+					resolve({ ok: false, exitCode: null, timedOut: false, stderr: err instanceof Error ? err.message : String(err) });
 					return;
 				}
-
 				let stderr = '';
 				let timedOut = false;
 				let settled = false;
-				const handle: ActiveHookProcess = {
-					kill() {
-						try {
-							child.kill('SIGKILL');
-						} catch {
-							// Ignore
-						}
-					}
-				};
+				const handle: ActiveHookProcess = { kill() { try { child.kill('SIGKILL'); } catch {} } };
 				activeProcs.add(handle);
-
 				child.stderr?.on('data', (chunk: Buffer | string) => {
-					if (stderr.length < MAX_STDERR_BYTES) {
-						stderr += String(chunk).slice(0, MAX_STDERR_BYTES - stderr.length);
-					}
+					if (stderr.length < MAX_STDERR_BYTES) stderr += String(chunk).slice(0, MAX_STDERR_BYTES - stderr.length);
 				});
-
-				const timer =
-					timeoutMs > 0
-						? scheduleTimer(timeoutMs, () => {
-								if (settled) return;
-								timedOut = true;
-								handle.kill();
-							})
-						: null;
-
-				child.on('error', (err) => {
+				const timer = timeoutMs > 0 ? scheduleTimer(timeoutMs, () => { if (!settled) { timedOut = true; handle.kill(); } }) : null;
+				const finish = (ok: boolean, exitCode: number | null, errText = stderr) => {
 					timer?.cancel();
 					activeProcs.delete(handle);
 					if (settled) return;
 					settled = true;
-					resolve({ ok: false, exitCode: null, timedOut, stderr: err.message });
-				});
-
-				child.on('close', (code) => {
-					timer?.cancel();
-					activeProcs.delete(handle);
-					if (settled) return;
-					settled = true;
-					resolve({
-						ok: !timedOut && code === 0,
-						exitCode: typeof code === 'number' ? code : null,
-						timedOut,
-						stderr
-					});
-				});
+					resolve({ ok, exitCode, timedOut, stderr: errText });
+				};
+				child.on('error', (err) => finish(false, null, err.message));
+				child.on('close', (code) => finish(!timedOut && code === 0, typeof code === 'number' ? code : null));
 			});
 		}
-
 		onWarn(`No subprocess runner available to execute hook command "${argv[0]}".`);
 		return { ok: false, exitCode: null, timedOut: false, stderr: 'No subprocess runner available' };
 	};

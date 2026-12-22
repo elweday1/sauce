@@ -10,6 +10,15 @@
  * 4. A normalized reactive design token map for `desktopStyle.getToken(path, fallback)`.
  */
 
+import {
+	clamp,
+	contrastRatio as wcagContrast,
+	hexToOklch,
+	oklchToHex,
+	pickReadableOnColor,
+	relativeLuminance
+} from '../sys/color.ts';
+
 export type ThemeMode = 'dark' | 'light';
 
 export type ThemeAxisKey =
@@ -222,93 +231,11 @@ export interface ResolvedThemeAxes {
 	};
 }
 
-function clamp(v: number, lo: number, hi: number): number {
-	return Math.max(lo, Math.min(hi, v));
-}
-
-// =============================================================================
-// Perceptual OKLCH Color Science & WCAG AA Contrast Solver
-// =============================================================================
-
-function parseHexRgb(hex: string): [number, number, number] | null {
-	const clean = hex.trim().replace(/^#/, '');
-	const full =
-		clean.length === 3
-			? clean[0] + clean[0] + clean[1] + clean[1] + clean[2] + clean[2]
-			: clean.length >= 6
-				? clean.slice(0, 6)
-				: '';
-	if (!/^[0-9a-fA-F]{6}$/.test(full)) return null;
-	return [
-		parseInt(full.slice(0, 2), 16) / 255,
-		parseInt(full.slice(2, 4), 16) / 255,
-		parseInt(full.slice(4, 6), 16) / 255
-	];
-}
-
-function rgbToHex(r: number, g: number, b: number): string {
-	const toByte = (v: number) => Math.round(clamp(v, 0, 1) * 255).toString(16).padStart(2, '0');
-	return `#${toByte(r)}${toByte(g)}${toByte(b)}`;
-}
-
-function srgbToLinear(c: number): number {
-	return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
-}
-
-function linearToSrgb(c: number): number {
-	return c <= 0.0031308 ? 12.92 * c : 1.055 * Math.pow(Math.max(0, c), 1 / 2.4) - 0.055;
-}
-
-export function hexToOklch(hex: string): { l: number; c: number; h: number } {
-	const rgb = parseHexRgb(hex);
-	if (!rgb) return { l: 0.5, c: 0.08, h: 240 };
-	const r = srgbToLinear(rgb[0]);
-	const g = srgbToLinear(rgb[1]);
-	const b = srgbToLinear(rgb[2]);
-	const l_ = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
-	const m_ = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
-	const s_ = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
-	const L = 0.2104542553 * l_ + 0.7936177850 * m_ - 0.0040720468 * s_;
-	const a = 1.9779984951 * l_ - 2.4285922050 * m_ + 0.4505937099 * s_;
-	const bb = 0.0259040371 * l_ + 0.7827717662 * m_ - 0.8086757660 * s_;
-	const C = Math.hypot(a, bb);
-	const H = (Math.atan2(bb, a) * 180) / Math.PI;
-	return { l: clamp(L, 0, 1), c: C, h: (H + 360) % 360 };
-}
-
-export function oklchToHex(l: number, c: number, h: number): string {
-	const hr = (h * Math.PI) / 180;
-	const a = c * Math.cos(hr);
-	const bb = c * Math.sin(hr);
-	const l_ = l + 0.3963377774 * a + 0.2158037573 * bb;
-	const m_ = l - 0.1055613458 * a - 0.0638541728 * bb;
-	const s_ = l - 0.0894841775 * a - 1.2914855480 * bb;
-	const L = l_ * l_ * l_;
-	const M = m_ * m_ * m_;
-	const S = s_ * s_ * s_;
-	const r = linearToSrgb(+4.0767416621 * L - 3.3077115913 * M + 0.2309699292 * S);
-	const g = linearToSrgb(-1.2684380046 * L + 2.6097574011 * M - 0.3413193965 * S);
-	const b = linearToSrgb(-0.0041960863 * L - 0.7034186147 * M + 1.7076147010 * S);
-	return rgbToHex(r, g, b);
-}
-
-function relativeLuminance(hex: string): number {
-	const rgb = parseHexRgb(hex);
-	if (!rgb) return 0;
-	return 0.2126 * srgbToLinear(rgb[0]) + 0.7152 * srgbToLinear(rgb[1]) + 0.0722 * srgbToLinear(rgb[2]);
-}
-
-export function wcagContrast(hexA: string, hexB: string): number {
-	const la = relativeLuminance(hexA);
-	const lb = relativeLuminance(hexB);
-	return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
-}
+export { hexToOklch, oklchToHex, wcagContrast };
 
 /** Picks a guaranteed WCAG AA readable foreground (`#0b1018` or `#ffffff`) for any background hex. */
 export function solveReadableOnColor(bgHex: string): string {
-	const dark = '#0b1018';
-	const light = '#ffffff';
-	return wcagContrast(bgHex, dark) >= wcagContrast(bgHex, light) ? dark : light;
+	return pickReadableOnColor(bgHex, '#0b1018', '#ffffff');
 }
 
 /** Shifts an OKLCH surface step along luminance while preserving neutral/tinted hue. */

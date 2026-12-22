@@ -18,6 +18,7 @@
 
 import type { HostThemeConfig } from './config.ts';
 import { getHostGI, getUserConfigDir, readTextFileSync } from './env.ts';
+import { pickReadableOnColor } from '../sys/color.ts';
 
 /** GTK4-compatible CSS cascade priorities for each host layer. */
 export const HOST_CSS_PRIORITY = Object.freeze({
@@ -108,21 +109,6 @@ export function normalizeGtkCss(css: string): string {
 	return css.replace(/:where\((\.svelte-[a-z0-9_-]+)\)/gi, '$1');
 }
 
-function pickReadableHexForeground(hex: string): string {
-	const clean = hex.trim().replace(/^#/, '');
-	const full =
-		clean.length === 3
-			? clean[0] + clean[0] + clean[1] + clean[1] + clean[2] + clean[2]
-			: clean;
-	if (!/^[0-9a-fA-F]{6}$/.test(full)) return '#ffffff';
-	const r = parseInt(full.slice(0, 2), 16) / 255;
-	const g = parseInt(full.slice(2, 4), 16) / 255;
-	const b = parseInt(full.slice(4, 6), 16) / 255;
-	const lin = (c: number) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
-	const lum = 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
-	return lum > 0.42 ? '#0b1018' : '#ffffff';
-}
-
 /**
  * Generates dynamic `:root` CSS custom property overrides from {@link HostThemeConfig}.
  */
@@ -131,7 +117,7 @@ export function buildThemeOverrideCss(theme: Partial<HostThemeConfig>): string {
 	const vars: string[] = [];
 
 	if (theme.accent) {
-		const onPrimary = pickReadableHexForeground(theme.accent);
+		const onPrimary = pickReadableOnColor(theme.accent);
 		defines.push(`@define-color accent_bg_color ${theme.accent};`);
 		defines.push(`@define-color accent_fg_color ${onPrimary};`);
 		defines.push(`@define-color shell_primary ${theme.accent};`);
@@ -153,7 +139,7 @@ export function buildThemeOverrideCss(theme: Partial<HostThemeConfig>): string {
 		}
 	}
 	if (theme.secondary) {
-		const onSecondary = pickReadableHexForeground(theme.secondary);
+		const onSecondary = pickReadableOnColor(theme.secondary);
 		defines.push(`@define-color accent_color ${theme.secondary};`);
 		defines.push(`@define-color shell_secondary ${theme.secondary};`);
 		vars.push(`\t--shell-secondary: ${theme.secondary};`);

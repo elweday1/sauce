@@ -6,4 +6,5 @@ export * as socket from './socket.ts';
 export * as storage from './storage.ts';
 export * as dialog from './dialog.ts';
 export * from './util.ts';
+export * from './color.ts';
 export * from './types.ts';

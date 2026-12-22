@@ -1,5 +1,42 @@
 /** Extracted from theme-manager.ts (pure refactor). */
 import { getHostGI } from './env.ts';
+import {
+	clamp,
+	contrastRatio,
+	ensureContrast,
+	hexToOklch,
+	hexToRgb,
+	hexToRgba,
+	isInSrgbGamut,
+	linearToSrgbByte,
+	oklchToHex,
+	oklchToLinearRgb,
+	pickReadableOnColor,
+	relativeLuminance,
+	rgbToHex,
+	rgbToOklch,
+	srgbToLinear,
+	type OklchColor
+} from '../sys/color.ts';
+
+export {
+	clamp,
+	contrastRatio,
+	ensureContrast,
+	hexToOklch,
+	hexToRgb,
+	hexToRgba,
+	isInSrgbGamut,
+	linearToSrgbByte,
+	oklchToHex,
+	oklchToLinearRgb,
+	pickReadableOnColor,
+	relativeLuminance,
+	rgbToHex,
+	rgbToOklch,
+	srgbToLinear,
+	type OklchColor
+};
 
 
 export interface ExtractedPaletteVariant {
@@ -34,233 +71,6 @@ export interface PaletteTokens {
 	error: string;
 	warning: string;
 	info: string;
-}
-
-export interface OklchColor {
-	l: number;
-	c: number;
-	h: number;
-}
-
-export interface RuntimeGtkThemeLib {
-	rgbToOklch?: (r: number, g: number, b: number) => OklchColor;
-	oklchToHex?: (l: number, c: number, h: number) => string;
-	hexToOklch?: (hex: string) => OklchColor;
-	contrastRatio?: (a: string, b: string) => number;
-	ensureContrast?: (fg: string, bg: string, minRatio?: number) => string;
-	pickReadableOnColor?: (bg: string, darkFg?: string, lightFg?: string) => string;
-}
-
-export function getRuntimeThemeLib(): RuntimeGtkThemeLib | null {
-	const bridge = (globalThis as Record<string, any>).__SHELL_RUNTIME__;
-	const mod = bridge?.['#gtk/theme'] ?? bridge?.['svelte-gjs/theme'];
-	return mod && typeof mod === 'object' ? (mod as RuntimeGtkThemeLib) : null;
-}
-
-export function clamp(v: number, lo: number, hi: number): number {
-	return Math.max(lo, Math.min(hi, v));
-}
-
-export function hexToRgb(hex: string): { r: number; g: number; b: number } {
-	const clean = hex.trim().replace(/^#/, '');
-	if (clean.length === 3) {
-		return {
-			r: parseInt(clean[0] + clean[0], 16) || 0,
-			g: parseInt(clean[1] + clean[1], 16) || 0,
-			b: parseInt(clean[2] + clean[2], 16) || 0
-		};
-	}
-	if (clean.length >= 6) {
-		return {
-			r: parseInt(clean.slice(0, 2), 16) || 0,
-			g: parseInt(clean.slice(2, 4), 16) || 0,
-			b: parseInt(clean.slice(4, 6), 16) || 0
-		};
-	}
-	return { r: 134, g: 183, b: 232 };
-}
-
-export function rgbToHex(r: number, g: number, b: number): string {
-	const byte = (n: number) => Math.round(clamp(n, 0, 255)).toString(16).padStart(2, '0');
-	return `#${byte(r)}${byte(g)}${byte(b)}`;
-}
-
-export function hexToRgba(hex: string, alpha: number): string {
-	const { r, g, b } = hexToRgb(hex);
-	return `rgba(${r}, ${g}, ${b}, ${alpha})`;
-}
-
-export function srgbToLinear(c255: number): number {
-	const s = clamp(c255, 0, 255) / 255;
-	return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
-}
-
-export function linearToSrgbByte(lin: number): number {
-	const c = clamp(lin, 0, 1);
-	const s = c <= 0.0031308 ? 12.92 * c : 1.055 * Math.pow(c, 1 / 2.4) - 0.055;
-	return Math.round(clamp(s, 0, 1) * 255);
-}
-
-export function rgbToOklch(r: number, g: number, b: number): OklchColor {
-	const lib = getRuntimeThemeLib();
-	if (typeof lib?.rgbToOklch === 'function') {
-		return lib.rgbToOklch(r, g, b);
-	}
-	const lr = srgbToLinear(r);
-	const lg = srgbToLinear(g);
-	const lb = srgbToLinear(b);
-
-	const l_ = 0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb;
-	const m_ = 0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb;
-	const s_ = 0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb;
-
-	const l = Math.cbrt(l_);
-	const m = Math.cbrt(m_);
-	const s = Math.cbrt(s_);
-
-	const L = 0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s;
-	const a = 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s;
-	const bVal = 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s;
-
-	const C = Math.sqrt(a * a + bVal * bVal);
-	let H = (Math.atan2(bVal, a) * 180) / Math.PI;
-	if (H < 0) H += 360;
-	if (C < 1e-7) H = 0;
-
-	return { l: clamp(L, 0, 1), c: C, h: H };
-}
-
-export function oklchToLinearRgb(L: number, C: number, H: number): [number, number, number] {
-	const hRad = (H * Math.PI) / 180;
-	const a = C * Math.cos(hRad);
-	const bVal = C * Math.sin(hRad);
-
-	const l = L + 0.3963377774 * a + 0.2158037573 * bVal;
-	const m = L - 0.1055613458 * a - 0.0638541728 * bVal;
-	const s = L - 0.0894841775 * a - 1.2914855480 * bVal;
-
-	const l3 = l * l * l;
-	const m3 = m * m * m;
-	const s3 = s * s * s;
-
-	const lr = +4.0767416621 * l3 - 3.3077115913 * m3 + 0.2309699292 * s3;
-	const lg = -1.2684380046 * l3 + 2.6097574011 * m3 - 0.3413193965 * s3;
-	const lb = -0.0041960863 * l3 - 0.7034186147 * m3 + 1.7076147010 * s3;
-	return [lr, lg, lb];
-}
-
-export function isInSrgbGamut(lr: number, lg: number, lb: number): boolean {
-	const eps = 1e-4;
-	return lr >= -eps && lr <= 1 + eps && lg >= -eps && lg <= 1 + eps && lb >= -eps && lb <= 1 + eps;
-}
-
-export function oklchToHex(l: number, c: number, h: number): string {
-	const lib = getRuntimeThemeLib();
-	if (typeof lib?.oklchToHex === 'function') {
-		return lib.oklchToHex(l, c, h);
-	}
-	const L = clamp(l, 0, 1);
-	const C = Math.max(0, c);
-	const H = ((h % 360) + 360) % 360;
-	if (L <= 0) return '#000000';
-	if (L >= 1) return '#ffffff';
-
-	let [lr, lg, lb] = oklchToLinearRgb(L, C, H);
-	if (!isInSrgbGamut(lr, lg, lb)) {
-		let lo = 0;
-		let hi = C;
-		for (let i = 0; i < 16; i++) {
-			const mid = (lo + hi) * 0.5;
-			const [tr, tg, tb] = oklchToLinearRgb(L, mid, H);
-			if (isInSrgbGamut(tr, tg, tb)) {
-				lo = mid;
-				lr = tr;
-				lg = tg;
-				lb = tb;
-			} else {
-				hi = mid;
-			}
-		}
-	}
-	return rgbToHex(linearToSrgbByte(lr), linearToSrgbByte(lg), linearToSrgbByte(lb));
-}
-
-export function hexToOklch(hex: string): OklchColor {
-	const lib = getRuntimeThemeLib();
-	if (typeof lib?.hexToOklch === 'function') {
-		return lib.hexToOklch(hex);
-	}
-	const { r, g, b } = hexToRgb(hex);
-	return rgbToOklch(r, g, b);
-}
-
-export function relativeLuminance(hex: string): number {
-	const { r, g, b } = hexToRgb(hex);
-	return 0.2126 * srgbToLinear(r) + 0.7152 * srgbToLinear(g) + 0.0722 * srgbToLinear(b);
-}
-
-export function contrastRatio(hexA: string, hexB: string): number {
-	const lib = getRuntimeThemeLib();
-	if (typeof lib?.contrastRatio === 'function') {
-		return lib.contrastRatio(hexA, hexB);
-	}
-	const l1 = relativeLuminance(hexA);
-	const l2 = relativeLuminance(hexB);
-	const lighter = Math.max(l1, l2);
-	const darker = Math.min(l1, l2);
-	return (lighter + 0.05) / (darker + 0.05);
-}
-
-export function ensureContrast(fgHex: string, bgHex: string, minRatio = 4.5): string {
-	const lib = getRuntimeThemeLib();
-	if (typeof lib?.ensureContrast === 'function') {
-		return lib.ensureContrast(fgHex, bgHex, minRatio);
-	}
-	const { r, g, b } = hexToRgb(fgHex);
-	const normalizedFg = rgbToHex(r, g, b);
-	if (contrastRatio(normalizedFg, bgHex) >= minRatio) {
-		return normalizedFg;
-	}
-
-	const { l, c, h } = rgbToOklch(r, g, b);
-	const bgLum = relativeLuminance(bgHex);
-
-	const searchToward = (targetL: number): string | null => {
-		const extremeHex = targetL >= 0.5 ? '#ffffff' : '#000000';
-		if (contrastRatio(extremeHex, bgHex) < minRatio) return null;
-		let lo = 0;
-		let hi = 1;
-		let best = extremeHex;
-		for (let i = 0; i < 18; i++) {
-			const mid = (lo + hi) * 0.5;
-			const candL = l + (targetL - l) * mid;
-			const chromaScale = mid > 0.75 ? Math.max(0, 1 - (mid - 0.75) / 0.25) : 1;
-			const candHex = oklchToHex(candL, c * chromaScale, h);
-			if (contrastRatio(candHex, bgHex) >= minRatio) {
-				best = candHex;
-				hi = mid;
-			} else {
-				lo = mid;
-			}
-		}
-		return best;
-	};
-
-	const preferred = bgLum < 0.5 ? 1 : 0;
-	const fallback = bgLum < 0.5 ? 0 : 1;
-	return (
-		searchToward(preferred) ??
-		searchToward(fallback) ??
-		(contrastRatio('#ffffff', bgHex) >= contrastRatio('#000000', bgHex) ? '#ffffff' : '#000000')
-	);
-}
-
-export function pickReadableOnColor(bgHex: string, darkFg = '#0b1018', lightFg = '#ffffff'): string {
-	const lib = getRuntimeThemeLib();
-	if (typeof lib?.pickReadableOnColor === 'function') {
-		return lib.pickReadableOnColor(bgHex, darkFg, lightFg);
-	}
-	return contrastRatio(bgHex, darkFg) >= contrastRatio(bgHex, lightFg) ? darkFg : lightFg;
 }
 
 export function resolveSchemeChroma(

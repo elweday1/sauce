@@ -58,6 +58,7 @@ export const SHELL_RUNTIME_BRIDGE_SPECIFIERS = [
 	'#sys/storage',
 	'#sys/dialog',
 	'#sys/util',
+	'#sys/color',
 	'#ui',
 	'#ui/image',
 	'#ui/motion',

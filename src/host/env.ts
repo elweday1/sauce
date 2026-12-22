@@ -194,6 +194,64 @@ export function readJsonFileSync<T>(filePath: string): T | null {
 	}
 }
 
+/** Non-blocking atomic UTF-8 file writer (GJS `Gio.File` or Node `fs/promises`, zero `#gtk` deps). */
+export async function writeTextFileAsync(
+	filePath: string,
+	content: string,
+	options: { private?: boolean; cancellable?: any } = {}
+): Promise<boolean> {
+	const isPrivate = Boolean(options.private);
+	const dirMode = isPrivate ? 0o700 : 0o755;
+	const fileMode = isPrivate ? 0o600 : 0o644;
+	const Gio = getHostGI('Gio', '2.0');
+	const GLib = getHostGI('GLib', '2.0');
+	if (Gio?.File && GLib) {
+		try {
+			const dir = GLib.path_get_dirname?.(filePath) ?? filePath.slice(0, filePath.lastIndexOf('/'));
+			if (dir) GLib.mkdir_with_parents?.(dir, dirMode);
+			if (dir && isPrivate) {
+				try { Gio.File.new_for_path(dir).set_attribute_uint32?.('unix::mode', 0o700, 0, null); } catch {}
+			}
+			const encoded = new TextEncoder().encode(content);
+			const file = Gio.File.new_for_path(filePath);
+			const flags = (isPrivate ? (Gio.FileCreateFlags?.PRIVATE ?? 1) : 0) | (Gio.FileCreateFlags?.REPLACE_DESTINATION ?? 2);
+			return await new Promise<boolean>((resolve) => {
+				const onDone = (f: any, res: any) => {
+					try {
+						f.replace_contents_finish(res);
+						if (isPrivate) {
+							try { f.set_attribute_uint32?.('unix::mode', 0o600, 0, null); } catch {}
+						}
+						resolve(true);
+					} catch {
+						resolve(false);
+					}
+				};
+				if (typeof file.replace_contents_bytes_async === 'function' && GLib.Bytes) {
+					file.replace_contents_bytes_async(new GLib.Bytes(encoded), null, false, flags, options.cancellable ?? null, onDone);
+				} else if (typeof file.replace_contents_async === 'function') {
+					file.replace_contents_async(encoded, null, false, flags, options.cancellable ?? null, onDone);
+				} else {
+					resolve(false);
+				}
+			});
+		} catch {
+			return false;
+		}
+	}
+	const fsPromises = getNodeBuiltin<typeof import('node:fs/promises')>('node:fs/promises');
+	if (!fsPromises) return false;
+	try {
+		const slash = filePath.lastIndexOf('/');
+		if (slash > 0) await fsPromises.mkdir(filePath.slice(0, slash), { recursive: true, mode: dirMode });
+		await fsPromises.writeFile(filePath, content, { encoding: 'utf8', mode: fileMode });
+		if (isPrivate) await fsPromises.chmod(filePath, 0o600).catch(() => {});
+		return true;
+	} catch {
+		return false;
+	}
+}
+
 /**
  * Returns the XDG user runtime directory (`GLib.get_user_runtime_dir()` or `$XDG_RUNTIME_DIR`).
  */

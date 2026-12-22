@@ -51,92 +51,15 @@ const LAYER_SHELL_PROPS = new Set([
 const initializedWindows = new WeakSet<object>();
 let warnedMissingPreload = false;
 
-const LAYER_SHELL_LIB_CANDIDATES = [
-	'/usr/lib64/libgtk4-layer-shell.so',
-	'/usr/lib64/libgtk4-layer-shell.so.0',
-	'/usr/lib/libgtk4-layer-shell.so',
-	'/usr/lib/libgtk4-layer-shell.so.0',
-	'/usr/lib/x86_64-linux-gnu/libgtk4-layer-shell.so',
-	'/usr/lib/x86_64-linux-gnu/libgtk4-layer-shell.so.0',
-	'/usr/lib/aarch64-linux-gnu/libgtk4-layer-shell.so',
-	'/usr/lib/aarch64-linux-gnu/libgtk4-layer-shell.so.0',
-	'/usr/local/lib64/libgtk4-layer-shell.so',
-	'/usr/local/lib/libgtk4-layer-shell.so'
-];
-
-/**
- * Finds the installed `libgtk4-layer-shell.so` shared library path on disk.
- */
-export function findLayerShellLibrary(): string | null {
-	const GLib = getGI('GLib', '2.0');
-	if (!GLib?.file_test) return null;
-
-	const extraDirs = (GLib.getenv('LD_LIBRARY_PATH') ?? '')
-		.split(':')
-		.filter(Boolean)
-		.flatMap((dir: string) => [
-			`${dir}/libgtk4-layer-shell.so`,
-			`${dir}/libgtk4-layer-shell.so.0`
-		]);
-
-	for (const candidate of [...extraDirs, ...LAYER_SHELL_LIB_CANDIDATES]) {
-		if (GLib.file_test(candidate, GLib.FileTest.EXISTS)) {
-			return candidate;
-		}
-	}
-	return null;
-}
-
 export interface PreloadOptions {
-	/** Enable native Wayland `ext-background-effect-v1` backdrop blur via `libwayland_blur.so`. */
 	blur?: boolean;
-	/** Corner radius (px) for the rounded blur region on LayerShell windows (default: 12). */
 	blurRadius?: number;
-	/** Corner radius (px) for the rounded blur region on GTK popovers (default: 16). */
 	popoverBlurRadius?: number;
-	/** Extra font directories to expose to Pango/Fontconfig (e.g. Material Symbols Rounded). */
 	fontDirs?: string[];
 }
 
-/**
- * Finds our compiled `libwayland_blur.so` helper next to the running bundle or dist/native/.
- */
-export function findWaylandBlurLibrary(programPath?: string): string | null {
-	const GLib = getGI('GLib', '2.0');
-	if (!GLib?.file_test) return null;
-
-	const candidates: string[] = [];
-	if (programPath) {
-		const dir = GLib.path_get_dirname(programPath);
-		const parent = GLib.path_get_dirname(dir);
-		candidates.push(
-			`${dir}/../native/libwayland_blur.so`,
-			`${dir}/native/libwayland_blur.so`,
-			`${dir}/libwayland_blur.so`,
-			`${dir}/node_modules/svelte-gjs/dist/native/libwayland_blur.so`,
-			`${parent}/node_modules/svelte-gjs/dist/native/libwayland_blur.so`
-		);
-	}
-	const envPath = GLib.getenv('SVELTE_GJS_BLUR_LIB');
-	if (envPath) candidates.unshift(envPath);
-
-	for (const c of candidates) {
-		if (GLib.file_test(c, GLib.FileTest.EXISTS)) {
-			return c;
-		}
-	}
-	return null;
-}
-
-function getTempFontConfigPath(GLib: any): string | null {
-	const runtimeDir = GLib?.get_user_runtime_dir?.();
-	if (!runtimeDir) return null;
-	return `${runtimeDir}/shell/fonts.conf`;
-}
-
 function isTempFontConfigPath(GLib: any, candidate: string): boolean {
-	if (!candidate) return false;
-	const runtimeDir = GLib?.get_user_runtime_dir?.();
+	const runtimeDir = GLib?.get_user_runtime_dir?.() || '';
 	if (runtimeDir) {
 		const prefix = `${runtimeDir}/shell/`;
 		if (
@@ -151,60 +74,6 @@ function isTempFontConfigPath(GLib: any, candidate: string): boolean {
 	return candidate === '/tmp/svelte-gjs-fonts.conf';
 }
 
-/**
- * Generates a private user-runtime Fontconfig file at `${XDG_RUNTIME_DIR}/shell/fonts.conf`
- * (with `0700` directory permissions) adding extra font directories (such as Material Symbols Rounded).
- */
-export function prepareFontConfig(fontDirs: string[]): string | null {
-	const GLib = getGI('GLib', '2.0');
-	const Gio = getGI('Gio', '2.0');
-	if (!GLib?.file_test || !GLib?.file_set_contents) return null;
-
-	const validDirs = fontDirs.filter((d) => GLib.file_test(d, GLib.FileTest.IS_DIR));
-	if (validDirs.length === 0) return null;
-
-	const confPath = getTempFontConfigPath(GLib);
-	if (!confPath) return null;
-
-	const confDir = `${GLib.get_user_runtime_dir()}/shell`;
-	const dirTags = validDirs
-		.map((d) => `  <dir>${d.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</dir>`)
-		.join('\n');
-	const xml =
-		`<?xml version="1.0"?>\n` +
-		`<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">\n` +
-		`<fontconfig>\n` +
-		`  <include ignore_missing="yes">/etc/fonts/fonts.conf</include>\n` +
-		`${dirTags}\n` +
-		`</fontconfig>\n`;
-	try {
-		GLib.mkdir_with_parents?.(confDir, 0o700);
-		try {
-			Gio?.File?.new_for_path?.(confDir)?.set_attribute_uint32?.(
-				'unix::mode',
-				0o700,
-				Gio.FileQueryInfoFlags?.NONE ?? 0,
-				null
-			);
-		} catch {
-			// ignore if filesystem does not support unix::mode
-		}
-		GLib.file_set_contents(confPath, xml);
-		return confPath;
-	} catch {
-		return null;
-	}
-}
-
-/**
- * Strips `svelte-gjs` internal preload libraries (`libwayland_blur.so`, `libgtk4-layer-shell.so`)
- * from `LD_PRELOAD` and clears our temporary `FONTCONFIG_FILE` in the current process environment
- * once loaded into GJS.
- *
- * CRITICAL: Prevents child CLI processes and launched user applications (`nmcli`, `bluetoothctl`,
- * `wpctl`, `playerctl`, terminals, browsers, etc.) from inheriting `LD_PRELOAD` or temporary
- * Fontconfig overrides.
- */
 export function sanitizePreloadEnv(): void {
 	const GLib = getGI('GLib', '2.0');
 	if (!GLib?.getenv) return;
@@ -238,73 +107,21 @@ export function sanitizePreloadEnv(): void {
 	}
 }
 
-/**
- * Verifies that `libgtk4-layer-shell.so` (and optionally `libwayland_blur.so` + custom Fontconfig dirs)
- * are active before GTK/Pango initialize in GJS.
- *
- * Returns immediately when already preloaded or when `SVELTE_GJS_LAYER_SHELL_PRELOADED=1` is set.
- * Never spawns a holding parent GJS process with `proc.wait(null)`; instead logs a clear warning
- * with the required `LD_PRELOAD` configuration if launched without the launcher wrapper.
- */
+/** Checks whether `libgtk4-layer-shell.so` (and optional blur lib) are already preloaded. */
 export function ensureLayerShellPreload(options: PreloadOptions = {}): boolean {
 	const GLib = getGI('GLib', '2.0');
 	if (!GLib) return false;
-
+	if (GLib.getenv('SVELTE_GJS_LAYER_SHELL_PRELOADED') === '1') return true;
 	const isWayland = Boolean(GLib.getenv('WAYLAND_DISPLAY'));
-	if (!isWayland && !(options.fontDirs && options.fontDirs.length > 0)) return false;
-
-	// Prepare private runtime fontconfig early in this process if custom fontDirs are requested
-	// and FONTCONFIG_FILE is not already configured.
-	if (options.fontDirs && options.fontDirs.length > 0 && !GLib.getenv('FONTCONFIG_FILE')) {
-		const fontConfPath = prepareFontConfig(options.fontDirs);
-		if (fontConfPath) {
-			GLib.setenv?.('FONTCONFIG_FILE', fontConfPath, true);
-		}
-	}
-
-	if (GLib.getenv('SVELTE_GJS_LAYER_SHELL_PRELOADED') === '1') {
-		return true;
-	}
-
-	const currentPreload = GLib.getenv('LD_PRELOAD') ?? '';
-	const hasLayerShell = !isWayland || currentPreload.includes('libgtk4-layer-shell');
-	const hasBlur = !isWayland || !options.blur || currentPreload.includes('libwayland_blur');
-
-	if (hasLayerShell && hasBlur) {
-		return true;
-	}
-
-	const systemMod = (globalThis as Record<string, any>).imports?.system;
-	const programPath: string | undefined = systemMod?.programPath;
-	const missingLibs: string[] = [];
-
-	if (!hasBlur) {
-		const blurLib = findWaylandBlurLibrary(programPath);
-		if (blurLib) missingLibs.push(blurLib);
-	}
-	if (!hasLayerShell) {
-		const lsLib = findLayerShellLibrary();
-		if (lsLib) {
-			missingLibs.push(lsLib);
-		} else if (!warnedMissingPreload) {
-			warnedMissingPreload = true;
-			console.warn(
-				'[svelte-gjs] Could not locate libgtk4-layer-shell.so for Wayland LayerShell preloading.'
-			);
-			return false;
-		}
-	}
-
-	if (!warnedMissingPreload && missingLibs.length > 0) {
+	if (!isWayland) return false;
+	const cur = GLib.getenv('LD_PRELOAD') ?? '';
+	const hasLs = cur.includes('libgtk4-layer-shell');
+	const hasBlur = !options.blur || cur.includes('libwayland_blur');
+	if (hasLs && hasBlur) return true;
+	if (!warnedMissingPreload) {
 		warnedMissingPreload = true;
-		const preloadHint = `LD_PRELOAD=${missingLibs.join(':')}`;
-		console.warn(
-			`[svelte-gjs] LayerShell preload libraries are not active in LD_PRELOAD (${missingLibs.join(', ')}). ` +
-				`Launch via the wrapper binary (bin/shell) or run with \`${preloadHint} SVELTE_GJS_LAYER_SHELL_PRELOADED=1 gjs -m ...\`. ` +
-				`Skipping blocking re-exec to avoid keeping a duplicate GJS parent process in memory.`
-		);
+		console.warn('[svelte-gjs] LayerShell preload libraries are not active in LD_PRELOAD; launch via `sauce`.');
 	}
-
 	return false;
 }
 
