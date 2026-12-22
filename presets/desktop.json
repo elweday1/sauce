@@ -143,6 +143,14 @@
       "enabled": true,
       "options": {}
     },
+    "floating-chrome": {
+      "enabled": true,
+      "options": {}
+    },
+    "tablet-handle": {
+      "enabled": true,
+      "options": {}
+    },
     "keybinds-hud": {
       "enabled": true,
       "options": {}

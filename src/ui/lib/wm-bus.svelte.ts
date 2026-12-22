@@ -105,6 +105,8 @@ export interface WmBusClient {
 	moveWindowToWorkspace(windowId: string | number, workspaceIdOrIdx: string | number): Promise<void>;
 	toggleWindowFloating(id?: string | number): Promise<void>;
 	toggleWindowFullscreen(id?: string | number): Promise<void>;
+	setWindowSticky(sticky: boolean, id?: string | number): Promise<void>;
+	toggleWindowAboveFullscreen(id?: string | number): Promise<void>;
 	toggleColumnTabLock(windowId?: string | number): Promise<void>;
 	toggleWindowTabPin(windowId?: string | number): Promise<void>;
 	closeOtherTabs(windowId?: string | number): Promise<void>;
@@ -366,6 +368,12 @@ export function createWmBusClient(
 		},
 		async toggleWindowFullscreen(id?: string | number) {
 			ctx?.emit('wm:toggle-fullscreen', { id });
+		},
+		async setWindowSticky(sticky: boolean, id?: string | number) {
+			ctx?.emit('wm:set-window-sticky', { id, sticky: Boolean(sticky) });
+		},
+		async toggleWindowAboveFullscreen(id?: string | number) {
+			ctx?.emit('wm:toggle-window-above-fullscreen', { id });
 		},
 		async toggleColumnTabLock(windowId?: string | number) {
 			ctx?.emit('wm:toggle-column-tab-lock', { windowId });

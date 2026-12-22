@@ -14,6 +14,8 @@ async function loadTestBundle() {
 		stdin: {
 			contents: `
 				export * from './src/modules/tab-bar/tab-helpers.ts';
+				export * from './src/modules/floating-chrome/helpers.ts';
+				export * from './src/modules/tablet-handle/helpers.ts';
 				export {
 					formatContainerChromeName,
 					resolveChromeAnchorBits,
@@ -646,4 +648,40 @@ test('formatContainerChromeName and parseTabBarConfig encode all 4 chrome modes 
 
 	const corner = mod.parseTabBarConfig({ mode: 'corner' });
 	assert.equal(corner.mode, 'corner');
+});
+
+test('floating-chrome and tablet-handle filter popups/modals cleanly and resolve adjacent workspaces', async () => {
+	const mod = await loadTestBundle();
+
+	const fc = mod.parseFloatingChromeConfig(undefined);
+	assert.equal(fc.enabled, true);
+	assert.equal(fc.showControls, true);
+	assert.equal(fc.showResizeGrip, true);
+	assert.equal(fc.autoHide, true);
+
+	assert.equal(mod.isEligibleFloatingWindow({ id: 10, floating: true }), true);
+	assert.equal(mod.isEligibleFloatingWindow({ id: 11, floating: false }), false);
+	assert.equal(mod.isEligibleFloatingWindow({ id: 12, floating: true, fullscreen: true }), false);
+	assert.equal(mod.isEligibleFloatingWindow({ id: 13, floating: true, minimized: true }), false);
+	assert.equal(mod.isEligibleFloatingWindow({ id: 14, floating: true, isPopupLike: true }), false);
+	assert.equal(mod.isEligibleFloatingWindow({ id: 15, floating: true, isModal: true }), false);
+	assert.equal(mod.isEligibleFloatingWindow({ id: 16, floating: true, parentId: 10 }), false);
+
+	const th = mod.parseTabletHandleConfig(undefined);
+	assert.equal(th.visibility, 'tablet');
+	assert.equal(th.position, 'top');
+	const activeWs = new Set([2]);
+	assert.equal(mod.isEligibleTabletHandleWindow({ id: 20, workspaceId: 2, floating: false }, th, activeWs), true);
+	assert.equal(mod.isEligibleTabletHandleWindow({ id: 21, workspaceId: 1, floating: false }, th, activeWs), false);
+	assert.equal(mod.isEligibleTabletHandleWindow({ id: 22, workspaceId: 1, floating: true, sticky: true }, th, activeWs), true);
+	assert.equal(mod.isEligibleTabletHandleWindow({ id: 23, workspaceId: 2, parentId: 20 }, th, activeWs), false);
+
+	const wss = [
+		{ id: 101, idx: 1, output: 'eDP-1' },
+		{ id: 102, idx: 2, output: 'eDP-1' },
+		{ id: 103, idx: 3, output: 'eDP-1' }
+	];
+	assert.equal(mod.findAdjacentWorkspaceId(wss, { id: 20, workspaceId: 102, output: 'eDP-1' }, -1), 101);
+	assert.equal(mod.findAdjacentWorkspaceId(wss, { id: 20, workspaceId: 102, output: 'eDP-1' }, 1), 103);
+	assert.equal(mod.findAdjacentWorkspaceId(wss, { id: 20, workspaceId: 101, output: 'eDP-1' }, -1), null);
 });

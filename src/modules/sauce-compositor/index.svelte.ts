@@ -1698,6 +1698,18 @@ export class SauceCompositorProvider implements CompositorContract {
 			})
 		);
 		this.#scope.add(
+			ctx.on<{ id?: WindowId; sticky?: boolean }>('wm:set-window-sticky', (p) => {
+				if (typeof p?.sticky === 'boolean') {
+					void this.setWindowSticky(p.sticky, p.id);
+				}
+			})
+		);
+		this.#scope.add(
+			ctx.on<{ id?: WindowId }>('wm:toggle-window-above-fullscreen', (p) => {
+				void this.toggleWindowAboveFullscreen(p?.id);
+			})
+		);
+		this.#scope.add(
 			ctx.on<{ sessionId?: number; clearDynamic?: boolean }>('wm:stop-cast', (p) => {
 				if (p?.clearDynamic) void this.screencast.clearDynamicCast();
 				else if (typeof p?.sessionId === 'number') void this.screencast.stopCast?.(p.sessionId);

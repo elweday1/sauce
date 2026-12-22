@@ -1,0 +1,12 @@
+{
+  "id": "floating-chrome",
+  "kind": "ui-host",
+  "meta": {
+    "label": "Floating Window Chrome",
+    "icon": "picture_in_picture_alt",
+    "description": "Zero-reflow floating & PiP window controls (drag, sticky, above-fullscreen, tile, close) and corner resize grip"
+  },
+  "requires": {
+    "capabilities": ["compositor"]
+  }
+}

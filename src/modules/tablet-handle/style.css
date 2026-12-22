@@ -1,0 +1,102 @@
+/* Tablet Window Handle (src/modules/tablet-handle/style.css) */
+
+window.shell-container-chrome.tablet-handle-window {
+	background-color: transparent;
+}
+
+.tablet-handle-pill {
+	border-radius: var(--shell-radius-pill);
+	background-color: color-mix(in srgb, var(--shell-surface-solid) 64%, transparent);
+	background-image: var(--shell-glass-sheen);
+	border: 1px solid color-mix(in srgb, var(--shell-fg) 14%, transparent);
+	box-shadow: var(--shell-rim-highlight);
+	opacity: 0.62;
+	transition:
+		opacity var(--shell-dur-fast) ease,
+		border-color var(--shell-dur-fast) ease,
+		background-color var(--shell-dur-fast) ease;
+}
+
+.tablet-handle-pill.focused {
+	opacity: 0.86;
+	border-color: color-mix(in srgb, var(--shell-fg) 22%, transparent);
+}
+
+.tablet-handle-pill:hover,
+.tablet-handle-pill.open,
+.tablet-handle-pill.dragging {
+	opacity: 1;
+	background-color: color-mix(in srgb, var(--shell-surface-solid) 84%, transparent);
+	border-color: var(--shell-primary);
+}
+
+.tablet-handle-bar {
+	border-radius: var(--shell-radius-pill);
+	background-color: color-mix(in srgb, var(--shell-fg) 68%, transparent);
+	transition: background-color var(--shell-dur-fast) ease;
+}
+
+.tablet-handle-pill.focused .tablet-handle-bar,
+.tablet-handle-pill:hover .tablet-handle-bar,
+.tablet-handle-pill.open .tablet-handle-bar {
+	background-color: var(--shell-fg);
+}
+
+.tablet-handle-pill.dragging .tablet-handle-bar {
+	background-color: var(--shell-primary);
+}
+
+popover.shell-popover.tablet-handle-popover > contents,
+popover.shell-popover.tablet-handle-popover.background > contents {
+	margin: 6px;
+	padding: 6px;
+	border-radius: var(--shell-radius-pill);
+	background-color: var(--shell-surface-popover);
+	background-image: var(--shell-glass-sheen);
+	border: 1px solid var(--shell-border-strong);
+	box-shadow: var(--shell-shadow-popover);
+	color: var(--shell-fg);
+}
+
+button.tablet-action-btn {
+	min-width: 38px;
+	min-height: 38px;
+	padding: 0;
+	border: none;
+	border-radius: var(--shell-radius-pill);
+	background-color: transparent;
+	background-image: none;
+	box-shadow: none;
+	color: var(--shell-fg);
+	transition:
+		background-color var(--shell-dur-fast) ease,
+		color var(--shell-dur-fast) ease;
+}
+
+button.tablet-action-btn:hover {
+	background-color: color-mix(in srgb, var(--shell-fg) 14%, transparent);
+}
+
+button.tablet-action-btn.active {
+	background-color: color-mix(in srgb, var(--shell-primary) 26%, transparent);
+	color: var(--shell-primary);
+}
+
+button.tablet-action-btn.close:hover {
+	background-color: var(--shell-danger-bg);
+	color: var(--shell-danger);
+}
+
+button.tablet-action-btn:focus-visible {
+	box-shadow: inset 0 0 0 1.5px var(--shell-focus-ring);
+}
+
+window.shell-container-chrome.chrome-in-overview .tablet-handle-pill {
+	opacity: 0.15;
+}
+
+.reduce-motion .tablet-handle-pill,
+.reduce-motion .tablet-handle-bar,
+.reduce-motion button.tablet-action-btn {
+	transition: none;
+}
