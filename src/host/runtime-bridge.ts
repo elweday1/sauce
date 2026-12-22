@@ -67,6 +67,7 @@ export const SHELL_RUNTIME_BRIDGE_SPECIFIERS = [
 	'#ui/gestures',
 	'#ui/a11y',
 	'#ui/surface',
+	'#ui/lib/compositor-base.ts',
 	'#ui/lib/standard-linux-hardware.svelte.ts'
 ] as const;
 
@@ -108,6 +109,59 @@ export function canonicalizeBridgeSpecifier(specifier: string): {
 	return { canonical, altKey };
 }
 
+const UI_COMPONENT_SUBPATH_RE = /^components\/([A-Za-z0-9_]+)(?:\.svelte)?$/;
+const VALID_JS_IDENT_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
+
+type BridgePath = readonly string[];
+
+const BRIDGE_ROOT_PROPS: readonly (readonly [prefix: string, prop: string])[] = [
+	['svelte', 'svelte'],
+	['#gtk', 'gtk'],
+	['#host', 'host'],
+	['#sys', 'sys'],
+	['#ui', 'ui']
+];
+
+/**
+ * Single source of truth for ordered fallback property paths on `globalThis.__SHELL_RUNTIME__`
+ * after direct `rt[canonical]` and optional `rt[altKey]` lookups.
+ */
+function getBridgeFallbackPaths(canonical: string): BridgePath[] {
+	for (const [prefix, prop] of BRIDGE_ROOT_PROPS) {
+		if (canonical === prefix) return [[prop]];
+		if (canonical.startsWith(`${prefix}/`)) {
+			if (prefix === '#ui') return [['#ui'], ['ui']];
+			const sub = canonical.slice(prefix.length + 1);
+			const paths: BridgePath[] = [[prop, ...sub.split('/')]];
+			if (prefix === '#gtk') {
+				if (sub === 'renderer') {
+					paths.push(['#gtk', 'renderer']);
+				} else {
+					paths.push(['#gtk'], ['svelte-gjs'], ['gtk']);
+				}
+			}
+			return paths;
+		}
+	}
+	return [];
+}
+
+function formatBridgePathExpr(path: BridgePath): string {
+	const [first, ...rest] = path;
+	const head = VALID_JS_IDENT_RE.test(first) ? `rt.${first}` : `rt[${JSON.stringify(first)}]`;
+	return `${head}${rest.map((p) => `?.[${JSON.stringify(p)}]`).join('')}`;
+}
+
+/** Returns ordered JS lookup expressions `(rt) => (... ?? ...)` for CJS and ESM bridge shims. */
+function getBridgeFallbackSpecs(canonical: string, altKey: string | null): string[] {
+	const checks: string[] = [`rt[${JSON.stringify(canonical)}]`];
+	if (altKey) checks.push(`rt[${JSON.stringify(altKey)}]`);
+	for (const path of getBridgeFallbackPaths(canonical)) {
+		checks.push(formatBridgePathExpr(path));
+	}
+	return checks;
+}
+
 function buildAbiGuardCode(specifier: string, runtimeGlobal: string, expectedAbi: string): string {
 	return (
 		`const __rt = globalThis[${JSON.stringify(runtimeGlobal)}];\n` +
@@ -146,7 +200,7 @@ export function buildRuntimeBridgeModuleCode(
 	// Handle `#ui/*` subpath imports cleanly through the `#ui` runtime barrel or emit actionable guidance
 	if (canonical.startsWith('#ui/')) {
 		const sub = canonical.slice('#ui/'.length);
-		const compMatch = sub.match(/^components\/([A-Za-z0-9_]+)(?:\.svelte)?$/);
+		const compMatch = sub.match(UI_COMPONENT_SUBPATH_RE);
 		if (compMatch) {
 			const compName = compMatch[1];
 			return (
@@ -193,44 +247,7 @@ export function buildRuntimeBridgeModuleCode(
 		);
 	}
 
-	const fallbacks: string[] = [];
-
-	if (canonical === 'svelte') {
-		fallbacks.push('rt.svelte');
-	} else if (canonical.startsWith('svelte/')) {
-		const rest = canonical.slice('svelte/'.length);
-		const parts = rest.split('/');
-		fallbacks.push(`rt.svelte${parts.map((p) => `?.[${JSON.stringify(p)}]`).join('')}`);
-	} else if (canonical === '#gtk') {
-		fallbacks.push('rt.gtk');
-	} else if (canonical.startsWith('#gtk/')) {
-		const sub = canonical.slice('#gtk/'.length);
-		const parts = sub.split('/');
-		fallbacks.push(`rt.gtk${parts.map((p) => `?.[${JSON.stringify(p)}]`).join('')}`);
-		if (sub !== 'renderer') {
-			fallbacks.push('rt["#gtk"]', 'rt["svelte-gjs"]', 'rt.gtk');
-		} else {
-			fallbacks.push('rt["#gtk"]?.renderer', 'rt.gtk?.renderer');
-		}
-	} else if (canonical === '#host') {
-		fallbacks.push('rt.host');
-	} else if (canonical.startsWith('#host/')) {
-		const sub = canonical.slice('#host/'.length);
-		const parts = sub.split('/');
-		fallbacks.push(`rt.host${parts.map((p) => `?.[${JSON.stringify(p)}]`).join('')}`);
-	} else if (canonical === '#sys') {
-		fallbacks.push('rt.sys');
-	} else if (canonical.startsWith('#sys/')) {
-		const sub = canonical.slice('#sys/'.length);
-		const parts = sub.split('/');
-		fallbacks.push(`rt.sys${parts.map((p) => `?.[${JSON.stringify(p)}]`).join('')}`);
-	} else if (canonical === '#ui') {
-		fallbacks.push('rt.ui');
-	}
-
-	const checks: string[] = [`rt[${JSON.stringify(canonical)}]`];
-	if (altKey) checks.push(`rt[${JSON.stringify(altKey)}]`);
-	checks.push(...fallbacks);
+	const checks = getBridgeFallbackSpecs(canonical, altKey);
 
 	return (
 		guard +
@@ -245,8 +262,6 @@ export function buildRuntimeBridgeModuleCode(
 	);
 }
 
-const VALID_JS_IDENT_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
-
 /**
  * Resolves the live bridged module object from a runtime registry (for extracting live ESM export keys).
  */
@@ -257,46 +272,16 @@ export function resolveRuntimeBridgeEntry(
 	if (!rt || typeof rt !== 'object') return undefined;
 	const { canonical, altKey } = canonicalizeBridgeSpecifier(specifier);
 	if (canonical.startsWith('#ui/')) {
-		const sub = canonical.slice('#ui/'.length);
-		const compMatch = sub.match(/^components\/([A-Za-z0-9_]+)(?:\.svelte)?$/);
+		const compMatch = canonical.slice('#ui/'.length).match(UI_COMPONENT_SUBPATH_RE);
 		if (compMatch) {
 			return rt[canonical] ?? (rt['#ui'] ?? rt.ui)?.[compMatch[1]];
 		}
-		return rt[canonical] ?? rt['#ui'] ?? rt.ui;
 	}
-	if (rt[canonical] !== undefined) return rt[canonical];
-	if (altKey && rt[altKey] !== undefined) return rt[altKey];
-	if (canonical === 'svelte') return rt.svelte;
-	if (canonical.startsWith('svelte/')) {
-		return canonical
-			.slice('svelte/'.length)
-			.split('/')
-			.reduce((acc, part) => acc?.[part], rt.svelte);
+	const paths: BridgePath[] = [[canonical], ...(altKey ? [[altKey]] : []), ...getBridgeFallbackPaths(canonical)];
+	for (const path of paths) {
+		const value = path.reduce<any>((acc, key) => acc?.[key], rt);
+		if (value !== undefined && value !== null) return value;
 	}
-	if (canonical === '#gtk') return rt.gtk;
-	if (canonical.startsWith('#gtk/')) {
-		const sub = canonical.slice('#gtk/'.length);
-		const fromGtk = sub.split('/').reduce((acc, part) => acc?.[part], rt.gtk);
-		if (fromGtk !== undefined) return fromGtk;
-		return sub === 'renderer'
-			? (rt['#gtk']?.renderer ?? rt.gtk?.renderer)
-			: (rt['#gtk'] ?? rt['svelte-gjs'] ?? rt.gtk);
-	}
-	if (canonical === '#host') return rt.host;
-	if (canonical.startsWith('#host/')) {
-		return canonical
-			.slice('#host/'.length)
-			.split('/')
-			.reduce((acc, part) => acc?.[part], rt.host);
-	}
-	if (canonical === '#sys') return rt.sys;
-	if (canonical.startsWith('#sys/')) {
-		return canonical
-			.slice('#sys/'.length)
-			.split('/')
-			.reduce((acc, part) => acc?.[part], rt.sys);
-	}
-	if (canonical === '#ui') return rt.ui;
 	return undefined;
 }
 
@@ -321,8 +306,7 @@ export function buildRuntimeEsmBridgeCode(
 	const { canonical, altKey } = canonicalizeBridgeSpecifier(specifier);
 
 	if (canonical.startsWith('#ui/')) {
-		const sub = canonical.slice('#ui/'.length);
-		const compMatch = sub.match(/^components\/([A-Za-z0-9_]+)(?:\.svelte)?$/);
+		const compMatch = canonical.slice('#ui/'.length).match(UI_COMPONENT_SUBPATH_RE);
 		if (compMatch) {
 			const compName = compMatch[1];
 			return (
@@ -340,37 +324,7 @@ export function buildRuntimeEsmBridgeCode(
 		}
 	}
 
-	const fallbacks: string[] = [];
-	if (canonical === 'svelte') fallbacks.push('rt.svelte');
-	else if (canonical.startsWith('svelte/')) {
-		const parts = canonical.slice('svelte/'.length).split('/');
-		fallbacks.push(`rt.svelte${parts.map((p) => `?.[${JSON.stringify(p)}]`).join('')}`);
-	} else if (canonical === '#gtk') fallbacks.push('rt.gtk');
-	else if (canonical.startsWith('#gtk/')) {
-		const sub = canonical.slice('#gtk/'.length);
-		const parts = sub.split('/');
-		fallbacks.push(`rt.gtk${parts.map((p) => `?.[${JSON.stringify(p)}]`).join('')}`);
-		if (sub !== 'renderer') {
-			fallbacks.push('rt["#gtk"]', 'rt["svelte-gjs"]', 'rt.gtk');
-		} else {
-			fallbacks.push('rt["#gtk"]?.renderer', 'rt.gtk?.renderer');
-		}
-	} else if (canonical === '#host') fallbacks.push('rt.host');
-	else if (canonical.startsWith('#host/')) {
-		const parts = canonical.slice('#host/'.length).split('/');
-		fallbacks.push(`rt.host${parts.map((p) => `?.[${JSON.stringify(p)}]`).join('')}`);
-	} else if (canonical === '#sys') fallbacks.push('rt.sys');
-	else if (canonical.startsWith('#sys/')) {
-		const parts = canonical.slice('#sys/'.length).split('/');
-		fallbacks.push(`rt.sys${parts.map((p) => `?.[${JSON.stringify(p)}]`).join('')}`);
-	} else if (canonical === '#ui') fallbacks.push('rt.ui');
-	else if (canonical.startsWith('#ui/')) {
-		fallbacks.push('rt["#ui"]', 'rt.ui');
-	}
-
-	const checks: string[] = [`rt[${JSON.stringify(canonical)}]`];
-	if (altKey) checks.push(`rt[${JSON.stringify(altKey)}]`);
-	checks.push(...fallbacks);
+	const checks = getBridgeFallbackSpecs(canonical, altKey);
 
 	const lines: string[] = [
 		guard,

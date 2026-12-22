@@ -47,6 +47,7 @@ import {
 import { evictBlurCache } from '../ui/lib/blurred-backdrop-cache.ts';
 import { evictThumbnailCache } from '../ui/lib/thumbnail-cache.ts';
 import * as HostModule from './index.ts';
+import { watchHostPath } from './env.ts';
 
 import tokensCss from '../styles/tokens.css';
 import primitivesCss from '../styles/primitives.css';
@@ -122,6 +123,7 @@ function ensureRuntimeBridge(): Promise<void> {
 			UiGestures,
 			UiA11y,
 			UiSurface,
+			UiCompositorBase,
 			UiStandardLinuxHardware
 		] = await Promise.all([
 			import('svelte'),
@@ -167,6 +169,7 @@ function ensureRuntimeBridge(): Promise<void> {
 			import('../ui/lib/gestures.ts'),
 			import('../ui/lib/a11y.ts'),
 			import('../ui/lib/surface.ts'),
+			import('../ui/lib/compositor-base.ts'),
 			import('../ui/lib/standard-linux-hardware.svelte.ts')
 		]);
 
@@ -214,6 +217,7 @@ function ensureRuntimeBridge(): Promise<void> {
 			'#ui/gestures': UiGestures,
 			'#ui/a11y': UiA11y,
 			'#ui/surface': UiSurface,
+			'#ui/lib/compositor-base.ts': UiCompositorBase,
 			'#ui/lib/standard-linux-hardware.svelte.ts': UiStandardLinuxHardware
 		};
 		installRuntimeBridge({
@@ -520,52 +524,33 @@ function watchHostConfigDir(
 	const rootCanonical = canonicalizeConfigPath(configPath);
 	if (!rootCanonical) return () => {};
 
-	let debounceId = 0;
 	let watchedPaths = new Set<string>([
 		rootCanonical,
 		...initialIncludedFiles.map(canonicalizeConfigPath).filter(Boolean)
 	]);
-	const dirMonitors = new Map<string, { monitor: any; sigId: number }>();
+	const dirMonitors = new Map<string, () => void>();
 
-	const disposeMonitor = (entry: { monitor: any; sigId: number }) => {
+	const reloadConfig = () => {
 		try {
-			entry.monitor.disconnect(entry.sigId);
-			entry.monitor.cancel();
-		} catch {
-			// Ignore
-		}
-	};
-
-	const triggerReload = () => {
-		if (shouldIgnore?.()) return;
-		if (debounceId) {
-			GLib.Source.remove(debounceId);
-			debounceId = 0;
-		}
-		debounceId = GLib.timeout_add(GLib.PRIORITY_DEFAULT_IDLE, 150, () => {
-			debounceId = 0;
-			try {
-				const loaded = loadHostConfig(configPath);
-				if (loaded.errors.length > 0) {
-					const first = loaded.errors[0];
-					const msg = `config.kdl error${first.line ? ` (line ${first.line})` : ''}: ${first.message}`;
-					console.error(`[shell] ${msg} — keeping previous config.`);
-					host.emit('host:config-error', { message: msg, errors: loaded.errors });
-					return GLib.SOURCE_REMOVE;
-				}
-				updateWatchedFiles(loaded.includedFiles);
-				const nextCfg = applyCliOverrides(
-					mergeDefaultPresetIfNeeded(loaded.config, cliOpts, defaultPresetConfig),
-					cliOpts
-				);
-				void host.applyConfig(nextCfg).catch((err) => {
-					console.error('[shell] Failed to hot-apply config.kdl:', err);
-				});
-			} catch (err) {
-				console.error('[shell] Config reload exception:', err);
+			const loaded = loadHostConfig(configPath);
+			if (loaded.errors.length > 0) {
+				const first = loaded.errors[0];
+				const msg = `config.kdl error${first.line ? ` (line ${first.line})` : ''}: ${first.message}`;
+				console.error(`[shell] ${msg} — keeping previous config.`);
+				host.emit('host:config-error', { message: msg, errors: loaded.errors });
+				return;
 			}
-			return GLib.SOURCE_REMOVE;
-		});
+			updateWatchedFiles(loaded.includedFiles);
+			const nextCfg = applyCliOverrides(
+				mergeDefaultPresetIfNeeded(loaded.config, cliOpts, defaultPresetConfig),
+				cliOpts
+			);
+			void host.applyConfig(nextCfg).catch((err) => {
+				console.error('[shell] Failed to hot-apply config.kdl:', err);
+			});
+		} catch (err) {
+			console.error('[shell] Config reload exception:', err);
+		}
 	};
 
 	const syncDirMonitors = () => {
@@ -577,42 +562,27 @@ function watchHostConfigDir(
 			}
 		}
 
-		for (const [dir, entry] of [...dirMonitors.entries()]) {
+		for (const [dir, dispose] of [...dirMonitors.entries()]) {
 			if (!desiredDirs.has(dir)) {
 				dirMonitors.delete(dir);
-				disposeMonitor(entry);
+				dispose();
 			}
 		}
 
 		for (const dirPath of desiredDirs) {
 			if (dirMonitors.has(dirPath)) continue;
-			try {
-				const dirFile = Gio.File.new_for_path(dirPath);
-				if (!dirFile.query_exists(null)) continue;
-				const monitor = dirFile.monitor_directory(Gio.FileMonitorFlags.NONE, null);
-				const sigId = monitor.connect(
-					'changed',
-					(_mon: any, file: any, otherFile: any, eventType: number) => {
-						if (
-							eventType !== Gio.FileMonitorEvent.CHANGES_DONE_HINT &&
-							eventType !== Gio.FileMonitorEvent.RENAMED &&
-							eventType !== Gio.FileMonitorEvent.MOVED_IN &&
-							eventType !== Gio.FileMonitorEvent.CREATED &&
-							eventType !== Gio.FileMonitorEvent.DELETED
-						) {
-							return;
-						}
-						const p1 = file?.get_path?.() ? canonicalizeConfigPath(file.get_path()) : '';
-						const p2 = otherFile?.get_path?.() ? canonicalizeConfigPath(otherFile.get_path()) : '';
-						if ((p1 && watchedPaths.has(p1)) || (p2 && watchedPaths.has(p2))) {
-							triggerReload();
-						}
-					}
-				);
-				dirMonitors.set(dirPath, { monitor, sigId });
-			} catch {
-				// Directory watching optional
-			}
+			const dispose = watchHostPath(dirPath, reloadConfig, {
+				kind: 'dir',
+				debounceMs: 150,
+				events: ['changes-done', 'renamed', 'moved-in', 'created', 'deleted'],
+				filter: (ev) => {
+					if (shouldIgnore?.()) return false;
+					const p1 = ev.path ? canonicalizeConfigPath(ev.path) : '';
+					const p2 = ev.otherPath ? canonicalizeConfigPath(ev.otherPath) : '';
+					return Boolean((p1 && watchedPaths.has(p1)) || (p2 && watchedPaths.has(p2)));
+				}
+			});
+			if (dispose) dirMonitors.set(dirPath, dispose);
 		}
 	};
 
@@ -626,13 +596,7 @@ function watchHostConfigDir(
 
 	syncDirMonitors();
 	scope.add(() => {
-		if (debounceId) {
-			GLib.Source.remove(debounceId);
-			debounceId = 0;
-		}
-		for (const entry of dirMonitors.values()) {
-			disposeMonitor(entry);
-		}
+		for (const dispose of dirMonitors.values()) dispose();
 		dirMonitors.clear();
 	});
 
