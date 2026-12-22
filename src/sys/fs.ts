@@ -128,74 +128,143 @@ function createGjsFsAdapter(): FsAdapter {
 		}
 	};
 
+	const priority = GLib?.PRIORITY_DEFAULT ?? 0;
+
+	/** Runs a GIO operation (sync fallback or async callback) with automatic FsError normalization. */
+	const gioCall = <T>(
+		targetPath: string,
+		run: (
+			resolve: (value: T) => void,
+			reject: (err: unknown) => void,
+			finish: <A extends unknown[]>(fn: (...args: A) => T) => (...args: A) => void
+		) => void
+	): Promise<T> =>
+		new Promise<T>((resolve, reject) => {
+			const fail = (err: unknown) => reject(toFsError(err, targetPath));
+			const finish =
+				<A extends unknown[]>(fn: (...args: A) => T) =>
+				(...args: A) => {
+					try {
+						resolve(fn(...args));
+					} catch (err) {
+						fail(err);
+					}
+				};
+			try {
+				run(resolve, fail, finish);
+			} catch (err) {
+				fail(err);
+			}
+		});
+
+	/**
+	 * Runs a cancellable GIO operation (callback-based or Promise-returning) with automatic
+	 * `AbortSignal` -> `Gio.Cancellable` binding, guaranteed disposal, and `FsError` normalization.
+	 */
+	const gioAsync = <T>(
+		targetPath: string,
+		signal: AbortSignal | undefined,
+		start: (
+			cancellable: any,
+			resolve: (value: T) => void,
+			reject: (err: unknown) => void,
+			finish: <A extends unknown[]>(fn: (...args: A) => T) => (...args: A) => void
+		) => Promise<T> | void
+	): Promise<T> =>
+		new Promise<T>((resolve, reject) => {
+			throwIfAborted(signal, targetPath);
+			const { cancellable, dispose } = bindAbortToCancellable(signal);
+			let settled = false;
+			const ok = (value: T) => {
+				if (settled) return;
+				settled = true;
+				dispose();
+				resolve(value);
+			};
+			const fail = (err: unknown) => {
+				if (settled) return;
+				settled = true;
+				dispose();
+				reject(toFsError(err, targetPath));
+			};
+			const finish =
+				<A extends unknown[]>(fn: (...args: A) => T) =>
+				(...args: A) => {
+					try {
+						ok(fn(...args));
+					} catch (err) {
+						fail(err);
+					}
+				};
+			try {
+				const maybePromise = start(cancellable, ok, fail, finish);
+				if (maybePromise && typeof (maybePromise as PromiseLike<T>).then === 'function') {
+					(maybePromise as Promise<T>).then(ok, fail);
+				}
+			} catch (err) {
+				fail(err);
+			}
+		});
+
 	const enumerateChildrenAllAsync = (
 		dir: any,
 		dirPath: string,
 		attributes: string,
 		cancellable: any
 	): Promise<any[]> =>
-		new Promise<any[]>((resolve, reject) => {
-			const priority = GLib.PRIORITY_DEFAULT ?? 0;
+		gioCall<any[]>(dirPath, (resolve, reject) => {
 			const flags = Gio.FileQueryInfoFlags.NONE;
 			if (typeof dir.enumerate_children_async !== 'function') {
-				try {
-					const enumerator = dir.enumerate_children(attributes, flags, cancellable);
-					const items: any[] = [];
-					for (;;) {
-						const info = enumerator.next_file(cancellable);
-						if (!info) break;
-						items.push(info);
-					}
-					enumerator.close(null);
-					resolve(items);
-				} catch (err) {
-					reject(toFsError(err, dirPath));
+				const enumerator = dir.enumerate_children(attributes, flags, cancellable);
+				const items: any[] = [];
+				for (;;) {
+					const info = enumerator.next_file(cancellable);
+					if (!info) break;
+					items.push(info);
 				}
+				enumerator.close(null);
+				resolve(items);
 				return;
 			}
-			try {
-				dir.enumerate_children_async(attributes, flags, priority, cancellable, (src: any, res: any) => {
-					let enumerator: any = null;
+			dir.enumerate_children_async(attributes, flags, priority, cancellable, (src: any, res: any) => {
+				let enumerator: any = null;
+				try {
+					enumerator = src.enumerate_children_finish(res);
+				} catch (err) {
+					reject(err);
+					return;
+				}
+				if (!enumerator) {
+					resolve([]);
+					return;
+				}
+				const items: any[] = [];
+				const readBatch = () => {
 					try {
-						enumerator = src.enumerate_children_finish(res);
-					} catch (err) {
-						reject(toFsError(err, dirPath));
-						return;
-					}
-					if (!enumerator) {
-						resolve([]);
-						return;
-					}
-					const items: any[] = [];
-					const readBatch = () => {
-						try {
-							enumerator.next_files_async(64, priority, cancellable, (e: any, batchRes: any) => {
-								try {
-									const list = e.next_files_finish(batchRes);
-									if (!Array.isArray(list) || list.length === 0) {
-										closeGioObjectAsync(enumerator);
-										resolve(items);
-										return;
-									}
-									for (const info of list) {
-										if (info) items.push(info);
-									}
-									readBatch();
-								} catch (err) {
+						enumerator.next_files_async(64, priority, cancellable, (e: any, batchRes: any) => {
+							try {
+								const list = e.next_files_finish(batchRes);
+								if (!Array.isArray(list) || list.length === 0) {
 									closeGioObjectAsync(enumerator);
-									reject(toFsError(err, dirPath));
+									resolve(items);
+									return;
 								}
-							});
-						} catch (err) {
-							closeGioObjectAsync(enumerator);
-							reject(toFsError(err, dirPath));
-						}
-					};
-					readBatch();
-				});
-			} catch (err) {
-				reject(toFsError(err, dirPath));
-			}
+								for (const info of list) {
+									if (info) items.push(info);
+								}
+								readBatch();
+							} catch (err) {
+								closeGioObjectAsync(enumerator);
+								reject(err);
+							}
+						});
+					} catch (err) {
+						closeGioObjectAsync(enumerator);
+						reject(err);
+					}
+				};
+				readBatch();
+			});
 		});
 
 	const setAttributesAsync = (
@@ -205,61 +274,39 @@ function createGjsFsAdapter(): FsAdapter {
 		syncFallback: () => void,
 		cancellable: any
 	): Promise<void> =>
-		new Promise<void>((resolve, reject) => {
+		gioCall<void>(filePath, (resolve, _reject, finish) => {
 			if (typeof file.set_attributes_async !== 'function' || !Gio?.FileInfo) {
-				try {
-					syncFallback();
-					resolve();
-				} catch (err) {
-					reject(toFsError(err, filePath));
-				}
+				syncFallback();
+				resolve();
 				return;
 			}
-			try {
-				const info = new Gio.FileInfo();
-				populate(info);
-				file.set_attributes_async(
-					info,
-					Gio.FileQueryInfoFlags.NONE,
-					GLib.PRIORITY_DEFAULT ?? 0,
-					cancellable,
-					(f: any, res: any) => {
-						try {
-							f.set_attributes_finish(res);
-							resolve();
-						} catch (err) {
-							reject(toFsError(err, filePath));
-						}
-					}
-				);
-			} catch (err) {
-				reject(toFsError(err, filePath));
-			}
+			const info = new Gio.FileInfo();
+			populate(info);
+			file.set_attributes_async(
+				info,
+				Gio.FileQueryInfoFlags.NONE,
+				priority,
+				cancellable,
+				finish((f: any, res: any) => {
+					f.set_attributes_finish(res);
+				})
+			);
 		});
 
 	const makeDirSingleAsync = (file: any, dirPath: string, cancellable: any): Promise<void> =>
-		new Promise<void>((resolve, reject) => {
+		gioCall<void>(dirPath, (resolve, _reject, finish) => {
 			if (typeof file.make_directory_async !== 'function') {
-				try {
-					file.make_directory(cancellable);
-					resolve();
-				} catch (err) {
-					reject(toFsError(err, dirPath));
-				}
+				file.make_directory(cancellable);
+				resolve();
 				return;
 			}
-			try {
-				file.make_directory_async(GLib.PRIORITY_DEFAULT ?? 0, cancellable, (f: any, res: any) => {
-					try {
-						f.make_directory_finish(res);
-						resolve();
-					} catch (err) {
-						reject(toFsError(err, dirPath));
-					}
-				});
-			} catch (err) {
-				reject(toFsError(err, dirPath));
-			}
+			file.make_directory_async(
+				priority,
+				cancellable,
+				finish((f: any, res: any) => {
+					f.make_directory_finish(res);
+				})
+			);
 		});
 
 	const makeDirRecursiveAsync = async (file: any, dirPath: string, cancellable: any): Promise<void> => {
@@ -287,28 +334,19 @@ function createGjsFsAdapter(): FsAdapter {
 	};
 
 	const deleteSingleAsync = (file: any, targetPath: string, cancellable: any): Promise<void> =>
-		new Promise<void>((resolve, reject) => {
+		gioCall<void>(targetPath, (resolve, _reject, finish) => {
 			if (typeof file.delete_async !== 'function') {
-				try {
-					file.delete(cancellable);
-					resolve();
-				} catch (err) {
-					reject(toFsError(err, targetPath));
-				}
+				file.delete(cancellable);
+				resolve();
 				return;
 			}
-			try {
-				file.delete_async(GLib.PRIORITY_DEFAULT ?? 0, cancellable, (f: any, res: any) => {
-					try {
-						f.delete_finish(res);
-						resolve();
-					} catch (err) {
-						reject(toFsError(err, targetPath));
-					}
-				});
-			} catch (err) {
-				reject(toFsError(err, targetPath));
-			}
+			file.delete_async(
+				priority,
+				cancellable,
+				finish((f: any, res: any) => {
+					f.delete_finish(res);
+				})
+			);
 		});
 
 	const queryInfoTypeAsync = (
@@ -317,140 +355,121 @@ function createGjsFsAdapter(): FsAdapter {
 		flags: number,
 		cancellable: any
 	): Promise<number> =>
-		new Promise<number>((resolve, reject) => {
+		gioCall<number>(targetPath, (resolve, _reject, finish) => {
 			if (typeof file.query_info_async !== 'function') {
-				try {
-					const info = file.query_info('standard::type', flags, cancellable);
-					resolve(info.get_file_type());
-				} catch (err) {
-					reject(toFsError(err, targetPath));
-				}
+				resolve(file.query_info('standard::type', flags, cancellable).get_file_type());
 				return;
 			}
-			try {
-				file.query_info_async(
-					'standard::type',
-					flags,
-					GLib.PRIORITY_DEFAULT ?? 0,
-					cancellable,
-					(f: any, res: any) => {
-						try {
-							const info = f.query_info_finish(res);
-							resolve(info.get_file_type());
-						} catch (err) {
-							reject(toFsError(err, targetPath));
-						}
-					}
-				);
-			} catch (err) {
-				reject(toFsError(err, targetPath));
-			}
+			file.query_info_async(
+				'standard::type',
+				flags,
+				priority,
+				cancellable,
+				finish((f: any, res: any) => f.query_info_finish(res).get_file_type())
+			);
 		});
 
-	const readBytesAsync = (filePath: string, signal?: AbortSignal): Promise<Uint8Array> => {
-		throwIfAborted(signal, filePath);
-		return new Promise<Uint8Array>((resolve, reject) => {
-			const { cancellable, dispose } = bindAbortToCancellable(signal);
-			try {
-				const file = Gio.File.new_for_path(filePath);
-				file.load_contents_async(cancellable, (f: any, res: any) => {
-					dispose();
-					try {
-						const [ok, contents] = f.load_contents_finish(res);
-						if (!ok || !contents) {
-							reject(new FsError('EIO', filePath, `Failed to read ${filePath}`));
-							return;
-						}
-						resolve(contents instanceof Uint8Array ? contents : Uint8Array.from(contents));
-					} catch (err) {
-						reject(toFsError(err, filePath));
-					}
-				});
-			} catch (err) {
-				dispose();
-				reject(toFsError(err, filePath));
+	const copyFileSingleAsync = (
+		srcF: any,
+		dstF: any,
+		srcPath: string,
+		flags: number,
+		cancellable: any
+	): Promise<void> =>
+		gioCall<void>(srcPath, (resolve, _reject, finish) => {
+			if (typeof srcF.copy_async !== 'function') {
+				srcF.copy(dstF, flags, cancellable, null);
+				resolve();
+				return;
 			}
+			srcF.copy_async(
+				dstF,
+				flags,
+				priority,
+				cancellable,
+				null,
+				finish((f: any, res: any) => {
+					f.copy_finish(res);
+				})
+			);
 		});
-	};
+
+	const readBytesAsync = (filePath: string, signal?: AbortSignal): Promise<Uint8Array> =>
+		gioAsync<Uint8Array>(filePath, signal, (cancellable, _resolve, _reject, finish) => {
+			const file = Gio.File.new_for_path(filePath);
+			file.load_contents_async(
+				cancellable,
+				finish((f: any, res: any) => {
+					const [ok, contents] = f.load_contents_finish(res);
+					if (!ok || !contents) {
+						throw new FsError('EIO', filePath, `Failed to read ${filePath}`);
+					}
+					return contents instanceof Uint8Array ? contents : Uint8Array.from(contents);
+				})
+			);
+		});
 
 	const writeDirectStreamAsync = (
 		filePath: string,
 		data: Uint8Array,
 		opts?: WriteOpts
-	): Promise<void> => {
-		throwIfAborted(opts?.signal, filePath);
-		if (opts?.mkdir) ensureParentDir(filePath);
-		return new Promise<void>((resolve, reject) => {
-			const { cancellable, dispose } = bindAbortToCancellable(opts?.signal);
-			const finishErr = (err: unknown) => {
-				dispose();
-				reject(toFsError(err, filePath));
-			};
-			try {
-				const file = Gio.File.new_for_path(filePath);
-				file.replace_async(
-					null,
-					false,
-					Gio.FileCreateFlags?.NONE ?? 0,
-					GLib.PRIORITY_DEFAULT ?? 0,
-					cancellable,
-					(f: any, res: any) => {
-						let outStream: any = null;
+	): Promise<void> =>
+		gioAsync<void>(filePath, opts?.signal, (cancellable, resolve, reject) => {
+			if (opts?.mkdir) ensureParentDir(filePath);
+			const file = Gio.File.new_for_path(filePath);
+			file.replace_async(
+				null,
+				false,
+				Gio.FileCreateFlags?.NONE ?? 0,
+				priority,
+				cancellable,
+				(f: any, res: any) => {
+					let outStream: any = null;
+					try {
+						outStream = f.replace_finish(res);
+					} catch (err) {
+						reject(err);
+						return;
+					}
+					let offset = 0;
+					const closeAndFinish = (err?: unknown) => {
 						try {
-							outStream = f.replace_finish(res);
-						} catch (err) {
-							finishErr(err);
+							outStream.close(null);
+						} catch {
+							// ignore
+						}
+						if (err !== undefined) {
+							reject(err);
+						} else {
+							chmodIfRequested(filePath, opts?.mode);
+							resolve();
+						}
+					};
+					const writeNext = () => {
+						if (offset >= data.byteLength) {
+							closeAndFinish();
 							return;
 						}
-						let offset = 0;
-						const closeAndFinish = (err?: unknown) => {
+						const slice = offset === 0 ? data : data.subarray(offset);
+						const chunk = new GLib.Bytes(slice);
+						outStream.write_bytes_async(chunk, priority, cancellable, (s: any, wres: any) => {
 							try {
-								outStream.close(null);
-							} catch {
-								// ignore
-							}
-							if (err !== undefined) {
-								finishErr(err);
-							} else {
-								dispose();
-								chmodIfRequested(filePath, opts?.mode);
-								resolve();
-							}
-						};
-						const writeNext = () => {
-							if (offset >= data.byteLength) {
-								closeAndFinish();
-								return;
-							}
-							const slice = offset === 0 ? data : data.subarray(offset);
-							const chunk = new GLib.Bytes(slice);
-							outStream.write_bytes_async(
-								chunk,
-								GLib.PRIORITY_DEFAULT ?? 0,
-								cancellable,
-								(s: any, wres: any) => {
-									try {
-										const written = Number(s.write_bytes_finish(wres));
-										if (written <= 0) {
-											closeAndFinish(new FsError('EIO', filePath, `Short write on ${filePath}`));
-											return;
-										}
-										offset += written;
-										writeNext();
-									} catch (err) {
-										closeAndFinish(err);
-									}
+								const written = Number(s.write_bytes_finish(wres));
+								if (written <= 0) {
+									closeAndFinish(new FsError('EIO', filePath, `Short write on ${filePath}`));
+									return;
 								}
-							);
-						};
-						writeNext();
-					}
-				);
-			} catch (err) {
-				finishErr(err);
-			}
+								offset += written;
+								writeNext();
+							} catch (err) {
+								closeAndFinish(err);
+							}
+						});
+					};
+					writeNext();
+				}
+			);
 		});
-	};
 
 	const writeBytesAsync = (
 		filePath: string,
@@ -460,36 +479,23 @@ function createGjsFsAdapter(): FsAdapter {
 		if (opts?.atomic === false) {
 			return writeDirectStreamAsync(filePath, data, opts);
 		}
-		throwIfAborted(opts?.signal, filePath);
-		if (opts?.mkdir) ensureParentDir(filePath);
-		return new Promise<void>((resolve, reject) => {
-			const { cancellable, dispose } = bindAbortToCancellable(opts?.signal);
-			try {
-				const file = Gio.File.new_for_path(filePath);
-				const gbytes = new GLib.Bytes(data);
-				file.replace_contents_bytes_async(
-					gbytes,
-					null,
-					false,
-					opts?.mode !== undefined
-						? (Gio.FileCreateFlags.PRIVATE ?? Gio.FileCreateFlags.REPLACE_DESTINATION)
-						: Gio.FileCreateFlags.REPLACE_DESTINATION,
-					cancellable,
-					(f: any, res: any) => {
-						dispose();
-						try {
-							f.replace_contents_finish(res);
-							chmodIfRequested(filePath, opts?.mode);
-							resolve();
-						} catch (err) {
-							reject(toFsError(err, filePath));
-						}
-					}
-				);
-			} catch (err) {
-				dispose();
-				reject(toFsError(err, filePath));
-			}
+		return gioAsync<void>(filePath, opts?.signal, (cancellable, _resolve, _reject, finish) => {
+			if (opts?.mkdir) ensureParentDir(filePath);
+			const file = Gio.File.new_for_path(filePath);
+			const gbytes = new GLib.Bytes(data);
+			file.replace_contents_bytes_async(
+				gbytes,
+				null,
+				false,
+				opts?.mode !== undefined
+					? (Gio.FileCreateFlags.PRIVATE ?? Gio.FileCreateFlags.REPLACE_DESTINATION)
+					: Gio.FileCreateFlags.REPLACE_DESTINATION,
+				cancellable,
+				finish((f: any, res: any) => {
+					f.replace_contents_finish(res);
+					chmodIfRequested(filePath, opts?.mode);
+				})
+			);
 		});
 	};
 
@@ -545,69 +551,54 @@ function createGjsFsAdapter(): FsAdapter {
 			return writeBytesAsync(filePath, data, opts);
 		},
 
-		async exists(filePath, opts) {
-			throwIfAborted(opts?.signal, filePath);
-			const { cancellable, dispose } = bindAbortToCancellable(opts?.signal);
-			try {
-				const file = Gio.File.new_for_path(filePath);
-				await queryInfoTypeAsync(file, filePath, Gio.FileQueryInfoFlags.NONE, cancellable);
-				return true;
-			} catch (err) {
-				const code = mapErrorCode(err);
-				if (code === 'EABORTED') throw toFsError(err, filePath);
-				return false;
-			} finally {
-				dispose();
-			}
+		exists(filePath, opts) {
+			return gioAsync<boolean>(filePath, opts?.signal, async (cancellable) => {
+				try {
+					const file = Gio.File.new_for_path(filePath);
+					await queryInfoTypeAsync(file, filePath, Gio.FileQueryInfoFlags.NONE, cancellable);
+					return true;
+				} catch (err) {
+					if (mapErrorCode(err) === 'EABORTED') throw err;
+					return false;
+				}
+			});
 		},
 
 		existsSync(filePath) {
 			return Boolean(GLib.file_test(filePath, GLib.FileTest.EXISTS));
 		},
 
-		async stat(filePath, opts) {
-			throwIfAborted(opts?.signal, filePath);
-			return new Promise<FileStat | null>((resolve, reject) => {
-				const { cancellable, dispose } = bindAbortToCancellable(opts?.signal);
-				try {
-					const file = Gio.File.new_for_path(filePath);
-					file.query_info_async(
-						'standard::type,standard::size,time::modified,access::can-write',
-						Gio.FileQueryInfoFlags.NONE,
-						GLib.PRIORITY_DEFAULT ?? 0,
-						cancellable,
-						(f: any, res: any) => {
-							dispose();
-							try {
-								const info = f.query_info_finish(res);
-								const modSec = Number(info.get_attribute_uint64?.('time::modified') ?? 0);
-								resolve({
-									kind: mapGioFileType(info.get_file_type()),
-									size: Math.max(0, Number(info.get_size?.() ?? 0)),
-									mtimeMs: modSec * 1000,
-									readonly:
-										info.has_attribute?.('access::can-write')
-											? !info.get_attribute_boolean('access::can-write')
-											: false
-								});
-							} catch (err) {
-								const mapped = mapErrorCode(err);
-								if (mapped === 'ENOENT') resolve(null);
-								else reject(toFsError(err, filePath));
-							}
+		stat(filePath, opts) {
+			return gioAsync<FileStat | null>(filePath, opts?.signal, (cancellable, resolve, reject) => {
+				const file = Gio.File.new_for_path(filePath);
+				file.query_info_async(
+					'standard::type,standard::size,time::modified,access::can-write',
+					Gio.FileQueryInfoFlags.NONE,
+					priority,
+					cancellable,
+					(f: any, res: any) => {
+						try {
+							const info = f.query_info_finish(res);
+							const modSec = Number(info.get_attribute_uint64?.('time::modified') ?? 0);
+							resolve({
+								kind: mapGioFileType(info.get_file_type()),
+								size: Math.max(0, Number(info.get_size?.() ?? 0)),
+								mtimeMs: modSec * 1000,
+								readonly: info.has_attribute?.('access::can-write')
+									? !info.get_attribute_boolean('access::can-write')
+									: false
+							});
+						} catch (err) {
+							if (mapErrorCode(err) === 'ENOENT') resolve(null);
+							else reject(err);
 						}
-					);
-				} catch (err) {
-					dispose();
-					reject(toFsError(err, filePath));
-				}
+					}
+				);
 			});
 		},
 
-		async listDir(dirPath, opts) {
-			throwIfAborted(opts?.signal, dirPath);
-			const { cancellable, dispose } = bindAbortToCancellable(opts?.signal);
-			try {
+		listDir(dirPath, opts) {
+			return gioAsync<DirEntry[]>(dirPath, opts?.signal, async (cancellable) => {
 				const dir = Gio.File.new_for_path(dirPath);
 				const infos = await enumerateChildrenAllAsync(
 					dir,
@@ -623,11 +614,7 @@ function createGjsFsAdapter(): FsAdapter {
 						kind: mapGioFileType(info.get_file_type())
 					};
 				});
-			} catch (err) {
-				throw toFsError(err, dirPath);
-			} finally {
-				dispose();
-			}
+			});
 		},
 
 		listDirSync(dirPath) {
@@ -653,10 +640,8 @@ function createGjsFsAdapter(): FsAdapter {
 			}
 		},
 
-		async mkdir(dirPath, opts) {
-			throwIfAborted(opts?.signal, dirPath);
-			const { cancellable, dispose } = bindAbortToCancellable(opts?.signal);
-			try {
+		mkdir(dirPath, opts) {
+			return gioAsync<void>(dirPath, opts?.signal, async (cancellable) => {
 				const dir = Gio.File.new_for_path(dirPath);
 				if (opts?.recursive === false) {
 					await makeDirSingleAsync(dir, dirPath, cancellable);
@@ -682,19 +667,13 @@ function createGjsFsAdapter(): FsAdapter {
 						// best effort
 					}
 				}
-			} catch (err) {
-				throw toFsError(err, dirPath);
-			} finally {
-				dispose();
-			}
+			});
 		},
 
-		async chmod(filePath, mode, opts) {
-			throwIfAborted(opts?.signal, filePath);
-			const { cancellable, dispose } = bindAbortToCancellable(opts?.signal);
-			try {
+		chmod(filePath, mode, opts) {
+			return gioAsync<void>(filePath, opts?.signal, (cancellable) => {
 				const file = Gio.File.new_for_path(filePath);
-				await setAttributesAsync(
+				return setAttributesAsync(
 					file,
 					filePath,
 					(info) => info.set_attribute_uint32('unix::mode', mode),
@@ -707,62 +686,42 @@ function createGjsFsAdapter(): FsAdapter {
 						),
 					cancellable
 				);
-			} catch (err) {
-				throw toFsError(err, filePath);
-			} finally {
-				dispose();
-			}
+			});
 		},
 
-		async readLink(linkPath, opts) {
-			throwIfAborted(opts?.signal, linkPath);
-			return new Promise<string | null>((resolve, reject) => {
-				const { cancellable, dispose } = bindAbortToCancellable(opts?.signal);
-				try {
+		readLink(linkPath, opts) {
+			return gioAsync<string | null>(
+				linkPath,
+				opts?.signal,
+				(cancellable, _resolve, _reject, finish) => {
 					const file = Gio.File.new_for_path(linkPath);
 					file.query_info_async(
 						'standard::is-symlink,standard::symlink-target',
 						Gio.FileQueryInfoFlags?.NOFOLLOW_SYMLINKS ?? 1,
 						GLib.PRIORITY_DEFAULT_IDLE ?? 200,
 						cancellable,
-						(src: any, res: any) => {
-							dispose();
-							try {
-								const info = src.query_info_finish(res);
-								if (!info?.has_attribute?.('standard::symlink-target')) {
-									resolve(null);
-									return;
-								}
-								const target = String(info.get_symlink_target?.() ?? '');
-								resolve(target || null);
-							} catch (err) {
-								const code = mapErrorCode(err);
-								if (code === 'ENOENT') resolve(null);
-								else if (code === 'EABORTED') reject(toFsError(err, linkPath));
-								else resolve(null);
-							}
-						}
+						finish((src: any, res: any) => {
+							const info = src.query_info_finish(res);
+							if (!info?.has_attribute?.('standard::symlink-target')) return null;
+							return String(info.get_symlink_target?.() ?? '') || null;
+						})
 					);
-				} catch (err) {
-					dispose();
-					if (mapErrorCode(err) === 'EABORTED') reject(toFsError(err, linkPath));
-					else resolve(null);
 				}
+			).catch((err) => {
+				if (mapErrorCode(err) === 'EABORTED') throw err;
+				return null;
 			});
 		},
 
-		async touch(filePath, opts) {
-			throwIfAborted(opts?.signal, filePath);
-			const { cancellable, dispose } = bindAbortToCancellable(opts?.signal);
-			try {
+		touch(filePath, opts) {
+			return gioAsync<void>(filePath, opts?.signal, async (cancellable) => {
 				const file = Gio.File.new_for_path(filePath);
 				let exists = false;
 				try {
 					await queryInfoTypeAsync(file, filePath, Gio.FileQueryInfoFlags.NONE, cancellable);
 					exists = true;
 				} catch (err) {
-					const code = mapErrorCode(err);
-					if (code === 'EABORTED') throw toFsError(err, filePath);
+					if (mapErrorCode(err) === 'EABORTED') throw err;
 				}
 				if (!exists) {
 					const parent = file.get_parent?.();
@@ -770,33 +729,24 @@ function createGjsFsAdapter(): FsAdapter {
 					if (parent && parentPath) {
 						await makeDirRecursiveAsync(parent, parentPath, cancellable);
 					}
-					await new Promise<void>((resolve, reject) => {
+					await gioCall<void>(filePath, (resolve, _reject, finish) => {
 						const createFlags = Gio.FileCreateFlags?.NONE ?? 0;
 						if (typeof file.create_async !== 'function') {
-							try {
-								const out = file.create(createFlags, cancellable);
-								out?.close?.(null);
-								resolve();
-							} catch (err) {
-								if (mapErrorCode(err) === 'EEXIST') resolve();
-								else reject(toFsError(err, filePath));
-							}
+							const out = file.create(createFlags, cancellable);
+							out?.close?.(null);
+							resolve();
 							return;
 						}
-						try {
-							file.create_async(createFlags, GLib.PRIORITY_DEFAULT ?? 0, cancellable, (f: any, res: any) => {
-								try {
-									const out = f.create_finish(res);
-									closeGioObjectAsync(out);
-									resolve();
-								} catch (err) {
-									if (mapErrorCode(err) === 'EEXIST') resolve();
-									else reject(toFsError(err, filePath));
-								}
-							});
-						} catch (err) {
-							reject(toFsError(err, filePath));
-						}
+						file.create_async(
+							createFlags,
+							priority,
+							cancellable,
+							finish((f: any, res: any) => {
+								closeGioObjectAsync(f.create_finish(res));
+							})
+						);
+					}).catch((err) => {
+						if (mapErrorCode(err) !== 'EEXIST') throw err;
 					});
 				}
 				const nowSec = Math.floor(Date.now() / 1000);
@@ -813,31 +763,24 @@ function createGjsFsAdapter(): FsAdapter {
 						),
 					cancellable
 				);
-			} catch (err) {
-				throw toFsError(err, filePath);
-			} finally {
-				dispose();
-			}
+			});
 		},
 
 		async statFs(targetPath, opts) {
 			throwIfAborted(opts?.signal, targetPath);
-			return new Promise<FsVolumeStat | null>((resolve) => {
-				const { cancellable, dispose } = bindAbortToCancellable(opts?.signal);
-				try {
-					const file = Gio.File.new_for_path(targetPath);
-					file.query_filesystem_info_async(
-						'filesystem::size,filesystem::free,filesystem::used,filesystem::readonly',
-						GLib.PRIORITY_DEFAULT ?? 0,
-						cancellable,
-						(src: any, res: any) => {
-							dispose();
-							try {
+			try {
+				return await gioAsync<FsVolumeStat | null>(
+					targetPath,
+					opts?.signal,
+					(cancellable, _resolve, _reject, finish) => {
+						const file = Gio.File.new_for_path(targetPath);
+						file.query_filesystem_info_async(
+							'filesystem::size,filesystem::free,filesystem::used,filesystem::readonly',
+							priority,
+							cancellable,
+							finish((src: any, res: any) => {
 								const info = src.query_filesystem_info_finish(res);
-								if (!info) {
-									resolve(null);
-									return;
-								}
+								if (!info) return null;
 								const totalBytes = info.has_attribute('filesystem::size')
 									? Number(info.get_attribute_uint64('filesystem::size'))
 									: 0;
@@ -847,188 +790,123 @@ function createGjsFsAdapter(): FsAdapter {
 								const usedBytes = info.has_attribute('filesystem::used')
 									? Number(info.get_attribute_uint64('filesystem::used'))
 									: Math.max(0, totalBytes - freeBytes);
-								const availableBytes = freeBytes > 0 ? freeBytes : Math.max(0, totalBytes - usedBytes);
+								const availableBytes =
+									freeBytes > 0 ? freeBytes : Math.max(0, totalBytes - usedBytes);
 								const readonly = info.has_attribute('filesystem::readonly')
 									? Boolean(info.get_attribute_boolean('filesystem::readonly'))
 									: false;
-								resolve({ totalBytes, freeBytes, availableBytes, readonly });
-							} catch {
-								resolve(null);
-							}
-						}
-					);
-				} catch {
-					dispose();
-					resolve(null);
-				}
-			});
+								return { totalBytes, freeBytes, availableBytes, readonly };
+							})
+						);
+					}
+				);
+			} catch {
+				return null;
+			}
 		},
 
-		async copy(src, dst, opts) {
-			throwIfAborted(opts?.signal, src);
-			return new Promise<void>((resolve, reject) => {
-				const { cancellable, dispose } = bindAbortToCancellable(opts?.signal);
-				try {
-					const flags = opts?.overwrite ? Gio.FileCopyFlags.OVERWRITE : Gio.FileCopyFlags.NONE;
-					const srcF = Gio.File.new_for_path(src);
-					const dstF = Gio.File.new_for_path(dst);
-					srcF.copy_async(
-						dstF,
-						flags,
-						GLib.PRIORITY_DEFAULT ?? 0,
-						cancellable,
-						null,
-						(f: any, res: any) => {
-							dispose();
-							try {
-								f.copy_finish(res);
-								resolve();
-							} catch (err) {
-								reject(toFsError(err, src));
-							}
-						}
-					);
-				} catch (err) {
-					dispose();
-					reject(toFsError(err, src));
-				}
+		copy(src, dst, opts) {
+			return gioAsync<void>(src, opts?.signal, (cancellable) => {
+				const flags = opts?.overwrite ? Gio.FileCopyFlags.OVERWRITE : Gio.FileCopyFlags.NONE;
+				return copyFileSingleAsync(
+					Gio.File.new_for_path(src),
+					Gio.File.new_for_path(dst),
+					src,
+					flags,
+					cancellable
+				);
 			});
 		},
 
 		async copyNoClobber(src, dst, opts) {
 			throwIfAborted(opts?.signal, src);
 			if (src === dst) return true;
-			const { cancellable, dispose } = bindAbortToCancellable(opts?.signal);
-			const copyFileSingleAsync = (srcF: any, dstF: any, srcPath: string): Promise<boolean> =>
-				new Promise<boolean>((resolve) => {
-					const flags = Gio.FileCopyFlags.NONE;
-					if (typeof srcF.copy_async !== 'function') {
-						try {
-							srcF.copy(dstF, flags, cancellable, null);
-							resolve(true);
-						} catch (err) {
-							resolve(mapErrorCode(err) === 'EEXIST');
-						}
-						return;
-					}
-					try {
-						srcF.copy_async(
-							dstF,
-							flags,
-							GLib.PRIORITY_DEFAULT ?? 0,
-							cancellable,
-							null,
-							(f: any, res: any) => {
-								try {
-									f.copy_finish(res);
-									resolve(true);
-								} catch (err) {
-									resolve(mapErrorCode(err) === 'EEXIST');
-								}
-							}
-						);
-					} catch (err) {
-						resolve(mapErrorCode(toFsError(err, srcPath)) === 'EEXIST');
-					}
-				});
-
-			const copyTreeAsync = async (
-				srcFile: any,
-				srcPath: string,
-				dstFile: any,
-				dstPath: string
-			): Promise<boolean> => {
-				if (srcPath === dstPath) return true;
-				const fileType = await queryInfoTypeAsync(
-					srcFile,
-					srcPath,
-					Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS,
-					cancellable
-				);
-				if (fileType === Gio.FileType.DIRECTORY) {
-					await makeDirRecursiveAsync(dstFile, dstPath, cancellable);
-					const children = await enumerateChildrenAllAsync(
-						srcFile,
-						srcPath,
-						'standard::name',
-						cancellable
-					);
-					let ok = true;
-					for (const child of children) {
-						const name = String(child.get_name());
-						const childOk = await copyTreeAsync(
-							srcFile.get_child(name),
-							GLib.build_filenamev([srcPath, name]),
-							dstFile.get_child(name),
-							GLib.build_filenamev([dstPath, name])
-						);
-						if (!childOk) ok = false;
-					}
-					return ok;
-				}
-				return copyFileSingleAsync(srcFile, dstFile, srcPath);
-			};
-
 			try {
-				return await copyTreeAsync(
-					Gio.File.new_for_path(src),
-					src,
-					Gio.File.new_for_path(dst),
-					dst
-				);
+				return await gioAsync<boolean>(src, opts?.signal, async (cancellable) => {
+					const copyTreeAsync = async (
+						srcFile: any,
+						srcPath: string,
+						dstFile: any,
+						dstPath: string
+					): Promise<boolean> => {
+						if (srcPath === dstPath) return true;
+						const fileType = await queryInfoTypeAsync(
+							srcFile,
+							srcPath,
+							Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS,
+							cancellable
+						);
+						if (fileType === Gio.FileType.DIRECTORY) {
+							await makeDirRecursiveAsync(dstFile, dstPath, cancellable);
+							const children = await enumerateChildrenAllAsync(
+								srcFile,
+								srcPath,
+								'standard::name',
+								cancellable
+							);
+							let ok = true;
+							for (const child of children) {
+								const name = String(child.get_name());
+								const childOk = await copyTreeAsync(
+									srcFile.get_child(name),
+									GLib.build_filenamev([srcPath, name]),
+									dstFile.get_child(name),
+									GLib.build_filenamev([dstPath, name])
+								);
+								if (!childOk) ok = false;
+							}
+							return ok;
+						}
+						try {
+							await copyFileSingleAsync(
+								srcFile,
+								dstFile,
+								srcPath,
+								Gio.FileCopyFlags.NONE,
+								cancellable
+							);
+							return true;
+						} catch (err) {
+							return mapErrorCode(err) === 'EEXIST';
+						}
+					};
+					return copyTreeAsync(
+						Gio.File.new_for_path(src),
+						src,
+						Gio.File.new_for_path(dst),
+						dst
+					);
+				});
 			} catch {
 				return false;
-			} finally {
-				dispose();
 			}
 		},
 
-		async move(src, dst, opts) {
-			throwIfAborted(opts?.signal, src);
-			return new Promise<void>((resolve, reject) => {
-				const { cancellable, dispose } = bindAbortToCancellable(opts?.signal);
+		move(src, dst, opts) {
+			return gioAsync<void>(src, opts?.signal, (cancellable, resolve, _reject, finish) => {
 				const flags = opts?.overwrite ? Gio.FileCopyFlags.OVERWRITE : Gio.FileCopyFlags.NONE;
 				const srcF = Gio.File.new_for_path(src);
 				const dstF = Gio.File.new_for_path(dst);
 				if (typeof srcF.move_async !== 'function') {
-					try {
-						srcF.move(dstF, flags, cancellable, null);
-						resolve();
-					} catch (err) {
-						reject(toFsError(err, src));
-					} finally {
-						dispose();
-					}
+					srcF.move(dstF, flags, cancellable, null);
+					resolve();
 					return;
 				}
-				try {
-					srcF.move_async(
-						dstF,
-						flags,
-						GLib.PRIORITY_DEFAULT ?? 0,
-						cancellable,
-						null,
-						(f: any, res: any) => {
-							dispose();
-							try {
-								f.move_finish(res);
-								resolve();
-							} catch (err) {
-								reject(toFsError(err, src));
-							}
-						}
-					);
-				} catch (err) {
-					dispose();
-					reject(toFsError(err, src));
-				}
+				srcF.move_async(
+					dstF,
+					flags,
+					priority,
+					cancellable,
+					null,
+					finish((f: any, res: any) => {
+						f.move_finish(res);
+					})
+				);
 			});
 		},
 
-		async remove(targetPath, opts) {
-			throwIfAborted(opts?.signal, targetPath);
-			const { cancellable, dispose } = bindAbortToCancellable(opts?.signal);
-			try {
+		remove(targetPath, opts) {
+			return gioAsync<void>(targetPath, opts?.signal, async (cancellable) => {
 				const removeRecursiveAsync = async (file: any, currentPath: string) => {
 					const fileType = await queryInfoTypeAsync(
 						file,
@@ -1054,41 +932,31 @@ function createGjsFsAdapter(): FsAdapter {
 					await deleteSingleAsync(file, currentPath, cancellable);
 				};
 				await removeRecursiveAsync(Gio.File.new_for_path(targetPath), targetPath);
-			} catch (err) {
-				throw toFsError(err, targetPath);
-			} finally {
-				dispose();
-			}
+			});
 		},
 
 		async trash(targetPath, opts) {
 			throwIfAborted(opts?.signal, targetPath);
-			return new Promise<boolean>((resolve) => {
-				const { cancellable, dispose } = bindAbortToCancellable(opts?.signal);
-				try {
-					const file = Gio.File.new_for_path(targetPath);
-					if (typeof file.trash_async !== 'function') {
-						dispose();
-						try {
+			try {
+				return await gioAsync<boolean>(
+					targetPath,
+					opts?.signal,
+					(cancellable, resolve, _reject, finish) => {
+						const file = Gio.File.new_for_path(targetPath);
+						if (typeof file.trash_async !== 'function') {
 							resolve(Boolean(file.trash(cancellable)));
-						} catch {
-							resolve(false);
+							return;
 						}
-						return;
+						file.trash_async(
+							priority,
+							cancellable,
+							finish((f: any, res: any) => Boolean(f.trash_finish(res)))
+						);
 					}
-					file.trash_async(GLib.PRIORITY_DEFAULT ?? 0, cancellable, (f: any, res: any) => {
-						dispose();
-						try {
-							resolve(Boolean(f.trash_finish(res)));
-						} catch {
-							resolve(false);
-						}
-					});
-				} catch {
-					dispose();
-					resolve(false);
-				}
-			});
+				);
+			} catch {
+				return false;
+			}
 		},
 
 		watch(targetPath, onEvent) {

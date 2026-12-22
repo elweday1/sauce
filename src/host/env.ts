@@ -509,3 +509,158 @@ export function unrefNodeTimer(timer: unknown): void {
 		(nodeTimer.unref as () => void)();
 	}
 }
+
+export type HostPathEventKind =
+	| 'changed'
+	| 'changes-done'
+	| 'created'
+	| 'deleted'
+	| 'renamed'
+	| 'moved-in'
+	| 'moved-out';
+
+export interface HostPathChangeEvent {
+	readonly event: HostPathEventKind;
+	readonly path: string;
+	readonly otherPath: string;
+	readonly basename: string;
+	readonly otherBasename: string;
+}
+
+export interface WatchHostPathOptions {
+	/** Whether to monitor a single file (`monitor_file`) or a directory (`monitor_directory`, default `'dir'`). */
+	readonly kind?: 'file' | 'dir';
+	/** Optional trailing debounce delay in milliseconds (default `0` for immediate delivery). */
+	readonly debounceMs?: number;
+	/** Optional subset of normalized monitor events to accept (defaults to all change/create/delete/move events). */
+	readonly events?: readonly HostPathEventKind[];
+	/** Optional predicate evaluated immediately on raw events before debouncing/invoking `onChange`. */
+	readonly filter?: (ev: HostPathChangeEvent) => boolean;
+	/** When `kind === 'dir'` and `true`, creates missing directory parents (`0o755`) before watching. */
+	readonly createDir?: boolean;
+}
+
+/**
+ * Watches a filesystem file or directory via `Gio.File.monitor_file`/`monitor_directory` with
+ * optional trailing debounce (`GLib.timeout_add` or `setTimeout`). Returns a disposer or `null`
+ * when GI monitoring is unavailable or the target directory does not exist.
+ */
+export function watchHostPath(
+	targetPath: string,
+	onChange: (ev: HostPathChangeEvent) => void,
+	options: WatchHostPathOptions = {}
+): (() => void) | null {
+	const Gio = getHostGI('Gio', '2.0');
+	const GLib = getHostGI('GLib', '2.0');
+	if (!Gio?.File || !targetPath) return null;
+
+	const kind = options.kind ?? 'dir';
+	const debounceMs =
+		typeof options.debounceMs === 'number' && options.debounceMs > 0 ? options.debounceMs : 0;
+	const allowedEvents = options.events ? new Set<HostPathEventKind>(options.events) : null;
+
+	try {
+		if (kind === 'dir' && options.createDir && GLib?.mkdir_with_parents) {
+			GLib.mkdir_with_parents(targetPath, 0o755);
+		}
+		const target = Gio.File.new_for_path(targetPath);
+		if (kind === 'dir' && !target.query_exists(null)) return null;
+
+		const flags = Gio.FileMonitorFlags?.NONE ?? 0;
+		const monitor =
+			kind === 'file'
+				? target.monitor_file?.(flags, null)
+				: target.monitor_directory?.(flags, null);
+		if (!monitor || typeof monitor.connect !== 'function') return null;
+
+		const EV = Gio.FileMonitorEvent;
+		const mapEvent = (eventType: number): HostPathEventKind | null => {
+			if (eventType === EV?.CHANGED) return 'changed';
+			if (eventType === EV?.CHANGES_DONE_HINT) return 'changes-done';
+			if (eventType === EV?.CREATED) return 'created';
+			if (eventType === EV?.DELETED) return 'deleted';
+			if (eventType === EV?.RENAMED) return 'renamed';
+			if (eventType === EV?.MOVED_IN) return 'moved-in';
+			if (eventType === EV?.MOVED_OUT) return 'moved-out';
+			return null;
+		};
+
+		let disposed = false;
+		let timerId: number | ReturnType<typeof setTimeout> | null = null;
+		let timerIsGlib = false;
+
+		const clearTimer = () => {
+			if (timerId === null) return;
+			if (timerIsGlib) {
+				try {
+					GLib?.Source?.remove?.(timerId);
+				} catch {
+					// Ignore
+				}
+			} else {
+				clearTimeout(timerId as ReturnType<typeof setTimeout>);
+			}
+			timerId = null;
+			timerIsGlib = false;
+		};
+
+		const schedule = (ev: HostPathChangeEvent) => {
+			clearTimer();
+			if (GLib && typeof GLib.timeout_add === 'function') {
+				timerIsGlib = true;
+				timerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT_IDLE ?? 200, debounceMs, () => {
+					timerId = null;
+					timerIsGlib = false;
+					if (!disposed) onChange(ev);
+					return GLib.SOURCE_REMOVE ?? false;
+				});
+				return;
+			}
+			timerIsGlib = false;
+			const t = setTimeout(() => {
+				timerId = null;
+				if (!disposed) onChange(ev);
+			}, debounceMs);
+			unrefNodeTimer(t);
+			timerId = t;
+		};
+
+		const sigId = monitor.connect(
+			'changed',
+			(_mon: any, file: any, otherFile: any, eventType: number) => {
+				if (disposed) return;
+				const event = mapEvent(eventType);
+				if (!event || (allowedEvents && !allowedEvents.has(event))) return;
+
+				const ev: HostPathChangeEvent = {
+					event,
+					path: String(file?.get_path?.() ?? ''),
+					otherPath: String(otherFile?.get_path?.() ?? ''),
+					basename: String(file?.get_basename?.() ?? ''),
+					otherBasename: String(otherFile?.get_basename?.() ?? '')
+				};
+				if (options.filter && !options.filter(ev)) return;
+
+				if (debounceMs > 0) {
+					schedule(ev);
+				} else {
+					onChange(ev);
+				}
+			}
+		);
+
+		return () => {
+			if (disposed) return;
+			disposed = true;
+			clearTimer();
+			try {
+				if (sigId) monitor.disconnect(sigId);
+				monitor.cancel();
+			} catch {
+				// Ignore disposal races
+			}
+		};
+	} catch {
+		return null;
+	}
+}

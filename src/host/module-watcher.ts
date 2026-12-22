@@ -6,7 +6,7 @@
  * automatically recompiles and hot-reloads the running module without restarting the shell.
  */
 
-import { getHostGI } from './env.ts';
+import { getHostGI, watchHostPath } from './env.ts';
 import {
 	createDefaultCompilerFs,
 	DROPIN_ENTRY_CANDIDATES,
@@ -71,53 +71,26 @@ function createGioWatchDir(): WatchDirFn | null {
 	const Gio = getHostGI('Gio', '2.0');
 	if (!Gio?.File) return null;
 
-	return (dirPath, onChange) => {
-		try {
-			const dirFile = Gio.File.new_for_path(dirPath);
-			if (!dirFile.query_exists(null)) return () => {};
-			const monitor = dirFile.monitor_directory(Gio.FileMonitorFlags.NONE, null);
-			const sigId = monitor.connect(
-				'changed',
-				(_mon: any, file: any, otherFile: any, eventType: number) => {
-					const interesting =
-						eventType === Gio.FileMonitorEvent.CHANGED ||
-						eventType === Gio.FileMonitorEvent.CHANGES_DONE_HINT ||
-						eventType === Gio.FileMonitorEvent.RENAMED ||
-						eventType === Gio.FileMonitorEvent.MOVED_IN ||
-						eventType === Gio.FileMonitorEvent.CREATED ||
-						eventType === Gio.FileMonitorEvent.DELETED;
-					if (!interesting) return;
-
-					const kind =
-						eventType === Gio.FileMonitorEvent.CREATED ||
-						eventType === Gio.FileMonitorEvent.MOVED_IN
-							? 'created'
-							: eventType === Gio.FileMonitorEvent.DELETED
-								? 'deleted'
-								: 'changed';
-
-					const name1 = file?.get_basename?.();
-					if (typeof name1 === 'string' && name1) {
-						onChange(name1, kind);
-					}
-					const name2 = otherFile?.get_basename?.();
-					if (typeof name2 === 'string' && name2 && name2 !== name1) {
-						onChange(name2, kind);
-					}
+	return (dirPath, onChange) =>
+		watchHostPath(
+			dirPath,
+			(ev) => {
+				const kind =
+					ev.event === 'created' || ev.event === 'moved-in'
+						? 'created'
+						: ev.event === 'deleted'
+							? 'deleted'
+							: 'changed';
+				if (ev.basename) onChange(ev.basename, kind);
+				if (ev.otherBasename && ev.otherBasename !== ev.basename) {
+					onChange(ev.otherBasename, kind);
 				}
-			);
-			return () => {
-				try {
-					if (sigId) monitor.disconnect(sigId);
-					monitor.cancel();
-				} catch {
-					// ignore disposal races
-				}
-			};
-		} catch {
-			return () => {};
-		}
-	};
+			},
+			{
+				kind: 'dir',
+				events: ['changed', 'changes-done', 'renamed', 'moved-in', 'created', 'deleted']
+			}
+		) ?? (() => {});
 }
 
 /**

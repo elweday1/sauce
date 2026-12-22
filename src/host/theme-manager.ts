@@ -29,7 +29,11 @@ import {
 	getHostGI,
 	getNodeBuiltin,
 	getUserConfigDir,
-	readTextFileSync
+	getUserStateDir,
+	readJsonFileSync,
+	readTextFileSync,
+	watchHostPath,
+	writeTextFileAsync
 } from './env.ts';
 import type { ShellHost } from './index.ts';
 import {
@@ -49,7 +53,6 @@ import {
 	deriveTokensFromPatch,
 	extractPatchFromImageAsync
 } from './theme-palette.ts';
-import { getUserStateDir, readJsonFileSync, writeTextFileAsync } from './env.ts';
 import {
 	type InternalStyleMeta,
 	SAFE_STYLE_ID_RE,
@@ -321,10 +324,6 @@ export class HostThemeManager {
 	private toplevelsMonitorCleanup: (() => void) | null = null;
 	private lastOpaqueState = false;
 	private readonly blurDisabledWindows = new WeakSet<object>();
-	private reloadTimerId: number | ReturnType<typeof setTimeout> | null = null;
-	private reloadTimerIsGlib = false;
-	private stateReloadTimerId: number | ReturnType<typeof setTimeout> | null = null;
-	private stateReloadTimerIsGlib = false;
 	private readonly unsubs: Array<() => void> = [];
 	private readonly syncTargets = new Map<string, ThemeSyncTarget>();
 
@@ -944,8 +943,6 @@ export class HostThemeManager {
 		this.disposed = true;
 		this.started = false;
 
-		this.clearReloadTimer();
-		this.clearStateReloadTimer();
 		try {
 			this.extractCancellable?.cancel?.();
 		} catch {
@@ -1574,102 +1571,33 @@ export class HostThemeManager {
 		return '';
 	}
 
-	private clearReloadTimer(): void {
-		if (this.reloadTimerId === null) return;
-		if (this.reloadTimerIsGlib) {
-			try {
-				getHostGI('GLib', '2.0')?.Source?.remove?.(this.reloadTimerId);
-			} catch {
-				// Ignore
-			}
-		} else {
-			clearTimeout(this.reloadTimerId as ReturnType<typeof setTimeout>);
-		}
-		this.reloadTimerId = null;
-		this.reloadTimerIsGlib = false;
-	}
-
-	private scheduleCustomThemesReload(): void {
-		this.clearReloadTimer();
-		const GLib = getHostGI('GLib', '2.0');
-		if (GLib && typeof GLib.timeout_add === 'function') {
-			this.reloadTimerIsGlib = true;
-			this.reloadTimerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT_IDLE ?? 200, 150, () => {
-				this.reloadTimerId = null;
-				this.reloadTimerIsGlib = false;
-				if (!this.disposed) {
-					void this.reloadCustomThemes(true).catch((err) => {
-						this.onWarn(`Custom theme reload failed: ${err}`);
-					});
-				}
-				return GLib.SOURCE_REMOVE ?? false;
-			});
-			return;
-		}
-
-		this.reloadTimerIsGlib = false;
-		this.reloadTimerId = setTimeout(() => {
-			this.reloadTimerId = null;
-			if (!this.disposed) {
-				void this.reloadCustomThemes(true).catch((err) => {
-					this.onWarn(`Custom theme reload failed: ${err}`);
-				});
-			}
-		}, 150);
-	}
-
 	private watchThemesDir(createIfMissing: boolean): void {
 		if (this.dirMonitorCleanup || this.disposed) return;
-		const Gio = getHostGI('Gio', '2.0');
-		const GLib = getHostGI('GLib', '2.0');
-		if (!Gio?.File) return;
 
 		const cleanups: Array<() => void> = [];
 		const watchDir = (dirPath: string, ensure: boolean) => {
-			try {
-				if (ensure && GLib?.mkdir_with_parents) {
-					GLib.mkdir_with_parents(dirPath, 0o755);
+			const dispose = watchHostPath(
+				dirPath,
+				() => {
+					if (!this.disposed) {
+						void this.reloadCustomThemes(true).catch((err) => {
+							this.onWarn(`Custom theme reload failed: ${err}`);
+						});
+					}
+				},
+				{
+					kind: 'dir',
+					debounceMs: 150,
+					createDir: ensure,
+					filter: (ev) =>
+						Boolean(
+							(ev.basename && (ev.basename.endsWith('.css') || ev.basename === 'theme.json')) ||
+								(ev.otherBasename &&
+									(ev.otherBasename.endsWith('.css') || ev.otherBasename === 'theme.json'))
+						)
 				}
-				const dir = Gio.File.new_for_path(dirPath);
-				if (!dir.query_exists(null)) return;
-
-				const monitor = dir.monitor_directory(Gio.FileMonitorFlags.NONE, null);
-				const sigId = monitor.connect(
-					'changed',
-					(_mon: any, file: any, otherFile: any, eventType: number) => {
-						if (
-							eventType !== Gio.FileMonitorEvent.CHANGES_DONE_HINT &&
-							eventType !== Gio.FileMonitorEvent.CREATED &&
-							eventType !== Gio.FileMonitorEvent.DELETED &&
-							eventType !== Gio.FileMonitorEvent.RENAMED &&
-							eventType !== Gio.FileMonitorEvent.MOVED_IN &&
-							eventType !== Gio.FileMonitorEvent.MOVED_OUT &&
-							eventType !== Gio.FileMonitorEvent.CHANGED
-						) {
-							return;
-						}
-						const f1 = String(file?.get_basename?.() ?? '');
-						const f2 = String(otherFile?.get_basename?.() ?? '');
-						if (
-							(f1 && (f1.endsWith('.css') || f1 === 'theme.json')) ||
-							(f2 && (f2.endsWith('.css') || f2 === 'theme.json'))
-						) {
-							this.scheduleCustomThemesReload();
-						}
-					}
-				);
-
-				cleanups.push(() => {
-					try {
-						monitor.disconnect(sigId);
-						monitor.cancel();
-					} catch {
-						// Ignore
-					}
-				});
-			} catch {
-				// Directory monitoring is optional
-			}
+			);
+			if (dispose) cleanups.push(dispose);
 		};
 
 		watchDir(this.themesDir, createIfMissing);
@@ -1726,46 +1654,6 @@ export class HostThemeManager {
 		};
 	}
 
-	private clearStateReloadTimer(): void {
-		if (this.stateReloadTimerId === null) return;
-		if (this.stateReloadTimerIsGlib) {
-			try {
-				getHostGI('GLib', '2.0')?.Source?.remove?.(this.stateReloadTimerId);
-			} catch {
-				// Ignore
-			}
-		} else {
-			clearTimeout(this.stateReloadTimerId as ReturnType<typeof setTimeout>);
-		}
-		this.stateReloadTimerId = null;
-		this.stateReloadTimerIsGlib = false;
-	}
-
-	private scheduleStateReload(): void {
-		if (this.disposed || this.persistingState || Date.now() - this.lastSelfWriteMs < 500) return;
-		this.clearStateReloadTimer();
-		const GLib = getHostGI('GLib', '2.0');
-		if (GLib && typeof GLib.timeout_add === 'function') {
-			this.stateReloadTimerIsGlib = true;
-			this.stateReloadTimerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT_IDLE ?? 200, 160, () => {
-				this.stateReloadTimerId = null;
-				this.stateReloadTimerIsGlib = false;
-				if (!this.disposed) {
-					void this.reloadPersistedState().catch(() => {});
-				}
-				return GLib.SOURCE_REMOVE ?? false;
-			});
-			return;
-		}
-		this.stateReloadTimerIsGlib = false;
-		this.stateReloadTimerId = setTimeout(() => {
-			this.stateReloadTimerId = null;
-			if (!this.disposed) {
-				void this.reloadPersistedState().catch(() => {});
-			}
-		}, 160);
-	}
-
 	private async reloadPersistedState(): Promise<void> {
 		if (this.disposed || this.persistingState || Date.now() - this.lastSelfWriteMs < 500) return;
 		const rawSaved = readJsonFileSync<Record<string, any>>(this.statePath);
@@ -1818,48 +1706,30 @@ export class HostThemeManager {
 
 	private watchStateFile(): void {
 		if (this.stateMonitorCleanup || this.disposed || !this.statePath) return;
-		const Gio = getHostGI('Gio', '2.0');
-		if (!Gio?.File) return;
 		const lastSlash = this.statePath.lastIndexOf('/');
 		if (lastSlash <= 0) return;
 		const dirPath = this.statePath.slice(0, lastSlash);
 		const targetBase = this.statePath.slice(lastSlash + 1);
 		if (!dirPath || !targetBase) return;
 
-		try {
-			const dir = Gio.File.new_for_path(dirPath);
-			if (!dir.query_exists(null)) return;
-			const monitor = dir.monitor_directory(Gio.FileMonitorFlags.NONE, null);
-			const sigId = monitor.connect(
-				'changed',
-				(_mon: any, file: any, otherFile: any, eventType: number) => {
-					if (
-						eventType !== Gio.FileMonitorEvent.CHANGES_DONE_HINT &&
-						eventType !== Gio.FileMonitorEvent.CREATED &&
-						eventType !== Gio.FileMonitorEvent.MOVED_IN &&
-						eventType !== Gio.FileMonitorEvent.RENAMED &&
-						eventType !== Gio.FileMonitorEvent.CHANGED
-					) {
-						return;
-					}
-					const f1 = String(file?.get_basename?.() ?? '');
-					const f2 = String(otherFile?.get_basename?.() ?? '');
-					if (f1 === targetBase || f2 === targetBase) {
-						this.scheduleStateReload();
-					}
+		this.stateMonitorCleanup = watchHostPath(
+			dirPath,
+			() => {
+				if (!this.disposed) {
+					void this.reloadPersistedState().catch(() => {});
 				}
-			);
-			this.stateMonitorCleanup = () => {
-				try {
-					monitor.disconnect(sigId);
-					monitor.cancel();
-				} catch {
-					// Ignore
-				}
-			};
-		} catch {
-			// Optional cross-process state sync
-		}
+			},
+			{
+				kind: 'dir',
+				debounceMs: 160,
+				events: ['changes-done', 'created', 'moved-in', 'renamed', 'changed'],
+				filter: (ev) =>
+					!this.disposed &&
+					!this.persistingState &&
+					Date.now() - this.lastSelfWriteMs >= 500 &&
+					(ev.basename === targetBase || ev.otherBasename === targetBase)
+			}
+		);
 	}
 
 	private bindBusListeners(): void {
