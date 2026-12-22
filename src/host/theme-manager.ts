@@ -49,11 +49,8 @@ import {
 	deriveTokensFromPatch,
 	extractPatchFromImageAsync
 } from './theme-palette.ts';
-import {
-	getUserStateDir,
-	writeTextFileAsync,
-	readJsonFileSync
-} from './theme-io.ts';
+import { getUserStateDir, readJsonFileSync } from './env.ts';
+import { writeTextFileAsync } from './native.ts';
 import {
 	type InternalStyleMeta,
 	SAFE_STYLE_ID_RE,

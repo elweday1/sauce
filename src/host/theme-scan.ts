@@ -13,10 +13,7 @@ import {
 	hexToRgba,
 	pickReadableOnColor
 } from './theme-palette.ts';
-import {
-	getUserCacheDir,
-	readJsonFileSync
-} from './theme-io.ts';
+import { getUserCacheDir, readJsonFileSync } from './env.ts';
 
 export interface InternalStyleMeta {
 	readonly id: string;

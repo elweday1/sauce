@@ -33,7 +33,6 @@ export type PillPopoverPosition = 'top' | 'bottom' | 'left' | 'right';
 export { default as PillPopover } from './components/PillPopover.svelte';
 export { default as PopoverHeader } from './components/PopoverHeader.svelte';
 export { default as PresentationScope } from './components/PresentationScope.svelte';
-export { default as RadialGauge } from './components/RadialGauge.svelte';
 export { default as SegmentedControl } from './components/SegmentedControl.svelte';
 export { default as SelectBox } from './components/SelectBox.svelte';
 export { default as ComboBox } from './components/SelectBox.svelte';
@@ -68,13 +67,6 @@ export {
 	type RetainedValueStore,
 	type RetainedListStore
 } from './lib/bus-state.svelte.ts';
-
-export {
-	createWorkerStateMirror,
-	type WorkerMirrorBridge,
-	type WorkerStateMirror,
-	type WorkerStateMirrorOptions
-} from './lib/worker-mirror.svelte.ts';
 
 export {
 	createHardwareBusClient,

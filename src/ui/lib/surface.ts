@@ -72,27 +72,6 @@ export interface SurfaceRect {
 	height: number;
 }
 
-export interface LayerSurfaceGeometry {
-	isLayer: boolean;
-	width: number;
-	height: number;
-	anchors?: {
-		top: boolean;
-		bottom: boolean;
-		left: boolean;
-		right: boolean;
-	};
-	margins?: {
-		top: number;
-		bottom: number;
-		left: number;
-		right: number;
-	};
-}
-
-/**
- * Sets or clears a popover's pointing-to rectangle in parent coordinates.
- */
 export function setPopoverPointingTo(popover: any, rect: SurfaceRect | null): void {
 	if (!popover || typeof popover.set_pointing_to !== 'function') return;
 	try {
@@ -115,33 +94,6 @@ export function setPopoverPointingTo(popover: any, rect: SurfaceRect | null): vo
 	}
 }
 
-export interface AnchorXdgPopoverOptions {
-	/** Optional override parent (e.g. parent `Gtk.Popover` for nested menus or host window). */
-	preferredParent?: any;
-	/** Optional horizontal offset passed to `popover.set_offset(offsetX, offsetY)`. */
-	offsetX?: number;
-	/** Optional vertical offset passed to `popover.set_offset(offsetX, offsetY)`. */
-	offsetY?: number;
-}
-
-/**
- * Resolves the top-level root surface/window for `anchorWidget` so standalone
- * `Gtk.Popover`s can be parented away from `Gtk.Box` containers without shifting buttons.
- */
-export function resolveXdgPopoverParent(anchorWidget: any, popover?: any): any | null {
-	try {
-		const root = anchorWidget?.get_root?.();
-		if (root && root !== popover) return root;
-	} catch {
-		// ignore
-	}
-	return null;
-}
-
-/**
- * Returns true if `widget`'s owning `GtkNative` (or `widget` itself) has a live `GdkSurface`,
- * or if surface introspection methods are absent (e.g. non-GTK mock widgets in unit tests).
- */
 export function hasLiveNativeSurface(widget: any): boolean {
 	if (!widget || widget.in_destruction?.()) return false;
 	try {
@@ -181,73 +133,6 @@ export function canUnparentPopover(popover: any): boolean {
 /**
  * Reparents a standalone `Gtk.Popover` (never a `Gtk.MenuButton`-owned popover) onto the
  * resolved top-level parent and sets `pointing-to` bounds against `anchorWidget`.
- */
-export function anchorXdgPopover(
-	popover: any,
-	anchorWidget: any,
-	opts: AnchorXdgPopoverOptions = {}
-): boolean {
-	if (!popover || popover.in_destruction?.()) return false;
-	try {
-		const Gtk = getGI('Gtk', '4.0');
-		const currentParent = popover.get_parent?.() ?? null;
-		if (Gtk?.MenuButton && currentParent instanceof Gtk.MenuButton) {
-			return false;
-		}
-
-		const targetParent =
-			(opts.preferredParent && opts.preferredParent !== popover ? opts.preferredParent : null) ??
-			resolveXdgPopoverParent(anchorWidget, popover) ??
-			currentParent;
-
-		if (targetParent && typeof popover.set_parent === 'function' && currentParent !== targetParent) {
-			if (typeof targetParent.get_realized === 'function' && targetParent.get_realized() && !hasLiveNativeSurface(targetParent)) {
-				return false;
-			}
-			if (popover.get_visible?.()) popover.popdown?.();
-			if (currentParent) {
-				if (!canUnparentPopover(popover)) return false;
-				popover.unparent?.();
-			}
-			popover.set_parent(targetParent);
-		}
-
-		const parent = popover.get_parent?.();
-		if (
-			anchorWidget &&
-			parent &&
-			parent !== anchorWidget &&
-			typeof anchorWidget.compute_bounds === 'function'
-		) {
-			const res = anchorWidget.compute_bounds(parent);
-			const ok = Array.isArray(res) ? Boolean(res[0]) : false;
-			const rect = Array.isArray(res) ? res[1] : null;
-			if (ok && rect) {
-				setPopoverPointingTo(popover, {
-					x: Number(rect.get_x?.() ?? rect.origin?.x ?? 0),
-					y: Number(rect.get_y?.() ?? rect.origin?.y ?? 0),
-					width: Math.max(1, Number(rect.get_width?.() ?? rect.size?.width ?? 1)),
-					height: Math.max(1, Number(rect.get_height?.() ?? rect.size?.height ?? 1))
-				});
-			}
-		} else if (!parent || parent === anchorWidget) {
-			setPopoverPointingTo(popover, null);
-		}
-
-		if (
-			typeof popover.set_offset === 'function' &&
-			(opts.offsetX !== undefined || opts.offsetY !== undefined)
-		) {
-			popover.set_offset(Math.round(opts.offsetX ?? 0), Math.round(opts.offsetY ?? 0));
-		}
-		return true;
-	} catch {
-		return false;
-	}
-}
-
-/**
- * Measures a widget's natural preferred `(width, height)` before showing or positioning.
  */
 export function measureWidgetSize(
 	widget: any,
@@ -343,49 +228,6 @@ export function getSurfaceMonitorWorkarea(win?: any): {
 
 /**
  * Reads layer-shell anchor/margin configuration and allocated dimensions for a surface window.
- */
-export function getLayerSurfaceGeometry(win: any): LayerSurfaceGeometry | null {
-	if (!win) return null;
-	try {
-		const LS = getGI('Gtk4LayerShell', '1.0');
-		const width = Math.max(0, Number(win.get_width?.() ?? 0));
-		const height = Math.max(0, Number(win.get_height?.() ?? 0));
-
-		if (!LS?.is_layer_window?.(win)) {
-			return { isLayer: false, width, height };
-		}
-
-		return {
-			isLayer: true,
-			width,
-			height,
-			anchors: {
-				top: Boolean(LS.get_anchor(win, LS.Edge.TOP)),
-				bottom: Boolean(LS.get_anchor(win, LS.Edge.BOTTOM)),
-				left: Boolean(LS.get_anchor(win, LS.Edge.LEFT)),
-				right: Boolean(LS.get_anchor(win, LS.Edge.RIGHT))
-			},
-			margins: {
-				top: Number(LS.get_margin(win, LS.Edge.TOP) ?? 0),
-				bottom: Number(LS.get_margin(win, LS.Edge.BOTTOM) ?? 0),
-				left: Number(LS.get_margin(win, LS.Edge.LEFT) ?? 0),
-				right: Number(LS.get_margin(win, LS.Edge.RIGHT) ?? 0)
-			}
-		};
-	} catch {
-		return null;
-	}
-}
-
-/**
- * Requests a clean exit for the active UI application instance.
- */
-export function quitApp(): void {
-	getApp<any>()?.quit?.();
-}
-
-/**
- * Sets or clears a named pointer cursor on a widget without exposing `Gdk.Cursor`.
  */
 export function setWidgetCursor(widget: any, cursorName: string | null): void {
 	const target = widget?.get_native ? widget : null;

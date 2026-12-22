@@ -169,6 +169,31 @@ export function getUserCacheDir(): string {
 	return getEnv('XDG_CACHE_HOME') ?? `${getHomeDir()}/.cache`;
 }
 
+/** Returns the XDG user state directory (`$XDG_STATE_HOME` or `~/.local/state`). */
+export function getUserStateDir(): string {
+	const GLib = getHostGI('GLib', '2.0');
+	if (GLib && typeof GLib.get_user_state_dir === 'function') {
+		try {
+			const dir = GLib.get_user_state_dir();
+			if (dir) return String(dir);
+		} catch {
+			// Fall through
+		}
+	}
+	return getEnv('XDG_STATE_HOME') ?? `${getHomeDir()}/.local/state`;
+}
+
+/** Reads and parses a UTF-8 JSON file synchronously, returning `null` on missing or invalid JSON. */
+export function readJsonFileSync<T>(filePath: string): T | null {
+	const text = readTextFileSync(filePath);
+	if (!text) return null;
+	try {
+		return JSON.parse(text) as T;
+	} catch {
+		return null;
+	}
+}
+
 /**
  * Returns the XDG user runtime directory (`GLib.get_user_runtime_dir()` or `$XDG_RUNTIME_DIR`).
  */

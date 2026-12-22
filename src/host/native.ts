@@ -261,108 +261,6 @@ export function computeBackoffMs(
  * Writes a complete `Uint8Array` asynchronously to a `Gio.OutputStream` without
  * blocking the GTK4 main loop, looping cleanly over partial writes.
  */
-export function writeBytesAsync(
-	outputStream: any,
-	data: Uint8Array,
-	cancellable: any = null,
-	priority?: number
-): Promise<void> {
-	const GLib = getGI('GLib', '2.0');
-	if (!outputStream || !GLib?.Bytes) {
-		return Promise.reject(new Error('Gio.OutputStream or GLib.Bytes unavailable'));
-	}
-	if (data.byteLength === 0) return Promise.resolve();
-
-	const prio = priority ?? GLib.PRIORITY_DEFAULT ?? 0;
-
-	return new Promise<void>((resolve, reject) => {
-		let offset = 0;
-
-		const step = () => {
-			if (cancellable?.is_cancelled?.()) {
-				reject(new Error('Write cancelled'));
-				return;
-			}
-			const slice = offset === 0 ? data : data.subarray(offset);
-			const gbytes = new GLib.Bytes(slice);
-
-			try {
-				if (typeof outputStream.write_bytes_async === 'function') {
-					outputStream.write_bytes_async(gbytes, prio, cancellable, (stream: any, res: any) => {
-						try {
-							const written = Number(stream.write_bytes_finish(res));
-							if (!Number.isFinite(written) || written <= 0) {
-								reject(new Error('Zero-byte write to output stream'));
-								return;
-							}
-							offset += written;
-							if (offset >= data.byteLength) {
-								resolve();
-							} else {
-								step();
-							}
-						} catch (err) {
-							reject(err);
-						}
-					});
-				} else if (typeof outputStream.write_all_async === 'function') {
-					outputStream.write_all_async(slice, prio, cancellable, (stream: any, res: any) => {
-						try {
-							stream.write_all_finish(res);
-							resolve();
-						} catch (err) {
-							reject(err);
-						}
-					});
-				} else {
-					reject(new Error('Output stream lacks async write method'));
-				}
-			} catch (err) {
-				reject(err);
-			}
-		};
-
-		step();
-	});
-}
-
-/**
- * @deprecated Use `#sys/socket` instead (retained for legacy M4 callers).
- * Writes a single UTF-8 line asynchronously to a `Gio.OutputStream` and flushes it
- * asynchronously (zero blocking I/O on the GTK4 main loop).
- */
-export async function writeSocketLineAsync(
-	outputStream: any,
-	line: string,
-	cancellable: any = null
-): Promise<void> {
-	const payload = line.endsWith('\n') ? line : `${line}\n`;
-	const bytes = new TextEncoder().encode(payload);
-	await writeBytesAsync(outputStream, bytes, cancellable);
-
-	if (typeof outputStream.flush_async === 'function') {
-		const GLib = getGI('GLib', '2.0');
-		await new Promise<void>((resolve) => {
-			try {
-				outputStream.flush_async(
-					GLib?.PRIORITY_DEFAULT ?? 0,
-					cancellable,
-					(stream: any, res: any) => {
-						try {
-							stream.flush_finish(res);
-						} catch {
-							// ignore flush errors on closing sockets
-						}
-						resolve();
-					}
-				);
-			} catch {
-				resolve();
-			}
-		});
-	}
-}
-
 /**
  * Safely terminates a `Gio.Subprocess`: sends graceful `SIGTERM` (15) first, then
  * escalates to `force_exit()` after `graceMs` if the process has not exited.
@@ -921,31 +819,26 @@ export function listDirectoryNames(dirPath: string): string[] {
 export async function writeTextFileAsync(
 	filePath: string,
 	content: string,
-	cancellable: any = null
+	optionsOrCancellable: { private?: boolean; cancellable?: any } | any = null
 ): Promise<boolean> {
+	const isOpts =
+		optionsOrCancellable !== null &&
+		typeof optionsOrCancellable === 'object' &&
+		('private' in optionsOrCancellable || 'cancellable' in optionsOrCancellable);
+	const isPrivate = isOpts ? Boolean(optionsOrCancellable.private) : false;
+	const cancellable = isOpts ? (optionsOrCancellable.cancellable ?? null) : optionsOrCancellable;
 	const { signal, dispose } = bridgeLegacyCancellable(cancellable);
 	try {
-		await sysWriteText(filePath, content, { atomic: false, signal });
+		await sysWriteText(filePath, content, {
+			atomic: isOpts,
+			mode: isPrivate ? 0o600 : undefined,
+			signal
+		});
 		return true;
 	} catch {
 		return false;
 	} finally {
 		dispose();
-	}
-}
-
-/**
- * @deprecated Prefer timer cleanup functions returned by `setTimeout` / `#sys/desktop` (retained for legacy M4 callers).
- * Safely removes a GLib main-loop source ID if non-null.
- */
-export function removeGlibSource(id: number | null): void {
-	if (id === null) return;
-	const GLib = getGI('GLib', '2.0');
-	try {
-		if (GLib?.Source?.remove) GLib.Source.remove(id);
-		else GLib?.source_remove?.(id);
-	} catch {
-		// ignore
 	}
 }
 
