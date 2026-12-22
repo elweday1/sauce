@@ -1089,7 +1089,7 @@
 				<popover
 					type="context"
 					class="shell-popover tab-corner-popover blur-r-card"
-					autohide={true}
+					autohide={false}
 					has-arrow={false}
 					position={cfg.edge === 'bottom' ? 'top' : 'bottom'}
 					onclosed={() => {

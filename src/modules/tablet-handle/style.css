@@ -1,26 +1,32 @@
 /* Tablet Window Handle (src/modules/tablet-handle/style.css)
- * Minimal iPadOS-inspired `• • •` micro-capsule inside an invisible generous touch hitbox,
- * opening a frosted Liquid Glass quick-action sheet on tap.
+ * Minimal iPadOS-inspired `• • •` micro-capsule inside a generous transparent touch button
+ * that morphs cleanly in-place into a frosted Liquid Glass quick-action bar on tap.
  */
 
 window.shell-container-chrome.tablet-handle-window {
 	background-color: transparent;
 }
 
-.tablet-handle-hitbox {
+button.tablet-handle-hitbox {
+	min-width: 64px;
+	min-height: 24px;
+	padding: 0;
+	border: none;
 	background-color: transparent;
+	background-image: none;
+	box-shadow: none;
 }
 
 .tablet-handle-surface {
 	padding: 4px 10px;
 	border-radius: var(--shell-radius-pill);
-	background-color: rgba(20, 22, 28, 0.34);
+	background-color: rgba(20, 22, 28, 0.36);
 	background-image: var(--shell-glass-sheen);
 	border: 1px solid rgba(255, 255, 255, 0.14);
 	box-shadow:
 		inset 0 1px 0 rgba(255, 255, 255, 0.12),
 		0 2px 8px rgba(0, 0, 0, 0.22);
-	opacity: 0.62;
+	opacity: 0.68;
 	transition:
 		opacity var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
 		background-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
@@ -29,13 +35,12 @@ window.shell-container-chrome.tablet-handle-window {
 }
 
 .tablet-handle-surface.focused {
-	opacity: 0.84;
-	background-color: rgba(20, 22, 28, 0.48);
+	opacity: 0.88;
+	background-color: rgba(20, 22, 28, 0.52);
 	border-color: rgba(255, 255, 255, 0.18);
 }
 
-.tablet-handle-hitbox:hover .tablet-handle-surface,
-.tablet-handle-surface.open,
+button.tablet-handle-hitbox:hover .tablet-handle-surface,
 .tablet-handle-surface.dragging {
 	opacity: 1;
 	padding: 5px 12px;
@@ -49,13 +54,12 @@ window.shell-container-chrome.tablet-handle-window {
 
 .tablet-handle-dot {
 	border-radius: var(--shell-radius-pill);
-	background-color: rgba(255, 255, 255, 0.72);
+	background-color: rgba(255, 255, 255, 0.74);
 	transition: background-color var(--shell-dur-fast) ease;
 }
 
 .tablet-handle-surface.focused .tablet-handle-dot,
-.tablet-handle-hitbox:hover .tablet-handle-dot,
-.tablet-handle-surface.open .tablet-handle-dot {
+button.tablet-handle-hitbox:hover .tablet-handle-dot {
 	background-color: var(--shell-fg);
 }
 
@@ -63,10 +67,8 @@ window.shell-container-chrome.tablet-handle-window {
 	background-color: var(--shell-secondary);
 }
 
-/* Frosted Liquid Glass Action Sheet */
-popover.shell-popover.tablet-handle-popover > contents,
-popover.shell-popover.tablet-handle-popover.background > contents {
-	margin: 6px;
+/* In-place Morphed Frosted Liquid Glass Action Bar */
+.tablet-action-sheet {
 	padding: 6px 8px;
 	border-radius: 16px;
 	background-color: color-mix(in srgb, var(--shell-surface-solid) 86%, transparent);
@@ -74,7 +76,7 @@ popover.shell-popover.tablet-handle-popover.background > contents {
 	border: 1px solid rgba(255, 255, 255, 0.16);
 	box-shadow:
 		inset 0 1px 0 rgba(255, 255, 255, 0.14),
-		0 12px 32px rgba(0, 0, 0, 0.42);
+		0 10px 28px rgba(0, 0, 0, 0.38);
 	color: var(--shell-fg);
 }
 
@@ -86,9 +88,9 @@ popover.shell-popover.tablet-handle-popover.background > contents {
 }
 
 button.tablet-sheet-btn {
-	min-width: 48px;
+	min-width: 46px;
 	min-height: 46px;
-	padding: 4px 6px;
+	padding: 4px 5px;
 	border: 1px solid transparent;
 	border-radius: 11px;
 	background-color: transparent;
@@ -134,7 +136,8 @@ button.tablet-sheet-btn.active .tablet-sheet-label {
 	color: inherit;
 }
 
-window.shell-container-chrome.chrome-in-overview .tablet-handle-surface {
+window.shell-container-chrome.chrome-in-overview .tablet-handle-surface,
+window.shell-container-chrome.chrome-in-overview .tablet-action-sheet {
 	opacity: 0.12;
 }
 
