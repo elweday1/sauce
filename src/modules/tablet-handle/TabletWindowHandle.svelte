@@ -1,11 +1,15 @@
 <script lang="ts">
 	import {
+		clearGskSnapshotFunc,
 		ContainerChrome,
+		gskFillRoundedRect,
 		MatIcon,
+		setGskSnapshotFunc,
 		type ContainerChromeHandle,
 		type WmBusClient
 	} from '#ui';
 	import { dragGesture } from '#ui/gestures';
+	import { setup } from '#ui/surface';
 	import {
 		findAdjacentWorkspaceId,
 		type TabletHandleConfig,
@@ -26,7 +30,9 @@
 	} = $props();
 
 	let chromeHandle: ContainerChromeHandle | null = null;
+	let pillCanvas: any = null;
 	let expanded = $state(false);
+	let hovered = $state(false);
 	let dragging = $state(false);
 	let suppressNextClick = false;
 	let collapseTimer: ReturnType<typeof setTimeout> | null = null;
@@ -40,6 +46,50 @@
 	const prevWsId = $derived(findAdjacentWorkspaceId(workspaces, win, -1));
 	const nextWsId = $derived(findAdjacentWorkspaceId(workspaces, win, 1));
 	const hasWorkspaceActions = $derived(prevWsId !== null || nextWsId !== null);
+
+	// Subpixel-exact GPU vector iPadOS-style grab pill (zero CSS rounding or wl_region staircase).
+	const attachPillCanvas = setup((widget: any) => {
+		pillCanvas = widget;
+		setGskSnapshotFunc(widget, (_w: any, snapshot: any, w: number, h: number) => {
+			if (!snapshot || w <= 0 || h <= 0) return;
+			const isFoc = Boolean(win.focused);
+			const isHov = hovered;
+			const isDrag = dragging;
+
+			const barW = isHov || isDrag ? 40 : 34;
+			const barH = isHov || isDrag ? 4.5 : 4;
+			const haloPadX = 2;
+			const haloPadY = 1.5;
+
+			const haloW = barW + haloPadX * 2;
+			const haloH = barH + haloPadY * 2;
+			const haloX = (w - haloW) * 0.5;
+			const haloY = (h - haloH) * 0.5;
+			const haloAlpha = isDrag ? 0.48 : isHov ? 0.42 : isFoc ? 0.34 : 0.22;
+			gskFillRoundedRect(snapshot, haloX, haloY, haloW, haloH, haloH * 0.5, [0.04, 0.05, 0.08], haloAlpha);
+
+			const barX = (w - barW) * 0.5;
+			const barY = (h - barH) * 0.5;
+			const barRgb: [number, number, number] = isDrag ? [0.73, 0.82, 0.90] : [1, 1, 1];
+			const barAlpha = isDrag ? 1.0 : isHov ? 0.96 : isFoc ? 0.84 : 0.52;
+			gskFillRoundedRect(snapshot, barX, barY, barW, barH, barH * 0.5, barRgb, barAlpha);
+		});
+		return () => {
+			clearGskSnapshotFunc(widget);
+			if (pillCanvas === widget) pillCanvas = null;
+		};
+	});
+
+	$effect(() => {
+		void win.focused;
+		void hovered;
+		void dragging;
+		try {
+			pillCanvas?.queue_draw?.();
+		} catch {
+			// ignore headless
+		}
+	});
 
 	function cancelCollapseTimer(): void {
 		if (collapseTimer !== null) {
@@ -66,7 +116,6 @@
 		void fn();
 	}
 
-	// Automatically collapse when the window loses focus.
 	$effect(() => {
 		if (!win.focused && expanded) {
 			collapse();
@@ -116,7 +165,7 @@
 	margin={4}
 	exclusive={0}
 	zOrder={30}
-	class="tablet-handle-window"
+	class={expanded ? 'tablet-handle-window' : 'tablet-handle-window no-blur'}
 >
 	{#snippet children(chrome)}
 		{bindChrome(chrome)}
@@ -133,7 +182,7 @@
 			>
 				<button
 					class="tablet-sheet-btn grip"
-					width-request={40}
+					width-request={44}
 					height-request={46}
 					focusable={false}
 					cursor="grab"
@@ -286,36 +335,31 @@
 			<button
 				class="tablet-handle-hitbox"
 				width-request={64}
-				height-request={24}
+				height-request={22}
 				halign="center"
 				valign="center"
 				focusable={false}
 				cursor="grab"
 				tooltip="Drag to move window · Tap for quick actions"
 				aria-label={`Window controls for ${winLabel}`}
+				onpointerenter={() => {
+					hovered = true;
+				}}
+				onpointerleave={() => {
+					hovered = false;
+				}}
 				onclick={handlePillClick}
 				{@attach handleDragAttach}
 			>
-				<box
-					class={[
-						'tablet-handle-surface',
-						'blur-target',
-						'blur-r-pill',
-						{
-							focused: Boolean(win.focused),
-							dragging
-						}
-					]}
-					orientation="horizontal"
-					spacing={4}
+				<gsk-canvas
+					class="tablet-handle-canvas"
+					width-request={56}
+					height-request={18}
 					halign="center"
 					valign="center"
 					can-target={false}
-				>
-					<box class="tablet-handle-dot" width-request={4} height-request={4} valign="center" />
-					<box class="tablet-handle-dot" width-request={4} height-request={4} valign="center" />
-					<box class="tablet-handle-dot" width-request={4} height-request={4} valign="center" />
-				</box>
+					{@attach attachPillCanvas}
+				/>
 			</button>
 		{/if}
 	{/snippet}
