@@ -6,69 +6,21 @@
  * Zero GTK/GI/host/cross-module imports.
  */
 
+import {
+	detectBrowserFamily,
+	extractMprisBusPid,
+	isGenericBrowserIdentity,
+	normalizeAppId
+} from '#sys/app-identity';
 import type { AudioStreamInfo, MediaContract, MediaPlayerInfo } from './deps.types.ts';
+
+export { extractMprisBusPid, isGenericBrowserIdentity };
 
 const GENERIC_MEDIA_RE =
 	/^(?:playback|audio\s*stream|audiostream|audio\s*callback|output|audio|sound)$/i;
 
-const GENERIC_BROWSER_IDENTITY_SET = new Set([
-	'helium',
-	'chromium',
-	'chrome',
-	'google chrome',
-	'google-chrome',
-	'firefox',
-	'mozilla firefox',
-	'zen',
-	'zen browser',
-	'brave',
-	'brave browser',
-	'vivaldi',
-	'microsoft edge',
-	'edge',
-	'opera',
-	'librewolf',
-	'floorp',
-	'waterfox',
-	'thorium',
-	'epiphany',
-	'gnome web',
-	'web',
-	'qutebrowser',
-	'falkon',
-	'midori',
-	'electron',
-	'plasma browser integration',
-	'browser',
-	'media player'
-]);
-
-const CHROMIUM_FAMILY_TOKENS = [
-	'helium',
-	'chromium',
-	'google-chrome',
-	'chrome',
-	'brave',
-	'vivaldi',
-	'msedge',
-	'edge',
-	'opera',
-	'thorium',
-	'ungoogled-chromium',
-	'arc'
-] as const;
-
-const GECKO_FAMILY_TOKENS = [
-	'firefox',
-	'mozilla',
-	'librewolf',
-	'floorp',
-	'waterfox',
-	'zen'
-] as const;
-
 function normalizeIdent(raw: string | null | undefined): string {
-	const clean = (raw ?? '').trim().toLowerCase().replace(/\.desktop$/i, '');
+	const clean = normalizeAppId(raw);
 	if (!clean) return '';
 	if (clean.startsWith('/')) {
 		return clean.split('/').pop() ?? '';
@@ -101,34 +53,6 @@ function extractMprisBusBase(busName: string | undefined): string {
 	const tail = busName.startsWith(prefix) ? busName.slice(prefix.length) : busName;
 	const instIdx = tail.indexOf('.instance');
 	return (instIdx >= 0 ? tail.slice(0, instIdx) : tail).trim().toLowerCase();
-}
-
-export function extractMprisBusPid(busName: string | undefined): number | null {
-	if (!busName) return null;
-	const m = /\.instance_?(\d+)$/i.exec(busName.trim());
-	if (!m) return null;
-	const pid = Number.parseInt(m[1], 10);
-	return Number.isInteger(pid) && pid > 0 ? pid : null;
-}
-
-function detectBrowserFamily(tokens: readonly string[]): 'chromium' | 'gecko' | null {
-	for (const tok of tokens) {
-		if (
-			CHROMIUM_FAMILY_TOKENS.some(
-				(k) => tok === k || tok === compactAlnum(k) || tok.startsWith(`${k}-`)
-			)
-		) {
-			return 'chromium';
-		}
-		if (
-			GECKO_FAMILY_TOKENS.some(
-				(k) => tok === k || tok === compactAlnum(k) || tok.startsWith(`${k}-`)
-			)
-		) {
-			return 'gecko';
-		}
-	}
-	return null;
 }
 
 export function isGenericMediaName(mediaName: string | undefined, appName: string): boolean {
@@ -281,15 +205,6 @@ export function resolveSoleActiveStreamId(
 		activeId = st.id;
 	}
 	return activeId;
-}
-
-export function isGenericBrowserIdentity(name: string | null | undefined): boolean {
-	const norm = normalizeIdent(name);
-	if (!norm) return false;
-	return (
-		GENERIC_BROWSER_IDENTITY_SET.has(norm) ||
-		GENERIC_BROWSER_IDENTITY_SET.has(norm.replace(/[-_]+/g, ' '))
-	);
 }
 
 export function isBrowserApp(app: {

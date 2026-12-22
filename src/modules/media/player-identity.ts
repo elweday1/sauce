@@ -7,6 +7,21 @@
  * by correlating MPRIS metadata with live compositor window state.
  */
 
+import {
+	BROWSER_FAMILY_TOKEN_RE,
+	extractMprisBusPid as extractPidFromBusName,
+	extractPwaHost as hostFromPwaAppId,
+	hostMatchesDomain,
+	isGenericBrowserIdentity,
+	matchKnownMediaHost as matchMediaHost,
+	matchKnownSite,
+	matchKnownTitleSite,
+	normalizeAppId,
+	stripBrowserTitleSuffix
+} from '#sys/app-identity';
+
+export { extractPidFromBusName, hostFromPwaAppId, isGenericBrowserIdentity, matchMediaHost };
+
 export interface WmWindowLite {
 	readonly id?: string | number;
 	readonly title?: string;
@@ -50,85 +65,6 @@ export interface ResolvedPlayerIdentity {
 	readonly fromMediaHint: boolean;
 }
 
-const GENERIC_BROWSER_NAMES = new Set([
-	'helium',
-	'chromium',
-	'chrome',
-	'google chrome',
-	'google-chrome',
-	'firefox',
-	'mozilla firefox',
-	'zen',
-	'zen browser',
-	'brave',
-	'brave browser',
-	'vivaldi',
-	'microsoft edge',
-	'edge',
-	'opera',
-	'librewolf',
-	'floorp',
-	'waterfox',
-	'thorium',
-	'epiphany',
-	'gnome web',
-	'web',
-	'qutebrowser',
-	'falkon',
-	'midori',
-	'electron',
-	'plasma browser integration',
-	'browser',
-	'media player'
-]);
-
-const BROWSER_TOKEN_RE =
-	/(?:^|[._-])(chromium|chrome|firefox|helium|brave|vivaldi|edge|opera|zen|librewolf|floorp|waterfox|thorium|plasma-browser-integration|electron)(?:$|[._-])/i;
-
-const KNOWN_HOST_RULES: ReadonlyArray<readonly [string, string]> = [
-	['music.youtube.com', 'YouTube Music'],
-	['youtube.com', 'YouTube'],
-	['youtu.be', 'YouTube'],
-	['youtube-nocookie.com', 'YouTube'],
-	['open.spotify.com', 'Spotify'],
-	['spotify.com', 'Spotify'],
-	['soundcloud.com', 'SoundCloud'],
-	['music.apple.com', 'Apple Music'],
-	['listen.tidal.com', 'Tidal'],
-	['tidal.com', 'Tidal'],
-	['deezer.com', 'Deezer'],
-	['twitch.tv', 'Twitch'],
-	['twitch.com', 'Twitch'],
-	['kick.com', 'Kick'],
-	['bandcamp.com', 'Bandcamp'],
-	['netflix.com', 'Netflix'],
-	['disneyplus.com', 'Disney+'],
-	['primevideo.com', 'Prime Video'],
-	['crunchyroll.com', 'Crunchyroll'],
-	['vimeo.com', 'Vimeo'],
-	['bilibili.com', 'Bilibili'],
-	['nicovideo.jp', 'Niconico'],
-	['mixcloud.com', 'Mixcloud'],
-	['pocketcasts.com', 'Pocket Casts'],
-	['qobuz.com', 'Qobuz'],
-	['plex.tv', 'Plex'],
-	['pandora.com', 'Pandora'],
-	['iheart.com', 'iHeartRadio'],
-	['tunein.com', 'TuneIn'],
-	['radio.garden', 'Radio Garden'],
-	['last.fm', 'Last.fm'],
-	['audiomack.com', 'Audiomack'],
-	['dailymotion.com', 'Dailymotion'],
-	['instagram.com', 'Instagram'],
-	['tiktok.com', 'TikTok'],
-	['x.com', 'X'],
-	['twitter.com', 'X'],
-	['reddit.com', 'Reddit'],
-	['discord.com', 'Discord'],
-	['web.whatsapp.com', 'WhatsApp'],
-	['web.telegram.org', 'Telegram']
-];
-
 const ART_CDN_RULES: ReadonlyArray<readonly [string, string]> = [
 	['i.ytimg.com', 'YouTube'],
 	['yt3.ggpht.com', 'YouTube'],
@@ -141,48 +77,6 @@ const ART_CDN_RULES: ReadonlyArray<readonly [string, string]> = [
 	['resources.tidal.com', 'Tidal'],
 	['dzcdn.net', 'Deezer'],
 	['bcbits.com', 'Bandcamp']
-];
-
-const KNOWN_TITLE_SITES: ReadonlyArray<readonly [RegExp, string]> = [
-	[/^youtube music$/i, 'YouTube Music'],
-	[/^youtube$/i, 'YouTube'],
-	[/^spotify(?:\s*[-—–·]\s*web player)?$/i, 'Spotify'],
-	[/^soundcloud$/i, 'SoundCloud'],
-	[/^apple music$/i, 'Apple Music'],
-	[/^tidal$/i, 'Tidal'],
-	[/^deezer$/i, 'Deezer'],
-	[/^twitch$/i, 'Twitch'],
-	[/^kick$/i, 'Kick'],
-	[/^bandcamp$/i, 'Bandcamp'],
-	[/^netflix$/i, 'Netflix'],
-	[/^disney\+$/i, 'Disney+'],
-	[/^prime video$/i, 'Prime Video'],
-	[/^crunchyroll$/i, 'Crunchyroll'],
-	[/^vimeo$/i, 'Vimeo'],
-	[/^bilibili$/i, 'Bilibili'],
-	[/^niconico$/i, 'Niconico'],
-	[/^mixcloud$/i, 'Mixcloud'],
-	[/^pocket casts$/i, 'Pocket Casts'],
-	[/^amazon music$/i, 'Amazon Music'],
-	[/^qobuz$/i, 'Qobuz'],
-	[/^plex$/i, 'Plex'],
-	[/^jellyfin$/i, 'Jellyfin'],
-	[/^audible$/i, 'Audible'],
-	[/^pandora$/i, 'Pandora'],
-	[/^iheartradio$/i, 'iHeartRadio'],
-	[/^tunein$/i, 'TuneIn'],
-	[/^radio garden$/i, 'Radio Garden'],
-	[/^last\.fm$/i, 'Last.fm'],
-	[/^audiomack$/i, 'Audiomack'],
-	[/^dailymotion$/i, 'Dailymotion'],
-	[/^instagram$/i, 'Instagram'],
-	[/^tiktok$/i, 'TikTok'],
-	[/^x$/i, 'X'],
-	[/^twitter$/i, 'X'],
-	[/^reddit$/i, 'Reddit'],
-	[/^discord$/i, 'Discord'],
-	[/^whatsapp$/i, 'WhatsApp'],
-	[/^telegram$/i, 'Telegram']
 ];
 
 const GENERAL_SOCIAL_SITES = new Set([
@@ -209,32 +103,6 @@ const MUSIC_SITES = new Set([
 	'Last.fm',
 	'Audiomack'
 ]);
-
-const KNOWN_BROWSER_SUFFIX_NAMES = [
-	'Helium',
-	'Mozilla Firefox',
-	'Firefox',
-	'Google Chrome',
-	'Chromium',
-	'Chrome',
-	'Brave Browser',
-	'Brave',
-	'Zen Browser',
-	'Zen',
-	'Microsoft Edge',
-	'Edge',
-	'Vivaldi',
-	'Opera',
-	'LibreWolf',
-	'Floorp',
-	'Waterfox',
-	'Thorium',
-	'GNOME Web',
-	'Epiphany',
-	'Falkon',
-	'Qutebrowser',
-	'Midori'
-];
 
 const TITLE_PREFIX_RE = /^(?:\(\d+\+?\)\s*|(?:▶\uFE0E?|🔊|•|🔔|🎵|🎶|⏸)+\s*)+/u;
 const SEGMENT_SEP_RE = /\s+(?:\||—|–|·|•|-|\/)\s+/;
@@ -335,24 +203,6 @@ function matchesTruncatedWindowTitle(
 	);
 }
 
-function hostMatchesDomain(host: string, domain: string): boolean {
-	return host === domain || host.endsWith(`.${domain}`);
-}
-
-/** Extracts an embedded process ID from bus names like `...chromium.instance6349`. */
-export function extractPidFromBusName(busName: string): number | null {
-	const match = /\.instance_?(\d+)$/i.exec(busName.trim());
-	if (!match) return null;
-	const pid = Number.parseInt(match[1], 10);
-	return Number.isInteger(pid) && pid > 0 ? pid : null;
-}
-
-/** Returns true if the supplied identity string is a generic browser or wrapper name. */
-export function isGenericBrowserIdentity(name: string): boolean {
-	const norm = normalizeText(name);
-	return norm.length > 0 && GENERIC_BROWSER_NAMES.has(norm);
-}
-
 /**
  * Returns true if the MPRIS player represents a generic browser wrapper rather
  * than a dedicated desktop or Electron media app with its own identity.
@@ -371,29 +221,9 @@ export function isGenericBrowserPlayer(
 	}
 	const busTail = busName.replace(/^org\.mpris\.MediaPlayer2\./i, '');
 	return Boolean(
-		(desktopEntry && BROWSER_TOKEN_RE.test(desktopEntry)) || BROWSER_TOKEN_RE.test(busTail)
+		(desktopEntry && BROWSER_FAMILY_TOKEN_RE.test(desktopEntry)) ||
+			BROWSER_FAMILY_TOKEN_RE.test(busTail)
 	);
-}
-
-/** Maps a hostname (e.g. `music.youtube.com`) to a canonical media service name. */
-export function matchMediaHost(hostname: string): string | null {
-	let host = hostname.trim().toLowerCase().replace(/\.+$/, '');
-	if (!host) return null;
-	if (host.startsWith('www.')) host = host.slice(4);
-	else if (host.startsWith('m.') && host !== 'm.twitch.tv') host = host.slice(2);
-	if (host === 'm.twitch.tv') return 'Twitch';
-
-	for (const [domain, label] of KNOWN_HOST_RULES) {
-		if (hostMatchesDomain(host, domain)) {
-			return label;
-		}
-	}
-	if (/^music\.amazon\.[a-z.]+$/i.test(host)) return 'Amazon Music';
-	if (/^audible\.[a-z.]+$/i.test(host)) return 'Audible';
-	if (host === 'jellyfin' || host.startsWith('jellyfin.') || host.includes('.jellyfin.')) {
-		return 'Jellyfin';
-	}
-	return null;
 }
 
 /** Maps a known album-art CDN HTTP(S) URL to its originating media service. */
@@ -414,44 +244,8 @@ export function matchArtCdnHost(artUrl: string): string | null {
 	return null;
 }
 
-/** Extracts the target hostname from a Chromium/Helium domain-based PWA `appId`. */
-export function hostFromPwaAppId(appId: string): string | null {
-	const match = /^(?:chrome|chromium|helium|brave|msedge|vivaldi)-([a-z0-9.-]+\.[a-z]{2,})(?:__|[-_]|$)/i.exec(
-		appId.trim()
-	);
-	return match?.[1]?.toLowerCase() ?? null;
-}
-
-function matchKnownTitleSite(segment: string): string | null {
-	const trimmed = segment.trim();
-	if (!trimmed) return null;
-	for (const [re, label] of KNOWN_TITLE_SITES) {
-		if (re.test(trimmed)) return label;
-	}
-	if (/\byoutube music\b/i.test(trimmed)) return 'YouTube Music';
-	if (/\bspotify\s*[-—–]\s*web player\b/i.test(trimmed)) return 'Spotify';
-	return null;
-}
-
 function stripBrowserSuffix(winTitle: string, rawBrowserName: string): string {
-	let cleaned = winTitle.replace(TITLE_PREFIX_RE, '').trim();
-	const names = rawBrowserName.trim()
-		? [rawBrowserName.trim(), ...KNOWN_BROWSER_SUFFIX_NAMES]
-		: KNOWN_BROWSER_SUFFIX_NAMES;
-
-	let changed = true;
-	while (changed) {
-		changed = false;
-		for (const name of names) {
-			const re = new RegExp(`\\s+[-—–|·•]\\s+${escapeRegExp(name)}$`, 'i');
-			if (re.test(cleaned)) {
-				cleaned = cleaned.replace(re, '').trim();
-				changed = true;
-				break;
-			}
-		}
-	}
-	return cleaned;
+	return stripBrowserTitleSuffix(winTitle.replace(TITLE_PREFIX_RE, '').trim(), rawBrowserName);
 }
 
 function isConflictingMetadataSegment(
@@ -626,8 +420,7 @@ export function matchTabForMprisPlayer(
 	const artistCandidates = collectArtistMatchTokens(input.artist);
 	const hasTrackTerm = normTrackTitle.length >= 3;
 	const rawAlbum = input.album.trim();
-	const hasAlbum =
-		rawAlbum.length > 0 && !matchKnownTitleSite(rawAlbum) && !matchMediaHost(rawAlbum);
+	const hasAlbum = rawAlbum.length > 0 && !matchKnownSite(rawAlbum, { mediaOnly: true });
 
 	let parsedTrackUrl: URL | null = null;
 	if (input.trackUrl) {
@@ -735,9 +528,9 @@ export function resolvePlayerIdentity(
 		const samePid = input.pid ? windows.filter((w) => w.pid === input.pid) : [];
 		let matchedId = pickPreferredWindowId(samePid);
 		if (matchedId === null && input.desktopEntry) {
-			const normEntry = input.desktopEntry.toLowerCase().replace(/\.desktop$/i, '');
+			const normEntry = normalizeAppId(input.desktopEntry);
 			const entryWin = windows.find((w) => {
-				const normApp = (w.appId ?? '').toLowerCase().replace(/\.desktop$/i, '');
+				const normApp = normalizeAppId(w.appId);
 				return normApp.length > 0 && normApp === normEntry;
 			});
 			if (entryWin?.id !== undefined) matchedId = entryWin.id;
@@ -870,8 +663,7 @@ export function resolvePlayerIdentity(
 	// Tier 2b: Same-PID known media PWA or known media window (e.g. PWA on home view)
 	if (samePidWindows.length > 0) {
 		const rawAlbum = input.album.trim();
-		const hasAlbum =
-			rawAlbum.length > 0 && !matchKnownTitleSite(rawAlbum) && !matchMediaHost(rawAlbum);
+		const hasAlbum = rawAlbum.length > 0 && !matchKnownSite(rawAlbum, { mediaOnly: true });
 		const hasFocusedSamePid = samePidWindows.some((w) => Boolean(w.focused));
 		let mostRecentSamePidId: string | number | null = null;
 		if (!hasFocusedSamePid) {

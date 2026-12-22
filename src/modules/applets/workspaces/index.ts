@@ -13,6 +13,7 @@ import type {
 	WorkspaceId,
 	WorkspaceInfo
 } from './deps.types.ts';
+import { humanizeAppId, normalizeAppId } from '#sys/app-identity';
 import { apps } from '#sys/desktop';
 import type { ModuleBehavior, ModuleContext } from '#host';
 import { truncate, type ContextMenuItem } from '#ui';
@@ -108,54 +109,11 @@ export function getWorkspacesContext(): ModuleContext<WorkspacesConfig> | null {
 }
 
 export function normalizeAppKey(appId: string | null | undefined): string {
-	return (appId ?? '').trim().toLowerCase() || '__unknown__';
-}
-
-function prettifySegment(raw: string): string {
-	return raw
-		.replace(/[-_]+/g, ' ')
-		.trim()
-		.replace(/\b\w/g, (ch) => ch.toUpperCase()) || 'Window';
-}
-
-function extractTitleBrand(title: string | undefined): string | null {
-	const t = (title ?? '').trim();
-	if (!t) return null;
-	const parts = t.split(/\s+(?:\||-|—)\s+/).map((p) => p.trim()).filter(Boolean);
-	if (parts.length > 1) {
-		const tail = parts[parts.length - 1];
-		if (tail.length >= 2 && tail.length <= 28) return tail;
-	}
-	return t.length <= 24 ? t : null;
+	return normalizeAppId(appId, { fallback: '__unknown__' });
 }
 
 function prettifyAppId(appId: string, title?: string): string {
-	const cleaned = appId.trim();
-	if (!cleaned) return extractTitleBrand(title) ?? 'Window';
-
-	const pwaMatch = /^(?:chrome|chromium|brave|msedge|vivaldi|helium)-(.+?)-Default$/i.exec(cleaned);
-	if (pwaMatch) {
-		const rawHost = pwaMatch[1].replace(/_+$/, '');
-		if (/^[a-p]{32}$/i.test(rawHost)) {
-			return extractTitleBrand(title) ?? 'Web App';
-		}
-		const brand = extractTitleBrand(title);
-		if (brand) return brand;
-		if (rawHost.includes('.')) {
-			const host = rawHost.replace(/^www\./i, '');
-			const labels = host.split('.').filter(Boolean);
-			const primary =
-				labels.length >= 2 && labels[0].toLowerCase() === 'music'
-					? `${labels[1]} ${labels[0]}`
-					: (labels[0] ?? host);
-			return prettifySegment(primary);
-		}
-		return prettifySegment(rawHost);
-	}
-
-	const segments = cleaned.split('.');
-	const tail = segments[segments.length - 1] || cleaned;
-	return prettifySegment(tail);
+	return humanizeAppId(appId, { title, fallback: 'Window', pwaAware: true });
 }
 
 function lookupDesktopEntry(appId: string | null | undefined): CachedDesktopInfo {

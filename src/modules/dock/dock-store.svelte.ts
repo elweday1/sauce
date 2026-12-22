@@ -6,6 +6,12 @@
  * - Supports click-to-focus, multi-window cycling, launch, new window, close all, and persistent pinning.
  */
 
+import {
+	CHROMIUM_FAMILY_TOKENS,
+	humanizeAppId,
+	normalizeAppId,
+	PWA_APP_ID_PREFIX_RE
+} from '#sys/app-identity';
 import { subscribeDbusSignal } from '#sys/dbus';
 import { apps, paths, type DesktopAppInfo } from '#sys/desktop';
 import { getStateDir, JsonStore } from '#sys/storage';
@@ -181,31 +187,10 @@ function parseNum(raw: unknown, fallback: number, min: number, max: number): num
 	return Math.max(min, Math.min(max, n));
 }
 
-const CHROMIUM_PWA_ID_RE =
-	/^(chrome|chromium|brave|edge|msedge|vivaldi|opera|helium|arc)-([a-z0-9.-]+)__.*-(default|profile\s+\d+|[^-]+)$/i;
+const CHROMIUM_TOKENS: ReadonlySet<string> = new Set(CHROMIUM_FAMILY_TOKENS);
 
 export function normalizeAppKey(rawAppId: string): string {
-	const base = rawAppId
-		.trim()
-		.replace(/\.desktop$/i, '')
-		.toLowerCase();
-	const m = base.match(CHROMIUM_PWA_ID_RE);
-	if (m) {
-		return `${m[1]}-${m[2]}__-${m[3]}`;
-	}
-	return base;
-}
-
-function humanizeAppId(rawAppId: string): string {
-	const stripped = rawAppId.trim().replace(/\.desktop$/i, '');
-	if (!stripped) return 'Application';
-	const segments = stripped.split('.');
-	const tail = segments[segments.length - 1] || stripped;
-	return tail
-		.split(/[-_]+/)
-		.filter(Boolean)
-		.map((s) => s[0].toUpperCase() + s.slice(1))
-		.join(' ');
+	return normalizeAppId(rawAppId, { normalizeChromiumPwa: true });
 }
 
 function expandFolderPath(rawPath: string): string {
@@ -1197,23 +1182,11 @@ export class DockStore {
 		const streams = this.resolvedAudio?.streams;
 		if (!streams || streams.length === 0) return null;
 
-		const CHROMIUM_TOKENS = new Set([
-			'helium',
-			'chromium',
-			'chrome',
-			'google-chrome',
-			'brave',
-			'vivaldi',
-			'msedge',
-			'edge',
-			'opera'
-		]);
-		const PWA_ENTRY_RE = /^(?:chrome|chromium|brave|helium|vivaldi|msedge)-/i;
 		const MEDIA_PWA_RE =
 			/(music|youtube|spotify|soundcloud|twitch|netflix|vimeo|tidal|deezer|podcast|radio|plex|jellyfin)/i;
 
 		const normTok = (s: string | undefined): string => {
-			const clean = (s || '').trim().replace(/\.desktop$/i, '').toLowerCase();
+			const clean = normalizeAppId(s);
 			if (!clean) return '';
 			const last = clean.split('.').pop() ?? clean;
 			return last.replace(/[-_](desktop|bin|wrapper)$/g, '');
@@ -1268,7 +1241,7 @@ export class DockStore {
 		if (fallback) return fallback;
 
 		const isPwa = (e: DockAppEntry): boolean =>
-			PWA_ENTRY_RE.test(e.key) || PWA_ENTRY_RE.test(e.appId);
+			PWA_APP_ID_PREFIX_RE.test(e.key) || PWA_APP_ID_PREFIX_RE.test(e.appId);
 		if (entry.runningCount === 0 || !isPwa(entry)) return null;
 
 		const runningPwas = this.entries.filter((e) => e.runningCount > 0 && isPwa(e));

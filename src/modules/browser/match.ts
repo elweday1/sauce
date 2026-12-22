@@ -1,3 +1,10 @@
+import {
+	extractPwaHost,
+	hostMatchesDomain,
+	matchKnownSiteHost,
+	MUSIC_HOSTS,
+	stripBrowserTitleSuffix
+} from '#sys/app-identity';
 import type {
 	BrowserAppManifest,
 	BrowserBookmarkEntry,
@@ -14,79 +21,6 @@ import type {
 	BrowserTabInfo,
 	BrowserWindowHint
 } from './types.ts';
-
-const KNOWN_SITE_RULES: ReadonlyArray<readonly [string, string]> = [
-	['music.youtube.com', 'YouTube Music'],
-	['youtube.com', 'YouTube'],
-	['youtu.be', 'YouTube'],
-	['youtube-nocookie.com', 'YouTube'],
-	['open.spotify.com', 'Spotify'],
-	['spotify.com', 'Spotify'],
-	['music.apple.com', 'Apple Music'],
-	['listen.tidal.com', 'Tidal'],
-	['tidal.com', 'Tidal'],
-	['deezer.com', 'Deezer'],
-	['soundcloud.com', 'SoundCloud'],
-	['bandcamp.com', 'Bandcamp'],
-	['qobuz.com', 'Qobuz'],
-	['pandora.com', 'Pandora'],
-	['mixcloud.com', 'Mixcloud'],
-	['audiomack.com', 'Audiomack'],
-	['meet.google.com', 'Google Meet'],
-	['mail.google.com', 'Gmail'],
-	['docs.google.com', 'Google Docs'],
-	['drive.google.com', 'Google Drive'],
-	['calendar.google.com', 'Google Calendar'],
-	['zoom.us', 'Zoom'],
-	['teams.microsoft.com', 'Microsoft Teams'],
-	['teams.live.com', 'Microsoft Teams'],
-	['discord.com', 'Discord'],
-	['app.slack.com', 'Slack'],
-	['slack.com', 'Slack'],
-	['webex.com', 'Webex'],
-	['meet.jit.si', 'Jitsi Meet'],
-	['whereby.com', 'Whereby'],
-	['twitch.tv', 'Twitch'],
-	['kick.com', 'Kick'],
-	['netflix.com', 'Netflix'],
-	['disneyplus.com', 'Disney+'],
-	['primevideo.com', 'Prime Video'],
-	['crunchyroll.com', 'Crunchyroll'],
-	['vimeo.com', 'Vimeo'],
-	['bilibili.com', 'Bilibili'],
-	['github.com', 'GitHub'],
-	['gitlab.com', 'GitLab'],
-	['x.com', 'X'],
-	['twitter.com', 'X'],
-	['reddit.com', 'Reddit'],
-	['web.whatsapp.com', 'WhatsApp'],
-	['web.telegram.org', 'Telegram'],
-	['notion.so', 'Notion'],
-	['linear.app', 'Linear'],
-	['figma.com', 'Figma'],
-	['chatgpt.com', 'ChatGPT'],
-	['claude.ai', 'Claude'],
-	['news.ycombinator.com', 'Hacker News'],
-	['stackoverflow.com', 'Stack Overflow'],
-	['wikipedia.org', 'Wikipedia']
-];
-
-const MUSIC_HOSTS: readonly string[] = [
-	'music.youtube.com',
-	'open.spotify.com',
-	'play.spotify.com',
-	'music.apple.com',
-	'tidal.com',
-	'listen.tidal.com',
-	'deezer.com',
-	'soundcloud.com',
-	'bandcamp.com',
-	'qobuz.com',
-	'play.qobuz.com',
-	'pandora.com',
-	'mixcloud.com',
-	'audiomack.com'
-];
 
 const CALL_HOSTS: readonly string[] = [
 	'meet.google.com',
@@ -143,9 +77,7 @@ const NON_MUSIC_ALBUM_LABELS = new Set([
 
 const GENERIC_SITE_NAMES = new Set(['home', 'index', 'untitled', 'new tab', 'helium', 'chrome']);
 const SECOND_LEVEL_TLDS = new Set(['co', 'com', 'org', 'net', 'edu', 'gov', 'ac']);
-const BROWSER_SUFFIX_RE = /\s*[-—–]\s*(?:Helium|Chromium|Google Chrome|Brave|Vivaldi|Microsoft Edge)$/i;
 const NOTIF_PREFIX_RE = /^(?:\(\d+\+?\)|\[\d+\+?\])\s+/;
-const PWA_HOST_RE = /^(?:chrome|chromium|helium)-([a-z0-9.-]+\.[a-z]{2,})(?:__|[-_]|$)/i;
 const BARE_HOSTNAME_RE = /^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i;
 
 export const AUTO_PAUSE_RESUME_WINDOW_MS = 30 * 60 * 1000;
@@ -176,10 +108,6 @@ export interface DownloadTransitions {
 	readonly newlyActive: readonly BrowserDownloadInfo[];
 	readonly progressUpdated: readonly BrowserDownloadInfo[];
 	readonly newlyCompleted: readonly BrowserDownloadInfo[];
-}
-
-function hostMatchesDomain(hostname: string, domain: string): boolean {
-	return hostname === domain || hostname.endsWith(`.${domain}`);
 }
 
 function titleCaseSegment(segment: string): string {
@@ -213,11 +141,8 @@ export function isBrowserWindowAppId(appId?: string): boolean {
 
 export function formatSiteLabel(hostname: string, rawSiteName?: string): string {
 	const cleanHost = String(hostname ?? '').trim().toLowerCase();
-	for (const [domain, label] of KNOWN_SITE_RULES) {
-		if (cleanHost && hostMatchesDomain(cleanHost, domain)) {
-			return label;
-		}
-	}
+	const knownSite = cleanHost ? matchKnownSiteHost(cleanHost) : null;
+	if (knownSite) return knownSite;
 
 	const cleanedSite = String(rawSiteName ?? '').trim().replace(/\s+/g, ' ');
 	if (
@@ -305,7 +230,7 @@ export function isCallHostOrTitle(hostname: string, title?: string): boolean {
 function stripWindowDecorations(rawTitle: string): string {
 	let current = String(rawTitle ?? '').trim();
 	for (;;) {
-		const next = current.replace(BROWSER_SUFFIX_RE, '').replace(NOTIF_PREFIX_RE, '').trim();
+		const next = stripBrowserTitleSuffix(current).replace(NOTIF_PREFIX_RE, '').trim();
 		if (next === current) break;
 		current = next;
 	}
@@ -379,10 +304,8 @@ export function matchBrowserTabForWindow(
 	}
 
 	// 3. chrome-<host> PWA host match
-	const appId = String(win.appId ?? '').trim();
-	const pwaMatch = PWA_HOST_RE.exec(appId);
-	if (pwaMatch) {
-		const pwaHost = pwaMatch[1].toLowerCase();
+	const pwaHost = extractPwaHost(win.appId);
+	if (pwaHost) {
 		const exactHostTabs = tabs.filter((t) => t.hostname.toLowerCase() === pwaHost);
 		if (exactHostTabs.length > 0) return pickPreferredTab(exactHostTabs);
 
@@ -767,8 +690,7 @@ function normalizeIconAssetUrl(raw: unknown): string {
 }
 
 export function extractPwaHostFromAppId(appId?: string): string {
-	const match = PWA_HOST_RE.exec(String(appId ?? '').trim());
-	return match ? match[1].toLowerCase() : '';
+	return extractPwaHost(appId) ?? '';
 }
 
 export function normalizeBrowserManifest(raw: unknown): BrowserAppManifest | null {
