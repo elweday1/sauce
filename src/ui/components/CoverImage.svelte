@@ -1,16 +1,17 @@
 <script lang="ts">
 	/**
-	 * Async HiDPI Rounded Cover-Art Surface rendered via Cairo + `requestThumbnail()` (`src/ui/CoverImage.svelte`).
+	 * Async HiDPI Rounded Cover-Art Surface rendered via Cairo + `requestThumbnail()` (`src/ui/components/CoverImage.svelte`).
 	 *
-	 * - Accepts BOTH `file` and `path` props (`file ?? path ?? null`) preventing prop mismatch bugs.
-	 * - Loads & caches scaled/cropped thumbnails asynchronously via `src/ui/thumbnail-cache.ts`
+	 * - Accepts BOTH `file` and `path` props (`file ?? path ?? null`).
+	 * - Loads & caches scaled/cropped thumbnails asynchronously via `src/ui/lib/thumbnail-cache.ts`
 	 *   (ZERO synchronous 4K image decoding on the GTK main thread!).
 	 * - Uses ESM `import Cairo from 'cairo'` for crisp gradient scrims (`scrim="bottom" | "full"`).
 	 * - Never uses `Gtk.Picture` (preventing unconstrained bar/popover natural-size blowups).
 	 */
 	import Cairo from 'cairo';
 	import { desktopStyle, getGI, setup, SignalScope } from '#gtk';
-	import { sampleWidgetColor } from '../lib/cairo-colors.ts';
+	import { sampleWidgetColor, type Rgba01 } from '../lib/cairo-colors.ts';
+	import { parseCssColor } from '../lib/canvas-text.ts';
 	import { requestThumbnail } from '../lib/thumbnail-cache.ts';
 
 	let {
@@ -41,64 +42,7 @@
 		type?: 'start' | 'center' | 'end' | 'child' | 'overlay' | 'label';
 	} = $props();
 
-	function parseTintCss(value: string): [number, number, number, number] | null {
-		const raw = value.trim();
-		if (!raw) return null;
-		const hex = raw.match(/^#([0-9a-f]{3,8})$/i)?.[1];
-		if (hex) {
-			const expand = (s: string) =>
-				s.length === 1 ? `${s}${s}` : s;
-			if (hex.length === 3 || hex.length === 4) {
-				return [
-					parseInt(expand(hex[0]), 16) / 255,
-					parseInt(expand(hex[1]), 16) / 255,
-					parseInt(expand(hex[2]), 16) / 255,
-					hex.length === 4 ? parseInt(expand(hex[3]), 16) / 255 : 1
-				];
-			}
-			if (hex.length === 6 || hex.length === 8) {
-				return [
-					parseInt(hex.slice(0, 2), 16) / 255,
-					parseInt(hex.slice(2, 4), 16) / 255,
-					parseInt(hex.slice(4, 6), 16) / 255,
-					hex.length === 8 ? parseInt(hex.slice(6, 8), 16) / 255 : 1
-				];
-			}
-			return null;
-		}
-		const fn = raw.match(/^rgba?\(([^)]+)\)$/i)?.[1];
-		if (fn) {
-			const parts = fn.split(/[\s,/]+/).filter(Boolean);
-			if (parts.length >= 3) {
-				const channel = (part: string) =>
-					part.endsWith('%')
-						? Math.max(0, Math.min(1, Number.parseFloat(part) / 100))
-						: Math.max(0, Math.min(1, Number.parseFloat(part) / 255));
-				const alpha =
-					parts[3] === undefined
-						? 1
-						: parts[3].endsWith('%')
-							? Math.max(0, Math.min(1, Number.parseFloat(parts[3]) / 100))
-							: Math.max(0, Math.min(1, Number.parseFloat(parts[3])));
-				const out: [number, number, number, number] = [
-					channel(parts[0]),
-					channel(parts[1]),
-					channel(parts[2]),
-					Number.isFinite(alpha) ? alpha : 1
-				];
-				return out.every((n) => Number.isFinite(n)) ? out : null;
-			}
-		}
-		if (raw === 'white') return [1, 1, 1, 1];
-		if (raw === 'black') return [0, 0, 0, 1];
-		if (raw === 'transparent') return [0, 0, 0, 0];
-		return null;
-	}
-
-	function resolveTintRgba(
-		widget: any,
-		raw: string | null | undefined
-	): [number, number, number, number] | null {
+	function resolveTintRgba(widget: any, raw: string | null | undefined): Rgba01 | null {
 		if (!raw) return null;
 		const value = raw.trim();
 		if (value.startsWith('var(')) {
@@ -106,10 +50,10 @@
 			const muted = value.includes('muted') || value.includes('secondary');
 			return [fg[0], fg[1], fg[2], muted ? Math.min(fg[3], 0.72) : fg[3]];
 		}
-		return parseTintCss(value);
+		return parseCssColor(value);
 	}
 
-	function applyTint(cr: any, widget: any, raw: string | null | undefined) {
+	function applyTint(cr: any, widget: any, raw: string | null | undefined): void {
 		const rgba = resolveTintRgba(widget, raw);
 		if (!rgba) return;
 		try {
@@ -134,7 +78,7 @@
 	let activeCancellable: any = null;
 	let resizeDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 
-	function cancelActiveLoad() {
+	function cancelActiveLoad(): void {
 		if (resizeDebounceTimer !== null) {
 			clearTimeout(resizeDebounceTimer);
 			resizeDebounceTimer = null;
@@ -154,7 +98,7 @@
 		return Math.max(step, Math.round(clamped / step) * step);
 	}
 
-	function runAsyncLoad(srcPath: string, targetW: number, targetH: number, blurAmt: number) {
+	function runAsyncLoad(srcPath: string, targetW: number, targetH: number, blurAmt: number): void {
 		const key = `${srcPath}@${targetW}x${targetH}@b${blurAmt}`;
 		if (key === requestedKey || key === loadedKey) return;
 		cancelActiveLoad();
@@ -170,39 +114,32 @@
 			cancellable
 		})
 			.then((pb) => {
-				if (activeCancellable === cancellable) {
-					activeCancellable = null;
-				}
+				if (activeCancellable === cancellable) activeCancellable = null;
 				if (seq !== loadSeq || !area) return;
 				loadedKey = key;
 				loadedPixbuf = pb;
 				area.queue_draw?.();
 			})
 			.catch(() => {
-				if (activeCancellable === cancellable) {
-					activeCancellable = null;
-				}
+				if (activeCancellable === cancellable) activeCancellable = null;
 			});
 	}
 
-	function triggerAsyncLoad(srcPath: string, targetW: number, targetH: number, blurAmt: number) {
+	function triggerAsyncLoad(srcPath: string, targetW: number, targetH: number, blurAmt: number): void {
 		const key = `${srcPath}@${targetW}x${targetH}@b${blurAmt}`;
 		if (key === requestedKey || key === loadedKey) return;
-		// Load immediately on initial mount (no pixbuf yet); debounce live window/stack resize storms by 60ms.
 		if (!loadedPixbuf || !loadedKey.startsWith(`${srcPath}@`)) {
 			runAsyncLoad(srcPath, targetW, targetH, blurAmt);
 			return;
 		}
-		if (resizeDebounceTimer !== null) {
-			clearTimeout(resizeDebounceTimer);
-		}
+		if (resizeDebounceTimer !== null) clearTimeout(resizeDebounceTimer);
 		resizeDebounceTimer = setTimeout(() => {
 			resizeDebounceTimer = null;
 			runAsyncLoad(srcPath, targetW, targetH, blurAmt);
 		}, 60);
 	}
 
-	function roundedRect(cr: any, x: number, y: number, w: number, h: number, r: number) {
+	function roundedRect(cr: any, x: number, y: number, w: number, h: number, r: number): void {
 		const rad = Math.min(r, w / 2, h / 2);
 		cr.newSubPath();
 		cr.arc(x + w - rad, y + rad, rad, -Math.PI / 2, 0);
@@ -212,7 +149,7 @@
 		cr.closePath();
 	}
 
-	function draw(widget: any, cr: any, allocW: number, allocH: number) {
+	function draw(widget: any, cr: any, allocW: number, allocH: number): void {
 		try {
 			const Gdk = getGI('Gdk', '4.0');
 			const w = Math.max(1, Math.round(allocW));
@@ -224,8 +161,6 @@
 			const scale = Number.isFinite(rawScale) && rawScale > 0 ? rawScale : 1;
 			const maxEdge = Math.max(w, h);
 			const effScale = maxEdge * scale > 2560 ? Math.max(1, 2560 / maxEdge) : scale;
-			// When blurred, decode once at compact quantized prop dimensions (<= 240px) so stack/revealer
-			// transitions never trigger per-frame glycin decode storms.
 			const targetW =
 				blur > 0
 					? quantizeSize(Math.max(width, 64), 32, 240)
@@ -264,7 +199,6 @@
 					const pat = cr.getSource?.();
 					if (pat && typeof pat.setFilter === 'function') {
 						try {
-							// Cairo.Filter.BEST = 2 for crisp HiDPI cover-art scaling
 							pat.setFilter((Cairo as any)?.Filter?.BEST ?? 2);
 						} catch {
 							// ignore
@@ -282,7 +216,6 @@
 				cr.paint();
 			}
 
-			// Optional smooth vertical gradient scrim for Cover-as-UI legibility
 			if (scrim === 'bottom') {
 				try {
 					const grad = new Cairo.LinearGradient(0, 0, 0, h);

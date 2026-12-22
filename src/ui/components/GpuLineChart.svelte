@@ -6,9 +6,11 @@
 	 *   point markers (`circle`, `diamond`, `triangle`), and Pango axis labels via `<gsk-canvas>`.
 	 * - Supports mouse hover + touch tap/drag inspection; emits normalized X `[0..1]`.
 	 */
-	import { sampleWidgetPalette, type Rgb01 } from '../lib/cairo-colors.ts';
+	import type { Rgb01 } from '../lib/cairo-colors.ts';
 	import { dragGesture } from '../lib/gestures.ts';
 	import {
+		createGskCanvasController,
+		gskAppendColorRect,
 		gskBuildAreaPath,
 		gskBuildCirclePath,
 		gskBuildMarkerPath,
@@ -19,14 +21,12 @@
 		gskFillSolid,
 		gskMeasureText,
 		gskRect,
-		gskRgba,
 		gskStrokeSolid,
-		setGskSnapshotFunc,
+		sampleGskPalette,
 		type GpuLineChartHoverPoint,
 		type GpuLineChartSegment,
 		type GpuLineChartTick
 	} from '../lib/gsk.ts';
-	import { setup } from '../lib/surface.ts';
 	import { desktopStyle } from '../lib/theme.ts';
 
 	let {
@@ -66,14 +66,13 @@
 	const PAD_T = 10;
 	const PAD_B = 18;
 
-	let area: any = null;
 	let lastMouseX = -1;
 	let dragStartX = 0;
 	let isTouchDragging = false;
 	let pinnedTouchPoint = false;
 
 	function emitInspect(pixelX: number): void {
-		const w = Number(area?.get_width?.() ?? 0);
+		const w = Number(canvas.getWidget()?.get_width?.() ?? 0);
 		if (w <= PAD_L + PAD_R) return;
 		const chartW = Math.max(20, w - PAD_L - PAD_R);
 		const normX = Math.max(0, Math.min(1, (pixelX - PAD_L) / chartW));
@@ -91,21 +90,16 @@
 		const toX = (xv: number) => PAD_L + ((xv - xMin) / xSpan) * chartW;
 		const toY = (yv: number) => PAD_T + (1 - Math.max(0, Math.min(1, (yv - yMin) / ySpan))) * chartH;
 
-		const pal = sampleWidgetPalette(widget);
-		const fgRgb: Rgb01 = [pal.fg[0], pal.fg[1], pal.fg[2]];
+		const { pal, fgRgb } = sampleGskPalette(widget);
 		const monoFont = desktopStyle.getToken<string>('typography.mono', 'Adwaita Mono');
 
 		const gridAlpha = pal.highContrast ? 0.32 : pal.isLight ? 0.14 : 0.1;
 		const labelAlpha = pal.highContrast ? 0.95 : pal.isLight ? 0.78 : 0.68;
-		const gridRgba = gskRgba(fgRgb, gridAlpha);
 
 		// Horizontal grid lines + right Y labels
 		for (const tick of yTicks) {
 			const gy = Math.round(toY(tick.value));
-			const gridRect = gskRect(PAD_L, gy, chartW, 1);
-			if (gridRgba && gridRect) {
-				snapshot.append_color(gridRgba, gridRect);
-			}
+			gskAppendColorRect(snapshot, PAD_L, gy, chartW, 1, fgRgb, gridAlpha);
 			const m = gskMeasureText(widget, tick.label, { family: monoFont, sizePx: 10 });
 			gskDrawText(widget, snapshot, tick.label, PAD_L + chartW + 5, gy - m.height * 0.5, {
 				family: monoFont,
@@ -135,10 +129,7 @@
 		for (const tick of xTicks) {
 			const gx = Math.round(toX(tick.value));
 			if (gx < PAD_L - 2 || gx > PAD_L + chartW + 2) continue;
-			const tickRect = gskRect(gx, PAD_T + chartH, 1, 3);
-			if (gridRgba && tickRect) {
-				snapshot.append_color(gridRgba, tickRect);
-			}
+			gskAppendColorRect(snapshot, gx, PAD_T + chartH, 1, 3, fgRgb, gridAlpha);
 			gskDrawText(widget, snapshot, tick.label, gx, PAD_T + chartH + 4, {
 				family: monoFont,
 				sizePx: 9.5,
@@ -224,29 +215,16 @@
 		if (hoverPoint) {
 			const hx = Math.max(PAD_L, Math.min(PAD_L + chartW, toX(hoverPoint.x)));
 			const hy = toY(hoverPoint.y);
-			const crossRgba = gskRgba(fgRgb, pal.highContrast ? 0.72 : 0.34);
-			const crossRect = gskRect(Math.round(hx), PAD_T, 1, chartH);
-			if (crossRgba && crossRect) {
-				snapshot.append_color(crossRgba, crossRect);
-			}
+			gskAppendColorRect(snapshot, Math.round(hx), PAD_T, 1, chartH, fgRgb, pal.highContrast ? 0.72 : 0.34);
 
-			const haloPath = gskBuildCirclePath(hx, hy, 5.5);
-			gskFillSolid(snapshot, haloPath, hoverPoint.color, 0.24);
+			gskFillSolid(snapshot, gskBuildCirclePath(hx, hy, 5.5), hoverPoint.color, 0.24);
 			const dotPath = gskBuildMarkerPath(hx, hy, 4.2, hoverPoint.markerShape ?? 'circle');
 			gskFillSolid(snapshot, dotPath, hoverPoint.color, 1.0);
-			const ringStroke = gskCreateStroke(1.3);
-			gskStrokeSolid(snapshot, dotPath, ringStroke, pal.isLight ? [1, 1, 1] : [0, 0, 0], 0.9);
+			gskStrokeSolid(snapshot, dotPath, gskCreateStroke(1.3), pal.isLight ? [1, 1, 1] : [0, 0, 0], 0.9);
 		}
 	}
 
-	const attachCanvas = setup((widget: any) => {
-		area = widget;
-		setGskSnapshotFunc(widget, snapshotDraw);
-		return () => {
-			setGskSnapshotFunc(widget, null);
-			if (area === widget) area = null;
-		};
-	});
+	const canvas = createGskCanvasController(snapshotDraw);
 
 	const attachDrag = dragGesture({
 		button: 1,
@@ -276,12 +254,12 @@
 		void thresholdY;
 		void hoverPoint;
 		void desktopStyle.themeRevision;
-		area?.queue_draw?.();
+		canvas.queueDraw();
 	});
 </script>
 
 <gsk-canvas
-	{@attach attachCanvas}
+	{@attach canvas.attach}
 	{@attach attachDrag}
 	onpointermove={(e) => {
 		if (isTouchDragging) return;

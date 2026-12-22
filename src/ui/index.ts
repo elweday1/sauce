@@ -37,11 +37,11 @@ export { default as SegmentedControl } from './components/SegmentedControl.svelt
 export { default as SelectBox } from './components/SelectBox.svelte';
 export { default as ComboBox } from './components/SelectBox.svelte';
 export type { SelectBoxOption } from './lib/types.ts';
-export { default as SettingExpanderRow } from './components/SettingExpanderRow.svelte';
-export { default as SettingGroup } from './components/SettingGroup.svelte';
-export { default as SettingRow } from './components/SettingRow.svelte';
-export { default as SettingSelectRow } from './components/SettingSelectRow.svelte';
-export { default as SettingSwitchRow } from './components/SettingSwitchRow.svelte';
+export { default as EmptyState } from './components/EmptyState.svelte';
+export { default as OverlayShell } from './components/OverlayShell.svelte';
+export { default as PanelShell } from './components/PanelShell.svelte';
+export { default as StatusBanner } from './components/StatusBanner.svelte';
+export { default as StatusPill } from './components/StatusPill.svelte';
 export { default as ShellBoundary } from './components/ShellBoundary.svelte';
 export { default as Slider } from './components/Slider.svelte';
 export { default as TrayIcon } from './components/TrayIcon.svelte';
@@ -56,6 +56,18 @@ export {
 	type ModuleConfigHandle,
 	type ConfigRevisionHandle
 } from './lib/module-config.svelte.ts';
+export {
+	useDeferredReady,
+	useCopyFeedback,
+	useMonitorMetrics,
+	useCapability,
+	type DeferredReadyHandle,
+	type CopyFeedbackOptions,
+	type CopyFeedbackHandle,
+	type MonitorMetricsOptions,
+	type MonitorMetricsHandle,
+	type CapabilityHostLike
+} from './lib/surface-hooks.svelte.ts';
 export {
 	providePresentation,
 	usePresentation

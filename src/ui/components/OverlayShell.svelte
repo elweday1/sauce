@@ -1,0 +1,214 @@
+<script lang="ts">
+	/**
+	 * Standardized Modal Layer-Shell Overlay (`src/ui/components/OverlayShell.svelte`).
+	 *
+	 * Bundles `createModalTransition`, fullscreen `<window layer="overlay">`, backdrop dismiss scrim,
+	 * `<fixed>` spring stage, `blurTarget('modal')`, `focusTrap`, `Escape` shortcut, and `.tablet-mode`.
+	 */
+	import { untrack, type Snippet } from 'svelte';
+	import { blurTarget, focusTrap, setup, shortcut } from '#gtk';
+	import { getA11yStore } from '../lib/a11y-state.ts';
+	import {
+		createModalTransition,
+		type ModalSpringOptions
+	} from '../lib/modal-transition.ts';
+
+	export interface OverlayShellSlotState {
+		readonly entered: boolean;
+		readonly exiting: boolean;
+		readonly close: () => void;
+	}
+
+	let {
+		open = false,
+		onClose,
+		namespace,
+		ariaLabel,
+		monitor = null,
+		windowClass = '',
+		scrimClass = 'shell-modal-scrim',
+		dialogClass = '',
+		dialogWidth,
+		dialogHeight,
+		spacing = 10,
+		halign = 'center',
+		valign = 'center',
+		dismissOnBackdrop = true,
+		dismissLabel,
+		enableBlur = true,
+		trapFocus = true,
+		autoFocus = false,
+		restoreFocus = true,
+		closeOnEscape = true,
+		ariaModal = true,
+		enterDurationMs = 185,
+		exitDurationMs = 175,
+		spring = true,
+		onEntered,
+		onHidden,
+		onWindowBind,
+		onDialogBind,
+		onkeydowncapture,
+		onkeyupcapture,
+		children
+	}: {
+		open: boolean;
+		onClose: () => void;
+		namespace: string;
+		ariaLabel: string;
+		monitor?: any;
+		windowClass?: string;
+		scrimClass?: string;
+		dialogClass?: string;
+		dialogWidth?: number;
+		dialogHeight?: number;
+		spacing?: number;
+		halign?: 'start' | 'center' | 'end' | 'fill';
+		valign?: 'start' | 'center' | 'end' | 'fill';
+		dismissOnBackdrop?: boolean;
+		dismissLabel?: string;
+		enableBlur?: boolean;
+		trapFocus?: boolean;
+		autoFocus?: boolean;
+		restoreFocus?: boolean;
+		closeOnEscape?: boolean;
+		ariaModal?: boolean;
+		enterDurationMs?: number;
+		exitDurationMs?: number;
+		spring?: boolean | ModalSpringOptions;
+		onEntered?: () => void;
+		onHidden?: () => void;
+		onWindowBind?: (win: any | null) => void;
+		onDialogBind?: (dialog: any | null) => void;
+		onkeydowncapture?: (ev: any) => boolean | void;
+		onkeyupcapture?: (ev: any) => void;
+		children: Snippet<[OverlayShellSlotState]>;
+	} = $props();
+
+	const a11yStore = getA11yStore();
+	const isTablet = $derived(Boolean(a11yStore.current.largeTargets));
+
+	let mounted = $state(false);
+	let entered = $state(false);
+	let exiting = $state(false);
+
+	const modalTransition = createModalTransition(
+		{
+			getOpen: () => open,
+			setWindowVisible: (v) => { mounted = v; },
+			getWindowVisible: () => mounted,
+			setEntered: (v) => { entered = v; },
+			setClosing: (v) => { exiting = v; },
+			getClosing: () => exiting
+		},
+		{
+			get enterDurationMs() { return enterDurationMs; },
+			get exitDurationMs() { return exitDurationMs; },
+			get spring() { return spring; },
+			onEntered: () => onEntered?.(),
+			onHidden: () => onHidden?.()
+		}
+	);
+
+	$effect(() => {
+		const isOpen = open;
+		untrack(() => {
+			modalTransition.syncOpen(isOpen);
+		});
+	});
+
+	$effect(() => () => modalTransition.dispose());
+
+	const noopAttach = () => {};
+	const attachBlur = $derived(enableBlur ? blurTarget('modal') : noopAttach);
+	const attachEscape = $derived(
+		closeOnEscape
+			? shortcut('Escape', () => {
+					if (!open) return false;
+					onClose();
+					return true;
+				})
+			: noopAttach
+	);
+	const attachFocusTrap = $derived(
+		trapFocus
+			? focusTrap({
+					active: () => open,
+					autoFocus,
+					restoreFocus,
+					onEscape: closeOnEscape ? () => onClose() : undefined
+				})
+			: noopAttach
+	);
+
+	const attachWindow = setup((win: any) => {
+		onWindowBind?.(win);
+		const disposeTrans = modalTransition.attachWindow(win);
+		return () => {
+			if (typeof disposeTrans === 'function') disposeTrans();
+			onWindowBind?.(null);
+		};
+	});
+
+	const attachDialog = setup((dialog: any) => {
+		onDialogBind?.(dialog);
+		const disposeTrans = modalTransition.attachDialog(dialog);
+		return () => {
+			if (typeof disposeTrans === 'function') disposeTrans();
+			onDialogBind?.(null);
+		};
+	});
+</script>
+
+{#if mounted}
+	<window
+		{@attach attachWindow}
+		{@attach attachEscape}
+		class={[windowClass, { 'tablet-mode': isTablet }]}
+		{namespace}
+		layer="overlay"
+		anchor="top bottom left right"
+		exclusivity="ignore"
+		keymode={open && !exiting ? 'exclusive' : 'none'}
+		{monitor}
+		visible={true}
+		decorated={false}
+		{onkeydowncapture}
+		{onkeyupcapture}
+	>
+		<overlay hexpand vexpand>
+			{#if dismissOnBackdrop}
+				<button
+					class={scrimClass}
+					class:entered
+					class:exiting
+					hexpand
+					vexpand
+					halign="fill"
+					valign="fill"
+					focusable={false}
+					aria-label={dismissLabel || `Close ${ariaLabel}`}
+					onclick={onClose}
+				/>
+			{/if}
+
+			<fixed type="overlay" overflow="visible" {halign} {valign} {@attach modalTransition.attachStage}>
+				<box
+					{@attach attachDialog}
+					{@attach attachBlur}
+					{@attach attachFocusTrap}
+					class={['shell-surface-popover', dialogClass, { entered, exiting }]}
+					orientation="vertical"
+					{spacing}
+					width-request={dialogWidth}
+					height-request={dialogHeight}
+					accessible-role="dialog"
+					aria-modal={ariaModal || undefined}
+					aria-label={ariaLabel}
+				>
+					{@render children({ entered, exiting, close: onClose })}
+				</box>
+			</fixed>
+		</overlay>
+	</window>
+{/if}

@@ -3,26 +3,15 @@
 	 * Accessible Material 3 Expressive Slider rendered via GPU `Gtk.Snapshot` / `Gsk`
 	 * (`src/ui/components/Slider.svelte`).
 	 *
-	 * - Full AT-SPI2 / Orca accessibility: `focusable`, `accessible-role="slider"`, `aria-label`,
-	 *   `aria-valuenow`, `aria-valuemin`, `aria-valuemax`, `aria-valuetext`, `aria-disabled`.
-	 * - Full keyboard control via `Gtk.EventControllerKey` (RTL-aware `Left`/`Right`, `Up`/`Down` ±step,
-	 *   `PageUp`/`PageDown` ±10%, `Home`/`End` min/max) + visible GPU focus ring.
-	 * - Respects `isReducedMotion()` and scales hit target to >= 44px in tablet/touch mode.
-	 * - Theme-adaptive colors sampled directly from GTK4 widget styles (zero legacy service coupling).
-	 * - Sleeps at 0.0% CPU whenever settled or unmapped.
+	 * - Full AT-SPI2 / Orca accessibility: `focusable`, `accessible-role="slider"`, `aria-*`.
+	 * - Full keyboard control via `Gtk.EventControllerKey` (RTL-aware arrows, PageUp/Down, Home/End).
+	 * - Axis-transposed GPU renderer covering capsule, expressive, segmented, fader, hairline, and knob modes.
 	 */
 	import { desktopStyle, getGI, isReducedMotion, safeRemoveController, setup, SignalScope } from '#gtk';
-	import {
-		getRefreshRateDt,
-		scaleSpringDt,
-		stepSpring,
-		type SpringPhysics,
-		type SpringState
-	} from '#gtk/motion';
+	import { getRefreshRateDt, scaleSpringDt, stepSpring, type SpringPhysics, type SpringState } from '#gtk/motion';
 	import {
 		isTabletModeWidget,
 		isWidgetFocusVisible,
-		sampleWidgetPalette,
 		type Rgb01,
 		type SampledWidgetPalette
 	} from '../lib/cairo-colors.ts';
@@ -30,16 +19,21 @@
 		clearGskSnapshotFunc,
 		gskBuildCirclePath,
 		gskBuildPolylinePath,
+		gskBuildRoundedCornersPath,
 		gskBuildRoundedRectPath,
 		gskCreateStroke,
+		gskDrawCapsuleRim,
+		gskDrawCapsuleTrough,
 		gskFillLinearGradient,
 		gskFillRoundedRect,
 		gskFillSolid,
 		gskRect,
-		gskStrokeLinearGradient,
 		gskStrokeSolid,
+		pushRectClip,
+		sampleGskPalette,
 		setGskSnapshotFunc
 	} from '../lib/gsk.ts';
+	import { isWidgetRtl } from '../lib/surface.ts';
 
 	let {
 		value = 0,
@@ -67,9 +61,7 @@
 		max?: number;
 		step?: number;
 		wheelStep?: number;
-		/** Optional sticky detent value (e.g. `100` on a `0..150` overdrive slider): draws a track marker and sticks until deliberately pulled past. */
 		stickyDetent?: number;
-		/** Extra pixels user must pull past `stickyDetent` before breaking into the extended zone (default `16`). */
 		detentPullPx?: number;
 		size?: 'xs' | 'sm' | 'tile' | 'md' | 'capsule';
 		orientation?: 'horizontal' | 'vertical';
@@ -88,7 +80,6 @@
 	let area: any = null;
 	let tickId: number | null = null;
 	let lastUs = 0;
-
 	let dragging = false;
 	let dragStartX = 0;
 	let dragStartY = 0;
@@ -97,217 +88,57 @@
 	let hovered = false;
 	let keyboardFocused = false;
 	let detectedTablet = $state(false);
+	let pendingDraw = false;
 
-	// Animated spring state (4ms sub-stepped via `#gtk/motion` `stepSpring`)
-	const RATIO_SPRING_PHYSICS: SpringPhysics = {
-		stiffness: 420,
-		damping: 32,
-		posEps: 0.001,
-		velEps: 0.01
-	};
+	const RATIO_SPRING_PHYSICS: SpringPhysics = { stiffness: 420, damping: 32, posEps: 0.001, velEps: 0.01 };
 	const ratioSpring: SpringState = { value: -1, velocity: 0 };
 	let pressAnim = 0;
 	let hoverAnim = 0;
 
-	const targetRatio = $derived(
-		max > min ? Math.max(0, Math.min(1, (value - min) / (max - min))) : 0
-	);
-
+	const targetRatio = $derived(max > min ? Math.max(0, Math.min(1, (value - min) / (max - min))) : 0);
 	const baseHeight = $derived(
 		orientation === 'vertical'
-			? size === 'capsule'
-				? 96
-				: 32
-			: size === 'capsule'
-				? 52
-				: size === 'xs'
-					? 20
-					: size === 'tile'
-						? 22
-						: size === 'sm'
-							? 28
-							: 36
+			? size === 'capsule' ? 96 : 32
+			: size === 'capsule' ? 52 : size === 'xs' ? 20 : size === 'tile' ? 22 : size === 'sm' ? 28 : 36
 	);
 	const widgetHeight = $derived(
-		orientation === 'vertical'
-			? baseHeight
-			: tablet || detectedTablet
-				? Math.max(44, baseHeight)
-				: baseHeight
+		orientation === 'vertical' ? baseHeight : tablet || detectedTablet ? Math.max(44, baseHeight) : baseHeight
 	);
 	const minWidth = $derived(
-		orientation === 'vertical'
-			? 44
-			: size === 'capsule'
-				? 120
-				: size === 'xs' || size === 'tile'
-					? 56
-					: size === 'sm'
-						? 76
-						: 96
+		orientation === 'vertical' ? 44 : size === 'capsule' ? 120 : size === 'xs' || size === 'tile' ? 56 : size === 'sm' ? 76 : 96
 	);
-	const resolvedValueText = $derived(
-		valueText || (step < 1 ? value.toFixed(1) : `${Math.round(value)}`)
+	const resolvedValueText = $derived(valueText || (step < 1 ? value.toFixed(1) : `${Math.round(value)}`));
+	const hasDetent = $derived(
+		typeof stickyDetent === 'number' && Number.isFinite(stickyDetent) && stickyDetent > min && stickyDetent < max
 	);
+	const detentRatio = $derived(hasDetent && max > min ? (stickyDetent! - min) / (max - min) : -1);
 
 	function clampAndStep(raw: number): number {
 		const clamped = Math.max(min, Math.min(max, raw));
 		if (step <= 0) return clamped;
 		const snapped = min + Math.round((clamped - min) / step) * step;
-		// Normalize floating-point rounding drift for fractional steps like 0.1
 		const decimals = step < 1 ? Math.min(4, String(step).split('.')[1]?.length ?? 2) : 0;
 		const fixed = decimals > 0 ? Number(snapped.toFixed(decimals)) : Math.round(snapped);
 		return Math.max(min, Math.min(max, fixed));
 	}
 
-	function isWidgetRtl(widget: any): boolean {
-		const Gtk = getGI('Gtk', '4.0');
-		return Boolean(Gtk?.TextDirection?.RTL !== undefined && widget?.get_direction?.() === Gtk.TextDirection.RTL);
+	function drawFocusRing(snapshot: any, w: number, h: number, pad: number, r: number, rgb: Rgb01, hc: boolean): void {
+		const path = gskBuildRoundedRectPath(pad, pad, Math.max(4, w - pad * 2), Math.max(4, h - pad * 2), r);
+		if (path) gskStrokeSolid(snapshot, path, gskCreateStroke(hc ? 2.5 : 1.75), rgb, 0.95);
 	}
-
-	function buildRoundedCornersPath(
-		x: number,
-		y: number,
-		w: number,
-		h: number,
-		rTL: number,
-		rTR: number,
-		rBR: number,
-		rBL: number
-	): any {
-		if (w <= 0.5 || h <= 0.5) return null;
-		const maxR = Math.min(w, h) * 0.5;
-		const tl = Math.max(0, Math.min(rTL, maxR));
-		const tr = Math.max(0, Math.min(rTR, maxR));
-		const br = Math.max(0, Math.min(rBR, maxR));
-		const bl = Math.max(0, Math.min(rBL, maxR));
-		if (tl === tr && tr === br && br === bl) {
-			return gskBuildRoundedRectPath(x, y, w, h, tl);
-		}
-		const Gsk = getGI('Gsk', '4.0');
-		const Graphene = getGI('Graphene', '1.0');
-		const rect = gskRect(x, y, w, h);
-		if (!Gsk?.PathBuilder || !rect) return null;
-		if (Gsk.RoundedRect && Graphene?.Size) {
-			const rr = new Gsk.RoundedRect();
-			rr.init(
-				rect,
-				new Graphene.Size({ width: tl, height: tl }),
-				new Graphene.Size({ width: tr, height: tr }),
-				new Graphene.Size({ width: br, height: br }),
-				new Graphene.Size({ width: bl, height: bl })
-			);
-			const pb = new Gsk.PathBuilder();
-			pb.add_rounded_rect(rr);
-			return pb.to_path();
-		}
-		return gskBuildRoundedRectPath(x, y, w, h, Math.max(tl, tr, br, bl));
-	}
-
-	function buildAsymRoundedRectPath(
-		x: number,
-		y: number,
-		w: number,
-		h: number,
-		rLeft: number,
-		rRight: number
-	): any {
-		return buildRoundedCornersPath(x, y, w, h, rLeft, rRight, rRight, rLeft);
-	}
-
-	function buildAsymRoundedRectVPath(
-		x: number,
-		y: number,
-		w: number,
-		h: number,
-		rTop: number,
-		rBottom: number
-	): any {
-		return buildRoundedCornersPath(x, y, w, h, rTop, rTop, rBottom, rBottom);
-	}
-
-	function pushRectClip(
-		snapshot: any,
-		x: number,
-		y: number,
-		w: number,
-		h: number,
-		radius: number,
-		fallbackPath: any
-	): boolean {
-		const Gsk = getGI('Gsk', '4.0');
-		const rect = gskRect(x, y, w, h);
-		if (rect && radius <= 0 && snapshot?.push_clip && snapshot?.pop) {
-			snapshot.push_clip(rect);
-			return true;
-		}
-		if (rect && Gsk?.RoundedRect && snapshot?.push_rounded_clip && snapshot?.pop) {
-			const rr = new Gsk.RoundedRect();
-			rr.init_from_rect(rect, Math.max(0, Math.min(radius, Math.min(w, h) * 0.5)));
-			snapshot.push_rounded_clip(rr);
-			return true;
-		}
-		if (fallbackPath && Gsk?.FillRule && snapshot?.push_fill && snapshot?.pop) {
-			snapshot.push_fill(fallbackPath, Gsk.FillRule.WINDING);
-			return true;
-		}
-		return false;
-	}
-
-	function drawFocusRing(
-		snapshot: any,
-		width: number,
-		height: number,
-		ringPad: number,
-		radius: number,
-		rgb: Rgb01,
-		highContrast: boolean
-	): void {
-		const path = gskBuildRoundedRectPath(
-			ringPad,
-			ringPad,
-			Math.max(4, width - ringPad * 2),
-			Math.max(4, height - ringPad * 2),
-			radius
-		);
-		if (!path) return;
-		const stroke = gskCreateStroke(highContrast ? 2.5 : 1.75);
-		gskStrokeSolid(snapshot, path, stroke, rgb, 0.95);
-	}
-
-	const hasDetent = $derived(
-		typeof stickyDetent === 'number' &&
-			Number.isFinite(stickyDetent) &&
-			stickyDetent > min &&
-			stickyDetent < max
-	);
-	const detentRatio = $derived(
-		hasDetent && max > min ? (stickyDetent! - min) / (max - min) : -1
-	);
 
 	function ratioToValue(ratio: number, usablePx: number, isDragUpdate = false): number {
 		if (hasDetent && stickyDetent !== undefined) {
 			const dRatio = (stickyDetent - min) / (max - min);
-			const pullPx = Math.max(6, detentPullPx);
-			const pullRatio = pullPx / Math.max(1, usablePx);
+			const pullRatio = Math.max(6, detentPullPx) / Math.max(1, usablePx);
 			const snapZone = 4 / Math.max(1, usablePx);
-
 			if (!detentUnlocked) {
-				if (ratio <= dRatio) {
-					return clampAndStep(min + ratio * (max - min));
-				}
-				if (ratio < dRatio + pullRatio) {
-					// Magnetically stick right at the 100% marker until deliberately pulled past threshold!
-					return clampAndStep(stickyDetent);
-				}
-				// User pulled decisively past resistance threshold -> unlock overdrive zone!
+				if (ratio <= dRatio) return clampAndStep(min + ratio * (max - min));
+				if (ratio < dRatio + pullRatio) return clampAndStep(stickyDetent);
 				detentUnlocked = true;
-				const remSpan = Math.max(0.01, 1 - (dRatio + pullRatio));
-				const overT = Math.max(0, Math.min(1, (ratio - (dRatio + pullRatio)) / remSpan));
+				const overT = Math.max(0, Math.min(1, (ratio - (dRatio + pullRatio)) / Math.max(0.01, 1 - (dRatio + pullRatio))));
 				return clampAndStep(stickyDetent + overT * (max - stickyDetent));
 			}
-
-			// Already in unlocked overdrive zone: scrub smoothly, re-locking when pulled back <= detent
 			if (isDragUpdate && Math.abs(ratio - dRatio) <= snapZone) {
 				detentUnlocked = false;
 				return clampAndStep(stickyDetent);
@@ -317,39 +148,21 @@
 				return clampAndStep(min + ratio * (max - min));
 			}
 		}
-
 		return clampAndStep(min + ratio * (max - min));
 	}
 
-	function pointToValue(
-		x: number,
-		y: number,
-		width: number,
-		height: number,
-		rtl: boolean,
-		isDragUpdate = false
-	): number {
-		const pad =
-			size === 'capsule'
-				? 2
-				: size === 'tile'
-					? 4
-					: size === 'xs'
-						? 6
-						: orientation === 'vertical'
-							? 8
-							: 10;
+	function pointToValue(x: number, y: number, w: number, h: number, rtl: boolean, isDragUpdate = false): number {
+		const pad = size === 'capsule' ? 2 : size === 'tile' ? 4 : size === 'xs' ? 6 : orientation === 'vertical' ? 8 : 10;
 		if (orientation === 'vertical') {
-			const usable = Math.max(1, height - pad * 2);
-			const rawRatio = Math.max(0, Math.min(1, 1 - (y - pad) / usable));
-			return ratioToValue(rawRatio, usable, isDragUpdate);
+			const usable = Math.max(1, h - pad * 2);
+			return ratioToValue(Math.max(0, Math.min(1, 1 - (y - pad) / usable)), usable, isDragUpdate);
 		}
-		const usable = Math.max(1, width - pad * 2);
+		const usable = Math.max(1, w - pad * 2);
 		const rawRatio = Math.max(0, Math.min(1, (x - pad) / usable));
 		return ratioToValue(rtl ? 1 - rawRatio : rawRatio, usable, isDragUpdate);
 	}
 
-	function commitKeyboardValue(next: number) {
+	function commitKeyboardValue(next: number): void {
 		const clamped = clampAndStep(next);
 		if (clamped === value) return;
 		oninput?.(clamped);
@@ -364,8 +177,11 @@
 		height: number;
 		bounds: any;
 		ratio: number;
-		rtl: boolean;
 		isVertical: boolean;
+		reverse: boolean;
+		mainSize: number;
+		crossSize: number;
+		crossCenter: number;
 		isXs: boolean;
 		isTile: boolean;
 		isSm: boolean;
@@ -375,8 +191,6 @@
 		accentCol: Rgb01;
 		focusVisible: boolean;
 		isOverDetent: boolean;
-		indicatorForm: string;
-		indicatorHandle: string;
 		indicatorThickness: number;
 		indicatorSegments: number;
 		indicatorStops: boolean;
@@ -385,937 +199,299 @@
 		materialFinish: string;
 		materialGlow: number;
 		isSegmented: boolean;
-		isExpressive: boolean;
 		isFader: boolean;
 		isHairline: boolean;
 		isAdwaita: boolean;
 		isPill: boolean;
+		fillRect(m: number, c: number, mLen: number, cLen: number, r: number, rgb: Rgb01, a: number): void;
+		rectPath(m: number, c: number, mLen: number, cLen: number, r: number): any;
+		asymPath(m: number, c: number, mLen: number, cLen: number, rStart: number, rEnd: number): any;
+		circle(m: number, c: number, r: number): any;
+		line(m0: number, c0: number, m1: number, c1: number): any;
 	}
 
-	function drawCapsuleSlider(ctx: SliderDrawCtx): void {
-		const {
-			snapshot,
-			width,
-			height,
-			bounds,
-			ratio,
-			rtl,
-			isVertical,
-			pal,
-			fgRgb,
-			accentCol,
-			focusVisible,
-			isOverDetent,
-			corner,
-			shapeRadius,
-			materialFinish
-		} = ctx;
+	function drawCapsuleSlider(c: SliderDrawCtx): void {
 		const strokeW = Math.max(0, Math.min(3, desktopStyle.getToken<number>('stroke.width', 1)));
 		const rimInset = strokeW > 0 ? 0.5 : 0;
 		const capX = rimInset;
 		const capY = rimInset;
-		const capW = Math.max(4, width - rimInset * 2);
-		const capH = Math.max(4, height - rimInset * 2);
+		const capW = Math.max(4, c.width - rimInset * 2);
+		const capH = Math.max(4, c.height - rimInset * 2);
 		const capR =
-			corner === 'sharp'
-				? 0
-				: corner === 'crisp'
-					? Math.min(shapeRadius, 4, capW / 2, capH / 2)
-					: Math.min(shapeRadius, capW / 2, capH / 2);
+			c.corner === 'sharp' ? 0
+				: c.corner === 'crisp' ? Math.min(c.shapeRadius, 4, capW / 2, capH / 2)
+					: Math.min(c.shapeRadius, capW / 2, capH / 2);
 
 		const capPath = gskBuildRoundedRectPath(capX, capY, capW, capH, capR);
 		if (!capPath) return;
 
-		const white: Rgb01 = [1, 1, 1];
-		const black: Rgb01 = [0, 0, 0];
+		gskDrawCapsuleTrough(c.snapshot, capPath, capX, capY, capW, capH, capR, c.bounds, c.pal, c.fgRgb, c.materialFinish, hoverAnim, 0.11);
 
-		// 1. Translucent / card-tinted trough preserving theme corner geometry
-		if (materialFinish === 'glass' && bounds) {
-			gskFillLinearGradient(
-				snapshot,
-				capPath,
-				0,
-				capY,
-				0,
-				capY + capH,
-				pal.isLight
-					? [
-							{ offset: 0, rgb: white, alpha: 0.72 + hoverAnim * 0.08 },
-							{ offset: 0.55, rgb: white, alpha: 0.46 + hoverAnim * 0.08 },
-							{ offset: 1, rgb: white, alpha: 0.58 + hoverAnim * 0.08 }
-						]
-					: [
-							{ offset: 0, rgb: white, alpha: 0.13 + hoverAnim * 0.04 },
-							{ offset: 0.52, rgb: white, alpha: 0.05 + hoverAnim * 0.03 },
-							{ offset: 1, rgb: white, alpha: 0.08 + hoverAnim * 0.03 }
-						],
-				bounds
-			);
-		} else {
-			gskFillRoundedRect(
-				snapshot,
-				capX,
-				capY,
-				capW,
-				capH,
-				capR,
-				fgRgb,
-				pal.isLight ? 0.11 + hoverAnim * 0.04 : 0.09 + hoverAnim * 0.04
-			);
-		}
-
-		// 2. Smooth clipped active fill + 100% detent indicator dot
-		const clipped = pushRectClip(snapshot, capX, capY, capW, capH, capR, capPath);
+		const clipped = pushRectClip(c.snapshot, capX, capY, capW, capH, capR, capPath);
 		try {
-			if (ratio > 0.002) {
-				const isGlassCapsule = materialFinish === 'glass' && !pal.highContrast;
-				const fillAlpha =
-					muted || disabled
-						? 0.24
-						: pal.isLight
-							? 0.72 + pressAnim * 0.08
-							: 0.76 + pressAnim * 0.08;
-
-				const spanH = isVertical ? Math.max(2, ratio * capH) : capH;
-				const spanW = isVertical ? capW : Math.max(2, ratio * capW);
-				const fx = isVertical ? capX : rtl ? capX + capW - spanW : capX;
-				const fy = isVertical ? capY + capH - spanH : capY;
+			if (c.ratio > 0.002) {
+				const isGlassCapsule = c.materialFinish === 'glass' && !c.pal.highContrast;
+				const fillAlpha = muted || disabled ? 0.24 : (c.pal.isLight ? 0.72 : 0.76) + pressAnim * 0.08;
+				const mainOrigin = c.isVertical ? capY : capX;
+				const mainSpan = c.isVertical ? capH : capW;
+				const fillLen = Math.max(2, c.ratio * mainSpan);
+				const fm = c.reverse ? mainOrigin + mainSpan - fillLen : mainOrigin;
+				const fx = c.isVertical ? capX : fm;
+				const fy = c.isVertical ? fm : capY;
+				const fw = c.isVertical ? capW : fillLen;
+				const fh = c.isVertical ? fillLen : capH;
 
 				if (muted || disabled) {
-					gskFillRoundedRect(snapshot, fx, fy, spanW, spanH, 0, fgRgb, fillAlpha);
+					gskFillRoundedRect(c.snapshot, fx, fy, fw, fh, 0, c.fgRgb, fillAlpha);
 				} else {
-					const fillPath = gskBuildRoundedRectPath(fx, fy, spanW, spanH, 0);
-					const fillBounds = gskRect(fx, fy, spanW, spanH);
-					const x0 = isVertical ? 0 : rtl ? capX + capW : capX;
-					const y0 = isVertical ? capY + capH : 0;
-					const x1 = isVertical ? 0 : rtl ? capX + capW * (1 - ratio) : capX + capW * ratio;
-					const y1 = isVertical ? capY + capH * (1 - ratio) : 0;
-
+					const fillPath = gskBuildRoundedRectPath(fx, fy, fw, fh, 0);
+					const fillBounds = gskRect(fx, fy, fw, fh);
+					const g0 = c.reverse ? mainOrigin + mainSpan : mainOrigin;
+					const g1 = c.reverse ? mainOrigin + mainSpan * (1 - c.ratio) : mainOrigin + mainSpan * c.ratio;
 					if (fillPath && fillBounds) {
-						if (isGlassCapsule) {
-							const a0 = pal.isLight ? 0.86 : 0.22 + pressAnim * 0.04;
-							const a1 = pal.isLight ? 0.94 : 0.34 + pressAnim * 0.04;
-							gskFillLinearGradient(
-								snapshot,
-								fillPath,
-								x0,
-								y0,
-								x1,
-								y1,
-								[
-									{ offset: 0, rgb: white, alpha: a0 },
-									{ offset: 1, rgb: white, alpha: a1 }
-								],
-								fillBounds
-							);
-						} else {
-							gskFillLinearGradient(
-								snapshot,
-								fillPath,
-								x0,
-								y0,
-								x1,
-								y1,
-								[
-									{ offset: 0, rgb: accentCol, alpha: fillAlpha * 0.92 },
-									{ offset: 1, rgb: accentCol, alpha: fillAlpha }
-								],
-								fillBounds
-							);
-						}
+						const gradRgb: Rgb01 = isGlassCapsule ? [1, 1, 1] : c.accentCol;
+						const stops = isGlassCapsule
+							? [
+									{ offset: 0, rgb: gradRgb, alpha: c.pal.isLight ? 0.86 : 0.22 + pressAnim * 0.04 },
+									{ offset: 1, rgb: gradRgb, alpha: c.pal.isLight ? 0.94 : 0.34 + pressAnim * 0.04 }
+								]
+							: [
+									{ offset: 0, rgb: gradRgb, alpha: fillAlpha * 0.92 },
+									{ offset: 1, rgb: gradRgb, alpha: fillAlpha }
+								];
+						gskFillLinearGradient(
+							c.snapshot, fillPath,
+							c.isVertical ? 0 : g0, c.isVertical ? g0 : 0,
+							c.isVertical ? 0 : g1, c.isVertical ? g1 : 0,
+							stops, fillBounds
+						);
 					}
 				}
 
-				if (materialFinish === 'glass' && ratio > 0.01 && ratio < 0.995) {
-					const edgeRgb: Rgb01 = pal.isLight ? black : white;
-					const edgeAlpha = pal.isLight ? 0.09 : 0.42;
-					if (isVertical) {
-						gskFillRoundedRect(snapshot, capX, fy, capW, 1.5, 0, edgeRgb, edgeAlpha);
-					} else {
-						const edgeX = rtl ? fx : fx + spanW - 1.5;
-						gskFillRoundedRect(snapshot, edgeX, capY, 1.5, capH, 0, edgeRgb, edgeAlpha);
-					}
+				if (c.materialFinish === 'glass' && c.ratio > 0.01 && c.ratio < 0.995) {
+					const edgeM = c.reverse ? fm : fm + fillLen - 1.5;
+					c.fillRect(
+						edgeM, c.isVertical ? capX : capY, 1.5, c.isVertical ? capW : capH, 0,
+						c.pal.isLight ? [0, 0, 0] : [1, 1, 1], c.pal.isLight ? 0.09 : 0.42
+					);
 				}
 			}
 
 			if (detentRatio > 0 && detentRatio < 1) {
-				const dotPath = isVertical
-					? gskBuildCirclePath(capX + capW - 5.5, capY + (1 - detentRatio) * capH, 1.6)
-					: gskBuildCirclePath(
-							capX + (rtl ? 1 - detentRatio : detentRatio) * capW,
-							capY + capH - 5.5,
-							1.6
-						);
-				gskFillSolid(snapshot, dotPath, fgRgb, isOverDetent ? 0.68 : 0.38);
+				const dotM = (c.isVertical ? capY : capX) + (c.reverse ? 1 - detentRatio : detentRatio) * (c.isVertical ? capH : capW);
+				const dotC = (c.isVertical ? capX + capW : capY + capH) - 5.5;
+				gskFillSolid(c.snapshot, c.circle(dotM, dotC, 1.6), c.fgRgb, c.isOverDetent ? 0.68 : 0.38);
 			}
 		} finally {
-			if (clipped) snapshot.pop();
+			if (clipped) c.snapshot.pop();
 		}
 
-		// 3. Single continuous outer rim stroke
-		if (strokeW > 0 || materialFinish === 'glass') {
-			const rimStroke = gskCreateStroke(Math.max(1, strokeW || 1));
-			if (rimStroke) {
-				const activeStroke = hoverAnim > 0.05 || pressAnim > 0.05;
-				if (materialFinish === 'glass' && bounds) {
-					const baseA = pal.isLight ? 0.1 + hoverAnim * 0.06 : 0.14 + hoverAnim * 0.08;
-					gskStrokeLinearGradient(
-						snapshot,
-						capPath,
-						rimStroke,
-						0,
-						capY,
-						0,
-						capY + capH,
-						pal.isLight
-							? [
-									{ offset: 0, rgb: white, alpha: activeStroke ? 0.56 : 0.48 },
-									{ offset: 0.35, rgb: black, alpha: baseA },
-									{ offset: 1, rgb: black, alpha: baseA }
-								]
-							: [
-									{ offset: 0, rgb: white, alpha: activeStroke ? 0.34 : 0.26 },
-									{ offset: 0.35, rgb: white, alpha: baseA },
-									{ offset: 1, rgb: white, alpha: baseA }
-								],
-						bounds
-					);
-				} else {
-					gskStrokeSolid(
-						snapshot,
-						capPath,
-						rimStroke,
-						fgRgb,
-						activeStroke ? (pal.isLight ? 0.28 : 0.26) : pal.isLight ? 0.18 : 0.16
-					);
-				}
-			}
-		}
-
-		// 4. Keyboard-only focus ring
-		if (focusVisible && !disabled) {
-			drawFocusRing(snapshot, width, height, 2, Math.max(0, capR - 1), accentCol, pal.highContrast);
-		}
-	}
-
-	function drawVerticalSlider(ctx: SliderDrawCtx): void {
-		const {
-			snapshot,
-			width,
-			height,
-			ratio,
-			isXs,
-			isTile,
-			isSm,
-			pal,
-			fgRgb,
-			primaryRgb,
-			accentCol,
-			focusVisible,
-			indicatorThickness,
-			indicatorStops,
-			corner,
-			shapeRadius,
-			isExpressive,
-			isSegmented,
-			isFader,
-			isHairline
-		} = ctx;
-		const [fgR, fgG, fgB] = fgRgb;
-		const [pr, pg, pb] = primaryRgb;
-		const [ar, ag, ab] = accentCol;
-
-		if (isExpressive) {
-			const vPad = isTile ? 4 : isXs ? 6 : 10;
-			const usableH = Math.max(12, height - vPad * 2);
-			const cx = width / 2;
-			const handleY = vPad + (1 - ratio) * usableH;
-
-			const trackW = Math.max(
-				8,
-				Math.min(
-					18,
-					isXs
-						? Math.min(10, indicatorThickness)
-						: isTile
-							? Math.min(13, indicatorThickness)
-							: isSm
-								? Math.min(13, indicatorThickness)
-								: Math.max(12, indicatorThickness)
-				)
-			);
-			const outerR =
-				corner === 'sharp'
-					? 0
-					: corner === 'crisp'
-						? Math.min(shapeRadius, trackW / 2)
-						: trackW / 2;
-			const innerR = corner === 'sharp' ? 0 : isXs ? 1.8 : 2.0;
-			const trackX = cx - trackW / 2;
-
-			const restHandleH = isXs ? 3.5 : isTile ? 3.8 : 4.0;
-			const handleH = Math.max(2.0, restHandleH - pressAnim * (restHandleH - 2.0));
-			const baseHandleW = isXs ? 15 : isTile ? 19 : isSm ? 21 : 24;
-			const handleW = Math.min(width - 4, baseHandleW + pressAnim * 2.0 + hoverAnim * 0.6);
-			const gap = isXs ? 4.0 : isTile ? 4.5 : isSm ? 5.0 : 6.0;
-
-			const activeTop = handleY + handleH / 2 + gap;
-			const activeBottom = height - vPad;
-			const activeH = activeBottom - activeTop;
-
-			const inactiveTop = vPad;
-			const inactiveBottom = handleY - handleH / 2 - gap;
-			const inactiveH = inactiveBottom - inactiveTop;
-
-			const detentY = hasDetent ? vPad + (1 - detentRatio) * usableH : -1;
-			const stopDotR = isXs ? 1.4 : isTile ? 1.6 : isSm ? 1.75 : 2.0;
-
-			// 1. Active Track (bottom segment)
-			if (activeH > 1.5) {
-				const activePath = buildAsymRoundedRectVPath(trackX, activeTop, trackW, activeH, innerR, outerR);
-				if (activePath) {
-					if (muted || disabled) {
-						gskFillSolid(snapshot, activePath, fgRgb, pal.highContrast ? 0.45 : 0.32);
-					} else {
-						gskFillSolid(snapshot, activePath, accentCol, 1.0);
-					}
-					if (pal.highContrast) {
-						gskStrokeSolid(snapshot, activePath, gskCreateStroke(1.5), fgRgb, 0.95);
-					}
-				}
-			}
-
-			// 2. Inactive Track (top segment)
-			if (inactiveH > 1.5) {
-				const inactivePath = buildAsymRoundedRectVPath(trackX, inactiveTop, trackW, inactiveH, outerR, innerR);
-				if (inactivePath) {
-					if (pal.highContrast) {
-						gskFillSolid(snapshot, inactivePath, fgRgb, 0.22);
-						gskStrokeSolid(snapshot, inactivePath, gskCreateStroke(1.5), fgRgb, 0.9);
-					} else if (muted || disabled) {
-						gskFillSolid(snapshot, inactivePath, fgRgb, pal.isLight ? 0.14 : 0.15);
-					} else if (pal.isLight) {
-						gskFillSolid(snapshot, inactivePath, accentCol, 0.2);
-					} else {
-						const tonalRgb: Rgb01 = [
-							pr * 0.68 + ar * 0.32,
-							pg * 0.68 + ag * 0.32,
-							pb * 0.68 + ab * 0.32
-						];
-						gskFillSolid(snapshot, inactivePath, tonalRgb, 0.42);
-					}
-				}
-
-				if (indicatorStops && inactiveH > outerR * 1.9) {
-					const dotPath = gskBuildCirclePath(cx, vPad + outerR, stopDotR);
-					gskFillSolid(
-						snapshot,
-						dotPath,
-						muted || disabled ? fgRgb : accentCol,
-						muted || disabled ? 0.38 : pal.isLight ? 0.85 : 0.92
-					);
-				}
-			}
-
-			// 2b. Sticky Detent Marker
-			if (
-				hasDetent &&
-				detentY >= vPad + outerR &&
-				detentY <= height - vPad - outerR &&
-				Math.abs(detentY - handleY) > handleH / 2 + gap + stopDotR
-			) {
-				const detentInActive = detentY > activeTop;
-				const dotPath = gskBuildCirclePath(cx, detentY, stopDotR);
-				if (detentInActive) {
-					gskFillSolid(
-						snapshot,
-						dotPath,
-						pal.isLight ? [1, 1, 1] : [0.06, 0.08, 0.12],
-						pal.isLight ? 0.86 : 0.72
-					);
-				} else {
-					gskFillSolid(snapshot, dotPath, accentCol, 0.75);
-				}
-			}
-
-			// 3. State-layer halo
-			const stateAlpha = Math.max(hoverAnim * 0.14, pressAnim * 0.22, focusVisible ? 0.18 : 0);
-			if (stateAlpha > 0.01 && !disabled) {
-				const haloH = Math.min(handleH + gap * 1.4, handleH + 8);
-				const haloW = Math.min(width, handleW + 4);
-				const haloR = Math.min(haloW, haloH) / 2;
-				gskFillRoundedRect(
-					snapshot,
-					cx - haloW / 2,
-					handleY - haloH / 2,
-					haloW,
-					haloH,
-					haloR,
-					accentCol,
-					stateAlpha
-				);
-			}
-
-			// 4. Horizontal Rounded Bar Handle
-			const thumbR = Math.min(handleW, handleH) / 2;
-			gskFillRoundedRect(
-				snapshot,
-				cx - handleW / 2,
-				handleY - handleH / 2,
-				handleW,
-				handleH,
-				thumbR,
-				muted || disabled ? fgRgb : accentCol,
-				muted || disabled ? (pal.highContrast ? 0.65 : 0.5) : 1.0
-			);
-
-			// 5. Keyboard-only focus ring
-			if (focusVisible && !disabled) {
-				drawFocusRing(
-					snapshot,
-					width,
-					height,
-					1.5,
-					Math.min(8, (width - 3) / 2),
-					accentCol,
-					pal.highContrast
-				);
-			}
-			return;
-		}
-
-		/* --- Non-Expressive Vertical Slider (Matte / Fader / Hairline / Segmented) --- */
-		const vPad = 6;
-		const usableH = Math.max(12, height - vPad * 2);
-		const cx = width / 2;
-		const handleY = vPad + (1 - ratio) * usableH;
-		const trackW = isHairline
-			? Math.max(2, Math.min(4, indicatorThickness))
-			: Math.max(5, Math.min(11, indicatorThickness));
-		const trackX = cx - trackW / 2;
-		const trackR =
-			corner === 'sharp' || isHairline
-				? 0
-				: corner === 'crisp' || isFader
-					? Math.min(shapeRadius, 2, trackW / 2)
-					: trackW / 2;
-
-		const vSegW = Math.max(10, Math.min(14, width - 20));
-		if (isSegmented) {
-			const gap = 3;
-			const segH = Math.max(5, Math.min(8, Math.round(vSegW * 0.6)));
-			const segCount = Math.max(6, Math.min(20, Math.floor((usableH + gap) / (segH + gap))));
-			const totalH = segCount * segH + (segCount - 1) * gap;
-			const startY = vPad + (usableH - totalH) * 0.5;
-			const sx = cx - vSegW / 2;
-			const lit = Math.round(ratio * segCount);
-			const rad = corner === 'sharp' ? 0 : Math.min(1.5, shapeRadius);
-			for (let i = 0; i < segCount; i++) {
-				const sy = startY + (segCount - 1 - i) * (segH + gap);
-				const isLit = i < lit;
-				gskFillRoundedRect(
-					snapshot,
-					sx,
-					sy,
-					vSegW,
-					segH,
-					rad,
-					isLit ? (muted || disabled ? fgRgb : accentCol) : fgRgb,
-					isLit ? (muted || disabled ? 0.35 : 1.0) : pal.isLight ? 0.16 : 0.18
-				);
-			}
-		} else {
-			// Inactive track
-			const trackPath = gskBuildRoundedRectPath(trackX, vPad, trackW, usableH, trackR);
-			if (trackPath) {
-				if (isFader) {
-					gskFillSolid(snapshot, trackPath, fgRgb, pal.isLight ? 0.14 : 0.12);
-					gskStrokeSolid(
-						snapshot,
-						trackPath,
-						gskCreateStroke(1.25),
-						fgRgb,
-						pal.isLight ? 0.35 : 0.28
-					);
-				} else {
-					gskFillSolid(snapshot, trackPath, fgRgb, pal.isLight ? 0.16 : 0.18);
-				}
-			}
-
-			// Active track (bottom -> handleY)
-			const activeH = Math.max(0, vPad + usableH - handleY);
-			if (activeH > 1) {
-				gskFillRoundedRect(
-					snapshot,
-					trackX,
-					handleY,
-					trackW,
-					activeH,
-					trackR,
-					muted || disabled ? fgRgb : accentCol,
-					muted || disabled ? 0.35 : 1.0
-				);
-			}
-		}
-
-		// Detent marker
-		if (hasDetent && detentRatio > 0 && detentRatio < 1) {
-			const dY = vPad + (1 - detentRatio) * usableH;
-			const dotPath = gskBuildCirclePath(cx, dY, 1.8);
-			gskFillSolid(
-				snapshot,
-				dotPath,
-				ratio >= detentRatio ? [1, 1, 1] : [fgR, fgG, fgB],
-				0.72
-			);
-		}
-
-		// Horizontal handle bar / Hardware fader cap / Hairline tick
-		if (isFader) {
-			const thumbW = isSegmented ? vSegW + 8 : Math.min(width - 10, 20);
-			const thumbH = isSegmented ? 6 : 9;
-			const tx = cx - thumbW / 2;
-			const ty = handleY - thumbH / 2;
-			const tr = corner === 'sharp' ? 0 : 2;
-			const capPath = gskBuildRoundedRectPath(tx, ty, thumbW, thumbH, tr);
-			if (capPath) {
-				gskFillSolid(
-					snapshot,
-					capPath,
-					muted || disabled ? fgRgb : accentCol,
-					muted || disabled ? 0.55 : 1.0
-				);
-				gskStrokeSolid(
-					snapshot,
-					capPath,
-					gskCreateStroke(1.25),
-					pal.isLight ? [0.08, 0.08, 0.09] : [0.05, 0.05, 0.06],
-					0.75
-				);
-			}
-			const notchPath = gskBuildPolylinePath(
-				[
-					{ x: tx + 4, y: handleY },
-					{ x: tx + thumbW - 4, y: handleY }
-				],
-				false
-			);
-			gskStrokeSolid(snapshot, notchPath, gskCreateStroke(1.2, { cap: 'butt' }), [1, 1, 1], 0.72);
-		} else if (isHairline) {
-			const tw = Math.min(width - 10, 14);
-			const th = pressAnim > 0.1 ? 3 : 2;
-			gskFillRoundedRect(
-				snapshot,
-				cx - tw / 2,
-				handleY - th / 2,
-				tw,
-				th,
-				0,
-				accentCol,
-				muted || disabled ? 0.45 : 1.0
-			);
-		} else {
-			const thumbW = Math.min(width - 10, trackW + 10);
-			const thumbH = 4.5;
-			const tr = corner === 'sharp' ? 0 : thumbH / 2;
-			gskFillRoundedRect(
-				snapshot,
-				cx - thumbW / 2,
-				handleY - thumbH / 2,
-				thumbW,
-				thumbH,
-				tr,
-				muted || disabled ? fgRgb : accentCol,
-				muted || disabled ? 0.55 : 1.0
-			);
-		}
-
-		if (focusVisible && !disabled) {
-			drawFocusRing(snapshot, width, height, 2, corner === 'sharp' ? 0 : 8, accentCol, pal.highContrast);
-		}
-	}
-
-	function drawHorizontalNonExpressive(
-		ctx: SliderDrawCtx,
-		padX: number,
-		usableW: number,
-		handleX: number,
-		cy: number
-	): void {
-		const {
-			snapshot,
-			width,
-			height,
-			ratio,
-			rtl,
-			isXs,
-			isTile,
-			pal,
-			fgRgb,
-			accentCol,
-			focusVisible,
-			indicatorThickness,
-			indicatorSegments,
-			corner,
-			shapeRadius,
-			materialGlow,
-			isSegmented,
-			isFader,
-			isHairline,
-			isAdwaita,
-			isPill
-		} = ctx;
-		const sizeScale = isXs ? 0.72 : isTile ? 0.86 : 1;
-		const segGap = 3;
-		const maxFitSegs = Math.max(4, Math.floor((usableW + segGap) / (3 + segGap)));
-		const segCount = Math.max(4, Math.min(24, maxFitSegs, Math.round(indicatorSegments)));
-		const segW = Math.max(3, (usableW - segGap * (segCount - 1)) / segCount);
-		const segBarH = Math.max(8, Math.min(12, Math.round(segW + 2)));
-
-		if (isSegmented) {
-			const by = cy - segBarH / 2;
-			const lit = Math.round(ratio * segCount);
-			const rad = corner === 'sharp' ? 0 : Math.min(1.5, shapeRadius);
-			for (let i = 0; i < segCount; i++) {
-				const sx = padX + i * (segW + segGap);
-				const segIdx = rtl ? segCount - 1 - i : i;
-				const isLit = segIdx < lit;
-				gskFillRoundedRect(
-					snapshot,
-					sx,
-					by,
-					segW,
-					segBarH,
-					rad,
-					isLit ? (muted || disabled ? fgRgb : accentCol) : fgRgb,
-					isLit ? (muted || disabled ? 0.35 : 1.0) : pal.isLight ? 0.16 : 0.18
-				);
-			}
-		} else {
-			const trackH = isHairline
-				? Math.max(2, Math.min(3, indicatorThickness))
-				: isAdwaita
-					? Math.max(3, Math.min(5, Math.round(indicatorThickness * sizeScale)))
-					: isFader
-						? Math.max(6, Math.min(11, Math.round(indicatorThickness * sizeScale)))
-						: Math.max(4, Math.min(9, Math.round(indicatorThickness * sizeScale)));
-			const trackY = cy - trackH / 2;
-			const trackR =
-				corner === 'sharp' || isHairline
-					? 0
-					: corner === 'crisp' || isFader
-						? Math.min(shapeRadius, 2, trackH / 2)
-						: trackH / 2;
-
-			// Full inactive track
-			const trackPath = gskBuildRoundedRectPath(padX, trackY, usableW, trackH, trackR);
-			if (trackPath) {
-				if (isFader) {
-					gskFillSolid(snapshot, trackPath, fgRgb, pal.isLight ? 0.14 : 0.12);
-					gskStrokeSolid(
-						snapshot,
-						trackPath,
-						gskCreateStroke(1.25),
-						fgRgb,
-						pal.isLight ? 0.35 : 0.28
-					);
-				} else if (isHairline) {
-					gskFillSolid(snapshot, trackPath, fgRgb, pal.isLight ? 0.22 : 0.2);
-				} else {
-					gskFillSolid(snapshot, trackPath, fgRgb, pal.isLight ? 0.16 : 0.18);
-				}
-			}
-
-			// Active fill track
-			const activeStart = rtl ? handleX : padX;
-			const activeSpan = rtl ? padX + usableW - handleX : handleX - padX;
-			if (activeSpan > 0.5) {
-				gskFillRoundedRect(
-					snapshot,
-					activeStart,
-					trackY,
-					activeSpan,
-					trackH,
-					trackR,
-					muted || disabled ? fgRgb : accentCol,
-					muted || disabled ? 0.35 : 1.0
-				);
-			}
-		}
-
-		// Thumb / Knob / Fader Cap / Hairline Tick
-		if (isFader) {
-			const fw = isSegmented ? 7 : isXs ? 7 : isTile ? 9 : 10;
-			const fh = isSegmented
-				? Math.min(height - 2, segBarH + 8)
-				: Math.min(height - 2, (isXs ? 14 : isTile ? 18 : 20) + pressAnim * 1.5);
-			const fx = handleX - fw / 2;
-			const fy = cy - fh / 2;
-			const capPath = gskBuildRoundedRectPath(fx, fy, fw, fh, 2);
-			if (capPath) {
-				gskFillSolid(
-					snapshot,
-					capPath,
-					muted || disabled ? fgRgb : accentCol,
-					muted || disabled ? 0.55 : 1.0
-				);
-				gskStrokeSolid(
-					snapshot,
-					capPath,
-					gskCreateStroke(1.25),
-					pal.isLight ? [0.08, 0.08, 0.09] : [0.05, 0.05, 0.06],
-					0.75
-				);
-			}
-			const notchPath = gskBuildPolylinePath(
-				[
-					{ x: handleX, y: fy + 4 },
-					{ x: handleX, y: fy + fh - 4 }
-				],
-				false
-			);
-			gskStrokeSolid(snapshot, notchPath, gskCreateStroke(1.2, { cap: 'butt' }), [1, 1, 1], 0.72);
-		} else if (isHairline) {
-			const tw = pressAnim > 0.1 ? 4 : 3;
-			const th = Math.min(height - 2, (isXs ? 10 : isTile ? 12 : 14) + hoverAnim * 2);
-			gskFillRoundedRect(
-				snapshot,
-				handleX - tw / 2,
-				cy - th / 2,
-				tw,
-				th,
-				0,
-				accentCol,
-				muted || disabled ? 0.45 : 1.0
-			);
-		} else {
-			const baseR = isAdwaita
-				? (isXs ? 6.5 : isTile ? 7.5 : 8.5)
-				: (isXs ? 6 : isTile ? 7 : 7.5);
-			const knobR = Math.min((height - 2) / 2, baseR + hoverAnim * 0.8 + pressAnim * 0.6);
-			if (isPill && materialGlow > 0.05 && (hoverAnim > 0.05 || pressAnim > 0.05)) {
-				gskFillSolid(
-					snapshot,
-					gskBuildCirclePath(handleX, cy, knobR + 3.5),
-					accentCol,
-					0.18 * Math.max(hoverAnim, pressAnim)
-				);
-			}
-			const knobPath = gskBuildCirclePath(handleX, cy, knobR);
-			if (knobPath) {
-				if (isAdwaita) {
-					gskFillSolid(snapshot, knobPath, [1, 1, 1], disabled ? 0.55 : 0.98);
-					gskStrokeSolid(snapshot, knobPath, gskCreateStroke(1.0), [0, 0, 0], pal.isLight ? 0.24 : 0.35);
-				} else {
-					gskFillSolid(
-						snapshot,
-						knobPath,
-						muted || disabled ? fgRgb : [1, 1, 1],
-						disabled ? 0.5 : 0.95
-					);
-					gskStrokeSolid(snapshot, knobPath, gskCreateStroke(1.6), accentCol, 0.85);
-				}
-			}
-		}
-
-		if (focusVisible && !disabled) {
-			const rr = isHairline ? 0 : isFader ? 3 : Math.min(8, (height - 3) / 2);
-			drawFocusRing(snapshot, width, height, 1.5, rr, accentCol, pal.highContrast);
-		}
-	}
-
-	function drawHorizontalExpressive(
-		ctx: SliderDrawCtx,
-		padX: number,
-		usableW: number,
-		handleX: number,
-		cy: number
-	): void {
-		const {
-			snapshot,
-			width,
-			height,
-			rtl,
-			isXs,
-			isTile,
-			isSm,
-			pal,
-			fgRgb,
-			primaryRgb,
-			accentCol,
-			focusVisible,
-			indicatorThickness,
-			indicatorStops,
-			corner,
-			shapeRadius
-		} = ctx;
-		const [pr, pg, pb] = primaryRgb;
-		const [ar, ag, ab] = accentCol;
-
-		const trackH = Math.max(
-			8,
-			Math.min(
-				18,
-				isXs
-					? Math.min(10, indicatorThickness)
-					: isTile
-						? Math.min(13, indicatorThickness)
-						: isSm
-							? Math.min(13, indicatorThickness)
-							: Math.max(12, indicatorThickness)
-			)
+		gskDrawCapsuleRim(
+			c.snapshot, capPath, capY, capH, c.bounds, c.pal, c.fgRgb, c.materialFinish, strokeW, hoverAnim,
+			hoverAnim > 0.05 || pressAnim > 0.05
 		);
-		const outerR = corner === 'sharp' ? 0 : corner === 'crisp' ? Math.min(shapeRadius, trackH / 2) : trackH / 2;
-		const innerR = corner === 'sharp' ? 0 : isXs ? 1.8 : 2.0;
-		const trackY = cy - trackH / 2;
+		if (c.focusVisible && !disabled) {
+			drawFocusRing(c.snapshot, c.width, c.height, 2, Math.max(0, capR - 1), c.accentCol, c.pal.highContrast);
+		}
+	}
 
-		const restHandleW = isXs ? 3.5 : isTile ? 3.8 : 4.0;
-		const handleW = Math.max(2.0, restHandleW - pressAnim * (restHandleW - 2.0));
-		const baseHandleH = isXs ? 15 : isTile ? 19 : isSm ? 21 : 24;
-		const handleH = Math.min(height - 2, baseHandleH + pressAnim * 2.0 + hoverAnim * 0.6);
-		const gap = isXs ? 4.0 : isTile ? 4.5 : isSm ? 5.0 : 6.0;
+	function drawExpressiveSlider(c: SliderDrawCtx): void {
+		const pad = c.isTile ? 4 : c.isXs ? 6 : 10;
+		const usable = Math.max(12, c.mainSize - pad * 2);
+		const handleM = pad + (c.reverse ? 1 - c.ratio : c.ratio) * usable;
+		const trackThick = Math.max(
+			8,
+			Math.min(18, c.isXs ? Math.min(10, c.indicatorThickness) : c.isTile || c.isSm ? Math.min(13, c.indicatorThickness) : Math.max(12, c.indicatorThickness))
+		);
+		const outerR = c.corner === 'sharp' ? 0 : c.corner === 'crisp' ? Math.min(c.shapeRadius, trackThick / 2) : trackThick / 2;
+		const innerR = c.corner === 'sharp' ? 0 : c.isXs ? 1.8 : 2.0;
+		const trackCross = c.crossCenter - trackThick / 2;
 
-		const leftX = padX;
-		const leftEnd = handleX - handleW / 2 - gap;
-		const leftW = leftEnd - leftX;
+		const restHandleM = c.isXs ? 3.5 : c.isTile ? 3.8 : 4.0;
+		const handleMThick = Math.max(2.0, restHandleM - pressAnim * (restHandleM - 2.0));
+		const baseHandleC = c.isXs ? 15 : c.isTile ? 19 : c.isSm ? 21 : 24;
+		const handleCThick = Math.min(c.crossSize - (c.isVertical ? 4 : 2), baseHandleC + pressAnim * 2.0 + hoverAnim * 0.6);
+		const gap = c.isXs ? 4.0 : c.isTile ? 4.5 : c.isSm ? 5.0 : 6.0;
 
-		const rightX = handleX + handleW / 2 + gap;
-		const rightEnd = width - padX;
-		const rightW = rightEnd - rightX;
+		const lowStart = pad;
+		const lowEnd = handleM - handleMThick / 2 - gap;
+		const lowLen = lowEnd - lowStart;
+		const highStart = handleM + handleMThick / 2 + gap;
+		const highEnd = c.mainSize - pad;
+		const highLen = highEnd - highStart;
 
-		const activeX = rtl ? rightX : leftX;
-		const activeW = rtl ? rightW : leftW;
-		const inactiveX = rtl ? leftX : rightX;
-		const inactiveW = rtl ? leftW : rightW;
-		const inactiveDotX = rtl ? leftX + outerR : rightEnd - outerR;
-		const detentX = hasDetent ? padX + (rtl ? 1 - detentRatio : detentRatio) * usableW : -1;
-		const stopDotR = isXs ? 1.4 : isTile ? 1.6 : isSm ? 1.75 : 2.0;
+		const activeStart = c.reverse ? highStart : lowStart;
+		const activeLen = c.reverse ? highLen : lowLen;
+		const inactiveStart = c.reverse ? lowStart : highStart;
+		const inactiveLen = c.reverse ? lowLen : highLen;
+		const inactiveDotM = c.reverse ? lowStart + outerR : highEnd - outerR;
+		const detentM = hasDetent ? pad + (c.reverse ? 1 - detentRatio : detentRatio) * usable : -1;
+		const stopDotR = c.isXs ? 1.4 : c.isTile ? 1.6 : c.isSm ? 1.75 : 2.0;
 
-		// 1. Active Track (solid Material 3 primary fill)
-		if (activeW > 1.5) {
-			const activePath = buildAsymRoundedRectPath(
-				activeX,
-				trackY,
-				activeW,
-				trackH,
-				rtl ? innerR : outerR,
-				rtl ? outerR : innerR
-			);
+		if (activeLen > 1.5) {
+			const activePath = c.asymPath(activeStart, trackCross, activeLen, trackThick, c.reverse ? innerR : outerR, c.reverse ? outerR : innerR);
 			if (activePath) {
-				if (muted || disabled) {
-					gskFillSolid(snapshot, activePath, fgRgb, pal.highContrast ? 0.45 : 0.32);
-				} else {
-					gskFillSolid(snapshot, activePath, accentCol, 1.0);
-				}
-				if (pal.highContrast) {
-					gskStrokeSolid(snapshot, activePath, gskCreateStroke(1.5), fgRgb, 0.95);
-				}
+				gskFillSolid(c.snapshot, activePath, muted || disabled ? c.fgRgb : c.accentCol, muted || disabled ? (c.pal.highContrast ? 0.45 : 0.32) : 1.0);
+				if (c.pal.highContrast) gskStrokeSolid(c.snapshot, activePath, gskCreateStroke(1.5), c.fgRgb, 0.95);
 			}
 		}
 
-		// 2. Inactive Track (borderless Material 3 Expressive tonal `secondaryContainer` pill)
-		if (inactiveW > 1.5) {
-			const inactivePath = buildAsymRoundedRectPath(
-				inactiveX,
-				trackY,
-				inactiveW,
-				trackH,
-				rtl ? outerR : innerR,
-				rtl ? innerR : outerR
-			);
+		if (inactiveLen > 1.5) {
+			const inactivePath = c.asymPath(inactiveStart, trackCross, inactiveLen, trackThick, c.reverse ? outerR : innerR, c.reverse ? innerR : outerR);
 			if (inactivePath) {
-				if (pal.highContrast) {
-					gskFillSolid(snapshot, inactivePath, fgRgb, 0.22);
-					gskStrokeSolid(snapshot, inactivePath, gskCreateStroke(1.5), fgRgb, 0.9);
+				if (c.pal.highContrast) {
+					gskFillSolid(c.snapshot, inactivePath, c.fgRgb, 0.22);
+					gskStrokeSolid(c.snapshot, inactivePath, gskCreateStroke(1.5), c.fgRgb, 0.9);
 				} else if (muted || disabled) {
-					gskFillSolid(snapshot, inactivePath, fgRgb, pal.isLight ? 0.14 : 0.15);
-				} else if (pal.isLight) {
-					gskFillSolid(snapshot, inactivePath, accentCol, 0.2);
+					gskFillSolid(c.snapshot, inactivePath, c.fgRgb, c.pal.isLight ? 0.14 : 0.15);
+				} else if (c.pal.isLight) {
+					gskFillSolid(c.snapshot, inactivePath, c.accentCol, 0.2);
 				} else {
 					const tonalRgb: Rgb01 = [
-						pr * 0.68 + ar * 0.32,
-						pg * 0.68 + ag * 0.32,
-						pb * 0.68 + ab * 0.32
+						c.primaryRgb[0] * 0.68 + c.accentCol[0] * 0.32,
+						c.primaryRgb[1] * 0.68 + c.accentCol[1] * 0.32,
+						c.primaryRgb[2] * 0.68 + c.accentCol[2] * 0.32
 					];
-					gskFillSolid(snapshot, inactivePath, tonalRgb, 0.42);
+					gskFillSolid(c.snapshot, inactivePath, tonalRgb, 0.42);
+				}
+			}
+			if (c.indicatorStops && inactiveLen > outerR * 1.9) {
+				gskFillSolid(c.snapshot, c.circle(inactiveDotM, c.crossCenter, stopDotR), muted || disabled ? c.fgRgb : c.accentCol, muted || disabled ? 0.38 : c.pal.isLight ? 0.85 : 0.92);
+			}
+		}
+
+		if (hasDetent && detentM >= pad + outerR && detentM <= c.mainSize - pad - outerR && Math.abs(detentM - handleM) > handleMThick / 2 + gap + stopDotR) {
+			const inActive = c.reverse ? detentM > highStart : detentM < lowEnd;
+			gskFillSolid(c.snapshot, c.circle(detentM, c.crossCenter, stopDotR), inActive ? (c.pal.isLight ? [1, 1, 1] : [0.06, 0.08, 0.12]) : c.accentCol, inActive ? (c.pal.isLight ? 0.86 : 0.72) : 0.75);
+		}
+
+		const stateAlpha = Math.max(hoverAnim * 0.14, pressAnim * 0.22, c.focusVisible ? 0.18 : 0);
+		if (stateAlpha > 0.01 && !disabled) {
+			const haloM = Math.min(handleMThick + gap * 1.4, handleMThick + 8);
+			const haloC = Math.min(c.crossSize, handleCThick + 4);
+			c.fillRect(handleM - haloM / 2, c.crossCenter - haloC / 2, haloM, haloC, Math.min(haloM, haloC) / 2, c.accentCol, stateAlpha);
+		}
+
+		c.fillRect(
+			handleM - handleMThick / 2, c.crossCenter - handleCThick / 2, handleMThick, handleCThick,
+			Math.min(handleMThick, handleCThick) / 2,
+			muted || disabled ? c.fgRgb : c.accentCol,
+			muted || disabled ? (c.pal.highContrast ? 0.65 : 0.5) : 1.0
+		);
+
+		if (c.focusVisible && !disabled) {
+			drawFocusRing(c.snapshot, c.width, c.height, 1.5, Math.min(8, (c.crossSize - 3) / 2), c.accentCol, c.pal.highContrast);
+		}
+	}
+
+	function drawStandardSlider(c: SliderDrawCtx): void {
+		const pad = c.isVertical ? 6 : c.isTile ? 4 : c.isXs ? 6 : 10;
+		const usable = Math.max(12, c.mainSize - pad * 2);
+		const handleM = pad + (c.reverse ? 1 - c.ratio : c.ratio) * usable;
+		const sizeScale = c.isXs ? 0.72 : c.isTile ? 0.86 : 1;
+		const segGap = 3;
+		let segBarC = 10;
+		let trackThick = 6;
+
+		if (c.isSegmented) {
+			let segCount: number;
+			let segM: number;
+			let startM: number;
+			if (c.isVertical) {
+				segBarC = Math.max(10, Math.min(14, c.crossSize - 20));
+				segM = Math.max(5, Math.min(8, Math.round(segBarC * 0.6)));
+				segCount = Math.max(6, Math.min(20, Math.floor((usable + segGap) / (segM + segGap))));
+				startM = pad + (usable - (segCount * segM + (segCount - 1) * segGap)) * 0.5;
+			} else {
+				const maxFit = Math.max(4, Math.floor((usable + segGap) / (3 + segGap)));
+				segCount = Math.max(4, Math.min(24, maxFit, Math.round(c.indicatorSegments)));
+				segM = Math.max(3, (usable - segGap * (segCount - 1)) / segCount);
+				segBarC = Math.max(8, Math.min(12, Math.round(segM + 2)));
+				startM = pad;
+			}
+			const lit = Math.round(c.ratio * segCount);
+			const rad = c.corner === 'sharp' ? 0 : Math.min(1.5, c.shapeRadius);
+			const unlitAlpha = c.pal.isLight ? 0.16 : 0.18;
+			for (let i = 0; i < segCount; i++) {
+				const isLit = (c.reverse ? segCount - 1 - i : i) < lit;
+				c.fillRect(
+					startM + i * (segM + segGap), c.crossCenter - segBarC / 2, segM, segBarC, rad,
+					isLit ? (muted || disabled ? c.fgRgb : c.accentCol) : c.fgRgb,
+					isLit ? (muted || disabled ? 0.35 : 1.0) : unlitAlpha
+				);
+			}
+		} else {
+			trackThick = c.isVertical
+				? c.isHairline ? Math.max(2, Math.min(4, c.indicatorThickness)) : Math.max(5, Math.min(11, c.indicatorThickness))
+				: c.isHairline ? Math.max(2, Math.min(3, c.indicatorThickness))
+					: c.isAdwaita ? Math.max(3, Math.min(5, Math.round(c.indicatorThickness * sizeScale)))
+						: c.isFader ? Math.max(6, Math.min(11, Math.round(c.indicatorThickness * sizeScale)))
+							: Math.max(4, Math.min(9, Math.round(c.indicatorThickness * sizeScale)));
+			const trackCross = c.crossCenter - trackThick / 2;
+			const trackR = c.corner === 'sharp' || c.isHairline ? 0 : c.corner === 'crisp' || c.isFader ? Math.min(c.shapeRadius, 2, trackThick / 2) : trackThick / 2;
+			const trackPath = c.rectPath(pad, trackCross, usable, trackThick, trackR);
+			if (trackPath) {
+				if (c.isFader) {
+					gskFillSolid(c.snapshot, trackPath, c.fgRgb, c.pal.isLight ? 0.14 : 0.12);
+					gskStrokeSolid(c.snapshot, trackPath, gskCreateStroke(1.25), c.fgRgb, c.pal.isLight ? 0.35 : 0.28);
+				} else if (c.isHairline && !c.isVertical) {
+					gskFillSolid(c.snapshot, trackPath, c.fgRgb, c.pal.isLight ? 0.22 : 0.2);
+				} else {
+					gskFillSolid(c.snapshot, trackPath, c.fgRgb, c.pal.isLight ? 0.16 : 0.18);
 				}
 			}
 
-			if (indicatorStops && inactiveW > outerR * 1.9) {
-				gskFillSolid(
-					snapshot,
-					gskBuildCirclePath(inactiveDotX, cy, stopDotR),
-					muted || disabled ? fgRgb : accentCol,
-					muted || disabled ? 0.38 : pal.isLight ? 0.85 : 0.92
-				);
+			const activeStart = c.reverse ? handleM : pad;
+			const activeSpan = c.reverse ? pad + usable - handleM : handleM - pad;
+			if (activeSpan > (c.isVertical ? 1 : 0.5)) {
+				c.fillRect(activeStart, trackCross, activeSpan, trackThick, trackR, muted || disabled ? c.fgRgb : c.accentCol, muted || disabled ? 0.35 : 1.0);
 			}
 		}
 
-		// 2b. Sticky Detent Marker
-		if (
-			hasDetent &&
-			detentX >= padX + outerR &&
-			detentX <= width - padX - outerR &&
-			Math.abs(detentX - handleX) > handleW / 2 + gap + stopDotR
-		) {
-			const detentInActive = rtl ? detentX > rightX : detentX < leftEnd;
-			const dotPath = gskBuildCirclePath(detentX, cy, stopDotR);
-			if (detentInActive) {
-				gskFillSolid(
-					snapshot,
-					dotPath,
-					pal.isLight ? [1, 1, 1] : [0.06, 0.08, 0.12],
-					pal.isLight ? 0.86 : 0.72
-				);
-			} else {
-				gskFillSolid(snapshot, dotPath, accentCol, 0.75);
+		if (c.isVertical && hasDetent && detentRatio > 0 && detentRatio < 1) {
+			gskFillSolid(c.snapshot, c.circle(pad + (1 - detentRatio) * usable, c.crossCenter, 1.8), c.ratio >= detentRatio ? [1, 1, 1] : c.fgRgb, 0.72);
+		}
+
+		if (c.isFader) {
+			const capM = c.isVertical ? (c.isSegmented ? 6 : 9) : c.isSegmented ? 7 : c.isXs ? 7 : c.isTile ? 9 : 10;
+			const capC = c.isVertical
+				? c.isSegmented ? segBarC + 8 : Math.min(c.crossSize - 10, 20)
+				: c.isSegmented ? Math.min(c.crossSize - 2, segBarC + 8) : Math.min(c.crossSize - 2, (c.isXs ? 14 : c.isTile ? 18 : 20) + pressAnim * 1.5);
+			const capPath = c.rectPath(handleM - capM / 2, c.crossCenter - capC / 2, capM, capC, c.isVertical && c.corner === 'sharp' ? 0 : 2);
+			if (capPath) {
+				gskFillSolid(c.snapshot, capPath, muted || disabled ? c.fgRgb : c.accentCol, muted || disabled ? 0.55 : 1.0);
+				gskStrokeSolid(c.snapshot, capPath, gskCreateStroke(1.25), c.pal.isLight ? [0.08, 0.08, 0.09] : [0.05, 0.05, 0.06], 0.75);
+			}
+			gskStrokeSolid(c.snapshot, c.line(handleM, c.crossCenter - capC / 2 + 4, handleM, c.crossCenter + capC / 2 - 4), gskCreateStroke(1.2, { cap: 'butt' }), [1, 1, 1], 0.72);
+		} else if (c.isHairline) {
+			const tickM = c.isVertical ? (pressAnim > 0.1 ? 3 : 2) : pressAnim > 0.1 ? 4 : 3;
+			const tickC = c.isVertical ? Math.min(c.crossSize - 10, 14) : Math.min(c.crossSize - 2, (c.isXs ? 10 : c.isTile ? 12 : 14) + hoverAnim * 2);
+			c.fillRect(handleM - tickM / 2, c.crossCenter - tickC / 2, tickM, tickC, 0, c.accentCol, muted || disabled ? 0.45 : 1.0);
+		} else if (c.isVertical) {
+			const thumbC = Math.min(c.crossSize - 10, trackThick + 10);
+			const thumbM = 4.5;
+			c.fillRect(handleM - thumbM / 2, c.crossCenter - thumbC / 2, thumbM, thumbC, c.corner === 'sharp' ? 0 : thumbM / 2, muted || disabled ? c.fgRgb : c.accentCol, muted || disabled ? 0.55 : 1.0);
+		} else {
+			const baseR = c.isAdwaita ? (c.isXs ? 6.5 : c.isTile ? 7.5 : 8.5) : c.isXs ? 6 : c.isTile ? 7 : 7.5;
+			const knobR = Math.min((c.crossSize - 2) / 2, baseR + hoverAnim * 0.8 + pressAnim * 0.6);
+			if (c.isPill && c.materialGlow > 0.05 && (hoverAnim > 0.05 || pressAnim > 0.05)) {
+				gskFillSolid(c.snapshot, gskBuildCirclePath(handleM, c.crossCenter, knobR + 3.5), c.accentCol, 0.18 * Math.max(hoverAnim, pressAnim));
+			}
+			const knobPath = gskBuildCirclePath(handleM, c.crossCenter, knobR);
+			if (knobPath) {
+				if (c.isAdwaita) {
+					gskFillSolid(c.snapshot, knobPath, [1, 1, 1], disabled ? 0.55 : 0.98);
+					gskStrokeSolid(c.snapshot, knobPath, gskCreateStroke(1.0), [0, 0, 0], c.pal.isLight ? 0.24 : 0.35);
+				} else {
+					gskFillSolid(c.snapshot, knobPath, muted || disabled ? c.fgRgb : [1, 1, 1], disabled ? 0.5 : 0.95);
+					gskStrokeSolid(c.snapshot, knobPath, gskCreateStroke(1.6), c.accentCol, 0.85);
+				}
 			}
 		}
 
-		// 3. Subtle M3 Expressive state-layer pill halo
-		const stateAlpha = Math.max(hoverAnim * 0.14, pressAnim * 0.22, focusVisible ? 0.18 : 0);
-		if (stateAlpha > 0.01 && !disabled) {
-			const haloW = Math.min(handleW + gap * 1.4, handleW + 8);
-			const haloH = Math.min(height, handleH + 4);
-			const haloR = Math.min(haloW, haloH) / 2;
-			gskFillRoundedRect(
-				snapshot,
-				handleX - haloW / 2,
-				cy - haloH / 2,
-				haloW,
-				haloH,
-				haloR,
-				accentCol,
-				stateAlpha
-			);
-		}
-
-		// 4. Vertical Bar Handle
-		const thumbR = Math.min(handleW, handleH) / 2;
-		const tx = handleX - handleW / 2;
-		const ty = cy - handleH / 2;
-		gskFillRoundedRect(
-			snapshot,
-			tx,
-			ty,
-			handleW,
-			handleH,
-			thumbR,
-			muted || disabled ? fgRgb : accentCol,
-			muted || disabled ? (pal.highContrast ? 0.65 : 0.5) : 1.0
-		);
-
-		// 5. Keyboard-only focus ring
-		if (focusVisible && !disabled) {
-			drawFocusRing(
-				snapshot,
-				width,
-				height,
-				1.5,
-				Math.min(8, (height - 3) / 2),
-				accentCol,
-				pal.highContrast
-			);
+		if (c.focusVisible && !disabled) {
+			const ringR = c.isVertical ? (c.corner === 'sharp' ? 0 : 8) : c.isHairline ? 0 : c.isFader ? 3 : Math.min(8, (c.height - 3) / 2);
+			drawFocusRing(c.snapshot, c.width, c.height, c.isVertical ? 2 : 1.5, ringR, c.accentCol, c.pal.highContrast);
 		}
 	}
 
@@ -1323,102 +499,73 @@
 		if (!snapshot || width <= 2 || height <= 2) return;
 		if (ratioSpring.value < 0) ratioSpring.value = targetRatio;
 
-		const isXs = size === 'xs';
-		const isTile = size === 'tile';
-		const isSm = size === 'sm';
 		const isCapsule = size === 'capsule';
 		const isVertical = orientation === 'vertical';
-		const padX = isCapsule ? 1 : isTile ? 4 : isXs ? 6 : 10;
-
 		const indicatorForm = desktopStyle.getToken<string>('indicator.form', 'continuous');
 		const indicatorHandle = desktopStyle.getToken<string>('indicator.handle', 'knob');
-		const indicatorThickness = desktopStyle.getToken<number>('indicator.thickness', 6);
-		const indicatorSegments = desktopStyle.getToken<number>('indicator.segments', 16);
-		const indicatorStops = desktopStyle.getToken<boolean>('indicator.stops', false);
-		const corner = desktopStyle.getToken<string>('shape.corner', 'rounded');
-		const shapeRadius = desktopStyle.getToken<number>('shape.radius', 12);
 		const materialFinish = desktopStyle.getToken<string>('material.finish', 'glass');
-		const materialGlow = desktopStyle.getToken<number>('material.glow', 0.25);
 
 		const isSegmented = indicatorForm === 'segmented';
-		const isExpressive =
-			indicatorForm === 'expressive' || indicatorForm === 'wavy' || indicatorHandle === 'bar';
+		const isExpressive = indicatorForm === 'expressive' || indicatorForm === 'wavy' || indicatorHandle === 'bar';
 		const isFader = !isExpressive && (indicatorHandle === 'fader' || isSegmented);
 		const isHairline = !isExpressive && !isFader && (indicatorForm === 'hairline' || indicatorHandle === 'tick');
 		const isAdwaita = !isExpressive && !isFader && !isHairline && materialFinish === 'matte';
-		const isPill = !isExpressive && !isFader && !isHairline && !isAdwaita;
 
-		const rtl = isWidgetRtl(widget);
-		const usableW = Math.max(12, width - padX * 2);
-		const ratio = Math.max(0, Math.min(1, ratioSpring.value));
-		const visualRatio = rtl ? 1 - ratio : ratio;
-		const handleX = padX + visualRatio * usableW;
-		const cy = height / 2;
-
-		const pal = sampleWidgetPalette(widget);
-		const fgRgb: Rgb01 = [pal.fg[0], pal.fg[1], pal.fg[2]];
-		const primaryRgb: Rgb01 = [pal.primary[0], pal.primary[1], pal.primary[2]];
-		const secondaryRgb: Rgb01 = [pal.secondary[0], pal.secondary[1], pal.secondary[2]];
-		const accentCol: Rgb01 = accentRgb
-			? accentRgb
-			: isCapsule || pal.highContrast || pal.isLight || isFader || isAdwaita || isHairline
-				? primaryRgb
-				: secondaryRgb;
-
-		const focusVisible = isWidgetFocusVisible(widget, keyboardFocused);
-		const isOverDetent =
-			hasDetent && stickyDetent !== undefined && (dragging ? dragValue : value) > stickyDetent;
+		const { pal, fgRgb, primaryRgb, secondaryRgb } = sampleGskPalette(widget);
+		const accentCol: Rgb01 =
+			accentRgb ?? (isCapsule || pal.highContrast || pal.isLight || isFader || isAdwaita || isHairline ? primaryRgb : secondaryRgb);
 
 		const ctx: SliderDrawCtx = {
 			snapshot,
 			width,
 			height,
 			bounds: gskRect(-4, -4, width + 8, height + 8),
-			ratio,
-			rtl,
+			ratio: Math.max(0, Math.min(1, ratioSpring.value)),
 			isVertical,
-			isXs,
-			isTile,
-			isSm,
+			reverse: isVertical || isWidgetRtl(widget),
+			mainSize: isVertical ? height : width,
+			crossSize: isVertical ? width : height,
+			crossCenter: (isVertical ? width : height) / 2,
+			isXs: size === 'xs',
+			isTile: size === 'tile',
+			isSm: size === 'sm',
 			pal,
 			fgRgb,
 			primaryRgb,
 			accentCol,
-			focusVisible,
-			isOverDetent,
-			indicatorForm,
-			indicatorHandle,
-			indicatorThickness,
-			indicatorSegments,
-			indicatorStops,
-			corner,
-			shapeRadius,
+			focusVisible: isWidgetFocusVisible(widget, keyboardFocused),
+			isOverDetent: hasDetent && stickyDetent !== undefined && (dragging ? dragValue : value) > stickyDetent,
+			indicatorThickness: desktopStyle.getToken<number>('indicator.thickness', 6),
+			indicatorSegments: desktopStyle.getToken<number>('indicator.segments', 16),
+			indicatorStops: desktopStyle.getToken<boolean>('indicator.stops', false),
+			corner: desktopStyle.getToken<string>('shape.corner', 'rounded'),
+			shapeRadius: desktopStyle.getToken<number>('shape.radius', 12),
 			materialFinish,
-			materialGlow,
+			materialGlow: desktopStyle.getToken<number>('material.glow', 0.25),
 			isSegmented,
-			isExpressive,
 			isFader,
 			isHairline,
 			isAdwaita,
-			isPill
+			isPill: !isExpressive && !isFader && !isHairline && !isAdwaita,
+			fillRect: (m, c, mLen, cLen, r, rgb, a) =>
+				isVertical ? gskFillRoundedRect(snapshot, c, m, cLen, mLen, r, rgb, a) : gskFillRoundedRect(snapshot, m, c, mLen, cLen, r, rgb, a),
+			rectPath: (m, c, mLen, cLen, r) =>
+				isVertical ? gskBuildRoundedRectPath(c, m, cLen, mLen, r) : gskBuildRoundedRectPath(m, c, mLen, cLen, r),
+			asymPath: (m, c, mLen, cLen, rStart, rEnd) =>
+				isVertical
+					? gskBuildRoundedCornersPath(c, m, cLen, mLen, rStart, rStart, rEnd, rEnd)
+					: gskBuildRoundedCornersPath(m, c, mLen, cLen, rStart, rEnd, rEnd, rStart),
+			circle: (m, c, r) => (isVertical ? gskBuildCirclePath(c, m, r) : gskBuildCirclePath(m, c, r)),
+			line: (m0, c0, m1, c1) =>
+				gskBuildPolylinePath(isVertical ? [{ x: c0, y: m0 }, { x: c1, y: m1 }] : [{ x: m0, y: c0 }, { x: m1, y: c1 }], false)
 		};
 
-		if (isCapsule) {
-			drawCapsuleSlider(ctx);
-			return;
-		}
-		if (isVertical) {
-			drawVerticalSlider(ctx);
-			return;
-		}
-		if (!isExpressive) {
-			drawHorizontalNonExpressive(ctx, padX, usableW, handleX, cy);
-			return;
-		}
-		drawHorizontalExpressive(ctx, padX, usableW, handleX, cy);
+		if (isCapsule) drawCapsuleSlider(ctx);
+		else if (isExpressive) drawExpressiveSlider(ctx);
+		else drawStandardSlider(ctx);
 	}
 
-	function stopTick() {
+	function stopTick(): void {
 		if (tickId !== null && area) {
 			try {
 				area.remove_tick_callback?.(tickId);
@@ -1430,16 +577,15 @@
 		lastUs = 0;
 	}
 
-	function wakeAnimation() {
+	const desiredRatio = () =>
+		dragging ? (max > min ? Math.max(0, Math.min(1, (dragValue - min) / (max - min))) : 0) : targetRatio;
+
+	function wakeAnimation(): void {
 		if (!area) return;
 		const unmapped = typeof area.get_mapped === 'function' && !area.get_mapped();
 		if (isReducedMotion() || unmapped) {
 			stopTick();
-			ratioSpring.value = dragging
-				? max > min
-					? Math.max(0, Math.min(1, (dragValue - min) / (max - min)))
-					: 0
-				: targetRatio;
+			ratioSpring.value = desiredRatio();
 			ratioSpring.velocity = 0;
 			pressAnim = dragging ? 1 : 0;
 			hoverAnim = hovered ? 1 : 0;
@@ -1469,13 +615,7 @@
 			const dt = scaleSpringDt(rawDt);
 
 			let moving = false;
-
-			const desired = dragging
-				? max > min
-					? Math.max(0, Math.min(1, (dragValue - min) / (max - min)))
-					: 0
-				: targetRatio;
-
+			const desired = desiredRatio();
 			if (dragging) {
 				ratioSpring.value = desired;
 				ratioSpring.velocity = 0;
@@ -1485,20 +625,14 @@
 
 			const targetPress = dragging ? 1 : 0;
 			const targetHover = hovered ? 1 : 0;
-
 			if (Math.abs(pressAnim - targetPress) > 0.01) {
 				pressAnim += (targetPress - pressAnim) * Math.min(1, dt * 22);
 				moving = true;
-			} else {
-				pressAnim = targetPress;
-			}
-
+			} else pressAnim = targetPress;
 			if (Math.abs(hoverAnim - targetHover) > 0.01) {
 				hoverAnim += (targetHover - hoverAnim) * Math.min(1, dt * 16);
 				moving = true;
-			} else {
-				hoverAnim = targetHover;
-			}
+			} else hoverAnim = targetHover;
 
 			w.queue_draw?.();
 			if (!moving) {
@@ -1509,8 +643,6 @@
 		});
 	}
 
-	let pendingDraw = false;
-
 	const attachSlider = setup((widget: any) => {
 		area = widget;
 		setGskSnapshotFunc(widget, snapshotDraw);
@@ -1518,6 +650,12 @@
 		const Gtk = getGI('Gtk', '4.0');
 		const Gdk = getGI('Gdk', '4.0');
 		const scope = new SignalScope();
+		const addCtrl = (ctrl: any) => {
+			widget.add_controller?.(ctrl);
+			scope.add(() => safeRemoveController(widget, ctrl));
+		};
+		const evalPoint = (x: number, y: number, isUpdate: boolean) =>
+			pointToValue(x, y, Math.max(minWidth, widget.get_width?.() || minWidth), Math.max(widgetHeight, widget.get_height?.() || widgetHeight), isWidgetRtl(widget), isUpdate);
 
 		const syncTablet = () => {
 			detectedTablet = isTabletModeWidget(widget);
@@ -1531,17 +669,14 @@
 		scope.connect(widget, 'map', syncTablet);
 		scope.connect(widget, 'unmap', stopTick);
 		scope.connect(widget, 'state-flags-changed', () => {
-			if (typeof widget.get_mapped !== 'function' || widget.get_mapped()) {
-				widget.queue_draw?.();
-			}
+			if (typeof widget.get_mapped !== 'function' || widget.get_mapped()) widget.queue_draw?.();
 		});
 
 		if (Gtk) {
-			// Pointer & Touch drag scrubbing
 			const drag = new Gtk.GestureDrag();
 			drag.set_button?.(1);
 			drag.set_propagation_phase?.(Gtk.PropagationPhase.CAPTURE);
-			scope.connect(drag, 'drag-begin', (g: any, startX: number, startY: number) => {
+			scope.connect(drag, 'drag-begin', (g: any, sx: number, sy: number) => {
 				if (disabled) return;
 				g.set_state?.(Gtk.EventSequenceState.CLAIMED);
 				keyboardFocused = false;
@@ -1550,11 +685,9 @@
 				dragging = true;
 				detentUnlocked = hasDetent && stickyDetent !== undefined && value > stickyDetent;
 				ondragstate?.(true);
-				dragStartX = startX;
-				dragStartY = startY;
-				const w = Math.max(minWidth, widget.get_width?.() || minWidth);
-				const h = Math.max(widgetHeight, widget.get_height?.() || widgetHeight);
-				const next = pointToValue(startX, startY, w, h, isWidgetRtl(widget), false);
+				dragStartX = sx;
+				dragStartY = sy;
+				const next = evalPoint(sx, sy, false);
 				dragValue = next;
 				ratioSpring.value = max > min ? (next - min) / (max - min) : 0;
 				ratioSpring.velocity = 0;
@@ -1562,11 +695,9 @@
 				widget.queue_draw?.();
 				wakeAnimation();
 			});
-			scope.connect(drag, 'drag-update', (_g: any, offsetX: number, offsetY: number) => {
+			scope.connect(drag, 'drag-update', (_g: any, ox: number, oy: number) => {
 				if (disabled || !dragging) return;
-				const w = Math.max(minWidth, widget.get_width?.() || minWidth);
-				const h = Math.max(widgetHeight, widget.get_height?.() || widgetHeight);
-				const next = pointToValue(dragStartX + offsetX, dragStartY + offsetY, w, h, isWidgetRtl(widget), true);
+				const next = evalPoint(dragStartX + ox, dragStartY + oy, true);
 				if (next !== dragValue) {
 					dragValue = next;
 					ratioSpring.value = max > min ? (next - min) / (max - min) : 0;
@@ -1575,11 +706,9 @@
 				}
 				widget.queue_draw?.();
 			});
-			scope.connect(drag, 'drag-end', (_g: any, offsetX: number, offsetY: number) => {
+			scope.connect(drag, 'drag-end', (_g: any, ox: number, oy: number) => {
 				if (!dragging) return;
-				const w = Math.max(minWidth, widget.get_width?.() || minWidth);
-				const h = Math.max(widgetHeight, widget.get_height?.() || widgetHeight);
-				const next = pointToValue(dragStartX + offsetX, dragStartY + offsetY, w, h, isWidgetRtl(widget), true);
+				const next = evalPoint(dragStartX + ox, dragStartY + oy, true);
 				dragValue = next;
 				dragging = false;
 				ondragstate?.(false);
@@ -1594,121 +723,69 @@
 				}
 				wakeAnimation();
 			});
-			widget.add_controller?.(drag);
-			scope.add(() => safeRemoveController(widget, drag));
+			addCtrl(drag);
 
-			// Hover animation
 			const motion = new Gtk.EventControllerMotion();
-			scope.connect(motion, 'enter', () => {
-				hovered = true;
-				wakeAnimation();
-			});
-			scope.connect(motion, 'leave', () => {
-				hovered = false;
-				wakeAnimation();
-			});
-			widget.add_controller?.(motion);
-			scope.add(() => safeRemoveController(widget, motion));
+			scope.connect(motion, 'enter', () => { hovered = true; wakeAnimation(); });
+			scope.connect(motion, 'leave', () => { hovered = false; wakeAnimation(); });
+			addCtrl(motion);
 
-			// Discrete scroll-wheel stepping (lets smooth trackpad scroll pass through to parent ScrolledWindow)
 			const scroll = new Gtk.EventControllerScroll({
-				flags:
-					(Gtk.EventControllerScrollFlags?.VERTICAL ?? 2) |
-					(Gtk.EventControllerScrollFlags?.DISCRETE ?? 4)
+				flags: (Gtk.EventControllerScrollFlags?.VERTICAL ?? 2) | (Gtk.EventControllerScrollFlags?.DISCRETE ?? 4)
 			});
 			scope.connect(scroll, 'scroll', (_s: any, _dx: number, dy: number) => {
 				if (disabled) return false;
 				const delta = dy < 0 ? wheelStep : -wheelStep;
 				let next = clampAndStep(value + delta);
-				// Sticky scroll stop at detent: crossing up stops at stickyDetent first; next scroll steps past
-				if (hasDetent && stickyDetent !== undefined) {
-					if (delta > 0 && value < stickyDetent && next > stickyDetent) {
-						next = stickyDetent;
-					} else if (delta < 0 && value > stickyDetent && next < stickyDetent) {
-						next = stickyDetent;
-					}
+				if (hasDetent && stickyDetent !== undefined &&
+					((delta > 0 && value < stickyDetent && next > stickyDetent) ||
+					 (delta < 0 && value > stickyDetent && next < stickyDetent))) {
+					next = stickyDetent;
 				}
 				oninput?.(next);
 				onchange?.(next);
 				wakeAnimation();
 				return true;
 			});
-			widget.add_controller?.(scroll);
-			scope.add(() => safeRemoveController(widget, scroll));
+			addCtrl(scroll);
 
-			// Keyboard focus tracking (redraw on focus/focus-visible changes; never show ring on mouse click)
 			if (Gtk.EventControllerFocus) {
 				const focusCtrl = new Gtk.EventControllerFocus();
-				scope.connect(focusCtrl, 'enter', () => {
-					widget.queue_draw?.();
-				});
-				scope.connect(focusCtrl, 'leave', () => {
-					keyboardFocused = false;
-					widget.queue_draw?.();
-				});
-				widget.add_controller?.(focusCtrl);
-				scope.add(() => safeRemoveController(widget, focusCtrl));
+				scope.connect(focusCtrl, 'enter', () => widget.queue_draw?.());
+				scope.connect(focusCtrl, 'leave', () => { keyboardFocused = false; widget.queue_draw?.(); });
+				addCtrl(focusCtrl);
 			}
 
-			// Full keyboard control via EventControllerKey
 			if (Gtk.EventControllerKey && Gdk) {
 				const keyCtrl = new Gtk.EventControllerKey();
-				scope.connect(
-					keyCtrl,
-					'key-pressed',
-					(_c: any, keyval: number, keycode: number, state: number) => {
-						keyboardFocused = true;
-						if (onkeydown?.({ keyval, keycode, state, widget }) === true) {
-							return true;
-						}
-						if (disabled || max <= min) return false;
-
-						const rtl = isWidgetRtl(widget);
-						const deltaStep = step > 0 ? step : (max - min) / 100;
-						const pageStep = Math.max(deltaStep, (max - min) * 0.1);
-
-						if (keyval === Gdk.KEY_Left || keyval === Gdk.KEY_KP_Left) {
-							commitKeyboardValue(value + (rtl ? deltaStep : -deltaStep));
-							return true;
-						}
-						if (keyval === Gdk.KEY_Right || keyval === Gdk.KEY_KP_Right) {
-							commitKeyboardValue(value + (rtl ? -deltaStep : deltaStep));
-							return true;
-						}
-						if (keyval === Gdk.KEY_Down || keyval === Gdk.KEY_KP_Down) {
-							commitKeyboardValue(value - deltaStep);
-							return true;
-						}
-						if (keyval === Gdk.KEY_Up || keyval === Gdk.KEY_KP_Up) {
-							commitKeyboardValue(value + deltaStep);
-							return true;
-						}
-						if (keyval === Gdk.KEY_Page_Up || keyval === Gdk.KEY_KP_Page_Up) {
-							commitKeyboardValue(value + pageStep);
-							return true;
-						}
-						if (keyval === Gdk.KEY_Page_Down || keyval === Gdk.KEY_KP_Page_Down) {
-							commitKeyboardValue(value - pageStep);
-							return true;
-						}
-						if (keyval === Gdk.KEY_Home || keyval === Gdk.KEY_KP_Home) {
-							commitKeyboardValue(min);
-							return true;
-						}
-						if (keyval === Gdk.KEY_End || keyval === Gdk.KEY_KP_End) {
-							commitKeyboardValue(max);
-							return true;
-						}
-						return false;
+				scope.connect(keyCtrl, 'key-pressed', (_c: any, keyval: number, keycode: number, state: number) => {
+					keyboardFocused = true;
+					if (onkeydown?.({ keyval, keycode, state, widget }) === true) return true;
+					if (disabled || max <= min) return false;
+					const rtl = isWidgetRtl(widget);
+					const dStep = step > 0 ? step : (max - min) / 100;
+					const pStep = Math.max(dStep, (max - min) * 0.1);
+					const nextByKey: Record<number, number> = {
+						[Gdk.KEY_Left]: value + (rtl ? dStep : -dStep), [Gdk.KEY_KP_Left]: value + (rtl ? dStep : -dStep),
+						[Gdk.KEY_Right]: value + (rtl ? -dStep : dStep), [Gdk.KEY_KP_Right]: value + (rtl ? -dStep : dStep),
+						[Gdk.KEY_Down]: value - dStep, [Gdk.KEY_KP_Down]: value - dStep,
+						[Gdk.KEY_Up]: value + dStep, [Gdk.KEY_KP_Up]: value + dStep,
+						[Gdk.KEY_Page_Up]: value + pStep, [Gdk.KEY_KP_Page_Up]: value + pStep,
+						[Gdk.KEY_Page_Down]: value - pStep, [Gdk.KEY_KP_Page_Down]: value - pStep,
+						[Gdk.KEY_Home]: min, [Gdk.KEY_KP_Home]: min,
+						[Gdk.KEY_End]: max, [Gdk.KEY_KP_End]: max
+					};
+					if (keyval in nextByKey) {
+						commitKeyboardValue(nextByKey[keyval]!);
+						return true;
 					}
-				);
-				widget.add_controller?.(keyCtrl);
-				scope.add(() => safeRemoveController(widget, keyCtrl));
+					return false;
+				});
+				addCtrl(keyCtrl);
 			}
 		}
 
 		wakeAnimation();
-
 		return () => {
 			stopTick();
 			scope.dispose();

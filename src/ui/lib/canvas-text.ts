@@ -1,4 +1,5 @@
 import { getGI } from '#gtk';
+import { hexToRgb01, type Rgba01 } from './cairo-colors.ts';
 
 export interface CanvasTextStyle {
 	font?: string;
@@ -38,41 +39,82 @@ export interface WrappedTextLayoutHandle {
 	draw(cr: any, x: number, y: number, color?: readonly [number, number, number, number] | string): void;
 }
 
-function applyCssColor(cr: any, colorStr: string): void {
-	const raw = colorStr.trim();
+const NAMED_CSS_COLORS: Record<string, Rgba01> = {
+	white: [1, 1, 1, 1],
+	black: [0, 0, 0, 1],
+	transparent: [0, 0, 0, 0]
+};
+
+/**
+ * Parses hex (`#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`), `rgb()`/`rgba()`, or CSS named colors
+ * into clamped `[r, g, b, a]` in `[0..1]`, delegating 6-digit hex to `cairo-colors.ts`.
+ */
+export function parseCssColor(colorStr: string): Rgba01 | null {
+	const raw = String(colorStr ?? '').trim();
+	if (!raw) return null;
+	const lower = raw.toLowerCase();
+	if (lower in NAMED_CSS_COLORS) return NAMED_CSS_COLORS[lower]!;
+
 	if (raw.startsWith('#')) {
 		const hex = raw.slice(1);
-		if (hex.length === 3 || hex.length === 4) {
-			const r = parseInt(hex[0] + hex[0], 16) / 255;
-			const g = parseInt(hex[1] + hex[1], 16) / 255;
-			const b = parseInt(hex[2] + hex[2], 16) / 255;
-			const a = hex.length === 4 ? parseInt(hex[3] + hex[3], 16) / 255 : 1;
-			cr.setSourceRGBA?.(r, g, b, a);
-			return;
+		if (hex.length === 6 && /^[0-9a-f]{6}$/i.test(hex)) {
+			const [r, g, b] = hexToRgb01(raw);
+			return [r, g, b, 1];
 		}
-		if (hex.length === 6 || hex.length === 8) {
-			const r = parseInt(hex.slice(0, 2), 16) / 255;
-			const g = parseInt(hex.slice(2, 4), 16) / 255;
-			const b = parseInt(hex.slice(4, 6), 16) / 255;
-			const a = hex.length === 8 ? parseInt(hex.slice(6, 8), 16) / 255 : 1;
-			cr.setSourceRGBA?.(r, g, b, a);
-			return;
+		if ((hex.length === 3 || hex.length === 4) && /^[0-9a-f]+$/i.test(hex)) {
+			const [r, g, b] = hexToRgb01(`#${hex[0]}${hex[0]}${hex[1]}${hex[1]}${hex[2]}${hex[2]}`);
+			const a = hex.length === 4 ? parseInt(hex[3]! + hex[3]!, 16) / 255 : 1;
+			return [r, g, b, a];
+		}
+		if (hex.length === 8 && /^[0-9a-f]{8}$/i.test(hex)) {
+			const [r, g, b] = hexToRgb01(`#${hex.slice(0, 6)}`);
+			return [r, g, b, parseInt(hex.slice(6, 8), 16) / 255];
+		}
+		return null;
+	}
+
+	const fn = raw.match(/^rgba?\(([^)]+)\)$/i)?.[1];
+	if (fn) {
+		const parts = fn.split(/[\s,/]+/).filter(Boolean);
+		if (parts.length >= 3) {
+			const ch = (part: string) =>
+				part.endsWith('%')
+					? Math.max(0, Math.min(1, parseFloat(part) / 100))
+					: Math.max(0, Math.min(1, parseFloat(part) / 255));
+			const aRaw = parts[3];
+			const a =
+				aRaw === undefined
+					? 1
+					: aRaw.endsWith('%')
+						? Math.max(0, Math.min(1, parseFloat(aRaw) / 100))
+						: Math.max(0, Math.min(1, parseFloat(aRaw)));
+			const out: Rgba01 = [ch(parts[0]!), ch(parts[1]!), ch(parts[2]!), Number.isFinite(a) ? a : 1];
+			return out.every((n) => Number.isFinite(n)) ? out : null;
 		}
 	}
-	const rgba = raw.match(/^rgba?\(\s*([0-9.]+)\s*[,\s]\s*([0-9.]+)\s*[,\s]\s*([0-9.]+)(?:\s*[,/]\s*([0-9.]+%?))?\s*\)$/i);
-	if (rgba) {
-		const r = Math.min(1, Math.max(0, Number(rgba[1]) / 255));
-		const g = Math.min(1, Math.max(0, Number(rgba[2]) / 255));
-		const b = Math.min(1, Math.max(0, Number(rgba[3]) / 255));
-		const aRaw = rgba[4];
-		const a =
-			aRaw === undefined
-				? 1
-				: aRaw.endsWith('%')
-					? Math.min(1, Math.max(0, parseFloat(aRaw) / 100))
-					: Math.min(1, Math.max(0, Number(aRaw)));
-		cr.setSourceRGBA?.(r, g, b, a);
+
+	try {
+		const Gdk = getGI('Gdk', '4.0');
+		if (Gdk?.RGBA) {
+			const parsed = new Gdk.RGBA();
+			if (parsed.parse(raw)) {
+				return [
+					Math.max(0, Math.min(1, parsed.red)),
+					Math.max(0, Math.min(1, parsed.green)),
+					Math.max(0, Math.min(1, parsed.blue)),
+					Math.max(0, Math.min(1, parsed.alpha))
+				];
+			}
+		}
+	} catch {
+		// ignore outside GJS/GDK
 	}
+	return null;
+}
+
+function applyCssColor(cr: any, colorStr: string): void {
+	const rgba = parseCssColor(colorStr);
+	if (rgba) cr.setSourceRGBA?.(rgba[0], rgba[1], rgba[2], rgba[3]);
 }
 
 function preparePangoLayout(cr: any, text: string, style?: CanvasTextStyle): { layout: any; width: number; height: number } | null {

@@ -1,13 +1,12 @@
 <script lang="ts">
 	/**
-	 * Lazy-Mounted Accessible Native GTK4 DBusMenu (`com.canonical.dbusmenu`) Context Menu (`src/ui/DBusMenuPopover.svelte`).
+	 * Lazy-Mounted Accessible Native GTK4 DBusMenu (`com.canonical.dbusmenu`) Context Menu
+	 * (`src/ui/components/DBusMenuPopover.svelte`).
 	 *
 	 * - TRUE LAZY MOUNTING: renders NOTHING until `open()` is called, unmounts `<popover>` on close.
 	 * - Full keyboard navigation with `rovingTabIndex({ orientation: 'vertical' })`, Escape dismiss,
 	 *   and Left/Backspace submenu back-navigation.
 	 * - Full AT-SPI2 semantics: `accessible-role="menu"`, `menu-item` / `menu-item-checkbox` / `menu-item-radio`.
-	 * - Decoupled from legacy services: works directly with `#contracts/tray` (`TrayContract`) OR
-	 *   explicit callback props (`loadEntries`, `onActivateEntry`, `onToggleVisibility`, etc.).
 	 */
 	import {
 		animatePopover,
@@ -77,7 +76,7 @@
 	const effectiveHidden = $derived(isManualHidden || item.visibility === 'hidden');
 	const effectiveAutoOverflow = $derived(inOverflow && isAutoOverflow);
 
-	function open() {
+	function open(): void {
 		subStack = [];
 		openNonce++;
 		if (isOpen && pop) {
@@ -87,22 +86,16 @@
 		isOpen = true;
 	}
 
-	function close() {
+	function close(): void {
 		if (pop && typeof pop.popdown === 'function') {
 			pop.popdown();
-			if (!pop.get_visible?.()) {
-				isOpen = false;
-			}
+			if (!pop.get_visible?.()) isOpen = false;
 		} else {
 			isOpen = false;
 		}
 	}
 
-	const api: DBusMenuApi = {
-		open,
-		close,
-		isOpen: () => isOpen
-	};
+	const api: DBusMenuApi = { open, close, isOpen: () => isOpen };
 
 	$effect(() => {
 		onbind?.(api);
@@ -125,14 +118,12 @@
 		}
 		if (contract && (item.hasMenu !== false || item.menuPath)) {
 			const res = await contract.contextMenu(item.id);
-			if (Array.isArray(res)) {
-				return res.filter((e) => e.visible !== false);
-			}
+			if (Array.isArray(res)) return res.filter((e) => e.visible !== false);
 		}
 		return [];
 	}
 
-	function openSubmenu(entry: DBusMenuEntryLike) {
+	function openSubmenu(entry: DBusMenuEntryLike): void {
 		if (!hasSubmenu(entry)) return;
 		subStack = [
 			...subStack,
@@ -144,28 +135,23 @@
 		];
 	}
 
-	function goBack() {
-		if (subStack.length > 0) {
-			subStack = subStack.slice(0, -1);
-		}
+	function goBack(): void {
+		if (subStack.length > 0) subStack = subStack.slice(0, -1);
 	}
 
-	function triggerEntry(entry: DBusMenuEntryLike) {
+	function triggerEntry(entry: DBusMenuEntryLike): void {
 		if (!entry.enabled || entry.isSeparator) return;
 		if (hasSubmenu(entry)) {
 			openSubmenu(entry);
 			return;
 		}
 		close();
-		if (onActivateEntry) {
-			void onActivateEntry(item, entry.id);
-		} else if (contract?.invokeMenuItem) {
-			void contract.invokeMenuItem(item.id, entry.id);
-		}
+		if (onActivateEntry) void onActivateEntry(item, entry.id);
+		else if (contract?.invokeMenuItem) void contract.invokeMenuItem(item.id, entry.id);
 		onaction?.();
 	}
 
-	function toggleVisibility() {
+	function toggleVisibility(): void {
 		close();
 		if (onToggleVisibility) {
 			void onToggleVisibility(item);
@@ -177,7 +163,7 @@
 		onaction?.();
 	}
 
-	function handleClosed() {
+	function handleClosed(): void {
 		subStack = [];
 		openNonce = 0;
 		isOpen = false;
@@ -193,17 +179,11 @@
 			const keyCtrl = new Gtk.EventControllerKey();
 			scope.connect(keyCtrl, 'key-pressed', (_c: any, keyval: number) => {
 				if (keyval === Gdk.KEY_Escape) {
-					if (subStack.length > 0) {
-						goBack();
-						return true;
-					}
-					close();
+					if (subStack.length > 0) goBack();
+					else close();
 					return true;
 				}
-				if (
-					subStack.length > 0 &&
-					(keyval === Gdk.KEY_Left || keyval === Gdk.KEY_BackSpace)
-				) {
+				if (subStack.length > 0 && (keyval === Gdk.KEY_Left || keyval === Gdk.KEY_BackSpace)) {
 					goBack();
 					return true;
 				}
@@ -216,8 +196,7 @@
 		scope.connect(widget, 'map', () => {
 			queueMicrotask(() => {
 				if (!isOpen || pop !== widget) return;
-				const focusables = collectFocusableChildren(widget);
-				focusables[0]?.grab_focus?.();
+				collectFocusableChildren(widget)[0]?.grab_focus?.();
 			});
 		});
 
@@ -230,11 +209,8 @@
 				}
 			}
 		};
-		if (widget.get_parent?.()) {
-			showNow();
-		} else {
-			queueMicrotask(showNow);
-		}
+		if (widget.get_parent?.()) showNow();
+		else queueMicrotask(showNow);
 
 		return () => {
 			scope.dispose();
@@ -242,6 +218,26 @@
 		};
 	});
 </script>
+
+{#snippet menuActionBtn(
+	icon: string,
+	text: string,
+	ariaLabel: string,
+	onclick: () => void,
+	opts: { iconClass?: string; labelClass?: string } = {}
+)}
+	<button
+		class="shell-list-btn shell-ctx-item"
+		accessible-role="menu-item"
+		aria-label={ariaLabel}
+		{onclick}
+	>
+		<box hexpand spacing={8} valign="center">
+			<MatIcon name={icon} size={15} class={opts.iconClass ?? 'shell-muted'} />
+			<label hexpand xalign={0} class={opts.labelClass}>{text}</label>
+		</box>
+	</button>
+{/snippet}
 
 {#if isOpen}
 	<popover
@@ -290,17 +286,13 @@
 				</button>
 				<separator class="shell-ctx-sep" accessible-role="separator" margin-y={2} />
 			{:else}
-				<button
-					class="shell-list-btn shell-ctx-item"
-					accessible-role="menu-item"
-					aria-label="Back to parent menu"
-					onclick={goBack}
-				>
-					<box hexpand spacing={8} valign="center">
-						<MatIcon name="arrow_back" size={15} class="shell-primary-icon" />
-						<label hexpand xalign={0}>Back{$effect.pending() ? '…' : ''}</label>
-					</box>
-				</button>
+				{@render menuActionBtn(
+					'arrow_back',
+					`Back${$effect.pending() ? '…' : ''}`,
+					'Back to parent menu',
+					goBack,
+					{ iconClass: 'shell-primary-icon' }
+				)}
 				<separator class="shell-ctx-sep" accessible-role="separator" margin-y={2} />
 			{/if}
 
@@ -376,54 +368,24 @@
 							{/if}
 						{/each}
 					{:else}
-						<button
-							class="shell-list-btn shell-ctx-item"
-							accessible-role="menu-item"
-							aria-label={`Activate ${item.title}`}
-							onclick={() => {
-								close();
-								if (onActivateItem) void onActivateItem(item);
-								else if (contract?.activate) void contract.activate(item.id, 0, 0);
-								onaction?.();
-							}}
-						>
-							<box hexpand spacing={8} valign="center">
-								<MatIcon name="open_in_new" size={15} class="shell-muted" />
-								<label hexpand xalign={0}>Activate</label>
-							</box>
-						</button>
+						{@render menuActionBtn('open_in_new', 'Activate', `Activate ${item.title}`, () => {
+							close();
+							if (onActivateItem) void onActivateItem(item);
+							else if (contract?.activate) void contract.activate(item.id, 0, 0);
+							onaction?.();
+						})}
 						{#if onFallbackMenu}
-							<button
-								class="shell-list-btn shell-ctx-item"
-								accessible-role="menu-item"
-								aria-label={`Open ${item.title} application menu`}
-								onclick={() => {
-									close();
-									void onFallbackMenu(item);
-									onaction?.();
-								}}
-							>
-								<box hexpand spacing={8} valign="center">
-									<MatIcon name="more_horiz" size={15} class="shell-muted" />
-									<label hexpand xalign={0}>App Menu</label>
-								</box>
-							</button>
+							{@render menuActionBtn('more_horiz', 'App Menu', `Open ${item.title} application menu`, () => {
+								close();
+								void onFallbackMenu(item);
+								onaction?.();
+							})}
 						{/if}
 						<separator class="shell-ctx-sep" accessible-role="separator" margin-y={2} />
-						<button
-							class="shell-list-btn shell-ctx-item"
-							accessible-role="menu-item"
-							aria-label={`Copy ${item.title}`}
-							onclick={() => {
-								close();
-								copyToClipboard(item.title);
-							}}
-						>
-							<box hexpand spacing={8} valign="center">
-								<MatIcon name="content_copy" size={15} class="shell-muted" />
-								<label hexpand xalign={0}>Copy Title</label>
-							</box>
-						</button>
+						{@render menuActionBtn('content_copy', 'Copy Title', `Copy ${item.title}`, () => {
+							close();
+							copyToClipboard(item.title);
+						})}
 					{/if}
 
 					{#snippet pending()}
@@ -434,17 +396,9 @@
 					{/snippet}
 
 					{#snippet failed(_err, reset)}
-						<button
-							class="shell-list-btn shell-ctx-item"
-							accessible-role="menu-item"
-							aria-label="Retry loading menu"
-							onclick={reset}
-						>
-							<box hexpand spacing={8} valign="center">
-								<MatIcon name="refresh" size={15} class="shell-muted" />
-								<label hexpand xalign={0} class="shell-muted">Retry menu</label>
-							</box>
-						</button>
+						{@render menuActionBtn('refresh', 'Retry menu', 'Retry loading menu', reset, {
+							labelClass: 'shell-muted'
+						})}
 					{/snippet}
 				</svelte:boundary>
 			{/if}

@@ -4,12 +4,14 @@
 	 *
 	 * - Zero CPU Cairo surfaces: submits native GTK4 `GskPath` + `Gtk.Snapshot` linear gradients
 	 *   directly to the GPU scene graph on `<gsk-canvas>`.
-	 * - Reads widget foreground & accent colors via `sampleWidgetPalette(widget)` so charts stay crisp
+	 * - Reads widget foreground & accent colors via `sampleGskPalette(widget)` so charts stay crisp
 	 *   across dark glass, `paper` light theme, and `high-contrast` AAA.
 	 */
-	import { desktopStyle, setup, SignalScope } from '#gtk';
-	import { sampleWidgetPalette, type Rgb01 } from '../lib/cairo-colors.ts';
+	import { desktopStyle } from '#gtk';
+	import type { Rgb01 } from '../lib/cairo-colors.ts';
 	import {
+		createGskCanvasController,
+		gskAppendColorRect,
 		gskBuildAreaPath,
 		gskBuildCirclePath,
 		gskBuildPolylinePath,
@@ -18,9 +20,8 @@
 		gskFillLinearGradient,
 		gskFillSolid,
 		gskRect,
-		gskRgba,
 		gskStrokeSolid,
-		setGskSnapshotFunc
+		sampleGskPalette
 	} from '../lib/gsk.ts';
 
 	let {
@@ -37,8 +38,6 @@
 		label?: string;
 	} = $props();
 
-	let area: any = null;
-
 	const ariaSummary = $derived.by(() => {
 		if (!values || values.length === 0) return label;
 		const latest = values[values.length - 1];
@@ -47,8 +46,7 @@
 
 	function snapshotDraw(widget: any, snapshot: any, w: number, h: number): void {
 		if (!values || values.length < 2 || w <= 4 || h <= 4 || !snapshot) return;
-		const pal = sampleWidgetPalette(widget);
-		const fgRgb: Rgb01 = [pal.fg[0], pal.fg[1], pal.fg[2]];
+		const { pal, fgRgb } = sampleGskPalette(widget);
 		const strokeRgb: Rgb01 = pal.highContrast ? pal.primary : (color ?? pal.secondary);
 
 		const maxVal = maximum > 0 ? maximum : Math.max(1, ...values);
@@ -73,11 +71,7 @@
 		const smooth = corner !== 'sharp' && corner !== 'crisp';
 
 		// Baseline rule
-		const baseRgba = gskRgba(fgRgb, pal.highContrast ? 0.35 : pal.isLight ? 0.14 : 0.1);
-		const baseRect = gskRect(0, h - 1, w, 1);
-		if (baseRgba && baseRect) {
-			snapshot.append_color(baseRgba, baseRect);
-		}
+		gskAppendColorRect(snapshot, 0, h - 1, w, 1, fgRgb, pal.highContrast ? 0.35 : pal.isLight ? 0.14 : 0.1);
 
 		// GPU gradient area fill
 		const bounds = gskRect(0, 0, w, h);
@@ -108,8 +102,7 @@
 		// Live tip indicator
 		const last = pts[n - 1]!;
 		if (glowAmt > 0.05) {
-			const haloPath = gskBuildCirclePath(last.x, last.y, 4.2);
-			gskFillSolid(snapshot, haloPath, strokeRgb, 0.28);
+			gskFillSolid(snapshot, gskBuildCirclePath(last.x, last.y, 4.2), strokeRgb, 0.28);
 		}
 		const tipPath =
 			corner === 'sharp'
@@ -118,43 +111,19 @@
 		gskFillSolid(snapshot, tipPath, strokeRgb, 1.0);
 	}
 
-	let pendingDraw = false;
-
-	const attach = setup((w: any) => {
-		area = w;
-		setGskSnapshotFunc(w, snapshotDraw);
-		const scope = new SignalScope();
-		scope.connect(w, 'map', () => {
-			if (pendingDraw) {
-				pendingDraw = false;
-				w.queue_draw?.();
-			}
-		});
-		return () => {
-			scope.dispose();
-			setGskSnapshotFunc(w, null);
-			if (area === w) area = null;
-		};
-	});
+	const canvas = createGskCanvasController(snapshotDraw);
 
 	$effect(() => {
 		void values;
 		void maximum;
 		void color;
 		void desktopStyle.themeRevision;
-		const w = area;
-		if (!w) return;
-		if (typeof w.get_mapped === 'function' && !w.get_mapped()) {
-			pendingDraw = true;
-			return;
-		}
-		pendingDraw = false;
-		w.queue_draw?.();
+		canvas.queueDraw();
 	});
 </script>
 
 <gsk-canvas
-	{@attach attach}
+	{@attach canvas.attach}
 	accessible-role="img"
 	aria-label={ariaSummary}
 	height-request={height}
