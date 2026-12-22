@@ -131,7 +131,7 @@ export const xdgModule: ModuleBehavior<XdgConfig> = {
 					'backup',
 					'export'
 				],
-				relatedPages: ['system/software-depot', 'system/modules', 'workspace/shortcuts']
+				relatedPages: ['system/modules', 'workspace/shortcuts']
 			},
 			{
 				id: 'security-privacy/accounts',

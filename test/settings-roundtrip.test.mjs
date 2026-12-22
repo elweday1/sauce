@@ -93,6 +93,12 @@ const CJS_PROXY_STUB = `
 			applyA11yGlobally: noop,
 			applyA11yToWindow: noop,
 			classifyDevice: () => ({ category: 'speaker', icon: 'speaker' }),
+			createConfigRevision: () => ({
+				configRevision: () => 0,
+				bumpConfigRevision: noop,
+				watchModuleConfig: noop
+			}),
+			useConfigRev: () => ({ value: 0 }),
 			batteryLevelIcon: () => 'battery_full',
 			formatTime12H: () => '12:00 PM'
 		});

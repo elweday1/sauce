@@ -112,6 +112,7 @@ function ensureRuntimeBridge(): Promise<void> {
 			SysSocket,
 			SysStorage,
 			SysDialog,
+			SysUtil,
 			UiRuntime,
 			UiImage,
 			UiMotion,
@@ -119,7 +120,8 @@ function ensureRuntimeBridge(): Promise<void> {
 			UiTheme,
 			UiGestures,
 			UiA11y,
-			UiSurface
+			UiSurface,
+			UiStandardLinuxHardware
 		] = await Promise.all([
 			import('svelte'),
 			// eslint-disable-next-line svelte/no-svelte-internal -- host runtime bridge exposes Svelte 5 internal client to user modules
@@ -154,6 +156,7 @@ function ensureRuntimeBridge(): Promise<void> {
 			import('../sys/socket.ts'),
 			import('../sys/storage.ts'),
 			import('../sys/dialog.ts'),
+			import('../sys/util.ts'),
 			import('../ui/index.ts'),
 			import('../ui/lib/image.ts'),
 			import('../ui/lib/motion.ts'),
@@ -161,7 +164,8 @@ function ensureRuntimeBridge(): Promise<void> {
 			import('../ui/lib/theme.ts'),
 			import('../ui/lib/gestures.ts'),
 			import('../ui/lib/a11y.ts'),
-			import('../ui/lib/surface.ts')
+			import('../ui/lib/surface.ts'),
+			import('../ui/lib/standard-linux-hardware.svelte.ts')
 		]);
 
 		const canonicalBridge: Record<HostModule.ShellRuntimeBridgeSpecifier, unknown> = {
@@ -198,6 +202,7 @@ function ensureRuntimeBridge(): Promise<void> {
 			'#sys/socket': SysSocket,
 			'#sys/storage': SysStorage,
 			'#sys/dialog': SysDialog,
+			'#sys/util': SysUtil,
 			'#ui': UiRuntime,
 			'#ui/image': UiImage,
 			'#ui/motion': UiMotion,
@@ -205,7 +210,8 @@ function ensureRuntimeBridge(): Promise<void> {
 			'#ui/theme': UiTheme,
 			'#ui/gestures': UiGestures,
 			'#ui/a11y': UiA11y,
-			'#ui/surface': UiSurface
+			'#ui/surface': UiSurface,
+			'#ui/lib/standard-linux-hardware.svelte.ts': UiStandardLinuxHardware
 		};
 		installRuntimeBridge({
 			...canonicalBridge,

@@ -8,7 +8,6 @@
 	 */
 	import { onDestroy } from 'svelte';
 	import { announce } from '#ui/a11y';
-	import { getGI, setup, SignalScope } from '#ui/surface';
 	import { liquidGlassBackdrop } from '#ui/theme';
 	import type { ModuleContext } from '#host';
 	import {
@@ -189,57 +188,6 @@
 		const pct = Math.round(battery.percent);
 		return battery.charging ? `Battery: ${pct}% · Charging` : `Battery: ${pct}%`;
 	});
-
-	function attachSlotHint(glass: AuthScreenGlassContext, getLabel: () => string) {
-		return setup((widget: any) => {
-			const Gtk = getGI('Gtk', '4.0');
-			if (!Gtk || !glass.setHint) return;
-			const scope = new SignalScope();
-			const controllers: any[] = [];
-			let hovered = false;
-			let focused = false;
-			const sync = () => {
-				glass.setHint?.('auth', hovered || focused ? getLabel() : '');
-			};
-			if (Gtk.EventControllerMotion) {
-				const motion = new Gtk.EventControllerMotion();
-				scope.connect(motion, 'enter', () => {
-					hovered = true;
-					sync();
-				});
-				scope.connect(motion, 'leave', () => {
-					hovered = false;
-					sync();
-				});
-				widget.add_controller?.(motion);
-				controllers.push(motion);
-			}
-			if (Gtk.EventControllerFocus) {
-				const focusCtrl = new Gtk.EventControllerFocus();
-				scope.connect(focusCtrl, 'enter', () => {
-					focused = true;
-					sync();
-				});
-				scope.connect(focusCtrl, 'leave', () => {
-					focused = false;
-					sync();
-				});
-				widget.add_controller?.(focusCtrl);
-				controllers.push(focusCtrl);
-			}
-			return () => {
-				if (hovered || focused) glass.setHint?.('auth', '');
-				scope.dispose();
-				for (const c of controllers) {
-					try {
-						widget.remove_controller?.(c);
-					} catch {
-						// ignore
-					}
-				}
-			};
-		});
-	}
 
 	const activeStatusLine = $derived.by(() => {
 		if (lockController.authenticating) {

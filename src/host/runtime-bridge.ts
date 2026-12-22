@@ -57,6 +57,7 @@ export const SHELL_RUNTIME_BRIDGE_SPECIFIERS = [
 	'#sys/socket',
 	'#sys/storage',
 	'#sys/dialog',
+	'#sys/util',
 	'#ui',
 	'#ui/image',
 	'#ui/motion',
@@ -64,7 +65,8 @@ export const SHELL_RUNTIME_BRIDGE_SPECIFIERS = [
 	'#ui/theme',
 	'#ui/gestures',
 	'#ui/a11y',
-	'#ui/surface'
+	'#ui/surface',
+	'#ui/lib/standard-linux-hardware.svelte.ts'
 ] as const;
 
 export type ShellRuntimeBridgeSpecifier = (typeof SHELL_RUNTIME_BRIDGE_SPECIFIERS)[number];

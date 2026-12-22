@@ -139,17 +139,7 @@ async function runSerialized<T>(
 		}
 	}
 }
-const SIGNATURE_SPECIFIERS = [
-	'#ui',
-	'#host',
-	'#sys',
-	'#gtk',
-	'#ui/motion',
-	'#ui/gestures',
-	'#ui/surface',
-	'#ui/image',
-	'#gtk/renderer'
-] as const;
+const SIGNATURE_SPECIFIERS = SHELL_RUNTIME_BRIDGE_SPECIFIERS;
 
 function fnv1a32Hex(input: string): string {
 	let hash = 0x811c9dc5;
