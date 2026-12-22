@@ -13,11 +13,11 @@ window.shell-container-chrome.chrome-in-overview .tab-chrome-shell {
 .tab-chrome-shell {
 	min-height: 0;
 	min-width: 0;
-	padding: 4px 6px;
+	padding: 3px 6px;
 	border-radius: var(--shell-radius-control);
-	background-color: var(--shell-glass-bar);
+	background-color: color-mix(in srgb, var(--shell-surface-solid) 72%, transparent);
 	background-image: var(--shell-glass-sheen);
-	border: 1px solid var(--shell-glass-border, var(--shell-border));
+	border: 1px solid color-mix(in srgb, var(--shell-fg) 14%, transparent);
 	box-shadow: var(--shell-rim-highlight);
 	color: var(--shell-fg);
 	transition:
@@ -27,7 +27,7 @@ window.shell-container-chrome.chrome-in-overview .tab-chrome-shell {
 }
 
 .tab-chrome-shell.unfocused {
-	opacity: 0.84;
+	opacity: 0.88;
 }
 
 .tab-chrome-shell.unfocused:hover {
@@ -35,7 +35,7 @@ window.shell-container-chrome.chrome-in-overview .tab-chrome-shell {
 }
 
 .tab-chrome-shell.focused {
-	border-color: var(--shell-border-strong);
+	border-color: color-mix(in srgb, var(--shell-fg) 22%, transparent);
 }
 
 .tab-chrome-shell.tear-off-active {
@@ -45,37 +45,35 @@ window.shell-container-chrome.chrome-in-overview .tab-chrome-shell {
 .tab-chrome-shell.docked {
 	border: none;
 	box-shadow: none;
-	background-color: var(--shell-glass-bar);
+	border-radius: 0;
+	background-color: color-mix(in srgb, var(--shell-surface-solid) 66%, transparent);
 	background-image: var(--shell-glass-sheen);
 }
 
 .tab-chrome-shell.docked.edge-top {
-	padding: 4px 4px 3px 4px;
-	border-radius: var(--shell-radius-card) var(--shell-radius-card) 0 0;
-	border-bottom: 1px solid color-mix(in srgb, var(--shell-border) 45%, transparent);
+	padding: 4px 6px 3px 6px;
+	border-bottom: 1px solid color-mix(in srgb, var(--shell-fg) 10%, transparent);
 }
 
 .tab-chrome-shell.docked.edge-bottom {
-	padding: 3px 4px 4px 4px;
-	border-radius: 0 0 var(--shell-radius-card) var(--shell-radius-card);
-	border-top: 1px solid color-mix(in srgb, var(--shell-border) 45%, transparent);
+	padding: 3px 6px 4px 6px;
+	border-top: 1px solid color-mix(in srgb, var(--shell-fg) 10%, transparent);
 }
 
 .tab-chrome-shell.docked.edge-left {
-	padding: 4px 3px 4px 4px;
-	border-radius: var(--shell-radius-card) 0 0 var(--shell-radius-card);
-	border-right: 1px solid color-mix(in srgb, var(--shell-border) 45%, transparent);
+	padding: 6px 3px 6px 4px;
+	border-right: 1px solid color-mix(in srgb, var(--shell-fg) 10%, transparent);
 }
 
 .tab-chrome-shell.docked.edge-right {
-	padding: 4px 4px 4px 3px;
-	border-radius: 0 var(--shell-radius-card) var(--shell-radius-card) 0;
-	border-left: 1px solid color-mix(in srgb, var(--shell-border) 45%, transparent);
+	padding: 6px 4px 6px 3px;
+	border-left: 1px solid color-mix(in srgb, var(--shell-fg) 10%, transparent);
 }
 
 .tab-chrome-shell.mode-pill {
 	padding: 3px 6px;
 	border-radius: var(--shell-radius-pill);
+	background-color: color-mix(in srgb, var(--shell-surface-solid) 78%, transparent);
 	box-shadow: var(--shell-shadow-popover, var(--shell-rim-highlight));
 }
 
@@ -86,6 +84,7 @@ window.shell-container-chrome.chrome-in-overview .tab-chrome-shell {
 .tab-chrome-shell.mode-corner {
 	padding: 4px 10px;
 	border-radius: var(--shell-radius-pill);
+	background-color: color-mix(in srgb, var(--shell-surface-solid) 78%, transparent);
 	box-shadow: var(--shell-shadow-popover, var(--shell-rim-highlight));
 }
 
@@ -207,10 +206,10 @@ scrolledwindow.tab-strip-scroll undershoot.bottom {
 	min-height: 0;
 	min-width: 0;
 	padding: 0 4px;
-	border-radius: var(--shell-radius-xs);
-	background-color: color-mix(in srgb, var(--shell-fg) 10%, transparent);
+	border-radius: var(--shell-radius-sm, 7px);
+	background-color: transparent;
 	background-image: none;
-	border: 1px solid color-mix(in srgb, var(--shell-fg) 14%, transparent);
+	border: 1px solid transparent;
 	box-shadow: none;
 	transition:
 		background-color var(--shell-dur-fast) var(--shell-ease-standard),
@@ -222,36 +221,20 @@ scrolledwindow.tab-strip-scroll undershoot.bottom {
 	padding: 0 2px;
 }
 
-.tab-chrome-shell.docked.edge-top .tab-pill.first {
-	border-top-left-radius: var(--shell-radius-control);
-}
-
-.tab-chrome-shell.docked.edge-top .tab-pill.last-edge {
-	border-top-right-radius: var(--shell-radius-control);
-}
-
-.tab-chrome-shell.docked.edge-bottom .tab-pill.first {
-	border-bottom-left-radius: var(--shell-radius-control);
-}
-
-.tab-chrome-shell.docked.edge-bottom .tab-pill.last-edge {
-	border-bottom-right-radius: var(--shell-radius-control);
-}
-
 .tab-pill:hover {
-	background-color: color-mix(in srgb, var(--shell-fg) 18%, transparent);
-	border-color: color-mix(in srgb, var(--shell-fg) 26%, transparent);
+	background-color: color-mix(in srgb, var(--shell-fg) 9%, transparent);
+	border-color: color-mix(in srgb, var(--shell-fg) 10%, transparent);
 }
 
 .tab-pill.active {
-	background-color: color-mix(in srgb, var(--shell-fg) 24%, transparent);
-	border-color: color-mix(in srgb, var(--shell-fg) 34%, transparent);
+	background-color: color-mix(in srgb, var(--shell-fg) 14%, transparent);
+	border-color: color-mix(in srgb, var(--shell-fg) 18%, transparent);
 	box-shadow: none;
 }
 
 .tab-pill.active.focused {
-	background-color: color-mix(in srgb, var(--shell-fg) 28%, transparent);
-	border-color: var(--shell-primary);
+	background-color: color-mix(in srgb, var(--shell-fg) 17%, transparent);
+	border-color: color-mix(in srgb, var(--shell-primary) 55%, transparent);
 	box-shadow: none;
 }
 
