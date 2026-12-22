@@ -19,6 +19,7 @@ import {
 } from '#host';
 import { pipewireModule } from './pipewire-provider.svelte.ts';
 import { getStreamMediaBinding, startStreamMediaTracker } from './stream-media-tracker.svelte.ts';
+import { audioInputModule } from './input/index.ts';
 import { classifyDevice } from '#ui';
 
 export interface ResolvedAppIcon {
@@ -490,6 +491,40 @@ export const audioModule: ModuleBehavior<AudioConfig> = {
 					}
 				],
 				load: () => import('./AudioPanel.svelte').then((m) => m.default)
+			},
+			{
+				id: 'audio-input-panel',
+				page: 'hardware/sound',
+				title: 'Audio Input',
+				order: 15,
+				seamless: true,
+				searchEntries: [
+					{
+						id: 'microphone-device',
+						title: 'Microphone',
+						description: 'Select default input microphone and adjust capture gain',
+						keywords: ['microphone', 'mic', 'input', 'source', 'recording', 'sound', 'gain']
+					},
+					{
+						id: 'microphone-mute',
+						title: 'Mute Microphone',
+						description: 'Mute or unmute the default capture device system-wide',
+						keywords: ['microphone', 'mic', 'mute', 'privacy', 'input']
+					},
+					{
+						id: 'recording-apps',
+						title: 'Recording Apps',
+						description: 'See which apps are capturing audio and route each stream to a microphone',
+						keywords: ['microphone', 'recording', 'apps', 'streams', 'capture', 'route']
+					},
+					{
+						id: 'noise-suppression',
+						title: 'Noise Suppression',
+						description: 'Filter background noise from microphone capture streams',
+						keywords: ['microphone', 'noise', 'suppression', 'rnnoise', 'filter']
+					}
+				],
+				load: () => import('./input/AudioInputPanel.svelte').then((m) => m.default)
 			}
 		]
 	}),
@@ -497,7 +532,9 @@ export const audioModule: ModuleBehavior<AudioConfig> = {
 		activeCtx = ctx;
 		const stopPipewire = await pipewireModule.start?.(ctx as unknown as ModuleContext);
 		const stopStreamMedia = startStreamMediaTracker(ctx as unknown as ModuleContext);
+		const stopAudioInput = audioInputModule.start?.(ctx as any);
 		ctx.scope.add(() => {
+			if (typeof stopAudioInput === 'function') void stopAudioInput();
 			stopStreamMedia();
 			if (typeof stopPipewire === 'function') void stopPipewire();
 			if (activeCtx === ctx) activeCtx = null;
@@ -632,6 +669,13 @@ export const audioModule: ModuleBehavior<AudioConfig> = {
 		if (typeof ctx?.registerIpc === 'function') {
 			ctx.registerIpc(handlers, ctx?.id || 'audio', AUDIO_IPC_META);
 			ctx.registerIpc(micHandlers, 'mic', MIC_IPC_META);
+			const inputIpc =
+				typeof audioInputModule.ipc === 'function'
+					? (audioInputModule.ipc(ctx as any) as Record<string, any>)
+					: null;
+			if (inputIpc) {
+				ctx.registerIpc(inputIpc, 'audio-input');
+			}
 			return {};
 		}
 

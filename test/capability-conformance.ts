@@ -40,10 +40,6 @@ import type { CalendarContract as Cons_applets_clock_CalendarContract_15 } from 
 export type Check_applets_clock_vs_calendar_CalendarContract_15 = AssertAssignable<Cons_applets_clock_CalendarContract_15, Prov_calendar_CalendarContract>;
 import type { SessionContract as Cons_applets_clock_SessionContract_16 } from '../src/modules/applets/clock/deps.types.ts';
 export type Check_applets_clock_vs_logind_idle_SessionContract_16 = AssertAssignable<Cons_applets_clock_SessionContract_16, Prov_logind_idle_SessionContract>;
-import type { CompositorContract as Cons_applets_color_picker_CompositorContract_17 } from '../src/modules/applets/color-picker/deps.types.ts';
-export type Check_applets_color_picker_vs_niri_CompositorContract_17 = AssertAssignable<Cons_applets_color_picker_CompositorContract_17, Prov_niri_CompositorContract>;
-import type { PortalContract as Cons_applets_color_picker_PortalContract_18 } from '../src/modules/applets/color-picker/deps.types.ts';
-export type Check_applets_color_picker_vs_xdg_portal_PortalContract_18 = AssertAssignable<Cons_applets_color_picker_PortalContract_18, Prov_xdg_portal_PortalContract>;
 import type { PortalContract as Cons_applets_dark_mode_PortalContract_19 } from '../src/modules/applets/dark-mode/deps.types.ts';
 export type Check_applets_dark_mode_vs_xdg_portal_PortalContract_19 = AssertAssignable<Cons_applets_dark_mode_PortalContract_19, Prov_xdg_portal_PortalContract>;
 import type { InputModeContract as Cons_applets_disk_InputModeContract_20 } from '../src/modules/applets/disk/deps.types.ts';
@@ -59,12 +55,6 @@ import type { CompositorContract as Cons_applets_keyboard_CompositorContract_28 
 export type Check_applets_keyboard_vs_niri_CompositorContract_28 = AssertAssignable<Cons_applets_keyboard_CompositorContract_28, Prov_niri_CompositorContract>;
 import type { CompositorContract as Cons_applets_launcher_btn_CompositorContract_29 } from '../src/modules/applets/launcher-btn/deps.types.ts';
 export type Check_applets_launcher_btn_vs_niri_CompositorContract_29 = AssertAssignable<Cons_applets_launcher_btn_CompositorContract_29, Prov_niri_CompositorContract>;
-import type { CalendarContract as Cons_applets_prayer_CalendarContract_34 } from '../src/modules/applets/prayer/deps.types.ts';
-export type Check_applets_prayer_vs_calendar_CalendarContract_34 = AssertAssignable<Cons_applets_prayer_CalendarContract_34, Prov_calendar_CalendarContract>;
-import type { LocationContract as Cons_applets_prayer_LocationContract_35 } from '../src/modules/applets/prayer/deps.types.ts';
-export type Check_applets_prayer_vs_geoclue_LocationContract_35 = AssertAssignable<Cons_applets_prayer_LocationContract_35, Prov_geoclue_LocationContract>;
-import type { SessionContract as Cons_applets_prayer_SessionContract_36 } from '../src/modules/applets/prayer/deps.types.ts';
-export type Check_applets_prayer_vs_logind_idle_SessionContract_36 = AssertAssignable<Cons_applets_prayer_SessionContract_36, Prov_logind_idle_SessionContract>;
 import type { SessionContract as Cons_applets_sysmon_SessionContract_37 } from '../src/modules/applets/sysmon/deps.types.ts';
 export type Check_applets_sysmon_vs_logind_idle_SessionContract_37 = AssertAssignable<Cons_applets_sysmon_SessionContract_37, Prov_logind_idle_SessionContract>;
 import type { InputModeContract as Cons_applets_vpn_InputModeContract_38 } from '../src/modules/applets/vpn/deps.types.ts';
@@ -253,7 +243,6 @@ export type Check_screen_time_vs_notifications_daemon_NotificationsContract = As
 export type Check_screen_time_vs_launcher_LauncherContract = AssertAssignable<Cons_screen_time_LauncherContract, Prov_launcher_LauncherContract>;
 
 /* ---------- Tier-1 sauce-compositor provider conformance across all compositor consumers ---------- */
-export type Check_applets_color_picker_vs_sauce_compositor_CompositorContract = AssertAssignable<Cons_applets_color_picker_CompositorContract_17, Prov_sauce_compositor_CompositorContract>;
 export type Check_applets_keyboard_vs_sauce_compositor_CompositorContract = AssertAssignable<Cons_applets_keyboard_CompositorContract_28, Prov_sauce_compositor_CompositorContract>;
 export type Check_applets_launcher_btn_vs_sauce_compositor_CompositorContract = AssertAssignable<Cons_applets_launcher_btn_CompositorContract_29, Prov_sauce_compositor_CompositorContract>;
 export type Check_applets_workspaces_vs_sauce_compositor_CompositorContract = AssertAssignable<Cons_applets_workspaces_CompositorContract_46, Prov_sauce_compositor_CompositorContract>;

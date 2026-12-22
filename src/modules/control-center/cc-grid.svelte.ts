@@ -51,12 +51,10 @@ export interface CcConfig {
 export const DEFAULT_CC_TILES: readonly string[] = [
 	'displays',
 	'audio',
-	'audio-input',
 	'battery',
 	'bluetooth',
 	'wifi',
 	'disk',
-	'color-picker',
 	'capture',
 	'wallpaper',
 	'dark-mode',

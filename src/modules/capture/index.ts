@@ -6,6 +6,7 @@
 
 import { defineSettings, owned, type ModuleBehavior, type ModuleContext } from '#host';
 import { captureEngine } from './capture-engine.svelte.ts';
+import { colorPickerModule, getColorPickerStore } from './color-picker/index.ts';
 import { TRANSLATE_LANGUAGES } from './translate.ts';
 
 function isCaptureSurfaceActive(): boolean {
@@ -250,8 +251,10 @@ export const captureModule: ModuleBehavior = {
 		const offStopRec = ctx.on('capture:stop-recording', () => {
 			captureEngine.stopRecording();
 		});
+		const stopColorPicker = colorPickerModule.start?.(ctx as any);
 		syncSurface();
 		return () => {
+			if (typeof stopColorPicker === 'function') stopColorPicker();
 			offOpen();
 			offShellScreenshot();
 			offClose();
@@ -262,8 +265,24 @@ export const captureModule: ModuleBehavior = {
 		};
 	},
 
-	ipc() {
+	ipc(ctx) {
+		const cpIpc =
+			typeof colorPickerModule.ipc === 'function'
+				? (colorPickerModule.ipc(ctx as any) as Record<string, any>)
+				: null;
+		if (cpIpc && typeof ctx?.registerIpc === 'function') {
+			ctx.registerIpc(cpIpc, 'color-picker');
+		}
 		return {
+			async 'pick-color'() {
+				if (cpIpc?.pick) return cpIpc.pick();
+				ctx.emit('color-picker:pick');
+				return { picked: true };
+			},
+
+			'color-history'() {
+				return getColorPickerStore().current;
+			},
 			async region(arg?: string) {
 				await captureEngine.openMode('screenshot', 'region', arg === 'annotate' || arg === 'edit');
 				return { open: captureEngine.toolbarOpen, mode: captureEngine.mode, scope: captureEngine.scope };
