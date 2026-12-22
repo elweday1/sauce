@@ -329,6 +329,7 @@ export function consolidateDockEntries(
 	}
 
 	for (const win of windows) {
+		if (win.parentId != null || win.isPopupLike) continue;
 		const rawId = win.appId?.trim();
 		if (!rawId) continue;
 		const entry = ensureEntry(rawId, false);

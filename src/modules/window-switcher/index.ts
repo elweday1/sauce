@@ -78,11 +78,16 @@ export function subscribeWindowSwitcherState(cb: (next: WindowSwitcherState) => 
 	};
 }
 
+/** Returns true if a window should appear in top-level switcher lists (excludes child/popup-like windows). */
+export function isTopLevelSwitcherWindow(w: WindowInfo): boolean {
+	return w.parentId == null && !w.isPopupLike;
+}
+
 /** Orders compositor windows consistently: focused first, then MRU focus order, then workspace & title. */
 export function orderSwitcherWindows(compositor: CompositorContract | null): WindowInfo[] {
 	if (!compositor) return [];
 	const wsOrder = new Map(compositor.workspaces.map((ws) => [ws.id, ws.idx]));
-	return [...compositor.windows].sort((a, b) => {
+	return compositor.windows.filter(isTopLevelSwitcherWindow).sort((a, b) => {
 		if (a.focused !== b.focused) return a.focused ? -1 : 1;
 		const ma = mruRankById.get(String(a.id)) ?? 0;
 		const mb = mruRankById.get(String(b.id)) ?? 0;
@@ -96,7 +101,7 @@ export function orderSwitcherWindows(compositor: CompositorContract | null): Win
 
 function getWindowCount(): number {
 	const compositor = activeCtx?.useOptional<CompositorContract>('compositor') ?? null;
-	return compositor?.windows.length ?? 0;
+	return compositor?.windows.filter(isTopLevelSwitcherWindow).length ?? 0;
 }
 
 export function openWindowSwitcher(

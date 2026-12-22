@@ -67,6 +67,9 @@ export interface WindowInfo {
 	readonly floating: boolean;
 	readonly fullscreen: boolean;
 	readonly urgent: boolean;
+	readonly parentId?: WindowId | null;
+	readonly isModal?: boolean;
+	readonly isPopupLike?: boolean;
 	readonly pid?: number;
 }
 

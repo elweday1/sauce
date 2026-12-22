@@ -197,7 +197,7 @@
 		if (!isOpen || isCommitting) {
 			return windowVisible ? closingSnapshot : [];
 		}
-		const live = compositor?.windows ?? [];
+		const live = (compositor?.windows ?? []).filter((w) => w.parentId == null && !w.isPopupLike);
 		if (frozenWindowIds.length === 0) {
 			const ordered = orderSwitcherWindows(compositor);
 			closingSnapshot = ordered;

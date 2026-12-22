@@ -366,7 +366,7 @@ export function computeColumns(
 
 	const byCol = new Map<number, PendingCol>();
 	for (const raw of rawWindows.values()) {
-		if (raw.is_floating || raw.minimized) continue;
+		if (raw.is_floating || raw.minimized || raw.parent_id != null || raw.is_popup_like) continue;
 		const layout = raw.layout;
 		const colId = layout?.column_id;
 		const pos = layout?.pos_in_scrolling_layout;
@@ -568,6 +568,9 @@ export function buildWindowInfos(
 		const sticky = w.sticky;
 		const aboveFullscreen = w.above_fullscreen;
 		const minimized = w.minimized;
+		const parentId = typeof w.parent_id === 'number' ? w.parent_id : w.parent_id === null ? null : undefined;
+		const isModal = w.is_modal;
+		const isPopupLike = w.is_popup_like;
 		const pid = typeof w.pid === 'number' ? w.pid : undefined;
 		const rawIconName =
 			typeof w.icon_name === 'string' && w.icon_name.trim() ? w.icon_name.trim() : null;
@@ -587,6 +590,9 @@ export function buildWindowInfos(
 			prev.sticky === sticky &&
 			prev.aboveFullscreen === aboveFullscreen &&
 			prev.minimized === minimized &&
+			prev.parentId === parentId &&
+			prev.isModal === isModal &&
+			prev.isPopupLike === isPopupLike &&
 			prev.pid === pid &&
 			prev.iconName === iconName
 		) {
@@ -605,6 +611,9 @@ export function buildWindowInfos(
 				...(sticky !== undefined ? { sticky } : {}),
 				...(aboveFullscreen !== undefined ? { aboveFullscreen } : {}),
 				...(minimized !== undefined ? { minimized } : {}),
+				...(parentId !== undefined ? { parentId } : {}),
+				...(isModal !== undefined ? { isModal } : {}),
+				...(isPopupLike !== undefined ? { isPopupLike } : {}),
 				pid,
 				iconName
 			};

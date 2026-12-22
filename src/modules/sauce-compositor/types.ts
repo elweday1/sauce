@@ -73,6 +73,9 @@ export interface WindowInfo {
 	readonly sticky?: boolean;
 	readonly aboveFullscreen?: boolean;
 	readonly minimized?: boolean;
+	readonly parentId?: WindowId | null;
+	readonly isModal?: boolean;
+	readonly isPopupLike?: boolean;
 	readonly pid?: number;
 	readonly iconName?: string | null;
 }

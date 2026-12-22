@@ -110,6 +110,9 @@ export interface RawSauceWindow {
 	sticky?: boolean;
 	above_fullscreen?: boolean;
 	minimized?: boolean;
+	parent_id?: number | null;
+	is_modal?: boolean;
+	is_popup_like?: boolean;
 	icon_name?: string | null;
 	layout?: RawSauceWindowLayout;
 }
