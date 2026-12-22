@@ -39,6 +39,10 @@ export interface RadialActionDef {
 interface CompositorRulesLike {
 	getState?(): Promise<{ layer_rules?: Array<Record<string, any>> }>;
 	patchState?(patch: { layer_rules?: Array<Record<string, any>> }, opts?: { ephemeral?: boolean }): Promise<void>;
+	updateLayerRules?(
+		updater: (current: Array<Record<string, any>>) => Array<Record<string, any>> | null | undefined,
+		opts?: { ephemeral?: boolean; save?: boolean }
+	): Promise<boolean>;
 	saveState?(): Promise<string>;
 }
 
@@ -171,16 +175,14 @@ let rulesSynced = false;
 async function syncCompositorRadialRules(ctx: ModuleContext<RadialMenuConfig>): Promise<void> {
 	if (rulesSynced) return;
 	const comp = ctx.useOptional<CompositorRulesLike>('compositor');
-	if (!comp?.getState || !comp?.patchState) return;
+	if (!comp?.updateLayerRules && (!comp?.getState || !comp?.patchState)) return;
 	const shaderPath = resolveBundledShaderPath(ctx);
 	if (!shaderPath) {
 		console.warn('[radial-menu] Bundled assets/radial-donut.glsl not found');
 		return;
 	}
 
-	try {
-		const live = await comp.getState();
-		const current = Array.isArray(live?.layer_rules) ? live.layer_rules : [];
+	const applyUpdate = (current: Array<Record<string, any>>): Array<Record<string, any>> | null => {
 		const fullRule = buildRadialLayerRule(NS_FULL, shaderPath, false);
 		const halfRule = buildRadialLayerRule(NS_HALF, shaderPath, true);
 
@@ -193,14 +195,26 @@ async function syncCompositorRadialRules(ctx: ModuleContext<RadialMenuConfig>): 
 			existingHalf?.animation_style === 'scale' &&
 			current.filter((r) => r?.namespace === NS_FULL || r?.namespace === NS_HALF).length === 2;
 
-		if (upToDate) {
-			rulesSynced = true;
-			return;
-		}
+		if (upToDate) return null;
 
 		const filtered = current.filter((r) => r?.namespace !== NS_FULL && r?.namespace !== NS_HALF);
-		await comp.patchState({ layer_rules: [...filtered, fullRule, halfRule] }, { ephemeral: false });
-		await comp.saveState?.();
+		return [...filtered, fullRule, halfRule];
+	};
+
+	try {
+		if (typeof comp.updateLayerRules === 'function') {
+			await comp.updateLayerRules(applyUpdate, { ephemeral: false });
+		} else if (comp.getState && comp.patchState) {
+			const live = await comp.getState();
+			const current = Array.isArray(live?.layer_rules) ? live.layer_rules : [];
+			const next = applyUpdate(current);
+			if (next) {
+				await comp.patchState({ layer_rules: next }, { ephemeral: false });
+				await comp.saveState?.();
+			}
+		} else {
+			return;
+		}
 		rulesSynced = true;
 	} catch (err) {
 		console.warn('[radial-menu] Failed to sync compositor radial-donut rules:', err);

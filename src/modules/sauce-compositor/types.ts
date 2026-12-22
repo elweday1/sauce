@@ -589,6 +589,10 @@ export interface CompositorContract {
 	removeBind?(key: string): Promise<void>;
 	addWindowRule?(rule: WindowRule): Promise<void>;
 	addLayerRule?(rule: LayerRule): Promise<void>;
+	updateLayerRules?(
+		updater: (current: Array<Record<string, any>>) => Array<Record<string, any>> | null | undefined,
+		opts?: { ephemeral?: boolean; save?: boolean }
+	): Promise<boolean>;
 	/* ---------- Phase 2: Hybrid Layouts, Sticky, Scratchpads, Minimize, DWT, Gaming Mode ---------- */
 	setWindowSticky?(sticky: boolean, id?: WindowId): Promise<void>;
 	toggleWindowSticky?(id?: WindowId): Promise<void>;

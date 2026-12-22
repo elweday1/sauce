@@ -142,6 +142,7 @@ export class SauceCompositorProvider implements CompositorContract {
 
 	#ctx: ModuleContext;
 	#ipc: SauceIpcClient;
+	#layerRulesQueue: Promise<void> = Promise.resolve();
 	#scope = new SignalScope();
 	#started = false;
 	#subscription: SauceEventSubscription | null = null;
@@ -584,6 +585,32 @@ export class SauceCompositorProvider implements CompositorContract {
 
 	async addLayerRule(rule: LayerRule): Promise<void> {
 		await this.#ipc.addLayerRule(rule);
+	}
+
+	async updateLayerRules(
+		updater: (current: Array<Record<string, any>>) => Array<Record<string, any>> | null | undefined,
+		opts?: { ephemeral?: boolean; save?: boolean }
+	): Promise<boolean> {
+		const run = async (): Promise<boolean> => {
+			const live = await this.getState();
+			const current = Array.isArray(live?.layer_rules)
+				? (live.layer_rules as Array<Record<string, any>>)
+				: [];
+			const next = updater(current);
+			if (!next) return false;
+			const ephemeral = Boolean(opts?.ephemeral);
+			await this.patchState({ layer_rules: next as LayerRule[] }, { ephemeral });
+			if (!ephemeral && opts?.save !== false) {
+				await this.saveState();
+			}
+			return true;
+		};
+		const task = this.#layerRulesQueue.then(run, run);
+		this.#layerRulesQueue = task.then(
+			() => undefined,
+			() => undefined
+		);
+		return task;
 	}
 
 	/* ---------- Phase 2: Hybrid Layouts, Sticky, Scratchpads, Minimize, DWT, Gaming Mode ---------- */

@@ -26,6 +26,10 @@ export function getCornerDeckContext(): ModuleContext<CornerDeckConfig> | null {
 interface CompositorRulesLike {
 	getState?(): Promise<{ layer_rules?: Array<Record<string, any>> }>;
 	patchState?(patch: { layer_rules?: Array<Record<string, any>> }, opts?: { ephemeral?: boolean }): Promise<void>;
+	updateLayerRules?(
+		updater: (current: Array<Record<string, any>>) => Array<Record<string, any>> | null | undefined,
+		opts?: { ephemeral?: boolean; save?: boolean }
+	): Promise<boolean>;
 	saveState?(): Promise<string>;
 }
 
@@ -34,17 +38,15 @@ const NS_CDECK_MEDIA = '^shell-corner-deck-media-pill$';
 
 async function syncCornerDeckLayerRules(ctx: ModuleContext<CornerDeckConfig>): Promise<void> {
 	const comp = ctx.useOptional<CompositorRulesLike>('compositor');
-	if (!comp?.getState || !comp?.patchState) return;
-	try {
-		const live = await comp.getState();
-		const current = Array.isArray(live?.layer_rules) ? live.layer_rules : [];
+	if (!comp?.updateLayerRules && (!comp?.getState || !comp?.patchState)) return;
+	const applyUpdate = (current: Array<Record<string, any>>): Array<Record<string, any>> | null => {
 		const existingLauncher = current.find((r) => r?.namespace === NS_CDECK_LAUNCHER);
 		const existingMedia = current.find((r) => r?.namespace === NS_CDECK_MEDIA);
 		const launcherOk =
 			existingLauncher?.open_animation_off === true &&
 			existingLauncher?.close_animation_off === true;
 		const mediaOk = existingMedia?.close_animation_off === true;
-		if (launcherOk && mediaOk) return;
+		if (launcherOk && mediaOk) return null;
 
 		const next = current.filter(
 			(r) => r?.namespace !== NS_CDECK_LAUNCHER && r?.namespace !== NS_CDECK_MEDIA
@@ -60,8 +62,20 @@ async function syncCornerDeckLayerRules(ctx: ModuleContext<CornerDeckConfig>): P
 			namespace: NS_CDECK_MEDIA,
 			close_animation_off: true
 		});
-		await comp.patchState({ layer_rules: next }, { ephemeral: false });
-		await comp.saveState?.();
+		return next;
+	};
+	try {
+		if (typeof comp.updateLayerRules === 'function') {
+			await comp.updateLayerRules(applyUpdate, { ephemeral: false });
+		} else if (comp.getState && comp.patchState) {
+			const live = await comp.getState();
+			const current = Array.isArray(live?.layer_rules) ? live.layer_rules : [];
+			const next = applyUpdate(current);
+			if (next) {
+				await comp.patchState({ layer_rules: next }, { ephemeral: false });
+				await comp.saveState?.();
+			}
+		}
 	} catch (err) {
 		console.warn('[corner-deck] Failed to sync compositor layer rules:', err);
 	}
