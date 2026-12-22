@@ -120,9 +120,6 @@ window.shell-settings-window.background {
 }
 
 /* === Sidebar Navigation Items (Material 3 Pill Indicator + Paper Invert Safe) === */
-.m3-rail-group {
-	margin-bottom: 4px;
-}
 
 button.m3-nav-item {
 	background-color: transparent;
@@ -229,18 +226,10 @@ window.shell-settings-window.compact .m3-detail-body {
 	padding: 12px 14px 24px 14px;
 }
 
-.m3-segmented-flow {
-	padding-top: 2px;
-}
-
 button.m3-seg-chip {
 	background-color: var(--shell-well-bg);
 	border: 1px solid var(--shell-border);
 	padding: 6px 12px;
-}
-
-.m3-detail-topbar {
-	margin-bottom: 6px;
 }
 
 .m3-detail-winbar {
@@ -689,21 +678,6 @@ button.kb-capture-stage.recording {
 	margin: 2px;
 }
 
-button.m3-shortcut-disclosure {
-	background-color: transparent;
-	border: none;
-	border-radius: var(--shell-radius-control);
-	padding: 3px 6px;
-	color: var(--shell-fg-muted);
-	font-size: var(--shell-text-xs);
-	font-weight: 600;
-}
-
-button.m3-shortcut-disclosure:hover {
-	background-color: var(--shell-tint-1);
-	color: var(--shell-fg);
-}
-
 button.m3-shortcut-delete-btn {
 	min-height: 26px;
 	padding: 3px 10px;
@@ -720,45 +694,12 @@ button.m3-shortcut-delete-btn:hover {
 	border-color: var(--shell-danger);
 }
 
-.m3-shortcut-section-eyebrow {
-	font-size: 10px;
-	font-weight: 700;
-	letter-spacing: 0.7px;
-	color: var(--shell-fg-muted);
-}
-
-button.m3-shortcut-capture-well {
-	min-height: 34px;
-	border-radius: var(--shell-radius-pill);
-	padding: 5px 12px;
-	background-color: color-mix(in srgb, var(--shell-well-bg) 88%, transparent);
-	border: 1px solid var(--shell-border-strong);
-	transition: background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease;
-}
-
-button.m3-shortcut-capture-well:hover {
-	background-color: var(--shell-tint-2);
-	border-color: var(--shell-secondary);
-}
-
-button.m3-shortcut-capture-well.recording {
-	background-color: color-mix(in srgb, var(--shell-primary) 18%, var(--shell-well-bg));
-	border: 1.5px solid var(--shell-primary);
-}
-
 .m3-shortcut-conflict-banner {
 	background-color: color-mix(in srgb, var(--shell-warn) 14%, transparent);
 	border: 1px solid color-mix(in srgb, var(--shell-warn) 42%, transparent);
 	border-radius: var(--shell-radius-control);
 	padding: 6px 10px;
 	color: var(--shell-fg);
-}
-
-.m3-shortcut-picker-list {
-	background-color: color-mix(in srgb, var(--shell-well-bg) 76%, transparent);
-	border: 1px solid var(--shell-border);
-	border-radius: var(--shell-radius-pill);
-	padding: 6px;
 }
 
 button.m3-shortcut-pick-item {
@@ -777,19 +718,6 @@ button.m3-shortcut-pick-item:hover {
 button.m3-shortcut-pick-item.selected {
 	background-color: color-mix(in srgb, var(--shell-primary) 18%, transparent);
 	border-color: color-mix(in srgb, var(--shell-primary) 45%, transparent);
-}
-
-.m3-shortcut-divider {
-	min-height: 1px;
-	background-color: var(--shell-border);
-	margin: 0;
-}
-
-.m3-shortcut-field-label {
-	font-size: var(--shell-text-xs);
-	font-weight: 600;
-	color: var(--shell-fg-muted);
-	min-width: 78px;
 }
 
 button.m3-mod-chip {
@@ -1204,11 +1132,6 @@ button.m3-swatch-btn.active {
 	color: var(--shell-fg-muted);
 }
 
-.m3-empty-state {
-	padding: 40px 24px;
-	color: var(--shell-fg-muted);
-}
-
 /* === Accessibility Modes === */
 window.shell-settings-window.reduce-transparency,
 window.shell-settings-window.background.reduce-transparency {
@@ -1322,28 +1245,6 @@ window.shell-settings-window.background.reduce-transparency {
 .kb-clean-row.recording {
 	background-color: color-mix(in srgb, var(--shell-primary) 12%, transparent);
 	border-color: color-mix(in srgb, var(--shell-primary) 45%, transparent);
-}
-
-button.kb-row-card {
-	padding: 7px 11px;
-	border-radius: var(--shell-radius-pill);
-	background-color: transparent;
-	background-image: none;
-	border: 1px solid transparent;
-	box-shadow: none;
-	transition:
-		background-color var(--shell-dur-fast) ease,
-		border-color var(--shell-dur-fast) ease;
-}
-
-button.kb-row-card:hover {
-	background-color: var(--shell-pill-hover-bg);
-	border-color: var(--shell-border);
-}
-
-button.kb-row-card.active {
-	background-color: color-mix(in srgb, var(--shell-primary) 12%, var(--shell-card-bg));
-	border-color: color-mix(in srgb, var(--shell-primary) 42%, transparent);
 }
 
 .kb-row-title {

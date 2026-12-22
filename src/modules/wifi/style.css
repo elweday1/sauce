@@ -1,9 +1,5 @@
 /* Wi-Fi Applet Scoped Styles (GTK4-safe, 100% semantic tokens across Glass/Paper/Ink/Slate) */
 
-.wifi-panel-standalone {
-	padding: 14px;
-}
-
 /* === Bar Pill === */
 .wifi-pill-ssid {
 	font-size: var(--shell-text-sm);

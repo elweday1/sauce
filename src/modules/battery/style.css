@@ -1,9 +1,5 @@
 /* Battery & Power Applet Scoped Styles (GTK4-safe, 100% semantic tokens) */
 
-.bat-panel-standalone {
-	padding: 14px;
-}
-
 .bat-pill-pct {
 	font-size: var(--shell-text-sm);
 	font-weight: 600;

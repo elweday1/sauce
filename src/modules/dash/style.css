@@ -85,22 +85,6 @@ button.dash-world-act-btn.danger:hover {
 	color: var(--shell-danger);
 }
 
-button.dash-customize-btn {
-	min-height: 30px;
-	padding: 0 10px;
-	border-radius: var(--shell-radius-pill);
-	background-color: var(--shell-card-bg);
-	background-image: none;
-	border: 1px solid var(--shell-border);
-	box-shadow: none;
-	color: var(--shell-fg-muted);
-	font-size: var(--shell-text-xs);
-	font-weight: 600;
-	transition: background-color var(--shell-dur-fast) ease, color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease;
-}
-button.dash-customize-btn:hover { background-color: var(--shell-card-hover); border-color: var(--shell-border-strong); color: var(--shell-fg); }
-button.dash-customize-btn.on { background-color: var(--shell-primary); color: var(--shell-on-primary); border-color: var(--shell-tint-3); }
-
 .dash-header-title { font-size: var(--shell-text-md); font-weight: 700; color: var(--shell-fg); }
 .dash-header-sub { font-size: var(--shell-text-xs); font-weight: 600; color: var(--shell-fg-muted); }
 
@@ -134,21 +118,6 @@ button.dash-focus-mode-btn.on {
 .dash-cal-card { padding: 11px 12px; }
 .dash-card-title { font-size: var(--shell-text-md); font-weight: 700; color: var(--shell-fg); }
 .dash-reminder-banner { border-color: var(--shell-warn); background-color: var(--shell-warn-bg); }
-
-button.dash-card-toggle {
-	min-height: 30px;
-	padding: 0 9px;
-	border-radius: var(--shell-radius-control);
-	background-color: var(--shell-tint-1);
-	background-image: none;
-	border: 1px solid var(--shell-border);
-	box-shadow: none;
-	color: var(--shell-fg-muted);
-	font-size: var(--shell-text-xs);
-	font-weight: 600;
-}
-button.dash-card-toggle:hover { background-color: var(--shell-card-hover); color: var(--shell-fg); }
-button.dash-card-toggle.on { background-color: var(--shell-pill-active-bg); border-color: var(--shell-primary); color: var(--shell-fg); }
 
 button.dash-hero-time-btn {
 	padding: 2px 6px;

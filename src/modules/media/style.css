@@ -5,10 +5,6 @@
    100% GTK 4.22.5 valid, ZERO `outline: none`.
    ============================================================================ */
 
-.media-panel-standalone {
-	padding: 14px;
-}
-
 /* === Top Bar Media Pill (outer box.shell-pill paints the single pill frame) === */
 box.shell-pill.media-applet-pill,
 box.media-pill {
@@ -132,96 +128,6 @@ button.media-bar-action-btn.playing:hover {
 	color: var(--shell-on-secondary);
 }
 
-.media-transport-strip {
-	margin-left: 2px;
-}
-
-button.media-bar-nav-btn {
-	min-width: 20px;
-	min-height: 20px;
-	padding: 0;
-	margin: 0;
-	border-radius: var(--shell-radius-xs);
-	background-color: transparent;
-	background-image: none;
-	border: none;
-	box-shadow: none;
-	color: var(--shell-fg-muted);
-	transition:
-		background-color var(--shell-dur-fast) ease,
-		color var(--shell-dur-fast) ease,
-		transform var(--shell-dur-micro) var(--shell-ease-standard);
-}
-
-button.media-bar-nav-btn:hover {
-	background-color: var(--shell-tint-2);
-	color: var(--shell-fg);
-}
-
-button.media-bar-nav-btn:active {
-	opacity: 0.86;
-}
-
-button.media-bar-vis-btn {
-	min-width: 28px;
-	min-height: 22px;
-	padding: 0 4px;
-	margin: 0;
-	border-radius: var(--shell-radius-chip);
-	background-color: transparent;
-	background-image: none;
-	border: none;
-	box-shadow: none;
-	transition:
-		background-color var(--shell-dur-fast) ease,
-		transform var(--shell-dur-micro) var(--shell-ease-standard);
-}
-
-button.media-bar-vis-btn:hover {
-	background-color: var(--shell-tint-2);
-}
-
-button.media-bar-vis-btn:active {
-	opacity: 0.86;
-}
-
-button.media-bar-play-btn {
-	min-width: 22px;
-	min-height: 22px;
-	padding: 0;
-	margin: 0;
-	border-radius: var(--shell-radius-chip);
-	background-color: var(--shell-tint-3);
-	background-image: none;
-	color: var(--shell-fg);
-	border: none;
-	box-shadow: none;
-	transition:
-		border-radius var(--shell-dur-fast) ease,
-		background-color var(--shell-dur-fast) ease,
-		color var(--shell-dur-fast) ease,
-		transform var(--shell-dur-micro) var(--shell-ease-standard);
-}
-
-button.media-bar-play-btn.playing {
-	border-radius: var(--shell-radius-chip);
-	background-color: var(--shell-primary);
-	color: var(--shell-on-primary);
-}
-
-button.media-bar-play-btn:hover {
-	background-color: var(--shell-secondary);
-	color: var(--shell-on-secondary);
-}
-
-button.media-bar-play-btn:active {
-	opacity: 0.86;
-}
-
-.media-bar-cover {
-	border-radius: var(--shell-radius-xs);
-}
-
 .media-empty-state {
 	padding: 22px 16px;
 }
@@ -237,22 +143,12 @@ popover.media-popover > contents {
 	border: none;
 }
 
-.media-panel-standalone .mp-card {
-	border-radius: var(--shell-radius-card);
-	background-color: var(--shell-card-bg);
-	border: 1px solid var(--shell-border);
-}
-
 /* Theme-neutral surface & foreground tokens */
 .mp-tint-layer {
 	border-radius: var(--shell-radius-popover);
 	color: var(--shell-fg);
 	background-color: transparent;
 	background-image: none;
-}
-
-.media-panel-standalone .mp-tint-layer {
-	border-radius: var(--shell-radius-card);
 }
 
 .mp-header {
@@ -309,26 +205,6 @@ button.mp-hdr-icon-btn.on {
 .mp-time {
 	font-size: var(--shell-text-xs);
 	color: var(--shell-fg-muted);
-}
-
-button.mp-lyric-teaser {
-	margin: 2px 14px 4px 14px;
-	padding: 5px 10px;
-	min-height: 28px;
-	border-radius: var(--shell-radius-control);
-	background-color: var(--shell-card-bg);
-	background-image: none;
-	border: 1px solid var(--shell-border);
-	box-shadow: none;
-	color: var(--shell-fg);
-	transition:
-		background-color var(--shell-dur-fast) ease,
-		border-color var(--shell-dur-fast) ease;
-}
-
-button.mp-lyric-teaser:hover {
-	background-color: var(--shell-card-hover);
-	border-color: var(--shell-border-strong);
 }
 
 .mp-lyrics-stage {
@@ -593,141 +469,16 @@ window.tablet-mode button.mp-play-btn,
 }
 
 /* === Extended Bento & Cover-as-UI Media Primitives === */
-.media-art-frame {
-	border-radius: var(--shell-radius-card);
-	border: 1px solid var(--shell-border);
-	background-color: var(--shell-tint-1);
-}
-
-.media-art-hero {
-	border-radius: var(--shell-radius-control);
-}
-
-.media-art-placeholder {
-	background-image: linear-gradient(145deg, color-mix(in srgb, var(--shell-primary) 24%, transparent), var(--shell-tint-1));
-	border-radius: var(--shell-radius-control);
-}
 
 .media-lyrics-stage {
 	background-color: transparent;
 	border-radius: var(--shell-radius-control);
 }
 
-button.media-lyrics-src-btn {
-	background-color: var(--shell-surface-elevated);
-	border: 1px solid var(--shell-border-strong);
-	color: var(--shell-fg);
-}
-
-button.media-lyrics-src-btn:hover {
-	background-color: color-mix(in srgb, var(--shell-primary) 45%, transparent);
-}
-
 .media-title {
 	font-size: calc(var(--shell-font-size) * 1.25);
 	font-weight: 700;
 	color: var(--shell-fg);
-}
-
-button.media-nav-btn {
-	min-width: 34px;
-	min-height: 34px;
-	padding: 0;
-	border-radius: var(--shell-radius-control);
-	background-color: var(--shell-tint-1);
-	background-image: none;
-	border: 1px solid var(--shell-border);
-	color: var(--shell-fg);
-	transition: background-color var(--shell-dur-fast) ease;
-}
-
-button.media-nav-btn:hover {
-	background-color: var(--shell-tint-3);
-}
-
-button.media-play-btn {
-	min-width: 48px;
-	min-height: 38px;
-	padding: 0;
-	border-radius: var(--shell-radius-control);
-	background-color: var(--shell-primary);
-	background-image: none;
-	color: var(--shell-on-primary);
-	border: 1px solid color-mix(in srgb, var(--shell-secondary) 28%, transparent);
-	transition:
-		border-radius var(--shell-dur-med) ease,
-		background-color var(--shell-dur-fast) ease;
-}
-
-button.media-play-btn.playing {
-	border-radius: var(--shell-radius-card);
-	background-color: var(--shell-secondary);
-	color: var(--shell-on-secondary);
-}
-
-button.media-play-btn:hover {
-	background-color: var(--shell-secondary);
-	color: var(--shell-on-secondary);
-}
-
-.media-opt-group {
-	padding: 3px;
-	border-radius: var(--shell-radius-chip);
-	background-color: var(--shell-well-bg);
-	border: 1px solid var(--shell-border);
-}
-
-button.media-opt-btn {
-	min-width: 34px;
-	min-height: 28px;
-	padding: 0;
-	border-radius: var(--shell-radius-chip);
-	background-color: transparent;
-	background-image: none;
-	border: none;
-	color: var(--shell-fg-muted);
-	transition:
-		background-color var(--shell-dur-fast) ease,
-		color var(--shell-dur-fast) ease;
-}
-
-button.media-opt-btn:hover {
-	background-color: var(--shell-tint-2);
-	color: var(--shell-fg);
-}
-
-button.media-opt-btn.on {
-	background-color: var(--shell-primary);
-	color: var(--shell-on-primary);
-}
-
-.media-cover-ui-card {
-	border-radius: var(--shell-radius-control);
-	border: 1px solid var(--shell-border-strong);
-}
-
-.media-cover-title {
-	font-size: var(--shell-text-lg);
-	font-weight: 700;
-	color: #ffffff;
-	text-shadow: 0 1px 6px rgba(0, 0, 0, 0.55);
-}
-
-.media-cover-artist {
-	font-size: var(--shell-text-sm);
-	color: rgba(255, 255, 255, 0.86);
-	text-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
-}
-
-.media-cover-sheet {
-	background-color: var(--shell-surface-popover);
-	border: 1px solid var(--shell-border);
-	border-radius: var(--shell-radius-pill);
-	padding: 10px;
-}
-
-.media-lyrics-panel {
-	border-radius: var(--shell-radius-control);
 }
 
 /* === 2D Square / Wide Control Center Media Tile (rowSpan >= 2, span >= 4) === */

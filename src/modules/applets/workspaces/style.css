@@ -21,10 +21,6 @@ box.shell-pill.ws-track.vertical {
 	padding: 2px;
 }
 
-.ws-panel-standalone {
-	padding: 14px;
-}
-
 /* Occupied workspace segment inside the unified track */
 .ws-segment {
 	padding: 0;
@@ -204,10 +200,6 @@ button.ws-app-chip.urgent {
 	font-size: var(--shell-text-sm);
 	font-weight: 600;
 	color: var(--shell-fg);
-}
-
-.ws-focused-title {
-	color: var(--shell-fg-muted);
 }
 
 .ws-count-badge {

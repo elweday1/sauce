@@ -1,9 +1,5 @@
 /* Bluetooth Applet Scoped Styles (GTK4-safe, 100% semantic tokens across Glass/Paper/Ink/Slate) */
 
-.bt-panel-standalone {
-	padding: 14px;
-}
-
 /* === Bar Pill === */
 .bt-pill-lbl {
 	font-size: var(--shell-text-sm);

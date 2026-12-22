@@ -18,11 +18,6 @@ window.bar-toast-window {
 	font-size: var(--shell-font-size);
 }
 
-.bar-popout-stage,
-.bar-popout-fixed {
-	background-color: transparent;
-}
-
 .bar-popout-card {
 	background-color: var(--shell-surface-popover);
 	background-image: var(--shell-glass-sheen);

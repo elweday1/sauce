@@ -212,32 +212,6 @@ popover.shell-popover calendar > grid > label.day-name {
 	padding: 4px 0;
 }
 
-popover.shell-popover calendar > grid > label.day-number {
-	border-radius: var(--shell-radius-xs);
-	padding: 5px 4px;
-	transition: background-color var(--shell-dur-fast) ease;
-}
-
-popover.shell-popover calendar > grid > label.day-number:hover {
-	background-color: var(--shell-tint-2);
-}
-
-popover.shell-popover calendar > grid > label.day-number:selected {
-	background-color: var(--shell-primary);
-	color: var(--shell-on-primary);
-	font-weight: 700;
-}
-
-popover.shell-popover calendar > grid > label.day-number.today {
-	color: var(--shell-secondary);
-	font-weight: 700;
-	box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--shell-secondary) 55%, transparent);
-}
-
-popover.shell-popover calendar > grid > label.day-number.other-month {
-	color: var(--shell-fg-subtle);
-}
-
 /* === Sparkline Chart & Legend Indicators === */
 .shell-sparkline {
 	border-radius: var(--shell-radius-control);
@@ -904,10 +878,6 @@ button.shell-chip.on:hover .mat-icon {
 	font-size: var(--shell-text-sm);
 }
 
-.media-art-thumb {
-	border-radius: var(--shell-radius-control);
-}
-
 /* === Error Boundary Pill === */
 button.shell-err-pill {
 	min-height: 28px;
@@ -1208,128 +1178,12 @@ separator.shell-ctx-sep {
    SHARED CONTROL TILE (.tile*) & CONTROL CENTER CARD (.cc-*) PRIMITIVES
    ============================================================================ */
 
-.cc-unified-tile,
-button.cc-unified-tile {
-	background-color: var(--shell-card-bg);
-	background-image: none;
-	box-shadow: var(--shell-rim-highlight);
-	color: var(--shell-fg);
-	border-radius: var(--shell-radius-card);
-	padding: 6px 9px;
-	border: 1px solid var(--shell-border);
-	min-height: 44px;
-	transition:
-		background-color var(--shell-dur-fast) ease,
-		border-color var(--shell-dur-fast) ease,
-		border-top-left-radius var(--shell-dur-med) var(--shell-ease-corner),
-		border-top-right-radius var(--shell-dur-med) var(--shell-ease-corner),
-		border-bottom-right-radius var(--shell-dur-med) var(--shell-ease-corner),
-		border-bottom-left-radius var(--shell-dur-med) var(--shell-ease-corner);
-}
-
-.cc-unified-tile.cc-interactive:hover,
-button.cc-unified-tile:hover {
-	background-color: var(--shell-card-hover);
-	border-color: var(--shell-tint-4);
-	box-shadow: var(--shell-rim-highlight-strong);
-}
-
-.cc-unified-tile.active-tint {
-	background-color: var(--shell-surface-card);
-	border-color: var(--shell-border);
-	box-shadow: var(--shell-rim-highlight);
-}
-
-.cc-unified-tile.active-tint.cc-interactive:hover,
-button.cc-unified-tile.active-tint:hover {
-	background-color: var(--shell-card-hover);
-	border-color: var(--shell-tint-4);
-}
-
-.cc-icon-circle,
-button.cc-icon-circle {
-	min-width: 36px;
-	min-height: 36px;
-	padding: 0;
-	border-radius: var(--shell-radius-icon);
-	background-color: var(--shell-tint-2);
-	background-image: none;
-	color: var(--shell-fg);
-	border: 1px solid var(--shell-tint-1);
-	box-shadow: none;
-	transition:
-		background-color var(--shell-dur-fast) ease,
-		color var(--shell-dur-fast) ease,
-		border-color var(--shell-dur-fast) ease,
-		transform var(--shell-dur-micro) var(--shell-ease-standard);
-}
-
-button.cc-icon-circle:hover {
-	background-color: var(--shell-tint-4);
-	border-color: var(--shell-tint-3);
-}
-
-button.cc-icon-circle:active {
-	opacity: 0.86;
-}
-
-.cc-icon-circle.on,
-button.cc-icon-circle.on {
-	background-color: var(--shell-primary);
-	background-image: var(--shell-control-sheen);
-	border-color: var(--shell-tint-4);
-	color: var(--shell-on-primary);
-	box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
-}
-
-button.cc-icon-circle.on:hover {
-	background-color: color-mix(in srgb, var(--shell-primary) 86%, transparent);
-}
-
 .cc-icon-badge {
 	min-width: 26px;
 	min-height: 26px;
 	border-radius: var(--shell-radius-icon);
 	background-color: color-mix(in srgb, var(--shell-primary) 26%, transparent);
 	color: var(--shell-secondary);
-}
-
-.cc-tile-body-plain {
-	padding: 2px 4px 2px 2px;
-}
-
-.cc-tile-title {
-	font-weight: 600;
-	color: var(--shell-fg);
-}
-
-.cc-audio-head-plain {
-	min-height: 18px;
-	padding: 0 2px;
-}
-
-.cc-chevron {
-	color: var(--shell-fg-subtle);
-	transition:
-		color var(--shell-dur-fast) ease,
-		transform var(--shell-dur-fast) var(--shell-ease-standard);
-}
-
-.cc-unified-tile.cc-interactive:hover .cc-chevron,
-button.cc-unified-tile:hover .cc-chevron {
-	color: var(--shell-secondary);
-	transform: translateX(2px);
-}
-
-.cc-slider-card {
-	padding: 6px 10px 6px 8px;
-}
-
-button.cc-mini-tile {
-	padding: 0;
-	min-width: 0;
-	min-height: 0;
-	border-radius: var(--shell-radius-card);
 }
 
 /* Sub-page entry rows & hero device cards */
@@ -1350,18 +1204,6 @@ button.cc-mini-tile {
 
 .cc-entry-row button.shell-list-btn:hover {
 	background-color: transparent;
-}
-
-.cc-hero-card {
-	background-color: color-mix(in srgb, var(--shell-primary) 15%, var(--shell-card-bg));
-	border-color: color-mix(in srgb, var(--shell-secondary) 36%, var(--shell-border));
-	padding: 8px 10px 10px 10px;
-}
-
-.cc-hero-footer {
-	padding-top: 6px;
-	margin-top: 2px;
-	border-top: 1px solid var(--shell-tint-2);
 }
 
 .cc-device-avatar {
@@ -1385,71 +1227,6 @@ button.cc-mini-tile {
 	border-color: var(--shell-tint-4);
 	color: var(--shell-on-primary);
 	box-shadow: 0 2px 8px rgba(0, 0, 0, 0.26);
-}
-
-.cc-bat-pill {
-	padding: 3px 8px;
-	border-radius: var(--shell-radius-chip);
-	background-color: color-mix(in srgb, var(--shell-primary) 26%, transparent);
-	border: 1px solid color-mix(in srgb, var(--shell-secondary) 38%, transparent);
-}
-
-.cc-bat-pill.subtle {
-	background-color: var(--shell-tint-2);
-	border-color: var(--shell-tint-2);
-}
-
-.cc-bat-pill.low {
-	background-color: var(--shell-danger-bg);
-	border-color: color-mix(in srgb, var(--shell-danger) 55%, transparent);
-	color: var(--shell-danger);
-}
-
-.cc-bat-text {
-	font-size: var(--shell-text-sm);
-	font-weight: 700;
-	color: var(--shell-fg);
-}
-
-.cc-meta-pill,
-button.cc-meta-pill {
-	padding: 3px 8px;
-	min-height: 0;
-	min-width: 0;
-	border-radius: var(--shell-radius-chip);
-	background-color: var(--shell-tint-2);
-	border: 1px solid var(--shell-tint-2);
-	background-image: none;
-	box-shadow: none;
-	color: var(--shell-fg);
-	transition:
-		background-color var(--shell-dur-fast) ease,
-		border-color var(--shell-dur-fast) ease,
-		transform var(--shell-dur-micro) var(--shell-ease-standard);
-}
-
-button.cc-meta-pill.clickable:hover {
-	background-color: var(--shell-tint-3);
-	border-color: var(--shell-tint-4);
-}
-
-button.cc-meta-pill:active {
-	opacity: 0.86;
-}
-
-.cc-wifi-pass-card {
-	background-color: color-mix(in srgb, var(--shell-primary) 18%, var(--shell-card-bg));
-	border-color: color-mix(in srgb, var(--shell-secondary) 45%, transparent);
-	padding: 10px 12px;
-}
-
-.cc-empty-state {
-	padding: 28px 18px;
-}
-
-.cc-primary-cta {
-	padding: 8px 16px;
-	margin-top: 4px;
 }
 
 /* === Unified ControlTile Primitives (.tile*) === */

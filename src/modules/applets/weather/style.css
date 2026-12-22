@@ -4,10 +4,6 @@
    100% GTK 4.22.5 valid, ZERO `outline: none`.
    ============================================================================ */
 
-.weather-panel-standalone {
-	padding: 14px;
-}
-
 .weather-pill-temp {
 	font-size: var(--shell-text-sm);
 	font-weight: 600;

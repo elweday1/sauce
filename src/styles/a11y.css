@@ -521,13 +521,6 @@ window.high-contrast button.sp-expand-btn,
 	border: 2px dashed var(--shell-warn);
 }
 
-.diff-no-color .sp-health-dot.warn {
-	border-radius: 2px;
-	border: 2px dashed var(--shell-fg);
-	min-width: 11px;
-	min-height: 11px;
-}
-
 .diff-no-color .shell-badge.danger,
 .diff-no-color .shell-badge.error,
 .diff-no-color .np-urgent-pill,
@@ -561,10 +554,6 @@ window.high-contrast button.sp-expand-btn,
 .diff-no-color .shell-badge.success,
 .diff-no-color .shell-toast.success {
 	border: 2px solid var(--shell-success);
-}
-
-.diff-no-color .sp-health-dot {
-	border: 2px solid var(--shell-fg);
 }
 
 .diff-no-color button.shell-chip.on,
@@ -686,11 +675,6 @@ window.high-contrast button.sp-expand-btn,
 	min-height: 44px;
 }
 
-.tablet-mode button.mp-lyric-teaser,
-.tablet-mode button.media-cover-pill {
-	min-height: 44px;
-}
-
 /* Notifications & Toast overlays */
 .tablet-mode button.notif-dismiss,
 .tablet-mode button.notif-reply-send,
@@ -776,12 +760,6 @@ window.high-contrast button.sp-expand-btn,
 	min-height: 48px;
 }
 
-.tablet-mode .cc-slider-card .shell-slider,
-.tablet-mode .cc-slider-card gsk-canvas,
-.tablet-mode .cc-slider-card drawingarea {
-	min-height: 44px;
-}
-
 /* ============================================================================
    6. MULTI-MONITOR & BAR POLISH (.inactive-output & .defloated)
    ============================================================================ */
@@ -817,34 +795,12 @@ window.shell-bar-window.defloated .shell-bar-surface,
    :dir(rtl) mirrors every asymmetric margin, padding, corner radius, and motion.
    ============================================================================ */
 
-.clock-timer-badge:dir(rtl) {
-	margin-left: 0;
-	margin-right: 5px;
-}
-
-.ws-sep:dir(rtl) {
-	margin: 0 1px 0 2px;
-}
-
 button.ws-app-chip.focused:dir(rtl) {
 	padding: 0 4px 0 6px;
 }
 
 box.media-pill:dir(rtl) {
 	padding: 0 7px 0 5px;
-}
-
-.media-transport-strip:dir(rtl) {
-	margin-left: 0;
-	margin-right: 2px;
-}
-
-.cc-tile-body-plain:dir(rtl) {
-	padding: 2px 2px 2px 4px;
-}
-
-.cc-slider-card:dir(rtl) {
-	padding: 6px 8px 6px 10px;
 }
 
 .rtl-flip:dir(rtl) {
@@ -891,25 +847,12 @@ button.cc-edit-remove:dir(rtl) {
 	margin-right: 6px;
 }
 
-.notif-group-header:dir(rtl) {
-	padding: 2px 6px 4px 4px;
-}
-
-.sp-members-list:dir(rtl) {
-	padding: 4px 44px 6px 8px;
-}
-
 .osd-media-scrim:dir(rtl) {
 	padding: 10px 11px 10px 13px;
 }
 
 .np-window-pad:dir(rtl) {
 	padding: 20px 28px 32px 22px;
-}
-
-.np-group-slot.np-enter:dir(rtl),
-.np-overflow-pill.np-enter:dir(rtl) {
-	transform: translateX(-28px) scale(0.96);
 }
 
 .np-group-slot.closing:dir(rtl),
@@ -921,6 +864,3 @@ button.cc-edit-remove:dir(rtl) {
 	padding: 7px 14px 7px 9px;
 }
 
-.cap-mode-badge:dir(rtl) {
-	padding: 0 2px 0 4px;
-}

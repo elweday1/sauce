@@ -5,21 +5,6 @@
    100% GTK 4.22.5 valid, ZERO `outline: none`.
    ============================================================================ */
 
-.sp-health-dot {
-	min-width: 9px;
-	min-height: 9px;
-	border-radius: var(--shell-radius-icon);
-	background-color: var(--shell-success);
-}
-
-.sp-health-dot.warn {
-	background-color: var(--shell-warn);
-}
-
-.sp-health-dot.danger {
-	background-color: var(--shell-danger);
-}
-
 button.sm-tile,
 button.sp-tile {
 	padding: 9px 10px 7px 10px;
@@ -89,55 +74,6 @@ button.sp-tile.selected {
 	font-size: var(--shell-text-sm);
 	font-weight: 700;
 	color: var(--shell-secondary);
-}
-
-progressbar.sp-meter {
-	min-height: 5px;
-}
-
-progressbar.sp-meter trough {
-	min-height: 5px;
-	border-radius: var(--shell-radius-track);
-	background-color: var(--shell-trough-bg);
-	border: none;
-}
-
-progressbar.sp-meter progress {
-	min-height: 5px;
-	border-radius: var(--shell-radius-track);
-	background-image: linear-gradient(90deg, var(--shell-primary), var(--shell-secondary));
-	border: none;
-}
-
-progressbar.sp-meter.warn progress {
-	background-image: none;
-	background-color: var(--shell-warn);
-}
-
-progressbar.sp-meter.danger progress {
-	background-image: none;
-	background-color: var(--shell-error);
-}
-
-progressbar.sp-meter.gpu progress {
-	background-image: none;
-	background-color: var(--shell-cap-lens);
-}
-
-progressbar.sp-meter.disk progress {
-	background-image: none;
-	background-color: var(--shell-success);
-}
-
-progressbar.sp-meter.net progress {
-	background-image: none;
-	background-color: var(--shell-info);
-}
-
-searchentry.sp-search {
-	min-height: 32px;
-	border-radius: var(--shell-radius-chip);
-	padding: 0 12px;
 }
 
 .sm-danger-confirm,
@@ -258,38 +194,6 @@ button.sm-row-btn:hover {
 	color: var(--shell-fg);
 }
 
-button.sp-expand-btn {
-	min-width: 20px;
-	min-height: 20px;
-	padding: 0;
-	border-radius: var(--shell-radius-icon);
-	background-color: transparent;
-	background-image: none;
-	border: none;
-	color: var(--shell-fg-muted);
-	opacity: 0.65;
-	transition:
-		background-color var(--shell-dur-fast) ease,
-		color var(--shell-dur-fast) ease,
-		opacity var(--shell-dur-fast) ease;
-}
-
-button.sp-expand-btn:hover,
-button.sp-expand-btn.open {
-	opacity: 1;
-	background-color: var(--shell-tint-2);
-	color: var(--shell-secondary);
-}
-
-.sp-chevron {
-	transform: rotate(0deg);
-	transition: transform var(--shell-dur-med) cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-.sp-chevron.open {
-	transform: rotate(180deg);
-}
-
 .sm-metric,
 .sp-metric {
 	font-size: var(--shell-text-md);
@@ -379,25 +283,10 @@ button.sp-cmd-box:hover {
 	color: var(--shell-fg-muted);
 }
 
-.sp-stat-pill {
-	padding: 2px 7px;
-	border-radius: var(--shell-radius-chip);
-	background-color: var(--shell-tint-1);
-	color: var(--shell-fg-muted);
-	font-size: var(--shell-text-xs);
-	font-weight: 600;
-}
-
 button.sm-action-btn {
 	min-height: 28px;
 	padding: 0 10px;
 	font-size: var(--shell-text-sm);
-}
-
-button.sp-danger-chip:hover {
-	background-color: var(--shell-danger-bg);
-	border-color: color-mix(in srgb, var(--shell-danger) 50%, transparent);
-	color: var(--shell-danger);
 }
 
 .sm-members-list,

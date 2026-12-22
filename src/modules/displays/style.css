@@ -1,13 +1,5 @@
 /* Displays, Brightness & Night Light Scoped Styles (GTK4-safe, 100% semantic tokens across Glass, Paper, Ink, Slate) */
 
-.disp-panel-standalone {
-	padding: 14px;
-}
-
-.disp-panel-settings {
-	padding: 4px 0;
-}
-
 /* === Hero Brightness & Night Light Card === */
 .disp-hero-card {
 	padding: 12px;

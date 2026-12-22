@@ -92,14 +92,6 @@ menubutton.shell-pill.notif-bar-pill > button:checked .mat-icon {
 	color: var(--shell-primary);
 }
 
-.notif-bell-badge {
-	min-width: 7px;
-	min-height: 7px;
-	border-radius: var(--shell-radius-chip);
-	background-color: var(--shell-danger);
-	border: 1px solid var(--shell-surface);
-}
-
 .notif-pill-count {
 	min-width: 18px;
 	min-height: 18px;
@@ -116,12 +108,6 @@ menubutton.shell-pill.notif-bar-pill > button:checked .mat-icon {
 	color: var(--shell-fg-muted);
 }
 
-.notif-pill-mode-lbl {
-	font-size: var(--shell-text-xs);
-	font-weight: 700;
-	color: var(--shell-secondary);
-}
-
 /* === Popup Entrance, Swipe & Exit Motion (pure opacity keeps blur_target 1:1) === */
 .np-group-slot {
 	opacity: 1;
@@ -131,10 +117,6 @@ menubutton.shell-pill.notif-bar-pill > button:checked .mat-icon {
 .np-overflow-pill {
 	opacity: 1;
 	transition: opacity calc(190ms * var(--shell-anim-scale)) var(--shell-ease-enter);
-}
-
-.np-overflow-pill.np-enter {
-	opacity: 0;
 }
 
 .np-group-slot.closing,
@@ -308,11 +290,6 @@ button.np-stack-toggle:hover {
 	color: var(--shell-fg);
 }
 
-.np-stack-badge,
-.notif-expand-indicator {
-	padding: 0 2px;
-}
-
 .np-count-pill,
 .notif-count-pill {
 	padding: 1px 6px;
@@ -478,36 +455,6 @@ button.np-close-btn:active {
 }
 
 /* === Countdown Timer Hairline, Progress, Reply & Actions === */
-progressbar.np-timer-bar {
-	margin: 0 16px 5px 16px;
-	min-height: 2.5px;
-}
-
-progressbar.np-timer-bar trough {
-	min-height: 2.5px;
-	border-radius: var(--shell-radius-track);
-	background-color: var(--shell-trough-bg);
-	border: none;
-}
-
-progressbar.np-timer-bar progress {
-	min-height: 2.5px;
-	border-radius: var(--shell-radius-track);
-	background-image: linear-gradient(90deg, var(--shell-primary), var(--shell-secondary));
-	border: none;
-	opacity: 0.65;
-	transition: opacity var(--shell-dur-fast) ease;
-}
-
-progressbar.np-timer-bar.paused progress {
-	opacity: 0.96;
-}
-
-progressbar.np-timer-bar.critical progress {
-	background-image: none;
-	background-color: var(--shell-error);
-	opacity: 0.88;
-}
 
 progressbar.np-value-bar {
 	min-height: 5px;
@@ -817,86 +764,6 @@ button.notif-filter-chip {
 	padding: 36px 18px;
 }
 
-.notif-group-header {
-	padding: 2px 4px 4px 6px;
-}
-
-.notif-group-title {
-	font-size: var(--shell-text-md);
-	font-weight: 700;
-	color: var(--shell-secondary);
-}
-
-.notif-group-footer {
-	padding: 6px 10px;
-}
-
-button.notif-more-btn {
-	padding: 2px 4px;
-	min-height: 24px;
-	border-radius: var(--shell-radius-control);
-	background-color: transparent;
-	background-image: none;
-	border: none;
-	box-shadow: none;
-	transition: background-color var(--shell-dur-fast) ease;
-}
-
-button.notif-more-btn:hover {
-	background-color: var(--shell-tint-2);
-}
-
-button.notif-footer-btn {
-	min-width: 38px;
-	min-height: 38px;
-	padding: 0;
-	border-radius: var(--shell-radius-chip);
-	background-color: var(--shell-card-bg);
-	background-image: none;
-	border: 1px solid var(--shell-border);
-	color: var(--shell-fg);
-	transition: background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease, transform var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1);
-}
-
-button.notif-footer-btn:hover {
-	background-color: var(--shell-card-hover);
-}
-
-button.notif-footer-btn:active {
-	opacity: 0.86;
-}
-
-button.notif-footer-btn.active {
-	background-color: color-mix(in srgb, var(--shell-primary) 34%, transparent);
-	border-color: color-mix(in srgb, var(--shell-secondary) 42%, transparent);
-	color: var(--shell-secondary);
-}
-
-button.notif-clear-btn {
-	min-height: 38px;
-	padding: 0 14px;
-	border-radius: var(--shell-radius-chip);
-	background-color: color-mix(in srgb, var(--shell-primary) 28%, transparent);
-	background-image: none;
-	border: 1px solid color-mix(in srgb, var(--shell-secondary) 22%, transparent);
-	color: var(--shell-fg);
-	font-weight: 600;
-	font-size: var(--shell-text-md);
-	transition: background-color var(--shell-dur-fast) ease, transform var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1);
-}
-
-button.notif-clear-btn:hover {
-	background-color: color-mix(in srgb, var(--shell-primary) 44%, transparent);
-}
-
-button.notif-clear-btn:active {
-	opacity: 0.86;
-}
-
-button.notif-clear-btn:disabled {
-	opacity: 0.42;
-}
-
 .notif-dnd-banner {
 	background-color: color-mix(in srgb, var(--shell-primary) 18%, var(--shell-card-bg));
 	border-color: color-mix(in srgb, var(--shell-secondary) 36%, var(--shell-border));
@@ -959,7 +826,6 @@ button.np-mini-btn:hover {
 	transition: none;
 	opacity: 1;
 }
-
 
 /* ============================================================================
    UNIFIED EPHEMERAL SURFACES: OSD METER, VISUAL FLASH, DRAGGABLE CARD, TOAST

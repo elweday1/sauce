@@ -1,13 +1,5 @@
 /* Audio Module Scoped Styles (GTK4-safe, 100% semantic design tokens across Glass, Paper, Ink, Slate) */
 
-.audio-panel-standalone {
-	padding: 14px;
-}
-
-.audio-panel-settings {
-	padding: 4px 0;
-}
-
 .audio-pill-pct {
 	font-size: var(--shell-text-sm);
 	font-weight: 600;
@@ -16,12 +8,6 @@
 .audio-mono-tag {
 	padding: 1px 5px;
 	font-size: var(--shell-text-xs);
-}
-
-button.shell-icon-btn.audio-mic-muted {
-	background-color: var(--shell-danger-bg);
-	border-color: color-mix(in srgb, var(--shell-danger) 50%, var(--shell-border));
-	color: var(--shell-danger);
 }
 
 /* === Scroll Gutter (prevents overlay scrollbar overlap) === */
@@ -137,16 +123,6 @@ button.shell-icon-btn.audio-mic-muted {
 	border-radius: var(--shell-radius-xs);
 	background-color: var(--shell-warn-bg);
 	border: 1px solid color-mix(in srgb, var(--shell-warn) 60%, var(--shell-border));
-}
-
-.audio-card-divider {
-	min-height: 1px;
-	margin: 2px 0;
-	background-color: var(--shell-border);
-}
-
-.audio-mic-meter-row {
-	padding: 2px 2px 0 2px;
 }
 
 /* === Empty States === */
@@ -365,16 +341,3 @@ button.audio-route-pill.on {
 	padding: 6px 8px;
 }
 
-.audio-inline-apps {
-	padding: 9px 10px;
-}
-
-.audio-inline-app-row {
-	padding: 3px 0;
-	border-bottom: 1px solid var(--shell-tint-1);
-}
-
-.audio-inline-app-row:last-child {
-	border-bottom: none;
-	padding-bottom: 0;
-}
