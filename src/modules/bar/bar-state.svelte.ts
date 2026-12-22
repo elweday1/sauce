@@ -54,7 +54,6 @@ export interface OverflowPartition {
 const DEFAULT_START = ['launcher-btn', 'workspaces', 'media'];
 const DEFAULT_CENTER = ['dash'];
 const DEFAULT_END = [
-	'prayer',
 	'weather',
 	'tray',
 	'keyboard',
@@ -85,7 +84,6 @@ const OVERFLOW_PRIORITY: Record<string, number> = {
 	tray: 5,
 	media: 6,
 	weather: 6,
-	prayer: 6,
 	updates: 6,
 	memory: 7,
 	sysmon: 7,
