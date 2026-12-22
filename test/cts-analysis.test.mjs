@@ -2,9 +2,22 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { registerHooks } from 'node:module';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+registerHooks({
+	resolve(specifier, ctx, next) {
+		if (specifier === '#ui/lib/math-eval.ts') {
+			return {
+				url: pathToFileURL(path.join(ROOT, 'src/ui/lib/math-eval.ts')).href,
+				shortCircuit: true
+			};
+		}
+		return next(specifier, ctx);
+	}
+});
 
 const {
 	clampCtsRect,

@@ -28,12 +28,6 @@ import {
 	spawnInAppScope
 } from './app-scope.ts';
 import type {
-	BrowserBookmarkEntry,
-	BrowserContract,
-	BrowserDownloadInfo,
-	BrowserHistoryEntry,
-	BrowserSessionEntry,
-	BrowserTabInfo,
 	ClipboardContract,
 	CompositorContract,
 	NetworkContract,
@@ -58,6 +52,7 @@ import type {
 } from './types.ts';
 import { createShellStore } from '#host/state-store';
 import type { ModuleContext, Unsubscribe } from '#host';
+import { EMOJI_AND_SYMBOLS } from '#ui/lib/emoji-data.ts';
 
 const GNOME_SEARCH_IFACE = 'org.gnome.Shell.SearchProvider2';
 const GNOME_SEARCH_TIMEOUT_MS = 350;
@@ -65,7 +60,6 @@ const GNOME_SEARCH_TIMEOUT_MS = 350;
 import {
 	canonicalizeUrl,
 	detectFileTypeLabel,
-	formatCleanUrl,
 	formatFileSize,
 	formatRelativeTime,
 	fuzzyScore,
@@ -87,798 +81,83 @@ import { evaluateMathOrUnit, parseColorSwatch } from './result-helpers.ts';
 export { evaluateMathOrUnit, parseColorSwatch } from './result-helpers.ts';
 export type { CalcEvaluation, ColorSwatchInfo } from './result-helpers.ts';
 
+type KeyMod = 'cmd' | 'ctrl' | 'opt' | 'alt' | 'shift' | 'super';
+type Shortcut = { modifiers: KeyMod[]; key: string };
 
-function safeExistingIconPath(iconPath: string | null | undefined): string | undefined {
-	if (typeof iconPath !== 'string') return undefined;
-	const clean = iconPath.trim();
-	if (!clean) return undefined;
-	return existsSync(clean) ? clean : undefined;
-}
-
-function waitAbortable(ms: number, signal?: AbortSignal): Promise<boolean> {
-	if (signal?.aborted) return Promise.resolve(false);
-	if (ms <= 0) return Promise.resolve(true);
-	return new Promise((resolve) => {
-		let settled = false;
-		let timer: ReturnType<typeof setTimeout> | null = null;
-		const finish = (ok: boolean) => {
-			if (settled) return;
-			settled = true;
-			if (timer !== null) clearTimeout(timer);
-			signal?.removeEventListener('abort', onAbort);
-			resolve(ok);
-		};
-		const onAbort = () => finish(false);
-		timer = setTimeout(() => finish(true), ms);
-		signal?.addEventListener('abort', onAbort, { once: true });
-	});
-}
-
-function buildBrowserUrlResult(
-	ctx: ModuleContext<any>,
-	browser: BrowserContract | null,
-	url: string
-): LauncherSearchResult {
-	const connected = Boolean(browser?.connected);
-	const openUrl = () => {
-		if (browser?.connected) {
-			return browser.navigate(url);
-		}
-		return apps.openUri(url).then(() => undefined);
-	};
-	const items: IRAction[] = [
-		{
-			kind: 'action',
-			id: `browser-url-go:${url}`,
-			title: `Go to ${url}`,
-			icon: 'Globe',
-			actionType: 'callback',
-			onAction: () => {
-				ctx.emit('launcher:close');
-				return openUrl();
-			}
-		}
-	];
-	if (connected && browser) {
-		items.push({
-			kind: 'action',
-			id: `browser-url-win:${url}`,
-			title: 'Open in New Window',
-			icon: 'AppWindow',
-			shortcut: { modifiers: ['ctrl', 'shift'], key: 'return' },
-			actionType: 'callback',
-			onAction: () => {
-				ctx.emit('launcher:close');
-				return browser.navigate(url, { newWindow: true });
-			}
-		});
-	}
-	items.push({
+function makeCallbackAction(
+	id: string,
+	title: string,
+	icon: string,
+	onAction: () => unknown,
+	opts?: { shortcut?: Shortcut; style?: 'regular' | 'destructive' }
+): IRAction {
+	return {
 		kind: 'action',
-		id: `browser-url-copy:${url}`,
-		title: 'Copy URL',
-		icon: 'CopyClipboard',
-		shortcut: { modifiers: ['ctrl'], key: 'c' },
-		actionType: 'copyToClipboard',
-		content: url
-	});
-	if (connected && browser) {
-		items.push({
-			kind: 'action',
-			id: `browser-url-bm:${url}`,
-			title: 'Bookmark',
-			icon: 'Bookmark',
-			shortcut: { modifiers: ['ctrl'], key: 'd' },
-			actionType: 'callback',
-			onAction: () => browser.bookmarkAdd(url)
-		});
-	}
-	return {
-		id: `browser-url:${url}`,
-		provider: 'browser',
-		title: `Go to ${url}`,
-		subtitle: connected ? 'Open URL in browser' : 'Open URL in default browser',
-		copyValue: url,
-		irIcon: 'Globe',
-		score: 1060,
-		category: 'web',
-		accessories: [{ tag: { value: 'URL', color: 'blue' } }],
-		actionPanel: {
-			title: url,
-			items
-		},
-		activate: openUrl
-	};
-}
-
-function buildBrowserTabResult(
-	ctx: ModuleContext<any>,
-	browser: BrowserContract,
-	tab: BrowserTabInfo,
-	score: number
-): LauncherSearchResult {
-	const safeIcon = safeExistingIconPath(tab.iconPath);
-	const subtitle = formatCleanUrl(tab.url) || tab.hostname || tab.url;
-
-	const accessories: IRListAccessory[] = [];
-	if (tab.focused) {
-		accessories.push({ tag: { value: 'Focused', color: 'blue' } });
-	} else {
-		accessories.push({ tag: { value: 'Open', color: 'blue' } });
-	}
-	if (tab.muted) {
-		accessories.push({ tag: { value: 'Muted', color: 'orange' } });
-	} else if (tab.audible) {
-		accessories.push({ tag: { value: 'Audible', color: 'green' } });
-	}
-
-	return {
-		id: `browser-tab:${tab.id}`,
-		provider: 'browser',
-		title: tab.title || tab.hostname || tab.url,
-		subtitle,
-		copyValue: tab.url,
-		...(safeIcon ? { icon: safeIcon } : {}),
-		irIcon: safeIcon ?? 'Globe',
-		score,
-		category: 'web',
-		accessories,
-		actionPanel: {
-			title: tab.title || tab.hostname || 'Browser Tab',
-			items: [
-				{
-					kind: 'action',
-					id: `browser-tab-focus:${tab.id}`,
-					title: 'Focus Tab',
-					icon: 'AppWindow',
-					actionType: 'callback',
-					onAction: () => {
-						ctx.emit('launcher:close');
-						return browser.tabAction(tab.id, 'focus');
-					}
-				},
-				{
-					kind: 'section',
-					id: `browser-tab-sec-controls:${tab.id}`,
-					title: 'Tab Controls',
-					items: [
-						{
-							kind: 'action',
-							id: `browser-tab-mute:${tab.id}`,
-							title: tab.muted ? 'Unmute Tab' : 'Mute Tab',
-							icon: tab.muted ? 'SpeakerOn' : 'SpeakerOff',
-							shortcut: { modifiers: ['ctrl'], key: 'm' },
-							actionType: 'callback',
-							onAction: () => browser.tabAction(tab.id, 'mute_toggle')
-						},
-						{
-							kind: 'action',
-							id: `browser-tab-reload:${tab.id}`,
-							title: 'Reload Tab',
-							icon: 'ArrowClockwise',
-							shortcut: { modifiers: ['ctrl'], key: 'r' },
-							actionType: 'callback',
-							onAction: () => browser.tabAction(tab.id, 'reload')
-						},
-						{
-							kind: 'action',
-							id: `browser-tab-bm:${tab.id}`,
-							title: 'Bookmark Page',
-							icon: 'Bookmark',
-							shortcut: { modifiers: ['ctrl'], key: 'd' },
-							actionType: 'callback',
-							onAction: () => browser.tabAction(tab.id, 'bookmark')
-						},
-						{
-							kind: 'action',
-							id: `browser-tab-dup:${tab.id}`,
-							title: 'Duplicate Window',
-							icon: 'AppWindow',
-							actionType: 'callback',
-							onAction: () => {
-								ctx.emit('launcher:close');
-								return browser.tabAction(tab.id, 'duplicate');
-							}
-						}
-					]
-				},
-				{
-					kind: 'section',
-					id: `browser-tab-sec-manage:${tab.id}`,
-					title: 'Manage',
-					items: [
-						{
-							kind: 'action',
-							id: `browser-tab-copy:${tab.id}`,
-							title: 'Copy URL',
-							icon: 'CopyClipboard',
-							shortcut: { modifiers: ['ctrl'], key: 'c' },
-							actionType: 'copyToClipboard',
-							content: tab.url
-						},
-						{
-							kind: 'action',
-							id: `browser-tab-close:${tab.id}`,
-							title: 'Close Tab',
-							icon: 'XmarkCircle',
-							style: 'destructive',
-							shortcut: { modifiers: ['ctrl'], key: 'x' },
-							actionType: 'callback',
-							onAction: () => browser.tabAction(tab.id, 'close')
-						}
-					]
-				}
-			]
-		},
-		activate: () => browser.tabAction(tab.id, 'focus')
-	};
-}
-
-function buildBrowserBookmarkResult(
-	ctx: ModuleContext<any>,
-	browser: BrowserContract,
-	bm: BrowserBookmarkEntry,
-	score: number
-): LauncherSearchResult {
-	const safeIcon = safeExistingIconPath(bm.iconPath);
-	const key = bm.id || bm.url;
-	const cleanUrl = formatCleanUrl(bm.url) || bm.url;
-	return {
-		id: `browser-bm:${key}`,
-		provider: 'browser',
-		title: bm.title || cleanUrl,
-		subtitle: bm.folder ? `${bm.folder} · ${cleanUrl}` : cleanUrl,
-		copyValue: bm.url,
-		...(safeIcon ? { icon: safeIcon } : {}),
-		irIcon: safeIcon ?? 'Bookmark',
-		score,
-		category: 'web',
-		accessories: [
-			{ tag: { value: 'Bookmark', color: 'yellow' } },
-			...(bm.folder ? [{ text: bm.folder }] : [])
-		],
-		actionPanel: {
-			title: bm.title || bm.url,
-			items: [
-				{
-					kind: 'action',
-					id: `browser-bm-open:${key}`,
-					title: 'Open Bookmark',
-					icon: 'Globe',
-					actionType: 'callback',
-					onAction: () => {
-						ctx.emit('launcher:close');
-						return browser.navigate(bm.url);
-					}
-				},
-				{
-					kind: 'action',
-					id: `browser-bm-win:${key}`,
-					title: 'Open in New Window',
-					icon: 'AppWindow',
-					shortcut: { modifiers: ['ctrl', 'shift'], key: 'return' },
-					actionType: 'callback',
-					onAction: () => {
-						ctx.emit('launcher:close');
-						return browser.navigate(bm.url, { newWindow: true });
-					}
-				},
-				{
-					kind: 'action',
-					id: `browser-bm-copy:${key}`,
-					title: 'Copy URL',
-					icon: 'CopyClipboard',
-					shortcut: { modifiers: ['ctrl'], key: 'c' },
-					actionType: 'copyToClipboard',
-					content: bm.url
-				},
-				{
-					kind: 'action',
-					id: `browser-bm-rm:${key}`,
-					title: 'Remove Bookmark',
-					icon: 'Trash',
-					style: 'destructive',
-					shortcut: { modifiers: ['ctrl'], key: 'x' },
-					actionType: 'callback',
-					onAction: () =>
-						browser.bookmarkRemove(bm.id ? { id: bm.id, url: bm.url } : { url: bm.url })
-				}
-			]
-		},
-		activate: () => browser.navigate(bm.url)
-	};
-}
-
-function buildBrowserHistoryResult(
-	ctx: ModuleContext<any>,
-	browser: BrowserContract,
-	entry: BrowserHistoryEntry,
-	score: number
-): LauncherSearchResult {
-	const safeIcon = safeExistingIconPath(entry.iconPath);
-	const key = entry.id || entry.url;
-	const cleanUrl = formatCleanUrl(entry.url) || entry.hostname || entry.url;
-	return {
-		id: `browser-hist:${key}`,
-		provider: 'browser',
-		title: entry.title || entry.hostname || cleanUrl,
-		subtitle: cleanUrl,
-		copyValue: entry.url,
-		...(safeIcon ? { icon: safeIcon } : {}),
-		irIcon: safeIcon ?? 'Clock',
-		score,
-		category: 'web',
-		accessories: [{ tag: 'History' }],
-		actionPanel: {
-			title: entry.title || cleanUrl,
-			items: [
-				{
-					kind: 'action',
-					id: `browser-hist-open:${key}`,
-					title: 'Open in Current Tab',
-					icon: 'Globe',
-					actionType: 'callback',
-					onAction: () => {
-						ctx.emit('launcher:close');
-						return browser.navigate(entry.url);
-					}
-				},
-				{
-					kind: 'action',
-					id: `browser-hist-win:${key}`,
-					title: 'Open in New Window',
-					icon: 'AppWindow',
-					shortcut: { modifiers: ['ctrl', 'shift'], key: 'return' },
-					actionType: 'callback',
-					onAction: () => {
-						ctx.emit('launcher:close');
-						return browser.navigate(entry.url, { newWindow: true });
-					}
-				},
-				{
-					kind: 'action',
-					id: `browser-hist-copy:${key}`,
-					title: 'Copy URL',
-					icon: 'CopyClipboard',
-					shortcut: { modifiers: ['ctrl'], key: 'c' },
-					actionType: 'copyToClipboard',
-					content: entry.url
-				},
-				{
-					kind: 'action',
-					id: `browser-hist-bm:${key}`,
-					title: 'Bookmark',
-					icon: 'Bookmark',
-					shortcut: { modifiers: ['ctrl'], key: 'd' },
-					actionType: 'callback',
-					onAction: () => browser.bookmarkAdd(entry.url, entry.title)
-				}
-			]
-		},
-		activate: () => browser.navigate(entry.url)
-	};
-}
-
-function buildBrowserSessionResult(
-	ctx: ModuleContext<any>,
-	browser: BrowserContract,
-	session: BrowserSessionEntry,
-	score: number
-): LauncherSearchResult {
-	const safeIcon = safeExistingIconPath(session.iconPath);
-	const cleanUrl = formatCleanUrl(session.url) || session.hostname || session.url;
-	return {
-		id: `browser-closed:${session.sessionId}`,
-		provider: 'browser',
-		title: session.title || session.hostname || cleanUrl,
-		subtitle: cleanUrl,
-		copyValue: session.url,
-		...(safeIcon ? { icon: safeIcon } : {}),
-		irIcon: safeIcon ?? 'RotateClockwise',
-		score,
-		category: 'web',
-		accessories: [
-			{ tag: 'Closed' },
-			...(session.closedAtMs ? [{ date: new Date(session.closedAtMs) }] : [])
-		],
-		actionPanel: {
-			title: session.title || session.url,
-			items: [
-				{
-					kind: 'action',
-					id: `browser-closed-reopen:${session.sessionId}`,
-					title: 'Reopen Tab',
-					icon: 'RotateClockwise',
-					actionType: 'callback',
-					onAction: () => {
-						ctx.emit('launcher:close');
-						return browser.restoreSession(session.sessionId);
-					}
-				},
-				{
-					kind: 'action',
-					id: `browser-closed-copy:${session.sessionId}`,
-					title: 'Copy URL',
-					icon: 'CopyClipboard',
-					shortcut: { modifiers: ['ctrl'], key: 'c' },
-					actionType: 'copyToClipboard',
-					content: session.url
-				}
-			]
-		},
-		activate: () => browser.restoreSession(session.sessionId)
-	};
-}
-
-function buildBrowserDownloadResult(
-	ctx: ModuleContext<any>,
-	browser: BrowserContract,
-	dl: BrowserDownloadInfo,
-	score: number
-): LauncherSearchResult {
-	const primaryAction = dl.state === 'complete' ? 'open' : 'show';
-	const pct = dl.progress !== null ? `${Math.round(dl.progress * 100)}%` : null;
-	const statusLabel =
-		dl.state === 'complete'
-			? 'Complete'
-			: dl.state === 'interrupted'
-				? 'Interrupted'
-				: dl.paused
-					? 'Paused'
-					: pct
-						? `Downloading (${pct})`
-						: 'Downloading';
-
-	const openAct: IRAction = {
-		kind: 'action',
-		id: `browser-dl-open:${dl.id}`,
-		title: 'Open',
-		icon: 'Document',
+		id,
+		title,
+		icon,
 		actionType: 'callback',
 		onAction: () => {
-			ctx.emit('launcher:close');
-			return browser.downloadAction(dl.id, 'open');
-		}
-	};
-	const showAct: IRAction = {
-		kind: 'action',
-		id: `browser-dl-show:${dl.id}`,
-		title: 'Show in Folder',
-		icon: 'Folder',
-		actionType: 'callback',
-		onAction: () => {
-			ctx.emit('launcher:close');
-			return browser.downloadAction(dl.id, 'show');
-		}
-	};
-
-	const panelItems: IRAction[] =
-		primaryAction === 'open' ? [openAct, showAct] : [showAct, openAct];
-	if (dl.state === 'in_progress') {
-		panelItems.push(
-			{
-				kind: 'action',
-				id: `browser-dl-toggle:${dl.id}`,
-				title: dl.paused ? 'Resume Download' : 'Pause Download',
-				icon: dl.paused ? 'Play' : 'Pause',
-				shortcut: { modifiers: ['ctrl'], key: 'p' },
-				actionType: 'callback',
-				onAction: () => browser.downloadAction(dl.id, dl.paused ? 'resume' : 'pause')
-			},
-			{
-				kind: 'action',
-				id: `browser-dl-cancel:${dl.id}`,
-				title: 'Cancel Download',
-				icon: 'XmarkCircle',
-				style: 'destructive',
-				shortcut: { modifiers: ['ctrl'], key: 'x' },
-				actionType: 'callback',
-				onAction: () => browser.downloadAction(dl.id, 'cancel')
-			}
-		);
-	}
-	panelItems.push({
-		kind: 'action',
-		id: `browser-dl-copy:${dl.id}`,
-		title: 'Copy Path',
-		icon: 'CopyClipboard',
-		shortcut: { modifiers: ['ctrl'], key: 'c' },
-		actionType: 'copyToClipboard',
-		content: dl.filename || dl.url
-	});
-
-	const tagColor =
-		dl.state === 'complete'
-			? 'green'
-			: dl.state === 'interrupted'
-				? 'red'
-				: dl.paused
-					? 'orange'
-					: 'blue';
-	const tagValue =
-		dl.state === 'complete'
-			? 'Complete'
-			: dl.state === 'interrupted'
-				? 'Interrupted'
-				: dl.paused
-					? 'Paused'
-					: (pct ?? 'Active');
-
-	return {
-		id: `browser-dl:${dl.id}`,
-		provider: 'browser',
-		title: dl.basename || dl.filename || dl.url,
-		subtitle: dl.filename ? `${statusLabel} · ${dl.filename}` : statusLabel,
-		copyValue: dl.filename || dl.url,
-		irIcon: 'Download',
-		score,
-		category: 'web',
-		accessories: [{ tag: { value: tagValue, color: tagColor } }],
-		actionPanel: {
-			title: dl.basename || dl.filename || 'Download',
-			items: panelItems
+			const res = onAction();
+			return res instanceof Promise ? res.then(() => undefined) : undefined;
 		},
-		activate: () => browser.downloadAction(dl.id, primaryAction)
+		...opts
 	};
 }
 
-// =============================================================================
-// Curated 200+ Emoji & NerdFont Symbol Catalog
-// =============================================================================
-
-interface GlyphEntry {
-	glyph: string;
-	name: string;
-	tags: string;
+function makeCloseAction(
+	ctx: ModuleContext<any>,
+	id: string,
+	title: string,
+	icon: string,
+	fn: () => unknown,
+	shortcut?: Shortcut
+): IRAction {
+	return makeCallbackAction(
+		id,
+		title,
+		icon,
+		() => {
+			ctx.emit('launcher:close');
+			return fn();
+		},
+		shortcut ? { shortcut } : undefined
+	);
 }
 
-const EMOJI_AND_SYMBOLS: readonly GlyphEntry[] = [
-	// Smileys & Emotions
-	{ glyph: '😀', name: 'Grinning Face', tags: 'smile happy joy grin' },
-	{ glyph: '😃', name: 'Smiling Face Big Eyes', tags: 'happy smile joy' },
-	{ glyph: '😄', name: 'Grinning Smiling Eyes', tags: 'happy laugh smile' },
-	{ glyph: '😁', name: 'Beaming Face', tags: 'grin smile teeth happy' },
-	{ glyph: '😂', name: 'Face with Tears of Joy', tags: 'laugh lol haha funny cry' },
-	{ glyph: '🤣', name: 'Rolling on Floor Laughing', tags: 'rofl lol haha funny' },
-	{ glyph: '😊', name: 'Smiling Face Blush', tags: 'warm happy blush smile' },
-	{ glyph: '😇', name: 'Smiling Face Halo', tags: 'angel innocent good' },
-	{ glyph: '🙂', name: 'Slightly Smiling Face', tags: 'smile ok fine' },
-	{ glyph: '😉', name: 'Winking Face', tags: 'wink flirt joke' },
-	{ glyph: '😌', name: 'Relieved Face', tags: 'calm peace relaxed' },
-	{ glyph: '😍', name: 'Heart Eyes', tags: 'love crush adore' },
-	{ glyph: '🥰', name: 'Smiling Face with Hearts', tags: 'love warm adore' },
-	{ glyph: '😘', name: 'Face Blowing Kiss', tags: 'kiss love' },
-	{ glyph: '😋', name: 'Face Savoring Food', tags: 'yum delicious tasty' },
-	{ glyph: '😎', name: 'Smiling Face Sunglasses', tags: 'cool shades awesome' },
-	{ glyph: '🤩', name: 'Star Struck', tags: 'wow amazing star excited' },
-	{ glyph: '🥳', name: 'Partying Face', tags: 'party celebrate birthday' },
-	{ glyph: '😏', name: 'Smirking Face', tags: 'smirk smug sly' },
-	{ glyph: '🤔', name: 'Thinking Face', tags: 'think hmm wonder question' },
-	{ glyph: '🤨', name: 'Raised Eyebrow', tags: 'skeptical doubt hmm' },
-	{ glyph: '😐', name: 'Neutral Face', tags: 'meh flat poker' },
-	{ glyph: '😑', name: 'Expressionless Face', tags: 'blank deadpan' },
-	{ glyph: '😶', name: 'Face Without Mouth', tags: 'silent quiet speechless' },
-	{ glyph: '🙄', name: 'Face Rolling Eyes', tags: 'eyeroll annoyed whatever' },
-	{ glyph: '😬', name: 'Grimacing Face', tags: 'awkward yikes cringe' },
-	{ glyph: '😮', name: 'Face Open Mouth', tags: 'surprised shock wow' },
-	{ glyph: '😲', name: 'Astonished Face', tags: 'shocked amazed gasp' },
-	{ glyph: '😳', name: 'Flushed Face', tags: 'embarrassed shy blush' },
-	{ glyph: '🥺', name: 'Pleading Face', tags: 'please puppy eyes cute' },
-	{ glyph: '😢', name: 'Crying Face', tags: 'sad tear cry' },
-	{ glyph: '😭', name: 'Loudly Crying Face', tags: 'sob sad cry tears' },
-	{ glyph: '😤', name: 'Face with Steam', tags: 'angry triumph huff' },
-	{ glyph: '😠', name: 'Angry Face', tags: 'mad angry annoyed' },
-	{ glyph: '😡', name: 'Pouting Face', tags: 'rage furious mad' },
-	{ glyph: '🤯', name: 'Exploding Head', tags: 'mindblown shock wow' },
-	{ glyph: '😱', name: 'Face Screaming in Fear', tags: 'scared omg horror' },
-	{ glyph: '🥵', name: 'Hot Face', tags: 'heat sweat warm' },
-	{ glyph: '🥶', name: 'Cold Face', tags: 'freeze ice chill' },
-	{ glyph: '😴', name: 'Sleeping Face', tags: 'sleep tired zzz nap' },
-	{ glyph: '🥱', name: 'Yawning Face', tags: 'tired bored sleepy' },
-	{ glyph: '🤒', name: 'Face with Thermometer', tags: 'sick ill fever' },
-	{ glyph: '🤕', name: 'Head Bandage', tags: 'hurt injured ouch' },
-	{ glyph: '🤢', name: 'Nauseated Face', tags: 'sick gross yuck' },
-	{ glyph: '🤧', name: 'Sneezing Face', tags: 'achoo cold tissue' },
-	{ glyph: '🫡', name: 'Saluting Face', tags: 'salute respect yes sir' },
-	{ glyph: '🫠', name: 'Melting Face', tags: 'melt awkward heat' },
-	{ glyph: '🤫', name: 'Shushing Face', tags: 'shh quiet secret' },
-	{ glyph: '🤭', name: 'Hand Over Mouth', tags: 'oops giggle' },
-	{ glyph: '🤗', name: 'Hugging Face', tags: 'hug warm welcome' },
-	{ glyph: '😈', name: 'Smiling Devil', tags: 'evil mischievous horns' },
-	{ glyph: '💀', name: 'Skull', tags: 'dead death lmao skeleton' },
-	{ glyph: '👻', name: 'Ghost', tags: 'spooky halloween boo' },
-	{ glyph: '👽', name: 'Alien', tags: 'ufo space extraterrestrial' },
-	{ glyph: '🤖', name: 'Robot', tags: 'bot ai tech cyborg' },
-	{ glyph: '💩', name: 'Pile of Poo', tags: 'poop crap' },
-	{ glyph: '🤡', name: 'Clown Face', tags: 'clown silly joke' },
-	// Hands & Gestures
-	{ glyph: '👍', name: 'Thumbs Up', tags: 'yes ok good approve like +1' },
-	{ glyph: '👎', name: 'Thumbs Down', tags: 'no bad dislike -1' },
-	{ glyph: '👏', name: 'Clapping Hands', tags: 'clap applause bravo congrats' },
-	{ glyph: '🙌', name: 'Raising Hands', tags: 'hooray praise celebrate' },
-	{ glyph: '🙏', name: 'Folded Hands', tags: 'please thanks pray namaste' },
-	{ glyph: '🤝', name: 'Handshake', tags: 'deal agree partner meet' },
-	{ glyph: '👋', name: 'Waving Hand', tags: 'hello hi bye wave' },
-	{ glyph: '✌️', name: 'Victory Hand', tags: 'peace two v' },
-	{ glyph: '🤞', name: 'Crossed Fingers', tags: 'luck hope wish' },
-	{ glyph: '👌', name: 'OK Hand', tags: 'ok perfect nice' },
-	{ glyph: '🤙', name: 'Call Me Hand', tags: 'shaka chill call' },
-	{ glyph: '💪', name: 'Flexed Biceps', tags: 'strong muscle gym power' },
-	{ glyph: '✍️', name: 'Writing Hand', tags: 'write note edit sign' },
-	{ glyph: '👀', name: 'Eyes', tags: 'look watch see peek' },
-	{ glyph: '🧠', name: 'Brain', tags: 'smart think idea mind' },
-	{ glyph: '🫶', name: 'Heart Hands', tags: 'love appreciate' },
-	{ glyph: '🎉', name: 'Party Popper', tags: 'tada celebrate congrats launch' },
-	{ glyph: '🎊', name: 'Confetti Ball', tags: 'celebrate party' },
-	{ glyph: '🏆', name: 'Trophy', tags: 'win award champion prize' },
-	{ glyph: '🥇', name: '1st Place Medal', tags: 'gold win first' },
-	{ glyph: '🎯', name: 'Direct Hit', tags: 'target goal bullseye focus' },
-	// Hearts & Status
-	{ glyph: '❤️', name: 'Red Heart', tags: 'love like heart' },
-	{ glyph: '🧡', name: 'Orange Heart', tags: 'love orange heart' },
-	{ glyph: '💛', name: 'Yellow Heart', tags: 'love yellow heart' },
-	{ glyph: '💚', name: 'Green Heart', tags: 'love green heart' },
-	{ glyph: '💙', name: 'Blue Heart', tags: 'love blue heart' },
-	{ glyph: '💜', name: 'Purple Heart', tags: 'love purple heart' },
-	{ glyph: '🖤', name: 'Black Heart', tags: 'dark black heart' },
-	{ glyph: '🤍', name: 'White Heart', tags: 'pure white heart' },
-	{ glyph: '💔', name: 'Broken Heart', tags: 'sad breakup heart' },
-	{ glyph: '🔥', name: 'Fire', tags: 'hot lit flame burn trending' },
-	{ glyph: '✨', name: 'Sparkles', tags: 'magic shine stars clean new' },
-	{ glyph: '⭐', name: 'Star', tags: 'favorite star rating' },
-	{ glyph: '🌟', name: 'Glowing Star', tags: 'shine bright star' },
-	{ glyph: '⚡', name: 'High Voltage', tags: 'lightning fast zap energy power' },
-	{ glyph: '💥', name: 'Collision', tags: 'boom crash bang' },
-	{ glyph: '💯', name: 'Hundred Points', tags: '100 perfect score agree' },
-	{ glyph: '✅', name: 'Check Mark Button', tags: 'done yes ok pass green check' },
-	{ glyph: '❌', name: 'Cross Mark', tags: 'no error fail wrong cancel x' },
-	{ glyph: '⚠️', name: 'Warning', tags: 'alert caution danger warn' },
-	{ glyph: '🚫', name: 'Prohibited', tags: 'no ban block forbidden' },
-	{ glyph: '❓', name: 'Question Mark', tags: 'help what ask' },
-	{ glyph: '❗', name: 'Exclamation Mark', tags: 'important alert notice' },
-	{ glyph: '💡', name: 'Light Bulb', tags: 'idea tip bright smart' },
-	{ glyph: '📌', name: 'Pushpin', tags: 'pin save sticky' },
-	{ glyph: '📍', name: 'Round Pushpin', tags: 'location map pin' },
-	{ glyph: '🏷️', name: 'Label', tags: 'tag price category' },
-	{ glyph: '🔔', name: 'Bell', tags: 'notification alert ring' },
-	{ glyph: '🔕', name: 'Bell with Slash', tags: 'mute silent dnd' },
-	{ glyph: '🟢', name: 'Green Circle', tags: 'online ok status dot' },
-	{ glyph: '🟡', name: 'Yellow Circle', tags: 'away warn status dot' },
-	{ glyph: '🔴', name: 'Red Circle', tags: 'busy error record dot' },
-	{ glyph: '🔵', name: 'Blue Circle', tags: 'info status dot' },
-	// Tech, Dev & Work
-	{ glyph: '💻', name: 'Laptop', tags: 'computer dev code pc' },
-	{ glyph: '🖥️', name: 'Desktop Computer', tags: 'monitor screen workstation' },
-	{ glyph: '⌨️', name: 'Keyboard', tags: 'type input keys' },
-	{ glyph: '🖱️', name: 'Computer Mouse', tags: 'click cursor' },
-	{ glyph: '📱', name: 'Mobile Phone', tags: 'smartphone cell' },
-	{ glyph: '🔋', name: 'Battery', tags: 'power energy charge' },
-	{ glyph: '🔌', name: 'Electric Plug', tags: 'power cable adapter' },
-	{ glyph: '📡', name: 'Satellite Antenna', tags: 'signal network broadcast' },
-	{ glyph: '🌐', name: 'Globe with Meridians', tags: 'web internet world url' },
-	{ glyph: '🔒', name: 'Locked', tags: 'security private lock pad' },
-	{ glyph: '🔓', name: 'Unlocked', tags: 'open security unlock' },
-	{ glyph: '🔑', name: 'Key', tags: 'password auth ssh token' },
-	{ glyph: '🛡️', name: 'Shield', tags: 'security protect firewall' },
-	{ glyph: '⚙️', name: 'Gear', tags: 'settings config preferences' },
-	{ glyph: '🔧', name: 'Wrench', tags: 'tool fix repair' },
-	{ glyph: '🔨', name: 'Hammer', tags: 'build tool work' },
-	{ glyph: '🛠️', name: 'Hammer and Wrench', tags: 'tools dev build fix' },
-	{ glyph: '🧪', name: 'Test Tube', tags: 'experiment test science lab' },
-	{ glyph: '🔬', name: 'Microscope', tags: 'inspect debug research' },
-	{ glyph: '🐛', name: 'Bug', tags: 'issue defect debug insect' },
-	{ glyph: '🚀', name: 'Rocket', tags: 'launch deploy ship fast space' },
-	{ glyph: '📦', name: 'Package', tags: 'box release bundle npm' },
-	{ glyph: '📁', name: 'File Folder', tags: 'dir directory files' },
-	{ glyph: '📂', name: 'Open File Folder', tags: 'dir open files' },
-	{ glyph: '📄', name: 'Page Facing Up', tags: 'doc document file' },
-	{ glyph: '📝', name: 'Memo', tags: 'note write edit docs' },
-	{ glyph: '📋', name: 'Clipboard', tags: 'paste copy list' },
-	{ glyph: '📊', name: 'Bar Chart', tags: 'stats analytics graph metrics' },
-	{ glyph: '📈', name: 'Chart Increasing', tags: 'growth stonks up metrics' },
-	{ glyph: '📉', name: 'Chart Decreasing', tags: 'down drop decline' },
-	{ glyph: '📅', name: 'Calendar', tags: 'date schedule meeting event' },
-	{ glyph: '⏰', name: 'Alarm Clock', tags: 'time wake timer' },
-	{ glyph: '⏱️', name: 'Stopwatch', tags: 'timer speed benchmark' },
-	{ glyph: '⏳', name: 'Hourglass', tags: 'wait loading time' },
-	{ glyph: '🔍', name: 'Magnifying Glass', tags: 'search find lookup zoom' },
-	{ glyph: '🔗', name: 'Link', tags: 'url chain hyper' },
-	{ glyph: '📧', name: 'E-Mail', tags: 'mail inbox message' },
-	{ glyph: '💬', name: 'Speech Balloon', tags: 'chat message comment' },
-	{ glyph: '🗑️', name: 'Wastebasket', tags: 'trash delete remove bin' },
-	// Media & Creative
-	{ glyph: '🎵', name: 'Musical Note', tags: 'music song audio' },
-	{ glyph: '🎶', name: 'Musical Notes', tags: 'music melody song' },
-	{ glyph: '🎧', name: 'Headphone', tags: 'audio listen music' },
-	{ glyph: '🎤', name: 'Microphone', tags: 'mic voice record podcast' },
-	{ glyph: '🔊', name: 'Speaker High Volume', tags: 'sound loud audio' },
-	{ glyph: '🔇', name: 'Muted Speaker', tags: 'silent mute audio' },
-	{ glyph: '🎬', name: 'Clapper Board', tags: 'movie film video' },
-	{ glyph: '📸', name: 'Camera with Flash', tags: 'photo screenshot snap' },
-	{ glyph: '🎨', name: 'Artist Palette', tags: 'design color theme paint' },
-	{ glyph: '🎮', name: 'Video Game', tags: 'controller gaming play' },
-	// Nature, Weather & Food
-	{ glyph: '☀️', name: 'Sun', tags: 'sunny day bright weather' },
-	{ glyph: '🌤️', name: 'Sun Behind Small Cloud', tags: 'partly cloudy weather' },
-	{ glyph: '☁️', name: 'Cloud', tags: 'cloudy weather' },
-	{ glyph: '🌧️', name: 'Cloud with Rain', tags: 'rain weather storm' },
-	{ glyph: '⛈️', name: 'Cloud with Lightning and Rain', tags: 'thunderstorm weather' },
-	{ glyph: '❄️', name: 'Snowflake', tags: 'snow winter cold' },
-	{ glyph: '🌙', name: 'Crescent Moon', tags: 'night sleep dark mode' },
-	{ glyph: '🌈', name: 'Rainbow', tags: 'color pride weather' },
-	{ glyph: '🌍', name: 'Globe Europe-Africa', tags: 'earth world planet' },
-	{ glyph: '🌱', name: 'Seedling', tags: 'plant grow green spring' },
-	{ glyph: '🌲', name: 'Evergreen Tree', tags: 'forest nature pine' },
-	{ glyph: '🌸', name: 'Cherry Blossom', tags: 'flower sakura spring' },
-	{ glyph: '🐱', name: 'Cat Face', tags: 'kitty pet animal' },
-	{ glyph: '🐶', name: 'Dog Face', tags: 'puppy pet animal' },
-	{ glyph: '🦊', name: 'Fox', tags: 'animal firefox' },
-	{ glyph: '🐧', name: 'Penguin', tags: 'linux tux animal' },
-	{ glyph: '🦀', name: 'Crab', tags: 'rust ferris animal' },
-	{ glyph: '🐍', name: 'Snake', tags: 'python animal' },
-	{ glyph: '☕', name: 'Hot Beverage', tags: 'coffee tea cafe break' },
-	{ glyph: '🍵', name: 'Teacup', tags: 'tea matcha green' },
-	{ glyph: '🍕', name: 'Pizza', tags: 'food slice lunch' },
-	{ glyph: '🍔', name: 'Hamburger', tags: 'burger food lunch' },
-	{ glyph: '🍣', name: 'Sushi', tags: 'food japanese' },
-	{ glyph: '🍜', name: 'Steaming Bowl', tags: 'ramen noodles soup' },
-	{ glyph: '🍰', name: 'Shortcake', tags: 'cake dessert birthday' },
-	{ glyph: '🍎', name: 'Red Apple', tags: 'fruit food' },
-	// Arrows, Math & Typography
-	{ glyph: '→', name: 'Right Arrow', tags: 'arrow next right' },
-	{ glyph: '←', name: 'Left Arrow', tags: 'arrow back left' },
-	{ glyph: '↑', name: 'Up Arrow', tags: 'arrow up' },
-	{ glyph: '↓', name: 'Down Arrow', tags: 'arrow down' },
-	{ glyph: '↔', name: 'Left Right Arrow', tags: 'arrow bidirectional' },
-	{ glyph: '⇒', name: 'Double Right Arrow', tags: 'implies arrow fat' },
-	{ glyph: '✓', name: 'Check Mark', tags: 'check tick ok' },
-	{ glyph: '✗', name: 'Ballot X', tags: 'cross fail x' },
-	{ glyph: '•', name: 'Bullet', tags: 'dot list point' },
-	{ glyph: '—', name: 'Em Dash', tags: 'dash typography' },
-	{ glyph: '…', name: 'Horizontal Ellipsis', tags: 'dots more' },
-	{ glyph: '±', name: 'Plus-Minus Sign', tags: 'math approx' },
-	{ glyph: '×', name: 'Multiplication Sign', tags: 'math times multiply' },
-	{ glyph: '÷', name: 'Division Sign', tags: 'math divide' },
-	{ glyph: '≠', name: 'Not Equal To', tags: 'math compare' },
-	{ glyph: '≤', name: 'Less-Than or Equal To', tags: 'math compare' },
-	{ glyph: '≥', name: 'Greater-Than or Equal To', tags: 'math compare' },
-	{ glyph: '≈', name: 'Almost Equal To', tags: 'math approx' },
-	{ glyph: '∞', name: 'Infinity', tags: 'math forever loop' },
-	{ glyph: '°', name: 'Degree Sign', tags: 'temp angle math' },
-	{ glyph: 'µ', name: 'Micro Sign', tags: 'mu unit math' },
-	{ glyph: 'λ', name: 'Greek Small Letter Lambda', tags: 'lambda functional math' },
-	{ glyph: 'π', name: 'Greek Small Letter Pi', tags: 'pi math circle' },
-	{ glyph: '∑', name: 'N-Ary Summation', tags: 'sigma sum math' },
-	{ glyph: '⌘', name: 'Command Key', tags: 'cmd super meta key' },
-	{ glyph: '⌥', name: 'Option Key', tags: 'alt key' },
-	{ glyph: '⇧', name: 'Shift Key', tags: 'shift key' },
-	{ glyph: '⏎', name: 'Return Symbol', tags: 'enter newline key' },
-	// NerdFont Symbols (nf-dev / nf-fa / nf-md)
-	{ glyph: '\uf17c', name: 'NerdFont Linux', tags: 'nf linux tux os' },
-	{ glyph: '\uf303', name: 'NerdFont Arch Linux', tags: 'nf arch linux distro' },
-	{ glyph: '\uf30a', name: 'NerdFont Fedora', tags: 'nf fedora linux distro' },
-	{ glyph: '\uf31b', name: 'NerdFont Ubuntu', tags: 'nf ubuntu linux distro' },
-	{ glyph: '\uf313', name: 'NerdFont NixOS', tags: 'nf nix nixos linux' },
-	{ glyph: '\ue7a8', name: 'NerdFont Rust', tags: 'nf rust cargo dev' },
-	{ glyph: '\ue628', name: 'NerdFont TypeScript', tags: 'nf ts typescript js dev' },
-	{ glyph: '\ue73c', name: 'NerdFont Python', tags: 'nf py python dev' },
-	{ glyph: '\ue627', name: 'NerdFont Go', tags: 'nf golang go dev' },
-	{ glyph: '\ue702', name: 'NerdFont Git', tags: 'nf git branch commit' },
-	{ glyph: '\uf408', name: 'NerdFont GitHub', tags: 'nf github repo git' },
-	{ glyph: '\uf308', name: 'NerdFont Docker', tags: 'nf docker container' },
-	{ glyph: '\ue62b', name: 'NerdFont Neovim', tags: 'nf nvim vim editor' },
-	{ glyph: '\uf120', name: 'NerdFont Terminal', tags: 'nf terminal shell bash' },
-	{ glyph: '\uf1eb', name: 'NerdFont Wi-Fi', tags: 'nf wifi network wireless' },
-	{ glyph: '\uf293', name: 'NerdFont Bluetooth', tags: 'nf bluetooth bt' },
-	{ glyph: '\uf240', name: 'NerdFont Battery Full', tags: 'nf battery power' },
-	{ glyph: '\uf028', name: 'NerdFont Volume High', tags: 'nf audio speaker volume' },
-	{ glyph: '\uf023', name: 'NerdFont Lock', tags: 'nf lock security' },
-	{ glyph: '\uf011', name: 'NerdFont Power', tags: 'nf power shutdown' },
-	{ glyph: '\uf013', name: 'NerdFont Settings Gear', tags: 'nf gear config settings' },
-	{ glyph: '\uf002', name: 'NerdFont Search', tags: 'nf search find' },
-	{ glyph: '\uf07c', name: 'NerdFont Folder Open', tags: 'nf folder dir files' },
-	{ glyph: '\uf0e7', name: 'NerdFont Bolt', tags: 'nf lightning fast power' }
-];
+function makeCopyAction(
+	id: string,
+	title: string,
+	content: string,
+	opts?: { icon?: string; shortcut?: Shortcut }
+): IRAction {
+	return {
+		kind: 'action',
+		id,
+		title,
+		icon: opts?.icon ?? 'CopyClipboard',
+		...(opts?.shortcut ? { shortcut: opts.shortcut } : {}),
+		actionType: 'copyToClipboard',
+		content
+	};
+}
+
+function makeActionSection(id: string, title: string, items: readonly IRAction[]): IRActionEntry {
+	return { kind: 'section', id, title, items };
+}
+
+function metaLabel(title: string, text: string, icon?: string): IRMetadataItem {
+	return icon ? { kind: 'label', title, text, icon } : { kind: 'label', title, text };
+}
+
+function runSafe(fn: (() => void) | null | undefined): void {
+	if (!fn) return;
+	try {
+		fn();
+	} catch {
+		// ignore cleanup error
+	}
+}
 
 // =============================================================================
 // Indexed Desktop App & GNOME SearchProvider2 Types
@@ -1162,58 +441,29 @@ class UnifiedLauncher implements LauncherService {
 			clearTimeout(this.#deferredInitTimer);
 			this.#deferredInitTimer = null;
 		}
-
-		for (const unsub of this.#eventUnsubs) {
-			try {
-				unsub();
-			} catch {
-				// ignore
-			}
-		}
+		for (const unsub of this.#eventUnsubs) runSafe(unsub);
 		this.#eventUnsubs = [];
 
 		this.#querySeq++;
 		if (this.#activeAbort) {
-			try {
-				this.#activeAbort.abort();
-			} catch {
-				// ignore
-			}
+			runSafe(() => this.#activeAbort!.abort());
 			this.#activeAbort = null;
 		}
-
 		if (this.#reindexTimer !== null) {
 			clearTimeout(this.#reindexTimer);
 			this.#reindexTimer = null;
 		}
+		runSafe(this.#appWatchUnsub);
+		this.#appWatchUnsub = null;
 
-		if (this.#appWatchUnsub) {
-			try {
-				this.#appWatchUnsub();
-			} catch {
-				// ignore
-			}
-			this.#appWatchUnsub = null;
-		}
-
-		for (const unsub of this.#builtinUnsubscribes) {
-			try {
-				unsub();
-			} catch {
-				// ignore
-			}
-		}
+		for (const unsub of this.#builtinUnsubscribes) runSafe(unsub);
 		this.#builtinUnsubscribes = [];
 		this.#providers.clear();
 		this.#apps = [];
 		this.#appsSyncedToWorker = false;
 		this.#gnomeProviders = [];
 		if (this.#frecencyStore) {
-			try {
-				this.#frecencyStore.destroy();
-			} catch {
-				// ignore
-			}
+			runSafe(() => this.#frecencyStore!.destroy());
 			this.#frecencyStore = null;
 		}
 	}
@@ -1230,24 +480,15 @@ class UnifiedLauncher implements LauncherService {
 				load?: () => PersistedLauncherFrecency;
 			};
 			const data = rawStore.current ?? rawStore.load?.();
-			const savedCounts = data?.counts;
-			if (savedCounts && typeof savedCounts === 'object') {
-				for (const [id, rawCount] of Object.entries(savedCounts)) {
-					const n = Number(rawCount);
-					if (id && Number.isFinite(n) && n > 0) {
-						this.#usageCounts.set(id, Math.round(n));
-					}
+			const loadNumMap = (src: Record<string, number> | undefined, dest: Map<string, number>) => {
+				if (!src || typeof src !== 'object') return;
+				for (const [id, rawVal] of Object.entries(src)) {
+					const n = Number(rawVal);
+					if (id && Number.isFinite(n) && n > 0) dest.set(id, Math.round(n));
 				}
-			}
-			const savedLast = data?.lastUsed;
-			if (savedLast && typeof savedLast === 'object') {
-				for (const [id, rawTs] of Object.entries(savedLast)) {
-					const ts = Number(rawTs);
-					if (id && Number.isFinite(ts) && ts > 0) {
-						this.#usageLastUsed.set(id, Math.round(ts));
-					}
-				}
-			}
+			};
+			loadNumMap(data?.counts, this.#usageCounts);
+			loadNumMap(data?.lastUsed, this.#usageLastUsed);
 			if (Array.isArray(data?.pinned)) {
 				for (const id of data.pinned) {
 					if (typeof id === 'string' && id) this.#pinnedIds.add(id);
@@ -1366,13 +607,19 @@ class UnifiedLauncher implements LauncherService {
 	}
 
 	registerProvider(provider: SearchProvider): Unsubscribe {
-		this.#providers.set(provider.id, provider);
+		const subs = (provider as SearchProvider & { subProviders?: readonly SearchProvider[] }).subProviders;
+		const registered: SearchProvider[] = [provider, ...(Array.isArray(subs) ? subs : [])];
+		for (const p of registered) {
+			this.#providers.set(p.id, p);
+		}
 		let active = true;
 		return () => {
 			if (!active) return;
 			active = false;
-			if (this.#providers.get(provider.id) === provider) {
-				this.#providers.delete(provider.id);
+			for (const p of registered) {
+				if (this.#providers.get(p.id) === p) {
+					this.#providers.delete(p.id);
+				}
 			}
 		};
 	}
@@ -1536,95 +783,60 @@ class UnifiedLauncher implements LauncherService {
 
 				const buildAppActionPanel = (app: IndexedDesktopApp): IRActionPanel => {
 					const items: IRActionPanel['items'][number][] = [
-						{
-							kind: 'action',
-							id: `app-open:${app.id}`,
-							title: 'Launch Application',
-							icon: 'Play',
-							actionType: 'callback',
-							onAction: () => {
-								this.#ctx.emit('launcher:close');
-								this.#launchApp(app);
-							}
-						}
+						makeCloseAction(this.#ctx, `app-open:${app.id}`, 'Launch Application', 'Play', () =>
+							this.#launchApp(app)
+						)
 					];
 					if (shouldOfferLaunchInTerminal(app)) {
-						items.push({
-							kind: 'action',
-							id: `app-term:${app.id}`,
-							title: 'Launch in Terminal',
-							icon: 'Terminal',
-							shortcut: { modifiers: ['ctrl', 'shift'], key: 'return' },
-							actionType: 'callback',
-							onAction: () => {
-								this.#ctx.emit('launcher:close');
-								this.#launchAppInTerminal(app);
-							}
-						});
+						items.push(
+							makeCloseAction(
+								this.#ctx,
+								`app-term:${app.id}`,
+								'Launch in Terminal',
+								'Terminal',
+								() => this.#launchAppInTerminal(app),
+								{ modifiers: ['ctrl', 'shift'], key: 'return' }
+							)
+						);
 					}
 					if (app.desktopActions.length > 0) {
-						items.push({
-							kind: 'section',
-							id: `app-sec-acts:${app.id}`,
-							title: 'App Actions',
-							items: app.desktopActions.map(
-								(act): IRAction => ({
-									kind: 'action',
-									id: `app-act:${app.id}:${act.id}`,
-									title: act.label,
-									icon: 'ArrowRight',
-									actionType: 'callback',
-									onAction: () => {
-										this.#ctx.emit('launcher:close');
-										this.#launchAppAction(app, act.id);
-									}
-								})
+						items.push(
+							makeActionSection(
+								`app-sec-acts:${app.id}`,
+								'App Actions',
+								app.desktopActions.map((act) =>
+									makeCloseAction(this.#ctx, `app-act:${app.id}:${act.id}`, act.label, 'ArrowRight', () =>
+										this.#launchAppAction(app, act.id)
+									)
+								)
 							)
-						});
+						);
 					}
-					const copyItems: IRAction[] = [];
-					if (app.executable) {
-						copyItems.push({
-							kind: 'action',
-							id: `app-copy-exec:${app.id}`,
-							title: 'Copy Executable',
-							icon: 'Terminal',
-							shortcut: { modifiers: ['ctrl', 'shift'], key: 'e' },
-							actionType: 'copyToClipboard',
-							content: app.executable
-						});
-					}
-					copyItems.push({
-						kind: 'action',
-						id: `app-copy-id:${app.id}`,
-						title: 'Copy Desktop ID',
-						icon: 'CopyClipboard',
-						shortcut: { modifiers: ['ctrl', 'shift'], key: 'c' },
-						actionType: 'copyToClipboard',
-						content: app.id
-					});
-					items.push({
-						kind: 'section',
-						id: `app-sec-copy:${app.id}`,
-						title: 'Copy',
-						items: copyItems
-					});
+					items.push(
+						makeActionSection(`app-sec-copy:${app.id}`, 'Copy', [
+							...(app.executable
+								? [
+										makeCopyAction(`app-copy-exec:${app.id}`, 'Copy Executable', app.executable, {
+											icon: 'Terminal',
+											shortcut: { modifiers: ['ctrl', 'shift'], key: 'e' }
+										})
+									]
+								: []),
+							makeCopyAction(`app-copy-id:${app.id}`, 'Copy Desktop ID', app.id, {
+								shortcut: { modifiers: ['ctrl', 'shift'], key: 'c' }
+							})
+						])
+					);
 					return { title: app.name, items };
 				};
 
 				const toAppResult = (app: IndexedDesktopApp, score: number): LauncherSearchResult => {
 					const meta: IRMetadataItem[] = [
-						{ kind: 'label', title: 'Desktop ID', text: app.id, icon: 'AppWindow' }
+						metaLabel('Desktop ID', app.id, 'AppWindow'),
+						...(app.executable ? [metaLabel('Executable', app.executable, 'Terminal')] : []),
+						...(app.description ? [metaLabel('Description', app.description)] : []),
+						...(app.terminal ? [metaLabel('Terminal', 'Yes', 'Terminal')] : [])
 					];
-					if (app.executable) {
-						meta.push({ kind: 'label', title: 'Executable', text: app.executable, icon: 'Terminal' });
-					}
-					if (app.description) {
-						meta.push({ kind: 'label', title: 'Description', text: app.description });
-					}
-					if (app.terminal) {
-						meta.push({ kind: 'label', title: 'Terminal', text: 'Yes', icon: 'Terminal' });
-					}
 					return {
 						id: `app:${app.id}`,
 						provider: 'apps',
@@ -1725,68 +937,29 @@ class UnifiedLauncher implements LauncherService {
 				const binVal = isSafeInt && Math.abs(intVal) <= 0xffffffff ? `0b${(intVal >>> 0).toString(2)}` : undefined;
 
 				const metadata: IRMetadataItem[] = [
-					{ kind: 'label', title: 'Expression', text: evalRes.expression },
-					{
-						kind: 'label',
-						title: 'Result',
-						text: { value: evalRes.result, color: 'green' },
-						icon: 'Calculator'
-					}
-				];
-				if (hexVal) {
-					metadata.push({ kind: 'label', title: 'Hexadecimal', text: hexVal });
-				}
-				if (binVal) {
-					metadata.push({ kind: 'label', title: 'Binary', text: binVal });
-				}
-				metadata.push(
+					metaLabel('Expression', evalRes.expression),
+					{ kind: 'label', title: 'Result', text: { value: evalRes.result, color: 'green' }, icon: 'Calculator' },
+					...(hexVal ? [metaLabel('Hexadecimal', hexVal)] : []),
+					...(binVal ? [metaLabel('Binary', binVal)] : []),
 					{ kind: 'separator' },
-					{ kind: 'label', title: 'Copy', text: 'Enter or Ctrl+C' }
-				);
+					metaLabel('Copy', 'Enter or Ctrl+C')
+				];
 
 				const panelItems: IRActionPanel['items'][number][] = [
-					{
-						kind: 'action',
-						id: 'calc-copy-result',
-						title: 'Copy Result',
-						icon: 'CopyClipboard',
-						shortcut: { modifiers: ['ctrl'], key: 'c' },
-						actionType: 'copyToClipboard',
-						content: evalRes.result
-					},
-					{
-						kind: 'action',
-						id: 'calc-copy-expr',
-						title: 'Copy Expression & Result',
+					makeCopyAction('calc-copy-result', 'Copy Result', evalRes.result, {
+						shortcut: { modifiers: ['ctrl'], key: 'c' }
+					}),
+					makeCopyAction('calc-copy-expr', 'Copy Expression & Result', `${evalRes.expression} = ${evalRes.result}`, {
 						icon: 'Document',
-						shortcut: { modifiers: ['ctrl', 'shift'], key: 'c' },
-						actionType: 'copyToClipboard',
-						content: `${evalRes.expression} = ${evalRes.result}`
-					}
+						shortcut: { modifiers: ['ctrl', 'shift'], key: 'c' }
+					})
 				];
 
 				if (hexVal || binVal) {
-					const fmtItems: IRAction[] = [];
-					if (hexVal) {
-						fmtItems.push({
-							kind: 'action',
-							id: 'calc-copy-hex',
-							title: `Copy Hex (${hexVal})`,
-							icon: 'Code',
-							actionType: 'copyToClipboard',
-							content: hexVal
-						});
-					}
-					if (binVal) {
-						fmtItems.push({
-							kind: 'action',
-							id: 'calc-copy-bin',
-							title: `Copy Binary (${binVal})`,
-							icon: 'Code',
-							actionType: 'copyToClipboard',
-							content: binVal
-						});
-					}
+					const fmtItems: IRAction[] = [
+						...(hexVal ? [makeCopyAction('calc-copy-hex', `Copy Hex (${hexVal})`, hexVal, { icon: 'Code' })] : []),
+						...(binVal ? [makeCopyAction('calc-copy-bin', `Copy Binary (${binVal})`, binVal, { icon: 'Code' })] : [])
+					];
 					panelItems.push({
 						kind: 'submenu',
 						id: 'calc-formats',
@@ -1898,17 +1071,9 @@ class UnifiedLauncher implements LauncherService {
 							actionPanel: {
 								title: wsTitle,
 								items: [
-									{
-										kind: 'action',
-										id: `ws-focus:${ws.id}`,
-										title: 'Switch to Workspace',
-										icon: 'ArrowRight',
-										actionType: 'callback',
-										onAction: () => {
-											this.#ctx.emit('launcher:close');
-											return comp.focusWorkspace(ws.name || ws.idx);
-										}
-									}
+									makeCloseAction(this.#ctx, `ws-focus:${ws.id}`, 'Switch to Workspace', 'ArrowRight', () =>
+										comp.focusWorkspace(ws.name || ws.idx)
+									)
 								]
 							},
 							activate: () => comp.focusWorkspace(ws.name || ws.idx)
@@ -1943,15 +1108,13 @@ class UnifiedLauncher implements LauncherService {
 					if (win.urgent) stateTags.push({ text: 'Urgent', color: 'red' });
 
 					const winMeta: IRMetadataItem[] = [
-						{ kind: 'label', title: 'Application', text: win.appId || 'Unknown', icon: win.appId || 'AppWindow' },
-						{ kind: 'label', title: 'Workspace', text: wsTag ?? 'Unassigned', icon: 'AppWindowGrid2x2' },
-						{ kind: 'label', title: 'Display', text: win.output ?? 'Default', icon: 'Monitor' },
+						metaLabel('Application', win.appId || 'Unknown', win.appId || 'AppWindow'),
+						metaLabel('Workspace', wsTag ?? 'Unassigned', 'AppWindowGrid2x2'),
+						metaLabel('Display', win.output ?? 'Default', 'Monitor'),
 						{ kind: 'separator' },
-						{ kind: 'tagList', title: 'State', tags: stateTags }
+						{ kind: 'tagList', title: 'State', tags: stateTags },
+						...(win.pid !== undefined ? [metaLabel('PID', String(win.pid))] : [])
 					];
-					if (win.pid !== undefined) {
-						winMeta.push({ kind: 'label', title: 'PID', text: String(win.pid) });
-					}
 
 					const winAccessories: LauncherSearchResult['accessories'] = [
 						...(win.focused
@@ -1961,6 +1124,8 @@ class UnifiedLauncher implements LauncherService {
 								: []),
 						...(wsTag ? [{ text: wsTag }] : [])
 					];
+					const floatLabel = win.floating ? 'Tile Window' : 'Toggle Floating';
+					const fsLabel = win.fullscreen ? 'Exit Fullscreen' : 'Toggle Fullscreen';
 
 					out.push({
 						id: `win:${win.id}`,
@@ -1977,87 +1142,33 @@ class UnifiedLauncher implements LauncherService {
 							metadata: winMeta
 						},
 						actions: [
-							{
-								id: `win-float:${win.id}`,
-								label: win.floating ? 'Tile Window' : 'Toggle Floating',
-								activate: () => comp.toggleWindowFloating(win.id)
-							},
-							{
-								id: `win-fs:${win.id}`,
-								label: win.fullscreen ? 'Exit Fullscreen' : 'Toggle Fullscreen',
-								activate: () => comp.toggleWindowFullscreen(win.id)
-							},
-							{
-								id: `win-close:${win.id}`,
-								label: 'Close Window',
-								activate: () => comp.closeWindow(win.id)
-							}
+							{ id: `win-float:${win.id}`, label: floatLabel, activate: () => comp.toggleWindowFloating(win.id) },
+							{ id: `win-fs:${win.id}`, label: fsLabel, activate: () => comp.toggleWindowFullscreen(win.id) },
+							{ id: `win-close:${win.id}`, label: 'Close Window', activate: () => comp.closeWindow(win.id) }
 						],
 						actionPanel: {
 							title: label,
 							items: [
-								{
-									kind: 'action',
-									id: `win-focus:${win.id}`,
-									title: 'Focus Window',
-									icon: 'AppWindow',
-									actionType: 'callback',
-									onAction: () => {
-										this.#ctx.emit('launcher:close');
-										return comp.focusWindow(win.id);
-									}
-								},
-								{
-									kind: 'section',
-									id: `win-sec-layout:${win.id}`,
-									title: 'Layout',
-									items: [
-										{
-											kind: 'action',
-											id: `win-float:${win.id}`,
-											title: win.floating ? 'Tile Window' : 'Toggle Floating',
-											icon: 'Layers',
-											shortcut: { modifiers: ['ctrl'], key: 'f' },
-											actionType: 'callback',
-											onAction: () => comp.toggleWindowFloating(win.id)
-										},
-										{
-											kind: 'action',
-											id: `win-fs:${win.id}`,
-											title: win.fullscreen ? 'Exit Fullscreen' : 'Toggle Fullscreen',
-											icon: 'Monitor',
-											shortcut: { modifiers: ['ctrl', 'shift'], key: 'f' },
-											actionType: 'callback',
-											onAction: () => comp.toggleWindowFullscreen(win.id)
-										}
-									]
-								},
-								{
-									kind: 'section',
-									id: `win-sec-manage:${win.id}`,
-									title: 'Manage',
-									items: [
-										{
-											kind: 'action',
-											id: `win-copy:${win.id}`,
-											title: 'Copy Window Title',
-											icon: 'CopyClipboard',
-											shortcut: { modifiers: ['ctrl'], key: 'c' },
-											actionType: 'copyToClipboard',
-											content: label
-										},
-										{
-											kind: 'action',
-											id: `win-close:${win.id}`,
-											title: 'Close Window',
-											icon: 'XmarkCircle',
-											style: 'destructive',
-											shortcut: { modifiers: ['ctrl'], key: 'x' },
-											actionType: 'callback',
-											onAction: () => comp.closeWindow(win.id)
-										}
-									]
-								}
+								makeCloseAction(this.#ctx, `win-focus:${win.id}`, 'Focus Window', 'AppWindow', () =>
+									comp.focusWindow(win.id)
+								),
+								makeActionSection(`win-sec-layout:${win.id}`, 'Layout', [
+									makeCallbackAction(`win-float:${win.id}`, floatLabel, 'Layers', () => comp.toggleWindowFloating(win.id), {
+										shortcut: { modifiers: ['ctrl'], key: 'f' }
+									}),
+									makeCallbackAction(`win-fs:${win.id}`, fsLabel, 'Monitor', () => comp.toggleWindowFullscreen(win.id), {
+										shortcut: { modifiers: ['ctrl', 'shift'], key: 'f' }
+									})
+								]),
+								makeActionSection(`win-sec-manage:${win.id}`, 'Manage', [
+									makeCopyAction(`win-copy:${win.id}`, 'Copy Window Title', label, {
+										shortcut: { modifiers: ['ctrl'], key: 'c' }
+									}),
+									makeCallbackAction(`win-close:${win.id}`, 'Close Window', 'XmarkCircle', () => comp.closeWindow(win.id), {
+										style: 'destructive',
+										shortcut: { modifiers: ['ctrl'], key: 'x' }
+									})
+								])
 							]
 						},
 						activate: () => comp.focusWindow(win.id)
@@ -2107,6 +1218,19 @@ class UnifiedLauncher implements LauncherService {
 					const isUrl = entry.kind === 'text' && /^https?:\/\/\S+$/i.test(trimmedText);
 					const relTime = formatRelativeTime(entry.timestamp);
 
+					const statusTag: IRMetadataItem = {
+						kind: 'tagList',
+						title: 'Status',
+						tags: [
+							entry.pinned
+								? { text: 'Pinned', color: 'yellow', icon: 'Pin' }
+								: { text: 'Recent', color: 'secondary' }
+						]
+					};
+					const copiedMeta: IRMetadataItem[] = relTime
+						? [{ kind: 'label', title: 'Copied', text: relTime, icon: 'Clock' }]
+						: [];
+
 					let detail: IRListItemDetail;
 					if (imgPath) {
 						detail = {
@@ -2114,16 +1238,8 @@ class UnifiedLauncher implements LauncherService {
 							metadata: [
 								{ kind: 'label', title: 'Type', text: entry.mime || 'Image', icon: 'Image' },
 								{ kind: 'label', title: 'Size', text: formatFileSize(entry.size) },
-								...(relTime ? [{ kind: 'label' as const, title: 'Copied', text: relTime, icon: 'Clock' }] : []),
-								{
-									kind: 'tagList',
-									title: 'Status',
-									tags: [
-										entry.pinned
-											? { text: 'Pinned', color: 'yellow', icon: 'Pin' }
-											: { text: 'Recent', color: 'secondary' }
-									]
-								},
+								...copiedMeta,
+								statusTag,
 								{ kind: 'label', title: 'Path', text: imgPath }
 							]
 						};
@@ -2139,16 +1255,8 @@ class UnifiedLauncher implements LauncherService {
 								},
 								{ kind: 'label', title: 'RGB', text: swatch.rgb },
 								{ kind: 'label', title: 'HSL', text: swatch.hsl },
-								...(relTime ? [{ kind: 'label' as const, title: 'Copied', text: relTime, icon: 'Clock' }] : []),
-								{
-									kind: 'tagList',
-									title: 'Status',
-									tags: [
-										entry.pinned
-											? { text: 'Pinned', color: 'yellow', icon: 'Pin' }
-											: { text: 'Recent', color: 'secondary' }
-									]
-								}
+								...copiedMeta,
+								statusTag
 							]
 						};
 					} else {
@@ -2165,50 +1273,26 @@ class UnifiedLauncher implements LauncherService {
 								text: isUrl ? 'URL' : lineCount > 1 ? 'Multi-line Text' : 'Text',
 								icon: isUrl ? 'Globe' : 'Text'
 							},
-							{ kind: 'label', title: 'Length', text: `${rawText.length} chars · ${wordCount} words` }
+							{ kind: 'label', title: 'Length', text: `${rawText.length} chars · ${wordCount} words` },
+							...(lineCount > 1 ? [{ kind: 'label' as const, title: 'Lines', text: String(lineCount) }] : []),
+							...copiedMeta,
+							statusTag
 						];
-						if (lineCount > 1) {
-							clipMeta.push({ kind: 'label', title: 'Lines', text: String(lineCount) });
-						}
-						if (relTime) {
-							clipMeta.push({ kind: 'label', title: 'Copied', text: relTime, icon: 'Clock' });
-						}
-						clipMeta.push({
-							kind: 'tagList',
-							title: 'Status',
-							tags: [
-								entry.pinned
-									? { text: 'Pinned', color: 'yellow', icon: 'Pin' }
-									: { text: 'Recent', color: 'secondary' }
-							]
-						});
 						detail = { markdown: md, metadata: clipMeta };
 					}
 
 					const clipPanelItems: IRActionPanel['items'][number][] = [
-						{
-							kind: 'action',
-							id: `clip-copy:${entry.id}`,
-							title: 'Copy to Clipboard',
-							icon: 'CopyClipboard',
-							actionType: 'callback',
-							onAction: () => {
-								this.#ctx.emit('launcher:close');
-								return clip.select(entry.id);
-							}
-						},
-						{
-							kind: 'action',
-							id: `clip-paste:${entry.id}`,
-							title: 'Paste',
-							icon: 'Clipboard',
-							shortcut: { modifiers: ['ctrl', 'shift'], key: 'v' },
-							actionType: 'callback',
-							onAction: () => {
-								this.#ctx.emit('launcher:close');
-								return clip.select(entry.id);
-							}
-						}
+						makeCloseAction(this.#ctx, `clip-copy:${entry.id}`, 'Copy to Clipboard', 'CopyClipboard', () =>
+							clip.select(entry.id)
+						),
+						makeCloseAction(
+							this.#ctx,
+							`clip-paste:${entry.id}`,
+							'Paste',
+							'Clipboard',
+							() => clip.select(entry.id),
+							{ modifiers: ['ctrl', 'shift'], key: 'v' }
+						)
 					];
 					if (isUrl) {
 						clipPanelItems.push({
@@ -2227,59 +1311,27 @@ class UnifiedLauncher implements LauncherService {
 							title: 'Copy Color Format',
 							icon: 'Brush',
 							items: [
-								{
-									kind: 'action',
-									id: `clip-hex:${entry.id}`,
-									title: `Copy Hex (${swatch.hex})`,
-									icon: 'CopyClipboard',
-									actionType: 'copyToClipboard',
-									content: swatch.hex
-								},
-								{
-									kind: 'action',
-									id: `clip-rgb:${entry.id}`,
-									title: `Copy RGB (${swatch.rgb})`,
-									icon: 'CopyClipboard',
-									actionType: 'copyToClipboard',
-									content: swatch.rgb
-								},
-								{
-									kind: 'action',
-									id: `clip-hsl:${entry.id}`,
-									title: `Copy HSL (${swatch.hsl})`,
-									icon: 'CopyClipboard',
-									actionType: 'copyToClipboard',
-									content: swatch.hsl
-								}
+								makeCopyAction(`clip-hex:${entry.id}`, `Copy Hex (${swatch.hex})`, swatch.hex),
+								makeCopyAction(`clip-rgb:${entry.id}`, `Copy RGB (${swatch.rgb})`, swatch.rgb),
+								makeCopyAction(`clip-hsl:${entry.id}`, `Copy HSL (${swatch.hsl})`, swatch.hsl)
 							]
 						});
 					}
-					clipPanelItems.push({
-						kind: 'section',
-						id: `clip-sec-manage:${entry.id}`,
-						title: 'Manage',
-						items: [
-							{
-								kind: 'action',
-								id: `clip-pin:${entry.id}`,
-								title: entry.pinned ? 'Unpin Entry' : 'Pin Entry',
-								icon: 'Pin',
-								shortcut: { modifiers: ['ctrl', 'shift'], key: 'p' },
-								actionType: 'callback',
-								onAction: () => clip.togglePin(entry.id)
-							},
-							{
-								kind: 'action',
-								id: `clip-rm:${entry.id}`,
-								title: 'Delete Entry',
-								icon: 'Trash',
+					clipPanelItems.push(
+						makeActionSection(`clip-sec-manage:${entry.id}`, 'Manage', [
+							makeCallbackAction(
+								`clip-pin:${entry.id}`,
+								entry.pinned ? 'Unpin Entry' : 'Pin Entry',
+								'Pin',
+								() => clip.togglePin(entry.id),
+								{ shortcut: { modifiers: ['ctrl', 'shift'], key: 'p' } }
+							),
+							makeCallbackAction(`clip-rm:${entry.id}`, 'Delete Entry', 'Trash', () => clip.remove(entry.id), {
 								style: 'destructive',
-								shortcut: { modifiers: ['ctrl'], key: 'x' },
-								actionType: 'callback',
-								onAction: () => clip.remove(entry.id)
-							}
-						]
-					});
+								shortcut: { modifiers: ['ctrl'], key: 'x' }
+							})
+						])
+					);
 
 					const clipAccessories: NonNullable<LauncherSearchResult['accessories']> = [
 						...(entry.pinned ? [{ icon: 'Pin', tag: { value: 'Pinned', color: 'yellow' as const } }] : []),
@@ -2345,47 +1397,30 @@ class UnifiedLauncher implements LauncherService {
 				const home = paths.home();
 				const candidates: Array<{ fullPath: string; name: string; kindHint: 'file' | 'directory' | 'symlink' | 'other'; score: number }> = [];
 
-				if (isPathQuery) {
-					const expanded =
-						trimmed === '~' ? `${home}/` : trimmed.startsWith('~/') ? `${home}/${trimmed.slice(2)}` : trimmed;
-					const lastSlash = expanded.lastIndexOf('/');
-					const dir = lastSlash <= 0 ? '/' : expanded.slice(0, lastSlash);
-					const leaf = expanded.slice(lastSlash + 1);
+				const scanDir = async (dir: string, leaf: string, dirScore: number, fileScore: number, bonus: number) => {
 					try {
 						const entries = await listDir(dir);
-						if (signal?.aborted) return [];
+						if (signal?.aborted) return;
 						for (const ent of entries) {
 							if (!leaf && ent.name.startsWith('.')) continue;
-							const s = leaf ? fuzzyScore(leaf, ent.name) : ent.kind === 'directory' ? 860 : 820;
+							const s = leaf ? fuzzyScore(leaf, ent.name) : ent.kind === 'directory' ? dirScore : fileScore;
 							if (leaf && s <= 0) continue;
-							candidates.push({
-								fullPath: ent.path,
-								name: ent.name,
-								kindHint: ent.kind,
-								score: s + 120
-							});
+							candidates.push({ fullPath: ent.path, name: ent.name, kindHint: ent.kind, score: s + bonus });
 						}
 					} catch {
 						// ignore missing or unreadable directory
 					}
+				};
+
+				if (isPathQuery) {
+					const expanded =
+						trimmed === '~' ? `${home}/` : trimmed.startsWith('~/') ? `${home}/${trimmed.slice(2)}` : trimmed;
+					const lastSlash = expanded.lastIndexOf('/');
+					await scanDir(lastSlash <= 0 ? '/' : expanded.slice(0, lastSlash), expanded.slice(lastSlash + 1), 860, 820, 120);
 				} else {
 					const qBody = explicitPrefix ? trimmed.replace(/^(?:f|file):/i, '').trim() : trimmed;
 					if (!qBody) {
-						try {
-							const entries = await listDir(home);
-							if (signal?.aborted) return [];
-							for (const ent of entries) {
-								if (ent.name.startsWith('.')) continue;
-								candidates.push({
-									fullPath: ent.path,
-									name: ent.name,
-									kindHint: ent.kind,
-									score: ent.kind === 'directory' ? 760 : 720
-								});
-							}
-						} catch {
-							// ignore
-						}
+						await scanDir(home, '', 760, 720, 0);
 					} else {
 						const fdBin = which('fd');
 						if (!fdBin) return [];
@@ -2509,31 +1544,15 @@ class UnifiedLauncher implements LauncherService {
 										actionType: 'showInFinder',
 										target: cand.fullPath
 									},
-									{
-										kind: 'section',
-										id: `file-sec-copy:${cand.fullPath}`,
-										title: 'Copy',
-										items: [
-											{
-												kind: 'action',
-												id: `file-copy-path:${cand.fullPath}`,
-												title: 'Copy Path',
-												icon: 'CopyClipboard',
-												shortcut: { modifiers: ['ctrl', 'shift'], key: '.' },
-												actionType: 'copyToClipboard',
-												content: cand.fullPath
-											},
-											{
-												kind: 'action',
-												id: `file-copy-name:${cand.fullPath}`,
-												title: 'Copy Name',
-												icon: 'Text',
-												shortcut: { modifiers: ['ctrl', 'shift'], key: 'c' },
-												actionType: 'copyToClipboard',
-												content: cand.name
-											}
-										]
-									}
+									makeActionSection(`file-sec-copy:${cand.fullPath}`, 'Copy', [
+										makeCopyAction(`file-copy-path:${cand.fullPath}`, 'Copy Path', cand.fullPath, {
+											shortcut: { modifiers: ['ctrl', 'shift'], key: '.' }
+										}),
+										makeCopyAction(`file-copy-name:${cand.fullPath}`, 'Copy Name', cand.name, {
+											icon: 'Text',
+											shortcut: { modifiers: ['ctrl', 'shift'], key: 'c' }
+										})
+									])
 								]
 							},
 							activate: () => {
@@ -2587,22 +1606,8 @@ class UnifiedLauncher implements LauncherService {
 						actionPanel: {
 							title: item.name,
 							items: [
-								{
-									kind: 'action',
-									id: `emoji-copy:${i}`,
-									title: 'Copy Symbol',
-									icon: 'CopyClipboard',
-									actionType: 'copyToClipboard',
-									content: item.glyph
-								},
-								{
-									kind: 'action',
-									id: `emoji-copy-name:${i}`,
-									title: 'Copy Name',
-									icon: 'Text',
-									actionType: 'copyToClipboard',
-									content: item.name
-								}
+								makeCopyAction(`emoji-copy:${i}`, 'Copy Symbol', item.glyph),
+								makeCopyAction(`emoji-copy-name:${i}`, 'Copy Name', item.name, { icon: 'Text' })
 							]
 						},
 						activate: () => {
@@ -2653,257 +1658,6 @@ class UnifiedLauncher implements LauncherService {
 					});
 				}
 				return out;
-			}
-		});
-
-		// 8. Live Browser Integration (Omnibox URLs, Open Tabs, Bookmarks, History, Closed Sessions, Downloads)
-		add({
-			id: 'browser',
-			name: 'Browser',
-			categories: ['web'],
-			priority: 85,
-			search: (text, category) => {
-				const browser = this.#ctx.useOptional<BrowserContract>('browser');
-				const trimmed = text.trim();
-				const { scope, explicitPrefix, queryBody } = parseBrowserSearchScope(trimmed);
-
-				const out: LauncherSearchResult[] = [];
-
-				// 8a. Direct URL / Omnibox navigation (falls back to apps.openUri when browser bridge is disconnected)
-				if (scope === 'all' && (!category || category === 'web')) {
-					const normalizedUrl = looksLikeNavigableUrl(trimmed);
-					if (normalizedUrl) {
-						out.push(
-							buildBrowserUrlResult(
-								this.#ctx,
-								browser?.connected ? browser : null,
-								normalizedUrl
-							)
-						);
-					}
-				}
-
-				if (!browser || !browser.connected) {
-					return out;
-				}
-
-				// 8b. Open Tabs
-				if (
-					(scope === 'tabs' || (scope === 'all' && queryBody.length >= 2)) &&
-					Array.isArray(browser.tabs)
-				) {
-					const tabMatches: LauncherSearchResult[] = [];
-					for (let i = 0; i < browser.tabs.length; i++) {
-						const tab = browser.tabs[i];
-						let score: number;
-						if (!queryBody) {
-							score = (tab.focused ? 960 : tab.active ? 920 : 880) - i;
-						} else {
-							const titleScore = fuzzyScore(queryBody, tab.title);
-							const siteScore = tab.siteName
-								? Math.round(fuzzyScore(queryBody, tab.siteName) * 0.95)
-								: 0;
-							const hostScore = tab.hostname
-								? Math.round(fuzzyScore(queryBody, tab.hostname) * 0.92)
-								: 0;
-							const urlScore = Math.round(fuzzyScore(queryBody, tab.url) * 0.85);
-							const best = Math.max(titleScore, siteScore, hostScore, urlScore);
-							if (best <= 0) continue;
-							score = explicitPrefix
-								? best + 200
-								: Math.round(best * 0.92) + (tab.audible ? 20 : 0);
-						}
-						tabMatches.push(buildBrowserTabResult(this.#ctx, browser, tab, score));
-					}
-					tabMatches.sort((a, b) => b.score - a.score);
-					out.push(...tabMatches.slice(0, explicitPrefix ? 24 : 8));
-				}
-
-				// 8c. Recently Closed Sessions
-				if (
-					(scope === 'closed' || (scope === 'all' && queryBody.length >= 2)) &&
-					Array.isArray(browser.recentSessions)
-				) {
-					const reopenIntent =
-						scope === 'all' &&
-						(/^reopen\b/i.test(queryBody) ||
-							fuzzyScore(queryBody, 'reopen closed tab') >= 620);
-					const sessionMatches: LauncherSearchResult[] = [];
-					for (let i = 0; i < browser.recentSessions.length; i++) {
-						const session = browser.recentSessions[i];
-						let score: number;
-						if (scope === 'closed' && !queryBody) {
-							score = 880 - i * 10;
-						} else if (reopenIntent) {
-							score = 760 - i * 10;
-						} else {
-							const titleScore = fuzzyScore(queryBody, session.title);
-							const hostScore = session.hostname
-								? Math.round(fuzzyScore(queryBody, session.hostname) * 0.9)
-								: 0;
-							const urlScore = Math.round(fuzzyScore(queryBody, session.url) * 0.85);
-							const best = Math.max(titleScore, hostScore, urlScore);
-							if (best <= 0) continue;
-							score = scope === 'closed' ? best + 180 : Math.round(best * 0.78);
-						}
-						sessionMatches.push(buildBrowserSessionResult(this.#ctx, browser, session, score));
-					}
-					sessionMatches.sort((a, b) => b.score - a.score);
-					out.push(...sessionMatches.slice(0, scope === 'closed' ? 16 : 4));
-				}
-
-				// 8d. Downloads (`dl:` / `download:` / `downloads:` prefix)
-				if (scope === 'downloads' && Array.isArray(browser.downloads)) {
-					const dlMatches: LauncherSearchResult[] = [];
-					for (let i = 0; i < browser.downloads.length; i++) {
-						const dl = browser.downloads[i];
-						let score: number;
-						if (!queryBody) {
-							score = (dl.state === 'in_progress' ? 920 : 840) - i * 5;
-						} else {
-							const baseScore = fuzzyScore(queryBody, dl.basename);
-							const fileScore = Math.round(fuzzyScore(queryBody, dl.filename) * 0.85);
-							const urlScore = Math.round(fuzzyScore(queryBody, dl.url) * 0.7);
-							const best = Math.max(baseScore, fileScore, urlScore);
-							if (best <= 0) continue;
-							score = best + 190;
-						}
-						dlMatches.push(buildBrowserDownloadResult(this.#ctx, browser, dl, score));
-					}
-					dlMatches.sort((a, b) => b.score - a.score);
-					out.push(...dlMatches.slice(0, 16));
-				}
-
-				return out;
-			}
-		});
-
-		add({
-			id: 'browser-bookmarks',
-			name: 'Browser Bookmarks',
-			categories: ['web'],
-			priority: 85,
-			search: async (text, _category, signal) => {
-				const browser = this.#ctx.useOptional<BrowserContract>('browser');
-				if (!browser || !browser.connected || signal?.aborted) return [];
-
-				const { scope, queryBody } = parseBrowserSearchScope(text);
-				if (scope !== 'bookmarks' && !(scope === 'all' && queryBody.length >= 2)) {
-					return [];
-				}
-
-				let bookmarks: BrowserBookmarkEntry[];
-				try {
-					bookmarks = await browser.listBookmarks();
-				} catch {
-					return [];
-				}
-				if (signal?.aborted || !Array.isArray(bookmarks)) return [];
-
-				const matches: LauncherSearchResult[] = [];
-				for (let i = 0; i < bookmarks.length; i++) {
-					const bm = bookmarks[i];
-					let score: number;
-					if (scope === 'bookmarks' && !queryBody) {
-						score = 860 - i;
-					} else {
-						const titleScore = fuzzyScore(queryBody, bm.title);
-						const urlScore = Math.round(fuzzyScore(queryBody, bm.url) * 0.88);
-						const folderScore = bm.folder
-							? Math.round(fuzzyScore(queryBody, bm.folder) * 0.8)
-							: 0;
-						const best = Math.max(titleScore, urlScore, folderScore);
-						if (best <= 0) continue;
-						score = scope === 'bookmarks' ? best + 180 : Math.round(best * 0.84);
-					}
-					matches.push(buildBrowserBookmarkResult(this.#ctx, browser, bm, score));
-				}
-				matches.sort((a, b) => b.score - a.score);
-				return matches.slice(0, scope === 'bookmarks' ? 16 : 6);
-			}
-		});
-
-		add({
-			id: 'browser-history',
-			name: 'Browser History',
-			categories: ['web'],
-			priority: 85,
-			search: async (text, _category, signal) => {
-				const browser = this.#ctx.useOptional<BrowserContract>('browser');
-				if (!browser || !browser.connected || signal?.aborted) return [];
-
-				const { scope, queryBody } = parseBrowserSearchScope(text);
-				if (scope !== 'history' && !(scope === 'all' && queryBody.length >= 3)) {
-					return [];
-				}
-
-				const delayMs = scope === 'history' ? 35 : 85;
-				const ready = await waitAbortable(delayMs, signal);
-				if (!ready || signal?.aborted) return [];
-
-				let entries: BrowserHistoryEntry[];
-				try {
-					entries = await browser.searchHistory(queryBody, 40);
-				} catch {
-					return [];
-				}
-				if (signal?.aborted || !Array.isArray(entries)) return [];
-
-				// Dedupe by canonical URL before scoring/slicing, keeping the most recent visit & best title.
-				const deduped = new Map<string, BrowserHistoryEntry>();
-				for (const entry of entries) {
-					const key = canonicalizeUrl(entry.url) || entry.url;
-					const prev = deduped.get(key);
-					if (!prev) {
-						deduped.set(key, entry);
-						continue;
-					}
-					const prevTime = prev.lastVisitTime ?? 0;
-					const curTime = entry.lastVisitTime ?? 0;
-					const winner = curTime >= prevTime ? entry : prev;
-					const loser = winner === entry ? prev : entry;
-					const winnerTitle =
-						winner.title && winner.title !== winner.url
-							? winner.title
-							: loser.title || winner.title;
-					deduped.set(key, {
-						...winner,
-						title: winnerTitle,
-						iconPath: winner.iconPath || loser.iconPath,
-						visitCount: Math.max(prev.visitCount || 0, entry.visitCount || 0),
-						lastVisitTime: Math.max(prevTime, curTime)
-					});
-				}
-
-				const nowMs = Date.now();
-				const matches: LauncherSearchResult[] = [];
-				for (const entry of deduped.values()) {
-					const ageDays =
-						entry.lastVisitTime && entry.lastVisitTime > 0
-							? Math.max(0, (nowMs - entry.lastVisitTime) / 86_400_000)
-							: 30;
-					const recencyBonus = Math.round(60 * Math.exp(-ageDays / 10));
-					const freqBonus = Math.min(28, Math.round(Math.log2(1 + (entry.visitCount || 0)) * 6));
-
-					let score: number;
-					if (!queryBody) {
-						score = 760 + recencyBonus + Math.round(freqBonus * 0.5);
-					} else {
-						const titleScore = fuzzyScore(queryBody, entry.title);
-						const hostScore = entry.hostname
-							? Math.round(fuzzyScore(queryBody, entry.hostname) * 0.9)
-							: 0;
-						const cleanUrl = formatCleanUrl(entry.url);
-						const urlScore = Math.round(fuzzyScore(queryBody, cleanUrl) * 0.82);
-						const best = Math.max(titleScore, hostScore, urlScore);
-						if (best <= 0) continue;
-						const base = best + recencyBonus + freqBonus;
-						score = scope === 'history' ? base + 150 : Math.round(base * 0.72);
-					}
-					matches.push(buildBrowserHistoryResult(this.#ctx, browser, entry, score));
-				}
-				matches.sort((a, b) => b.score - a.score);
-				return matches.slice(0, scope === 'history' ? 16 : 6);
 			}
 		});
 	}
@@ -2964,7 +1718,7 @@ class UnifiedLauncher implements LauncherService {
 		const nightLight = this.#ctx.useOptional<NightLightContract>('night-light');
 		const net = this.#ctx.useOptional<NetworkContract>('network');
 
-		const list: Array<{
+		type ShellActionSpec = {
 			id: string;
 			title: string;
 			subtitle: string;
@@ -2972,78 +1726,74 @@ class UnifiedLauncher implements LauncherService {
 			keywords: string;
 			run: () => void | Promise<void>;
 			openView?: () => Promise<IRViewNode>;
-		}> = [
-			{
-				id: 'lock',
-				title: 'Lock Session',
-				subtitle: 'Engage Wayland session lockscreen',
-				icon: 'system-lock-screen',
-				keywords: 'lock screen sleep secure',
-				run: () => {
-					this.#ctx.emit('lock:engage');
-				}
-			},
-			{
-				id: 'suspend',
-				title: 'Suspend',
-				subtitle: 'Put the computer to sleep',
-				icon: 'system-suspend',
-				keywords: 'suspend sleep standby',
-				run: () => session?.suspend()
-			},
-			{
-				id: 'reboot',
-				title: 'Reboot',
-				subtitle: 'Restart the system',
-				icon: 'system-reboot',
-				keywords: 'reboot restart power',
-				run: () => session?.reboot()
-			},
-			{
-				id: 'poweroff',
-				title: 'Power Off',
-				subtitle: 'Shut down the computer',
-				icon: 'system-shutdown',
-				keywords: 'power off shutdown halt',
-				run: () => session?.powerOff()
-			},
-			{
-				id: 'toggle-dnd',
-				title: notifs?.dnd ? 'Disable Do Not Disturb' : 'Enable Do Not Disturb',
-				subtitle: 'Toggle desktop notification popups',
-				icon: 'notifications-disabled',
-				keywords: 'dnd do not disturb mute notifications quiet focus',
-				run: () => notifs?.setDnd(!notifs.dnd)
-			},
-			{
-				id: 'toggle-night-light',
-				title: nightLight?.enabled ? 'Disable Night Light' : 'Enable Night Light',
-				subtitle: 'Toggle warm display color temperature',
-				icon: 'night-light',
-				keywords: 'night light blue filter gamma temperature warm redshift',
-				run: () => nightLight?.setEnabled(!nightLight.enabled)
-			},
-			{
-				id: 'restart-extensions',
-				title: 'Restart Extension Host',
-				subtitle: 'Reset Raycast / Vicinae extension sessions and reload commands',
-				icon: 'view-refresh',
-				keywords: 'extension raycast vicinae restart reload reset host commands',
-				run: async () => {
+		};
+		const act = (
+			id: string,
+			title: string,
+			subtitle: string,
+			icon: string,
+			keywords: string,
+			run: () => void | Promise<void>
+		): ShellActionSpec => ({ id, title, subtitle, icon, keywords, run });
+
+		const emitAct = (
+			id: string,
+			title: string,
+			subtitle: string,
+			icon: string,
+			keywords: string,
+			event: string,
+			payload?: unknown
+		): ShellActionSpec =>
+			act(id, title, subtitle, icon, keywords, () => {
+				if (payload !== undefined) this.#ctx.emit(event, payload);
+				else this.#ctx.emit(event);
+			});
+
+		const list: ShellActionSpec[] = [
+			emitAct('lock', 'Lock Session', 'Engage Wayland session lockscreen', 'system-lock-screen', 'lock screen sleep secure', 'lock:engage'),
+			act('suspend', 'Suspend', 'Put the computer to sleep', 'system-suspend', 'suspend sleep standby', () => session?.suspend()),
+			act('reboot', 'Reboot', 'Restart the system', 'system-reboot', 'reboot restart power', () => session?.reboot()),
+			act('poweroff', 'Power Off', 'Shut down the computer', 'system-shutdown', 'power off shutdown halt', () => session?.powerOff()),
+			act(
+				'toggle-dnd',
+				notifs?.dnd ? 'Disable Do Not Disturb' : 'Enable Do Not Disturb',
+				'Toggle desktop notification popups',
+				'notifications-disabled',
+				'dnd do not disturb mute notifications quiet focus',
+				() => notifs?.setDnd(!notifs.dnd)
+			),
+			act(
+				'toggle-night-light',
+				nightLight?.enabled ? 'Disable Night Light' : 'Enable Night Light',
+				'Toggle warm display color temperature',
+				'night-light',
+				'night light blue filter gamma temperature warm redshift',
+				() => nightLight?.setEnabled(!nightLight.enabled)
+			),
+			act(
+				'restart-extensions',
+				'Restart Extension Host',
+				'Reset Raycast / Vicinae extension sessions and reload commands',
+				'view-refresh',
+				'extension raycast vicinae restart reload reset host commands',
+				async () => {
 					try {
 						await this.#ctx.worker?.call('launcher', 'extRestart');
 					} catch {
 						// ignore when worker unavailable
 					}
 				}
-			},
+			),
 			{
-				id: 'extension-logs',
-				title: 'Extension Host Logs',
-				subtitle: 'Inspect recent Raycast / Vicinae extension runtime errors and activity',
-				icon: 'article',
-				keywords: 'extension logs debug errors diagnostics raycast vicinae host console',
-				run: () => {},
+				...act(
+					'extension-logs',
+					'Extension Host Logs',
+					'Inspect recent Raycast / Vicinae extension runtime errors and activity',
+					'article',
+					'extension logs debug errors diagnostics raycast vicinae host console',
+					() => {}
+				),
 				openView: async () => {
 					let logs: string[] = [];
 					try {
@@ -3062,201 +1812,56 @@ class UnifiedLauncher implements LauncherService {
 					};
 				}
 			},
-			{
-				id: 'switch-theme',
-				title: 'Switch Theme',
-				subtitle: 'Cycle shell color scheme / aesthetic skin',
-				icon: 'preferences-desktop-theme',
-				keywords: 'theme dark light style skin color appearance',
-				run: () => {
-					this.#ctx.emit('shell:switch-theme');
-				}
-			},
-			{
-				id: 'screenshot',
-				title: 'Screenshot',
-				subtitle: 'Capture screen or region',
-				icon: 'applets-screenshooter',
-				keywords: 'screenshot capture snip screen region',
-				run: () => {
-					this.#ctx.emit('capture:open', { mode: 'screenshot', scope: 'region' });
-				}
-			},
-			{
-				id: 'screen-record',
-				title: 'Record Screen',
-				subtitle: 'Start screen or region recording',
-				icon: 'camera-video',
-				keywords: 'record video screencast capture screen',
-				run: () => {
-					this.#ctx.emit('capture:open', { mode: 'record', scope: 'region' });
-				}
-			},
-			{
-				id: 'capture-ocr',
-				title: 'OCR Text Capture',
-				subtitle: 'Extract text from a screen region to clipboard',
-				icon: 'accessories-text-editor',
-				keywords: 'ocr extract text scan copy screenshot',
-				run: () => {
-					this.#ctx.emit('capture:open', { mode: 'ocr', scope: 'region' });
-				}
-			},
-			{
-				id: 'capture-lens',
-				title: 'Visual Lens',
-				subtitle: 'Search or inspect a selected screen region',
-				icon: 'system-search',
-				keywords: 'lens visual search image inspect capture',
-				run: () => {
-					this.#ctx.emit('capture:open', { mode: 'lens', scope: 'region' });
-				}
-			},
-			{
-				id: 'color-picker',
-				title: 'Color Picker',
-				subtitle: 'Sample pixel color from screen',
-				icon: 'color-select',
-				keywords: 'color picker eyedropper hex rgb sample',
-				run: () => {
-					this.#ctx.emit('color-picker:pick');
-				}
-			},
-			{
-				id: 'settings',
-				title: 'Shell Settings',
-				subtitle: 'Configure appearance, bar, dock, and modules',
-				icon: 'preferences-system',
-				keywords: 'settings preferences config shell customize',
-				run: () => {
-					this.#ctx.emit('host:settings-open', {});
-				}
-			},
-			{
-				id: 'wallpapers',
-				title: 'Wallpapers',
-				subtitle: 'Browse and switch desktop wallpapers',
-				icon: 'preferences-desktop-wallpaper',
-				keywords: 'wallpaper background theme photo gallery',
-				run: () => {
-					this.#ctx.emit('wallpaper:open');
-				}
-			},
-			{
-				id: 'next-wallpaper',
-				title: 'Next Wallpaper',
-				subtitle: 'Cycle to the next wallpaper in the active folder',
-				icon: 'media-skip-forward',
-				keywords: 'next wallpaper cycle random background',
-				run: () => {
-					this.#ctx.emit('wallpaper:next', {});
-				}
-			},
-			{
-				id: 'control-center',
-				title: 'Control Center',
-				subtitle: 'Open quick settings, Wi-Fi, Bluetooth, and audio',
-				icon: 'preferences-other',
-				keywords: 'control center quick settings wifi bluetooth audio',
-				run: () => {
-					this.#ctx.emit('panel:toggle', { capability: 'control-center' });
-				}
-			},
-			{
-				id: 'dashboard',
-				title: 'Dashboard',
-				subtitle: 'Open calendar, weather, media, and widgets',
-				icon: 'x-office-calendar',
-				keywords: 'dashboard calendar agenda weather widgets dash',
-				run: () => {
-					this.#ctx.emit('panel:toggle', { capability: 'dash' });
-				}
-			},
-			{
-				id: 'notifications',
-				title: 'Notification Center',
-				subtitle: 'Toggle notification history drawer',
-				icon: 'preferences-system-notifications',
-				keywords: 'notifications history alerts drawer',
-				run: () => {
-					this.#ctx.emit('notifications:toggle');
-				}
-			},
-			{
-				id: 'window-switcher',
-				title: 'Window Switcher',
-				subtitle: 'Open live-preview window switcher',
-				icon: 'preferences-system-windows',
-				keywords: 'window switcher alt tab open windows',
-				run: () => {
-					this.#ctx.emit('window-switcher:open');
-				}
-			},
-			{
-				id: 'keybinds-hud',
-				title: 'Keybind Cheat Sheet',
-				subtitle: 'Browse compositor and shell keyboard shortcuts',
-				icon: 'input-keyboard',
-				keywords: 'keybinds shortcuts hotkeys cheat sheet hud',
-				run: () => {
-					this.#ctx.emit('keybinds-hud:open');
-				}
-			},
-			{
-				id: 'power-menu',
-				title: 'Power Menu',
-				subtitle: 'Open session power actions overlay',
-				icon: 'system-shutdown',
-				keywords: 'power menu logout shutdown reboot suspend lock',
-				run: () => {
-					this.#ctx.emit('powermenu:open');
-				}
-			},
-			{
-				id: 'doctor',
-				title: 'Shell Doctor',
-				subtitle: 'Run environment, daemon, and security diagnostics',
-				icon: 'utilities-system-monitor',
-				keywords: 'doctor diagnostics health check debug status',
-				run: () => {
-					this.#ctx.emit('shell:doctor');
-				}
-			}
+			emitAct('switch-theme', 'Switch Theme', 'Cycle shell color scheme / aesthetic skin', 'preferences-desktop-theme', 'theme dark light style skin color appearance', 'shell:switch-theme'),
+			emitAct('screenshot', 'Screenshot', 'Capture screen or region', 'applets-screenshooter', 'screenshot capture snip screen region', 'capture:open', { mode: 'screenshot', scope: 'region' }),
+			emitAct('screen-record', 'Record Screen', 'Start screen or region recording', 'camera-video', 'record video screencast capture screen', 'capture:open', { mode: 'record', scope: 'region' }),
+			emitAct('capture-ocr', 'OCR Text Capture', 'Extract text from a screen region to clipboard', 'accessories-text-editor', 'ocr extract text scan copy screenshot', 'capture:open', { mode: 'ocr', scope: 'region' }),
+			emitAct('capture-lens', 'Visual Lens', 'Search or inspect a selected screen region', 'system-search', 'lens visual search image inspect capture', 'capture:open', { mode: 'lens', scope: 'region' }),
+			emitAct('color-picker', 'Color Picker', 'Sample pixel color from screen', 'color-select', 'color picker eyedropper hex rgb sample', 'color-picker:pick'),
+			emitAct('settings', 'Shell Settings', 'Configure appearance, bar, dock, and modules', 'preferences-system', 'settings preferences config shell customize', 'host:settings-open', {}),
+			emitAct('wallpapers', 'Wallpapers', 'Browse and switch desktop wallpapers', 'preferences-desktop-wallpaper', 'wallpaper background theme photo gallery', 'wallpaper:open'),
+			emitAct('next-wallpaper', 'Next Wallpaper', 'Cycle to the next wallpaper in the active folder', 'media-skip-forward', 'next wallpaper cycle random background', 'wallpaper:next', {}),
+			emitAct('control-center', 'Control Center', 'Open quick settings, Wi-Fi, Bluetooth, and audio', 'preferences-other', 'control center quick settings wifi bluetooth audio', 'panel:toggle', { capability: 'control-center' }),
+			emitAct('dashboard', 'Dashboard', 'Open calendar, weather, media, and widgets', 'x-office-calendar', 'dashboard calendar agenda weather widgets dash', 'panel:toggle', { capability: 'dash' }),
+			emitAct('notifications', 'Notification Center', 'Toggle notification history drawer', 'preferences-system-notifications', 'notifications history alerts drawer', 'notifications:toggle'),
+			emitAct('window-switcher', 'Window Switcher', 'Open live-preview window switcher', 'preferences-system-windows', 'window switcher alt tab open windows', 'window-switcher:open'),
+			emitAct('keybinds-hud', 'Keybind Cheat Sheet', 'Browse compositor and shell keyboard shortcuts', 'input-keyboard', 'keybinds shortcuts hotkeys cheat sheet hud', 'keybinds-hud:open'),
+			emitAct('power-menu', 'Power Menu', 'Open session power actions overlay', 'system-shutdown', 'power menu logout shutdown reboot suspend lock', 'powermenu:open'),
+			emitAct('doctor', 'Shell Doctor', 'Run environment, daemon, and security diagnostics', 'utilities-system-monitor', 'doctor diagnostics health check debug status', 'shell:doctor')
 		];
 
 		if (net) {
-			list.push({
-				id: 'airplane-mode',
-				title: net.airplaneMode ? 'Disable Airplane Mode' : 'Enable Airplane Mode',
-				subtitle: 'Toggle Wi-Fi and Bluetooth radios together',
-				icon: 'airplane-mode',
-				keywords: 'airplane flight mode radio wifi bluetooth offline',
-				run: () => net.setAirplaneMode(!net.airplaneMode)
-			});
+			list.push(
+				act(
+					'airplane-mode',
+					net.airplaneMode ? 'Disable Airplane Mode' : 'Enable Airplane Mode',
+					'Toggle Wi-Fi and Bluetooth radios together',
+					'airplane-mode',
+					'airplane flight mode radio wifi bluetooth offline',
+					() => net.setAirplaneMode(!net.airplaneMode)
+				)
+			);
 		}
-
 		if (comp?.overview) {
-			list.push({
-				id: 'overview',
-				title: 'Toggle Workspace Overview',
-				subtitle: 'Open or close compositor overview',
-				icon: 'view-grid',
-				keywords: 'overview workspaces windows expose',
-				run: () => comp.overview?.toggle()
-			});
+			list.push(
+				act('overview', 'Toggle Workspace Overview', 'Open or close compositor overview', 'view-grid', 'overview workspaces windows expose', () =>
+					comp.overview?.toggle()
+				)
+			);
 		}
-
 		if (this.#externalCmd) {
-			list.push({
-				id: 'external-launcher',
-				title: `Open ${this.#externalCmd}`,
-				subtitle: 'Launch configured external launcher bridge',
-				icon: 'system-search',
-				keywords: `external launcher ${this.#externalCmd} vicinae fuzzel`,
-				run: async () => {
-					await this.openExternal();
-				}
-			});
+			list.push(
+				act(
+					'external-launcher',
+					`Open ${this.#externalCmd}`,
+					'Launch configured external launcher bridge',
+					'system-search',
+					`external launcher ${this.#externalCmd} vicinae fuzzel`,
+					async () => {
+						await this.openExternal();
+					}
+				)
+			);
 		}
 
 		return list;
@@ -3342,41 +1947,21 @@ class UnifiedLauncher implements LauncherService {
 						const parentDir = slashIdx > 0 ? localPath.slice(0, slashIdx) : '/';
 						detail = {
 							markdown: `### ${name}\n\n\`${localPath}\`${description ? `\n\n${description}` : ''}`,
-							metadata: [
-								{ kind: 'label', title: 'Path', text: localPath },
-								{ kind: 'label', title: 'Source', text: providerTag }
-							]
+							metadata: [metaLabel('Path', localPath), metaLabel('Source', providerTag)]
 						};
 						actionPanel = {
 							items: [
-								{
-									kind: 'action',
-									id: `gnome-open:${resultId}`,
-									title: 'Open',
-									icon: 'OpenInNew',
-									actionType: 'callback',
-									onAction: activateResult
-								},
-								{
-									kind: 'action',
-									id: `gnome-parent:${resultId}`,
-									title: 'Open Parent Folder',
-									icon: 'Folder',
-									shortcut: { modifiers: ['cmd', 'shift'], key: 'o' },
-									actionType: 'callback',
-									onAction: () => {
-										openUriInAppScope(`file://${encodeURI(parentDir)}`);
-									}
-								},
-								{
-									kind: 'action',
-									id: `gnome-copy-path:${resultId}`,
-									title: 'Copy Path',
-									icon: 'CopyClipboard',
-									shortcut: { modifiers: ['cmd', 'shift'], key: '.' },
-									actionType: 'copyToClipboard',
-									content: localPath
-								}
+								makeCallbackAction(`gnome-open:${resultId}`, 'Open', 'OpenInNew', activateResult),
+								makeCallbackAction(
+									`gnome-parent:${resultId}`,
+									'Open Parent Folder',
+									'Folder',
+									() => openUriInAppScope(`file://${encodeURI(parentDir)}`),
+									{ shortcut: { modifiers: ['cmd', 'shift'], key: 'o' } }
+								),
+								makeCopyAction(`gnome-copy-path:${resultId}`, 'Copy Path', localPath, {
+									shortcut: { modifiers: ['cmd', 'shift'], key: '.' }
+								})
 							]
 						};
 					}
@@ -3529,14 +2114,46 @@ class UnifiedLauncher implements LauncherService {
 		};
 	}
 
-	#mergeResults(batches: readonly (readonly SearchResult[])[]): SearchResult[] {
+	#buildFallbackUrlResult(url: string): LauncherSearchResult {
+		const openUrl = () => {
+			openUriInAppScope(url);
+		};
+		return {
+			id: `browser-url:${url}`,
+			provider: 'url',
+			title: `Go to ${url}`,
+			subtitle: 'Open URL in default browser',
+			copyValue: url,
+			irIcon: 'Globe',
+			score: 1060,
+			category: 'web',
+			accessories: [{ tag: { value: 'URL', color: 'blue' } }],
+			actionPanel: {
+				title: url,
+				items: [
+					makeCloseAction(this.#ctx, `url-go:${url}`, `Go to ${url}`, 'Globe', openUrl),
+					makeCopyAction(`url-copy:${url}`, 'Copy URL', url, {
+						shortcut: { modifiers: ['ctrl'], key: 'c' }
+					})
+				]
+			},
+			activate: openUrl
+		};
+	}
+
+	#mergeResults(
+		batches: readonly (readonly SearchResult[])[],
+		fallbackUrl?: string | null
+	): SearchResult[] {
 		const merged: SearchResult[] = [];
 		const seenIds = new Set<string>();
 		const webByCanonical = new Map<string, number>();
+		let hasUrlResult = false;
 		for (const batch of batches) {
 			for (const item of batch) {
 				if (seenIds.has(item.id)) continue;
 				seenIds.add(item.id);
+				if (item.id.startsWith('browser-url:')) hasUrlResult = true;
 				const canonical = this.#isMergeableWebResult(item);
 				if (canonical) {
 					const existingIdx = webByCanonical.get(canonical);
@@ -3547,6 +2164,16 @@ class UnifiedLauncher implements LauncherService {
 					webByCanonical.set(canonical, merged.length);
 				}
 				merged.push(item);
+			}
+		}
+		if (fallbackUrl && !hasUrlResult) {
+			const fallback = this.#buildFallbackUrlResult(fallbackUrl);
+			const canonical = this.#isMergeableWebResult(fallback);
+			const existingIdx = canonical ? webByCanonical.get(canonical) : undefined;
+			if (existingIdx !== undefined) {
+				merged[existingIdx] = this.#mergeTwoWebResults(merged[existingIdx]!, fallback);
+			} else {
+				merged.push(fallback);
 			}
 		}
 		merged.sort((a, b) => b.score - a.score || a.title.localeCompare(b.title));
@@ -3566,27 +2193,26 @@ class UnifiedLauncher implements LauncherService {
 		let queryText = String(text ?? '');
 		let effectiveCategory = category;
 		if (!effectiveCategory) {
-			const trimmed = queryText.trim();
-			const prefix = /^(ext|extension|extensions|app|apps|application|applications|cb|clip|clipboard|emoji|file|files|web|win|window|windows):\s*([\s\S]*)$/i.exec(
-				trimmed
-			);
+			const prefix =
+				/^(ext|extension|extensions|app|apps|application|applications|cb|clip|clipboard|emoji|file|files|web|win|window|windows):\s*([\s\S]*)$/i.exec(
+					queryText.trim()
+				);
 			if (prefix) {
-				const key = prefix[1]!.toLowerCase();
+				const k = prefix[1]!.toLowerCase();
 				queryText = prefix[2] ?? '';
-				effectiveCategory =
-					key.startsWith('ext')
-						? 'extension'
-						: key.startsWith('app')
-							? 'app'
-							: key === 'cb' || key.startsWith('clip')
-								? 'clipboard'
-								: key === 'emoji'
-									? 'emoji'
-									: key.startsWith('file')
-										? 'file'
-										: key === 'web'
-											? 'web'
-											: 'window';
+				effectiveCategory = k.startsWith('ext')
+					? 'extension'
+					: k.startsWith('app')
+						? 'app'
+						: k === 'cb' || k.startsWith('clip')
+							? 'clipboard'
+							: k === 'emoji'
+								? 'emoji'
+								: k.startsWith('file')
+									? 'file'
+									: k === 'web'
+										? 'web'
+										: 'window';
 			}
 		}
 		text = queryText;
@@ -3647,13 +2273,18 @@ class UnifiedLauncher implements LauncherService {
 			text.trim().length >= 2 &&
 			(!category || category === 'file' || category === 'app' || category === 'web');
 
+		const fallbackUrl =
+			(!category || category === 'web') && parseBrowserSearchScope(text).scope === 'all'
+				? looksLikeNavigableUrl(text)
+				: null;
+
 		const progressiveAsyncBatches: SearchResult[][] = [];
 		let localReady = false;
 		let localBatches: SearchResult[][] = [];
 
 		const emitProgressive = () => {
 			if (this.#querySeq !== seq || !localReady || !onProgress) return;
-			onProgress(this.#mergeResults([...localBatches, ...progressiveAsyncBatches]), false);
+			onProgress(this.#mergeResults([...localBatches, ...progressiveAsyncBatches], fallbackUrl), false);
 		};
 
 		const backgroundTasks: Promise<SearchResult[]>[] = asyncProviders.map(async (p) => {
@@ -3681,7 +2312,7 @@ class UnifiedLauncher implements LauncherService {
 		localReady = true;
 
 		const hasBackgroundWork = backgroundTasks.length > 0;
-		const initialMerged = this.#mergeResults([...localBatches, ...progressiveAsyncBatches]);
+		const initialMerged = this.#mergeResults([...localBatches, ...progressiveAsyncBatches], fallbackUrl);
 		if (onProgress) {
 			onProgress(initialMerged, !hasBackgroundWork);
 		}
@@ -3700,7 +2331,7 @@ class UnifiedLauncher implements LauncherService {
 			this.#activeAbort = null;
 		}
 
-		const finalMerged = this.#mergeResults([...localBatches, ...settledBackground]);
+		const finalMerged = this.#mergeResults([...localBatches, ...settledBackground], fallbackUrl);
 		if (onProgress) {
 			onProgress(finalMerged, true);
 		}

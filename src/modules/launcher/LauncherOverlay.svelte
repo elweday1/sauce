@@ -34,6 +34,8 @@
 		type IRDropdown,
 		type IRDropdownOption,
 		type IRGridItem,
+		type IRIcon,
+		type IRListAccessory,
 		type IRListItem,
 		type IRListItemDetail,
 		type IRListSection,
@@ -106,15 +108,7 @@
 				lastDispatchedSearchText = '';
 				const v = activeView;
 				if (v && (v.type === 'list' || v.type === 'grid') && v.filtering === false) {
-					if (v.onSearchTextChange) {
-						v.onSearchTextChange('');
-					} else if (activeFrame.sessionId && v.onSearchTextChangeHandlerId) {
-						controller?.extensionRuntime.sendEvent(
-							activeFrame.sessionId,
-							v.onSearchTextChangeHandlerId,
-							['']
-						);
-					}
+					dispatchViewSearch(v, '');
 				}
 			} else {
 				query = '';
@@ -178,35 +172,52 @@
 	let startBodyRevealed = $state(false);
 	let startScrimReady = $state(false);
 	let closingFromExpanded = $state(false);
-	let startChoreoTimer: ReturnType<typeof setTimeout> | null = null;
-	let startScrimTimer: ReturnType<typeof setTimeout> | null = null;
 	let startRevealFrameCancel: (() => void) | null = null;
-	let deferredRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+	type TimerKey = 'choreo' | 'scrim' | 'refresh' | 'rootSearch' | 'throttle';
+	const timers: Partial<Record<TimerKey, ReturnType<typeof setTimeout>>> = {};
 
-	function clearStartScrimTimer() {
-		if (startScrimTimer) {
-			clearTimeout(startScrimTimer);
-			startScrimTimer = null;
+	function clearTimer(key: TimerKey) {
+		const id = timers[key];
+		if (id !== undefined) {
+			clearTimeout(id);
+			delete timers[key];
 		}
 	}
 
-	function clearDeferredRefreshTimer() {
-		if (deferredRefreshTimer) {
-			clearTimeout(deferredRefreshTimer);
-			deferredRefreshTimer = null;
-		}
+	function setTimer(key: TimerKey, ms: number, fn: () => void) {
+		clearTimer(key);
+		timers[key] = setTimeout(() => {
+			delete timers[key];
+			fn();
+		}, ms);
 	}
 
-	function clearStartChoreoTimer() {
+	function clearStartChoreo() {
 		if (startRevealFrameCancel) {
 			startRevealFrameCancel();
 			startRevealFrameCancel = null;
 		}
-		if (startChoreoTimer) {
-			clearTimeout(startChoreoTimer);
-			startChoreoTimer = null;
-		}
-		clearStartScrimTimer();
+		clearTimer('choreo');
+		clearTimer('scrim');
+	}
+
+	function clearAllTimers() {
+		clearStartChoreo();
+		clearTimer('refresh');
+		clearTimer('rootSearch');
+		clearTimer('throttle');
+	}
+
+	function resetStartMenuState() {
+		startBarRevealed = false;
+		startBodyRevealed = false;
+		startBodyMounted = false;
+		startScrimReady = false;
+	}
+
+	function closeDropdown() {
+		dropdownOpen = false;
+		queueMicrotask(() => focusSearchWithoutSelecting());
 	}
 	const escapeBehavior = $derived<'close_window' | 'navigate_back'>(
 		liveCfg.escapeBehavior === 'navigate_back'
@@ -248,7 +259,6 @@
 	let windowVisible = $state(false);
 	let entered = $state(false);
 	let closing = $state(false);
-	let throttleTimer: ReturnType<typeof setTimeout> | null = null;
 	let query = $state('');
 	let viewSearchText = $state('');
 	let expandedFromCompact = $state(false);
@@ -292,7 +302,6 @@
 	let lastPointerY: number | null = null;
 	let keyboardNavActive = false;
 	let pointerHoverAllowed = false;
-	let rootSearchTimer: ReturnType<typeof setTimeout> | null = null;
 	let pinRev = $state(0);
 	const tabMemory = new Map<
 		LauncherTabId,
@@ -317,15 +326,9 @@
 	}
 
 	function scheduleRootSearch(q: string, tabId: LauncherTabId = overlayState.tab): void {
-		if (rootSearchTimer) {
-			clearTimeout(rootSearchTimer);
-			rootSearchTimer = null;
-		}
-		const delay = q.trim().length > 0 ? 24 : 0;
-		rootSearchTimer = setTimeout(() => {
-			rootSearchTimer = null;
+		setTimer('rootSearch', q.trim().length > 0 ? 24 : 0, () => {
 			void runRootSearch(q, tabId);
-		}, delay);
+		});
 	}
 
 	function dedupeKey(seen: Map<string, number>, raw: string): string {
@@ -405,8 +408,8 @@
 		const compacted = isCompacted;
 		untrack(() => {
 			if (!compacted) {
-				if (startChoreoTimer && !startBodyMounted) return;
-				clearStartChoreoTimer();
+				if (timers.choreo && !startBodyMounted) return;
+				clearStartChoreo();
 				if (!startBodyMounted) {
 					startBodyMounted = true;
 					queueMicrotask(() => {
@@ -417,11 +420,10 @@
 				}
 			} else {
 				startBodyRevealed = false;
-				if (startBodyMounted && !startChoreoTimer) {
-					startChoreoTimer = setTimeout(() => {
-						startChoreoTimer = null;
+				if (startBodyMounted && !timers.choreo) {
+					setTimer('choreo', scaleDuration(130), () => {
 						if (isCompacted) startBodyMounted = false;
-					}, scaleDuration(130));
+					});
 				}
 			}
 		});
@@ -446,40 +448,23 @@
 
 		if (!q) {
 			const seen = new Set<string>();
-			const pinnedRaw = (launcher?.getPinnedItems?.() ?? []) as LauncherSearchResult[];
-			const pinned = pinnedRaw
-				.filter((r) => matchesActiveTab(r) && !seen.has(r.id))
-				.slice(0, 8);
-			for (const p of pinned) seen.add(p.id);
-			if (pinned.length > 0) {
-				sections.push({ id: 'sec-pinned', title: 'Pinned', items: pinned });
-			}
-
-			const recentRaw = (launcher?.getRecentResults?.() ?? []) as LauncherSearchResult[];
-			const recent = recentRaw
-				.filter(
-					(r) =>
-						matchesActiveTab(r) &&
-						!seen.has(r.id) &&
-						(!controller || controller.isResultAllowedBySettings(r))
-				)
-				.slice(0, 8);
-			for (const r of recent) seen.add(r.id);
-			if (recent.length > 0) {
-				sections.push({ id: 'sec-recent', title: 'Recently Used', items: recent });
-			}
-
-			const favs = ((controller?.getFavoriteItems() ?? []) as LauncherSearchResult[]).filter(
-				(r) => matchesActiveTab(r) && !seen.has(r.id)
+			const pushSection = (id: string, title: string, raw: LauncherSearchResult[], limit?: number) => {
+				const filtered = raw.filter((r) => matchesActiveTab(r) && !seen.has(r.id));
+				const items = limit !== undefined ? filtered.slice(0, limit) : filtered;
+				for (const item of items) seen.add(item.id);
+				if (items.length > 0) sections.push({ id, title, items });
+			};
+			pushSection('sec-pinned', 'Pinned', (launcher?.getPinnedItems?.() ?? []) as LauncherSearchResult[], 8);
+			pushSection(
+				'sec-recent',
+				'Recently Used',
+				((launcher?.getRecentResults?.() ?? []) as LauncherSearchResult[]).filter(
+					(r) => !controller || controller.isResultAllowedBySettings(r)
+				),
+				8
 			);
-			for (const f of favs) seen.add(f.id);
-			if (favs.length > 0) {
-				sections.push({ id: 'sec-favorites', title: 'Favorites', items: favs });
-			}
-			const suggestions = allowed.filter((r) => !seen.has(r.id)).slice(0, 14);
-			if (suggestions.length > 0) {
-				sections.push({ id: 'sec-suggestions', title: 'Suggestions', items: suggestions });
-			}
+			pushSection('sec-favorites', 'Favorites', (controller?.getFavoriteItems() ?? []) as LauncherSearchResult[]);
+			pushSection('sec-suggestions', 'Suggestions', allowed, 14);
 			return sections;
 		}
 
@@ -501,94 +486,36 @@
 		return sections;
 	});
 
-	const keyedRootSections = $derived.by(() => {
-		const seenSec = new Map<string, number>();
-		const seenItem = new Map<string, number>();
-		const out: Array<{
-			key: string;
-			title: string;
-			items: Array<{ key: string; item: LauncherSearchResult; flatIdx: number }>;
-		}> = [];
-		let flatIdx = 0;
-		for (const sec of rootSections) {
-			const secKey = dedupeKey(seenSec, sec.id);
-			const items: Array<{ key: string; item: LauncherSearchResult; flatIdx: number }> = [];
-			for (const item of sec.items) {
-				items.push({
-					key: dedupeKey(seenItem, `${secKey}:${item.id}`),
-					item,
-					flatIdx: flatIdx++
-				});
-			}
-			out.push({ key: secKey, title: sec.title, items });
+	function filterSectionsByQuery<
+		T extends { readonly title?: string; readonly subtitle?: string; readonly keywords?: readonly string[] },
+		S extends { readonly items: readonly T[] }
+	>(sections: readonly S[], filtering: boolean | undefined, q: string): S[] {
+		if (filtering === false || !q) return [...sections];
+		const out: S[] = [];
+		for (const sec of sections) {
+			const matched = sec.items.filter((item) => {
+				const hay = `${item.title ?? ''} ${item.subtitle ?? ''} ${(item.keywords ?? []).join(' ')}`;
+				return fuzzyScore(q, hay) > 0;
+			});
+			if (matched.length > 0) out.push({ ...sec, items: matched });
 		}
 		return out;
-	});
+	}
 
 	const flatRootItems = $derived.by<LauncherSearchResult[]>(() =>
 		rootSections.flatMap((s) => s.items)
 	);
 
 	// Filter IRListView sections locally when `filtering !== false`
-	const filteredListSections = $derived.by<IRListSection[]>(() => {
-		if (!activeView || activeView.type !== 'list') return [];
-		const q = viewSearchText.trim();
-		const shouldFilter = activeView.filtering !== false && q.length > 0;
-		if (!shouldFilter) return [...activeView.sections];
-
-		const out: IRListSection[] = [];
-		for (const sec of activeView.sections) {
-			const matched = sec.items.filter((item) => {
-				const hay = `${item.title} ${item.subtitle ?? ''} ${(item.keywords ?? []).join(' ')}`;
-				return fuzzyScore(q, hay) > 0;
-			});
-			if (matched.length > 0) {
-				out.push({ ...sec, items: matched });
-			}
-		}
-		return out;
-	});
-
-	const keyedListSections = $derived.by(() => {
-		const seenSec = new Map<string, number>();
-		const seenItem = new Map<string, number>();
-		const out: Array<{
-			key: string;
-			title?: string;
-			subtitle?: string;
-			items: Array<{ key: string; item: IRListItem; flatIdx: number }>;
-		}> = [];
-		let flatIdx = 0;
-		for (const sec of filteredListSections) {
-			const secKey = dedupeKey(seenSec, sec.id);
-			const items: Array<{ key: string; item: IRListItem; flatIdx: number }> = [];
-			for (const item of sec.items) {
-				items.push({
-					key: dedupeKey(seenItem, `${secKey}:${item.id}`),
-					item,
-					flatIdx: flatIdx++
-				});
-			}
-			out.push({ key: secKey, title: sec.title, subtitle: sec.subtitle, items });
-		}
-		return out;
-	});
+	const filteredListSections = $derived.by<IRListSection[]>(() =>
+		activeView?.type === 'list'
+			? filterSectionsByQuery(activeView.sections, activeView.filtering, viewSearchText.trim())
+			: []
+	);
 
 	const flatListItems = $derived.by<IRListItem[]>(() =>
 		filteredListSections.flatMap((s) => [...s.items])
 	);
-
-	const flatGridItems = $derived.by<IRGridItem[]>(() => {
-		if (!activeView || activeView.type !== 'grid') return [];
-		const q = viewSearchText.trim();
-		const shouldFilter = activeView.filtering !== false && q.length > 0;
-		const all = activeView.sections.flatMap((s) => [...s.items]);
-		if (!shouldFilter) return all;
-		return all.filter((it) => {
-			const hay = `${it.title ?? ''} ${it.subtitle ?? ''} ${(it.keywords ?? []).join(' ')}`;
-			return fuzzyScore(q, hay) > 0;
-		});
-	});
 
 	const filteredGridView = $derived.by(() => {
 		if (!activeView || activeView.type !== 'grid') return null;
@@ -596,17 +523,13 @@
 		if (activeView.filtering === false || !q) return activeView;
 		return {
 			...activeView,
-			sections: activeView.sections
-				.map((s) => ({
-					...s,
-					items: s.items.filter((it) => {
-						const hay = `${it.title ?? ''} ${it.subtitle ?? ''} ${(it.keywords ?? []).join(' ')}`;
-						return fuzzyScore(q, hay) > 0;
-					})
-				}))
-				.filter((s) => s.items.length > 0)
+			sections: filterSectionsByQuery(activeView.sections, activeView.filtering, q)
 		};
 	});
+
+	const flatGridItems = $derived.by<IRGridItem[]>(() =>
+		filteredGridView ? filteredGridView.sections.flatMap((s) => [...s.items]) : []
+	);
 
 	const selectedListItem = $derived<IRListItem | null>(
 		activeView?.type === 'list' ? (flatListItems[selectedIndex] ?? null) : null
@@ -637,6 +560,60 @@
 			: (selectedRootItem?.detail ?? null)
 	);
 
+	function sendFrameEvent(handlerId: string | undefined, args: unknown[] = []) {
+		const sid = activeFrame?.sessionId;
+		if (handlerId && sid) {
+			controller?.extensionRuntime.sendEvent(sid, handlerId, args);
+		}
+	}
+
+	function dispatchViewSearch(view: IRViewNode | null, val: string) {
+		if (!view || (view.type !== 'list' && view.type !== 'grid')) return;
+		if (view.onSearchTextChange) {
+			view.onSearchTextChange(val);
+		} else {
+			sendFrameEvent(view.onSearchTextChangeHandlerId, [val]);
+		}
+	}
+
+	function popActiveFrame() {
+		if (activeFrame?.source === 'extension' && activeFrame.sessionId) {
+			controller?.extensionRuntime.popSession(activeFrame.sessionId);
+		} else {
+			controller?.popFrame();
+		}
+	}
+
+	function runFrameAction(act: IRAction | undefined) {
+		if (!act || !controller) return;
+		void controller.executeAction(act, { sessionId: activeFrame?.sessionId });
+	}
+
+	function handleTagAction(handlerId?: string, onAction?: () => void) {
+		if (onAction) onAction();
+		else sendFrameEvent(handlerId);
+	}
+
+	function toggleActionPanel() {
+		dropdownOpen = false;
+		actionPanelOpen = !actionPanelOpen;
+	}
+
+	function focusOrSelectSearchEntry(widget = searchWidget) {
+		if (!widget) return;
+		if (
+			initialSelectionEligible &&
+			!activeFrame &&
+			query &&
+			query === (overlayState.initialQuery ?? '')
+		) {
+			widget.grab_focus?.();
+			widget.select_region?.(0, -1);
+		} else {
+			focusSearchWithoutSelecting();
+		}
+	}
+
 	async function runPanelAction(act: IRAction) {
 		if (!controller) return;
 		await controller.executeAction(act, {
@@ -664,78 +641,64 @@
 	}
 
 	const currentActionPanel = $derived.by<IRActionPanel | undefined>(() => {
-		if (activeView?.type === 'list') {
-			return selectedListItem?.actions ?? activeView.actions;
-		}
-		if (activeView?.type === 'grid') {
-			return selectedGridItem?.actions ?? activeView.actions;
-		}
-		if (activeView?.type === 'detail' || activeView?.type === 'form') {
-			return activeView.actions;
-		}
-		if (selectedRootItem) {
-			if (selectedRootItem.actionPanel) return selectedRootItem.actionPanel;
-			const items: IRAction[] = [
-				{
-					kind: 'action',
-					id: 'primary-open',
-					title:
-						selectedRootItem.category === 'app'
-							? 'Open Application'
-							: selectedRootItem.category === 'extension'
-								? 'Open Command'
-								: 'Open',
-					icon: 'Play',
-					onAction: () => {
-						void activateRootItem(selectedRootItem);
-					}
-				}
-			];
-			if (selectedRootItem.actions) {
-				for (const da of selectedRootItem.actions) {
-					items.push({
-						kind: 'action',
-						id: `desktop-${da.id}`,
-						title: da.label,
-						icon: 'ArrowRight',
-						onAction: () => {
-							closeLauncher();
-							void da.activate();
-						}
-					});
-				}
-			}
-			if (selectedRootItem.copyValue || selectedRootItem.title) {
-				items.push({
-					kind: 'action',
-					id: 'copy-title',
-					title: selectedRootItem.copyValue ? 'Copy Value' : 'Copy Title',
-					icon: 'CopyClipboard',
-					shortcut: { modifiers: ['ctrl'], key: 'c' },
-					onAction: () => {
-						clipboard.writeText(selectedRootItem.copyValue ?? selectedRootItem.title);
+		if (activeView?.type === 'list') return selectedListItem?.actions ?? activeView.actions;
+		if (activeView?.type === 'grid') return selectedGridItem?.actions ?? activeView.actions;
+		if (activeView?.type === 'detail' || activeView?.type === 'form') return activeView.actions;
+		if (!selectedRootItem) return undefined;
+		if (selectedRootItem.actionPanel) return selectedRootItem.actionPanel;
+		const root = selectedRootItem;
+		const act = (
+			id: string,
+			title: string,
+			icon: string,
+			onAction: () => void,
+			shortcut?: IRAction['shortcut']
+		): IRAction => ({ kind: 'action', id, title, icon, ...(shortcut ? { shortcut } : {}), onAction });
+		const items: IRAction[] = [
+			act(
+				'primary-open',
+				root.category === 'app' ? 'Open Application' : root.category === 'extension' ? 'Open Command' : 'Open',
+				'Play',
+				() => void activateRootItem(root)
+			),
+			...(root.actions ?? []).map((da) =>
+				act(`desktop-${da.id}`, da.label, 'ArrowRight', () => {
+					closeLauncher();
+					void da.activate();
+				})
+			)
+		];
+		if (root.copyValue || root.title) {
+			items.push(
+				act(
+					'copy-title',
+					root.copyValue ? 'Copy Value' : 'Copy Title',
+					'CopyClipboard',
+					() => {
+						clipboard.writeText(root.copyValue ?? root.title);
 						controller?.showHud('Copied to Clipboard');
-					}
-				});
-			}
-			if (launcher?.togglePin) {
-				const pinned = launcher.isPinned?.(selectedRootItem.id) ?? false;
-				items.push({
-					kind: 'action',
-					id: 'toggle-pin',
-					title: pinned ? 'Unpin Result' : 'Pin Result',
-					icon: pinned ? 'PinOff' : 'Pin',
-					shortcut: { modifiers: ['ctrl', 'shift'], key: 'p' },
-					onAction: () => {
-						launcher?.togglePin?.(selectedRootItem.id);
+					},
+					{ modifiers: ['ctrl'], key: 'c' }
+				)
+			);
+		}
+		if (launcher?.togglePin) {
+			const pinned = launcher.isPinned?.(root.id) ?? false;
+			items.push(
+				act(
+					'toggle-pin',
+					pinned ? 'Unpin Result' : 'Pin Result',
+					pinned ? 'PinOff' : 'Pin',
+					() => {
+						launcher?.togglePin?.(root.id);
 						pinRev += 1;
 						controller?.showHud(pinned ? 'Unpinned Result' : 'Pinned Result');
-					}
-				});
-			}
-			return { title: selectedRootItem.title, items };
+					},
+					{ modifiers: ['ctrl', 'shift'], key: 'p' }
+				)
+			);
 		}
-		return undefined;
+		return { title: root.title, items };
 	});
 
 	const flatActions = $derived(flattenActionPanel(currentActionPanel));
@@ -758,6 +721,16 @@
 		}
 		return out;
 	});
+
+	const activeDropdownValue = $derived(
+		dropdownValue ||
+			searchBarAccessory?.value ||
+			searchBarAccessory?.defaultValue ||
+			flatDropdownOptions[0]?.value
+	);
+	const activeDropdownOption = $derived(
+		flatDropdownOptions.find((o) => o.value === activeDropdownValue) ?? flatDropdownOptions[0]
+	);
 
 	$effect(() => {
 		const unsub = subscribeLauncherState((next) => {
@@ -826,35 +799,25 @@
 							}
 							startRevealFrameCancel = null;
 							startBarRevealed = true;
-							clearStartChoreoTimer();
-							startScrimTimer = setTimeout(() => {
-								startScrimTimer = null;
+							clearStartChoreo();
+							setTimer('scrim', scaleDuration(240), () => {
 								if (isOpen && isStartMenu) startScrimReady = true;
-							}, scaleDuration(240));
+							});
 							if (!isCompacted) {
-								startChoreoTimer = setTimeout(() => {
-									startChoreoTimer = null;
+								setTimer('choreo', scaleDuration(110), () => {
 									if (isOpen && !isCompacted) {
 										startBodyMounted = true;
 										queueMicrotask(() => {
 											if (isOpen && !isCompacted) startBodyRevealed = true;
 										});
 									}
-								}, scaleDuration(110));
+								});
 							}
 							return false;
 						});
 					}
 				}
-				searchWidget?.grab_focus?.();
-				if (
-					initialSelectionEligible &&
-					!activeFrame &&
-					query &&
-					query === (overlayState.initialQuery ?? '')
-				) {
-					searchWidget?.select_region?.(0, -1);
-				}
+				focusOrSelectSearchEntry();
 				if (dialogWidget) {
 					scheduleIdle(() => {
 						if (isOpen && dialogWidget) announce(dialogWidget, 'Launcher opened', 'medium');
@@ -862,14 +825,9 @@
 				}
 			},
 			onHidden: () => {
-				clearStartChoreoTimer();
-				clearStartScrimTimer();
-				clearDeferredRefreshTimer();
+				clearAllTimers();
 				resolvedCtx?.emit('launcher:surface', { visible: false });
-				startBarRevealed = false;
-				startBodyRevealed = false;
-				startBodyMounted = false;
-				startScrimReady = false;
+				resetStartMenuState();
 				closingFromExpanded = false;
 				results = [];
 				expandedFromCompact = false;
@@ -894,15 +852,13 @@
 		untrack(() => {
 			if (open) {
 				tabMemory.clear();
-				clearDeferredRefreshTimer();
-				deferredRefreshTimer = setTimeout(() => {
-					deferredRefreshTimer = null;
+				setTimer('refresh', isStartMenu ? scaleDuration(260) : scaleDuration(200), () => {
 					if (isOpen) {
 						scheduleIdle(() => {
 							if (isOpen) controller?.refreshAll();
 						});
 					}
-				}, isStartMenu ? scaleDuration(260) : scaleDuration(200));
+				});
 				const initialQuery = overlayState.initialQuery ?? '';
 				query = initialQuery;
 				viewSearchText = '';
@@ -916,39 +872,19 @@
 				pendingArgsItem = null;
 				pendingArgs = {};
 				syncSearchEntry(initialQuery);
-				clearStartChoreoTimer();
+				clearStartChoreo();
 				closingFromExpanded = false;
-				if (isStartMenu && !windowVisible) {
-					startBarRevealed = false;
-					startBodyRevealed = false;
-					startBodyMounted = false;
-					startScrimReady = false;
-				}
+				if (isStartMenu && !windowVisible) resetStartMenuState();
 				modalTransition.syncOpen(true);
 				// Focus search entry immediately so keystrokes typed during the entrance glide are never lost
 				queueMicrotask(() => {
 					syncSearchEntry(query);
-					searchWidget?.grab_focus?.();
-					if (
-						initialSelectionEligible &&
-						!activeFrame &&
-						query &&
-						query === (overlayState.initialQuery ?? '')
-					) {
-						searchWidget?.select_region?.(0, -1);
-					}
+					focusOrSelectSearchEntry();
 				});
 			} else {
 				queryGen++;
 				initialSelectionEligible = false;
-				if (rootSearchTimer) {
-					clearTimeout(rootSearchTimer);
-					rootSearchTimer = null;
-				}
-				if (throttleTimer) {
-					clearTimeout(throttleTimer);
-					throttleTimer = null;
-				}
+				clearAllTimers();
 				actionPanelOpen = false;
 				dropdownOpen = false;
 				pendingArgsItem = null;
@@ -957,20 +893,16 @@
 					results = [];
 					expandedFromCompact = false;
 				}
-				clearStartChoreoTimer();
-				clearStartScrimTimer();
-				clearDeferredRefreshTimer();
 				startScrimReady = false;
 				if (isStartMenu && windowVisible) {
 					const wasExpanded = startBodyMounted || startBodyRevealed || !isCompacted;
 					closingFromExpanded = wasExpanded;
 					if (wasExpanded) {
 						startBodyRevealed = false;
-						startChoreoTimer = setTimeout(() => {
-							startChoreoTimer = null;
+						setTimer('choreo', scaleDuration(105), () => {
 							startBodyMounted = false;
 							startBarRevealed = false;
-						}, scaleDuration(105));
+						});
 					} else {
 						startBodyMounted = false;
 						startBarRevealed = false;
@@ -983,17 +915,7 @@
 
 	$effect(() => {
 		return () => {
-			if (rootSearchTimer) {
-				clearTimeout(rootSearchTimer);
-				rootSearchTimer = null;
-			}
-			if (throttleTimer) {
-				clearTimeout(throttleTimer);
-				throttleTimer = null;
-			}
-			clearStartChoreoTimer();
-			clearStartScrimTimer();
-			clearDeferredRefreshTimer();
+			clearAllTimers();
 			resolvedCtx?.emit('launcher:surface', { visible: false });
 			modalTransition.dispose();
 		};
@@ -1038,10 +960,7 @@
 		if (frameId === lastFrameId) return;
 		lastFrameId = frameId;
 		untrack(() => {
-			if (throttleTimer) {
-				clearTimeout(throttleTimer);
-				throttleTimer = null;
-			}
+			clearTimer('throttle');
 			selectionSource = 'keyboard';
 			selectedIndex = 0;
 			lastNonEmptyInputAt = Date.now();
@@ -1111,12 +1030,7 @@
 			};
 		}
 		scheduleRootSearch(currentQuery, tab);
-		return () => {
-			if (rootSearchTimer) {
-				clearTimeout(rootSearchTimer);
-				rootSearchTimer = null;
-			}
-		};
+		return () => clearTimer('rootSearch');
 	});
 
 	// Re-query root results immediately when the extension catalog changes while launcher is open
@@ -1172,30 +1086,18 @@
 	// Notify extension host of selection changes ONLY when the selected item ID actually changes
 	// and is non-null (matching @vicinae/api contract: do not fire when transitioning to no selection).
 	$effect(() => {
+		if (!activeView || (activeView.type !== 'list' && activeView.type !== 'grid')) return;
 		const sid = activeFrame?.sessionId;
-		if (!activeView) return;
-		let handlerId: string | undefined;
-		let localCb: ((id: string | null) => void) | undefined;
-		let itemId: string | null = null;
-		if (activeView.type === 'list') {
-			handlerId = activeView.onSelectionChangeHandlerId;
-			localCb = activeView.onSelectionChange;
-			itemId = selectedListItem?.id ?? null;
-		} else if (activeView.type === 'grid') {
-			handlerId = activeView.onSelectionChangeHandlerId;
-			localCb = activeView.onSelectionChange;
-			itemId = selectedGridItem?.id ?? null;
-		}
-		if ((!handlerId || !sid) && !localCb) return;
-		if (itemId === null) return;
+		const handlerId = activeView.onSelectionChangeHandlerId;
+		const localCb = activeView.onSelectionChange;
+		const itemId = (activeView.type === 'list' ? selectedListItem?.id : selectedGridItem?.id) ?? null;
+		if (((!handlerId || !sid) && !localCb) || itemId === null) return;
 		const key = `${sid ?? 'local'}:${itemId}`;
 		if (key === lastNotifiedSelectionKey) return;
 		lastNotifiedSelectionKey = key;
 		untrack(() => {
 			if (localCb) localCb(itemId);
-			else if (sid && handlerId) {
-				controller?.extensionRuntime.sendEvent(sid, handlerId, [itemId]);
-			}
+			else sendFrameEvent(handlerId, [itemId]);
 		});
 	});
 
@@ -1404,28 +1306,11 @@
 		pointerHoverAllowed = false;
 		selectedIndex = 0;
 		if (activeView && (activeView.type === 'list' || activeView.type === 'grid')) {
-			const dispatchSearch = () => {
-				if (activeView.onSearchTextChange) {
-					activeView.onSearchTextChange(val);
-				} else if (activeFrame.sessionId && activeView.onSearchTextChangeHandlerId) {
-					controller?.extensionRuntime.sendEvent(
-						activeFrame.sessionId,
-						activeView.onSearchTextChangeHandlerId,
-						[val]
-					);
-				}
-			};
-			if (throttleTimer) {
-				clearTimeout(throttleTimer);
-				throttleTimer = null;
-			}
 			if (activeView.throttle) {
-				throttleTimer = setTimeout(() => {
-					throttleTimer = null;
-					dispatchSearch();
-				}, 180);
+				setTimer('throttle', 180, () => dispatchViewSearch(activeView, val));
 			} else {
-				dispatchSearch();
+				clearTimer('throttle');
+				dispatchViewSearch(activeView, val);
 			}
 		}
 	}
@@ -1453,6 +1338,25 @@
 		return key === 'Enter' || key === 'Return' || key === 'KP_Enter';
 	}
 
+	const SHORTCUT_KEY_ALIASES: Record<string, readonly string[]> = {
+		space: [' ', 'space', 'Space'],
+		' ': [' ', 'space', 'Space'],
+		deleteforward: ['Delete', 'KP_Delete'],
+		delete: ['Delete', 'KP_Delete'],
+		arrowup: ['ArrowUp'],
+		up: ['ArrowUp'],
+		arrowdown: ['ArrowDown'],
+		down: ['ArrowDown'],
+		arrowleft: ['ArrowLeft'],
+		left: ['ArrowLeft'],
+		arrowright: ['ArrowRight'],
+		right: ['ArrowRight'],
+		period: ['.', '>', 'period', 'greater'],
+		'.': ['.', '>', 'period', 'greater'],
+		comma: [',', '<', 'comma', 'less'],
+		',': [',', '<', 'comma', 'less']
+	};
+
 	function matchActionShortcut(action: IRAction | IRActionSubmenu, e: LauncherKeyEvent): boolean {
 		const sc = action.shortcut;
 		if (!sc || !sc.key) return false;
@@ -1471,44 +1375,23 @@
 		) {
 			return false;
 		}
-		const key = e.key;
 		const target = sc.key.toLowerCase();
 		const shiftOnlyAllowed =
 			wantShift &&
 			(target === 'return' || target === 'enter' || target === 'tab' || target.startsWith('arrow'));
 		if (!wantCtrl && !wantAlt && !wantSuper && !shiftOnlyAllowed) return false;
-		if (target === 'return' || target === 'enter') {
-			return isEnterKey(key);
-		}
-		if (target === 'space' || target === ' ') {
-			return key === ' ' || key === 'space' || key === 'Space';
-		}
-		if (target === 'deleteforward' || target === 'delete') {
-			return key === 'Delete' || key === 'KP_Delete';
-		}
-		if (target === 'arrowup' || target === 'up') return key === 'ArrowUp';
-		if (target === 'arrowdown' || target === 'down') return key === 'ArrowDown';
-		if (target === 'arrowleft' || target === 'left') return key === 'ArrowLeft';
-		if (target === 'arrowright' || target === 'right') return key === 'ArrowRight';
-		if (target === 'period' || target === '.') {
-			return key === '.' || key === '>' || key === 'period' || key === 'greater';
-		}
-		if (target === 'comma' || target === ',') {
-			return key === ',' || key === '<' || key === 'comma' || key === 'less';
-		}
-		return key.toLowerCase() === target;
+		if (target === 'return' || target === 'enter') return isEnterKey(e.key);
+		const aliases = SHORTCUT_KEY_ALIASES[target];
+		if (aliases) return aliases.includes(e.key);
+		return e.key.toLowerCase() === target;
 	}
 
 	function handleDropdownSelect(val: string) {
 		dropdownValue = val;
 		if (searchBarAccessory?.onChange) {
 			searchBarAccessory.onChange(val);
-		} else if (searchBarAccessory?.handlerId && activeFrame?.sessionId) {
-			controller?.extensionRuntime.sendEvent(
-				activeFrame.sessionId,
-				searchBarAccessory.handlerId,
-				[val]
-			);
+		} else {
+			sendFrameEvent(searchBarAccessory?.handlerId, [val]);
 		}
 	}
 
@@ -1535,125 +1418,75 @@
 		moveSelection(targetIdx - selectedIndex);
 	}
 
+	function consumeKey(e: LauncherKeyEvent): true {
+		e.preventDefault();
+		return true;
+	}
+
 	function handleKeyDownCapture(e: LauncherKeyEvent) {
 		if (!isOpen) return false;
 
 		if (activeAlert) {
 			if (e.key === 'Escape') {
 				controller?.resolveAlert(false);
-				e.preventDefault();
-				return true;
+				return consumeKey(e);
 			}
 			if (isEnterKey(e.key)) {
 				controller?.resolveAlert(true);
-				e.preventDefault();
-				return true;
+				return consumeKey(e);
 			}
-			if (e.key === 'Tab') {
-				return false;
-			}
-			e.preventDefault();
-			return true;
+			return e.key === 'Tab' ? false : consumeKey(e);
 		}
 
-		if (actionPanelOpen) {
-			return Boolean(actionPopoverRef?.handleExternalKey?.(e));
-		}
+		if (actionPanelOpen) return Boolean(actionPopoverRef?.handleExternalKey?.(e));
 
 		const isCtrl = e.ctrlKey;
 		const lowerKey = e.key.toLowerCase();
+		const isNext = e.key === 'ArrowDown' || (isCtrl && lowerKey === 'n');
+		const isPrev = e.key === 'ArrowUp' || (isCtrl && lowerKey === 'p');
 
 		if (dropdownOpen && searchBarAccessory && flatDropdownOptions.length > 0) {
 			const ddLen = flatDropdownOptions.length;
 			if (e.key === 'Escape' || e.key === 'Tab' || e.key === 'Backspace') {
-				dropdownOpen = false;
-				queueMicrotask(() => focusSearchWithoutSelecting());
-				e.preventDefault();
-				return true;
+				closeDropdown();
+				return consumeKey(e);
 			}
-			if (e.key === 'ArrowDown' || (isCtrl && lowerKey === 'n')) {
-				dropdownIndex = (dropdownIndex + 1) % ddLen;
-				e.preventDefault();
-				return true;
-			}
-			if (e.key === 'ArrowUp' || (isCtrl && lowerKey === 'p')) {
-				dropdownIndex = (dropdownIndex - 1 + ddLen) % ddLen;
-				e.preventDefault();
-				return true;
+			if (isNext || isPrev) {
+				dropdownIndex = (dropdownIndex + (isNext ? 1 : -1) + ddLen) % ddLen;
+				return consumeKey(e);
 			}
 			if (isEnterKey(e.key)) {
 				const opt = flatDropdownOptions[dropdownIndex];
 				if (opt) handleDropdownSelect(opt.value);
-				dropdownOpen = false;
-				queueMicrotask(() => focusSearchWithoutSelecting());
-				e.preventDefault();
-				return true;
+				closeDropdown();
+				return consumeKey(e);
 			}
 		}
 
-		if (
-			initialSelectionEligible &&
-			(e.key === 'ArrowLeft' ||
-				e.key === 'ArrowRight' ||
-				e.key === 'Home' ||
-				e.key === 'End')
-		) {
+		if (initialSelectionEligible && (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'Home' || e.key === 'End')) {
 			initialSelectionEligible = false;
 		}
 
 		if (e.key === 'Escape') {
-			if (dropdownOpen) {
-				dropdownOpen = false;
-				queueMicrotask(() => focusSearchWithoutSelecting());
-				e.preventDefault();
-				return true;
-			}
-			if (pendingArgsItem) {
-				pendingArgsItem = null;
-				e.preventDefault();
-				return true;
-			}
-			if (activeFrame) {
-				if (escapeBehavior === 'close_window') {
-					closeLauncher();
-				} else if (activeFrame.source === 'extension' && activeFrame.sessionId) {
-					controller?.extensionRuntime.popSession(activeFrame.sessionId);
-				} else {
-					controller?.popFrame();
-				}
-				e.preventDefault();
-				return true;
-			}
-			closeLauncher();
-			e.preventDefault();
-			return true;
+			if (dropdownOpen) closeDropdown();
+			else if (pendingArgsItem) pendingArgsItem = null;
+			else if (activeFrame && escapeBehavior !== 'close_window') popActiveFrame();
+			else closeLauncher();
+			return consumeKey(e);
 		}
 
-		if (
-			isCtrl &&
-			!e.altKey &&
-			!e.shiftKey &&
-			!activeFrame &&
-			/^[1-5]$/.test(e.key)
-		) {
+		if (isCtrl && !e.altKey && !e.shiftKey && !activeFrame && /^[1-5]$/.test(e.key)) {
 			const tab = LAUNCHER_TABS[Number(e.key) - 1];
 			if (tab) {
 				switchLauncherTab(tab.id);
-				e.preventDefault();
-				return true;
+				return consumeKey(e);
 			}
 		}
 
 		if (isCtrl && lowerKey === 'k') {
-			if (isCompacted) {
-				expandedFromCompact = true;
-			}
-			if (currentActionPanel && flatActions.length > 0) {
-				dropdownOpen = false;
-				actionPanelOpen = !actionPanelOpen;
-			}
-			e.preventDefault();
-			return true;
+			if (isCompacted) expandedFromCompact = true;
+			if (currentActionPanel && flatActions.length > 0) toggleActionPanel();
+			return consumeKey(e);
 		}
 
 		if (
@@ -1668,88 +1501,49 @@
 		) {
 			if (isCompacted) {
 				expandedFromCompact = true;
-				e.preventDefault();
-				return true;
+				return consumeKey(e);
 			}
 			if (currentActionPanel && flatActions.length > 0) {
 				dropdownOpen = false;
 				actionPanelOpen = true;
-				e.preventDefault();
-				return true;
+				return consumeKey(e);
 			}
 		}
 
-		if (
-			!dropdownOpen &&
-			!pendingArgsItem &&
-			activeView?.type !== 'form' &&
-			activeView?.type !== 'detail'
-		) {
+		if (!dropdownOpen && !pendingArgsItem && activeView?.type !== 'form' && activeView?.type !== 'detail') {
 			// Pressing Down in compact mode expands root search (Favorites + Suggestions)
-			if (isCompacted && (e.key === 'ArrowDown' || (isCtrl && lowerKey === 'n'))) {
+			if (isCompacted && isNext) {
 				expandedFromCompact = true;
-				e.preventDefault();
-				return true;
+				return consumeKey(e);
 			}
 
 			if (activeView?.type === 'grid') {
 				if (e.key === 'Tab') {
 					moveSelection(e.shiftKey ? -1 : 1);
-					e.preventDefault();
-					return true;
+					return consumeKey(e);
 				}
-				// Only hijack Left/Right for grid selection when the search bar is empty or Alt is held,
-				// so editing your query (e.g. "!yt ...") keeps normal text cursor movement.
-				if (e.key === 'ArrowRight' && (viewSearchText.length === 0 || e.altKey)) {
-					moveSelection(1);
-					e.preventDefault();
-					return true;
+				// Only hijack Left/Right for grid selection when the search bar is empty or Alt is held
+				if ((e.key === 'ArrowRight' || e.key === 'ArrowLeft') && (viewSearchText.length === 0 || e.altKey)) {
+					moveSelection(e.key === 'ArrowRight' ? 1 : -1);
+					return consumeKey(e);
 				}
-				if (e.key === 'ArrowLeft' && (viewSearchText.length === 0 || e.altKey)) {
-					moveSelection(-1);
-					e.preventDefault();
-					return true;
-				}
-				if (e.key === 'ArrowDown' || (isCtrl && lowerKey === 'n')) {
-					moveGridVertical(1);
-					e.preventDefault();
-					return true;
-				}
-				if (e.key === 'ArrowUp' || (isCtrl && lowerKey === 'p')) {
-					moveGridVertical(-1);
-					e.preventDefault();
-					return true;
+				if (isNext || isPrev) {
+					moveGridVertical(isNext ? 1 : -1);
+					return consumeKey(e);
 				}
 			} else {
-				if (e.key === 'ArrowDown' || (isCtrl && lowerKey === 'n')) {
-					moveSelection(1);
-					e.preventDefault();
-					return true;
+				if (isNext || isPrev) {
+					moveSelection(isNext ? 1 : -1);
+					return consumeKey(e);
 				}
-				if (e.key === 'ArrowUp' || (isCtrl && lowerKey === 'p')) {
-					moveSelection(-1);
-					e.preventDefault();
-					return true;
+				if (e.key === 'PageDown' || e.key === 'PageUp') {
+					moveSelection(e.key === 'PageDown' ? 6 : -6);
+					return consumeKey(e);
 				}
-				if (e.key === 'PageDown') {
-					moveSelection(6);
-					e.preventDefault();
-					return true;
-				}
-				if (e.key === 'PageUp') {
-					moveSelection(-6);
-					e.preventDefault();
-					return true;
-				}
-				if (e.key === 'Home' && (isCtrl || (activeFrame ? viewSearchText : query).length === 0)) {
-					moveSelection(-selectedIndex);
-					e.preventDefault();
-					return true;
-				}
-				if (e.key === 'End' && (isCtrl || (activeFrame ? viewSearchText : query).length === 0)) {
-					moveSelection(getItemCount() - 1 - selectedIndex);
-					e.preventDefault();
-					return true;
+				const curSearchLen = (activeFrame ? viewSearchText : query).length;
+				if ((e.key === 'Home' || e.key === 'End') && (isCtrl || curSearchLen === 0)) {
+					moveSelection(e.key === 'Home' ? -selectedIndex : getItemCount() - 1 - selectedIndex);
+					return consumeKey(e);
 				}
 			}
 		}
@@ -1760,8 +1554,6 @@
 	function handleKeyDown(e: LauncherKeyEvent) {
 		if (!isOpen || activeAlert || actionPanelOpen) return false;
 
-		const isCtrl = e.ctrlKey;
-
 		// Backspace on empty search inside a pushed view pops back (Vicinae behavior),
 		// with a 300ms grace period after clearing text so holding Backspace doesn't eject you.
 		if (
@@ -1771,13 +1563,8 @@
 			Date.now() - lastNonEmptyInputAt > 300 &&
 			activeView?.type !== 'form'
 		) {
-			if (activeFrame.source === 'extension' && activeFrame.sessionId) {
-				controller?.extensionRuntime.popSession(activeFrame.sessionId);
-			} else {
-				controller?.popFrame();
-			}
-			e.preventDefault();
-			return true;
+			popActiveFrame();
+			return consumeKey(e);
 		}
 
 		// Match custom IRAction / IRActionSubmenu shortcut bindings directly (including nested submenu actions)
@@ -1791,29 +1578,25 @@
 						actionPopoverRef?.openSubmenuById?.(entry.id);
 						actionPanelOpen = true;
 					}
-					e.preventDefault();
-					return true;
+					return consumeKey(e);
 				}
 			}
 		}
 
-		if (isCtrl && isEnterKey(e.key)) {
+		if (e.ctrlKey && isEnterKey(e.key)) {
 			if (activeView?.type === 'form') {
 				void triggerPrimaryAction();
-				e.preventDefault();
-				return true;
+				return consumeKey(e);
 			}
 			if (flatActions[1] && controller) {
 				void runPanelAction(flatActions[1]);
-				e.preventDefault();
-				return true;
+				return consumeKey(e);
 			}
 		}
 
 		if (isEnterKey(e.key) && activeView?.type !== 'form') {
 			void triggerPrimaryAction();
-			e.preventDefault();
-			return true;
+			return consumeKey(e);
 		}
 
 		return false;
@@ -1833,37 +1616,142 @@
 
 	const isViewLoading = $derived(!activeFrame ? loading : Boolean(activeView?.isLoading));
 
-	function categoryAccessoryLabel(cat: string): string {
-		switch (cat) {
-			case 'app':
-				return 'Application';
-			case 'extension':
-				return 'Extension';
-			case 'clipboard':
-				return 'Clipboard';
-			case 'window':
-				return 'Window';
-			case 'calc':
-				return 'Calculator';
-			case 'emoji':
-				return 'Emoji';
-			case 'action':
-				return 'System';
-			case 'file':
-				return 'File';
-			case 'krunner':
-				return 'KRunner';
-			case 'script':
-				return 'Script';
-			case 'rofi':
-				return 'Rofi';
-			case 'web':
-				return 'Web';
-			default:
-				return cat;
-		}
+	const CATEGORY_ACCESSORY_LABELS: Record<string, string> = {
+		app: 'Application', extension: 'Extension', clipboard: 'Clipboard', window: 'Window',
+		calc: 'Calculator', emoji: 'Emoji', action: 'System', file: 'File',
+		krunner: 'KRunner', script: 'Script', rofi: 'Rofi', web: 'Web'
+	};
+	const dialogHalign = $derived(isStartMenu ? 'start' : 'center');
+	const dialogValign = $derived(screenPosition === 'center' ? 'center' : isStartMenu ? 'end' : 'start');
+	const dialogMarginTop = $derived(screenPosition === 'center' || isStartMenu ? 0 : isTablet ? 40 : 120);
+	const rootListWidth = $derived(Math.min(330, Math.round(activeDialogWidth * 0.43)));
+
+	interface UnifiedListRow {
+		readonly key: string;
+		readonly flatIdx: number;
+		readonly title: string;
+		readonly subtitle?: string;
+		readonly subtitleColor?: string;
+		readonly icon?: IRIcon;
+		readonly showIconSlot: boolean;
+		readonly iconSlotSize: number;
+		readonly iconSize: number;
+		readonly iconFallback?: string;
+		readonly accessories?: ReadonlyArray<IRListAccessory>;
+		readonly fallbackAccessory?: string;
+		readonly onActivate: () => void;
 	}
+
+	interface UnifiedListModel {
+		readonly isRoot: boolean;
+		readonly sections: ReadonlyArray<{
+			readonly key: string;
+			readonly title?: string;
+			readonly subtitle?: string;
+			readonly items: readonly UnifiedListRow[];
+		}>;
+		readonly itemCount: number;
+		readonly isLoading: boolean;
+		readonly loadingLabel: string;
+		readonly splitActive: boolean;
+		readonly renderDetail: boolean;
+		readonly listWidth: number;
+		readonly assetDir?: string;
+		readonly detail?: IRListItemDetail | null;
+	}
+
+	const activeList = $derived.by<UnifiedListModel | null>(() => {
+		const isRoot = !activeFrame;
+		if (!isRoot && activeView?.type !== 'list') return null;
+
+		const seenSec = new Map<string, number>();
+		const seenItem = new Map<string, number>();
+		let flatIdx = 0;
+
+		if (isRoot) {
+			const sections = rootSections.map((sec) => {
+				const secKey = dedupeKey(seenSec, sec.id);
+				return {
+					key: `rsec-${secKey}`,
+					title: sec.title,
+					items: sec.items.map((item): UnifiedListRow => ({
+						key: `root-${secKey}-${dedupeKey(seenItem, `${secKey}:${item.id}`)}`,
+						flatIdx: flatIdx++,
+						title: item.title,
+						subtitle: item.subtitle,
+						icon: item.irIcon ?? item.icon,
+						showIconSlot: true,
+						iconSlotSize: 24,
+						iconSize: 22,
+						iconFallback: 'apps',
+						accessories: item.accessories,
+						fallbackAccessory: CATEGORY_ACCESSORY_LABELS[item.category] ?? item.category,
+						onActivate: () => void activateRootItem(item)
+					}))
+				};
+			});
+			return {
+				isRoot: true,
+				sections,
+				itemCount: flatRootItems.length,
+				isLoading: loading,
+				loadingLabel: 'Searching…',
+				splitActive: showRootDetail,
+				renderDetail: Boolean(showRootDetail && activeRootDetail),
+				listWidth: rootListWidth,
+				detail: activeRootDetail
+			};
+		}
+
+		const listView = activeView!;
+		const sections = filteredListSections.map((sec) => {
+			const secKey = dedupeKey(seenSec, sec.id);
+			return {
+				key: `ls-${secKey}`,
+				title: sec.title,
+				subtitle: sec.subtitle,
+				items: sec.items.map((item): UnifiedListRow => ({
+					key: `li-${dedupeKey(seenItem, `${secKey}:${item.id}`)}`,
+					flatIdx: flatIdx++,
+					title: item.title,
+					subtitle: item.subtitle,
+					subtitleColor: item.subtitleColor,
+					icon: item.icon,
+					showIconSlot: Boolean(item.icon),
+					iconSlotSize: 22,
+					iconSize: 20,
+					accessories: item.accessories,
+					onActivate: () => runFrameAction(flattenActionPanel(item.actions ?? listView.actions)[0])
+				}))
+			};
+		});
+		return {
+			isRoot: false,
+			sections,
+			itemCount: flatListItems.length,
+			isLoading: Boolean(listView.isLoading),
+			loadingLabel: 'Loading…',
+			splitActive: Boolean(listView.isShowingDetail),
+			renderDetail: Boolean(listView.isShowingDetail),
+			listWidth: 300,
+			assetDir: activeAssetDir,
+			detail: selectedListItem?.detail ?? null
+		};
+	});
 </script>
+
+{#snippet scrimButton()}
+	<button
+		class="lnch-scrim"
+		hexpand={true}
+		vexpand={true}
+		focusable={false}
+		aria-label="Dismiss launcher"
+		onclick={() => closeLauncher()}
+	>
+		<box hexpand={true} vexpand={true} />
+	</button>
+{/snippet}
 
 {#if windowVisible}
 {#if isStartMenu && startScrimReady}
@@ -1878,16 +1766,7 @@
 	visible={true}
 	title="Launcher Scrim"
 >
-	<button
-		class="lnch-scrim"
-		hexpand={true}
-		vexpand={true}
-		focusable={false}
-		aria-label="Dismiss launcher"
-		onclick={() => closeLauncher()}
-	>
-		<box hexpand={true} vexpand={true} />
-	</button>
+	{@render scrimButton()}
 </window>
 {/if}
 <window
@@ -1913,24 +1792,15 @@
 				height-request={startBodyMounted ? expandedHeight : startBtnSize}
 			/>
 		{:else}
-			<button
-				class="lnch-scrim"
-				hexpand={true}
-				vexpand={true}
-				focusable={false}
-				aria-label="Dismiss launcher"
-				onclick={() => closeLauncher()}
-			>
-				<box hexpand={true} vexpand={true} />
-			</button>
+			{@render scrimButton()}
 		{/if}
 
 		<fixed
 			type="overlay"
 			overflow="visible"
-			halign={isStartMenu ? 'start' : 'center'}
-			valign={screenPosition === 'center' ? 'center' : isStartMenu ? 'end' : 'start'}
-			margin-top={screenPosition === 'center' || isStartMenu ? 0 : isTablet ? 40 : 120}
+			halign={dialogHalign}
+			valign={dialogValign}
+			margin-top={dialogMarginTop}
 			margin-start={0}
 			margin-bottom={0}
 			{@attach modalTransition.attachStage}
@@ -1962,13 +1832,7 @@
 					halign="center"
 					width-request={28}
 					height-request={28}
-					onclick={() => {
-						if (activeFrame?.source === 'extension' && activeFrame.sessionId) {
-							controller?.extensionRuntime.popSession(activeFrame.sessionId);
-						} else {
-							controller?.popFrame();
-						}
-					}}
+					onclick={popActiveFrame}
 				>
 					<MatIcon name="arrow_back" size={18} />
 				</button>
@@ -1983,18 +1847,7 @@
 						{@attach setup((w) => {
 							searchWidget = w;
 							syncSearchEntry(activeFrame ? viewSearchText : query);
-							if (
-								initialSelectionEligible &&
-								!activeFrame &&
-								isOpen &&
-								query &&
-								query === (overlayState.initialQuery ?? '')
-							) {
-								w.grab_focus?.();
-								w.select_region?.(0, -1);
-							} else if (isOpen) {
-								focusSearchWithoutSelecting();
-							}
+							if (isOpen) focusOrSelectSearchEntry(w);
 							return () => {
 								searchWidget = null;
 							};
@@ -2015,18 +1868,11 @@
 				{/if}
 
 				{#if searchBarAccessory && flatDropdownOptions.length > 0}
-					{@const activeDdVal =
-						dropdownValue ||
-						searchBarAccessory.value ||
-						searchBarAccessory.defaultValue ||
-						flatDropdownOptions[0]?.value}
-					{@const activeDdOpt =
-						flatDropdownOptions.find((o) => o.value === activeDdVal) ?? flatDropdownOptions[0]}
 					<button
 						class="lnch-dd-trigger"
 						class:active={dropdownOpen}
 						tooltip={searchBarAccessory.tooltip}
-						aria-label={searchBarAccessory.tooltip ?? activeDdOpt?.title ?? 'Filter'}
+						aria-label={searchBarAccessory.tooltip ?? activeDropdownOption?.title ?? 'Filter'}
 						aria-expanded={dropdownOpen}
 						valign="center"
 						height-request={28}
@@ -2034,17 +1880,17 @@
 							actionPanelOpen = false;
 							const nextOpen = !dropdownOpen;
 							if (nextOpen) {
-								const curIdx = flatDropdownOptions.findIndex((o) => o.value === activeDdVal);
+								const curIdx = flatDropdownOptions.findIndex((o) => o.value === activeDropdownValue);
 								dropdownIndex = curIdx >= 0 ? curIdx : 0;
 							}
 							dropdownOpen = nextOpen;
 						}}
 					>
 						<box orientation="horizontal" spacing={6} valign="center">
-							{#if activeDdOpt?.icon}
-								<LauncherIcon icon={activeDdOpt.icon} size={14} assetDir={activeAssetDir} />
+							{#if activeDropdownOption?.icon}
+								<LauncherIcon icon={activeDropdownOption.icon} size={14} assetDir={activeAssetDir} />
 							{/if}
-							<label class="lnch-dd-label" label={activeDdOpt?.title ?? 'Filter'} ellipsize="end" />
+							<label class="lnch-dd-label" label={activeDropdownOption?.title ?? 'Filter'} ellipsize="end" />
 							<MatIcon name="expand_more" size={16} />
 						</box>
 					</button>
@@ -2059,10 +1905,7 @@
 						aria-expanded={actionPanelOpen}
 						valign="center"
 						height-request={28}
-						onclick={() => {
-							dropdownOpen = false;
-							actionPanelOpen = !actionPanelOpen;
-						}}
+						onclick={toggleActionPanel}
 					>
 						<box orientation="horizontal" spacing={5} valign="center">
 							<label class="lnch-actions-trigger-label" label="Actions" />
@@ -2198,14 +2041,13 @@
 
 				<!-- Main Content Surface -->
 				<box class="lnch-content" orientation="horizontal" spacing={0} hexpand={true} vexpand={true}>
-					{#if !activeFrame}
-						<!-- VICINAE ROOT SEARCH LIST (with optional Split-Pane IR Detail Preview) -->
-						{@const rootListWidth = Math.min(330, Math.round(activeDialogWidth * 0.43))}
+					{#if activeList}
+						<!-- Unified Root Search & Universal IR List View (with optional Split-Pane Detail) -->
 						<box orientation="horizontal" spacing={0} hexpand={true} vexpand={true}>
 							<scrolledwindow
 								class="lnch-results-scroll"
-								hexpand={!showRootDetail}
-								width-request={showRootDetail ? rootListWidth : -1}
+								hexpand={!activeList.splitActive}
+								width-request={activeList.splitActive ? activeList.listWidth : -1}
 								vexpand={true}
 								hscrollbar-policy="never"
 								vscrollbar-policy="automatic"
@@ -2221,7 +2063,7 @@
 									hexpand={true}
 									{@attach ref((w) => (activeScrollContent = w))}
 								>
-									{#if flatRootItems.length === 0 && loading}
+									{#if activeList.itemCount === 0}
 										<box
 											class="lnch-empty-state"
 											orientation="vertical"
@@ -2230,92 +2072,123 @@
 											valign="center"
 											vexpand={true}
 										>
-											<spinner spinning={true} />
-											<label class="lnch-empty-title" label="Searching…" />
-										</box>
-									{:else if flatRootItems.length === 0 && !loading}
-										<box
-											class="lnch-empty-state"
-											orientation="vertical"
-											spacing={6}
-											halign="center"
-											valign="center"
-											vexpand={true}
-										>
-											<MatIcon name="search_off" size={28} />
-											<label
-												class="lnch-empty-title"
-												label={query.trim() ? `No results for "${query.trim()}"` : 'No results found'}
-											/>
-											<label
-												class="caption muted"
-												label="Try prefixes: ext: app: cb: emoji: file: web: — or switch tabs with Ctrl+1…5"
-												wrap={true}
-											/>
+											{#if activeList.isLoading}
+												<spinner spinning={true} />
+												<label class="lnch-empty-title" label={activeList.loadingLabel} />
+											{:else if activeList.isRoot}
+												<MatIcon name="search_off" size={28} />
+												<label
+													class="lnch-empty-title"
+													label={query.trim() ? `No results for "${query.trim()}"` : 'No results found'}
+												/>
+												<label
+													class="caption muted"
+													label="Try prefixes: ext: app: cb: emoji: file: web: — or switch tabs with Ctrl+1…5"
+													wrap={true}
+												/>
+											{:else if activeView?.type === 'list'}
+												{@const emptyActions = flattenActionPanel(activeView.emptyView?.actions)}
+												<LauncherIcon
+													icon={activeView.emptyView?.icon}
+													size={30}
+													assetDir={activeAssetDir}
+													fallback="search"
+												/>
+												<label class="lnch-empty-title" label={activeView.emptyView?.title ?? 'No results'} />
+												{#if activeView.emptyView?.description}
+													<label class="muted" label={activeView.emptyView.description} wrap={true} />
+												{/if}
+												{#if emptyActions.length > 0 && controller}
+													<button
+														class="shell-chip sm on"
+														focusable
+														aria-label={emptyActions[0].title}
+														onclick={() => runFrameAction(emptyActions[0])}
+													>
+														{#if emptyActions[0].icon}
+															<LauncherIcon
+																icon={emptyActions[0].icon}
+																size={14}
+																assetDir={activeAssetDir}
+																fallback="refresh"
+															/>
+														{/if}
+														<label label={emptyActions[0].title} />
+													</button>
+												{/if}
+											{/if}
 										</box>
 									{:else}
-										{#each keyedRootSections as sec (`rsec-${sec.key}`)}
-											<label class="lnch-section-header" label={sec.title} xalign={0} />
-											{#each sec.items as entry (`root-${sec.key}-${entry.key}`)}
-												{@const item = entry.item}
-												{@const flatIdx = entry.flatIdx}
+										{#each activeList.sections as sec (sec.key)}
+											{#if sec.title}
+												{#if sec.subtitle}
+													<box orientation="horizontal" spacing={6} valign="center">
+														<label class="lnch-section-header" label={sec.title} xalign={0} />
+														<label class="caption muted" label={sec.subtitle} xalign={0} />
+													</box>
+												{:else}
+													<label class="lnch-section-header" label={sec.title} xalign={0} />
+												{/if}
+											{/if}
+											{#each sec.items as row (row.key)}
 												<button
 													class="lnch-result-btn"
-													class:selected={flatIdx === selectedIndex}
-													aria-label={item.title}
+													class:selected={row.flatIdx === selectedIndex}
+													aria-label={row.title}
 													hexpand={true}
 													{@attach setup((w) => {
-														rowWidgets.set(flatIdx, w);
+														rowWidgets.set(row.flatIdx, w);
 														return () => {
-															if (rowWidgets.get(flatIdx) === w) rowWidgets.delete(flatIdx);
+															if (rowWidgets.get(row.flatIdx) === w) rowWidgets.delete(row.flatIdx);
 														};
 													})}
 													onclick={() => {
 														selectionSource = 'keyboard';
-														selectedIndex = flatIdx;
-														void activateRootItem(item);
+														selectedIndex = row.flatIdx;
+														row.onActivate();
 													}}
-													onpointerenter={(e: any) => handleRowPointerEnter(flatIdx, e)}
+													onpointerenter={(e: any) => handleRowPointerEnter(row.flatIdx, e)}
 												>
 													<!-- Exact 38px single-line Vicinae ListItemDelegate -->
 													<box orientation="horizontal" spacing={10} hexpand={true} valign="center">
-														<box
-															class="lnch-row-icon-slot"
-															width-request={24}
-															height-request={24}
-															halign="center"
-															valign="center"
-														>
-															<LauncherIcon
-																icon={item.irIcon ?? item.icon}
-																size={22}
-																fallback="apps"
-																radius={5}
-															/>
-														</box>
+														{#if row.showIconSlot}
+															<box
+																class="lnch-row-icon-slot"
+																width-request={row.iconSlotSize}
+																height-request={row.iconSlotSize}
+																halign="center"
+																valign="center"
+															>
+																<LauncherIcon
+																	icon={row.icon}
+																	size={row.iconSize}
+																	assetDir={activeList.assetDir}
+																	fallback={row.iconFallback}
+																	radius={5}
+																/>
+															</box>
+														{/if}
 														<box orientation="horizontal" spacing={6} hexpand={true} valign="center">
-															<label
-																class="lnch-result-title"
-																label={item.title}
-																xalign={0}
-																ellipsize="end"
-															/>
-															{#if item.subtitle}
+															<label class="lnch-result-title" label={row.title} xalign={0} ellipsize="end" />
+															{#if row.subtitle}
 																<label
 																	class="lnch-result-subtitle"
-																	label={item.subtitle}
+																	label={row.subtitle}
 																	xalign={0}
 																	ellipsize="end"
 																	hexpand={true}
+																	style={row.subtitleColor
+																		? `color: ${resolveIRColor(row.subtitleColor)};`
+																		: undefined}
 																/>
 															{/if}
 														</box>
-														{#if !showRootDetail}
+														{#if !activeList.splitActive && ((row.accessories && row.accessories.length > 0) || row.fallbackAccessory)}
 															<box orientation="horizontal" spacing={6} valign="center">
-																{#if item.accessories && item.accessories.length > 0}
-																	{#each item.accessories as acc, aIdx (`acc-${aIdx}`)}
+																{#if row.accessories && row.accessories.length > 0}
+																	{#each row.accessories as acc, aIdx (`acc-${aIdx}`)}
 																		{#if acc.icon}
-																			<LauncherIcon icon={acc.icon} size={14} />
+																			<LauncherIcon icon={acc.icon} size={14} assetDir={activeList.assetDir} />
 																		{/if}
 																		{#if acc.tag}
 																			{@const tagStr = typeof acc.tag === 'string' ? acc.tag : String(acc.tag.value)}
@@ -2341,11 +2214,8 @@
 																			/>
 																		{/if}
 																	{/each}
-																{:else}
-																	<label
-																		class="lnch-accessory-text"
-																		label={categoryAccessoryLabel(item.category)}
-																	/>
+																{:else if row.fallbackAccessory}
+																	<label class="lnch-accessory-text" label={row.fallbackAccessory} />
 																{/if}
 															</box>
 														{/if}
@@ -2357,229 +2227,20 @@
 								</box>
 							</scrolledwindow>
 
-							{#if showRootDetail && activeRootDetail}
+							{#if activeList.renderDetail}
 								<separator orientation="vertical" />
 								<box class="lnch-split-detail" hexpand={true} vexpand={true}>
 									<DetailView
-										markdown={activeRootDetail.markdown ?? ''}
-										metadata={activeRootDetail.metadata ?? []}
-										isLoading={Boolean(activeRootDetail.isLoading)}
+										markdown={activeList.detail?.markdown ?? ''}
+										metadata={activeList.detail?.metadata ?? []}
+										isLoading={Boolean(activeList.detail?.isLoading)}
 										compact={true}
-										maxImageWidth={Math.max(200, dialogWidth - rootListWidth - 56)}
-										primaryActionLabel={primaryAction?.title}
-										primaryActionShortcut={formatShortcutLabel(primaryAction?.shortcut) || '↵'}
-										onPrimaryAction={() => void triggerPrimaryAction()}
-									/>
-								</box>
-							{/if}
-						</box>
-					{:else if activeView?.type === 'list'}
-						<!-- UNIVERSAL IR LIST VIEW (with optional Split-Pane Detail) -->
-						<box orientation="horizontal" spacing={0} hexpand={true} vexpand={true}>
-							<scrolledwindow
-								class="lnch-results-scroll"
-								hexpand={!activeView.isShowingDetail}
-								width-request={activeView.isShowingDetail ? 300 : -1}
-								vexpand={true}
-								hscrollbar-policy="never"
-								vscrollbar-policy="automatic"
-								onwheelcapture={() => {
-									pointerHoverAllowed = false;
-								}}
-								{@attach ref((w) => (activeScroller = w))}
-							>
-								<box
-									class="lnch-results-list"
-									orientation="vertical"
-									spacing={2}
-									hexpand={true}
-									{@attach ref((w) => (activeScrollContent = w))}
-								>
-									{#if flatListItems.length === 0 && activeView.isLoading}
-										<box
-											class="lnch-empty-state"
-											orientation="vertical"
-											spacing={6}
-											halign="center"
-											valign="center"
-											vexpand={true}
-										>
-											<spinner spinning={true} />
-											<label class="lnch-empty-title" label="Loading…" />
-										</box>
-									{:else if flatListItems.length === 0 && !activeView.isLoading}
-										{@const emptyActions = flattenActionPanel(activeView.emptyView?.actions)}
-										<box
-											class="lnch-empty-state"
-											orientation="vertical"
-											spacing={6}
-											halign="center"
-											valign="center"
-											vexpand={true}
-										>
-											<LauncherIcon
-												icon={activeView.emptyView?.icon}
-												size={30}
-												assetDir={activeAssetDir}
-												fallback="search"
-											/>
-											<label class="lnch-empty-title" label={activeView.emptyView?.title ?? 'No results'} />
-											{#if activeView.emptyView?.description}
-												<label class="muted" label={activeView.emptyView.description} wrap={true} />
-											{/if}
-											{#if emptyActions.length > 0 && controller}
-												<button
-													class="shell-chip sm on"
-													focusable
-													aria-label={emptyActions[0].title}
-													onclick={() => {
-														if (controller) {
-															void controller.executeAction(emptyActions[0], {
-																sessionId: activeFrame.sessionId
-															});
-														}
-													}}
-												>
-													{#if emptyActions[0].icon}
-														<LauncherIcon
-															icon={emptyActions[0].icon}
-															size={14}
-															assetDir={activeAssetDir}
-															fallback="refresh"
-														/>
-													{/if}
-													<label label={emptyActions[0].title} />
-												</button>
-											{/if}
-										</box>
-									{:else}
-										{#each keyedListSections as sec (`ls-${sec.key}`)}
-											{#if sec.title}
-												<box orientation="horizontal" spacing={6} valign="center">
-													<label class="lnch-section-header" label={sec.title} xalign={0} />
-													{#if sec.subtitle}
-														<label class="caption muted" label={sec.subtitle} xalign={0} />
-													{/if}
-												</box>
-											{/if}
-											{#each sec.items as entry (`li-${entry.key}`)}
-												{@const item = entry.item}
-												{@const flatIdx = entry.flatIdx}
-												<button
-													class="lnch-result-btn"
-													class:selected={flatIdx === selectedIndex}
-													aria-label={item.title}
-													hexpand={true}
-													{@attach setup((w) => {
-														rowWidgets.set(flatIdx, w);
-														return () => {
-															if (rowWidgets.get(flatIdx) === w) rowWidgets.delete(flatIdx);
-														};
-													})}
-													onclick={() => {
-														selectionSource = 'keyboard';
-														selectedIndex = flatIdx;
-														const act = flattenActionPanel(item.actions ?? activeView.actions)[0];
-														if (act && controller) {
-															void controller.executeAction(act, {
-																sessionId: activeFrame.sessionId
-															});
-														}
-													}}
-													onpointerenter={(e: any) => handleRowPointerEnter(flatIdx, e)}
-												>
-													<box orientation="horizontal" spacing={10} hexpand={true} valign="center">
-														{#if item.icon}
-															<box
-																class="lnch-row-icon-slot"
-																width-request={22}
-																height-request={22}
-																halign="center"
-																valign="center"
-															>
-																<LauncherIcon
-																	icon={item.icon}
-																	size={20}
-																	assetDir={activeAssetDir}
-																	radius={5}
-																/>
-															</box>
-														{/if}
-														<box orientation="horizontal" spacing={6} hexpand={true} valign="center">
-															<label
-																class="lnch-result-title"
-																label={item.title}
-																xalign={0}
-																ellipsize="end"
-															/>
-															{#if item.subtitle}
-																<label
-																	class="lnch-result-subtitle"
-																	label={item.subtitle}
-																	xalign={0}
-																	ellipsize="end"
-																	hexpand={true}
-																	style={item.subtitleColor
-																		? `color: ${resolveIRColor(item.subtitleColor)};`
-																		: undefined}
-																/>
-															{/if}
-														</box>
-														{#if !activeView.isShowingDetail && item.accessories}
-															<box orientation="horizontal" spacing={6} valign="center">
-																{#each item.accessories as acc, aIdx (`la-${aIdx}`)}
-																	{#if acc.icon}
-																		<LauncherIcon icon={acc.icon} size={14} assetDir={activeAssetDir} />
-																	{/if}
-																	{#if acc.tag}
-																		{@const tagVal = typeof acc.tag === 'string' ? acc.tag : String(acc.tag.value)}
-																		{@const tagCol = typeof acc.tag === 'object' ? resolveIRColor(acc.tag.color) : undefined}
-																		<label
-																			class="lnch-accessory-pill"
-																			label={tagVal}
-																			tooltip={acc.tooltip}
-																			style={tagCol ? `color: ${tagCol}; border-color: ${tagCol};` : undefined}
-																		/>
-																	{/if}
-																	{#if acc.date}
-																		<label class="lnch-accessory-text" label={formatAccessoryDate(acc.date)} />
-																	{/if}
-																	{#if acc.text}
-																		{@const txtVal = typeof acc.text === 'string' ? acc.text : acc.text.value}
-																		{@const txtCol = typeof acc.text === 'object' ? resolveIRColor(acc.text.color) : undefined}
-																		<label
-																			class="lnch-accessory-text"
-																			label={txtVal}
-																			tooltip={acc.tooltip}
-																			style={txtCol ? `color: ${txtCol};` : undefined}
-																		/>
-																	{/if}
-																{/each}
-															</box>
-														{/if}
-													</box>
-												</button>
-											{/each}
-										{/each}
-									{/if}
-								</box>
-							</scrolledwindow>
-
-							{#if activeView.isShowingDetail}
-								<separator orientation="vertical" />
-								<box class="lnch-split-detail" hexpand={true} vexpand={true}>
-									<DetailView
-										markdown={selectedListItem?.detail?.markdown ?? ''}
-										metadata={selectedListItem?.detail?.metadata ?? []}
-										isLoading={Boolean(selectedListItem?.detail?.isLoading)}
-										compact={true}
-										assetDir={activeAssetDir}
-										onTagAction={(handlerId, onAction) => {
-											if (onAction) onAction();
-											else if (handlerId && activeFrame.sessionId) {
-												controller?.extensionRuntime.sendEvent(activeFrame.sessionId, handlerId, []);
-											}
-										}}
+										assetDir={activeList.assetDir}
+										maxImageWidth={activeList.isRoot ? Math.max(200, dialogWidth - rootListWidth - 56) : undefined}
+										primaryActionLabel={activeList.isRoot ? primaryAction?.title : undefined}
+										primaryActionShortcut={activeList.isRoot ? formatShortcutLabel(primaryAction?.shortcut) || '↵' : undefined}
+										onPrimaryAction={activeList.isRoot ? () => void triggerPrimaryAction() : undefined}
+										onTagAction={activeList.isRoot ? undefined : handleTagAction}
 									/>
 								</box>
 							{/if}
@@ -2594,19 +2255,8 @@
 								selectionSource = source;
 								selectedIndex = idx;
 							}}
-							onActivateItem={(item) => {
-								const act = flattenActionPanel(item.actions ?? activeView.actions)[0];
-								if (act && controller) {
-									void controller.executeAction(act, { sessionId: activeFrame.sessionId });
-								}
-							}}
-							onRunAction={(action) => {
-								if (controller) {
-									void controller.executeAction(action, {
-										sessionId: activeFrame.sessionId
-									});
-								}
-							}}
+							onActivateItem={(item) => runFrameAction(flattenActionPanel(item.actions ?? activeView.actions)[0])}
+							onRunAction={(action) => runFrameAction(action)}
 						/>
 					{:else if activeView?.type === 'detail'}
 						<DetailView
@@ -2614,12 +2264,7 @@
 							metadata={activeView.metadata ?? []}
 							isLoading={Boolean(activeView.isLoading)}
 							assetDir={activeAssetDir}
-							onTagAction={(handlerId, onAction) => {
-								if (onAction) onAction();
-								else if (handlerId && activeFrame.sessionId) {
-									controller?.extensionRuntime.sendEvent(activeFrame.sessionId, handlerId, []);
-								}
-							}}
+							onTagAction={handleTagAction}
 						/>
 					{:else if activeView?.type === 'form'}
 						<FormView
@@ -2628,24 +2273,8 @@
 							onValuesChange={(next) => {
 								formValues = next;
 							}}
-							onFieldChange={(field, val) => {
-								if (field.onChangeHandlerId && activeFrame.sessionId) {
-									controller?.extensionRuntime.sendEvent(
-										activeFrame.sessionId,
-										field.onChangeHandlerId,
-										[val]
-									);
-								}
-							}}
-							onFieldBlur={(field) => {
-								if (field.onBlurHandlerId && activeFrame.sessionId) {
-									controller?.extensionRuntime.sendEvent(
-										activeFrame.sessionId,
-										field.onBlurHandlerId,
-										[formValues[field.id]]
-									);
-								}
-							}}
+							onFieldChange={(field, val) => sendFrameEvent(field.onChangeHandlerId, [val])}
+							onFieldBlur={(field) => sendFrameEvent(field.onBlurHandlerId, [formValues[field.id]])}
 							onSubmit={() => void triggerPrimaryAction()}
 						/>
 					{/if}
@@ -2688,34 +2317,23 @@
 									xalign={0}
 								/>
 							{/if}
-							{#if activeToast.secondaryAction}
-								<button
-									class="lnch-footer-btn"
-									valign="center"
-									height-request={28}
-									aria-label={activeToast.secondaryAction.title}
-									onclick={() => runToastAction(activeToast.secondaryAction)}
-								>
-									<label
-										class="lnch-footer-btn-label"
-										label={activeToast.secondaryAction.title}
-									/>
-								</button>
-							{/if}
-							{#if activeToast.primaryAction}
-								<button
-									class="lnch-footer-btn primary"
-									valign="center"
-									height-request={28}
-									aria-label={activeToast.primaryAction.title}
-									onclick={() => runToastAction(activeToast.primaryAction)}
-								>
-									<label
-										class="lnch-footer-btn-label"
-										label={activeToast.primaryAction.title}
-									/>
-								</button>
-							{/if}
+							{#each [
+								{ act: activeToast.secondaryAction, primary: false },
+								{ act: activeToast.primaryAction, primary: true }
+							] as item}
+								{#if item.act}
+									<button
+										class="lnch-footer-btn"
+										class:primary={item.primary}
+										valign="center"
+										height-request={28}
+										aria-label={item.act.title}
+										onclick={() => runToastAction(item.act)}
+									>
+										<label class="lnch-footer-btn-label" label={item.act.title} />
+									</button>
+								{/if}
+							{/each}
 						</box>
 					{:else}
 						<box orientation="horizontal" spacing={8} hexpand={true} valign="center">
@@ -2760,10 +2378,7 @@
 								tooltip="Actions (Tab or Ctrl+K)"
 								aria-label="Open actions menu"
 								aria-expanded={actionPanelOpen}
-								onclick={() => {
-									dropdownOpen = false;
-									actionPanelOpen = !actionPanelOpen;
-								}}
+								onclick={toggleActionPanel}
 							>
 								<box orientation="horizontal" spacing={5} valign="center">
 									<label class="lnch-footer-btn-label" label="Actions" />
@@ -2855,9 +2470,9 @@
 		{#if dropdownOpen && searchBarAccessory && flatDropdownOptions.length > 0 && !isCompacted}
 			<box
 				type="overlay"
-				halign={isStartMenu ? 'start' : 'center'}
-				valign={screenPosition === 'center' ? 'center' : isStartMenu ? 'end' : 'start'}
-				margin-top={screenPosition === 'center' || isStartMenu ? 0 : isTablet ? 40 : 120}
+				halign={dialogHalign}
+				valign={dialogValign}
+				margin-top={dialogMarginTop}
 				margin-start={0}
 				margin-bottom={0}
 				width-request={activeDialogWidth}
@@ -2881,11 +2496,7 @@
 					>
 						<box class="lnch-action-list" orientation="vertical" spacing={2}>
 							{#each flatDropdownOptions as opt, idx (`ddopt-${opt.value}`)}
-								{@const isSel =
-									(dropdownValue ||
-										searchBarAccessory.value ||
-										searchBarAccessory.defaultValue ||
-										flatDropdownOptions[0]?.value) === opt.value}
+								{@const isSel = activeDropdownValue === opt.value}
 								<button
 									class="lnch-action-row"
 									class:selected={idx === dropdownIndex}
@@ -2896,8 +2507,7 @@
 									onclick={() => {
 										dropdownIndex = idx;
 										handleDropdownSelect(opt.value);
-										dropdownOpen = false;
-										queueMicrotask(() => focusSearchWithoutSelecting());
+										closeDropdown();
 									}}
 								>
 									<box orientation="horizontal" spacing={8} hexpand={true} valign="center">

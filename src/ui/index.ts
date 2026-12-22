@@ -348,3 +348,29 @@ export {
 	type LazySurfaceComponentOptions,
 	type UndoStackHandle
 } from './lib/editable-grid.svelte.ts';
+
+// === Shared Pure Emoji Catalog & Safe Math / Unit Evaluator ===
+export {
+	EMOJI_AND_SYMBOLS,
+	EMOJI_BY_ID,
+	EMOJI_CATALOG,
+	EMOJI_CATEGORIES,
+	getCategoryLabel,
+	searchEmojiCatalog,
+	type EmojiCategoryId,
+	type EmojiEntry
+} from './lib/emoji-data.ts';
+export {
+	convertTemperature,
+	detectAutoUnitConversion,
+	evaluateMathOrUnit,
+	evaluatePureMath,
+	evaluateSafeMath,
+	formatNumberClean,
+	formatNumberCompact,
+	formatRadixInteger,
+	normalizeTempUnit,
+	parseRadixInteger,
+	type CalcEvaluation,
+	type PureMathOptions
+} from './lib/math-eval.ts';
