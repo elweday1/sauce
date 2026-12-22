@@ -10,11 +10,12 @@
  *   D-Bus (ZERO `systemctl` forks!).
  */
 
-import { call, getAllProps, t } from '#sys/dbus';
+import { call, getDbusPropsUnpacked, t } from '#sys/dbus';
 import { env } from '#sys/desktop';
 import { listDir, readText, stat } from '#sys/fs';
 import { connectUnix, type UnixSocket } from '#sys/socket';
 import { getStateDir } from '#sys/storage';
+import { isLoginPasswdEntry, parsePasswdEntries } from '#sys/util';
 
 export interface GreeterUser {
 	readonly username: string;
@@ -317,12 +318,7 @@ export async function discoverUsersAsync(): Promise<GreeterUser[]> {
 	// 1. Prefer AccountsService D-Bus
 	try {
 		const paths = await call<string[]>(
-			{
-				bus: 'system',
-				name: 'org.freedesktop.Accounts',
-				path: '/org/freedesktop/Accounts',
-				iface: 'org.freedesktop.Accounts'
-			},
+			{ bus: 'system', name: 'org.freedesktop.Accounts', path: '/org/freedesktop/Accounts', iface: 'org.freedesktop.Accounts' },
 			'ListCachedUsers',
 			undefined,
 			undefined,
@@ -332,20 +328,14 @@ export async function discoverUsersAsync(): Promise<GreeterUser[]> {
 			const loaded = await Promise.all(
 				paths.map(async (objPath): Promise<GreeterUser | null> => {
 					try {
-						const props = await getAllProps({
-							bus: 'system',
-							name: 'org.freedesktop.Accounts',
-							path: objPath,
-							iface: 'org.freedesktop.Accounts.User'
-						});
+						const props = await getDbusPropsUnpacked('system', 'org.freedesktop.Accounts', objPath, 'org.freedesktop.Accounts.User');
 						if (props.SystemAccount === true) return null;
 						const uname = String(props.UserName ?? '').trim();
 						if (!uname) return null;
-						const rname = String(props.RealName ?? '').trim() || uname;
 						const homeDir = typeof props.HomeDirectory === 'string' ? props.HomeDirectory : undefined;
 						return {
 							username: uname,
-							displayName: rname,
+							displayName: String(props.RealName ?? '').trim() || uname,
 							avatarPath: await resolveAvatarPathAsync(props.IconFile, homeDir)
 						};
 					} catch {
@@ -363,18 +353,12 @@ export async function discoverUsersAsync(): Promise<GreeterUser[]> {
 	// 2. Async `/etc/passwd` fallback
 	const raw = (await readOptionalText('/etc/passwd')) ?? '';
 	const users: GreeterUser[] = [];
-	for (const line of raw.split('\n')) {
-		const parts = line.split(':');
-		if (parts.length < 7) continue;
-		const [username, , uidStr, , gecos, homeDir, shell] = parts;
-		const uid = Number(uidStr);
-		if (!Number.isFinite(uid) || uid < 1000 || uid >= 60000) continue;
-		if (!shell || /(nologin|false)$/.test(shell)) continue;
-		const displayName = (gecos.split(',')[0] ?? '').trim() || username;
+	for (const entry of parsePasswdEntries(raw)) {
+		if (!isLoginPasswdEntry(entry)) continue;
 		users.push({
-			username,
-			displayName,
-			avatarPath: await resolveAvatarPathAsync(null, homeDir)
+			username: entry.username,
+			displayName: entry.displayName,
+			avatarPath: await resolveAvatarPathAsync(null, entry.homeDir)
 		});
 	}
 
@@ -494,12 +478,7 @@ export async function triggerLogindPowerAsync(
 ): Promise<void> {
 	const method = action === 'suspend' ? 'Suspend' : action === 'reboot' ? 'Reboot' : 'PowerOff';
 	await call(
-		{
-			bus: 'system',
-			name: 'org.freedesktop.login1',
-			path: '/org/freedesktop/login1',
-			iface: 'org.freedesktop.login1.Manager'
-		},
+		{ bus: 'system', name: 'org.freedesktop.login1', path: '/org/freedesktop/login1', iface: 'org.freedesktop.login1.Manager' },
 		method,
 		[true],
 		[t.bool],
@@ -509,18 +488,14 @@ export async function triggerLogindPowerAsync(
 
 export async function probeGreeterBatteryAsync(): Promise<GreeterBatterySnapshot> {
 	try {
-		const props = await getAllProps({
-			bus: 'system',
-			name: 'org.freedesktop.UPower',
-			path: '/org/freedesktop/UPower/devices/DisplayDevice',
-			iface: 'org.freedesktop.UPower.Device'
-		});
-		const present = Boolean(props.IsPresent);
-		const percent = Math.max(0, Math.min(100, Math.round(Number(props.Percentage ?? 0))));
+		const props = await getDbusPropsUnpacked('system', 'org.freedesktop.UPower', '/org/freedesktop/UPower/devices/DisplayDevice', 'org.freedesktop.UPower.Device');
 		const state = Number(props.State ?? 0);
-		// UPower states: 1 = charging, 4 = fully-charged
-		const charging = state === 1 || state === 4;
-		return { present, percent, charging };
+		return {
+			present: Boolean(props.IsPresent),
+			percent: Math.max(0, Math.min(100, Math.round(Number(props.Percentage ?? 0)))),
+			// UPower states: 1 = charging, 4 = fully-charged
+			charging: state === 1 || state === 4
+		};
 	} catch {
 		return { present: false, percent: 0, charging: false };
 	}
@@ -528,25 +503,13 @@ export async function probeGreeterBatteryAsync(): Promise<GreeterBatterySnapshot
 
 export async function probeGreeterNetworkAsync(): Promise<GreeterNetworkSnapshot> {
 	try {
-		const props = await getAllProps({
-			bus: 'system',
-			name: 'org.freedesktop.NetworkManager',
-			path: '/org/freedesktop/NetworkManager',
-			iface: 'org.freedesktop.NetworkManager'
-		});
-		const state = Number(props.State ?? 0);
+		const props = await getDbusPropsUnpacked('system', 'org.freedesktop.NetworkManager', '/org/freedesktop/NetworkManager', 'org.freedesktop.NetworkManager');
 		// NM_STATE_CONNECTED_GLOBAL = 70, SITE = 60, LOCAL = 50
-		const online = state >= 50;
+		const online = Number(props.State ?? 0) >= 50;
 		const primaryType = String(props.PrimaryConnectionType ?? '').toLowerCase();
-		if (!online) {
-			return { available: true, online: false, label: 'Offline', icon: 'wifi_off' };
-		}
-		if (primaryType.includes('ethernet')) {
-			return { available: true, online: true, label: 'Ethernet', icon: 'lan' };
-		}
-		if (primaryType.includes('wireless')) {
-			return { available: true, online: true, label: 'Wi-Fi', icon: 'wifi' };
-		}
+		if (!online) return { available: true, online: false, label: 'Offline', icon: 'wifi_off' };
+		if (primaryType.includes('ethernet')) return { available: true, online: true, label: 'Ethernet', icon: 'lan' };
+		if (primaryType.includes('wireless')) return { available: true, online: true, label: 'Wi-Fi', icon: 'wifi' };
 		return { available: true, online: true, label: 'Connected', icon: 'public' };
 	} catch {
 		return { available: false, online: false, label: '', icon: 'wifi_off' };
@@ -555,12 +518,7 @@ export async function probeGreeterNetworkAsync(): Promise<GreeterNetworkSnapshot
 
 export async function probeKeyboardLayoutAsync(): Promise<string> {
 	try {
-		const props = await getAllProps({
-			bus: 'system',
-			name: 'org.freedesktop.locale1',
-			path: '/org/freedesktop/locale1',
-			iface: 'org.freedesktop.locale1'
-		});
+		const props = await getDbusPropsUnpacked('system', 'org.freedesktop.locale1', '/org/freedesktop/locale1', 'org.freedesktop.locale1');
 		const layout = String(props.X11Layout ?? '').trim();
 		if (layout) return layout.split(',')[0].toUpperCase();
 	} catch {

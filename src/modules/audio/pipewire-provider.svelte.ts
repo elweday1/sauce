@@ -1,5 +1,4 @@
 /**
-/**
  * Zero-Fork PipeWire Audio & Privacy Capability Provider (`src/modules/audio/pipewire-provider.svelte.ts`).
  *
  * Architecture:
@@ -11,7 +10,6 @@
  *   - mic level metering (`audio-mic-level`) and mono / RNNoise filter-chains (`audio-filter-state`),
  *   - camera & screen-share privacy (`privacy`).
  * - Microphone activity computed with ZERO forks directly from live `recorders`.
- * - Optional `pw-mon -N` camera/screen-share fallback when the native daemon is absent.
  * - ZERO import-time or constructor side effects; clean teardown in `stop()`.
  */
 
@@ -28,10 +26,11 @@ import type {
 	AudioPrivacyState,
 	AudioStreamInfo
 } from './types.ts';
-import { fileExistsSync, findProgramInPathSync, getEnv } from '#host/env';
+import { fileExistsSync, getEnv } from '#host/env';
 import { HOST_API_VERSION, type ModuleBehavior, type ModuleContext } from '#host';
 import { classifyDevice } from '#ui';
 import { findNativeBinary, spawnNdjsonDaemon, type NdjsonDaemonHandle } from '#host/native';
+import { clamp, DisposerBag } from '#sys/util';
 
 
 const MONO_SINK_NAME = 'effect_input.sauce_mono';
@@ -157,70 +156,10 @@ interface ShellPwPrivacyMsg {
 	screenShareApps?: ShellPwPrivacyAppMsg[];
 }
 
-interface PwNodeRecord {
-	id: number;
-	type: string;
-	state: string;
-	props: Record<string, string>;
-}
-
-interface PwLinkRecord {
-	id: number;
-	state: string;
-	outputNodeId: number | null;
-	inputNodeId: number | null;
-}
-
-function isCameraVideoSource(props: Record<string, string>): boolean {
-	if (props['media.class'] !== 'Video/Source') return false;
-	const role = (props['media.role'] ?? '').toLowerCase();
-	const name = (props['node.name'] ?? '').toLowerCase();
-	return (
-		role === 'camera' ||
-		name.startsWith('v4l2_input.') ||
-		name.startsWith('libcamera_input.') ||
-		Boolean(props['api.v4l2.path']) ||
-		Boolean(props['api.libcamera.path'])
-	);
-}
-
-function isScreenShareVideoSource(props: Record<string, string>): boolean {
-	const mc = props['media.class'] ?? '';
-	if (mc === 'Video/Source') {
-		return !isCameraVideoSource(props);
-	}
-	if (mc === 'Stream/Output/Video') {
-		const combined = `${props['node.name'] ?? ''} ${props['application.name'] ?? ''} ${props['media.name'] ?? ''} ${props['node.description'] ?? ''}`;
-		return /xdg-desktop-portal|screencast|xdpw/i.test(combined);
-	}
-	return false;
-}
-
-function pickPwAppName(props: Record<string, string>): string {
-	for (const key of ['application.name', 'node.description', 'media.name', 'node.name']) {
-		const raw = (props[key] ?? '').trim();
-		if (!raw) continue;
-		const low = raw.toLowerCase();
-		if (low === 'pipewire' || low === 'wireplumber') continue;
-		return raw;
-	}
-	return '';
-}
-
 function isUserMicRecorder(rec: AudioStreamInfo): boolean {
-	if (!rec.active) return false;
 	/* Never bypass mic privacy using spoofable application.name / appId strings;
 	 * only streams targeting a sink monitor source (isMonitor) are non-microphone captures. */
-	if (rec.isMonitor) return false;
-	return true;
-}
-
-function unquotePwValue(raw: string): string {
-	const trimmed = raw.trim();
-	if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
-		return trimmed.slice(1, -1);
-	}
-	return trimmed;
+	return Boolean(rec.active) && !rec.isMonitor;
 }
 
 function isAvailable(v: string | boolean | undefined): boolean {
@@ -362,35 +301,12 @@ class PipeWireAudioProvider implements AudioContract {
 	});
 
 	#ctx: ModuleContext;
-	#privacyFlushTimer: ReturnType<typeof setTimeout> | null = null;
 	#started = false;
 	#browserRev = $state(0);
-	#browserUnsubs: Array<() => void> = [];
-	#stopBrowserEffect: (() => void) | null = null;
+	#disposers = new DisposerBag();
 	#pwPrivacyDaemon: NdjsonDaemonHandle | null = null;
-	#pwMonDaemon: NdjsonDaemonHandle | null = null;
 	#usingNativeVideoPrivacy = false;
-	#nativeVideoPrivacy: {
-		cameraActive: boolean;
-		cameraBlocked: boolean;
-		cameraCanBlock: boolean;
-		cameraCanKill: boolean;
-		cameraApps: ShellPwPrivacyAppMsg[];
-		screenShareActive: boolean;
-		screenBlocked: boolean;
-		screenCanBlock: boolean;
-		screenShareApps: ShellPwPrivacyAppMsg[];
-	} = {
-		cameraActive: false,
-		cameraBlocked: false,
-		cameraCanBlock: false,
-		cameraCanKill: false,
-		cameraApps: [],
-		screenShareActive: false,
-		screenBlocked: false,
-		screenCanBlock: false,
-		screenShareApps: []
-	};
+	#nativeVideoPrivacy = this.#emptyVideoPrivacy();
 
 	// Mono / noise-suppression filter-chain state (reported by `audio-filter-state`)
 	#monoRestoreSink: string | null = null;
@@ -403,17 +319,32 @@ class PipeWireAudioProvider implements AudioContract {
 	#micMeterActive = false;
 	#micMeterSource: string | null = null;
 
-
-	// Incremental `pw-mon -N` graph state for camera & screen-share privacy
-	#pwNodes = new Map<number, PwNodeRecord>();
-	#pwLinks = new Map<number, PwLinkRecord>();
-	#pwCurrentOp: 'added' | 'changed' | 'removed' | null = null;
-	#pwCurrentId: number | null = null;
-	#pwCurrentType = '';
-	#pwInProps = false;
-
 	constructor(ctx: ModuleContext) {
 		this.#ctx = ctx;
+	}
+
+	#emptyVideoPrivacy(): {
+		cameraActive: boolean;
+		cameraBlocked: boolean;
+		cameraCanBlock: boolean;
+		cameraCanKill: boolean;
+		cameraApps: ShellPwPrivacyAppMsg[];
+		screenShareActive: boolean;
+		screenBlocked: boolean;
+		screenCanBlock: boolean;
+		screenShareApps: ShellPwPrivacyAppMsg[];
+	} {
+		return {
+			cameraActive: false,
+			cameraBlocked: false,
+			cameraCanBlock: false,
+			cameraCanKill: false,
+			cameraApps: [],
+			screenShareActive: false,
+			screenBlocked: false,
+			screenCanBlock: false,
+			screenShareApps: []
+		};
 	}
 
 	#getBrowser(): BrowserContract | undefined {
@@ -439,13 +370,8 @@ class PipeWireAudioProvider implements AudioContract {
 		this.noiseSuppressionAvailable = rnnoisePath !== null;
 
 		const pwPrivacyBin = findNativeBinary('pw-privacy');
-		if (pwPrivacyBin) {
-			this.nativeHelperAvailable = true;
-			this.#startNativeDaemon(pwPrivacyBin);
-		} else {
-			this.nativeHelperAvailable = false;
-		}
-
+		this.nativeHelperAvailable = pwPrivacyBin !== null;
+		if (pwPrivacyBin) this.#startNativeDaemon(pwPrivacyBin);
 
 		this.#syncVideoPrivacyWatcher();
 
@@ -453,95 +379,51 @@ class PipeWireAudioProvider implements AudioContract {
 			const bumpBrowser = () => {
 				this.#browserRev += 1;
 			};
-			this.#browserUnsubs.push(this.#ctx.on('host:module-enabled', bumpBrowser));
-			this.#browserUnsubs.push(this.#ctx.on('host:module-disabled', bumpBrowser));
-			this.#browserUnsubs.push(this.#ctx.on('host:module-reloaded', bumpBrowser));
-			this.#browserUnsubs.push(this.#ctx.on('host:started', bumpBrowser));
+			for (const ev of ['host:module-enabled', 'host:module-disabled', 'host:module-reloaded', 'host:started'] as const) {
+				this.#disposers.add(this.#ctx.on(ev, bumpBrowser));
+			}
 		}
 
-		this.#stopBrowserEffect = $effect.root(() => {
-			$effect(() => {
-				const b = this.#getBrowser();
-				void b?.connected;
-				void b?.privacyEntries;
-				untrack(() => {
-					if (this.#started) this.#recomputePrivacy();
+		this.#disposers.add(
+			$effect.root(() => {
+				$effect(() => {
+					const b = this.#getBrowser();
+					void b?.connected;
+					void b?.privacyEntries;
+					untrack(() => {
+						if (this.#started) this.#recomputePrivacy();
+					});
 				});
-			});
-		});
+			})
+		);
 	}
 
 	/**
-	 * Re-reads live `videoPrivacy` / `pwMonVideoPrivacy` config and (re)starts or stops the camera &
-	 * screen-share privacy watcher without restarting the module. Called on `host:setting-changed`.
+	 * Re-reads live `videoPrivacy` config and enables or disables native camera & screen-share
+	 * privacy reporting without restarting the module. Called on `host:setting-changed`.
 	 */
 	applyConfig(): void {
 		if (!this.#started) return;
 		this.#syncVideoPrivacyWatcher();
 	}
 
-	#videoPrivacyWanted(): { enabled: boolean; pwMonFallback: boolean } {
+	#isVideoPrivacyEnabled(): boolean {
 		const cfg = this.#ctx.config as Record<string, unknown>;
-		const off = cfg.videoPrivacy === false || cfg['video-privacy'] === false;
-		const pwMon = cfg.pwMonVideoPrivacy === true || cfg['pw-mon-video-privacy'] === true;
-		return { enabled: !off, pwMonFallback: pwMon };
-	}
-
-	#stopVideoPrivacyWatchers(): void {
-		if (this.#pwMonDaemon) {
-			this.#pwMonDaemon.stop();
-			this.#pwMonDaemon = null;
-		}
-		this.#usingNativeVideoPrivacy = false;
-	}
-
-	#resetNativeVideoPrivacy(): void {
-		this.#nativeVideoPrivacy = {
-			cameraActive: false,
-			cameraBlocked: false,
-			cameraCanBlock: false,
-			cameraCanKill: false,
-			cameraApps: [],
-			screenShareActive: false,
-			screenBlocked: false,
-			screenCanBlock: false,
-			screenShareApps: []
-		};
+		return cfg.videoPrivacy !== false && cfg['video-privacy'] !== false;
 	}
 
 	#syncVideoPrivacyWatcher(): void {
-		// Camera & screen-share privacy is ENABLED BY DEFAULT via the unified native `pw-privacy` daemon
-		// (binds ONLY video nodes in libpipewire-0.3 with zero `pw-mon` burst). The daemon itself always
-		// runs for audio; this only gates whether its video-privacy data is consumed.
-		const want = this.#videoPrivacyWanted();
-		const nativeVideo = want.enabled && this.#pwPrivacyDaemon !== null;
-		const wantPwMon = want.enabled && !nativeVideo && want.pwMonFallback;
-		const curPwMon = this.#pwMonDaemon !== null;
-		if (nativeVideo === this.#usingNativeVideoPrivacy && wantPwMon === curPwMon) return;
-		this.#stopVideoPrivacyWatchers();
+		// Camera & screen-share privacy is handled natively by the unified `pw-privacy` daemon.
+		const nativeVideo = this.#isVideoPrivacyEnabled() && this.#pwPrivacyDaemon !== null;
+		if (nativeVideo === this.#usingNativeVideoPrivacy) return;
 		this.#usingNativeVideoPrivacy = nativeVideo;
-		if (wantPwMon) this.#startPwMonPrivacyWatcher();
 		this.#recomputePrivacy();
 	}
 
 	stop(): void {
 		if (!this.#started) return;
 		this.#started = false;
-
-		this.#stopBrowserEffect?.();
-		this.#stopBrowserEffect = null;
-		for (const unsub of this.#browserUnsubs.splice(0)) {
-			try {
-				unsub();
-			} catch {
-				// ignore
-			}
-		}
-
-		if (this.#privacyFlushTimer !== null) {
-			clearTimeout(this.#privacyFlushTimer);
-			this.#privacyFlushTimer = null;
-		}
+		this.#disposers.dispose();
 
 		if (this.#pwPrivacyDaemon) {
 			if (this.#micMeterActive) this.#pwPrivacyDaemon.sendLine('audio-stop-mic-meter');
@@ -560,16 +442,8 @@ class PipeWireAudioProvider implements AudioContract {
 		this.#micMeterActive = false;
 		this.#micMeterSource = null;
 		this.micLevel = 0;
-		this.#stopVideoPrivacyWatchers();
-		this.#resetNativeVideoPrivacy();
-
-
-		this.#pwNodes.clear();
-		this.#pwLinks.clear();
-		if (this.#privacyFlushTimer !== null) {
-			clearTimeout(this.#privacyFlushTimer);
-			this.#privacyFlushTimer = null;
-		}
+		this.#usingNativeVideoPrivacy = false;
+		this.#nativeVideoPrivacy = this.#emptyVideoPrivacy();
 	}
 
 	/* ---------- Unified `pw-privacy` Audio NDJSON Handling ---------- */
@@ -708,7 +582,7 @@ class PipeWireAudioProvider implements AudioContract {
 			initialBackoffMs: 600,
 			maxBackoffMs: 8000,
 			onStart: () => {
-				this.#resetNativeVideoPrivacy();
+				this.#nativeVideoPrivacy = this.#emptyVideoPrivacy();
 				this.#recomputePrivacy();
 				// First spawn runs before the handle is assigned; sendLine queues, so defer one microtask.
 				queueMicrotask(() => {
@@ -742,187 +616,11 @@ class PipeWireAudioProvider implements AudioContract {
 		this.#recomputePrivacy();
 	}
 
-
-	/* ---------- Lightweight Event-Driven `pw-mon -N` Video Privacy Parser (Fallback) ---------- */
-
-	#startPwMonPrivacyWatcher(): void {
-		const pwMonBin = findProgramInPathSync('pw-mon');
-		if (!pwMonBin) return;
-
-		this.#pwMonDaemon = spawnNdjsonDaemon({
-			argv: [pwMonBin, '-N'],
-			rawLines: true,
-			stdin: false,
-			quitCommand: null,
-			initialBackoffMs: 800,
-			maxBackoffMs: 8000,
-			onStart: () => {
-				// Reset tracked graph cleanly on PipeWire restart
-				this.#pwNodes.clear();
-				this.#pwLinks.clear();
-				this.#pwCurrentOp = null;
-				this.#pwCurrentId = null;
-				this.#pwCurrentType = '';
-				this.#pwInProps = false;
-				this.#schedulePrivacyFlush();
-			},
-			onMessage: (line: string) => {
-				if (!this.#started) return;
-				this.#ingestPwMonLine(String(line));
-			}
-		});
-	}
-
-	#ingestPwMonLine(rawLine: string): void {
-		const headerMatch = rawLine.match(/^(added|changed|removed):\s*$/);
-		if (headerMatch) {
-			this.#pwCurrentOp = headerMatch[1] as 'added' | 'changed' | 'removed';
-			this.#pwCurrentId = null;
-			this.#pwCurrentType = '';
-			this.#pwInProps = false;
-			return;
-		}
-
-		if (!this.#pwCurrentOp) return;
-
-		// Strip leading change-marker `*` used by `pw-mon` on changed fields
-		const stripped = rawLine.startsWith('*') ? rawLine.slice(1) : rawLine;
-		const trimmed = stripped.trim();
-		if (!trimmed) return;
-
-		if (trimmed.startsWith('id:')) {
-			const id = Number(trimmed.slice(3).trim());
-			if (!Number.isFinite(id)) return;
-			this.#pwCurrentId = id;
-			this.#pwInProps = false;
-
-			if (this.#pwCurrentOp === 'removed') {
-				const deletedNode = this.#pwNodes.delete(id);
-				const deletedLink = this.#pwLinks.delete(id);
-				if (deletedNode || deletedLink) {
-					this.#schedulePrivacyFlush();
-				}
-			}
-			return;
-		}
-
-		if (this.#pwCurrentId === null || this.#pwCurrentOp === 'removed') return;
-
-		if (trimmed.startsWith('type:')) {
-			this.#pwInProps = false;
-			const typeStr = trimmed.slice(5).trim();
-			this.#pwCurrentType = typeStr;
-			if (typeStr.startsWith('PipeWire:Interface:Node')) {
-				if (!this.#pwNodes.has(this.#pwCurrentId)) {
-					this.#pwNodes.set(this.#pwCurrentId, {
-						id: this.#pwCurrentId,
-						type: 'Node',
-						state: 'suspended',
-						props: {}
-					});
-				}
-			} else if (typeStr.startsWith('PipeWire:Interface:Link')) {
-				if (!this.#pwLinks.has(this.#pwCurrentId)) {
-					this.#pwLinks.set(this.#pwCurrentId, {
-						id: this.#pwCurrentId,
-						state: 'init',
-						outputNodeId: null,
-						inputNodeId: null
-					});
-				}
-			}
-			return;
-		}
-
-		if (trimmed === 'properties:') {
-			this.#pwInProps = true;
-			return;
-		}
-
-		const existingNode = this.#pwNodes.get(this.#pwCurrentId);
-		const existingLink = this.#pwLinks.get(this.#pwCurrentId);
-
-		if (this.#pwInProps) {
-			const eqIdx = trimmed.indexOf('=');
-			if (eqIdx > 0) {
-				const key = trimmed.slice(0, eqIdx).trim();
-				const val = unquotePwValue(trimmed.slice(eqIdx + 1));
-				if (existingNode) {
-					existingNode.props[key] = val;
-					if (key === 'media.class' || key === 'media.role' || key === 'application.name' || key === 'node.name') {
-						this.#schedulePrivacyFlush();
-					}
-				}
-				return;
-			}
-			// Non `key = value` line exits properties section
-			this.#pwInProps = false;
-		}
-
-		if (trimmed.startsWith('state:')) {
-			const st = unquotePwValue(trimmed.slice(6)).toLowerCase();
-			if (existingNode) {
-				if (existingNode.state !== st) {
-					existingNode.state = st;
-					this.#schedulePrivacyFlush();
-				}
-			} else if (existingLink) {
-				if (existingLink.state !== st) {
-					existingLink.state = st;
-					this.#schedulePrivacyFlush();
-				}
-			}
-			return;
-		}
-
-		if (trimmed.startsWith('output-node-id:')) {
-			const outId = Number(trimmed.slice('output-node-id:'.length).trim());
-			if (Number.isFinite(outId)) {
-				let link = existingLink;
-				if (!link && (!this.#pwCurrentType || this.#pwCurrentType.startsWith('PipeWire:Interface:Link'))) {
-					link = { id: this.#pwCurrentId, state: 'init', outputNodeId: null, inputNodeId: null };
-					this.#pwLinks.set(this.#pwCurrentId, link);
-				}
-				if (link) {
-					link.outputNodeId = outId;
-					this.#schedulePrivacyFlush();
-				}
-			}
-			return;
-		}
-
-		if (trimmed.startsWith('input-node-id:')) {
-			const inId = Number(trimmed.slice('input-node-id:'.length).trim());
-			if (Number.isFinite(inId)) {
-				let link = existingLink;
-				if (!link && (!this.#pwCurrentType || this.#pwCurrentType.startsWith('PipeWire:Interface:Link'))) {
-					link = { id: this.#pwCurrentId, state: 'init', outputNodeId: null, inputNodeId: null };
-					this.#pwLinks.set(this.#pwCurrentId, link);
-				}
-				if (link) {
-					link.inputNodeId = inId;
-					this.#schedulePrivacyFlush();
-				}
-			}
-		}
-	}
-
-	#schedulePrivacyFlush(): void {
-		if (!this.#started || this.#privacyFlushTimer !== null) return;
-		this.#privacyFlushTimer = setTimeout(() => {
-			this.#privacyFlushTimer = null;
-			this.#recomputePrivacy();
-		}, 50);
-	}
-
 	#recomputePrivacy(): void {
 		const rawAppsByKind: Record<'mic' | 'camera' | 'screen', AudioPrivacyApp[]> = {
 			mic: [],
 			camera: [],
 			screen: []
-		};
-		const pushRawApp = (app: AudioPrivacyApp) => {
-			rawAppsByKind[app.kind].push(app);
 		};
 
 		// 1. Microphone activity directly from live `recorders` (ZERO forks!)
@@ -930,120 +628,30 @@ class PipeWireAudioProvider implements AudioContract {
 		for (const rec of this.recorders) {
 			if (!isUserMicRecorder(rec)) continue;
 			micActive = true;
-			pushRawApp({
-				name: rec.name,
-				appId: rec.appId,
-				iconName: rec.iconName,
-				kind: 'mic'
-			});
+			rawAppsByKind.mic.push({ name: rec.name, appId: rec.appId, iconName: rec.iconName, kind: 'mic' });
 		}
 
-		// 2. Camera & ScreenShare activity (native `shell-pw-privacy` or fallback `pw-mon` graph)
-		let cameraActive = false;
-		let cameraBlocked = false;
-		let cameraCanBlock = false;
-		let cameraCanKill = false;
-		let screenShareActive = false;
-		let screenBlocked = false;
-		let screenCanBlock = false;
+		// 2. Camera & ScreenShare activity from native `pw-privacy` daemon
+		const nv = this.#usingNativeVideoPrivacy ? this.#nativeVideoPrivacy : null;
+		let cameraActive = nv?.cameraActive ?? false;
+		const cameraBlocked = nv?.cameraBlocked ?? false;
+		const cameraCanBlock = nv?.cameraCanBlock ?? false;
+		const cameraCanKill = nv?.cameraCanKill ?? false;
+		let screenShareActive = nv?.screenShareActive ?? false;
+		const screenBlocked = nv?.screenBlocked ?? false;
+		const screenCanBlock = nv?.screenCanBlock ?? false;
 
-		if (this.#usingNativeVideoPrivacy) {
-			cameraActive = this.#nativeVideoPrivacy.cameraActive;
-			cameraBlocked = this.#nativeVideoPrivacy.cameraBlocked;
-			cameraCanBlock = this.#nativeVideoPrivacy.cameraCanBlock;
-			cameraCanKill = this.#nativeVideoPrivacy.cameraCanKill;
-			screenShareActive = this.#nativeVideoPrivacy.screenShareActive;
-			screenBlocked = this.#nativeVideoPrivacy.screenBlocked;
-			screenCanBlock = this.#nativeVideoPrivacy.screenCanBlock;
-			for (const app of this.#nativeVideoPrivacy.cameraApps) {
-				const name = String(app?.name ?? '').trim();
-				if (!name) continue;
-				pushRawApp({
-					name,
-					appId: app.appId ? String(app.appId).trim() : undefined,
-					iconName: app.iconName ? String(app.iconName).trim() : null,
-					kind: 'camera'
-				});
-			}
-			for (const app of this.#nativeVideoPrivacy.screenShareApps) {
-				const name = String(app?.name ?? '').trim();
-				if (!name) continue;
-				pushRawApp({
-					name,
-					appId: app.appId ? String(app.appId).trim() : undefined,
-					iconName: app.iconName ? String(app.iconName).trim() : null,
-					kind: 'screen'
-				});
-			}
-		} else {
-			const outgoingActiveLinks = new Map<number, PwLinkRecord[]>();
-			for (const link of this.#pwLinks.values()) {
-				if (link.state !== 'active' || link.outputNodeId === null || link.inputNodeId === null) continue;
-				const list = outgoingActiveLinks.get(link.outputNodeId);
-				if (list) list.push(link);
-				else outgoingActiveLinks.set(link.outputNodeId, [link]);
-
-				const outNode = this.#pwNodes.get(link.outputNodeId);
-				const inNode = this.#pwNodes.get(link.inputNodeId);
-				if (!outNode || !inNode) continue;
-
-				const inClass = inNode.props['media.class'] ?? '';
-				if (!inClass.startsWith('Stream/Input/Video')) continue;
-
-				const consumerName = pickPwAppName(inNode.props) || 'Video App';
-				const consumerAppId = inNode.props['application.process.binary'] || undefined;
-				const consumerIcon = inNode.props['application.icon_name'] || null;
-
-				if (isCameraVideoSource(outNode.props)) {
-					cameraActive = true;
-					pushRawApp({
-						name: consumerName,
-						appId: consumerAppId,
-						iconName: consumerIcon,
-						kind: 'camera'
+		if (nv) {
+			for (const [list, kind] of [[nv.cameraApps, 'camera'], [nv.screenShareApps, 'screen']] as const) {
+				for (const app of list) {
+					const name = String(app?.name ?? '').trim();
+					if (!name) continue;
+					rawAppsByKind[kind].push({
+						name,
+						appId: app.appId ? String(app.appId).trim() : undefined,
+						iconName: app.iconName ? String(app.iconName).trim() : null,
+						kind
 					});
-				} else if (isScreenShareVideoSource(outNode.props)) {
-					screenShareActive = true;
-					pushRawApp({
-						name: consumerName,
-						appId: consumerAppId,
-						iconName: consumerIcon,
-						kind: 'screen'
-					});
-				}
-			}
-
-			// Also catch running Video/Source nodes (e.g. compositor screencast or direct camera capture)
-			for (const node of this.#pwNodes.values()) {
-				if (node.state !== 'running') continue;
-				if (isCameraVideoSource(node.props)) {
-					cameraActive = true;
-					const links = outgoingActiveLinks.get(node.id) ?? [];
-					if (links.length === 0) {
-						const fallbackName = pickPwAppName(node.props) || 'Camera';
-						pushRawApp({ name: fallbackName, kind: 'camera' });
-					}
-				} else if (isScreenShareVideoSource(node.props)) {
-					screenShareActive = true;
-					const links = outgoingActiveLinks.get(node.id) ?? [];
-					for (const l of links) {
-						const consumer = l.inputNodeId !== null ? this.#pwNodes.get(l.inputNodeId) : undefined;
-						if (consumer) {
-							const name = pickPwAppName(consumer.props) || 'Screen Share';
-							pushRawApp({
-								name,
-								appId: consumer.props['application.process.binary'] || undefined,
-								iconName: consumer.props['application.icon_name'] || null,
-								kind: 'screen'
-							});
-						}
-					}
-					if (links.length === 0) {
-						pushRawApp({
-							name: pickPwAppName(node.props) || 'Screen Share',
-							kind: 'screen'
-						});
-					}
 				}
 			}
 		}
@@ -1051,7 +659,7 @@ class PipeWireAudioProvider implements AudioContract {
 		// 3. Enrich / replace generic browser entries using live BrowserContract privacyEntries
 		const browser = this.#getBrowser();
 		const browserEntries = browser?.connected ? (browser.privacyEntries ?? []) : [];
-		const videoWanted = this.#videoPrivacyWanted().enabled;
+		const videoWanted = this.#isVideoPrivacyEnabled();
 
 		if (browserEntries.some((e) => e.mic)) micActive = true;
 		if (videoWanted && browserEntries.some((e) => e.camera)) cameraActive = true;
@@ -1130,23 +738,16 @@ class PipeWireAudioProvider implements AudioContract {
 
 	/* ---------- Contract Mutation Methods (Zero-Fork via Daemon Stdin) ---------- */
 
-	#resolveSinkSelector(sinkId: number | string): string {
-		const found = this.sinks.find(
-			(s) => String(s.id) === String(sinkId) || (s.nodeName && s.nodeName === String(sinkId))
+	#resolveEndpointSelector(list: readonly AudioEndpoint[], id: number | string): string {
+		const found = list.find(
+			(ep) => String(ep.id) === String(id) || (ep.nodeName && ep.nodeName === String(id))
 		);
-		return (found?.nodeName || String(sinkId)).replace(/[\r\n\s]/g, '');
-	}
-
-	#resolveSourceSelector(sourceId: number | string): string {
-		const found = this.sources.find(
-			(s) => String(s.id) === String(sourceId) || (s.nodeName && s.nodeName === String(sourceId))
-		);
-		return (found?.nodeName || String(sourceId)).replace(/[\r\n\s]/g, '');
+		return (found?.nodeName || String(id)).replace(/[\r\n\s]/g, '');
 	}
 
 	async setVolume(percent: number): Promise<void> {
 		const rounded = Math.round(percent);
-		const clamped = Math.max(0, Math.min(150, Number.isFinite(rounded) ? rounded : 0));
+		const clamped = clamp(Number.isFinite(rounded) ? rounded : 0, 0, 150);
 		this.overdriveEnabled = clamped > 100;
 		this.volume = clamped;
 		this.#send(`audio-set-volume @DEFAULT_SINK@ ${clamped}`);
@@ -1157,11 +758,9 @@ class PipeWireAudioProvider implements AudioContract {
 			this.muted = false;
 			this.#send('audio-set-mute @DEFAULT_SINK@ 0');
 		}
-		const raw = this.volume + deltaPercent;
 		// Hardware volume keys stop cleanly at 100% nominal ceiling unless already boosted in overdrive
 		const cap = this.volume > 100 ? 150 : 100;
-		const next = Math.max(0, Math.min(cap, Math.round(raw)));
-		await this.setVolume(next);
+		await this.setVolume(clamp(Math.round(this.volume + deltaPercent), 0, cap));
 	}
 
 	async toggleMute(): Promise<void> {
@@ -1170,7 +769,7 @@ class PipeWireAudioProvider implements AudioContract {
 	}
 
 	async setDefaultSink(sinkId: number | string): Promise<void> {
-		const target = this.#resolveSinkSelector(sinkId);
+		const target = this.#resolveEndpointSelector(this.sinks, sinkId);
 		if (!target) return;
 		if (this.monoAudio && target !== MONO_SINK_NAME) {
 			// Mono stays the default output; remember the physical sink to restore on toggle-off.
@@ -1186,7 +785,7 @@ class PipeWireAudioProvider implements AudioContract {
 
 	async setMicVolume(percent: number): Promise<void> {
 		if (!Number.isFinite(percent)) return;
-		const clamped = Math.max(0, Math.min(100, Math.round(percent)));
+		const clamped = clamp(Math.round(percent), 0, 100);
 		this.micVolume = clamped;
 		this.#send(`audio-set-volume @DEFAULT_SOURCE@ ${clamped}`);
 	}
@@ -1197,7 +796,7 @@ class PipeWireAudioProvider implements AudioContract {
 	}
 
 	async setDefaultSource(sourceId: number | string): Promise<void> {
-		const target = this.#resolveSourceSelector(sourceId);
+		const target = this.#resolveEndpointSelector(this.sources, sourceId);
 		if (!target) return;
 		if (this.noiseSuppression && target !== RNNOISE_SOURCE_NAME) {
 			this.#rnnoiseRestoreSource = target;
@@ -1210,62 +809,53 @@ class PipeWireAudioProvider implements AudioContract {
 		this.#send(`audio-set-default-source ${target}`);
 	}
 
-	async setStreamVolume(streamId: number | string, percent: number): Promise<void> {
-		if (!Number.isFinite(percent)) return;
-		const clamped = Math.max(0, Math.min(150, Math.round(percent)));
-		const idNum = Number(streamId);
-		if (!Number.isFinite(idNum)) return;
-
-		this.streams = this.streams.map((st) =>
-			String(st.id) === String(streamId) ? { ...st, volume: clamped } : st
+	#setNodeVolume(kind: 'streams' | 'recorders', id: number | string, percent: number): void {
+		const idNum = Number(id);
+		if (!Number.isFinite(percent) || !Number.isFinite(idNum)) return;
+		const clamped = clamp(Math.round(percent), 0, 150);
+		this[kind] = this[kind].map((item) =>
+			String(item.id) === String(id) ? { ...item, volume: clamped } : item
 		);
 		this.#send(`audio-set-volume ${Math.round(idNum)} ${clamped}`);
 	}
 
-	async toggleStreamMute(streamId: number | string): Promise<void> {
-		const idNum = Number(streamId);
+	#toggleNodeMute(kind: 'streams' | 'recorders', id: number | string): void {
+		const idNum = Number(id);
 		if (!Number.isFinite(idNum)) return;
-
-		this.streams = this.streams.map((st) =>
-			String(st.id) === String(streamId) ? { ...st, muted: !st.muted } : st
+		this[kind] = this[kind].map((item) =>
+			String(item.id) === String(id) ? { ...item, muted: !item.muted } : item
 		);
 		this.#send(`audio-set-mute ${Math.round(idNum)} toggle`);
+	}
+
+	async setStreamVolume(streamId: number | string, percent: number): Promise<void> {
+		this.#setNodeVolume('streams', streamId, percent);
+	}
+
+	async toggleStreamMute(streamId: number | string): Promise<void> {
+		this.#toggleNodeMute('streams', streamId);
 	}
 
 	async moveStream(streamId: number | string, sinkId: number | string): Promise<void> {
 		const idNum = Number(streamId);
-		const sinkTarget = this.#resolveSinkSelector(sinkId);
-		if (!Number.isFinite(idNum) || !sinkTarget) return;
-		this.#send(`audio-move-stream ${Math.round(idNum)} ${sinkTarget}`);
+		const target = this.#resolveEndpointSelector(this.sinks, sinkId);
+		if (!Number.isFinite(idNum) || !target) return;
+		this.#send(`audio-move-stream ${Math.round(idNum)} ${target}`);
 	}
 
 	async setRecorderVolume(recorderId: number | string, percent: number): Promise<void> {
-		if (!Number.isFinite(percent)) return;
-		const clamped = Math.max(0, Math.min(150, Math.round(percent)));
-		const idNum = Number(recorderId);
-		if (!Number.isFinite(idNum)) return;
-
-		this.recorders = this.recorders.map((rec) =>
-			String(rec.id) === String(recorderId) ? { ...rec, volume: clamped } : rec
-		);
-		this.#send(`audio-set-volume ${Math.round(idNum)} ${clamped}`);
+		this.#setNodeVolume('recorders', recorderId, percent);
 	}
 
 	async toggleRecorderMute(recorderId: number | string): Promise<void> {
-		const idNum = Number(recorderId);
-		if (!Number.isFinite(idNum)) return;
-
-		this.recorders = this.recorders.map((rec) =>
-			String(rec.id) === String(recorderId) ? { ...rec, muted: !rec.muted } : rec
-		);
-		this.#send(`audio-set-mute ${Math.round(idNum)} toggle`);
+		this.#toggleNodeMute('recorders', recorderId);
 	}
 
 	async moveRecorder(recorderId: number | string, sourceId: number | string): Promise<void> {
 		const idNum = Number(recorderId);
-		const sourceTarget = this.#resolveSourceSelector(sourceId);
-		if (!Number.isFinite(idNum) || !sourceTarget) return;
-		this.#send(`audio-move-recorder ${Math.round(idNum)} ${sourceTarget}`);
+		const target = this.#resolveEndpointSelector(this.sources, sourceId);
+		if (!Number.isFinite(idNum) || !target) return;
+		this.#send(`audio-move-recorder ${Math.round(idNum)} ${target}`);
 	}
 
 	async setCardProfile(cardIndex: number, profileName: string): Promise<void> {
@@ -1279,29 +869,24 @@ class PipeWireAudioProvider implements AudioContract {
 		this.#send(`audio-set-card-profile ${idx} ${cleanProfile}`);
 	}
 
-	async setSinkPort(sinkId: number | string, portName: string): Promise<void> {
-		const target = this.#resolveSinkSelector(sinkId);
+	#setEndpointPort(kind: 'sinks' | 'sources', id: number | string, portName: string): string | null {
+		const target = this.#resolveEndpointSelector(this[kind], id);
 		const cleanPort = String(portName ?? '').replace(/[\r\n\s]/g, '');
-		if (!target || !cleanPort) return;
-		const ep = this.sinks.find((s) => String(s.id) === String(sinkId) || s.nodeName === target);
-		if (ep?.cardIndex === undefined) return;
-		const cardIndex = ep.cardIndex;
+		if (!target || !cleanPort) return null;
+		const ep = this[kind].find((s) => String(s.id) === String(id) || s.nodeName === target);
+		if (ep?.cardIndex === undefined) return null;
+		this[kind] = this[kind].map((s) => (s === ep ? { ...s, activePort: cleanPort } : s));
+		this.#send(`audio-set-port ${ep.cardIndex} ${cleanPort}`);
+		return target;
+	}
 
-		this.sinks = this.sinks.map((s) => (s === ep ? { ...s, activePort: cleanPort } : s));
-		this.#send(`audio-set-port ${cardIndex} ${cleanPort}`);
+	async setSinkPort(sinkId: number | string, portName: string): Promise<void> {
+		this.#setEndpointPort('sinks', sinkId, portName);
 	}
 
 	async setSourcePort(sourceId: number | string, portName: string): Promise<void> {
-		const target = this.#resolveSourceSelector(sourceId);
-		const cleanPort = String(portName ?? '').replace(/[\r\n\s]/g, '');
-		if (!target || !cleanPort) return;
-		const ep = this.sources.find((s) => String(s.id) === String(sourceId) || s.nodeName === target);
-		if (ep?.cardIndex === undefined) return;
-		const cardIndex = ep.cardIndex;
-
-		this.sources = this.sources.map((s) => (s === ep ? { ...s, activePort: cleanPort } : s));
-		this.#send(`audio-set-port ${cardIndex} ${cleanPort}`);
-		if (this.#micMeterActive && this.#pwPrivacyDaemon) {
+		const target = this.#setEndpointPort('sources', sourceId, portName);
+		if (target && this.#micMeterActive && this.#pwPrivacyDaemon) {
 			this.micLevel = 0;
 			this.#micMeterSource = target;
 			this.#send(`audio-start-mic-meter ${target}`);
@@ -1431,7 +1016,7 @@ export const pipewireModule: ModuleBehavior = {
 		ctx.scope.add(
 			ctx.on('host:setting-changed', (ev) => {
 				if (ev.moduleId !== ctx.id) return;
-				if (ev.key === 'videoPrivacy' || ev.key === 'video-privacy' || ev.key === 'pwMonVideoPrivacy' || ev.key === 'pw-mon-video-privacy') {
+				if (ev.key === 'videoPrivacy' || ev.key === 'video-privacy') {
 					instance.applyConfig();
 				}
 			})

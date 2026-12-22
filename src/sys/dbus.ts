@@ -182,7 +182,7 @@ export interface DbusAdapter {
 function schemaToGtkSpec(ifaceName: string, schema: DbusInterfaceSchema): DbusInterfaceSpec {
 	const toArgs = (codecs: readonly DbusCodec<any>[] | undefined, dir?: 'in' | 'out'): DbusArgSpec[] =>
 		(codecs ?? []).map((c, idx) => ({
-			name: `arg${idx}`,
+			name: `${dir === 'out' ? 'out' : 'arg'}${idx}`,
 			type: c.sig,
 			...(dir ? { direction: dir } : {})
 		}));
@@ -211,137 +211,48 @@ function wrapSig(codecs?: readonly DbusCodec<any>[]): string | undefined {
 	return `(${codecs.map((c) => c.sig).join('')})`;
 }
 
+function toGtkTarget(target: DbusTarget): GtkDbusTarget {
+	return { bus: target.bus ?? 'session', name: target.name, path: target.path, iface: target.iface };
+}
+
+async function withAbort<T>(signal: AbortSignal | undefined, fn: (cancellable: any) => Promise<T>): Promise<T> {
+	const { cancellable, dispose } = bindAbortToCancellable(signal);
+	try {
+		return await fn(cancellable);
+	} finally {
+		dispose();
+	}
+}
+
 function createGjsDbusAdapter(): DbusAdapter {
 	return {
 		createClient<S extends DbusInterfaceSchema>(target: DbusTarget, schema?: S): DbusClient<S> {
-			const gtkTarget: GtkDbusTarget = {
-				bus: target.bus ?? 'session',
-				name: target.name,
-				path: target.path,
-				iface: target.iface
-			};
-			const proxy: DbusProxy = createDbusProxy(gtkTarget);
-
+			const proxy: DbusProxy = createDbusProxy(toGtkTarget(target));
 			return {
 				async call(method, ...args) {
 					const mSchema = schema?.methods?.[method];
-					const sig = wrapSig(mSchema?.args);
-					const res = await proxy.call(method, sig, args);
-					if (mSchema?.returns && mSchema.returns.length > 1 && !Array.isArray(res)) {
-						return res;
-					}
-					return res as any;
+					return (await proxy.call(method, wrapSig(mSchema?.args), args)) as any;
 				},
-				async getProp(prop, signal) {
-					const { cancellable, dispose } = bindAbortToCancellable(signal);
-					try {
-						return await proxy.getProperty(prop, cancellable);
-					} finally {
-						dispose();
-					}
-				},
-				async setProp(prop, value, signal) {
-					const pSchema = schema?.properties?.[prop];
-					const sig = pSchema?.type.sig ?? 's';
-					const { cancellable, dispose } = bindAbortToCancellable(signal);
-					try {
-						await proxy.setProperty(prop, sig, value, cancellable);
-					} finally {
-						dispose();
-					}
-				},
-				async getAllProps(signal) {
-					const { cancellable, dispose } = bindAbortToCancellable(signal);
-					try {
-						return await proxy.getAll(cancellable);
-					} finally {
-						dispose();
-					}
-				},
-				watchProps(cb) {
-					return proxy.onPropertiesChanged(cb);
-				},
-				watchSignal(signalName, cb) {
-					return proxy.onSignal(signalName, cb as (...args: any[]) => void);
-				},
-				dispose() {
-					proxy.destroy();
-				}
+				getProp: (prop, signal) => withAbort(signal, (c) => proxy.getProperty(prop, c)),
+				setProp: (prop, value, signal) =>
+					withAbort(signal, (c) => proxy.setProperty(prop, schema?.properties?.[prop]?.type.sig ?? 's', value, c)),
+				getAllProps: (signal) => withAbort(signal, (c) => proxy.getAll(c)),
+				watchProps: (cb) => proxy.onPropertiesChanged(cb),
+				watchSignal: (signalName, cb) => proxy.onSignal(signalName, cb as (...args: any[]) => void),
+				dispose: () => proxy.destroy()
 			};
 		},
 
-		async call(target, method, args, codecs, signal) {
-			const { cancellable, dispose } = bindAbortToCancellable(signal);
-			try {
-				return await callDbusMethod({
-					bus: target.bus ?? 'session',
-					name: target.name,
-					path: target.path,
-					iface: target.iface,
-					method,
-					signature: wrapSig(codecs),
-					args,
-					cancellable
-				});
-			} finally {
-				dispose();
-			}
-		},
-
-		async getProp(target, property, signal) {
-			const { cancellable, dispose } = bindAbortToCancellable(signal);
-			try {
-				return await getDbusProperty(
-					{
-						bus: target.bus ?? 'session',
-						name: target.name,
-						path: target.path,
-						iface: target.iface
-					},
-					property,
-					cancellable
-				);
-			} finally {
-				dispose();
-			}
-		},
-
-		async setProp(target, property, codec, value, signal) {
-			const { cancellable, dispose } = bindAbortToCancellable(signal);
-			try {
-				await setDbusProperty(
-					{
-						bus: target.bus ?? 'session',
-						name: target.name,
-						path: target.path,
-						iface: target.iface
-					},
-					property,
-					codec.sig,
-					value,
-					cancellable
-				);
-			} finally {
-				dispose();
-			}
-		},
-
-		async getAllProps(target, signal) {
-			const { cancellable, dispose } = bindAbortToCancellable(signal);
-			try {
-				return await getAllDbusProperties(
-					{
-						bus: target.bus ?? 'session',
-						name: target.name,
-						path: target.path,
-						iface: target.iface
-					},
-					cancellable
-				);
-			} finally {
-				dispose();
-			}
-		},
+		call: (target, method, args, codecs, signal) =>
+			withAbort(signal, (cancellable) =>
+				callDbusMethod({ ...toGtkTarget(target), method, signature: wrapSig(codecs), args, cancellable })
+			),
+		getProp: (target, property, signal) =>
+			withAbort(signal, (c) => getDbusProperty(toGtkTarget(target), property, c)),
+		setProp: (target, property, codec, value, signal) =>
+			withAbort(signal, (c) => setDbusProperty(toGtkTarget(target), property, codec.sig, value, c)),
+		getAllProps: (target, signal) =>
+			withAbort(signal, (c) => getAllDbusProperties(toGtkTarget(target), c)),
 
 		watchName(bus, name, cb) {
 			return watchDbusName(
@@ -354,9 +265,8 @@ function createGjsDbusAdapter(): DbusAdapter {
 			);
 		},
 
-		watchObjectManager(bus, busName, objectPath, handlers) {
-			return gtkWatchObjectManager(bus, busName, objectPath, handlers);
-		},
+		watchObjectManager: (bus, busName, objectPath, handlers) =>
+			gtkWatchObjectManager(bus, busName, objectPath, handlers),
 
 		exportService<S extends DbusInterfaceSchema>(opts: DbusExportOptions<S>): DbusExportHandle<S> {
 			const exported: ExportedDbusService = exportDbusService({
@@ -369,11 +279,9 @@ function createGjsDbusAdapter(): DbusAdapter {
 				onNameAcquired: opts.onNameAcquired,
 				onNameLost: opts.onNameLost
 			});
-
 			return {
 				emit(signalName, ...args) {
-					const sCodecs = opts.schema.signals?.[signalName];
-					exported.emitSignal(signalName, wrapSig(sCodecs), args);
+					exported.emitSignal(signalName, wrapSig(opts.schema.signals?.[signalName]), args);
 				},
 				propsChanged(changed, invalidated) {
 					const mapped: Record<string, { signature: string; value: unknown }> = {};
@@ -382,9 +290,7 @@ function createGjsDbusAdapter(): DbusAdapter {
 					}
 					exported.notifyPropertiesChanged(mapped, invalidated);
 				},
-				dispose() {
-					exported.unexport();
-				}
+				dispose: () => exported.unexport()
 			};
 		}
 	};
@@ -674,6 +580,281 @@ export function subscribeDbusSignal(
 		} catch {
 			// ignore
 		}
+	};
+}
+
+/** Unpacks a `GLib.Variant` (or plain object) into a plain `Record<string, any>`, or `{}`. */
+export function extractDict(raw: unknown): Record<string, any> {
+	const v = unpackVariant(raw);
+	return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, any>) : {};
+}
+
+/** Unpacks a `GLib.Variant` (or primitive) as a string with fallback. */
+export function asString(raw: unknown, fallback = ''): string {
+	const v = unpackVariant(raw);
+	return v === null || v === undefined ? fallback : String(v);
+}
+
+/** Unpacks a `GLib.Variant` (or primitive) as a finite number with fallback. */
+export function asNumber(raw: unknown, fallback = 0): number {
+	const v = unpackVariant(raw);
+	if (v === null || v === undefined || v === '') return fallback;
+	const n = Number(v);
+	return Number.isFinite(n) ? n : fallback;
+}
+
+/** Unpacks a `GLib.Variant` (or primitive) as a boolean with fallback. */
+export function asBool(raw: unknown, fallback = false): boolean {
+	const v = unpackVariant(raw);
+	return v === null || v === undefined ? fallback : Boolean(v);
+}
+
+/** Unpacks a `GLib.Variant` (or array) as a `string[]`. */
+export function asStringArray(raw: unknown): string[] {
+	const v = unpackVariant(raw);
+	return Array.isArray(v) ? v.map(String) : [];
+}
+
+/** Packs a map of `[signature, value]` entries into an `a{sv}` dictionary, omitting `undefined` entries. */
+export function packDict(
+	entries: Record<string, readonly [string, unknown] | undefined>
+): Record<string, any> {
+	const out: Record<string, any> = {};
+	for (const [k, spec] of Object.entries(entries)) {
+		if (spec !== undefined) out[k] = packVariant(spec[0], spec[1]);
+	}
+	return out;
+}
+
+const DBUS_BUS = 'org.freedesktop.DBus';
+const DBUS_OBJ_PATH = '/org/freedesktop/DBus';
+
+/** Calls a D-Bus method and returns the recursively unpacked reply. */
+export function dbusCallUnpacked<T = any>(
+	bus: DbusBus,
+	name: string,
+	path: string,
+	iface: string,
+	method: string,
+	signature?: string,
+	args?: readonly unknown[],
+	timeoutMs?: number
+): Promise<T> {
+	return callDbusMethod<T>({ bus, name, path, iface, method, signature, args, timeoutMs });
+}
+
+/** Reads and unpacks all properties (`Properties.GetAll`) on a D-Bus interface. */
+export function getDbusPropsUnpacked(
+	bus: DbusBus,
+	name: string,
+	path: string,
+	iface: string
+): Promise<Record<string, any>> {
+	return getAllDbusProperties({ bus, name, path, iface });
+}
+
+/** Returns `true` when `busName` is owned (or activatable unless `activatable: false`) on `bus`. */
+export async function hasBusService(
+	bus: DbusBus,
+	busName: string,
+	opts?: { activatable?: boolean; timeoutMs?: number }
+): Promise<boolean> {
+	if (!hasDbusBus(bus)) return false;
+	const timeoutMs = opts?.timeoutMs ?? 1200;
+	try {
+		if (await dbusCallUnpacked<boolean>(bus, DBUS_BUS, DBUS_OBJ_PATH, DBUS_BUS, 'NameHasOwner', '(s)', [busName], timeoutMs)) {
+			return true;
+		}
+	} catch {
+		// fall through
+	}
+	if (opts?.activatable === false) return false;
+	try {
+		const activatable = await dbusCallUnpacked<string[]>(
+			bus,
+			DBUS_BUS,
+			DBUS_OBJ_PATH,
+			DBUS_BUS,
+			'ListActivatableNames',
+			undefined,
+			undefined,
+			timeoutMs
+		);
+		return Array.isArray(activatable) && activatable.includes(busName);
+	} catch {
+		return false;
+	}
+}
+
+/** Resolves the unique bus owner of `busName`, returning `''` when unavailable. */
+export async function getBusNameOwner(bus: DbusBus, busName: string, timeoutMs = 1200): Promise<string> {
+	try {
+		const owner = await dbusCallUnpacked<string>(
+			bus,
+			DBUS_BUS,
+			DBUS_OBJ_PATH,
+			DBUS_BUS,
+			'GetNameOwner',
+			'(s)',
+			[busName],
+			timeoutMs
+		);
+		return typeof owner === 'string' ? owner : '';
+	} catch {
+		return '';
+	}
+}
+
+/** Lists all currently owned names on `bus`. */
+export async function listBusNames(bus: DbusBus, timeoutMs = 2500): Promise<string[]> {
+	const names = await dbusCallUnpacked<string[]>(
+		bus,
+		DBUS_BUS,
+		DBUS_OBJ_PATH,
+		DBUS_BUS,
+		'ListNames',
+		undefined,
+		undefined,
+		timeoutMs
+	);
+	return Array.isArray(names) ? names.map(String) : [];
+}
+
+/** Subscribes to `org.freedesktop.DBus.NameOwnerChanged` with unpacked `(name, oldOwner, newOwner)`. */
+export function watchNameOwnerChanged(
+	bus: DbusBus,
+	handler: (name: string, oldOwner: string, newOwner: string) => void,
+	arg0: string | null = null
+): Unsubscribe {
+	return subscribeDbusSignal(
+		bus,
+		{ sender: DBUS_BUS, interfaceName: DBUS_BUS, member: 'NameOwnerChanged', objectPath: DBUS_OBJ_PATH, arg0 },
+		(unpacked) => {
+			if (!Array.isArray(unpacked) || unpacked.length < 3) return;
+			const [name, oldOwner, newOwner] = unpacked;
+			if (typeof name === 'string') {
+				handler(name, String(oldOwner ?? ''), String(newOwner ?? ''));
+			}
+		}
+	);
+}
+
+export interface DbusPropsChangedMeta extends DbusSignalMeta {
+	readonly ifaceName: string;
+	readonly invalidated: string[];
+}
+
+/** Subscribes to `org.freedesktop.DBus.Properties.PropertiesChanged` with unpacked changed dict & metadata. */
+export function watchDbusProperties(
+	bus: DbusBus,
+	sender: string | null,
+	iface: string | null,
+	handler: (changed: Record<string, any>, meta: DbusPropsChangedMeta) => void,
+	opts?: { path?: string | null; match?: (meta: DbusSignalMeta) => boolean }
+): Unsubscribe {
+	return subscribeDbusSignal(
+		bus,
+		{
+			sender,
+			interfaceName: 'org.freedesktop.DBus.Properties',
+			member: 'PropertiesChanged',
+			objectPath: opts?.path ?? null,
+			arg0: iface,
+			match: opts?.match
+		},
+		(unpacked, meta) => {
+			if (!Array.isArray(unpacked) || unpacked.length < 2) return;
+			const [ifaceName, changed, invalidated] = unpacked;
+			if (iface && ifaceName !== iface) return;
+			if (!changed || typeof changed !== 'object' || Array.isArray(changed)) return;
+			handler(changed as Record<string, any>, {
+				...meta,
+				ifaceName: String(ifaceName ?? ''),
+				invalidated: Array.isArray(invalidated) ? invalidated.map(String) : []
+			});
+		}
+	);
+}
+
+export interface DbusService {
+	readonly bus: DbusBus;
+	readonly name: string;
+	call<T = any>(
+		path: string,
+		iface: string,
+		method: string,
+		signature?: string,
+		args?: readonly unknown[],
+		timeoutMs?: number
+	): Promise<T>;
+	getProp<T = any>(path: string, iface: string, property: string): Promise<T>;
+	setProp(path: string, iface: string, property: string, signature: string, value: unknown): Promise<void>;
+	getProps(path: string, iface: string): Promise<Record<string, any>>;
+	getManagedObjects(path?: string, timeoutMs?: number): Promise<ManagedObjectsMap>;
+	watchSignal(
+		iface: string,
+		member: string | null,
+		handler: (unpacked: unknown, meta: DbusSignalMeta) => void,
+		opts?: { path?: string | null; arg0?: string | null; match?: (meta: DbusSignalMeta) => boolean }
+	): Unsubscribe;
+	watchProps(
+		iface: string | null,
+		handler: (changed: Record<string, any>, meta: DbusPropsChangedMeta) => void,
+		opts?: { path?: string | null; match?: (meta: DbusSignalMeta) => boolean }
+	): Unsubscribe;
+	watchObjectManager(path: string, handlers: ObjectManagerHandlers): Unsubscribe;
+	watchName(cb: { onAppear?: (owner: string) => void; onVanish?: () => void }): Unsubscribe;
+	isAvailable(opts?: { activatable?: boolean; timeoutMs?: number }): Promise<boolean>;
+}
+
+/** Creates a lightweight, service-scoped D-Bus handle eliminating repeated `{ bus, name, path, iface }` boilerplate. */
+export function createDbusService(bus: DbusBus, name: string): DbusService {
+	return {
+		bus,
+		name,
+		call: <T = any>(
+			path: string,
+			iface: string,
+			method: string,
+			signature?: string,
+			args?: readonly unknown[],
+			timeoutMs?: number
+		) => dbusCallUnpacked<T>(bus, name, path, iface, method, signature, args, timeoutMs),
+		getProp: <T = any>(path: string, iface: string, property: string) =>
+			getDbusProperty<T>({ bus, name, path, iface }, property),
+		setProp: (path: string, iface: string, property: string, signature: string, value: unknown) =>
+			setDbusProperty({ bus, name, path, iface }, property, signature, value),
+		getProps: (path: string, iface: string) => getAllDbusProperties({ bus, name, path, iface }),
+		async getManagedObjects(path = '/', timeoutMs = 3000): Promise<ManagedObjectsMap> {
+			const res = await dbusCallUnpacked<ManagedObjectsMap>(
+				bus,
+				name,
+				path,
+				'org.freedesktop.DBus.ObjectManager',
+				'GetManagedObjects',
+				undefined,
+				undefined,
+				timeoutMs
+			);
+			return res && typeof res === 'object' ? res : {};
+		},
+		watchSignal: (iface, member, handler, opts) =>
+			subscribeDbusSignal(
+				bus,
+				{
+					sender: name,
+					interfaceName: iface,
+					member,
+					objectPath: opts?.path ?? null,
+					arg0: opts?.arg0 ?? null,
+					match: opts?.match
+				},
+				handler
+			),
+		watchProps: (iface, handler, opts) => watchDbusProperties(bus, name, iface, handler, opts),
+		watchObjectManager: (path, handlers) => watchObjectManager(bus, name, path, handlers),
+		watchName: (cb) => watchName(bus, name, cb),
+		isAvailable: (opts) => hasBusService(bus, name, opts)
 	};
 }
 

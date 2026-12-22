@@ -14,19 +14,24 @@
  */
 
 import {
-	callDbusMethod,
-	exportDbusService,
-	getAllDbusProperties,
+	createDbusService,
+	dbusCallUnpacked,
+	exportService,
+	extractDict,
+	getBusNameOwner,
 	getDbusProperty,
+	getDbusPropsUnpacked,
 	hasDbusBus,
 	packVariant,
 	subscribeDbusSignal,
+	t,
 	unpackVariant,
-	type DbusInterfaceSpec,
-	type ExportedDbusService
+	watchNameOwnerChanged,
+	type DbusExportHandle
 } from '#sys/dbus';
 import { exists, readJson, writeJson } from '#sys/fs';
 import { getStateDir } from '#sys/storage';
+import { DisposerBag } from '#sys/util';
 import type { ModuleContext } from '#host';
 import type {
 	TrayIconPixmap,
@@ -35,9 +40,6 @@ import type {
 	TrayMenuEntry,
 	TrayService
 } from './types.ts';
-
-const DBUS_NAME = 'org.freedesktop.DBus';
-const DBUS_PATH = '/org/freedesktop/DBus';
 
 const SNW_BUS = 'org.kde.StatusNotifierWatcher';
 const SNW_PATH = '/StatusNotifierWatcher';
@@ -51,30 +53,43 @@ const SNI_REFRESH_SIGNALS = new Set([
 	'NewToolTip',
 	'NewStatus'
 ]);
+const SNI_ICON_KEYS = [
+	'AttentionIconName',
+	'AttentionIconPixmap',
+	'IconName',
+	'IconThemePath',
+	'IconPixmap'
+] as const;
+const SNI_FALLBACK_KEYS = [
+	'Id',
+	'Title',
+	'ToolTip',
+	'IconName',
+	'IconThemePath',
+	'IconPixmap',
+	'Menu',
+	'ItemIsMenu',
+	'Status'
+] as const;
 
-const SNW_SPEC: DbusInterfaceSpec = {
-	name: SNW_IFACE,
-	methods: [
-		{
-			name: 'RegisterStatusNotifierItem',
-			args: [{ name: 'service', type: 's', direction: 'in' }]
-		},
-		{
-			name: 'RegisterStatusNotifierHost',
-			args: [{ name: 'service', type: 's', direction: 'in' }]
-		}
-	],
-	properties: [
-		{ name: 'RegisteredStatusNotifierItems', type: 'as', access: 'read' },
-		{ name: 'IsStatusNotifierHostRegistered', type: 'b', access: 'read' },
-		{ name: 'ProtocolVersion', type: 'i', access: 'read' }
-	],
-	signals: [
-		{ name: 'StatusNotifierItemRegistered', args: [{ name: 'service', type: 's' }] },
-		{ name: 'StatusNotifierItemUnregistered', args: [{ name: 'service', type: 's' }] },
-		{ name: 'StatusNotifierHostRegistered' }
-	]
-};
+const snwSvc = createDbusService('session', SNW_BUS);
+
+const SNW_SCHEMA = {
+	methods: {
+		RegisterStatusNotifierItem: { args: [t.str] },
+		RegisterStatusNotifierHost: { args: [t.str] }
+	},
+	properties: {
+		RegisteredStatusNotifierItems: { type: t.array(t.str) },
+		IsStatusNotifierHostRegistered: { type: t.bool },
+		ProtocolVersion: { type: t.i32 }
+	},
+	signals: {
+		StatusNotifierItemRegistered: [t.str],
+		StatusNotifierItemUnregistered: [t.str],
+		StatusNotifierHostRegistered: []
+	}
+} as const;
 
 interface InternalTrayRecord {
 	id: string;
@@ -281,10 +296,7 @@ function parseDBusMenuNode(rawNode: unknown): TrayMenuEntry | null {
 		const unpacked = unpackVariant(rawNode);
 		if (!Array.isArray(unpacked) || unpacked.length < 3) return null;
 		const id = Number(unpacked[0]);
-		const props = (unpacked[1] && typeof unpacked[1] === 'object' ? unpacked[1] : {}) as Record<
-			string,
-			any
-		>;
+		const props = extractDict(unpacked[1]);
 		const rawChildren = Array.isArray(unpacked[2]) ? unpacked[2] : [];
 
 		const visible = props.visible !== false;
@@ -368,10 +380,10 @@ class SniTray implements TrayService {
 	#started = false;
 	#runGeneration = 0;
 	#ownsWatcher = false;
-	#watcherExport: ExportedDbusService | null = null;
+	#watcherExport: DbusExportHandle<typeof SNW_SCHEMA> | null = null;
 	#localRegisteredIds: string[] = [];
-	#signalUnsubs: Array<() => void> = [];
-	#itemSignalUnsubs = new Map<string, Array<() => void>>();
+	#disposers = new DisposerBag();
+	#itemDisposers = new Map<string, DisposerBag>();
 	#persistTimer: ReturnType<typeof setTimeout> | null = null;
 	#visibilityDirty = false;
 
@@ -412,16 +424,10 @@ class SniTray implements TrayService {
 	}
 
 	#detachItemSignals(rawId: string): void {
-		const unsubs = this.#itemSignalUnsubs.get(rawId);
-		if (!unsubs) return;
-		this.#itemSignalUnsubs.delete(rawId);
-		for (const unsub of unsubs) {
-			try {
-				unsub();
-			} catch {
-				// ignore
-			}
-		}
+		const bag = this.#itemDisposers.get(rawId);
+		if (!bag) return;
+		this.#itemDisposers.delete(rawId);
+		bag.dispose();
 	}
 
 	#ensureItemSignals(rawId: string, busName: string, objectPath: string, gen: number): void {
@@ -430,36 +436,26 @@ class SniTray implements TrayService {
 			this.#runGeneration !== gen ||
 			!rawId ||
 			!busName ||
-			this.#itemSignalUnsubs.has(rawId)
+			this.#itemDisposers.has(rawId)
 		) {
 			return;
 		}
 
-		const unsubs: Array<() => void> = [];
-
+		const bag = new DisposerBag();
 		// Watch NameOwnerChanged strictly for this tracked item's bus name (eliminates session-wide NameOwnerChanged churn)
-		unsubs.push(
-			subscribeDbusSignal(
+		bag.add(
+			watchNameOwnerChanged(
 				'session',
-				{
-					sender: DBUS_NAME,
-					interfaceName: DBUS_NAME,
-					member: 'NameOwnerChanged',
-					objectPath: DBUS_PATH,
-					arg0: busName
+				(name, _oldOwner, newOwner) => {
+					if (this.#started && this.#runGeneration === gen && !newOwner) {
+						this.#handleOwnerVanished(name);
+					}
 				},
-				(unpacked) => {
-					if (!this.#started || this.#runGeneration !== gen) return;
-					if (!Array.isArray(unpacked) || unpacked.length < 3) return;
-					const [name, _oldOwner, newOwner] = unpacked;
-					if (newOwner || typeof name !== 'string') return;
-					this.#handleOwnerVanished(name);
-				}
+				busName
 			)
 		);
-
 		// Watch SNI item signals strictly scoped to this tracked item's sender & object path
-		unsubs.push(
+		bag.add(
 			subscribeDbusSignal(
 				'session',
 				{
@@ -470,15 +466,26 @@ class SniTray implements TrayService {
 					match: (meta) => SNI_REFRESH_SIGNALS.has(meta.member)
 				},
 				(_unpacked, meta) => {
-					if (!this.#started || this.#runGeneration !== gen) return;
-					if (this.#itemMap.has(rawId)) {
+					if (this.#started && this.#runGeneration === gen && this.#itemMap.has(rawId)) {
 						this.#scheduleSignalRefresh(rawId, meta.member);
 					}
 				}
 			)
 		);
+		this.#itemDisposers.set(rawId, bag);
+	}
 
-		this.#itemSignalUnsubs.set(rawId, unsubs);
+	#notifyRegisteredItemsChanged(): void {
+		try {
+			this.#watcherExport?.propsChanged({
+				RegisteredStatusNotifierItems: {
+					type: t.array(t.str),
+					value: this.#localRegisteredIds
+				}
+			});
+		} catch {
+			// ignore
+		}
 	}
 
 	#handleOwnerVanished(name: string): void {
@@ -506,21 +513,12 @@ class SniTray implements TrayService {
 					this.#itemMap.delete(itemId);
 					removedAny = true;
 					try {
-						this.#watcherExport?.emitSignal('StatusNotifierItemUnregistered', '(s)', [itemId]);
+						this.#watcherExport?.emit('StatusNotifierItemUnregistered', itemId);
 					} catch {
 						// ignore
 					}
 				}
-				try {
-					this.#watcherExport?.notifyPropertiesChanged({
-						RegisteredStatusNotifierItems: {
-							signature: 'as',
-							value: this.#localRegisteredIds
-						}
-					});
-				} catch {
-					// ignore
-				}
+				this.#notifyRegisteredItemsChanged();
 			}
 		}
 
@@ -596,44 +594,31 @@ class SniTray implements TrayService {
 		this.#startStandaloneWatcher();
 
 		// Watch external watcher registration/unregistration signals (skip self-emitted duplicates when owning watcher)
-		this.#signalUnsubs.push(
-			subscribeDbusSignal(
-				'session',
-				{
-					sender: SNW_BUS,
-					interfaceName: SNW_IFACE,
-					member: 'StatusNotifierItemRegistered',
-					objectPath: SNW_PATH
-				},
+		this.#disposers.add(
+			snwSvc.watchSignal(
+				SNW_IFACE,
+				'StatusNotifierItemRegistered',
 				(unpacked) => {
 					if (!this.#started || this.#runGeneration !== gen || this.#ownsWatcher) return;
-					const serviceId = String(Array.isArray(unpacked) ? unpacked[0] : unpacked ?? '').trim();
-					if (serviceId) {
-						void this.#refreshSingleItem(serviceId);
-					}
-				}
+					const serviceId = String(Array.isArray(unpacked) ? unpacked[0] : (unpacked ?? '')).trim();
+					if (serviceId) void this.#refreshSingleItem(serviceId);
+				},
+				{ path: SNW_PATH }
 			)
 		);
-
-		this.#signalUnsubs.push(
-			subscribeDbusSignal(
-				'session',
-				{
-					sender: SNW_BUS,
-					interfaceName: SNW_IFACE,
-					member: 'StatusNotifierItemUnregistered',
-					objectPath: SNW_PATH
-				},
+		this.#disposers.add(
+			snwSvc.watchSignal(
+				SNW_IFACE,
+				'StatusNotifierItemUnregistered',
 				(unpacked) => {
 					if (!this.#started || this.#runGeneration !== gen || this.#ownsWatcher) return;
-					const serviceId = String(Array.isArray(unpacked) ? unpacked[0] : unpacked ?? '').trim();
+					const serviceId = String(Array.isArray(unpacked) ? unpacked[0] : (unpacked ?? '')).trim();
 					if (serviceId) {
 						this.#invalidateItem(serviceId);
-						if (this.#itemMap.delete(serviceId)) {
-							this.#rebuildItems();
-						}
+						if (this.#itemMap.delete(serviceId)) this.#rebuildItems();
 					}
-				}
+				},
+				{ path: SNW_PATH }
 			)
 		);
 
@@ -645,9 +630,7 @@ class SniTray implements TrayService {
 		this.#started = false;
 		this.#runGeneration++;
 
-		for (const pending of this.#pendingSignals.values()) {
-			clearTimeout(pending.timer);
-		}
+		for (const pending of this.#pendingSignals.values()) clearTimeout(pending.timer);
 		this.#pendingSignals.clear();
 		this.#itemSeq.clear();
 
@@ -660,29 +643,18 @@ class SniTray implements TrayService {
 			void writeJsonAsync(this.#getVisibilityPath(), this.#visibilityMap);
 		}
 
-		if (this.#watcherExport) {
-			try {
-				this.#watcherExport.unexport();
-			} catch {
-				// ignore
-			}
-			this.#watcherExport = null;
+		try {
+			this.#watcherExport?.dispose();
+		} catch {
+			// ignore
 		}
+		this.#watcherExport = null;
 		this.#ownsWatcher = false;
 		this.#localRegisteredIds = [];
 
-		for (const rawId of [...this.#itemSignalUnsubs.keys()]) {
-			this.#detachItemSignals(rawId);
-		}
-
-		for (const unsub of this.#signalUnsubs) {
-			try {
-				unsub();
-			} catch {
-				// ignore
-			}
-		}
-		this.#signalUnsubs = [];
+		for (const bag of this.#itemDisposers.values()) bag.dispose();
+		this.#itemDisposers.clear();
+		this.#disposers.dispose();
 		this.#itemMap.clear();
 		this.#items = [];
 	}
@@ -717,16 +689,11 @@ class SniTray implements TrayService {
 					if (!self.#localRegisteredIds.includes(itemId)) {
 						self.#localRegisteredIds = [...self.#localRegisteredIds, itemId];
 						try {
-							self.#watcherExport?.emitSignal('StatusNotifierItemRegistered', '(s)', [itemId]);
-							self.#watcherExport?.notifyPropertiesChanged({
-								RegisteredStatusNotifierItems: {
-									signature: 'as',
-									value: self.#localRegisteredIds
-								}
-							});
+							self.#watcherExport?.emit('StatusNotifierItemRegistered', itemId);
 						} catch {
 							// ignore
 						}
+						self.#notifyRegisteredItemsChanged();
 					}
 					void self.#refreshSingleItem(itemId);
 				}
@@ -738,7 +705,7 @@ class SniTray implements TrayService {
 			},
 			RegisterStatusNotifierHost(_service: string) {
 				try {
-					self.#watcherExport?.emitSignal('StatusNotifierHostRegistered');
+					self.#watcherExport?.emit('StatusNotifierHostRegistered');
 				} catch {
 					// ignore
 				}
@@ -746,18 +713,19 @@ class SniTray implements TrayService {
 		};
 
 		try {
-			this.#watcherExport = exportDbusService({
+			this.#watcherExport = exportService({
 				bus: 'session',
 				ownName: SNW_BUS,
 				replace: false,
 				path: SNW_PATH,
-				interfaceSpec: SNW_SPEC,
+				iface: SNW_IFACE,
+				schema: SNW_SCHEMA,
 				implementation: impl,
 				onNameAcquired: () => {
 					if (!this.#started) return;
 					this.#ownsWatcher = true;
 					try {
-						this.#watcherExport?.emitSignal('StatusNotifierHostRegistered');
+						this.#watcherExport?.emit('StatusNotifierHostRegistered');
 					} catch {
 						// ignore
 					}
@@ -765,13 +733,9 @@ class SniTray implements TrayService {
 				onNameLost: () => {
 					this.#ownsWatcher = false;
 					// External StatusNotifierWatcher owns the bus name: unexport our copy and act as host client
-					if (this.#watcherExport) {
-						this.#watcherExport.unexport();
-						this.#watcherExport = null;
-					}
-					if (this.#started) {
-						void this.#registerAsHostClient();
-					}
+					this.#watcherExport?.dispose();
+					this.#watcherExport = null;
+					if (this.#started) void this.#registerAsHostClient();
 				}
 			});
 		} catch {
@@ -784,16 +748,7 @@ class SniTray implements TrayService {
 		const gen = this.#runGeneration;
 		try {
 			const hostName = `org.kde.StatusNotifierHost-shell-${Date.now()}`;
-			await callDbusMethod({
-				bus: 'session',
-				name: SNW_BUS,
-				path: SNW_PATH,
-				iface: SNW_IFACE,
-				method: 'RegisterStatusNotifierHost',
-				signature: '(s)',
-				args: [hostName],
-				timeoutMs: 1500
-			});
+			await snwSvc.call(SNW_PATH, SNW_IFACE, 'RegisterStatusNotifierHost', '(s)', [hostName], 1500);
 		} catch {
 			// ignore
 		}
@@ -809,10 +764,7 @@ class SniTray implements TrayService {
 			rawList = [...this.#localRegisteredIds];
 		} else {
 			try {
-				const res = await getDbusProperty<string[]>(
-					{ bus: 'session', name: SNW_BUS, path: SNW_PATH, iface: SNW_IFACE },
-					'RegisteredStatusNotifierItems'
-				);
+				const res = await snwSvc.getProp<string[]>(SNW_PATH, SNW_IFACE, 'RegisteredStatusNotifierItems');
 				if (Array.isArray(res)) rawList = res.map(String);
 			} catch {
 				// No external watcher active
@@ -842,6 +794,17 @@ class SniTray implements TrayService {
 		}
 	}
 
+	async #getPropsSafe(
+		busName: string,
+		objectPath: string,
+		keys: readonly string[]
+	): Promise<Record<string, any>> {
+		const entries = await Promise.all(
+			keys.map(async (k) => [k, await this.#getPropSafe(busName, objectPath, k)] as const)
+		);
+		return Object.fromEntries(entries);
+	}
+
 	async #refreshSingleItem(rawId: string, signalHint?: string, rebuild = true): Promise<void> {
 		if (!this.#started || !rawId) return;
 		const gen = this.#runGeneration;
@@ -857,38 +820,27 @@ class SniTray implements TrayService {
 			try {
 				const updated: InternalTrayRecord = { ...existing };
 				if (signalHint === 'NewIcon') {
-					const [iconRaw, themeRaw, pixmapsRaw] = await Promise.all([
-						this.#getPropSafe<string>(busName, objectPath, 'IconName'),
-						this.#getPropSafe<string>(busName, objectPath, 'IconThemePath'),
-						this.#getPropSafe<any>(busName, objectPath, 'IconPixmap')
-					]);
+					const p = await this.#getPropsSafe(busName, objectPath, ['IconName', 'IconThemePath', 'IconPixmap']);
 					if (!isCurrent()) return;
 					const resolved = await resolveIconPair(
-						String(iconRaw ?? ''),
-						String(themeRaw ?? ''),
-						pixmapsRaw
+						String(p.IconName ?? ''),
+						String(p.IconThemePath ?? ''),
+						p.IconPixmap
 					);
 					if (!isCurrent()) return;
 					updated.iconName = resolved.iconName;
 					updated.iconPixmap = resolved.iconPixmap;
 				} else if (signalHint === 'NewAttentionIcon') {
-					const [statusRaw, attNameRaw, attPixRaw, iconRaw, themeRaw, pixmapsRaw] = await Promise.all([
-						this.#getPropSafe<string>(busName, objectPath, 'Status'),
-						this.#getPropSafe<string>(busName, objectPath, 'AttentionIconName'),
-						this.#getPropSafe<any>(busName, objectPath, 'AttentionIconPixmap'),
-						this.#getPropSafe<string>(busName, objectPath, 'IconName'),
-						this.#getPropSafe<string>(busName, objectPath, 'IconThemePath'),
-						this.#getPropSafe<any>(busName, objectPath, 'IconPixmap')
-					]);
+					const p = await this.#getPropsSafe(busName, objectPath, ['Status', ...SNI_ICON_KEYS]);
 					if (!isCurrent()) return;
-					updated.status = String(statusRaw ?? updated.status ?? 'Active');
+					updated.status = String(p.Status ?? updated.status ?? 'Active');
 					const resolved = await resolveEffectiveIcon(
 						updated.status,
-						String(themeRaw ?? ''),
-						iconRaw,
-						pixmapsRaw,
-						attNameRaw,
-						attPixRaw
+						String(p.IconThemePath ?? ''),
+						p.IconName,
+						p.IconPixmap,
+						p.AttentionIconName,
+						p.AttentionIconPixmap
 					);
 					if (!isCurrent()) return;
 					updated.iconName = resolved.iconName;
@@ -907,25 +859,18 @@ class SniTray implements TrayService {
 					const statusRaw = await this.#getPropSafe<string>(busName, objectPath, 'Status');
 					if (!isCurrent()) return;
 					const nextStatus = String(statusRaw ?? 'Active');
-					const wasAttention = updated.status === 'NeedsAttention';
-					const isAttention = nextStatus === 'NeedsAttention';
+					const attentionChanged = (updated.status === 'NeedsAttention') !== (nextStatus === 'NeedsAttention');
 					updated.status = nextStatus;
-					if (wasAttention !== isAttention) {
-						const [attNameRaw, attPixRaw, iconRaw, themeRaw, pixmapsRaw] = await Promise.all([
-							this.#getPropSafe<string>(busName, objectPath, 'AttentionIconName'),
-							this.#getPropSafe<any>(busName, objectPath, 'AttentionIconPixmap'),
-							this.#getPropSafe<string>(busName, objectPath, 'IconName'),
-							this.#getPropSafe<string>(busName, objectPath, 'IconThemePath'),
-							this.#getPropSafe<any>(busName, objectPath, 'IconPixmap')
-						]);
+					if (attentionChanged) {
+						const p = await this.#getPropsSafe(busName, objectPath, SNI_ICON_KEYS);
 						if (!isCurrent()) return;
 						const resolved = await resolveEffectiveIcon(
 							nextStatus,
-							String(themeRaw ?? ''),
-							iconRaw,
-							pixmapsRaw,
-							attNameRaw,
-							attPixRaw
+							String(p.IconThemePath ?? ''),
+							p.IconName,
+							p.IconPixmap,
+							p.AttentionIconName,
+							p.AttentionIconPixmap
 						);
 						if (!isCurrent()) return;
 						updated.iconName = resolved.iconName;
@@ -943,61 +888,19 @@ class SniTray implements TrayService {
 
 		// Full inspection for THIS SINGLE item (prefer 1 GetAll call; fallback to individual Get)
 		try {
-			let props: Record<string, any> | null = null;
-			try {
-				props = await getAllDbusProperties({
-					bus: 'session',
-					name: busName,
-					path: objectPath,
-					iface: SNI_IFACE
-				});
-			} catch {
-				props = null;
-			}
+			let props = await getDbusPropsUnpacked('session', busName, objectPath, SNI_IFACE).catch(() => null);
 			if (!isCurrent()) return;
 
 			if (!props || Object.keys(props).length === 0) {
-				const [idV, titleV, tipV, iconV, themeV, pixV, menuV, isMenuV, statusV] = await Promise.all([
-					this.#getPropSafe(busName, objectPath, 'Id'),
-					this.#getPropSafe(busName, objectPath, 'Title'),
-					this.#getPropSafe(busName, objectPath, 'ToolTip'),
-					this.#getPropSafe(busName, objectPath, 'IconName'),
-					this.#getPropSafe(busName, objectPath, 'IconThemePath'),
-					this.#getPropSafe(busName, objectPath, 'IconPixmap'),
-					this.#getPropSafe(busName, objectPath, 'Menu'),
-					this.#getPropSafe(busName, objectPath, 'ItemIsMenu'),
-					this.#getPropSafe(busName, objectPath, 'Status')
-				]);
-				props = {
-					Id: idV,
-					Title: titleV,
-					ToolTip: tipV,
-					IconName: iconV,
-					IconThemePath: themeV,
-					IconPixmap: pixV,
-					Menu: menuV,
-					ItemIsMenu: isMenuV,
-					Status: statusV
-				};
+				props = await this.#getPropsSafe(busName, objectPath, SNI_FALLBACK_KEYS);
 			}
 			if (!isCurrent()) return;
 
 			let ownerUniqueName = existing?.ownerUniqueName ?? '';
 			if (!ownerUniqueName) {
-				if (busName.startsWith(':')) {
-					ownerUniqueName = busName;
-				} else {
-					ownerUniqueName = await callDbusMethod<string>({
-						bus: 'session',
-						name: DBUS_NAME,
-						path: DBUS_PATH,
-						iface: DBUS_NAME,
-						method: 'GetNameOwner',
-						signature: '(s)',
-						args: [busName],
-						timeoutMs: 1200
-					}).catch(() => '');
-				}
+				ownerUniqueName = busName.startsWith(':')
+					? busName
+					: await getBusNameOwner('session', busName, 1200);
 			}
 			if (!isCurrent()) return;
 
@@ -1044,34 +947,35 @@ class SniTray implements TrayService {
 		}
 	}
 
+	#callItem<T = void>(
+		rec: InternalTrayRecord,
+		method: string,
+		signature: string,
+		args: readonly unknown[],
+		opts?: { path?: string; iface?: string; timeoutMs?: number }
+	): Promise<T> {
+		return dbusCallUnpacked<T>(
+			'session',
+			rec.busName,
+			opts?.path ?? rec.objectPath,
+			opts?.iface ?? SNI_IFACE,
+			method,
+			signature,
+			args,
+			opts?.timeoutMs ?? 2000
+		);
+	}
+
 	async activate(id: string, x: number, y: number): Promise<void> {
 		const rec = this.#itemMap.get(id);
 		if (!rec) return;
-		await callDbusMethod({
-			bus: 'session',
-			name: rec.busName,
-			path: rec.objectPath,
-			iface: SNI_IFACE,
-			method: 'Activate',
-			signature: '(ii)',
-			args: [Math.round(x), Math.round(y)],
-			timeoutMs: 2000
-		}).catch(() => {});
+		await this.#callItem(rec, 'Activate', '(ii)', [Math.round(x), Math.round(y)]).catch(() => {});
 	}
 
 	async secondaryActivate(id: string, x = 0, y = 0): Promise<void> {
 		const rec = this.#itemMap.get(id);
 		if (!rec) return;
-		await callDbusMethod({
-			bus: 'session',
-			name: rec.busName,
-			path: rec.objectPath,
-			iface: SNI_IFACE,
-			method: 'SecondaryActivate',
-			signature: '(ii)',
-			args: [Math.round(x), Math.round(y)],
-			timeoutMs: 2000
-		}).catch(() => {});
+		await this.#callItem(rec, 'SecondaryActivate', '(ii)', [Math.round(x), Math.round(y)]).catch(() => {});
 	}
 
 	async scroll(
@@ -1084,16 +988,7 @@ class SniTray implements TrayService {
 		const roundedDelta = Math.round(Number(delta));
 		if (!Number.isFinite(roundedDelta) || roundedDelta === 0) return;
 		const dir = orientation === 'horizontal' ? 'horizontal' : 'vertical';
-		await callDbusMethod({
-			bus: 'session',
-			name: rec.busName,
-			path: rec.objectPath,
-			iface: SNI_IFACE,
-			method: 'Scroll',
-			signature: '(is)',
-			args: [roundedDelta, dir],
-			timeoutMs: 2000
-		}).catch(() => {});
+		await this.#callItem(rec, 'Scroll', '(is)', [roundedDelta, dir]).catch(() => {});
 	}
 
 	async contextMenu(id: string): Promise<TrayMenuEntry[] | void> {
@@ -1101,28 +996,11 @@ class SniTray implements TrayService {
 		if (!rec) return;
 
 		if (rec.menuPath) {
-			await callDbusMethod({
-				bus: 'session',
-				name: rec.busName,
-				path: rec.menuPath,
-				iface: DBUSMENU_IFACE,
-				method: 'AboutToShow',
-				signature: '(i)',
-				args: [0],
-				timeoutMs: 800
-			}).catch(() => {});
+			const menuOpts = { path: rec.menuPath, iface: DBUSMENU_IFACE };
+			await this.#callItem(rec, 'AboutToShow', '(i)', [0], { ...menuOpts, timeoutMs: 800 }).catch(() => {});
 
 			try {
-				const reply = await callDbusMethod<[number, any]>({
-					bus: 'session',
-					name: rec.busName,
-					path: rec.menuPath,
-					iface: DBUSMENU_IFACE,
-					method: 'GetLayout',
-					signature: '(iias)',
-					args: [0, 4, []],
-					timeoutMs: 2000
-				});
+				const reply = await this.#callItem<[number, any]>(rec, 'GetLayout', '(iias)', [0, 4, []], menuOpts);
 				const layoutNode = Array.isArray(reply) ? reply[1] : null;
 				const root = parseDBusMenuNode(layoutNode);
 				if (root) return root.children;
@@ -1131,32 +1009,20 @@ class SniTray implements TrayService {
 			}
 		}
 
-		await callDbusMethod({
-			bus: 'session',
-			name: rec.busName,
-			path: rec.objectPath,
-			iface: SNI_IFACE,
-			method: 'ContextMenu',
-			signature: '(ii)',
-			args: [0, 0],
-			timeoutMs: 2000
-		}).catch(() => {});
+		await this.#callItem(rec, 'ContextMenu', '(ii)', [0, 0]).catch(() => {});
 	}
 
 	async invokeMenuItem(id: string, menuItemId: number): Promise<void> {
 		const rec = this.#itemMap.get(id);
 		if (!rec?.menuPath) return;
 		const timestampSec = Math.floor(Date.now() / 1000);
-		await callDbusMethod({
-			bus: 'session',
-			name: rec.busName,
-			path: rec.menuPath,
-			iface: DBUSMENU_IFACE,
-			method: 'Event',
-			signature: '(isvu)',
-			args: [menuItemId, 'clicked', packVariant('s', ''), timestampSec],
-			timeoutMs: 2000
-		}).catch(() => {});
+		await this.#callItem(
+			rec,
+			'Event',
+			'(isvu)',
+			[menuItemId, 'clicked', packVariant('s', ''), timestampSec],
+			{ path: rec.menuPath, iface: DBUSMENU_IFACE }
+		).catch(() => {});
 	}
 
 	async setVisibility(normalizedId: string, vis: TrayItemVisibility): Promise<void> {

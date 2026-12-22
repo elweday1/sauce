@@ -29,7 +29,7 @@ import { existsSync, readText } from '#sys/fs';
 import { spawn, type ChildProcess } from '#sys/process';
 import { findNativeBinary } from '#host/native';
 import { HOST_API_VERSION, type DoctorCheck, type ModuleContext } from '#host';
-import { withTimeoutSignal } from '#sys/util';
+import { findPasswdEntry, isLoginPasswdEntry, parsePasswdEntries, withTimeoutSignal } from '#sys/util';
 
 const FPRINT_BUS = 'net.reactivated.Fprint';
 const FPRINT_MANAGER_PATH = '/net/reactivated/Fprint/Manager';
@@ -270,12 +270,7 @@ class PamFprintAuth implements AuthService {
 	async #hydrateAccountsUser(username: string): Promise<void> {
 		try {
 			const objPath = await call<string>(
-				{
-					bus: 'system',
-					name: ACCOUNTS_BUS,
-					path: ACCOUNTS_PATH,
-					iface: ACCOUNTS_IFACE
-				},
+				{ bus: 'system', name: ACCOUNTS_BUS, path: ACCOUNTS_PATH, iface: ACCOUNTS_IFACE },
 				'FindUserByName',
 				[username],
 				[t.str],
@@ -284,25 +279,16 @@ class PamFprintAuth implements AuthService {
 			if (!this.#started || typeof objPath !== 'string' || !objPath) return;
 
 			const props = await getAllProps(
-				{
-					bus: 'system',
-					name: ACCOUNTS_BUS,
-					path: objPath,
-					iface: ACCOUNTS_USER_IFACE
-				},
+				{ bus: 'system', name: ACCOUNTS_BUS, path: objPath, iface: ACCOUNTS_USER_IFACE },
 				this.#abortController?.signal
 			);
 			if (!this.#started) return;
 
 			const realName = typeof props.RealName === 'string' ? props.RealName.trim() : '';
-			if (realName) {
-				this.displayName = realName;
-			}
+			if (realName) this.displayName = realName;
 			const homeDir = typeof props.HomeDirectory === 'string' ? props.HomeDirectory : paths.home();
 			const avatar = resolveExistingAvatar(props.IconFile, homeDir);
-			if (avatar) {
-				this.avatarPath = avatar;
-			}
+			if (avatar) this.avatarPath = avatar;
 			return;
 		} catch {
 			// Fall back to async /etc/passwd GECOS lookup
@@ -310,29 +296,19 @@ class PamFprintAuth implements AuthService {
 
 		const raw = await readOptionalText('/etc/passwd', this.#abortController?.signal);
 		if (!this.#started || !raw) return;
-		for (const line of raw.split('\n')) {
-			const parts = line.split(':');
-			if (parts.length < 7) continue;
-			if (parts[0] === username) {
-				const real = (parts[4].split(',')[0] ?? '').trim();
-				if (real && real !== 'Unknown') this.displayName = real;
-				const avatar = resolveExistingAvatar(null, parts[5] || paths.home());
-				if (avatar) this.avatarPath = avatar;
-				break;
-			}
-		}
+		const entry = findPasswdEntry(raw, username);
+		if (!entry) return;
+		const real = (entry.gecos.split(',')[0] ?? '').trim();
+		if (real && real !== 'Unknown') this.displayName = real;
+		const avatar = resolveExistingAvatar(null, entry.homeDir || paths.home());
+		if (avatar) this.avatarPath = avatar;
 	}
 
 	async listUsers(): Promise<AuthUserInfo[]> {
 		// 1. Prefer AccountsService D-Bus
 		try {
 			const objPaths = await call<string[]>(
-				{
-					bus: 'system',
-					name: ACCOUNTS_BUS,
-					path: ACCOUNTS_PATH,
-					iface: ACCOUNTS_IFACE
-				},
+				{ bus: 'system', name: ACCOUNTS_BUS, path: ACCOUNTS_PATH, iface: ACCOUNTS_IFACE },
 				'ListCachedUsers',
 				undefined,
 				undefined,
@@ -343,23 +319,17 @@ class PamFprintAuth implements AuthService {
 					objPaths.map(async (objPath): Promise<AuthUserInfo | null> => {
 						try {
 							const props = await getAllProps(
-								{
-									bus: 'system',
-									name: ACCOUNTS_BUS,
-									path: objPath,
-									iface: ACCOUNTS_USER_IFACE
-								},
+								{ bus: 'system', name: ACCOUNTS_BUS, path: objPath, iface: ACCOUNTS_USER_IFACE },
 								this.#abortController?.signal
 							);
 							if (props.SystemAccount === true) return null;
 							const uname = String(props.UserName ?? '').trim();
 							if (!uname) return null;
-							const rname = String(props.RealName ?? '').trim() || uname;
 							const uidNum = Number(props.Uid);
 							const homeDir = typeof props.HomeDirectory === 'string' ? props.HomeDirectory : undefined;
 							return {
 								username: uname,
-								displayName: rname,
+								displayName: String(props.RealName ?? '').trim() || uname,
 								uid: Number.isFinite(uidNum) ? uidNum : undefined,
 								avatarPath: resolveExistingAvatar(props.IconFile, homeDir)
 							};
@@ -380,30 +350,18 @@ class PamFprintAuth implements AuthService {
 
 		// 2. Async `/etc/passwd` fallback
 		const raw = await readOptionalText('/etc/passwd', this.#abortController?.signal);
-		const out: AuthUserInfo[] = [];
-		if (raw) {
-			for (const line of raw.split('\n')) {
-				const parts = line.split(':');
-				if (parts.length < 7) continue;
-				const [uname, , uidStr, , gecos, homeDir, shell] = parts;
-				const uid = Number(uidStr);
-				if (!Number.isFinite(uid) || uid < 1000 || uid >= 60000) continue;
-				if (!shell || /(nologin|false)$/.test(shell)) continue;
-				const displayName = (gecos.split(',')[0] ?? '').trim() || uname;
-				out.push({
-					username: uname,
-					displayName,
-					uid,
-					avatarPath: resolveExistingAvatar(null, homeDir)
-				});
-			}
-		}
+		const out: AuthUserInfo[] = raw
+			? parsePasswdEntries(raw)
+					.filter(isLoginPasswdEntry)
+					.map((e) => ({
+						username: e.username,
+						displayName: e.displayName,
+						uid: e.uid,
+						avatarPath: resolveExistingAvatar(null, e.homeDir)
+					}))
+			: [];
 		if (out.length === 0) {
-			out.push({
-				username: this.username,
-				displayName: this.displayName,
-				avatarPath: this.avatarPath
-			});
+			out.push({ username: this.username, displayName: this.displayName, avatarPath: this.avatarPath });
 		}
 		return out;
 	}

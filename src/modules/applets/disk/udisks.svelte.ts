@@ -9,18 +9,15 @@
  *   `unlockLuks(id, passphrase)` calling `org.freedesktop.UDisks2.Encrypted.Unlock` + auto-mount.
  */
 
-import { callDbusMethod, hasDbusBus, subscribeDbusSignal } from '#sys/dbus';
+import { createDbusService, hasBusService, hasDbusBus } from '#sys/dbus';
 import { apps, volumes } from '#sys/desktop';
 import { readText, statFs } from '#sys/fs';
+import { clamp, decodeUtf8, DisposerBag } from '#sys/util';
 import type { EventEmitter, EventHandle, ModuleContext } from '#host';
 import { openUriInAppScope } from '#ui';
 import type { DriveHealthInfo, StorageDrive, StorageMount, StorageService } from './types.ts';
 
-const DBUS_NAME = 'org.freedesktop.DBus';
-const DBUS_PATH = '/org/freedesktop/DBus';
 const OBJECT_MANAGER_IFACE = 'org.freedesktop.DBus.ObjectManager';
-const PROPS_IFACE = 'org.freedesktop.DBus.Properties';
-
 const UDISKS_BUS = 'org.freedesktop.UDisks2';
 const UDISKS_PATH = '/org/freedesktop/UDisks2';
 const UDISKS_BLOCK_IFACE = 'org.freedesktop.UDisks2.Block';
@@ -29,6 +26,8 @@ const UDISKS_DRIVE_ATA_IFACE = 'org.freedesktop.UDisks2.Drive.Ata';
 const UDISKS_NVME_CTRL_IFACE = 'org.freedesktop.UDisks2.NVMe.Controller';
 const UDISKS_FS_IFACE = 'org.freedesktop.UDisks2.Filesystem';
 const UDISKS_ENCRYPTED_IFACE = 'org.freedesktop.UDisks2.Encrypted';
+
+const udisksSvc = createDbusService('system', UDISKS_BUS);
 
 interface InternalDriveRecord {
 	drive: StorageDrive;
@@ -81,17 +80,6 @@ export async function openMountPath(mountPoint: string): Promise<void> {
 	openUriInAppScope(target);
 }
 
-function decodeByteArray(raw: unknown): string {
-	if (typeof raw === 'string') return raw.replace(/\0+$/, '');
-	if (raw instanceof Uint8Array || Array.isArray(raw)) {
-		const bytes = raw instanceof Uint8Array ? raw : Uint8Array.from(raw as number[]);
-		const end = bytes.indexOf(0);
-		const slice = end >= 0 ? bytes.subarray(0, end) : bytes;
-		return new TextDecoder('utf-8').decode(slice);
-	}
-	return '';
-}
-
 async function queryFilesystemInfoAsync(
 	mountPoint: string,
 	signal?: AbortSignal
@@ -103,8 +91,7 @@ async function queryFilesystemInfoAsync(
 	const freeBytes = Math.max(0, st.freeBytes);
 	const availableBytes = Math.max(0, st.availableBytes);
 	const usedBytes = Math.max(0, sizeBytes - freeBytes);
-	const percentUsed =
-		sizeBytes > 0 ? Math.max(0, Math.min(100, Math.round((usedBytes / sizeBytes) * 100))) : 0;
+	const percentUsed = sizeBytes > 0 ? clamp(Math.round((usedBytes / sizeBytes) * 100), 0, 100) : 0;
 	return {
 		sizeBytes,
 		usedBytes,
@@ -182,36 +169,8 @@ async function readProcMountsAsync(
 	}
 }
 
-export async function hasUdisksService(): Promise<boolean> {
-	if (!hasDbusBus('system')) return false;
-	try {
-		const owned = await callDbusMethod<boolean>({
-			bus: 'system',
-			name: DBUS_NAME,
-			path: DBUS_PATH,
-			iface: DBUS_NAME,
-			method: 'NameHasOwner',
-			signature: '(s)',
-			args: [UDISKS_BUS],
-			timeoutMs: 1200
-		});
-		if (owned) return true;
-	} catch {
-		// fall through
-	}
-	try {
-		const activatable = await callDbusMethod<string[]>({
-			bus: 'system',
-			name: DBUS_NAME,
-			path: DBUS_PATH,
-			iface: DBUS_NAME,
-			method: 'ListActivatableNames',
-			timeoutMs: 1200
-		});
-		return Array.isArray(activatable) && activatable.includes(UDISKS_BUS);
-	} catch {
-		return false;
-	}
+export function hasUdisksService(): Promise<boolean> {
+	return hasBusService('system', UDISKS_BUS);
 }
 
 class UdisksStorage implements StorageService {
@@ -220,7 +179,7 @@ class UdisksStorage implements StorageService {
 
 	#ctx: ModuleContext<any>;
 	#started = false;
-	#signalUnsubs: Array<() => void> = [];
+	#disposers = new DisposerBag();
 	#refreshTimer: ReturnType<typeof setTimeout> | null = null;
 	#refreshInFlight: Promise<void> | null = null;
 	#refreshQueued = false;
@@ -253,46 +212,31 @@ class UdisksStorage implements StorageService {
 		if (this.#started) return;
 		this.#started = true;
 
+		const onChange = () => this.#scheduleRefresh(160);
 		if (hasDbusBus('system')) {
-			const subscribe = (
-				interfaceName: string,
-				member: string,
-				objectPath: string | null,
-				arg0: string | null
-			) => {
+			const tryWatch = (fn: () => () => void) => {
 				try {
-					const unsub = subscribeDbusSignal(
-						'system',
-						{
-							sender: UDISKS_BUS,
-							interfaceName,
-							member,
-							objectPath,
-							arg0
-						},
-						() => this.#scheduleRefresh(160)
-					);
-					this.#signalUnsubs.push(unsub);
+					this.#disposers.add(fn());
 				} catch {
 					// ignore signal subscription failure
 				}
 			};
-
-			subscribe(OBJECT_MANAGER_IFACE, 'InterfacesAdded', UDISKS_PATH, null);
-			subscribe(OBJECT_MANAGER_IFACE, 'InterfacesRemoved', UDISKS_PATH, null);
-			for (const watchedIface of [
+			for (const member of ['InterfacesAdded', 'InterfacesRemoved'] as const) {
+				tryWatch(() => udisksSvc.watchSignal(OBJECT_MANAGER_IFACE, member, onChange, { path: UDISKS_PATH }));
+			}
+			for (const iface of [
 				UDISKS_FS_IFACE,
 				UDISKS_ENCRYPTED_IFACE,
 				UDISKS_BLOCK_IFACE,
 				UDISKS_DRIVE_ATA_IFACE,
 				UDISKS_NVME_CTRL_IFACE
 			]) {
-				subscribe(PROPS_IFACE, 'PropertiesChanged', null, watchedIface);
+				tryWatch(() => udisksSvc.watchProps(iface, onChange));
 			}
 		}
 
 		// Watch volume monitor for MTP/PTP phones & GVfs network mounts (SMB/SFTP/WebDAV/NFS)
-		this.#signalUnsubs.push(volumes.subscribe(() => this.#scheduleRefresh(160)));
+		this.#disposers.add(volumes.subscribe(onChange));
 
 		await this.#refresh();
 	}
@@ -306,7 +250,6 @@ class UdisksStorage implements StorageService {
 			clearTimeout(this.#refreshTimer);
 			this.#refreshTimer = null;
 		}
-
 		if (this.#refreshAbort) {
 			try {
 				this.#refreshAbort.abort();
@@ -329,14 +272,7 @@ class UdisksStorage implements StorageService {
 		this.#emitDriveToast?.dispose?.();
 		this.#emitDriveToast = null;
 
-		for (const unsub of this.#signalUnsubs) {
-			try {
-				unsub();
-			} catch {
-				// ignore
-			}
-		}
-		this.#signalUnsubs = [];
+		this.#disposers.dispose();
 		this.#records = [];
 		this.#knownDriveIds.clear();
 		this.#hydrated = false;
@@ -375,17 +311,7 @@ class UdisksStorage implements StorageService {
 		try {
 			let managed: Record<string, Record<string, Record<string, any>>> = {};
 			try {
-				const raw = await callDbusMethod<Record<string, Record<string, Record<string, any>>>>({
-					bus: 'system',
-					name: UDISKS_BUS,
-					path: UDISKS_PATH,
-					iface: OBJECT_MANAGER_IFACE,
-					method: 'GetManagedObjects',
-					timeoutMs: 3000
-				});
-				if (raw && typeof raw === 'object') {
-					managed = raw;
-				}
+				managed = await udisksSvc.getManagedObjects(UDISKS_PATH, 3000);
 			} catch {
 				// UDisks2 unavailable — still collect VolumeMonitor & /proc/self/mounts
 			}
@@ -462,7 +388,7 @@ class UdisksStorage implements StorageService {
 				const fs = ifaces?.[UDISKS_FS_IFACE];
 				const enc = ifaces?.[UDISKS_ENCRYPTED_IFACE];
 
-				const devNode = decodeByteArray(blk.Device) || objPath.split('/').pop() || objPath;
+				const devNode = decodeUtf8(blk.Device) || objPath.split('/').pop() || objPath;
 				const fsType = String(blk.IdType ?? '');
 				const hintIgnore = Boolean(blk.HintIgnore);
 				const hintSystem = Boolean(blk.HintSystem);
@@ -470,7 +396,7 @@ class UdisksStorage implements StorageService {
 				// Collect ALL mounted filesystems from UDisks2 for `mounts`
 				if (fs && Array.isArray(fs.MountPoints)) {
 					for (const mpRaw of fs.MountPoints) {
-						const mp = decodeByteArray(mpRaw);
+						const mp = decodeUtf8(mpRaw);
 						if (mp && !rawMounts.has(mp)) {
 							rawMounts.set(mp, { device: devNode, mountPoint: mp, fsType });
 						}
@@ -517,13 +443,13 @@ class UdisksStorage implements StorageService {
 						if (ctFs) {
 							fsPath = ctPath;
 							const ctMounts = Array.isArray(ctFs.MountPoints)
-								? ctFs.MountPoints.map((m: unknown) => decodeByteArray(m)).filter(Boolean)
+								? ctFs.MountPoints.map((m: unknown) => decodeUtf8(m)).filter(Boolean)
 								: [];
 							mountPoint = ctMounts[0] ?? null;
 						}
 					}
 				} else if (fs && Array.isArray(fs.MountPoints)) {
-					const mps = fs.MountPoints.map((m: unknown) => decodeByteArray(m)).filter(Boolean);
+					const mps = fs.MountPoints.map((m: unknown) => decodeUtf8(m)).filter(Boolean);
 					mountPoint = mps[0] ?? null;
 				}
 
@@ -822,16 +748,7 @@ class UdisksStorage implements StorageService {
 		args: readonly unknown[] = [{}],
 		timeoutMs = 10_000
 	): Promise<T> {
-		return callDbusMethod<T>({
-			bus: 'system',
-			name: UDISKS_BUS,
-			path,
-			iface,
-			method,
-			signature,
-			args,
-			timeoutMs
-		});
+		return udisksSvc.call<T>(path, iface, method, signature, args, timeoutMs);
 	}
 
 	async mount(id: string): Promise<void> {

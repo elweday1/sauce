@@ -13,18 +13,20 @@
  */
 
 import {
-	callDbusMethod,
-	exportDbusService,
-	getAllDbusProperties,
+	asString,
+	createDbusService,
+	exportService,
+	hasBusService,
 	hasDbusBus,
+	packDict,
 	packVariant,
-	setDbusProperty,
-	subscribeDbusSignal,
-	unpackVariant
+	t,
+	type DbusExportHandle
 } from '#sys/dbus';
 import { env } from '#sys/desktop';
 import { exec } from '#sys/process';
 import type { Unsubscribe } from '#sys/types';
+import { clamp, decodeUtf8, DisposerBag } from '#sys/util';
 import type { BluetoothContract } from './nm-deps.types.ts';
 import type {
 	EthernetState,
@@ -46,9 +48,6 @@ import { findProgramInPathSync } from '#host/env';
 import type { ModuleBehavior, ModuleContext } from '#host';
 import { wifiFrequencyToBand } from '#ui/lib/device-icons.ts';
 
-const DBUS_NAME = 'org.freedesktop.DBus';
-const DBUS_PATH = '/org/freedesktop/DBus';
-const PROPS_IFACE = 'org.freedesktop.DBus.Properties';
 const OBJECT_MANAGER_IFACE = 'org.freedesktop.DBus.ObjectManager';
 
 const NM_BUS = 'org.freedesktop.NetworkManager';
@@ -67,32 +66,19 @@ const NM_IP6_IFACE = 'org.freedesktop.NetworkManager.IP6Config';
 const NM_AGENT_MANAGER_PATH = '/org/freedesktop/NetworkManager/AgentManager';
 const NM_AGENT_MANAGER_IFACE = 'org.freedesktop.NetworkManager.AgentManager';
 const NM_SECRET_AGENT_PATH = '/org/freedesktop/NetworkManager/SecretAgent';
-const NM_SECRET_AGENT_SPEC = `
-<node>
-  <interface name="org.freedesktop.NetworkManager.SecretAgent">
-    <method name="GetSecrets">
-      <arg name="connection" type="a{sa{sv}}" direction="in"/>
-      <arg name="connection_path" type="o" direction="in"/>
-      <arg name="setting_name" type="s" direction="in"/>
-      <arg name="hints" type="as" direction="in"/>
-      <arg name="flags" type="u" direction="in"/>
-      <arg name="secrets" type="a{sa{sv}}" direction="out"/>
-    </method>
-    <method name="CancelGetSecrets">
-      <arg name="connection_path" type="o" direction="in"/>
-      <arg name="setting_name" type="s" direction="in"/>
-    </method>
-    <method name="SaveSecrets">
-      <arg name="connection" type="a{sa{sv}}" direction="in"/>
-      <arg name="connection_path" type="o" direction="in"/>
-    </method>
-    <method name="DeleteSecrets">
-      <arg name="connection" type="a{sa{sv}}" direction="in"/>
-      <arg name="connection_path" type="o" direction="in"/>
-    </method>
-  </interface>
-</node>
-`;
+const NM_SECRET_AGENT_IFACE = 'org.freedesktop.NetworkManager.SecretAgent';
+const NM_CONN_DICT = t.dict(t.dict(t.variant));
+const NM_SECRET_AGENT_SCHEMA = {
+	methods: {
+		GetSecrets: {
+			args: [NM_CONN_DICT, t.objPath, t.str, t.array(t.str), t.u32],
+			returns: [NM_CONN_DICT]
+		},
+		CancelGetSecrets: { args: [t.objPath, t.str] },
+		SaveSecrets: { args: [NM_CONN_DICT, t.objPath] },
+		DeleteSecrets: { args: [NM_CONN_DICT, t.objPath] }
+	}
+} as const;
 const NM_SECRET_AGENT_FLAG_ALLOW_INTERACTION = 0x1;
 const MAX_AP_SCAN_ENTRIES = 256;
 
@@ -100,6 +86,9 @@ const MM_BUS = 'org.freedesktop.ModemManager1';
 const MM_PATH = '/org/freedesktop/ModemManager1';
 const MM_MODEM_IFACE = 'org.freedesktop.ModemManager1.Modem';
 const MM_3GPP_IFACE = 'org.freedesktop.ModemManager1.Modem.Modem3gpp';
+
+const nmSvc = createDbusService('system', NM_BUS);
+const mmSvc = createDbusService('system', MM_BUS);
 
 const NM_DEVICE_TYPE_ETHERNET = 1;
 const NM_DEVICE_TYPE_WIFI = 2;
@@ -150,17 +139,6 @@ interface AirplaneSnapshot {
 
 function encodeUtf8Bytes(text: string): Uint8Array {
 	return new TextEncoder().encode(text);
-}
-
-function decodeSsid(raw: unknown): string {
-	if (typeof raw === 'string') return raw.replace(/\0+$/, '').trim();
-	if (raw instanceof Uint8Array) {
-		return new TextDecoder('utf-8').decode(raw).replace(/\0+$/, '').trim();
-	}
-	if (Array.isArray(raw)) {
-		return new TextDecoder('utf-8').decode(Uint8Array.from(raw as number[])).replace(/\0+$/, '').trim();
-	}
-	return '';
 }
 
 function isMeteredCode(code: unknown): boolean {
@@ -262,67 +240,19 @@ function getDefaultHotspotSsid(): string {
 	return clean ? `${clean}-Hotspot` : 'Shell-Hotspot';
 }
 
-async function hasSystemDbusService(serviceName: string): Promise<boolean> {
-	if (!hasDbusBus('system')) return false;
-	try {
-		const owned = await callDbusMethod<boolean>({
-			bus: 'system',
-			name: DBUS_NAME,
-			path: DBUS_PATH,
-			iface: DBUS_NAME,
-			method: 'NameHasOwner',
-			signature: '(s)',
-			args: [serviceName],
-			timeoutMs: 1200
-		});
-		if (owned) return true;
-	} catch {
-		// fall through to activatable check
-	}
-	try {
-		const activatable = await callDbusMethod<string[]>({
-			bus: 'system',
-			name: DBUS_NAME,
-			path: DBUS_PATH,
-			iface: DBUS_NAME,
-			method: 'ListActivatableNames',
-			timeoutMs: 1200
-		});
-		return Array.isArray(activatable) && activatable.includes(serviceName);
-	} catch {
-		return false;
-	}
-}
-
 async function readIpAddress(ip4Path: string, ip6Path: string): Promise<string> {
-	if (ip4Path && ip4Path !== '/') {
+	for (const [cfgPath, iface] of [
+		[ip4Path, NM_IP4_IFACE],
+		[ip6Path, NM_IP6_IFACE]
+	] as const) {
+		if (!cfgPath || cfgPath === '/') continue;
 		try {
-			const ip4 = await getAllDbusProperties({
-				bus: 'system',
-				name: NM_BUS,
-				path: ip4Path,
-				iface: NM_IP4_IFACE
-			});
-			const list = Array.isArray(ip4.AddressData) ? ip4.AddressData : [];
+			const props = await nmSvc.getProps(cfgPath, iface);
+			const list = Array.isArray(props.AddressData) ? props.AddressData : [];
 			const addr = String(list[0]?.address ?? '').trim();
 			if (addr) return addr;
 		} catch {
-			// fall through to IPv6
-		}
-	}
-	if (ip6Path && ip6Path !== '/') {
-		try {
-			const ip6 = await getAllDbusProperties({
-				bus: 'system',
-				name: NM_BUS,
-				path: ip6Path,
-				iface: NM_IP6_IFACE
-			});
-			const list = Array.isArray(ip6.AddressData) ? ip6.AddressData : [];
-			const addr = String(list[0]?.address ?? '').trim();
-			if (addr) return addr;
-		} catch {
-			// ignore
+			// try next IP config
 		}
 	}
 	return '';
@@ -334,7 +264,7 @@ class NmNetworkProvider implements NetworkContract {
 
 	#ctx: ModuleContext;
 	#started = false;
-	#signalUnsubs: Unsubscribe[] = [];
+	#disposers = new DisposerBag();
 	#refreshTimer: ReturnType<typeof setTimeout> | null = null;
 	#scanTimer: ReturnType<typeof setTimeout> | null = null;
 	#wwanTimer: ReturnType<typeof setTimeout> | null = null;
@@ -349,7 +279,7 @@ class NmNetworkProvider implements NetworkContract {
 	#modemManagerActive = false;
 
 	// SecretAgent state
-	#secretAgentExport: { unexport(): void } | null = null;
+	#secretAgentExport: DbusExportHandle<typeof NM_SECRET_AGENT_SCHEMA> | null = null;
 	#secretAgentRegistered = false;
 	#pendingSecret = $state.raw<NetworkSecretRequest | null>(null);
 	#secretResolver: ((res: { accept: boolean; secret?: string }) => void) | null = null;
@@ -568,28 +498,15 @@ class NmNetworkProvider implements NetworkContract {
 		if (!hasDbusBus('system')) return;
 
 		// Watch NetworkManager root PropertiesChanged (WirelessEnabled, WwanEnabled, Connectivity, ActiveConnections, State, Metered)
-		this.#signalUnsubs.push(
-			subscribeDbusSignal(
-				'system',
-				{
-					sender: NM_BUS,
-					interfaceName: PROPS_IFACE,
-					member: 'PropertiesChanged',
-					objectPath: NM_PATH,
-					arg0: NM_IFACE
-				},
-				(unpacked) => {
+		this.#disposers.add(
+			nmSvc.watchProps(
+				NM_IFACE,
+				(changed) => {
 					if (!this.#started) return;
-					if (!Array.isArray(unpacked) || unpacked.length < 2) return;
-					const [ifaceName, changed] = unpacked;
-					if (ifaceName !== NM_IFACE || !changed || typeof changed !== 'object') return;
-
 					if ('WirelessEnabled' in changed) {
 						const enabled = Boolean(changed.WirelessEnabled);
 						this.#wifiEnabled = enabled;
-						if (enabled && this.#airplaneMode) {
-							this.#airplaneMode = false;
-						}
+						if (enabled && this.#airplaneMode) this.#airplaneMode = false;
 					}
 					if ('Connectivity' in changed) {
 						this.#wifiCaptivePortal = Number(changed.Connectivity) === NM_CONNECTIVITY_PORTAL;
@@ -605,18 +522,15 @@ class NmNetworkProvider implements NetworkContract {
 					) {
 						this.#scheduleRefresh(140, 'ActiveConnections' in changed);
 					}
-				}
+				},
+				{ path: NM_PATH }
 			)
 		);
 
 		// Watch scoped Device / Wireless / Wired / ActiveConnection PropertiesChanged (excludes neighbor AP & IP/DHCP storms)
-		const handleScopedNmProps = (unpacked: unknown, meta: { path: string }) => {
+		const handleScopedNmProps = (changed: Record<string, any>, meta: { path: string; ifaceName: string }) => {
 			if (!this.#started) return;
-			if (!Array.isArray(unpacked) || unpacked.length < 2) return;
-			const [ifaceName, changed] = unpacked;
-			if (!changed || typeof changed !== 'object') return;
-
-			if (ifaceName === NM_WIFI_IFACE && 'Bitrate' in changed) {
+			if (meta.ifaceName === NM_WIFI_IFACE && 'Bitrate' in changed) {
 				if (!this.#wifiDevicePath || meta.path === this.#wifiDevicePath) {
 					const bitrateKbps = Number(changed.Bitrate ?? 0);
 					this.#wifiBitrateMbps =
@@ -637,62 +551,32 @@ class NmNetworkProvider implements NetworkContract {
 		};
 
 		for (const scopedIface of [NM_WIFI_IFACE, NM_DEVICE_IFACE, NM_WIRED_IFACE, NM_ACTIVE_IFACE]) {
-			this.#signalUnsubs.push(
-				subscribeDbusSignal(
-					'system',
-					{
-						sender: NM_BUS,
-						interfaceName: PROPS_IFACE,
-						member: 'PropertiesChanged',
-						arg0: scopedIface,
-						...(scopedIface === NM_WIFI_IFACE
-							? { match: (meta) => !this.#wifiDevicePath || meta.path === this.#wifiDevicePath }
-							: {})
-					},
-					handleScopedNmProps
+			this.#disposers.add(
+				nmSvc.watchProps(
+					scopedIface,
+					handleScopedNmProps,
+					scopedIface === NM_WIFI_IFACE
+						? { match: (meta) => !this.#wifiDevicePath || meta.path === this.#wifiDevicePath }
+						: undefined
 				)
 			);
 		}
 
-		// Watch Settings NewConnection / ConnectionRemoved for live saved Wi-Fi & VPN updates
-		for (const sigName of ['NewConnection', 'ConnectionRemoved']) {
-			this.#signalUnsubs.push(
-				subscribeDbusSignal(
-					'system',
-					{
-						sender: NM_BUS,
-						interfaceName: NM_SETTINGS_IFACE,
-						member: sigName,
-						objectPath: NM_SETTINGS_PATH
-					},
-					() => {
-						if (this.#started) this.#scheduleRefresh(180);
-					}
-				)
+		// Watch Settings NewConnection / ConnectionRemoved and NM DeviceAdded / DeviceRemoved
+		const onStructureChange = () => {
+			if (this.#started) this.#scheduleRefresh(180);
+		};
+		for (const sigName of ['NewConnection', 'ConnectionRemoved'] as const) {
+			this.#disposers.add(
+				nmSvc.watchSignal(NM_SETTINGS_IFACE, sigName, onStructureChange, { path: NM_SETTINGS_PATH })
 			);
 		}
-
-		// Watch DeviceAdded / DeviceRemoved
-		for (const sigName of ['DeviceAdded', 'DeviceRemoved']) {
-			this.#signalUnsubs.push(
-				subscribeDbusSignal(
-					'system',
-					{
-						sender: NM_BUS,
-						interfaceName: NM_IFACE,
-						member: sigName,
-						objectPath: NM_PATH
-					},
-					() => {
-						if (this.#started) this.#scheduleRefresh(180);
-					}
-				)
-			);
+		for (const sigName of ['DeviceAdded', 'DeviceRemoved'] as const) {
+			this.#disposers.add(nmSvc.watchSignal(NM_IFACE, sigName, onStructureChange, { path: NM_PATH }));
 		}
 
 		// Passive ModemManager1 check (only subscribe if MM is actively running)
 		void this.#initModemManager();
-
 		void this.#initSecretAgent();
 		void this.#refresh(true);
 	}
@@ -703,30 +587,16 @@ class NmNetworkProvider implements NetworkContract {
 
 		this.#stopSecretAgent();
 
-		if (this.#refreshTimer !== null) {
-			clearTimeout(this.#refreshTimer);
-			this.#refreshTimer = null;
+		for (const tmr of [this.#refreshTimer, this.#scanTimer, this.#wwanTimer]) {
+			if (tmr !== null) clearTimeout(tmr);
 		}
-		if (this.#scanTimer !== null) {
-			clearTimeout(this.#scanTimer);
-			this.#scanTimer = null;
-		}
-		if (this.#wwanTimer !== null) {
-			clearTimeout(this.#wwanTimer);
-			this.#wwanTimer = null;
-		}
+		this.#refreshTimer = null;
+		this.#scanTimer = null;
+		this.#wwanTimer = null;
 		this.#refreshQueued = false;
 		this.#wifiScanning = false;
 		this.#syncActiveApSubscription(null);
-
-		for (const unsub of this.#signalUnsubs) {
-			try {
-				unsub();
-			} catch {
-				// ignore
-			}
-		}
-		this.#signalUnsubs = [];
+		this.#disposers.dispose();
 		this.#modemManagerActive = false;
 	}
 
@@ -760,10 +630,10 @@ class NmNetworkProvider implements NetworkContract {
 				}
 
 				const connSection = rawConn?.connection ?? {};
-				const connId = String(unpackVariant(connSection.id) ?? settingName ?? 'Network');
-				const connType = String(unpackVariant(connSection.type) ?? '');
+				const connId = asString(connSection.id, settingName || 'Network');
+				const connType = asString(connSection.type);
 				const secSection = rawConn?.[settingName] ?? {};
-				const keyMgmt = String(unpackVariant(secSection['key-mgmt']) ?? '');
+				const keyMgmt = asString(secSection['key-mgmt']);
 				const hintList = Array.isArray(hints) ? hints.map(String) : [];
 
 				let secretKey = hintList[0] || 'password';
@@ -842,45 +712,28 @@ class NmNetworkProvider implements NetworkContract {
 		};
 
 		try {
-			this.#secretAgentExport = exportDbusService({
+			this.#secretAgentExport = exportService({
 				bus: 'system',
 				path: NM_SECRET_AGENT_PATH,
-				interfaceSpec: NM_SECRET_AGENT_SPEC,
+				iface: NM_SECRET_AGENT_IFACE,
+				schema: NM_SECRET_AGENT_SCHEMA,
 				implementation: impl
 			});
-			await callDbusMethod({
-				bus: 'system',
-				name: NM_BUS,
-				path: NM_AGENT_MANAGER_PATH,
-				iface: NM_AGENT_MANAGER_IFACE,
-				method: 'Register',
-				signature: '(s)',
-				args: ['org.shell.NetworkSecretAgent'],
-				timeoutMs: 3000
-			});
+			await nmSvc.call(NM_AGENT_MANAGER_PATH, NM_AGENT_MANAGER_IFACE, 'Register', '(s)', ['org.shell.NetworkSecretAgent'], 3000);
 			if (!this.#started) {
-				void callDbusMethod({
-					bus: 'system',
-					name: NM_BUS,
-					path: NM_AGENT_MANAGER_PATH,
-					iface: NM_AGENT_MANAGER_IFACE,
-					method: 'Unregister',
-					timeoutMs: 2000
-				}).catch(() => {});
+				void nmSvc.call(NM_AGENT_MANAGER_PATH, NM_AGENT_MANAGER_IFACE, 'Unregister', undefined, undefined, 2000).catch(() => {});
 				this.#stopSecretAgent();
 				return;
 			}
 			this.#secretAgentRegistered = true;
 		} catch {
 			// AgentManager unavailable or policy denied — unexport orphan D-Bus object
-			if (this.#secretAgentExport) {
-				try {
-					this.#secretAgentExport.unexport();
-				} catch {
-					// ignore
-				}
-				this.#secretAgentExport = null;
+			try {
+				this.#secretAgentExport?.dispose();
+			} catch {
+				// ignore
 			}
+			this.#secretAgentExport = null;
 		}
 	}
 
@@ -890,37 +743,19 @@ class NmNetworkProvider implements NetworkContract {
 		}
 		if (this.#secretAgentRegistered) {
 			this.#secretAgentRegistered = false;
-			void callDbusMethod({
-				bus: 'system',
-				name: NM_BUS,
-				path: NM_AGENT_MANAGER_PATH,
-				iface: NM_AGENT_MANAGER_IFACE,
-				method: 'Unregister',
-				timeoutMs: 2000
-			}).catch(() => {});
+			void nmSvc.call(NM_AGENT_MANAGER_PATH, NM_AGENT_MANAGER_IFACE, 'Unregister', undefined, undefined, 2000).catch(() => {});
 		}
-		if (this.#secretAgentExport) {
-			try {
-				this.#secretAgentExport.unexport();
-			} catch {
-				// ignore
-			}
-			this.#secretAgentExport = null;
+		try {
+			this.#secretAgentExport?.dispose();
+		} catch {
+			// ignore
 		}
+		this.#secretAgentExport = null;
 	}
 
 	async #initModemManager(): Promise<void> {
 		try {
-			const owned = await callDbusMethod<boolean>({
-				bus: 'system',
-				name: DBUS_NAME,
-				path: DBUS_PATH,
-				iface: DBUS_NAME,
-				method: 'NameHasOwner',
-				signature: '(s)',
-				args: [MM_BUS],
-				timeoutMs: 1000
-			});
+			const owned = await hasBusService('system', MM_BUS, { activatable: false, timeoutMs: 1000 });
 			if (!owned || !this.#started) return;
 			this.#modemManagerActive = true;
 
@@ -933,43 +768,11 @@ class NmNetworkProvider implements NetworkContract {
 				}, 180);
 			};
 
-			this.#signalUnsubs.push(
-				subscribeDbusSignal(
-					'system',
-					{
-						sender: MM_BUS,
-						interfaceName: OBJECT_MANAGER_IFACE,
-						member: 'InterfacesAdded',
-						objectPath: MM_PATH
-					},
-					scheduleWwan
-				)
-			);
-			this.#signalUnsubs.push(
-				subscribeDbusSignal(
-					'system',
-					{
-						sender: MM_BUS,
-						interfaceName: OBJECT_MANAGER_IFACE,
-						member: 'InterfacesRemoved',
-						objectPath: MM_PATH
-					},
-					scheduleWwan
-				)
-			);
+			for (const member of ['InterfacesAdded', 'InterfacesRemoved'] as const) {
+				this.#disposers.add(mmSvc.watchSignal(OBJECT_MANAGER_IFACE, member, scheduleWwan, { path: MM_PATH }));
+			}
 			for (const mmIface of [MM_MODEM_IFACE, MM_3GPP_IFACE]) {
-				this.#signalUnsubs.push(
-					subscribeDbusSignal(
-						'system',
-						{
-							sender: MM_BUS,
-							interfaceName: PROPS_IFACE,
-							member: 'PropertiesChanged',
-							arg0: mmIface
-						},
-						scheduleWwan
-					)
-				);
+				this.#disposers.add(mmSvc.watchProps(mmIface, scheduleWwan));
 			}
 		} catch {
 			// ModemManager not running
@@ -991,31 +794,22 @@ class NmNetworkProvider implements NetworkContract {
 		this.#subscribedActiveApPath = target;
 		if (!target) return;
 
-		this.#activeApUnsub = subscribeDbusSignal(
-			'system',
-			{
-				sender: NM_BUS,
-				interfaceName: PROPS_IFACE,
-				member: 'PropertiesChanged',
-				objectPath: target,
-				arg0: NM_AP_IFACE
-			},
-			(unpacked, meta) => {
+		this.#activeApUnsub = nmSvc.watchProps(
+			NM_AP_IFACE,
+			(changed, meta) => {
 				if (!this.#started || meta.path !== this.#subscribedActiveApPath) return;
-				if (!Array.isArray(unpacked) || unpacked.length < 2) return;
-				const [ifaceName, changed] = unpacked;
-				if (ifaceName !== NM_AP_IFACE || !changed || typeof changed !== 'object') return;
 				if (!('Strength' in changed)) return;
 				const activeAp = this.#apRecords.find((a) => a.inUse);
 				if (activeAp && activeAp.apPath === meta.path) {
-					const sig = Math.max(0, Math.min(100, Number(changed.Strength ?? 0)));
+					const sig = clamp(Number(changed.Strength ?? 0), 0, 100);
 					if (Number.isFinite(sig) && (sig !== this.#wifiSignal || sig !== activeAp.signal)) {
 						this.#wifiSignal = sig;
 						activeAp.signal = sig;
 						this.#accessPoints = this.#apRecords.map(({ apPath: _p, ...rest }) => rest);
 					}
 				}
-			}
+			},
+			{ path: target }
 		);
 	}
 
@@ -1047,12 +841,7 @@ class NmNetworkProvider implements NetworkContract {
 
 	async #doRefresh(): Promise<void> {
 		try {
-			const nmProps = await getAllDbusProperties({
-				bus: 'system',
-				name: NM_BUS,
-				path: NM_PATH,
-				iface: NM_IFACE
-			});
+			const nmProps = await nmSvc.getProps(NM_PATH, NM_IFACE);
 			if (!this.#started) return;
 
 			const wifiEnabled = Boolean(nmProps.WirelessEnabled ?? false);
@@ -1076,12 +865,7 @@ class NmNetworkProvider implements NetworkContract {
 				Promise.all(
 					activePaths.map(async (p) => {
 						try {
-							const props = await getAllDbusProperties({
-								bus: 'system',
-								name: NM_BUS,
-								path: p,
-								iface: NM_ACTIVE_IFACE
-							});
+							const props = await nmSvc.getProps(p, NM_ACTIVE_IFACE);
 							return {
 								path: p,
 								id: String(props.Id ?? ''),
@@ -1101,12 +885,7 @@ class NmNetworkProvider implements NetworkContract {
 				Promise.all(
 					devicePaths.map(async (p) => {
 						try {
-							const props = await getAllDbusProperties({
-								bus: 'system',
-								name: NM_BUS,
-								path: p,
-								iface: NM_DEVICE_IFACE
-							});
+							const props = await nmSvc.getProps(p, NM_DEVICE_IFACE);
 							return {
 								path: p,
 								interfaceName: String(props.Interface ?? ''),
@@ -1139,26 +918,26 @@ class NmNetworkProvider implements NetworkContract {
 			let activeHotspotConnPath: string | null = null;
 
 			try {
-				const connPaths = await callDbusMethod<string[]>({
-					bus: 'system',
-					name: NM_BUS,
-					path: NM_SETTINGS_PATH,
-					iface: NM_SETTINGS_IFACE,
-					method: 'ListConnections',
-					timeoutMs: 2500
-				});
+				const connPaths = await nmSvc.call<string[]>(
+					NM_SETTINGS_PATH,
+					NM_SETTINGS_IFACE,
+					'ListConnections',
+					undefined,
+					undefined,
+					2500
+				);
 				if (Array.isArray(connPaths)) {
 					await Promise.all(
 						connPaths.map(async (cPath) => {
 							try {
-								const settings = await callDbusMethod<Record<string, Record<string, any>>>({
-									bus: 'system',
-									name: NM_BUS,
-									path: cPath,
-									iface: NM_CONN_IFACE,
-									method: 'GetSettings',
-									timeoutMs: 2000
-								});
+								const settings = await nmSvc.call<Record<string, Record<string, any>>>(
+									cPath,
+									NM_CONN_IFACE,
+									'GetSettings',
+									undefined,
+									undefined,
+									2000
+								);
 								const conn = settings?.connection;
 								if (!conn) return;
 								const type = String(conn.type ?? '');
@@ -1167,7 +946,7 @@ class NmNetworkProvider implements NetworkContract {
 
 								if (type === '802-11-wireless') {
 									const wifiSec = settings?.['802-11-wireless'] ?? {};
-									const ssid = decodeSsid(wifiSec.ssid) || id;
+									const ssid = decodeUtf8(wifiSec.ssid, true) || id;
 									const mode = String(wifiSec.mode ?? 'infrastructure');
 									const activeConn = activeByUuid.get(uuid);
 
@@ -1265,12 +1044,7 @@ class NmNetworkProvider implements NetworkContract {
 				this.#ethMetered = activeEth.metered || globalMetered;
 				const [ip, wiredProps] = await Promise.all([
 					readIpAddress(activeEth.ip4Config, activeEth.ip6Config),
-					getAllDbusProperties({
-						bus: 'system',
-						name: NM_BUS,
-						path: activeEth.path,
-						iface: NM_WIRED_IFACE
-					}).catch(() => ({} as Record<string, any>))
+					nmSvc.getProps(activeEth.path, NM_WIRED_IFACE).catch(() => ({} as Record<string, any>))
 				]);
 				this.#ethIp = ip;
 				const speed = Number(wiredProps.Speed ?? 0);
@@ -1291,20 +1065,10 @@ class NmNetworkProvider implements NetworkContract {
 				this.#wifiConnected = wifiActive;
 				this.#wifiMetered = wifiActive ? wifiDev.metered || globalMetered : false;
 				this.#wifiCaptivePortal = wifiActive && connectivity === NM_CONNECTIVITY_PORTAL;
-
-				if (wifiActive) {
-					this.#wifiIp = await readIpAddress(wifiDev.ip4Config, wifiDev.ip6Config);
-				} else {
-					this.#wifiIp = '';
-				}
+				this.#wifiIp = wifiActive ? await readIpAddress(wifiDev.ip4Config, wifiDev.ip6Config) : '';
 
 				try {
-					const wifiProps = await getAllDbusProperties({
-						bus: 'system',
-						name: NM_BUS,
-						path: wifiDev.path,
-						iface: NM_WIFI_IFACE
-					});
+					const wifiProps = await nmSvc.getProps(wifiDev.path, NM_WIFI_IFACE);
 					const caps = Number(wifiProps.WirelessCapabilities ?? 0);
 					this.#hotspotSupported = Boolean(caps & NM_WIFI_DEVICE_CAP_AP);
 
@@ -1322,13 +1086,8 @@ class NmNetworkProvider implements NetworkContract {
 					const rawAps = await Promise.all(
 						apPaths.slice(0, MAX_AP_SCAN_ENTRIES).map(async (apPath): Promise<InternalApRecord | null> => {
 							try {
-								const ap = await getAllDbusProperties({
-									bus: 'system',
-									name: NM_BUS,
-									path: apPath,
-									iface: NM_AP_IFACE
-								});
-								const ssid = decodeSsid(ap.Ssid);
+								const ap = await nmSvc.getProps(apPath, NM_AP_IFACE);
+								const ssid = decodeUtf8(ap.Ssid, true);
 								if (!ssid) return null;
 								const freq = Number(ap.Frequency ?? 0);
 								const sec = classifyApSecurity(
@@ -1341,7 +1100,7 @@ class NmNetworkProvider implements NetworkContract {
 								return {
 									ssid,
 									bssid: String(ap.HwAddress ?? '').trim() || undefined,
-									signal: Number.isFinite(rawSig) ? Math.max(0, Math.min(100, rawSig)) : 0,
+									signal: Number.isFinite(rawSig) ? clamp(rawSig, 0, 100) : 0,
 									security: sec.label,
 									securityType: sec.type,
 									frequency: Number.isFinite(freq) && freq > 0 ? freq : undefined,
@@ -1417,15 +1176,13 @@ class NmNetworkProvider implements NetworkContract {
 			}
 
 			// Compute primary transport kind & online status
-			if (this.#ethConnected) {
-				this.#primaryKind = 'ethernet';
-			} else if (this.#wifiConnected) {
-				this.#primaryKind = 'wifi';
-			} else if (this.#wwanState?.connected) {
-				this.#primaryKind = 'wwan';
-			} else {
-				this.#primaryKind = 'disconnected';
-			}
+			this.#primaryKind = this.#ethConnected
+				? 'ethernet'
+				: this.#wifiConnected
+					? 'wifi'
+					: this.#wwanState?.connected
+						? 'wwan'
+						: 'disconnected';
 			this.#online = nmState >= NM_STATE_CONNECTED_SITE || this.#primaryKind !== 'disconnected';
 		} catch {
 			// NetworkManager unreachable
@@ -1435,19 +1192,8 @@ class NmNetworkProvider implements NetworkContract {
 	async #refreshWwan(nmWwanEnabled?: boolean, nmWwanConnected?: boolean): Promise<void> {
 		if (!this.#modemManagerActive) return;
 		try {
-			const managed = await callDbusMethod<Record<string, Record<string, Record<string, any>>>>({
-				bus: 'system',
-				name: MM_BUS,
-				path: MM_PATH,
-				iface: OBJECT_MANAGER_IFACE,
-				method: 'GetManagedObjects',
-				timeoutMs: 2000
-			});
+			const managed = await mmSvc.getManagedObjects(MM_PATH, 2000);
 			if (!this.#started) return;
-			if (!managed || typeof managed !== 'object') {
-				this.#wwanState = null;
-				return;
-			}
 
 			for (const [objPath, ifaces] of Object.entries(managed)) {
 				const modem = ifaces?.[MM_MODEM_IFACE];
@@ -1457,14 +1203,13 @@ class NmNetworkProvider implements NetworkContract {
 				// MM_MODEM_STATE_ENABLED = 6, REGISTERED = 8, CONNECTING = 10, CONNECTED = 11
 				const sigQuality = Array.isArray(modem.SignalQuality) ? Number(modem.SignalQuality[0] ?? 0) : 0;
 				const accessTech = Number(modem.AccessTechnologies ?? 0);
-				const carrier = String(gpp.OperatorName ?? '').trim();
 				this.#wwanState = {
 					modemPath: objPath,
 					available: true,
 					enabled: nmWwanEnabled ?? state >= 6,
 					connected: nmWwanConnected ?? state === 11,
-					carrier,
-					signal: Math.max(0, Math.min(100, Number.isFinite(sigQuality) ? sigQuality : 0)),
+					carrier: String(gpp.OperatorName ?? '').trim(),
+					signal: clamp(Number.isFinite(sigQuality) ? sigQuality : 0, 0, 100),
 					tech: decodeModemAccessTech(accessTech)
 				};
 				return;
@@ -1516,12 +1261,7 @@ class NmNetworkProvider implements NetworkContract {
 			this.#airplaneMode = false;
 		}
 		try {
-			await setDbusProperty(
-				{ bus: 'system', name: NM_BUS, path: NM_PATH, iface: NM_IFACE },
-				'WirelessEnabled',
-				'b',
-				enabled
-			);
+			await nmSvc.setProp(NM_PATH, NM_IFACE, 'WirelessEnabled', 'b', enabled);
 			this.#scheduleRefresh(400);
 		} catch (err) {
 			this.#wifiEnabled = prev;
@@ -1530,23 +1270,9 @@ class NmNetworkProvider implements NetworkContract {
 	}
 
 	async #setWwanEnabled(enabled: boolean): Promise<void> {
-		await setDbusProperty(
-			{ bus: 'system', name: NM_BUS, path: NM_PATH, iface: NM_IFACE },
-			'WwanEnabled',
-			'b',
-			enabled
-		);
+		await nmSvc.setProp(NM_PATH, NM_IFACE, 'WwanEnabled', 'b', enabled);
 		if (this.#wwanState?.modemPath) {
-			await callDbusMethod({
-				bus: 'system',
-				name: MM_BUS,
-				path: this.#wwanState.modemPath,
-				iface: MM_MODEM_IFACE,
-				method: 'Enable',
-				signature: '(b)',
-				args: [enabled],
-				timeoutMs: 4000
-			}).catch(() => {});
+			await mmSvc.call(this.#wwanState.modemPath, MM_MODEM_IFACE, 'Enable', '(b)', [enabled], 4000).catch(() => {});
 		}
 		this.#scheduleRefresh(400);
 	}
@@ -1562,16 +1288,7 @@ class NmNetworkProvider implements NetworkContract {
 			this.#scanTimer = null;
 		}
 		try {
-			await callDbusMethod({
-				bus: 'system',
-				name: NM_BUS,
-				path: devPath,
-				iface: NM_WIFI_IFACE,
-				method: 'RequestScan',
-				signature: '(a{sv})',
-				args: [{}],
-				timeoutMs: 5000
-			});
+			await nmSvc.call(devPath, NM_WIFI_IFACE, 'RequestScan', '(a{sv})', [{}], 5000);
 		} catch {
 			// Ignore NM scan rate-limiting errors
 		} finally {
@@ -1588,17 +1305,13 @@ class NmNetworkProvider implements NetworkContract {
 	}
 
 	async #findSavedConnection(ssidOrId: string): Promise<InternalSavedWifi | null> {
-		const hit = this.#savedRecords.find(
-			(s) => s.ssid === ssidOrId || s.id === ssidOrId || s.uuid === ssidOrId
-		);
+		const match = (s: InternalSavedWifi) =>
+			s.ssid === ssidOrId || s.id === ssidOrId || s.uuid === ssidOrId;
+		const hit = this.#savedRecords.find(match);
 		if (hit) return hit;
 
 		await this.#refresh();
-		return (
-			this.#savedRecords.find(
-				(s) => s.ssid === ssidOrId || s.id === ssidOrId || s.uuid === ssidOrId
-			) ?? null
-		);
+		return this.#savedRecords.find(match) ?? null;
 	}
 
 	async #connectWifi(ssid: string, opts?: WifiConnectOptions): Promise<void> {
@@ -1617,16 +1330,7 @@ class NmNetworkProvider implements NetworkContract {
 		if (!hasExplicitAuth) {
 			const saved = await this.#findSavedConnection(ssid);
 			if (saved) {
-				await callDbusMethod({
-					bus: 'system',
-					name: NM_BUS,
-					path: NM_PATH,
-					iface: NM_IFACE,
-					method: 'ActivateConnection',
-					signature: '(ooo)',
-					args: [saved.connectionPath, devPath, apPath],
-					timeoutMs: 12000
-				});
+				await nmSvc.call(NM_PATH, NM_IFACE, 'ActivateConnection', '(ooo)', [saved.connectionPath, devPath, apPath], 12_000);
 				this.#scheduleRefresh(700);
 				return;
 			}
@@ -1636,21 +1340,17 @@ class NmNetworkProvider implements NetworkContract {
 			opts?.security ??
 			(opts?.identity ? 'wpa-eap' : matchingAp?.securityType ?? (opts?.password ? 'wpa-psk' : 'open'));
 
-		const wifiSection: Record<string, any> = {
-			ssid: packVariant('ay', encodeUtf8Bytes(ssid)),
-			mode: packVariant('s', 'infrastructure')
-		};
-		if (opts?.hidden) {
-			wifiSection.hidden = packVariant('b', true);
-		}
-
 		const connSettings: Record<string, Record<string, any>> = {
-			connection: {
-				id: packVariant('s', ssid),
-				type: packVariant('s', '802-11-wireless'),
-				autoconnect: packVariant('b', true)
-			},
-			'802-11-wireless': wifiSection
+			connection: packDict({
+				id: ['s', ssid],
+				type: ['s', '802-11-wireless'],
+				autoconnect: ['b', true]
+			}),
+			'802-11-wireless': packDict({
+				ssid: ['ay', encodeUtf8Bytes(ssid)],
+				mode: ['s', 'infrastructure'],
+				...(opts?.hidden ? { hidden: ['b', true] as const } : {})
+			})
 		};
 
 		if (security === 'wep') {
@@ -1658,141 +1358,101 @@ class NmNetworkProvider implements NetworkContract {
 			if (!isValidWepKey(wepKey)) {
 				throw new Error('WEP key must be 5 or 13 ASCII characters (or 10 / 26 hex digits)');
 			}
-			connSettings['802-11-wireless-security'] = {
-				'key-mgmt': packVariant('s', 'none'),
-				'wep-key-type': packVariant('u', 1),
-				'wep-key0': packVariant('s', wepKey)
-			};
+			connSettings['802-11-wireless-security'] = packDict({
+				'key-mgmt': ['s', 'none'],
+				'wep-key-type': ['u', 1],
+				'wep-key0': ['s', wepKey]
+			});
 		} else if (security === 'wpa-psk' || security === 'sae') {
 			const psk = opts?.password ?? '';
 			const isRawHexPsk = psk.length === 64 && /^[0-9a-fA-F]+$/.test(psk);
 			if (!isRawHexPsk && (psk.length < 8 || psk.length > 63)) {
 				throw new Error('Wi-Fi passphrase must be 8–63 characters');
 			}
-			connSettings['802-11-wireless-security'] = {
-				'key-mgmt': packVariant('s', security === 'sae' ? 'sae' : 'wpa-psk'),
-				psk: packVariant('s', psk)
-			};
+			connSettings['802-11-wireless-security'] = packDict({
+				'key-mgmt': ['s', security === 'sae' ? 'sae' : 'wpa-psk'],
+				psk: ['s', psk]
+			});
 		} else if (security === 'wpa-eap') {
-			connSettings['802-11-wireless-security'] = {
-				'key-mgmt': packVariant('s', 'wpa-eap')
-			};
+			connSettings['802-11-wireless-security'] = packDict({ 'key-mgmt': ['s', 'wpa-eap'] });
 			const method = opts?.eapMethod ?? 'peap';
-			const eapSection: Record<string, any> = {
-				eap: packVariant('as', [method]),
-				identity: packVariant('s', opts?.identity?.trim() ?? '')
-			};
-			if (method === 'peap' || method === 'ttls') {
-				eapSection['phase2-auth'] = packVariant(
-					's',
-					opts?.phase2Auth ?? (method === 'ttls' ? 'pap' : 'mschapv2')
-				);
-				if (opts?.password) {
-					eapSection.password = packVariant('s', opts.password);
-				}
-				if (opts?.anonymousIdentity?.trim()) {
-					eapSection['anonymous-identity'] = packVariant('s', opts.anonymousIdentity.trim());
-				}
-			} else if (method === 'tls') {
-				if (opts?.clientCertPath?.trim()) {
-					eapSection['client-cert'] = packVariant('ay', encodeNmFilePathBytes(opts.clientCertPath));
-				}
-				if (opts?.privateKeyPath?.trim()) {
-					eapSection['private-key'] = packVariant('ay', encodeNmFilePathBytes(opts.privateKeyPath));
-				}
-				if (opts?.privateKeyPassword) {
-					eapSection['private-key-password'] = packVariant('s', opts.privateKeyPassword);
-				}
-			} else if (method === 'pwd') {
-				if (opts?.password) {
-					eapSection.password = packVariant('s', opts.password);
-				}
-			}
-			if (opts?.caCertPath?.trim()) {
-				eapSection['ca-cert'] = packVariant('ay', encodeNmFilePathBytes(opts.caCertPath));
-			}
-			if (opts?.domainSuffixMatch?.trim()) {
-				eapSection['domain-suffix-match'] = packVariant('s', opts.domainSuffixMatch.trim());
-			}
-			connSettings['802-1x'] = eapSection;
+			const isPeapOrTtls = method === 'peap' || method === 'ttls';
+			connSettings['802-1x'] = packDict({
+				eap: ['as', [method]],
+				identity: ['s', opts?.identity?.trim() ?? ''],
+				...(isPeapOrTtls
+					? {
+							'phase2-auth': ['s', opts?.phase2Auth ?? (method === 'ttls' ? 'pap' : 'mschapv2')] as const,
+							...(opts?.password ? { password: ['s', opts.password] as const } : {}),
+							...(opts?.anonymousIdentity?.trim()
+								? { 'anonymous-identity': ['s', opts.anonymousIdentity.trim()] as const }
+								: {})
+						}
+					: {}),
+				...(method === 'tls'
+					? {
+							...(opts?.clientCertPath?.trim()
+								? { 'client-cert': ['ay', encodeNmFilePathBytes(opts.clientCertPath)] as const }
+								: {}),
+							...(opts?.privateKeyPath?.trim()
+								? { 'private-key': ['ay', encodeNmFilePathBytes(opts.privateKeyPath)] as const }
+								: {}),
+							...(opts?.privateKeyPassword
+								? { 'private-key-password': ['s', opts.privateKeyPassword] as const }
+								: {})
+						}
+					: {}),
+				...(method === 'pwd' && opts?.password ? { password: ['s', opts.password] as const } : {}),
+				...(opts?.caCertPath?.trim()
+					? { 'ca-cert': ['ay', encodeNmFilePathBytes(opts.caCertPath)] as const }
+					: {}),
+				...(opts?.domainSuffixMatch?.trim()
+					? { 'domain-suffix-match': ['s', opts.domainSuffixMatch.trim()] as const }
+					: {})
+			});
 		}
 
-		await callDbusMethod({
-			bus: 'system',
-			name: NM_BUS,
-			path: NM_PATH,
-			iface: NM_IFACE,
-			method: 'AddAndActivateConnection',
-			signature: '(a{sa{sv}}oo)',
-			args: [connSettings, devPath, apPath],
-			timeoutMs: 15000
-		});
+		await nmSvc.call(NM_PATH, NM_IFACE, 'AddAndActivateConnection', '(a{sa{sv}}oo)', [connSettings, devPath, apPath], 15_000);
 		this.#scheduleRefresh(800);
 	}
 
 	async #disconnectWifi(): Promise<void> {
 		if (!this.#wifiDevicePath) return;
-		await callDbusMethod({
-			bus: 'system',
-			name: NM_BUS,
-			path: this.#wifiDevicePath,
-			iface: NM_DEVICE_IFACE,
-			method: 'Disconnect',
-			timeoutMs: 4000
-		});
+		await nmSvc.call(this.#wifiDevicePath, NM_DEVICE_IFACE, 'Disconnect', undefined, undefined, 4000);
 		this.#scheduleRefresh(400);
 	}
 
 	async #forgetWifi(ssidOrId: string): Promise<void> {
 		const saved = await this.#findSavedConnection(ssidOrId);
 		if (!saved) return;
-		await callDbusMethod({
-			bus: 'system',
-			name: NM_BUS,
-			path: saved.connectionPath,
-			iface: NM_CONN_IFACE,
-			method: 'Delete',
-			timeoutMs: 4000
-		});
+		await nmSvc.call(saved.connectionPath, NM_CONN_IFACE, 'Delete', undefined, undefined, 4000);
 		this.#scheduleRefresh(400);
 	}
 
 	async #readConnectionSecret(connectionPath: string): Promise<string | null> {
-		try {
-			const secrets = await callDbusMethod<Record<string, Record<string, any>>>({
-				bus: 'system',
-				name: NM_BUS,
-				path: connectionPath,
-				iface: NM_CONN_IFACE,
-				method: 'GetSecrets',
-				signature: '(s)',
-				args: ['802-11-wireless-security'],
-				timeoutMs: 4000
-			});
-			const sec = secrets?.['802-11-wireless-security'];
-			const psk = sec?.psk ?? sec?.['wep-key0'];
-			if (typeof psk === 'string' && psk.length > 0) return psk;
-		} catch {
-			// May be 802.1X or open network without wireless-security secrets
+		const attempts: Array<readonly [string, readonly string[], number]> = [
+			['802-11-wireless-security', ['psk', 'wep-key0'], 4000],
+			['802-1x', ['password'], 3000]
+		];
+		for (const [section, keys, timeoutMs] of attempts) {
+			try {
+				const secrets = await nmSvc.call<Record<string, Record<string, any>>>(
+					connectionPath,
+					NM_CONN_IFACE,
+					'GetSecrets',
+					'(s)',
+					[section],
+					timeoutMs
+				);
+				const sec = secrets?.[section];
+				for (const k of keys) {
+					const val = sec?.[k];
+					if (typeof val === 'string' && val.length > 0) return val;
+				}
+			} catch {
+				// try next section
+			}
 		}
-
-		try {
-			const eapSecrets = await callDbusMethod<Record<string, Record<string, any>>>({
-				bus: 'system',
-				name: NM_BUS,
-				path: connectionPath,
-				iface: NM_CONN_IFACE,
-				method: 'GetSecrets',
-				signature: '(s)',
-				args: ['802-1x'],
-				timeoutMs: 3000
-			});
-			const pw = eapSecrets?.['802-1x']?.password;
-			if (typeof pw === 'string' && pw.length > 0) return pw;
-		} catch {
-			// ignore
-		}
-
 		return null;
 	}
 
@@ -1818,41 +1478,35 @@ class NmNetworkProvider implements NetworkContract {
 			const targetPassword = (password ?? '').trim() || generateHotspotPassword();
 
 			const connSettings: Record<string, Record<string, any>> = {
-				connection: {
-					id: packVariant('s', 'Hotspot'),
-					type: packVariant('s', '802-11-wireless'),
-					autoconnect: packVariant('b', false)
-				},
-				'802-11-wireless': {
-					ssid: packVariant('ay', encodeUtf8Bytes(targetSsid)),
-					mode: packVariant('s', 'ap'),
-					band: packVariant('s', 'bg')
-				},
-				'802-11-wireless-security': {
-					'key-mgmt': packVariant('s', 'wpa-psk'),
-					proto: packVariant('as', ['rsn']),
-					pairwise: packVariant('as', ['ccmp']),
-					group: packVariant('as', ['ccmp']),
-					psk: packVariant('s', targetPassword)
-				},
-				ipv4: {
-					method: packVariant('s', 'shared')
-				},
-				ipv6: {
-					method: packVariant('s', 'ignore')
-				}
+				connection: packDict({
+					id: ['s', 'Hotspot'],
+					type: ['s', '802-11-wireless'],
+					autoconnect: ['b', false]
+				}),
+				'802-11-wireless': packDict({
+					ssid: ['ay', encodeUtf8Bytes(targetSsid)],
+					mode: ['s', 'ap'],
+					band: ['s', 'bg']
+				}),
+				'802-11-wireless-security': packDict({
+					'key-mgmt': ['s', 'wpa-psk'],
+					proto: ['as', ['rsn']],
+					pairwise: ['as', ['ccmp']],
+					group: ['as', ['ccmp']],
+					psk: ['s', targetPassword]
+				}),
+				ipv4: packDict({ method: ['s', 'shared'] }),
+				ipv6: packDict({ method: ['s', 'ignore'] })
 			};
 
-			const result = await callDbusMethod<[string, string]>({
-				bus: 'system',
-				name: NM_BUS,
-				path: NM_PATH,
-				iface: NM_IFACE,
-				method: 'AddAndActivateConnection',
-				signature: '(a{sa{sv}}oo)',
-				args: [connSettings, devPath, '/'],
-				timeoutMs: 12000
-			});
+			const result = await nmSvc.call<[string, string]>(
+				NM_PATH,
+				NM_IFACE,
+				'AddAndActivateConnection',
+				'(a{sa{sv}}oo)',
+				[connSettings, devPath, '/'],
+				12_000
+			);
 
 			this.#hotspotActive = true;
 			this.#hotspotSsid = targetSsid;
@@ -1871,16 +1525,7 @@ class NmNetworkProvider implements NetworkContract {
 		this.#hotspotBusy = true;
 		try {
 			if (this.#hotspotActivePath) {
-				await callDbusMethod({
-					bus: 'system',
-					name: NM_BUS,
-					path: NM_PATH,
-					iface: NM_IFACE,
-					method: 'DeactivateConnection',
-					signature: '(o)',
-					args: [this.#hotspotActivePath],
-					timeoutMs: 6000
-				});
+				await nmSvc.call(NM_PATH, NM_IFACE, 'DeactivateConnection', '(o)', [this.#hotspotActivePath], 6000);
 			}
 			this.#hotspotActive = false;
 			this.#hotspotActivePath = null;
@@ -1914,27 +1559,9 @@ class NmNetworkProvider implements NetworkContract {
 		}
 
 		if (rec.entry.active && rec.activePath) {
-			await callDbusMethod({
-				bus: 'system',
-				name: NM_BUS,
-				path: NM_PATH,
-				iface: NM_IFACE,
-				method: 'DeactivateConnection',
-				signature: '(o)',
-				args: [rec.activePath],
-				timeoutMs: 6000
-			});
+			await nmSvc.call(NM_PATH, NM_IFACE, 'DeactivateConnection', '(o)', [rec.activePath], 6000);
 		} else if (!rec.entry.active && rec.connectionPath) {
-			await callDbusMethod({
-				bus: 'system',
-				name: NM_BUS,
-				path: NM_PATH,
-				iface: NM_IFACE,
-				method: 'ActivateConnection',
-				signature: '(ooo)',
-				args: [rec.connectionPath, '/', '/'],
-				timeoutMs: 12000
-			});
+			await nmSvc.call(NM_PATH, NM_IFACE, 'ActivateConnection', '(ooo)', [rec.connectionPath, '/', '/'], 12_000);
 		}
 		this.#scheduleRefresh(500);
 	}
@@ -1959,12 +1586,8 @@ class NmNetworkProvider implements NetworkContract {
 			this.#airplaneMode = true;
 
 			const ops: Promise<unknown>[] = [];
-			if (this.#wifiEnabled) {
-				ops.push(this.#setWifiEnabled(false).catch(() => {}));
-			}
-			if (bt?.available && bt.powered) {
-				ops.push(bt.setPowered(false).catch(() => {}));
-			}
+			if (this.#wifiEnabled) ops.push(this.#setWifiEnabled(false).catch(() => {}));
+			if (bt?.available && bt.powered) ops.push(bt.setPowered(false).catch(() => {}));
 			if (this.#wwanState?.available && this.#wwanState.enabled) {
 				ops.push(this.#setWwanEnabled(false).catch(() => {}));
 			}
@@ -1980,12 +1603,8 @@ class NmNetworkProvider implements NetworkContract {
 			this.#airplaneSnapshot = null;
 
 			const ops: Promise<unknown>[] = [];
-			if (snap.wifiWasEnabled) {
-				ops.push(this.#setWifiEnabled(true).catch(() => {}));
-			}
-			if (snap.btWasEnabled && bt?.available) {
-				ops.push(bt.setPowered(true).catch(() => {}));
-			}
+			if (snap.wifiWasEnabled) ops.push(this.#setWifiEnabled(true).catch(() => {}));
+			if (snap.btWasEnabled && bt?.available) ops.push(bt.setPowered(true).catch(() => {}));
 			if (snap.wwanWasEnabled && this.#wwanState?.available) {
 				ops.push(this.#setWwanEnabled(true).catch(() => {}));
 			}
@@ -1996,7 +1615,7 @@ class NmNetworkProvider implements NetworkContract {
 }
 
 export const nmModule: ModuleBehavior = {
-	probe: () => hasSystemDbusService(NM_BUS),
+	probe: () => hasBusService('system', NM_BUS),
 	async start(ctx: ModuleContext) {
 		const instance = new NmNetworkProvider(ctx);
 		ctx.provide<NetworkContract>('network', instance);

@@ -14,12 +14,15 @@
 
 import { apps } from '#sys/desktop';
 import {
-	callDbusMethod,
-	getAllDbusProperties,
+	createDbusService,
+	dbusCallUnpacked,
+	getBusNameOwner,
 	getDbusProperty,
+	getDbusPropsUnpacked,
 	hasDbusBus,
+	listBusNames,
 	setDbusProperty,
-	subscribeDbusSignal
+	watchNameOwnerChanged
 } from '#sys/dbus';
 import { existsSync, listDir, readBytes, remove, stat, touch, writeBytes } from '#sys/fs';
 import { getCacheDir } from '#sys/storage';
@@ -41,11 +44,10 @@ import type {
 } from './deps.types.ts';
 import type { MediaContract, MediaLoopStatus, MediaPlayerInfo } from './types.ts';
 import type { ModuleBehavior, ModuleContext } from '#host';
-import { fnv1aHex } from '#sys/util';
+import { clamp, DisposerBag, fnv1aHex } from '#sys/util';
 
 const DBUS_NAME = 'org.freedesktop.DBus';
 const DBUS_PATH = '/org/freedesktop/DBus';
-const PROPS_IFACE = 'org.freedesktop.DBus.Properties';
 
 const MPRIS_PREFIX = 'org.mpris.MediaPlayer2.';
 const MPRIS_PATH = '/org/mpris/MediaPlayer2';
@@ -55,6 +57,37 @@ const MPRIS_PLAYER_IFACE = 'org.mpris.MediaPlayer2.Player';
 const MAX_ART_BYTES = 5 * 1024 * 1024; // 5 MiB hard cap
 const ART_LRU_LIMIT = 100;
 const TRACK_SWITCH_GRACE_MS = 1200;
+
+const PLAYER_COMPARE_KEYS: ReadonlyArray<keyof PlayerRecord> = [
+	'identity',
+	'rawIdentity',
+	'desktopEntry',
+	'pid',
+	'matchedWindowId',
+	'status',
+	'playing',
+	'title',
+	'artist',
+	'album',
+	'trackUrl',
+	'artUrl',
+	'trackId',
+	'durationSec',
+	'rate',
+	'minRate',
+	'maxRate',
+	'volume',
+	'canRaise',
+	'canQuit',
+	'canControl',
+	'canNext',
+	'canPrev',
+	'canSeek',
+	'canShuffle',
+	'canLoop',
+	'shuffle',
+	'loopStatus'
+];
 
 interface PlayerRecord {
 	busName: string;
@@ -287,8 +320,8 @@ class MprisMediaProvider implements MediaContract {
 
 	#ctx: ModuleContext;
 	#started = false;
-	#signalUnsubs: Array<() => void> = [];
-	#playerSignalUnsubs = new Map<string, Array<() => void>>();
+	#disposers = new DisposerBag();
+	#playerDisposers = new Map<string, DisposerBag>();
 	#ownerToBus = new Map<string, string>();
 	#ignoredSenders = new Set<string>();
 	#discoverInFlight = false;
@@ -962,7 +995,7 @@ class MprisMediaProvider implements MediaContract {
 					}
 				});
 			});
-			this.#signalUnsubs.push(() => {
+			this.#disposers.add(() => {
 				unsubWm?.();
 				unsubWinUpdate?.();
 				unsubWinDispose?.();
@@ -972,84 +1005,70 @@ class MprisMediaProvider implements MediaContract {
 			const bumpBrowser = () => {
 				this.#browserRev += 1;
 			};
-			this.#signalUnsubs.push(this.#ctx.on('host:module-enabled', bumpBrowser));
-			this.#signalUnsubs.push(this.#ctx.on('host:module-disabled', bumpBrowser));
-			this.#signalUnsubs.push(this.#ctx.on('host:module-reloaded', bumpBrowser));
-			this.#signalUnsubs.push(this.#ctx.on('host:started', bumpBrowser));
+			for (const ev of ['host:module-enabled', 'host:module-disabled', 'host:module-reloaded', 'host:started'] as const) {
+				this.#disposers.add(this.#ctx.on(ev, bumpBrowser));
+			}
 		}
 
 		if (!hasDbusBus('session')) return;
 
 		// Watch MPRIS2 players appearing and disappearing
-		this.#signalUnsubs.push(
-			subscribeDbusSignal(
-				'session',
-				{
-					sender: DBUS_NAME,
-					interfaceName: DBUS_NAME,
-					member: 'NameOwnerChanged',
-					objectPath: DBUS_PATH
-				},
-				(unpacked) => {
-					if (!this.#started) return;
-					if (!Array.isArray(unpacked) || unpacked.length < 3) return;
-					const [name, oldOwner, newOwner] = unpacked;
-					if (typeof name !== 'string' || !name.startsWith(MPRIS_PREFIX)) return;
-					if (name === 'org.mpris.MediaPlayer2.playerctld') {
-						if (oldOwner) this.#ignoredSenders.delete(String(oldOwner));
-						if (newOwner) this.#ignoredSenders.add(String(newOwner));
-						return;
-					}
+		this.#disposers.add(
+			watchNameOwnerChanged('session', (name, oldOwner, newOwner) => {
+				if (!this.#started || !name.startsWith(MPRIS_PREFIX)) return;
+				if (name === 'org.mpris.MediaPlayer2.playerctld') {
+					if (oldOwner) this.#ignoredSenders.delete(oldOwner);
+					if (newOwner) this.#ignoredSenders.add(newOwner);
+					return;
+				}
 
-					if (oldOwner) this.#ownerToBus.delete(String(oldOwner));
-					if (newOwner) {
-						const ownerStr = String(newOwner);
-						this.#ownerToBus.set(ownerStr, name);
-						this.#busEpochs.set(name, (this.#busEpochs.get(name) ?? 0) + 1);
-						this.#ensurePlayerSignals(name);
-						void this.#inspectPlayer(name, ownerStr);
-					} else {
-						this.#detachPlayerSignals(name);
-						this.#busEpochs.set(name, (this.#busEpochs.get(name) ?? 0) + 1);
-						if (name in this.#playersMap) {
-							const wasExplicitQuit = this.#explicitQuitBuses.delete(name);
-							const prevRealActive = this.#pickRealActiveRecord();
-							const removed = this.#playersMap[name];
-							const next = { ...this.#playersMap };
-							delete next[name];
-							this.#playersMap = next;
-							this.#artRequestSeq.delete(name);
-							this.#lastPosSyncByBus.delete(name);
+				if (oldOwner) this.#ownerToBus.delete(oldOwner);
+				if (newOwner) {
+					this.#ownerToBus.set(newOwner, name);
+					this.#busEpochs.set(name, (this.#busEpochs.get(name) ?? 0) + 1);
+					this.#ensurePlayerSignals(name);
+					void this.#inspectPlayer(name, newOwner);
+				} else {
+					this.#detachPlayerSignals(name);
+					this.#busEpochs.set(name, (this.#busEpochs.get(name) ?? 0) + 1);
+					if (name in this.#playersMap) {
+						const wasExplicitQuit = this.#explicitQuitBuses.delete(name);
+						const prevRealActive = this.#pickRealActiveRecord();
+						const removed = this.#playersMap[name];
+						const next = { ...this.#playersMap };
+						delete next[name];
+						this.#playersMap = next;
+						this.#artRequestSeq.delete(name);
+						this.#lastPosSyncByBus.delete(name);
 
-							const anotherPlaying = Object.values(next).some((p) => p.playing);
-							const shouldHoldGrace =
-								!wasExplicitQuit &&
-								!anotherPlaying &&
-								(prevRealActive?.busName === name || this.#graceRecord?.busName === name) &&
-								(isMeaningfulPlayer(removed) || this.#graceRecord?.busName === name);
+						const anotherPlaying = Object.values(next).some((p) => p.playing);
+						const shouldHoldGrace =
+							!wasExplicitQuit &&
+							!anotherPlaying &&
+							(prevRealActive?.busName === name || this.#graceRecord?.busName === name) &&
+							(isMeaningfulPlayer(removed) || this.#graceRecord?.busName === name);
 
-							if (shouldHoldGrace) {
-								this.#enterGraceHold(removed);
+						if (shouldHoldGrace) {
+							this.#enterGraceHold(removed);
+						} else {
+							if (this.#selectedBusName === name) {
+								this.#selectedBusName = null;
+							}
+							this.#resolvedSiteByBus.delete(name);
+							if (this.#graceRecord?.busName === name) {
+								this.#clearGraceHold();
+							}
+							const active = this.#pickActiveRecord();
+							if (active) {
+								this.#setPositionAnchor(0, active.playing, active.rate);
+								void this.#syncPositionForBus(active.busName, true);
 							} else {
-								if (this.#selectedBusName === name) {
-									this.#selectedBusName = null;
-								}
-								this.#resolvedSiteByBus.delete(name);
-								if (this.#graceRecord?.busName === name) {
-									this.#clearGraceHold();
-								}
-								const active = this.#pickActiveRecord();
-								if (active) {
-									this.#setPositionAnchor(0, active.playing, active.rate);
-									void this.#syncPositionForBus(active.busName, true);
-								} else {
-									this.#setPositionAnchor(0, false, 1);
-								}
+								this.#setPositionAnchor(0, false, 1);
 							}
 						}
 					}
 				}
-			)
+			})
 		);
 
 		await this.#discoverPlayers();
@@ -1060,46 +1079,29 @@ class MprisMediaProvider implements MediaContract {
 			!this.#started ||
 			!busName ||
 			busName === 'org.mpris.MediaPlayer2.playerctld' ||
-			this.#playerSignalUnsubs.has(busName)
+			this.#playerDisposers.has(busName)
 		) {
 			return;
 		}
 
-		const unsubs: Array<() => void> = [];
+		const bag = new DisposerBag();
+		const svc = createDbusService('session', busName);
+		const match = (meta: { sender: string }) => !this.#ignoredSenders.has(meta.sender);
 
-		// Scope PropertiesChanged strictly to this tracked player's bus name, object path, and Player interface
-		unsubs.push(
-			subscribeDbusSignal(
-				'session',
-				{
-					sender: busName,
-					interfaceName: PROPS_IFACE,
-					member: 'PropertiesChanged',
-					objectPath: MPRIS_PATH,
-					arg0: MPRIS_PLAYER_IFACE,
-					match: (meta) => !this.#ignoredSenders.has(meta.sender)
+		// Scope PropertiesChanged & Seeked strictly to this tracked player's bus name, path, and Player interface
+		bag.add(
+			svc.watchProps(
+				MPRIS_PLAYER_IFACE,
+				(changed) => {
+					if (this.#started) this.#applyPlayerPatch(busName, changed);
 				},
-				(unpacked) => {
-					if (!this.#started) return;
-					if (!Array.isArray(unpacked) || unpacked.length < 2) return;
-					const [ifaceName, changed] = unpacked;
-					if (ifaceName !== MPRIS_PLAYER_IFACE || !changed || typeof changed !== 'object') return;
-					this.#applyPlayerPatch(busName, changed);
-				}
+				{ path: MPRIS_PATH, match }
 			)
 		);
-
-		// Scope Seeked strictly to this tracked player's bus name, path, and Player interface
-		unsubs.push(
-			subscribeDbusSignal(
-				'session',
-				{
-					sender: busName,
-					interfaceName: MPRIS_PLAYER_IFACE,
-					member: 'Seeked',
-					objectPath: MPRIS_PATH,
-					match: (meta) => !this.#ignoredSenders.has(meta.sender)
-				},
+		bag.add(
+			svc.watchSignal(
+				MPRIS_PLAYER_IFACE,
+				'Seeked',
 				(unpacked) => {
 					if (!this.#started) return;
 					const posUs = Number(Array.isArray(unpacked) ? unpacked[0] : unpacked);
@@ -1113,24 +1115,19 @@ class MprisMediaProvider implements MediaContract {
 					) {
 						this.#setPositionAnchor(posUs / 1_000_000, active.playing, active.rate);
 					}
-				}
+				},
+				{ path: MPRIS_PATH, match }
 			)
 		);
 
-		this.#playerSignalUnsubs.set(busName, unsubs);
+		this.#playerDisposers.set(busName, bag);
 	}
 
 	#detachPlayerSignals(busName: string): void {
-		const unsubs = this.#playerSignalUnsubs.get(busName);
-		if (!unsubs) return;
-		this.#playerSignalUnsubs.delete(busName);
-		for (const unsub of unsubs) {
-			try {
-				unsub();
-			} catch {
-				// ignore
-			}
-		}
+		const bag = this.#playerDisposers.get(busName);
+		if (!bag) return;
+		this.#playerDisposers.delete(busName);
+		bag.dispose();
 	}
 
 	stop(): void {
@@ -1141,18 +1138,9 @@ class MprisMediaProvider implements MediaContract {
 		this.#stopController?.abort();
 		this.#stopController = null;
 
-		for (const busName of [...this.#playerSignalUnsubs.keys()]) {
-			this.#detachPlayerSignals(busName);
-		}
-
-		for (const unsub of this.#signalUnsubs) {
-			try {
-				unsub();
-			} catch {
-				// ignore
-			}
-		}
-		this.#signalUnsubs = [];
+		for (const bag of this.#playerDisposers.values()) bag.dispose();
+		this.#playerDisposers.clear();
+		this.#disposers.dispose();
 		this.#ownerToBus.clear();
 		this.#ignoredSenders.clear();
 		this.#lastPosSyncByBus.clear();
@@ -1178,34 +1166,16 @@ class MprisMediaProvider implements MediaContract {
 		if (this.#discoverInFlight || !this.#started) return;
 		this.#discoverInFlight = true;
 		try {
-			const names = await callDbusMethod<string[]>({
-				bus: 'session',
-				name: DBUS_NAME,
-				path: DBUS_PATH,
-				iface: DBUS_NAME,
-				method: 'ListNames',
-				timeoutMs: 2500
-			});
-			if (!this.#started || !Array.isArray(names)) return;
+			const names = await listBusNames('session', 2500);
+			if (!this.#started) return;
 
 			const tasks: Array<Promise<unknown>> = [];
 			// Cache playerctld's unique bus owner in parallel so its mirrored MPRIS signals are dropped in O(1)
 			if (names.includes('org.mpris.MediaPlayer2.playerctld')) {
 				tasks.push(
-					callDbusMethod<string>({
-						bus: 'session',
-						name: DBUS_NAME,
-						path: DBUS_PATH,
-						iface: DBUS_NAME,
-						method: 'GetNameOwner',
-						signature: '(s)',
-						args: ['org.mpris.MediaPlayer2.playerctld'],
-						timeoutMs: 1200
+					getBusNameOwner('session', 'org.mpris.MediaPlayer2.playerctld', 1200).then((pcOwner) => {
+						if (pcOwner) this.#ignoredSenders.add(pcOwner);
 					})
-						.then((pcOwner) => {
-							if (pcOwner) this.#ignoredSenders.add(pcOwner);
-						})
-						.catch(() => {})
 				);
 			}
 
@@ -1232,41 +1202,22 @@ class MprisMediaProvider implements MediaContract {
 		const busPid = extractPidFromBusName(busName);
 		try {
 			const [playerProps, rootProps, owner, rawPid] = await Promise.all([
-				getAllDbusProperties({
-					bus: 'session',
-					name: busName,
-					path: MPRIS_PATH,
-					iface: MPRIS_PLAYER_IFACE
-				}),
-				getAllDbusProperties({
-					bus: 'session',
-					name: busName,
-					path: MPRIS_PATH,
-					iface: MPRIS_ROOT_IFACE
-				}).catch(() => ({} as Record<string, any>)),
-				knownOwner
-					? Promise.resolve(knownOwner)
-					: callDbusMethod<string>({
-							bus: 'session',
-							name: DBUS_NAME,
-							path: DBUS_PATH,
-							iface: DBUS_NAME,
-							method: 'GetNameOwner',
-							signature: '(s)',
-							args: [busName],
-							timeoutMs: 1500
-						}).catch(() => ''),
+				getDbusPropsUnpacked('session', busName, MPRIS_PATH, MPRIS_PLAYER_IFACE),
+				getDbusPropsUnpacked('session', busName, MPRIS_PATH, MPRIS_ROOT_IFACE).catch(
+					() => ({} as Record<string, any>)
+				),
+				knownOwner ? Promise.resolve(knownOwner) : getBusNameOwner('session', busName, 1500),
 				busPid === null
-					? callDbusMethod<number | [number]>({
-							bus: 'session',
-							name: DBUS_NAME,
-							path: DBUS_PATH,
-							iface: DBUS_NAME,
-							method: 'GetConnectionUnixProcessID',
-							signature: '(s)',
-							args: [busName],
-							timeoutMs: 1200
-						}).catch(() => null)
+					? dbusCallUnpacked<number | [number]>(
+							'session',
+							DBUS_NAME,
+							DBUS_PATH,
+							DBUS_NAME,
+							'GetConnectionUnixProcessID',
+							'(s)',
+							[busName],
+							1200
+						).catch(() => null)
 					: Promise.resolve(busPid)
 			]);
 			if (!this.#started || (this.#busEpochs.get(busName) ?? 0) !== epoch) return;
@@ -1293,18 +1244,8 @@ class MprisMediaProvider implements MediaContract {
 				trackUrl: meta.trackUrl,
 				artUrl: meta.artUrl
 			});
-			const identity = resolved.identity;
-			const matchedWindowId = resolved.matchedWindowId;
 
 			const prev = this.#playersMap[busName];
-			const sameArt = Boolean(
-				prev &&
-					prev.artUrl === meta.artUrl &&
-					prev.title === meta.title &&
-					prev.artist === meta.artist &&
-					prev.artLocalPath !== null &&
-					existsSync(prev.artLocalPath)
-			);
 			const canControl = Boolean(playerProps.CanControl ?? true);
 			const nextRate = Number.isFinite(rate) && rate > 0 ? rate : 1;
 			const rawMinRate = Number(playerProps.MinimumRate ?? 1);
@@ -1316,60 +1257,18 @@ class MprisMediaProvider implements MediaContract {
 					? rawMaxRate
 					: Math.max(1, minRate);
 			const hasVolume = 'Volume' in playerProps && Number.isFinite(Number(playerProps.Volume));
-			const volume = hasVolume ? Math.max(0, Math.min(1, Number(playerProps.Volume))) : null;
-			const canRaise = Boolean(rootProps.CanRaise);
-			const canQuit = Boolean(rootProps.CanQuit);
-			const canNext = canControl && Boolean(playerProps.CanGoNext ?? false);
-			const canPrev = canControl && Boolean(playerProps.CanGoPrevious ?? false);
-			const canSeek = canControl && Boolean(playerProps.CanSeek ?? meta.durationSec > 0);
 			const canShuffle =
 				canControl && 'Shuffle' in playerProps && typeof playerProps.Shuffle === 'boolean';
 			const canLoop =
 				canControl && 'LoopStatus' in playerProps && typeof playerProps.LoopStatus === 'string';
-			const shuffle = canShuffle ? Boolean(playerProps.Shuffle) : false;
-			const loopStatus = canLoop ? normalizeLoopStatus(playerProps.LoopStatus) : 'None';
 
-			if (
-				prev &&
-				prev.identity === identity &&
-				prev.rawIdentity === rawIdentity &&
-				prev.desktopEntry === desktopEntry &&
-				prev.pid === pid &&
-				prev.matchedWindowId === matchedWindowId &&
-				prev.status === status &&
-				prev.playing === playing &&
-				prev.title === meta.title &&
-				prev.artist === meta.artist &&
-				prev.album === meta.album &&
-				prev.trackUrl === meta.trackUrl &&
-				prev.artUrl === meta.artUrl &&
-				prev.trackId === meta.trackId &&
-				prev.durationSec === meta.durationSec &&
-				prev.rate === nextRate &&
-				prev.minRate === minRate &&
-				prev.maxRate === maxRate &&
-				prev.volume === volume &&
-				prev.canRaise === canRaise &&
-				prev.canQuit === canQuit &&
-				prev.canControl === canControl &&
-				prev.canNext === canNext &&
-				prev.canPrev === canPrev &&
-				prev.canSeek === canSeek &&
-				prev.canShuffle === canShuffle &&
-				prev.canLoop === canLoop &&
-				prev.shuffle === shuffle &&
-				prev.loopStatus === loopStatus
-			) {
-				return;
-			}
-
-			const record: PlayerRecord = {
+			const nextFields = {
 				busName,
-				identity,
+				identity: resolved.identity,
 				rawIdentity,
 				desktopEntry,
 				pid,
-				matchedWindowId,
+				matchedWindowId: resolved.matchedWindowId,
 				status,
 				playing,
 				title: meta.title,
@@ -1377,23 +1276,39 @@ class MprisMediaProvider implements MediaContract {
 				album: meta.album,
 				trackUrl: meta.trackUrl,
 				artUrl: meta.artUrl,
-				artLocalPath: sameArt ? prev!.artLocalPath : this.#resolveLocalArtImmediate(meta.artUrl),
 				trackId: meta.trackId,
 				durationSec: meta.durationSec,
 				rate: nextRate,
 				minRate,
 				maxRate,
-				volume,
-				canRaise,
-				canQuit,
+				volume: hasVolume ? clamp(Number(playerProps.Volume), 0, 1) : null,
+				canRaise: Boolean(rootProps.CanRaise),
+				canQuit: Boolean(rootProps.CanQuit),
 				canControl,
-				canNext,
-				canPrev,
-				canSeek,
+				canNext: canControl && Boolean(playerProps.CanGoNext ?? false),
+				canPrev: canControl && Boolean(playerProps.CanGoPrevious ?? false),
+				canSeek: canControl && Boolean(playerProps.CanSeek ?? meta.durationSec > 0),
 				canShuffle,
 				canLoop,
-				shuffle,
-				loopStatus,
+				shuffle: canShuffle ? Boolean(playerProps.Shuffle) : false,
+				loopStatus: canLoop ? normalizeLoopStatus(playerProps.LoopStatus) : 'None'
+			};
+
+			if (prev && PLAYER_COMPARE_KEYS.every((k) => prev[k] === (nextFields as any)[k])) {
+				return;
+			}
+
+			const sameArt = Boolean(
+				prev &&
+					prev.artUrl === meta.artUrl &&
+					prev.title === meta.title &&
+					prev.artist === meta.artist &&
+					prev.artLocalPath !== null &&
+					existsSync(prev.artLocalPath)
+			);
+			const record: PlayerRecord = {
+				...nextFields,
+				artLocalPath: sameArt ? prev!.artLocalPath : this.#resolveLocalArtImmediate(meta.artUrl),
 				lastActiveAt: prev && !playing && !meta.title ? prev.lastActiveAt : Date.now()
 			};
 
@@ -1432,217 +1347,109 @@ class MprisMediaProvider implements MediaContract {
 			return;
 		}
 
-		let status = existing.status;
-		let playing = existing.playing;
-		let title = existing.title;
-		let artist = existing.artist;
-		let album = existing.album;
-		let trackUrl = existing.trackUrl;
-		let artUrl = existing.artUrl;
-		let artLocalPath = existing.artLocalPath;
-		let trackId = existing.trackId;
-		let durationSec = existing.durationSec;
-		let rate = existing.rate;
-		let canControl = existing.canControl;
-		let canNext = existing.canNext;
-		let canPrev = existing.canPrev;
-		let canSeek = existing.canSeek;
-		let canShuffle = existing.canShuffle;
-		let canLoop = existing.canLoop;
-		let shuffle = existing.shuffle;
-		let loopStatus = existing.loopStatus;
-		let lastActiveAt = existing.lastActiveAt;
-
+		const next: PlayerRecord = { ...existing };
 		let anyChanged = false;
 		let trackChanged = false;
 		let artChanged = false;
 		let playbackChanged = false;
 		let identityHintsChanged = false;
 
+		const setField = <K extends keyof PlayerRecord>(k: K, v: PlayerRecord[K]): boolean => {
+			if (next[k] === v) return false;
+			next[k] = v;
+			anyChanged = true;
+			return true;
+		};
+
 		if ('PlaybackStatus' in changed) {
 			const nextStatus = String(changed.PlaybackStatus ?? 'Stopped');
 			const nextPlaying = nextStatus === 'Playing';
-			if (nextStatus !== status || nextPlaying !== playing) {
-				status = nextStatus;
-				playing = nextPlaying;
+			const sChanged = setField('status', nextStatus);
+			const pChanged = setField('playing', nextPlaying);
+			if (sChanged || pChanged) {
 				playbackChanged = true;
-				anyChanged = true;
-				if (playing) lastActiveAt = Date.now();
+				if (nextPlaying) next.lastActiveAt = Date.now();
 			}
 		}
 		if ('Metadata' in changed) {
 			const meta = parseMetadata(changed.Metadata);
-			if (meta.title !== title || meta.artist !== artist || meta.trackId !== trackId) {
+			if (meta.title !== next.title || meta.artist !== next.artist || meta.trackId !== next.trackId) {
 				trackChanged = true;
 				identityHintsChanged = true;
 				anyChanged = true;
-				lastActiveAt = Date.now();
+				next.lastActiveAt = Date.now();
 			}
-			if (meta.artUrl !== artUrl || trackChanged) {
+			if (meta.artUrl !== next.artUrl || trackChanged) {
 				artChanged = true;
 				identityHintsChanged = true;
-				artLocalPath = this.#resolveLocalArtImmediate(meta.artUrl);
+				next.artLocalPath = this.#resolveLocalArtImmediate(meta.artUrl);
 				anyChanged = true;
 			}
-			if (meta.trackUrl !== trackUrl) {
+			if (meta.trackUrl !== next.trackUrl || meta.album !== next.album) {
 				identityHintsChanged = true;
 				anyChanged = true;
 			}
-			if (meta.album !== album) {
-				identityHintsChanged = true;
+			if (meta.durationSec !== next.durationSec) {
 				anyChanged = true;
 			}
-			if (meta.durationSec !== durationSec) {
-				anyChanged = true;
-			}
-			title = meta.title;
-			artist = meta.artist;
-			album = meta.album;
-			trackUrl = meta.trackUrl;
-			artUrl = meta.artUrl;
-			trackId = meta.trackId;
-			durationSec = meta.durationSec;
+			Object.assign(next, meta);
 		}
-		let volume = existing.volume;
-		let minRate = existing.minRate;
-		let maxRate = existing.maxRate;
-
 		if ('Rate' in changed) {
 			const r = Number(changed.Rate);
-			if (Number.isFinite(r) && r > 0 && r !== rate) {
-				rate = r;
-				playbackChanged = true;
-				anyChanged = true;
-			}
+			if (Number.isFinite(r) && r > 0 && setField('rate', r)) playbackChanged = true;
 		}
 		if ('MinimumRate' in changed) {
 			const r = Number(changed.MinimumRate);
-			if (Number.isFinite(r) && r > 0 && r !== minRate) {
-				minRate = r;
-				anyChanged = true;
-			}
+			if (Number.isFinite(r) && r > 0) setField('minRate', r);
 		}
 		if ('MaximumRate' in changed) {
 			const r = Number(changed.MaximumRate);
-			if (Number.isFinite(r) && r > 0 && r !== maxRate) {
-				maxRate = r;
-				anyChanged = true;
-			}
+			if (Number.isFinite(r) && r > 0) setField('maxRate', r);
 		}
 		if ('Volume' in changed) {
 			const v = Number(changed.Volume);
-			if (Number.isFinite(v)) {
-				const clamped = Math.max(0, Math.min(1, v));
-				if (clamped !== volume) {
-					volume = clamped;
-					anyChanged = true;
-				}
-			}
+			if (Number.isFinite(v)) setField('volume', clamp(v, 0, 1));
 		}
-		if ('CanControl' in changed) {
-			const v = Boolean(changed.CanControl);
-			if (v !== canControl) {
-				canControl = v;
-				if (!canControl) {
-					canNext = false;
-					canPrev = false;
-					canSeek = false;
-					canShuffle = false;
-					canLoop = false;
-					minRate = 1;
-					maxRate = 1;
-				}
-				anyChanged = true;
-			}
+		if ('CanControl' in changed && setField('canControl', Boolean(changed.CanControl)) && !next.canControl) {
+			next.canNext = false;
+			next.canPrev = false;
+			next.canSeek = false;
+			next.canShuffle = false;
+			next.canLoop = false;
+			next.minRate = 1;
+			next.maxRate = 1;
 		}
-		if ('CanGoNext' in changed) {
-			const v = canControl && Boolean(changed.CanGoNext);
-			if (v !== canNext) {
-				canNext = v;
-				anyChanged = true;
-			}
-		}
-		if ('CanGoPrevious' in changed) {
-			const v = canControl && Boolean(changed.CanGoPrevious);
-			if (v !== canPrev) {
-				canPrev = v;
-				anyChanged = true;
-			}
-		}
-		if ('CanSeek' in changed) {
-			const v = canControl && Boolean(changed.CanSeek);
-			if (v !== canSeek) {
-				canSeek = v;
-				anyChanged = true;
-			}
-		}
+		if ('CanGoNext' in changed) setField('canNext', next.canControl && Boolean(changed.CanGoNext));
+		if ('CanGoPrevious' in changed) setField('canPrev', next.canControl && Boolean(changed.CanGoPrevious));
+		if ('CanSeek' in changed) setField('canSeek', next.canControl && Boolean(changed.CanSeek));
 		if ('Shuffle' in changed) {
-			const nextCanShuffle = canControl && typeof changed.Shuffle === 'boolean';
-			const v = nextCanShuffle ? Boolean(changed.Shuffle) : false;
-			if (nextCanShuffle !== canShuffle || v !== shuffle) {
-				canShuffle = nextCanShuffle;
-				shuffle = v;
-				anyChanged = true;
-			}
+			const nextCanShuffle = next.canControl && typeof changed.Shuffle === 'boolean';
+			setField('canShuffle', nextCanShuffle);
+			setField('shuffle', nextCanShuffle ? Boolean(changed.Shuffle) : false);
 		}
 		if ('LoopStatus' in changed) {
-			const nextCanLoop = canControl && typeof changed.LoopStatus === 'string';
-			const v = nextCanLoop ? normalizeLoopStatus(changed.LoopStatus) : 'None';
-			if (nextCanLoop !== canLoop || v !== loopStatus) {
-				canLoop = nextCanLoop;
-				loopStatus = v;
-				anyChanged = true;
-			}
+			const nextCanLoop = next.canControl && typeof changed.LoopStatus === 'string';
+			setField('canLoop', nextCanLoop);
+			setField('loopStatus', nextCanLoop ? normalizeLoopStatus(changed.LoopStatus) : 'None');
 		}
 
 		if (!anyChanged) return;
 
-		let nextIdentity = existing.identity;
-		let nextMatchedWindowId = existing.matchedWindowId;
 		if (identityHintsChanged) {
 			const resolved = this.#resolveRecordIdentity({
 				busName,
 				rawIdentity: existing.rawIdentity,
 				desktopEntry: existing.desktopEntry,
 				pid: existing.pid,
-				title,
-				artist,
-				album,
-				trackUrl,
-				artUrl
+				title: next.title,
+				artist: next.artist,
+				album: next.album,
+				trackUrl: next.trackUrl,
+				artUrl: next.artUrl
 			});
-			nextIdentity = resolved.identity;
-			nextMatchedWindowId = resolved.matchedWindowId;
+			next.identity = resolved.identity;
+			next.matchedWindowId = resolved.matchedWindowId;
 		}
-
-		const next: PlayerRecord = {
-			...existing,
-			identity: nextIdentity,
-			matchedWindowId: nextMatchedWindowId,
-			status,
-			playing,
-			title,
-			artist,
-			album,
-			trackUrl,
-			artUrl,
-			artLocalPath,
-			trackId,
-			durationSec,
-			rate,
-			minRate,
-			maxRate,
-			volume,
-			canControl,
-			canNext,
-			canPrev,
-			canSeek,
-			canShuffle,
-			canLoop,
-			shuffle,
-			loopStatus,
-			lastActiveAt
-		};
 
 		const prevRealActive = this.#pickRealActiveRecord();
 		const wasActive = prevRealActive?.busName === busName || this.#graceRecord?.busName === busName;
@@ -1733,6 +1540,21 @@ class MprisMediaProvider implements MediaContract {
 		};
 	}
 
+	async #maybeUpgradeHdArt(
+		busName: string,
+		seq: number,
+		cacheDir: string,
+		localPath: string | null,
+		title: string,
+		artist: string,
+		album: string
+	): Promise<void> {
+		if (!this.#hdArtLookup || !title) return;
+		if (!localPath || (await isLowResImage(localPath))) {
+			await this.#fetchOptInHdArt(busName, seq, cacheDir, title, artist, album);
+		}
+	}
+
 	async #resolveArtForPlayer(
 		busName: string,
 		artUrl: string,
@@ -1747,9 +1569,7 @@ class MprisMediaProvider implements MediaContract {
 
 		if (!artUrl) {
 			this.#setPlayerArtPath(busName, seq, null);
-			if (this.#hdArtLookup && title) {
-				await this.#fetchOptInHdArt(busName, seq, cacheDir, title, artist, album);
-			}
+			await this.#maybeUpgradeHdArt(busName, seq, cacheDir, null, title, artist, album);
 			return;
 		}
 
@@ -1761,22 +1581,18 @@ class MprisMediaProvider implements MediaContract {
 				if (cachedPath && existsSync(cachedPath)) {
 					touchFileMtime(cachedPath);
 					this.#setPlayerArtPath(busName, seq, cachedPath);
-					if (this.#hdArtLookup && title && (await isLowResImage(cachedPath))) {
-						await this.#fetchOptInHdArt(busName, seq, cacheDir, title, artist, album);
-					}
+					await this.#maybeUpgradeHdArt(busName, seq, cacheDir, cachedPath, title, artist, album);
 					return;
 				}
 			}
 
 			if (!localPath || !existsSync(localPath)) {
 				this.#setPlayerArtPath(busName, seq, null);
-				if (this.#hdArtLookup && title) {
-					await this.#fetchOptInHdArt(busName, seq, cacheDir, title, artist, album);
-				}
+				await this.#maybeUpgradeHdArt(busName, seq, cacheDir, null, title, artist, album);
 				return;
 			}
 
-			let effectivePath = localPath;
+			let effectivePath: string | null = localPath;
 			this.#setPlayerArtPath(busName, seq, localPath);
 
 			if (isEphemeralArtPath(localPath)) {
@@ -1804,15 +1620,13 @@ class MprisMediaProvider implements MediaContract {
 				} catch {
 					if (!this.#started || this.#artRequestSeq.get(busName) !== seq) return;
 					if (!existsSync(localPath)) {
-						effectivePath = '';
+						effectivePath = null;
 						this.#setPlayerArtPath(busName, seq, null);
 					}
 				}
 			}
 
-			if (this.#hdArtLookup && title && (!effectivePath || (await isLowResImage(effectivePath)))) {
-				await this.#fetchOptInHdArt(busName, seq, cacheDir, title, artist, album);
-			}
+			await this.#maybeUpgradeHdArt(busName, seq, cacheDir, effectivePath, title, artist, album);
 			return;
 		}
 
@@ -1827,9 +1641,7 @@ class MprisMediaProvider implements MediaContract {
 		if (existsSync(destPath)) {
 			touchFileMtime(destPath);
 			this.#setPlayerArtPath(busName, seq, destPath);
-			if (this.#hdArtLookup && title && (await isLowResImage(destPath))) {
-				await this.#fetchOptInHdArt(busName, seq, cacheDir, title, artist, album);
-			}
+			await this.#maybeUpgradeHdArt(busName, seq, cacheDir, destPath, title, artist, album);
 			return;
 		}
 
@@ -1841,9 +1653,7 @@ class MprisMediaProvider implements MediaContract {
 				await evictArtCacheLru(cacheDir, ART_LRU_LIMIT);
 				if (!this.#started || this.#artRequestSeq.get(busName) !== seq) return;
 				this.#setPlayerArtPath(busName, seq, destPath);
-				if (this.#hdArtLookup && title && (await isLowResImage(destPath))) {
-					await this.#fetchOptInHdArt(busName, seq, cacheDir, title, artist, album);
-				}
+				await this.#maybeUpgradeHdArt(busName, seq, cacheDir, destPath, title, artist, album);
 			}
 		} catch {
 			// Remote cover unavailable; keep null gracefully
@@ -1897,6 +1707,46 @@ class MprisMediaProvider implements MediaContract {
 		}
 	}
 
+	#callPlayer(
+		busName: string,
+		method: string,
+		opts?: { iface?: string; sig?: string; args?: readonly unknown[] }
+	): Promise<void> {
+		return dbusCallUnpacked(
+			'session',
+			busName,
+			MPRIS_PATH,
+			opts?.iface ?? MPRIS_PLAYER_IFACE,
+			method,
+			opts?.sig,
+			opts?.args,
+			2500
+		);
+	}
+
+	#setPlayerProp(busName: string, prop: string, sig: string, value: unknown): Promise<void> {
+		return setDbusProperty(
+			{ bus: 'session', name: busName, path: MPRIS_PATH, iface: MPRIS_PLAYER_IFACE },
+			prop,
+			sig,
+			value
+		);
+	}
+
+	async #dispatchSimpleAction(
+		browserAction: 'toggle' | 'next' | 'prev',
+		mprisMethod: 'PlayPause' | 'Next' | 'Previous'
+	): Promise<void> {
+		const active = this.#pickActiveRecord();
+		if (!active) return;
+		if (active.source === 'browser' && active.tabId !== undefined) {
+			await this.#getBrowser()?.mediaControl(active.tabId, browserAction);
+			return;
+		}
+		if (!(active.busName in this.#playersMap)) return;
+		await this.#callPlayer(active.busName, mprisMethod);
+	}
+
 	async playPause(busName?: string): Promise<void> {
 		if (busName) {
 			const tabId = parseBrowserTabBusId(busName);
@@ -1905,67 +1755,18 @@ class MprisMediaProvider implements MediaContract {
 				return;
 			}
 			if (!(busName in this.#playersMap)) return;
-			await callDbusMethod({
-				bus: 'session',
-				name: busName,
-				path: MPRIS_PATH,
-				iface: MPRIS_PLAYER_IFACE,
-				method: 'PlayPause',
-				timeoutMs: 2500
-			});
+			await this.#callPlayer(busName, 'PlayPause');
 			return;
 		}
-		const active = this.#pickActiveRecord();
-		if (!active) return;
-		if (active.source === 'browser' && active.tabId !== undefined) {
-			await this.#getBrowser()?.mediaControl(active.tabId, 'toggle');
-			return;
-		}
-		if (!(active.busName in this.#playersMap)) return;
-		await callDbusMethod({
-			bus: 'session',
-			name: active.busName,
-			path: MPRIS_PATH,
-			iface: MPRIS_PLAYER_IFACE,
-			method: 'PlayPause',
-			timeoutMs: 2500
-		});
+		await this.#dispatchSimpleAction('toggle', 'PlayPause');
 	}
 
-	async next(): Promise<void> {
-		const active = this.#pickActiveRecord();
-		if (!active) return;
-		if (active.source === 'browser' && active.tabId !== undefined) {
-			await this.#getBrowser()?.mediaControl(active.tabId, 'next');
-			return;
-		}
-		if (!(active.busName in this.#playersMap)) return;
-		await callDbusMethod({
-			bus: 'session',
-			name: active.busName,
-			path: MPRIS_PATH,
-			iface: MPRIS_PLAYER_IFACE,
-			method: 'Next',
-			timeoutMs: 2500
-		});
+	next(): Promise<void> {
+		return this.#dispatchSimpleAction('next', 'Next');
 	}
 
-	async prev(): Promise<void> {
-		const active = this.#pickActiveRecord();
-		if (!active) return;
-		if (active.source === 'browser' && active.tabId !== undefined) {
-			await this.#getBrowser()?.mediaControl(active.tabId, 'prev');
-			return;
-		}
-		if (!(active.busName in this.#playersMap)) return;
-		await callDbusMethod({
-			bus: 'session',
-			name: active.busName,
-			path: MPRIS_PATH,
-			iface: MPRIS_PLAYER_IFACE,
-			method: 'Previous',
-			timeoutMs: 2500
-		});
+	prev(): Promise<void> {
+		return this.#dispatchSimpleAction('prev', 'Previous');
 	}
 
 	async seek(sec: number): Promise<void> {
@@ -2005,15 +1806,9 @@ class MprisMediaProvider implements MediaContract {
 
 		if (active.trackId && active.trackId.startsWith('/')) {
 			try {
-				await callDbusMethod({
-					bus: 'session',
-					name: active.busName,
-					path: MPRIS_PATH,
-					iface: MPRIS_PLAYER_IFACE,
-					method: 'SetPosition',
-					signature: '(ox)',
-					args: [active.trackId, targetUs],
-					timeoutMs: 2500
+				await this.#callPlayer(active.busName, 'SetPosition', {
+					sig: '(ox)',
+					args: [active.trackId, targetUs]
 				});
 				return;
 			} catch {
@@ -2023,16 +1818,7 @@ class MprisMediaProvider implements MediaContract {
 
 		const deltaUs = Math.round((clamped - current) * 1_000_000);
 		try {
-			await callDbusMethod({
-				bus: 'session',
-				name: active.busName,
-				path: MPRIS_PATH,
-				iface: MPRIS_PLAYER_IFACE,
-				method: 'Seek',
-				signature: '(x)',
-				args: [deltaUs],
-				timeoutMs: 2500
-			});
+			await this.#callPlayer(active.busName, 'Seek', { sig: '(x)', args: [deltaUs] });
 		} catch {
 			void this.#syncPositionForBus(active.busName, true);
 		}
@@ -2040,11 +1826,7 @@ class MprisMediaProvider implements MediaContract {
 
 	async selectPlayer(busName: string): Promise<void> {
 		this.#clearGraceHold();
-		if (!busName) {
-			this.#selectedBusName = null;
-		} else {
-			this.#selectedBusName = busName;
-		}
+		this.#selectedBusName = busName || null;
 		const active = this.#pickActiveRecord();
 		if (active) {
 			if (active.source === 'browser') {
@@ -2061,57 +1843,37 @@ class MprisMediaProvider implements MediaContract {
 	async setShuffle(enabled: boolean): Promise<void> {
 		const active = this.#pickActiveRecord();
 		if (!active || !active.canShuffle || !(active.busName in this.#playersMap)) return;
-		await setDbusProperty(
-			{ bus: 'session', name: active.busName, path: MPRIS_PATH, iface: MPRIS_PLAYER_IFACE },
-			'Shuffle',
-			'b',
-			enabled
-		);
+		await this.#setPlayerProp(active.busName, 'Shuffle', 'b', enabled);
 	}
 
 	async setLoopStatus(status: MediaLoopStatus): Promise<void> {
 		const active = this.#pickActiveRecord();
 		if (!active || !active.canLoop || !(active.busName in this.#playersMap)) return;
-		await setDbusProperty(
-			{ bus: 'session', name: active.busName, path: MPRIS_PATH, iface: MPRIS_PLAYER_IFACE },
-			'LoopStatus',
-			's',
-			status
-		);
+		await this.#setPlayerProp(active.busName, 'LoopStatus', 's', status);
 	}
 
 	async setRate(rate: number): Promise<void> {
 		const active = this.#pickActiveRecord();
 		if (!active || !Number.isFinite(rate) || rate <= 0) return;
-		const clamped = Math.max(active.minRate, Math.min(active.maxRate, rate));
+		const clamped = clamp(rate, active.minRate, active.maxRate);
 		if (active.source === 'browser' && active.tabId !== undefined) {
 			await this.#getBrowser()?.mediaControl(active.tabId, 'setRate', clamped);
 			return;
 		}
 		if (!(active.busName in this.#playersMap)) return;
-		await setDbusProperty(
-			{ bus: 'session', name: active.busName, path: MPRIS_PATH, iface: MPRIS_PLAYER_IFACE },
-			'Rate',
-			'd',
-			clamped
-		);
+		await this.#setPlayerProp(active.busName, 'Rate', 'd', clamped);
 	}
 
 	async setVolume(volume: number): Promise<void> {
 		const active = this.#pickActiveRecord();
 		if (!active || !Number.isFinite(volume)) return;
-		const clamped = Math.max(0, Math.min(1, volume));
+		const clamped = clamp(volume, 0, 1);
 		if (active.source === 'browser' && active.tabId !== undefined) {
 			await this.#getBrowser()?.mediaControl(active.tabId, 'setVolume', clamped);
 			return;
 		}
 		if (!(active.busName in this.#playersMap)) return;
-		await setDbusProperty(
-			{ bus: 'session', name: active.busName, path: MPRIS_PATH, iface: MPRIS_PLAYER_IFACE },
-			'Volume',
-			'd',
-			clamped
-		);
+		await this.#setPlayerProp(active.busName, 'Volume', 'd', clamped);
 	}
 
 	async raise(): Promise<void> {
@@ -2134,14 +1896,7 @@ class MprisMediaProvider implements MediaContract {
 			return;
 		}
 		if (!active.canRaise || !(active.busName in this.#playersMap)) return;
-		await callDbusMethod({
-			bus: 'session',
-			name: active.busName,
-			path: MPRIS_PATH,
-			iface: MPRIS_ROOT_IFACE,
-			method: 'Raise',
-			timeoutMs: 2500
-		});
+		await this.#callPlayer(active.busName, 'Raise', { iface: MPRIS_ROOT_IFACE });
 	}
 
 	async quit(): Promise<void> {
@@ -2159,14 +1914,7 @@ class MprisMediaProvider implements MediaContract {
 			this.#clearGraceHold();
 		}
 		if (!active.canQuit || !(active.busName in this.#playersMap)) return;
-		await callDbusMethod({
-			bus: 'session',
-			name: active.busName,
-			path: MPRIS_PATH,
-			iface: MPRIS_ROOT_IFACE,
-			method: 'Quit',
-			timeoutMs: 2500
-		});
+		await this.#callPlayer(active.busName, 'Quit', { iface: MPRIS_ROOT_IFACE });
 	}
 }
 

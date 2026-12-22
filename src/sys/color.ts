@@ -5,6 +5,9 @@
  * `#gtk/theme`, `host/theme-palette`, `host/theme-compiler`, and `host/css-loader`.
  */
 
+import { clamp } from './util.ts';
+export { clamp };
+
 export interface RgbColor {
 	r: number;
 	g: number;
@@ -26,10 +29,6 @@ export interface ExtractedPalette {
 	secondary: string;
 	tertiary: string;
 	primaryContainer: string;
-}
-
-export function clamp(v: number, lo: number, hi: number): number {
-	return Math.max(lo, Math.min(hi, v));
 }
 
 /** Parses `#rgb` or `#rrggbb` into `{ r, g, b }` in `[0..255]`. */

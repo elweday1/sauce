@@ -13,16 +13,16 @@
  */
 
 import {
-	callDbusMethod,
-	exportDbusService,
-	getAllDbusProperties,
+	createDbusService,
+	exportService,
+	hasBusService,
 	hasDbusBus,
 	packVariant,
-	setDbusProperty,
-	subscribeDbusSignal,
-	type DbusInterfaceSpec,
-	type ExportedDbusService
+	t,
+	type DbusExportHandle,
+	type ManagedObjectsMap
 } from '#sys/dbus';
+import { clamp, DisposerBag } from '#sys/util';
 import type {
 	BluetoothAdapterInfo,
 	BluetoothContract,
@@ -32,11 +32,6 @@ import type {
 } from './types.ts';
 import type { ModuleBehavior, ModuleContext } from '#host';
 import { classifyDevice } from '#ui';
-
-const DBUS_NAME = 'org.freedesktop.DBus';
-const DBUS_PATH = '/org/freedesktop/DBus';
-const OBJECT_MANAGER_IFACE = 'org.freedesktop.DBus.ObjectManager';
-const PROPS_IFACE = 'org.freedesktop.DBus.Properties';
 
 const BLUEZ_BUS = 'org.bluez';
 const BLUEZ_ROOT = '/org/bluez';
@@ -55,60 +50,22 @@ const UPOWER_DEVICE_IFACE = 'org.freedesktop.UPower.Device';
 const PAIRING_TIMEOUT_MS = 60_000;
 const DISCOVERY_AUTO_STOP_MS = 15_000;
 
-const BLUEZ_AGENT_SPEC: DbusInterfaceSpec = {
-	name: AGENT_IFACE,
-	methods: [
-		{ name: 'Release' },
-		{
-			name: 'RequestPinCode',
-			args: [
-				{ name: 'device', type: 'o', direction: 'in' },
-				{ name: 'pincode', type: 's', direction: 'out' }
-			]
-		},
-		{
-			name: 'DisplayPinCode',
-			args: [
-				{ name: 'device', type: 'o', direction: 'in' },
-				{ name: 'pincode', type: 's', direction: 'in' }
-			]
-		},
-		{
-			name: 'RequestPasskey',
-			args: [
-				{ name: 'device', type: 'o', direction: 'in' },
-				{ name: 'passkey', type: 'u', direction: 'out' }
-			]
-		},
-		{
-			name: 'DisplayPasskey',
-			args: [
-				{ name: 'device', type: 'o', direction: 'in' },
-				{ name: 'passkey', type: 'u', direction: 'in' },
-				{ name: 'entered', type: 'q', direction: 'in' }
-			]
-		},
-		{
-			name: 'RequestConfirmation',
-			args: [
-				{ name: 'device', type: 'o', direction: 'in' },
-				{ name: 'passkey', type: 'u', direction: 'in' }
-			]
-		},
-		{
-			name: 'RequestAuthorization',
-			args: [{ name: 'device', type: 'o', direction: 'in' }]
-		},
-		{
-			name: 'AuthorizeService',
-			args: [
-				{ name: 'device', type: 'o', direction: 'in' },
-				{ name: 'uuid', type: 's', direction: 'in' }
-			]
-		},
-		{ name: 'Cancel' }
-	]
-};
+const bluezSvc = createDbusService('system', BLUEZ_BUS);
+const upowerSvc = createDbusService('system', UPOWER_BUS);
+
+const BLUEZ_AGENT_SCHEMA = {
+	methods: {
+		Release: {},
+		RequestPinCode: { args: [t.objPath], returns: [t.str] },
+		DisplayPinCode: { args: [t.objPath, t.str] },
+		RequestPasskey: { args: [t.objPath], returns: [t.u32] },
+		DisplayPasskey: { args: [t.objPath, t.u32, t.u16] },
+		RequestConfirmation: { args: [t.objPath, t.u32] },
+		RequestAuthorization: { args: [t.objPath] },
+		AuthorizeService: { args: [t.objPath, t.str] },
+		Cancel: {}
+	}
+} as const;
 
 interface InternalAdapterRecord {
 	path: string;
@@ -150,46 +107,13 @@ function addressFromBluezPath(objPath: string): string {
 	return match ? match[1].replace(/_/g, ':').toUpperCase() : objPath;
 }
 
-async function hasBluezService(): Promise<boolean> {
-	if (!hasDbusBus('system')) return false;
-	try {
-		const owned = await callDbusMethod<boolean>({
-			bus: 'system',
-			name: DBUS_NAME,
-			path: DBUS_PATH,
-			iface: DBUS_NAME,
-			method: 'NameHasOwner',
-			signature: '(s)',
-			args: [BLUEZ_BUS],
-			timeoutMs: 1200
-		});
-		if (owned) return true;
-	} catch {
-		// fall through
-	}
-	try {
-		const activatable = await callDbusMethod<string[]>({
-			bus: 'system',
-			name: DBUS_NAME,
-			path: DBUS_PATH,
-			iface: DBUS_NAME,
-			method: 'ListActivatableNames',
-			timeoutMs: 1200
-		});
-		return Array.isArray(activatable) && activatable.includes(BLUEZ_BUS);
-	} catch {
-		return false;
-	}
-}
-
 export class BluezBluetoothProvider implements BluetoothContract {
 	readonly id = 'bluez';
 	readonly apiVersion = 1 as const;
 
 	#ctx: ModuleContext;
 	#started = false;
-	#signalUnsubs: Array<() => void> = [];
-	#timers = new Set<ReturnType<typeof setTimeout>>();
+	#disposers = new DisposerBag();
 	#discoveryTimer: ReturnType<typeof setTimeout> | null = null;
 	#upowerSyncTimer: ReturnType<typeof setTimeout> | null = null;
 	#deviceRebuildTimer: ReturnType<typeof setTimeout> | null = null;
@@ -198,7 +122,7 @@ export class BluezBluetoothProvider implements BluetoothContract {
 	#userSelectedAdapterPath: string | null = null;
 	#adapterPath: string | null = null;
 
-	#agentExport: ExportedDbusService | null = null;
+	#agentExport: DbusExportHandle<typeof BLUEZ_AGENT_SCHEMA> | null = null;
 	#agentRegistered = false;
 	#pairingSeq = 0;
 	#activeWaiter: ActivePairingWaiter | null = null;
@@ -253,13 +177,10 @@ export class BluezBluetoothProvider implements BluetoothContract {
 		return this.#pendingPairing;
 	}
 
-	#setManagedTimeout(fn: () => void, ms: number): ReturnType<typeof setTimeout> {
-		const handle = setTimeout(() => {
-			this.#timers.delete(handle);
+	#setManagedTimeout(fn: () => void, ms: number): void {
+		this.#disposers.timeout(ms, () => {
 			if (this.#started) fn();
-		}, ms);
-		this.#timers.add(handle);
-		return handle;
+		});
 	}
 
 	#rebuildAdapters(): void {
@@ -446,7 +367,7 @@ export class BluezBluetoothProvider implements BluetoothContract {
 			const pct = Number(ifaces[BATTERY_IFACE].Percentage);
 			const existing = this.#deviceMap.get(path);
 			if (existing && Number.isFinite(pct)) {
-				existing.batteryPercent = Math.max(0, Math.min(100, Math.round(pct)));
+				existing.batteryPercent = clamp(Math.round(pct), 0, 100);
 				dirty = true;
 			}
 		}
@@ -632,6 +553,26 @@ export class BluezBluetoothProvider implements BluetoothContract {
 	async #registerPairingAgent(): Promise<void> {
 		if (!hasDbusBus('system')) return;
 
+		const replyDecision = (
+			invocation: any,
+			decision: { accept: boolean; pin?: string },
+			rejectMsg: string,
+			getReturnValue?: (decision: { accept: boolean; pin?: string }) => any | undefined
+		) => {
+			try {
+				if (decision.accept) {
+					const val = getReturnValue ? getReturnValue(decision) : null;
+					if (val !== undefined) {
+						invocation.return_value(val);
+						return;
+					}
+				}
+				invocation.return_dbus_error('org.bluez.Error.Rejected', rejectMsg);
+			} catch {
+				// invocation already closed
+			}
+		};
+
 		const impl = {
 			Release: () => {
 				this.#agentRegistered = false;
@@ -673,146 +614,101 @@ export class BluezBluetoothProvider implements BluetoothContract {
 				this.#notifyPairingRequest(req);
 			},
 			RequestPinCodeAsync: ([devicePath]: [string], invocation: any) => {
-				void this.#awaitUserPairingDecision(String(devicePath), 'pin', {
-					message: `Enter pairing PIN for ${this.#deviceMetaForPath(String(devicePath)).name}`
-				}).then((decision) => {
-					try {
-						if (decision.accept && decision.pin) {
-							invocation.return_value(packVariant('(s)', [decision.pin]));
-						} else {
-							invocation.return_dbus_error('org.bluez.Error.Rejected', 'PIN pairing rejected');
-						}
-					} catch {
-						// invocation already closed
-					}
-				});
+				const path = String(devicePath);
+				void this.#awaitUserPairingDecision(path, 'pin', {
+					message: `Enter pairing PIN for ${this.#deviceMetaForPath(path).name}`
+				}).then((decision) =>
+					replyDecision(invocation, decision, 'PIN pairing rejected', (d) =>
+						d.pin ? packVariant('(s)', [d.pin]) : undefined
+					)
+				);
 			},
 			RequestPasskeyAsync: ([devicePath]: [string], invocation: any) => {
-				void this.#awaitUserPairingDecision(String(devicePath), 'request-passkey', {
-					message: `Enter 6-digit passkey for ${this.#deviceMetaForPath(String(devicePath)).name}`
-				}).then((decision) => {
-					try {
-						const rawDigits = decision.pin ? decision.pin.trim() : '';
+				const path = String(devicePath);
+				void this.#awaitUserPairingDecision(path, 'request-passkey', {
+					message: `Enter 6-digit passkey for ${this.#deviceMetaForPath(path).name}`
+				}).then((decision) =>
+					replyDecision(invocation, decision, 'Passkey pairing rejected', (d) => {
+						const rawDigits = d.pin ? d.pin.trim() : '';
 						const parsed = /^\d{1,6}$/.test(rawDigits) ? Number.parseInt(rawDigits, 10) : NaN;
-						if (decision.accept && Number.isFinite(parsed) && parsed >= 0 && parsed <= 999_999) {
-							invocation.return_value(packVariant('(u)', [parsed]));
-						} else {
-							invocation.return_dbus_error('org.bluez.Error.Rejected', 'Passkey pairing rejected');
-						}
-					} catch {
-						// ignore
-					}
-				});
+						return Number.isFinite(parsed) && parsed >= 0 && parsed <= 999_999
+							? packVariant('(u)', [parsed])
+							: undefined;
+					})
+				);
 			},
 			RequestConfirmationAsync: ([devicePath, passkey]: [string, number], invocation: any) => {
+				const path = String(devicePath);
 				const formatted = formatPasskey6(passkey);
-				const meta = this.#deviceMetaForPath(String(devicePath));
-				void this.#awaitUserPairingDecision(String(devicePath), 'confirm', {
+				const meta = this.#deviceMetaForPath(path);
+				void this.#awaitUserPairingDecision(path, 'confirm', {
 					passkey: formatted,
 					message: `Confirm passkey ${formatted} matches on ${meta.name}`
-				}).then((decision) => {
-					try {
-						if (decision.accept) {
-							invocation.return_value(null);
-						} else {
-							invocation.return_dbus_error('org.bluez.Error.Rejected', 'Passkey confirmation rejected');
-						}
-					} catch {
-						// ignore
-					}
-				});
+				}).then((decision) =>
+					replyDecision(invocation, decision, 'Passkey confirmation rejected')
+				);
 			},
 			RequestAuthorizationAsync: ([devicePath]: [string], invocation: any) => {
-				const meta = this.#deviceMetaForPath(String(devicePath));
-				void this.#awaitUserPairingDecision(String(devicePath), 'authorize', {
+				const path = String(devicePath);
+				const meta = this.#deviceMetaForPath(path);
+				void this.#awaitUserPairingDecision(path, 'authorize', {
 					message: `Allow pairing with ${meta.name}?`
-				}).then((decision) => {
-					try {
-						if (decision.accept) {
-							invocation.return_value(null);
-						} else {
-							invocation.return_dbus_error('org.bluez.Error.Rejected', 'Authorization rejected');
-						}
-					} catch {
-						// ignore
-					}
-				});
+				}).then((decision) => replyDecision(invocation, decision, 'Authorization rejected'));
 			},
 			AuthorizeServiceAsync: ([devicePath, uuid]: [string, string], invocation: any) => {
-				const meta = this.#deviceMetaForPath(String(devicePath));
-				void this.#awaitUserPairingDecision(String(devicePath), 'authorize', {
+				const path = String(devicePath);
+				const meta = this.#deviceMetaForPath(path);
+				void this.#awaitUserPairingDecision(path, 'authorize', {
 					message: `Allow ${meta.name} to access service ${uuid}?`
-				}).then((decision) => {
-					try {
-						if (decision.accept) {
-							invocation.return_value(null);
-						} else {
-							invocation.return_dbus_error('org.bluez.Error.Rejected', 'Service authorization rejected');
-						}
-					} catch {
-						// ignore
-					}
-				});
+				}).then((decision) =>
+					replyDecision(invocation, decision, 'Service authorization rejected')
+				);
 			}
 		};
 
 		try {
-			this.#agentExport = exportDbusService({
+			this.#agentExport = exportService({
 				bus: 'system',
 				path: AGENT_PATH,
-				interfaceSpec: BLUEZ_AGENT_SPEC,
+				iface: AGENT_IFACE,
+				schema: BLUEZ_AGENT_SCHEMA,
 				implementation: impl
 			});
 
-			await callDbusMethod({
-				bus: 'system',
-				name: BLUEZ_BUS,
-				path: BLUEZ_ROOT,
-				iface: AGENT_MANAGER_IFACE,
-				method: 'RegisterAgent',
-				signature: '(os)',
-				args: [AGENT_PATH, 'KeyboardDisplay'],
-				timeoutMs: 3000
-			});
-
+			await bluezSvc.call(BLUEZ_ROOT, AGENT_MANAGER_IFACE, 'RegisterAgent', '(os)', [AGENT_PATH, 'KeyboardDisplay'], 3000);
 			if (!this.#started) {
-				void callDbusMethod({
-					bus: 'system',
-					name: BLUEZ_BUS,
-					path: BLUEZ_ROOT,
-					iface: AGENT_MANAGER_IFACE,
-					method: 'UnregisterAgent',
-					signature: '(o)',
-					args: [AGENT_PATH],
-					timeoutMs: 1500
-				}).catch(() => {});
+				void bluezSvc.call(BLUEZ_ROOT, AGENT_MANAGER_IFACE, 'UnregisterAgent', '(o)', [AGENT_PATH], 1500).catch(() => {});
 				return;
 			}
 			this.#agentRegistered = true;
 
-			await callDbusMethod({
-				bus: 'system',
-				name: BLUEZ_BUS,
-				path: BLUEZ_ROOT,
-				iface: AGENT_MANAGER_IFACE,
-				method: 'RequestDefaultAgent',
-				signature: '(o)',
-				args: [AGENT_PATH],
-				timeoutMs: 2500
-			}).catch(() => {
+			await bluezSvc.call(BLUEZ_ROOT, AGENT_MANAGER_IFACE, 'RequestDefaultAgent', '(o)', [AGENT_PATH], 2500).catch(() => {
 				// Non-fatal if another agent currently holds default status
 			});
 		} catch {
 			// BlueZ AgentManager unavailable or policy denied
-			if (this.#agentExport) {
-				try {
-					this.#agentExport.unexport();
-				} catch {
-					// ignore
-				}
-				this.#agentExport = null;
+			try {
+				this.#agentExport?.dispose();
+			} catch {
+				// ignore
+			}
+			this.#agentExport = null;
+		}
+	}
+
+	#applyManagedSnapshot(managed: ManagedObjectsMap): void {
+		this.#adapterMap.clear();
+		this.#deviceMap.clear();
+		this.#adapterPath = null;
+		this.#available = false;
+
+		for (const [objPath, ifaces] of Object.entries(managed)) {
+			if (ifaces && typeof ifaces === 'object') {
+				this.#applyInterfaces(objPath, ifaces);
 			}
 		}
+		this.#rebuildAdapters();
+		this.#rebuildDevices();
 	}
 
 	async start(): Promise<void> {
@@ -821,52 +717,28 @@ export class BluezBluetoothProvider implements BluetoothContract {
 
 		if (!hasDbusBus('system')) return;
 
-		this.#signalUnsubs.push(
-			subscribeDbusSignal(
-				'system',
-				{
-					sender: BLUEZ_BUS,
-					interfaceName: OBJECT_MANAGER_IFACE,
-					member: 'InterfacesAdded',
-					objectPath: '/'
-				},
-				(unpacked) => {
+		this.#disposers.add(
+			bluezSvc.watchObjectManager('/', {
+				onInitial: (managed) => {
 					if (!this.#started) return;
-					if (!Array.isArray(unpacked) || unpacked.length < 2) return;
-					const [objPath, ifaces] = unpacked;
-					if (typeof objPath === 'string' && ifaces && typeof ifaces === 'object') {
-						if (this.#applyInterfaces(objPath, ifaces)) {
-							this.#rebuildDevices();
-						}
+					this.#applyManagedSnapshot(managed);
+					void this.#syncUpowerBatteries();
+				},
+				onInterfacesAdded: (objPath, ifaces) => {
+					if (!this.#started) return;
+					if (this.#applyInterfaces(objPath, ifaces)) {
+						this.#rebuildDevices();
 					}
-				}
-			)
-		);
-
-		this.#signalUnsubs.push(
-			subscribeDbusSignal(
-				'system',
-				{
-					sender: BLUEZ_BUS,
-					interfaceName: OBJECT_MANAGER_IFACE,
-					member: 'InterfacesRemoved',
-					objectPath: '/'
 				},
-				(unpacked) => {
+				onInterfacesRemoved: (objPath, removed) => {
 					if (!this.#started) return;
-					if (!Array.isArray(unpacked) || unpacked.length < 2) return;
-					const [objPath, removed] = unpacked;
-					if (typeof objPath !== 'string' || !Array.isArray(removed)) return;
-
 					let dirty = false;
-					if (removed.includes(ADAPTER_IFACE)) {
-						if (this.#adapterMap.delete(objPath)) {
-							if (this.#userSelectedAdapterPath === objPath) {
-								this.#userSelectedAdapterPath = null;
-							}
-							this.#rebuildAdapters();
-							dirty = true;
+					if (removed.includes(ADAPTER_IFACE) && this.#adapterMap.delete(objPath)) {
+						if (this.#userSelectedAdapterPath === objPath) {
+							this.#userSelectedAdapterPath = null;
 						}
+						this.#rebuildAdapters();
+						dirty = true;
 					}
 					if (removed.includes(DEVICE_IFACE)) {
 						if (this.#deviceMap.delete(objPath)) dirty = true;
@@ -879,15 +751,13 @@ export class BluezBluetoothProvider implements BluetoothContract {
 					}
 					if (dirty) this.#rebuildDevices();
 				}
-			)
+			})
 		);
 
-		const onBluezPropertiesChanged = (unpacked: unknown, meta: { path: string }) => {
+		const onBluezPropertiesChanged = (changed: Record<string, any>, meta: { path: string; ifaceName: string }) => {
 			if (!this.#started) return;
 			const objPath = meta.path;
-			if (!Array.isArray(unpacked) || unpacked.length < 2) return;
-			const [ifaceName, changed] = unpacked;
-			if (!ifaceName || !changed || typeof changed !== 'object') return;
+			const ifaceName = meta.ifaceName;
 			const wasConnected = this.#deviceMap.get(objPath)?.connected ?? false;
 			if (this.#applyInterfaces(objPath, { [ifaceName]: changed })) {
 				const changedKeys = Object.keys(changed);
@@ -933,49 +803,25 @@ export class BluezBluetoothProvider implements BluetoothContract {
 		};
 
 		for (const bluezIface of [ADAPTER_IFACE, DEVICE_IFACE, BATTERY_IFACE]) {
-			this.#signalUnsubs.push(
-				subscribeDbusSignal(
-					'system',
-					{
-						sender: BLUEZ_BUS,
-						interfaceName: PROPS_IFACE,
-						member: 'PropertiesChanged',
-						arg0: bluezIface
-					},
-					onBluezPropertiesChanged
-				)
-			);
+			this.#disposers.add(bluezSvc.watchProps(bluezIface, onBluezPropertiesChanged));
 		}
 
 		// Watch UPower peripheral battery updates (ignoring host battery/AC adapter noise before variant unpack)
-		this.#signalUnsubs.push(
-			subscribeDbusSignal(
-				'system',
+		this.#disposers.add(
+			upowerSvc.watchProps(
+				UPOWER_DEVICE_IFACE,
+				() => {
+					if (this.#started) this.#scheduleUpowerSync(1200);
+				},
 				{
-					sender: UPOWER_BUS,
-					interfaceName: PROPS_IFACE,
-					member: 'PropertiesChanged',
-					arg0: UPOWER_DEVICE_IFACE,
 					match: (meta) =>
 						!meta.path.startsWith('/org/freedesktop/UPower/devices/battery_BAT') &&
 						!meta.path.startsWith('/org/freedesktop/UPower/devices/line_power_')
-				},
-				(_unpacked, meta) => {
-					if (!this.#started) return;
-					const objPath = meta.path;
-					if (
-						typeof objPath === 'string' &&
-						(objPath.startsWith('/org/freedesktop/UPower/devices/battery_BAT') ||
-							objPath.startsWith('/org/freedesktop/UPower/devices/line_power_'))
-					) {
-						return;
-					}
-					this.#scheduleUpowerSync(1200);
 				}
 			)
 		);
 
-		void Promise.all([this.#refresh(), this.#registerPairingAgent()]);
+		void this.#registerPairingAgent();
 	}
 
 	#scheduleUpowerSync(delayMs = 1200): void {
@@ -991,81 +837,34 @@ export class BluezBluetoothProvider implements BluetoothContract {
 		if (!this.#started) return;
 		this.#started = false;
 
-		if (this.#discoveryTimer !== null) {
-			clearTimeout(this.#discoveryTimer);
-			this.#discoveryTimer = null;
+		for (const tmr of [this.#discoveryTimer, this.#upowerSyncTimer, this.#deviceRebuildTimer]) {
+			if (tmr !== null) clearTimeout(tmr);
 		}
-		if (this.#upowerSyncTimer !== null) {
-			clearTimeout(this.#upowerSyncTimer);
-			this.#upowerSyncTimer = null;
-		}
-		if (this.#deviceRebuildTimer !== null) {
-			clearTimeout(this.#deviceRebuildTimer);
-			this.#deviceRebuildTimer = null;
-		}
-		for (const handle of this.#timers) {
-			clearTimeout(handle);
-		}
-		this.#timers.clear();
+		this.#discoveryTimer = null;
+		this.#upowerSyncTimer = null;
+		this.#deviceRebuildTimer = null;
 
 		this.#clearPendingPairing('stopped');
 
 		if (this.#agentRegistered) {
 			this.#agentRegistered = false;
-			void callDbusMethod({
-				bus: 'system',
-				name: BLUEZ_BUS,
-				path: BLUEZ_ROOT,
-				iface: AGENT_MANAGER_IFACE,
-				method: 'UnregisterAgent',
-				signature: '(o)',
-				args: [AGENT_PATH],
-				timeoutMs: 1500
-			}).catch(() => {});
+			void bluezSvc.call(BLUEZ_ROOT, AGENT_MANAGER_IFACE, 'UnregisterAgent', '(o)', [AGENT_PATH], 1500).catch(() => {});
 		}
 
-		if (this.#agentExport) {
-			try {
-				this.#agentExport.unexport();
-			} catch {
-				// ignore
-			}
-			this.#agentExport = null;
+		try {
+			this.#agentExport?.dispose();
+		} catch {
+			// ignore
 		}
-
-		for (const unsub of this.#signalUnsubs.splice(0)) {
-			try {
-				unsub();
-			} catch {
-				// ignore
-			}
-		}
+		this.#agentExport = null;
+		this.#disposers.dispose();
 	}
 
 	async #refresh(): Promise<void> {
 		try {
-			const managed = await callDbusMethod<Record<string, Record<string, Record<string, any>>>>({
-				bus: 'system',
-				name: BLUEZ_BUS,
-				path: '/',
-				iface: OBJECT_MANAGER_IFACE,
-				method: 'GetManagedObjects',
-				timeoutMs: 3000
-			});
-			if (!this.#started || !managed || typeof managed !== 'object') return;
-
-			this.#adapterMap.clear();
-			this.#deviceMap.clear();
-			this.#adapterPath = null;
-			this.#available = false;
-
-			for (const [objPath, ifaces] of Object.entries(managed)) {
-				if (ifaces && typeof ifaces === 'object') {
-					this.#applyInterfaces(objPath, ifaces);
-				}
-			}
-			this.#rebuildAdapters();
-			this.#rebuildDevices();
+			const managed = await bluezSvc.getManagedObjects('/', 3000);
+			if (!this.#started) return;
+			this.#applyManagedSnapshot(managed);
 			await this.#syncUpowerBatteries();
 		} catch {
 			// BlueZ daemon unavailable
@@ -1082,25 +881,13 @@ export class BluezBluetoothProvider implements BluetoothContract {
 		}
 		if (!hasConnected) return;
 		try {
-			const paths = await callDbusMethod<string[]>({
-				bus: 'system',
-				name: UPOWER_BUS,
-				path: UPOWER_PATH,
-				iface: UPOWER_IFACE,
-				method: 'EnumerateDevices',
-				timeoutMs: 2000
-			});
+			const paths = await upowerSvc.call<string[]>(UPOWER_PATH, UPOWER_IFACE, 'EnumerateDevices', undefined, undefined, 2000);
 			if (!this.#started || !Array.isArray(paths) || paths.length === 0) return;
 
 			const infos = await Promise.all(
 				paths.map(async (p) => {
 					try {
-						const props = await getAllDbusProperties({
-							bus: 'system',
-							name: UPOWER_BUS,
-							path: p,
-							iface: UPOWER_DEVICE_IFACE
-						});
+						const props = await upowerSvc.getProps(p, UPOWER_DEVICE_IFACE);
 						return {
 							nativePath: String(props.NativePath ?? ''),
 							serial: String(props.Serial ?? '').toUpperCase(),
@@ -1117,7 +904,7 @@ export class BluezBluetoothProvider implements BluetoothContract {
 			let dirty = false;
 			for (const info of infos) {
 				if (!info || !info.isPresent || !Number.isFinite(info.percentage) || info.percentage < 0) continue;
-				const pct = Math.max(0, Math.min(100, Math.round(info.percentage)));
+				const pct = clamp(Math.round(info.percentage), 0, 100);
 				for (const rec of this.#deviceMap.values()) {
 					if (!rec.connected) continue;
 					const normPathMac = rec.address.replace(/:/g, '_');
@@ -1162,12 +949,7 @@ export class BluezBluetoothProvider implements BluetoothContract {
 		const prev = this.#powered;
 		this.#powered = powered;
 		try {
-			await setDbusProperty(
-				{ bus: 'system', name: BLUEZ_BUS, path: adapter, iface: ADAPTER_IFACE },
-				'Powered',
-				'b',
-				powered
-			);
+			await bluezSvc.setProp(adapter, ADAPTER_IFACE, 'Powered', 'b', powered);
 		} catch (err) {
 			this.#powered = prev;
 			throw err;
@@ -1181,12 +963,7 @@ export class BluezBluetoothProvider implements BluetoothContract {
 		const prev = this.#discoverable;
 		this.#discoverable = discoverable;
 		try {
-			await setDbusProperty(
-				{ bus: 'system', name: BLUEZ_BUS, path: adapter, iface: ADAPTER_IFACE },
-				'Discoverable',
-				'b',
-				discoverable
-			);
+			await bluezSvc.setProp(adapter, ADAPTER_IFACE, 'Discoverable', 'b', discoverable);
 		} catch (err) {
 			this.#discoverable = prev;
 			throw err;
@@ -1206,14 +983,7 @@ export class BluezBluetoothProvider implements BluetoothContract {
 		}
 		this.#discovering = true;
 		try {
-			await callDbusMethod({
-				bus: 'system',
-				name: BLUEZ_BUS,
-				path: adapter,
-				iface: ADAPTER_IFACE,
-				method: 'StartDiscovery',
-				timeoutMs: 3000
-			});
+			await bluezSvc.call(adapter, ADAPTER_IFACE, 'StartDiscovery', undefined, undefined, 3000);
 		} catch (err) {
 			const msg = err instanceof Error ? err.message : String(err);
 			if (!/InProgress|Already/i.test(msg)) {
@@ -1237,14 +1007,7 @@ export class BluezBluetoothProvider implements BluetoothContract {
 		const adapter = this.#adapterPath;
 		if (!adapter) return;
 		try {
-			await callDbusMethod({
-				bus: 'system',
-				name: BLUEZ_BUS,
-				path: adapter,
-				iface: ADAPTER_IFACE,
-				method: 'StopDiscovery',
-				timeoutMs: 2000
-			});
+			await bluezSvc.call(adapter, ADAPTER_IFACE, 'StopDiscovery', undefined, undefined, 2000);
 		} catch {
 			// Ignore NotDiscovering
 		}
@@ -1253,103 +1016,56 @@ export class BluezBluetoothProvider implements BluetoothContract {
 	async connect(address: string): Promise<void> {
 		const dev = this.#findDevice(address);
 		if (!dev) throw new Error(`Bluetooth device not found: ${address}`);
-		await callDbusMethod({
-			bus: 'system',
-			name: BLUEZ_BUS,
-			path: dev.path,
-			iface: DEVICE_IFACE,
-			method: 'Connect',
-			timeoutMs: 15000
-		});
+		await bluezSvc.call(dev.path, DEVICE_IFACE, 'Connect', undefined, undefined, 15_000);
 		this.#setManagedTimeout(() => void this.#syncUpowerBatteries(), 1200);
 	}
 
 	async disconnect(address: string): Promise<void> {
 		const dev = this.#findDevice(address);
 		if (!dev) return;
-		await callDbusMethod({
-			bus: 'system',
-			name: BLUEZ_BUS,
-			path: dev.path,
-			iface: DEVICE_IFACE,
-			method: 'Disconnect',
-			timeoutMs: 8000
-		});
+		await bluezSvc.call(dev.path, DEVICE_IFACE, 'Disconnect', undefined, undefined, 8000);
 	}
 
 	async pair(address: string): Promise<void> {
 		const dev = this.#findDevice(address);
 		if (!dev) throw new Error(`Bluetooth device not found: ${address}`);
-		await callDbusMethod({
-			bus: 'system',
-			name: BLUEZ_BUS,
-			path: dev.path,
-			iface: DEVICE_IFACE,
-			method: 'Pair',
-			timeoutMs: PAIRING_TIMEOUT_MS + 5000
-		});
-		await setDbusProperty(
-			{ bus: 'system', name: BLUEZ_BUS, path: dev.path, iface: DEVICE_IFACE },
-			'Trusted',
-			'b',
-			true
-		).catch(() => {});
+		await bluezSvc.call(dev.path, DEVICE_IFACE, 'Pair', undefined, undefined, PAIRING_TIMEOUT_MS + 5000);
+		await bluezSvc.setProp(dev.path, DEVICE_IFACE, 'Trusted', 'b', true).catch(() => {});
 	}
 
 	async remove(address: string): Promise<void> {
 		const dev = this.#findDevice(address);
 		const adapter = dev?.adapterPath || this.#adapterPath;
 		if (!dev || !adapter) return;
-		await callDbusMethod({
-			bus: 'system',
-			name: BLUEZ_BUS,
-			path: adapter,
-			iface: ADAPTER_IFACE,
-			method: 'RemoveDevice',
-			signature: '(o)',
-			args: [dev.path],
-			timeoutMs: 4000
-		});
+		await bluezSvc.call(adapter, ADAPTER_IFACE, 'RemoveDevice', '(o)', [dev.path], 4000);
 	}
 
-	async setTrusted(address: string, trusted: boolean): Promise<void> {
+	async #setDeviceBoolProp(
+		address: string,
+		prop: 'Trusted' | 'Blocked',
+		field: 'trusted' | 'blocked',
+		value: boolean
+	): Promise<void> {
 		const dev = this.#findDevice(address);
 		if (!dev) throw new Error(`Bluetooth device not found: ${address}`);
-		const prev = dev.trusted;
-		dev.trusted = trusted;
+		const prev = dev[field];
+		dev[field] = value;
 		this.#rebuildDevices();
 		try {
-			await setDbusProperty(
-				{ bus: 'system', name: BLUEZ_BUS, path: dev.path, iface: DEVICE_IFACE },
-				'Trusted',
-				'b',
-				trusted
-			);
+			await bluezSvc.setProp(dev.path, DEVICE_IFACE, prop, 'b', value);
 		} catch (err) {
-			dev.trusted = prev;
+			dev[field] = prev;
 			this.#rebuildDevices();
 			throw err;
 		}
 	}
 
-	async setBlocked(address: string, blocked: boolean): Promise<void> {
-		const dev = this.#findDevice(address);
-		if (!dev) throw new Error(`Bluetooth device not found: ${address}`);
-		const prev = dev.blocked;
-		dev.blocked = blocked;
-		this.#rebuildDevices();
-		try {
-			await setDbusProperty(
-				{ bus: 'system', name: BLUEZ_BUS, path: dev.path, iface: DEVICE_IFACE },
-				'Blocked',
-				'b',
-				blocked
-			);
-		} catch (err) {
-			dev.blocked = prev;
-			this.#rebuildDevices();
-			throw err;
-		}
+	setTrusted(address: string, trusted: boolean): Promise<void> {
+		return this.#setDeviceBoolProp(address, 'Trusted', 'trusted', trusted);
+	}
+
+	setBlocked(address: string, blocked: boolean): Promise<void> {
+		return this.#setDeviceBoolProp(address, 'Blocked', 'blocked', blocked);
 	}
 
 	async respondToPairing(accept: boolean, pin?: string): Promise<void> {
@@ -1365,7 +1081,7 @@ export class BluezBluetoothProvider implements BluetoothContract {
 }
 
 export const bluezModule: ModuleBehavior = {
-	probe: () => hasBluezService(),
+	probe: () => hasBusService('system', BLUEZ_BUS),
 	async start(ctx: ModuleContext) {
 		const instance = new BluezBluetoothProvider(ctx);
 		ctx.provide<BluetoothContract>('bluetooth', instance);

@@ -15,18 +15,19 @@
 import { untrack } from 'svelte';
 import type { InputModeContract, SessionContract } from './deps.types.ts';
 import {
-	callDbusMethod,
-	exportDbusService,
-	getDbusProperty,
+	asNumber,
+	asString,
+	createDbusService,
+	exportService,
+	extractDict,
 	packVariant,
-	unpackVariant,
-	watchDbusName,
-	type DbusInterfaceSpec,
-	type ExportedDbusService
+	t,
+	type DbusExportHandle
 } from '#sys/dbus';
 import { env } from '#sys/desktop';
 import { readLink, readText } from '#sys/fs';
 import { spawn, which, type ChildProcess } from '#sys/process';
+import { parsePasswdEntries, type PasswdEntry } from '#sys/util';
 import { isExecutableSync } from '#host/env';
 import type { EventHandle, ModuleContext } from '#host';
 
@@ -36,26 +37,17 @@ const POLKIT_AUTH_PATH = '/org/freedesktop/PolicyKit1/Authority';
 const POLKIT_AUTH_IFACE = 'org.freedesktop.PolicyKit1.Authority';
 const HELPER_TIMEOUT_MS = 30_000;
 
-const AGENT_IFACE_SPEC: DbusInterfaceSpec = {
-	name: 'org.freedesktop.PolicyKit1.AuthenticationAgent',
-	methods: [
-		{
-			name: 'BeginAuthentication',
-			args: [
-				{ name: 'action_id', type: 's', direction: 'in' },
-				{ name: 'message', type: 's', direction: 'in' },
-				{ name: 'icon_name', type: 's', direction: 'in' },
-				{ name: 'details', type: 'a{ss}', direction: 'in' },
-				{ name: 'cookie', type: 's', direction: 'in' },
-				{ name: 'identities', type: 'a(sa{sv})', direction: 'in' }
-			]
+const polkitSvc = createDbusService('system', POLKIT_BUS_NAME);
+const logindSvc = createDbusService('system', 'org.freedesktop.login1');
+
+const AGENT_SCHEMA = {
+	methods: {
+		BeginAuthentication: {
+			args: [t.str, t.str, t.str, t.dict(t.str), t.str, t.array(t.struct(t.str, t.dict(t.variant)))]
 		},
-		{
-			name: 'CancelAuthentication',
-			args: [{ name: 'cookie', type: 's', direction: 'in' }]
-		}
-	]
-};
+		CancelAuthentication: { args: [t.str] }
+	}
+} as const;
 
 export interface PolkitIdentity {
 	readonly uid: number;
@@ -101,13 +93,6 @@ async function readTextSafe(filePath: string): Promise<string | null> {
 	}
 }
 
-interface PasswdEntry {
-	uid: number;
-	gid: number;
-	username: string;
-	displayName: string;
-}
-
 interface PasswdCacheData {
 	loadedAtMs: number;
 	byUid: Map<number, PasswdEntry>;
@@ -138,24 +123,9 @@ async function loadPasswdCache(forceRefresh = false): Promise<PasswdCacheData> {
 	const byUid = new Map<number, PasswdEntry>();
 	const byName = new Map<string, PasswdEntry>();
 	const byPrimaryGid = new Map<number, PasswdEntry[]>();
-	const raw = (await readTextSafe('/etc/passwd')) ?? '';
-	for (const line of raw.split('\n')) {
-		const parts = line.split(':');
-		if (parts.length < 5) continue;
-		const uid = Number(parts[2]);
-		const gid = Number(parts[3]);
-		if (!Number.isFinite(uid)) continue;
-		const username = parts[0].trim();
-		if (!username) continue;
-		const displayName = (parts[4].split(',')[0] ?? '').trim() || username;
-		const entry: PasswdEntry = {
-			uid,
-			gid: Number.isFinite(gid) ? gid : -1,
-			username,
-			displayName
-		};
-		byUid.set(uid, entry);
-		byName.set(username, entry);
+	for (const entry of parsePasswdEntries((await readTextSafe('/etc/passwd')) ?? '')) {
+		byUid.set(entry.uid, entry);
+		byName.set(entry.username, entry);
 		if (entry.gid >= 0) {
 			const list = byPrimaryGid.get(entry.gid);
 			if (list) list.push(entry);
@@ -217,13 +187,10 @@ async function resolveIdentities(rawIdentities: unknown[]): Promise<PolkitIdenti
 		for (const ident of rawIdentities) {
 			if (!Array.isArray(ident) || ident.length < 2) continue;
 			const [kind, rawDetails] = ident;
-			const unpackedDetails = unpackVariant(rawDetails);
-			if (!unpackedDetails || typeof unpackedDetails !== 'object' || Array.isArray(unpackedDetails)) continue;
-			const detailsObj = unpackedDetails as Record<string, unknown>;
+			const detailsObj = extractDict(rawDetails);
 
 			if (kind === 'unix-user') {
-				const uidVal = unpackVariant(detailsObj.uid);
-				const uid = Number(uidVal);
+				const uid = asNumber(detailsObj.uid, NaN);
 				if (!Number.isFinite(uid) || seenUids.has(uid)) continue;
 				let found = passwd.byUid.get(uid);
 				if (!found && !refreshedPasswd) {
@@ -244,8 +211,7 @@ async function resolveIdentities(rawIdentities: unknown[]): Promise<PolkitIdenti
 					});
 				}
 			} else if (kind === 'unix-group') {
-				const gidVal = unpackVariant(detailsObj.gid);
-				const gid = Number(gidVal);
+				const gid = asNumber(detailsObj.gid, NaN);
 				if (!Number.isFinite(gid)) continue;
 				if (!groups) groups = await loadGroupCache();
 				let grp = groups.byGid.get(gid);
@@ -326,38 +292,22 @@ function parsePolkitDetails(rawDetails: unknown): {
 	callerPid: number | null;
 	details: PolkitDetailEntry[];
 } {
-	const unpacked = unpackVariant(rawDetails);
-	const dict =
-		unpacked && typeof unpacked === 'object' && !Array.isArray(unpacked)
-			? (unpacked as Record<string, unknown>)
-			: {};
-
+	const dict = extractDict(rawDetails);
 	let commandDisplay = '';
-	const preferredCmdKeys = [
-		'command_line',
-		'polkit.command_line',
-		'program',
-		'polkit.program',
-		'unit',
-		'target'
-	];
-	for (const k of preferredCmdKeys) {
-		const v = unpackVariant(dict[k]);
-		if (typeof v === 'string' && v.trim()) {
-			commandDisplay = v.trim();
+	for (const k of ['command_line', 'polkit.command_line', 'program', 'polkit.program', 'unit', 'target']) {
+		const v = asString(dict[k]).trim();
+		if (v) {
+			commandDisplay = v;
 			break;
 		}
 	}
 
 	let callerPid: number | null = null;
 	for (const k of ['polkit.caller-pid', 'polkit.subject-pid', 'caller-pid', 'subject-pid']) {
-		const rawPid = unpackVariant(dict[k]);
-		if (rawPid !== undefined && rawPid !== null) {
-			const parsed = Number(String(rawPid).trim());
-			if (Number.isInteger(parsed) && parsed > 0) {
-				callerPid = parsed;
-				break;
-			}
+		const parsed = Number(asString(dict[k]).trim());
+		if (Number.isInteger(parsed) && parsed > 0) {
+			callerPid = parsed;
+			break;
 		}
 	}
 
@@ -377,7 +327,7 @@ function parsePolkitDetails(rawDetails: unknown): {
 	const details: PolkitDetailEntry[] = [];
 	for (const [k, rawV] of Object.entries(dict)) {
 		if (k === 'polkit.message' || k === 'polkit.gettext_domain') continue;
-		const v = String(unpackVariant(rawV) ?? '').trim();
+		const v = asString(rawV).trim();
 		if (!v) continue;
 		details.push({
 			key: k,
@@ -487,7 +437,7 @@ class PolkitAgentController {
 		priority: 'medium'
 	});
 
-	#exportedObj: ExportedDbusService | null = null;
+	#exportedObj: DbusExportHandle<typeof AGENT_SCHEMA> | null = null;
 	#unwatchPolkit: (() => void) | null = null;
 	#activeInvocation: any = null;
 	#pendingCookie = '';
@@ -552,18 +502,24 @@ class PolkitAgentController {
 		h.proc.kill('SIGKILL');
 	}
 
-	#clearPrompt(): void {
-		this.#disposeHelper();
-		this.prompt = null;
-		this.#activeInvocation = null;
-		this.#pendingCookie = '';
-		this.selectedIdentityIdx = 0;
-		this.detailsExpanded = false;
+	#resetAuthFields(resetSelection = false): void {
+		if (resetSelection) {
+			this.selectedIdentityIdx = 0;
+			this.detailsExpanded = false;
+		}
 		this.authenticating = false;
 		this.echoMode = 'off';
 		this.pamPromptLabel = 'Password';
 		this.infoMessage = '';
 		this.errorMessage = '';
+	}
+
+	#clearPrompt(): void {
+		this.#disposeHelper();
+		this.prompt = null;
+		this.#activeInvocation = null;
+		this.#pendingCookie = '';
+		this.#resetAuthFields(true);
 	}
 
 	#completeInvocationSuccess(): void {
@@ -601,11 +557,7 @@ class PolkitAgentController {
 		if (idx === this.selectedIdentityIdx) return;
 		this.#disposeHelper();
 		this.selectedIdentityIdx = idx;
-		this.authenticating = false;
-		this.echoMode = 'off';
-		this.pamPromptLabel = 'Password';
-		this.infoMessage = '';
-		this.errorMessage = '';
+		this.#resetAuthFields();
 		const chosen = this.prompt.identities[idx];
 		this.#announce(`Switched administrator identity to ${chosen.displayName}`, 'medium');
 	}
@@ -857,6 +809,19 @@ class PolkitAgentController {
 		return { done: true, ok: false };
 	}
 
+	#unregisterAgent(sid: string): void {
+		void polkitSvc
+			.call(
+				POLKIT_AUTH_PATH,
+				POLKIT_AUTH_IFACE,
+				'UnregisterAuthenticationAgent',
+				'((sa{sv})s)',
+				[['unix-session', { 'session-id': packVariant('s', sid) }], AGENT_OBJECT_PATH],
+				1200
+			)
+			.catch(() => {});
+	}
+
 	async #resolveSessionIdAsync(): Promise<string | null> {
 		const fromContract = this.getSession()?.sessionId?.trim();
 		if (fromContract) return fromContract;
@@ -864,51 +829,27 @@ class PolkitAgentController {
 		const fromEnv = String(env.get('XDG_SESSION_ID') ?? '').trim();
 		if (fromEnv) return fromEnv;
 
-		// Async logind lookup: GetSessionByPID(0) -> Session.Id
-		try {
-			const sessionObjPath = await callDbusMethod<string>({
-				bus: 'system',
-				name: 'org.freedesktop.login1',
-				path: '/org/freedesktop/login1',
-				iface: 'org.freedesktop.login1.Manager',
-				method: 'GetSessionByPID',
-				signature: '(u)',
-				args: [0],
-				timeoutMs: 3000
-			});
-			if (typeof sessionObjPath === 'string' && sessionObjPath.startsWith('/')) {
-				const sid = await getDbusProperty<string>({
-					bus: 'system',
-					name: 'org.freedesktop.login1',
-					path: sessionObjPath,
-					iface: 'org.freedesktop.login1.Session'
-				}, 'Id');
-				if (typeof sid === 'string' && sid.trim()) return sid.trim();
-			}
-		} catch {
-			// Try GetSession("auto")
+		// Async logind lookup: GetSessionByPID(0) then fallback GetSession("auto") -> Session.Id
+		const attempts: Array<readonly [string, string, readonly unknown[]]> = [
+			['GetSessionByPID', '(u)', [0]],
+			['GetSession', '(s)', ['auto']]
+		];
+		for (const [method, sig, args] of attempts) {
 			try {
-				const sessionObjPath = await callDbusMethod<string>({
-					bus: 'system',
-					name: 'org.freedesktop.login1',
-					path: '/org/freedesktop/login1',
-					iface: 'org.freedesktop.login1.Manager',
-					method: 'GetSession',
-					signature: '(s)',
-					args: ['auto'],
-					timeoutMs: 3000
-				});
+				const sessionObjPath = await logindSvc.call<string>(
+					'/org/freedesktop/login1',
+					'org.freedesktop.login1.Manager',
+					method,
+					sig,
+					args,
+					3000
+				);
 				if (typeof sessionObjPath === 'string' && sessionObjPath.startsWith('/')) {
-					const sid = await getDbusProperty<string>({
-						bus: 'system',
-						name: 'org.freedesktop.login1',
-						path: sessionObjPath,
-						iface: 'org.freedesktop.login1.Session'
-					}, 'Id');
+					const sid = await logindSvc.getProp<string>(sessionObjPath, 'org.freedesktop.login1.Session', 'Id');
 					if (typeof sid === 'string' && sid.trim()) return sid.trim();
 				}
 			} catch {
-				// session not yet ready at early boot
+				// try next fallback or early boot retry
 			}
 		}
 		return null;
@@ -943,34 +884,16 @@ class PolkitAgentController {
 			const locale = String(env.get('LANG') || 'en_US.UTF-8');
 
 			try {
-				await callDbusMethod({
-					bus: 'system',
-					name: POLKIT_BUS_NAME,
-					path: POLKIT_AUTH_PATH,
-					iface: POLKIT_AUTH_IFACE,
-					method: 'RegisterAuthenticationAgent',
-					signature: '((sa{sv})ss)',
-					args: [
-						['unix-session', { 'session-id': packVariant('s', sid) }],
-						locale,
-						AGENT_OBJECT_PATH
-					],
-					timeoutMs: 4000
-				});
+				await polkitSvc.call(
+					POLKIT_AUTH_PATH,
+					POLKIT_AUTH_IFACE,
+					'RegisterAuthenticationAgent',
+					'((sa{sv})ss)',
+					[['unix-session', { 'session-id': packVariant('s', sid) }], locale, AGENT_OBJECT_PATH],
+					4000
+				);
 				if (!this.#started) {
-					void callDbusMethod({
-						bus: 'system',
-						name: POLKIT_BUS_NAME,
-						path: POLKIT_AUTH_PATH,
-						iface: POLKIT_AUTH_IFACE,
-						method: 'UnregisterAuthenticationAgent',
-						signature: '((sa{sv})s)',
-						args: [
-							['unix-session', { 'session-id': packVariant('s', sid) }],
-							AGENT_OBJECT_PATH
-						],
-						timeoutMs: 1200
-					}).catch(() => {});
+					this.#unregisterAgent(sid);
 					return;
 				}
 				this.#sessionRetryAttempt = 0;
@@ -1135,13 +1058,7 @@ class PolkitAgentController {
 				const cookieStr = String(cookie || '');
 				self.#activeInvocation = invocation;
 				self.#pendingCookie = cookieStr;
-				self.detailsExpanded = false;
-				self.errorMessage = '';
-				self.infoMessage = '';
-				self.authenticating = false;
-				self.echoMode = 'off';
-				self.pamPromptLabel = 'Password';
-				self.selectedIdentityIdx = 0;
+				self.#resetAuthFields(true);
 
 				const parsedDetails = parsePolkitDetails(details);
 
@@ -1184,37 +1101,34 @@ class PolkitAgentController {
 		};
 
 		try {
-			this.#exportedObj = exportDbusService({
+			this.#exportedObj = exportService({
 				bus: 'system',
 				path: AGENT_OBJECT_PATH,
-				interfaceSpec: AGENT_IFACE_SPEC,
+				iface: 'org.freedesktop.PolicyKit1.AuthenticationAgent',
+				schema: AGENT_SCHEMA,
 				implementation: impl
 			});
 
 			// Watch `org.freedesktop.PolicyKit1` NameOwnerChanged so late boot or polkitd restarts re-register!
-			this.#unwatchPolkit = watchDbusName(
-				POLKIT_BUS_NAME,
-				{
-					onAppeared: () => {
-						this.#polkitPresent = true;
-						this.#sessionRetryAttempt = 0;
-						void this.#registerWithAuthority();
-					},
-					onVanished: () => {
-						this.#polkitPresent = false;
-						this.registered = false;
-						this.#registeredSessionId = '';
-						if (this.#retrySessionTimer !== null) {
-							clearTimeout(this.#retrySessionTimer);
-							this.#retrySessionTimer = null;
-						}
-					}
+			this.#unwatchPolkit = polkitSvc.watchName({
+				onAppear: () => {
+					this.#polkitPresent = true;
+					this.#sessionRetryAttempt = 0;
+					void this.#registerWithAuthority();
 				},
-				'system'
-			);
+				onVanish: () => {
+					this.#polkitPresent = false;
+					this.registered = false;
+					this.#registeredSessionId = '';
+					if (this.#retrySessionTimer !== null) {
+						clearTimeout(this.#retrySessionTimer);
+						this.#retrySessionTimer = null;
+					}
+				}
+			});
 		} catch {
 			try {
-				this.#exportedObj?.unexport?.();
+				this.#exportedObj?.dispose();
 			} catch {
 				// ignore
 			}
@@ -1239,31 +1153,16 @@ class PolkitAgentController {
 		}
 		this.#sessionRetryAttempt = 0;
 		this.#registerInFlight = false;
-		if (this.#unwatchPolkit) {
-			this.#unwatchPolkit();
-			this.#unwatchPolkit = null;
-		}
+		this.#unwatchPolkit?.();
+		this.#unwatchPolkit = null;
 		this.#cancelActive('Shell shutting down');
 
 		if (this.registered && this.#registeredSessionId) {
-			const sid = this.#registeredSessionId;
-			void callDbusMethod({
-				bus: 'system',
-				name: POLKIT_BUS_NAME,
-				path: POLKIT_AUTH_PATH,
-				iface: POLKIT_AUTH_IFACE,
-				method: 'UnregisterAuthenticationAgent',
-				signature: '((sa{sv})s)',
-				args: [
-					['unix-session', { 'session-id': packVariant('s', sid) }],
-					AGENT_OBJECT_PATH
-				],
-				timeoutMs: 1200
-			}).catch(() => {});
+			this.#unregisterAgent(this.#registeredSessionId);
 		}
 
 		try {
-			this.#exportedObj?.unexport?.();
+			this.#exportedObj?.dispose();
 		} catch {
 			// ignore
 		}
@@ -1283,13 +1182,7 @@ class PolkitAgentController {
 		} else {
 			this.#disposeHelper();
 		}
-		this.selectedIdentityIdx = 0;
-		this.detailsExpanded = false;
-		this.echoMode = 'off';
-		this.pamPromptLabel = 'Password';
-		this.infoMessage = '';
-		this.errorMessage = '';
-		this.authenticating = false;
+		this.#resetAuthFields(true);
 		this.prompt = {
 			actionId: 'org.freedesktop.policykit.exec',
 			message: 'Authentication is required to run `/usr/bin/dnf5 upgrade` as administrator.',

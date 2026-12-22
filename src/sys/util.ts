@@ -106,3 +106,75 @@ export function rgbFloatsToHex(rgb: readonly number[]): string | null {
 	const b = clampByte(Number(rgb[2]));
 	return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`;
 }
+
+export interface PasswdEntry {
+	readonly username: string;
+	readonly uid: number;
+	readonly gid: number;
+	readonly displayName: string;
+	readonly gecos: string;
+	readonly homeDir: string;
+	readonly shell: string;
+}
+
+/** Parses `/etc/passwd` contents into structured entries (pure, zero-dependency). */
+export function parsePasswdEntries(raw: string): PasswdEntry[] {
+	const entries: PasswdEntry[] = [];
+	for (const line of raw.split('\n')) {
+		if (!line || line.startsWith('#')) continue;
+		const parts = line.split(':');
+		if (parts.length < 5) continue;
+		const username = parts[0].trim();
+		const uid = Number(parts[2]);
+		if (!username || !Number.isFinite(uid)) continue;
+		const gid = Number(parts[3]);
+		const gecos = parts[4] ?? '';
+		entries.push({
+			username,
+			uid,
+			gid: Number.isFinite(gid) ? gid : -1,
+			displayName: (gecos.split(',')[0] ?? '').trim() || username,
+			gecos,
+			homeDir: parts[5] ?? '',
+			shell: parts[6] ?? ''
+		});
+	}
+	return entries;
+}
+
+/** Finds a single `/etc/passwd` entry by username or numeric UID. */
+export function findPasswdEntry(raw: string, key: string | number): PasswdEntry | null {
+	const match = typeof key === 'number' ? (e: PasswdEntry) => e.uid === key : (e: PasswdEntry) => e.username === key;
+	return parsePasswdEntries(raw).find(match) ?? null;
+}
+
+/** Returns `true` when a `/etc/passwd` entry represents an interactive human login account. */
+export function isLoginPasswdEntry(entry: PasswdEntry): boolean {
+	return (
+		entry.uid >= 1000 &&
+		entry.uid < 60000 &&
+		Boolean(entry.shell) &&
+		!/(nologin|false)$/.test(entry.shell)
+	);
+}
+
+const utf8Decoder = new TextDecoder('utf-8');
+
+/** Decodes a UTF-8 string or byte array (e.g. D-Bus `ay`), truncating at the first NUL byte. */
+export function decodeUtf8(raw: unknown, trim = false): string {
+	let str = '';
+	if (typeof raw === 'string') {
+		const nul = raw.indexOf('\0');
+		str = nul >= 0 ? raw.slice(0, nul) : raw;
+	} else if (raw instanceof Uint8Array || Array.isArray(raw)) {
+		const bytes = raw instanceof Uint8Array ? raw : Uint8Array.from(raw as number[]);
+		const nul = bytes.indexOf(0);
+		str = utf8Decoder.decode(nul >= 0 ? bytes.subarray(0, nul) : bytes);
+	}
+	return trim ? str.trim() : str;
+}
+
+/** Clamps `value` to `[min, max]`. */
+export function clamp(value: number, min: number, max: number): number {
+	return Math.max(min, Math.min(max, value));
+}

@@ -7,5 +7,6 @@ export * as storage from './storage.ts';
 export * as dialog from './dialog.ts';
 export * from './util.ts';
 export * from './color.ts';
+export { clamp } from './util.ts';
 export * from './app-identity.ts';
 export * from './types.ts';
