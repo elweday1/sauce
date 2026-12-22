@@ -300,3 +300,51 @@ export {
 	type Rect
 } from './lib/input-region.ts';
 export { getSurfaceMonitorWorkarea as getMonitorWorkarea } from './lib/surface.ts';
+
+// === Shared Edge Auto-Hide / Reveal & Editable 2D Grid Primitives ===
+export { default as EditableGridHeader } from './components/EditableGridHeader.svelte';
+export { default as EditableGridStage } from './components/EditableGridStage.svelte';
+export {
+	clearTimerMap,
+	computeEdgeAnchorString,
+	createEdgeRevealController,
+	createMonitorFocusController,
+	getEdgeHotspotSwipeDirection,
+	getEdgeRevealTransition,
+	isOutputFocused,
+	isOutputFullscreen,
+	isOutputMaximized,
+	isOutputMaximizedOrTiled,
+	memoAttach,
+	pruneKeyedMaps,
+	pruneMonitorRecord,
+	resolveTargetMonitorKey,
+	splitCompositeKey,
+	type EdgeCompositorLike,
+	type EdgeMonitorTarget,
+	type EdgePosition,
+	type EdgeRevealController,
+	type EdgeRevealOptions,
+	type EdgeRevealTransition,
+	type EdgeSwipeDirection,
+	type EdgeVisibilityMode,
+	type MonitorFocusController,
+	type MonitorFocusControllerOptions
+} from './lib/edge-reveal.svelte.ts';
+export {
+	buildEditableGridMenuItems,
+	computeGridRowHeight,
+	createEditableGridDnd,
+	createUndoStack,
+	moveItemInArray,
+	resolveActiveModuleHandle,
+	snapGridSpan,
+	useDelayedPresence,
+	useLazySurfaceComponent,
+	type EditableGridDndHandle,
+	type EditableGridDndOptions,
+	type EditableGridMenuOptions,
+	type LazySurfaceComponentHandle,
+	type LazySurfaceComponentOptions,
+	type UndoStackHandle
+} from './lib/editable-grid.svelte.ts';

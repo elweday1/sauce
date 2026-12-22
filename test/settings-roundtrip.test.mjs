@@ -98,6 +98,15 @@ const CJS_PROXY_STUB = `
 				bumpConfigRevision: noop,
 				watchModuleConfig: noop
 			}),
+			createUndoStack: () => ({
+				canUndo: false,
+				push: noop,
+				pop: () => null,
+				clear: noop
+			}),
+			snapGridSpan: (v) => v,
+			moveItemInArray: (arr) => arr,
+			resolveActiveModuleHandle: () => null,
 			useConfigRev: () => ({ value: 0 }),
 			batteryLevelIcon: () => 'battery_full',
 			formatTime12H: () => '12:00 PM'
