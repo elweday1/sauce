@@ -1,20 +1,21 @@
 /**
- * Standalone Boot Greeter Module (`src/modules/greeter/index.ts`).
+ * Headless Boot Greeter Module (`src/modules/greeter/index.ts`).
  *
- * Pure executable `ModuleBehavior` hooks (static metadata & dependencies live in `manifest.json`).
+ * Owns zero standalone surface/stylesheet: all auth UI lives in `lock`, and
+ * `greeter` plugs into `lock`'s `session-lock` widget host as the active
+ * `LockSessionProvider` + registers its hosted Compositor/Session Chooser &
+ * Account widgets.
  */
 
 import { readTextFileSync } from '#host/env';
 import { defineSettings, owned, type ModuleBehavior, type ModuleContext } from '#host';
 import { env } from '#sys/desktop';
+import type { LockWidgetHostContract, LockWidgetSlot } from '#ui';
+import { greeterController } from './greeter-controller.svelte.ts';
 
 /** Root-owned snapshot of the user's greeter settings written by `setup.sh` (greetd user cannot read `~/.config`). */
 export const GREETER_SETTINGS_CACHE = '/var/cache/shell-greeter/greeter.json';
 
-/**
- * Seeds `ctx.config` from the synced greeter settings snapshot when running as the isolated greetd
- * greeter process (explicit local config always wins). No-op in the user session / demo mode.
- */
 function seedFromSyncedSettings(ctx: ModuleContext): void {
 	try {
 		if (env.get('SHELL_GREETER') !== '1') return;
@@ -37,12 +38,15 @@ export const greeterState: { ctx: ModuleContext | null } = {
 	ctx: null
 };
 
-export const greeterModule: ModuleBehavior = {
-	surfaces: {
-		overlay: () => import('./GreeterView.svelte')
-	},
+const HOSTED_SLOTS: readonly LockWidgetSlot[] = [
+	'identity',
+	'before-capsule',
+	'below-capsule',
+	'after-auth'
+];
 
-	style: () => import('#ui').then((m) => m.authScreenCss),
+export const greeterModule: ModuleBehavior = {
+	style: () => import('./style.css').then((m) => m.default),
 
 	settings: defineSettings({
 		moduleId: 'greeter',
@@ -58,10 +62,22 @@ export const greeterModule: ModuleBehavior = {
 				fields: [
 					owned.text('defaultSession', '', {
 						label: 'Default Session Command',
-						description: 'Wayland session pre-selected on the login screen, by name or command (leave blank to use the last session)',
+						description:
+							'Wayland session pre-selected on the login screen, by name or command (leave blank to use the last session)',
 						icon: 'login',
-						placeholder: 'niri-session',
-						keywords: ['greeter', 'greetd', 'session', 'login', 'boot', 'niri', 'sway', 'hyprland', 'default session', 'login screen']
+						placeholder: 'sauce-compositor',
+						keywords: [
+							'greeter',
+							'greetd',
+							'session',
+							'login',
+							'boot',
+							'niri',
+							'sway',
+							'hyprland',
+							'default session',
+							'login screen'
+						]
 					}),
 					owned.toggle('showHostname', true, {
 						label: 'Show Hostname Pill',
@@ -80,10 +96,46 @@ export const greeterModule: ModuleBehavior = {
 		]
 	}),
 
-	start(ctx: ModuleContext) {
+	async start(ctx: ModuleContext) {
 		greeterState.ctx = ctx;
 		seedFromSyncedSettings(ctx);
+
+		const isGreeterProcess =
+			env.get('SHELL_GREETER') === '1' ||
+			env.get('SHELL_GREETER_DEMO') === '1' ||
+			Boolean(String(env.get('GREETD_SOCK') ?? '').trim());
+
+		if (!isGreeterProcess) {
+			// Loaded inside desktop settings only — stay completely headless & idle.
+			return () => {
+				if (greeterState.ctx === ctx) greeterState.ctx = null;
+			};
+		}
+
+		const host = ctx.useOptional<LockWidgetHostContract>('session-lock');
+		const widgetMod = await import('./GreeterWidgets.svelte');
+		const GreeterWidgets = widgetMod.default;
+
+		greeterController.start(ctx);
+		const disposers: Array<() => void> = [];
+		if (host) {
+			disposers.push(host.registerProvider(greeterController));
+			for (const slot of HOSTED_SLOTS) {
+				disposers.push(
+					host.registerWidget({
+						id: `greeter:${slot}`,
+						slot,
+						order: 10,
+						component: GreeterWidgets,
+						getProps: () => ({ slot, controller: greeterController })
+					})
+				);
+			}
+		}
+
 		return () => {
+			for (const dispose of disposers) dispose();
+			greeterController.stop();
 			if (greeterState.ctx === ctx) greeterState.ctx = null;
 		};
 	}

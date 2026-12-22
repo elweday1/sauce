@@ -11,6 +11,7 @@ import { defineSettings, owned, type ModuleBehavior, type ModuleContext } from '
 import type { AuthContract } from './auth-types.ts';
 import { lockController } from './controller.svelte.ts';
 import { checkPamService, createPamFprintAuth } from './pam-fprint.svelte.ts';
+import { lockHost, type LockSessionProvider, type LockWidgetSlot, type LockWidgetSpec } from './widget-host.svelte.ts';
 
 export type {
 	AuthContract,
@@ -20,6 +21,12 @@ export type {
 	FingerprintStatusEvent
 } from './auth-types.ts';
 export { checkPamService, createPamFprintAuth } from './pam-fprint.svelte.ts';
+export {
+	lockHost,
+	type LockSessionProvider,
+	type LockWidgetSlot,
+	type LockWidgetSpec
+} from './widget-host.svelte.ts';
 
 export const lockModule: ModuleBehavior = {
 	check: checkPamService,
@@ -125,6 +132,15 @@ export const lockModule: ModuleBehavior = {
 	}),
 
 	async start(ctx: ModuleContext) {
+		ctx.provide('session-lock', lockHost);
+
+		const isGreeterBoot =
+			env.get('SHELL_GREETER') === '1' || env.get('SHELL_GREETER_DEMO') === '1';
+		if (isGreeterBoot) {
+			// In greeter mode, `lock` acts purely as the UI & widget host; `greeter` drives auth via `lockHost`.
+			return () => {};
+		}
+
 		const overrideAuth = ctx.useOptional<AuthContract>('auth');
 		const ownedAuth = overrideAuth ? null : createPamFprintAuth(ctx);
 		if (ownedAuth) {

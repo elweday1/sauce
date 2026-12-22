@@ -108,8 +108,15 @@
 		announcementSeq = 0,
 		lastAnnouncement,
 		topStart,
+		topStartPopover,
+		belowClock,
 		identityExtra,
+		onIdentityClick,
+		identityAriaLabel = '',
+		identityTooltip = '',
+		onScrimClick,
 		beforeCapsule,
+		belowCapsule,
 		afterAuth
 	}: {
 		monitors: readonly AuthScreenMonitor[];
@@ -178,8 +185,15 @@
 		announcementSeq?: number;
 		lastAnnouncement?: { text: string; priority: 'low' | 'medium' | 'high' };
 		topStart?: Snippet<[AuthScreenGlassContext]>;
+		topStartPopover?: Snippet<[AuthScreenGlassContext]>;
+		belowClock?: Snippet<[AuthScreenGlassContext]>;
 		identityExtra?: Snippet<[AuthScreenGlassContext]>;
+		onIdentityClick?: () => void;
+		identityAriaLabel?: string;
+		identityTooltip?: string;
+		onScrimClick?: () => void;
 		beforeCapsule?: Snippet<[AuthScreenGlassContext]>;
+		belowCapsule?: Snippet<[AuthScreenGlassContext]>;
 		afterAuth?: Snippet<[AuthScreenGlassContext]>;
 	} = $props();
 
@@ -189,10 +203,14 @@
 	let glassTexByMonitor = $state.raw<Record<string, any>>({});
 	let errorPulse = $state(false);
 	let errorShake = $state(false);
+	let entryFocused = $state(false);
 	let themeAccentRgb = $state<[number, number, number] | undefined>(undefined);
 	let entryWidget: any = null;
 	let a11yCardWidget: any = null;
 	let a11yToggleWidget: any = null;
+	let identityBtnWidget: any = null;
+	let belowCapsuleSlotWidget: any = null;
+	let afterAuthWrapWidget: any = null;
 	let activeWindowWidget: any = null;
 	const mountedWindows = new Set<any>();
 	const pendingEnterByMonitor = new Map<string, Set<() => void>>();
@@ -263,14 +281,19 @@
 			lookupStyleColorRgb(entryWidget, 'window_fg_color');
 	}
 
-	// Repaint active stages and sync password shape accent when theme or a11y changes live
+	// Repaint active stages and sync password shape accent when theme, focus, or error state changes live
 	$effect(() => {
 		void desktopStyle.themeRevision;
 		void isGlassTheme;
 		void isHighContrast;
 		void isReduceTransparency;
+		void entryFocused;
+		void errorPulse;
+		void errorMessage;
+		void isLockedOut;
 		syncThemeAccentRgb();
 		for (const stage of Object.values(stageByMonitor)) {
+			queueDrawGlassHosts(stage);
 			stage?.queue_draw?.();
 		}
 	});
@@ -368,6 +391,36 @@
 		};
 	});
 
+	const attachIdentityBtn = setup((widget: any) => {
+		identityBtnWidget = widget;
+		return () => {
+			if (identityBtnWidget === widget) identityBtnWidget = null;
+		};
+	});
+
+	const attachBelowCapsuleSlot = setup((widget: any) => {
+		belowCapsuleSlotWidget = widget;
+		return () => {
+			if (belowCapsuleSlotWidget === widget) belowCapsuleSlotWidget = null;
+		};
+	});
+
+	const attachAfterAuthWrap = setup((widget: any) => {
+		afterAuthWrapWidget = widget;
+		return () => {
+			if (afterAuthWrapWidget === widget) afterAuthWrapWidget = null;
+		};
+	});
+
+	function isPointInsideChildren(container: any, root: any, x: number, y: number): boolean {
+		let child = container?.get_first_child?.() ?? null;
+		while (child) {
+			if (isPointInsideWidget(child, root, x, y)) return true;
+			child = child.get_next_sibling?.() ?? null;
+		}
+		return false;
+	}
+
 	const attachScrimDismiss = setup((scrim: any) => {
 		const Gtk = getGI('Gtk', '4.0');
 		if (!Gtk?.GestureClick) return;
@@ -376,10 +429,18 @@
 		clickCtrl.set_button?.(1);
 		clickCtrl.set_propagation_phase?.(Gtk.PropagationPhase.BUBBLE);
 		scope.connect(clickCtrl, 'pressed', (_g: any, _n: number, x: number, y: number) => {
-			if (!a11yOpen || !onCloseA11y) return;
-			if (isPointInsideWidget(a11yCardWidget, scrim, x, y)) return;
-			if (isPointInsideWidget(a11yToggleWidget, scrim, x, y)) return;
-			onCloseA11y();
+			if (a11yOpen && onCloseA11y) {
+				if (isPointInsideWidget(a11yCardWidget, scrim, x, y)) return;
+				if (isPointInsideWidget(a11yToggleWidget, scrim, x, y)) return;
+				onCloseA11y();
+				return;
+			}
+			// Do not dismiss open pickers on mouse-down inside interactive controls
+			// (otherwise the drawer starts collapsing before GtkButton's release `clicked` fires).
+			if (isPointInsideWidget(identityBtnWidget, scrim, x, y)) return;
+			if (isPointInsideChildren(belowCapsuleSlotWidget, scrim, x, y)) return;
+			if (isPointInsideChildren(afterAuthWrapWidget, scrim, x, y)) return;
+			onScrimClick?.();
 		});
 		scrim.add_controller?.(clickCtrl);
 		return () => {
@@ -419,6 +480,7 @@
 		if (!root) return;
 		try {
 			if (root.has_css_class?.('lock-glass-host')) {
+				root.__shellLiquidGlass?.queue_draw?.();
 				root.queue_draw?.();
 			}
 			let child = root.get_first_child?.();
@@ -439,6 +501,7 @@
 	}
 
 	// Preload shared frosted GPU wallpaper textures (radius 14) only when Liquid Glass is active
+	// and explicitly repaint all `.lock-glass-host` surfaces once the async texture resolves.
 	$effect(() => {
 		if (!isGlassTheme) {
 			if (Object.keys(glassTexByMonitor).length > 0) {
@@ -454,12 +517,22 @@
 			if (cached) {
 				if (glassTexByMonitor[mon.key] !== cached) {
 					glassTexByMonitor = { ...glassTexByMonitor, [mon.key]: cached };
+					const st = stageByMonitor[mon.key];
+					if (st) {
+						queueDrawGlassHosts(st);
+						st.queue_draw?.();
+					}
 				}
 				continue;
 			}
 			void loadBlurredTextureAsync(mon.wallpaperPath, mon.width, mon.height, 14).then((tex) => {
 				if (cancelled || !tex) return;
 				glassTexByMonitor = { ...glassTexByMonitor, [mon.key]: tex };
+				const st = stageByMonitor[mon.key];
+				if (st) {
+					queueDrawGlassHosts(st);
+					st.queue_draw?.();
+				}
 			});
 		}
 		return () => {
@@ -478,11 +551,14 @@
 			minute: '2-digit',
 			hour12: false
 		});
-		fullDate = d.toLocaleDateString(undefined, {
-			weekday: 'long',
-			month: 'long',
-			day: 'numeric'
-		});
+		fullDate = d
+			.toLocaleDateString(undefined, {
+				weekday: 'long',
+				month: 'long',
+				day: 'numeric'
+			})
+			.replace(/,\s*/, ' · ')
+			.toUpperCase();
 	}
 
 	$effect(() => {
@@ -1046,8 +1122,8 @@
 						file={mon.wallpaperPath}
 						width={mon.width}
 						height={mon.height}
-						blurRadius={2}
-						dim={isGlassTheme ? 0.16 : 0.24}
+						blurRadius={isGlassTheme ? 0 : 2}
+						dim={isGlassTheme ? 0.04 : 0.16}
 						vignette={true}
 					/>
 				{:else}
@@ -1065,7 +1141,7 @@
 				valign="fill"
 				{@attach attachScrimDismiss}
 			>
-				<!-- Top Bar (Liquid Glass stadium pills) -->
+				<!-- Zone 1: Quiet Floating Header -->
 				<centerbox class="lock-topbar" hexpand vexpand={false} valign="start">
 					<box type="start" spacing={8} valign="center" vexpand={false}>
 						{#if topStart}
@@ -1093,9 +1169,9 @@
 									onclick={() => onClosePreview?.()}
 								>
 									<box spacing={6} valign="center">
-										<MatIcon name="visibility" size={14} />
+										<MatIcon name="visibility" size={13} />
 										<label class="lock-preview-label">{previewLabel}</label>
-										<MatIcon name="close" size={13} />
+										<MatIcon name="close" size={12} />
 									</box>
 								</button>
 							</overlay>
@@ -1103,7 +1179,7 @@
 					</box>
 
 					<box type="end" spacing={6} valign="center" vexpand={false}>
-						{#if kbdShortCode && onSwitchKbd}
+						{#if (kbdShortCode && onSwitchKbd) || netIcon || (batIcon && batPercent !== null) || (isFocusedMon && onToggleA11y)}
 							<overlay
 								class="lock-glass-host lock-glass-pill"
 								hexpand={false}
@@ -1116,74 +1192,56 @@
 									surface: 'pill'
 								})}
 							>
-								<button
-									type="overlay"
-									class="lock-pill lock-kbd-btn compact"
-									focusable
-									aria-label={`Switch keyboard layout, current ${kbdFullName || kbdShortCode}`}
-									tooltip={`Keyboard: ${kbdFullName || kbdShortCode}`}
-									onclick={() => onSwitchKbd?.()}
-								>
-									<label class="lock-pill-text">{kbdShortCode}</label>
-								</button>
-							</overlay>
-						{/if}
+								<box type="overlay" class="lock-top-cluster" spacing={2} valign="center">
+									{#if kbdShortCode && onSwitchKbd}
+										<button
+											class="lock-cluster-btn"
+											focusable
+											aria-label={`Switch keyboard layout, current ${kbdFullName || kbdShortCode}`}
+											tooltip={`Keyboard: ${kbdFullName || kbdShortCode}`}
+											onclick={() => onSwitchKbd?.()}
+										>
+											<label class="lock-pill-text">{kbdShortCode}</label>
+										</button>
+									{/if}
 
-						{#if isFocusedMon && onToggleA11y}
-							<overlay
-								class="lock-glass-host lock-glass-circle"
-								hexpand={false}
-								vexpand={false}
-								valign="center"
-								{@attach liquidGlassBackdrop({
-									getStage: () => stageByMonitor[mon.key] ?? null,
-									getTexture: () => glassTexByMonitor[mon.key] ?? null,
-									radius: 999,
-									surface: 'pill'
-								})}
-							>
-								<button
-									type="overlay"
-									class="lock-circle-btn"
-									class:active={a11yOpen}
-									width-request={isTablet ? 44 : 32}
-									height-request={isTablet ? 44 : 32}
-									focusable
-									aria-expanded={a11yOpen}
-									aria-label="Accessibility quick settings"
-									tooltip="Accessibility"
-									onclick={() => onToggleA11y?.()}
-									{@attach attachA11yToggle}
-								>
-									<MatIcon name="accessibility_new" size={16} />
-								</button>
-							</overlay>
-						{/if}
-
-						{#if netIcon || (batIcon && batPercent !== null)}
-							<overlay
-								class="lock-glass-host lock-glass-pill"
-								hexpand={false}
-								vexpand={false}
-								valign="center"
-								{@attach liquidGlassBackdrop({
-									getStage: () => stageByMonitor[mon.key] ?? null,
-									getTexture: () => glassTexByMonitor[mon.key] ?? null,
-									radius: 999,
-									surface: 'pill'
-								})}
-							>
-								<box type="overlay" class="lock-pill lock-status-pill" spacing={8} valign="center">
-									{#if netIcon}
-										<box valign="center" tooltip={netTooltip} aria-label={netTooltip}>
-											<MatIcon name={netIcon} size={14} />
+									{#if netIcon || (batIcon && batPercent !== null)}
+										{#if kbdShortCode && onSwitchKbd}
+											<box class="lock-cluster-sep" valign="center" />
+										{/if}
+										<box class="lock-cluster-status" spacing={8} valign="center">
+											{#if netIcon}
+												<box valign="center" tooltip={netTooltip} aria-label={netTooltip}>
+													<MatIcon name={netIcon} size={14} />
+												</box>
+											{/if}
+											{#if batIcon && batPercent !== null}
+												<box spacing={4} valign="center" aria-label={`Battery ${batPercent} percent`}>
+													<MatIcon name={batIcon} size={14} class="lock-bat-icon" />
+													<label class="lock-pill-text shell-num">{batPercent}%</label>
+												</box>
+											{/if}
 										</box>
 									{/if}
-									{#if batIcon && batPercent !== null}
-										<box spacing={4} valign="center" aria-label={`Battery ${batPercent} percent`}>
-											<MatIcon name={batIcon} size={14} class="shell-primary-icon" />
-											<label class="lock-pill-text shell-num">{batPercent}%</label>
-										</box>
+
+									{#if isFocusedMon && onToggleA11y}
+										{#if (kbdShortCode && onSwitchKbd) || netIcon || (batIcon && batPercent !== null)}
+											<box class="lock-cluster-sep" valign="center" />
+										{/if}
+										<button
+											class="lock-cluster-icon-btn"
+											class:active={a11yOpen}
+											width-request={isTablet ? 40 : 28}
+											height-request={isTablet ? 40 : 28}
+											focusable
+											aria-expanded={a11yOpen}
+											aria-label="Accessibility quick settings"
+											tooltip="Accessibility"
+											onclick={() => onToggleA11y?.()}
+											{@attach attachA11yToggle}
+										>
+											<MatIcon name="accessibility_new" size={15} />
+										</button>
 									{/if}
 								</box>
 							</overlay>
@@ -1191,94 +1249,136 @@
 					</box>
 				</centerbox>
 
-				<!-- Centered Hero: Clock + Floating Identity & Liquid Glass Auth Capsule -->
+				<!-- Zone 2: Upper-Third Editorial Hero Clock & Optional Live Strip -->
+				{#if showClock || belowClock}
+					<box
+						class="lock-upper-zone"
+						orientation="vertical"
+						halign="center"
+						valign="start"
+						vexpand={false}
+						spacing={14}
+					>
+						{#if showClock}
+							<fixed class="lock-clock-fixed" halign="center" valign="center">
+								<box
+									class="lock-hero-clock"
+									orientation="vertical"
+									halign="center"
+									spacing={0}
+									{@attach attachFixedSpring('clock', mon.key)}
+								>
+									<label class="lock-date">{fullDate}</label>
+									<label class="lock-clock shell-num">{clockTime}</label>
+								</box>
+							</fixed>
+						{/if}
+
+						{#if isFocusedMon && belowClock}
+							<box orientation="vertical" halign="center" spacing={8}>
+								{@render belowClock(glassCtx)}
+							</box>
+						{/if}
+					</box>
+				{/if}
+
+				<!-- Open Breathing Middle Canvas (keeps wallpaper artwork unobstructed) -->
+				<box vexpand hexpand can-target={false} />
+
+				<!-- Zone 3: Grounded Lower Auth Dock (never displaced by top-bar popovers) -->
 				<box
+					class="lock-lower-zone"
 					orientation="vertical"
-					vexpand
-					hexpand
 					halign="center"
-					valign="center"
-					spacing={24}
+					valign="end"
+					vexpand={false}
+					spacing={12}
 				>
-					{#if showClock}
-						<fixed class="lock-clock-fixed" halign="center" valign="center">
+					{#if isFocusedMon}
+						{#if afterAuth}
 							<box
-								class="lock-hero-clock"
 								orientation="vertical"
 								halign="center"
-								spacing={2}
-								{@attach attachFixedSpring('clock', mon.key)}
+								{@attach attachAfterAuthWrap}
 							>
-								<label class="lock-date">{fullDate}</label>
-								<label class="lock-clock shell-num">{clockTime}</label>
+								{@render afterAuth(glassCtx)}
 							</box>
-						</fixed>
-					{/if}
+						{/if}
 
-					{#if isFocusedMon}
-						{#if a11yOpen}
-							<fixed class="lock-center-fixed" halign="center" valign="center">
-								<overlay
-									class="lock-a11y-card lock-glass-host lock-glass-modal"
-									hexpand={false}
-									vexpand={false}
-									halign="center"
-									valign="center"
-									{@attach attachA11yCard}
-									{@attach attachFixedSpring('panel', mon.key)}
-									{@attach focusTrap({
-										active: () => a11yOpen,
-										autoFocus: true,
-										restoreFocus: false,
-										onEscape: () => onCloseA11y?.()
-									})}
-									{@attach liquidGlassBackdrop({
-										getStage: () => stageByMonitor[mon.key] ?? null,
-										getTexture: () => glassTexByMonitor[mon.key] ?? null,
-										radius: 26,
-										surface: 'modal'
-									})}
-								>
-									<box type="overlay" class="lock-a11y-inner" width-request={372}>
-										<A11yQuickPanel
-											{inputMode}
-											compact={true}
-											showHeader={true}
-											showBack={true}
-											targetWindows={getTargetWindows ? getTargetWindows() : [...mountedWindows]}
-											onback={() => onCloseA11y?.()}
-											onchange={(st) => onA11yChange?.(st)}
-										/>
-									</box>
-								</overlay>
-							</fixed>
-						{:else}
-							<fixed class="lock-center-fixed" halign="center" valign="center">
-								<box
-									class="lock-auth-stack"
-									orientation="vertical"
-									spacing={14}
-									halign="center"
-									{@attach attachFixedSpring('center', mon.key)}
-								>
-									<!-- Borderless Floating User Avatar & Name -->
-									<box orientation="vertical" spacing={8} halign="center">
+						<fixed class="lock-center-fixed" halign="center" valign="start">
+							<box
+								class="lock-auth-stack"
+								orientation="vertical"
+								spacing={12}
+								halign="center"
+								{@attach attachFixedSpring('center', mon.key)}
+							>
+								<!-- Sleek Floating Identity Block -->
+								{#if onIdentityClick}
+									<button
+										class="lock-identity-btn"
+										focusable
+										halign="center"
+										{@attach attachIdentityBtn}
+										aria-label={identityAriaLabel || displayName}
+										tooltip={identityTooltip || displayName}
+										onclick={() => onIdentityClick?.()}
+									>
+										<box orientation="vertical" spacing={7} halign="center">
+											{#if showAvatar}
+												{#if avatarPath}
+													<box class="lock-avatar-img" halign="center" valign="center">
+														<CoverImage
+															file={avatarPath}
+															width={62}
+															height={62}
+															radius={31}
+															label={`${displayName} avatar`}
+														/>
+													</box>
+												{:else}
+													<box
+														class="lock-avatar"
+														width-request={62}
+														height-request={62}
+														hexpand={false}
+														vexpand={false}
+														halign="center"
+														valign="center"
+													>
+														<label class="lock-avatar-text" hexpand vexpand xalign={0.5} yalign={0.5}>
+															{initials}
+														</label>
+													</box>
+												{/if}
+											{/if}
+
+											<box spacing={5} halign="center" valign="center">
+												<label class="lock-user-name">{displayName}</label>
+												{#if identityExtra}
+													{@render identityExtra(glassCtx)}
+												{/if}
+											</box>
+										</box>
+									</button>
+								{:else}
+									<box orientation="vertical" spacing={7} halign="center">
 										{#if showAvatar}
 											{#if avatarPath}
 												<box class="lock-avatar-img" halign="center" valign="center">
 													<CoverImage
 														file={avatarPath}
-														width={72}
-														height={72}
-														radius={36}
+														width={56}
+														height={56}
+														radius={28}
 														label={`${displayName} avatar`}
 													/>
 												</box>
 											{:else}
 												<box
 													class="lock-avatar"
-													width-request={72}
-													height-request={72}
+													width-request={56}
+													height-request={56}
 													hexpand={false}
 													vexpand={false}
 													halign="center"
@@ -1291,210 +1391,233 @@
 											{/if}
 										{/if}
 
-										<box spacing={6} halign="center" valign="center">
+										<box spacing={5} halign="center" valign="center">
 											<label class="lock-user-name">{displayName}</label>
 											{#if identityExtra}
 												{@render identityExtra(glassCtx)}
 											{/if}
 										</box>
 									</box>
+								{/if}
 
-									{#if beforeCapsule}
-										{@render beforeCapsule(glassCtx)}
-									{/if}
+								{#if beforeCapsule}
+									{@render beforeCapsule(glassCtx)}
+								{/if}
 
-									<!-- M3 Expressive Liquid Glass Auth Capsule -->
-									<overlay
-										class="lock-auth-glass lock-glass-host lock-glass-pill"
+								<!-- Single-Rim Smoked-Glass Auth Capsule -->
+								<overlay
+									class="lock-auth-glass lock-glass-host lock-glass-pill"
+									class:has-error={Boolean(errorMessage || isLockedOut)}
+									class:error-pulse={errorPulse}
+									hexpand={false}
+									vexpand={false}
+									halign="center"
+									valign="center"
+									{@attach liquidGlassBackdrop({
+										getStage: () => stageByMonitor[mon.key] ?? null,
+										getTexture: () => glassTexByMonitor[mon.key] ?? null,
+										radius: 999,
+										surface: 'modal',
+										getState: () =>
+											errorPulse
+												? 'pulse'
+												: errorMessage || isLockedOut
+													? 'error'
+													: entryFocused
+														? 'focused'
+														: 'idle'
+									})}
+								>
+									<box
+										type="overlay"
+										class="lock-auth-capsule"
 										class:has-error={Boolean(errorMessage || isLockedOut)}
 										class:error-pulse={errorPulse}
-										hexpand={false}
-										vexpand={false}
+										width-request={296}
 										halign="center"
 										valign="center"
-										{@attach liquidGlassBackdrop({
-											getStage: () => stageByMonitor[mon.key] ?? null,
-											getTexture: () => glassTexByMonitor[mon.key] ?? null,
-											radius: 999,
-											surface: 'modal'
-										})}
 									>
 										<box
-											type="overlay"
-											class="lock-auth-capsule"
-											class:has-error={Boolean(errorMessage || isLockedOut)}
-											class:error-pulse={errorPulse}
-											width-request={396}
-											halign="center"
+											class="lock-auth-input-wrap"
+											class:shaking={errorShake}
+											hexpand
+											spacing={4}
 											valign="center"
 										>
-											<box
-												class="lock-auth-input-wrap"
-												class:shaking={errorShake}
-												hexpand
-												spacing={6}
-												valign="center"
-											>
+											{#if awaitingSecondFactor}
 												<box class="lock-input-lead" valign="center" can-target={false}>
-													<MatIcon
-														name={awaitingSecondFactor ? 'key' : leadIcon}
-														size={16}
-														class="lock-input-icon"
+													<MatIcon name="key" size={15} class="lock-input-icon" />
+												</box>
+											{/if}
+
+											<overlay hexpand valign="center">
+												<entry
+													{@attach focusEntry}
+													hexpand
+													class="lock-entry"
+													class:masked-shapes={promptStyle === 'secret' &&
+														!showPassword &&
+														passwordValue.length > 0}
+													visibility={promptStyle === 'visible' || showPassword}
+													sensitive={!authenticating && !isLockedOut}
+													placeholder-text={isLockedOut
+														? `Wait ${lockoutRemainingSec}s`
+														: promptLabel && promptLabel !== 'Enter password…'
+															? promptLabel
+															: 'Enter Password'}
+													aria-label={awaitingSecondFactor ? promptLabel : 'Password'}
+													onfocus={() => {
+														entryFocused = true;
+														if (inputMode?.tabletMode) {
+															void Promise.resolve(inputMode.showOsk?.()).catch(() => {});
+														}
+													}}
+													onblur={() => {
+														entryFocused = false;
+													}}
+													onkeydown={() => refreshCapsLock(true)}
+													onkeyup={() => refreshCapsLock(true)}
+													oninput={(val: string) => {
+														refreshCapsLock(false);
+														onPasswordInput?.(val ?? '');
+													}}
+													onactivate={() => void triggerSubmit()}
+												/>
+												<box type="overlay" hexpand vexpand can-target={false}>
+													<PasswordIndicator
+														count={passwordValue.length}
+														visible={promptStyle === 'secret' && !showPassword}
+														radius={5.6}
+														step={17}
+														accentRgb={isGlassTheme ? [0.95, 0.97, 1.0] : themeAccentRgb}
 													/>
 												</box>
+											</overlay>
 
-												<overlay hexpand valign="center">
-													<entry
-														{@attach focusEntry}
-														hexpand
-														class="lock-entry"
-														class:masked-shapes={promptStyle === 'secret' &&
-															!showPassword &&
-															passwordValue.length > 0}
-														visibility={promptStyle === 'visible' || showPassword}
-														sensitive={!authenticating && !isLockedOut}
-														placeholder-text={isLockedOut
-															? `Wait ${lockoutRemainingSec}s…`
-															: promptLabel || 'Enter password…'}
-														aria-label={awaitingSecondFactor ? promptLabel : 'Password'}
-														onfocus={() => {
-															if (inputMode?.tabletMode) {
-																void Promise.resolve(inputMode.showOsk?.()).catch(() => {});
-															}
-														}}
-														onkeydown={() => refreshCapsLock(true)}
-														onkeyup={() => refreshCapsLock(true)}
-														oninput={(val: string) => {
-															refreshCapsLock(false);
-															onPasswordInput?.(val ?? '');
-														}}
-														onactivate={() => void triggerSubmit()}
-													/>
-													<box type="overlay" hexpand vexpand can-target={false}>
-														<PasswordIndicator
-															count={passwordValue.length}
-															visible={promptStyle === 'secret' && !showPassword}
-															accentRgb={isGlassTheme ? undefined : themeAccentRgb}
-														/>
-													</box>
-												</overlay>
+											{#if capsLockOn}
+												<label
+													class="lock-caps-badge"
+													valign="center"
+													xalign={0.5}
+													yalign={0.5}
+													accessible-role="alert"
+													aria-label="Caps Lock is on"
+												>
+													CAPS
+												</label>
+											{/if}
 
-												{#if capsLockOn}
-													<label
-														class="lock-caps-badge"
-														valign="center"
-														xalign={0.5}
-														yalign={0.5}
-														accessible-role="alert"
-														aria-label="Caps Lock is on"
-													>
-														CAPS
-													</label>
-												{/if}
-
-												{#if promptStyle === 'secret'}
-													<button
-														class="lock-util-btn"
-														class:active={showPassword}
-														width-request={isTablet ? 44 : 36}
-														height-request={isTablet ? 44 : 36}
-														hexpand={false}
-														valign="center"
-														focusable
-														aria-pressed={showPassword}
-														aria-label={showPassword ? 'Hide password' : 'Show password'}
-														tooltip={showPassword ? 'Hide Password' : 'Show Password'}
-														onclick={() => onToggleShowPassword?.()}
-													>
-														<MatIcon
-															name={showPassword ? 'visibility_off' : 'visibility'}
-															size={17}
-														/>
-													</button>
-												{/if}
-
-												{#if showOskBtn && onToggleOsk}
-													<button
-														class="lock-util-btn"
-														class:active={Boolean(inputMode?.oskVisible)}
-														width-request={isTablet ? 44 : 36}
-														height-request={isTablet ? 44 : 36}
-														hexpand={false}
-														valign="center"
-														focusable
-														aria-pressed={Boolean(inputMode?.oskVisible)}
-														aria-label="Toggle on-screen keyboard"
-														tooltip="On-Screen Keyboard"
-														onclick={() => onToggleOsk?.()}
-													>
-														<MatIcon name="keyboard" size={17} />
-													</button>
-												{/if}
-
+											{#if promptStyle === 'secret' && passwordValue.length > 0}
 												<button
-													class="lock-submit-btn"
-													width-request={isTablet ? 44 : 40}
-													height-request={isTablet ? 44 : 40}
+													class="lock-util-btn"
+													class:active={showPassword}
+													width-request={isTablet ? 40 : 30}
+													height-request={isTablet ? 40 : 30}
 													hexpand={false}
 													valign="center"
 													focusable
-													aria-label={submitLabel}
-													tooltip={isLockedOut
-														? `Locked out (${lockoutRemainingSec}s)`
-														: submitLabel}
-													sensitive={!authenticating && !isLockedOut}
-													onclick={() => void triggerSubmit()}
+													aria-pressed={showPassword}
+													aria-label={showPassword ? 'Hide password' : 'Show password'}
+													tooltip={showPassword ? 'Hide Password' : 'Show Password'}
+													onclick={() => onToggleShowPassword?.()}
 												>
 													<MatIcon
-														name={authenticating || isLockedOut ? 'hourglass_top' : 'arrow_forward'}
-														size={18}
+														name={showPassword ? 'visibility_off' : 'visibility'}
+														size={15}
 													/>
 												</button>
-											</box>
-										</box>
-									</overlay>
+											{/if}
 
-									{#if errorMessage || isLockedOut}
-										<box
-											class="lock-error-pill"
-											spacing={6}
-											halign="center"
-											valign="center"
-											accessible-role="alert"
-										>
-											<MatIcon name="error" size={14} class="lock-error-icon" />
-											<label class="lock-error-text" wrap max-width-chars={44}>
-												{errorMessage
-													? isLockedOut
-														? `${errorMessage} · Wait ${lockoutRemainingSec}s`
-														: errorMessage
-													: `Too many attempts — try again in ${lockoutRemainingSec}s`}
-											</label>
-										</box>
-									{:else if statusLine}
-										{#if statusClickable && onStatusClick}
+											{#if showOskBtn && onToggleOsk}
+												<button
+													class="lock-util-btn"
+													class:active={Boolean(inputMode?.oskVisible)}
+													width-request={isTablet ? 40 : 30}
+													height-request={isTablet ? 40 : 30}
+													hexpand={false}
+													valign="center"
+													focusable
+													aria-pressed={Boolean(inputMode?.oskVisible)}
+													aria-label="Toggle on-screen keyboard"
+													tooltip="On-Screen Keyboard"
+													onclick={() => onToggleOsk?.()}
+												>
+													<MatIcon name="keyboard" size={15} />
+												</button>
+											{/if}
+
 											<button
-												class="lock-status-btn"
+												class="lock-submit-btn"
+												class:ready={passwordValue.length > 0 || promptStyle === 'visible'}
+												class:authenticating
+												width-request={isTablet ? 40 : 32}
+												height-request={isTablet ? 40 : 32}
+												hexpand={false}
+												valign="center"
 												focusable
-												halign="center"
-												aria-label={statusAriaLabel || statusLine}
-												onclick={() => onStatusClick?.()}
+												aria-label={submitLabel}
+												tooltip={isLockedOut
+													? `Locked out (${lockoutRemainingSec}s)`
+													: submitLabel}
+												sensitive={!authenticating && !isLockedOut}
+												onclick={() => void triggerSubmit()}
 											>
-												<label class="lock-status-sub">{statusLine}</label>
+												<MatIcon
+													name={authenticating || isLockedOut ? 'hourglass_top' : 'arrow_forward'}
+													size={15}
+												/>
 											</button>
-										{:else}
-											<label class="lock-status-sub" halign="center">{statusLine}</label>
-										{/if}
-									{/if}
-								</box>
-							</fixed>
+										</box>
+									</box>
+								</overlay>
 
-							{#if afterAuth}
-								{@render afterAuth(glassCtx)}
-							{/if}
-						{/if}
+								{#if errorMessage || isLockedOut}
+									<box
+										class="lock-error-pill"
+										spacing={6}
+										halign="center"
+										valign="center"
+										accessible-role="alert"
+									>
+										<MatIcon name="error" size={13} class="lock-error-icon" />
+										<label class="lock-error-text" wrap max-width-chars={44}>
+											{errorMessage
+												? isLockedOut
+													? `${errorMessage} · Wait ${lockoutRemainingSec}s`
+													: errorMessage
+												: `Too many attempts — try again in ${lockoutRemainingSec}s`}
+										</label>
+									</box>
+								{:else if statusLine}
+									{#if statusClickable && onStatusClick}
+										<button
+											class="lock-status-btn"
+											focusable
+											halign="center"
+											aria-label={statusAriaLabel || statusLine}
+											onclick={() => onStatusClick?.()}
+										>
+											<label class="lock-status-sub">{statusLine}</label>
+										</button>
+									{:else}
+										<label class="lock-status-sub" halign="center">{statusLine}</label>
+									{/if}
+								{/if}
+
+								{#if belowCapsule}
+									<box
+										class="lock-below-capsule-slot"
+										halign="center"
+										valign="start"
+										{@attach attachBelowCapsuleSlot}
+									>
+										{@render belowCapsule(glassCtx)}
+									</box>
+								{/if}
+							</box>
+						</fixed>
 					{:else}
-						<fixed class="lock-center-fixed" halign="center" valign="center">
+						<fixed class="lock-center-fixed" halign="center" valign="start">
 							<overlay
 								class="lock-glass-host lock-glass-pill"
 								hexpand={false}
@@ -1526,108 +1649,160 @@
 					{/if}
 				</box>
 
-				<!-- Bottom Floating Liquid Glass Power Capsule -->
-				{#if isFocusedMon && showPowerActions}
-					<box class="lock-bottombar" orientation="vertical" spacing={8} halign="center" valign="end" vexpand={false}>
-						{#if confirmPower}
-							<box class="lock-confirm-pill" spacing={8} halign="center" valign="center">
-								<MatIcon name="warning" size={14} />
-								<label>Click {confirmPower} again to confirm</label>
-							</box>
-						{:else if powerNotice}
-							<overlay
-								class="lock-glass-host lock-glass-pill"
-								hexpand={false}
-								vexpand={false}
-								halign="center"
-								valign="center"
-								{@attach liquidGlassBackdrop({
-									getStage: () => stageByMonitor[mon.key] ?? null,
-									getTexture: () => glassTexByMonitor[mon.key] ?? null,
-									radius: 999,
-									surface: 'pill'
-								})}
-							>
-								<box type="overlay" class="lock-pill" halign="center">
-									<label class="lock-pill-sub">{powerNotice}</label>
-								</box>
-							</overlay>
-						{/if}
-
-						<overlay
-							class="lock-power-dock-wrap lock-glass-host lock-glass-pill"
-							hexpand={false}
-							vexpand={false}
-							halign="center"
-							valign="center"
-							{@attach liquidGlassBackdrop({
-								getStage: () => stageByMonitor[mon.key] ?? null,
-								getTexture: () => glassTexByMonitor[mon.key] ?? null,
-								radius: 999,
-								surface: 'pill'
-							})}
-						>
-							<box type="overlay" class="lock-power-dock" spacing={3} halign="center" valign="center">
-								{#if showDisplayOff && onDisplayOff}
-									<button
-										class="lock-power-btn"
-										focusable
-										aria-label="Turn off display"
-										tooltip="Turn off display (DPMS)"
-										onclick={() => onDisplayOff?.()}
-									>
-										<box spacing={5} valign="center">
-											<MatIcon name="monitor" size={14} />
-											<label>Display Off</label>
-										</box>
-									</button>
-								{/if}
-								{#if onPowerAction}
-									<button
-										class="lock-power-btn"
-										class:armed={confirmPower === 'suspend'}
-										focusable
-										aria-label="Suspend"
-										tooltip="Suspend"
-										onclick={() => onPowerAction?.('suspend')}
-									>
-										<box spacing={5} valign="center">
-											<MatIcon name="bedtime" size={14} />
-											<label>Suspend</label>
-										</box>
-									</button>
-									<button
-										class="lock-power-btn"
-										class:armed={confirmPower === 'reboot'}
-										focusable
-										aria-label="Reboot"
-										tooltip="Reboot"
-										onclick={() => onPowerAction?.('reboot')}
-									>
-										<box spacing={5} valign="center">
-											<MatIcon name="restart_alt" size={14} />
-											<label>Reboot</label>
-										</box>
-									</button>
-									<button
-										class="lock-power-btn danger"
-										class:armed={confirmPower === 'poweroff'}
-										focusable
-										aria-label="Shut Down"
-										tooltip="Shut Down"
-										onclick={() => onPowerAction?.('poweroff')}
-									>
-										<box spacing={5} valign="center">
-											<MatIcon name="power_settings_new" size={14} />
-											<label>Shut Down</label>
-										</box>
-									</button>
-								{/if}
-							</box>
-						</overlay>
-					</box>
-				{/if}
+				<!-- Bottom breathing spacer (power icons live cleanly in bottom-right corner overlay) -->
 			</box>
+
+			<!-- Bottom-Right Anchored Whisper-Quiet Power Icon Dock -->
+			{#if isFocusedMon && showPowerActions}
+				<box
+					type="overlay"
+					class="lock-bottombar lock-bottom-end-layer"
+					orientation="vertical"
+					spacing={8}
+					halign="end"
+					valign="end"
+					hexpand={false}
+					vexpand={false}
+				>
+					{#if confirmPower}
+						<box class="lock-confirm-pill" spacing={7} halign="end" valign="center">
+							<MatIcon name="warning" size={13} />
+							<label>Click {confirmPower} again to confirm</label>
+						</box>
+					{:else if powerNotice}
+						<box class="lock-notice-pill" halign="end">
+							<label class="lock-pill-sub">{powerNotice}</label>
+						</box>
+					{/if}
+
+					<overlay
+						class="lock-glass-host lock-glass-pill"
+						hexpand={false}
+						vexpand={false}
+						halign="end"
+						valign="end"
+						{@attach liquidGlassBackdrop({
+							getStage: () => stageByMonitor[mon.key] ?? null,
+							getTexture: () => glassTexByMonitor[mon.key] ?? null,
+							radius: 999,
+							surface: 'pill'
+						})}
+					>
+						<box type="overlay" class="lock-power-dock" spacing={2} halign="center" valign="center">
+							{#if showDisplayOff && onDisplayOff}
+								<button
+									class="lock-power-icon-btn"
+									width-request={isTablet ? 40 : 30}
+									height-request={isTablet ? 40 : 30}
+									focusable
+									aria-label="Turn off display"
+									tooltip="Display Off"
+									onclick={() => onDisplayOff?.()}
+								>
+									<MatIcon name="monitor" size={15} />
+								</button>
+							{/if}
+							{#if onPowerAction}
+								<button
+									class="lock-power-icon-btn"
+									class:armed={confirmPower === 'suspend'}
+									width-request={isTablet ? 40 : 30}
+									height-request={isTablet ? 40 : 30}
+									focusable
+									aria-label="Suspend"
+									tooltip="Suspend"
+									onclick={() => onPowerAction?.('suspend')}
+								>
+									<MatIcon name="bedtime" size={15} />
+								</button>
+								<button
+									class="lock-power-icon-btn"
+									class:armed={confirmPower === 'reboot'}
+									width-request={isTablet ? 40 : 30}
+									height-request={isTablet ? 40 : 30}
+									focusable
+									aria-label="Reboot"
+									tooltip="Reboot"
+									onclick={() => onPowerAction?.('reboot')}
+								>
+									<MatIcon name="restart_alt" size={15} />
+								</button>
+								<button
+									class="lock-power-icon-btn danger"
+									class:armed={confirmPower === 'poweroff'}
+									width-request={isTablet ? 40 : 30}
+									height-request={isTablet ? 40 : 30}
+									focusable
+									aria-label="Shut Down"
+									tooltip="Shut Down"
+									onclick={() => onPowerAction?.('poweroff')}
+								>
+									<MatIcon name="power_settings_new" size={15} />
+								</button>
+							{/if}
+						</box>
+					</overlay>
+				</box>
+			{/if}
+
+			<!-- Top-Left Anchored Popover Layer (e.g. Hosted Session Chooser — zero layout shift) -->
+			{#if isFocusedMon && topStartPopover}
+				<box
+					type="overlay"
+					class="lock-top-popover-layer"
+					halign="start"
+					valign="start"
+					hexpand={false}
+					vexpand={false}
+				>
+					{@render topStartPopover(glassCtx)}
+				</box>
+			{/if}
+
+			<!-- Top-Right Anchored Popover Layer (Accessibility Quick Panel — matches top-left popover!) -->
+			{#if isFocusedMon && a11yOpen}
+				<box
+					type="overlay"
+					class="lock-top-end-popover-layer"
+					halign="end"
+					valign="start"
+					hexpand={false}
+					vexpand={false}
+				>
+					<overlay
+						class="lock-picker-card lock-a11y-card lock-glass-host"
+						hexpand={false}
+						vexpand={false}
+						halign="end"
+						valign="start"
+						{@attach attachA11yCard}
+						{@attach focusTrap({
+							active: () => a11yOpen,
+							autoFocus: true,
+							restoreFocus: false,
+							onEscape: () => onCloseA11y?.()
+						})}
+						{@attach liquidGlassBackdrop({
+							getStage: () => stageByMonitor[mon.key] ?? null,
+							getTexture: () => glassTexByMonitor[mon.key] ?? null,
+							radius: 18,
+							surface: 'modal'
+						})}
+					>
+						<box type="overlay" class="lock-a11y-inner" width-request={336}>
+							<A11yQuickPanel
+								{inputMode}
+								compact={true}
+								showHeader={true}
+								showBack={false}
+								targetWindows={getTargetWindows ? getTargetWindows() : [...mountedWindows]}
+								onback={() => onCloseA11y?.()}
+								onchange={(st) => onA11yChange?.(st)}
+							/>
+						</box>
+					</overlay>
+				</box>
+			{/if}
 
 			<!-- Cancellable DPMS Blackout Curtain -->
 			{#if dpmsFading}

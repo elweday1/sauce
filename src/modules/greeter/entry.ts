@@ -28,9 +28,17 @@ function applySyncedGreeterStyle(): void {
 }
 
 applySyncedGreeterStyle();
+if (!getEnv('SHELL_GREETER')) {
+	setEnv('SHELL_GREETER', '1', false);
+}
 
 void bootShellHost({
 	applicationId: 'dev.shell.Greeter',
 	enableIpc: false,
-	forceCliArgs: ['--only', 'greeter']
+	forceCliArgs: [
+		'--only',
+		'lock,greeter',
+		'--without',
+		'notifications,audio,bluetooth,browser,auto-rotate,logind-idle'
+	]
 });

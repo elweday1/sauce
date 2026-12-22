@@ -13,8 +13,8 @@
 	let {
 		count = 0,
 		visible = true,
-		radius = 5.1,
-		step = 16,
+		radius = 5.6,
+		step = 17,
 		label = 'Password length indicator',
 		accentRgb
 	}: {
@@ -161,11 +161,10 @@
 		const cy = height / 2;
 
 		const corner = desktopStyle.getToken<string>('shape.corner', 'rounded');
-		const indicatorForm = desktopStyle.getToken<string>('indicator.form', 'continuous');
+		const indicatorForm = desktopStyle.getToken<string>('indicator.form', 'expressive');
 		const motionFeel = desktopStyle.getToken<string>('motion.feel', 'smooth');
-		const useExpressiveShapes =
-			indicatorForm === 'expressive' || indicatorForm === 'wavy';
 		const useSharpSquares = corner === 'sharp' || corner === 'crisp';
+		const useExpressiveShapes = !useSharpSquares && indicatorForm !== 'plain';
 		const instantScale = isReducedMotion() || motionFeel === 'instant';
 
 		for (let i = startIdx; i < safeCount; i++) {

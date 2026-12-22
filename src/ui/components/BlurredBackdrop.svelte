@@ -119,27 +119,40 @@
 		}
 
 		if (dim > 0) {
-			cr.setSourceRGBA(0.04, 0.05, 0.08, Math.max(0, Math.min(0.85, dim)));
+			cr.setSourceRGBA(0.03, 0.04, 0.07, Math.max(0, Math.min(0.85, dim)));
 			cr.paint();
 		}
 
 		if (vignette) {
 			try {
+				const LinearGradient = (Cairo as any)?.LinearGradient;
+				if (typeof LinearGradient === 'function') {
+					// Cinematic top + bottom editorial scrim: keeps middle artwork open & luminous
+					// while ensuring effortless legibility for the upper clock and lower auth dock.
+					const vGrad = new LinearGradient(0, 0, 0, h);
+					vGrad.addColorStopRGBA(0.0, 0.025, 0.032, 0.055, 0.36);
+					vGrad.addColorStopRGBA(0.24, 0.025, 0.032, 0.055, 0.06);
+					vGrad.addColorStopRGBA(0.62, 0.025, 0.032, 0.055, 0.0);
+					vGrad.addColorStopRGBA(0.82, 0.02, 0.026, 0.048, 0.28);
+					vGrad.addColorStopRGBA(1.0, 0.015, 0.02, 0.04, 0.56);
+					cr.setSource(vGrad);
+					cr.paint();
+				}
 				const RadialGradient = (Cairo as any)?.RadialGradient;
 				if (typeof RadialGradient === 'function') {
 					const cx = w * 0.5;
-					const cy = h * 0.46;
-					const innerR = Math.min(w, h) * 0.22;
-					const outerR = Math.hypot(w, h) * 0.58;
+					const cy = h * 0.48;
+					const innerR = Math.min(w, h) * 0.28;
+					const outerR = Math.hypot(w, h) * 0.62;
 					const grad = new RadialGradient(cx, cy, innerR, cx, cy, outerR);
-					grad.addColorStopRGBA(0, 0.03, 0.04, 0.07, 0.0);
-					grad.addColorStopRGBA(0.65, 0.03, 0.04, 0.07, 0.18);
-					grad.addColorStopRGBA(1, 0.02, 0.025, 0.045, 0.48);
+					grad.addColorStopRGBA(0, 0.02, 0.025, 0.045, 0.0);
+					grad.addColorStopRGBA(0.7, 0.02, 0.025, 0.045, 0.10);
+					grad.addColorStopRGBA(1, 0.015, 0.02, 0.04, 0.32);
 					cr.setSource(grad);
 					cr.paint();
 				}
 			} catch {
-				// ignore if RadialGradient unavailable
+				// ignore if gradients unavailable
 			}
 		}
 	}

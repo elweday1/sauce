@@ -19,6 +19,7 @@
 		type AuthScreenMonitor
 	} from '#ui';
 	import { getMonitorKey, lockController } from './controller.svelte.ts';
+	import { lockHost } from './widget-host.svelte.ts';
 
 	let {
 		ctx,
@@ -28,10 +29,24 @@
 		app?: any;
 	} = $props();
 
+	const extProvider = $derived(lockHost.provider);
+
 	$effect(() => {
+		if (extProvider) {
+			extProvider.setApp?.(app ?? null);
+			return () => extProvider.setApp?.(null);
+		}
 		lockController.setApp(app ?? null);
 		return () => lockController.setApp(null);
 	});
+
+	const topStartWidgets = $derived(lockHost.widgetsFor('top-start'));
+	const topStartPopoverWidgets = $derived(lockHost.widgetsFor('top-start-popover'));
+	const belowClockWidgets = $derived(lockHost.widgetsFor('below-clock'));
+	const identityWidgets = $derived(lockHost.widgetsFor('identity'));
+	const beforeCapsuleWidgets = $derived(lockHost.widgetsFor('before-capsule'));
+	const belowCapsuleWidgets = $derived(lockHost.widgetsFor('below-capsule'));
+	const afterAuthWidgets = $derived(lockHost.widgetsFor('after-auth'));
 
 	const auth = $derived(lockController.getAuth(ctx));
 	const session = $derived(lockController.getSession(ctx));
@@ -46,7 +61,7 @@
 	const a11yStore = getA11yStore();
 	const isTablet = $derived(Boolean(a11yStore.current.largeTargets));
 	const showOskBtn = $derived(
-		Boolean(inputMode && (inputMode.oskAvailable || inputMode.tabletMode || inputMode.hasTouch))
+		Boolean(inputMode && (inputMode.tabletMode || inputMode.oskVisible))
 	);
 	const dpmsPaused = $derived(Boolean(session?.dpmsOff || lockController.monitorsOff));
 
@@ -295,7 +310,114 @@
 	}
 </script>
 
-{#if lockController.isActive}
+{#if extProvider && extProvider.active}
+	<AuthScreen
+		monitors={extProvider.monitors}
+		activeMonitorKey={extProvider.activeMonitorKey}
+		onSelectMonitor={(mon, idx) => extProvider.onSelectMonitor(mon, idx)}
+		namespace={extProvider.namespace}
+		ariaLabel={extProvider.ariaLabel}
+		inactivePrompt={extProvider.inactivePrompt}
+		inactiveIcon="lock"
+		leadIcon="lock"
+		useNativeSessionLock={false}
+		isPreview={extProvider.isPreview}
+		previewLabel={extProvider.previewLabel}
+		onClosePreview={() => extProvider.onClosePreview()}
+		{isTablet}
+		displayName={extProvider.displayName}
+		avatarPath={extProvider.avatarPath}
+		onIdentityClick={extProvider.onIdentityClick}
+		identityAriaLabel={extProvider.identityAriaLabel}
+		identityTooltip={extProvider.identityTooltip}
+		kbdShortCode={extProvider.kbdShortCode}
+		kbdFullName={extProvider.kbdFullName}
+		onSwitchKbd={() => extProvider.onSwitchKbd()}
+		netIcon={extProvider.netIcon}
+		netTooltip={extProvider.netTooltip}
+		batIcon={extProvider.batIcon}
+		batPercent={extProvider.batPercent}
+		a11yOpen={extProvider.a11yOpen}
+		onToggleA11y={() => extProvider.onToggleA11y()}
+		onCloseA11y={() => extProvider.onCloseA11y()}
+		onA11yChange={(st) => extProvider.onA11yChange(st)}
+		{inputMode}
+		{showOskBtn}
+		onToggleOsk={toggleOsk}
+		promptStyle={extProvider.promptStyle}
+		promptLabel={extProvider.promptLabel}
+		awaitingSecondFactor={extProvider.awaitingSecondFactor}
+		passwordValue={extProvider.passwordValue}
+		showPassword={extProvider.showPassword}
+		onPasswordInput={(val) => extProvider.onPasswordInput(val)}
+		onToggleShowPassword={() => extProvider.onToggleShowPassword()}
+		onSubmit={(live) => extProvider.onSubmit(live)}
+		submitLabel={extProvider.submitLabel}
+		authenticating={extProvider.authenticating}
+		errorMessage={extProvider.errorMessage}
+		errorSeq={extProvider.errorSeq}
+		statusLine={extProvider.statusLine}
+		showPowerActions={extProvider.showPowerActions}
+		showDisplayOff={false}
+		confirmPower={extProvider.confirmPower}
+		powerNotice={extProvider.powerNotice}
+		onPowerAction={(a) => extProvider.onPowerAction(a)}
+		onScrimClick={extProvider.onScrimClick}
+		onEscape={() => extProvider.onEscape()}
+		onWindowAttach={(win, mon, isFocused) => extProvider.onWindowAttach(win, mon, isFocused)}
+		onEntryAttach={(wgt) => extProvider.onEntryAttach(wgt)}
+		getTargetWindows={() => extProvider.getTargetWindows()}
+	>
+		{#snippet topStart(glass)}
+			{#each topStartWidgets as w (w.id)}
+				{@const Widget = w.component}
+				<Widget {glass} {...(w.getProps?.() ?? {})} />
+			{/each}
+		{/snippet}
+
+		{#snippet topStartPopover(glass)}
+			{#each topStartPopoverWidgets as w (w.id)}
+				{@const Widget = w.component}
+				<Widget {glass} {...(w.getProps?.() ?? {})} />
+			{/each}
+		{/snippet}
+
+		{#snippet belowClock(glass)}
+			{#each belowClockWidgets as w (w.id)}
+				{@const Widget = w.component}
+				<Widget {glass} {...(w.getProps?.() ?? {})} />
+			{/each}
+		{/snippet}
+
+		{#snippet identityExtra(glass)}
+			{#each identityWidgets as w (w.id)}
+				{@const Widget = w.component}
+				<Widget {glass} {...(w.getProps?.() ?? {})} />
+			{/each}
+		{/snippet}
+
+		{#snippet beforeCapsule(glass)}
+			{#each beforeCapsuleWidgets as w (w.id)}
+				{@const Widget = w.component}
+				<Widget {glass} {...(w.getProps?.() ?? {})} />
+			{/each}
+		{/snippet}
+
+		{#snippet belowCapsule(glass)}
+			{#each belowCapsuleWidgets as w (w.id)}
+				{@const Widget = w.component}
+				<Widget {glass} {...(w.getProps?.() ?? {})} />
+			{/each}
+		{/snippet}
+
+		{#snippet afterAuth(glass)}
+			{#each afterAuthWidgets as w (w.id)}
+				{@const Widget = w.component}
+				<Widget {glass} {...(w.getProps?.() ?? {})} />
+			{/each}
+		{/snippet}
+	</AuthScreen>
+{:else if lockController.isActive}
 	<AuthScreen
 		monitors={screenMonitors}
 		activeMonitorKey={lockController.activeMonitorKey}
@@ -380,7 +502,21 @@
 		announcementSeq={lockController.announcementSeq}
 		lastAnnouncement={lockController.lastAnnouncement}
 	>
-		{#snippet identityExtra()}
+		{#snippet topStart(glass)}
+			{#each topStartWidgets as w (w.id)}
+				{@const Widget = w.component}
+				<Widget {glass} {...(w.getProps?.() ?? {})} />
+			{/each}
+		{/snippet}
+
+		{#snippet topStartPopover(glass)}
+			{#each topStartPopoverWidgets as w (w.id)}
+				{@const Widget = w.component}
+				<Widget {glass} {...(w.getProps?.() ?? {})} />
+			{/each}
+		{/snippet}
+
+		{#snippet identityExtra(glass)}
 			{#if lockController.fingerprintEnabled && (auth?.fprintAvailable || lockController.fingerprintStatus)}
 				{@const fprintError =
 					lockController.fingerprintState === 'no-match' ||
@@ -405,9 +541,14 @@
 					/>
 				</button>
 			{/if}
+			{#each identityWidgets as w (w.id)}
+				{@const Widget = w.component}
+				<Widget {glass} {...(w.getProps?.() ?? {})} />
+			{/each}
 		{/snippet}
 
-		{#snippet afterAuth({ stage, texture })}
+		{#snippet belowClock(glass)}
+			{@const { stage, texture } = glass}
 			{#if lockController.showMedia && media && media.activePlayer}
 				{@const mediaFrac =
 					media.durationSec > 0
@@ -422,7 +563,7 @@
 					{@attach liquidGlassBackdrop({
 						getStage: () => stage,
 						getTexture: () => texture,
-						radius: 24,
+						radius: 20,
 						surface: 'card'
 					})}
 				>
@@ -430,30 +571,30 @@
 						type="overlay"
 						class="lock-media-inner"
 						orientation="vertical"
-						spacing={8}
-						width-request={396}
+						spacing={7}
+						width-request={320}
 						accessible-role="region"
 						aria-label="Media playback controls"
 					>
-						<box spacing={11} valign="center">
+						<box spacing={10} valign="center">
 							<CoverImage
 								file={media.artLocalPath}
-								width={42}
-								height={42}
-								radius={12}
+								width={38}
+								height={38}
+								radius={10}
 								scrim="none"
 							/>
 							<box orientation="vertical" spacing={1} hexpand valign="center">
-								<label xalign={0} ellipsize="end" max-width-chars={20} class="lock-media-title">
+								<label xalign={0} ellipsize="end" max-width-chars={18} class="lock-media-title">
 									{media.title || media.activePlayer.identity}
 								</label>
 								{#if media.artist || (media.title && media.activePlayer.identity)}
-									<label xalign={0} ellipsize="end" max-width-chars={22} class="lock-media-artist">
+									<label xalign={0} ellipsize="end" max-width-chars={20} class="lock-media-artist">
 										{media.artist || media.activePlayer.identity}
 									</label>
 								{/if}
 							</box>
-							<box spacing={5} valign="center">
+							<box spacing={3} valign="center">
 								<button
 									class="lock-media-btn"
 									focusable
@@ -462,7 +603,7 @@
 									tooltip="Previous track"
 									onclick={() => void media.prev().catch(() => {})}
 								>
-									<MatIcon name="skip_previous" size={17} />
+									<MatIcon name="skip_previous" size={16} />
 								</button>
 								<button
 									class="lock-media-btn primary"
@@ -471,7 +612,7 @@
 									tooltip={media.playing ? 'Pause' : 'Play'}
 									onclick={() => void media.playPause().catch(() => {})}
 								>
-									<MatIcon name={media.playing ? 'pause' : 'play_arrow'} size={18} />
+									<MatIcon name={media.playing ? 'pause' : 'play_arrow'} size={17} />
 								</button>
 								<button
 									class="lock-media-btn"
@@ -481,12 +622,12 @@
 									tooltip="Next track"
 									onclick={() => void media.next().catch(() => {})}
 								>
-									<MatIcon name="skip_next" size={17} />
+									<MatIcon name="skip_next" size={16} />
 								</button>
 							</box>
 						</box>
 						{#if media.durationSec > 0}
-							<box orientation="vertical" spacing={4}>
+							<box orientation="vertical" spacing={3}>
 								<progressbar class="lock-media-progress" fraction={mediaFrac} />
 								<box>
 									<label class="lock-media-time shell-num" xalign={0} hexpand>
@@ -519,13 +660,13 @@
 					<box
 						type="overlay"
 						class="lock-notifs-inner"
-						spacing={7}
+						spacing={6}
 						halign="center"
 						valign="center"
 						accessible-role="status"
 						aria-label={`${notifs.items.length} notification${notifs.items.length === 1 ? '' : 's'}`}
 					>
-						<MatIcon name="notifications" size={14} class="shell-primary-icon" />
+						<MatIcon name="notifications" size={13} />
 						<label class="lock-pill-sub shell-num">
 							{notifs.items.length} notification{notifs.items.length === 1 ? '' : 's'}
 						</label>

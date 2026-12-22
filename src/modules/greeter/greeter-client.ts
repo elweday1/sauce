@@ -468,14 +468,6 @@ export async function discoverSessionsAsync(): Promise<GreeterSession[]> {
 }
 
 export async function resolveGreeterWallpaperAsync(): Promise<string> {
-	for (const candidate of [
-		'/var/cache/shell-greeter/wallpaper',
-		'/var/cache/shell-greeter/wallpaper.jpg',
-		'/var/cache/shell-greeter/wallpaper.png'
-	]) {
-		if (await isRegularFileAsync(candidate)) return candidate;
-	}
-
 	try {
 		const raw = await readOptionalText(`${getStateDir('shell')}/wallpaper_state.json`);
 		if (raw) {
@@ -484,7 +476,15 @@ export async function resolveGreeterWallpaperAsync(): Promise<string> {
 			if (p && (await isRegularFileAsync(p))) return p;
 		}
 	} catch {
-		// ignore
+		// ignore (expected under greetd user where $HOME is not the desktop user's)
+	}
+
+	for (const candidate of [
+		'/var/cache/shell-greeter/wallpaper',
+		'/var/cache/shell-greeter/wallpaper.jpg',
+		'/var/cache/shell-greeter/wallpaper.png'
+	]) {
+		if (await isRegularFileAsync(candidate)) return candidate;
 	}
 	return '';
 }

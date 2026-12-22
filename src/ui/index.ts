@@ -260,8 +260,14 @@ export {
 	type DeviceSignalInput
 } from './lib/device-icons.ts';
 
-// === Shared Auth Screen Stylesheet (Lock + Greeter) ===
+// === Shared Auth Screen Stylesheet & Session-Lock Host Contract ===
 export { default as authScreenCss } from './lib/auth-screen.css';
+export type {
+	LockSessionProvider,
+	LockWidgetHostContract,
+	LockWidgetSlot,
+	LockWidgetSpec
+} from './lib/session-lock-host.ts';
 
 // === Promoted Kit Primitives (Zero-GTK, W3C Events) ===
 export {

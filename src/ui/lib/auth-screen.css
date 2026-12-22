@@ -1,14 +1,16 @@
 /* ============================================================================
    UNIFIED AUTH SCREEN CSS (src/ui/lib/auth-screen.css)
    Shared by both `lock` (`ext-session-lock-v1`) and `greeter` (`greetd`).
-   - Adapts seamlessly across Liquid Glass, Paper (offset + 14px grid),
-     Ink (hairline + instant B/W contrast), and Slate (matte shadow + tonal),
-     plus High Contrast, Reduce Transparency, Tablet Mode, and Reduced Motion.
-   - ZERO CSS `transform` on `.lock-glass-host` / blurred surfaces or their
-     ancestors so `m3-glass.glsl` refraction never tears; 180 Hz spatial spring
-     choreography runs exclusively via `Gtk.Fixed` (`setFixedChildTransform`).
-   - Canonical `--shell-dur-*`, `--shell-ease-*`, and `--shell-radius-*` tokens
-     throughout; zero `outline: none` and zero hardcoded px radii.
+   - Editorial 3-zone spatial composition:
+     1. Quiet floating top bar (single cohesive utility cluster)
+     2. Monumental upper-third clock + optional live media/notification strip
+     3. Open breathing wallpaper canvas
+     4. Grounded lower auth dock (compact frosted smoked-glass capsule)
+     5. Whisper-quiet bottom power strip
+   - ZERO clipped outer `outline-offset` on glass pills; focus is rendered
+     cleanly inside the capsule rim.
+   - Adapts across Glass, Paper, Ink, Slate, High Contrast, Reduce Transparency,
+     Tablet Mode, and Reduced Motion.
    ============================================================================ */
 
 window.shell-lock-window,
@@ -18,7 +20,7 @@ window.lock-window {
 	border: none;
 	box-shadow: none;
 	color: var(--shell-fg);
-	font-family: var(--shell-font);
+	font-family: "Google Sans Flex", "Inter Display", var(--shell-font);
 }
 
 window.shell-lock-window.native-session-lock,
@@ -29,7 +31,7 @@ window.lock-window.native-session-lock {
 .lock-scrim,
 .lock-root {
 	background-image: none;
-	padding: 20px 26px;
+	padding: 22px 30px 24px 30px;
 }
 
 .lock-backdrop-solid {
@@ -43,7 +45,19 @@ window.lock-window.native-session-lock {
 	background-repeat: repeat;
 }
 
-/* ==================== VSYNC / CSS OPACITY CHOREOGRAPHY (ZERO BLUR TRANSFORM) ==================== */
+/* ==================== SPATIAL ZONES & MOTION CHOREOGRAPHY ==================== */
+
+.lock-upper-zone {
+	margin-top: 46px;
+}
+
+.lock-lower-zone {
+	margin-bottom: 24px;
+}
+
+.lock-below-capsule-slot {
+	min-height: 156px;
+}
 
 .lock-backdrop-wrap {
 	opacity: 1;
@@ -68,8 +82,8 @@ window.lock-window.native-session-lock {
 }
 
 .lock-media-inner {
-	padding: 11px 13px;
-	border-radius: var(--shell-radius-popover);
+	padding: 10px 12px;
+	border-radius: 20px;
 	color: var(--shell-fg);
 }
 
@@ -79,18 +93,17 @@ window.lock-window.native-session-lock {
 }
 
 .lock-notifs-inner {
-	padding: 7px 16px;
+	padding: 5px 14px;
 	border-radius: var(--shell-radius-chip);
 	color: var(--shell-fg);
 }
 
 .lock-bottombar {
-	padding-bottom: 2px;
+	padding-bottom: 0px;
 	opacity: 1;
 	transition: opacity var(--shell-dur-med) var(--shell-ease-enter);
 }
 
-/* Initial pre-entry frame (clock & center cards are opacity- and spring-driven via Gtk.Fixed) */
 .lock-stage.phase-enter .lock-backdrop-wrap {
 	opacity: 1;
 	transition: none;
@@ -104,13 +117,11 @@ window.lock-window.native-session-lock {
 	transition: none;
 }
 
-/* Synchronized unlock / dismiss fade (clock & center exit via Gtk.Fixed VSync driver) */
 .lock-stage.phase-exit .lock-backdrop-wrap {
 	opacity: 0;
 	transition: opacity var(--shell-dur-med) var(--shell-ease-exit);
 }
 
-/* Keep backdrop opaque under ext-session-lock-v1 so compositor fallback never flashes through */
 .lock-stage.native-lock.phase-exit .lock-backdrop-wrap {
 	opacity: 1;
 	transition: none;
@@ -130,7 +141,7 @@ window.lock-window.native-session-lock {
 	background-color: transparent;
 	background-image: none;
 	border: none;
-	box-shadow: none;
+	box-shadow: 0 10px 32px rgba(0, 0, 0, 0.24), 0 2px 8px rgba(0, 0, 0, 0.14);
 	color: var(--shell-fg);
 }
 
@@ -140,11 +151,12 @@ window.lock-window.native-session-lock {
 }
 
 .lock-glass-card {
-	border-radius: var(--shell-radius-popover);
+	border-radius: 20px;
 }
 
 .lock-glass-modal {
-	border-radius: var(--shell-radius-modal);
+	border-radius: 24px;
+	box-shadow: var(--shell-shadow-modal);
 }
 
 /* Reduce Transparency fallback */
@@ -165,7 +177,7 @@ window.lock-window.native-session-lock {
 	box-shadow: none;
 }
 
-/* Non-glass themes (Paper, Ink, Slate): use compiled theme surface & elevation tokens */
+/* Non-glass themes (Paper, Ink, Slate) */
 .lock-stage.auth-theme-opaque .lock-glass-host {
 	background-color: var(--shell-surface-card, var(--shell-surface-solid));
 	background-image: none;
@@ -195,6 +207,238 @@ window.lock-window.native-session-lock {
 	box-shadow: var(--shell-shadow-modal);
 }
 
+/* ==================== UNIFIED FLOATING TOP BAR CLUSTERS ==================== */
+
+.lock-top-cluster {
+	min-height: 30px;
+	padding: 2px 4px;
+	border-radius: var(--shell-radius-chip);
+	background-color: transparent;
+	color: var(--shell-fg);
+}
+
+.lock-cluster-status {
+	padding: 0 8px;
+}
+
+.lock-cluster-sep {
+	min-width: 1px;
+	min-height: 12px;
+	margin: 0 2px;
+	background-color: rgba(255, 255, 255, 0.12);
+}
+
+.lock-bat-icon {
+	color: rgba(255, 255, 255, 0.88);
+}
+
+button.lock-cluster-btn {
+	min-height: 26px;
+	padding: 0 9px;
+	border-radius: var(--shell-radius-chip);
+	background-color: transparent;
+	background-image: none;
+	border: none;
+	box-shadow: none;
+	color: var(--shell-fg);
+	transition:
+		background-color var(--shell-dur-fast) var(--shell-ease-standard),
+		color var(--shell-dur-fast) var(--shell-ease-standard);
+}
+
+button.lock-cluster-btn:hover,
+button.lock-cluster-btn.active {
+	background-color: rgba(255, 255, 255, 0.12);
+}
+
+button.lock-cluster-icon-btn {
+	min-width: 28px;
+	min-height: 28px;
+	padding: 0;
+	border-radius: var(--shell-radius-chip);
+	background-color: transparent;
+	background-image: none;
+	border: none;
+	box-shadow: none;
+	color: rgba(255, 255, 255, 0.86);
+	transition:
+		background-color var(--shell-dur-fast) var(--shell-ease-standard),
+		color var(--shell-dur-fast) var(--shell-ease-standard),
+		transform var(--shell-dur-micro) var(--shell-ease-standard);
+}
+
+button.lock-cluster-icon-btn:hover {
+	background-color: rgba(255, 255, 255, 0.12);
+	color: #ffffff;
+}
+
+button.lock-cluster-icon-btn.active {
+	background-color: var(--shell-pill-active-bg);
+	color: #ffffff;
+}
+
+button.lock-cluster-icon-btn:active {
+	transform: scale(0.92);
+}
+
+.lock-pill {
+	min-height: 30px;
+	padding: 2px 11px;
+	border-radius: var(--shell-radius-chip);
+	background-color: transparent;
+	background-image: none;
+	border: none;
+	box-shadow: none;
+	color: var(--shell-fg);
+}
+
+.lock-pill.compact {
+	padding: 2px 9px;
+}
+
+button.lock-preview-chip {
+	background-color: transparent;
+	color: rgba(255, 255, 255, 0.88);
+	transition: background-color var(--shell-dur-fast) var(--shell-ease-standard);
+}
+
+button.lock-preview-chip:hover {
+	background-color: rgba(255, 255, 255, 0.10);
+	color: #ffffff;
+}
+
+.lock-preview-label {
+	font-size: var(--shell-text-sm);
+	font-weight: 600;
+	color: inherit;
+}
+
+.lock-pill-text {
+	font-size: var(--shell-text-sm);
+	font-weight: 600;
+	color: var(--shell-fg);
+}
+
+.lock-pill-sub {
+	font-size: var(--shell-text-sm);
+	font-weight: 500;
+	color: rgba(255, 255, 255, 0.76);
+}
+
+button.lock-kbd-btn {
+	background-color: transparent;
+	background-image: none;
+	border: none;
+	box-shadow: none;
+	color: var(--shell-fg);
+	transition:
+		background-color var(--shell-dur-fast) var(--shell-ease-standard),
+		color var(--shell-dur-fast) var(--shell-ease-standard);
+}
+
+button.lock-kbd-btn:hover,
+button.lock-kbd-btn.active {
+	background-color: rgba(255, 255, 255, 0.12);
+}
+
+.lock-stage.auth-emphasis-invert button.lock-cluster-btn.active,
+.lock-stage.auth-emphasis-invert button.lock-cluster-icon-btn.active,
+.lock-stage.auth-emphasis-invert button.lock-kbd-btn.active {
+	background-color: var(--shell-primary);
+	color: var(--shell-on-primary);
+}
+
+.lock-stage.auth-emphasis-invert button.lock-cluster-btn.active label,
+.lock-stage.auth-emphasis-invert button.lock-kbd-btn.active label {
+	color: var(--shell-on-primary);
+}
+
+/* ==================== MONUMENTAL EDITORIAL CLOCK ==================== */
+
+.lock-date {
+	font-family: "Google Sans Flex", "Inter Display", var(--shell-font);
+	font-size: calc(var(--shell-font-size) * 1.08);
+	font-weight: 600;
+	letter-spacing: 0.22em;
+	color: rgba(255, 255, 255, 0.84);
+	text-shadow:
+		0 2px 10px rgba(0, 0, 0, 0.65),
+		0 6px 26px rgba(0, 0, 0, 0.42);
+	padding-top: 2px;
+	margin-bottom: 4px;
+}
+
+.lock-clock {
+	font-family: "Google Sans Flex", "Inter Display", var(--shell-font);
+	font-size: calc(var(--shell-font-size) * 10.8);
+	font-weight: 600;
+	letter-spacing: -5.5px;
+	color: rgba(255, 255, 255, 0.96);
+	text-shadow:
+		0 4px 18px rgba(0, 0, 0, 0.50),
+		0 16px 52px rgba(0, 0, 0, 0.44);
+}
+
+.lock-stage.auth-headers-upper .lock-date,
+.lock-stage.auth-headers-upper .lock-picker-title {
+	text-transform: uppercase;
+	letter-spacing: 0.1em;
+}
+
+/* ==================== GROUNDED IDENTITY BLOCK ==================== */
+
+button.lock-identity-btn {
+	padding: 6px 14px;
+	border-radius: 18px;
+	background-color: transparent;
+	background-image: none;
+	border: none;
+	box-shadow: none;
+	transition: background-color var(--shell-dur-fast) var(--shell-ease-standard);
+}
+
+button.lock-identity-btn:hover {
+	background-color: rgba(255, 255, 255, 0.08);
+}
+
+.lock-avatar {
+	min-width: 62px;
+	min-height: 62px;
+	border-radius: var(--shell-radius-chip);
+	background-color: rgba(20, 24, 34, 0.56);
+	background-image: linear-gradient(
+		145deg,
+		color-mix(in srgb, var(--shell-primary) 54%, transparent),
+		color-mix(in srgb, var(--shell-secondary) 24%, transparent)
+	);
+	border: 1.5px solid rgba(255, 255, 255, 0.34);
+	box-shadow: 0 14px 34px rgba(0, 0, 0, 0.42), 0 0 0 4px rgba(255, 255, 255, 0.06);
+}
+
+.lock-avatar-img {
+	border-radius: var(--shell-radius-chip);
+	border: 1.5px solid rgba(255, 255, 255, 0.34);
+	box-shadow: 0 14px 34px rgba(0, 0, 0, 0.44), 0 0 0 4px rgba(255, 255, 255, 0.06);
+}
+
+.lock-avatar-text {
+	font-family: "Google Sans Flex", "Inter Display", var(--shell-font);
+	font-size: calc(var(--shell-font-size) * 1.55);
+	font-weight: 600;
+	color: #ffffff;
+}
+
+.lock-user-name {
+	font-family: "Google Sans Flex", "Inter Display", var(--shell-font);
+	font-size: calc(var(--shell-font-size) * 1.28);
+	font-weight: 600;
+	letter-spacing: 0.25px;
+	color: rgba(255, 255, 255, 0.97);
+	text-shadow:
+		0 2px 10px rgba(0, 0, 0, 0.62),
+		0 6px 22px rgba(0, 0, 0, 0.38);
+}
+
 .lock-stage.auth-theme-opaque .lock-avatar {
 	background-color: var(--shell-surface-card, var(--shell-surface-solid));
 	background-image: none;
@@ -206,208 +450,17 @@ window.lock-window.native-session-lock {
 	color: var(--shell-fg);
 }
 
-/* ==================== TOP BAR STADIUM PILLS & CIRCULAR BUTTONS ==================== */
-
-.lock-pill {
-	min-height: 32px;
-	padding: 3px 12px;
-	border-radius: var(--shell-radius-chip);
-	background-color: transparent;
-	background-image: none;
-	border: 1px solid transparent;
-	box-shadow: none;
-	color: var(--shell-fg);
-}
-
-.lock-pill.compact {
-	padding: 3px 10px;
-}
-
-.lock-status-pill {
-	padding: 3px 12px;
-}
-
-button.lock-circle-btn {
-	min-width: 32px;
-	min-height: 32px;
-	padding: 0;
-	border-radius: var(--shell-radius-chip);
-	background-color: transparent;
-	background-image: none;
-	border: 1px solid transparent;
-	color: var(--shell-fg);
-	box-shadow: none;
-	transition:
-		background-color var(--shell-dur-fast) var(--shell-ease-standard),
-		border-color var(--shell-dur-fast) var(--shell-ease-standard),
-		color var(--shell-dur-fast) var(--shell-ease-standard),
-		transform var(--shell-dur-micro) var(--shell-ease-standard);
-}
-
-button.lock-circle-btn:hover {
-	background-color: var(--shell-pill-hover-bg);
-	border-color: var(--shell-border);
-}
-
-button.lock-circle-btn.active {
-	background-color: var(--shell-pill-active-bg);
-	border-color: color-mix(in srgb, var(--shell-primary) 54%, var(--shell-border-strong));
-	color: var(--shell-fg);
-}
-
-.lock-stage.auth-emphasis-invert button.lock-circle-btn.active {
-	background-color: var(--shell-primary);
-	border-color: var(--shell-primary);
-	color: var(--shell-on-primary);
-}
-
-.lock-stage.auth-emphasis-underline button.lock-circle-btn.active {
-	background-color: var(--shell-fg);
-	border-color: var(--shell-fg);
-	color: var(--shell-surface-solid);
-}
-
-button.lock-circle-btn:active {
-	transform: scale(0.93);
-}
-
-button.lock-preview-chip {
-	background-color: color-mix(in srgb, var(--shell-primary) 24%, transparent);
-	border-color: color-mix(in srgb, var(--shell-primary) 54%, var(--shell-border-strong));
-	color: var(--shell-fg);
-	transition:
-		background-color var(--shell-dur-fast) var(--shell-ease-standard),
-		border-color var(--shell-dur-fast) var(--shell-ease-standard);
-}
-
-button.lock-preview-chip:hover {
-	background-color: color-mix(in srgb, var(--shell-primary) 38%, transparent);
-	border-color: var(--shell-border-strong);
-}
-
-.lock-preview-label {
-	font-size: var(--shell-text-sm);
-	font-weight: 700;
-	color: var(--shell-fg);
-}
-
-.lock-pill-text {
-	font-size: var(--shell-text-sm);
-	font-weight: 700;
-	color: var(--shell-fg);
-}
-
-.lock-pill-sub {
-	font-size: var(--shell-text-sm);
-	font-weight: 600;
-	color: var(--shell-fg-muted);
-}
-
-button.lock-kbd-btn {
-	background-color: transparent;
-	background-image: none;
-	border: 1px solid transparent;
-	color: var(--shell-fg);
-	transition:
-		background-color var(--shell-dur-fast) var(--shell-ease-standard),
-		border-color var(--shell-dur-fast) var(--shell-ease-standard),
-		color var(--shell-dur-fast) var(--shell-ease-standard);
-}
-
-button.lock-kbd-btn:hover,
-button.lock-kbd-btn.active {
-	background-color: var(--shell-pill-hover-bg);
-	border-color: var(--shell-border-strong);
-}
-
-.lock-stage.auth-emphasis-invert button.lock-kbd-btn.active {
-	background-color: var(--shell-primary);
-	border-color: var(--shell-primary);
-	color: var(--shell-on-primary);
-}
-
-.lock-stage.auth-emphasis-invert button.lock-kbd-btn.active label {
-	color: var(--shell-on-primary);
-}
-
-.lock-stage.auth-emphasis-underline button.lock-kbd-btn.active {
-	background-color: var(--shell-fg);
-	border-color: var(--shell-fg);
-	color: var(--shell-surface-solid);
-}
-
-.lock-stage.auth-emphasis-underline button.lock-kbd-btn.active label {
-	color: var(--shell-surface-solid);
-}
-
-/* ==================== LUMINOUS HERO CLOCK & FLOATING IDENTITY ==================== */
-
-.lock-clock {
-	font-size: calc(var(--shell-font-size) * 7.8);
-	font-weight: 700;
-	letter-spacing: -3.5px;
-	color: #ffffff;
-	text-shadow: 0 6px 28px rgba(0, 0, 0, 0.34);
-}
-
-.lock-date {
-	font-size: var(--shell-text-xl);
-	font-weight: 600;
-	letter-spacing: 0.25px;
-	color: rgba(255, 255, 255, 0.92);
-	text-shadow: 0 2px 12px rgba(0, 0, 0, 0.36);
-}
-
-.lock-stage.auth-headers-upper .lock-date,
-.lock-stage.auth-headers-upper .lock-picker-title {
-	text-transform: uppercase;
-	letter-spacing: 0.08em;
-}
-
-.lock-avatar {
-	min-width: 72px;
-	min-height: 72px;
-	border-radius: var(--shell-radius-chip);
-	background-color: var(--shell-glass-modal);
-	background-image: linear-gradient(
-		135deg,
-		color-mix(in srgb, var(--shell-primary) 58%, transparent),
-		color-mix(in srgb, var(--shell-secondary) 28%, transparent)
-	);
-	border: 1.5px solid var(--shell-border-strong);
-	box-shadow: none;
-}
-
-.lock-avatar-img {
-	border-radius: var(--shell-radius-chip);
-	border: 1.5px solid var(--shell-border-strong);
-	box-shadow: none;
-}
-
-.lock-avatar-text {
-	font-size: calc(var(--shell-font-size) * 1.9);
-	font-weight: 700;
-	color: #ffffff;
-}
-
-.lock-user-name {
-	font-size: var(--shell-text-xl);
-	font-weight: 700;
-	color: #ffffff;
-	text-shadow: 0 2px 12px rgba(0, 0, 0, 0.4);
-}
-
 button.lock-fprint-btn,
 button.lock-status-btn {
-	min-width: 30px;
-	min-height: 30px;
-	padding: 2px 8px;
+	min-width: 26px;
+	min-height: 26px;
+	padding: 2px 7px;
 	border-radius: var(--shell-radius-chip);
 	background-color: transparent;
 	background-image: none;
 	border: 1px solid transparent;
 	box-shadow: none;
-	color: #ffffff;
+	color: rgba(255, 255, 255, 0.9);
 	transition:
 		background-color var(--shell-dur-fast) var(--shell-ease-standard),
 		border-color var(--shell-dur-fast) var(--shell-ease-standard);
@@ -415,41 +468,30 @@ button.lock-status-btn {
 
 button.lock-fprint-btn.retry {
 	border-color: color-mix(in srgb, var(--shell-primary) 64%, transparent);
-	background-color: color-mix(in srgb, var(--shell-surface-solid) 64%, transparent);
+	background-color: rgba(20, 24, 34, 0.54);
 }
 
 button.lock-fprint-btn.error {
 	border-color: color-mix(in srgb, var(--shell-error) 76%, transparent);
-	background-color: color-mix(in srgb, var(--shell-error) 22%, var(--shell-surface-solid));
+	background-color: color-mix(in srgb, var(--shell-error) 24%, rgba(20, 24, 34, 0.72));
 }
 
 button.lock-fprint-btn:hover,
 button.lock-status-btn:hover {
-	background-color: var(--shell-pill-hover-bg);
+	background-color: rgba(255, 255, 255, 0.12);
 }
 
 .lock-status-sub {
-	font-size: var(--shell-text-md);
-	font-weight: 600;
-	color: rgba(255, 255, 255, 0.9);
-	text-shadow: 0 1px 10px rgba(0, 0, 0, 0.44);
+	font-size: var(--shell-text-sm);
+	font-weight: 500;
+	color: rgba(255, 255, 255, 0.78);
+	text-shadow: 0 1px 10px rgba(0, 0, 0, 0.45);
 }
 
-/* Solid / High-Contrast / Reduce-Transparency backdrops match semantic foreground ink */
+/* Solid / High-Contrast / Reduce-Transparency backdrops */
 .lock-stage.auth-no-wallpaper .lock-clock,
 .lock-stage.auth-high-contrast .lock-clock,
-.lock-stage.auth-reduced-transparency .lock-clock {
-	color: var(--shell-fg);
-	text-shadow: none;
-}
-
-.lock-stage.auth-no-wallpaper .lock-date,
-.lock-stage.auth-high-contrast .lock-date,
-.lock-stage.auth-reduced-transparency .lock-date {
-	color: var(--shell-fg-muted);
-	text-shadow: none;
-}
-
+.lock-stage.auth-reduced-transparency .lock-clock,
 .lock-stage.auth-no-wallpaper .lock-user-name,
 .lock-stage.auth-high-contrast .lock-user-name,
 .lock-stage.auth-reduced-transparency .lock-user-name {
@@ -457,23 +499,20 @@ button.lock-status-btn:hover {
 	text-shadow: none;
 }
 
+.lock-stage.auth-no-wallpaper .lock-date,
+.lock-stage.auth-high-contrast .lock-date,
+.lock-stage.auth-reduced-transparency .lock-date,
 .lock-stage.auth-no-wallpaper .lock-status-sub,
 .lock-stage.auth-high-contrast .lock-status-sub,
-.lock-stage.auth-reduced-transparency .lock-status-sub {
+.lock-stage.auth-reduced-transparency .lock-status-sub,
+.lock-stage.auth-no-wallpaper .lock-pill-sub,
+.lock-stage.auth-high-contrast .lock-pill-sub,
+.lock-stage.auth-reduced-transparency .lock-pill-sub {
 	color: var(--shell-fg-muted);
 	text-shadow: none;
 }
 
-.lock-stage.auth-no-wallpaper button.lock-fprint-btn,
-.lock-stage.auth-no-wallpaper button.lock-status-btn,
-.lock-stage.auth-high-contrast button.lock-fprint-btn,
-.lock-stage.auth-high-contrast button.lock-status-btn,
-.lock-stage.auth-reduced-transparency button.lock-fprint-btn,
-.lock-stage.auth-reduced-transparency button.lock-status-btn {
-	color: var(--shell-fg);
-}
-
-/* ==================== AUTH CAPSULE & NON-BLUR TACTILE ERROR FEEDBACK ==================== */
+/* ==================== SLEEK SMOKED-GLASS AUTH CAPSULE ==================== */
 
 @keyframes lock-error-shake {
 	0% {
@@ -508,74 +547,46 @@ button.lock-status-btn:hover {
 }
 
 .lock-auth-capsule {
-	min-height: 52px;
-	padding: 5px 6px 5px 16px;
+	min-height: 46px;
+	padding: 5px 7px 5px 18px;
 	border-radius: var(--shell-radius-chip);
 	background-color: transparent;
 	background-image: none;
-	border: 1.5px solid transparent;
+	border: none;
 	box-shadow: none;
+	outline-width: 0px;
+	outline-color: transparent;
 	color: var(--shell-fg);
-	transition:
-		border-color var(--shell-dur-fast) var(--shell-ease-standard),
-		background-color var(--shell-dur-fast) var(--shell-ease-standard);
 }
 
-.lock-auth-capsule:focus-within {
-	border-color: color-mix(in srgb, var(--shell-primary) 54%, var(--shell-border-strong));
-	background-color: var(--shell-tint-1);
-	outline: 2px solid var(--shell-focus-ring);
-	outline-offset: 2px;
+/* Non-glass themes use semantic border on focus/error (glass uses single GPU Fresnel rim) */
+.lock-stage.auth-theme-opaque .lock-auth-capsule,
+.lock-stage.auth-high-contrast .lock-auth-capsule,
+.lock-stage.auth-reduced-transparency .lock-auth-capsule {
+	border: 1px solid transparent;
 }
 
-.lock-stage.auth-theme-opaque .lock-auth-capsule {
-	border-color: transparent;
-}
-
-.lock-stage.auth-theme-opaque .lock-auth-capsule:focus-within {
-	border-color: transparent;
-	background-color: transparent;
-	outline: 2px solid var(--shell-focus-ring);
-	outline-offset: 2px;
-}
-
-.lock-stage.auth-theme-opaque .lock-auth-glass:focus-within {
+.lock-stage.auth-theme-opaque .lock-auth-capsule:focus-within,
+.lock-stage.auth-reduced-transparency .lock-auth-capsule:focus-within {
 	border-color: var(--shell-primary);
 }
 
-.lock-auth-capsule.has-error {
-	border-color: color-mix(in srgb, var(--shell-error) 86%, var(--shell-border-strong));
-	background-color: color-mix(in srgb, var(--shell-error) 14%, transparent);
+.lock-stage.auth-high-contrast .lock-auth-capsule:focus-within {
+	border-color: var(--shell-focus-ring);
 }
 
-.lock-auth-capsule.error-pulse {
-	border-color: var(--shell-error);
-	background-color: color-mix(in srgb, var(--shell-error) 24%, transparent);
-}
-
-.lock-stage.auth-theme-opaque .lock-auth-glass.has-error {
-	border-color: var(--shell-error);
-}
-
-.lock-stage.auth-theme-opaque .lock-auth-glass.error-pulse {
+.lock-stage.auth-theme-opaque .lock-auth-capsule.has-error,
+.lock-stage.auth-high-contrast .lock-auth-capsule.has-error,
+.lock-stage.auth-reduced-transparency .lock-auth-capsule.has-error {
 	border-color: var(--shell-error);
 }
 
 .lock-input-lead {
-	margin-right: 2px;
+	margin-right: 4px;
 }
 
 .lock-input-icon {
-	color: var(--shell-fg-muted);
-	transition: color var(--shell-dur-fast) var(--shell-ease-standard);
-}
-
-.lock-auth-capsule:focus-within .lock-input-icon {
-	color: var(--shell-primary);
-}
-
-.lock-auth-capsule.has-error .lock-input-icon {
-	color: var(--shell-error);
+	color: rgba(255, 255, 255, 0.62);
 }
 
 entry.lock-entry.masked-shapes,
@@ -587,290 +598,335 @@ entry.lock-entry.masked-shapes > text {
 entry.lock-entry,
 entry.lock-entry:focus,
 entry.lock-entry:focus-within {
-	min-height: 38px;
-	padding: 0 4px;
+	min-height: 34px;
+	padding: 0 2px;
 	background-color: transparent;
 	background-image: none;
 	border: none;
 	box-shadow: none;
 	outline-width: 0px;
 	outline-color: transparent;
-	color: var(--shell-fg);
-	font-size: var(--shell-text-lg);
+	color: #ffffff;
+	font-size: calc(var(--shell-font-size) * 1.08);
 	font-weight: 500;
-	caret-color: var(--shell-primary);
+	caret-color: rgba(255, 255, 255, 0.85);
 }
 
 entry.lock-entry > text > placeholder {
+	color: rgba(255, 255, 255, 0.58);
+	font-weight: 400;
+}
+
+.lock-stage.auth-theme-opaque entry.lock-entry,
+.lock-stage.auth-high-contrast entry.lock-entry,
+.lock-stage.auth-reduced-transparency entry.lock-entry {
+	color: var(--shell-fg);
+	caret-color: var(--shell-primary);
+}
+
+.lock-stage.auth-theme-opaque entry.lock-entry > text > placeholder,
+.lock-stage.auth-high-contrast entry.lock-entry > text > placeholder,
+.lock-stage.auth-reduced-transparency entry.lock-entry > text > placeholder {
 	color: var(--shell-fg-muted);
 }
 
-/* Circular utility buttons (Show/Hide Password, OSK) */
+/* Quiet circular utility buttons inside capsule */
 button.lock-util-btn {
-	min-width: 36px;
-	min-height: 36px;
+	min-width: 30px;
+	min-height: 30px;
 	padding: 0;
 	border-radius: var(--shell-radius-chip);
 	background-color: transparent;
 	background-image: none;
-	border: 1px solid transparent;
+	border: none;
 	box-shadow: none;
-	color: var(--shell-fg-muted);
+	color: rgba(255, 255, 255, 0.64);
 	transition:
 		background-color var(--shell-dur-fast) var(--shell-ease-standard),
-		border-color var(--shell-dur-fast) var(--shell-ease-standard),
 		color var(--shell-dur-fast) var(--shell-ease-standard),
 		transform var(--shell-dur-micro) var(--shell-ease-standard);
 }
 
 button.lock-util-btn:hover {
-	background-color: var(--shell-pill-hover-bg);
-	border-color: var(--shell-border);
-	color: var(--shell-fg);
+	background-color: rgba(255, 255, 255, 0.12);
+	color: #ffffff;
 }
 
 button.lock-util-btn:active {
-	transform: scale(0.93);
+	transform: scale(0.92);
 }
 
 button.lock-util-btn.active {
-	background-color: var(--shell-pill-active-bg);
-	border-color: color-mix(in srgb, var(--shell-primary) 52%, var(--shell-border-strong));
-	color: var(--shell-fg);
+	background-color: rgba(255, 255, 255, 0.16);
+	color: #ffffff;
 }
 
-.lock-stage.auth-emphasis-invert button.lock-util-btn.active {
+/* Jewel-like circular submit button — quiet frosted disc while empty, crisp white when ready */
+@keyframes lock-auth-pulse {
+	0% {
+		opacity: 0.55;
+	}
+	50% {
+		opacity: 1;
+	}
+	100% {
+		opacity: 0.55;
+	}
+}
+
+button.lock-submit-btn {
+	min-width: 32px;
+	min-height: 32px;
+	padding: 0;
+	border-radius: var(--shell-radius-chip);
+	background-color: rgba(255, 255, 255, 0.10);
+	background-image: none;
+	border: none;
+	box-shadow: none;
+	color: rgba(255, 255, 255, 0.72);
+	transition:
+		background-color var(--shell-dur-fast) var(--shell-ease-standard),
+		color var(--shell-dur-fast) var(--shell-ease-standard),
+		box-shadow var(--shell-dur-fast) var(--shell-ease-standard),
+		transform var(--shell-dur-micro) var(--shell-ease-standard);
+}
+
+button.lock-submit-btn.authenticating {
+	animation: lock-auth-pulse var(--shell-dur-loop) ease-in-out infinite;
+}
+
+button.lock-submit-btn:hover {
+	background-color: rgba(255, 255, 255, 0.22);
+	color: #ffffff;
+}
+
+button.lock-submit-btn.ready {
+	background-color: rgba(255, 255, 255, 0.96);
+	color: #0c1017;
+	box-shadow: 0 2px 10px rgba(0, 0, 0, 0.22);
+}
+
+button.lock-submit-btn.ready:hover {
+	background-color: #ffffff;
+	color: #0e1218;
+}
+
+.lock-stage.auth-theme-opaque button.lock-submit-btn.ready,
+.lock-stage.auth-high-contrast button.lock-submit-btn.ready {
 	background-color: var(--shell-primary);
 	border-color: var(--shell-primary);
 	color: var(--shell-on-primary);
 }
 
-/* Primary circular Unlock / Sign-in button */
-button.lock-submit-btn {
-	min-width: 40px;
-	min-height: 40px;
-	padding: 0;
-	border-radius: var(--shell-radius-chip);
-	background-color: var(--shell-primary);
-	background-image: var(--shell-control-sheen);
-	border: 1px solid color-mix(in srgb, var(--shell-primary) 64%, var(--shell-border-strong));
-	box-shadow: none;
-	color: var(--shell-on-primary);
-	transition:
-		background-color var(--shell-dur-fast) var(--shell-ease-standard),
-		border-color var(--shell-dur-fast) var(--shell-ease-standard),
-		color var(--shell-dur-fast) var(--shell-ease-standard),
-		transform var(--shell-dur-micro) var(--shell-ease-standard);
-}
-
-button.lock-submit-btn:hover {
-	background-color: color-mix(in srgb, var(--shell-primary) 82%, var(--shell-fg));
-	color: var(--shell-on-primary);
-}
-
-.lock-stage.auth-theme-opaque button.lock-submit-btn {
-	background-image: none;
-	border: var(--sauce-stroke-width, 1px) solid var(--shell-border-strong);
-}
-
-.lock-stage.auth-theme-opaque button.lock-submit-btn:hover {
-	background-color: var(--shell-fg);
-	border-color: var(--shell-fg);
-	color: var(--shell-surface-solid);
-}
-
 button.lock-submit-btn:active {
-	transform: scale(0.93);
+	transform: scale(0.91);
 }
 
 button.lock-submit-btn:disabled {
-	opacity: 0.48;
+	opacity: 0.42;
 }
 
 .lock-caps-badge {
-	padding: 2px 8px;
+	padding: 2px 7px;
 	border-radius: var(--shell-radius-chip);
-	background-color: color-mix(in srgb, var(--shell-warning) 24%, var(--shell-surface-solid));
-	border: 1px solid color-mix(in srgb, var(--shell-warning) 72%, var(--shell-border-strong));
-	color: var(--shell-fg);
+	background-color: rgba(245, 194, 17, 0.24);
+	border: 1px solid rgba(245, 194, 17, 0.56);
+	color: #ffe380;
 	font-size: var(--shell-text-xs);
-	font-weight: 800;
+	font-weight: 700;
+	letter-spacing: 0.04em;
 }
 
 .lock-error-pill {
-	padding: 7px 15px;
+	padding: 6px 14px;
 	border-radius: var(--shell-radius-chip);
-	background-color: color-mix(in srgb, var(--shell-error) 22%, var(--shell-surface-solid));
-	border: var(--sauce-stroke-width, 1px) solid
-		color-mix(in srgb, var(--shell-error) 76%, var(--shell-border-strong));
-	color: var(--shell-fg);
-	box-shadow: var(--shell-shadow-bar);
+	background-color: rgba(192, 28, 40, 0.28);
+	border: 1px solid rgba(255, 142, 150, 0.42);
+	color: #ffffff;
+	box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
 }
 
 .lock-error-icon {
-	color: var(--shell-error);
+	color: var(--shell-danger);
 }
 
 .lock-error-text {
 	font-size: var(--shell-text-sm);
 	font-weight: 600;
+	color: #ffffff;
+}
+
+/* ==================== PICKERS & LOCK MEDIA CAPSULE ==================== */
+
+.lock-top-popover-layer {
+	margin-top: 62px;
+	margin-left: 30px;
+}
+
+.lock-top-end-popover-layer {
+	margin-top: 62px;
+	margin-right: 30px;
+}
+
+.lock-picker-card {
+	border-radius: 16px;
+	box-shadow: 0 18px 48px rgba(0, 0, 0, 0.44), 0 4px 12px rgba(0, 0, 0, 0.24);
+}
+
+.lock-picker-inner {
+	padding: 8px;
+	border-radius: 16px;
 	color: var(--shell-fg);
 }
 
-/* ==================== GREETER PICKER MENUS & LOCK MEDIA CAPSULE ==================== */
-
 .lock-picker-title {
-	font-size: var(--shell-text-xs);
-	font-weight: 800;
-	letter-spacing: 0.06em;
-	color: var(--shell-fg-muted);
-	padding: 2px 8px 4px 8px;
+	font-size: calc(var(--shell-font-size) * 0.78);
+	font-weight: 700;
+	letter-spacing: 0.1em;
+	color: rgba(255, 255, 255, 0.48);
+	padding: 4px 10px 6px 10px;
 }
 
 button.lock-picker-row {
-	min-height: 36px;
+	min-height: 34px;
 	padding: 4px 10px;
-	border-radius: var(--shell-radius-control);
+	border-radius: 10px;
 	border: 1px solid transparent;
 	background-color: transparent;
 	background-image: none;
-	color: var(--shell-fg);
+	box-shadow: none;
+	color: rgba(255, 255, 255, 0.88);
 	transition:
 		background-color var(--shell-dur-fast) var(--shell-ease-standard),
-		border-color var(--shell-dur-fast) var(--shell-ease-standard);
+		border-color var(--shell-dur-fast) var(--shell-ease-standard),
+		color var(--shell-dur-fast) var(--shell-ease-standard);
 }
 
 button.lock-picker-row:hover {
-	background-color: var(--shell-pill-hover-bg);
-	border-color: var(--shell-border);
+	background-color: rgba(255, 255, 255, 0.10);
+	color: #ffffff;
 }
 
 button.lock-picker-row.selected {
-	background-color: var(--shell-pill-active-bg);
-	border-color: color-mix(in srgb, var(--shell-primary) 54%, var(--shell-border-strong));
+	background-color: rgba(255, 255, 255, 0.13);
+	border-color: rgba(255, 255, 255, 0.14);
+	color: #ffffff;
 }
 
-.lock-stage.auth-emphasis-invert button.lock-picker-row.selected {
-	background-color: var(--shell-primary);
-	border-color: var(--shell-primary);
-	color: var(--shell-on-primary);
+.lock-picker-label {
+	font-size: var(--shell-text-sm);
+	font-weight: 600;
+	color: inherit;
 }
 
-.lock-stage.auth-emphasis-invert button.lock-picker-row.selected label {
-	color: var(--shell-on-primary);
+.lock-picker-icon {
+	color: rgba(255, 255, 255, 0.56);
 }
 
-.lock-stage.auth-emphasis-underline button.lock-picker-row.selected {
-	background-color: var(--shell-pill-bg);
-	border-color: var(--shell-border);
-	border-bottom: 2px solid var(--shell-primary);
+.lock-picker-icon-active,
+.lock-picker-check {
+	color: #ffffff;
 }
 
 .lock-picker-badge {
 	padding: 1px 6px;
 	border-radius: var(--shell-radius-xs);
-	background-color: var(--shell-pill-bg);
-	border: 1px solid var(--shell-border);
-	color: var(--shell-fg-muted);
+	background-color: rgba(255, 255, 255, 0.08);
+	color: rgba(255, 255, 255, 0.7);
 	font-size: var(--shell-text-xs);
 	font-weight: 700;
 }
 
 .lock-media-title {
 	font-size: var(--shell-text-md);
-	font-weight: 700;
-	color: var(--shell-fg);
+	font-weight: 600;
+	color: #ffffff;
 }
 
 .lock-media-artist {
 	font-size: var(--shell-text-sm);
-	color: var(--shell-fg-muted);
+	color: rgba(255, 255, 255, 0.68);
 }
 
 .lock-media-time {
 	font-size: var(--shell-text-xs);
-	font-weight: 600;
-	color: var(--shell-fg-muted);
+	font-weight: 500;
+	color: rgba(255, 255, 255, 0.56);
 }
 
 button.lock-media-btn {
-	min-width: 34px;
-	min-height: 34px;
+	min-width: 30px;
+	min-height: 30px;
 	padding: 0;
 	border-radius: var(--shell-radius-chip);
-	background-color: var(--shell-pill-bg);
+	background-color: transparent;
 	background-image: none;
-	border: 1px solid var(--shell-border);
-	color: var(--shell-fg);
+	border: none;
+	color: rgba(255, 255, 255, 0.86);
 	box-shadow: none;
 	transition:
 		background-color var(--shell-dur-fast) var(--shell-ease-standard),
-		border-color var(--shell-dur-fast) var(--shell-ease-standard),
 		color var(--shell-dur-fast) var(--shell-ease-standard),
 		transform var(--shell-dur-micro) var(--shell-ease-standard);
 }
 
 button.lock-media-btn:hover {
-	background-color: var(--shell-pill-hover-bg);
-	border-color: var(--shell-border-strong);
+	background-color: rgba(255, 255, 255, 0.14);
+	color: #ffffff;
 }
 
 button.lock-media-btn:active {
-	transform: scale(0.93);
+	transform: scale(0.92);
 }
 
 button.lock-media-btn.primary {
-	min-width: 36px;
-	min-height: 36px;
-	background-color: var(--shell-primary);
-	border-color: color-mix(in srgb, var(--shell-primary) 64%, var(--shell-border-strong));
-	color: var(--shell-on-primary);
+	min-width: 32px;
+	min-height: 32px;
+	background-color: rgba(255, 255, 255, 0.90);
+	color: #0e1218;
 }
 
 button.lock-media-btn.primary:hover {
-	background-color: color-mix(in srgb, var(--shell-primary) 82%, var(--shell-fg));
-	color: var(--shell-on-primary);
-}
-
-.lock-stage.auth-theme-opaque button.lock-media-btn.primary:hover {
-	background-color: var(--shell-fg);
-	border-color: var(--shell-fg);
-	color: var(--shell-surface-solid);
+	background-color: #ffffff;
+	color: #0e1218;
 }
 
 progressbar.lock-media-progress trough {
-	min-height: 3px;
+	min-height: 2px;
 	border-radius: var(--shell-radius-track);
-	background-color: var(--shell-trough-bg);
+	background-color: rgba(255, 255, 255, 0.18);
 }
 
 progressbar.lock-media-progress progress {
-	min-height: 3px;
+	min-height: 2px;
 	border-radius: var(--shell-radius-track);
-	background-image: linear-gradient(90deg, var(--shell-primary), var(--shell-secondary));
+	background-color: rgba(255, 255, 255, 0.86);
 }
 
-/* ==================== BOTTOM FLOATING POWER CAPSULE ==================== */
+/* ==================== BOTTOM-RIGHT WHISPER-QUIET POWER DOCK ==================== */
+
+.lock-bottom-end-layer {
+	margin-bottom: 24px;
+	margin-right: 30px;
+}
 
 .lock-power-dock {
-	padding: 4px;
+	padding: 3px;
 	border-radius: var(--shell-radius-chip);
 	background-color: transparent;
-	background-image: none;
 	border: none;
 	box-shadow: none;
 }
 
-button.lock-power-btn {
+button.lock-power-icon-btn {
+	min-width: 30px;
 	min-height: 30px;
-	padding: 2px 12px;
+	padding: 0;
 	border-radius: var(--shell-radius-chip);
 	background-color: transparent;
 	background-image: none;
 	border: 1px solid transparent;
-	color: var(--shell-fg);
-	font-size: var(--shell-text-sm);
-	font-weight: 600;
+	color: rgba(255, 255, 255, 0.78);
 	box-shadow: none;
 	transition:
 		background-color var(--shell-dur-fast) var(--shell-ease-standard),
@@ -879,43 +935,44 @@ button.lock-power-btn {
 		transform var(--shell-dur-micro) var(--shell-ease-standard);
 }
 
-button.lock-power-btn:hover {
-	background-color: var(--shell-pill-hover-bg);
-	border-color: var(--shell-border-strong);
+button.lock-power-icon-btn:hover {
+	background-color: rgba(255, 255, 255, 0.13);
+	color: #ffffff;
 }
 
-button.lock-power-btn:active {
-	transform: scale(0.96);
+button.lock-power-icon-btn:active {
+	transform: scale(0.92);
 }
 
-button.lock-power-btn.armed {
-	background-color: var(--shell-pill-active-bg);
-	border-color: color-mix(in srgb, var(--shell-primary) 56%, var(--shell-border-strong));
+button.lock-power-icon-btn.armed {
+	background-color: rgba(255, 255, 255, 0.20);
+	border-color: rgba(255, 255, 255, 0.28);
+	color: #ffffff;
 }
 
-.lock-stage.auth-emphasis-invert button.lock-power-btn.armed {
-	background-color: var(--shell-primary);
-	border-color: var(--shell-primary);
-	color: var(--shell-on-primary);
-}
-
-button.lock-power-btn.danger:hover,
-button.lock-power-btn.danger.armed {
-	background-color: color-mix(in srgb, var(--shell-error) 22%, var(--shell-surface-solid));
-	border-color: color-mix(in srgb, var(--shell-error) 76%, var(--shell-border-strong));
-	color: var(--shell-fg);
+button.lock-power-icon-btn.danger:hover,
+button.lock-power-icon-btn.danger.armed {
+	background-color: rgba(192, 28, 40, 0.38);
+	border-color: rgba(255, 142, 150, 0.50);
+	color: #ffffff;
 }
 
 .lock-confirm-pill {
-	padding: 7px 16px;
+	padding: 6px 14px;
 	border-radius: var(--shell-radius-chip);
-	background-color: color-mix(in srgb, var(--shell-warning) 22%, var(--shell-surface-solid));
-	border: var(--sauce-stroke-width, 1px) solid
-		color-mix(in srgb, var(--shell-warning) 76%, var(--shell-border-strong));
-	color: var(--shell-fg);
+	background-color: rgba(245, 194, 17, 0.24);
+	border: 1px solid rgba(245, 194, 17, 0.52);
+	color: #ffffff;
 	font-size: var(--shell-text-sm);
 	font-weight: 600;
-	box-shadow: var(--shell-shadow-bar);
+	box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+}
+
+.lock-notice-pill {
+	padding: 5px 13px;
+	border-radius: var(--shell-radius-chip);
+	background-color: rgba(16, 20, 28, 0.62);
+	border: 1px solid rgba(255, 255, 255, 0.14);
 }
 
 /* ==================== DPMS BLACKOUT CURTAIN ==================== */
@@ -941,27 +998,24 @@ button.lock-dpms-fade {
 
 /* ==================== TABLET TOUCH TARGETS (>= 44px) ==================== */
 
-.tablet-mode button.lock-circle-btn,
+.tablet-mode button.lock-cluster-icon-btn,
 .tablet-mode button.lock-media-btn,
 .tablet-mode button.lock-util-btn,
 .tablet-mode button.lock-submit-btn,
 .tablet-mode button.lock-fprint-btn {
-	min-width: 44px;
-	min-height: 44px;
+	min-width: 42px;
+	min-height: 42px;
 }
 
 .tablet-mode button.lock-power-btn,
+.tablet-mode button.lock-cluster-btn,
 .tablet-mode button.lock-kbd-btn,
 .tablet-mode button.lock-preview-chip,
 .tablet-mode button.lock-status-btn,
 .tablet-mode button.lock-picker-row,
 .tablet-mode .lock-notifs-inner,
 .tablet-mode .lock-pill {
-	min-height: 44px;
-}
-
-.tablet-mode button.lock-power-btn {
-	padding: 4px 18px;
+	min-height: 42px;
 }
 
 /* ==================== REDUCED MOTION COMPLIANCE ==================== */

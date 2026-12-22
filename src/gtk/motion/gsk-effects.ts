@@ -1393,6 +1393,8 @@ export interface LiquidGlassBackdropOptions {
 	radius: number;
 	/** Surface elevation tint matching `glass.css` tokens (default `'card'`). */
 	surface?: 'pill' | 'card' | 'modal';
+	/** Optional optical rim state (eliminates double CSS borders on focused/error glass inputs). */
+	getState?: () => 'idle' | 'focused' | 'error' | 'pulse';
 	/** Optional explicit light-mode override (auto-detects from live `--shell-fg` luma if omitted). */
 	isLight?: () => boolean;
 }
@@ -1415,6 +1417,7 @@ function getLiquidGlassClass(): any {
 		class extends Gtk.Widget {
 			private _getStage: (() => any) | null = null;
 			private _getTexture: (() => any) | null = null;
+			private _getState: (() => 'idle' | 'focused' | 'error' | 'pulse') | null = null;
 			private _isLight: (() => boolean) | null = null;
 			private _radius = 24;
 			private _surface: 'pill' | 'card' | 'modal' = 'card';
@@ -1433,6 +1436,7 @@ function getLiquidGlassClass(): any {
 			setConfig(opts: LiquidGlassBackdropOptions): void {
 				this._getStage = opts.getStage;
 				this._getTexture = opts.getTexture;
+				this._getState = opts.getState ?? null;
 				this._isLight = opts.isLight ?? null;
 				this._radius = opts.radius;
 				this._surface = opts.surface ?? 'card';
@@ -1496,25 +1500,31 @@ function getLiquidGlassClass(): any {
 					}
 				}
 
-				// 2. Tonal Liquid Glass veil matching glass.css Dark / Light tokens
+				const rimState = this._getState?.() ?? 'idle';
+
+				// 2. Unified optical smoked-glass veil (exact same blur & frost across input, selector, status, and power pills)
 				const veilAlpha = isLight
-					? this._surface === 'modal'
-						? 0.56
-						: this._surface === 'card'
-							? 0.48
-							: 0.42
-					: this._surface === 'modal'
-						? 0.34
-						: this._surface === 'card'
-							? 0.26
-							: 0.20;
-				const veil = isLight
-					? new Gdk.RGBA({ red: 0.975, green: 0.985, blue: 1.0, alpha: veilAlpha })
-					: new Gdk.RGBA({ red: 0.07, green: 0.086, blue: 0.125, alpha: veilAlpha });
+					? rimState === 'focused'
+						? 0.62
+						: 0.56
+					: rimState === 'focused'
+						? 0.46
+						: 0.40;
+				const veil =
+					rimState === 'error' || rimState === 'pulse'
+						? new Gdk.RGBA({
+								red: 0.28,
+								green: 0.06,
+								blue: 0.08,
+								alpha: rimState === 'pulse' ? 0.58 : 0.48
+							})
+						: isLight
+							? new Gdk.RGBA({ red: 0.975, green: 0.985, blue: 1.0, alpha: veilAlpha })
+							: new Gdk.RGBA({ red: 0.055, green: 0.068, blue: 0.10, alpha: veilAlpha });
 				snapshot.append_color(veil, rect);
 
-				// 3. Overhead convex glass arc sheen (matching m3-glass.glsl top_arc)
-				const arcH = Math.min(ah * 0.5, 32);
+				// 3. Overhead convex lens sheen + soft bottom bounce light
+				const arcH = Math.min(ah * 0.48, 30);
 				const arcRect = new Graphene.Rect();
 				arcRect.init(0, 0, aw, arcH);
 				const topP = new Graphene.Point();
@@ -1524,7 +1534,12 @@ function getLiquidGlassClass(): any {
 				snapshot.append_linear_gradient(arcRect, topP, botP, [
 					new Gsk.ColorStop({
 						offset: 0,
-						color: new Gdk.RGBA({ red: 1, green: 1, blue: 1, alpha: isLight ? 0.28 : 0.095 })
+						color: new Gdk.RGBA({
+							red: 1,
+							green: 1,
+							blue: 1,
+							alpha: isLight ? 0.24 : rimState === 'focused' ? 0.125 : 0.075
+						})
 					}),
 					new Gsk.ColorStop({
 						offset: 1,
@@ -1532,72 +1547,107 @@ function getLiquidGlassClass(): any {
 					})
 				]);
 
+				if (!isLight && ah >= 20) {
+					const botH = Math.min(ah * 0.28, 14);
+					const bRect = new Graphene.Rect();
+					bRect.init(0, ah - botH, aw, botH);
+					const bTop = new Graphene.Point();
+					bTop.init(0, ah - botH);
+					const bBot = new Graphene.Point();
+					bBot.init(0, ah);
+					snapshot.append_linear_gradient(bRect, bTop, bBot, [
+						new Gsk.ColorStop({ offset: 0, color: new Gdk.RGBA({ red: 1, green: 1, blue: 1, alpha: 0 }) }),
+						new Gsk.ColorStop({
+							offset: 1,
+							color: new Gdk.RGBA({
+								red: 0.78,
+								green: 0.88,
+								blue: 1.0,
+								alpha: rimState === 'focused' ? 0.06 : 0.03
+							})
+						})
+					]);
+				}
+
 				snapshot.pop();
 
-				// 4. Signature Apple Liquid Glass dual-lobe 45° Schlick Fresnel specular rim
+				// 4. Single razor-sharp optical Fresnel rim (state-aware: idle / focused / error / pulse)
 				if (Gsk.PathBuilder && Gsk.Stroke && typeof snapshot.push_stroke === 'function') {
 					const pTL = new Graphene.Point();
 					pTL.init(0, 0);
 					const pBR = new Graphene.Point();
 					pBR.init(aw, ah);
 
+					const isErr = rimState === 'error' || rimState === 'pulse';
+					const isFocused = rimState === 'focused';
+					const strokeW = isErr ? 1.35 : isFocused ? 1.2 : 1.0;
+					const inset = strokeW * 0.55;
+
 					const outerRect = new Graphene.Rect();
-					outerRect.init(0.6, 0.6, Math.max(1, aw - 1.2), Math.max(1, ah - 1.2));
+					outerRect.init(inset, inset, Math.max(1, aw - inset * 2), Math.max(1, ah - inset * 2));
 					const outerRr = new Gsk.RoundedRect();
-					outerRr.init_from_rect(outerRect, Math.max(0, rad - 0.6));
+					outerRr.init_from_rect(outerRect, Math.max(0, rad - inset));
 					const outerPb = new Gsk.PathBuilder();
 					outerPb.add_rounded_rect(outerRr);
 
-					if (isLight) {
+					if (isLight && !isErr) {
 						snapshot.append_stroke(
 							outerPb.to_path(),
 							new Gsk.Stroke(1.0),
-							new Gdk.RGBA({ red: 0.08, green: 0.095, blue: 0.13, alpha: 0.12 })
+							new Gdk.RGBA({ red: 0.08, green: 0.095, blue: 0.13, alpha: isFocused ? 0.24 : 0.12 })
 						);
 					}
 
-					snapshot.push_stroke(outerPb.to_path(), new Gsk.Stroke(1.15));
-					snapshot.append_linear_gradient(rect, pTL, pBR, [
-						new Gsk.ColorStop({
-							offset: 0,
-							color: new Gdk.RGBA({ red: 1, green: 1, blue: 1, alpha: isLight ? 0.86 : 0.46 })
-						}),
-						new Gsk.ColorStop({
-							offset: 0.3,
-							color: new Gdk.RGBA({ red: 1, green: 1, blue: 1, alpha: isLight ? 0.26 : 0.10 })
-						}),
-						new Gsk.ColorStop({
-							offset: 0.68,
-							color: new Gdk.RGBA({ red: 1, green: 1, blue: 1, alpha: isLight ? 0.20 : 0.075 })
-						}),
-						new Gsk.ColorStop({
-							offset: 1,
-							color: new Gdk.RGBA({ red: 1, green: 1, blue: 1, alpha: isLight ? 0.62 : 0.28 })
-						})
-					]);
+					snapshot.push_stroke(outerPb.to_path(), new Gsk.Stroke(strokeW));
+					if (isErr) {
+						const errA = rimState === 'pulse' ? 0.90 : 0.68;
+						snapshot.append_linear_gradient(rect, pTL, pBR, [
+							new Gsk.ColorStop({ offset: 0, color: new Gdk.RGBA({ red: 1, green: 0.52, blue: 0.56, alpha: errA }) }),
+							new Gsk.ColorStop({ offset: 0.5, color: new Gdk.RGBA({ red: 0.92, green: 0.28, blue: 0.34, alpha: errA * 0.72 }) }),
+							new Gsk.ColorStop({ offset: 1, color: new Gdk.RGBA({ red: 1, green: 0.46, blue: 0.50, alpha: errA * 0.85 }) })
+						]);
+					} else {
+						const hiA = isLight ? (isFocused ? 0.92 : 0.72) : isFocused ? 0.46 : 0.24;
+						const midA = isLight ? (isFocused ? 0.36 : 0.20) : isFocused ? 0.20 : 0.08;
+						const lowA = isLight ? (isFocused ? 0.30 : 0.16) : isFocused ? 0.16 : 0.06;
+						const endA = isLight ? (isFocused ? 0.68 : 0.48) : isFocused ? 0.32 : 0.16;
+						snapshot.append_linear_gradient(rect, pTL, pBR, [
+							new Gsk.ColorStop({ offset: 0, color: new Gdk.RGBA({ red: 1, green: 1, blue: 1, alpha: hiA }) }),
+							new Gsk.ColorStop({ offset: 0.35, color: new Gdk.RGBA({ red: 1, green: 1, blue: 1, alpha: midA }) }),
+							new Gsk.ColorStop({ offset: 0.7, color: new Gdk.RGBA({ red: 1, green: 1, blue: 1, alpha: lowA }) }),
+							new Gsk.ColorStop({ offset: 1, color: new Gdk.RGBA({ red: 1, green: 1, blue: 1, alpha: endA }) })
+						]);
+					}
 					snapshot.pop();
 
-					// Soft secondary inner back-wall reflection (~2px inside)
-					if (aw > 18 && ah > 18) {
+					// Whisper-thin inner rim reflection
+					if (aw > 24 && ah > 24 && !isErr) {
 						const innerRect = new Graphene.Rect();
-						innerRect.init(1.8, 1.8, Math.max(1, aw - 3.6), Math.max(1, ah - 3.6));
+						innerRect.init(1.6, 1.6, Math.max(1, aw - 3.2), Math.max(1, ah - 3.2));
 						const innerRr = new Gsk.RoundedRect();
-						innerRr.init_from_rect(innerRect, Math.max(0, rad - 1.8));
+						innerRr.init_from_rect(innerRect, Math.max(0, rad - 1.6));
 						const innerPb = new Gsk.PathBuilder();
 						innerPb.add_rounded_rect(innerRr);
-						snapshot.push_stroke(innerPb.to_path(), new Gsk.Stroke(1.0));
+						snapshot.push_stroke(innerPb.to_path(), new Gsk.Stroke(0.85));
 						snapshot.append_linear_gradient(rect, pTL, pBR, [
 							new Gsk.ColorStop({
 								offset: 0,
-								color: new Gdk.RGBA({ red: 1, green: 1, blue: 1, alpha: isLight ? 0.32 : 0.13 })
+								color: new Gdk.RGBA({
+									red: 1,
+									green: 1,
+									blue: 1,
+									alpha: isLight ? 0.22 : isFocused ? 0.11 : 0.07
+								})
 							}),
-							new Gsk.ColorStop({
-								offset: 0.45,
-								color: new Gdk.RGBA({ red: 1, green: 1, blue: 1, alpha: 0 })
-							}),
+							new Gsk.ColorStop({ offset: 0.45, color: new Gdk.RGBA({ red: 1, green: 1, blue: 1, alpha: 0 }) }),
 							new Gsk.ColorStop({
 								offset: 1,
-								color: new Gdk.RGBA({ red: 1, green: 1, blue: 1, alpha: isLight ? 0.18 : 0.065 })
+								color: new Gdk.RGBA({
+									red: 1,
+									green: 1,
+									blue: 1,
+									alpha: isLight ? 0.12 : isFocused ? 0.06 : 0.04
+								})
 							})
 						]);
 						snapshot.pop();

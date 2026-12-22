@@ -327,9 +327,12 @@ export async function loadBlurredPixbufAsync(
 
 			const targetAspect = effW / effH;
 			const isLightBlur = blurRadius <= 4;
+			const isHeavyFrost = blurRadius >= 12;
 			const workW = isLightBlur
 				? Math.min(960, Math.max(480, Math.round(effW * 0.75)))
-				: Math.min(640, Math.max(360, Math.round(effW * 0.5)));
+				: isHeavyFrost
+					? Math.min(360, Math.max(240, Math.round(effW * 0.25)))
+					: Math.min(640, Math.max(360, Math.round(effW * 0.5)));
 			const workH = Math.max(120, Math.round(workW / targetAspect));
 			const reqW = blurRadius <= 0 ? effW : workW;
 			const reqH = blurRadius <= 0 ? effH : workH;
