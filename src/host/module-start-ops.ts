@@ -1,6 +1,7 @@
 import {
 	extractParamHint
 } from './ipc-router.ts';
+import { expandTilde, getHostGI } from './env.ts';
 import {
 	resolveModuleWorkerEntry
 } from './worker-host.ts';
@@ -364,6 +365,134 @@ export async function startResolvedModule(
 		},
 		reportFault: (err: unknown, phase: 'render' | 'event' | 'ipc' | 'runtime' = 'runtime') => {
 			this.recordModuleFault(node.id, err, phase, true);
+		},
+		every: (interval: number | string, fn: () => void | Promise<void>) => {
+			const parseMs = (raw: number | string): number => {
+				if (typeof raw === 'number') return Number.isFinite(raw) ? Math.max(100, raw) : 0;
+				const m = String(raw).trim().match(/^(\d+(?:\.\d+)?)\s*(ms|s|m|h)?$/i);
+				if (!m) return 0;
+				const n = Number(m[1]);
+				const unit = (m[2] ?? 'ms').toLowerCase();
+				const mult = unit === 'h' ? 3_600_000 : unit === 'm' ? 60_000 : unit === 's' ? 1_000 : 1;
+				return Math.max(100, Math.round(n * mult));
+			};
+			const ms = parseMs(interval);
+			if (ms <= 0) return () => {};
+			let timer: ReturnType<typeof setInterval> | null = null;
+			let paused = false;
+			let disposed = false;
+			const startTimer = () => {
+				if (disposed || paused || timer !== null) return;
+				timer = setInterval(() => {
+					if (disposed || paused) return;
+					try {
+						const res = fn();
+						if (isPromiseLike(res)) {
+							void res.catch((err) => this.recordModuleFault(node.id, err, 'event', false));
+						}
+					} catch (err) {
+						this.recordModuleFault(node.id, err, 'event', false);
+					}
+				}, ms);
+			};
+			const stopTimer = () => {
+				if (timer !== null) {
+					clearInterval(timer);
+					timer = null;
+				}
+			};
+			const offLock = ctx.on('session:locked', () => {
+				paused = true;
+				stopTimer();
+			});
+			const offUnlock = ctx.on('session:unlocked', () => {
+				paused = false;
+				startTimer();
+			});
+			const offSuspend = ctx.on('suspend', () => {
+				paused = true;
+				stopTimer();
+			});
+			const offResume = ctx.on('resume', () => {
+				paused = false;
+				startTimer();
+			});
+			startTimer();
+			const dispose = () => {
+				if (disposed) return;
+				disposed = true;
+				stopTimer();
+				offLock();
+				offUnlock();
+				offSuspend();
+				offResume();
+			};
+			modScope.add(dispose);
+			return dispose;
+		},
+		watch: (
+			targetPath: string,
+			fn: (ev: { path: string; kind: string }) => void,
+			opts?: { debounceMs?: number }
+		) => {
+			const Gio = getHostGI('Gio', '2.0');
+			if (!Gio?.File?.new_for_path) return () => {};
+			const resolved = expandTilde(targetPath);
+			const debounceMs = Math.max(0, opts?.debounceMs ?? 150);
+			let monitor: any = null;
+			let signalId = 0;
+			let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+			let disposed = false;
+			try {
+				const file = Gio.File.new_for_path(resolved);
+				monitor = file.monitor(Gio.FileMonitorFlags?.NONE ?? 0, null);
+				signalId = monitor.connect('changed', (_m: any, f: any, _other: any, evType: number) => {
+					if (disposed) return;
+					const pathStr = f?.get_path?.() ?? resolved;
+					const kind =
+						evType === Gio.FileMonitorEvent?.CREATED
+							? 'created'
+							: evType === Gio.FileMonitorEvent?.DELETED
+								? 'deleted'
+								: 'changed';
+					const run = () => {
+						if (disposed) return;
+						try {
+							fn({ path: String(pathStr), kind });
+						} catch (err) {
+							this.recordModuleFault(node.id, err, 'event', false);
+						}
+					};
+					if (debounceMs > 0) {
+						if (debounceTimer !== null) clearTimeout(debounceTimer);
+						debounceTimer = setTimeout(() => {
+							debounceTimer = null;
+							run();
+						}, debounceMs);
+					} else {
+						run();
+					}
+				});
+			} catch {
+				return () => {};
+			}
+			const dispose = () => {
+				if (disposed) return;
+				disposed = true;
+				if (debounceTimer !== null) {
+					clearTimeout(debounceTimer);
+					debounceTimer = null;
+				}
+				try {
+					if (monitor && signalId) monitor.disconnect(signalId);
+					monitor?.cancel?.();
+				} catch {
+					// ignore
+				}
+				monitor = null;
+			};
+			modScope.add(dispose);
+			return dispose;
 		},
 		worker: this.workerHost.createScopedBridge(node.id, modScope)
 	};

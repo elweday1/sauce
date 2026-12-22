@@ -589,6 +589,14 @@ export interface ModuleContext<TConfig = Record<string, unknown>> {
 	enableModule?(id: string): Promise<boolean>;
 	/** Reports an unhandled runtime fault in this module so the host can quarantine and unregister it cleanly. */
 	reportFault?(err: unknown, phase?: 'render' | 'event' | 'ipc' | 'runtime'): void;
+	/** Schedules a recurring callback (`'30s'`, `'5m'`, `'1h'`, or ms), automatically paused while locked/suspended and cleaned up on stop. */
+	every?(interval: number | string, fn: () => void | Promise<void>): Unsubscribe;
+	/** Watches a file or directory (expands `~`) via native `Gio.FileMonitor` with auto-debounce and cleanup on stop. */
+	watch?(
+		targetPath: string,
+		fn: (ev: { path: string; kind: string }) => void,
+		opts?: { debounceMs?: number }
+	): Unsubscribe;
 	/** Supervised `sauce-core` Node.js worker bridge when `manifest.runtime === 'worker'` (or shared worker access). */
 	readonly worker?: WorkerRuntimeBridge;
 }

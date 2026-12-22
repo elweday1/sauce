@@ -345,6 +345,7 @@ export class HostHooksRunner {
 	private readonly eventUnsubs = new Map<string, () => void>();
 	private readonly jsHookUnsubs: Array<() => void> = [];
 	private readonly jsHookDisposers: Array<() => void> = [];
+	private readonly scriptActions = new Map<string, Record<string, (...args: any[]) => unknown>>();
 	private loadedJsHooks: LoadedJsHookInfo[] = [];
 	private hooksMonitorCleanup: (() => void) | null = null;
 	private jsReloadTimer: TimerHandle | null = null;
@@ -360,7 +361,7 @@ export class HostHooksRunner {
 	constructor(options: HostHooksRunnerOptions) {
 		this.host = options.host;
 		this.hooksDir =
-			options.hooksDir ?? `${getUserConfigDir().replace(/\/+$/, '')}/sauce/hooks`;
+			options.hooksDir ?? `${getUserConfigDir().replace(/\/+$/, '')}/sauce/scripts`;
 		this.watchHooksDir = options.watchHooksDir !== false;
 		this.maxConcurrency = Math.max(1, options.maxConcurrency ?? DEFAULT_MAX_CONCURRENCY);
 		this.defaultTimeoutMs = Math.max(0, options.defaultTimeoutMs ?? DEFAULT_TIMEOUT_MS);
@@ -522,6 +523,7 @@ export class HostHooksRunner {
 	async reloadJsHooks(): Promise<LoadedJsHookInfo[]> {
 		const seq = ++this.jsReloadSeq;
 		this.clearJsHooks();
+		this.scriptActions.clear();
 		if (this.disposed) return [];
 
 		const files = this.discoverJsHookFiles();
@@ -531,8 +533,22 @@ export class HostHooksRunner {
 			if (this.disposed || seq !== this.jsReloadSeq) return [];
 			try {
 				const url = `file://${encodeURI(file.fullPath)}?t=${file.mtime}_${seq}`;
-				const mod = (await import(url)) as { default?: unknown };
+				const mod = (await import(url)) as {
+					default?: unknown;
+					actions?: Record<string, (...args: any[]) => unknown>;
+				};
 				if (this.disposed || seq !== this.jsReloadSeq) return [];
+
+				const scriptId = file.name.replace(/\.mjs$/, '');
+				if (mod?.actions && typeof mod.actions === 'object') {
+					const fnMap: Record<string, (...args: any[]) => unknown> = {};
+					for (const [k, v] of Object.entries(mod.actions)) {
+						if (typeof v === 'function') fnMap[k] = v;
+					}
+					if (Object.keys(fnMap).length > 0) {
+						this.scriptActions.set(scriptId, fnMap);
+					}
+				}
 
 				const raw = mod?.default;
 				const defs = (Array.isArray(raw) ? raw : raw ? [raw] : []) as SauceJsHookDefinition[];
@@ -766,6 +782,54 @@ export class HostHooksRunner {
 	}
 
 	private registerIpc(): void {
+		const disposeScriptIpc = this.host.ipc.registerTarget(
+			'script',
+			{
+				list: () => ({
+					scriptsDir: this.hooksDir,
+					scripts: this.listJsHooks().map((h) => ({
+						...h,
+						actions: Object.keys(this.scriptActions.get(h.name) ?? {})
+					}))
+				}),
+				reload: async () => {
+					const loaded = await this.reloadJsHooks();
+					return { ok: true, count: loaded.length, scripts: loaded };
+				},
+				run: async (name?: string, action = 'run', ...args: string[]) => {
+					const id = (name ?? '').trim();
+					if (!id) throw new Error('Usage: script run <name> [action] [args...]');
+					const map = this.scriptActions.get(id);
+					const fn = map?.[action] ?? map?.default;
+					if (!fn) {
+						throw new Error(
+							`Script "${id}" does not export action "${action}"`
+						);
+					}
+					return await fn(...args);
+				}
+			},
+			{
+				list: {
+					label: 'List Scripts',
+					description: 'List loaded single-file scripts from ~/.config/sauce/scripts/',
+					bindable: false
+				},
+				reload: {
+					label: 'Reload Scripts',
+					description: 'Reload single-file scripts from ~/.config/sauce/scripts/',
+					bindable: false
+				},
+				run: {
+					label: 'Run Script Action',
+					description: 'Invoke an exported action on a loaded single-file script',
+					argsHint: '<name> [action] [args...]',
+					bindable: true
+				}
+			}
+		);
+		this.unsubs.push(disposeScriptIpc);
+
 		const disposeIpc = this.host.ipc.registerTarget(
 			'hooks',
 			{
