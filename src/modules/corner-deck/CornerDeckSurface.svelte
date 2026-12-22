@@ -210,9 +210,9 @@
 
 	let now = $state(new Date());
 	onMount(() => {
-		const timer = setInterval(() => {
+		const stopClock = ctx?.every(15_000, () => {
 			now = new Date();
-		}, 15_000);
+		});
 		void loadModuleSurface('media', 'pill').then((loaded) => {
 			if (loaded) {
 				MediaPillComp = loaded.comp;
@@ -361,7 +361,7 @@
 			controller: notifController
 		});
 		return () => {
-			clearInterval(timer);
+			stopClock?.();
 			clearMediaPauseTimer();
 			ctx?.emit('notifications:register-controller', {
 				id: 'corner-deck',
