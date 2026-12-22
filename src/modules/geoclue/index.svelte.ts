@@ -22,6 +22,7 @@ import {
 import { settings } from '#sys/desktop';
 import type { GeoclueModuleConfig, LocationContract, LocationSource } from './types.ts';
 import type { ModuleBehavior, ModuleContext } from '#host';
+import { DisposerBag } from '#sys/util';
 
 const GEOCLUE_BUS = 'org.freedesktop.GeoClue2';
 const GEOCLUE_MANAGER_PATH = '/org/freedesktop/GeoClue2/Manager';
@@ -62,47 +63,6 @@ const GEOCLUE_MANAGER_SCHEMA = {
 		InUse: { type: t.bool }
 	}
 } as const satisfies DbusInterfaceSchema;
-
-class DisposerBag {
-	readonly #items = new Set<() => void>();
-
-	add(disposeFn: (() => void) | null | undefined): () => void {
-		if (!disposeFn) return () => {};
-		this.#items.add(disposeFn);
-		return () => {
-			this.#items.delete(disposeFn);
-			try {
-				disposeFn();
-			} catch {
-				// ignore disposal errors
-			}
-		};
-	}
-
-	timeoutSeconds(seconds: number, fn: () => void): () => void {
-		const cancel = () => {
-			this.#items.delete(cancel);
-			clearTimeout(id);
-		};
-		const id = setTimeout(() => {
-			this.#items.delete(cancel);
-			fn();
-		}, Math.max(0, Math.round(seconds * 1000)));
-		this.#items.add(cancel);
-		return cancel;
-	}
-
-	dispose(): void {
-		for (const fn of [...this.#items]) {
-			this.#items.delete(fn);
-			try {
-				fn();
-			} catch {
-				// ignore disposal errors
-			}
-		}
-	}
-}
 
 function parseFiniteCoord(val: unknown, min: number, max: number): number | null {
 	if (typeof val === 'number') {

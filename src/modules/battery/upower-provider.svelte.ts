@@ -31,7 +31,8 @@ import {
 	watchName,
 	type DbusClient
 } from '#sys/dbus';
-import { listDir, readText } from '#sys/fs';
+import { listDir, readText, readFileTextAsync } from '#sys/fs';
+import { withTimeoutSignal } from '#sys/util';
 import {
 	defineSettings,
 	owned,
@@ -158,23 +159,6 @@ function parseProcStatusWakeups(raw: string): { wakeups: number; isKernelThread:
 		}
 	}
 	return { wakeups: vol + nonvol, isKernelThread: !hasVmRss };
-}
-
-function withTimeoutSignal(parent: AbortSignal | undefined, timeoutMs: number): AbortSignal {
-	const timeoutSig = AbortSignal.timeout(timeoutMs);
-	if (!parent || typeof AbortSignal.any !== 'function') {
-		return parent ?? timeoutSig;
-	}
-	return AbortSignal.any([parent, timeoutSig]);
-}
-
-async function readFileTextAsync(filePath: string, signal?: AbortSignal): Promise<string | null> {
-	if (signal?.aborted) return null;
-	try {
-		return await readText(filePath, signal ? { signal } : undefined);
-	} catch {
-		return null;
-	}
 }
 
 async function listProcPidsAsync(signal?: AbortSignal): Promise<number[]> {

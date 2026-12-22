@@ -22,10 +22,11 @@ import type { InputModeContract } from './brightness-deps.types.ts';
 import type { SessionContract } from './brightness-deps.types.ts';
 import { call, t } from '#sys/dbus';
 import { monitors, paths, udev } from '#sys/desktop';
-import { listDir, readLink, readText, watch, writeText } from '#sys/fs';
-import { exec } from '#sys/process';
+import { listDir, readLink, readText, watch, writeText, readFileTextAsync } from '#sys/fs';
+import { exec, execAsync } from '#sys/process';
 import { hasBinary } from '#host/binaries';
 import type { ModuleBehavior, ModuleContext } from '#host';
+import { withTimeoutSignal } from '#sys/util';
 
 interface BrightnessProviderConfig {
 	autoBrightness?: boolean;
@@ -66,31 +67,6 @@ function luxToTargetPercent(lux: number): number {
 	// Logarithmic Weber-Fechner mapping: 1 lux -> 12%, 10 lux -> 41%, 100 lux -> 70%, 1000 lux -> 99%
 	const pct = 12 + 29 * Math.log10(clampedLux);
 	return Math.max(10, Math.min(100, Math.round(pct)));
-}
-
-function withTimeoutSignal(parent: AbortSignal | undefined, timeoutMs: number): AbortSignal {
-	const timeoutSig = AbortSignal.timeout(timeoutMs);
-	if (!parent || typeof AbortSignal.any !== 'function') {
-		return parent ?? timeoutSig;
-	}
-	return AbortSignal.any([parent, timeoutSig]);
-}
-
-async function execAsync(argv: readonly string[], signal?: AbortSignal): Promise<string> {
-	const res = await exec(argv, signal ? { signal } : undefined);
-	if (!res.ok) {
-		throw new Error(res.stderr.trim() || `${argv[0] ?? 'command'} exited with status ${res.code}`);
-	}
-	return res.stdout;
-}
-
-async function readFileTextAsync(filePath: string, signal?: AbortSignal): Promise<string | null> {
-	if (signal?.aborted) return null;
-	try {
-		return await readText(filePath, signal ? { signal } : undefined);
-	} catch {
-		return null;
-	}
 }
 
 async function listDirNamesAsync(dirPath: string, signal?: AbortSignal): Promise<string[]> {

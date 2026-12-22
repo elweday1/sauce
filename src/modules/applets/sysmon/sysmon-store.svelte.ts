@@ -11,18 +11,10 @@
 import { untrack } from 'svelte';
 import type { SessionContract } from './deps.types.ts';
 import { env, icons } from '#sys/desktop';
-import { listDir, readText } from '#sys/fs';
+import { listDir, readText, readFileTextAsync } from '#sys/fs';
 import { exec } from '#sys/process';
 import { poll, type ReactiveBox } from '#ui/surface';
 import { resolveBinary } from '#host';
-
-async function readFileTextAsync(filePath: string): Promise<string | null> {
-	try {
-		return await readText(filePath);
-	} catch {
-		return null;
-	}
-}
 
 async function execStdout(argv: readonly string[]): Promise<string> {
 	const res = await exec(argv);

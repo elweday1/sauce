@@ -24,7 +24,7 @@ import {
 	type DbusInterfaceSpec,
 	type ExportedDbusService
 } from '#sys/dbus';
-import { existsSync, listDir, mkdir, readText, remove, stat, writeText } from '#sys/fs';
+import { existsSync, listDir, mkdir, readText, remove, stat, writeText, readFileTextAsync } from '#sys/fs';
 import { getCacheDir, getStateDir } from '#sys/storage';
 import {
 	imageFromRgbaBytes,
@@ -46,6 +46,7 @@ import type {
 	NotificationsContract
 } from './types.ts';
 import type { EventEmitter, EventHandle, ModuleBehavior, ModuleContext } from '#host';
+import { fnv1aHex } from '#sys/util';
 
 const NOTIF_BUS_NAME = 'org.freedesktop.Notifications';
 const NOTIF_OBJ_PATH = '/org/freedesktop/Notifications';
@@ -302,15 +303,6 @@ function sanitizeNotificationMarkup(raw: string): { text: string; markup: string
 	return { text, markup };
 }
 
-function fnv1aHex(input: string): string {
-	let h = 2166136261;
-	for (let i = 0; i < input.length; i++) {
-		h ^= input.charCodeAt(i);
-		h = Math.imul(h, 16777619);
-	}
-	return (h >>> 0).toString(16).padStart(8, '0');
-}
-
 function parseActions(
 	rawActions: unknown,
 	useActionIcons: boolean
@@ -517,14 +509,6 @@ async function saveHintImageDataThumbnailAsync(
 		return null;
 	} finally {
 		releaseImage(img);
-	}
-}
-
-async function readFileTextAsync(filePath: string): Promise<string | null> {
-	try {
-		return await readText(filePath);
-	} catch {
-		return null;
 	}
 }
 

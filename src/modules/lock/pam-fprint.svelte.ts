@@ -29,6 +29,7 @@ import { existsSync, readText } from '#sys/fs';
 import { spawn, type ChildProcess } from '#sys/process';
 import { findNativeBinary } from '#host/native';
 import { HOST_API_VERSION, type DoctorCheck, type ModuleContext } from '#host';
+import { withTimeoutSignal } from '#sys/util';
 
 const FPRINT_BUS = 'net.reactivated.Fprint';
 const FPRINT_MANAGER_PATH = '/net/reactivated/Fprint/Manager';
@@ -68,14 +69,6 @@ interface ActivePamSession {
 	lastErrorMessage: string;
 	callbacks?: PamConversationCallbacks;
 	resolvePending: ((step: PamConversationStep) => void) | null;
-}
-
-function withTimeoutSignal(parent: AbortSignal | null | undefined, timeoutMs: number): AbortSignal {
-	const timeoutSig = AbortSignal.timeout(timeoutMs);
-	if (!parent || typeof AbortSignal.any !== 'function') {
-		return parent ?? timeoutSig;
-	}
-	return AbortSignal.any([parent, timeoutSig]);
 }
 
 function raceTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {

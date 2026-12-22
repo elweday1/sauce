@@ -25,57 +25,9 @@ import {
 import { computeBackoffMs } from '#host/native';
 import { monitors } from '#sys/desktop';
 import { writeText } from '#sys/fs';
-import { exec } from '#sys/process';
+import { exec, execAsync } from '#sys/process';
 import { connectUnix, type UnixSocket } from '#sys/socket';
-
-class DisposerBag {
-	readonly #items = new Set<() => void>();
-
-	add(fn: (() => void) | null | undefined): () => void {
-		if (!fn) return () => {};
-		this.#items.add(fn);
-		return () => {
-			this.#items.delete(fn);
-			try {
-				fn();
-			} catch {
-				// ignore
-			}
-		};
-	}
-
-	timeout(delayMs: number, fn: () => unknown): () => void {
-		const cancel = () => {
-			this.#items.delete(cancel);
-			clearTimeout(id);
-		};
-		const id = setTimeout(() => {
-			this.#items.delete(cancel);
-			fn();
-		}, Math.max(0, Math.round(delayMs)));
-		this.#items.add(cancel);
-		return cancel;
-	}
-
-	dispose(): void {
-		for (const fn of [...this.#items]) {
-			this.#items.delete(fn);
-			try {
-				fn();
-			} catch {
-				// ignore
-			}
-		}
-	}
-}
-
-async function execAsync(argv: readonly string[]): Promise<string> {
-	const res = await exec(argv);
-	if (!res.ok) {
-		throw new Error(res.stderr.trim() || `${argv[0] ?? 'command'} exited with status ${res.code}`);
-	}
-	return res.stdout;
-}
+import { DisposerBag, boolMapsEqual } from '#sys/util';
 import type {
 	CompositorColorPickerFacet,
 	CompositorContract,
@@ -593,16 +545,6 @@ function loadPersistedCursorConf(base: CompositorCursorState): CompositorCursorS
 		}
 	}
 	return next;
-}
-
-function boolMapsEqual(a: Record<string, boolean>, b: Record<string, boolean>): boolean {
-	const keysA = Object.keys(a);
-	const keysB = Object.keys(b);
-	if (keysA.length !== keysB.length) return false;
-	for (const k of keysA) {
-		if (a[k] !== b[k]) return false;
-	}
-	return true;
 }
 
 class HyprlandCompositorProvider implements CompositorContract {

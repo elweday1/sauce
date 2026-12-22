@@ -41,6 +41,7 @@ import type {
 } from './deps.types.ts';
 import type { MediaContract, MediaLoopStatus, MediaPlayerInfo } from './types.ts';
 import type { ModuleBehavior, ModuleContext } from '#host';
+import { fnv1aHex } from '#sys/util';
 
 const DBUS_NAME = 'org.freedesktop.DBus';
 const DBUS_PATH = '/org/freedesktop/DBus';
@@ -92,15 +93,6 @@ interface PlayerRecord {
 	lastActiveAt: number;
 	browserPositionSec?: number;
 	browserUpdatedAtMs?: number;
-}
-
-function fnv1aHex(input: string): string {
-	let h = 2166136261;
-	for (let i = 0; i < input.length; i++) {
-		h ^= input.charCodeAt(i);
-		h = Math.imul(h, 16777619);
-	}
-	return (h >>> 0).toString(16).padStart(8, '0');
 }
 
 function shortBusIdentity(busName: string): string {

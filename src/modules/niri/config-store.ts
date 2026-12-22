@@ -10,7 +10,7 @@
 
 import { env, paths } from '#sys/desktop';
 import { existsSync, readTextSync, remove, writeTextSync } from '#sys/fs';
-import { exec, which } from '#sys/process';
+import { exec, which, execAsync } from '#sys/process';
 import { findBlockBodySpans, parseKdlWithIncludes } from './kdl.ts';
 import {
 	buildInputKdl,
@@ -33,14 +33,6 @@ export interface NiriConfigPaths {
 	readonly configPath: string;
 	readonly niriDir: string;
 	readonly inputKdlPath: string;
-}
-
-async function execAsync(argv: readonly string[]): Promise<string> {
-	const res = await exec(argv);
-	if (!res.ok) {
-		throw new Error(res.stderr.trim() || `${argv[0] ?? 'command'} exited with status ${res.code}`);
-	}
-	return res.stdout;
 }
 
 export function resolveNiriConfigPaths(): NiriConfigPaths | null {

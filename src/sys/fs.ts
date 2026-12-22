@@ -1535,5 +1535,17 @@ export async function writeJson(
 	await writeText(path, `${body}\n`, opts);
 }
 
+export async function readFileTextAsync(
+	filePath: string,
+	signal?: AbortSignal
+): Promise<string | null> {
+	if (signal?.aborted) return null;
+	try {
+		return await readText(filePath, signal ? { signal } : undefined);
+	} catch {
+		return null;
+	}
+}
+
 export { FsError };
 export type { DirEntry, FileStat, FsOpts, FsVolumeStat, WatchEvent, WriteOpts };

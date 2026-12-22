@@ -42,13 +42,14 @@ import type {
 import { createDbusClient, type DbusClient } from '#sys/dbus';
 import { monitors } from '#sys/desktop';
 import { existsSync, readTextSync } from '#sys/fs';
-import { exec } from '#sys/process';
+import { exec, execAsync } from '#sys/process';
 import { connectUnix, type UnixSocket } from '#sys/socket';
 import { SignalScope } from '#ui/surface';
 import type { WmColumnInfo, WmColumnTab } from '#ui';
 import { getEnv } from '#host/env';
 import { HOST_API_VERSION, type ModuleBehavior, type ModuleContext } from '#host';
 import { computeBackoffMs } from '#host/native';
+import { boolMapsEqual, rgbFloatsToHex } from '#sys/util';
 
 interface BrowserWindowIconProvider {
 	readonly connected: boolean;
@@ -149,14 +150,6 @@ interface RawNiriCast {
 function getNiriSocketPath(): string | null {
 	const val = getEnv('NIRI_SOCKET');
 	return val && val.trim().length > 0 ? val.trim() : null;
-}
-
-async function execAsync(argv: readonly string[]): Promise<string> {
-	const res = await exec(argv);
-	if (!res.ok) {
-		throw new Error(res.stderr.trim() || `${argv[0] ?? 'command'} exited with status ${res.code}`);
-	}
-	return res.stdout;
 }
 
 function normalizeNiriTransform(raw: string | undefined | null): OutputTransform {
@@ -294,19 +287,6 @@ function toCastSessionInfo(raw: RawNiriCast): CastSessionInfo {
 	};
 }
 
-function rgbFloatsToHex(rgb: readonly number[]): string | null {
-	if (!Array.isArray(rgb) || rgb.length < 3) return null;
-	const clampByte = (v: number): number => {
-		if (!Number.isFinite(v)) return 0;
-		const scaled = v <= 1.0 && rgb.every((c) => c >= 0 && c <= 1.0) ? Math.round(v * 255) : Math.round(v);
-		return Math.max(0, Math.min(255, scaled));
-	};
-	const r = clampByte(Number(rgb[0]));
-	const g = clampByte(Number(rgb[1]));
-	const b = clampByte(Number(rgb[2]));
-	return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`;
-}
-
 function columnsEqual(a: readonly WmColumnInfo[], b: readonly WmColumnInfo[]): boolean {
 	if (a.length !== b.length) return false;
 	for (let i = 0; i < a.length; i++) {
@@ -347,17 +327,6 @@ function columnsEqual(a: readonly WmColumnInfo[], b: readonly WmColumnInfo[]): b
 				return false;
 			}
 		}
-	}
-	return true;
-}
-
-function boolMapsEqual(a: Record<string, boolean>, b: Record<string, boolean>): boolean {
-	if (a === b) return true;
-	const keysA = Object.keys(a);
-	const keysB = Object.keys(b);
-	if (keysA.length !== keysB.length) return false;
-	for (const k of keysA) {
-		if (a[k] !== b[k]) return false;
 	}
 	return true;
 }

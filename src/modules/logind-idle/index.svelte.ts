@@ -23,7 +23,7 @@ import {
 	type UnixFdHandle
 } from '#sys/dbus';
 import { env, getAppId, inhibit, memoryPressure, paths } from '#sys/desktop';
-import { listDir, readText } from '#sys/fs';
+import { listDir, readText, readFileTextAsync } from '#sys/fs';
 import { exec } from '#sys/process';
 import { SignalScope } from '#ui/surface';
 import {
@@ -35,6 +35,7 @@ import {
 	type Unsubscribe
 } from '#host';
 import { findNativeBinary, spawnNdjsonDaemon, type NdjsonDaemonHandle } from '#host/native';
+import { withTimeoutSignal } from '#sys/util';
 
 interface IdleProfileTimeouts {
 	dimTimeoutSec: number;
@@ -148,23 +149,6 @@ const LOGIN1_NAME = 'org.freedesktop.login1';
 const LOGIN1_MANAGER_PATH = '/org/freedesktop/login1';
 const LOGIN1_MANAGER_IFACE = 'org.freedesktop.login1.Manager';
 const LOGIN1_SESSION_IFACE = 'org.freedesktop.login1.Session';
-
-function withTimeoutSignal(parent: AbortSignal | undefined, timeoutMs: number): AbortSignal {
-	const timeoutSig = AbortSignal.timeout(timeoutMs);
-	if (!parent || typeof AbortSignal.any !== 'function') {
-		return parent ?? timeoutSig;
-	}
-	return AbortSignal.any([parent, timeoutSig]);
-}
-
-async function readFileTextAsync(filePath: string, signal?: AbortSignal): Promise<string | null> {
-	if (signal?.aborted) return null;
-	try {
-		return await readText(filePath, signal ? { signal } : undefined);
-	} catch {
-		return null;
-	}
-}
 
 function splitShellCommand(command: string): string[] {
 	const args: string[] = [];

@@ -627,6 +627,19 @@ export function resetProcessAdapter(): void {
 }
 
 export const exec = (argv: readonly string[], opts?: ExecOptions) => getAdapter().exec(argv, opts);
+
+/** Executes `argv` and returns `stdout`, throwing a clear error on non-zero exit status. */
+export async function execAsync(
+	argv: readonly string[],
+	opts?: AbortSignal | ExecOptions
+): Promise<string> {
+	const execOpts = opts instanceof AbortSignal ? { signal: opts } : opts;
+	const res = await exec(argv, execOpts);
+	if (!res.ok) {
+		throw new Error(res.stderr.trim() || `${argv[0] ?? 'command'} exited with status ${res.code}`);
+	}
+	return res.stdout;
+}
 export const spawn = (argv: readonly string[], opts?: SpawnOptions) =>
 	getAdapter().spawn(argv, opts);
 export const launchDetached = (argv: readonly string[], opts?: Pick<ExecOptions, 'cwd' | 'env'>) =>
