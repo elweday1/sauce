@@ -1,14 +1,12 @@
-import type { InputModeContract } from './deps.types.ts';
-import type { PortalContract } from './deps.types.ts';
+import type { InputModeContract, PortalContract } from './deps.types.ts';
 import { desktopStyle } from '#ui/theme';
-import { defineSettings, owned, type ModuleBehavior, type ModuleContext } from '#host';
+import { createModuleSlot, defineSettings, owned, type ModuleBehavior, type ModuleContext } from '#host';
 import { applyA11yGlobally, createConfigRevision, getA11yStore, type A11ySettingsState } from '#ui';
 
 export const { configRevision, watchModuleConfig } = createConfigRevision();
 
 export interface A11yModuleConfig {
 	showPillWhenDefault?: boolean;
-	'show-pill-when-default'?: boolean;
 }
 
 /** Resolves whether the bar pill stays visible while every assistive feature is at its default. */
@@ -16,12 +14,7 @@ export function resolveShowPillWhenDefault(
 	config?: Partial<A11yModuleConfig> | null,
 	ctxConfig?: Partial<A11yModuleConfig> | null
 ): boolean {
-	const raw =
-		config?.showPillWhenDefault ??
-		config?.['show-pill-when-default'] ??
-		ctxConfig?.showPillWhenDefault ??
-		ctxConfig?.['show-pill-when-default'];
-	return raw !== false;
+	return (config?.showPillWhenDefault ?? ctxConfig?.showPillWhenDefault) !== false;
 }
 
 /** Host theme keys that mirror into the a11y store (see `boot.ts`) and must be re-synced to the XDG Portal. */
@@ -41,12 +34,8 @@ export interface ActiveA11ySummary {
 	readonly hasAny: boolean;
 }
 
-let activeCtx: ModuleContext<A11yModuleConfig> | null = null;
-
-/** Returns the active module context while the a11y module is started. */
-export function getA11yContext(): ModuleContext<A11yModuleConfig> | null {
-	return activeCtx;
-}
+const slot = createModuleSlot<A11yModuleConfig>();
+export const getA11yContext = slot.get;
 
 /** Safely reads the persisted A11y store snapshot without throwing in headless test environments. */
 export function readA11yStoreSnapshot(): A11ySettingsState | null {
@@ -160,7 +149,7 @@ export async function syncA11yState(
 	ctx?: ModuleContext<A11yModuleConfig> | null,
 	portalOverride?: PortalContract | null
 ): Promise<void> {
-	const resolvedCtx = ctx ?? activeCtx;
+	const resolvedCtx = ctx ?? slot.get();
 	const portal = portalOverride ?? resolvedCtx?.useOptional<PortalContract>('portal') ?? null;
 	const payload = buildA11yEventPayload(state);
 
@@ -235,14 +224,9 @@ function applyExternalPortalPatch(patch: Partial<A11ySettingsState>, ctx: Module
 
 export const a11yModule: ModuleBehavior<A11yModuleConfig> = {
 	start(ctx) {
-		activeCtx = ctx;
-
-		// Owned config knob (`showPillWhenDefault`) re-evaluates live via the shared config revision.
+		slot.bind(ctx);
 		watchModuleConfig(ctx);
 
-		// Theme-page edits (high contrast, reduce motion/transparency, animation speed) update the
-		// a11y store in `boot.ts`; push the settled store state out to the XDG Portal + shell events
-		// so GTK/Qt/Flatpak/Firefox apps and `a11y:changed` listeners never lag behind the Settings UI.
 		const resyncFromStore = () => {
 			queueMicrotask(() => {
 				if (ctx.scope.disposed) return;
@@ -250,55 +234,42 @@ export const a11yModule: ModuleBehavior<A11yModuleConfig> = {
 				if (snap) void syncA11yState(snap, ctx);
 			});
 		};
-		ctx.scope.add(
-			ctx.on('host:setting-changed', (ev) => {
-				if (ev?.moduleId === 'theme' && THEME_A11Y_KEYS.has(ev.key)) resyncFromStore();
-			})
-		);
-		ctx.scope.add(ctx.on('host:config-applied', resyncFromStore));
+		ctx.on('host:setting-changed', (ev) => {
+			if (ev?.moduleId === 'theme' && THEME_A11Y_KEYS.has(ev.key)) resyncFromStore();
+		});
+		ctx.on('host:config-applied', resyncFromStore);
 
-		ctx.scope.add(
-			ctx.on('portal:high-contrast', (ev: unknown) => {
-				const data = ev as { highContrast?: boolean } | null;
-				if (typeof data?.highContrast === 'boolean') {
-					applyExternalPortalPatch({ highContrast: data.highContrast }, ctx);
-				}
-			})
-		);
-		ctx.scope.add(
-			ctx.on('portal:reduced-motion', (ev: unknown) => {
-				const data = ev as { reducedMotion?: boolean } | null;
-				if (typeof data?.reducedMotion === 'boolean') {
-					applyExternalPortalPatch(
-						{
-							reduceMotion: data.reducedMotion,
-							animationSpeed: data.reducedMotion ? 0 : 1.0
-						},
-						ctx
-					);
-				}
-			})
-		);
-		ctx.scope.add(
-			ctx.on('portal:reduced-transparency', (ev: unknown) => {
-				const data = ev as { reducedTransparency?: boolean } | null;
-				if (typeof data?.reducedTransparency === 'boolean') {
-					applyExternalPortalPatch({ reduceTransparency: data.reducedTransparency }, ctx);
-				}
-			})
-		);
-		ctx.scope.add(
-			ctx.on('portal:text-scale', (ev: unknown) => {
-				const data = ev as { textScale?: number } | null;
-				if (typeof data?.textScale === 'number' && Number.isFinite(data.textScale)) {
-					const clamped = Number(Math.max(1.0, Math.min(2.0, data.textScale)).toFixed(1));
-					applyExternalPortalPatch({ textScale: clamped }, ctx);
-				}
-			})
-		);
-		return () => {
-			if (activeCtx === ctx) activeCtx = null;
-		};
+		ctx.on('portal:high-contrast', (ev: unknown) => {
+			const data = ev as { highContrast?: boolean } | null;
+			if (typeof data?.highContrast === 'boolean') {
+				applyExternalPortalPatch({ highContrast: data.highContrast }, ctx);
+			}
+		});
+		ctx.on('portal:reduced-motion', (ev: unknown) => {
+			const data = ev as { reducedMotion?: boolean } | null;
+			if (typeof data?.reducedMotion === 'boolean') {
+				applyExternalPortalPatch(
+					{
+						reduceMotion: data.reducedMotion,
+						animationSpeed: data.reducedMotion ? 0 : 1.0
+					},
+					ctx
+				);
+			}
+		});
+		ctx.on('portal:reduced-transparency', (ev: unknown) => {
+			const data = ev as { reducedTransparency?: boolean } | null;
+			if (typeof data?.reducedTransparency === 'boolean') {
+				applyExternalPortalPatch({ reduceTransparency: data.reducedTransparency }, ctx);
+			}
+		});
+		ctx.on('portal:text-scale', (ev: unknown) => {
+			const data = ev as { textScale?: number } | null;
+			if (typeof data?.textScale === 'number' && Number.isFinite(data.textScale)) {
+				const clamped = Number(Math.max(1.0, Math.min(2.0, data.textScale)).toFixed(1));
+				applyExternalPortalPatch({ textScale: clamped }, ctx);
+			}
+		});
 	},
 	surfaces: {
 		pill: () => import('./A11yPill.svelte').then((m) => m.default),
@@ -336,8 +307,7 @@ export const a11yModule: ModuleBehavior<A11yModuleConfig> = {
 						label: 'Always Show Accessibility Pill',
 						description:
 							'Keep the accessibility pill in the bar even when every assistive feature is at its default. Turn off to show it only while a feature is active.',
-						icon: 'accessibility_new',
-						keywords: ['accessibility', 'a11y', 'pill', 'bar', 'indicator', 'hide', 'show']
+						icon: 'accessibility_new'
 					})
 				]
 			}
@@ -352,56 +322,52 @@ export const a11yModule: ModuleBehavior<A11yModuleConfig> = {
 					{
 						id: 'high-contrast',
 						title: 'High Contrast',
-						description: 'Enable WCAG AAA high-contrast surfaces and borders across shell and apps',
-						keywords: ['accessibility', 'a11y', 'high contrast', 'wcag', 'vision', 'contrast']
+						description: 'Enable WCAG AAA high-contrast surfaces and borders across shell and apps'
 					},
 					{
 						id: 'reduce-motion',
 						title: 'Reduce Motion & Animation Speed',
 						description: 'Turn off or slow shell animations and sync reduced motion to GTK, Qt, and Flatpak apps',
-						keywords: ['accessibility', 'a11y', 'motion', 'animation', 'reduce', 'vestibular', 'speed']
+						keywords: ['vestibular']
 					},
 					{
 						id: 'reduce-transparency',
 						title: 'Reduce Transparency',
-						description: 'Replace blurred glass surfaces with opaque backgrounds',
-						keywords: ['accessibility', 'a11y', 'transparency', 'opaque', 'blur', 'glass']
+						description: 'Replace blurred glass surfaces with opaque backgrounds'
 					},
 					{
 						id: 'diff-no-color',
 						title: 'Differentiate Without Color',
 						description: 'Add shape and icon cues so state is never conveyed by color alone',
-						keywords: ['accessibility', 'a11y', 'color blind', 'colorblind', 'shape', 'cues']
+						keywords: ['color blind', 'colorblind']
 					},
 					{
 						id: 'screen-reader',
 						title: 'Screen Reader',
 						description: 'Toggle Orca / AT-SPI spoken announcements and screen reader support',
-						keywords: ['accessibility', 'a11y', 'screen reader', 'orca', 'speech', 'vision', 'tts']
+						keywords: ['speech', 'tts']
 					},
 					{
 						id: 'mono-audio',
 						title: 'Mono Audio',
-						description: 'Merge stereo audio channels into mono for single-ear listening',
-						keywords: ['accessibility', 'a11y', 'mono', 'audio', 'hearing', 'stereo']
+						description: 'Merge stereo audio channels into mono for single-ear listening'
 					},
 					{
 						id: 'text-scale',
 						title: 'Text Scale',
 						description: 'Adjust global desktop and shell text scaling factor',
-						keywords: ['accessibility', 'a11y', 'text', 'font', 'scale', 'zoom', 'vision', 'size']
+						keywords: ['font', 'zoom']
 					},
 					{
 						id: 'on-screen-keyboard',
 						title: 'On-Screen Keyboard',
 						description: 'Toggle the virtual touch keyboard for tablet and pointer input',
-						keywords: ['accessibility', 'a11y', 'osk', 'keyboard', 'touch', 'tablet']
+						keywords: ['osk']
 					},
 					{
 						id: 'large-targets',
 						title: 'Large Touch Targets',
-						description: 'Enable bigger touch-sized buttons, pills, and tablet spacing across the shell',
-						keywords: ['accessibility', 'a11y', 'tablet', 'touch', 'large', 'targets', 'bigger', 'sizing']
+						description: 'Enable bigger touch-sized buttons, pills, and tablet spacing across the shell'
 					}
 				],
 				load: () => import('./A11yPanel.svelte').then((m) => m.default)

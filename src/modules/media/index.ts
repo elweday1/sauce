@@ -8,6 +8,7 @@
 
 import type { MediaContract, MediaLoopStatus } from './deps.types.ts';
 import {
+	createModuleSlot,
 	defineSettings,
 	owned,
 	type IpcActionMetaMap,
@@ -22,43 +23,30 @@ export interface MediaConfig {
 	/** Set `visualizer #false` in config.kdl to disable the CAVA audio visualizer (falls back to a play/pause button). */
 	visualizer?: boolean;
 	showVisualizer?: boolean;
-	'show-visualizer'?: boolean;
 	showBarLyrics?: boolean;
-	'show-bar-lyrics'?: boolean;
 	/** Set `lyrics #false` in config.kdl to completely disable the lyrics engine, fetching, and UI. */
 	lyrics?: boolean;
 	lyricsEnabled?: boolean;
-	'lyrics-enabled'?: boolean;
 }
 
 export function resolveShowBarLyrics(cfg?: Partial<MediaConfig> | null): boolean | undefined {
-	if (!cfg) return undefined;
-	if (typeof cfg.showBarLyrics === 'boolean') return cfg.showBarLyrics;
-	if (typeof cfg['show-bar-lyrics'] === 'boolean') return cfg['show-bar-lyrics'];
-	return undefined;
+	return typeof cfg?.showBarLyrics === 'boolean' ? cfg.showBarLyrics : undefined;
 }
 
 export function isVisualizerEnabled(cfg?: Partial<MediaConfig> | null): boolean {
-	if (!cfg) return true;
-	if (typeof cfg.visualizer === 'boolean') return cfg.visualizer;
-	if (typeof cfg.showVisualizer === 'boolean') return cfg.showVisualizer;
-	if (typeof cfg['show-visualizer'] === 'boolean') return cfg['show-visualizer'];
+	if (typeof cfg?.visualizer === 'boolean') return cfg.visualizer;
+	if (typeof cfg?.showVisualizer === 'boolean') return cfg.showVisualizer;
 	return true;
 }
 
 export function isLyricsEngineEnabled(cfg?: Partial<MediaConfig> | null): boolean {
-	if (!cfg) return true;
-	if (typeof cfg.lyrics === 'boolean') return cfg.lyrics;
-	if (typeof cfg.lyricsEnabled === 'boolean') return cfg.lyricsEnabled;
-	if (typeof cfg['lyrics-enabled'] === 'boolean') return cfg['lyrics-enabled'];
+	if (typeof cfg?.lyrics === 'boolean') return cfg.lyrics;
+	if (typeof cfg?.lyricsEnabled === 'boolean') return cfg.lyricsEnabled;
 	return true;
 }
 
-let activeCtx: ModuleContext<MediaConfig> | null = null;
-
-export function getMediaContext(): ModuleContext<MediaConfig> | null {
-	return activeCtx;
-}
+const slot = createModuleSlot<MediaConfig>();
+export const getMediaContext = slot.get;
 
 export function formatMediaDuration(seconds: number): string {
 	const clamped = Math.max(0, Math.floor(Number.isFinite(seconds) ? seconds : 0));
@@ -162,44 +150,38 @@ export const mediaModule: ModuleBehavior<MediaConfig> = {
 						label: 'Audio Spectrum Visualizer (CAVA)',
 						description: 'Show live frequency bars in the media player and bar pill',
 						icon: 'graphic_eq',
-						keywords: ['media', 'cava', 'visualizer', 'spectrum', 'music']
+						keywords: ['music']
 					}),
 					owned.toggle('lyrics', true, {
 						label: 'Synchronized Lyrics Engine',
 						description: 'Fetch and display time-synced lyrics for playing tracks',
 						icon: 'lyrics',
-						keywords: ['media', 'lyrics', 'music', 'karaoke', 'synced']
+						keywords: ['karaoke', 'music']
 					}),
 					owned.toggle('showBarLyrics', false, {
 						label: 'Show Active Lyric Line in Bar',
 						description: 'Display the current lyric line inside the status bar media pill',
-						icon: 'subtitles',
-						keywords: ['media', 'lyrics', 'bar', 'pill']
+						icon: 'subtitles'
 					})
 				]
 			}
 		]
 	}),
 	async start(ctx) {
-		activeCtx = ctx;
+		slot.bind(ctx);
 		const stopMpris = await mprisModule.start?.(ctx as unknown as ModuleContext);
 		const store = getMediaLyricsStore(ctx.worker ?? null);
-		store.setEngineEnabled(isLyricsEngineEnabled(ctx.config));
-		if (store.engineEnabled) {
-			store.initPrefs();
-		}
+		const syncLyrics = () => {
+			store.setEngineEnabled(isLyricsEngineEnabled(ctx.config));
+			if (store.engineEnabled) store.initPrefs();
+		};
+		syncLyrics();
 		const offSetting = ctx.on('host:setting-changed', (ev) => {
-			if (ev?.moduleId !== 'media') return;
-			const nextLyrics = isLyricsEngineEnabled(ctx.config);
-			store.setEngineEnabled(nextLyrics);
-			if (nextLyrics) {
-				store.initPrefs();
-			}
+			if (ev?.moduleId === 'media') syncLyrics();
 		});
 		ctx.scope.add(() => {
 			offSetting();
 			if (typeof stopMpris === 'function') void stopMpris();
-			if (activeCtx === ctx) activeCtx = null;
 			disposeCavaSpectrumStream();
 			disposeMediaLyricsStore();
 		});

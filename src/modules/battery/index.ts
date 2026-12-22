@@ -8,7 +8,12 @@
  */
 
 import type { BatteryHistoryPoint, PowerProfileId } from './deps.types.ts';
-import type { ModuleBehavior, ModuleContext } from '#host';
+import {
+	createModuleSlot,
+	parseIntOption,
+	type ModuleBehavior,
+	type ModuleContext
+} from '#host';
 import { upowerModule } from './upower-provider.svelte.ts';
 import { batteryLevelIcon } from '#ui';
 import type { BatteryHistoryData, BatterySample } from './battery-history.ts';
@@ -17,10 +22,8 @@ export interface BatteryConfig {
 	showWatts?: boolean;
 	'show-watts'?: boolean;
 	lowThreshold?: number;
-	'low-threshold'?: number;
 	lowBatteryThreshold?: number;
 	criticalThreshold?: number;
-	'critical-threshold'?: number;
 	criticalBatteryThreshold?: number;
 }
 
@@ -28,39 +31,29 @@ export function resolveBatteryThresholds(
 	propConfig?: Partial<BatteryConfig> | null,
 	ctxConfig?: Partial<BatteryConfig> | null
 ): { lowThreshold: number; criticalThreshold: number } {
-	const rawLow = Number(
+	const lowThreshold = parseIntOption(
 		propConfig?.lowThreshold ??
-			propConfig?.['low-threshold'] ??
 			propConfig?.lowBatteryThreshold ??
 			ctxConfig?.lowThreshold ??
-			ctxConfig?.['low-threshold'] ??
-			ctxConfig?.lowBatteryThreshold ??
-			20
+			ctxConfig?.lowBatteryThreshold,
+		20,
+		5,
+		40
 	);
-	const lowThreshold = Math.max(5, Math.min(40, Math.round(Number.isFinite(rawLow) ? rawLow : 20)));
-
-	const rawCrit = Number(
+	const criticalThreshold = parseIntOption(
 		propConfig?.criticalThreshold ??
-			propConfig?.['critical-threshold'] ??
 			propConfig?.criticalBatteryThreshold ??
 			ctxConfig?.criticalThreshold ??
-			ctxConfig?.['critical-threshold'] ??
-			ctxConfig?.criticalBatteryThreshold ??
-			8
-	);
-	const criticalThreshold = Math.max(
+			ctxConfig?.criticalBatteryThreshold,
+		8,
 		3,
-		Math.min(lowThreshold - 2, Math.round(Number.isFinite(rawCrit) ? rawCrit : 8))
+		lowThreshold - 2
 	);
-
 	return { lowThreshold, criticalThreshold };
 }
 
-let activeCtx: ModuleContext<BatteryConfig> | null = null;
-
-export function getBatteryContext(): ModuleContext<BatteryConfig> | null {
-	return activeCtx;
-}
+const slot = createModuleSlot<BatteryConfig>();
+export const getBatteryContext = slot.get;
 
 export function resolveBatteryIcon(percent: number, charging: boolean, pluggedIn: boolean): string {
 	if (charging) return 'battery_charging_full';
@@ -134,10 +127,7 @@ export const batteryModule: ModuleBehavior<BatteryConfig> = {
 	style: () => import('./style.css').then((m) => m.default),
 	settings: upowerModule.settings,
 	async start(ctx) {
-		activeCtx = ctx;
-		ctx.scope.add(() => {
-			if (activeCtx === ctx) activeCtx = null;
-		});
+		slot.bind(ctx);
 		const stopUpower = await upowerModule.start?.(ctx as unknown as ModuleContext);
 		if (typeof stopUpower === 'function') {
 			ctx.scope.add(() => void stopUpower());

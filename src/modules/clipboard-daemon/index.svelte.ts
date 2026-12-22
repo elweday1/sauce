@@ -125,6 +125,10 @@ async function currentClipboardHasPasswordManagerHint(): Promise<boolean> {
 	return false;
 }
 
+function entryContentKey(item: Pick<ClipboardEntry, 'kind' | 'text' | 'preview' | 'size'>): string {
+	return `${item.kind}\0${item.text ?? item.preview}\0${item.size}`;
+}
+
 function makePreview(text: string): string {
 	const collapsed = text.replace(/\s+/g, ' ').trim();
 	return collapsed.length > 140 ? `${collapsed.slice(0, 140)}…` : collapsed;
@@ -360,7 +364,7 @@ class NativeClipboardProvider implements ClipboardContract {
 					normalizedDirty = true;
 					continue;
 				}
-				const contentKey = `${item.kind}\0${item.text ?? item.preview}\0${item.size}`;
+				const contentKey = entryContentKey(item);
 				if (seenContent.has(contentKey)) {
 					normalizedDirty = true;
 					continue;
@@ -417,30 +421,16 @@ class NativeClipboardProvider implements ClipboardContract {
 		this.#started = false;
 		this.#cliphistEpoch++;
 
-		if (this.#unsubLock) {
+		for (const off of [this.#unsubLock, this.#unsubUnlock, this.#unsubClipboardWatch]) {
 			try {
-				this.#unsubLock();
+				off?.();
 			} catch {
 				// ignore
 			}
-			this.#unsubLock = null;
 		}
-		if (this.#unsubUnlock) {
-			try {
-				this.#unsubUnlock();
-			} catch {
-				// ignore
-			}
-			this.#unsubUnlock = null;
-		}
-		if (this.#unsubClipboardWatch) {
-			try {
-				this.#unsubClipboardWatch();
-			} catch {
-				// ignore
-			}
-			this.#unsubClipboardWatch = null;
-		}
+		this.#unsubLock = null;
+		this.#unsubUnlock = null;
+		this.#unsubClipboardWatch = null;
 		this.#lockOverlayEngaged = false;
 		this.#pendingListOnUnlock = false;
 		this.#usingNativeDaemon = false;
@@ -549,13 +539,11 @@ class NativeClipboardProvider implements ClipboardContract {
 				}
 				// Merge live daemon items ahead of restored history from previous sessions.
 				const seenIds = new Set(mapped.map((it) => it.id));
-				const seenKeys = new Set(
-					mapped.map((it) => `${it.kind}\0${it.text ?? it.preview}\0${it.size}`)
-				);
+				const seenKeys = new Set(mapped.map(entryContentKey));
 				const carried: ClipboardEntry[] = [];
 				for (const it of this.#history) {
 					if (!it.id.startsWith('hist-') || seenIds.has(it.id)) continue;
-					const ck = `${it.kind}\0${it.text ?? it.preview}\0${it.size}`;
+					const ck = entryContentKey(it);
 					if (seenKeys.has(ck)) continue;
 					seenIds.add(it.id);
 					seenKeys.add(ck);
@@ -579,13 +567,13 @@ class NativeClipboardProvider implements ClipboardContract {
 				if (typeof rawItem.hash === 'string' && rawItem.hash.length > 0) {
 					this.#liveHashes.set(item.id, rawItem.hash);
 				}
-				const contentKey = `${item.kind}\0${item.text ?? item.preview}\0${item.size}`;
+				const contentKey = entryContentKey(item);
 				const next = [
 					item,
 					...this.#history.filter(
 						(h) =>
 							h.id !== item.id &&
-							!(h.id.startsWith('hist-') && `${h.kind}\0${h.text ?? h.preview}\0${h.size}` === contentKey)
+							!(h.id.startsWith('hist-') && entryContentKey(h) === contentKey)
 					)
 				];
 				if (next.length > MAX_HISTORY) {
@@ -948,37 +936,33 @@ export const clipboardDaemonModule: ModuleBehavior = {
 	check(): DoctorCheck[] {
 		const nativeBin = findNativeBinary('clipboard');
 		const cliphistBin = findProgramInPathSync('cliphist');
-
+		const base = {
+			id: 'module.clipboard-daemon.backend',
+			category: 'modules' as const,
+			name: 'Clipboard Backend'
+		};
 		if (nativeBin) {
 			return [
 				{
-					id: 'module.clipboard-daemon.backend',
-					category: 'modules',
-					name: 'Clipboard Backend',
+					...base,
 					status: 'ok',
 					message: `Native Wayland ext-data-control helper ready (${nativeBin})`
 				}
 			];
 		}
-
 		if (cliphistBin) {
 			return [
 				{
-					id: 'module.clipboard-daemon.backend',
-					category: 'modules',
-					name: 'Clipboard Backend',
+					...base,
 					status: 'info',
 					message: `Using cliphist fallback (${cliphistBin})`,
 					hint: 'Build dist/native/clipboard for native ext-data-control-v1 privacy filtering'
 				}
 			];
 		}
-
 		return [
 			{
-				id: 'module.clipboard-daemon.backend',
-				category: 'modules',
-				name: 'Clipboard Backend',
+				...base,
 				status: 'warn',
 				message: 'Neither dist/native/clipboard nor cliphist was found',
 				hint: 'Build the native clipboard helper or install cliphist'

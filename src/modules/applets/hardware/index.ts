@@ -1,60 +1,44 @@
-/**
- * Generic Vendor-Agnostic Hardware Telemetry Bar Applet (`src/modules/applets/hardware/index.ts`).
- *
- * - Requires `'hardware'` (100% vendor-neutral: zero hardware/model hardcoding!).
- * - Renders a sleek bar pill when `hardware.telemetry.length > 0` or `hardware.powerProfiles`
- *   is active, and auto-hides cleanly on machines with neither.
- * - ZERO import-time side effects.
- */
-
 import type { HardwareSensor, PowerProfileId } from './deps.types.ts';
-import { defineSettings, owned, type ModuleBehavior, type ModuleContext } from '#host';
+import { createModuleSlot, defineSettings, owned, type ModuleBehavior } from '#host';
 import { createConfigRevision } from '#ui';
 
 export const { configRevision, watchModuleConfig } = createConfigRevision();
 
 export interface HardwarePillConfig {
-	/** Optional preferred sensor ID from `hardware.telemetry` to feature on the bar pill. */
 	sensorId?: string;
-	'sensor-id'?: string;
 }
 
-let activeCtx: ModuleContext<HardwarePillConfig> | null = null;
+const slot = createModuleSlot<HardwarePillConfig>();
+export const getHardwareContext = slot.get;
 
-/** Resolves the user-pinned bar sensor ID (empty / whitespace means automatic selection). */
 export function resolvePreferredSensorId(
 	config?: Partial<HardwarePillConfig> | null,
 	ctxConfig?: Partial<HardwarePillConfig> | null
 ): string | undefined {
-	const raw = config?.sensorId ?? config?.['sensor-id'] ?? ctxConfig?.sensorId ?? ctxConfig?.['sensor-id'];
+	const raw = config?.sensorId ?? ctxConfig?.sensorId;
 	const clean = typeof raw === 'string' ? raw.trim() : '';
 	return clean || undefined;
 }
 
-export function getHardwareContext(): ModuleContext<HardwarePillConfig> | null {
-	return activeCtx;
-}
-
-/** Picks the highest-priority sensor from `hardware.telemetry` (explicit preference -> alert severity -> first sensor). */
 export function selectPrimaryHardwareSensor(
 	sensors: readonly HardwareSensor[],
 	preferredId?: string
 ): HardwareSensor | null {
-	if (!sensors || sensors.length === 0) return null;
+	if (!sensors?.length) return null;
 	if (preferredId) {
 		const match = sensors.find((s) => s.id === preferredId);
 		if (match) return match;
 	}
-	const danger = sensors.find((s) => s.severity === 'danger');
-	if (danger) return danger;
-	const warn = sensors.find((s) => s.severity === 'warn');
-	if (warn) return warn;
-	return sensors[0] ?? null;
+	return (
+		sensors.find((s) => s.severity === 'danger') ??
+		sensors.find((s) => s.severity === 'warn') ??
+		sensors[0] ??
+		null
+	);
 }
 
 export function formatHardwareSensorReading(sensor: HardwareSensor): string {
-	if (sensor.value === undefined || sensor.value === null) return '';
-	return `${sensor.value}${sensor.unit ?? ''}`.trim();
+	return sensor.value === undefined || sensor.value === null ? '' : `${sensor.value}${sensor.unit ?? ''}`.trim();
 }
 
 export function resolveHardwareCapThresholds(availableThresholds?: readonly number[]): {
@@ -62,48 +46,24 @@ export function resolveHardwareCapThresholds(availableThresholds?: readonly numb
 	defaultCap: number;
 } {
 	const thresholds = Array.from(
-		new Set(
-			(availableThresholds ?? []).filter(
-				(t) => typeof t === 'number' && Number.isFinite(t) && t > 0 && t < 100
-			)
-		)
+		new Set((availableThresholds ?? []).filter((t) => typeof t === 'number' && Number.isFinite(t) && t > 0 && t < 100))
 	).sort((a, b) => a - b);
-	const defaultCap = thresholds.includes(80) ? 80 : (thresholds[0] ?? 80);
-	return { thresholds, defaultCap };
+	return { thresholds, defaultCap: thresholds.includes(80) ? 80 : (thresholds[0] ?? 80) };
 }
 
+const PROFILE_LABELS: Record<string, string> = { 'power-saver': 'Saver', balanced: 'Balanced', performance: 'Perf' };
+const PROFILE_ICONS: Record<string, string> = { 'power-saver': 'eco', balanced: 'balance', performance: 'bolt' };
+
 export function formatHardwareProfileLabel(id: PowerProfileId): string {
-	switch (id) {
-		case 'power-saver':
-			return 'Saver';
-		case 'balanced':
-			return 'Balanced';
-		case 'performance':
-			return 'Perf';
-		default:
-			return String(id)
-				.replace(/[-_]+/g, ' ')
-				.replace(/\b\w/g, (ch) => ch.toUpperCase());
-	}
+	return PROFILE_LABELS[id] ?? String(id).replace(/[-_]+/g, ' ').replace(/\b\w/g, (ch) => ch.toUpperCase());
 }
 
 export function formatHardwareProfileIcon(id: PowerProfileId): string {
-	switch (id) {
-		case 'power-saver':
-			return 'eco';
-		case 'balanced':
-			return 'balance';
-		case 'performance':
-			return 'bolt';
-		default:
-			return 'deployed_code';
-	}
+	return PROFILE_ICONS[id] ?? 'deployed_code';
 }
 
 export const hardwareModule: ModuleBehavior<HardwarePillConfig> = {
-	surfaces: {
-		pill: () => import('./HardwarePill.svelte').then((m) => m.default)
-	},
+	surfaces: { pill: () => import('./HardwarePill.svelte').then((m) => m.default) },
 	settings: defineSettings({
 		moduleId: 'hardware',
 		page: 'hardware/power',
@@ -120,8 +80,7 @@ export const hardwareModule: ModuleBehavior<HardwarePillConfig> = {
 						description:
 							'Sensor ID to pin on the bar pill (e.g. a fan, temperature, or GPU sensor listed under Live Hardware Sensors). Leave empty to auto-pick the most urgent sensor.',
 						icon: 'sensors',
-						placeholder: 'Auto (highest severity)',
-						keywords: ['hardware', 'sensor', 'telemetry', 'pill', 'bar', 'temperature', 'fan', 'pin']
+						placeholder: 'Auto (highest severity)'
 					})
 				]
 			}
@@ -134,36 +93,17 @@ export const hardwareModule: ModuleBehavior<HardwarePillConfig> = {
 				order: 5,
 				seamless: true,
 				searchEntries: [
-					{
-						id: 'power-profile-mode',
-						title: 'Power Profile (Power Saver, Balanced, Performance)',
-						description: 'Switch system performance and energy profile',
-						keywords: ['power', 'profile', 'performance', 'balanced', 'saver', 'eco', 'battery']
-					},
-					{
-						id: 'platform-sensors',
-						title: 'Live Hardware Sensors',
-						description: 'Live temperature, fan, and vendor telemetry readings',
-						keywords: ['sensor', 'telemetry', 'temperature', 'fan', 'thermal', 'hardware']
-					},
-					{
-						id: 'battery-charge-limit',
-						title: 'Battery Charge Limit',
-						description: 'Cap maximum battery charge percentage to preserve battery health',
-						keywords: ['battery', 'charge', 'limit', 'threshold', '80%', 'conservation', 'health']
-					}
+					{ id: 'power-profile-mode', title: 'Power Profile (Power Saver, Balanced, Performance)', description: 'Switch system performance and energy profile', keywords: ['eco'] },
+					{ id: 'platform-sensors', title: 'Live Hardware Sensors', description: 'Live temperature, fan, and vendor telemetry readings', keywords: ['thermal'] },
+					{ id: 'battery-charge-limit', title: 'Battery Charge Limit', description: 'Cap maximum battery charge percentage to preserve battery health', keywords: ['80%', 'conservation', 'threshold'] }
 				],
 				load: () => import('./HardwarePowerPane.svelte').then((m) => m.default)
 			}
 		]
 	}),
 	start(ctx) {
-		activeCtx = ctx;
-		// `sensorId` is read reactively by the pill through the shared config revision.
+		slot.bind(ctx);
 		watchModuleConfig(ctx);
-		ctx.scope.add(() => {
-			if (activeCtx === ctx) activeCtx = null;
-		});
 	}
 };
 

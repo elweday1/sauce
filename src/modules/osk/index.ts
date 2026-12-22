@@ -1,5 +1,12 @@
 import type { InputModeContract } from './deps.types.ts';
-import type { IpcActionMetaMap, ModuleBehavior, ModuleContext } from '#host';
+import {
+	bindEvents,
+	createModuleSlot,
+	createStateChannel,
+	type IpcActionMetaMap,
+	type ModuleBehavior,
+	type ModuleContext
+} from '#host';
 import { findNativeBinary, spawnNdjsonDaemon, type NdjsonDaemonHandle } from '#host/native';
 import {
 	purposeToLayout,
@@ -53,7 +60,7 @@ interface NativeOskEvent {
 const DEACTIVATE_DEBOUNCE_MS = 150;
 const SHIFT_DOUBLE_TAP_MS = 420;
 
-let activeCtx: ModuleContext<OskModuleConfig> | null = null;
+const slot = createModuleSlot<OskModuleConfig>();
 let daemon: NdjsonDaemonHandle | null = null;
 let manualPinned = false;
 let dismissedForCurrentInput = false;
@@ -77,21 +84,9 @@ function createInitialState(available = false, mode: OskMode = 'full'): OskState
 	};
 }
 
-let state: OskStateSnapshot = createInitialState();
-
-const listeners = new Set<(snap: OskStateSnapshot) => void>();
-
-function notify(): void {
-	const snap = { ...state };
-	for (const cb of [...listeners]) {
-		try {
-			cb(snap);
-		} catch {
-			// isolate listener errors
-		}
-	}
-	activeCtx?.emit('osk:state', snap);
-}
+const channel = createStateChannel<OskStateSnapshot>(createInitialState(), (snap) => {
+	slot.get()?.emit('osk:state', snap);
+});
 
 function clearDeactivateTimer(): void {
 	if (deactivateTimer !== null) {
@@ -100,20 +95,9 @@ function clearDeactivateTimer(): void {
 	}
 }
 
-export function getOskContext(): ModuleContext<OskModuleConfig> | null {
-	return activeCtx;
-}
-
-export function getOskState(): OskStateSnapshot {
-	return { ...state };
-}
-
-export function subscribeOskState(cb: (snap: OskStateSnapshot) => void): () => void {
-	listeners.add(cb);
-	return () => {
-		listeners.delete(cb);
-	};
-}
+export const getOskContext = slot.get;
+export const getOskState = channel.get;
+export const subscribeOskState = channel.subscribe;
 
 function sendDaemonCommand(payload: Record<string, unknown>): boolean {
 	if (!daemon || !daemon.running) return false;
@@ -167,18 +151,16 @@ export function resolveAutoMode(
  * Updates `state.mode` automatically from monitor geometry + tablet mode unless overridden by user.
  */
 export function syncAutoOskMode(monitorWidth: number, monitorHeight: number): OskMode {
-	if (userModeOverride) return state.mode;
-	const inputMode = activeCtx?.useOptional<InputModeContract>('input-mode');
+	const cur = channel.get();
+	if (userModeOverride) return cur.mode;
+	const inputMode = slot.use<InputModeContract>('input-mode');
 	const next = resolveAutoMode(
 		monitorWidth,
 		monitorHeight,
 		Boolean(inputMode?.tabletMode),
-		activeCtx?.config
+		slot.get()?.config
 	);
-	if (next !== state.mode) {
-		state = { ...state, mode: next };
-		notify();
-	}
+	if (next !== cur.mode) channel.set({ mode: next });
 	return next;
 }
 
@@ -186,81 +168,64 @@ export function showOsk(pinned = true): OskStateSnapshot {
 	clearDeactivateTimer();
 	dismissedForCurrentInput = false;
 	if (pinned) manualPinned = true;
-	if (!state.visible) {
-		state = { ...state, visible: true };
-		notify();
-	}
-	return { ...state };
+	const cur = channel.get();
+	return cur.visible ? cur : channel.set({ visible: true });
 }
 
 export function hideOsk(): OskStateSnapshot {
 	clearDeactivateTimer();
 	manualPinned = false;
-	dismissedForCurrentInput = state.inputMethodActive;
-	if (state.visible || state.ctrl || state.alt || state.shift === 'once') {
-		state = {
-			...state,
+	const cur = channel.get();
+	dismissedForCurrentInput = cur.inputMethodActive;
+	if (cur.visible || cur.ctrl || cur.alt || cur.shift === 'once') {
+		return channel.set({
 			visible: false,
 			ctrl: false,
 			alt: false,
-			shift: state.shift === 'once' ? 'off' : state.shift
-		};
-		notify();
+			shift: cur.shift === 'once' ? 'off' : cur.shift
+		});
 	}
-	return { ...state };
+	return cur;
 }
 
 export function toggleOsk(): OskStateSnapshot {
-	return state.visible ? hideOsk() : showOsk(true);
+	return channel.get().visible ? hideOsk() : showOsk(true);
 }
 
 export function setOskMode(mode: OskMode, userInitiated = true): OskStateSnapshot {
 	if (userInitiated) userModeOverride = true;
-	if (state.mode !== mode) {
-		state = { ...state, mode };
-		notify();
-	}
-	return { ...state };
+	const cur = channel.get();
+	return cur.mode !== mode ? channel.set({ mode }) : cur;
 }
 
 export function toggleOskMode(): OskStateSnapshot {
-	return setOskMode(state.mode === 'split' ? 'full' : 'split', true);
+	return setOskMode(channel.get().mode === 'split' ? 'full' : 'split', true);
 }
 
 export function setOskLayout(layout: OskLayoutId): OskStateSnapshot {
-	if (state.layout !== layout) {
-		state = { ...state, layout };
-		notify();
-	}
-	return { ...state };
+	const cur = channel.get();
+	return cur.layout !== layout ? channel.set({ layout }) : cur;
 }
 
 export function cycleShift(): OskStateSnapshot {
 	const now = Date.now();
-	let next: ShiftState;
-	if (state.shift === 'off') {
-		next = 'once';
-	} else if (state.shift === 'once' && now - lastShiftTapAt <= SHIFT_DOUBLE_TAP_MS) {
-		next = 'caps';
-	} else {
-		next = 'off';
-	}
+	const cur = channel.get();
+	const next: ShiftState =
+		cur.shift === 'off'
+			? 'once'
+			: cur.shift === 'once' && now - lastShiftTapAt <= SHIFT_DOUBLE_TAP_MS
+				? 'caps'
+				: 'off';
 	lastShiftTapAt = now;
-	state = { ...state, shift: next };
-	notify();
-	return { ...state };
+	return channel.set({ shift: next });
 }
 
 export function toggleCtrl(): OskStateSnapshot {
-	state = { ...state, ctrl: !state.ctrl };
-	notify();
-	return { ...state };
+	return channel.set({ ctrl: !channel.get().ctrl });
 }
 
 export function toggleAlt(): OskStateSnapshot {
-	state = { ...state, alt: !state.alt };
-	notify();
-	return { ...state };
+	return channel.set({ alt: !channel.get().alt });
 }
 
 export function commitText(text: string, mods = 0): boolean {
@@ -274,35 +239,35 @@ export function sendKeycode(code: number, mods = 0): boolean {
 }
 
 export function pressOskKey(key: OskKeyDef): void {
-	if (key.kind === 'hide') {
-		hideOsk();
-		return;
-	}
-	if (key.kind === 'mode') {
-		toggleOskMode();
-		return;
-	}
-	if (key.kind === 'shift') {
-		cycleShift();
-		return;
-	}
-	if (key.kind === 'mod-ctrl') {
-		toggleCtrl();
-		return;
-	}
-	if (key.kind === 'mod-alt') {
-		toggleAlt();
-		return;
-	}
-	if (key.kind === 'layout' && key.targetLayout) {
-		setOskLayout(key.targetLayout);
-		return;
+	switch (key.kind) {
+		case 'hide':
+			hideOsk();
+			return;
+		case 'mode':
+			toggleOskMode();
+			return;
+		case 'shift':
+			cycleShift();
+			return;
+		case 'mod-ctrl':
+			toggleCtrl();
+			return;
+		case 'mod-alt':
+			toggleAlt();
+			return;
+		case 'layout':
+			if (key.targetLayout) {
+				setOskLayout(key.targetLayout);
+				return;
+			}
+			break;
 	}
 
+	const cur = channel.get();
 	const action = resolveKeyCommit(key, {
-		shift: state.shift,
-		ctrl: state.ctrl,
-		alt: state.alt
+		shift: cur.shift,
+		ctrl: cur.ctrl,
+		alt: cur.alt
 	});
 	if (!action) return;
 
@@ -312,14 +277,12 @@ export function pressOskKey(key: OskKeyDef): void {
 		sendKeycode(action.keycode, action.modMask);
 	}
 
-	if (action.resetOneShot && (state.shift === 'once' || state.ctrl || state.alt)) {
-		state = {
-			...state,
-			shift: state.shift === 'once' ? 'off' : state.shift,
+	if (action.resetOneShot && (cur.shift === 'once' || cur.ctrl || cur.alt)) {
+		channel.set({
+			shift: cur.shift === 'once' ? 'off' : cur.shift,
 			ctrl: false,
 			alt: false
-		};
-		notify();
+		});
 	}
 }
 
@@ -328,31 +291,28 @@ function handleDaemonMessage(msg: NativeOskEvent): void {
 	if (msg.type === 'ready') {
 		const im = Boolean(msg.inputMethod);
 		const vk = Boolean(msg.virtualKeyboard);
-		state = {
-			...state,
+		channel.set({
 			inputMethodSupported: im,
 			virtualKeyboardSupported: vk,
 			available: im || vk
-		};
-		notify();
+		});
 		return;
 	}
 
 	if (msg.type === 'activate') {
 		clearDeactivateTimer();
+		const cur = channel.get();
 		const purpose = Number(msg.purpose ?? 0) || 0;
 		const isFresh = msg.fresh !== false;
-		const nextLayout = isFresh ? purposeToLayout(purpose) : state.layout;
+		const nextLayout = isFresh ? purposeToLayout(purpose) : cur.layout;
 		const openNow =
-			state.visible || (isFresh && !dismissedForCurrentInput && shouldAutoShow(activeCtx));
-		state = {
-			...state,
+			cur.visible || (isFresh && !dismissedForCurrentInput && shouldAutoShow(slot.get()));
+		channel.set({
 			inputMethodActive: true,
 			purpose,
 			layout: nextLayout,
 			visible: openNow
-		};
-		notify();
+		});
 		return;
 	}
 
@@ -361,15 +321,14 @@ function handleDaemonMessage(msg: NativeOskEvent): void {
 		deactivateTimer = setTimeout(() => {
 			deactivateTimer = null;
 			dismissedForCurrentInput = false;
-			state = {
-				...state,
+			const cur = channel.get();
+			channel.set({
 				inputMethodActive: false,
-				visible: manualPinned ? state.visible : false,
+				visible: manualPinned ? cur.visible : false,
 				ctrl: false,
 				alt: false,
-				shift: state.shift === 'once' ? 'off' : state.shift
-			};
-			notify();
+				shift: cur.shift === 'once' ? 'off' : cur.shift
+			});
 		}, DEACTIVATE_DEBOUNCE_MS);
 	}
 }
@@ -377,13 +336,12 @@ function handleDaemonMessage(msg: NativeOskEvent): void {
 export const oskModule: ModuleBehavior<OskModuleConfig> = {
 	start(ctx) {
 		clearDeactivateTimer();
-		activeCtx = ctx;
+		const unbind = slot.bind(ctx);
 		manualPinned = false;
 		dismissedForCurrentInput = false;
 		userModeOverride = false;
 		const bin = ctx.config?.binaryPath?.trim() || findNativeBinary('osk');
 		const initialMode: OskMode = ctx.config?.defaultMode === 'split' ? 'split' : 'full';
-		state = createInitialState(Boolean(bin), initialMode);
 
 		if (bin) {
 			daemon = spawnNdjsonDaemon({
@@ -393,35 +351,25 @@ export const oskModule: ModuleBehavior<OskModuleConfig> = {
 			});
 		}
 
-		const offShow = ctx.on('osk:show', () => {
-			showOsk(true);
-		});
-		const offHide = ctx.on('osk:hide', () => {
-			hideOsk();
-		});
-		const offToggle = ctx.on('osk:toggle', () => {
-			toggleOsk();
-		});
-		const offCloseAll = ctx.on('surface:close-all', () => {
-			hideOsk();
+		const offEvents = bindEvents(ctx, {
+			'osk:show': () => showOsk(true),
+			'osk:hide': () => hideOsk(),
+			'osk:toggle': () => toggleOsk(),
+			'surface:close-all': () => hideOsk()
 		});
 
-		notify();
+		channel.set(createInitialState(Boolean(bin), initialMode));
 
 		return () => {
 			clearDeactivateTimer();
-			offShow();
-			offHide();
-			offToggle();
-			offCloseAll();
+			offEvents();
 			daemon?.stop();
 			daemon = null;
 			manualPinned = false;
 			dismissedForCurrentInput = false;
 			userModeOverride = false;
-			state = createInitialState();
-			listeners.clear();
-			if (activeCtx === ctx) activeCtx = null;
+			channel.reset(true);
+			unbind();
 		};
 	},
 	surfaces: {

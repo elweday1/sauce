@@ -194,6 +194,7 @@ async function loadTestBundle(stateDir) {
 					build.onLoad({ filter: /.*/, namespace: 'stub-host' }, () => ({
 						resolveDir: root,
 						contents: `
+							export * from './src/host/helpers.ts';
 							export { defineSettings, owned } from './src/host/settings.ts';
 							export const HOST_API_VERSION = 1;
 						`,

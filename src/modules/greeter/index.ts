@@ -66,30 +66,19 @@ export const greeterModule: ModuleBehavior = {
 							'Wayland session pre-selected on the login screen, by name or command (leave blank to use the last session)',
 						icon: 'login',
 						placeholder: 'sauce-compositor',
-						keywords: [
-							'greeter',
-							'greetd',
-							'session',
-							'login',
-							'boot',
-							'niri',
-							'sway',
-							'hyprland',
-							'default session',
-							'login screen'
-						]
+						keywords: ['niri', 'sway', 'hyprland']
 					}),
 					owned.toggle('showHostname', true, {
 						label: 'Show Hostname Pill',
 						description: 'Display the machine hostname in the greeter top bar',
 						icon: 'computer',
-						keywords: ['greeter', 'hostname', 'login', 'login screen', 'computer name', 'machine name']
+						keywords: ['computer name', 'machine name']
 					}),
 					owned.toggle('showPowerActions', true, {
 						label: 'Allow Power Actions on Login Screen',
 						description: 'Show suspend, reboot, and shut down buttons before login',
 						icon: 'power_settings_new',
-						keywords: ['greeter', 'power', 'reboot', 'shutdown', 'suspend', 'login', 'login screen']
+						keywords: ['shutdown']
 					})
 				]
 			}

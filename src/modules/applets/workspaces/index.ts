@@ -15,18 +15,14 @@ import type {
 } from './deps.types.ts';
 import { humanizeAppId, normalizeAppId } from '#sys/app-identity';
 import { apps } from '#sys/desktop';
-import type { ModuleBehavior, ModuleContext } from '#host';
+import { createModuleSlot, parseBoolOption, parseIntOption, type ModuleBehavior } from '#host';
 import { truncate, type ContextMenuItem } from '#ui';
 
 export interface WorkspacesConfig {
 	maxVisible?: number;
-	'max-visible'?: number;
 	showOverviewButton?: boolean;
-	'show-overview-button'?: boolean;
 	showFocusedLabel?: boolean;
-	'show-focused-label'?: boolean;
 	showEmpty?: boolean;
-	'show-empty'?: boolean;
 }
 
 export interface ResolvedWorkspacesOptions {
@@ -36,36 +32,17 @@ export interface ResolvedWorkspacesOptions {
 	showEmpty: boolean;
 }
 
-function parseBoolOption(raw: unknown, fallback: boolean): boolean {
-	if (typeof raw === 'boolean') return raw;
-	if (raw === 'true' || raw === 'on') return true;
-	if (raw === 'false' || raw === 'off') return false;
-	return fallback;
-}
-
-function parseIntOption(raw: unknown, fallback: number, min: number, max: number): number {
-	const n = Number(raw);
-	if (!Number.isFinite(n)) return fallback;
-	return Math.max(min, Math.min(max, Math.round(n)));
-}
-
-/** Resolves camelCase and KDL kebab-case workspace applet options with compact `themes.png` defaults. */
+/** Resolves workspace applet options with compact defaults. */
 export function resolveWorkspacesOptions(
 	base?: Partial<WorkspacesConfig> | null,
 	override?: Partial<WorkspacesConfig> | null
 ): ResolvedWorkspacesOptions {
 	const merged: Partial<WorkspacesConfig> = { ...(base ?? {}), ...(override ?? {}) };
 	return {
-		maxVisible: parseIntOption(merged.maxVisible ?? merged['max-visible'], 3, 1, 12),
-		showOverviewButton: parseBoolOption(
-			merged.showOverviewButton ?? merged['show-overview-button'],
-			false
-		),
-		showFocusedLabel: parseBoolOption(
-			merged.showFocusedLabel ?? merged['show-focused-label'],
-			false
-		),
-		showEmpty: parseBoolOption(merged.showEmpty ?? merged['show-empty'], true)
+		maxVisible: parseIntOption(merged.maxVisible, 3, 1, 12),
+		showOverviewButton: parseBoolOption(merged.showOverviewButton, false),
+		showFocusedLabel: parseBoolOption(merged.showFocusedLabel, false),
+		showEmpty: parseBoolOption(merged.showEmpty, true)
 	};
 }
 
@@ -97,15 +74,17 @@ export interface SmartWorkspaceSelection {
 
 const MAX_APP_INFO_CACHE = 256;
 
-let activeCtx: ModuleContext<WorkspacesConfig> | null = null;
+const slot = createModuleSlot<WorkspacesConfig>();
+export const getWorkspacesContext = slot.get;
+
 const appInfoCache = new Map<string, CachedDesktopInfo>();
 
 function fireAndForget(promise: Promise<unknown> | undefined): void {
 	void promise?.catch(() => {});
 }
 
-export function getWorkspacesContext(): ModuleContext<WorkspacesConfig> | null {
-	return activeCtx;
+function formatWorkspaceLabel(ws: WorkspaceInfo): string {
+	return ws.name ? `Workspace ${ws.idx} · ${ws.name}` : `Workspace ${ws.idx}`;
 }
 
 export function normalizeAppKey(appId: string | null | undefined): string {
@@ -401,7 +380,7 @@ export function buildWindowMenuItems(
 			const isHere = win.workspaceId === ws.id;
 			items.push({
 				id: `move-${String(ws.id)}`,
-				label: ws.name ? `Workspace ${ws.idx} · ${ws.name}` : `Workspace ${ws.idx}`,
+				label: formatWorkspaceLabel(ws),
 				icon: 'drive_file_move',
 				checked: isHere,
 				disabled: isHere,
@@ -461,7 +440,7 @@ export function buildGroupMenuItems(
 			if (target.id === ws.id) continue;
 			items.push({
 				id: `mvall-${String(target.id)}`,
-				label: target.name ? `Workspace ${target.idx} · ${target.name}` : `Workspace ${target.idx}`,
+				label: formatWorkspaceLabel(target),
 				icon: 'drive_file_move',
 				action: () => {
 					for (const w of group.windows) {
@@ -497,7 +476,7 @@ export function buildWorkspaceMenuItems(
 	const items: ContextMenuItem[] = [
 		{
 			id: 'hdr-ws',
-			label: ws.name ? `Workspace ${ws.idx} · ${ws.name}` : `Workspace ${ws.idx}`,
+			label: formatWorkspaceLabel(ws),
 			section: true
 		},
 		{
@@ -572,7 +551,7 @@ export function buildDockMenuItems(
 		for (const ws of workspaces.slice(0, 9)) {
 			items.push({
 				id: `dock-ws-${String(ws.id)}`,
-				label: ws.name ? `Workspace ${ws.idx} · ${ws.name}` : `Workspace ${ws.idx}`,
+				label: formatWorkspaceLabel(ws),
 				icon: ws.focused || ws.active ? 'radio_button_checked' : 'workspaces',
 				checked: ws.focused || ws.active,
 				action: () => fireAndForget(compositor.focusWorkspace(ws.id))
@@ -590,11 +569,8 @@ export const workspacesModule: ModuleBehavior<WorkspacesConfig> = {
 	},
 	style: () => import('./style.css').then((m) => m.default),
 	start(ctx) {
-		activeCtx = ctx;
-		ctx.scope.add(() => {
-			if (activeCtx === ctx) activeCtx = null;
-			appInfoCache.clear();
-		});
+		slot.bind(ctx);
+		ctx.scope.add(() => appInfoCache.clear());
 	}
 };
 

@@ -38,17 +38,7 @@ export {
 
 const VALID_SECTIONS = new Set<string>(['start', 'center', 'end']);
 
-/** Config keys (camelCase + KDL kebab-case) that define pill layout rather than look/behavior. */
-const LAYOUT_KEYS = new Set<string>([
-	'start',
-	'center',
-	'end',
-	'pinned',
-	'centerLeft',
-	'center-left',
-	'centerRight',
-	'center-right'
-]);
+const LAYOUT_KEYS = new Set<string>(['start', 'center', 'end', 'pinned', 'centerLeft', 'centerRight']);
 
 let barFocusHandler: ((monitorKey?: string) => boolean) | null = null;
 
@@ -92,19 +82,7 @@ export const barModule: ModuleBehavior<Record<string, unknown>> = {
 					'Edge, size, floating glass, spacing, auto-hide behavior, display notch, and pill layout',
 				icon: 'web_asset',
 				order: 10,
-				keywords: [
-					'bar',
-					'panel',
-					'topbar',
-					'top bar',
-					'status bar',
-					'statusbar',
-					'pills',
-					'notch',
-					'floating',
-					'auto-hide',
-					'widgets'
-				],
+				keywords: ['widgets'],
 				relatedPages: ['workspace/dock', 'workspace/clock-weather', 'look-and-feel/theme']
 			}
 		],
@@ -128,8 +106,7 @@ export const barModule: ModuleBehavior<Record<string, unknown>> = {
 						{
 							label: 'Position',
 							description: 'Screen edge where the bar is anchored (Left / Right gives a vertical bar)',
-							icon: 'web_asset',
-							keywords: ['bar', 'panel', 'position', 'edge', 'top', 'bottom', 'left', 'right', 'vertical']
+							icon: 'web_asset'
 						}
 					),
 					owned.slider('height', 36, {
@@ -139,8 +116,7 @@ export const barModule: ModuleBehavior<Record<string, unknown>> = {
 						min: 24,
 						max: 72,
 						step: 1,
-						unit: 'px',
-						keywords: ['bar', 'height', 'size', 'thickness', 'width', 'compact', 'large']
+						unit: 'px'
 					}),
 					owned.slider('spacing', 4, {
 						label: 'Pill Spacing',
@@ -150,7 +126,7 @@ export const barModule: ModuleBehavior<Record<string, unknown>> = {
 						max: 24,
 						step: 1,
 						unit: 'px',
-						keywords: ['bar', 'spacing', 'gap', 'pills', 'density', 'padding']
+						keywords: ['density', 'padding']
 					}),
 					owned.slider('notchWidth', 0, {
 						label: 'Display Notch Width',
@@ -162,7 +138,7 @@ export const barModule: ModuleBehavior<Record<string, unknown>> = {
 						step: 10,
 						unit: 'px',
 						advanced: true,
-						keywords: ['bar', 'notch', 'cutout', 'camera', 'macbook', 'center gap'],
+						keywords: ['macbook'],
 						visible: (v) => v.position !== 'left' && v.position !== 'right'
 					}),
 					owned.slider('narrowThresholdPx', 1100, {
@@ -175,7 +151,7 @@ export const barModule: ModuleBehavior<Record<string, unknown>> = {
 						step: 20,
 						unit: 'px',
 						advanced: true,
-						keywords: ['bar', 'overflow', 'narrow', 'portrait', 'responsive', 'collapse', 'threshold']
+						keywords: ['portrait', 'responsive']
 					})
 				]
 			},
@@ -189,7 +165,7 @@ export const barModule: ModuleBehavior<Record<string, unknown>> = {
 						label: 'Floating Glass',
 						description: 'Detach the bar from screen edges as a rounded glass pill',
 						icon: 'rounded_corner',
-						keywords: ['bar', 'floating', 'pill', 'glass', 'detached', 'rounded', 'island']
+						keywords: ['island']
 					}),
 					owned.slider('margin', 6, {
 						label: 'Outer Margin',
@@ -199,14 +175,13 @@ export const barModule: ModuleBehavior<Record<string, unknown>> = {
 						max: 32,
 						step: 1,
 						unit: 'px',
-						keywords: ['bar', 'margin', 'gap', 'padding', 'floating', 'inset'],
+						keywords: ['inset'],
 						visible: (v) => v.floating !== false
 					}),
 					owned.toggle('defloatOnMaximize', false, {
 						label: 'Defloat on Maximize',
 						description: 'Snap the floating bar flush to the edge while a window is maximized',
 						icon: 'fullscreen',
-						keywords: ['bar', 'defloat', 'maximize', 'dock', 'edge', 'flush', 'fullscreen'],
 						visible: (v) => v.floating !== false
 					}),
 					owned.toggle('adaptiveOpacity', false, {
@@ -214,13 +189,12 @@ export const barModule: ModuleBehavior<Record<string, unknown>> = {
 						description:
 							'Adapt bar glass to wallpaper brightness and make it more opaque over maximized windows',
 						icon: 'opacity',
-						keywords: ['bar', 'opacity', 'adaptive', 'transparency', 'glass', 'luminance', 'light wallpaper']
+						keywords: ['luminance']
 					}),
 					owned.toggle('dimInactiveOutputs', true, {
 						label: 'Dim Bars on Other Monitors',
 						description: 'Fade the bar on monitors that do not have keyboard focus (multi-monitor only)',
-						icon: 'monitor',
-						keywords: ['bar', 'dim', 'inactive', 'monitor', 'multi-monitor', 'focus', 'secondary display']
+						icon: 'monitor'
 					})
 				]
 			},
@@ -242,8 +216,7 @@ export const barModule: ModuleBehavior<Record<string, unknown>> = {
 						{
 							label: 'Visibility',
 							description: 'Keep the bar visible, auto-hide it, or hide only when windows overlap it',
-							icon: 'visibility_off',
-							keywords: ['bar', 'autohide', 'auto-hide', 'visibility', 'dodge', 'hide', 'reveal', 'fullscreen']
+							icon: 'visibility_off'
 						}
 					),
 					owned.slider('dwellMs', 150, {
@@ -255,7 +228,7 @@ export const barModule: ModuleBehavior<Record<string, unknown>> = {
 						step: 10,
 						unit: 'ms',
 						advanced: true,
-						keywords: ['bar', 'dwell', 'reveal', 'delay', 'hover', 'hot edge', 'auto-hide'],
+						keywords: ['hot edge'],
 						visible: (v) => (v.visibility ?? 'always') !== 'always'
 					}),
 					owned.slider('leaveDelayMs', 320, {
@@ -267,7 +240,6 @@ export const barModule: ModuleBehavior<Record<string, unknown>> = {
 						step: 20,
 						unit: 'ms',
 						advanced: true,
-						keywords: ['bar', 'leave', 'hide', 'delay', 'timeout', 'auto-hide'],
 						visible: (v) => (v.visibility ?? 'always') !== 'always'
 					}),
 					owned.slider('idleUnmountMs', 30000, {
@@ -280,7 +252,7 @@ export const barModule: ModuleBehavior<Record<string, unknown>> = {
 						step: 1000,
 						unit: 'ms',
 						advanced: true,
-						keywords: ['bar', 'popover', 'idle', 'unmount', 'memory', 'cache', 'panel', 'ram']
+						keywords: ['ram']
 					})
 				]
 			}
@@ -296,7 +268,7 @@ export const barModule: ModuleBehavior<Record<string, unknown>> = {
 						id: 'bar-pills-sections',
 						title: 'Bar Pills & Sections',
 						description: 'Reorder bar pills, move between Left / Center / Right, or hide pills',
-						keywords: ['bar', 'pills', 'sections', 'reorder', 'widgets', 'layout', 'hide', 'edit mode', 'tray', 'clock']
+						keywords: ['widgets', 'edit mode']
 					}
 				],
 				load: () => import('./BarSectionsPane.svelte').then((m) => m.default)
@@ -335,9 +307,7 @@ export const barModule: ModuleBehavior<Record<string, unknown>> = {
 		barState.configure(ctx.config, ctx, { compositor, inputMode, session });
 		syncBarGeometryCss();
 
-		// Live-apply every owned bar setting. Layout-defining keys (sections / pinned pills) rebuild the
-		// persisted layout; all appearance + behavior knobs only refresh the reactive config (keeps undo history).
-		const offSettingChanged = ctx.on('host:setting-changed', (ev) => {
+		ctx.on('host:setting-changed', (ev) => {
 			if (ev.moduleId !== 'bar') return;
 			if (LAYOUT_KEYS.has(ev.key)) {
 				barState.configure(ctx.config, ctx, { compositor, inputMode, session });
@@ -347,20 +317,12 @@ export const barModule: ModuleBehavior<Record<string, unknown>> = {
 			syncBarGeometryCss();
 		});
 
-		// Cross-module panel bus hooks (normalized capability-first `panel:*` + legacy `bar:*-panel` aliases)
 		const resolvePanelTarget = (
 			payload: unknown
 		): { id: string; subpage?: string; monitorKey?: string } | null => {
-			if (typeof payload === 'string' && payload.trim()) {
-				return { id: payload.trim() };
-			}
+			if (typeof payload === 'string' && payload.trim()) return { id: payload.trim() };
 			if (!payload || typeof payload !== 'object') return null;
-			const p = payload as {
-				id?: unknown;
-				capability?: unknown;
-				subpage?: unknown;
-				monitorKey?: unknown;
-			};
+			const p = payload as { id?: unknown; capability?: unknown; subpage?: unknown; monitorKey?: unknown };
 			let targetId = typeof p.id === 'string' ? p.id.trim() : '';
 			if (!targetId && typeof p.capability === 'string' && p.capability.trim()) {
 				const cap = normalizeCapabilityKey(p.capability);
@@ -377,95 +339,63 @@ export const barModule: ModuleBehavior<Record<string, unknown>> = {
 
 		const handleOpenPanel = (payload: unknown): void => {
 			const target = resolvePanelTarget(payload);
-			if (target) {
-				barPopouts.open(target.id, target.subpage, { monitorKey: target.monitorKey });
-			}
+			if (target) barPopouts.open(target.id, target.subpage, { monitorKey: target.monitorKey });
 		};
-
 		const handleTogglePanel = (payload: unknown): void => {
 			const target = resolvePanelTarget(payload);
-			if (target) {
-				barPopouts.toggle(target.id, target.subpage, { monitorKey: target.monitorKey });
-			}
+			if (target) barPopouts.toggle(target.id, target.subpage, { monitorKey: target.monitorKey });
 		};
-
 		const handleClosePanel = (payload: unknown): void => {
 			const target = resolvePanelTarget(payload);
 			if (target) {
 				barPopouts.close(target.id, target.monitorKey);
 				return;
 			}
-			if (
-				payload &&
-				typeof payload === 'object' &&
-				typeof (payload as { capability?: unknown }).capability === 'string'
-			) {
+			if (payload && typeof payload === 'object' && typeof (payload as { capability?: unknown }).capability === 'string') {
 				return;
 			}
 			const monitorKey =
-				payload &&
-				typeof payload === 'object' &&
-				typeof (payload as { monitorKey?: unknown }).monitorKey === 'string'
+				payload && typeof payload === 'object' && typeof (payload as { monitorKey?: unknown }).monitorKey === 'string'
 					? (payload as { monitorKey: string }).monitorKey
 					: undefined;
 			barPopouts.close(undefined, monitorKey);
 		};
 
-		const offPanelOpen = ctx.on('panel:open', handleOpenPanel);
-		const offPanelToggle = ctx.on('panel:toggle', handleTogglePanel);
-		const offPanelClose = ctx.on('panel:close', handleClosePanel);
-		const offOpen = ctx.on('bar:open-panel', handleOpenPanel);
-		const offToggle = ctx.on('bar:toggle-panel', handleTogglePanel);
-		const offClose = ctx.on('bar:close-panel', handleClosePanel);
+		ctx.on('panel:open', handleOpenPanel);
+		ctx.on('panel:toggle', handleTogglePanel);
+		ctx.on('panel:close', handleClosePanel);
+		ctx.on('bar:open-panel', handleOpenPanel);
+		ctx.on('bar:toggle-panel', handleTogglePanel);
+		ctx.on('bar:close-panel', handleClosePanel);
 
-		const offPin = ctx.on('bar:pin-submodule', (payload) => {
+		ctx.on('bar:pin-submodule', (payload) => {
 			if (!payload || typeof payload !== 'object') return;
 			const p = payload as { id?: string; section?: string };
 			if (typeof p.id === 'string' && p.id) {
-				const sec: BarSection =
-					p.section && VALID_SECTIONS.has(p.section) ? (p.section as BarSection) : 'end';
+				const sec: BarSection = p.section && VALID_SECTIONS.has(p.section) ? (p.section as BarSection) : 'end';
 				barState.pinSubmodule(p.id, sec);
 			}
 		});
-
-		const offUnpin = ctx.on('bar:unpin-submodule', (payload) => {
+		ctx.on('bar:unpin-submodule', (payload) => {
 			if (!payload || typeof payload !== 'object') return;
 			const p = payload as { id?: string };
-			if (typeof p.id === 'string' && p.id) {
-				barState.unpinSubmodule(p.id);
-			}
+			if (typeof p.id === 'string' && p.id) barState.unpinSubmodule(p.id);
 		});
-
-		const offEdit = ctx.on('bar:edit', (payload) => {
-			if (typeof payload === 'boolean') barState.toggleEditMode(payload);
-			else barState.toggleEditMode();
+		ctx.on('bar:edit', (payload) => {
+			barState.toggleEditMode(typeof payload === 'boolean' ? payload : undefined);
 		});
-
-		const offWallpaperLuminance = ctx.on('wallpaper:luminance', (payload) => {
-			if (!payload || typeof payload !== 'object') return;
-			barState.setWallpaperLuminance(payload);
+		ctx.on('wallpaper:luminance', (payload) => {
+			if (payload && typeof payload === 'object') barState.setWallpaperLuminance(payload);
 		});
-
-		const offCloseAll = ctx.on('surface:close-all', () => {
-			barPopouts.close();
-		});
-
-		const offGestureScrub = ctx.on<{
-			target?: string;
-			phase?: string;
-			progress?: number;
-		}>('compositor:gesture-scrub', (ev) => {
-			if (!ev || ev.phase !== 'End') return;
+		ctx.on('surface:close-all', () => barPopouts.close());
+		ctx.on<{ target?: string; phase?: string; progress?: number }>('compositor:gesture-scrub', (ev) => {
+			if (ev?.phase !== 'End') return;
 			const t = String(ev.target ?? '').trim();
-			if (
-				(t === 'control-center' || t === 'dash' || t === 'notifications') &&
-				Number(ev.progress ?? 0) >= 0.42
-			) {
+			if ((t === 'control-center' || t === 'dash' || t === 'notifications') && Number(ev.progress ?? 0) >= 0.42) {
 				barPopouts.toggle(t);
 			}
 		});
-
-		const offFocus = ctx.on('bar:focus', (payload) => {
+		ctx.on('bar:focus', (payload) => {
 			const monKey =
 				typeof payload === 'string'
 					? payload.trim() || undefined
@@ -476,20 +406,6 @@ export const barModule: ModuleBehavior<Record<string, unknown>> = {
 		});
 
 		return () => {
-			offSettingChanged();
-			offPanelOpen();
-			offPanelToggle();
-			offPanelClose();
-			offOpen();
-			offToggle();
-			offClose();
-			offGestureScrub();
-			offPin();
-			offUnpin();
-			offEdit();
-			offWallpaperLuminance();
-			offCloseAll();
-			offFocus();
 			barFocusHandler = null;
 			barPopouts.reset();
 			barState.teardown();

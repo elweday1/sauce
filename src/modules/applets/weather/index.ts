@@ -16,12 +16,12 @@ import type {
 	CalendarEvent,
 	CalendarFeaturedCard,
 	CalendarFeaturedRow,
-	CalendarSource
+	CalendarSource,
+	LocationContract,
+	NetworkContract,
+	SessionContract
 } from './deps.types.ts';
-import type { LocationContract } from './deps.types.ts';
-import type { NetworkContract } from './deps.types.ts';
-import type { SessionContract } from './deps.types.ts';
-import { defineSettings, live, owned, type ModuleBehavior, type ModuleContext } from '#host';
+import { createModuleSlot, defineSettings, live, owned, type ModuleBehavior } from '#host';
 import {
 	disposeWeatherStore,
 	getWeatherStore,
@@ -38,11 +38,8 @@ const WEATHER_DEFAULT_COLOR = '#f5b963';
 const MARKER_DURATION_MS = 15 * 60_000;
 const DAY_MS = 86_400_000;
 
-let activeCtx: ModuleContext<WeatherConfig> | null = null;
-
-export function getWeatherContext(): ModuleContext<WeatherConfig> | null {
-	return activeCtx;
-}
+const slot = createModuleSlot<WeatherConfig>();
+export const getWeatherContext = slot.get;
 
 function formatLocalIsoDate(date: Date): string {
 	const yyyy = date.getFullYear();
@@ -178,48 +175,27 @@ export function createWeatherCalendarSource(store: WeatherAppletStore): Calendar
 				const dayEndMs = new Date(year, month - 1, dayNum + 1, 0, 0, 0, 0).getTime();
 				if (dayEndMs < startMs || dayStartMs > endMs) continue;
 
-				const sunriseStr = pt.sunrise || (i === 0 ? snap.sunrise : '');
-				const sunsetStr = pt.sunset || (i === 0 ? snap.sunset : '');
-
-				const sunriseHm = parseHhMmParts(sunriseStr);
-				if (sunriseHm) {
-					const ms = new Date(year, month - 1, dayNum, sunriseHm[0], sunriseHm[1], 0, 0).getTime();
-					if (ms + MARKER_DURATION_MS >= startMs && ms <= endMs) {
-						events.push({
-							id: `${WEATHER_SOURCE_ID}:${dateKey}:sunrise`,
-							sourceId: WEATHER_SOURCE_ID,
-							title: 'Sunrise',
-							startMs: ms,
-							endMs: ms + MARKER_DURATION_MS,
-							allDay: false,
-							calendarName: 'Weather Forecast',
-							description: snap.location ? `${snap.location} · Sunrise ${sunriseStr}` : `Sunrise ${sunriseStr}`,
-							icon: 'wb_twilight',
-							style: 'marker',
-							readOnly: true
-						});
-					}
-				}
-
-				const sunsetHm = parseHhMmParts(sunsetStr);
-				if (sunsetHm) {
-					const ms = new Date(year, month - 1, dayNum, sunsetHm[0], sunsetHm[1], 0, 0).getTime();
-					if (ms + MARKER_DURATION_MS >= startMs && ms <= endMs) {
-						events.push({
-							id: `${WEATHER_SOURCE_ID}:${dateKey}:sunset`,
-							sourceId: WEATHER_SOURCE_ID,
-							title: 'Sunset',
-							startMs: ms,
-							endMs: ms + MARKER_DURATION_MS,
-							allDay: false,
-							calendarName: 'Weather Forecast',
-							description: snap.location ? `${snap.location} · Sunset ${sunsetStr}` : `Sunset ${sunsetStr}`,
-							icon: 'wb_twilight',
-							style: 'marker',
-							readOnly: true
-						});
-					}
-				}
+				const pushSunMarker = (idSuffix: 'sunrise' | 'sunset', title: string, timeStr: string) => {
+					const hm = parseHhMmParts(timeStr);
+					if (!hm) return;
+					const ms = new Date(year, month - 1, dayNum, hm[0], hm[1], 0, 0).getTime();
+					if (ms + MARKER_DURATION_MS < startMs || ms > endMs) return;
+					events.push({
+						id: `${WEATHER_SOURCE_ID}:${dateKey}:${idSuffix}`,
+						sourceId: WEATHER_SOURCE_ID,
+						title,
+						startMs: ms,
+						endMs: ms + MARKER_DURATION_MS,
+						allDay: false,
+						calendarName: 'Weather Forecast',
+						description: snap.location ? `${snap.location} · ${title} ${timeStr}` : `${title} ${timeStr}`,
+						icon: 'wb_twilight',
+						style: 'marker',
+						readOnly: true
+					});
+				};
+				pushSunMarker('sunrise', 'Sunrise', pt.sunrise || (i === 0 ? snap.sunrise : ''));
+				pushSunMarker('sunset', 'Sunset', pt.sunset || (i === 0 ? snap.sunset : ''));
 			}
 
 			return events;
@@ -378,7 +354,6 @@ export const weatherModule: ModuleBehavior<WeatherConfig> = {
 							label: 'Temperature Unit',
 							description: 'Display temperatures in metric or imperial units',
 							icon: 'thermostat',
-							keywords: ['weather', 'temperature', 'celsius', 'fahrenheit', 'units', 'metric', 'imperial'],
 							get: () => getWeatherStore().unit,
 							set: (value) => {
 								if (value === 'c' || value === 'f') getWeatherStore().setUnit(value);
@@ -392,8 +367,7 @@ export const weatherModule: ModuleBehavior<WeatherConfig> = {
 						min: 5,
 						max: 180,
 						step: 5,
-						unit: 'min',
-						keywords: ['weather', 'refresh', 'interval', 'forecast', 'update', 'frequency']
+						unit: 'min'
 					})
 				]
 			},
@@ -409,29 +383,28 @@ export const weatherModule: ModuleBehavior<WeatherConfig> = {
 						label: 'Place Name',
 						description: 'Label shown in the forecast header instead of the detected timezone',
 						icon: 'location_city',
-						placeholder: 'Auto',
-						keywords: ['weather', 'city', 'location', 'place', 'name']
+						placeholder: 'Auto'
 					}),
 					owned.text('latitude', '', {
 						label: 'Latitude',
 						description: 'Decimal degrees between -90 and 90 (e.g. 51.5072). Leave empty for automatic location.',
 						icon: 'explore',
 						placeholder: 'Automatic',
-						keywords: ['weather', 'latitude', 'lat', 'coordinates', 'location', 'gps']
+						keywords: ['lat', 'gps']
 					}),
 					owned.text('longitude', '', {
 						label: 'Longitude',
 						description: 'Decimal degrees between -180 and 180 (e.g. -0.1276). Leave empty for automatic location.',
 						icon: 'explore',
 						placeholder: 'Automatic',
-						keywords: ['weather', 'longitude', 'lon', 'lng', 'coordinates', 'location', 'gps']
+						keywords: ['lon', 'lng', 'gps']
 					})
 				]
 			}
 		]
 	}),
 	start(ctx) {
-		activeCtx = ctx;
+		slot.bind(ctx);
 		const store = getWeatherStore();
 		store.start({
 			config: ctx.config,
@@ -440,28 +413,20 @@ export const weatherModule: ModuleBehavior<WeatherConfig> = {
 			getNetwork: () => ctx.useOptional<NetworkContract>('network')
 		});
 
-		ctx.scope.add(
-			ctx.on('host:setting-changed', (ev) => {
-				if (ev?.moduleId === 'weather' || ev?.moduleId === 'applets/weather' || ev?.moduleId === ctx.id) {
-					store.applySetting(ev.key, ev.value);
-				}
-			})
-		);
-		ctx.scope.add(
-			ctx.on('host:config-applied', () => {
-				store.updateConfig(ctx.config);
-			})
-		);
-
-		ctx.scope.add(() => {
-			if (activeCtx === ctx) activeCtx = null;
-			disposeWeatherStore();
+		ctx.on('host:setting-changed', (ev) => {
+			if (ev?.moduleId === 'weather' || ev?.moduleId === 'applets/weather' || ev?.moduleId === ctx.id) {
+				store.applySetting(ev.key, ev.value);
+			}
 		});
+		ctx.on('host:config-applied', () => {
+			store.updateConfig(ctx.config);
+		});
+		ctx.scope.add(disposeWeatherStore);
 
 		const calendar = ctx.useOptional<CalendarContract>('calendar');
 		if (calendar) {
 			const unregister = calendar.registerSource(createWeatherCalendarSource(store));
-			ctx.scope.add(() => unregister());
+			ctx.scope.add(unregister);
 		}
 	}
 };

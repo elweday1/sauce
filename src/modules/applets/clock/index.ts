@@ -1,26 +1,15 @@
-/**
- * Uniform Clock & Upcoming Meeting Applet Module (`src/modules/applets/clock/index.ts`).
- *
- * - Requires `[]`, enhances `'calendar'` and `'session'`.
- * - Shared singleton minute-aligned clock paused on `session?.dpmsOff || session?.locked`.
- * - ZERO import-time side effects.
- */
-
 import { createSubscriber } from 'svelte/reactivity';
 import type { CalendarEvent, SessionContract } from './deps.types.ts';
 import { apps, settings } from '#sys/desktop';
 import { exec } from '#sys/process';
-import { defineSettings, owned, type ModuleBehavior, type ModuleContext } from '#host';
+import { createModuleSlot, defineSettings, owned, type ModuleBehavior } from '#host';
 import { truncate } from '#ui';
 import { disposeSharedClock, getSharedClock } from './clock-store.svelte.ts';
 
 export interface ClockConfig {
 	format24h?: boolean;
-	'format-24h'?: boolean;
 	showSeconds?: boolean;
-	'show-seconds'?: boolean;
 	showDate?: boolean;
-	'show-date'?: boolean;
 	meetingLeadMinutes?: number;
 }
 
@@ -39,11 +28,8 @@ const subscribeClockFormat = createSubscriber((update) => {
 	});
 });
 
-let activeCtx: ModuleContext<ClockConfig> | null = null;
-
-export function getClockContext(): ModuleContext<ClockConfig> | null {
-	return activeCtx;
-}
+const slot = createModuleSlot<ClockConfig>();
+export const getClockContext = slot.get;
 
 export function resolveClockOptions(
 	base?: ClockConfig | null,
@@ -56,68 +42,42 @@ export function resolveClockOptions(
 	meetingLeadMinutes: number;
 } {
 	const merged = { ...(base ?? {}), ...(override ?? {}) };
-	const explicit =
-		typeof merged.format24h === 'boolean'
-			? merged.format24h
-			: typeof merged['format-24h'] === 'boolean'
-				? merged['format-24h']
-				: undefined;
+	const explicit = typeof merged.format24h === 'boolean' ? merged.format24h : undefined;
 	let systemClockFormat = '24h';
 	if (explicit === undefined) {
 		subscribeClockFormat();
 		systemClockFormat = cachedGnomeClockFormat ?? readGnomeClockFormat();
 	}
-	const format24h = explicit !== undefined ? explicit : systemClockFormat !== '12h';
-	const showSeconds = Boolean(merged.showSeconds ?? merged['show-seconds'] ?? false);
-	const showDate = merged.showDate ?? merged['show-date'] ?? true;
-	const meetingLeadMinutes =
-		typeof merged.meetingLeadMinutes === 'number' && merged.meetingLeadMinutes > 0
-			? merged.meetingLeadMinutes
-			: 15;
 	return {
-		format24h,
+		format24h: explicit !== undefined ? explicit : systemClockFormat !== '12h',
 		hasExplicitFormat: explicit !== undefined,
-		showSeconds,
-		showDate: Boolean(showDate),
-		meetingLeadMinutes
+		showSeconds: Boolean(merged.showSeconds ?? false),
+		showDate: Boolean(merged.showDate ?? true),
+		meetingLeadMinutes:
+			typeof merged.meetingLeadMinutes === 'number' && merged.meetingLeadMinutes > 0
+				? merged.meetingLeadMinutes
+				: 15
 	};
 }
 
-/** Formats a compact upcoming meeting chip label when within `leadMinutes` of start (or active). */
 export function formatMeetingChip(
 	ev: CalendarEvent | null | undefined,
 	nowMs: number,
 	leadMinutes = 15
 ): { label: string; isNow: boolean; minutesUntil: number } | null {
-	if (!ev || ev.allDay) return null;
-	if (!Number.isFinite(ev.startMs) || !Number.isFinite(ev.endMs)) return null;
+	if (!ev || ev.allDay || !Number.isFinite(ev.startMs) || !Number.isFinite(ev.endMs)) return null;
 	const title = ev.title?.trim() || 'Meeting';
 	const diffMs = ev.startMs - nowMs;
-	const leadMs = leadMinutes * 60_000;
-
-	// Currently in progress (up to event end)
 	if (nowMs >= ev.startMs && nowMs < ev.endMs) {
-		return {
-			label: `${truncate(title, 16)} · Now`,
-			isNow: true,
-			minutesUntil: 0
-		};
+		return { label: `${truncate(title, 16)} · Now`, isNow: true, minutesUntil: 0 };
 	}
-
-	// Upcoming within leadMinutes (default 15m)
-	if (diffMs > 0 && diffMs <= leadMs) {
+	if (diffMs > 0 && diffMs <= leadMinutes * 60_000) {
 		const mins = Math.max(1, Math.ceil(diffMs / 60_000));
-		return {
-			label: `${truncate(title, 14)} in ${mins}m`,
-			isNow: false,
-			minutesUntil: mins
-		};
+		return { label: `${truncate(title, 14)} in ${mins}m`, isNow: false, minutesUntil: mins };
 	}
-
 	return null;
 }
 
-/** Launches a meeting URL cleanly via desktop URI handler (fallback `xdg-open`). */
 export async function launchMeetingUrl(url: string): Promise<void> {
 	const clean = url.trim();
 	if (!clean || !/^[a-z][a-z0-9+.-]*:/i.test(clean)) return;
@@ -126,28 +86,11 @@ export async function launchMeetingUrl(url: string): Promise<void> {
 	} catch {
 		// Fall back to xdg-open
 	}
-	try {
-		await exec(['xdg-open', clean]);
-	} catch {
-		// ignore
-	}
+	await exec(['xdg-open', clean]).catch(() => {});
 }
 
-/** Shared Settings page for bar clock + forecast preferences (declared identically by `clock` and `weather`). */
-const CLOCK_WEATHER_PAGE = {
-	id: 'workspace/clock-weather',
-	category: 'workspace',
-	label: 'Clock & Weather',
-	description:
-		'Bar clock format and seconds, upcoming-meeting chip, temperature units, forecast refresh, and manual weather location',
-	icon: 'schedule',
-	order: 45
-} as const;
-
 export const clockModule: ModuleBehavior<ClockConfig> = {
-	surfaces: {
-		pill: () => import('./ClockPill.svelte').then((m) => m.default)
-	},
+	surfaces: { pill: () => import('./ClockPill.svelte').then((m) => m.default) },
 	style: () => import('./style.css').then((m) => m.default),
 	settings: defineSettings({
 		moduleId: 'clock',
@@ -161,7 +104,15 @@ export const clockModule: ModuleBehavior<ClockConfig> = {
 				icon: 'schedule',
 				order: 18
 			},
-			CLOCK_WEATHER_PAGE
+			{
+				id: 'workspace/clock-weather',
+				category: 'workspace',
+				label: 'Clock & Weather',
+				description:
+					'Bar clock format and seconds, upcoming-meeting chip, temperature units, forecast refresh, and manual weather location',
+				icon: 'schedule',
+				order: 45
+			}
 		],
 		panes: [
 			{
@@ -171,17 +122,12 @@ export const clockModule: ModuleBehavior<ClockConfig> = {
 				order: 10,
 				seamless: true,
 				searchEntries: [
-					{
-						id: 'timezone',
-						title: 'Timezone',
-						description: 'Change system timezone via timedate1',
-						keywords: ['timezone', 'time', 'date', 'clock', 'region', 'ntp', 'zone', 'utc']
-					},
+					{ id: 'timezone', title: 'Timezone', description: 'Change system timezone via timedate1', keywords: ['utc'] },
 					{
 						id: 'ntp',
 						title: 'Automatic Network Time (NTP)',
 						description: 'Synchronize system clock automatically over the network',
-						keywords: ['ntp', 'time', 'sync', 'automatic', 'clock', 'network time', 'timesyncd']
+						keywords: ['timesyncd']
 					}
 				],
 				load: () => import('./DateTimePane.svelte').then((m) => m.default)
@@ -200,21 +146,19 @@ export const clockModule: ModuleBehavior<ClockConfig> = {
 						description:
 							'Use 24-hour time instead of 12-hour AM/PM. Until changed here the clock follows the desktop (GNOME) clock-format preference.',
 						icon: 'schedule',
-						keywords: ['clock', '24h', '12h', 'time', 'format', 'am', 'pm', 'military'],
+						keywords: ['military'],
 						alsoIn: ['system/date-time'],
 						get: (ctx) => resolveClockOptions(ctx.config as ClockConfig).format24h
 					}),
 					owned.toggle('showSeconds', false, {
 						label: 'Show Seconds',
 						description: 'Display live seconds in the status bar clock',
-						icon: 'timer',
-						keywords: ['clock', 'seconds', 'time', 'bar']
+						icon: 'timer'
 					}),
 					owned.toggle('showDate', true, {
 						label: 'Show Date in Bar',
 						description: 'Include the current weekday and date alongside the time',
-						icon: 'calendar_today',
-						keywords: ['clock', 'date', 'calendar', 'bar', 'weekday']
+						icon: 'calendar_today'
 					}),
 					owned.slider('meetingLeadMinutes', 15, {
 						label: 'Upcoming Meeting Lead Time',
@@ -223,23 +167,17 @@ export const clockModule: ModuleBehavior<ClockConfig> = {
 						min: 5,
 						max: 60,
 						step: 5,
-						unit: 'min',
-						keywords: ['meeting', 'calendar', 'reminder', 'clock', 'join', 'chip', 'event']
+						unit: 'min'
 					})
 				]
 			}
 		]
 	}),
 	start(ctx) {
-		activeCtx = ctx;
+		slot.bind(ctx);
 		const session = ctx.useOptional<SessionContract>('session');
-		if (session?.onResume) {
-			ctx.scope.add(session.onResume(() => getSharedClock().syncNow()));
-		}
-		ctx.scope.add(() => {
-			if (activeCtx === ctx) activeCtx = null;
-			disposeSharedClock();
-		});
+		if (session?.onResume) ctx.scope.add(session.onResume(() => getSharedClock().syncNow()));
+		ctx.scope.add(disposeSharedClock);
 	}
 };
 

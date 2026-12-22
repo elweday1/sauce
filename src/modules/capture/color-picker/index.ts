@@ -1,9 +1,8 @@
-import type { CompositorContract } from './deps.types.ts';
-import type { PortalContract } from './deps.types.ts';
+import type { CompositorContract, PortalContract } from './deps.types.ts';
 import { clipboard } from '#sys/desktop';
 import { getStateDir, JsonStore } from '#sys/storage';
 import { contrastRatio, hexToRgb, rgbToHsl, rgbToOklch } from '#ui/theme';
-import type { ModuleBehavior, ModuleContext } from '#host';
+import { createModuleSlot, type ModuleBehavior, type ModuleContext } from '#host';
 
 export interface ColorPickerModuleConfig {
 	maxHistory?: number;
@@ -34,13 +33,10 @@ const DEFAULT_PALETTE: ColorPickerPersistedState = {
 
 const VALID_COPY_FORMATS = new Set(['hex', 'rgb', 'hsl', 'oklch'] as const);
 
-let activeCtx: ModuleContext<ColorPickerModuleConfig> | null = null;
-let storeInstance: JsonStore<ColorPickerPersistedState> | null = null;
+const slot = createModuleSlot<ColorPickerModuleConfig>();
+export const getColorPickerContext = slot.get;
 
-/** Returns the active module context while color-picker is started. */
-export function getColorPickerContext(): ModuleContext<ColorPickerModuleConfig> | null {
-	return activeCtx;
-}
+let storeInstance: JsonStore<ColorPickerPersistedState> | null = null;
 
 /** Lazily initializes and returns the persisted color palette history store (ZERO import-time I/O). */
 export function getColorPickerStore(): JsonStore<ColorPickerPersistedState> {
@@ -197,19 +193,16 @@ function runContextPick(ctx: ModuleContext<ColorPickerModuleConfig>): Promise<st
 export const colorPickerModule: ModuleBehavior<ColorPickerModuleConfig> = {
 	start(ctx) {
 		moduleEpoch += 1;
-		activeCtx = ctx;
+		slot.bind(ctx);
 		const runPick = () => {
-			if (activeCtx !== ctx) return;
+			if (!slot.is(ctx)) return;
 			void runContextPick(ctx);
 		};
-		const offPick = ctx.on('color-picker:pick', runPick);
-		const offShellPick = ctx.on('shell:color-picker', runPick);
+		ctx.on('color-picker:pick', runPick);
+		ctx.on('shell:color-picker', runPick);
 		return () => {
 			moduleEpoch += 1;
-			offPick();
-			offShellPick();
 			inFlightPick = null;
-			if (activeCtx === ctx) activeCtx = null;
 			storeInstance?.destroy();
 			storeInstance = null;
 		};

@@ -7,16 +7,13 @@
  */
 
 import type { InputModeContract } from './deps.types.ts';
-import type { ModuleBehavior, ModuleContext } from '#host';
+import { createModuleSlot, type ModuleBehavior, type ModuleContext } from '#host';
 import { tabletSensorsModule } from './sensors-provider.svelte.ts';
 
 export type AutoRotateTileConfig = Record<string, unknown>;
 
-let activeCtx: ModuleContext<AutoRotateTileConfig> | null = null;
-
-export function getAutoRotateContext(): ModuleContext<AutoRotateTileConfig> | null {
-	return activeCtx;
-}
+const slot = createModuleSlot<AutoRotateTileConfig>();
+export const getAutoRotateContext = slot.get;
 
 function buildStatus(im: InputModeContract) {
 	return {
@@ -32,44 +29,33 @@ export const autoRotateModule: ModuleBehavior<AutoRotateTileConfig> = {
 		tile: () => import('./AutoRotateTile.svelte').then((m) => m.default)
 	},
 	async start(ctx) {
-		activeCtx = ctx;
+		const unbind = slot.bind(ctx);
 		try {
 			const stopSensors = await tabletSensorsModule.start?.(ctx as unknown as ModuleContext);
 			return async () => {
 				try {
-					if (typeof stopSensors === 'function') {
-						await stopSensors();
-					}
+					if (typeof stopSensors === 'function') await stopSensors();
 				} finally {
-					if (activeCtx === ctx) activeCtx = null;
+					unbind();
 				}
 			};
 		} catch (err) {
-			if (activeCtx === ctx) activeCtx = null;
+			unbind();
 			throw err;
 		}
 	},
 	ipc(ctx) {
 		const getIm = () => ctx.use<InputModeContract>('input-mode');
+		const setRotate = async (next: boolean) => {
+			const im = getIm();
+			await im.setAutoRotate?.(next);
+			return buildStatus(im);
+		};
 		return {
-			async toggle() {
-				const im = getIm();
-				await im.setAutoRotate?.(!im.autoRotate);
-				return buildStatus(im);
-			},
-			async on() {
-				const im = getIm();
-				await im.setAutoRotate?.(true);
-				return buildStatus(im);
-			},
-			async off() {
-				const im = getIm();
-				await im.setAutoRotate?.(false);
-				return buildStatus(im);
-			},
-			status() {
-				return buildStatus(getIm());
-			}
+			toggle: () => setRotate(!getIm().autoRotate),
+			on: () => setRotate(true),
+			off: () => setRotate(false),
+			status: () => buildStatus(getIm())
 		};
 	}
 };

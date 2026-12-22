@@ -153,8 +153,8 @@ class GeoclueLocationProvider implements LocationContract {
 		const nextLat = parseFiniteCoord(cfg.lat ?? cfg.latitude, -90, 90);
 		const nextLon = parseFiniteCoord(cfg.lon ?? cfg.longitude, -180, 180);
 		const nextCity = typeof cfg.city === 'string' ? cfg.city.trim() : '';
-		const nextAllowIp = cfg.allowIpLocation === true || cfg['allow-ip-location'] === true;
-		const rawDesktop = cfg.desktopId ?? cfg['desktop-id'];
+		const nextAllowIp = cfg.allowIpLocation === true;
+		const rawDesktop = cfg.desktopId;
 		const nextDesktopId =
 			typeof rawDesktop === 'string' && rawDesktop.trim() ? rawDesktop.trim() : DEFAULT_DESKTOP_ID;
 

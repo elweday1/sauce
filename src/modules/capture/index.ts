@@ -4,7 +4,14 @@
  * Pure executable `ModuleBehavior` hooks (static metadata & dependencies live in `manifest.json`).
  */
 
-import { defineSettings, owned, type ModuleBehavior, type ModuleContext } from '#host';
+import {
+	bindEvents,
+	defineSettings,
+	owned,
+	watchObjectFields,
+	type ModuleBehavior,
+	type ModuleContext
+} from '#host';
 import { captureEngine } from './capture-engine.svelte.ts';
 import { colorPickerModule, getColorPickerStore } from './color-picker/index.ts';
 import { TRANSLATE_LANGUAGES } from './translate.ts';
@@ -19,52 +26,6 @@ function isCaptureSurfaceActive(): boolean {
 			captureEngine.pinnedSnips.length > 0 ||
 			captureEngine.lensUploading
 	);
-}
-
-function watchCaptureFields(
-	fields: readonly (keyof typeof captureEngine)[],
-	onChange: () => void
-): () => void {
-	const restores: Array<() => void> = [];
-	const proto = Object.getPrototypeOf(captureEngine) as object | null;
-	for (const key of fields) {
-		const ownDesc = Object.getOwnPropertyDescriptor(captureEngine, key);
-		const protoDesc = proto ? Object.getOwnPropertyDescriptor(proto, key) : undefined;
-		if (protoDesc && protoDesc.configurable && (protoDesc.get || protoDesc.set)) {
-			Object.defineProperty(captureEngine, key, {
-				configurable: true,
-				enumerable: protoDesc.enumerable,
-				...(protoDesc.get ? { get: () => protoDesc.get!.call(captureEngine) } : {}),
-				...(protoDesc.set
-					? {
-							set: (value: unknown) => {
-								protoDesc.set!.call(captureEngine, value);
-								onChange();
-							}
-						}
-					: {})
-			});
-			restores.push(() => {
-				if (ownDesc) Object.defineProperty(captureEngine, key, ownDesc);
-				else Reflect.deleteProperty(captureEngine, key);
-			});
-		} else if (ownDesc && ownDesc.configurable && 'value' in ownDesc && ownDesc.writable) {
-			let current = ownDesc.value;
-			Object.defineProperty(captureEngine, key, {
-				configurable: true,
-				enumerable: ownDesc.enumerable,
-				get: () => current,
-				set: (value: unknown) => {
-					current = value;
-					onChange();
-				}
-			});
-			restores.push(() => Object.defineProperty(captureEngine, key, ownDesc));
-		}
-	}
-	return () => {
-		for (let i = restores.length - 1; i >= 0; i--) restores[i]!();
-	};
 }
 
 export const captureModule: ModuleBehavior = {
@@ -86,23 +47,7 @@ export const captureModule: ModuleBehavior = {
 				description: 'Screenshots, screen recording, and Scan (Live Text OCR, Translate, QR & Lens)',
 				icon: 'screenshot_region',
 				order: 50,
-				keywords: [
-					'capture',
-					'lens',
-					'visual lens',
-					'live text',
-					'translate',
-					'pin',
-					'screenshot',
-					'screenshots',
-					'screen recording',
-					'video',
-					'ocr',
-					'tesseract',
-					'qr',
-					'region',
-					'annotate'
-				],
+				keywords: ['pin', 'video', 'tesseract', 'region', 'annotate'],
 				relatedPages: ['workspace/notifications', 'hardware/storage', 'workspace/shortcuts']
 			}
 		],
@@ -119,7 +64,7 @@ export const captureModule: ModuleBehavior = {
 						description: 'Directory where saved screenshots are stored (created if missing; `~` expands to your home)',
 						icon: 'photo_library',
 						placeholder: '~/Pictures/Screenshots',
-						keywords: ['capture', 'screenshot', 'screenshots', 'folder', 'directory', 'path', 'save', 'pictures']
+						keywords: ['path', 'pictures']
 					})
 				]
 			},
@@ -135,7 +80,7 @@ export const captureModule: ModuleBehavior = {
 						description: 'Directory where screen recordings are saved (created if missing; `~` expands to your home)',
 						icon: 'video_library',
 						placeholder: '~/Videos/Recordings',
-						keywords: ['capture', 'recording', 'recordings', 'video', 'folder', 'directory', 'path', 'save']
+						keywords: ['video', 'path']
 					}),
 					owned.select(
 						'recorder',
@@ -150,7 +95,7 @@ export const captureModule: ModuleBehavior = {
 							description:
 								'Preferred Wayland recording tool; falls back to the other one if the preferred tool is not installed',
 							icon: 'videocam',
-							keywords: ['capture', 'recorder', 'record', 'gpu-screen-recorder', 'wf-recorder', 'video', 'backend', 'screencast']
+							keywords: ['video', 'screencast']
 						}
 					)
 				]
@@ -168,7 +113,7 @@ export const captureModule: ModuleBehavior = {
 							'Tesseract language code(s) for text extraction, e.g. eng, deu, or eng+ara (language packs must be installed)',
 						icon: 'document_scanner',
 						placeholder: 'eng',
-						keywords: ['capture', 'lens', 'ocr', 'tesseract', 'language', 'text', 'recognition', 'copy text']
+						keywords: ['recognition', 'copy text']
 					}),
 					owned.select(
 						'translateLang',
@@ -180,8 +125,7 @@ export const captureModule: ModuleBehavior = {
 						{
 							label: 'Default Translate Language',
 							description: 'Default target language for in-place Lens text translation',
-							icon: 'translate',
-							keywords: ['lens', 'translate', 'language', 'ocr']
+							icon: 'translate'
 						}
 					)
 				]
@@ -194,7 +138,8 @@ export const captureModule: ModuleBehavior = {
 			ctx.setSurfaceActive?.(isCaptureSurfaceActive());
 		};
 		const unbind = captureEngine.bindContext(ctx);
-		const unwatch = watchCaptureFields(
+		const unwatch = watchObjectFields(
+			captureEngine,
 			[
 				'toolbarOpen',
 				'countdownRemaining',
@@ -230,36 +175,32 @@ export const captureModule: ModuleBehavior = {
 				mode === 'screenshot' && wantScan
 			);
 		};
-		const offOpen = ctx.on('capture:open', handleOpen);
-		const offShellScreenshot = ctx.on('shell:screenshot', handleOpen);
-		const offClose = ctx.on('capture:close', () => {
+		const dismissToolbar = () => {
 			captureEngine.closeToolbar();
 			captureEngine.cancelCountdown();
-		});
-		const offCloseAll = ctx.on('surface:close-all', (payload) => {
-			if (
-				captureEngine.isDismissingCompeting() ||
-				(payload &&
-					typeof payload === 'object' &&
-					(payload as { except?: unknown }).except === 'capture')
-			) {
-				return;
-			}
-			captureEngine.closeToolbar();
-			captureEngine.cancelCountdown();
-		});
-		const offStopRec = ctx.on('capture:stop-recording', () => {
-			captureEngine.stopRecording();
+		};
+		const offEvents = bindEvents(ctx, {
+			'capture:open': handleOpen,
+			'shell:screenshot': handleOpen,
+			'capture:close': dismissToolbar,
+			'surface:close-all': (payload) => {
+				if (
+					captureEngine.isDismissingCompeting() ||
+					(payload &&
+						typeof payload === 'object' &&
+						(payload as { except?: unknown }).except === 'capture')
+				) {
+					return;
+				}
+				dismissToolbar();
+			},
+			'capture:stop-recording': () => captureEngine.stopRecording()
 		});
 		const stopColorPicker = colorPickerModule.start?.(ctx as any);
 		syncSurface();
 		return () => {
 			if (typeof stopColorPicker === 'function') stopColorPicker();
-			offOpen();
-			offShellScreenshot();
-			offClose();
-			offCloseAll();
-			offStopRec();
+			offEvents();
 			unwatch();
 			unbind();
 		};
@@ -273,6 +214,14 @@ export const captureModule: ModuleBehavior = {
 		if (cpIpc && typeof ctx?.registerIpc === 'function') {
 			ctx.registerIpc(cpIpc, 'color-picker');
 		}
+		const openScan = async () => {
+			await captureEngine.openMode('screenshot', 'region', false, true);
+			return {
+				open: captureEngine.toolbarOpen,
+				mode: captureEngine.mode,
+				scanEnabled: captureEngine.scanEnabled
+			};
+		};
 		return {
 			async 'pick-color'() {
 				if (cpIpc?.pick) return cpIpc.pick();
@@ -283,6 +232,7 @@ export const captureModule: ModuleBehavior = {
 			'color-history'() {
 				return getColorPickerStore().current;
 			},
+
 			async region(arg?: string) {
 				await captureEngine.openMode('screenshot', 'region', arg === 'annotate' || arg === 'edit');
 				return { open: captureEngine.toolbarOpen, mode: captureEngine.mode, scope: captureEngine.scope };
@@ -320,55 +270,16 @@ export const captureModule: ModuleBehavior = {
 				return { open: captureEngine.toolbarOpen, mode: 'record', scope };
 			},
 
-			async ocr() {
-				await captureEngine.openMode('screenshot', 'region', false, true);
-				return {
-					open: captureEngine.toolbarOpen,
-					mode: captureEngine.mode,
-					scanEnabled: captureEngine.scanEnabled
-				};
-			},
-
-			async qr() {
-				await captureEngine.openMode('screenshot', 'region', false, true);
-				return {
-					open: captureEngine.toolbarOpen,
-					mode: captureEngine.mode,
-					scanEnabled: captureEngine.scanEnabled
-				};
-			},
-
-			async cts() {
-				await captureEngine.openMode('screenshot', 'region', false, true);
-				return {
-					open: captureEngine.toolbarOpen,
-					mode: captureEngine.mode,
-					scanEnabled: captureEngine.scanEnabled
-				};
-			},
-
-			async circle() {
-				await captureEngine.openMode('screenshot', 'region', false, true);
-				return {
-					open: captureEngine.toolbarOpen,
-					mode: captureEngine.mode,
-					scanEnabled: captureEngine.scanEnabled
-				};
-			},
+			ocr: openScan,
+			qr: openScan,
+			cts: openScan,
+			circle: openScan,
+			lens: openScan,
 
 			'unpin-all'() {
 				const closed = captureEngine.pinnedSnips.length;
 				captureEngine.closeAllPinnedSnips();
 				return { closed };
-			},
-
-			async lens() {
-				await captureEngine.openMode('screenshot', 'region', false, true);
-				return {
-					open: captureEngine.toolbarOpen,
-					mode: captureEngine.mode,
-					scanEnabled: captureEngine.scanEnabled
-				};
 			},
 
 			'stop-recording'() {

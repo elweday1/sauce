@@ -1,5 +1,5 @@
 import type { SessionContract } from './deps.types.ts';
-import type { ModuleBehavior, ModuleContext } from '#host';
+import { createModuleSlot, type ModuleBehavior } from '#host';
 import { getSysmonStore } from './sysmon-store.svelte.ts';
 
 export interface SysmonModuleConfig {
@@ -8,22 +8,15 @@ export interface SysmonModuleConfig {
 	pollIntervalMs?: number;
 }
 
-let activeCtx: ModuleContext<SysmonModuleConfig> | null = null;
-
-/** Returns the active module context while the sysmon module is started. */
-export function getSysmonContext(): ModuleContext<SysmonModuleConfig> | null {
-	return activeCtx;
-}
+const slot = createModuleSlot<SysmonModuleConfig>();
+export const getSysmonContext = slot.get;
 
 export const sysmonModule: ModuleBehavior<SysmonModuleConfig> = {
 	start(ctx) {
-		activeCtx = ctx;
+		slot.bind(ctx);
 		const store = getSysmonStore(() => ctx.useOptional<SessionContract>('session'));
 		store.configure({ pollIntervalMs: ctx.config.pollIntervalMs });
-		return () => {
-			store.dispose();
-			if (activeCtx === ctx) activeCtx = null;
-		};
+		return () => store.dispose();
 	},
 	surfaces: {
 		pill: () => import('./SysmonPill.svelte').then((m) => m.default),
@@ -34,7 +27,7 @@ export const sysmonModule: ModuleBehavior<SysmonModuleConfig> = {
 	ipc(ctx) {
 		return {
 			status: () => ({
-				active: activeCtx === ctx,
+				active: slot.is(ctx),
 				hasSession: ctx.has('session'),
 				showInGb: ctx.config.showInGb ?? true,
 				showSwap: ctx.config.showSwap ?? false

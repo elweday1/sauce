@@ -7,29 +7,30 @@
  * - ZERO import-time side effects.
  */
 
-import type { BrightnessContract } from './deps.types.ts';
-import type { CompositorContract, OutputTransform } from './deps.types.ts';
-import type { NightLightContract } from './deps.types.ts';
-import { defineSettings, live, owned, type IpcActionMetaMap, type ModuleBehavior, type ModuleContext } from '#host';
+import type { BrightnessContract, CompositorContract, NightLightContract, OutputTransform } from './deps.types.ts';
+import {
+	createModuleSlot,
+	defineSettings,
+	live,
+	owned,
+	parseStepArg,
+	parseToggleArg,
+	type IpcActionMetaMap,
+	type ModuleBehavior,
+	type ModuleContext
+} from '#host';
 import { getSharedWmBusClient } from '#ui';
 import { brightnessModule } from './brightness-provider.svelte.ts';
 
 export interface DisplaysConfig {
-	/** Brightness step (%) for keys, scroll wheel, and `displays increment|decrement`. */
 	stepPercent?: number;
-	/** Minimum delay (ms) between DDC/CI writes to an external monitor while dragging. */
 	ddcDebounceMs?: number;
-	/** Probe and control external monitors via DDC/CI (`ddcutil`). Default on. */
 	ddcEnabled?: boolean;
-	/** Ambient-light auto-brightness dead-band (%) before the backlight is adjusted. */
 	alsHysteresisPercent?: number;
 }
 
-let activeCtx: ModuleContext<DisplaysConfig> | null = null;
-
-export function getDisplaysContext(): ModuleContext<DisplaysConfig> | null {
-	return activeCtx;
-}
+const slot = createModuleSlot<DisplaysConfig>();
+export const getDisplaysContext = slot.get;
 
 export function brightnessIcon(percent: number): string {
 	if (percent <= 25) return 'brightness_low';
@@ -37,32 +38,10 @@ export function brightnessIcon(percent: number): string {
 	return 'brightness_high';
 }
 
+const TRANSFORM_LABELS: Record<string, string> = { normal: '0°', '90': '90°', '180': '180°', '270': '270°' };
+
 export function formatTransformLabel(transform: OutputTransform): string {
-	switch (transform) {
-		case 'normal':
-			return '0°';
-		case '90':
-			return '90°';
-		case '180':
-			return '180°';
-		case '270':
-			return '270°';
-		default:
-			return transform;
-	}
-}
-
-function parseToggle(arg: string | undefined, current: boolean): boolean {
-	const clean = (arg ?? 'toggle').trim().toLowerCase();
-	if (clean === 'on' || clean === 'true' || clean === '1') return true;
-	if (clean === 'off' || clean === 'false' || clean === '0') return false;
-	return !current;
-}
-
-function parseStep(arg: string | undefined, fallback: number): number {
-	if (!arg) return fallback;
-	const n = Number(arg);
-	return Number.isFinite(n) && n > 0 ? Math.round(n) : fallback;
+	return TRANSFORM_LABELS[transform] ?? transform;
 }
 
 function buildStatus(
@@ -108,23 +87,7 @@ export const displaysModule: ModuleBehavior<DisplaysConfig> = {
 				description: 'Resolution, refresh rate, scale, VRR, rotation, Night Light, brightness, and external monitor (DDC/CI) control',
 				icon: 'monitor',
 				order: 10,
-				keywords: [
-					'display',
-					'displays',
-					'monitor',
-					'monitors',
-					'screen',
-					'resolution',
-					'refresh rate',
-					'hz',
-					'scale',
-					'hidpi',
-					'vrr',
-					'night light',
-					'brightness',
-					'ddc',
-					'auto-rotate'
-				],
+				keywords: ['hidpi', 'auto-rotate'],
 				relatedPages: ['hardware/power', 'accessibility/vision', 'look-and-feel/theme']
 			}
 		],
@@ -140,7 +103,7 @@ export const displaysModule: ModuleBehavior<DisplaysConfig> = {
 						label: 'Adaptive Brightness',
 						description: 'Adjust the built-in display automatically using the ambient light sensor (when available)',
 						icon: 'brightness_auto',
-						keywords: ['auto brightness', 'adaptive', 'ambient light', 'als', 'light sensor', 'brightness', 'automatic'],
+						keywords: ['als'],
 						get: (ctx) => ctx.useOptional<BrightnessContract>('brightness')?.autoBrightness ?? false,
 						set: async (value, ctx) => {
 							await ctx.useOptional<BrightnessContract>('brightness')?.setAutoBrightness?.(value);
@@ -156,7 +119,7 @@ export const displaysModule: ModuleBehavior<DisplaysConfig> = {
 						step: 1,
 						unit: '%',
 						advanced: true,
-						keywords: ['als', 'hysteresis', 'sensitivity', 'adaptive', 'ambient light', 'flicker']
+						keywords: ['ambient light', 'flicker']
 					}),
 					owned.slider('stepPercent', 5, {
 						label: 'Brightness Step',
@@ -166,7 +129,7 @@ export const displaysModule: ModuleBehavior<DisplaysConfig> = {
 						max: 20,
 						step: 1,
 						unit: '%',
-						keywords: ['brightness', 'step', 'keys', 'scroll', 'increment', 'granularity']
+						keywords: ['granularity']
 					})
 				]
 			},
@@ -181,7 +144,7 @@ export const displaysModule: ModuleBehavior<DisplaysConfig> = {
 						label: 'External Monitor Brightness (DDC/CI)',
 						description: 'Detect external monitors and control their brightness. Turn off if probing causes flicker or hangs',
 						icon: 'settings_input_hdmi',
-						keywords: ['ddc', 'ddcutil', 'external monitor', 'i2c', 'hdmi', 'displayport', 'brightness', 'monitor control']
+						keywords: ['i2c', 'hdmi', 'displayport']
 					}),
 					owned.slider('ddcDebounceMs', 500, {
 						label: 'DDC Write Delay',
@@ -192,7 +155,7 @@ export const displaysModule: ModuleBehavior<DisplaysConfig> = {
 						step: 100,
 						unit: 'ms',
 						advanced: true,
-						keywords: ['ddc', 'debounce', 'delay', 'latency', 'external monitor', 'slow'],
+						keywords: ['latency'],
 						disabled: (values) => values.ddcEnabled === false
 					})
 				]
@@ -206,62 +169,26 @@ export const displaysModule: ModuleBehavior<DisplaysConfig> = {
 				order: 10,
 				seamless: true,
 				searchEntries: [
-					{
-						id: 'display-resolution',
-						title: 'Resolution',
-						description: 'Choose output mode resolution per connected monitor',
-						keywords: ['display', 'monitor', 'resolution', 'mode', 'screen']
-					},
-					{
-						id: 'display-refresh-rate',
-						title: 'Refresh Rate',
-						description: 'Select display refresh rate in Hz',
-						keywords: ['display', 'refresh', 'rate', 'hz', 'fps']
-					},
-					{
-						id: 'display-scale',
-						title: 'Scale',
-						description: 'Adjust fractional or integer UI scaling per monitor',
-						keywords: ['display', 'scale', 'dpi', 'hidpi', 'fractional']
-					},
-					{
-						id: 'display-vrr',
-						title: 'VRR',
-						description: 'Toggle Variable Refresh Rate (Adaptive Sync / FreeSync)',
-						keywords: ['display', 'vrr', 'adaptive sync', 'freesync', 'gsync']
-					},
-					{
-						id: 'display-night-light',
-						title: 'Night Light',
-						description: 'Warm color temperature filter and sunset schedule',
-						keywords: ['night light', 'blue light', 'kelvin', 'gamma', 'warm']
-					},
-					{
-						id: 'display-auto-rotate',
-						title: 'Auto-Rotate',
-						description: 'Rotate screen orientation automatically on 2-in-1 and tablet hardware',
-						keywords: ['rotate', 'auto-rotate', 'orientation', 'tablet', 'transform']
-					},
-					{
-						id: 'display-brightness',
-						title: 'Brightness',
-						description: 'Adjust internal backlight and external DDC/CI monitor brightness',
-						keywords: ['brightness', 'backlight', 'ddc', 'dim', 'luminance']
-					}
+					{ id: 'display-resolution', title: 'Resolution', description: 'Choose output mode resolution per connected monitor' },
+					{ id: 'display-refresh-rate', title: 'Refresh Rate', description: 'Select display refresh rate in Hz', keywords: ['fps'] },
+					{ id: 'display-scale', title: 'Scale', description: 'Adjust fractional or integer UI scaling per monitor', keywords: ['hidpi'] },
+					{ id: 'display-vrr', title: 'VRR', description: 'Toggle Variable Refresh Rate (Adaptive Sync / FreeSync)', keywords: ['gsync'] },
+					{ id: 'display-night-light', title: 'Night Light', description: 'Warm color temperature filter and sunset schedule', keywords: ['kelvin', 'gamma'] },
+					{ id: 'display-auto-rotate', title: 'Auto-Rotate', description: 'Rotate screen orientation automatically on 2-in-1 and tablet hardware', keywords: ['transform'] },
+					{ id: 'display-brightness', title: 'Brightness', description: 'Adjust internal backlight and external DDC/CI monitor brightness', keywords: ['dim', 'luminance'] }
 				],
 				load: () => import('./DisplaysPanel.svelte').then((m) => m.default)
 			}
 		]
 	}),
 	async start(ctx) {
-		activeCtx = ctx;
+		slot.bind(ctx);
 		const stopBrightness = await brightnessModule.start?.(ctx as unknown as ModuleContext);
 		ctx.on('monitor-hotplug', (payload) => {
 			ctx.emit('displays:refresh', payload);
 		});
 		ctx.scope.add(() => {
 			if (typeof stopBrightness === 'function') void stopBrightness();
-			if (activeCtx === ctx) activeCtx = null;
 		});
 	},
 	ipc(ctx) {
@@ -270,11 +197,8 @@ export const displaysModule: ModuleBehavior<DisplaysConfig> = {
 		const getComp = () => getSharedWmBusClient(ctx) as unknown as CompositorContract | undefined;
 		const resolveDefaultStep = (): number => {
 			const ownCfg = ctx.config as Record<string, unknown>;
-			const own = Number(
-				ownCfg.stepPercent ?? ownCfg['step-percent'] ?? ownCfg.brightnessStep ?? ownCfg['brightness-step']
-			);
-			if (Number.isFinite(own) && own > 0) return Math.round(own);
-			return 5;
+			const own = Number(ownCfg.stepPercent ?? ownCfg.brightnessStep);
+			return Number.isFinite(own) && own > 0 ? Math.round(own) : 5;
 		};
 
 		const emitBrightOsd = (b: BrightnessContract) => {
@@ -312,24 +236,21 @@ export const displaysModule: ModuleBehavior<DisplaysConfig> = {
 			async increment(delta?: string) {
 				const b = getBright();
 				if (!b) throw new Error('Brightness provider is not active.');
-				await b.adjustPrimary(parseStep(delta, resolveDefaultStep()));
+				await b.adjustPrimary(parseStepArg(delta, resolveDefaultStep()));
 				emitBrightOsd(b);
 				return buildStatus(b, getNight(), getComp());
 			},
 			async decrement(delta?: string) {
 				const b = getBright();
 				if (!b) throw new Error('Brightness provider is not active.');
-				await b.adjustPrimary(-parseStep(delta, resolveDefaultStep()));
+				await b.adjustPrimary(-parseStepArg(delta, resolveDefaultStep()));
 				emitBrightOsd(b);
 				return buildStatus(b, getNight(), getComp());
 			},
 			async 'night-light'(mode?: string) {
 				const nl = getNight();
-				if (!nl) {
-					throw new Error('Night Light provider is not active.');
-				}
-				const want = parseToggle(mode, nl.enabled);
-				await nl.setEnabled(want);
+				if (!nl) throw new Error('Night Light provider is not active.');
+				await nl.setEnabled(parseToggleArg(mode, nl.enabled));
 				return buildStatus(getBright(), nl, getComp());
 			},
 			async kelvin(raw?: string) {

@@ -1,4 +1,4 @@
-import type { ModuleBehavior, ModuleContext } from '#host';
+import { createModuleSlot, type ModuleBehavior } from '#host';
 import { imageFromRgbaBytes, type ImageHandle } from '#ui/image';
 import type { TrayContract, TrayIconPixmap } from './types.ts';
 import { createSniTray } from './sni.svelte.ts';
@@ -17,14 +17,11 @@ export interface TrayModuleConfig {
 	maxVisible?: number;
 }
 
-let activeCtx: ModuleContext<TrayModuleConfig> | null = null;
+const slot = createModuleSlot<TrayModuleConfig>();
+export const getTrayContext = slot.get;
+
 let activeTray: TrayContract | null = null;
 const pixmapCache = new WeakMap<TrayIconPixmap, ImageHandle>();
-
-/** Returns the active module context while the tray module is started. */
-export function getTrayContext(): ModuleContext<TrayModuleConfig> | null {
-	return activeCtx;
-}
 
 /** Returns the active system tray backend while the tray module is started. */
 export function getTrayService(): TrayContract | null {
@@ -76,7 +73,7 @@ export function pixmapToPixbuf(pixmap: TrayIconPixmap | null | undefined): Image
 
 export const trayModule: ModuleBehavior<TrayModuleConfig> = {
 	async start(ctx) {
-		activeCtx = ctx;
+		const unbind = slot.bind(ctx);
 		const override = ctx.useOptional<TrayContract>('tray');
 		const owned = override ? null : createSniTray(ctx);
 		if (owned) {
@@ -84,7 +81,7 @@ export const trayModule: ModuleBehavior<TrayModuleConfig> = {
 				await owned.start();
 			} catch (err) {
 				owned.stop();
-				if (activeCtx === ctx) activeCtx = null;
+				unbind();
 				throw err;
 			}
 		}
@@ -92,11 +89,9 @@ export const trayModule: ModuleBehavior<TrayModuleConfig> = {
 		activeTray = resolved;
 
 		return () => {
-			if (owned) {
-				owned.stop();
-			}
+			owned?.stop();
 			if (activeTray === resolved) activeTray = null;
-			if (activeCtx === ctx) activeCtx = null;
+			unbind();
 		};
 	},
 	surfaces: {

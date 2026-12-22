@@ -1,5 +1,196 @@
 
 
+import type { ModuleContext, ServiceKey } from './types.ts';
+
+export interface ModuleSlot<Cfg = Record<string, unknown>> {
+	readonly get: () => ModuleContext<Cfg> | null;
+	readonly set: (ctx: ModuleContext<Cfg> | null) => void;
+	readonly bind: (ctx: ModuleContext<Cfg>) => () => void;
+	readonly is: (ctx: ModuleContext<Cfg> | null | undefined) => boolean;
+	readonly use: <T = unknown>(key: ServiceKey) => T | null;
+	readonly config: <D extends Partial<Cfg> = Partial<Cfg>>(defaults?: D) => Cfg & D;
+}
+
+/** Creates a reactive-safe module context singleton slot with scoped auto-unbind. */
+export function createModuleSlot<Cfg = Record<string, unknown>>(): ModuleSlot<Cfg> {
+	let current: ModuleContext<Cfg> | null = null;
+	return {
+		get: () => current,
+		set: (ctx) => {
+			current = ctx;
+		},
+		bind: (ctx) => {
+			current = ctx;
+			const unbind = () => {
+				if (current === ctx) current = null;
+			};
+			ctx.scope?.add?.(unbind);
+			return unbind;
+		},
+		is: (ctx) => current === ctx,
+		use: <T = unknown>(key: ServiceKey) => current?.useOptional<T>(key) ?? null,
+		config: <D extends Partial<Cfg> = Partial<Cfg>>(defaults?: D) =>
+			({ ...(defaults ?? {}), ...(current?.config ?? {}) }) as Cfg & D
+	};
+}
+
+export interface StateChannel<T extends object> {
+	readonly get: () => T;
+	readonly set: (next: T | Partial<T>) => T;
+	readonly subscribe: (cb: (snap: T) => void) => () => void;
+	readonly reset: (clearListeners?: boolean) => void;
+}
+
+/** Lightweight shallow-cloned state + listener broadcast channel for overlay modules. */
+export function createStateChannel<T extends object>(
+	initial: T,
+	onEmit?: (snap: T) => void
+): StateChannel<T> {
+	let state: T = { ...initial };
+	const listeners = new Set<(snap: T) => void>();
+	const notify = (): T => {
+		const snap = { ...state };
+		for (const cb of [...listeners]) {
+			try {
+				cb(snap);
+			} catch {
+				// isolate listener errors
+			}
+		}
+		onEmit?.(snap);
+		return snap;
+	};
+	return {
+		get: () => ({ ...state }),
+		set: (next) => {
+			state = { ...state, ...next };
+			return notify();
+		},
+		subscribe: (cb) => {
+			listeners.add(cb);
+			return () => {
+				listeners.delete(cb);
+			};
+		},
+		reset: (clearListeners = true) => {
+			state = { ...initial };
+			if (clearListeners) listeners.clear();
+		}
+	};
+}
+
+/** Subscribes a map of event handlers on `ctx` and returns a single LIFO unsubscribe cleanup. */
+export function bindEvents(
+	ctx: Pick<ModuleContext<any>, 'on'>,
+	handlers: Record<string, (payload: any, ev?: any) => unknown>
+): () => void {
+	const offs = Object.entries(handlers).map(([event, fn]) =>
+		ctx.on(event, (payload, ev) => {
+			fn(payload, ev);
+		})
+	);
+	return () => {
+		for (let i = offs.length - 1; i >= 0; i--) offs[i]?.();
+	};
+}
+
+/** Intercepts setter writes on `fields` of `target` (own or prototype accessors) and invokes `onChange`. */
+export function watchObjectFields<T extends object>(
+	target: T,
+	fields: readonly (keyof T)[],
+	onChange: () => void
+): () => void {
+	const restores: Array<() => void> = [];
+	const proto = Object.getPrototypeOf(target) as object | null;
+	for (const key of fields) {
+		const ownDesc = Object.getOwnPropertyDescriptor(target, key);
+		const protoDesc = proto ? Object.getOwnPropertyDescriptor(proto, key) : undefined;
+		if (protoDesc && protoDesc.configurable && (protoDesc.get || protoDesc.set)) {
+			Object.defineProperty(target, key, {
+				configurable: true,
+				enumerable: protoDesc.enumerable,
+				...(protoDesc.get ? { get: () => protoDesc.get!.call(target) } : {}),
+				...(protoDesc.set
+					? {
+							set: (value: unknown) => {
+								protoDesc.set!.call(target, value);
+								onChange();
+							}
+						}
+					: {})
+			});
+			restores.push(() => {
+				if (ownDesc) Object.defineProperty(target, key, ownDesc);
+				else Reflect.deleteProperty(target, key);
+			});
+		} else if (ownDesc && ownDesc.configurable && 'value' in ownDesc && ownDesc.writable) {
+			let current = ownDesc.value;
+			Object.defineProperty(target, key, {
+				configurable: true,
+				enumerable: ownDesc.enumerable,
+				get: () => current,
+				set: (value: unknown) => {
+					current = value;
+					onChange();
+				}
+			});
+			restores.push(() => Object.defineProperty(target, key, ownDesc));
+		}
+	}
+	return () => {
+		for (let i = restores.length - 1; i >= 0; i--) restores[i]!();
+	};
+}
+
+/** Parses an IPC toggle argument (`on|true|1`, `off|false|0`, or toggle against `current`). */
+export function parseToggleArg(arg: string | undefined, current: boolean): boolean {
+	const clean = (arg ?? 'toggle').trim().toLowerCase();
+	if (clean === 'on' || clean === 'true' || clean === '1') return true;
+	if (clean === 'off' || clean === 'false' || clean === '0') return false;
+	return !current;
+}
+
+/** Parses a positive integer step argument from IPC, falling back to `fallback`. */
+export function parseStepArg(arg: string | undefined, fallback: number): number {
+	if (!arg) return fallback;
+	const n = Number(arg);
+	return Number.isFinite(n) && n > 0 ? Math.round(n) : fallback;
+}
+
+/** Parses a boolean config option (`boolean | 'true' | 'on' | 'false' | 'off'`). */
+export function parseBoolOption(raw: unknown, fallback: boolean): boolean {
+	if (typeof raw === 'boolean') return raw;
+	if (raw === 'true' || raw === 'on') return true;
+	if (raw === 'false' || raw === 'off') return false;
+	return fallback;
+}
+
+/** Parses and clamps a rounded integer config option to `[min, max]`. */
+export function parseIntOption(raw: unknown, fallback: number, min: number, max: number): number {
+	const n = Number(raw);
+	return Number.isFinite(n) ? Math.max(min, Math.min(max, Math.round(n))) : fallback;
+}
+
+/** Parses an object or JSON-object string passed to an IPC handler, or returns `null`. */
+export function parseJsonIpcArg(raw: unknown): Record<string, unknown> | null {
+	if (!raw) return null;
+	if (typeof raw === 'object' && !Array.isArray(raw)) return raw as Record<string, unknown>;
+	if (typeof raw === 'string') {
+		const trimmed = raw.trim();
+		if (trimmed.startsWith('{')) {
+			try {
+				const parsed = JSON.parse(trimmed);
+				return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+					? (parsed as Record<string, unknown>)
+					: null;
+			} catch {
+				return null;
+			}
+		}
+	}
+	return null;
+}
+
 export function stableFingerprint(value: unknown): string {
 	if (value === null || typeof value !== 'object') {
 		return JSON.stringify(value);

@@ -46,6 +46,7 @@ export interface SettingsPageDef {
 	readonly category: string;
 	readonly label: string;
 	readonly description: string;
+	readonly subtitle?: string;
 	readonly icon: string;
 	readonly order: number;
 	/** Extra search terms for this page (scored by `SettingsRegistry.search`). */
@@ -182,55 +183,53 @@ export const BUILTIN_SETTINGS_SEARCH_ENTRIES: Readonly<
 				id: 'theme-preset',
 				title: 'Theme Preset',
 				description: 'Switch between the Glass, Paper, Ink, and Slate presets or save your own',
-				keywords: ['preset', 'presets', 'theme', 'themes', 'glass', 'paper', 'ink', 'slate', 'style', 'save preset', 'custom theme']
+				keywords: ['glass', 'paper', 'ink', 'slate', 'style', 'custom theme']
 			},
 			{
 				id: 'color-mode',
 				title: 'Dark / Light Mode',
 				description: 'Switch the palette between Dark and Light polarity',
-				keywords: ['dark', 'light', 'dark mode', 'light mode', 'color mode', 'polarity', 'night mode']
+				keywords: ['dark mode', 'light mode', 'night mode']
 			},
 			{
 				id: 'surface-finish',
 				title: 'Surface Finish, Blur & Opacity',
 				description: 'Glass, matte, tonal, or flat surfaces with backdrop blur and opacity',
-				keywords: ['surface', 'finish', 'blur', 'background blur', 'opacity', 'transparency', 'translucent', 'glass', 'frosted', 'matte', 'tonal', 'flat']
+				keywords: ['background blur', 'transparency', 'translucent', 'frosted']
 			},
 			{
 				id: 'accent-color',
 				title: 'Accent Color & Dynamic Wallpaper Palette',
 				description: 'Static accent color or a dynamic OKLCH palette extracted from the wallpaper',
-				keywords: ['accent', 'accent color', 'color', 'colour', 'primary', 'palette', 'palette scheme', 'dynamic color', 'wallpaper colors', 'oklch', 'matugen', 'scheme']
+				keywords: ['colour', 'primary', 'matugen', 'scheme']
 			},
 			{
 				id: 'geometry-controls',
 				title: 'Corner Style, Radius, Borders & Controls',
 				description: 'Corner geometry, border width, elevation, sliders, meters, tabs, and density',
-				keywords: ['corner', 'corners', 'radius', 'corner radius', 'rounded', 'sharp', 'border', 'border width', 'stroke', 'elevation', 'shadow', 'slider', 'meter', 'tabs', 'density', 'compact']
+				keywords: ['rounded', 'sharp', 'stroke', 'shadow', 'compact']
 			},
 			{
 				id: 'typography',
 				title: 'Interface & Monospace Fonts',
 				description: 'System UI typeface, monospace font, and base font size',
-				keywords: ['font', 'fonts', 'typeface', 'typography', 'sans', 'monospace', 'font size', 'text size']
+				keywords: ['sans', 'text size']
 			},
 			{
 				id: 'icons-cursors',
 				title: 'Icon Theme, Cursor Theme & Cursor Size',
 				description: 'XDG icon pack, pointer cursor theme and size, and shell glyph style',
-				keywords: ['icon', 'icons', 'icon theme', 'icon weight', 'icon fill', 'cursor', 'cursor theme', 'cursor size', 'pointer', 'mouse', 'xcursor', 'glyph']
+				keywords: ['icon weight', 'icon fill', 'mouse', 'xcursor']
 			},
 			{
 				id: 'motion-feel',
 				title: 'Motion Feel & Animation Speed',
-				description: 'Spring physics (instant, snappy, smooth, bouncy) and global animation speed',
-				keywords: ['motion', 'animation', 'animations', 'spring', 'speed', 'animation speed', 'bouncy', 'snappy', 'smooth', 'instant']
+				description: 'Spring physics (instant, snappy, smooth, bouncy) and global animation speed'
 			},
 			{
 				id: 'popup-animation',
 				title: 'Popup Shader Animation',
-				description: 'Compositor open/close shader animation preset for popups and windows',
-				keywords: ['popup', 'popups', 'popup animation', 'shader', 'animation', 'open animation', 'close animation', 'window animation']
+				description: 'Compositor open/close shader animation preset for popups and windows'
 			}
 		]
 	},
@@ -241,19 +240,19 @@ export const BUILTIN_SETTINGS_SEARCH_ENTRIES: Readonly<
 				id: 'profiles',
 				title: 'Configuration Profiles',
 				description: 'Switch between named owned-settings profiles',
-				keywords: ['profile', 'profiles', 'switch profile', 'config', 'configuration']
+				keywords: ['config']
 			},
 			{
 				id: 'modules',
 				title: 'Modules',
 				description: 'Enable, disable, filter, and inspect shell modules',
-				keywords: ['module', 'modules', 'plugin', 'plugins', 'extension', 'extensions', 'enable module', 'disable module', 'protected', 'isolated']
+				keywords: ['plugins', 'extensions', 'protected', 'isolated']
 			},
 			{
 				id: 'fault-recovery',
 				title: 'Fault Isolation & Recovery',
 				description: 'Recover modules quarantined after a runtime fault',
-				keywords: ['fault', 'faults', 'crash', 'crashed', 'quarantine', 'quarantined', 'recover', 'recovery', 'isolation', 'error']
+				keywords: ['crash', 'error']
 			}
 		]
 	},
@@ -264,25 +263,23 @@ export const BUILTIN_SETTINGS_SEARCH_ENTRIES: Readonly<
 				id: 'about-device',
 				title: 'About This Device',
 				description: 'Hardware and operating system identity',
-				keywords: ['about', 'device', 'hardware', 'hardware info', 'cpu', 'processor', 'memory', 'ram', 'gpu', 'os', 'kernel', 'version', 'hostname', 'specs']
+				keywords: ['hardware info', 'cpu', 'processor', 'memory', 'ram', 'gpu', 'kernel', 'version', 'hostname', 'specs']
 			},
 			{
 				id: 'diagnostics',
 				title: 'Diagnostics & Runtime Health',
 				description: 'Active modules, capabilities, session uptime, and quarantined modules',
-				keywords: ['diagnostics', 'health', 'uptime', 'capabilities', 'status', 'runtime', 'stats']
+				keywords: ['status', 'stats']
 			},
 			{
 				id: 'dependency-graph',
 				title: 'Module Dependency Graph',
-				description: 'Live graph of modules and the capabilities they provide and consume',
-				keywords: ['graph', 'dependency', 'dependencies', 'capability graph']
+				description: 'Live graph of modules and the capabilities they provide and consume'
 			},
 			{
 				id: 'compositor-config',
 				title: 'Compositor Config Health & Backups',
-				description: 'Validate the compositor config and restore recent backups',
-				keywords: ['compositor', 'config', 'backup', 'backups', 'restore', 'validate']
+				description: 'Validate the compositor config and restore recent backups'
 			}
 		]
 	}
@@ -1299,19 +1296,29 @@ export class SettingsRegistry {
 			// but stays secondary on individual entries/fields so it never floods results.
 			const pageCategoryContext = indexText('context', categoryRaw, true);
 			const itemCategoryContext = indexText('context', categoryRaw, false);
-			const pageContext = indexText('context', page.label, false);
+			const pageModuleIds = [
+				...new Set([
+					...rp.panes.map((p) => p.moduleId),
+					...rp.groups.filter((g) => !g.mirroredFrom).map((g) => g.moduleId),
+					...(BUILTIN_SETTINGS_SEARCH_ENTRIES[page.id]
+						? [BUILTIN_SETTINGS_SEARCH_ENTRIES[page.id]!.moduleId]
+						: [])
+				])
+			];
+			const pageContextRaw = [page.label, slug, page.subtitle ?? ''].filter(Boolean).join(' ');
 
 			docs.push({
 				kind: 'page',
 				page,
 				category,
-				moduleId: rp.panes[0]?.moduleId ?? rp.groups[0]?.moduleId ?? BUILTIN_SETTINGS_SEARCH_ENTRIES[page.id]?.moduleId ?? 'settings',
+				moduleId: pageModuleIds[0] ?? 'settings',
 				title: page.label,
 				description: page.description,
 				fields: compactFields([
 					indexText('title', page.label),
 					indexText('keywords', [slug, ...(page.keywords ?? [])].join(' ')),
-					indexText('description', page.description),
+					indexText('key', [page.id, ...pageModuleIds].join(' ')),
+					indexText('description', [page.description, page.subtitle ?? ''].join(' ')),
 					pageCategoryContext
 				])
 			});
@@ -1351,9 +1358,10 @@ export class SettingsRegistry {
 					fields: compactFields([
 						indexText('title', entry.title),
 						indexText('keywords', (entry.keywords ?? []).join(' ')),
+						indexText('key', entry.id),
 						indexText('description', entry.description ?? ''),
 						paneTitle && paneTitle !== page.label ? indexText('group', paneTitle) : null,
-						pageContext,
+						indexText('context', `${pageContextRaw} ${moduleId}`, false),
 						itemCategoryContext
 					])
 				});
@@ -1361,8 +1369,16 @@ export class SettingsRegistry {
 
 			for (const group of rp.groups) {
 				if (group.mirroredFrom) continue; // avoid duplicate search hits for `alsoIn` mirrors
-				const groupText = indexText('group', group.title);
+				const groupText = indexText('group', [group.title, group.description ?? ''].join(' '));
+				const fieldPageContext = indexText('context', `${pageContextRaw} ${group.moduleId}`, false);
 				for (const field of group.fields) {
+					const optTerms = (field.options ?? []).flatMap((o) =>
+						o.description ? [o.label, o.description] : [o.label]
+					);
+					const descRaw = [
+						field.description ?? '',
+						typeof field.subtitle === 'string' ? field.subtitle : ''
+					].join(' ');
 					docs.push({
 						kind: 'field',
 						page,
@@ -1375,14 +1391,11 @@ export class SettingsRegistry {
 						requiresRestart: field.requiresRestart,
 						fields: compactFields([
 							indexText('title', field.label),
-							indexText(
-								'keywords',
-								[...(field.keywords ?? []), ...(field.options ?? []).map((o) => o.label)].join(' ')
-							),
+							indexText('keywords', [...(field.keywords ?? []), ...optTerms].join(' ')),
 							indexText('key', field.key),
-							indexText('description', field.description ?? ''),
+							indexText('description', descRaw),
 							groupText,
-							pageContext,
+							fieldPageContext,
 							itemCategoryContext
 						])
 					});

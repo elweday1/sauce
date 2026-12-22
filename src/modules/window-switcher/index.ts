@@ -1,5 +1,5 @@
 import type { CompositorContract, WindowInfo } from './deps.types.ts';
-import type { ModuleBehavior, ModuleContext } from '#host';
+import { bindEvents, createModuleSlot, createStateChannel, type ModuleBehavior } from '#host';
 import { windowThumbsService } from './thumbs.svelte.ts';
 import type { WindowThumbsContract } from './types.ts';
 
@@ -22,14 +22,16 @@ export interface WindowSwitcherState {
 	commitOnRelease: boolean;
 }
 
-let activeCtx: ModuleContext<WindowSwitcherModuleConfig> | null = null;
-let state: WindowSwitcherState = {
-	open: false,
-	selectedIndex: 0,
-	openSeq: 0,
-	commitOnRelease: false
-};
-const listeners = new Set<(next: WindowSwitcherState) => void>();
+const slot = createModuleSlot<WindowSwitcherModuleConfig>();
+export const getWindowSwitcherContext = slot.get;
+
+const channel = createStateChannel<WindowSwitcherState>(
+	{ open: false, selectedIndex: 0, openSeq: 0, commitOnRelease: false },
+	(snap) => slot.get()?.emit('window-switcher:state', snap)
+);
+
+export const getWindowSwitcherState = channel.get;
+export const subscribeWindowSwitcherState = channel.subscribe;
 
 // MRU focus order tracker (most recently focused window gets highest seq)
 let mruCounter = 0;
@@ -46,36 +48,6 @@ export function recordWindowFocus(id: number | string | null | undefined): void 
 		const oldest = mruRankById.keys().next().value;
 		if (oldest !== undefined) mruRankById.delete(oldest);
 	}
-}
-
-function notify(): void {
-	const snap = { ...state };
-	for (const cb of [...listeners]) {
-		try {
-			cb(snap);
-		} catch {
-			// isolate
-		}
-	}
-	activeCtx?.emit('window-switcher:state', snap);
-}
-
-/** Returns the active module context while window-switcher is started. */
-export function getWindowSwitcherContext(): ModuleContext<WindowSwitcherModuleConfig> | null {
-	return activeCtx;
-}
-
-/** Returns the current window-switcher state snapshot. */
-export function getWindowSwitcherState(): WindowSwitcherState {
-	return { ...state };
-}
-
-/** Subscribes to window-switcher open/index state transitions. */
-export function subscribeWindowSwitcherState(cb: (next: WindowSwitcherState) => void): () => void {
-	listeners.add(cb);
-	return () => {
-		listeners.delete(cb);
-	};
 }
 
 /** Returns true if a window should appear in top-level switcher lists (excludes child/popup-like windows). */
@@ -100,8 +72,7 @@ export function orderSwitcherWindows(compositor: CompositorContract | null): Win
 }
 
 function getWindowCount(): number {
-	const compositor = activeCtx?.useOptional<CompositorContract>('compositor') ?? null;
-	return compositor?.windows.filter(isTopLevelSwitcherWindow).length ?? 0;
+	return slot.use<CompositorContract>('compositor')?.windows.filter(isTopLevelSwitcherWindow).length ?? 0;
 }
 
 export function openWindowSwitcher(
@@ -117,78 +88,66 @@ export function openWindowSwitcher(
 			: count > 1
 				? 1
 				: 0;
-	state = {
+	return channel.set({
 		open: true,
 		selectedIndex: idx,
-		openSeq: state.openSeq + 1,
+		openSeq: channel.get().openSeq + 1,
 		commitOnRelease: Boolean(opts?.commitOnRelease)
-	};
-	notify();
-	return { ...state };
+	});
 }
 
 export function stepWindowSwitcher(delta: number): WindowSwitcherState {
 	const count = getWindowCount();
-	if (!state.open) {
+	const cur = channel.get();
+	if (!cur.open) {
 		const startIdx = delta >= 0 ? (count > 1 ? 1 : 0) : Math.max(0, count - 1);
 		return openWindowSwitcher(startIdx, { commitOnRelease: true });
 	}
-	const nextIdx = count > 0 ? (((state.selectedIndex + delta) % count) + count) % count : 0;
-	state = { ...state, selectedIndex: nextIdx };
-	notify();
-	return { ...state };
+	const nextIdx = count > 0 ? (((cur.selectedIndex + delta) % count) + count) % count : 0;
+	return channel.set({ selectedIndex: nextIdx });
 }
 
 export function setWindowSwitcherIndex(idx: number): void {
 	const count = getWindowCount();
 	const clamped = count > 0 ? Math.max(0, Math.min(count - 1, idx)) : 0;
-	if (state.selectedIndex === clamped) return;
-	state = { ...state, selectedIndex: clamped };
-	notify();
+	if (channel.get().selectedIndex !== clamped) channel.set({ selectedIndex: clamped });
 }
 
 export function closeWindowSwitcher(): WindowSwitcherState {
-	if (!state.open) return { ...state };
-	state = { ...state, open: false, commitOnRelease: false };
-	notify();
-	return { ...state };
+	const cur = channel.get();
+	return cur.open ? channel.set({ open: false, commitOnRelease: false }) : cur;
 }
 
 export function toggleWindowSwitcher(): WindowSwitcherState {
-	return state.open ? closeWindowSwitcher() : openWindowSwitcher();
+	return channel.get().open ? closeWindowSwitcher() : openWindowSwitcher();
 }
 
 export const windowSwitcherModule: ModuleBehavior<WindowSwitcherModuleConfig> = {
 	start(ctx) {
-		activeCtx = ctx;
+		const unbind = slot.bind(ctx);
 		windowThumbsService.reset();
 		ctx.provide<WindowThumbsContract>('window-thumbs', windowThumbsService);
-		const offOpen = ctx.on('window-switcher:open', (payload) => {
-			const idx =
-				payload &&
-				typeof payload === 'object' &&
-				'initialIndex' in payload &&
-				typeof (payload as { initialIndex?: unknown }).initialIndex === 'number'
-					? (payload as { initialIndex: number }).initialIndex
-					: undefined;
-			openWindowSwitcher(idx);
-		});
-		const offClose = ctx.on('window-switcher:close', () => {
-			closeWindowSwitcher();
-		});
-		const offCloseAll = ctx.on('surface:close-all', () => {
-			closeWindowSwitcher();
+		const offEvents = bindEvents(ctx, {
+			'window-switcher:open': (payload) => {
+				const idx =
+					payload &&
+					typeof payload === 'object' &&
+					'initialIndex' in payload &&
+					typeof (payload as { initialIndex?: unknown }).initialIndex === 'number'
+						? (payload as { initialIndex: number }).initialIndex
+						: undefined;
+				openWindowSwitcher(idx);
+			},
+			'window-switcher:close': () => closeWindowSwitcher(),
+			'surface:close-all': () => closeWindowSwitcher()
 		});
 		return () => {
-			offOpen();
-			offClose();
-			offCloseAll();
+			offEvents();
 			windowThumbsService.destroy();
-			state = { open: false, selectedIndex: 0, openSeq: 0, commitOnRelease: false };
+			channel.reset();
 			mruRankById.clear();
 			mruCounter = 0;
-			listeners.clear();
-			if (activeCtx === ctx) activeCtx = null;
+			unbind();
 		};
 	},
 	surfaces: {

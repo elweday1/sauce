@@ -11,8 +11,11 @@ import type { AudioContract, AudioEndpoint } from './deps.types.ts';
 import { apps, icons, type DesktopAppInfo } from '#sys/desktop';
 import { existsSync } from '#sys/fs';
 import {
+	createModuleSlot,
 	defineSettings,
 	owned,
+	parseStepArg,
+	parseToggleArg,
 	type IpcActionMetaMap,
 	type ModuleBehavior,
 	type ModuleContext
@@ -210,11 +213,8 @@ export interface AudioConfig {
 	pwMonVideoPrivacy?: boolean;
 }
 
-let activeCtx: ModuleContext<AudioConfig> | null = null;
-
-export function getAudioContext(): ModuleContext<AudioConfig> | null {
-	return activeCtx;
-}
+const slot = createModuleSlot<AudioConfig>();
+export const getAudioContext = slot.get;
 
 export function audioVolumeIcon(volume: number, muted: boolean): string {
 	if (muted || volume <= 0) return 'volume_off';
@@ -223,8 +223,7 @@ export function audioVolumeIcon(volume: number, muted: boolean): string {
 	return 'volume_up';
 }
 
-export function resolveEndpointIcon(ep: AudioEndpoint, role: 'sink' | 'source'): string {
-	if (ep.icon && !ep.icon.includes('-')) return ep.icon;
+function classifyEndpoint(ep: AudioEndpoint, role: 'sink' | 'source') {
 	return classifyDevice({
 		name: ep.name,
 		nodeName: ep.nodeName,
@@ -232,32 +231,15 @@ export function resolveEndpointIcon(ep: AudioEndpoint, role: 'sink' | 'source'):
 		formFactor: ep.formFactor,
 		mediaRole: role,
 		isBluetooth: ep.isBluetooth
-	}).icon;
+	});
+}
+
+export function resolveEndpointIcon(ep: AudioEndpoint, role: 'sink' | 'source'): string {
+	return ep.icon && !ep.icon.includes('-') ? ep.icon : classifyEndpoint(ep, role).icon;
 }
 
 export function resolveEndpointCategory(ep: AudioEndpoint, role: 'sink' | 'source'): string {
-	if (ep.categoryLabel) return ep.categoryLabel;
-	return classifyDevice({
-		name: ep.name,
-		nodeName: ep.nodeName,
-		iconHint: ep.icon,
-		formFactor: ep.formFactor,
-		mediaRole: role,
-		isBluetooth: ep.isBluetooth
-	}).label;
-}
-
-function parseToggleMode(arg: string | undefined, current: boolean): boolean {
-	const clean = (arg ?? 'toggle').trim().toLowerCase();
-	if (clean === 'on' || clean === 'true' || clean === '1') return true;
-	if (clean === 'off' || clean === 'false' || clean === '0') return false;
-	return !current;
-}
-
-function parseStep(arg: string | undefined, fallback: number): number {
-	if (arg === undefined || arg === '') return fallback;
-	const n = Number(arg);
-	return Number.isFinite(n) && n > 0 ? Math.round(n) : fallback;
+	return ep.categoryLabel || classifyEndpoint(ep, role).label;
 }
 
 function buildStatus(audio: AudioContract) {
@@ -382,21 +364,7 @@ export const audioModule: ModuleBehavior<AudioConfig> = {
 				description: 'Output/input devices, per-app volume, card profiles, volume step, and microphone',
 				icon: 'volume_up',
 				order: 20,
-				keywords: [
-					'sound',
-					'audio',
-					'volume',
-					'speaker',
-					'speakers',
-					'headphone',
-					'microphone',
-					'mic',
-					'pipewire',
-					'wireplumber',
-					'overdrive',
-					'mono',
-					'privacy'
-				],
+				keywords: ['pipewire', 'wireplumber', 'overdrive', 'mono'],
 				relatedPages: ['security-privacy/privacy', 'connectivity/bluetooth', 'accessibility/vision']
 			}
 		],
@@ -416,13 +384,12 @@ export const audioModule: ModuleBehavior<AudioConfig> = {
 						max: 25,
 						step: 1,
 						unit: '%',
-						keywords: ['volume', 'step', 'increment', 'scroll', 'keys', 'media keys', 'wheel', 'granularity']
+						keywords: ['media keys', 'granularity']
 					}),
 					owned.toggle('showPercent', true, {
 						label: 'Show Volume Percentage in Bar',
 						description: 'Display the numeric volume level next to the speaker icon in the bar',
-						icon: 'percent',
-						keywords: ['volume', 'percent', 'bar', 'pill', 'label', 'indicator', 'number']
+						icon: 'percent'
 					})
 				]
 			},
@@ -438,14 +405,13 @@ export const audioModule: ModuleBehavior<AudioConfig> = {
 						description: 'Watch PipeWire video nodes and show a privacy indicator while an app uses the camera or shares the screen',
 						icon: 'videocam',
 						alsoIn: ['security-privacy/privacy'],
-						keywords: ['privacy', 'camera', 'webcam', 'screen share', 'screencast', 'indicator', 'recording', 'pipewire']
+						keywords: ['webcam', 'screencast', 'recording']
 					}),
 					owned.toggle('pwMonVideoPrivacy', false, {
 						label: 'Use pw-mon Fallback',
 						description: 'Parse `pw-mon` output when the native privacy helper is not installed (slightly higher CPU use)',
 						icon: 'memory',
 						advanced: true,
-						keywords: ['pw-mon', 'fallback', 'camera', 'privacy', 'pipewire', 'helper'],
 						disabled: (values) => values.videoPrivacy === false
 					})
 				]
@@ -462,32 +428,30 @@ export const audioModule: ModuleBehavior<AudioConfig> = {
 					{
 						id: 'output-device',
 						title: 'Output Device',
-						description: 'Select default speakers, headphones, or HDMI audio sink',
-						keywords: ['audio', 'sound', 'output', 'sink', 'speakers', 'headphones']
+						description: 'Select default speakers, headphones, or HDMI audio sink'
 					},
 					{
 						id: 'card-profile',
 						title: 'Card Profile',
-						description: 'Switch PipeWire / WirePlumber audio card profiles',
-						keywords: ['audio', 'card', 'profile', 'pipewire', 'wireplumber']
+						description: 'Switch PipeWire / WirePlumber audio card profiles'
 					},
 					{
 						id: 'headphone-port',
 						title: 'Headphone Port',
 						description: 'Switch active output jack or device port',
-						keywords: ['audio', 'port', 'headphone', 'jack', 'line-out']
+						keywords: ['line-out']
 					},
 					{
 						id: 'audio-overdrive',
 						title: 'Overdrive',
 						description: 'Allow output volume amplification above 100% up to 150%',
-						keywords: ['audio', 'overdrive', 'boost', 'volume', '150%']
+						keywords: ['boost']
 					},
 					{
 						id: 'mono-audio',
 						title: 'Mono Audio',
 						description: 'Combine left and right stereo channels into mono output',
-						keywords: ['audio', 'mono', 'stereo', 'accessibility', 'hearing']
+						keywords: ['accessibility', 'hearing']
 					}
 				],
 				load: () => import('./AudioPanel.svelte').then((m) => m.default)
@@ -503,25 +467,23 @@ export const audioModule: ModuleBehavior<AudioConfig> = {
 						id: 'microphone-device',
 						title: 'Microphone',
 						description: 'Select default input microphone and adjust capture gain',
-						keywords: ['microphone', 'mic', 'input', 'source', 'recording', 'sound', 'gain']
+						keywords: ['source']
 					},
 					{
 						id: 'microphone-mute',
 						title: 'Mute Microphone',
-						description: 'Mute or unmute the default capture device system-wide',
-						keywords: ['microphone', 'mic', 'mute', 'privacy', 'input']
+						description: 'Mute or unmute the default capture device system-wide'
 					},
 					{
 						id: 'recording-apps',
 						title: 'Recording Apps',
-						description: 'See which apps are capturing audio and route each stream to a microphone',
-						keywords: ['microphone', 'recording', 'apps', 'streams', 'capture', 'route']
+						description: 'See which apps are capturing audio and route each stream to a microphone'
 					},
 					{
 						id: 'noise-suppression',
 						title: 'Noise Suppression',
 						description: 'Filter background noise from microphone capture streams',
-						keywords: ['microphone', 'noise', 'suppression', 'rnnoise', 'filter']
+						keywords: ['rnnoise']
 					}
 				],
 				load: () => import('./input/AudioInputPanel.svelte').then((m) => m.default)
@@ -529,7 +491,7 @@ export const audioModule: ModuleBehavior<AudioConfig> = {
 		]
 	}),
 	async start(ctx) {
-		activeCtx = ctx;
+		slot.bind(ctx);
 		const stopPipewire = await pipewireModule.start?.(ctx as unknown as ModuleContext);
 		const stopStreamMedia = startStreamMediaTracker(ctx as unknown as ModuleContext);
 		const stopAudioInput = audioInputModule.start?.(ctx as any);
@@ -537,16 +499,14 @@ export const audioModule: ModuleBehavior<AudioConfig> = {
 			if (typeof stopAudioInput === 'function') void stopAudioInput();
 			stopStreamMedia();
 			if (typeof stopPipewire === 'function') void stopPipewire();
-			if (activeCtx === ctx) activeCtx = null;
 		});
 	},
 	ipc(ctx) {
 		const getAudio = () => ctx.use<AudioContract>('audio');
 		const resolveDefaultStep = (): number => {
 			const ownCfg = ctx.config as Record<string, unknown>;
-			const own = Number(ownCfg.stepPercent ?? ownCfg['step-percent'] ?? ownCfg.volumeStep ?? ownCfg['volume-step']);
-			if (Number.isFinite(own) && own > 0) return Math.round(own);
-			return 5;
+			const own = Number(ownCfg.stepPercent ?? ownCfg.volumeStep);
+			return Number.isFinite(own) && own > 0 ? Math.round(own) : 5;
 		};
 		const emitVolumeOsd = (audio: AudioContract) => {
 			const muted = audio.muted;
@@ -597,38 +557,31 @@ export const audioModule: ModuleBehavior<AudioConfig> = {
 			},
 			async increment(delta?: string) {
 				const audio = getAudio();
-				await audio.adjustVolume(parseStep(delta, resolveDefaultStep()));
+				await audio.adjustVolume(parseStepArg(delta, resolveDefaultStep()));
 				emitVolumeOsd(audio);
 				return buildStatus(audio);
 			},
 			async decrement(delta?: string) {
 				const audio = getAudio();
-				await audio.adjustVolume(-parseStep(delta, resolveDefaultStep()));
+				await audio.adjustVolume(-parseStepArg(delta, resolveDefaultStep()));
 				emitVolumeOsd(audio);
 				return buildStatus(audio);
 			},
 			async mute(mode?: string) {
 				const audio = getAudio();
-				const want = parseToggleMode(mode, audio.muted);
-				if (want !== audio.muted) {
-					await audio.toggleMute();
-				}
+				if (parseToggleArg(mode, audio.muted) !== audio.muted) await audio.toggleMute();
 				emitVolumeOsd(audio);
 				return buildStatus(audio);
 			},
 			async 'mic-mute'(mode?: string) {
 				const audio = getAudio();
-				const want = parseToggleMode(mode, audio.micMuted);
-				if (want !== audio.micMuted) {
-					await audio.toggleMicMute();
-				}
+				if (parseToggleArg(mode, audio.micMuted) !== audio.micMuted) await audio.toggleMicMute();
 				emitMicOsd(audio);
 				return buildStatus(audio);
 			},
 			async mono(mode?: string) {
 				const audio = getAudio();
-				const want = parseToggleMode(mode, audio.monoAudio);
-				await audio.setMonoAudio(want);
+				await audio.setMonoAudio(parseToggleArg(mode, audio.monoAudio));
 				return buildStatus(audio);
 			},
 			status() {

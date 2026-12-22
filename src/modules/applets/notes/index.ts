@@ -1,12 +1,8 @@
-import type { ModuleBehavior, ModuleContext } from '#host';
+import { createModuleSlot, type ModuleBehavior } from '#host';
 import { notesStore } from './notes-store.svelte.ts';
 
-let activeCtx: ModuleContext | null = null;
-
-/** Returns the active module context while the notes module is started. */
-export function getNotesContext(): ModuleContext | null {
-	return activeCtx;
-}
+const slot = createModuleSlot();
+export const getNotesContext = slot.get;
 
 export const notesModule: ModuleBehavior = {
 	surfaces: {
@@ -17,12 +13,9 @@ export const notesModule: ModuleBehavior = {
 	style: () => import('./style.css').then((m) => m.default),
 
 	start(ctx) {
-		activeCtx = ctx;
+		slot.bind(ctx);
 		notesStore.ensureLoaded();
-		return () => {
-			if (activeCtx === ctx) activeCtx = null;
-			notesStore.dispose();
-		};
+		return () => notesStore.dispose();
 	},
 
 	ipc(ctx) {
@@ -44,12 +37,8 @@ export const notesModule: ModuleBehavior = {
 				return { cleared: true };
 			},
 			toggle() {
-				const hasBar = Boolean(ctx.hasCapability?.('bar-host'));
-				if (hasBar) {
-					ctx.emit('panel:toggle', { id: 'notes' });
-				} else {
-					ctx.emit('notes:toggle');
-				}
+				if (ctx.hasCapability?.('bar-host')) ctx.emit('panel:toggle', { id: 'notes' });
+				else ctx.emit('notes:toggle');
 				return { toggled: true };
 			}
 		};

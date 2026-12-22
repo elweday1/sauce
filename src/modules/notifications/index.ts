@@ -10,6 +10,7 @@ import {
 	defineSettings,
 	live,
 	owned,
+	parseToggleArg,
 	type IpcActionMetaMap,
 	type ModuleBehavior,
 	type ModuleContext
@@ -134,19 +135,6 @@ export const notificationsModule: ModuleBehavior = {
 					'Popup timeouts and stacking, privacy masking, focus / Do Not Disturb behavior, OSD & toast sources, and per-app mute rules',
 				icon: 'notifications',
 				order: 40,
-				keywords: [
-					'notifications',
-					'notif',
-					'dnd',
-					'do not disturb',
-					'focus',
-					'alerts',
-					'popups',
-					'osd',
-					'toast',
-					'privacy',
-					'mute apps'
-				],
 				relatedPages: ['accessibility/vision', 'security-privacy/privacy', 'hardware/sound']
 			}
 		],
@@ -166,8 +154,7 @@ export const notificationsModule: ModuleBehavior = {
 						min: 1500,
 						max: 15000,
 						step: 500,
-						unit: 'ms',
-						keywords: ['notifications', 'timeout', 'duration', 'popup', 'dismiss', 'expire', 'banner', 'how long']
+						unit: 'ms'
 					}),
 					owned.slider('maxPopups', 3, {
 						label: 'Maximum Popups',
@@ -176,7 +163,7 @@ export const notificationsModule: ModuleBehavior = {
 						min: 1,
 						max: 8,
 						step: 1,
-						keywords: ['notifications', 'max', 'popups', 'limit', 'stack', 'count', 'groups']
+						keywords: ['stack']
 					}),
 					owned.slider('osdTimeoutMs', 1900, {
 						label: 'Toast & OSD Duration',
@@ -186,7 +173,7 @@ export const notificationsModule: ModuleBehavior = {
 						max: 8000,
 						step: 100,
 						unit: 'ms',
-						keywords: ['osd', 'toast', 'volume', 'brightness', 'meter', 'duration', 'timeout', 'on-screen display']
+						keywords: ['on-screen display']
 					})
 				]
 			},
@@ -202,7 +189,7 @@ export const notificationsModule: ModuleBehavior = {
 						description:
 							'Hide notification text, images, and codes in popups and the notification center (also toggled from the notification center). The lock screen always hides content',
 						icon: 'visibility_off',
-						keywords: ['notifications', 'privacy', 'mask', 'sensitive', 'hide', 'content', 'redact', 'screen share'],
+						keywords: ['redact', 'screen share'],
 						get: (ctx) => Boolean(ctx?.useOptional<NotificationsContract>('notifications')?.privacyMask),
 						set: async (value, ctx) => {
 							await ctx?.useOptional<NotificationsContract>('notifications')?.setPrivacyMask?.(Boolean(value));
@@ -213,13 +200,13 @@ export const notificationsModule: ModuleBehavior = {
 						description:
 							'Automatically silence popups while an app is fullscreen, the screen is being cast, or a screen share is active',
 						icon: 'present_to_all',
-						keywords: ['notifications', 'presentation', 'fullscreen', 'screen share', 'screencast', 'dnd', 'quiet', 'focus', 'auto']
+						keywords: ['screencast', 'dnd']
 					}),
 					owned.toggle('visualFlash', false, {
 						label: 'Visual Notification Flash',
 						description: 'Flash the screen edge when an urgent notification or alert arrives (helpful if you cannot hear sounds)',
 						icon: 'flash_on',
-						keywords: ['notifications', 'flash', 'visual', 'alert', 'hearing', 'deaf', 'accessibility', 'urgent'],
+						keywords: ['hearing', 'deaf'],
 						alsoIn: ['accessibility/vision']
 					})
 				]
@@ -237,7 +224,7 @@ export const notificationsModule: ModuleBehavior = {
 						id: 'osd-sources',
 						title: 'Alert & OSD Sources',
 						description: 'Enable or silence individual OSD meters, preview cards, and toasts',
-						keywords: ['osd', 'volume', 'brightness', 'caps', 'alerts', 'mute', 'toast', 'card']
+						keywords: ['volume', 'brightness', 'caps']
 					}
 				],
 				load: () => import('./AlertSourcesPane.svelte').then((m) => m.default)
@@ -252,8 +239,7 @@ export const notificationsModule: ModuleBehavior = {
 					{
 						id: 'notif-per-app-rules',
 						title: 'Per-App Notification Rules (Mute & Bypass DND)',
-						description: 'Mute individual apps or allow priority apps to bypass Do Not Disturb',
-						keywords: ['app', 'mute', 'dnd', 'bypass', 'priority', 'notifications', 'rules', 'silence']
+						description: 'Mute individual apps or allow priority apps to bypass Do Not Disturb'
 					}
 				],
 				load: () => import('./AppRulesPane.svelte').then((m) => m.default)
@@ -338,7 +324,7 @@ export const notificationsModule: ModuleBehavior = {
 			OSD_IPC_META
 		);
 		const controllerUnregs = new Map<string, () => void>();
-		const unsubRegCtrl = ctx.on('notifications:register-controller', (payload: any) => {
+		ctx.on('notifications:register-controller', (payload: any) => {
 			const id = String(payload?.id || 'default');
 			if (payload?.unregister) {
 				controllerUnregs.get(id)?.();
@@ -350,19 +336,11 @@ export const notificationsModule: ModuleBehavior = {
 			controllerUnregs.get(id)?.();
 			controllerUnregs.set(id, notifStore.registerPillController(ctrl));
 		});
-		const unsubToggle = ctx.on('notifications:toggle', () => {
-			notifStore.toggleCenter();
-		});
-		const unsubOpen = ctx.on('notifications:open', () => {
-			notifStore.openCenter();
-		});
-		const unsubClose = ctx.on('notifications:close', () => {
-			notifStore.closeCenter();
-		});
-		const unsubCloseAll = ctx.on('surface:close-all', () => {
-			notifStore.closeCenter();
-		});
-		const unsubFullscreen = ctx.on('fullscreen', (payload: unknown) => {
+		ctx.on('notifications:toggle', () => notifStore.toggleCenter());
+		ctx.on('notifications:open', () => notifStore.openCenter());
+		ctx.on('notifications:close', () => notifStore.closeCenter());
+		ctx.on('surface:close-all', () => notifStore.closeCenter());
+		ctx.on('fullscreen', (payload: unknown) => {
 			const active = Boolean(
 				payload && typeof payload === 'object'
 					? ((payload as { active?: unknown; fullscreen?: unknown }).active ??
@@ -371,7 +349,7 @@ export const notificationsModule: ModuleBehavior = {
 			);
 			ctx.emit('notifications:quiet', { active });
 		});
-		const unsubCheckReport = ctx.on('host:check-report', (report) => {
+		ctx.on('host:check-report', (report) => {
 			if (!report?.summary) return;
 			const { ok, warn, fail } = report.summary;
 			const summary = report.ok ? 'Shell Check Passed' : 'Shell Check Issues Found';
@@ -402,15 +380,8 @@ export const notificationsModule: ModuleBehavior = {
 		});
 
 		return () => {
-			unsubRegCtrl();
 			for (const off of controllerUnregs.values()) off();
 			controllerUnregs.clear();
-			unsubToggle();
-			unsubOpen();
-			unsubClose();
-			unsubCloseAll();
-			unsubFullscreen();
-			unsubCheckReport();
 			ctx.emit('notifications:quiet', { active: false });
 			unbindEphemeral();
 			unbind();
@@ -426,12 +397,7 @@ export const notificationsModule: ModuleBehavior = {
 
 			async dnd(arg?: string, durationMinStr?: string) {
 				const notifs = ctx.use<NotificationsContract>('notifications');
-				const mode = (arg || 'toggle').trim().toLowerCase();
-				let next: boolean;
-				if (mode === 'on' || mode === 'true' || mode === '1') next = true;
-				else if (mode === 'off' || mode === 'false' || mode === '0') next = false;
-				else next = !notifs.dnd;
-
+				const next = parseToggleArg(arg, notifs.dnd);
 				const mins = durationMinStr ? Number(durationMinStr) : NaN;
 				const durationMs = Number.isFinite(mins) && mins > 0 ? mins * 60_000 : undefined;
 				await notifs.setDnd(next, durationMs);

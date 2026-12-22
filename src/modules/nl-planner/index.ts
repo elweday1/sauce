@@ -11,6 +11,7 @@
 
 import type { ExecOptions, ExecResult } from '#sys/process';
 import {
+	bindEvents,
 	buildCommandGbnf,
 	buildPlannerSystemPrompt,
 	defineSettings,
@@ -96,29 +97,23 @@ function resolveConfig(cfg: NlPlannerConfig): ResolvedNlPlannerConfig {
 }
 
 function readConfig(raw: Record<string, unknown> | undefined): ResolvedNlPlannerConfig {
-	const enabled = typeof raw?.enabled === 'boolean' ? raw.enabled : DEFAULT_CONFIG.enabled;
-	const endpoint = sanitizeEndpoint(raw?.endpoint ?? DEFAULT_CONFIG.endpoint);
 	const fmt = raw?.apiFormat;
-	const apiFormat: NlPlannerApiFormat =
-		fmt === 'llamacpp' || fmt === 'openai' || fmt === 'auto' ? fmt : DEFAULT_CONFIG.apiFormat;
-	const model =
-		typeof raw?.model === 'string' && raw.model.trim() ? raw.model.trim() : DEFAULT_CONFIG.model;
 	const rawTimeout = Number(raw?.timeoutMs);
-	const timeoutMs =
-		Number.isFinite(rawTimeout) && rawTimeout >= 500
-			? Math.min(60_000, Math.round(rawTimeout))
-			: DEFAULT_CONFIG.timeoutMs;
-	const autoStartService =
-		typeof raw?.autoStartService === 'boolean'
-			? raw.autoStartService
-			: DEFAULT_CONFIG.autoStartService;
-	const serviceUnit = sanitizeServiceUnit(raw?.serviceUnit);
-	const rawIdle = Number(raw?.idleStopMinutes);
-	const idleStopMinutes =
-		raw?.idleStopMinutes !== undefined && Number.isFinite(rawIdle) && rawIdle >= 0
-			? Math.min(1440, Math.round(rawIdle))
-			: DEFAULT_CONFIG.idleStopMinutes;
-	return { enabled, endpoint, apiFormat, model, timeoutMs, autoStartService, serviceUnit, idleStopMinutes };
+	return resolveConfig({
+		enabled: typeof raw?.enabled === 'boolean' ? raw.enabled : DEFAULT_CONFIG.enabled,
+		endpoint: sanitizeEndpoint(raw?.endpoint ?? DEFAULT_CONFIG.endpoint),
+		apiFormat:
+			fmt === 'llamacpp' || fmt === 'openai' || fmt === 'auto' ? fmt : DEFAULT_CONFIG.apiFormat,
+		model:
+			typeof raw?.model === 'string' && raw.model.trim() ? raw.model.trim() : DEFAULT_CONFIG.model,
+		timeoutMs:
+			Number.isFinite(rawTimeout) && rawTimeout >= 500
+				? Math.min(60_000, Math.round(rawTimeout))
+				: DEFAULT_CONFIG.timeoutMs,
+		autoStartService: raw?.autoStartService as boolean | undefined,
+		serviceUnit: raw?.serviceUnit as string | undefined,
+		idleStopMinutes: raw?.idleStopMinutes as number | undefined
+	});
 }
 
 function stripJsonMarkdown(text: string): string {
@@ -690,18 +685,7 @@ export const nlPlannerModule: ModuleBehavior<Record<string, unknown>> = {
 				description: 'Optional local or remote language model for natural-language shell commands',
 				icon: 'neurology',
 				order: 40,
-				keywords: [
-					'nl',
-					'llm',
-					'planner',
-					'ai',
-					'natural language',
-					'command',
-					'llama',
-					'openai',
-					'systemd',
-					'assistant'
-				],
+				keywords: ['llm', 'ai', 'llama', 'openai', 'assistant'],
 				relatedPages: ['workspace/launcher', 'system/modules', 'system/about']
 			}
 		],
@@ -718,7 +702,7 @@ export const nlPlannerModule: ModuleBehavior<Record<string, unknown>> = {
 						label: 'Enable Tier-2 Fallback',
 						description: 'Ask the language model to plan commands the fast-path matcher does not understand',
 						icon: 'auto_awesome',
-						keywords: ['nl', 'llm', 'planner', 'ai', 'fallback', 'natural language', 'assistant', 'command']
+						keywords: ['llm', 'ai', 'assistant']
 					}),
 					owned.text('endpoint', DEFAULT_CONFIG.endpoint, {
 						label: 'Planner Endpoint URL',
@@ -727,7 +711,7 @@ export const nlPlannerModule: ModuleBehavior<Record<string, unknown>> = {
 						icon: 'dns',
 						advanced: true,
 						disabled: (values) => values.enabled === false,
-						keywords: ['endpoint', 'url', 'llama', 'server', 'http', 'port', 'host', 'ollama']
+						keywords: ['ollama', 'port', 'host']
 					}),
 					owned.select(
 						'apiFormat',
@@ -741,8 +725,7 @@ export const nlPlannerModule: ModuleBehavior<Record<string, unknown>> = {
 							label: 'Protocol Format',
 							description: 'llama.cpp uses grammar-constrained (GBNF) decoding with a KV prompt cache',
 							icon: 'code',
-							disabled: (values) => values.enabled === false,
-							keywords: ['gbnf', 'llamacpp', 'openai', 'protocol', 'grammar', 'api']
+							disabled: (values) => values.enabled === false
 						}
 					),
 					owned.text('model', DEFAULT_CONFIG.model, {
@@ -752,7 +735,7 @@ export const nlPlannerModule: ModuleBehavior<Record<string, unknown>> = {
 						icon: 'memory',
 						advanced: true,
 						disabled: (values) => values.enabled === false || values.apiFormat === 'llamacpp',
-						keywords: ['model', 'qwen', 'llm', 'gpt']
+						keywords: ['qwen', 'llm', 'gpt']
 					}),
 					owned.number('timeoutMs', DEFAULT_CONFIG.timeoutMs, {
 						label: 'Request Timeout',
@@ -763,7 +746,7 @@ export const nlPlannerModule: ModuleBehavior<Record<string, unknown>> = {
 						unit: 'ms',
 						icon: 'timer',
 						disabled: (values) => values.enabled === false,
-						keywords: ['timeout', 'latency', 'ms', 'slow', 'wait']
+						keywords: ['latency', 'slow']
 					})
 				]
 			},
@@ -780,7 +763,7 @@ export const nlPlannerModule: ModuleBehavior<Record<string, unknown>> = {
 						description: 'Start the local systemd LLM service on demand instead of keeping it resident in RAM',
 						icon: 'power_settings_new',
 						disabled: (values) => values.enabled === false,
-						keywords: ['autostart', 'systemd', 'service', 'lazy', 'memory', 'ram', 'on demand']
+						keywords: ['autostart', 'lazy', 'memory']
 					}),
 					owned.text('serviceUnit', DEFAULT_CONFIG.serviceUnit, {
 						label: 'Systemd Service Unit',
@@ -789,7 +772,7 @@ export const nlPlannerModule: ModuleBehavior<Record<string, unknown>> = {
 						icon: 'settings_applications',
 						advanced: true,
 						disabled: (values) => values.enabled === false || values.autoStartService === false,
-						keywords: ['systemd', 'unit', 'sauce-llm', 'service']
+						keywords: ['sauce-llm']
 					}),
 					owned.number('idleStopMinutes', DEFAULT_CONFIG.idleStopMinutes, {
 						label: 'Idle Shutdown Delay',
@@ -800,7 +783,7 @@ export const nlPlannerModule: ModuleBehavior<Record<string, unknown>> = {
 						unit: 'min',
 						icon: 'hourglass_empty',
 						disabled: (values) => values.enabled === false || values.autoStartService === false,
-						keywords: ['idle', 'stop', 'timeout', 'unload', 'memory', 'shutdown']
+						keywords: ['timeout', 'unload', 'memory']
 					})
 				]
 			}
@@ -827,17 +810,15 @@ export const nlPlannerModule: ModuleBehavior<Record<string, unknown>> = {
 			activeCfg = readConfig(ctx.config);
 			planner.syncConfig?.(activeCfg);
 		};
-		const offSettingChanged = ctx.on('host:setting-changed', (ev) => {
-			if (ev?.moduleId === 'nl-planner' || ev?.moduleId === ctx.id) resync();
+		const offEvents = bindEvents(ctx, {
+			'host:setting-changed': (ev) => {
+				if (ev?.moduleId === 'nl-planner' || ev?.moduleId === ctx.id) resync();
+			},
+			'host:config-applied': resync
 		});
-		const offConfigApplied = ctx.on('host:config-applied', resync);
-		const unsubSettings = (): void => {
-			offSettingChanged();
-			offConfigApplied();
-		};
 
 		return () => {
-			unsubSettings();
+			offEvents();
 			planner.dispose();
 			try {
 				stopController.abort();
@@ -858,21 +839,8 @@ export const nlPlannerModule: ModuleBehavior<Record<string, unknown>> = {
 
 	ipc() {
 		return {
-			status() {
-				return {
-					enabled: activeCfg.enabled,
-					endpoint: activeCfg.endpoint,
-					apiFormat: activeCfg.apiFormat,
-					model: activeCfg.model,
-					timeoutMs: activeCfg.timeoutMs,
-					autoStartService: activeCfg.autoStartService,
-					serviceUnit: activeCfg.serviceUnit,
-					idleStopMinutes: activeCfg.idleStopMinutes
-				};
-			},
-			async ping() {
-				return await probeHealth(activeCfg);
-			}
+			status: () => ({ ...activeCfg }),
+			ping: () => probeHealth(activeCfg)
 		};
 	}
 };

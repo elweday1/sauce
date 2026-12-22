@@ -48,20 +48,7 @@ export const lockModule: ModuleBehavior = {
 				description: 'Lock screen appearance, password (PAM) and fingerprint unlock, and the boot login screen (greeter)',
 				icon: 'shield_lock',
 				order: 10,
-				keywords: [
-					'lock',
-					'lock screen',
-					'lockscreen',
-					'screen lock',
-					'password',
-					'pam',
-					'fingerprint',
-					'fprintd',
-					'greeter',
-					'greetd',
-					'login',
-					'security'
-				],
+				keywords: ['lockscreen', 'fprintd', 'greetd'],
 				relatedPages: ['hardware/power', 'security-privacy/accounts', 'security-privacy/privacy', 'look-and-feel/wallpaper']
 			}
 		],
@@ -79,13 +66,13 @@ export const lockModule: ModuleBehavior = {
 						icon: 'key',
 						placeholder: 'sauce',
 						advanced: true,
-						keywords: ['pam', 'auth', 'password', 'service', 'security', 'lock', 'login', 'authentication', 'unlock', '/etc/pam.d']
+						keywords: ['auth', 'authentication']
 					}),
 					owned.toggle('fingerprint', true, {
 						label: 'Fingerprint Unlock (fprintd)',
 						description: 'Allow unlocking by fingerprint in parallel with the password prompt (requires enrolled fingers in fprintd)',
 						icon: 'fingerprint',
-						keywords: ['lock', 'fingerprint', 'biometric', 'fprintd', 'auth', 'finger', 'unlock', 'touch id']
+						keywords: ['biometric', 'touch id']
 					})
 				]
 			},
@@ -99,32 +86,31 @@ export const lockModule: ModuleBehavior = {
 					owned.toggle('showClock', true, {
 						label: 'Show Clock',
 						description: 'Display the large time and date header on the lock screen',
-						icon: 'schedule',
-						keywords: ['lock', 'clock', 'time', 'date', 'lock screen', 'privacy']
+						icon: 'schedule'
 					}),
 					owned.toggle('showAvatar', true, {
 						label: 'Show User Avatar',
 						description: 'Display your profile photo above the authentication prompt',
 						icon: 'account_circle',
-						keywords: ['lock', 'avatar', 'profile', 'user', 'photo', 'picture', 'lock screen']
+						keywords: ['picture']
 					}),
 					owned.toggle('showMedia', true, {
 						label: 'Show Media Controls',
 						description: 'Display active MPRIS playback controls on the lock screen',
 						icon: 'music_note',
-						keywords: ['lock', 'media', 'music', 'mpris', 'playback', 'player', 'now playing', 'lock screen']
+						keywords: ['music', 'now playing']
 					}),
 					owned.toggle('showSsid', false, {
 						label: 'Show Wi-Fi Network Name',
 						description: 'Display the connected Wi-Fi network name on the lock screen (off by default for privacy)',
 						icon: 'wifi',
-						keywords: ['lock', 'wifi', 'ssid', 'network', 'privacy', 'network name', 'lock screen']
+						keywords: ['ssid']
 					}),
 					owned.toggle('showPowerActions', true, {
 						label: 'Show Power Actions',
 						description: 'Allow suspend, reboot, and power off actions from the lock screen',
 						icon: 'power_settings_new',
-						keywords: ['lock', 'power', 'suspend', 'reboot', 'shutdown', 'restart', 'power off', 'lock screen']
+						keywords: ['shutdown', 'restart']
 					}),
 					owned.slider('lockDpmsTimeout', 30, {
 						label: 'Turn Off Display While Locked',
@@ -134,7 +120,7 @@ export const lockModule: ModuleBehavior = {
 						max: 300,
 						step: 5,
 						unit: 's',
-						keywords: ['lock', 'dpms', 'display off', 'screen off', 'timeout', 'idle', 'power']
+						keywords: ['dpms', 'timeout', 'idle']
 					})
 				]
 			}

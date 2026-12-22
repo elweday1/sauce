@@ -1,40 +1,27 @@
 import type { NetworkContract, VpnKind } from './deps.types.ts';
-import type { ModuleBehavior, ModuleContext } from '#host';
+import { createModuleSlot, type ModuleBehavior } from '#host';
 
 export interface VpnModuleConfig {
 	preferredId?: string;
 }
 
-let activeCtx: ModuleContext<VpnModuleConfig> | null = null;
+const slot = createModuleSlot<VpnModuleConfig>();
+export const getVpnContext = slot.get;
 
-/** Returns the active module context while the VPN module is started. */
-export function getVpnContext(): ModuleContext<VpnModuleConfig> | null {
-	return activeCtx;
-}
+const VPN_KIND_LABELS: Record<string, string> = {
+	wireguard: 'WireGuard',
+	tailscale: 'Tailscale',
+	openvpn: 'OpenVPN',
+	ipsec: 'IPsec'
+};
 
 /** Formats a VPN protocol kind into a crisp human-readable label. */
 export function formatVpnKind(kind: VpnKind): string {
-	switch (kind) {
-		case 'wireguard':
-			return 'WireGuard';
-		case 'tailscale':
-			return 'Tailscale';
-		case 'openvpn':
-			return 'OpenVPN';
-		case 'ipsec':
-			return 'IPsec';
-		default:
-			return 'VPN';
-	}
+	return VPN_KIND_LABELS[kind] ?? 'VPN';
 }
 
 export const vpnModule: ModuleBehavior<VpnModuleConfig> = {
-	start(ctx) {
-		activeCtx = ctx;
-		return () => {
-			if (activeCtx === ctx) activeCtx = null;
-		};
-	},
+	start: slot.bind,
 	surfaces: {
 		tile: () => import('./VpnTile.svelte').then((m) => m.default),
 		panel: () => import('./VpnPanel.svelte').then((m) => m.default)

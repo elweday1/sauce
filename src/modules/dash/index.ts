@@ -133,44 +133,39 @@ export const dashModule: ModuleBehavior<Record<string, unknown>> = {
 	},
 
 	ipc(ctx) {
+		const timerSnapshot = () => ({
+			running: dashTools.timerRunning,
+			remainingSec: Math.ceil(dashTools.timerRemainingSec),
+			totalSec: dashTools.timerTotalSec,
+			label: dashTools.timerLabel
+		});
+		const stopwatchSnapshot = () => ({
+			running: dashTools.swRunning,
+			elapsedMs: dashTools.swElapsedMs,
+			laps: dashTools.swLaps.length
+		});
+		const emitPanel = (topic: 'panel:toggle' | 'panel:open', tab?: string) => {
+			const resolved = resolveDashTab(tab);
+			if (resolved) dashTools.activeTab = resolved;
+			ctx?.emit(topic, { id: 'dash', subpage: resolved });
+			return { ok: true, tab: dashTools.activeTab };
+		};
 		return {
-			toggle: (tab?: string) => {
-				const resolved = resolveDashTab(tab);
-				if (resolved) dashTools.activeTab = resolved;
-				ctx?.emit('panel:toggle', { id: 'dash', subpage: resolved });
-				return { ok: true, tab: dashTools.activeTab };
-			},
-			open: (tab?: string) => {
-				const resolved = resolveDashTab(tab);
-				if (resolved) dashTools.activeTab = resolved;
-				ctx?.emit('panel:open', { id: 'dash', subpage: resolved });
-				return { ok: true, tab: dashTools.activeTab };
-			},
+			toggle: (tab?: string) => emitPanel('panel:toggle', tab),
+			open: (tab?: string) => emitPanel('panel:open', tab),
 			close: () => {
 				ctx?.emit('panel:close', { id: 'dash' });
 				return { ok: true };
 			},
 			timer: (arg?: string, label?: string) => {
-				if (!arg) {
-					return {
-						running: dashTools.timerRunning,
-						remainingSec: Math.ceil(dashTools.timerRemainingSec),
-						totalSec: dashTools.timerTotalSec,
-						label: dashTools.timerLabel
-					};
-				}
+				if (!arg) return timerSnapshot();
 				const lower = arg.trim().toLowerCase();
-				if (lower === 'pause') {
-					dashTools.pauseTimer();
-				} else if (lower === 'resume' || lower === 'start') {
-					dashTools.resumeTimer();
-				} else if (lower === 'toggle') {
-					dashTools.toggleTimer();
-				} else if (lower === 'reset' || lower === 'stop') {
-					dashTools.resetTimer();
-				} else if (lower === 'pomodoro' || lower === 'pomo') {
-					dashTools.startPomodoro('focus');
-				} else {
+				if (lower === 'pause') dashTools.pauseTimer();
+				else if (lower === 'resume' || lower === 'start') dashTools.resumeTimer();
+				else if (lower === 'toggle') dashTools.toggleTimer();
+				else if (lower === 'reset' || lower === 'stop') dashTools.resetTimer();
+				else if (lower === 'pomodoro' || lower === 'pomo') dashTools.startPomodoro('focus');
+				else {
 					const sec = parseDurationSeconds(arg);
 					if (sec === null) {
 						return {
@@ -180,13 +175,7 @@ export const dashModule: ModuleBehavior<Record<string, unknown>> = {
 					}
 					dashTools.startTimerSec(sec, label?.trim() || 'Timer');
 				}
-				return {
-					ok: true,
-					running: dashTools.timerRunning,
-					remainingSec: Math.ceil(dashTools.timerRemainingSec),
-					totalSec: dashTools.timerTotalSec,
-					label: dashTools.timerLabel
-				};
+				return { ok: true, ...timerSnapshot() };
 			},
 			stopwatch: (cmd?: string) => {
 				const lower = (cmd ?? '').trim().toLowerCase();
@@ -196,17 +185,9 @@ export const dashModule: ModuleBehavior<Record<string, unknown>> = {
 				else if (lower === 'reset') dashTools.resetStopwatch();
 				else if (lower === 'lap') dashTools.lapStopwatch();
 				else {
-					return {
-						ok: false,
-						error: 'Usage: dash stopwatch <start|pause|toggle|reset|lap>'
-					};
+					return { ok: false, error: 'Usage: dash stopwatch <start|pause|toggle|reset|lap>' };
 				}
-				return {
-					ok: true,
-					running: dashTools.swRunning,
-					elapsedMs: dashTools.swElapsedMs,
-					laps: dashTools.swLaps.length
-				};
+				return { ok: true, ...stopwatchSnapshot() };
 			},
 			status: () => ({
 				open: dashTools.panelOpen,
@@ -214,17 +195,10 @@ export const dashModule: ModuleBehavior<Record<string, unknown>> = {
 				widgets: dashGrid.items.map((w) => ({ id: w.id, span: w.span, rowSpan: w.rowSpan })),
 				timer: {
 					kind: dashTools.timerKind,
-					running: dashTools.timerRunning,
-					remainingSec: Math.ceil(dashTools.timerRemainingSec),
-					totalSec: dashTools.timerTotalSec,
-					label: dashTools.timerLabel,
+					...timerSnapshot(),
 					pomodoroCycles: dashTools.pomodoroCycles
 				},
-				stopwatch: {
-					running: dashTools.swRunning,
-					elapsedMs: dashTools.swElapsedMs,
-					laps: dashTools.swLaps.length
-				},
+				stopwatch: stopwatchSnapshot(),
 				wellbeing: {
 					activeMinutesToday: dashTools.activeMinutesToday,
 					dailyLimitEnabled: dashTools.dailyLimitEnabled,

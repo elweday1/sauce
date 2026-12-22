@@ -8,7 +8,13 @@
  */
 
 import type { BluetoothContract, BluetoothDeviceInfo } from './types.ts';
-import { defineSettings, owned, type ModuleBehavior, type ModuleContext } from '#host';
+import {
+	createModuleSlot,
+	defineSettings,
+	owned,
+	type ModuleBehavior,
+	type ModuleContext
+} from '#host';
 import { classifyDevice, type DeviceClassification } from '#ui';
 import { BluezBluetoothProvider } from './bluez-provider.svelte.ts';
 
@@ -17,11 +23,8 @@ export interface BluetoothConfig {
 	showLabel?: boolean;
 }
 
-let activeCtx: ModuleContext<BluetoothConfig> | null = null;
-
-export function getBluetoothContext(): ModuleContext<BluetoothConfig> | null {
-	return activeCtx;
-}
+const slot = createModuleSlot<BluetoothConfig>();
+export const getBluetoothContext = slot.get;
 
 export function classifyBluetoothDevice(dev: BluetoothDeviceInfo): DeviceClassification {
 	return classifyDevice({
@@ -51,18 +54,7 @@ export const bluetoothModule: ModuleBehavior<BluetoothConfig> = {
 				description: 'Pair and connect devices, manage adapters, discoverability, trusted and blocked devices, and the bar indicator',
 				icon: 'bluetooth',
 				order: 20,
-				keywords: [
-					'bluetooth',
-					'bt',
-					'pair',
-					'pairing',
-					'headphones',
-					'audio',
-					'adapter',
-					'discoverable',
-					'bluez',
-					'wireless'
-				],
+				keywords: ['bt', 'headphones', 'audio', 'bluez', 'wireless'],
 				relatedPages: ['hardware/sound', 'connectivity/wifi', 'connectivity/network']
 			}
 		],
@@ -78,7 +70,7 @@ export const bluetoothModule: ModuleBehavior<BluetoothConfig> = {
 						label: 'Show Device Name in Bar',
 						description: 'Display the connected device name or status next to the Bluetooth icon in the bar',
 						icon: 'badge',
-						keywords: ['bluetooth', 'label', 'device name', 'bar', 'pill', 'indicator', 'headphones']
+						keywords: ['pill', 'headphones']
 					})
 				]
 			}
@@ -95,25 +87,25 @@ export const bluetoothModule: ModuleBehavior<BluetoothConfig> = {
 						id: 'pair-device',
 						title: 'Pair Device',
 						description: 'Scan for nearby Bluetooth devices and complete PIN or passkey pairing',
-						keywords: ['bluetooth', 'pair', 'scan', 'discover', 'connect', 'headphones']
+						keywords: ['discover', 'connect', 'headphones']
 					},
 					{
 						id: 'adapter-discoverable',
 						title: 'Adapter Discoverable',
 						description: 'Make this device visible to nearby Bluetooth devices',
-						keywords: ['bluetooth', 'discoverable', 'visible', 'adapter', 'broadcast']
+						keywords: ['broadcast']
 					},
 					{
 						id: 'trusted-blocked-devices',
 						title: 'Trusted & Blocked Devices',
 						description: 'Manage auto-reconnect trust status and blocked Bluetooth devices',
-						keywords: ['bluetooth', 'trust', 'block', 'unpair', 'remove']
+						keywords: ['unpair', 'remove']
 					},
 					{
 						id: 'multi-adapter',
 						title: 'Multi-Adapter',
 						description: 'Switch between multiple Bluetooth controllers and radio adapters',
-						keywords: ['bluetooth', 'adapter', 'controller', 'hci', 'multi']
+						keywords: ['hci']
 					}
 				],
 				load: () => import('./BluetoothPanel.svelte').then((m) => m.default)
@@ -121,13 +113,10 @@ export const bluetoothModule: ModuleBehavior<BluetoothConfig> = {
 		]
 	}),
 	async start(ctx) {
-		activeCtx = ctx;
+		slot.bind(ctx);
 		const provider = new BluezBluetoothProvider(ctx as unknown as ModuleContext);
 		ctx.provide<BluetoothContract>('bluetooth', provider);
-		ctx.scope.add(() => {
-			provider.stop();
-			if (activeCtx === ctx) activeCtx = null;
-		});
+		ctx.scope.add(() => provider.stop());
 		await provider.start();
 	}
 };

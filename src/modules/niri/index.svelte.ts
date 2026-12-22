@@ -223,17 +223,14 @@ class NiriCompositorProvider implements CompositorContract {
 
 		this.colorPicker = {
 			async pickColor(): Promise<string | null> {
+				const extractRgb = (v: any) => v?.PickedColor?.rgb ?? v?.rgb;
 				try {
 					const raw = await execAsync(['niri', 'msg', '-j', 'pick-color']);
-					if (!raw) return null;
-					const parsed = JSON.parse(raw);
-					const rgb = parsed?.rgb ?? parsed?.PickedColor?.rgb;
-					if (Array.isArray(rgb)) return rgbFloatsToHex(rgb);
-					return null;
+					const rgb = raw ? extractRgb(JSON.parse(raw)) : null;
+					return Array.isArray(rgb) ? rgbFloatsToHex(rgb) : null;
 				} catch {
 					try {
-						const res = await self.#sendNiriRequestAsync('PickColor');
-						const rgb = res?.PickedColor?.rgb ?? res?.rgb;
+						const rgb = extractRgb(await self.#sendNiriRequestAsync('PickColor'));
 						return Array.isArray(rgb) ? rgbFloatsToHex(rgb) : null;
 					} catch {
 						return null;
@@ -244,20 +241,16 @@ class NiriCompositorProvider implements CompositorContract {
 
 		this.windowCapture = {
 			async pickWindow(): Promise<string | null> {
+				const extractId = (v: any) => {
+					const id = (v?.PickedWindow?.window ?? v?.PickedWindow ?? v)?.id;
+					return id !== undefined && id !== null ? String(id) : null;
+				};
 				try {
 					const raw = await execAsync(['niri', 'msg', '--json', 'pick-window']);
-					if (!raw) return null;
-					const parsed = JSON.parse(raw);
-					const win = parsed?.PickedWindow?.window ?? parsed?.PickedWindow ?? parsed;
-					const id = win?.id;
-					if (id !== undefined && id !== null) return String(id);
-					return null;
+					return raw ? extractId(JSON.parse(raw)) : null;
 				} catch {
 					try {
-						const res = await self.#sendNiriRequestAsync('PickWindow');
-						const win = res?.PickedWindow?.window ?? res?.PickedWindow ?? res;
-						const id = win?.id;
-						return id !== undefined && id !== null ? String(id) : null;
+						return extractId(await self.#sendNiriRequestAsync('PickWindow'));
 					} catch {
 						return null;
 					}

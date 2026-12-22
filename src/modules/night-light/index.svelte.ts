@@ -18,7 +18,12 @@
 
 import type { LocationContract, SessionContract } from './deps.types.ts';
 import type { NightLightContract, NightLightScheduleMode, NightLightScheduleOptions } from './types.ts';
-import type { IpcActionMetaMap, ModuleBehavior, ModuleContext } from '#host';
+import {
+	createModuleSlot,
+	type IpcActionMetaMap,
+	type ModuleBehavior,
+	type ModuleContext
+} from '#host';
 import { findNativeBinary, spawnNdjsonDaemon, type NdjsonDaemonHandle } from '#host/native';
 
 interface NightLightProviderConfig {
@@ -674,12 +679,10 @@ function probeGammaAvailable(): boolean {
 	return findNativeBinary('gamma') !== null;
 }
 
-let activeCtx: ModuleContext | null = null;
+const slot = createModuleSlot();
 let activeProvider = $state.raw<GammaNightLightProvider | null>(null);
 
-export function getNightLightContext(): ModuleContext | null {
-	return activeCtx;
-}
+export const getNightLightContext = slot.get;
 
 export function getNightLightProvider(): GammaNightLightProvider | null {
 	return activeProvider;
@@ -691,7 +694,7 @@ export const nightLightModule: ModuleBehavior = {
 		tile: () => import('./NightLightTile.svelte').then((m) => m.default)
 	},
 	async start(ctx: ModuleContext) {
-		activeCtx = ctx;
+		const unbind = slot.bind(ctx);
 		const instance = new GammaNightLightProvider(ctx);
 		activeProvider = instance;
 		await instance.start();
@@ -699,29 +702,20 @@ export const nightLightModule: ModuleBehavior = {
 		return () => {
 			instance.stop();
 			if (activeProvider === instance) activeProvider = null;
-			if (activeCtx === ctx) activeCtx = null;
+			unbind();
 		};
 	},
 	ipc(ctx) {
+		const setEnabled = async (next: boolean | ((cur: boolean) => boolean)) => {
+			const nl = activeProvider;
+			if (!nl) return { enabled: false, kelvin: 0 };
+			await nl.setEnabled(typeof next === 'function' ? next(nl.enabled) : next);
+			return { enabled: nl.enabled, kelvin: nl.kelvin };
+		};
 		const handlers = {
-			async toggle() {
-				const nl = activeProvider;
-				if (!nl) return { enabled: false, kelvin: 0 };
-				await nl.setEnabled(!nl.enabled);
-				return { enabled: nl.enabled, kelvin: nl.kelvin };
-			},
-			async on() {
-				const nl = activeProvider;
-				if (!nl) return { enabled: false, kelvin: 0 };
-				await nl.setEnabled(true);
-				return { enabled: nl.enabled, kelvin: nl.kelvin };
-			},
-			async off() {
-				const nl = activeProvider;
-				if (!nl) return { enabled: false, kelvin: 0 };
-				await nl.setEnabled(false);
-				return { enabled: nl.enabled, kelvin: nl.kelvin };
-			},
+			toggle: () => setEnabled((cur) => !cur),
+			on: () => setEnabled(true),
+			off: () => setEnabled(false),
 			async setKelvin(val: string) {
 				const nl = activeProvider;
 				const k = Number.parseInt(String(val ?? ''), 10);

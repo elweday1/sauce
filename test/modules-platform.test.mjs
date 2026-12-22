@@ -48,7 +48,9 @@ async function loadBundle(contents, options = {}) {
 						namespace: 'stub-host'
 					}));
 					build.onLoad({ filter: /.*/, namespace: 'stub-host' }, () => ({
+						resolveDir: root,
 						contents: `
+							export * from './src/host/helpers.ts';
 							export const HOST_API_VERSION = 1;
 							export function hasBinary(name) { return Boolean(globalThis.__SAUCE_TEST_BINARIES__?.[name] ?? false); }
 						`,

@@ -1,6 +1,15 @@
 import { exec, which } from '#sys/process';
 import { parseCommandArgv, spawnInAppScope } from './app-scope.ts';
-import { defineSettings, owned, type ModuleBehavior, type ModuleContext } from '#host';
+import {
+	bindEvents,
+	createModuleSlot,
+	createStateChannel,
+	defineSettings,
+	owned,
+	parseJsonIpcArg,
+	type ModuleBehavior,
+	type ModuleContext
+} from '#host';
 import { createLauncherController, type LauncherController } from './controller.svelte.ts';
 import type { BrowserContract } from './deps.types.ts';
 import type { LauncherContract, SearchCategory } from './types.ts';
@@ -74,30 +83,19 @@ export const LAUNCHER_TABS: ReadonlyArray<{
 	{ id: 'emoji', label: 'Emoji', icon: 'mood', shortcut: 'Ctrl+5', category: 'emoji' }
 ]);
 
-let activeCtx: ModuleContext<LauncherModuleConfig> | null = null;
+const slot = createModuleSlot<LauncherModuleConfig>();
+export const getLauncherContext = slot.get;
+
 let activeLauncher: LauncherContract | null = null;
 let activeController: LauncherController | null = null;
-let state: LauncherOverlayState = {
-	open: false,
-	tab: 'all',
-	openSeq: 0,
-	initialQuery: '',
-	selectAll: false,
-	positionOverride: null
-};
-const listeners = new Set<(next: LauncherOverlayState) => void>();
 
-function notify(): void {
-	const snap = { ...state };
-	for (const cb of [...listeners]) {
-		try {
-			cb(snap);
-		} catch {
-			// isolate listener errors
-		}
-	}
-	activeCtx?.emit('launcher:state', snap);
-}
+const channel = createStateChannel<LauncherOverlayState>(
+	{ open: false, tab: 'all', openSeq: 0, initialQuery: '', selectAll: false, positionOverride: null },
+	(snap) => slot.get()?.emit('launcher:state', snap)
+);
+
+export const getLauncherState = channel.get;
+export const subscribeLauncherState = channel.subscribe;
 
 /** Normalizes a CLI/IPC category name into a canonical {@link LauncherTabId}. */
 export function normalizeLauncherTab(raw?: string): LauncherTabId {
@@ -111,40 +109,19 @@ export function normalizeLauncherTab(raw?: string): LauncherTabId {
 	return 'all';
 }
 
-/** Returns the active module context while launcher is started. */
-export function getLauncherContext(): ModuleContext<LauncherModuleConfig> | null {
-	return activeCtx;
-}
-
-/** Returns the active launcher backend service while launcher is started. */
 export function getLauncherService(): LauncherContract | null {
 	return activeLauncher;
 }
 
-/** Returns the active universal launcher controller (navigation stack + extension runtime). */
 export function getLauncherController(): LauncherController | null {
 	return activeController;
 }
 
-/** Returns the current launcher overlay state snapshot. */
-export function getLauncherState(): LauncherOverlayState {
-	return { ...state };
-}
-
-/** Subscribes to launcher open/tab transitions. */
-export function subscribeLauncherState(cb: (next: LauncherOverlayState) => void): () => void {
-	listeners.add(cb);
-	return () => {
-		listeners.delete(cb);
-	};
-}
-
 function getExternalLauncherCommand(config?: LauncherModuleConfig): string | string[] | null {
-	const raw = config as Record<string, unknown> | undefined;
-	const cmd = config?.externalCommand ?? raw?.['external-command'] ?? config?.command;
+	const cmd = config?.externalCommand ?? config?.command;
 	if (!cmd) return null;
 	if (typeof cmd === 'string' && cmd.trim()) return cmd.trim();
-	if (Array.isArray(cmd) && cmd.length > 0) return cmd as string[];
+	if (Array.isArray(cmd) && cmd.length > 0) return cmd;
 	return null;
 }
 
@@ -157,42 +134,38 @@ function launchExternalLauncher(cmd: string | string[]): void {
 	void exec(resolved).catch(() => {});
 }
 
-/** Opens the built-in launcher overlay OR delegates to configured external launcher. */
 export async function openLauncher(
 	category?: string,
 	opts?: { initialQuery?: string; selectAll?: boolean; position?: LauncherPosition | null }
 ): Promise<{ open: boolean; external: boolean; tab: LauncherTabId }> {
-	const extCmd = getExternalLauncherCommand(activeCtx?.config);
+	const extCmd = getExternalLauncherCommand(slot.get()?.config);
 	const tab = normalizeLauncherTab(category);
 	if (extCmd) {
 		launchExternalLauncher(extCmd);
 		return { open: true, external: true, tab };
 	}
-	const initialQuery = typeof opts?.initialQuery === 'string' ? opts.initialQuery : '';
-	const selectAll = Boolean(opts?.selectAll);
-	state = {
+	const cur = channel.get();
+	channel.set({
 		open: true,
 		tab,
-		openSeq: state.openSeq + 1,
-		initialQuery,
-		selectAll,
+		openSeq: cur.openSeq + 1,
+		initialQuery: typeof opts?.initialQuery === 'string' ? opts.initialQuery : '',
+		selectAll: Boolean(opts?.selectAll),
 		positionOverride: opts?.position ?? null
-	};
-	notify();
+	});
 	return { open: true, external: false, tab };
 }
 
-/** Closes the launcher overlay. */
 export function closeLauncher(): { open: boolean } {
 	activeController?.popToRoot();
-	const wasOpen = state.open;
-	state = { ...state, open: false, initialQuery: '', selectAll: false };
-	if (wasOpen) notify();
+	if (channel.get().open) {
+		channel.set({ open: false, initialQuery: '', selectAll: false });
+	}
 	return { open: false };
 }
 
 async function openBrowserOmnibox(): Promise<{ open: boolean; external: boolean; tab: LauncherTabId }> {
-	const browser = activeCtx?.useOptional<BrowserContract>('browser');
+	const browser = slot.use<BrowserContract>('browser');
 	return openLauncher('all', {
 		initialQuery: browser?.focusedTab?.url ?? '',
 		selectAll: true
@@ -202,36 +175,31 @@ async function openBrowserOmnibox(): Promise<{ open: boolean; external: boolean;
 async function reopenBrowserTab(
 	sessionId?: string
 ): Promise<{ restored: boolean; sessionId: string | null }> {
-	const browser = activeCtx?.useOptional<BrowserContract>('browser');
+	const browser = slot.use<BrowserContract>('browser');
 	const cleanId = typeof sessionId === 'string' && sessionId.trim() ? sessionId.trim() : undefined;
-	if (!browser?.connected) {
-		return { restored: false, sessionId: cleanId ?? null };
-	}
+	if (!browser?.connected) return { restored: false, sessionId: cleanId ?? null };
 	await browser.restoreSession(cleanId);
 	return { restored: true, sessionId: cleanId ?? null };
 }
 
-/** Sets the active launcher category tab while open. */
 export function setLauncherTab(tab: LauncherTabId): void {
-	if (state.tab === tab) return;
-	state = { ...state, tab };
-	notify();
+	if (channel.get().tab !== tab) channel.set({ tab });
 }
 
-/** Toggles the launcher overlay (or switches category if already open on a different tab). */
 export async function toggleLauncher(
 	category?: string,
 	opts?: { position?: LauncherPosition | null }
 ): Promise<{ open: boolean; external: boolean; tab: LauncherTabId }> {
-	const extCmd = getExternalLauncherCommand(activeCtx?.config);
-	const targetTab = category !== undefined ? normalizeLauncherTab(category) : state.tab;
+	const extCmd = getExternalLauncherCommand(slot.get()?.config);
+	const cur = channel.get();
+	const targetTab = category !== undefined ? normalizeLauncherTab(category) : cur.tab;
 	if (extCmd) {
 		launchExternalLauncher(extCmd);
 		return { open: true, external: true, tab: targetTab };
 	}
-	if (state.open && (category === undefined || state.tab === targetTab)) {
+	if (cur.open && (category === undefined || cur.tab === targetTab)) {
 		closeLauncher();
-		return { open: false, external: false, tab: state.tab };
+		return { open: false, external: false, tab: channel.get().tab };
 	}
 	return openLauncher(category ?? 'all', opts);
 }
@@ -296,7 +264,7 @@ async function syncLauncherLayerRules(ctx: ModuleContext<LauncherModuleConfig>):
 
 export const launcherModule: ModuleBehavior<LauncherModuleConfig> = {
 	async start(ctx) {
-		activeCtx = ctx;
+		const unbind = slot.bind(ctx);
 		void syncLauncherLayerRules(ctx);
 		const override = ctx.useOptional<LauncherContract>('launcher');
 		const owned = override ? null : createUnifiedLauncher(ctx);
@@ -305,106 +273,71 @@ export const launcherModule: ModuleBehavior<LauncherModuleConfig> = {
 				await owned.start();
 			} catch (err) {
 				owned.stop();
-				activeCtx = null;
+				unbind();
 				throw err;
 			}
 		}
 		const resolved = override ?? owned;
 		activeLauncher = resolved;
-		if (resolved && !override) {
-			ctx.provide<LauncherContract>('launcher', resolved);
-		}
-
+		if (resolved && !override) ctx.provide<LauncherContract>('launcher', resolved);
 		if (resolved) {
 			activeController = createLauncherController({
 				ctx,
 				launcher: resolved,
-				onCloseLauncher: () => {
-					closeLauncher();
-				}
+				onCloseLauncher: () => closeLauncher()
 			});
 		}
 
-		const offOpen = ctx.on('launcher:open', (payload: unknown) => {
-			if (typeof payload === 'string') {
-				void openLauncher(payload);
-				return;
-			}
-			if (payload && typeof payload === 'object') {
-				const p = payload as {
-					category?: unknown;
-					initialQuery?: unknown;
-					selectAll?: unknown;
-					position?: unknown;
-				};
-				const category = p.category !== undefined ? String(p.category ?? '') : undefined;
-				const initialQuery = typeof p.initialQuery === 'string' ? p.initialQuery : undefined;
-				const selectAll = typeof p.selectAll === 'boolean' ? p.selectAll : undefined;
-				const position = normalizePosition(p.position);
-				void openLauncher(
-					category,
-					initialQuery !== undefined || selectAll !== undefined || position !== null
-						? { initialQuery, selectAll, position }
-						: undefined
-				);
-				return;
-			}
-			void openLauncher(undefined);
-		});
-		const offOmnibox = ctx.on('launcher:omnibox', () => {
-			void openBrowserOmnibox();
-		});
-		const offClose = ctx.on('launcher:close', () => {
-			closeLauncher();
-		});
-		const offCloseAll = ctx.on('surface:close-all', () => {
-			closeLauncher();
-		});
-		const offToggle = ctx.on('launcher:toggle', (payload: unknown) => {
-			const category =
-				typeof payload === 'string'
-					? payload
-					: payload && typeof payload === 'object' && 'category' in payload
-						? String((payload as { category?: unknown }).category ?? '')
-						: undefined;
-			const position =
-				payload && typeof payload === 'object'
-					? normalizePosition((payload as { position?: unknown }).position)
-					: null;
-			void toggleLauncher(category, position !== null ? { position } : undefined);
-		});
-		const offGestureScrub = ctx.on<{
-			target?: string;
-			phase?: string;
-			progress?: number;
-		}>('compositor:gesture-scrub', (ev) => {
-			if (ev?.phase === 'End' && ev?.target === 'launcher' && Number(ev.progress ?? 0) >= 0.42) {
-				void toggleLauncher(undefined);
+		const offEvents = bindEvents(ctx, {
+			'launcher:open': (payload: unknown) => {
+				if (typeof payload === 'string') {
+					void openLauncher(payload);
+					return;
+				}
+				if (payload && typeof payload === 'object') {
+					const p = payload as { category?: unknown; initialQuery?: unknown; selectAll?: unknown; position?: unknown };
+					const category = p.category !== undefined ? String(p.category ?? '') : undefined;
+					const initialQuery = typeof p.initialQuery === 'string' ? p.initialQuery : undefined;
+					const selectAll = typeof p.selectAll === 'boolean' ? p.selectAll : undefined;
+					const position = normalizePosition(p.position);
+					void openLauncher(
+						category,
+						initialQuery !== undefined || selectAll !== undefined || position !== null
+							? { initialQuery, selectAll, position }
+							: undefined
+					);
+					return;
+				}
+				void openLauncher(undefined);
+			},
+			'launcher:omnibox': () => void openBrowserOmnibox(),
+			'launcher:close': () => closeLauncher(),
+			'surface:close-all': () => closeLauncher(),
+			'launcher:toggle': (payload: unknown) => {
+				const category =
+					typeof payload === 'string'
+						? payload
+						: payload && typeof payload === 'object' && 'category' in payload
+							? String((payload as { category?: unknown }).category ?? '')
+							: undefined;
+				const position =
+					payload && typeof payload === 'object' ? normalizePosition((payload as { position?: unknown }).position) : null;
+				void toggleLauncher(category, position !== null ? { position } : undefined);
+			},
+			'compositor:gesture-scrub': (ev: { target?: string; phase?: string; progress?: number }) => {
+				if (ev?.phase === 'End' && ev?.target === 'launcher' && Number(ev.progress ?? 0) >= 0.42) {
+					void toggleLauncher(undefined);
+				}
 			}
 		});
 		return () => {
-			offOpen();
-			offOmnibox();
-			offClose();
-			offCloseAll();
-			offToggle();
-			offGestureScrub();
-			state = {
-				open: false,
-				tab: 'all',
-				openSeq: 0,
-				initialQuery: '',
-				selectAll: false,
-				positionOverride: null
-			};
-			listeners.clear();
+			offEvents();
+			channel.reset();
 			activeController?.stop();
 			activeController = null;
-			if (owned) {
-				owned.stop();
-			}
+			owned?.stop();
 			if (activeLauncher === resolved) activeLauncher = null;
-			if (activeCtx === ctx) activeCtx = null;
+			unbind();
 		};
 	},
 	surfaces: {
@@ -423,19 +356,7 @@ export const launcherModule: ModuleBehavior<LauncherModuleConfig> = {
 					'Command palette (Spotlight / Vicinae style): compact mini mode, footer, size, screen position, keyboard navigation, result limit, and search sources',
 				icon: 'search',
 				order: 25,
-				keywords: [
-					'launcher',
-					'search',
-					'spotlight',
-					'raycast',
-					'vicinae',
-					'command palette',
-					'apps',
-					'clipboard',
-					'emoji',
-					'calculator',
-					'files'
-				],
+				keywords: ['raycast', 'apps', 'clipboard', 'emoji', 'calculator', 'files'],
 				relatedPages: ['workspace/dock', 'workspace/shortcuts', 'system/apps', 'system/nl-planner']
 			}
 		],
@@ -451,13 +372,12 @@ export const launcherModule: ModuleBehavior<LauncherModuleConfig> = {
 						label: 'Compact Mini Mode',
 						description: 'Collapse to just the search bar until you start typing (press Ctrl+K or Down to expand)',
 						icon: 'compress',
-						keywords: ['launcher', 'compact', 'mini', 'minimal', 'collapse', 'search bar', 'vicinae', 'spotlight']
+						keywords: ['vicinae', 'spotlight']
 					}),
 					owned.toggle('showFooter', false, {
 						label: 'Show Footer Bar',
 						description: 'Display the bottom status bar with primary action and Ctrl+K actions hint',
-						icon: 'dock_to_bottom',
-						keywords: ['launcher', 'footer', 'status bar', 'actions', 'hint', 'ctrl+k']
+						icon: 'dock_to_bottom'
 					}),
 					owned.select(
 						'position',
@@ -470,8 +390,7 @@ export const launcherModule: ModuleBehavior<LauncherModuleConfig> = {
 						{
 							label: 'Screen Position',
 							description: 'Placement of the launcher: top edge, centered, or bottom-left above the corner deck',
-							icon: 'align_vertical_center',
-							keywords: ['launcher', 'center', 'top', 'bottom', 'start', 'menu', 'position', 'alignment', 'placement', 'screen']
+							icon: 'align_vertical_center'
 						}
 					),
 					owned.select(
@@ -485,8 +404,7 @@ export const launcherModule: ModuleBehavior<LauncherModuleConfig> = {
 						{
 							label: 'Search Input Position',
 							description: 'Place the launcher textbox at the top or bottom of the dialog',
-							icon: 'vertical_align_bottom',
-							keywords: ['launcher', 'search', 'input', 'textbox', 'bottom', 'top', 'start menu']
+							icon: 'vertical_align_bottom'
 						}
 					),
 					owned.slider('width', 770, {
@@ -496,8 +414,7 @@ export const launcherModule: ModuleBehavior<LauncherModuleConfig> = {
 						min: 520,
 						max: 1100,
 						step: 10,
-						unit: 'px',
-						keywords: ['launcher', 'width', 'size', 'wide', 'dialog']
+						unit: 'px'
 					}),
 					owned.slider('height', 480, {
 						label: 'Expanded Height',
@@ -506,8 +423,7 @@ export const launcherModule: ModuleBehavior<LauncherModuleConfig> = {
 						min: 320,
 						max: 760,
 						step: 20,
-						unit: 'px',
-						keywords: ['launcher', 'height', 'size', 'tall', 'dialog']
+						unit: 'px'
 					})
 				]
 			},
@@ -530,14 +446,14 @@ export const launcherModule: ModuleBehavior<LauncherModuleConfig> = {
 							description:
 								'When inside an extension or detail view: Escape either closes the whole launcher or steps back one view',
 							icon: 'keyboard_return',
-							keywords: ['launcher', 'escape', 'esc', 'back', 'close', 'dismiss', 'keyboard']
+							keywords: ['esc']
 						}
 					),
 					owned.toggle('wrapNavigation', true, {
 						label: 'Wrap Navigation',
 						description: 'Pressing Down on the last result jumps back to the first (and Up on the first to the last)',
 						icon: 'loop',
-						keywords: ['launcher', 'wrap', 'navigation', 'loop', 'cycle', 'arrow keys', 'selection']
+						keywords: ['cycle']
 					}),
 					owned.slider('maxResults', 32, {
 						label: 'Max Root Results',
@@ -545,8 +461,7 @@ export const launcherModule: ModuleBehavior<LauncherModuleConfig> = {
 						icon: 'format_list_numbered',
 						min: 8,
 						max: 64,
-						step: 4,
-						keywords: ['launcher', 'results', 'limit', 'count', 'max', 'list length']
+						step: 4
 					}),
 					owned.toggle('gnomeSearch', true, {
 						label: 'GNOME Search Providers',
@@ -554,7 +469,7 @@ export const launcherModule: ModuleBehavior<LauncherModuleConfig> = {
 							'Include results from installed GNOME Shell search providers (Files, Contacts, Calculator, …)',
 						icon: 'manage_search',
 						advanced: true,
-						keywords: ['launcher', 'gnome', 'search provider', 'nautilus', 'contacts', 'sources', 'files']
+						keywords: ['nautilus']
 					}),
 					owned.text('externalCommand', '', {
 						label: 'External Launcher Command',
@@ -563,7 +478,7 @@ export const launcherModule: ModuleBehavior<LauncherModuleConfig> = {
 						icon: 'terminal',
 						placeholder: 'vicinae toggle',
 						advanced: true,
-						keywords: ['launcher', 'external', 'command', 'fuzzel', 'rofi', 'vicinae', 'wofi', 'replace', 'advanced']
+						keywords: ['rofi', 'wofi']
 					})
 				]
 			}
@@ -574,23 +489,8 @@ export const launcherModule: ModuleBehavior<LauncherModuleConfig> = {
 			raw?: unknown
 		): { category?: string; position: LauncherPosition | null; initialQuery?: string; selectAll?: boolean } => {
 			if (!raw) return { position: null };
-			let obj: Record<string, unknown> | null = null;
-			if (typeof raw === 'string') {
-				const trimmed = raw.trim();
-				if (trimmed.startsWith('{')) {
-					try {
-						const parsed = JSON.parse(trimmed);
-						if (parsed && typeof parsed === 'object') obj = parsed as Record<string, unknown>;
-					} catch {
-						return { category: raw, position: null };
-					}
-				} else {
-					return { category: raw, position: null };
-				}
-			} else if (typeof raw === 'object') {
-				obj = raw as Record<string, unknown>;
-			}
-			if (!obj) return { position: null };
+			const obj = parseJsonIpcArg(raw);
+			if (!obj) return { category: typeof raw === 'string' ? raw : undefined, position: null };
 			return {
 				category: obj.category !== undefined ? String(obj.category ?? '') : undefined,
 				position: normalizePosition(obj.position),
@@ -622,7 +522,7 @@ export const launcherModule: ModuleBehavior<LauncherModuleConfig> = {
 			reopenTab: (sessionId?: string) => reopenBrowserTab(sessionId),
 			close: () => closeLauncher(),
 			launchCommand: async (key: string, fallbackText?: string) => {
-				if (state.open && activeController?.activeFrame) {
+				if (channel.get().open && activeController?.activeFrame) {
 					closeLauncher();
 					return true;
 				}

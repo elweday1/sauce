@@ -1,4 +1,6 @@
 import {
+	bindEvents,
+	createModuleSlot,
 	defineSettings,
 	owned,
 	type IpcActionMetaMap,
@@ -105,11 +107,8 @@ const BROWSER_IPC_META: IpcActionMetaMap = {
 	}
 };
 
-let activeCtx: ModuleContext<BrowserModuleConfig> | null = null;
-
-export function getBrowserContext(): ModuleContext<BrowserModuleConfig> | null {
-	return activeCtx;
-}
+const slot = createModuleSlot<BrowserModuleConfig>();
+export const getBrowserContext = slot.get;
 
 function parseBoolArg(raw: string): boolean | null {
 	const v = raw.trim().toLowerCase();
@@ -297,18 +296,7 @@ export const browserModule: ModuleBehavior<BrowserModuleConfig> = {
 					'Single-tab windowing, live download alerts, call quiet mode, and media integration for Chromium-family browsers',
 				icon: 'language',
 				order: 48,
-				keywords: [
-					'browser',
-					'chromium',
-					'notabs',
-					'downloads',
-					'media',
-					'calls',
-					'dnd',
-					'theme-color',
-					'omnibox',
-					'privacy'
-				],
+				keywords: ['notabs', 'dnd', 'theme-color', 'omnibox', 'privacy'],
 				relatedPages: [
 					'workspace/tab-bar',
 					'workspace/media',
@@ -329,15 +317,14 @@ export const browserModule: ModuleBehavior<BrowserModuleConfig> = {
 						label: 'One Tab Per Window (NoTabs)',
 						description:
 							'Automatically pop new browser tabs out into chromeless single-tab windows',
-						icon: 'tab_unselected',
-						keywords: ['browser', 'chromium', 'notabs', 'tabs', 'windows', 'chromeless']
+						icon: 'tab_unselected'
 					}),
 					owned.toggle('tabThemeTint', true, {
 						label: 'Tab Theme-Color Tinting',
 						description:
 							'Allow attached tab bars and window surfaces to tint with the active page theme-color',
 						icon: 'palette',
-						keywords: ['browser', 'theme-color', 'tint', 'accent', 'tab', 'color']
+						keywords: ['accent']
 					})
 				]
 			},
@@ -353,21 +340,21 @@ export const browserModule: ModuleBehavior<BrowserModuleConfig> = {
 						description:
 							'Show live progress OSD meters and draggable completion cards for browser downloads',
 						icon: 'downloading',
-						keywords: ['browser', 'download', 'downloads', 'toast', 'preview', 'alerts']
+						keywords: ['toast', 'preview']
 					}),
 					owned.toggle('autoCallDnd', true, {
 						label: 'Auto Quiet Notifications in Calls',
 						description:
 							'Engage quiet notification mode automatically while a browser meeting or call has mic, camera, or screen active',
 						icon: 'video_call',
-						keywords: ['browser', 'call', 'meet', 'zoom', 'discord', 'dnd', 'quiet', 'notifications']
+						keywords: ['meet', 'zoom', 'discord', 'dnd']
 					}),
 					owned.toggle('autoPauseMusic', false, {
 						label: 'Auto-Pause Music for Video & Calls',
 						description:
 							'Pause active browser music tabs when a video or call tab starts playing and resume within 30 minutes',
 						icon: 'pause_circle',
-						keywords: ['browser', 'music', 'auto-pause', 'video', 'youtube', 'spotify', 'media']
+						keywords: ['youtube', 'spotify']
 					})
 				]
 			}
@@ -377,24 +364,12 @@ export const browserModule: ModuleBehavior<BrowserModuleConfig> = {
 	probe: () => true,
 
 	async start(ctx: ModuleContext<BrowserModuleConfig>) {
-		activeCtx = ctx;
+		const unbind = slot.bind(ctx);
 		const provider = new BrowserBridgeProvider(ctx);
 		await provider.start();
 		ctx.provide<BrowserContract>('browser', provider);
 
-		const handlers = buildBrowserIpcHandlers(ctx);
-		ctx.registerIpc?.(handlers, 'browser', BROWSER_IPC_META);
-
-		const offSetting = ctx.on('host:setting-changed', (ev) => {
-			if (!ev || (ev.moduleId !== 'browser' && ev.moduleId !== ctx.id)) return;
-			if (ev.key === 'noTabsEnabled' || ev.key === 'no-tabs-enabled') {
-				void provider.setNoTabsEnabled(Boolean(ev.value)).catch(() => {});
-			}
-			provider.syncSettings();
-		});
-		const offConfig = ctx.on('host:config-applied', () => {
-			provider.syncSettings();
-		});
+		ctx.registerIpc?.(buildBrowserIpcHandlers(ctx), 'browser', BROWSER_IPC_META);
 
 		const unsubWindowDecorator = registerWindowDecorator(
 			createBrowserWindowDecorator(provider, (appId) => {
@@ -434,31 +409,33 @@ export const browserModule: ModuleBehavior<BrowserModuleConfig> = {
 		};
 
 		bindLauncher();
-		const offHostStarted = ctx.on('host:started', () => bindLauncher(false));
-		const offModEnabled = ctx.on('host:module-enabled', (ev) => {
+		const onLauncherChange = (ev: unknown) => {
 			const modId = (ev as { moduleId?: unknown } | null)?.moduleId;
 			if (!modId || modId === 'launcher') bindLauncher(true);
-		});
-		const offModReloaded = ctx.on('host:module-reloaded', (ev) => {
-			const modId = (ev as { moduleId?: unknown } | null)?.moduleId;
-			if (!modId || modId === 'launcher') bindLauncher(true);
-		});
-		const offModDisabled = ctx.on('host:module-disabled', (ev) => {
-			const modId = (ev as { moduleId?: unknown } | null)?.moduleId;
-			if (modId === 'launcher') unbindLauncher();
+		};
+		const offEvents = bindEvents(ctx, {
+			'host:setting-changed': (ev) => {
+				if (!ev || (ev.moduleId !== 'browser' && ev.moduleId !== ctx.id)) return;
+				if (ev.key === 'noTabsEnabled' || ev.key === 'no-tabs-enabled') {
+					void provider.setNoTabsEnabled(Boolean(ev.value)).catch(() => {});
+				}
+				provider.syncSettings();
+			},
+			'host:config-applied': () => provider.syncSettings(),
+			'host:started': () => bindLauncher(false),
+			'host:module-enabled': onLauncherChange,
+			'host:module-reloaded': onLauncherChange,
+			'host:module-disabled': (ev) => {
+				if ((ev as { moduleId?: unknown } | null)?.moduleId === 'launcher') unbindLauncher();
+			}
 		});
 
 		return () => {
-			offHostStarted();
-			offModEnabled();
-			offModReloaded();
-			offModDisabled();
+			offEvents();
 			unbindLauncher();
 			unsubWindowDecorator();
-			offSetting();
-			offConfig();
 			provider.stop();
-			if (activeCtx === ctx) activeCtx = null;
+			unbind();
 		};
 	}
 };

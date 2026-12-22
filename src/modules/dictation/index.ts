@@ -5,7 +5,7 @@
  * the single unified shell OSD (`osd:show` with `kind: 'live'`).
  */
 
-import { defineSettings, owned, type ModuleBehavior, type ModuleContext } from '#host';
+import { bindEvents, defineSettings, owned, type ModuleBehavior, type ModuleContext } from '#host';
 import { useModuleConfig } from '#ui';
 import { dictationDictionary } from './dictionary-store.svelte.ts';
 import { dictationStore } from './dictation-store.svelte.ts';
@@ -101,7 +101,7 @@ export const dictationModule: ModuleBehavior<DictationConfig> = {
 				description: 'Real-time local speech-to-text, custom acoustic dictionary, and smart writing structure',
 				icon: 'mic',
 				order: 35,
-				keywords: ['dictation', 'voice', 'speech', 'stt', 'mic', 'hotwords', 'dictionary', 'bullets'],
+				keywords: ['voice', 'stt', 'mic', 'hotwords', 'bullets'],
 				relatedPages: ['hardware/sound']
 			}
 		],
@@ -177,7 +177,7 @@ export const dictationModule: ModuleBehavior<DictationConfig> = {
 						id: 'dictation-custom-dictionary',
 						title: 'Custom Dictionary',
 						description: 'Add words and names for acoustic detection in live dictation',
-						keywords: ['dictionary', 'hotwords', 'vocabulary', 'names', 'jargon', 'dictation']
+						keywords: ['hotwords', 'vocabulary', 'jargon']
 					}
 				],
 				load: () => import('./DictationDictionaryPane.svelte').then((m) => m.default)
@@ -213,16 +213,18 @@ export const dictationModule: ModuleBehavior<DictationConfig> = {
 		dictationStore.attachContext(ctx as any);
 		void syncCompositorDictationBinds(ctx);
 
-		let lastReloadKey = JSON.stringify({
-			hotwordsScore: ctx.config?.hotwordsScore ?? 2.0,
-			autoStructure: ctx.config?.autoStructure !== false,
-			autoCleanup: ctx.config?.autoCleanup !== false,
-			liveTyping: ctx.config?.liveTyping !== false,
-			avoidBluetoothMic: ctx.config?.avoidBluetoothMic !== false,
-			preload: ctx.config?.preload !== false,
-			hotwords: ctx.config?.hotwords ?? [],
-			modelDir: ctx.config?.modelDir ?? ''
-		});
+		const readReloadKey = () =>
+			JSON.stringify({
+				hotwordsScore: ctx.config?.hotwordsScore ?? 2.0,
+				autoStructure: ctx.config?.autoStructure !== false,
+				autoCleanup: ctx.config?.autoCleanup !== false,
+				liveTyping: ctx.config?.liveTyping !== false,
+				avoidBluetoothMic: ctx.config?.avoidBluetoothMic !== false,
+				preload: ctx.config?.preload !== false,
+				hotwords: ctx.config?.hotwords ?? [],
+				modelDir: ctx.config?.modelDir ?? ''
+			});
+		let lastReloadKey = readReloadKey();
 		useModuleConfig(
 			ctx,
 			{
@@ -235,16 +237,7 @@ export const dictationModule: ModuleBehavior<DictationConfig> = {
 				hotwordsScore: 2.0
 			},
 			() => {
-				const nextKey = JSON.stringify({
-					hotwordsScore: ctx.config?.hotwordsScore ?? 2.0,
-					autoStructure: ctx.config?.autoStructure !== false,
-					autoCleanup: ctx.config?.autoCleanup !== false,
-					liveTyping: ctx.config?.liveTyping !== false,
-					avoidBluetoothMic: ctx.config?.avoidBluetoothMic !== false,
-					preload: ctx.config?.preload !== false,
-					hotwords: ctx.config?.hotwords ?? [],
-					modelDir: ctx.config?.modelDir ?? ''
-				});
+				const nextKey = readReloadKey();
 				if (nextKey !== lastReloadKey) {
 					lastReloadKey = nextKey;
 					dictationStore.reloadDaemon();
@@ -252,24 +245,15 @@ export const dictationModule: ModuleBehavior<DictationConfig> = {
 			}
 		);
 
-		const offToggle = ctx.on('dictation:toggle', () => {
-			dictationStore.toggle();
-		});
-		const offStart = ctx.on('dictation:start', () => {
-			dictationStore.start();
-		});
-		const offStop = ctx.on('dictation:stop', () => {
-			dictationStore.stop();
-		});
-		const offCancel = ctx.on('dictation:cancel', () => {
-			dictationStore.cancel();
+		const offEvents = bindEvents(ctx, {
+			'dictation:toggle': () => dictationStore.toggle(),
+			'dictation:start': () => dictationStore.start(),
+			'dictation:stop': () => dictationStore.stop(),
+			'dictation:cancel': () => dictationStore.cancel()
 		});
 
 		return () => {
-			offToggle();
-			offStart();
-			offStop();
-			offCancel();
+			offEvents();
 			dictationStore.dispose();
 			dictationStore.attachContext(null);
 		};

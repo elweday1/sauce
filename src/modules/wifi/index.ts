@@ -10,7 +10,13 @@
 import type { WifiAccessPoint, WifiSecurityType } from './types.ts';
 import { apps } from '#sys/desktop';
 import { exec } from '#sys/process';
-import { defineSettings, owned, type ModuleBehavior, type ModuleContext } from '#host';
+import {
+	createModuleSlot,
+	defineSettings,
+	owned,
+	type ModuleBehavior,
+	type ModuleContext
+} from '#host';
 import { nmModule } from './nm-provider.svelte.ts';
 
 export interface WifiConfig {
@@ -28,11 +34,8 @@ export function resolvePortalCheckUrl(raw: unknown): string {
 	return /^https?:\/\/\S+$/i.test(trimmed) ? trimmed : DEFAULT_PORTAL_CHECK_URL;
 }
 
-let activeCtx: ModuleContext<WifiConfig> | null = null;
-
-export function getWifiContext(): ModuleContext<WifiConfig> | null {
-	return activeCtx;
-}
+const slot = createModuleSlot<WifiConfig>();
+export const getWifiContext = slot.get;
 
 export function wifiSignalIcon(signal: number, enabled = true, connected = true): string {
 	if (!enabled) return 'wifi_off';
@@ -86,19 +89,7 @@ export const wifiModule: ModuleBehavior<WifiConfig> = {
 				description: 'Wireless networks, saved profiles, hidden SSIDs, hotspot, QR sharing, captive portal, and enterprise 802.1X',
 				icon: 'wifi',
 				order: 10,
-				keywords: [
-					'wifi',
-					'wi-fi',
-					'wireless',
-					'wlan',
-					'ssid',
-					'internet',
-					'hotspot',
-					'captive portal',
-					'802.1x',
-					'enterprise',
-					'qr'
-				],
+				keywords: ['wlan', 'internet'],
 				relatedPages: ['connectivity/network', 'connectivity/bluetooth', 'security-privacy/screen-security']
 			},
 			{
@@ -108,18 +99,7 @@ export const wifiModule: ModuleBehavior<WifiConfig> = {
 				description: 'Wired LAN interfaces, WireGuard & OpenVPN tunnels, and Airplane Mode',
 				icon: 'lan',
 				order: 15,
-				keywords: [
-					'network',
-					'ethernet',
-					'wired',
-					'lan',
-					'vpn',
-					'wireguard',
-					'openvpn',
-					'tailscale',
-					'airplane mode',
-					'connections'
-				],
+				keywords: ['tailscale', 'connections'],
 				relatedPages: ['connectivity/wifi', 'connectivity/bluetooth']
 			}
 		],
@@ -135,7 +115,7 @@ export const wifiModule: ModuleBehavior<WifiConfig> = {
 						label: 'Show Network Name in Bar',
 						description: 'Display the connected network name (SSID) next to the Wi-Fi icon in the bar',
 						icon: 'badge',
-						keywords: ['wifi', 'ssid', 'network name', 'label', 'bar', 'pill', 'indicator']
+						keywords: ['pill', 'indicator']
 					}),
 					owned.text('portalCheckUrl', DEFAULT_PORTAL_CHECK_URL, {
 						label: 'Captive Portal Sign-in Page',
@@ -143,7 +123,7 @@ export const wifiModule: ModuleBehavior<WifiConfig> = {
 						icon: 'login',
 						placeholder: DEFAULT_PORTAL_CHECK_URL,
 						advanced: true,
-						keywords: ['captive portal', 'sign in', 'login', 'hotspot', 'hotel', 'airport', 'browser', 'wifi', 'url']
+						keywords: ['login', 'hotspot', 'url']
 					})
 				]
 			}
@@ -159,32 +139,30 @@ export const wifiModule: ModuleBehavior<WifiConfig> = {
 					{
 						id: 'hidden-network',
 						title: 'Hidden Wi-Fi Network',
-						description: 'Connect to a wireless network that does not broadcast its SSID',
-						keywords: ['wifi', 'hidden', 'ssid', 'wireless', 'connect']
+						description: 'Connect to a wireless network that does not broadcast its SSID'
 					},
 					{
 						id: 'enterprise-8021x',
 						title: 'Enterprise 802.1X',
 						description: 'Configure WPA2/WPA3 Enterprise EAP credentials and certificates',
-						keywords: ['wifi', '802.1x', 'eap', 'enterprise', 'peap', 'ttls', 'eduroam']
+						keywords: ['peap', 'ttls', 'eduroam']
 					},
 					{
 						id: 'wifi-hotspot',
 						title: 'Wi-Fi Hotspot',
 						description: 'Share your connection as a wireless access point',
-						keywords: ['hotspot', 'tethering', 'ap', 'share', 'wifi']
+						keywords: ['tethering', 'ap']
 					},
 					{
 						id: 'saved-networks',
 						title: 'Saved Networks',
-						description: 'Manage known Wi-Fi profiles, auto-connect, and forget networks',
-						keywords: ['saved', 'known', 'profiles', 'forget', 'wifi']
+						description: 'Manage known Wi-Fi profiles, auto-connect, and forget networks'
 					},
 					{
 						id: 'wifi-qr',
 						title: 'QR Code',
 						description: 'Share the active Wi-Fi credentials via a scannable QR code',
-						keywords: ['qr', 'code', 'share', 'password', 'wifi']
+						keywords: ['password']
 					}
 				],
 				load: () => import('./WifiPanel.svelte').then((m) => m.default)
@@ -200,19 +178,19 @@ export const wifiModule: ModuleBehavior<WifiConfig> = {
 						id: 'wired-ethernet',
 						title: 'Wired Ethernet',
 						description: 'View link speed, IP address, and connect or disconnect wired LAN',
-						keywords: ['ethernet', 'wired', 'lan', 'cable', 'nic', 'network']
+						keywords: ['cable', 'nic']
 					},
 					{
 						id: 'vpn-tunnels',
 						title: 'VPN Connections (WireGuard, OpenVPN, Tailscale)',
 						description: 'Toggle VPN profiles or import .conf / .ovpn configurations',
-						keywords: ['vpn', 'wireguard', 'openvpn', 'ipsec', 'tailscale', 'tunnel']
+						keywords: ['ipsec', 'tunnel']
 					},
 					{
 						id: 'airplane-mode',
 						title: 'Airplane Mode',
 						description: 'Disable all wireless radios',
-						keywords: ['airplane', 'flight', 'radio', 'offline', 'wireless']
+						keywords: ['flight', 'offline']
 					}
 				],
 				load: () => import('./NetworkConnectionsPane.svelte').then((m) => m.default)
@@ -220,11 +198,10 @@ export const wifiModule: ModuleBehavior<WifiConfig> = {
 		]
 	}),
 	async start(ctx) {
-		activeCtx = ctx;
+		slot.bind(ctx);
 		const stopNm = await nmModule.start?.(ctx as unknown as ModuleContext);
 		ctx.scope.add(() => {
 			if (typeof stopNm === 'function') void stopNm();
-			if (activeCtx === ctx) activeCtx = null;
 		});
 	}
 };

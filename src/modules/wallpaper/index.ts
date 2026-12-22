@@ -4,7 +4,7 @@
  * Pure executable `ModuleBehavior` hooks (static metadata & dependencies live in `manifest.json`).
  */
 
-import { defineSettings, owned, type ModuleBehavior, type ModuleContext } from '#host';
+import { bindEvents, defineSettings, owned, type ModuleBehavior, type ModuleContext } from '#host';
 import { wallpaperStore } from './wallpaper-store.svelte.ts';
 
 export const wallpaperModule: ModuleBehavior = {
@@ -27,17 +27,7 @@ export const wallpaperModule: ModuleBehavior = {
 				description: 'Per-monitor wallpapers, accent extraction, Overview blur, backend engine, and matugen sync',
 				icon: 'wallpaper',
 				order: 20,
-				keywords: [
-					'wallpaper',
-					'wallpapers',
-					'background',
-					'backdrop',
-					'desktop image',
-					'accent',
-					'matugen',
-					'overview blur',
-					'engine'
-				],
+				keywords: ['desktop image'],
 				relatedPages: ['look-and-feel/theme', 'hardware/displays', 'security-privacy/screen-security']
 			}
 		],
@@ -52,7 +42,7 @@ export const wallpaperModule: ModuleBehavior = {
 						id: 'wallpaper-gallery',
 						title: 'Wallpaper Picker',
 						description: 'Browse and apply per-monitor desktop wallpapers',
-						keywords: ['wallpaper', 'background', 'backdrop', 'monitor', 'display', 'gallery', 'picker', 'folder', 'image', 'per-monitor']
+						keywords: ['folder', 'image']
 					}
 				],
 				load: () => import('./WallpaperPanel.svelte')
@@ -71,7 +61,7 @@ export const wallpaperModule: ModuleBehavior = {
 						description:
 							'Derive shell accent colors from the wallpaper every time it changes (turning this on re-extracts from the current wallpaper right away). Only applies to themes with a dynamic palette.',
 						icon: 'palette',
-						keywords: ['wallpaper', 'theme', 'accent', 'extract', 'color', 'dynamic', 'material you', 'oklch']
+						keywords: ['material you', 'oklch']
 					}),
 					owned.slider('overviewBlur', 0, {
 						label: 'Overview Backdrop Blur',
@@ -82,7 +72,7 @@ export const wallpaperModule: ModuleBehavior = {
 						max: 12,
 						step: 1,
 						unit: 'px',
-						keywords: ['wallpaper', 'overview', 'blur', 'backdrop', 'niri', 'depth']
+						keywords: ['depth']
 					})
 				]
 			},
@@ -109,7 +99,6 @@ export const wallpaperModule: ModuleBehavior = {
 							description:
 								'Backend used to render desktop wallpapers. Falls back to the built-in layer when the chosen daemon is missing. Also switchable from the picker.',
 							icon: 'wallpaper',
-							keywords: ['wallpaper', 'engine', 'backend', 'daemon', 'awww', 'swww', 'hyprpaper', 'swaybg', 'builtin'],
 							get: (ctx) => {
 								if (!ctx && !wallpaperStore.ctx) throw new Error('wallpaper module inactive');
 								return wallpaperStore.preferredEngine;
@@ -133,7 +122,6 @@ export const wallpaperModule: ModuleBehavior = {
 						description:
 							'Run matugen on every wallpaper change (and when the scheme, contrast, or light/dark mode changes). Requires the `matugen` binary. Also toggleable from the picker.',
 						icon: 'sync',
-						keywords: ['matugen', 'sync', 'material you', 'external apps', 'gtk', 'qt', 'terminal'],
 						get: (ctx) => {
 							if (!ctx && !wallpaperStore.ctx) throw new Error('wallpaper module inactive');
 							return wallpaperStore.matugenSync;
@@ -161,7 +149,6 @@ export const wallpaperModule: ModuleBehavior = {
 							label: 'Matugen Scheme Type',
 							description: 'Color scheme preset passed to matugen (re-applied live while sync is on)',
 							icon: 'gradient',
-							keywords: ['matugen', 'scheme', 'vibrant', 'tonal', 'palette'],
 							disabled: () => !wallpaperStore.matugenAvailable || !wallpaperStore.matugenSync
 						}
 					),
@@ -173,7 +160,7 @@ export const wallpaperModule: ModuleBehavior = {
 						min: -1,
 						max: 1,
 						step: 0.05,
-						keywords: ['matugen', 'contrast', 'brightness', 'dark'],
+						keywords: ['brightness'],
 						disabled: () => !wallpaperStore.matugenAvailable || !wallpaperStore.matugenSync
 					})
 				]
@@ -183,27 +170,20 @@ export const wallpaperModule: ModuleBehavior = {
 
 	start(ctx: ModuleContext) {
 		const unbind = wallpaperStore.bindContext(ctx);
-		const offOpen = ctx.on('wallpaper:open', () => {
-			wallpaperStore.openPicker();
-		});
-		const offClose = ctx.on('wallpaper:close', () => {
-			wallpaperStore.closePicker();
-		});
-		const offCloseAll = ctx.on('surface:close-all', () => {
-			wallpaperStore.closePicker();
-		});
-		const offNext = ctx.on('wallpaper:next', (payload) => {
-			const output =
-				payload && typeof payload === 'object' && typeof payload.output === 'string'
-					? payload.output
-					: undefined;
-			void wallpaperStore.nextWallpaper(output);
+		const offEvents = bindEvents(ctx, {
+			'wallpaper:open': () => wallpaperStore.openPicker(),
+			'wallpaper:close': () => wallpaperStore.closePicker(),
+			'surface:close-all': () => wallpaperStore.closePicker(),
+			'wallpaper:next': (payload) => {
+				const output =
+					payload && typeof payload === 'object' && typeof payload.output === 'string'
+						? payload.output
+						: undefined;
+				void wallpaperStore.nextWallpaper(output);
+			}
 		});
 		return () => {
-			offOpen();
-			offClose();
-			offCloseAll();
-			offNext();
+			offEvents();
 			unbind();
 		};
 	},

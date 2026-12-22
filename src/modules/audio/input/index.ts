@@ -7,14 +7,19 @@
  */
 
 import type { AudioContract, AudioEndpoint } from './deps.types.ts';
-import { defineSettings, owned, type ModuleBehavior, type ModuleContext } from '#host';
+import {
+	createModuleSlot,
+	defineSettings,
+	owned,
+	parseToggleArg,
+	type ModuleBehavior
+} from '#host';
 import { classifyDevice, createConfigRevision, useModuleConfig } from '#ui';
 
 export const { configRevision, bumpConfigRevision } = createConfigRevision();
 
 export interface AudioInputConfig {
 	stepPercent?: number;
-	'step-percent'?: number;
 }
 
 /** Resolves the mic scroll/arrow-key volume step (1–25 %, default 5) from pill/tile props or module config. */
@@ -22,50 +27,30 @@ export function resolveMicStepPercent(
 	config?: Partial<AudioInputConfig> | null,
 	ctxConfig?: Partial<AudioInputConfig> | null
 ): number {
-	const raw = Number(
-		config?.stepPercent ??
-			config?.['step-percent'] ??
-			ctxConfig?.stepPercent ??
-			ctxConfig?.['step-percent']
-	);
+	const raw = Number(config?.stepPercent ?? ctxConfig?.stepPercent);
 	return Number.isFinite(raw) && raw > 0 ? Math.max(1, Math.min(25, Math.round(raw))) : 5;
 }
 
-let activeCtx: ModuleContext<AudioInputConfig> | null = null;
+const slot = createModuleSlot<AudioInputConfig>();
+export const getAudioInputContext = slot.get;
 
-export function getAudioInputContext(): ModuleContext<AudioInputConfig> | null {
-	return activeCtx;
+function classifySource(ep: AudioEndpoint) {
+	return classifyDevice({
+		name: ep.name,
+		nodeName: ep.nodeName,
+		iconHint: ep.icon,
+		formFactor: ep.formFactor,
+		mediaRole: 'source',
+		isBluetooth: ep.isBluetooth
+	});
 }
 
 export function resolveSourceIcon(ep: AudioEndpoint): string {
-	if (ep.icon && !ep.icon.includes('-')) return ep.icon;
-	return classifyDevice({
-		name: ep.name,
-		nodeName: ep.nodeName,
-		iconHint: ep.icon,
-		formFactor: ep.formFactor,
-		mediaRole: 'source',
-		isBluetooth: ep.isBluetooth
-	}).icon;
+	return ep.icon && !ep.icon.includes('-') ? ep.icon : classifySource(ep).icon;
 }
 
 export function resolveSourceCategory(ep: AudioEndpoint): string {
-	if (ep.categoryLabel) return ep.categoryLabel;
-	return classifyDevice({
-		name: ep.name,
-		nodeName: ep.nodeName,
-		iconHint: ep.icon,
-		formFactor: ep.formFactor,
-		mediaRole: 'source',
-		isBluetooth: ep.isBluetooth
-	}).label;
-}
-
-function parseToggleMode(arg: string | undefined, current: boolean): boolean {
-	const clean = (arg ?? 'toggle').trim().toLowerCase();
-	if (clean === 'on' || clean === 'true' || clean === '1') return true;
-	if (clean === 'off' || clean === 'false' || clean === '0') return false;
-	return !current;
+	return ep.categoryLabel || classifySource(ep).label;
 }
 
 function buildStatus(audio: AudioContract) {
@@ -105,7 +90,7 @@ export const audioInputModule: ModuleBehavior<AudioInputConfig> = {
 						max: 25,
 						step: 1,
 						unit: '%',
-						keywords: ['microphone', 'mic', 'volume', 'gain', 'step', 'scroll', 'wheel', 'input']
+						keywords: ['mic', 'wheel']
 					})
 				]
 			}
@@ -122,25 +107,24 @@ export const audioInputModule: ModuleBehavior<AudioInputConfig> = {
 						id: 'microphone-device',
 						title: 'Microphone',
 						description: 'Select default input microphone and adjust capture gain',
-						keywords: ['microphone', 'mic', 'input', 'source', 'recording', 'sound', 'gain']
+						keywords: ['mic', 'source', 'recording']
 					},
 					{
 						id: 'microphone-mute',
 						title: 'Mute Microphone',
 						description: 'Mute or unmute the default capture device system-wide',
-						keywords: ['microphone', 'mic', 'mute', 'privacy', 'input']
+						keywords: ['mic', 'privacy']
 					},
 					{
 						id: 'recording-apps',
 						title: 'Recording Apps',
-						description: 'See which apps are capturing audio and route each stream to a microphone',
-						keywords: ['microphone', 'recording', 'apps', 'streams', 'capture', 'route']
+						description: 'See which apps are capturing audio and route each stream to a microphone'
 					},
 					{
 						id: 'noise-suppression',
 						title: 'Noise Suppression',
 						description: 'Filter background noise from microphone capture streams',
-						keywords: ['microphone', 'noise', 'suppression', 'rnnoise', 'filter']
+						keywords: ['rnnoise']
 					}
 				],
 				load: () => import('./AudioInputPanel.svelte').then((m) => m.default)
@@ -148,12 +132,10 @@ export const audioInputModule: ModuleBehavior<AudioInputConfig> = {
 		]
 	}),
 	start(ctx) {
-		activeCtx = ctx;
+		const unbind = slot.bind(ctx);
 		// `stepPercent` is read reactively by the tile/panel through the shared config revision.
 		useModuleConfig(ctx, { stepPercent: 5 }, bumpConfigRevision);
-		return () => {
-			if (activeCtx === ctx) activeCtx = null;
-		};
+		return unbind;
 	},
 	ipc(ctx) {
 		const getAudio = () => ctx.use<AudioContract>('audio');
@@ -185,7 +167,7 @@ export const audioInputModule: ModuleBehavior<AudioInputConfig> = {
 			},
 			async mute(mode?: string) {
 				const audio = getAudio();
-				const want = parseToggleMode(mode, audio.micMuted);
+				const want = parseToggleArg(mode, audio.micMuted);
 				if (want !== audio.micMuted) {
 					await audio.toggleMicMute();
 				}

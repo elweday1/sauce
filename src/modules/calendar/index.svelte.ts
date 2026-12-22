@@ -1327,28 +1327,26 @@ class LocalCalendarProvider implements CalendarContract {
 
 	constructor(ctx: ModuleContext) {
 		this.#ctx = ctx;
-		const cfgInterval = Number(
-			ctx.config.refreshIntervalMs ?? ctx.config['refresh-interval-ms'] ?? DEFAULT_REFRESH_MS
-		);
+		const cfgInterval = Number(ctx.config.refreshIntervalMs ?? DEFAULT_REFRESH_MS);
 		this.#refreshIntervalMs =
 			Number.isFinite(cfgInterval) && cfgInterval >= 60_000 ? cfgInterval : DEFAULT_REFRESH_MS;
 		this.#useKhal = ctx.config.khal !== false;
 
-		const rawPaths = ctx.config.paths ?? ctx.config.icsPaths ?? ctx.config['ics-paths'];
+		const rawPaths = ctx.config.paths ?? ctx.config.icsPaths;
 		this.#configuredPaths = Array.isArray(rawPaths)
 			? rawPaths.map((p) => String(p).trim()).filter(Boolean)
 			: typeof rawPaths === 'string' && rawPaths.trim()
 				? [rawPaths.trim()]
 				: [];
 
-		const cfgLocalIcs = ctx.config.localIcsPath ?? ctx.config['local-ics-path'];
+		const cfgLocalIcs = ctx.config.localIcsPath;
 		this.#localIcsPath = normalizePosixPath(
 			typeof cfgLocalIcs === 'string' && cfgLocalIcs.trim()
 				? expandTilde(cfgLocalIcs.trim())
 				: `${getDataDir('shell')}/calendars/local.ics`
 		);
 
-		const cfgPrefsPath = ctx.config.prefsPath ?? ctx.config['prefs-path'];
+		const cfgPrefsPath = ctx.config.prefsPath;
 		this.#prefsPath = normalizePosixPath(
 			typeof cfgPrefsPath === 'string' && cfgPrefsPath.trim()
 				? expandTilde(cfgPrefsPath.trim())

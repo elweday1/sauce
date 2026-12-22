@@ -41,7 +41,7 @@ export const tabletHandleModule: ModuleBehavior = {
 						label: 'Enable Tablet Window Handle',
 						description: 'Attach a centered grab pill to windows for 1-finger drag and quick touch actions',
 						icon: 'tablet',
-						keywords: ['tablet', 'touch', 'handle', 'pill', 'ipad', 'drag', 'window']
+						keywords: ['ipad']
 					}),
 					owned.select(
 						'visibility',
@@ -53,8 +53,7 @@ export const tabletHandleModule: ModuleBehavior = {
 						{
 							label: 'When to Show',
 							description: 'Automatically show only when keyboard is detached, or keep visible on desktop too',
-							icon: 'visibility',
-							keywords: ['tablet', 'visibility', 'auto', 'always', 'mode']
+							icon: 'visibility'
 						}
 					),
 					owned.select(
@@ -67,21 +66,20 @@ export const tabletHandleModule: ModuleBehavior = {
 						{
 							label: 'Handle Edge',
 							description: 'Which centered edge of each window hosts the touch pill',
-							icon: 'vertical_align_top',
-							keywords: ['tablet', 'position', 'edge', 'top', 'bottom']
+							icon: 'vertical_align_top'
 						}
 					),
 					owned.toggle('showOnTiled', true, {
 						label: 'Show on Tiled Windows',
 						description: 'Attach touch handles to scrolling tiled windows',
 						icon: 'view_column',
-						keywords: ['tablet', 'tiled', 'columns']
+						keywords: ['columns']
 					}),
 					owned.toggle('showOnFloating', true, {
 						label: 'Show on Floating Windows',
 						description: 'Attach touch handles to floating windows',
 						icon: 'picture_in_picture_alt',
-						keywords: ['tablet', 'floating', 'pip']
+						keywords: ['pip']
 					})
 				]
 			}

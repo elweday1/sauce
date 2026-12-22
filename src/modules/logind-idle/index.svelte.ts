@@ -28,6 +28,7 @@ import { exec } from '#sys/process';
 import { SignalScope } from '#ui/surface';
 import {
 	defineSettings,
+	normalizeConfigKeys,
 	owned,
 	type EventHandle,
 	type ModuleBehavior,
@@ -66,28 +67,14 @@ function readNumOpt(raw: Record<string, unknown>, ...keys: string[]): number | u
 	return undefined;
 }
 
-function readBoolOpt(raw: Record<string, unknown>, ...keys: string[]): boolean | undefined {
-	for (const k of keys) {
-		const v = raw[k];
-		if (typeof v === 'boolean') return v;
-	}
-	return undefined;
-}
-
 function normalizeTimeoutOverrides(raw: unknown): Partial<IdleProfileTimeouts> | undefined {
 	if (!raw || typeof raw !== 'object') return undefined;
-	const obj = raw as Record<string, unknown>;
+	const obj = normalizeConfigKeys(raw as Record<string, unknown>);
 	const out: Partial<IdleProfileTimeouts> = {};
-	const dim = readNumOpt(obj, 'dimTimeoutSec', 'dimTimeout', 'dim-timeout', 'dim-timeout-sec');
-	const lock = readNumOpt(obj, 'lockTimeoutSec', 'lockTimeout', 'lock-timeout', 'lock-timeout-sec');
-	const dpms = readNumOpt(obj, 'dpmsTimeoutSec', 'dpmsTimeout', 'dpms-timeout', 'dpms-timeout-sec');
-	const suspend = readNumOpt(
-		obj,
-		'suspendTimeoutSec',
-		'suspendTimeout',
-		'suspend-timeout',
-		'suspend-timeout-sec'
-	);
+	const dim = readNumOpt(obj, 'dimTimeoutSec', 'dimTimeout');
+	const lock = readNumOpt(obj, 'lockTimeoutSec', 'lockTimeout');
+	const dpms = readNumOpt(obj, 'dpmsTimeoutSec', 'dpmsTimeout');
+	const suspend = readNumOpt(obj, 'suspendTimeoutSec', 'suspendTimeout');
 	if (dim !== undefined) out.dimTimeoutSec = dim;
 	if (lock !== undefined) out.lockTimeoutSec = lock;
 	if (dpms !== undefined) out.dpmsTimeoutSec = dpms;
@@ -96,18 +83,16 @@ function normalizeTimeoutOverrides(raw: unknown): Partial<IdleProfileTimeouts> |
 }
 
 function normalizeSessionConfig(rawInput: Record<string, unknown> | undefined): SessionProviderConfig {
-	const raw = (rawInput ?? {}) as Record<string, unknown>;
+	const raw = normalizeConfigKeys(rawInput ?? {});
 	const top = normalizeTimeoutOverrides(raw) ?? {};
 	const fallbackLocker =
 		typeof raw.fallbackLocker === 'string' || Array.isArray(raw.fallbackLocker)
 			? (raw.fallbackLocker as string | string[])
-			: typeof raw['fallback-locker'] === 'string' || Array.isArray(raw['fallback-locker'])
-				? (raw['fallback-locker'] as string | string[])
-				: undefined;
+			: undefined;
 	return {
-		lockBeforeSuspend: readBoolOpt(raw, 'lockBeforeSuspend', 'lock-before-suspend'),
-		idleEnabled: readBoolOpt(raw, 'idleEnabled', 'idle-enabled'),
-		dimPercent: readNumOpt(raw, 'dimPercent', 'dim-percent'),
+		lockBeforeSuspend: typeof raw.lockBeforeSuspend === 'boolean' ? raw.lockBeforeSuspend : undefined,
+		idleEnabled: typeof raw.idleEnabled === 'boolean' ? raw.idleEnabled : undefined,
+		dimPercent: readNumOpt(raw, 'dimPercent'),
 		dimTimeoutSec: top.dimTimeoutSec,
 		lockTimeoutSec: top.lockTimeoutSec,
 		dpmsTimeoutSec: top.dpmsTimeoutSec,
@@ -115,13 +100,7 @@ function normalizeSessionConfig(rawInput: Record<string, unknown> | undefined): 
 		ac: normalizeTimeoutOverrides(raw.ac),
 		battery: normalizeTimeoutOverrides(raw.battery),
 		fallbackLocker,
-		thermalIntervalSec: readNumOpt(
-			raw,
-			'thermalIntervalSec',
-			'thermalInterval',
-			'thermal-interval-sec',
-			'thermal-interval'
-		)
+		thermalIntervalSec: readNumOpt(raw, 'thermalIntervalSec', 'thermalInterval')
 	};
 }
 
@@ -149,6 +128,22 @@ const LOGIN1_NAME = 'org.freedesktop.login1';
 const LOGIN1_MANAGER_PATH = '/org/freedesktop/login1';
 const LOGIN1_MANAGER_IFACE = 'org.freedesktop.login1.Manager';
 const LOGIN1_SESSION_IFACE = 'org.freedesktop.login1.Session';
+
+const LOGIN1_MANAGER_TARGET = {
+	bus: 'system' as const,
+	name: LOGIN1_NAME,
+	path: LOGIN1_MANAGER_PATH,
+	iface: LOGIN1_MANAGER_IFACE
+};
+
+function login1SessionTarget(path: string) {
+	return {
+		bus: 'system' as const,
+		name: LOGIN1_NAME,
+		path,
+		iface: LOGIN1_SESSION_IFACE
+	};
+}
 
 function splitShellCommand(command: string): string[] {
 	const args: string[] = [];
@@ -515,12 +510,7 @@ class LogindIdleSessionProvider implements SessionContract {
 		for (const path of candidatePaths) {
 			try {
 				await call(
-					{
-						bus: 'system',
-						name: LOGIN1_NAME,
-						path,
-						iface: LOGIN1_SESSION_IFACE
-					},
+					login1SessionTarget(path),
 					'SetLockedHint',
 					[next],
 					[t.bool],
@@ -619,76 +609,31 @@ class LogindIdleSessionProvider implements SessionContract {
 		this.#idleFdStream = stream;
 	}
 
-	async suspend(): Promise<void> {
-		await call(
-			{
-				bus: 'system',
-				name: LOGIN1_NAME,
-				path: LOGIN1_MANAGER_PATH,
-				iface: LOGIN1_MANAGER_IFACE
-			},
-			'Suspend',
-			[true],
-			[t.bool],
-			AbortSignal.timeout(5000)
-		);
+	async #callPowerAction(method: 'Suspend' | 'Hibernate' | 'Reboot' | 'PowerOff'): Promise<void> {
+		await call(LOGIN1_MANAGER_TARGET, method, [true], [t.bool], AbortSignal.timeout(5000));
 	}
 
-	async hibernate(): Promise<void> {
-		await call(
-			{
-				bus: 'system',
-				name: LOGIN1_NAME,
-				path: LOGIN1_MANAGER_PATH,
-				iface: LOGIN1_MANAGER_IFACE
-			},
-			'Hibernate',
-			[true],
-			[t.bool],
-			AbortSignal.timeout(5000)
-		);
+	suspend(): Promise<void> {
+		return this.#callPowerAction('Suspend');
 	}
 
-	async reboot(): Promise<void> {
-		await call(
-			{
-				bus: 'system',
-				name: LOGIN1_NAME,
-				path: LOGIN1_MANAGER_PATH,
-				iface: LOGIN1_MANAGER_IFACE
-			},
-			'Reboot',
-			[true],
-			[t.bool],
-			AbortSignal.timeout(5000)
-		);
+	hibernate(): Promise<void> {
+		return this.#callPowerAction('Hibernate');
 	}
 
-	async powerOff(): Promise<void> {
-		await call(
-			{
-				bus: 'system',
-				name: LOGIN1_NAME,
-				path: LOGIN1_MANAGER_PATH,
-				iface: LOGIN1_MANAGER_IFACE
-			},
-			'PowerOff',
-			[true],
-			[t.bool],
-			AbortSignal.timeout(5000)
-		);
+	reboot(): Promise<void> {
+		return this.#callPowerAction('Reboot');
+	}
+
+	powerOff(): Promise<void> {
+		return this.#callPowerAction('PowerOff');
 	}
 
 	async logout(): Promise<void> {
 		if (this.#sessionPath) {
 			try {
 				await call(
-					{
-						bus: 'system',
-						name: LOGIN1_NAME,
-						path: this.#sessionPath,
-						iface: LOGIN1_SESSION_IFACE
-					},
+					login1SessionTarget(this.#sessionPath),
 					'Terminate',
 					undefined,
 					undefined,
@@ -703,12 +648,7 @@ class LogindIdleSessionProvider implements SessionContract {
 		if (this.sessionId) {
 			try {
 				await call(
-					{
-						bus: 'system',
-						name: LOGIN1_NAME,
-						path: LOGIN1_MANAGER_PATH,
-						iface: LOGIN1_MANAGER_IFACE
-					},
+					LOGIN1_MANAGER_TARGET,
 					'TerminateSession',
 					[this.sessionId],
 					[t.str],
@@ -749,12 +689,7 @@ class LogindIdleSessionProvider implements SessionContract {
 	}
 
 	#setupLogindManager(seq: number): void {
-		this.#managerClient = createDbusClient({
-			bus: 'system',
-			name: LOGIN1_NAME,
-			path: LOGIN1_MANAGER_PATH,
-			iface: LOGIN1_MANAGER_IFACE
-		});
+		this.#managerClient = createDbusClient(LOGIN1_MANAGER_TARGET);
 
 		this.#managerClient.watchSignal('PrepareForSleep', (goingToSleepRaw: unknown) => {
 			if (!this.#started || this.#runSeq !== seq) return;
@@ -940,12 +875,7 @@ class LogindIdleSessionProvider implements SessionContract {
 		if (typeof envSessionId === 'string' && envSessionId.trim()) {
 			try {
 				const path = await call<string>(
-					{
-						bus: 'system',
-						name: LOGIN1_NAME,
-						path: LOGIN1_MANAGER_PATH,
-						iface: LOGIN1_MANAGER_IFACE
-					},
+					LOGIN1_MANAGER_TARGET,
 					'GetSession',
 					[envSessionId.trim()],
 					[t.str],
@@ -964,12 +894,7 @@ class LogindIdleSessionProvider implements SessionContract {
 		if (!resolvedPath && this.#started && this.#runSeq === seq) {
 			try {
 				const path = await call<string>(
-					{
-						bus: 'system',
-						name: LOGIN1_NAME,
-						path: LOGIN1_MANAGER_PATH,
-						iface: LOGIN1_MANAGER_IFACE
-					},
+					LOGIN1_MANAGER_TARGET,
 					'GetSessionByPID',
 					[0],
 					[t.u32],
@@ -987,12 +912,7 @@ class LogindIdleSessionProvider implements SessionContract {
 		if (!resolvedPath && this.#started && this.#runSeq === seq) {
 			try {
 				const rows = await call<Array<[string, number, string, string, string]>>(
-					{
-						bus: 'system',
-						name: LOGIN1_NAME,
-						path: LOGIN1_MANAGER_PATH,
-						iface: LOGIN1_MANAGER_IFACE
-					},
+					LOGIN1_MANAGER_TARGET,
 					'ListSessions',
 					undefined,
 					undefined,
@@ -1011,12 +931,7 @@ class LogindIdleSessionProvider implements SessionContract {
 					const inspected = await Promise.allSettled(
 						mine.map(async ([id, _u, _user, seat, path]) => {
 							const props = await getAllProps(
-								{
-									bus: 'system',
-									name: LOGIN1_NAME,
-									path,
-									iface: LOGIN1_SESSION_IFACE
-								},
+								login1SessionTarget(path),
 								withTimeoutSignal(this.#signal, 2000)
 							);
 							const type = String(props?.Type ?? '');
@@ -1056,12 +971,7 @@ class LogindIdleSessionProvider implements SessionContract {
 		} else if (resolvedPath && this.#started && this.#runSeq === seq) {
 			try {
 				const props = await getAllProps(
-					{
-						bus: 'system',
-						name: LOGIN1_NAME,
-						path: resolvedPath,
-						iface: LOGIN1_SESSION_IFACE
-					},
+					login1SessionTarget(resolvedPath),
 					withTimeoutSignal(this.#signal, 2000)
 				);
 				if (props?.Id && !resolvedId) resolvedId = String(props.Id);
@@ -1078,12 +988,7 @@ class LogindIdleSessionProvider implements SessionContract {
 		this.#applyLockedState(resolvedLocked, resolvedLocked);
 
 		this.#sessionClient?.dispose();
-		this.#sessionClient = createDbusClient({
-			bus: 'system',
-			name: LOGIN1_NAME,
-			path: resolvedPath,
-			iface: LOGIN1_SESSION_IFACE
-		});
+		this.#sessionClient = createDbusClient(login1SessionTarget(resolvedPath));
 
 		this.#sessionClient.watchSignal('Lock', () => {
 			if (!this.#started || this.#runSeq !== seq) return;
@@ -1143,12 +1048,7 @@ class LogindIdleSessionProvider implements SessionContract {
 		for (const path of candidatePaths) {
 			try {
 				await call(
-					{
-						bus: 'system',
-						name: LOGIN1_NAME,
-						path,
-						iface: LOGIN1_SESSION_IFACE
-					},
+					login1SessionTarget(path),
 					'Lock',
 					undefined,
 					undefined,
@@ -1677,21 +1577,7 @@ export const logindIdleModule: ModuleBehavior = {
 				description: 'Idle timers, auto-lock and suspend, battery alerts, power profiles, and keep-awake',
 				icon: 'battery_charging_full',
 				order: 30,
-				keywords: [
-					'power',
-					'idle',
-					'battery',
-					'sleep',
-					'suspend',
-					'dim',
-					'dpms',
-					'screen off',
-					'auto lock',
-					'timeout',
-					'charge',
-					'profile',
-					'keep awake'
-				],
+				keywords: ['sleep', 'dim', 'dpms', 'screen off', 'timeout', 'charge'],
 				relatedPages: ['security-privacy/screen-security', 'hardware/displays', 'accessibility/vision']
 			}
 		],
@@ -1708,7 +1594,7 @@ export const logindIdleModule: ModuleBehavior = {
 						label: 'Enable Idle Timers',
 						description: 'Dim, lock, turn off displays, and suspend automatically after inactivity',
 						icon: 'timer',
-						keywords: ['idle', 'inactivity', 'timeout', 'auto', 'sleep', 'screen saver', 'power']
+						keywords: ['timeout', 'sleep', 'screen saver']
 					})
 				]
 			},
@@ -1728,7 +1614,7 @@ export const logindIdleModule: ModuleBehavior = {
 						step: 30,
 						unit: 's',
 						disabled: (values) => values.idleEnabled === false,
-						keywords: ['idle', 'dim', 'brightness', 'timeout', 'backlight', 'power']
+						keywords: ['brightness']
 					}),
 					owned.slider('dimPercent', 25, {
 						label: 'Dimmed Brightness Level',
@@ -1738,8 +1624,7 @@ export const logindIdleModule: ModuleBehavior = {
 						max: 80,
 						step: 5,
 						unit: '%',
-						disabled: (values) => values.idleEnabled === false,
-						keywords: ['dim', 'brightness', 'percent', 'level', 'backlight', 'power']
+						disabled: (values) => values.idleEnabled === false
 					}),
 					owned.slider('dpmsTimeout', 900, {
 						label: 'Turn Off Displays After',
@@ -1750,7 +1635,7 @@ export const logindIdleModule: ModuleBehavior = {
 						step: 30,
 						unit: 's',
 						disabled: (values) => values.idleEnabled === false,
-						keywords: ['idle', 'dpms', 'screen off', 'monitor', 'display off', 'blank', 'power']
+						keywords: ['dpms', 'blank']
 					})
 				]
 			},
@@ -1770,7 +1655,7 @@ export const logindIdleModule: ModuleBehavior = {
 						step: 30,
 						unit: 's',
 						disabled: (values) => values.idleEnabled === false,
-						keywords: ['idle', 'lock', 'auto lock', 'timeout', 'security', 'screen lock', 'power']
+						keywords: ['auto lock', 'security']
 					}),
 					owned.slider('suspendTimeout', 0, {
 						label: 'Suspend After',
@@ -1781,13 +1666,13 @@ export const logindIdleModule: ModuleBehavior = {
 						step: 60,
 						unit: 's',
 						disabled: (values) => values.idleEnabled === false,
-						keywords: ['idle', 'suspend', 'sleep', 'timeout', 'power']
+						keywords: ['sleep']
 					}),
 					owned.toggle('lockBeforeSuspend', true, {
 						label: 'Lock Before Suspend',
 						description: 'Engage the lock screen before the system enters sleep (lid close, manual suspend)',
 						icon: 'shield_lock',
-						keywords: ['lock', 'suspend', 'sleep', 'lid', 'security', 'power']
+						keywords: ['security']
 					})
 				]
 			}

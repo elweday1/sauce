@@ -4,7 +4,7 @@
  * Pure executable `ModuleBehavior` hooks (static metadata & dependencies live in `manifest.json`).
  */
 
-import { defineSettings, owned, type ModuleBehavior, type ModuleContext } from '#host';
+import { defineSettings, owned, parseJsonIpcArg, type ModuleBehavior, type ModuleContext } from '#host';
 import { createWmBusClient } from '#ui';
 import type {
 	AudioContract,
@@ -53,16 +53,7 @@ export const dockModule: ModuleBehavior<Record<string, unknown>> = {
 				description: 'Edge placement, auto-hide, icon size, folder stacks, and multi-monitor behavior',
 				icon: 'dock_to_bottom',
 				order: 20,
-				keywords: [
-					'dock',
-					'taskbar',
-					'app bar',
-					'pinned apps',
-					'launcher',
-					'folder stacks',
-					'auto-hide',
-					'dodge'
-				],
+				keywords: ['app bar', 'pinned apps'],
 				relatedPages: ['workspace/bar', 'workspace/launcher', 'look-and-feel/theme']
 			}
 		],
@@ -85,8 +76,7 @@ export const dockModule: ModuleBehavior<Record<string, unknown>> = {
 						{
 							label: 'Position',
 							description: 'Screen edge where the app dock is anchored',
-							icon: 'dock_to_bottom',
-							keywords: ['dock', 'taskbar', 'position', 'edge', 'bottom', 'left', 'right', 'side']
+							icon: 'dock_to_bottom'
 						}
 					),
 					owned.slider('iconSize', 38, {
@@ -96,8 +86,7 @@ export const dockModule: ModuleBehavior<Record<string, unknown>> = {
 						min: 24,
 						max: 72,
 						step: 2,
-						unit: 'px',
-						keywords: ['dock', 'icon', 'size', 'scale', 'big', 'small']
+						unit: 'px'
 					}),
 					owned.slider('margin', 0, {
 						label: 'Edge Margin',
@@ -106,20 +95,17 @@ export const dockModule: ModuleBehavior<Record<string, unknown>> = {
 						min: 0,
 						max: 32,
 						step: 1,
-						unit: 'px',
-						keywords: ['dock', 'margin', 'gap', 'padding', 'floating', 'edge']
+						unit: 'px'
 					}),
 					owned.toggle('showSeparator', true, {
 						label: 'Separator Between Pinned & Running',
 						description: 'Draw a divider between pinned apps and running-only apps',
-						icon: 'horizontal_rule',
-						keywords: ['dock', 'separator', 'divider', 'pinned', 'running', 'line']
+						icon: 'horizontal_rule'
 					}),
 					owned.toggle('multiMonitor', false, {
 						label: 'Show on Every Monitor',
 						description: 'Mirror the dock on all displays instead of only the focused one',
-						icon: 'monitor',
-						keywords: ['dock', 'multi-monitor', 'multiple', 'displays', 'every', 'all screens', 'mirror']
+						icon: 'monitor'
 					})
 				]
 			},
@@ -141,8 +127,7 @@ export const dockModule: ModuleBehavior<Record<string, unknown>> = {
 						{
 							label: 'Visibility',
 							description: 'Keep the dock visible, hide it only when windows overlap, or always auto-hide',
-							icon: 'visibility',
-							keywords: ['dock', 'visibility', 'dodge', 'auto-hide', 'autohide', 'always', 'hide', 'reveal']
+							icon: 'visibility'
 						}
 					),
 					owned.slider('dwellMs', 60, {
@@ -154,7 +139,7 @@ export const dockModule: ModuleBehavior<Record<string, unknown>> = {
 						step: 10,
 						unit: 'ms',
 						advanced: true,
-						keywords: ['dock', 'dwell', 'reveal', 'delay', 'hover', 'hot edge'],
+						keywords: ['hot edge'],
 						visible: (v) => (v.visibility ?? 'dodge-windows') !== 'always'
 					}),
 					owned.slider('leaveDelayMs', 220, {
@@ -166,7 +151,6 @@ export const dockModule: ModuleBehavior<Record<string, unknown>> = {
 						step: 20,
 						unit: 'ms',
 						advanced: true,
-						keywords: ['dock', 'leave', 'hide', 'delay', 'timeout'],
 						visible: (v) => (v.visibility ?? 'dodge-windows') !== 'always'
 					})
 				]
@@ -181,15 +165,13 @@ export const dockModule: ModuleBehavior<Record<string, unknown>> = {
 					owned.toggle('showFolderStacks', true, {
 						label: 'Show Recents Stack',
 						description: 'Show the unified Recents stack beside Trash',
-						icon: 'history',
-						keywords: ['dock', 'recents', 'folder', 'stack', 'downloads', 'screenshots']
+						icon: 'history'
 					}),
 					owned.text('folderStacks', '~/Downloads, ~/Pictures/Screenshots', {
 						label: 'Watched Folders',
 						description: 'Comma-separated folder paths merged into Recents (use ~ for your home folder)',
 						icon: 'folder_open',
 						placeholder: '~/Downloads, ~/Pictures/Screenshots',
-						keywords: ['dock', 'recents', 'folders', 'stacks', 'paths', 'downloads', 'documents'],
 						visible: (v) => v.showFolderStacks !== false
 					}),
 					owned.select(
@@ -204,15 +186,13 @@ export const dockModule: ModuleBehavior<Record<string, unknown>> = {
 							label: 'Recents Badge',
 							description: 'Which count to display on the Recents dock icon',
 							icon: 'notifications_active',
-							keywords: ['dock', 'recents', 'badge', 'count', 'unseen', 'off'],
 							visible: (v) => v.showFolderStacks !== false
 						}
 					),
 					owned.toggle('showTrashStack', true, {
 						label: 'Open Trash as Stack Popup',
 						description: 'Clicking Trash opens the quick popup with Restore/Empty instead of launching the file manager',
-						icon: 'delete',
-						keywords: ['dock', 'trash', 'stack', 'popup', 'restore']
+						icon: 'delete'
 					})
 				]
 			}
@@ -284,91 +264,62 @@ export const dockModule: ModuleBehavior<Record<string, unknown>> = {
 				}))
 			}),
 			...(() => {
-				const parseArg = (raw: unknown): Record<string, unknown> | null => {
-					if (!raw) return null;
-					if (typeof raw === 'object') return raw as Record<string, unknown>;
-					if (typeof raw === 'string') {
-						const trimmed = raw.trim();
-						if (trimmed.startsWith('{')) {
-							try {
-								const parsed = JSON.parse(trimmed);
-								return parsed && typeof parsed === 'object'
-									? (parsed as Record<string, unknown>)
-									: null;
-							} catch {
-								return null;
-							}
-						}
-					}
-					return null;
-				};
-				const toApps = (raw: unknown): string[] => {
-					if (Array.isArray(raw)) {
-						return raw.filter((x): x is string => typeof x === 'string').map((x) => x.trim()).filter(Boolean);
-					}
-					if (typeof raw === 'string') {
-						return raw.split(',').map((x) => x.trim()).filter(Boolean);
-					}
-					return [];
+				const toApps = (raw: unknown): string[] =>
+					Array.isArray(raw)
+						? raw.filter((x): x is string => typeof x === 'string').map((x) => x.trim()).filter(Boolean)
+						: typeof raw === 'string'
+							? raw.split(',').map((x) => x.trim()).filter(Boolean)
+							: [];
+				const readFolderId = (arg: unknown) => {
+					const obj = parseJsonIpcArg(arg);
+					const id = obj ? String(obj.id ?? obj.folderId ?? '').trim() : String(arg ?? '').trim();
+					return { obj, id };
 				};
 				const createFolder = (arg?: unknown, appsArg?: unknown) => {
-					const obj = parseArg(arg);
+					const obj = parseJsonIpcArg(arg);
 					const name = obj
 						? String(obj.name ?? 'Folder')
 						: typeof arg === 'string' && arg.trim()
 							? arg.trim()
 							: 'Folder';
-					const appsList = obj ? toApps(obj.apps) : toApps(appsArg);
-					const folder = dockStore.createFolder(name, appsList);
-					return { ok: true, folder };
+					return { ok: true, folder: dockStore.createFolder(name, toApps(obj ? obj.apps : appsArg)) };
 				};
 				const renameFolder = (arg?: unknown, nameArg?: unknown) => {
-					const obj = parseArg(arg);
-					const id = obj ? String(obj.id ?? '').trim() : String(arg ?? '').trim();
+					const { obj, id } = readFolderId(arg);
 					const name = obj ? String(obj.name ?? '') : String(nameArg ?? '');
-					if (!id || !name.trim()) {
-						return { ok: false, error: 'Usage: dock rename-folder <id> <name>' };
-					}
+					if (!id || !name.trim()) return { ok: false, error: 'Usage: dock rename-folder <id> <name>' };
 					return { ok: true, renamed: dockStore.renameFolder(id, name), id, name: name.trim() };
 				};
 				const deleteFolder = (arg?: unknown) => {
-					const obj = parseArg(arg);
-					const id = obj ? String(obj.id ?? '').trim() : String(arg ?? '').trim();
+					const { id } = readFolderId(arg);
 					if (!id) return { ok: false, error: 'Usage: dock delete-folder <id>' };
 					return { ok: true, deleted: dockStore.deleteFolder(id), id };
 				};
 				const ungroupFolder = (arg?: unknown) => {
-					const obj = parseArg(arg);
-					const id = obj ? String(obj.id ?? '').trim() : String(arg ?? '').trim();
+					const { id } = readFolderId(arg);
 					if (!id) return { ok: false, error: 'Usage: dock ungroup-folder <id>' };
 					return { ok: true, ungrouped: dockStore.ungroupFolder(id), id };
 				};
 				const addToFolder = (arg?: unknown, appArg?: unknown, rmArg?: unknown) => {
-					const obj = parseArg(arg);
-					const id = obj ? String(obj.id ?? obj.folderId ?? '').trim() : String(arg ?? '').trim();
+					const { obj, id } = readFolderId(arg);
 					const appId = obj ? String(obj.appId ?? '').trim() : String(appArg ?? '').trim();
 					const removeStandalone = obj ? Boolean(obj.removeStandalone) : rmArg === 'true' || rmArg === true;
-					if (!id || !appId) {
-						return { ok: false, error: 'Usage: dock add-to-folder <id> <appId>' };
-					}
+					if (!id || !appId) return { ok: false, error: 'Usage: dock add-to-folder <id> <appId>' };
 					return { ok: true, added: dockStore.addAppToFolder(id, appId, removeStandalone), id, appId };
 				};
 				const removeFromFolder = (arg?: unknown, appArg?: unknown) => {
-					const obj = parseArg(arg);
-					const id = obj ? String(obj.id ?? obj.folderId ?? '').trim() : String(arg ?? '').trim();
+					const { obj, id } = readFolderId(arg);
 					const appId = obj ? String(obj.appId ?? obj.key ?? '').trim() : String(appArg ?? '').trim();
-					if (!id || !appId) {
-						return { ok: false, error: 'Usage: dock remove-from-folder <id> <appId>' };
-					}
+					if (!id || !appId) return { ok: false, error: 'Usage: dock remove-from-folder <id> <appId>' };
 					return { ok: true, removed: dockStore.removeAppFromFolder(id, appId), id, appId };
 				};
 				const openFolder = (arg?: unknown) => {
-					const obj = parseArg(arg);
-					const id = obj ? String(obj.id ?? obj.folderId ?? '').trim() : String(arg ?? '').trim();
+					const { obj, id } = readFolderId(arg);
 					if (!id) return { ok: false, error: 'Usage: dock open-folder <id>' };
-					const focusRename = Boolean(obj?.focusRename);
-					const openPicker = Boolean(obj?.openPicker);
-					const opened = dockStore.requestOpenFolder(id, { focusRename, openPicker });
+					const opened = dockStore.requestOpenFolder(id, {
+						focusRename: Boolean(obj?.focusRename),
+						openPicker: Boolean(obj?.openPicker)
+					});
 					return { ok: true, opened, id };
 				};
 				return {

@@ -5,7 +5,13 @@
  * bottom-right (status capsule opening Control Center) sharing the dock's baseline.
  */
 
-import { defineSettings, owned, type ModuleBehavior, type ModuleContext } from '#host';
+import {
+	createModuleSlot,
+	defineSettings,
+	owned,
+	type ModuleBehavior,
+	type ModuleContext
+} from '#host';
 
 export interface CornerDeckConfig {
 	height?: number;
@@ -17,11 +23,8 @@ export interface CornerDeckConfig {
 	showStatusPill?: boolean;
 }
 
-let activeCtx: ModuleContext<CornerDeckConfig> | null = null;
-
-export function getCornerDeckContext(): ModuleContext<CornerDeckConfig> | null {
-	return activeCtx;
-}
+const slot = createModuleSlot<CornerDeckConfig>();
+export const getCornerDeckContext = slot.get;
 
 interface CompositorRulesLike {
 	getState?(): Promise<{ layer_rules?: Array<Record<string, any>> }>;
@@ -99,7 +102,7 @@ export const cornerDeckModule: ModuleBehavior<CornerDeckConfig> = {
 				description: 'Floating bottom-left launcher/media pills and bottom-right status pill',
 				icon: 'dock_to_bottom',
 				order: 25,
-				keywords: ['corner', 'deck', 'bottom', 'pills', 'media', 'status', 'flowerfield'],
+				keywords: ['flowerfield'],
 				relatedPages: ['workspace/dock', 'workspace/bar', 'workspace/launcher']
 			}
 		],
@@ -164,11 +167,9 @@ export const cornerDeckModule: ModuleBehavior<CornerDeckConfig> = {
 	}),
 
 	start(ctx) {
-		activeCtx = ctx;
+		const unbind = slot.bind(ctx);
 		void syncCornerDeckLayerRules(ctx);
-		return () => {
-			if (activeCtx === ctx) activeCtx = null;
-		};
+		return unbind;
 	}
 };
 

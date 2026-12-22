@@ -39,8 +39,7 @@ export const tabBarModule: ModuleBehavior = {
 					owned.toggle('enabled', true, {
 						label: 'Enable Column Tab Bars',
 						description: 'Show desktop-styled tab chrome attached to tabbed scrolling columns',
-						icon: 'tab',
-						keywords: ['tabs', 'tab-bar', 'columns', 'chrome', 'window']
+						icon: 'tab'
 					}),
 					owned.select(
 						'mode',
@@ -54,8 +53,7 @@ export const tabBarModule: ModuleBehavior = {
 						{
 							label: 'Chrome Style',
 							description: 'Choose between a fused docked bar, zero-reflow floating pill, vertical side rail, or compact corner badge',
-							icon: 'view_compact',
-							keywords: ['tabs', 'mode', 'style', 'docked', 'pill', 'rail', 'corner']
+							icon: 'view_compact'
 						}
 					),
 					owned.select(
@@ -69,7 +67,7 @@ export const tabBarModule: ModuleBehavior = {
 							label: 'Attached Edge',
 							description: 'Which horizontal edge hosts the bar, pill, or corner badge',
 							icon: 'vertical_align_top',
-							keywords: ['tabs', 'edge', 'position', 'top', 'bottom']
+							keywords: ['position']
 						}
 					),
 					owned.select(
@@ -82,8 +80,7 @@ export const tabBarModule: ModuleBehavior = {
 						{
 							label: 'Rail Side',
 							description: 'Which vertical edge hosts the sidebar rail in Side Rail mode',
-							icon: 'dock_to_left',
-							keywords: ['tabs', 'rail', 'sidebar', 'left', 'right']
+							icon: 'dock_to_left'
 						}
 					),
 					owned.slider('railWidth', 44, {
@@ -93,8 +90,7 @@ export const tabBarModule: ModuleBehavior = {
 						min: 40,
 						max: 220,
 						step: 8,
-						unit: 'px',
-						keywords: ['tabs', 'rail', 'width', 'sidebar']
+						unit: 'px'
 					}),
 					owned.slider('height', 32, {
 						label: 'Tab Bar Height',
@@ -103,8 +99,7 @@ export const tabBarModule: ModuleBehavior = {
 						min: 26,
 						max: 44,
 						step: 2,
-						unit: 'px',
-						keywords: ['tabs', 'height', 'size', 'thickness']
+						unit: 'px'
 					}),
 					owned.slider('gap', 0, {
 						label: 'Gap Between Chrome & Window',
@@ -114,31 +109,28 @@ export const tabBarModule: ModuleBehavior = {
 						max: 16,
 						step: 1,
 						unit: 'px',
-						keywords: ['tabs', 'gap', 'spacing', 'margin']
+						keywords: ['margin']
 					}),
 					owned.toggle('hideWhenSingleTab', true, {
 						label: 'Hide on Single-Window Columns',
 						description: 'Fold chrome away cleanly when a column contains only one window',
 						icon: 'filter_1',
-						keywords: ['tabs', 'single', 'hide', 'minimal']
+						keywords: ['minimal']
 					}),
 					owned.toggle('showIcons', true, {
 						label: 'Show Application Icons',
 						description: 'Display window or app icons next to each tab title',
-						icon: 'apps',
-						keywords: ['tabs', 'icons', 'app']
+						icon: 'apps'
 					}),
 					owned.toggle('showCloseButton', true, {
 						label: 'Show Tab Close Button',
 						description: 'Show a close button on non-pinned tabs in addition to middle-click close',
-						icon: 'close',
-						keywords: ['tabs', 'close', 'button']
+						icon: 'close'
 					}),
 					owned.toggle('showPreviews', true, {
 						label: 'Show Live Hover Previews',
 						description: 'Preview inactive tab contents on hover when live thumbnails are available',
-						icon: 'preview',
-						keywords: ['tabs', 'preview', 'thumbnail', 'hover']
+						icon: 'preview'
 					})
 				]
 			}

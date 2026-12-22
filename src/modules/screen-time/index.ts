@@ -1,4 +1,5 @@
 import {
+	createModuleSlot,
 	defineSettings,
 	live,
 	owned,
@@ -17,11 +18,8 @@ import type {
 import { ScreenTimeProvider } from './provider.svelte.ts';
 import type { ScreenTimeContract, ScreenTimeModuleConfig, ScreenTimeUsageEntry } from './types.ts';
 
-let activeCtx: ModuleContext<ScreenTimeModuleConfig> | null = null;
-
-export function getScreenTimeContext(): ModuleContext<ScreenTimeModuleConfig> | null {
-	return activeCtx;
-}
+const slot = createModuleSlot<ScreenTimeModuleConfig>();
+export const getScreenTimeContext = slot.get;
 
 const SCREEN_TIME_IPC_META: IpcActionMetaMap = {
 	status: {
@@ -419,18 +417,7 @@ export const screenTimeModule: ModuleBehavior<ScreenTimeModuleConfig> = {
 					'Track active app and website usage, set daily goals and per-target limits, and get 20-20-20 eye-break reminders',
 				icon: 'hourglass_top',
 				order: 52,
-				keywords: [
-					'screen time',
-					'wellbeing',
-					'digital wellbeing',
-					'usage',
-					'limits',
-					'focus',
-					'eye break',
-					'20-20-20',
-					'habits',
-					'timer'
-				],
+				keywords: ['digital wellbeing', 'focus', 'habits'],
 				relatedPages: ['workspace/notifications', 'workspace/bar', 'workspace/clock-weather']
 			}
 		],
@@ -447,7 +434,6 @@ export const screenTimeModule: ModuleBehavior<ScreenTimeModuleConfig> = {
 						label: 'Pause Tracking',
 						description: 'Temporarily stop accumulating active screen time without losing history',
 						icon: 'pause_circle',
-						keywords: ['pause', 'stop', 'screen time', 'tracking', 'privacy'],
 						get: (ctx) => Boolean(ctx?.useOptional<ScreenTimeContract>('screen-time')?.paused),
 						set: (val, ctx) => {
 							ctx?.useOptional<ScreenTimeContract>('screen-time')?.setPaused(Boolean(val));
@@ -456,8 +442,7 @@ export const screenTimeModule: ModuleBehavior<ScreenTimeModuleConfig> = {
 					owned.toggle('dailyGoalEnabled', false, {
 						label: 'Daily Screen Time Goal',
 						description: 'Show daily goal progress in the bar & panel and notify at 85% and 100%',
-						icon: 'flag',
-						keywords: ['daily goal', 'limit', 'target', 'wellbeing', 'alert']
+						icon: 'flag'
 					}),
 					owned.slider('dailyGoalMinutes', 480, {
 						label: 'Daily Goal Limit',
@@ -466,8 +451,7 @@ export const screenTimeModule: ModuleBehavior<ScreenTimeModuleConfig> = {
 						min: 30,
 						max: 720,
 						step: 15,
-						unit: 'min',
-						keywords: ['daily goal', 'minutes', 'hours', 'budget', 'limit']
+						unit: 'min'
 					})
 				]
 			},
@@ -483,7 +467,7 @@ export const screenTimeModule: ModuleBehavior<ScreenTimeModuleConfig> = {
 						description:
 							'Notify every break interval to look 20 feet away for 20 seconds; resets automatically after 3 minutes idle/locked',
 						icon: 'visibility',
-						keywords: ['eye break', '20-20-20', 'break', 'reminder', 'rest', 'eyes']
+						keywords: ['rest']
 					}),
 					owned.slider('breakIntervalMinutes', 20, {
 						label: 'Break Reminder Interval',
@@ -492,8 +476,7 @@ export const screenTimeModule: ModuleBehavior<ScreenTimeModuleConfig> = {
 						min: 10,
 						max: 90,
 						step: 5,
-						unit: 'min',
-						keywords: ['break', 'interval', 'reminder', 'minutes']
+						unit: 'min'
 					}),
 					owned.slider('retentionDays', 30, {
 						label: 'History Retention',
@@ -502,8 +485,7 @@ export const screenTimeModule: ModuleBehavior<ScreenTimeModuleConfig> = {
 						min: 7,
 						max: 180,
 						step: 1,
-						unit: 'days',
-						keywords: ['history', 'retention', 'days', 'storage', 'privacy']
+						unit: 'days'
 					})
 				]
 			}
@@ -520,7 +502,7 @@ export const screenTimeModule: ModuleBehavior<ScreenTimeModuleConfig> = {
 						id: 'screen-time-app-limits',
 						title: 'Top Apps & Website Limits',
 						description: 'Inspect today’s app/website usage breakdown and configure per-target daily limits',
-						keywords: ['apps', 'websites', 'limits', 'breakdown', 'usage', 'chart']
+						keywords: ['chart']
 					}
 				],
 				load: () => import('./ScreenTimePanel.svelte').then((m) => m.default)
@@ -531,14 +513,13 @@ export const screenTimeModule: ModuleBehavior<ScreenTimeModuleConfig> = {
 	probe: () => true,
 
 	start(ctx: ModuleContext<ScreenTimeModuleConfig>) {
-		activeCtx = ctx;
+		slot.bind(ctx);
 		const provider = new ScreenTimeProvider(ctx);
 		provider.start();
 		ctx.provide<ScreenTimeContract>('screen-time', provider);
 
 		const handlers = buildScreenTimeIpcHandlers(ctx);
 		ctx.registerIpc?.(handlers, 'screen-time', SCREEN_TIME_IPC_META);
-
 		useModuleConfig(ctx, {}, () => provider.syncSettings());
 
 		const launcherProvider = createScreenTimeLauncherProvider(provider, ctx);
@@ -561,37 +542,27 @@ export const screenTimeModule: ModuleBehavior<ScreenTimeModuleConfig> = {
 				unbindLauncher();
 				return;
 			}
-			if (!force && launcher === boundLauncher && unsubLauncherProvider !== null) {
-				return;
-			}
+			if (!force && launcher === boundLauncher && unsubLauncherProvider !== null) return;
 			unbindLauncher();
 			boundLauncher = launcher;
 			unsubLauncherProvider = launcher.registerProvider(launcherProvider);
 		};
 
 		bindLauncher();
-		const offHostStarted = ctx.on('host:started', () => bindLauncher(false));
-		const offModEnabled = ctx.on('host:module-enabled', (ev) => {
+		ctx.on('host:started', () => bindLauncher(false));
+		const onLauncherChange = (ev: unknown) => {
 			const modId = (ev as { moduleId?: unknown } | null)?.moduleId;
 			if (!modId || modId === 'launcher') bindLauncher(true);
-		});
-		const offModReloaded = ctx.on('host:module-reloaded', (ev) => {
-			const modId = (ev as { moduleId?: unknown } | null)?.moduleId;
-			if (!modId || modId === 'launcher') bindLauncher(true);
-		});
-		const offModDisabled = ctx.on('host:module-disabled', (ev) => {
-			const modId = (ev as { moduleId?: unknown } | null)?.moduleId;
-			if (modId === 'launcher') unbindLauncher();
+		};
+		ctx.on('host:module-enabled', onLauncherChange);
+		ctx.on('host:module-reloaded', onLauncherChange);
+		ctx.on('host:module-disabled', (ev) => {
+			if ((ev as { moduleId?: unknown } | null)?.moduleId === 'launcher') unbindLauncher();
 		});
 
 		return () => {
-			offHostStarted();
-			offModEnabled();
-			offModReloaded();
-			offModDisabled();
 			unbindLauncher();
 			provider.stop();
-			if (activeCtx === ctx) activeCtx = null;
 		};
 	},
 

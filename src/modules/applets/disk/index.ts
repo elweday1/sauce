@@ -1,69 +1,46 @@
-import { defineSettings, type ModuleBehavior, type ModuleContext } from '#host';
+import { createModuleSlot, defineSettings, type ModuleBehavior } from '#host';
 import type { StorageContract } from './types.ts';
 import { createUdisksStorage } from './udisks.svelte.ts';
 
-export type {
-	DriveHealthInfo,
-	StorageContract,
-	StorageDrive,
-	StorageMount,
-	StorageService
-} from './types.ts';
-export {
-	createUdisksStorage,
-	formatBytes,
-	hasUdisksService,
-	openMountPath
-} from './udisks.svelte.ts';
+export type { DriveHealthInfo, StorageContract, StorageDrive, StorageMount, StorageService } from './types.ts';
+export { createUdisksStorage, formatBytes, hasUdisksService, openMountPath } from './udisks.svelte.ts';
 
-/** The disk applet has no owned config knobs; mounts and drives are owned live by UDisks2. */
 export type DiskModuleConfig = Record<string, unknown>;
 
-let activeCtx: ModuleContext<DiskModuleConfig> | null = null;
+const slot = createModuleSlot<DiskModuleConfig>();
+export const getDiskContext = slot.get;
+
 let activeStorage: StorageContract | null = null;
-
-/** Returns the active module context while the disk module is started. */
-export function getDiskContext(): ModuleContext<DiskModuleConfig> | null {
-	return activeCtx;
-}
-
-/** Returns the active storage backend while the disk module is started. */
 export function getDiskStorage(): StorageContract | null {
 	return activeStorage;
 }
 
 export const diskModule: ModuleBehavior<DiskModuleConfig> = {
 	async start(ctx) {
-		activeCtx = ctx;
+		const unbind = slot.bind(ctx);
 		const override = ctx.useOptional<StorageContract>('storage');
 		const owned = override ? null : createUdisksStorage(ctx);
 		const resolved = override ?? owned;
 		activeStorage = resolved;
 
+		const cleanup = () => {
+			owned?.stop();
+			if (activeStorage === resolved) activeStorage = null;
+			unbind();
+		};
 		if (owned) {
 			try {
 				await owned.start();
 				if (ctx.scope.disposed) {
-					owned.stop();
-					if (activeStorage === resolved) activeStorage = null;
-					if (activeCtx === ctx) activeCtx = null;
+					cleanup();
 					return;
 				}
 			} catch (err) {
-				owned.stop();
-				if (activeStorage === resolved) activeStorage = null;
-				if (activeCtx === ctx) activeCtx = null;
+				cleanup();
 				throw err;
 			}
 		}
-
-		return () => {
-			if (owned) {
-				owned.stop();
-			}
-			if (activeStorage === resolved) activeStorage = null;
-			if (activeCtx === ctx) activeCtx = null;
-		};
+		return cleanup;
 	},
 	surfaces: {
 		tile: () => import('./DiskTile.svelte').then((m) => m.default),
@@ -74,12 +51,9 @@ export const diskModule: ModuleBehavior<DiskModuleConfig> = {
 		moduleId: 'disk',
 		page: 'hardware/storage',
 		pageSummary: () => {
-			const storage = getDiskStorage();
-			if (!storage) return null;
-			const drives = storage.drives.length;
-			const mounted = storage.mounts.length;
-			if (drives === 0 && mounted === 0) return null;
-			return `${drives} ${drives === 1 ? 'drive' : 'drives'} · ${mounted} mounted`;
+			const s = getDiskStorage();
+			if (!s || (s.drives.length === 0 && s.mounts.length === 0)) return null;
+			return `${s.drives.length} ${s.drives.length === 1 ? 'drive' : 'drives'} · ${s.mounts.length} mounted`;
 		},
 		pages: [
 			{
@@ -99,42 +73,12 @@ export const diskModule: ModuleBehavior<DiskModuleConfig> = {
 				title: 'Storage & Drives',
 				order: 10,
 				searchEntries: [
-					{
-						id: 'luks-unlock',
-						title: 'LUKS Unlock',
-						description: 'Unlock and lock encrypted LUKS storage volumes',
-						keywords: ['disk', 'storage', 'luks', 'encrypt', 'unlock', 'crypt']
-					},
-					{
-						id: 'smart-health',
-						title: 'SMART Health',
-						description: 'Inspect drive temperature and SMART health diagnostics',
-						keywords: ['disk', 'storage', 'smart', 'health', 'temperature', 'ssd', 'nvme']
-					},
-					{
-						id: 'eject-drive',
-						title: 'Eject / Safely Remove Drive',
-						description: 'Unmount and power off removable USB, SD, and external drives',
-						keywords: ['disk', 'storage', 'eject', 'unmount', 'usb', 'remove', 'sd card', 'flash']
-					},
-					{
-						id: 'disk-usage',
-						title: 'Disk Usage',
-						description: 'Used and free space gauges for every mounted volume',
-						keywords: ['disk', 'storage', 'usage', 'space', 'free', 'capacity', 'full']
-					},
-					{
-						id: 'mtp-phone',
-						title: 'MTP Phone',
-						description: 'Browse and mount connected Android and MTP mobile devices',
-						keywords: ['disk', 'storage', 'mtp', 'phone', 'android', 'usb']
-					},
-					{
-						id: 'network-mounts',
-						title: 'Network Mounts',
-						description: 'Manage SMB, SFTP, and GVFS remote network filesystems',
-						keywords: ['disk', 'storage', 'network', 'mount', 'smb', 'sftp', 'nfs', 'gvfs']
-					}
+					{ id: 'luks-unlock', title: 'LUKS Unlock', description: 'Unlock and lock encrypted LUKS storage volumes', keywords: ['crypt'] },
+					{ id: 'smart-health', title: 'SMART Health', description: 'Inspect drive temperature and SMART health diagnostics', keywords: ['ssd', 'nvme'] },
+					{ id: 'eject-drive', title: 'Eject / Safely Remove Drive', description: 'Unmount and power off removable USB, SD, and external drives', keywords: ['sd card', 'flash'] },
+					{ id: 'disk-usage', title: 'Disk Usage', description: 'Used and free space gauges for every mounted volume', keywords: ['capacity'] },
+					{ id: 'mtp-phone', title: 'MTP Phone', description: 'Browse and mount connected Android and MTP mobile devices', keywords: ['usb'] },
+					{ id: 'network-mounts', title: 'Network Mounts', description: 'Manage SMB, SFTP, and GVFS remote network filesystems', keywords: ['nfs'] }
 				],
 				load: () => import('./DiskPanel.svelte').then((m) => m.default)
 			}
@@ -153,12 +97,8 @@ export const diskModule: ModuleBehavior<DiskModuleConfig> = {
 		};
 		return {
 			status: () => {
-				const storage = resolveStorage();
-				return {
-					drives: storage.drives,
-					mounts: storage.mounts,
-					driveHealth: storage.driveHealth ?? []
-				};
+				const s = resolveStorage();
+				return { drives: s.drives, mounts: s.mounts, driveHealth: s.driveHealth ?? [] };
 			},
 			mount: async (id: string) => {
 				const driveId = requireDriveId(id);
@@ -172,9 +112,9 @@ export const diskModule: ModuleBehavior<DiskModuleConfig> = {
 			},
 			lock: async (id: string) => {
 				const driveId = requireDriveId(id);
-				const storage = resolveStorage();
-				if (!storage.lockLuks) throw new Error('LUKS lock is not supported by active storage backend');
-				await storage.lockLuks(driveId);
+				const s = resolveStorage();
+				if (!s.lockLuks) throw new Error('LUKS lock is not supported by active storage backend');
+				await s.lockLuks(driveId);
 				return { locked: driveId };
 			},
 			eject: async (id: string) => {

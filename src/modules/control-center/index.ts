@@ -5,22 +5,20 @@
  * Uses `children(config)` so ONLY the tile submodules configured in `config.kdl` are ever loaded.
  */
 
-import type { ModuleBehavior, ModuleContext } from '#host';
+import { bindEvents, type ModuleBehavior, type ModuleContext } from '#host';
 import { getSharedWmBusClient } from '#ui';
-import type { AudioContract } from './deps.types.ts';
-import type { BatteryContract } from './deps.types.ts';
-import type { BluetoothContract } from './deps.types.ts';
-import type { CompositorContract } from './deps.types.ts';
-import type { InputModeContract } from './deps.types.ts';
-import type { NetworkContract } from './deps.types.ts';
-import type { NightLightContract } from './deps.types.ts';
-import type { NotificationsContract } from './deps.types.ts';
-import type { SessionContract } from './deps.types.ts';
-import {
-	ADD_SUBPAGE_ID,
-	ccGrid,
-	resolveCcChildren
-} from './cc-grid.svelte.ts';
+import type {
+	AudioContract,
+	BatteryContract,
+	BluetoothContract,
+	CompositorContract,
+	InputModeContract,
+	NetworkContract,
+	NightLightContract,
+	NotificationsContract,
+	SessionContract
+} from './deps.types.ts';
+import { ADD_SUBPAGE_ID, ccGrid, resolveCcChildren } from './cc-grid.svelte.ts';
 
 export {
 	CC_GRID_COLS,
@@ -62,64 +60,44 @@ export const controlCenterModule: ModuleBehavior<Record<string, unknown>> = {
 			inputMode: ctx.useOptional<InputModeContract>('input-mode') ?? null
 		});
 
-		const offSubpage = ctx.on('cc:subpage', (payload) => {
-			if (typeof payload === 'string' && payload) {
-				ccGrid.openSubpage(payload);
-				ctx.emit('panel:open', { id: 'control-center', subpage: payload });
+		const offEvents = bindEvents(ctx, {
+			'cc:subpage': (payload) => {
+				if (typeof payload === 'string' && payload) {
+					ccGrid.openSubpage(payload);
+					ctx.emit('panel:open', { id: 'control-center', subpage: payload });
+				}
+			},
+			'cc:edit': (payload) => {
+				ccGrid.toggleEditMode(typeof payload === 'boolean' ? payload : undefined);
+				if (ccGrid.editMode) ctx.emit('panel:open', { id: 'control-center', subpage: 'edit' });
+			},
+			'surface:close-all': () => {
+				ccGrid.resetSubpages();
+				ccGrid.toggleEditMode(false);
+				ccGrid.isOpen = false;
+				ctx.emit('panel:close', { id: 'control-center' });
 			}
-		});
-
-		const offEdit = ctx.on('cc:edit', (payload) => {
-			const enabled = typeof payload === 'boolean' ? payload : undefined;
-			ccGrid.toggleEditMode(enabled);
-			if (ccGrid.editMode) {
-				ctx.emit('panel:open', { id: 'control-center', subpage: 'edit' });
-			}
-		});
-
-		const offCloseAll = ctx.on('surface:close-all', () => {
-			ccGrid.resetSubpages();
-			ccGrid.toggleEditMode(false);
-			ccGrid.isOpen = false;
-			ctx.emit('panel:close', { id: 'control-center' });
 		});
 
 		return () => {
-			offSubpage();
-			offEdit();
-			offCloseAll();
+			offEvents();
 			ccGrid.teardown();
 		};
 	},
 
 	ipc(ctx) {
+		const routeSubpage = (topic: 'panel:toggle' | 'panel:open', subpage?: string, resetEmpty = false) => {
+			const cleanSub = subpage?.trim() || undefined;
+			if (cleanSub === 'edit') ccGrid.toggleEditMode(true);
+			else if (cleanSub === 'add') ccGrid.openSubpage(ADD_SUBPAGE_ID);
+			else if (cleanSub) ccGrid.openSubpage(cleanSub);
+			else if (resetEmpty) ccGrid.resetSubpages();
+			ctx.emit(topic, { id: 'control-center', subpage: cleanSub });
+			return { ok: true, subpage: cleanSub ?? null, editMode: ccGrid.editMode };
+		};
 		return {
-			toggle: (subpage?: string) => {
-				const cleanSub = subpage?.trim() || undefined;
-				if (cleanSub === 'edit') {
-					ccGrid.toggleEditMode(true);
-				} else if (cleanSub === 'add') {
-					ccGrid.openSubpage(ADD_SUBPAGE_ID);
-				} else if (cleanSub) {
-					ccGrid.openSubpage(cleanSub);
-				}
-				ctx.emit('panel:toggle', { id: 'control-center', subpage: cleanSub });
-				return { ok: true, subpage: cleanSub ?? null, editMode: ccGrid.editMode };
-			},
-			open: (subpage?: string) => {
-				const cleanSub = subpage?.trim() || undefined;
-				if (cleanSub === 'edit') {
-					ccGrid.toggleEditMode(true);
-				} else if (cleanSub === 'add') {
-					ccGrid.openSubpage(ADD_SUBPAGE_ID);
-				} else if (cleanSub) {
-					ccGrid.openSubpage(cleanSub);
-				} else {
-					ccGrid.resetSubpages();
-				}
-				ctx.emit('panel:open', { id: 'control-center', subpage: cleanSub });
-				return { ok: true, subpage: cleanSub ?? null, editMode: ccGrid.editMode };
-			},
+			toggle: (subpage?: string) => routeSubpage('panel:toggle', subpage),
+			open: (subpage?: string) => routeSubpage('panel:open', subpage, true),
 			close: () => {
 				ccGrid.resetSubpages();
 				ccGrid.toggleEditMode(false);
@@ -127,9 +105,7 @@ export const controlCenterModule: ModuleBehavior<Record<string, unknown>> = {
 				return { ok: true };
 			},
 			edit: (arg?: string) => {
-				if (arg === 'undo') {
-					return { undone: ccGrid.undo(), editMode: ccGrid.editMode };
-				}
+				if (arg === 'undo') return { undone: ccGrid.undo(), editMode: ccGrid.editMode };
 				if (arg === 'reset') {
 					ccGrid.reset();
 					return { reset: true, editMode: ccGrid.editMode };
@@ -141,9 +117,7 @@ export const controlCenterModule: ModuleBehavior<Record<string, unknown>> = {
 							? false
 							: undefined;
 				const editMode = ccGrid.toggleEditMode(force);
-				if (editMode) {
-					ctx.emit('panel:open', { id: 'control-center', subpage: 'edit' });
-				}
+				if (editMode) ctx.emit('panel:open', { id: 'control-center', subpage: 'edit' });
 				return { editMode, canUndo: ccGrid.canUndo };
 			},
 			status: () => ({

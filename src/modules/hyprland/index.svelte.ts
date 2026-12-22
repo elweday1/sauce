@@ -626,67 +626,60 @@ class HyprlandCompositorProvider implements CompositorContract {
 			}
 		};
 
+		const applyMonitorRule = async (
+			output: string,
+			overrides: {
+				mode?: string;
+				pos?: string;
+				scale?: string;
+				transformCode?: number;
+				forceTransform?: boolean;
+			}
+		): Promise<void> => {
+			const cur = self.#outputs.find((o) => o.name === output);
+			const mode = overrides.mode ?? (cur ? self.#formatCurrentModeSpec(cur) : 'preferred');
+			const pos = overrides.pos ?? (cur ? `${Math.round(cur.x)}x${Math.round(cur.y)}` : 'auto');
+			const scale = overrides.scale ?? (cur && cur.scale > 0 ? String(cur.scale) : 'auto');
+			const tCode = overrides.transformCode ?? (cur ? toHyprTransformCode(cur.transform) : 0);
+			const suffix = overrides.forceTransform || tCode ? `,transform,${tCode}` : '';
+			await execAsync(['hyprctl', 'keyword', 'monitor', `${output},${mode},${pos},${scale}${suffix}`]);
+			self.#scheduleRefresh(50);
+		};
+
 		this.outputConfig = {
-			async setMode(output: string, width: number, height: number, refreshHz?: number): Promise<void> {
+			setMode(output: string, width: number, height: number, refreshHz?: number): Promise<void> {
 				const cur = self.#outputs.find((o) => o.name === output);
-				const w = Math.max(1, Math.round(width));
-				const h = Math.max(1, Math.round(height));
 				const hz =
 					typeof refreshHz === 'number' && Number.isFinite(refreshHz) && refreshHz > 0
 						? refreshHz
 						: cur?.refreshHz ?? 60;
-				const pos = cur ? `${Math.round(cur.x)}x${Math.round(cur.y)}` : 'auto';
-				const scale = cur && cur.scale > 0 ? String(cur.scale) : 'auto';
-				const tCode = cur ? toHyprTransformCode(cur.transform) : 0;
-				const rule = `${output},${w}x${h}@${hz.toFixed(2)},${pos},${scale}${tCode ? `,transform,${tCode}` : ''}`;
-				await execAsync(['hyprctl', 'keyword', 'monitor', rule]);
-				self.#scheduleRefresh(50);
+				return applyMonitorRule(output, {
+					mode: `${Math.max(1, Math.round(width))}x${Math.max(1, Math.round(height))}@${hz.toFixed(2)}`
+				});
 			},
-			async setScale(output: string, scale: number): Promise<void> {
-				const clamped = Math.max(0.25, Math.min(4.0, Number(scale)));
-				const cur = self.#outputs.find((o) => o.name === output);
-				const modePart = cur ? self.#formatCurrentModeSpec(cur) : 'preferred';
-				const pos = cur ? `${Math.round(cur.x)}x${Math.round(cur.y)}` : 'auto';
-				const tCode = cur ? toHyprTransformCode(cur.transform) : 0;
-				const rule = `${output},${modePart},${pos},${clamped}${tCode ? `,transform,${tCode}` : ''}`;
-				await execAsync(['hyprctl', 'keyword', 'monitor', rule]);
-				self.#scheduleRefresh(50);
+			setScale(output: string, scale: number): Promise<void> {
+				return applyMonitorRule(output, { scale: String(Math.max(0.25, Math.min(4.0, Number(scale)))) });
 			},
-			async setTransform(output: string, transform: OutputTransform): Promise<void> {
-				const cur = self.#outputs.find((o) => o.name === output);
-				const modePart = cur ? self.#formatCurrentModeSpec(cur) : 'preferred';
-				const pos = cur ? `${Math.round(cur.x)}x${Math.round(cur.y)}` : 'auto';
-				const scale = cur && cur.scale > 0 ? String(cur.scale) : 'auto';
-				const tCode = toHyprTransformCode(transform);
-				const rule = `${output},${modePart},${pos},${scale},transform,${tCode}`;
-				await execAsync(['hyprctl', 'keyword', 'monitor', rule]);
-				self.#scheduleRefresh(50);
+			setTransform(output: string, transform: OutputTransform): Promise<void> {
+				return applyMonitorRule(output, {
+					transformCode: toHyprTransformCode(transform),
+					forceTransform: true
+				});
 			},
 			async setVrr(_output: string, enabled: boolean, onDemand = false): Promise<void> {
-				const mode = !enabled ? '0' : onDemand ? '2' : '1';
-				await execAsync(['hyprctl', 'keyword', 'misc:vrr', mode]);
+				await execAsync(['hyprctl', 'keyword', 'misc:vrr', !enabled ? '0' : onDemand ? '2' : '1']);
 				self.#scheduleRefresh(50);
 			},
-			async setPosition(output: string, x: number, y: number): Promise<void> {
-				const cur = self.#outputs.find((o) => o.name === output);
-				const modePart = cur ? self.#formatCurrentModeSpec(cur) : 'preferred';
-				const scale = cur && cur.scale > 0 ? String(cur.scale) : 'auto';
-				const tCode = cur ? toHyprTransformCode(cur.transform) : 0;
-				const rule = `${output},${modePart},${Math.round(x)}x${Math.round(y)},${scale}${tCode ? `,transform,${tCode}` : ''}`;
-				await execAsync(['hyprctl', 'keyword', 'monitor', rule]);
-				self.#scheduleRefresh(50);
+			setPosition(output: string, x: number, y: number): Promise<void> {
+				return applyMonitorRule(output, { pos: `${Math.round(x)}x${Math.round(y)}` });
 			},
 			async setEnabled(output: string, enabled: boolean): Promise<void> {
 				if (!enabled) {
 					await execAsync(['hyprctl', 'keyword', 'monitor', `${output},disable`]);
-				} else {
-					const cur = self.#outputs.find((o) => o.name === output);
-					const modePart = cur ? self.#formatCurrentModeSpec(cur) : 'preferred';
-					const pos = cur ? `${Math.round(cur.x)}x${Math.round(cur.y)}` : 'auto';
-					const scale = cur && cur.scale > 0 ? String(cur.scale) : 'auto';
-					await execAsync(['hyprctl', 'keyword', 'monitor', `${output},${modePart},${pos},${scale}`]);
+					self.#scheduleRefresh(50);
+					return;
 				}
-				self.#scheduleRefresh(50);
+				await applyMonitorRule(output, { transformCode: 0 });
 			}
 		};
 
@@ -1180,39 +1173,33 @@ class HyprlandCompositorProvider implements CompositorContract {
 					inputHandle = emitInput?.(inputState);
 				}
 				persistInput();
-				const kw = (k: string, v: unknown) =>
-					void execAsync(['hyprctl', 'keyword', k, sanitizeConfValue(v)]).catch(() => {});
-				if (patch.tapToClick !== undefined) kw('input:touchpad:tap-to-click', patch.tapToClick);
-				if (patch.touchpadNaturalScroll !== undefined) {
-					kw('input:touchpad:natural_scroll', patch.touchpadNaturalScroll);
+				const inputKeywords: ReadonlyArray<
+					readonly [keyof CompositorInputState, string, ((v: unknown) => unknown)?]
+				> = [
+					['tapToClick', 'input:touchpad:tap-to-click'],
+					['touchpadNaturalScroll', 'input:touchpad:natural_scroll'],
+					['disableWhileTyping', 'input:touchpad:disable_while_typing'],
+					['mouseNaturalScroll', 'input:natural_scroll'],
+					['mouseLeftHanded', 'input:left_handed'],
+					['mouseSpeed', 'input:sensitivity', (v) => Number(v).toFixed(2)],
+					['mouseAccelProfile', 'input:accel_profile'],
+					['repeatDelay', 'input:repeat_delay', (v) => Math.round(Number(v))],
+					['repeatRate', 'input:repeat_rate', (v) => Math.round(Number(v))],
+					['numlock', 'input:numlock_by_default', Boolean],
+					['xkbLayout', 'input:kb_layout'],
+					['xkbVariant', 'input:kb_variant'],
+					['xkbOptions', 'input:kb_options']
+				];
+				for (const [field, key, fmt] of inputKeywords) {
+					if (patch[field] !== undefined) {
+						void execAsync([
+							'hyprctl',
+							'keyword',
+							key,
+							sanitizeConfValue(fmt ? fmt(patch[field]) : patch[field])
+						]).catch(() => {});
+					}
 				}
-				if (patch.disableWhileTyping !== undefined) {
-					kw('input:touchpad:disable_while_typing', patch.disableWhileTyping);
-				}
-				if (patch.mouseNaturalScroll !== undefined) {
-					kw('input:natural_scroll', patch.mouseNaturalScroll);
-				}
-				if (patch.mouseLeftHanded !== undefined) {
-					kw('input:left_handed', patch.mouseLeftHanded);
-				}
-				if (patch.mouseSpeed !== undefined) {
-					kw('input:sensitivity', Number(patch.mouseSpeed).toFixed(2));
-				}
-				if (patch.mouseAccelProfile !== undefined) {
-					kw('input:accel_profile', patch.mouseAccelProfile);
-				}
-				if (patch.repeatDelay !== undefined) {
-					kw('input:repeat_delay', Math.round(Number(patch.repeatDelay)));
-				}
-				if (patch.repeatRate !== undefined) {
-					kw('input:repeat_rate', Math.round(Number(patch.repeatRate)));
-				}
-				if (patch.numlock !== undefined) {
-					kw('input:numlock_by_default', Boolean(patch.numlock));
-				}
-				if (patch.xkbLayout !== undefined) kw('input:kb_layout', patch.xkbLayout);
-				if (patch.xkbVariant !== undefined) kw('input:kb_variant', patch.xkbVariant);
-				if (patch.xkbOptions !== undefined) kw('input:kb_options', patch.xkbOptions);
 			}),
 
 			this.#ctx.on<Partial<CompositorCursorState>>('compositor:set-cursor', (patch) => {

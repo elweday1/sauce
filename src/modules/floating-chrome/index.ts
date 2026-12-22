@@ -40,25 +40,23 @@ export const floatingChromeModule: ModuleBehavior = {
 						label: 'Enable Floating Window Chrome',
 						description: 'Attach unobtrusive hover controls and a resize grip to floating & PiP windows',
 						icon: 'picture_in_picture_alt',
-						keywords: ['floating', 'pip', 'chrome', 'sticky', 'resize', 'window']
+						keywords: ['sticky']
 					}),
 					owned.toggle('showControls', true, {
 						label: 'Show Top-Right Control Pill',
 						description: 'Show drag, sticky, above-fullscreen, snap-to-tile, and close buttons',
-						icon: 'tune',
-						keywords: ['floating', 'controls', 'sticky', 'pip', 'buttons']
+						icon: 'tune'
 					}),
 					owned.toggle('showResizeGrip', true, {
 						label: 'Show Bottom-Right Resize Grip',
 						description: 'Show a subtle corner handle to resize borderless floating windows by mouse or touch',
-						icon: 'open_in_full',
-						keywords: ['floating', 'resize', 'grip', 'corner', 'touch']
+						icon: 'open_in_full'
 					}),
 					owned.toggle('autoHide', true, {
 						label: 'Dim Controls Until Hovered',
 						description: 'Keep controls subtle while idle and bring them to full contrast on hover',
 						icon: 'visibility',
-						keywords: ['floating', 'autohide', 'opacity', 'hover']
+						keywords: ['autohide', 'opacity']
 					})
 				]
 			}

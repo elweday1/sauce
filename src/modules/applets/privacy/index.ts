@@ -1,45 +1,28 @@
 import type { AudioContract, CompositorContract, LocationContract } from './deps.types.ts';
-import { defineSettings, owned, type ModuleBehavior, type ModuleContext } from '#host';
+import { createModuleSlot, defineSettings, owned, parseBoolOption, type ModuleBehavior } from '#host';
 import { createConfigRevision, getSharedWmBusClient } from '#ui';
 
 export const { configRevision, watchModuleConfig } = createConfigRevision();
 
 export interface PrivacyModuleConfig {
 	showAppNamesInTooltip?: boolean;
-	'show-app-names-in-tooltip'?: boolean;
 }
 
-let activeCtx: ModuleContext<PrivacyModuleConfig> | null = null;
-
-/** Returns the active module context while the privacy module is started. */
-export function getPrivacyContext(): ModuleContext<PrivacyModuleConfig> | null {
-	return activeCtx;
-}
+const slot = createModuleSlot<PrivacyModuleConfig>();
+export const getPrivacyContext = slot.get;
 
 /** Resolves whether active app names should be included in the bar pill tooltip. */
 export function resolveShowAppNamesInTooltip(
 	config?: Partial<PrivacyModuleConfig> | null,
 	ctxConfig?: Partial<PrivacyModuleConfig> | null
 ): boolean {
-	const raw =
-		config?.showAppNamesInTooltip ??
-		config?.['show-app-names-in-tooltip'] ??
-		ctxConfig?.showAppNamesInTooltip ??
-		ctxConfig?.['show-app-names-in-tooltip'];
-	if (typeof raw === 'boolean') return raw;
-	if (raw === 'true' || raw === 'on') return true;
-	if (raw === 'false' || raw === 'off') return false;
-	return false;
+	return parseBoolOption(config?.showAppNamesInTooltip ?? ctxConfig?.showAppNamesInTooltip, false);
 }
 
 export const privacyModule: ModuleBehavior<PrivacyModuleConfig> = {
 	start(ctx) {
-		activeCtx = ctx;
-		// `showAppNamesInTooltip` is read reactively by the pill through the shared config revision.
+		slot.bind(ctx);
 		watchModuleConfig(ctx);
-		return () => {
-			if (activeCtx === ctx) activeCtx = null;
-		};
 	},
 	surfaces: {
 		pill: () => import('./PrivacyPill.svelte').then((m) => m.default),
@@ -86,8 +69,7 @@ export const privacyModule: ModuleBehavior<PrivacyModuleConfig> = {
 						label: 'Show App Names in Tooltip',
 						description:
 							'List the apps using the camera, microphone, or screen when hovering the privacy pill. Off keeps the tooltip generic.',
-						icon: 'apps',
-						keywords: ['privacy', 'tooltip', 'apps', 'names', 'indicator', 'camera', 'microphone', 'hover']
+						icon: 'apps'
 					})
 				]
 			}
@@ -103,25 +85,24 @@ export const privacyModule: ModuleBehavior<PrivacyModuleConfig> = {
 						id: 'camera-privacy',
 						title: 'Camera Privacy',
 						description: 'Inspect apps accessing the camera, block the webcam, and monitor active indicators',
-						keywords: ['privacy', 'camera', 'webcam', 'video', 'indicator', 'block', 'kill']
+						keywords: ['kill']
 					},
 					{
 						id: 'microphone-privacy',
 						title: 'Microphone Privacy',
-						description: 'Inspect apps recording audio and quickly mute microphone input',
-						keywords: ['privacy', 'microphone', 'mic', 'audio', 'mute', 'recording']
+						description: 'Inspect apps recording audio and quickly mute microphone input'
 					},
 					{
 						id: 'location-privacy',
 						title: 'Location Privacy',
 						description: 'Monitor active location services, stop sharing, or resume geolocation requests',
-						keywords: ['privacy', 'location', 'gps', 'geoclue', 'tracking', 'geolocation']
+						keywords: ['gps', 'geoclue', 'tracking']
 					},
 					{
 						id: 'screen-share',
 						title: 'Screen Share',
 						description: 'Manage active Wayland screencast sessions and dynamic window casting',
-						keywords: ['privacy', 'screen', 'share', 'screencast', 'cast', 'portal', 'recording', 'pipewire']
+						keywords: ['portal', 'pipewire']
 					}
 				],
 				load: () => import('./PrivacyPanel.svelte').then((m) => m.default)
@@ -204,9 +185,7 @@ export const privacyModule: ModuleBehavior<PrivacyModuleConfig> = {
 				const targetId = Number.isFinite(parsed)
 					? parsed
 					: sc?.casts.find((c) => typeof c.sessionId === 'number')?.sessionId;
-				if (targetId === undefined || !sc?.stopCast) {
-					return { ok: false };
-				}
+				if (targetId === undefined || !sc?.stopCast) return { ok: false };
 				await sc.stopCast(targetId);
 				return { ok: true, sessionId: targetId };
 			},

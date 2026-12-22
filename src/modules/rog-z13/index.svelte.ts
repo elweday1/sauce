@@ -245,35 +245,21 @@ class RogZ13HardwareProvider implements HardwareContract {
 			});
 		}
 
-		if (this.#cpuFanRpm !== null) {
+		const pushFan = (id: string, label: string, rpm: number | null) => {
+			if (rpm === null) return;
 			sensors.push({
-				id: 'cpu-fan-rpm',
-				label: 'CPU Fan',
-				value: this.#cpuFanRpm,
+				id,
+				label,
+				value: rpm,
 				unit: 'RPM',
 				icon: 'mode_fan',
-				severity: this.#cpuFanRpm >= 5500 ? 'warn' : 'normal'
+				severity: rpm >= 5500 ? 'warn' : 'normal'
 			});
-		}
-		if (this.#gpuFanRpm !== null) {
-			sensors.push({
-				id: 'gpu-fan-rpm',
-				label: 'GPU Fan',
-				value: this.#gpuFanRpm,
-				unit: 'RPM',
-				icon: 'mode_fan',
-				severity: this.#gpuFanRpm >= 5500 ? 'warn' : 'normal'
-			});
-		}
-		if (this.#cpuFanRpm === null && this.#gpuFanRpm === null && this.#fanRpm !== null) {
-			sensors.push({
-				id: 'fan-rpm',
-				label: 'Fans',
-				value: this.#fanRpm,
-				unit: 'RPM',
-				icon: 'mode_fan',
-				severity: this.#fanRpm >= 5500 ? 'warn' : 'normal'
-			});
+		};
+		pushFan('cpu-fan-rpm', 'CPU Fan', this.#cpuFanRpm);
+		pushFan('gpu-fan-rpm', 'GPU Fan', this.#gpuFanRpm);
+		if (this.#cpuFanRpm === null && this.#gpuFanRpm === null) {
+			pushFan('fan-rpm', 'Fans', this.#fanRpm);
 		}
 
 		return sensors.length > 0 ? sensors : this.#base.telemetry;
@@ -394,69 +380,43 @@ class RogZ13HardwareProvider implements HardwareContract {
 			retain: true,
 			singleton: true
 		});
-		const emitTelemetry = ctx.register('hardware:telemetry', {
-			id: 'rog-z13-telemetry',
-			retain: true
-		});
-		const emitControls = ctx.register('hardware:controls', {
-			id: 'rog-z13-controls',
-			retain: true
-		});
-
+		const emitTelemetry = ctx.register('hardware:telemetry', { id: 'rog-z13-telemetry', retain: true });
+		const emitControls = ctx.register('hardware:controls', { id: 'rog-z13-controls', retain: true });
 		const emitCharge = ctx.register('hardware:charge-limit', {
 			id: 'rog-z13-charge-limit',
 			retain: true,
 			singleton: true
 		});
 
-		const ppHandle = emitProfiles({
+		const readProfiles = () => ({
 			deviceName: this.deviceName,
 			available: this.powerProfiles?.available ?? [],
 			active: this.powerProfiles?.active ?? 'balanced',
 			performanceDegraded: this.powerProfiles?.performanceDegraded ?? null,
 			activeHolds: this.powerProfiles?.activeHolds ?? []
 		});
-		const telHandle = emitTelemetry({ source: 'rog-z13', sensors: this.telemetry });
-		const ctrlHandle = emitControls({ source: 'rog-z13', controls: this.controls });
-		const clHandle = emitCharge({
+		const readCharge = () => ({
 			supported: Boolean(this.chargeLimit?.supported),
 			enabled: Boolean(this.chargeLimit?.enabled),
 			threshold: this.chargeLimit?.threshold ?? 100,
 			availableThresholds: this.chargeLimit?.availableThresholds ?? []
 		});
 
+		const ppHandle = emitProfiles(readProfiles());
+		const telHandle = emitTelemetry({ source: 'rog-z13', sensors: this.telemetry });
+		const ctrlHandle = emitControls({ source: 'rog-z13', controls: this.controls });
+		const clHandle = emitCharge(readCharge());
+
 		const stopEffects = $effect.root(() => {
-			$effect(() => {
-				ppHandle.emit({
-					deviceName: this.deviceName,
-					available: this.powerProfiles?.available ?? [],
-					active: this.powerProfiles?.active ?? 'balanced',
-					performanceDegraded: this.powerProfiles?.performanceDegraded ?? null,
-					activeHolds: this.powerProfiles?.activeHolds ?? []
-				});
-			});
-			$effect(() => {
-				telHandle.emit({ source: 'rog-z13', sensors: this.telemetry });
-			});
-			$effect(() => {
-				ctrlHandle.emit({ source: 'rog-z13', controls: this.controls });
-			});
-			$effect(() => {
-				clHandle.emit({
-					supported: Boolean(this.chargeLimit?.supported),
-					enabled: Boolean(this.chargeLimit?.enabled),
-					threshold: this.chargeLimit?.threshold ?? 100,
-					availableThresholds: this.chargeLimit?.availableThresholds ?? []
-				});
-			});
+			$effect(() => ppHandle.emit(readProfiles()));
+			$effect(() => telHandle.emit({ source: 'rog-z13', sensors: this.telemetry }));
+			$effect(() => ctrlHandle.emit({ source: 'rog-z13', controls: this.controls }));
+			$effect(() => clHandle.emit(readCharge()));
 		});
 
 		this.#scope.add(() => {
 			stopEffects();
-			ppHandle.dispose('stopped');
-			telHandle.dispose('stopped');
-			ctrlHandle.dispose('stopped');
-			clHandle.dispose('stopped');
+			for (const h of [ppHandle, telHandle, ctrlHandle, clHandle]) h.dispose('stopped');
 		});
 
 		this.#scope.add(
@@ -558,87 +518,96 @@ class RogZ13HardwareProvider implements HardwareContract {
 		if (odVal !== null) this.#panelOverdrive = odVal;
 	}
 
-	async #setZ13Profile(profile: Z13Profile): Promise<void> {
+	async #runMutation(opts: {
+		apply: () => void;
+		execute: () => Promise<void>;
+		refresh: () => Promise<void>;
+		rollback: () => void;
+		isLatest?: () => boolean;
+	}): Promise<void> {
 		if (!this.#started) return;
 		const runSeq = this.#runSeq;
+		opts.apply();
+		this.#pendingOps++;
+		try {
+			await opts.execute();
+			if (this.#started && this.#runSeq === runSeq && (opts.isLatest?.() ?? true)) {
+				await opts.refresh();
+			}
+		} catch {
+			if (this.#started && this.#runSeq === runSeq && (opts.isLatest?.() ?? true)) {
+				opts.rollback();
+			}
+		} finally {
+			if (this.#runSeq === runSeq) {
+				this.#pendingOps = Math.max(0, this.#pendingOps - 1);
+			}
+		}
+	}
+
+	#setZ13Profile(profile: Z13Profile): Promise<void> {
 		const mySeq = ++this.#profileSeq;
 		this.#profileMutationGen++;
 		const prev = this.#z13Profile;
-		this.#z13Profile = profile;
-		this.#pendingOps++;
-		try {
-			await execAsync(['z13ctl', 'profile', '--set', profile]);
-			if (this.#started && this.#runSeq === runSeq && this.#profileSeq === mySeq) {
-				await this.#refreshStatusOnly();
-			}
-		} catch {
-			if (this.#started && this.#runSeq === runSeq && this.#profileSeq === mySeq) {
+		return this.#runMutation({
+			apply: () => {
+				this.#z13Profile = profile;
+			},
+			execute: async () => {
+				await execAsync(['z13ctl', 'profile', '--set', profile]);
+			},
+			refresh: () => this.#refreshStatusOnly(),
+			rollback: () => {
 				this.#z13Profile = prev;
-			}
-		} finally {
-			if (this.#runSeq === runSeq) {
-				this.#pendingOps = Math.max(0, this.#pendingOps - 1);
-			}
-		}
+			},
+			isLatest: () => this.#profileSeq === mySeq
+		});
 	}
 
-	async #setBatteryLimit(limit: 80 | 100): Promise<void> {
-		if (!this.#started) return;
-		const runSeq = this.#runSeq;
+	#setBatteryLimit(limit: 80 | 100): Promise<void> {
 		const mySeq = ++this.#limitSeq;
 		this.#limitMutationGen++;
 		const prev = this.#batteryLimit;
-		this.#batteryLimit = limit;
-		this.#pendingOps++;
-		try {
-			try {
-				await execAsync(['z13ctl', 'batterylimit', '--set', String(limit)]);
-			} catch (err) {
-				if (this.#base.chargeLimit?.supported) {
-					await this.#base.chargeLimit.set(limit < 100, limit);
-				} else {
-					throw err;
+		return this.#runMutation({
+			apply: () => {
+				this.#batteryLimit = limit;
+			},
+			execute: async () => {
+				try {
+					await execAsync(['z13ctl', 'batterylimit', '--set', String(limit)]);
+				} catch (err) {
+					if (this.#base.chargeLimit?.supported) {
+						await this.#base.chargeLimit.set(limit < 100, limit);
+					} else {
+						throw err;
+					}
 				}
-			}
-			if (this.#started && this.#runSeq === runSeq && this.#limitSeq === mySeq) {
-				await this.#refreshStatusOnly();
-			}
-		} catch {
-			if (this.#started && this.#runSeq === runSeq && this.#limitSeq === mySeq) {
+			},
+			refresh: () => this.#refreshStatusOnly(),
+			rollback: () => {
 				this.#batteryLimit = prev;
-			}
-		} finally {
-			if (this.#runSeq === runSeq) {
-				this.#pendingOps = Math.max(0, this.#pendingOps - 1);
-			}
-		}
+			},
+			isLatest: () => this.#limitSeq === mySeq
+		});
 	}
 
-	async #setArmouryFlag(cmd: 'bootsound' | 'paneloverdrive', enabled: boolean): Promise<void> {
-		if (!this.#started) return;
-		const runSeq = this.#runSeq;
+	#setArmouryFlag(cmd: 'bootsound' | 'paneloverdrive', enabled: boolean): Promise<void> {
 		const mySeq = ++this.#armourySeq;
 		this.#armouryMutationGen++;
-		const prevBoot = this.#bootSound;
-		const prevOd = this.#panelOverdrive;
-		if (cmd === 'bootsound') this.#bootSound = enabled;
-		else this.#panelOverdrive = enabled;
-		this.#pendingOps++;
-		try {
-			await execAsync(['z13ctl', cmd, '--set', enabled ? '1' : '0']);
-			if (this.#started && this.#runSeq === runSeq && this.#armourySeq === mySeq) {
-				await this.#refreshArmouryFlags();
-			}
-		} catch {
-			if (this.#started && this.#runSeq === runSeq) {
-				if (cmd === 'bootsound') this.#bootSound = prevBoot;
-				else this.#panelOverdrive = prevOd;
-			}
-		} finally {
-			if (this.#runSeq === runSeq) {
-				this.#pendingOps = Math.max(0, this.#pendingOps - 1);
-			}
-		}
+		const prev = cmd === 'bootsound' ? this.#bootSound : this.#panelOverdrive;
+		const assign = (val: boolean | null) => {
+			if (cmd === 'bootsound') this.#bootSound = val;
+			else this.#panelOverdrive = val;
+		};
+		return this.#runMutation({
+			apply: () => assign(enabled),
+			execute: async () => {
+				await execAsync(['z13ctl', cmd, '--set', enabled ? '1' : '0']);
+			},
+			refresh: () => this.#refreshArmouryFlags(),
+			rollback: () => assign(prev),
+			isLatest: () => this.#armourySeq === mySeq
+		});
 	}
 }
 

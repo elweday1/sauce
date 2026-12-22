@@ -7,7 +7,15 @@
  * - `full`: 360° hollow Flowerfield ring centered on screen for mouse/touch/stylus use
  */
 
-import { defineSettings, owned, type ModuleBehavior, type ModuleContext } from '#host';
+import {
+	bindEvents,
+	createModuleSlot,
+	createStateChannel,
+	defineSettings,
+	owned,
+	type ModuleBehavior,
+	type ModuleContext
+} from '#host';
 import { env, paths } from '#sys/desktop';
 import { existsSync } from '#sys/fs';
 import {
@@ -57,51 +65,39 @@ export const DEFAULT_HALF_ACTIONS: ReadonlyArray<RadialActionDef> = Object.freez
 	createDefaultHalfActions().map((it) => ({ id: it.action, label: it.label, icon: it.icon }))
 );
 
-let activeCtx: ModuleContext<RadialMenuConfig> | null = null;
-let state: RadialMenuState = { open: false, mode: 'full', openSeq: 0 };
-const listeners = new Set<(next: RadialMenuState) => void>();
+const slot = createModuleSlot<RadialMenuConfig>();
+const channel = createStateChannel<RadialMenuState>({ open: false, mode: 'full', openSeq: 0 });
 
-function notify() {
-	const snap = { ...state };
-	for (const cb of [...listeners]) {
-		try {
-			cb(snap);
-		} catch {
-			// isolate listener errors
-		}
-	}
-}
-
-export function getRadialMenuContext(): ModuleContext<RadialMenuConfig> | null {
-	return activeCtx;
-}
+export const getRadialMenuContext = slot.get;
 
 export function subscribeRadialMenu(cb: (next: RadialMenuState) => void): () => void {
-	listeners.add(cb);
-	cb({ ...state });
-	return () => listeners.delete(cb);
+	const off = channel.subscribe(cb);
+	cb(channel.get());
+	return off;
+}
+
+function resolveMode(mode?: RadialMenuMode): RadialMenuMode {
+	return mode === 'half' || mode === 'full' ? mode : (slot.get()?.config?.defaultMode ?? 'full');
 }
 
 export function openRadialMenu(mode?: RadialMenuMode): { open: boolean; mode: RadialMenuMode } {
-	if (!rulesSynced && activeCtx) void syncCompositorRadialRules(activeCtx);
-	const nextMode: RadialMenuMode =
-		mode === 'half' || mode === 'full' ? mode : (activeCtx?.config?.defaultMode ?? 'full');
-	state = { open: true, mode: nextMode, openSeq: state.openSeq + 1 };
-	notify();
+	const ctx = slot.get();
+	if (!rulesSynced && ctx) void syncCompositorRadialRules(ctx);
+	const nextMode = resolveMode(mode);
+	channel.set({ open: true, mode: nextMode, openSeq: channel.get().openSeq + 1 });
 	return { open: true, mode: nextMode };
 }
 
 export function closeRadialMenu(): { open: boolean } {
-	if (!state.open) return { open: false };
-	state = { ...state, open: false };
-	notify();
+	if (!channel.get().open) return { open: false };
+	channel.set({ open: false });
 	return { open: false };
 }
 
 export function toggleRadialMenu(mode?: RadialMenuMode): { open: boolean; mode: RadialMenuMode } {
-	const targetMode: RadialMenuMode =
-		mode === 'half' || mode === 'full' ? mode : (activeCtx?.config?.defaultMode ?? 'full');
-	if (state.open && state.mode === targetMode) {
+	const targetMode = resolveMode(mode);
+	const cur = channel.get();
+	if (cur.open && cur.mode === targetMode) {
 		closeRadialMenu();
 		return { open: false, mode: targetMode };
 	}
@@ -239,7 +235,7 @@ export const radialMenuModule: ModuleBehavior<RadialMenuConfig> = {
 				description: 'Right-edge half-circle button wheel and full-circle stylus quick-action ring',
 				icon: 'donut_large',
 				order: 26,
-				keywords: ['radial', 'wheel', 'pie', 'stylus', 'pen', 'launcher3', 'quick actions'],
+				keywords: ['pie', 'pen', 'launcher3'],
 				relatedPages: ['workspace/corner-deck', 'workspace/launcher']
 			}
 		],
@@ -296,7 +292,7 @@ export const radialMenuModule: ModuleBehavior<RadialMenuConfig> = {
 						id: 'radial-wheel-slices',
 						title: 'Wheel Slices & Icons',
 						description: 'Customize full and half radial wheel actions, apps, commands, labels, and icons',
-						keywords: ['radial', 'wheel', 'slices', 'icons', 'actions', 'apps', 'commands', 'customize', 'pie']
+						keywords: ['pie']
 					}
 				],
 				load: () => import('./RadialActionsPane.svelte').then((m) => m.default)
@@ -314,32 +310,22 @@ export const radialMenuModule: ModuleBehavior<RadialMenuConfig> = {
 	},
 
 	start(ctx) {
-		activeCtx = ctx;
+		const unbind = slot.bind(ctx);
 		radialActionsStore.init();
-
 		void syncCompositorRadialRules(ctx);
 
-		const offToggle = ctx.on('radial:toggle', (payload: any) => {
-			const mode = payload?.mode === 'half' || payload?.mode === 'full' ? payload.mode : undefined;
-			toggleRadialMenu(mode);
-		});
-		const offOpen = ctx.on('radial:open', (payload: any) => {
-			const mode = payload?.mode === 'half' || payload?.mode === 'full' ? payload.mode : undefined;
-			openRadialMenu(mode);
-		});
-		const offClose = ctx.on('radial:close', () => {
-			closeRadialMenu();
-		});
-		const offCloseAll = ctx.on('surface:close-all', () => {
-			closeRadialMenu();
+		const pickMode = (payload: any): RadialMenuMode | undefined =>
+			payload?.mode === 'half' || payload?.mode === 'full' ? payload.mode : undefined;
+		const offEvents = bindEvents(ctx, {
+			'radial:toggle': (payload) => toggleRadialMenu(pickMode(payload)),
+			'radial:open': (payload) => openRadialMenu(pickMode(payload)),
+			'radial:close': () => closeRadialMenu(),
+			'surface:close-all': () => closeRadialMenu()
 		});
 
 		return () => {
-			offToggle();
-			offOpen();
-			offClose();
-			offCloseAll();
-			if (activeCtx === ctx) activeCtx = null;
+			offEvents();
+			unbind();
 		};
 	}
 };

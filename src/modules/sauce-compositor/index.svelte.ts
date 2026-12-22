@@ -377,6 +377,12 @@ export class SauceCompositorProvider implements CompositorContract {
 
 	/* ---------- Tier-1 Live Atomic State API (Zero KDL) ---------- */
 
+	#optNumId(id?: WindowId): number | null {
+		if (id === undefined || id === null) return null;
+		const n = Number(id);
+		return Number.isFinite(n) ? n : null;
+	}
+
 	async getState(): Promise<CompositorState> {
 		const state = await this.#ipc.getState();
 		this.#liveState = state;
@@ -384,8 +390,8 @@ export class SauceCompositorProvider implements CompositorContract {
 		return state;
 	}
 
-	async patchState(patch: StatePatch, opts?: { ephemeral?: boolean }): Promise<void> {
-		await this.#ipc.patchState(patch, opts);
+	patchState(patch: StatePatch, opts?: { ephemeral?: boolean }): Promise<void> {
+		return this.#ipc.patchState(patch, opts);
 	}
 
 	async applyState(state: CompositorState): Promise<void> {
@@ -394,28 +400,28 @@ export class SauceCompositorProvider implements CompositorContract {
 		this.#publishLiveStateTopics(state);
 	}
 
-	async saveState(): Promise<string> {
+	saveState(): Promise<string> {
 		return this.#ipc.saveState();
 	}
 
-	async revertState(): Promise<void> {
-		await this.#ipc.revertState();
+	revertState(): Promise<void> {
+		return this.#ipc.revertState();
 	}
 
-	async addBind(spec: BindSpec): Promise<void> {
-		await this.#ipc.addBind(spec);
+	addBind(spec: BindSpec): Promise<void> {
+		return this.#ipc.addBind(spec);
 	}
 
-	async removeBind(key: string): Promise<void> {
-		await this.#ipc.removeBind(key);
+	removeBind(key: string): Promise<void> {
+		return this.#ipc.removeBind(key);
 	}
 
-	async addWindowRule(rule: WindowRule): Promise<void> {
-		await this.#ipc.addWindowRule(rule);
+	addWindowRule(rule: WindowRule): Promise<void> {
+		return this.#ipc.addWindowRule(rule);
 	}
 
-	async addLayerRule(rule: LayerRule): Promise<void> {
-		await this.#ipc.addLayerRule(rule);
+	addLayerRule(rule: LayerRule): Promise<void> {
+		return this.#ipc.addLayerRule(rule);
 	}
 
 	async updateLayerRules(
@@ -446,83 +452,67 @@ export class SauceCompositorProvider implements CompositorContract {
 
 	/* ---------- Phase 2: Hybrid Layouts, Sticky, Scratchpads, Minimize, DWT, Gaming Mode ---------- */
 
-	async setWindowSticky(sticky: boolean, id?: WindowId): Promise<void> {
-		const numId = id !== undefined ? Number(id) : null;
-		await this.#ipc.setWindowSticky(
-			Boolean(sticky),
-			numId !== null && Number.isFinite(numId) ? numId : null
+	setWindowSticky(sticky: boolean, id?: WindowId): Promise<void> {
+		return this.#ipc.setWindowSticky(Boolean(sticky), this.#optNumId(id));
+	}
+
+	toggleWindowSticky(id?: WindowId): Promise<void> {
+		return this.#ipc.toggleWindowSticky(this.#optNumId(id));
+	}
+
+	toggleWindowAboveFullscreen(id?: WindowId): Promise<void> {
+		return this.#ipc.toggleWindowAboveFullscreen(this.#optNumId(id));
+	}
+
+	setWorkspaceLayout(mode: WorkspaceLayoutMode, reference?: WorkspaceId): Promise<void> {
+		return this.#ipc.setWorkspaceLayout(
+			mode,
+			reference !== undefined ? this.#store.resolveWorkspaceReference(reference) : null
 		);
 	}
 
-	async toggleWindowSticky(id?: WindowId): Promise<void> {
-		const numId = id !== undefined ? Number(id) : null;
-		await this.#ipc.toggleWindowSticky(numId !== null && Number.isFinite(numId) ? numId : null);
-	}
-
-	async toggleWindowAboveFullscreen(id?: WindowId): Promise<void> {
-		const numId = id !== undefined ? Number(id) : null;
-		await this.#ipc.toggleWindowAboveFullscreen(
-			numId !== null && Number.isFinite(numId) ? numId : null
+	cycleWorkspaceLayout(reference?: WorkspaceId): Promise<void> {
+		return this.#ipc.cycleWorkspaceLayout(
+			reference !== undefined ? this.#store.resolveWorkspaceReference(reference) : null
 		);
 	}
 
-	async setWorkspaceLayout(mode: WorkspaceLayoutMode, reference?: WorkspaceId): Promise<void> {
-		const refObj =
-			reference !== undefined ? this.#store.resolveWorkspaceReference(reference) : null;
-		await this.#ipc.setWorkspaceLayout(mode, refObj);
+	toggleScratchpad(name: string): Promise<void> {
+		return this.#ipc.toggleScratchpad(name);
 	}
 
-	async cycleWorkspaceLayout(reference?: WorkspaceId): Promise<void> {
-		const refObj =
-			reference !== undefined ? this.#store.resolveWorkspaceReference(reference) : null;
-		await this.#ipc.cycleWorkspaceLayout(refObj);
+	moveWindowToScratchpad(name: string, id?: WindowId): Promise<void> {
+		return this.#ipc.moveWindowToScratchpad(name, this.#optNumId(id));
 	}
 
-	async toggleScratchpad(name: string): Promise<void> {
-		await this.#ipc.toggleScratchpad(name);
-	}
-
-	async moveWindowToScratchpad(name: string, id?: WindowId): Promise<void> {
-		const numId = id !== undefined ? Number(id) : null;
-		await this.#ipc.moveWindowToScratchpad(
-			name,
-			numId !== null && Number.isFinite(numId) ? numId : null
-		);
-	}
-
-	async listScratchpads(): Promise<ScratchpadInfo[]> {
+	listScratchpads(): Promise<ScratchpadInfo[]> {
 		return this.#ipc.listScratchpads();
 	}
 
-	async minimizeWindow(id?: WindowId, targetRect?: LogicalRect): Promise<void> {
-		const numId = id !== undefined ? Number(id) : null;
-		await this.#ipc.minimizeWindow(
-			numId !== null && Number.isFinite(numId) ? numId : null,
-			targetRect ?? null
-		);
+	minimizeWindow(id?: WindowId, targetRect?: LogicalRect): Promise<void> {
+		return this.#ipc.minimizeWindow(this.#optNumId(id), targetRect ?? null);
 	}
 
 	async unminimizeWindow(id: WindowId, originRect?: LogicalRect): Promise<void> {
-		const numId = Number(id);
-		if (!Number.isFinite(numId)) return;
+		const numId = this.#optNumId(id);
+		if (numId === null) return;
 		await this.#ipc.unminimizeWindow(numId, originRect ?? null);
 	}
 
-	async startTabDrag(id?: WindowId): Promise<void> {
-		const numId = id !== undefined && id !== null ? Number(id) : null;
-		await this.#ipc.startTabDrag(numId !== null && Number.isFinite(numId) ? numId : null);
+	startTabDrag(id?: WindowId): Promise<void> {
+		return this.#ipc.startTabDrag(this.#optNumId(id));
 	}
 
-	async toggleDwt(): Promise<void> {
-		await this.#ipc.toggleDwt();
+	toggleDwt(): Promise<void> {
+		return this.#ipc.toggleDwt();
 	}
 
-	async setDwt(enabled: boolean): Promise<void> {
-		await this.#ipc.setDwt(Boolean(enabled));
+	setDwt(enabled: boolean): Promise<void> {
+		return this.#ipc.setDwt(Boolean(enabled));
 	}
 
-	async setGamingMode(enabled: boolean | null): Promise<void> {
-		await this.#ipc.setGamingMode(enabled);
+	setGamingMode(enabled: boolean | null): Promise<void> {
+		return this.#ipc.setGamingMode(enabled);
 	}
 
 	async getGamingMode(): Promise<GamingModeStatus> {
@@ -533,24 +523,24 @@ export class SauceCompositorProvider implements CompositorContract {
 
 	/* ---------- Phase 3: Programmable GLSL Shader Pipeline & Luminance Probes ---------- */
 
-	async setShader(slot: ShaderSlot, spec: ShaderProgramSpec): Promise<void> {
-		await this.#ipc.setShader(slot, spec);
+	setShader(slot: ShaderSlot, spec: ShaderProgramSpec): Promise<void> {
+		return this.#ipc.setShader(slot, spec);
 	}
 
-	async clearShader(slot: ShaderSlot): Promise<void> {
-		await this.#ipc.clearShader(slot);
+	clearShader(slot: ShaderSlot): Promise<void> {
+		return this.#ipc.clearShader(slot);
 	}
 
-	async listShaders(): Promise<ShaderSlotInfo[]> {
+	listShaders(): Promise<ShaderSlotInfo[]> {
 		return this.#ipc.listShaders();
 	}
 
-	async registerLuminanceProbe(id: string, rect: LogicalRect): Promise<void> {
-		await this.#ipc.registerLuminanceProbe(id, rect);
+	registerLuminanceProbe(id: string, rect: LogicalRect): Promise<void> {
+		return this.#ipc.registerLuminanceProbe(id, rect);
 	}
 
-	async unregisterLuminanceProbe(id: string): Promise<void> {
-		await this.#ipc.unregisterLuminanceProbe(id);
+	unregisterLuminanceProbe(id: string): Promise<void> {
+		return this.#ipc.unregisterLuminanceProbe(id);
 	}
 
 	/* ---------- Lifecycle ---------- */
@@ -702,56 +692,45 @@ export class SauceCompositorProvider implements CompositorContract {
 		const ctx = this.#ctx;
 		if (!ctx.on) return;
 
-		const regInput = ctx.register?.<Record<string, unknown>>('compositor:input', {
-			retain: true,
-			singleton: true
-		});
-		const regGestures = ctx.register?.<Record<string, unknown>>('compositor:gestures', {
-			retain: true,
-			singleton: true
-		});
-		const regKeybinds = ctx.register?.<Record<string, unknown>>('compositor:keybinds', {
-			retain: true,
-			singleton: true
-		});
-		const regState = ctx.register?.<Record<string, unknown>>('compositor:state', {
-			retain: true,
-			singleton: true
-		});
-		const regBlurKernel = ctx.register?.<Record<string, unknown>>('compositor:blur-kernel', {
-			retain: true,
-			singleton: true
-		});
-		const regOptics = ctx.register?.<Record<string, unknown>>('compositor:optics', {
-			retain: true,
-			singleton: true
-		});
+		const reg = (topic: string) =>
+			ctx.register?.<Record<string, unknown>>(topic, { retain: true, singleton: true });
+		const regInput = reg('compositor:input');
+		const regGestures = reg('compositor:gestures');
+		const regKeybinds = reg('compositor:keybinds');
+		const regState = reg('compositor:state');
+		const regBlurKernel = reg('compositor:blur-kernel');
+		const regOptics = reg('compositor:optics');
+
+		const onLive = <T>(topic: string, fn: (payload: T) => void) => {
+			this.#scope.add(
+				ctx.on<T>(topic, (payload) => {
+					if (this.#started) fn(payload);
+				})
+			);
+		};
+		const persistAndRefresh = (patch: StatePatch) => {
+			void this.patchState(patch, { ephemeral: false })
+				.then(() => this.saveState())
+				.then(() => this.#refreshLiveState())
+				.catch(() => {});
+		};
+		const isMainOpticsRule = (r: any) =>
+			!r?.app_id && !r?.title && typeof r?.corner_radius === 'number' && r?.surface_shader?.enabled;
 
 		let activeBlurKernel = 'default';
 		regBlurKernel?.(blurKernelPresetsPayload(activeBlurKernel));
 
 		const readOptics = () => {
 			const s = this.#liveState as Record<string, any> | null;
-			const borderWidth =
-				typeof s?.layout?.border_width === 'number' ? s.layout.border_width : 2;
 			const rules: any[] = Array.isArray(s?.window_rules) ? s.window_rules : [];
-			const mainRule = rules.find(
-				(r) =>
-					!r?.app_id &&
-					!r?.title &&
-					typeof r?.corner_radius === 'number' &&
-					r?.surface_shader?.enabled
-			);
-			const cornerRadius =
-				typeof mainRule?.corner_radius === 'number' ? mainRule.corner_radius : 16;
-			const glossStrength =
-				typeof mainRule?.surface_shader?.uniforms?.strength?.Float === 'number'
-					? mainRule.surface_shader.uniforms.strength.Float
-					: 0.24;
+			const mainRule = rules.find(isMainOpticsRule);
 			return {
-				borderWidth,
-				cornerRadius,
-				glossStrength,
+				borderWidth: typeof s?.layout?.border_width === 'number' ? s.layout.border_width : 2,
+				cornerRadius: typeof mainRule?.corner_radius === 'number' ? mainRule.corner_radius : 16,
+				glossStrength:
+					typeof mainRule?.surface_shader?.uniforms?.strength?.Float === 'number'
+						? mainRule.surface_shader.uniforms.strength.Float
+						: 0.24,
 				hasSurfaceShader: Boolean(mainRule?.surface_shader)
 			};
 		};
@@ -768,314 +747,203 @@ export class SauceCompositorProvider implements CompositorContract {
 			: null;
 
 		this.#scope.add(() => {
-			regInput?.dispose();
-			regGestures?.dispose();
-			regKeybinds?.dispose();
-			regState?.dispose();
-			regBlurKernel?.dispose();
-			regOptics?.dispose();
+			for (const r of [regInput, regGestures, regKeybinds, regState, regBlurKernel, regOptics]) {
+				r?.dispose();
+			}
 			this.#emitInput = null;
 			this.#emitGestures = null;
 			this.#emitKeybinds = null;
 			this.#emitLiveState = null;
 		});
 
-		this.#scope.add(
-			ctx.on<{ borderWidth?: number; cornerRadius?: number; glossStrength?: number }>(
-				'compositor:set-optics',
-				(payload) => {
-					if (!this.#started || !payload || typeof payload !== 'object') return;
-					void (async () => {
-						try {
-							const state = (this.#liveState ?? (await this.getState())) as Record<
-								string,
-								any
-							>;
-							const patch: Record<string, any> = {};
-							if (
-								typeof payload.borderWidth === 'number' &&
-								Number.isFinite(payload.borderWidth)
-							) {
-								patch.layout = {
-									...(state.layout ?? {}),
-									border_width: Math.max(0, Math.min(8, payload.borderWidth))
-								};
-							}
-							if (
-								typeof payload.cornerRadius === 'number' ||
-								typeof payload.glossStrength === 'number'
-							) {
-								const rules: any[] = Array.isArray(state.window_rules)
-									? state.window_rules.map((r: any) => ({ ...r }))
-									: [];
-								const idx = rules.findIndex(
-									(r) =>
-										!r?.app_id &&
-										!r?.title &&
-										typeof r?.corner_radius === 'number' &&
-										r?.surface_shader?.enabled
-								);
-								if (idx >= 0) {
-									const nextRule = { ...rules[idx] };
-									if (
-										typeof payload.cornerRadius === 'number' &&
-										Number.isFinite(payload.cornerRadius)
-									) {
-										nextRule.corner_radius = Math.max(
-											0,
-											Math.min(32, payload.cornerRadius)
-										);
-									}
-									if (
-										typeof payload.glossStrength === 'number' &&
-										Number.isFinite(payload.glossStrength) &&
-										nextRule.surface_shader
-									) {
-										nextRule.surface_shader = {
-											...nextRule.surface_shader,
-											uniforms: {
-												...(nextRule.surface_shader.uniforms ?? {}),
-												strength: {
-													Float: Math.max(
-														0,
-														Math.min(1, payload.glossStrength)
-													)
-												}
-											}
-										};
-									}
-									rules[idx] = nextRule;
-									patch.window_rules = rules;
+		const clampNum = (v: unknown, min: number, max: number): number | undefined =>
+			typeof v === 'number' && Number.isFinite(v) ? Math.max(min, Math.min(max, v)) : undefined;
+
+		onLive<{ borderWidth?: number; cornerRadius?: number; glossStrength?: number }>(
+			'compositor:set-optics',
+			(payload) => {
+				if (!payload || typeof payload !== 'object') return;
+				void (async () => {
+					try {
+						const state = (this.#liveState ?? (await this.getState())) as Record<string, any>;
+						const patch: Record<string, any> = {};
+						const bw = clampNum(payload.borderWidth, 0, 8);
+						const cr = clampNum(payload.cornerRadius, 0, 32);
+						const gs = clampNum(payload.glossStrength, 0, 1);
+						if (bw !== undefined) patch.layout = { ...(state.layout ?? {}), border_width: bw };
+						if (cr !== undefined || gs !== undefined) {
+							const rules: any[] = Array.isArray(state.window_rules)
+								? state.window_rules.map((r: any) => ({ ...r }))
+								: [];
+							const idx = rules.findIndex(isMainOpticsRule);
+							if (idx >= 0) {
+								const nextRule = { ...rules[idx] };
+								if (cr !== undefined) nextRule.corner_radius = cr;
+								if (gs !== undefined && nextRule.surface_shader) {
+									nextRule.surface_shader = {
+										...nextRule.surface_shader,
+										uniforms: {
+											...(nextRule.surface_shader.uniforms ?? {}),
+											strength: { Float: gs }
+										}
+									};
 								}
+								rules[idx] = nextRule;
+								patch.window_rules = rules;
 							}
-							if (Object.keys(patch).length === 0) return;
-							await this.patchState(patch as StatePatch, { ephemeral: false });
-							await this.saveState();
-							regOptics?.({
-								...readOptics(),
-								...(typeof payload.borderWidth === 'number'
-									? { borderWidth: Math.max(0, Math.min(8, payload.borderWidth)) }
-									: {}),
-								...(typeof payload.cornerRadius === 'number'
-									? { cornerRadius: Math.max(0, Math.min(32, payload.cornerRadius)) }
-									: {}),
-								...(typeof payload.glossStrength === 'number'
-									? { glossStrength: Math.max(0, Math.min(1, payload.glossStrength)) }
-									: {})
-							});
-						} catch {
-							// ignore transient IPC failures
 						}
-					})();
-				}
-			)
+						if (Object.keys(patch).length === 0) return;
+						await this.patchState(patch as StatePatch, { ephemeral: false });
+						await this.saveState();
+						regOptics?.({
+							...readOptics(),
+							...(bw !== undefined ? { borderWidth: bw } : {}),
+							...(cr !== undefined ? { cornerRadius: cr } : {}),
+							...(gs !== undefined ? { glossStrength: gs } : {})
+						});
+					} catch {
+						// ignore transient IPC failures
+					}
+				})();
+			}
 		);
 
-		this.#scope.add(
-			ctx.on<{ preset?: string }>('compositor:set-blur-kernel', (payload) => {
-				if (!this.#started) return;
-				const preset = findBlurKernelPreset(payload?.preset);
-				if (!preset) return;
-				activeBlurKernel = preset.id;
-				regBlurKernel?.(blurKernelPresetsPayload(activeBlurKernel));
-				if (preset.source === null) {
-					void this.clearShader('blur-kernel').catch(() => {});
-				} else {
-					void this.setShader('blur-kernel', {
-						source: preset.source,
-						enabled: true
-					}).catch(() => {});
-				}
-			})
-		);
+		onLive<{ preset?: string }>('compositor:set-blur-kernel', (payload) => {
+			const preset = findBlurKernelPreset(payload?.preset);
+			if (!preset) return;
+			activeBlurKernel = preset.id;
+			regBlurKernel?.(blurKernelPresetsPayload(activeBlurKernel));
+			const task =
+				preset.source === null
+					? this.clearShader('blur-kernel')
+					: this.setShader('blur-kernel', { source: preset.source, enabled: true });
+			void task.catch(() => {});
+		});
 
 		// Direct JSON-RPC state patch / apply / save / revert intents
-		this.#scope.add(
-			ctx.on<{ patch?: StatePatch; ephemeral?: boolean } & StatePatch>(
-				'compositor:patch-state',
-				(payload) => {
-					if (!this.#started || !payload || typeof payload !== 'object') return;
-					const patch = payload.patch ?? payload;
-					const ephemeral = payload.ephemeral ?? patch.ephemeral ?? false;
-					void this.patchState(patch, { ephemeral: Boolean(ephemeral) }).catch(() => {});
-				}
-			)
+		onLive<{ patch?: StatePatch; ephemeral?: boolean } & StatePatch>(
+			'compositor:patch-state',
+			(payload) => {
+				if (!payload || typeof payload !== 'object') return;
+				const patch = payload.patch ?? payload;
+				const ephemeral = payload.ephemeral ?? patch.ephemeral ?? false;
+				void this.patchState(patch, { ephemeral: Boolean(ephemeral) }).catch(() => {});
+			}
 		);
-		this.#scope.add(
-			ctx.on<{ state?: CompositorState }>('compositor:apply-state', (payload) => {
-				if (!this.#started || !payload?.state) return;
-				void this.applyState(payload.state).catch(() => {});
-			})
-		);
-		this.#scope.add(
-			ctx.on('compositor:save-state', () => {
-				if (!this.#started) return;
-				void this.saveState().catch(() => {});
-			})
-		);
-		this.#scope.add(
-			ctx.on('compositor:revert-state', () => {
-				if (!this.#started) return;
-				void this.revertState().catch(() => {});
-			})
-		);
+		onLive<{ state?: CompositorState }>('compositor:apply-state', (payload) => {
+			if (payload?.state) void this.applyState(payload.state).catch(() => {});
+		});
+		onLive('compositor:save-state', () => void this.saveState().catch(() => {}));
+		onLive('compositor:revert-state', () => void this.revertState().catch(() => {}));
 
 		// Forward compositor:set-reactive-uniforms -> SetReactiveUniforms (throttled ~30 Hz for energy)
 		let lastEnergySentAt = 0;
-		this.#scope.add(
-			ctx.on<{ accentRgb?: [number, number, number]; lightMode?: number; energy?: number }>(
-				'compositor:set-reactive-uniforms',
-				(payload) => {
-					if (!this.#started || !payload || typeof payload !== 'object') return;
-					const hasStatic =
-						Array.isArray(payload.accentRgb) || typeof payload.lightMode === 'number';
-					if (!hasStatic && typeof payload.energy === 'number') {
-						const now = Date.now();
-						if (now - lastEnergySentAt < 33) return;
-						lastEnergySentAt = now;
-					}
-					const req: Record<string, unknown> = {
-						accent_rgb:
-							Array.isArray(payload.accentRgb) && payload.accentRgb.length === 3
-								? payload.accentRgb.map((c) => Math.max(0, Math.min(1, Number(c) || 0)))
-								: null,
-						light_mode:
-							typeof payload.lightMode === 'number'
-								? Math.max(0, Math.min(1, payload.lightMode))
-								: null,
-						energy:
-							typeof payload.energy === 'number'
-								? Math.max(0, Math.min(1, payload.energy))
-								: null
-					};
-					void this.#ipc.request({ SetReactiveUniforms: req }).catch(() => {});
+		onLive<{ accentRgb?: [number, number, number]; lightMode?: number; energy?: number }>(
+			'compositor:set-reactive-uniforms',
+			(payload) => {
+				if (!payload || typeof payload !== 'object') return;
+				const hasStatic =
+					Array.isArray(payload.accentRgb) || typeof payload.lightMode === 'number';
+				if (!hasStatic && typeof payload.energy === 'number') {
+					const now = Date.now();
+					if (now - lastEnergySentAt < 33) return;
+					lastEnergySentAt = now;
 				}
-			)
-		);
-
-		// Forward generic compositor:set-input -> PatchState({ input })
-		this.#scope.add(
-			ctx.on<Record<string, unknown>>('compositor:set-input', (patch) => {
-				if (!this.#started || !patch || typeof patch !== 'object') return;
-				const input = buildInputPatch(patch);
-				if (Object.keys(input).length === 0) return;
-				void this.patchState({ input }, { ephemeral: false })
-					.then(() => this.saveState())
-					.then(() => this.#refreshLiveState())
-					.catch(() => {});
-			})
-		);
-
-		// Forward generic compositor:gestures:patch -> PatchState({ input: { gestures, hot_corners_off } })
-		this.#scope.add(
-			ctx.on<Record<string, unknown>>('compositor:gestures:patch', (patch) => {
-				if (!this.#started || !patch || typeof patch !== 'object') return;
-				const { hotCornersOff, ...gestureFields } = patch as {
-					hotCornersOff?: boolean;
-					[key: string]: unknown;
+				const req: Record<string, unknown> = {
+					accent_rgb:
+						Array.isArray(payload.accentRgb) && payload.accentRgb.length === 3
+							? payload.accentRgb.map((c) => Math.max(0, Math.min(1, Number(c) || 0)))
+							: null,
+					light_mode: clampNum(payload.lightMode, 0, 1) ?? null,
+					energy: clampNum(payload.energy, 0, 1) ?? null
 				};
-				const input: Record<string, unknown> = {};
-				if (typeof hotCornersOff === 'boolean') {
-					input.hot_corners_off = hotCornersOff;
-				}
-				if (Object.keys(gestureFields).length > 0) {
-					input.gestures = gestureFields;
-				}
-				if (Object.keys(input).length === 0) return;
-				void this.patchState({ input } as any, { ephemeral: false })
-					.then(() => this.saveState())
-					.then(() => this.#refreshLiveState())
-					.catch(() => {});
-			})
+				void this.#ipc.request({ SetReactiveUniforms: req }).catch(() => {});
+			}
 		);
 
-		// Forward generic compositor:set-animations -> PatchState({ animations })
-		this.#scope.add(
-			ctx.on<{ off?: boolean; slowdown?: number }>('compositor:set-animations', (patch) => {
-				if (!this.#started || !patch || typeof patch !== 'object') return;
-				const animations = buildAnimationsPatch(patch);
-				if (Object.keys(animations).length === 0) return;
-				void this.patchState({ animations }, { ephemeral: false })
-					.then(() => this.saveState())
-					.catch(() => {});
-			})
-		);
+		onLive<Record<string, unknown>>('compositor:set-input', (patch) => {
+			if (!patch || typeof patch !== 'object') return;
+			const input = buildInputPatch(patch);
+			if (Object.keys(input).length > 0) persistAndRefresh({ input });
+		});
 
-		// Forward generic compositor:set-keybind / delete-keybind -> AddBind / RemoveBind
-		this.#scope.add(
-			ctx.on<{
-				key?: string;
-				action?: string | BindAction;
-				replaceKey?: string;
-				repeat?: boolean;
-				allowWhenLocked?: boolean;
-				cooldownMs?: number;
-			}>('compositor:set-keybind', (spec) => {
-				if (!this.#started || !spec?.key || !spec?.action) return;
-				const bindSpec = buildBindSpec({ ...spec, key: spec.key, action: spec.action });
-				void (async () => {
-					if (spec.replaceKey && spec.replaceKey.trim() && spec.replaceKey.trim() !== bindSpec.key) {
-						await this.removeBind(spec.replaceKey.trim());
-					}
-					await this.addBind(bindSpec);
-					await this.saveState();
-					await this.#refreshLiveState();
-				})().catch(() => {});
-			})
-		);
+		onLive<Record<string, unknown>>('compositor:gestures:patch', (patch) => {
+			if (!patch || typeof patch !== 'object') return;
+			const { hotCornersOff, ...gestureFields } = patch as {
+				hotCornersOff?: boolean;
+				[key: string]: unknown;
+			};
+			const input: Record<string, unknown> = {};
+			if (typeof hotCornersOff === 'boolean') input.hot_corners_off = hotCornersOff;
+			if (Object.keys(gestureFields).length > 0) input.gestures = gestureFields;
+			if (Object.keys(input).length > 0) persistAndRefresh({ input } as any);
+		});
 
-		this.#scope.add(
-			ctx.on<{ key?: string }>('compositor:delete-keybind', (payload) => {
-				if (!this.#started) return;
-				const key = String(payload?.key ?? '').trim();
-				if (!key) return;
-				void this.removeBind(key)
-					.then(() => this.saveState())
-					.then(() => this.#refreshLiveState())
-					.catch(() => {});
-			})
-		);
+		onLive<{ off?: boolean; slowdown?: number }>('compositor:set-animations', (patch) => {
+			if (!patch || typeof patch !== 'object') return;
+			const animations = buildAnimationsPatch(patch);
+			if (Object.keys(animations).length === 0) return;
+			void this.patchState({ animations }, { ephemeral: false })
+				.then(() => this.saveState())
+				.catch(() => {});
+		});
 
-		// Forward generic compositor:save-output -> PatchState({ outputs }) + SaveState
-		this.#scope.add(
-			ctx.on<{
-				name?: string;
-				enabled?: boolean;
-				mode?: string;
-				scale?: number;
-				x?: number;
-				y?: number;
-				transform?: string;
-				vrr?: 'off' | 'on' | 'on-demand';
-			}>('compositor:save-output', (patch) => {
-				if (!this.#started || !patch?.name) return;
-				void (async () => {
-					const state = this.#liveState ?? (await this.getState());
-					const nextOutputs = applyOutputPatch(state.outputs ?? [], { ...patch, name: patch.name! });
-					await this.patchState({ outputs: nextOutputs }, { ephemeral: false });
-					await this.saveState();
-				})().catch(() => {});
-			})
-		);
+		onLive<{
+			key?: string;
+			action?: string | BindAction;
+			replaceKey?: string;
+			repeat?: boolean;
+			allowWhenLocked?: boolean;
+			cooldownMs?: number;
+		}>('compositor:set-keybind', (spec) => {
+			if (!spec?.key || !spec?.action) return;
+			const bindSpec = buildBindSpec({ ...spec, key: spec.key, action: spec.action });
+			void (async () => {
+				const replace = spec.replaceKey?.trim();
+				if (replace && replace !== bindSpec.key) await this.removeBind(replace);
+				await this.addBind(bindSpec);
+				await this.saveState();
+				await this.#refreshLiveState();
+			})().catch(() => {});
+		});
 
-		// Forward Sauce theme changes directly via atomic PatchState (zero KDL!)
-		this.#scope.add(
-			ctx.on<Record<string, any>>('host:theme-changed', (ev) => {
-				if (!this.#started || !ev || typeof ev !== 'object') return;
-				const patch = buildThemeStatePatch(ev);
+		onLive<{ key?: string }>('compositor:delete-keybind', (payload) => {
+			const key = String(payload?.key ?? '').trim();
+			if (!key) return;
+			void this.removeBind(key)
+				.then(() => this.saveState())
+				.then(() => this.#refreshLiveState())
+				.catch(() => {});
+		});
 
-				if (Object.keys(patch).length > 0) {
-					void this.patchState(patch, { ephemeral: false }).catch(() => {});
-				}
-			})
-		);
+		onLive<{
+			name?: string;
+			enabled?: boolean;
+			mode?: string;
+			scale?: number;
+			x?: number;
+			y?: number;
+			transform?: string;
+			vrr?: 'off' | 'on' | 'on-demand';
+		}>('compositor:save-output', (patch) => {
+			if (!patch?.name) return;
+			void (async () => {
+				const state = this.#liveState ?? (await this.getState());
+				const nextOutputs = applyOutputPatch(state.outputs ?? [], { ...patch, name: patch.name! });
+				await this.patchState({ outputs: nextOutputs }, { ephemeral: false });
+				await this.saveState();
+			})().catch(() => {});
+		});
 
-		this.#scope.add(
-			ctx.on('compositor:refresh-config', () => {
-				if (!this.#started) return;
-				void this.#refreshLiveState();
-			})
-		);
+		onLive<Record<string, any>>('host:theme-changed', (ev) => {
+			if (!ev || typeof ev !== 'object') return;
+			const patch = buildThemeStatePatch(ev);
+			if (Object.keys(patch).length > 0) {
+				void this.patchState(patch, { ephemeral: false }).catch(() => {});
+			}
+		});
+
+		onLive('compositor:refresh-config', () => void this.#refreshLiveState());
 	}
 
 	/* ---------- Outputs Sync ---------- */

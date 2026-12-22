@@ -1,5 +1,12 @@
 import type { KeybindEntry } from './deps.types.ts';
-import type { IpcActionDescriptor, ModuleBehavior, ModuleContext } from '#host';
+import {
+	bindEvents,
+	createModuleSlot,
+	createStateChannel,
+	type IpcActionDescriptor,
+	type ModuleBehavior,
+	type ModuleContext
+} from '#host';
 
 export interface KeybindsHudModuleConfig {
 	extraKeybinds?: KeybindEntry[];
@@ -24,56 +31,29 @@ function extractIpcCommandKey(action: string): string | null {
 	return `${m[1]}:${m[2]}`.toLowerCase();
 }
 
-let activeCtx: ModuleContext<KeybindsHudModuleConfig> | null = null;
-let state: KeybindsHudState = { open: false, openSeq: 0 };
-const listeners = new Set<(next: KeybindsHudState) => void>();
+const slot = createModuleSlot<KeybindsHudModuleConfig>();
+export const getKeybindsHudContext = slot.get;
 
-function notify(): void {
-	const snap = { ...state };
-	for (const cb of [...listeners]) {
-		try {
-			cb(snap);
-		} catch {
-			// isolate
-		}
-	}
-	activeCtx?.setSurfaceActive?.(snap.open);
-	activeCtx?.emit('keybinds-hud:state', snap);
-}
+const channel = createStateChannel<KeybindsHudState>({ open: false, openSeq: 0 }, (snap) => {
+	const ctx = slot.get();
+	ctx?.setSurfaceActive?.(snap.open);
+	ctx?.emit('keybinds-hud:state', snap);
+});
 
-/** Returns the active module context while keybinds-hud is started. */
-export function getKeybindsHudContext(): ModuleContext<KeybindsHudModuleConfig> | null {
-	return activeCtx;
-}
-
-/** Returns the current overlay state snapshot. */
-export function getKeybindsHudState(): KeybindsHudState {
-	return { ...state };
-}
-
-/** Subscribes to keybinds-hud open/close transitions. */
-export function subscribeKeybindsHudState(cb: (next: KeybindsHudState) => void): () => void {
-	listeners.add(cb);
-	return () => {
-		listeners.delete(cb);
-	};
-}
+export const getKeybindsHudState = channel.get;
+export const subscribeKeybindsHudState = channel.subscribe;
 
 export function openKeybindsHud(): KeybindsHudState {
-	state = { open: true, openSeq: state.openSeq + 1 };
-	notify();
-	return { ...state };
+	return channel.set({ open: true, openSeq: channel.get().openSeq + 1 });
 }
 
 export function closeKeybindsHud(): KeybindsHudState {
-	if (!state.open) return { ...state };
-	state = { ...state, open: false };
-	notify();
-	return { ...state };
+	const cur = channel.get();
+	return cur.open ? channel.set({ open: false }) : cur;
 }
 
 export function toggleKeybindsHud(): KeybindsHudState {
-	return state.open ? closeKeybindsHud() : openKeybindsHud();
+	return channel.get().open ? closeKeybindsHud() : openKeybindsHud();
 }
 
 /** Merges live compositor keybinds with dynamically discovered bindable shell IPC actions cleanly. */
@@ -176,28 +156,18 @@ export function splitKeycaps(combo: string): string[] {
 
 export const keybindsHudModule: ModuleBehavior<KeybindsHudModuleConfig> = {
 	start(ctx) {
-		activeCtx = ctx;
-		const offOpen = ctx.on('keybinds-hud:open', () => {
-			openKeybindsHud();
+		const unbind = slot.bind(ctx);
+		const offEvents = bindEvents(ctx, {
+			'keybinds-hud:open': () => openKeybindsHud(),
+			'keybinds-hud:close': () => closeKeybindsHud(),
+			'keybinds-hud:toggle': () => toggleKeybindsHud(),
+			'surface:close-all': () => closeKeybindsHud()
 		});
-		const offClose = ctx.on('keybinds-hud:close', () => {
-			closeKeybindsHud();
-		});
-		const offToggle = ctx.on('keybinds-hud:toggle', () => {
-			toggleKeybindsHud();
-		});
-		const offCloseAll = ctx.on('surface:close-all', () => {
-			closeKeybindsHud();
-		});
-		ctx.setSurfaceActive?.(state.open);
+		ctx.setSurfaceActive?.(channel.get().open);
 		return () => {
-			offOpen();
-			offClose();
-			offToggle();
-			offCloseAll();
-			state = { open: false, openSeq: 0 };
-			listeners.clear();
-			if (activeCtx === ctx) activeCtx = null;
+			offEvents();
+			channel.reset();
+			unbind();
 		};
 	},
 	surfaces: {

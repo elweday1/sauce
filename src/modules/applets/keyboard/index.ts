@@ -1,20 +1,16 @@
 import { getAllProps } from '#sys/dbus';
 import { seat, type DesktopKeyboardLockStates } from '#sys/desktop';
 import { SignalScope } from '#ui/surface';
-import type { ModuleBehavior, ModuleContext } from '#host';
+import { createModuleSlot, type ModuleBehavior, type ModuleContext } from '#host';
 
 export interface KeyboardModuleConfig {
 	alwaysShow?: boolean;
 }
 
-let activeCtx: ModuleContext<KeyboardModuleConfig> | null = null;
+const slot = createModuleSlot<KeyboardModuleConfig>();
+export const getKeyboardContext = slot.get;
 let fallbackLocale1Layouts: string[] = [];
 let inFlightLocale1Probe: Promise<string[]> | null = null;
-
-/** Returns the active module context while the keyboard module is started. */
-export function getKeyboardContext(): ModuleContext<KeyboardModuleConfig> | null {
-	return activeCtx;
-}
 
 /** Returns the most recently probed `org.freedesktop.locale1` layouts snapshot. */
 export function getCachedLocale1Layouts(): string[] {
@@ -160,13 +156,10 @@ function normalizeLayoutIdx(idx: unknown, length: number): number {
 
 export const keyboardModule: ModuleBehavior<KeyboardModuleConfig> = {
 	start(ctx) {
-		activeCtx = ctx;
+		slot.bind(ctx);
 		const unwatchLocks = watchKeyboardLockStates(ctx);
 		void probeLocale1LayoutsAsync();
-		return () => {
-			unwatchLocks();
-			if (activeCtx === ctx) activeCtx = null;
-		};
+		return unwatchLocks;
 	},
 	surfaces: {
 		pill: () => import('./KeyboardPill.svelte').then((m) => m.default),
