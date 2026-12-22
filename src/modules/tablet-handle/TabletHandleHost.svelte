@@ -1,6 +1,6 @@
 <script lang="ts">
 	import type { ModuleContext } from '#host';
-	import { getSharedWmBusClient } from '#ui';
+	import { getA11yStore, getSharedWmBusClient } from '#ui';
 	import TabletWindowHandle from './TabletWindowHandle.svelte';
 	import {
 		isEligibleTabletHandleWindow,
@@ -21,7 +21,9 @@
 		config?: Record<string, unknown>;
 	} = $props();
 
-	let tabletMode = $state(false);
+	const a11yStore = getA11yStore();
+	let hwTabletMode = $state(false);
+	let a11yTabletMode = $state(Boolean(a11yStore.current.largeTargets));
 	let capRevision = $state(0);
 
 	$effect(() => {
@@ -29,14 +31,22 @@
 		const syncFromProvider = () => {
 			const im = ctx.useOptional<InputModeLike>('input-mode');
 			if (typeof im?.tabletMode === 'boolean') {
-				tabletMode = im.tabletMode;
+				hwTabletMode = im.tabletMode;
 			}
+			a11yTabletMode = Boolean(a11yStore.current.largeTargets);
 		};
 		syncFromProvider();
 
 		const offTablet = ctx.on<{ tabletMode?: boolean }>('input-mode:tablet-mode', (payload) => {
 			if (typeof payload?.tabletMode === 'boolean') {
-				tabletMode = payload.tabletMode;
+				hwTabletMode = payload.tabletMode;
+			}
+		});
+		const offA11y = ctx.on<{ largeTargets?: boolean }>('a11y:changed', (payload) => {
+			if (typeof payload?.largeTargets === 'boolean') {
+				a11yTabletMode = payload.largeTargets;
+			} else {
+				a11yTabletMode = Boolean(a11yStore.current.largeTargets);
 			}
 		});
 		const bump = () => {
@@ -48,6 +58,7 @@
 		const offStart = ctx.on('host:started', bump);
 		return () => {
 			offTablet();
+			offA11y();
 			offEn();
 			offDis();
 			offStart();
@@ -61,7 +72,12 @@
 
 	const isActiveMode = $derived.by(() => {
 		void capRevision;
-		return cfg.visibility === 'always' || tabletMode;
+		return (
+			cfg.visibility === 'always' ||
+			Boolean(a11yStore.current.largeTargets) ||
+			a11yTabletMode ||
+			hwTabletMode
+		);
 	});
 
 	const activeWorkspaceIds = $derived.by<ReadonlySet<number>>(() => {
