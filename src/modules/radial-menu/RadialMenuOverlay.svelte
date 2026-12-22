@@ -1,7 +1,7 @@
 <script lang="ts">
 	import Cairo from 'cairo';
 	import { onDestroy } from 'svelte';
-	import { MatIcon, getMonitorWorkarea, launchDesktopApp } from '#ui';
+	import { MatIcon, createHardwareBusClient, getMonitorWorkarea, launchDesktopApp } from '#ui';
 	import { dragGesture, stylus } from '#ui/gestures';
 	import { onFrame } from '#ui/motion';
 	import { setup } from '#ui/surface';
@@ -31,6 +31,7 @@
 	const EDGE_PAD = 2; // Matches `edge_pad: 2.0` in assets/radial-donut.glsl
 
 	const ctx = getRadialMenuContext();
+	const hardware = createHardwareBusClient(ctx);
 	let menuState = $state<RadialMenuState>({ open: false, mode: 'full', openSeq: 0 });
 	let hoveredIdx = $state<number>(-1);
 	let cfgRev = $state(0);
@@ -75,6 +76,7 @@
 	onDestroy(() => {
 		unsub();
 		unsubCfg?.();
+		hardware.dispose();
 		stopGlow();
 	});
 
@@ -403,9 +405,15 @@
 				case 'control-center':
 					ctx?.emit('control-center:toggle');
 					break;
-				case 'performance':
-					void exec(['sauce', 'call', 'rog-z13', 'cycleProfile']);
+				case 'performance': {
+					const profs = hardware.powerProfiles;
+					if (profs && profs.available.length > 1) {
+						const idx = profs.available.indexOf(profs.active);
+						const next = profs.available[(idx + 1) % profs.available.length];
+						if (next) void profs.set(next);
+					}
 					break;
+				}
 				case 'bar-toggle':
 					void exec(['sauce', 'call', 'bar', 'toggle']);
 					break;
