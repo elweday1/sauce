@@ -34,6 +34,7 @@ import type {
 	BrowserDownloadInfo,
 	BrowserPipInfo,
 	BrowserHistoryEntry,
+	BrowserManifestShortcut,
 	BrowserMediaAction,
 	BrowserMediaPlayerInfo,
 	BrowserPrivacyEntry,
@@ -162,199 +163,69 @@ function normalizeList<T>(raw: unknown, mapItem: (item: unknown) => T | null): T
 	return out;
 }
 
-function sameBrowserTabs(a: readonly BrowserTabInfo[], b: readonly BrowserTabInfo[]): boolean {
-	if (a === b) return true;
-	if (a.length !== b.length) return false;
-	for (let i = 0; i < a.length; i++) {
-		const x = a[i];
-		const y = b[i];
-		if (
-			x.id !== y.id ||
-			x.windowId !== y.windowId ||
-			x.title !== y.title ||
-			x.url !== y.url ||
-			x.hostname !== y.hostname ||
-			x.siteName !== y.siteName ||
-			x.iconPath !== y.iconPath ||
-			x.favIconUrl !== y.favIconUrl ||
-			x.active !== y.active ||
-			x.focused !== y.focused ||
-			x.audible !== y.audible ||
-			x.muted !== y.muted ||
-			x.loading !== y.loading ||
-			x.pinned !== y.pinned ||
-			x.themeColor !== y.themeColor ||
-			x.badgeCount !== y.badgeCount ||
-			x.badgeFlag !== y.badgeFlag ||
-			x.wakeLockActive !== y.wakeLockActive
-		) {
-			return false;
-		}
-	}
-	return true;
-}
-
-function sameBrowserMediaPlayers(
-	a: readonly BrowserMediaPlayerInfo[],
-	b: readonly BrowserMediaPlayerInfo[]
+function sameObjectArray<T extends object>(
+	a: readonly T[],
+	b: readonly T[],
+	keys: readonly (keyof T)[],
+	extraEqual?: (x: T, y: T) => boolean
 ): boolean {
 	if (a === b) return true;
 	if (a.length !== b.length) return false;
 	for (let i = 0; i < a.length; i++) {
 		const x = a[i];
 		const y = b[i];
-		if (
-			x.id !== y.id ||
-			x.tabId !== y.tabId ||
-			x.windowId !== y.windowId ||
-			x.url !== y.url ||
-			x.hostname !== y.hostname ||
-			x.siteName !== y.siteName ||
-			x.iconPath !== y.iconPath ||
-			x.title !== y.title ||
-			x.artist !== y.artist ||
-			x.album !== y.album ||
-			x.artUrl !== y.artUrl ||
-			x.artLocalPath !== y.artLocalPath ||
-			x.playing !== y.playing ||
-			x.muted !== y.muted ||
-			x.positionSec !== y.positionSec ||
-			x.durationSec !== y.durationSec ||
-			x.rate !== y.rate ||
-			x.volume !== y.volume ||
-			x.canNext !== y.canNext ||
-			x.canPrev !== y.canPrev ||
-			x.canSeek !== y.canSeek ||
-			x.updatedAtMs !== y.updatedAtMs ||
-			x.isMusic !== y.isMusic ||
-			x.isCall !== y.isCall
-		) {
-			return false;
+		if (x === y) continue;
+		for (let k = 0; k < keys.length; k++) {
+			const key = keys[k];
+			if (x[key] !== y[key]) return false;
 		}
+		if (extraEqual && !extraEqual(x, y)) return false;
 	}
 	return true;
 }
 
-function sameBrowserDownloads(
-	a: readonly BrowserDownloadInfo[],
-	b: readonly BrowserDownloadInfo[]
-): boolean {
-	if (a === b) return true;
-	if (a.length !== b.length) return false;
-	for (let i = 0; i < a.length; i++) {
-		const x = a[i];
-		const y = b[i];
-		if (
-			x.id !== y.id ||
-			x.filename !== y.filename ||
-			x.basename !== y.basename ||
-			x.url !== y.url ||
-			x.state !== y.state ||
-			x.paused !== y.paused ||
-			x.bytesReceived !== y.bytesReceived ||
-			x.totalBytes !== y.totalBytes ||
-			x.progress !== y.progress ||
-			x.speedBps !== y.speedBps ||
-			x.etaSec !== y.etaSec ||
-			x.mime !== y.mime ||
-			x.exists !== y.exists ||
-			x.startTime !== y.startTime ||
-			x.endTime !== y.endTime
-		) {
-			return false;
-		}
-	}
-	return true;
-}
-
-function sameBrowserPrivacy(
-	a: readonly BrowserPrivacyEntry[],
-	b: readonly BrowserPrivacyEntry[]
-): boolean {
-	if (a === b) return true;
-	if (a.length !== b.length) return false;
-	for (let i = 0; i < a.length; i++) {
-		const x = a[i];
-		const y = b[i];
-		if (
-			x.tabId !== y.tabId ||
-			x.windowId !== y.windowId ||
-			x.origin !== y.origin ||
-			x.hostname !== y.hostname ||
-			x.siteName !== y.siteName ||
-			x.title !== y.title ||
-			x.iconPath !== y.iconPath ||
-			x.mic !== y.mic ||
-			x.camera !== y.camera ||
-			x.screen !== y.screen ||
-			x.isCall !== y.isCall
-		) {
-			return false;
-		}
-	}
-	return true;
-}
-
-function sameBrowserSessions(
-	a: readonly BrowserSessionEntry[],
-	b: readonly BrowserSessionEntry[]
-): boolean {
-	if (a === b) return true;
-	if (a.length !== b.length) return false;
-	for (let i = 0; i < a.length; i++) {
-		const x = a[i];
-		const y = b[i];
-		if (
-			x.sessionId !== y.sessionId ||
-			x.title !== y.title ||
-			x.url !== y.url ||
-			x.hostname !== y.hostname ||
-			x.iconPath !== y.iconPath ||
-			x.closedAtMs !== y.closedAtMs
-		) {
-			return false;
-		}
-	}
-	return true;
-}
+const TAB_COMPARE_KEYS: readonly (keyof BrowserTabInfo)[] = [
+	'id', 'windowId', 'title', 'url', 'hostname', 'siteName', 'iconPath', 'favIconUrl',
+	'active', 'focused', 'audible', 'muted', 'loading', 'pinned', 'themeColor',
+	'badgeCount', 'badgeFlag', 'wakeLockActive'
+];
+const MEDIA_COMPARE_KEYS: readonly (keyof BrowserMediaPlayerInfo)[] = [
+	'id', 'tabId', 'windowId', 'url', 'hostname', 'siteName', 'iconPath', 'title',
+	'artist', 'album', 'artUrl', 'artLocalPath', 'playing', 'muted', 'positionSec',
+	'durationSec', 'rate', 'volume', 'canNext', 'canPrev', 'canSeek', 'updatedAtMs',
+	'isMusic', 'isCall'
+];
+const DOWNLOAD_COMPARE_KEYS: readonly (keyof BrowserDownloadInfo)[] = [
+	'id', 'filename', 'basename', 'url', 'state', 'paused', 'bytesReceived', 'totalBytes',
+	'progress', 'speedBps', 'etaSec', 'mime', 'exists', 'startTime', 'endTime'
+];
+const PRIVACY_COMPARE_KEYS: readonly (keyof BrowserPrivacyEntry)[] = [
+	'tabId', 'windowId', 'origin', 'hostname', 'siteName', 'title', 'iconPath',
+	'mic', 'camera', 'screen', 'isCall'
+];
+const SESSION_COMPARE_KEYS: readonly (keyof BrowserSessionEntry)[] = [
+	'sessionId', 'title', 'url', 'hostname', 'iconPath', 'closedAtMs'
+];
+const MANIFEST_COMPARE_KEYS: readonly (keyof BrowserAppManifest)[] = [
+	'origin', 'manifestUrl', 'name', 'shortName', 'description', 'startUrl', 'scope',
+	'themeColor', 'iconUrl', 'iconPath', 'updatedAtMs'
+];
+const MANIFEST_SHORTCUT_COMPARE_KEYS: readonly (keyof BrowserManifestShortcut)[] = [
+	'name', 'url', 'iconPath'
+];
 
 function sameBrowserManifests(
 	a: readonly BrowserAppManifest[],
 	b: readonly BrowserAppManifest[]
 ): boolean {
-	if (a === b) return true;
-	if (a.length !== b.length) return false;
-	for (let i = 0; i < a.length; i++) {
-		const x = a[i];
-		const y = b[i];
-		if (
-			x.origin !== y.origin ||
-			x.manifestUrl !== y.manifestUrl ||
-			x.name !== y.name ||
-			x.shortName !== y.shortName ||
-			x.description !== y.description ||
-			x.startUrl !== y.startUrl ||
-			x.scope !== y.scope ||
-			x.themeColor !== y.themeColor ||
-			x.iconUrl !== y.iconUrl ||
-			x.iconPath !== y.iconPath ||
-			x.updatedAtMs !== y.updatedAtMs ||
-			x.shortcuts.length !== y.shortcuts.length ||
-			Boolean(x.shareTarget) !== Boolean(y.shareTarget)
-		) {
-			return false;
-		}
-		for (let j = 0; j < x.shortcuts.length; j++) {
-			if (
-				x.shortcuts[j].name !== y.shortcuts[j].name ||
-				x.shortcuts[j].url !== y.shortcuts[j].url ||
-				x.shortcuts[j].iconPath !== y.shortcuts[j].iconPath
-			) {
-				return false;
-			}
-		}
-	}
-	return true;
+	return sameObjectArray(
+		a,
+		b,
+		MANIFEST_COMPARE_KEYS,
+		(x, y) =>
+			Boolean(x.shareTarget) === Boolean(y.shareTarget) &&
+			sameObjectArray(x.shortcuts, y.shortcuts, MANIFEST_SHORTCUT_COMPARE_KEYS)
+	);
 }
 
 export class BrowserBridgeProvider implements BrowserContract {
@@ -1492,25 +1363,25 @@ export class BrowserBridgeProvider implements BrowserContract {
 		}
 		if (this.#tabs.length > 0) {
 			const nextTabs = this.#enrichTabs(this.#tabs, false);
-			if (!sameBrowserTabs(this.#tabs, nextTabs)) {
+			if (!sameObjectArray(this.#tabs, nextTabs, TAB_COMPARE_KEYS)) {
 				this.#tabs = nextTabs;
 			}
 		}
 		if (this.#mediaPlayers.length > 0) {
 			const nextMedia = this.#enrichMediaPlayers(this.#mediaPlayers, false);
-			if (!sameBrowserMediaPlayers(this.#mediaPlayers, nextMedia)) {
+			if (!sameObjectArray(this.#mediaPlayers, nextMedia, MEDIA_COMPARE_KEYS)) {
 				this.#mediaPlayers = nextMedia;
 			}
 		}
 		if (this.#privacyEntries.length > 0) {
 			const nextPrivacy = this.#enrichPrivacyEntries(this.#privacyEntries, false);
-			if (!sameBrowserPrivacy(this.#privacyEntries, nextPrivacy)) {
+			if (!sameObjectArray(this.#privacyEntries, nextPrivacy, PRIVACY_COMPARE_KEYS)) {
 				this.#privacyEntries = nextPrivacy;
 			}
 		}
 		if (this.#recentSessions.length > 0) {
 			const nextSessions = this.#enrichSessionEntries(this.#recentSessions, false);
-			if (!sameBrowserSessions(this.#recentSessions, nextSessions)) {
+			if (!sameObjectArray(this.#recentSessions, nextSessions, SESSION_COMPARE_KEYS)) {
 				this.#recentSessions = nextSessions;
 			}
 		}
@@ -1736,30 +1607,30 @@ export class BrowserBridgeProvider implements BrowserContract {
 					this.#mergeManifests(normalizeList(data.manifests, normalizeBrowserManifest));
 				}
 				const nextTabs = this.#enrichTabs(normalizeList(data.tabs, normalizeBrowserTab));
-				if (!sameBrowserTabs(this.#tabs, nextTabs)) {
+				if (!sameObjectArray(this.#tabs, nextTabs, TAB_COMPARE_KEYS)) {
 					this.#tabs = nextTabs;
 				}
 				const nextMedia = this.#enrichMediaPlayers(
 					normalizeList(data.media ?? data.players, normalizeBrowserMediaPlayer)
 				);
-				if (!sameBrowserMediaPlayers(this.#mediaPlayers, nextMedia)) {
+				if (!sameObjectArray(this.#mediaPlayers, nextMedia, MEDIA_COMPARE_KEYS)) {
 					this.#mediaPlayers = nextMedia;
 				}
 				const nextDownloads = normalizeList(data.downloads, normalizeBrowserDownload);
-				if (!sameBrowserDownloads(this.#downloads, nextDownloads)) {
+				if (!sameObjectArray(this.#downloads, nextDownloads, DOWNLOAD_COMPARE_KEYS)) {
 					this.#downloads = nextDownloads;
 				}
 				const nextPrivacy = this.#enrichPrivacyEntries(
 					normalizeList(data.privacy ?? data.entries, normalizeBrowserPrivacy)
 				);
-				if (!sameBrowserPrivacy(this.#privacyEntries, nextPrivacy)) {
+				if (!sameObjectArray(this.#privacyEntries, nextPrivacy, PRIVACY_COMPARE_KEYS)) {
 					this.#privacyEntries = nextPrivacy;
 				}
 				this.#recordSessionFavicons(data.sessions);
 				const nextSessions = this.#enrichSessionEntries(
 					normalizeList(data.sessions, normalizeBrowserSession)
 				);
-				if (!sameBrowserSessions(this.#recentSessions, nextSessions)) {
+				if (!sameObjectArray(this.#recentSessions, nextSessions, SESSION_COMPARE_KEYS)) {
 					this.#recentSessions = nextSessions;
 				}
 				this.#syncCallQuietState();
@@ -1770,7 +1641,7 @@ export class BrowserBridgeProvider implements BrowserContract {
 			case 'tabs_updated': {
 				this.#connected = true;
 				const nextTabs = this.#enrichTabs(normalizeList(msg.tabs, normalizeBrowserTab));
-				if (!sameBrowserTabs(this.#tabs, nextTabs)) {
+				if (!sameObjectArray(this.#tabs, nextTabs, TAB_COMPARE_KEYS)) {
 					this.#tabs = nextTabs;
 				}
 				this.#syncWakeLockState();
@@ -1783,7 +1654,7 @@ export class BrowserBridgeProvider implements BrowserContract {
 				const nextPlayers = this.#enrichMediaPlayers(
 					normalizeList(msg.media ?? msg.players, normalizeBrowserMediaPlayer)
 				);
-				if (!sameBrowserMediaPlayers(prevPlayers, nextPlayers)) {
+				if (!sameObjectArray(prevPlayers, nextPlayers, MEDIA_COMPARE_KEYS)) {
 					this.#mediaPlayers = nextPlayers;
 				}
 				if (this.#readBoolConfig('autoPauseMusic', 'auto-pause-music', false)) {
@@ -1822,7 +1693,7 @@ export class BrowserBridgeProvider implements BrowserContract {
 				this.#connected = true;
 				const prevDownloads = this.#downloads;
 				const nextDownloads = normalizeList(msg.downloads, normalizeBrowserDownload);
-				if (!sameBrowserDownloads(prevDownloads, nextDownloads)) {
+				if (!sameObjectArray(prevDownloads, nextDownloads, DOWNLOAD_COMPARE_KEYS)) {
 					this.#downloads = nextDownloads;
 				}
 				this.#handleDownloadAlerts(prevDownloads, nextDownloads);
@@ -1834,7 +1705,7 @@ export class BrowserBridgeProvider implements BrowserContract {
 				const nextPrivacy = this.#enrichPrivacyEntries(
 					normalizeList(msg.privacy ?? msg.entries, normalizeBrowserPrivacy)
 				);
-				if (!sameBrowserPrivacy(this.#privacyEntries, nextPrivacy)) {
+				if (!sameObjectArray(this.#privacyEntries, nextPrivacy, PRIVACY_COMPARE_KEYS)) {
 					this.#privacyEntries = nextPrivacy;
 				}
 				this.#syncCallQuietState();
@@ -1847,7 +1718,7 @@ export class BrowserBridgeProvider implements BrowserContract {
 				const nextSessions = this.#enrichSessionEntries(
 					normalizeList(msg.sessions, normalizeBrowserSession)
 				);
-				if (!sameBrowserSessions(this.#recentSessions, nextSessions)) {
+				if (!sameObjectArray(this.#recentSessions, nextSessions, SESSION_COMPARE_KEYS)) {
 					this.#recentSessions = nextSessions;
 				}
 				break;
@@ -1870,7 +1741,7 @@ export class BrowserBridgeProvider implements BrowserContract {
 				this.#mergeManifests(normalizeList(msg.manifests, normalizeBrowserManifest));
 				if (this.#tabs.length > 0) {
 					const nextTabs = this.#enrichTabs(this.#tabs, false);
-					if (!sameBrowserTabs(this.#tabs, nextTabs)) {
+					if (!sameObjectArray(this.#tabs, nextTabs, TAB_COMPARE_KEYS)) {
 						this.#tabs = nextTabs;
 					}
 				}
