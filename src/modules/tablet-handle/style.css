@@ -1,102 +1,145 @@
-/* Tablet Window Handle (src/modules/tablet-handle/style.css) */
+/* Tablet Window Handle (src/modules/tablet-handle/style.css)
+ * Minimal iPadOS-inspired `• • •` micro-capsule inside an invisible generous touch hitbox,
+ * opening a frosted Liquid Glass quick-action sheet on tap.
+ */
 
 window.shell-container-chrome.tablet-handle-window {
 	background-color: transparent;
 }
 
-.tablet-handle-pill {
+.tablet-handle-hitbox {
+	background-color: transparent;
+}
+
+.tablet-handle-surface {
+	padding: 4px 10px;
 	border-radius: var(--shell-radius-pill);
-	background-color: color-mix(in srgb, var(--shell-surface-solid) 64%, transparent);
+	background-color: rgba(20, 22, 28, 0.34);
 	background-image: var(--shell-glass-sheen);
-	border: 1px solid color-mix(in srgb, var(--shell-fg) 14%, transparent);
-	box-shadow: var(--shell-rim-highlight);
+	border: 1px solid rgba(255, 255, 255, 0.14);
+	box-shadow:
+		inset 0 1px 0 rgba(255, 255, 255, 0.12),
+		0 2px 8px rgba(0, 0, 0, 0.22);
 	opacity: 0.62;
 	transition:
-		opacity var(--shell-dur-fast) ease,
-		border-color var(--shell-dur-fast) ease,
-		background-color var(--shell-dur-fast) ease;
+		opacity var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
+		background-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
+		border-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
+		padding var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1);
 }
 
-.tablet-handle-pill.focused {
-	opacity: 0.86;
-	border-color: color-mix(in srgb, var(--shell-fg) 22%, transparent);
+.tablet-handle-surface.focused {
+	opacity: 0.84;
+	background-color: rgba(20, 22, 28, 0.48);
+	border-color: rgba(255, 255, 255, 0.18);
 }
 
-.tablet-handle-pill:hover,
-.tablet-handle-pill.open,
-.tablet-handle-pill.dragging {
+.tablet-handle-hitbox:hover .tablet-handle-surface,
+.tablet-handle-surface.open,
+.tablet-handle-surface.dragging {
 	opacity: 1;
-	background-color: color-mix(in srgb, var(--shell-surface-solid) 84%, transparent);
-	border-color: var(--shell-primary);
+	padding: 5px 12px;
+	background-color: color-mix(in srgb, var(--shell-surface-solid) 78%, transparent);
+	border-color: rgba(255, 255, 255, 0.26);
 }
 
-.tablet-handle-bar {
+.tablet-handle-surface.dragging {
+	border-color: var(--shell-secondary);
+}
+
+.tablet-handle-dot {
 	border-radius: var(--shell-radius-pill);
-	background-color: color-mix(in srgb, var(--shell-fg) 68%, transparent);
+	background-color: rgba(255, 255, 255, 0.72);
 	transition: background-color var(--shell-dur-fast) ease;
 }
 
-.tablet-handle-pill.focused .tablet-handle-bar,
-.tablet-handle-pill:hover .tablet-handle-bar,
-.tablet-handle-pill.open .tablet-handle-bar {
+.tablet-handle-surface.focused .tablet-handle-dot,
+.tablet-handle-hitbox:hover .tablet-handle-dot,
+.tablet-handle-surface.open .tablet-handle-dot {
 	background-color: var(--shell-fg);
 }
 
-.tablet-handle-pill.dragging .tablet-handle-bar {
-	background-color: var(--shell-primary);
+.tablet-handle-surface.dragging .tablet-handle-dot {
+	background-color: var(--shell-secondary);
 }
 
+/* Frosted Liquid Glass Action Sheet */
 popover.shell-popover.tablet-handle-popover > contents,
 popover.shell-popover.tablet-handle-popover.background > contents {
 	margin: 6px;
-	padding: 6px;
-	border-radius: var(--shell-radius-pill);
-	background-color: var(--shell-surface-popover);
+	padding: 6px 8px;
+	border-radius: 16px;
+	background-color: color-mix(in srgb, var(--shell-surface-solid) 86%, transparent);
 	background-image: var(--shell-glass-sheen);
-	border: 1px solid var(--shell-border-strong);
-	box-shadow: var(--shell-shadow-popover);
+	border: 1px solid rgba(255, 255, 255, 0.16);
+	box-shadow:
+		inset 0 1px 0 rgba(255, 255, 255, 0.14),
+		0 12px 32px rgba(0, 0, 0, 0.42);
 	color: var(--shell-fg);
 }
 
-button.tablet-action-btn {
-	min-width: 38px;
-	min-height: 38px;
-	padding: 0;
-	border: none;
-	border-radius: var(--shell-radius-pill);
+.tablet-sheet-sep {
+	min-width: 1px;
+	min-height: 24px;
+	margin: 0 2px;
+	background-color: rgba(255, 255, 255, 0.12);
+}
+
+button.tablet-sheet-btn {
+	min-width: 48px;
+	min-height: 46px;
+	padding: 4px 6px;
+	border: 1px solid transparent;
+	border-radius: 11px;
 	background-color: transparent;
 	background-image: none;
 	box-shadow: none;
-	color: var(--shell-fg);
+	color: rgba(255, 255, 255, 0.88);
 	transition:
-		background-color var(--shell-dur-fast) ease,
-		color var(--shell-dur-fast) ease;
+		background-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
+		border-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
+		color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1);
 }
 
-button.tablet-action-btn:hover {
-	background-color: color-mix(in srgb, var(--shell-fg) 14%, transparent);
+button.tablet-sheet-btn:hover {
+	background-color: rgba(255, 255, 255, 0.11);
+	border-color: rgba(255, 255, 255, 0.12);
+	color: var(--shell-fg);
 }
 
-button.tablet-action-btn.active {
-	background-color: color-mix(in srgb, var(--shell-primary) 26%, transparent);
-	color: var(--shell-primary);
+button.tablet-sheet-btn.active {
+	background-color: color-mix(in srgb, var(--shell-primary) 34%, rgba(255, 255, 255, 0.08));
+	border-color: color-mix(in srgb, var(--shell-secondary) 40%, transparent);
+	color: var(--shell-secondary);
 }
 
-button.tablet-action-btn.close:hover {
+button.tablet-sheet-btn.close:hover {
 	background-color: var(--shell-danger-bg);
+	border-color: color-mix(in srgb, var(--shell-danger) 40%, transparent);
 	color: var(--shell-danger);
 }
 
-button.tablet-action-btn:focus-visible {
+button.tablet-sheet-btn:focus-visible {
 	box-shadow: inset 0 0 0 1.5px var(--shell-focus-ring);
 }
 
-window.shell-container-chrome.chrome-in-overview .tablet-handle-pill {
-	opacity: 0.15;
+.tablet-sheet-label {
+	font-size: 10px;
+	font-weight: 500;
+	color: rgba(255, 255, 255, 0.72);
 }
 
-.reduce-motion .tablet-handle-pill,
-.reduce-motion .tablet-handle-bar,
-.reduce-motion button.tablet-action-btn {
+button.tablet-sheet-btn:hover .tablet-sheet-label,
+button.tablet-sheet-btn.active .tablet-sheet-label {
+	color: inherit;
+}
+
+window.shell-container-chrome.chrome-in-overview .tablet-handle-surface {
+	opacity: 0.12;
+}
+
+.reduce-motion .tablet-handle-surface,
+.reduce-motion .tablet-handle-dot,
+.reduce-motion button.tablet-sheet-btn {
 	transition: none;
 }
