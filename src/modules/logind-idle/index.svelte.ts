@@ -870,7 +870,7 @@ class LogindIdleSessionProvider implements SessionContract {
 
 	#isLockProcess(): boolean {
 		const appId = getAppId();
-		if (appId === 'dev.shell.Lock') return true;
+		if (appId === 'dev.sauce.Lock' || appId === 'dev.shell.Lock') return true;
 		try {
 			const active = this.#ctx.getActiveModules();
 			if (active.length === 1 && active[0]?.provides?.includes('session-lock')) return true;

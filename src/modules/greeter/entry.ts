@@ -33,12 +33,8 @@ if (!getEnv('SHELL_GREETER')) {
 }
 
 void bootShellHost({
-	applicationId: 'dev.shell.Greeter',
+	applicationId: 'dev.sauce.Greeter',
 	enableIpc: false,
-	forceCliArgs: [
-		'--only',
-		'lock,greeter',
-		'--without',
-		'notifications,audio,bluetooth,browser,auto-rotate,logind-idle'
-	]
+	modules: ['lock', 'greeter'],
+	without: ['notifications', 'audio', 'bluetooth', 'browser', 'auto-rotate', 'logind-idle']
 });

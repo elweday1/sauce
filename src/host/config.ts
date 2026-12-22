@@ -3,7 +3,7 @@
  *
  * Pure TypeScript — ZERO external parser dependencies (zero `kdljs` / `lodash-es`),
  * works identically in Node.js unit tests and GJS runtime.
- * Single source of truth: `~/.config/shell/settings.json`.
+ * Single source of truth: `~/.config/sauce/settings.json`.
  */
 
 import {
@@ -46,12 +46,6 @@ export interface ModuleConfigEntry {
 	options: Record<string, unknown>;
 }
 
-/** Opaque named mode configuration block under `focusModes`. */
-export interface FocusModeConfig {
-	name: string;
-	[key: string]: unknown;
-}
-
 /** Event hook entry configured under `hooks.<event>`. */
 export interface HostHookEntry {
 	commands: string[][];
@@ -66,7 +60,6 @@ export interface HostProfileOverride {
 	theme?: Partial<HostThemeConfig>;
 	modules?: Record<string, ModuleConfigEntry>;
 	disabledCapabilities?: string[];
-	focusModes?: Record<string, FocusModeConfig>;
 	hooks?: Record<string, HostHookEntry[]>;
 }
 
@@ -77,7 +70,6 @@ export interface HostConfig {
 	theme: HostThemeConfig;
 	modules: Record<string, ModuleConfigEntry>;
 	disabledCapabilities: string[];
-	focusModes: Record<string, FocusModeConfig>;
 	profiles: Record<string, HostProfileOverride>;
 	hooks: Record<string, HostHookEntry[]>;
 }
@@ -153,7 +145,6 @@ export function createDefaultHostConfig(mode: HostMode = 'desktop'): HostConfig 
 		},
 		modules: {},
 		disabledCapabilities: [],
-		focusModes: {},
 		profiles: {},
 		hooks: {}
 	};
@@ -164,9 +155,15 @@ export function cloneHostConfig(config: HostConfig): HostConfig {
 	return structuredClone(config);
 }
 
-/** Returns the default user settings/config path (`~/.config/shell/settings.json`). */
+/** Returns the default user settings/config path (`~/.config/sauce/settings.json`). */
 export function getDefaultHostConfigPath(): string {
-	return `${getUserConfigDir().replace(/\/+$/, '')}/shell/settings.json`;
+	return `${getUserConfigDir().replace(/\/+$/, '')}/sauce/settings.json`;
+}
+
+/** Returns the sibling module composition file path (`<dir>/modules.json`). */
+export function getSiblingModulesConfigPath(settingsPath: string): string {
+	const dir = settingsPath.replace(/\/[^/]+$/, '');
+	return `${dir}/modules.json`;
 }
 
 /** Returns the ordered list of explicitly enabled root module IDs from `config.modules`. */
@@ -401,13 +398,40 @@ export function parseHostConfig(
 	if (Array.isArray(doc.disabledCapabilities)) {
 		config.disabledCapabilities = doc.disabledCapabilities.filter((c): c is string => typeof c === 'string');
 	}
-	if (isPlainObject(doc.focusModes)) {
-		for (const [name, fm] of Object.entries(doc.focusModes)) {
-			if (isPlainObject(fm)) config.focusModes[name] = { name, ...fm };
-		}
-	}
 	normalizeProfilesBlock(doc.profiles, config.profiles, file, homeDir, warnings);
 	normalizeHooksBlock(doc.hooks, config.hooks);
+
+	// Merge sibling `modules.json` composition allowlist (if present)
+	const modulesPath = getSiblingModulesConfigPath(file);
+	const modText = readTextFileSync(modulesPath);
+	if (modText !== null) {
+		try {
+			const modDoc = JSON.parse(modText) as Record<string, unknown>;
+			if (Array.isArray(modDoc.enabled)) {
+				const enabledSet = new Set(
+					modDoc.enabled.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+				);
+				for (const id of Object.keys(config.modules)) {
+					config.modules[id].enabled = enabledSet.has(id);
+				}
+				for (const id of enabledSet) {
+					if (!config.modules[id]) {
+						config.modules[id] = { enabled: true, options: {} };
+					}
+				}
+			}
+			if (Array.isArray(modDoc.disabledCapabilities)) {
+				config.disabledCapabilities = modDoc.disabledCapabilities.filter(
+					(c): c is string => typeof c === 'string'
+				);
+			}
+		} catch (err) {
+			warnings.push({
+				file: modulesPath,
+				message: `Failed to parse modules.json: ${err instanceof Error ? err.message : String(err)}`
+			});
+		}
+	}
 
 	return {
 		ok: errors.length === 0,
@@ -442,11 +466,6 @@ export function resolveHostProfile(config: HostConfig, profileName: string): Hos
 	}
 	if (profile.disabledCapabilities) {
 		merged.disabledCapabilities = [...new Set([...merged.disabledCapabilities, ...profile.disabledCapabilities])];
-	}
-	if (profile.focusModes) {
-		for (const [name, fm] of Object.entries(profile.focusModes)) {
-			merged.focusModes[name] = structuredClone(fm);
-		}
 	}
 	if (profile.hooks) {
 		for (const [event, entries] of Object.entries(profile.hooks)) {

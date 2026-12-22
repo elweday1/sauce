@@ -250,7 +250,10 @@ export interface BootShellOptions {
 	enableIpc?: boolean;
 	/** Optional strict `{ [target]: methods[] }` allowlist for hardened sockets. */
 	allowedIpcEndpoints?: Record<string, readonly string[]>;
-	forceCliArgs?: readonly string[];
+	/** Explicit root module allowlist for standalone entrypoints (e.g. `['lock']`, `['lock', 'greeter']`). */
+	modules?: readonly string[];
+	/** Optional module exclusions for standalone entrypoints. */
+	without?: readonly string[];
 	/** Optional fallback JSON preset merged when `mode === 'desktop'` and user settings declare no modules. */
 	defaultPresetConfig?: Record<string, unknown> | string;
 	/** Optional initial blur radius override (defaults to `13`). */
@@ -407,7 +410,6 @@ function mergeDefaultPresetIfNeeded(
 		theme: { ...preset.theme, ...loadedConfig.theme },
 		modules: mergedModules,
 		disabledCapabilities: mergedDisabledCaps,
-		focusModes: { ...preset.focusModes, ...loadedConfig.focusModes },
 		profiles: { ...preset.profiles, ...loadedConfig.profiles },
 		hooks: { ...preset.hooks, ...loadedConfig.hooks }
 	};
@@ -639,12 +641,21 @@ export async function bootShellHost(options: BootShellOptions): Promise<void> {
 
 	// 2. Runtime bridge is installed lazily via `beforeExternalImport` only when an external/user module loads
 
-	// 3. Parse CLI arguments & host config.kdl BEFORE loading any module or provider
+	// 3. Parse CLI arguments & host config BEFORE loading any module or provider
 	const rawArgv = [
-		...(options.forceCliArgs ?? []),
 		...(options.argv ?? ((globalThis as any).ARGV as string[] | undefined) ?? [])
 	];
 	const cli = parseCliArgs(rawArgv);
+	if (options.modules && options.modules.length > 0 && (!cli.only || cli.only.length === 0)) {
+		cli.only = [...options.modules];
+	}
+	if (options.without && options.without.length > 0) {
+		const nextWithout = [...(cli.without ?? [])];
+		for (const id of options.without) {
+			if (!nextWithout.includes(id)) nextWithout.push(id);
+		}
+		cli.without = nextWithout;
+	}
 	const configPath = cli.configPath ?? getDefaultHostConfigPath();
 	const loaded = loadHostConfig(configPath);
 	const baseConfig = mergeDefaultPresetIfNeeded(loaded.config, cli, options.defaultPresetConfig);
@@ -653,7 +664,7 @@ export async function bootShellHost(options: BootShellOptions): Promise<void> {
 	if (loaded.errors.length > 0) {
 		for (const diag of loaded.errors) {
 			console.error(
-				`[shell] config.kdl${diag.line ? `:${diag.line}` : ''}: ${diag.message}`
+				`[sauce] settings.json${diag.line ? `:${diag.line}` : ''}: ${diag.message}`
 			);
 		}
 	}
@@ -705,7 +716,7 @@ export async function bootShellHost(options: BootShellOptions): Promise<void> {
 	const envModuleRoots = HostModule.getEnvModuleRoots().filter((dir) =>
 		GLib.file_test(dir, GLib.FileTest.IS_DIR)
 	);
-	const userConfigModulesDir = `${HostModule.getUserConfigDir().replace(/\/+$/, '')}/shell/modules`;
+	const userConfigModulesDir = `${HostModule.getUserConfigDir().replace(/\/+$/, '')}/sauce/modules`;
 	const userDataModulesDir = `${HostModule.getUserDataDir().replace(/\/+$/, '')}/sauce/modules`;
 	const shippedModulesDir =
 		distDir && GLib.file_test(`${distDir}/modules`, GLib.FileTest.IS_DIR)

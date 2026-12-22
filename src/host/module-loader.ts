@@ -294,7 +294,7 @@ export class ModuleLoader {
 
 	constructor(options: ModuleLoaderOptions = {}) {
 		this.userConfigRoot = (
-			options.userConfigRoot ?? `${getUserConfigDir().replace(/\/+$/, '')}/shell`
+			options.userConfigRoot ?? `${getUserConfigDir().replace(/\/+$/, '')}/sauce`
 		).replace(/\/+$/, '');
 		const userModulesDir = `${this.userConfigRoot}/modules`;
 		const userDataModulesDir = `${getUserDataDir().replace(/\/+$/, '')}/sauce/modules`;

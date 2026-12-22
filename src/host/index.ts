@@ -89,6 +89,7 @@ import {
 import {
 	parseModuleAndKey,
 	findSettingField,
+	isKnownSettingKey,
 	readSettingFieldValue,
 	collectSettingDescriptors,
 	formatSettingTypeSpec,
@@ -101,7 +102,8 @@ import {
 	validateAndNormalizeStep,
 	performUndo,
 	executeCommandBatch,
-	buildUnifiedSchema
+	buildUnifiedSchema,
+	findCapabilities
 } from './command-ops.ts';
 import {
 	start
@@ -484,6 +486,10 @@ export class ShellHost {
 		return findSettingField.call(this, moduleId, key);
 	}
 
+	isKnownSettingKey(moduleId: string, cleanKey: string): boolean {
+		return isKnownSettingKey.call(this, moduleId, cleanKey);
+	}
+
 	readSettingFieldValue(moduleId: string, field: SettingFieldBase<any>): unknown {
 		return readSettingFieldValue.call(this, moduleId, field);
 	}
@@ -527,7 +533,8 @@ export class ShellHost {
 	async applyValidatedSetting(
 		moduleId: string,
 		key: string,
-		parsed: unknown
+		parsed: unknown,
+		opts?: { allowUnknown?: boolean }
 	): Promise<{
 		readonly ok: true;
 		readonly id: string;
@@ -536,7 +543,7 @@ export class ShellHost {
 		readonly previous: unknown;
 		readonly value: unknown;
 	}> {
-		return applyValidatedSetting.call(this, moduleId, key, parsed);
+		return applyValidatedSetting.call(this, moduleId, key, parsed, opts);
 	}
 
 	async resetValidatedSetting(
@@ -564,6 +571,14 @@ export class ShellHost {
 	/** Builds the live unified command schema across active IPC targets and settings fields. */
 	buildUnifiedSchema(): UnifiedCommandSchema {
 		return buildUnifiedSchema.call(this);
+	}
+
+	/** Searches live IPC actions, settings, modules, and event topics (or returns system overview when empty). */
+	findCapabilities(
+		rawQuery = '',
+		opts: { format?: string; limit?: number } = {}
+	): unknown {
+		return findCapabilities.call(this, rawQuery, opts);
 	}
 
 	formatCommandStepCli(step: CommandStep): string {
@@ -1420,7 +1435,6 @@ export {
 	parseCliArgs,
 	parseHostConfig,
 	resolveHostProfile,
-	type FocusModeConfig,
 	type HostCliOptions,
 	type HostConfig,
 	type HostConfigDiagnostic,
@@ -1606,6 +1620,8 @@ export {
 	buildCommandGbnf,
 	buildCompactPlannerPrompt,
 	buildPlannerSystemPrompt,
+	filterUnifiedSchema,
+	formatCompactSchemaText,
 	isDestructiveCall,
 	type CommandStep,
 	type NlPlannerContract,

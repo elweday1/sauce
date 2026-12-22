@@ -11,7 +11,7 @@ import { bootShellHost } from '../../host/boot.ts';
 const isDemo = env.get('SHELL_LOCK_DEMO') === '1';
 
 void bootShellHost({
-	applicationId: isDemo ? 'dev.shell.LockDemo' : 'dev.shell.Lock',
+	applicationId: isDemo ? 'dev.sauce.LockDemo' : 'dev.sauce.Lock',
 	...(isDemo
 		? { enableIpc: false }
 		: {
@@ -29,12 +29,8 @@ void bootShellHost({
 	// browser is an unnecessary optional dependency pulled in by compositor/media,
 	// and auto-rotate spawns a duplicate tablet-switch helper & sensor watcher. In demo mode also
 	// skip logind-idle so preview never acquires a systemd-logind sleep inhibitor.
-	forceCliArgs: [
-		'--only',
-		'lock',
-		'--without',
-		isDemo
-			? 'notifications,audio,bluetooth,browser,auto-rotate,logind-idle'
-			: 'notifications,audio,bluetooth,browser,auto-rotate'
-	]
+	modules: ['lock'],
+	without: isDemo
+		? ['notifications', 'audio', 'bluetooth', 'browser', 'auto-rotate', 'logind-idle']
+		: ['notifications', 'audio', 'bluetooth', 'browser', 'auto-rotate']
 });
