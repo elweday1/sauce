@@ -49,6 +49,8 @@ export interface WmBusClient {
 	readonly columns: WmColumnInfo[];
 	readonly focusedOutput: any | null;
 	readonly focusedWindow: any | null;
+	readonly bellWindowIds: ReadonlySet<number>;
+	readonly supportsContainerChrome: boolean;
 	readonly isFullscreen: boolean;
 	readonly overview: {
 		readonly isOpen: boolean;
@@ -148,6 +150,7 @@ export function createWmBusClient(
 		backend?: string;
 		isFullscreen?: boolean;
 		overviewOpen?: boolean;
+		containerChromeSupported?: boolean;
 		keyboardLayouts?: string[];
 		keyboardLayoutIdx?: number;
 		screencasting?: boolean;
@@ -165,6 +168,50 @@ export function createWmBusClient(
 		maximizedByOutput: {},
 		maxOrTiledByOutput: {}
 	});
+
+	let bellIds = $state.raw<Set<number>>(new Set());
+	const bellTimers = new Map<number, ReturnType<typeof setTimeout>>();
+
+	const clearBellForWindow = (id: number) => {
+		const timer = bellTimers.get(id);
+		if (timer !== undefined) {
+			clearTimeout(timer);
+			bellTimers.delete(id);
+		}
+		if (bellIds.has(id)) {
+			const next = new Set(bellIds);
+			next.delete(id);
+			bellIds = next;
+		}
+	};
+
+	const offBell =
+		ctx?.on?.('wm:system-bell', (payload: unknown) => {
+			const wid = (payload as { windowId?: unknown } | null)?.windowId;
+			if (typeof wid !== 'number' || !Number.isFinite(wid) || wid <= 0) return;
+			// Ignore bells for the currently focused window; highlight background windows only.
+			if (winStore.value.focusedWindow?.id === wid) return;
+			const prevTimer = bellTimers.get(wid);
+			if (prevTimer !== undefined) clearTimeout(prevTimer);
+			if (!bellIds.has(wid)) {
+				const next = new Set(bellIds);
+				next.add(wid);
+				bellIds = next;
+			}
+			bellTimers.set(
+				wid,
+				setTimeout(() => clearBellForWindow(wid), 12000)
+			);
+		}) ?? null;
+
+	const offWinFocus =
+		ctx?.on?.('wm:windows', (payload: unknown) => {
+			const focusedId = (payload as { focusedWindow?: { id?: number } | null } | null)
+				?.focusedWindow?.id;
+			if (typeof focusedId === 'number' && bellIds.has(focusedId)) {
+				clearBellForWindow(focusedId);
+			}
+		}) ?? null;
 
 	return {
 		get id() {
@@ -190,6 +237,12 @@ export function createWmBusClient(
 		},
 		get focusedWindow() {
 			return winStore.value.focusedWindow ?? null;
+		},
+		get bellWindowIds() {
+			return bellIds;
+		},
+		get supportsContainerChrome() {
+			return Boolean(stateStore.value.containerChromeSupported);
 		},
 		get isFullscreen() {
 			return Boolean(stateStore.value.isFullscreen);
@@ -360,6 +413,10 @@ export function createWmBusClient(
 			ctx?.emit('wm:outputs-power', { on });
 		},
 		dispose() {
+			offBell?.();
+			offWinFocus?.();
+			for (const timer of bellTimers.values()) clearTimeout(timer);
+			bellTimers.clear();
 			wsStore.dispose();
 			winStore.dispose();
 			colStore.dispose();

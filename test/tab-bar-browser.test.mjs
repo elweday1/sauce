@@ -14,6 +14,11 @@ async function loadTestBundle() {
 		stdin: {
 			contents: `
 				export * from './src/modules/tab-bar/tab-helpers.ts';
+				export {
+					formatContainerChromeName,
+					resolveChromeAnchorBits,
+					ContainerChromeAnchor
+				} from './src/ui/lib/container-chrome.ts';
 				export { DockStore } from './src/modules/dock/dock-store.svelte.ts';
 				export {
 					registerWindowDecorator,
@@ -36,6 +41,15 @@ async function loadTestBundle() {
 			{
 				name: 'tab-bar-browser-test-harness',
 				setup(build) {
+					build.onResolve({ filter: /^gi:\/\// }, (args) => ({
+						path: args.path,
+						namespace: 'stub-gi'
+					}));
+					build.onLoad({ filter: /.*/, namespace: 'stub-gi' }, () => ({
+						contents: 'export default { Variant: { new_uint64: (v) => v, new_uint32: (v) => v } };',
+						loader: 'js'
+					}));
+
 					build.onResolve({ filter: /\.(svelte|css)$/ }, (args) => ({
 						path: args.path,
 						namespace: 'stub-surface'
@@ -572,4 +586,64 @@ test('DockStore resolves decorated audio/actions cleanly and skips PipeWire blee
 		unsub();
 		store.teardown();
 	}
+});
+
+test('formatContainerChromeName and parseTabBarConfig encode all 4 chrome modes without title smuggling', async () => {
+	const mod = await loadTestBundle();
+
+	assert.equal(
+		mod.formatContainerChromeName({
+			target: { columnId: 42 },
+			anchor: ['top', 'left', 'right'],
+			margin: 0,
+			exclusive: 32,
+			mergeFrame: true,
+			zOrder: 0
+		}),
+		'container-chrome:col:42:13:0:0:0:0:32:1:0'
+	);
+
+	assert.equal(
+		mod.formatContainerChromeName({
+			target: { windowId: 99 },
+			anchor: ['bottom', 'right'],
+			margin: { right: 8, bottom: 10 },
+			exclusive: 0,
+			mergeFrame: false,
+			zOrder: 15
+		}),
+		'container-chrome:win:99:10:0:8:10:0:0:0:15'
+	);
+
+	// Clamping invariants
+	assert.equal(
+		mod.formatContainerChromeName({
+			target: { columnId: 7 },
+			anchor: ['left', 'top', 'bottom'],
+			margin: 9999,
+			exclusive: 9999,
+			mergeFrame: false,
+			zOrder: -5000
+		}),
+		'container-chrome:col:7:7:512:512:512:512:512:0:-1000'
+	);
+
+	const docked = mod.parseTabBarConfig(undefined);
+	assert.equal(docked.mode, 'docked');
+	assert.equal(docked.edge, 'top');
+	assert.equal(docked.railSide, 'left');
+	assert.equal(docked.railWidth, 44);
+
+	const rail = mod.parseTabBarConfig({ mode: 'rail', railSide: 'right', railWidth: 160, gap: 4 });
+	assert.equal(rail.mode, 'rail');
+	assert.equal(rail.railSide, 'right');
+	assert.equal(rail.railWidth, 160);
+	assert.equal(rail.gap, 4);
+
+	const pill = mod.parseTabBarConfig({ mode: 'pill', edge: 'bottom' });
+	assert.equal(pill.mode, 'pill');
+	assert.equal(pill.edge, 'bottom');
+
+	const corner = mod.parseTabBarConfig({ mode: 'corner' });
+	assert.equal(corner.mode, 'corner');
 });

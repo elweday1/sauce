@@ -2,8 +2,12 @@
  * Compositor-attached Wayland column chrome adapting across Liquid Glass, Paper, Ink, and Slate themes.
  */
 
-window.shell-column-chrome-window {
+window.shell-container-chrome.tab-chrome-window {
 	background-color: transparent;
+}
+
+window.shell-container-chrome.chrome-in-overview .tab-chrome-shell {
+	opacity: 0.96;
 }
 
 .tab-chrome-shell {
@@ -57,12 +61,123 @@ window.shell-column-chrome-window {
 	border-top: 1px solid color-mix(in srgb, var(--shell-border) 45%, transparent);
 }
 
-window.shell-column-chrome-window scrolledwindow,
-window.shell-column-chrome-window scrolledwindow > viewport,
+.tab-chrome-shell.docked.edge-left {
+	padding: 4px 3px 4px 4px;
+	border-radius: var(--shell-radius-card) 0 0 var(--shell-radius-card);
+	border-right: 1px solid color-mix(in srgb, var(--shell-border) 45%, transparent);
+}
+
+.tab-chrome-shell.docked.edge-right {
+	padding: 4px 4px 4px 3px;
+	border-radius: 0 var(--shell-radius-card) var(--shell-radius-card) 0;
+	border-left: 1px solid color-mix(in srgb, var(--shell-border) 45%, transparent);
+}
+
+.tab-chrome-shell.mode-pill {
+	padding: 3px 6px;
+	border-radius: var(--shell-radius-pill);
+	box-shadow: var(--shell-shadow-popover, var(--shell-rim-highlight));
+}
+
+.tab-chrome-shell.mode-pill .tab-pill {
+	border-radius: var(--shell-radius-pill);
+}
+
+.tab-chrome-shell.mode-corner {
+	padding: 4px 10px;
+	border-radius: var(--shell-radius-pill);
+	box-shadow: var(--shell-shadow-popover, var(--shell-rim-highlight));
+}
+
+.tab-corner-count {
+	font-size: var(--shell-text-xs);
+	font-weight: 600;
+	color: var(--shell-fg);
+}
+
+.tab-drag-grip {
+	min-width: 18px;
+	min-height: 20px;
+	color: color-mix(in srgb, var(--shell-fg) 48%, transparent);
+	transition: color var(--shell-dur-fast) ease;
+}
+
+.tab-drag-grip:hover {
+	color: var(--shell-fg);
+}
+
+.tab-strip-drag-space {
+	min-width: 12px;
+	min-height: 12px;
+}
+
+.tab-pinned-sep.vertical {
+	min-width: 14px;
+	min-height: 1px;
+	margin: 3px 4px;
+}
+
+.tab-bell-dot {
+	min-width: 6px;
+	min-height: 6px;
+	border-radius: var(--shell-radius-track);
+	background-color: var(--shell-warn);
+}
+
+.tab-pill.bell {
+	border-color: color-mix(in srgb, var(--shell-warn) 70%, transparent);
+}
+
+.tab-theme-bar.vertical {
+	min-width: 3px;
+	min-height: 0;
+	margin: 6px 0;
+}
+
+popover.shell-popover.tab-corner-popover > contents,
+popover.shell-popover.tab-corner-popover.background > contents {
+	margin: 4px;
+	padding: 6px;
+	border-radius: var(--shell-radius-card);
+	background-color: var(--shell-surface-popover);
+	background-image: var(--shell-glass-sheen);
+	border: 1px solid var(--shell-border-strong);
+	box-shadow: var(--shell-shadow-popover);
+	color: var(--shell-fg);
+}
+
+.tab-corner-item {
+	padding: 2px 4px;
+	border-radius: var(--shell-radius-xs);
+}
+
+.tab-corner-item.active {
+	background-color: color-mix(in srgb, var(--shell-fg) 16%, transparent);
+}
+
+button.tab-corner-item-btn {
+	min-height: 26px;
+	padding: 2px 6px;
+	border: none;
+	border-radius: var(--shell-radius-xs);
+	background-color: transparent;
+	background-image: none;
+	box-shadow: none;
+	color: var(--shell-fg);
+}
+
+button.tab-corner-item-btn:hover {
+	background-color: color-mix(in srgb, var(--shell-fg) 10%, transparent);
+}
+
+window.shell-container-chrome scrolledwindow,
+window.shell-container-chrome scrolledwindow > viewport,
 scrolledwindow.tab-strip-scroll,
 scrolledwindow.tab-strip-scroll > viewport,
 scrolledwindow.tab-strip-scroll undershoot.left,
-scrolledwindow.tab-strip-scroll undershoot.right {
+scrolledwindow.tab-strip-scroll undershoot.right,
+scrolledwindow.tab-strip-scroll undershoot.top,
+scrolledwindow.tab-strip-scroll undershoot.bottom {
 	background-color: transparent;
 	background-image: none;
 	border: none;

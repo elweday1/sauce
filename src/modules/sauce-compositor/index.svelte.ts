@@ -1373,6 +1373,7 @@ export class SauceCompositorProvider implements CompositorContract {
 			isFullscreen: this.isFullscreen,
 			overviewOpen: this.#overviewOpen,
 			overviewSupported: true,
+			containerChromeSupported: true,
 			keyboardLayouts: initLayouts,
 			keyboardLayoutIdx: initLayoutIdx,
 			screencasting: Boolean(initCasts.some((c) => c.isActive)),
@@ -1461,6 +1462,7 @@ export class SauceCompositorProvider implements CompositorContract {
 					isFullscreen,
 					overviewOpen,
 					overviewSupported: true,
+			containerChromeSupported: true,
 					keyboardLayouts,
 					keyboardLayoutIdx,
 					screencasting,
@@ -2042,6 +2044,13 @@ export class SauceCompositorProvider implements CompositorContract {
 				this.#dirtyWindows = true;
 				this.#scheduleFlush();
 			}
+			return;
+		}
+
+		if (ev.SystemBell) {
+			const rawId = (ev.SystemBell as { window_id?: number | null }).window_id;
+			const windowId = typeof rawId === 'number' && Number.isFinite(rawId) ? rawId : null;
+			this.#ctx?.emit?.('wm:system-bell', { windowId });
 			return;
 		}
 

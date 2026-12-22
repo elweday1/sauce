@@ -16,6 +16,7 @@ export { default as AudioVisualizer } from './components/AudioVisualizer.svelte'
 export { default as AuthScreen } from './components/AuthScreen.svelte';
 export { default as BlurredBackdrop } from './components/BlurredBackdrop.svelte';
 export { default as ConfirmBanner } from './components/ConfirmBanner.svelte';
+export { default as ContainerChrome } from './components/ContainerChrome.svelte';
 export { default as ContextMenu } from './components/ContextMenu.svelte';
 export { default as ControlTile } from './components/ControlTile.svelte';
 export { default as CoverImage } from './components/CoverImage.svelte';
@@ -159,6 +160,21 @@ export {
 export { passthroughInputRegion } from './lib/input-region.ts';
 
 export {
+	ContainerChromeAnchor,
+	ContainerChromeResizeEdge,
+	formatContainerChromeName,
+	resolveChromeAnchorBits,
+	triggerChromeStartMove,
+	triggerChromeStartResize,
+	type ContainerChromeAnchorInput,
+	type ContainerChromeEdgeName,
+	type ContainerChromeHandle,
+	type ContainerChromeLayoutSpec,
+	type ContainerChromeMargin,
+	type ContainerChromeTarget
+} from './lib/container-chrome.ts';
+
+export {
 	POPOVER_WIDTH_COMPACT,
 	POPOVER_WIDTH_WIDE,
 	popoverMaxBodyHeight
@@ -187,7 +203,6 @@ export {
 	gskBuildAreaPath,
 	gskBuildCirclePath,
 	gskBuildMarkerPath,
-	gskBuildPolygonPath,
 	gskBuildPolylinePath,
 	gskBuildRoundedRectPath,
 	gskBuildSquirclePath,
@@ -196,7 +211,6 @@ export {
 	gskCreateTextLayout,
 	gskDrawText,
 	gskFillLinearGradient,
-	gskFillRadialGradient,
 	gskFillRoundedRect,
 	gskFillSolid,
 	gskMeasureText,
@@ -204,7 +218,6 @@ export {
 	gskRect,
 	gskRgba,
 	gskStrokeLinearGradient,
-	gskStrokeRadialGradient,
 	gskStrokeSolid,
 	gskWithHorizontalFadeMask,
 	setGskSnapshotFunc,

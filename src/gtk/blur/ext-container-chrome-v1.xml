@@ -1,0 +1,125 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="ext_container_chrome_v1">
+  <copyright>
+    Copyright (C) 2026 Sauce Contributors
+    Permission is hereby granted, free of charge, to any person obtaining a
+    copy of this software and associated documentation files (the "Software"),
+    to deal in the Software without restriction, including without limitation
+    the rights to use, copy, modify, merge, publish, distribute, sublicense,
+    and/or sell copies of the Software, and to permit persons to whom the
+    Software is furnished to do so, subject to the following conditions:
+    The above copyright notice and this permission notice (including the next
+    paragraph) shall be included in all copies or substantial portions of the
+    Software.
+  </copyright>
+
+  <interface name="ext_container_chrome_manager_v1" version="1">
+    <description summary="attach external surfaces to compositor columns or windows">
+      Layer-shell-style attachment protocol scoped to individual compositor
+      containers (scrolling columns or toplevel windows, tiled or floating).
+
+      Multiple independent surfaces may attach to the same column or window
+      without knowing about each other. Each surface declares its anchor edges,
+      margins, exclusive zone (0 for zero-reflow overlay, >0 to reserve space),
+      optional frame merging, and stacking z-order.
+
+      The compositor never interprets what the attached surface represents
+      (tab strip, window header, floating HUD, touch handle, status badge, etc.).
+    </description>
+
+    <request name="destroy" type="destructor"/>
+
+    <request name="attach_column">
+      <description summary="attach a wl_surface as chrome on a scrolling column">
+        Promotes a client wl_surface to a container chrome surface attached to
+        the scrolling column identified by (column_id_hi, column_id_lo). Should
+        be sent before the first buffer commit.
+      </description>
+      <arg name="id" type="new_id" interface="ext_container_chrome_v1"/>
+      <arg name="surface" type="object" interface="wl_surface"/>
+      <arg name="column_id_hi" type="uint"/>
+      <arg name="column_id_lo" type="uint"/>
+    </request>
+
+    <request name="attach_window">
+      <description summary="attach a wl_surface as chrome on a specific window">
+        Promotes a client wl_surface to a container chrome surface attached to
+        the tiled or floating window identified by (window_id_hi, window_id_lo).
+      </description>
+      <arg name="id" type="new_id" interface="ext_container_chrome_v1"/>
+      <arg name="surface" type="object" interface="wl_surface"/>
+      <arg name="window_id_hi" type="uint"/>
+      <arg name="window_id_lo" type="uint"/>
+    </request>
+  </interface>
+
+  <interface name="ext_container_chrome_v1" version="1">
+    <description summary="handle for a surface attached to a column or window"/>
+
+    <enum name="anchor" bitfield="true">
+      <entry name="top" value="1"/>
+      <entry name="bottom" value="2"/>
+      <entry name="left" value="4"/>
+      <entry name="right" value="8"/>
+    </enum>
+
+    <enum name="state_flag" bitfield="true">
+      <entry name="focused" value="1"/>
+      <entry name="in_overview" value="2"/>
+    </enum>
+
+    <request name="destroy" type="destructor">
+      <description summary="detach and destroy this chrome attachment"/>
+    </request>
+
+    <request name="set_layout">
+      <description summary="configure anchor, margins, exclusive zone, frame merging, and z-order">
+        Configures how this surface is placed inside its target container.
+      </description>
+      <arg name="anchor" type="uint" enum="anchor"/>
+      <arg name="margin_top" type="int"/>
+      <arg name="margin_right" type="int"/>
+      <arg name="margin_bottom" type="int"/>
+      <arg name="margin_left" type="int"/>
+      <arg name="exclusive_zone" type="int"/>
+      <arg name="merge_frame" type="uint"/>
+      <arg name="z_order" type="int"/>
+    </request>
+
+    <request name="start_move">
+      <description summary="hand off pointer or touch drag to compositor interactive move">
+        Initiates a compositor interactive window move on the given seat.
+        If target_window_id is 0, moves the attached window or the active window
+        of the attached column. If non-zero, moves that specific window.
+      </description>
+      <arg name="seat" type="object" interface="wl_seat"/>
+      <arg name="serial" type="uint"/>
+      <arg name="target_window_id_hi" type="uint"/>
+      <arg name="target_window_id_lo" type="uint"/>
+    </request>
+
+    <request name="start_resize">
+      <description summary="hand off pointer or touch drag to compositor interactive resize">
+        Initiates a compositor interactive window resize on the given seat using
+        xdg_toplevel resize_edge bitmask values (top=1, bottom=2, left=4, right=8).
+      </description>
+      <arg name="seat" type="object" interface="wl_seat"/>
+      <arg name="serial" type="uint"/>
+      <arg name="edges" type="uint"/>
+    </request>
+
+    <event name="state">
+      <description summary="container state changed">
+        Sent whenever the target container's focus or overview state changes.
+      </description>
+      <arg name="flags" type="uint" enum="state_flag"/>
+    </event>
+
+    <event name="closed">
+      <description summary="target container no longer exists">
+        Sent when the attached column or window is removed or closed.
+        The client should destroy this handle and its surface.
+      </description>
+    </event>
+  </interface>
+</protocol>

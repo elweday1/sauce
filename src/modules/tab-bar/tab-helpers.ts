@@ -10,11 +10,16 @@ import {
 } from '#ui';
 import type { AudioContract, AudioStreamInfo } from './deps.types.ts';
 
+export type ChromeMode = 'docked' | 'pill' | 'rail' | 'corner';
 export type ChromeEdge = 'top' | 'bottom';
+export type ChromeRailSide = 'left' | 'right';
 
 export interface TabBarConfig {
 	readonly enabled: boolean;
+	readonly mode: ChromeMode;
 	readonly edge: ChromeEdge;
+	readonly railSide: ChromeRailSide;
+	readonly railWidth: number;
 	readonly height: number;
 	readonly gap: number;
 	readonly hideWhenSingleTab: boolean;
@@ -72,14 +77,22 @@ function readClampedInt(
 	return Math.max(min, Math.min(max, Math.round(num)));
 }
 
-/** Normalizes module config with safe bounds for compositor chrome geometry. */
+/** Normalizes module config with safe bounds for compositor container chrome geometry. */
 export function parseTabBarConfig(rawConfig: Record<string, unknown> | undefined): TabBarConfig {
 	const cfg = rawConfig ?? {};
+	const rawMode = cfg.mode;
+	const mode: ChromeMode =
+		rawMode === 'pill' || rawMode === 'rail' || rawMode === 'corner' ? rawMode : 'docked';
 	const rawEdge = cfg.edge;
 	const edge: ChromeEdge = rawEdge === 'bottom' ? 'bottom' : 'top';
+	const rawRailSide = cfg.railSide ?? cfg['rail-side'];
+	const railSide: ChromeRailSide = rawRailSide === 'right' ? 'right' : 'left';
 	return {
 		enabled: readBool(cfg, 'enabled', 'enabled', true),
+		mode,
 		edge,
+		railSide,
+		railWidth: readClampedInt(cfg, 'railWidth', 'rail-width', 44, 40, 220),
 		height: readClampedInt(cfg, 'height', 'height', 32, 26, 44),
 		gap: readClampedInt(cfg, 'gap', 'gap', 0, 0, 16),
 		hideWhenSingleTab: readBool(cfg, 'hideWhenSingleTab', 'hide-when-single-tab', true),

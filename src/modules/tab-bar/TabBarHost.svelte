@@ -46,9 +46,9 @@
 	);
 
 	const visibleColumns = $derived.by<readonly WmColumnInfo[]>(() => {
-		if (!cfg.enabled || !wm) return [];
+		if (!cfg.enabled || !wm || !wm.supportsContainerChrome) return [];
 		return wm.columns.filter((col) => {
-			if (!col.isActiveWorkspace || col.isFullscreenColumn || !col.isTabbed || col.tabs.length === 0) {
+			if (col.isFullscreenColumn || !col.isTabbed || col.tabs.length === 0) {
 				return false;
 			}
 			if (cfg.hideWhenSingleTab && col.tabs.length <= 1) {

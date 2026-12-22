@@ -686,7 +686,7 @@ export async function cmdBuild(rawArgs = []) {
 				path.join(wpDir, 'staging', 'alpha-modifier', 'alpha-modifier-v1.xml')
 			),
 			ctx.generateWaylandProtocol(
-				path.join(ROOT, 'src', 'gtk', 'blur', 'ext-column-chrome-v1.xml')
+				path.join(ROOT, 'src', 'gtk', 'blur', 'ext-container-chrome-v1.xml')
 			),
 			ctx.pkgFlags('--cflags', ['gtk4', 'wayland-client']),
 			ctx.pkgFlags('--libs', ['gtk4', 'wayland-client'])

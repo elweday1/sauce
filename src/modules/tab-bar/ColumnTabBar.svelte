@@ -1,7 +1,7 @@
 <script lang="ts">
 	import {
-		applyA11yToWindow,
 		clearGskSnapshotFunc,
+		ContainerChrome,
 		ContextMenu,
 		contextMenuTrigger,
 		CoverImage,
@@ -11,6 +11,9 @@
 		MatIcon,
 		resolveWindowDecoration,
 		setGskSnapshotFunc,
+		type ContainerChromeAnchorInput,
+		type ContainerChromeHandle,
+		type ContainerChromeMargin,
 		type ContextMenuApi,
 		type Rgb01,
 		type WmBusClient,
@@ -45,14 +48,55 @@
 		thumbs?: WindowThumbsContract | null;
 	} = $props();
 
-	const chromeTitle = $derived(
-		`shell-column-chrome:${col.columnId}:${cfg.edge}:${cfg.height}:${cfg.gap}`
-	);
+	let chromeHandle: ContainerChromeHandle | null = null;
+	function bindChromeHandle(handle: ContainerChromeHandle): string {
+		chromeHandle = handle;
+		return '';
+	}
+
+	const isRail = $derived(cfg.mode === 'rail');
+	const isPill = $derived(cfg.mode === 'pill');
+	const isCorner = $derived(cfg.mode === 'corner');
+	const isDocked = $derived(cfg.mode === 'docked');
+	const railCompact = $derived(isRail && cfg.railWidth < 110);
+
+	// Resolve generic `ext_container_chrome_v1` spatial layout purely from config.
+	const chromeAnchor = $derived.by<ContainerChromeAnchorInput>(() => {
+		if (isRail) return [cfg.railSide, 'top', 'bottom'];
+		if (isPill) return [cfg.edge];
+		if (isCorner) return [cfg.edge, 'right'];
+		return [cfg.edge, 'left', 'right'];
+	});
+
+	const chromeExclusive = $derived.by<number>(() => {
+		if (isRail) return cfg.railWidth;
+		if (isDocked) return cfg.height;
+		return 0; // pill & corner are zero-reflow overlays
+	});
+
+	const chromeMergeFrame = $derived((isDocked || isRail) && cfg.gap === 0);
+
+	const chromeMargin = $derived.by<ContainerChromeMargin>(() => {
+		if (isPill || isCorner) return 8;
+		if (cfg.gap <= 0) return 0;
+		if (isRail) {
+			return cfg.railSide === 'left' ? { right: cfg.gap } : { left: cfg.gap };
+		}
+		return cfg.edge === 'top' ? { bottom: cfg.gap } : { top: cfg.gap };
+	});
+
+	const windowBlurClass = $derived.by(() => {
+		if (isPill || isCorner) return 'tab-chrome-window blur-r-pill';
+		if (chromeMergeFrame) return 'tab-chrome-window blur-r-card';
+		return 'tab-chrome-window blur-r-control';
+	});
+
 	const colWidth = $derived(
 		typeof col.width === 'number' && Number.isFinite(col.width) && col.width > 0
 			? Math.round(col.width)
 			: null
 	);
+
 	function parseAccentRgb(raw: string | null | undefined): Rgb01 | null {
 		if (!raw) return null;
 		const v = raw.trim();
@@ -94,14 +138,15 @@
 	const regularTabs = $derived(col.tabs.filter((t) => !t.pinned));
 	const regularTabWidth = $derived.by(() => {
 		const count = regularTabs.length;
+		if (isPill) return Math.max(96, Math.min(168, Math.floor(420 / Math.max(1, count))));
 		if (count === 0 || colWidth === null) return TAB_MAX_W;
-		const chromePad = 12 + (col.isTabLocked ? 28 : 0);
+		const chromePad = 16 + (col.isTabLocked ? 28 : 0);
 		const pinnedUsed = pinnedTabs.length > 0 ? pinnedTabs.length * (PINNED_W + 3) + 10 : 0;
 		const avail = Math.max(TAB_MIN_W, colWidth - chromePad - pinnedUsed - (count - 1) * 3);
 		return Math.max(TAB_MIN_W, Math.min(TAB_MAX_W, Math.floor(avail / count)));
 	});
 	const tabsReachRightEdge = $derived.by(() => {
-		if (colWidth === null || col.isTabLocked) return false;
+		if (!isDocked || colWidth === null || col.isTabLocked) return false;
 		const chromePad = 12;
 		const pinnedUsed = pinnedTabs.length > 0 ? pinnedTabs.length * (PINNED_W + 2) - 2 : 0;
 		const regCount = regularTabs.length;
@@ -111,6 +156,13 @@
 		return colWidth - chromePad - used <= 16;
 	});
 	const activeTargetId = $derived(col.activeWindowId ?? col.tabs[0]?.id);
+	const activeTab = $derived(col.tabs.find((t) => t.id === activeTargetId) ?? col.tabs[0] ?? null);
+	const activeTabIndex = $derived(
+		activeTab ? Math.max(0, col.tabs.findIndex((t) => t.id === activeTab.id)) : 0
+	);
+	const hasAnyBell = $derived(
+		col.tabs.some((t) => t.urgent || wm.bellWindowIds.has(t.id))
+	);
 	const tabIndexById = $derived.by(() => {
 		const map = new Map<number, number>();
 		col.tabs.forEach((t, idx) => map.set(t.id, idx));
@@ -124,21 +176,20 @@
 	const tabDragAttachCache = new Map<number, UiAttachment>();
 	let scrollWidget: any = null;
 	let stripWidget: any = null;
+	let cornerPopoverWidget: any = null;
 	let lastWheelAt = 0;
+	let lastStripClickAt = 0;
 
 	let hoveredTabId: number | null = null;
 	let previewTabId = $state<number | null>(null);
 	let openMenuTabId = $state<number | null>(null);
 	let draggingTabId = $state<number | null>(null);
 	let tearOffTabId = $state<number | null>(null);
+	let cornerOpen = $state(false);
 
 	let previewShowTimer: ReturnType<typeof setTimeout> | null = null;
 	let previewHideTimer: ReturnType<typeof setTimeout> | null = null;
 	let menuLeaveTimer: ReturnType<typeof setTimeout> | null = null;
-
-	const attachChromeWindow = setup((win: any) => {
-		applyA11yToWindow(win);
-	});
 
 	const attachScroll = setup((w: any) => {
 		scrollWidget = w;
@@ -151,6 +202,13 @@
 		stripWidget = w;
 		return () => {
 			if (stripWidget === w) stripWidget = null;
+		};
+	});
+
+	const attachCornerPopover = setup((w: any) => {
+		cornerPopoverWidget = w;
+		return () => {
+			if (cornerPopoverWidget === w) cornerPopoverWidget = null;
 		};
 	});
 
@@ -169,9 +227,10 @@
 	}
 
 	const attachPreviewPopover = setup((widget: any) => {
-		const yOff = cfg.edge === 'bottom' ? -6 : 6;
+		const yOff = isRail ? 0 : cfg.edge === 'bottom' ? -6 : 6;
+		const xOff = isRail ? (cfg.railSide === 'left' ? 6 : -6) : 0;
 		try {
-			widget?.set_offset?.(0, yOff);
+			widget?.set_offset?.(xOff, yOff);
 		} catch {
 			// ignore headless
 		}
@@ -190,6 +249,59 @@
 			}
 		};
 	});
+
+	const stripMoveDragAttach = dragGesture({
+		button: 1,
+		onStart: () => {
+			closeAllMenus();
+			closePreview();
+		},
+		onMove: (dx, dy) => {
+			if (Math.hypot(dx, dy) >= 6) {
+				chromeHandle?.startMove(0);
+			}
+		},
+		onEnd: (dx, dy) => {
+			if (Math.hypot(dx, dy) < 5) {
+				const now = Date.now();
+				if (now - lastStripClickAt < 340) {
+					lastStripClickAt = 0;
+					if (activeTargetId !== undefined) {
+						void wm.switchPresetColumnWidth(activeTargetId);
+					}
+				} else {
+					lastStripClickAt = now;
+				}
+			}
+		}
+	});
+
+	const cornerDragAttach = dragGesture({
+		button: 1,
+		onMove: (dx, dy) => {
+			if (Math.hypot(dx, dy) >= 6) {
+				cornerOpen = false;
+				chromeHandle?.startMove(0);
+			}
+		},
+		onEnd: (dx, dy) => {
+			if (Math.hypot(dx, dy) < 5) {
+				cornerOpen = !cornerOpen;
+				try {
+					if (cornerOpen) cornerPopoverWidget?.popup?.();
+					else cornerPopoverWidget?.popdown?.();
+				} catch {
+					// ignore headless
+				}
+			}
+		}
+	});
+
+	function handleStripPointerUp(e: { button?: number }): void {
+		if (e.button === 1 && activeTargetId !== undefined) {
+			void wm.toggleColumnTabLock(activeTargetId);
+		}
+	}
 
 	function cancelMenuLeaveTimer(): void {
 		if (menuLeaveTimer !== null) {
@@ -329,7 +441,7 @@
 		}
 	});
 
-	function getSlotBoundsInStrip(id: number): { x: number; w: number } | null {
+	function getSlotBoundsInStrip(id: number): { pos: number; extent: number } | null {
 		try {
 			const strip = stripWidget;
 			const slot = tabSlotWidgets.get(id);
@@ -338,10 +450,14 @@
 			const ok = Array.isArray(res) ? Boolean(res[0]) : false;
 			const rect = Array.isArray(res) ? res[1] : null;
 			if (!ok || !rect) return null;
-			const x = Number(rect.origin?.x ?? rect.get_x?.() ?? 0);
-			const w = Number(rect.size?.width ?? rect.get_width?.() ?? 0);
-			if (!Number.isFinite(x) || !Number.isFinite(w) || w <= 0) return null;
-			return { x, w };
+			const pos = isRail
+				? Number(rect.origin?.y ?? rect.get_y?.() ?? 0)
+				: Number(rect.origin?.x ?? rect.get_x?.() ?? 0);
+			const extent = isRail
+				? Number(rect.size?.height ?? rect.get_height?.() ?? 0)
+				: Number(rect.size?.width ?? rect.get_width?.() ?? 0);
+			if (!Number.isFinite(pos) || !Number.isFinite(extent) || extent <= 0) return null;
+			return { pos, extent };
 		} catch {
 			return null;
 		}
@@ -350,28 +466,29 @@
 	$effect(() => {
 		const targetId = col.activeWindowId;
 		void col.tabs.length;
-		if (targetId == null) return;
+		void isRail;
+		if (targetId == null || isCorner) return;
 		const tid = setTimeout(() => {
 			try {
 				const scroller = scrollWidget;
 				if (!scroller) return;
-				const hadj = scroller.get_hadjustment?.();
-				if (!hadj) return;
-				const upper = Number(hadj.get_upper?.() ?? 0);
-				const page = Number(hadj.get_page_size?.() ?? 0);
+				const adj = isRail ? scroller.get_vadjustment?.() : scroller.get_hadjustment?.();
+				if (!adj) return;
+				const upper = Number(adj.get_upper?.() ?? 0);
+				const page = Number(adj.get_page_size?.() ?? 0);
 				if (!Number.isFinite(upper) || !Number.isFinite(page) || upper <= page + 1) return;
 
 				const bounds = getSlotBoundsInStrip(targetId);
 				if (!bounds) return;
 
-				const cur = Number(hadj.get_value?.() ?? 0);
+				const cur = Number(adj.get_value?.() ?? 0);
 				if (!Number.isFinite(cur)) return;
 
 				const maxVal = Math.max(0, upper - page);
-				if (bounds.x < cur + 8) {
-					hadj.set_value?.(Math.max(0, Math.min(maxVal, bounds.x - 8)));
-				} else if (bounds.x + bounds.w > cur + page - 8) {
-					hadj.set_value?.(Math.max(0, Math.min(maxVal, bounds.x + bounds.w - page + 8)));
+				if (bounds.pos < cur + 8) {
+					adj.set_value?.(Math.max(0, Math.min(maxVal, bounds.pos - 8)));
+				} else if (bounds.pos + bounds.extent > cur + page - 8) {
+					adj.set_value?.(Math.max(0, Math.min(maxVal, bounds.pos + bounds.extent - page + 8)));
 				}
 			} catch {
 				// ignore headless mock
@@ -391,6 +508,7 @@
 			tabSlotWidgets.clear();
 			scrollWidget = null;
 			stripWidget = null;
+			cornerPopoverWidget = null;
 		};
 	});
 
@@ -458,12 +576,14 @@
 			void wm.closeWindow(tab.id);
 			return true;
 		}
-		if (key === 'ArrowLeft' || key === 'ArrowRight') {
+		const prevKey = isRail ? 'ArrowUp' : 'ArrowLeft';
+		const nextKey = isRail ? 'ArrowDown' : 'ArrowRight';
+		if (key === prevKey || key === nextKey) {
 			const tabs = col.tabs;
 			if (tabs.length < 2) return false;
 			const curIdx = tabs.findIndex((t) => t.id === tab.id);
 			if (curIdx < 0) return false;
-			const step = key === 'ArrowRight' ? 1 : -1;
+			const step = key === nextKey ? 1 : -1;
 			const target = tabs[(curIdx + step + tabs.length) % tabs.length];
 			if (target) {
 				e.preventDefault?.();
@@ -497,28 +617,37 @@
 					tearOff = false;
 					handedOffDrag = false;
 					lastSwapAt = 0;
-					if (tabId !== col.activeWindowId) {
-						// Defer focus to onEnd when the pointer isn't dragging so clicks stay snappy
-						// and drags never steal focus mid-reorder.
-					}
 				},
 				onMove: (dx, dy) => {
 					if (handedOffDrag) return;
 					const group = isPinnedGroup ? pinnedTabs : regularTabs;
 					const currentIdx = group.findIndex((t) => t.id === tabId);
-					const step = isPinnedGroup ? PINNED_W + 2 : regularTabWidth + 3;
-					const totalDx =
-						startIdx >= 0 && currentIdx >= 0 ? dx + (currentIdx - startIdx) * step : dx;
+					const step = isRail ? 34 : isPinnedGroup ? PINNED_W + 2 : regularTabWidth + 3;
+					const alongDelta = isRail ? dy : dx;
+					const perpDelta = isRail
+						? cfg.railSide === 'right'
+							? -dx
+							: dx
+						: cfg.edge === 'bottom'
+							? -dy
+							: dy;
+					const totalAlong =
+						startIdx >= 0 && currentIdx >= 0 ? alongDelta + (currentIdx - startIdx) * step : alongDelta;
 
-					if (!didDrag && Math.hypot(totalDx, dy) < 6) return;
+					if (!didDrag && Math.hypot(totalAlong, perpDelta) < 6) return;
 
 					didDrag = true;
 					draggingTabId = tabId;
 
-					const vDelta = cfg.edge === 'bottom' ? -dy : dy;
-					if (col.tabs.length > 1 && vDelta > 28 && vDelta > Math.abs(totalDx) * 0.9) {
+					// Outward drag past 24px -> immediate native compositor MoveGrab handoff!
+					if (col.tabs.length > 1 && perpDelta > 24 && perpDelta > Math.abs(totalAlong) * 0.85) {
 						tearOff = true;
 						tearOffTabId = tabId;
+						if (chromeHandle?.startMove(tabId)) {
+							handedOffDrag = true;
+							draggingTabId = null;
+							tearOffTabId = null;
+						}
 						return;
 					}
 					if (tearOffTabId !== null) tearOffTabId = null;
@@ -531,7 +660,7 @@
 
 					const targetIdx = Math.max(
 						0,
-						Math.min(group.length - 1, startIdx + Math.round(totalDx / step))
+						Math.min(group.length - 1, startIdx + Math.round(totalAlong / step))
 					);
 					if (targetIdx > currentIdx) {
 						lastSwapAt = now;
@@ -567,11 +696,13 @@
 {#snippet renderTab(tab: WmColumnTab, compactPinned: boolean, isFirst: boolean, isLastEdge: boolean)}
 	{@const isActive = tab.id === col.activeWindowId}
 	{@const isFocused = tab.focused}
+	{@const hasBell = wm.bellWindowIds.has(tab.id)}
 	{@const tabIndex = tabIndexById.get(tab.id) ?? 0}
 	{@const winTarget = { id: tab.id, title: tab.title, appId: tab.appId }}
 	{@const winDecor = resolveWindowDecoration(winTarget)}
+	{@const compactMode = compactPinned || railCompact}
 	{@const resolvedIcon =
-		cfg.showIcons || compactPinned
+		cfg.showIcons || compactMode
 			? resolveEffectiveTabIcon(tab, winDecor.iconPath)
 			: null}
 	{@const legacyAudioStream = winDecor.audio?.owned ? null : findTabAudioStream(tab, col.tabs, audio)}
@@ -595,11 +726,11 @@
 		class="tab-slot"
 		orientation="horizontal"
 		spacing={0}
-		hexpand={false}
-		valign="fill"
+		hexpand={isRail}
+		valign={isRail ? 'center' : 'fill'}
 		{@attach getTabSlotAttach(tab.id)}
 	>
-		<overlay class="tab-pill-overlay" hexpand={false} valign="fill">
+		<overlay class="tab-pill-overlay" hexpand={isRail} valign="fill">
 			{#if showPreview}
 				{@const thumbTex = thumbs?.getThumbTexture(tab) ?? null}
 				{@const thumbFallback = resolvedIcon?.kind === 'mat' ? resolvedIcon.value : 'web_asset'}
@@ -612,7 +743,7 @@
 					class="shell-popover tab-preview-popover blur-r-card"
 					autohide={false}
 					has-arrow={false}
-					position={cfg.edge === 'bottom' ? 'top' : 'bottom'}
+					position={isRail ? (cfg.railSide === 'left' ? 'right' : 'left') : cfg.edge === 'bottom' ? 'top' : 'bottom'}
 					onpointerenter={cancelPreviewHide}
 					onpointerleave={() => schedulePreviewHide(tab.id)}
 					{@attach attachPreviewPopover}
@@ -637,7 +768,7 @@
 									fallbackIcon={thumbFallback}
 									fallbackIconSize={36}
 								/>
-								{#if tabAudio || tab.pinned || tab.urgent}
+								{#if tabAudio || tab.pinned || tab.urgent || hasBell}
 									<box
 										type="overlay"
 										class="tab-preview-badges"
@@ -656,9 +787,9 @@
 												<MatIcon name="keep" size={11} />
 											</box>
 										{/if}
-										{#if tab.urgent}
+										{#if tab.urgent || hasBell}
 											<box class="tab-preview-chip urgent" valign="center">
-												<MatIcon name="priority_high" size={11} />
+												<MatIcon name={hasBell ? 'notifications_active' : 'priority_high'} size={11} />
 											</box>
 										{/if}
 									</box>
@@ -681,13 +812,15 @@
 				class={[
 					'tab-pill',
 					{
-						'pinned-compact': compactPinned,
+						'pinned-compact': compactMode,
+						'rail-tab': isRail,
 						first: isFirst,
 						'last-edge': isLastEdge,
 						active: isActive,
 						focused: isFocused,
 						'has-theme-color': Boolean(themeAccent),
 						urgent: tab.urgent,
+						bell: hasBell,
 						pinned: tab.pinned,
 						dragging: isDragging,
 						'tear-off': isTearOff
@@ -695,8 +828,9 @@
 				]}
 				orientation="horizontal"
 				spacing={2}
-				width-request={compactPinned ? PINNED_W : regularTabWidth}
-				hexpand={false}
+				width-request={isRail ? -1 : compactPinned ? PINNED_W : regularTabWidth}
+				height-request={isRail ? (railCompact ? 34 : 30) : -1}
+				hexpand={isRail}
 				valign="fill"
 				onpointerenter={() => {
 					if (openMenuTabId === tab.id) cancelMenuLeaveTimer();
@@ -734,7 +868,7 @@
 					accessible-role="tab"
 					cursor="pointer"
 					tooltip={isTearOff
-						? 'Release to expel into new column'
+						? 'Drag away to tear out tab'
 						: cfg.showPreviews && thumbs !== null && !isActive
 							? undefined
 							: fullTitle !== displayTitle || Boolean(winDecor.subtitle)
@@ -747,9 +881,8 @@
 					{@attach getTabDragAttach(tab.id)}
 					{@attach getMenuTrigger(tab.id)}
 				>
-
-					{#if compactPinned}
-						<overlay class="tab-pinned-icon-box" halign="center" valign="center">
+					{#if compactMode}
+						<overlay class="tab-pinned-icon-box" halign="center" valign="center" hexpand={isRail}>
 							{#if winDecor.loading}
 								<MatIcon name="progress_activity" size={13} class="tab-loading-icon shell-spin" />
 							{:else if resolvedIcon?.kind === 'file'}
@@ -758,6 +891,9 @@
 								<image class="tab-icon" icon-name={resolvedIcon.value} pixel-size={15} halign="center" valign="center" />
 							{:else}
 								<MatIcon name={resolvedIcon?.value ?? 'web_asset'} size={14} class="tab-icon-glyph" />
+							{/if}
+							{#if hasBell}
+								<box type="overlay" class="tab-bell-dot" halign="start" valign="start" can-target={false} />
 							{/if}
 							{#if tabAudio}
 								<box
@@ -768,7 +904,9 @@
 									can-target={false}
 								/>
 							{/if}
-							<box type="overlay" class="tab-pin-dot" halign="end" valign="end" can-target={false} />
+							{#if tab.pinned}
+								<box type="overlay" class="tab-pin-dot" halign="end" valign="end" can-target={false} />
+							{/if}
 						</overlay>
 					{:else}
 						<box
@@ -801,6 +939,9 @@
 							>
 								{displayTitle}
 							</label>
+							{#if hasBell}
+								<box class="tab-bell-dot" valign="center" tooltip="Bell alert" />
+							{/if}
 							{#if winDecor.statusIcon}
 								<box
 									class="tab-wakelock-box"
@@ -821,7 +962,7 @@
 					{/if}
 				</box>
 
-				{#if !compactPinned}
+				{#if !compactMode}
 					{#if isTearOff}
 						<MatIcon name="open_in_new" size={12} class="tab-tearoff-icon" />
 					{/if}
@@ -870,10 +1011,11 @@
 			{#if themeAccent}
 				<gsk-canvas
 					type="overlay"
-					class={['tab-theme-bar', { compact: compactPinned }]}
-					height-request={3}
-					halign="fill"
-					valign={cfg.edge === 'bottom' ? 'end' : 'start'}
+					class={['tab-theme-bar', { compact: compactMode, vertical: isRail }]}
+					width-request={isRail ? 3 : -1}
+					height-request={isRail ? -1 : 3}
+					halign={isRail ? (cfg.railSide === 'right' ? 'end' : 'start') : 'fill'}
+					valign={isRail ? 'fill' : cfg.edge === 'bottom' ? 'end' : 'start'}
 					can-target={false}
 					{@attach attachThemeBarSwatch(themeAccent)}
 				/>
@@ -882,118 +1024,263 @@
 	</box>
 {/snippet}
 
-<window
-	class="shell-column-chrome-window"
-	title={chromeTitle}
-	decorated={false}
-	resizable={colWidth === null}
-	default-width={colWidth ?? undefined}
-	default-height={cfg.height}
-	oncloserequest={() => true}
-	{@attach attachChromeWindow}
+<ContainerChrome
+	target={{ columnId: col.columnId }}
+	anchor={chromeAnchor}
+	margin={chromeMargin}
+	exclusive={chromeExclusive}
+	mergeFrame={chromeMergeFrame}
+	class={windowBlurClass}
 >
-	<box
-		class={[
-			'shell-surface-chrome',
-			'tab-chrome-shell',
-			`edge-${cfg.edge}`,
-			{
-				docked: cfg.gap === 0,
-				focused: col.isFocusedColumn,
-				unfocused: !col.isFocusedColumn,
-				locked: col.isTabLocked,
-				'dragging-active': draggingTabId !== null,
-				'tear-off-active': tearOffTabId !== null
-			}
-		]}
-		orientation="horizontal"
-		spacing={4}
-		width-request={colWidth ?? -1}
-		height-request={cfg.height}
-		hexpand={true}
-		valign="fill"
-		onwheel={handleWheel}
-		onpointerleave={() => schedulePreviewHide()}
-	>
-		<scrolledwindow
-			class="tab-strip-scroll"
-			hscrollbar-policy="external"
-			vscrollbar-policy="never"
-			hexpand={true}
-			valign="fill"
-			min-content-width={0}
-			propagate-natural-width={false}
-			propagate-natural-height={false}
-			{@attach attachScroll}
-		>
+	{#snippet children(chrome)}
+		{bindChromeHandle(chrome)}
+
+		{#if isCorner}
+			{@const cornerIcon = activeTab ? resolveEffectiveTabIcon(activeTab, null) : null}
 			<box
-				class="tab-strip"
+				class={[
+					'shell-surface-chrome',
+					'tab-chrome-shell',
+					'mode-corner',
+					`edge-${cfg.edge}`,
+					{
+						focused: col.isFocusedColumn,
+						unfocused: !col.isFocusedColumn,
+						locked: col.isTabLocked,
+						bell: hasAnyBell
+					}
+				]}
 				orientation="horizontal"
-				spacing={2}
-				hexpand={true}
-				valign="fill"
-				{@attach attachStrip}
+				spacing={5}
+				halign="end"
+				valign="center"
+				cursor="pointer"
+				tooltip={`${col.tabs.length} tabs · Click to switch, wheel to cycle, drag to move`}
+				onwheel={handleWheel}
+				onpointerup={handleStripPointerUp}
+				{@attach cornerDragAttach}
 			>
-				{#if pinnedTabs.length > 0}
-					<box
-						class="tab-strip-pinned"
-						orientation="horizontal"
-						spacing={2}
-						hexpand={false}
-						valign="fill"
-					>
-						{#each pinnedTabs as tab, pIdx (tab.id)}
-							{@render renderTab(
-								tab,
-								true,
-								pIdx === 0,
-								regularTabs.length === 0 && pIdx === pinnedTabs.length - 1 && tabsReachRightEdge
-							)}
-						{/each}
-					</box>
-					{#if regularTabs.length > 0}
-						<box class="tab-pinned-sep" hexpand={false} can-target={false} valign="center" />
-					{/if}
+				{#if cornerIcon?.kind === 'file'}
+					<CoverImage file={cornerIcon.value} width={14} height={14} radius={3} />
+				{:else if cornerIcon?.kind === 'name'}
+					<image class="tab-icon" icon-name={cornerIcon.value} pixel-size={14} valign="center" />
+				{:else}
+					<MatIcon name={cornerIcon?.value ?? 'tab'} size={13} class="tab-icon-glyph" />
+				{/if}
+				<label class="tab-corner-count shell-num" valign="center">
+					{activeTabIndex + 1}/{col.tabs.length}
+				</label>
+				{#if hasAnyBell}
+					<box class="tab-bell-dot" valign="center" />
 				{/if}
 
-				{#if regularTabs.length > 0}
-					<box
-						class="tab-strip-regular"
-						orientation="horizontal"
-						spacing={3}
-						homogeneous={false}
-						hexpand={false}
-						valign="fill"
-					>
-						{#each regularTabs as tab, rIdx (tab.id)}
-							{@render renderTab(
-								tab,
-								false,
-								pinnedTabs.length === 0 && rIdx === 0,
-								rIdx === regularTabs.length - 1 && tabsReachRightEdge
-							)}
+				<popover
+					type="context"
+					class="shell-popover tab-corner-popover blur-r-card"
+					autohide={true}
+					has-arrow={false}
+					position={cfg.edge === 'bottom' ? 'top' : 'bottom'}
+					onclosed={() => {
+						cornerOpen = false;
+					}}
+					{@attach attachCornerPopover}
+				>
+					<box class="tab-corner-menu" orientation="vertical" spacing={3} width-request={230}>
+						{#each col.tabs as tab (tab.id)}
+							{@const isActive = tab.id === col.activeWindowId}
+							{@const hasBell = wm.bellWindowIds.has(tab.id)}
+							{@const icon = resolveEffectiveTabIcon(tab, null)}
+							<box class={['tab-corner-item', { active: isActive, bell: hasBell }]} orientation="horizontal" spacing={6}>
+								<button
+									class="tab-corner-item-btn"
+									hexpand={true}
+									onclick={() => {
+										cornerOpen = false;
+										try {
+											cornerPopoverWidget?.popdown?.();
+										} catch {
+											// ignore
+										}
+										void wm.focusWindow(tab.id);
+									}}
+								>
+									<box orientation="horizontal" spacing={6} valign="center">
+										{#if icon?.kind === 'file'}
+											<CoverImage file={icon.value} width={15} height={15} radius={3} />
+										{:else if icon?.kind === 'name'}
+											<image class="tab-icon" icon-name={icon.value} pixel-size={15} valign="center" />
+										{:else}
+											<MatIcon name={icon?.value ?? 'web_asset'} size={14} />
+										{/if}
+										<label class="tab-title" xalign={0} hexpand={true} ellipsize="end" max-width-chars={24}>
+											{formatTabTitle(tab)}
+										</label>
+										{#if hasBell}
+											<box class="tab-bell-dot" valign="center" />
+										{/if}
+									</box>
+								</button>
+								{#if !tab.pinned}
+									<button
+										class="tab-close-btn"
+										width-request={22}
+										height-request={22}
+										onclick={() => void wm.closeWindow(tab.id)}
+									>
+										<MatIcon name="close" size={12} />
+									</button>
+								{/if}
+							</box>
 						{/each}
 					</box>
+				</popover>
+			</box>
+		{:else}
+			<box
+				class={[
+					'shell-surface-chrome',
+					'tab-chrome-shell',
+					`mode-${cfg.mode}`,
+					isRail ? `edge-${cfg.railSide}` : `edge-${cfg.edge}`,
+					{
+						docked: chromeMergeFrame,
+						focused: col.isFocusedColumn,
+						unfocused: !col.isFocusedColumn,
+						locked: col.isTabLocked,
+						'dragging-active': draggingTabId !== null,
+						'tear-off-active': tearOffTabId !== null
+					}
+				]}
+				orientation={isRail ? 'vertical' : 'horizontal'}
+				spacing={4}
+				height-request={isRail ? -1 : cfg.height}
+				width-request={isRail ? cfg.railWidth : -1}
+				hexpand={!isPill}
+				vexpand={isRail}
+				valign="fill"
+				halign="fill"
+				onwheel={handleWheel}
+				onpointerleave={() => schedulePreviewHide()}
+			>
+				{#if isPill}
+					<box
+						class="tab-drag-grip"
+						valign="center"
+						halign="center"
+						cursor="grab"
+						tooltip="Drag to move column · Double-click to cycle width"
+						onpointerup={handleStripPointerUp}
+						{@attach stripMoveDragAttach}
+					>
+						<MatIcon name="drag_indicator" size={13} />
+					</box>
+				{/if}
+
+				<scrolledwindow
+					class="tab-strip-scroll"
+					hscrollbar-policy={isRail ? 'never' : 'external'}
+					vscrollbar-policy={isRail ? 'external' : 'never'}
+					hexpand={!isPill}
+					vexpand={isRail}
+					valign="fill"
+					halign="fill"
+					min-content-width={0}
+					min-content-height={0}
+					propagate-natural-width={isPill}
+					propagate-natural-height={false}
+					{@attach attachScroll}
+				>
+					<box
+						class="tab-strip"
+						orientation={isRail ? 'vertical' : 'horizontal'}
+						spacing={2}
+						hexpand={!isPill}
+						vexpand={isRail}
+						valign="fill"
+						halign="fill"
+						{@attach attachStrip}
+					>
+						{#if pinnedTabs.length > 0}
+							<box
+								class="tab-strip-pinned"
+								orientation={isRail ? 'vertical' : 'horizontal'}
+								spacing={2}
+								hexpand={isRail}
+								valign={isRail ? 'start' : 'fill'}
+							>
+								{#each pinnedTabs as tab, pIdx (tab.id)}
+									{@render renderTab(
+										tab,
+										true,
+										pIdx === 0,
+										regularTabs.length === 0 && pIdx === pinnedTabs.length - 1 && tabsReachRightEdge
+									)}
+								{/each}
+							</box>
+							{#if regularTabs.length > 0}
+								<box
+									class={['tab-pinned-sep', { vertical: isRail }]}
+									hexpand={isRail}
+									can-target={false}
+									valign="center"
+								/>
+							{/if}
+						{/if}
+
+						{#if regularTabs.length > 0}
+							<box
+								class="tab-strip-regular"
+								orientation={isRail ? 'vertical' : 'horizontal'}
+								spacing={3}
+								homogeneous={false}
+								hexpand={isRail}
+								valign={isRail ? 'start' : 'fill'}
+							>
+								{#each regularTabs as tab, rIdx (tab.id)}
+									{@render renderTab(
+										tab,
+										false,
+										pinnedTabs.length === 0 && rIdx === 0,
+										rIdx === regularTabs.length - 1 && tabsReachRightEdge
+									)}
+								{/each}
+							</box>
+						{/if}
+
+						{#if !isPill}
+							<!-- Trailing empty strip: native compositor drag handle + dblclick width cycle + middle-click lock -->
+							<box
+								class="tab-strip-drag-space"
+								hexpand={!isRail}
+								vexpand={isRail}
+								cursor="grab"
+								tooltip="Drag to move column · Double-click to cycle width · Middle-click to lock tabs"
+								onpointerup={handleStripPointerUp}
+								{@attach stripMoveDragAttach}
+							/>
+						{/if}
+					</box>
+				</scrolledwindow>
+
+				{#if col.isTabLocked}
+					<button
+						class="tab-action-btn locked"
+						width-request={24}
+						height-request={24}
+						hexpand={false}
+						vexpand={false}
+						halign="center"
+						valign="center"
+						focusable={true}
+						tooltip="Column stacking locked (click to unlock)"
+						aria-label="Unlock column auto-stacking"
+						aria-pressed={true}
+						onclick={activateColumnLock}
+					>
+						<MatIcon name="lock" size={13} />
+					</button>
 				{/if}
 			</box>
-		</scrolledwindow>
-
-		{#if col.isTabLocked}
-			<button
-				class="tab-action-btn locked"
-				width-request={24}
-				height-request={24}
-				hexpand={false}
-				vexpand={false}
-				valign="center"
-				focusable={true}
-				tooltip="Column stacking locked (click to unlock)"
-				aria-label="Unlock column auto-stacking"
-				aria-pressed={true}
-				onclick={activateColumnLock}
-			>
-				<MatIcon name="lock" size={13} />
-			</button>
 		{/if}
-	</box>
-</window>
+	{/snippet}
+</ContainerChrome>

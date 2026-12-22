@@ -48,7 +48,7 @@
 
 #include "ext-background-effect-v1-client-protocol.h"
 #include "alpha-modifier-v1-client-protocol.h"
-#include "ext-column-chrome-v1-client-protocol.h"
+#include "ext-container-chrome-v1-client-protocol.h"
 
 #define MAX_BLUR_RECTS_HARD_CAP 4096
 #define BLUR_RECT_STACK_CAP     16
@@ -303,25 +303,41 @@ static gboolean on_widget_mnemonic_emission(GSignalInvocationHint *ihint,
     return TRUE;
 }
 
+typedef enum {
+    CHROME_TARGET_COLUMN = 0,
+    CHROME_TARGET_WINDOW = 1
+} ChromeTargetKind;
+
 typedef struct {
-    struct ext_column_chrome_manager_v1 *mgr;
+    ChromeTargetKind target_kind;
+    uint64_t target_id;
+    uint32_t anchor;
+    int32_t margin_top;
+    int32_t margin_right;
+    int32_t margin_bottom;
+    int32_t margin_left;
+    int32_t exclusive_zone;
+    uint32_t merge_frame;
+    int32_t z_order;
+} ContainerChromeSpec;
+
+typedef struct {
+    struct ext_container_chrome_manager_v1 *mgr;
     uint32_t id;
-    GPtrArray *windows; /* elements: ColumnChromeState* */
+    GPtrArray *windows; /* elements: ContainerChromeState* */
 } ChromeManagerEntry;
 
 typedef struct {
     GtkWidget *widget; /* weak ref */
     BlurDisplayState *display_state;
-    struct ext_column_chrome_v1 *proxy;
+    struct ext_container_chrome_v1 *proxy;
     struct wl_surface *attached_wl_surface;
-    uint64_t col_id;
-    uint32_t edge;
-    uint32_t thickness;
-    uint32_t gap;
+    ContainerChromeSpec spec;
+    GSimpleActionGroup *actions;
     gulong realize_id;
     gulong unrealize_id;
-    gulong title_notify_id;
-} ColumnChromeState;
+    gulong name_notify_id;
+} ContainerChromeState;
 
 static void register_clock_surface(BlurSurfaceState *bs, GdkFrameClock *clock) {
     if (!bs || !clock) return;
@@ -689,80 +705,170 @@ static ChromeManagerEntry *chrome_entry_for_display(BlurDisplayState *dst, gbool
     return cm;
 }
 
-static void destroy_chrome_proxy(ColumnChromeState *cs) {
+static void destroy_chrome_proxy(ContainerChromeState *cs) {
     if (!cs) return;
     if (cs->proxy) {
-        ext_column_chrome_v1_destroy(cs->proxy);
+        ext_container_chrome_v1_destroy(cs->proxy);
         cs->proxy = NULL;
     }
     cs->attached_wl_surface = NULL;
 }
 
-static void on_chrome_closed(void *data, struct ext_column_chrome_v1 *proxy) {
-    ColumnChromeState *cs = (ColumnChromeState *)data;
+static void on_chrome_state(void *data, struct ext_container_chrome_v1 *proxy, uint32_t flags) {
+    (void)proxy;
+    ContainerChromeState *cs = (ContainerChromeState *)data;
+    if (!cs || !cs->widget || gtk_widget_in_destruction(cs->widget)) return;
+    gboolean focused = (flags & EXT_CONTAINER_CHROME_V1_STATE_FLAG_FOCUSED) != 0;
+    gboolean in_overview = (flags & EXT_CONTAINER_CHROME_V1_STATE_FLAG_IN_OVERVIEW) != 0;
+    if (focused) {
+        gtk_widget_add_css_class(cs->widget, "chrome-focused");
+    } else {
+        gtk_widget_remove_css_class(cs->widget, "chrome-focused");
+    }
+    if (in_overview) {
+        gtk_widget_add_css_class(cs->widget, "chrome-in-overview");
+    } else {
+        gtk_widget_remove_css_class(cs->widget, "chrome-in-overview");
+    }
+}
+
+static void on_chrome_closed(void *data, struct ext_container_chrome_v1 *proxy) {
+    ContainerChromeState *cs = (ContainerChromeState *)data;
     if (!cs) return;
     if (cs->proxy == proxy) {
-        ext_column_chrome_v1_destroy(proxy);
+        ext_container_chrome_v1_destroy(proxy);
         cs->proxy = NULL;
         cs->attached_wl_surface = NULL;
     }
 }
 
-static const struct ext_column_chrome_v1_listener chrome_listener = {
+static const struct ext_container_chrome_v1_listener chrome_listener = {
+    .state = on_chrome_state,
     .closed = on_chrome_closed,
 };
 
-static gboolean parse_column_chrome_title(const char *title,
-                                          uint64_t *out_col_id,
-                                          uint32_t *out_edge,
-                                          uint32_t *out_thickness,
-                                          uint32_t *out_gap) {
-    static const char prefix[] = "shell-column-chrome:";
-    if (!title || strncmp(title, prefix, sizeof(prefix) - 1) != 0) {
-        return FALSE;
+static struct wl_seat *chrome_wl_seat_for_widget(GtkWidget *w) {
+    if (!w) return NULL;
+    GdkDisplay *display = gtk_widget_get_display(w);
+    if (!display) return NULL;
+    GdkSeat *seat = gdk_display_get_default_seat(display);
+    if (!seat || !GDK_IS_WAYLAND_SEAT(seat)) return NULL;
+    return gdk_wayland_seat_get_wl_seat(seat);
+}
+
+static void on_chrome_action_start_move(GSimpleAction *action,
+                                        GVariant *parameter,
+                                        gpointer user_data) {
+    (void)action;
+    ContainerChromeState *cs = (ContainerChromeState *)user_data;
+    if (!cs || !cs->proxy || !cs->widget) return;
+    struct wl_seat *wl_seat = chrome_wl_seat_for_widget(cs->widget);
+    if (!wl_seat) return;
+    uint64_t target_win_id = parameter ? g_variant_get_uint64(parameter) : 0;
+    ext_container_chrome_v1_start_move(
+        cs->proxy,
+        wl_seat,
+        0,
+        (uint32_t)(target_win_id >> 32),
+        (uint32_t)(target_win_id & 0xffffffffu));
+    if (cs->display_state && cs->display_state->wl_display) {
+        (void)wl_display_flush(cs->display_state->wl_display);
     }
-    const char *p = title + sizeof(prefix) - 1;
+}
+
+static void on_chrome_action_start_resize(GSimpleAction *action,
+                                          GVariant *parameter,
+                                          gpointer user_data) {
+    (void)action;
+    ContainerChromeState *cs = (ContainerChromeState *)user_data;
+    if (!cs || !cs->proxy || !cs->widget) return;
+    struct wl_seat *wl_seat = chrome_wl_seat_for_widget(cs->widget);
+    if (!wl_seat) return;
+    uint32_t edges = parameter ? g_variant_get_uint32(parameter) : 0;
+    if (edges == 0) return;
+    ext_container_chrome_v1_start_resize(cs->proxy, wl_seat, 0, edges);
+    if (cs->display_state && cs->display_state->wl_display) {
+        (void)wl_display_flush(cs->display_state->wl_display);
+    }
+}
+
+static gboolean parse_i32_field(const char **cursor, char expected_delim, int32_t *out) {
+    const char *p = *cursor;
     char *end = NULL;
     errno = 0;
-    unsigned long long col_val = strtoull(p, &end, 10);
-    if (errno != 0 || end == p || col_val == 0 || *end != ':') {
+    long v = strtol(p, &end, 10);
+    if (errno != 0 || end == p || *end != expected_delim) {
         return FALSE;
     }
-    p = end + 1;
-    const char *next = strchr(p, ':');
-    if (!next) return FALSE;
-    size_t edge_len = (size_t)(next - p);
-    uint32_t edge = 0;
-    if (edge_len == 3 && strncmp(p, "top", 3) == 0) edge = 0;
-    else if (edge_len == 6 && strncmp(p, "bottom", 6) == 0) edge = 1;
-    else if (edge_len == 4 && strncmp(p, "left", 4) == 0) edge = 2;
-    else if (edge_len == 5 && strncmp(p, "right", 5) == 0) edge = 3;
-    else return FALSE;
-
-    p = next + 1;
-    errno = 0;
-    unsigned long th = strtoul(p, &end, 10);
-    if (errno != 0 || end == p || *end != ':') {
-        return FALSE;
-    }
-    p = end + 1;
-    errno = 0;
-    unsigned long gp = strtoul(p, &end, 10);
-    if (errno != 0 || end == p || *end != '\0') {
-        return FALSE;
-    }
-
-    *out_col_id = (uint64_t)col_val;
-    *out_edge = edge;
-    *out_thickness = (uint32_t)(th < 1 ? 1 : (th > 512 ? 512 : th));
-    *out_gap = (uint32_t)(gp > 256 ? 256 : gp);
+    *out = (int32_t)v;
+    *cursor = (expected_delim == '\0') ? end : (end + 1);
     return TRUE;
 }
 
-static void sync_column_chrome_widget(GtkWidget *w);
+/* Format: container-chrome:<col|win>:<id>:<anchor>:<mt>:<mr>:<mb>:<ml>:<excl>:<merge>:<z> */
+static gboolean parse_container_chrome_name(const char *name, ContainerChromeSpec *out) {
+    static const char prefix[] = "container-chrome:";
+    if (!name || strncmp(name, prefix, sizeof(prefix) - 1) != 0) {
+        return FALSE;
+    }
+    const char *p = name + sizeof(prefix) - 1;
+    ChromeTargetKind kind;
+    if (strncmp(p, "col:", 4) == 0) {
+        kind = CHROME_TARGET_COLUMN;
+        p += 4;
+    } else if (strncmp(p, "win:", 4) == 0) {
+        kind = CHROME_TARGET_WINDOW;
+        p += 4;
+    } else {
+        return FALSE;
+    }
 
-static void free_column_chrome_state(gpointer p) {
-    ColumnChromeState *cs = (ColumnChromeState *)p;
+    char *end = NULL;
+    errno = 0;
+    unsigned long long target_id = strtoull(p, &end, 10);
+    if (errno != 0 || end == p || target_id == 0 || *end != ':') {
+        return FALSE;
+    }
+    p = end + 1;
+
+    int32_t anchor = 0, mt = 0, mr = 0, mb = 0, ml = 0, excl = 0, merge = 0, z = 0;
+    if (!parse_i32_field(&p, ':', &anchor)) return FALSE;
+    if (!parse_i32_field(&p, ':', &mt)) return FALSE;
+    if (!parse_i32_field(&p, ':', &mr)) return FALSE;
+    if (!parse_i32_field(&p, ':', &mb)) return FALSE;
+    if (!parse_i32_field(&p, ':', &ml)) return FALSE;
+    if (!parse_i32_field(&p, ':', &excl)) return FALSE;
+    if (!parse_i32_field(&p, ':', &merge)) return FALSE;
+    if (!parse_i32_field(&p, '\0', &z)) return FALSE;
+
+    out->target_kind = kind;
+    out->target_id = (uint64_t)target_id;
+    out->anchor = (uint32_t)(anchor & 0x0f);
+    out->margin_top = mt < -512 ? -512 : (mt > 512 ? 512 : mt);
+    out->margin_right = mr < -512 ? -512 : (mr > 512 ? 512 : mr);
+    out->margin_bottom = mb < -512 ? -512 : (mb > 512 ? 512 : mb);
+    out->margin_left = ml < -512 ? -512 : (ml > 512 ? 512 : ml);
+    out->exclusive_zone = excl < -1 ? -1 : (excl > 512 ? 512 : excl);
+    out->merge_frame = merge != 0 ? 1u : 0u;
+    out->z_order = z < -1000 ? -1000 : (z > 1000 ? 1000 : z);
+    return TRUE;
+}
+
+static gboolean chrome_layout_equal(const ContainerChromeSpec *a, const ContainerChromeSpec *b) {
+    return a->anchor == b->anchor &&
+           a->margin_top == b->margin_top &&
+           a->margin_right == b->margin_right &&
+           a->margin_bottom == b->margin_bottom &&
+           a->margin_left == b->margin_left &&
+           a->exclusive_zone == b->exclusive_zone &&
+           a->merge_frame == b->merge_frame &&
+           a->z_order == b->z_order;
+}
+
+static void sync_container_chrome_widget(GtkWidget *w);
+
+static void free_container_chrome_state(gpointer p) {
+    ContainerChromeState *cs = (ContainerChromeState *)p;
     if (!cs) return;
     if (cs->widget) {
         if (cs->realize_id != 0 && g_signal_handler_is_connected(cs->widget, cs->realize_id)) {
@@ -771,12 +877,17 @@ static void free_column_chrome_state(gpointer p) {
         if (cs->unrealize_id != 0 && g_signal_handler_is_connected(cs->widget, cs->unrealize_id)) {
             g_signal_handler_disconnect(cs->widget, cs->unrealize_id);
         }
-        if (cs->title_notify_id != 0 &&
-            g_signal_handler_is_connected(cs->widget, cs->title_notify_id)) {
-            g_signal_handler_disconnect(cs->widget, cs->title_notify_id);
+        if (cs->name_notify_id != 0 &&
+            g_signal_handler_is_connected(cs->widget, cs->name_notify_id)) {
+            g_signal_handler_disconnect(cs->widget, cs->name_notify_id);
         }
+        gtk_widget_insert_action_group(cs->widget, "chrome", NULL);
         g_object_remove_weak_pointer(G_OBJECT(cs->widget), (gpointer *)&cs->widget);
         cs->widget = NULL;
+    }
+    if (cs->actions) {
+        g_object_unref(cs->actions);
+        cs->actions = NULL;
     }
     if (cs->display_state) {
         ChromeManagerEntry *cm = chrome_entry_for_display(cs->display_state, FALSE);
@@ -791,34 +902,31 @@ static void free_column_chrome_state(gpointer p) {
 
 static void on_chrome_window_realize(GtkWidget *w, gpointer data) {
     (void)data;
-    sync_column_chrome_widget(w);
+    sync_container_chrome_widget(w);
 }
 
 static void on_chrome_window_unrealize(GtkWidget *w, gpointer data) {
     (void)data;
-    ColumnChromeState *cs = (ColumnChromeState *)g_object_get_data(G_OBJECT(w), "svelte-gjs-column-chrome");
+    ContainerChromeState *cs =
+        (ContainerChromeState *)g_object_get_data(G_OBJECT(w), "svelte-gjs-container-chrome");
     destroy_chrome_proxy(cs);
 }
 
-static void on_chrome_window_title_changed(GObject *obj, GParamSpec *pspec, gpointer data) {
+static void on_chrome_window_name_changed(GObject *obj, GParamSpec *pspec, gpointer data) {
     (void)pspec;
     (void)data;
-    sync_column_chrome_widget(GTK_WIDGET(obj));
+    sync_container_chrome_widget(GTK_WIDGET(obj));
 }
 
-static void sync_column_chrome_widget(GtkWidget *w) {
+static void sync_container_chrome_widget(GtkWidget *w) {
     if (!w || !GTK_IS_WINDOW(w)) return;
     if (gtk_widget_in_destruction(w)) return;
 
-    const char *title = gtk_window_get_title(GTK_WINDOW(w));
-    uint64_t col_id = 0;
-    uint32_t edge = 0;
-    uint32_t thickness = 0;
-    uint32_t gap = 0;
-
-    if (!parse_column_chrome_title(title, &col_id, &edge, &thickness, &gap)) {
-        if (g_object_get_data(G_OBJECT(w), "svelte-gjs-column-chrome")) {
-            g_object_set_data(G_OBJECT(w), "svelte-gjs-column-chrome", NULL);
+    const char *name = gtk_widget_get_name(w);
+    ContainerChromeSpec spec;
+    if (!parse_container_chrome_name(name, &spec)) {
+        if (g_object_get_data(G_OBJECT(w), "svelte-gjs-container-chrome")) {
+            g_object_set_data(G_OBJECT(w), "svelte-gjs-container-chrome", NULL);
         }
         return;
     }
@@ -827,36 +935,44 @@ static void sync_column_chrome_widget(GtkWidget *w) {
     BlurDisplayState *dst = get_blur_display_state(gdk_display);
     if (!dst) return;
 
-    ColumnChromeState *cs = (ColumnChromeState *)g_object_get_data(G_OBJECT(w), "svelte-gjs-column-chrome");
+    ContainerChromeState *cs =
+        (ContainerChromeState *)g_object_get_data(G_OBJECT(w), "svelte-gjs-container-chrome");
     if (!cs) {
-        cs = g_new0(ColumnChromeState, 1);
+        cs = g_new0(ContainerChromeState, 1);
         cs->widget = w;
         g_object_add_weak_pointer(G_OBJECT(w), (gpointer *)&cs->widget);
         cs->display_state = dst;
-        cs->col_id = col_id;
-        cs->edge = edge;
-        cs->thickness = thickness;
-        cs->gap = gap;
+        cs->spec = spec;
         cs->realize_id = g_signal_connect_after(
             w, "realize", G_CALLBACK(on_chrome_window_realize), NULL);
         cs->unrealize_id = g_signal_connect(
             w, "unrealize", G_CALLBACK(on_chrome_window_unrealize), NULL);
-        cs->title_notify_id = g_signal_connect(
-            w, "notify::title", G_CALLBACK(on_chrome_window_title_changed), NULL);
+        cs->name_notify_id = g_signal_connect(
+            w, "notify::name", G_CALLBACK(on_chrome_window_name_changed), NULL);
+
+        cs->actions = g_simple_action_group_new();
+        GSimpleAction *move_act = g_simple_action_new("start-move", G_VARIANT_TYPE_UINT64);
+        g_signal_connect(move_act, "activate", G_CALLBACK(on_chrome_action_start_move), cs);
+        g_action_map_add_action(G_ACTION_MAP(cs->actions), G_ACTION(move_act));
+        g_object_unref(move_act);
+
+        GSimpleAction *resize_act = g_simple_action_new("start-resize", G_VARIANT_TYPE_UINT32);
+        g_signal_connect(resize_act, "activate", G_CALLBACK(on_chrome_action_start_resize), cs);
+        g_action_map_add_action(G_ACTION_MAP(cs->actions), G_ACTION(resize_act));
+        g_object_unref(resize_act);
+
+        gtk_widget_insert_action_group(w, "chrome", G_ACTION_GROUP(cs->actions));
 
         ChromeManagerEntry *cm = chrome_entry_for_display(dst, TRUE);
         if (cm && cm->windows && !g_ptr_array_find(cm->windows, cs, NULL)) {
             g_ptr_array_add(cm->windows, cs);
         }
         g_object_set_data_full(
-            G_OBJECT(w), "svelte-gjs-column-chrome", cs, free_column_chrome_state);
+            G_OBJECT(w), "svelte-gjs-container-chrome", cs, free_container_chrome_state);
     }
 
     if (!gtk_widget_get_realized(w)) {
-        cs->col_id = col_id;
-        cs->edge = edge;
-        cs->thickness = thickness;
-        cs->gap = gap;
+        cs->spec = spec;
         return;
     }
 
@@ -867,12 +983,20 @@ static void sync_column_chrome_widget(GtkWidget *w) {
         return;
     }
 
-    if (cs->proxy && cs->attached_wl_surface == wl_surf && cs->col_id == col_id) {
-        if (cs->edge != edge || cs->thickness != thickness || cs->gap != gap) {
-            cs->edge = edge;
-            cs->thickness = thickness;
-            cs->gap = gap;
-            ext_column_chrome_v1_set_geometry(cs->proxy, edge, thickness, gap);
+    if (cs->proxy && cs->attached_wl_surface == wl_surf &&
+        cs->spec.target_kind == spec.target_kind && cs->spec.target_id == spec.target_id) {
+        if (!chrome_layout_equal(&cs->spec, &spec)) {
+            cs->spec = spec;
+            ext_container_chrome_v1_set_layout(
+                cs->proxy,
+                spec.anchor,
+                spec.margin_top,
+                spec.margin_right,
+                spec.margin_bottom,
+                spec.margin_left,
+                spec.exclusive_zone,
+                spec.merge_frame,
+                spec.z_order);
             if (dst->wl_display) {
                 (void)wl_display_flush(dst->wl_display);
             }
@@ -881,26 +1005,32 @@ static void sync_column_chrome_widget(GtkWidget *w) {
     }
 
     destroy_chrome_proxy(cs);
-    cs->col_id = col_id;
-    cs->edge = edge;
-    cs->thickness = thickness;
-    cs->gap = gap;
+    cs->spec = spec;
 
     ChromeManagerEntry *cm = chrome_entry_for_display(dst, FALSE);
     if (!cm || !cm->mgr) {
         return;
     }
 
-    cs->proxy = ext_column_chrome_manager_v1_attach_surface(
-        cm->mgr,
-        wl_surf,
-        (uint32_t)(col_id >> 32),
-        (uint32_t)(col_id & 0xffffffffu),
-        edge,
-        thickness,
-        gap);
+    uint32_t id_hi = (uint32_t)(spec.target_id >> 32);
+    uint32_t id_lo = (uint32_t)(spec.target_id & 0xffffffffu);
+    if (spec.target_kind == CHROME_TARGET_COLUMN) {
+        cs->proxy = ext_container_chrome_manager_v1_attach_column(cm->mgr, wl_surf, id_hi, id_lo);
+    } else {
+        cs->proxy = ext_container_chrome_manager_v1_attach_window(cm->mgr, wl_surf, id_hi, id_lo);
+    }
     if (cs->proxy) {
-        ext_column_chrome_v1_add_listener(cs->proxy, &chrome_listener, cs);
+        ext_container_chrome_v1_add_listener(cs->proxy, &chrome_listener, cs);
+        ext_container_chrome_v1_set_layout(
+            cs->proxy,
+            spec.anchor,
+            spec.margin_top,
+            spec.margin_right,
+            spec.margin_bottom,
+            spec.margin_left,
+            spec.exclusive_zone,
+            spec.merge_frame,
+            spec.z_order);
         cs->attached_wl_surface = wl_surf;
         if (dst->wl_display) {
             (void)wl_display_flush(dst->wl_display);
@@ -957,16 +1087,17 @@ static void registry_global(void *data,
             registry, name, &wp_alpha_modifier_v1_interface, 1);
         st->alpha_manager_id = name;
         schedule_display_class_update(st);
-    } else if (strcmp(interface, ext_column_chrome_manager_v1_interface.name) == 0) {
+    } else if (strcmp(interface, ext_container_chrome_manager_v1_interface.name) == 0) {
         ChromeManagerEntry *cm = chrome_entry_for_display(st, TRUE);
         if (cm && !cm->mgr) {
-            cm->mgr = (struct ext_column_chrome_manager_v1 *)wl_registry_bind(
-                registry, name, &ext_column_chrome_manager_v1_interface, 1);
+            cm->mgr = (struct ext_container_chrome_manager_v1 *)wl_registry_bind(
+                registry, name, &ext_container_chrome_manager_v1_interface, 1);
             cm->id = name;
             for (guint i = 0; cm->windows && i < cm->windows->len; i++) {
-                ColumnChromeState *cs = (ColumnChromeState *)g_ptr_array_index(cm->windows, i);
+                ContainerChromeState *cs =
+                    (ContainerChromeState *)g_ptr_array_index(cm->windows, i);
                 if (cs && cs->widget) {
-                    sync_column_chrome_widget(cs->widget);
+                    sync_container_chrome_widget(cs->widget);
                 }
             }
             if (st->wl_display) {
@@ -983,11 +1114,12 @@ static void registry_global_remove(void *data, struct wl_registry *registry, uin
     ChromeManagerEntry *cm = chrome_entry_for_display(st, FALSE);
     if (cm && cm->id != 0 && name == cm->id) {
         for (guint i = 0; cm->windows && i < cm->windows->len; i++) {
-            ColumnChromeState *cs = (ColumnChromeState *)g_ptr_array_index(cm->windows, i);
+            ContainerChromeState *cs =
+                (ContainerChromeState *)g_ptr_array_index(cm->windows, i);
             destroy_chrome_proxy(cs);
         }
         if (cm->mgr) {
-            ext_column_chrome_manager_v1_destroy(cm->mgr);
+            ext_container_chrome_manager_v1_destroy(cm->mgr);
             cm->mgr = NULL;
         }
         cm->id = 0;
@@ -1072,7 +1204,8 @@ static void on_gdk_display_closed(GdkDisplay *display, gboolean is_error, gpoint
             g_hash_table_remove(chrome_managers, st);
             if (cm->windows) {
                 for (guint i = 0; i < cm->windows->len; i++) {
-                    ColumnChromeState *cs = (ColumnChromeState *)g_ptr_array_index(cm->windows, i);
+                    ContainerChromeState *cs =
+                        (ContainerChromeState *)g_ptr_array_index(cm->windows, i);
                     if (!cs) continue;
                     destroy_chrome_proxy(cs);
                     cs->display_state = NULL;
@@ -1081,7 +1214,7 @@ static void on_gdk_display_closed(GdkDisplay *display, gboolean is_error, gpoint
                 cm->windows = NULL;
             }
             if (cm->mgr) {
-                ext_column_chrome_manager_v1_destroy(cm->mgr);
+                ext_container_chrome_manager_v1_destroy(cm->mgr);
                 cm->mgr = NULL;
             }
             g_free(cm);
@@ -2023,17 +2156,6 @@ static void ensure_widget_map_hook(BlurSurfaceState *bs, GtkWidget *w) {
 static void attach_blur_to_widget(GtkWidget *w) {
     if (!w || !GTK_IS_NATIVE(w) || (!GTK_IS_WINDOW(w) && !GTK_IS_POPOVER(w))) return;
 
-    if (GTK_IS_WINDOW(w)) {
-        uint64_t col_id = 0;
-        uint32_t edge = 0, thickness = 0, gap = 0;
-        if (parse_column_chrome_title(gtk_window_get_title(GTK_WINDOW(w)),
-                                      &col_id, &edge, &thickness, &gap)) {
-            /* Compositor window-rule renders SDF m3-glass blur for column chrome;
-             * skip ext_background_effect_v1 region updates and frame-clock redraws. */
-            return;
-        }
-    }
-
     gboolean is_no_blur = widget_has_no_blur(w);
 
     GdkSurface *surface = gtk_native_get_surface(GTK_NATIVE(w));
@@ -2140,7 +2262,7 @@ static gboolean on_widget_map_emission(GSignalInvocationHint *ihint,
                 sync_window_alpha_class(w, TRUE);
             }
             if (GTK_IS_WINDOW(obj)) {
-                sync_column_chrome_widget(w);
+                sync_container_chrome_widget(w);
             }
             GdkSurface *surface = gtk_native_get_surface(GTK_NATIVE(w));
             BlurSurfaceState *existing = (surface && GDK_IS_WAYLAND_SURFACE(surface))
@@ -2164,7 +2286,7 @@ static gboolean on_widget_realize_emission(GSignalInvocationHint *ihint,
     if (n_param_values >= 1 && G_VALUE_HOLDS_OBJECT(&param_values[0])) {
         GObject *obj = g_value_get_object(&param_values[0]);
         if (GTK_IS_WINDOW(obj)) {
-            sync_column_chrome_widget(GTK_WIDGET(obj));
+            sync_container_chrome_widget(GTK_WIDGET(obj));
         }
     }
     return TRUE;
@@ -2257,7 +2379,7 @@ static gboolean install_blur_hook(gpointer user_data) {
         for (guint i = 0; i < n; i++) {
             gpointer item = g_list_model_get_item(toplevels, i);
             if (GTK_IS_WINDOW(item)) {
-                sync_column_chrome_widget(GTK_WIDGET(item));
+                sync_container_chrome_widget(GTK_WIDGET(item));
                 if (gtk_widget_get_mapped(GTK_WIDGET(item))) {
                     attach_blur_to_widget(GTK_WIDGET(item));
                 }
