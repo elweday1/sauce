@@ -4,10 +4,13 @@
    100% GTK 4.22.5 valid, ZERO `outline: none`.
    ============================================================================ */
 
-.weather-pill-temp {
+.weather-pill-temp,
+.weather-tile-cond {
 	font-size: var(--shell-text-sm);
 	font-weight: 600;
 }
+
+.weather-tile-cond { color: var(--shell-fg); }
 
 .weather-status-banner {
 	background-color: var(--shell-warn-bg);
@@ -34,16 +37,18 @@
 	border: 1px solid color-mix(in srgb, var(--shell-secondary) 28%, transparent);
 }
 
-.weather-temp-track {
-	min-width: 56px;
+.weather-temp-track,
+.weather-temp-fill {
 	min-height: 5px;
 	border-radius: var(--shell-radius-track);
+}
+
+.weather-temp-track {
+	min-width: 56px;
 	background-color: var(--shell-trough-bg);
 }
 
 .weather-temp-fill {
-	min-height: 5px;
-	border-radius: var(--shell-radius-track);
 	background-image: linear-gradient(90deg, var(--shell-primary), var(--shell-secondary));
 }
 
@@ -52,34 +57,20 @@
 	padding: 20px 14px;
 }
 
-.weather-tile-tall {
-	padding: 12px 14px;
-}
+.weather-tile-tall { padding: 12px 14px; }
+.weather-tile-icon { color: var(--shell-primary); }
 
-.weather-tile-icon {
-	color: var(--shell-primary);
-}
-
-.weather-tile-loc {
+.weather-tile-loc,
+.weather-tile-meta {
 	font-size: var(--shell-text-xs);
-	font-weight: 600;
 	color: var(--shell-fg-muted);
 }
+
+.weather-tile-loc { font-weight: 600; }
+.weather-tile-meta { font-weight: 500; }
 
 .weather-tile-temp {
 	font-size: 22px;
 	font-weight: 700;
 	color: var(--shell-fg);
-}
-
-.weather-tile-cond {
-	font-size: var(--shell-text-sm);
-	font-weight: 600;
-	color: var(--shell-fg);
-}
-
-.weather-tile-meta {
-	font-size: var(--shell-text-xs);
-	font-weight: 500;
-	color: var(--shell-fg-muted);
 }

@@ -1,8 +1,5 @@
 /* Privacy Indicators Module (src/modules/applets/privacy/style.css) */
-
-.priv-panel.standalone {
-	padding: 14px;
-}
+.priv-panel.standalone { padding: 14px; }
 
 button.priv-pill {
 	min-height: 28px;
@@ -15,9 +12,7 @@ button.priv-pill.icon-only {
 	padding: 0;
 }
 
-.priv-card {
-	padding: 6px;
-}
+.priv-card { padding: 6px; }
 
 .priv-divider {
 	min-height: 1px;
@@ -25,17 +20,9 @@ button.priv-pill.icon-only {
 	background-color: var(--shell-border);
 }
 
-.priv-mic-icon {
-	color: var(--shell-warn);
-}
-
-.priv-cam-icon {
-	color: var(--shell-success);
-}
-
-.priv-screen-icon {
-	color: var(--shell-cap-lens);
-}
+.priv-mic-icon { color: var(--shell-warn); }
+.priv-cam-icon { color: var(--shell-success); }
+.priv-screen-icon { color: var(--shell-cap-lens); }
 
 .priv-badge-icon {
 	border-radius: var(--shell-radius-icon, 999px);
@@ -63,16 +50,14 @@ button.priv-pill.icon-only {
 	border-color: color-mix(in srgb, var(--shell-primary) 34%, transparent);
 }
 
-/* Uniform full-row sensor geometry (static & expandable align pixel-for-pixel) */
-.priv-row-static {
+/* === Sensor Rows & Action Pills === */
+.priv-row-static, button.priv-row-trigger {
 	min-height: 44px;
 	padding: 5px 6px;
 }
 
 button.priv-row-trigger {
-	min-height: 44px;
 	min-width: 0;
-	padding: 5px 6px;
 	border-radius: var(--shell-radius-inner, 11px);
 	background-color: transparent;
 	background-image: none;
@@ -82,9 +67,7 @@ button.priv-row-trigger {
 	transition: background-color var(--shell-dur-fast) ease;
 }
 
-button.priv-row-trigger:hover {
-	background-color: var(--shell-tint-1);
-}
+button.priv-row-trigger:hover, .priv-app-row:hover { background-color: var(--shell-tint-1); }
 
 .priv-row-title {
 	font-size: var(--shell-text-sm);
@@ -97,7 +80,6 @@ button.priv-row-trigger:hover {
 	opacity: 0.68;
 }
 
-/* Single unified action pill across all sensors (Mute, Pause, Resume, Stop) */
 button.priv-action-chip {
 	min-height: 26px;
 	min-width: 0;
@@ -110,16 +92,12 @@ button.priv-action-chip {
 	color: var(--shell-fg);
 	font-size: var(--shell-text-xs);
 	font-weight: 600;
-	transition:
-		background-color var(--shell-dur-fast) ease,
-		border-color var(--shell-dur-fast) ease,
-		color var(--shell-dur-fast) ease;
+	transition: background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease, color var(--shell-dur-fast) ease;
 }
 
 button.priv-action-chip.compact {
 	min-height: 24px;
 	padding: 0 9px;
-	font-size: var(--shell-text-xs);
 }
 
 button.priv-action-chip:hover {
@@ -144,11 +122,9 @@ button.priv-action-chip.danger:hover {
 	border-color: color-mix(in srgb, var(--shell-danger) 58%, transparent);
 }
 
-button.priv-action-chip:disabled {
-	opacity: 0.45;
-}
+button.priv-action-chip:disabled { opacity: 0.45; }
 
-/* Soft recessed borderless tray (avoids box-in-a-box clutter) */
+/* === Recessed App Tray & Accessibility === */
 .priv-tray {
 	padding: 4px;
 	margin: 0 4px 2px 4px;
@@ -163,17 +139,8 @@ button.priv-action-chip:disabled {
 	transition: background-color var(--shell-dur-fast) ease;
 }
 
-.priv-app-row:hover {
-	background-color: var(--shell-tint-1);
-}
-
-.priv-app-row.muted .priv-app-name {
-	color: var(--shell-fg-muted);
-}
-
-.priv-app-icon-box {
-	border-radius: var(--shell-radius-xs, 8px);
-}
+.priv-app-row.muted .priv-app-name { color: var(--shell-fg-muted); }
+.priv-app-icon-box { border-radius: var(--shell-radius-xs, 8px); }
 
 .priv-app-name {
 	font-size: var(--shell-text-sm);
@@ -187,22 +154,11 @@ button.priv-target-btn {
 	border-radius: var(--shell-radius-xs);
 }
 
-/* Accessibility: Differentiate without color & Tablet touch targets */
-.diff-no-color button.priv-action-chip.on {
-	border: 2px solid currentColor;
-}
+.diff-no-color button.priv-action-chip.on { border: 2px solid currentColor; }
+.diff-no-color button.priv-action-chip.danger { border: 2px dashed var(--shell-danger); }
+.tablet-mode button.priv-row-trigger, .tablet-mode button.priv-target-btn { min-height: 44px; }
 
-.diff-no-color button.priv-action-chip.danger {
-	border: 2px dashed var(--shell-danger);
-}
-
-.tablet-mode button.priv-row-trigger,
-.tablet-mode button.priv-target-btn {
-	min-height: 44px;
-}
-
-.tablet-mode button.priv-action-chip,
-.tablet-mode button.priv-action-chip.compact {
+.tablet-mode button.priv-action-chip, .tablet-mode button.priv-action-chip.compact {
 	min-height: 44px;
 	padding: 0 14px;
 }

@@ -13,25 +13,20 @@
 	border: 1px solid color-mix(in srgb, var(--shell-danger) 42%, transparent);
 }
 
-.disk-error-lbl {
-	font-size: var(--shell-text-sm);
-}
+.disk-error-lbl { font-size: var(--shell-text-sm); }
 
 .disk-health-row {
 	padding: 4px 6px;
 	border-radius: var(--shell-radius-xs);
 }
 
-progressbar.disk-progress trough {
-	min-height: 6px;
-	border-radius: var(--shell-radius-track);
-	background-color: var(--shell-trough-bg);
-}
-
+progressbar.disk-progress trough,
 progressbar.disk-progress progress {
 	min-height: 6px;
 	border-radius: var(--shell-radius-track);
 }
+
+progressbar.disk-progress trough { background-color: var(--shell-trough-bg); }
 
 progressbar.disk-progress.warn progress {
 	background-image: none;

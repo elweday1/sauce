@@ -1,21 +1,19 @@
 /* Battery & Power Applet Scoped Styles (GTK4-safe, 100% semantic tokens) */
-
 .bat-pill-pct {
 	font-size: var(--shell-text-sm);
 	font-weight: 600;
 }
 
-.bat-pill-watts {
-	font-size: var(--shell-text-xs);
-}
+.bat-pill-watts { font-size: var(--shell-text-xs); }
 
-/* === Hero Battery Card === */
-.bat-hero-card {
-	padding: 14px 14px 12px 14px;
+/* === Hero Battery Card & Details Nav === */
+.bat-hero-card, button.bat-details-nav {
 	border-radius: var(--shell-radius-card);
 	background-color: var(--shell-card-bg);
 	border: 1px solid var(--shell-border);
 }
+
+.bat-hero-card { padding: 14px 14px 12px 14px; }
 
 .bat-hero-card.charging {
 	border-color: color-mix(in srgb, var(--shell-success) 42%, var(--shell-border));
@@ -73,41 +71,29 @@
 	color: var(--shell-danger);
 }
 
-.bat-hero-bar trough {
-	min-height: 9px;
+.bat-hero-bar trough, .bat-mini-bar trough {
 	border-radius: var(--shell-radius-track);
 	background-color: var(--shell-trough-bg);
 }
 
-.bat-hero-bar progress {
-	min-height: 9px;
+.bat-hero-bar progress, .bat-mini-bar progress {
 	border-radius: var(--shell-radius-track);
 	background-image: linear-gradient(90deg, var(--shell-primary), var(--shell-secondary));
-	transition: background-image var(--shell-dur-med) ease;
 }
 
+.bat-hero-bar trough, .bat-hero-bar progress { min-height: 9px; }
+.bat-hero-bar progress { transition: background-image var(--shell-dur-med) ease; }
+
 .bat-hero-bar.charging progress {
-	background-image: linear-gradient(
-		90deg,
-		color-mix(in srgb, var(--shell-success) 75%, var(--shell-primary)),
-		var(--shell-success)
-	);
+	background-image: linear-gradient(90deg, color-mix(in srgb, var(--shell-success) 75%, var(--shell-primary)), var(--shell-success));
 }
 
 .bat-hero-bar.warn progress {
-	background-image: linear-gradient(
-		90deg,
-		color-mix(in srgb, var(--shell-warn) 78%, var(--shell-primary)),
-		var(--shell-warn)
-	);
+	background-image: linear-gradient(90deg, color-mix(in srgb, var(--shell-warn) 78%, var(--shell-primary)), var(--shell-warn));
 }
 
 .bat-hero-bar.danger progress {
-	background-image: linear-gradient(
-		90deg,
-		color-mix(in srgb, var(--shell-danger) 80%, var(--shell-error)),
-		var(--shell-danger)
-	);
+	background-image: linear-gradient(90deg, color-mix(in srgb, var(--shell-danger) 80%, var(--shell-error)), var(--shell-danger));
 }
 
 .bat-telemetry-strip {
@@ -122,7 +108,7 @@
 	color: var(--shell-fg-muted);
 }
 
-/* === Connected Peripheral Battery Cards === */
+/* === Peripheral Rows, Battery Care & Sensors === */
 .bat-peripheral-row {
 	padding: 8px 10px;
 	border-radius: var(--shell-radius-control);
@@ -136,17 +122,7 @@
 	border-color: var(--shell-border);
 }
 
-.bat-mini-bar trough {
-	min-height: 5px;
-	border-radius: var(--shell-radius-track);
-	background-color: var(--shell-trough-bg);
-}
-
-.bat-mini-bar progress {
-	min-height: 5px;
-	border-radius: var(--shell-radius-track);
-	background-image: linear-gradient(90deg, var(--shell-primary), var(--shell-secondary));
-}
+.bat-mini-bar trough, .bat-mini-bar progress { min-height: 5px; }
 
 .bat-mini-bar.charging progress {
 	background-image: none;
@@ -158,10 +134,7 @@
 	background-color: var(--shell-danger);
 }
 
-/* === Battery Care / Charge Limit Card === */
-.bat-care-card {
-	padding: 10px 12px;
-}
+.bat-care-card { padding: 10px 12px; }
 
 .bat-care-thresholds {
 	margin-top: 6px;
@@ -169,10 +142,7 @@
 	border-top: 1px solid var(--shell-border);
 }
 
-/* === Diagnostics, Inhibitors & Details Navigation === */
-.bat-inhibitor-row {
-	padding: 2px 0;
-}
+.bat-inhibitor-row { padding: 2px 0; }
 
 .bat-warn-note {
 	padding: 6px 8px;
@@ -183,9 +153,6 @@
 
 button.bat-details-nav {
 	padding: 9px 10px;
-	border-radius: var(--shell-radius-card);
-	background-color: var(--shell-card-bg);
-	border: 1px solid var(--shell-border);
 	transition: background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease;
 }
 

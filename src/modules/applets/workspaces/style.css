@@ -1,14 +1,7 @@
 /* ============================================================================
    WORKSPACES & WINDOW DOCK APPLET STYLES (src/modules/applets/workspaces/style.css)
-   Unified single-capsule workspace track inside .shell-pill with circular/pill
-   workspace badges and crisp app icons across all themes.
-   100% GTK 4.22.5 valid, ZERO `outline: none`.
+   100% GTK 4.22 valid, ZERO `outline: none`.
    ============================================================================ */
-
-.ws-pill {
-	padding: 0 7px;
-}
-
 box.shell-pill.ws-track {
 	min-height: 28px;
 	padding: 2px;
@@ -21,7 +14,6 @@ box.shell-pill.ws-track.vertical {
 	padding: 2px;
 }
 
-/* Occupied workspace segment inside the unified track */
 .ws-segment {
 	padding: 0;
 	border-radius: var(--shell-radius-pill);
@@ -30,24 +22,15 @@ box.shell-pill.ws-track.vertical {
 	transition: background-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1);
 }
 
-.ws-segment.vertical {
-	padding: 0;
-}
+.ws-segment.active { background-color: color-mix(in srgb, var(--shell-tint-2) 90%, transparent); }
 
-.ws-segment.active {
-	background-color: color-mix(in srgb, var(--shell-tint-2) 90%, transparent);
-}
-
-.ws-segment.urgent,
-button.ws-empty-btn.urgent {
+.ws-segment.urgent, button.ws-empty-btn.urgent {
 	box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--shell-error) 75%, transparent);
 	background-color: color-mix(in srgb, var(--shell-error) 18%, var(--shell-pill-bg));
 }
 
-/* Workspace index badges (both occupied & empty) + optional overview toggle */
-button.ws-idx-btn,
-button.ws-empty-btn,
-button.ws-icon-btn {
+/* === Workspace Index Badges & App Chips === */
+button.ws-idx-btn, button.ws-empty-btn, button.ws-icon-btn, button.ws-app-chip {
 	min-width: 22px;
 	min-height: 22px;
 	padding: 0;
@@ -57,27 +40,20 @@ button.ws-icon-btn {
 	border: none;
 	box-shadow: none;
 	color: var(--shell-fg-muted);
-	transition:
-		background-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
-		box-shadow var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
-		color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
-		transform var(--shell-dur-micro) cubic-bezier(0.2, 0, 0, 1);
+	transition: opacity var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1), background-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1), box-shadow var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1), color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1), transform var(--shell-dur-micro) cubic-bezier(0.2, 0, 0, 1);
 }
 
 button.ws-overflow-btn {
 	padding: 0 5px;
+	color: var(--shell-fg-muted);
 }
 
-button.ws-idx-btn:hover,
-button.ws-empty-btn:hover,
-button.ws-icon-btn:hover {
+button.ws-idx-btn:hover, button.ws-empty-btn:hover, button.ws-icon-btn:hover {
 	background-color: var(--shell-tint-2);
 	color: var(--shell-fg);
 }
 
-button.ws-idx-btn:active,
-button.ws-empty-btn:active,
-button.ws-icon-btn:active {
+button.ws-idx-btn:active, button.ws-empty-btn:active, button.ws-icon-btn:active {
 	transform: scale(0.93);
 }
 
@@ -87,8 +63,7 @@ button.ws-idx-btn.active {
 	font-weight: 700;
 }
 
-button.ws-empty-btn.active,
-button.ws-icon-btn.active {
+button.ws-empty-btn.active, button.ws-icon-btn.active {
 	background-color: color-mix(in srgb, var(--shell-primary) 18%, var(--shell-tint-2));
 	box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--shell-primary) 32%, transparent);
 	color: var(--shell-fg);
@@ -115,51 +90,26 @@ button.ws-icon-btn.active:hover {
 	opacity: 1;
 }
 
-button.ws-idx-btn:hover .ws-idx-label,
-button.ws-empty-btn:hover .ws-idx-label {
+button.ws-idx-btn:hover .ws-idx-label, button.ws-empty-btn:hover .ws-idx-label {
 	opacity: 1;
 	color: var(--shell-fg);
 }
 
-.ws-overflow-btn {
-	color: var(--shell-fg-muted);
-}
+.ws-apps-row { background-color: transparent; }
 
-.ws-apps-row {
-	background-color: transparent;
-}
-
-/* App chips */
 button.ws-app-chip {
-	min-width: 22px;
-	min-height: 22px;
-	padding: 0;
-	border-radius: var(--shell-radius-chip);
-	background-color: transparent;
-	background-image: none;
-	border: none;
-	box-shadow: none;
 	color: var(--shell-fg);
 	opacity: 0.58;
-	transition:
-		opacity var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
-		background-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
-		box-shadow var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
-		transform var(--shell-dur-micro) cubic-bezier(0.2, 0, 0, 1);
 }
 
-button.ws-app-chip.ws-active {
-	opacity: 0.68;
-}
+button.ws-app-chip.ws-active { opacity: 0.68; }
 
 button.ws-app-chip:hover {
 	opacity: 1;
 	background-color: var(--shell-tint-2);
 }
 
-button.ws-app-chip:active {
-	transform: scale(0.92);
-}
+button.ws-app-chip:active { transform: scale(0.92); }
 
 button.ws-app-chip.focused {
 	opacity: 1;
@@ -167,9 +117,7 @@ button.ws-app-chip.focused {
 	box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--shell-primary) 58%, transparent);
 }
 
-button.ws-app-chip.focused.has-label {
-	padding: 0 7px 0 4px;
-}
+button.ws-app-chip.focused.has-label { padding: 0 7px 0 4px; }
 
 button.ws-app-chip.focused:hover {
 	background-color: color-mix(in srgb, var(--shell-fg) 22%, var(--shell-tint-3));
@@ -181,9 +129,7 @@ button.ws-app-chip.urgent {
 	box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--shell-danger) 60%, transparent);
 }
 
-.ws-icon-clip {
-	border-radius: var(--shell-radius-xs);
-}
+.ws-icon-clip { border-radius: var(--shell-radius-xs); }
 
 .ws-monogram {
 	border-radius: var(--shell-radius-xs);
@@ -240,13 +186,8 @@ button.ws-app-chip.urgent {
 	color: var(--shell-danger);
 }
 
-.ws-pop-group.active {
-	border-color: color-mix(in srgb, var(--shell-primary) 48%, transparent);
-}
-
-.ws-pop-group.urgent {
-	border: 2px solid var(--shell-danger);
-}
+.ws-pop-group.active { border-color: color-mix(in srgb, var(--shell-primary) 48%, transparent); }
+.ws-pop-group.urgent { border: 2px solid var(--shell-danger); }
 
 button.ws-pop-ws-btn {
 	padding: 2px 4px;
@@ -259,10 +200,5 @@ button.ws-pop-ws-btn {
 	transition: background-color var(--shell-dur-fast) ease;
 }
 
-button.ws-pop-ws-btn:hover {
-	background-color: var(--shell-tint-2);
-}
-
-.ws-empty-state {
-	padding: 16px 12px;
-}
+button.ws-pop-ws-btn:hover { background-color: var(--shell-tint-2); }
+.ws-empty-state { padding: 16px 12px; }

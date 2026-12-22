@@ -1,31 +1,22 @@
 /* Screen Time & Digital Wellbeing Scoped Styles (GTK4-safe, 100% semantic tokens) */
-
-.st-panel-standalone {
-	padding: 14px;
-}
+.st-panel-standalone { padding: 14px; }
 
 .st-pill-time {
 	font-size: var(--shell-text-sm);
 	font-weight: 600;
 }
 
-.st-pill.paused .st-pill-time {
-	color: var(--shell-fg-muted);
-}
+.st-pill.paused .st-pill-time { color: var(--shell-fg-muted); }
 
 .st-pill.over-limit {
 	border-color: color-mix(in srgb, var(--shell-danger) 55%, var(--shell-border));
 	background-color: color-mix(in srgb, var(--shell-danger-bg) 72%, var(--shell-pill-bg));
 }
 
-.st-pill.over-limit .st-pill-time {
-	color: var(--shell-danger);
-}
+.st-pill.over-limit .st-pill-time { color: var(--shell-danger); }
 
-/* === Period Navigation === */
-.st-period-nav {
-	padding: 2px 0;
-}
+/* === Period Navigation & Summary Cards === */
+.st-period-nav { padding: 2px 0; }
 
 .st-period-btn {
 	min-width: 28px;
@@ -39,14 +30,18 @@
 	color: var(--shell-fg);
 }
 
-/* === Hero Summary Card === */
-.st-hero-card {
-	padding: 12px 14px;
+.st-hero-card, .st-chart-card {
 	border-radius: var(--shell-radius-card);
 	background-color: var(--shell-card-bg);
 	border: 1px solid var(--shell-border);
+}
+
+.st-hero-card {
+	padding: 12px 14px;
 	transition: border-color var(--shell-dur-fast) ease;
 }
+
+.st-chart-card { padding: 10px 12px; }
 
 .st-hero-card.over-limit {
 	border-color: color-mix(in srgb, var(--shell-danger) 58%, var(--shell-border));
@@ -64,7 +59,7 @@
 	color: var(--shell-fg);
 }
 
-.st-hero-caption {
+.st-hero-caption, .st-chart-header {
 	font-size: var(--shell-text-xs);
 	font-weight: 600;
 	color: var(--shell-fg-muted);
@@ -98,32 +93,24 @@
 	color: var(--shell-success);
 }
 
-.st-goal-bar trough {
-	min-height: 8px;
+.st-goal-bar trough, .st-mini-bar trough {
 	border-radius: var(--shell-radius-track);
 	background-color: var(--shell-trough-bg);
 }
 
+.st-goal-bar trough, .st-goal-bar progress { min-height: 8px; }
+
 .st-goal-bar progress {
-	min-height: 8px;
 	border-radius: var(--shell-radius-track);
 	background-image: linear-gradient(90deg, var(--shell-primary), var(--shell-secondary));
 }
 
 .st-goal-bar.warn progress {
-	background-image: linear-gradient(
-		90deg,
-		color-mix(in srgb, var(--shell-warn) 78%, var(--shell-primary)),
-		var(--shell-warn)
-	);
+	background-image: linear-gradient(90deg, color-mix(in srgb, var(--shell-warn) 78%, var(--shell-primary)), var(--shell-warn));
 }
 
 .st-goal-bar.over-limit progress {
-	background-image: linear-gradient(
-		90deg,
-		color-mix(in srgb, var(--shell-danger) 78%, var(--shell-error)),
-		var(--shell-danger)
-	);
+	background-image: linear-gradient(90deg, color-mix(in srgb, var(--shell-danger) 78%, var(--shell-error)), var(--shell-danger));
 }
 
 .st-meta-strip {
@@ -131,7 +118,7 @@
 	border-top: 1px solid var(--shell-border);
 }
 
-.st-meta-item {
+.st-meta-item, .st-cat-share {
 	font-family: var(--shell-mono-font);
 	font-size: var(--shell-text-xs);
 	color: var(--shell-fg-muted);
@@ -143,21 +130,7 @@
 	opacity: 0.6;
 }
 
-/* === Activity Chart Card === */
-.st-chart-card {
-	padding: 10px 12px;
-	border-radius: var(--shell-radius-card);
-	background-color: var(--shell-card-bg);
-	border: 1px solid var(--shell-border);
-}
-
-.st-chart-header {
-	font-size: var(--shell-text-xs);
-	font-weight: 600;
-	color: var(--shell-fg-muted);
-}
-
-/* === Categories & Active Limits === */
+/* === Categories, Active Limits & App/Site Rows === */
 .st-cat-chip {
 	padding: 4px 8px;
 	border-radius: var(--shell-radius-chip);
@@ -165,12 +138,6 @@
 	border: 1px solid var(--shell-border);
 	font-size: var(--shell-text-xs);
 	color: var(--shell-fg);
-}
-
-.st-cat-share {
-	font-family: var(--shell-mono-font);
-	font-size: var(--shell-text-xs);
-	color: var(--shell-fg-muted);
 }
 
 .st-limit-row {
@@ -190,7 +157,6 @@
 	background-color: color-mix(in srgb, var(--shell-danger-bg) 55%, var(--shell-card-bg));
 }
 
-/* === App & Site Breakdown Rows === */
 .st-target-row {
 	padding: 8px 10px;
 	border-radius: var(--shell-radius-control);
@@ -234,8 +200,7 @@
 	opacity: 0.72;
 }
 
-.st-limit-select.quiet button:hover,
-.st-limit-select.quiet button:focus {
+.st-limit-select.quiet button:hover, .st-limit-select.quiet button:focus {
 	background-color: var(--shell-pill-bg);
 	border-color: var(--shell-border);
 	opacity: 1;
@@ -255,25 +220,15 @@
 	color: var(--shell-fg-muted);
 }
 
-.st-mini-bar trough {
-	min-height: 4px;
-	border-radius: var(--shell-radius-track);
-	background-color: var(--shell-trough-bg);
-}
+.st-mini-bar trough, .st-mini-bar progress { min-height: 4px; }
 
 .st-mini-bar progress {
-	min-height: 4px;
 	border-radius: var(--shell-radius-track);
 	background-color: var(--shell-primary);
 }
 
-.st-mini-bar.warn progress {
-	background-color: var(--shell-warn);
-}
-
-.st-mini-bar.over-limit progress {
-	background-color: var(--shell-danger);
-}
+.st-mini-bar.warn progress { background-color: var(--shell-warn); }
+.st-mini-bar.over-limit progress { background-color: var(--shell-danger); }
 
 .st-empty-card {
 	padding: 16px 12px;

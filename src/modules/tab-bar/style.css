@@ -1,15 +1,8 @@
 /* Column Tab Bar Module (src/modules/tab-bar/style.css)
- * Liquid Glass container chrome matching the shell's translucent frosted aesthetic
- * across Docked Bar, Floating Pill, Side Rail, and Corner Badge modes.
+ * Liquid Glass container chrome across Docked Bar, Floating Pill, Side Rail, and Corner Badge.
  */
-
-window.shell-container-chrome.tab-chrome-window {
-	background-color: transparent;
-}
-
-window.shell-container-chrome.chrome-in-overview .tab-chrome-shell {
-	opacity: 0.94;
-}
+window.shell-container-chrome.tab-chrome-window { background-color: transparent; }
+window.shell-container-chrome.chrome-in-overview .tab-chrome-shell { opacity: 0.94; }
 
 .tab-chrome-shell {
 	min-height: 0;
@@ -19,79 +12,60 @@ window.shell-container-chrome.chrome-in-overview .tab-chrome-shell {
 	background-color: color-mix(in srgb, var(--shell-bg) 56%, transparent);
 	background-image: var(--shell-glass-sheen);
 	border: 1px solid rgba(255, 255, 255, 0.11);
-	box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+	box-shadow: var(--shell-rim-highlight);
 	color: var(--shell-fg);
-	transition:
-		opacity var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
-		border-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
-		background-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1);
+	transition: opacity var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1), border-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1), background-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1);
 }
 
-.tab-chrome-shell.unfocused {
-	opacity: 0.86;
-}
+.tab-chrome-shell.unfocused { opacity: 0.86; }
+.tab-chrome-shell.unfocused:hover { opacity: 1; }
+.tab-chrome-shell.tear-off-active { border-color: var(--shell-secondary); }
 
-.tab-chrome-shell.unfocused:hover {
-	opacity: 1;
-}
-
-.tab-chrome-shell.tear-off-active {
-	border-color: var(--shell-secondary);
-}
-
-/* Flush-merged docked bar & rail: compositor clips outer corners to tile border curve */
 .tab-chrome-shell.docked {
 	border: none;
 	border-radius: 0;
 	background-color: color-mix(in srgb, var(--shell-bg) 52%, transparent);
 	background-image: var(--shell-glass-sheen);
-	box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07);
+	box-shadow: var(--shell-rim-highlight);
 }
 
 .tab-chrome-shell.docked.edge-top {
-	padding: 4px 5px 4px 5px;
+	padding: 4px 5px;
 	border-bottom: 1px solid rgba(255, 255, 255, 0.07);
 }
 
 .tab-chrome-shell.docked.edge-bottom {
-	padding: 4px 5px 4px 5px;
+	padding: 4px 5px;
 	border-top: 1px solid rgba(255, 255, 255, 0.07);
 	box-shadow: inset 0 -1px 0 rgba(255, 255, 255, 0.05);
 }
 
 .tab-chrome-shell.docked.edge-left {
-	padding: 5px 4px 5px 4px;
+	padding: 5px 4px;
 	border-right: 1px solid rgba(255, 255, 255, 0.07);
 }
 
 .tab-chrome-shell.docked.edge-right {
-	padding: 5px 4px 5px 4px;
+	padding: 5px 4px;
 	border-left: 1px solid rgba(255, 255, 255, 0.07);
 }
 
-/* Floating Pill & Corner Badge: true Liquid Glass capsules */
-.tab-chrome-shell.mode-pill {
-	padding: 3px 5px;
+.tab-chrome-shell.mode-pill, .tab-chrome-shell.mode-corner {
 	border-radius: var(--shell-radius-pill);
-	background-color: color-mix(in srgb, var(--shell-surface-solid) 64%, transparent);
 	border: 1px solid rgba(255, 255, 255, 0.14);
-	box-shadow:
-		inset 0 1px 0 rgba(255, 255, 255, 0.14),
-		var(--shell-shadow-popover, 0 6px 20px rgba(0, 0, 0, 0.28));
+	box-shadow: var(--shell-rim-highlight-strong), var(--shell-shadow-popover, 0 6px 20px rgba(0, 0, 0, 0.28));
 }
 
-.tab-chrome-shell.mode-pill .tab-pill {
-	border-radius: var(--shell-radius-pill);
+.tab-chrome-shell.mode-pill {
+	padding: 3px 5px;
+	background-color: color-mix(in srgb, var(--shell-surface-solid) 64%, transparent);
 }
+
+.tab-chrome-shell.mode-pill .tab-pill { border-radius: var(--shell-radius-pill); }
 
 .tab-chrome-shell.mode-corner {
 	padding: 4px 10px;
-	border-radius: var(--shell-radius-pill);
 	background-color: color-mix(in srgb, var(--shell-surface-solid) 68%, transparent);
-	border: 1px solid rgba(255, 255, 255, 0.14);
-	box-shadow:
-		inset 0 1px 0 rgba(255, 255, 255, 0.14),
-		var(--shell-shadow-popover, 0 6px 20px rgba(0, 0, 0, 0.28));
 }
 
 .tab-corner-count {
@@ -120,21 +94,24 @@ scrolledwindow.tab-strip-scroll undershoot.bottom {
 .tab-strip-pinned,
 .tab-strip-regular,
 .tab-slot,
-.tab-pill-overlay {
+.tab-pill-overlay,
+.tab-main-inner,
+.tab-pinned-icon-box {
 	min-height: 0;
 	min-width: 0;
 }
 
-.tab-divider {
+.tab-divider, .tab-pinned-sep {
 	min-width: 1px;
 	min-height: 12px;
+}
+
+.tab-divider {
 	margin: 0 1px;
 	background-color: rgba(255, 255, 255, 0.11);
 }
 
 .tab-pinned-sep {
-	min-width: 1px;
-	min-height: 12px;
 	margin: 0 4px;
 	background-color: rgba(255, 255, 255, 0.16);
 }
@@ -145,21 +122,17 @@ scrolledwindow.tab-strip-scroll undershoot.bottom {
 	margin: 3px 4px;
 }
 
-/* ==================== TAB ITEMS ==================== */
-
+/* === Tab Items & Indicators === */
 .tab-pill {
 	min-height: 0;
 	min-width: 0;
 	padding: 0 4px;
-	border-radius: 7px;
+	border-radius: calc(var(--shell-radius-xs) * 0.875);
 	background-color: transparent;
 	background-image: none;
 	border: 1px solid transparent;
 	box-shadow: none;
-	transition:
-		background-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
-		border-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
-		box-shadow var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1);
+	transition: background-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1), border-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1), box-shadow var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1);
 }
 
 .tab-pill.pinned-compact {
@@ -167,20 +140,18 @@ scrolledwindow.tab-strip-scroll undershoot.bottom {
 	padding: 0 2px;
 }
 
-.tab-pill:hover {
-	background-color: rgba(255, 255, 255, 0.065);
-}
+.tab-pill:hover { background-color: rgba(255, 255, 255, 0.065); }
 
 .tab-pill.active {
 	background-color: rgba(255, 255, 255, 0.11);
 	border-color: rgba(255, 255, 255, 0.12);
-	box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+	box-shadow: var(--shell-rim-highlight-strong);
 }
 
 .tab-pill.active.focused {
 	background-color: rgba(255, 255, 255, 0.145);
 	border-color: rgba(255, 255, 255, 0.16);
-	box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
+	box-shadow: var(--shell-rim-highlight-strong);
 }
 
 .tab-active-accent {
@@ -189,9 +160,7 @@ scrolledwindow.tab-strip-scroll undershoot.bottom {
 	opacity: 0.9;
 }
 
-.tab-chrome-shell.dragging-active .tab-pill:not(.dragging) {
-	opacity: 0.55;
-}
+.tab-chrome-shell.dragging-active .tab-pill:not(.dragging) { opacity: 0.55; }
 
 .tab-pill.dragging {
 	opacity: 1;
@@ -207,25 +176,21 @@ scrolledwindow.tab-strip-scroll undershoot.bottom {
 	transform: translateY(2px) scale(0.97);
 }
 
-.tab-tearoff-icon {
-	color: var(--shell-secondary);
-}
+.tab-tearoff-icon, .tab-loading-icon { color: var(--shell-secondary); }
 
 .tab-pill.urgent {
 	background-color: var(--shell-warn-bg);
 	border-color: color-mix(in srgb, var(--shell-warn) 65%, transparent);
 }
 
-.tab-pill.bell {
-	border-color: color-mix(in srgb, var(--shell-warn) 55%, transparent);
-}
+.tab-pill.bell { border-color: color-mix(in srgb, var(--shell-warn) 55%, transparent); }
 
 .tab-main-btn.dnd-spring-hover,
 .tab-corner-item-btn.dnd-spring-hover,
 .tab-chrome-shell.mode-corner.dnd-spring-hover {
 	background-color: color-mix(in srgb, var(--shell-primary) 26%, rgba(255, 255, 255, 0.1));
 	box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--shell-primary) 72%, rgba(255, 255, 255, 0.3));
-	transition: background-color 120ms ease, box-shadow 120ms ease;
+	transition: background-color calc(120ms * var(--shell-anim-scale)) ease, box-shadow calc(120ms * var(--shell-anim-scale)) ease;
 }
 
 .tab-main-btn {
@@ -240,22 +205,19 @@ scrolledwindow.tab-strip-scroll undershoot.bottom {
 	color: inherit;
 }
 
-.tab-pill.pinned-compact .tab-main-btn {
-	padding: 0 4px;
-}
+.tab-pill.pinned-compact .tab-main-btn { padding: 0 4px; }
 
-.tab-main-btn:focus-visible {
+.tab-main-btn:focus-visible,
+button.tab-audio-btn:focus-visible,
+button.tab-close-btn:focus-visible,
+button.tab-action-btn:focus-visible,
+button.tab-preview-btn:focus-visible {
 	box-shadow: inset 0 0 0 1.5px var(--shell-focus-ring);
 }
 
-.tab-main-inner,
-.tab-pinned-icon-box {
-	min-height: 0;
-	min-width: 0;
-}
+button.tab-close-btn:focus-visible { opacity: 1; }
 
-.tab-icon,
-.tab-icon-glyph {
+.tab-icon, .tab-icon-glyph {
 	opacity: 0.78;
 	transition: opacity var(--shell-dur-fast) ease;
 }
@@ -267,10 +229,6 @@ scrolledwindow.tab-strip-scroll undershoot.bottom {
 	opacity: 1;
 }
 
-.tab-loading-icon {
-	color: var(--shell-secondary);
-}
-
 .tab-theme-bar {
 	min-width: 0;
 	min-height: 2px;
@@ -280,9 +238,7 @@ scrolledwindow.tab-strip-scroll undershoot.bottom {
 	opacity: 0.92;
 }
 
-.tab-theme-bar.compact {
-	margin: 0 6px;
-}
+.tab-theme-bar.compact { margin: 0 6px; }
 
 .tab-theme-bar.vertical {
 	min-width: 2px;
@@ -297,39 +253,36 @@ scrolledwindow.tab-strip-scroll undershoot.bottom {
 	transition: color var(--shell-dur-fast) ease;
 }
 
-.tab-pill:hover .tab-title {
-	color: rgba(255, 255, 255, 0.92);
-}
+.tab-pill:hover .tab-title { color: rgba(255, 255, 255, 0.92); }
 
 .tab-pill.active .tab-title {
 	color: var(--shell-fg);
 	font-weight: 600;
 }
 
+.tab-pin-dot, .tab-pin-audio-dot, .tab-bell-dot, .tab-badge-dot {
+	border-radius: var(--shell-radius-track);
+	background-color: var(--shell-secondary);
+}
+
 .tab-pin-dot {
 	min-width: 4px;
 	min-height: 4px;
-	border-radius: var(--shell-radius-track);
-	background-color: var(--shell-secondary);
 }
 
 .tab-pin-audio-dot {
 	min-width: 5px;
 	min-height: 5px;
-	border-radius: var(--shell-radius-track);
-	background-color: var(--shell-secondary);
 }
 
-.tab-pin-audio-dot.muted {
-	background-color: var(--shell-danger);
-}
+.tab-pin-audio-dot.muted { background-color: var(--shell-danger); }
 
-.tab-bell-dot {
+.tab-bell-dot, .tab-badge-dot {
 	min-width: 6px;
 	min-height: 6px;
-	border-radius: var(--shell-radius-track);
-	background-color: var(--shell-warn);
 }
+
+.tab-bell-dot { background-color: var(--shell-warn); }
 
 .tab-wakelock-icon {
 	color: var(--shell-warn);
@@ -347,19 +300,10 @@ scrolledwindow.tab-strip-scroll undershoot.bottom {
 	font-weight: 700;
 }
 
-.tab-badge-dot {
-	min-width: 6px;
-	min-height: 6px;
-	border-radius: var(--shell-radius-track);
-	background-color: var(--shell-secondary);
-}
-
 .tab-drag-grip {
 	color: rgba(255, 255, 255, 0.28);
-	border-radius: 6px;
-	transition:
-		color var(--shell-dur-fast) ease,
-		background-color var(--shell-dur-fast) ease;
+	border-radius: calc(var(--shell-radius-xs) * 0.75);
+	transition: color var(--shell-dur-fast) ease, background-color var(--shell-dur-fast) ease;
 }
 
 .tab-drag-grip:hover {
@@ -367,22 +311,39 @@ scrolledwindow.tab-strip-scroll undershoot.bottom {
 	background-color: rgba(255, 255, 255, 0.08);
 }
 
-button.tab-audio-btn {
-	min-width: 20px;
-	min-height: 20px;
+/* === Tab Inline Buttons === */
+button.tab-audio-btn, button.tab-close-btn, button.tab-action-btn {
 	padding: 0;
 	border: none;
 	border-radius: var(--shell-radius-pill);
 	background-color: transparent;
 	background-image: none;
 	box-shadow: none;
-	color: var(--shell-secondary);
-	transition:
-		background-color var(--shell-dur-fast) ease,
-		color var(--shell-dur-fast) ease;
+	transition: opacity var(--shell-dur-fast) ease, background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease, color var(--shell-dur-fast) ease;
 }
 
-button.tab-audio-btn:hover {
+button.tab-audio-btn {
+	min-width: 20px;
+	min-height: 20px;
+	color: var(--shell-secondary);
+}
+
+button.tab-close-btn {
+	min-height: 18px;
+	min-width: 18px;
+	margin-right: 2px;
+	color: rgba(255, 255, 255, 0.56);
+	opacity: 0;
+}
+
+button.tab-action-btn {
+	min-height: 22px;
+	min-width: 22px;
+	border: 1px solid transparent;
+	color: rgba(255, 255, 255, 0.72);
+}
+
+button.tab-audio-btn:hover, button.tab-action-btn:hover {
 	background-color: rgba(255, 255, 255, 0.12);
 	color: var(--shell-fg);
 }
@@ -390,28 +351,6 @@ button.tab-audio-btn:hover {
 button.tab-audio-btn.muted {
 	background-color: var(--shell-danger-bg);
 	color: var(--shell-danger);
-}
-
-button.tab-audio-btn:focus-visible {
-	box-shadow: inset 0 0 0 1.5px var(--shell-focus-ring);
-}
-
-button.tab-close-btn {
-	min-height: 18px;
-	min-width: 18px;
-	padding: 0;
-	margin-right: 2px;
-	border: none;
-	border-radius: var(--shell-radius-pill);
-	background-color: transparent;
-	background-image: none;
-	box-shadow: none;
-	color: rgba(255, 255, 255, 0.56);
-	opacity: 0;
-	transition:
-		opacity var(--shell-dur-fast) ease,
-		background-color var(--shell-dur-fast) ease,
-		color var(--shell-dur-fast) ease;
 }
 
 .tab-pill.active button.tab-close-btn,
@@ -427,95 +366,53 @@ button.tab-close-btn:hover {
 	color: var(--shell-danger);
 }
 
-button.tab-close-btn:focus-visible {
-	opacity: 1;
-	box-shadow: inset 0 0 0 1.5px var(--shell-focus-ring);
-}
-
-button.tab-action-btn {
-	min-height: 22px;
-	min-width: 22px;
-	padding: 0;
-	border: 1px solid transparent;
-	border-radius: var(--shell-radius-pill);
-	background-color: transparent;
-	background-image: none;
-	box-shadow: none;
-	color: rgba(255, 255, 255, 0.72);
-	transition:
-		background-color var(--shell-dur-fast) ease,
-		border-color var(--shell-dur-fast) ease,
-		color var(--shell-dur-fast) ease;
-}
-
-button.tab-action-btn:hover {
-	background-color: rgba(255, 255, 255, 0.12);
-	color: var(--shell-fg);
-}
-
 button.tab-action-btn.locked {
 	background-color: var(--shell-info-bg);
 	color: var(--shell-secondary);
 }
 
-button.tab-action-btn:focus-visible {
-	box-shadow: inset 0 0 0 1.5px var(--shell-focus-ring);
+/* === Corner Switcher & Live Preview Popovers === */
+popover.shell-popover.tab-corner-popover > contents,
+popover.shell-popover.tab-corner-popover.background > contents,
+popover.shell-popover.tab-preview-popover > contents,
+popover.shell-popover.tab-preview-popover.background > contents {
+	padding: 6px;
+	border-radius: var(--shell-radius-card);
+	background-image: var(--shell-glass-sheen);
+	border: 1px solid rgba(255, 255, 255, 0.14);
+	box-shadow: var(--shell-rim-highlight-strong), var(--shell-shadow-popover, 0 10px 28px rgba(0, 0, 0, 0.4));
+	color: var(--shell-fg);
 }
-
-/* ==================== CORNER SWITCHER POPOVER ==================== */
 
 popover.shell-popover.tab-corner-popover > contents,
 popover.shell-popover.tab-corner-popover.background > contents {
 	margin: 4px;
-	padding: 6px;
-	border-radius: var(--shell-radius-card);
 	background-color: color-mix(in srgb, var(--shell-surface-solid) 86%, transparent);
-	background-image: var(--shell-glass-sheen);
-	border: 1px solid rgba(255, 255, 255, 0.14);
-	box-shadow:
-		inset 0 1px 0 rgba(255, 255, 255, 0.12),
-		var(--shell-shadow-popover, 0 10px 28px rgba(0, 0, 0, 0.4));
-	color: var(--shell-fg);
+}
+
+popover.shell-popover.tab-preview-popover > contents,
+popover.shell-popover.tab-preview-popover.background > contents {
+	margin: 4px 8px 6px 8px;
+	background-color: color-mix(in srgb, var(--shell-surface-solid) 88%, transparent);
 }
 
 .tab-corner-item {
 	padding: 2px 4px;
-	border-radius: 7px;
+	border-radius: calc(var(--shell-radius-xs) * 0.875);
 	transition: background-color var(--shell-dur-fast) ease;
 }
 
-.tab-corner-item:hover {
-	background-color: rgba(255, 255, 255, 0.08);
-}
-
-.tab-corner-item.active {
-	background-color: rgba(255, 255, 255, 0.14);
-}
+.tab-corner-item:hover { background-color: rgba(255, 255, 255, 0.08); }
+.tab-corner-item.active { background-color: rgba(255, 255, 255, 0.14); }
 
 button.tab-corner-item-btn {
 	min-height: 28px;
 	padding: 2px 6px;
 	border: none;
-	border-radius: 7px;
+	border-radius: calc(var(--shell-radius-xs) * 0.875);
 	background-color: transparent;
 	background-image: none;
 	box-shadow: none;
-	color: var(--shell-fg);
-}
-
-/* ==================== LIVE TAB HOVER PREVIEW POPOVER ==================== */
-
-popover.shell-popover.tab-preview-popover > contents,
-popover.shell-popover.tab-preview-popover.background > contents {
-	margin: 4px 8px 6px 8px;
-	padding: 6px;
-	border-radius: var(--shell-radius-card);
-	background-color: color-mix(in srgb, var(--shell-surface-solid) 88%, transparent);
-	background-image: var(--shell-glass-sheen);
-	border: 1px solid rgba(255, 255, 255, 0.14);
-	box-shadow:
-		inset 0 1px 0 rgba(255, 255, 255, 0.12),
-		var(--shell-shadow-popover, 0 10px 28px rgba(0, 0, 0, 0.4));
 	color: var(--shell-fg);
 }
 
@@ -529,19 +426,12 @@ button.tab-preview-btn {
 	color: inherit;
 }
 
-button.tab-preview-btn:focus-visible {
-	box-shadow: inset 0 0 0 1.5px var(--shell-focus-ring);
-}
-
-.tab-preview-frame,
-.tab-preview-thumb {
+.tab-preview-frame, .tab-preview-thumb {
 	border-radius: var(--shell-radius-inner);
 	background-color: var(--shell-surface-solid);
 }
 
-.tab-preview-badges {
-	margin: 6px;
-}
+.tab-preview-badges { margin: 6px; }
 
 .tab-preview-chip {
 	padding: 3px 5px;
@@ -572,17 +462,4 @@ button.tab-preview-btn:focus-visible {
 .tab-preview-sub {
 	font-size: var(--shell-text-xs);
 	color: var(--shell-fg-muted);
-}
-
-/* Respect Reduced Motion strictly */
-.reduce-motion .tab-chrome-shell,
-.reduce-motion .tab-pill,
-.reduce-motion .tab-icon,
-.reduce-motion .tab-icon-glyph,
-.reduce-motion .tab-title,
-.reduce-motion .tab-drag-grip,
-.reduce-motion button.tab-audio-btn,
-.reduce-motion button.tab-close-btn,
-.reduce-motion button.tab-action-btn {
-	transition: none;
 }

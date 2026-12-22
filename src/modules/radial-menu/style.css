@@ -4,23 +4,27 @@
 
 window.radial-window,
 .radial-stage,
-.radial-canvas {
-	background-color: transparent;
-	background-image: none;
-	border: none;
-	box-shadow: none;
-	outline: none;
-}
-
+.radial-canvas,
 .radial-item {
 	background-color: transparent;
 	background-image: none;
 	border: none;
 	box-shadow: none;
+}
+
+window.radial-window,
+.radial-stage,
+.radial-canvas {
+	outline-width: 0px;
+	outline-color: transparent;
+}
+
+.radial-item {
 	color: var(--shell-fg);
 	opacity: 0.88;
 	transform: scale(1);
-	transition: opacity var(--shell-dur-fast, 120ms) var(--shell-ease-standard, ease),
+	transition:
+		opacity var(--shell-dur-fast, 120ms) var(--shell-ease-standard, ease),
 		transform var(--shell-dur-fast, 120ms) var(--shell-ease-standard, ease);
 }
 
@@ -30,9 +34,7 @@ window.radial-window,
 	transform: scale(1.07);
 }
 
-.radial-item-icon {
-	color: inherit;
-}
+.radial-item-icon { color: inherit; }
 
 .radial-item-label {
 	font-size: 11px;
@@ -42,20 +44,19 @@ window.radial-window,
 	text-shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
 }
 
-.radial-item.active .radial-item-label {
-	font-weight: 600;
-}
+.radial-item.active .radial-item-label { font-weight: 600; }
 
 /* === Radial Wheel Settings Pane (`RadialActionsPane.svelte`) === */
 
-.radial-pane-root {
-	padding: 4px 0;
-}
+.radial-pane-root { padding: 4px 0; }
 
-.radial-pane-hint {
+.radial-pane-hint,
+.radial-field-label {
 	font-size: 12px;
 	color: var(--shell-fg-muted);
 }
+
+.radial-field-label { font-weight: 500; }
 
 .radial-slice-card {
 	padding: 8px 10px;
@@ -64,9 +65,7 @@ window.radial-window,
 	border: 1px solid var(--shell-border);
 }
 
-.radial-slice-card.editing {
-	border-color: var(--shell-accent);
-}
+.radial-slice-card.editing { border-color: var(--shell-accent); }
 
 .radial-slice-preview {
 	border-radius: var(--shell-radius-xs, 8px);
@@ -93,15 +92,7 @@ window.radial-window,
 	border: 1px solid var(--shell-border);
 }
 
-.radial-field-label {
-	font-size: 12px;
-	font-weight: 500;
-	color: var(--shell-fg-muted);
-}
-
-.radial-icon-grid {
-	padding-top: 4px;
-}
+.radial-icon-grid { padding-top: 4px; }
 
 button.radial-pane-btn {
 	min-height: 32px;
@@ -115,13 +106,8 @@ button.radial-pane-btn {
 	transition: background-color var(--shell-dur-fast, 120ms) var(--shell-ease-standard, ease);
 }
 
-button.radial-pane-btn:hover {
-	background-color: var(--shell-pill-hover-bg);
-}
-
-button.radial-pane-btn:active {
-	background-color: var(--shell-pill-active-bg);
-}
+button.radial-pane-btn:hover { background-color: var(--shell-pill-hover-bg); }
+button.radial-pane-btn:active { background-color: var(--shell-pill-active-bg); }
 
 button.radial-pane-btn.primary {
 	background-color: var(--shell-accent);
@@ -129,54 +115,41 @@ button.radial-pane-btn.primary {
 	color: var(--shell-on-accent, #0b0e14);
 }
 
-button.radial-pane-btn.primary:hover {
-	opacity: 0.92;
+button.radial-pane-btn.primary:hover { opacity: 0.92; }
+
+button.radial-row-icon-btn,
+button.radial-icon-pick-btn {
+	padding: 0;
+	border-radius: var(--shell-radius-xs, 8px);
+	background-color: transparent;
+	border: 1px solid transparent;
+	color: var(--shell-fg-muted);
 }
 
 button.radial-row-icon-btn {
 	min-width: 28px;
 	min-height: 28px;
-	padding: 0;
-	border-radius: var(--shell-radius-xs, 8px);
-	background-color: transparent;
-	border: 1px solid transparent;
-	color: var(--shell-fg-muted);
-	transition: background-color var(--shell-dur-fast, 120ms) var(--shell-ease-standard, ease),
+	transition:
+		background-color var(--shell-dur-fast, 120ms) var(--shell-ease-standard, ease),
 		color var(--shell-dur-fast, 120ms) var(--shell-ease-standard, ease);
-}
-
-button.radial-row-icon-btn:hover {
-	background-color: var(--shell-pill-hover-bg);
-	color: var(--shell-fg);
-}
-
-button.radial-row-icon-btn.active {
-	background-color: var(--shell-pill-active-bg);
-	border-color: var(--shell-accent);
-	color: var(--shell-fg);
-}
-
-button.radial-row-icon-btn.danger:hover {
-	color: var(--shell-danger, #ff6b6b);
 }
 
 button.radial-icon-pick-btn {
 	min-width: 30px;
 	min-height: 30px;
-	padding: 0;
-	border-radius: var(--shell-radius-xs, 8px);
-	background-color: transparent;
-	border: 1px solid transparent;
-	color: var(--shell-fg-muted);
 }
 
+button.radial-row-icon-btn:hover,
 button.radial-icon-pick-btn:hover {
 	background-color: var(--shell-pill-hover-bg);
 	color: var(--shell-fg);
 }
 
+button.radial-row-icon-btn.active,
 button.radial-icon-pick-btn.selected {
 	background-color: var(--shell-pill-active-bg);
 	border-color: var(--shell-accent);
 	color: var(--shell-fg);
 }
+
+button.radial-row-icon-btn.danger:hover { color: var(--shell-danger, #ff6b6b); }

@@ -1,33 +1,25 @@
 /* ============================================================================
    MEDIA APPLET STYLES (src/modules/media/style.css)
-   Matches docs/themes.png bar pill (single outer pill + circular accent play
-   button) and edge-to-edge album-art media popover.
-   100% GTK 4.22.5 valid, ZERO `outline: none`.
+   100% GTK 4.22 valid, ZERO `outline: none`.
    ============================================================================ */
 
-/* === Top Bar Media Pill (outer box.shell-pill paints the single pill frame) === */
-box.shell-pill.media-applet-pill,
-box.media-pill {
+/* === Top Bar Media Pill === */
+box.shell-pill.media-applet-pill, box.media-pill {
 	min-height: 28px;
 	padding: 0 4px 0 7px;
-	transition:
-		background-color var(--shell-dur-fast) var(--shell-ease-standard),
-		border-color var(--shell-dur-fast) var(--shell-ease-standard);
+	transition: background-color var(--shell-dur-fast) var(--shell-ease-standard), border-color var(--shell-dur-fast) var(--shell-ease-standard);
 }
 
-box.shell-pill.media-applet-pill:hover,
-box.media-pill:hover {
+box.shell-pill.media-applet-pill:hover, box.media-pill:hover {
 	background-color: var(--shell-pill-hover-bg);
 	border-color: var(--shell-pill-hover-border);
 }
 
-box.shell-pill.media-applet-pill.open,
-box.media-pill.open {
+box.shell-pill.media-applet-pill.open, box.media-pill.open {
 	background-color: var(--shell-pill-active-bg);
 	border-color: color-mix(in srgb, var(--shell-primary) 55%, transparent);
 }
 
-/* Transparent borderless inner button so ONLY outer box.shell-pill paints the pill */
 button.media-pill-main-btn {
 	min-width: 0;
 	min-height: 0;
@@ -42,36 +34,23 @@ button.media-pill-main-btn {
 	transition: background-color var(--shell-dur-fast) ease;
 }
 
-button.media-pill-main-btn:hover {
-	background-color: transparent;
-}
+button.media-pill-main-btn:hover { background-color: transparent; }
+.media-info-strip { padding: 0 2px; }
 
-.media-info-strip {
-	padding: 0 2px;
-}
-
-.media-pill-summary,
-.media-summary {
+.media-pill-summary, .media-summary {
 	font-weight: 500;
 	color: var(--shell-fg);
 }
 
-.media-pill-art-wrap {
-	transition: opacity var(--shell-dur-fast) var(--shell-ease-standard);
-}
-
-.media-pill.paused .media-pill-art-wrap {
-	opacity: 0.82;
-}
+.media-pill-art-wrap { transition: opacity var(--shell-dur-fast) var(--shell-ease-standard); }
+.media-pill.paused .media-pill-art-wrap { opacity: 0.82; }
 
 .media-pill-art-fallback {
 	border-radius: var(--shell-radius-xs, 8px);
 	background-color: var(--shell-tint-2);
 }
 
-.media-pill-stack {
-	min-width: 0;
-}
+.media-pill-stack { min-width: 0; }
 
 .media-pill-title {
 	font-size: 12.5px;
@@ -98,10 +77,7 @@ button.media-bar-action-btn {
 	border: none;
 	box-shadow: none;
 	color: var(--shell-fg);
-	transition:
-		background-color var(--shell-dur-fast) var(--shell-ease-standard),
-		color var(--shell-dur-fast) ease,
-		transform var(--shell-dur-micro) var(--shell-ease-standard);
+	transition: background-color var(--shell-dur-fast) var(--shell-ease-standard), color var(--shell-dur-fast) ease, transform var(--shell-dur-micro) var(--shell-ease-standard);
 }
 
 button.media-bar-action-btn.compact {
@@ -110,40 +86,28 @@ button.media-bar-action-btn.compact {
 	border-radius: var(--shell-radius-chip);
 }
 
-button.media-bar-action-btn:hover {
-	background-color: var(--shell-tint-2);
-}
-
-button.media-bar-action-btn:active {
-	opacity: 0.86;
-}
+button.media-bar-action-btn:hover { background-color: var(--shell-tint-2); }
 
 button.media-bar-action-btn.playing {
 	background-color: var(--shell-primary);
 	color: var(--shell-on-primary);
 }
 
-button.media-bar-action-btn.playing:hover {
+button.media-bar-action-btn.playing:hover, button.mp-play-btn:hover {
 	background-color: var(--shell-secondary);
 	color: var(--shell-on-secondary);
 }
 
-.media-empty-state {
-	padding: 22px 16px;
-}
+.media-empty-state { padding: 22px 16px; }
 
-/* === Edge-to-Edge Album-Art Media Popover (Zero Double Frame) === */
-popover.media-applet-popover > contents,
-popover.media-popover > contents {
-	padding: 0;
-}
+/* === Album-Art Media Popover === */
+popover.media-applet-popover > contents, popover.media-popover > contents { padding: 0; }
 
 .mp-card {
 	border-radius: var(--shell-radius-popover);
 	border: none;
 }
 
-/* Theme-neutral surface & foreground tokens */
 .mp-tint-layer {
 	border-radius: var(--shell-radius-popover);
 	color: var(--shell-fg);
@@ -151,9 +115,7 @@ popover.media-popover > contents {
 	background-image: none;
 }
 
-.mp-header {
-	padding: 14px 14px 8px 14px;
-}
+.mp-header { padding: 14px 14px 8px 14px; }
 
 .mp-art-thumb {
 	border-radius: var(--shell-radius-control);
@@ -161,7 +123,7 @@ popover.media-popover > contents {
 	background-color: var(--shell-well-bg);
 }
 
-button.mp-hdr-icon-btn {
+button.mp-hdr-icon-btn, button.mp-ghost-btn {
 	min-width: 28px;
 	min-height: 28px;
 	padding: 0;
@@ -171,24 +133,33 @@ button.mp-hdr-icon-btn {
 	border: none;
 	box-shadow: none;
 	color: var(--shell-fg-muted);
-	transition:
-		background-color var(--shell-dur-fast) var(--shell-ease-standard),
-		color var(--shell-dur-fast) ease,
-		transform var(--shell-dur-micro) var(--shell-ease-standard);
+	transition: background-color var(--shell-dur-fast) var(--shell-ease-standard), color var(--shell-dur-fast) ease, transform var(--shell-dur-micro) var(--shell-ease-standard);
 }
 
-button.mp-hdr-icon-btn:hover {
+button.mp-ghost-btn.mp-rate-btn {
+	min-width: 34px;
+	padding: 0 7px;
+}
+
+button.mp-hdr-icon-btn:hover, button.mp-ghost-btn:hover, button.mp-mini-icon-btn:hover {
 	background-color: var(--shell-tint-2);
 	color: var(--shell-fg);
 }
 
-button.mp-hdr-icon-btn:active {
-	opacity: 0.86;
-}
+button.mp-ghost-btn:disabled { opacity: 0.4; }
 
-button.mp-hdr-icon-btn.on {
+button.mp-hdr-icon-btn.on, button.mp-ghost-btn.on {
 	color: var(--shell-primary);
 	background-color: color-mix(in srgb, var(--shell-primary) 20%, var(--shell-tint-2));
+}
+
+button.media-bar-action-btn:active,
+button.mp-hdr-icon-btn:active,
+button.mp-ghost-btn:active,
+button.mp-play-btn:active,
+button.media-tile-2d-btn:active,
+button.media-tile-2d-play:active {
+	opacity: 0.86;
 }
 
 .mp-title {
@@ -208,7 +179,7 @@ button.mp-hdr-icon-btn.on {
 }
 
 .mp-lyrics-stage {
-	margin: 4px 0 4px 0;
+	margin: 4px 0;
 	background-color: transparent;
 }
 
@@ -217,48 +188,7 @@ button.mp-hdr-icon-btn.on {
 	border: none;
 }
 
-.mp-deck {
-	padding: 6px 14px 14px 14px;
-}
-
-button.mp-ghost-btn {
-	min-width: 28px;
-	min-height: 28px;
-	padding: 0;
-	border-radius: var(--shell-radius-icon);
-	background-color: transparent;
-	background-image: none;
-	border: none;
-	box-shadow: none;
-	color: var(--shell-fg-muted);
-	transition:
-		background-color var(--shell-dur-fast) var(--shell-ease-standard),
-		color var(--shell-dur-fast) ease,
-		transform var(--shell-dur-micro) var(--shell-ease-standard);
-}
-
-button.mp-ghost-btn.mp-rate-btn {
-	min-width: 34px;
-	padding: 0 7px;
-}
-
-button.mp-ghost-btn:hover {
-	background-color: var(--shell-tint-2);
-	color: var(--shell-fg);
-}
-
-button.mp-ghost-btn:active {
-	opacity: 0.86;
-}
-
-button.mp-ghost-btn:disabled {
-	opacity: 0.4;
-}
-
-button.mp-ghost-btn.on {
-	color: var(--shell-primary);
-	background-color: color-mix(in srgb, var(--shell-primary) 20%, var(--shell-tint-2));
-}
+.mp-deck { padding: 6px 14px 14px 14px; }
 
 button.mp-play-btn {
 	min-width: 38px;
@@ -270,24 +200,10 @@ button.mp-play-btn {
 	border: none;
 	box-shadow: none;
 	color: var(--shell-on-primary);
-	transition:
-		border-radius var(--shell-dur-med) var(--shell-ease-enter),
-		background-color var(--shell-dur-fast) ease,
-		transform var(--shell-dur-micro) var(--shell-ease-standard);
+	transition: border-radius var(--shell-dur-med) var(--shell-ease-enter), background-color var(--shell-dur-fast) ease, transform var(--shell-dur-micro) var(--shell-ease-standard);
 }
 
-button.mp-play-btn.playing {
-	border-radius: var(--shell-radius-icon);
-}
-
-button.mp-play-btn:hover {
-	background-color: var(--shell-secondary);
-	color: var(--shell-on-secondary);
-}
-
-button.mp-play-btn:active {
-	opacity: 0.86;
-}
+button.mp-play-btn.playing { border-radius: var(--shell-radius-icon); }
 
 button.mp-mini-icon-btn {
 	min-width: 26px;
@@ -299,14 +215,7 @@ button.mp-mini-icon-btn {
 	border: 1px solid var(--shell-border);
 	box-shadow: none;
 	color: var(--shell-fg);
-	transition:
-		background-color var(--shell-dur-fast) ease,
-		color var(--shell-dur-fast) ease;
-}
-
-button.mp-mini-icon-btn:hover {
-	background-color: var(--shell-tint-2);
-	color: var(--shell-fg);
+	transition: background-color var(--shell-dur-fast) ease, color var(--shell-dur-fast) ease;
 }
 
 button.mp-mini-icon-btn.on {
@@ -320,115 +229,26 @@ button.mp-mini-icon-btn.on {
 	color: var(--shell-fg);
 }
 
-/* === Accessibility: Reduced Transparency, High Contrast & Tablet Ergonomics === */
-window.reduce-transparency .mp-art-thumb,
-.reduce-transparency .mp-art-thumb {
-	border-color: var(--shell-border);
-	box-shadow: none;
-}
-
-window.reduce-transparency .mp-title,
-.reduce-transparency .mp-title,
-window.reduce-transparency .mp-sheet,
-.reduce-transparency .mp-sheet,
-window.reduce-transparency .mp-sheet .shell-pop-title,
-.reduce-transparency .mp-sheet .shell-pop-title,
-window.reduce-transparency .mp-sheet button.shell-micro-btn,
-.reduce-transparency .mp-sheet button.shell-micro-btn {
-	color: var(--shell-fg);
-	text-shadow: none;
-}
-
-window.reduce-transparency .mp-artist,
-.reduce-transparency .mp-artist,
-window.reduce-transparency .mp-time,
-.reduce-transparency .mp-time,
-window.reduce-transparency .mp-sheet .shell-pop-sub,
-.reduce-transparency .mp-sheet .shell-pop-sub,
-window.reduce-transparency .mp-sheet .shell-muted,
-.reduce-transparency .mp-sheet .shell-muted {
-	color: var(--shell-fg-muted);
-	text-shadow: none;
-}
-
-window.reduce-transparency .mp-sheet .shell-card,
-.reduce-transparency .mp-sheet .shell-card {
-	background-color: var(--shell-card-bg);
-	border-color: var(--shell-border);
-}
-
-window.reduce-transparency .mp-sheet button.shell-list-btn,
-.reduce-transparency .mp-sheet button.shell-list-btn,
-window.reduce-transparency .mp-sheet button.shell-action-row,
-.reduce-transparency .mp-sheet button.shell-action-row {
+/* === Accessibility Overrides === */
+.reduce-transparency .mp-sheet button.shell-list-btn {
 	background-color: var(--shell-card-bg);
 	border-color: var(--shell-border);
 	color: var(--shell-fg);
 }
 
-window.reduce-transparency .mp-sheet button.shell-list-btn:hover,
-.reduce-transparency .mp-sheet button.shell-list-btn:hover,
-window.reduce-transparency .mp-sheet button.shell-action-row:hover,
-.reduce-transparency .mp-sheet button.shell-action-row:hover {
+.reduce-transparency .mp-sheet button.shell-list-btn:hover {
 	background-color: var(--shell-card-hover);
 	border-color: var(--shell-border-strong);
 }
 
-window.reduce-transparency .mp-sheet button.shell-list-btn.selected,
-.reduce-transparency .mp-sheet button.shell-list-btn.selected,
-window.reduce-transparency .mp-sheet button.shell-action-row.selected,
-.reduce-transparency .mp-sheet button.shell-action-row.selected {
+.reduce-transparency .mp-sheet button.shell-list-btn.selected {
 	background-color: color-mix(in srgb, var(--shell-primary) 22%, var(--shell-card-bg));
 	border-color: var(--shell-primary);
 	color: var(--shell-fg);
 }
 
-window.reduce-transparency button.mp-ghost-btn,
-.reduce-transparency button.mp-ghost-btn,
-window.reduce-transparency button.mp-mini-icon-btn,
-.reduce-transparency button.mp-mini-icon-btn {
-	color: var(--shell-fg);
-}
+.reduce-transparency button.mp-ghost-btn { color: var(--shell-fg); }
 
-window.reduce-transparency button.mp-mini-icon-btn,
-.reduce-transparency button.mp-mini-icon-btn {
-	background-color: var(--shell-well-bg);
-	border-color: var(--shell-border);
-}
-
-window.reduce-transparency button.mp-ghost-btn:hover,
-.reduce-transparency button.mp-ghost-btn:hover,
-window.reduce-transparency button.mp-hdr-icon-btn:hover,
-.reduce-transparency button.mp-hdr-icon-btn:hover,
-window.reduce-transparency button.mp-mini-icon-btn:hover,
-.reduce-transparency button.mp-mini-icon-btn:hover {
-	background-color: var(--shell-tint-2);
-	color: var(--shell-fg);
-}
-
-window.reduce-transparency button.mp-ghost-btn.on,
-.reduce-transparency button.mp-ghost-btn.on,
-window.reduce-transparency button.mp-hdr-icon-btn.on,
-.reduce-transparency button.mp-hdr-icon-btn.on,
-window.reduce-transparency button.mp-mini-icon-btn.on,
-.reduce-transparency button.mp-mini-icon-btn.on {
-	color: var(--shell-primary);
-	background-color: color-mix(in srgb, var(--shell-primary) 18%, var(--shell-tint-2));
-}
-
-window.reduce-transparency button.mp-play-btn,
-.reduce-transparency button.mp-play-btn {
-	background-color: var(--shell-primary);
-	color: var(--shell-on-primary);
-}
-
-window.reduce-transparency button.mp-play-btn:hover,
-.reduce-transparency button.mp-play-btn:hover {
-	background-color: var(--shell-secondary);
-	color: var(--shell-on-secondary);
-}
-
-window.high-contrast .mp-tint-layer,
 .high-contrast .mp-tint-layer {
 	background-color: #000000;
 	background-image: none;
@@ -436,52 +256,36 @@ window.high-contrast .mp-tint-layer,
 	color: #ffffff;
 }
 
-window.high-contrast button.mp-play-btn,
 .high-contrast button.mp-play-btn {
 	background-color: #ffe600;
 	color: #000000;
 	border: 2px solid #ffffff;
 }
 
-window.high-contrast button.mp-ghost-btn.on,
-.high-contrast button.mp-ghost-btn.on,
-window.high-contrast button.mp-hdr-icon-btn.on,
-.high-contrast button.mp-hdr-icon-btn.on {
+.high-contrast button.mp-ghost-btn.on, .high-contrast button.mp-hdr-icon-btn.on {
 	background-color: #001d29;
 	color: #70e1ff;
 	border: 1px solid #70e1ff;
 }
 
-window.tablet-mode button.mp-hdr-icon-btn,
 .tablet-mode button.mp-hdr-icon-btn,
-window.tablet-mode button.mp-ghost-btn,
 .tablet-mode button.mp-ghost-btn,
-window.tablet-mode button.mp-mini-icon-btn,
 .tablet-mode button.mp-mini-icon-btn {
 	min-width: 40px;
 	min-height: 40px;
 }
 
-window.tablet-mode button.mp-play-btn,
 .tablet-mode button.mp-play-btn {
 	min-width: 46px;
 	min-height: 46px;
 }
 
-/* === Extended Bento & Cover-as-UI Media Primitives === */
-
+/* === 2D Control Center Media Tile === */
 .media-lyrics-stage {
 	background-color: transparent;
 	border-radius: var(--shell-radius-control);
 }
 
-.media-title {
-	font-size: calc(var(--shell-font-size) * 1.25);
-	font-weight: 700;
-	color: var(--shell-fg);
-}
-
-/* === 2D Square / Wide Control Center Media Tile (rowSpan >= 2, span >= 4) === */
 .media-tile-2d {
 	border-radius: var(--shell-radius-card);
 	border: 1px solid var(--shell-border);
@@ -489,13 +293,8 @@ window.tablet-mode button.mp-play-btn,
 	box-shadow: var(--shell-rim-highlight);
 }
 
-.media-tile-2d-fallback {
-	background-color: transparent;
-}
-
-.media-tile-2d-idle-icon {
-	color: color-mix(in srgb, var(--shell-fg-muted) 42%, transparent);
-}
+.media-tile-2d-fallback { background-color: transparent; }
+.media-tile-2d-idle-icon { color: color-mix(in srgb, var(--shell-fg-muted) 42%, transparent); }
 
 button.media-tile-2d-backdrop {
 	border-radius: var(--shell-radius-card);
@@ -506,9 +305,7 @@ button.media-tile-2d-backdrop {
 	transition: background-color var(--shell-dur-fast) ease;
 }
 
-button.media-tile-2d-backdrop:hover {
-	background-color: rgba(255, 255, 255, 0.05);
-}
+button.media-tile-2d-backdrop:hover { background-color: rgba(255, 255, 255, 0.05); }
 
 .media-tile-2d-badge {
 	padding: 2px 7px;
@@ -559,19 +356,20 @@ button.media-tile-2d-backdrop:hover {
 	text-shadow: 0 1px 3px rgba(0, 0, 0, 0.55);
 }
 
-button.media-tile-2d-btn {
+button.media-tile-2d-btn, button.media-tile-2d-play {
 	min-width: 0;
 	min-height: 0;
 	padding: 0;
 	border-radius: var(--shell-radius-icon);
+	transition: background-color var(--shell-dur-fast) ease, transform var(--shell-dur-micro) ease;
+}
+
+button.media-tile-2d-btn {
 	background-color: var(--shell-tint-2);
 	background-image: none;
 	border: 1px solid var(--shell-border);
 	box-shadow: none;
 	color: var(--shell-fg);
-	transition:
-		background-color var(--shell-dur-fast) ease,
-		transform var(--shell-dur-micro) ease;
 }
 
 button.media-tile-2d-btn.on-art {
@@ -580,32 +378,15 @@ button.media-tile-2d-btn.on-art {
 	color: #ffffff;
 }
 
-button.media-tile-2d-btn:hover {
-	background-color: var(--shell-tint-4);
-}
-
-button.media-tile-2d-btn.on-art:hover {
-	background-color: rgba(28, 34, 48, 0.8);
-}
-
-button.media-tile-2d-btn:active,
-button.media-tile-2d-play:active {
-	opacity: 0.86;
-}
+button.media-tile-2d-btn:hover { background-color: var(--shell-tint-4); }
+button.media-tile-2d-btn.on-art:hover { background-color: rgba(28, 34, 48, 0.8); }
 
 button.media-tile-2d-play {
-	min-width: 0;
-	min-height: 0;
-	padding: 0;
-	border-radius: var(--shell-radius-icon);
 	background-color: var(--shell-primary);
 	background-image: var(--shell-control-sheen);
 	border: 1px solid color-mix(in srgb, var(--shell-secondary) 48%, transparent);
 	box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
 	color: var(--shell-on-primary);
-	transition:
-		background-color var(--shell-dur-fast) ease,
-		transform var(--shell-dur-micro) ease;
 }
 
 button.media-tile-2d-play:hover {
@@ -619,9 +400,7 @@ button.media-tile-2d-play:hover {
 	box-shadow: none;
 }
 
-.lyrics-list {
-	padding: 0 12px;
-}
+.lyrics-list { padding: 0 12px; }
 
 button.lyrics-row {
 	min-width: 0;
@@ -633,41 +412,23 @@ button.lyrics-row {
 	background-image: none;
 	border: none;
 	box-shadow: none;
-	transition:
-		background-color var(--shell-dur-fast) ease,
-		opacity var(--shell-dur-fast) ease;
+	transition: background-color var(--shell-dur-fast) ease, opacity var(--shell-dur-fast) ease;
 }
 
-button.lyrics-row:hover {
-	background-color: var(--shell-tint-1);
-}
-
-button.lyrics-row:active {
-	background-color: var(--shell-tint-2);
-}
+button.lyrics-row:hover { background-color: var(--shell-tint-1); }
+button.lyrics-row:active { background-color: var(--shell-tint-2); }
 
 .lyrics-row-text {
 	font-size: 15px;
 	font-weight: 600;
 	color: var(--shell-fg);
 	opacity: 0.42;
-	transition:
-		opacity var(--shell-dur-fast) ease,
-		color var(--shell-dur-fast) ease;
+	transition: opacity var(--shell-dur-fast) ease, color var(--shell-dur-fast) ease;
 }
 
-.lyrics-row.past .lyrics-row-text {
-	opacity: 0.48;
-}
-
-.lyrics-row.manual .lyrics-row-text {
-	opacity: 0.74;
-}
-
-.lyrics-row.active .lyrics-row-text,
-.lyrics-row-text.active {
-	opacity: 1;
-}
+.lyrics-row.past .lyrics-row-text { opacity: 0.48; }
+.lyrics-row.manual .lyrics-row-text { opacity: 0.74; }
+.lyrics-row.active .lyrics-row-text, .lyrics-row-text.active { opacity: 1; }
 
 .lyrics-row-text.bg {
 	font-size: 12px;
@@ -681,12 +442,10 @@ button.lyrics-row:active {
 }
 
 .lyrics-break-dot {
-	border-radius: 999px;
+	border-radius: var(--shell-radius-chip);
 	background-color: var(--shell-fg-muted);
 	opacity: 0.35;
-	transition:
-		background-color var(--shell-dur-fast) ease,
-		opacity var(--shell-dur-fast) ease;
+	transition: background-color var(--shell-dur-fast) ease, opacity var(--shell-dur-fast) ease;
 }
 
 .lyrics-break-dot.lit {
@@ -698,12 +457,4 @@ button.lyrics-row:active {
 	font-size: 11px;
 	color: var(--shell-fg-muted);
 	opacity: 0.6;
-}
-
-.reduce-motion button.lyrics-row,
-.reduce-motion .lyrics-row-text,
-.reduce-motion .lyrics-break-dot,
-.reduce-motion .media-pill-art-wrap,
-.reduce-motion button.media-bar-action-btn {
-	transition: none;
 }

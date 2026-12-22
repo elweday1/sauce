@@ -1,4 +1,4 @@
-/* Bluetooth Applet Scoped Styles (GTK4-safe, 100% semantic tokens across Glass/Paper/Ink/Slate) */
+/* Bluetooth Applet Scoped Styles (GTK4-safe, 100% semantic tokens) */
 
 /* === Bar Pill === */
 .bt-pill-lbl {
@@ -37,20 +37,26 @@ button.bt-pill.active .bt-pill-bat-chip .mat-icon,
 button.bt-pill:hover .bt-pill-bat-chip label,
 button.bt-pill:hover .bt-pill-bat-chip .mat-icon,
 button.bt-pill.active .bt-pill-pair-badge label,
-button.bt-pill:hover .bt-pill-pair-badge label {
+button.bt-pill:hover .bt-pill-pair-badge label,
+button.bt-spec-pill.interactive:hover label,
+button.bt-spec-pill.interactive:hover .mat-icon,
+.bt-row-badge.busy label,
+.bt-row-badge.busy .mat-icon {
 	color: var(--shell-on-primary);
 }
 
-/* === Banners & Pairing Prompt === */
+/* === Banners, Pairing & Hero Cards === */
 .bt-banner-msg {
 	font-size: var(--shell-text-sm);
 	color: var(--shell-fg);
 }
 
-.bt-discoverable-banner {
+.bt-discoverable-banner, .bt-hero-device-card {
 	background-color: color-mix(in srgb, var(--shell-primary) 7%, var(--shell-card-bg));
 	border: 1px solid color-mix(in srgb, var(--shell-primary) 32%, var(--shell-border));
 }
+
+.bt-hero-device-card { padding: 11px 12px; }
 
 .bt-pairing-banner {
 	background-color: var(--shell-warn-bg);
@@ -65,17 +71,9 @@ button.bt-pill:hover .bt-pill-pair-badge label {
 	color: var(--shell-fg);
 }
 
-.bt-error-banner,
-.bt-confirm-card {
+.bt-error-banner, .bt-confirm-card {
 	background-color: var(--shell-danger-bg);
 	border: 1px solid color-mix(in srgb, var(--shell-danger) 55%, var(--shell-border));
-}
-
-/* === Connected Devices Hero Cards === */
-.bt-hero-device-card {
-	padding: 11px 12px;
-	background-color: color-mix(in srgb, var(--shell-primary) 7%, var(--shell-card-bg));
-	border: 1px solid color-mix(in srgb, var(--shell-primary) 32%, var(--shell-border));
 }
 
 .bt-hero-title {
@@ -116,8 +114,7 @@ flowbox.bt-meta-flow > flowboxchild {
 	border: none;
 }
 
-.bt-spec-pill,
-button.bt-spec-pill {
+.bt-spec-pill, button.bt-spec-pill {
 	min-height: 24px;
 	padding: 2px 8px;
 	border-radius: var(--shell-radius-chip);
@@ -128,10 +125,7 @@ button.bt-spec-pill {
 	color: var(--shell-fg);
 	font-size: var(--shell-text-xs);
 	font-weight: 600;
-	transition:
-		background-color var(--shell-dur-fast) ease,
-		border-color var(--shell-dur-fast) ease,
-		color var(--shell-dur-fast) ease;
+	transition: background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease, color var(--shell-dur-fast) ease;
 }
 
 button.bt-spec-pill.interactive:hover {
@@ -140,44 +134,34 @@ button.bt-spec-pill.interactive:hover {
 	color: var(--shell-on-primary);
 }
 
-button.bt-spec-pill.interactive:hover label,
-button.bt-spec-pill.interactive:hover .mat-icon {
-	color: var(--shell-on-primary);
-}
-
-.bt-spec-pill.copied,
-button.bt-spec-pill.copied {
+.bt-spec-pill.copied, button.bt-spec-pill.copied {
 	background-color: var(--shell-success-bg);
 	border-color: color-mix(in srgb, var(--shell-success) 55%, var(--shell-border));
 	color: var(--shell-fg);
 }
 
-.bt-hero-footer {
+.bt-hero-footer, .bt-hero-details {
 	padding-top: 8px;
 	margin-top: 2px;
 	border-top: 1px solid var(--shell-border);
 }
 
-.bt-hero-details {
-	padding-top: 8px;
-	margin-top: 4px;
-	border-top: 1px solid var(--shell-border);
-}
+.bt-hero-details { margin-top: 4px; }
 
-/* === Section Headers & Status Pills === */
-.bt-sec-hdr {
-	padding: 2px 2px 0 2px;
-}
+/* === Section Headers, Pills & Device Rows === */
+.bt-sec-hdr { padding: 2px 2px 0 2px; }
 
-.bt-sec-pill {
+.bt-sec-pill, .bt-row-badge {
 	padding: 2px 8px;
 	border-radius: var(--shell-radius-chip);
 	background-color: var(--shell-well-bg);
 	border: 1px solid var(--shell-border);
-	color: var(--shell-fg-muted);
+	color: var(--shell-fg);
 	font-size: var(--shell-text-xs);
 	font-weight: 700;
 }
+
+.bt-sec-pill { color: var(--shell-fg-muted); }
 
 .bt-sec-pill.scanning {
 	background-color: var(--shell-pill-active-bg);
@@ -197,7 +181,6 @@ button.bt-spec-pill.copied {
 	margin: 2px 0;
 }
 
-/* === Device List Rows === */
 .bt-avatar-paired {
 	background-color: color-mix(in srgb, var(--shell-primary) 14%, var(--shell-tint-2));
 	border-color: color-mix(in srgb, var(--shell-primary) 30%, var(--shell-border));
@@ -213,24 +196,9 @@ button.bt-spec-pill.copied {
 	color: var(--shell-fg-muted);
 }
 
-.bt-row-badge {
-	padding: 2px 8px;
-	border-radius: var(--shell-radius-chip);
-	background-color: var(--shell-well-bg);
-	border: 1px solid var(--shell-border);
-	color: var(--shell-fg);
-	font-size: var(--shell-text-xs);
-	font-weight: 700;
-}
-
 .bt-row-badge.busy {
 	background-color: var(--shell-primary);
 	border-color: var(--shell-primary);
-	color: var(--shell-on-primary);
-}
-
-.bt-row-badge.busy label,
-.bt-row-badge.busy .mat-icon {
 	color: var(--shell-on-primary);
 }
 
@@ -240,23 +208,8 @@ button.bt-spec-pill.copied {
 	color: var(--shell-fg);
 }
 
-/* === Empty / Off / Scanning States === */
-.bt-empty-state {
-	padding: 22px 16px;
-}
-
-.bt-state-emblem {
-	min-width: 44px;
-	min-height: 44px;
-	border-radius: var(--shell-radius-icon);
-	background-color: var(--shell-well-bg);
-	border: 1px solid var(--shell-border);
-	color: var(--shell-fg-muted);
-}
-
-.bt-scan-placeholder {
-	padding: 14px 10px;
-}
+.bt-empty-state { padding: 22px 16px; }
+.bt-scan-placeholder { padding: 14px 10px; }
 
 /* === Accessibility Overrides === */
 .diff-no-color .bt-error-banner,
@@ -265,13 +218,8 @@ button.bt-spec-pill.copied {
 	border: 2px solid var(--shell-danger);
 }
 
-.diff-no-color .bt-pairing-banner {
-	border: 2px dashed var(--shell-warn);
-}
-
-.diff-no-color .bt-hero-device-card {
-	border: 2px solid var(--shell-primary);
-}
+.diff-no-color .bt-pairing-banner { border: 2px dashed var(--shell-warn); }
+.diff-no-color .bt-hero-device-card { border: 2px solid var(--shell-primary); }
 
 .tablet-mode button.bt-spec-pill.interactive {
 	min-height: 44px;

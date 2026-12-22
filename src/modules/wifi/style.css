@@ -1,4 +1,4 @@
-/* Wi-Fi Applet Scoped Styles (GTK4-safe, 100% semantic tokens across Glass/Paper/Ink/Slate) */
+/* Wi-Fi Applet Scoped Styles (GTK4-safe, 100% semantic tokens) */
 
 /* === Bar Pill === */
 .wifi-pill-ssid {
@@ -11,8 +11,7 @@
 	border: 1px solid color-mix(in srgb, currentColor 28%, transparent);
 }
 
-button.wifi-pill.active .wifi-pill-flag,
-button.wifi-pill:hover .wifi-pill-flag {
+button.wifi-pill.active .wifi-pill-flag, button.wifi-pill:hover .wifi-pill-flag {
 	background-color: color-mix(in srgb, var(--shell-on-primary) 16%, transparent);
 	border-color: color-mix(in srgb, var(--shell-on-primary) 38%, transparent);
 	color: var(--shell-on-primary);
@@ -25,14 +24,13 @@ button.wifi-pill:hover .wifi-pill-flag .mat-icon {
 	color: var(--shell-on-primary);
 }
 
-/* === Banners & Confirmations === */
+/* === Banners, Drawers & Hero Card === */
 .wifi-banner-msg {
 	font-size: var(--shell-text-sm);
 	color: var(--shell-fg);
 }
 
-.wifi-error-banner,
-.wifi-confirm-card {
+.wifi-error-banner, .wifi-confirm-card {
 	background-color: var(--shell-danger-bg);
 	border: 1px solid color-mix(in srgb, var(--shell-danger) 55%, var(--shell-border));
 }
@@ -42,29 +40,23 @@ button.wifi-pill:hover .wifi-pill-flag .mat-icon {
 	border: 1px solid color-mix(in srgb, var(--shell-success) 55%, var(--shell-border));
 }
 
-.wifi-portal-banner,
-.wifi-hotspot-confirm {
+.wifi-portal-banner, .wifi-hotspot-confirm {
 	background-color: var(--shell-warn-bg);
 	border: 1px solid color-mix(in srgb, var(--shell-warn) 58%, var(--shell-border));
 }
 
-.wifi-hotspot-active {
+.wifi-hotspot-active, .wifi-secret-card, .wifi-qr-card, .wifi-hidden-drawer, .wifi-hero-card {
 	background-color: color-mix(in srgb, var(--shell-primary) 7%, var(--shell-card-bg));
 	border: 1px solid color-mix(in srgb, var(--shell-primary) 34%, var(--shell-border));
 }
 
-.wifi-secret-card,
-.wifi-qr-card,
-.wifi-hidden-drawer {
-	border: 1px solid color-mix(in srgb, var(--shell-primary) 38%, var(--shell-border));
-	background-color: color-mix(in srgb, var(--shell-primary) 7%, var(--shell-card-bg));
+.wifi-secret-card, .wifi-qr-card, .wifi-hidden-drawer {
+	border-color: color-mix(in srgb, var(--shell-primary) 38%, var(--shell-border));
 }
 
-/* === Hero Connection Card === */
 .wifi-hero-card {
 	padding: 11px 12px;
-	background-color: color-mix(in srgb, var(--shell-primary) 7%, var(--shell-card-bg));
-	border: 1px solid color-mix(in srgb, var(--shell-primary) 32%, var(--shell-border));
+	border-color: color-mix(in srgb, var(--shell-primary) 32%, var(--shell-border));
 }
 
 .wifi-hero-title {
@@ -78,8 +70,15 @@ button.wifi-pill:hover .wifi-pill-flag .mat-icon {
 	color: var(--shell-fg-muted);
 }
 
-.wifi-signal-pill {
-	padding: 3px 8px;
+flowbox.wifi-meta-flow > flowboxchild {
+	padding: 0;
+	margin: 0;
+	background-color: transparent;
+	border: none;
+}
+
+/* === Shared Chip & Status Pills === */
+.wifi-signal-pill, .wifi-sec-pill, .wifi-row-badge {
 	border-radius: var(--shell-radius-chip);
 	background-color: var(--shell-well-bg);
 	border: 1px solid var(--shell-border);
@@ -88,21 +87,16 @@ button.wifi-pill:hover .wifi-pill-flag .mat-icon {
 	font-weight: 700;
 }
 
-.wifi-signal-pill.warn {
-	background-color: var(--shell-warn-bg);
-	border-color: color-mix(in srgb, var(--shell-warn) 55%, var(--shell-border));
-	color: var(--shell-fg);
+.wifi-signal-pill { padding: 3px 8px; }
+
+.wifi-sec-pill {
+	padding: 2px 8px;
+	color: var(--shell-fg-muted);
 }
 
-flowbox.wifi-meta-flow > flowboxchild {
-	padding: 0;
-	margin: 0;
-	background-color: transparent;
-	border: none;
-}
+.wifi-row-badge { padding: 2px 7px; }
 
-.wifi-spec-pill,
-button.wifi-spec-pill {
+.wifi-spec-pill, button.wifi-spec-pill {
 	min-height: 24px;
 	padding: 2px 8px;
 	border-radius: var(--shell-radius-chip);
@@ -113,10 +107,7 @@ button.wifi-spec-pill {
 	color: var(--shell-fg);
 	font-size: var(--shell-text-xs);
 	font-weight: 600;
-	transition:
-		background-color var(--shell-dur-fast) ease,
-		border-color var(--shell-dur-fast) ease,
-		color var(--shell-dur-fast) ease;
+	transition: background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease, color var(--shell-dur-fast) ease;
 }
 
 button.wifi-spec-pill.interactive:hover {
@@ -126,18 +117,19 @@ button.wifi-spec-pill.interactive:hover {
 }
 
 button.wifi-spec-pill.interactive:hover label,
-button.wifi-spec-pill.interactive:hover .mat-icon {
+button.wifi-spec-pill.interactive:hover .mat-icon,
+.wifi-row-badge.joining label,
+.wifi-row-badge.joining .mat-icon {
 	color: var(--shell-on-primary);
 }
 
-.wifi-spec-pill.warn {
+.wifi-signal-pill.warn, .wifi-spec-pill.warn {
 	background-color: var(--shell-warn-bg);
 	border-color: color-mix(in srgb, var(--shell-warn) 55%, var(--shell-border));
 	color: var(--shell-fg);
 }
 
-.wifi-spec-pill.copied,
-button.wifi-spec-pill.copied {
+.wifi-spec-pill.copied, button.wifi-spec-pill.copied {
 	background-color: var(--shell-success-bg);
 	border-color: color-mix(in srgb, var(--shell-success) 55%, var(--shell-border));
 	color: var(--shell-fg);
@@ -149,20 +141,7 @@ button.wifi-spec-pill.copied {
 	border-top: 1px solid var(--shell-border);
 }
 
-/* === Section Headers & Status Pills === */
-.wifi-sec-hdr {
-	padding: 2px 2px 0 2px;
-}
-
-.wifi-sec-pill {
-	padding: 2px 8px;
-	border-radius: var(--shell-radius-chip);
-	background-color: var(--shell-well-bg);
-	border: 1px solid var(--shell-border);
-	color: var(--shell-fg-muted);
-	font-size: var(--shell-text-xs);
-	font-weight: 700;
-}
+.wifi-sec-hdr { padding: 2px 2px 0 2px; }
 
 .wifi-sec-pill.scanning {
 	background-color: var(--shell-pill-active-bg);
@@ -176,13 +155,11 @@ button.wifi-spec-pill.copied {
 	color: var(--shell-fg);
 }
 
-/* === Network List Rows & Inline Auth Revealer === */
+/* === Network List Rows, Inline Auth & Empty States === */
 .wifi-ap-item {
 	border-radius: var(--shell-radius-control);
 	border: 1px solid transparent;
-	transition:
-		background-color var(--shell-dur-fast) ease,
-		border-color var(--shell-dur-fast) ease;
+	transition: background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease;
 }
 
 .wifi-ap-item.expanded {
@@ -200,29 +177,14 @@ button.wifi-spec-pill.copied {
 	color: var(--shell-fg);
 }
 
-.wifi-row-sub {
+.wifi-row-sub, .wifi-auth-hint {
 	font-size: var(--shell-text-xs);
 	color: var(--shell-fg-muted);
-}
-
-.wifi-row-badge {
-	padding: 2px 7px;
-	border-radius: var(--shell-radius-chip);
-	background-color: var(--shell-well-bg);
-	border: 1px solid var(--shell-border);
-	color: var(--shell-fg);
-	font-size: var(--shell-text-xs);
-	font-weight: 700;
 }
 
 .wifi-row-badge.joining {
 	background-color: var(--shell-primary);
 	border-color: var(--shell-primary);
-	color: var(--shell-on-primary);
-}
-
-.wifi-row-badge.joining label,
-.wifi-row-badge.joining .mat-icon {
 	color: var(--shell-on-primary);
 }
 
@@ -238,20 +200,13 @@ button.wifi-spec-pill.copied {
 	border-top: 1px solid var(--shell-border);
 }
 
-.wifi-auth-hint {
-	font-size: var(--shell-text-xs);
-	color: var(--shell-fg-muted);
-}
-
 .wifi-out-of-range-toggle {
 	margin-top: 4px;
 	padding-top: 4px;
 	border-top: 1px solid var(--shell-border);
 }
 
-.wifi-out-of-range-list {
-	padding-top: 4px;
-}
+.wifi-out-of-range-list { padding-top: 4px; }
 
 .wifi-out-of-range-row {
 	padding: 4px 6px;
@@ -260,7 +215,6 @@ button.wifi-spec-pill.copied {
 	border: 1px solid var(--shell-border);
 }
 
-/* === QR Code Frame === */
 .wifi-qr-frame {
 	padding: 6px;
 	border-radius: var(--shell-radius-control);
@@ -268,10 +222,7 @@ button.wifi-spec-pill.copied {
 	border: 1px solid var(--shell-border-strong);
 }
 
-/* === Empty / Off States === */
-.wifi-empty-state {
-	padding: 22px 16px;
-}
+.wifi-empty-state { padding: 22px 16px; }
 
 .wifi-state-emblem {
 	min-width: 44px;
@@ -282,16 +233,14 @@ button.wifi-spec-pill.copied {
 	color: var(--shell-fg-muted);
 }
 
-/* === Settings Pane Helpers === */
+/* === Settings Pane & Accessibility === */
 .m3-pref-icon-well.wifi-conn-well.active {
 	background-color: var(--shell-primary);
 	border: 1px solid var(--shell-primary);
 	color: var(--shell-on-primary);
 }
 
-.m3-pref-icon-well.wifi-conn-well.active .mat-icon {
-	color: var(--shell-on-primary);
-}
+.m3-pref-icon-well.wifi-conn-well.active .mat-icon { color: var(--shell-on-primary); }
 
 .m3-pref-icon-well.wifi-conn-well.warn {
 	background-color: var(--shell-warn-bg);
@@ -299,20 +248,15 @@ button.wifi-spec-pill.copied {
 	color: var(--shell-warn);
 }
 
-/* === Accessibility Overrides === */
-.diff-no-color .wifi-error-banner,
-.diff-no-color .wifi-confirm-card {
+.diff-no-color .wifi-error-banner, .diff-no-color .wifi-confirm-card {
 	border: 2px solid var(--shell-danger);
 }
 
-.diff-no-color .wifi-portal-banner,
-.diff-no-color .wifi-hotspot-confirm {
+.diff-no-color .wifi-portal-banner, .diff-no-color .wifi-hotspot-confirm {
 	border: 2px dashed var(--shell-warn);
 }
 
-.diff-no-color .wifi-hero-card {
-	border: 2px solid var(--shell-primary);
-}
+.diff-no-color .wifi-hero-card { border: 2px solid var(--shell-primary); }
 
 .tablet-mode button.wifi-spec-pill.interactive {
 	min-height: 44px;

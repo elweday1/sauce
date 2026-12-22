@@ -21,10 +21,8 @@ menubutton.tray-overflow-btn {
 }
 
 button.tray-item-btn,
-button.tray-btn,
-menubutton.tray-overflow-btn > button {
-	min-width: 24px;
-	min-height: 24px;
+menubutton.tray-overflow-btn > button,
+button.tray-grid-btn {
 	padding: 0;
 	border-radius: var(--shell-radius-icon);
 	background-color: transparent;
@@ -35,15 +33,26 @@ menubutton.tray-overflow-btn > button {
 	transition: background-color var(--shell-dur-fast, 140ms) ease;
 }
 
+button.tray-item-btn,
+menubutton.tray-overflow-btn > button {
+	min-width: 24px;
+	min-height: 24px;
+}
+
+button.tray-grid-btn {
+	min-width: 34px;
+	min-height: 34px;
+}
+
 button.tray-item-btn:hover,
-button.tray-btn:hover,
-menubutton.tray-overflow-btn > button:hover {
+menubutton.tray-overflow-btn > button:hover,
+button.tray-grid-btn:hover {
 	background-color: var(--shell-tint-3);
 }
 
 button.tray-item-btn:active,
-button.tray-btn:active,
-menubutton.tray-overflow-btn > button:active {
+menubutton.tray-overflow-btn > button:active,
+button.tray-grid-btn:active {
 	background-color: var(--shell-tint-4);
 }
 
@@ -52,58 +61,24 @@ popover.tray-overflow-popover > contents {
 	border-radius: var(--shell-radius-popover);
 }
 
-popover.tray-overflow-popover .tray-panel {
-	padding: 4px;
-}
-
-button.tray-grid-btn {
-	min-width: 34px;
-	min-height: 34px;
-	padding: 0;
-	border-radius: var(--shell-radius-icon);
-	background-color: transparent;
-	background-image: none;
-	border: none;
-	box-shadow: none;
-	color: var(--shell-fg);
-	transition: background-color var(--shell-dur-fast, 140ms) ease;
-}
-
-button.tray-grid-btn:hover {
-	background-color: var(--shell-tint-3);
-}
-
-button.tray-grid-btn:active {
-	background-color: var(--shell-tint-4);
-}
-
-.tray-panel.standalone {
-	padding: 14px;
-}
+popover.tray-overflow-popover .tray-panel { padding: 4px; }
+.tray-panel.standalone { padding: 14px; }
 
 .tray-mgr-row {
 	padding: 2px;
 	border-radius: var(--shell-radius-control);
 }
 
-.tray-mgr-row.tray-row-disabled .tray-mgr-title {
-	color: var(--shell-fg-muted);
-}
-
-button.tray-mgr-main {
-	padding: 5px 7px;
-}
+.tray-mgr-row.tray-row-disabled .tray-mgr-title { color: var(--shell-fg-muted); }
+button.tray-mgr-main { padding: 5px 7px; }
 
 button.tray-tier-btn {
 	min-width: 28px;
 	min-height: 28px;
 }
 
-/* Tablet touch targets (>= 44px) */
+/* Tablet touch targets (>= 44px; overflow/grid buttons covered globally in a11y.css) */
 .tablet-mode button.tray-item-btn,
-.tablet-mode button.tray-btn,
-.tablet-mode menubutton.tray-overflow-btn > button,
-.tablet-mode button.tray-grid-btn,
 .tablet-mode button.tray-tier-btn {
 	min-width: 44px;
 	min-height: 44px;

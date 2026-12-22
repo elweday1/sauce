@@ -1,17 +1,7 @@
 /* VPN Module (src/modules/applets/vpn/style.css) */
 
-.vpn-panel.standalone {
-	padding: 14px;
-}
-
-.vpn-empty-state {
-	padding: 18px 14px;
-}
-
-.vpn-empty-title {
-	font-weight: 600;
-	color: var(--shell-fg);
-}
+.vpn-panel.standalone { padding: 14px; }
+.vpn-empty-state { padding: 18px 14px; }
 
 .vpn-error-banner {
 	background-color: var(--shell-danger-bg);

@@ -1,12 +1,11 @@
 /* ============================================================================
-   STANDALONE NOTIFICATIONS MODULE CSS (src/modules/notifications/style.css)
-   Popups, history center, grouped stacks, countdown timer hairlines, and sleek
-   compact top-bar notification pill matching docs/themes.png.
-   100% GTK 4.22.5 valid, ZERO `outline: none`.
-   ============================================================================ */
-
+STANDALONE NOTIFICATIONS & EPHEMERAL SURFACES CSS
+(src/modules/notifications/style.css) — 100% GTK 4.22 valid, ZERO outline: none
+============================================================================ */
 window.shell-notif-popups-window,
-window.shell-notif-center-window {
+window.shell-notif-center-window,
+window.shell-osd-window,
+window.shell-ui-card-window {
 	background-color: transparent;
 	background-image: none;
 	border: none;
@@ -15,15 +14,32 @@ window.shell-notif-center-window {
 	font-family: var(--shell-font);
 }
 
+window.shell-visual-flash-window {
+	background-color: transparent;
+	background-image: none;
+	border: none;
+	box-shadow: none;
+}
+
+.osd-root,
+.osd-viewport,
+.osd-fixed-stage,
+.osd-window-pad,
+.osd-live-vis,
+.osd-live-line,
+.ui-card-viewport,
+.ui-card-stage,
+.ui-card-pad {
+	background-color: transparent;
+}
+
 .np-window-pad {
 	padding: 20px 26px 32px 28px;
 	background-color: transparent;
 }
 
-.np-standalone-pad {
-	padding: 16px 26px 24px 20px;
-	background-color: transparent;
-}
+.osd-window-pad { padding: 20px 16px 32px 16px; }
+.ui-card-pad { padding: 16px 10px; }
 
 .np-standalone-shell {
 	padding: 14px;
@@ -36,7 +52,11 @@ window.shell-notif-center-window {
 	transition: opacity calc(190ms * var(--shell-anim-scale)) var(--shell-ease-enter);
 }
 
-.np-standalone-shell.entered {
+.np-standalone-shell.entered,
+.ui-card.entered,
+.np-prompt-pad .np-card.entered,
+.osd-window-pad.revealed .osd-meter-pill,
+.osd-window-pad.revealed .osd-media-capsule {
 	opacity: 1;
 }
 
@@ -47,13 +67,24 @@ window.shell-notif-center-window {
 
 window.compositor-alpha-driven .np-standalone-shell,
 window.compositor-alpha-driven .np-standalone-shell.entered,
-window.compositor-alpha-driven .np-standalone-shell.exiting {
+window.compositor-alpha-driven .np-standalone-shell.exiting,
+window.compositor-alpha-driven .osd-meter-pill,
+window.compositor-alpha-driven .osd-media-capsule,
+window.compositor-alpha-driven .osd-window-pad.revealed .osd-meter-pill,
+window.compositor-alpha-driven .osd-window-pad.revealed .osd-media-capsule,
+window.compositor-alpha-driven .osd-meter-pill.exiting,
+window.compositor-alpha-driven .osd-media-capsule.exiting,
+window.compositor-alpha-driven .ui-card,
+window.compositor-alpha-driven .ui-card.entered,
+window.compositor-alpha-driven .ui-card.exiting,
+window.compositor-alpha-driven .np-prompt-pad .np-card,
+window.compositor-alpha-driven .np-prompt-pad .np-card.entered,
+window.compositor-alpha-driven .np-prompt-pad .np-card.exiting {
 	opacity: 1;
 }
 
 /* === Compact Bar Notification Pill & Badges === */
-button.shell-pill.notif-bar-pill,
-menubutton.shell-pill.notif-bar-pill > button {
+button.shell-pill.notif-bar-pill, menubutton.shell-pill.notif-bar-pill > button {
 	min-height: 28px;
 	padding: 0 4px 0 7px;
 }
@@ -108,46 +139,32 @@ menubutton.shell-pill.notif-bar-pill > button:checked .mat-icon {
 	color: var(--shell-fg-muted);
 }
 
-/* === Popup Entrance, Swipe & Exit Motion (pure opacity keeps blur_target 1:1) === */
+/* === Popup Slots, Stack Depth & Cards === */
 .np-group-slot {
 	opacity: 1;
+	transition: opacity var(--shell-dur-med) var(--shell-ease-standard);
 }
 
-.np-tail-slot,
-.np-overflow-pill {
+.np-tail-slot, .np-overflow-pill {
 	opacity: 1;
 	transition: opacity calc(190ms * var(--shell-anim-scale)) var(--shell-ease-enter);
 }
 
-.np-group-slot.closing,
-.np-tail-slot.closing {
+.np-group-slot.closing, .np-tail-slot.closing {
 	opacity: 0;
 	transition: opacity calc(160ms * var(--shell-anim-scale)) var(--shell-ease-exit);
 }
 
-/* === Toast Popup Cards === */
+.np-window-pad:not(.np-stack-unfurled) .np-group-slot.np-depth-1:not(.swiping) { opacity: 0.90; }
+.np-window-pad:not(.np-stack-unfurled) .np-group-slot.np-depth-2:not(.swiping) { opacity: 0.78; }
+
 .np-card {
 	border-radius: var(--shell-radius-card);
 	background-color: var(--shell-glass-modal);
 	background-image: var(--shell-modal-sheen);
 	border: 1px solid var(--shell-glass-border, var(--shell-border-strong));
 	box-shadow: var(--shell-shadow-popover);
-	transition:
-		border-color var(--shell-dur-med) cubic-bezier(0.2, 0, 0, 1),
-		border-radius var(--shell-dur-med) cubic-bezier(0.2, 0, 0, 1),
-		background-color var(--shell-dur-med) cubic-bezier(0.2, 0, 0, 1);
-}
-
-.np-card.group-first {
-	border-radius: var(--shell-radius-card) var(--shell-radius-card) var(--shell-radius-xs, 8px) var(--shell-radius-xs, 8px);
-}
-
-.np-card.group-mid {
-	border-radius: var(--shell-radius-xs, 8px);
-}
-
-.np-card.group-last {
-	border-radius: var(--shell-radius-xs, 8px) var(--shell-radius-xs, 8px) var(--shell-radius-card) var(--shell-radius-card);
+	transition: border-color var(--shell-dur-med) cubic-bezier(0.2, 0, 0, 1), border-radius var(--shell-dur-med) cubic-bezier(0.2, 0, 0, 1), background-color var(--shell-dur-med) cubic-bezier(0.2, 0, 0, 1);
 }
 
 .np-card:hover {
@@ -155,8 +172,7 @@ menubutton.shell-pill.notif-bar-pill > button:checked .mat-icon {
 	box-shadow: var(--shell-shadow-popover), var(--shell-rim-highlight-strong);
 }
 
-.np-card.swiping,
-.np-group-slot.swiping .np-card {
+.np-card.swiping, .np-group-slot.swiping .np-card {
 	box-shadow: var(--shell-shadow-bar), var(--shell-rim-highlight);
 }
 
@@ -165,20 +181,56 @@ menubutton.shell-pill.notif-bar-pill > button:checked .mat-icon {
 	background-color: color-mix(in srgb, var(--shell-error) 4%, var(--shell-glass-modal));
 }
 
-.np-critical-rail {
+.notif-card {
+	background-color: var(--shell-card-bg);
+	border: 1px solid var(--shell-border);
+	border-radius: var(--shell-radius-control);
+	padding: 11px 12px;
+	box-shadow: var(--shell-rim-highlight);
+	transition: background-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1), border-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1), border-radius var(--shell-dur-med) cubic-bezier(0.2, 0, 0, 1);
+}
+
+.notif-card.single { border-radius: var(--shell-radius-card); }
+
+.np-card.group-first, .notif-card.group-first {
+	border-radius: var(--shell-radius-card) var(--shell-radius-card) var(--shell-radius-xs, 8px) var(--shell-radius-xs, 8px);
+}
+
+.np-card.group-mid, .notif-card.group-mid { border-radius: var(--shell-radius-xs, 8px); }
+
+.np-card.group-last, .notif-card.group-last {
+	border-radius: var(--shell-radius-xs, 8px) var(--shell-radius-xs, 8px) var(--shell-radius-card) var(--shell-radius-card);
+}
+
+.notif-card.unread {
+	border-color: color-mix(in srgb, var(--shell-primary) 34%, var(--shell-border));
+}
+
+.notif-card:hover {
+	background-color: var(--shell-card-hover);
+	border-color: var(--shell-tint-3);
+}
+
+.notif-card.interactive:active {
+	background-color: color-mix(in srgb, var(--shell-primary) 16%, var(--shell-card-hover));
+}
+
+.notif-card.critical {
+	border-color: color-mix(in srgb, var(--shell-error) 56%, var(--shell-border));
+	background-color: color-mix(in srgb, var(--shell-error) 10%, var(--shell-card-bg));
+}
+
+.notif-group-wrap.closing { opacity: 0; }
+
+.np-critical-rail, .notif-critical-bar {
 	min-width: 3px;
-	border-radius: 999px;
+	border-radius: var(--shell-radius-chip);
 	background-color: var(--shell-error);
 }
 
-.np-body-pad {
-	padding: 12px 14px 10px 14px;
-}
+.np-body-pad { padding: 12px 14px 10px 14px; }
 
-button.np-card-hit,
-button.notif-card-hit,
-button.np-stack-peek-btn,
-button.np-overflow-hit {
+button.np-card-hit, button.notif-card-hit, button.np-stack-peek-btn, button.np-overflow-hit {
 	padding: 0;
 	margin: 0;
 	min-width: 0;
@@ -202,7 +254,7 @@ button.np-overflow-hit:hover {
 	min-width: 36px;
 	min-height: 36px;
 	padding: 0;
-	border-radius: 10px;
+	border-radius: calc(var(--shell-radius-control) * 0.833);
 	background-color: var(--shell-tint-2);
 	border: 1px solid var(--shell-border);
 	box-shadow: var(--shell-rim-highlight);
@@ -218,13 +270,28 @@ button.np-overflow-hit:hover {
 	border-color: color-mix(in srgb, var(--shell-error) 48%, transparent);
 }
 
-.np-monogram-letter {
+.notif-avatar {
+	min-width: 34px;
+	min-height: 34px;
+	padding: 0;
+	border-radius: calc(var(--shell-radius-control) * 0.833);
+	background-color: var(--shell-tint-2);
+	border: 1px solid var(--shell-tint-2);
+}
+
+.notif-avatar.monogram {
+	background-color: color-mix(in srgb, var(--shell-primary) 26%, transparent);
+	border-color: color-mix(in srgb, var(--shell-secondary) 28%, transparent);
+}
+
+/* === Shared Notification & Ephemeral Typography === */
+.np-monogram-letter, .notif-monogram-letter {
 	color: var(--shell-secondary);
 	font-weight: 700;
 	font-size: var(--shell-text-lg);
 }
 
-.np-app {
+.np-app, .notif-app {
 	font-size: var(--shell-text-xs);
 	font-weight: 600;
 	color: var(--shell-fg-muted);
@@ -269,10 +336,22 @@ button.np-overflow-hit:hover {
 }
 
 .np-thumb-drag {
-	border-radius: 9px;
+	border-radius: calc(var(--shell-radius-xs) * 1.125);
 	border: 1px solid var(--shell-border);
 }
 
+.notif-summary, .osd-media-title, .ui-toast-title {
+	font-weight: 700;
+	font-size: var(--shell-text-md);
+	color: var(--shell-fg);
+}
+
+.notif-body, .osd-media-sub, .ui-toast-body {
+	font-size: var(--shell-text-sm);
+	color: var(--shell-fg-muted);
+}
+
+/* === Stack Controls, Peeks & Overflow Pill === */
 button.np-stack-toggle {
 	min-height: 24px;
 	padding: 0 5px;
@@ -290,8 +369,7 @@ button.np-stack-toggle:hover {
 	color: var(--shell-fg);
 }
 
-.np-count-pill,
-.notif-count-pill {
+.np-count-pill, .notif-count-pill {
 	padding: 1px 6px;
 	border-radius: var(--shell-radius-chip);
 	background-color: color-mix(in srgb, var(--shell-primary) 16%, var(--shell-surface-solid));
@@ -302,32 +380,27 @@ button.np-stack-toggle:hover {
 	transition: background-color var(--shell-dur-med) ease, border-color var(--shell-dur-med) ease, color var(--shell-dur-med) ease;
 }
 
-.np-count-pill.expanded,
-.notif-count-pill.expanded {
+.np-count-pill.expanded, .notif-count-pill.expanded {
 	background-color: var(--shell-primary);
 	color: var(--shell-on-primary);
 }
 
-.np-chevron,
-.notif-chevron {
+.np-chevron, .notif-chevron {
 	color: var(--shell-fg-muted);
 	transform: rotate(0deg);
 	transition: transform var(--shell-dur-med) cubic-bezier(0.16, 1, 0.3, 1), color var(--shell-dur-fast) ease;
 }
 
-.np-chevron.expanded,
-.notif-chevron.expanded {
+.np-chevron.expanded, .notif-chevron.expanded {
 	color: var(--shell-secondary);
 	transform: rotate(180deg);
 }
 
-.np-card.interactive:hover .np-chevron,
-.notif-card.interactive:hover .notif-chevron {
+.np-card.interactive:hover .np-chevron, .notif-card.interactive:hover .notif-chevron {
 	color: var(--shell-fg);
 }
 
-button.np-pin-btn,
-button.np-close-btn {
+button.np-pin-btn, button.np-close-btn {
 	min-width: 24px;
 	min-height: 24px;
 	padding: 0;
@@ -338,11 +411,7 @@ button.np-close-btn {
 	box-shadow: none;
 	color: var(--shell-fg-muted);
 	opacity: 0.36;
-	transition:
-		background-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
-		color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
-		opacity var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
-		transform 95ms cubic-bezier(0.2, 0, 0, 1);
+	transition: background-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1), color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1), opacity var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1), transform calc(95ms * var(--shell-anim-scale)) cubic-bezier(0.2, 0, 0, 1);
 }
 
 .np-card:hover button.np-pin-btn,
@@ -368,37 +437,44 @@ button.np-pin-btn.pinned {
 }
 
 button.np-pin-btn:active,
-button.np-close-btn:active {
+button.np-close-btn:active,
+button.np-reply-send:active,
+button.notif-reply-send:active,
+button.np-otp-btn:active,
+button.notif-otp-btn:active,
+button.np-action-btn:active,
+button.notif-action-btn:active {
 	opacity: 0.86;
 }
 
-/* Layered Translucent Frosted-Glass Stacked Deck Peek Strips */
-.np-stack-peek {
+.np-stack-peek, .notif-stack-peek {
 	min-height: 6px;
 	margin: 0 12px;
-	border-radius: 0 0 11px 11px;
+	border-radius: 0 0 var(--shell-radius-pill) var(--shell-radius-pill);
+	transition: background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease;
+}
+
+.np-stack-peek {
 	background-color: color-mix(in srgb, var(--shell-glass-modal) 78%, transparent);
 	border-left: 1px solid color-mix(in srgb, var(--shell-glass-border, var(--shell-border-strong)) 78%, transparent);
 	border-right: 1px solid color-mix(in srgb, var(--shell-glass-border, var(--shell-border-strong)) 78%, transparent);
 	border-bottom: 1px solid color-mix(in srgb, var(--shell-glass-border, var(--shell-border-strong)) 78%, transparent);
-	transition: background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease;
 }
 
 .notif-stack-peek {
-	min-height: 6px;
-	margin: 0 12px;
-	border-radius: 0 0 11px 11px;
 	background-color: color-mix(in srgb, var(--shell-card-bg) 78%, transparent);
 	border-left: 1px solid color-mix(in srgb, var(--shell-border-strong) 68%, transparent);
 	border-right: 1px solid color-mix(in srgb, var(--shell-border-strong) 68%, transparent);
 	border-bottom: 1px solid color-mix(in srgb, var(--shell-border-strong) 68%, transparent);
-	transition: background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease;
+}
+
+.np-stack-peek-2, .notif-stack-peek-2 {
+	min-height: 5px;
+	margin: 0 24px;
+	border-radius: 0 0 var(--shell-radius-pill) var(--shell-radius-pill);
 }
 
 .np-stack-peek-2 {
-	min-height: 5px;
-	margin: 0 24px;
-	border-radius: 0 0 11px 11px;
 	background-color: color-mix(in srgb, var(--shell-glass-modal) 52%, transparent);
 	border-left: 1px solid color-mix(in srgb, var(--shell-glass-border, var(--shell-border)) 58%, transparent);
 	border-right: 1px solid color-mix(in srgb, var(--shell-glass-border, var(--shell-border)) 58%, transparent);
@@ -406,17 +482,13 @@ button.np-close-btn:active {
 }
 
 .notif-stack-peek-2 {
-	min-height: 5px;
-	margin: 0 24px;
-	border-radius: 0 0 11px 11px;
 	background-color: color-mix(in srgb, var(--shell-card-bg) 52%, transparent);
 	border-left: 1px solid color-mix(in srgb, var(--shell-border) 58%, transparent);
 	border-right: 1px solid color-mix(in srgb, var(--shell-border) 58%, transparent);
 	border-bottom: 1px solid color-mix(in srgb, var(--shell-border) 58%, transparent);
 }
 
-.np-group-slot:hover .np-stack-peek,
-.notif-group-wrap:hover .notif-stack-peek {
+.np-group-slot:hover .np-stack-peek, .notif-group-wrap:hover .notif-stack-peek {
 	background-color: color-mix(in srgb, var(--shell-card-hover) 84%, var(--shell-tint-1));
 	border-color: color-mix(in srgb, var(--shell-secondary) 30%, var(--shell-border-strong));
 }
@@ -428,9 +500,7 @@ button.np-close-btn:active {
 	background-image: var(--shell-modal-sheen);
 	border: 1px solid color-mix(in srgb, var(--shell-border-strong) 90%, var(--shell-tint-1));
 	box-shadow: var(--shell-shadow-bar), var(--shell-rim-highlight);
-	transition: border-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
-		background-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
-		transform var(--shell-dur-med) cubic-bezier(0.16, 1, 0.3, 1);
+	transition: border-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1), background-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1), transform var(--shell-dur-med) cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .np-overflow-pill:hover {
@@ -454,11 +524,8 @@ button.np-close-btn:active {
 	color: var(--shell-secondary);
 }
 
-/* === Countdown Timer Hairline, Progress, Reply & Actions === */
-
-progressbar.np-value-bar {
-	min-height: 5px;
-}
+/* === Progress, Reply, OTP & Action Buttons === */
+progressbar.np-value-bar { min-height: 5px; }
 
 progressbar.np-value-bar trough {
 	min-height: 5px;
@@ -472,13 +539,9 @@ progressbar.np-value-bar progress {
 	background-image: linear-gradient(90deg, var(--shell-primary), var(--shell-secondary));
 }
 
-.np-reply-row,
-.notif-reply-row {
-	margin-top: 3px;
-}
+.np-reply-row, .notif-reply-row { margin-top: 3px; }
 
-entry.np-reply-input,
-entry.notif-reply-input {
+entry.np-reply-input, entry.notif-reply-input {
 	min-height: 31px;
 	padding: 0 11px;
 	border-radius: var(--shell-radius-chip);
@@ -489,15 +552,13 @@ entry.notif-reply-input {
 	transition: border-color var(--shell-dur-fast) ease, background-color var(--shell-dur-fast) ease;
 }
 
-entry.np-reply-input:focus-within,
-entry.notif-reply-input:focus-within {
+entry.np-reply-input:focus-within, entry.notif-reply-input:focus-within {
 	border-color: var(--shell-focus-ring);
 	outline: 2px solid var(--shell-focus-ring);
 	outline-offset: 1px;
 }
 
-button.np-reply-send,
-button.notif-reply-send {
+button.np-reply-send, button.notif-reply-send {
 	min-width: 31px;
 	min-height: 31px;
 	padding: 0;
@@ -506,30 +567,17 @@ button.notif-reply-send {
 	background-image: none;
 	border: none;
 	color: var(--shell-on-primary);
-	transition:
-		background-color var(--shell-dur-fast) ease,
-		transform 95ms cubic-bezier(0.2, 0, 0, 1),
-		opacity var(--shell-dur-fast) ease;
+	transition: background-color var(--shell-dur-fast) ease, transform calc(95ms * var(--shell-anim-scale)) cubic-bezier(0.2, 0, 0, 1), opacity var(--shell-dur-fast) ease;
 }
 
-button.np-reply-send:hover,
-button.notif-reply-send:hover {
+button.np-reply-send:hover, button.notif-reply-send:hover, button.ui-card-primary:hover {
 	background-color: var(--shell-secondary);
 	color: var(--shell-on-secondary);
 }
 
-button.np-reply-send:active,
-button.notif-reply-send:active {
-	opacity: 0.86;
-}
+button.np-reply-send:disabled, button.notif-reply-send:disabled { opacity: 0.4; }
 
-button.np-reply-send:disabled,
-button.notif-reply-send:disabled {
-	opacity: 0.4;
-}
-
-button.np-otp-btn,
-button.notif-otp-btn {
+button.np-otp-btn, button.notif-otp-btn {
 	min-height: 29px;
 	padding: 0 12px;
 	border-radius: var(--shell-radius-xs, 8px);
@@ -541,11 +589,7 @@ button.notif-otp-btn {
 	font-size: var(--shell-text-sm);
 	font-weight: 700;
 	letter-spacing: 1.4px;
-	transition:
-		background-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
-		border-color var(--shell-dur-fast) ease,
-		color var(--shell-dur-fast) ease,
-		transform var(--shell-dur-micro) cubic-bezier(0.2, 0, 0, 1);
+	transition: background-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1), border-color var(--shell-dur-fast) ease, color var(--shell-dur-fast) ease, transform var(--shell-dur-micro) cubic-bezier(0.2, 0, 0, 1);
 }
 
 .np-otp-code {
@@ -553,20 +597,13 @@ button.notif-otp-btn {
 	letter-spacing: 1.4px;
 }
 
-button.np-otp-btn:hover,
-button.notif-otp-btn:hover {
+button.np-otp-btn:hover, button.notif-otp-btn:hover {
 	background-color: color-mix(in srgb, var(--shell-primary) 30%, var(--shell-tint-2));
 	border-color: color-mix(in srgb, var(--shell-primary) 68%, transparent);
 	color: var(--shell-fg);
 }
 
-button.np-otp-btn:active,
-button.notif-otp-btn:active {
-	opacity: 0.86;
-}
-
-button.np-otp-btn.copied,
-button.notif-otp-btn.copied {
+button.np-otp-btn.copied, button.notif-otp-btn.copied {
 	background-color: color-mix(in srgb, var(--shell-success) 22%, transparent);
 	background-image: none;
 	border-color: var(--shell-success);
@@ -574,8 +611,7 @@ button.notif-otp-btn.copied {
 	letter-spacing: 0.3px;
 }
 
-button.np-action-btn,
-button.notif-action-btn {
+button.np-action-btn, button.notif-action-btn {
 	min-height: 28px;
 	min-width: 0;
 	padding: 0 11px;
@@ -586,22 +622,13 @@ button.notif-action-btn {
 	color: var(--shell-fg);
 	font-size: var(--shell-text-sm);
 	font-weight: 600;
-	transition: background-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
-		border-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
-		color var(--shell-dur-fast) ease,
-		transform var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1);
+	transition: background-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1), border-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1), color var(--shell-dur-fast) ease, transform var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1);
 }
 
-button.np-action-btn:hover,
-button.notif-action-btn:hover {
+button.np-action-btn:hover, button.notif-action-btn:hover {
 	background-color: color-mix(in srgb, var(--shell-primary) 40%, transparent);
 	border-color: color-mix(in srgb, var(--shell-secondary) 48%, transparent);
 	color: var(--shell-fg);
-}
-
-button.np-action-btn:active,
-button.notif-action-btn:active {
-	opacity: 0.86;
 }
 
 button.notif-action-btn.muted {
@@ -615,31 +642,11 @@ button.notif-action-btn.muted:hover {
 	color: var(--shell-fg);
 }
 
-/* === History Center Cards & Controls === */
-.notif-card {
-	background-color: var(--shell-card-bg);
-	border: 1px solid var(--shell-border);
-	border-radius: var(--shell-radius-control);
-	padding: 11px 12px;
-	box-shadow: var(--shell-rim-highlight);
-	transition: background-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
-		border-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
-		border-radius var(--shell-dur-med) cubic-bezier(0.2, 0, 0, 1);
-}
-
-.notif-card.single { border-radius: var(--shell-radius-card); }
-.notif-card.group-first { border-radius: var(--shell-radius-card) var(--shell-radius-card) var(--shell-radius-xs, 8px) var(--shell-radius-xs, 8px); }
-.notif-card.group-mid { border-radius: var(--shell-radius-xs, 8px); }
-.notif-card.group-last { border-radius: var(--shell-radius-xs, 8px) var(--shell-radius-xs, 8px) var(--shell-radius-card) var(--shell-radius-card); }
-
-.notif-card.unread {
-	border-color: color-mix(in srgb, var(--shell-primary) 34%, var(--shell-border));
-}
-
+/* === History Center Search, Filter & Banner === */
 .notif-unread-dot {
 	min-width: 6px;
 	min-height: 6px;
-	border-radius: 999px;
+	border-radius: var(--shell-radius-chip);
 	background-color: var(--shell-primary);
 }
 
@@ -652,9 +659,7 @@ button.notif-action-btn.muted:hover {
 	transition: border-color var(--shell-dur-fast) ease;
 }
 
-.notif-search-box:focus-within {
-	border-color: var(--shell-focus-ring);
-}
+.notif-search-box:focus-within { border-color: var(--shell-focus-ring); }
 
 entry.notif-search-input {
 	background-color: transparent;
@@ -667,9 +672,7 @@ entry.notif-search-input {
 	color: var(--shell-fg);
 }
 
-.notif-filter-row {
-	padding: 0 2px;
-}
+.notif-filter-row { padding: 0 2px; }
 
 button.notif-filter-chip {
 	min-height: 24px;
@@ -686,83 +689,13 @@ button.notif-filter-chip {
 	opacity: 0.8;
 }
 
-.notif-card:hover {
-	background-color: var(--shell-card-hover);
-	border-color: var(--shell-tint-3);
-}
-
-.notif-card.interactive:active {
-	background-color: color-mix(in srgb, var(--shell-primary) 16%, var(--shell-card-hover));
-}
-
-.notif-card.critical {
-	border-color: color-mix(in srgb, var(--shell-error) 56%, var(--shell-border));
-	background-color: color-mix(in srgb, var(--shell-error) 10%, var(--shell-card-bg));
-}
-
-.notif-group-wrap.closing,
-.notif-item-wrap.closing {
-	opacity: 0;
-}
-
 .notif-card button.notif-dismiss {
 	opacity: 0.74;
-	transition:
-		opacity var(--shell-dur-fast) ease,
-		background-color var(--shell-dur-fast) ease,
-		transform 95ms cubic-bezier(0.2, 0, 0, 1);
+	transition: opacity var(--shell-dur-fast) ease, background-color var(--shell-dur-fast) ease, transform calc(95ms * var(--shell-anim-scale)) cubic-bezier(0.2, 0, 0, 1);
 }
 
-.notif-card:hover button.notif-dismiss {
-	opacity: 1;
-}
-
-.notif-critical-bar {
-	min-width: 3px;
-	border-radius: var(--shell-radius-chip);
-	background-color: var(--shell-error);
-}
-
-.notif-avatar {
-	min-width: 34px;
-	min-height: 34px;
-	padding: 0;
-	border-radius: 10px;
-	background-color: var(--shell-tint-2);
-	border: 1px solid var(--shell-tint-2);
-}
-
-.notif-avatar.monogram {
-	background-color: color-mix(in srgb, var(--shell-primary) 26%, transparent);
-	border-color: color-mix(in srgb, var(--shell-secondary) 28%, transparent);
-}
-
-.notif-monogram-letter {
-	color: var(--shell-secondary);
-	font-weight: 700;
-	font-size: var(--shell-text-lg);
-}
-
-.notif-app {
-	font-size: var(--shell-text-xs);
-	font-weight: 600;
-	color: var(--shell-fg-muted);
-}
-
-.notif-summary {
-	font-weight: 700;
-	font-size: var(--shell-text-md);
-	color: var(--shell-fg);
-}
-
-.notif-body {
-	font-size: var(--shell-text-sm);
-	color: var(--shell-fg-muted);
-}
-
-.notif-empty {
-	padding: 36px 18px;
-}
+.notif-card:hover button.notif-dismiss { opacity: 1; }
+.notif-empty { padding: 36px 18px; }
 
 .notif-dnd-banner {
 	background-color: color-mix(in srgb, var(--shell-primary) 18%, var(--shell-card-bg));
@@ -777,82 +710,9 @@ button.np-mini-btn {
 	border-color: transparent;
 }
 
-button.np-mini-btn:hover {
-	background-color: var(--shell-tint-2);
-}
+button.np-mini-btn:hover { background-color: var(--shell-tint-2); }
 
-/* Tablet touch targets (>= 44px) */
-.tablet-mode button.np-pin-btn,
-.tablet-mode button.np-close-btn,
-.tablet-mode button.np-reply-send,
-.tablet-mode button.np-stack-toggle,
-.tablet-mode button.np-mini-btn {
-	min-width: 44px;
-	min-height: 44px;
-	opacity: 0.92;
-}
-
-.tablet-mode button.np-otp-btn,
-.tablet-mode button.notif-otp-btn,
-.tablet-mode button.np-action-btn,
-.tablet-mode button.notif-action-btn,
-.tablet-mode entry.np-reply-input {
-	min-height: 44px;
-}
-
-/* Depth-scaled notification stack that unfurls smoothly on hover */
-.np-group-slot {
-	transition: opacity var(--shell-dur-med) var(--shell-ease-standard);
-}
-
-.np-window-pad:not(.np-stack-unfurled) .np-group-slot.np-depth-1:not(.swiping) {
-	opacity: 0.90;
-}
-
-.np-window-pad:not(.np-stack-unfurled) .np-group-slot.np-depth-2:not(.swiping) {
-	opacity: 0.78;
-}
-
-.reduce-motion .np-group-slot,
-.reduce-motion .np-tail-slot,
-.reduce-motion .np-overflow-pill,
-.reduce-motion .np-standalone-shell,
-.reduce-motion .np-standalone-shell.exiting,
-.reduce-motion .notif-group-wrap,
-.reduce-motion .notif-item-wrap,
-.reduce-motion .notif-search-box,
-.reduce-motion button.np-pin-btn,
-.reduce-motion button.np-close-btn {
-	transition: none;
-	opacity: 1;
-}
-
-/* ============================================================================
-   UNIFIED EPHEMERAL SURFACES: OSD METER, VISUAL FLASH, DRAGGABLE CARD, TOAST
-   ============================================================================ */
-
-window.shell-osd-window,
-window.shell-ui-card-window,
-window.shell-ui-toast-window {
-	background-color: transparent;
-	background-image: none;
-	border: none;
-	box-shadow: none;
-	color: var(--shell-fg);
-	font-family: var(--shell-font);
-}
-
-.osd-root,
-.osd-viewport,
-.osd-fixed-stage,
-.osd-window-pad {
-	background-color: transparent;
-}
-
-.osd-window-pad {
-	padding: 20px 16px 32px 16px;
-}
-
+/* === OSD Meter, Media Capsule, Live Captions & Visual Flash === */
 .osd-meter-pill {
 	min-height: 44px;
 	padding: 10px 16px;
@@ -865,18 +725,12 @@ window.shell-ui-toast-window {
 	transition: opacity calc(220ms * var(--shell-anim-scale)) cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-.osd-meter-pill.danger,
-.osd-meter-pill.error {
+.osd-meter-pill.danger, .osd-meter-pill.error {
 	border-color: color-mix(in srgb, var(--shell-error) 58%, transparent);
 }
 
-.osd-meter-pill.warn {
-	border-color: color-mix(in srgb, var(--shell-warn) 54%, transparent);
-}
-
-.osd-meter-pill.success {
-	border-color: color-mix(in srgb, var(--shell-success) 52%, transparent);
-}
+.osd-meter-pill.warn { border-color: color-mix(in srgb, var(--shell-warn) 54%, transparent); }
+.osd-meter-pill.success { border-color: color-mix(in srgb, var(--shell-success) 52%, transparent); }
 
 .osd-media-capsule {
 	border-radius: var(--shell-radius-popover);
@@ -886,32 +740,9 @@ window.shell-ui-toast-window {
 	transition: opacity calc(220ms * var(--shell-anim-scale)) cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-.osd-window-pad.revealed .osd-meter-pill,
-.osd-window-pad.revealed .osd-media-capsule {
-	opacity: 1;
-}
-
-.osd-meter-pill.exiting,
-.osd-media-capsule.exiting {
+.osd-meter-pill.exiting, .osd-media-capsule.exiting {
 	opacity: 0;
 	transition: opacity calc(190ms * var(--shell-anim-scale)) cubic-bezier(0.4, 0, 1, 1);
-}
-
-window.compositor-alpha-driven .osd-meter-pill,
-window.compositor-alpha-driven .osd-media-capsule,
-window.compositor-alpha-driven .osd-window-pad.revealed .osd-meter-pill,
-window.compositor-alpha-driven .osd-window-pad.revealed .osd-media-capsule,
-window.compositor-alpha-driven .osd-meter-pill.exiting,
-window.compositor-alpha-driven .osd-media-capsule.exiting {
-	opacity: 1;
-}
-
-.reduce-motion .osd-meter-pill,
-.reduce-motion .osd-media-capsule,
-.reduce-motion .osd-meter-pill.exiting,
-.reduce-motion .osd-media-capsule.exiting {
-	transition: none;
-	opacity: 1;
 }
 
 .osd-media-fallback-bg {
@@ -934,17 +765,6 @@ window.compositor-alpha-driven .osd-media-capsule.exiting {
 	border-radius: var(--shell-radius-pill);
 	border: 1px solid var(--shell-border-strong);
 	box-shadow: var(--shell-shadow-bar);
-}
-
-.osd-media-title {
-	font-size: var(--shell-text-md);
-	font-weight: 700;
-	color: var(--shell-fg);
-}
-
-.osd-media-sub {
-	font-size: var(--shell-text-sm);
-	color: var(--shell-fg-muted);
 }
 
 .osd-media-glyph {
@@ -983,10 +803,6 @@ window.compositor-alpha-driven .osd-media-capsule.exiting {
 	border-color: color-mix(in srgb, var(--shell-primary) 40%, var(--shell-glass-border, var(--shell-border-strong)));
 }
 
-.osd-live-vis {
-	background-color: transparent;
-}
-
 .osd-live-scroll,
 .osd-live-scroll > viewport,
 .osd-live-scroll undershoot.left,
@@ -997,10 +813,6 @@ window.compositor-alpha-driven .osd-media-capsule.exiting {
 	background-image: none;
 	border: none;
 	box-shadow: none;
-}
-
-.osd-live-line {
-	background-color: transparent;
 }
 
 .osd-live-prefix {
@@ -1028,29 +840,15 @@ window.compositor-alpha-driven .osd-media-capsule.exiting {
 	padding-right: 4px;
 }
 
-.osd-live-tail.error,
-.osd-live-placeholder.error {
+.osd-live-tail.error, .osd-live-placeholder.error {
 	color: var(--shell-error);
 	opacity: 1;
 }
 
-window.shell-visual-flash-window {
-	background-color: transparent;
-	background-image: none;
-	border: none;
-	box-shadow: none;
-}
-
 @keyframes shell-visual-flash {
-	0% {
-		opacity: 0;
-	}
-	25% {
-		opacity: 0.95;
-	}
-	100% {
-		opacity: 0;
-	}
+	0% { opacity: 0; }
+	25% { opacity: 0.95; }
+	100% { opacity: 0; }
 }
 
 .osd-visual-flash-border {
@@ -1065,22 +863,7 @@ window.shell-visual-flash-window {
 	box-shadow: inset 0 0 28px color-mix(in srgb, var(--shell-error) 50%, transparent);
 }
 
-.reduce-motion .osd-visual-flash-border {
-	animation: none;
-	opacity: 0.85;
-}
-
-/* Rich Draggable Preview Card (`preview`) & Auth Prompt (`prompt`) */
-.ui-card-viewport,
-.ui-card-stage,
-.ui-card-pad {
-	background-color: transparent;
-}
-
-.ui-card-pad {
-	padding: 16px 10px 16px 10px;
-}
-
+/* === Draggable Preview Card (`preview`), Auth Prompt & Feedback Toast === */
 .ui-card {
 	padding: 12px 13px 13px 13px;
 	border-radius: var(--shell-radius-modal);
@@ -1092,51 +875,36 @@ window.shell-visual-flash-window {
 	transition: opacity calc(200ms * var(--shell-anim-scale)) var(--shell-ease-enter);
 }
 
-.ui-card.entered {
-	opacity: 1;
-}
-
 .ui-card.exiting {
 	opacity: 0;
 	transform: scale(0.28);
-	transition:
-		opacity calc(220ms * var(--shell-anim-scale)) var(--shell-ease-exit),
-		transform calc(230ms * var(--shell-anim-scale)) cubic-bezier(0.4, 0, 0.2, 1);
-}
-
-button.ui-card-close.active {
-	background-color: var(--shell-primary-soft);
-	color: var(--shell-primary);
+	transition: opacity calc(220ms * var(--shell-anim-scale)) var(--shell-ease-exit), transform calc(230ms * var(--shell-anim-scale)) cubic-bezier(0.4, 0, 0.2, 1);
 }
 
 .ui-card-progress-track {
 	min-height: 3px;
-	border-radius: 999px;
+	border-radius: var(--shell-radius-chip);
 	background-color: var(--shell-well-bg);
 }
 
 .ui-card-progress-fill {
 	min-height: 3px;
-	border-radius: 999px;
+	border-radius: var(--shell-radius-chip);
 	background-color: var(--shell-primary);
-	transition: width 160ms ease;
+	transition: width calc(160ms * var(--shell-anim-scale)) ease;
 }
 
 @keyframes ui-card-progress-slide {
-	0% {
-		transform: translateX(-96px);
-	}
-	100% {
-		transform: translateX(260px);
-	}
+	0% { transform: translateX(-96px); }
+	100% { transform: translateX(260px); }
 }
 
 .ui-card-progress-indeterminate {
 	min-height: 3px;
 	min-width: 96px;
-	border-radius: 999px;
+	border-radius: var(--shell-radius-chip);
 	background-color: var(--shell-primary);
-	animation: ui-card-progress-slide 1100ms ease-in-out infinite;
+	animation: ui-card-progress-slide calc(1100ms * var(--shell-anim-scale)) ease-in-out infinite;
 }
 
 .np-prompt-pad .np-card {
@@ -1144,36 +912,12 @@ button.ui-card-close.active {
 	transition: opacity calc(190ms * var(--shell-anim-scale)) var(--shell-ease-enter);
 }
 
-.np-prompt-pad .np-card.entered {
-	opacity: 1;
-}
-
 .np-prompt-pad .np-card.exiting {
 	opacity: 0;
 	transition: opacity calc(170ms * var(--shell-anim-scale)) var(--shell-ease-exit);
 }
 
-window.compositor-alpha-driven .ui-card,
-window.compositor-alpha-driven .ui-card.entered,
-window.compositor-alpha-driven .ui-card.exiting,
-window.compositor-alpha-driven .np-prompt-pad .np-card,
-window.compositor-alpha-driven .np-prompt-pad .np-card.entered,
-window.compositor-alpha-driven .np-prompt-pad .np-card.exiting {
-	opacity: 1;
-}
-
-.reduce-motion .ui-card,
-.reduce-motion .ui-card.exiting,
-.reduce-motion .np-prompt-pad .np-card,
-.reduce-motion .np-prompt-pad .np-card.exiting {
-	transition: none;
-	animation: none;
-	opacity: 1;
-}
-
-.ui-card-header {
-	padding: 0 2px;
-}
+.ui-card-header { padding: 0 2px; }
 
 .ui-card-title {
 	font-size: var(--shell-text-sm);
@@ -1209,6 +953,11 @@ button.ui-card-close:hover {
 	color: var(--shell-fg);
 }
 
+button.ui-card-close.active {
+	background-color: var(--shell-primary-soft);
+	color: var(--shell-primary);
+}
+
 .ui-card-drag-frame {
 	border-radius: var(--shell-radius-control);
 	border: 1px solid var(--shell-border-strong);
@@ -1216,22 +965,13 @@ button.ui-card-close:hover {
 	transition: border-color var(--shell-dur-fast) ease;
 }
 
-.ui-card-drag-frame:hover {
-	border-color: var(--shell-primary);
-}
-
-.ui-card-file-chip {
-	padding: 0 10px;
-}
+.ui-card-drag-frame:hover { border-color: var(--shell-primary); }
+.ui-card-file-chip { padding: 0 10px; }
 
 .ui-card-file-name {
 	font-size: var(--shell-text-xs);
 	font-weight: 600;
 	color: var(--shell-fg);
-}
-
-.ui-card-file-chip .ui-card-drag-hint {
-	margin: 0;
 }
 
 .ui-card-drag-hint {
@@ -1245,6 +985,8 @@ button.ui-card-close:hover {
 	font-weight: 600;
 }
 
+.ui-card-file-chip .ui-card-drag-hint { margin: 0; }
+
 .ui-card-status {
 	padding: 0 2px;
 	font-size: var(--shell-text-xs);
@@ -1252,9 +994,7 @@ button.ui-card-close:hover {
 	color: var(--shell-fg-muted);
 }
 
-.ui-card-actions {
-	padding-top: 2px;
-}
+.ui-card-actions { padding-top: 2px; }
 
 button.ui-card-primary {
 	min-height: 32px;
@@ -1268,11 +1008,6 @@ button.ui-card-primary {
 	font-size: var(--shell-text-sm);
 	font-weight: 700;
 	transition: background-color var(--shell-dur-fast) ease, transform var(--shell-dur-micro) cubic-bezier(0.2, 0, 0, 1);
-}
-
-button.ui-card-primary:hover {
-	background-color: var(--shell-secondary);
-	color: var(--shell-on-secondary);
 }
 
 button.ui-card-icon-btn {
@@ -1294,24 +1029,12 @@ button.ui-card-icon-btn:hover {
 	color: var(--shell-fg);
 }
 
-/* Ephemeral Feedback Toast (`toast`) */
 button.ui-toast-hit {
 	background-color: transparent;
 	background-image: none;
 	border: none;
 	box-shadow: none;
 	padding: 0;
-}
-
-.ui-toast-title {
-	font-size: var(--shell-text-md);
-	font-weight: 700;
-	color: var(--shell-fg);
-}
-
-.ui-toast-body {
-	font-size: var(--shell-text-sm);
-	color: var(--shell-fg-muted);
 }
 
 button.ui-toast-action {
@@ -1325,3 +1048,39 @@ button.ui-toast-action {
 	font-size: var(--shell-text-xs);
 	font-weight: 700;
 }
+
+/* === Tablet & Reduced Motion === */
+.tablet-mode button.np-pin-btn,
+.tablet-mode button.np-close-btn,
+.tablet-mode button.np-reply-send,
+.tablet-mode button.np-stack-toggle,
+.tablet-mode button.np-mini-btn {
+	min-width: 44px;
+	min-height: 44px;
+	opacity: 0.92;
+}
+
+.tablet-mode button.np-otp-btn,
+.tablet-mode button.notif-otp-btn,
+.tablet-mode button.np-action-btn,
+.tablet-mode button.notif-action-btn,
+.tablet-mode entry.np-reply-input {
+	min-height: 44px;
+}
+
+.reduce-motion .np-standalone-shell,
+.reduce-motion .np-standalone-shell.exiting,
+.reduce-motion button.np-pin-btn,
+.reduce-motion button.np-close-btn,
+.reduce-motion .osd-meter-pill,
+.reduce-motion .osd-media-capsule,
+.reduce-motion .osd-meter-pill.exiting,
+.reduce-motion .osd-media-capsule.exiting,
+.reduce-motion .ui-card,
+.reduce-motion .ui-card.exiting,
+.reduce-motion .np-prompt-pad .np-card,
+.reduce-motion .np-prompt-pad .np-card.exiting {
+	opacity: 1;
+}
+
+.reduce-motion .osd-visual-flash-border { opacity: 0.85; }

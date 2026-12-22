@@ -1,27 +1,15 @@
 /*
- * Control Center Module Layout & Ergonomic Polish (`src/modules/control-center/style.css`).
- *
- * All surface fills, radii, borders, elevation shadows, and motion timings cascade
- * cleanly from `tokens.css` + `primitives.css` (500) < this stylesheet (550) <
- * active theme skin (620) < accessibility overrides (660).
+ * Control Center Module Layout & Ergonomic Polish (src/modules/control-center/style.css).
+ * Shared EditableGridStage rules live in src/styles/primitives.css.
  */
+.cc-panel-root { min-width: 280px; }
+.cc-panel-root.standalone { padding: 12px; }
 
-.cc-panel-root {
-	min-width: 280px;
-}
-
-.cc-panel-root.standalone {
-	padding: 12px;
-}
-
-/* === Bar Pill Glyphs (High Contrast Across Dark/Light Glass, Paper, Ink, Slate) === */
 .cc-pill .cc-pill-glyph.on {
 	color: color-mix(in srgb, var(--shell-fg) 68%, var(--shell-secondary));
 }
 
-.cc-pill .cc-pill-glyph.off {
-	color: var(--shell-fg-muted);
-}
+.cc-pill .cc-pill-glyph.off { color: var(--shell-fg-muted); }
 
 /* === Root Header Bar & Inline Toast Banner === */
 .cc-header-bar {
@@ -33,9 +21,7 @@
 	border: none;
 	border-bottom: 1px solid transparent;
 	box-shadow: none;
-	transition:
-		padding var(--shell-dur-fast) ease,
-		border-color var(--shell-dur-fast) ease;
+	transition: padding var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease;
 }
 
 .cc-header-bar.editing {
@@ -63,7 +49,7 @@
 	border-color: color-mix(in srgb, var(--shell-primary) 32%, transparent);
 }
 
-.cc-avatar-icon {
+.cc-avatar-icon, .cc-badge-icon {
 	color: color-mix(in srgb, var(--shell-fg) 42%, var(--shell-primary));
 }
 
@@ -71,9 +57,7 @@
 	color: color-mix(in srgb, var(--shell-error) 86%, var(--shell-fg));
 }
 
-.cc-panel-root button.cc-power-btn:hover {
-	color: var(--shell-on-danger);
-}
+.cc-panel-root button.cc-power-btn:hover { color: var(--shell-on-danger); }
 
 .cc-toast-banner {
 	padding: 7px 10px;
@@ -92,30 +76,19 @@
 button.cc-toast-undo {
 	min-height: 24px;
 	padding: 2px 10px;
-	border-radius: var(--shell-radius-chip);
-	font-weight: 600;
 }
 
-button.cc-toast-dismiss {
+button.cc-toast-dismiss, button.cc-inline-btn {
 	min-width: 26px;
 	min-height: 26px;
 	padding: 0;
 	border-radius: var(--shell-radius-chip);
 }
 
-.tablet-mode button.cc-toast-dismiss {
-	min-width: 44px;
-	min-height: 44px;
-}
-
-/* === Subpage Container & Add-Tile Picker === */
-.cc-subpage-wrap {
-	min-height: 180px;
-}
-
-.cc-add-list {
-	padding: 4px;
-}
+/* === Subpage Container, Add-Tile Picker & Tile Ergonomics === */
+.cc-subpage-wrap { min-height: 180px; }
+.cc-add-list { padding: 4px; }
+.cc-add-empty { padding: 16px; }
 
 button.cc-add-row {
 	padding: 8px 10px;
@@ -130,152 +103,32 @@ button.cc-add-row {
 	border: 1px solid var(--shell-border);
 }
 
-.cc-badge-icon {
-	color: color-mix(in srgb, var(--shell-fg) 42%, var(--shell-primary));
-}
-
-.cc-add-span-badge {
-	padding: 2px 7px;
-	border-radius: var(--shell-radius-chip);
-}
-
-.cc-add-empty {
-	padding: 16px;
-}
-
-/* === Control Center Tile & Slider Typography & Ergonomics === */
 .cc-panel-root centerbox > .tile-subtitle {
 	font-weight: 600;
 	color: var(--shell-fg);
 }
 
-.cc-panel-root .tile-value {
-	font-weight: 600;
-	color: var(--shell-fg-muted);
-}
-
-.cc-panel-root .tile-value.dragging {
+.cc-panel-root .tile-value.dragging, .tile-capsule-val.dragging {
 	color: color-mix(in srgb, var(--shell-fg) 62%, var(--shell-primary));
 }
 
-.cc-panel-root .tile-meter-host:hover {
-	border-color: var(--shell-border-strong);
-}
+.cc-panel-root .tile-meter-host:hover { border-color: var(--shell-border-strong); }
 
 .cc-panel-root .tile.interactive:hover .tile-chevron {
 	color: var(--shell-fg);
 	transform: translateX(2px);
 }
 
-.cc-panel-root .tile.interactive:dir(rtl):hover .tile-chevron {
-	transform: translateX(-2px);
-}
+.cc-panel-root .tile.interactive:dir(rtl):hover .tile-chevron { transform: translateX(-2px); }
 
-/* === Refined Edit Mode & Tile Overlay === */
-.cc-tile-wrap {
-	transition: opacity var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1);
-}
+/* === Control Center Edit-Mode Extras === */
+.cc-tile-wrap.editing .tile-chevron, .cc-tile-wrap.editing .tile-capsule-expand-btn { opacity: 0; }
+.cc-tile-wrap.compact .cc-edit-capsule { padding: 1px 2px; }
+.cc-edit-capsule.has-pinned { opacity: 0.92; }
 
-.cc-tile-wrap.editing .cc-tile-content {
-	opacity: 0.8;
-	transition: opacity var(--shell-dur-fast) ease;
-}
-
-.cc-tile-wrap.editing:hover .cc-tile-content,
-.cc-tile-wrap.selected .cc-tile-content {
-	opacity: 0.96;
-}
-
-/* Hide expand chevrons & capsule triggers in Edit Mode so resize grips breathe cleanly */
-.cc-tile-wrap.editing .tile-chevron,
-.cc-tile-wrap.editing .tile-capsule-expand-btn {
-	opacity: 0;
-}
-
-.cc-edit-overlay {
-	border-radius: var(--shell-radius-card);
-	border: 1px solid color-mix(in srgb, var(--shell-fg) 18%, transparent);
-	background-color: var(--shell-tint-1);
-	transition:
-		border-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
-		background-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
-		box-shadow var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1);
-}
-
-.cc-edit-overlay:hover {
-	border-color: color-mix(in srgb, var(--shell-primary) 52%, transparent);
-	background-color: color-mix(in srgb, var(--shell-primary) 8%, transparent);
-}
-
-.cc-tile-wrap.selected .cc-edit-overlay {
-	border-color: var(--shell-primary);
-	background-color: color-mix(in srgb, var(--shell-primary) 11%, transparent);
-	box-shadow:
-		inset 0 0 0 1px color-mix(in srgb, var(--shell-primary) 54%, transparent),
-		var(--shell-rim-highlight-strong);
-}
-
-.cc-tile-wrap.resizing .cc-edit-overlay {
-	border-color: var(--shell-primary);
-	background-color: color-mix(in srgb, var(--shell-primary) 16%, transparent);
-	box-shadow: var(--shell-shadow-popover);
-}
-
-/* Sleek Floating Micro-Capsule for Pin & Remove (subtle at rest unless pinned/hovered/selected) */
-.cc-edit-capsule {
-	padding: 2px 3px;
-	border-radius: var(--shell-radius-chip);
-	background-color: color-mix(in srgb, var(--shell-surface-elevated) 86%, transparent);
-	border: 1px solid var(--shell-border-strong);
-	box-shadow: var(--shell-shadow-bar);
-	opacity: 0.28;
-	transition:
-		opacity var(--shell-dur-fast) ease,
-		background-color var(--shell-dur-fast) ease,
-		border-color var(--shell-dur-fast) ease;
-}
-
-.cc-tile-wrap.compact .cc-edit-capsule {
-	padding: 1px 2px;
-}
-
-.cc-edit-capsule.has-pinned {
-	opacity: 0.92;
-}
-
-.cc-edit-overlay:hover .cc-edit-capsule,
-.cc-tile-wrap.selected .cc-edit-capsule {
-	opacity: 1;
-	background-color: var(--shell-surface-solid);
-	border-color: var(--shell-border-strong);
-}
-
-button.cc-edit-remove,
-button.cc-edit-pin {
-	min-width: 19px;
-	min-height: 19px;
-	padding: 0;
-	margin: 0;
-	border-radius: var(--shell-radius-chip);
-	background-color: transparent;
-	background-image: none;
-	color: var(--shell-fg-muted);
-	border: none;
-	box-shadow: none;
-	transition:
-		background-color var(--shell-dur-fast) ease,
-		color var(--shell-dur-fast) ease;
-}
-
-.cc-tile-wrap.compact button.cc-edit-remove,
-.cc-tile-wrap.compact button.cc-edit-pin {
+.cc-tile-wrap.compact button.cc-edit-remove, .cc-tile-wrap.compact button.cc-edit-pin {
 	min-width: 16px;
 	min-height: 16px;
-}
-
-button.cc-edit-remove:hover {
-	background-color: var(--shell-error);
-	color: var(--shell-on-danger);
 }
 
 button.cc-edit-pin:hover {
@@ -292,201 +145,25 @@ button.cc-edit-pin.pinned:hover {
 	background-color: color-mix(in srgb, var(--shell-primary) 86%, var(--shell-fg));
 }
 
-.cc-edit-size-badge {
-	padding: 1px 6px;
-	border-radius: var(--shell-radius-chip);
-	font-size: var(--shell-text-xs);
-	font-weight: 700;
-	background-color: color-mix(in srgb, var(--shell-surface-solid) 92%, transparent);
-	color: color-mix(in srgb, var(--shell-fg) 64%, var(--shell-primary));
-	border: 1px solid color-mix(in srgb, var(--shell-primary) 42%, var(--shell-border));
-}
-
-/* Right-edge horizontal resize grip */
-.cc-resize-handle-zone {
-	min-width: 18px;
-	padding-right: 4px;
-	border-radius: 0 var(--shell-radius-card) var(--shell-radius-card) 0;
-	background-color: transparent;
-	transition: background-color var(--shell-dur-fast) ease;
-}
-
 .cc-tile-wrap.compact .cc-resize-handle-zone {
 	min-width: 14px;
 	padding-right: 3px;
 }
 
-.cc-resize-pill {
-	min-width: 2px;
-	min-height: 18px;
-	border-radius: var(--shell-radius-chip);
-	background-color: var(--shell-tint-4);
-	box-shadow: none;
-	opacity: 0;
-	transition:
-		min-width var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
-		min-height var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
-		opacity var(--shell-dur-fast) ease,
-		background-color var(--shell-dur-fast) ease;
-}
-
-.cc-tile-wrap.compact .cc-resize-pill {
-	min-height: 14px;
-}
-
-.cc-tile-wrap.selected .cc-resize-pill,
-.cc-edit-overlay:hover .cc-resize-pill {
-	opacity: 0.92;
-	min-width: 3px;
-	min-height: 22px;
-	background-color: color-mix(in srgb, var(--shell-primary) 82%, transparent);
-}
-
-.cc-resize-handle-zone:hover .cc-resize-pill,
-.cc-tile-wrap.resizing .cc-resize-pill {
-	opacity: 1;
-	min-width: 4px;
-	min-height: 28px;
-	background-color: var(--shell-primary);
-}
-
-/* Bottom-edge vertical resize grip */
-.cc-resize-bottom-zone {
-	min-height: 16px;
-	padding-bottom: 4px;
-	border-radius: 0 0 var(--shell-radius-card) var(--shell-radius-card);
-	background-color: transparent;
-	transition: background-color var(--shell-dur-fast) ease;
-}
-
-.cc-resize-pill-y {
-	min-width: 22px;
-	min-height: 2px;
-	border-radius: var(--shell-radius-chip);
-	background-color: var(--shell-tint-4);
-	box-shadow: none;
-	opacity: 0;
-	transition:
-		min-width var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
-		min-height var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
-		opacity var(--shell-dur-fast) ease,
-		background-color var(--shell-dur-fast) ease;
-}
-
-.cc-tile-wrap.selected .cc-resize-pill-y,
-.cc-edit-overlay:hover .cc-resize-pill-y {
-	opacity: 0.92;
-	min-width: 28px;
-	min-height: 3px;
-	background-color: color-mix(in srgb, var(--shell-primary) 82%, transparent);
-}
-
-.cc-resize-bottom-zone:hover .cc-resize-pill-y,
-.cc-tile-wrap.resizing .cc-resize-pill-y {
-	opacity: 1;
-	min-width: 34px;
-	min-height: 4px;
-	background-color: var(--shell-primary);
-}
-
-/* Bottom-right 2D corner grip (uses --shell-radius-inner so outer card corners stay concentric) */
-.cc-resize-corner-zone {
-	min-width: 20px;
-	min-height: 20px;
-	padding: 0 5px 5px 0;
-	border-radius: 0 0 var(--shell-radius-card) 0;
-	background-color: transparent;
-}
-
-.cc-resize-corner-grip {
-	min-width: 10px;
-	min-height: 10px;
-	border-right: 2.5px solid color-mix(in srgb, var(--shell-fg) 48%, transparent);
-	border-bottom: 2.5px solid color-mix(in srgb, var(--shell-fg) 48%, transparent);
-	border-radius: 0 0 var(--shell-radius-inner) 0;
-	opacity: 0.32;
-	transition:
-		border-color var(--shell-dur-fast) ease,
-		opacity var(--shell-dur-fast) ease;
-}
+.cc-tile-wrap.compact .cc-resize-pill { min-height: 14px; }
 
 .cc-tile-wrap.compact .cc-resize-corner-grip {
 	min-width: 8px;
 	min-height: 8px;
 }
 
-.cc-edit-overlay:hover .cc-resize-corner-grip,
-.cc-resize-corner-zone:hover .cc-resize-corner-grip,
-.cc-tile-wrap.selected .cc-resize-corner-grip {
-	opacity: 1;
-	border-right-color: var(--shell-primary);
-	border-bottom-color: var(--shell-primary);
-}
-
-.cc-resize-hud {
-	padding: 2px 8px;
-	border-radius: var(--shell-radius-chip);
-	font-size: var(--shell-text-sm);
-	font-weight: 700;
-	background-color: color-mix(in srgb, var(--shell-surface-solid) 92%, transparent);
-	color: color-mix(in srgb, var(--shell-fg) 62%, var(--shell-primary));
-	border: 1px solid color-mix(in srgb, var(--shell-primary) 48%, transparent);
-}
-
-/* Hide underlying tile cleanly while lifted in DragOverlay or stretching in ResizeGhost */
-.cc-tile-wrap.dragging .cc-tile-content,
-.cc-tile-wrap.dragging .cc-edit-overlay,
-.cc-tile-wrap.resizing .cc-tile-content,
-.cc-tile-wrap.resizing .cc-edit-overlay {
-	opacity: 0;
-}
-
-/* Crisp Dashed Drop Silhouette */
-.cc-drop-shadow {
-	border-radius: var(--shell-radius-card);
-	border: 1.5px dashed color-mix(in srgb, var(--shell-primary) 54%, var(--shell-fg));
-	background-color: color-mix(in srgb, var(--shell-primary) 7%, transparent);
-	box-shadow: none;
-}
-
-/* Continuous 180Hz Fluid Resize Ghost */
-.cc-resize-ghost {
-	padding: 0 8px;
-	border-radius: var(--shell-radius-card);
-	background-color: var(--shell-card-bg);
-	border: 1px solid color-mix(in srgb, var(--shell-primary) 44%, var(--shell-border));
-	box-shadow: var(--shell-shadow-popover);
-}
-
-.cc-resize-ghost.axis-x,
-.cc-resize-ghost.axis-xy {
-	border-right: 2px solid var(--shell-primary);
-}
-
-.cc-resize-ghost.axis-y,
-.cc-resize-ghost.axis-xy {
-	border-bottom: 2px solid var(--shell-primary);
-}
-
-/* Lifted Real-Tile DragOverlay Card — keeps exact neutral edit-mode tile style */
-.cc-drag-overlay {
-	border-radius: var(--shell-radius-card);
-	background-color: transparent;
-	border: none;
-	box-shadow: var(--shell-shadow-popover);
-	transition: box-shadow var(--shell-dur-fast) ease;
-}
-
-.cc-drag-overlay .tile,
-.cc-drag-overlay button.tile {
+.cc-drag-overlay .tile, .cc-drag-overlay button.tile {
 	border-color: color-mix(in srgb, var(--shell-fg) 26%, transparent);
 }
 
-.cc-drag-overlay.settling {
-	box-shadow: var(--shell-shadow-bar);
-}
+.cc-drag-overlay.settling { box-shadow: var(--shell-shadow-bar); }
 
-/* Tablet touch targets (>= 44px) */
+.tablet-mode button.cc-toast-dismiss,
 .tablet-mode button.cc-edit-remove,
 .tablet-mode button.cc-edit-pin {
 	min-width: 44px;
@@ -508,12 +185,7 @@ button.cc-edit-pin.pinned:hover {
 	text-shadow: none;
 }
 
-.tile-capsule-val.dragging {
-	color: color-mix(in srgb, var(--shell-fg) 62%, var(--shell-primary));
-}
-
-.tile-icon-circle.tile-capsule-icon,
-button.tile-icon-circle.tile-capsule-icon {
+.tile-icon-circle.tile-capsule-icon, button.tile-icon-circle.tile-capsule-icon {
 	background-color: var(--shell-tint-2);
 	background-image: none;
 	border-color: transparent;
@@ -521,8 +193,7 @@ button.tile-icon-circle.tile-capsule-icon {
 	box-shadow: none;
 }
 
-.tile-icon-circle.tile-capsule-icon.active,
-button.tile-icon-circle.tile-capsule-icon.active {
+.tile-icon-circle.tile-capsule-icon.active, button.tile-icon-circle.tile-capsule-icon.active {
 	background-color: var(--shell-tint-2);
 	background-image: none;
 	border-color: transparent;
@@ -530,10 +201,7 @@ button.tile-icon-circle.tile-capsule-icon.active {
 	box-shadow: none;
 }
 
-button.tile-icon-circle.tile-capsule-icon:hover {
-	background-color: var(--shell-tint-4);
-}
-
+button.tile-icon-circle.tile-capsule-icon:hover,
 button.tile-icon-circle.tile-capsule-icon.active:hover {
 	background-color: var(--shell-tint-4);
 }
@@ -558,9 +226,7 @@ button.tile-capsule-expand-btn {
 	border: 1px solid transparent;
 	box-shadow: none;
 	color: var(--shell-fg-muted);
-	transition:
-		background-color var(--shell-dur-fast) ease,
-		color var(--shell-dur-fast) ease;
+	transition: background-color var(--shell-dur-fast) ease, color var(--shell-dur-fast) ease;
 }
 
 button.tile-capsule-expand-btn:hover {
@@ -568,9 +234,7 @@ button.tile-capsule-expand-btn:hover {
 	color: var(--shell-fg);
 }
 
-button.tile-capsule-expand-btn:active {
-	opacity: 0.86;
-}
+button.tile-capsule-expand-btn:active { opacity: 0.86; }
 
 /* === Inline Quick-Expand Drawer === */
 .cc-tile-wrap.inline-active {
@@ -579,16 +243,12 @@ button.tile-capsule-expand-btn:active {
 	outline-offset: -1px;
 }
 
-.cc-inline-revealer {
-	margin: 0;
-}
+.cc-inline-revealer { margin: 0; }
 
 .cc-inline-drawer {
 	padding: 8px 10px 10px 10px;
 	margin-top: 2px;
-	border-radius: var(--shell-radius-card);
-	background-color: var(--shell-card-bg);
-	border: 1px solid var(--shell-border-strong);
+	border-color: var(--shell-border-strong);
 	box-shadow: none;
 }
 
@@ -604,17 +264,10 @@ button.tile-capsule-expand-btn:active {
 	color: var(--shell-fg);
 }
 
-button.cc-inline-btn {
-	min-width: 26px;
-	min-height: 26px;
-	padding: 0;
-	border-radius: var(--shell-radius-chip);
-}
-
 .cc-inline-scroll {
 	background-color: transparent;
 	opacity: 1;
-	transition: opacity 140ms ease;
+	transition: opacity var(--shell-dur-fast) ease;
 }
 
 .cc-inline-scroll.switching {
@@ -622,19 +275,14 @@ button.cc-inline-btn {
 	transition: none;
 }
 
-/* === Multi-Page Indicators (minimal pill dots in view mode, tabs in edit mode) === */
+/* === Multi-Page Indicators & Cross-Page Drop Targets === */
 .cc-page-stack {
 	background-color: transparent;
 	transition: transform var(--shell-dur-fast) cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.cc-page-stack.bounce-left {
-	transform: translateX(10px);
-}
-
-.cc-page-stack.bounce-right {
-	transform: translateX(-10px);
-}
+.cc-page-stack.bounce-left { transform: translateX(10px); }
+.cc-page-stack.bounce-right { transform: translateX(-10px); }
 
 .cc-page-dots {
 	padding: 0;
@@ -647,7 +295,7 @@ button.cc-page-dot {
 	min-height: 0;
 	padding: 4px 3px;
 	margin: 0;
-	border-radius: 999px;
+	border-radius: var(--shell-radius-chip);
 	background-color: transparent;
 	background-image: none;
 	border: none;
@@ -657,13 +305,9 @@ button.cc-page-dot {
 .cc-page-dot-pill {
 	min-width: 6px;
 	min-height: 6px;
-	border-radius: 999px;
+	border-radius: var(--shell-radius-chip);
 	background-color: var(--shell-tint-4);
-	transition:
-		min-width var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
-		min-height var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1),
-		background-color var(--shell-dur-fast) ease,
-		box-shadow var(--shell-dur-fast) ease;
+	transition: min-width var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1), min-height var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1), background-color var(--shell-dur-fast) ease, box-shadow var(--shell-dur-fast) ease;
 }
 
 button.cc-page-dot:hover .cc-page-dot-pill {
@@ -687,16 +331,11 @@ button.cc-page-dot.cc-page-dot-add {
 	min-height: 18px;
 	padding: 0;
 	margin-left: 2px;
-	border-radius: 999px;
+	border-radius: var(--shell-radius-chip);
 	background-color: var(--shell-tint-2);
 	border: 1px solid var(--shell-border);
 	color: var(--shell-fg-muted);
-	transition:
-		background-color var(--shell-dur-fast) ease,
-		border-color var(--shell-dur-fast) ease,
-		color var(--shell-dur-fast) ease,
-		box-shadow var(--shell-dur-fast) ease,
-		transform var(--shell-dur-fast) ease;
+	transition: background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease, color var(--shell-dur-fast) ease, box-shadow var(--shell-dur-fast) ease, transform var(--shell-dur-fast) ease;
 }
 
 button.cc-page-dot.cc-page-dot-add:hover {
@@ -711,8 +350,6 @@ button.cc-page-dot.cc-page-dot-add.drop-target {
 	box-shadow: 0 0 0 2px color-mix(in srgb, var(--shell-primary) 35%, transparent);
 	transform: scale(1.12);
 }
-
-/* === Cross-Page Drop Targets & Empty Page Zone (Edit Mode) === */
 
 .cc-edge-drop-hint {
 	min-width: 56px;

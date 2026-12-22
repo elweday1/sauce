@@ -1,8 +1,7 @@
 /* ============================================================================
    STANDALONE WALLPAPER MODULE CSS (src/modules/wallpaper/style.css)
-   100% GTK 4.22.5 valid CSS using semantic --shell-* tokens across all 6 themes.
+   100% GTK 4.22 valid CSS using semantic --shell-* tokens.
    ============================================================================ */
-
 window.shell-wallpapers-window {
 	background-color: transparent;
 	background-image: none;
@@ -19,9 +18,7 @@ window.shell-wallpaper-window {
 	box-shadow: none;
 }
 
-button.wp-backdrop-dismiss,
-button.wp-backdrop-dismiss:hover,
-button.wp-backdrop-dismiss:active {
+button.wp-backdrop-dismiss, button.wp-backdrop-dismiss:hover, button.wp-backdrop-dismiss:active {
 	background-color: var(--shell-scrim);
 	background-image: none;
 	border: none;
@@ -31,10 +28,6 @@ button.wp-backdrop-dismiss:active {
 	margin: 0;
 	opacity: 0;
 	transition: opacity var(--shell-dur-fade-in) var(--shell-ease-standard);
-}
-
-button.wp-backdrop-dismiss.entered {
-	opacity: 1;
 }
 
 button.wp-backdrop-dismiss.exiting {
@@ -53,20 +46,16 @@ button.wp-backdrop-dismiss.exiting {
 	transition: opacity var(--shell-dur-fade-in) var(--shell-ease-enter);
 }
 
-.wp-modal-dialog.entered {
-	opacity: 1;
-}
-
 .wp-modal-dialog.exiting {
 	opacity: 0;
 	transition: opacity var(--shell-dur-fade-out) var(--shell-ease-exit);
 }
 
+button.wp-backdrop-dismiss.entered,
+.wp-modal-dialog.entered,
 .reduce-motion button.wp-backdrop-dismiss,
 .reduce-motion .wp-modal-dialog,
 .reduce-motion .wp-modal-dialog.exiting {
-	transition: none;
-	animation: none;
 	opacity: 1;
 }
 
@@ -109,16 +98,19 @@ searchentry.wp-search {
 	font-size: var(--shell-text-sm);
 }
 
+button.wp-icon-btn, button.wp-chip {
+	background-color: var(--shell-card-bg);
+	background-image: none;
+	border: 1px solid var(--shell-border);
+	transition: background-color var(--shell-dur-fast) ease, color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease;
+}
+
 button.wp-icon-btn {
 	min-width: 30px;
 	min-height: 30px;
 	padding: 0;
 	border-radius: var(--shell-radius-pill);
-	background-color: var(--shell-card-bg);
-	background-image: none;
-	border: 1px solid var(--shell-border);
 	color: var(--shell-fg);
-	transition: background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease;
 }
 
 button.wp-icon-btn:hover {
@@ -130,13 +122,9 @@ button.wp-chip {
 	min-height: 26px;
 	padding: 2px 10px;
 	border-radius: var(--shell-radius-chip);
-	background-color: var(--shell-card-bg);
-	background-image: none;
-	border: 1px solid var(--shell-border);
 	color: var(--shell-fg-muted);
 	font-size: var(--shell-text-xs);
 	font-weight: 600;
-	transition: background-color var(--shell-dur-fast) ease, color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease;
 }
 
 button.wp-chip:hover {
@@ -190,14 +178,7 @@ button.wp-card {
 	transition: border-color var(--shell-dur-fast) ease, transform var(--shell-dur-micro) var(--shell-ease-standard);
 }
 
-button.wp-card:hover {
-	border-color: var(--shell-tint-5);
-}
-
-button.wp-card:focus-visible {
-	outline: 2px solid var(--shell-focus-ring);
-	outline-offset: 2px;
-}
+button.wp-card:hover { border-color: var(--shell-tint-5); }
 
 button.wp-card.active {
 	border-color: var(--shell-secondary);
@@ -209,13 +190,8 @@ button.wp-card.applying {
 	border-color: var(--shell-secondary);
 }
 
-button.wp-card:active {
-	opacity: 0.88;
-}
-
-.wp-empty-card {
-	padding: 20px 16px;
-}
+button.wp-card:active { opacity: 0.88; }
+.wp-empty-card { padding: 20px 16px; }
 
 .wp-active-badge {
 	min-width: 22px;

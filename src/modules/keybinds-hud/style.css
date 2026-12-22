@@ -1,8 +1,6 @@
 /* Keybinds Cheat Sheet HUD Module (src/modules/keybinds-hud/style.css) */
 
-window.kh-window {
-	background-color: transparent;
-}
+window.kh-window { background-color: transparent; }
 
 button.kh-scrim {
 	background-color: var(--shell-scrim);
@@ -12,15 +10,6 @@ button.kh-scrim {
 	box-shadow: none;
 	opacity: 0;
 	transition: opacity calc(180ms * var(--shell-anim-scale)) cubic-bezier(0.2, 0, 0, 1);
-}
-
-button.kh-scrim.entered {
-	opacity: 1;
-}
-
-button.kh-scrim.exiting {
-	opacity: 0;
-	transition: opacity calc(130ms * var(--shell-anim-scale)) cubic-bezier(0.4, 0, 1, 1);
 }
 
 .kh-dialog {
@@ -35,8 +24,14 @@ button.kh-scrim.exiting {
 	transition: opacity calc(185ms * var(--shell-anim-scale)) var(--shell-ease-enter);
 }
 
+button.kh-scrim.entered,
 .kh-dialog.entered {
 	opacity: 1;
+}
+
+button.kh-scrim.exiting {
+	opacity: 0;
+	transition: opacity calc(130ms * var(--shell-anim-scale)) cubic-bezier(0.4, 0, 1, 1);
 }
 
 .kh-dialog.exiting {
@@ -47,8 +42,6 @@ button.kh-scrim.exiting {
 .reduce-motion button.kh-scrim,
 .reduce-motion .kh-dialog,
 .reduce-motion .kh-dialog.exiting {
-	transition: none;
-	animation: none;
 	opacity: 1;
 }
 
@@ -76,9 +69,7 @@ button.kh-bind-btn:hover {
 	border-color: var(--shell-border-strong);
 }
 
-button.kh-bind-btn:active {
-	background-color: var(--shell-pill-hover-bg);
-}
+button.kh-bind-btn:active { background-color: var(--shell-pill-hover-bg); }
 
 button.kh-bind-btn.copied {
 	background-color: var(--shell-success-bg);
@@ -118,6 +109,4 @@ button.kh-bind-btn.copied {
 	border-top: 1px solid var(--shell-border);
 }
 
-.tablet-mode button.kh-bind-btn {
-	min-height: 44px;
-}
+.tablet-mode button.kh-bind-btn { min-height: 44px; }

@@ -1,8 +1,7 @@
 /* ============================================================================
    STANDALONE POWERMENU MODULE CSS (src/modules/powermenu/style.css)
-   100% GTK 4.22.5 valid CSS using semantic --shell-* tokens across all 6 themes.
+   100% GTK 4.22 valid CSS using semantic --shell-* tokens.
    ============================================================================ */
-
 window.shell-powermenu-window {
 	background-color: transparent;
 	background-image: none;
@@ -12,10 +11,7 @@ window.shell-powermenu-window {
 	font-family: var(--shell-font);
 }
 
-/* Completely transparent click-outside dismiss surface (no dimming backdrop) */
-button.pm-dismiss-layer,
-button.pm-dismiss-layer:hover,
-button.pm-dismiss-layer:active {
+button.pm-dismiss-layer, button.pm-dismiss-layer:hover, button.pm-dismiss-layer:active {
 	background-color: transparent;
 	background-image: none;
 	border: none;
@@ -36,26 +32,15 @@ button.pm-dismiss-layer:active {
 	transition: opacity var(--shell-dur-fade-in) var(--shell-ease-enter);
 }
 
-.pm-dialog.entered {
-	opacity: 1;
-}
+.pm-dialog.entered, .reduce-motion .pm-dialog, .reduce-motion .pm-dialog.exiting { opacity: 1; }
 
 .pm-dialog.exiting {
 	opacity: 0;
 	transition: opacity var(--shell-dur-fade-out) var(--shell-ease-exit);
 }
 
-.reduce-motion .pm-dialog,
-.reduce-motion .pm-dialog.exiting {
-	transition: none;
-	animation: none;
-	opacity: 1;
-}
-
-/* Header */
-.pm-header {
-	padding: 0 4px 2px 4px;
-}
+/* === Header & Action Cards === */
+.pm-header { padding: 0 4px 2px 4px; }
 
 .pm-title {
 	font-size: var(--shell-text-md, 14px);
@@ -77,23 +62,20 @@ button.pm-close-btn {
 	border: 1px solid transparent;
 	box-shadow: none;
 	color: var(--shell-fg-muted);
-	transition:
-		background-color var(--shell-dur-fast) ease,
-		color var(--shell-dur-fast) ease;
+	transition: background-color var(--shell-dur-fast) ease, color var(--shell-dur-fast) ease;
 }
 
-button.pm-close-btn:hover {
+button.pm-close-btn:hover, button.pm-close-btn:focus-visible {
 	background-color: var(--shell-tint-3);
 	color: var(--shell-fg);
 }
 
-button.pm-close-btn:focus-visible {
-	background-color: var(--shell-tint-3);
+button.pm-close-btn:focus-visible,
+button.pm-card:focus-visible,
+button.pm-error-dismiss:focus-visible {
 	border-color: var(--shell-focus-ring);
-	color: var(--shell-fg);
 }
 
-/* Action cards — padding lives inside .pm-card-content so the GPU shader fills edge-to-edge */
 button.pm-card {
 	padding: 0;
 	border-radius: var(--shell-radius-pill);
@@ -102,53 +84,32 @@ button.pm-card {
 	border: 1px solid var(--shell-border);
 	box-shadow: none;
 	color: var(--shell-fg);
-	transition:
-		background-color var(--shell-dur-fast) ease,
-		border-color var(--shell-dur-fast) ease,
-		transform var(--shell-dur-micro) var(--shell-ease-standard);
+	transition: background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease, transform var(--shell-dur-micro) var(--shell-ease-standard);
 }
 
-.pm-card-content {
-	padding: 12px 8px 10px 8px;
-}
-
-button.pm-card:hover {
-	background-color: var(--shell-tint-2);
-	border-color: var(--shell-border-strong);
-}
-
-button.pm-card:focus-visible {
-	background-color: var(--shell-tint-2);
-	border-color: var(--shell-focus-ring);
-}
-
-button.pm-card:disabled {
-	opacity: 0.55;
-}
+.pm-card-content { padding: 12px 8px 10px 8px; }
+button.pm-card:hover, button.pm-card:focus-visible { background-color: var(--shell-tint-2); }
+button.pm-card:hover { border-color: var(--shell-border-strong); }
+button.pm-card:disabled { opacity: 0.55; }
 
 button.pm-card.holding {
 	transform: scale(0.975);
 	border-color: var(--shell-primary);
 }
 
-button.pm-card.warn:hover,
-button.pm-card.warn.holding {
+button.pm-card.warn:hover, button.pm-card.warn.holding {
 	border-color: color-mix(in srgb, var(--shell-warn) 64%, transparent);
 }
 
-button.pm-card.danger:hover,
-button.pm-card.danger.holding {
+button.pm-card.danger:hover, button.pm-card.danger.holding {
 	border-color: color-mix(in srgb, var(--shell-error) 76%, transparent);
 }
 
-/* Circular icon well */
 .pm-icon-well {
 	border-radius: var(--shell-radius-chip);
 	background-color: color-mix(in srgb, var(--shell-primary) 14%, var(--shell-tint-1));
 	border: 1px solid color-mix(in srgb, var(--shell-primary) 24%, transparent);
-	transition:
-		background-color var(--shell-dur-fast) ease,
-		border-color var(--shell-dur-fast) ease;
+	transition: background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease;
 }
 
 .pm-icon-well.warn {
@@ -166,21 +127,15 @@ button.pm-card.danger.holding {
 	border-color: color-mix(in srgb, var(--shell-on-primary) 42%, transparent);
 }
 
-.pm-icon-holding {
-	color: var(--shell-on-primary);
-}
-
 .pm-card-label {
 	font-size: 11.5px;
 	font-weight: 600;
 	color: var(--shell-fg);
 }
 
-button.pm-card.holding .pm-card-label {
-	color: var(--shell-on-primary);
-}
+.pm-icon-holding, button.pm-card.holding .pm-card-label { color: var(--shell-on-primary); }
 
-/* Error bar (only shown if a D-Bus execution error occurs) */
+/* === Error Bar === */
 .pm-error-bar {
 	padding: 8px 12px;
 	border-radius: var(--shell-radius-control);
@@ -205,21 +160,11 @@ button.pm-error-dismiss {
 	color: var(--shell-fg);
 	font-size: var(--shell-text-xs);
 	font-weight: 600;
-	transition:
-		background-color var(--shell-dur-fast) ease,
-		border-color var(--shell-dur-fast) ease;
+	transition: background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease;
 }
 
-button.pm-error-dismiss:hover {
+button.pm-error-dismiss:hover, button.pm-error-dismiss:focus-visible {
 	background-color: var(--shell-tint-3);
-	border-color: var(--shell-border-strong);
 }
 
-button.pm-error-dismiss:focus-visible {
-	background-color: var(--shell-tint-3);
-	border-color: var(--shell-focus-ring);
-}
-
-.tablet-mode button.pm-card {
-	min-height: 44px;
-}
+button.pm-error-dismiss:hover { border-color: var(--shell-border-strong); }

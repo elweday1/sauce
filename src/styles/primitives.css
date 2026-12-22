@@ -1,13 +1,12 @@
 /* ============================================================================
-   SHARED ACCESSIBLE PRIMITIVES (src/styles/primitives.css)
-   Self-contained foundational primitives consumable by ANY standalone module
-   (e.g. notifications-only, OSD-only, polkit-only) without loading base.css.
-   Parameterized 100% by semantic tokens from tokens.css & active themes/*.css.
-   100% GTK 4.22.5 valid, WCAG 2.1 AA/AAA compliant, ZERO `outline: none`.
-   ============================================================================ */
+SHARED ACCESSIBLE PRIMITIVES (src/styles/primitives.css)
+Priority 500 (HOST_CSS_PRIORITY.BASE): foundational primitives consumable by
+any standalone module, parameterized 100% by tokens.css & active themes.
+100% GTK 4.22 valid, WCAG 2.1 AA/AAA compliant, ZERO `outline: none`.
+============================================================================ */
 
-/* === Base Transparent Shell Window Typography === */
-window.shell-bar-window {
+/* === Base Transparent Shell Window & Shared Primitives === */
+window.shell-bar-window, window.shell-window, .shell-window {
 	background-color: transparent;
 	background-image: none;
 	color: var(--shell-fg);
@@ -18,6 +17,50 @@ window.shell-bar-window {
 	box-shadow: none;
 }
 
+.shell-modal-surface {
+	background-color: var(--shell-glass-modal);
+	background-image: var(--shell-modal-sheen);
+	color: var(--shell-fg);
+	border: 1px solid var(--shell-glass-border, var(--shell-border-strong));
+	border-radius: var(--shell-radius-modal);
+	box-shadow: var(--shell-shadow-modal);
+	font-family: var(--shell-font);
+	font-size: var(--shell-font-size);
+}
+
+.shell-hit-btn, button.shell-hit-btn {
+	background-color: transparent;
+	background-image: none;
+	border: none;
+	box-shadow: none;
+	padding: 0;
+	color: var(--shell-fg);
+	transition: background-color var(--shell-dur-fast) ease, color var(--shell-dur-fast) ease;
+}
+
+.shell-hit-btn:hover, button.shell-hit-btn:hover { background-color: var(--shell-tint-2); }
+
+.shell-banner {
+	padding: 8px 12px;
+	border-radius: var(--shell-radius-control);
+	background-color: var(--shell-card-bg);
+	border: 1px solid var(--shell-border);
+	color: var(--shell-fg);
+	font-size: var(--shell-text-sm);
+}
+
+.shell-banner.info {
+	background-color: var(--shell-info-bg);
+	border-color: color-mix(in srgb, var(--shell-info) 48%, transparent);
+	color: var(--shell-info);
+}
+
+.shell-banner.success {
+	background-color: var(--shell-success-bg);
+	border-color: color-mix(in srgb, var(--shell-success) 48%, transparent);
+	color: var(--shell-success);
+}
+
 /* === GPU-Accelerated Utility Keyframes === */
 @keyframes shell-spin {
 	from { transform: rotate(0deg); }
@@ -25,14 +68,23 @@ window.shell-bar-window {
 }
 
 @keyframes shell-pulse {
-	0% { opacity: 1; transform: scale(1); }
-	50% { opacity: 0.45; transform: scale(0.84); }
-	100% { opacity: 1; transform: scale(1); }
+	0% {
+		opacity: 1;
+		transform: scale(1);
+	}
+
+	50% {
+		opacity: 0.45;
+		transform: scale(0.84);
+	}
+
+	100% {
+		opacity: 1;
+		transform: scale(1);
+	}
 }
 
-.shell-spin {
-	animation: shell-spin var(--shell-dur-loop) linear infinite;
-}
+.shell-spin { animation: shell-spin var(--shell-dur-loop) linear infinite; }
 
 /* === Material Symbols Rounded Variable Icon Font === */
 .mat-icon {
@@ -50,30 +102,102 @@ window.shell-bar-window {
 	font-variation-settings: "FILL" 1, "GRAD" -25, "opsz" 24, "wght" 500;
 }
 
-.mat-icon.icon-12 { font-size: 12px; min-width: 12px; min-height: 12px; }
-.mat-icon.icon-13 { font-size: 13px; min-width: 13px; min-height: 13px; }
-.mat-icon.icon-14 { font-size: 14px; min-width: 14px; min-height: 14px; }
-.mat-icon.icon-15 { font-size: 15px; min-width: 15px; min-height: 15px; }
-.mat-icon.icon-16 { font-size: 16px; min-width: 16px; min-height: 16px; }
-.mat-icon.icon-17 { font-size: 17px; min-width: 17px; min-height: 17px; }
-.mat-icon.icon-18 { font-size: 18px; min-width: 18px; min-height: 18px; }
-.mat-icon.icon-20 { font-size: 20px; min-width: 20px; min-height: 20px; }
-.mat-icon.icon-22 { font-size: 22px; min-width: 22px; min-height: 22px; }
-.mat-icon.icon-24 { font-size: 24px; min-width: 24px; min-height: 24px; }
-.mat-icon.icon-26 { font-size: 26px; min-width: 26px; min-height: 26px; }
-.mat-icon.icon-28 { font-size: 28px; min-width: 28px; min-height: 28px; }
-.mat-icon.icon-32 { font-size: 32px; min-width: 32px; min-height: 32px; }
-.mat-icon.icon-36 { font-size: 36px; min-width: 36px; min-height: 36px; }
-
-/* === Tabular Numerals & Semantic Text/Icon Helpers === */
-.shell-num {
-	font-feature-settings: "tnum" 1;
+.mat-icon.icon-12 {
+	font-size: 12px;
+	min-width: 12px;
+	min-height: 12px;
 }
 
-.shell-muted { color: var(--shell-fg-muted); }
+.mat-icon.icon-13 {
+	font-size: 13px;
+	min-width: 13px;
+	min-height: 13px;
+}
+
+.mat-icon.icon-14 {
+	font-size: 14px;
+	min-width: 14px;
+	min-height: 14px;
+}
+
+.mat-icon.icon-15 {
+	font-size: 15px;
+	min-width: 15px;
+	min-height: 15px;
+}
+
+.mat-icon.icon-16 {
+	font-size: 16px;
+	min-width: 16px;
+	min-height: 16px;
+}
+
+.mat-icon.icon-17 {
+	font-size: 17px;
+	min-width: 17px;
+	min-height: 17px;
+}
+
+.mat-icon.icon-18 {
+	font-size: 18px;
+	min-width: 18px;
+	min-height: 18px;
+}
+
+.mat-icon.icon-20 {
+	font-size: 20px;
+	min-width: 20px;
+	min-height: 20px;
+}
+
+.mat-icon.icon-22 {
+	font-size: 22px;
+	min-width: 22px;
+	min-height: 22px;
+}
+
+.mat-icon.icon-24 {
+	font-size: 24px;
+	min-width: 24px;
+	min-height: 24px;
+}
+
+.mat-icon.icon-26 {
+	font-size: 26px;
+	min-width: 26px;
+	min-height: 26px;
+}
+
+.mat-icon.icon-28 {
+	font-size: 28px;
+	min-width: 28px;
+	min-height: 28px;
+}
+
+.mat-icon.icon-32 {
+	font-size: 32px;
+	min-width: 32px;
+	min-height: 32px;
+}
+
+.mat-icon.icon-36 {
+	font-size: 36px;
+	min-width: 36px;
+	min-height: 36px;
+}
+
+/* === Typography, Tabular Numerals & Semantic Text/Icon Helpers === */
+.shell-num { font-feature-settings: "tnum" 1; }
+
+.shell-muted,
+.shell-setting-row-icon,
+statuspage label.description,
+popover.shell-popover searchentry > image {
+	color: var(--shell-fg-muted);
+}
+
 .shell-subtle { color: var(--shell-fg-subtle); }
-.shell-accent-text { color: var(--shell-secondary); }
-.shell-primary-icon { color: var(--shell-secondary); }
+.shell-accent-text, .shell-primary-icon { color: var(--shell-secondary); }
 .shell-warn-icon { color: var(--shell-warn); }
 .shell-danger-icon { color: var(--shell-danger); }
 .shell-good-icon { color: var(--shell-success); }
@@ -84,10 +208,88 @@ window.shell-bar-window {
 	margin: 0 1px;
 }
 
-/* === Frosted Glass Tooltips (matches Shell Tonal Optics glass with zero nested box) === */
-tooltip,
-tooltip.background,
-tooltip.csd {
+.shell-text-title, .toast-title {
+	font-size: var(--shell-text-md);
+	font-weight: 700;
+	color: var(--shell-fg);
+}
+
+.shell-text-sub, .shell-pop-sub, .toast-body {
+	font-size: var(--shell-text-sm);
+	color: var(--shell-fg-muted);
+}
+
+.shell-text-muted, .shell-setting-group-desc, .shell-setting-row-desc, .shell-confirm-msg {
+	font-size: var(--shell-text-xs);
+	color: var(--shell-fg-muted);
+}
+
+.shell-pop-title {
+	font-size: var(--shell-text-lg);
+	font-weight: 700;
+	color: var(--shell-fg);
+}
+
+.shell-section-label {
+	font-size: var(--shell-text-xs);
+	font-weight: 700;
+	color: var(--shell-fg-subtle);
+	letter-spacing: 0.45px;
+}
+
+.shell-dash-clock {
+	font-size: calc(var(--shell-font-size) * 2.5);
+	font-weight: 700;
+	color: var(--shell-fg);
+	letter-spacing: -0.5px;
+}
+
+.shell-hero-temp {
+	font-size: calc(var(--shell-font-size) * 2.16);
+	font-weight: 700;
+	color: var(--shell-fg);
+}
+
+.shell-big-countdown {
+	font-size: calc(var(--shell-font-size) * 2);
+	font-weight: 700;
+	color: var(--shell-fg);
+}
+
+.shell-setting-group-title, .shell-confirm-title {
+	font-size: var(--shell-text-sm);
+	font-weight: 700;
+	color: var(--shell-fg);
+}
+
+.tile-title, .shell-setting-row-title {
+	font-size: var(--shell-text-md);
+	font-weight: 600;
+	color: var(--shell-fg);
+}
+
+.tile-compact-lbl {
+	font-size: var(--shell-text-md);
+	font-weight: 600;
+}
+
+.tile-subtitle {
+	font-size: var(--shell-text-sm);
+	font-weight: 500;
+	color: var(--shell-fg-muted);
+}
+
+.tile-value {
+	font-size: var(--shell-text-sm);
+	font-weight: 600;
+	color: var(--shell-fg-muted);
+	margin-left: 6px;
+}
+
+.tile-value.dragging { color: var(--shell-secondary); }
+
+/* === Frosted Glass Tooltips === */
+tooltip, tooltip.background, tooltip.csd {
 	margin: 0;
 	padding: 0;
 	background-color: var(--shell-glass-popover, rgba(18, 22, 32, 0.22));
@@ -101,8 +303,7 @@ tooltip.csd {
 	font-weight: 500;
 }
 
-tooltip > box,
-tooltip.background > box {
+tooltip > box, tooltip.background > box {
 	margin: 0;
 	padding: 5px 10px;
 	background-color: transparent;
@@ -142,9 +343,41 @@ scrollbar:hover slider {
 	background-color: var(--shell-tint-5);
 }
 
-/* === Frosted Popover Entry & SearchEntry === */
+/* === Transparent Structural Container Resets === */
+.tile-overlay-host, .shell-slider, popover.shell-popover, popover.shell-popover.background {
+	background-color: transparent;
+	background-image: none;
+	border: none;
+	box-shadow: none;
+}
+
+menubutton.shell-pill {
+	background-color: transparent;
+	background-image: none;
+	border: none;
+	box-shadow: none;
+	padding: 0;
+	margin: 0;
+	min-height: 0;
+	min-width: 0;
+}
+
+scrolledwindow, scrolledwindow > viewport { background-color: transparent; }
+
+scrolledwindow.shell-thumb-frame, scrolledwindow.shell-thumb-frame > viewport {
+	background-color: transparent;
+	border: none;
+	box-shadow: none;
+}
+
+.shell-thumb-fallback { background-color: var(--shell-tint-1); }
+
+/* === Frosted Entries & SearchEntries (.shell-entry & Popover Inputs) === */
 popover.shell-popover entry,
-popover.shell-popover searchentry {
+popover.shell-popover searchentry,
+.shell-entry,
+entry.shell-entry,
+searchentry.shell-entry {
 	min-height: 34px;
 	padding: 0 10px;
 	border-radius: var(--shell-radius-control);
@@ -156,21 +389,24 @@ popover.shell-popover searchentry {
 	caret-color: var(--shell-secondary);
 	font-family: var(--shell-font);
 	font-size: var(--shell-font-size);
-	transition:
-		border-color var(--shell-dur-fast) ease,
-		background-color var(--shell-dur-fast) ease;
+	transition: border-color var(--shell-dur-fast) ease, background-color var(--shell-dur-fast) ease;
 }
 
-popover.shell-popover entry:focus-within,
-popover.shell-popover searchentry:focus-within {
+.shell-entry, entry.shell-entry, searchentry.shell-entry { padding: 0 11px; }
+
+popover.shell-popover entry:focus-within, popover.shell-popover searchentry:focus-within {
 	background-color: var(--shell-well-bg);
 	border-color: var(--shell-focus-ring);
 	outline: 2px solid var(--shell-focus-ring);
 	outline-offset: 1px;
 }
 
-popover.shell-popover searchentry > image {
-	color: var(--shell-fg-muted);
+.shell-entry:focus-within, entry.shell-entry:focus-within, searchentry.shell-entry:focus-within {
+	border-color: var(--shell-focus-ring);
+}
+
+.shell-entry:disabled, entry.shell-entry:disabled, searchentry.shell-entry:disabled {
+	opacity: 0.45;
 }
 
 /* === Bespoke Frosted Glass Calendar === */
@@ -202,9 +438,7 @@ popover.shell-popover calendar > header > button {
 	color: var(--shell-secondary);
 }
 
-popover.shell-popover calendar > header > button:hover {
-	background-color: var(--shell-tint-2);
-}
+popover.shell-popover calendar > header > button:hover { background-color: var(--shell-tint-2); }
 
 popover.shell-popover calendar > grid > label.day-name {
 	color: var(--shell-fg-muted);
@@ -212,7 +446,7 @@ popover.shell-popover calendar > grid > label.day-name {
 	padding: 4px 0;
 }
 
-/* === Sparkline Chart & Legend Indicators === */
+/* === Sparkline, Legend Dots & Unread Dot === */
 .shell-sparkline {
 	border-radius: var(--shell-radius-control);
 	background-color: var(--shell-well-bg);
@@ -227,22 +461,15 @@ popover.shell-popover calendar > grid > label.day-name {
 .shell-legend-dot.ram { background-color: var(--shell-secondary); }
 .shell-legend-dot.cpu { background-color: var(--shell-primary); }
 
-/* === Reset Outer menubutton Wrapper so ONLY Its Inner Button Paints the Pill === */
-menubutton.shell-pill {
-	background-color: transparent;
-	background-image: none;
-	border: none;
-	box-shadow: none;
-	padding: 0;
-	margin: 0;
-	min-height: 0;
-	min-width: 0;
+.notif-unread-dot {
+	min-width: 7px;
+	min-height: 7px;
+	border-radius: var(--shell-radius-chip);
+	background-color: var(--shell-error);
 }
 
 /* === Modern Translucent Pill Surface (Bar Applets & Modules) === */
-box.shell-pill,
-button.shell-pill,
-menubutton.shell-pill > button {
+box.shell-pill, button.shell-pill, menubutton.shell-pill > button {
 	min-height: 28px;
 	min-width: 0;
 	padding: 0 9px;
@@ -252,34 +479,23 @@ menubutton.shell-pill > button {
 	color: var(--shell-fg);
 	border: 1px solid var(--shell-tint-1);
 	box-shadow: var(--shell-rim-highlight);
-	transition:
-		background-color var(--shell-dur-fast) var(--shell-ease-standard),
-		border-color var(--shell-dur-fast) var(--shell-ease-standard),
-		color var(--shell-dur-fast) var(--shell-ease-standard),
-		transform var(--shell-dur-micro) var(--shell-ease-standard);
+	transition: background-color var(--shell-dur-fast) var(--shell-ease-standard), border-color var(--shell-dur-fast) var(--shell-ease-standard), color var(--shell-dur-fast) var(--shell-ease-standard), transform var(--shell-dur-micro) var(--shell-ease-standard);
 }
 
-box.shell-pill.icon-only,
-button.shell-pill.icon-only,
-menubutton.shell-pill.icon-only > button {
+box.shell-pill.icon-only, button.shell-pill.icon-only, menubutton.shell-pill.icon-only > button {
 	min-width: 28px;
 	min-height: 28px;
 	padding: 0;
 	border-radius: var(--shell-radius-pill);
 }
 
-box.shell-pill:hover,
-button.shell-pill:hover,
-menubutton.shell-pill > button:hover {
+box.shell-pill:hover, button.shell-pill:hover, menubutton.shell-pill > button:hover {
 	background-color: var(--shell-pill-hover-bg);
 	border-color: var(--shell-pill-hover-border);
 	box-shadow: inset 0 1px 0 var(--shell-tint-2);
 }
 
-button.shell-pill:active,
-menubutton.shell-pill > button:active {
-	opacity: 0.9;
-}
+button.shell-pill:active, menubutton.shell-pill > button:active { opacity: 0.9; }
 
 button.shell-pill:active,
 menubutton.shell-pill > button:active,
@@ -291,30 +507,18 @@ menubutton.shell-pill > button:checked {
 	box-shadow: var(--shell-rim-highlight-strong);
 }
 
-box.shell-pill.accent,
-button.shell-pill.accent,
-menubutton.shell-pill.accent > button {
+box.shell-pill.accent, button.shell-pill.accent, menubutton.shell-pill.accent > button {
 	background-color: var(--shell-pill-active-bg);
 	border-color: color-mix(in srgb, var(--shell-primary) 50%, transparent);
 	color: var(--shell-secondary);
 }
 
-box.shell-pill.warn,
-button.shell-pill.warn,
-menubutton.shell-pill.warn > button {
+box.shell-pill.warn, button.shell-pill.warn, menubutton.shell-pill.warn > button {
 	background-color: var(--shell-pill-bg);
 	border-color: var(--shell-tint-1);
 }
 
-box.shell-pill.danger,
-button.shell-pill.danger,
-menubutton.shell-pill.danger > button {
-	background-color: var(--shell-danger-bg);
-	border-color: color-mix(in srgb, var(--shell-danger) 55%, transparent);
-	color: var(--shell-danger);
-}
-
-/* === Inline Micro Buttons (Strictly Circular, Zero Horizontal Padding) === */
+/* === Inline Micro Buttons === */
 button.shell-micro-btn {
 	min-width: 22px;
 	min-height: 22px;
@@ -325,85 +529,18 @@ button.shell-micro-btn {
 	border: none;
 	box-shadow: none;
 	color: var(--shell-fg);
-	transition:
-		background-color var(--shell-dur-fast) ease,
-		color var(--shell-dur-fast) ease,
-		transform var(--shell-dur-micro) var(--shell-ease-standard);
+	transition: background-color var(--shell-dur-fast) ease, color var(--shell-dur-fast) ease, transform var(--shell-dur-micro) var(--shell-ease-standard);
 }
 
-button.shell-micro-btn:hover {
-	background-color: var(--shell-tint-3);
-}
-
-button.shell-micro-btn:active {
-	opacity: 0.86;
-}
-
-button.shell-micro-btn:disabled {
-	opacity: 0.32;
-}
+button.shell-micro-btn:hover { background-color: var(--shell-tint-3); }
+button.shell-micro-btn:disabled { opacity: 0.32; }
 
 button.shell-micro-btn.danger:hover {
 	background-color: color-mix(in srgb, var(--shell-error) 32%, transparent);
 }
 
-/* === Typography Hierarchy === */
-.shell-pop-title {
-	font-size: var(--shell-text-lg);
-	font-weight: 700;
-	color: var(--shell-fg);
-}
-
-.shell-pop-sub {
-	font-size: var(--shell-text-sm);
-	color: var(--shell-fg-muted);
-}
-
-.shell-section-label {
-	font-size: var(--shell-text-xs);
-	font-weight: 700;
-	color: var(--shell-fg-subtle);
-	letter-spacing: 0.45px;
-}
-
-.shell-dash-clock {
-	font-size: calc(var(--shell-font-size) * 2.5);
-	font-weight: 700;
-	color: var(--shell-fg);
-	letter-spacing: -0.5px;
-}
-
-.shell-hero-temp {
-	font-size: calc(var(--shell-font-size) * 2.16);
-	font-weight: 700;
-	color: var(--shell-fg);
-}
-
-.shell-big-countdown {
-	font-size: calc(var(--shell-font-size) * 2);
-	font-weight: 700;
-	color: var(--shell-fg);
-}
-
-/* === Notification Unread Dot === */
-.notif-unread-dot {
-	min-width: 7px;
-	min-height: 7px;
-	border-radius: var(--shell-radius-chip);
-	background-color: var(--shell-error);
-}
-
 /* === Popover Container & GPU Transitions (.shell-popover) === */
-popover.shell-popover,
-popover.shell-popover.background {
-	background-color: transparent;
-	background-image: none;
-	border: none;
-	box-shadow: none;
-}
-
-popover.shell-popover > contents,
-popover.shell-popover.background > contents {
+popover.shell-popover > contents, popover.shell-popover.background > contents {
 	margin: 7px 14px 20px 14px;
 	transform-origin: 50% 0%;
 	transform: translateY(0px) scale(1);
@@ -419,21 +556,10 @@ popover.shell-popover.background > contents {
 	font-size: var(--shell-font-size);
 }
 
-popover.shell-popover.pop-from-bottom > contents {
-	transform-origin: 50% 100%;
-}
-
-popover.shell-popover.pop-from-left > contents {
-	transform-origin: 0% 50%;
-}
-
-popover.shell-popover.pop-from-right > contents {
-	transform-origin: 100% 50%;
-}
-
-popover.shell-popover.pop-hidden > contents {
-	transform: translateY(-6px) scale(0.974);
-}
+popover.shell-popover.pop-from-bottom > contents { transform-origin: 50% 100%; }
+popover.shell-popover.pop-from-left > contents { transform-origin: 0% 50%; }
+popover.shell-popover.pop-from-right > contents { transform-origin: 100% 50%; }
+popover.shell-popover.pop-hidden > contents { transform: translateY(-6px) scale(0.974); }
 
 popover.shell-popover.pop-from-bottom.pop-hidden > contents {
 	transform: translateY(6px) scale(0.974);
@@ -479,9 +605,7 @@ popover.shell-popover > arrow {
 	box-shadow: var(--shell-rim-highlight);
 }
 
-.shell-card.compact {
-	padding: 8px 11px;
-}
+.shell-card.compact { padding: 8px 11px; }
 
 .shell-card.accent {
 	background-color: color-mix(in srgb, var(--shell-primary) 22%, transparent);
@@ -515,11 +639,7 @@ button.shell-seg-btn {
 	box-shadow: none;
 	font-size: var(--shell-text-sm);
 	font-weight: 500;
-	transition:
-		background-color var(--shell-dur-fast) var(--shell-ease-standard),
-		color var(--shell-dur-fast) ease,
-		border-color var(--shell-dur-fast) ease,
-		transform var(--shell-dur-micro) var(--shell-ease-standard);
+	transition: background-color var(--shell-dur-fast) var(--shell-ease-standard), color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease, transform var(--shell-dur-micro) var(--shell-ease-standard);
 }
 
 button.shell-seg-btn:hover {
@@ -569,9 +689,7 @@ separator.shell-divider {
 	transition: background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease;
 }
 
-.shell-row.current {
-	background-color: var(--shell-tint-1);
-}
+.shell-row.current { background-color: var(--shell-tint-1); }
 
 .shell-row.next {
 	background-color: color-mix(in srgb, var(--shell-primary) 24%, transparent);
@@ -579,8 +697,7 @@ separator.shell-divider {
 	color: var(--shell-secondary);
 }
 
-.shell-list-btn,
-button.shell-list-btn {
+.shell-list-btn, button.shell-list-btn {
 	padding: 7px 10px;
 	border-radius: var(--shell-radius-control);
 	background-color: transparent;
@@ -588,103 +705,82 @@ button.shell-list-btn {
 	border: 1px solid transparent;
 	box-shadow: none;
 	color: var(--shell-fg);
-	transition:
-		background-color var(--shell-dur-fast) var(--shell-ease-standard),
-		border-color var(--shell-dur-fast) ease;
+	transition: background-color var(--shell-dur-fast) var(--shell-ease-standard), border-color var(--shell-dur-fast) ease;
 }
 
-.shell-list-btn:hover,
-button.shell-list-btn:hover {
-	background-color: var(--shell-tint-2);
-}
+.shell-list-btn:hover, button.shell-list-btn:hover { background-color: var(--shell-tint-2); }
 
-.shell-list-btn.selected,
-button.shell-list-btn.selected {
+.shell-list-btn.selected, button.shell-list-btn.selected {
 	background-color: color-mix(in srgb, var(--shell-primary) 24%, transparent);
 	border-color: color-mix(in srgb, var(--shell-secondary) 36%, transparent);
 	color: var(--shell-secondary);
 }
 
-/* === Action Tiles & Quick Dock Buttons === */
-button.shell-tile {
-	padding: 8px 12px;
-	border-radius: var(--shell-radius-control);
+/* === Shared Interactive Button Primitives (.shell-tile, .shell-dock-action, .shell-btn, .shell-icon-btn, .shell-chip) === */
+button.shell-tile,
+button.shell-dock-action,
+.shell-btn,
+button.shell-btn,
+.shell-icon-btn,
+button.shell-icon-btn,
+.shell-chip,
+button.shell-chip {
 	background-color: var(--shell-card-bg);
 	background-image: none;
 	color: var(--shell-fg);
 	border: 1px solid var(--shell-border);
 	box-shadow: none;
-	transition:
-		background-color var(--shell-dur-fast) var(--shell-ease-standard),
-		border-color var(--shell-dur-fast) var(--shell-ease-standard),
-		color var(--shell-dur-fast) var(--shell-ease-standard),
-		transform var(--shell-dur-micro) var(--shell-ease-standard);
+	transition: background-color var(--shell-dur-fast) var(--shell-ease-standard), border-color var(--shell-dur-fast) var(--shell-ease-standard), color var(--shell-dur-fast) ease, transform var(--shell-dur-micro) var(--shell-ease-standard);
 }
 
-button.shell-tile:hover {
-	background-color: var(--shell-card-hover);
-	border-color: color-mix(in srgb, var(--shell-secondary) 34%, transparent);
-}
-
-button.shell-tile:active {
-	background-color: color-mix(in srgb, var(--shell-primary) 34%, transparent);
-	opacity: 0.9;
-}
-
-button.shell-tile.on {
-	background-color: var(--shell-primary);
-	color: var(--shell-on-primary);
-	border-color: transparent;
+button.shell-tile {
+	padding: 8px 12px;
+	border-radius: var(--shell-radius-control);
 }
 
 button.shell-dock-action {
 	padding: 9px 6px;
 	border-radius: var(--shell-radius-control);
-	background-color: var(--shell-card-bg);
-	background-image: none;
-	color: var(--shell-fg);
-	border: 1px solid var(--shell-border);
-	box-shadow: none;
-	transition:
-		background-color var(--shell-dur-fast) ease,
-		border-color var(--shell-dur-fast) ease,
-		transform var(--shell-dur-micro) var(--shell-ease-standard);
 }
 
-button.shell-dock-action:hover {
-	background-color: var(--shell-card-hover);
-	border-color: color-mix(in srgb, var(--shell-secondary) 34%, transparent);
-}
-
-button.shell-dock-action:active {
-	opacity: 0.86;
-}
-
-button.shell-dock-action.on {
-	background-color: var(--shell-primary);
-	color: var(--shell-on-primary);
-	border-color: transparent;
-}
-
-/* === Shared Button Primitive (.shell-btn) === */
-.shell-btn,
-button.shell-btn {
+.shell-btn, button.shell-btn {
 	min-height: 34px;
 	padding: 0 14px;
 	border-radius: var(--shell-radius-control);
-	background-color: var(--shell-card-bg);
-	background-image: none;
-	color: var(--shell-fg);
-	border: 1px solid var(--shell-border);
-	box-shadow: none;
 	font-family: var(--shell-font);
 	font-size: var(--shell-text-md);
 	font-weight: 600;
-	transition:
-		background-color var(--shell-dur-fast) var(--shell-ease-standard),
-		border-color var(--shell-dur-fast) var(--shell-ease-standard),
-		color var(--shell-dur-fast) ease,
-		transform var(--shell-dur-micro) var(--shell-ease-standard);
+}
+
+.shell-icon-btn, button.shell-icon-btn {
+	min-width: 36px;
+	min-height: 36px;
+	padding: 0;
+	border-radius: var(--shell-radius-icon);
+}
+
+button.shell-icon-btn.sm {
+	min-width: 34px;
+	min-height: 34px;
+	padding: 0;
+}
+
+.shell-chip, button.shell-chip {
+	min-height: 28px;
+	padding: 0 11px;
+	border-radius: var(--shell-radius-chip);
+	font-size: var(--shell-text-sm);
+	font-weight: 600;
+}
+
+button.shell-chip.sm {
+	min-height: 32px;
+	padding: 0 12px;
+}
+
+button.shell-tile:hover, button.shell-dock-action:hover {
+	background-color: var(--shell-card-hover);
+	border-color: color-mix(in srgb, var(--shell-secondary) 34%, transparent);
 }
 
 button.shell-btn:hover {
@@ -692,21 +788,52 @@ button.shell-btn:hover {
 	border-color: var(--shell-border-strong);
 }
 
-button.shell-btn:active {
+button.shell-icon-btn:hover, button.shell-chip:hover {
+	background-color: var(--shell-card-hover);
+	border-color: color-mix(in srgb, var(--shell-secondary) 40%, transparent);
+}
+
+button.shell-tile:active {
+	background-color: color-mix(in srgb, var(--shell-primary) 34%, transparent);
+	opacity: 0.9;
+}
+
+button.shell-icon-btn:active {
+	background-color: color-mix(in srgb, var(--shell-primary) 34%, transparent);
+	opacity: 0.88;
+}
+
+.shell-hit-btn:active,
+button.shell-hit-btn:active,
+button.shell-micro-btn:active,
+button.shell-dock-action:active,
+button.shell-btn:active,
+button.shell-chip:active,
+button.shell-ctx-item:active,
+button.tile:active,
+button.tile-icon-circle:active,
+button.shell-toast:active,
+button.toast-pill:active {
 	opacity: 0.86;
 }
 
-button.shell-btn:disabled {
-	opacity: 0.42;
-}
+button.shell-btn:disabled { opacity: 0.42; }
+button.shell-icon-btn:disabled, button.shell-chip:disabled { opacity: 0.38; }
 
-button.shell-btn.primary {
+button.shell-tile.on, button.shell-dock-action.on, button.shell-btn.primary {
 	background-color: var(--shell-primary);
-	border-color: transparent;
 	color: var(--shell-on-primary);
+	border-color: transparent;
 }
 
-button.shell-btn.primary:hover {
+button.shell-icon-btn.on, button.shell-chip.on {
+	background-color: var(--shell-primary);
+	background-image: var(--shell-control-sheen);
+	color: var(--shell-on-primary);
+	border-color: var(--shell-tint-3);
+}
+
+button.shell-btn.primary:hover, button.shell-icon-btn.on:hover, button.shell-chip.on:hover {
 	background-color: var(--shell-secondary);
 	color: var(--shell-on-secondary);
 }
@@ -723,149 +850,39 @@ button.shell-btn.ghost {
 	color: var(--shell-fg);
 }
 
-button.shell-btn.ghost:hover {
-	background-color: var(--shell-tint-2);
-}
+button.shell-btn.ghost:hover { background-color: var(--shell-tint-2); }
 
+box.shell-pill.danger,
+button.shell-pill.danger,
+menubutton.shell-pill.danger > button,
 button.shell-btn.danger {
 	background-color: var(--shell-danger-bg);
 	border-color: color-mix(in srgb, var(--shell-danger) 55%, transparent);
 	color: var(--shell-danger);
 }
 
-button.shell-btn.danger:hover {
+button.shell-btn.danger:hover, button.shell-icon-btn.danger:hover {
 	background-color: var(--shell-error);
 	border-color: transparent;
 	color: var(--shell-on-danger);
 }
 
-/* === Circular / Square Icon Button (.shell-icon-btn) === */
-.shell-icon-btn,
-button.shell-icon-btn {
-	min-width: 36px;
-	min-height: 36px;
-	padding: 0;
-	border-radius: var(--shell-radius-icon);
-	background-color: var(--shell-card-bg);
-	background-image: none;
-	color: var(--shell-fg);
-	border: 1px solid var(--shell-border);
-	box-shadow: none;
-	transition:
-		background-color var(--shell-dur-fast) var(--shell-ease-standard),
-		border-color var(--shell-dur-fast) ease,
-		color var(--shell-dur-fast) ease,
-		transform var(--shell-dur-micro) var(--shell-ease-standard);
-}
+button.shell-chip.on label, button.shell-chip.on .mat-icon { color: var(--shell-on-primary); }
 
-button.shell-icon-btn.sm {
-	min-width: 34px;
-	min-height: 34px;
-	padding: 0;
-}
-
-button.shell-icon-btn:hover {
-	background-color: var(--shell-card-hover);
-	border-color: color-mix(in srgb, var(--shell-secondary) 40%, transparent);
-}
-
-button.shell-icon-btn:active {
-	background-color: color-mix(in srgb, var(--shell-primary) 34%, transparent);
-	opacity: 0.88;
-}
-
-button.shell-icon-btn:disabled {
-	opacity: 0.38;
-}
-
-button.shell-icon-btn.on {
-	background-color: var(--shell-primary);
-	background-image: var(--shell-control-sheen);
-	color: var(--shell-on-primary);
-	border-color: var(--shell-tint-3);
-}
-
-button.shell-icon-btn.on:hover {
-	background-color: var(--shell-secondary);
+button.shell-chip.on:hover label, button.shell-chip.on:hover .mat-icon {
 	color: var(--shell-on-secondary);
 }
 
-button.shell-icon-btn.danger:hover {
-	background-color: var(--shell-error);
-	border-color: transparent;
-	color: var(--shell-on-danger);
-}
-
-/* === Toggleable / Action Chip (.shell-chip) === */
-.shell-chip,
-button.shell-chip {
-	min-height: 28px;
-	padding: 0 11px;
-	border-radius: var(--shell-radius-chip);
-	font-size: var(--shell-text-sm);
-	font-weight: 600;
-	background-color: var(--shell-card-bg);
-	background-image: none;
-	color: var(--shell-fg);
-	border: 1px solid var(--shell-border);
-	box-shadow: none;
-	transition:
-		background-color var(--shell-dur-fast) ease,
-		color var(--shell-dur-fast) ease,
-		border-color var(--shell-dur-fast) ease,
-		transform var(--shell-dur-micro) var(--shell-ease-standard);
-}
-
-button.shell-chip.sm {
-	min-height: 32px;
-	padding: 0 12px;
-}
-
-button.shell-chip:hover {
-	background-color: var(--shell-card-hover);
-	border-color: color-mix(in srgb, var(--shell-secondary) 40%, transparent);
-}
-
-button.shell-chip:active {
-	opacity: 0.86;
-}
-
-button.shell-chip:disabled {
-	opacity: 0.38;
-}
-
-button.shell-chip.on {
-	background-color: var(--shell-primary);
-	background-image: var(--shell-control-sheen);
-	color: var(--shell-on-primary);
-	border-color: var(--shell-tint-3);
-}
-
-button.shell-chip.on label,
-button.shell-chip.on .mat-icon {
-	color: var(--shell-on-primary);
-}
-
-button.shell-chip.on:hover {
-	background-color: var(--shell-secondary);
-	color: var(--shell-on-secondary);
-}
-
-button.shell-chip.on:hover label,
-button.shell-chip.on:hover .mat-icon {
-	color: var(--shell-on-secondary);
-}
-
-/* === Sleek Gradient Progress Bars & Banners === */
-.shell-progress trough {
-	min-height: 7px;
-	border-radius: var(--shell-radius-track);
-	background-color: var(--shell-trough-bg);
-}
-
+/* === Progress Bars, Reboot Banner & Error Boundary Pill === */
+.shell-progress trough,
 .shell-progress progress {
 	min-height: 7px;
 	border-radius: var(--shell-radius-track);
+}
+
+.shell-progress trough { background-color: var(--shell-trough-bg); }
+
+.shell-progress progress {
 	background-image: linear-gradient(90deg, var(--shell-primary), var(--shell-secondary));
 }
 
@@ -878,7 +895,6 @@ button.shell-chip.on:hover .mat-icon {
 	font-size: var(--shell-text-sm);
 }
 
-/* === Error Boundary Pill === */
 button.shell-err-pill {
 	min-height: 28px;
 	padding: 0 8px;
@@ -895,24 +911,10 @@ button.shell-err-pill:hover {
 	background-color: color-mix(in srgb, var(--shell-error) 36%, transparent);
 }
 
-button.shell-err-pill label {
-	color: var(--shell-fg);
-}
+button.shell-err-pill label { color: var(--shell-fg); }
 
-/* === Compact Frosted Context Menu Popover & DBusMenu Toggles === */
-scrolledwindow.shell-thumb-frame,
-scrolledwindow.shell-thumb-frame > viewport {
-	background-color: transparent;
-	border: none;
-	box-shadow: none;
-}
-
-.shell-thumb-fallback {
-	background-color: var(--shell-tint-1);
-}
-
-popover.shell-ctx-popover > contents,
-.shell-context-menu {
+/* === Context Menu Popover, Select/Combobox & DBusMenu Toggles === */
+popover.shell-ctx-popover > contents, .shell-context-menu {
 	padding: 6px;
 	border-radius: var(--shell-radius-card);
 	background-color: var(--shell-surface-popover);
@@ -922,9 +924,7 @@ popover.shell-ctx-popover > contents,
 	color: var(--shell-fg);
 }
 
-.shell-ctx-icon-row {
-	padding: 2px 0;
-}
+.shell-ctx-icon-row { padding: 2px 0; }
 
 button.shell-ctx-icon-btn {
 	min-width: 32px;
@@ -933,36 +933,26 @@ button.shell-ctx-icon-btn {
 	border-radius: var(--shell-radius-xs);
 }
 
-button.shell-select-btn {
+button.shell-select-btn, .shell-combobox-field {
 	min-height: 36px;
-	padding: 6px 10px 6px 13px;
 	border-radius: var(--shell-radius-sm, 10px);
 	background-color: var(--shell-tint-1);
 	border: 1px solid var(--shell-border);
+	transition: background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease;
+}
+
+button.shell-select-btn {
+	padding: 6px 10px 6px 13px;
 	color: var(--shell-fg);
 	font-size: 0.92em;
 	font-weight: 500;
-	transition: background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease;
 }
 
-button.shell-select-btn:hover,
-button.shell-select-btn.open {
+.shell-combobox-field { padding: 2px 6px 2px 10px; }
+
+button.shell-select-btn:hover, button.shell-select-btn.open, .shell-combobox-field.open {
 	background-color: var(--shell-tint-2);
 	border-color: var(--shell-primary);
-}
-
-.shell-combobox-field {
-	min-height: 36px;
-	padding: 2px 6px 2px 10px;
-	border-radius: var(--shell-radius-sm, 10px);
-	background-color: var(--shell-tint-1);
-	border: 1px solid var(--shell-border);
-	transition: background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease;
-}
-
-.shell-combobox-field.open {
-	border-color: var(--shell-primary);
-	background-color: var(--shell-tint-2);
 }
 
 entry.shell-combobox-input {
@@ -973,8 +963,7 @@ entry.shell-combobox-input {
 	min-width: 150px;
 }
 
-button.shell-select-clear,
-button.shell-select-chevron-btn {
+button.shell-select-clear, button.shell-select-chevron-btn {
 	min-width: 26px;
 	min-height: 26px;
 	padding: 2px;
@@ -984,17 +973,14 @@ button.shell-select-chevron-btn {
 }
 
 button.shell-select-clear:hover,
-button.shell-select-chevron-btn:hover {
+button.shell-select-chevron-btn:hover,
+button.shell-select-item.highlighted {
 	background-color: var(--shell-tint-2);
 }
 
 button.shell-select-item {
 	min-height: 36px;
 	padding: 6px 10px;
-}
-
-button.shell-select-item.highlighted {
-	background-color: var(--shell-tint-2);
 }
 
 button.shell-select-item.active {
@@ -1016,11 +1002,43 @@ button.shell-select-item.active {
 	padding-right: 4px;
 }
 
-.shell-select-empty {
-	padding: 16px 10px;
+.shell-select-empty { padding: 16px 10px; }
+
+button.shell-ctx-item {
+	padding: 6px 10px;
+	border-radius: var(--shell-radius-xs);
+	min-height: 28px;
+	transition: background-color var(--shell-dur-fast) var(--shell-ease-standard), color var(--shell-dur-fast) ease, transform var(--shell-dur-micro) var(--shell-ease-standard);
 }
 
-/* ── Sauce Glass skin over Libadwaita 1.9 behavioral widgets (zero GNOME grey chrome) ── */
+button.shell-ctx-item.danger:hover {
+	background-color: color-mix(in srgb, var(--shell-error) 26%, transparent);
+}
+
+separator.shell-ctx-sep {
+	background-color: var(--shell-tint-2);
+	min-height: 1px;
+}
+
+.shell-ctx-section {
+	font-size: var(--shell-text-xs);
+	font-weight: 700;
+	color: var(--shell-fg-subtle);
+	padding: 5px 10px 2px 10px;
+	letter-spacing: 0.45px;
+}
+
+.shell-menu-toggle {
+	min-width: 14px;
+	min-height: 14px;
+	border-radius: var(--shell-radius-control);
+	border: 1px solid color-mix(in srgb, var(--shell-outline) 85%, transparent);
+	background-color: transparent;
+}
+
+.shell-menu-toggle.radio { border-radius: var(--shell-radius-chip); }
+
+/* === Sauce Glass Skin Over Libadwaita Behavioral Widgets === */
 preferencesgroup > box > box > label.heading {
 	font-size: 0.78em;
 	font-weight: 700;
@@ -1029,7 +1047,7 @@ preferencesgroup > box > box > label.heading {
 	color: var(--shell-fg-muted);
 }
 
-preferencesgroup > box > box > label.description {
+preferencesgroup > box > box > label.description, list.boxed-list > row label.subtitle {
 	font-size: 0.86em;
 	color: var(--shell-fg-muted);
 }
@@ -1059,11 +1077,9 @@ list.boxed-list > row:last-child {
 	border-bottom: none;
 }
 
-list.boxed-list > row.activatable:hover {
-	background-color: var(--shell-tint-2);
-}
+list.boxed-list > row.activatable:hover { background-color: var(--shell-tint-2); }
 
-list.boxed-list > row.expander {
+list.boxed-list > row.expander, list.boxed-list > row.expander list.nested {
 	background-color: transparent;
 }
 
@@ -1072,29 +1088,15 @@ list.boxed-list > row.expander row.header {
 	color: var(--shell-fg);
 }
 
-list.boxed-list > row.expander list.nested {
-	background-color: transparent;
-}
-
 list.boxed-list > row.expander list.nested > row {
 	background-color: color-mix(in srgb, var(--shell-tint-1) 60%, transparent);
 	border-top: 1px solid var(--shell-border);
 	border-bottom: none;
 }
 
-scrolledwindow,
-scrolledwindow > viewport {
-	background-color: transparent;
-}
-
 list.boxed-list > row label.title {
 	font-weight: 500;
 	color: var(--shell-fg);
-}
-
-list.boxed-list > row label.subtitle {
-	font-size: 0.86em;
-	color: var(--shell-fg-muted);
 }
 
 dropdown.shell-native-dropdown > button {
@@ -1118,66 +1120,9 @@ banner > revealer > widget {
 	border-bottom: 1px solid var(--shell-border);
 }
 
-statuspage {
-	color: var(--shell-fg);
-}
+statuspage { color: var(--shell-fg); }
 
-statuspage label.description {
-	color: var(--shell-fg-muted);
-}
-
-button.shell-ctx-item {
-	padding: 6px 10px;
-	border-radius: var(--shell-radius-xs);
-	min-height: 28px;
-	transition:
-		background-color var(--shell-dur-fast) var(--shell-ease-standard),
-		color var(--shell-dur-fast) ease,
-		transform var(--shell-dur-micro) var(--shell-ease-standard);
-}
-
-button.shell-ctx-item:active {
-	opacity: 0.86;
-}
-
-button.shell-ctx-item.danger:hover {
-	background-color: color-mix(in srgb, var(--shell-error) 26%, transparent);
-}
-
-separator.shell-ctx-sep {
-	background-color: var(--shell-tint-2);
-	min-height: 1px;
-}
-
-.shell-ctx-section {
-	font-size: var(--shell-text-xs);
-	font-weight: 700;
-	color: var(--shell-fg-subtle);
-	padding: 5px 10px 2px 10px;
-	letter-spacing: 0.45px;
-}
-
-.shell-menu-toggle {
-	min-width: 14px;
-	min-height: 14px;
-	border-radius: var(--shell-radius-control);
-	border: 1px solid color-mix(in srgb, var(--shell-outline) 85%, transparent);
-	background-color: transparent;
-}
-
-.shell-menu-toggle.radio {
-	border-radius: var(--shell-radius-chip);
-}
-
-.shell-menu-toggle.checked {
-	background-color: var(--shell-primary);
-	border-color: var(--shell-primary);
-}
-
-/* ============================================================================
-   SHARED CONTROL TILE (.tile*) & CONTROL CENTER CARD (.cc-*) PRIMITIVES
-   ============================================================================ */
-
+/* === Shared Control Tile (.tile*) & Control Center Entry Primitives === */
 .cc-icon-badge {
 	min-width: 26px;
 	min-height: 26px;
@@ -1186,25 +1131,20 @@ separator.shell-ctx-sep {
 	color: var(--shell-secondary);
 }
 
-/* Sub-page entry rows & hero device cards */
 .cc-entry-row {
 	border-radius: var(--shell-radius-control);
 	border: 1px solid transparent;
 	transition: background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease;
 }
 
-.cc-entry-row:hover {
-	background-color: var(--shell-tint-1);
-}
+.cc-entry-row:hover { background-color: var(--shell-tint-1); }
 
 .cc-entry-row.selected {
 	background-color: color-mix(in srgb, var(--shell-primary) 22%, transparent);
 	border-color: color-mix(in srgb, var(--shell-secondary) 34%, transparent);
 }
 
-.cc-entry-row button.shell-list-btn:hover {
-	background-color: transparent;
-}
+.cc-entry-row button.shell-list-btn:hover { background-color: transparent; }
 
 .cc-device-avatar {
 	min-width: 34px;
@@ -1229,42 +1169,19 @@ separator.shell-ctx-sep {
 	box-shadow: 0 2px 8px rgba(0, 0, 0, 0.26);
 }
 
-/* === Unified ControlTile Primitives (.tile*) === */
-.tile,
-button.tile {
+.tile, button.tile {
 	background-color: var(--shell-card-bg);
 	background-image: var(--shell-tile-sheen, none);
 	color: var(--shell-fg);
 	border-radius: var(--shell-radius-card);
 	border: 1px solid var(--shell-border);
 	box-shadow: var(--shell-rim-highlight);
-	transition:
-		background-color var(--shell-dur-fast) var(--shell-ease-standard),
-		border-color var(--shell-dur-fast) var(--shell-ease-standard),
-		border-top-left-radius var(--shell-dur-med) var(--shell-ease-corner),
-		border-top-right-radius var(--shell-dur-med) var(--shell-ease-corner),
-		border-bottom-right-radius var(--shell-dur-med) var(--shell-ease-corner),
-		border-bottom-left-radius var(--shell-dur-med) var(--shell-ease-corner),
-		transform var(--shell-dur-micro) var(--shell-ease-standard);
+	transition: background-color var(--shell-dur-fast) var(--shell-ease-standard), border-color var(--shell-dur-fast) var(--shell-ease-standard), border-top-left-radius var(--shell-dur-med) var(--shell-ease-corner), border-top-right-radius var(--shell-dur-med) var(--shell-ease-corner), border-bottom-right-radius var(--shell-dur-med) var(--shell-ease-corner), border-bottom-left-radius var(--shell-dur-med) var(--shell-ease-corner), transform var(--shell-dur-micro) var(--shell-ease-standard);
 }
 
 .tile-full {
 	padding: 0 11px 0 9px;
 	min-height: 48px;
-}
-
-.tile-overlay-host {
-	background-color: transparent;
-	background-image: none;
-	border: none;
-	box-shadow: none;
-}
-
-.shell-slider {
-	background-color: transparent;
-	background-image: none;
-	border: none;
-	box-shadow: none;
 }
 
 button.tile-slot-1 {
@@ -1281,8 +1198,7 @@ button.tile-slot-2 {
 	min-height: 48px;
 }
 
-.tile.interactive:hover,
-button.tile:hover {
+.tile.interactive:hover, button.tile:hover {
 	background-color: var(--shell-card-hover);
 	border-color: var(--shell-tint-4);
 	box-shadow: var(--shell-rim-highlight-strong);
@@ -1294,8 +1210,7 @@ button.tile:hover {
 	box-shadow: var(--shell-rim-highlight);
 }
 
-.tile.active-tint.interactive:hover,
-button.tile.active-tint:hover {
+.tile.active-tint.interactive:hover, button.tile.active-tint:hover {
 	background-color: var(--shell-card-hover);
 	border-color: var(--shell-tint-4);
 }
@@ -1312,12 +1227,7 @@ button.tile.active:hover {
 	border-color: color-mix(in srgb, var(--shell-primary) 58%, var(--shell-border));
 }
 
-button.tile:active {
-	opacity: 0.86;
-}
-
-.tile-icon-circle,
-button.tile-icon-circle {
+.tile-icon-circle, button.tile-icon-circle {
 	min-width: 36px;
 	min-height: 36px;
 	padding: 0;
@@ -1327,10 +1237,7 @@ button.tile-icon-circle {
 	color: var(--shell-fg-muted);
 	border: 1px solid transparent;
 	box-shadow: none;
-	transition:
-		background-color var(--shell-dur-fast) ease,
-		border-color var(--shell-dur-fast) ease,
-		transform var(--shell-dur-micro) ease;
+	transition: background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease, transform var(--shell-dur-micro) ease;
 }
 
 button.tile-icon-circle:hover {
@@ -1338,12 +1245,7 @@ button.tile-icon-circle:hover {
 	border-color: var(--shell-tint-3);
 }
 
-button.tile-icon-circle:active {
-	opacity: 0.86;
-}
-
-.tile-icon-circle.on,
-button.tile-icon-circle.on {
+.tile-icon-circle.on, button.tile-icon-circle.on {
 	background-color: var(--shell-tint-2);
 	background-image: none;
 	border-color: transparent;
@@ -1356,39 +1258,9 @@ button.tile-icon-circle.on:hover {
 	border-color: transparent;
 }
 
-.tile-title {
-	font-size: var(--shell-text-md);
-	font-weight: 600;
-	color: var(--shell-fg);
-}
-
-.tile-compact-lbl {
-	font-size: var(--shell-text-md);
-	font-weight: 600;
-}
-
-.tile-subtitle {
-	font-size: var(--shell-text-sm);
-	font-weight: 500;
-	color: var(--shell-fg-muted);
-}
-
-.tile-value {
-	font-size: var(--shell-text-sm);
-	font-weight: 600;
-	color: var(--shell-fg-muted);
-	margin-left: 6px;
-}
-
-.tile-value.dragging {
-	color: var(--shell-secondary);
-}
-
 .tile-chevron {
 	color: var(--shell-fg-subtle);
-	transition:
-		color var(--shell-dur-fast) ease,
-		transform var(--shell-dur-fast) var(--shell-ease-standard);
+	transition: color var(--shell-dur-fast) ease, transform var(--shell-dur-fast) var(--shell-ease-standard);
 }
 
 .tile.interactive:hover .tile-chevron {
@@ -1397,9 +1269,7 @@ button.tile-icon-circle.on:hover {
 }
 
 /* === Toast Primitive (.shell-toast & button.toast-pill) === */
-.shell-toast,
-button.shell-toast,
-button.toast-pill {
+.shell-toast, button.shell-toast, button.toast-pill {
 	padding: 10px 16px;
 	border-radius: var(--shell-radius-popover);
 	background-color: var(--shell-glass-modal);
@@ -1409,24 +1279,12 @@ button.toast-pill {
 	color: var(--shell-fg);
 	font-family: var(--shell-font);
 	font-size: var(--shell-font-size);
-	transition:
-		background-color var(--shell-dur-fast) ease,
-		border-color var(--shell-dur-fast) ease,
-		transform var(--shell-dur-med) var(--shell-ease-enter);
+	transition: background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease, transform var(--shell-dur-med) var(--shell-ease-enter);
 }
 
-.shell-toast.shell-toast-enter {
-	transform: translateY(10px) scale(0.96);
-}
+.shell-toast.shell-toast-enter { transform: translateY(10px) scale(0.96); }
 
-button.shell-toast:active,
-button.toast-pill:active {
-	opacity: 0.86;
-}
-
-.shell-toast.warn,
-button.shell-toast.warn,
-button.toast-pill.warn {
+.shell-toast.warn, button.shell-toast.warn, button.toast-pill.warn {
 	border-color: color-mix(in srgb, var(--shell-warn) 64%, transparent);
 }
 
@@ -1438,13 +1296,11 @@ button.toast-pill.error {
 	border-color: color-mix(in srgb, var(--shell-danger) 68%, transparent);
 }
 
-.shell-toast.success,
-button.shell-toast.success {
+.shell-toast.success, button.shell-toast.success {
 	border-color: color-mix(in srgb, var(--shell-success) 60%, transparent);
 }
 
-.shell-toast.info,
-button.shell-toast.info {
+.shell-toast.info, button.shell-toast.info {
 	border-color: color-mix(in srgb, var(--shell-info) 60%, transparent);
 }
 
@@ -1458,27 +1314,18 @@ button.shell-toast.info {
 	color: var(--shell-secondary);
 }
 
+.shell-banner.warn,
 .toast-icon-badge.warn {
 	background-color: var(--shell-warn-bg);
 	border-color: color-mix(in srgb, var(--shell-warn) 48%, transparent);
 	color: var(--shell-warn);
 }
 
+.shell-banner.danger,
 .toast-icon-badge.error {
 	background-color: var(--shell-danger-bg);
 	border-color: color-mix(in srgb, var(--shell-danger) 48%, transparent);
 	color: var(--shell-danger);
-}
-
-.toast-title {
-	font-size: var(--shell-text-md);
-	font-weight: 700;
-	color: var(--shell-fg);
-}
-
-.toast-body {
-	font-size: var(--shell-text-sm);
-	color: var(--shell-fg-muted);
 }
 
 /* === Semantic Badge Pill (.shell-badge) === */
@@ -1501,8 +1348,7 @@ button.shell-toast.info {
 	color: var(--shell-warn);
 }
 
-.shell-badge.danger,
-.shell-badge.error {
+.shell-badge.danger, .shell-badge.error {
 	background-color: var(--shell-danger-bg);
 	color: var(--shell-danger);
 }
@@ -1517,69 +1363,15 @@ button.shell-toast.info {
 	color: var(--shell-info);
 }
 
-/* === Text & Search Entry (.shell-entry) === */
-.shell-entry,
-entry.shell-entry,
-searchentry.shell-entry {
-	min-height: 34px;
-	padding: 0 11px;
-	border-radius: var(--shell-radius-control);
-	background-color: var(--shell-well-bg);
-	background-image: none;
-	color: var(--shell-fg);
-	border: 1px solid var(--shell-border);
-	box-shadow: none;
-	caret-color: var(--shell-secondary);
-	font-family: var(--shell-font);
-	font-size: var(--shell-font-size);
-	transition:
-		border-color var(--shell-dur-fast) ease,
-		background-color var(--shell-dur-fast) ease;
-}
+/* === Live Blur Radius Token Probes & Compositor Alpha === */
+.shell-blur-radius-probe { min-height: 1px; }
+.shell-blur-radius-probe.blur-r-bar { min-width: var(--shell-radius-bar, 16px); }
+.shell-blur-radius-probe.blur-r-pill { min-width: var(--shell-radius-pill, 16px); }
+.shell-blur-radius-probe.blur-r-popover { min-width: var(--shell-radius-popover, 24px); }
+.shell-blur-radius-probe.blur-r-modal { min-width: var(--shell-radius-modal, 26px); }
+.shell-blur-radius-probe.blur-r-card { min-width: var(--shell-radius-card, 16px); }
+.shell-blur-radius-probe.blur-r-control { min-width: var(--shell-radius-control, 12px); }
 
-.shell-entry:focus-within,
-entry.shell-entry:focus-within,
-searchentry.shell-entry:focus-within {
-	border-color: var(--shell-focus-ring);
-}
-
-.shell-entry:disabled,
-entry.shell-entry:disabled,
-searchentry.shell-entry:disabled {
-	opacity: 0.45;
-}
-
-/* === Live Blur Radius Token Probes (consumed by libwayland_blur.so) === */
-.shell-blur-radius-probe {
-	min-height: 1px;
-}
-
-.shell-blur-radius-probe.blur-r-bar {
-	min-width: var(--shell-radius-bar, 16px);
-}
-
-.shell-blur-radius-probe.blur-r-pill {
-	min-width: var(--shell-radius-pill, 16px);
-}
-
-.shell-blur-radius-probe.blur-r-popover {
-	min-width: var(--shell-radius-popover, 24px);
-}
-
-.shell-blur-radius-probe.blur-r-modal {
-	min-width: var(--shell-radius-modal, 26px);
-}
-
-.shell-blur-radius-probe.blur-r-card {
-	min-width: var(--shell-radius-card, 16px);
-}
-
-.shell-blur-radius-probe.blur-r-control {
-	min-width: var(--shell-radius-control, 12px);
-}
-
-/* When Niri wp_alpha_modifier_v1 drives whole-surface + m3-glass alpha on GPU, keep GTK child
-   alpha at 1.0 so surface pixels and frosted backdrop crossfade linearly (zero alpha² dimming). */
 window.compositor-alpha-driven .compositor-alpha-surface,
 window.compositor-alpha-driven .compositor-alpha-surface.entered,
 window.compositor-alpha-driven .compositor-alpha-surface.exiting,
@@ -1587,27 +1379,24 @@ window.compositor-alpha-driven .compositor-alpha-surface.closing {
 	opacity: 1;
 }
 
-/* === Universal Themed Switches (Popovers & Overlays) === */
-popover.shell-popover switch,
-.shell-card switch {
+/* === Universal Themed Switches === */
+popover.shell-popover switch, .shell-card switch {
 	min-width: 44px;
 	min-height: 24px;
 	border-radius: var(--shell-radius-chip);
 	background-color: var(--shell-trough-bg);
 	border: var(--sauce-stroke-width, 1px) solid var(--shell-border-strong);
-	transition:
-		background-color var(--shell-dur-fast) ease,
-		border-color var(--shell-dur-fast) ease;
+	transition: background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease;
 }
 
+.shell-menu-toggle.checked,
 popover.shell-popover switch:checked,
 .shell-card switch:checked {
 	background-color: var(--shell-primary);
 	border-color: var(--shell-primary);
 }
 
-popover.shell-popover switch > slider,
-.shell-card switch > slider {
+popover.shell-popover switch > slider, .shell-card switch > slider {
 	min-width: 18px;
 	min-height: 18px;
 	margin: 2px;
@@ -1616,8 +1405,7 @@ popover.shell-popover switch > slider,
 	box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
 }
 
-popover.shell-popover switch:checked > slider,
-.shell-card switch:checked > slider {
+popover.shell-popover switch:checked > slider, .shell-card switch:checked > slider {
 	background-color: var(--shell-on-primary);
 }
 
@@ -1638,27 +1426,13 @@ searchentry:focus-visible,
 	outline-offset: 2px;
 }
 
-entry:focus-within,
-searchentry:focus-within {
+entry:focus-within, searchentry:focus-within {
 	outline: 2px solid var(--shell-focus-ring);
 	outline-offset: 1px;
 }
 
-/* === Core UI Preference Primitives (SettingGroup, SettingRow, ConfirmBanner) === */
-.shell-setting-group-header {
-	padding: 0 4px;
-}
-
-.shell-setting-group-title {
-	font-size: var(--shell-text-sm);
-	font-weight: 700;
-	color: var(--shell-fg);
-}
-
-.shell-setting-group-desc {
-	font-size: var(--shell-text-xs);
-	color: var(--shell-fg-muted);
-}
+/* === Core UI Preference & Confirm Banner Primitives === */
+.shell-setting-group-header { padding: 0 4px; }
 
 .shell-setting-group-card {
 	background-color: var(--shell-surface-card);
@@ -1672,24 +1446,7 @@ searchentry:focus-within {
 	min-height: 40px;
 }
 
-.shell-setting-row.disabled {
-	opacity: 0.48;
-}
-
-.shell-setting-row-icon {
-	color: var(--shell-fg-muted);
-}
-
-.shell-setting-row-title {
-	font-size: var(--shell-text-md);
-	font-weight: 600;
-	color: var(--shell-fg);
-}
-
-.shell-setting-row-desc {
-	font-size: var(--shell-text-xs);
-	color: var(--shell-fg-muted);
-}
+.shell-setting-row.disabled { opacity: 0.48; }
 
 .shell-confirm-banner {
 	padding: 12px 14px;
@@ -1706,17 +1463,6 @@ searchentry:focus-within {
 .shell-confirm-banner.tone-danger {
 	border-color: var(--shell-error);
 	background-color: color-mix(in srgb, var(--shell-error) 10%, var(--shell-surface-card));
-}
-
-.shell-confirm-title {
-	font-size: var(--shell-text-sm);
-	font-weight: 700;
-	color: var(--shell-fg);
-}
-
-.shell-confirm-msg {
-	font-size: var(--shell-text-xs);
-	color: var(--shell-fg-muted);
 }
 
 button.shell-confirm-btn {
@@ -1739,4 +1485,278 @@ button.shell-confirm-btn.primary {
 	background-color: var(--shell-primary);
 	color: var(--shell-on-primary);
 	border-color: var(--shell-primary);
+}
+
+/* === Shared EditableGridStage Primitives (Control Center `cc-*` & Dash `dash-*`) === */
+.cc-tile-wrap,
+.dash-tile-wrap {
+	transition: opacity var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1);
+}
+
+.cc-tile-wrap.editing .cc-tile-content,
+.dash-tile-wrap.editing .dash-tile-content {
+	opacity: 0.8;
+	transition: opacity var(--shell-dur-fast) ease;
+}
+
+.cc-tile-wrap.editing:hover .cc-tile-content,
+.cc-tile-wrap.selected .cc-tile-content,
+.dash-tile-wrap.editing:hover .dash-tile-content,
+.dash-tile-wrap.selected .dash-tile-content {
+	opacity: 0.96;
+}
+
+.cc-edit-overlay,
+.dash-edit-overlay {
+	border-radius: var(--shell-radius-card);
+	border: 1px solid color-mix(in srgb, var(--shell-fg) 18%, transparent);
+	background-color: var(--shell-tint-1);
+	transition: border-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1), background-color var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1), box-shadow var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1);
+}
+
+.cc-edit-overlay:hover,
+.dash-edit-overlay:hover {
+	border-color: color-mix(in srgb, var(--shell-primary) 52%, transparent);
+	background-color: color-mix(in srgb, var(--shell-primary) 8%, transparent);
+}
+
+.cc-tile-wrap.selected .cc-edit-overlay,
+.dash-tile-wrap.selected .dash-edit-overlay {
+	border-color: var(--shell-primary);
+	background-color: color-mix(in srgb, var(--shell-primary) 11%, transparent);
+	box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--shell-primary) 54%, transparent), var(--shell-rim-highlight-strong);
+}
+
+.cc-tile-wrap.resizing .cc-edit-overlay,
+.dash-tile-wrap.resizing .dash-edit-overlay {
+	border-color: var(--shell-primary);
+	background-color: color-mix(in srgb, var(--shell-primary) 16%, transparent);
+	box-shadow: var(--shell-shadow-popover);
+}
+
+.cc-edit-capsule,
+.dash-edit-capsule {
+	padding: 2px 3px;
+	border-radius: var(--shell-radius-chip);
+	background-color: color-mix(in srgb, var(--shell-surface-elevated) 86%, transparent);
+	border: 1px solid var(--shell-border-strong);
+	box-shadow: var(--shell-shadow-bar);
+	opacity: 0.28;
+	transition: opacity var(--shell-dur-fast) ease, background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease;
+}
+
+.cc-edit-overlay:hover .cc-edit-capsule,
+.cc-tile-wrap.selected .cc-edit-capsule,
+.dash-edit-overlay:hover .dash-edit-capsule,
+.dash-tile-wrap.selected .dash-edit-capsule {
+	opacity: 1;
+	background-color: var(--shell-surface-solid);
+	border-color: var(--shell-border-strong);
+}
+
+button.cc-edit-remove,
+button.cc-edit-pin,
+button.dash-edit-remove {
+	min-width: 19px;
+	min-height: 19px;
+	padding: 0;
+	margin: 0;
+	border-radius: var(--shell-radius-chip);
+	background-color: transparent;
+	background-image: none;
+	color: var(--shell-fg-muted);
+	border: none;
+	box-shadow: none;
+	transition: background-color var(--shell-dur-fast) ease, color var(--shell-dur-fast) ease;
+}
+
+button.cc-edit-remove:hover,
+button.dash-edit-remove:hover {
+	background-color: var(--shell-error);
+	color: var(--shell-on-danger);
+}
+
+.cc-edit-size-badge,
+.dash-edit-size-badge {
+	padding: 1px 6px;
+	border-radius: var(--shell-radius-chip);
+	font-size: var(--shell-text-xs);
+	font-weight: 700;
+	background-color: color-mix(in srgb, var(--shell-surface-solid) 92%, transparent);
+	color: color-mix(in srgb, var(--shell-fg) 64%, var(--shell-primary));
+	border: 1px solid color-mix(in srgb, var(--shell-primary) 42%, var(--shell-border));
+}
+
+.cc-resize-handle-zone,
+.dash-resize-handle-zone {
+	min-width: 18px;
+	padding-right: 4px;
+	border-radius: 0 var(--shell-radius-card) var(--shell-radius-card) 0;
+	background-color: transparent;
+	transition: background-color var(--shell-dur-fast) ease;
+}
+
+.cc-resize-bottom-zone,
+.dash-resize-bottom-zone {
+	min-height: 16px;
+	padding-bottom: 4px;
+	border-radius: 0 0 var(--shell-radius-card) var(--shell-radius-card);
+	background-color: transparent;
+	transition: background-color var(--shell-dur-fast) ease;
+}
+
+.cc-resize-pill,
+.dash-resize-pill,
+.cc-resize-pill-y,
+.dash-resize-pill-y {
+	border-radius: var(--shell-radius-chip);
+	background-color: var(--shell-tint-4);
+	box-shadow: none;
+	opacity: 0;
+	transition: min-width var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1), min-height var(--shell-dur-fast) cubic-bezier(0.2, 0, 0, 1), opacity var(--shell-dur-fast) ease, background-color var(--shell-dur-fast) ease;
+}
+
+.cc-resize-pill,
+.dash-resize-pill {
+	min-width: 2px;
+	min-height: 18px;
+}
+
+.cc-resize-pill-y,
+.dash-resize-pill-y {
+	min-width: 22px;
+	min-height: 2px;
+}
+
+.cc-tile-wrap.selected .cc-resize-pill,
+.cc-edit-overlay:hover .cc-resize-pill,
+.dash-tile-wrap.selected .dash-resize-pill,
+.dash-edit-overlay:hover .dash-resize-pill {
+	opacity: 0.92;
+	min-width: 3px;
+	min-height: 22px;
+	background-color: color-mix(in srgb, var(--shell-primary) 82%, transparent);
+}
+
+.cc-resize-handle-zone:hover .cc-resize-pill,
+.cc-tile-wrap.resizing .cc-resize-pill,
+.dash-resize-handle-zone:hover .dash-resize-pill,
+.dash-tile-wrap.resizing .dash-resize-pill {
+	opacity: 1;
+	min-width: 4px;
+	min-height: 28px;
+	background-color: var(--shell-primary);
+}
+
+.cc-tile-wrap.selected .cc-resize-pill-y,
+.cc-edit-overlay:hover .cc-resize-pill-y,
+.dash-tile-wrap.selected .dash-resize-pill-y,
+.dash-edit-overlay:hover .dash-resize-pill-y {
+	opacity: 0.92;
+	min-width: 28px;
+	min-height: 3px;
+	background-color: color-mix(in srgb, var(--shell-primary) 82%, transparent);
+}
+
+.cc-resize-bottom-zone:hover .cc-resize-pill-y,
+.cc-tile-wrap.resizing .cc-resize-pill-y,
+.dash-resize-bottom-zone:hover .dash-resize-pill-y,
+.dash-tile-wrap.resizing .dash-resize-pill-y {
+	opacity: 1;
+	min-width: 34px;
+	min-height: 4px;
+	background-color: var(--shell-primary);
+}
+
+.cc-resize-corner-zone,
+.dash-resize-corner-zone {
+	min-width: 20px;
+	min-height: 20px;
+	padding: 0 5px 5px 0;
+	border-radius: 0 0 var(--shell-radius-card) 0;
+	background-color: transparent;
+}
+
+.cc-resize-corner-grip,
+.dash-resize-corner-grip {
+	min-width: 10px;
+	min-height: 10px;
+	border-right: 2.5px solid color-mix(in srgb, var(--shell-fg) 48%, transparent);
+	border-bottom: 2.5px solid color-mix(in srgb, var(--shell-fg) 48%, transparent);
+	border-radius: 0 0 var(--shell-radius-inner) 0;
+	opacity: 0.32;
+	transition: border-color var(--shell-dur-fast) ease, opacity var(--shell-dur-fast) ease;
+}
+
+.cc-edit-overlay:hover .cc-resize-corner-grip,
+.cc-resize-corner-zone:hover .cc-resize-corner-grip,
+.cc-tile-wrap.selected .cc-resize-corner-grip,
+.dash-edit-overlay:hover .dash-resize-corner-grip,
+.dash-resize-corner-zone:hover .dash-resize-corner-grip,
+.dash-tile-wrap.selected .dash-resize-corner-grip {
+	opacity: 1;
+	border-right-color: var(--shell-primary);
+	border-bottom-color: var(--shell-primary);
+}
+
+.cc-resize-hud,
+.dash-resize-hud {
+	padding: 2px 8px;
+	border-radius: var(--shell-radius-chip);
+	font-size: var(--shell-text-sm);
+	font-weight: 700;
+	background-color: color-mix(in srgb, var(--shell-surface-solid) 92%, transparent);
+	color: color-mix(in srgb, var(--shell-fg) 62%, var(--shell-primary));
+	border: 1px solid color-mix(in srgb, var(--shell-primary) 48%, transparent);
+}
+
+.cc-tile-wrap.dragging .cc-tile-content,
+.cc-tile-wrap.dragging .cc-edit-overlay,
+.cc-tile-wrap.resizing .cc-tile-content,
+.cc-tile-wrap.resizing .cc-edit-overlay,
+.dash-tile-wrap.dragging .dash-tile-content,
+.dash-tile-wrap.dragging .dash-edit-overlay,
+.dash-tile-wrap.resizing .dash-tile-content,
+.dash-tile-wrap.resizing .dash-edit-overlay {
+	opacity: 0;
+}
+
+.cc-drop-shadow,
+.dash-drop-shadow {
+	border-radius: var(--shell-radius-card);
+	border: 1.5px dashed color-mix(in srgb, var(--shell-primary) 54%, var(--shell-fg));
+	background-color: color-mix(in srgb, var(--shell-primary) 7%, transparent);
+	box-shadow: none;
+}
+
+.cc-resize-ghost,
+.dash-resize-ghost {
+	padding: 0 8px;
+	border-radius: var(--shell-radius-card);
+	background-color: var(--shell-card-bg);
+	border: 1px solid color-mix(in srgb, var(--shell-primary) 44%, var(--shell-border));
+	box-shadow: var(--shell-shadow-popover);
+}
+
+.cc-resize-ghost.axis-x,
+.cc-resize-ghost.axis-xy,
+.dash-resize-ghost.axis-x,
+.dash-resize-ghost.axis-xy {
+	border-right: 2px solid var(--shell-primary);
+}
+
+.cc-resize-ghost.axis-y,
+.cc-resize-ghost.axis-xy,
+.dash-resize-ghost.axis-y,
+.dash-resize-ghost.axis-xy {
+	border-bottom: 2px solid var(--shell-primary);
+}
+
+.cc-drag-overlay,
+.dash-drag-overlay {
+	border-radius: var(--shell-radius-card);
+	background-color: transparent;
+	border: none;
+	box-shadow: var(--shell-shadow-popover);
+	transition: box-shadow var(--shell-dur-fast) ease;
 }

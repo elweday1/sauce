@@ -1,14 +1,14 @@
 /* Window Switcher Module (src/modules/window-switcher/style.css)
  * Chromeless M3 Expressive frosted glass live-preview card carousel / grid.
  */
-
-window.ws-window {
-	background-color: transparent;
-}
+window.ws-window { background-color: transparent; }
 
 button.ws-dismiss-layer,
 button.ws-dismiss-layer:hover,
-button.ws-dismiss-layer:active {
+button.ws-dismiss-layer:active,
+button.ws-ctx-backdrop,
+button.ws-ctx-backdrop:hover,
+button.ws-ctx-backdrop:active {
 	background-color: transparent;
 	background-image: none;
 	border: none;
@@ -28,9 +28,7 @@ button.ws-dismiss-layer:active {
 	transition: opacity calc(150ms * var(--shell-anim-scale)) var(--shell-ease-enter);
 }
 
-.ws-dialog.entered {
-	opacity: 1;
-}
+.ws-dialog.entered, .reduce-motion .ws-dialog { opacity: 1; }
 
 .ws-dialog.entered.peeking {
 	opacity: 0.14;
@@ -42,12 +40,7 @@ button.ws-dismiss-layer:active {
 	transition: opacity calc(115ms * var(--shell-anim-scale)) var(--shell-ease-exit);
 }
 
-.reduce-motion .ws-dialog {
-	transition: none;
-	opacity: 1;
-}
-
-/* Concentric card inside modal */
+/* === Preview Cards & Badges === */
 button.ws-card-btn {
 	padding: 6px;
 	border-radius: var(--shell-radius-card);
@@ -56,9 +49,7 @@ button.ws-card-btn {
 	border: 1.5px solid transparent;
 	box-shadow: none;
 	color: var(--shell-fg);
-	transition:
-		background-color var(--shell-dur-fast) ease,
-		border-color var(--shell-dur-fast) ease;
+	transition: background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease;
 }
 
 button.ws-card-btn:hover {
@@ -66,21 +57,14 @@ button.ws-card-btn:hover {
 	border-color: var(--shell-border-strong);
 }
 
-button.ws-card-btn:focus-visible {
-	border-color: var(--shell-focus-ring);
-}
+button.ws-card-btn:focus-visible { border-color: var(--shell-focus-ring); }
 
 button.ws-card-btn.selected {
 	background-color: color-mix(in srgb, var(--shell-secondary) 16%, var(--shell-card-hover));
 	border-color: var(--shell-secondary);
 }
 
-.ws-preview-wrap {
-	border-radius: var(--shell-radius-xs);
-	background-color: var(--shell-well-bg);
-}
-
-.ws-thumb-frame {
+.ws-preview-wrap, .ws-thumb-frame {
 	border-radius: var(--shell-radius-xs);
 	background-color: var(--shell-well-bg);
 }
@@ -113,12 +97,9 @@ button.ws-card-btn.selected {
 	opacity: 0.92;
 }
 
-.ws-header {
-	padding: 0 2px 2px 2px;
-}
+.ws-header { padding: 0 2px 2px 2px; }
 
-button.ws-filter-pill,
-button.ws-search-pill {
+button.ws-filter-pill, button.ws-search-pill {
 	min-height: 26px;
 	padding: 0 10px;
 	border-radius: var(--shell-radius-chip);
@@ -128,14 +109,10 @@ button.ws-search-pill {
 	color: var(--shell-fg-muted);
 	font-size: var(--shell-text-xs);
 	font-weight: 600;
-	transition:
-		background-color var(--shell-dur-fast) ease,
-		border-color var(--shell-dur-fast) ease,
-		color var(--shell-dur-fast) ease;
+	transition: background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease, color var(--shell-dur-fast) ease;
 }
 
-button.ws-filter-pill:hover,
-button.ws-search-pill:hover {
+button.ws-filter-pill:hover, button.ws-search-pill:hover {
 	background-color: var(--shell-tint-3);
 	border-color: var(--shell-border);
 	color: var(--shell-fg);
@@ -145,8 +122,7 @@ button.ws-filter-pill.current {
 	border-color: color-mix(in srgb, var(--shell-secondary) 44%, var(--shell-tint-2));
 }
 
-button.ws-filter-pill.active,
-button.ws-search-pill.active {
+button.ws-filter-pill.active, button.ws-search-pill.active {
 	background-color: color-mix(in srgb, var(--shell-primary) 34%, transparent);
 	border-color: color-mix(in srgb, var(--shell-secondary) 48%, transparent);
 	color: var(--shell-secondary);
@@ -168,20 +144,20 @@ button.ws-search-pill.active {
 	color: var(--shell-fg-muted);
 }
 
-button.ws-audio-badge {
+button.ws-audio-badge, button.ws-close-pill {
 	min-width: 22px;
 	min-height: 22px;
 	padding: 0;
 	border-radius: var(--shell-radius-icon);
-	background-color: color-mix(in srgb, var(--shell-surface-solid) 86%, transparent);
 	background-image: none;
 	border: 1px solid var(--shell-border-strong);
-	color: var(--shell-primary);
 	box-shadow: none;
-	transition:
-		background-color var(--shell-dur-fast) ease,
-		border-color var(--shell-dur-fast) ease,
-		color var(--shell-dur-fast) ease;
+	transition: opacity var(--shell-dur-fast) ease, background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease, color var(--shell-dur-fast) ease;
+}
+
+button.ws-audio-badge {
+	background-color: color-mix(in srgb, var(--shell-surface-solid) 86%, transparent);
+	color: var(--shell-primary);
 }
 
 button.ws-audio-badge:hover {
@@ -189,17 +165,28 @@ button.ws-audio-badge:hover {
 	border-color: var(--shell-secondary);
 }
 
-button.ws-audio-badge.muted {
-	color: var(--shell-fg-muted);
+button.ws-audio-badge.muted { color: var(--shell-fg-muted); }
+
+button.ws-close-pill {
+	background-color: color-mix(in srgb, var(--shell-surface-solid) 82%, transparent);
+	color: var(--shell-fg);
+	opacity: 0;
 }
 
-.ws-card-meta {
-	padding: 1px 4px 2px 3px;
+.ws-card:hover button.ws-close-pill,
+.ws-card.selected button.ws-close-pill,
+button.ws-close-pill:focus-visible {
+	opacity: 1;
 }
 
-.ws-card-icon {
-	border-radius: var(--shell-radius-control);
+button.ws-close-pill:hover {
+	background-color: var(--shell-danger);
+	border-color: var(--shell-border-strong);
+	color: var(--shell-on-danger);
 }
+
+.ws-card-meta { padding: 1px 4px 2px 3px; }
+.ws-card-icon { border-radius: var(--shell-radius-control); }
 
 .ws-win-title {
 	font-size: var(--shell-text-sm);
@@ -219,46 +206,7 @@ button.ws-audio-badge.muted {
 	background-color: var(--shell-secondary);
 }
 
-button.ws-close-pill {
-	min-width: 22px;
-	min-height: 22px;
-	padding: 0;
-	border-radius: var(--shell-radius-icon);
-	background-color: color-mix(in srgb, var(--shell-surface-solid) 82%, transparent);
-	background-image: none;
-	border: 1px solid var(--shell-border-strong);
-	color: var(--shell-fg);
-	box-shadow: none;
-	opacity: 0;
-	transition:
-		opacity var(--shell-dur-fast) ease,
-		background-color var(--shell-dur-fast) ease,
-		border-color var(--shell-dur-fast) ease;
-}
-
-.ws-card:hover button.ws-close-pill,
-.ws-card.selected button.ws-close-pill,
-button.ws-close-pill:focus-visible {
-	opacity: 1;
-}
-
-button.ws-close-pill:hover {
-	background-color: var(--shell-danger);
-	border-color: var(--shell-border-strong);
-	color: var(--shell-on-danger);
-}
-
-/* Inline overlay context menu (avoids GtkPopover inside fullscreen layer="overlay") */
-button.ws-ctx-backdrop,
-button.ws-ctx-backdrop:hover,
-button.ws-ctx-backdrop:active {
-	background-color: transparent;
-	background-image: none;
-	border: none;
-	border-radius: 0;
-	box-shadow: none;
-}
-
+/* === Inline Overlay Context Menu === */
 .ws-ctx-menu {
 	padding: 6px;
 	border-radius: var(--shell-radius-control);
@@ -290,38 +238,23 @@ button.ws-ctx-item {
 	box-shadow: none;
 	color: var(--shell-fg);
 	font-size: var(--shell-text-sm);
-	transition:
-		background-color var(--shell-dur-fast) ease,
-		border-color var(--shell-dur-fast) ease;
+	transition: background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease;
 }
 
-button.ws-ctx-item:hover,
-button.ws-ctx-item:focus-visible {
+button.ws-ctx-item:hover, button.ws-ctx-item:focus-visible {
 	background-color: var(--shell-card-hover);
 	border-color: var(--shell-border);
 }
 
-button.ws-ctx-item.danger {
-	color: var(--shell-danger);
-}
+button.ws-ctx-item.danger { color: var(--shell-danger); }
 
-button.ws-ctx-item.danger:hover,
-button.ws-ctx-item.danger:focus-visible {
+button.ws-ctx-item.danger:hover, button.ws-ctx-item.danger:focus-visible {
 	background-color: var(--shell-danger-bg);
 	border-color: color-mix(in srgb, var(--shell-danger) 36%, transparent);
 }
 
-.high-contrast .ws-dialog {
-	border: 2px solid var(--shell-border-strong);
-	background-color: var(--shell-surface-solid);
-	background-image: none;
-}
+.high-contrast button.ws-card-btn.selected { border: 2px solid var(--shell-primary); }
 
-.high-contrast button.ws-card-btn.selected {
-	border: 2px solid var(--shell-primary);
-}
-
-/* Tablet touch targets (>= 44px) */
 .tablet-mode button.ws-close-pill {
 	min-width: 36px;
 	min-height: 36px;

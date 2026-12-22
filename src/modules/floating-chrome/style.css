@@ -19,21 +19,9 @@ window.shell-container-chrome.floating-resize-window {
 		background-color var(--shell-dur-fast) ease;
 }
 
-.floating-chrome-pill.auto-hide {
-	opacity: 0.24;
-}
-
-.floating-chrome-pill.auto-hide.focused {
-	opacity: 0.56;
-}
-
-.floating-chrome-pill.auto-hide.pinned {
-	opacity: 0.78;
-}
-
-.floating-chrome-pill.auto-hide:hover {
-	opacity: 1;
-}
+.floating-chrome-pill.auto-hide { opacity: 0.24; }
+.floating-chrome-pill.auto-hide.focused { opacity: 0.56; }
+.floating-chrome-pill.auto-hide.pinned { opacity: 0.78; }
 
 .floating-chrome-grip {
 	color: color-mix(in srgb, var(--shell-fg) 56%, transparent);
@@ -41,9 +29,7 @@ window.shell-container-chrome.floating-resize-window {
 	transition: color var(--shell-dur-fast) ease;
 }
 
-.floating-chrome-grip:hover {
-	color: var(--shell-fg);
-}
+.floating-chrome-grip:hover { color: var(--shell-fg); }
 
 button.floating-chrome-btn {
 	min-width: 24px;
@@ -85,14 +71,10 @@ button.floating-chrome-btn:focus-visible {
 	transition: opacity var(--shell-dur-fast) ease;
 }
 
-.floating-resize-grip.auto-hide {
-	opacity: 0.22;
-}
+.floating-resize-grip.auto-hide { opacity: 0.22; }
+.floating-resize-grip.auto-hide.focused { opacity: 0.48; }
 
-.floating-resize-grip.auto-hide.focused {
-	opacity: 0.48;
-}
-
+.floating-chrome-pill.auto-hide:hover,
 .floating-resize-grip.auto-hide:hover {
 	opacity: 1;
 }
@@ -104,20 +86,10 @@ button.floating-chrome-btn:focus-visible {
 	transition: border-color var(--shell-dur-fast) ease;
 }
 
-.floating-resize-grip:hover .floating-resize-arc {
-	border-color: var(--shell-primary);
-}
+.floating-resize-grip:hover .floating-resize-arc { border-color: var(--shell-primary); }
 
 /* Hide chrome gently in overview to avoid visual clutter */
 window.shell-container-chrome.chrome-in-overview .floating-chrome-pill,
 window.shell-container-chrome.chrome-in-overview .floating-resize-grip {
 	opacity: 0.2;
-}
-
-.reduce-motion .floating-chrome-pill,
-.reduce-motion .floating-chrome-grip,
-.reduce-motion button.floating-chrome-btn,
-.reduce-motion .floating-resize-grip,
-.reduce-motion .floating-resize-arc {
-	transition: none;
 }

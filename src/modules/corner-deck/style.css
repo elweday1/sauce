@@ -1,11 +1,18 @@
 /* Corner Deck — Thin bottom-corner host sharing dock's glass & bar's native PillPopover.
  * Uses valid GTK4 border-radius (`--shell-radius-xs`, 8px) for crisp concentric hover rects. */
 
-window.cdeck-window {
+window.cdeck-window,
+.cdeck-inner-transparent {
 	background-color: transparent;
 	background-image: none;
 	border: none;
 	box-shadow: none;
+}
+
+.cdeck-inner-transparent {
+	min-width: 0;
+	min-height: 0;
+	padding: 0;
 }
 
 .cdeck-glass-surface {
@@ -29,26 +36,26 @@ button.cdeck-pill-btn:focus {
 	border: none;
 	box-shadow: none;
 	color: var(--shell-fg);
-	transition: background-color var(--shell-dur-fast) var(--shell-ease-standard),
+	transition:
+		background-color var(--shell-dur-fast) var(--shell-ease-standard),
 		transform var(--shell-dur-micro) var(--shell-ease-standard);
 }
 
-button.cdeck-pill-btn:hover {
+button.cdeck-pill-btn:hover,
+.cdeck-media-shell button.media-pill-main-btn:hover,
+.cdeck-media-shell button.media-bar-action-btn:hover {
 	background-color: var(--shell-pill-hover-bg);
 }
 
-button.cdeck-pill-btn:active {
+button.cdeck-pill-btn:active,
+.cdeck-media-shell button.media-pill-main-btn:active,
+.cdeck-media-shell button.media-bar-action-btn:active {
 	background-color: var(--shell-pill-active-bg);
-	transform: scale(0.97);
 }
 
-button.cdeck-launcher-hit {
-	padding: 0;
-}
-
-button.cdeck-compact-btn {
-	padding: 0 7px;
-}
+button.cdeck-pill-btn:active { transform: scale(0.97); }
+button.cdeck-launcher-hit { padding: 0; }
+button.cdeck-compact-btn { padding: 0 7px; }
 
 .cdeck-divider {
 	min-width: 1px;
@@ -57,9 +64,7 @@ button.cdeck-compact-btn {
 	opacity: 0.65;
 }
 
-.cdeck-media-shell {
-	padding: 4px;
-}
+.cdeck-media-shell { padding: 4px; }
 
 /* Strip bar-pill outer chrome inside the corner-deck glass card so only inner buttons hover/tint */
 .cdeck-media-shell box.shell-pill.media-pill,
@@ -90,39 +95,11 @@ button.cdeck-compact-btn {
 	transition: background-color var(--shell-dur-fast) var(--shell-ease-standard);
 }
 
-.cdeck-media-shell button.media-pill-main-btn:hover {
-	background-color: var(--shell-pill-hover-bg);
-}
-
-.cdeck-media-shell button.media-pill-main-btn:active {
-	background-color: var(--shell-pill-active-bg);
-}
-
-.cdeck-media-shell .media-info-strip {
-	padding: 0;
-}
+.cdeck-media-shell .media-info-strip { padding: 0; }
 
 .cdeck-media-shell button.media-bar-action-btn {
 	margin-right: 2px;
 	border-radius: var(--shell-radius-xs, 8px);
-}
-
-.cdeck-media-shell button.media-bar-action-btn:hover {
-	background-color: var(--shell-pill-hover-bg);
-}
-
-.cdeck-media-shell button.media-bar-action-btn:active {
-	background-color: var(--shell-pill-active-bg);
-}
-
-.cdeck-inner-transparent {
-	min-width: 0;
-	min-height: 0;
-	padding: 0;
-	background-color: transparent;
-	background-image: none;
-	border: none;
-	box-shadow: none;
 }
 
 .cdeck-status-time {
@@ -152,7 +129,7 @@ button.cdeck-compact-btn {
 	min-width: 15px;
 	min-height: 15px;
 	padding: 0 3.5px;
-	border-radius: 999px;
+	border-radius: var(--shell-radius-chip);
 	background-color: var(--shell-surface-solid);
 	border: 1px solid color-mix(in srgb, var(--shell-accent) 52%, var(--shell-border));
 	color: var(--shell-fg);

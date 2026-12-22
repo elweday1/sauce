@@ -1,39 +1,29 @@
 /* ============================================================================
-   Android 15/16 Material 3 Expressive + Liquid Glass Settings Window
-   Uses strictly real design tokens from src/styles/tokens.css & theme-compiler.ts.
-   Compatible across Glass, Paper, Ink, and Slate (dark & light polarity).
-   ============================================================================ */
-
+Material 3 Expressive + Liquid Glass Settings Window (src/settings/style.css)
+Uses strictly semantic tokens from tokens.css & theme-compiler.ts.
+============================================================================ */
 @keyframes m3-row-glow {
-	0% {
-		background-color: color-mix(in srgb, var(--shell-primary) 28%, transparent);
-	}
-	100% {
-		background-color: var(--shell-pill-active-bg);
-	}
+	0% { background-color: color-mix(in srgb, var(--shell-primary) 28%, transparent); }
+	100% { background-color: var(--shell-pill-active-bg); }
 }
 
-window.shell-settings-window,
-window.shell-settings-window.background {
+window.shell-settings-window, window.shell-settings-window.background {
 	background-color: var(--shell-window-bg);
 	background-image: var(--shell-glass-sheen);
 	color: var(--shell-fg);
 }
 
-.m3-settings-shell {
-	background-color: transparent;
-}
+.m3-settings-shell, .m3-detail-scroll { background-color: transparent; }
+.m3-path-wrap, .m3-path-input-box, .theme-card-grid > flowboxchild { padding: 0; }
 
-/* === Left Navigation Rail === */
+/* === Left Navigation Rail & Category Badges === */
 .m3-settings-rail {
 	background-color: var(--shell-sidebar-bg);
 	border-right: 1px solid var(--shell-border);
 	padding: 16px 12px 14px 12px;
 }
 
-.m3-rail-header {
-	padding: 2px 6px 10px 8px;
-}
+.m3-rail-header { padding: 2px 6px 10px 8px; }
 
 .m3-rail-title {
 	font-size: calc(var(--shell-font-size) * 1.55);
@@ -66,21 +56,20 @@ window.shell-settings-window.background {
 	padding: 12px 10px 5px 10px;
 }
 
-/* === Subtle Material 3 Tonal Category Badges === */
-.m3-cat-badge {
-	min-width: 34px;
-	min-height: 34px;
+.m3-cat-badge, .m3-cat-badge-lg {
 	border-radius: var(--shell-radius-chip);
 	padding: 0;
 	border: 1px solid transparent;
 }
 
+.m3-cat-badge {
+	min-width: 34px;
+	min-height: 34px;
+}
+
 .m3-cat-badge-lg {
 	min-width: 44px;
 	min-height: 44px;
-	border-radius: var(--shell-radius-chip);
-	padding: 0;
-	border: 1px solid transparent;
 }
 
 .m3-cat-blue {
@@ -88,39 +77,72 @@ window.shell-settings-window.background {
 	border-color: color-mix(in srgb, var(--shell-info) 34%, transparent);
 	color: var(--shell-info);
 }
+
 .m3-cat-violet {
 	background-color: color-mix(in srgb, var(--shell-cap-lens) 16%, transparent);
 	border-color: color-mix(in srgb, var(--shell-cap-lens) 34%, transparent);
 	color: var(--shell-cap-lens);
 }
+
 .m3-cat-teal {
 	background-color: color-mix(in srgb, var(--shell-cap-ocr) 16%, transparent);
 	border-color: color-mix(in srgb, var(--shell-cap-ocr) 34%, transparent);
 	color: var(--shell-cap-ocr);
 }
+
 .m3-cat-amber {
 	background-color: color-mix(in srgb, var(--shell-warn) 16%, transparent);
 	border-color: color-mix(in srgb, var(--shell-warn) 34%, transparent);
 	color: var(--shell-warn);
 }
+
 .m3-cat-green {
 	background-color: color-mix(in srgb, var(--shell-success) 16%, transparent);
 	border-color: color-mix(in srgb, var(--shell-success) 34%, transparent);
 	color: var(--shell-success);
 }
+
 .m3-cat-indigo {
 	background-color: color-mix(in srgb, var(--shell-primary) 18%, transparent);
 	border-color: color-mix(in srgb, var(--shell-secondary) 34%, transparent);
 	color: var(--shell-secondary);
 }
+
 .m3-cat-slate {
 	background-color: var(--shell-tint-2);
 	border-color: var(--shell-border-strong);
 	color: var(--shell-fg-subtle);
 }
 
-/* === Sidebar Navigation Items (Material 3 Pill Indicator + Paper Invert Safe) === */
+/* === Shared Typography === */
+.m3-nav-title,
+.m3-related-title,
+.m3-pref-title,
+.kb-row-title,
+window.shell-settings-window list.boxed-list > row label.title {
+	font-size: var(--shell-text-md);
+	font-weight: 600;
+	color: var(--shell-fg);
+}
 
+.mod-card-title, .hero-metric-title {
+	font-size: var(--shell-text-md);
+	font-weight: 700;
+	color: var(--shell-fg);
+}
+
+.m3-nav-sub,
+.m3-related-sub,
+.m3-pref-desc,
+.m3-stat-label,
+.mod-card-desc,
+.hero-metric-sub,
+window.shell-settings-window list.boxed-list > row label.subtitle {
+	font-size: var(--shell-text-xs);
+	color: var(--shell-fg-muted);
+}
+
+/* === Sidebar Navigation Items === */
 button.m3-nav-item {
 	background-color: transparent;
 	border: 1px solid transparent;
@@ -140,32 +162,18 @@ button.m3-nav-item.search-active {
 	box-shadow: var(--shell-rim-highlight);
 }
 
-button.m3-nav-item.active,
-button.m3-nav-item.active:hover {
+button.m3-nav-item.active, button.m3-nav-item.active:hover {
 	background-color: var(--shell-pill-active-bg);
 	border-color: color-mix(in srgb, var(--shell-primary) 42%, var(--shell-border-strong));
 	box-shadow: var(--shell-rim-highlight-strong);
 	color: var(--shell-fg);
 }
 
-.m3-nav-title {
-	font-size: var(--shell-text-md);
-	font-weight: 600;
+button.m3-nav-item.active .m3-nav-title, button.m3-nav-item.search-active .m3-nav-title {
 	color: var(--shell-fg);
 }
 
-.m3-nav-sub {
-	font-size: var(--shell-text-xs);
-	color: var(--shell-fg-muted);
-}
-
-button.m3-nav-item.active .m3-nav-title,
-button.m3-nav-item.search-active .m3-nav-title {
-	color: var(--shell-fg);
-}
-
-button.m3-nav-item.active .m3-nav-sub,
-button.m3-nav-item.search-active .m3-nav-sub {
+button.m3-nav-item.active .m3-nav-sub, button.m3-nav-item.search-active .m3-nav-sub {
 	color: var(--shell-fg-subtle);
 }
 
@@ -182,7 +190,6 @@ button.m3-nav-item.search-active .m3-nav-sub {
 	font-weight: 700;
 }
 
-/* Keeps Paper active inversion (`var(--shell-on-primary)` label over `var(--shell-primary)`) legible */
 button.m3-nav-item.active .m3-nav-alert-badge {
 	background-color: transparent;
 	border-color: currentColor;
@@ -200,7 +207,6 @@ button.m3-nav-item.active .m3-nav-alert-badge {
 	color: var(--shell-fg-subtle);
 }
 
-/* Keeps Ink hover/active inversion legible on search hit badges */
 button.m3-nav-item:hover .m3-hit-tag,
 button.m3-nav-item.search-active .m3-hit-tag,
 button.m3-nav-item.active .m3-hit-tag {
@@ -208,23 +214,15 @@ button.m3-nav-item.active .m3-hit-tag {
 	border-color: currentColor;
 }
 
-/* === Right Detail Pane & Window Header === */
-.m3-detail-scroll {
-	background-color: transparent;
-}
-
-.m3-detail-body {
-	padding: 16px 24px 32px 24px;
-}
+/* === Detail Pane, Header, Breadcrumbs & Circular Action Buttons === */
+.m3-detail-body { padding: 16px 24px 32px 24px; }
 
 window.shell-settings-window.compact .m3-settings-rail {
 	border-right: none;
 	padding: 14px 12px 16px 12px;
 }
 
-window.shell-settings-window.compact .m3-detail-body {
-	padding: 12px 14px 24px 14px;
-}
+window.shell-settings-window.compact .m3-detail-body { padding: 12px 14px 24px 14px; }
 
 button.m3-seg-chip {
 	background-color: var(--shell-well-bg);
@@ -237,15 +235,36 @@ button.m3-seg-chip {
 	border-bottom: 1px solid color-mix(in srgb, var(--shell-border) 55%, transparent);
 }
 
-button.m3-nav-hist-btn {
-	min-width: 28px;
-	min-height: 28px;
+button.m3-nav-hist-btn, button.m3-win-close, button.m3-entry-clear-btn, button.m3-reset-btn {
 	padding: 0;
 	border-radius: var(--shell-radius-chip);
 	background-color: var(--shell-pill-bg);
 	border: 1px solid var(--shell-border);
+	transition: background-color var(--shell-dur-fast) ease, color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease;
+}
+
+button.m3-nav-hist-btn {
+	min-width: 28px;
+	min-height: 28px;
 	color: var(--shell-fg);
-	transition: background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease;
+}
+
+button.m3-win-close {
+	min-width: 30px;
+	min-height: 30px;
+	color: var(--shell-fg-muted);
+}
+
+button.m3-entry-clear-btn {
+	min-width: 26px;
+	min-height: 26px;
+	color: var(--shell-fg-muted);
+}
+
+button.m3-reset-btn {
+	min-width: 30px;
+	min-height: 30px;
+	color: var(--shell-fg-subtle);
 }
 
 button.m3-nav-hist-btn:hover {
@@ -253,13 +272,15 @@ button.m3-nav-hist-btn:hover {
 	border-color: var(--shell-border-strong);
 }
 
-button.m3-nav-hist-btn:disabled {
-	opacity: 0.36;
+button.m3-nav-hist-btn:disabled { opacity: 0.36; }
+
+button.m3-win-close:hover, button.m3-entry-clear-btn:hover {
+	background-color: var(--shell-danger-bg);
+	border-color: var(--shell-danger);
+	color: var(--shell-danger);
 }
 
-.m3-breadcrumbs {
-	padding: 0 4px;
-}
+.m3-breadcrumbs { padding: 0 4px; }
 
 button.m3-crumb-btn {
 	min-height: 26px;
@@ -292,23 +313,6 @@ button.m3-crumb-btn:hover {
 	padding: 0 4px;
 }
 
-button.m3-win-close {
-	min-width: 30px;
-	min-height: 30px;
-	padding: 0;
-	border-radius: var(--shell-radius-chip);
-	background-color: var(--shell-pill-bg);
-	border: 1px solid var(--shell-border);
-	color: var(--shell-fg-muted);
-	transition: background-color var(--shell-dur-fast) ease, color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease;
-}
-
-button.m3-win-close:hover {
-	background-color: var(--shell-danger-bg);
-	color: var(--shell-danger);
-	border-color: var(--shell-danger);
-}
-
 .m3-page-hero {
 	padding: 2px 4px 6px 4px;
 	margin-bottom: 2px;
@@ -330,7 +334,7 @@ button.m3-page-reset-btn {
 	transition: background-color var(--shell-dur-fast) ease, color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease;
 }
 
-button.m3-page-reset-btn:hover {
+button.m3-page-reset-btn:hover, button.m3-reset-btn:hover {
 	background-color: var(--shell-pill-hover-bg);
 	border-color: var(--shell-border-strong);
 	color: var(--shell-fg);
@@ -354,10 +358,46 @@ button.m3-page-reset-btn:hover {
 	color: var(--shell-fg-muted);
 }
 
-/* === Related Settings & Quick-Jump Cards === */
-.m3-related-section {
-	margin-top: 6px;
+/* === Shared Card Surfaces === */
+.m3-pane-card,
+.m3-stat-card,
+.kb-studio-card,
+.kb-toolbar,
+.kb-card-list,
+.mod-grid-card,
+.hero-metric-card,
+.theme-empty-card,
+.theme-card {
+	background-color: var(--shell-card-bg);
+	border: 1px solid var(--shell-border);
+	border-radius: var(--shell-radius-card);
 }
+
+.m3-pane-card, .kb-studio-card, .hero-metric-card { padding: 16px 18px; }
+.m3-pane-card, .m3-stat-card { box-shadow: none; }
+.m3-stat-card { padding: 14px 16px; }
+.kb-toolbar { padding: 12px 14px; }
+.kb-card-list { padding: 6px; }
+
+.mod-grid-card {
+	padding: 13px 14px;
+	transition: border-color var(--shell-dur-fast) ease, background-color var(--shell-dur-fast) ease;
+}
+
+.mod-grid-card:hover { border-color: var(--shell-border-strong); }
+
+.m3-pane-card.fault, .mod-grid-card.fault {
+	border-color: color-mix(in srgb, var(--shell-error) 48%, transparent);
+	background-color: color-mix(in srgb, var(--shell-error) 7%, var(--shell-card-bg));
+}
+
+.mod-grid-card.inspected {
+	border-color: var(--shell-primary);
+	box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--shell-primary) 45%, transparent);
+}
+
+/* === Related Settings & Quick-Jump Cards === */
+.m3-related-section { margin-top: 6px; }
 
 button.m3-related-card {
 	padding: 12px 14px;
@@ -373,26 +413,10 @@ button.m3-related-card:hover {
 	border-color: var(--shell-secondary);
 }
 
-.m3-related-title {
-	font-size: var(--shell-text-md);
-	font-weight: 600;
-	color: var(--shell-fg);
-}
+.m3-related-arrow { color: var(--shell-fg-muted); }
+button.m3-related-card:hover .m3-related-arrow { color: var(--shell-primary); }
 
-.m3-related-sub {
-	font-size: var(--shell-text-xs);
-	color: var(--shell-fg-muted);
-}
-
-.m3-related-arrow {
-	color: var(--shell-fg-muted);
-}
-
-button.m3-related-card:hover .m3-related-arrow {
-	color: var(--shell-primary);
-}
-
-/* === Android 16 Material 3 Expressive Segmented Preference Cards === */
+/* === Preference Groups, Status Pills, Steppers & Inputs === */
 .m3-group-section {
 	margin-top: 6px;
 	margin-bottom: 4px;
@@ -403,7 +427,7 @@ button.m3-related-card:hover .m3-related-arrow {
 	font-weight: 700;
 	letter-spacing: 0.55px;
 	color: color-mix(in srgb, var(--shell-secondary) 62%, var(--shell-fg));
-	padding: 4px 12px 4px 12px;
+	padding: 4px 12px;
 }
 
 .m3-pref-icon-well {
@@ -412,17 +436,6 @@ button.m3-related-card:hover .m3-related-arrow {
 	border-radius: var(--shell-radius-pill);
 	background-color: var(--shell-tint-1);
 	color: var(--shell-fg-subtle);
-}
-
-.m3-pref-title {
-	font-size: var(--shell-text-md);
-	font-weight: 600;
-	color: var(--shell-fg);
-}
-
-.m3-pref-desc {
-	font-size: var(--shell-text-xs);
-	color: var(--shell-fg-muted);
 }
 
 .m3-pref-value {
@@ -437,27 +450,43 @@ button.m3-related-card:hover .m3-related-arrow {
 	min-width: 52px;
 }
 
-.m3-restart-pill {
+.m3-restart-pill, .m3-field-error, .m3-iso-pill, .m3-prot-pill, .m3-fault-pill {
 	font-size: 10px;
 	font-weight: 700;
 	padding: 2px 8px;
 	border-radius: var(--shell-radius-chip);
+}
+
+.m3-restart-pill {
 	background-color: var(--shell-warn-bg);
 	border: 1px solid color-mix(in srgb, var(--shell-warn) 50%, transparent);
 	color: var(--shell-fg);
 }
 
 .m3-field-error {
-	font-size: 10px;
-	font-weight: 700;
-	padding: 2px 8px;
-	border-radius: var(--shell-radius-chip);
 	background-color: var(--shell-danger-bg);
 	border: 1px solid color-mix(in srgb, var(--shell-error) 50%, transparent);
 	color: color-mix(in srgb, var(--shell-error) 62%, var(--shell-fg));
 }
 
-/* === Numeric Stepper Controls (`kind === 'number'`) === */
+.m3-iso-pill {
+	background-color: color-mix(in srgb, var(--shell-info) 16%, transparent);
+	border: 1px solid color-mix(in srgb, var(--shell-info) 38%, transparent);
+	color: color-mix(in srgb, var(--shell-info) 60%, var(--shell-fg));
+}
+
+.m3-prot-pill {
+	background-color: color-mix(in srgb, var(--shell-success) 16%, transparent);
+	border: 1px solid color-mix(in srgb, var(--shell-success) 38%, transparent);
+	color: color-mix(in srgb, var(--shell-success) 60%, var(--shell-fg));
+}
+
+.m3-fault-pill {
+	background-color: var(--shell-danger-bg);
+	border: 1px solid color-mix(in srgb, var(--shell-error) 50%, transparent);
+	color: color-mix(in srgb, var(--shell-error) 60%, var(--shell-fg));
+}
+
 .m3-stepper {
 	background-color: var(--shell-well-bg);
 	border: 1px solid var(--shell-border);
@@ -481,9 +510,7 @@ button.m3-stepper-btn:hover {
 	border-color: var(--shell-border-strong);
 }
 
-button.m3-stepper-btn:disabled {
-	opacity: 0.34;
-}
+button.m3-stepper-btn:disabled { opacity: 0.34; }
 
 .m3-stepper-value {
 	font-family: var(--shell-mono-font);
@@ -494,39 +521,22 @@ button.m3-stepper-btn:disabled {
 	min-width: 64px;
 }
 
-/* === Path Input + Clear + File/Folder Picker === */
-.m3-path-wrap {
-	padding: 0;
+entry.m3-path-entry { min-height: 34px; }
+
+entry.m3-entry {
+	min-height: 36px;
+	border-radius: var(--shell-radius-pill);
+	padding: 0 12px;
+	background-color: var(--shell-well-bg);
+	border: 1px solid var(--shell-border);
+	color: var(--shell-fg);
 }
 
-.m3-path-input-box {
-	padding: 0;
-}
-
-entry.m3-path-entry {
-	min-height: 34px;
-}
+entry.m3-entry:focus-within { border-color: var(--shell-secondary); }
 
 entry.m3-entry.invalid {
 	border-color: var(--shell-error);
 	background-color: var(--shell-danger-bg);
-}
-
-button.m3-entry-clear-btn {
-	min-width: 26px;
-	min-height: 26px;
-	padding: 0;
-	border-radius: var(--shell-radius-chip);
-	background-color: var(--shell-pill-bg);
-	border: 1px solid var(--shell-border);
-	color: var(--shell-fg-muted);
-	transition: background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease, color var(--shell-dur-fast) ease;
-}
-
-button.m3-entry-clear-btn:hover {
-	background-color: var(--shell-danger-bg);
-	border-color: var(--shell-danger);
-	color: var(--shell-danger);
 }
 
 button.m3-path-browse-btn {
@@ -546,9 +556,7 @@ button.m3-path-browse-btn:hover {
 	color: var(--shell-primary);
 }
 
-button.m3-path-browse-btn:disabled {
-	opacity: 0.4;
-}
+button.m3-path-browse-btn:disabled { opacity: 0.4; }
 
 button.m3-swatch-pick-btn {
 	padding: 0;
@@ -557,7 +565,7 @@ button.m3-swatch-pick-btn {
 	border-radius: var(--shell-radius-chip);
 }
 
-/* === Keyboard Shortcut Keycap Pills & Live Recorder === */
+/* === Keyboard Shortcut Keycaps & Live Recorder === */
 button.m3-keycap-btn {
 	background-color: transparent;
 	border: 1px solid transparent;
@@ -611,13 +619,6 @@ button.m3-keycap-btn.recording {
 	padding: 0;
 }
 
-.kb-studio-card {
-	padding: 16px 18px;
-	border-radius: var(--shell-radius-card);
-	background-color: var(--shell-card-bg);
-	border: 1px solid var(--shell-border);
-}
-
 button.kb-capture-stage {
 	min-height: 78px;
 	padding: 14px 18px;
@@ -660,7 +661,6 @@ button.kb-capture-stage.recording {
 	font-size: 11px;
 }
 
-.m3-shortcut-editor button.shell-btn-primary,
 .m3-shortcut-editor button.shell-btn.primary {
 	min-height: 26px;
 	padding: 3px 12px;
@@ -738,18 +738,26 @@ button.m3-mod-chip.active {
 	color: var(--shell-fg);
 }
 
-/* === Unified Libadwaita PreferencesGroup & Custom Pane Surface Harmonization === */
+/* === Libadwaita PreferencesGroup & Custom Pane Surface Harmonization === */
 window.shell-settings-window preferencesgroup {
 	margin-top: 2px;
 	margin-bottom: 4px;
 }
 
-window.shell-settings-window preferencesgroup > box > box > label.heading {
+window.shell-settings-window preferencesgroup > box > box > label.heading,
+window.shell-settings-window .m3-pane-seamless .shell-section-title,
+window.shell-settings-window .m3-pane-seamless .shell-section-label,
+window.shell-settings-window .m3-pane-card .shell-section-title {
 	font-size: var(--shell-text-xs);
 	font-weight: 700;
 	letter-spacing: 0.6px;
 	text-transform: uppercase;
 	color: color-mix(in srgb, var(--shell-secondary) 62%, var(--shell-fg));
+}
+
+window.shell-settings-window preferencesgroup > box > box > label.heading,
+window.shell-settings-window .m3-pane-seamless .shell-section-title,
+window.shell-settings-window .m3-pane-seamless .shell-section-label {
 	padding-left: 4px;
 }
 
@@ -759,12 +767,16 @@ window.shell-settings-window preferencesgroup > box > box > label.description {
 	padding-left: 4px;
 }
 
-window.shell-settings-window list.boxed-list {
+window.shell-settings-window list.boxed-list,
+window.shell-settings-window .m3-pane-seamless .shell-card:not(.accent):not(.well),
+window.shell-settings-window .shell-settings-pane-bar {
 	background-color: var(--shell-card-bg);
 	border: 1px solid var(--shell-border);
 	border-radius: var(--shell-radius-card);
 	box-shadow: none;
 }
+
+window.shell-settings-window .shell-settings-pane-bar { padding: 9px 14px; }
 
 window.shell-settings-window list.boxed-list > row {
 	background-color: transparent;
@@ -784,7 +796,8 @@ window.shell-settings-window list.boxed-list > row:last-child {
 }
 
 window.shell-settings-window list.boxed-list > row.activatable:hover,
-window.shell-settings-window list.boxed-list > row.expander row.header:hover {
+window.shell-settings-window list.boxed-list > row.expander row.header:hover,
+window.shell-settings-window list.boxed-list > row.expander.m3-advanced-expander row.header:hover {
 	background-color: var(--shell-tint-2);
 }
 
@@ -794,10 +807,6 @@ window.shell-settings-window list.boxed-list > row.expander row.header {
 
 window.shell-settings-window list.boxed-list > row.expander.m3-advanced-expander row.header {
 	background-color: color-mix(in srgb, var(--shell-well-bg) 28%, transparent);
-}
-
-window.shell-settings-window list.boxed-list > row.expander.m3-advanced-expander row.header:hover {
-	background-color: var(--shell-tint-2);
 }
 
 window.shell-settings-window list.boxed-list > row.expander.m3-advanced-expander list.nested > row {
@@ -819,18 +828,6 @@ window.shell-settings-window list.boxed-list > row.expander list.nested > row.hi
 	animation: m3-row-glow calc(650ms * var(--shell-anim-scale)) ease-out;
 }
 
-window.shell-settings-window list.boxed-list > row label.title {
-	font-size: var(--shell-text-md);
-	font-weight: 600;
-	color: var(--shell-fg);
-}
-
-window.shell-settings-window list.boxed-list > row label.subtitle {
-	font-size: var(--shell-text-xs);
-	color: var(--shell-fg-muted);
-}
-
-/* === Custom Panel Container Card === */
 .m3-pane-seamless {
 	background-color: transparent;
 	border: 1px solid transparent;
@@ -838,118 +835,24 @@ window.shell-settings-window list.boxed-list > row label.subtitle {
 	padding: 0;
 }
 
-.m3-pane-card {
-	background-color: var(--shell-card-bg);
-	border: 1px solid var(--shell-border);
-	border-radius: var(--shell-radius-card);
-	box-shadow: none;
-	padding: 16px 18px;
-}
-
-.m3-pane-card.highlighted,
-.m3-pane-seamless.highlighted {
+.m3-pane-card.highlighted, .m3-pane-seamless.highlighted {
 	border-color: var(--shell-secondary);
 	background-color: color-mix(in srgb, var(--shell-pill-active-bg) 55%, var(--shell-card-bg));
 	box-shadow: inset 3px 0 0 var(--shell-primary);
 	animation: m3-row-glow calc(650ms * var(--shell-anim-scale)) ease-out;
 }
 
-.m3-pane-seamless.highlighted {
-	padding: 12px 14px;
-}
+.m3-pane-seamless.highlighted { padding: 12px 14px; }
 
-.m3-pane-card.fault {
-	border-color: color-mix(in srgb, var(--shell-error) 48%, transparent);
-	background-color: color-mix(in srgb, var(--shell-error) 7%, var(--shell-card-bg));
-}
-
-window.shell-settings-window .m3-pane-seamless .shell-card:not(.accent):not(.well),
-window.shell-settings-window .shell-settings-pane-bar {
-	background-color: var(--shell-card-bg);
-	border: 1px solid var(--shell-border);
-	border-radius: var(--shell-radius-card);
-	box-shadow: none;
-}
-
-window.shell-settings-window .shell-settings-pane-bar {
-	padding: 9px 14px;
-}
-
-window.shell-settings-window .m3-pane-seamless .shell-card .shell-card:not(.accent) {
-	background-color: var(--shell-well-bg);
-	border-radius: var(--shell-radius-control);
-}
-
-window.shell-settings-window .m3-pane-seamless .shell-section-title,
-window.shell-settings-window .m3-pane-seamless .shell-section-label {
-	font-size: var(--shell-text-xs);
-	font-weight: 700;
-	letter-spacing: 0.6px;
-	text-transform: uppercase;
-	color: color-mix(in srgb, var(--shell-secondary) 62%, var(--shell-fg));
-	padding-left: 4px;
-}
-
-window.shell-settings-window .m3-pane-seamless .shell-panel-title {
-	font-size: calc(var(--shell-font-size) * 1.15);
-	font-weight: 700;
-	color: var(--shell-fg);
-}
-
+window.shell-settings-window .m3-pane-seamless .shell-card .shell-card:not(.accent),
 window.shell-settings-window .m3-pane-card .shell-card {
 	background-color: var(--shell-well-bg);
 	border: 1px solid var(--shell-border);
 	border-radius: var(--shell-radius-control);
 }
 
-window.shell-settings-window .m3-pane-card .shell-section-title {
-	font-size: var(--shell-text-xs);
-	font-weight: 700;
-	letter-spacing: 0.6px;
-	text-transform: uppercase;
-	color: color-mix(in srgb, var(--shell-secondary) 62%, var(--shell-fg));
-}
-
-window.shell-settings-window .m3-pane-card .shell-panel-title {
-	font-size: calc(var(--shell-font-size) * 1.15);
-	font-weight: 700;
-	color: var(--shell-fg);
-}
-
-/* === System Modules & Diagnostics Controls === */
-.m3-mod-filter-bar {
-	padding: 4px 0 6px 0;
-}
-
-.m3-iso-pill {
-	font-size: 10px;
-	font-weight: 700;
-	padding: 2px 8px;
-	border-radius: var(--shell-radius-chip);
-	background-color: color-mix(in srgb, var(--shell-info) 16%, transparent);
-	border: 1px solid color-mix(in srgb, var(--shell-info) 38%, transparent);
-	color: color-mix(in srgb, var(--shell-info) 60%, var(--shell-fg));
-}
-
-.m3-prot-pill {
-	font-size: 10px;
-	font-weight: 700;
-	padding: 2px 8px;
-	border-radius: var(--shell-radius-chip);
-	background-color: color-mix(in srgb, var(--shell-success) 16%, transparent);
-	border: 1px solid color-mix(in srgb, var(--shell-success) 38%, transparent);
-	color: color-mix(in srgb, var(--shell-success) 60%, var(--shell-fg));
-}
-
-.m3-fault-pill {
-	font-size: 10px;
-	font-weight: 700;
-	padding: 2px 8px;
-	border-radius: var(--shell-radius-chip);
-	background-color: var(--shell-danger-bg);
-	border: 1px solid color-mix(in srgb, var(--shell-error) 50%, transparent);
-	color: color-mix(in srgb, var(--shell-error) 60%, var(--shell-fg));
-}
+/* === Modules, Diagnostics, Keybinds & Hero Metrics === */
+.m3-mod-filter-bar { padding: 4px 0 6px 0; }
 
 button.m3-recover-btn {
 	min-height: 28px;
@@ -966,16 +869,8 @@ button.m3-recover-btn:hover {
 	background-color: color-mix(in srgb, var(--shell-primary) 34%, transparent);
 }
 
-button.m3-recover-btn:disabled {
+button.m3-recover-btn:disabled, button.m3-seg-btn:disabled, button.theme-action-btn:disabled {
 	opacity: 0.45;
-}
-
-.m3-stat-card {
-	background-color: var(--shell-card-bg);
-	border: 1px solid var(--shell-border);
-	border-radius: var(--shell-radius-card);
-	box-shadow: none;
-	padding: 14px 16px;
 }
 
 .m3-stat-num {
@@ -985,12 +880,60 @@ button.m3-recover-btn:disabled {
 	color: var(--shell-fg);
 }
 
-.m3-stat-label {
+.kb-section-header { padding: 4px 4px 2px 4px; }
+
+.kb-section-title {
+	font-size: var(--shell-text-sm);
+	font-weight: 700;
+	letter-spacing: 0.04em;
+	color: var(--shell-fg-muted);
+}
+
+.kb-clean-row {
+	padding: 6px 10px;
+	border-radius: var(--shell-radius-pill);
+	border: 1px solid transparent;
+	transition: background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease;
+}
+
+.kb-clean-row:hover { background-color: var(--shell-pill-hover-bg); }
+
+.kb-clean-row.recording {
+	background-color: color-mix(in srgb, var(--shell-primary) 12%, transparent);
+	border-color: color-mix(in srgb, var(--shell-primary) 45%, transparent);
+}
+
+.kb-row-cmd {
+	font-family: var(--shell-mono-font);
 	font-size: var(--shell-text-xs);
 	color: var(--shell-fg-muted);
 }
 
-/* === Material 3 Controls Inside Settings === */
+.mod-status-dot {
+	min-width: 8px;
+	min-height: 8px;
+	border-radius: var(--shell-radius-chip);
+	background-color: var(--shell-fg-muted);
+}
+
+.mod-status-dot.running { background-color: var(--shell-good); }
+.mod-status-dot.fault { background-color: var(--shell-error); }
+
+.hero-metric-value {
+	font-size: 28px;
+	font-weight: 800;
+	color: var(--shell-fg);
+}
+
+.hero-metric-bar, .hero-metric-bar trough, .hero-metric-bar progress {
+	min-height: 8px;
+	border-radius: var(--shell-radius-chip);
+}
+
+.hero-metric-bar trough { background-color: var(--shell-well-bg); }
+.hero-metric-bar progress { background-color: var(--shell-primary); }
+
+/* === Switches, Segmented Controls & Swatches === */
 window.shell-settings-window switch {
 	min-width: 48px;
 	min-height: 28px;
@@ -1014,9 +957,7 @@ window.shell-settings-window switch slider {
 	box-shadow: 0 1px 4px rgba(0, 0, 0, 0.32);
 }
 
-window.shell-settings-window switch:checked slider {
-	background-color: var(--shell-on-primary);
-}
+window.shell-settings-window switch:checked slider { background-color: var(--shell-on-primary); }
 
 .m3-segmented {
 	background-color: var(--shell-well-bg);
@@ -1049,43 +990,8 @@ button.m3-seg-btn.active {
 	box-shadow: none;
 }
 
-button.m3-seg-btn.active label,
-button.m3-seg-btn.active .mat-icon {
+button.m3-seg-btn.active label, button.m3-seg-btn.active .mat-icon {
 	color: var(--shell-on-primary);
-}
-
-button.m3-seg-btn:disabled {
-	opacity: 0.45;
-}
-
-entry.m3-entry {
-	min-height: 36px;
-	border-radius: var(--shell-radius-pill);
-	padding: 0 12px;
-	background-color: var(--shell-well-bg);
-	border: 1px solid var(--shell-border);
-	color: var(--shell-fg);
-}
-
-entry.m3-entry:focus-within {
-	border-color: var(--shell-secondary);
-}
-
-button.m3-reset-btn {
-	min-width: 30px;
-	min-height: 30px;
-	padding: 0;
-	border-radius: var(--shell-radius-chip);
-	background-color: var(--shell-pill-bg);
-	border: 1px solid var(--shell-border);
-	color: var(--shell-fg-subtle);
-	transition: background-color var(--shell-dur-fast) ease, color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease;
-}
-
-button.m3-reset-btn:hover {
-	background-color: var(--shell-pill-hover-bg);
-	border-color: var(--shell-border-strong);
-	color: var(--shell-fg);
 }
 
 button.m3-swatch-btn {
@@ -1118,9 +1024,7 @@ button.m3-swatch-btn.active {
 	box-shadow: var(--shell-rim-highlight-strong);
 }
 
-.m3-swatch-strip {
-	padding: 10px 16px 12px 16px;
-}
+.m3-swatch-strip { padding: 10px 16px 12px 16px; }
 
 .m3-source-pill {
 	font-size: var(--shell-text-xs);
@@ -1132,228 +1036,7 @@ button.m3-swatch-btn.active {
 	color: var(--shell-fg-muted);
 }
 
-/* === Accessibility Modes === */
-window.shell-settings-window.reduce-transparency,
-window.shell-settings-window.background.reduce-transparency {
-	background-color: var(--shell-surface-solid);
-	background-image: none;
-}
-
-.reduce-transparency .m3-settings-rail {
-	background-color: var(--shell-surface-solid);
-}
-
-.tablet-mode button.m3-nav-item,
-.tablet-mode button.m3-reset-btn,
-.tablet-mode button.m3-seg-btn,
-.tablet-mode button.m3-win-close,
-.tablet-mode button.m3-nav-hist-btn,
-.tablet-mode button.m3-stepper-btn,
-.tablet-mode button.m3-path-browse-btn,
-.tablet-mode button.m3-entry-clear-btn,
-.tablet-mode button.m3-related-card,
-.tablet-mode button.theme-action-btn {
-	min-height: 44px;
-}
-
-.tablet-mode button.m3-reset-btn,
-.tablet-mode button.m3-win-close,
-.tablet-mode button.m3-nav-hist-btn,
-.tablet-mode button.m3-stepper-btn,
-.tablet-mode button.m3-path-browse-btn,
-.tablet-mode button.m3-entry-clear-btn,
-.tablet-mode button.theme-action-btn {
-	min-width: 44px;
-}
-
-.reduce-motion .m3-rail-search,
-.reduce-motion button.m3-nav-item,
-.reduce-motion button.m3-nav-hist-btn,
-.reduce-motion button.m3-crumb-btn,
-.reduce-motion button.m3-related-card,
-.reduce-motion button.m3-stepper-btn,
-.reduce-motion button.m3-entry-clear-btn,
-.reduce-motion button.m3-path-browse-btn,
-.reduce-motion .m3-pref-row,
-.reduce-motion button.m3-seg-btn,
-.reduce-motion button.m3-reset-btn,
-.reduce-motion button.m3-win-close,
-.reduce-motion button.m3-swatch-btn,
-.reduce-motion button.theme-action-btn,
-.reduce-motion button.theme-card,
-.reduce-motion window.shell-settings-window switch {
-	transition: none;
-}
-
-.reduce-motion window.shell-settings-window list.boxed-list > row.highlighted,
-.reduce-motion window.shell-settings-window list.boxed-list > row.expander.m3-advanced-expander list.nested > row.highlighted,
-.reduce-motion window.shell-settings-window list.boxed-list > row.expander list.nested > row.highlighted,
-.reduce-motion .m3-pane-card.highlighted,
-.reduce-motion .m3-pane-seamless.highlighted {
-	animation: none;
-}
-
-.high-contrast button.m3-nav-item.active,
-.high-contrast button.m3-seg-btn.active {
-	border: 2px solid var(--shell-primary);
-}
-
-.high-contrast window.shell-settings-window .m3-pane-seamless .shell-card:not(.accent):not(.well),
-.high-contrast window.shell-settings-window .shell-settings-pane-bar {
-	background-color: var(--shell-surface-solid);
-	border: 2px solid var(--shell-border-strong);
-}
-
-/* ==================== BESPOKE MODERN SETTINGS CARDS (KEYBINDS / MODULES / HERO) ==================== */
-
-.kb-toolbar {
-	padding: 12px 14px;
-	border-radius: var(--shell-radius-card);
-	background-color: var(--shell-card-bg);
-	border: 1px solid var(--shell-border);
-}
-
-.kb-section-header {
-	padding: 4px 4px 2px 4px;
-}
-
-.kb-section-title {
-	font-size: var(--shell-text-sm);
-	font-weight: 700;
-	letter-spacing: 0.04em;
-	color: var(--shell-fg-muted);
-}
-
-.kb-card-list {
-	border-radius: var(--shell-radius-card);
-	background-color: var(--shell-card-bg);
-	border: 1px solid var(--shell-border);
-	padding: 6px;
-}
-
-.kb-clean-row {
-	padding: 6px 10px;
-	border-radius: var(--shell-radius-pill);
-	border: 1px solid transparent;
-	transition: background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease;
-}
-
-.kb-clean-row:hover {
-	background-color: var(--shell-pill-hover-bg);
-}
-
-.kb-clean-row.recording {
-	background-color: color-mix(in srgb, var(--shell-primary) 12%, transparent);
-	border-color: color-mix(in srgb, var(--shell-primary) 45%, transparent);
-}
-
-.kb-row-title {
-	font-size: var(--shell-text-md);
-	font-weight: 600;
-	color: var(--shell-fg);
-}
-
-.kb-row-cmd {
-	font-family: var(--shell-mono-font);
-	font-size: var(--shell-text-xs);
-	color: var(--shell-fg-muted);
-}
-
-/* Modules 2-column card grid */
-.mod-grid-card {
-	padding: 13px 14px;
-	border-radius: var(--shell-radius-card);
-	background-color: var(--shell-card-bg);
-	border: 1px solid var(--shell-border);
-	transition: border-color var(--shell-dur-fast) ease, background-color var(--shell-dur-fast) ease;
-}
-
-.mod-grid-card:hover {
-	border-color: var(--shell-border-strong);
-}
-
-.mod-grid-card.fault {
-	border-color: color-mix(in srgb, var(--shell-error) 48%, transparent);
-	background-color: color-mix(in srgb, var(--shell-error) 7%, var(--shell-card-bg));
-}
-
-.mod-grid-card.inspected {
-	border-color: var(--shell-primary);
-	box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--shell-primary) 45%, transparent);
-}
-
-.mod-card-title {
-	font-size: var(--shell-text-md);
-	font-weight: 700;
-	color: var(--shell-fg);
-}
-
-.mod-card-desc {
-	font-size: var(--shell-text-xs);
-	color: var(--shell-fg-muted);
-}
-
-.mod-status-dot {
-	min-width: 8px;
-	min-height: 8px;
-	border-radius: var(--shell-radius-chip);
-	background-color: var(--shell-fg-muted);
-}
-
-.mod-status-dot.running {
-	background-color: var(--shell-good);
-}
-
-.mod-status-dot.fault {
-	background-color: var(--shell-error);
-}
-
-/* Hero metric cards (Battery, Displays, Niri Config Health) */
-.hero-metric-card {
-	padding: 16px 18px;
-	border-radius: var(--shell-radius-card);
-	background-color: var(--shell-card-bg);
-	border: 1px solid var(--shell-border);
-}
-
-.hero-metric-value {
-	font-size: 28px;
-	font-weight: 800;
-	color: var(--shell-fg);
-}
-
-.hero-metric-title {
-	font-size: var(--shell-text-md);
-	font-weight: 700;
-	color: var(--shell-fg);
-}
-
-.hero-metric-sub {
-	font-size: var(--shell-text-xs);
-	color: var(--shell-fg-muted);
-}
-
-.hero-metric-bar {
-	min-height: 8px;
-	border-radius: var(--shell-radius-chip);
-}
-
-.hero-metric-bar trough {
-	min-height: 8px;
-	border-radius: var(--shell-radius-chip);
-	background-color: var(--shell-well-bg);
-}
-
-.hero-metric-bar progress {
-	min-height: 8px;
-	border-radius: var(--shell-radius-chip);
-	background-color: var(--shell-primary);
-}
-
-/* ============================================================================
- * Theme Studio (Userland CSS Themes in ~/.config/sauce/style/themes)
- * ============================================================================ */
-
+/* === Theme Studio === */
 button.theme-action-btn {
 	background: var(--shell-card-bg);
 	color: var(--shell-fg-subtle);
@@ -1373,38 +1056,13 @@ button.theme-action-btn:hover {
 	color: var(--shell-fg);
 }
 
-button.theme-action-btn:disabled {
-	opacity: 0.45;
-}
-
-button.theme-action-btn.active,
-button.theme-action-btn.primary {
+button.theme-action-btn.active, button.theme-action-btn.primary, button.theme-chip-btn.active {
 	background: var(--shell-primary-container);
 	color: var(--shell-on-primary-container, var(--shell-fg));
 	border-color: var(--shell-primary);
 }
 
-.theme-studio-status {
-	font-size: 12px;
-	color: var(--shell-fg-subtle);
-	padding: 6px 10px;
-	background: var(--shell-card-bg);
-	border-radius: var(--shell-radius-control);
-	border: 1px solid var(--shell-border);
-}
-
-.theme-studio-status.error {
-	background: var(--shell-danger-bg);
-	border-color: color-mix(in srgb, var(--shell-error) 50%, transparent);
-	color: color-mix(in srgb, var(--shell-error) 62%, var(--shell-fg));
-}
-
-.theme-empty-card {
-	padding: 16px;
-	background: var(--shell-card-bg);
-	border: 1px solid var(--shell-border);
-	border-radius: var(--shell-radius-card);
-}
+.theme-empty-card { padding: 16px; }
 
 .theme-empty-title {
 	font-size: 14px;
@@ -1417,19 +1075,10 @@ button.theme-action-btn.primary {
 	color: var(--shell-fg-muted);
 }
 
-.theme-card-grid {
-	margin-top: 6px;
-}
-
-.theme-card-grid > flowboxchild {
-	padding: 0;
-}
+.theme-card-grid { margin-top: 6px; }
 
 .theme-card {
 	padding: 12px;
-	background: var(--shell-card-bg);
-	border: 1px solid var(--shell-border);
-	border-radius: var(--shell-radius-card);
 	color: var(--shell-fg);
 	transition: background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease;
 }
@@ -1439,9 +1088,7 @@ button.theme-card:hover {
 	border-color: var(--shell-border-strong);
 }
 
-button.theme-card:disabled {
-	opacity: 0.65;
-}
+button.theme-card:disabled { opacity: 0.65; }
 
 .theme-card.active {
 	background: color-mix(in srgb, var(--shell-primary) 10%, var(--shell-card-bg));
@@ -1449,9 +1096,7 @@ button.theme-card:disabled {
 	color: var(--shell-fg);
 }
 
-.theme-preview-canvas {
-	min-height: 108px;
-}
+.theme-preview-canvas { min-height: 108px; }
 
 .theme-active-badge {
 	background-color: var(--shell-primary);
@@ -1462,10 +1107,7 @@ button.theme-card:disabled {
 	font-weight: 700;
 }
 
-.theme-active-badge label,
-.theme-active-badge .mat-icon {
-	color: var(--shell-on-primary);
-}
+.theme-active-badge label, .theme-active-badge .mat-icon { color: var(--shell-on-primary); }
 
 .theme-mode-pill {
 	font-size: 10px;
@@ -1477,22 +1119,14 @@ button.theme-card:disabled {
 	border: 1px solid var(--shell-border);
 }
 
-.theme-card-title {
+.theme-card-title, .theme-card.active .theme-card-title {
 	font-size: 13.5px;
 	font-weight: 700;
 	color: var(--shell-fg);
 }
 
-.theme-card-desc {
+.theme-card-desc, .theme-card.active .theme-card-desc {
 	font-size: 11.5px;
-	color: var(--shell-fg-subtle);
-}
-
-.theme-card.active .theme-card-title {
-	color: var(--shell-fg);
-}
-
-.theme-card.active .theme-card-desc {
 	color: var(--shell-fg-subtle);
 }
 
@@ -1534,8 +1168,38 @@ button.theme-chip-btn:hover {
 	color: var(--shell-fg);
 }
 
-button.theme-chip-btn.active {
-	background: var(--shell-primary-container);
-	color: var(--shell-on-primary-container, var(--shell-fg));
-	border-color: var(--shell-primary);
+/* === Accessibility Modes === */
+window.shell-settings-window.reduce-transparency,
+window.shell-settings-window.background.reduce-transparency {
+	background-color: var(--shell-surface-solid);
+	background-image: none;
+}
+
+.reduce-transparency .m3-settings-rail { background-color: var(--shell-surface-solid); }
+
+.tablet-mode button.m3-nav-item,
+.tablet-mode button.m3-seg-btn,
+.tablet-mode button.m3-related-card {
+	min-height: 44px;
+}
+
+.tablet-mode button.m3-reset-btn,
+.tablet-mode button.m3-win-close,
+.tablet-mode button.m3-nav-hist-btn,
+.tablet-mode button.m3-stepper-btn,
+.tablet-mode button.m3-path-browse-btn,
+.tablet-mode button.m3-entry-clear-btn,
+.tablet-mode button.theme-action-btn {
+	min-width: 44px;
+	min-height: 44px;
+}
+
+.high-contrast button.m3-nav-item.active, .high-contrast button.m3-seg-btn.active {
+	border: 2px solid var(--shell-primary);
+}
+
+.high-contrast window.shell-settings-window .m3-pane-seamless .shell-card:not(.accent):not(.well),
+.high-contrast window.shell-settings-window .shell-settings-pane-bar {
+	background-color: var(--shell-surface-solid);
+	border: 2px solid var(--shell-border-strong);
 }

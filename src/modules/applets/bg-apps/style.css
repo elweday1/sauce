@@ -13,9 +13,7 @@
 	transition: border-color var(--shell-dur-fast) ease;
 }
 
-.bgapps-row:hover {
-	border-color: var(--shell-border-strong);
-}
+.bgapps-row:hover { border-color: var(--shell-border-strong); }
 
 .bgapps-avatar {
 	border-radius: var(--shell-radius-icon);
@@ -23,11 +21,6 @@
 }
 
 .bgapps-name {
-	font-weight: 600;
-	color: var(--shell-fg);
-}
-
-.bgapps-empty-title {
 	font-weight: 600;
 	color: var(--shell-fg);
 }

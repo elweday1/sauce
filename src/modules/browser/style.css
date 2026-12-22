@@ -1,9 +1,15 @@
 /* Browser Bridge & Downloads Scoped Styles (GTK4-safe, 100% semantic tokens) */
 
 @keyframes bdown-pulse {
-	0% { opacity: 1; }
-	50% { opacity: 0.55; }
-	100% { opacity: 1; }
+	0% {
+		opacity: 1;
+	}
+	50% {
+		opacity: 0.55;
+	}
+	100% {
+		opacity: 1;
+	}
 }
 
 button.bdown-pill {
@@ -16,39 +22,27 @@ button.bdown-pill {
 	font-weight: 600;
 }
 
-.bdown-pill-pulse {
-	animation: bdown-pulse 1.6s ease-in-out infinite;
-}
+.bdown-pill-pulse { animation: bdown-pulse 1.6s ease-in-out infinite; }
 
-.reduce-motion .bdown-pill-pulse {
-	animation: none;
-}
-
-.bdown-pill-bar trough {
-	min-height: 2px;
+.bdown-pill-bar trough,
+.bdown-item-bar trough {
 	border-radius: var(--shell-radius-track);
 	background-color: var(--shell-trough-bg);
 }
 
+.bdown-pill-bar progress,
+.bdown-item-bar progress {
+	border-radius: var(--shell-radius-track);
+}
+
+.bdown-pill-bar trough,
 .bdown-pill-bar progress {
 	min-height: 2px;
-	border-radius: var(--shell-radius-track);
-	background-color: var(--shell-secondary);
 }
 
-.bdown-pill-bar.paused progress {
-	background-color: var(--shell-warn);
-}
-
-.bdown-empty {
-	padding: 20px 14px;
-}
-
-.bdown-empty-title {
-	font-size: var(--shell-text-md);
-	font-weight: 600;
-	color: var(--shell-fg);
-}
+.bdown-pill-bar progress { background-color: var(--shell-secondary); }
+.bdown-pill-bar.paused progress { background-color: var(--shell-warn); }
+.bdown-empty { padding: 20px 14px; }
 
 .bdown-item {
 	padding: 9px 10px;
@@ -66,7 +60,8 @@ button.bdown-pill {
 	border-color: color-mix(in srgb, var(--shell-danger) 40%, var(--shell-border));
 }
 
-.bdown-item-name {
+.bdown-item-name,
+.bdown-notabs-title {
 	font-size: var(--shell-text-sm);
 	font-weight: 600;
 	color: var(--shell-fg);
@@ -77,15 +72,12 @@ button.shell-icon-btn.sm.bdown-act-btn {
 	min-height: 28px;
 }
 
-.bdown-item-bar trough {
+.bdown-item-bar trough,
+.bdown-item-bar progress {
 	min-height: 5px;
-	border-radius: var(--shell-radius-track);
-	background-color: var(--shell-trough-bg);
 }
 
 .bdown-item-bar progress {
-	min-height: 5px;
-	border-radius: var(--shell-radius-track);
 	background-image: linear-gradient(90deg, var(--shell-primary), var(--shell-secondary));
 }
 
@@ -97,10 +89,4 @@ button.shell-icon-btn.sm.bdown-act-btn {
 .bdown-notabs-card {
 	padding: 9px 11px;
 	border-radius: var(--shell-radius-control);
-}
-
-.bdown-notabs-title {
-	font-size: var(--shell-text-sm);
-	font-weight: 600;
-	color: var(--shell-fg);
 }

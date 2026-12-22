@@ -1,12 +1,6 @@
 /* In-House Native Wayland OSK Module (src/modules/osk/style.css) */
 
-window.shell-osk-window {
-	background-color: transparent;
-	background-image: none;
-	border: none;
-	box-shadow: none;
-}
-
+window.shell-osk-window,
 .osk-viewport,
 .osk-fixed-stage,
 .osk-stage-child,
@@ -25,7 +19,8 @@ window.shell-osk-window {
 	box-shadow: var(--shell-shadow-popover);
 }
 
-.osk-handle-zone {
+.osk-handle-zone,
+.osk-row {
 	background-color: transparent;
 }
 
@@ -37,13 +32,7 @@ window.shell-osk-window {
 	transition: background-color var(--shell-dur-micro) var(--shell-ease-standard);
 }
 
-.osk-handle-zone:hover .osk-handle-bar {
-	background-color: var(--shell-fg-muted);
-}
-
-.osk-row {
-	background-color: transparent;
-}
+.osk-handle-zone:hover .osk-handle-bar { background-color: var(--shell-fg-muted); }
 
 button.osk-key {
 	padding: 0 4px;
@@ -59,9 +48,7 @@ button.osk-key {
 		color var(--shell-dur-micro) var(--shell-ease-standard);
 }
 
-button.osk-key:hover {
-	border-color: var(--shell-border-strong);
-}
+button.osk-key:hover { border-color: var(--shell-border-strong); }
 
 button.osk-key.pressed,
 button.osk-key:active {

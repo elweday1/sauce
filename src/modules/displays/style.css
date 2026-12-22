@@ -1,12 +1,31 @@
-/* Displays, Brightness & Night Light Scoped Styles (GTK4-safe, 100% semantic tokens across Glass, Paper, Ink, Slate) */
+/* Displays, Brightness & Night Light Scoped Styles (GTK4-safe, 100% semantic tokens) */
 
-/* === Hero Brightness & Night Light Card === */
-.disp-hero-card {
-	padding: 12px;
-	border-radius: var(--shell-radius-card);
-	background-color: var(--shell-card-bg);
+/* === Shared Display Cards & Badges (cards extend .shell-card) === */
+.disp-hero-card,
+.disp-mon-card,
+.disp-ctrl-card {
 	border: var(--sauce-stroke-width, 1px) solid var(--shell-border);
 }
+
+.disp-hero-card { padding: 12px; }
+.disp-ctrl-card { padding: 10px 12px; }
+
+.disp-mon-card {
+	padding: 9px 11px;
+	transition: background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease;
+}
+
+.disp-mon-card:hover {
+	background-color: var(--shell-card-hover);
+	border-color: var(--shell-border-strong);
+}
+
+.disp-mon-card.selected {
+	background-color: color-mix(in srgb, var(--shell-primary) 7%, var(--shell-card-bg));
+	border-color: color-mix(in srgb, var(--shell-primary) 42%, var(--shell-border));
+}
+
+.disp-mon-card.disabled { opacity: 0.72; }
 
 .disp-pct-badge {
 	min-width: 46px;
@@ -18,16 +37,7 @@
 	font-size: var(--shell-text-xs);
 	font-weight: 700;
 	color: var(--shell-fg);
-	transition:
-		background-color var(--shell-dur-fast) ease,
-		border-color var(--shell-dur-fast) ease,
-		color var(--shell-dur-fast) ease;
-}
-
-.disp-pct-badge.dragging {
-	background-color: var(--shell-primary);
-	border-color: var(--shell-primary);
-	color: var(--shell-on-primary);
+	transition: background-color var(--shell-dur-fast) ease, border-color var(--shell-dur-fast) ease, color var(--shell-dur-fast) ease;
 }
 
 .disp-pct-badge.warm {
@@ -36,15 +46,13 @@
 	color: var(--shell-fg);
 }
 
-.disp-pct-badge.warm.dragging {
+.disp-pct-badge.dragging, .disp-pct-badge.warm.dragging {
 	background-color: var(--shell-primary);
 	border-color: var(--shell-primary);
 	color: var(--shell-on-primary);
 }
 
-.disp-quick-strip {
-	margin-top: 2px;
-}
+.disp-quick-strip, .disp-mode-grid { margin-top: 2px; }
 
 .disp-card-divider {
 	min-height: 1px;
@@ -65,10 +73,8 @@
 	border: 1px solid color-mix(in srgb, var(--shell-warn) 60%, var(--shell-border));
 }
 
-/* === Multi-Monitor Arrangement Canvas === */
-.disp-canvas-card {
-	padding: 10px 12px;
-}
+/* === Arrangement Canvas & Monitor Metadata === */
+.disp-canvas-card { padding: 10px 12px; }
 
 .disp-canvas-well {
 	padding: 4px;
@@ -84,9 +90,7 @@
 	font-size: var(--shell-text-xs);
 	font-weight: 600;
 	color: var(--shell-fg-muted);
-	transition:
-		background-color var(--shell-dur-fast) ease,
-		color var(--shell-dur-fast) ease;
+	transition: background-color var(--shell-dur-fast) ease, color var(--shell-dur-fast) ease;
 }
 
 .disp-canvas-status.snapped {
@@ -94,36 +98,13 @@
 	color: var(--shell-on-primary);
 }
 
-button.disp-arrange-btn {
+button.disp-arrange-btn, button.disp-scale-preset-btn {
 	min-height: 28px;
 	padding: 2px 6px;
 	font-size: var(--shell-text-xs);
 }
 
-/* === Visual Monitor Strip === */
-.disp-mon-card {
-	padding: 9px 11px;
-	border-radius: var(--shell-radius-card);
-	background-color: var(--shell-card-bg);
-	border: var(--sauce-stroke-width, 1px) solid var(--shell-border);
-	transition:
-		background-color var(--shell-dur-fast) ease,
-		border-color var(--shell-dur-fast) ease;
-}
-
-.disp-mon-card:hover {
-	background-color: var(--shell-card-hover);
-	border-color: var(--shell-border-strong);
-}
-
-.disp-mon-card.selected {
-	background-color: color-mix(in srgb, var(--shell-primary) 7%, var(--shell-card-bg));
-	border-color: color-mix(in srgb, var(--shell-primary) 42%, var(--shell-border));
-}
-
-.disp-mon-card.disabled {
-	opacity: 0.72;
-}
+button.disp-scale-preset-btn { padding: 2px 4px; }
 
 .disp-mon-index {
 	min-width: 18px;
@@ -153,9 +134,7 @@ button.disp-mon-select-btn {
 	border-radius: var(--shell-radius-control);
 }
 
-button.disp-mon-select-btn:hover {
-	background-color: transparent;
-}
+button.disp-mon-select-btn:hover { background-color: transparent; }
 
 .disp-mon-meta-row {
 	margin-top: 6px;
@@ -179,35 +158,12 @@ button.disp-mon-select-btn:hover {
 	color: var(--shell-fg);
 }
 
-/* === Selected Monitor Grouped Controls === */
-.disp-ctrl-card {
-	padding: 10px 12px;
-	border-radius: var(--shell-radius-card);
-	background-color: var(--shell-card-bg);
-	border: var(--sauce-stroke-width, 1px) solid var(--shell-border);
-}
-
-.disp-ctrl-row-header {
-	margin-bottom: 2px;
-}
-
-.disp-mode-grid {
-	margin-top: 2px;
-}
-
-.disp-extra-modes {
-	padding-top: 5px;
-}
+.disp-ctrl-row-header { margin-bottom: 2px; }
+.disp-extra-modes { padding-top: 5px; }
 
 button.disp-preset-chip {
 	min-height: 28px;
 	padding: 3px 8px;
-}
-
-button.disp-scale-preset-btn {
-	min-height: 28px;
-	padding: 2px 4px;
-	font-size: var(--shell-text-xs);
 }
 
 .disp-cap-row {
@@ -217,9 +173,7 @@ button.disp-scale-preset-btn {
 	border: 1px solid var(--shell-border);
 }
 
-.disp-empty-state {
-	padding: 20px 14px;
-}
+.disp-empty-state { padding: 20px 14px; }
 
 .disp-confirm-banner {
 	border-color: color-mix(in srgb, var(--shell-warn) 68%, var(--shell-border));
