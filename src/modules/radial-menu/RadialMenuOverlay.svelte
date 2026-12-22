@@ -1,7 +1,7 @@
 <script lang="ts">
 	import Cairo from 'cairo';
 	import { onDestroy } from 'svelte';
-	import { MatIcon, createHardwareBusClient, getMonitorWorkarea, launchDesktopApp } from '#ui';
+	import { MatIcon, createHardwareBusClient, getMonitorWorkarea, launchDesktopApp, useConfigRev } from '#ui';
 	import { dragGesture, stylus } from '#ui/gestures';
 	import { onFrame } from '#ui/motion';
 	import { setup } from '#ui/surface';
@@ -32,9 +32,9 @@
 
 	const ctx = getRadialMenuContext();
 	const hardware = createHardwareBusClient(ctx);
+	const cfgRev = useConfigRev(() => ctx);
 	let menuState = $state<RadialMenuState>({ open: false, mode: 'full', openSeq: 0 });
 	let hoveredIdx = $state<number>(-1);
-	let cfgRev = $state(0);
 
 	// Smooth 180 Hz radiant spotlight state (driven by onFrame, 0% CPU when settled).
 	let canvasWidget: any = null;
@@ -69,13 +69,8 @@
 		}
 	});
 
-	const unsubCfg = ctx?.on('host:setting-changed', (ev: any) => {
-		if (ev?.moduleId === 'radial-menu') cfgRev++;
-	});
-
 	onDestroy(() => {
 		unsub();
-		unsubCfg?.();
 		hardware.dispose();
 		stopGlow();
 	});
@@ -87,12 +82,12 @@
 	const notifCap = $derived(ctx?.useOptional<NotificationsLike>('notifications'));
 
 	const midRadius = $derived.by(() => {
-		void cfgRev;
+		void cfgRev.value;
 		return Math.max(96, Math.min(168, Number(ctx?.config?.radius ?? 124)));
 	});
 
 	const halfYPercent = $derived.by(() => {
-		void cfgRev;
+		void cfgRev.value;
 		return Math.max(15, Math.min(85, Number(ctx?.config?.halfYPercent ?? 37)));
 	});
 

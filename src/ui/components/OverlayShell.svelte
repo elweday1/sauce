@@ -30,6 +30,7 @@
 		dialogClass = '',
 		dialogWidth,
 		dialogHeight,
+		stageMarginTop,
 		spacing = 10,
 		halign = 'center',
 		valign = 'center',
@@ -57,11 +58,12 @@
 		namespace: string;
 		ariaLabel: string;
 		monitor?: any;
-		windowClass?: string;
+		windowClass?: any;
 		scrimClass?: string;
-		dialogClass?: string;
+		dialogClass?: any;
 		dialogWidth?: number;
 		dialogHeight?: number;
+		stageMarginTop?: number;
 		spacing?: number;
 		halign?: 'start' | 'center' | 'end' | 'fill';
 		valign?: 'start' | 'center' | 'end' | 'fill';
@@ -192,7 +194,7 @@
 				/>
 			{/if}
 
-			<fixed type="overlay" overflow="visible" {halign} {valign} {@attach modalTransition.attachStage}>
+			<fixed type="overlay" overflow="visible" {halign} {valign} margin-top={stageMarginTop} {@attach modalTransition.attachStage}>
 				<box
 					{@attach attachDialog}
 					{@attach attachBlur}

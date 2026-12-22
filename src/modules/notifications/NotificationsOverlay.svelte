@@ -8,13 +8,12 @@
 	 *   dismiss, action invoke, OTP copy, and auto-expiry.
 	 * - GPU `<gsk-canvas>` countdown hairline with cached palette/corner tokens and native VSync
 	 *   (0 Hz idle when paused, locked, DPMS-off, persistent, or reduced motion).
-	 * - Click-to-open Freedesktop `default` action, explicit pin toggle, clamped long bodies with
-	 *   tap-to-expand, draggable `nativeDragSource` thumbnails, and sleek critical accent rail.
+	 * - Delegates card rendering to `NotificationCard` and standalone center chrome to `OverlayShell`.
 	 */
 	import { untrack } from 'svelte';
 	import { clipboard } from '#sys/desktop';
-	import { announce, focusTrap } from '#ui/a11y';
-	import { nativeDragSource, swipeToDismiss } from '#ui/gestures';
+	import { announce } from '#ui/a11y';
+	import { swipeToDismiss } from '#ui/gestures';
 	import {
 		animateMount,
 		animateWidgetExit,
@@ -22,34 +21,31 @@
 		isReducedMotion,
 		scaleDuration
 	} from '#ui/motion';
-	import { MonitorQuery, setup, SignalScope } from '#ui/surface';
+	import { setup, SignalScope } from '#ui/surface';
 	import { blurTarget, desktopStyle } from '#ui/theme';
 	import type { ModuleContext } from '#host';
 	import type { NotificationEntry } from './deps.types.ts';
 	import {
 		applyA11yToWindow,
 		clearGskSnapshotFunc,
-		CoverImage,
-		createModalTransition,
 		getA11yStore,
 		gskFillRoundedRect,
 		MatIcon,
+		OverlayShell,
 		sampleWidgetPalette,
 		setGskSnapshotFunc,
-		TrayIcon,
 		UndoToast,
+		useConfigRev,
+		useMonitorMetrics,
 		type Rgb01,
-		type WidgetPalette
+		type SampledWidgetPalette
 	} from '#ui';
+	import NotificationCard from './NotificationCard.svelte';
 	import NotificationsPanel from './NotificationsPanel.svelte';
 	import EphemeralSurfaces from './EphemeralSurfaces.svelte';
 	import {
-		extractProgressValue,
 		groupNotifications,
 		notifStore,
-		resolveNotificationGlyph,
-		resolveNotificationIconFile,
-		resolveNotificationIconName,
 		type NotificationGroup
 	} from './state.svelte.ts';
 
@@ -61,7 +57,8 @@
 		monitor?: any;
 	} = $props();
 
-	const monitorQuery = new MonitorQuery();
+	const monMetrics = useMonitorMetrics({ getMonitor: () => monitor });
+	const cfgRev = useConfigRev(() => ctx);
 
 	const notifs = $derived(notifStore.getNotifications(ctx));
 	const inputMode = $derived(notifStore.getInputMode(ctx));
@@ -74,44 +71,14 @@
 	);
 	const privacyMasked = $derived(Boolean(notifs?.privacyMask || session?.locked));
 
-	function parseMaxPopups(raw: unknown): number {
-		const n = Number(raw);
+	const maxVisibleGroups = $derived.by(() => {
+		void cfgRev.value;
+		const cfg = ctx?.config as Record<string, unknown> | undefined;
+		const n = Number(cfg?.maxPopups ?? cfg?.['max-popups']);
 		return Number.isFinite(n) && n >= 1 ? Math.min(8, Math.round(n)) : 3;
-	}
-
-	let maxVisibleGroups = $state(3);
-	$effect(() => {
-		const readMax = () => {
-			const cfg = ctx?.config as Record<string, unknown> | undefined;
-			maxVisibleGroups = parseMaxPopups(cfg?.maxPopups ?? cfg?.['max-popups']);
-		};
-		readMax();
-		if (!ctx?.on) return;
-		const offSet = ctx.on('host:setting-changed', (ev) => {
-			if (ev.moduleId === 'notifications' && ev.key === 'maxPopups') {
-				maxVisibleGroups = parseMaxPopups(ev.value);
-			}
-		});
-		const offCfg = ctx.on('host:config-applied', readMax);
-		return () => {
-			offSet();
-			offCfg();
-		};
 	});
 
-	// Clamp popup column cleanly to monitor viewport (`Math.min(404, monitorWidth - 24)`)
-	const monitorWidth = $derived.by(() => {
-		try {
-			const g = monitor?.get_geometry?.();
-			if (g && g.width > 0) return Number(g.width);
-		} catch {
-			// fallback
-		}
-		const first = monitorQuery.current[0];
-		if (first && first.width > 0) return first.width;
-		return 1920;
-	});
-	const popupWidth = $derived(Math.max(260, Math.min(404, monitorWidth - 24)));
+	const popupWidth = $derived(monMetrics.dialogWidth(404, 260, 24));
 
 	let expandedGroups = $state<Record<string, boolean>>({});
 	let expandedBodies = $state<Record<string, boolean>>({});
@@ -122,9 +89,6 @@
 	let stackHovered = $state(false);
 	let overlayWindowWidget: any = null;
 	let overlayMapped = $state(false);
-	let centerMounted = $state(false);
-	let centerEntered = $state(false);
-	let centerExiting = $state(false);
 
 	// Smooth exit animation + height collapse state
 	let displayedPopups = $state.raw<NotificationEntry[]>([]);
@@ -136,50 +100,13 @@
 	const groupSlotWidgets = new Map<string, any>();
 	const cardWidgets = new Map<string, any>();
 
-	const centerTransition = createModalTransition(
-		{
-			getOpen: () => notifStore.standaloneCenterOpen,
-			setWindowVisible: (v) => {
-				centerMounted = v;
-			},
-			getWindowVisible: () => centerMounted,
-			setEntered: (v) => {
-				centerEntered = v;
-			},
-			setClosing: (v) => {
-				centerExiting = v;
-			},
-			getClosing: () => centerExiting
-		},
-		{
-			enterDurationMs: 190,
-			exitDurationMs: 175,
-			spring: {
-				fromX: 24,
-				exitX: 16,
-				enterDurationSec: 0.32,
-				enterBounce: 0.2,
-				exitDurationSec: 0.17
-			}
-		}
-	);
-
-	$effect(() => {
-		const open = notifStore.standaloneCenterOpen;
-		untrack(() => {
-			centerTransition.syncOpen(open);
-		});
-	});
-
 	$effect(() => {
 		if (!ctx?.on) return;
 		return ctx.on('compositor:gesture', (ev: any) => {
 			if (!ev || ev.id !== 'shell:notifications' || notifStore.hasExternalController) return;
 			if (ev.phase === 'begin') {
 				notifStore.openCenter();
-			} else if (ev.phase === 'end' && !ev.committed) {
-				notifStore.closeCenter();
-			} else if (ev.phase === 'cancel') {
+			} else if ((ev.phase === 'end' && !ev.committed) || ev.phase === 'cancel') {
 				notifStore.closeCenter();
 			}
 		});
@@ -200,15 +127,9 @@
 		});
 	}
 
-	function bindCardWidget(itemId: string) {
-		return setup((widget: any) => {
-			cardWidgets.set(itemId, widget);
-			return () => {
-				if (cardWidgets.get(itemId) === widget) {
-					cardWidgets.delete(itemId);
-				}
-			};
-		});
+	function setCardWidget(itemId: string, widget: any | null): void {
+		if (widget) cardWidgets.set(itemId, widget);
+		else cardWidgets.delete(itemId);
 	}
 
 	function clearExitTimer(id: string): void {
@@ -237,7 +158,6 @@
 			exitTimers.clear();
 			for (const t of groupExitTimers.values()) clearTimeout(t);
 			groupExitTimers.clear();
-			centerTransition.dispose();
 		};
 	});
 
@@ -257,11 +177,9 @@
 			const next: NotificationEntry[] = [];
 			const seen = new Set<string>();
 
-			// Keep live entries in their updated order, preserving exiting ghosts in-place
 			let li = 0;
 			for (const oldItem of prev) {
 				if (liveById.has(oldItem.id)) {
-					// If an exiting notification was updated/replaced with the same ID, revive it
 					if (exitingIds[oldItem.id]) {
 						clearExitTimer(oldItem.id);
 						const copy = { ...exitingIds };
@@ -402,7 +320,6 @@
 		return `+${overflowAlertCount} more · ${appPart}`;
 	});
 
-	// Refresh relative popup timestamps cleanly ONLY while popups are visible/mapped and session is awake/unlocked
 	$effect(() => {
 		if (visibleGroups.length === 0 || !overlayMapped || isSessionPaused) return;
 		nowMs = Date.now();
@@ -411,28 +328,6 @@
 		}, 15_000);
 		return () => clearInterval(timer);
 	});
-
-	function formatPopupRelativeTime(timestampMs: number, currentMs: number): string {
-		const diffSec = Math.max(0, Math.floor((currentMs - timestampMs) / 1000));
-		if (diffSec < 45) return 'now';
-		const mins = Math.floor(diffSec / 60);
-		if (mins < 60) return `${mins}m`;
-		const hrs = Math.floor(mins / 60);
-		if (hrs < 24) return `${hrs}h`;
-		const days = Math.floor(hrs / 24);
-		return `${days}d`;
-	}
-
-	function resolveBodyMarkup(item: NotificationEntry): string | null {
-		const provider = notifs as
-			| (typeof notifs & { getBodyMarkup?: (id: string) => string | null })
-			| null;
-		const fromProvider = provider?.getBodyMarkup?.(item.id);
-		if (typeof fromProvider === 'string' && fromProvider.length > 0) return fromProvider;
-		return typeof item.bodyMarkup === 'string' && item.bodyMarkup.length > 0
-			? item.bodyMarkup
-			: null;
-	}
 
 	const hasReplyPopup = $derived(
 		visibleGroups.some(
@@ -444,18 +339,12 @@
 	);
 
 	function pauseGroup(group: NotificationGroup): void {
-		for (const item of group.items) {
-			notifs?.pausePopup?.(item.id);
-		}
+		for (const item of group.items) notifs?.pausePopup?.(item.id);
 	}
 
 	function resumeGroup(group: NotificationGroup): void {
 		for (const item of group.items) {
-			if (
-				!pinnedPopups[item.id] &&
-				!expandedBodies[item.id] &&
-				!(drafts[item.id] ?? '').trim()
-			) {
+			if (!pinnedPopups[item.id] && !expandedBodies[item.id] && !(drafts[item.id] ?? '').trim()) {
 				notifs?.resumePopup?.(item.id);
 			}
 		}
@@ -482,6 +371,13 @@
 				announce(overlayWindowWidget, `Notification from ${item.appName} resumed`, 'low');
 			}
 		}
+	}
+
+	function toggleBodyExpand(item: NotificationEntry, hovered: boolean): void {
+		const next = !expandedBodies[item.id];
+		expandedBodies = { ...expandedBodies, [item.id]: next };
+		if (next) notifs?.pausePopup?.(item.id);
+		else if (!hovered && !pinnedPopups[item.id]) notifs?.resumePopup?.(item.id);
 	}
 
 	function dismissOverflow(): void {
@@ -517,14 +413,10 @@
 
 	const countdownSyncByNode = new WeakMap<object, () => void>();
 
-	/**
-	 * GPU `<gsk-canvas>` countdown hairline with cached palette & corner tokens,
-	 * running at native monitor VSync while unpaused and 0 Hz idle otherwise.
-	 */
 	function attachCountdownBar(itemId: string, isCritical: boolean, isPausedFn: () => boolean) {
 		return setup((widget: any, node: any) => {
 			let currentFrac = 1;
-			let cachedPalette: WidgetPalette | null = null;
+			let cachedPalette: SampledWidgetPalette | null = null;
 			let cachedCorner = 'rounded';
 
 			const refreshStyleCache = () => {
@@ -541,9 +433,7 @@
 						active: false
 					};
 				}
-				if (dl.expiresAtMs === null) {
-					return { frac: 1, active: false };
-				}
+				if (dl.expiresAtMs === null) return { frac: 1, active: false };
 				const rem = Math.max(0, dl.expiresAtMs - Date.now());
 				return {
 					frac: Math.max(0, Math.min(1, rem / dl.durationMs)),
@@ -614,8 +504,7 @@
 				widget.queue_draw?.();
 			};
 			if (node) countdownSyncByNode.set(node, syncAnimator);
-			const initial = computeFraction();
-			if (initial.active) animator.wake();
+			if (computeFraction().active) animator.wake();
 
 			return () => {
 				if (node) countdownSyncByNode.delete(node);
@@ -644,6 +533,16 @@
 		};
 	});
 
+	function pruneRecord<T>(rec: Record<string, T>, live: Set<string>): Record<string, T> | null {
+		const keys = Object.keys(rec);
+		if (!keys.some((k) => !live.has(k))) return null;
+		const next: Record<string, T> = {};
+		for (const k of keys) {
+			if (live.has(k)) next[k] = rec[k];
+		}
+		return next;
+	}
+
 	// Announce incoming critical/high-urgency notifications to Orca / AT-SPI2 (NEVER while locked!)
 	// and prune per-popup UI state maps when popups expire/dismiss.
 	$effect(() => {
@@ -655,38 +554,14 @@
 			if (!liveIds.has(id)) announcedIds.delete(id);
 		}
 		untrack(() => {
-			const pinnedKeys = Object.keys(pinnedPopups);
-			if (pinnedKeys.some((k) => !shownIds.has(k))) {
-				const next: Record<string, boolean> = {};
-				for (const k of pinnedKeys) {
-					if (shownIds.has(k)) next[k] = pinnedPopups[k];
-				}
-				pinnedPopups = next;
-			}
-			const expBodyKeys = Object.keys(expandedBodies);
-			if (expBodyKeys.some((k) => !shownIds.has(k))) {
-				const next: Record<string, boolean> = {};
-				for (const k of expBodyKeys) {
-					if (shownIds.has(k)) next[k] = expandedBodies[k];
-				}
-				expandedBodies = next;
-			}
-			const draftKeys = Object.keys(drafts);
-			if (draftKeys.some((k) => !shownIds.has(k))) {
-				const next: Record<string, string> = {};
-				for (const k of draftKeys) {
-					if (shownIds.has(k)) next[k] = drafts[k];
-				}
-				drafts = next;
-			}
-			const grpKeys = Object.keys(expandedGroups);
-			if (grpKeys.some((k) => !liveGroupKeys.has(k))) {
-				const next: Record<string, boolean> = {};
-				for (const k of grpKeys) {
-					if (liveGroupKeys.has(k)) next[k] = expandedGroups[k];
-				}
-				expandedGroups = next;
-			}
+			const nextPinned = pruneRecord(pinnedPopups, shownIds);
+			if (nextPinned) pinnedPopups = nextPinned;
+			const nextBodies = pruneRecord(expandedBodies, shownIds);
+			if (nextBodies) expandedBodies = nextBodies;
+			const nextDrafts = pruneRecord(drafts, shownIds);
+			if (nextDrafts) drafts = nextDrafts;
+			const nextGroups = pruneRecord(expandedGroups, liveGroupKeys);
+			if (nextGroups) expandedGroups = nextGroups;
 		});
 		if (!overlayWindowWidget || session?.locked) return;
 		for (const item of live) {
@@ -715,388 +590,61 @@
 	isGroupExpanded: boolean,
 	enableCardSwipe: boolean
 )}
-	{@const isMulti = group.count > 1}
-	{@const isCollapsedHead = isGroupHead && isMulti && !isGroupExpanded}
-	{@const showSummary =
-		Boolean(item.summary) &&
-		item.summary.trim().toLowerCase() !== item.appName.trim().toLowerCase()}
-	{@const iconFile = resolveNotificationIconFile(item)}
-	{@const iconName = resolveNotificationIconName(item)}
-	{@const hasNativeIcon = Boolean(iconFile || (iconName && iconName !== 'notifications'))}
-	{@const semanticGlyph = hasNativeIcon ? null : resolveNotificationGlyph(item.appName, item.summary)}
-	{@const progressVal = extractProgressValue(notifs, item)}
+	{@const isCollapsedHead = isGroupHead && group.count > 1 && !isGroupExpanded}
 	{@const isPinned = Boolean(pinnedPopups[item.id])}
 	{@const isBodyExpanded = Boolean(expandedBodies[item.id])}
 	{@const hasDeadline = notifs?.getPopupDeadline?.(item.id)?.expiresAtMs != null}
-	{let hovered = $state(false)}
-	{let swiping = $state(false)}
-	<box
-		{@attach bindCardWidget(item.id)}
-		class={[
-			'shell-surface-popover',
-			'np-card',
-			posCls,
-			{
-				critical: item.urgency >= 2,
-				interactive: (isGroupHead && isMulti) || Boolean(item.hasDefaultAction),
-				paused: hovered || swiping || isGroupExpanded || isPinned || isBodyExpanded,
-				swiping
+	<NotificationCard
+		variant="popup"
+		{item}
+		{group}
+		{posCls}
+		{isGroupHead}
+		{isGroupExpanded}
+		{notifs}
+		privacyMask={privacyMasked}
+		{nowMs}
+		copiedOtp={copiedOtpId === item.id}
+		replyDraft={drafts[item.id] ?? ''}
+		enableSwipe={enableCardSwipe}
+		{isPinned}
+		{isBodyExpanded}
+		{hasDeadline}
+		onBindCard={(w) => setCardWidget(item.id, w)}
+		onToggleGroup={() => toggleGroup(group)}
+		onTogglePin={() => togglePinPopup(item)}
+		onToggleBodyExpand={(hov) => toggleBodyExpand(item, hov)}
+		onDismiss={() => {
+			if (isCollapsedHead) dismissGroupAnimated(group);
+			else dismissPopupAnimated(item.id);
+		}}
+		onSwipeDismiss={() => {
+			swipedIds.add(item.id);
+			void notifs?.dismissPopup(item.id);
+		}}
+		onCopyOtp={() => copyOtpFromPopup(item)}
+		onReplyFocus={() => {
+			notifs?.pausePopup?.(item.id);
+			if (inputMode?.tabletMode && inputMode?.oskAvailable) {
+				void inputMode.showOsk?.();
 			}
-		]}
-		accessible-role={item.urgency >= 2 ? 'alert' : 'status'}
-		aria-label={`${item.appName}: ${item.summary}`}
-		{@attach blurTarget(isGroupExpanded ? 'card' : 'popover')}
-		{@attach swipeToDismiss({
-			direction: 'right',
-			threshold: 84,
-			enabled: () => enableCardSwipe,
-			onSwipeState: (active) => {
-				swiping = active;
-				if (active) notifs?.pausePopup?.(item.id);
-				else if (
-					!hovered &&
-					!isGroupExpanded &&
-					!isPinned &&
-					!isBodyExpanded &&
-					!(drafts[item.id] ?? '').trim()
-				) {
-					notifs?.resumePopup?.(item.id);
-				}
-			},
-			onDismiss: () => {
-				swipedIds.add(item.id);
-				void notifs?.dismissPopup(item.id);
-			}
-		})}
-		orientation="horizontal"
-		spacing={0}
-		onpointerenter={() => {
-			hovered = true;
+		}}
+		onReplyDraftChange={(v) => {
+			notifs?.pausePopup?.(item.id);
+			drafts = { ...drafts, [item.id]: v };
+		}}
+		onSubmitReply={() => submitReply(item)}
+		onInvokeAction={(key) => void notifs?.invokeAction(item.id, key)}
+		onPause={() => {
 			if (isCollapsedHead) pauseGroup(group);
 			else notifs?.pausePopup?.(item.id);
 		}}
-		onpointerleave={() => {
-			hovered = false;
-			if (
-				!swiping &&
-				!isGroupExpanded &&
-				!isPinned &&
-				!isBodyExpanded &&
-				!(drafts[item.id] ?? '').trim()
-			) {
-				if (isCollapsedHead) resumeGroup(group);
-				else notifs?.resumePopup?.(item.id);
-			}
+		onResume={() => {
+			if (isCollapsedHead) resumeGroup(group);
+			else notifs?.resumePopup?.(item.id);
 		}}
 	>
-		{#if item.urgency >= 2}
-			<box class="np-critical-rail" vexpand margin-top={10} margin-bottom={10} margin-start={5} />
-		{/if}
-
-		<box orientation="vertical" spacing={0} hexpand>
-			<box class="np-body-pad" orientation="vertical" spacing={9}>
-				<box spacing={10} valign="start">
-					<!-- Semantic Keyboard-Accessible Card Header/Body Button -->
-					<button
-						class="np-card-hit"
-						hexpand
-						focusable
-						aria-expanded={isGroupHead && isMulti ? isGroupExpanded : undefined}
-						aria-pressed={!(isGroupHead && isMulti) && !item.hasDefaultAction ? isPinned : undefined}
-						aria-label={isGroupHead && isMulti
-							? `${item.appName}, ${group.count} notifications. ${isGroupExpanded ? 'Collapse stack' : 'Expand stack'}`
-							: item.hasDefaultAction
-								? `${item.appName}: ${item.summary}. Open`
-								: `${item.appName}: ${item.summary}`}
-						onclick={() => {
-							if (isGroupHead && isMulti) {
-								toggleGroup(group);
-							} else if (item.hasDefaultAction) {
-								void notifs?.invokeAction(item.id, 'default');
-							} else if ((item.body?.length ?? 0) > 120) {
-								const next = !expandedBodies[item.id];
-								expandedBodies = { ...expandedBodies, [item.id]: next };
-								if (next) notifs?.pausePopup?.(item.id);
-								else if (!hovered && !isPinned) notifs?.resumePopup?.(item.id);
-							} else {
-								togglePinPopup(item);
-							}
-						}}
-					>
-						<box spacing={11} valign="start" hexpand>
-							<!-- Rounded App Avatar / Semantic Glyph / Monogram -->
-							<box
-								class={[
-									'np-avatar',
-									{
-										critical: item.urgency >= 2,
-										tinted: !hasNativeIcon && item.urgency < 2
-									}
-								]}
-								width-request={36}
-								height-request={36}
-								hexpand={false}
-								vexpand={false}
-								halign="start"
-								valign="start"
-							>
-								<box hexpand vexpand halign="center" valign="center">
-									{#if hasNativeIcon}
-										<TrayIcon
-											file={iconFile}
-											iconName={iconName}
-											size={22}
-											radius={6}
-										/>
-									{:else if item.urgency >= 2}
-										<MatIcon name="priority_high" size={18} class="shell-danger-icon" />
-									{:else if semanticGlyph}
-										<MatIcon name={semanticGlyph} size={17} class="shell-primary-icon" />
-									{:else}
-										<label class="np-monogram-letter" xalign={0.5} yalign={0.5}>
-											{(item.appName || '?').charAt(0).toUpperCase()}
-										</label>
-									{/if}
-								</box>
-							</box>
-
-							<!-- Content Column -->
-							<box orientation="vertical" spacing={2} hexpand valign="center">
-								<box spacing={5} valign="center">
-									<label xalign={0} ellipsize="end" max-width-chars={18} class="np-app">
-										{item.appName}
-									</label>
-									<label class="np-time shell-num">· {formatPopupRelativeTime(item.timestampMs, nowMs)}</label>
-									{#if item.urgency >= 2}
-										<label class="np-urgent-pill">URGENT</label>
-									{/if}
-									{#if isPinned}
-										<label class="np-paused-pill">PINNED</label>
-									{/if}
-								</box>
-
-								{#if showSummary}
-									<label xalign={0} wrap={true} max-width-chars={30} class="np-summary">
-										{item.summary}
-									</label>
-								{/if}
-								{#if item.body}
-									{@const bodyMarkup = privacyMasked ? null : resolveBodyMarkup(item)}
-									{#if bodyMarkup}
-										<label
-											xalign={0}
-											wrap={true}
-											lines={isBodyExpanded ? 0 : 4}
-											ellipsize={isBodyExpanded ? 'none' : 'end'}
-											max-width-chars={32}
-											class="np-body"
-											use-markup={true}
-											markup={bodyMarkup}
-										/>
-									{:else}
-										<label
-											xalign={0}
-											wrap={true}
-											lines={isBodyExpanded ? 0 : 4}
-											ellipsize={isBodyExpanded ? 'none' : 'end'}
-											max-width-chars={32}
-											class="np-body"
-										>
-											{privacyMasked ? 'Notification content hidden' : item.body}
-										</label>
-									{/if}
-								{/if}
-
-								<!-- Optional Freedesktop `value` (0–100%) Progress Bar -->
-								{#if progressVal !== null && !privacyMasked}
-									<box spacing={6} valign="center" margin-top={2}>
-										<progressbar
-											class="np-value-bar"
-											fraction={progressVal / 100}
-											hexpand
-											aria-label={`${item.summary || item.appName} progress`}
-											aria-valuenow={progressVal}
-											aria-valuemin={0}
-											aria-valuemax={100}
-										/>
-										<label class="np-time shell-num">{progressVal}%</label>
-									</box>
-								{/if}
-							</box>
-						</box>
-					</button>
-
-					<!-- Optional Draggable Image Thumbnail (`nativeDragSource`) -->
-					{#if !privacyMasked && item.imagePath}
-						<box
-							class="np-thumb-drag"
-							overflow="hidden"
-							tooltip="Drag image to another app"
-							valign="start"
-							{@attach nativeDragSource({
-								action: 'copy',
-								getFiles: () => (item.imagePath ? [item.imagePath] : []),
-								iconName: 'image-x-generic'
-							})}
-						>
-							<CoverImage
-								file={item.imagePath}
-								width={48}
-								height={48}
-								radius={8}
-								label={`Attachment from ${item.appName}`}
-							/>
-						</box>
-					{/if}
-
-					<!-- Stack Count Toggle, Pin & Dismiss Controls -->
-					<box spacing={3} valign="start">
-						{#if isGroupHead && isMulti}
-							<button
-								class="np-stack-toggle"
-								focusable
-								aria-expanded={isGroupExpanded}
-								aria-label={isGroupExpanded
-									? `Collapse ${group.count} notifications from ${group.appName}`
-									: `Expand ${group.count} notifications from ${group.appName}`}
-								tooltip={isGroupExpanded
-									? `Collapse ${group.count} from ${group.appName}`
-									: `Show ${group.count} from ${group.appName}`}
-								onclick={() => toggleGroup(group)}
-							>
-								<box spacing={2} valign="center">
-									<label class="np-count-pill shell-num" class:expanded={isGroupExpanded}>
-										{group.count}
-									</label>
-									<MatIcon
-										name="keyboard_arrow_down"
-										size={15}
-										class={isGroupExpanded ? 'np-chevron expanded' : 'np-chevron'}
-									/>
-								</box>
-							</button>
-						{/if}
-						{#if hasDeadline && !isCollapsedHead}
-							<button
-								class={['np-pin-btn', { pinned: isPinned }]}
-								width-request={24}
-								height-request={24}
-								hexpand={false}
-								vexpand={false}
-								valign="center"
-								focusable
-								aria-pressed={isPinned}
-								aria-label={isPinned ? 'Unpin notification' : 'Keep notification open'}
-								tooltip={isPinned ? 'Unpin (resume timer)' : 'Keep open'}
-								onclick={() => togglePinPopup(item)}
-							>
-								<MatIcon name="push_pin" size={12} filled={isPinned} />
-							</button>
-						{/if}
-						<button
-							class="np-close-btn"
-							width-request={24}
-							height-request={24}
-							hexpand={false}
-							vexpand={false}
-							valign="center"
-							focusable
-							aria-label={isCollapsedHead
-								? `Dismiss all ${group.count} notifications from ${group.appName}`
-								: `Dismiss notification from ${item.appName}`}
-							tooltip={isCollapsedHead
-								? `Dismiss all ${group.count} from ${group.appName} (or swipe right)`
-								: 'Dismiss (or swipe right)'}
-							onclick={() => {
-								if (isCollapsedHead) dismissGroupAnimated(group);
-								else dismissPopupAnimated(item.id);
-							}}
-						>
-							<MatIcon name="close" size={13} />
-						</button>
-					</box>
-				</box>
-
-				<!-- Sleek Monospace Verification Code Chip -->
-				{#if item.otpCode && !isCollapsedHead && !privacyMasked}
-					<button
-						class={['np-otp-btn', { copied: copiedOtpId === item.id }]}
-						focusable
-						aria-label={`Copy verification code ${item.otpCode}`}
-						tooltip={`Copy ${item.otpCode} to clipboard`}
-						onclick={() => copyOtpFromPopup(item)}
-					>
-						<box spacing={6} halign="center" valign="center">
-							<MatIcon name={copiedOtpId === item.id ? 'check' : 'content_copy'} size={13} />
-							<label class="np-otp-code shell-num">
-								{copiedOtpId === item.id ? 'Copied' : (item.otpDisplay ?? item.otpCode)}
-							</label>
-						</box>
-					</button>
-				{/if}
-
-				<!-- Inline Reply Input Bar -->
-				{#if item.supportsReply && !isCollapsedHead && !privacyMasked}
-					<box class="np-reply-row" spacing={6} valign="center">
-						<entry
-							class="np-reply-input"
-							hexpand
-							placeholder-text={item.replyPlaceholder || 'Reply…'}
-							aria-label={`Reply to ${item.appName}`}
-							text={drafts[item.id] ?? ''}
-							onfocus={() => {
-								notifs?.pausePopup?.(item.id);
-								if (inputMode?.tabletMode && inputMode?.oskAvailable) {
-									void inputMode.showOsk?.();
-								}
-							}}
-							oninput={(v: string) => {
-								notifs?.pausePopup?.(item.id);
-								drafts = { ...drafts, [item.id]: v ?? '' };
-							}}
-							onactivate={() => submitReply(item)}
-						/>
-						<button
-							class="np-reply-send"
-							width-request={31}
-							height-request={31}
-							hexpand={false}
-							vexpand={false}
-							valign="center"
-							focusable
-							aria-label="Send reply"
-							tooltip="Send reply"
-							disabled={!(drafts[item.id] ?? '').trim()}
-							onclick={() => submitReply(item)}
-						>
-							<MatIcon name="send" size={14} />
-						</button>
-					</box>
-				{/if}
-
-				<!-- Action Buttons -->
-				{#if item.actions && item.actions.length > 0 && !isCollapsedHead}
-					<box spacing={6} homogeneous={true}>
-						{#each item.actions.slice(0, 3) as act (act.key)}
-							<button
-								class="np-action-btn"
-								focusable
-								aria-label={act.label}
-								onclick={() => void notifs?.invokeAction(item.id, act.key)}
-							>
-								<box spacing={5} halign="center" valign="center">
-									{#if act.iconName}
-										<TrayIcon iconName={act.iconName} size={14} radius={3} />
-									{/if}
-									<label ellipsize="end" max-width-chars={14}>{act.label}</label>
-								</box>
-							</button>
-						{/each}
-					</box>
-				{/if}
-			</box>
-
-			<!-- Zero-Polling GPU Countdown Hairline -->
+		{#snippet countdown({ hovered, swiping })}
 			{#if hasDeadline && (!isGroupExpanded || isGroupHead)}
 				<box margin-start={14} margin-end={14} margin-bottom={6}>
 					<gsk-canvas
@@ -1128,8 +676,8 @@
 					/>
 				</box>
 			{/if}
-		</box>
-	</box>
+		{/snippet}
+	</NotificationCard>
 {/snippet}
 
 <!-- Live Popup Banners Overlay -->
@@ -1315,53 +863,39 @@
 {/if}
 
 <!-- Standalone Notification Center Drawer (when toggled without a bar pill) -->
-{#if centerMounted}
-	<window
-		class={['shell-notif-center-window', { 'tablet-mode': isTablet }]}
-		namespace="shell-notifications-center"
-		layer="overlay"
-		anchor="top right"
-		layer-margin-top={4}
-		layer-margin-right={0}
-		exclusivity="ignore"
-		keymode={notifStore.standaloneCenterOpen && !centerExiting ? 'on-demand' : 'none'}
-		{monitor}
-		decorated={false}
-		{@attach centerTransition.attachWindow}
-		{@attach focusTrap({
-			autoFocus: true,
-			restoreFocus: true,
-			active: () => notifStore.standaloneCenterOpen && !centerExiting,
-			onEscape: () => notifStore.closeCenter()
-		})}
-	>
-		<overlay class="osd-root">
-			<fixed
-				type="child"
-				class="osd-fixed-stage"
-				overflow="visible"
-				valign="start"
-				halign="end"
-				{@attach centerTransition.attachStage}
-			>
-				<box
-					class={['np-standalone-pad', { entered: centerEntered, exiting: centerExiting }]}
-					{@attach centerTransition.attachDialog}
-				>
-					<box
-						class={['shell-surface-popover', 'np-standalone-shell', { entered: centerEntered, exiting: centerExiting }]}
-						{@attach blurTarget('popover')}
-					>
-						<NotificationsPanel
-							{ctx}
-							presentation="standalone"
-							onclose={() => notifStore.closeCenter()}
-						/>
-					</box>
-				</box>
-			</fixed>
-		</overlay>
-	</window>
-{/if}
+<OverlayShell
+	open={notifStore.standaloneCenterOpen}
+	onClose={() => notifStore.closeCenter()}
+	namespace="shell-notifications-center"
+	ariaLabel="Notification center"
+	{monitor}
+	windowClass="shell-notif-center-window"
+	scrimClass="np-card-hit"
+	dialogClass="np-standalone-shell"
+	halign="end"
+	valign="start"
+	stageMarginTop={20}
+	spacing={0}
+	autoFocus={true}
+	restoreFocus={true}
+	enterDurationMs={190}
+	exitDurationMs={175}
+	spring={{
+		fromX: 24,
+		exitX: 16,
+		enterDurationSec: 0.32,
+		enterBounce: 0.2,
+		exitDurationSec: 0.17
+	}}
+	onDialogBind={(w) => w?.set_margin_end?.(26)}
+>
+	{#snippet children()}
+		<NotificationsPanel
+			{ctx}
+			presentation="standalone"
+			onclose={() => notifStore.closeCenter()}
+		/>
+	{/snippet}
+</OverlayShell>
 
 <EphemeralSurfaces {monitor} {isTablet} />

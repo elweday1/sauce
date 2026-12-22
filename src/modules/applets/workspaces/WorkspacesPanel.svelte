@@ -15,11 +15,13 @@
 	import {
 		ActionRow,
 		createWmBusClient,
+		EmptyState,
 		getSharedWmBusClient,
 		LiveThumbFrame,
 		MatIcon,
-		PopoverHeader,
+		PanelShell,
 		SegmentedControl,
+		useDeferredReady,
 		type SegmentOption,
 		type WmBusClient
 	} from '#ui';
@@ -165,17 +167,7 @@
 	);
 
 	// Defer mounting workspace/window rows by 1 frame so popover open animation never drops frames
-	let listReady = $state(false);
-	$effect(() => {
-		if (!active) {
-			listReady = false;
-			return;
-		}
-		const tid = setTimeout(() => {
-			listReady = true;
-		}, 16);
-		return () => clearTimeout(tid);
-	});
+	const list = useDeferredReady(() => active);
 
 	function fire(promise: Promise<unknown> | undefined): void {
 		void promise?.catch(() => {});
@@ -202,74 +194,70 @@
 	}
 </script>
 
-<box
-	class="ws-panel ws-panel-{presentation}"
-	orientation="vertical"
-	spacing={10}
-	width-request={presentation === 'popover' ? 356 : undefined}
-	hexpand={presentation !== 'popover'}
-	vexpand={presentation !== 'popover'}
-	accessible-role="region"
-	aria-label="Workspaces and Windows"
->
-	<PopoverHeader
-		title="Workspaces"
-		subtitle={isConnected
-			? `${workspaces.length} workspace${workspaces.length === 1 ? '' : 's'} · ${visibleWindowCount} window${visibleWindowCount === 1 ? '' : 's'}`
-			: 'Disconnected'}
-		icon="workspaces"
-		showBack={Boolean(handleBack)}
-		onback={handleBack}
-	>
-		{#snippet actions()}
-			{#if isConnected && typeof compositor?.overview?.toggle === 'function'}
-				<button
-					class="shell-chip sm"
-					class:on={compositor.overview.isOpen}
-					focusable
-					aria-pressed={compositor.overview.isOpen}
-					aria-label="Toggle workspace overview"
-					tooltip={compositor.overview.isOpen ? 'Close Overview' : 'Toggle Workspace Overview'}
-					onclick={() => {
-						fire(compositor.overview?.toggle());
-						if (presentation === 'popover') handleClose?.();
-					}}
-				>
-					<box spacing={4} valign="center">
-						<MatIcon name="view_carousel" size={14} />
-						<label>Overview</label>
-					</box>
-				</button>
-			{/if}
-		{/snippet}
-	</PopoverHeader>
-
-	{#if !compositor || !isConnected}
-		<box class="shell-card ws-empty-state" orientation="vertical" spacing={6} halign="fill" hexpand>
-			<box halign="center">
-				<MatIcon name="workspaces" size={24} class="shell-muted" />
+{#snippet windowIcon(iconName: string | null | undefined, displayName: string, size: number, boxSize = size)}
+	{#if iconName}
+		{#if iconName.startsWith('/')}
+			<box class="ws-icon-clip" overflow="hidden" width-request={size} height-request={size} valign="center" halign="center">
+				<image file={iconName} pixel-size={size} accessible-role="presentation" />
 			</box>
-			<label xalign={0.5} class="shell-pop-sub">No Wayland compositor provider connected</label>
-		</box>
+		{:else}
+			<image icon-name={iconName} pixel-size={size} accessible-role="presentation" />
+		{/if}
 	{:else}
-		{#if focusedWin && focusedInfo}
+		<box class="ws-monogram" width-request={boxSize} height-request={boxSize} hexpand={false} vexpand={false} halign="center" valign="center">
+			<label class="ws-monogram-lbl" hexpand vexpand halign="center" valign="center">
+				{(displayName || 'W').slice(0, 1).toUpperCase()}
+			</label>
+		</box>
+	{/if}
+{/snippet}
+
+<PanelShell
+	title="Workspaces"
+	subtitle={isConnected
+		? `${workspaces.length} workspace${workspaces.length === 1 ? '' : 's'} · ${visibleWindowCount} window${visibleWindowCount === 1 ? '' : 's'}`
+		: 'Disconnected'}
+	icon="workspaces"
+	{presentation}
+	showBack={Boolean(handleBack)}
+	{onBack}
+	{onback}
+	{onClose}
+	{onclose}
+	width={356}
+	maxBodyHeight={300}
+	scrollable={Boolean(compositor && isConnected)}
+	scrollVexpand={presentation !== 'popover' && presentation !== 'subpage'}
+	class={`ws-panel ws-panel-${presentation}`}
+	ariaLabel="Workspaces and Windows"
+>
+	{#snippet headerActions()}
+		{#if isConnected && typeof compositor?.overview?.toggle === 'function'}
+			<button
+				class="shell-chip sm"
+				class:on={compositor.overview.isOpen}
+				focusable
+				aria-pressed={compositor.overview.isOpen}
+				aria-label="Toggle workspace overview"
+				tooltip={compositor.overview.isOpen ? 'Close Overview' : 'Toggle Workspace Overview'}
+				onclick={() => {
+					fire(compositor.overview?.toggle());
+					if (presentation === 'popover') handleClose?.();
+				}}
+			>
+				<box spacing={4} valign="center">
+					<MatIcon name="view_carousel" size={14} />
+					<label>Overview</label>
+				</box>
+			</button>
+		{/if}
+	{/snippet}
+
+	{#snippet top()}
+		{#if compositor && isConnected && focusedWin && focusedInfo}
 			<box class="shell-card" orientation="vertical" spacing={8}>
 				<box spacing={10} valign="center">
-					{#if focusedInfo.iconName}
-						{#if focusedInfo.iconName.startsWith('/')}
-							<box class="ws-icon-clip" overflow="hidden" width-request={26} height-request={26} valign="center" halign="center">
-								<image file={focusedInfo.iconName} pixel-size={26} accessible-role="presentation" />
-							</box>
-						{:else}
-							<image icon-name={focusedInfo.iconName} pixel-size={26} accessible-role="presentation" />
-						{/if}
-					{:else}
-						<box class="ws-monogram" width-request={28} height-request={28} hexpand={false} vexpand={false} halign="center" valign="center">
-							<label class="ws-monogram-lbl" hexpand vexpand halign="center" valign="center">
-								{(focusedInfo.displayName || 'W').slice(0, 1).toUpperCase()}
-							</label>
-						</box>
-					{/if}
+					{@render windowIcon(focusedInfo.iconName, focusedInfo.displayName, 26, 28)}
 					<box orientation="vertical" spacing={1} hexpand>
 						<label xalign={0} class="shell-pop-title" ellipsize="end" max-width-chars={24}>
 							{focusedWin.title || focusedInfo.displayName}
@@ -365,30 +353,23 @@
 				{/if}
 			</box>
 		{/if}
+	{/snippet}
 
-		<scrolledwindow
-			vexpand={presentation !== 'popover' && presentation !== 'subpage'}
-			max-content-height={presentation === 'popover' || presentation === 'subpage' ? 300 : undefined}
-			propagate-natural-height={presentation === 'popover' || presentation === 'subpage'}
-			vscrollbar-policy="automatic"
-			hscrollbar-policy="never"
-		>
-			<box orientation="vertical" spacing={6} valign="start">
-				{#if !listReady}
-					<box class="shell-card ws-empty-state" orientation="vertical" spacing={6} halign="fill" hexpand>
-						<box halign="center">
-							<MatIcon name="workspaces" size={20} class="shell-muted" />
-						</box>
-						<label xalign={0.5} class="shell-pop-sub">Loading workspaces…</label>
-					</box>
-				{:else if workspacesWithWindows.length === 0}
-					<box class="shell-card ws-empty-state" orientation="vertical" spacing={6} halign="fill" hexpand>
-						<box halign="center">
-							<MatIcon name="workspaces" size={20} class="shell-muted" />
-						</box>
-						<label xalign={0.5} class="shell-pop-sub">No workspaces reported</label>
-					</box>
-				{:else}
+	{#if !compositor || !isConnected}
+		<box class="shell-card ws-empty-state" halign="fill" hexpand>
+			<EmptyState icon="workspaces" title="No Wayland compositor provider connected" margin={0} />
+		</box>
+	{:else}
+		<box orientation="vertical" spacing={6} valign="start">
+			{#if !list.ready}
+				<box class="shell-card ws-empty-state" halign="fill" hexpand>
+					<EmptyState icon="workspaces" iconSize={20} title="Loading workspaces…" margin={0} />
+				</box>
+			{:else if workspacesWithWindows.length === 0}
+				<box class="shell-card ws-empty-state" halign="fill" hexpand>
+					<EmptyState icon="workspaces" iconSize={20} title="No workspaces reported" margin={0} />
+				</box>
+			{:else}
 				{#each workspacesWithWindows as entry (entry.ws.id)}
 					<box
 						class="shell-card compact ws-pop-group"
@@ -460,21 +441,7 @@
 							>
 								<centerbox>
 									<box type="start" spacing={8} valign="center">
-										{#if info.iconName}
-											{#if info.iconName.startsWith('/')}
-												<box class="ws-icon-clip" overflow="hidden" width-request={16} height-request={16} valign="center" halign="center">
-													<image file={info.iconName} pixel-size={16} accessible-role="presentation" />
-												</box>
-											{:else}
-												<image icon-name={info.iconName} pixel-size={16} accessible-role="presentation" />
-											{/if}
-										{:else}
-											<box class="ws-monogram" width-request={16} height-request={16} valign="center" halign="center">
-												<label class="ws-monogram-lbl" hexpand vexpand halign="center" valign="center">
-													{(info.displayName || 'W').slice(0, 1).toUpperCase()}
-												</label>
-											</box>
-										{/if}
+										{@render windowIcon(info.iconName, info.displayName, 16)}
 										<box orientation="vertical" spacing={0}>
 											<label xalign={0} ellipsize="end" max-width-chars={22}>
 												{ow.title || info.displayName}
@@ -500,8 +467,7 @@
 						{/each}
 					</box>
 				{/each}
-				{/if}
-			</box>
-		</scrolledwindow>
+			{/if}
+		</box>
 	{/if}
-</box>
+</PanelShell>

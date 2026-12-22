@@ -2,14 +2,15 @@
 	import type { BackgroundApp, PortalContract } from './deps.types.ts';
 	import { clipboard, icons } from '#sys/desktop';
 	import { announce } from '#ui/a11y';
-	import { setup } from '#ui/surface';
 	import type { ModuleContext, PresentationMode } from '#host';
 	import {
 		ContextMenu,
 		contextMenuTrigger,
+		EmptyState,
 		MatIcon,
-		PopoverHeader,
+		PanelShell,
 		truncate,
+		useDeferredReady,
 		type ContextMenuApi,
 		type ContextMenuItem
 	} from '#ui';
@@ -27,6 +28,8 @@
 		active = true,
 		onBack,
 		onback,
+		onClose,
+		onclose,
 		ctx,
 		portal: portalProp
 	}: {
@@ -34,26 +37,15 @@
 		active?: boolean;
 		onBack?: () => void;
 		onback?: () => void;
+		onClose?: () => void;
+		onclose?: () => void;
 		ctx?: ModuleContext<BgAppsModuleConfig>;
 		portal?: PortalContract | null;
 	} = $props();
 
-	let listReady = $state(false);
-	$effect(() => {
-		if (!active) {
-			listReady = false;
-			return;
-		}
-		const tid = setTimeout(() => {
-			listReady = true;
-		}, 16);
-		return () => clearTimeout(tid);
-	});
-
+	const list = useDeferredReady(() => active);
 	const resolvedCtx = $derived(ctx ?? getBgAppsContext());
 	const portal = $derived(portalProp ?? resolvedCtx?.useOptional<PortalContract>('portal') ?? null);
-	const handleBack = $derived(onBack ?? onback);
-	const showBack = $derived(Boolean(handleBack && presentation === 'subpage'));
 
 	const apps = $derived<BackgroundApp[]>(portal?.backgroundApps ?? []);
 	const canKill = $derived(Boolean(portal?.killBackgroundApp));
@@ -181,60 +173,45 @@
 		return items;
 	}
 
-	const attachPanel = setup((w: unknown) => {
-		panelWidget = w;
-		return () => {
-			if (panelWidget === w) panelWidget = null;
-			rowMenus = {};
-		};
-	});
 </script>
 
-<box
-	{@attach attachPanel}
+<PanelShell
+	title="Background Apps"
+	subtitle={headerSubtitle}
+	icon="deployed_code"
+	{presentation}
+	{onBack}
+	{onback}
+	{onClose}
+	{onclose}
+	width={320}
+	maxBodyHeight={240}
 	class="bgapps-panel"
-	orientation="vertical"
-	spacing={10}
-	width-request={presentation === 'popover' ? 320 : undefined}
-	vexpand={presentation === 'tab' || presentation === 'subpage'}
-	accessible-role="region"
-	aria-label="Background applications monitor"
+	ariaLabel="Background applications monitor"
+	onbind={(w) => {
+		panelWidget = w;
+		if (!w) rowMenus = {};
+	}}
 >
-	<PopoverHeader
-		title="Background Apps"
-		subtitle={headerSubtitle}
-		icon="deployed_code"
-		{showBack}
-		onback={handleBack}
-	/>
-
-	<scrolledwindow
-		vexpand={presentation === 'tab'}
-		max-content-height={presentation === 'popover' || presentation === 'subpage' ? 240 : undefined}
-		propagate-natural-height={presentation === 'popover' || presentation === 'subpage'}
-		vscrollbar-policy="automatic"
-		hscrollbar-policy="never"
-	>
-		<box class="shell-card compact" orientation="vertical" spacing={5} valign="start">
-			{#if !portal}
-				<box orientation="vertical" spacing={6} halign="center" margin={20}>
-					<MatIcon name="cloud_off" size={24} class="shell-muted" />
-					<label class="bgapps-empty-title">Background monitor unavailable</label>
-					<label class="shell-pop-sub" wrap max-width-chars={32}>
-						Requires an active xdg-desktop-portal session
-					</label>
-				</box>
-			{:else if !listReady}
-				<box orientation="vertical" spacing={6} halign="center" margin={20}>
-					<MatIcon name="deployed_code" size={24} class="shell-muted" />
-					<label class="shell-muted">Loading background apps…</label>
-				</box>
-			{:else if indexedApps.length === 0}
-				<box orientation="vertical" spacing={6} halign="center" margin={20}>
-					<MatIcon name="check_circle" size={24} class="shell-good-icon" />
-					<label class="shell-muted">No background portal apps running</label>
-				</box>
-			{:else}
+	<box class="shell-card compact" orientation="vertical" spacing={5} valign="start">
+		{#if !portal}
+			<EmptyState
+				icon="cloud_off"
+				title="Background monitor unavailable"
+				subtitle="Requires an active xdg-desktop-portal session"
+				maxWidthChars={32}
+				margin={20}
+			/>
+		{:else if !list.ready}
+			<EmptyState icon="deployed_code" title="Loading background apps…" margin={20} />
+		{:else if indexedApps.length === 0}
+			<EmptyState
+				icon="check_circle"
+				iconClass="shell-good-icon"
+				title="No background portal apps running"
+				margin={20}
+			/>
+		{:else}
 				{#each indexedApps as { key, app } (key)}
 					{@const isBusy = Boolean(busyKeys[key])}
 					{@const appIcon = resolveAppIcon(app.appId)}
@@ -312,8 +289,7 @@
 							</box>
 						</button>
 					</box>
-				{/each}
-			{/if}
-		</box>
-	</scrolledwindow>
-</box>
+			{/each}
+		{/if}
+	</box>
+</PanelShell>

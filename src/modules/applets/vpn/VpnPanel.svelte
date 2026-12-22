@@ -2,9 +2,17 @@
 	import type { InputModeContract, NetworkContract, VpnEntry } from './deps.types.ts';
 	import { clipboard } from '#sys/desktop';
 	import { announce, focusOnMount, shortcut } from '#ui/a11y';
-	import { setup } from '#ui/surface';
 	import type { ModuleContext, PresentationMode } from '#host';
-	import { ActionRow, MatIcon, PopoverHeader, truncate } from '#ui';
+	import {
+		ActionRow,
+		EmptyState,
+		MatIcon,
+		PanelShell,
+		StatusBanner,
+		truncate,
+		useCapability,
+		useDeferredReady
+	} from '#ui';
 	import { formatVpnKind, getVpnContext, type VpnModuleConfig } from './index.ts';
 
 	interface HostLike {
@@ -33,33 +41,12 @@
 		network?: NetworkContract | null;
 	} = $props();
 
-	let listReady = $state(false);
-	$effect(() => {
-		if (!active) {
-			listReady = false;
-			return;
-		}
-		const tid = setTimeout(() => {
-			listReady = true;
-		}, 16);
-		return () => clearTimeout(tid);
-	});
-
+	const list = useDeferredReady(() => active);
 	const resolvedCtx = $derived(ctx ?? getVpnContext());
-	const network = $derived(
-		networkProp ??
-			resolvedCtx?.useOptional<NetworkContract>('network') ??
-			host?.registry?.useOptional<NetworkContract>('network') ??
-			null
-	);
-	const inputMode = $derived(
-		resolvedCtx?.useOptional<InputModeContract>('input-mode') ??
-			host?.registry?.useOptional<InputModeContract>('input-mode') ??
-			null
-	);
-	const handleBack = $derived(onBack ?? onback);
-	const handleClose = $derived(onClose ?? onclose);
-	const showBack = $derived(Boolean(handleBack && presentation === 'subpage'));
+	const networkCap = useCapability<NetworkContract>(() => resolvedCtx, () => host, 'network');
+	const inputModeCap = useCapability<InputModeContract>(() => resolvedCtx, () => host, 'input-mode');
+	const network = $derived(networkProp ?? networkCap.value ?? null);
+	const inputMode = $derived(inputModeCap.value ?? null);
 
 	const nameMaxChars = $derived(presentation === 'popover' ? 21 : 30);
 	const subMaxChars = $derived(presentation === 'popover' ? 25 : 36);
@@ -188,23 +175,6 @@
 		}
 	}
 
-	const attachPanel = setup((w: unknown) => {
-		destroyed = false;
-		panelWidget = w;
-		return () => {
-			destroyed = true;
-			if (panelWidget === w) panelWidget = null;
-		};
-	});
-
-	const attachPanelEscape = shortcut('Escape', () => {
-		if (presentation !== 'subpage' && handleClose) {
-			handleClose();
-			return true;
-		}
-		return false;
-	});
-
 	const attachSecretEscape = shortcut(
 		'Escape',
 		() => {
@@ -215,164 +185,150 @@
 	);
 </script>
 
-<box
-	{@attach attachPanel}
-	{@attach attachPanelEscape}
+<PanelShell
+	title="VPN Tunnels"
+	subtitle={headerSubtitle}
+	icon={!network ? 'vpn_key_off' : activeVpns.length > 0 ? 'vpn_lock' : 'vpn_key'}
+	{presentation}
+	{onBack}
+	{onback}
+	{onClose}
+	{onclose}
+	width={320}
+	maxBodyHeight={240}
 	class="vpn-panel"
-	class:standalone={presentation === 'standalone'}
-	orientation="vertical"
-	spacing={10}
-	vexpand={presentation === 'tab' || presentation === 'subpage' || presentation === 'standalone'}
-	width-request={presentation === 'popover' ? 320 : undefined}
-	accessible-role="region"
-	aria-label="VPN, WireGuard, and Tailscale profiles"
+	ariaLabel="VPN, WireGuard, and Tailscale profiles"
+	onbind={(w) => {
+		panelWidget = w;
+		destroyed = w === null;
+	}}
 >
-	<PopoverHeader
-		title="VPN Tunnels"
-		subtitle={headerSubtitle}
-		icon={!network ? 'vpn_key_off' : activeVpns.length > 0 ? 'vpn_lock' : 'vpn_key'}
-		{showBack}
-		onback={handleBack}
-	>
-		{#snippet actions()}
-			{#if network && activeVpns.length > 0}
-				<button
-					class="shell-btn danger vpn-disconnect-all"
-					disabled={disconnectingAll}
-					focusable
-					aria-busy={disconnectingAll || undefined}
-					aria-label="Disconnect all active VPN tunnels"
-					tooltip={activeVpns.length === 1
-						? `Disconnect ${activeVpns[0].name}`
-						: `Disconnect all ${activeVpns.length} active tunnels`}
-					onclick={() => void disconnectAll()}
-				>
-					{disconnectingAll ? 'Disconnecting…' : 'Disconnect All'}
-				</button>
-			{/if}
-		{/snippet}
-	</PopoverHeader>
-
-	{#if errorMessage}
-		<box class="shell-card compact vpn-error-banner" spacing={8} valign="center" accessible-role="alert">
-			<MatIcon name="error_outline" size={16} class="shell-danger-icon" />
-			<label xalign={0} hexpand class="shell-pop-sub" wrap max-width-chars={32}>
-				{errorMessage}
-			</label>
+	{#snippet headerActions()}
+		{#if network && activeVpns.length > 0}
 			<button
-				class="shell-icon-btn sm"
+				class="shell-btn danger vpn-disconnect-all"
+				disabled={disconnectingAll}
 				focusable
-				aria-label="Dismiss error"
-				tooltip="Dismiss"
-				onclick={() => (errorMessage = null)}
+				aria-busy={disconnectingAll || undefined}
+				aria-label="Disconnect all active VPN tunnels"
+				tooltip={activeVpns.length === 1
+					? `Disconnect ${activeVpns[0].name}`
+					: `Disconnect all ${activeVpns.length} active tunnels`}
+				onclick={() => void disconnectAll()}
 			>
-				<MatIcon name="close" size={14} />
+				{disconnectingAll ? 'Disconnecting…' : 'Disconnect All'}
 			</button>
-		</box>
-	{/if}
+		{/if}
+	{/snippet}
 
-	{#if pendingVpnSecret && network?.respondToSecret}
-		<box
-			{@attach attachSecretEscape}
-			class="shell-card accent compact"
-			orientation="vertical"
-			spacing={8}
-			accessible-role="alert"
-		>
-			<box spacing={8} valign="center">
-				<MatIcon name="vpn_key" size={16} class="shell-primary-icon" />
-				<box orientation="vertical" spacing={1} hexpand>
-					<label
-						xalign={0}
-						class="shell-pop-title"
-						ellipsize="end"
-						width-chars={1}
-						max-width-chars={nameMaxChars}
+	{#snippet top()}
+		{#if errorMessage}
+			<StatusBanner
+				class="vpn-error-banner"
+				tone="error"
+				message={errorMessage}
+				maxWidthChars={32}
+				dismissLabel="Dismiss error"
+				ondismiss={() => (errorMessage = null)}
+			/>
+		{/if}
+
+		{#if pendingVpnSecret && network?.respondToSecret}
+			<box
+				{@attach attachSecretEscape}
+				class="shell-card accent compact"
+				orientation="vertical"
+				spacing={8}
+				accessible-role="alert"
+			>
+				<box spacing={8} valign="center">
+					<MatIcon name="vpn_key" size={16} class="shell-primary-icon" />
+					<box orientation="vertical" spacing={1} hexpand>
+						<label
+							xalign={0}
+							class="shell-pop-title"
+							ellipsize="end"
+							width-chars={1}
+							max-width-chars={nameMaxChars}
+						>
+							VPN Secret: {pendingVpnSecret.connectionId}
+						</label>
+						<label xalign={0} class="shell-pop-sub" wrap max-width-chars={34}>
+							Enter {pendingVpnSecret.secretKey} to connect
+						</label>
+					</box>
+				</box>
+				<box spacing={6} valign="center">
+					<entry
+						{@attach focusOnMount(60)}
+						class="shell-entry"
+						hexpand
+						visibility={showVpnSecret}
+						aria-label={`VPN secret for ${pendingVpnSecret.connectionId}`}
+						placeholder-text="Enter VPN password or token…"
+						value={vpnSecretInput}
+						oninput={(v: string) => (vpnSecretInput = v)}
+						onactivate={submitSecret}
+					/>
+					<button
+						class="shell-icon-btn sm"
+						focusable
+						aria-label={showVpnSecret ? 'Hide password' : 'Show password'}
+						aria-pressed={showVpnSecret}
+						tooltip={showVpnSecret ? 'Hide password' : 'Show password'}
+						onclick={() => (showVpnSecret = !showVpnSecret)}
 					>
-						VPN Secret: {pendingVpnSecret.connectionId}
-					</label>
-					<label xalign={0} class="shell-pop-sub" wrap max-width-chars={34}>
-						Enter {pendingVpnSecret.secretKey} to connect
-					</label>
+						<MatIcon name={showVpnSecret ? 'visibility_off' : 'visibility'} size={15} />
+					</button>
+				</box>
+				<box spacing={6} halign="end">
+					<button
+						class="shell-chip sm"
+						focusable
+						aria-label="Cancel VPN authentication"
+						tooltip="Cancel (Esc)"
+						onclick={cancelSecret}
+					>
+						Cancel
+					</button>
+					<button
+						class="shell-btn primary"
+						focusable
+						disabled={vpnSecretInput.length === 0}
+						aria-label="Submit VPN secret"
+						tooltip="Submit"
+						onclick={submitSecret}
+					>
+						Submit
+					</button>
 				</box>
 			</box>
-			<box spacing={6} valign="center">
-				<entry
-					{@attach focusOnMount(60)}
-					class="shell-entry"
-					hexpand
-					visibility={showVpnSecret}
-					aria-label={`VPN secret for ${pendingVpnSecret.connectionId}`}
-					placeholder-text="Enter VPN password or token…"
-					value={vpnSecretInput}
-					oninput={(v: string) => (vpnSecretInput = v)}
-					onactivate={submitSecret}
-				/>
-				<button
-					class="shell-icon-btn sm"
-					focusable
-					aria-label={showVpnSecret ? 'Hide password' : 'Show password'}
-					aria-pressed={showVpnSecret}
-					tooltip={showVpnSecret ? 'Hide password' : 'Show password'}
-					onclick={() => (showVpnSecret = !showVpnSecret)}
-				>
-					<MatIcon name={showVpnSecret ? 'visibility_off' : 'visibility'} size={15} />
-				</button>
-			</box>
-			<box spacing={6} halign="end">
-				<button
-					class="shell-chip sm"
-					focusable
-					aria-label="Cancel VPN authentication"
-					tooltip="Cancel (Esc)"
-					onclick={cancelSecret}
-				>
-					Cancel
-				</button>
-				<button
-					class="shell-btn primary"
-					focusable
-					disabled={vpnSecretInput.length === 0}
-					aria-label="Submit VPN secret"
-					tooltip="Submit"
-					onclick={submitSecret}
-				>
-					Submit
-				</button>
-			</box>
-		</box>
-	{/if}
+		{/if}
+	{/snippet}
 
-	<scrolledwindow
-		vexpand={presentation === 'tab'}
-		max-content-height={presentation === 'popover' || presentation === 'subpage' ? 240 : undefined}
-		propagate-natural-height={presentation === 'popover' || presentation === 'subpage'}
-		vscrollbar-policy="automatic"
-		hscrollbar-policy="never"
-	>
-		<box class="shell-card compact" orientation="vertical" spacing={4} valign="start">
-			{#if !network}
-				<box class="vpn-empty-state" orientation="vertical" spacing={6} halign="center">
-					<MatIcon name="cloud_off" size={24} class="shell-muted" />
-					<label class="vpn-empty-title">Network service unavailable</label>
-					<label class="shell-pop-sub" wrap max-width-chars={32}>
-						Requires an active NetworkManager service
-					</label>
-				</box>
-			{:else if !listReady}
-				<box class="vpn-empty-state" orientation="vertical" spacing={6} halign="center">
-					<MatIcon name="vpn_lock" size={24} class="shell-muted" />
-					<label class="shell-muted">Loading VPN profiles…</label>
-				</box>
-			{:else if vpns.length === 0}
-				<box class="vpn-empty-state" orientation="vertical" spacing={6} halign="center">
-					<MatIcon name="vpn_lock" size={26} class="shell-muted" />
-					<label class="vpn-empty-title">No VPN profiles found</label>
-					<label class="shell-pop-sub" wrap max-width-chars={34}>
-						Add WireGuard, OpenVPN, IPsec, or Tailscale profiles in Network settings
-					</label>
-				</box>
-			{:else}
+	<box class="shell-card compact" orientation="vertical" spacing={4} valign="start">
+		{#if !network}
+			<EmptyState
+				class="vpn-empty-state"
+				icon="cloud_off"
+				title="Network service unavailable"
+				subtitle="Requires an active NetworkManager service"
+				maxWidthChars={32}
+				margin={0}
+			/>
+		{:else if !list.ready}
+			<EmptyState class="vpn-empty-state" icon="vpn_lock" title="Loading VPN profiles…" margin={0} />
+		{:else if vpns.length === 0}
+			<EmptyState
+				class="vpn-empty-state"
+				icon="vpn_lock"
+				iconSize={26}
+				title="No VPN profiles found"
+				subtitle="Add WireGuard, OpenVPN, IPsec, or Tailscale profiles in Network settings"
+				maxWidthChars={34}
+				margin={0}
+			/>
+		{:else}
 				{#each vpns as prof (prof.id)}
 					{@const isBusy = Boolean(busyIds[prof.id] || prof.connecting)}
 					{@const stateText = prof.connecting
@@ -475,8 +431,7 @@
 							</box>
 						</box>
 					</ActionRow>
-				{/each}
-			{/if}
-		</box>
-	</scrolledwindow>
-</box>
+			{/each}
+		{/if}
+	</box>
+</PanelShell>

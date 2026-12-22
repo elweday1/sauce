@@ -3,7 +3,6 @@
 	 * Reusable Accessible Wallpaper Picker Panel (`src/modules/wallpaper/WallpaperPanel.svelte`).
 	 *
 	 * - Supports `presentation: 'popover' | 'subpage' | 'tab' | 'standalone'`.
-	 * - Fixes `applyWallpaper` method name bug (works with Browse file picker & grid click!).
 	 * - Per-monitor display selector (keyed by stable `edidKey`!) when >1 display connected.
 	 * - Async thumbnail grid via `#ui/CoverImage` (`requestThumbnail` — zero 4K decode jank!).
 	 * - 2D keyboard arrow navigation (`rovingTabIndex({ orientation: 'both' })` + column-aware Up/Down!).
@@ -11,9 +10,9 @@
 	import { onMount } from 'svelte';
 	import type { ModuleContext, PresentationMode } from '#host';
 	import { openFile } from '#sys/dialog';
-	import { CoverImage, MatIcon, PopoverHeader } from '#ui';
+	import { CoverImage, EmptyState, MatIcon, PanelShell, useDeferredReady } from '#ui';
 	import { announce, collectFocusableChildren, rovingTabIndex } from '#ui/a11y';
-	import { setup, SignalScope } from '#ui/surface';
+	import { ref, setup, SignalScope } from '#ui/surface';
 	import { wallpaperStore } from './wallpaper-store.svelte.ts';
 
 	let {
@@ -23,7 +22,9 @@
 		gridHeight = 310,
 		showHeader = false,
 		onback,
-		onBack
+		onBack,
+		onclose,
+		onClose
 	}: {
 		ctx?: ModuleContext;
 		presentation?: PresentationMode;
@@ -32,16 +33,17 @@
 		showHeader?: boolean;
 		onback?: () => void;
 		onBack?: () => void;
+		onclose?: () => void;
+		onClose?: () => void;
 	} = $props();
 
-	const handleBack = $derived(onback ?? onBack);
-
 	let panelWidget: any = null;
+	let gridWidget: any = null;
 	let searchQuery = $state('');
 	let selectedFolder = $state<string>('all');
 	const LAZY_BATCH_SIZE = 24;
 	let visibleCount = $state(LAZY_BATCH_SIZE);
-	let gridHydrated = $state(false);
+	const gridHydrated = useDeferredReady(() => true, 16);
 
 	const outputTargets = $derived(wallpaperStore.listOutputTargets(ctx));
 	const activeTargetPath = $derived(
@@ -59,14 +61,12 @@
 		});
 	});
 
-	// Reset progressive window when filter criteria change
 	$effect(() => {
 		void searchQuery;
 		void selectedFolder;
 		visibleCount = LAZY_BATCH_SIZE;
 	});
 
-	// Clear stale folder filter if a rescan removes that folder
 	$effect(() => {
 		if (
 			selectedFolder !== 'all' &&
@@ -76,7 +76,6 @@
 		}
 	});
 
-	// Fall back to 'all' if a previously selected target monitor is unplugged
 	$effect(() => {
 		const target = wallpaperStore.selectedTargetEdidKey;
 		if (
@@ -150,23 +149,11 @@
 		announce(panelWidget, `Wallpaper set to ${name}`, 'medium');
 	}
 
-	let gridWidget: any = null;
-	const attachGridRef = setup((w: any) => {
-		gridWidget = w;
-		return () => {
-			if (gridWidget === w) gridWidget = null;
-		};
-	});
-
-	/**
-	 * Enhances `rovingTabIndex` with true 2D Up/Down column jumps across the N-column wallpaper grid.
-	 */
 	function handleGridKeyDown(ev: { key: string }): boolean {
 		if (ev.key !== 'ArrowUp' && ev.key !== 'ArrowDown') return false;
 		if (!gridWidget) return false;
 		const focusables = collectFocusableChildren(gridWidget);
 		if (focusables.length === 0) return false;
-		// Note: in GJS, `Gtk.Widget.has_focus` is a boolean GObject property (shadows gtk_widget_has_focus).
 		const curIdx = focusables.findIndex((f: any) => Boolean(f.has_focus));
 		if (curIdx < 0) return false;
 		const delta = ev.key === 'ArrowDown' ? columns : -columns;
@@ -178,41 +165,27 @@
 		return false;
 	}
 
-	const attachPanel = setup((w: any) => {
-		panelWidget = w;
-		return () => {
-			if (panelWidget === w) panelWidget = null;
-		};
-	});
-
 	onMount(() => {
 		void wallpaperStore.ensureScanned();
-		// Defer heavy 24-card thumbnail grid hydration by 1 frame so modal/popover enter animation stays 60fps
-		const t = setTimeout(() => {
-			gridHydrated = true;
-		}, 16);
-		return () => clearTimeout(t);
 	});
 </script>
 
-<box
-	{@attach attachPanel}
-	class={['wp-panel', `pres-${presentation}`]}
-	orientation="vertical"
+<PanelShell
+	title="Wallpapers"
+	subtitle={wallpaperStore.isLightTopStrip ? 'Light top strip detected' : 'Per-display wallpaper manager'}
+	icon="wallpaper"
+	{presentation}
+	{showHeader}
 	spacing={8}
-	accessible-role="region"
-	aria-label="Wallpaper gallery"
+	scrollable={false}
+	class={['wp-panel', `pres-${presentation}`]}
+	ariaLabel="Wallpaper gallery"
+	{onBack}
+	{onback}
+	{onClose}
+	{onclose}
+	onbind={(w) => (panelWidget = w)}
 >
-	{#if showHeader}
-		<PopoverHeader
-			title="Wallpapers"
-			subtitle={wallpaperStore.isLightTopStrip ? 'Light top strip detected' : 'Per-display wallpaper manager'}
-			icon="wallpaper"
-			showBack={presentation === 'subpage' && Boolean(handleBack)}
-			onback={() => handleBack?.()}
-		/>
-	{/if}
-
 	<!-- Top Toolbar: Search + Browse + Shuffle + Refresh -->
 	<box spacing={6} valign="center">
 		<searchentry
@@ -358,54 +331,59 @@
 	{/if}
 
 	<!-- 2D Keyboard-Navigable Async Thumbnail Grid (`#ui/CoverImage`) -->
-	{#if !gridHydrated}
+	{#if !gridHydrated.ready}
 		<box height-request={gridHeight} hexpand halign="fill" valign="center">
 			<box orientation="vertical" spacing={6} halign="center" valign="center" hexpand vexpand>
 				<spinner spinning={true} width-request={20} height-request={20} />
 			</box>
 		</box>
 	{:else if rows.length === 0}
-		<box
-			class="shell-card wp-empty-card"
-			orientation="vertical"
-			spacing={8}
-			hexpand
-			halign="fill"
-			valign="center"
-			height-request={180}
-		>
-			<box orientation="vertical" spacing={6} halign="center" valign="center" vexpand>
-				{#if wallpaperStore.scanning && wallpaperStore.items.length === 0}
+		<box class="shell-card wp-empty-card" hexpand halign="fill" valign="center" height-request={180}>
+			{#if wallpaperStore.scanning && wallpaperStore.items.length === 0}
+				<box orientation="vertical" spacing={6} halign="center" valign="center" hexpand vexpand>
 					<spinner spinning={true} width-request={24} height-request={24} />
 					<label class="shell-pop-sub">Scanning wallpaper folders…</label>
-				{:else if wallpaperStore.items.length > 0}
-					<MatIcon name="filter_list_off" size={28} class="shell-muted" />
-					<label class="shell-pop-sub">No matching wallpapers</label>
-					<button
-						class="shell-btn ghost"
-						halign="center"
-						focusable
-						onclick={() => {
-							searchQuery = '';
-							selectedFolder = 'all';
-						}}
+				</box>
+			{:else if wallpaperStore.items.length > 0}
+				<box hexpand vexpand halign="center" valign="center">
+					<EmptyState icon="filter_list_off" iconSize={28} title="No matching wallpapers" margin={8}>
+						{#snippet action()}
+							<button
+								class="shell-btn ghost"
+								halign="center"
+								focusable
+								onclick={() => {
+									searchQuery = '';
+									selectedFolder = 'all';
+								}}
+							>
+								Clear filters
+							</button>
+						{/snippet}
+					</EmptyState>
+				</box>
+			{:else}
+				<box hexpand vexpand halign="center" valign="center">
+					<EmptyState
+						icon="image_not_supported"
+						iconSize={28}
+						title="No wallpapers found"
+						subtitle="Place images in ~/Pictures/Wallpapers or browse"
+						margin={8}
 					>
-						Clear filters
-					</button>
-				{:else}
-					<MatIcon name="image_not_supported" size={28} class="shell-muted" />
-					<label class="shell-pop-sub">No wallpapers found</label>
-					<label class="shell-pop-sub">Place images in ~/Pictures/Wallpapers or browse</label>
-					<button
-						class="shell-btn ghost"
-						halign="center"
-						focusable
-						onclick={() => void browseCustomWallpaper()}
-					>
-						Browse Image…
-					</button>
-				{/if}
-			</box>
+						{#snippet action()}
+							<button
+								class="shell-btn ghost"
+								halign="center"
+								focusable
+								onclick={() => void browseCustomWallpaper()}
+							>
+								Browse Image…
+							</button>
+						{/snippet}
+					</EmptyState>
+				</box>
+			{/if}
 		</box>
 	{:else}
 		<scrolledwindow
@@ -421,7 +399,7 @@
 				spacing={8}
 				accessible-role="grid"
 				aria-label="Wallpapers"
-				{@attach attachGridRef}
+				{@attach ref((w) => (gridWidget = w))}
 				{@attach rovingTabIndex({ orientation: 'horizontal', wrap: false })}
 				onkeydown={handleGridKeyDown}
 			>
@@ -511,4 +489,4 @@
 			{wallpaperStore.statusMessage}
 		</label>
 	{/if}
-</box>
+</PanelShell>

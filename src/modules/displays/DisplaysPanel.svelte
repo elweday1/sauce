@@ -1,32 +1,30 @@
 <script lang="ts">
-	import { POPOVER_WIDTH_WIDE, popoverMaxBodyHeight } from '#ui/lib/popover-metrics.ts';
-	import { scaleDuration } from '#ui/motion';
-	/**
-	 * Flagship Displays, Brightness & Night Light Panel (`src/modules/displays/DisplaysPanel.svelte`).
-	 *
-	 * - Supports `presentation: 'popover' | 'subpage' | 'tab' | 'settings' | 'standalone'` + `active` deferral.
-	 * - Integrated Brightness + Night Light hero card: per-display brightness sliders (with 500ms DDC/CI
-	 *   debounce), Auto-Bright / Auto-Rotate quick chips, and collapsible Night Light Kelvin + schedule.
-	 * - Visual Monitor Strip + Multi-Monitor Arrangement Canvas (`MonitorLayoutCanvas`): interactive
-	 *   monitor cards with connector/model, active resolution · Hz · scale badge, and enable/disable switch.
-	 * - Grouped Selected Monitor Controls: Resolution, Refresh Rate, Scale preset pills
-	 *   (`100%`/`125%`/`150%`/`175%`/`200%`) + fine stepper, Rotation, Adaptive Sync (VRR), and HDR/Primary.
-	 * - Preserves 15s revert safety confirmation and `compositor:save-output` (`niri-cfg outputs set`) persistence.
-	 */
 	import { onDestroy } from 'svelte';
-	import { useConfigRev } from '#ui';
-	import type { BrightnessContract, BrightnessDisplay } from './deps.types.ts';
-	import type { CompositorContract, OutputInfo, OutputMode, OutputTransform } from './deps.types.ts';
-	import type { InputModeContract } from './deps.types.ts';
-	import type { NightLightContract, NightLightScheduleMode } from './deps.types.ts';
+	import { scaleDuration } from '#ui/motion';
+	import type {
+		BrightnessContract,
+		BrightnessDisplay,
+		CompositorContract,
+		InputModeContract,
+		NightLightContract,
+		NightLightScheduleMode,
+		OutputInfo,
+		OutputMode,
+		OutputTransform
+	} from './deps.types.ts';
 	import { hasBinary } from '#host';
 	import type { ModuleContext, PresentationMode } from '#host/types';
 	import {
+		EmptyState,
 		getSharedWmBusClient,
 		MatIcon,
-		Slider,
-		PopoverHeader,
+		PanelShell,
 		SegmentedControl,
+		Slider,
+		StatusBanner,
+		useCapability,
+		useConfigRev,
+		useDeferredReady,
 		type SegmentOption
 	} from '#ui';
 	import {
@@ -45,7 +43,9 @@
 		monitorHeight = 1080,
 		active = true,
 		onBack,
-		onback
+		onback,
+		onClose,
+		onclose
 	}: {
 		ctx?: ModuleContext<DisplaysConfig> | null;
 		host?: { registry?: { useOptional<T>(token: any): T | undefined } } | null;
@@ -71,21 +71,15 @@
 		};
 	});
 	const wheelStep = $derived(Math.max(1, Math.min(20, Math.round(mergedConfig.stepPercent ?? 5))));
-	const brightness = $derived<BrightnessContract | undefined>(
-		resolvedCtx?.useOptional<BrightnessContract>('brightness') ??
-			host?.registry?.useOptional<BrightnessContract>('brightness')
-	);
+	const brightnessCap = useCapability<BrightnessContract>(() => resolvedCtx, () => host, 'brightness');
+	const nightLightCap = useCapability<NightLightContract>(() => resolvedCtx, () => host, 'night-light');
+	const inputModeCap = useCapability<InputModeContract>(() => resolvedCtx, () => host, 'input-mode');
+	const brightness = $derived(brightnessCap.value);
 	const compositor = $derived<CompositorContract | undefined>(
 		getSharedWmBusClient(resolvedCtx) as unknown as CompositorContract | undefined
 	);
-	const nightLight = $derived<NightLightContract | undefined>(
-		resolvedCtx?.useOptional<NightLightContract>('night-light') ??
-			host?.registry?.useOptional<NightLightContract>('night-light')
-	);
-	const inputMode = $derived<InputModeContract | undefined>(
-		resolvedCtx?.useOptional<InputModeContract>('input-mode') ??
-			host?.registry?.useOptional<InputModeContract>('input-mode')
-	);
+	const nightLight = $derived(nightLightCap.value);
+	const inputMode = $derived(inputModeCap.value);
 	const handleBack = $derived(onBack ?? onback);
 	const hasDdcutil = hasBinary('ddcutil');
 
@@ -108,26 +102,17 @@
 	let selectedResolutionKey = $state<string | null>(null);
 	let extraResolutionsOpen = $state(false);
 	let vrrModeByOutput = $state<Record<string, VrrMode>>({});
-	let controlsReady = $state(false);
 	const ddcTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
-	// Defer heavy monitor layout canvas + mode grids by 1 frame on cold popover open so open animation never stutters
+	const deferred = useDeferredReady(() => active, 16);
+	const controlsReady = $derived(active && (presentation !== 'popover' || deferred.ready));
+
 	$effect(() => {
 		if (!active) {
-			controlsReady = false;
 			extraResolutionsOpen = false;
 			draggingDisplayId = null;
 			kelvinDragging = false;
-			return;
 		}
-		if (presentation !== 'popover') {
-			controlsReady = true;
-			return;
-		}
-		const id = setTimeout(() => {
-			controlsReady = true;
-		}, 16);
-		return () => clearTimeout(id);
 	});
 
 	interface PendingDisplayChange {
@@ -610,20 +595,69 @@
 		}
 		return bits.length > 0 ? bits.join(' · ') : 'Unavailable';
 	});
+	const isUnavailable = $derived(!brightness && !nightLight && outputs.length === 0 && !inputMode);
 </script>
 
-<box
-	class="disp-panel disp-panel-{presentation}"
-	orientation="vertical"
+{#snippet resolutionGrid(list: readonly ResolutionGroup[], out: OutputInfo, activeKey: string)}
+	<grid class="disp-mode-grid" column-homogeneous column-spacing={5} row-spacing={5}>
+		{#each list as grp, idx (grp.key)}
+			{@const isSel = activeKey === grp.key}
+			<button
+				col={idx % 2}
+				row={Math.floor(idx / 2)}
+				class="shell-chip sm disp-preset-chip"
+				class:on={isSel}
+				hexpand
+				focusable
+				aria-pressed={isSel}
+				aria-label={`Select resolution ${grp.width} by ${grp.height}${grp.hasPreferred ? ', native' : ''}`}
+				tooltip={`${grp.width}×${grp.height}${grp.hasPreferred ? ' · Native' : ''} (${grp.rates.length} refresh rate${grp.rates.length === 1 ? '' : 's'})`}
+				onclick={() => selectResolutionGroup(out, grp)}
+			>
+				{grp.width}×{grp.height}
+			</button>
+		{/each}
+	</grid>
+{/snippet}
+
+<PanelShell
+	title="Displays"
+	subtitle={headerSubtitle}
+	icon="monitor"
+	{presentation}
+	showHeader={presentation !== 'settings'}
+	showBack={Boolean(handleBack)}
+	width="wide"
 	spacing={8}
-	width-request={presentation === 'popover' ? POPOVER_WIDTH_WIDE : undefined}
-	hexpand={presentation !== 'popover'}
-	vexpand={presentation !== 'popover' && presentation !== 'settings'}
-	accessible-role="region"
-	aria-label="Displays, Brightness, and Night Light"
+	{monitorHeight}
+	scrollable={!isUnavailable}
+	scrollVexpand={presentation !== 'popover' && presentation !== 'settings'}
+	minBodyHeight={presentation === 'subpage' ? 280 : undefined}
+	maxBodyHeight={460}
+	class={`disp-panel disp-panel-${presentation}`}
+	ariaLabel="Displays, Brightness, and Night Light"
+	{onBack}
+	{onback}
+	{onClose}
+	{onclose}
 >
-	{#if presentation === 'settings'}
+	{#snippet headerActions()}
 		{#if brightness && hasDdcutil}
+			<button
+				class="shell-icon-btn sm"
+				disabled={probingExternal}
+				focusable
+				aria-label="Re-probe external DDC/CI displays"
+				tooltip={probingExternal ? 'Probing external monitors…' : 'Re-probe external DDC/CI monitors'}
+				onclick={() => void reprobeExternal()}
+			>
+				<MatIcon name="refresh" size={15} class={probingExternal ? 'shell-spin' : ''} />
+			</button>
+		{/if}
+	{/snippet}
+
+	{#snippet top()}
+		{#if presentation === 'settings' && brightness && hasDdcutil}
 			<box class="shell-card compact" hexpand valign="center">
 				<centerbox hexpand>
 					<box type="start" spacing={8} valign="center">
@@ -647,58 +681,24 @@
 				</centerbox>
 			</box>
 		{/if}
-	{:else}
-		<PopoverHeader
-			title="Displays"
-			subtitle={headerSubtitle}
-			icon="monitor"
-			showBack={Boolean(handleBack)}
-			onback={handleBack}
-		>
-			{#snippet actions()}
-				{#if brightness && hasDdcutil}
-					<button
-						class="shell-icon-btn sm"
-						disabled={probingExternal}
-						focusable
-						aria-label="Re-probe external DDC/CI displays"
-						tooltip={probingExternal ? 'Probing external monitors…' : 'Re-probe external DDC/CI monitors'}
-						onclick={() => void reprobeExternal()}
-					>
-						<MatIcon name="refresh" size={15} class={probingExternal ? 'shell-spin' : ''} />
-					</button>
-				{/if}
-			{/snippet}
-		</PopoverHeader>
-	{/if}
+	{/snippet}
 
-	{#if !brightness && !nightLight && outputs.length === 0 && !inputMode}
-		<box
+	{#if isUnavailable}
+		<EmptyState
 			class="shell-card disp-empty-state"
-			orientation="vertical"
-			spacing={8}
-			halign="fill"
-			valign={presentation === 'settings' ? 'start' : 'center'}
-		>
-			<box
-				class="cc-device-avatar lg"
-				width-request={40}
-				height-request={40}
-				hexpand={false}
-				vexpand={false}
-				halign="center"
-				valign="center"
-			>
-				<MatIcon name="desktop_access_disabled" size={20} center class="shell-muted" />
-			</box>
-			<label class="shell-pop-title" halign="center">No displays available</label>
-			<label class="shell-pop-sub" halign="center" wrap>
-				Connect a display or enable a brightness backend to adjust screen settings.
-			</label>
-		</box>
+			icon="desktop_access_disabled"
+			iconSize={20}
+			title="No displays available"
+			subtitle="Connect a display or enable a brightness backend to adjust screen settings."
+		/>
 	{:else}
-		{#snippet panelBody()}
-			<box orientation="vertical" spacing={10} valign="start">
+		<box
+			orientation="vertical"
+			spacing={10}
+			valign="start"
+			margin-end={presentation === 'settings' ? 0 : 8}
+			margin-bottom={presentation === 'settings' ? 0 : 4}
+		>
 				<!-- 15s DISPLAY CHANGE SAFETY CONFIRMATION -->
 				{#if pendingConfirm}
 					<box
@@ -941,17 +941,11 @@
 								>
 									<box class="disp-nl-reveal" orientation="vertical" spacing={8}>
 										{#if nightLight.hdrConflict}
-											<box
+											<StatusBanner
 												class="disp-hdr-conflict"
-												spacing={7}
-												valign="center"
-												accessible-role="status"
-											>
-												<MatIcon name="warning" size={14} class="shell-warn-icon" />
-												<label xalign={0} hexpand wrap class="shell-pop-sub">
-													HDR display active — gamma warmth may be limited.
-												</label>
-											</box>
+												tone="warn"
+												message="HDR display active — gamma warmth may be limited."
+											/>
 										{/if}
 
 										<box spacing={8} valign="center">
@@ -1181,23 +1175,13 @@
 								</centerbox>
 
 								{#if !isEnabled}
-									<box class="shell-card disp-empty-state" orientation="vertical" spacing={8} halign="fill">
-										<box
-											class="cc-device-avatar lg"
-											width-request={40}
-											height-request={40}
-											hexpand={false}
-											vexpand={false}
-											halign="center"
-											valign="center"
-										>
-											<MatIcon name="desktop_access_disabled" size={20} center class="shell-muted" />
-										</box>
-										<label class="shell-pop-title" halign="center">{out.name} is disabled</label>
-										<label class="shell-pop-sub" halign="center" wrap>
-											Toggle the switch on the monitor card above to turn this display back on.
-										</label>
-									</box>
+									<EmptyState
+										class="shell-card disp-empty-state"
+										icon="desktop_access_disabled"
+										iconSize={20}
+										title={`${out.name} is disabled`}
+										subtitle="Toggle the switch on the monitor card above to turn this display back on."
+									/>
 								{:else}
 									<!-- GROUP A: RESOLUTION & REFRESH RATE -->
 									{#if resGroups.length > 0 && activeResGroup}
@@ -1219,30 +1203,7 @@
 															</label>
 														</box>
 													</centerbox>
-													<grid
-														class="disp-mode-grid"
-														column-homogeneous
-														column-spacing={5}
-														row-spacing={5}
-													>
-														{#each resPartition.primary as grp, idx (grp.key)}
-															{@const isSel = activeResGroup.key === grp.key}
-															<button
-																col={idx % 2}
-																row={Math.floor(idx / 2)}
-																class="shell-chip sm disp-preset-chip"
-																class:on={isSel}
-																hexpand
-																focusable
-																aria-pressed={isSel}
-																aria-label={`Select resolution ${grp.width} by ${grp.height}${grp.hasPreferred ? ', native' : ''}`}
-																tooltip={`${grp.width}×${grp.height}${grp.hasPreferred ? ' · Native' : ''} (${grp.rates.length} refresh rate${grp.rates.length === 1 ? '' : 's'})`}
-																onclick={() => selectResolutionGroup(out, grp)}
-															>
-																{grp.width}×{grp.height}
-															</button>
-														{/each}
-													</grid>
+													{@render resolutionGrid(resPartition.primary, out, activeResGroup.key)}
 
 													{#if resPartition.extra.length > 0}
 														<button
@@ -1273,30 +1234,7 @@
 															transition-duration={scaleDuration(180)}
 														>
 															<box class="disp-extra-modes" orientation="vertical">
-																<grid
-																	class="disp-mode-grid"
-																	column-homogeneous
-																	column-spacing={5}
-																	row-spacing={5}
-																>
-																	{#each resPartition.extra as grp, idx (grp.key)}
-																		{@const isSel = activeResGroup.key === grp.key}
-																		<button
-																			col={idx % 2}
-																			row={Math.floor(idx / 2)}
-																			class="shell-chip sm disp-preset-chip"
-																			class:on={isSel}
-																			hexpand
-																			focusable
-																			aria-pressed={isSel}
-																			aria-label={`Select resolution ${grp.width} by ${grp.height}${grp.hasPreferred ? ', native' : ''}`}
-																			tooltip={`${grp.width}×${grp.height}${grp.hasPreferred ? ' · Native' : ''} (${grp.rates.length} refresh rate${grp.rates.length === 1 ? '' : 's'})`}
-																			onclick={() => selectResolutionGroup(out, grp)}
-																		>
-																			{grp.width}×{grp.height}
-																		</button>
-																	{/each}
-																</grid>
+																{@render resolutionGrid(resPartition.extra, out, activeResGroup.key)}
 															</box>
 														</revealer>
 													{/if}
@@ -1496,28 +1434,6 @@
 						{/if}
 					</box>
 				{/if}
-			</box>
-		{/snippet}
-
-		{#if presentation === 'settings'}
-			{@render panelBody()}
-		{:else}
-			<scrolledwindow
-				vexpand={presentation !== 'popover'}
-				min-content-height={presentation === 'subpage' ? 280 : undefined}
-				max-content-height={presentation === 'subpage'
-					? popoverMaxBodyHeight(monitorHeight, 460)
-					: presentation === 'popover'
-						? popoverMaxBodyHeight(monitorHeight, 460)
-						: undefined}
-				propagate-natural-height={presentation === 'popover' || presentation === 'subpage'}
-				vscrollbar-policy="automatic"
-				hscrollbar-policy="never"
-			>
-				<box orientation="vertical" margin-end={8} margin-bottom={4}>
-					{@render panelBody()}
-				</box>
-			</scrolledwindow>
-		{/if}
+		</box>
 	{/if}
-</box>
+</PanelShell>

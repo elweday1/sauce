@@ -6,7 +6,15 @@
 	import { scaleDuration } from '#ui/motion';
 	import { setup, type UiElementLike } from '#ui/surface';
 	import type { ModuleContext, PresentationMode } from '#host';
-	import { ActionRow, MatIcon, PanelScroll, PopoverHeader, type ContextMenuItem } from '#ui';
+	import {
+		ActionRow,
+		EmptyState,
+		MatIcon,
+		PanelShell,
+		StatusBanner,
+		useDeferredReady,
+		type ContextMenuItem
+	} from '#ui';
 	import {
 		formatBytes,
 		getDiskContext,
@@ -20,6 +28,8 @@
 		active = true,
 		onBack,
 		onback,
+		onClose,
+		onclose,
 		ctx,
 		storage: storageProp
 	}: {
@@ -27,25 +37,16 @@
 		active?: boolean;
 		onBack?: () => void;
 		onback?: () => void;
+		onClose?: () => void;
+		onclose?: () => void;
 		ctx?: ModuleContext<DiskModuleConfig>;
 		storage?: StorageContract | null;
 	} = $props();
 
-	let listReady = $state(false);
+	const list = useDeferredReady(() => active);
+	const listReady = $derived(presentation === 'settings' ? active : list.ready);
 	$effect(() => {
-		if (!active) {
-			listReady = false;
-			unlockDriveId = null;
-			return;
-		}
-		if (presentation === 'settings') {
-			listReady = true;
-			return;
-		}
-		const tid = setTimeout(() => {
-			listReady = true;
-		}, 16);
-		return () => clearTimeout(tid);
+		if (!active) unlockDriveId = null;
 	});
 
 	const resolvedCtx = $derived(ctx ?? getDiskContext());
@@ -55,8 +56,7 @@
 	const inputMode = $derived<InputModeContract | undefined>(
 		resolvedCtx?.useOptional<InputModeContract>('input-mode')
 	);
-	const handleBack = $derived(onBack ?? onback);
-	const showBack = $derived(Boolean(handleBack && presentation === 'subpage'));
+	const handleClose = $derived(onClose ?? onclose);
 
 	const drives = $derived<StorageDrive[]>(storage?.drives ?? []);
 	const mounts = $derived<StorageMount[]>(storage?.mounts ?? []);
@@ -317,73 +317,50 @@
 		return items;
 	}
 
-	const attachPanel = setup((w: UiElementLike) => {
-		panelWidget = w;
-		return () => {
-			clearPassphraseField();
-			if (panelWidget === w) panelWidget = null;
-		};
-	});
 </script>
 
-<box
-	{@attach attachPanel}
-	{@attach shortcut('Escape', handlePanelEscape)}
+<PanelShell
+	title="Storage & Drives"
+	subtitle={rootMount
+		? `${rootMount.mountPoint === '/' ? 'Root' : rootMount.mountPoint}: ${formatBytes(rootMount.usedBytes)} / ${formatBytes(rootMount.sizeBytes)} (${Math.round(rootMount.percentUsed)}%)`
+		: storage
+			? `${mounts.length} mounted filesystem${mounts.length === 1 ? '' : 's'}`
+			: 'Storage backend unavailable'}
+	icon="hard_drive"
+	{presentation}
+	{onBack}
+	{onback}
+	onClose={handleClose ? () => { if (!handlePanelEscape()) handleClose(); } : undefined}
+	width={356}
+	scrollVexpand={presentation === 'tab' || presentation === 'subpage'}
+	minBodyHeight={presentation === 'subpage' ? 260 : undefined}
+	maxBodyHeight={presentation === 'subpage' ? 400 : presentation === 'popover' ? 320 : undefined}
 	class="disk-panel"
-	orientation="vertical"
-	spacing={10}
-	hexpand={presentation !== 'popover'}
-	vexpand={presentation === 'tab' || presentation === 'subpage'}
-	width-request={presentation === 'popover' ? 356 : undefined}
-	accessible-role="region"
-	aria-label="Storage, removable drives, and LUKS volumes"
+	ariaLabel="Storage, removable drives, and LUKS volumes"
+	onbind={(w) => {
+		panelWidget = w;
+		if (!w) clearPassphraseField();
+	}}
 >
-	<PopoverHeader
-		title="Storage & Drives"
-		subtitle={rootMount
-			? `${rootMount.mountPoint === '/' ? 'Root' : rootMount.mountPoint}: ${formatBytes(rootMount.usedBytes)} / ${formatBytes(rootMount.sizeBytes)} (${Math.round(rootMount.percentUsed)}%)`
-			: storage
-				? `${mounts.length} mounted filesystem${mounts.length === 1 ? '' : 's'}`
-				: 'Storage backend unavailable'}
-		icon="hard_drive"
-		{showBack}
-		onback={handleBack}
-	/>
+	{#snippet top()}
+		{#if driveError}
+			<StatusBanner
+				class="disk-error-banner"
+				tone="error"
+				icon="error"
+				message={driveError}
+				dismissLabel="Dismiss storage error"
+				ondismiss={() => (driveError = '')}
+			/>
+		{/if}
+	{/snippet}
 
-	{#if driveError}
-		<box
-			class="shell-card compact disk-error-banner"
-			spacing={8}
-			valign="center"
-			accessible-role="alert"
-		>
-			<MatIcon name="error" size={16} class="shell-danger-icon" />
-			<label xalign={0} hexpand wrap class="shell-pop-sub disk-error-lbl">{driveError}</label>
-			<button
-				class="shell-icon-btn sm"
-				focusable
-				aria-label="Dismiss storage error"
-				onclick={() => (driveError = '')}
-			>
-				<MatIcon name="close" size={14} />
-			</button>
-		</box>
-	{/if}
-
-	<PanelScroll
-		{presentation}
-		vexpand={presentation === 'tab' || presentation === 'subpage'}
-		minContentHeight={presentation === 'subpage' ? 260 : undefined}
-		maxContentHeight={presentation === 'subpage' ? 400 : presentation === 'popover' ? 320 : undefined}
-		propagateNaturalHeight={presentation === 'popover' || presentation === 'subpage'}
-	>
-		<box orientation="vertical" spacing={10} valign="start">
-			{#if !listReady}
-				<box class="shell-card" orientation="vertical" spacing={6} halign="center" margin={18}>
-					<MatIcon name="hard_drive" size={24} class="shell-muted" />
-					<label class="shell-muted">Loading storage…</label>
-				</box>
-			{:else}
+	<box {@attach shortcut('Escape', handlePanelEscape)} orientation="vertical" spacing={10} valign="start">
+		{#if !listReady}
+			<box class="shell-card" halign="fill">
+				<EmptyState icon="hard_drive" title="Loading storage…" margin={18} />
+			</box>
+		{:else}
 			{#if removableOrEncrypted.length > 0}
 				<label xalign={0} class="shell-section-label">
 					REMOVABLE &amp; ENCRYPTED DRIVES ({removableOrEncrypted.length})
@@ -541,15 +518,9 @@
 			<label xalign={0} class="shell-section-label">FILESYSTEM MOUNTS ({mounts.length})</label>
 			<box class="shell-card" orientation="vertical" spacing={6}>
 				{#if !storage}
-					<box orientation="vertical" spacing={6} halign="center" margin={18}>
-						<MatIcon name="hard_drive" size={24} class="shell-muted" />
-						<label class="shell-muted">Storage backend unavailable</label>
-					</box>
+					<EmptyState icon="hard_drive" title="Storage backend unavailable" margin={18} />
 				{:else if mounts.length === 0}
-					<box orientation="vertical" spacing={6} halign="center" margin={18}>
-						<MatIcon name="hard_drive" size={24} class="shell-muted" />
-						<label class="shell-muted">No mounted filesystems reported</label>
-					</box>
+					<EmptyState icon="hard_drive" title="No mounted filesystems reported" margin={18} />
 				{:else}
 					{#each mounts as m (m.mountPoint)}
 						{@const hasCapacity = m.sizeBytes > 0}
@@ -686,7 +657,6 @@
 					{/each}
 				</box>
 			{/if}
-			{/if}
-		</box>
-	</PanelScroll>
-</box>
+		{/if}
+	</box>
+</PanelShell>

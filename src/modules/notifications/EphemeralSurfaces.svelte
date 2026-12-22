@@ -10,19 +10,21 @@
 	 * 4. `prompt` — persistent exclusive-keyboard modal (Polkit auth, Bluetooth PIN).
 	 */
 	import { untrack } from 'svelte';
-	import { announce, focusTrap, shortcut } from '#ui/a11y';
+	import { announce } from '#ui/a11y';
 	import { nativeDragSource } from '#ui/gestures';
 	import { getImageSize, loadImage, releaseImage, type ImageHandle } from '#ui/image';
 	import { onFrame } from '#ui/motion';
-	import { setWidgetCursor, setup } from '#ui/surface';
+	import { ref, setWidgetCursor, setup, SignalScope } from '#ui/surface';
 	import { blurTarget, liquidMeterBar } from '#ui/theme';
 	import {
 		AudioVisualizer,
 		CoverImage,
 		createModalTransition,
 		MatIcon,
+		OverlayShell,
 		passthroughInputRegion,
-		probeImageFileSize
+		probeImageFileSize,
+		useMonitorMetrics
 	} from '#ui';
 	import { ephemeralStore, type PreviewPayload, type PromptPayload } from './ephemeral-store.svelte.ts';
 
@@ -34,25 +36,8 @@
 		isTablet?: boolean;
 	} = $props();
 
-	const monitorWidth = $derived.by(() => {
-		try {
-			const g = monitor?.get_geometry?.();
-			if (g && g.width > 0) return g.width;
-		} catch {
-			// fallback
-		}
-		return 1280;
-	});
-	const promptWidth = $derived(Math.min(410, monitorWidth - 24));
-	const attachPromptFocusTrap = focusTrap({
-		autoFocus: true,
-		restoreFocus: false,
-		active: () => Boolean(ephemeralStore.prompt && !promptExiting),
-		onEscape: () => {
-			if (ephemeralStore.prompt?.busy) return;
-			ephemeralStore.dismissPrompt('dismissed');
-		}
-	});
+	const monMetrics = useMonitorMetrics({ getMonitor: () => monitor, fallbackWidth: 1280 });
+	const promptWidth = $derived(monMetrics.dialogWidth(410, 260, 24));
 
 	/* === 1. Unified Toast / OSD Capsule Lifecycle === */
 	let meterMounted = $state(false);
@@ -210,11 +195,8 @@
 		}
 	});
 
-	const attachMeterWinRef = setup((win: any) => {
+	const attachMeterWinRef = ref((win: any) => {
 		meterWin = win;
-		return () => {
-			if (meterWin === win) meterWin = null;
-		};
 	});
 
 	/* === 2. Draggable Preview Card Lifecycle === */
@@ -319,46 +301,11 @@
 	});
 
 	let renderedPrompt = $state<PromptPayload | null>(null);
-	let promptMounted = $state(false);
-	let promptEntered = $state(false);
-	let promptExiting = $state(false);
-
-	const promptTransition = createModalTransition(
-		{
-			getOpen: () => Boolean(ephemeralStore.prompt),
-			setWindowVisible: (v) => {
-				promptMounted = v;
-			},
-			getWindowVisible: () => promptMounted,
-			setEntered: (v) => {
-				promptEntered = v;
-			},
-			setClosing: (v) => {
-				promptExiting = v;
-			},
-			getClosing: () => promptExiting
-		},
-		{
-			enterDurationMs: 190,
-			exitDurationMs: 170,
-			spring: {
-				fromX: 24,
-				exitX: 16,
-				enterDurationSec: 0.32,
-				enterBounce: 0.20,
-				exitDurationSec: 0.17
-			},
-			onHidden: () => {
-				if (!ephemeralStore.prompt) renderedPrompt = null;
-			}
-		}
-	);
 
 	$effect(() => {
 		const next = ephemeralStore.prompt;
 		untrack(() => {
 			if (next) renderedPrompt = next;
-			promptTransition.syncOpen(Boolean(next));
 		});
 	});
 
@@ -366,7 +313,6 @@
 		return () => {
 			osdTransition.dispose();
 			cardTransition.dispose();
-			promptTransition.dispose();
 		};
 	});
 
@@ -490,11 +436,8 @@
 	);
 	const cardInnerW = $derived(Math.min(showVisualThumb ? cardMetrics.boxW : 244, cardW - 28));
 
-	const attachCardWinRef = setup((win: any) => {
+	const attachCardWinRef = ref((win: any) => {
 		cardWin = win;
-		return () => {
-			if (cardWin === win) cardWin = null;
-		};
 	});
 
 	$effect(() => {
@@ -1180,51 +1123,46 @@
 {/if}
 
 <!-- 4. Persistent Notification-Style Prompt (`prompt` — Polkit auth, Bluetooth PIN) -->
-{#if promptMounted && renderedPrompt}
-	{@const p = renderedPrompt}
-	<window
-		class={['shell-notif-popups-window', { 'tablet-mode': isTablet }]}
-		namespace="shell-notifications"
-		layer="overlay"
-		anchor="top right"
-		layer-margin-top={20}
-		layer-margin-right={0}
-		exclusivity="ignore"
-		keymode={ephemeralStore.prompt && !promptExiting ? 'exclusive' : 'none'}
-		{monitor}
-		decorated={false}
-		{@attach promptTransition.attachWindow}
-		{@attach attachPromptFocusTrap}
-		{@attach setup((w: any) => {
-			announce(w, `${p.title}${p.message ? `. ${p.message}` : ''}`, 'high');
-		})}
-		{@attach shortcut('Escape', () => {
-			if (ephemeralStore.prompt?.busy) return true;
-			ephemeralStore.dismissPrompt('dismissed');
-		})}
-	>
-		<overlay class="osd-root">
-			<fixed
-				type="child"
-				class="osd-fixed-stage"
-				overflow="visible"
-				valign="start"
-				halign="end"
-				{@attach promptTransition.attachStage}
-			>
-				<box
-					class={['np-window-pad', 'np-stack-unfurled', 'np-prompt-pad', { entered: promptEntered, exiting: promptExiting }]}
-					orientation="vertical"
-					width-request={promptWidth}
-					{@attach promptTransition.attachDialog}
-				>
-					<box
-						class={['shell-surface-popover', 'np-card', 'solo', { entered: promptEntered, exiting: promptExiting }]}
-						orientation="vertical"
-						{@attach blurTarget('popover')}
-						accessible-role="alert-dialog"
-						aria-label={p.title}
-					>
+<OverlayShell
+	open={Boolean(ephemeralStore.prompt)}
+	onClose={() => {
+		if (!ephemeralStore.prompt?.busy) ephemeralStore.dismissPrompt('dismissed');
+	}}
+	namespace="shell-notifications"
+	ariaLabel={renderedPrompt?.title || 'Authentication required'}
+	{monitor}
+	windowClass="shell-notif-popups-window np-prompt-pad"
+	dismissOnBackdrop={false}
+	dialogClass="np-card solo"
+	dialogWidth={Math.max(260, promptWidth - 54)}
+	halign="end"
+	valign="start"
+	stageMarginTop={40}
+	spacing={0}
+	autoFocus={true}
+	restoreFocus={false}
+	enterDurationMs={190}
+	exitDurationMs={170}
+	spring={{
+		fromX: 24,
+		exitX: 16,
+		enterDurationSec: 0.32,
+		enterBounce: 0.2,
+		exitDurationSec: 0.17
+	}}
+	onHidden={() => {
+		if (!ephemeralStore.prompt) renderedPrompt = null;
+	}}
+	onWindowBind={(w) => {
+		if (w && renderedPrompt) {
+			announce(w, `${renderedPrompt.title}${renderedPrompt.message ? `. ${renderedPrompt.message}` : ''}`, 'high');
+		}
+	}}
+	onDialogBind={(w) => w?.set_margin_end?.(26)}
+>
+	{#snippet children()}
+		{#if renderedPrompt}
+			{@const p = renderedPrompt}
 			<box class="np-body-pad" orientation="vertical" spacing={9}>
 				<box spacing={10} valign="start">
 					<box spacing={11} valign="start" hexpand>
@@ -1371,10 +1309,7 @@
 						{/each}
 					</box>
 				{/if}
-						</box>
-					</box>
-				</box>
-			</fixed>
-		</overlay>
-	</window>
-{/if}
+			</box>
+		{/if}
+	{/snippet}
+</OverlayShell>

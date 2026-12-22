@@ -10,12 +10,12 @@
 		LocationContract,
 		WindowInfo
 	} from './deps.types.ts';
+	import type { Snippet } from 'svelte';
 	import { SvelteMap } from 'svelte/reactivity';
 	import { icons } from '#sys/desktop';
 	import { exists } from '#sys/fs';
 	import { announce } from '#ui/a11y';
 	import { scaleDuration } from '#ui/motion';
-	import { setup } from '#ui/surface';
 	import type { ModuleContext, PresentationMode } from '#host';
 	import {
 		CoverImage,
@@ -23,7 +23,7 @@
 		getSharedWmBusClient,
 		MatIcon,
 		PanelScroll,
-		PopoverHeader,
+		PanelShell,
 		type WmBusClient
 	} from '#ui';
 	import { getPrivacyContext, type PrivacyModuleConfig } from './index.ts';
@@ -33,6 +33,8 @@
 		active = true,
 		onBack,
 		onback,
+		onClose,
+		onclose,
 		ctx,
 		audio: audioProp,
 		compositor: compositorProp,
@@ -43,6 +45,8 @@
 		active?: boolean;
 		onBack?: () => void;
 		onback?: () => void;
+		onClose?: () => void;
+		onclose?: () => void;
 		ctx?: ModuleContext<PrivacyModuleConfig>;
 		audio?: AudioContract | null;
 		compositor?: CompositorContract | null;
@@ -104,8 +108,6 @@
 	const location = $derived(
 		locationProp ?? resolvedCtx?.useOptional<LocationContract>('location') ?? null
 	);
-	const handleBack = $derived(onBack ?? onback);
-	const showBack = $derived(Boolean(handleBack && presentation === 'subpage'));
 	const isPopover = $derived(presentation === 'popover');
 
 	const privacy = $derived(
@@ -233,11 +235,7 @@
 
 	let micExpanded = $state(false);
 	let castExpanded = $state(false);
-	let busyMic = $state(false);
-	let busyCamera = $state(false);
-	let busyScreen = $state(false);
-	let busyCast = $state(false);
-	let busyLocation = $state(false);
+	let busy = $state({ mic: false, camera: false, screen: false, cast: false, location: false });
 	let panelWidget: any = null;
 
 	const iconNameCache = new Map<string, string | null>();
@@ -365,164 +363,104 @@
 		}
 	}
 
-	async function toggleMicMute() {
-		if (!audio || busyMic) return;
-		busyMic = true;
+	async function runSensorAction(
+		key: keyof typeof busy,
+		fn: () => Promise<void>,
+		getMessage: () => string
+	) {
+		if (busy[key]) return;
+		busy[key] = true;
 		try {
-			const nextMuted = !audio.micMuted;
-			await audio.toggleMicMute();
-			announce(
-				panelWidget,
-				(audio.micMuted ?? nextMuted) ? 'Microphone muted' : 'Microphone unmuted',
-				'medium'
-			);
+			await fn();
+			announce(panelWidget, getMessage(), 'medium');
 		} catch {
-			// ignore transient audio backend failure
+			// ignore transient backend failure
 		} finally {
-			busyMic = false;
+			busy[key] = false;
 		}
 	}
 
-	async function toggleRecorderMute(rec: AudioStreamInfo) {
-		if (!audio || busyMic) return;
-		busyMic = true;
-		try {
-			const nextMuted = !rec.muted;
-			await audio.toggleRecorderMute(rec.id);
-			announce(panelWidget, `${rec.name} microphone ${nextMuted ? 'muted' : 'unmuted'}`, 'medium');
-		} catch {
-			// ignore transient audio backend failure
-		} finally {
-			busyMic = false;
-		}
+	function toggleMicMute() {
+		if (!audio) return;
+		const nextMuted = !audio.micMuted;
+		void runSensorAction(
+			'mic',
+			() => audio.toggleMicMute(),
+			() => ((audio.micMuted ?? nextMuted) ? 'Microphone muted' : 'Microphone unmuted')
+		);
 	}
 
-	async function toggleCameraPause() {
-		if (!audio?.toggleCameraBlock || busyCamera) return;
-		busyCamera = true;
-		try {
-			const nextBlocked = !cameraBlocked;
-			await audio.toggleCameraBlock();
-			announce(panelWidget, nextBlocked ? 'Camera paused' : 'Camera resumed', 'medium');
-		} catch {
-			// ignore transient camera backend failure
-		} finally {
-			busyCamera = false;
-		}
+	function toggleRecorderMute(rec: AudioStreamInfo) {
+		if (!audio) return;
+		const nextMuted = !rec.muted;
+		void runSensorAction(
+			'mic',
+			() => audio.toggleRecorderMute(rec.id),
+			() => `${rec.name} microphone ${nextMuted ? 'muted' : 'unmuted'}`
+		);
 	}
 
-	async function stopCameraShare() {
-		if (!audio?.killCameraShare || busyCamera) return;
-		busyCamera = true;
-		try {
-			await audio.killCameraShare();
-			announce(panelWidget, 'Camera stopped', 'medium');
-		} catch {
-			// ignore transient camera backend failure
-		} finally {
-			busyCamera = false;
-		}
+	function toggleCameraPause() {
+		if (!audio?.toggleCameraBlock) return;
+		const nextBlocked = !cameraBlocked;
+		void runSensorAction(
+			'camera',
+			() => audio.toggleCameraBlock!(),
+			() => (nextBlocked ? 'Camera paused' : 'Camera resumed')
+		);
 	}
 
-	async function toggleScreenPause() {
-		if (!audio?.toggleScreenBlock || busyScreen) return;
-		busyScreen = true;
-		try {
-			const nextBlocked = !screenBlocked;
-			await audio.toggleScreenBlock();
-			announce(panelWidget, nextBlocked ? 'Screen share paused' : 'Screen share resumed', 'medium');
-		} catch {
-			// ignore transient screen-share backend failure
-		} finally {
-			busyScreen = false;
-		}
+	function stopCameraShare() {
+		if (!audio?.killCameraShare) return;
+		void runSensorAction('camera', () => audio.killCameraShare!(), () => 'Camera stopped');
 	}
 
-	async function stopCastSession(sessionId: number) {
-		if (!screencast?.stopCast || busyCast) return;
-		busyCast = true;
-		try {
-			await screencast.stopCast(sessionId);
-			castExpanded = false;
-			announce(panelWidget, 'Screen share stopped', 'medium');
-		} catch {
-			// ignore transient screencast IPC failure
-		} finally {
-			busyCast = false;
-		}
+	function toggleScreenPause() {
+		if (!audio?.toggleScreenBlock) return;
+		const nextBlocked = !screenBlocked;
+		void runSensorAction(
+			'screen',
+			() => audio.toggleScreenBlock!(),
+			() => (nextBlocked ? 'Screen share paused' : 'Screen share resumed')
+		);
 	}
 
-	async function bindCastWindow(winId: number | string, label: string) {
-		if (!screencast?.setDynamicCastWindow || busyCast) return;
-		busyCast = true;
-		try {
-			await screencast.setDynamicCastWindow(winId);
-			announce(panelWidget, `Casting ${label}`, 'medium');
-		} catch {
-			// ignore transient screencast IPC failure
-		} finally {
-			busyCast = false;
-		}
+	function stopCastSession(sessionId: number) {
+		if (!screencast?.stopCast) return;
+		void runSensorAction(
+			'cast',
+			async () => {
+				await screencast.stopCast!(sessionId);
+				castExpanded = false;
+			},
+			() => 'Screen share stopped'
+		);
 	}
 
-	async function bindCastOutput() {
-		if (!screencast?.setDynamicCastOutput || busyCast) return;
-		busyCast = true;
-		try {
-			await screencast.setDynamicCastOutput();
-			announce(panelWidget, 'Casting display', 'medium');
-		} catch {
-			// ignore transient screencast IPC failure
-		} finally {
-			busyCast = false;
-		}
+	function bindCastWindow(winId: number | string, label: string) {
+		if (!screencast?.setDynamicCastWindow) return;
+		void runSensorAction('cast', () => screencast.setDynamicCastWindow!(winId), () => `Casting ${label}`);
 	}
 
-	async function pauseDynamicCast() {
-		if (!screencast?.clearDynamicCast || busyCast) return;
-		busyCast = true;
-		try {
-			await screencast.clearDynamicCast();
-			announce(panelWidget, 'Screen share paused', 'medium');
-		} catch {
-			// ignore transient screencast IPC failure
-		} finally {
-			busyCast = false;
-		}
+	function bindCastOutput() {
+		if (!screencast?.setDynamicCastOutput) return;
+		void runSensorAction('cast', () => screencast.setDynamicCastOutput!(), () => 'Casting display');
 	}
 
-	async function stopLocationShare() {
-		if (!location?.killShare || busyLocation) return;
-		busyLocation = true;
-		try {
-			await location.killShare();
-			announce(panelWidget, 'Location stopped', 'medium');
-		} catch {
-			// ignore transient location backend failure
-		} finally {
-			busyLocation = false;
-		}
+	function pauseDynamicCast() {
+		if (!screencast?.clearDynamicCast) return;
+		void runSensorAction('cast', () => screencast.clearDynamicCast!(), () => 'Screen share paused');
 	}
 
-	async function resumeLocationShare() {
-		if (!location?.resumeShare || busyLocation) return;
-		busyLocation = true;
-		try {
-			await location.resumeShare();
-			announce(panelWidget, 'Location resumed', 'medium');
-		} catch {
-			// ignore transient location backend failure
-		} finally {
-			busyLocation = false;
-		}
+	function stopLocationShare() {
+		if (!location?.killShare) return;
+		void runSensorAction('location', () => location.killShare!(), () => 'Location stopped');
 	}
 
-	const attachPanel = setup((w: any) => {
-		panelWidget = w;
-		return () => {
-			if (panelWidget === w) panelWidget = null;
-		};
-	});
+	function resumeLocationShare() {
+		if (!location?.resumeShare) return;
+		void runSensorAction('location', () => location.resumeShare!(), () => 'Location resumed');
+	}
 </script>
 
 {#snippet browserSiteRows(entries: readonly BrowserPrivacyEntry[], kind: 'mic' | 'camera' | 'screen')}
@@ -602,13 +540,13 @@
 	<button
 		class="shell-list-btn priv-target-btn"
 		class:selected={isTarget}
-		disabled={busyCast}
+		disabled={busy.cast}
 		focusable
 		role="option"
 		aria-selected={isTarget}
 		aria-label={`Cast window ${winLabel}`}
 		tooltip={winLabel}
-		onclick={() => void bindCastWindow(win.id, winLabel)}
+		onclick={() => bindCastWindow(win.id, winLabel)}
 	>
 		<box spacing={8} valign="center" hexpand>
 			<box
@@ -654,109 +592,175 @@
 	</button>
 {/snippet}
 
-<box
-	{@attach attachPanel}
-	class="priv-panel"
-	class:standalone={presentation === 'standalone'}
-	orientation="vertical"
-	spacing={8}
-	width-request={isPopover ? 296 : undefined}
-	hexpand={!isPopover}
-	vexpand={presentation === 'tab' ||
-		presentation === 'subpage' ||
-		presentation === 'standalone'}
-	accessible-role="region"
-	aria-label="Privacy sensors and share controls"
->
-	<PopoverHeader title="Privacy" icon="shield" {showBack} onback={handleBack}>
-		{#snippet actions()}
+{#snippet sensorRow(
+	opts: {
+		icon: string;
+		iconBgClass: string;
+		iconActive: boolean;
+		iconClass: string;
+		filled: boolean;
+		title: string;
+		subtitle: string;
+		maxChars: number;
+		expandable?: boolean;
+		expanded?: boolean;
+		overlayMarginEnd?: number;
+		triggerLabel?: string;
+		triggerTooltip?: string;
+		onToggleExpand?: () => void;
+	},
+	actions?: Snippet
+)}
+	{#snippet identity()}
+		<box
+			class={['priv-badge-icon', opts.iconActive ? opts.iconBgClass : '']}
+			width-request={30}
+			height-request={30}
+			hexpand={false}
+			vexpand={false}
+			halign="center"
+			valign="center"
+		>
+			<MatIcon
+				name={opts.icon}
+				size={15}
+				filled={opts.filled}
+				center
+				class={opts.iconActive ? opts.iconClass : 'shell-muted'}
+			/>
+		</box>
+		<box orientation="vertical" spacing={0} hexpand valign="center">
+			{#if opts.expandable}
+				<box spacing={2} valign="center">
+					<label xalign={0} class="priv-row-title">{opts.title}</label>
+					<MatIcon
+						name={opts.expanded ? 'expand_less' : 'expand_more'}
+						size={14}
+						class="priv-inline-caret"
+					/>
+				</box>
+			{:else}
+				<label xalign={0} class="priv-row-title">{opts.title}</label>
+			{/if}
 			<label
-				class="shell-badge"
-				class:accent={anySensor}
-				class:success={!anySensor}
-				accessible-role="status"
-				aria-label={anySensor ? 'Privacy status: active sensors' : 'Privacy status: clear'}
+				xalign={0}
+				class="shell-pop-sub"
+				ellipsize="end"
+				width-chars={1}
+				max-width-chars={opts.maxChars}
 			>
-				{anySensor ? 'Active' : 'Clear'}
+				{opts.subtitle}
 			</label>
-		{/snippet}
-	</PopoverHeader>
+		</box>
+	{/snippet}
 
-	<box class="shell-card priv-card" orientation="vertical" spacing={4}>
+	{#if opts.expandable}
+		<overlay hexpand>
+			<button
+				class="priv-row-trigger"
+				hexpand
+				focusable
+				aria-expanded={opts.expanded}
+				aria-label={opts.triggerLabel}
+				tooltip={opts.triggerTooltip}
+				onclick={opts.onToggleExpand}
+			>
+				<box spacing={9} valign="center" hexpand margin-end={opts.overlayMarginEnd ?? 6}>
+					{@render identity()}
+				</box>
+			</button>
+			{#if actions}
+				<box type="overlay" halign="end" valign="center" margin-end={6} spacing={4}>
+					{@render actions()}
+				</box>
+			{/if}
+		</overlay>
+	{:else}
+		<box class="priv-row-static" spacing={8} valign="center" hexpand>
+			<box spacing={9} valign="center" hexpand>
+				{@render identity()}
+			</box>
+			{#if actions}
+				<box spacing={4} valign="center" hexpand={false}>
+					{@render actions()}
+				</box>
+			{/if}
+		</box>
+	{/if}
+{/snippet}
+
+<PanelShell
+	title="Privacy"
+	icon="shield"
+	{presentation}
+	{onBack}
+	{onback}
+	{onClose}
+	{onclose}
+	width={296}
+	spacing={8}
+	scrollable={false}
+	class="priv-panel"
+	ariaLabel="Privacy sensors and share controls"
+	onbind={(w) => (panelWidget = w)}
+>
+	{#snippet headerActions()}
+		<label
+			class="shell-badge"
+			class:accent={anySensor}
+			class:success={!anySensor}
+			accessible-role="status"
+			aria-label={anySensor ? 'Privacy status: active sensors' : 'Privacy status: clear'}
+		>
+			{anySensor ? 'Active' : 'Clear'}
+		</label>
+	{/snippet}
+
+	<box class="shell-card priv-card" orientation="vertical" spacing={4} hexpand={!isPopover}>
 		<!-- Microphone (full-row expand target + overlaid Mute pill + clean per-app list) -->
 		{#if micVisible}
 			<box orientation="vertical" spacing={4}>
-				{#if audio && activeRecorders.length > 0}
-					<overlay hexpand>
+				{#snippet micActions()}
+					{#if audio}
 						<button
-							class="priv-row-trigger"
-							hexpand
+							class="priv-action-chip"
+							class:on={audio.micMuted}
+							disabled={busy.mic}
+							valign="center"
+							hexpand={false}
 							focusable
-							aria-expanded={micExpanded}
-							aria-label={`Microphone: ${micSubtitle}. Toggle per-app microphone mute`}
-							tooltip={micExpanded
-								? 'Hide per-app microphone controls'
-								: 'Show per-app microphone controls'}
-							onclick={() => (micExpanded = !micExpanded)}
+							aria-pressed={audio.micMuted}
+							aria-label={audio.micMuted ? 'Unmute microphone' : 'Mute microphone'}
+							tooltip={audio.micMuted ? 'Unmute microphone' : 'Mute microphone'}
+							onclick={toggleMicMute}
 						>
-							<box spacing={9} valign="center" hexpand margin-end={micOverlayMarginEnd}>
-								<box
-									class="priv-badge-icon"
-									class:priv-mic-bg={privacy.micActive && !audio.micMuted}
-									width-request={30}
-									height-request={30}
-									hexpand={false}
-									vexpand={false}
-									halign="center"
-									valign="center"
-								>
-									<MatIcon
-										name={audio.micMuted ? 'mic_off' : 'mic'}
-										size={15}
-										filled={privacy.micActive}
-										center
-										class={privacy.micActive && !audio.micMuted ? 'priv-mic-icon' : 'shell-muted'}
-									/>
-								</box>
-								<box orientation="vertical" spacing={0} hexpand valign="center">
-									<box spacing={2} valign="center">
-										<label xalign={0} class="priv-row-title">Microphone</label>
-										<MatIcon
-											name={micExpanded ? 'expand_less' : 'expand_more'}
-											size={14}
-											class="priv-inline-caret"
-										/>
-									</box>
-									<label
-										xalign={0}
-										class="shell-pop-sub"
-										ellipsize="end"
-										width-chars={1}
-										max-width-chars={isPopover ? 18 : 42}
-									>
-										{micSubtitle}
-									</label>
-								</box>
-							</box>
+							{audio.micMuted ? 'Unmute' : 'Mute'}
 						</button>
+					{/if}
+				{/snippet}
+				{@render sensorRow(
+					{
+						icon: audio?.micMuted ? 'mic_off' : 'mic',
+						iconBgClass: 'priv-mic-bg',
+						iconActive: privacy.micActive && !audio?.micMuted,
+						iconClass: 'priv-mic-icon',
+						filled: privacy.micActive,
+						title: 'Microphone',
+						subtitle: micSubtitle,
+						maxChars: isPopover ? 18 : 42,
+						expandable: Boolean(audio && activeRecorders.length > 0),
+						expanded: micExpanded,
+						overlayMarginEnd: micOverlayMarginEnd,
+						triggerLabel: `Microphone: ${micSubtitle}. Toggle per-app microphone mute`,
+						triggerTooltip: micExpanded
+							? 'Hide per-app microphone controls'
+							: 'Show per-app microphone controls',
+						onToggleExpand: () => (micExpanded = !micExpanded)
+					},
+					audio ? micActions : undefined
+				)}
 
-						<box type="overlay" halign="end" valign="center" margin-end={6} spacing={4}>
-							<button
-								class="priv-action-chip"
-								class:on={audio.micMuted}
-								disabled={busyMic}
-								valign="center"
-								focusable
-								aria-pressed={audio.micMuted}
-								aria-label={audio.micMuted ? 'Unmute microphone' : 'Mute microphone'}
-								tooltip={audio.micMuted ? 'Unmute microphone' : 'Mute microphone'}
-								onclick={() => void toggleMicMute()}
-							>
-								{audio.micMuted ? 'Unmute' : 'Mute'}
-							</button>
-						</box>
-					</overlay>
-
+				{#if audio && activeRecorders.length > 0}
 					<revealer
 						reveal-child={micExpanded}
 						transition-type="slide-down"
@@ -806,13 +810,13 @@
 										<button
 											class="priv-action-chip compact"
 											class:on={rec.muted}
-											disabled={busyMic}
+											disabled={busy.mic}
 											hexpand={false}
 											focusable
 											aria-pressed={rec.muted}
 											aria-label={rec.muted ? `Unmute ${rec.name}` : `Mute ${rec.name}`}
 											tooltip={rec.muted ? `Unmute ${rec.name}` : `Mute ${rec.name}`}
-											onclick={() => void toggleRecorderMute(rec)}
+											onclick={() => toggleRecorderMute(rec)}
 										>
 											{rec.muted ? 'Unmute' : 'Mute'}
 										</button>
@@ -821,57 +825,6 @@
 							</box>
 						{/if}
 					</revealer>
-				{:else}
-					<box class="priv-row-static" spacing={8} valign="center" hexpand>
-						<box spacing={9} valign="center" hexpand>
-							<box
-								class="priv-badge-icon"
-								class:priv-mic-bg={privacy.micActive && !audio?.micMuted}
-								width-request={30}
-								height-request={30}
-								hexpand={false}
-								vexpand={false}
-								halign="center"
-								valign="center"
-							>
-								<MatIcon
-									name={audio?.micMuted ? 'mic_off' : 'mic'}
-									size={15}
-									filled={privacy.micActive}
-									center
-									class={privacy.micActive && !audio?.micMuted ? 'priv-mic-icon' : 'shell-muted'}
-								/>
-							</box>
-							<box orientation="vertical" spacing={0} hexpand valign="center">
-								<label xalign={0} class="priv-row-title">Microphone</label>
-								<label
-									xalign={0}
-									class="shell-pop-sub"
-									ellipsize="end"
-									width-chars={1}
-									max-width-chars={isPopover ? 18 : 42}
-								>
-									{micSubtitle}
-								</label>
-							</box>
-						</box>
-						{#if audio}
-							<button
-								class="priv-action-chip"
-								class:on={audio.micMuted}
-								disabled={busyMic}
-								valign="center"
-								hexpand={false}
-								focusable
-								aria-pressed={audio.micMuted}
-								aria-label={audio.micMuted ? 'Unmute microphone' : 'Mute microphone'}
-								tooltip={audio.micMuted ? 'Unmute microphone' : 'Mute microphone'}
-								onclick={() => void toggleMicMute()}
-							>
-								{audio.micMuted ? 'Unmute' : 'Mute'}
-							</button>
-						{/if}
-					</box>
 				{/if}
 				{#if browserMicEntries.length > 0}
 					{@render browserSiteRows(browserMicEntries, 'mic')}
@@ -885,85 +838,63 @@
 				<box class="priv-divider" />
 			{/if}
 			<box orientation="vertical" spacing={4}>
-				<box class="priv-row-static" spacing={8} valign="center" hexpand>
-					<box spacing={9} valign="center" hexpand>
-						<box
-							class="priv-badge-icon"
-							class:priv-cam-bg={privacy.cameraActive && !cameraBlocked}
-							width-request={30}
-							height-request={30}
-							hexpand={false}
-							vexpand={false}
-							halign="center"
+				{#snippet cameraActions()}
+					{#if cameraBlocked && audio?.toggleCameraBlock}
+						<button
+							class="priv-action-chip on"
+							disabled={busy.camera}
 							valign="center"
+							focusable
+							aria-pressed={true}
+							aria-label="Resume camera"
+							tooltip="Resume camera access"
+							onclick={toggleCameraPause}
 						>
-							<MatIcon
-								name={cameraBlocked ? 'videocam_off' : 'videocam'}
-								size={15}
-								filled={privacy.cameraActive && !cameraBlocked}
-								center
-								class={privacy.cameraActive && !cameraBlocked ? 'priv-cam-icon' : 'shell-muted'}
-							/>
-						</box>
-						<box orientation="vertical" spacing={0} hexpand valign="center">
-							<label xalign={0} class="priv-row-title">Camera</label>
-							<label
-								xalign={0}
-								class="shell-pop-sub"
-								ellipsize="end"
-								width-chars={1}
-								max-width-chars={isPopover ? 16 : 42}
-							>
-								{cameraSubtitle}
-							</label>
-						</box>
-					</box>
-
-					<box spacing={4} valign="center" hexpand={false}>
-						{#if cameraBlocked && audio?.toggleCameraBlock}
+							Resume
+						</button>
+					{:else}
+						{#if cameraCanBlock && audio?.toggleCameraBlock}
 							<button
-								class="priv-action-chip on"
-								disabled={busyCamera}
+								class="priv-action-chip"
+								disabled={busy.camera}
 								valign="center"
 								focusable
-								aria-pressed={true}
-								aria-label="Resume camera"
-								tooltip="Resume camera access"
-								onclick={() => void toggleCameraPause()}
+								aria-pressed={false}
+								aria-label="Pause camera access until resumed"
+								tooltip="Pause camera until resumed"
+								onclick={toggleCameraPause}
 							>
-								Resume
+								Pause
 							</button>
-						{:else}
-							{#if cameraCanBlock && audio?.toggleCameraBlock}
-								<button
-									class="priv-action-chip"
-									disabled={busyCamera}
-									valign="center"
-									focusable
-									aria-pressed={false}
-									aria-label="Pause camera access until resumed"
-									tooltip="Pause camera until resumed"
-									onclick={() => void toggleCameraPause()}
-								>
-									Pause
-								</button>
-							{/if}
-							{#if cameraCanKill && audio?.killCameraShare}
-								<button
-									class="priv-action-chip danger"
-									disabled={busyCamera}
-									valign="center"
-									focusable
-									aria-label="Stop camera share"
-									tooltip="Stop camera share"
-									onclick={() => void stopCameraShare()}
-								>
-									Stop
-								</button>
-							{/if}
 						{/if}
-					</box>
-				</box>
+						{#if cameraCanKill && audio?.killCameraShare}
+							<button
+								class="priv-action-chip danger"
+								disabled={busy.camera}
+								valign="center"
+								focusable
+								aria-label="Stop camera share"
+								tooltip="Stop camera share"
+								onclick={stopCameraShare}
+							>
+								Stop
+							</button>
+						{/if}
+					{/if}
+				{/snippet}
+				{@render sensorRow(
+					{
+						icon: cameraBlocked ? 'videocam_off' : 'videocam',
+						iconBgClass: 'priv-cam-bg',
+						iconActive: privacy.cameraActive && !cameraBlocked,
+						iconClass: 'priv-cam-icon',
+						filled: privacy.cameraActive && !cameraBlocked,
+						title: 'Camera',
+						subtitle: cameraSubtitle,
+						maxChars: isPopover ? 16 : 42
+					},
+					cameraActions
+				)}
 				{#if browserCameraEntries.length > 0}
 					{@render browserSiteRows(browserCameraEntries, 'camera')}
 				{/if}
@@ -976,166 +907,67 @@
 				<box class="priv-divider" />
 			{/if}
 			<box orientation="vertical" spacing={4}>
-				{#if canSwitchDynamicCast}
-					<overlay hexpand>
+				{#snippet screenActions()}
+					{#if canPauseDynamicCast && !isDynamicBlank}
 						<button
-							class="priv-row-trigger"
-							hexpand
+							class="priv-action-chip"
+							disabled={busy.cast}
+							valign="center"
 							focusable
-							aria-expanded={castExpanded}
-							aria-label={`Screen: ${screenSubtitle}. Switch dynamic cast target`}
-							tooltip={castExpanded ? 'Hide dynamic cast targets' : 'Choose dynamic cast target'}
-							onclick={() => (castExpanded = !castExpanded)}
+							aria-label="Pause screen share"
+							tooltip="Blank cast stream"
+							onclick={pauseDynamicCast}
 						>
-							<box spacing={9} valign="center" hexpand margin-end={screenOverlayMarginEnd}>
-								<box
-									class="priv-badge-icon"
-									class:priv-screen-bg={!screenBlocked && !isDynamicBlank}
-									width-request={30}
-									height-request={30}
-									hexpand={false}
-									vexpand={false}
-									halign="center"
-									valign="center"
-								>
-									<MatIcon
-										name={screenBlocked || isDynamicBlank ? 'stop_screen_share' : 'screen_share'}
-										size={15}
-										filled={!screenBlocked && !isDynamicBlank}
-										center
-										class={!screenBlocked && !isDynamicBlank ? 'priv-screen-icon' : 'shell-muted'}
-									/>
-								</box>
-								<box orientation="vertical" spacing={0} hexpand valign="center">
-									<box spacing={2} valign="center">
-										<label xalign={0} class="priv-row-title">Screen</label>
-										<MatIcon
-											name={castExpanded ? 'expand_less' : 'expand_more'}
-											size={14}
-											class="priv-inline-caret"
-										/>
-									</box>
-									<label
-										xalign={0}
-										class="shell-pop-sub"
-										ellipsize="end"
-										width-chars={1}
-										max-width-chars={isPopover ? 15 : 42}
-									>
-										{screenSubtitle}
-									</label>
-								</box>
-							</box>
+							Pause
 						</button>
-
-						<box type="overlay" halign="end" valign="center" margin-end={6} spacing={4}>
-							{#if canPauseDynamicCast && !isDynamicBlank}
-								<button
-									class="priv-action-chip"
-									disabled={busyCast}
-									valign="center"
-									focusable
-									aria-label="Pause screen share"
-									tooltip="Blank cast stream"
-									onclick={() => void pauseDynamicCast()}
-								>
-									Pause
-								</button>
-							{/if}
-							{#if singleStoppableSessionId !== null}
-								<button
-									class="priv-action-chip danger"
-									disabled={busyCast}
-									valign="center"
-									focusable
-									aria-label="Stop screen share"
-									tooltip="End screen share"
-									onclick={() => void stopCastSession(singleStoppableSessionId)}
-								>
-									Stop
-								</button>
-							{/if}
-						</box>
-					</overlay>
-				{:else}
-					<box class="priv-row-static" spacing={8} valign="center" hexpand>
-						<box spacing={9} valign="center" hexpand>
-							<box
-								class="priv-badge-icon"
-								class:priv-screen-bg={!screenBlocked && !isDynamicBlank}
-								width-request={30}
-								height-request={30}
-								hexpand={false}
-								vexpand={false}
-								halign="center"
-								valign="center"
-							>
-								<MatIcon
-									name={screenBlocked || isDynamicBlank ? 'stop_screen_share' : 'screen_share'}
-									size={15}
-									filled={!screenBlocked && !isDynamicBlank}
-									center
-									class={!screenBlocked && !isDynamicBlank ? 'priv-screen-icon' : 'shell-muted'}
-								/>
-							</box>
-							<box orientation="vertical" spacing={0} hexpand valign="center">
-								<label xalign={0} class="priv-row-title">Screen</label>
-								<label
-									xalign={0}
-									class="shell-pop-sub"
-									ellipsize="end"
-									width-chars={1}
-									max-width-chars={isPopover ? 15 : 42}
-								>
-									{screenSubtitle}
-								</label>
-							</box>
-						</box>
-
-						<box spacing={4} valign="center" hexpand={false}>
-							{#if canPauseDynamicCast && !isDynamicBlank}
-								<button
-									class="priv-action-chip"
-									disabled={busyCast}
-									valign="center"
-									focusable
-									aria-label="Pause screen share"
-									tooltip="Blank cast stream"
-									onclick={() => void pauseDynamicCast()}
-								>
-									Pause
-								</button>
-							{:else if screenCanBlock && audio?.toggleScreenBlock}
-								<button
-									class="priv-action-chip"
-									class:on={screenBlocked}
-									disabled={busyScreen}
-									valign="center"
-									focusable
-									aria-pressed={screenBlocked}
-									aria-label={screenBlocked ? 'Resume screen share' : 'Pause screen share'}
-									tooltip={screenBlocked ? 'Resume screen share' : 'Pause screen share'}
-									onclick={() => void toggleScreenPause()}
-								>
-									{screenBlocked ? 'Resume' : 'Pause'}
-								</button>
-							{/if}
-							{#if singleStoppableSessionId !== null}
-								<button
-									class="priv-action-chip danger"
-									disabled={busyCast}
-									valign="center"
-									focusable
-									aria-label="Stop screen share"
-									tooltip="End screen share"
-									onclick={() => void stopCastSession(singleStoppableSessionId)}
-								>
-									Stop
-								</button>
-							{/if}
-						</box>
-					</box>
-				{/if}
+					{:else if !canSwitchDynamicCast && screenCanBlock && audio?.toggleScreenBlock}
+						<button
+							class="priv-action-chip"
+							class:on={screenBlocked}
+							disabled={busy.screen}
+							valign="center"
+							focusable
+							aria-pressed={screenBlocked}
+							aria-label={screenBlocked ? 'Resume screen share' : 'Pause screen share'}
+							tooltip={screenBlocked ? 'Resume screen share' : 'Pause screen share'}
+							onclick={toggleScreenPause}
+						>
+							{screenBlocked ? 'Resume' : 'Pause'}
+						</button>
+					{/if}
+					{#if singleStoppableSessionId !== null}
+						<button
+							class="priv-action-chip danger"
+							disabled={busy.cast}
+							valign="center"
+							focusable
+							aria-label="Stop screen share"
+							tooltip="End screen share"
+							onclick={() => stopCastSession(singleStoppableSessionId)}
+						>
+							Stop
+						</button>
+					{/if}
+				{/snippet}
+				{@render sensorRow(
+					{
+						icon: screenBlocked || isDynamicBlank ? 'stop_screen_share' : 'screen_share',
+						iconBgClass: 'priv-screen-bg',
+						iconActive: !screenBlocked && !isDynamicBlank,
+						iconClass: 'priv-screen-icon',
+						filled: !screenBlocked && !isDynamicBlank,
+						title: 'Screen',
+						subtitle: screenSubtitle,
+						maxChars: isPopover ? 15 : 42,
+						expandable: canSwitchDynamicCast,
+						expanded: castExpanded,
+						overlayMarginEnd: screenOverlayMarginEnd,
+						triggerLabel: `Screen: ${screenSubtitle}. Switch dynamic cast target`,
+						triggerTooltip: castExpanded ? 'Hide dynamic cast targets' : 'Choose dynamic cast target',
+						onToggleExpand: () => (castExpanded = !castExpanded)
+					},
+					screenActions
+				)}
 
 				{#if casts.length > 1}
 					<box class="priv-tray" orientation="vertical" spacing={2}>
@@ -1175,12 +1007,12 @@
 								{#if typeof cast.sessionId === 'number' && typeof screencast?.stopCast === 'function'}
 									<button
 										class="priv-action-chip compact danger"
-										disabled={busyCast}
+										disabled={busy.cast}
 										hexpand={false}
 										focusable
 										aria-label={`Stop casting ${targetDesc}`}
 										tooltip={`Stop casting ${targetDesc}`}
-										onclick={() => void stopCastSession(cast.sessionId as number)}
+										onclick={() => stopCastSession(cast.sessionId as number)}
 									>
 										Stop
 									</button>
@@ -1209,13 +1041,13 @@
 								<button
 									class="shell-list-btn priv-target-btn"
 									class:selected={isDisplayTarget}
-									disabled={busyCast}
+									disabled={busy.cast}
 									focusable
 									role="option"
 									aria-selected={isDisplayTarget}
 									aria-label="Cast active display"
 									tooltip="Cast active display"
-									onclick={() => void bindCastOutput()}
+									onclick={bindCastOutput}
 								>
 									<box spacing={8} valign="center" hexpand>
 										<box
@@ -1292,68 +1124,46 @@
 			{#if micVisible || cameraVisible || screenVisible}
 				<box class="priv-divider" />
 			{/if}
-			<box class="priv-row-static" spacing={8} valign="center" hexpand>
-				<box spacing={9} valign="center" hexpand>
-					<box
-						class="priv-badge-icon"
-						class:priv-loc-bg={locationActive && !locationBlocked}
-						width-request={30}
-						height-request={30}
-						hexpand={false}
-						vexpand={false}
-						halign="center"
+			{#snippet locationActions()}
+				{#if locationBlocked && location?.resumeShare}
+					<button
+						class="priv-action-chip on"
+						disabled={busy.location}
 						valign="center"
+						focusable
+						aria-label="Resume location sharing"
+						tooltip="Resume location sharing"
+						onclick={resumeLocationShare}
 					>
-						<MatIcon
-							name={locationBlocked ? 'location_off' : 'location_on'}
-							size={15}
-							filled={locationActive && !locationBlocked}
-							center
-							class={locationActive && !locationBlocked ? 'shell-primary-icon' : 'shell-muted'}
-						/>
-					</box>
-					<box orientation="vertical" spacing={0} hexpand valign="center">
-						<label xalign={0} class="priv-row-title">Location</label>
-						<label
-							xalign={0}
-							class="shell-pop-sub"
-							ellipsize="end"
-							width-chars={1}
-							max-width-chars={isPopover ? 18 : 42}
-						>
-							{locationBlocked ? 'Paused' : 'Active'}
-						</label>
-					</box>
-				</box>
-
-				<box spacing={4} valign="center" hexpand={false}>
-					{#if locationBlocked && location?.resumeShare}
-						<button
-							class="priv-action-chip on"
-							disabled={busyLocation}
-							valign="center"
-							focusable
-							aria-label="Resume location sharing"
-							tooltip="Resume location sharing"
-							onclick={() => void resumeLocationShare()}
-						>
-							Resume
-						</button>
-					{:else if locationActive && location?.killShare}
-						<button
-							class="priv-action-chip danger"
-							disabled={busyLocation}
-							valign="center"
-							focusable
-							aria-label="Stop location sharing"
-							tooltip="Stop & block location sharing"
-							onclick={() => void stopLocationShare()}
-						>
-							Stop
-						</button>
-					{/if}
-				</box>
-			</box>
+						Resume
+					</button>
+				{:else if locationActive && location?.killShare}
+					<button
+						class="priv-action-chip danger"
+						disabled={busy.location}
+						valign="center"
+						focusable
+						aria-label="Stop location sharing"
+						tooltip="Stop & block location sharing"
+						onclick={stopLocationShare}
+					>
+						Stop
+					</button>
+				{/if}
+			{/snippet}
+			{@render sensorRow(
+				{
+					icon: locationBlocked ? 'location_off' : 'location_on',
+					iconBgClass: 'priv-loc-bg',
+					iconActive: locationActive && !locationBlocked,
+					iconClass: 'shell-primary-icon',
+					filled: locationActive && !locationBlocked,
+					title: 'Location',
+					subtitle: locationBlocked ? 'Paused' : 'Active',
+					maxChars: isPopover ? 18 : 42
+				},
+				locationActions
+			)}
 		{/if}
 
 		{#if !audio && !anySensor}
@@ -1363,4 +1173,4 @@
 			</box>
 		{/if}
 	</box>
-</box>
+</PanelShell>

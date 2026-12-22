@@ -1,16 +1,4 @@
 <script lang="ts">
-	import { POPOVER_WIDTH_COMPACT, popoverMaxBodyHeight } from '#ui/lib/popover-metrics.ts';
-	/**
-	 * Flagship Bluetooth Panel (`src/modules/bluetooth/BluetoothPanel.svelte`).
-	 *
-	 * - Supports `presentation: 'popover' | 'subpage' | 'tab' | 'standalone' | 'settings'` + `onBack?`.
-	 * - Elevated Connected Devices Hero Section: smart device-type icons, battery badges,
-	 *   decoded Bluetooth service profiles, trust toggle, expandable profile/MAC details `<revealer>`,
-	 *   and quick disconnect actions (with zero nested buttons).
-	 * - Crisp Paired vs Discovered separation with scan status badge and anti-jump list stabilization.
-	 * - Live `org.bluez.Agent1` pairing prompt (`pendingPairing`), smooth error/confirm `<revealer>`s
-	 *   (`scaleDuration(180)`), and clean empty/off/searching states.
-	 */
 	import { untrack } from 'svelte';
 	import type { BluetoothContract, BluetoothDeviceInfo } from './deps.types.ts';
 	import { clipboard } from '#sys/desktop';
@@ -23,10 +11,14 @@
 		batteryLevelIcon,
 		ContextMenu,
 		contextMenuTrigger,
+		EmptyState,
 		MatIcon,
-		PopoverHeader,
+		PanelShell,
 		rssiToSignal,
+		StatusBanner,
 		truncate,
+		useCapability,
+		useCopyFeedback,
 		type ContextMenuApi,
 		type ContextMenuItem
 	} from '#ui';
@@ -43,7 +35,9 @@
 		monitorHeight = 1080,
 		active = true,
 		onBack,
-		onback
+		onback,
+		onClose,
+		onclose
 	}: {
 		ctx?: ModuleContext<BluetoothConfig> | null;
 		host?: { registry?: { useOptional<T>(token: any): T | undefined } } | null;
@@ -58,10 +52,8 @@
 	} = $props();
 
 	const resolvedCtx = $derived(ctx ?? getBluetoothContext());
-	const bt = $derived<BluetoothContract | undefined>(
-		resolvedCtx?.useOptional<BluetoothContract>('bluetooth') ??
-			host?.registry?.useOptional<BluetoothContract>('bluetooth')
-	);
+	const btCap = useCapability<BluetoothContract>(() => resolvedCtx, () => host, 'bluetooth');
+	const bt = $derived(btCap.value);
 	const handleBack = $derived(onBack ?? onback);
 
 	let busyAddr = $state<string | null>(null);
@@ -71,8 +63,7 @@
 	let confirmRemove = $state<BluetoothDeviceInfo | null>(null);
 	let lastConfirmName = $state('');
 	let expandedDeviceAddr = $state<string | null>(null);
-	let copiedMacAddr = $state<string | null>(null);
-	let copyMacTimer: ReturnType<typeof setTimeout> | null = null;
+	const macCopy = useCopyFeedback(1600);
 	let pinInput = $state('');
 	let pairingBusy = $state(false);
 	let heroMenuApis: Record<string, ContextMenuApi | null> = {};
@@ -122,7 +113,6 @@
 	$effect(() => {
 		return () => {
 			pinnedStore.destroy();
-			if (copyMacTimer !== null) clearTimeout(copyMacTimer);
 			if (scanDoneTimer !== null) clearTimeout(scanDoneTimer);
 		};
 	});
@@ -289,12 +279,7 @@
 
 	function triggerCopyMac(address: string) {
 		clipboard.writeText(address);
-		copiedMacAddr = address;
-		if (copyMacTimer !== null) clearTimeout(copyMacTimer);
-		copyMacTimer = setTimeout(() => {
-			copyMacTimer = null;
-			if (copiedMacAddr === address) copiedMacAddr = null;
-		}, 1600);
+		macCopy.mark(address, address);
 	}
 
 	function rssiQualityLabel(percent: number): string {
@@ -443,199 +428,162 @@
 	}
 </script>
 
-<box
-	{@attach shortcut('Escape', handlePanelEscape)}
-	class="bt-panel bt-panel-{presentation}"
-	orientation="vertical"
+{#snippet toolbarActions()}
+	{#if bt?.available && bt.powered}
+		{#if bt.setDiscoverable}
+			<button
+				class="shell-icon-btn sm"
+				class:on={Boolean(bt.discoverable)}
+				focusable
+				aria-pressed={Boolean(bt.discoverable)}
+				aria-label={bt.discoverable ? 'Make this device hidden to Bluetooth scans' : 'Make this device discoverable over Bluetooth'}
+				tooltip={bt.discoverable ? 'Discoverable: Visible to nearby devices' : 'Hidden · Click to make discoverable'}
+				onclick={() => void runAdapterAction(() => bt.setDiscoverable?.(!bt.discoverable))}
+			>
+				<MatIcon name={bt.discoverable ? 'visibility' : 'visibility_off'} size={15} />
+			</button>
+		{/if}
+		<button
+			class="shell-chip sm"
+			class:on={bt.discovering}
+			focusable
+			aria-pressed={bt.discovering}
+			aria-busy={bt.discovering}
+			aria-label={bt.discovering ? 'Stop scanning for Bluetooth devices' : 'Scan for Bluetooth devices'}
+			tooltip={bt.discovering ? 'Stop scanning for nearby devices' : 'Scan for nearby Bluetooth devices'}
+			onclick={() => void runAdapterAction(() => (bt.discovering ? bt.stopDiscovery() : bt.startDiscovery()))}
+		>
+			<box spacing={4} valign="center">
+				<MatIcon name={bt.discovering ? 'sync' : 'radar'} size={14} class={bt.discovering ? 'shell-spin' : ''} />
+				<label>{bt.discovering ? 'Scanning' : 'Scan'}</label>
+			</box>
+		</button>
+	{/if}
+	{#if bt?.available}
+		<switch
+			active={bt.powered}
+			valign="center"
+			aria-label={bt.powered ? 'Turn Bluetooth off' : 'Turn Bluetooth on'}
+			tooltip={bt.powered ? 'Turn Bluetooth off' : 'Turn Bluetooth on'}
+			onstate-set={(_w: unknown, next: boolean) => {
+				if (next !== bt.powered) void runAdapterAction(() => bt.setPowered(next));
+				return false;
+			}}
+		/>
+	{/if}
+{/snippet}
+
+<PanelShell
+	title="Bluetooth"
+	subtitle={headerSubtitle}
+	icon="bluetooth"
+	{presentation}
+	showHeader={presentation !== 'settings'}
+	showBack={Boolean(handleBack)}
+	width="compact"
 	spacing={8}
-	width-request={presentation === 'popover' ? POPOVER_WIDTH_COMPACT : undefined}
-	hexpand={presentation !== 'popover'}
-	vexpand={presentation !== 'popover' && presentation !== 'settings'}
-	accessible-role="region"
-	aria-label="Bluetooth Settings"
+	{monitorHeight}
+	scrollable={Boolean(bt?.available && bt.powered)}
+	scrollVexpand={presentation !== 'popover' && presentation !== 'settings'}
+	minBodyHeight={presentation === 'subpage' ? 240 : undefined}
+	maxBodyHeight={presentation === 'subpage' ? 410 : 350}
+	class={`bt-panel bt-panel-${presentation}`}
+	ariaLabel="Bluetooth Settings"
+	{onBack}
+	{onback}
+	onClose={() => {
+		if (!handlePanelEscape()) (onClose ?? onclose)?.();
+	}}
+	headerActions={toolbarActions}
 >
-	{#snippet toolbarActions()}
-		{#if bt?.available && bt.powered}
-			{#if bt.setDiscoverable}
-				<button
-					class="shell-icon-btn sm"
-					class:on={Boolean(bt.discoverable)}
-					focusable
-					aria-pressed={Boolean(bt.discoverable)}
-					aria-label={bt.discoverable ? 'Make this device hidden to Bluetooth scans' : 'Make this device discoverable over Bluetooth'}
-					tooltip={bt.discoverable ? 'Discoverable: Visible to nearby devices' : 'Hidden · Click to make discoverable'}
-					onclick={() => void runAdapterAction(() => bt.setDiscoverable?.(!bt.discoverable))}
-				>
-					<MatIcon name={bt.discoverable ? 'visibility' : 'visibility_off'} size={15} />
-				</button>
-			{/if}
-			<button
-				class="shell-chip sm"
-				class:on={bt.discovering}
-				focusable
-				aria-pressed={bt.discovering}
-				aria-busy={bt.discovering}
-				aria-label={bt.discovering ? 'Stop scanning for Bluetooth devices' : 'Scan for Bluetooth devices'}
-				tooltip={bt.discovering ? 'Stop scanning for nearby devices' : 'Scan for nearby Bluetooth devices'}
-				onclick={() => void runAdapterAction(() => (bt.discovering ? bt.stopDiscovery() : bt.startDiscovery()))}
-			>
-				<box spacing={4} valign="center">
-					<MatIcon name={bt.discovering ? 'sync' : 'radar'} size={14} class={bt.discovering ? 'shell-spin' : ''} />
-					<label>{bt.discovering ? 'Scanning' : 'Scan'}</label>
-				</box>
-			</button>
+	{#snippet top()}
+		{#if presentation === 'settings'}
+			<box class="shell-card compact" hexpand valign="center">
+				<centerbox hexpand>
+					<box type="start" spacing={9} valign="center">
+						<box
+							class="cc-device-avatar"
+							class:on={Boolean(bt?.available && bt.powered)}
+							width-request={30}
+							height-request={30}
+							hexpand={false}
+							vexpand={false}
+							halign="center"
+							valign="center"
+						>
+							<MatIcon
+								name={bt?.available && bt.powered ? 'bluetooth' : 'bluetooth_disabled'}
+								size={15}
+								center
+								class={bt?.available && bt.powered ? '' : 'shell-muted'}
+							/>
+						</box>
+						<box orientation="vertical" spacing={1} valign="center">
+							<label xalign={0} class="shell-pop-title" ellipsize="end" max-width-chars={32}>
+								{bt?.selectedAdapter?.name || 'Bluetooth Radio'}
+							</label>
+							<label xalign={0} class="shell-pop-sub shell-num" ellipsize="end" max-width-chars={44}>
+								{headerSubtitle}
+							</label>
+						</box>
+					</box>
+					<box type="end" spacing={6} valign="center">
+						{@render toolbarActions()}
+					</box>
+				</centerbox>
+			</box>
 		{/if}
-		{#if bt?.available}
-			<switch
-				active={bt.powered}
-				valign="center"
-				aria-label={bt.powered ? 'Turn Bluetooth off' : 'Turn Bluetooth on'}
-				tooltip={bt.powered ? 'Turn Bluetooth off' : 'Turn Bluetooth on'}
-				onstate-set={(_w: unknown, next: boolean) => {
-					if (next !== bt.powered) void runAdapterAction(() => bt.setPowered(next));
-					return false;
-				}}
-			/>
-		{/if}
-	{/snippet}
 
-	{#if presentation === 'settings'}
-		<box class="shell-card compact" hexpand valign="center">
-			<centerbox hexpand>
-				<box type="start" spacing={9} valign="center">
-					<box
-						class="cc-device-avatar"
-						class:on={Boolean(bt?.available && bt.powered)}
-						width-request={30}
-						height-request={30}
-						hexpand={false}
-						vexpand={false}
-						halign="center"
-						valign="center"
+		{#if bt && (bt.adapters?.length ?? 0) > 1}
+			<box class="bt-adapter-bar" spacing={4} halign="fill" accessible-role="group" aria-label="Bluetooth adapters">
+				{#each bt.adapters ?? [] as adapter (adapter.path)}
+					{@const selected = adapter.path === bt.selectedAdapterPath}
+					<button
+						class="shell-chip sm"
+						class:on={selected}
+						focusable
+						aria-pressed={selected}
+						aria-label={`Use adapter ${adapter.name} (${adapter.id})`}
+						tooltip={`${adapter.name} · ${adapter.address}${adapter.powered ? '' : ' · Off'}`}
+						onclick={() => void runAdapterAction(() => bt.selectAdapter?.(adapter.path))}
 					>
-						<MatIcon
-							name={bt?.available && bt.powered ? 'bluetooth' : 'bluetooth_disabled'}
-							size={15}
-							center
-							class={bt?.available && bt.powered ? '' : 'shell-muted'}
-						/>
-					</box>
-					<box orientation="vertical" spacing={1} valign="center">
-						<label xalign={0} class="shell-pop-title" ellipsize="end" max-width-chars={32}>
-							{bt?.selectedAdapter?.name || 'Bluetooth Radio'}
-						</label>
-						<label xalign={0} class="shell-pop-sub shell-num" ellipsize="end" max-width-chars={44}>
-							{headerSubtitle}
-						</label>
-					</box>
-				</box>
-				<box type="end" spacing={6} valign="center">
-					{@render toolbarActions()}
-				</box>
-			</centerbox>
-		</box>
-	{:else}
-		<PopoverHeader
-			title="Bluetooth"
-			subtitle={headerSubtitle}
-			icon="bluetooth"
-			showBack={Boolean(handleBack)}
-			onback={handleBack}
-		>
-			{#snippet actions()}
-				{@render toolbarActions()}
-			{/snippet}
-		</PopoverHeader>
-	{/if}
+						<box spacing={4} valign="center">
+							<MatIcon name={adapter.powered ? 'bluetooth' : 'bluetooth_disabled'} size={13} />
+							<label>{truncate(adapter.name || adapter.id, 16)}</label>
+						</box>
+					</button>
+				{/each}
+			</box>
+		{/if}
 
-	{#if bt && (bt.adapters?.length ?? 0) > 1}
-		<box class="bt-adapter-bar" spacing={4} halign="fill" accessible-role="group" aria-label="Bluetooth adapters">
-			{#each bt.adapters ?? [] as adapter (adapter.path)}
-				{@const selected = adapter.path === bt.selectedAdapterPath}
-				<button
-					class="shell-chip sm"
-					class:on={selected}
-					focusable
-					aria-pressed={selected}
-					aria-label={`Use adapter ${adapter.name} (${adapter.id})`}
-					tooltip={`${adapter.name} · ${adapter.address}${adapter.powered ? '' : ' · Off'}`}
-					onclick={() => void runAdapterAction(() => bt.selectAdapter?.(adapter.path))}
-				>
-					<box spacing={4} valign="center">
-						<MatIcon name={adapter.powered ? 'bluetooth' : 'bluetooth_disabled'} size={13} />
-						<label>{truncate(adapter.name || adapter.id, 16)}</label>
-					</box>
-				</button>
-			{/each}
-		</box>
-	{/if}
-
-	{#if !bt || !bt.available}
-		<box class="shell-card bt-empty-state" orientation="vertical" spacing={10} halign="fill">
-			<box class="bt-state-emblem" width-request={44} height-request={44} hexpand={false} vexpand={false} halign="center" valign="center">
-				<MatIcon name="bluetooth_disabled" size={22} center class="shell-muted" />
-			</box>
-			<box orientation="vertical" spacing={3} halign="center">
-				<label class="shell-pop-title" halign="center">No Bluetooth Adapter</label>
-				<label class="shell-pop-sub" halign="center" wrap max-width-chars={32} justify="center">
-					Connect a Bluetooth dongle or enable the hardware radio to pair peripherals.
-				</label>
-			</box>
-		</box>
-	{:else if !bt.powered}
-		<box
-			class="shell-card bt-empty-state"
-			orientation="vertical"
-			spacing={10}
-			halign="fill"
-			valign={presentation === 'settings' ? 'start' : 'center'}
-			vexpand={presentation !== 'popover' && presentation !== 'settings'}
-		>
-			<box class="bt-state-emblem" width-request={44} height-request={44} hexpand={false} vexpand={false} halign="center" valign="center">
-				<MatIcon name="bluetooth_disabled" size={22} center class="shell-muted" />
-			</box>
-			<box orientation="vertical" spacing={3} halign="center">
-				<label class="shell-pop-title" halign="center">Bluetooth is turned off</label>
-				<label class="shell-pop-sub" halign="center" wrap max-width-chars={32} justify="center">
-					Turn on Bluetooth to reconnect paired audio and input peripherals.
-				</label>
-			</box>
-			<button
-				class="shell-btn primary"
-				halign="center"
-				focusable
-				aria-label="Turn on Bluetooth"
-				onclick={() => void runAdapterAction(() => bt.setPowered(true))}
-			>
-				<box spacing={6} valign="center">
-					<MatIcon name="bluetooth" size={16} />
-					<label>Turn On Bluetooth</label>
-				</box>
-			</button>
-		</box>
-	{:else}
-		<!-- SMOOTH ZERO-GAP DISCLOSURE STACK (Discoverable, Pairing Prompt, Errors, Confirm Remove) -->
-		<box orientation="vertical" spacing={0}>
+		{#if bt?.available && bt.powered}
+			<!-- SMOOTH ZERO-GAP DISCLOSURE STACK (Discoverable, Pairing Prompt, Errors, Confirm Remove) -->
+			<box {@attach shortcut('Escape', handlePanelEscape)} orientation="vertical" spacing={0}>
 			<revealer
 				reveal-child={Boolean(bt.discoverable)}
 				transition-type="slide-down"
 				transition-duration={scaleDuration(180)}
 			>
-				<box class="shell-card compact bt-discoverable-banner" spacing={8} margin-bottom={8} valign="center" accessible-role="status">
-					<MatIcon name="visibility" size={16} class="shell-primary-icon" />
-					<label xalign={0} hexpand wrap class="bt-banner-msg">
-						Discoverable as “{bt.selectedAdapter?.name || 'This device'}”
-					</label>
-					{#if bt.setDiscoverable}
-						<button
-							class="shell-chip sm"
-							focusable
-							aria-label="Hide from Bluetooth discovery"
-							onclick={() => void runAdapterAction(() => bt.setDiscoverable?.(false))}
-						>
-							Hide
-						</button>
-					{/if}
+				<box margin-bottom={8}>
+					<StatusBanner
+						class="bt-discoverable-banner"
+						tone="info"
+						icon="visibility"
+						message={`Discoverable as “${bt.selectedAdapter?.name || 'This device'}”`}
+					>
+						{#snippet actions()}
+							{#if bt.setDiscoverable}
+								<button
+									class="shell-chip sm"
+									focusable
+									aria-label="Hide from Bluetooth discovery"
+									onclick={() => void runAdapterAction(() => bt.setDiscoverable?.(false))}
+								>
+									Hide
+								</button>
+							{/if}
+						{/snippet}
+					</StatusBanner>
 				</box>
 			</revealer>
 
@@ -799,17 +747,15 @@
 				transition-type="slide-down"
 				transition-duration={scaleDuration(180)}
 			>
-				<box class="shell-card compact bt-error-banner" spacing={8} margin-bottom={8} valign="center" accessible-role="alert">
-					<MatIcon name="error" size={16} class="shell-danger-icon" />
-					<label xalign={0} hexpand wrap class="bt-banner-msg">{lastErrorText}</label>
-					<button
-						class="shell-icon-btn sm"
-						focusable
-						aria-label="Dismiss error"
-						onclick={() => (errorMessage = null)}
-					>
-						<MatIcon name="close" size={14} />
-					</button>
+				<box margin-bottom={8}>
+					<StatusBanner
+						class="bt-error-banner"
+						tone="error"
+						icon="error"
+						message={lastErrorText}
+						dismissLabel="Dismiss error"
+						ondismiss={() => (errorMessage = null)}
+					/>
 				</box>
 			</revealer>
 
@@ -840,10 +786,51 @@
 				</box>
 			</revealer>
 		</box>
+		{/if}
+	{/snippet}
 
-		{#snippet panelBody()}
-			{#if bt}
-				<box orientation="vertical" spacing={10} valign="start">
+	{#if !bt || !bt.available}
+		<EmptyState
+			class="shell-card bt-empty-state"
+			icon="bluetooth_disabled"
+			iconSize={22}
+			title="No Bluetooth Adapter"
+			subtitle="Connect a Bluetooth dongle or enable the hardware radio to pair peripherals."
+			maxWidthChars={32}
+		/>
+	{:else if !bt.powered}
+		<EmptyState
+			class="shell-card bt-empty-state"
+			icon="bluetooth_disabled"
+			iconSize={22}
+			title="Bluetooth is turned off"
+			subtitle="Turn on Bluetooth to reconnect paired audio and input peripherals."
+			maxWidthChars={32}
+		>
+			{#snippet action()}
+				<button
+					class="shell-btn primary"
+					halign="center"
+					focusable
+					aria-label="Turn on Bluetooth"
+					onclick={() => void runAdapterAction(() => bt.setPowered(true))}
+				>
+					<box spacing={6} valign="center">
+						<MatIcon name="bluetooth" size={16} />
+						<label>Turn On Bluetooth</label>
+					</box>
+				</button>
+			{/snippet}
+		</EmptyState>
+	{:else}
+		<box
+			{@attach shortcut('Escape', handlePanelEscape)}
+			orientation="vertical"
+			spacing={10}
+			valign="start"
+			margin-end={presentation === 'settings' ? 0 : 8}
+			margin-bottom={presentation === 'settings' ? 0 : 4}
+		>
 					<!-- 1. CONNECTED DEVICES HERO SECTION -->
 					{#if connectedDevices.length > 0}
 						<box orientation="vertical" spacing={6}>
@@ -860,7 +847,7 @@
 								{@const profiles = summarizeBluetoothProfiles(dev.profiles)}
 								{@const sig = rssiToSignal(dev.rssi)}
 								{@const isDetailsOpen = expandedDeviceAddr === dev.address}
-								{@const isMacCopied = copiedMacAddr === dev.address}
+								{@const isMacCopied = macCopy.isCopied(dev.address)}
 								<box
 									class="shell-card bt-hero-device-card"
 									orientation="vertical"
@@ -1078,6 +1065,87 @@
 						</box>
 					{/if}
 
+					{#snippet deviceRow(dev: BluetoothDeviceInfo, isPaired: boolean)}
+						{@const cls = classifyBluetoothDevice(dev)}
+						{@const isBusy = busyAddr === dev.address}
+						{@const bat = isPaired ? (dev.batteryPercent ?? null) : null}
+						{@const sig = isPaired ? null : rssiToSignal(dev.rssi)}
+						<ActionRow
+							label={isPaired
+								? `${dev.name}, ${cls.label}, paired${dev.blocked ? ', blocked' : ''}`
+								: `${dev.name}, ${cls.label}, nearby, pair`}
+							tooltip={`${dev.name} (${dev.address}) · Click to ${isPaired ? (dev.blocked ? 'unblock' : 'connect') : 'pair'}`}
+							onclick={() =>
+								isPaired
+									? void runDeviceAction(
+											dev.address,
+											dev.blocked ? 'block' : 'connect',
+											() => (dev.blocked && bt.setBlocked ? bt.setBlocked(dev.address, false) : bt.connect(dev.address))
+										)
+									: void runDeviceAction(dev.address, 'pair', () => bt.pair(dev.address))}
+							menuItems={deviceMenu(dev)}
+						>
+							<centerbox>
+								<box type="start" spacing={8} valign="center">
+									<box
+										class={['cc-device-avatar', { 'bt-avatar-paired': isPaired, on: isBusy }]}
+										width-request={30}
+										height-request={30}
+										hexpand={false}
+										vexpand={false}
+										halign="center"
+										valign="center"
+									>
+										<MatIcon
+											name={isBusy ? 'sync' : cls.icon}
+											size={15}
+											center
+											class={isBusy ? 'shell-spin' : isPaired ? 'shell-primary-icon' : 'shell-muted'}
+										/>
+									</box>
+									<box orientation="vertical" spacing={1} valign="center">
+										<box spacing={4} valign="center">
+											<label xalign={0} class="bt-row-title" ellipsize="end" max-width-chars={presentation === 'settings' ? 34 : 17}>{dev.name}</label>
+											{#if isPaired && pinnedAddrs.includes(dev.address)}
+												<MatIcon name="push_pin" size={12} class="shell-primary-icon" />
+											{/if}
+										</box>
+										<label xalign={0} class="bt-row-sub">
+											{#if isBusy}
+												{isPaired ? (busyAction === 'block' ? 'Unblocking…' : 'Connecting…') : 'Pairing…'}
+											{:else if isPaired}
+												{[cls.label, dev.trusted ? 'Trusted' : '', dev.blocked ? 'Blocked' : ''].filter(Boolean).join(' · ')}
+											{:else}
+												{[cls.label, dev.blocked ? 'Blocked' : sig ? rssiQualityLabel(sig.percent) : 'Available'].filter(Boolean).join(' · ')}
+											{/if}
+										</label>
+									</box>
+								</box>
+								<box type="end" spacing={5} valign="center">
+									{#if bat !== null}
+										<box spacing={2} valign="center">
+											<MatIcon name={batteryLevelIcon(bat)} size={13} class="shell-muted" />
+											<label class="shell-pop-sub shell-num">{bat}%</label>
+										</box>
+									{/if}
+									{#if sig}
+										<MatIcon name={sig.icon} size={14} class="shell-muted" />
+									{/if}
+									{#if isBusy}
+										<box class="bt-row-badge busy" spacing={4} valign="center">
+											<MatIcon name="sync" size={12} class="shell-spin" />
+											<label>{isPaired ? (busyAction === 'block' ? 'Unblocking…' : 'Connecting…') : 'Pairing…'}</label>
+										</box>
+									{:else if isPaired && dev.blocked}
+										<label class="bt-row-badge blocked">Unblock</label>
+									{:else}
+										<label class="bt-row-badge">{isPaired ? 'Connect' : 'Pair'}</label>
+									{/if}
+								</box>
+							</centerbox>
+						</ActionRow>
+					{/snippet}
+
 					<!-- 2. PAIRED DEVICES SECTION -->
 					{#if active && pairedDevices.length > 0}
 						<box orientation="vertical" spacing={5}>
@@ -1087,77 +1155,7 @@
 							</centerbox>
 							<box class="shell-card compact" orientation="vertical" spacing={2}>
 								{#each pairedDevices as dev (dev.address)}
-									{@const cls = classifyBluetoothDevice(dev)}
-									{@const isBusy = busyAddr === dev.address}
-									{@const bat = dev.batteryPercent ?? null}
-									<ActionRow
-										label={`${dev.name}, ${cls.label}, paired${dev.blocked ? ', blocked' : ''}`}
-										tooltip={`${dev.name} (${dev.address}) · Click to ${dev.blocked ? 'unblock' : 'connect'}`}
-										onclick={() =>
-											void runDeviceAction(
-												dev.address,
-												dev.blocked ? 'block' : 'connect',
-												() => (dev.blocked && bt.setBlocked ? bt.setBlocked(dev.address, false) : bt.connect(dev.address))
-											)}
-										menuItems={deviceMenu(dev)}
-									>
-										<centerbox>
-											<box type="start" spacing={8} valign="center">
-												<box
-													class="cc-device-avatar bt-avatar-paired"
-													class:on={isBusy}
-													width-request={30}
-													height-request={30}
-													hexpand={false}
-													vexpand={false}
-													halign="center"
-													valign="center"
-												>
-													<MatIcon
-														name={isBusy ? 'sync' : cls.icon}
-														size={15}
-														center
-														class={isBusy ? 'shell-spin' : 'shell-primary-icon'}
-													/>
-												</box>
-												<box orientation="vertical" spacing={1} valign="center">
-													<box spacing={4} valign="center">
-														<label xalign={0} class="bt-row-title" ellipsize="end" max-width-chars={presentation === 'settings' ? 34 : 17}>{dev.name}</label>
-														{#if pinnedAddrs.includes(dev.address)}
-															<MatIcon name="push_pin" size={12} class="shell-primary-icon" />
-														{/if}
-													</box>
-													<label xalign={0} class="bt-row-sub">
-														{isBusy
-															? busyAction === 'block'
-																? 'Unblocking…'
-																: 'Connecting…'
-															: [cls.label, dev.trusted ? 'Trusted' : '', dev.blocked ? 'Blocked' : '']
-																	.filter(Boolean)
-																	.join(' · ')}
-													</label>
-												</box>
-											</box>
-											<box type="end" spacing={5} valign="center">
-												{#if bat !== null}
-													<box spacing={2} valign="center">
-														<MatIcon name={batteryLevelIcon(bat)} size={13} class="shell-muted" />
-														<label class="shell-pop-sub shell-num">{bat}%</label>
-													</box>
-												{/if}
-												{#if isBusy}
-													<box class="bt-row-badge busy" spacing={4} valign="center">
-														<MatIcon name="sync" size={12} class="shell-spin" />
-														<label>{busyAction === 'block' ? 'Unblocking…' : 'Connecting…'}</label>
-													</box>
-												{:else if dev.blocked}
-													<label class="bt-row-badge blocked">Unblock</label>
-												{:else}
-													<label class="bt-row-badge">Connect</label>
-												{/if}
-											</box>
-										</centerbox>
-									</ActionRow>
+									{@render deviceRow(dev, true)}
 								{/each}
 							</box>
 						</box>
@@ -1189,60 +1187,7 @@
 
 							<box class="shell-card compact" orientation="vertical" spacing={2}>
 								{#each visibleAvailableDevices as dev (dev.address)}
-									{@const cls = classifyBluetoothDevice(dev)}
-									{@const isBusy = busyAddr === dev.address}
-									{@const sig = rssiToSignal(dev.rssi)}
-									<ActionRow
-										label={`${dev.name}, ${cls.label}, nearby, pair`}
-										tooltip={`${dev.name} (${dev.address}) · Click to pair`}
-										onclick={() => void runDeviceAction(dev.address, 'pair', () => bt.pair(dev.address))}
-										menuItems={deviceMenu(dev)}
-									>
-										<centerbox>
-											<box type="start" spacing={8} valign="center">
-												<box
-													class="cc-device-avatar"
-													class:on={isBusy}
-													width-request={30}
-													height-request={30}
-													hexpand={false}
-													vexpand={false}
-													halign="center"
-													valign="center"
-												>
-													<MatIcon
-														name={isBusy ? 'sync' : cls.icon}
-														size={15}
-														center
-														class={isBusy ? 'shell-spin' : 'shell-muted'}
-													/>
-												</box>
-												<box orientation="vertical" spacing={1} valign="center">
-													<label xalign={0} class="bt-row-title" ellipsize="end" max-width-chars={presentation === 'settings' ? 34 : 17}>{dev.name}</label>
-													<label xalign={0} class="bt-row-sub">
-														{isBusy
-															? 'Pairing…'
-															: [cls.label, dev.blocked ? 'Blocked' : sig ? rssiQualityLabel(sig.percent) : 'Available']
-																	.filter(Boolean)
-																	.join(' · ')}
-													</label>
-												</box>
-											</box>
-											<box type="end" spacing={5} valign="center">
-												{#if sig}
-													<MatIcon name={sig.icon} size={14} class="shell-muted" />
-												{/if}
-												{#if isBusy}
-													<box class="bt-row-badge busy" spacing={4} valign="center">
-														<MatIcon name="sync" size={12} class="shell-spin" />
-														<label>Pairing…</label>
-													</box>
-												{:else}
-													<label class="bt-row-badge">Pair</label>
-												{/if}
-											</box>
-										</centerbox>
-									</ActionRow>
+									{@render deviceRow(dev, false)}
 								{/each}
 
 								{#if remainingAvailableDevices > 0}
@@ -1259,74 +1204,56 @@
 								{/if}
 
 								{#if availableDevices.length === 0 && bt.discovering}
-									<box class="bt-scan-placeholder" orientation="vertical" spacing={8} halign="fill">
-										<box class="bt-state-emblem" width-request={38} height-request={38} hexpand={false} vexpand={false} halign="center" valign="center">
-											<MatIcon name="bluetooth_searching" size={19} center class="shell-primary-icon" />
-										</box>
-										<box orientation="vertical" spacing={2} halign="center">
-											<label class="shell-pop-title" halign="center">Searching for devices…</label>
-											<label class="shell-pop-sub" halign="center" wrap max-width-chars={30} justify="center">
-												Make sure your peripheral is powered on and in pairing mode.
-											</label>
-										</box>
-										<button
-											class="shell-chip sm"
-											halign="center"
-											focusable
-											onclick={() => void runAdapterAction(() => bt.stopDiscovery())}
-										>
-											Stop Scanning
-										</button>
-									</box>
+									<EmptyState
+										class="bt-scan-placeholder"
+										icon="bluetooth_searching"
+										iconSize={20}
+										iconClass="shell-primary-icon"
+										title="Searching for devices…"
+										subtitle="Make sure your peripheral is powered on and in pairing mode."
+										maxWidthChars={30}
+									>
+										{#snippet action()}
+											<button
+												class="shell-chip sm"
+												halign="center"
+												focusable
+												onclick={() => void runAdapterAction(() => bt.stopDiscovery())}
+											>
+												Stop Scanning
+											</button>
+										{/snippet}
+									</EmptyState>
 								{/if}
 							</box>
 						</box>
 					{/if}
 
 					{#if active && devices.length === 0 && !bt.discovering}
-						<box class="shell-card bt-empty-state" orientation="vertical" spacing={10} halign="fill">
-							<box class="bt-state-emblem" width-request={44} height-request={44} hexpand={false} vexpand={false} halign="center" valign="center">
-								<MatIcon name="bluetooth_searching" size={22} center class="shell-muted" />
-							</box>
-							<box orientation="vertical" spacing={3} halign="center">
-								<label class="shell-pop-title" halign="center">No Bluetooth devices nearby</label>
-								<label class="shell-pop-sub" halign="center" wrap max-width-chars={32} justify="center">
-									Put your headphones, keyboard, or mouse into pairing mode and scan.
-								</label>
-							</box>
-							<button
-								class="shell-btn primary"
-								halign="center"
-								focusable
-								aria-label="Scan for nearby Bluetooth devices"
-								onclick={() => void runAdapterAction(() => bt.startDiscovery())}
-							>
-								<box spacing={6} valign="center">
-									<MatIcon name="radar" size={16} />
-									<label>Scan for Devices</label>
-								</box>
-							</button>
-						</box>
+						<EmptyState
+							class="shell-card bt-empty-state"
+							icon="bluetooth_searching"
+							iconSize={22}
+							title="No Bluetooth devices nearby"
+							subtitle="Put your headphones, keyboard, or mouse into pairing mode and scan."
+							maxWidthChars={32}
+						>
+							{#snippet action()}
+								<button
+									class="shell-btn primary"
+									halign="center"
+									focusable
+									aria-label="Scan for nearby Bluetooth devices"
+									onclick={() => void runAdapterAction(() => bt.startDiscovery())}
+								>
+									<box spacing={6} valign="center">
+										<MatIcon name="radar" size={16} />
+										<label>Scan for Devices</label>
+									</box>
+								</button>
+							{/snippet}
+						</EmptyState>
 					{/if}
-				</box>
-			{/if}
-		{/snippet}
-
-		{#if presentation === 'settings'}
-			{@render panelBody()}
-		{:else}
-			<scrolledwindow
-				vexpand={presentation !== 'popover'}
-				min-content-height={presentation === 'subpage' ? 240 : undefined}
-				max-content-height={presentation === 'subpage' ? popoverMaxBodyHeight(monitorHeight, 410) : presentation === 'popover' ? popoverMaxBodyHeight(monitorHeight, 350) : undefined}
-				propagate-natural-height={presentation === 'popover' || presentation === 'subpage'}
-				vscrollbar-policy="automatic"
-				hscrollbar-policy="never"
-			>
-				<box orientation="vertical" margin-end={8} margin-bottom={4}>
-					{@render panelBody()}
-				</box>
-			</scrolledwindow>
-		{/if}
+		</box>
 	{/if}
-</box>
+</PanelShell>

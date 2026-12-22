@@ -3,13 +3,15 @@
 	import type { InputModeContract } from './deps.types.ts';
 	import type { PortalContract } from './deps.types.ts';
 	import type { ModuleContext, PresentationMode } from '#host';
-	import { A11yQuickPanel, type A11ySettingsState } from '#ui';
+	import { A11yQuickPanel, PanelShell, type A11ySettingsState } from '#ui';
 	import { getA11yContext, syncA11yState, type A11yModuleConfig } from './index.ts';
 
 	let {
 		presentation = 'subpage',
 		onBack,
 		onback,
+		onClose,
+		onclose,
 		ctx,
 		portal: portalProp,
 		inputMode: inputModeProp,
@@ -19,6 +21,8 @@
 		presentation?: PresentationMode;
 		onBack?: () => void;
 		onback?: () => void;
+		onClose?: () => void;
+		onclose?: () => void;
 		ctx?: ModuleContext<A11yModuleConfig>;
 		portal?: PortalContract | null;
 		inputMode?: InputModeContract | null;
@@ -38,13 +42,19 @@
 	}
 </script>
 
-<box
-	class="a11y-module-panel"
-	orientation="vertical"
+<PanelShell
+	title="Accessibility"
+	{presentation}
+	showHeader={false}
+	scrollable={false}
+	width={316}
 	spacing={presentation === 'settings' ? 10 : 8}
-	hexpand={presentation !== 'popover'}
-	vexpand={presentation === 'tab' || presentation === 'subpage'}
-	width-request={presentation === 'popover' ? 316 : undefined}
+	class="a11y-module-panel"
+	ariaLabel="Accessibility"
+	{onBack}
+	{onback}
+	{onClose}
+	{onclose}
 >
 	<A11yQuickPanel
 		{inputMode}
@@ -56,15 +66,17 @@
 		onback={handleBack}
 		onchange={handleA11yChange}
 	/>
-	{#if portal}
-		<label
-			xalign={0}
-			wrap
-			hexpand={presentation !== 'popover'}
-			max-width-chars={presentation === 'popover' ? 44 : undefined}
-			class="shell-pop-sub a11y-portal-hint"
-		>
-			Synced across GTK, Qt, Flatpak, Firefox &amp; Electron via XDG Portal
-		</label>
-	{/if}
-</box>
+	{#snippet footer()}
+		{#if portal}
+			<label
+				xalign={0}
+				wrap
+				hexpand={presentation !== 'popover'}
+				max-width-chars={presentation === 'popover' ? 44 : undefined}
+				class="shell-pop-sub a11y-portal-hint"
+			>
+				Synced across GTK, Qt, Flatpak, Firefox &amp; Electron via XDG Portal
+			</label>
+		{/if}
+	{/snippet}
+</PanelShell>

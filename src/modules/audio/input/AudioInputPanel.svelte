@@ -1,33 +1,33 @@
 <script lang="ts">
 	/**
-	 * Uniform Audio Input / Microphone Panel
-	 * (`src/modules/applets/audio-input/AudioInputPanel.svelte`).
+	 * Uniform Audio Input / Microphone Panel (`src/modules/audio/input/AudioInputPanel.svelte`).
 	 *
 	 * - Supports `presentation: 'popover' | 'subpage' | 'tab' | 'settings' | 'standalone'` + `onBack?`.
 	 * - Accessible mic gain slider, mute toggle, noise suppression switch, input source switcher,
 	 *   recording apps router, and on-demand GPU segmented level visualizer (zero idle capture).
 	 */
-	import type { AudioContract } from './deps.types.ts';
-	import { clipboard } from '#sys/desktop';
+	import type { AudioContract, AudioEndpoint, AudioPortInfo } from './deps.types.ts';
 	import { announce, shortcut } from '#ui/a11y';
 	import { isReducedMotion, onFrame, scaleDuration } from '#ui/motion';
-	import { ref, setup, SignalScope } from '#ui/surface';
+	import { setup, SignalScope } from '#ui/surface';
 	import { desktopStyle, sampleWidgetPalette } from '#ui/theme';
 	import type { ModuleContext, PresentationMode } from '#host';
 	import {
-		ActionRow,
 		clearGskSnapshotFunc,
+		EmptyState,
 		gskFillRoundedRect,
 		MatIcon,
-		PanelScroll,
-		PopoverHeader,
+		PanelShell,
 		setGskSnapshotFunc,
 		Slider,
 		truncate,
+		useCapability,
 		type Rgb01
 	} from '#ui';
-	import { configRevision } from './index.ts';
+	import AudioDeviceList from '../AudioDeviceList.svelte';
+	import AudioRouteWell from '../AudioRouteWell.svelte';
 	import {
+		configRevision,
 		getAudioInputContext,
 		resolveMicStepPercent,
 		resolveSourceCategory,
@@ -56,9 +56,8 @@
 	} = $props();
 
 	const resolvedCtx = $derived(ctx ?? getAudioInputContext());
-	const audio = $derived<AudioContract | undefined>(
-		resolvedCtx?.useOptional<AudioContract>('audio') ?? host?.registry?.useOptional<AudioContract>('audio')
-	);
+	const audioCap = useCapability<AudioContract>(() => resolvedCtx, () => host, 'audio');
+	const audio = $derived(audioCap.value);
 	const handleBack = $derived(onBack ?? onback);
 	const handleClose = $derived(onClose ?? onclose);
 	const wheelStep = $derived.by(() => {
@@ -87,9 +86,6 @@
 	);
 	const defaultSourceCategory = $derived(
 		audio?.defaultSource ? resolveSourceCategory(audio.defaultSource) : 'Microphone'
-	);
-	const defaultSourcePorts = $derived(
-		(audio?.defaultSource?.ports ?? []).filter((p) => p.available)
 	);
 	const rawMicLevel = $derived(
 		audio && !audio.micMuted && Number.isFinite(audio.micLevel)
@@ -220,14 +216,10 @@
 		};
 	});
 
-	// Stop manual mic test automatically when muted or helper disconnects
 	$effect(() => {
-		if (!canTestMic && testingMic) {
-			testingMic = false;
-		}
+		if (!canTestMic && testingMic) testingMic = false;
 	});
 
-	// Run PipeWire peak-detect mic meter ONLY while user explicitly tests mic or an app uses it
 	$effect(() => {
 		const svc = audio;
 		if (!svc?.setMicMeterActive) return;
@@ -237,7 +229,6 @@
 		};
 	});
 
-	// Feed live sample target & start/stop smoothing loop cleanly
 	$effect(() => {
 		targetLevel = rawMicLevel;
 		void meterActive;
@@ -250,7 +241,6 @@
 		}
 	});
 
-	// Close the inline routing drawer if the recorder vanishes or only one source remains
 	$effect(() => {
 		if (routingRecorderId === null) return;
 		const stillExists = audio?.recorders?.some((r) => r.id === routingRecorderId);
@@ -275,21 +265,16 @@
 		}
 	}
 
-	async function selectDefaultSource(id: number | string, name: string, isDefault: boolean) {
-		if (!audio || isDefault) return;
-		await audio.setDefaultSource(id);
-		announce(panelWidget, `Default microphone set to ${name}`, 'medium');
+	async function selectDefaultSource(ep: AudioEndpoint) {
+		if (!audio || ep.isDefault) return;
+		await audio.setDefaultSource(ep.id);
+		announce(panelWidget, `Default microphone set to ${ep.name}`, 'medium');
 	}
 
-	async function selectSourcePort(
-		sourceId: number | string,
-		portName: string,
-		portDesc: string,
-		isActive: boolean
-	) {
+	async function selectSourcePort(sourceId: number | string, port: AudioPortInfo, isActive: boolean) {
 		if (!audio || isActive) return;
-		await audio.setSourcePort(sourceId, portName);
-		announce(panelWidget, `Input port set to ${portDesc}`, 'medium');
+		await audio.setSourcePort(sourceId, port.name);
+		announce(panelWidget, `Input port set to ${port.description}`, 'medium');
 	}
 
 	function toggleMicTest() {
@@ -309,10 +294,6 @@
 		}
 		if (testingMic) {
 			testingMic = false;
-			return true;
-		}
-		if (presentation === 'popover' && handleClose) {
-			handleClose();
 			return true;
 		}
 		return false;
@@ -350,447 +331,325 @@
 	{/if}
 {/snippet}
 
-<box
-	{@attach ref((w) => (panelWidget = w))}
-	{@attach shortcut('Escape', handleEscape, { scope: 'local', phase: 'capture' })}
-	class="audio-input-panel audio-input-panel-{presentation}"
-	orientation="vertical"
+<PanelShell
+	title="Audio Input"
+	subtitle={audio ? truncate(audio.defaultSource?.name ?? 'Default Microphone', 28) : 'Unavailable'}
+	icon="mic"
+	{presentation}
+	showHeader={presentation !== 'settings'}
+	showBack={Boolean(handleBack)}
+	width="compact"
 	spacing={8}
-	width-request={presentation === 'popover' ? 352 : undefined}
-	hexpand={presentation !== 'popover'}
-	vexpand={presentation === 'tab' || presentation === 'subpage'}
-	accessible-role="region"
-	aria-label="Audio Input and Microphone Settings"
+	class={`audio-input-panel audio-input-panel-${presentation}`}
+	ariaLabel="Audio Input and Microphone Settings"
+	scrollable={Boolean(audio)}
+	scrollVexpand={presentation === 'tab' || presentation === 'subpage'}
+	minBodyHeight={presentation === 'subpage' ? 210 : undefined}
+	maxBodyHeight={presentation === 'subpage' ? 380 : 300}
+	banner={audio && audio.nativeHelperAvailable === false
+		? {
+				message: 'Native audio helper (pw-privacy) missing — input lists & live mic test unavailable.',
+				tone: 'warn',
+				icon: 'warning'
+			}
+		: null}
+	{onBack}
+	{onback}
+	onClose={() => {
+		if (!handleEscape() && presentation === 'popover') handleClose?.();
+	}}
+	onbind={(w) => (panelWidget = w)}
+	{headerActions}
 >
-	{#if presentation !== 'settings'}
-		<PopoverHeader
-			title="Audio Input"
-			subtitle={audio ? truncate(audio.defaultSource?.name ?? 'Default Microphone', 28) : 'Unavailable'}
-			icon="mic"
-			showBack={Boolean(handleBack)}
-			onback={handleBack}
-			actions={headerActions}
-		/>
-	{/if}
+	{#snippet top()}
+		{#if audio}
+			{#if presentation === 'settings'}
+				<label xalign={0} class="shell-section-label">AUDIO INPUT</label>
+			{/if}
+
+			<box class="shell-card audio-input-slider-card" orientation="vertical" spacing={8}>
+				<centerbox>
+					<box type="start" spacing={9} valign="center">
+						<box
+							class="cc-device-avatar"
+							class:on={!audio.micMuted}
+							width-request={30}
+							height-request={30}
+							hexpand={false}
+							vexpand={false}
+							halign="center"
+							valign="center"
+						>
+							<MatIcon
+								name={audio.micMuted ? 'mic_off' : defaultSourceIcon}
+								size={15}
+								center
+								class={audio.micMuted ? 'shell-muted' : ''}
+							/>
+						</box>
+						<box orientation="vertical" spacing={0} valign="center">
+							<label
+								xalign={0}
+								class="shell-pop-title"
+								ellipsize="end"
+								width-chars={1}
+								max-width-chars={nameMaxChars}
+							>
+								{audio.defaultSource?.name ?? 'Default Microphone'}
+							</label>
+							<label xalign={0} class="shell-pop-sub">
+								{audio.micMuted
+									? 'Muted'
+									: testingMic
+										? 'Testing input'
+										: isMicInUse
+											? 'In use'
+											: 'Ready'} · {defaultSourceCategory}
+							</label>
+						</box>
+					</box>
+					{#if audio.nativeHelperAvailable !== false}
+						<button
+							type="end"
+							class="shell-chip sm"
+							class:on={testingMic}
+							disabled={audio.micMuted}
+							focusable={!audio.micMuted}
+							aria-pressed={testingMic}
+							aria-label={testingMic ? 'Stop microphone test' : 'Test microphone input level'}
+							tooltip={audio.micMuted
+								? 'Unmute microphone to test input level'
+								: testingMic
+									? 'Stop live microphone test'
+									: 'Monitor live microphone input level'}
+							onclick={toggleMicTest}
+						>
+							<box spacing={4} valign="center">
+								<MatIcon name={testingMic ? 'stop_circle' : 'graphic_eq'} size={14} />
+								<label>{testingMic ? 'Stop Test' : 'Test Mic'}</label>
+							</box>
+						</button>
+					{/if}
+				</centerbox>
+
+				<box spacing={8} valign="center">
+					<button
+						class="shell-icon-btn sm"
+						class:on={!audio.micMuted}
+						focusable
+						aria-pressed={!audio.micMuted}
+						aria-label={audio.micMuted ? 'Unmute microphone' : 'Mute microphone'}
+						tooltip={audio.micMuted ? 'Unmute Microphone' : 'Mute Microphone'}
+						onclick={() => void audio.toggleMicMute()}
+					>
+						<MatIcon name={audio.micMuted ? 'mic_off' : 'mic'} size={16} />
+					</button>
+					<Slider
+						label="Microphone Volume"
+						valueText={audio.micMuted ? 'Muted' : `${audio.micVolume}%`}
+						min={0}
+						max={100}
+						step={1}
+						{wheelStep}
+						muted={audio.micMuted}
+						value={audio.micVolume}
+						oninput={(v: number) => void audio.setMicVolume(v)}
+						ondragstate={(active: boolean) => (micDragging = active)}
+					/>
+					<label
+						width-request={42}
+						xalign={1}
+						class="shell-pop-sub shell-num"
+						class:shell-accent-text={micDragging}
+					>
+						{audio.micMuted ? 'Mute' : `${audio.micVolume}%`}
+					</label>
+				</box>
+
+				{#if audio.nativeHelperAvailable !== false}
+					<revealer
+						reveal-child={meterActive}
+						transition-type="slide-down"
+						transition-duration={scaleDuration(160)}
+					>
+						<box orientation="vertical" spacing={4} accessible-role="status">
+							<centerbox>
+								<box type="start" spacing={5} valign="center">
+									<MatIcon name="graphic_eq" size={13} class="shell-primary-icon" />
+									<label xalign={0} class="shell-pop-sub">
+										{testingMic ? 'Testing microphone level' : 'Microphone input active'}
+									</label>
+								</box>
+								<label type="end" class="shell-pop-sub shell-num">
+									{Math.round(rawMicLevel * 100)}%
+								</label>
+							</centerbox>
+							<gsk-canvas
+								{@attach attachMeterDraw}
+								height-request={14}
+								hexpand
+								accessible-role="meter"
+								aria-label="Live microphone input level"
+								aria-valuenow={Math.round(rawMicLevel * 100)}
+								aria-valuemin={0}
+								aria-valuemax={100}
+								aria-valuetext={`${Math.round(rawMicLevel * 100)}%`}
+							/>
+						</box>
+					</revealer>
+				{/if}
+
+				{#if audio.noiseSuppressionAvailable && audio.setNoiseSuppression}
+					<separator class="shell-divider" />
+					<centerbox>
+						<box type="start" spacing={8} valign="center">
+							<MatIcon
+								name="noise_control_off"
+								size={15}
+								class={audio.noiseSuppression ? 'shell-primary-icon' : 'shell-muted'}
+							/>
+							<box orientation="vertical" spacing={0}>
+								<label xalign={0}>Noise Suppression (RNNoise)</label>
+								<label xalign={0} class="shell-pop-sub">Reduce background noise on calls &amp; recordings</label>
+							</box>
+						</box>
+						<switch
+							type="end"
+							active={Boolean(audio.noiseSuppression)}
+							sensitive={!busyNoiseSuppression}
+							valign="center"
+							aria-label="Toggle microphone noise suppression"
+							onstate-set={(_w: any, next: boolean) => {
+								void setNoiseSuppression(next);
+								return false;
+							}}
+						/>
+					</centerbox>
+				{/if}
+			</box>
+		{/if}
+	{/snippet}
 
 	{#if !audio}
-		<box class="shell-card audio-input-empty" orientation="vertical" spacing={6} halign="fill">
-			<box halign="center"><MatIcon name="mic_off" size={24} class="shell-muted" /></box>
-			<label class="shell-pop-sub" halign="center">No audio provider connected</label>
-		</box>
+		<EmptyState
+			class="shell-card audio-input-empty"
+			icon="mic_off"
+			iconSize={24}
+			title="No audio provider connected"
+		/>
 	{:else}
-		{#if audio.nativeHelperAvailable === false}
-			<box class="shell-card accent compact" spacing={8} valign="center" accessible-role="status">
-				<MatIcon name="warning" size={16} class="shell-warn-icon" />
-				<label xalign={0} hexpand wrap class="shell-pop-sub">
-					Native audio helper (pw-privacy) missing — input lists &amp; live mic test unavailable.
-				</label>
-			</box>
-		{/if}
+		<box
+			{@attach shortcut('Escape', handleEscape, { scope: 'local', phase: 'capture' })}
+			orientation="vertical"
+			spacing={8}
+			valign="start"
+		>
+			<AudioDeviceList
+				kind="source"
+				endpoints={audio.sources}
+				activeEndpoint={audio.defaultSource}
+				ports={audio.defaultSource?.ports ?? []}
+				{nameMaxChars}
+				{portMaxChars}
+				resolveIcon={resolveSourceIcon}
+				resolveCategory={resolveSourceCategory}
+				onSelectEndpoint={(ep) => void selectDefaultSource(ep)}
+				onSelectPort={(id, port, isActive) => void selectSourcePort(id, port, isActive)}
+			/>
 
-		{#if presentation === 'settings'}
-			<label xalign={0} class="shell-section-label">AUDIO INPUT</label>
-		{/if}
-
-		<!-- MICROPHONE HERO CARD (Gain, Mute, On-Demand Test Visualizer & Noise Suppression) -->
-		<box class="shell-card audio-input-slider-card" orientation="vertical" spacing={8}>
-			<centerbox>
-				<box type="start" spacing={9} valign="center">
-					<box
-						class="cc-device-avatar"
-						class:on={!audio.micMuted}
-						width-request={30}
-						height-request={30}
-						hexpand={false}
-						vexpand={false}
-						halign="center"
-						valign="center"
-					>
-						<MatIcon
-							name={audio.micMuted ? 'mic_off' : defaultSourceIcon}
-							size={15}
-							center
-							class={audio.micMuted ? 'shell-muted' : ''}
-						/>
-					</box>
-					<box orientation="vertical" spacing={0} valign="center">
-						<label
-							xalign={0}
-							class="shell-pop-title"
-							ellipsize="end"
-							width-chars={1}
-							max-width-chars={nameMaxChars}
-						>
-							{audio.defaultSource?.name ?? 'Default Microphone'}
-						</label>
-						<label xalign={0} class="shell-pop-sub">
-							{audio.micMuted
-								? 'Muted'
-								: testingMic
-									? 'Testing input'
-									: isMicInUse
-										? 'In use'
-										: 'Ready'} · {defaultSourceCategory}
-						</label>
-					</box>
-				</box>
-				{#if audio.nativeHelperAvailable !== false}
-					<button
-						type="end"
-						class="shell-chip sm"
-						class:on={testingMic}
-						disabled={audio.micMuted}
-						focusable={!audio.micMuted}
-						aria-pressed={testingMic}
-						aria-label={testingMic ? 'Stop microphone test' : 'Test microphone input level'}
-						tooltip={audio.micMuted
-							? 'Unmute microphone to test input level'
-							: testingMic
-								? 'Stop live microphone test'
-								: 'Monitor live microphone input level'}
-						onclick={toggleMicTest}
-					>
-						<box spacing={4} valign="center">
-							<MatIcon name={testingMic ? 'stop_circle' : 'graphic_eq'} size={14} />
-							<label>{testingMic ? 'Stop Test' : 'Test Mic'}</label>
-						</box>
-					</button>
-				{/if}
-			</centerbox>
-
-			<box spacing={8} valign="center">
-				<button
-					class="shell-icon-btn sm"
-					class:on={!audio.micMuted}
-					focusable
-					aria-pressed={!audio.micMuted}
-					aria-label={audio.micMuted ? 'Unmute microphone' : 'Mute microphone'}
-					tooltip={audio.micMuted ? 'Unmute Microphone' : 'Mute Microphone'}
-					onclick={() => void audio.toggleMicMute()}
-				>
-					<MatIcon name={audio.micMuted ? 'mic_off' : 'mic'} size={16} />
-				</button>
-				<Slider
-					label="Microphone Volume"
-					valueText={audio.micMuted ? 'Muted' : `${audio.micVolume}%`}
-					min={0}
-					max={100}
-					step={1}
-					{wheelStep}
-					muted={audio.micMuted}
-					value={audio.micVolume}
-					oninput={(v: number) => void audio.setMicVolume(v)}
-					ondragstate={(active: boolean) => (micDragging = active)}
-				/>
-				<label
-					width-request={42}
-					xalign={1}
-					class="shell-pop-sub shell-num"
-					class:shell-accent-text={micDragging}
-				>
-					{audio.micMuted ? 'Mute' : `${audio.micVolume}%`}
-				</label>
-			</box>
-
-			{#if audio.nativeHelperAvailable !== false}
-				<revealer
-					reveal-child={meterActive}
-					transition-type="slide-down"
-					transition-duration={scaleDuration(160)}
-				>
-					<box orientation="vertical" spacing={4} accessible-role="status">
-						<centerbox>
-							<box type="start" spacing={5} valign="center">
-								<MatIcon name="graphic_eq" size={13} class="shell-primary-icon" />
-								<label xalign={0} class="shell-pop-sub">
-									{testingMic ? 'Testing microphone level' : 'Microphone input active'}
+			{#if audio.recorders.length > 0}
+				<label xalign={0} class="shell-section-label">RECORDING APPS ({audio.recorders.length})</label>
+				<box class="shell-card compact" orientation="vertical" spacing={8}>
+					{#each audio.recorders as rec (rec.id)}
+						{@const currentSource = audio.sources.find((s) => s.id === rec.endpointId) ?? audio.defaultSource}
+						<box class="audio-input-recorder-item" orientation="vertical" spacing={4}>
+							<box spacing={8} valign="center">
+								<button
+									class="shell-icon-btn sm"
+									class:on={!rec.muted}
+									focusable
+									aria-pressed={rec.muted}
+									aria-label={rec.muted ? `Unmute ${rec.name} recording` : `Mute ${rec.name} recording`}
+									tooltip={rec.muted ? `Unmute ${rec.name}` : `Mute ${rec.name}`}
+									onclick={() => void audio.toggleRecorderMute(rec.id)}
+								>
+									<MatIcon
+										name={rec.muted ? 'mic_off' : 'mic'}
+										size={14}
+										class={rec.muted ? 'shell-muted' : 'shell-danger-icon'}
+									/>
+								</button>
+								<box orientation="vertical" spacing={0} hexpand valign="center">
+									<label xalign={0} ellipsize="end" max-width-chars={nameMaxChars}>{rec.name}</label>
+									{#if rec.mediaName && rec.mediaName !== rec.name}
+										<label xalign={0} class="shell-pop-sub" ellipsize="end" max-width-chars={nameMaxChars}>
+											{rec.mediaName}
+										</label>
+									{/if}
+								</box>
+								<label class="shell-pop-sub shell-num" class:shell-muted={rec.muted}>
+									{rec.volume}%
+								</label>
+								<label class="shell-badge {rec.muted || !rec.active ? '' : 'danger'}">
+									{rec.muted ? 'Muted' : rec.active ? 'Live' : 'Idle'}
 								</label>
 							</box>
-							<label type="end" class="shell-pop-sub shell-num">
-								{Math.round(rawMicLevel * 100)}%
-							</label>
-						</centerbox>
-						<gsk-canvas
-							{@attach attachMeterDraw}
-							height-request={14}
-							hexpand
-							accessible-role="meter"
-							aria-label="Live microphone input level"
-							aria-valuenow={Math.round(rawMicLevel * 100)}
-							aria-valuemin={0}
-							aria-valuemax={100}
-							aria-valuetext={`${Math.round(rawMicLevel * 100)}%`}
-						/>
-					</box>
-				</revealer>
-			{/if}
 
-			{#if audio.noiseSuppressionAvailable && audio.setNoiseSuppression}
-				<separator class="shell-divider" />
-				<centerbox>
-					<box type="start" spacing={8} valign="center">
-						<MatIcon
-							name="noise_control_off"
-							size={15}
-							class={audio.noiseSuppression ? 'shell-primary-icon' : 'shell-muted'}
-						/>
-						<box orientation="vertical" spacing={0}>
-							<label xalign={0}>Noise Suppression (RNNoise)</label>
-							<label xalign={0} class="shell-pop-sub">Reduce background noise on calls &amp; recordings</label>
-						</box>
-					</box>
-					<switch
-						type="end"
-						active={Boolean(audio.noiseSuppression)}
-						sensitive={!busyNoiseSuppression}
-						valign="center"
-						aria-label="Toggle microphone noise suppression"
-						onstate-set={(_w: any, next: boolean) => {
-							void setNoiseSuppression(next);
-							return false;
-						}}
-					/>
-				</centerbox>
-			{/if}
-		</box>
-
-		<PanelScroll
-			{presentation}
-			vexpand={presentation === 'tab' || presentation === 'subpage'}
-			minContentHeight={presentation === 'subpage' ? 210 : undefined}
-			maxContentHeight={presentation === 'subpage' ? 380 : presentation === 'popover' ? 300 : undefined}
-			propagateNaturalHeight={presentation === 'popover' || presentation === 'subpage'}
-		>
-			<box orientation="vertical" spacing={8} valign="start">
-				<label xalign={0} class="shell-section-label">INPUT DEVICES ({audio.sources.length})</label>
-				{#if audio.sources.length === 0}
-					<box class="shell-card audio-input-empty" orientation="vertical" spacing={6} halign="fill">
-						<box halign="center"><MatIcon name="mic_none" size={22} class="shell-muted" /></box>
-						<label class="shell-pop-sub" halign="center">No microphones detected</label>
-					</box>
-				{:else}
-					<box
-						class="shell-card compact"
-						orientation="vertical"
-						spacing={2}
-						accessible-role="listbox"
-						aria-label="Input devices"
-					>
-						{#each audio.sources as src (src.id)}
-							{@const icon = resolveSourceIcon(src)}
-							{@const cat = resolveSourceCategory(src)}
-							<ActionRow
-								selected={src.isDefault}
-								label={`${src.name}, ${cat}${src.isDefault ? ', default input' : ''}`}
-								tooltip={`${src.name} · ${cat}`}
-								onclick={() => void selectDefaultSource(src.id, src.name, src.isDefault)}
-								menuItems={[
-									{
-										id: 'def',
-										label: 'Set as Default Input',
-										icon: 'check_circle',
-										checked: src.isDefault,
-										action: () => void selectDefaultSource(src.id, src.name, src.isDefault)
-									},
-									{
-										id: 'copy',
-										label: 'Copy Device Name',
-										icon: 'content_copy',
-										action: () => clipboard.writeText(src.name)
-									}
-								]}
-							>
-								<centerbox>
-									<box type="start" spacing={8} valign="center">
-										<box
-											class="cc-device-avatar"
-											class:on={src.isDefault}
-											width-request={28}
-											height-request={28}
-											hexpand={false}
-											vexpand={false}
-											halign="center"
-											valign="center"
-										>
-											<MatIcon name={icon} size={15} center class={src.isDefault ? '' : 'shell-muted'} />
-										</box>
-										<box orientation="vertical" spacing={0} valign="center">
-											<label xalign={0} ellipsize="end" max-width-chars={nameMaxChars}>{src.name}</label>
-											<label xalign={0} class="shell-pop-sub">
-												{src.isBluetooth ? 'Bluetooth' : cat}{src.muted ? ' · Muted' : src.volume !== undefined ? ` · ${src.volume}%` : ''}
-											</label>
-										</box>
-									</box>
-									<box type="end" spacing={5} valign="center">
-										{#if src.isDefault}
-											<label class="shell-badge accent">Active</label>
-											<MatIcon name="check_circle" size={15} class="shell-primary-icon" />
-										{/if}
-									</box>
-								</centerbox>
-							</ActionRow>
-						{/each}
-					</box>
-				{/if}
-
-				{#if audio.defaultSource && defaultSourcePorts.length > 1}
-					{@const activeSrc = audio.defaultSource}
-					<label xalign={0} class="shell-section-label">INPUT PORT</label>
-					<box
-						class="shell-card compact"
-						orientation="vertical"
-						spacing={2}
-						accessible-role="listbox"
-						aria-label="Input ports"
-					>
-						{#each defaultSourcePorts as port (port.name)}
-							{@const isActivePort = activeSrc.activePort === port.name}
-							<button
-								class="shell-list-btn"
-								class:selected={isActivePort}
-								focusable
-								role="option"
-								aria-selected={isActivePort}
-								aria-label={`Use input port ${port.description}`}
-								tooltip={port.description}
-								onclick={() => void selectSourcePort(activeSrc.id, port.name, port.description, isActivePort)}
-							>
-								<centerbox>
-									<box type="start" spacing={6} valign="center">
-										<MatIcon
-											name="settings_input_component"
-											size={14}
-											class={isActivePort ? 'shell-primary-icon' : 'shell-muted'}
-										/>
-										<label xalign={0} ellipsize="end" max-width-chars={portMaxChars}>{port.description}</label>
-									</box>
-									{#if isActivePort}
-										<MatIcon type="end" name="check_circle" size={14} class="shell-primary-icon" />
-									{/if}
-								</centerbox>
-							</button>
-						{/each}
-					</box>
-				{/if}
-
-				{#if audio.recorders.length > 0}
-					<label xalign={0} class="shell-section-label">RECORDING APPS ({audio.recorders.length})</label>
-					<box class="shell-card compact" orientation="vertical" spacing={8}>
-						{#each audio.recorders as rec (rec.id)}
-							{@const currentSource = audio.sources.find((s) => s.id === rec.endpointId) ?? audio.defaultSource}
-							<box class="audio-input-recorder-item" orientation="vertical" spacing={4}>
-								<box spacing={8} valign="center">
+							<box spacing={6} valign="center" margin-start={4} margin-end={4}>
+								<Slider
+									size="xs"
+									label={`${rec.name} recording volume`}
+									valueText={rec.muted ? 'Muted' : `${rec.volume}%`}
+									min={0}
+									max={100}
+									step={1}
+									{wheelStep}
+									muted={rec.muted}
+									value={rec.volume}
+									oninput={(v: number) => void audio.setRecorderVolume(rec.id, v)}
+								/>
+								{#if audio.sources.length > 1}
 									<button
-										class="shell-icon-btn sm"
-										class:on={!rec.muted}
+										class="shell-chip sm"
+										class:on={routingRecorderId === rec.id}
 										focusable
-										aria-pressed={rec.muted}
-										aria-label={rec.muted ? `Unmute ${rec.name} recording` : `Mute ${rec.name} recording`}
-										tooltip={rec.muted ? `Unmute ${rec.name}` : `Mute ${rec.name}`}
-										onclick={() => void audio.toggleRecorderMute(rec.id)}
-									>
-										<MatIcon
-											name={rec.muted ? 'mic_off' : 'mic'}
-											size={14}
-											class={rec.muted ? 'shell-muted' : 'shell-danger-icon'}
-										/>
-									</button>
-									<box orientation="vertical" spacing={0} hexpand valign="center">
-										<label xalign={0} ellipsize="end" max-width-chars={nameMaxChars}>{rec.name}</label>
-										{#if rec.mediaName && rec.mediaName !== rec.name}
-											<label xalign={0} class="shell-pop-sub" ellipsize="end" max-width-chars={nameMaxChars}>
-												{rec.mediaName}
-											</label>
-										{/if}
-									</box>
-									<label class="shell-pop-sub shell-num" class:shell-muted={rec.muted}>
-										{rec.volume}%
-									</label>
-									<label class="shell-badge {rec.muted || !rec.active ? '' : 'danger'}">
-										{rec.muted ? 'Muted' : rec.active ? 'Live' : 'Idle'}
-									</label>
-								</box>
-
-								<box spacing={6} valign="center" margin-start={4} margin-end={4}>
-									<Slider
-										size="xs"
-										label={`${rec.name} recording volume`}
-										valueText={rec.muted ? 'Muted' : `${rec.volume}%`}
-										min={0}
-										max={100}
-										step={1}
-										{wheelStep}
-										muted={rec.muted}
-										value={rec.volume}
-										oninput={(v: number) => void audio.setRecorderVolume(rec.id, v)}
-									/>
-									{#if audio.sources.length > 1}
-										<button
-											class="shell-chip sm"
-											class:on={routingRecorderId === rec.id}
-											focusable
-											aria-expanded={routingRecorderId === rec.id}
-											aria-label={`Route ${rec.name} input device`}
-											tooltip={`Input: ${currentSource?.name ?? 'Default'} · Click to change`}
-											onclick={() => (routingRecorderId = routingRecorderId === rec.id ? null : rec.id)}
-										>
-											<box spacing={3} valign="center">
-												<MatIcon name="alt_route" size={13} />
-												<label>{truncate(currentSource?.name ?? 'Source', 9)}</label>
-											</box>
-										</button>
-									{/if}
-								</box>
-
-								{#if routingRecorderId === rec.id && audio.sources.length > 1}
-									<box
-										class="shell-card well compact"
-										orientation="vertical"
-										spacing={3}
-										margin-start={4}
-										margin-end={4}
-										accessible-role="listbox"
+										aria-expanded={routingRecorderId === rec.id}
 										aria-label={`Route ${rec.name} input device`}
+										tooltip={`Input: ${currentSource?.name ?? 'Default'} · Click to change`}
+										onclick={() => (routingRecorderId = routingRecorderId === rec.id ? null : rec.id)}
 									>
-										<label xalign={0} class="shell-section-label">RECORD {rec.name.toUpperCase()} FROM</label>
-										{#each audio.sources as src (src.id)}
-											{@const isRouted = rec.endpointId === src.id}
-											<button
-												class="shell-list-btn"
-												class:selected={isRouted}
-												focusable
-												role="option"
-												aria-selected={isRouted}
-												aria-label={`Route ${rec.name} input from ${src.name}`}
-												tooltip={src.name}
-												onclick={() => {
-													void audio.moveRecorder(rec.id, src.id);
-													routingRecorderId = null;
-													announce(panelWidget, `Routed ${rec.name} to ${src.name}`, 'medium');
-												}}
-											>
-												<centerbox>
-													<box type="start" spacing={6} valign="center">
-														<MatIcon
-															name={resolveSourceIcon(src)}
-															size={14}
-															class={isRouted ? 'shell-primary-icon' : 'shell-muted'}
-														/>
-														<label xalign={0} ellipsize="end" max-width-chars={portMaxChars}>{src.name}</label>
-													</box>
-													{#if isRouted}
-														<MatIcon type="end" name="check_circle" size={14} class="shell-primary-icon" />
-													{/if}
-												</centerbox>
-											</button>
-										{/each}
-									</box>
+										<box spacing={3} valign="center">
+											<MatIcon name="alt_route" size={13} />
+											<label>{truncate(currentSource?.name ?? 'Source', 9)}</label>
+										</box>
+									</button>
 								{/if}
 							</box>
-						{/each}
-					</box>
-				{/if}
-			</box>
-		</PanelScroll>
+
+							{#if audio.sources.length > 1}
+								<AudioRouteWell
+									open={routingRecorderId === rec.id}
+									endpoints={audio.sources}
+									selectedId={rec.endpointId}
+									headingLabel={`RECORD ${rec.name.toUpperCase()} FROM`}
+									accessibleLabel={`Route ${rec.name} input device`}
+									actionPrefix={`Route ${rec.name} input from`}
+									maxChars={portMaxChars}
+									checkIcon="check_circle"
+									wellClass="shell-card well compact"
+									marginX={4}
+									resolveIcon={resolveSourceIcon}
+									onSelect={(src) => {
+										void audio.moveRecorder(rec.id, src.id);
+										routingRecorderId = null;
+										announce(panelWidget, `Routed ${rec.name} to ${src.name}`, 'medium');
+									}}
+								/>
+							{/if}
+						</box>
+					{/each}
+				</box>
+			{/if}
+		</box>
 	{/if}
-</box>
+</PanelShell>

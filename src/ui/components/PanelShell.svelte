@@ -37,9 +37,11 @@
 		showBack,
 		showCloseButton = false,
 		width,
+		minBodyHeight,
 		maxBodyHeight,
 		monitorHeight,
 		scrollable = true,
+		scrollVexpand,
 		propagateNaturalHeight,
 		spacing = 10,
 		class: className = '',
@@ -67,13 +69,15 @@
 		showCloseButton?: boolean;
 		/** Popover width preset (`'compact'` = 352, `'wide'` = 396) or explicit px width (applied in `'popover'` mode). */
 		width?: 'compact' | 'wide' | number;
+		minBodyHeight?: number;
 		/** Base vertical scroll cap in px (clamped automatically via `popoverMaxBodyHeight` in popover/subpage). */
 		maxBodyHeight?: number;
 		monitorHeight?: number;
 		scrollable?: boolean;
+		scrollVexpand?: boolean;
 		propagateNaturalHeight?: boolean;
 		spacing?: number;
-		class?: string;
+		class?: any;
 		scrollClass?: string;
 		ariaLabel?: string;
 		error?: string | null;
@@ -191,7 +195,8 @@
 			presentation={resolvedMode}
 			class={scrollClass}
 			hexpand
-			vexpand={resolvedMode === 'tab'}
+			vexpand={scrollVexpand ?? (resolvedMode === 'tab')}
+			minContentHeight={minBodyHeight}
 			maxContentHeight={resolvedMaxHeight}
 			propagateNaturalHeight={resolvedPropagateHeight}
 		>

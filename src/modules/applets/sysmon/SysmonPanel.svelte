@@ -7,15 +7,17 @@
 	import { untrack } from 'svelte';
 	import type { SessionContract } from './deps.types.ts';
 	import { clipboard } from '#sys/desktop';
-	import { announce } from '#ui/a11y';
-	import { setup } from '#ui/surface';
+	import { announce, shortcut } from '#ui/a11y';
 	import type { ModuleContext, PresentationMode } from '#host';
 	import {
 		ContextMenu,
+		EmptyState,
 		MatIcon,
 		MiniMetricChart,
-		PopoverHeader,
+		PanelScroll,
+		PanelShell,
 		SegmentedControl,
+		StatusBanner,
 		truncate,
 		type ContextMenuApi,
 		type ContextMenuItem,
@@ -41,6 +43,8 @@
 		active = true,
 		onBack,
 		onback,
+		onClose,
+		onclose,
 		ctx,
 		session: sessionProp
 	}: {
@@ -48,14 +52,15 @@
 		active?: boolean;
 		onBack?: () => void;
 		onback?: () => void;
+		onClose?: () => void;
+		onclose?: () => void;
 		ctx?: ModuleContext<SysmonModuleConfig>;
 		session?: SessionContract | null;
 	} = $props();
 
 	const resolvedCtx = $derived(ctx ?? getSysmonContext());
 	const session = $derived(sessionProp ?? resolvedCtx?.useOptional<SessionContract>('session') ?? undefined);
-	const handleBack = $derived(onBack ?? onback);
-	const showBack = $derived(Boolean(handleBack && presentation === 'subpage'));
+	const handleClose = $derived(onClose ?? onclose);
 
 	const store = getSysmonStore(() => session);
 	let frozenMetrics = $state.raw(untrack(() => store.current));
@@ -386,31 +391,49 @@
 		const act = armedDanger;
 		if (!act) return;
 		armedDanger = null;
-		if (act.kind === 'sigkill') {
-			const res = await store.forceKillProcess(act.pid);
-			if (res.ok) {
-				if (expandedDetail?.pid === act.pid) expandedDetail = null;
-				announce(panelWidget, `Sent SIGKILL to ${act.name} (PID ${act.pid})`, 'medium');
-			} else {
-				showActionError(res.error ?? `Could not kill ${act.name}`);
-			}
-		} else if (act.kind === 'tree') {
-			const res = await store.endProcessTree(act.pid);
-			if (res.ok) {
-				if (expandedDetail?.pid === act.pid) expandedDetail = null;
-				announce(panelWidget, `Ended process tree for ${act.name}`, 'medium');
-			} else {
-				showActionError(res.error ?? `Could not end tree for ${act.name}`);
-			}
-		} else if (act.kind === 'group' && act.pids) {
-			const res = await store.killGroup(act.pids, false);
-			if (res.ok) {
-				if (expandedDetail && act.pids.includes(expandedDetail.pid)) expandedDetail = null;
-				announce(panelWidget, `Sent SIGTERM to ${act.pids.length} ${act.name} processes`, 'medium');
-			} else {
-				showActionError(res.error ?? `Could not quit ${act.name} processes`);
-			}
+		const [promise, okMsg, errMsg, shouldClear] =
+			act.kind === 'sigkill'
+				? [
+						store.forceKillProcess(act.pid),
+						`Sent SIGKILL to ${act.name} (PID ${act.pid})`,
+						`Could not kill ${act.name}`,
+						() => expandedDetail?.pid === act.pid
+					]
+				: act.kind === 'tree'
+					? [
+							store.endProcessTree(act.pid),
+							`Ended process tree for ${act.name}`,
+							`Could not end tree for ${act.name}`,
+							() => expandedDetail?.pid === act.pid
+						]
+					: act.kind === 'group' && act.pids
+						? [
+								store.killGroup(act.pids, false),
+								`Sent SIGTERM to ${act.pids.length} ${act.name} processes`,
+								`Could not quit ${act.name} processes`,
+								() => Boolean(expandedDetail && act.pids?.includes(expandedDetail.pid))
+							]
+						: [null, '', '', () => false];
+		if (!promise) return;
+		const res = await promise;
+		if (res.ok) {
+			if (shouldClear()) expandedDetail = null;
+			announce(panelWidget, okMsg, 'medium');
+		} else {
+			showActionError(res.error ?? errMsg);
 		}
+	}
+
+	function handlePanelEscape(): boolean {
+		if (armedDanger !== null) {
+			armedDanger = null;
+			return true;
+		}
+		if (actionError !== null) {
+			actionError = null;
+			return true;
+		}
+		return false;
 	}
 
 	function procMenuItems(proc: ProcessEntry, groupPids?: number[]): ContextMenuItem[] {
@@ -542,18 +565,28 @@
 		const release = untrack(() => store.acquirePanel());
 		return () => untrack(() => release());
 	});
-
-	const attachPanel = setup((w: any) => {
-		panelWidget = w;
-		return () => {
-			if (errorDismissTimer !== null) {
-				clearTimeout(errorDismissTimer);
-				errorDismissTimer = null;
-			}
-			if (panelWidget === w) panelWidget = null;
-		};
-	});
 </script>
+
+{#snippet sortColBtn(col: ProcessSortKey, label: string, width: number, ariaLabel: string, device?: 'cpu' | 'memory')}
+	<button
+		class="sm-sort-col"
+		class:sorted={m.sortBy === col}
+		width-request={width}
+		focusable
+		aria-label={ariaLabel}
+		onclick={() => {
+			if (device) selectedDevice = device;
+			store.setSortBy(col);
+		}}
+	>
+		<box spacing={2} halign="end" valign="center">
+			{#if sortArrow(col)}
+				<MatIcon name={sortArrow(col)!} size={12} class="shell-primary-icon" />
+			{/if}
+			<label>{label}</label>
+		</box>
+	</button>
+{/snippet}
 
 {#snippet detailDrawer(proc: ProcessEntry, groupPids: number[], allowGroupQuit: boolean)}
 	<box class="sm-detail" orientation="vertical" spacing={8}>
@@ -664,226 +697,214 @@
 	</box>
 {/snippet}
 
-<box
-	{@attach attachPanel}
+<PanelShell
+	title="System Monitor"
+	subtitle={`${m.totalProcesses} tasks · Load ${load1m}${m.cpuTempC !== null ? ` · ${m.cpuTempC}°C` : ''}${m.swapTotalGb > 0 ? ` · Swap ${m.swapUsedGb.toFixed(1)}/${m.swapTotalGb.toFixed(0)}G` : ''}${manualFreeze ? ' · Frozen' : ''}`}
+	icon="monitoring"
+	{presentation}
+	{onBack}
+	{onback}
+	onClose={handleClose ? () => { if (!handlePanelEscape()) handleClose(); } : undefined}
+	width={576}
+	scrollable={false}
 	class="sm-panel"
-	orientation="vertical"
-	spacing={10}
-	width-request={presentation === 'popover' ? 576 : undefined}
-	vexpand={presentation === 'tab' || presentation === 'standalone'}
-	accessible-role="region"
-	aria-label="System monitor and processes"
-	onkeydown={(e) => {
-		if (e.key === 'Escape') {
-			if (armedDanger !== null) {
-				armedDanger = null;
-				e.preventDefault();
-				return true;
-			}
-			if (actionError !== null) {
-				actionError = null;
-				e.preventDefault();
-				return true;
-			}
+	ariaLabel="System monitor and processes"
+	onbind={(w) => {
+		panelWidget = w;
+		if (!w && errorDismissTimer !== null) {
+			clearTimeout(errorDismissTimer);
+			errorDismissTimer = null;
 		}
-		return false;
 	}}
 >
-	<PopoverHeader
-		title="System Monitor"
-		subtitle={`${m.totalProcesses} tasks · Load ${load1m}${m.cpuTempC !== null ? ` · ${m.cpuTempC}°C` : ''}${m.swapTotalGb > 0 ? ` · Swap ${m.swapUsedGb.toFixed(1)}/${m.swapTotalGb.toFixed(0)}G` : ''}${manualFreeze ? ' · Frozen' : ''}`}
-		icon="monitoring"
-		{showBack}
-		onback={handleBack}
-	>
-		{#snippet actions()}
-			<button
-				class="shell-icon-btn sm"
-				class:on={manualFreeze}
-				focusable
-				aria-pressed={manualFreeze}
-				aria-label={manualFreeze ? 'Resume live process sorting' : 'Freeze process order'}
-				tooltip={manualFreeze ? 'Order frozen · Click to resume' : 'Hold process order'}
-				onclick={() => (manualFreeze = !manualFreeze)}
-			>
-				<MatIcon name={manualFreeze ? 'play_arrow' : 'pause'} size={15} />
-			</button>
-			<button
-				class="shell-icon-btn sm"
-				class:on={grouped}
-				focusable
-				aria-pressed={grouped}
-				aria-label={grouped ? 'Switch to flat process list' : 'Group processes by app'}
-				tooltip={grouped ? 'Grouped by app' : 'Flat process list'}
-				onclick={() => {
-					grouped = !grouped;
-					openGroups = {};
-					expandedDetail = null;
-				}}
-			>
-				<MatIcon name="workspaces" size={15} />
-			</button>
-			<button
-				class="shell-icon-btn sm"
-				focusable
-				aria-label="Refresh system telemetry and processes"
-				tooltip="Refresh now"
-				onclick={() => void store.refreshNow()}
-			>
-				<MatIcon name="refresh" size={15} />
-			</button>
-		{/snippet}
-	</PopoverHeader>
-
-	<!-- Live Bento Telemetry Sparklines -->
-	<box homogeneous spacing={6}>
-		{#each deviceTiles as tile (tile.id)}
-			{@const isSelected = effectiveDevice === tile.id}
-			<button
-				class="sm-tile"
-				class:selected={isSelected}
-				focusable
-				aria-pressed={isSelected}
-				aria-label={tile.tooltip}
-				tooltip={tile.tooltip}
-				onclick={() => {
-					selectedDevice = tile.id;
-					if (tile.sortKey) store.selectSort(tile.sortKey);
-				}}
-			>
-				<box orientation="vertical" spacing={4} hexpand>
-					<centerbox>
-						<box type="start" spacing={4} valign="center">
-							<MatIcon
-								name={tile.icon}
-								size={13}
-								class={isSelected ? 'shell-primary-icon' : 'shell-muted'}
-							/>
-							<label xalign={0} class="sm-tile-label">{tile.label}</label>
-						</box>
-						<label
-							type="end"
-							class="sm-tile-badge shell-num"
-							ellipsize="end"
-							max-width-chars={7}
-						>
-							{tile.badge}
-						</label>
-					</centerbox>
-					<label xalign={0} class="sm-tile-val shell-num" ellipsize="end" max-width-chars={11}>
-						{tile.value}
-					</label>
-					<MiniMetricChart
-						values={tile.history}
-						maximum={tile.maximum}
-						color={tile.color}
-						height={24}
-						label={`${tile.label} history`}
-					/>
-				</box>
-			</button>
-		{/each}
-	</box>
-
-	<!-- Selected Telemetry Focus Readout -->
-	<box class="sm-focus-bar" spacing={8} valign="center">
-		<label class="sm-focus-title">{focusInfo.label}</label>
-		<label xalign={0} hexpand ellipsize="end" class="shell-pop-sub shell-num">
-			{focusInfo.detail}
-		</label>
-	</box>
-
-	<!-- Inline Action Error Banner -->
-	{#if actionError}
-		<centerbox class="sm-error-banner" accessible-role="alert">
-			<box type="start" spacing={8} valign="center">
-				<MatIcon name="error_outline" size={15} class="shell-danger-icon" />
-				<label xalign={0} class="sm-confirm-text" wrap>{actionError}</label>
-			</box>
-			<button
-				type="end"
-				class="sm-quick-btn"
-				width-request={24}
-				height-request={24}
-				focusable
-				aria-label="Dismiss error"
-				tooltip="Dismiss"
-				onclick={() => (actionError = null)}
-			>
-				<MatIcon name="close" size={13} />
-			</button>
-		</centerbox>
-	{/if}
-
-	<!-- Inline Destructive Confirmation Banner (SIGKILL / End Process Tree / Quit All) -->
-	{#if armedDanger}
-		<centerbox class="sm-danger-confirm" accessible-role="alert">
-			<box type="start" spacing={8} valign="center">
-				<MatIcon name="warning" size={16} class="shell-danger-icon" />
-				<label xalign={0} class="sm-confirm-text" wrap>
-					{#if armedDanger.kind === 'sigkill'}
-						Force kill {armedDanger.name} (PID {armedDanger.pid}) with SIGKILL?
-					{:else if armedDanger.kind === 'tree'}
-						End entire process tree for {armedDanger.name} (PID {armedDanger.pid})?
-					{:else}
-						Quit all {armedDanger.pids?.length ?? 0} {armedDanger.name} processes?
-					{/if}
-				</label>
-			</box>
-			<box type="end" spacing={6} valign="center">
-				<button
-					class="shell-btn ghost"
-					focusable
-					aria-label="Cancel destructive action"
-					onclick={() => (armedDanger = null)}
-				>
-					Cancel
-				</button>
-				<button
-					class="shell-btn danger"
-					focusable
-					aria-label={`Confirm action on ${armedDanger.name}`}
-					onclick={() => void executeArmedDanger()}
-				>
-					Confirm
-				</button>
-			</box>
-		</centerbox>
-	{/if}
-
-	<!-- Search & Filter Bar -->
-	<box spacing={8} valign="center">
-		<searchentry
-			class="shell-entry"
-			hexpand
-			placeholder-text="Search apps, PID, or command…"
-			aria-label="Search processes"
-			value={searchQuery}
-			oninput={(v: string) => (searchQuery = v ?? '')}
-			onstop-search={() => {
-				if (searchQuery) searchQuery = '';
+	{#snippet headerActions()}
+		<button
+			class="shell-icon-btn sm"
+			class:on={manualFreeze}
+			focusable
+			aria-pressed={manualFreeze}
+			aria-label={manualFreeze ? 'Resume live process sorting' : 'Freeze process order'}
+			tooltip={manualFreeze ? 'Order frozen · Click to resume' : 'Hold process order'}
+			onclick={() => (manualFreeze = !manualFreeze)}
+		>
+			<MatIcon name={manualFreeze ? 'play_arrow' : 'pause'} size={15} />
+		</button>
+		<button
+			class="shell-icon-btn sm"
+			class:on={grouped}
+			focusable
+			aria-pressed={grouped}
+			aria-label={grouped ? 'Switch to flat process list' : 'Group processes by app'}
+			tooltip={grouped ? 'Grouped by app' : 'Flat process list'}
+			onclick={() => {
+				grouped = !grouped;
+				openGroups = {};
+				expandedDetail = null;
 			}}
-		/>
-		<box width-request={192}>
-			<SegmentedControl
-				options={FILTER_OPTS}
-				value={filterMode}
-				label="Filter processes by owner"
-				onchange={(v: ProcessFilterMode) => (filterMode = v)}
-			/>
-		</box>
-	</box>
+		>
+			<MatIcon name="workspaces" size={15} />
+		</button>
+		<button
+			class="shell-icon-btn sm"
+			focusable
+			aria-label="Refresh system telemetry and processes"
+			tooltip="Refresh now"
+			onclick={() => void store.refreshNow()}
+		>
+			<MatIcon name="refresh" size={15} />
+		</button>
+	{/snippet}
 
-	<!-- Single Lazy Shared ContextMenu (ZERO per-row GtkPopover allocations!) -->
-	<ContextMenu
-		items={activeMenuItems}
-		minWidth={236}
-		label={activeMenuRow ? `${activeMenuRow.proc.name} process actions` : 'Process actions'}
-		onbind={(api) => (sharedRowMenu = api)}
-	/>
+	{#snippet top()}
+		<!-- Live Bento Telemetry Sparklines -->
+		<box homogeneous spacing={6}>
+			{#each deviceTiles as tile (tile.id)}
+				{@const isSelected = effectiveDevice === tile.id}
+				<button
+					class="sm-tile"
+					class:selected={isSelected}
+					focusable
+					aria-pressed={isSelected}
+					aria-label={tile.tooltip}
+					tooltip={tile.tooltip}
+					onclick={() => {
+						selectedDevice = tile.id;
+						if (tile.sortKey) store.selectSort(tile.sortKey);
+					}}
+				>
+					<box orientation="vertical" spacing={4} hexpand>
+						<centerbox>
+							<box type="start" spacing={4} valign="center">
+								<MatIcon
+									name={tile.icon}
+									size={13}
+									class={isSelected ? 'shell-primary-icon' : 'shell-muted'}
+								/>
+								<label xalign={0} class="sm-tile-label">{tile.label}</label>
+							</box>
+							<label
+								type="end"
+								class="sm-tile-badge shell-num"
+								ellipsize="end"
+								max-width-chars={7}
+							>
+								{tile.badge}
+							</label>
+						</centerbox>
+						<label xalign={0} class="sm-tile-val shell-num" ellipsize="end" max-width-chars={11}>
+							{tile.value}
+						</label>
+						<MiniMetricChart
+							values={tile.history}
+							maximum={tile.maximum}
+							color={tile.color}
+							height={24}
+							label={`${tile.label} history`}
+						/>
+					</box>
+				</button>
+			{/each}
+		</box>
+
+		<!-- Selected Telemetry Focus Readout -->
+		<box class="sm-focus-bar" spacing={8} valign="center">
+			<label class="sm-focus-title">{focusInfo.label}</label>
+			<label xalign={0} hexpand ellipsize="end" class="shell-pop-sub shell-num">
+				{focusInfo.detail}
+			</label>
+		</box>
+
+		<!-- Inline Action Error Banner -->
+		{#if actionError}
+			<StatusBanner
+				class="sm-error-banner"
+				tone="error"
+				message={actionError}
+				dismissLabel="Dismiss error"
+				ondismiss={() => (actionError = null)}
+			/>
+		{/if}
+
+		<!-- Inline Destructive Confirmation Banner (SIGKILL / End Process Tree / Quit All) -->
+		{#if armedDanger}
+			<centerbox
+				{@attach shortcut('Escape', handlePanelEscape)}
+				class="sm-danger-confirm"
+				accessible-role="alert"
+			>
+				<box type="start" spacing={8} valign="center">
+					<MatIcon name="warning" size={16} class="shell-danger-icon" />
+					<label xalign={0} class="sm-confirm-text" wrap>
+						{#if armedDanger.kind === 'sigkill'}
+							Force kill {armedDanger.name} (PID {armedDanger.pid}) with SIGKILL?
+						{:else if armedDanger.kind === 'tree'}
+							End entire process tree for {armedDanger.name} (PID {armedDanger.pid})?
+						{:else}
+							Quit all {armedDanger.pids?.length ?? 0} {armedDanger.name} processes?
+						{/if}
+					</label>
+				</box>
+				<box type="end" spacing={6} valign="center">
+					<button
+						class="shell-btn ghost"
+						focusable
+						aria-label="Cancel destructive action"
+						onclick={() => (armedDanger = null)}
+					>
+						Cancel
+					</button>
+					<button
+						class="shell-btn danger"
+						focusable
+						aria-label={`Confirm action on ${armedDanger.name}`}
+						onclick={() => void executeArmedDanger()}
+					>
+						Confirm
+					</button>
+				</box>
+			</centerbox>
+		{/if}
+
+		<!-- Search & Filter Bar -->
+		<box {@attach shortcut('Escape', handlePanelEscape)} spacing={8} valign="center">
+			<searchentry
+				class="shell-entry"
+				hexpand
+				placeholder-text="Search apps, PID, or command…"
+				aria-label="Search processes"
+				value={searchQuery}
+				oninput={(v: string) => (searchQuery = v ?? '')}
+				onstop-search={() => {
+					if (searchQuery) searchQuery = '';
+				}}
+			/>
+			<box width-request={192}>
+				<SegmentedControl
+					options={FILTER_OPTS}
+					value={filterMode}
+					label="Filter processes by owner"
+					onchange={(v: ProcessFilterMode) => (filterMode = v)}
+				/>
+			</box>
+		</box>
+
+		<!-- Single Lazy Shared ContextMenu (ZERO per-row GtkPopover allocations!) -->
+		<ContextMenu
+			items={activeMenuItems}
+			minWidth={236}
+			label={activeMenuRow ? `${activeMenuRow.proc.name} process actions` : 'Process actions'}
+			onbind={(api) => (sharedRowMenu = api)}
+		/>
+	{/snippet}
 
 	<!-- Accessible Process Table (100% semantic <button> rows — ZERO <box onclick>!) -->
-	<box class="sm-list-shell" orientation="vertical" spacing={4} vexpand={presentation === 'tab' || presentation === 'standalone'}>
+	<box
+		{@attach shortcut('Escape', handlePanelEscape)}
+		class="sm-list-shell"
+		orientation="vertical"
+		spacing={4}
+		vexpand={presentation === 'tab' || presentation === 'standalone'}
+	>
 		<box class="sm-col-header" spacing={8} valign="center" margin-end={4}>
 			<box width-request={28} />
 			<button
@@ -901,93 +922,43 @@
 					{/if}
 				</box>
 			</button>
-			<button
-				class="sm-sort-col"
-				class:sorted={m.sortBy === 'cpu'}
-				width-request={60}
-				focusable
-				aria-label="Sort by CPU percentage"
-				onclick={() => {
-					selectedDevice = 'cpu';
-					store.setSortBy('cpu');
-				}}
-			>
-				<box spacing={2} halign="end" valign="center">
-					{#if sortArrow('cpu')}
-						<MatIcon name={sortArrow('cpu')!} size={12} class="shell-primary-icon" />
-					{/if}
-					<label>CPU</label>
-				</box>
-			</button>
-			<button
-				class="sm-sort-col"
-				class:sorted={m.sortBy === 'memory'}
-				width-request={72}
-				focusable
-				aria-label="Sort by memory usage"
-				onclick={() => {
-					selectedDevice = 'memory';
-					store.setSortBy('memory');
-				}}
-			>
-				<box spacing={2} halign="end" valign="center">
-					{#if sortArrow('memory')}
-						<MatIcon name={sortArrow('memory')!} size={12} class="shell-primary-icon" />
-					{/if}
-					<label>Memory</label>
-				</box>
-			</button>
-			<button
-				class="sm-sort-col"
-				class:sorted={m.sortBy === 'pid'}
-				width-request={52}
-				focusable
-				aria-label="Sort by process ID"
-				onclick={() => store.setSortBy('pid')}
-			>
-				<box spacing={2} halign="end" valign="center">
-					{#if sortArrow('pid')}
-						<MatIcon name={sortArrow('pid')!} size={12} class="shell-primary-icon" />
-					{/if}
-					<label>PID</label>
-				</box>
-			</button>
+			{@render sortColBtn('cpu', 'CPU', 60, 'Sort by CPU percentage', 'cpu')}
+			{@render sortColBtn('memory', 'Memory', 72, 'Sort by memory usage', 'memory')}
+			{@render sortColBtn('pid', 'PID', 52, 'Sort by process ID')}
 			<box width-request={76} />
 		</box>
 
-		<scrolledwindow
+		<PanelScroll
+			{presentation}
 			vexpand={presentation === 'tab' || presentation === 'standalone'}
-			max-content-height={presentation === 'popover' || presentation === 'subpage' ? 310 : undefined}
-			propagate-natural-height={presentation === 'popover' || presentation === 'subpage'}
-			vscrollbar-policy="automatic"
-			hscrollbar-policy="never"
+			maxContentHeight={presentation === 'popover' || presentation === 'subpage' ? 310 : undefined}
+			propagateNaturalHeight={presentation === 'popover' || presentation === 'subpage'}
 		>
 			<box orientation="vertical" spacing={3} margin-end={4}>
 				{#if displayRows.length === 0}
 					{@const isLoading = !listReady || m.totalProcesses === 0}
-					<box orientation="vertical" spacing={8} halign="center" margin={24}>
-						<MatIcon
-							name={isLoading ? 'monitoring' : 'search_off'}
-							size={24}
-							class="shell-muted"
-						/>
-						<label class="shell-muted">
-							{isLoading ? 'Loading processes…' : 'No matching processes'}
-						</label>
-						{#if !isLoading && (searchQuery.trim() !== '' || filterMode !== 'all')}
-							<button
-								class="shell-chip sm"
-								focusable
-								aria-label="Clear search and owner filter"
-								onclick={() => {
-									searchQuery = '';
-									filterMode = 'all';
-								}}
-							>
-								Clear filters
-							</button>
-						{/if}
-					</box>
+					<EmptyState
+						icon={isLoading ? 'monitoring' : 'search_off'}
+						title={isLoading ? 'Loading processes…' : 'No matching processes'}
+						margin={24}
+						spacing={8}
+					>
+						{#snippet action()}
+							{#if !isLoading && (searchQuery.trim() !== '' || filterMode !== 'all')}
+								<button
+									class="shell-chip sm"
+									focusable
+									aria-label="Clear search and owner filter"
+									onclick={() => {
+										searchQuery = '';
+										filterMode = 'all';
+									}}
+								>
+									Clear filters
+								</button>
+							{/if}
+						{/snippet}
+					</EmptyState>
 				{:else}
 					{#each visibleRows as row (row.groupKey)}
 						{@const isGroupOpen = Boolean(openGroups[row.groupKey])}
@@ -1201,6 +1172,6 @@
 					{/if}
 				{/if}
 			</box>
-		</scrolledwindow>
+		</PanelScroll>
 	</box>
-</box>
+</PanelShell>

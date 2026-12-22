@@ -1,7 +1,6 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
-	import type { CompositorContract } from './deps.types.ts';
-	import type { PortalContract } from './deps.types.ts';
+	import type { CompositorContract, PortalContract } from './deps.types.ts';
 	import { clipboard } from '#sys/desktop';
 	import { announce, shortcut } from '#ui/a11y';
 	import { setup } from '#ui/surface';
@@ -11,7 +10,9 @@
 		ContextMenu,
 		contextMenuTrigger,
 		MatIcon,
-		PopoverHeader,
+		PanelShell,
+		useCopyFeedback,
+		useDeferredReady,
 		type ContextMenuApi,
 		type ContextMenuItem
 	} from '#ui';
@@ -50,25 +51,13 @@
 		compositor?: CompositorContract | null;
 	} = $props();
 
-	let listReady = $state(false);
-	$effect(() => {
-		if (!active) {
-			listReady = false;
-			return;
-		}
-		const tid = setTimeout(() => {
-			listReady = true;
-		}, 16);
-		return () => clearTimeout(tid);
-	});
+	const deferred = useDeferredReady(() => active, 16);
 
 	const resolvedCtx = $derived(ctx ?? getColorPickerContext());
 	const portal = $derived(portalProp ?? resolvedCtx?.useOptional<PortalContract>('portal') ?? null);
 	const compositor = $derived(compositorProp ?? resolvedCtx?.useOptional<CompositorContract>('compositor') ?? null);
 	const effectiveConfig = $derived(config ?? resolvedCtx?.config ?? {});
-	const handleBack = $derived(onBack ?? onback);
 	const handleClose = $derived(onClose ?? onclose);
-	const showBack = $derived(Boolean(handleBack && presentation === 'subpage'));
 
 	const store = getColorPickerStore();
 	const cpState = $derived(store.current);
@@ -108,8 +97,7 @@
 	let hexInput = $state('');
 	let picking = $state(false);
 	let destroyed = false;
-	let copiedKey = $state<string | null>(null);
-	let copyResetTimer: ReturnType<typeof setTimeout> | null = null;
+	const copyFb = useCopyFeedback(1400);
 	let panelWidget: any = null;
 	let previewArea: any = null;
 	const swatchMenus = new Map<string, ContextMenuApi>();
@@ -125,10 +113,6 @@
 
 	onDestroy(() => {
 		destroyed = true;
-		if (copyResetTimer) {
-			clearTimeout(copyResetTimer);
-			copyResetTimer = null;
-		}
 		swatchMenus.clear();
 	});
 
@@ -184,12 +168,7 @@
 
 	function copyFormat(key: string, label: string, value: string) {
 		clipboard.writeText(value);
-		copiedKey = key;
-		if (copyResetTimer) clearTimeout(copyResetTimer);
-		copyResetTimer = setTimeout(() => {
-			copyResetTimer = null;
-			if (!destroyed) copiedKey = null;
-		}, 1400);
+		copyFb.mark(value, key);
 		announce(panelWidget, `Copied ${label}: ${value}`, 'medium');
 	}
 
@@ -219,7 +198,7 @@
 		announce(panelWidget, 'Cleared color picker history', 'medium');
 	}
 
-	function handleEscape(): boolean {
+	function closeOpenSwatchMenus(): boolean {
 		let closedMenu = false;
 		for (const api of swatchMenus.values()) {
 			if (api.isOpen?.()) {
@@ -227,12 +206,7 @@
 				closedMenu = true;
 			}
 		}
-		if (closedMenu) return true;
-		if (presentation === 'popover' && handleClose) {
-			handleClose();
-			return true;
-		}
-		return false;
+		return closedMenu;
 	}
 
 	async function runPick() {
@@ -270,54 +244,43 @@
 		{ id: 'hsl', label: 'HSL', value: formatted.hsl },
 		{ id: 'oklch', label: 'OKLCH', value: formatted.oklch }
 	]);
-
-	const attachPanel = setup((w: any) => {
-		panelWidget = w;
-		return () => {
-			if (panelWidget === w) panelWidget = null;
-		};
-	});
 </script>
 
-<box
-	{@attach attachPanel}
-	{@attach shortcut('Escape', handleEscape, { scope: 'local', phase: 'capture' })}
+<PanelShell
+	title="Color Picker"
+	subtitle={formatted.hex}
+	icon="colorize"
+	{presentation}
+	width={336}
+	scrollable={false}
 	class="cp-panel"
-	class:standalone={presentation === 'standalone'}
-	orientation="vertical"
-	spacing={10}
-	vexpand={presentation === 'tab' || presentation === 'subpage'}
-	width-request={presentation === 'popover' ? 336 : undefined}
-	accessible-role="region"
-	aria-label="Color picker, format converter, and WCAG contrast checker"
+	ariaLabel="Color picker, format converter, and WCAG contrast checker"
+	{onBack}
+	{onback}
+	onClose={() => {
+		if (!closeOpenSwatchMenus() && presentation === 'popover') handleClose?.();
+	}}
+	onbind={(w) => (panelWidget = w)}
 >
-	<PopoverHeader
-		title="Color Picker"
-		subtitle={formatted.hex}
-		icon="colorize"
-		{showBack}
-		onback={handleBack}
-	>
-		{#snippet actions()}
-			<button
-				class="shell-btn primary cp-pick-btn"
-				disabled={!canPick || picking}
-				focusable
-				aria-label="Pick a color from the screen"
-				tooltip={picking
-					? 'Click any pixel on screen (Esc to cancel)'
-					: canPick
-						? 'Sample any pixel on screen'
-						: 'Requires portal or compositor color picker'}
-				onclick={() => void runPick()}
-			>
-				<box spacing={5} valign="center">
-					<MatIcon name="colorize" size={15} />
-					<label>{picking ? 'Picking…' : 'Pick'}</label>
-				</box>
-			</button>
-		{/snippet}
-	</PopoverHeader>
+	{#snippet headerActions()}
+		<button
+			class="shell-btn primary cp-pick-btn"
+			disabled={!canPick || picking}
+			focusable
+			aria-label="Pick a color from the screen"
+			tooltip={picking
+				? 'Click any pixel on screen (Esc to cancel)'
+				: canPick
+					? 'Sample any pixel on screen'
+					: 'Requires portal or compositor color picker'}
+			onclick={() => void runPick()}
+		>
+			<box spacing={5} valign="center">
+				<MatIcon name="colorize" size={15} />
+				<label>{picking ? 'Picking…' : 'Pick'}</label>
+			</box>
+		</button>
+	{/snippet}
 
 	<!-- Active Swatch + Manual Hex Input -->
 	<box class="shell-card compact" spacing={10} valign="center">
@@ -362,7 +325,7 @@
 	<box class="shell-card compact" orientation="vertical" spacing={4}>
 		<label xalign={0} class="shell-section-label">COPY FORMAT</label>
 		{#each formatRows as fmt (fmt.id)}
-			{@const isCopied = copiedKey === fmt.id}
+			{@const isCopied = copyFb.isCopied(fmt.id)}
 			<button
 				class="shell-list-btn cp-fmt-row"
 				class:selected={isCopied}
@@ -429,7 +392,12 @@
 	</box>
 
 	<!-- Persisted Recent Palette History -->
-	<box class="shell-card compact" orientation="vertical" spacing={6}>
+	<box
+		{@attach shortcut('Escape', closeOpenSwatchMenus, { scope: 'local', phase: 'capture' })}
+		class="shell-card compact"
+		orientation="vertical"
+		spacing={6}
+	>
 		<centerbox>
 			<label type="start" class="shell-section-label">RECENT PALETTE ({historyItems.length})</label>
 			{#if historyItems.length > 0}
@@ -448,7 +416,7 @@
 
 		{#if historyItems.length === 0}
 			<label class="shell-muted" halign="center" margin={8}>Picked colors will appear here</label>
-		{:else if !listReady}
+		{:else if !deferred.ready}
 			<label class="shell-muted" halign="center" margin={8}>Loading palette…</label>
 		{:else}
 			<grid column-spacing={4} row-spacing={6}>
@@ -481,4 +449,4 @@
 			</grid>
 		{/if}
 	</box>
-</box>
+</PanelShell>

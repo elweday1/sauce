@@ -1,5 +1,4 @@
 <script lang="ts">
-	import { POPOVER_WIDTH_COMPACT, popoverMaxBodyHeight } from '#ui/lib/popover-metrics.ts';
 	/**
 	 * Flagship Wi-Fi Panel (`src/modules/wifi/WifiPanel.svelte`).
 	 *
@@ -11,8 +10,7 @@
 	 *   WEP, and 802.1X Enterprise, plus top `<revealer>` for Hidden Networks & Wi-Fi QR Code Share.
 	 * - Clear Saved vs Available network grouping (with collapsible out-of-range saved profiles).
 	 */
-	import { untrack } from 'svelte';
-	import { useConfigRev } from '#ui';
+	import { untrack, type Snippet } from 'svelte';
 	import type { InputModeContract } from './deps.types.ts';
 	import type {
 		NetworkContract,
@@ -35,8 +33,12 @@
 		contextMenuTrigger,
 		generateQrMatrix,
 		MatIcon,
-		PopoverHeader,
+		PanelShell,
 		SegmentedControl,
+		StatusBanner,
+		useCapability,
+		useConfigRev,
+		useCopyFeedback,
 		type ContextMenuApi,
 		type ContextMenuItem,
 		type QrMatrix,
@@ -83,14 +85,10 @@
 			...(config ?? {})
 		};
 	});
-	const network = $derived<NetworkContract | undefined>(
-		resolvedCtx?.useOptional<NetworkContract>('network') ??
-			host?.registry?.useOptional<NetworkContract>('network')
-	);
-	const inputMode = $derived<InputModeContract | undefined>(
-		resolvedCtx?.useOptional<InputModeContract>('input-mode') ??
-			host?.registry?.useOptional<InputModeContract>('input-mode')
-	);
+	const networkCap = useCapability<NetworkContract>(() => resolvedCtx, () => host, 'network');
+	const inputModeCap = useCapability<InputModeContract>(() => resolvedCtx, () => host, 'input-mode');
+	const network = $derived(networkCap.value);
+	const inputMode = $derived(inputModeCap.value);
 	const wifi = $derived(network?.wifi);
 	const handleBack = $derived(onBack ?? onback);
 	const handleClose = $derived(onClose ?? onclose);
@@ -126,8 +124,7 @@
 	let showOutOfRange = $state(false);
 
 	// Hero copy IP feedback & context menu
-	let copiedIp = $state(false);
-	let copyIpTimer: ReturnType<typeof setTimeout> | null = null;
+	const ipCopy = useCopyFeedback(1600);
 	let heroMenu: ContextMenuApi | null = null;
 
 	// Scan completion feedback without layout shift
@@ -223,7 +220,6 @@
 			pinStore.destroy();
 			if (authOpenTimer !== null) clearTimeout(authOpenTimer);
 			if (authUnmountTimer !== null) clearTimeout(authUnmountTimer);
-			if (copyIpTimer !== null) clearTimeout(copyIpTimer);
 			if (scanDoneTimer !== null) clearTimeout(scanDoneTimer);
 			qrPassword = '';
 			drawerPassword = '';
@@ -241,12 +237,7 @@
 	function triggerCopyIp(ip: string) {
 		if (!ip) return;
 		clipboard.writeText(ip);
-		copiedIp = true;
-		if (copyIpTimer !== null) clearTimeout(copyIpTimer);
-		copyIpTimer = setTimeout(() => {
-			copyIpTimer = null;
-			copiedIp = false;
-		}, 1600);
+		ipCopy.mark(ip);
 	}
 
 	const SECURITY_OPTIONS: Array<SegmentOption<WifiSecurityType>> = [
@@ -1027,236 +1018,206 @@
 	</box>
 {/snippet}
 
-<box
-	{@attach shortcut('Escape', handlePanelEscape)}
-	class="wifi-panel wifi-panel-{presentation}"
-	orientation="vertical"
-	spacing={8}
-	width-request={presentation === 'popover' ? POPOVER_WIDTH_COMPACT : undefined}
-	hexpand={presentation !== 'popover'}
-	vexpand={presentation !== 'popover' && presentation !== 'settings'}
-	accessible-role="region"
-	aria-label="Wi-Fi Settings"
->
-	{#snippet toolbarActions()}
-		{#if wifi?.enabled}
+{#snippet wifiEmptyCard(icon: string, title: string, subtitle: string, actions?: Snippet, opts?: { valign?: string; vexpand?: boolean; maxWidthChars?: number })}
+	<box
+		class="shell-card wifi-empty-state"
+		orientation="vertical"
+		spacing={10}
+		halign="fill"
+		hexpand={presentation !== 'popover'}
+		valign={opts?.valign}
+		vexpand={opts?.vexpand}
+	>
+		<box class="wifi-state-emblem" width-request={44} height-request={44} hexpand={false} vexpand={false} halign="center" valign="center">
+			<MatIcon name={icon} size={22} center class="shell-muted" />
+		</box>
+		<box orientation="vertical" spacing={3} halign="center">
+			<label class="shell-pop-title" halign="center">{title}</label>
+			<label class="shell-pop-sub" halign="center" wrap max-width-chars={opts?.maxWidthChars ?? 34} justify="center">
+				{subtitle}
+			</label>
+		</box>
+		{#if actions}
+			<box spacing={6} halign="center">
+				{@render actions()}
+			</box>
+		{/if}
+	</box>
+{/snippet}
+
+{#snippet toolbarActions()}
+	{#if wifi?.enabled}
+		<button
+			class="shell-icon-btn sm"
+			class:on={drawerOpen && drawerHidden}
+			focusable
+			aria-label="Join hidden Wi-Fi network"
+			aria-expanded={drawerOpen && drawerHidden}
+			tooltip="Join Hidden Network"
+			onclick={() => (drawerOpen && drawerHidden ? closeDrawer() : openHiddenJoinDrawer())}
+		>
+			<MatIcon name="add" size={15} />
+		</button>
+		{#if wifi.hotspot.supported}
 			<button
 				class="shell-icon-btn sm"
-				class:on={drawerOpen && drawerHidden}
+				class:on={wifi.hotspot.active}
+				disabled={Boolean(wifi.hotspot.busy)}
 				focusable
-				aria-label="Join hidden Wi-Fi network"
-				aria-expanded={drawerOpen && drawerHidden}
-				tooltip="Join Hidden Network"
-				onclick={() => (drawerOpen && drawerHidden ? closeDrawer() : openHiddenJoinDrawer())}
-			>
-				<MatIcon name="add" size={15} />
-			</button>
-			{#if wifi.hotspot.supported}
-				<button
-					class="shell-icon-btn sm"
-					class:on={wifi.hotspot.active}
-					disabled={Boolean(wifi.hotspot.busy)}
-					focusable
-					aria-label={wifi.hotspot.active ? 'Stop Wi-Fi Hotspot' : 'Start Wi-Fi Hotspot'}
-					aria-pressed={wifi.hotspot.active}
-					tooltip={wifi.hotspot.active ? 'Stop Wi-Fi Hotspot' : 'Start Wi-Fi Hotspot'}
-					onclick={() => {
-						if (!wifi.hotspot.active && wifi.connected) {
-							confirmHotspot = !confirmHotspot;
-						} else {
-							confirmHotspot = false;
-							void toggleHotspot();
-						}
-					}}
-				>
-					<MatIcon name="wifi_tethering" size={15} />
-				</button>
-			{/if}
-			<button
-				class="shell-icon-btn sm"
-				class:on={wifi.scanning}
-				focusable
-				aria-label={wifi.scanning ? 'Scanning for Wi-Fi networks' : 'Scan for Wi-Fi networks'}
-				aria-busy={wifi.scanning}
-				tooltip={wifi.scanning ? 'Scanning nearby networks…' : 'Refresh Networks'}
+				aria-label={wifi.hotspot.active ? 'Stop Wi-Fi Hotspot' : 'Start Wi-Fi Hotspot'}
+				aria-pressed={wifi.hotspot.active}
+				tooltip={wifi.hotspot.active ? 'Stop Wi-Fi Hotspot' : 'Start Wi-Fi Hotspot'}
 				onclick={() => {
-					if (!wifi.scanning) void wifi.scan();
+					if (!wifi.hotspot.active && wifi.connected) {
+						confirmHotspot = !confirmHotspot;
+					} else {
+						confirmHotspot = false;
+						void toggleHotspot();
+					}
 				}}
 			>
-				<MatIcon name="refresh" size={15} class={wifi.scanning ? 'shell-spin' : ''} />
+				<MatIcon name="wifi_tethering" size={15} />
 			</button>
 		{/if}
-		{#if wifi}
-			<switch
-				active={wifi.enabled}
-				valign="center"
-				aria-label={wifi.enabled ? 'Turn Wi-Fi off' : 'Turn Wi-Fi on'}
-				onstate-set={(_w: any, next: boolean) => {
-					if (next !== wifi.enabled) void setWifiEnabled(next);
-					return false;
-				}}
-			/>
-		{/if}
+		<button
+			class="shell-icon-btn sm"
+			class:on={wifi.scanning}
+			focusable
+			aria-label={wifi.scanning ? 'Scanning for Wi-Fi networks' : 'Scan for Wi-Fi networks'}
+			aria-busy={wifi.scanning}
+			tooltip={wifi.scanning ? 'Scanning nearby networks…' : 'Refresh Networks'}
+			onclick={() => {
+				if (!wifi.scanning) void wifi.scan();
+			}}
+		>
+			<MatIcon name="refresh" size={15} class={wifi.scanning ? 'shell-spin' : ''} />
+		</button>
+	{/if}
+	{#if wifi}
+		<switch
+			active={wifi.enabled}
+			valign="center"
+			aria-label={wifi.enabled ? 'Turn Wi-Fi off' : 'Turn Wi-Fi on'}
+			onstate-set={(_w: any, next: boolean) => {
+				if (next !== wifi.enabled) void setWifiEnabled(next);
+				return false;
+			}}
+		/>
+	{/if}
+{/snippet}
+
+<PanelShell
+	title="Wi-Fi"
+	subtitle={headerSubtitle}
+	icon="wifi"
+	{presentation}
+	showHeader={presentation !== 'settings'}
+	showBack={Boolean(handleBack)}
+	width="compact"
+	spacing={8}
+	{monitorHeight}
+	scrollable={Boolean(network && wifi?.enabled) && presentation !== 'settings'}
+	scrollVexpand={presentation !== 'popover' && presentation !== 'settings'}
+	minBodyHeight={presentation === 'subpage' ? 260 : undefined}
+	maxBodyHeight={presentation === 'subpage' ? 410 : presentation === 'popover' ? 350 : undefined}
+	class={`wifi-panel wifi-panel-${presentation}`}
+	ariaLabel="Wi-Fi Settings"
+	onBack={handleBack}
+	onClose={handleClose ? () => { if (!handlePanelEscape()) handleClose(); } : undefined}
+>
+	{#snippet headerActions()}
+		{@render toolbarActions()}
 	{/snippet}
 
-	{#if presentation === 'settings'}
-		<box class="shell-card compact" hexpand valign="center">
-			<centerbox hexpand>
-				<box type="start" spacing={9} valign="center">
-					<box
-						class="cc-device-avatar"
-						class:on={Boolean(wifi?.enabled)}
-						width-request={30}
-						height-request={30}
-						hexpand={false}
-						vexpand={false}
-						halign="center"
-						valign="center"
-					>
-						<MatIcon
-							name={network?.airplaneMode && !wifi?.enabled
-								? 'airplanemode_active'
-								: wifi?.hotspot.active
-									? 'wifi_tethering'
-									: wifiSignalIcon(wifi?.signal ?? 0, Boolean(wifi?.enabled), Boolean(wifi?.connected))}
-							size={15}
-							center
-							class={wifi?.enabled ? '' : 'shell-muted'}
+	{#snippet top()}
+		{#if presentation === 'settings'}
+			<box class="shell-card compact" hexpand valign="center">
+				<centerbox hexpand>
+					<box type="start" spacing={9} valign="center">
+						<box
+							class="cc-device-avatar"
+							class:on={Boolean(wifi?.enabled)}
+							width-request={30}
+							height-request={30}
+							hexpand={false}
+							vexpand={false}
+							halign="center"
+							valign="center"
+						>
+							<MatIcon
+								name={network?.airplaneMode && !wifi?.enabled
+									? 'airplanemode_active'
+									: wifi?.hotspot.active
+										? 'wifi_tethering'
+										: wifiSignalIcon(wifi?.signal ?? 0, Boolean(wifi?.enabled), Boolean(wifi?.connected))}
+								size={15}
+								center
+								class={wifi?.enabled ? '' : 'shell-muted'}
+							/>
+						</box>
+						<box orientation="vertical" spacing={1} valign="center">
+							<label xalign={0} class="shell-pop-title">Wi-Fi Radio</label>
+							<label xalign={0} class="shell-pop-sub shell-num" ellipsize="end" max-width-chars={44}>
+								{headerSubtitle}
+							</label>
+						</box>
+					</box>
+					<box type="end" spacing={6} valign="center">
+						{@render toolbarActions()}
+					</box>
+				</centerbox>
+			</box>
+		{/if}
+
+		{#if network && wifi?.enabled}
+			<!-- SMOOTH ZERO-GAP DISCLOSURE STACK (Errors, Portal, Hotspot, Confirm, QR, Secret, Hidden Join) -->
+			<box {@attach shortcut('Escape', handlePanelEscape)} orientation="vertical" spacing={0}>
+				<revealer
+					reveal-child={Boolean(errorMessage)}
+					transition-type="slide-down"
+					transition-duration={scaleDuration(180)}
+				>
+					<box margin-bottom={8}>
+						<StatusBanner
+							class="wifi-error-banner"
+							tone="error"
+							icon="error"
+							message={lastErrorText}
+							dismissLabel="Dismiss error"
+							ondismiss={() => (errorMessage = null)}
 						/>
 					</box>
-					<box orientation="vertical" spacing={1} valign="center">
-						<label xalign={0} class="shell-pop-title">Wi-Fi Radio</label>
-						<label xalign={0} class="shell-pop-sub shell-num" ellipsize="end" max-width-chars={44}>
-							{headerSubtitle}
-						</label>
-					</box>
-				</box>
-				<box type="end" spacing={6} valign="center">
-					{@render toolbarActions()}
-				</box>
-			</centerbox>
-		</box>
-	{:else}
-		<PopoverHeader
-			title="Wi-Fi"
-			subtitle={headerSubtitle}
-			icon="wifi"
-			showBack={Boolean(handleBack)}
-			onback={handleBack}
-		>
-			{#snippet actions()}
-				{@render toolbarActions()}
-			{/snippet}
-		</PopoverHeader>
-	{/if}
+				</revealer>
 
-	{#if !network || !wifi}
-		<box class="shell-card wifi-empty-state" orientation="vertical" spacing={10} halign="fill">
-			<box class="wifi-state-emblem" width-request={44} height-request={44} hexpand={false} vexpand={false} halign="center" valign="center">
-				<MatIcon name="wifi_off" size={22} center class="shell-muted" />
-			</box>
-			<box orientation="vertical" spacing={3} halign="center">
-				<label class="shell-pop-title" halign="center">NetworkManager Unavailable</label>
-				<label class="shell-pop-sub" halign="center" wrap max-width-chars={34} justify="center">
-					No network provider is active on this session.
-				</label>
-			</box>
-		</box>
-	{:else if !wifi.enabled}
-		<box
-			class="shell-card wifi-empty-state"
-			orientation="vertical"
-			spacing={10}
-			halign="fill"
-			valign={presentation === 'settings' ? 'start' : 'center'}
-			vexpand={presentation !== 'popover' && presentation !== 'settings'}
-		>
-			<box class="wifi-state-emblem" width-request={44} height-request={44} hexpand={false} vexpand={false} halign="center" valign="center">
-				<MatIcon name={network.airplaneMode ? 'airplanemode_active' : 'wifi_off'} size={22} center class="shell-muted" />
-			</box>
-			<box orientation="vertical" spacing={3} halign="center">
-				<label class="shell-pop-title" halign="center">
-					{network.airplaneMode ? 'Airplane mode is enabled' : 'Wi-Fi is turned off'}
-				</label>
-				<label class="shell-pop-sub" halign="center" wrap max-width-chars={34} justify="center">
-					{network.airplaneMode
-						? 'Wireless radios are paused. Turn off Airplane Mode or re-enable Wi-Fi to browse networks.'
-						: 'Turn on Wi-Fi to view saved profiles and join nearby wireless networks.'}
-				</label>
-			</box>
-			<box spacing={6} halign="center">
-				{#if network.airplaneMode}
-					<button
-						class="shell-chip sm"
-						focusable
-						aria-label="Turn off Airplane Mode"
-						onclick={() => void disableAirplaneMode()}
-					>
-						<box spacing={5} valign="center">
-							<MatIcon name="airplanemode_inactive" size={14} />
-							<label>Airplane Off</label>
-						</box>
-					</button>
-				{/if}
-				<button
-					class="shell-btn primary"
-					focusable
-					aria-label="Turn on Wi-Fi"
-					onclick={() => void setWifiEnabled(true)}
+				<revealer
+					reveal-child={wifi.captivePortal}
+					transition-type="slide-down"
+					transition-duration={scaleDuration(180)}
 				>
-					<box spacing={6} valign="center">
-						<MatIcon name="wifi" size={16} />
-						<label>Turn On Wi-Fi</label>
+					<box margin-bottom={8}>
+						<StatusBanner
+							class="wifi-portal-banner"
+							tone="warn"
+							icon="captive_portal"
+							title="Captive Portal Sign-In Required"
+							message="This network requires browser login for full access."
+						>
+							{#snippet actions()}
+								<button
+									class="shell-btn primary"
+									focusable
+									aria-label="Open captive portal sign-in page"
+									onclick={() => {
+										void launchCaptivePortal(mergedConfig.portalCheckUrl);
+										if (presentation === 'popover') handleClose?.();
+									}}
+								>
+									Sign in
+								</button>
+							{/snippet}
+						</StatusBanner>
 					</box>
-				</button>
-			</box>
-		</box>
-	{:else}
-		<!-- SMOOTH ZERO-GAP DISCLOSURE STACK (Errors, Portal, Hotspot, Confirm, QR, Secret, Hidden Join) -->
-		<box orientation="vertical" spacing={0}>
-			<revealer
-				reveal-child={Boolean(errorMessage)}
-				transition-type="slide-down"
-				transition-duration={scaleDuration(180)}
-			>
-				<box class="shell-card compact wifi-error-banner" spacing={8} margin-bottom={8} valign="center" accessible-role="alert">
-					<MatIcon name="error" size={16} class="shell-danger-icon" />
-					<label xalign={0} hexpand wrap class="wifi-banner-msg">{lastErrorText}</label>
-					<button
-						class="shell-icon-btn sm"
-						focusable
-						aria-label="Dismiss error"
-						onclick={() => (errorMessage = null)}
-					>
-						<MatIcon name="close" size={14} />
-					</button>
-				</box>
-			</revealer>
-
-			<revealer
-				reveal-child={wifi.captivePortal}
-				transition-type="slide-down"
-				transition-duration={scaleDuration(180)}
-			>
-				<box class="shell-card compact wifi-portal-banner" spacing={8} margin-bottom={8} valign="center" accessible-role="alert">
-					<MatIcon name="captive_portal" size={18} class="shell-warn-icon" />
-					<box orientation="vertical" spacing={1} hexpand valign="center">
-						<label xalign={0} class="shell-pop-title">Captive Portal Sign-In Required</label>
-						<label xalign={0} class="wifi-banner-msg" wrap>This network requires browser login for full access.</label>
-					</box>
-					<button
-						class="shell-btn primary"
-						focusable
-						aria-label="Open captive portal sign-in page"
-						onclick={() => {
-							void launchCaptivePortal(mergedConfig.portalCheckUrl);
-							if (presentation === 'popover') handleClose?.();
-						}}
-					>
-						Sign in
-					</button>
-				</box>
-			</revealer>
+				</revealer>
 
 			<revealer
 				reveal-child={confirmHotspot && !wifi.hotspot.active}
@@ -1523,12 +1484,65 @@
 					</box>
 				{/if}
 			</revealer>
-		</box>
+			</box>
+		{/if}
+	{/snippet}
 
-		<!-- NETWORK LISTS -->
-		{#snippet panelBody()}
-			{#if network && wifi}
-				<box orientation="vertical" spacing={10} valign="start">
+	{#if !network || !wifi}
+		{@render wifiEmptyCard(
+			'wifi_off',
+			'NetworkManager Unavailable',
+			'No network provider is active on this session.'
+		)}
+	{:else if !wifi.enabled}
+		{#snippet wifiOffActions()}
+			{#if network.airplaneMode}
+				<button
+					class="shell-chip sm"
+					focusable
+					aria-label="Turn off Airplane Mode"
+					onclick={() => void disableAirplaneMode()}
+				>
+					<box spacing={5} valign="center">
+						<MatIcon name="airplanemode_inactive" size={14} />
+						<label>Airplane Off</label>
+					</box>
+				</button>
+			{/if}
+			<button
+				class="shell-btn primary"
+				focusable
+				aria-label="Turn on Wi-Fi"
+				onclick={() => void setWifiEnabled(true)}
+			>
+				<box spacing={6} valign="center">
+					<MatIcon name="wifi" size={16} />
+					<label>Turn On Wi-Fi</label>
+				</box>
+			</button>
+		{/snippet}
+		{@render wifiEmptyCard(
+			network.airplaneMode ? 'airplanemode_active' : 'wifi_off',
+			network.airplaneMode ? 'Airplane mode is enabled' : 'Wi-Fi is turned off',
+			network.airplaneMode
+				? 'Wireless radios are paused. Turn off Airplane Mode or re-enable Wi-Fi to browse networks.'
+				: 'Turn on Wi-Fi to view saved profiles and join nearby wireless networks.',
+			wifiOffActions,
+			{
+				valign: presentation === 'settings' ? 'start' : 'center',
+				vexpand: presentation !== 'popover' && presentation !== 'settings'
+			}
+		)}
+	{:else}
+		<box
+			{@attach shortcut('Escape', handlePanelEscape)}
+			orientation="vertical"
+			spacing={10}
+			valign="start"
+			hexpand={presentation === 'settings'}
+			margin-end={presentation === 'settings' ? 0 : 8}
+			margin-bottom={presentation === 'settings' ? 0 : 4}
+		>
 					{#if wifi.connected || (network.primaryKind === 'ethernet' && network.ethernet.connected)}
 						{@const heroIp = wifi.connected ? wifi.ipAddress : network.ethernet.ipAddress}
 						{@const isWiredFallback = !wifi.connected && network.ethernet.connected}
@@ -1639,15 +1653,15 @@
 									{#if heroIp}
 										<button
 											class="wifi-spec-pill interactive"
-											class:copied={copiedIp}
+											class:copied={ipCopy.copied}
 											focusable
 											aria-label={`Copy IP address ${heroIp}`}
-											tooltip={copiedIp ? 'Copied IP address' : `Click to copy ${heroIp}`}
+											tooltip={ipCopy.copied ? 'Copied IP address' : `Click to copy ${heroIp}`}
 											onclick={() => triggerCopyIp(heroIp)}
 										>
 											<box spacing={4} valign="center">
-												<MatIcon name={copiedIp ? 'check' : 'dns'} size={12} class={copiedIp ? 'shell-good-icon' : 'shell-muted'} />
-												<label class="shell-num">{copiedIp ? 'Copied!' : heroIp}</label>
+												<MatIcon name={ipCopy.copied ? 'check' : 'dns'} size={12} class={ipCopy.copied ? 'shell-good-icon' : 'shell-muted'} />
+												<label class="shell-num">{ipCopy.copied ? 'Copied!' : heroIp}</label>
 											</box>
 										</button>
 									{/if}
@@ -1680,14 +1694,14 @@
 											{#if heroIp}
 												<button
 													class="shell-chip sm"
-													class:on={copiedIp}
+													class:on={ipCopy.copied}
 													focusable
 													aria-label={`Copy IP ${heroIp}`}
 													onclick={() => triggerCopyIp(heroIp)}
 												>
 													<box spacing={5} valign="center">
-														<MatIcon name={copiedIp ? 'check' : 'content_copy'} size={13} />
-														<label>{copiedIp ? 'Copied' : 'Copy IP'}</label>
+														<MatIcon name={ipCopy.copied ? 'check' : 'content_copy'} size={13} />
+														<label>{ipCopy.copied ? 'Copied' : 'Copy IP'}</label>
 													</box>
 												</button>
 											{/if}
@@ -1706,14 +1720,14 @@
 										{:else if heroIp}
 											<button
 												class="shell-chip sm"
-												class:on={copiedIp}
+												class:on={ipCopy.copied}
 												focusable
 												aria-label={`Copy Ethernet IP ${heroIp}`}
 												onclick={() => triggerCopyIp(heroIp)}
 											>
 												<box spacing={5} valign="center">
-													<MatIcon name={copiedIp ? 'check' : 'content_copy'} size={13} />
-													<label>{copiedIp ? 'Copied IP' : 'Copy IP'}</label>
+													<MatIcon name={ipCopy.copied ? 'check' : 'content_copy'} size={13} />
+													<label>{ipCopy.copied ? 'Copied IP' : 'Copy IP'}</label>
 												</box>
 											</button>
 										{/if}
@@ -1832,45 +1846,22 @@
 					{/if}
 
 					{#if active && aps.length === 0 && !wifi.connected && !wifi.scanning}
-						<box class="shell-card wifi-empty-state" orientation="vertical" spacing={10} halign="fill">
-							<box class="wifi-state-emblem" width-request={44} height-request={44} hexpand={false} vexpand={false} halign="center" valign="center">
-								<MatIcon name="wifi_find" size={22} center class="shell-muted" />
-							</box>
-							<box orientation="vertical" spacing={3} halign="center">
-								<label class="shell-pop-title" halign="center">No networks found nearby</label>
-								<label class="shell-pop-sub" halign="center" wrap max-width-chars={32} justify="center">
-									Scan again or join a hidden wireless network manually.
-								</label>
-							</box>
-							<box spacing={6} halign="center">
-								<button class="shell-chip sm on" focusable onclick={() => void wifi.scan()}>
-									Scan Networks
-								</button>
-								<button class="shell-chip sm" focusable onclick={openHiddenJoinDrawer}>
-									Join Hidden…
-								</button>
-							</box>
-						</box>
+						{#snippet emptyScanActions()}
+							<button class="shell-chip sm on" focusable onclick={() => void wifi.scan()}>
+								Scan Networks
+							</button>
+							<button class="shell-chip sm" focusable onclick={openHiddenJoinDrawer}>
+								Join Hidden…
+							</button>
+						{/snippet}
+						{@render wifiEmptyCard(
+							'wifi_find',
+							'No networks found nearby',
+							'Scan again or join a hidden wireless network manually.',
+							emptyScanActions,
+							{ maxWidthChars: 32 }
+						)}
 					{/if}
-				</box>
-			{/if}
-		{/snippet}
-
-		{#if presentation === 'settings'}
-			{@render panelBody()}
-		{:else}
-			<scrolledwindow
-				vexpand={presentation !== 'popover'}
-				min-content-height={presentation === 'subpage' ? 260 : undefined}
-				max-content-height={presentation === 'subpage' ? popoverMaxBodyHeight(monitorHeight, 410) : presentation === 'popover' ? popoverMaxBodyHeight(monitorHeight, 350) : undefined}
-				propagate-natural-height={presentation === 'popover' || presentation === 'subpage'}
-				vscrollbar-policy="automatic"
-				hscrollbar-policy="never"
-			>
-				<box orientation="vertical" margin-end={8} margin-bottom={4}>
-					{@render panelBody()}
-				</box>
-			</scrolledwindow>
-		{/if}
+		</box>
 	{/if}
-</box>
+</PanelShell>

@@ -8,11 +8,10 @@
 	 * - Simple inline shortcut labels (`Reboot (R)`, `Shut Down (P)`, etc.).
 	 */
 	import { untrack } from 'svelte';
-	import { announce, focusTrap, rovingTabIndex } from '#ui/a11y';
+	import { announce, rovingTabIndex } from '#ui/a11y';
 	import { setup } from '#ui/surface';
-	import { blurTarget } from '#ui/theme';
 	import type { ModuleContext } from '#host';
-	import { createModalTransition, getA11yStore, MatIcon } from '#ui';
+	import { getA11yStore, MatIcon, OverlayShell } from '#ui';
 	import { createHoldFill, type HoldFillController, type HoldFillTone } from './hold-fill.ts';
 	import { powerMenuStore, type PowerActionId } from './state.svelte.ts';
 
@@ -63,39 +62,6 @@
 	let menuWindow: any = null;
 	const fillControllers = new Map<PowerActionId, HoldFillController>();
 
-	// Standardized 180 Hz Wayland enter + blur-synchronized exit transition
-	let mounted = $state(false);
-	let entered = $state(false);
-	let exiting = $state(false);
-
-	const modalTransition = createModalTransition(
-		{
-			getOpen: () => powerMenuStore.isOpen,
-			setWindowVisible: (v) => {
-				mounted = v;
-			},
-			getWindowVisible: () => mounted,
-			setEntered: (v) => {
-				entered = v;
-			},
-			setClosing: (v) => {
-				exiting = v;
-			},
-			getClosing: () => exiting
-		},
-		{
-			enterDurationMs: 185,
-			exitDurationMs: 175,
-			spring: true,
-			onEntered: () => {
-				if (menuWindow) {
-					const summary = visibleActions.map((a) => `${a.key} ${a.label}`).join(', ');
-					announce(menuWindow, `Power menu opened. Hold ${summary}.`, 'medium');
-				}
-			}
-		}
-	);
-
 	function resetAllHolds(): void {
 		holdingId = null;
 		for (const ctrl of fillControllers.values()) {
@@ -144,22 +110,15 @@
 	}
 
 	$effect(() => {
-		const open = powerMenuStore.isOpen;
-		untrack(() => {
-			if (!open) {
+		if (!powerMenuStore.isOpen) {
+			untrack(() => {
 				focusedActionId = null;
 				resetAllHolds();
-			}
-			modalTransition.syncOpen(open);
-		});
+			});
+		}
 	});
 
-	$effect(() => {
-		return () => {
-			resetAllHolds();
-			modalTransition.dispose();
-		};
-	});
+	$effect(() => () => resetAllHolds());
 
 	// Announce power action errors to assistive technology as soon as they occur
 	$effect(() => {
@@ -225,15 +184,6 @@
 		}
 	}
 
-	const attachWindow = setup((win: any) => {
-		menuWindow = win;
-		const disposeTrans = modalTransition.attachWindow(win);
-		return () => {
-			if (typeof disposeTrans === 'function') disposeTrans();
-			if (menuWindow === win) menuWindow = null;
-		};
-	});
-
 	function attachHoldShader(action: PowerActionDef) {
 		return setup((area: any) => {
 			const ctrl = createHoldFill({
@@ -253,171 +203,152 @@
 	}
 </script>
 
-{#if mounted}
-	<window
-		{@attach attachWindow}
-		class={['shell-powermenu-window', { 'tablet-mode': isTablet }]}
-		namespace="shell-powermenu"
-		layer="overlay"
-		anchor={['top', 'bottom', 'left', 'right']}
-		exclusivity="ignore"
-		keymode={powerMenuStore.isOpen && !exiting ? 'exclusive' : 'none'}
-		{monitor}
-		visible={true}
-		decorated={false}
-		onkeydowncapture={handleWindowKeyDown}
-		onkeyupcapture={handleWindowKeyUp}
-	>
-		<overlay hexpand vexpand>
-			<button
-				class="pm-dismiss-layer"
-				hexpand
-				vexpand
-				halign="fill"
-				valign="fill"
-				focusable={false}
-				aria-label="Close power menu"
-				onclick={closeAll}
-			/>
-			<fixed type="overlay" overflow="visible" halign="center" valign="center" {@attach modalTransition.attachStage}>
-				<box
-					class="shell-surface-popover pm-dialog"
-					class:entered
-					class:exiting
-					{@attach modalTransition.attachDialog}
-					{@attach blurTarget('modal')}
-					{@attach focusTrap({ onEscape: closeAll })}
-					orientation="vertical"
-					spacing={12}
-					accessible-role="dialog"
-					aria-label="Power menu"
+<OverlayShell
+	open={powerMenuStore.isOpen}
+	onClose={closeAll}
+	namespace="shell-powermenu"
+	ariaLabel="Power menu"
+	dismissLabel="Close power menu"
+	{monitor}
+	windowClass="shell-powermenu-window"
+	scrimClass="pm-dismiss-layer"
+	dialogClass="pm-dialog"
+	spacing={12}
+	closeOnEscape={false}
+	onWindowBind={(w) => (menuWindow = w)}
+	onkeydowncapture={handleWindowKeyDown}
+	onkeyupcapture={handleWindowKeyUp}
+	onEntered={() => {
+		if (menuWindow) {
+			const summary = visibleActions.map((a) => `${a.key} ${a.label}`).join(', ');
+			announce(menuWindow, `Power menu opened. Hold ${summary}.`, 'medium');
+		}
+	}}
+>
+	{#snippet children()}
+		<centerbox class="pm-header">
+			<box type="start" spacing={8} valign="center">
+				<label class="pm-title">Power</label>
+				<label class="pm-subtitle">Hold button or shortcut</label>
+			</box>
+			<box type="end" spacing={6} valign="center">
+				<button
+					class="pm-close-btn"
+					width-request={26}
+					height-request={26}
+					focusable
+					aria-label="Close power menu"
+					tooltip="Close (Esc)"
+					onclick={closeAll}
 				>
-					<centerbox class="pm-header">
-						<box type="start" spacing={8} valign="center">
-							<label class="pm-title">Power</label>
-							<label class="pm-subtitle">Hold button or shortcut</label>
-						</box>
-						<box type="end" spacing={6} valign="center">
-							<button
-								class="pm-close-btn"
-								width-request={26}
-								height-request={26}
-								focusable
-								aria-label="Close power menu"
-								tooltip="Close (Esc)"
-								onclick={closeAll}
-							>
-								<MatIcon name="close" size={15} />
-							</button>
-						</box>
-					</centerbox>
+					<MatIcon name="close" size={15} />
+				</button>
+			</box>
+		</centerbox>
 
-					<box
-						class="pm-grid"
-						{@attach rovingTabIndex({ orientation: 'horizontal', wrap: true })}
-						spacing={8}
-						homogeneous
-						accessible-role="toolbar"
-						aria-label="Power actions"
-					>
-						{#each visibleActions as action (action.id)}
-							{@const isHolding = holdingId === action.id}
-							<button
-								class="pm-card"
+		<box
+			class="pm-grid"
+			{@attach rovingTabIndex({ orientation: 'horizontal', wrap: true })}
+			spacing={8}
+			homogeneous
+			accessible-role="toolbar"
+			aria-label="Power actions"
+		>
+			{#each visibleActions as action (action.id)}
+				{@const isHolding = holdingId === action.id}
+				<button
+					class="pm-card"
+					class:warn={action.tone === 'warn'}
+					class:danger={action.danger}
+					class:holding={isHolding}
+					width-request={isTablet ? 118 : 108}
+					height-request={isTablet ? 98 : 88}
+					focusable
+					disabled={isBusy}
+					aria-label={`${action.label} (${action.key}), hold to execute`}
+					tooltip={`Hold to ${action.label.toLowerCase()} (${action.key})`}
+					onfocus={() => (focusedActionId = action.id)}
+					onblur={() => {
+						if (focusedActionId === action.id) focusedActionId = null;
+						cancelHold(action.id);
+					}}
+					onpointerdowncapture={(ev: { button?: number }) => {
+						if (ev.button === 0) startHold(action.id);
+					}}
+					onpointerupcapture={() => cancelHold(action.id)}
+					onpointerup={() => cancelHold(action.id)}
+					onpointercancel={() => cancelHold(action.id)}
+					onpointerleave={() => cancelHold(action.id)}
+				>
+					<overlay hexpand vexpand>
+						<drawingarea
+							{@attach attachHoldShader(action)}
+							hexpand
+							vexpand
+							halign="fill"
+							valign="fill"
+							can-target={false}
+							focusable={false}
+						/>
+						<box
+							type="overlay"
+							class="pm-card-content"
+							orientation="vertical"
+							spacing={8}
+							halign="center"
+							valign="center"
+						>
+							<box
+								class="pm-icon-well"
 								class:warn={action.tone === 'warn'}
 								class:danger={action.danger}
 								class:holding={isHolding}
-								width-request={isTablet ? 118 : 108}
-								height-request={isTablet ? 98 : 88}
-								focusable
-								disabled={isBusy}
-								aria-label={`${action.label} (${action.key}), hold to execute`}
-								tooltip={`Hold to ${action.label.toLowerCase()} (${action.key})`}
-								onfocus={() => (focusedActionId = action.id)}
-								onblur={() => {
-									if (focusedActionId === action.id) focusedActionId = null;
-									cancelHold(action.id);
-								}}
-								onpointerdowncapture={(ev: { button?: number }) => {
-									if (ev.button === 0) startHold(action.id);
-								}}
-								onpointerupcapture={() => cancelHold(action.id)}
-								onpointerup={() => cancelHold(action.id)}
-								onpointercancel={() => cancelHold(action.id)}
-								onpointerleave={() => cancelHold(action.id)}
+								width-request={40}
+								height-request={40}
+								halign="center"
+								valign="center"
 							>
-								<overlay hexpand vexpand>
-									<drawingarea
-										{@attach attachHoldShader(action)}
-										hexpand
-										vexpand
-										halign="fill"
-										valign="fill"
-										can-target={false}
-										focusable={false}
+								<box hexpand vexpand halign="center" valign="center">
+									<MatIcon
+										name={action.icon}
+										size={20}
+										class={isHolding
+											? 'pm-icon-holding'
+											: action.danger
+												? 'shell-danger-icon'
+												: action.tone === 'warn'
+													? 'shell-warn-icon'
+													: 'shell-primary-icon'}
 									/>
-									<box
-										type="overlay"
-										class="pm-card-content"
-										orientation="vertical"
-										spacing={8}
-										halign="center"
-										valign="center"
-									>
-										<box
-											class="pm-icon-well"
-											class:warn={action.tone === 'warn'}
-											class:danger={action.danger}
-											class:holding={isHolding}
-											width-request={40}
-											height-request={40}
-											halign="center"
-											valign="center"
-										>
-											<box hexpand vexpand halign="center" valign="center">
-												<MatIcon
-													name={action.icon}
-													size={20}
-													class={isHolding
-														? 'pm-icon-holding'
-														: action.danger
-															? 'shell-danger-icon'
-															: action.tone === 'warn'
-																? 'shell-warn-icon'
-																: 'shell-primary-icon'}
-												/>
-											</box>
-										</box>
-										<label class="pm-card-label" halign="center">
-											{action.label} ({action.key})
-										</label>
-									</box>
-								</overlay>
-							</button>
-						{/each}
-					</box>
-
-					{#if powerMenuStore.errorMessage}
-						<centerbox class="pm-error-bar" accessible-role="alert">
-							<box type="start" spacing={8} valign="center">
-								<MatIcon name="error" size={15} class="shell-danger-icon" />
-								<label class="pm-error-text" xalign={0} wrap max-width-chars={52}>
-									{powerMenuStore.errorMessage}
-								</label>
+								</box>
 							</box>
-							<button
-								type="end"
-								class="pm-error-dismiss"
-								focusable
-								aria-label="Dismiss power error"
-								onclick={() => powerMenuStore.clearError()}
-							>
-								<label>Dismiss</label>
-							</button>
-						</centerbox>
-					{/if}
+							<label class="pm-card-label" halign="center">
+								{action.label} ({action.key})
+							</label>
+						</box>
+					</overlay>
+				</button>
+			{/each}
+		</box>
+
+		{#if powerMenuStore.errorMessage}
+			<centerbox class="pm-error-bar" accessible-role="alert">
+				<box type="start" spacing={8} valign="center">
+					<MatIcon name="error" size={15} class="shell-danger-icon" />
+					<label class="pm-error-text" xalign={0} wrap max-width-chars={52}>
+						{powerMenuStore.errorMessage}
+					</label>
 				</box>
-			</fixed>
-		</overlay>
-	</window>
-{/if}
+				<button
+					type="end"
+					class="pm-error-dismiss"
+					focusable
+					aria-label="Dismiss power error"
+					onclick={() => powerMenuStore.clearError()}
+				>
+					<label>Dismiss</label>
+				</button>
+			</centerbox>
+		{/if}
+	{/snippet}
+</OverlayShell>

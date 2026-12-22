@@ -11,38 +11,35 @@
 	import { untrack } from 'svelte';
 	import { clipboard } from '#sys/desktop';
 	import { announce } from '#ui/a11y';
-	import { clickGesture, nativeDragSource, swipeToDismiss } from '#ui/gestures';
+	import { swipeToDismiss } from '#ui/gestures';
 	import { animateWidgetExit, scaleDuration } from '#ui/motion';
-	import { isFocusedEditable, isWidgetRtl, setup, SignalScope } from '#ui/surface';
+	import { isFocusedEditable, isWidgetRtl, ref, setup, SignalScope } from '#ui/surface';
 	import type { ModuleContext, PresentationMode } from '#host';
 	import type { FocusModeId, NotificationEntry, SessionContract } from './deps.types.ts';
 	import {
 		ContextMenu,
-		CoverImage,
+		EmptyState,
 		MatIcon,
+		PanelScroll,
 		PopoverHeader,
 		SegmentedControl,
-		TrayIcon,
 		UndoToast,
 		VirtualList,
 		truncate,
+		useCopyFeedback,
 		type ContextMenuApi,
 		type ContextMenuItem,
 		type SegmentOption
 	} from '#ui';
+	import NotificationCard from './NotificationCard.svelte';
 	import {
-		extractProgressValue,
 		FOCUS_MODES,
 		formatRemainingMs,
-		formatTimeAgo,
 		getFocusModeMeta,
 		groupNotifications,
 		msUntilTomorrowMorning,
 		normAppKey,
 		notifStore,
-		resolveNotificationGlyph,
-		resolveNotificationIconFile,
-		resolveNotificationIconName,
 		SNOOZE_PRESETS,
 		splitNotificationDayBuckets,
 		type NotificationGroup
@@ -95,10 +92,8 @@
 	const collapseGroupTimers = new Map<string, ReturnType<typeof setTimeout>>();
 	let expandedMsgs = $state<Record<string, boolean>>({});
 	let replyDrafts = $state<Record<string, string>>({});
-	let copiedOtpId = $state<string | null>(null);
-	let copiedOtpTimer: ReturnType<typeof setTimeout> | null = null;
+	const otpCopy = useCopyFeedback(1200);
 	let dndMenu: ContextMenuApi | null = null;
-	let itemCtxMenus: Record<string, ContextMenuApi | null> = {};
 
 	$effect(() => {
 		void searchQuery;
@@ -226,47 +221,30 @@
 	const remainingGroups = $derived(Math.max(0, groups.length - visibleGroups.length));
 	const totalCount = $derived(items.length);
 
+	function pruneRecord<T>(rec: Record<string, T>, live: Set<string>): Record<string, T> | null {
+		const keys = Object.keys(rec);
+		if (!keys.some((k) => !live.has(k))) return null;
+		const next: Record<string, T> = {};
+		for (const k of keys) {
+			if (live.has(k)) next[k] = rec[k];
+		}
+		return next;
+	}
+
 	// Prune per-notification UI state when notifications are dismissed (gated on `active`)
 	$effect(() => {
 		if (!active) return;
 		const liveIds = new Set(items.map((it) => it.id));
 		const liveGroupKeys = new Set(groups.map((g) => g.key));
 		untrack(() => {
-			for (const id of Object.keys(itemCtxMenus)) {
-				if (!liveIds.has(id)) delete itemCtxMenus[id];
-			}
-			const msgKeys = Object.keys(expandedMsgs);
-			if (msgKeys.some((k) => !liveIds.has(k))) {
-				const next: Record<string, boolean> = {};
-				for (const k of msgKeys) {
-					if (liveIds.has(k)) next[k] = expandedMsgs[k];
-				}
-				expandedMsgs = next;
-			}
-			const draftKeys = Object.keys(replyDrafts);
-			if (draftKeys.some((k) => !liveIds.has(k))) {
-				const next: Record<string, string> = {};
-				for (const k of draftKeys) {
-					if (liveIds.has(k)) next[k] = replyDrafts[k];
-				}
-				replyDrafts = next;
-			}
-			const grpKeys = Object.keys(expandedGroups);
-			if (grpKeys.some((k) => !liveGroupKeys.has(k))) {
-				const next: Record<string, boolean> = {};
-				for (const k of grpKeys) {
-					if (liveGroupKeys.has(k)) next[k] = expandedGroups[k];
-				}
-				expandedGroups = next;
-			}
-			const mountedKeys = Object.keys(mountedGroups);
-			if (mountedKeys.some((k) => !liveGroupKeys.has(k))) {
-				const next: Record<string, boolean> = {};
-				for (const k of mountedKeys) {
-					if (liveGroupKeys.has(k)) next[k] = mountedGroups[k];
-				}
-				mountedGroups = next;
-			}
+			const nextMsgs = pruneRecord(expandedMsgs, liveIds);
+			if (nextMsgs) expandedMsgs = nextMsgs;
+			const nextDrafts = pruneRecord(replyDrafts, liveIds);
+			if (nextDrafts) replyDrafts = nextDrafts;
+			const nextExp = pruneRecord(expandedGroups, liveGroupKeys);
+			if (nextExp) expandedGroups = nextExp;
+			const nextMounted = pruneRecord(mountedGroups, liveGroupKeys);
+			if (nextMounted) mountedGroups = nextMounted;
 		});
 	});
 
@@ -282,6 +260,7 @@
 			groupWidgets.clear();
 		};
 	});
+
 	const activeFocusMeta = $derived(getFocusModeMeta(focusMode));
 	const dndRemainingText = $derived(formatRemainingMs(dndUntilMs, clockNowMs));
 
@@ -429,33 +408,13 @@
 	function copyOtpInPanel(item: NotificationEntry): void {
 		if (!item.otpCode) return;
 		void clipboard.writeText(item.otpCode);
-		copiedOtpId = item.id;
+		otpCopy.mark(item.otpCode, item.id);
 		announce(panelWidget, `Verification code ${item.otpCode} copied`, 'medium');
-		if (copiedOtpTimer !== null) clearTimeout(copiedOtpTimer);
-		copiedOtpTimer = setTimeout(() => {
-			copiedOtpTimer = null;
-			if (copiedOtpId === item.id) copiedOtpId = null;
-		}, 1200);
 	}
 
-	function resolveBodyMarkup(item: NotificationEntry): string | null {
-		const provider = notifs as
-			| (typeof notifs & { getBodyMarkup?: (id: string) => string | null })
-			| null;
-		const fromProvider = provider?.getBodyMarkup?.(item.id);
-		if (typeof fromProvider === 'string' && fromProvider.length > 0) return fromProvider;
-		return typeof item.bodyMarkup === 'string' && item.bodyMarkup.length > 0
-			? item.bodyMarkup
-			: null;
-	}
-
-	function bindCardWidget(id: string) {
-		return setup((w: any) => {
-			cardWidgets.set(id, w);
-			return () => {
-				if (cardWidgets.get(id) === w) cardWidgets.delete(id);
-			};
-		});
+	function setCardWidget(id: string, w: any | null): void {
+		if (w) cardWidgets.set(id, w);
+		else cardWidgets.delete(id);
 	}
 
 	function bindGroupWidget(key: string) {
@@ -515,13 +474,6 @@
 			});
 		}
 	}
-
-	const attachSearchEntry = setup((w: any) => {
-		searchEntryWidget = w;
-		return () => {
-			if (searchEntryWidget === w) searchEntryWidget = null;
-		};
-	});
 
 	function snoozeItem(item: NotificationEntry, label: string, durationMs: number): void {
 		void notifs?.snooze?.(item.id, durationMs);
@@ -635,12 +587,9 @@
 			scope.dispose();
 			panelMapped = false;
 			if (panelWidget === w) panelWidget = null;
-			if (copiedOtpTimer !== null) {
-				clearTimeout(copiedOtpTimer);
-				copiedOtpTimer = null;
-			}
 		};
 	});
+
 	function handleKeyDownCapture(e: { key: string; altKey?: boolean; ctrlKey?: boolean }): boolean {
 		if (e.ctrlKey && e.key.toLowerCase() === 'f' && page === 'main') {
 			searchOpen = true;
@@ -653,17 +602,6 @@
 			return true;
 		}
 		if (e.key === 'Escape') {
-			if (isFocusedEditable(panelWidget)) {
-				if (searchQuery.trim().length > 0) {
-					searchQuery = '';
-					return true;
-				}
-				if (searchOpen) {
-					searchOpen = false;
-					return true;
-				}
-				return false;
-			}
 			if (searchQuery.trim().length > 0) {
 				searchQuery = '';
 				return true;
@@ -672,6 +610,7 @@
 				searchOpen = false;
 				return true;
 			}
+			if (isFocusedEditable(panelWidget)) return false;
 			if (page !== 'main') {
 				page = 'main';
 				return true;
@@ -695,330 +634,39 @@
 	isGroupExpanded: boolean
 )}
 	{@const isCollapsedGroup = isGroupHead && group.count > 1 && !isGroupExpanded}
-	{@const isMsgExpanded = Boolean(expandedMsgs[item.id])}
-	{@const isUnread = sessionUnreadIds.has(item.id)}
-	{@const hasOpenBtn =
-		Boolean(item.hasDefaultAction) && !item.actions.some((a) => a.key === 'default')}
-	{@const showSummary =
-		Boolean(item.summary) &&
-		item.summary.trim().toLowerCase() !== item.appName.trim().toLowerCase()}
-	{@const appMuted = isAppMuted(item.appName)}
-	{@const iconFile = resolveNotificationIconFile(item)}
-	{@const iconName = resolveNotificationIconName(item)}
-	{@const hasNativeIcon = Boolean(iconFile || (iconName && iconName !== 'notifications'))}
-	{@const semanticGlyph = hasNativeIcon ? null : resolveNotificationGlyph(item.appName, item.summary)}
-	{@const progressVal = extractProgressValue(notifs, item)}
-	<box
-		{@attach bindCardWidget(item.id)}
-		class={['notif-card', posCls, { critical: item.urgency >= 2, interactive: true, unread: isUnread }]}
-		spacing={10}
-		valign="start"
-		{@attach clickGesture(
-			() => {
-				if (isCollapsedGroup) clearGroup(group);
-				else dismissItemAnimated(item.id);
-			},
-			{ button: 2, capture: true }
-		)}
-		{@attach swipeToDismiss({
-			direction: 'both',
-			threshold: 84,
-			enabled: () => !isCollapsedGroup,
-			onDismiss: () => void notifs?.dismiss(item.id)
-		})}
-		onrightclick={() => itemCtxMenus[item.id]?.open()}
-	>
-		<ContextMenu
-			items={() => buildItemMenu(item)}
-			minWidth={244}
-			label={`Options for ${item.appName}`}
-			onbind={(api) => (itemCtxMenus[item.id] = api)}
-		/>
-
-		{#if item.urgency >= 2}
-			<box class="notif-critical-bar" vexpand />
-		{/if}
-
-		<!-- Main Content Column -->
-		<box orientation="vertical" spacing={5} hexpand>
-			<box spacing={8} valign="start">
-				<button
-					class="notif-card-hit"
-					hexpand
-					focusable
-					aria-expanded={isGroupHead && group.count > 1 ? isGroupExpanded : isMsgExpanded}
-					aria-label={`${item.appName}: ${item.summary}. ${isGroupHead && group.count > 1 ? (isGroupExpanded ? 'Collapse group' : `Expand ${group.count} alerts`) : isMsgExpanded ? 'Collapse details' : 'Expand details'}`}
-					onclick={() => {
-						if (isGroupHead && group.count > 1) toggleGroup(group.key);
-						else toggleMsg(item.id);
-					}}
-				>
-					<box spacing={10} valign="start" hexpand>
-						<!-- App Avatar -->
-						<box
-							class={['notif-avatar', { monogram: !hasNativeIcon }]}
-							width-request={34}
-							height-request={34}
-							hexpand={false}
-							vexpand={false}
-							halign="start"
-							valign="start"
-						>
-							<box hexpand vexpand halign="center" valign="center">
-								{#if hasNativeIcon}
-									<TrayIcon file={iconFile} iconName={iconName} size={20} radius={5} />
-								{:else if semanticGlyph}
-									<MatIcon name={semanticGlyph} size={16} class="shell-primary-icon" />
-								{:else}
-									<label class="notif-monogram-letter" xalign={0.5} yalign={0.5}>
-										{(item.appName || '?').charAt(0).toUpperCase()}
-									</label>
-								{/if}
-							</box>
-						</box>
-
-						<box orientation="vertical" spacing={2} hexpand>
-							<box spacing={5} valign="center">
-								{#if isUnread}
-									<box class="notif-unread-dot" width-request={6} height-request={6} valign="center" />
-								{/if}
-								<label xalign={0} class="notif-app" ellipsize="end" max-width-chars={16}>
-									{item.appName}
-								</label>
-								<label class="shell-pop-sub shell-num">· {formatTimeAgo(item.timestampMs, clockNowMs)}</label>
-								{#if appMuted}
-									<MatIcon name="notifications_off" size={12} class="shell-muted" />
-								{/if}
-								{#if item.snoozedUntilMs && item.snoozedUntilMs > clockNowMs}
-									<label class="shell-badge info">Snoozed</label>
-								{/if}
-							</box>
-
-							{#if showSummary}
-								<label
-									xalign={0}
-									class="notif-summary"
-									wrap
-									lines={isMsgExpanded ? 0 : 1}
-									ellipsize={isMsgExpanded ? 'none' : 'end'}
-								>
-									{item.summary}
-								</label>
-							{/if}
-
-							{#if item.body}
-								{@const bodyMarkup = privacyMask && !isMsgExpanded ? null : resolveBodyMarkup(item)}
-								{#if bodyMarkup}
-									<label
-										xalign={0}
-										class="notif-body"
-										wrap
-										lines={isMsgExpanded ? 0 : 2}
-										ellipsize={isMsgExpanded ? 'none' : 'end'}
-										use-markup={true}
-										markup={bodyMarkup}
-									/>
-								{:else}
-									<label
-										xalign={0}
-										class="notif-body"
-										wrap
-										lines={isMsgExpanded ? 0 : 2}
-										ellipsize={isMsgExpanded ? 'none' : 'end'}
-									>
-										{privacyMask && !isMsgExpanded ? 'Notification content hidden' : item.body}
-									</label>
-								{/if}
-							{/if}
-
-							{#if progressVal !== null && !privacyMask}
-								<box spacing={6} valign="center" margin-top={2}>
-									<progressbar
-										class="np-value-bar"
-										fraction={progressVal / 100}
-										hexpand
-										aria-label={`${item.summary || item.appName} progress`}
-										aria-valuenow={progressVal}
-										aria-valuemin={0}
-										aria-valuemax={100}
-									/>
-									<label class="shell-pop-sub shell-num">{progressVal}%</label>
-								</box>
-							{/if}
-						</box>
-					</box>
-				</button>
-
-				{#if item.imagePath && !privacyMask && !isMsgExpanded}
-					<box
-						class="np-thumb-drag"
-						overflow="hidden"
-						tooltip="Drag image to another app"
-						{@attach nativeDragSource({
-							action: 'copy',
-							getFiles: () => (item.imagePath ? [item.imagePath] : []),
-							iconName: 'image-x-generic'
-						})}
-					>
-						<CoverImage file={item.imagePath} width={44} height={44} radius={8} />
-					</box>
-				{/if}
-
-				<!-- Card Action Icons: Stack Count, Options/Snooze Menu, Dismiss -->
-				<box spacing={3} valign="start">
-					{#if isGroupHead && group.count > 1}
-						<button
-							class="np-stack-toggle"
-							focusable
-							aria-expanded={isGroupExpanded}
-							aria-label={isGroupExpanded
-								? `Collapse ${group.count} from ${group.appName}`
-								: `Expand ${group.count} from ${group.appName}`}
-							onclick={() => toggleGroup(group.key)}
-						>
-							<box spacing={2} valign="center">
-								<label class="notif-count-pill shell-num" class:expanded={isGroupExpanded}>
-									{group.count}
-								</label>
-								<MatIcon
-									name="keyboard_arrow_down"
-									size={15}
-									class={isGroupExpanded ? 'notif-chevron expanded' : 'notif-chevron'}
-								/>
-							</box>
-						</button>
-					{/if}
-					<button
-						class="shell-icon-btn sm np-mini-btn"
-						width-request={26}
-						height-request={26}
-						focusable
-						aria-label={`Snooze or configure rules for ${item.appName}`}
-						tooltip="Snooze & app rules"
-						onclick={() => itemCtxMenus[item.id]?.open()}
-					>
-						<MatIcon name="more_horiz" size={14} class="shell-muted" />
-					</button>
-					<button
-						class="shell-icon-btn sm notif-dismiss np-mini-btn"
-						width-request={26}
-						height-request={26}
-						focusable
-						aria-label={isCollapsedGroup
-							? `Dismiss all ${group.count} from ${group.appName}`
-							: `Dismiss notification from ${item.appName}`}
-						tooltip={isCollapsedGroup ? `Clear all ${group.count}` : 'Dismiss'}
-						onclick={() => {
-							if (isCollapsedGroup) clearGroup(group);
-							else dismissItemAnimated(item.id);
-						}}
-					>
-						<MatIcon name="close" size={14} class="shell-muted" />
-					</button>
-				</box>
-			</box>
-
-			<!-- Expanded Full Preview Image -->
-			{#if isMsgExpanded && item.imagePath && !privacyMask}
-				<box
-					class="np-thumb-drag"
-					overflow="hidden"
-					margin-top={2}
-					tooltip="Drag image to another app"
-					{@attach nativeDragSource({
-						action: 'copy',
-						getFiles: () => (item.imagePath ? [item.imagePath] : []),
-						iconName: 'image-x-generic'
-					})}
-				>
-					<CoverImage file={item.imagePath} width={300} height={148} radius={10} />
-				</box>
-			{/if}
-
-			{#if item.repliedText}
-				<box spacing={5} valign="center">
-					<MatIcon name="reply" size={13} class="shell-primary-icon" />
-					<label xalign={0} class="shell-pop-sub" ellipsize="end" max-width-chars={36}>
-						Replied: {item.repliedText}
-					</label>
-				</box>
-			{/if}
-
-			{#if item.otpCode && !isCollapsedGroup && !privacyMask}
-				<button
-					class={['notif-otp-btn', { copied: copiedOtpId === item.id }]}
-					focusable
-					aria-label={`Copy verification code ${item.otpCode}`}
-					tooltip={`Copy ${item.otpCode} to clipboard`}
-					onclick={() => copyOtpInPanel(item)}
-				>
-					<box spacing={6} halign="center" valign="center">
-						<MatIcon name={copiedOtpId === item.id ? 'check' : 'content_copy'} size={14} />
-						<label class="shell-num">
-							{copiedOtpId === item.id ? 'Copied' : `Copy ${item.otpDisplay ?? item.otpCode}`}
-						</label>
-					</box>
-				</button>
-			{/if}
-
-			{#if item.supportsReply && !isCollapsedGroup && !privacyMask}
-				<box class="notif-reply-row" spacing={6} valign="center">
-					<entry
-						class="notif-reply-input"
-						hexpand
-						placeholder-text={item.replyPlaceholder || 'Reply…'}
-						aria-label={`Reply to ${item.appName}`}
-						text={replyDrafts[item.id] ?? ''}
-						oninput={(v: string) => (replyDrafts = { ...replyDrafts, [item.id]: v ?? '' })}
-						onactivate={() => submitReply(item)}
-					/>
-					<button
-						class="notif-reply-send"
-						width-request={30}
-						height-request={30}
-						focusable
-						aria-label="Send reply"
-						tooltip="Send reply"
-						disabled={!(replyDrafts[item.id] ?? '').trim()}
-						onclick={() => submitReply(item)}
-					>
-						<MatIcon name="send" size={14} />
-					</button>
-				</box>
-			{/if}
-
-			{#if (item.actions.length > 0 || hasOpenBtn) && !isCollapsedGroup}
-				<box spacing={6} margin-top={2} valign="center">
-					{#if hasOpenBtn}
-						<button
-							class="notif-action-btn"
-							focusable
-							aria-label={`Open ${item.appName}`}
-							onclick={() => {
-								void notifs?.invokeAction(item.id, 'default');
-								handleClose?.();
-							}}
-						>
-							<box spacing={4} valign="center">
-								<MatIcon name="open_in_new" size={13} />
-								<label>Open</label>
-							</box>
-						</button>
-					{/if}
-					{#each item.actions.slice(0, 3) as act (act.key)}
-						<button
-							class="notif-action-btn"
-							focusable
-							aria-label={act.label}
-							onclick={() => void notifs?.invokeAction(item.id, act.key)}
-						>
-							{truncate(act.label, 18)}
-						</button>
-					{/each}
-				</box>
-			{/if}
-		</box>
-	</box>
+	<NotificationCard
+		variant="history"
+		{item}
+		{group}
+		{posCls}
+		{isGroupHead}
+		{isGroupExpanded}
+		{notifs}
+		{privacyMask}
+		nowMs={clockNowMs}
+		copiedOtp={otpCopy.isCopied(item.id)}
+		replyDraft={replyDrafts[item.id] ?? ''}
+		isUnread={sessionUnreadIds.has(item.id)}
+		isMsgExpanded={Boolean(expandedMsgs[item.id])}
+		appMuted={isAppMuted(item.appName)}
+		menuItems={() => buildItemMenu(item)}
+		onBindCard={(w) => setCardWidget(item.id, w)}
+		onToggleGroup={() => toggleGroup(group.key)}
+		onToggleMsg={() => toggleMsg(item.id)}
+		onDismiss={() => {
+			if (isCollapsedGroup) clearGroup(group);
+			else dismissItemAnimated(item.id);
+		}}
+		onSwipeDismiss={() => void notifs?.dismiss(item.id)}
+		onCopyOtp={() => copyOtpInPanel(item)}
+		onReplyDraftChange={(v) => (replyDrafts = { ...replyDrafts, [item.id]: v })}
+		onSubmitReply={() => submitReply(item)}
+		onInvokeAction={(key) => void notifs?.invokeAction(item.id, key)}
+		onOpenDefault={() => {
+			void notifs?.invokeAction(item.id, 'default');
+			handleClose?.();
+		}}
+	/>
 {/snippet}
 
 <box
@@ -1148,7 +796,6 @@
 				{/snippet}
 			</PopoverHeader>
 
-			<!-- UndoToast immediately after Clear All -->
 			{#if notifStore.undoVisible}
 				<UndoToast
 					id={notifStore.undoSeq}
@@ -1161,7 +808,6 @@
 				/>
 			{/if}
 
-			<!-- Active DND Hero Banner (exact original NotificationPill layout) -->
 			{#if dnd && !hasFocusModeModule}
 				<box class="shell-card notif-dnd-banner" orientation="vertical" spacing={8}>
 					<box spacing={10} valign="center">
@@ -1194,7 +840,6 @@
 				</box>
 			{/if}
 
-			<!-- Optional Focus Mode Selector (shown ONLY when `focus-mode` module is explicitly enabled) -->
 			{#if hasFocusModeModule}
 				<box orientation="vertical" spacing={6}>
 					<SegmentedControl
@@ -1253,7 +898,7 @@
 				<box class="notif-search-box" spacing={6} valign="center">
 					<MatIcon name="search" size={15} class="shell-muted" />
 					<entry
-						{@attach attachSearchEntry}
+						{@attach ref((w) => (searchEntryWidget = w))}
 						class="notif-search-input"
 						hexpand
 						placeholder-text="Filter by app, title, or text…"
@@ -1317,12 +962,7 @@
 
 			<!-- Grouped Notification History -->
 			{#if groups.length > 0}
-				<scrolledwindow
-					propagate-natural-height={true}
-					max-content-height={listHeight}
-					vscrollbar-policy="automatic"
-					hscrollbar-policy="never"
-				>
+				<PanelScroll {presentation} maxContentHeight={listHeight} propagateNaturalHeight={true}>
 					<box orientation="vertical" spacing={8} margin-end={4}>
 						{#each dayBuckets as bucket (bucket.id)}
 							{#if bucket.label}
@@ -1435,42 +1075,29 @@
 							</button>
 						{/if}
 					</box>
-				</scrolledwindow>
+				</PanelScroll>
 			{:else}
-				<box
+				<EmptyState
 					class="notif-empty"
-					orientation="vertical"
-					spacing={6}
-					halign="center"
-					valign="center"
-					height-request={180}
-				>
-					<MatIcon
-						name={searchQuery
-							? 'search_off'
-							: focusMode !== 'none' && focusMode !== 'dnd'
-								? activeFocusMeta.icon
-								: dnd || focusMode === 'dnd'
-									? 'notifications_off'
-									: 'notifications'}
-						size={32}
-						class="shell-muted"
-					/>
-					<label class="notif-summary">
-						{searchQuery
-							? 'No matching notifications'
-							: focusMode !== 'none' && focusMode !== 'dnd'
-								? `${activeFocusMeta.label} mode is on`
-								: dnd || focusMode === 'dnd'
-									? 'Do Not Disturb is on'
-									: 'All caught up'}
-					</label>
-					<label class="shell-pop-sub">
-						{searchQuery
-							? 'Try a different filter query'
-							: 'New alerts will appear here automatically'}
-					</label>
-				</box>
+					icon={searchQuery
+						? 'search_off'
+						: focusMode !== 'none' && focusMode !== 'dnd'
+							? activeFocusMeta.icon
+							: dnd || focusMode === 'dnd'
+								? 'notifications_off'
+								: 'notifications'}
+					iconSize={32}
+					title={searchQuery
+						? 'No matching notifications'
+						: focusMode !== 'none' && focusMode !== 'dnd'
+							? `${activeFocusMeta.label} mode is on`
+							: dnd || focusMode === 'dnd'
+								? 'Do Not Disturb is on'
+								: 'All caught up'}
+					subtitle={searchQuery
+						? 'Try a different filter query'
+						: 'New alerts will appear here automatically'}
+				/>
 			{/if}
 		</box>
 
@@ -1484,18 +1111,13 @@
 			/>
 
 			{#if allKnownRuleApps.length === 0}
-				<box
+				<EmptyState
 					class="notif-empty"
-					orientation="vertical"
-					spacing={6}
-					halign="center"
-					valign="center"
-					height-request={180}
-				>
-					<MatIcon name="tune" size={28} class="shell-muted" />
-					<label class="notif-summary">No app rules yet</label>
-					<label class="shell-pop-sub">Right-click or open the menu on any notification</label>
-				</box>
+					icon="tune"
+					iconSize={28}
+					title="No app rules yet"
+					subtitle="Right-click or open the menu on any notification"
+				/>
 			{:else}
 				<VirtualList
 					items={allKnownRuleApps}

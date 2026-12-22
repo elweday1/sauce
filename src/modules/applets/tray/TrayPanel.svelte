@@ -6,11 +6,13 @@
 	import {
 		ContextMenu,
 		contextMenuTrigger,
+		EmptyState,
 		MatIcon,
-		PopoverHeader,
+		PanelShell,
 		SegmentedControl,
 		TrayIcon,
 		truncate,
+		useDeferredReady,
 		type ContextMenuApi,
 		type ContextMenuItem,
 		type SegmentOption
@@ -27,6 +29,8 @@
 		active = true,
 		onBack,
 		onback,
+		onClose,
+		onclose,
 		ctx,
 		tray: trayProp
 	}: {
@@ -34,21 +38,13 @@
 		active?: boolean;
 		onBack?: () => void;
 		onback?: () => void;
+		onClose?: () => void;
+		onclose?: () => void;
 		ctx?: ModuleContext<TrayModuleConfig>;
 		tray?: TrayContract | null;
 	} = $props();
 
-	let listReady = $state(false);
-	$effect(() => {
-		if (!active) {
-			listReady = false;
-			return;
-		}
-		const tid = setTimeout(() => {
-			listReady = true;
-		}, 16);
-		return () => clearTimeout(tid);
-	});
+	const list = useDeferredReady(() => active);
 
 	type FilterTier = 'all' | TrayItemVisibility;
 
@@ -166,67 +162,50 @@
 		];
 	}
 
-	const attachPanel = setup((w: any) => {
-		panelWidget = w;
-		return () => {
-			if (panelWidget === w) panelWidget = null;
-		};
-	});
 </script>
 
-<box
-	{@attach attachPanel}
+<PanelShell
+	title="System Tray"
+	subtitle={headerSubtitle}
+	icon="apps"
+	{presentation}
+	{showBack}
+	{onBack}
+	{onback}
+	{onClose}
+	{onclose}
+	width={324}
+	maxBodyHeight={240}
 	class="tray-panel"
-	class:standalone={presentation === 'standalone'}
-	orientation="vertical"
-	spacing={10}
-	vexpand={presentation === 'tab' || presentation === 'subpage'}
-	width-request={presentation === 'popover' ? 324 : undefined}
-	accessible-role="region"
-	aria-label="System tray manager"
+	ariaLabel="System tray manager"
+	onbind={(w) => (panelWidget = w)}
 >
-	<PopoverHeader
-		title="System Tray"
-		subtitle={headerSubtitle}
-		icon="apps"
-		{showBack}
-		onback={handleBack}
-	/>
+	{#snippet top()}
+		<SegmentedControl
+			options={FILTER_OPTS}
+			value={filterTier}
+			label="Filter tray icons by visibility tier"
+			onchange={(v: FilterTier) => (filterTier = v)}
+		/>
+	{/snippet}
 
-	<SegmentedControl
-		options={FILTER_OPTS}
-		value={filterTier}
-		label="Filter tray icons by visibility tier"
-		onchange={(v: FilterTier) => (filterTier = v)}
-	/>
-
-	<scrolledwindow
-		vexpand={presentation === 'tab'}
-		max-content-height={presentation === 'popover' || presentation === 'subpage' ? 240 : undefined}
-		propagate-natural-height={presentation === 'popover' || presentation === 'subpage'}
-		vscrollbar-policy="automatic"
-		hscrollbar-policy="never"
-	>
-		<box class="shell-card compact" orientation="vertical" spacing={4} valign="start">
-			{#if !tray}
-				<box orientation="vertical" spacing={6} halign="center" margin={20}>
-					<MatIcon name="apps" size={24} class="shell-muted" />
-					<label class="shell-muted">System tray backend unavailable</label>
-					<label class="shell-pop-sub">Enable the tray module to manage StatusNotifier icons</label>
-				</box>
-			{:else if !listReady}
-				<box orientation="vertical" spacing={6} halign="center" margin={20}>
-					<MatIcon name="apps" size={24} class="shell-muted" />
-					<label class="shell-muted">Loading tray icons…</label>
-				</box>
-			{:else if filteredItems.length === 0}
-				<box orientation="vertical" spacing={6} halign="center" margin={20}>
-					<MatIcon name="apps" size={24} class="shell-muted" />
-					<label class="shell-muted">
-						{items.length === 0 ? 'No active tray apps' : 'No icons in this tier'}
-					</label>
-				</box>
-			{:else}
+	<box class="shell-card compact" orientation="vertical" spacing={4} valign="start">
+		{#if !tray}
+			<EmptyState
+				icon="apps"
+				title="System tray backend unavailable"
+				subtitle="Enable the tray module to manage StatusNotifier icons"
+				margin={20}
+			/>
+		{:else if !list.ready}
+			<EmptyState icon="apps" title="Loading tray icons…" margin={20} />
+		{:else if filteredItems.length === 0}
+			<EmptyState
+				icon="apps"
+				title={items.length === 0 ? 'No active tray apps' : 'No icons in this tier'}
+				margin={20}
+			/>
+		{:else}
 				{#each filteredItems as item (item.id)}
 					{@const tip = item.tooltip ? `${item.title} — ${item.tooltip}` : item.title}
 					<box
@@ -298,8 +277,7 @@
 							{/each}
 						</box>
 					</box>
-				{/each}
-			{/if}
-		</box>
-	</scrolledwindow>
-</box>
+			{/each}
+		{/if}
+	</box>
+</PanelShell>

@@ -3,12 +3,13 @@
 	import type { ModuleContext, PresentationMode } from '#host';
 	import {
 		CoverImage,
+		EmptyState,
 		GpuBarChart,
 		MatIcon,
-		PanelScroll,
-		PopoverHeader,
+		PanelShell,
 		SegmentedControl,
 		SelectBox,
+		useCapability,
 		type GpuBarChartItem,
 		type SegmentOption,
 		type SelectBoxOption
@@ -44,7 +45,9 @@
 		host,
 		presentation = 'popover',
 		onBack,
-		onback
+		onback,
+		onClose,
+		onclose
 	}: {
 		ctx?: ModuleContext<ScreenTimeModuleConfig> | null;
 		host?: { registry?: { useOptional<T>(token: any): T | undefined } } | null;
@@ -56,24 +59,14 @@
 	} = $props();
 
 	const resolvedCtx = $derived(ctx ?? getScreenTimeContext());
-	const provider = $derived<ScreenTimeContract | undefined>(
-		resolvedCtx?.useOptional<ScreenTimeContract>('screen-time') ??
-			host?.registry?.useOptional<ScreenTimeContract>('screen-time')
-	);
+	const providerCap = useCapability<ScreenTimeContract>(() => resolvedCtx, () => host, 'screen-time');
+	const provider = $derived(providerCap.value);
 
-	const handleBack = $derived(onBack ?? onback);
-	const showBack = $derived(Boolean(handleBack && presentation === 'subpage'));
 	const isSettings = $derived(presentation === 'settings');
 	const isStandalone = $derived(presentation === 'standalone');
 
 	const scrollMaxHeight = $derived(
-		presentation === 'popover'
-			? 250
-			: presentation === 'subpage'
-				? 320
-				: presentation === 'settings'
-					? undefined
-					: 360
+		presentation === 'popover' ? 250 : presentation === 'subpage' ? 320 : 360
 	);
 
 	let viewMode = $state<ScreenTimeRangeMode>('day');
@@ -284,69 +277,68 @@
 	);
 </script>
 
-<box
-	orientation="vertical"
-	spacing={10}
-	width-request={isSettings ? undefined : 388}
-	hexpand={isSettings}
+<PanelShell
+	title="Screen Time"
+	subtitle={headerSubtitle}
+	icon="hourglass_top"
+	{presentation}
+	showHeader={!isSettings}
+	width={388}
+	maxBodyHeight={scrollMaxHeight}
 	class={isStandalone ? 'st-panel-standalone' : 'st-panel-wrap'}
-	accessible-role="region"
-	aria-label="Screen Time and Digital Wellbeing"
+	ariaLabel="Screen Time and Digital Wellbeing"
+	{onBack}
+	{onback}
+	{onClose}
+	{onclose}
 >
-	{#if !isSettings}
-		<PopoverHeader
-			title="Screen Time"
-			subtitle={headerSubtitle}
-			icon="hourglass_top"
-			{showBack}
-			onback={handleBack}
-		>
-			{#snippet actions()}
-				{#if provider}
-					<button
-						class="shell-icon-btn sm"
-						focusable
-						aria-label={isPaused ? 'Resume tracking' : 'Pause tracking'}
-						tooltip={isPaused ? 'Resume tracking' : 'Pause tracking'}
-						onclick={() => provider.setPaused(!isPaused)}
-					>
-						<MatIcon name={isPaused ? 'play_arrow' : 'pause'} size={15} />
-					</button>
-					<button
-						class="shell-chip sm"
-						class:danger={confirmReset}
-						focusable
-						aria-label={confirmReset ? 'Confirm reset today screen time' : 'Reset today screen time'}
-						tooltip={confirmReset ? 'Click again to clear today’s data' : 'Reset today'}
-						onclick={handleResetClick}
-					>
-						{confirmReset ? 'Confirm?' : 'Reset'}
-					</button>
-				{/if}
-			{/snippet}
-		</PopoverHeader>
-	{:else if provider}
-		<box spacing={8} valign="center" hexpand>
-			<label xalign={0} class="shell-pop-sub" hexpand>{headerSubtitle}</label>
+	{#snippet headerActions()}
+		{#if provider}
 			<button
-				class="shell-chip sm"
+				class="shell-icon-btn sm"
 				focusable
 				aria-label={isPaused ? 'Resume tracking' : 'Pause tracking'}
+				tooltip={isPaused ? 'Resume tracking' : 'Pause tracking'}
 				onclick={() => provider.setPaused(!isPaused)}
 			>
-				{isPaused ? 'Resume' : 'Pause'}
+				<MatIcon name={isPaused ? 'play_arrow' : 'pause'} size={15} />
 			</button>
 			<button
 				class="shell-chip sm"
 				class:danger={confirmReset}
 				focusable
 				aria-label={confirmReset ? 'Confirm reset today screen time' : 'Reset today screen time'}
+				tooltip={confirmReset ? 'Click again to clear today’s data' : 'Reset today'}
 				onclick={handleResetClick}
 			>
-				{confirmReset ? 'Confirm Reset?' : 'Reset Today'}
+				{confirmReset ? 'Confirm?' : 'Reset'}
 			</button>
-		</box>
-	{/if}
+		{/if}
+	{/snippet}
+
+	{#snippet top()}
+		{#if isSettings && provider}
+			<box spacing={8} valign="center" hexpand>
+				<label xalign={0} class="shell-pop-sub" hexpand>{headerSubtitle}</label>
+				<button
+					class="shell-chip sm"
+					focusable
+					aria-label={isPaused ? 'Resume tracking' : 'Pause tracking'}
+					onclick={() => provider.setPaused(!isPaused)}
+				>
+					{isPaused ? 'Resume' : 'Pause'}
+				</button>
+				<button
+					class="shell-chip sm"
+					class:danger={confirmReset}
+					focusable
+					aria-label={confirmReset ? 'Confirm reset today screen time' : 'Reset today screen time'}
+					onclick={handleResetClick}
+				>
+					{confirmReset ? 'Confirm Reset?' : 'Reset Today'}
+				</button>
+			</box>
+		{/if}
 
 	<SegmentedControl
 		label="Screen time view"
@@ -536,23 +528,20 @@
 		</box>
 	{/if}
 
-	<!-- Top Apps & Websites List -->
-	<box orientation="vertical" spacing={6} hexpand>
 		<label xalign={0} class="shell-section-label">TOP APPS & WEBSITES</label>
-		<PanelScroll {presentation} maxContentHeight={scrollMaxHeight} hexpand>
-			<box orientation="vertical" spacing={6} hexpand>
-				{#if visibleEntries.length === 0}
-					<box class="st-empty-card" orientation="vertical" spacing={4} hexpand>
-						<label xalign={0}>
-							{isViewingToday ? 'No screen time recorded today yet' : 'No screen time recorded for this period'}
-						</label>
-						<label xalign={0} class="shell-pop-sub">
-							{isViewingToday
-								? 'Switch between windows or websites to start measuring active usage.'
-								: 'Try stepping backward or choosing another view.'}
-						</label>
-					</box>
-				{:else}
+	{/snippet}
+
+	<box orientation="vertical" spacing={6} hexpand>
+		{#if visibleEntries.length === 0}
+			<EmptyState
+				class="st-empty-card"
+				title={isViewingToday ? 'No screen time recorded today yet' : 'No screen time recorded for this period'}
+				subtitle={isViewingToday
+					? 'Switch between windows or websites to start measuring active usage.'
+					: 'Try stepping backward or choosing another view.'}
+				margin={10}
+			/>
+		{:else}
 					{#each visibleEntries as entry (entry.key)}
 						{@const iconFile = resolveEntryIconFile(entry)}
 						{@const iconName = resolveEntryIconName(entry)}
@@ -653,9 +642,7 @@
 								/>
 							</box>
 						</box>
-					{/each}
-				{/if}
-			</box>
-		</PanelScroll>
+				{/each}
+		{/if}
 	</box>
-</box>
+</PanelShell>

@@ -15,13 +15,13 @@
 	 */
 	import { untrack } from 'svelte';
 	import type { InputModeContract } from './deps.types.ts';
-	import { clipboard, monitors, scheduleIdle } from '#sys/desktop';
+	import { clipboard, scheduleIdle } from '#sys/desktop';
 	import { announce, focusTrap } from '#ui/a11y';
 	import { isReducedMotion, onFrame, scaleDuration } from '#ui/motion';
-	import { setup } from '#ui/surface';
+	import { ref, setup } from '#ui/surface';
 	import { blurTarget } from '#ui/theme';
 	import type { ModuleContext } from '#host';
-	import { createModalTransition, getA11yStore, MatIcon } from '#ui';
+	import { createModalTransition, getA11yStore, MatIcon, useMonitorMetrics } from '#ui';
 	import { resolveIRColor } from './icons.ts';
 	import {
 		buildGridRowRanges,
@@ -227,20 +227,12 @@
 		return Number.isFinite(n) && n >= 1 ? Math.max(8, Math.round(n)) : 32;
 	});
 
+	const monMetrics = useMonitorMetrics({ getMonitor: () => monitor });
 	const dialogWidth = $derived.by(() => {
 		const cfgW = Number(liveCfg.width);
 		const targetW =
 			Number.isFinite(cfgW) && cfgW >= 400 ? Math.round(cfgW) : (vicinaeCfg?.launcher_window.width ?? 770);
-		let monWidth = 1920;
-		try {
-			const geom = monitor?.get_geometry?.() ?? monitor?.geometry ?? monitors.primary?.geometry;
-			if (geom && Number(geom.width) > 0) {
-				monWidth = Number(geom.width);
-			}
-		} catch {
-			// Fallback to desktop default
-		}
-		return Math.max(320, Math.min(targetW, monWidth - 32));
+		return monMetrics.dialogWidth(targetW, 320, 32);
 	});
 	const startDialogWidth = $derived(Math.max(360, Math.round(dialogWidth * 0.8)));
 	const activeDialogWidth = $derived(isStartMenu ? startDialogWidth : dialogWidth);
@@ -1956,12 +1948,7 @@
 			width-request={isStartMenu ? -1 : dialogWidth}
 			onpointermovecapture={handleDialogPointerMove}
 			{@attach modalTransition.attachDialog}
-			{@attach setup((w) => {
-				dialogWidget = w;
-				return () => {
-					dialogWidget = null;
-				};
-			})}
+			{@attach ref((w) => (dialogWidget = w))}
 			{@attach blurTarget(isStartMenu ? 'bar' : 'modal')}
 			{@attach focusTrap({ active: () => isOpen })}
 		>
@@ -2225,24 +2212,14 @@
 								onwheelcapture={() => {
 									pointerHoverAllowed = false;
 								}}
-								{@attach setup((w) => {
-									activeScroller = w;
-									return () => {
-										if (activeScroller === w) activeScroller = null;
-									};
-								})}
+								{@attach ref((w) => (activeScroller = w))}
 							>
 								<box
 									class="lnch-results-list"
 									orientation="vertical"
 									spacing={2}
 									hexpand={true}
-									{@attach setup((w) => {
-										activeScrollContent = w;
-										return () => {
-											if (activeScrollContent === w) activeScrollContent = null;
-										};
-									})}
+									{@attach ref((w) => (activeScrollContent = w))}
 								>
 									{#if flatRootItems.length === 0 && loading}
 										<box
@@ -2409,24 +2386,14 @@
 								onwheelcapture={() => {
 									pointerHoverAllowed = false;
 								}}
-								{@attach setup((w) => {
-									activeScroller = w;
-									return () => {
-										if (activeScroller === w) activeScroller = null;
-									};
-								})}
+								{@attach ref((w) => (activeScroller = w))}
 							>
 								<box
 									class="lnch-results-list"
 									orientation="vertical"
 									spacing={2}
 									hexpand={true}
-									{@attach setup((w) => {
-										activeScrollContent = w;
-										return () => {
-											if (activeScrollContent === w) activeScrollContent = null;
-										};
-									})}
+									{@attach ref((w) => (activeScrollContent = w))}
 								>
 									{#if flatListItems.length === 0 && activeView.isLoading}
 										<box

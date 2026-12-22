@@ -1,30 +1,24 @@
 <script lang="ts">
-	import { POPOVER_WIDTH_COMPACT, popoverMaxBodyHeight } from '#ui/lib/popover-metrics.ts';
-	/**
-	 * Uniform Full Media Player Panel (`src/modules/media/MediaPanel.svelte`).
-	 *
-	 * - Clean cover-art tinted player with `#ui/CoverImage`, `MediaSeekbar`, `LyricsView`.
-	 * - Lyrics engine is 100% config-disablable (`media { lyrics false }`).
-	 * - Single lyrics toggle button in the transport deck — hidden when lyrics are disabled or unavailable
-	 *   (zero duplicate buttons, zero empty "No lyrics found" stage, zero 1-line mini teaser when toggled off,
-	 *   zero manual source-switcher clutter). Right-click the lyrics toggle for bar lyrics.
-	 */
 	import { untrack } from 'svelte';
-	import type { AudioContract } from './deps.types.ts';
-	import type { MediaContract } from './deps.types.ts';
-	import type { SessionContract } from './deps.types.ts';
+	import type { AudioContract, MediaContract, SessionContract } from './deps.types.ts';
 	import type { ModuleContext, PresentationMode } from '#host/types';
 	import { clipboard } from '#sys/desktop';
 	import { existsSync } from '#sys/fs';
 	import {
 		ActionRow,
 		CoverImage,
-		Slider,
+		EmptyState,
 		MatIcon,
-		PopoverHeader
+		PanelShell,
+		POPOVER_WIDTH_COMPACT,
+		Slider,
+		useCapability,
+		useConfigRev,
+		useDeferredReady
 	} from '#ui';
+	import { shortcut } from '#ui/a11y';
 	import { scaleDuration } from '#ui/motion';
-	import { setup, SignalScope } from '#ui/surface';
+	import { SignalScope } from '#ui/surface';
 	import { extractArtAccent } from './art-accent.ts';
 	import { normalizeTrackQuery } from './lyrics.ts';
 	import LyricsView from './LyricsView.svelte';
@@ -62,33 +56,22 @@
 		onclose?: () => void;
 	} = $props();
 
-	let cfgRev = $state(0);
 	const resolvedCtx = $derived(ctx ?? getMediaContext());
+	const cfgRev = useConfigRev(() => resolvedCtx);
 	const mergedConfig = $derived.by<MediaConfig>(() => {
-		void cfgRev;
+		void cfgRev.value;
 		return {
 			...(resolvedCtx?.config ?? {}),
 			...(config ?? {})
 		};
 	});
 
-	$effect(() => {
-		const c = resolvedCtx;
-		if (!c) return;
-		return c.on('host:setting-changed', (ev: any) => {
-			if (ev?.moduleId === 'media') cfgRev++;
-		});
-	});
-
-	const media = $derived<MediaContract | undefined>(
-		resolvedCtx?.useOptional<MediaContract>('media') ?? host?.registry?.useOptional<MediaContract>('media')
-	);
-	const audio = $derived<AudioContract | undefined>(
-		resolvedCtx?.useOptional<AudioContract>('audio') ?? host?.registry?.useOptional<AudioContract>('audio')
-	);
-	const session = $derived<SessionContract | undefined>(
-		resolvedCtx?.useOptional<SessionContract>('session') ?? host?.registry?.useOptional<SessionContract>('session')
-	);
+	const mediaCap = useCapability<MediaContract>(() => resolvedCtx, () => host, 'media');
+	const audioCap = useCapability<AudioContract>(() => resolvedCtx, () => host, 'audio');
+	const sessionCap = useCapability<SessionContract>(() => resolvedCtx, () => host, 'session');
+	const media = $derived(mediaCap.value);
+	const audio = $derived(audioCap.value);
+	const session = $derived(sessionCap.value);
 	const handleBack = $derived(onBack ?? onback);
 	const handleClose = $derived(onClose ?? onclose);
 
@@ -98,10 +81,16 @@
 	let sheet = $state<SheetId>('none');
 	let previewSec = $state<number | null>(null);
 	let liveTick = $state(0);
-	let revealAnimated = $state(false);
+	const revealReady = useDeferredReady(() => active, 32);
+	let panelRoot = $state<any>(null);
 	let panelMapped = $state(false);
 
-	const attachPanelRoot = setup((widget: any) => {
+	$effect(() => {
+		const widget = panelRoot;
+		if (!widget) {
+			panelMapped = false;
+			return;
+		}
 		const scope = new SignalScope();
 		panelMapped = typeof widget.get_mapped === 'function' ? Boolean(widget.get_mapped()) : true;
 		scope.connect(widget, 'map', () => {
@@ -113,22 +102,6 @@
 		return () => {
 			scope.dispose();
 			panelMapped = false;
-		};
-	});
-
-	// Mount at final height on Frame 0 (transition-duration=0); enable smooth toggle animation after open settles
-	$effect(() => {
-		if (!active) {
-			revealAnimated = false;
-			return;
-		}
-		let cancelled = false;
-		const t = setTimeout(() => {
-			if (!cancelled) revealAnimated = true;
-		}, 32);
-		return () => {
-			cancelled = true;
-			clearTimeout(t);
 		};
 	});
 
@@ -242,64 +215,51 @@
 		void media.setRate(next);
 	}
 
-	function handlePanelKeyDownCapture(e: { key: string; preventDefault(): void }): boolean {
-		if (e.key !== 'Escape') return false;
+	function handleEscape(): boolean {
 		if (sheet !== 'none') {
 			sheet = 'none';
-			e.preventDefault();
 			return true;
 		}
 		if (handleClose) {
 			handleClose();
-			e.preventDefault();
 			return true;
 		}
 		if (handleBack) {
 			handleBack();
-			e.preventDefault();
 			return true;
 		}
 		return false;
 	}
 </script>
 
-<box
-	{@attach attachPanelRoot}
-	onkeydowncapture={handlePanelKeyDownCapture}
-	class="media-panel media-panel-{presentation}"
-	orientation="vertical"
+<PanelShell
+	title="Media"
+	subtitle={media?.activePlayer?.identity || 'No active player'}
+	icon="music_note"
+	{presentation}
+	showHeader={Boolean(handleBack)}
+	showBack={Boolean(handleBack)}
+	width={cardW}
 	spacing={presentation === 'popover' ? 0 : 8}
-	width-request={presentation === 'popover' ? cardW : undefined}
-	hexpand={presentation !== 'popover'}
-	vexpand={presentation === 'standalone'}
-	accessible-role="region"
-	aria-label="Media Player"
+	scrollable={false}
+	class={`media-panel media-panel-${presentation}`}
+	ariaLabel="Media Player"
+	onBack={handleBack}
+	onClose={() => {
+		if (sheet !== 'none') sheet = 'none';
+		else if (handleClose) handleClose();
+		else handleBack?.();
+	}}
+	onbind={(w) => (panelRoot = w)}
 >
-	{#if handleBack}
-		<PopoverHeader
-			title="Media"
-			subtitle={media?.activePlayer?.identity || 'No active player'}
-			icon="music_note"
-			showBack={true}
-			onback={handleBack}
-		/>
-	{/if}
-
 	{#if !media || !isActive}
-		<box
+		<EmptyState
 			class={presentation === 'popover' ? 'media-empty-state' : 'shell-card media-empty-state'}
-			orientation="vertical"
-			spacing={8}
-			halign="fill"
-			valign="center"
-			vexpand={presentation !== 'popover'}
-		>
-			<box class="cc-icon-badge" width-request={42} height-request={42} hexpand={false} vexpand={false} halign="center" valign="center">
-				<MatIcon name="music_off" size={20} center class="shell-muted" />
-			</box>
-			<label class="shell-pop-title" halign="center">No Media Playing</label>
-			<label class="shell-pop-sub" halign="center">Start playback in Spotify, browser, or any MPRIS player</label>
-		</box>
+			icon="music_off"
+			iconSize={20}
+			title="No Media Playing"
+			subtitle="Start playback in Spotify, browser, or any MPRIS player"
+		/>
 	{:else}
 		{#snippet playerBody()}
 			{#if sheet === 'none'}
@@ -394,7 +354,7 @@
 				<revealer
 					reveal-child={showLyrics}
 					transition-type="slide-down"
-					transition-duration={revealAnimated ? scaleDuration(200) : 0}
+					transition-duration={revealReady.ready ? scaleDuration(200) : 0}
 				>
 					{#if hasFoundLyrics && sheet === 'none'}
 						<box class="mp-lyrics-stage" height-request={lyricsH} hexpand>
@@ -768,6 +728,7 @@
 		{/snippet}
 
 		<box
+			{@attach shortcut('Escape', handleEscape, { scope: 'local', phase: 'capture' })}
 			class="mp-card"
 			overflow="hidden"
 			orientation="vertical"
@@ -786,4 +747,4 @@
 			</box>
 		</box>
 	{/if}
-</box>
+</PanelShell>

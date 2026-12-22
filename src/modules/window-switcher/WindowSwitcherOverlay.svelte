@@ -24,22 +24,20 @@
 	import {
 		announce,
 		collectFocusableChildren,
-		focusTrap,
-		rovingTabIndex,
-		shortcut
+		rovingTabIndex
 	} from '#ui/a11y';
 	import { listenCapturePress } from '#ui/gestures';
-	import { MonitorQuery, ref, setup, SignalScope, watchModifiers, type ModifierKeyState } from '#ui/surface';
-	import { blurTarget } from '#ui/theme';
+	import { ref, setup, watchModifiers, type ModifierKeyState } from '#ui/surface';
 	import type { ModuleContext } from '#host';
 	import {
 		contextMenuTrigger,
-		createModalTransition,
-		getA11yStore,
+		EmptyState,
 		getSharedWmBusClient,
 		LiveThumbFrame,
 		MatIcon,
+		OverlayShell,
 		truncate,
+		useMonitorMetrics,
 		type ContextMenuItem
 	} from '#ui';
 	import {
@@ -97,14 +95,11 @@
 		void capRevision;
 		return resolvedCtx?.useOptional<BrowserContract>('browser') ?? null;
 	});
-	const a11yStore = getA11yStore();
-	const isTablet = $derived(Boolean(a11yStore.current.largeTargets));
-
-	const monitorQuery = new MonitorQuery();
+	const monMetrics = useMonitorMetrics({ getMonitor: () => monitor });
 	const activeMonitorTarget = $derived.by(() => {
-		const snaps = monitorQuery.current;
+		const snaps = monMetrics.monitors;
 		if (snaps.length === 0) {
-			return { monitor, key: 'default', width: 1920, height: 1080 };
+			return { monitor, key: 'default', width: monMetrics.width, height: monMetrics.height };
 		}
 		const focusedName = compositor?.focusedOutput?.name;
 		const matched = focusedName ? snaps.find((s) => s.connector === focusedName) : undefined;
@@ -138,9 +133,8 @@
 	let frozenWindowIds = $state<Array<number | string>>([]);
 	let closingSnapshot: WindowInfo[] = [];
 
-	let windowVisible = $state(false);
-	let entered = $state(false);
-	let closing = $state(false);
+	let shellMounted = $state(false);
+	let dismissGeneration = $state(0);
 	let isCommitting = $state(false);
 	let peeking = $state(false);
 	let searchOpen = $state(false);
@@ -148,6 +142,7 @@
 	let workspaceFilter = $state<number | string | null>(null);
 	let sameAppFilter = $state<string | null>(null);
 	let pinnedOpen = $state(false);
+	let winWidget = $state<any>(null);
 	let dialogWidget: any = null;
 	let listScroller: any = null;
 	let gridBoxWidget: any = null;
@@ -156,7 +151,6 @@
 	const menuItems = $derived(menuWindow ? menuForWindow(menuWindow) : []);
 
 	let lastCapturedOpenSeq = 0;
-	let lastSyncedOpen: boolean | null = null;
 	let lastScrollMs = 0;
 	let lastScrubMs = 0;
 	let hoverDrivenSelection = false;
@@ -164,7 +158,6 @@
 	let captureDelayTimer: ReturnType<typeof setTimeout> | null = null;
 
 	const iconNameCache = new Map<string, string | null>();
-	const attachDialogBlur = blurTarget('modal');
 	const cardButtons = new Map<number, any>();
 	const cardWrappers = new Map<number, any>();
 	const cardAttachments = new Map<number, ReturnType<typeof setup>>();
@@ -195,7 +188,7 @@
 
 	const allWindows = $derived.by<WindowInfo[]>(() => {
 		if (!isOpen || isCommitting) {
-			return windowVisible ? closingSnapshot : [];
+			return shellMounted ? closingSnapshot : [];
 		}
 		const live = (compositor?.windows ?? []).filter((w) => w.parentId == null && !w.isPopupLike);
 		if (frozenWindowIds.length === 0) {
@@ -476,31 +469,32 @@
 		}
 	}
 
-	function dismissImmediately() {
-		clearCaptureDelayTimer();
-		modalTransition.dispose();
-		try {
-			dialogWidget?.set_opacity?.(0);
-		} catch {
-			// ignore
-		}
-		lastSyncedOpen = false;
-		entered = false;
-		closing = false;
+	function resetHiddenState() {
 		peeking = false;
 		searchOpen = false;
 		searchQuery = '';
 		workspaceFilter = null;
 		sameAppFilter = null;
 		pinnedOpen = false;
-		windowVisible = false;
-		menuWindow = null;
-		sawCommitModDown = false;
 		frozenWindowIds = [];
 		closingSnapshot = [];
 		lockedMonitorTarget = null;
+		menuWindow = null;
 		clearCardCaches();
+	}
+
+	function dismissImmediately() {
+		clearCaptureDelayTimer();
+		try {
+			dialogWidget?.set_opacity?.(0);
+		} catch {
+			// ignore
+		}
+		shellMounted = false;
+		sawCommitModDown = false;
+		resetHiddenState();
 		closeWindowSwitcher();
+		dismissGeneration += 1;
 	}
 
 	async function focusWin(win: WindowInfo | undefined) {
@@ -1008,57 +1002,6 @@
 		];
 	}
 
-	const modalTransition = createModalTransition(
-		{
-			getOpen: () => isOpen,
-			setWindowVisible: (v) => {
-				windowVisible = v;
-			},
-			getWindowVisible: () => windowVisible,
-			setEntered: (v) => {
-				entered = v;
-			},
-			setClosing: (v) => {
-				closing = v;
-			},
-			getClosing: () => closing
-		},
-		{
-			enterDurationMs: 150,
-			exitDurationMs: 115,
-			blurFadeMs: 85,
-			spring: {
-				fromY: 14,
-				exitY: 10,
-				enterDurationSec: 0.24,
-				enterBounce: 0.18,
-				exitDurationSec: 0.12
-			},
-			onEntered: () => {
-				if (windows.length === 0) {
-					announce(dialogWidget, 'Window switcher opened, no open windows', 'medium');
-				} else {
-					syncSelectedFocus(selectedIndex);
-					announceSelected(selectedIndex);
-				}
-			},
-			onHidden: () => {
-				// Clear frozen card snapshot & monitor ONLY after the window has unmounted (zero mid-exit shuffle!)
-				peeking = false;
-				searchOpen = false;
-				searchQuery = '';
-				workspaceFilter = null;
-				sameAppFilter = null;
-				pinnedOpen = false;
-				frozenWindowIds = [];
-				closingSnapshot = [];
-				lockedMonitorTarget = null;
-				menuWindow = null;
-				clearCardCaches();
-			}
-		}
-	);
-
 	$effect(() => {
 		const unsub = subscribeWindowSwitcherState((next) => {
 			if (next.open !== isOpen) isOpen = next.open;
@@ -1069,7 +1012,6 @@
 		return () => {
 			unsub();
 			clearCaptureDelayTimer();
-			modalTransition.dispose();
 		};
 	});
 
@@ -1114,11 +1056,14 @@
 				sawCommitModDown = false;
 				peeking = false;
 			}
-			if (lastSyncedOpen !== open) {
-				lastSyncedOpen = open;
-				modalTransition.syncOpen(open);
-			}
 		});
+	});
+
+	// Capture-phase modifier controller ensures Alt/Super release commits even when
+	// XKB layout toggles (e.g. grp:alt_shift_toggle) translate Alt keysyms.
+	$effect(() => {
+		if (!winWidget) return;
+		return watchModifiers(winWidget, handleCapturedModifiers);
 	});
 
 	// Keep keyboard/IPC stepping scrolled into view without stealing focus on mouse hover
@@ -1131,38 +1076,12 @@
 		});
 	});
 
-	const attachWindow = setup((win: any) => {
-		const disposeTrans = modalTransition.attachWindow(win);
-		const scope = new SignalScope();
-
-		// Capture-phase modifier controller ensures Alt/Super release commits even when
-		// XKB layout toggles (e.g. grp:alt_shift_toggle) translate Alt keysyms.
-		scope.add(watchModifiers(win, handleCapturedModifiers));
-
-		return () => {
-			scope.dispose();
-			if (typeof disposeTrans === 'function') disposeTrans();
-		};
-	});
-
-	const attachDialog = setup((w: any) => {
-		dialogWidget = w;
-		const disposeTrans = modalTransition.attachDialog(w);
-		return () => {
-			if (typeof disposeTrans === 'function') disposeTrans();
-			if (dialogWidget === w) dialogWidget = null;
-		};
-	});
-
 	const attachListScroller = ref((w: any) => {
 		listScroller = w;
 	});
 
-	const attachGridBox = setup((w: any) => {
+	const attachGridBox = ref((w: any) => {
 		gridBoxWidget = w;
-		return () => {
-			if (gridBoxWidget === w) gridBoxWidget = null;
-		};
 	});
 
 	function attachCardWrapper(idx: number) {
@@ -1234,33 +1153,6 @@
 			const focusables = collectFocusableChildren(widget);
 			focusables[0]?.grab_focus?.();
 		});
-	});
-
-	function handleEscape(): boolean {
-		peeking = false;
-		if (menuWindow) {
-			closeContextMenu(true);
-			return true;
-		}
-		if (searchOpen) {
-			searchOpen = false;
-			searchQuery = '';
-			setLocalSelectedIndex(0);
-			queueMicrotask(() => syncSelectedFocus(0));
-			return true;
-		}
-		if (!isOpen) return false;
-		closeWindowSwitcher();
-		return true;
-	}
-
-	const attachEscape = shortcut('Escape', () => handleEscape());
-	const attachFocusTrap = focusTrap({
-		autoFocus: false,
-		active: () => isOpen,
-		onEscape: () => {
-			handleEscape();
-		}
 	});
 </script>
 
@@ -1472,46 +1364,51 @@
 	</box>
 {/snippet}
 
-{#if windowVisible}
-	<window
-		{@attach attachWindow}
-		{@attach attachEscape}
-		class={['ws-window', { 'tablet-mode': isTablet }]}
+{#key dismissGeneration}
+	<OverlayShell
+		open={isOpen}
+		onClose={() => {
+			if (menuWindow) closeContextMenu(true);
+			else closeWindowSwitcher();
+		}}
 		namespace="shell-window-switcher"
-		layer="overlay"
-		anchor="top bottom left right"
-		exclusivity="ignore"
-		keymode={isOpen ? 'exclusive' : 'none'}
+		ariaLabel="Window Switcher"
+		dismissLabel="Dismiss window switcher"
 		monitor={effectiveMonitorTarget.monitor}
-		decorated={false}
+		windowClass="ws-window"
+		scrimClass="ws-dismiss-layer"
+		dialogClass={['ws-dialog', { closing: !isOpen, peeking }]}
+		spacing={0}
+		closeOnEscape={false}
+		enterDurationMs={150}
+		exitDurationMs={115}
+		spring={{
+			fromY: 14,
+			exitY: 10,
+			enterDurationSec: 0.24,
+			enterBounce: 0.18,
+			exitDurationSec: 0.12
+		}}
+		onWindowBind={(w) => {
+			winWidget = w;
+			shellMounted = Boolean(w);
+		}}
+		onDialogBind={(w) => (dialogWidget = w)}
 		onkeydowncapture={handleCapturedKeyPress}
 		onkeyupcapture={handleCapturedKeyRelease}
+		onEntered={() => {
+			if (windows.length === 0) {
+				announce(dialogWidget, 'Window switcher opened, no open windows', 'medium');
+			} else {
+				syncSelectedFocus(selectedIndex);
+				announceSelected(selectedIndex);
+			}
+		}}
+		onHidden={resetHiddenState}
 	>
-		<overlay hexpand vexpand>
-			<button
-				class="ws-dismiss-layer"
-				hexpand
-				vexpand
-				halign="fill"
-				valign="fill"
-				focusable={false}
-				aria-label="Dismiss window switcher"
-				onclick={() => closeWindowSwitcher()}
-			/>
-
-			<fixed type="overlay" overflow="visible" halign="center" valign="center" {@attach modalTransition.attachStage}>
-				<box
-					{@attach attachDialog}
-					{@attach attachDialogBlur}
-					{@attach attachFocusTrap}
-					class={['shell-surface-popover', 'ws-dialog', { entered, closing, peeking }]}
-					orientation="vertical"
-					spacing={8}
-					accessible-role="dialog"
-					aria-modal={true}
-					aria-label="Window Switcher"
-					onscroll={handleDialogScroll}
-				>
+		{#snippet children()}
+			<overlay hexpand vexpand>
+				<box orientation="vertical" spacing={8} onscroll={handleDialogScroll}>
 					{#if workspaceTabs.length > 1 || searchOpen || sameAppFilter || searchQuery}
 						<centerbox class="ws-header">
 							<box type="start" spacing={5} valign="center">
@@ -1595,26 +1492,31 @@
 					{/if}
 
 					{#if windows.length === 0}
-						<box orientation="vertical" spacing={8} halign="center" margin={24} width-request={280}>
-							<MatIcon name={isFiltered ? 'filter_alt_off' : 'desktop_windows'} size={26} class="shell-muted" />
-							<label class="shell-muted">
-								{isFiltered ? 'No matching windows' : 'No open windows'}
-							</label>
-							{#if isFiltered}
-								<button
-									class="ws-filter-pill active"
-									focusable
-									onclick={() => {
-										workspaceFilter = null;
-										sameAppFilter = null;
-										searchQuery = '';
-										searchOpen = false;
-										setLocalSelectedIndex(0);
-									}}
-								>
-									<label>Clear Filters</label>
-								</button>
-							{/if}
+						<box width-request={280} halign="center">
+							<EmptyState
+								icon={isFiltered ? 'filter_alt_off' : 'desktop_windows'}
+								iconSize={26}
+								title={isFiltered ? 'No matching windows' : 'No open windows'}
+								margin={24}
+							>
+								{#snippet action()}
+									{#if isFiltered}
+										<button
+											class="ws-filter-pill active"
+											focusable
+											onclick={() => {
+												workspaceFilter = null;
+												sameAppFilter = null;
+												searchQuery = '';
+												searchOpen = false;
+												setLocalSelectedIndex(0);
+											}}
+										>
+											<label>Clear Filters</label>
+										</button>
+									{/if}
+								{/snippet}
+							</EmptyState>
 						</box>
 					{:else if needsScroll}
 						<scrolledwindow
@@ -1666,69 +1568,69 @@
 						</box>
 					{/if}
 				</box>
-			</fixed>
 
-			{#if menuWindow}
-				<button
-					type="overlay"
-					class="ws-ctx-backdrop"
-					hexpand
-					vexpand
-					halign="fill"
-					valign="fill"
-					focusable={false}
-					aria-label="Close window actions menu"
-					onclick={() => closeContextMenu(true)}
-				/>
-				<box
-					type="overlay"
-					{@attach attachContextMenu}
-					{@attach attachMenuRoving}
-					class="ws-ctx-menu"
-					orientation="vertical"
-					spacing={2}
-					halign="center"
-					valign="center"
-					width-request={220}
-					accessible-role="menu"
-					aria-label={`Window actions for ${menuWindow.title || menuWindow.appId}`}
-				>
-					{#each menuItems as item (item.id)}
-						{#if item.separator}
-							<box class="ws-ctx-sep" hexpand />
-						{:else if item.section}
-							<label class="ws-ctx-hdr" xalign={0} ellipsize="end" max-width-chars={26}>
-								{item.label}
-							</label>
-						{:else}
-							<button
-								class={['ws-ctx-item', { danger: Boolean(item.danger) }]}
-								disabled={Boolean(item.disabled)}
-								focusable
-								hexpand
-								role={item.checked !== undefined ? 'menuitemcheckbox' : 'menuitem'}
-								aria-checked={item.checked}
-								aria-disabled={item.disabled || undefined}
-								onclick={() => {
-									const fn = item.action;
-									closeContextMenu();
-									fn?.();
-								}}
-							>
-								<box spacing={8} valign="center" hexpand>
-									{#if item.icon}
-										<MatIcon name={item.icon} size={15} />
-									{/if}
-									<label xalign={0} hexpand>{item.label}</label>
-									{#if item.checked}
-										<MatIcon name="check" size={14} />
-									{/if}
-								</box>
-							</button>
-						{/if}
-					{/each}
-				</box>
-			{/if}
-		</overlay>
-	</window>
-{/if}
+				{#if menuWindow}
+					<button
+						type="overlay"
+						class="ws-ctx-backdrop"
+						hexpand
+						vexpand
+						halign="fill"
+						valign="fill"
+						focusable={false}
+						aria-label="Close window actions menu"
+						onclick={() => closeContextMenu(true)}
+					/>
+					<box
+						type="overlay"
+						{@attach attachContextMenu}
+						{@attach attachMenuRoving}
+						class="ws-ctx-menu"
+						orientation="vertical"
+						spacing={2}
+						halign="center"
+						valign="center"
+						width-request={220}
+						accessible-role="menu"
+						aria-label={`Window actions for ${menuWindow.title || menuWindow.appId}`}
+					>
+						{#each menuItems as item (item.id)}
+							{#if item.separator}
+								<box class="ws-ctx-sep" hexpand />
+							{:else if item.section}
+								<label class="ws-ctx-hdr" xalign={0} ellipsize="end" max-width-chars={26}>
+									{item.label}
+								</label>
+							{:else}
+								<button
+									class={['ws-ctx-item', { danger: Boolean(item.danger) }]}
+									disabled={Boolean(item.disabled)}
+									focusable
+									hexpand
+									role={item.checked !== undefined ? 'menuitemcheckbox' : 'menuitem'}
+									aria-checked={item.checked}
+									aria-disabled={item.disabled || undefined}
+									onclick={() => {
+										const fn = item.action;
+										closeContextMenu();
+										fn?.();
+									}}
+								>
+									<box spacing={8} valign="center" hexpand>
+										{#if item.icon}
+											<MatIcon name={item.icon} size={15} />
+										{/if}
+										<label xalign={0} hexpand>{item.label}</label>
+										{#if item.checked}
+											<MatIcon name="check" size={14} />
+										{/if}
+									</box>
+								</button>
+							{/if}
+						{/each}
+					</box>
+				{/if}
+			</overlay>
+		{/snippet}
+	</OverlayShell>
+{/key}
