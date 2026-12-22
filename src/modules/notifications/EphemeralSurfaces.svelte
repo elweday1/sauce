@@ -66,6 +66,30 @@
 	let stopLiveScroll: (() => void) | null = null;
 	let liveScrollIdleTicks = 0;
 
+	function splitLiveTranscript(raw: string): { prefix: string; tail: string } {
+		const trimmed = raw.trim();
+		if (!trimmed) return { prefix: '', tail: '' };
+		const words = trimmed.split(/\s+/);
+		if (words.length <= 2) return { prefix: '', tail: trimmed };
+		return {
+			prefix: `${words.slice(0, -2).join(' ')} `,
+			tail: words.slice(-2).join(' ')
+		};
+	}
+
+	function shapeLiveBands(bands?: readonly number[]): number[] | undefined {
+		if (!bands || bands.length < 7) return undefined;
+		const raw = [
+			bands[1] ?? 0,
+			bands[2] ?? 0,
+			Math.max(bands[3] ?? 0, bands[4] ?? 0),
+			bands[5] ?? 0,
+			bands[6] ?? 0
+		];
+		const env = [0.74, 0.92, 1.0, 0.92, 0.74];
+		return raw.map((v, i) => Math.max(0, Math.min(1, v * env[i]!)));
+	}
+
 	function ensureLiveScrollLoop() {
 		liveScrollIdleTicks = 0;
 		if (stopLiveScroll || !liveScrollWidget) return;
@@ -87,7 +111,7 @@
 			if (maxScroll > 0.5) {
 				const diff = maxScroll - cur;
 				if (Math.abs(diff) > 0.4) {
-					hadj.set_value(cur + diff * 0.24);
+					hadj.set_value(cur + diff * 0.42);
 					liveScrollIdleTicks = 0;
 					return true;
 				}
@@ -117,6 +141,7 @@
 	$effect(() => {
 		const isLive = meterMounted && ephemeralStore.activeToast.kind === 'live';
 		void ephemeralStore.activeToast.title;
+		void ephemeralStore.activeToast.displayText;
 		if (isLive) {
 			ensureLiveScrollLoop();
 		} else {
@@ -738,12 +763,16 @@
 							{/if}
 						</box>
 					{:else if o.kind === 'live'}
-						{@const liveText = o.title || o.displayText || o.placeholder || ''}
+						{@const rawLiveText = o.title || o.displayText || ''}
+						{@const hasText = Boolean(rawLiveText.trim())}
+						{@const parts = splitLiveTranscript(rawLiveText)}
+						{@const liveText = rawLiveText || o.placeholder || 'Listening'}
+						{@const isLiveError = o.level === 'error' || Boolean(o.danger)}
 						<box
 							class={['shell-surface-chrome', 'osd-meter-pill', 'osd-live-pill', o.level, { active: Boolean(o.active), danger: o.danger, exiting: meterExiting }]}
 							{@attach blurTarget('pill')}
 							spacing={12}
-							width-request={360}
+							width-request={348}
 							valign="center"
 							can-target={false}
 							accessible-role="status"
@@ -752,13 +781,12 @@
 							<AudioVisualizer
 								class="osd-live-vis"
 								active={Boolean(o.active)}
-								levels={o.bands}
-								barCount={7}
-								width={36}
-								height={18}
-								tone={o.level === 'error' || o.danger ? 'error' : o.level === 'success' ? 'success' : 'accent'}
+								levels={shapeLiveBands(o.bands)}
+								barCount={5}
+								width={30}
+								height={20}
+								tone={isLiveError ? 'error' : o.level === 'success' ? 'success' : 'accent'}
 							/>
-							<box class="osd-live-sep" valign="center" can-target={false} />
 							<scrolledwindow
 								class="osd-live-scroll"
 								hscrollbar-policy="external"
@@ -766,21 +794,49 @@
 								kinetic-scrolling={false}
 								hexpand
 								valign="center"
-								height-request={24}
+								height-request={22}
 								can-target={false}
 								{@attach attachLiveScroll}
 							>
-								<label
-									class="osd-live-text"
-									class:placeholder={!o.title && !o.displayText}
-									class:error={o.level === 'error' || o.danger}
-									xalign={0}
-									valign="center"
-									single-line-mode={true}
-								>
-									{liveText}
-								</label>
+								{#if hasText}
+									<box class="osd-live-line" spacing={0} valign="center" can-target={false}>
+										{#if parts.prefix}
+											<label
+												class="osd-live-prefix"
+												xalign={0}
+												valign="center"
+												single-line-mode={true}
+											>
+												{parts.prefix}
+											</label>
+										{/if}
+										<label
+											class="osd-live-tail"
+											class:error={isLiveError}
+											xalign={0}
+											valign="center"
+											single-line-mode={true}
+										>
+											{parts.tail}
+										</label>
+									</box>
+								{:else}
+									<label
+										class="osd-live-placeholder"
+										class:error={isLiveError}
+										xalign={0}
+										valign="center"
+										single-line-mode={true}
+									>
+										{o.placeholder || 'Listening'}
+									</label>
+								{/if}
 							</scrolledwindow>
+							{#if o.level === 'success'}
+								<MatIcon name="check" size={16} class="shell-good-icon osd-live-trail-icon" />
+							{:else if isLiveError}
+								<MatIcon name="mic_off" size={16} class="shell-danger-icon osd-live-trail-icon" />
+							{/if}
 						</box>
 					{:else}
 						<box

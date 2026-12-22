@@ -1,17 +1,17 @@
 /*
- * shell-dictation — Native C streaming dictation daemon backed by libsherpa-onnx-c-api.so + PipeWire.
+ * shell-dictation — Native C streaming dictation daemon backed by libsherpa-onnx-c-api.so + libpipewire-0.3.
  *
  * - Runtime dlopen() of ~/.local/share/sauce/lib/{libonnxruntime.so,libsherpa-onnx-c-api.so}.
- * - Zero Python, zero venv, zero numpy.
- * - Instant start (<5ms): pw-cat begins streaming + emitting live 7-band waveform immediately
- *   while the ONNX model loads lazily in a parallel thread; incoming 16kHz PCM is buffered in
- *   RAM (up to 30s) and drained seamlessly once the recognizer is ready.
- * - Idle auto-unload (--idle-unload-sec, default 300s) frees ~650 MB ONNX RAM after inactivity
- *   while keeping the lightweight C helper resident.
- * - Single poll()-driven stdin loop (0 wakeups/sec when unloaded), self-pipe instant stop/cancel,
- *   reusable StrBuf/FloatBuf (zero per-frame heap churn), speech-tilted Goertzel bands.
+ * - Zero Python, zero venv, zero numpy, zero pw-cat fork/exec overhead.
+ * - Pre-connected inactive PipeWire capture stream (0% idle CPU, mic indicator off while idle);
+ *   session_start() flips pw_stream_set_active(true) in <1ms and captures into a 4s lock-safe
+ *   ring buffer while live 7-band waveforms emit immediately.
+ * - Optional --preload warms the ONNX model in the background immediately after emitting `ready`;
+ *   any PCM captured while loading is buffered in RAM (up to 30s) and drained seamlessly.
+ * - On stop, remaining ring-buffer samples (including partial tail) are drained before finalizing.
+ * - Single poll()-driven stdin loop (0 wakeups/sec when idle and --idle-unload-sec 0).
  * - NDJSON protocol on stdin/stdout:
- *   ready, started, audio, partial, final, cancelled, unloaded, error.
+ *   ready, model_ready, started, audio, partial, final, cancelled, unloaded, error.
  */
 
 #define _POSIX_C_SOURCE 200809L
@@ -20,11 +20,12 @@
 #include <dirent.h>
 #include <dlfcn.h>
 #include <errno.h>
-#include <fcntl.h>
 #include <math.h>
+#include <pipewire/pipewire.h>
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
+#include <spa/param/audio/format-utils.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -32,7 +33,6 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/types.h>
-#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -43,16 +43,23 @@
 #endif
 
 #define SAMPLE_RATE 16000
-#define CHUNK_SAMPLES 640 /* 40ms frames -> 25 Hz visualizer + snappy decode */
-#define CHUNK_BYTES (CHUNK_SAMPLES * 2)
+#define CHUNK_SAMPLES 320 /* 20ms frames -> snappy onset + streaming decode */
+#define VIS_SAMPLES 640   /* 40ms Goertzel window -> crisp low-frequency resolution */
 #define DRAIN_CHUNK_SAMPLES (CHUNK_SAMPLES * 4)
-#define MAX_PREBUF_SAMPLES (SAMPLE_RATE * 30) /* 30s float32 cap (~1.9 MB) */
-#define TAIL_PAD_SAMPLES 3200                 /* 0.20s zero-pad at 16kHz (>1 160ms chunk) */
+#define RING_CAP_SAMPLES (SAMPLE_RATE * 4)     /* 4s float32 ring (~256 KB) */
+#define MAX_PREBUF_SAMPLES (SAMPLE_RATE * 30)  /* 30s float32 cap (~1.9 MB) */
+#define TAIL_PAD_SAMPLES 3200                  /* 0.20s zero-pad at 16kHz (>1 160ms chunk) */
+#define SPEECH_START_DB (-52.0f)               /* RMS gate to emit partials & accept utterance */
+#define PRE_SPEECH_CHUNKS 6                    /* 120ms lookback (6 x 20ms) before speech onset */
+#define NO_AUDIO_TIMEOUT_MS 1200               /* Fail early if PipeWire sends 0 samples */
+#define MUTED_MIN_SAMPLES (SAMPLE_RATE * 6 / 10)   /* 0.6s of all-zero PCM -> muted/silent error */
+#define MIN_SESSION_SAMPLES (SAMPLE_RATE * 15 / 100) /* 150ms minimum session length */
 #define BAND_COUNT 7
 #define SUB_BINS 3
 #define DEFAULT_THREADS 4
 #define DEFAULT_BEAM_SIZE 4
 #define DEFAULT_DECODING_METHOD "modified_beam_search"
+#define DEFAULT_LANGUAGE "en"
 #define DEFAULT_IDLE_UNLOAD_SEC 300
 
 typedef const SherpaOnnxOnlineRecognizer *(*FnCreateRecognizer)(const SherpaOnnxOnlineRecognizerConfig *);
@@ -67,6 +74,7 @@ typedef const SherpaOnnxOnlineRecognizerResult *(*FnGetResult)(const SherpaOnnxO
 typedef void (*FnDestroyResult)(const SherpaOnnxOnlineRecognizerResult *);
 typedef int32_t (*FnIsEndpoint)(const SherpaOnnxOnlineRecognizer *, const SherpaOnnxOnlineStream *);
 typedef void (*FnReset)(const SherpaOnnxOnlineRecognizer *, const SherpaOnnxOnlineStream *);
+typedef void (*FnSetOption)(const SherpaOnnxOnlineStream *, const char *, const char *);
 
 typedef struct {
     void *ort_handle;
@@ -83,6 +91,7 @@ typedef struct {
     FnDestroyResult destroy_result;
     FnIsEndpoint is_endpoint;
     FnReset reset;
+    FnSetOption set_option;
 } SherpaApi;
 
 /* Reusable growable string buffer — avoids per-frame malloc/strdup/free churn. */
@@ -224,7 +233,7 @@ static void fb_append(FloatBuf *fb, const float *samples, size_t count) {
 }
 
 static pthread_mutex_t g_out_lock = PTHREAD_MUTEX_INITIALIZER;
-static float g_window[CHUNK_SAMPLES];
+static float g_window[VIS_SAMPLES];
 static float g_goertzel_coeff[BAND_COUNT][SUB_BINS];
 /* Gentle high-frequency speech tilt so upper formants (460..3800 Hz) animate evenly. */
 static const float g_band_tilt_db[BAND_COUNT] = {
@@ -235,8 +244,8 @@ static void init_audio_tables(void) {
     static const float band_edges[BAND_COUNT + 1] = {
         100.0f, 165.0f, 275.0f, 460.0f, 770.0f, 1300.0f, 2200.0f, 3800.0f
     };
-    for (int i = 0; i < CHUNK_SAMPLES; i++) {
-        g_window[i] = 0.5f * (1.0f - cosf((2.0f * (float)M_PI * (float)i) / (float)(CHUNK_SAMPLES - 1)));
+    for (int i = 0; i < VIS_SAMPLES; i++) {
+        g_window[i] = 0.5f * (1.0f - cosf((2.0f * (float)M_PI * (float)i) / (float)(VIS_SAMPLES - 1)));
     }
     for (int b = 0; b < BAND_COUNT; b++) {
         float lo = band_edges[b];
@@ -302,6 +311,15 @@ static void emit_ready(const char *model_name, bool loaded, long load_ms) {
     pthread_mutex_unlock(&g_out_lock);
 }
 
+static void emit_model_ready(const char *model_name, long load_ms) {
+    pthread_mutex_lock(&g_out_lock);
+    fputs("{\"type\":\"model_ready\",\"model\":", stdout);
+    write_json_escaped(stdout, model_name);
+    fprintf(stdout, ",\"loadMs\":%ld}\n", load_ms);
+    fflush(stdout);
+    pthread_mutex_unlock(&g_out_lock);
+}
+
 static void emit_audio(float level, const float bands[BAND_COUNT]) {
     char buf[256];
     int n = snprintf(
@@ -325,29 +343,35 @@ static long now_ms(void) {
     return (long)(ts.tv_sec * 1000L + ts.tv_nsec / 1000000L);
 }
 
-static void compute_audio_features(const float pcm[CHUNK_SAMPLES], float *out_level, float out_bands[BAND_COUNT]) {
-    float windowed[CHUNK_SAMPLES];
+static void compute_audio_features(
+    const float pcm[VIS_SAMPLES],
+    float *out_level,
+    float *out_rms_db,
+    float out_bands[BAND_COUNT]
+) {
+    float windowed[VIS_SAMPLES];
     double sum_sq = 0.0;
-    for (int i = 0; i < CHUNK_SAMPLES; i++) {
+    for (int i = 0; i < VIS_SAMPLES; i++) {
         float s = pcm[i];
         sum_sq += (double)s * (double)s;
         windowed[i] = s * g_window[i];
     }
-    float rms = (float)sqrt(sum_sq / (double)CHUNK_SAMPLES);
+    float rms = (float)sqrt(sum_sq / (double)VIS_SAMPLES);
     float rms_db = 20.0f * log10f(rms + 1e-6f);
+    if (out_rms_db) *out_rms_db = rms_db;
     float lvl = (rms_db - (-48.0f)) / 34.0f;
     if (lvl < 0.0f) lvl = 0.0f;
     if (lvl > 1.0f) lvl = 1.0f;
     *out_level = lvl;
 
-    const float inv_half_n = 2.0f / (float)CHUNK_SAMPLES;
+    const float inv_half_n = 2.0f / (float)VIS_SAMPLES;
     const float inv_half_n_sq = inv_half_n * inv_half_n;
     for (int b = 0; b < BAND_COUNT; b++) {
         float energy_sq = 0.0f;
         for (int k = 0; k < SUB_BINS; k++) {
             float coeff = g_goertzel_coeff[b][k];
             float q0 = 0.0f, q1 = 0.0f, q2 = 0.0f;
-            for (int i = 0; i < CHUNK_SAMPLES; i++) {
+            for (int i = 0; i < VIS_SAMPLES; i++) {
                 q0 = coeff * q1 - q2 + windowed[i];
                 q2 = q1;
                 q1 = q0;
@@ -367,14 +391,6 @@ static void compute_audio_features(const float pcm[CHUNK_SAMPLES], float *out_le
             out_bands[b] = powf(norm, 0.85f);
         }
     }
-}
-
-static bool set_fd_flags(int fd) {
-    int fl = fcntl(fd, F_GETFL, 0);
-    if (fl < 0 || fcntl(fd, F_SETFL, fl | O_NONBLOCK) < 0) return false;
-    int fdfl = fcntl(fd, F_GETFD, 0);
-    if (fdfl >= 0) (void)fcntl(fd, F_SETFD, fdfl | FD_CLOEXEC);
-    return true;
 }
 
 static bool load_sherpa_api(SherpaApi *api, char *err_buf, size_t err_cap) {
@@ -424,6 +440,7 @@ static bool load_sherpa_api(SherpaApi *api, char *err_buf, size_t err_cap) {
     LOAD_SYM(reset, "SherpaOnnxOnlineStreamReset");
 
 #undef LOAD_SYM
+    api->set_option = (FnSetOption)dlsym(api->sherpa_handle, "SherpaOnnxOnlineStreamSetOption");
     return true;
 }
 
@@ -479,8 +496,11 @@ typedef struct {
     char decoding_method[32];
     int beam_size;
     const char *hotwords;
+    float hotwords_score;
     int threads;
     long idle_unload_ms;
+    char target_source[256];
+    char language[32];
 
     /* Lazy model state protected by model_lock / model_cond. */
     pthread_mutex_t model_lock;
@@ -493,6 +513,22 @@ typedef struct {
     bool has_loader;
     long last_activity_ms;
 
+    /* Native PipeWire capture loop & stream.
+     * Lock ordering: pw_thread_loop lock is always outermost relative to lock/audio_lock/model_lock.
+     */
+    struct pw_thread_loop *pw_loop;
+    struct pw_stream *pw_stream;
+    bool pw_needs_reconnect;
+
+    /* Ring buffer protected by audio_lock / audio_cond. */
+    pthread_mutex_t audio_lock;
+    pthread_cond_t audio_cond;
+    float *ring;
+    size_t ring_head;
+    size_t ring_tail;
+    size_t ring_len;
+    bool capturing;
+
     /* Session state protected by lock. */
     pthread_mutex_t lock;
     bool active;
@@ -500,44 +536,166 @@ typedef struct {
     volatile sig_atomic_t stop_requested;
     volatile sig_atomic_t cancel_requested;
     volatile sig_atomic_t silent_stop;
-    pid_t child_pid;
-    int read_fd;
-    int wake_pipe[2];
     pthread_t worker;
     bool has_worker;
 } DictationCtx;
 
-static void wake_worker(DictationCtx *ctx) {
-    uint8_t b = 1;
-    ssize_t r = write(ctx->wake_pipe[1], &b, 1);
-    (void)r;
+static void ring_push_locked(DictationCtx *ctx, float sample) {
+    if (!ctx->ring) return;
+    if (ctx->ring_len == RING_CAP_SAMPLES) {
+        /* Overwrite oldest sample if ring fills during heavy CPU stall. */
+        ctx->ring_head = (ctx->ring_head + 1) % RING_CAP_SAMPLES;
+        ctx->ring_len--;
+    }
+    ctx->ring[ctx->ring_tail] = sample;
+    ctx->ring_tail = (ctx->ring_tail + 1) % RING_CAP_SAMPLES;
+    ctx->ring_len++;
 }
 
-static void drain_wake_pipe(DictationCtx *ctx) {
-    uint8_t buf[64];
-    while (read(ctx->wake_pipe[0], buf, sizeof(buf)) > 0) {
+static size_t ring_pop_locked(DictationCtx *ctx, float *dst, size_t max_count) {
+    if (!ctx->ring || ctx->ring_len == 0 || max_count == 0) return 0;
+    size_t count = ctx->ring_len < max_count ? ctx->ring_len : max_count;
+    size_t first = RING_CAP_SAMPLES - ctx->ring_head;
+    if (first > count) first = count;
+    memcpy(dst, ctx->ring + ctx->ring_head, first * sizeof(float));
+    if (count > first) {
+        memcpy(dst + first, ctx->ring, (count - first) * sizeof(float));
+    }
+    ctx->ring_head = (ctx->ring_head + count) % RING_CAP_SAMPLES;
+    ctx->ring_len -= count;
+    return count;
+}
+
+static void on_pw_state_changed(
+    void *userdata,
+    enum pw_stream_state old,
+    enum pw_stream_state state,
+    const char *error
+) {
+    (void)old;
+    (void)error;
+    DictationCtx *ctx = (DictationCtx *)userdata;
+    if (!ctx) return;
+    if (state == PW_STREAM_STATE_ERROR) {
+        pthread_mutex_lock(&ctx->lock);
+        ctx->pw_needs_reconnect = true;
+        pthread_mutex_unlock(&ctx->lock);
     }
 }
 
-static void terminate_child(pid_t pid, int fd) {
-    if (fd >= 0) close(fd);
-    if (pid > 0) {
-        kill(pid, SIGTERM);
-        int status = 0;
-        if (waitpid(pid, &status, WNOHANG) == pid) return;
-        for (int i = 0; i < 40; i++) {
-            struct timespec ts = {0, 5 * 1000 * 1000};
-            nanosleep(&ts, NULL);
-            pid_t r = waitpid(pid, &status, WNOHANG);
-            if (r == pid || r < 0) return;
+static void on_pw_process(void *userdata) {
+    DictationCtx *ctx = (DictationCtx *)userdata;
+    if (!ctx || !ctx->pw_stream) return;
+
+    struct pw_buffer *b = pw_stream_dequeue_buffer(ctx->pw_stream);
+    if (!b) return;
+
+    struct spa_buffer *buf = b->buffer;
+    if (buf && buf->n_datas > 0) {
+        struct spa_data *d = &buf->datas[0];
+        if (d->data != NULL && d->chunk != NULL && d->maxsize > 0 &&
+            d->chunk->size > 0 && d->chunk->offset < d->maxsize) {
+            uint32_t offset = d->chunk->offset;
+            uint32_t size = d->chunk->size;
+            uint32_t avail = d->maxsize - offset;
+            if (size > avail) size = avail;
+            const uint8_t *bytes = (const uint8_t *)d->data + offset;
+            size_t count = size / sizeof(float);
+            if (count > 0) {
+                pthread_mutex_lock(&ctx->audio_lock);
+                if (ctx->capturing) {
+                    for (size_t i = 0; i < count; i++) {
+                        float v = 0.0f;
+                        memcpy(&v, bytes + i * sizeof(float), sizeof(float));
+                        if (!isfinite(v)) v = 0.0f;
+                        else if (v > 1.0f) v = 1.0f;
+                        else if (v < -1.0f) v = -1.0f;
+                        ring_push_locked(ctx, v);
+                    }
+                    pthread_cond_signal(&ctx->audio_cond);
+                }
+                pthread_mutex_unlock(&ctx->audio_lock);
+            }
         }
-        kill(pid, SIGKILL);
-        waitpid(pid, &status, 0);
     }
+    pw_stream_queue_buffer(ctx->pw_stream, b);
+}
+
+static const struct pw_stream_events g_pw_stream_events = {
+    PW_VERSION_STREAM_EVENTS,
+    .state_changed = on_pw_state_changed,
+    .process = on_pw_process,
+};
+
+static bool pw_connect_stream_locked(DictationCtx *ctx, bool start_active) {
+    if (ctx->pw_stream) {
+        pw_stream_destroy(ctx->pw_stream);
+        ctx->pw_stream = NULL;
+    }
+
+    struct pw_properties *props = pw_properties_new(
+        PW_KEY_MEDIA_TYPE, "Audio",
+        PW_KEY_MEDIA_CATEGORY, "Capture",
+        PW_KEY_MEDIA_ROLE, "DSP",
+        PW_KEY_NODE_NAME, "sauce-dictation",
+        PW_KEY_NODE_LATENCY, "256/16000",
+        NULL);
+    if (!props) return false;
+    if (ctx->target_source[0] != '\0') {
+        pw_properties_set(props, PW_KEY_TARGET_OBJECT, ctx->target_source);
+    }
+
+    struct pw_stream *stream = pw_stream_new_simple(
+        pw_thread_loop_get_loop(ctx->pw_loop),
+        "sauce-dictation",
+        props,
+        &g_pw_stream_events,
+        ctx);
+    if (!stream) return false;
+
+    uint8_t pod_buf[256];
+    struct spa_pod_builder b = SPA_POD_BUILDER_INIT(pod_buf, sizeof(pod_buf));
+    struct spa_audio_info_raw info = SPA_AUDIO_INFO_RAW_INIT(
+        .format = SPA_AUDIO_FORMAT_F32,
+        .channels = 1,
+        .rate = SAMPLE_RATE);
+    const struct spa_pod *params[1];
+    params[0] = spa_format_audio_raw_build(&b, SPA_PARAM_EnumFormat, &info);
+    if (!params[0]) {
+        pw_stream_destroy(stream);
+        return false;
+    }
+
+    enum pw_stream_flags flags = PW_STREAM_FLAG_AUTOCONNECT | PW_STREAM_FLAG_MAP_BUFFERS;
+    if (!start_active) {
+        flags |= PW_STREAM_FLAG_INACTIVE;
+    }
+    if (pw_stream_connect(stream, PW_DIRECTION_INPUT, PW_ID_ANY, flags, params, 1) < 0) {
+        pw_stream_destroy(stream);
+        return false;
+    }
+
+    ctx->pw_stream = stream;
+    pthread_mutex_lock(&ctx->lock);
+    ctx->pw_needs_reconnect = false;
+    pthread_mutex_unlock(&ctx->lock);
+    return true;
+}
+
+static const SherpaOnnxOnlineStream *create_configured_stream(
+    const DictationCtx *ctx,
+    const SherpaOnnxOnlineRecognizer *rec
+) {
+    const SherpaOnnxOnlineStream *stream = ctx->api.create_stream(rec);
+    if (stream && ctx->api.set_option && ctx->language[0] != '\0') {
+        ctx->api.set_option(stream, "language", ctx->language);
+    }
+    return stream;
 }
 
 static void *loader_thread(void *arg) {
     DictationCtx *ctx = (DictationCtx *)arg;
+    long t0 = now_ms();
     SherpaOnnxOnlineRecognizerConfig cfg;
     memset(&cfg, 0, sizeof(cfg));
     cfg.feat_config.sample_rate = SAMPLE_RATE;
@@ -557,9 +715,9 @@ static void *loader_thread(void *arg) {
     if (use_beam && ctx->hotwords && ctx->hotwords[0] != '\0') {
         cfg.hotwords_buf = ctx->hotwords;
         cfg.hotwords_buf_size = (int32_t)strlen(ctx->hotwords);
-        cfg.hotwords_score = 1.5f;
+        cfg.hotwords_score = ctx->hotwords_score;
     }
-    cfg.enable_endpoint = 1;
+    cfg.enable_endpoint = 0;
     cfg.rule1_min_trailing_silence = 3.5f;
     cfg.rule2_min_trailing_silence = 2.2f;
     cfg.rule3_min_utterance_length = 30.0f;
@@ -573,6 +731,19 @@ static void *loader_thread(void *arg) {
         rec = ctx->api.create_recognizer(&cfg);
     }
 
+    if (rec) {
+        const SherpaOnnxOnlineStream *warm = create_configured_stream(ctx, rec);
+        if (warm) {
+            static const float zeros[5120] = {0}; /* 320ms silence warms ORT arena & thread pool */
+            ctx->api.accept_waveform(warm, SAMPLE_RATE, zeros, 5120);
+            while (ctx->api.is_ready(rec, warm)) {
+                ctx->api.decode(rec, warm);
+            }
+            ctx->api.destroy_stream(warm);
+        }
+    }
+
+    long load_ms = now_ms() - t0;
     pthread_mutex_lock(&ctx->model_lock);
     if (rec) {
         ctx->recognizer = rec;
@@ -587,6 +758,10 @@ static void *loader_thread(void *arg) {
     ctx->last_activity_ms = now_ms();
     pthread_cond_broadcast(&ctx->model_cond);
     pthread_mutex_unlock(&ctx->model_lock);
+
+    if (rec) {
+        emit_model_ready(ctx->base_name, load_ms);
+    }
     return NULL;
 }
 
@@ -629,8 +804,20 @@ static void reap_finished_worker(DictationCtx *ctx) {
     pthread_t w = ctx->worker;
     ctx->has_worker = false;
     ctx->worker_done = false;
+    bool still_active = ctx->active;
     pthread_mutex_unlock(&ctx->lock);
     pthread_join(w, NULL);
+
+    if (!still_active) {
+        pthread_mutex_lock(&ctx->audio_lock);
+        ctx->capturing = false;
+        pthread_mutex_unlock(&ctx->audio_lock);
+        if (ctx->pw_loop) {
+            pw_thread_loop_lock(ctx->pw_loop);
+            if (ctx->pw_stream) (void)pw_stream_set_active(ctx->pw_stream, false);
+            pw_thread_loop_unlock(ctx->pw_loop);
+        }
+    }
 }
 
 static bool maybe_unload_idle_model(DictationCtx *ctx) {
@@ -647,11 +834,6 @@ static bool maybe_unload_idle_model(DictationCtx *ctx) {
     pthread_mutex_unlock(&ctx->model_lock);
     if (!should_exit) return false;
 
-    /*
-     * Exit cleanly instead of calling destroy_recognizer() in-process: ONNX Runtime and
-     * glibc heap arenas retain ~660 MB RSS (and grow ~19 MB/cycle), whereas exiting lets
-     * the kernel reclaim 100% of memory and respawning this helper takes ~2.7 ms.
-     */
     emit_raw("{\"type\":\"unloaded\"}");
     return true;
 }
@@ -708,90 +890,195 @@ static void *worker_thread(void *arg) {
     sb_init(&last_emitted);
     fb_init(&prebuf);
 
-    uint8_t raw_buf[CHUNK_BYTES];
-    size_t filled = 0;
+    float pcm_raw[CHUNK_SAMPLES];
     float pcm[CHUNK_SAMPLES];
+    float vis_buf[VIS_SAMPLES];
+    memset(vis_buf, 0, sizeof(vis_buf));
+    size_t chunk_idx = 0;
+    float pre_speech[PRE_SPEECH_CHUNKS][CHUNK_SAMPLES];
+    size_t pre_speech_idx = 0;
+    size_t pre_speech_count = 0;
+    size_t total_samples = 0;
+    bool non_zero_seen = false;
+    bool speech_started = false;
     float bands[BAND_COUNT];
     float level = 0.0f;
+    float rms_db = -120.0f;
     bool emitted_error = false;
-    const float inv_s16 = 1.0f / 32768.0f;
     /* 1-pole DC-blocking high-pass (~60 Hz @ 16 kHz) removes DC offset, fan rumble, and desk thumps. */
     float hp_prev_x = 0.0f;
     float hp_prev_y = 0.0f;
 
-    struct pollfd pfds[2];
-    pfds[0].fd = ctx->read_fd;
-    pfds[0].events = POLLIN;
-    pfds[1].fd = ctx->wake_pipe[0];
-    pfds[1].events = POLLIN;
+    struct timespec no_audio_deadline;
+    clock_gettime(CLOCK_REALTIME, &no_audio_deadline);
+    no_audio_deadline.tv_sec += NO_AUDIO_TIMEOUT_MS / 1000;
+    no_audio_deadline.tv_nsec += (long)(NO_AUDIO_TIMEOUT_MS % 1000) * 1000000L;
+    if (no_audio_deadline.tv_nsec >= 1000000000L) {
+        no_audio_deadline.tv_sec += 1;
+        no_audio_deadline.tv_nsec -= 1000000000L;
+    }
 
-    while (!ctx->stop_requested) {
-        int pr = poll(pfds, 2, -1);
-        if (pr < 0) {
-            if (errno == EINTR) continue;
-            break;
-        }
-        if (pfds[1].revents & (POLLIN | POLLHUP | POLLERR)) break;
-        if (ctx->stop_requested) break;
+    for (;;) {
+        size_t got = 0;
+        bool stop_now = false;
+        bool cancel_now = false;
+        bool timed_out = false;
 
-        if (pfds[0].revents & POLLIN) {
-            ssize_t n = read(ctx->read_fd, raw_buf + filled, CHUNK_BYTES - filled);
-            if (n < 0) {
-                if (errno == EINTR) continue;
-                break;
-            }
-            if (n == 0) break;
-            filled += (size_t)n;
-            if (filled < CHUNK_BYTES) continue;
-            filled = 0;
-
-            const int16_t *s16 = (const int16_t *)raw_buf;
-            for (int i = 0; i < CHUNK_SAMPLES; i++) {
-                float x = (float)s16[i] * inv_s16;
-                float y = x - hp_prev_x + 0.976f * hp_prev_y;
-                hp_prev_x = x;
-                hp_prev_y = y;
-                pcm[i] = y;
-            }
-            compute_audio_features(pcm, &level, bands);
-            emit_audio(level, bands);
-
-            if (!rec) {
-                bool failed = false;
-                char err_copy[512] = {0};
-                pthread_mutex_lock(&ctx->model_lock);
-                rec = ctx->recognizer;
-                if (!rec && ctx->model_failed) {
-                    failed = true;
-                    snprintf(err_copy, sizeof(err_copy), "%s", ctx->model_error);
-                }
-                pthread_mutex_unlock(&ctx->model_lock);
-
-                if (failed) {
-                    if (!ctx->silent_stop && !ctx->cancel_requested) {
-                        emit_kv_str("error", "message", err_copy[0] ? err_copy : "Model load failed");
-                        emitted_error = true;
-                    }
+        pthread_mutex_lock(&ctx->audio_lock);
+        while (ctx->ring_len < CHUNK_SAMPLES && !ctx->stop_requested && !ctx->cancel_requested) {
+            if (total_samples == 0 && ctx->ring_len == 0) {
+                int wrc = pthread_cond_timedwait(&ctx->audio_cond, &ctx->audio_lock, &no_audio_deadline);
+                if (wrc == ETIMEDOUT && ctx->ring_len == 0 && !ctx->stop_requested && !ctx->cancel_requested) {
+                    ctx->capturing = false;
+                    timed_out = true;
                     break;
                 }
-                if (!rec) {
-                    fb_append(&prebuf, pcm, CHUNK_SAMPLES);
-                    continue;
-                }
-                stream = ctx->api.create_stream(rec);
-                if (prebuf.len > 0) {
-                    drain_prebuf(ctx, rec, stream, &prebuf);
-                    if (ctx->cancel_requested) break;
-                }
+            } else {
+                pthread_cond_wait(&ctx->audio_cond, &ctx->audio_lock);
             }
+        }
+        cancel_now = (ctx->cancel_requested != 0);
+        stop_now = (ctx->stop_requested != 0);
+        if (!timed_out && !cancel_now && ctx->ring_len >= CHUNK_SAMPLES) {
+            got = ring_pop_locked(ctx, pcm_raw, CHUNK_SAMPLES);
+        } else if (!timed_out && !cancel_now && stop_now && ctx->ring_len > 0) {
+            /* Drain final partial tail (< CHUNK_SAMPLES) before finalizing. */
+            got = ring_pop_locked(ctx, pcm_raw, ctx->ring_len);
+        }
+        pthread_mutex_unlock(&ctx->audio_lock);
 
-            ctx->api.accept_waveform(stream, SAMPLE_RATE, pcm, CHUNK_SAMPLES);
-            while (ctx->api.is_ready(rec, stream)) {
-                ctx->api.decode(rec, stream);
+        if (timed_out) {
+            if (!ctx->silent_stop && !cancel_now) {
+                emit_kv_str("error", "message", "No audio from microphone");
+                emitted_error = true;
             }
-            process_stream_result(ctx, rec, stream, &committed, &joined, &last_emitted);
-        } else if (pfds[0].revents & (POLLHUP | POLLERR | POLLNVAL)) {
             break;
+        }
+        if (cancel_now) break;
+        if (got == 0) {
+            if (stop_now) break;
+            continue;
+        }
+
+        total_samples += got;
+        if (!non_zero_seen) {
+            for (size_t i = 0; i < got; i++) {
+                if (fabsf(pcm_raw[i]) > 1e-6f) {
+                    non_zero_seen = true;
+                    break;
+                }
+            }
+        }
+
+        for (size_t i = 0; i < got; i++) {
+            float x = pcm_raw[i];
+            float y = x - hp_prev_x + 0.976f * hp_prev_y;
+            hp_prev_x = x;
+            hp_prev_y = y;
+            pcm[i] = y;
+        }
+        if (got == CHUNK_SAMPLES) {
+            double sum_sq = 0.0;
+            for (size_t i = 0; i < got; i++) {
+                sum_sq += (double)pcm[i] * (double)pcm[i];
+            }
+            float rms = (float)sqrt(sum_sq / (double)got);
+            rms_db = 20.0f * log10f(rms + 1e-6f);
+            memmove(vis_buf, vis_buf + CHUNK_SAMPLES, (VIS_SAMPLES - CHUNK_SAMPLES) * sizeof(float));
+            memcpy(vis_buf + (VIS_SAMPLES - CHUNK_SAMPLES), pcm, CHUNK_SAMPLES * sizeof(float));
+            if (chunk_idx == 0 || (chunk_idx % 2 == 0)) {
+                compute_audio_features(vis_buf, &level, NULL, bands);
+                emit_audio(level, bands);
+            }
+            chunk_idx++;
+        }
+
+        if (!speech_started) {
+            if (got == CHUNK_SAMPLES && rms_db >= SPEECH_START_DB) {
+                speech_started = true;
+            } else {
+                if (got == CHUNK_SAMPLES) {
+                    memcpy(pre_speech[pre_speech_idx], pcm, CHUNK_SAMPLES * sizeof(float));
+                    pre_speech_idx = (pre_speech_idx + 1) % PRE_SPEECH_CHUNKS;
+                    if (pre_speech_count < PRE_SPEECH_CHUNKS) pre_speech_count++;
+                }
+                continue;
+            }
+        }
+
+        if (!rec) {
+            bool failed = false;
+            char err_copy[512] = {0};
+            pthread_mutex_lock(&ctx->model_lock);
+            rec = ctx->recognizer;
+            if (!rec && ctx->model_failed) {
+                failed = true;
+                snprintf(err_copy, sizeof(err_copy), "%s", ctx->model_error);
+            }
+            pthread_mutex_unlock(&ctx->model_lock);
+
+            if (failed) {
+                if (!ctx->silent_stop && !ctx->cancel_requested) {
+                    emit_kv_str("error", "message", err_copy[0] ? err_copy : "Model load failed");
+                    emitted_error = true;
+                }
+                break;
+            }
+            if (!rec) {
+                if (pre_speech_count > 0) {
+                    size_t start = (pre_speech_idx + PRE_SPEECH_CHUNKS - pre_speech_count) % PRE_SPEECH_CHUNKS;
+                    for (size_t k = 0; k < pre_speech_count; k++) {
+                        size_t slot = (start + k) % PRE_SPEECH_CHUNKS;
+                        fb_append(&prebuf, pre_speech[slot], CHUNK_SAMPLES);
+                    }
+                    pre_speech_count = 0;
+                    pre_speech_idx = 0;
+                }
+                fb_append(&prebuf, pcm, got);
+                continue;
+            }
+            stream = create_configured_stream(ctx, rec);
+            if (prebuf.len > 0) {
+                drain_prebuf(ctx, rec, stream, &prebuf);
+                if (ctx->cancel_requested) break;
+            }
+        }
+
+        if (pre_speech_count > 0) {
+            size_t start = (pre_speech_idx + PRE_SPEECH_CHUNKS - pre_speech_count) % PRE_SPEECH_CHUNKS;
+            for (size_t k = 0; k < pre_speech_count; k++) {
+                size_t slot = (start + k) % PRE_SPEECH_CHUNKS;
+                ctx->api.accept_waveform(stream, SAMPLE_RATE, pre_speech[slot], CHUNK_SAMPLES);
+                while (ctx->api.is_ready(rec, stream)) {
+                    ctx->api.decode(rec, stream);
+                }
+            }
+            pre_speech_count = 0;
+            pre_speech_idx = 0;
+        }
+
+        ctx->api.accept_waveform(stream, SAMPLE_RATE, pcm, (int32_t)got);
+        while (ctx->api.is_ready(rec, stream)) {
+            ctx->api.decode(rec, stream);
+        }
+        if (got == CHUNK_SAMPLES) {
+            process_stream_result(ctx, rec, stream, &committed, &joined, &last_emitted);
+        }
+    }
+
+    if (!emitted_error) {
+        if (!ctx->cancel_requested) {
+            if (total_samples >= MUTED_MIN_SAMPLES && !non_zero_seen) {
+                if (!ctx->silent_stop) {
+                    emit_kv_str("error", "message", "Microphone is muted or silent");
+                }
+                emitted_error = true;
+            } else if (!speech_started || total_samples < MIN_SESSION_SAMPLES) {
+                if (!ctx->silent_stop) {
+                    emit_kv_str("final", "text", "");
+                }
+                emitted_error = true;
+            }
         }
     }
 
@@ -816,7 +1103,7 @@ static void *worker_thread(void *arg) {
                         }
                         emitted_error = true;
                     } else {
-                        stream = ctx->api.create_stream(rec);
+                        stream = create_configured_stream(ctx, rec);
                         if (prebuf.len > 0) {
                             drain_prebuf(ctx, rec, stream, &prebuf);
                         }
@@ -825,18 +1112,6 @@ static void *worker_thread(void *arg) {
             }
 
             if (!emitted_error && !ctx->cancel_requested && stream && rec) {
-                if (filled >= 2) {
-                    int rem_samples = (int)(filled / 2);
-                    const int16_t *s16 = (const int16_t *)raw_buf;
-                    for (int i = 0; i < rem_samples; i++) {
-                        float x = (float)s16[i] * inv_s16;
-                        float y = x - hp_prev_x + 0.976f * hp_prev_y;
-                        hp_prev_x = x;
-                        hp_prev_y = y;
-                        pcm[i] = y;
-                    }
-                    ctx->api.accept_waveform(stream, SAMPLE_RATE, pcm, rem_samples);
-                }
                 static float tail[TAIL_PAD_SAMPLES];
                 ctx->api.accept_waveform(stream, SAMPLE_RATE, tail, TAIL_PAD_SAMPLES);
                 ctx->api.input_finished(stream);
@@ -867,15 +1142,9 @@ static void *worker_thread(void *arg) {
     pthread_mutex_unlock(&ctx->model_lock);
 
     pthread_mutex_lock(&ctx->lock);
-    pid_t pid = ctx->child_pid;
-    int fd = ctx->read_fd;
-    ctx->child_pid = -1;
-    ctx->read_fd = -1;
     ctx->active = false;
     ctx->worker_done = true;
     pthread_mutex_unlock(&ctx->lock);
-
-    terminate_child(pid, fd);
     return NULL;
 }
 
@@ -887,54 +1156,7 @@ static void session_start(DictationCtx *ctx) {
         pthread_mutex_unlock(&ctx->lock);
         return;
     }
-
-    drain_wake_pipe(ctx);
-
-    int fds[2];
-    if (pipe(fds) != 0) {
-        pthread_mutex_unlock(&ctx->lock);
-        emit_kv_str("error", "message", "Failed to create audio pipe");
-        return;
-    }
-
-    pid_t pid = fork();
-    if (pid < 0) {
-        close(fds[0]);
-        close(fds[1]);
-        pthread_mutex_unlock(&ctx->lock);
-        emit_kv_str("error", "message", "Failed to fork pw-cat");
-        return;
-    }
-    if (pid == 0) {
-        close(fds[0]);
-        close(ctx->wake_pipe[0]);
-        close(ctx->wake_pipe[1]);
-        dup2(fds[1], STDOUT_FILENO);
-        close(fds[1]);
-        int devnull = open("/dev/null", O_WRONLY);
-        if (devnull >= 0) {
-            dup2(devnull, STDERR_FILENO);
-            close(devnull);
-        }
-        setenv("PIPEWIRE_LATENCY", "320/16000", 1);
-        char *argv[] = {
-            "pw-cat",
-            "--record",
-            "--raw",
-            "--format=s16",
-            "--rate=16000",
-            "--channels=1",
-            "--latency=20ms",
-            "-",
-            NULL
-        };
-        execvp("pw-cat", argv);
-        _exit(127);
-    }
-    close(fds[1]);
-
-    ctx->child_pid = pid;
-    ctx->read_fd = fds[0];
+    bool need_reconnect = ctx->pw_needs_reconnect;
     ctx->stop_requested = 0;
     ctx->cancel_requested = 0;
     ctx->silent_stop = 0;
@@ -942,16 +1164,50 @@ static void session_start(DictationCtx *ctx) {
     ctx->active = true;
     pthread_mutex_unlock(&ctx->lock);
 
+    pthread_mutex_lock(&ctx->audio_lock);
+    ctx->ring_head = 0;
+    ctx->ring_tail = 0;
+    ctx->ring_len = 0;
+    ctx->capturing = true;
+    pthread_mutex_unlock(&ctx->audio_lock);
+
+    bool stream_ok = true;
+    if (ctx->pw_loop) {
+        pw_thread_loop_lock(ctx->pw_loop);
+        if (need_reconnect || !ctx->pw_stream) {
+            stream_ok = pw_connect_stream_locked(ctx, true);
+        } else if (pw_stream_set_active(ctx->pw_stream, true) < 0) {
+            stream_ok = pw_connect_stream_locked(ctx, true);
+        }
+        pw_thread_loop_unlock(ctx->pw_loop);
+    } else {
+        stream_ok = false;
+    }
+
+    if (!stream_ok) {
+        pthread_mutex_lock(&ctx->audio_lock);
+        ctx->capturing = false;
+        pthread_mutex_unlock(&ctx->audio_lock);
+        pthread_mutex_lock(&ctx->lock);
+        ctx->active = false;
+        pthread_mutex_unlock(&ctx->lock);
+        emit_kv_str("error", "message", "Failed to activate PipeWire capture stream");
+        return;
+    }
+
     /* Ensure parallel lazy model loading is active before worker checks model_lock. */
     ensure_model_loading(ctx);
 
     pthread_mutex_lock(&ctx->lock);
     if (pthread_create(&ctx->worker, NULL, worker_thread, ctx) != 0) {
         ctx->active = false;
-        ctx->child_pid = -1;
-        ctx->read_fd = -1;
         pthread_mutex_unlock(&ctx->lock);
-        terminate_child(pid, fds[0]);
+        pthread_mutex_lock(&ctx->audio_lock);
+        ctx->capturing = false;
+        pthread_mutex_unlock(&ctx->audio_lock);
+        pw_thread_loop_lock(ctx->pw_loop);
+        if (ctx->pw_stream) (void)pw_stream_set_active(ctx->pw_stream, false);
+        pw_thread_loop_unlock(ctx->pw_loop);
         emit_kv_str("error", "message", "Failed to spawn audio thread");
         return;
     }
@@ -962,6 +1218,17 @@ static void session_start(DictationCtx *ctx) {
 }
 
 static void session_stop(DictationCtx *ctx, bool cancel, bool silent) {
+    /* Stop accepting new samples immediately before locking pw_loop (respecting lock order). */
+    pthread_mutex_lock(&ctx->audio_lock);
+    ctx->capturing = false;
+    pthread_mutex_unlock(&ctx->audio_lock);
+
+    if (ctx->pw_loop) {
+        pw_thread_loop_lock(ctx->pw_loop);
+        if (ctx->pw_stream) (void)pw_stream_set_active(ctx->pw_stream, false);
+        pw_thread_loop_unlock(ctx->pw_loop);
+    }
+
     pthread_mutex_lock(&ctx->lock);
     if (!ctx->active && !ctx->has_worker) {
         pthread_mutex_unlock(&ctx->lock);
@@ -980,7 +1247,10 @@ static void session_stop(DictationCtx *ctx, bool cancel, bool silent) {
     ctx->worker_done = false;
     pthread_mutex_unlock(&ctx->lock);
 
-    wake_worker(ctx);
+    pthread_mutex_lock(&ctx->audio_lock);
+    pthread_cond_broadcast(&ctx->audio_cond);
+    pthread_mutex_unlock(&ctx->audio_lock);
+
     pthread_mutex_lock(&ctx->model_lock);
     pthread_cond_broadcast(&ctx->model_cond);
     pthread_mutex_unlock(&ctx->model_lock);
@@ -1015,16 +1285,21 @@ int main(int argc, char **argv) {
     snprintf(
         default_model,
         sizeof(default_model),
-        "%.900s/.local/share/sauce/models/sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-160ms-int8-2026-06-11",
+        "%.900s/.local/share/sauce/models/sherpa-onnx-nemotron-speech-streaming-en-0.6b-80ms-int8-2026-04-25",
         home ? home : ""
     );
 
     const char *model_dir = default_model;
     const char *decoding_method = DEFAULT_DECODING_METHOD;
+    bool explicit_method = false;
     const char *hotwords = NULL;
+    float hotwords_score = 2.0f;
+    const char *target_source = NULL;
+    const char *language = DEFAULT_LANGUAGE;
     int beam_size = DEFAULT_BEAM_SIZE;
     int threads = DEFAULT_THREADS;
     int idle_unload_sec = DEFAULT_IDLE_UNLOAD_SEC;
+    bool preload = false;
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--model-dir") == 0 && i + 1 < argc) {
@@ -1033,6 +1308,7 @@ int main(int argc, char **argv) {
             const char *m = argv[++i];
             if (strcmp(m, "greedy_search") == 0 || strcmp(m, "modified_beam_search") == 0) {
                 decoding_method = m;
+                explicit_method = true;
             }
         } else if (strcmp(argv[i], "--beam-size") == 0 && i + 1 < argc) {
             beam_size = atoi(argv[++i]);
@@ -1040,6 +1316,10 @@ int main(int argc, char **argv) {
             if (beam_size > 16) beam_size = 16;
         } else if (strcmp(argv[i], "--hotwords") == 0 && i + 1 < argc) {
             hotwords = argv[++i];
+        } else if (strcmp(argv[i], "--hotwords-score") == 0 && i + 1 < argc) {
+            hotwords_score = strtof(argv[++i], NULL);
+            if (hotwords_score < 0.5f) hotwords_score = 0.5f;
+            if (hotwords_score > 5.0f) hotwords_score = 5.0f;
         } else if (strcmp(argv[i], "--threads") == 0 && i + 1 < argc) {
             threads = atoi(argv[++i]);
             if (threads < 1) threads = 1;
@@ -1047,7 +1327,16 @@ int main(int argc, char **argv) {
         } else if (strcmp(argv[i], "--idle-unload-sec") == 0 && i + 1 < argc) {
             idle_unload_sec = atoi(argv[++i]);
             if (idle_unload_sec < 0) idle_unload_sec = 0;
+        } else if (strcmp(argv[i], "--preload") == 0) {
+            preload = true;
+        } else if (strcmp(argv[i], "--target-source") == 0 && i + 1 < argc) {
+            target_source = argv[++i];
+        } else if (strcmp(argv[i], "--language") == 0 && i + 1 < argc) {
+            language = argv[++i];
         }
+    }
+    if (hotwords && hotwords[0] != '\0' && !explicit_method) {
+        decoding_method = "modified_beam_search";
     }
 
     init_audio_tables();
@@ -1058,24 +1347,31 @@ int main(int argc, char **argv) {
     pthread_mutex_init(&ctx.lock, NULL);
     pthread_mutex_init(&ctx.model_lock, NULL);
     pthread_cond_init(&ctx.model_cond, NULL);
-    ctx.child_pid = -1;
-    ctx.read_fd = -1;
-    ctx.wake_pipe[0] = -1;
-    ctx.wake_pipe[1] = -1;
+    pthread_mutex_init(&ctx.audio_lock, NULL);
+    pthread_cond_init(&ctx.audio_cond, NULL);
     snprintf(ctx.decoding_method, sizeof(ctx.decoding_method), "%s", decoding_method);
     ctx.beam_size = beam_size;
     ctx.hotwords = hotwords;
+    ctx.hotwords_score = hotwords_score;
     ctx.threads = threads;
     ctx.idle_unload_ms = (long)idle_unload_sec * 1000L;
+    if (target_source && target_source[0] != '\0') {
+        snprintf(ctx.target_source, sizeof(ctx.target_source), "%s", target_source);
+    }
+    if (language && language[0] != '\0') {
+        snprintf(ctx.language, sizeof(ctx.language), "%s", language);
+    }
     ctx.last_activity_ms = now_ms();
 
-    if (pipe(ctx.wake_pipe) != 0 || !set_fd_flags(ctx.wake_pipe[0]) || !set_fd_flags(ctx.wake_pipe[1])) {
-        emit_kv_str("error", "message", "Failed to create wake pipe");
+    ctx.ring = (float *)calloc(RING_CAP_SAMPLES, sizeof(float));
+    if (!ctx.ring) {
+        emit_kv_str("error", "message", "Failed to allocate audio ring buffer");
         return 1;
     }
 
     if (!load_sherpa_api(&ctx.api, err_buf, sizeof(err_buf))) {
         emit_kv_str("error", "message", err_buf);
+        free(ctx.ring);
         return 1;
     }
 
@@ -1085,6 +1381,7 @@ int main(int argc, char **argv) {
         !pick_onnx(model_dir, "joiner", ctx.joiner, sizeof(ctx.joiner))) {
         snprintf(err_buf, sizeof(err_buf), "Missing encoder/decoder/joiner .onnx in %.300s", model_dir);
         emit_kv_str("error", "message", err_buf);
+        free(ctx.ring);
         return 1;
     }
     snprintf(ctx.tokens, sizeof(ctx.tokens), "%.1000s/tokens.txt", model_dir);
@@ -1092,6 +1389,7 @@ int main(int argc, char **argv) {
     if (stat(ctx.tokens, &st) != 0) {
         snprintf(err_buf, sizeof(err_buf), "Missing tokens.txt in %.300s", model_dir);
         emit_kv_str("error", "message", err_buf);
+        free(ctx.ring);
         return 1;
     }
 
@@ -1099,11 +1397,39 @@ int main(int argc, char **argv) {
     base_name = base_name ? base_name + 1 : model_dir;
     snprintf(ctx.base_name, sizeof(ctx.base_name), "%.511s", base_name);
 
+    pw_init(NULL, NULL);
+    ctx.pw_loop = pw_thread_loop_new("sauce-dictation-pw", NULL);
+    if (!ctx.pw_loop) {
+        emit_kv_str("error", "message", "Failed to create PipeWire thread loop");
+        pw_deinit();
+        free(ctx.ring);
+        return 1;
+    }
+    pw_thread_loop_lock(ctx.pw_loop);
+    (void)pw_connect_stream_locked(&ctx, false);
+    pw_thread_loop_unlock(ctx.pw_loop);
+    if (pw_thread_loop_start(ctx.pw_loop) < 0) {
+        emit_kv_str("error", "message", "Failed to start PipeWire thread loop");
+        pw_thread_loop_lock(ctx.pw_loop);
+        if (ctx.pw_stream) {
+            pw_stream_destroy(ctx.pw_stream);
+            ctx.pw_stream = NULL;
+        }
+        pw_thread_loop_unlock(ctx.pw_loop);
+        pw_thread_loop_destroy(ctx.pw_loop);
+        pw_deinit();
+        free(ctx.ring);
+        return 1;
+    }
+
     signal(SIGTERM, handle_sig);
     signal(SIGINT, handle_sig);
     signal(SIGPIPE, SIG_IGN);
 
     emit_ready(ctx.base_name, false, now_ms() - t0);
+    if (preload) {
+        ensure_model_loading(&ctx);
+    }
 
     char inbuf[4096];
     size_t inlen = 0;
@@ -1166,6 +1492,19 @@ int main(int argc, char **argv) {
 
     session_stop(&ctx, true, true);
 
+    if (ctx.pw_loop) {
+        pw_thread_loop_lock(ctx.pw_loop);
+        if (ctx.pw_stream) {
+            pw_stream_destroy(ctx.pw_stream);
+            ctx.pw_stream = NULL;
+        }
+        pw_thread_loop_unlock(ctx.pw_loop);
+        pw_thread_loop_stop(ctx.pw_loop);
+        pw_thread_loop_destroy(ctx.pw_loop);
+        ctx.pw_loop = NULL;
+    }
+    pw_deinit();
+
     /* Ensure any in-flight loader thread finishes before destroy/dlclose. */
     pthread_mutex_lock(&ctx.model_lock);
     bool join_loader = ctx.has_loader;
@@ -1179,10 +1518,11 @@ int main(int argc, char **argv) {
         ctx.recognizer = NULL;
     }
 
-    close(ctx.wake_pipe[0]);
-    close(ctx.wake_pipe[1]);
     if (ctx.api.sherpa_handle) dlclose(ctx.api.sherpa_handle);
     if (ctx.api.ort_handle) dlclose(ctx.api.ort_handle);
+    free(ctx.ring);
+    pthread_cond_destroy(&ctx.audio_cond);
+    pthread_mutex_destroy(&ctx.audio_lock);
     pthread_cond_destroy(&ctx.model_cond);
     pthread_mutex_destroy(&ctx.model_lock);
     pthread_mutex_destroy(&ctx.lock);

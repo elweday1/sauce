@@ -63,6 +63,7 @@
 
 	let targetLevels: number[] = [...REST_BARS];
 	let displayLevels: number[] = [...REST_BARS];
+	let breathPhase = 0;
 
 	function refreshThemeCache(widget?: any): void {
 		cachedIndicatorForm = desktopStyle.getToken<string>('indicator.form', 'continuous');
@@ -111,8 +112,18 @@
 				syncTargets(true);
 				return false;
 			}
-			const attack = 1 - Math.exp(-dt * 28);
-			const release = 1 - Math.exp(-dt * 12);
+			const attack = 1 - Math.exp(-dt * 34);
+			const release = 1 - Math.exp(-dt * 10);
+			const quiet = isLive && targetLevels.every((v) => v <= 0.19);
+			if (quiet) {
+				breathPhase = (breathPhase + dt * 4.2) % (Math.PI * 2);
+				for (let i = 0; i < targetLevels.length; i++) {
+					const tgt = 0.2 + 0.15 * (0.5 + 0.5 * Math.sin(breathPhase - i * 0.7));
+					const cur = displayLevels[i] ?? tgt;
+					displayLevels[i] = cur + (tgt - cur) * release;
+				}
+				return true;
+			}
 			let moving = false;
 			for (let i = 0; i < targetLevels.length; i++) {
 				const tgt = targetLevels[i]!;
@@ -142,8 +153,13 @@
 
 		const count = Math.max(3, displayLevels.length || barCount || 6);
 		const isResting = !isLive || paused;
-		const gap = isHairline ? 2.4 : count >= 6 ? 1.8 : 2.0;
-		const barW = isHairline ? 1.5 : Math.max(2.0, (allocW - gap * (count - 1)) / count);
+		const idealBarW = count <= 5 ? 3.0 : 2.6;
+		const gap = isHairline
+			? 2.4
+			: Math.max(1.8, Math.min(3.4, (allocW - idealBarW * count) / Math.max(1, count - 1)));
+		const barW = isHairline
+			? 1.5
+			: Math.min(3.2, Math.max(2.0, (allocW - gap * (count - 1)) / count));
 		const totalW = barW * count + gap * (count - 1);
 		const offsetX = Math.max(0, (allocW - totalW) / 2);
 		const maxH = Math.max(4, allocH - 2);
@@ -196,8 +212,12 @@
 				const y = allocH - 1 - h;
 				gskFillRoundedRect(snapshot, x, y, barW, h, 1.0, baseRgb, a);
 			} else {
-				const y = (allocH - h) / 2;
-				gskFillRoundedRect(snapshot, x, y, barW, h, barW / 2, [r, g, b], a);
+				const minH = Math.max(2.6, barW);
+				const pillH = Math.max(minH, maxH * lvl);
+				const y = (allocH - pillH) / 2;
+				const centerDist = count > 1 ? Math.abs(i / (count - 1) - 0.5) * 2 : 0;
+				const barAlpha = a * (isResting ? 1.0 : 1.0 - centerDist * 0.22);
+				gskFillRoundedRect(snapshot, x, y, barW, pillH, barW / 2, [r, g, b], barAlpha);
 			}
 		}
 	}
@@ -214,8 +234,9 @@
 		scope.connect(widget, 'map', () => {
 			mapped = true;
 			refreshThemeCache(widget);
-			const needsAnim = syncTargets(isReducedMotion() || paused);
-			if (needsAnim) animator.wake();
+			const reduced = isReducedMotion() || paused;
+			const needsAnim = syncTargets(reduced);
+			if (!reduced && (needsAnim || isLive)) animator.wake();
 			widget.queue_draw?.();
 		});
 		scope.connect(widget, 'unmap', () => {
@@ -250,7 +271,8 @@
 		if (typeof area.get_mapped === 'function' && !area.get_mapped()) return;
 		const reduced = isReducedMotion() || paused;
 		const needsAnim = syncTargets(reduced);
-		if (needsAnim && !reduced) {
+		const shouldBreathe = isLive && !reduced;
+		if (!reduced && (needsAnim || shouldBreathe)) {
 			animator.wake();
 		} else {
 			animator.stop();

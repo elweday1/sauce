@@ -1,0 +1,52 @@
+.dictation-dict-pane {
+	padding: 2px 0;
+}
+
+.dictation-dict-hint,
+.dictation-dict-empty {
+	font-size: 12.5px;
+	color: var(--shell-fg-muted);
+	opacity: 0.78;
+}
+
+.dictation-dict-add {
+	min-height: 32px;
+	padding: 0 12px;
+	border-radius: var(--shell-radius-button, 10px);
+	background-color: color-mix(in srgb, var(--shell-primary) 18%, transparent);
+	border: 1px solid color-mix(in srgb, var(--shell-primary) 34%, transparent);
+	color: var(--shell-fg);
+	font-weight: 500;
+}
+
+.dictation-dict-add:hover {
+	background-color: color-mix(in srgb, var(--shell-primary) 26%, transparent);
+}
+
+.dictation-dict-chip {
+	padding: 3px 6px 3px 10px;
+	border-radius: var(--shell-radius-pill);
+	background-color: color-mix(in srgb, var(--shell-fg) 8%, transparent);
+	border: 1px solid color-mix(in srgb, var(--shell-fg) 12%, transparent);
+}
+
+.dictation-dict-chip-label {
+	font-size: 12.5px;
+	font-weight: 500;
+	color: var(--shell-fg);
+}
+
+.dictation-dict-chip-remove {
+	min-width: 18px;
+	min-height: 18px;
+	padding: 0;
+	border-radius: var(--shell-radius-pill);
+	background-color: transparent;
+	border: none;
+	color: var(--shell-fg-muted);
+}
+
+.dictation-dict-chip-remove:hover {
+	background-color: color-mix(in srgb, var(--shell-error) 20%, transparent);
+	color: var(--shell-error);
+}

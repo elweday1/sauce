@@ -527,6 +527,17 @@ static void handle_command_line(OskState *st, const char *line) {
         g_stop = 1;
         return;
     }
+    if (strcmp(cmd, "preedit") == 0) {
+        char text[4096] = "";
+        (void)json_extract_string(line, "text", text, sizeof(text));
+        if (st->im && st->im_active) {
+            int32_t len = (int32_t)strlen(text);
+            zwp_input_method_v2_set_preedit_string(st->im, text, len, len);
+            zwp_input_method_v2_commit(st->im, st->im_serial);
+            wl_display_flush(st->dpy);
+        }
+        return;
+    }
     if (strcmp(cmd, "commit") == 0) {
         char text[4096] = "";
         if (!json_extract_string(line, "text", text, sizeof(text)) || !text[0]) return;
@@ -534,6 +545,7 @@ static void handle_command_line(OskState *st, const char *line) {
         (void)json_extract_uint(line, "mods", &mods);
 
         if (st->im && st->im_active && mods == 0) {
+            zwp_input_method_v2_set_preedit_string(st->im, "", 0, 0);
             zwp_input_method_v2_commit_string(st->im, text);
             zwp_input_method_v2_commit(st->im, st->im_serial);
             wl_display_flush(st->dpy);

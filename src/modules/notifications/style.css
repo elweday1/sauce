@@ -1108,23 +1108,17 @@ window.compositor-alpha-driven .osd-media-capsule.exiting {
 }
 
 .osd-live-pill {
-	min-height: 44px;
-	padding: 9px 18px 9px 16px;
+	min-height: 38px;
+	padding: 8px 16px;
+	transition: opacity calc(110ms * var(--shell-anim-scale)) cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .osd-live-pill.active {
-	border-color: color-mix(in srgb, var(--shell-primary) 42%, var(--shell-glass-border, var(--shell-border-strong)));
+	border-color: color-mix(in srgb, var(--shell-primary) 40%, var(--shell-glass-border, var(--shell-border-strong)));
 }
 
 .osd-live-vis {
 	background-color: transparent;
-}
-
-.osd-live-sep {
-	min-width: 1px;
-	min-height: 14px;
-	background-color: color-mix(in srgb, var(--shell-fg) 14%, transparent);
-	border-radius: 1px;
 }
 
 .osd-live-scroll,
@@ -1139,22 +1133,39 @@ window.compositor-alpha-driven .osd-media-capsule.exiting {
 	box-shadow: none;
 }
 
-.osd-live-text {
+.osd-live-line {
+	background-color: transparent;
+}
+
+.osd-live-prefix {
 	font-size: 13.5px;
-	font-weight: 500;
-	letter-spacing: 0.1px;
+	font-weight: 400;
+	letter-spacing: 0.05px;
+	color: var(--shell-fg);
+	opacity: 0.48;
+}
+
+.osd-live-tail {
+	font-size: 13.5px;
+	font-weight: 600;
+	letter-spacing: 0.05px;
 	color: var(--shell-fg);
 	padding-right: 6px;
 }
 
-.osd-live-text.placeholder {
+.osd-live-placeholder {
+	font-size: 13px;
 	font-weight: 400;
+	letter-spacing: 0.15px;
 	color: var(--shell-fg-muted);
-	opacity: 0.66;
+	opacity: 0.58;
+	padding-right: 4px;
 }
 
-.osd-live-text.error {
+.osd-live-tail.error,
+.osd-live-placeholder.error {
 	color: var(--shell-error);
+	opacity: 1;
 }
 
 window.shell-visual-flash-window {
