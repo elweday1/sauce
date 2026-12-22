@@ -22,12 +22,17 @@ import {
 	getUserRuntimeDir,
 	readTextFileSync
 } from '#host/env';
-import { computeBackoffMs } from '#host/native';
 import { monitors } from '#sys/desktop';
 import { writeText } from '#sys/fs';
-import { exec, execAsync } from '#sys/process';
-import { connectUnix, type UnixSocket } from '#sys/socket';
+import { execAsync } from '#sys/process';
 import { DisposerBag, boolMapsEqual } from '#sys/util';
+import {
+	createUnixLineStream,
+	installWmEventBusBridge,
+	recomputeWindowOutputLayoutFlags,
+	type UnixLineStream,
+	type WmEventBusBridge
+} from '#ui/lib/compositor-base.ts';
 import type {
 	CompositorColorPickerFacet,
 	CompositorContract,
@@ -571,21 +576,14 @@ class HyprlandCompositorProvider implements CompositorContract {
 	#keyboardIdx = $state<number>(0);
 	#primaryKeyboardName: string | null = null;
 
-	// Socket2 event stream state
-	#streamSock: UnixSocket | null = null;
-	#streamAbort: AbortController | null = null;
-	#cancelReconnectTimer: (() => void) | null = null;
+	// Socket2 event stream & refresh state
+	#stream: UnixLineStream;
 	#cancelRefreshTimer: (() => void) | null = null;
-	#reconnectAttempt = 0;
 	#refreshInFlight = false;
 	#refreshQueued = false;
-	#lastEmittedActiveMonitor: string | null = null;
 
-	// Bus emitters for wm:* topics
-	#wsHandle: EventHandle<Record<string, unknown>> | null = null;
-	#winHandle: EventHandle<Record<string, unknown>> | null = null;
-	#outHandle: EventHandle<Record<string, unknown>> | null = null;
-	#stateHandle: EventHandle<Record<string, unknown>> | null = null;
+	// Unified wm:* event-bus bridge
+	#wmBridge: WmEventBusBridge | null = null;
 	#persistedMonitors = new Map<string, string>();
 
 	readonly keyboardLayouts: CompositorKeyboardLayoutsFacet;
@@ -597,6 +595,13 @@ class HyprlandCompositorProvider implements CompositorContract {
 	constructor(ctx: ModuleContext) {
 		this.#ctx = ctx;
 		const self = this;
+
+		this.#stream = createUnixLineStream({
+			isStarted: () => this.#started,
+			resolveSocketPath: () => resolveHyprSocket2Path(getHyprSig()),
+			scope: this.#scope,
+			onLine: (line) => this.#handleSocket2Line(line)
+		});
 
 		this.keyboardLayouts = {
 			get names(): string[] {
@@ -784,7 +789,7 @@ class HyprlandCompositorProvider implements CompositorContract {
 		this.#installWmBusBridge();
 		this.#attachConfigBridges();
 		await this.#refreshState();
-		void this.#connectEventStream();
+		this.#stream.connect();
 	}
 
 	stop(): void {
@@ -793,232 +798,51 @@ class HyprlandCompositorProvider implements CompositorContract {
 		this.#generation += 1;
 		this.#refreshInFlight = false;
 		this.#refreshQueued = false;
-		this.#lastEmittedActiveMonitor = null;
 		this.#activeWorkspaceByOutput.clear();
 		this.#persistedMonitors.clear();
 		this.#maximizedByOutput = {};
 		this.#maxOrTiledByOutput = {};
-		this.#closeEventStream();
-		this.#scope.dispose();
-		this.#wsHandle = null;
-		this.#winHandle = null;
-		this.#outHandle = null;
-		this.#stateHandle = null;
-	}
-
-	#installWmBusBridge(): void {
-		const ctx = this.#ctx;
-		if (!ctx.register || !ctx.on) return;
-
-		const emitWorkspaces = ctx.register('wm:workspaces', {
-			id: 'hyprland-workspaces',
-			retain: true,
-			singleton: true
-		});
-		const emitWindows = ctx.register('wm:windows', {
-			id: 'hyprland-windows',
-			retain: true,
-			singleton: true
-		});
-		const emitOutputs = ctx.register('wm:outputs', {
-			id: 'hyprland-outputs',
-			retain: true,
-			singleton: true
-		});
-		const emitState = ctx.register('wm:state', {
-			id: 'hyprland-state',
-			retain: true,
-			singleton: true
-		});
-
-		this.#wsHandle = emitWorkspaces({ workspaces: this.#workspaces, activeWorkspaceId: this.#activeWorkspaceId });
-		this.#winHandle = emitWindows({ windows: this.#windows, focusedWindow: this.focusedWindow });
-		this.#outHandle = emitOutputs({ outputs: this.#outputs, focusedOutput: this.focusedOutput });
-		this.#stateHandle = emitState(this.#buildWmStatePayload());
-
-		this.#scope.add(() => {
-			this.#wsHandle?.dispose?.('stopped');
-			this.#winHandle?.dispose?.('stopped');
-			this.#outHandle?.dispose?.('stopped');
-			this.#stateHandle?.dispose?.('stopped');
-			emitWorkspaces.dispose();
-			emitWindows.dispose();
-			emitOutputs.dispose();
-			emitState.dispose();
-		});
-
-		this.#scope.add(
-			ctx.on<{ id?: WorkspaceId }>('wm:focus-workspace', (p) => {
-				if (p?.id !== undefined) void this.focusWorkspace(p.id).catch(() => {});
-			})
-		);
-		this.#scope.add(
-			ctx.on<{ id?: WindowId }>('wm:focus-window', (p) => {
-				if (p?.id !== undefined) void this.focusWindow(p.id).catch(() => {});
-			})
-		);
-		this.#scope.add(
-			ctx.on<{ id?: WindowId }>('wm:close-window', (p) => {
-				if (p?.id !== undefined) void this.closeWindow(p.id).catch(() => {});
-			})
-		);
-		this.#scope.add(
-			ctx.on<{ windowId?: WindowId; workspaceId?: WorkspaceId }>(
-				'wm:move-window-to-workspace',
-				(p) => {
-					if (p?.windowId !== undefined && p?.workspaceId !== undefined) {
-						void this.moveWindowToWorkspace(p.windowId, p.workspaceId).catch(() => {});
-					}
-				}
-			)
-		);
-		this.#scope.add(
-			ctx.on<{ id?: WindowId }>('wm:toggle-floating', (p) => {
-				void this.toggleWindowFloating(p?.id).catch(() => {});
-			})
-		);
-		this.#scope.add(
-			ctx.on<{ id?: WindowId }>('wm:toggle-fullscreen', (p) => {
-				void this.toggleWindowFullscreen(p?.id).catch(() => {});
-			})
-		);
-		this.#scope.add(
-			ctx.on<{ on?: boolean }>('wm:outputs-power', (p) => {
-				if (typeof p?.on === 'boolean') void this.setOutputsPower(p.on).catch(() => {});
-			})
-		);
-		this.#scope.add(
-			ctx.on<{ index?: number }>('wm:switch-keyboard', (p) => {
-				if (typeof p?.index === 'number') {
-					void this.keyboardLayouts.switchTo(p.index).catch(() => {});
-				} else {
-					void this.keyboardLayouts.switchNext().catch(() => {});
-				}
-			})
-		);
-		this.#scope.add(
-			ctx.on('wm:quit', () => {
-				void this.session.quit().catch(() => {});
-			})
-		);
-		this.#scope.add(
-			ctx.on<{
-				output?: string;
-				scale?: number;
-				mode?: { width: number; height: number; refreshHz?: number };
-				position?: { x: number; y: number };
-				transform?: OutputTransform;
-				vrr?: boolean;
-				vrrOnDemand?: boolean;
-				enabled?: boolean;
-			}>('wm:configure-output', (p) => {
-				if (!p?.output) return;
-				if (typeof p.scale === 'number') {
-					void this.outputConfig.setScale(p.output, p.scale).catch(() => {});
-				}
-				if (p.mode) {
-					void this.outputConfig
-						.setMode(p.output, p.mode.width, p.mode.height, p.mode.refreshHz)
-						.catch(() => {});
-				}
-				if (
-					p.position &&
-					typeof p.position.x === 'number' &&
-					typeof p.position.y === 'number'
-				) {
-					void this.outputConfig
-						.setPosition(p.output, Math.round(p.position.x), Math.round(p.position.y))
-						.catch(() => {});
-				}
-				if (p.transform) {
-					void this.outputConfig.setTransform(p.output, p.transform).catch(() => {});
-				}
-				if (typeof p.vrr === 'boolean') {
-					void this.outputConfig
-						.setVrr(p.output, p.vrr, Boolean(p.vrrOnDemand))
-						.catch(() => {});
-				}
-				if (typeof p.enabled === 'boolean') {
-					void this.outputConfig.setEnabled(p.output, p.enabled).catch(() => {});
-				}
-			})
-		);
-	}
-
-	#buildWmStatePayload(): Record<string, unknown> {
-		return {
-			backend: 'hyprland',
-			isFullscreen: this.isFullscreen,
-			overviewOpen: false,
-			overviewSupported: false,
-			keyboardLayouts: this.#keyboardNames,
-			keyboardLayoutIdx: this.#keyboardIdx,
-			screencasting: false,
-			screencastCasts: [],
-			maximizedByOutput: this.#maximizedByOutput,
-			maxOrTiledByOutput: this.#maxOrTiledByOutput
-		};
-	}
-
-	#publishWmBus(): void {
-		this.#wsHandle?.emit?.({
-			workspaces: this.#workspaces,
-			activeWorkspaceId: this.#activeWorkspaceId
-		});
-		this.#winHandle?.emit?.({
-			windows: this.#windows,
-			focusedWindow: this.focusedWindow
-		});
-		this.#outHandle?.emit?.({
-			outputs: this.#outputs,
-			focusedOutput: this.focusedOutput
-		});
-		this.#stateHandle?.emit?.(this.#buildWmStatePayload());
-
-		const nextConnector = this.focusedOutput?.name ?? null;
-		if (nextConnector !== this.#lastEmittedActiveMonitor) {
-			this.#lastEmittedActiveMonitor = nextConnector;
-			this.#ctx.emit('host:active-monitor', { connector: nextConnector });
-		}
-	}
-
-	/* ---------- Event-Driven Socket2 Listener (0 Hz when idle) ---------- */
-
-	#closeEventStream(): void {
-		if (this.#cancelReconnectTimer) {
-			this.#cancelReconnectTimer();
-			this.#cancelReconnectTimer = null;
-		}
 		if (this.#cancelRefreshTimer) {
 			this.#cancelRefreshTimer();
 			this.#cancelRefreshTimer = null;
 		}
-		try {
-			this.#streamAbort?.abort();
-		} catch {
-			// ignore
-		}
-		this.#streamAbort = null;
-		try {
-			this.#streamSock?.close();
-		} catch {
-			// ignore
-		}
-		this.#streamSock = null;
+		this.#stream.close();
+		this.#wmBridge?.resetActiveMonitor();
+		this.#wmBridge = null;
+		this.#scope.dispose();
 	}
 
-	#scheduleReconnect(): void {
-		if (!this.#started || this.#cancelReconnectTimer) return;
-		this.#closeEventStream();
-		const delay = computeBackoffMs(this.#reconnectAttempt, 500, 8000);
-		this.#reconnectAttempt += 1;
-		this.#cancelReconnectTimer = this.#scope.timeout(delay, () => {
-			this.#cancelReconnectTimer = null;
-			if (this.#started) {
-				void this.#connectEventStream();
-			}
+	#installWmBusBridge(): void {
+		this.#wmBridge = installWmEventBusBridge({
+			ctx: this.#ctx,
+			scope: this.#scope,
+			backend: 'hyprland',
+			overviewSupported: false,
+			getWorkspaces: () => this.#workspaces,
+			getActiveWorkspaceId: () => this.#activeWorkspaceId,
+			getWindows: () => this.#windows,
+			getFocusedWindow: () => this.focusedWindow,
+			getOutputs: () => this.#outputs,
+			getFocusedOutput: () => this.focusedOutput,
+			getIsFullscreen: () => this.isFullscreen,
+			getKeyboardLayouts: () => this.#keyboardNames,
+			getKeyboardLayoutIdx: () => this.#keyboardIdx,
+			getMaximizedByOutput: () => this.#maximizedByOutput,
+			getMaxOrTiledByOutput: () => this.#maxOrTiledByOutput,
+			focusWorkspace: (id) => this.focusWorkspace(id),
+			focusWindow: (id) => this.focusWindow(id),
+			closeWindow: (id) => this.closeWindow(id),
+			moveWindowToWorkspace: (winId, wsId) => this.moveWindowToWorkspace(winId, wsId),
+			toggleWindowFloating: (id) => this.toggleWindowFloating(id),
+			toggleWindowFullscreen: (id) => this.toggleWindowFullscreen(id),
+			setOutputsPower: (on) => this.setOutputsPower(on),
+			keyboardLayouts: this.keyboardLayouts,
+			outputConfig: this.outputConfig,
+			session: this.session
 		});
 	}
+
+	/* ---------- Event-Driven Socket2 Listener (0 Hz when idle) ---------- */
 
 	#scheduleRefresh(delayMs = 16): void {
 		if (!this.#started || this.#cancelRefreshTimer) return;
@@ -1028,39 +852,6 @@ class HyprlandCompositorProvider implements CompositorContract {
 				void this.#refreshState();
 			}
 		});
-	}
-
-	async #connectEventStream(): Promise<void> {
-		if (!this.#started) return;
-		const sig = getHyprSig();
-		const sockPath = resolveHyprSocket2Path(sig);
-		if (!sockPath) return;
-
-		this.#closeEventStream();
-		const ac = new AbortController();
-		this.#streamAbort = ac;
-
-		try {
-			const sock = await connectUnix(sockPath, { signal: ac.signal });
-			if (!this.#started || ac.signal.aborted) {
-				sock.close();
-				return;
-			}
-			this.#streamSock = sock;
-			this.#reconnectAttempt = 0;
-
-			for await (const line of sock.lines(ac.signal)) {
-				if (!this.#started || ac.signal.aborted) break;
-				this.#handleSocket2Line(line);
-			}
-			if (this.#started && !ac.signal.aborted) {
-				this.#scheduleReconnect();
-			}
-		} catch {
-			if (this.#started && !ac.signal.aborted) {
-				this.#scheduleReconnect();
-			}
-		}
 	}
 
 	#handleSocket2Line(line: string): void {
@@ -1080,7 +871,7 @@ class HyprlandCompositorProvider implements CompositorContract {
 					this.#keyboardNames = [layoutName];
 					this.#keyboardIdx = 0;
 				}
-				this.#stateHandle?.emit?.(this.#buildWmStatePayload());
+				this.#wmBridge?.publishState();
 				this.#ctx.emit('compositor:keyboard-layout-switched', {
 					idx: this.#keyboardIdx,
 					name: layoutName
@@ -1248,7 +1039,7 @@ class HyprlandCompositorProvider implements CompositorContract {
 			}
 
 			this.#recomputeOutputLayoutFlags();
-			this.#publishWmBus();
+			this.#wmBridge?.publish();
 		} finally {
 			this.#refreshInFlight = false;
 			if (this.#refreshQueued && this.#started) {
@@ -1259,25 +1050,12 @@ class HyprlandCompositorProvider implements CompositorContract {
 	}
 
 	#recomputeOutputLayoutFlags(): void {
-		const nextMax: Record<string, boolean> = {};
-		const nextMaxOrTiled: Record<string, boolean> = {};
-
-		for (const out of this.#outputs) {
-			if (!out.name) continue;
-			const activeWsId = this.#activeWorkspaceByOutput.get(out.name) ?? this.#activeWorkspaceId;
-			if (activeWsId === null) continue;
-			for (const w of this.#windows) {
-				if (w.output !== out.name || w.workspaceId !== activeWsId) continue;
-				if (w.fullscreen) {
-					nextMax[out.name] = true;
-					nextMaxOrTiled[out.name] = true;
-					break;
-				}
-				if (!w.floating) {
-					nextMaxOrTiled[out.name] = true;
-				}
-			}
-		}
+		const { nextMax, nextMaxOrTiled } = recomputeWindowOutputLayoutFlags(
+			this.#outputs,
+			this.#windows,
+			this.#activeWorkspaceByOutput,
+			this.#activeWorkspaceId
+		);
 
 		if (!boolMapsEqual(this.#maximizedByOutput, nextMax)) {
 			this.#maximizedByOutput = nextMax;

@@ -19,12 +19,19 @@ async function loadMapping() {
 			{
 				name: 'stub-sys-fs',
 				setup(build) {
-					build.onResolve({ filter: /^#sys\/fs$/ }, () => ({
-						path: '#sys/fs',
+					build.onResolve({ filter: /^#sys\/(fs|dbus|socket)$/ }, (args) => ({
+						path: args.path,
 						namespace: 'stub'
 					}));
 					build.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({
-						contents: 'export function readTextSync() { return null; }',
+						contents:
+							'export function readTextSync() { return null; }\n' +
+							'export function existsSync() { return false; }\n' +
+							'export async function listDir() { return []; }\n' +
+							'export function listDirSync() { return []; }\n' +
+							'export async function writeText() {}\n' +
+							'export function createDbusClient() { return null; }\n' +
+							'export async function connectUnix() { return null; }\n',
 						loader: 'js'
 					}));
 				}
