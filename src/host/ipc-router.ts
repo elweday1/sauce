@@ -8,6 +8,7 @@
  * - Pure TypeScript with zero GJS/socket coupling; integrates cleanly with Unix socket servers.
  */
 
+import { isDestructiveCall } from './command-schema.ts';
 import type {
 	DoctorReport,
 	IpcActionDescriptor,
@@ -39,6 +40,8 @@ export interface HostIpcResponse<T = unknown> {
 		| 'HANDLER_ERROR'
 		| 'FORBIDDEN'
 		| 'HYDRATION_FAILED';
+	suggestions?: readonly string[];
+	hint?: string;
 }
 
 /** Structured pub-sub event frame emitted by `broadcast()`. */
@@ -64,22 +67,26 @@ export interface IpcTargetSummary {
 /** Result returned by `HostIpcRouter.describe()`. */
 export interface IpcDescribeResult {
 	readonly targets?: readonly IpcTargetSummary[];
+	readonly dormantTargets?: readonly string[];
+	readonly dormant?: boolean;
 	readonly target?: string;
 	readonly methods?: readonly IpcActionDescriptor[];
 }
 
 /** Actions supplied by `ShellHost` to power the built-in `host` IPC target. */
 export interface HostBuiltinIpcActions {
-	status(): unknown | Promise<unknown>;
-	modules(): unknown | Promise<unknown>;
+	status(format?: string): unknown | Promise<unknown>;
+	modules(format?: string): unknown | Promise<unknown>;
 	reload(id: string): unknown | Promise<unknown>;
 	enable(id: string): unknown | Promise<unknown>;
 	disable(id: string): unknown | Promise<unknown>;
 	doctor(): DoctorReport | Promise<DoctorReport>;
 	/** Optional live completion provider for shell tab-completion (`targets`, `methods`, `settings`, `modules`, `pages`). */
 	complete?: (kind: string, prefix?: string, arg?: string) => string[] | Promise<string[]>;
-	/** Optional unified schema exporter (`json` | `gbnf`) for fast-path and external planners. */
-	schema?: (format?: string) => unknown | Promise<unknown>;
+	/** Optional unified schema exporter (`json` | `compact` | `gbnf`) for fast-path and external planners. */
+	schema?: (format?: string, filter?: string, section?: string) => unknown | Promise<unknown>;
+	/** Optional unified live capability/setting search and overview provider. */
+	find?: (query?: string, format?: string, limit?: string) => unknown | Promise<unknown>;
 	/** Optional natural-language batch command executor (`query`, `dryRun`, `force`, `format`). */
 	do?: (
 		query?: string,
@@ -349,7 +356,7 @@ function levenshteinDistance(a: string, b: string): number {
 	return prev[bl]!;
 }
 
-function suggestClosest(needle: string, candidates: readonly string[], max = 3): string[] {
+export function suggestClosest(needle: string, candidates: readonly string[], max = 3): string[] {
 	const cleanNeedle = needle.trim().toLowerCase();
 	if (!cleanNeedle || candidates.length === 0) return [];
 	const maxDist = Math.max(2, Math.floor(cleanNeedle.length / 3));
@@ -607,20 +614,50 @@ export class HostIpcRouter {
 
 	/** Returns structured IPC target/method introspection for `target` (or summary of all targets). */
 	describe(target?: string, method?: string): IpcDescribeResult {
-		const cleanTarget = target?.trim();
+		let cleanTarget = target?.trim();
+		let cleanMethod = method?.trim();
 		if (!cleanTarget) {
+			const dormantTargets = [...this.dormantTargets.keys()]
+				.filter((k) => !this.targets.has(k))
+				.sort();
 			return {
 				targets: this.listTargetInfos().map((info) => ({
 					target: info.target,
 					methodCount: info.methods.length,
 					methods: info.methods
-				}))
+				})),
+				...(dormantTargets.length > 0 ? { dormantTargets } : {})
 			};
+		}
+
+		// Support dotted `target.method` syntax (e.g. `audio.volume`)
+		if (!cleanMethod && cleanTarget.includes('.') && !this.hasTarget(cleanTarget)) {
+			const dot = cleanTarget.indexOf('.');
+			const tPart = cleanTarget.slice(0, dot).trim();
+			const mPart = cleanTarget.slice(dot + 1).trim();
+			if (tPart && mPart) {
+				cleanTarget = tPart;
+				cleanMethod = mPart;
+			}
 		}
 
 		const resolved = this.resolveTargetName(cleanTarget);
 		if (!resolved) {
-			const avail = Object.keys(this.listTargets());
+			const dormantKey = this.dormantTargets.has(cleanTarget)
+				? cleanTarget
+				: [...this.dormantTargets.keys()].find(
+						(k) => k.toLowerCase() === cleanTarget!.toLowerCase()
+					);
+			if (dormantKey) {
+				return {
+					target: dormantKey,
+					dormant: true,
+					methods: []
+				};
+			}
+			const avail = [
+				...new Set([...Object.keys(this.listTargets()), ...this.dormantTargets.keys()])
+			].sort();
 			const close = suggestClosest(cleanTarget, avail);
 			const hint = close.length > 0 ? ` Did you mean: ${close.join(', ')}?` : '';
 			throw new Error(
@@ -630,7 +667,7 @@ export class HostIpcRouter {
 
 		return {
 			target: resolved,
-			methods: this.buildTargetMethodDescriptors(resolved, method, true)
+			methods: this.buildTargetMethodDescriptors(resolved, cleanMethod, true)
 		};
 	}
 
@@ -638,7 +675,9 @@ export class HostIpcRouter {
 	formatDescribeText(target?: string, method?: string): string {
 		const info = this.describe(target, method);
 		if (info.targets) {
-			if (info.targets.length === 0) return 'No active IPC targets.';
+			if (info.targets.length === 0 && !info.dormantTargets?.length) {
+				return 'No active IPC targets.';
+			}
 			const maxTarget = Math.max(12, ...info.targets.map((t) => t.target.length));
 			const lines = [`Active IPC targets (${info.targets.length}):`];
 			for (const entry of info.targets) {
@@ -646,13 +685,25 @@ export class HostIpcRouter {
 					`  ${entry.target.padEnd(maxTarget + 2)} (${String(entry.methodCount).padStart(2)})  ${entry.methods.join(', ')}`
 				);
 			}
+			if (info.dormantTargets && info.dormantTargets.length > 0) {
+				lines.push('');
+				lines.push(`Dormant targets (auto-hydrate on call): ${info.dormantTargets.join(', ')}`);
+			}
 			lines.push('');
 			lines.push("Tip: run 'sauce describe <target>' or 'sauce list <target>' for arguments & details.");
 			return lines.join('\n');
 		}
 
-		const methods = info.methods ?? [];
 		const targetLabel = info.target ?? target ?? '';
+		if (info.dormant) {
+			return [
+				`Target "${targetLabel}" is dormant (on-demand) and auto-hydrates on first call.`,
+				`Try: sauce call host hydrate ${targetLabel}`,
+				`Or:  sauce find ${targetLabel}`
+			].join('\n');
+		}
+
+		const methods = info.methods ?? [];
 		if (methods.length === 0) {
 			return `Target "${targetLabel}" has no available IPC methods.`;
 		}
@@ -665,7 +716,10 @@ export class HostIpcRouter {
 		for (let i = 0; i < methods.length; i++) {
 			const m = methods[i]!;
 			const sig = sigs[i]!;
-			const desc = m.description || m.label;
+			const baseDesc = m.description || m.label;
+			const desc = isDestructiveCall(targetLabel, m.method)
+				? `${baseDesc} [destructive]`
+				: baseDesc;
 			const pad = sig.length <= maxSig ? ' '.repeat(maxSig - sig.length + 2) : '  ';
 			lines.push(`  ${sig}${pad}${desc}`);
 		}
@@ -730,8 +784,8 @@ export class HostIpcRouter {
 		const disposeTarget = this.registerTarget(
 			'host',
 			{
-				status: () => actions.status(),
-				modules: () => actions.modules(),
+				status: (format?: string) => actions.status(format),
+				modules: (format?: string) => actions.modules(format),
 				reload: (id?: string) => {
 					if (!id || !id.trim()) throw new Error('Usage: host reload <module-id>');
 					const cleanId = id.trim();
@@ -766,7 +820,18 @@ export class HostIpcRouter {
 				},
 				complete: (kind = '', prefix = '', arg = '') =>
 					actions.complete ? actions.complete(kind, prefix, arg) : [],
-				...(actions.schema ? { schema: (format = 'json') => actions.schema!(format) } : {}),
+				...(actions.schema
+					? {
+							schema: (format = 'json', filter = '', section = '') =>
+								actions.schema!(format, filter, section)
+						}
+					: {}),
+				...(actions.find
+					? {
+							find: (query = '', format = 'text', limit = '10') =>
+								actions.find!(query, format, limit)
+						}
+					: {}),
 				...(actions.do
 					? {
 							do: (query = '', dryRun = 'false', force = 'false', format = '') =>
@@ -804,11 +869,13 @@ export class HostIpcRouter {
 				status: {
 					label: 'Host Status',
 					description: 'Return runtime mode, uptime, module count, and fault summary',
+					argsHint: '[format]',
 					bindable: false
 				},
 				modules: {
 					label: 'List Modules',
 					description: 'Return active modules, capabilities, children, and UI surfaces',
+					argsHint: '[format]',
 					bindable: false
 				},
 				reload: {
@@ -855,8 +922,18 @@ export class HostIpcRouter {
 					? {
 							schema: {
 								label: 'Export Command Schema',
-								description: 'Export unified live IPC + settings schema as JSON or llama.cpp GBNF grammar',
-								argsHint: '[json|gbnf]',
+								description: 'Export unified live IPC + settings schema as JSON, compact text, or GBNF grammar',
+								argsHint: '[json|compact|gbnf] [filter] [targets|settings]',
+								bindable: false
+							}
+						}
+					: {}),
+				...(actions.find
+					? {
+							find: {
+								label: 'Find Actions & Settings',
+								description: 'Search live IPC actions, settings, modules, and event topics (or show system map when query is empty)',
+								argsHint: '[query] [format] [limit]',
 								bindable: false
 							}
 						}
@@ -993,13 +1070,18 @@ export class HostIpcRouter {
 		}
 
 		if (!methodName) {
-			const methods = Object.keys(this.targets.get(targetName) ?? {}).sort().join(', ');
+			const methodsList = Object.keys(this.targets.get(targetName) ?? {})
+				.filter((m) => this.isEndpointAllowed(targetName, m))
+				.sort();
+			const methods = methodsList.join(', ');
 			return reply({
 				ok: false,
 				code: 'BAD_REQUEST',
 				error: methods
 					? `Missing method for target "${targetName}". Available: ${methods}`
-					: `Missing method for target "${targetName}"`
+					: `Missing method for target "${targetName}"`,
+				...(methodsList.length > 0 ? { suggestions: methodsList } : {}),
+				hint: "Run 'sauce describe <target>' for signatures."
 			});
 		}
 
@@ -1074,7 +1156,9 @@ export class HostIpcRouter {
 				code: 'UNKNOWN_TARGET',
 				error: avail.length > 0
 					? `Unknown IPC target "${targetName}".${hint} Run 'sauce list' to see all active targets.`
-					: `Unknown IPC target "${targetName}".`
+					: `Unknown IPC target "${targetName}".`,
+				...(close.length > 0 ? { suggestions: close } : {}),
+				hint: "Run 'sauce find <keyword>' or 'sauce list' to discover targets."
 			});
 		}
 
@@ -1088,7 +1172,9 @@ export class HostIpcRouter {
 			return reply({
 				ok: false,
 				code: 'UNKNOWN_METHOD',
-				error: `Unknown method "${targetName}.${methodName}".${hint} Available on "${targetName}": ${methods.join(', ')}.`
+				error: `Unknown method "${targetName}.${methodName}".${hint} Available on "${targetName}": ${methods.join(', ')}.`,
+				suggestions: close.length > 0 ? close : methods,
+				hint: "Run 'sauce describe <target>' for signatures."
 			});
 		}
 

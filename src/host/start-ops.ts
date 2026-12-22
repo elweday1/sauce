@@ -5,8 +5,11 @@ import {
 	parseSettingSegments
 } from './helpers.ts';
 import {
-	buildCommandGbnf
+	buildCommandGbnf,
+	filterUnifiedSchema,
+	formatCompactSchemaText
 } from './command-schema.ts';
+import { suggestClosest } from './ipc-router.ts';
 import {
 	type SemanticAskResult
 } from './semantic-settings.ts';
@@ -145,15 +148,89 @@ export async function start(this: ShellHost): Promise<void> {
 		);
 
 		const removeHostIpc = this.ipc.registerHostBuiltins({
-			status: () => this.status(),
-			modules: () =>
-				this.getActiveModules().map((m) => ({
-					id: m.id,
-					provides: m.provides,
-					meta: m.def.meta ?? null,
-					children: m.children,
-					surfaces: Object.keys(m.surfaces)
-				})),
+			status: (format = '') => {
+				const st = this.status();
+				if (format.trim().toLowerCase() !== 'text') return st;
+				const upSec = Math.floor(st.uptimeMs / 1000);
+				const upStr =
+					upSec >= 3600
+						? `${Math.floor(upSec / 3600)}h ${Math.floor((upSec % 3600) / 60)}m`
+						: upSec >= 60
+							? `${Math.floor(upSec / 60)}m ${upSec % 60}s`
+							: `${upSec}s`;
+				const dormantStr =
+					st.dormantModules.length > 0 ? ` [${st.dormantModules.join(', ')}]` : '';
+				const failedIds = this.getFailedModules().map((f) => f.id);
+				const failedStr = failedIds.length > 0 ? ` [${failedIds.join(', ')}]` : '';
+				const w = st.worker;
+				const workerLine = w.running
+					? `worker:  running (pid ${w.pid ?? '?'}, ${w.runtime ?? 'node'}, ${w.loadedModules?.length ?? 0} modules, ${w.crashCount ?? 0} crashes)`
+					: `worker:  stopped (${w.crashCount ?? 0} crashes)`;
+				return [
+					`sauce:   ${st.running ? 'running' : 'stopped'} · mode=${st.mode} · uptime=${upStr}`,
+					`modules: ${st.moduleCount} active · ${st.dormantModules.length} dormant${dormantStr} · ${st.failedModuleCount} failed${failedStr} · ${st.capabilityCount} capabilities`,
+					workerLine,
+					"tips:    'sauce find' (map) | 'sauce module list' | 'sauce check' | 'sauce status --json'"
+				].join('\n');
+			},
+			modules: (format = '') => {
+				const active = this.getActiveModules();
+				if (format.trim().toLowerCase() !== 'text') {
+					return active.map((m) => ({
+						id: m.id,
+						provides: m.provides,
+						meta: m.def.meta ?? null,
+						children: m.children,
+						surfaces: Object.keys(m.surfaces)
+					}));
+				}
+				const rows: Array<{
+					id: string;
+					state: string;
+					provides: string;
+					description: string;
+				}> = [];
+				for (const m of active) {
+					rows.push({
+						id: m.id,
+						state: '[active]',
+						provides: m.provides.join(', '),
+						description: m.def.meta?.description ?? ''
+					});
+				}
+				for (const id of this.getDormantModules()) {
+					const manifest = this.loader.getManifest(id);
+					rows.push({
+						id,
+						state: '[dormant]',
+						provides: this.loader.getProvides(id).join(', '),
+						description: manifest?.meta?.description ?? ''
+					});
+				}
+				for (const f of this.getFailedModules()) {
+					rows.push({
+						id: f.id,
+						state: '[failed]',
+						provides: this.loader.getProvides(f.id).join(', '),
+						description: f.error
+					});
+				}
+				rows.sort((a, b) => a.id.localeCompare(b.id));
+				const maxId = Math.max(14, ...rows.map((r) => r.id.length));
+				const maxProv = Math.min(24, Math.max(8, ...rows.map((r) => r.provides.length)));
+				const lines = [
+					`Modules (${active.length} active, ${this.dormantModules.size} dormant, ${this.failedModules.size} failed):`
+				];
+				for (const r of rows) {
+					const prov = r.provides.length > maxProv ? `${r.provides.slice(0, maxProv - 3)}...` : r.provides;
+					const tail = r.description ? `  ${r.description}` : '';
+					lines.push(
+						`  ${r.id.padEnd(maxId + 2)}${r.state.padEnd(11)}${prov.padEnd(maxProv + 2)}${tail}`
+					);
+				}
+				lines.push('', "Tip: sauce describe <id> | sauce module reload <id> | sauce module list --json");
+				return lines.join('\n');
+			},
 			reload: async (id) => {
 				const handle = await this.reloadModule(id);
 				return { reloaded: handle.id };
@@ -216,9 +293,18 @@ export async function start(this: ShellHost): Promise<void> {
 				if (!cleanPrefix) return candidates;
 				return candidates.filter((c) => c.toLowerCase().startsWith(cleanPrefix));
 			},
-			schema: (format = 'json') => {
-				const schema = this.buildUnifiedSchema();
-				return format.trim().toLowerCase() === 'gbnf' ? buildCommandGbnf(schema) : schema;
+			schema: (format = 'json', filter = '', section = '') => {
+				const rawSchema = this.buildUnifiedSchema();
+				const schema = filterUnifiedSchema(rawSchema, filter, section);
+				const fmt = format.trim().toLowerCase();
+				if (fmt === 'gbnf') return buildCommandGbnf(schema);
+				if (fmt === 'compact' || fmt === 'text') return formatCompactSchemaText(schema, filter);
+				return schema;
+			},
+			find: (query = '', format = 'text', limit = '10') => {
+				const parsedLimit = Number.parseInt(String(limit ?? '10'), 10);
+				const safeLimit = Number.isFinite(parsedLimit) && parsedLimit >= 0 ? parsedLimit : 10;
+				return this.findCapabilities(query, { format, limit: safeLimit });
 			},
 			do: (query = '', dryRun = 'false', force = 'false', format = '') =>
 				this.executeCommandBatch(query, {
@@ -287,7 +373,7 @@ export async function start(this: ShellHost): Promise<void> {
 						Number.isFinite(parsedTimeout) && parsedTimeout > 0 ? parsedTimeout : 60_000;
 					return await this.request(clean, data, timeoutMs);
 				},
-				list: () => {
+				list: (format = '') => {
 					const declared: Array<{
 						topic: string;
 						source: string;
@@ -306,10 +392,28 @@ export async function start(this: ShellHost): Promise<void> {
 							});
 						}
 					}
-					return {
-						externalTopics: [...this.externalTopics].sort(),
-						topics: declared
-					};
+					const ext = [...this.externalTopics].sort();
+					if (format.trim().toLowerCase() !== 'text') {
+						return {
+							externalTopics: ext,
+							topics: declared
+						};
+					}
+					const lines = [
+						`External topics (emittable via 'sauce events emit|request <topic> [json]'):`,
+						`  ${ext.join(', ')} (plus any user:*)`,
+						'',
+						`Declared bus topics (${declared.length}) (watch via 'sauce subscribe [topic...]'):`
+					];
+					const sortedDeclared = [...declared].sort((a, b) => a.topic.localeCompare(b.topic));
+					const maxTopic = Math.min(36, Math.max(14, ...sortedDeclared.map((t) => t.topic.length)));
+					for (const t of sortedDeclared) {
+						const tag = t.external ? '[external]' : '[bus]';
+						const lbl = t.label ? `  — ${t.label}` : '';
+						lines.push(`  ${t.topic.padEnd(maxTopic + 2)}${tag.padEnd(11)}owner=${t.owner}${lbl}`);
+					}
+					lines.push('', "Tip: sauce events list --json");
+					return lines.join('\n');
 				}
 			},
 			{
@@ -389,10 +493,20 @@ export async function start(this: ShellHost): Promise<void> {
 					}
 					const cleanKey = segments.join('.');
 					const found = this.findSettingField(resolved.moduleId, cleanKey);
+					const id = `${resolved.moduleId}.${cleanKey}`;
+					if (!found && !this.isKnownSettingKey(resolved.moduleId, cleanKey)) {
+						const allIds = this.collectSettingDescriptors().map((d) => d.id);
+						const sameMod = allIds.filter((s) => s.startsWith(`${resolved.moduleId}.`));
+						const local = suggestClosest(id, sameMod, 3);
+						const close = local.length > 0 ? local : suggestClosest(id, allIds, 3);
+						const didYouMean = close.length > 0 ? ` Did you mean: ${close.join(', ')}?` : '';
+						throw new Error(
+							`Unknown setting "${id}".${didYouMean} Run 'sauce get ${resolved.moduleId}' to list valid keys.`
+						);
+					}
 					const value = found
 						? this.readSettingFieldValue(resolved.moduleId, found.field)
 						: this.getSetting(resolved.moduleId, cleanKey);
-					const id = `${resolved.moduleId}.${cleanKey}`;
 					const descriptor = {
 						id,
 						moduleId: resolved.moduleId,
@@ -433,13 +547,19 @@ export async function start(this: ShellHost): Promise<void> {
 					}
 					return descriptor;
 				},
-				set: async (moduleOrDotKey = '', keyOrVal?: string, maybeVal?: string) => {
+				set: async (
+					moduleOrDotKey = '',
+					keyOrVal?: string,
+					maybeVal?: string,
+					forceFlag?: string
+				) => {
 					const first = String(moduleOrDotKey ?? '').trim();
+					const allowUnknown = String(forceFlag ?? '').trim().toLowerCase() === 'true';
 					let moduleId: string;
 					let key: string;
 					let rawValStr: string | undefined;
 
-					if (first.includes('.') && maybeVal === undefined) {
+					if (first.includes('.') && (maybeVal === undefined || (forceFlag !== undefined && maybeVal === ''))) {
 						const parsedKey = this.parseModuleAndKey(first);
 						moduleId = parsedKey.moduleId;
 						key = parsedKey.key;
@@ -452,7 +572,7 @@ export async function start(this: ShellHost): Promise<void> {
 
 					if (!moduleId || !key || rawValStr === undefined) {
 						throw new Error(
-							'Usage: sauce set <module.key> <value>  (or sauce set <module> <key> <value>)'
+							'Usage: sauce set <module.key> <value> [--force]  (or sauce set <module> <key> <value> [--force])'
 						);
 					}
 
@@ -463,7 +583,7 @@ export async function start(this: ShellHost): Promise<void> {
 						// treat unquoted tokens cleanly as strings
 					}
 
-					const res = await this.applyValidatedSetting(moduleId, key, parsed);
+					const res = await this.applyValidatedSetting(moduleId, key, parsed, { allowUnknown });
 					const found = this.findSettingField(moduleId, key);
 					const wasUnset =
 						res.previous === null && found?.field.defaultValue === undefined;
@@ -565,7 +685,7 @@ export async function start(this: ShellHost): Promise<void> {
 				set: {
 					label: 'Set Setting',
 					description: 'Validate, update, apply live, and persist a setting',
-					argsHint: '<module.key> <value>',
+					argsHint: '<module.key> <value> [--force]',
 					bindable: false
 				},
 				reset: {

@@ -9,6 +9,7 @@ import {
 import {
 	planFastPath
 } from './command-planner.ts';
+import { suggestClosest } from './ipc-router.ts';
 import type { ShellHost } from './index.ts';
 
 export function formatCommandStepCli(this: ShellHost, step: CommandStep): string {
@@ -293,4 +294,364 @@ export function buildUnifiedSchema(this: ShellHost): UnifiedCommandSchema {
 	}));
 
 	return { targets, settings };
+}
+
+const BUILTIN_TARGET_DESCRIPTIONS: Record<string, string> = {
+	host: 'Runtime status, module lifecycle, diagnostics, schema, find, do, and undo',
+	settings: 'Read, write, reset, search, and open shell settings',
+	events: 'Emit, request, and list external/bus event topics',
+	config: 'Config file path, reload, and validation',
+	hooks: 'Lifecycle hook inspection, emission, and reload',
+	theme: 'Color mode, palettes, style presets, and theme export',
+	popouts: 'Close open popover/overlay windows'
+};
+
+function scoreTokenMatch(
+	queryLower: string,
+	tokens: readonly string[],
+	primary: string,
+	secondary: string,
+	fuzzyPool?: readonly string[]
+): number {
+	const p = primary.toLowerCase();
+	const hay = `${p} ${secondary.toLowerCase()}`;
+	if (p === queryLower) return 100;
+	if (p.startsWith(queryLower)) return 85;
+	if (tokens.length > 0 && tokens.every((tok) => hay.includes(tok))) {
+		const primaryHits = tokens.filter((tok) => p.includes(tok)).length;
+		return 50 + Math.round((primaryHits / tokens.length) * 25);
+	}
+	if (tokens.length > 1) {
+		const hits = tokens.filter((tok) => hay.includes(tok)).length;
+		if (hits >= Math.ceil(tokens.length * 0.75)) {
+			return 30 + Math.round((hits / tokens.length) * 15);
+		}
+	}
+	if (fuzzyPool && queryLower.length >= 3) {
+		const close = suggestClosest(queryLower, fuzzyPool, 2);
+		if (close.length > 0) return 20;
+	}
+	return 0;
+}
+
+export function findCapabilities(
+	this: ShellHost,
+	rawQuery = '',
+	opts: { format?: string; limit?: number } = {}
+): unknown {
+	const query = String(rawQuery ?? '').trim();
+	const isText = String(opts.format ?? 'text').trim().toLowerCase() === 'text';
+	const limit = opts.limit === undefined ? 10 : opts.limit;
+	const unlimited = limit <= 0;
+
+	const status = this.status();
+	const activeMods = this.getActiveModules();
+	const dormantIds = this.getDormantModules();
+	const failedMods = this.getFailedModules();
+	const desc = this.ipc.describe();
+	const allSettings = this.collectSettingDescriptors();
+	const externalTopics = [...this.externalTopics].sort();
+
+	const modMetaMap = new Map<string, { description?: string; provides: readonly string[] }>();
+	for (const m of activeMods) {
+		modMetaMap.set(m.id, {
+			description: m.def.meta?.description,
+			provides: m.provides
+		});
+	}
+
+	if (!query) {
+		const targets = (desc.targets ?? []).map((t) => {
+			const modDesc = modMetaMap.get(t.target)?.description;
+			const description = modDesc || BUILTIN_TARGET_DESCRIPTIONS[t.target] || '';
+			return {
+				target: t.target,
+				methodCount: t.methodCount,
+				...(description ? { description } : {})
+			};
+		});
+		const dormantTargets = desc.dormantTargets ?? [];
+		if (!isText) {
+			return {
+				query: '',
+				overview: true,
+				status,
+				targets,
+				dormantTargets,
+				settingsCount: allSettings.length,
+				externalTopics
+			};
+		}
+
+		const lines: string[] = [
+			`sauce · mode=${status.mode} · ${activeMods.length} active, ${dormantIds.length} dormant, ${failedMods.length} failed · ${allSettings.length} settings`,
+			'',
+			'IPC Targets:'
+		];
+		const maxTarget = Math.max(12, ...targets.map((t) => t.target.length));
+		for (const t of targets) {
+			const countStr = `(${String(t.methodCount).padStart(2)})`;
+			const descStr = t.description ? `  ${t.description}` : '';
+			lines.push(`  ${t.target.padEnd(maxTarget + 2)} ${countStr}${descStr}`);
+		}
+		if (dormantTargets.length > 0) {
+			lines.push('');
+			lines.push(`Dormant (auto-hydrate on call): ${dormantTargets.join(', ')}`);
+		}
+		lines.push('');
+		lines.push(`External Event Topics: ${externalTopics.join(', ')} (plus user:*)`);
+		lines.push('');
+		lines.push(
+			'Explore: sauce find <keyword> | sauce describe <target> | sauce get <module> | sauce schema <filter> --compact'
+		);
+		return lines.join('\n');
+	}
+
+	const qLower = query.toLowerCase();
+	const tokens = qLower.split(/\s+/).filter(Boolean);
+
+	const actions: Array<{
+		target: string;
+		method: string;
+		command: string;
+		argsHint?: string;
+		description?: string;
+		destructive: boolean;
+		score: number;
+	}> = [];
+	for (const summary of desc.targets ?? []) {
+		const detail = this.ipc.describe(summary.target);
+		for (const m of detail.methods ?? []) {
+			if (summary.target === 'host' && m.method === 'complete') continue;
+			const primary = `${summary.target}.${m.method}`;
+			const secondary = `${summary.target} ${m.method} ${m.label} ${m.description ?? ''} ${(m.phrases ?? []).join(' ')} ${m.argsHint ?? ''}`;
+			const score = Math.max(
+				scoreTokenMatch(qLower, tokens, primary, secondary),
+				scoreTokenMatch(qLower, tokens, m.method, secondary, [summary.target, m.method]),
+				summary.target.toLowerCase() === qLower ? 80 : 0
+			);
+			if (score > 0) {
+				actions.push({
+					target: summary.target,
+					method: m.method,
+					command: m.command,
+					...(m.argsHint ? { argsHint: m.argsHint } : {}),
+					...(m.description ? { description: m.description } : {}),
+					destructive: isDestructiveCall(summary.target, m.method),
+					score
+				});
+			}
+		}
+	}
+	actions.sort(
+		(a, b) =>
+			b.score - a.score ||
+			a.target.localeCompare(b.target) ||
+			a.method.localeCompare(b.method)
+	);
+
+	const settings: Array<{
+		id: string;
+		value: unknown;
+		defaultValue?: unknown;
+		type: string;
+		label: string;
+		description?: string;
+		command: string;
+		score: number;
+	}> = [];
+	for (const d of allSettings) {
+		const secondary = `${d.moduleId} ${d.key} ${d.label} ${d.description ?? ''} ${(d.options ?? []).join(' ')}`;
+		const score = Math.max(
+			scoreTokenMatch(qLower, tokens, d.id, secondary, [d.id, d.key]),
+			scoreTokenMatch(qLower, tokens, d.key, secondary),
+			d.moduleId.toLowerCase() === qLower ? 75 : 0
+		);
+		if (score > 0) {
+			settings.push({
+				id: d.id,
+				value: d.value,
+				...(d.defaultValue !== undefined ? { defaultValue: d.defaultValue } : {}),
+				type: this.formatSettingTypeSpec(d),
+				label: d.label,
+				...(d.description ? { description: d.description } : {}),
+				command: `sauce set ${d.id} <value>`,
+				score
+			});
+		}
+	}
+	settings.sort((a, b) => b.score - a.score || a.id.localeCompare(b.id));
+
+	const modules: Array<{
+		id: string;
+		state: 'active' | 'dormant' | 'failed';
+		provides: readonly string[];
+		description?: string;
+		score: number;
+	}> = [];
+	const seenMods = new Set<string>();
+	const pushMod = (
+		id: string,
+		state: 'active' | 'dormant' | 'failed',
+		provides: readonly string[],
+		label?: string,
+		description?: string
+	): void => {
+		if (seenMods.has(id)) return;
+		seenMods.add(id);
+		const secondary = `${provides.join(' ')} ${label ?? ''} ${description ?? ''}`;
+		const score = scoreTokenMatch(qLower, tokens, id, secondary, [id]);
+		if (score > 0) {
+			modules.push({
+				id,
+				state,
+				provides,
+				...(description ? { description } : {}),
+				score
+			});
+		}
+	};
+	for (const m of activeMods) {
+		pushMod(m.id, 'active', m.provides, m.def.meta?.label, m.def.meta?.description);
+	}
+	for (const id of dormantIds) {
+		const manifest = this.loader.getManifest(id);
+		pushMod(id, 'dormant', this.loader.getProvides(id), manifest?.meta?.label, manifest?.meta?.description);
+	}
+	for (const f of failedMods) {
+		const manifest = this.loader.getManifest(f.id);
+		pushMod(f.id, 'failed', this.loader.getProvides(f.id), manifest?.meta?.label, f.error);
+	}
+	modules.sort((a, b) => b.score - a.score || a.id.localeCompare(b.id));
+
+	const eventMap = new Map<
+		string,
+		{ topic: string; external: boolean; owner?: string; label?: string }
+	>();
+	for (const topic of externalTopics) {
+		eventMap.set(topic, { topic, external: true });
+	}
+	for (const bucket of this.topicRegistry.values()) {
+		for (const e of bucket) {
+			const existing = eventMap.get(e.topic);
+			const external = this.isExternalTopicAllowed(e.topic);
+			eventMap.set(e.topic, {
+				topic: e.topic,
+				external: existing?.external || external,
+				owner: e.moduleId,
+				label: typeof e.meta?.label === 'string' ? e.meta.label : existing?.label
+			});
+		}
+	}
+	const events: Array<{
+		topic: string;
+		external: boolean;
+		owner?: string;
+		command: string;
+		score: number;
+	}> = [];
+	for (const e of eventMap.values()) {
+		const secondary = `${e.owner ?? ''} ${e.label ?? ''} ${e.external ? 'external' : 'bus'}`;
+		const score = scoreTokenMatch(qLower, tokens, e.topic, secondary, [e.topic]);
+		if (score > 0) {
+			events.push({
+				topic: e.topic,
+				external: e.external,
+				...(e.owner ? { owner: e.owner } : {}),
+				command: e.external
+					? `sauce events emit ${e.topic} [json]`
+					: `sauce subscribe ${e.topic}`,
+				score
+			});
+		}
+	}
+	events.sort((a, b) => b.score - a.score || a.topic.localeCompare(b.topic));
+
+	const counts = {
+		actions: actions.length,
+		settings: settings.length,
+		modules: modules.length,
+		events: events.length
+	};
+
+	const modEventLimit = unlimited ? Infinity : Math.min(limit, 6);
+	const sliceActions = unlimited ? actions : actions.slice(0, limit);
+	const sliceSettings = unlimited ? settings : settings.slice(0, limit);
+	const sliceModules = unlimited ? modules : modules.slice(0, modEventLimit);
+	const sliceEvents = unlimited ? events : events.slice(0, modEventLimit);
+
+	if (!isText) {
+		return {
+			query,
+			counts,
+			actions: sliceActions,
+			settings: sliceSettings,
+			modules: sliceModules,
+			events: sliceEvents
+		};
+	}
+
+	if (
+		counts.actions === 0 &&
+		counts.settings === 0 &&
+		counts.modules === 0 &&
+		counts.events === 0
+	) {
+		return [
+			`No live actions, settings, modules, or events matched "${query}".`,
+			"Try 'sauce find' for the system overview, or 'sauce describe' for all IPC targets."
+		].join('\n');
+	}
+
+	const lines: string[] = [];
+	const pushGap = () => {
+		if (lines.length > 0) lines.push('');
+	};
+
+	if (sliceActions.length > 0) {
+		lines.push(`Actions (${sliceActions.length}/${counts.actions}):`);
+		for (const a of sliceActions) {
+			const destr = a.destructive ? ' [destructive]' : '';
+			const descStr = a.description ? `  — ${a.description}` : '';
+			lines.push(`  ${a.command}${destr}${descStr}`);
+		}
+	}
+
+	if (sliceSettings.length > 0) {
+		pushGap();
+		lines.push(`Settings (${sliceSettings.length}/${counts.settings}):`);
+		for (const s of sliceSettings) {
+			const rawVal = JSON.stringify(s.value ?? null);
+			const valStr = rawVal.length > 32 ? `${rawVal.slice(0, 29)}...` : rawVal;
+			lines.push(`  ${s.id} = ${valStr}  (${s.type})  — ${s.label}`);
+		}
+	}
+
+	if (sliceModules.length > 0) {
+		pushGap();
+		lines.push(`Modules (${sliceModules.length}/${counts.modules}):`);
+		for (const m of sliceModules) {
+			const descStr = m.description ? `  — ${m.description}` : '';
+			lines.push(`  ${m.id} [${m.state}]${descStr}`);
+		}
+	}
+
+	if (sliceEvents.length > 0) {
+		pushGap();
+		lines.push(`Events (${sliceEvents.length}/${counts.events}):`);
+		for (const e of sliceEvents) {
+			lines.push(`  ${e.command}  (${e.external ? 'external' : 'bus'})`);
+		}
+	}
+
+	const truncated =
+		sliceActions.length < counts.actions ||
+		sliceSettings.length < counts.settings ||
+		sliceModules.length < counts.modules ||
+		sliceEvents.length < counts.events;
+	if (truncated) {
+		lines.push('');
+		lines.push('Tip: pass --limit 50 or --all (or --json) to see all matches.');
+	}
+	return lines.join('\n');
 }

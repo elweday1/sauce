@@ -276,3 +276,132 @@ export function buildPlannerSystemPrompt(schema: UnifiedCommandSchema): string {
 export function buildCompactPlannerPrompt(schema: UnifiedCommandSchema, query: string): string {
 	return `${buildPlannerSystemPrompt(schema)}\n\nRequest: ${query.trim()}\nJSON:`;
 }
+
+/**
+ * Filters a `UnifiedCommandSchema` by whitespace-separated query tokens and optional
+ * section (`targets` | `settings`). Pure and non-mutating.
+ */
+export function filterUnifiedSchema(
+	schema: UnifiedCommandSchema,
+	filter?: string,
+	section?: string
+): UnifiedCommandSchema {
+	const sec = (section ?? '').trim().toLowerCase();
+	const includeTargets = sec !== 'settings';
+	const includeSettings = sec !== 'targets';
+	const q = (filter ?? '').trim().toLowerCase();
+	const tokens = q ? q.split(/\s+/).filter(Boolean) : [];
+
+	const targets: UnifiedSchemaTarget[] = [];
+	if (includeTargets) {
+		for (const t of schema.targets) {
+			if (tokens.length === 0) {
+				targets.push(t);
+				continue;
+			}
+			const tLower = t.target.toLowerCase();
+			if (tokens.every((tok) => tLower.includes(tok))) {
+				targets.push(t);
+				continue;
+			}
+			const matchedMethods = t.methods.filter((m) => {
+				const hay = `${t.target} ${m.method} ${m.description ?? ''} ${(m.phrases ?? []).join(' ')}`.toLowerCase();
+				return tokens.every((tok) => hay.includes(tok));
+			});
+			if (matchedMethods.length > 0) {
+				targets.push({ target: t.target, methods: matchedMethods });
+			}
+		}
+	}
+
+	const settings: UnifiedSchemaSetting[] = [];
+	if (includeSettings) {
+		for (const s of schema.settings) {
+			if (tokens.length === 0) {
+				settings.push(s);
+				continue;
+			}
+			const hay = `${s.id} ${s.label} ${s.description ?? ''}`.toLowerCase();
+			if (tokens.every((tok) => hay.includes(tok))) {
+				settings.push(s);
+			}
+		}
+	}
+
+	return { targets, settings };
+}
+
+function formatSchemaSettingTypeSpec(s: UnifiedSchemaSetting): string {
+	if (s.kind === 'toggle') return 'bool';
+	if (s.kind === 'slider' || s.kind === 'number') {
+		if (s.min !== undefined || s.max !== undefined) {
+			return `${s.min ?? ''}..${s.max ?? ''}${s.unit ?? ''}`;
+		}
+		return 'number';
+	}
+	if (s.kind === 'select' && s.options?.length) {
+		return s.options.join('|');
+	}
+	return s.kind;
+}
+
+/**
+ * Formats a `UnifiedCommandSchema` into compact, LLM-friendly reference text
+ * (~4-6 KB for the full live system vs. ~57 KB raw JSON).
+ */
+export function formatCompactSchemaText(schema: UnifiedCommandSchema, filter?: string): string {
+	const cleanFilter = (filter ?? '').trim();
+	const totalMethods = schema.targets.reduce((acc, t) => acc + t.methods.length, 0);
+
+	if (schema.targets.length === 0 && schema.settings.length === 0) {
+		return cleanFilter
+			? `No targets or settings matched "${cleanFilter}". Run 'sauce find' to see the live system overview.`
+			: 'No active targets or settings available.';
+	}
+
+	const lines: string[] = [
+		`Sauce Live Schema${cleanFilter ? ` (filter: "${cleanFilter}")` : ''} — ${schema.targets.length} targets, ${totalMethods} methods, ${schema.settings.length} settings`
+	];
+
+	if (schema.targets.length > 0) {
+		lines.push('', 'IPC Targets:');
+		const detailed = schema.targets.length <= 8 || Boolean(cleanFilter);
+		if (detailed) {
+			for (const t of schema.targets) {
+				lines.push(`  ${t.target}:`);
+				for (const m of t.methods) {
+					const sig = m.argsHint ? `${m.method} ${m.argsHint}` : m.method;
+					const destr = m.destructive ? ' [destructive]' : '';
+					const desc = m.description ? `  — ${m.description}` : '';
+					lines.push(`    ${sig}${destr}${desc}`);
+				}
+			}
+		} else {
+			for (const t of schema.targets) {
+				const methodList = t.methods
+					.map((m) => {
+						const sig = m.argsHint ? `${m.method} ${m.argsHint}` : m.method;
+						return m.destructive ? `${sig}*` : sig;
+					})
+					.join(', ');
+				lines.push(`  ${t.target}: ${methodList}`);
+			}
+		}
+	}
+
+	if (schema.settings.length > 0) {
+		lines.push('', 'Settings:');
+		for (const s of schema.settings) {
+			const typeSpec = formatSchemaSettingTypeSpec(s);
+			const rawVal = JSON.stringify(s.value ?? null);
+			const valStr = rawVal.length > 36 ? `${rawVal.slice(0, 33)}...` : rawVal;
+			lines.push(`  ${s.id} [${typeSpec}] = ${valStr}  — ${s.label}`);
+		}
+	}
+
+	lines.push(
+		'',
+		'Tip: sauce describe <target> | sauce get <module.key> | sauce call <target> <method> [args...] | sauce set <module.key> <value>'
+	);
+	return lines.join('\n');
+}

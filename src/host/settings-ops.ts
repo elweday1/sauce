@@ -7,7 +7,26 @@ import {
 	isPlainConfigObject,
 	parseSettingSegments
 } from './helpers.ts';
+import { suggestClosest } from './ipc-router.ts';
 import type { ShellHost } from './index.ts';
+
+export function isKnownSettingKey(this: ShellHost, moduleId: string, cleanKey: string): boolean {
+	if (this.findSettingField(moduleId, cleanKey)) return true;
+	if (
+		moduleId === 'theme' &&
+		Object.hasOwn(this._config.theme as unknown as Record<string, unknown>, cleanKey)
+	) {
+		return true;
+	}
+	return this.getSetting(moduleId, cleanKey) !== undefined;
+}
+
+function suggestSettingIds(host: ShellHost, moduleId: string, fullId: string): string[] {
+	const allIds = host.collectSettingDescriptors().map((d) => d.id);
+	const sameMod = allIds.filter((id) => id.startsWith(`${moduleId}.`));
+	const local = suggestClosest(fullId, sameMod, 3);
+	return local.length > 0 ? local : suggestClosest(fullId, allIds, 3);
+}
 
 export function parseModuleAndKey(this: ShellHost, moduleOrDotKey: string, key?: string): { moduleId: string; key: string } {
 	const a = String(moduleOrDotKey ?? '').trim();
@@ -253,7 +272,8 @@ export async function applyValidatedSetting(
 	this: ShellHost,
 	moduleId: string,
 	key: string,
-	parsed: unknown
+	parsed: unknown,
+	opts?: { allowUnknown?: boolean }
 ): Promise<{
 		readonly ok: true;
 		readonly id: string;
@@ -268,6 +288,13 @@ export async function applyValidatedSetting(
 	}
 	const cleanKey = segments.join('.');
 	const id = `${moduleId}.${cleanKey}`;
+	if (!opts?.allowUnknown && !this.isKnownSettingKey(moduleId, cleanKey)) {
+		const suggestions = suggestSettingIds(this, moduleId, id);
+		const didYouMean = suggestions.length > 0 ? ` Did you mean: ${suggestions.join(', ')}?` : '';
+		throw new Error(
+			`Unknown setting "${id}".${didYouMean} Run 'sauce get ${moduleId}' to inspect valid keys (or pass --force to write a custom key).`
+		);
+	}
 	const found = this.findSettingField(moduleId, cleanKey);
 	if (found) {
 		const { field } = found;

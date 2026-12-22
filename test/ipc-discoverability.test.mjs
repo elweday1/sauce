@@ -330,4 +330,216 @@ test('sauce CLI help & bash/zsh/fish completion generators work cleanly', () => 
 		encoding: 'utf8'
 	});
 	assert.equal(bashCheck.status, 0, `bash syntax check failed: ${bashCheck.stderr}`);
+	for (const sh of ['bash', 'zsh', 'fish']) {
+		const res = spawnSync(BIN, ['completions', sh], { encoding: 'utf8' });
+		assert.match(res.stdout, /\bfind\b/);
+		assert.match(res.stdout, /\bsearch\b/);
+	}
+});
+
+test('host.find, host.schema compact/filter, dotted describe, dormant targets, and error suggestions', async () => {
+	const router = new HostIpcRouter();
+	router.registerTarget(
+		'audio',
+		{
+			volume: (percent) => percent,
+			status: () => ({ volume: 50 })
+		},
+		{
+			volume: { label: 'Set Volume', description: 'Set output volume percent', argsHint: '<0..150>' }
+		}
+	);
+	router.registerTarget('notifications', {
+		clear: () => ({ cleared: true })
+	});
+	router.registerDormantTarget('powermenu', () => true);
+
+	// Dotted describe syntax
+	const dotted = router.describe('audio.volume');
+	assert.equal(dotted.target, 'audio');
+	assert.equal(dotted.methods.length, 1);
+	assert.equal(dotted.methods[0].method, 'volume');
+
+	// Dormant target summary & single target describe
+	const summary = router.describe();
+	assert.deepEqual(summary.dormantTargets, ['powermenu']);
+	const dormantDesc = router.describe('powermenu');
+	assert.equal(dormantDesc.dormant, true);
+	assert.equal(dormantDesc.target, 'powermenu');
+	assert.match(router.formatDescribeText('powermenu'), /dormant \(on-demand\)/);
+	assert.match(router.formatDescribeText(), /Dormant targets/);
+	assert.match(router.formatDescribeText('notifications'), /\[destructive\]/);
+
+	// Structured suggestions & hint on error responses
+	const badTarget = await router.dispatch({ target: 'audoi', fn: 'status' });
+	assert.equal(badTarget.ok, false);
+	assert.deepEqual(badTarget.suggestions, ['audio']);
+	assert.match(badTarget.hint, /sauce find/);
+
+	const badMethod = await router.dispatch({ target: 'audio', fn: 'volum' });
+	assert.equal(badMethod.ok, false);
+	assert.deepEqual(badMethod.suggestions, ['volume']);
+	assert.match(badMethod.hint, /sauce describe/);
+
+	const missingMethod = await router.dispatch({ target: 'audio', fn: '' });
+	assert.equal(missingMethod.ok, false);
+	assert.equal(missingMethod.code, 'BAD_REQUEST');
+	assert.deepEqual(missingMethod.suggestions, ['status', 'volume']);
+
+	// Full host tests for host.find, host.schema, settings typo guard, and text formatters
+	const host = makeSilentHost(
+		[
+			{
+				manifest: {
+					id: 'bar',
+					apiVersion: HOST_API_VERSION,
+					meta: { label: 'Bar', description: 'Adaptive top status bar' }
+				},
+				load: async () => ({
+					settings: defineSettings({
+						moduleId: 'bar',
+						pages: [
+							{
+								id: 'workspace/bar',
+								category: 'workspace',
+								label: 'Top Bar',
+								description: 'Top panel layout',
+								icon: 'dock_to_top',
+								order: 10
+							}
+						],
+						groups: [
+							{
+								id: 'layout',
+								page: 'workspace/bar',
+								title: 'Layout',
+								fields: [
+									owned.toggle('floating', true, { label: 'Floating Bar' }),
+									owned.slider('height', 36, { label: 'Bar Height', min: 24, max: 64, unit: 'px' })
+								]
+							}
+						]
+					}),
+					ipc: () => ({
+						toggle: () => 'toggled',
+						status: () => ({ visible: true })
+					})
+				})
+			}
+		],
+		['bar']
+	);
+
+	await host.start();
+	try {
+		// host.find empty overview (text & json)
+		const overviewText = await host.ipc.dispatch({ target: 'host', fn: 'find', args: ['', 'text', '10'] });
+		assert.equal(overviewText.ok, true);
+		assert.match(overviewText.result, /IPC Targets:/);
+		assert.match(overviewText.result, /External Event Topics:/);
+
+		const overviewJson = await host.ipc.dispatch({ target: 'host', fn: 'find', args: ['', 'json', '10'] });
+		assert.equal(overviewJson.ok, true);
+		assert.equal(overviewJson.result.overview, true);
+		assert.ok(overviewJson.result.targets.some((t) => t.target === 'bar'));
+
+		// host.find keyword search across buckets + limit
+		const findJson = await host.ipc.dispatch({ target: 'host', fn: 'find', args: ['bar', 'json', '1'] });
+		assert.equal(findJson.ok, true);
+		assert.equal(findJson.result.actions.length, 1);
+		assert.equal(findJson.result.settings.length, 1);
+		assert.ok(findJson.result.counts.settings >= 2);
+		assert.ok(findJson.result.modules.some((m) => m.id === 'bar'));
+
+		const findText = await host.ipc.dispatch({ target: 'host', fn: 'find', args: ['floating', 'text', '10'] });
+		assert.equal(findText.ok, true);
+		assert.match(findText.result, /bar\.floating/);
+
+		// host.schema compact/filter/section
+		const compactAll = await host.ipc.dispatch({ target: 'host', fn: 'schema', args: ['compact', '', ''] });
+		assert.equal(compactAll.ok, true);
+		assert.match(compactAll.result, /Sauce Live Schema/);
+
+		const filteredTargets = await host.ipc.dispatch({ target: 'host', fn: 'schema', args: ['json', 'bar', 'targets'] });
+		assert.equal(filteredTargets.ok, true);
+		assert.equal(filteredTargets.result.settings.length, 0);
+		assert.ok(filteredTargets.result.targets.some((t) => t.target === 'bar'));
+
+		const filteredSettings = await host.ipc.dispatch({ target: 'host', fn: 'schema', args: ['compact', 'height', 'settings'] });
+		assert.equal(filteredSettings.ok, true);
+		assert.match(filteredSettings.result, /bar\.height/);
+		assert.doesNotMatch(filteredSettings.result, /IPC Targets:/);
+
+		// settings.get & settings.set reject unknown typo keys with suggestions
+		const badGet = await host.ipc.dispatch({ target: 'settings', fn: 'get', args: ['bar.hight'] });
+		assert.equal(badGet.ok, false);
+		assert.match(badGet.error, /Unknown setting "bar\.hight"/);
+		assert.match(badGet.error, /Did you mean: bar\.height\?/);
+
+		const badSet = await host.ipc.dispatch({ target: 'settings', fn: 'set', args: ['bar.hight', '40'] });
+		assert.equal(badSet.ok, false);
+		assert.match(badSet.error, /Unknown setting "bar\.hight"/);
+		assert.match(badSet.error, /Did you mean: bar\.height\?/);
+
+		// settings.set allows unknown custom key only with explicit allowUnknown ('true')
+		const forcedSet = await host.ipc.dispatch({ target: 'settings', fn: 'set', args: ['bar.customKey', '42', '', 'true'] });
+		assert.equal(forcedSet.ok, true);
+		assert.equal(forcedSet.result.value, 42);
+		assert.equal(host.getSetting('bar', 'customKey'), 42);
+
+		// Readable text outputs for host.status, host.modules, events.list
+		const stText = await host.ipc.dispatch({ target: 'host', fn: 'status', args: ['text'] });
+		assert.equal(stText.ok, true);
+		assert.match(stText.result, /sauce:\s+running/);
+		assert.match(stText.result, /modules:/);
+
+		const modText = await host.ipc.dispatch({ target: 'host', fn: 'modules', args: ['text'] });
+		assert.equal(modText.ok, true);
+		assert.match(modText.result, /bar\s+\[active\]/);
+
+		const evText = await host.ipc.dispatch({ target: 'events', fn: 'list', args: ['text'] });
+		assert.equal(evText.ok, true);
+		assert.match(evText.result, /External topics/);
+		assert.match(evText.result, /Declared bus topics/);
+	} finally {
+		await host.stop();
+	}
+});
+
+test('sauce CLI help --json, per-command --help, leading --json errors, and typo suggestions', () => {
+	const helpJson = spawnSync(BIN, ['help', '--json'], { encoding: 'utf8' });
+	assert.equal(helpJson.status, 0);
+	const catalog = JSON.parse(helpJson.stdout);
+	assert.equal(catalog.name, 'sauce');
+	assert.ok(Array.isArray(catalog.commands));
+	assert.ok(catalog.commands.some((c) => c.name === 'find'));
+	assert.ok(catalog.commands.some((c) => c.name === 'schema'));
+
+	const helpCall = spawnSync(BIN, ['help', 'call'], { encoding: 'utf8' });
+	assert.equal(helpCall.status, 0);
+	assert.match(helpCall.stdout, /Usage: sauce call/);
+
+	for (const args of [
+		['restart', '--help'],
+		['status', '--help'],
+		['events', '--help'],
+		['module', 'disable', '--help'],
+		['ping', '--help']
+	]) {
+		const res = spawnSync(BIN, args, { encoding: 'utf8' });
+		assert.equal(res.status, 0, `${args.join(' ')} exited ${res.status}: ${res.stderr}`);
+		assert.match(res.stdout, /^Usage:/);
+	}
+
+	const badJson = spawnSync(BIN, ['--json', 'foobar'], { encoding: 'utf8' });
+	assert.equal(badJson.status, 2);
+	const errObj = JSON.parse(badJson.stderr);
+	assert.equal(errObj.ok, false);
+	assert.equal(errObj.code, 'UNKNOWN_COMMAND');
+
+	const typoJson = spawnSync(BIN, ['--json', 'stats'], { encoding: 'utf8' });
+	assert.equal(typoJson.status, 2);
+	const typoObj = JSON.parse(typoJson.stderr);
+	assert.equal(typoObj.ok, false);
+	assert.match(typoObj.error, /Did you mean:.*status/);
 });

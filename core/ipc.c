@@ -148,6 +148,12 @@ static void print_pretty_check_report(const char *res_s, const char *res_e) {
     (void)res_e;
     if (!res_s || *res_s != '{') return;
     bool ok = json_object_get_bool(res_s, "ok", false);
+    const char *no_color = getenv("NO_COLOR");
+    bool use_color = isatty(STDOUT_FILENO) && (!no_color || !*no_color);
+    const char *c_reset = use_color ? "\x1b[0m" : "";
+    const char *c_bold  = use_color ? "\x1b[1m" : "";
+    const char *c_dim   = use_color ? "\x1b[2m" : "";
+    const char *c_head  = use_color ? (ok ? "\x1b[1;32m" : "\x1b[1;31m") : "";
 
     int c_ok = 0, c_warn = 0, c_fail = 0, c_info = 0;
     const char *sum_s = NULL, *sum_e = NULL;
@@ -159,9 +165,9 @@ static void print_pretty_check_report(const char *res_s, const char *res_e) {
     }
 
     printf("%sShell Checker (%s)%s — %d ok, %d warn, %d fail, %d info\n",
-           ok ? "\x1b[1;32m" : "\x1b[1;31m",
+           c_head,
            ok ? "PASS" : "FAIL",
-           "\x1b[0m",
+           c_reset,
            c_ok, c_warn, c_fail, c_info);
 
     const char *arr_s = NULL, *arr_e = NULL;
@@ -184,20 +190,20 @@ static void print_pretty_check_report(const char *res_s, const char *res_e) {
 
         if (cat && strcmp(cat, last_cat) != 0) {
             snprintf(last_cat, sizeof(last_cat), "%s", cat);
-            printf("\n\x1b[1m== ");
+            printf("\n%s== ", c_bold);
             for (const char *q = cat; *q; q++) putchar(toupper((unsigned char)*q));
-            printf(" ==\x1b[0m\n");
+            printf(" ==%s\n", c_reset);
         }
 
-        const char *badge = "\x1b[36m[INFO]\x1b[0m";
+        const char *badge = use_color ? "\x1b[36m[INFO]\x1b[0m" : "[INFO]";
         if (status) {
-            if (strcmp(status, "ok") == 0) badge = "\x1b[32m[OK]  \x1b[0m";
-            else if (strcmp(status, "warn") == 0) badge = "\x1b[33m[WARN]\x1b[0m";
-            else if (strcmp(status, "fail") == 0) badge = "\x1b[31m[FAIL]\x1b[0m";
+            if (strcmp(status, "ok") == 0) badge = use_color ? "\x1b[32m[OK]  \x1b[0m" : "[OK]  ";
+            else if (strcmp(status, "warn") == 0) badge = use_color ? "\x1b[33m[WARN]\x1b[0m" : "[WARN]";
+            else if (strcmp(status, "fail") == 0) badge = use_color ? "\x1b[31m[FAIL]\x1b[0m" : "[FAIL]";
         }
 
         printf("  %s %s: %s\n", badge, name ? name : "?", msg ? msg : "");
-        if (detail && *detail) printf("           \x1b[2m%s\x1b[0m\n", detail);
+        if (detail && *detail) printf("           %s%s%s\n", c_dim, detail, c_reset);
         if (hint && *hint) printf("           hint: %s\n", hint);
 
         free(cat);
@@ -296,6 +302,11 @@ static int format_ipc_response(const IpcOpts *opts, PrettyMode pretty_mode, cons
                    (ok_e - ok_s == 4) && memcmp(ok_s, "true", 4) == 0;
 
     if (!ok_true) {
+        if (opts->force_json && resp->len > 0) {
+            fwrite(resp->data, 1, resp->len, stderr);
+            fputc('\n', stderr);
+            return 1;
+        }
         const char *err_s = NULL, *err_e = NULL;
         if (json_object_get(resp->data, "error", &err_s, &err_e)) {
             if (*err_s == '"') {
@@ -315,7 +326,7 @@ static int format_ipc_response(const IpcOpts *opts, PrettyMode pretty_mode, cons
         printf("%s\n", resp->data);
         return 0;
     }
-    if (pretty_mode == PRETTY_LIST && !opts->force_json && isatty(STDOUT_FILENO)) {
+    if (pretty_mode == PRETTY_LIST && !opts->force_json) {
         print_pretty_list(res_s, res_e);
         return 0;
     }
@@ -325,7 +336,7 @@ static int format_ipc_response(const IpcOpts *opts, PrettyMode pretty_mode, cons
     }
     if (pretty_mode == PRETTY_CHECK) {
         bool report_ok = json_object_get_bool(res_s, "ok", true);
-        if (!opts->force_json && isatty(STDOUT_FILENO)) {
+        if (!opts->force_json) {
             print_pretty_check_report(res_s, res_e);
         } else {
             fwrite(res_s, 1, (size_t)(res_e - res_s), stdout);
@@ -376,11 +387,28 @@ static int send_ipc_request(const IpcOpts *opts,
     }
 
     if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+        int saved_err = errno;
         if (out_connect_failed) {
             *out_connect_failed = true;
+        } else if (opts->force_json) {
+            char msg[PATH_MAX + 128];
+            snprintf(msg, sizeof(msg), "Cannot connect to shell IPC (%s): %s",
+                     addr.sun_path, strerror(saved_err));
+            StrBuf eb;
+            if (sb_init(&eb, 256) &&
+                sb_append(&eb, "{\"ok\":false,\"code\":\"DAEMON_UNREACHABLE\",\"error\":") &&
+                sb_append_json_str(&eb, msg) &&
+                sb_append(&eb, ",\"hint\":\"Start the daemon with 'sauce' or 'sauce service start'.\"}\n")) {
+                fwrite(eb.data, 1, eb.len, stderr);
+                sb_free(&eb);
+            } else {
+                if (eb.data) sb_free(&eb);
+                fprintf(stderr, "{\"ok\":false,\"code\":\"DAEMON_UNREACHABLE\",\"error\":\"Cannot connect to shell IPC\"}\n");
+            }
         } else {
-            fprintf(stderr, "[shell] Cannot connect to shell IPC (%s): %s\n",
-                    addr.sun_path, strerror(errno));
+            fprintf(stderr, "[shell] Cannot connect to shell IPC (%s): %s\n"
+                    "Hint: start the daemon with 'sauce' or 'sauce service start'.\n",
+                    addr.sun_path, strerror(saved_err));
         }
         close(fd);
         return 1;
