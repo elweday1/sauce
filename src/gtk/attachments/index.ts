@@ -48,24 +48,6 @@ export function setup<T = GtkWidgetLike>(
 /**
  * Attaches a `Gtk.EventController` or `Gtk.Gesture` to a widget and removes it on unmount.
  */
-export function controller(ctrl: any): GtkAttachment {
-	return (node: GtkElementNode) => {
-		const widget = node?.widget ?? node;
-		if (!widget || typeof widget.add_controller !== 'function') return;
-		widget.add_controller(ctrl);
-		return () => {
-			safeRemoveController(widget, ctrl);
-		};
-	};
-}
-
-/**
- * Declares one or more keyboard shortcuts on a widget or window using `Gtk.ShortcutController`.
- *
- * ```svelte
- * <window {@attach shortcut('<Control>q', () => app.quit())}>
- * ```
- */
 export function shortcut(
 	triggerString: string,
 	callback: (widget: GtkWidgetLike) => boolean | void,
@@ -245,31 +227,6 @@ export function focusOnMount(delayMs = 80): GtkAttachment {
  * Tracks pointer hover (`enter` / `leave`) via `Gtk.EventControllerMotion` and cleans up
  * all signal connections and controller references via `SignalScope` on unmount.
  */
-export function hover(onChange: (hovered: boolean) => void): GtkAttachment {
-	return (node: GtkElementNode) => {
-		const Gtk = getGI('Gtk', '4.0');
-		const widget: any = node?.widget ?? node;
-		if (!Gtk?.EventControllerMotion || !widget?.add_controller) return;
-		const scope = new SignalScope();
-		const ctrl = new Gtk.EventControllerMotion();
-		scope.connect(ctrl, 'enter', () => onChange(true));
-		scope.connect(ctrl, 'leave', () => onChange(false));
-		widget.add_controller(ctrl);
-		scope.add(() => {
-			onChange(false);
-			safeRemoveController(widget, ctrl);
-		});
-		return () => scope.dispose();
-	};
-}
-
-/**
- * Marks a child widget inside a Wayland LayerShell `<window>` as an explicit native
- * `ext-background-effect-v1` blur target (`libwayland_blur.so`).
- *
- * When one or more descendants use `{@attach blurTarget(20)}`, ONLY those widgets' exact
- * rounded rectangles receive compositor backdrop blur while the rest of the window stays sharp!
- */
 export function blurTarget(
 	radius?:
 		| 0
@@ -321,57 +278,3 @@ export function blurTarget(
 /**
  * Opts a `<window>` out of automatic Wayland backdrop blur (ideal for opaque wallpapers or lockscreens).
  */
-export function noBlur(): GtkAttachment {
-	return (node: GtkElementNode) => {
-		const widget: any = node?.widget ?? node;
-		if (!widget?.add_css_class) return;
-		widget.add_css_class('no-blur');
-		return () => {
-			try {
-				widget.remove_css_class?.('no-blur');
-			} catch {
-				// ignore
-			}
-		};
-	};
-}
-
-/**
- * Declaratively presents and closes a Libadwaita `Adw.Dialog` / `Adw.PreferencesDialog` / `Adw.AlertDialog`
- * synchronized with Svelte 5 reactive state.
- *
- * ```svelte
- * <adw-dialog {@attach presentDialog(() => open, () => (open = false), () => parentWin)}>
- * ```
- */
-export function presentDialog(
-	isOpen: () => boolean,
-	onClosed?: () => void,
-	getParent?: () => any
-): GtkAttachment {
-	return (node: GtkElementNode) => {
-		const dialog: any = node?.widget ?? node;
-		if (!dialog) return;
-
-		const open = Boolean(isOpen());
-		const disconnectClosed = onClosed ? connectManaged(dialog, 'closed', () => onClosed()) : null;
-
-		if (open) {
-			try {
-				dialog.present?.(getParent?.() ?? null);
-			} catch {
-				// ignore
-			}
-		} else {
-			try {
-				dialog.close?.();
-			} catch {
-				// ignore
-			}
-		}
-
-		return () => {
-			disconnectClosed?.();
-		};
-	};
-}

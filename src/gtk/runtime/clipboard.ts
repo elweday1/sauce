@@ -126,63 +126,6 @@ export function readClipboardText(): Promise<string | null> {
  * Asynchronously reads a `Gdk.Texture` image from the default `Gdk.Clipboard`.
  * Resolves to `null` if the clipboard holds no image or no GDK display is active.
  */
-export function readClipboardTexture(): Promise<any | null> {
-	const clipboard = getDefaultClipboard();
-	if (!clipboard || typeof clipboard.read_texture_async !== 'function') {
-		return Promise.resolve(null);
-	}
-	return new Promise<any | null>((resolve) => {
-		try {
-			clipboard.read_texture_async(null, (src: any, res: any) => {
-				try {
-					resolve(src.read_texture_finish(res) ?? null);
-				} catch {
-					resolve(null);
-				}
-			});
-		} catch {
-			resolve(null);
-		}
-	});
-}
-
-/**
- * Writes a `Gdk.Texture` to the default `Gdk.Clipboard` via `Gdk.ContentProvider`.
- * Resolves to `true` on success or `false` if unavailable / rejected.
- */
-export async function writeClipboardTexture(texture: any): Promise<boolean> {
-	if (!texture) return false;
-	const clipboard = getDefaultClipboard();
-	if (!clipboard) return false;
-
-	try {
-		const Gdk = getGI('Gdk', '4.0');
-		if (
-			typeof clipboard.set_content === 'function' &&
-			typeof Gdk?.ContentProvider?.new_for_value === 'function'
-		) {
-			const provider = Gdk.ContentProvider.new_for_value(texture);
-			if (provider) {
-				return Boolean(clipboard.set_content(provider));
-			}
-		}
-		if (typeof clipboard.set_texture === 'function') {
-			clipboard.set_texture(texture);
-			return true;
-		}
-		if (typeof clipboard.set === 'function') {
-			clipboard.set(texture);
-			return true;
-		}
-	} catch {
-		return false;
-	}
-	return false;
-}
-
-/**
- * Subscribes to `Gdk.Clipboard::changed` via `connectManaged` and returns an idempotent disposer.
- */
 export function watchClipboard(onChange: () => void): () => void {
 	const clipboard = getDefaultClipboard();
 	if (!clipboard) return () => {};

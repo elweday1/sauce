@@ -6,20 +6,9 @@ export { installPolyfills, createGtkMatchMedia, registerFrameClockWindow } from 
 export {
 	copyToClipboard,
 	readClipboardText,
-	readClipboardTexture,
-	writeClipboardTexture,
 	watchClipboard
 } from './runtime/clipboard.js';
 export { SignalScope, connectManaged, safeRemoveController } from './runtime/signal-scope.js';
-export {
-	fetchBytesAsync,
-	fetchTextAsync,
-	fetchJsonAsync,
-	downloadToFileAsync,
-	postMultipartAsync,
-	type HttpFetchOptions,
-	type MultipartField
-} from './runtime/http.js';
 export {
 	announce,
 	applyAriaAttribute,
@@ -67,7 +56,6 @@ export {
 	gskBuildTopRoundedRectPath,
 	gskBuildPolylinePath,
 	gskBuildAreaPath,
-	gskBuildPolygonPath,
 	gskBuildMarkerPath,
 	gskCreateStroke,
 	gskFillSolid,
@@ -75,8 +63,6 @@ export {
 	gskStrokeSolid,
 	gskFillLinearGradient,
 	gskStrokeLinearGradient,
-	gskFillRadialGradient,
-	gskStrokeRadialGradient,
 	gskMeasureText,
 	gskDrawText,
 	gskCreateTextLayout,
@@ -105,12 +91,10 @@ export {
 
 export {
 	loadCss,
-	loadCssFile,
 	normalizeSvelteScopedCss,
 	registerComponentCss,
 	unregisterComponentCss,
 	flushPendingCss,
-	disposeAllCss,
 	inlineStyleManager,
 	InlineStyleManager,
 	CSS_PRIORITY_FALLBACK,
@@ -140,12 +124,8 @@ export {
 	desktopStyle,
 	GioSetting,
 	MonitorQuery,
-	SeatCapabilitiesQuery,
-	seatCapabilities,
-	Debounced,
 	type GioSettingKind,
 	type MonitorSnapshot,
-	type SeatCapabilitiesSnapshot
 } from './reactivity/desktop.js';
 
 export {
@@ -178,14 +158,10 @@ export {
 export {
 	ref,
 	setup,
-	controller,
 	shortcut,
 	bindProp,
 	focusOnMount,
-	hover,
 	blurTarget,
-	noBlur,
-	presentDialog,
 	type GtkAttachment
 } from './attachments/index.js';
 
@@ -207,7 +183,6 @@ export {
 	scaleDuration,
 	scaleSpringDt,
 	getRefreshRateDt,
-	frameClock,
 	animatePopover,
 	animateMount,
 	animateWidgetExit,
@@ -215,9 +190,7 @@ export {
 	setWidgetChildOffset,
 	type AnimateWidgetExitOptions,
 	elasticTabIndicator,
-	specularSpotlight,
 	liquidMeterBar,
-	wavySeekbar,
 	liquidGlassBackdrop,
 	createWidgetAnimator,
 	cubicBezier,
@@ -230,9 +203,7 @@ export {
 	type AnimatePopoverOptions,
 	type AnimateMountOptions,
 	type ElasticTabIndicatorOptions,
-	type SpecularSpotlightOptions,
 	type LiquidMeterOptions,
-	type WavySeekbarOptions,
 	type LiquidGlassBackdropOptions,
 	type WidgetAnimator,
 	type WidgetAnimatorOptions
@@ -251,14 +222,7 @@ export {
 	computeListDropIndex,
 	computeMagneticResize,
 	closestCenter,
-	closestCorners,
-	rectIntersection,
 	pointerWithin,
-	restrictToVerticalAxis,
-	restrictToHorizontalAxis,
-	restrictToBounds,
-	restrictToContainerBounds,
-	snapToGrid,
 	composeModifiers,
 	type SortableGridItem,
 	type GridSlot,
@@ -324,10 +288,7 @@ export {
 
 export {
 	defaultRuntimeSocketPath,
-	createIpcDispatcher,
 	createIpcServer,
-	sendIpcRequest,
-	subscribeIpc,
 	type IpcHandler,
 	type IpcTargetHandlers,
 	type IpcRequest,
@@ -337,18 +298,14 @@ export {
 	type IpcDispatcher,
 	type IpcServerOptions,
 	type IpcServer,
-	type SubscribeIpcOptions
 } from './ipc/index.js';
 
 export {
 	classifySwipe,
 	collectFocusableChildren,
 	swipe,
-	pinchZoom,
 	longPress,
 	pan,
-	hoverIntent,
-	clickOutside,
 	focusTrap,
 	rovingTabIndex,
 	swipeToDismiss,
@@ -357,13 +314,9 @@ export {
 	type SwipeDirection,
 	type SwipeEvent,
 	type SwipeOptions,
-	type PinchZoomEvent,
-	type PinchZoomOptions,
 	type LongPressOptions,
 	type PanMoveEvent,
 	type PanOptions,
-	type HoverIntentOptions,
-	type ClickOutsideOptions,
 	type FocusTrapOptions,
 	type RovingTabIndexOptions,
 	type SwipeToDismissOptions,
@@ -380,10 +333,6 @@ export {
 	saveFile,
 	pickFolder,
 	pickColor,
-	choose,
-	alert,
-	confirm,
-	prompt,
 	createToastController,
 	type FileFilterSpec,
 	type OpenFileOptions,
@@ -391,12 +340,6 @@ export {
 	type PickFolderOptions,
 	type PickColorOptions,
 	type PickedColor,
-	type DialogButtonAppearance,
-	type DialogChoice,
-	type AlertOptions,
-	type ConfirmOptions,
-	type ChooseOptions,
-	type PromptOptions,
 	type ToastOptions,
 	type ToastController
 } from './dialogs/index.js';
@@ -434,9 +377,6 @@ export {
 	extractPaletteFromPixels,
 	extractPaletteFromFile,
 	extractPaletteFromFileAsync,
-	generateMaterialTokens,
-	buildThemeCss,
-	createThemeEngine,
 	type ThemeMode,
 	type ResolvedThemeMode,
 	type RgbColor,

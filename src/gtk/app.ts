@@ -4,7 +4,7 @@
 
 import './runtime/polyfills.js';
 import { getContext, mount, unmount } from 'svelte';
-import { flushPendingCss, loadCss, loadCssFile, inlineStyleManager } from './css/index.js';
+import { flushPendingCss, loadCss, inlineStyleManager } from './css/index.js';
 import { ensureLayerShellPreload, sanitizePreloadEnv } from './layer-shell/index.js';
 import { getGI, requireGI } from './runtime/gi.js';
 import { safeRemoveSource } from './runtime/signal-scope.js';
@@ -171,198 +171,6 @@ export interface RunAppOptions<Props extends Record<string, any> = Record<string
  * - Tracks `Gdk.FrameClock` `GdkFrameTimings` Hitch Time Ratio (`ms/s`)
  * - Detects and logs any GTK main-loop stall exceeding `250ms`
  */
-function installRenderHitchMonitor(app: any, GLib: any): () => void {
-	const cleanups: Array<() => void> = [];
-	const trackedClocks = new WeakSet<object>();
-	const STALL_INTERVAL_MS = 100;
-	const STALL_THRESHOLD_MS = 250;
-	const REPORT_WINDOW_US = 2_000_000;
-
-	const nowMonoUs = (): number =>
-		typeof GLib?.get_monotonic_time === 'function' ? Number(GLib.get_monotonic_time()) : Date.now() * 1000;
-
-	// 1. Main-loop stall watchdog (> 250ms)
-	if (typeof GLib?.timeout_add === 'function') {
-		let lastTickUs = nowMonoUs();
-		const stallSourceId = GLib.timeout_add(GLib.PRIORITY_DEFAULT ?? 0, STALL_INTERVAL_MS, () => {
-			const nowUs = nowMonoUs();
-			const elapsedMs = (nowUs - lastTickUs) / 1000;
-			const stallMs = elapsedMs - STALL_INTERVAL_MS;
-			lastTickUs = nowUs;
-			if (stallMs > STALL_THRESHOLD_MS) {
-				console.warn(
-					`[shell-perf] Main-loop stall detected: ${stallMs.toFixed(1)}ms (tick interval ${elapsedMs.toFixed(1)}ms)`
-				);
-			}
-			return GLib.SOURCE_CONTINUE ?? true;
-		});
-		cleanups.push(() => {
-			safeRemoveSource(GLib, stallSourceId);
-		});
-	}
-
-	// 2. Gdk.FrameClock GdkFrameTimings Hitch Time Ratio (ms/s)
-	let windowStartUs = nowMonoUs();
-	let windowHitchMs = 0;
-	let windowHitchCount = 0;
-	let windowMaxHitchMs = 0;
-
-	const flushHitchReport = (nowUs: number) => {
-		const spanUs = nowUs - windowStartUs;
-		if (spanUs < REPORT_WINDOW_US) return;
-		if (windowHitchCount > 0) {
-			const spanSec = spanUs / 1_000_000;
-			const ratioMsPerSec = windowHitchMs / spanSec;
-			const severity =
-				ratioMsPerSec >= 10 ? 'critical' : ratioMsPerSec >= 5 ? 'warning' : 'acceptable';
-			console.warn(
-				`[shell-perf] Render Hitch Time Ratio: ${ratioMsPerSec.toFixed(1)} ms/s ` +
-					`(${windowHitchCount} hitches, max ${windowMaxHitchMs.toFixed(1)}ms, severity=${severity})`
-			);
-		}
-		windowStartUs = nowUs;
-		windowHitchMs = 0;
-		windowHitchCount = 0;
-		windowMaxHitchMs = 0;
-	};
-
-	const attachFrameClock = (clock: any) => {
-		if (!clock || typeof clock !== 'object' || trackedClocks.has(clock)) return;
-		if (typeof clock.connect !== 'function') return;
-		trackedClocks.add(clock);
-
-		let lastProcessedFrame = -1;
-		let prevFrameNum = -1;
-		let prevFrameUs = 0;
-
-		const sigId = clock.connect('after-paint', () => {
-			try {
-				const latest = Number(clock.get_frame_counter?.() ?? -1);
-				const histStart = Number(clock.get_history_start?.() ?? latest);
-				const fromFrame = Math.max(histStart, lastProcessedFrame + 1);
-
-				for (let f = fromFrame; f <= latest; f++) {
-					const timings = clock.get_timings?.(f);
-					if (!timings) continue;
-					if (typeof timings.get_complete === 'function' && !timings.get_complete()) {
-						break;
-					}
-					lastProcessedFrame = f;
-
-					const refreshUs = Number(timings.get_refresh_interval?.() ?? 0) || 16_667;
-					const presentationUs = Number(timings.get_presentation_time?.() ?? 0);
-					const predictedUs = Number(timings.get_predicted_presentation_time?.() ?? 0);
-					const frameUs = Number(timings.get_frame_time?.() ?? 0);
-
-					let hitchMs = 0;
-					if (presentationUs > 0 && predictedUs > 0) {
-						const overrunUs = presentationUs - predictedUs;
-						if (overrunUs > refreshUs * 0.5) {
-							hitchMs = overrunUs / 1000;
-						}
-					} else if (frameUs > 0 && prevFrameUs > 0 && f === prevFrameNum + 1) {
-						const deltaUs = frameUs - prevFrameUs;
-						if (deltaUs > refreshUs * 1.5) {
-							hitchMs = (deltaUs - refreshUs) / 1000;
-						}
-					}
-
-					if (frameUs > 0) {
-						prevFrameNum = f;
-						prevFrameUs = frameUs;
-					}
-
-					if (hitchMs > 0) {
-						windowHitchMs += hitchMs;
-						windowHitchCount++;
-						if (hitchMs > windowMaxHitchMs) windowMaxHitchMs = hitchMs;
-					}
-				}
-
-				flushHitchReport(nowMonoUs());
-			} catch {
-				// ignore transient frame clock introspection issues
-			}
-		});
-
-		cleanups.push(() => {
-			try {
-				clock.disconnect?.(sigId);
-			} catch {
-				// ignore
-			}
-		});
-	};
-
-	const watchWindow = (win: any) => {
-		if (!win) return;
-		const existingClock = win.get_frame_clock?.();
-		if (existingClock) {
-			attachFrameClock(existingClock);
-			return;
-		}
-		if (typeof win.connect === 'function') {
-			let realizeId: number | null = null;
-			realizeId = win.connect('realize', () => {
-				if (realizeId !== null) {
-					try {
-						win.disconnect?.(realizeId);
-					} catch {
-						// ignore
-					}
-					realizeId = null;
-				}
-				attachFrameClock(win.get_frame_clock?.());
-			});
-			cleanups.push(() => {
-				if (realizeId !== null) {
-					try {
-						win.disconnect?.(realizeId);
-					} catch {
-						// ignore
-					}
-					realizeId = null;
-				}
-			});
-		}
-	};
-
-	try {
-		const existingWindows = app.get_windows?.();
-		if (Array.isArray(existingWindows)) {
-			for (const w of existingWindows) watchWindow(w);
-		}
-	} catch {
-		// ignore
-	}
-
-	if (typeof app.connect === 'function') {
-		try {
-			const winAddedId = app.connect('window-added', (_a: any, win: any) => {
-				watchWindow(win);
-			});
-			cleanups.push(() => {
-				try {
-					app.disconnect?.(winAddedId);
-				} catch {
-					// ignore
-				}
-			});
-		} catch {
-			// ignore
-		}
-	}
-
-	return () => {
-		for (const fn of cleanups.splice(0)) {
-			try {
-				fn();
-			} catch {
-				// ignore
-			}
-		}
-	};
-}
 
 /**
  * Bootstraps and runs a full GTK4 or Libadwaita application with a Svelte 5 root component.
@@ -413,14 +221,6 @@ export function runApp<Props extends Record<string, any> = Record<string, any>>(
 		safeRemoveSource(GLib, id);
 	};
 
-	const perfTraceEnabled =
-		options.perfTrace === true ||
-		GLib?.getenv?.('SHELL_PERF_TRACE') === '1' ||
-		(typeof process !== 'undefined' && process.env?.SHELL_PERF_TRACE === '1');
-
-	if (perfTraceEnabled) {
-		disposePerfMonitor = installRenderHitchMonitor(app, GLib);
-	}
 
 	setGtkEventErrorHandler((err, info) => {
 		reportError(`Event error on <${info.tag}> (${info.type})`, err);
@@ -441,14 +241,6 @@ export function runApp<Props extends Record<string, any> = Record<string, any>>(
 
 		if (options.css) {
 			cssDisposers.push(loadCss(options.css));
-		}
-		if (options.cssFile) {
-			cssDisposers.push(
-				loadCssFile(options.cssFile, {
-					watch: options.watchCss,
-					onError: options.onError
-				})
-			);
 		}
 
 		if (options.hold) {

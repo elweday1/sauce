@@ -51,67 +51,7 @@ export const closestCenter: CollisionDetector = ({ activeRect, candidates }) => 
 	return results.sort((a, b) => a.score - b.score);
 };
 
-/**
- * Sorts candidates by average distance across all four corners of `activeRect` vs `candidate.rect`.
- * Ideal for Kanban columns, multi-container layouts, and asymmetric cards.
- */
-export const closestCorners: CollisionDetector = ({ activeRect, candidates }) => {
-	const aCorners = [
-		[activeRect.x, activeRect.y],
-		[activeRect.x + activeRect.w, activeRect.y],
-		[activeRect.x, activeRect.y + activeRect.h],
-		[activeRect.x + activeRect.w, activeRect.y + activeRect.h]
-	];
-	const results: CollisionResult[] = [];
 
-	for (const c of candidates) {
-		const r = c.rect;
-		const cCorners = [
-			[r.x, r.y],
-			[r.x + r.w, r.y],
-			[r.x, r.y + r.h],
-			[r.x + r.w, r.y + r.h]
-		];
-		let total = 0;
-		for (let i = 0; i < 4; i++) {
-			total += distance(aCorners[i][0], aCorners[i][1], cCorners[i][0], cCorners[i][1]);
-		}
-		results.push({ id: c.id, score: total * 0.25, data: c.data });
-	}
-	return results.sort((a, b) => a.score - b.score);
-};
-
-/**
- * Returns candidates whose bounding box intersects `activeRect`, sorted by largest overlap ratio first.
- * Ideal for trash zones, merge targets, and overlapping drop areas.
- */
-export const rectIntersection: CollisionDetector = ({ activeRect, candidates }) => {
-	const aRight = activeRect.x + activeRect.w;
-	const aBottom = activeRect.y + activeRect.h;
-	const aArea = Math.max(1, activeRect.w * activeRect.h);
-	const results: CollisionResult[] = [];
-
-	for (const c of candidates) {
-		const r = c.rect;
-		const left = Math.max(activeRect.x, r.x);
-		const top = Math.max(activeRect.y, r.y);
-		const right = Math.min(aRight, r.x + r.w);
-		const bottom = Math.min(aBottom, r.y + r.h);
-
-		if (right > left && bottom > top) {
-			const interArea = (right - left) * (bottom - top);
-			const unionArea = aArea + Math.max(1, r.w * r.h) - interArea;
-			const ratio = interArea / Math.max(1, unionArea);
-			results.push({ id: c.id, score: ratio, data: c.data });
-		}
-	}
-	return results.sort((a, b) => b.score - a.score);
-};
-
-/**
- * Returns candidates strictly containing the pointer `(x, y)`, sorted by proximity to center.
- * Ideal for nested drop zones, folder drops, and precise cross-container targets.
- */
 export const pointerWithin: CollisionDetector = ({ pointer, candidates }) => {
 	const results: CollisionResult[] = [];
 

@@ -36,8 +36,6 @@ export {
 
 export {
 	closestCenter,
-	closestCorners,
-	rectIntersection,
 	pointerWithin,
 	type CollisionCandidate,
 	type CollisionArgs,
@@ -46,11 +44,6 @@ export {
 } from './collision.js';
 
 export {
-	restrictToVerticalAxis,
-	restrictToHorizontalAxis,
-	restrictToBounds,
-	restrictToContainerBounds,
-	snapToGrid,
 	composeModifiers,
 	type DragTransform,
 	type DragModifierArgs,

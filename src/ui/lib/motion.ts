@@ -16,26 +16,22 @@ import {
 	scaleDuration,
 	scaleSpringDt,
 	setWidgetChildOffset,
-	specularSpotlight,
 	springFromDurationBounce,
 	springPresets,
 	SpringValue,
 	stepSpring,
 	TweenValue,
-	wavySeekbar,
 	type AnimateMountOptions,
 	type AnimatePopoverOptions,
 	type AnimateWidgetExitOptions,
 	type EasingFn,
 	type ElasticTabIndicatorOptions,
-	type SpecularSpotlightOptions,
 	type SpringOptions,
 	type SpringPhysics,
 	type SpringState,
 	type ToastController,
 	type ToastOptions,
 	type TweenOptions,
-	type WavySeekbarOptions,
 	type WidgetAnimator,
 	type WidgetAnimatorOptions
 } from '#gtk';
@@ -53,7 +49,6 @@ export {
 	project,
 	rubberBand,
 	setWidgetChildOffset,
-	specularSpotlight,
 	SpringValue,
 	TweenValue,
 	stepSpring,
@@ -64,7 +59,6 @@ export {
 	scaleSpringDt,
 	getRefreshRateDt,
 	isReducedMotion,
-	wavySeekbar
 };
 
 export type {
@@ -73,14 +67,12 @@ export type {
 	AnimateWidgetExitOptions,
 	EasingFn,
 	ElasticTabIndicatorOptions,
-	SpecularSpotlightOptions,
 	SpringOptions,
 	SpringPhysics,
 	SpringState,
 	ToastController,
 	ToastOptions,
 	TweenOptions,
-	WavySeekbarOptions,
 	WidgetAnimator,
 	WidgetAnimatorOptions
 };

@@ -98,7 +98,7 @@ function scheduleComponentCssFlush(): void {
 	componentCssDirty = true;
 	if (componentCssFlushScheduled) return;
 	componentCssFlushScheduled = true;
-	queueMicrotask(() => {
+	Promise.resolve().then(() => {
 		if (componentCssDirty) {
 			flushComponentCssNow();
 		} else {
@@ -189,103 +189,6 @@ export function flushPendingCss(): void {
 /**
  * Loads a CSS file from disk, tracked in `activeProviders` for `disposeAllCss()`,
  * with optional debounced (40 ms) live hot-reloading via `Gio.FileMonitor`.
- */
-export function loadCssFile(
-	path: string,
-	options?: { priority?: number; watch?: boolean; debounceMs?: number; onError?: (err: unknown) => void }
-): () => void {
-	const Gtk = getGI('Gtk', '4.0');
-	const Gio = getGI('Gio', '2.0');
-	const priority = options?.priority ?? CSS_PRIORITY_APPLICATION;
-	const debounceMs = Math.max(0, options?.debounceMs ?? 40);
-
-	if (!Gtk || !Gio) {
-		return () => {};
-	}
-
-	const display = getDisplay();
-	const provider = new Gtk.CssProvider();
-	const file = Gio.File.new_for_path(path);
-	const scope = new SignalScope();
-
-	const reload = () => {
-		try {
-			provider.load_from_file(file);
-		} catch (err) {
-			if (options?.onError) {
-				options.onError(err);
-			} else {
-				console.error(`[svelte-gjs] Failed to load CSS file "${path}":`, err);
-			}
-		}
-	};
-
-	reload();
-	if (display) {
-		Gtk.StyleContext.add_provider_for_display(display, provider, priority);
-	}
-
-	let cancelPendingReload: (() => void) | null = null;
-	const scheduleReload = () => {
-		cancelPendingReload?.();
-		cancelPendingReload = null;
-		if (debounceMs === 0) {
-			reload();
-			return;
-		}
-		cancelPendingReload = scope.timeout(debounceMs, () => {
-			cancelPendingReload = null;
-			reload();
-		});
-	};
-
-	if (options?.watch) {
-		try {
-			const monitor = file.monitor_file(Gio.FileMonitorFlags?.NONE ?? 0, null);
-			const FME = Gio.FileMonitorEvent ?? {};
-			scope.connect(monitor, 'changed', (_m: any, _f: any, _o: any, eventType: number) => {
-				if (
-					eventType === FME.CHANGES_DONE_HINT ||
-					eventType === FME.RENAMED ||
-					eventType === FME.MOVED_IN ||
-					eventType === FME.CHANGED ||
-					eventType === FME.CREATED
-				) {
-					scheduleReload();
-				}
-			});
-			scope.add(() => monitor.cancel?.());
-		} catch (err) {
-			options.onError?.(err);
-		}
-	}
-
-	let disposed = false;
-	const reg: CssRegistration = {
-		provider,
-		display,
-		dispose: () => {
-			if (disposed) return;
-			disposed = true;
-			activeProviders.delete(reg);
-			cancelPendingReload = null;
-			scope.dispose();
-			if (display) {
-				try {
-					Gtk.StyleContext.remove_provider_for_display(display, provider);
-				} catch {
-					// ignore
-				}
-			}
-		}
-	};
-	activeProviders.add(reg);
-	return reg.dispose;
-}
-
-/**
- * Rewrites Svelte 5's `:where(.svelte-...)` scoping modifiers into plain `.svelte-...`
- * class selectors, since GTK4's CSS parser does not support the `:where()` pseudo-class.
  */
 export function normalizeSvelteScopedCss(css: string): string {
 	return css.replace(/:where\((\.svelte-[a-z0-9_-]+)\)/gi, '$1');
@@ -646,26 +549,3 @@ export class InlineStyleManager {
 }
 
 export const inlineStyleManager = new InlineStyleManager();
-
-/**
- * Removes all CSS providers registered through `svelte-gjs` (including file-loaded providers,
- * the shared component CSS provider, and inline styles).
- */
-export function disposeAllCss(): void {
-	for (const reg of [...activeProviders]) {
-		reg.dispose();
-	}
-	componentCssSheets.clear();
-	componentCssDirty = false;
-	const Gtk = getGI('Gtk', '4.0');
-	if (Gtk && componentCssProvider && componentCssDisplay) {
-		try {
-			Gtk.StyleContext.remove_provider_for_display(componentCssDisplay, componentCssProvider);
-		} catch {
-			// ignore
-		}
-	}
-	componentCssProvider = null;
-	componentCssDisplay = null;
-	inlineStyleManager.dispose();
-}

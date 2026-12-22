@@ -462,82 +462,6 @@ export class TweenValue {
  * Hooks directly into GTK4's native `gtk_widget_add_tick_callback` (locked to 60/120/180Hz VSync!).
  * Return `true` to keep ticking or `false` to stop. Automatically cleans up on unmount.
  */
-export function frameClock(
-	callback: (widget: any, dtSeconds: number, nowSeconds: number) => boolean | void
-): (node: GtkElementNode) => void | (() => void) {
-	return (node: GtkElementNode) => {
-		const widget = node?.widget ?? node;
-		if (!widget || typeof widget.add_tick_callback !== 'function') return;
-
-		const GLib = getGI('GLib', '2.0');
-		const scope = new SignalScope();
-		let lastUs = 0;
-		let tickId: number | null = null;
-		let stopped = false;
-
-		const isMapped = (): boolean => {
-			if (typeof widget.get_mapped !== 'function') return true;
-			try {
-				return Boolean(widget.get_mapped());
-			} catch {
-				return true;
-			}
-		};
-
-		const stopTick = () => {
-			if (tickId !== null) {
-				const id = tickId;
-				tickId = null;
-				try {
-					widget.remove_tick_callback?.(id);
-				} catch {
-					// Widget already destroyed
-				}
-			}
-			lastUs = 0;
-		};
-
-		const startTick = () => {
-			if (stopped || tickId !== null || !isMapped()) return;
-			lastUs = 0;
-			tickId = widget.add_tick_callback((w: any, clock: any) => {
-				if (stopped || !isMapped()) {
-					tickId = null;
-					lastUs = 0;
-					return GLib?.SOURCE_REMOVE ?? false;
-				}
-				const nowUs =
-					clock?.get_frame_time?.() ?? (GLib?.get_monotonic_time?.() ?? performance.now() * 1000);
-				const dt =
-					lastUs === 0
-						? getRefreshRateDt(clock, nowUs, 0)
-						: Math.min(0.1, Math.max(0.001, (nowUs - lastUs) / 1_000_000));
-				lastUs = nowUs;
-				const keepGoing = callback(w, dt, nowUs / 1_000_000);
-				if (keepGoing === false) {
-					stopped = true;
-					tickId = null;
-					lastUs = 0;
-					return GLib?.SOURCE_REMOVE ?? false;
-				}
-				return GLib?.SOURCE_CONTINUE ?? true;
-			});
-		};
-
-		if (typeof widget.connect === 'function') {
-			scope.connect(widget, 'map', startTick);
-			scope.connect(widget, 'unmap', stopTick);
-		}
-		startTick();
-
-		return () => {
-			stopped = true;
-			stopTick();
-			scope.dispose();
-		};
-	};
-}
-
 export interface AnimatePopoverOptions {
 	/** CSS class applied while hidden / animating in-out (default `'pop-hidden'`). */
 	hiddenClass?: string;
@@ -1395,13 +1319,9 @@ export {
 	type ElasticTabIndicatorOptions
 } from './elastic-pill.js';
 export {
-	specularSpotlight,
 	liquidMeterBar,
-	wavySeekbar,
 	liquidGlassBackdrop,
-	type SpecularSpotlightOptions,
 	type LiquidMeterOptions,
-	type WavySeekbarOptions,
 	type LiquidGlassBackdropOptions
 } from './gsk-effects.js';
 import { clearWidgetChildOffset, setWidgetChildOffset } from './child-transform.js';

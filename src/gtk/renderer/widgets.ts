@@ -7,7 +7,6 @@
 
 import { getGI } from '../runtime/gi.js';
 import { createGskCanvasWidget } from './gsk-surface.js';
-import { createSquircleBoxWidget, setSquircleBoxProp } from './squircle.js';
 import type { ContainerKind, WidgetDefinition } from './types.js';
 
 const customRegistry = new Map<string, WidgetDefinition>();
@@ -282,19 +281,6 @@ export function resolveWidgetDefinition(tagName: string): WidgetDefinition {
 			textMode: 'none',
 			deferrable: false,
 			create: () => createGskCanvasWidget()
-		};
-		resolvedDefinitionCache.set(key, def);
-		return def;
-	}
-
-	// 2c. Hardware G2 squircle mask container (`<squircle-box>`)
-	if (key === 'squircle-box' || key === 'squirclebox') {
-		const def: WidgetDefinition = {
-			container: 'box',
-			textMode: 'none',
-			deferrable: false,
-			create: () => createSquircleBoxWidget(),
-			setProp: setSquircleBoxProp
 		};
 		resolvedDefinitionCache.set(key, def);
 		return def;

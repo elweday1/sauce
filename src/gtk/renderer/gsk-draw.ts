@@ -77,13 +77,13 @@ export function gskRect(x: number, y: number, w: number, h: number): any {
 }
 
 /** Builds a `Graphene.Point`. */
+/** Builds a `Graphene.Point`. */
 export function gskPoint(x: number, y: number): any {
 	const Graphene = getGI('Graphene', '1.0');
 	if (!Graphene?.Point) return null;
 	return new Graphene.Point({ x, y });
 }
 
-/** Builds a closed GPU `GskPath` circle centered at `(cx, cy)`. */
 export function gskBuildCirclePath(cx: number, cy: number, radius: number): any {
 	const Gsk = getGI('Gsk', '4.0');
 	const center = gskPoint(cx, cy);
@@ -304,21 +304,6 @@ export function gskBuildAreaPath(
 }
 
 /** Builds a closed GPU `GskPath` from an ordered polygon contour. */
-export function gskBuildPolygonPath(
-	pts: ReadonlyArray<{ readonly x: number; readonly y: number }>
-): any {
-	const Gsk = getGI('Gsk', '4.0');
-	if (!Gsk?.PathBuilder || pts.length < 3) return null;
-	const pb = new Gsk.PathBuilder();
-	pb.move_to(pts[0]!.x, pts[0]!.y);
-	for (let i = 1; i < pts.length; i++) {
-		pb.line_to(pts[i]!.x, pts[i]!.y);
-	}
-	pb.close();
-	return pb.to_path();
-}
-
-/** Builds a colorblind-accessible data marker (`circle`, `diamond`, or `triangle`). */
 export function gskBuildMarkerPath(
 	cx: number,
 	cy: number,
@@ -507,68 +492,6 @@ export function gskStrokeLinearGradient(
 }
 
 /** Fills `path` on the GPU with an isotropic radial gradient centered at `(cx, cy)`. */
-export function gskFillRadialGradient(
-	snapshot: any,
-	path: any,
-	cx: number,
-	cy: number,
-	radius: number,
-	stops: readonly GskColorStopSpec[],
-	bounds: any
-): void {
-	const Gsk = getGI('Gsk', '4.0');
-	const center = gskPoint(cx, cy);
-	const gskStops = toGskColorStops(stops);
-	const r = Number.isFinite(radius) ? Math.max(0.5, radius) : 0;
-	if (
-		!snapshot?.push_fill ||
-		!snapshot?.append_radial_gradient ||
-		!path ||
-		!bounds ||
-		!center ||
-		!gskStops ||
-		r <= 0 ||
-		!Gsk?.FillRule
-	) {
-		return;
-	}
-	snapshot.push_fill(path, Gsk.FillRule.WINDING);
-	snapshot.append_radial_gradient(bounds, center, r, r, 0, 1, gskStops);
-	snapshot.pop();
-}
-
-/** Strokes `path` on the GPU with an isotropic radial gradient centered at `(cx, cy)`. */
-export function gskStrokeRadialGradient(
-	snapshot: any,
-	path: any,
-	stroke: any,
-	cx: number,
-	cy: number,
-	radius: number,
-	stops: readonly GskColorStopSpec[],
-	bounds: any
-): void {
-	const center = gskPoint(cx, cy);
-	const gskStops = toGskColorStops(stops);
-	const r = Number.isFinite(radius) ? Math.max(0.5, radius) : 0;
-	if (
-		!snapshot?.push_stroke ||
-		!snapshot?.append_radial_gradient ||
-		!path ||
-		!stroke ||
-		!bounds ||
-		!center ||
-		!gskStops ||
-		r <= 0
-	) {
-		return;
-	}
-	snapshot.push_stroke(path, stroke);
-	snapshot.append_radial_gradient(bounds, center, r, r, 0, 1, gskStops);
-	snapshot.pop();
-}
-
-/** Measures Pango text dimensions using `widget.create_pango_layout`. */
 export function gskMeasureText(
 	widget: any,
 	text: string,

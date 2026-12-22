@@ -38,19 +38,6 @@ export interface SwipeOptions {
 	onSwipe: (event: SwipeEvent) => void;
 }
 
-export interface PinchZoomEvent {
-	scale: number;
-	delta: number;
-	centerX: number;
-	centerY: number;
-}
-
-export interface PinchZoomOptions {
-	onBegin?: () => void;
-	onScale: (event: PinchZoomEvent) => void;
-	onEnd?: (finalScale: number) => void;
-}
-
 export interface LongPressOptions {
 	/** Multiplier on GTK's default long-press delay (e.g. `0.7` = 30% faster). */
 	delayFactor?: number;
@@ -79,23 +66,6 @@ export interface PanOptions {
 	onMove?: (event: PanMoveEvent) => void;
 	onEnd?: (event: PanMoveEvent) => void;
 	onCancel?: () => void;
-}
-
-export interface HoverIntentOptions {
-	/** Delay in ms before firing `onEnter` (prevents flicker during fast pointer sweeps, default `120`). */
-	enterDelayMs?: number;
-	/** Delay in ms before firing `onLeave` (gives forgiveness when moving to a popover, default `80`). */
-	leaveDelayMs?: number;
-	/** Optional CSS class toggled while active. */
-	hoverClass?: string;
-	onEnter?: () => void;
-	onLeave?: () => void;
-}
-
-export interface ClickOutsideOptions {
-	/** Whether outside clicks are currently active (default `true`). */
-	enabled?: () => boolean;
-	onClickOutside: () => void;
 }
 
 export interface FocusTrapOptions {
@@ -246,47 +216,6 @@ export function swipe(options: SwipeOptions): GtkAttachment {
 }
 
 /** Attaches a `Gtk.GestureZoom` controller for touchpad/touchscreen pinch-to-zoom. */
-export function pinchZoom(options: PinchZoomOptions): GtkAttachment {
-	return setup((widget: any) => {
-		const Gtk = getGI('Gtk', '4.0');
-		if (!Gtk?.GestureZoom) return;
-
-		const scope = new SignalScope();
-		const ctrl = new Gtk.GestureZoom();
-		let prevScale = 1;
-
-		scope.connect(ctrl, 'begin', () => {
-			prevScale = 1;
-			options.onBegin?.();
-		});
-		scope.connect(ctrl, 'scale-changed', (g: any, scale: number) => {
-			let cx = 0;
-			let cy = 0;
-			try {
-				const [ok, x, y] = g.get_bounding_box_center();
-				if (ok) {
-					cx = x;
-					cy = y;
-				}
-			} catch {
-				// ignore
-			}
-			const delta = scale - prevScale;
-			prevScale = scale;
-			options.onScale({ scale, delta, centerX: cx, centerY: cy });
-		});
-		scope.connect(ctrl, 'end', () => {
-			options.onEnd?.(prevScale);
-			prevScale = 1;
-		});
-
-		widget.add_controller(ctrl);
-		scope.add(() => safeRemoveController(widget, ctrl));
-		return () => scope.dispose();
-	});
-}
-
-/** Attaches a `Gtk.GestureLongPress` controller. */
 export function longPress(options: LongPressOptions): GtkAttachment {
 	return setup((widget: any) => {
 		const Gtk = getGI('Gtk', '4.0');
@@ -362,130 +291,6 @@ export function pan(options: PanOptions): GtkAttachment {
  * Debounced hover-intent attachment (`Gtk.EventControllerMotion`).
  * Avoids jittery previews/tooltips when moving quickly across dense UI bars.
  */
-export function hoverIntent(options: HoverIntentOptions): GtkAttachment {
-	const enterDelay = Math.max(0, options.enterDelayMs ?? 120);
-	const leaveDelay = Math.max(0, options.leaveDelayMs ?? 80);
-
-	return setup((widget: any) => {
-		const Gtk = getGI('Gtk', '4.0');
-		if (!Gtk?.EventControllerMotion) return;
-
-		const scope = new SignalScope();
-		const ctrl = new Gtk.EventControllerMotion();
-		let cancelEnter: (() => void) | null = null;
-		let cancelLeave: (() => void) | null = null;
-		let active = false;
-
-		const clearTimers = () => {
-			cancelEnter?.();
-			cancelEnter = null;
-			cancelLeave?.();
-			cancelLeave = null;
-		};
-
-		scope.connect(ctrl, 'enter', () => {
-			cancelLeave?.();
-			cancelLeave = null;
-			if (active) return;
-			const fire = () => {
-				cancelEnter = null;
-				if (active) return;
-				active = true;
-				if (options.hoverClass) widget.add_css_class?.(options.hoverClass);
-				options.onEnter?.();
-			};
-			if (enterDelay === 0) fire();
-			else cancelEnter = scope.timeout(enterDelay, fire);
-		});
-
-		scope.connect(ctrl, 'leave', () => {
-			cancelEnter?.();
-			cancelEnter = null;
-			if (!active) return;
-			const fire = () => {
-				cancelLeave = null;
-				if (!active) return;
-				active = false;
-				if (options.hoverClass) widget.remove_css_class?.(options.hoverClass);
-				options.onLeave?.();
-			};
-			if (leaveDelay === 0) fire();
-			else cancelLeave = scope.timeout(leaveDelay, fire);
-		});
-
-		widget.add_controller(ctrl);
-		scope.add(() => {
-			clearTimers();
-			if (active && options.hoverClass) widget.remove_css_class?.(options.hoverClass);
-			safeRemoveController(widget, ctrl);
-		});
-		return () => scope.dispose();
-	});
-}
-
-/**
- * Fires `onClickOutside` when a primary click lands outside the attached widget's bounds
- * inside its root window. Ideal for custom overlays, floating pickers, and popouts.
- */
-export function clickOutside(options: ClickOutsideOptions): GtkAttachment {
-	return setup((widget: any) => {
-		const Gtk = getGI('Gtk', '4.0');
-		if (!Gtk?.GestureClick) return;
-
-		const scope = new SignalScope();
-		let rootScope: SignalScope | null = null;
-		let attachedRoot: any = null;
-
-		const unbindRoot = () => {
-			rootScope?.dispose();
-			rootScope = null;
-			attachedRoot = null;
-		};
-
-		const bindToRoot = () => {
-			const root = widget.get_root?.();
-			if (!root || root === attachedRoot) return;
-			unbindRoot();
-			attachedRoot = root;
-			const rs = new SignalScope();
-			rootScope = rs;
-
-			const clickCtrl = new Gtk.GestureClick();
-			clickCtrl.set_button?.(1);
-			clickCtrl.set_propagation_phase?.(Gtk.PropagationPhase.CAPTURE);
-			rs.connect(clickCtrl, 'pressed', (_g: any, _n: number, x: number, y: number) => {
-				if (options.enabled && !options.enabled()) return;
-				if (!widget.get_mapped?.()) return;
-				try {
-					const [ok, rect] = widget.compute_bounds(root);
-					if (!ok || !rect) return;
-					const rx = rect.origin?.x ?? 0;
-					const ry = rect.origin?.y ?? 0;
-					const rw = rect.size?.width ?? 0;
-					const rh = rect.size?.height ?? 0;
-					if (x < rx || x > rx + rw || y < ry || y > ry + rh) {
-						options.onClickOutside();
-					}
-				} catch {
-					// ignore
-				}
-			});
-			root.add_controller?.(clickCtrl);
-			rs.add(() => safeRemoveController(root, clickCtrl));
-		};
-
-		scope.connect(widget, 'map', bindToRoot);
-		scope.connect(widget, 'unmap', unbindRoot);
-		if (widget.get_mapped?.()) bindToRoot();
-
-		return () => {
-			unbindRoot();
-			scope.dispose();
-		};
-	});
-}
-
-/** Module-level stack of active nested focus traps (only top-of-stack intercepts Tab/Escape). */
 const activeFocusTrapStack: symbol[] = [];
 
 /**
