@@ -51,62 +51,14 @@
 	}
 
 	const DEFAULT_CATEGORIES: readonly DefaultAppCategory[] = [
-		{
-			id: 'browser',
-			label: 'Web Browser',
-			icon: 'language',
-			primaryMime: 'x-scheme-handler/https',
-			mimes: ['x-scheme-handler/https', 'x-scheme-handler/http', 'text/html']
-		},
-		{
-			id: 'files',
-			label: 'File Manager',
-			icon: 'folder',
-			primaryMime: 'inode/directory',
-			mimes: ['inode/directory']
-		},
-		{
-			id: 'editor',
-			label: 'Text Editor',
-			icon: 'description',
-			primaryMime: 'text/plain',
-			mimes: ['text/plain']
-		},
-		{
-			id: 'images',
-			label: 'Image Viewer',
-			icon: 'image',
-			primaryMime: 'image/png',
-			mimes: ['image/png', 'image/jpeg', 'image/webp']
-		},
-		{
-			id: 'video',
-			label: 'Video Player',
-			icon: 'movie',
-			primaryMime: 'video/mp4',
-			mimes: ['video/mp4', 'video/x-matroska', 'video/webm']
-		},
-		{
-			id: 'audio',
-			label: 'Audio Player',
-			icon: 'music_note',
-			primaryMime: 'audio/mpeg',
-			mimes: ['audio/mpeg', 'audio/flac', 'audio/ogg']
-		},
-		{
-			id: 'pdf',
-			label: 'PDF Viewer',
-			icon: 'picture_as_pdf',
-			primaryMime: 'application/pdf',
-			mimes: ['application/pdf']
-		},
-		{
-			id: 'mail',
-			label: 'Email Client',
-			icon: 'mail',
-			primaryMime: 'x-scheme-handler/mailto',
-			mimes: ['x-scheme-handler/mailto']
-		}
+		{ id: 'browser', label: 'Web Browser', icon: 'language', primaryMime: 'x-scheme-handler/https', mimes: ['x-scheme-handler/https', 'x-scheme-handler/http', 'text/html'] },
+		{ id: 'files', label: 'File Manager', icon: 'folder', primaryMime: 'inode/directory', mimes: ['inode/directory'] },
+		{ id: 'editor', label: 'Text Editor', icon: 'description', primaryMime: 'text/plain', mimes: ['text/plain'] },
+		{ id: 'images', label: 'Image Viewer', icon: 'image', primaryMime: 'image/png', mimes: ['image/png', 'image/jpeg', 'image/webp'] },
+		{ id: 'video', label: 'Video Player', icon: 'movie', primaryMime: 'video/mp4', mimes: ['video/mp4', 'video/x-matroska', 'video/webm'] },
+		{ id: 'audio', label: 'Audio Player', icon: 'music_note', primaryMime: 'audio/mpeg', mimes: ['audio/mpeg', 'audio/flac', 'audio/ogg'] },
+		{ id: 'pdf', label: 'PDF Viewer', icon: 'picture_as_pdf', primaryMime: 'application/pdf', mimes: ['application/pdf'] },
+		{ id: 'mail', label: 'Email Client', icon: 'mail', primaryMime: 'x-scheme-handler/mailto', mimes: ['x-scheme-handler/mailto'] }
 	];
 
 	const USER_DIR_META: ReadonlyArray<{ key: string; label: string; icon: string; fallback: string }> = [
@@ -524,36 +476,19 @@
 		}
 		const stamp = new Date().toISOString().slice(0, 10);
 		const dest = `${paths.home()}/sauce-settings-backup-${stamp}.json`;
-		if (writeTextFile(dest, text)) {
-			backupStatus = `Saved backup to ~/sauce-settings-backup-${stamp}.json`;
-			status = {
-				tone: 'success',
-				text: `Exported backup to ~/sauce-settings-backup-${stamp}.json`
-			};
-			ctx?.emit('toast', {
-				kind: 'feedback',
-				level: 'success',
-				icon: 'backup',
-				title: 'Settings Exported',
-				body: `~/sauce-settings-backup-${stamp}.json`,
-				durationMs: 3200
-			});
-		} else {
-			backupStatus = 'Failed to write backup file.';
-			status = {
-				tone: 'danger',
-				text: 'Failed to export settings backup',
-				detail: `Could not write ${dest}`
-			};
-			ctx?.emit('toast', {
-				kind: 'feedback',
-				level: 'error',
-				icon: 'error',
-				title: 'Backup Export Failed',
-				body: `Could not write ~/sauce-settings-backup-${stamp}.json`,
-				durationMs: 3200
-			});
-		}
+		const ok = writeTextFile(dest, text);
+		backupStatus = ok ? `Saved backup to ~/sauce-settings-backup-${stamp}.json` : 'Failed to write backup file.';
+		status = ok
+			? { tone: 'success', text: `Exported backup to ~/sauce-settings-backup-${stamp}.json` }
+			: { tone: 'danger', text: 'Failed to export settings backup', detail: `Could not write ${dest}` };
+		ctx?.emit('toast', {
+			kind: 'feedback',
+			level: ok ? 'success' : 'error',
+			icon: ok ? 'backup' : 'error',
+			title: ok ? 'Settings Exported' : 'Backup Export Failed',
+			body: ok ? `~/sauce-settings-backup-${stamp}.json` : `Could not write ~/sauce-settings-backup-${stamp}.json`,
+			durationMs: 3200
+		});
 	}
 
 	function openConfigFolder(): void {
@@ -587,6 +522,21 @@
 	});
 </script>
 
+{#snippet iconWell(name: string)}
+	<box
+		type="prefix"
+		class="m3-pref-icon-well"
+		hexpand={false}
+		vexpand={false}
+		width-request={34}
+		height-request={34}
+		valign="center"
+		halign="center"
+	>
+		<MatIcon {name} size={17} center />
+	</box>
+{/snippet}
+
 <box orientation="vertical" spacing={18}>
 	<StatusBanner {status} ondismiss={() => (status = null)} />
 
@@ -605,9 +555,7 @@
 			)}
 			<adw-comborow
 				title={cat.label}
-				subtitle={displayCandidates.length > 0
-					? cat.primaryMime
-					: `${cat.primaryMime} · No handler installed`}
+				subtitle={displayCandidates.length > 0 ? cat.primaryMime : `${cat.primaryMime} · No handler installed`}
 				enable-search={items.length > 6}
 				sensitive={(entry?.candidates?.length ?? 0) > 0}
 				{items}
@@ -619,18 +567,7 @@
 					}
 				}}
 			>
-				<box
-					type="prefix"
-					class="m3-pref-icon-well"
-					hexpand={false}
-					vexpand={false}
-					width-request={34}
-					height-request={34}
-					valign="center"
-					halign="center"
-				>
-					<MatIcon name={cat.icon} size={17} center />
-				</box>
+				{@render iconWell(cat.icon)}
 			</adw-comborow>
 		{/each}
 	</adw-preferencesgroup>
@@ -645,18 +582,7 @@
 					activatable
 					onactivated={() => void openFolderPath(dir.path, dir.label)}
 				>
-					<box
-						type="prefix"
-						class="m3-pref-icon-well"
-						hexpand={false}
-						vexpand={false}
-						width-request={34}
-						height-request={34}
-						valign="center"
-						halign="center"
-					>
-						<MatIcon name={dir.icon} size={17} center />
-					</box>
+					{@render iconWell(dir.icon)}
 					<button
 						type="suffix"
 						class="shell-btn"
@@ -774,18 +700,7 @@
 							if (next !== entry.enabled) toggleAutostart(entry, Boolean(next), w);
 						}}
 					>
-						<box
-							type="prefix"
-							class="m3-pref-icon-well"
-							hexpand={false}
-							vexpand={false}
-							width-request={34}
-							height-request={34}
-							valign="center"
-							halign="center"
-						>
-							<MatIcon name="rocket_launch" size={17} center />
-						</box>
+						{@render iconWell('rocket_launch')}
 						{#if !entry.userOwned}
 							<label type="suffix" label="system" class="m3-source-pill" valign="center" />
 						{:else}
@@ -813,65 +728,40 @@
 
 	<!-- Configuration & Backup -->
 	<adw-preferencesgroup title="Configuration & Backup" description="Shell settings snapshot and directory">
-		<adw-actionrow
-			title="Export Shell Settings"
-			subtitle={backupStatus || 'Save a dated snapshot of ~/.config/shell/settings.json to your home folder'}
-			activatable
-			onactivated={exportShellBackup}
-		>
-			<box
-				type="prefix"
-				class="m3-pref-icon-well"
-				hexpand={false}
-				vexpand={false}
-				width-request={34}
-				height-request={34}
-				valign="center"
-				halign="center"
-			>
-				<MatIcon name="backup" size={17} center />
-			</box>
-			<button
-				type="suffix"
-				class="shell-btn primary"
-				hexpand={false}
-				valign="center"
-				focusable
-				aria-label="Export shell settings backup"
-				onclick={exportShellBackup}
-			>
-				<label label="Export" />
-			</button>
-		</adw-actionrow>
-		<adw-actionrow
-			title="Open Shell Config Directory"
-			subtitle="Browse ~/.config/shell in your file manager"
-			activatable
-			onactivated={openConfigFolder}
-		>
-			<box
-				type="prefix"
-				class="m3-pref-icon-well"
-				hexpand={false}
-				vexpand={false}
-				width-request={34}
-				height-request={34}
-				valign="center"
-				halign="center"
-			>
-				<MatIcon name="folder_open" size={17} center />
-			</box>
-			<button
-				type="suffix"
-				class="shell-btn"
-				hexpand={false}
-				valign="center"
-				focusable
-				aria-label="Open shell config directory"
-				onclick={openConfigFolder}
-			>
-				<label label="Open Folder" />
-			</button>
-		</adw-actionrow>
+		{#each [
+			{
+				title: 'Export Shell Settings',
+				subtitle: backupStatus || 'Save a dated snapshot of ~/.config/shell/settings.json to your home folder',
+				icon: 'backup',
+				btnLabel: 'Export',
+				btnClass: 'shell-btn primary',
+				ariaLabel: 'Export shell settings backup',
+				onclick: exportShellBackup
+			},
+			{
+				title: 'Open Shell Config Directory',
+				subtitle: 'Browse ~/.config/shell in your file manager',
+				icon: 'folder_open',
+				btnLabel: 'Open Folder',
+				btnClass: 'shell-btn',
+				ariaLabel: 'Open shell config directory',
+				onclick: openConfigFolder
+			}
+		] as act (act.title)}
+			<adw-actionrow title={act.title} subtitle={act.subtitle} activatable onactivated={act.onclick}>
+				{@render iconWell(act.icon)}
+				<button
+					type="suffix"
+					class={act.btnClass}
+					hexpand={false}
+					valign="center"
+					focusable
+					aria-label={act.ariaLabel}
+					onclick={act.onclick}
+				>
+					<label label={act.btnLabel} />
+				</button>
+			</adw-actionrow>
+		{/each}
 	</adw-preferencesgroup>
 </box>

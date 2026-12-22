@@ -1,4 +1,5 @@
 <script lang="ts">
+	import type { Snippet } from 'svelte';
 	import type { ModuleContext } from '#host/types';
 	import {
 		createRetainedList,
@@ -78,18 +79,11 @@
 		)
 	);
 	const chargeLimit = $derived<ChargeLimitPayload>(
-		stores?.cl.value ?? {
-			supported: false,
-			enabled: false,
-			threshold: 80,
-			availableThresholds: []
-		}
+		stores?.cl.value ?? { supported: false, enabled: false, threshold: 80, availableThresholds: [] }
 	);
 	const capInfo = $derived(
 		resolveHardwareCapThresholds(
-			chargeLimit.availableThresholds && chargeLimit.availableThresholds.length > 0
-				? chargeLimit.availableThresholds
-				: [60, 80, 90, 100]
+			chargeLimit.availableThresholds?.length ? chargeLimit.availableThresholds : [60, 80, 90, 100]
 		)
 	);
 
@@ -121,8 +115,7 @@
 	function formatDegradedReason(reason: string): string {
 		const norm = reason.trim().toLowerCase();
 		if (norm === 'lap-detected') return 'Performance reduced: Lap detected';
-		if (norm === 'high-operating-temperature')
-			return 'Performance reduced: High operating temperature';
+		if (norm === 'high-operating-temperature') return 'Performance reduced: High operating temperature';
 		return `Performance degraded: ${reason}`;
 	}
 
@@ -141,10 +134,7 @@
 
 	function setChargeLimit(enabled: boolean, threshold?: number): void {
 		const nextThreshold = threshold ?? chargeLimit.threshold ?? capInfo.defaultCap;
-		resolvedCtx?.emit('hardware:set-charge-limit', {
-			enabled,
-			threshold: nextThreshold
-		});
+		resolvedCtx?.emit('hardware:set-charge-limit', { enabled, threshold: nextThreshold });
 		resolvedCtx?.emit('toast', {
 			id: 'charge-limit',
 			kind: 'feedback',
@@ -156,10 +146,28 @@
 		});
 	}
 
-	function refreshSensors(): void {
-		resolvedCtx?.emit('hardware:refresh', {});
-	}
+	const refreshSensors = () => resolvedCtx?.emit('hardware:refresh', {});
 </script>
+
+{#snippet cardHeader(icon: string, title: string, subtitle: string, trailing?: Snippet)}
+	<box spacing={10} valign="center" hexpand>
+		<MatIcon name={icon} size={18} class="shell-primary-icon" />
+		<box orientation="vertical" spacing={1} hexpand>
+			<label class="mod-card-title" label={title} xalign={0} />
+			<label class="mod-card-desc" label={subtitle} xalign={0} />
+		</box>
+		{#if trailing}
+			{@render trailing()}
+		{/if}
+	</box>
+{/snippet}
+
+{#snippet statusRow(icon: string, size: number, iconClass: string, text: string)}
+	<box class="kb-clean-row" spacing={8} valign="center" accessible-role="status">
+		<MatIcon name={icon} {size} class={iconClass} />
+		<label class="mod-card-desc" label={text} xalign={0} hexpand wrap />
+	</box>
+{/snippet}
 
 <box orientation="vertical" spacing={14} hexpand>
 	{#if !hasAnyContent}
@@ -184,11 +192,7 @@
 						halign="center"
 					>
 						<MatIcon
-							name={batCharging
-								? 'battery_charging_full'
-								: batPercent <= 20
-									? 'battery_alert'
-									: 'battery_full'}
+							name={batCharging ? 'battery_charging_full' : batPercent <= 20 ? 'battery_alert' : 'battery_full'}
 							size={22}
 							class={batPercent <= 20 && !batCharging ? 'shell-danger-icon' : 'shell-primary-icon'}
 							center
@@ -232,21 +236,7 @@
 			<box class="kb-card-list" orientation="vertical" spacing={8} hexpand>
 				{#if availableProfiles.length > 0}
 					<box class="mod-grid-card" orientation="vertical" spacing={10} hexpand>
-						<box spacing={10} valign="center" hexpand>
-							<MatIcon
-								name={formatHardwareProfileIcon(activeProfile)}
-								size={18}
-								class="shell-primary-icon"
-							/>
-							<box orientation="vertical" spacing={1} hexpand>
-								<label class="mod-card-title" label="Power Profile" xalign={0} />
-								<label
-									class="mod-card-desc"
-									label={`Active: ${formatHardwareProfileLabel(activeProfile)}`}
-									xalign={0}
-								/>
-							</box>
-						</box>
+						{@render cardHeader(formatHardwareProfileIcon(activeProfile), 'Power Profile', `Active: ${formatHardwareProfileLabel(activeProfile)}`)}
 						<SegmentedControl
 							label="Power Profile"
 							options={availableProfiles.map((id) => ({
@@ -255,36 +245,21 @@
 								icon: formatHardwareProfileIcon(id)
 							}))}
 							value={activeProfile}
-							onchange={(id: string) => setProfile(id)}
+							onchange={setProfile}
 						/>
 
 						{#if degradedReason}
-							<box class="kb-clean-row" spacing={8} valign="center" accessible-role="status">
-								<MatIcon name="warning" size={15} class="shell-warn-icon" />
-								<label
-									class="mod-card-desc"
-									label={formatDegradedReason(degradedReason)}
-									xalign={0}
-									hexpand
-									wrap
-								/>
-							</box>
+							{@render statusRow('warning', 15, 'shell-warn-icon', formatDegradedReason(degradedReason))}
 						{/if}
 
-						{#if activeHolds.length > 0}
-							{#each activeHolds.slice(0, 3) as hold, idx (`${hold.appId}:${hold.profile}:${idx}`)}
-								<box class="kb-clean-row" spacing={8} valign="center" accessible-role="status">
-									<MatIcon name="lock" size={14} class="shell-primary-icon" />
-									<label
-										class="mod-card-desc"
-										label={`${hold.appId || 'System'} holding ${formatHardwareProfileLabel(hold.profile)}${hold.reason ? ` — ${hold.reason}` : ''}`}
-										xalign={0}
-										hexpand
-										wrap
-									/>
-								</box>
-							{/each}
-						{/if}
+						{#each activeHolds.slice(0, 3) as hold, idx (`${hold.appId}:${hold.profile}:${idx}`)}
+							{@render statusRow(
+								'lock',
+								14,
+								'shell-primary-icon',
+								`${hold.appId || 'System'} holding ${formatHardwareProfileLabel(hold.profile)}${hold.reason ? ` — ${hold.reason}` : ''}`
+							)}
+						{/each}
 					</box>
 				{/if}
 
@@ -296,18 +271,7 @@
 							? chargeLimit.threshold
 							: capInfo.defaultCap}
 					<box class="mod-grid-card" orientation="vertical" spacing={10} hexpand>
-						<box spacing={10} valign="center" hexpand>
-							<MatIcon name="battery_saver" size={18} class="shell-primary-icon" />
-							<box orientation="vertical" spacing={1} hexpand>
-								<label class="mod-card-title" label="Battery Care Limit" xalign={0} />
-								<label
-									class="mod-card-desc"
-									label={chargeLimit.enabled
-										? `Capping charge at ${chargeLimit.threshold ?? capInfo.defaultCap}% while plugged in`
-										: 'Charging to 100% (enable to extend battery lifespan)'}
-									xalign={0}
-								/>
-							</box>
+						{#snippet chargeLimitSwitch()}
 							<switch
 								active={Boolean(chargeLimit.enabled)}
 								valign="center"
@@ -328,15 +292,20 @@
 									return false;
 								}}
 							/>
-						</box>
+						{/snippet}
+						{@render cardHeader(
+							'battery_saver',
+							'Battery Care Limit',
+							chargeLimit.enabled
+								? `Capping charge at ${chargeLimit.threshold ?? capInfo.defaultCap}% while plugged in`
+								: 'Charging to 100% (enable to extend battery lifespan)',
+							chargeLimitSwitch
+						)}
 
 						{#if chargeLimit.enabled && capInfo.thresholds.length > 1}
 							<SegmentedControl
 								label="Battery charge limit threshold"
-								options={capInfo.thresholds.map((t) => ({
-									id: String(t),
-									label: `${t}%`
-								}))}
+								options={capInfo.thresholds.map((t) => ({ id: String(t), label: `${t}%` }))}
 								value={String(activeCap)}
 								onchange={(id: string) => setChargeLimit(true, Number(id))}
 							/>
@@ -346,12 +315,7 @@
 
 				{#if telemetry.length > 0}
 					<box class="mod-grid-card" orientation="vertical" spacing={8} hexpand>
-						<box spacing={10} valign="center" hexpand>
-							<MatIcon name="monitoring" size={18} class="shell-primary-icon" />
-							<box orientation="vertical" spacing={1} hexpand>
-								<label class="mod-card-title" label="Live Hardware Sensors" xalign={0} />
-								<label class="mod-card-desc" label={deviceName} xalign={0} />
-							</box>
+						{#snippet refreshBtn()}
 							<button
 								class="m3-seg-btn"
 								valign="center"
@@ -365,10 +329,10 @@
 									<label label="Refresh" />
 								</box>
 							</button>
-						</box>
+						{/snippet}
+						{@render cardHeader('monitoring', 'Live Hardware Sensors', deviceName, refreshBtn)}
 
 						{#each telemetry as sensor, i (`${sensor.id}:${i}`)}
-							{@const reading = formatHardwareSensorReading(sensor)}
 							{@const sevClass =
 								sensor.severity === 'danger'
 									? 'shell-danger-icon'
@@ -385,7 +349,7 @@
 									hexpand
 									ellipsize="end"
 								/>
-								<label class="m3-source-pill shell-num" label={reading || '—'} valign="center" />
+								<label class="m3-source-pill shell-num" label={formatHardwareSensorReading(sensor) || '—'} valign="center" />
 							</box>
 						{/each}
 					</box>

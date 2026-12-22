@@ -9,20 +9,6 @@
 		presets?: ReadonlyArray<{ id: string; label: string; description?: string }>;
 	}
 
-	interface SliderSpec {
-		key: string;
-		title: string;
-		icon: string;
-		committed: number;
-		min: number;
-		max: number;
-		step: number;
-		fmt: (v: number) => string;
-		patch: (v: number) => Partial<ThemeManifest>;
-		disabled?: boolean;
-		hint?: string;
-	}
-
 	const MONO_FONT_RE =
 		/(mono|code|console|terminal|fixed|courier|hack|inconsolata|iosevka|fantasque|terminus|cascadia|victor|menlo|consolas)/i;
 
@@ -145,23 +131,22 @@
 <script lang="ts">
 	import Cairo from 'cairo';
 	import { onMount, untrack } from 'svelte';
-	import type { ShellHost, ThemeMode, ThemeSnapshot, ThemeStyleInfo } from '#host';
+	import {
+		live,
+		type SettingFieldBase,
+		type ShellHost,
+		type ThemeMode,
+		type ThemeSnapshot,
+		type ThemeStyleInfo
+	} from '#host';
 	import { paths, settings as desktopSettings } from '#sys/desktop';
 	import { existsSync, listDirSync, readTextSync } from '#sys/fs';
 	import { exec, which } from '#sys/process';
 	import { listSystemFontFamilies } from '#ui/canvas-text';
 	import { setup } from '#ui/surface';
-	import {
-		ConfirmBanner,
-		createRetainedValue,
-		Icon,
-		SettingExpanderRow,
-		SettingGroup,
-		SettingRow,
-		SettingSelectRow,
-		SettingSwitchRow,
-		Slider
-	} from '#ui';
+	import { ConfirmBanner, createRetainedValue, Icon } from '#ui';
+	import IconWell from './IconWell.svelte';
+	import SettingsFieldRow from './SettingsFieldRow.svelte';
 
 	let { host }: { host: ShellHost } = $props();
 
@@ -177,7 +162,6 @@
 	let confirmDelete = $state(false);
 	let showSaveAs = $state(false);
 	let newThemeName = $state('');
-	let accentDraft = $state('');
 	/** Accent pinned by `theme { accent }` in config.kdl (overrides every preset accent). */
 	let cfgAccent = $state('');
 	/** In-flight slider values so labels + handles never snap back while a patch round-trips. */
@@ -311,7 +295,6 @@
 			confirmDelete = false;
 			showSaveAs = false;
 			preview = {};
-			accentDraft = '';
 			if (pendingSwitchId === next.style) pendingSwitchId = null;
 		}
 		snapshot = next;
@@ -536,6 +519,8 @@
 			if (noticeTimer) clearTimeout(noticeTimer);
 			if (refreshTimer) clearTimeout(refreshTimer);
 			popupAnimStore.dispose();
+			blurKernelStore.dispose();
+			opticsStore.dispose();
 		};
 	});
 
@@ -642,6 +627,7 @@
 			return `#${s[0]}${s[0]}${s[1]}${s[1]}${s[2]}${s[2]}`.toLowerCase();
 		}
 		if (/^[0-9a-fA-F]{6}$/.test(s)) return `#${s}`.toLowerCase();
+		if (/^[0-9a-fA-F]{8}$/.test(s)) return `#${s.slice(0, 6)}`.toLowerCase();
 		return null;
 	}
 
@@ -714,11 +700,8 @@
 			setNotice('error', `"${hex}" is not a valid hex colour (use #rrggbb).`);
 			return;
 		}
-		accentDraft = '';
 		void applyPatch(accentPatch(norm));
 	}
-
-	const accentDraftHex = $derived(normalizeHex(accentDraft));
 
 	// ---------------------------------------------------------------------------
 	// Actions
@@ -745,7 +728,6 @@
 			hasUnsavedChanges = false;
 			showSaveAs = false;
 			preview = {};
-			accentDraft = '';
 			await refreshSnapshot();
 		} catch (err) {
 			setNotice('error', errText(err));
@@ -882,7 +864,6 @@
 		busy = true;
 		clearNotice();
 		pendingSwitchId = null;
-		accentDraft = '';
 		try {
 			await patchChain;
 			await themeCall('reload');
@@ -1524,31 +1505,318 @@
 			}
 		}
 	}
+
+	// ---------------------------------------------------------------------------
+	// Declarative live.* schema driving all Theme Studio preference groups
+	// ---------------------------------------------------------------------------
+
+	const descMeta = (desc: string | (() => string)) =>
+		typeof desc === 'function' ? { subtitle: desc } : { description: desc };
+
+	const combo = (
+		key: string,
+		label: string,
+		desc: string | (() => string),
+		icon: string,
+		options: readonly SelectBoxOption[] | (() => readonly SelectBoxOption[]),
+		get: () => string,
+		set: (val: string) => void,
+		extra?: { visible?: () => boolean; disabled?: () => boolean }
+	) => live.select(key, options, { label, icon, presentation: 'combo', ...descMeta(desc), get, set, ...extra });
+
+	const toggle = (
+		key: string,
+		label: string,
+		desc: string | (() => string),
+		icon: string,
+		get: () => boolean,
+		set: (next: boolean) => void,
+		disabled?: () => boolean
+	) => live.toggle(key, { label, icon, ...descMeta(desc), get, set, ...(disabled ? { disabled } : {}) });
+
+	const patchSlider = (
+		key: string,
+		label: string,
+		desc: string | (() => string),
+		icon: string,
+		committed: () => number,
+		min: number,
+		max: number,
+		step: number,
+		formatValue: (v: number) => string,
+		patch: (v: number) => Partial<ThemeManifest>,
+		extra?: { disabled?: () => boolean; hint?: string }
+	) =>
+		live.slider(key, {
+			label,
+			icon,
+			min,
+			max,
+			step,
+			formatValue,
+			...descMeta(desc),
+			get: () => sv(key, committed()),
+			set: (v) => commitSlider(key, v, patch(v)),
+			...extra
+		});
+
+	const glassBlurDesc = (ok: string, needBlur: string) => () =>
+		!isGlass ? 'Requires the Glass finish' : !matBlur ? needBlur : ok;
+
+	const colorModeField = $derived(
+		live.select(
+			'colorMode',
+			() => MODE_OPTIONS.map((o) => ({ ...o, disabled: busy || (!supportsBothModes && activeMode !== o.value) })),
+			{
+				label: 'Color Mode',
+				subtitle: () =>
+					supportsBothModes ? 'Switch between the Dark and Light palette' : `This preset supports ${activeMode} mode only`,
+				icon: activeMode === 'light' ? 'light_mode' : 'dark_mode',
+				presentation: 'segmented',
+				get: () => activeMode,
+				set: (val) => void setPolarity(val)
+			}
+		)
+	);
+
+	const appearanceFields: readonly SettingFieldBase<any>[] = [
+		combo('finish', 'Surface Finish', 'Material treatment for panels, bars, and popovers', 'layers', FINISH_OPTIONS, () => matFinish, changeFinish),
+		toggle(
+			'blur',
+			'Background Blur',
+			() => (isGlass ? 'Frosted compositor backdrop blur behind translucent surfaces' : 'Blur is only available with the Glass finish'),
+			'blur_on',
+			() => isGlass && matBlur,
+			(next) => void applyPatch({ material: { blur: { enabled: next } } }),
+			() => !isGlass
+		),
+		combo(
+			'blurKernel',
+			'Blur Kernel',
+			() => (isGlass && matBlur ? blurKernelDescription : 'Enable Glass finish and Background Blur to switch kernels'),
+			'auto_fix_high',
+			() => blurKernelOptions,
+			() => blurKernelShown,
+			changeBlurKernel,
+			{ visible: () => blurKernelOptions.length > 0, disabled: () => !isGlass || !matBlur }
+		),
+		live.slider('opticsCornerRadius', {
+			label: 'Window Corner Radius',
+			description: 'Live compositor SDF window corner radius',
+			icon: 'rounded_corner',
+			min: 0,
+			max: 32,
+			step: 1,
+			formatValue: (v) => `${Math.round(v)} px`,
+			get: () => opticsCornerRadius,
+			set: (v) => commitOptics({ cornerRadius: Math.round(v) })
+		}),
+		live.slider('opticsBorderWidth', {
+			label: 'Border Width',
+			description: 'Single-pass compositor SDF border ring',
+			icon: 'border_outer',
+			min: 0,
+			max: 6,
+			step: 0.5,
+			formatValue: (v) => `${v.toFixed(1)} px`,
+			get: () => opticsBorderWidth,
+			set: (v) => commitOptics({ borderWidth: v })
+		}),
+		live.slider('opticsGlossStrength', {
+			label: 'Surface Gloss',
+			description: 'Live shader gloss specular intensity',
+			icon: 'flare',
+			min: 0,
+			max: 0.6,
+			step: 0.02,
+			formatValue: (v) => `${Math.round(v * 100)}%`,
+			visible: () => Boolean(optics?.hasSurfaceShader),
+			get: () => opticsGlossStrength,
+			set: (v) => commitOptics({ glossStrength: v })
+		}),
+		patchSlider(
+			'opacity',
+			'Surface Opacity',
+			'Glass translucency level across panels and overlays',
+			'opacity',
+			() => matOpacity,
+			5,
+			100,
+			5,
+			(v) => `${Math.round(v)}%`,
+			(v) => ({ material: { opacity: Math.round(v) / 100 } }),
+			{ disabled: () => !isGlass, hint: 'Opaque finishes always render solid surfaces' }
+		),
+		toggle(
+			'wpDynamic',
+			'Dynamic Wallpaper Colors',
+			'Extract OKLCH accents and tonal tints automatically from your wallpaper',
+			'auto_awesome',
+			() => wpDynamic,
+			(next) => void toggleWallpaperDynamic(next)
+		)
+	];
+
+	const paletteSchemeField = combo(
+		'wpScheme',
+		'Palette Scheme',
+		'Color harmony algorithm for the wallpaper palette',
+		'color_lens',
+		SCHEME_OPTIONS,
+		() => wpScheme,
+		(val) => void changeWallpaperScheme(val)
+	);
+
+	const staticAccentField = live.color('accent', {
+		label: 'Accent Color',
+		subtitle: () =>
+			cfgAccent
+				? `Overridden by config.kdl (${cfgAccent})`
+				: `Static primary accent (${activePrimary}) — text colour and container tint derive automatically`,
+		icon: 'colorize',
+		swatches: ACCENT_SWATCHES,
+		disabled: () => Boolean(cfgAccent),
+		get: () => activePrimary,
+		set: (hex) => applyAccent(hex)
+	});
+
+	const typographyFields: readonly SettingFieldBase<any>[] = [
+		live.font('typSans', {
+			label: 'Interface Font',
+			description: 'Primary proportional UI typeface across all shell surfaces',
+			icon: 'font_download',
+			options: () => sansFontOptions,
+			get: () => typSans,
+			set: (val) => void applyPatch({ typography: { sans: val } })
+		}),
+		live.font('typMono', {
+			label: 'Monospace Font',
+			description: 'Fixed-width typeface for code, logs, and numeric readouts',
+			icon: 'code',
+			options: () => monoFontOptions,
+			get: () => typMono,
+			set: (val) => void applyPatch({ typography: { mono: val } })
+		}),
+		patchSlider(
+			'fontSize',
+			'Base Font Size',
+			'Default interface font size in pixels',
+			'format_size',
+			() => typSize,
+			10,
+			18,
+			1,
+			(v) => `${Math.round(v)}px`,
+			(v) => ({ typography: { size: Math.round(v) } })
+		),
+		toggle(
+			'typUpper',
+			'Uppercase Section Headers',
+			'Render group and section titles in capitals',
+			'match_case',
+			() => typUpper,
+			(next) => void applyPatch({ typography: { headers: next ? 'upper' : 'normal' } })
+		)
+	];
+
+	const iconCursorFields: readonly SettingFieldBase<any>[] = [
+		combo(
+			'gtkIconTheme',
+			'Icon Theme',
+			() => (activeGtkIconTheme ? 'System XDG icon pack for apps, panels, and folders' : `Following desktop setting (${gsettingsIconTheme || 'system default'})`),
+			'apps',
+			() => iconThemeOptions,
+			() => activeGtkIconTheme,
+			(val) => void applyPatch({ icons: { gtkTheme: val } }),
+			{ visible: () => iconThemeOptions.length > 0 }
+		),
+		combo(
+			'cursorTheme',
+			'Cursor Theme',
+			() => (activeCursorTheme ? 'Pointer theme across compositor, GTK, and Wayland apps' : `Following desktop setting (${gsettingsCursorTheme || 'system default'})`),
+			'arrow_selector_tool',
+			() => cursorThemeOptions,
+			() => activeCursorTheme,
+			(val) => void applyPatch({ icons: { cursorTheme: val } }),
+			{ visible: () => cursorThemeOptions.length > 0 }
+		),
+		combo(
+			'cursorSize',
+			'Cursor Size',
+			'Pointer size in logical pixels',
+			'open_in_full',
+			() => cursorSizeOptions,
+			() => activeCursorSize,
+			(val) => void applyPatch({ icons: { cursorSize: Number(val) } })
+		)
+	];
+
+	interface DetailSectionSpec {
+		readonly id: string;
+		readonly title: string;
+		readonly subtitle: () => string;
+		readonly icon: string;
+		readonly fields: readonly SettingFieldBase<any>[];
+	}
+
+	const detailSections: readonly DetailSectionSpec[] = [
+		{
+			id: 'geometry',
+			title: 'Geometry & Controls',
+			subtitle: () => 'Corners, borders, elevation, sliders, meters, tabs, and density',
+			icon: 'rounded_corner',
+			fields: [
+				combo('shapeCorner', 'Corner Style', 'Global corner geometry for windows, cards, and media art', 'rounded_corner', CORNER_OPTIONS, () => shapeCorner, changeCorner),
+				patchSlider('radius', 'Corner Radius', 'Base rounding radius for cards and surfaces', 'crop_square', () => shapeRadius, 0, 28, 2, (v) => `${Math.round(v)}px`, (v) => ({ shape: { radius: Math.round(v) } })),
+				patchSlider('stroke', 'Border Width', 'Stroke thickness on panels and controls', 'border_outer', () => strokeWidth, 0, 4, 0.5, (v) => `${v}px`, (v) => ({ stroke: { width: v } })),
+				combo('chromeElevation', 'Elevation Style', 'How floating surfaces separate from the background', 'view_agenda', ELEVATION_OPTIONS, () => chromeElevation, (val) => void applyPatch({ chrome: { elevation: val as any } })),
+				combo('indForm', 'Control & Meter Style', 'Visual form for sliders, meters, seekbars, and visualizers', 'tune', INDICATOR_OPTIONS, () => indForm, (val) => void applyPatch({ indicator: { form: val as any } })),
+				combo('indHandle', 'Slider Handle', 'Thumb geometry on sliders and seekbars', 'linear_scale', HANDLE_OPTIONS, () => indHandle, (val) => void applyPatch({ indicator: { handle: val as any } })),
+				combo('empActive', 'Active Tab Emphasis', 'How active tabs and workspace pills are highlighted', 'tab', EMPHASIS_OPTIONS, () => empActive, (val) => void applyPatch({ emphasis: { active: val as any } })),
+				combo('denScale', 'Layout Density', 'Spacing and padding rhythm across panels', 'density_medium', DENSITY_OPTIONS, () => denScale, (val) => void applyPatch({ density: { scale: val as any } }))
+			]
+		},
+		{
+			id: 'glass',
+			title: 'Glass Material',
+			subtitle: () => (isGlass ? 'Backdrop blur strength, saturation, grain, rim sheen, and glow' : 'Available when Surface Finish is set to Glass'),
+			icon: 'blur_circular',
+			fields: [
+				patchSlider('blurRadius', 'Blur Radius', glassBlurDesc('Compositor backdrop blur spread', 'Enable Background Blur to tune the radius'), 'blur_on', () => blurRadius, 0, 40, 1, (v) => `${Math.round(v)}px`, (v) => ({ material: { blur: { radius: Math.round(v) } } }), { disabled: () => !isGlass || !matBlur }),
+				patchSlider('blurSat', 'Backdrop Saturation', glassBlurDesc('Color vibrancy behind blurred glass panels', 'Enable Background Blur to tune saturation'), 'invert_colors', () => blurSaturation, 50, 250, 10, (v) => `${(v / 100).toFixed(1)}×`, (v) => ({ material: { blur: { saturation: Math.round(v) / 100 } } }), { disabled: () => !isGlass || !matBlur }),
+				patchSlider('blurNoise', 'Frost Grain', glassBlurDesc('Subtle frosted noise texture over glass blur', 'Enable Background Blur to tune grain'), 'grain', () => blurNoise, 0, 8, 0.5, (v) => `${v.toFixed(1)}%`, (v) => ({ material: { blur: { noise: Math.round(v * 10) / 1000 } } }), { disabled: () => !isGlass || !matBlur }),
+				patchSlider('sheen', 'Rim Sheen', 'Top-edge specular glass highlight', 'flare', () => matSheen, 0, 100, 5, (v) => `${Math.round(v)}%`, (v) => ({ material: { sheen: Math.round(v) / 100 } }), { disabled: () => !isGlass, hint: 'Requires the Glass finish' }),
+				patchSlider('glow', 'Accent Glow', 'Ambient accent halo behind glass surfaces', 'light_mode', () => matGlow, 0, 100, 5, (v) => `${Math.round(v)}%`, (v) => ({ material: { glow: Math.round(v) / 100 } }), { disabled: () => !isGlass, hint: 'Requires the Glass finish' })
+			]
+		},
+		{
+			id: 'icons-motion',
+			title: 'Icon Style, Color & Motion',
+			subtitle: () => 'Shell glyph weight/fill, spring feel, and animation speed',
+			icon: 'animation',
+			fields: [
+				combo('iconFamily', 'Shell Icon Family', 'Glyph geometry used across the desktop shell', 'interests', ICON_FAMILY_OPTIONS, () => iconFamily, (val) => void applyPatch({ icons: { family: val as any } })),
+				combo('iconWeight', 'Icon Weight', 'Stroke thickness of shell interface icons', 'line_weight', ICON_WEIGHT_OPTIONS, () => iconWeight, (val) => void applyPatch({ icons: { weight: Number(val) as any } })),
+				combo('iconFill', 'Icon Fill', 'Filled vs outlined glyph style', 'format_color_fill', ICON_FILL_OPTIONS, () => iconFill, (val) => void applyPatch({ icons: { fill: val as any } })),
+				toggle('empChromaticBadges', 'Colored Category Icons', 'Multi-color category badges in Settings', 'category', () => empChromaticBadges, (next) => void applyPatch({ emphasis: { chromaticBadges: next } })),
+				toggle('empContentTint', 'Media Art Tinting', 'Tint media controls and visualizer from album artwork', 'music_note', () => empContentTint, (next) => void applyPatch({ emphasis: { contentTint: next } })),
+				combo('motFeel', 'Motion Feel', 'Spring and transition physics across tabs and popovers', 'animation', MOTION_OPTIONS, () => motFeel, (val) => void applyPatch({ motion: { feel: val as any } })),
+				patchSlider('motionScale', 'Animation Speed', 'Global transition duration multiplier', 'speed', () => motScale, 0, 200, 10, (v) => (v <= 0 ? 'Off (0×)' : `${(v / 100).toFixed(2)}×`), (v) => ({ motion: { scale: Math.round(v) / 100 } })),
+				toggle('motReduce', 'Reduce Motion', 'Disable shell transitions for this preset', 'motion_photos_off', () => motReduce, (next) => void applyPatch({ motion: { reduceMotion: next } })),
+				combo('popupAnim', 'Popup Shader Animation', () => popupDescription, 'auto_awesome', () => popupAnimOptions, () => popupShown, changePopupAnimation, { visible: () => Boolean(popupAnim?.writable && popupAnimOptions.length > 0) })
+			]
+		}
+	];
 </script>
 
-{#snippet sliderRow(s: SliderSpec)}
-	{@const shown = sv(s.key, s.committed)}
-	<SettingRow
-		title={s.title}
-		description={s.disabled && s.hint ? s.hint : s.fmt(shown)}
-		icon={s.icon}
-		disabled={s.disabled}
-	>
-		<box width-request={190}>
-			<Slider
-				value={shown}
-				min={s.min}
-				max={s.max}
-				step={s.step}
-				size="sm"
-				label={s.title}
-				valueText={s.fmt(shown)}
-				disabled={s.disabled}
-				oninput={(v) => (preview = { ...preview, [s.key]: v })}
-				onchange={(v) => commitSlider(s.key, v, s.patch(v))}
-			/>
-		</box>
-	</SettingRow>
+{#snippet liveFieldRow(field: SettingFieldBase<any>)}
+	{#if !field.visible || field.visible({})}
+		<SettingsFieldRow
+			{field}
+			value={field.get?.(undefined as any)}
+			onChange={(next) => void field.set?.(next, undefined as any)}
+		/>
+	{/if}
 {/snippet}
 
 <box class="theme-studio" orientation="vertical" spacing={16} hexpand>
@@ -1693,11 +1961,11 @@
 	{/if}
 
 	<!-- 1. Theme Preset gallery -->
-	<SettingGroup
+	<adw-preferencesgroup
 		title="Theme Preset"
 		description="Presets configure surface, geometry, typography, icons, cursors, and motion together."
 	>
-		{#snippet headerAction()}
+		<box type="header-suffix" valign="center" spacing={6}>
 			<button
 				class="theme-action-btn"
 				focusable
@@ -1738,7 +2006,7 @@
 					<Icon name={isBuiltinOverride ? 'restart_alt' : 'delete'} size={14} />
 				</button>
 			{/if}
-		{/snippet}
+		</box>
 
 		{#if availableThemes.length === 0}
 			<box class="theme-empty-card" orientation="vertical" spacing={4} hexpand>
@@ -1823,592 +2091,69 @@
 				{/each}
 			</box>
 		{/if}
-	</SettingGroup>
+	</adw-preferencesgroup>
 
 	{#if snapshot}
 		<!-- 2. Appearance (Everyday surface controls) -->
-		<SettingGroup title="Appearance">
-			<SettingRow
-				title="Color Mode"
-				description={supportsBothModes
-					? 'Switch between the Dark and Light palette'
-					: `This preset supports ${activeMode} mode only`}
-				icon={activeMode === 'light' ? 'light_mode' : 'dark_mode'}
-			>
-				<box class="m3-segmented" spacing={2} valign="center">
-					{#each MODE_OPTIONS as opt (opt.value)}
-						<button
-							class={`m3-seg-btn${activeMode === opt.value ? ' active' : ''}`}
-							focusable
-							disabled={busy || (!supportsBothModes && activeMode !== opt.value)}
-							aria-label={`${opt.label} mode`}
-							aria-pressed={activeMode === opt.value}
-							onclick={() => void setPolarity(opt.value)}
-						>
-							<box spacing={5} valign="center">
-								<Icon name={opt.icon} size={14} />
-								<label label={opt.label} />
-							</box>
-						</button>
-					{/each}
-				</box>
-			</SettingRow>
-
-			<SettingSelectRow
-				title="Surface Finish"
-				description="Material treatment for panels, bars, and popovers"
-				icon="layers"
-				options={FINISH_OPTIONS}
-				value={matFinish}
-				onchange={changeFinish}
-			/>
-
-			<SettingSwitchRow
-				title="Background Blur"
-				description={isGlass
-					? 'Frosted compositor backdrop blur behind translucent surfaces'
-					: 'Blur is only available with the Glass finish'}
-				icon="blur_on"
-				active={isGlass && matBlur}
-				disabled={!isGlass}
-				onchange={(next) => void applyPatch({ material: { blur: { enabled: next } } })}
-			/>
-
-			{#if blurKernelOptions.length > 0}
-				<SettingSelectRow
-					title="Blur Kernel"
-					description={isGlass && matBlur
-						? blurKernelDescription
-						: 'Enable Glass finish and Background Blur to switch kernels'}
-					icon="auto_fix_high"
-					options={blurKernelOptions}
-					value={blurKernelShown}
-					disabled={!isGlass || !matBlur}
-					onchange={changeBlurKernel}
-				/>
-			{/if}
-
-			<SettingRow
-				title="Window Corner Radius"
-				description={`${Math.round(opticsCornerRadius)} px (live compositor SDF)`}
-				icon="rounded_corner"
-			>
-				<box width-request={190}>
-					<Slider
-						value={opticsCornerRadius}
-						min={0}
-						max={32}
-						step={1}
-						size="sm"
-						label="Window Corner Radius"
-						valueText={`${Math.round(opticsCornerRadius)} px`}
-						oninput={(v) => (opticsPreview = { ...opticsPreview, cornerRadius: v })}
-						onchange={(v) => commitOptics({ cornerRadius: Math.round(v) })}
-					/>
-				</box>
-			</SettingRow>
-
-			<SettingRow
-				title="Border Width"
-				description={`${opticsBorderWidth.toFixed(1)} px (single-pass SDF ring)`}
-				icon="border_outer"
-			>
-				<box width-request={190}>
-					<Slider
-						value={opticsBorderWidth}
-						min={0}
-						max={6}
-						step={0.5}
-						size="sm"
-						label="Border Width"
-						valueText={`${opticsBorderWidth.toFixed(1)} px`}
-						oninput={(v) => (opticsPreview = { ...opticsPreview, borderWidth: v })}
-						onchange={(v) => commitOptics({ borderWidth: v })}
-					/>
-				</box>
-			</SettingRow>
-
-			{#if optics?.hasSurfaceShader}
-				<SettingRow
-					title="Surface Gloss"
-					description={`${Math.round(opticsGlossStrength * 100)}% (live shader uniform)`}
-					icon="flare"
-				>
-					<box width-request={190}>
-						<Slider
-							value={opticsGlossStrength}
-							min={0}
-							max={0.6}
-							step={0.02}
-							size="sm"
-							label="Surface Gloss"
-							valueText={`${Math.round(opticsGlossStrength * 100)}%`}
-							oninput={(v) => (opticsPreview = { ...opticsPreview, glossStrength: v })}
-							onchange={(v) => commitOptics({ glossStrength: v })}
-						/>
-					</box>
-				</SettingRow>
-			{/if}
-
-			{@render sliderRow({
-				key: 'opacity',
-				title: 'Surface Opacity',
-				icon: 'opacity',
-				committed: matOpacity,
-				min: 5,
-				max: 100,
-				step: 5,
-				fmt: (v) => `${Math.round(v)}%`,
-				disabled: !isGlass,
-				hint: 'Opaque finishes always render solid surfaces',
-				patch: (v) => ({ material: { opacity: Math.round(v) / 100 } })
-			})}
-
-			<SettingSwitchRow
-				title="Dynamic Wallpaper Colors"
-				description="Extract OKLCH accents and tonal tints automatically from your wallpaper"
-				icon="auto_awesome"
-				active={wpDynamic}
-				onchange={(next) => void toggleWallpaperDynamic(next)}
-			/>
+		<adw-preferencesgroup title="Appearance">
+			{@render liveFieldRow(colorModeField)}
+			{#each appearanceFields as field (field.key)}
+				{@render liveFieldRow(field)}
+			{/each}
 
 			{#if cfgAccent}
-				<SettingRow
+				<adw-actionrow
 					title="Accent pinned by config.kdl"
-					description={`theme { accent "${cfgAccent}" } overrides every preset accent. Remove it from config.kdl to use dynamic or custom accents.`}
-					icon="push_pin"
+					subtitle={`theme { accent "${cfgAccent}" } overrides every preset accent. Remove it from config.kdl to use dynamic or custom accents.`}
 				>
-					<box
-						class="m3-swatch-preview"
-						width-request={22}
-						height-request={22}
-						hexpand={false}
-						vexpand={false}
-						valign="center"
-						style={`background-color: ${cfgAccent};`}
-					/>
-				</SettingRow>
+					<IconWell name="push_pin" />
+					<box type="suffix" spacing={8} valign="center">
+						<box
+							class="m3-swatch-preview"
+							width-request={22}
+							height-request={22}
+							hexpand={false}
+							vexpand={false}
+							valign="center"
+							style={`background-color: ${cfgAccent};`}
+						/>
+					</box>
+				</adw-actionrow>
 			{/if}
 
-			{#if wpDynamic}
-				<SettingSelectRow
-					title="Palette Scheme"
-					description="Color harmony algorithm for the wallpaper palette"
-					icon="color_lens"
-					options={SCHEME_OPTIONS}
-					value={wpScheme}
-					onchange={(val) => void changeWallpaperScheme(val)}
-				/>
-			{:else}
-				<SettingRow
-					title="Accent Color"
-					description={cfgAccent ? `Overridden by config.kdl (${cfgAccent})` : `Static primary accent (${activePrimary})`}
-					icon="colorize"
-					disabled={Boolean(cfgAccent)}
-				>
-					<box spacing={5} valign="center">
-						{#each ACCENT_SWATCHES as hex (hex)}
-							{@const isPicked = activePrimary.toLowerCase() === hex}
-							<button
-								class={`m3-swatch-btn ${isPicked ? 'active' : ''}`}
-								focusable
-								disabled={Boolean(cfgAccent)}
-								hexpand={false}
-								vexpand={false}
-								width-request={26}
-								height-request={26}
-								valign="center"
-								aria-label={`Accent ${hex}`}
-								aria-pressed={isPicked}
-								tooltip={hex}
-								style={`background-color: ${hex};`}
-								onclick={() => applyAccent(hex)}
-							/>
-						{/each}
-					</box>
-				</SettingRow>
-				<SettingRow
-					title="Custom Accent"
-					description={cfgAccent
-						? `Overridden by config.kdl (${cfgAccent})`
-						: accentDraft && !accentDraftHex
-							? 'Enter a 3 or 6 digit hex colour, e.g. #ff4d00'
-							: 'Any hex colour — text colour and container tint are derived automatically'}
-					icon="palette"
-					disabled={Boolean(cfgAccent)}
-				>
-					<box
-						class="m3-swatch-preview"
-						width-request={22}
-						height-request={22}
-						hexpand={false}
-						vexpand={false}
-						valign="center"
-						style={`background-color: ${accentDraftHex ?? activePrimary};`}
-					/>
-					<entry
-						class="m3-entry"
-						width-chars={9}
-						max-length={7}
-						sensitive={!cfgAccent}
-						placeholder-text={activePrimary}
-						text={accentDraft}
-						aria-label="Custom accent hex colour"
-						onchanged={(w: any) => {
-							accentDraft = String(w?.get_text?.() ?? '');
-						}}
-						onactivate={() => applyAccent(accentDraft)}
-					/>
-					<button
-						class="shell-confirm-btn primary"
-						focusable
-						disabled={Boolean(cfgAccent) || !accentDraftHex}
-						aria-label="Apply custom accent color"
-						onclick={() => applyAccent(accentDraft)}
-					>
-						<label label="Apply" />
-					</button>
-				</SettingRow>
-			{/if}
-		</SettingGroup>
+			{@render liveFieldRow(wpDynamic ? paletteSchemeField : staticAccentField)}
+		</adw-preferencesgroup>
 
 		<!-- 3. Typography -->
-		<SettingGroup title="Typography">
-			<SettingSelectRow
-				title="Interface Font"
-				description="Primary proportional UI typeface across all shell surfaces"
-				icon="font_download"
-				options={sansFontOptions}
-				value={typSans}
-				onchange={(val) => void applyPatch({ typography: { sans: val } })}
-			/>
-
-			<SettingSelectRow
-				title="Monospace Font"
-				description="Fixed-width typeface for code, logs, and numeric readouts"
-				icon="code"
-				options={monoFontOptions}
-				value={typMono}
-				onchange={(val) => void applyPatch({ typography: { mono: val } })}
-			/>
-
-			{@render sliderRow({
-				key: 'fontSize',
-				title: 'Base Font Size',
-				icon: 'format_size',
-				committed: typSize,
-				min: 10,
-				max: 18,
-				step: 1,
-				fmt: (v) => `${Math.round(v)}px`,
-				patch: (v) => ({ typography: { size: Math.round(v) } })
-			})}
-
-			<SettingSwitchRow
-				title="Uppercase Section Headers"
-				description="Render group and section titles in capitals"
-				icon="match_case"
-				active={typUpper}
-				onchange={(next) => void applyPatch({ typography: { headers: next ? 'upper' : 'normal' } })}
-			/>
-		</SettingGroup>
+		<adw-preferencesgroup title="Typography">
+			{#each typographyFields as field (field.key)}
+				{@render liveFieldRow(field)}
+			{/each}
+		</adw-preferencesgroup>
 
 		<!-- 4. Icons & Cursors -->
-		<SettingGroup
+		<adw-preferencesgroup
 			title="Icons & Cursors"
 			description="Applied system-wide through GSettings and the compositor when the preset is active."
 		>
-			{#if iconThemeOptions.length > 0}
-				<SettingSelectRow
-					title="Icon Theme"
-					description={activeGtkIconTheme
-						? 'System XDG icon pack for apps, panels, and folders'
-						: `Following desktop setting (${gsettingsIconTheme || 'system default'})`}
-					icon="apps"
-					options={iconThemeOptions}
-					value={activeGtkIconTheme}
-					onchange={(val) => void applyPatch({ icons: { gtkTheme: val } })}
-				/>
-			{/if}
-
-			{#if cursorThemeOptions.length > 0}
-				<SettingSelectRow
-					title="Cursor Theme"
-					description={activeCursorTheme
-						? 'Pointer theme across compositor, GTK, and Wayland apps'
-						: `Following desktop setting (${gsettingsCursorTheme || 'system default'})`}
-					icon="arrow_selector_tool"
-					options={cursorThemeOptions}
-					value={activeCursorTheme}
-					onchange={(val) => void applyPatch({ icons: { cursorTheme: val } })}
-				/>
-			{/if}
-
-			<SettingSelectRow
-				title="Cursor Size"
-				description="Pointer size in logical pixels"
-				icon="open_in_full"
-				options={cursorSizeOptions}
-				value={activeCursorSize}
-				onchange={(val) => void applyPatch({ icons: { cursorSize: Number(val) } })}
-			/>
-		</SettingGroup>
+			{#each iconCursorFields as field (field.key)}
+				{@render liveFieldRow(field)}
+			{/each}
+		</adw-preferencesgroup>
 
 		<!-- 5. Fine-Grained Preset Customization (Collapsed by Default) -->
-		<SettingGroup
+		<adw-preferencesgroup
 			title="Customize Preset Details"
 			description="Expand to fine-tune geometry, glass material, icon glyph style, and motion physics."
 		>
-			<SettingExpanderRow
-				title="Geometry & Controls"
-				description="Corners, borders, elevation, sliders, meters, tabs, and density"
-				icon="rounded_corner"
-			>
-				<SettingSelectRow
-					title="Corner Style"
-					description="Global corner geometry for windows, cards, and media art"
-					icon="rounded_corner"
-					options={CORNER_OPTIONS}
-					value={shapeCorner}
-					onchange={changeCorner}
-				/>
-
-				{@render sliderRow({
-					key: 'radius',
-					title: 'Corner Radius',
-					icon: 'crop_square',
-					committed: shapeRadius,
-					min: 0,
-					max: 28,
-					step: 2,
-					fmt: (v) => `${Math.round(v)}px`,
-					patch: (v) => ({ shape: { radius: Math.round(v) } })
-				})}
-
-				{@render sliderRow({
-					key: 'stroke',
-					title: 'Border Width',
-					icon: 'border_outer',
-					committed: strokeWidth,
-					min: 0,
-					max: 4,
-					step: 0.5,
-					fmt: (v) => `${v}px`,
-					patch: (v) => ({ stroke: { width: v } })
-				})}
-
-				<SettingSelectRow
-					title="Elevation Style"
-					description="How floating surfaces separate from the background"
-					icon="view_agenda"
-					options={ELEVATION_OPTIONS}
-					value={chromeElevation}
-					onchange={(val) => void applyPatch({ chrome: { elevation: val as any } })}
-				/>
-
-				<SettingSelectRow
-					title="Control & Meter Style"
-					description="Visual form for sliders, meters, seekbars, and visualizers"
-					icon="tune"
-					options={INDICATOR_OPTIONS}
-					value={indForm}
-					onchange={(val) => void applyPatch({ indicator: { form: val as any } })}
-				/>
-
-				<SettingSelectRow
-					title="Slider Handle"
-					description="Thumb geometry on sliders and seekbars"
-					icon="linear_scale"
-					options={HANDLE_OPTIONS}
-					value={indHandle}
-					onchange={(val) => void applyPatch({ indicator: { handle: val as any } })}
-				/>
-
-				<SettingSelectRow
-					title="Active Tab Emphasis"
-					description="How active tabs and workspace pills are highlighted"
-					icon="tab"
-					options={EMPHASIS_OPTIONS}
-					value={empActive}
-					onchange={(val) => void applyPatch({ emphasis: { active: val as any } })}
-				/>
-
-				<SettingSelectRow
-					title="Layout Density"
-					description="Spacing and padding rhythm across panels"
-					icon="density_medium"
-					options={DENSITY_OPTIONS}
-					value={denScale}
-					onchange={(val) => void applyPatch({ density: { scale: val as any } })}
-				/>
-			</SettingExpanderRow>
-
-			<SettingExpanderRow
-				title="Glass Material"
-				description={isGlass
-					? 'Backdrop blur strength, saturation, grain, rim sheen, and glow'
-					: 'Available when Surface Finish is set to Glass'}
-				icon="blur_circular"
-			>
-				{@render sliderRow({
-					key: 'blurRadius',
-					title: 'Blur Radius',
-					icon: 'blur_on',
-					committed: blurRadius,
-					min: 0,
-					max: 40,
-					step: 1,
-					fmt: (v) => `${Math.round(v)}px`,
-					disabled: !isGlass || !matBlur,
-					hint: isGlass ? 'Enable Background Blur to tune the radius' : 'Requires the Glass finish',
-					patch: (v) => ({ material: { blur: { radius: Math.round(v) } } })
-				})}
-
-				{@render sliderRow({
-					key: 'blurSat',
-					title: 'Backdrop Saturation',
-					icon: 'invert_colors',
-					committed: blurSaturation,
-					min: 50,
-					max: 250,
-					step: 10,
-					fmt: (v) => `${(v / 100).toFixed(1)}×`,
-					disabled: !isGlass || !matBlur,
-					hint: isGlass ? 'Enable Background Blur to tune saturation' : 'Requires the Glass finish',
-					patch: (v) => ({ material: { blur: { saturation: Math.round(v) / 100 } } })
-				})}
-
-				{@render sliderRow({
-					key: 'blurNoise',
-					title: 'Frost Grain',
-					icon: 'grain',
-					committed: blurNoise,
-					min: 0,
-					max: 8,
-					step: 0.5,
-					fmt: (v) => `${v.toFixed(1)}%`,
-					disabled: !isGlass || !matBlur,
-					hint: isGlass ? 'Enable Background Blur to tune grain' : 'Requires the Glass finish',
-					patch: (v) => ({ material: { blur: { noise: Math.round(v * 10) / 1000 } } })
-				})}
-
-				{@render sliderRow({
-					key: 'sheen',
-					title: 'Rim Sheen',
-					icon: 'flare',
-					committed: matSheen,
-					min: 0,
-					max: 100,
-					step: 5,
-					fmt: (v) => `${Math.round(v)}%`,
-					disabled: !isGlass,
-					hint: 'Requires the Glass finish',
-					patch: (v) => ({ material: { sheen: Math.round(v) / 100 } })
-				})}
-
-				{@render sliderRow({
-					key: 'glow',
-					title: 'Accent Glow',
-					icon: 'light_mode',
-					committed: matGlow,
-					min: 0,
-					max: 100,
-					step: 5,
-					fmt: (v) => `${Math.round(v)}%`,
-					disabled: !isGlass,
-					hint: 'Requires the Glass finish',
-					patch: (v) => ({ material: { glow: Math.round(v) / 100 } })
-				})}
-			</SettingExpanderRow>
-
-			<SettingExpanderRow
-				title="Icon Style, Color & Motion"
-				description="Shell glyph weight/fill, spring feel, and animation speed"
-				icon="animation"
-			>
-				<SettingSelectRow
-					title="Shell Icon Family"
-					description="Glyph geometry used across the desktop shell"
-					icon="interests"
-					options={ICON_FAMILY_OPTIONS}
-					value={iconFamily}
-					onchange={(val) => void applyPatch({ icons: { family: val as any } })}
-				/>
-
-				<SettingSelectRow
-					title="Icon Weight"
-					description="Stroke thickness of shell interface icons"
-					icon="line_weight"
-					options={ICON_WEIGHT_OPTIONS}
-					value={iconWeight}
-					onchange={(val) => void applyPatch({ icons: { weight: Number(val) as any } })}
-				/>
-
-				<SettingSelectRow
-					title="Icon Fill"
-					description="Filled vs outlined glyph style"
-					icon="format_color_fill"
-					options={ICON_FILL_OPTIONS}
-					value={iconFill}
-					onchange={(val) => void applyPatch({ icons: { fill: val as any } })}
-				/>
-
-				<SettingSwitchRow
-					title="Colored Category Icons"
-					description="Multi-color category badges in Settings"
-					icon="category"
-					active={empChromaticBadges}
-					onchange={(next) => void applyPatch({ emphasis: { chromaticBadges: next } })}
-				/>
-
-				<SettingSwitchRow
-					title="Media Art Tinting"
-					description="Tint media controls and visualizer from album artwork"
-					icon="music_note"
-					active={empContentTint}
-					onchange={(next) => void applyPatch({ emphasis: { contentTint: next } })}
-				/>
-
-				<SettingSelectRow
-					title="Motion Feel"
-					description="Spring and transition physics across tabs and popovers"
-					icon="animation"
-					options={MOTION_OPTIONS}
-					value={motFeel}
-					onchange={(val) => void applyPatch({ motion: { feel: val as any } })}
-				/>
-
-				{@render sliderRow({
-					key: 'motionScale',
-					title: 'Animation Speed',
-					icon: 'speed',
-					committed: motScale,
-					min: 0,
-					max: 200,
-					step: 10,
-					fmt: (v) => (v <= 0 ? 'Off (0×)' : `${(v / 100).toFixed(2)}×`),
-					patch: (v) => ({ motion: { scale: Math.round(v) / 100 } })
-				})}
-
-				<SettingSwitchRow
-					title="Reduce Motion"
-					description="Disable shell transitions for this preset"
-					icon="motion_photos_off"
-					active={motReduce}
-					onchange={(next) => void applyPatch({ motion: { reduceMotion: next } })}
-				/>
-
-				{#if popupAnim?.writable && popupAnimOptions.length > 0}
-					<SettingSelectRow
-						title="Popup Shader Animation"
-						description={popupDescription}
-						icon="auto_awesome"
-						options={popupAnimOptions}
-						value={popupShown}
-						onchange={changePopupAnimation}
-					/>
-				{/if}
-			</SettingExpanderRow>
-		</SettingGroup>
+			{#each detailSections as section (section.id)}
+				<adw-expanderrow title={section.title} subtitle={section.subtitle()} expanded={false}>
+					<IconWell name={section.icon} />
+					{#each section.fields as field (field.key)}
+						{@render liveFieldRow(field)}
+					{/each}
+				</adw-expanderrow>
+			{/each}
+		</adw-preferencesgroup>
 	{/if}
 </box>

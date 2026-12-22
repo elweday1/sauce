@@ -288,13 +288,30 @@ export const BUILTIN_SETTINGS_SEARCH_ENTRIES: Readonly<
 	}
 };
 
-export type SettingFieldKind = 'toggle' | 'slider' | 'number' | 'select' | 'text' | 'color' | 'font' | 'path' | 'action';
+export type SettingFieldKind =
+	| 'toggle'
+	| 'slider'
+	| 'number'
+	| 'select'
+	| 'text'
+	| 'color'
+	| 'font'
+	| 'path'
+	| 'tags'
+	| 'action';
 
 export interface SelectOption<T extends string = string> {
 	readonly value: T;
 	readonly label: string;
 	readonly description?: string;
+	readonly icon?: string;
+	readonly previewFont?: string;
+	readonly disabled?: boolean;
 }
+
+export type DynamicSelectOptions<T extends string = string> =
+	| readonly SelectOption<T>[]
+	| ((ctx?: ModuleContext<any>) => readonly SelectOption<T>[]);
 
 export interface SettingFieldBase<T = unknown> {
 	readonly kind: SettingFieldKind;
@@ -303,6 +320,10 @@ export interface SettingFieldBase<T = unknown> {
 	readonly key: string;
 	readonly label: string;
 	readonly description?: string;
+	/** Optional dynamic subtitle overriding `description` when evaluated in live/settings UI. */
+	readonly subtitle?: string | ((values: Record<string, unknown>, ctx?: ModuleContext<any>) => string);
+	/** Optional secondary hint shown when disabled or as contextual guidance. */
+	readonly hint?: string;
 	readonly icon?: string;
 	readonly keywords?: readonly string[];
 	/** Optional target pages to also mirror this live control (e.g. `['accessibility/vision']`). */
@@ -318,8 +339,15 @@ export interface SettingFieldBase<T = unknown> {
 	readonly max?: number;
 	readonly step?: number;
 	readonly unit?: string;
+	readonly formatValue?: (value: number) => string;
 	readonly placeholder?: string;
 	readonly options?: readonly SelectOption<any>[];
+	/** Optional dynamic options supplier for live select/font controls. */
+	readonly getOptions?: (ctx?: ModuleContext<any>) => readonly SelectOption<any>[];
+	/** Presentation override for `select` fields (`'auto'` defaults to segmented for <=4 items, combo for >4). */
+	readonly presentation?: 'auto' | 'combo' | 'segmented';
+	/** Explicit search toggle for combo rows. */
+	readonly searchable?: boolean;
 	readonly swatches?: readonly string[];
 	readonly actionLabel?: string;
 	/** Optional dynamic visibility predicate given current module setting values. */
@@ -379,99 +407,116 @@ export interface ModuleSettingsContribution {
 	readonly pageSummary?: (ctx: ModuleContext<any>) => string | null;
 }
 
+type OwnedMeta<T, ExtraOmit extends keyof SettingFieldBase<T> = never> = Omit<
+	SettingFieldBase<T>,
+	'kind' | 'source' | 'key' | 'defaultValue' | ExtraOmit
+>;
+
+type LiveMeta<T, ExtraOmit extends keyof SettingFieldBase<T> = never> = Omit<
+	SettingFieldBase<T>,
+	'kind' | 'source' | 'key' | ExtraOmit
+> & {
+	get: (ctx: ModuleContext<any>) => T;
+	set: (value: T, ctx: ModuleContext<any>) => void | Promise<void>;
+};
+
+function withDynamicOptions<T extends string>(
+	base: Omit<SettingFieldBase<T>, 'options' | 'getOptions'>,
+	options?: DynamicSelectOptions<T>
+): SettingFieldBase<T> {
+	if (typeof options === 'function') {
+		const out = { ...base, getOptions: options } as Record<string, unknown>;
+		Object.defineProperty(out, 'options', {
+			enumerable: true,
+			configurable: true,
+			get(): readonly SelectOption<T>[] {
+				try {
+					return options();
+				} catch {
+					return [];
+				}
+			}
+		});
+		return out as unknown as SettingFieldBase<T>;
+	}
+	return options !== undefined ? { ...base, options } : base;
+}
+
 /** Typed builder helpers for `owned` (persisted in `settings.json`) and `live` (external service) fields. */
 export const owned = {
-	toggle(
-		key: string,
-		defaultValue: boolean,
-		meta: Omit<SettingFieldBase<boolean>, 'kind' | 'source' | 'key' | 'defaultValue'>
-	): SettingFieldBase<boolean> {
+	toggle(key: string, defaultValue: boolean, meta: OwnedMeta<boolean>): SettingFieldBase<boolean> {
 		return { kind: 'toggle', source: 'owned', key, defaultValue, ...meta };
 	},
 	slider(
 		key: string,
 		defaultValue: number,
-		meta: Omit<SettingFieldBase<number>, 'kind' | 'source' | 'key' | 'defaultValue'> & {
-			min: number;
-			max: number;
-			step?: number;
-		}
+		meta: OwnedMeta<number> & { min: number; max: number; step?: number }
 	): SettingFieldBase<number> {
 		return { kind: 'slider', source: 'owned', key, defaultValue, ...meta };
 	},
-	number(
-		key: string,
-		defaultValue: number,
-		meta: Omit<SettingFieldBase<number>, 'kind' | 'source' | 'key' | 'defaultValue'>
-	): SettingFieldBase<number> {
+	number(key: string, defaultValue: number, meta: OwnedMeta<number>): SettingFieldBase<number> {
 		return { kind: 'number', source: 'owned', key, defaultValue, ...meta };
 	},
 	select<T extends string>(
 		key: string,
 		defaultValue: T,
 		options: readonly SelectOption<T>[],
-		meta: Omit<SettingFieldBase<T>, 'kind' | 'source' | 'key' | 'defaultValue' | 'options'>
+		meta: OwnedMeta<T, 'options'>
 	): SettingFieldBase<T> {
 		return { kind: 'select', source: 'owned', key, defaultValue, options, ...meta };
 	},
-	text(
-		key: string,
-		defaultValue: string,
-		meta: Omit<SettingFieldBase<string>, 'kind' | 'source' | 'key' | 'defaultValue'>
-	): SettingFieldBase<string> {
+	text(key: string, defaultValue: string, meta: OwnedMeta<string>): SettingFieldBase<string> {
 		return { kind: 'text', source: 'owned', key, defaultValue, ...meta };
 	},
-	color(
-		key: string,
-		defaultValue: string,
-		meta: Omit<SettingFieldBase<string>, 'kind' | 'source' | 'key' | 'defaultValue'>
-	): SettingFieldBase<string> {
+	color(key: string, defaultValue: string, meta: OwnedMeta<string>): SettingFieldBase<string> {
 		return { kind: 'color', source: 'owned', key, defaultValue, ...meta };
 	},
-	font(
-		key: string,
-		defaultValue: string,
-		meta: Omit<SettingFieldBase<string>, 'kind' | 'source' | 'key' | 'defaultValue'>
-	): SettingFieldBase<string> {
+	font(key: string, defaultValue: string, meta: OwnedMeta<string>): SettingFieldBase<string> {
 		return { kind: 'font', source: 'owned', key, defaultValue, ...meta };
 	},
-	path(
-		key: string,
-		defaultValue: string,
-		meta: Omit<SettingFieldBase<string>, 'kind' | 'source' | 'key' | 'defaultValue'>
-	): SettingFieldBase<string> {
+	path(key: string, defaultValue: string, meta: OwnedMeta<string>): SettingFieldBase<string> {
 		return { kind: 'path', source: 'owned', key, defaultValue, ...meta };
+	},
+	tags(
+		key: string,
+		defaultValue: readonly string[],
+		meta: OwnedMeta<readonly string[]>
+	): SettingFieldBase<readonly string[]> {
+		return { kind: 'tags', source: 'owned', key, defaultValue, ...meta };
 	}
 } as const;
 
 export const live = {
-	toggle(
-		key: string,
-		meta: Omit<SettingFieldBase<boolean>, 'kind' | 'source' | 'key'> & {
-			get: (ctx: ModuleContext<any>) => boolean;
-			set: (value: boolean, ctx: ModuleContext<any>) => void | Promise<void>;
-		}
-	): SettingFieldBase<boolean> {
+	toggle(key: string, meta: LiveMeta<boolean>): SettingFieldBase<boolean> {
 		return { kind: 'toggle', source: 'live', key, ...meta };
+	},
+	slider(
+		key: string,
+		meta: LiveMeta<number> & { min: number; max: number; step?: number }
+	): SettingFieldBase<number> {
+		return { kind: 'slider', source: 'live', key, ...meta };
 	},
 	select<T extends string>(
 		key: string,
-		options: readonly SelectOption<T>[],
-		meta: Omit<SettingFieldBase<T>, 'kind' | 'source' | 'key' | 'options'> & {
-			get: (ctx: ModuleContext<any>) => T;
-			set: (value: T, ctx: ModuleContext<any>) => void | Promise<void>;
-		}
+		options: DynamicSelectOptions<T>,
+		meta: LiveMeta<T, 'options' | 'getOptions'>
 	): SettingFieldBase<T> {
-		return { kind: 'select', source: 'live', key, options, ...meta };
+		return withDynamicOptions<T>({ kind: 'select', source: 'live', key, ...meta }, options);
 	},
-	text(
+	text(key: string, meta: LiveMeta<string>): SettingFieldBase<string> {
+		return { kind: 'text', source: 'live', key, ...meta };
+	},
+	color(key: string, meta: LiveMeta<string>): SettingFieldBase<string> {
+		return { kind: 'color', source: 'live', key, ...meta };
+	},
+	font(
 		key: string,
-		meta: Omit<SettingFieldBase<string>, 'kind' | 'source' | 'key'> & {
-			get: (ctx: ModuleContext<any>) => string;
-			set: (value: string, ctx: ModuleContext<any>) => void | Promise<void>;
+		meta: LiveMeta<string, 'options' | 'getOptions'> & {
+			options?: DynamicSelectOptions<string>;
 		}
 	): SettingFieldBase<string> {
-		return { kind: 'text', source: 'live', key, ...meta };
+		const { options, ...rest } = meta;
+		return withDynamicOptions<string>({ kind: 'font', source: 'live', key, ...rest }, options);
 	},
 	action(
 		key: string,

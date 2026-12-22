@@ -7,6 +7,12 @@
 	import { MatIcon } from '#ui';
 	import { getSharedClock } from './clock-store.svelte.ts';
 
+	const TIMEDATE1 = {
+		bus: 'system',
+		name: 'org.freedesktop.timedate1',
+		path: '/org/freedesktop/timedate1'
+	} as const;
+
 	let timezone = $state('UTC');
 	let ntpEnabled = $state(true);
 	let ntpSynced = $state(false);
@@ -39,8 +45,8 @@
 		}
 	}
 
-	function fallbackTimezoneList(): string[] {
-		const base = [
+	const fallbackTimezoneList = (): string[] => [
+		...new Set([
 			timezone,
 			'UTC',
 			'America/New_York',
@@ -48,8 +54,17 @@
 			'Europe/London',
 			'Europe/Berlin',
 			'Asia/Tokyo'
-		];
-		return [...new Set(base.filter(Boolean))];
+		].filter(Boolean))
+	];
+
+	function callTimedate<T = unknown>(
+		method: string,
+		signature: string,
+		args: unknown[],
+		iface = 'org.freedesktop.timedate1',
+		timeoutMs = 10000
+	): Promise<T> {
+		return callDbusMethod<T>({ ...TIMEDATE1, iface, method, signature, args, timeoutMs });
 	}
 
 	async function refreshTimedate(): Promise<void> {
@@ -58,16 +73,13 @@
 			return;
 		}
 		try {
-			const dict = await callDbusMethod<Record<string, any>>({
-				bus: 'system',
-				name: 'org.freedesktop.timedate1',
-				path: '/org/freedesktop/timedate1',
-				iface: 'org.freedesktop.DBus.Properties',
-				method: 'GetAll',
-				signature: '(s)',
-				args: ['org.freedesktop.timedate1'],
-				timeoutMs: 3000
-			});
+			const dict = await callTimedate<Record<string, any>>(
+				'GetAll',
+				'(s)',
+				['org.freedesktop.timedate1'],
+				'org.freedesktop.DBus.Properties',
+				3000
+			);
 			if (destroyed) return;
 			if (dict?.Timezone !== undefined) timezone = String(dict.Timezone);
 			if (dict?.NTP !== undefined) ntpEnabled = Boolean(dict.NTP);
@@ -82,8 +94,7 @@
 		const zones = new Set<string>();
 		for (const line of raw.split('\n')) {
 			if (!line || line.startsWith('#')) continue;
-			const cols = line.split('\t');
-			const tz = cols[2]?.trim();
+			const tz = line.split('\t')[2]?.trim();
 			if (tz) zones.add(tz);
 		}
 		return [...zones].sort((a, b) => a.localeCompare(b));
@@ -104,12 +115,7 @@
 			if (list.length === 0) {
 				const res = await exec(['timedatectl', 'list-timezones']);
 				if (destroyed) return;
-				list = res.ok
-					? res.stdout
-							.split('\n')
-							.map((s) => s.trim())
-							.filter(Boolean)
-					: [];
+				list = res.ok ? res.stdout.split('\n').map((s) => s.trim()).filter(Boolean) : [];
 			}
 			allTimezones = list.length > 0 ? list : fallbackTimezoneList();
 		} catch {
@@ -119,74 +125,58 @@
 		}
 	}
 
-	async function setNtp(next: boolean, switchWidget?: { set_active?: (v: boolean) => void }): Promise<void> {
+	async function runTimedateAction(fn: () => Promise<void>, onError?: () => void): Promise<void> {
 		if (!hasDbusBus('system') || busy) {
-			switchWidget?.set_active?.(ntpEnabled);
+			onError?.();
 			return;
 		}
 		busy = true;
 		statusMsg = '';
 		statusIsError = false;
 		try {
-			await callDbusMethod({
-				bus: 'system',
-				name: 'org.freedesktop.timedate1',
-				path: '/org/freedesktop/timedate1',
-				iface: 'org.freedesktop.timedate1',
-				method: 'SetNTP',
-				signature: '(bb)',
-				args: [next, true],
-				timeoutMs: 10000
-			});
-			if (destroyed) return;
-			ntpEnabled = next;
-			await refreshTimedate();
+			await fn();
 		} catch (e) {
 			if (!destroyed) {
 				statusIsError = true;
 				statusMsg = e instanceof Error ? e.message : String(e);
-				switchWidget?.set_active?.(ntpEnabled);
+				onError?.();
 			}
 		} finally {
 			if (!destroyed) busy = false;
 		}
 	}
 
-	async function selectTimezone(tz: string): Promise<void> {
-		if (!hasDbusBus('system') || busy) return;
-		busy = true;
-		statusMsg = '';
-		statusIsError = false;
-		try {
-			await callDbusMethod({
-				bus: 'system',
-				name: 'org.freedesktop.timedate1',
-				path: '/org/freedesktop/timedate1',
-				iface: 'org.freedesktop.timedate1',
-				method: 'SetTimezone',
-				signature: '(sb)',
-				args: [tz, true],
-				timeoutMs: 10000
-			});
+	const setNtp = (next: boolean, switchWidget?: { set_active?: (v: boolean) => void }) =>
+		runTimedateAction(
+			async () => {
+				await callTimedate('SetNTP', '(bb)', [next, true]);
+				if (destroyed) return;
+				ntpEnabled = next;
+				await refreshTimedate();
+			},
+			() => switchWidget?.set_active?.(ntpEnabled)
+		);
+
+	const selectTimezone = (tz: string) =>
+		runTimedateAction(async () => {
+			await callTimedate('SetTimezone', '(sb)', [tz, true]);
 			if (destroyed) return;
 			timezone = tz;
 			tzPickerOpen = false;
 			tzSearch = '';
 			getSharedClock().syncNow();
-		} catch (e) {
-			if (!destroyed) {
-				statusIsError = true;
-				statusMsg = e instanceof Error ? e.message : String(e);
-			}
-		} finally {
-			if (!destroyed) busy = false;
-		}
-	}
+		});
 
 	onMount(() => {
 		void refreshTimedate();
 	});
 </script>
+
+{#snippet iconWell(name: string)}
+	<box type="prefix" class="m3-pref-icon-well" width-request={34} height-request={34} halign="center" valign="center">
+		<MatIcon {name} size={17} center />
+	</box>
+{/snippet}
 
 <box orientation="vertical" spacing={12} hexpand>
 	<adw-preferencesgroup title="System Clock & Timezone" description="Synchronized via systemd-timedated">
@@ -194,9 +184,7 @@
 			title="Automatic Network Time (NTP)"
 			subtitle={ntpSynced ? 'Clock synchronized with network time servers' : 'Keep system clock accurate automatically'}
 		>
-			<box type="prefix" class="m3-pref-icon-well" width-request={34} height-request={34} halign="center" valign="center">
-				<MatIcon name="sync" size={17} center />
-			</box>
+			{@render iconWell('sync')}
 			<switch
 				type="suffix"
 				active={ntpEnabled}
@@ -213,9 +201,7 @@
 		</adw-actionrow>
 
 		<adw-actionrow title="Timezone" subtitle={timezone}>
-			<box type="prefix" class="m3-pref-icon-well" width-request={34} height-request={34} halign="center" valign="center">
-				<MatIcon name="public" size={17} center />
-			</box>
+			{@render iconWell('public')}
 			<button
 				type="suffix"
 				class="m3-seg-btn m3-seg-chip"
@@ -252,10 +238,12 @@
 						tzSearch = String(w.get_text?.() ?? '');
 					}}
 				/>
-				{#if loadingTimezones}
-					<label label="Loading timezones…" xalign={0} class="clock-empty-note" />
-				{:else if filteredTimezones.length === 0}
-					<label label="No matching timezones" xalign={0} class="clock-empty-note" />
+				{#if loadingTimezones || filteredTimezones.length === 0}
+					<label
+						label={loadingTimezones ? 'Loading timezones…' : 'No matching timezones'}
+						xalign={0}
+						class="clock-empty-note"
+					/>
 				{:else}
 					<scrolledwindow hscrollbar-policy="never" min-content-height={180} max-content-height={240} propagate-natural-height>
 						<box orientation="vertical" spacing={2}>

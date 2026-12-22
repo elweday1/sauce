@@ -35,6 +35,12 @@
 		info: { label: 'Info', icon: 'info', iconClass: '' }
 	};
 
+	function chunkPairs<T>(items: readonly T[]): T[][] {
+		const out: T[][] = [];
+		for (let i = 0; i < items.length; i += 2) out.push(items.slice(i, i + 2));
+		return out;
+	}
+
 	let lastAppliedProfile: string | null = null;
 	let pendingInspectModuleId: string | null = null;
 </script>
@@ -53,6 +59,7 @@
 	import { readTextSync } from '#sys/fs';
 	import { exec, which } from '#sys/process';
 	import { Icon, MatIcon } from '#ui';
+	import IconWell from './IconWell.svelte';
 	import ModuleGraphCanvas from './ModuleGraphCanvas.svelte';
 
 	let {
@@ -486,13 +493,7 @@
 		});
 	});
 
-	const moduleRows = $derived.by(() => {
-		const rows: Array<typeof filteredModules> = [];
-		for (let i = 0; i < filteredModules.length; i += 2) {
-			rows.push(filteredModules.slice(i, i + 2));
-		}
-		return rows;
-	});
+	const moduleRows = $derived(chunkPairs(filteredModules));
 
 	const inspectedModule = $derived.by(() => {
 		if (!inspectedId) return null;
@@ -534,13 +535,7 @@
 			});
 	});
 
-	const profileRows = $derived.by(() => {
-		const rows: Array<typeof profileCards> = [];
-		for (let i = 0; i < profileCards.length; i += 2) {
-			rows.push(profileCards.slice(i, i + 2));
-		}
-		return rows;
-	});
+	const profileRows = $derived(chunkPairs(profileCards));
 
 	const validActiveProfile = $derived(
 		activeProfile && (host.config.profiles ?? {})[activeProfile] ? activeProfile : null
@@ -643,19 +638,19 @@
 		}
 	}
 
-	async function reloadSingleModule(id: string) {
+	async function runModuleAction(id: string, verb: string, op: () => Promise<unknown>, okText: string) {
 		if (busyId || recoveringAll) return;
 		busyId = id;
 		clearBannerNotice();
 		try {
-			await host.reloadModule(id);
+			await op();
 			revision++;
-			setBannerNotice('info', `Reloaded module "${id}".`);
+			setBannerNotice('info', okText);
 			if (pageId === 'system/about') void runHealthCheck();
 		} catch (err) {
 			setBannerNotice(
 				'danger',
-				`Failed to reload "${id}": ${err instanceof Error ? err.message : String(err)}`,
+				`Failed to ${verb} "${id}": ${err instanceof Error ? err.message : String(err)}`,
 				false
 			);
 		} finally {
@@ -663,25 +658,11 @@
 		}
 	}
 
-	async function recoverModule(id: string) {
-		if (busyId || recoveringAll) return;
-		busyId = id;
-		clearBannerNotice();
-		try {
-			await host.enableModule(id);
-			revision++;
-			setBannerNotice('info', `Recovered module "${id}".`);
-			if (pageId === 'system/about') void runHealthCheck();
-		} catch (err) {
-			setBannerNotice(
-				'danger',
-				`Failed to recover "${id}": ${err instanceof Error ? err.message : String(err)}`,
-				false
-			);
-		} finally {
-			busyId = null;
-		}
-	}
+	const reloadSingleModule = (id: string) =>
+		runModuleAction(id, 'reload', () => host.reloadModule(id), `Reloaded module "${id}".`);
+
+	const recoverModule = (id: string) =>
+		runModuleAction(id, 'recover', () => host.enableModule(id), `Recovered module "${id}".`);
 
 	async function recoverAllModules() {
 		if (recoveringAll || failedModules.length === 0) return;
@@ -768,6 +749,68 @@
 	}
 </script>
 
+{#snippet noticeBanner()}
+	{#if actionNotice}
+		<box class={`shell-confirm-banner tone-${actionNotice.tone}`} spacing={8} valign="center" hexpand>
+			<Icon
+				name={actionNotice.tone === 'danger' ? 'error' : actionNotice.tone === 'warn' ? 'warning' : 'check_circle'}
+				size={15}
+			/>
+			<label class="shell-confirm-title" label={actionNotice.text} xalign={0} hexpand wrap />
+			<button class="shell-confirm-btn" focusable aria-label="Dismiss notice" onclick={clearBannerNotice}>
+				<Icon name="close" size={13} />
+			</button>
+		</box>
+	{/if}
+{/snippet}
+
+{#snippet filterTabs(tabs: ReadonlyArray<{ id: string; label: string }>, active: string, onSelect: (id: string) => void)}
+	<box class="m3-segmented" spacing={2} valign="center" halign="start">
+		{#each tabs as tab (tab.id)}
+			<button
+				class={`m3-seg-btn${active === tab.id ? ' active' : ''}`}
+				focusable
+				aria-label={tab.label}
+				aria-pressed={active === tab.id}
+				onclick={() => onSelect(tab.id)}
+			>
+				<label label={tab.label} />
+			</button>
+		{/each}
+	</box>
+{/snippet}
+
+{#snippet moduleBadges(mod: (typeof modules)[number], isRunning: boolean, showUptime: boolean)}
+	<label class="m3-source-pill" label={mod.id} />
+	{#if mod.failure}
+		<label class="m3-fault-pill" label="quarantined" />
+	{:else if isRunning}
+		<label
+			class={showUptime ? 'm3-prot-pill' : 'theme-tag accent'}
+			label={showUptime && Number.isFinite(mod.startedAt) && mod.startedAt > 0
+				? `active · ${formatUptime(Date.now() - mod.startedAt)}`
+				: 'active'}
+		/>
+	{:else}
+		<label class={showUptime ? 'm3-source-pill' : 'theme-tag'} label="disabled" />
+	{/if}
+	{#if mod.isolated}
+		<label class="m3-iso-pill" label="isolated" />
+	{/if}
+	{#if mod.protected}
+		<label class="m3-prot-pill" label="protected" />
+	{/if}
+{/snippet}
+
+{#snippet copyBtn(tag: string, label: string, ariaLabel: string, onclick: () => void)}
+	<button class="m3-page-reset-btn" focusable aria-label={ariaLabel} {onclick}>
+		<box spacing={5} valign="center">
+			<MatIcon name={copiedAction === tag ? 'check' : 'content_copy'} size={14} />
+			<label label={copiedAction === tag ? 'Copied' : label} />
+		</box>
+	</button>
+{/snippet}
+
 {#if pageId === 'system/modules'}
 	<box orientation="vertical" spacing={16} hexpand>
 		<adw-banner
@@ -777,23 +820,7 @@
 			onbutton-clicked={() => void recoverAllModules()}
 		/>
 
-		{#if actionNotice}
-			<box class={`shell-confirm-banner tone-${actionNotice.tone}`} spacing={8} valign="center" hexpand>
-				<Icon
-					name={actionNotice.tone === 'danger' ? 'error' : actionNotice.tone === 'warn' ? 'warning' : 'check_circle'}
-					size={15}
-				/>
-				<label class="shell-confirm-title" label={actionNotice.text} xalign={0} hexpand wrap />
-				<button
-					class="shell-confirm-btn"
-					focusable
-					aria-label="Dismiss notice"
-					onclick={clearBannerNotice}
-				>
-					<Icon name="close" size={13} />
-				</button>
-			</box>
-		{/if}
+		{@render noticeBanner()}
 
 		{#if profileCards.length > 0}
 			<box class="m3-pane-card" orientation="vertical" spacing={10} hexpand>
@@ -825,17 +852,7 @@
 									hexpand
 								>
 									<box spacing={10} valign="center" hexpand>
-										<box
-											class="m3-pref-icon-well"
-											width-request={34}
-											height-request={34}
-											hexpand={false}
-											vexpand={false}
-											valign="center"
-											halign="center"
-										>
-											<MatIcon name={isActive ? 'verified' : 'tune'} size={17} center />
-										</box>
+										<IconWell name={isActive ? 'verified' : 'tune'} type={null} />
 										<box orientation="vertical" spacing={2} hexpand>
 											<box spacing={6} valign="center">
 												<label class="theme-card-title" label={prof.name} xalign={0} />
@@ -877,39 +894,11 @@
 			{@const im = inspectedModule}
 			<box class={`m3-pane-card${im.failure ? ' fault' : ''}`} orientation="vertical" spacing={10} hexpand>
 				<box spacing={10} valign="center" hexpand>
-					<box
-						class="m3-pref-icon-well"
-						width-request={36}
-						height-request={36}
-						hexpand={false}
-						vexpand={false}
-						valign="center"
-						halign="center"
-					>
-						<MatIcon name={im.meta?.icon ?? 'extension'} size={18} center />
-					</box>
+					<IconWell name={im.meta?.icon ?? 'extension'} type={null} size={36} iconSize={18} />
 					<box orientation="vertical" spacing={2} hexpand>
 						<box spacing={6} valign="center">
 							<label class="m3-pref-title" label={im.meta?.label ?? im.id} xalign={0} />
-							<label class="m3-source-pill" label={im.id} />
-							{#if im.failure}
-								<label class="m3-fault-pill" label="quarantined" />
-							{:else if im.running}
-								<label
-									class="m3-prot-pill"
-									label={Number.isFinite(im.startedAt) && im.startedAt > 0
-										? `active · ${formatUptime(Date.now() - im.startedAt)}`
-										: 'active'}
-								/>
-							{:else}
-								<label class="m3-source-pill" label="disabled" />
-							{/if}
-							{#if im.isolated}
-								<label class="m3-iso-pill" label="isolated" />
-							{/if}
-							{#if im.protected}
-								<label class="m3-prot-pill" label="protected" />
-							{/if}
+							{@render moduleBadges(im, im.running, true)}
 						</box>
 						<label
 							class="m3-pref-desc"
@@ -963,33 +952,16 @@
 				</box>
 
 				<box spacing={12} hexpand>
-					<box orientation="vertical" spacing={4} hexpand>
-						<label class="kb-section-title" label="PROVIDES" xalign={0} />
-						<label
-							class="kb-row-cmd"
-							xalign={0}
-							wrap
-							label={im.provides.length ? im.provides.join(', ') : 'None'}
-						/>
-					</box>
-					<box orientation="vertical" spacing={4} hexpand>
-						<label class="kb-section-title" label="REQUIRES" xalign={0} />
-						<label
-							class="kb-row-cmd"
-							xalign={0}
-							wrap
-							label={im.requires.length ? im.requires.join(', ') : 'None'}
-						/>
-					</box>
-					<box orientation="vertical" spacing={4} hexpand>
-						<label class="kb-section-title" label="OPTIONAL" xalign={0} />
-						<label
-							class="kb-row-cmd"
-							xalign={0}
-							wrap
-							label={im.optional.length ? im.optional.join(', ') : 'None'}
-						/>
-					</box>
+					{#each [
+						{ heading: 'PROVIDES', items: im.provides },
+						{ heading: 'REQUIRES', items: im.requires },
+						{ heading: 'OPTIONAL', items: im.optional }
+					] as col (col.heading)}
+						<box orientation="vertical" spacing={4} hexpand>
+							<label class="kb-section-title" label={col.heading} xalign={0} />
+							<label class="kb-row-cmd" xalign={0} wrap label={col.items.length ? col.items.join(', ') : 'None'} />
+						</box>
+					{/each}
 				</box>
 
 				{#if im.failure}
@@ -1035,27 +1007,17 @@
 					{/if}
 				</box>
 
-				<box class="m3-segmented" spacing={2} valign="center" halign="start">
-					{#each [
+				{@render filterTabs(
+					[
 						{ id: 'all', label: `All (${modules.length})` },
 						{ id: 'active', label: `Active (${activeModules.length})` },
 						{ id: 'inactive', label: `Off (${inactiveCount})` },
 						{ id: 'isolated', label: `Isolated (${isolatedCount})` },
 						{ id: 'quarantined', label: `Faults (${failedModules.length})` }
-					] as tab (tab.id)}
-						<button
-							class={`m3-seg-btn${modFilter === tab.id ? ' active' : ''}`}
-							focusable
-							aria-label={tab.label}
-							aria-pressed={modFilter === tab.id}
-							onclick={() => {
-								modFilter = tab.id as ModuleFilter;
-							}}
-						>
-							<label label={tab.label} />
-						</button>
-					{/each}
-				</box>
+					],
+					modFilter,
+					(id) => (modFilter = id as ModuleFilter)
+				)}
 			</box>
 
 			{#if filteredModules.length === 0}
@@ -1101,17 +1063,7 @@
 									hexpand
 								>
 									<box spacing={10} valign="center" hexpand>
-										<box
-											class="m3-pref-icon-well"
-											width-request={34}
-											height-request={34}
-											hexpand={false}
-											vexpand={false}
-											valign="center"
-											halign="center"
-										>
-											<MatIcon name={mod.meta?.icon ?? 'extension'} size={17} center />
-										</box>
+										<IconWell name={mod.meta?.icon ?? 'extension'} type={null} />
 										<box orientation="vertical" spacing={2} hexpand valign="center">
 											<box spacing={6} valign="center">
 												<box
@@ -1169,20 +1121,7 @@
 										{/if}
 									</box>
 									<box spacing={5} valign="center">
-										<label label={mod.id} class="m3-source-pill" />
-										{#if mod.failure}
-											<label label="quarantined" class="m3-fault-pill" />
-										{:else if isRunning}
-											<label label="active" class="theme-tag accent" />
-										{:else}
-											<label label="disabled" class="theme-tag" />
-										{/if}
-										{#if mod.isolated}
-											<label label="isolated" class="m3-iso-pill" />
-										{/if}
-										{#if mod.protected}
-											<label label="protected" class="m3-prot-pill" />
-										{/if}
+										{@render moduleBadges(mod, isRunning, false)}
 									</box>
 								</box>
 							{/each}
@@ -1197,38 +1136,12 @@
 	</box>
 {:else}
 	<box orientation="vertical" spacing={16} hexpand>
-		{#if actionNotice}
-			<box class={`shell-confirm-banner tone-${actionNotice.tone}`} spacing={8} valign="center" hexpand>
-				<Icon
-					name={actionNotice.tone === 'danger' ? 'error' : actionNotice.tone === 'warn' ? 'warning' : 'check_circle'}
-					size={15}
-				/>
-				<label class="shell-confirm-title" label={actionNotice.text} xalign={0} hexpand wrap />
-				<button
-					class="shell-confirm-btn"
-					focusable
-					aria-label="Dismiss notice"
-					onclick={clearBannerNotice}
-				>
-					<Icon name="close" size={13} />
-				</button>
-			</box>
-		{/if}
+		{@render noticeBanner()}
 
 		<!-- OS & Hardware Hero Summary Card -->
 		<box class="hero-metric-card" orientation="vertical" spacing={12} hexpand>
 			<box spacing={12} valign="center" hexpand>
-				<box
-					class="m3-cat-badge-lg m3-cat-blue"
-					width-request={46}
-					height-request={46}
-					hexpand={false}
-					vexpand={false}
-					valign="center"
-					halign="center"
-				>
-					<MatIcon name="laptop_mac" size={22} center />
-				</box>
+				<IconWell name="laptop_mac" type={null} size={46} iconSize={22} class="m3-cat-badge-lg m3-cat-blue" />
 				<box orientation="vertical" spacing={3} hexpand>
 					<box spacing={8} valign="center">
 						<label class="hero-metric-title" label={systemSpecs.deviceModel} xalign={0} ellipsize="end" />
@@ -1255,17 +1168,7 @@
 					</box>
 				</box>
 				<box spacing={6} valign="center">
-					<button
-						class="m3-page-reset-btn"
-						focusable
-						aria-label="Copy system specifications"
-						onclick={copySystemSpecs}
-					>
-						<box spacing={5} valign="center">
-							<MatIcon name={copiedAction === 'specs' ? 'check' : 'content_copy'} size={14} />
-							<label label={copiedAction === 'specs' ? 'Copied' : 'Copy Specs'} />
-						</box>
-					</button>
+					{@render copyBtn('specs', 'Copy Specs', 'Copy system specifications', copySystemSpecs)}
 					<button
 						class="shell-confirm-btn primary"
 						focusable
@@ -1284,32 +1187,20 @@
 
 		<!-- Runtime Telemetry Cards -->
 		<box spacing={10} homogeneous hexpand>
-			<box class="m3-stat-card" orientation="vertical" spacing={4} hexpand>
-				<label label={String(status.moduleCount)} xalign={0} class="m3-stat-num" />
-				<label label="Active Modules" xalign={0} class="m3-stat-label" />
-			</box>
-			<box class="m3-stat-card" orientation="vertical" spacing={4} hexpand>
-				<label label={String(status.capabilityCount)} xalign={0} class="m3-stat-num" />
-				<label label="Capabilities" xalign={0} class="m3-stat-label" />
-			</box>
-			<box class="m3-stat-card" orientation="vertical" spacing={4} hexpand>
-				<label label={formatUptime(status.uptimeMs)} xalign={0} class="m3-stat-num" />
-				<label label="Session Uptime" xalign={0} class="m3-stat-label" />
-			</box>
-			<box class="m3-stat-card" orientation="vertical" spacing={4} hexpand>
-				<label
-					label={doctorReport
-						? `${doctorReport.summary.ok}/${doctorReport.checks.length}`
-						: String(status.quarantinedCount)}
-					xalign={0}
-					class="m3-stat-num"
-				/>
-				<label
-					label={doctorReport ? 'Health Checks OK' : 'Quarantined'}
-					xalign={0}
-					class="m3-stat-label"
-				/>
-			</box>
+			{#each [
+				{ value: String(status.moduleCount), label: 'Active Modules' },
+				{ value: String(status.capabilityCount), label: 'Capabilities' },
+				{ value: formatUptime(status.uptimeMs), label: 'Session Uptime' },
+				{
+					value: doctorReport ? `${doctorReport.summary.ok}/${doctorReport.checks.length}` : String(status.quarantinedCount),
+					label: doctorReport ? 'Health Checks OK' : 'Quarantined'
+				}
+			] as stat (stat.label)}
+				<box class="m3-stat-card" orientation="vertical" spacing={4} hexpand>
+					<label label={stat.value} xalign={0} class="m3-stat-num" />
+					<label label={stat.label} xalign={0} class="m3-stat-label" />
+				</box>
+			{/each}
 		</box>
 
 		<!-- Detailed Hardware & OS Breakdown -->
@@ -1321,18 +1212,7 @@
 				{ icon: 'terminal', label: 'Kernel', value: systemSpecs.kernel }
 			] as row (row.label)}
 				<adw-actionrow title={row.label} subtitle={row.value}>
-					<box
-						type="prefix"
-						class="m3-pref-icon-well"
-						hexpand={false}
-						vexpand={false}
-						valign="center"
-						halign="center"
-						width-request={32}
-						height-request={32}
-					>
-						<MatIcon name={row.icon} size={16} center />
-					</box>
+					<IconWell name={row.icon} size={32} iconSize={16} />
 				</adw-actionrow>
 			{/each}
 		</adw-preferencesgroup>
@@ -1381,17 +1261,7 @@
 					/>
 				</box>
 				{#if doctorReport}
-					<button
-						class="m3-page-reset-btn"
-						focusable
-						aria-label="Copy diagnostics report"
-						onclick={copyDiagnosticsReport}
-					>
-						<box spacing={5} valign="center">
-							<MatIcon name={copiedAction === 'report' ? 'check' : 'content_copy'} size={14} />
-							<label label={copiedAction === 'report' ? 'Copied' : 'Copy Report'} />
-						</box>
-					</button>
+					{@render copyBtn('report', 'Copy Report', 'Copy diagnostics report', copyDiagnosticsReport)}
 				{/if}
 				<button
 					class="m3-seg-btn"
@@ -1447,26 +1317,18 @@
 					</box>
 
 					<!-- Status filters -->
-					<box class="m3-segmented" spacing={2} valign="center" halign="start">
-						{#each [
+					{@render filterTabs(
+						[
 							{ id: 'all', label: `All (${doctorReport.checks.length})` },
 							{ id: 'issues', label: `Issues (${doctorReport.summary.fail + doctorReport.summary.warn})` },
 							{ id: 'fail', label: `Fail (${doctorReport.summary.fail})` },
 							{ id: 'warn', label: `Warn (${doctorReport.summary.warn})` },
 							{ id: 'ok', label: `OK (${doctorReport.summary.ok})` },
 							{ id: 'info', label: `Info (${doctorReport.summary.info})` }
-						] as st (st.id)}
-							<button
-								class={`m3-seg-btn${healthStatusFilter === st.id ? ' active' : ''}`}
-								focusable
-								aria-label={st.label}
-								aria-pressed={healthStatusFilter === st.id}
-								onclick={() => (healthStatusFilter = st.id as HealthFilter)}
-							>
-								<label label={st.label} />
-							</button>
-						{/each}
-					</box>
+						],
+						healthStatusFilter,
+						(id) => (healthStatusFilter = id as HealthFilter)
+					)}
 
 					<!-- Category filters -->
 					{#if presentDoctorCategories.length > 1}

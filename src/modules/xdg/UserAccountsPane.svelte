@@ -7,6 +7,9 @@
 	import { CoverImage, MatIcon } from '#ui';
 	import StatusBanner, { type PaneStatus } from './StatusBanner.svelte';
 
+	const ACCOUNTS_NAME = 'org.freedesktop.Accounts';
+	const USER_IFACE = 'org.freedesktop.Accounts.User';
+
 	let userObjPath = $state<string | null>(null);
 	let username = $state('');
 	let realName = $state('');
@@ -27,6 +30,20 @@
 	});
 
 	const hasValidAvatar = $derived(Boolean(iconFile && existsSync(iconFile)));
+	const canEditAccount = $derived(!busy && !loading && Boolean(userObjPath));
+
+	function callUserMethod(method: string, signature: string, args: unknown[], path = userObjPath!): Promise<unknown> {
+		return callDbusMethod({
+			bus: 'system',
+			name: ACCOUNTS_NAME,
+			path,
+			iface: USER_IFACE,
+			method,
+			signature,
+			args,
+			timeoutMs: 10000
+		});
+	}
 
 	async function loadAccount(keepStatus = false): Promise<void> {
 		username = env.user || 'user';
@@ -51,9 +68,9 @@
 		try {
 			const path = await callDbusMethod<string>({
 				bus: 'system',
-				name: 'org.freedesktop.Accounts',
+				name: ACCOUNTS_NAME,
 				path: '/org/freedesktop/Accounts',
-				iface: 'org.freedesktop.Accounts',
+				iface: ACCOUNTS_NAME,
 				method: 'FindUserByName',
 				signature: '(s)',
 				args: [username],
@@ -63,10 +80,7 @@
 			if (!path) {
 				accountsAvailable = false;
 				userObjPath = null;
-				status = {
-					tone: 'warn',
-					text: `Account "${username}" was not found in AccountsService`
-				};
+				status = { tone: 'warn', text: `Account "${username}" was not found in AccountsService` };
 				return;
 			}
 			userObjPath = String(path);
@@ -74,9 +88,9 @@
 
 			const props = await getAllDbusProperties({
 				bus: 'system',
-				name: 'org.freedesktop.Accounts',
+				name: ACCOUNTS_NAME,
 				path: userObjPath,
-				iface: 'org.freedesktop.Accounts.User'
+				iface: USER_IFACE
 			});
 			if (destroyed) return;
 			realName = props.RealName ? String(props.RealName) || username : username;
@@ -85,9 +99,7 @@
 			if (props.AccountType !== undefined) {
 				accountType = Number(props.AccountType) === 1 ? 'Administrator' : 'Standard';
 			}
-			if (props.AutomaticLogin !== undefined) {
-				autoLogin = Boolean(props.AutomaticLogin);
-			}
+			if (props.AutomaticLogin !== undefined) autoLogin = Boolean(props.AutomaticLogin);
 		} catch (e) {
 			if (destroyed) return;
 			accountsAvailable = false;
@@ -113,40 +125,21 @@
 		busy = true;
 		status = null;
 		try {
-			await callDbusMethod({
-				bus: 'system',
-				name: 'org.freedesktop.Accounts',
-				path: userObjPath,
-				iface: 'org.freedesktop.Accounts.User',
-				method: 'SetRealName',
-				signature: '(s)',
-				args: [next],
-				timeoutMs: 10000
-			});
+			await callUserMethod('SetRealName', '(s)', [next]);
 			if (destroyed) return;
 			realName = next;
 			editingName = false;
-			status = {
-				tone: 'success',
-				text: `Display name updated to "${next}"`
-			};
+			status = { tone: 'success', text: `Display name updated to "${next}"` };
 		} catch (e) {
 			if (!destroyed) {
-				status = {
-					tone: 'danger',
-					text: 'Could not update display name',
-					detail: e instanceof Error ? e.message : String(e)
-				};
+				status = { tone: 'danger', text: 'Could not update display name', detail: e instanceof Error ? e.message : String(e) };
 			}
 		} finally {
 			if (!destroyed) busy = false;
 		}
 	}
 
-	async function setAutoLogin(
-		next: boolean,
-		switchWidget?: { set_active?: (v: boolean) => void }
-	): Promise<void> {
+	async function setAutoLogin(next: boolean, switchWidget?: { set_active?: (v: boolean) => void }): Promise<void> {
 		if (!userObjPath || busy) {
 			switchWidget?.set_active?.(autoLogin);
 			return;
@@ -154,22 +147,10 @@
 		busy = true;
 		status = null;
 		try {
-			await callDbusMethod({
-				bus: 'system',
-				name: 'org.freedesktop.Accounts',
-				path: userObjPath,
-				iface: 'org.freedesktop.Accounts.User',
-				method: 'SetAutomaticLogin',
-				signature: '(b)',
-				args: [next],
-				timeoutMs: 10000
-			});
+			await callUserMethod('SetAutomaticLogin', '(b)', [next]);
 			if (destroyed) return;
 			autoLogin = next;
-			status = {
-				tone: 'success',
-				text: next ? 'Automatic login enabled' : 'Automatic login disabled'
-			};
+			status = { tone: 'success', text: next ? 'Automatic login enabled' : 'Automatic login disabled' };
 		} catch (e) {
 			if (!destroyed) {
 				switchWidget?.set_active?.(autoLogin);
@@ -192,43 +173,22 @@
 		try {
 			const picked = await openFile({
 				title: 'Choose Profile Photo',
-				filters: [
-					{
-						name: 'Images',
-						mimeTypes: ['image/png', 'image/jpeg', 'image/webp']
-					}
-				]
+				filters: [{ name: 'Images', mimeTypes: ['image/png', 'image/jpeg', 'image/webp'] }]
 			});
 			if (destroyed) return;
 			const path = String(picked?.[0] ?? '').trim();
 			if (!path) return;
-			await callDbusMethod({
-				bus: 'system',
-				name: 'org.freedesktop.Accounts',
-				path: objPath,
-				iface: 'org.freedesktop.Accounts.User',
-				method: 'SetIconFile',
-				signature: '(s)',
-				args: [path],
-				timeoutMs: 10000
-			});
+			await callUserMethod('SetIconFile', '(s)', [path], objPath);
 			if (destroyed) return;
 			await loadAccount(true);
 			if (!iconFile || !existsSync(iconFile)) {
 				iconFile = path;
 				avatarRev++;
 			}
-			status = {
-				tone: 'success',
-				text: 'Profile photo updated'
-			};
+			status = { tone: 'success', text: 'Profile photo updated' };
 		} catch (e) {
 			if (!destroyed) {
-				status = {
-					tone: 'danger',
-					text: 'Could not update profile photo',
-					detail: e instanceof Error ? e.message : String(e)
-				};
+				status = { tone: 'danger', text: 'Could not update profile photo', detail: e instanceof Error ? e.message : String(e) };
 			}
 		} finally {
 			if (!destroyed) busy = false;
@@ -240,6 +200,37 @@
 	});
 </script>
 
+{#snippet iconWell(name: string, size = 34, iconSize = 17, slot: 'prefix' | undefined = 'prefix')}
+	<box
+		type={slot}
+		class="m3-pref-icon-well"
+		hexpand={false}
+		vexpand={false}
+		width-request={size}
+		height-request={size}
+		halign="center"
+		valign="center"
+	>
+		<MatIcon {name} size={iconSize} center />
+	</box>
+{/snippet}
+
+{#snippet iconBtn(
+	slot: 'header-suffix' | 'suffix',
+	icon: string,
+	label: string,
+	ariaLabel: string,
+	sensitive: boolean,
+	onclick: () => void
+)}
+	<button type={slot} class="shell-btn" valign="center" focusable aria-label={ariaLabel} {sensitive} {onclick}>
+		<box spacing={5} valign="center">
+			<MatIcon name={icon} size={14} />
+			<label {label} />
+		</box>
+	</button>
+{/snippet}
+
 <box orientation="vertical" spacing={16} hexpand>
 	<StatusBanner
 		{status}
@@ -249,20 +240,7 @@
 	/>
 
 	<adw-preferencesgroup title="Current User Account" description="Managed via AccountsService">
-		<button
-			type="header-suffix"
-			class="shell-btn"
-			valign="center"
-			focusable
-			aria-label="Refresh user account details"
-			sensitive={!busy && !loading}
-			onclick={() => void loadAccount()}
-		>
-			<box spacing={5} valign="center">
-				<MatIcon name="refresh" size={14} />
-				<label label="Refresh" />
-			</box>
-		</button>
+		{@render iconBtn('header-suffix', 'refresh', 'Refresh', 'Refresh user account details', !busy && !loading, () => void loadAccount())}
 
 		<adw-actionrow
 			title={realName || username}
@@ -274,31 +252,14 @@
 						<CoverImage file={iconFile} width={42} height={42} radius={999} />
 					{/key}
 				{:else}
-					<box class="m3-pref-icon-well" hexpand={false} vexpand={false} width-request={42} height-request={42} halign="center" valign="center">
-						<MatIcon name="person" size={20} center />
-					</box>
+					{@render iconWell('person', 42, 20, undefined)}
 				{/if}
 			</box>
-			<button
-				type="suffix"
-				class="shell-btn"
-				valign="center"
-				focusable
-				aria-label="Change profile photo"
-				sensitive={!busy && !loading && Boolean(userObjPath)}
-				onclick={() => void pickAvatar()}
-			>
-				<box spacing={5} valign="center">
-					<MatIcon name="photo_camera" size={14} />
-					<label label="Change Photo…" />
-				</box>
-			</button>
+			{@render iconBtn('suffix', 'photo_camera', 'Change Photo…', 'Change profile photo', canEditAccount, () => void pickAvatar())}
 		</adw-actionrow>
 
 		<adw-actionrow title="Display Name" subtitle={realName || username}>
-			<box type="prefix" class="m3-pref-icon-well" hexpand={false} vexpand={false} width-request={34} height-request={34} halign="center" valign="center">
-				<MatIcon name="badge" size={17} center />
-			</box>
+			{@render iconWell('badge')}
 			{#if editingName}
 				<box type="suffix" spacing={6} valign="center">
 					<entry
@@ -313,15 +274,7 @@
 							if (e?.key === 'Escape') editingName = false;
 						}}
 					/>
-					<button
-						class="shell-btn"
-						focusable
-						aria-label="Cancel display name edit"
-						sensitive={!busy}
-						onclick={() => {
-							editingName = false;
-						}}
-					>
+					<button class="shell-btn" focusable aria-label="Cancel display name edit" sensitive={!busy} onclick={() => (editingName = false)}>
 						<label label="Cancel" />
 					</button>
 					<button
@@ -335,23 +288,10 @@
 					</button>
 				</box>
 			{:else}
-				<button
-					type="suffix"
-					class="shell-btn"
-					valign="center"
-					focusable
-					aria-label="Edit display name"
-					sensitive={!busy && !loading && Boolean(userObjPath)}
-					onclick={() => {
-						nameDraft = realName || username;
-						editingName = true;
-					}}
-				>
-					<box spacing={5} valign="center">
-						<MatIcon name="edit" size={14} />
-						<label label="Edit" />
-					</box>
-				</button>
+				{@render iconBtn('suffix', 'edit', 'Edit', 'Edit display name', canEditAccount, () => {
+					nameDraft = realName || username;
+					editingName = true;
+				})}
 			{/if}
 		</adw-actionrow>
 
@@ -359,13 +299,11 @@
 			title="Automatic Login"
 			subtitle="Sign in without entering a password on boot (if supported by display manager)"
 		>
-			<box type="prefix" class="m3-pref-icon-well" hexpand={false} vexpand={false} width-request={34} height-request={34} halign="center" valign="center">
-				<MatIcon name="login" size={17} center />
-			</box>
+			{@render iconWell('login')}
 			<switch
 				type="suffix"
 				active={autoLogin}
-				sensitive={!busy && !loading && Boolean(userObjPath)}
+				sensitive={canEditAccount}
 				valign="center"
 				aria-label="Automatic Login"
 				onstate-set={(w: any, next: boolean) => {

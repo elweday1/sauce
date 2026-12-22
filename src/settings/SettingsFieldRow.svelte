@@ -50,41 +50,49 @@
 	 * Native Libadwaita Settings Field Row (`src/settings/SettingsFieldRow.svelte`),
 	 * skinned with Sauce Glass CSS tokens (`primitives.css` + `settings/style.css`).
 	 *
-	 * Maps every `SettingFieldKind` onto its native C-backed Libadwaita row:
+	 * Maps every `SettingFieldKind` (`owned.*` and `live.*`) onto its native C-backed Libadwaita row:
 	 * - `toggle`  → `<adw-switchrow>`
 	 * - `font`    → `<adw-comborow>` (`enable-search` + live Pango font preview factory)
-	 * - `select`  → `<adw-comborow>` (>4 items) or `<adw-actionrow>` + segmented pills (2–4 items)
+	 * - `select`  → `<adw-comborow>` (>4 items or `presentation: 'combo'`) or `<adw-actionrow>` + segmented pills
 	 * - `action`  → `<adw-actionrow>` (`activatable` + primary button suffix)
 	 * - `slider`  → `<adw-actionrow>` with smooth local draft preview during drag
 	 * - `number`  → `<adw-actionrow>` with crisp `-` / tabular value + unit / `+` stepper
 	 * - `color`   → `<adw-expanderrow>` with swatch preview, native picker, live hex validation, & swatches
+	 * - `tags`    → `<adw-expanderrow>` with tag entry, Add button, and removable chip wrapbox
 	 * - `path`    → `<adw-actionrow>` with path entry, clear button, format hint, & file/folder picker
 	 * - `text`    → `<adw-actionrow>` with crisp inline entry
 	 */
-	import type { SettingFieldBase } from '#host';
+	import type { ModuleContext, SelectOption, SettingFieldBase } from '#host';
 	import { paths } from '#sys/desktop';
 	import { openFile, pickColor, pickFolder } from '#sys/dialog';
 	import { MatIcon, Slider } from '#ui';
 	import { attachFontPreviewFactory, ref, setup } from '#ui/surface';
+	import IconWell from './IconWell.svelte';
 
 	let {
 		field,
 		value,
+		values,
+		ctx,
 		highlighted = false,
 		highlightSeq = 0,
 		disabled = false,
 		isModified = false,
+		onInput,
 		onChange,
 		onReset,
 		onAction
 	}: {
 		field: SettingFieldBase<any>;
 		value: unknown;
+		values?: Record<string, unknown>;
+		ctx?: ModuleContext<any>;
 		position?: 'single' | 'first' | 'middle' | 'last';
 		highlighted?: boolean;
 		highlightSeq?: number;
 		disabled?: boolean;
 		isModified?: boolean;
+		onInput?: (next: number) => void;
 		onChange: (next: unknown) => void;
 		onReset?: () => void;
 		onAction?: () => void;
@@ -112,9 +120,37 @@
 						? String(field.defaultValue)
 						: ''
 	);
-	const options = $derived(field.options ?? []);
+	const tagsVal = $derived<string[]>(
+		Array.isArray(rawVal) ? rawVal.map((v) => String(v ?? '').trim()).filter(Boolean) : []
+	);
+	const isDisabled = $derived.by(() => {
+		if (disabled) return true;
+		if (typeof field.disabled === 'function') {
+			try {
+				return Boolean(field.disabled(values ?? {}, ctx));
+			} catch {
+				return false;
+			}
+		}
+		return false;
+	});
+	const subtitleText = $derived.by(() => {
+		if (typeof field.subtitle === 'function') {
+			try {
+				return field.subtitle(values ?? {}, ctx) ?? '';
+			} catch {
+				return field.description ?? '';
+			}
+		}
+		if (typeof field.subtitle === 'string') return field.subtitle;
+		if (isDisabled && field.hint) return field.hint;
+		return field.description ?? '';
+	});
+	const options = $derived<readonly SelectOption<any>[]>(
+		field.getOptions ? field.getOptions(ctx) : (field.options ?? [])
+	);
 	const swatches = $derived(field.swatches ?? DEFAULT_SWATCHES);
-	const requiresRestart = $derived(Boolean((field as any).requiresRestart));
+	const requiresRestart = $derived(Boolean(field.requiresRestart));
 
 	const stepVal = $derived(
 		typeof field.step === 'number' && Number.isFinite(field.step) && field.step > 0 ? field.step : 1
@@ -133,16 +169,17 @@
 	}
 
 	function formatWithUnit(v: number): string {
+		if (field.formatValue) return field.formatValue(v);
 		return `${formatNum(v)}${field.unit ? ` ${field.unit}` : ''}`;
 	}
 
 	const fontOptions = $derived<SelectBoxOption[]>(
 		field.kind === 'font'
-			? field.options?.length
-				? field.options.map((o) => ({
+			? options.length > 0
+				? options.map((o) => ({
 						value: String(o.value),
 						label: o.label,
-						previewFont: String(o.value)
+						previewFont: o.previewFont ?? String(o.value)
 					}))
 				: listSystemFontOptions()
 			: []
@@ -160,7 +197,10 @@
 			options.findIndex((o) => Object.is(o.value, rawVal) || String(o.value) === strVal)
 		)
 	);
-	const useComboRow = $derived(field.kind === 'select' && options.length > 4);
+	const useComboRow = $derived(
+		field.kind === 'select' &&
+			(field.presentation === 'combo' || (field.presentation !== 'segmented' && options.length > 4))
+	);
 
 	let rowWidget: any = null;
 
@@ -247,9 +287,7 @@
 				if (scrolledY !== null) lastY = scrolledY;
 			}
 		};
-		timers.push(setTimeout(attempt, 50));
-		timers.push(setTimeout(attempt, 180));
-		timers.push(setTimeout(attempt, 320));
+		timers.push(setTimeout(attempt, 50), setTimeout(attempt, 180), setTimeout(attempt, 320));
 		return () => {
 			for (const t of timers) clearTimeout(t);
 		};
@@ -289,37 +327,33 @@
 	const sliderDisplayNum = $derived(draftVal !== null ? draftVal : numVal);
 	const sliderLabel = $derived(formatWithUnit(sliderDisplayNum));
 
-	function handleSliderDragState(active: boolean): void {
-		isSliderDragging = active;
-		if (!active) {
-			if (sliderCommitTimer) clearTimeout(sliderCommitTimer);
-			sliderCommitTimer = setTimeout(() => {
-				sliderCommitTimer = null;
-				if (!isSliderDragging) draftVal = null;
-			}, 180);
-		}
-	}
-
-	function handleSliderInput(next: number): void {
-		draftVal = next;
-	}
-
-	function handleSliderCommit(next: number): void {
-		if (sliderCommitTimer) {
-			clearTimeout(sliderCommitTimer);
-			sliderCommitTimer = null;
-		}
-		draftVal = next;
-		if (next !== numVal) onChange(next);
+	function clearDraftSoon(): void {
+		if (sliderCommitTimer) clearTimeout(sliderCommitTimer);
 		sliderCommitTimer = setTimeout(() => {
 			sliderCommitTimer = null;
 			if (!isSliderDragging) draftVal = null;
 		}, 180);
 	}
 
+	function handleSliderDragState(active: boolean): void {
+		isSliderDragging = active;
+		if (!active) clearDraftSoon();
+	}
+
+	function handleSliderInput(next: number): void {
+		draftVal = next;
+		onInput?.(next);
+	}
+
+	function handleSliderCommit(next: number): void {
+		draftVal = next;
+		if (next !== numVal) onChange(next);
+		clearDraftSoon();
+	}
+
 	// Numeric stepper helpers (`kind === 'number'`)
-	const canDecrement = $derived(!disabled && numVal > minBound);
-	const canIncrement = $derived(!disabled && numVal < maxBound);
+	const canDecrement = $derived(!isDisabled && numVal > minBound);
+	const canIncrement = $derived(!isDisabled && numVal < maxBound);
 	const stepperLabel = $derived(formatWithUnit(numVal));
 	const boundsHint = $derived.by(() => {
 		const hasMin = Number.isFinite(minBound);
@@ -331,7 +365,7 @@
 	});
 
 	function stepNumber(dir: -1 | 1, multiplier = 1): void {
-		if (disabled) return;
+		if (isDisabled) return;
 		const raw = numVal + dir * stepVal * multiplier;
 		const clamped = Math.max(minBound, Math.min(maxBound, raw));
 		const rounded = Number(clamped.toFixed(stepDecimals));
@@ -363,7 +397,7 @@
 	}
 
 	async function openNativeColorPicker(): Promise<void> {
-		if (disabled) return;
+		if (isDisabled) return;
 		try {
 			const picked = await pickColor({
 				title: field.label,
@@ -376,6 +410,23 @@
 		} catch {
 			// Ignore unsupported headless/portal errors
 		}
+	}
+
+	// Tags chip editor (`kind === 'tags'`)
+	let draftTag = $state('');
+
+	function addTag(): void {
+		if (isDisabled) return;
+		const next = draftTag.trim();
+		if (!next) return;
+		draftTag = '';
+		if (tagsVal.some((t) => t.toLowerCase() === next.toLowerCase())) return;
+		onChange([...tagsVal, next]);
+	}
+
+	function removeTag(tag: string): void {
+		if (isDisabled) return;
+		onChange(tagsVal.filter((t) => t !== tag));
 	}
 
 	// Path field draft, clear, validation, and non-blocking FileDialog browse
@@ -419,13 +470,13 @@
 	}
 
 	function clearPath(): void {
-		if (disabled) return;
+		if (isDisabled) return;
 		draftPath = '';
 		if (strVal !== '') onChange('');
 	}
 
 	async function browsePath(): Promise<void> {
-		if (disabled) return;
+		if (isDisabled) return;
 		try {
 			const initialFolder = resolveInitialFolder(draftPath || strVal);
 			const selected = isFolderField
@@ -442,63 +493,60 @@
 	}
 </script>
 
+{#snippet prefixIcon()}
+	{#if field.icon}
+		<IconWell name={field.icon} />
+	{/if}
+{/snippet}
+
+{#snippet rowMeta(asSuffix: boolean)}
+	{#if requiresRestart}
+		<label
+			type={asSuffix ? 'suffix' : undefined}
+			label="Restart needed"
+			class="m3-restart-pill"
+			valign="center"
+		/>
+	{/if}
+	{#if isModified && onReset}
+		<button
+			type={asSuffix ? 'suffix' : undefined}
+			class="m3-reset-btn"
+			hexpand={false}
+			valign="center"
+			focusable
+			tooltip={`Reset ${field.label} to default`}
+			aria-label={`Reset ${field.label}`}
+			onclick={() => onReset?.()}
+		>
+			<MatIcon name="restart_alt" size={14} />
+		</button>
+	{/if}
+{/snippet}
+
 {#if field.kind === 'toggle'}
 	<adw-switchrow
 		{@attach attachRow}
 		class={highlighted ? 'highlighted' : ''}
 		title={field.label}
-		subtitle={field.description ?? ''}
+		subtitle={subtitleText}
 		active={boolVal}
-		sensitive={!disabled}
+		sensitive={!isDisabled}
 		onchange={(next: boolean) => {
 			if (next !== boolVal) onChange(Boolean(next));
 		}}
 	>
-		{#if field.icon}
-			<box
-				type="prefix"
-				class="m3-pref-icon-well"
-				hexpand={false}
-				vexpand={false}
-				width-request={34}
-				height-request={34}
-				valign="center"
-				halign="center"
-			>
-				<MatIcon name={field.icon} size={17} center />
-			</box>
-		{/if}
-		{#if requiresRestart}
-			<label
-				type="suffix"
-				label="Restart needed"
-				class="m3-restart-pill"
-				valign="center"
-			/>
-		{/if}
-		{#if isModified && onReset}
-			<button
-				type="suffix"
-				class="m3-reset-btn"
-				hexpand={false}
-				valign="center"
-				focusable
-				tooltip={`Reset ${field.label} to default`}
-				aria-label={`Reset ${field.label}`}
-				onclick={() => onReset?.()}
-			>
-				<MatIcon name="restart_alt" size={14} />
-			</button>
-		{/if}
+		{@render prefixIcon()}
+		{@render rowMeta(true)}
 	</adw-switchrow>
 {:else if field.kind === 'font'}
 	<adw-comborow
 		{@attach attachFontCombo}
 		class={highlighted ? 'highlighted' : ''}
 		title={field.label}
-		subtitle={field.description ?? ''}
-		enable-search={true}
-		sensitive={!disabled && fontLabels.length > 0}
+		subtitle={subtitleText}
+		enable-search={field.searchable ?? true}
+		sensitive={!isDisabled && fontLabels.length > 0}
 		items={fontLabels}
 		selected-index={fontSelectedIdx}
 		onchange={(idx: number) => {
@@ -506,51 +554,17 @@
 			if (picked && picked.value !== strVal) onChange(picked.value);
 		}}
 	>
-		{#if field.icon}
-			<box
-				type="prefix"
-				class="m3-pref-icon-well"
-				hexpand={false}
-				vexpand={false}
-				width-request={34}
-				height-request={34}
-				valign="center"
-				halign="center"
-			>
-				<MatIcon name={field.icon} size={17} center />
-			</box>
-		{/if}
-		{#if requiresRestart}
-			<label
-				type="suffix"
-				label="Restart needed"
-				class="m3-restart-pill"
-				valign="center"
-			/>
-		{/if}
-		{#if isModified && onReset}
-			<button
-				type="suffix"
-				class="m3-reset-btn"
-				hexpand={false}
-				valign="center"
-				focusable
-				tooltip={`Reset ${field.label} to default`}
-				aria-label={`Reset ${field.label}`}
-				onclick={() => onReset?.()}
-			>
-				<MatIcon name="restart_alt" size={14} />
-			</button>
-		{/if}
+		{@render prefixIcon()}
+		{@render rowMeta(true)}
 	</adw-comborow>
 {:else if useComboRow}
 	<adw-comborow
 		{@attach attachRow}
 		class={highlighted ? 'highlighted' : ''}
 		title={field.label}
-		subtitle={field.description ?? ''}
-		enable-search={optionLabels.length > 6}
-		sensitive={!disabled && optionLabels.length > 0}
+		subtitle={subtitleText}
+		enable-search={field.searchable ?? optionLabels.length > 6}
+		sensitive={!isDisabled && optionLabels.length > 0}
 		items={optionLabels}
 		selected-index={selectedIdx}
 		onchange={(idx: number) => {
@@ -558,83 +572,21 @@
 			if (picked && !Object.is(picked.value, rawVal)) onChange(picked.value);
 		}}
 	>
-		{#if field.icon}
-			<box
-				type="prefix"
-				class="m3-pref-icon-well"
-				hexpand={false}
-				vexpand={false}
-				width-request={34}
-				height-request={34}
-				valign="center"
-				halign="center"
-			>
-				<MatIcon name={field.icon} size={17} center />
-			</box>
-		{/if}
-		{#if requiresRestart}
-			<label
-				type="suffix"
-				label="Restart needed"
-				class="m3-restart-pill"
-				valign="center"
-			/>
-		{/if}
-		{#if isModified && onReset}
-			<button
-				type="suffix"
-				class="m3-reset-btn"
-				hexpand={false}
-				valign="center"
-				focusable
-				tooltip={`Reset ${field.label} to default`}
-				aria-label={`Reset ${field.label}`}
-				onclick={() => onReset?.()}
-			>
-				<MatIcon name="restart_alt" size={14} />
-			</button>
-		{/if}
+		{@render prefixIcon()}
+		{@render rowMeta(true)}
 	</adw-comborow>
 {:else if field.kind === 'color'}
 	<adw-expanderrow
 		{@attach attachRow}
 		class={highlighted ? 'highlighted' : ''}
 		title={field.label}
-		subtitle={field.description ?? ''}
+		subtitle={subtitleText}
 		expanded={true}
-		sensitive={!disabled}
+		sensitive={!isDisabled}
 	>
-		{#if field.icon}
-			<box
-				type="prefix"
-				class="m3-pref-icon-well"
-				hexpand={false}
-				vexpand={false}
-				width-request={34}
-				height-request={34}
-				valign="center"
-				halign="center"
-			>
-				<MatIcon name={field.icon} size={17} center />
-			</box>
-		{/if}
+		{@render prefixIcon()}
 		<box type="suffix" spacing={8} valign="center">
-			{#if requiresRestart}
-				<label label="Restart needed" class="m3-restart-pill" valign="center" />
-			{/if}
-			{#if isModified && onReset}
-				<button
-					class="m3-reset-btn"
-					hexpand={false}
-					valign="center"
-					focusable
-					tooltip={`Reset ${field.label} to default`}
-					aria-label={`Reset ${field.label}`}
-					onclick={() => onReset?.()}
-				>
-					<MatIcon name="restart_alt" size={14} />
-				</button>
-			{/if}
+			{@render rowMeta(false)}
 			{#if colorHasError}
 				<label label="Invalid hex" class="m3-field-error" valign="center" />
 			{/if}
@@ -692,50 +644,81 @@
 			{/each}
 		</box>
 	</adw-expanderrow>
+{:else if field.kind === 'tags'}
+	<adw-expanderrow
+		{@attach attachRow}
+		class={highlighted ? 'highlighted' : ''}
+		title={field.label}
+		subtitle={subtitleText}
+		expanded={true}
+		sensitive={!isDisabled}
+	>
+		{@render prefixIcon()}
+		<box type="suffix" spacing={6} valign="center">
+			{@render rowMeta(false)}
+			<entry
+				{@attach attachEntry}
+				class="m3-entry"
+				width-chars={18}
+				text={draftTag}
+				placeholder-text={field.placeholder ?? 'Add tag…'}
+				aria-label={`Add ${field.label}`}
+				oninput={(val: unknown) => {
+					draftTag = String(val ?? '');
+				}}
+				onactivate={() => addTag()}
+			/>
+			<button
+				class="shell-btn"
+				hexpand={false}
+				valign="center"
+				focusable
+				sensitive={!isDisabled && draftTag.trim().length > 0}
+				aria-label={`Add tag to ${field.label}`}
+				onclick={() => addTag()}
+			>
+				<label label="Add" />
+			</button>
+		</box>
+		<box type="row" class="m3-swatch-strip" spacing={6} valign="center" hexpand>
+			{#if tagsVal.length === 0}
+				<label label="None configured" class="m3-pref-desc" xalign={0} />
+			{:else}
+				<adw-wrapbox child-spacing={6} line-spacing={6} hexpand>
+					{#each tagsVal as tag (tag.toLowerCase())}
+						<button
+							class="shell-chip sm"
+							focusable
+							sensitive={!isDisabled}
+							tooltip={`Remove "${tag}"`}
+							aria-label={`Remove ${tag}`}
+							onclick={() => removeTag(tag)}
+						>
+							<box spacing={4} valign="center">
+								<label label={tag} />
+								<MatIcon name="close" size={12} />
+							</box>
+						</button>
+					{/each}
+				</adw-wrapbox>
+			{/if}
+		</box>
+	</adw-expanderrow>
 {:else}
 	<adw-actionrow
 		{@attach attachRow}
 		class={highlighted ? 'highlighted' : ''}
 		title={field.label}
-		subtitle={field.description ?? ''}
+		subtitle={subtitleText}
 		activatable={field.kind === 'action'}
-		sensitive={!disabled}
+		sensitive={!isDisabled}
 		onactivated={() => {
 			if (field.kind === 'action') onAction?.();
 		}}
 	>
-		{#if field.icon}
-			<box
-				type="prefix"
-				class="m3-pref-icon-well"
-				hexpand={false}
-				vexpand={false}
-				width-request={34}
-				height-request={34}
-				valign="center"
-				halign="center"
-			>
-				<MatIcon name={field.icon} size={17} center />
-			</box>
-		{/if}
-
+		{@render prefixIcon()}
 		<box type="suffix" spacing={8} valign="center">
-			{#if requiresRestart}
-				<label label="Restart needed" class="m3-restart-pill" valign="center" />
-			{/if}
-			{#if isModified && onReset}
-				<button
-					class="m3-reset-btn"
-					hexpand={false}
-					valign="center"
-					focusable
-					tooltip={`Reset ${field.label} to default`}
-					aria-label={`Reset ${field.label}`}
-					onclick={() => onReset?.()}
-				>
-					<MatIcon name="restart_alt" size={14} />
-				</button>
-			{/if}
+			{@render rowMeta(false)}
 
 			{#if field.kind === 'select'}
 				<box class="m3-segmented" spacing={2} hexpand={false} valign="center">
@@ -743,13 +726,21 @@
 						<button
 							class={`m3-seg-btn${idx === selectedIdx ? ' active' : ''}`}
 							focusable
+							disabled={isDisabled || Boolean(opt.disabled)}
 							aria-label={`${field.label}: ${opt.label}`}
 							aria-pressed={idx === selectedIdx}
 							onclick={() => {
 								if (!Object.is(opt.value, rawVal)) onChange(opt.value);
 							}}
 						>
-							<label label={opt.label} />
+							{#if opt.icon}
+								<box spacing={5} valign="center">
+									<MatIcon name={opt.icon} size={14} />
+									<label label={opt.label} />
+								</box>
+							{:else}
+								<label label={opt.label} />
+							{/if}
 						</button>
 					{/each}
 				</box>
@@ -772,7 +763,7 @@
 							min={field.min ?? 0}
 							max={field.max ?? 100}
 							step={stepVal}
-							{disabled}
+							disabled={isDisabled}
 							label={field.label}
 							valueText={sliderLabel}
 							ondragstate={handleSliderDragState}
@@ -845,7 +836,7 @@
 							onactivate={() => commitPathEntry()}
 							onblur={() => commitPathEntry()}
 						/>
-						{#if draftPath.length > 0 && !disabled}
+						{#if draftPath.length > 0 && !isDisabled}
 							<button
 								class="m3-entry-clear-btn"
 								focusable
@@ -865,7 +856,7 @@
 					<button
 						class="m3-path-browse-btn"
 						focusable
-						sensitive={!disabled}
+						sensitive={!isDisabled}
 						hexpand={false}
 						vexpand={false}
 						width-request={32}

@@ -64,14 +64,11 @@
 			]);
 			if (destroyed || seq !== refreshSeq) return;
 
-			const defaultMatch = dOut.match(/:\s*(\S+)/);
-			const defaultName = defaultMatch?.[1] ?? '';
+			const defaultName = dOut.match(/:\s*(\S+)/)?.[1] ?? '';
 
 			const jobCounts = new Map<string, number>();
 			for (const line of jOut.split('\n')) {
-				const trimmed = line.trim();
-				if (!trimmed) continue;
-				const jobId = trimmed.split(/\s+/)[0] ?? '';
+				const jobId = line.trim().split(/\s+/)[0] ?? '';
 				const lastDash = jobId.lastIndexOf('-');
 				if (lastDash > 0) {
 					const pName = jobId.slice(0, lastDash);
@@ -107,88 +104,44 @@
 			cupsAvailable = false;
 			printers = [];
 			if (!keepStatus) {
-				status = {
-					tone: 'warn',
-					text: 'Could not query CUPS scheduler',
-					detail: String(e?.message ?? e)
-				};
+				status = { tone: 'warn', text: 'Could not query CUPS scheduler', detail: String(e?.message ?? e) };
 			}
 		} finally {
-			if (!destroyed && seq === refreshSeq) {
-				busy = false;
-			}
+			if (!destroyed && seq === refreshSeq) busy = false;
 		}
 	}
 
-	async function setDefault(name: string): Promise<void> {
+	async function runPrinterAction(argv: string[], okText: string, errText: string): Promise<void> {
 		if (busy) return;
 		busy = true;
 		status = null;
 		try {
-			await runCmd(['lpoptions', '-d', name], true);
+			await runCmd(argv, true);
 			if (destroyed) return;
-			status = { tone: 'success', text: `Default printer set to "${name}"` };
+			status = { tone: 'success', text: okText };
 			await refreshPrinters(true);
 		} catch (e: any) {
 			if (!destroyed) {
-				status = {
-					tone: 'danger',
-					text: `Failed to set default printer "${name}"`,
-					detail: String(e?.message ?? e)
-				};
+				status = { tone: 'danger', text: errText, detail: String(e?.message ?? e) };
 				busy = false;
 			}
 		}
 	}
 
-	async function togglePause(p: PrinterEntry): Promise<void> {
-		if (busy) return;
-		busy = true;
-		status = null;
+	const setDefault = (name: string) =>
+		runPrinterAction(['lpoptions', '-d', name], `Default printer set to "${name}"`, `Failed to set default printer "${name}"`);
+
+	const togglePause = (p: PrinterEntry) => {
 		const resuming = p.state === 'paused';
-		try {
-			await runCmd([resuming ? 'cupsenable' : 'cupsdisable', p.name], true);
-			if (destroyed) return;
-			status = {
-				tone: 'success',
-				text: `${resuming ? 'Resumed' : 'Paused'} printer "${p.name}"`
-			};
-			await refreshPrinters(true);
-		} catch (e: any) {
-			if (!destroyed) {
-				status = {
-					tone: 'danger',
-					text: `Could not ${resuming ? 'resume' : 'pause'} "${p.name}"`,
-					detail: String(e?.message ?? e)
-				};
-				busy = false;
-			}
-		}
-	}
+		return runPrinterAction(
+			[resuming ? 'cupsenable' : 'cupsdisable', p.name],
+			`${resuming ? 'Resumed' : 'Paused'} printer "${p.name}"`,
+			`Could not ${resuming ? 'resume' : 'pause'} "${p.name}"`
+		);
+	};
 
-	async function clearQueue(p: PrinterEntry): Promise<void> {
-		if (busy) return;
-		busy = true;
-		status = null;
-		try {
-			await runCmd(['cancel', '-a', p.name], true);
-			if (destroyed) return;
-			status = {
-				tone: 'success',
-				text: `Cleared print queue for "${p.name}"`
-			};
-			await refreshPrinters(true);
-		} catch (e: any) {
-			if (!destroyed) {
-				status = {
-					tone: 'danger',
-					text: `Could not clear print queue for "${p.name}"`,
-					detail: String(e?.message ?? e)
-				};
-				busy = false;
-			}
-		}
-	}
+	const clearQueue = (p: PrinterEntry) =>
+		runPrinterAction(['cancel', '-a', p.name], `Cleared print queue for "${p.name}"`, `Could not clear print queue for "${p.name}"`);
 
 	async function openCupsWeb(): Promise<void> {
 		const ok = await apps.openUri('http://localhost:631');
@@ -203,14 +156,19 @@
 
 	function printerSubtitle(p: PrinterEntry): string {
 		const stateLabel = p.state === 'paused' ? 'Paused' : p.state === 'printing' ? 'Printing' : 'Idle';
-		const jobsLabel = p.jobs > 0 ? ` · ${p.jobs} job${p.jobs === 1 ? '' : 's'} queued` : '';
-		return `${stateLabel}${jobsLabel}`;
+		return `${stateLabel}${p.jobs > 0 ? ` · ${p.jobs} job${p.jobs === 1 ? '' : 's'} queued` : ''}`;
 	}
 
 	onMount(() => {
 		void refreshPrinters();
 	});
 </script>
+
+{#snippet actionBtn(label: string, ariaLabel: string, onclick: () => void)}
+	<button class="shell-btn" focusable aria-label={ariaLabel} sensitive={!busy} {onclick}>
+		<label {label} />
+	</button>
+{/snippet}
 
 <box orientation="vertical" spacing={16} hexpand={true}>
 	<StatusBanner {status} ondismiss={() => (status = null)} />
@@ -271,11 +229,7 @@
 			/>
 		{:else}
 			{#each printers as p (p.name)}
-				<adw-actionrow
-					title={p.name}
-					subtitle={printerSubtitle(p)}
-					tooltip={p.detail}
-				>
+				<adw-actionrow title={p.name} subtitle={printerSubtitle(p)} tooltip={p.detail}>
 					<box
 						type="prefix"
 						class="m3-pref-icon-well"
@@ -292,36 +246,16 @@
 						{#if p.isDefault}
 							<label label="Default" class="m3-prot-pill" />
 						{:else}
-							<button
-								class="shell-btn"
-								focusable
-								aria-label={`Set ${p.name} as default printer`}
-								sensitive={!busy}
-								onclick={() => void setDefault(p.name)}
-							>
-								<label label="Set Default" />
-							</button>
+							{@render actionBtn('Set Default', `Set ${p.name} as default printer`, () => void setDefault(p.name))}
 						{/if}
 						{#if p.jobs > 0}
-							<button
-								class="shell-btn"
-								focusable
-								aria-label={`Clear print queue for ${p.name}`}
-								sensitive={!busy}
-								onclick={() => void clearQueue(p)}
-							>
-								<label label="Clear Queue" />
-							</button>
+							{@render actionBtn('Clear Queue', `Clear print queue for ${p.name}`, () => void clearQueue(p))}
 						{/if}
-						<button
-							class="shell-btn"
-							focusable
-							aria-label={`${p.state === 'paused' ? 'Resume' : 'Pause'} printer ${p.name}`}
-							sensitive={!busy}
-							onclick={() => void togglePause(p)}
-						>
-							<label label={p.state === 'paused' ? 'Resume' : 'Pause'} />
-						</button>
+						{@render actionBtn(
+							p.state === 'paused' ? 'Resume' : 'Pause',
+							`${p.state === 'paused' ? 'Resume' : 'Pause'} printer ${p.name}`,
+							() => void togglePause(p)
+						)}
 					</box>
 				</adw-actionrow>
 			{/each}

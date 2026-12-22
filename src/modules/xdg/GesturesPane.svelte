@@ -59,6 +59,27 @@
 		bindings: GestureBindSpec[];
 	}
 
+	type TuningKey =
+		| 'sensitivity'
+		| 'deadzone_px'
+		| 'commit_threshold'
+		| 'velocity_threshold'
+		| 'axis_lock_ratio'
+		| 'edge_zone_px';
+
+	interface TuningSliderSpec {
+		readonly key: TuningKey;
+		readonly title: string;
+		readonly subtitle: string;
+		readonly icon: string;
+		readonly label: string;
+		readonly min: number;
+		readonly max: number;
+		readonly step: number;
+		readonly format: (v: number) => string;
+		readonly commit: (v: number) => number;
+	}
+
 	interface RetainedGesturesState {
 		backend: string;
 		writable: boolean;
@@ -111,6 +132,81 @@
 		gestures: DEFAULT_GESTURES
 	};
 
+	const TUNING_SLIDERS: readonly TuningSliderSpec[] = [
+		{
+			key: 'sensitivity',
+			title: 'Sensitivity',
+			subtitle: 'Travel multiplier for drag distance and live panel progress',
+			icon: 'speed',
+			label: 'Gesture Sensitivity',
+			min: 0.25,
+			max: 3,
+			step: 0.05,
+			format: (v) => `${v.toFixed(2)}×`,
+			commit: (v) => Number(v.toFixed(2))
+		},
+		{
+			key: 'deadzone_px',
+			title: 'Deadzone',
+			subtitle: 'Minimum travel before locking a gesture direction',
+			icon: 'open_with',
+			label: 'Gesture Deadzone',
+			min: 4,
+			max: 64,
+			step: 1,
+			format: (v) => `${Math.round(v)} px`,
+			commit: (v) => Math.round(v)
+		},
+		{
+			key: 'commit_threshold',
+			title: 'Commit Threshold',
+			subtitle: 'Progress required to keep a panel open or trigger an action on release',
+			icon: 'check_circle',
+			label: 'Commit Threshold',
+			min: 0.15,
+			max: 0.85,
+			step: 0.01,
+			format: (v) => `${Math.round(v * 100)}%`,
+			commit: (v) => Number(v.toFixed(2))
+		},
+		{
+			key: 'velocity_threshold',
+			title: 'Flick Velocity Threshold',
+			subtitle: 'Fast swipe speed (progress/sec) that commits even below threshold',
+			icon: 'bolt',
+			label: 'Flick Velocity Threshold',
+			min: 0.2,
+			max: 5,
+			step: 0.1,
+			format: (v) => `${v.toFixed(1)}/s`,
+			commit: (v) => Number(v.toFixed(1))
+		},
+		{
+			key: 'axis_lock_ratio',
+			title: 'Axis Lock Ratio',
+			subtitle: 'Prevents accidental diagonal misfires between horizontal and vertical swipes',
+			icon: 'straighten',
+			label: 'Axis Lock Ratio',
+			min: 1,
+			max: 2.5,
+			step: 0.05,
+			format: (v) => `${v.toFixed(2)}×`,
+			commit: (v) => Number(v.toFixed(2))
+		},
+		{
+			key: 'edge_zone_px',
+			title: 'Touchscreen Edge Zone',
+			subtitle: 'Capture thickness along all four screen edges',
+			icon: 'border_outer',
+			label: 'Touchscreen Edge Zone',
+			min: 8,
+			max: 64,
+			step: 1,
+			format: (v) => `${Math.round(v)} px`,
+			commit: (v) => Math.round(v)
+		}
+	];
+
 	const ACTION_OPTIONS: readonly SelectBoxOption[] = [
 		{ value: 'builtin:view_scroll', label: 'Column Scroll (1:1)' },
 		{ value: 'builtin:workspace_switch', label: 'Workspace Switch (1:1)' },
@@ -153,6 +249,15 @@
 		{ edge: 'right', label: 'Right Edge (Swipe Left)', inward: 'left', icon: 'align_horizontal_right' }
 	];
 
+	const DIR_ICONS: Record<GestureDirection, string> = {
+		up: 'arrow_upward',
+		down: 'arrow_downward',
+		left: 'arrow_back',
+		right: 'arrow_forward'
+	};
+
+	const cap = (s: string): string => (s ? s[0]!.toUpperCase() + s.slice(1) : '');
+
 	function actionToPreset(action: GestureAction): string {
 		if (action.type === 'built_in') return `builtin:${action.action}`;
 		if (action.type === 'stream') return `stream:${action.id}`;
@@ -170,29 +275,18 @@
 		return { type: 'spawn', command: parts.length > 0 ? parts : ['true'] };
 	}
 
-	function dirIcon(dir: GestureDirection): string {
-		if (dir === 'up') return 'arrow_upward';
-		if (dir === 'down') return 'arrow_downward';
-		if (dir === 'left') return 'arrow_back';
-		return 'arrow_forward';
-	}
-
-	function cap(s: string): string {
-		return s ? s[0]!.toUpperCase() + s.slice(1) : '';
-	}
-
 	let { ctx }: { ctx?: ModuleContext<any> | null } = $props();
 
 	const retained = $derived(
 		createRetainedValue<RetainedGesturesState>(ctx ?? null, 'compositor:gestures', INITIAL_FALLBACK)
 	);
-	const state = $derived(retained.active ? retained.value : INITIAL_FALLBACK);
-	const cfg = $derived<GesturesConfig>(state.gestures ?? DEFAULT_GESTURES);
-	const writable = $derived(Boolean(state.writable));
+	const gestureState = $derived(retained.active ? retained.value : INITIAL_FALLBACK);
+	const cfg = $derived<GesturesConfig>(gestureState.gestures ?? DEFAULT_GESTURES);
+	const writable = $derived(Boolean(gestureState.writable));
 
 	let status = $state<PaneStatus | null>(null);
 	let liveEvent = $state<LiveGestureEvent | null>(null);
-	let sliderPreview = $state<Partial<GesturesConfig>>({});
+	let sliderPreview = $state<Partial<Record<TuningKey, number>>>({});
 	let previewTimer: ReturnType<typeof setTimeout> | null = null;
 	let newFingers = $state('4');
 	let newDirection = $state<GestureDirection>('right');
@@ -212,62 +306,34 @@
 	$effect(() => {
 		if (!ctx?.on) return;
 		return ctx.on<LiveGestureEvent>('compositor:gesture', (ev) => {
-			if (ev && typeof ev === 'object') {
-				liveEvent = ev;
-			}
+			if (ev && typeof ev === 'object') liveEvent = ev;
 		});
 	});
 
 	function emitPatch(patch: Record<string, unknown>, isPreview = false): void {
 		if (!ctx?.emit || !writable) return;
 		ctx.emit('compositor:gestures:patch', patch);
-		if (!isPreview) {
-			status = { tone: 'ok', text: 'Gesture settings updated' };
-		}
+		if (!isPreview) status = { tone: 'success', text: 'Gesture settings updated' };
 	}
 
-	function updateBindings(next: GestureBindSpec[]): void {
-		emitPatch({ bindings: next });
-	}
-
-	function patchBinding(id: string, updater: (b: GestureBindSpec) => GestureBindSpec): void {
+	const updateBindings = (next: GestureBindSpec[]) => emitPatch({ bindings: next });
+	const patchBinding = (id: string, updater: (b: GestureBindSpec) => GestureBindSpec) =>
 		updateBindings(cfg.bindings.map((b) => (b.id === id ? updater(b) : b)));
-	}
-
-	function removeBinding(id: string): void {
-		updateBindings(cfg.bindings.filter((b) => b.id !== id));
-	}
+	const removeBinding = (id: string) => updateBindings(cfg.bindings.filter((b) => b.id !== id));
 
 	function addTouchpadBinding(): void {
 		const fingers = Number(newFingers) === 3 ? 3 : 4;
 		const direction = newDirection;
 		const id = `tp-${fingers}f-${direction}-${Date.now().toString(36).slice(-4)}`;
-		const next: GestureBindSpec = {
-			id,
-			enabled: true,
-			device: 'touchpad',
-			kind: 'swipe',
-			fingers,
-			direction,
-			action: { type: 'stream', id: 'shell:launcher' },
-			invert: false
-		};
-		updateBindings([...cfg.bindings, next]);
+		updateBindings([
+			...cfg.bindings,
+			{ id, enabled: true, device: 'touchpad', kind: 'swipe', fingers, direction, action: { type: 'stream', id: 'shell:launcher' }, invert: false }
+		]);
 	}
 
 	function resetDefaults(): void {
-		emitPatch({
-			enabled: DEFAULT_GESTURES.enabled,
-			natural_direction: DEFAULT_GESTURES.natural_direction,
-			sensitivity: DEFAULT_GESTURES.sensitivity,
-			deadzone_px: DEFAULT_GESTURES.deadzone_px,
-			commit_threshold: DEFAULT_GESTURES.commit_threshold,
-			velocity_threshold: DEFAULT_GESTURES.velocity_threshold,
-			axis_lock_ratio: DEFAULT_GESTURES.axis_lock_ratio,
-			edge_zone_px: DEFAULT_GESTURES.edge_zone_px,
-			bindings: DEFAULT_BINDINGS.map((b) => ({ ...b }))
-		});
-		status = { tone: 'ok', text: 'Gestures reset to defaults' };
+		emitPatch({ ...DEFAULT_GESTURES, bindings: DEFAULT_BINDINGS.map((b) => ({ ...b })) });
+		status = { tone: 'success', text: 'Gestures reset to defaults' };
 	}
 
 	function setEdgeAction(edge: GestureEdge, inward: GestureDirection, preset: string): void {
@@ -282,39 +348,49 @@
 		} else {
 			updateBindings([
 				...cfg.bindings,
-				{
-					id: `ts-edge-${edge}`,
-					enabled: true,
-					device: 'touchscreen',
-					kind: 'edge_swipe',
-					fingers: 1,
-					direction: inward,
-					edge,
-					action,
-					invert: false
-				}
+				{ id: `ts-edge-${edge}`, enabled: true, device: 'touchscreen', kind: 'edge_swipe', fingers: 1, direction: inward, edge, action, invert: false }
 			]);
 		}
 	}
 
-	const touchpadBindings = $derived(
-		cfg.bindings.filter((b) => b.kind === 'swipe')
-	);
-
-	const sensShown = $derived(sliderPreview.sensitivity ?? cfg.sensitivity);
-	const deadzoneShown = $derived(sliderPreview.deadzone_px ?? cfg.deadzone_px);
-	const commitShown = $derived(sliderPreview.commit_threshold ?? cfg.commit_threshold);
-	const velocityShown = $derived(sliderPreview.velocity_threshold ?? cfg.velocity_threshold);
-	const axisRatioShown = $derived(sliderPreview.axis_lock_ratio ?? cfg.axis_lock_ratio);
-	const edgeZoneShown = $derived(sliderPreview.edge_zone_px ?? cfg.edge_zone_px);
+	const touchpadBindings = $derived(cfg.bindings.filter((b) => b.kind === 'swipe'));
 </script>
+
+{#snippet iconWell(name: string)}
+	<box
+		type="prefix"
+		class="m3-pref-icon-well"
+		hexpand={false}
+		vexpand={false}
+		width-request={34}
+		height-request={34}
+		valign="center"
+		halign="center"
+	>
+		<MatIcon {name} size={17} center />
+	</box>
+{/snippet}
+
+{#snippet switchRow(title: string, subtitle: string, icon: string, active: boolean, onChange: (next: boolean) => void)}
+	<adw-switchrow
+		{title}
+		{subtitle}
+		{active}
+		sensitive={writable}
+		onchange={(next: boolean) => {
+			if (next !== active) onChange(next);
+		}}
+	>
+		{@render iconWell(icon)}
+	</adw-switchrow>
+{/snippet}
 
 <box orientation="vertical" spacing={18} hexpand={true}>
 	{#if !writable}
 		<StatusBanner
 			status={{
 				tone: 'warn',
-				text: `Gesture engine unavailable (${state.backend})`,
+				text: `Gesture engine unavailable (${gestureState.backend})`,
 				detail: 'Restart sauce-compositor after building to enable customizable live gestures and IPC streaming.'
 			}}
 		/>
@@ -335,29 +411,10 @@
 				? `Target: ${liveEvent.id} · Velocity: ${liveEvent.velocity.toFixed(2)}/s${liveEvent.committed ? ' · Committed' : ''}`
 				: 'Perform a swipe gesture to verify direction, deadzone, and commit threshold'}
 		>
-			<box
-				type="prefix"
-				class="m3-pref-icon-well"
-				hexpand={false}
-				vexpand={false}
-				width-request={34}
-				height-request={34}
-				valign="center"
-				halign="center"
-			>
-				<MatIcon name="swipe" size={17} center />
-			</box>
+			{@render iconWell('swipe')}
 			<box type="suffix" spacing={10} valign="center" width-request={200}>
-				<progressbar
-					fraction={Math.max(0, Math.min(1, liveEvent?.progress ?? 0))}
-					hexpand={true}
-					valign="center"
-				/>
-				<label
-					label={`${Math.round((liveEvent?.progress ?? 0) * 100)}%`}
-					width-chars={4}
-					xalign={1}
-				/>
+				<progressbar fraction={Math.max(0, Math.min(1, liveEvent?.progress ?? 0))} hexpand={true} valign="center" />
+				<label label={`${Math.round((liveEvent?.progress ?? 0) * 100)}%`} width-chars={4} xalign={1} />
 			</box>
 		</adw-actionrow>
 	</adw-preferencesgroup>
@@ -367,189 +424,33 @@
 		title="Global Tuning"
 		description="Shared feel, thresholds, and edge capture geometry across touchpad and touchscreen"
 	>
-		<adw-switchrow
-			title="Enable Gesture Engine"
-			subtitle="Handle configured multi-finger swipes and touchscreen edge drags"
-			active={cfg.enabled}
-			sensitive={writable}
-			onchange={(next: boolean) => {
-				if (next !== cfg.enabled) emitPatch({ enabled: next });
-			}}
-		>
-			<box type="prefix" class="m3-pref-icon-well" hexpand={false} vexpand={false} width-request={34} height-request={34} valign="center" halign="center">
-				<MatIcon name="touch_app" size={17} center />
-			</box>
-		</adw-switchrow>
+		{@render switchRow('Enable Gesture Engine', 'Handle configured multi-finger swipes and touchscreen edge drags', 'touch_app', cfg.enabled, (next) => emitPatch({ enabled: next }))}
+		{@render switchRow('Natural Direction', 'Match built-in scroll and workspace gestures to physical finger direction', 'swap_vert', cfg.natural_direction, (next) => emitPatch({ natural_direction: next }))}
 
-		<adw-switchrow
-			title="Natural Direction"
-			subtitle="Match built-in scroll and workspace gestures to physical finger direction"
-			active={cfg.natural_direction}
-			sensitive={writable}
-			onchange={(next: boolean) => {
-				if (next !== cfg.natural_direction) emitPatch({ natural_direction: next });
-			}}
-		>
-			<box type="prefix" class="m3-pref-icon-well" hexpand={false} vexpand={false} width-request={34} height-request={34} valign="center" halign="center">
-				<MatIcon name="swap_vert" size={17} center />
-			</box>
-		</adw-switchrow>
-
-		<adw-actionrow title="Sensitivity" subtitle="Travel multiplier for drag distance and live panel progress">
-			<box type="prefix" class="m3-pref-icon-well" hexpand={false} vexpand={false} width-request={34} height-request={34} valign="center" halign="center">
-				<MatIcon name="speed" size={17} center />
-			</box>
-			<box type="suffix" valign="center" width-request={220}>
-				<Slider
-					value={sensShown}
-					min={0.25}
-					max={3}
-					step={0.05}
-					size="sm"
-					disabled={!writable}
-					label="Gesture Sensitivity"
-					valueText={`${sensShown.toFixed(2)}×`}
-					oninput={(v: number) => {
-						sliderPreview = { ...sliderPreview, sensitivity: v };
-					}}
-					onchange={(v: number) => {
-						sliderPreview = { ...sliderPreview, sensitivity: v };
-						emitPatch({ sensitivity: Number(v.toFixed(2)) });
-						clearPreviewSoon();
-					}}
-				/>
-			</box>
-		</adw-actionrow>
-
-		<adw-actionrow title="Deadzone" subtitle="Minimum travel before locking a gesture direction">
-			<box type="prefix" class="m3-pref-icon-well" hexpand={false} vexpand={false} width-request={34} height-request={34} valign="center" halign="center">
-				<MatIcon name="open_with" size={17} center />
-			</box>
-			<box type="suffix" valign="center" width-request={220}>
-				<Slider
-					value={deadzoneShown}
-					min={4}
-					max={64}
-					step={1}
-					size="sm"
-					disabled={!writable}
-					label="Gesture Deadzone"
-					valueText={`${Math.round(deadzoneShown)} px`}
-					oninput={(v: number) => {
-						sliderPreview = { ...sliderPreview, deadzone_px: v };
-					}}
-					onchange={(v: number) => {
-						sliderPreview = { ...sliderPreview, deadzone_px: v };
-						emitPatch({ deadzone_px: Math.round(v) });
-						clearPreviewSoon();
-					}}
-				/>
-			</box>
-		</adw-actionrow>
-
-		<adw-actionrow title="Commit Threshold" subtitle="Progress required to keep a panel open or trigger an action on release">
-			<box type="prefix" class="m3-pref-icon-well" hexpand={false} vexpand={false} width-request={34} height-request={34} valign="center" halign="center">
-				<MatIcon name="check_circle" size={17} center />
-			</box>
-			<box type="suffix" valign="center" width-request={220}>
-				<Slider
-					value={commitShown}
-					min={0.15}
-					max={0.85}
-					step={0.01}
-					size="sm"
-					disabled={!writable}
-					label="Commit Threshold"
-					valueText={`${Math.round(commitShown * 100)}%`}
-					oninput={(v: number) => {
-						sliderPreview = { ...sliderPreview, commit_threshold: v };
-					}}
-					onchange={(v: number) => {
-						sliderPreview = { ...sliderPreview, commit_threshold: v };
-						emitPatch({ commit_threshold: Number(v.toFixed(2)) });
-						clearPreviewSoon();
-					}}
-				/>
-			</box>
-		</adw-actionrow>
-
-		<adw-actionrow title="Flick Velocity Threshold" subtitle="Fast swipe speed (progress/sec) that commits even below threshold">
-			<box type="prefix" class="m3-pref-icon-well" hexpand={false} vexpand={false} width-request={34} height-request={34} valign="center" halign="center">
-				<MatIcon name="bolt" size={17} center />
-			</box>
-			<box type="suffix" valign="center" width-request={220}>
-				<Slider
-					value={velocityShown}
-					min={0.2}
-					max={5}
-					step={0.1}
-					size="sm"
-					disabled={!writable}
-					label="Flick Velocity Threshold"
-					valueText={`${velocityShown.toFixed(1)}/s`}
-					oninput={(v: number) => {
-						sliderPreview = { ...sliderPreview, velocity_threshold: v };
-					}}
-					onchange={(v: number) => {
-						sliderPreview = { ...sliderPreview, velocity_threshold: v };
-						emitPatch({ velocity_threshold: Number(v.toFixed(1)) });
-						clearPreviewSoon();
-					}}
-				/>
-			</box>
-		</adw-actionrow>
-
-		<adw-actionrow title="Axis Lock Ratio" subtitle="Prevents accidental diagonal misfires between horizontal and vertical swipes">
-			<box type="prefix" class="m3-pref-icon-well" hexpand={false} vexpand={false} width-request={34} height-request={34} valign="center" halign="center">
-				<MatIcon name="straighten" size={17} center />
-			</box>
-			<box type="suffix" valign="center" width-request={220}>
-				<Slider
-					value={axisRatioShown}
-					min={1}
-					max={2.5}
-					step={0.05}
-					size="sm"
-					disabled={!writable}
-					label="Axis Lock Ratio"
-					valueText={`${axisRatioShown.toFixed(2)}×`}
-					oninput={(v: number) => {
-						sliderPreview = { ...sliderPreview, axis_lock_ratio: v };
-					}}
-					onchange={(v: number) => {
-						sliderPreview = { ...sliderPreview, axis_lock_ratio: v };
-						emitPatch({ axis_lock_ratio: Number(v.toFixed(2)) });
-						clearPreviewSoon();
-					}}
-				/>
-			</box>
-		</adw-actionrow>
-
-		<adw-actionrow title="Touchscreen Edge Zone" subtitle="Capture thickness along all four screen edges">
-			<box type="prefix" class="m3-pref-icon-well" hexpand={false} vexpand={false} width-request={34} height-request={34} valign="center" halign="center">
-				<MatIcon name="border_outer" size={17} center />
-			</box>
-			<box type="suffix" valign="center" width-request={220}>
-				<Slider
-					value={edgeZoneShown}
-					min={8}
-					max={64}
-					step={1}
-					size="sm"
-					disabled={!writable}
-					label="Touchscreen Edge Zone"
-					valueText={`${Math.round(edgeZoneShown)} px`}
-					oninput={(v: number) => {
-						sliderPreview = { ...sliderPreview, edge_zone_px: v };
-					}}
-					onchange={(v: number) => {
-						sliderPreview = { ...sliderPreview, edge_zone_px: v };
-						emitPatch({ edge_zone_px: Math.round(v) });
-						clearPreviewSoon();
-					}}
-				/>
-			</box>
-		</adw-actionrow>
+		{#each TUNING_SLIDERS as spec (spec.key)}
+			{@const shown = sliderPreview[spec.key] ?? cfg[spec.key]}
+			<adw-actionrow title={spec.title} subtitle={spec.subtitle}>
+				{@render iconWell(spec.icon)}
+				<box type="suffix" valign="center" width-request={220}>
+					<Slider
+						value={shown}
+						min={spec.min}
+						max={spec.max}
+						step={spec.step}
+						size="sm"
+						disabled={!writable}
+						label={spec.label}
+						valueText={spec.format(shown)}
+						oninput={(v: number) => (sliderPreview = { ...sliderPreview, [spec.key]: v })}
+						onchange={(v: number) => {
+							sliderPreview = { ...sliderPreview, [spec.key]: v };
+							emitPatch({ [spec.key]: spec.commit(v) });
+							clearPreviewSoon();
+						}}
+					/>
+				</box>
+			</adw-actionrow>
+		{/each}
 	</adw-preferencesgroup>
 
 	<!-- Touchpad Swipes -->
@@ -561,13 +462,9 @@
 			{@const preset = actionToPreset(bind.action)}
 			<adw-actionrow
 				title={`${bind.fingers}-finger ${cap(bind.direction)}`}
-				subtitle={bind.action.type === 'spawn'
-					? `Command: ${bind.action.command.join(' ')}`
-					: bind.id}
+				subtitle={bind.action.type === 'spawn' ? `Command: ${bind.action.command.join(' ')}` : bind.id}
 			>
-				<box type="prefix" class="m3-pref-icon-well" hexpand={false} vexpand={false} width-request={34} height-request={34} valign="center" halign="center">
-					<MatIcon name={dirIcon(bind.direction)} size={17} center />
-				</box>
+				{@render iconWell(DIR_ICONS[bind.direction])}
 				<box type="suffix" spacing={8} valign="center">
 					<SelectBox
 						options={ACTION_OPTIONS}
@@ -618,8 +515,7 @@
 							hexpand={true}
 							sensitive={writable}
 							onactivate={(w: any) => {
-								const raw = String(w?.get_text?.() ?? '').trim();
-								const parts = raw.split(/\s+/).filter(Boolean);
+								const parts = String(w?.get_text?.() ?? '').trim().split(/\s+/).filter(Boolean);
 								if (parts.length > 0) {
 									patchBinding(bind.id, (b) => ({ ...b, action: { type: 'spawn', command: parts } }));
 								}
@@ -632,25 +528,9 @@
 
 		<adw-actionrow title="Add Touchpad Gesture" subtitle="Append a new multi-finger swipe binding">
 			<box type="suffix" spacing={8} valign="center">
-				<SelectBox
-					options={FINGER_OPTIONS}
-					value={newFingers}
-					disabled={!writable}
-					ariaLabel="Finger count"
-					onchange={(v: string) => (newFingers = v)}
-				/>
-				<SelectBox
-					options={DIRECTION_OPTIONS}
-					value={newDirection}
-					disabled={!writable}
-					ariaLabel="Swipe direction"
-					onchange={(v: string) => (newDirection = v as GestureDirection)}
-				/>
-				<button
-					class="suggested-action"
-					sensitive={writable}
-					onclick={addTouchpadBinding}
-				>
+				<SelectBox options={FINGER_OPTIONS} value={newFingers} disabled={!writable} ariaLabel="Finger count" onchange={(v: string) => (newFingers = v)} />
+				<SelectBox options={DIRECTION_OPTIONS} value={newDirection} disabled={!writable} ariaLabel="Swipe direction" onchange={(v: string) => (newDirection = v as GestureDirection)} />
+				<button class="suggested-action" aria-label="Add touchpad gesture" sensitive={writable} onclick={addTouchpadBinding}>
 					<label label="Add" />
 				</button>
 			</box>
@@ -658,11 +538,7 @@
 
 		<adw-actionrow title="Reset to Defaults" subtitle="Restore default tuning values and 10 swipe/edge bindings">
 			<box type="suffix" valign="center">
-				<button
-					class="flat"
-					sensitive={writable}
-					onclick={resetDefaults}
-				>
+				<button class="flat" aria-label="Reset gestures to defaults" sensitive={writable} onclick={resetDefaults}>
 					<label label="Reset Defaults" />
 				</button>
 			</box>
@@ -680,9 +556,7 @@
 				title={item.label}
 				subtitle={bind ? (bind.enabled ? bind.id : 'Disabled') : 'Not assigned'}
 			>
-				<box type="prefix" class="m3-pref-icon-well" hexpand={false} vexpand={false} width-request={34} height-request={34} valign="center" halign="center">
-					<MatIcon name={item.icon} size={17} center />
-				</box>
+				{@render iconWell(item.icon)}
 				<box type="suffix" spacing={8} valign="center">
 					<SelectBox
 						options={EDGE_ACTION_OPTIONS}
@@ -695,18 +569,6 @@
 			</adw-actionrow>
 		{/each}
 
-		<adw-switchrow
-			title="Disable Hot Corners"
-			subtitle="Prevent pushing the pointer into screen corners from triggering overview"
-			active={state.hotCornersOff}
-			sensitive={writable}
-			onchange={(next: boolean) => {
-				if (next !== state.hotCornersOff) emitPatch({ hotCornersOff: next });
-			}}
-		>
-			<box type="prefix" class="m3-pref-icon-well" hexpand={false} vexpand={false} width-request={34} height-request={34} valign="center" halign="center">
-				<MatIcon name="highlight_off" size={17} center />
-			</box>
-		</adw-switchrow>
+		{@render switchRow('Disable Hot Corners', 'Prevent pushing the pointer into screen corners from triggering overview', 'highlight_off', gestureState.hotCornersOff, (next) => emitPatch({ hotCornersOff: next }))}
 	</adw-preferencesgroup>
 </box>

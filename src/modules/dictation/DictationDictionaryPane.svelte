@@ -5,7 +5,7 @@
 	 * Lets users add plain words/names for true SentencePiece acoustic detection in sherpa-onnx
 	 * (no manual from -> to replacement rules). Reloads the warm daemon automatically on edits.
 	 */
-	import { setup } from '#gtk';
+	import { setup } from '#ui/surface';
 	import { MatIcon } from '#ui';
 	import { dictationDictionary } from './dictionary-store.svelte.ts';
 	import { dictationStore } from './dictation-store.svelte.ts';
@@ -32,16 +32,11 @@
 		} catch {
 			// ignore
 		}
-		if (res.added) {
-			dictationStore.reloadDaemon();
-		}
+		if (res.added) dictationStore.reloadDaemon();
 	}
 
 	function removeWord(word: string): void {
-		const res = dictationDictionary.removeWord(word);
-		if (res.removed) {
-			dictationStore.reloadDaemon();
-		}
+		if (dictationDictionary.removeWord(word).removed) dictationStore.reloadDaemon();
 	}
 </script>
 
@@ -59,9 +54,9 @@
 			onchange={(e: any) => {
 				draft = String(e?.detail?.text ?? e?.target?.get_text?.() ?? '');
 			}}
-			onactivate={() => submitWord()}
+			onactivate={submitWord}
 		/>
-		<button class="dictation-dict-add" onclick={() => submitWord()}>
+		<button class="dictation-dict-add" onclick={submitWord}>
 			<box spacing={5} valign="center">
 				<MatIcon name="add" size={16} />
 				<label>Add</label>

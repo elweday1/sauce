@@ -9,6 +9,7 @@
 	import { createToastController } from '#ui/motion';
 	import { setup, SignalScope } from '#ui/surface';
 	import { applyA11yToWindow, MatIcon, PresentationScope, ShellBoundary, VirtualList } from '#ui';
+	import IconWell from './IconWell.svelte';
 	import SettingsFieldRow from './SettingsFieldRow.svelte';
 	import SystemPages from './SystemPages.svelte';
 	import ThemeStudioPage from './ThemeStudioPage.svelte';
@@ -75,31 +76,26 @@
 	const paneBoxAttachments = new Map<string, ReturnType<typeof setup>>();
 	const toasts = createToastController();
 
+	function omitByPrefix<T>(map: Record<string, T>, prefix: string): Record<string, T> | null {
+		let changed = false;
+		const next: Record<string, T> = {};
+		for (const [k, v] of Object.entries(map)) {
+			if (k.startsWith(prefix)) changed = true;
+			else next[k] = v;
+		}
+		return changed ? next : null;
+	}
+
 	function invalidateModulePanes(moduleId?: string): void {
 		if (!moduleId) return;
 		const prefix = `${moduleId}:`;
 		for (const key of [...paneCache.keys()]) {
 			if (key.startsWith(prefix)) paneCache.delete(key);
 		}
-		let changedLoaded = false;
-		const nextLoaded = { ...loadedPanes };
-		for (const key of Object.keys(nextLoaded)) {
-			if (key.startsWith(prefix)) {
-				delete nextLoaded[key];
-				changedLoaded = true;
-			}
-		}
-		if (changedLoaded) loadedPanes = nextLoaded;
-
-		let changedErrors = false;
-		const nextErrors = { ...paneErrors };
-		for (const key of Object.keys(nextErrors)) {
-			if (key.startsWith(prefix)) {
-				delete nextErrors[key];
-				changedErrors = true;
-			}
-		}
-		if (changedErrors) paneErrors = nextErrors;
+		const nextLoaded = omitByPrefix(loadedPanes, prefix);
+		if (nextLoaded) loadedPanes = nextLoaded;
+		const nextErrors = omitByPrefix(paneErrors, prefix);
+		if (nextErrors) paneErrors = nextErrors;
 	}
 
 	function refreshThemeBlurState(): void {
@@ -191,9 +187,8 @@
 		historyIdx = next.length - 1;
 	}
 
-	function goBack(): void {
-		if (!canGoBack) return;
-		const nextIdx = historyIdx - 1;
+	function stepHistory(delta: -1 | 1): void {
+		const nextIdx = historyIdx + delta;
 		const entry = historyStack[nextIdx];
 		if (!entry) return;
 		historyIdx = nextIdx;
@@ -203,17 +198,8 @@
 		mobilePane = 'detail';
 	}
 
-	function goForward(): void {
-		if (!canGoForward) return;
-		const nextIdx = historyIdx + 1;
-		const entry = historyStack[nextIdx];
-		if (!entry) return;
-		historyIdx = nextIdx;
-		selectedPageId = entry.pageId;
-		highlightedAnchor = entry.anchor;
-		if (entry.anchor) highlightSeq++;
-		mobilePane = 'detail';
-	}
+	const goBack = () => stepHistory(-1);
+	const goForward = () => stepHistory(1);
 
 	$effect(() => {
 		void openSeq;
@@ -234,46 +220,16 @@
 		}
 	});
 
-	const resolvedPages = $derived.by<ResolvedSettingsPage[]>(() => {
-		void registryRev;
-		return host.settings.getResolvedPages();
-	});
-
 	// Always include built-in pages even if no module contributes to them
 	const allCategories = $derived.by(() => {
 		void registryRev;
-		const pages = resolvedPages;
+		const pages = host.settings.getNavigablePages?.() ?? host.settings.getResolvedPages();
 		const byCat = new Map<string, { category: SettingsCategoryDef; pages: ResolvedSettingsPage[] }>();
 		for (const rp of pages) {
 			const existing = byCat.get(rp.category.id);
-			if (existing) {
-				existing.pages.push(rp);
-			} else {
-				byCat.set(rp.category.id, { category: rp.category, pages: [rp] });
-			}
+			if (existing) existing.pages.push(rp);
+			else byCat.set(rp.category.id, { category: rp.category, pages: [rp] });
 		}
-		const cats = host.settings.getCategories();
-		const pagesMap = host.settings.getPagesMap();
-		const ensureBuiltinPage = (catId: string, pageId: string) => {
-			const cat = cats.find((c) => c.id === catId);
-			const def = pagesMap.get(pageId);
-			if (!cat || !def) return;
-			const entry = byCat.get(catId) ?? { category: cat, pages: [] };
-			if (!entry.pages.some((p) => p.page.id === pageId)) {
-				entry.pages.push({
-					page: def,
-					category: cat,
-					panes: [],
-					groups: [],
-					summaryLoaders: []
-				});
-				entry.pages.sort((a, b) => a.page.order - b.page.order);
-			}
-			byCat.set(catId, entry);
-		};
-		ensureBuiltinPage('look-and-feel', 'look-and-feel/theme');
-		ensureBuiltinPage('system', 'system/modules');
-		ensureBuiltinPage('system', 'system/about');
 		return [...byCat.values()].sort((a, b) => a.category.order - b.category.order);
 	});
 
@@ -880,6 +836,80 @@
 	});
 </script>
 
+{#snippet navItem(opts: {
+	icon: string;
+	color: string;
+	title: string;
+	subtitle: string;
+	itemClass: string;
+	ariaLabel: string;
+	ariaCurrent?: 'page';
+	marginBottom?: number;
+	hexpand?: boolean;
+	badge?: string;
+	badgeClass?: string;
+	onclick: () => void;
+})}
+	<button
+		class={opts.itemClass}
+		focusable
+		hexpand={opts.hexpand}
+		margin-bottom={opts.marginBottom}
+		aria-label={opts.ariaLabel}
+		aria-current={opts.ariaCurrent}
+		onclick={opts.onclick}
+	>
+		<box spacing={10} valign="center">
+			<IconWell name={opts.icon} type={null} class={`m3-cat-badge m3-cat-${opts.color}`} />
+			<box orientation="vertical" spacing={1} hexpand>
+				<label label={opts.title} xalign={0} class="m3-nav-title" ellipsize="end" />
+				<label label={opts.subtitle} xalign={0} class="m3-nav-sub" ellipsize="end" />
+			</box>
+			{#if opts.badge}
+				<label label={opts.badge} class={opts.badgeClass ?? 'm3-hit-tag'} valign="center" />
+			{/if}
+		</box>
+	</button>
+{/snippet}
+
+{#snippet histBtn(icon: string, tooltip: string, ariaLabel: string, sensitive: boolean, onclick: () => void)}
+	<button
+		class="m3-nav-hist-btn"
+		focusable
+		{sensitive}
+		hexpand={false}
+		vexpand={false}
+		width-request={28}
+		height-request={28}
+		{tooltip}
+		aria-label={ariaLabel}
+		{onclick}
+	>
+		<MatIcon name={icon} size={17} />
+	</button>
+{/snippet}
+
+{#snippet fieldRow(
+	moduleId: string,
+	field: SettingFieldBase<any>,
+	modValues: Record<string, unknown>,
+	modCtx: any
+)}
+	<SettingsFieldRow
+		{field}
+		value={getFieldValue(moduleId, field)}
+		values={modValues}
+		ctx={modCtx}
+		highlighted={highlightedAnchor === `${moduleId}.${field.key}`}
+		{highlightSeq}
+		disabled={Boolean(field.disabled?.(modValues, modCtx))}
+		isModified={isFieldModified(moduleId, field)}
+		onChange={(next) => void handleFieldChange(moduleId, field, next)}
+		onReset={() => void handleFieldReset(moduleId, field)}
+		onAction={() => void handleFieldAction(moduleId, field)}
+	/>
+{/snippet}
+
 {#if open}
 	<window
 		{@attach attachWindow}
@@ -1027,39 +1057,19 @@
 								ariaLabel="Settings search results"
 							>
 								{#snippet row(hit, idx)}
-									{@const isAdv = Boolean((hit as any).advanced)}
-									{@const isRestart = Boolean((hit as any).requiresRestart)}
-									<button
-										class={`m3-nav-item${idx === activeHitIdx ? ' search-active' : ''}`}
-										focusable
-										hexpand
-										margin-bottom={4}
-										aria-label={`${hit.title} in ${hit.categoryLabel} ${hit.pageLabel}`}
-										onclick={() => openSearchHit(hit)}
-									>
-										<box spacing={10} valign="center">
-											<box
-												class={`m3-cat-badge m3-cat-${hit.categoryColor}`}
-												hexpand={false}
-												vexpand={false}
-												width-request={34}
-												height-request={34}
-												valign="center"
-												halign="center"
-											>
-												<MatIcon name={hit.pageIcon} size={17} center />
-											</box>
-											<box orientation="vertical" spacing={1} hexpand>
-												<label label={hit.title} xalign={0} class="m3-nav-title" ellipsize="end" />
-												<label label={`${hit.categoryLabel} › ${hit.pageLabel}`} xalign={0} class="m3-nav-sub" ellipsize="end" />
-											</box>
-											{#if isAdv}
-												<label label="Adv" class="m3-hit-tag" valign="center" />
-											{:else if isRestart}
-												<label label="Restart" class="m3-hit-tag" valign="center" />
-											{/if}
-										</box>
-									</button>
+									{@const badge = (hit as any).advanced ? 'Adv' : (hit as any).requiresRestart ? 'Restart' : undefined}
+									{@render navItem({
+										icon: hit.pageIcon,
+										color: hit.categoryColor,
+										title: hit.title,
+										subtitle: `${hit.categoryLabel} › ${hit.pageLabel}`,
+										itemClass: `m3-nav-item${idx === activeHitIdx ? ' search-active' : ''}`,
+										ariaLabel: `${hit.title} in ${hit.categoryLabel} ${hit.pageLabel}`,
+										marginBottom: 4,
+										hexpand: true,
+										badge,
+										onclick: () => openSearchHit(hit)
+									})}
 								{/snippet}
 							</VirtualList>
 						</box>
@@ -1070,34 +1080,19 @@
 							{#each allCategories as section (section.category.id)}
 								<label label={section.category.label.toUpperCase()} xalign={0} class="m3-cat-heading" />
 								{#each section.pages as rp (rp.page.id)}
-									<button
-										class={`m3-nav-item${activePage?.page.id === rp.page.id ? ' active' : ''}`}
-										focusable
-										aria-label={rp.page.label}
-										aria-current={activePage?.page.id === rp.page.id ? 'page' : undefined}
-										onclick={() => navigateTo(rp.page.id)}
-									>
-										<box spacing={10} valign="center">
-											<box
-												class={`m3-cat-badge m3-cat-${rp.category.color}`}
-												hexpand={false}
-												vexpand={false}
-												width-request={34}
-												height-request={34}
-												valign="center"
-												halign="center"
-											>
-												<MatIcon name={rp.page.icon} size={17} center />
-											</box>
-											<box orientation="vertical" spacing={1} hexpand>
-												<label label={rp.page.label} xalign={0} class="m3-nav-title" ellipsize="end" />
-												<label label={pageSummaryText(rp)} xalign={0} class="m3-nav-sub" ellipsize="end" />
-											</box>
-											{#if rp.page.id === 'system/modules' && failedCount > 0}
-												<label label={String(failedCount)} class="m3-nav-alert-badge" valign="center" />
-											{/if}
-										</box>
-									</button>
+									{@const isCur = activePage?.page.id === rp.page.id}
+									{@render navItem({
+										icon: rp.page.icon,
+										color: rp.category.color,
+										title: rp.page.label,
+										subtitle: pageSummaryText(rp),
+										itemClass: `m3-nav-item${isCur ? ' active' : ''}`,
+										ariaLabel: rp.page.label,
+										ariaCurrent: isCur ? 'page' : undefined,
+										badge: rp.page.id === 'system/modules' && failedCount > 0 ? String(failedCount) : undefined,
+										badgeClass: 'm3-nav-alert-badge',
+										onclick: () => navigateTo(rp.page.id)
+									})}
 								{/each}
 							{/each}
 						</box>
@@ -1129,34 +1124,8 @@
 							</button>
 						{/if}
 						<box class="m3-nav-hist-group" spacing={4} valign="center">
-							<button
-								class="m3-nav-hist-btn"
-								focusable
-								sensitive={canGoBack}
-								hexpand={false}
-								vexpand={false}
-								width-request={28}
-								height-request={28}
-								tooltip="Back (Alt+Left)"
-								aria-label="Go back"
-								onclick={() => goBack()}
-							>
-								<MatIcon name="chevron_left" size={17} />
-							</button>
-							<button
-								class="m3-nav-hist-btn"
-								focusable
-								sensitive={canGoForward}
-								hexpand={false}
-								vexpand={false}
-								width-request={28}
-								height-request={28}
-								tooltip="Forward (Alt+Right)"
-								aria-label="Go forward"
-								onclick={() => goForward()}
-							>
-								<MatIcon name="chevron_right" size={17} />
-							</button>
+							{@render histBtn('chevron_left', 'Back (Alt+Left)', 'Go back', canGoBack, goBack)}
+							{@render histBtn('chevron_right', 'Forward (Alt+Right)', 'Go forward', canGoForward, goForward)}
 						</box>
 
 						<box class="m3-breadcrumbs" spacing={4} valign="center" hexpand>
@@ -1204,17 +1173,13 @@
 					>
 						{#if activePage}
 							<box class={['m3-page-hero', { highlighted: hasThemeEntryAnchor }]} spacing={14} valign="center" hexpand>
-								<box
+								<IconWell
+									name={activePage.page.icon}
+									type={null}
+									size={42}
+									iconSize={21}
 									class={`m3-cat-badge-lg m3-cat-${activePage.category.color}`}
-									hexpand={false}
-									vexpand={false}
-									width-request={42}
-									height-request={42}
-									valign="center"
-									halign="center"
-								>
-									<MatIcon name={activePage.page.icon} size={21} center />
-								</box>
+								/>
 								<box orientation="vertical" spacing={2} hexpand valign="center">
 									<label label={activePage.category.label.toUpperCase()} xalign={0} class="m3-page-crumb" />
 									<label label={activePage.page.label} xalign={0} class="m3-page-title" accessible-role="heading" />
@@ -1316,17 +1281,7 @@
 										description={group.description ?? ''}
 									>
 										{#each primaryFields as field (`${group.moduleId}.${field.key}`)}
-											<SettingsFieldRow
-												{field}
-												value={getFieldValue(group.moduleId, field)}
-												highlighted={highlightedAnchor === `${group.moduleId}.${field.key}`}
-												{highlightSeq}
-												disabled={Boolean(field.disabled?.(modValues, modCtx))}
-												isModified={isFieldModified(group.moduleId, field)}
-												onChange={(next) => void handleFieldChange(group.moduleId, field, next)}
-												onReset={() => void handleFieldReset(group.moduleId, field)}
-												onAction={() => void handleFieldAction(group.moduleId, field)}
-											/>
+											{@render fieldRow(group.moduleId, field, modValues, modCtx)}
 										{/each}
 
 										{#if advancedFields.length > 0}
@@ -1345,30 +1300,9 @@
 													}
 												}}
 											>
-												<box
-													type="prefix"
-													class="m3-pref-icon-well"
-													hexpand={false}
-													vexpand={false}
-													width-request={34}
-													height-request={34}
-													valign="center"
-													halign="center"
-												>
-													<MatIcon name="tune" size={17} center />
-												</box>
+												<IconWell name="tune" />
 												{#each advancedFields as field (`adv:${group.moduleId}.${field.key}`)}
-													<SettingsFieldRow
-														{field}
-														value={getFieldValue(group.moduleId, field)}
-														highlighted={highlightedAnchor === `${group.moduleId}.${field.key}`}
-														{highlightSeq}
-														disabled={Boolean(field.disabled?.(modValues, modCtx))}
-														isModified={isFieldModified(group.moduleId, field)}
-														onChange={(next) => void handleFieldChange(group.moduleId, field, next)}
-														onReset={() => void handleFieldReset(group.moduleId, field)}
-														onAction={() => void handleFieldAction(group.moduleId, field)}
-													/>
+													{@render fieldRow(group.moduleId, field, modValues, modCtx)}
 												{/each}
 											</adw-expanderrow>
 										{/if}
@@ -1392,17 +1326,7 @@
 														onclick={() => navigateTo(rp.page.id)}
 													>
 														<box spacing={12} valign="center" hexpand>
-															<box
-																class={`m3-cat-badge m3-cat-${rp.category.color}`}
-																hexpand={false}
-																vexpand={false}
-																width-request={34}
-																height-request={34}
-																valign="center"
-																halign="center"
-															>
-																<MatIcon name={rp.page.icon} size={17} center />
-															</box>
+															<IconWell name={rp.page.icon} type={null} class={`m3-cat-badge m3-cat-${rp.category.color}`} />
 															<box orientation="vertical" spacing={2} hexpand valign="center">
 																<label label={rp.page.label} xalign={0} class="m3-related-title" ellipsize="end" />
 																<label label={rp.category.label} xalign={0} class="m3-related-sub" ellipsize="end" />

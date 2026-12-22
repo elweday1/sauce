@@ -16,6 +16,13 @@
 		readonly label: string;
 	}
 
+	const LOCALE1 = {
+		bus: 'system',
+		name: 'org.freedesktop.locale1',
+		path: '/org/freedesktop/locale1',
+		iface: 'org.freedesktop.locale1'
+	} as const;
+
 	let locales = $state<LocaleOption[]>([]);
 	let activeLang = $state('en_US.UTF-8');
 	let activeFormats = $state('en_US.UTF-8');
@@ -29,33 +36,24 @@
 		destroyed = true;
 	});
 
-	function normalizeLocaleKey(code: string): string {
-		return code.trim().toLowerCase().replace(/\.utf-?8(@|$)/, '.utf8$1');
-	}
+	const normalizeLocaleKey = (code: string): string =>
+		code.trim().toLowerCase().replace(/\.utf-?8(@|$)/, '.utf8$1');
 
 	function toBcp47Tag(code: string): string | null {
 		const clean = code.replace(/\.utf-?8/i, '').split('@')[0]?.trim() ?? '';
-		if (!clean || clean === 'C' || clean === 'POSIX') return null;
-		return clean.replace(/_/g, '-');
+		return !clean || clean === 'C' || clean === 'POSIX' ? null : clean.replace(/_/g, '-');
 	}
 
 	function formatLocaleLabel(code: string): string {
 		const [withoutMod, mod] = code.replace(/\.utf-?8/i, '').split('@');
 		const clean = (withoutMod ?? '').trim();
 		if (!clean) return code;
-		if (clean === 'C' || clean === 'POSIX') {
-			return `POSIX / C (${code})`;
-		}
+		if (clean === 'C' || clean === 'POSIX') return `POSIX / C (${code})`;
 		const [lang, region] = clean.split('_');
 		if (!lang) return code;
 		try {
-			const dn = new Intl.DisplayNames(['en'], { type: 'language' });
-			const tag = region ? `${lang}-${region}` : lang;
-			const name = dn.of(tag);
-			if (name) {
-				const modSuffix = mod ? ` [${mod}]` : '';
-				return `${name}${modSuffix} (${code})`;
-			}
+			const name = new Intl.DisplayNames(['en'], { type: 'language' }).of(region ? `${lang}-${region}` : lang);
+			if (name) return `${name}${mod ? ` [${mod}]` : ''} (${code})`;
 		} catch {
 			// Intl fallback
 		}
@@ -66,8 +64,7 @@
 		const tag = toBcp47Tag(code);
 		if (!tag) return '';
 		try {
-			const now = new Date();
-			const dateStr = new Intl.DateTimeFormat(tag, { dateStyle: 'medium' }).format(now);
+			const dateStr = new Intl.DateTimeFormat(tag, { dateStyle: 'medium' }).format(new Date());
 			const numStr = new Intl.NumberFormat(tag).format(1234.56);
 			return `${dateStr} · ${numStr}`;
 		} catch {
@@ -94,18 +91,13 @@
 			};
 		} else {
 			try {
-				const props = await getAllDbusProperties({
-					bus: 'system',
-					name: 'org.freedesktop.locale1',
-					path: '/org/freedesktop/locale1',
-					iface: 'org.freedesktop.locale1'
-				});
+				const props = await getAllDbusProperties(LOCALE1);
 				if (destroyed) return;
-				const rawList: string[] = Array.isArray(props.Locale) ? props.Locale : [];
 				const map = new Map<string, string>();
-				for (const entry of rawList) {
-					const eq = String(entry).indexOf('=');
-					if (eq > 0) map.set(entry.slice(0, eq), entry.slice(eq + 1));
+				for (const entry of Array.isArray(props.Locale) ? props.Locale : []) {
+					const s = String(entry);
+					const eq = s.indexOf('=');
+					if (eq > 0) map.set(s.slice(0, eq), s.slice(eq + 1));
 				}
 				if (map.get('LANG')) activeLang = map.get('LANG')!;
 				activeFormats = map.get('LC_TIME') ?? map.get('LC_NUMERIC') ?? activeLang;
@@ -125,25 +117,21 @@
 			const res = await exec(['localectl', 'list-locales'], { env: { LC_ALL: 'C', LANG: 'C' } });
 			if (destroyed) return;
 			if (!res.ok) throw new Error(res.stderr || 'localectl failed');
-			const out = res.stdout.trim();
-			const list = out
-				.split('\n')
-				.map((l) => l.trim())
-				.filter((l) => l.length > 0 && /utf-?8/i.test(l));
 			const seen = new Set<string>();
 			const opts: LocaleOption[] = [];
-			for (const code of list) {
+			const pushUnique = (code: string) => {
+				if (!code) return;
 				const key = normalizeLocaleKey(code);
-				if (seen.has(key)) continue;
+				if (seen.has(key)) return;
 				seen.add(key);
 				opts.push({ value: code, label: formatLocaleLabel(code) });
+			};
+			for (const line of res.stdout.trim().split('\n')) {
+				const code = line.trim();
+				if (code && /utf-?8/i.test(code)) pushUnique(code);
 			}
-			for (const current of [activeLang, activeFormats]) {
-				if (current && !seen.has(normalizeLocaleKey(current))) {
-					seen.add(normalizeLocaleKey(current));
-					opts.push({ value: current, label: formatLocaleLabel(current) });
-				}
-			}
+			pushUnique(activeLang);
+			pushUnique(activeFormats);
 			opts.sort((a, b) => a.label.localeCompare(b.label));
 			locales = opts;
 		} catch {
@@ -187,10 +175,7 @@
 				);
 			}
 			await callDbusMethod({
-				bus: 'system',
-				name: 'org.freedesktop.locale1',
-				path: '/org/freedesktop/locale1',
-				iface: 'org.freedesktop.locale1',
+				...LOCALE1,
 				method: 'SetLocale',
 				signature: '(asb)',
 				args: [entries, true],
@@ -207,11 +192,7 @@
 				activeLang = prevLang;
 				activeFormats = prevFormats;
 				comboWidget?.set_selected?.(prevIdx);
-				status = {
-					tone: 'danger',
-					text: 'Could not update locale',
-					detail: String(e?.message ?? e)
-				};
+				status = { tone: 'danger', text: 'Could not update locale', detail: String(e?.message ?? e) };
 			}
 		} finally {
 			if (!destroyed) busy = false;
@@ -222,14 +203,35 @@
 		void loadLocaleState();
 	});
 
+	const findLocaleIdx = (code: string): number =>
+		Math.max(0, locales.findIndex((l) => normalizeLocaleKey(l.value) === normalizeLocaleKey(code)));
+
 	const localeLabels = $derived(locales.length > 0 ? locales.map((l) => l.label) : [activeLang]);
-	const langIdx = $derived(
-		Math.max(0, locales.findIndex((l) => normalizeLocaleKey(l.value) === normalizeLocaleKey(activeLang)))
-	);
-	const formatsIdx = $derived(
-		Math.max(0, locales.findIndex((l) => normalizeLocaleKey(l.value) === normalizeLocaleKey(activeFormats)))
-	);
+	const langIdx = $derived(findLocaleIdx(activeLang));
+	const formatsIdx = $derived(findLocaleIdx(activeFormats));
 	const formatsPreview = $derived(formatPreview(activeFormats));
+	const localeRows = $derived([
+		{
+			id: 'lang',
+			title: 'System Language',
+			subtitle: 'Primary interface language (LANG)',
+			icon: 'translate',
+			selectedIdx: langIdx,
+			current: activeLang,
+			apply: (val: string, w: any, prev: number) => applyLocales(val, activeFormats, w, prev)
+		},
+		{
+			id: 'formats',
+			title: 'Regional Formats',
+			subtitle: formatsPreview
+				? `Dates, numbers, currency · Preview: ${formatsPreview}`
+				: 'Dates, numbers, currency, and measurement units (LC_TIME / LC_NUMERIC)',
+			icon: 'public',
+			selectedIdx: formatsIdx,
+			current: activeFormats,
+			apply: (val: string, w: any, prev: number) => applyLocales(activeLang, val, w, prev)
+		}
+	]);
 </script>
 
 <box orientation="vertical" spacing={16} hexpand={true}>
@@ -259,62 +261,34 @@
 			</box>
 		</button>
 
-		<adw-comborow
-			title="System Language"
-			subtitle="Primary interface language (LANG)"
-			enable-search={locales.length > 6}
-			sensitive={!busy && !loading && locale1Available && locales.length > 0}
-			items={localeLabels}
-			selected-index={langIdx}
-			onchange={(idx: number, w: any) => {
-				const picked = locales[idx];
-				if (picked && normalizeLocaleKey(picked.value) !== normalizeLocaleKey(activeLang)) {
-					void applyLocales(picked.value, activeFormats, w, langIdx);
-				}
-			}}
-		>
-			<box
-				type="prefix"
-				class="m3-pref-icon-well"
-				hexpand={false}
-				vexpand={false}
-				width-request={34}
-				height-request={34}
-				valign="center"
-				halign="center"
+		{#each localeRows as row (row.id)}
+			<adw-comborow
+				title={row.title}
+				subtitle={row.subtitle}
+				enable-search={locales.length > 6}
+				sensitive={!busy && !loading && locale1Available && locales.length > 0}
+				items={localeLabels}
+				selected-index={row.selectedIdx}
+				onchange={(idx: number, w: any) => {
+					const picked = locales[idx];
+					if (picked && normalizeLocaleKey(picked.value) !== normalizeLocaleKey(row.current)) {
+						void row.apply(picked.value, w, row.selectedIdx);
+					}
+				}}
 			>
-				<MatIcon name="translate" size={17} center />
-			</box>
-		</adw-comborow>
-
-		<adw-comborow
-			title="Regional Formats"
-			subtitle={formatsPreview
-				? `Dates, numbers, currency · Preview: ${formatsPreview}`
-				: 'Dates, numbers, currency, and measurement units (LC_TIME / LC_NUMERIC)'}
-			enable-search={locales.length > 6}
-			sensitive={!busy && !loading && locale1Available && locales.length > 0}
-			items={localeLabels}
-			selected-index={formatsIdx}
-			onchange={(idx: number, w: any) => {
-				const picked = locales[idx];
-				if (picked && normalizeLocaleKey(picked.value) !== normalizeLocaleKey(activeFormats)) {
-					void applyLocales(activeLang, picked.value, w, formatsIdx);
-				}
-			}}
-		>
-			<box
-				type="prefix"
-				class="m3-pref-icon-well"
-				hexpand={false}
-				vexpand={false}
-				width-request={34}
-				height-request={34}
-				valign="center"
-				halign="center"
-			>
-				<MatIcon name="public" size={17} center />
-			</box>
-		</adw-comborow>
+				<box
+					type="prefix"
+					class="m3-pref-icon-well"
+					hexpand={false}
+					vexpand={false}
+					width-request={34}
+					height-request={34}
+					valign="center"
+					halign="center"
+				>
+					<MatIcon name={row.icon} size={17} center />
+				</box>
+			</adw-comborow>
+		{/each}
 	</adw-preferencesgroup>
 </box>
