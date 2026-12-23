@@ -41,8 +41,10 @@
 		CoverImage,
 		createEdgeRevealController,
 		createMonitorFocusController,
+		dismissPopover,
 		getA11yStore,
 		getEdgeRevealTransition,
+		measureBounds,
 		isOutputFullscreen,
 		LiveThumbFrame,
 		MatIcon,
@@ -813,7 +815,7 @@
 						widget.popup?.();
 					} catch { /* ignore headless */ }
 				});
-				return () => { try { widget.popdown?.(); } catch { /* ignore */ } };
+				return () => { try { dismissPopover(widget); } catch { /* ignore */ } };
 			})
 		);
 
@@ -852,9 +854,9 @@
 		const fixed = labelFixedWidgets.get(monKey);
 		const pill = labelPillWidgets.get(monKey);
 		const btn = itemButtonWidgets.get(`${monKey}\0${hoveredKey}`);
-		if (!stage || !fixed || !pill || !btn || typeof btn.compute_bounds !== 'function') return;
+		if (!stage || !fixed || !pill || !btn) return;
 		try {
-			const bounds = parseBoundsResult(btn.compute_bounds(stage));
+			const bounds = measureBounds(btn, stage);
 			if (!bounds) return;
 			const { x, y } = computeFloatingLabelPosition({
 				bounds,
@@ -941,9 +943,9 @@
 		const btn = explicitBtn ?? itemButtonWidgets.get(`${monKey}\0${buttonKey}`);
 		const win = windowWidgets.get(monKey);
 		const meta = getMonitorOutputMeta(monKey);
-		if (btn && win && meta.width > 0 && meta.height > 0 && typeof btn.compute_bounds === 'function' && typeof win.get_width === 'function') {
+		if (btn && win && meta.width > 0 && meta.height > 0 && typeof win.get_width === 'function') {
 			try {
-				const bounds = parseBoundsResult(btn.compute_bounds(win));
+				const bounds = measureBounds(btn, win);
 				const winWidth = Number(win.get_width() ?? 0);
 				const winHeight = Number(win.get_height?.() ?? 0);
 				if (bounds && winWidth > 0 && winHeight > 0 && bounds.width >= 8 && bounds.height >= 8) {
@@ -1048,7 +1050,7 @@
 		if (!info) return;
 		positionFloatingLabel(monKey, info.key, info.text);
 		const pill = labelPillWidgets.get(monKey);
-		if (!pill || typeof pill.add_tick_callback !== 'function') return;
+		if (!pill) return;
 		let frames = 0;
 		const stop = onFrame(pill, () => {
 			const cur = getFloatingLabelInfo(monKey);
@@ -1113,11 +1115,11 @@
 		const cacheKey = `${monKey}\0${entryKey}`;
 		const win = windowWidgets.get(monKey);
 		const btn = itemButtonWidgets.get(cacheKey);
-		if (edgeReveal.revealerOpenByMonitor[monKey] && win && btn && typeof btn.compute_bounds === 'function' && typeof win.get_width === 'function') {
+		if (edgeReveal.revealerOpenByMonitor[monKey] && win && btn && typeof win.get_width === 'function') {
 			try {
 				const winWidth = Number(win.get_width() ?? 0);
 				const winHeight = Number(win.get_height?.() ?? 0);
-				const bounds = parseBoundsResult(btn.compute_bounds(win));
+				const bounds = measureBounds(btn, win);
 				if (bounds && winWidth > 0 && winHeight > 0 && bounds.width >= 8 && bounds.height >= 8) {
 					const rect = computeOriginRectFromBounds({ bounds, winWidth, winHeight, outputWidth: meta.width, outputHeight: meta.height, position: cfg.position });
 					cachedOriginRects.set(cacheKey, rect);
@@ -1167,9 +1169,9 @@
 		const win = windowWidgets.get(monKey);
 		const surface = surfaceWidgets.get(monKey);
 		let outside = false;
-		if (win && surface && typeof surface.compute_bounds === 'function') {
+		if (win && surface) {
 			try {
-				const bounds = parseBoundsResult(surface.compute_bounds(win));
+				const bounds = measureBounds(surface, win);
 				if (bounds) outside = isPointerDraggedOutsideDock(cfg.position, bounds, x, y, 42);
 			} catch { /* ignore */ }
 		}
@@ -1196,9 +1198,9 @@
 		if (!edgeReveal.revealerOpenByMonitor[monKey]) { applyEmptyInputRegion(win); return; }
 		if (draggingKeyByMonitor[monKey]) { clearInputRegion(win); return; }
 		const shelf = shelfWidgets.get(monKey);
-		if (shelf && typeof shelf.compute_bounds === 'function') {
+		if (shelf) {
 			try {
-				const bounds = parseBoundsResult(shelf.compute_bounds(win));
+				const bounds = measureBounds(shelf, win);
 				if (bounds && bounds.width > 1 && bounds.height > 1) applyRectsInputRegion(win, [bounds]);
 			} catch { /* ignore */ }
 		}
@@ -1599,8 +1601,26 @@
 			items.push(item);
 		}
 		if (entry.runningCount > 0) {
+			const targetWin = primaryWin && 'id' in primaryWin ? primaryWin : entry.windows[0];
+			const isMinimized = Boolean(targetWin && 'minimized' in targetWin && targetWin.minimized);
 			items.push(
 				{ id: 'sep-close', label: '', separator: true },
+				...(targetWin && 'id' in targetWin && dockStore.compositor
+					? [{
+							id: 'toggle-minimize',
+							label: isMinimized ? 'Restore Window' : 'Minimize Window',
+							icon: isMinimized ? 'open_in_full' : 'minimize',
+						action: () => {
+							const rect = computeDockItemOutputRect(monKey, entry.key);
+							const comp = dockStore.compositor;
+							if (isMinimized) {
+								void comp?.unminimizeWindow?.(targetWin.id, rect)?.catch?.((err) => console.warn('[dock] unminimizeWindow failed:', err));
+							} else {
+								void comp?.minimizeWindow?.(targetWin.id, rect)?.catch?.((err) => console.warn('[dock] minimizeWindow failed:', err));
+							}
+						}
+						}]
+					: []),
 				{ id: 'close-all', label: entry.runningCount > 1 ? `Close All (${entry.runningCount})` : 'Close Window', icon: 'close', danger: true, action: () => void dockStore.closeAllWindows(entry) }
 			);
 		}

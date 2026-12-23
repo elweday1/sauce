@@ -1069,6 +1069,14 @@ export interface WmEventBusBridgeOptions {
 	moveWindowToWorkspace: (windowId: BaseWindowId, workspaceIdOrIdx: BaseWorkspaceId) => Promise<void>;
 	toggleWindowFloating: (id?: BaseWindowId) => Promise<void>;
 	toggleWindowFullscreen: (id?: BaseWindowId) => Promise<void>;
+	minimizeWindow?: (
+		id?: BaseWindowId,
+		targetRect?: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
+	) => Promise<void>;
+	unminimizeWindow?: (
+		id: BaseWindowId,
+		originRect?: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
+	) => Promise<void>;
 	setOutputsPower: (on: boolean) => Promise<void>;
 	overview?: { open(): Promise<void>; close(): Promise<void>; toggle(): Promise<void> };
 	keyboardLayouts?: { switchNext(): Promise<void>; switchTo(idx: number): Promise<void> };
@@ -1294,6 +1302,22 @@ export function installWmEventBusBridge(opts: WmEventBusBridgeOptions): WmEventB
 	});
 	on<{ id?: BaseWindowId }>('wm:toggle-floating', (p) => run(opts.toggleWindowFloating(p?.id)));
 	on<{ id?: BaseWindowId }>('wm:toggle-fullscreen', (p) => run(opts.toggleWindowFullscreen(p?.id)));
+	if (opts.minimizeWindow) {
+		const minimizeWindow = opts.minimizeWindow;
+		on<{
+			id?: BaseWindowId;
+			targetRect?: { readonly x: number; readonly y: number; readonly width: number; readonly height: number };
+		}>('wm:minimize-window', (p) => run(minimizeWindow(p?.id, p?.targetRect)));
+	}
+	if (opts.unminimizeWindow) {
+		const unminimizeWindow = opts.unminimizeWindow;
+		on<{
+			id?: BaseWindowId;
+			originRect?: { readonly x: number; readonly y: number; readonly width: number; readonly height: number };
+		}>('wm:unminimize-window', (p) => {
+			if (p?.id !== undefined) run(unminimizeWindow(p.id, p.originRect));
+		});
+	}
 	on<{ on?: boolean }>('wm:outputs-power', (p) => {
 		if (typeof p?.on === 'boolean') run(opts.setOutputsPower(p.on));
 	});

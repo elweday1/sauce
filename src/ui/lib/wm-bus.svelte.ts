@@ -107,6 +107,14 @@ export interface WmBusClient {
 	toggleWindowFullscreen(id?: string | number): Promise<void>;
 	setWindowSticky(sticky: boolean, id?: string | number): Promise<void>;
 	toggleWindowAboveFullscreen(id?: string | number): Promise<void>;
+	minimizeWindow(
+		id?: string | number,
+		targetRect?: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
+	): Promise<void>;
+	unminimizeWindow(
+		id: string | number,
+		originRect?: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
+	): Promise<void>;
 	toggleColumnTabLock(windowId?: string | number): Promise<void>;
 	toggleWindowTabPin(windowId?: string | number): Promise<void>;
 	closeOtherTabs(windowId?: string | number): Promise<void>;
@@ -374,6 +382,18 @@ export function createWmBusClient(
 		},
 		async toggleWindowAboveFullscreen(id?: string | number) {
 			ctx?.emit('wm:toggle-window-above-fullscreen', { id });
+		},
+		async minimizeWindow(
+			id?: string | number,
+			targetRect?: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
+		) {
+			ctx?.emit('wm:minimize-window', { id, targetRect });
+		},
+		async unminimizeWindow(
+			id: string | number,
+			originRect?: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
+		) {
+			ctx?.emit('wm:unminimize-window', { id, originRect });
 		},
 		async toggleColumnTabLock(windowId?: string | number) {
 			ctx?.emit('wm:toggle-column-tab-lock', { windowId });

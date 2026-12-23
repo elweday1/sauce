@@ -596,7 +596,9 @@ export class SauceCompositorProvider implements CompositorContract {
 			sendNiriAction: (action) => this.#ipc.action(action),
 			startTabDrag: (id) => this.startTabDrag(id),
 			setWindowSticky: (sticky, id) => this.setWindowSticky(sticky, id),
-			toggleWindowAboveFullscreen: (id) => this.toggleWindowAboveFullscreen(id)
+			toggleWindowAboveFullscreen: (id) => this.toggleWindowAboveFullscreen(id),
+			minimizeWindow: (id, targetRect) => this.minimizeWindow(id, targetRect),
+			unminimizeWindow: (id, originRect) => this.unminimizeWindow(id, originRect)
 		});
 		this.#installConfigStateBridge();
 
