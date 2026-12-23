@@ -1,5 +1,7 @@
 {
   "id": "hyprland",
+  "role": "service",
+  "runtime": "ui",
   "provides": "compositor",
   "priority": 90,
   "optional": {

@@ -16,9 +16,22 @@
       "const": 1,
       "default": 1
     },
+    "role": {
+      "type": "string",
+      "enum": ["feature", "service", "style", "script"]
+    },
+    "forkedFrom": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "version": { "type": "string", "minLength": 1 }
+      }
+    },
     "runtime": {
       "type": "string",
-      "enum": ["ui", "worker"],
+      "enum": ["ui", "worker", "helper"],
       "default": "ui"
     },
     "worker": { "type": "string", "minLength": 1 },

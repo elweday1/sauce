@@ -1,5 +1,7 @@
 {
   "id": "displays",
+  "role": "service",
+  "runtime": "ui",
   "meta": {
     "label": "Displays",
     "icon": "brightness_high",
@@ -10,7 +12,11 @@
   "provides": "brightness",
   "priority": 50,
   "optional": {
-    "capabilities": ["night-light", "input-mode", "session"],
+    "capabilities": [
+      "night-light",
+      "input-mode",
+      "session"
+    ],
     "binaries": [
       {
         "bin": "ddcutil",

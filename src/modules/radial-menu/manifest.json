@@ -1,6 +1,8 @@
 {
   "id": "radial-menu",
   "kind": "ui-host",
+  "role": "feature",
+  "runtime": "ui",
   "meta": {
     "label": "Radial Action Wheel",
     "icon": "donut_large",
@@ -8,9 +10,16 @@
     "mountPriority": "deferred"
   },
   "optional": {
-    "capabilities": ["media", "notifications", "session", "compositor"]
+    "capabilities": [
+      "media",
+      "notifications",
+      "session",
+      "compositor"
+    ]
   },
   "build": {
-    "assets": ["assets/radial-donut.glsl"]
+    "assets": [
+      "assets/radial-donut.glsl"
+    ]
   }
 }

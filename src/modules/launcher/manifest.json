@@ -1,5 +1,6 @@
 {
   "id": "launcher",
+  "role": "feature",
   "runtime": "worker",
   "provides": "launcher",
   "meta": {

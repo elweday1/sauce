@@ -1,5 +1,7 @@
 {
   "id": "emoji",
+  "role": "feature",
+  "runtime": "ui",
   "meta": {
     "label": "Emoji & Symbols",
     "icon": "mood",

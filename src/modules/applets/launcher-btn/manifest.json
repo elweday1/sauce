@@ -1,5 +1,7 @@
 {
   "id": "launcher-btn",
+  "role": "feature",
+  "runtime": "ui",
   "meta": {
     "label": "App Launcher",
     "icon": "apps",
@@ -7,6 +9,8 @@
     "defaultSection": "start"
   },
   "optional": {
-    "capabilities": ["compositor"]
+    "capabilities": [
+      "compositor"
+    ]
   }
 }

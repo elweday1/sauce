@@ -1,5 +1,7 @@
 {
   "id": "vpn",
+  "role": "feature",
+  "runtime": "ui",
   "meta": {
     "label": "VPN",
     "icon": "vpn_key",
@@ -7,6 +9,8 @@
     "defaultSpan": 4
   },
   "requires": {
-    "capabilities": ["network"]
+    "capabilities": [
+      "network"
+    ]
   }
 }

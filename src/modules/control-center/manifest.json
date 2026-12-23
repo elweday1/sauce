@@ -1,5 +1,7 @@
 {
   "id": "control-center",
+  "role": "feature",
+  "runtime": "ui",
   "provides": "control-center",
   "meta": {
     "label": "Control Center",

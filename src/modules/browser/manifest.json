@@ -1,5 +1,6 @@
 {
   "id": "browser",
+  "role": "service",
   "runtime": "worker",
   "meta": {
     "label": "Browser Bridge",
@@ -27,7 +28,9 @@
     "native": [
       {
         "name": "browser-bridge",
-        "sources": ["native/shell_browser_bridge.c"],
+        "sources": [
+          "native/shell_browser_bridge.c"
+        ],
         "optional": false,
         "description": "Zero-dependency C11 Chromium Native Messaging <-> Unix socket NDJSON relay"
       }
@@ -35,7 +38,11 @@
     "setup": {
       "script": "setup.sh",
       "needsRoot": false,
-      "actions": ["install", "uninstall", "status"],
+      "actions": [
+        "install",
+        "uninstall",
+        "status"
+      ],
       "description": "Install, uninstall, or inspect the Chromium-family browser extension and C11 native relay"
     },
     "assets": [

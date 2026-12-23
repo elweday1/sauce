@@ -1,5 +1,7 @@
 {
   "id": "clipboard-daemon",
+  "role": "service",
+  "runtime": "ui",
   "meta": {
     "label": "Clipboard Daemon",
     "icon": "content_paste",
@@ -25,9 +27,15 @@
     "native": [
       {
         "name": "clipboard",
-        "sources": ["native/shell_clipboard.c"],
-        "protocols": ["staging/ext-data-control/ext-data-control-v1.xml"],
-        "pkgConfig": ["wayland-client"],
+        "sources": [
+          "native/shell_clipboard.c"
+        ],
+        "protocols": [
+          "staging/ext-data-control/ext-data-control-v1.xml"
+        ],
+        "pkgConfig": [
+          "wayland-client"
+        ],
         "description": "Zero-idle-CPU Wayland ext-data-control-v1 clipboard history daemon"
       }
     ]

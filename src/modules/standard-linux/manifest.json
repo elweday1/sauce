@@ -1,5 +1,7 @@
 {
   "id": "standard-linux",
+  "role": "service",
+  "runtime": "ui",
   "provides": "hardware",
   "priority": 10,
   "optional": {

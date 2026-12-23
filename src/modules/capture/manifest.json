@@ -1,5 +1,7 @@
 {
   "id": "capture",
+  "role": "feature",
+  "runtime": "ui",
   "meta": {
     "label": "Capture",
     "icon": "screenshot_region",
@@ -7,7 +9,12 @@
     "defaultSpan": 1
   },
   "optional": {
-    "capabilities": ["compositor", "audio", "input-mode", "portal"],
+    "capabilities": [
+      "compositor",
+      "audio",
+      "input-mode",
+      "portal"
+    ],
     "binaries": [
       {
         "bin": "grim",
@@ -26,7 +33,9 @@
       },
       {
         "bin": "gpu-screen-recorder",
-        "alternatives": ["wf-recorder"],
+        "alternatives": [
+          "wf-recorder"
+        ],
         "purpose": "Wayland video recording",
         "fallback": "Screen recording is unavailable"
       }

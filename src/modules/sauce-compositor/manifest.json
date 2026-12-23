@@ -1,13 +1,19 @@
 {
   "id": "sauce-compositor",
-  "provides": ["compositor"],
+  "role": "service",
+  "runtime": "ui",
+  "provides": [
+    "compositor"
+  ],
   "priority": 110,
   "meta": {
     "name": "Sauce Compositor",
     "description": "Tier-1 Sauce Wayland compositor provider over native JSON-RPC Unix socket IPC (zero KDL rewriting)"
   },
   "optional": {
-    "capabilities": ["browser"],
+    "capabilities": [
+      "browser"
+    ],
     "binaries": [
       {
         "bin": "sauce-compositor",

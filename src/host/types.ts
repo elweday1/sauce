@@ -138,7 +138,16 @@ export interface ModuleBuildSpec {
 	readonly assets?: readonly string[];
 }
 
-export type ModuleRuntime = 'ui' | 'worker';
+/** Architectural role of a module for humans & CLI grouping (`module.list`). */
+export type ModuleRole = 'feature' | 'service' | 'style' | 'script';
+
+/** Provenance metadata recorded when a user forks a module via `module.fork`. */
+export interface ModuleForkInfo {
+	readonly id: string;
+	readonly version?: string;
+}
+
+export type ModuleRuntime = 'ui' | 'worker' | 'helper';
 
 export type ModuleActivationMode = 'eager' | 'on-demand';
 
@@ -160,8 +169,12 @@ export interface ModuleManifest {
 	readonly apiVersion?: 1;
 	/** Optional architectural role (`'ui-host'` modules must not depend on domain service capabilities). */
 	readonly kind?: ModuleKind;
-	/** Execution runtime for module background logic (`'ui'` in-process default, or `'worker'` supervised Node daemon). */
-	readonly runtime?: 'ui' | 'worker';
+	/** Canonical Architecture v2 role (`'feature' | 'service' | 'style' | 'script'`). */
+	readonly role?: ModuleRole;
+	/** Provenance metadata when forked via `module.fork <id>`. */
+	readonly forkedFrom?: ModuleForkInfo;
+	/** Execution runtime for module background logic (`'ui'` default, `'worker'` shared daemon, or `'helper'` native binary). */
+	readonly runtime?: ModuleRuntime;
 	/** Optional relative worker entrypoint (defaults to sibling `worker.ts` / `worker.mjs`). */
 	readonly worker?: string;
 	/** Optional on-demand hydration & idle UI dehydration policy. */
@@ -179,6 +192,14 @@ export interface ModuleManifest {
 	readonly process?: ModuleProcessSpec;
 	/** Build-time owned artifacts (native C helpers, isolated entries, setup hooks, assets). */
 	readonly build?: ModuleBuildSpec;
+}
+
+/** Resolves explicit `ModuleRole` (throws if missing — all modules must declare `role` in `manifest.json`). */
+export function resolveModuleRole(manifest: Pick<ModuleManifest, 'role'>): ModuleRole {
+	if (!manifest.role) {
+		throw new Error('Module manifest is missing required "role" field (expected feature|service|style|script).');
+	}
+	return manifest.role;
 }
 
 /** Extracts required capability keys from a `ModuleManifest` / `ModuleDef`. */
@@ -520,6 +541,8 @@ export type ShellEventName = keyof HostEventMap;
 export interface AvailableModuleInfo {
 	readonly id: string;
 	readonly kind?: ModuleKind;
+	readonly role?: ModuleRole;
+	readonly runtime?: ModuleRuntime;
 	readonly meta: Readonly<Partial<NonNullable<ModuleManifest['meta']>>>;
 	readonly provides: readonly string[];
 	readonly surfaces: readonly string[];

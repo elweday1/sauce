@@ -1,5 +1,7 @@
 {
   "id": "privacy",
+  "role": "feature",
+  "runtime": "ui",
   "meta": {
     "label": "Privacy Indicators",
     "icon": "shield",
@@ -7,6 +9,11 @@
     "defaultSection": "end"
   },
   "optional": {
-    "capabilities": ["audio", "compositor", "location", "browser"]
+    "capabilities": [
+      "audio",
+      "compositor",
+      "location",
+      "browser"
+    ]
   }
 }

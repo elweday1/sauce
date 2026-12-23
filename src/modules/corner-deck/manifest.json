@@ -1,6 +1,8 @@
 {
   "id": "corner-deck",
   "kind": "ui-host",
+  "role": "feature",
+  "runtime": "ui",
   "meta": {
     "label": "Corner Deck",
     "icon": "dock_to_bottom",

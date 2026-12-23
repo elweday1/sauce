@@ -1,6 +1,8 @@
 {
   "id": "notifications",
   "kind": "ui-host",
+  "role": "feature",
+  "runtime": "ui",
   "meta": {
     "label": "Notifications & Alerts",
     "icon": "notifications",
@@ -10,6 +12,10 @@
   "provides": "notifications",
   "priority": 50,
   "optional": {
-    "capabilities": ["audio", "session", "input-mode"]
+    "capabilities": [
+      "audio",
+      "session",
+      "input-mode"
+    ]
   }
 }

@@ -1,5 +1,7 @@
 {
   "id": "bg-apps",
+  "role": "feature",
+  "runtime": "ui",
   "meta": {
     "label": "Background Apps",
     "icon": "deployed_code",
@@ -8,6 +10,8 @@
     "defaultSection": "end"
   },
   "requires": {
-    "capabilities": ["portal"]
+    "capabilities": [
+      "portal"
+    ]
   }
 }

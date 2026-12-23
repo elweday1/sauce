@@ -388,6 +388,14 @@ export class ModuleLoader {
 		return this.builtinModules.has(id) || this.resolveDropinModule(id) !== null;
 	}
 
+	getUserModulesDir(): string {
+		return `${this.userConfigRoot}/modules`;
+	}
+
+	getModuleDir(id: string): string | undefined {
+		return this.resolveDropinModule(id)?.moduleDir;
+	}
+
 	getManifest(id: string): ModuleManifest | undefined {
 		return this.resolveDropinModule(id)?.manifest ?? this.builtinModules.get(id)?.manifest;
 	}

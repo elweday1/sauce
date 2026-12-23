@@ -1,5 +1,7 @@
 {
   "id": "bluetooth",
+  "role": "service",
+  "runtime": "ui",
   "meta": {
     "label": "Bluetooth",
     "icon": "bluetooth",

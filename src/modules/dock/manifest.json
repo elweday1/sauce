@@ -1,6 +1,8 @@
 {
   "id": "dock",
   "kind": "ui-host",
+  "role": "feature",
+  "runtime": "ui",
   "meta": {
     "label": "App Dock",
     "icon": "dock_to_bottom",
@@ -8,9 +10,15 @@
     "mountPriority": "immediate"
   },
   "requires": {
-    "capabilities": ["compositor"]
+    "capabilities": [
+      "compositor"
+    ]
   },
   "optional": {
-    "capabilities": ["input-mode", "window-thumbs", "audio"]
+    "capabilities": [
+      "input-mode",
+      "window-thumbs",
+      "audio"
+    ]
   }
 }

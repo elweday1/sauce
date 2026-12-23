@@ -1,5 +1,7 @@
 {
   "id": "window-switcher",
+  "role": "feature",
+  "runtime": "ui",
   "provides": "window-thumbs",
   "meta": {
     "label": "Window Switcher",
@@ -7,23 +9,35 @@
     "description": "Fast Alt+Tab keyboard/mouse window switcher across all workspaces with live Wayland thumbnails"
   },
   "requires": {
-    "capabilities": ["compositor"]
+    "capabilities": [
+      "compositor"
+    ]
   },
   "optional": {
-    "capabilities": ["browser"]
+    "capabilities": [
+      "browser"
+    ]
   },
   "build": {
     "native": [
       {
         "name": "thumbs",
-        "sources": ["native/shell_thumbs.c"],
+        "sources": [
+          "native/shell_thumbs.c"
+        ],
         "protocols": [
           "staging/ext-foreign-toplevel-list/ext-foreign-toplevel-list-v1.xml",
           "staging/ext-image-capture-source/ext-image-capture-source-v1.xml",
           "staging/ext-image-copy-capture/ext-image-copy-capture-v1.xml",
           "stable/linux-dmabuf/linux-dmabuf-v1.xml"
         ],
-        "pkgConfig": ["wayland-client", "gbm", "libdrm", "egl", "glesv2"],
+        "pkgConfig": [
+          "wayland-client",
+          "gbm",
+          "libdrm",
+          "egl",
+          "glesv2"
+        ],
         "optional": true,
         "description": "Silent, zero-clipboard Wayland ext-image-copy-capture-v1 live window thumbnail helper"
       }

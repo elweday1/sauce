@@ -1,5 +1,7 @@
 {
   "id": "disk",
+  "role": "feature",
+  "runtime": "ui",
   "meta": {
     "label": "Storage & Drives",
     "icon": "hard_drive",
@@ -7,7 +9,9 @@
     "defaultSpan": 4
   },
   "optional": {
-    "capabilities": ["input-mode"],
+    "capabilities": [
+      "input-mode"
+    ],
     "dbus": [
       {
         "id": "daemon.udisks2",

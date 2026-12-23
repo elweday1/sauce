@@ -1,5 +1,7 @@
 {
   "id": "audio",
+  "role": "service",
+  "runtime": "ui",
   "meta": {
     "label": "Audio",
     "icon": "volume_up",

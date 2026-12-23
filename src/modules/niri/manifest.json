@@ -1,9 +1,13 @@
 {
   "id": "niri",
+  "role": "service",
+  "runtime": "ui",
   "provides": "compositor",
   "priority": 100,
   "optional": {
-    "capabilities": ["browser"],
+    "capabilities": [
+      "browser"
+    ],
     "binaries": [
       {
         "bin": "niri",

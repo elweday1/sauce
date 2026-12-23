@@ -1,8 +1,13 @@
 {
   "id": "powermenu",
+  "role": "feature",
+  "runtime": "ui",
   "activation": {
     "mode": "on-demand",
-    "triggers": ["powermenu:open", "powermenu:toggle"],
+    "triggers": [
+      "powermenu:open",
+      "powermenu:toggle"
+    ],
     "dehydrateAfterMs": 60000
   },
   "meta": {
@@ -11,6 +16,10 @@
     "description": "Accessible floating power actions dock with mnemonics and async logind D-Bus execution"
   },
   "optional": {
-    "capabilities": ["session", "compositor", "input-mode"]
+    "capabilities": [
+      "session",
+      "compositor",
+      "input-mode"
+    ]
   }
 }

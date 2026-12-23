@@ -1,5 +1,7 @@
 {
   "id": "rog-z13",
+  "role": "service",
+  "runtime": "ui",
   "provides": "hardware",
   "priority": 100,
   "requires": {
@@ -12,6 +14,8 @@
     ]
   },
   "optional": {
-    "capabilities": ["session"]
+    "capabilities": [
+      "session"
+    ]
   }
 }

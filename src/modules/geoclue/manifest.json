@@ -1,5 +1,7 @@
 {
   "id": "geoclue",
+  "role": "service",
+  "runtime": "ui",
   "meta": {
     "label": "Location Services",
     "icon": "location_on",

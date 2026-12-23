@@ -1,5 +1,6 @@
 {
   "id": "media",
+  "role": "feature",
   "runtime": "worker",
   "meta": {
     "label": "Media",
@@ -11,7 +12,11 @@
   "provides": "media",
   "priority": 50,
   "optional": {
-    "capabilities": ["audio", "session", "browser"],
+    "capabilities": [
+      "audio",
+      "session",
+      "browser"
+    ],
     "binaries": [
       {
         "bin": "cava",

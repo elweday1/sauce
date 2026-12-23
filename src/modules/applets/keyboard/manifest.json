@@ -1,5 +1,7 @@
 {
   "id": "keyboard",
+  "role": "feature",
+  "runtime": "ui",
   "meta": {
     "label": "Keyboard Layout",
     "icon": "keyboard",
@@ -7,6 +9,8 @@
     "defaultSection": "end"
   },
   "optional": {
-    "capabilities": ["compositor"]
+    "capabilities": [
+      "compositor"
+    ]
   }
 }

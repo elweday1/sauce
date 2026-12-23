@@ -1,5 +1,7 @@
 {
   "id": "battery",
+  "role": "service",
+  "runtime": "ui",
   "meta": {
     "label": "Battery & Power",
     "icon": "battery_full",
@@ -10,7 +12,10 @@
   "provides": "battery",
   "priority": 60,
   "optional": {
-    "capabilities": ["session", "brightness"],
+    "capabilities": [
+      "session",
+      "brightness"
+    ],
     "dbus": [
       {
         "id": "daemon.upower",

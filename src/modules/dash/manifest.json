@@ -1,5 +1,7 @@
 {
   "id": "dash",
+  "role": "feature",
+  "runtime": "ui",
   "provides": "dash",
   "meta": {
     "label": "Dash & Clock",
@@ -8,6 +10,12 @@
     "defaultSection": "center"
   },
   "optional": {
-    "capabilities": ["calendar", "session", "notifications", "battery", "media"]
+    "capabilities": [
+      "calendar",
+      "session",
+      "notifications",
+      "battery",
+      "media"
+    ]
   }
 }

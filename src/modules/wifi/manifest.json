@@ -1,5 +1,7 @@
 {
   "id": "wifi",
+  "role": "service",
+  "runtime": "ui",
   "meta": {
     "label": "Wi-Fi",
     "icon": "wifi",
@@ -10,7 +12,10 @@
   "provides": "network",
   "priority": 50,
   "optional": {
-    "capabilities": ["bluetooth", "input-mode"],
+    "capabilities": [
+      "bluetooth",
+      "input-mode"
+    ],
     "dbus": [
       {
         "id": "daemon.networkmanager",

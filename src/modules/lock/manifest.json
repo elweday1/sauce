@@ -1,5 +1,7 @@
 {
   "id": "lock",
+  "role": "feature",
+  "runtime": "ui",
   "provides": "session-lock",
   "process": {
     "isolation": "isolated",
@@ -26,7 +28,12 @@
     "entry": {
       "name": "lock",
       "source": "entry.ts",
-      "args": ["--only", "lock", "--without", "notifications,audio,bluetooth"],
+      "args": [
+        "--only",
+        "lock",
+        "--without",
+        "notifications,audio,bluetooth"
+      ],
       "blurRadius": 18,
       "demoEnv": {
         "SHELL_LOCK_DEMO": "1"
@@ -35,8 +42,12 @@
     "native": [
       {
         "name": "pam",
-        "sources": ["native/shell_pam.c"],
-        "libs": ["-ldl"]
+        "sources": [
+          "native/shell_pam.c"
+        ],
+        "libs": [
+          "-ldl"
+        ]
       }
     ]
   }

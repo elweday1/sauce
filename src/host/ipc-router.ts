@@ -80,6 +80,8 @@ export interface HostBuiltinIpcActions {
 	reload(id: string): unknown | Promise<unknown>;
 	enable(id: string): unknown | Promise<unknown>;
 	disable(id: string): unknown | Promise<unknown>;
+	/** Optional first-class module fork handler copying a built-in module into `~/.config/sauce/modules/<id>/`. */
+	fork?: (id: string) => unknown | Promise<unknown>;
 	doctor(): DoctorReport | Promise<DoctorReport>;
 	/** Optional live completion provider for shell tab-completion (`targets`, `methods`, `settings`, `modules`, `pages`). */
 	complete?: (kind: string, prefix?: string, arg?: string) => string[] | Promise<string[]>;
@@ -1007,8 +1009,104 @@ export class HostIpcRouter {
 					: {})
 			}
 		);
+		const disposeModuleTarget = this.registerTarget(
+			'module',
+			{
+				list: (format?: string) => actions.modules(format),
+				reload: (id?: string) => {
+					if (!id || !id.trim()) throw new Error('Usage: module.reload <module-id>');
+					const cleanId = id.trim();
+					if (this.isProtectedHostModuleOp('host', 'reload', cleanId)) {
+						throw new Error(
+							`Security policy forbids IPC module.reload on protected module "${cleanId}".`
+						);
+					}
+					return actions.reload(cleanId);
+				},
+				enable: (id?: string) => {
+					if (!id || !id.trim()) throw new Error('Usage: module.enable <module-id>');
+					return actions.enable(id.trim());
+				},
+				disable: (id?: string) => {
+					if (!id || !id.trim()) throw new Error('Usage: module.disable <module-id>');
+					const cleanId = id.trim();
+					if (this.isProtectedHostModuleOp('host', 'disable', cleanId)) {
+						throw new Error(
+							`Security policy forbids IPC module.disable on protected module "${cleanId}".`
+						);
+					}
+					return actions.disable(cleanId);
+				},
+				...(actions.fork
+					? {
+							fork: (id?: string) => {
+								if (!id || !id.trim()) throw new Error('Usage: module.fork <module-id>');
+								return actions.fork!(id.trim());
+							}
+						}
+					: {})
+			},
+			{
+				list: {
+					label: 'List Modules',
+					description: 'List modules (alias for host.modules)',
+					argsHint: '[format]',
+					bindable: false
+				},
+				reload: {
+					label: 'Reload Module',
+					description: 'Hot-reload a module by ID',
+					argsHint: '<moduleId>',
+					bindable: false
+				},
+				enable: {
+					label: 'Enable Module',
+					description: 'Enable a module by ID',
+					argsHint: '<moduleId>',
+					bindable: false
+				},
+				disable: {
+					label: 'Disable Module',
+					description: 'Disable a module by ID',
+					argsHint: '<moduleId>',
+					bindable: false
+				},
+				...(actions.fork
+					? {
+							fork: {
+								label: 'Fork Module',
+								description: 'Fork a module into ~/.config/sauce/modules/<id>/ with forkedFrom provenance',
+								argsHint: '<moduleId>',
+								bindable: false
+							}
+						}
+					: {})
+			}
+		);
+		const disposeShellTarget = this.registerTarget(
+			'shell',
+			{
+				doctor: () => actions.doctor(),
+				status: (format?: string) => actions.status(format)
+			},
+			{
+				doctor: {
+					label: 'Run Diagnostics',
+					description: 'Run full live shell diagnostics (alias for host.doctor)',
+					bindable: false
+				},
+				status: {
+					label: 'Shell Status',
+					description: 'Report shell runtime status (alias for host.status)',
+					argsHint: '[format]',
+					bindable: false
+				}
+			}
+		);
 		return () => {
 			disposeTarget();
+			disposeModuleTarget();
+			disposeShellTarget();
 			if (guard && this.moduleProtectionGuard === guard) {
 				this.moduleProtectionGuard = prevGuard;
 			}
@@ -1063,6 +1161,11 @@ export class HostIpcRouter {
 			const dot = methodName.indexOf('.');
 			targetName = methodName.slice(0, dot).trim();
 			methodName = methodName.slice(dot + 1).trim();
+		} else if (!methodName && targetName.includes('.') && !this.targets.has(targetName)) {
+			// Support dotted target shorthand like `{ target: "module.fork", args: ["dock"] }`
+			const dot = targetName.indexOf('.');
+			methodName = targetName.slice(dot + 1).trim();
+			targetName = targetName.slice(0, dot).trim();
 		}
 
 		if (!targetName) {

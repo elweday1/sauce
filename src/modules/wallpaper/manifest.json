@@ -1,5 +1,7 @@
 {
   "id": "wallpaper",
+  "role": "feature",
+  "runtime": "ui",
   "meta": {
     "label": "Wallpaper",
     "icon": "wallpaper",
@@ -8,11 +10,18 @@
     "mountPriority": "immediate"
   },
   "optional": {
-    "capabilities": ["compositor", "input-mode"],
+    "capabilities": [
+      "compositor",
+      "input-mode"
+    ],
     "binaries": [
       {
         "bin": "swww",
-        "alternatives": ["awww", "swaybg", "hyprpaper"],
+        "alternatives": [
+          "awww",
+          "swaybg",
+          "hyprpaper"
+        ],
         "purpose": "animated or compositor-managed wallpaper transitions",
         "fallback": "Uses native GTK4 layer-shell wallpaper surface"
       }

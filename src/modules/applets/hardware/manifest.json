@@ -1,5 +1,7 @@
 {
   "id": "hardware",
+  "role": "feature",
+  "runtime": "ui",
   "meta": {
     "label": "Hardware",
     "icon": "deployed_code",
@@ -7,6 +9,8 @@
     "defaultSection": "end"
   },
   "requires": {
-    "capabilities": ["hardware"]
+    "capabilities": [
+      "hardware"
+    ]
   }
 }

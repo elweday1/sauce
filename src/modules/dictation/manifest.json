@@ -1,6 +1,8 @@
 {
   "id": "dictation",
   "kind": "service",
+  "role": "service",
+  "runtime": "ui",
   "meta": {
     "label": "Live Dictation",
     "icon": "mic",
@@ -8,16 +10,32 @@
     "mountPriority": "deferred"
   },
   "optional": {
-    "capabilities": ["compositor", "audio"]
+    "capabilities": [
+      "compositor",
+      "audio"
+    ]
   },
   "build": {
     "native": [
       {
         "name": "dictation",
-        "sources": ["native/shell_dictation.c"],
-        "cflags": ["-O2", "-Wall", "-Wextra", "-std=c11"],
-        "pkgConfig": ["libpipewire-0.3"],
-        "libs": ["-lm", "-lpthread", "-ldl"],
+        "sources": [
+          "native/shell_dictation.c"
+        ],
+        "cflags": [
+          "-O2",
+          "-Wall",
+          "-Wextra",
+          "-std=c11"
+        ],
+        "pkgConfig": [
+          "libpipewire-0.3"
+        ],
+        "libs": [
+          "-lm",
+          "-lpthread",
+          "-ldl"
+        ],
         "optional": true,
         "description": "Native C streaming dictation helper dlopening libsherpa-onnx-c-api.so"
       }

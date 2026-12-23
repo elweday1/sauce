@@ -1,5 +1,8 @@
 import {
-	getEnv
+	fileExistsSync,
+	getEnv,
+	getHostGI,
+	readTextFileSync
 } from './env.ts';
 import {
 	parseSettingSegments
@@ -18,7 +21,9 @@ import {
 	type ResolvedModuleNode
 } from './registry.ts';
 import {
-	createHostScope
+	createHostScope,
+	resolveModuleRole,
+	type ModuleRole
 } from './types.ts';
 import type { ShellHost } from './index.ts';
 
@@ -174,15 +179,35 @@ export async function start(this: ShellHost): Promise<void> {
 				].join('\n');
 			},
 			modules: (format = '') => {
+				const rawTokens = format.trim().toLowerCase().split(/\s+/).filter(Boolean);
+				const wantsText = rawTokens.includes('text');
+				const wantsAll = rawTokens.includes('all') || rawTokens.includes('--all');
+				const roleFilter = (['feature', 'service', 'style', 'script'] as const).find(
+					(r) => rawTokens.includes(r) || rawTokens.includes(`--role=${r}`)
+				) as ModuleRole | undefined;
+				const matchesRole = (role: ModuleRole): boolean => {
+					if (roleFilter) return role === roleFilter;
+					if (wantsAll) return true;
+					return role === 'feature' || role === 'service';
+				};
 				const active = this.getActiveModules();
-				if (format.trim().toLowerCase() !== 'text') {
-					return active.map((m) => ({
-						id: m.id,
-						provides: m.provides,
-						meta: m.def.meta ?? null,
-						children: m.children,
-						surfaces: Object.keys(m.surfaces)
-					}));
+				if (!wantsText) {
+					return active
+						.map((m) => {
+							const manifest = this.loader.getManifest(m.id);
+							const role = resolveModuleRole(manifest ?? m.def);
+							const runtime = manifest?.runtime ?? m.def.runtime ?? 'ui';
+							return {
+								id: m.id,
+								role,
+								runtime,
+								provides: m.provides,
+								meta: m.def.meta ?? null,
+								children: m.children,
+								surfaces: Object.keys(m.surfaces)
+							};
+						})
+						.filter((m) => matchesRole(m.role));
 				}
 				const rows: Array<{
 					id: string;
@@ -191,6 +216,9 @@ export async function start(this: ShellHost): Promise<void> {
 					description: string;
 				}> = [];
 				for (const m of active) {
+					const manifest = this.loader.getManifest(m.id);
+					const role = resolveModuleRole(manifest ?? m.def);
+					if (!matchesRole(role)) continue;
 					rows.push({
 						id: m.id,
 						state: '[active]',
@@ -200,6 +228,7 @@ export async function start(this: ShellHost): Promise<void> {
 				}
 				for (const id of this.getDormantModules()) {
 					const manifest = this.loader.getManifest(id);
+					if (manifest && !matchesRole(resolveModuleRole(manifest))) continue;
 					rows.push({
 						id,
 						state: '[dormant]',
@@ -208,6 +237,8 @@ export async function start(this: ShellHost): Promise<void> {
 					});
 				}
 				for (const f of this.getFailedModules()) {
+					const manifest = this.loader.getManifest(f.id);
+					if (manifest && !matchesRole(resolveModuleRole(manifest))) continue;
 					rows.push({
 						id: f.id,
 						state: '[failed]',
@@ -242,6 +273,47 @@ export async function start(this: ShellHost): Promise<void> {
 			disable: async (id) => {
 				await this.disableModule(id);
 				return { disabled: id };
+			},
+			fork: async (id) => {
+				const cleanId = id.trim();
+				if (!cleanId || cleanId.includes('/') || cleanId.includes('..')) {
+					throw new Error(`Invalid module id "${id}".`);
+				}
+				const sourceDir = this.loader.getModuleDir(cleanId);
+				if (!sourceDir) {
+					throw new Error(`Module "${cleanId}" has no drop-in directory to fork.`);
+				}
+				const targetRoot = this.loader.getUserModulesDir();
+				const targetDir = `${targetRoot}/${cleanId}`;
+				if (sourceDir === targetDir) {
+					return { forked: false, alreadyForked: true, id: cleanId, targetDir };
+				}
+				if (fileExistsSync(`${targetDir}/manifest.json`)) {
+					throw new Error(`User fork already exists at ${targetDir}.`);
+				}
+				const Gio = getHostGI('Gio', '2.0');
+				const GLib = getHostGI('GLib', '2.0');
+				if (!Gio?.Subprocess || !GLib?.mkdir_with_parents || !GLib?.file_set_contents) {
+					throw new Error('Filesystem fork requires GJS Gio/GLib runtime.');
+				}
+				GLib.mkdir_with_parents(targetRoot, 0o755);
+				const proc = Gio.Subprocess.new(['cp', '-r', sourceDir, targetDir], Gio.SubprocessFlags.NONE);
+				if (!proc.wait_check(null)) {
+					throw new Error(`Failed to copy "${sourceDir}" to "${targetDir}".`);
+				}
+				const manifestPath = `${targetDir}/manifest.json`;
+				const manifestRaw = readTextFileSync(manifestPath);
+				const manifestObj = manifestRaw ? (JSON.parse(manifestRaw) as Record<string, unknown>) : { id: cleanId };
+				const forkedFrom = {
+					id: cleanId,
+					...(typeof (manifestObj.meta as Record<string, unknown> | undefined)?.version === 'string'
+						? { version: (manifestObj.meta as Record<string, unknown>).version as string }
+						: {})
+				};
+				manifestObj.forkedFrom = forkedFrom;
+				GLib.file_set_contents(manifestPath, JSON.stringify(manifestObj, null, '\t') + '\n');
+				this.loader.invalidateCache();
+				return { forked: true, id: cleanId, sourceDir, targetDir, forkedFrom };
 			},
 			hydrate: async (id) => {
 				const handle = await this.hydrateModule(id, undefined, 'ipc');

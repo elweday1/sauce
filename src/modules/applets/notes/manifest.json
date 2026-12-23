@@ -1,5 +1,7 @@
 {
   "id": "notes",
+  "role": "feature",
+  "runtime": "ui",
   "meta": {
     "label": "Quick Notes",
     "icon": "sticky_note_2",

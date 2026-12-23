@@ -1,8 +1,13 @@
 {
   "id": "keybinds-hud",
+  "role": "feature",
+  "runtime": "ui",
   "activation": {
     "mode": "on-demand",
-    "triggers": ["keybinds-hud:open", "keybinds-hud:toggle"],
+    "triggers": [
+      "keybinds-hud:open",
+      "keybinds-hud:toggle"
+    ],
     "dehydrateAfterMs": 60000
   },
   "meta": {
@@ -11,6 +16,9 @@
     "description": "Searchable live compositor (Niri) + shell keybind cheat sheet overlay (Mod+/)"
   },
   "optional": {
-    "capabilities": ["compositor", "input-mode"]
+    "capabilities": [
+      "compositor",
+      "input-mode"
+    ]
   }
 }

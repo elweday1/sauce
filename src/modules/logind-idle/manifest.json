@@ -1,9 +1,13 @@
 {
   "id": "logind-idle",
+  "role": "service",
+  "runtime": "ui",
   "provides": "session",
   "priority": 50,
   "optional": {
-    "capabilities": ["compositor"],
+    "capabilities": [
+      "compositor"
+    ],
     "dbus": [
       {
         "id": "daemon.logind",
@@ -18,9 +22,15 @@
     "native": [
       {
         "name": "idle",
-        "sources": ["native/shell_idle.c"],
-        "protocols": ["staging/ext-idle-notify/ext-idle-notify-v1.xml"],
-        "pkgConfig": ["wayland-client"]
+        "sources": [
+          "native/shell_idle.c"
+        ],
+        "protocols": [
+          "staging/ext-idle-notify/ext-idle-notify-v1.xml"
+        ],
+        "pkgConfig": [
+          "wayland-client"
+        ]
       }
     ]
   }

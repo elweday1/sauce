@@ -1,5 +1,7 @@
 {
   "id": "workspaces",
+  "role": "feature",
+  "runtime": "ui",
   "meta": {
     "label": "Workspaces",
     "icon": "workspaces",
@@ -7,9 +9,13 @@
     "defaultSection": "start"
   },
   "requires": {
-    "capabilities": ["compositor"]
+    "capabilities": [
+      "compositor"
+    ]
   },
   "optional": {
-    "capabilities": ["window-thumbs"]
+    "capabilities": [
+      "window-thumbs"
+    ]
   }
 }

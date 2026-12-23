@@ -1,5 +1,7 @@
 {
   "id": "clock",
+  "role": "feature",
+  "runtime": "ui",
   "meta": {
     "label": "Clock",
     "icon": "schedule",
@@ -7,6 +9,9 @@
     "defaultSection": "center"
   },
   "optional": {
-    "capabilities": ["calendar", "session"]
+    "capabilities": [
+      "calendar",
+      "session"
+    ]
   }
 }

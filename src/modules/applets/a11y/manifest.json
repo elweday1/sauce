@@ -1,5 +1,7 @@
 {
   "id": "a11y",
+  "role": "feature",
+  "runtime": "ui",
   "meta": {
     "label": "Accessibility",
     "icon": "accessibility_new",
@@ -8,6 +10,10 @@
     "defaultSection": "end"
   },
   "optional": {
-    "capabilities": ["portal", "input-mode", "audio"]
+    "capabilities": [
+      "portal",
+      "input-mode",
+      "audio"
+    ]
   }
 }

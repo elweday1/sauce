@@ -1,5 +1,7 @@
 {
   "id": "night-light",
+  "role": "service",
+  "runtime": "ui",
   "meta": {
     "label": "Night Light",
     "icon": "nightlight",
@@ -9,16 +11,27 @@
   "provides": "night-light",
   "priority": 60,
   "optional": {
-    "capabilities": ["session", "location"]
+    "capabilities": [
+      "session",
+      "location"
+    ]
   },
   "build": {
     "native": [
       {
         "name": "gamma",
-        "sources": ["native/shell_gamma.c"],
-        "localProtocols": ["native/wlr-gamma-control-unstable-v1.xml"],
-        "pkgConfig": ["wayland-client"],
-        "libs": ["-lm"]
+        "sources": [
+          "native/shell_gamma.c"
+        ],
+        "localProtocols": [
+          "native/wlr-gamma-control-unstable-v1.xml"
+        ],
+        "pkgConfig": [
+          "wayland-client"
+        ],
+        "libs": [
+          "-lm"
+        ]
       }
     ]
   }

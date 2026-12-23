@@ -29,6 +29,7 @@ import {
 	getDeclaredDbusServices,
 	getRequiredCapabilities,
 	type ActiveModuleHandle,
+	resolveModuleRole,
 	type AvailableModuleInfo,
 	type DoctorCheck,
 	type DoctorReport,
@@ -682,6 +683,8 @@ export class ShellHost {
 			const manifest = this.loader.getManifest(id) as
 				| (Record<string, unknown> & {
 						kind?: AvailableModuleInfo['kind'];
+						role?: AvailableModuleInfo['role'];
+						runtime?: AvailableModuleInfo['runtime'];
 						meta?: AvailableModuleInfo['meta'];
 						declaredSurfaces?: readonly string[];
 				  })
@@ -698,6 +701,8 @@ export class ShellHost {
 			out.push({
 				id,
 				...(manifest.kind ? { kind: manifest.kind } : {}),
+				role: resolveModuleRole(manifest),
+				runtime: manifest.runtime ?? 'ui',
 				meta: Object.freeze({ ...(manifest.meta ?? {}) }),
 				provides: this.loader.getProvides(id),
 				surfaces,

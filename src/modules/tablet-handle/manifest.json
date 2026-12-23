@@ -1,15 +1,21 @@
 {
   "id": "tablet-handle",
   "kind": "ui-host",
+  "role": "feature",
+  "runtime": "ui",
   "meta": {
     "label": "Tablet Window Handle",
     "icon": "tablet",
     "description": "iPadOS-style centered touch grab pill and quick-action bar that auto-appears in tablet mode"
   },
   "requires": {
-    "capabilities": ["compositor"]
+    "capabilities": [
+      "compositor"
+    ]
   },
   "optional": {
-    "capabilities": ["input-mode"]
+    "capabilities": [
+      "input-mode"
+    ]
   }
 }

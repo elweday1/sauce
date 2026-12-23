@@ -1,5 +1,7 @@
 {
   "id": "tray",
+  "role": "feature",
+  "runtime": "ui",
   "meta": {
     "label": "System Tray",
     "icon": "apps",

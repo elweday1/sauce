@@ -1,5 +1,7 @@
 {
   "id": "focus-mode",
+  "role": "feature",
+  "runtime": "ui",
   "provides": "focus-mode",
   "meta": {
     "label": "Focus Mode",
@@ -9,6 +11,8 @@
     "defaultSection": "end"
   },
   "requires": {
-    "capabilities": ["notifications"]
+    "capabilities": [
+      "notifications"
+    ]
   }
 }

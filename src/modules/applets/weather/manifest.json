@@ -1,5 +1,6 @@
 {
   "id": "weather",
+  "role": "feature",
   "runtime": "worker",
   "meta": {
     "label": "Weather",
@@ -8,6 +9,11 @@
     "defaultSection": "center"
   },
   "optional": {
-    "capabilities": ["location", "session", "network", "calendar"]
+    "capabilities": [
+      "location",
+      "session",
+      "network",
+      "calendar"
+    ]
   }
 }

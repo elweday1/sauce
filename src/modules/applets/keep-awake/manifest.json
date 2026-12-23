@@ -1,5 +1,7 @@
 {
   "id": "keep-awake",
+  "role": "feature",
+  "runtime": "ui",
   "meta": {
     "label": "Keep Awake",
     "icon": "coffee",
@@ -7,9 +9,13 @@
     "defaultSpan": 1
   },
   "requires": {
-    "capabilities": ["session"]
+    "capabilities": [
+      "session"
+    ]
   },
   "optional": {
-    "capabilities": ["notifications"]
+    "capabilities": [
+      "notifications"
+    ]
   }
 }

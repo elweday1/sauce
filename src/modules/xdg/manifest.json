@@ -1,5 +1,7 @@
 {
   "id": "xdg",
+  "role": "service",
+  "runtime": "ui",
   "meta": {
     "label": "Desktop & XDG",
     "icon": "apps",

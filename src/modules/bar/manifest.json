@@ -1,6 +1,8 @@
 {
   "id": "bar",
   "kind": "ui-host",
+  "role": "feature",
+  "runtime": "ui",
   "provides": "bar-host",
   "meta": {
     "label": "Shell Bar",
@@ -9,6 +11,10 @@
     "mountPriority": "immediate"
   },
   "optional": {
-    "capabilities": ["compositor", "input-mode", "session"]
+    "capabilities": [
+      "compositor",
+      "input-mode",
+      "session"
+    ]
   }
 }

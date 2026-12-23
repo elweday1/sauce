@@ -25,6 +25,8 @@ const ALLOWED_TOP_KEYS = new Set([
 	'id',
 	'apiVersion',
 	'kind',
+	'role',
+	'forkedFrom',
 	'runtime',
 	'worker',
 	'activation',

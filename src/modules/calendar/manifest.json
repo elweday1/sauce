@@ -1,9 +1,13 @@
 {
   "id": "calendar",
+  "role": "service",
+  "runtime": "ui",
   "provides": "calendar",
   "priority": 50,
   "optional": {
-    "capabilities": ["session"],
+    "capabilities": [
+      "session"
+    ],
     "binaries": [
       {
         "bin": "khal",

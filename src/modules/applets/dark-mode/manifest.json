@@ -1,5 +1,7 @@
 {
   "id": "dark-mode",
+  "role": "feature",
+  "runtime": "ui",
   "meta": {
     "label": "Dark Mode",
     "icon": "dark_mode",
@@ -7,6 +9,8 @@
     "defaultSpan": 1
   },
   "optional": {
-    "capabilities": ["portal"]
+    "capabilities": [
+      "portal"
+    ]
   }
 }
