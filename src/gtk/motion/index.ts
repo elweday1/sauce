@@ -1080,11 +1080,15 @@ export function animatePopover(
 			}
 
 			if (fromCurrent) {
-				// Interruptible mid-flight reversal from closing -> open!
+				// Interruptible mid-flight reversal from closing -> open:
+				// preserve live spring position & velocity (no snap / no momentum clamp!).
+				const wasAnimating = animTickId !== null || fallbackTimerDispose !== null;
 				widget.remove_css_class?.(hiddenClass);
 				widget.add_css_class?.(openClass);
-				springState.value = Math.max(0.02, Math.min(1, getCurrentOpacity()));
-				springState.velocity = Math.max(0, springState.velocity);
+				if (!wasAnimating) {
+					springState.value = Math.max(0.02, Math.min(1, getCurrentOpacity()));
+					springState.velocity = 0;
+				}
 				driveOpacitySpring(1, openPhysics, null, () => {
 					applyOpacityFrame(1);
 				});
@@ -1166,6 +1170,7 @@ export function animatePopover(
 				return;
 			}
 			if (isClosing) return;
+			const wasAnimating = animTickId !== null || fallbackTimerDispose !== null;
 			stopAnim();
 			unhookOutsideDismiss();
 			isClosing = true;
@@ -1178,9 +1183,13 @@ export function animatePopover(
 			widget.add_css_class?.(hiddenClass);
 			widget.set_can_target?.(false);
 
-			const currentOpacity = getCurrentOpacity();
-			springState.value = Math.max(0.02, Math.min(1, currentOpacity));
-			springState.velocity = Math.min(0, springState.velocity);
+			// Preserve live spring position & velocity when closing before open finishes
+			// so the spring decelerates naturally instead of jumping!
+			if (!wasAnimating) {
+				const currentOpacity = getCurrentOpacity();
+				springState.value = Math.max(0.02, Math.min(1, currentOpacity));
+				springState.velocity = 0;
+			}
 
 			driveOpacitySpring(0, closePhysics, null, () => {
 				animTickId = null;

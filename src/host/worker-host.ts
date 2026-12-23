@@ -594,6 +594,7 @@ export class SauceCoreWorkerHost {
 
 	async ensureStarted(): Promise<boolean> {
 		if (this.disposed) return false;
+		if (getEnv('SAUCE_NO_WORKER') === '1') return false;
 		if (this.child && this.startPromise) return this.startPromise;
 
 		const procAdapter = resolveProcessAdapter(this.explicitProcessAdapter);

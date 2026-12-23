@@ -70,6 +70,14 @@ function getLiquidMeterClass(): any {
 			private _danger = false;
 			private _overdriveRatio: number | null = null;
 			private _initialized = false;
+			private _rect = new Graphene.Rect();
+			private _fillRect = new Graphene.Rect();
+			private _rr = new Gsk.RoundedRect();
+			private _fillRR = new Gsk.RoundedRect();
+			private _p0 = new Graphene.Point();
+			private _p1 = new Graphene.Point();
+			private _col = new Gdk.RGBA({ red: 0, green: 0, blue: 0, alpha: 1 });
+			private _trackCol = new Gdk.RGBA({ red: 0.6, green: 0.6, blue: 0.65, alpha: 0.18 });
 			private _tickId = 0;
 			private _lastUs = 0;
 
@@ -179,15 +187,15 @@ function getLiquidMeterClass(): any {
 					const rad = corner === 'sharp' ? 0 : Math.min(2, shapeRadius);
 					for (let i = 0; i < segCount; i++) {
 						const sx = i * (segW + gap);
-						const rect = new Graphene.Rect();
-						rect.init(sx, by, segW, barH);
-						const rr = new Gsk.RoundedRect();
-						rr.init_from_rect(rect, rad);
-						snapshot.push_rounded_clip(rr);
+						this._rect.init(sx, by, segW, barH);
+						this._rr.init_from_rect(this._rect, rad);
+						snapshot.push_rounded_clip(this._rr);
 						if (i < lit) {
-							snapshot.append_color(new Gdk.RGBA({ red: ar, green: ag, blue: ab, alpha: 1.0 }), rect);
+							this._col.red = ar; this._col.green = ag; this._col.blue = ab; this._col.alpha = 1.0;
+							snapshot.append_color(this._col, this._rect);
 						} else {
-							snapshot.append_color(new Gdk.RGBA({ red: 0.5, green: 0.5, blue: 0.54, alpha: 0.24 }), rect);
+							this._trackCol.red = 0.5; this._trackCol.green = 0.5; this._trackCol.blue = 0.54; this._trackCol.alpha = 0.24;
+							snapshot.append_color(this._trackCol, this._rect);
 						}
 						snapshot.pop();
 					}
@@ -198,14 +206,14 @@ function getLiquidMeterClass(): any {
 				if (form === 'hairline') {
 					const barH = Math.max(2, Math.min(thickness, 4, ah - 2));
 					const by = (ah - barH) * 0.5;
-					const trackRect = new Graphene.Rect();
-					trackRect.init(0, by, aw, barH);
-					snapshot.append_color(new Gdk.RGBA({ red: 0.55, green: 0.55, blue: 0.6, alpha: 0.25 }), trackRect);
+					this._rect.init(0, by, aw, barH);
+					this._trackCol.red = 0.55; this._trackCol.green = 0.55; this._trackCol.blue = 0.6; this._trackCol.alpha = 0.25;
+					snapshot.append_color(this._trackCol, this._rect);
 					const fw = aw * f;
 					if (fw > 0.5) {
-						const fillRect = new Graphene.Rect();
-						fillRect.init(0, by, fw, barH);
-						snapshot.append_color(new Gdk.RGBA({ red: ar, green: ag, blue: ab, alpha: 1.0 }), fillRect);
+						this._fillRect.init(0, by, fw, barH);
+						this._col.red = ar; this._col.green = ag; this._col.blue = ab; this._col.alpha = 1.0;
+						snapshot.append_color(this._col, this._fillRect);
 					}
 					return;
 				}
@@ -224,45 +232,31 @@ function getLiquidMeterClass(): any {
 							: barH * 0.5;
 
 				/* Recessed track */
-				const trackRect = new Graphene.Rect();
-				trackRect.init(0, by, aw, barH);
-				const trackRR = new Gsk.RoundedRect();
-				trackRR.init_from_rect(trackRect, rad);
-				snapshot.push_rounded_clip(trackRR);
-				snapshot.append_color(
-					new Gdk.RGBA({
-						red: isExpressive ? ar : 0.6,
-						green: isExpressive ? ag : 0.6,
-						blue: isExpressive ? ab : 0.65,
-						alpha: isExpressive ? 0.22 : 0.18
-					}),
-					trackRect
-				);
+				this._rect.init(0, by, aw, barH);
+				this._rr.init_from_rect(this._rect, rad);
+				snapshot.push_rounded_clip(this._rr);
+				this._trackCol.red = isExpressive ? ar : 0.6;
+				this._trackCol.green = isExpressive ? ag : 0.6;
+				this._trackCol.blue = isExpressive ? ab : 0.65;
+				this._trackCol.alpha = isExpressive ? 0.22 : 0.18;
+				snapshot.append_color(this._trackCol, this._rect);
 				snapshot.pop();
 
 				const fw = f > 0.005 ? Math.max(barH, aw * f) : 0;
 				if (fw > 0.5) {
-					const fillRect = new Graphene.Rect();
-					fillRect.init(0, by, fw, barH);
-					const fillRR = new Gsk.RoundedRect();
-					fillRR.init_from_rect(fillRect, rad);
+					this._fillRect.init(0, by, fw, barH);
+					this._fillRR.init_from_rect(this._fillRect, rad);
+					const fillRect = this._fillRect;
+					const fillRR = this._fillRR;
 
 					if (isLiquid) {
 						const glowA = Math.min(0.75, glowAmt * (0.6 + this._glow.value * 0.8));
-						snapshot.append_outset_shadow(
-							fillRR,
-							new Gdk.RGBA({ red: ar, green: ag, blue: ab, alpha: glowA }),
-							0,
-							0,
-							1,
-							7
-						);
+						this._col.red = ar; this._col.green = ag; this._col.blue = ab; this._col.alpha = glowA;
+						snapshot.append_outset_shadow(fillRR, this._col, 0, 0, 1, 7);
 						snapshot.push_rounded_clip(fillRR);
-						const p0 = new Graphene.Point();
-						p0.init(0, by);
-						const p1 = new Graphene.Point();
-						p1.init(fw, by);
-						snapshot.append_linear_gradient(fillRect, p0, p1, [
+						this._p0.init(0, by);
+						this._p1.init(fw, by);
+						snapshot.append_linear_gradient(fillRect, this._p0, this._p1, [
 							new Gsk.ColorStop({ offset: 0, color: new Gdk.RGBA({ red: ar, green: ag, blue: ab, alpha: 0.88 }) }),
 							new Gsk.ColorStop({
 								offset: 1,
@@ -277,7 +271,8 @@ function getLiquidMeterClass(): any {
 						snapshot.pop();
 					} else {
 						snapshot.push_rounded_clip(fillRR);
-						snapshot.append_color(new Gdk.RGBA({ red: ar, green: ag, blue: ab, alpha: 1.0 }), fillRect);
+						this._col.red = ar; this._col.green = ag; this._col.blue = ab; this._col.alpha = 1.0;
+						snapshot.append_color(this._col, fillRect);
 						snapshot.pop();
 					}
 				}
@@ -285,21 +280,20 @@ function getLiquidMeterClass(): any {
 				/* Expressive trailing stop dot */
 				if (stops && aw - fw > barH) {
 					const dotSize = 3.5;
-					const dotRect = new Graphene.Rect();
-					dotRect.init(aw - barH * 0.5 - dotSize * 0.5, ah * 0.5 - dotSize * 0.5, dotSize, dotSize);
-					const dotRR = new Gsk.RoundedRect();
-					dotRR.init_from_rect(dotRect, dotSize * 0.5);
-					snapshot.push_rounded_clip(dotRR);
-					snapshot.append_color(new Gdk.RGBA({ red: ar, green: ag, blue: ab, alpha: 0.85 }), dotRect);
+					this._rect.init(aw - barH * 0.5 - dotSize * 0.5, ah * 0.5 - dotSize * 0.5, dotSize, dotSize);
+					this._rr.init_from_rect(this._rect, dotSize * 0.5);
+					snapshot.push_rounded_clip(this._rr);
+					this._col.red = ar; this._col.green = ag; this._col.blue = ab; this._col.alpha = 0.85;
+					snapshot.append_color(this._col, this._rect);
 					snapshot.pop();
 				}
 
 				/* Optional 100% overdrive notch */
 				if (this._overdriveRatio !== null && this._overdriveRatio > 0 && this._overdriveRatio < 1) {
 					const nx = aw * this._overdriveRatio - 1;
-					const nr = new Graphene.Rect();
-					nr.init(nx, by - 1, 2, barH + 2);
-					snapshot.append_color(new Gdk.RGBA({ red: 1, green: 1, blue: 1, alpha: 0.55 }), nr);
+					this._rect.init(nx, by - 1, 2, barH + 2);
+					this._trackCol.red = 1; this._trackCol.green = 1; this._trackCol.blue = 1; this._trackCol.alpha = 0.55;
+					snapshot.append_color(this._trackCol, this._rect);
 				}
 			}
 		}
@@ -372,6 +366,15 @@ function getLiquidGlassClass(): any {
 			private _isLight: (() => boolean) | null = null;
 			private _radius = 24;
 			private _surface: 'pill' | 'card' | 'modal' = 'card';
+			private _rect = new Graphene.Rect();
+			private _texRect = new Graphene.Rect();
+			private _outerRect = new Graphene.Rect();
+			private _innerRect = new Graphene.Rect();
+			private _rr = new Gsk.RoundedRect();
+			private _outerRr = new Gsk.RoundedRect();
+			private _innerRr = new Gsk.RoundedRect();
+			private _stroke = Gsk.Stroke ? new Gsk.Stroke(1.0) : null;
+			private _col = new Gdk.RGBA({ red: 0, green: 0, blue: 0, alpha: 1 });
 
 			constructor(params?: Record<string, unknown>) {
 				super(params as any);
@@ -422,10 +425,10 @@ function getLiquidGlassClass(): any {
 					isLight = 0.2126 * fr + 0.7152 * fg + 0.0722 * fb < 0.45;
 				}
 
-				const rect = new Graphene.Rect();
-				rect.init(0, 0, aw, ah);
-				const rr = new Gsk.RoundedRect();
-				rr.init_from_rect(rect, rad);
+				this._rect.init(0, 0, aw, ah);
+				const rect = this._rect;
+				this._rr.init_from_rect(rect, rad);
+				const rr = this._rr;
 
 				snapshot.push_rounded_clip(rr);
 
@@ -441,9 +444,8 @@ function getLiquidGlassClass(): any {
 							const ok = Array.isArray(res) ? res[0] : false;
 							const bounds = Array.isArray(res) ? res[1] : null;
 							if (ok && bounds?.origin) {
-								const texRect = new Graphene.Rect();
-								texRect.init(-bounds.origin.x, -bounds.origin.y, stageW, stageH);
-								snapshot.append_texture(tex, texRect);
+								this._texRect.init(-bounds.origin.x, -bounds.origin.y, stageW, stageH);
+								snapshot.append_texture(tex, this._texRect);
 							}
 						}
 					} catch {
@@ -534,22 +536,19 @@ function getLiquidGlassClass(): any {
 					const strokeW = isErr ? 1.35 : isFocused ? 1.2 : 1.0;
 					const inset = strokeW * 0.55;
 
-					const outerRect = new Graphene.Rect();
-					outerRect.init(inset, inset, Math.max(1, aw - inset * 2), Math.max(1, ah - inset * 2));
-					const outerRr = new Gsk.RoundedRect();
-					outerRr.init_from_rect(outerRect, Math.max(0, rad - inset));
+					this._outerRect.init(inset, inset, Math.max(1, aw - inset * 2), Math.max(1, ah - inset * 2));
+					this._outerRr.init_from_rect(this._outerRect, Math.max(0, rad - inset));
 					const outerPb = new Gsk.PathBuilder();
-					outerPb.add_rounded_rect(outerRr);
+					outerPb.add_rounded_rect(this._outerRr);
 
 					if (isLight && !isErr) {
-						snapshot.append_stroke(
-							outerPb.to_path(),
-							new Gsk.Stroke(1.0),
-							new Gdk.RGBA({ red: 0.08, green: 0.095, blue: 0.13, alpha: isFocused ? 0.24 : 0.12 })
-						);
+						this._stroke.set_line_width?.(1.0);
+						this._col.red = 0.08; this._col.green = 0.095; this._col.blue = 0.13; this._col.alpha = isFocused ? 0.24 : 0.12;
+						snapshot.append_stroke(outerPb.to_path(), this._stroke, this._col);
 					}
 
-					snapshot.push_stroke(outerPb.to_path(), new Gsk.Stroke(strokeW));
+					this._stroke.set_line_width?.(strokeW);
+					snapshot.push_stroke(outerPb.to_path(), this._stroke);
 					if (isErr) {
 						const errA = rimState === 'pulse' ? 0.90 : 0.68;
 						snapshot.append_linear_gradient(rect, pTL, pBR, [
@@ -573,13 +572,12 @@ function getLiquidGlassClass(): any {
 
 					// Whisper-thin inner rim reflection
 					if (aw > 24 && ah > 24 && !isErr) {
-						const innerRect = new Graphene.Rect();
-						innerRect.init(1.6, 1.6, Math.max(1, aw - 3.2), Math.max(1, ah - 3.2));
-						const innerRr = new Gsk.RoundedRect();
-						innerRr.init_from_rect(innerRect, Math.max(0, rad - 1.6));
+						this._innerRect.init(1.6, 1.6, Math.max(1, aw - 3.2), Math.max(1, ah - 3.2));
+						this._innerRr.init_from_rect(this._innerRect, Math.max(0, rad - 1.6));
 						const innerPb = new Gsk.PathBuilder();
-						innerPb.add_rounded_rect(innerRr);
-						snapshot.push_stroke(innerPb.to_path(), new Gsk.Stroke(0.85));
+						innerPb.add_rounded_rect(this._innerRr);
+						this._stroke.set_line_width?.(0.85);
+						snapshot.push_stroke(innerPb.to_path(), this._stroke);
 						snapshot.append_linear_gradient(rect, pTL, pBR, [
 							new Gsk.ColorStop({
 								offset: 0,

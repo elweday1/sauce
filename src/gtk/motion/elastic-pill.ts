@@ -322,7 +322,11 @@ function getElasticPillWidgetClass(): any {
 					this._rect.init(x, py, pw, ph);
 					this._rr.init_from_rect(this._rect, rad);
 					snapshot.push_rounded_clip(this._rr);
-					snapshot.append_color(new Gdk.RGBA({ red: ar, green: ag, blue: ab, alpha: 0.14 }), this._rect);
+					this._glowCol.red = ar;
+					this._glowCol.green = ag;
+					this._glowCol.blue = ab;
+					this._glowCol.alpha = 0.14;
+					snapshot.append_color(this._glowCol, this._rect);
 					snapshot.pop();
 					this._rect.init(x, py + 3, barW, Math.max(4, ph - 6));
 					snapshot.append_color(this._topCol, this._rect);
@@ -333,12 +337,19 @@ function getElasticPillWidgetClass(): any {
 					this._rect.init(x, py, pw, ph);
 					this._rr.init_from_rect(this._rect, rad);
 					snapshot.push_rounded_clip(this._rr);
-					snapshot.append_color(new Gdk.RGBA({ red: ar, green: ag, blue: ab, alpha: 0.16 }), this._rect);
+					this._glowCol.red = ar;
+					this._glowCol.green = ag;
+					this._glowCol.blue = ab;
+					this._glowCol.alpha = 0.16;
+					snapshot.append_color(this._glowCol, this._rect);
 					snapshot.pop();
 					if (Gsk.PathBuilder && Gsk.Stroke) {
 						const pb = new Gsk.PathBuilder();
 						pb.add_rounded_rect(this._rr);
-						snapshot.append_stroke(pb.to_path(), new Gsk.Stroke(Math.max(1.5, strokeW)), this._topCol);
+						const sw = Math.max(1.5, strokeW);
+						if (!this._stroke) this._stroke = new Gsk.Stroke(sw);
+						else this._stroke.set_line_width?.(sw);
+						snapshot.append_stroke(pb.to_path(), this._stroke, this._topCol);
 					}
 					return;
 				}
