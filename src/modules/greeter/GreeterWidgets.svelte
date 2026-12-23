@@ -11,7 +11,7 @@
 	 * - `after-auth`: anchored frosted Session Chooser / Account Switcher card floating above the dock
 	 */
 	import { focusOnMount } from '#ui/a11y';
-	import { getGI, setup, SignalScope } from '#ui/surface';
+	import { setup } from '#ui/surface';
 	import { liquidGlassBackdrop } from '#ui/theme';
 	import { MatIcon, type AuthScreenGlassContext, type LockWidgetSlot } from '#ui';
 	import type { GreeterController } from './greeter-controller.svelte.ts';
@@ -27,57 +27,28 @@
 	} = $props();
 
 	let usernameFocused = $state(false);
+	let sessionChipHovered = $state(false);
+	let sessionChipFocused = $state(false);
+	let cancelBtnHovered = $state(false);
+	let cancelBtnFocused = $state(false);
 
 	const attachUserEntry = setup((widget: any) => controller.attachUsernameEntry(widget));
 
-	function attachHint(getLabel: () => string) {
-		return setup((widget: any) => {
-			const Gtk = getGI('Gtk', '4.0');
-			if (!Gtk || !glass.setHint) return;
-			const scope = new SignalScope();
-			const controllers: any[] = [];
-			let hovered = false;
-			let focused = false;
-			const sync = () => glass.setHint?.('auth', hovered || focused ? getLabel() : '');
-			if (Gtk.EventControllerMotion) {
-				const motion = new Gtk.EventControllerMotion();
-				scope.connect(motion, 'enter', () => {
-					hovered = true;
-					sync();
-				});
-				scope.connect(motion, 'leave', () => {
-					hovered = false;
-					sync();
-				});
-				widget.add_controller?.(motion);
-				controllers.push(motion);
-			}
-			if (Gtk.EventControllerFocus) {
-				const focusCtrl = new Gtk.EventControllerFocus();
-				scope.connect(focusCtrl, 'enter', () => {
-					focused = true;
-					sync();
-				});
-				scope.connect(focusCtrl, 'leave', () => {
-					focused = false;
-					sync();
-				});
-				widget.add_controller?.(focusCtrl);
-				controllers.push(focusCtrl);
-			}
-			return () => {
-				if (hovered || focused) glass.setHint?.('auth', '');
-				scope.dispose();
-				for (const c of controllers) {
-					try {
-						widget.remove_controller?.(c);
-					} catch {
-						// ignore
-					}
-				}
-			};
-		});
-	}
+	$effect(() => {
+		if (!glass.setHint) return;
+		if (sessionChipHovered || sessionChipFocused) {
+			const msg =
+				controller.sessions.length > 1
+					? `Compositor: ${controller.activeSession.name} (click to switch)`
+					: `Compositor: ${controller.activeSession.name}`;
+			glass.setHint('auth', msg);
+			return () => glass.setHint?.('auth', '');
+		}
+		if (cancelBtnHovered || cancelBtnFocused) {
+			glass.setHint('auth', 'Cancel sign in');
+			return () => glass.setHint?.('auth', '');
+		}
+	});
 </script>
 
 {#if slot === 'identity'}
@@ -181,11 +152,10 @@
 					aria-expanded={controller.sessionPickerOpen}
 					aria-label={`Desktop session ${controller.activeSession.name}. Activate to change`}
 					tooltip={`Session: ${controller.activeSession.name}`}
-					{@attach attachHint(() =>
-						controller.sessions.length > 1
-							? `Compositor: ${controller.activeSession.name} (click to switch)`
-							: `Compositor: ${controller.activeSession.name}`
-					)}
+					onmouseenter={() => (sessionChipHovered = true)}
+					onmouseleave={() => (sessionChipHovered = false)}
+					onfocusin={() => (sessionChipFocused = true)}
+					onfocusout={() => (sessionChipFocused = false)}
 					onclick={() => {
 						controller.a11yOpen = false;
 						controller.userPickerOpen = false;
@@ -352,7 +322,10 @@
 				focusable
 				aria-label="Cancel multi-step sign in"
 				tooltip="Cancel sign in"
-				{@attach attachHint(() => 'Cancel sign in')}
+				onmouseenter={() => (cancelBtnHovered = true)}
+				onmouseleave={() => (cancelBtnHovered = false)}
+				onfocusin={() => (cancelBtnFocused = true)}
+				onfocusout={() => (cancelBtnFocused = false)}
 				onclick={() => void controller.cancelPendingSession()}
 			>
 				<label class="lock-pill-text">Cancel</label>

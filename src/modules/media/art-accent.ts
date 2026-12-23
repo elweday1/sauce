@@ -1,5 +1,5 @@
 /**
- * Zero-subprocess Album Art Accent Color Extractor powered by `svelte-gjs/theme`.
+ * Zero-subprocess Album Art Accent Color Extractor powered by `#ui/theme`.
  *
  * Extracts a vivid, dark-mode WCAG-readable accent + companion duet voice color
  * from cover artwork and caches results per file path.

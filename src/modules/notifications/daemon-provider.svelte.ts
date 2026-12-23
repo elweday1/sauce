@@ -1017,7 +1017,7 @@ class NotificationsDaemonProvider implements NotificationsContract {
 					'inline-reply',
 					'sound'
 				],
-				GetServerInformation: () => ['shell', 'svelte-gjs', '1.0', '1.2'],
+				GetServerInformation: () => ['sauce', 'sauce', '1.0', '1.2'],
 				Notify: (
 					appName: string,
 					replacesId: number,
