@@ -1,5 +1,5 @@
 /** Extracted from theme-manager.ts (pure refactor). */
-import { getHostGI } from './env.ts';
+import { getHostPlatform } from './platform.ts';
 import {
 	clamp,
 	contrastRatio,
@@ -282,95 +282,26 @@ export function extractPatchFromPixels(
 }
 
 /**
- * Loads an image at thumbnail scale completely asynchronously via `Gio.File.read_async` +
- * `GdkPixbuf.Pixbuf.new_from_stream_at_scale_async` so startup/wallpaper changes never
- * block the GTK4 main loop.
+ * Loads an image at thumbnail scale asynchronously via the active `HostPlatform`
+ * image sampler so startup/wallpaper changes never block the main loop.
  */
-export function extractPatchFromImageAsync(
+export async function extractPatchFromImageAsync(
 	filePath: string,
 	maxDim = 64,
-	cancellable: any = null
+	cancellable: unknown = null
 ): Promise<ExtractedPalettePatch | null> {
-	const Gio = getHostGI('Gio', '2.0');
-	const GLib = getHostGI('GLib', '2.0');
-	const GdkPixbuf = getHostGI('GdkPixbuf', '2.0');
-	if (
-		!filePath ||
-		!Gio?.File?.new_for_path ||
-		!GdkPixbuf?.Pixbuf?.new_from_stream_at_scale_async
-	) {
-		return Promise.resolve(null);
+	if (!filePath) return null;
+	try {
+		const sampled = await getHostPlatform().sampleImagePixels(filePath, maxDim, cancellable);
+		if (!sampled || !sampled.data) return null;
+		return extractPatchFromPixels(
+			sampled.data,
+			sampled.width,
+			sampled.height,
+			sampled.channels,
+			sampled.rowstride
+		);
+	} catch {
+		return null;
 	}
-
-	const priority = GLib?.PRIORITY_DEFAULT_IDLE ?? 200;
-
-	return new Promise<ExtractedPalettePatch | null>((resolve) => {
-		try {
-			const file = Gio.File.new_for_path(filePath);
-			file.read_async(priority, cancellable, (f: any, res: any) => {
-				let stream: any = null;
-				const closeStream = () => {
-					if (!stream) return;
-					const s = stream;
-					stream = null;
-					try {
-						s.close_async?.(priority, null, null);
-					} catch {
-						try {
-							s.close?.(null);
-						} catch {
-							// Ignore stream close errors
-						}
-					}
-				};
-
-				try {
-					stream = f.read_finish(res);
-					if (!stream) {
-						resolve(null);
-						return;
-					}
-					GdkPixbuf.Pixbuf.new_from_stream_at_scale_async(
-						stream,
-						maxDim,
-						maxDim,
-						true,
-						cancellable,
-						(_src: any, res2: any) => {
-							try {
-								const pb = GdkPixbuf.Pixbuf.new_from_stream_finish(res2);
-								closeStream();
-								if (!pb) {
-									resolve(null);
-									return;
-								}
-								const pixels = pb.get_pixels?.();
-								if (!pixels) {
-									resolve(null);
-									return;
-								}
-								resolve(
-									extractPatchFromPixels(
-										pixels,
-										pb.get_width(),
-										pb.get_height(),
-										pb.get_n_channels(),
-										pb.get_rowstride()
-									)
-								);
-							} catch {
-								closeStream();
-								resolve(null);
-							}
-						}
-					);
-				} catch {
-					closeStream();
-					resolve(null);
-				}
-			});
-		} catch {
-			resolve(null);
-		}
-	});
 }

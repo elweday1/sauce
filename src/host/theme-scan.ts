@@ -2,10 +2,9 @@
 import {
 	fileExistsSync,
 	getHomeDir,
-	getHostGI,
-	getNodeBuiltin,
 	readTextFileSync
 } from './env.ts';
+import { getHostPlatform } from './platform.ts';
 import { extractThemeVariantCss } from './css-loader.ts';
 import { buildDesignTokenMap, resolveThemeAxes, type ThemeManifest, type ThemeMode } from './theme-compiler.ts';
 import {
@@ -259,69 +258,23 @@ export function registerThemeEntry(
 export function scanSingleThemesDir(themesDir: string, result: Record<string, InternalStyleMeta>): void {
 	if (!themesDir || !fileExistsSync(themesDir)) return;
 
-	const Gio = getHostGI('Gio', '2.0');
-	if (Gio?.File) {
-		try {
-			const dir = Gio.File.new_for_path(themesDir);
-			if (!dir.query_exists(null)) return;
-			const enumerator = dir.enumerate_children(
-				'standard::name,standard::type',
-				Gio.FileQueryInfoFlags.NONE,
-				null
-			);
-			let info: any;
-			while ((info = enumerator.next_file(null)) !== null) {
-				const name = String(info.get_name?.() ?? '');
-				const ftype = info.get_file_type?.();
-				if (ftype === (Gio.FileType?.DIRECTORY ?? 2)) {
-					const id = name.trim();
-					if (!id || id === '.' || id === '..' || !SAFE_STYLE_ID_RE.test(id)) continue;
-					const themeDir = `${themesDir}/${id}`;
-					const fullPath = `${themeDir}/theme.css`;
-					const css = readTextFileSync(fullPath) ?? '';
-					registerThemeEntry(id, fileExistsSync(fullPath) ? fullPath : undefined, css, result, themeDir);
-					continue;
-				}
-				if (!name.endsWith('.css')) continue;
-				const id = name.slice(0, -4).trim();
-				if (!id || id === '.' || id === '..' || !SAFE_STYLE_ID_RE.test(id)) continue;
-				const fullPath = `${themesDir}/${name}`;
-				const css = readTextFileSync(fullPath);
-				if (css && css.trim().length > 0) {
-					registerThemeEntry(id, fullPath, css, result);
-				}
-			}
-			enumerator.close(null);
-			return;
-		} catch {
-			return;
+	for (const entry of getHostPlatform().listDirectoryEntries(themesDir)) {
+		if (entry.isDir) {
+			const id = entry.name.trim();
+			if (!id || id === '.' || id === '..' || !SAFE_STYLE_ID_RE.test(id)) continue;
+			const themeDir = `${themesDir}/${id}`;
+			const fullPath = `${themeDir}/theme.css`;
+			const css = readTextFileSync(fullPath) ?? '';
+			registerThemeEntry(id, fileExistsSync(fullPath) ? fullPath : undefined, css, result, themeDir);
+			continue;
 		}
-	}
-
-	const fs = getNodeBuiltin<typeof import('node:fs')>('node:fs');
-	if (fs) {
-		try {
-			for (const entry of fs.readdirSync(themesDir, { withFileTypes: true })) {
-				if (entry.isDirectory()) {
-					const id = entry.name.trim();
-					if (!id || id === '.' || id === '..' || !SAFE_STYLE_ID_RE.test(id)) continue;
-					const themeDir = `${themesDir}/${id}`;
-					const fullPath = `${themeDir}/theme.css`;
-					const css = readTextFileSync(fullPath) ?? '';
-					registerThemeEntry(id, fileExistsSync(fullPath) ? fullPath : undefined, css, result, themeDir);
-					continue;
-				}
-				if (!entry.name.endsWith('.css')) continue;
-				const id = entry.name.slice(0, -4).trim();
-				if (!id || id === '.' || id === '..' || !SAFE_STYLE_ID_RE.test(id)) continue;
-				const fullPath = `${themesDir}/${entry.name}`;
-				const css = readTextFileSync(fullPath);
-				if (css && css.trim().length > 0) {
-					registerThemeEntry(id, fullPath, css, result);
-				}
-			}
-		} catch {
-			// Ignore unreadable directory
+		if (!entry.name.endsWith('.css')) continue;
+		const id = entry.name.slice(0, -4).trim();
+		if (!id || id === '.' || id === '..' || !SAFE_STYLE_ID_RE.test(id)) continue;
+		const fullPath = `${themesDir}/${entry.name}`;
+		const css = readTextFileSync(fullPath);
+		if (css && css.trim().length > 0) {
+			registerThemeEntry(id, fullPath, css, result);
 		}
 	}
 }

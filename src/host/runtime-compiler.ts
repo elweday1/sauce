@@ -14,11 +14,10 @@
 
 import {
 	fileExistsSync,
-	getHostGI,
-	getNodeBuiltin,
 	normalizePosixPath,
 	readTextFileSync
 } from './env.ts';
+import { getHostPlatform } from './platform.ts';
 import {
 	SHELL_RUNTIME_ABI_STAMP,
 	SHELL_RUNTIME_BRIDGE_RE,
@@ -115,13 +114,7 @@ export function unregisterModuleComponentCssIds(moduleId: string): void {
 	moduleComponentCssIds.delete(moduleId);
 	invokeUnregisterComponentCss(set);
 }
-let atomicTmpSeq = 0;
 let compileBustSeq = 0;
-const runtimePidTag = (() => {
-	const proc = (globalThis as { process?: { pid?: unknown } }).process;
-	if (proc && typeof proc.pid === 'number') return String(proc.pid);
-	return Math.floor(Math.random() * 0xffffffff).toString(16);
-})();
 
 async function runSerialized<T>(
 	locks: Map<string, Promise<unknown>>,
@@ -169,184 +162,22 @@ function computeRuntimeBridgeSignature(rt: Record<string, any> | null | undefine
 	return sig;
 }
 
-/** Creates a dual-runtime GJS/Node filesystem adapter for runtime compilation. */
+/** Creates a dual-runtime GJS/Node filesystem adapter for runtime compilation via `HostPlatform`. */
 export function createDefaultCompilerFs(): RuntimeCompilerFs {
-	const Gio = getHostGI('Gio', '2.0');
-	const GLib = getHostGI('GLib', '2.0');
-	const nodeFs = Gio?.File ? null : getNodeBuiltin<typeof import('node:fs')>('node:fs');
-	const nodePath = Gio?.File ? null : getNodeBuiltin<typeof import('node:path')>('node:path');
-
-	const mkdirp = (dirPath: string): void => {
-		if (GLib?.mkdir_with_parents) {
-			GLib.mkdir_with_parents(dirPath, 0o755);
-			return;
-		}
-		nodeFs?.mkdirSync(dirPath, { recursive: true });
-	};
-
-	const rmTree = (dirPath: string): void => {
-		if (Gio?.File) {
-			try {
-				const root = Gio.File.new_for_path(dirPath);
-				if (!root.query_exists(null)) return;
-				const removeRec = (file: any): void => {
-					const type = file.query_file_type(Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, null);
-					if (type === Gio.FileType.DIRECTORY) {
-						const en = file.enumerate_children(
-							'standard::name',
-							Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS,
-							null
-						);
-						while (true) {
-							const info = en.next_file(null);
-							if (!info) break;
-							removeRec(file.get_child(info.get_name()));
-						}
-						en.close(null);
-					}
-					file.delete(null);
-				};
-				removeRec(root);
-			} catch {
-				// ignore
-			}
-			return;
-		}
-		try {
-			nodeFs?.rmSync(dirPath, { recursive: true, force: true });
-		} catch {
-			// ignore
-		}
-	};
-
 	return {
 		exists: (p) => fileExistsSync(p),
-		isDir: (p) => {
-			if (GLib?.file_test) {
-				try {
-					return Boolean(GLib.file_test(p, GLib.FileTest.IS_DIR));
-				} catch {
-					return false;
-				}
-			}
-			try {
-				return Boolean(nodeFs?.statSync(p).isDirectory());
-			} catch {
-				return false;
-			}
-		},
+		isDir: (p) => getHostPlatform().isDirectory(p),
 		readText: (p) => readTextFileSync(p),
-		writeText: (p, content) => {
-			const slash = p.lastIndexOf('/');
-			if (slash > 0) mkdirp(p.slice(0, slash));
-			if (GLib?.file_set_contents && Gio?.File) {
-				const tmp = `${p}.tmp.${runtimePidTag}.${Date.now()}.${++atomicTmpSeq}`;
-				try {
-					GLib.file_set_contents(tmp, content);
-					Gio.File.new_for_path(tmp).move(
-						Gio.File.new_for_path(p),
-						Gio.FileCopyFlags.OVERWRITE,
-						null,
-						null
-					);
-				} catch (err) {
-					try {
-						const f = Gio.File.new_for_path(tmp);
-						if (f.query_exists(null)) f.delete(null);
-					} catch {
-						// ignore cleanup failure
-					}
-					throw err;
-				}
-				return;
-			}
-			if (nodeFs && nodePath) {
-				nodeFs.mkdirSync(nodePath.dirname(p), { recursive: true });
-				const tmp = `${p}.tmp.${runtimePidTag}.${Date.now()}.${++atomicTmpSeq}`;
-				try {
-					nodeFs.writeFileSync(tmp, content, 'utf8');
-					nodeFs.renameSync(tmp, p);
-				} catch (err) {
-					try {
-						if (nodeFs.existsSync(tmp)) nodeFs.unlinkSync(tmp);
-					} catch {
-						// ignore cleanup failure
-					}
-					throw err;
-				}
-			}
-		},
+		writeText: (p, content) => getHostPlatform().writeTextFileAtomic(p, content),
 		unlink: (filePath) => {
-			if (Gio?.File) {
-				try {
-					const f = Gio.File.new_for_path(filePath);
-					if (f.query_exists(null)) f.delete(null);
-				} catch {
-					// ignore
-				}
-				return;
-			}
-			try {
-				if (nodeFs?.existsSync(filePath)) nodeFs.unlinkSync(filePath);
-			} catch {
-				// ignore
-			}
+			getHostPlatform().removeFile(filePath);
 		},
-		mkdirp,
-		listDir: (dirPath) => {
-			if (Gio?.File) {
-				try {
-					const dir = Gio.File.new_for_path(dirPath);
-					if (!dir.query_exists(null)) return [];
-					const en = dir.enumerate_children(
-						'standard::name',
-						Gio.FileQueryInfoFlags.NONE,
-						null
-					);
-					const out: string[] = [];
-					while (true) {
-						const info = en.next_file(null);
-						if (!info) break;
-						out.push(String(info.get_name()));
-					}
-					en.close(null);
-					return out;
-				} catch {
-					return [];
-				}
-			}
-			try {
-				return nodeFs ? nodeFs.readdirSync(dirPath) : [];
-			} catch {
-				return [];
-			}
-		},
-		statMeta: (filePath) => {
-			if (Gio?.File) {
-				try {
-					const file = Gio.File.new_for_path(filePath);
-					if (!file.query_exists(null)) return null;
-					const info = file.query_info(
-						'standard::size,time::modified,time::modified-usec',
-						Gio.FileQueryInfoFlags.NONE,
-						null
-					);
-					const size = Number(info.get_size?.() ?? 0);
-					const secs = Number(info.get_attribute_uint64?.('time::modified') ?? 0);
-					const usec = Number(info.get_attribute_uint32?.('time::modified-usec') ?? 0);
-					return { size, mtimeMs: secs * 1000 + Math.floor(usec / 1000) };
-				} catch {
-					return null;
-				}
-			}
-			try {
-				const st = nodeFs?.statSync(filePath);
-				return st ? { size: st.size, mtimeMs: Math.trunc(st.mtimeMs) } : null;
-			} catch {
-				return null;
-			}
-		},
-		rmTree
+		mkdirp: (dirPath) => getHostPlatform().ensureDirectory(dirPath),
+		listDir: (dirPath) => getHostPlatform().listDirectoryEntries(dirPath).map((e) => e.name),
+		statMeta: (filePath) => getHostPlatform().statFileMeta(filePath),
+		rmTree: (dirPath) => {
+			getHostPlatform().removeTree(dirPath);
+		}
 	};
 }
 

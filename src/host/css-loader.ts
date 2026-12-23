@@ -12,12 +12,13 @@
  * 6. Accessibility & adaptive runtime layer (`base:a11y`) — priority 660
  * 7. User override layer (`~/.config/shell/style.css` / `theme.css`) — priority 800
  *
- * Supports an injectable `CssBackend` (`applyCss` / `removeCss`) so it uses `Gtk.CssProvider`
- * in GJS and an inspectable in-memory stub in Node.js unit tests.
+ * Supports an injectable `CssBackend` (`applyCss` / `removeCss`) and defaults to
+ * `getHostPlatform().createCssProvider` (or a no-op backend in headless Node unit tests).
  */
 
 import type { HostThemeConfig } from './config.ts';
-import { getHostGI, getUserConfigDir, readTextFileSync } from './env.ts';
+import { getUserConfigDir, readTextFileSync } from './env.ts';
+import { getHostPlatform, type HostCssBackendProvider } from './platform.ts';
 import { pickReadableOnColor } from '../sys/color.ts';
 
 /** GTK4-compatible CSS cascade priorities for each host layer. */
@@ -79,7 +80,7 @@ export interface ActiveCssLayer {
 	readonly priority: number;
 }
 
-/** Injectable CSS application backend (defaults to `Gtk.CssProvider` in GJS or memory in Node). */
+/** Injectable CSS application backend (defaults to `HostPlatform.createCssProvider` or no-op in Node). */
 export interface HostCssBackend {
 	applyCss(layerId: string, css: string, priority: number): void;
 	removeCss?(layerId: string): void;
@@ -243,29 +244,11 @@ export function buildThemeOverrideCss(theme: Partial<HostThemeConfig>): string {
 }
 
 /**
- * Creates the default GTK4 `Gtk.CssProvider` backend when running in GJS, or a
- * lightweight no-op/in-memory backend when running in headless Node unit tests.
+ * Creates the default platform CSS provider backend (delegating to `getHostPlatform().createCssProvider`),
+ * or a lightweight no-op backend when running headless without a CSS provider.
  */
 function createDefaultCssBackend(): HostCssBackend {
-	const providers = new Map<string, { provider: any; display: any; priority: number }>();
-
-	function getDisplay(): any | null {
-		const Gdk = getHostGI('Gdk', '4.0');
-		if (!Gdk?.Display) return null;
-		try {
-			return Gdk.Display.get_default();
-		} catch {
-			return null;
-		}
-	}
-
-	function loadIntoProvider(provider: any, css: string): void {
-		if (typeof provider.load_from_string === 'function') {
-			provider.load_from_string(css);
-		} else if (typeof provider.load_from_data === 'function') {
-			provider.load_from_data(css, -1);
-		}
-	}
+	const providers = new Map<string, HostCssBackendProvider>();
 
 	const MODULE_BUNDLE_KEY = '__module_bundle__';
 	const EPHEMERAL_MODULE_PREFIXES = ['module:host-settings'];
@@ -284,30 +267,25 @@ function createDefaultCssBackend(): HostCssBackend {
 	}
 
 	function applySingleProvider(layerId: string, css: string, priority: number): void {
-		const Gtk = getHostGI('Gtk', '4.0');
-		const display = Gtk ? getDisplay() : null;
-		if (!Gtk || !display) {
-			return;
-		}
-
 		const existing = providers.get(layerId);
-		if (existing && existing.display === display && existing.priority === priority) {
-			loadIntoProvider(existing.provider, css);
+		if (existing && existing.priority === priority) {
+			existing.load(css);
 			return;
 		}
 
 		if (existing) {
+			providers.delete(layerId);
 			try {
-				Gtk.StyleContext.remove_provider_for_display(existing.display, existing.provider);
+				existing.remove();
 			} catch {
 				// Display may have closed
 			}
 		}
 
-		const provider = new Gtk.CssProvider();
-		loadIntoProvider(provider, css);
-		Gtk.StyleContext.add_provider_for_display(display, provider, priority);
-		providers.set(layerId, { provider, display, priority });
+		const provider = getHostPlatform().createCssProvider?.(priority) ?? null;
+		if (!provider) return;
+		provider.load(css);
+		providers.set(layerId, provider);
 	}
 
 	function flushModuleBundle(): void {
@@ -317,13 +295,10 @@ function createDefaultCssBackend(): HostCssBackend {
 			const existing = providers.get(MODULE_BUNDLE_KEY);
 			if (existing) {
 				providers.delete(MODULE_BUNDLE_KEY);
-				const Gtk = getHostGI('Gtk', '4.0');
-				if (Gtk) {
-					try {
-						Gtk.StyleContext.remove_provider_for_display(existing.display, existing.provider);
-					} catch {
-						// Ignore closed display
-					}
+				try {
+					existing.remove();
+				} catch {
+					// Ignore closed display
 				}
 			}
 			return;
@@ -368,10 +343,8 @@ function createDefaultCssBackend(): HostCssBackend {
 			const existing = providers.get(layerId);
 			if (!existing) return;
 			providers.delete(layerId);
-			const Gtk = getHostGI('Gtk', '4.0');
-			if (!Gtk) return;
 			try {
-				Gtk.StyleContext.remove_provider_for_display(existing.display, existing.provider);
+				existing.remove();
 			} catch {
 				// Ignore closed display
 			}
@@ -385,13 +358,10 @@ function createDefaultCssBackend(): HostCssBackend {
 				const existing = providers.get(layerId);
 				if (!existing) continue;
 				providers.delete(layerId);
-				const Gtk = getHostGI('Gtk', '4.0');
-				if (Gtk) {
-					try {
-						Gtk.StyleContext.remove_provider_for_display(existing.display, existing.provider);
-					} catch {
-						// Ignore closed display
-					}
+				try {
+					existing.remove();
+				} catch {
+					// Ignore closed display
 				}
 			}
 			providers.clear();

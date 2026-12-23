@@ -1,18 +1,18 @@
 /**
  * Layer-1 Modular Theme Manager (`HostThemeManager`).
  *
- * Pure TypeScript — ZERO Svelte runes, ZERO static `gi://`/`node:*` imports, ZERO
+ * Pure TypeScript — ZERO Svelte runes, ZERO static GI or Node imports, ZERO
  * imports of `src/providers/*` or `src/modules/*`. Works identically in GJS GTK4
- * runtime and headless Node.js unit tests.
+ * runtime and headless Node.js unit tests via `HostPlatform`.
  *
  * Features:
  * - Built-in metadata for core skins (`glass`, `glass-light`, `high-contrast`)
- * - Custom `~/.config/shell/themes/*.css` auto-discovery & live `Gio.FileMonitor` hot-reload (150ms debounce)
- * - Async perceptual wallpaper palette extraction (`Gio.File.read_async` + `GdkPixbuf.new_from_stream_at_scale_async`)
+ * - Custom `~/.config/shell/themes/*.css` auto-discovery & live hot-reload (150ms debounce)
+ * - Async perceptual wallpaper palette extraction via `HostPlatform.sampleImagePixels`
  *   with WCAG 2.1 AA (>= 4.5:1) contrast guardrails
  * - Persistent state (`~/.local/state/shell/theme_state.json`) respecting `SHELL_THEME_STYLE` and KDL overrides
- * - Pluggable external-app theme sync target registry (`ThemeSyncTarget`) + standard `Gio.Settings`
- *   `color-scheme`; modules & custom targets subscribe to `host:theme-changed` / `host:external-theme-sync`.
+ * - Pluggable external-app theme sync target registry (`ThemeSyncTarget`) + desktop appearance sync
+ *   via `HostPlatform.syncDesktopAppearance`; modules & custom targets subscribe to `host:theme-changed` / `host:external-theme-sync`.
  * - Full `theme` IPC target (`style`, `list`, `export`, `reload`, `extract`, `reset`, `auto`, `dark`, `light`, `toggle`, `getMode`, `status`)
  * - 100% lean in minimal/standalone modes: zero eager image extraction, file writes, or subprocesses on boot.
  */
@@ -23,11 +23,7 @@ type ColorSchemePreference = 'prefer-dark' | 'prefer-light' | 'default';
 import { extractThemeVariantCss, type HostCssLoader } from './css-loader.ts';
 import {
 	fileExistsSync,
-	findProgramInPathSync,
 	getEnv,
-	getHomeDir,
-	getHostGI,
-	getNodeBuiltin,
 	getUserConfigDir,
 	getUserStateDir,
 	readJsonFileSync,
@@ -35,6 +31,7 @@ import {
 	watchHostPath,
 	writeTextFileAsync
 } from './env.ts';
+import { getHostPlatform } from './platform.ts';
 import type { ShellHost } from './index.ts';
 import {
 	buildDesignTokenMap,
@@ -250,36 +247,11 @@ function createThemeSyncContext(cancellable: any = null): ThemeSyncContext | nul
 }
 
 /**
- * Updates standard `org.gnome.desktop.interface color-scheme` via native `Gio.Settings`
- * (zero subprocesses, zero provider lookups; providers listen to `host:theme-changed` directly).
+ * Updates desktop color-scheme preference via the active `HostPlatform` adapter.
  */
 function syncSystemColorScheme(scheme: ColorSchemePreference): void {
-	const Gio = getHostGI('Gio', '2.0');
-	if (Gio?.Settings) {
-		try {
-			const source = Gio.SettingsSchemaSource?.get_default?.();
-			const schema = source ? source.lookup('org.gnome.desktop.interface', true) : null;
-			if (schema && typeof schema.has_key === 'function' && schema.has_key('color-scheme')) {
-				const settings = new Gio.Settings({ settings_schema: schema });
-				settings.set_string('color-scheme', scheme);
-				return;
-			}
-		} catch {
-			// Fall through to gsettings fallback only when Gio.Settings is unavailable
-		}
-	}
-
-	if (Gio?.Subprocess && findProgramInPathSync('gsettings')) {
-		try {
-			const proc = Gio.Subprocess.new(
-				['gsettings', 'set', 'org.gnome.desktop.interface', 'color-scheme', scheme],
-				Gio.SubprocessFlags.STDOUT_SILENCE | Gio.SubprocessFlags.STDERR_SILENCE
-			);
-			proc?.wait_async?.(null, () => {});
-		} catch {
-			// Ignore if gsettings unavailable
-		}
-	}
+	if (scheme === 'default') return;
+	getHostPlatform().syncDesktopAppearance({ dark: scheme === 'prefer-dark' });
 }
 
 // =============================================================================
@@ -323,7 +295,6 @@ export class HostThemeManager {
 	private stateMonitorCleanup: (() => void) | null = null;
 	private toplevelsMonitorCleanup: (() => void) | null = null;
 	private lastOpaqueState = false;
-	private readonly blurDisabledWindows = new WeakSet<object>();
 	private readonly unsubs: Array<() => void> = [];
 	private readonly syncTargets = new Map<string, ThemeSyncTarget>();
 
@@ -682,42 +653,12 @@ export class HostThemeManager {
 		if (!id || !SAFE_STYLE_ID_RE.test(id)) {
 			throw new Error(`Invalid theme id "${targetId}".`);
 		}
-		const fsMod = getNodeBuiltin<typeof import('node:fs')>('fs');
-		const Gio = getHostGI('Gio', '2.0');
 		const dirPath = `${this.themesDir}/${id}`;
 		const cssPath = `${this.themesDir}/${id}.css`;
-		let removed = false;
-		if (fsMod) {
-			if (fsMod.existsSync(dirPath)) {
-				fsMod.rmSync(dirPath, { recursive: true, force: true });
-				removed = true;
-			}
-			if (fsMod.existsSync(cssPath)) {
-				fsMod.rmSync(cssPath, { force: true });
-				removed = true;
-			}
-		} else if (Gio?.File) {
-			const delTree = (p: string) => {
-				try {
-					const f = Gio.File.new_for_path(p);
-					if (!f.query_exists(null)) return false;
-					const info = f.query_info('standard::type', Gio.FileQueryInfoFlags.NONE, null);
-					if (info.get_file_type() === Gio.FileType.DIRECTORY) {
-						const en = f.enumerate_children('standard::name', Gio.FileQueryInfoFlags.NONE, null);
-						let child: any;
-						while ((child = en.next_file(null)) !== null) {
-							delTree(`${p}/${child.get_name()}`);
-						}
-						en.close(null);
-					}
-					f.delete(null);
-					return true;
-				} catch {
-					return false;
-				}
-			};
-			removed = delTree(dirPath) || delTree(cssPath);
-		}
+		const platform = getHostPlatform();
+		const removedDir = platform.removeTree(dirPath);
+		const removedCss = platform.removeFile(cssPath);
+		const removed = removedDir || removedCss;
 		this.customStyles = scanCustomThemesDir(this.themesDir);
 		if (this.activeStyle === id || !this.hasStyle(this.activeStyle)) {
 			const fallback = this.getAllStyleIds()[0] ?? 'glass';
@@ -839,8 +780,7 @@ export class HostThemeManager {
 		} catch {
 			// Ignore cancel errors
 		}
-		const Gio = getHostGI('Gio', '2.0');
-		const cancellable = Gio?.Cancellable ? new Gio.Cancellable() : null;
+		const cancellable = getHostPlatform().createCancellable?.() ?? null;
 		this.extractCancellable = cancellable;
 
 		const patch = await extractPatchFromImageAsync(targetPath, 64, cancellable);
@@ -923,8 +863,7 @@ export class HostThemeManager {
 			} catch {
 				// Ignore
 			}
-			const Gio = getHostGI('Gio', '2.0');
-			const cancellable = Gio?.Cancellable ? new Gio.Cancellable() : null;
+			const cancellable = getHostPlatform().createCancellable?.() ?? null;
 			this.syncCancellable = cancellable;
 			await this.runSyncTargetsAsync(payload, cancellable);
 			await this.setSyncTargetsEnabledAsync(true, payload, cancellable);
@@ -1223,69 +1162,21 @@ export class HostThemeManager {
 	}
 
 	/**
-	 * Toggles `.no-blur` and `.theme-opaque` across all GTK4 toplevel windows when an
-	 * opaque (non-glass) theme is active so `libwayland_blur.so` detaches compositor blur
-	 * cleanly (zero ghost blur halos or double borders) and re-engages blur on Glass themes.
+	 * Toggles opaque/no-blur state across toplevel windows via the active `HostPlatform` adapter.
 	 */
 	private syncWindowBlurState(opaque: boolean): void {
 		this.lastOpaqueState = opaque;
-		const Gtk = getHostGI('Gtk', '4.0');
-		const toplevels = Gtk?.Window?.get_toplevels?.() ?? Gtk?.Window?.list_toplevels?.();
-		if (!toplevels || typeof toplevels.get_n_items !== 'function') return;
-
-		try {
-			const count = toplevels.get_n_items();
-			for (let i = 0; i < count; i++) {
-				const win = toplevels.get_item?.(i);
-				if (!win || typeof win !== 'object') continue;
-				this.applyBlurClassToWindow(win, opaque);
-			}
-		} catch {
-			// Ignore when running headless or during teardown
-		}
-	}
-
-	private applyBlurClassToWindow(win: any, opaque: boolean): void {
-		try {
-			if (opaque) {
-				win.add_css_class?.('theme-opaque');
-				if (!win.has_css_class?.('no-blur')) {
-					win.add_css_class?.('no-blur');
-					this.blurDisabledWindows.add(win);
-				}
-				win.queue_draw?.();
-			} else {
-				win.remove_css_class?.('theme-opaque');
-				if (this.blurDisabledWindows.has(win)) {
-					win.remove_css_class?.('no-blur');
-					this.blurDisabledWindows.delete(win);
-				}
-				win.queue_draw?.();
-			}
-		} catch {
-			// Ignore destroyed window
-		}
+		getHostPlatform().syncDesktopAppearance({ opaque });
 	}
 
 	private watchToplevelWindowsForBlur(): void {
 		if (this.toplevelsMonitorCleanup || this.disposed) return;
-		const Gtk = getHostGI('Gtk', '4.0');
-		const toplevels = Gtk?.Window?.get_toplevels?.();
-		if (!toplevels || typeof toplevels.connect !== 'function') return;
-		try {
-			const sigId = toplevels.connect('items-changed', () => {
-				if (this.disposed) return;
-				this.syncWindowBlurState(this.lastOpaqueState);
-			});
-			this.toplevelsMonitorCleanup = () => {
-				try {
-					toplevels.disconnect(sigId);
-				} catch {
-					// Ignore
-				}
-			};
-		} catch {
-			// Optional in headless mode
+		const cleanup = getHostPlatform().watchToplevelWindows?.(() => {
+			if (this.disposed) return;
+			this.syncWindowBlurState(this.lastOpaqueState);
+		});
+		if (cleanup) {
+			this.toplevelsMonitorCleanup = cleanup;
 		}
 	}
 
@@ -1422,8 +1313,7 @@ export class HostThemeManager {
 		} catch {
 			// Ignore
 		}
-		const Gio = getHostGI('Gio', '2.0');
-		const cancellable = Gio?.Cancellable ? new Gio.Cancellable() : null;
+		const cancellable = getHostPlatform().createCancellable?.() ?? null;
 		this.syncCancellable = cancellable;
 		void this.runSyncTargetsAsync(payload, cancellable).catch((err) => {
 			this.onWarn(`runSyncTargetsAsync failed: ${err}`);
@@ -1442,25 +1332,16 @@ export class HostThemeManager {
 			syncSystemColorScheme(nextScheme);
 		}
 
-		// Sync theme-declared GTK icon theme, cursor theme, and cursor size (when specified on theme.json)
+		// Sync theme-declared icon theme, cursor theme, and cursor size (when specified on theme.json)
 		const meta = this.resolveMeta(this.activeStyle);
 		const manifest = this.getEffectiveManifest(meta);
 		const iconCfg = manifest.icons;
 		if (iconCfg && (iconCfg.gtkTheme || iconCfg.cursorTheme || typeof iconCfg.cursorSize === 'number')) {
-			try {
-				const source = Gio?.SettingsSchemaSource?.get_default?.();
-				const schema = source ? source.lookup('org.gnome.desktop.interface', true) : null;
-				if (schema && Gio?.Settings) {
-					const settings = new Gio.Settings({ settings_schema: schema });
-					if (iconCfg.gtkTheme) settings.set_string('icon-theme', iconCfg.gtkTheme);
-					if (iconCfg.cursorTheme) settings.set_string('cursor-theme', iconCfg.cursorTheme);
-					if (typeof iconCfg.cursorSize === 'number' && iconCfg.cursorSize >= 16) {
-						settings.set_int('cursor-size', Math.round(iconCfg.cursorSize));
-					}
-				}
-			} catch {
-				// Ignore in headless/non-GNOME environments
-			}
+			getHostPlatform().syncDesktopAppearance({
+				...(iconCfg.gtkTheme ? { iconTheme: iconCfg.gtkTheme } : {}),
+				...(iconCfg.cursorTheme ? { cursorTheme: iconCfg.cursorTheme } : {}),
+				...(typeof iconCfg.cursorSize === 'number' ? { cursorSize: iconCfg.cursorSize } : {})
+			});
 			if (iconCfg.cursorTheme || typeof iconCfg.cursorSize === 'number') {
 				this.host.emit('compositor:set-cursor', {
 					...(iconCfg.cursorTheme ? { theme: iconCfg.cursorTheme } : {}),

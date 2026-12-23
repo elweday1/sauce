@@ -6,7 +6,7 @@
  * automatically recompiles and hot-reloads the running module without restarting the shell.
  */
 
-import { getHostGI, watchHostPath } from './env.ts';
+import { getHostPlatform } from './platform.ts';
 import {
 	createDefaultCompilerFs,
 	DROPIN_ENTRY_CANDIDATES,
@@ -67,30 +67,14 @@ function formatConciseReloadError(raw: string): string {
 	return summary.length > 160 ? `${summary.slice(0, 159)}…` : summary;
 }
 
-function createGioWatchDir(): WatchDirFn | null {
-	const Gio = getHostGI('Gio', '2.0');
-	if (!Gio?.File) return null;
+function createPlatformWatchDir(): WatchDirFn | null {
+	const platform = getHostPlatform();
+	if (typeof platform.watchDirectory !== 'function') return null;
 
 	return (dirPath, onChange) =>
-		watchHostPath(
-			dirPath,
-			(ev) => {
-				const kind =
-					ev.event === 'created' || ev.event === 'moved-in'
-						? 'created'
-						: ev.event === 'deleted'
-							? 'deleted'
-							: 'changed';
-				if (ev.basename) onChange(ev.basename, kind);
-				if (ev.otherBasename && ev.otherBasename !== ev.basename) {
-					onChange(ev.otherBasename, kind);
-				}
-			},
-			{
-				kind: 'dir',
-				events: ['changed', 'changes-done', 'renamed', 'moved-in', 'created', 'deleted']
-			}
-		) ?? (() => {});
+		platform.watchDirectory?.(dirPath, (filename, eventType) => {
+			if (filename) onChange(filename, eventType ?? 'changed');
+		}) ?? (() => {});
 }
 
 /**
@@ -99,7 +83,7 @@ function createGioWatchDir(): WatchDirFn | null {
 export function watchUserspaceModules(
 	opts: UserspaceModuleWatcherOptions
 ): UserspaceModuleWatcherHandle {
-	const watchDir = opts.watchDir ?? createGioWatchDir();
+	const watchDir = opts.watchDir ?? createPlatformWatchDir();
 	if (!watchDir) {
 		return { dispose: () => {} };
 	}

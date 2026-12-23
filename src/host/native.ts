@@ -8,10 +8,17 @@
  * - Strips internal `LD_PRELOAD` shims (`libwayland_blur`, `libgtk4-layer-shell`) from child envs.
  */
 
-import { getGI, SignalScope } from '#gtk';
+import { SignalScope } from '#gtk';
 import { listDir as sysListDir, listDirSync as sysListDirSync, writeText as sysWriteText } from '#sys/fs';
 import { exec as sysExec, spawn as sysSpawn, type ChildProcess } from '#sys/process';
-import { getEnv, getEnvModuleRoots, getHomeDir, isExecutableSync, normalizePosixPath } from './env.ts';
+import {
+	getEnv,
+	getEnvModuleRoots,
+	getHomeDir,
+	getHostGI,
+	isExecutableSync,
+	normalizePosixPath
+} from './env.ts';
 
 /** Result returned by {@link execWithStdin}. */
 export interface ExecResult {
@@ -110,8 +117,8 @@ export function decodeBytesUtf8(bytes: any): string {
  * from `LD_PRELOAD` so helper binaries and CLI tools inherit a clean dynamic loader env.
  */
 export function createCleanSubprocessLauncher(flags: number): any | null {
-	const Gio = getGI('Gio', '2.0');
-	const GLib = getGI('GLib', '2.0');
+	const Gio = getHostGI('Gio', '2.0');
+	const GLib = getHostGI('GLib', '2.0');
 	if (!Gio?.SubprocessLauncher) return null;
 
 	const launcher = new Gio.SubprocessLauncher({ flags });
@@ -151,7 +158,7 @@ export function findNativeBinary(name: string): string | null {
 		return null;
 	}
 
-	const GLib = getGI('GLib', '2.0');
+	const GLib = getHostGI('GLib', '2.0');
 	const candidates: string[] = [];
 	const pushCandidate = (p: string) => {
 		const norm = normalizePosixPath(p);
@@ -270,7 +277,7 @@ function terminateSubprocessGracefully(
 	alreadyExited: () => boolean,
 	graceMs = 500
 ): () => void {
-	const GLib = getGI('GLib', '2.0');
+	const GLib = getHostGI('GLib', '2.0');
 	if (!proc || alreadyExited()) return () => {};
 
 	let timerId: number | null = null;
@@ -445,8 +452,8 @@ export function execBinaryWithStdin(
 	timeoutMs = 5000
 ): Promise<{ ok: boolean; stdout: Uint8Array; stderr: string }> {
 	return new Promise((resolve) => {
-		const Gio = getGI('Gio', '2.0');
-		const GLib = getGI('GLib', '2.0');
+		const Gio = getHostGI('Gio', '2.0');
+		const GLib = getHostGI('GLib', '2.0');
 		if (!Gio?.SubprocessLauncher || !GLib?.Bytes || argv.length === 0) {
 			resolve({ ok: false, stdout: new Uint8Array(0), stderr: 'Gio unavailable' });
 			return;

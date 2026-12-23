@@ -913,6 +913,7 @@ export class ShellHost {
 // Public Barrel Exports
 // =============================================================================
 
+export * from './platform.ts';
 export * from './types.ts';
 export * from './config.ts';
 export * from './registry.ts';
