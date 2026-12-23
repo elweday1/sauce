@@ -1,3 +1,4 @@
+import { compileStyleRules } from '#ui';
 import type { PortalContract } from './deps.types.ts';
 import { createModuleSlot, type ModuleBehavior } from '#host';
 
@@ -15,7 +16,7 @@ export const bgAppsModule: ModuleBehavior<BgAppsModuleConfig> = {
 		tile: () => import('./BgAppsTile.svelte').then((m) => m.default),
 		panel: () => import('./BgAppsPanel.svelte').then((m) => m.default)
 	},
-	style: () => import('./style.css').then((m) => m.default),
+	style: () => import('./styles.ts').then((m) => compileStyleRules(m.appletStyles)),
 	ipc(ctx) {
 		const getPortal = () => ctx.useOptional<PortalContract>('portal') ?? ctx.use<PortalContract>('portal');
 		return {

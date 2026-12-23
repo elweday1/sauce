@@ -16,7 +16,7 @@ import type {
 import { humanizeAppId, normalizeAppId } from '#sys/app-identity';
 import { apps } from '#sys/desktop';
 import { createModuleSlot, parseBoolOption, parseIntOption, type ModuleBehavior } from '#host';
-import { truncate, type ContextMenuItem } from '#ui';
+import { compileStyleRules, truncate, type ContextMenuItem } from '#ui';
 
 export interface WorkspacesConfig {
 	maxVisible?: number;
@@ -567,7 +567,7 @@ export const workspacesModule: ModuleBehavior<WorkspacesConfig> = {
 		pill: () => import('./WorkspacesPill.svelte').then((m) => m.default),
 		panel: () => import('./WorkspacesPanel.svelte').then((m) => m.default)
 	},
-	style: () => import('./style.css').then((m) => m.default),
+	style: () => import('./styles.ts').then((m) => compileStyleRules(m.appletStyles)),
 	start(ctx) {
 		slot.bind(ctx);
 		ctx.scope.add(() => appInfoCache.clear());

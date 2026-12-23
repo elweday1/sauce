@@ -1,3 +1,4 @@
+import { compileStyleRules } from '#ui';
 import { createModuleSlot, defineSettings, type ModuleBehavior } from '#host';
 import type { StorageContract } from './types.ts';
 import { createUdisksStorage } from './udisks.svelte.ts';
@@ -46,7 +47,7 @@ export const diskModule: ModuleBehavior<DiskModuleConfig> = {
 		tile: () => import('./DiskTile.svelte').then((m) => m.default),
 		panel: () => import('./DiskPanel.svelte').then((m) => m.default)
 	},
-	style: () => import('./style.css').then((m) => m.default),
+	style: () => import('./styles.ts').then((m) => compileStyleRules(m.appletStyles)),
 	settings: defineSettings({
 		moduleId: 'disk',
 		page: 'hardware/storage',

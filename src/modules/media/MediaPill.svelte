@@ -10,6 +10,7 @@
 		ContextMenu,
 		contextMenuTrigger,
 		CoverImage,
+		dismissPopover,
 		MatIcon,
 		PillPopover,
 		truncate,
@@ -225,10 +226,10 @@
 		];
 	});
 
-	const closePopover = () => (popoverWidget?.popdown ? popoverWidget.popdown() : (popOpen = false));
+	const closePopover = () => dismissPopover(popoverWidget, () => (popOpen = false));
 	function openPanelOrPopover() {
 		if (delegateToggle) delegateToggle();
-		else if (popOpen && popoverWidget) popoverWidget.popdown?.();
+		else if (popOpen && popoverWidget) dismissPopover(popoverWidget);
 		else popOpen = true;
 	}
 </script>

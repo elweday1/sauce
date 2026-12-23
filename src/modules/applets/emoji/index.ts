@@ -1,3 +1,4 @@
+import { compileStyleRules } from '#ui';
 import { clipboard } from '#sys/desktop';
 import { getStateDir, JsonStore } from '#sys/storage';
 import { createModuleSlot, type ModuleBehavior } from '#host';
@@ -69,7 +70,7 @@ export const emojiModule: ModuleBehavior<EmojiModuleConfig> = {
 		pill: () => import('./EmojiPill.svelte').then((m) => m.default),
 		panel: () => import('./EmojiPanel.svelte').then((m) => m.default)
 	},
-	style: () => import('./style.css').then((m) => m.default),
+	style: () => import('./styles.ts').then((m) => compileStyleRules(m.appletStyles)),
 	ipc(ctx) {
 		return {
 			recent: () => getRecentEmojiEntries(getEmojiStore().current?.recentIds),

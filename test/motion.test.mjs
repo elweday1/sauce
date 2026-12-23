@@ -814,8 +814,8 @@ test('M4. Source and CSS motion polish invariants hold across all core surfaces'
 	// Dock preview popover animated; no competing CSS launch hop on .dock-icon-visual
 	const dockSvelte = read('src/modules/dock/DockSurface.svelte');
 	assert.match(dockSvelte, /animatePopover\(/);
-	const dockCss = read('src/modules/dock/style.css');
-	assert.doesNotMatch(dockCss, /@keyframes\s+dock-launch-hop/);
+	const dockCss = read('src/modules/dock/styles.ts');
+	assert.doesNotMatch(dockCss, /dock-launch-hop/);
 
 	// NotificationsOverlay & DisplaysPanel must NOT immediately unmount children inside <revealer>
 	const notifOverlay = read('src/modules/notifications/NotificationsOverlay.svelte');

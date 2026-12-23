@@ -33,5 +33,5 @@ Settings → `workspace/clock-weather`: temperature unit (live, store-backed), r
 - `deps.types.ts`
 - `index.ts`
 - `manifest.json`
-- `style.css`
+- `styles.ts` *(typed `StyleRule[]` compiled via `#ui` `compileStyleRules()` — no module `.css` file)*
 - `weather-store.svelte.ts`

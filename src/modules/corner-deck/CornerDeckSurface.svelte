@@ -9,6 +9,7 @@
 		useCapability,
 		useConfigRev,
 		type ContextMenuApi,
+		dismissPopover,
 		type ContextMenuItem
 	} from '#ui';
 	import { blurTarget } from '#ui/theme';
@@ -174,7 +175,7 @@
 	}
 
 	function closePanel(key: PanelKey): void {
-		if (openState[key] && popoverWidgets[key]?.popdown) popoverWidgets[key].popdown();
+		if (openState[key]) dismissPopover(popoverWidgets[key], () => (openState[key] = false));
 		else openState[key] = false;
 	}
 

@@ -33,5 +33,5 @@ sauce call tray list
 - `index.ts`
 - `manifest.json`
 - `sni.svelte.ts`
-- `style.css`
+- `styles.ts` *(typed `StyleRule[]` compiled via `#ui` `compileStyleRules()` — no module `.css` file)*
 - `types.ts`

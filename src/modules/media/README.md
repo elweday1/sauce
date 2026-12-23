@@ -50,4 +50,4 @@ sauce call media status
 - `lyrics-state.svelte.ts`
 - `lyrics.ts`
 - `manifest.json`
-- `style.css`
+- `styles.ts` *(typed `StyleRule[]` compiled via `#ui` `compileStyleRules()` — no module `.css` file)*

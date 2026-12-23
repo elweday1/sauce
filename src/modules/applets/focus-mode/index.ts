@@ -1,6 +1,6 @@
 import type { FocusModeId, NotificationsContract } from './deps.types.ts';
 import { createModuleSlot, type ModuleBehavior, type ModuleContext } from '#host';
-import { useModuleConfig, type ModuleConfigHandle } from '#ui';
+import { compileStyleRules, useModuleConfig, type ModuleConfigHandle } from '#ui';
 
 export interface FocusModeModuleConfig {
 	defaultMode?: FocusModeId;
@@ -119,7 +119,7 @@ export const focusModeModule: ModuleBehavior<FocusModeModuleConfig> = {
 		tile: () => import('./FocusModeTile.svelte').then((m) => m.default),
 		panel: () => import('./FocusModePanel.svelte').then((m) => m.default)
 	},
-	style: () => import('./style.css').then((m) => m.default),
+	style: () => import('./styles.ts').then((m) => compileStyleRules(m.appletStyles)),
 	ipc(ctx) {
 		const getNotifications = () => ctx.use<NotificationsContract>('notifications');
 		return {

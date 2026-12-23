@@ -10,6 +10,7 @@
 		ContextMenu,
 		contextMenuTrigger,
 		createRetainedList,
+		dismissPopover,
 		MatIcon,
 		PillPopover,
 		PopoverHeader,
@@ -153,8 +154,7 @@
 	}
 
 	function closePopover(): void {
-		if (popoverWidget?.popdown) popoverWidget.popdown();
-		else popOpen = false;
+		dismissPopover(popoverWidget, () => (popOpen = false));
 	}
 
 	const ctxItems = $derived<ContextMenuItem[]>([

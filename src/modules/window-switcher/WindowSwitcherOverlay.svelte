@@ -38,6 +38,7 @@
 		OverlayShell,
 		truncate,
 		useMonitorMetrics,
+		measureBounds,
 		type ContextMenuItem
 	} from '#ui';
 	import {
@@ -412,17 +413,11 @@
 			let top = rowIdx * (thumbHeight + 66);
 			let height = thumbHeight + 56;
 			const card = cardWrappers.get(idx);
-			if (card && gridBoxWidget && typeof card.compute_bounds === 'function') {
-				const res = card.compute_bounds(gridBoxWidget);
-				const ok = Array.isArray(res) ? Boolean(res[0]) : false;
-				const bounds = Array.isArray(res) ? res[1] : null;
-				if (ok && bounds) {
-					const y = Number(bounds.origin?.y ?? bounds.get_y?.() ?? top);
-					const h = Number(bounds.size?.height ?? bounds.get_height?.() ?? height);
-					if (Number.isFinite(y) && Number.isFinite(h) && h > 0) {
-						top = y;
-						height = h;
-					}
+			if (card && gridBoxWidget) {
+				const bounds = measureBounds(card, gridBoxWidget);
+				if (bounds && Number.isFinite(bounds.y) && Number.isFinite(bounds.height) && bounds.height > 0) {
+					top = bounds.y;
+					height = bounds.height;
 				}
 			}
 

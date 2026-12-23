@@ -5,7 +5,7 @@
  */
 
 import { defineSettings, owned, parseJsonIpcArg, type ModuleBehavior, type ModuleContext } from '#host';
-import { createWmBusClient } from '#ui';
+import { compileStyleRules, createWmBusClient } from '#ui';
 import type {
 	AudioContract,
 	CompositorContract,
@@ -40,7 +40,10 @@ export const dockModule: ModuleBehavior<Record<string, unknown>> = {
 		overlay: () => import('./DockSurface.svelte')
 	},
 
-	style: async () => (await import('./style.css')).default,
+	style: async () => {
+		const m = await import('./styles.ts');
+		return compileStyleRules(m.dockStyles, m.dockKeyframes);
+	},
 
 	settings: defineSettings({
 		moduleId: 'dock',

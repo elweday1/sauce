@@ -6,7 +6,7 @@
  */
 
 import { bindEvents, type ModuleBehavior, type ModuleContext } from '#host';
-import { getSharedWmBusClient } from '#ui';
+import { compileStyleRules, getSharedWmBusClient } from '#ui';
 import type {
 	AudioContract,
 	BatteryContract,
@@ -45,7 +45,7 @@ export const controlCenterModule: ModuleBehavior<Record<string, unknown>> = {
 		panel: () => import('./ControlCenterPanel.svelte')
 	},
 
-	style: async () => (await import('./style.css')).default,
+	style: async () => compileStyleRules((await import('./styles.ts')).controlCenterStyles),
 
 	start(ctx: ModuleContext<Record<string, unknown>>) {
 		ccGrid.configure(ctx.config, ctx, {

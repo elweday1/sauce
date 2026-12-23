@@ -1,3 +1,4 @@
+import { compileStyleRules } from '#ui';
 import type { SessionContract } from './deps.types.ts';
 import { createModuleSlot, type ModuleBehavior } from '#host';
 import { getSysmonStore } from './sysmon-store.svelte.ts';
@@ -23,7 +24,7 @@ export const sysmonModule: ModuleBehavior<SysmonModuleConfig> = {
 		tile: () => import('./SysmonTile.svelte').then((m) => m.default),
 		panel: () => import('./SysmonPanel.svelte').then((m) => m.default)
 	},
-	style: () => import('./style.css').then((m) => m.default),
+	style: () => import('./styles.ts').then((m) => compileStyleRules(m.appletStyles)),
 	ipc(ctx) {
 		return {
 			status: () => ({

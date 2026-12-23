@@ -37,6 +37,6 @@ Mounts its interactive panel under Settings → `hardware/storage`.
 - `deps.types.ts`
 - `index.ts`
 - `manifest.json`
-- `style.css`
+- `styles.ts` *(typed `StyleRule[]` compiled via `#ui` `compileStyleRules()` — no module `.css` file)*
 - `types.ts`
 - `udisks.svelte.ts`

@@ -42,6 +42,7 @@
 		getA11yStore,
 		getSharedWmBusClient,
 		MatIcon,
+		measureBounds,
 		PopoverHeader,
 		resolveActiveModuleHandle,
 		ShellBoundary,
@@ -445,17 +446,12 @@
 		});
 
 	function hitTestBounds(widget: any, gridWidget: any, px: number, py: number, pad = 6): boolean {
-		if (!widget || !gridWidget || typeof widget.compute_bounds !== 'function') return false;
-		try {
-			const [ok, rect] = widget.compute_bounds(gridWidget);
-			if (!ok || !rect) return false;
-			const rx = rect.origin?.x ?? 0;
-			const ry = rect.origin?.y ?? 0;
-			return (
-				px >= rx - pad && px <= rx + (rect.size?.width ?? 0) + pad &&
-				py >= ry - pad && py <= ry + (rect.size?.height ?? 0) + pad
-			);
-		} catch { return false; }
+		const rect = measureBounds(widget, gridWidget);
+		if (!rect) return false;
+		return (
+			px >= rect.x - pad && px <= rect.x + rect.width + pad &&
+			py >= rect.y - pad && py <= rect.y + rect.height + pad
+		);
 	}
 
 	function hitTestPageTarget(px: number, py: number, gridWidget: any): number | 'new' | null {

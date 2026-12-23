@@ -1,3 +1,4 @@
+import { compileStyleRules } from '#ui';
 /**
  * Uniform Weather Applet Module (`src/modules/applets/weather/index.ts`).
  *
@@ -321,7 +322,7 @@ export const weatherModule: ModuleBehavior<WeatherConfig> = {
 		tile: () => import('./WeatherTile.svelte').then((m) => m.default),
 		panel: () => import('./WeatherPanel.svelte').then((m) => m.default)
 	},
-	style: () => import('./style.css').then((m) => m.default),
+	style: () => import('./styles.ts').then((m) => compileStyleRules(m.appletStyles)),
 	settings: defineSettings({
 		moduleId: 'weather',
 		page: 'workspace/clock-weather',

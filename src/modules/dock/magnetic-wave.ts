@@ -16,6 +16,7 @@ import {
 	type SpringPhysics,
 	type SpringState
 } from '#ui/motion';
+import { measureBounds } from '#ui';
 import { setFixedChildTransform } from '#ui/surface';
 import type { DockPosition } from './dock-store.svelte.ts';
 
@@ -125,22 +126,12 @@ export class MagneticDockWave {
 		// Keep the wave centered on the dragged icon's live position so neighbors expand smoothly
 		// using the exact same hover rules with zero jump or separate spring system.
 		const dragged = this.items.get(draggedKey);
-		if (dragged && !unpinHint && dragged.button && typeof dragged.button.compute_bounds === 'function' && this.surface) {
-			try {
-				const res = dragged.button.compute_bounds(this.surface);
-				const ok = Array.isArray(res) ? Boolean(res[0]) : false;
-				const bounds = Array.isArray(res) ? res[1] : null;
-				if (ok && bounds) {
-					const bx = Number(bounds.origin?.x ?? bounds.get_x?.() ?? 0);
-					const by = Number(bounds.origin?.y ?? bounds.get_y?.() ?? 0);
-					const bw = Number(bounds.size?.width ?? bounds.get_width?.() ?? 0);
-					const bh = Number(bounds.size?.height ?? bounds.get_height?.() ?? 0);
-					this.inside = true;
-					this.pointerMain = isVert ? by + bh * 0.5 + dy : bx + bw * 0.5 + dx;
-					this.targetsDirty = true;
-				}
-			} catch {
-				// ignore
+		if (dragged && !unpinHint && dragged.button && this.surface) {
+			const bounds = measureBounds(dragged.button, this.surface);
+			if (bounds) {
+				this.inside = true;
+				this.pointerMain = isVert ? bounds.y + bounds.height * 0.5 + dy : bounds.x + bounds.width * 0.5 + dx;
+				this.targetsDirty = true;
 			}
 		}
 
@@ -272,17 +263,11 @@ export class MagneticDockWave {
 
 		for (const item of this.items.values()) {
 			const btn = item.button;
-			if (!btn || typeof btn.compute_bounds !== 'function') continue;
+			if (!btn) continue;
+			const bounds = measureBounds(btn, this.surface);
+			if (!bounds) continue;
 			try {
-				const res = btn.compute_bounds(this.surface);
-				const ok = Array.isArray(res) ? Boolean(res[0]) : false;
-				const bounds = Array.isArray(res) ? res[1] : null;
-				if (!ok || !bounds) continue;
-				const bx = Number(bounds.origin?.x ?? bounds.get_x?.() ?? 0);
-				const by = Number(bounds.origin?.y ?? bounds.get_y?.() ?? 0);
-				const bw = Number(bounds.size?.width ?? bounds.get_width?.() ?? 0);
-				const bh = Number(bounds.size?.height ?? bounds.get_height?.() ?? 0);
-				const center = isVert ? by + bh * 0.5 : bx + bw * 0.5;
+				const center = isVert ? bounds.y + bounds.height * 0.5 : bounds.x + bounds.width * 0.5;
 				const vw = (typeof item.visual?.get_width === 'function' ? item.visual.get_width() : 0) || 44;
 				const vh = (typeof item.visual?.get_height === 'function' ? item.visual.get_height() : 0) || 44;
 				const baseSize = isVert ? vh : vw;
@@ -401,7 +386,6 @@ export class MagneticDockWave {
 
 	private ensureTick(): void {
 		if (this.stopFrame !== null || !this.surface || this.disposed) return;
-		if (typeof this.surface.add_tick_callback !== 'function') return;
 		this.stopFrame = onFrame(this.surface, (rawDt) => {
 			if (this.disposed) {
 				this.stopFrame = null;

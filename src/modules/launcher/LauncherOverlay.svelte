@@ -21,7 +21,7 @@
 	import { ref, setup } from '#ui/surface';
 	import { blurTarget } from '#ui/theme';
 	import type { ModuleContext } from '#host';
-	import { createModalTransition, getA11yStore, MatIcon, useMonitorMetrics } from '#ui';
+	import { createModalTransition, getA11yStore, MatIcon, measureBounds, useMonitorMetrics } from '#ui';
 	import { resolveIRColor } from './icons.ts';
 	import {
 		buildGridRowRanges,
@@ -1170,13 +1170,11 @@
 			let top: number | null = null;
 			let bottom: number | null = null;
 			const rowWidget = rowWidgets.get(idx);
-			if (rowWidget && activeScrollContent && typeof rowWidget.compute_bounds === 'function') {
-				const res = rowWidget.compute_bounds(activeScrollContent);
-				const ok = Array.isArray(res) ? res[0] : Boolean(res);
-				const bounds = Array.isArray(res) ? res[1] : null;
-				if (ok && bounds && typeof bounds.get_y === 'function' && typeof bounds.get_height === 'function') {
-					top = Number(bounds.get_y());
-					bottom = top + Number(bounds.get_height());
+			if (rowWidget && activeScrollContent) {
+				const bounds = measureBounds(rowWidget, activeScrollContent);
+				if (bounds) {
+					top = bounds.y;
+					bottom = top + bounds.height;
 				}
 			}
 

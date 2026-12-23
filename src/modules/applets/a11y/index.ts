@@ -1,7 +1,7 @@
 import type { InputModeContract, PortalContract } from './deps.types.ts';
 import { desktopStyle } from '#ui/theme';
 import { createModuleSlot, defineSettings, owned, type ModuleBehavior, type ModuleContext } from '#host';
-import { applyA11yGlobally, createConfigRevision, getA11yStore, type A11ySettingsState } from '#ui';
+import { compileStyleRules, applyA11yGlobally, createConfigRevision, getA11yStore, type A11ySettingsState } from '#ui';
 
 export const { configRevision, watchModuleConfig } = createConfigRevision();
 
@@ -276,7 +276,7 @@ export const a11yModule: ModuleBehavior<A11yModuleConfig> = {
 		tile: () => import('./A11yTile.svelte').then((m) => m.default),
 		panel: () => import('./A11yPanel.svelte').then((m) => m.default)
 	},
-	style: () => import('./style.css').then((m) => m.default),
+	style: () => import('./styles.ts').then((m) => compileStyleRules(m.appletStyles)),
 	settings: defineSettings({
 		moduleId: 'a11y',
 		page: 'accessibility/vision',

@@ -1,3 +1,4 @@
+import { compileStyleRules } from '#ui';
 import { getAllProps } from '#sys/dbus';
 import { seat, type DesktopKeyboardLockStates } from '#sys/desktop';
 import { SignalScope } from '#ui/surface';
@@ -165,7 +166,7 @@ export const keyboardModule: ModuleBehavior<KeyboardModuleConfig> = {
 		pill: () => import('./KeyboardPill.svelte').then((m) => m.default),
 		tile: () => import('./KeyboardTile.svelte').then((m) => m.default)
 	},
-	style: () => import('./style.css').then((m) => m.default),
+	style: () => import('./styles.ts').then((m) => compileStyleRules(m.appletStyles)),
 	ipc(ctx) {
 		let liveNames: string[] = [];
 		let liveIdx = 0;

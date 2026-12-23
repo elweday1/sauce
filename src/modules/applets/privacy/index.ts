@@ -1,6 +1,6 @@
 import type { AudioContract, CompositorContract, LocationContract } from './deps.types.ts';
 import { createModuleSlot, defineSettings, owned, parseBoolOption, type ModuleBehavior } from '#host';
-import { createConfigRevision, getSharedWmBusClient } from '#ui';
+import { compileStyleRules, createConfigRevision, getSharedWmBusClient } from '#ui';
 
 export const { configRevision, watchModuleConfig } = createConfigRevision();
 
@@ -28,7 +28,7 @@ export const privacyModule: ModuleBehavior<PrivacyModuleConfig> = {
 		pill: () => import('./PrivacyPill.svelte').then((m) => m.default),
 		panel: () => import('./PrivacyPanel.svelte').then((m) => m.default)
 	},
-	style: () => import('./style.css').then((m) => m.default),
+	style: () => import('./styles.ts').then((m) => compileStyleRules(m.appletStyles)),
 	settings: defineSettings({
 		moduleId: 'privacy',
 		page: 'security-privacy/privacy',

@@ -10,6 +10,7 @@
 		ContextMenu,
 		contextMenuTrigger,
 		createWmBusClient,
+		dismissPopover,
 		getSharedWmBusClient,
 		MatIcon,
 		PillPopover,
@@ -112,11 +113,11 @@
 	const isPanelOpen = $derived(Boolean(active || popOpen));
 
 	const fire = (promise: Promise<unknown> | undefined) => void promise?.catch(() => {});
-	const closePopover = () => (popoverWidget?.popdown ? popoverWidget.popdown() : (popOpen = false));
+	const closePopover = () => dismissPopover(popoverWidget, () => (popOpen = false));
 
 	function openPanelOrPopover() {
 		if (delegateToggle) delegateToggle();
-		else if (popOpen && popoverWidget) popoverWidget.popdown?.();
+		else if (popOpen && popoverWidget) dismissPopover(popoverWidget);
 		else popOpen = true;
 	}
 

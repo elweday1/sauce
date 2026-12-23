@@ -33,4 +33,4 @@ sauce call emoji toggle
 - `emoji-data.ts`
 - `index.ts`
 - `manifest.json`
-- `style.css`
+- `styles.ts` *(typed `StyleRule[]` compiled via `#ui` `compileStyleRules()` — no module `.css` file)*

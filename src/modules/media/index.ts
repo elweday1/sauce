@@ -7,6 +7,7 @@
  */
 
 import type { MediaContract, MediaLoopStatus } from './deps.types.ts';
+import { compileStyleRules } from '#ui';
 import {
 	createModuleSlot,
 	defineSettings,
@@ -125,7 +126,7 @@ export const mediaModule: ModuleBehavior<MediaConfig> = {
 		tile: () => import('./MediaTile.svelte').then((m) => m.default),
 		panel: () => import('./MediaPanel.svelte').then((m) => m.default)
 	},
-	style: () => import('./style.css').then((m) => m.default),
+	style: () => import('./styles.ts').then((m) => compileStyleRules(m.mediaStyles)),
 	settings: defineSettings({
 		moduleId: 'media',
 		page: 'workspace/media',

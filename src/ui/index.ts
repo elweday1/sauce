@@ -50,6 +50,18 @@ export { default as VirtualList } from './components/VirtualList.svelte';
 
 // === Shared UI Libraries & Types (`src/ui/lib/*`) ===
 export {
+	compileStyleRules,
+	dismissPopover,
+	measureBounds,
+	requestFrame,
+	type ElementBounds,
+	type KeyframeRule,
+	type StyleDecl,
+	type StyleLength,
+	type StyleRule
+} from './lib/platform-ui.ts';
+
+export {
 	useModuleConfig,
 	useConfigRev,
 	createConfigRevision,

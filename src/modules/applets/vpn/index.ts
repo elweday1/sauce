@@ -1,3 +1,4 @@
+import { compileStyleRules } from '#ui';
 import type { NetworkContract, VpnKind } from './deps.types.ts';
 import { createModuleSlot, type ModuleBehavior } from '#host';
 
@@ -26,7 +27,7 @@ export const vpnModule: ModuleBehavior<VpnModuleConfig> = {
 		tile: () => import('./VpnTile.svelte').then((m) => m.default),
 		panel: () => import('./VpnPanel.svelte').then((m) => m.default)
 	},
-	style: () => import('./style.css').then((m) => m.default),
+	style: () => import('./styles.ts').then((m) => compileStyleRules(m.appletStyles)),
 	ipc(ctx) {
 		const getNetwork = () =>
 			ctx.useOptional<NetworkContract>('network') ?? ctx.use<NetworkContract>('network');

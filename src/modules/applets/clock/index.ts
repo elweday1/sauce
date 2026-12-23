@@ -3,7 +3,7 @@ import type { CalendarEvent, SessionContract } from './deps.types.ts';
 import { apps, settings } from '#sys/desktop';
 import { exec } from '#sys/process';
 import { createModuleSlot, defineSettings, owned, type ModuleBehavior } from '#host';
-import { truncate } from '#ui';
+import { compileStyleRules, truncate } from '#ui';
 import { disposeSharedClock, getSharedClock } from './clock-store.svelte.ts';
 
 export interface ClockConfig {
@@ -91,7 +91,7 @@ export async function launchMeetingUrl(url: string): Promise<void> {
 
 export const clockModule: ModuleBehavior<ClockConfig> = {
 	surfaces: { pill: () => import('./ClockPill.svelte').then((m) => m.default) },
-	style: () => import('./style.css').then((m) => m.default),
+	style: () => import('./styles.ts').then((m) => compileStyleRules(m.appletStyles)),
 	settings: defineSettings({
 		moduleId: 'clock',
 		page: 'system/date-time',

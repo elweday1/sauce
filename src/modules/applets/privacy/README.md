@@ -41,4 +41,4 @@ Mounts its interactive panel plus the owned `showAppNamesInTooltip` toggle under
 - `deps.types.ts`
 - `index.ts`
 - `manifest.json`
-- `style.css`
+- `styles.ts` *(typed `StyleRule[]` compiled via `#ui` `compileStyleRules()` — no module `.css` file)*

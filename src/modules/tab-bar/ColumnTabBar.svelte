@@ -18,6 +18,7 @@
 		type Rgb01,
 		type WmBusClient,
 		type WmColumnInfo,
+		measureBounds,
 		type WmColumnTab
 	} from '#ui';
 	import { dragGesture, nativeDragHover } from '#ui/gestures';
@@ -464,17 +465,10 @@
 		try {
 			const strip = stripWidget;
 			const slot = tabSlotWidgets.get(id);
-			if (!strip || !slot || typeof slot.compute_bounds !== 'function') return null;
-			const res = slot.compute_bounds(strip);
-			const ok = Array.isArray(res) ? Boolean(res[0]) : false;
-			const rect = Array.isArray(res) ? res[1] : null;
-			if (!ok || !rect) return null;
-			const pos = isRail
-				? Number(rect.origin?.y ?? rect.get_y?.() ?? 0)
-				: Number(rect.origin?.x ?? rect.get_x?.() ?? 0);
-			const extent = isRail
-				? Number(rect.size?.height ?? rect.get_height?.() ?? 0)
-				: Number(rect.size?.width ?? rect.get_width?.() ?? 0);
+			const rect = measureBounds(slot, strip);
+			if (!rect) return null;
+			const pos = isRail ? rect.y : rect.x;
+			const extent = isRail ? rect.height : rect.width;
 			if (!Number.isFinite(pos) || !Number.isFinite(extent) || extent <= 0) return null;
 			return { pos, extent };
 		} catch {

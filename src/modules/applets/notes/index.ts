@@ -1,3 +1,4 @@
+import { compileStyleRules } from '#ui';
 import { createModuleSlot, type ModuleBehavior } from '#host';
 import { notesStore } from './notes-store.svelte.ts';
 
@@ -10,7 +11,7 @@ export const notesModule: ModuleBehavior = {
 		card: () => import('./NotesCard.svelte').then((m) => m.default),
 		detail: () => import('./NotesPanel.svelte').then((m) => m.default)
 	},
-	style: () => import('./style.css').then((m) => m.default),
+	style: () => import('./styles.ts').then((m) => compileStyleRules(m.appletStyles)),
 
 	start(ctx) {
 		slot.bind(ctx);

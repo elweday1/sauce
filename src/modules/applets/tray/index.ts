@@ -1,3 +1,4 @@
+import { compileStyleRules } from '#ui';
 import { createModuleSlot, type ModuleBehavior } from '#host';
 import { imageFromRgbaBytes, type ImageHandle } from '#ui/image';
 import type { TrayContract, TrayIconPixmap } from './types.ts';
@@ -99,7 +100,7 @@ export const trayModule: ModuleBehavior<TrayModuleConfig> = {
 		tile: () => import('./TrayTile.svelte').then((m) => m.default),
 		panel: () => import('./TrayPanel.svelte').then((m) => m.default)
 	},
-	style: () => import('./style.css').then((m) => m.default),
+	style: () => import('./styles.ts').then((m) => compileStyleRules(m.appletStyles)),
 	ipc(ctx) {
 		const resolveTray = (): TrayContract => {
 			const tray = getTrayService() ?? ctx.useOptional<TrayContract>('tray');

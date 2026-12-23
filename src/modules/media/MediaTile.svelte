@@ -7,6 +7,7 @@
 	import {
 		ControlTile,
 		CoverImage,
+		dismissPopover,
 		MatIcon,
 		PillPopover,
 		truncate,
@@ -74,10 +75,10 @@
 	);
 	const playerIdentity = $derived(truncate(media?.activePlayer?.identity || 'Media Player', 14));
 
-	const closePopover = () => (popoverWidget?.popdown ? popoverWidget.popdown() : (localPopOpen = false));
+	const closePopover = () => dismissPopover(popoverWidget, () => (localPopOpen = false));
 	function handle2DExpand() {
 		if (externalExpand) externalExpand();
-		else if (localPopOpen && popoverWidget) popoverWidget.popdown?.();
+		else if (localPopOpen && popoverWidget) dismissPopover(popoverWidget);
 		else localPopOpen = true;
 	}
 </script>

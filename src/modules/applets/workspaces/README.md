@@ -37,5 +37,5 @@ sauce module disable workspaces
 - `deps.types.ts`
 - `index.ts`
 - `manifest.json`
-- `style.css`
+- `styles.ts` *(typed `StyleRule[]` compiled via `#ui` `compileStyleRules()` — no module `.css` file)*
 - `workspace-dock.ts`

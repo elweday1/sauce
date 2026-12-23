@@ -33,7 +33,7 @@
 		SignalScope
 	} from '#ui/surface';
 	import type { ActiveModuleHandle, ModuleContext } from '#host';
-	import { MatIcon, ShellBoundary } from '#ui';
+	import { MatIcon, measureBounds, ShellBoundary } from '#ui';
 	import { barPopouts, type SharedPopoverHostController } from './bar-popouts.svelte.ts';
 	import type { BarPosition, BarSection } from './bar-state.svelte.ts';
 
@@ -263,26 +263,14 @@
 		let rh = 32;
 		let gotAnchor = false;
 
-		if (anchor && typeof anchor.compute_bounds === 'function') {
-			try {
-				const res = anchor.compute_bounds(host);
-				const ok = Array.isArray(res) ? Boolean(res[0]) : false;
-				const bounds = Array.isArray(res) ? res[1] : null;
-				if (ok && bounds) {
-					const bx = Number(bounds.origin?.x ?? bounds.get_x?.() ?? 0);
-					const by = Number(bounds.origin?.y ?? bounds.get_y?.() ?? 0);
-					const bw = Number(bounds.size?.width ?? bounds.get_width?.() ?? 0);
-					const bh = Number(bounds.size?.height ?? bounds.get_height?.() ?? 0);
-					if (bw > 0 && bh > 0) {
-						rx = Math.round(bx);
-						ry = Math.round(by);
-						rw = Math.round(bw);
-						rh = Math.round(bh);
-						gotAnchor = true;
-					}
-				}
-			} catch {
-				// fallback to section
+		if (anchor) {
+			const bounds = measureBounds(anchor, host);
+			if (bounds && bounds.width > 0 && bounds.height > 0) {
+				rx = Math.round(bounds.x);
+				ry = Math.round(bounds.y);
+				rw = Math.round(bounds.width);
+				rh = Math.round(bounds.height);
+				gotAnchor = true;
 			}
 		}
 
@@ -354,7 +342,6 @@
 		const pop = popoverWidget;
 		const popAllocated =
 			pop &&
-			typeof pop.add_tick_callback === 'function' &&
 			pop.get_mapped?.() &&
 			(typeof pop.get_width !== 'function' || pop.get_width() > 0) &&
 			(typeof pop.get_height !== 'function' || pop.get_height() > 0);

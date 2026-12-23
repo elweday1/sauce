@@ -21,7 +21,7 @@
 		type LyricPart,
 		type LyricsSyncKind
 	} from './lyrics.ts';
-	import { MatIcon, sampleWidgetPalette, type Rgb01 } from '#ui';
+	import { MatIcon, measureBounds, sampleWidgetPalette, type Rgb01 } from '#ui';
 	import { createWidgetAnimator, isReducedMotion } from '#ui/motion';
 	import { setup, SignalScope } from '#ui/surface';
 	import { theme as desktopStyle } from '#ui/theme';
@@ -171,22 +171,10 @@
 
 		let rowY: number | null = null;
 		let rowH: number | null = null;
-		if (typeof rowWidget.compute_bounds === 'function') {
-			try {
-				const res = rowWidget.compute_bounds(contentBoxWidget);
-				const ok = Array.isArray(res) ? res[0] : Boolean(res);
-				const rect = Array.isArray(res) ? res[1] : null;
-				if (ok && rect && typeof rect.get_y === 'function' && typeof rect.get_height === 'function') {
-					const y = Number(rect.get_y());
-					const h = Number(rect.get_height());
-					if (Number.isFinite(y) && Number.isFinite(h) && h > 0) {
-						rowY = y;
-						rowH = h;
-					}
-				}
-			} catch {
-				// fallback below
-			}
+		const bounds = measureBounds(rowWidget, contentBoxWidget);
+		if (bounds && Number.isFinite(bounds.y) && Number.isFinite(bounds.height) && bounds.height > 0) {
+			rowY = bounds.y;
+			rowH = bounds.height;
 		}
 		if (rowY === null || rowH === null) {
 			try {

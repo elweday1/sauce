@@ -46,4 +46,4 @@ Configured under `modules.dock.options` in `~/.config/shell/settings.json` (Sett
 - `index.ts`
 - `magnetic-wave.ts`
 - `manifest.json`
-- `style.css`
+- `styles.ts` *(typed `StyleRule[]` + `KeyframeRule[]` compiled via `#ui` `compileStyleRules()` — no module `.css` file)*
