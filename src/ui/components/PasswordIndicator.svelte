@@ -7,7 +7,9 @@
 	 * - Exposes `aria-label` and `aria-valuenow` reflecting entered character count.
 	 */
 	import Cairo from 'cairo';
-	import { createWidgetAnimator, desktopStyle, isReducedMotion, scaleSpringDt, setup } from '#gtk';
+	import { createWidgetAnimator, isReducedMotion, scaleSpringDt } from '../lib/motion.ts';
+	import { setup } from '../lib/surface.ts';
+	import { desktopStyle } from '../lib/theme.ts';
 	import { sampleWidgetPalette, type Rgb01 } from '../lib/cairo-colors.ts';
 
 	let {

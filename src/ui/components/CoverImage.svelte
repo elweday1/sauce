@@ -9,9 +9,11 @@
 	 * - Never uses `Gtk.Picture` (preventing unconstrained bar/popover natural-size blowups).
 	 */
 	import Cairo from 'cairo';
-	import { desktopStyle, getGI, setup, SignalScope } from '#gtk';
 	import { sampleWidgetColor, type Rgba01 } from '../lib/cairo-colors.ts';
 	import { parseCssColor } from '../lib/canvas-text.ts';
+	import { createImageCancellable, paintPixbufToCairo } from '../lib/image.ts';
+	import { setup, SignalScope } from '../lib/surface.ts';
+	import { desktopStyle } from '../lib/theme.ts';
 	import { requestThumbnail } from '../lib/thumbnail-cache.ts';
 
 	let {
@@ -104,8 +106,7 @@
 		cancelActiveLoad();
 		requestedKey = key;
 		const seq = ++loadSeq;
-		const Gio = getGI('Gio', '2.0');
-		const cancellable = Gio?.Cancellable ? new Gio.Cancellable() : null;
+		const cancellable = createImageCancellable();
 		activeCancellable = cancellable;
 
 		void requestThumbnail(srcPath, targetW, targetH, {
@@ -151,7 +152,6 @@
 
 	function draw(widget: any, cr: any, allocW: number, allocH: number): void {
 		try {
-			const Gdk = getGI('Gdk', '4.0');
 			const w = Math.max(1, Math.round(allocW));
 			const h = Math.max(1, Math.round(allocH));
 			const rawScale =
@@ -190,22 +190,7 @@
 					triggerAsyncLoad(resolvedFile, targetW, targetH, blur);
 				}
 				const pb = loadedPixbuf;
-				if (pb && typeof Gdk?.cairo_set_source_pixbuf === 'function') {
-					const pw = Math.max(1, Number(pb.get_width?.() ?? targetW));
-					const ph = Math.max(1, Number(pb.get_height?.() ?? targetH));
-					cr.save();
-					cr.scale(w / pw, h / ph);
-					Gdk.cairo_set_source_pixbuf(cr, pb, 0, 0);
-					const pat = cr.getSource?.();
-					if (pat && typeof pat.setFilter === 'function') {
-						try {
-							pat.setFilter((Cairo as any)?.Filter?.BEST ?? 2);
-						} catch {
-							// ignore
-						}
-					}
-					cr.paint();
-					cr.restore();
+				if (paintPixbufToCairo(cr, pb, w, h, 'best')) {
 					applyTint(cr, widget, tint);
 				} else {
 					cr.setSourceRGBA(0.16, 0.18, 0.23, 0.9);

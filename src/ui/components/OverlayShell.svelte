@@ -6,7 +6,9 @@
 	 * `<fixed>` spring stage, `blurTarget('modal')`, `focusTrap`, `Escape` shortcut, and `.tablet-mode`.
 	 */
 	import { untrack, type Snippet } from 'svelte';
-	import { blurTarget, focusTrap, setup, shortcut } from '#gtk';
+	import { focusTrap, shortcut } from '../lib/a11y.ts';
+	import { setup } from '../lib/surface.ts';
+	import { blurTarget } from '../lib/theme.ts';
 	import { getA11yStore } from '../lib/a11y-state.ts';
 	import {
 		createModalTransition,

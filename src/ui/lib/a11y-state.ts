@@ -7,6 +7,7 @@ import {
 	JsonStore,
 	loadCss
 } from '#gtk';
+import { exec } from '#sys/process';
 import type { A11ySettingsState } from './types.ts';
 
 export const DEFAULT_A11Y_STATE: A11ySettingsState = {
@@ -226,4 +227,106 @@ export function applyPersistedA11yOnStartup(
 		for (const w of options.extraWindows) applyA11yToWindow(w, state);
 	}
 	return state;
+}
+
+const SIGTERM = 15;
+let managedOrcaProc: any = null;
+
+/** Returns `true` when the active session desktop is GNOME (which manages Orca itself). */
+export function isGnomeDesktop(): boolean {
+	const GLib = getGI('GLib', '2.0');
+	const proc = (globalThis as Record<string, any>).process;
+	const raw =
+		GLib?.getenv?.('XDG_CURRENT_DESKTOP') ??
+		GLib?.getenv?.('XDG_SESSION_DESKTOP') ??
+		proc?.env?.XDG_CURRENT_DESKTOP ??
+		proc?.env?.XDG_SESSION_DESKTOP ??
+		'';
+	return String(raw)
+		.split(':')
+		.some((t) => t.trim().toLowerCase() === 'gnome');
+}
+
+/** Probes `$PATH` for the `orca` screen reader executable. */
+export function findOrcaBinary(): { supported: boolean; path: string | null } {
+	const GLib = getGI('GLib', '2.0');
+	if (typeof GLib?.find_program_in_path !== 'function') return { supported: false, path: null };
+	try {
+		const found = GLib.find_program_in_path('orca');
+		return {
+			supported: true,
+			path: typeof found === 'string' && found.trim() ? found.trim() : null
+		};
+	} catch {
+		return { supported: true, path: null };
+	}
+}
+
+function getCurrentUid(): number | null {
+	const Gio = getGI('Gio', '2.0');
+	try {
+		const uid = Gio?.Credentials ? new Gio.Credentials().get_unix_user?.() : null;
+		if (typeof uid === 'number' && uid >= 0) return uid;
+	} catch {
+		/* fall through */
+	}
+	const proc = (globalThis as Record<string, any>).process;
+	return typeof proc?.getuid === 'function' ? proc.getuid() : null;
+}
+
+/** Spawns the Orca screen reader detached, stripping shell-only `LD_PRELOAD` libraries. */
+export function spawnOrcaDetached(orcaBin: string): boolean {
+	const Gio = getGI('Gio', '2.0');
+	const GLib = getGI('GLib', '2.0');
+	if (!Gio?.SubprocessLauncher) return false;
+	try {
+		if (
+			managedOrcaProc &&
+			!managedOrcaProc.get_if_exited?.() &&
+			!managedOrcaProc.get_if_signaled?.()
+		) {
+			return true;
+		}
+		const flags =
+			(Gio.SubprocessFlags?.STDOUT_SILENCE ?? 0) | (Gio.SubprocessFlags?.STDERR_SILENCE ?? 0);
+		const launcher = new Gio.SubprocessLauncher({ flags });
+		const curPreload = GLib?.getenv?.('LD_PRELOAD');
+		if (
+			typeof curPreload === 'string' &&
+			(curPreload.includes('libwayland_blur') || curPreload.includes('libgtk4-layer-shell'))
+		) {
+			const filtered = curPreload
+				.split(/[:\s]+/)
+				.filter((e) => e && !e.includes('libwayland_blur') && !e.includes('libgtk4-layer-shell'));
+			if (filtered.length === 0) launcher.unsetenv('LD_PRELOAD');
+			else launcher.setenv('LD_PRELOAD', filtered.join(':'), true);
+		}
+		const proc = launcher.spawnv([orcaBin]);
+		managedOrcaProc = proc;
+		proc.wait_async?.(null, () => {
+			if (managedOrcaProc === proc) managedOrcaProc = null;
+		});
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+/** Terminates any shell-managed or user-owned Orca screen reader process. */
+export function stopUserOrca(): void {
+	const proc = managedOrcaProc;
+	managedOrcaProc = null;
+	if (proc) {
+		try {
+			proc.send_signal?.(SIGTERM);
+		} catch {
+			try {
+				proc.force_exit?.();
+			} catch {
+				/* ignore */
+			}
+		}
+	}
+	const uid = getCurrentUid();
+	if (uid !== null) void exec(['pkill', '-u', String(uid), '-x', 'orca']).catch(() => {});
 }

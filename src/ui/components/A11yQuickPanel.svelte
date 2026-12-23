@@ -1,17 +1,21 @@
 <script module lang="ts">
-	import { desktopStyle, execAsync, getGI } from '#gtk';
 	import {
 		applyA11yGlobally,
 		applyA11yToWindow,
 		applyPersistedA11yOnStartup,
+		findOrcaBinary,
 		getA11yStore,
 		getGioHighContrast,
 		getGioReducedTransparency,
 		getGioScreenReader,
 		getGioTextScale,
 		hasCustomA11yVisualOverrides,
-		setA11yBaseFontSize
+		isGnomeDesktop,
+		setA11yBaseFontSize,
+		spawnOrcaDetached,
+		stopUserOrca
 	} from '../lib/a11y-state.ts';
+	import { desktopStyle } from '../lib/theme.ts';
 	import type { A11ySettingsState } from '../lib/types.ts';
 
 	export interface MonoAudioControllerLike {
@@ -19,77 +23,7 @@
 		setMonoAudio?(enabled: boolean): Promise<void> | void;
 	}
 
-	const SIGTERM = 15;
 	let lastNonZeroAnimSpeed = 1.0;
-	let managedOrcaProc: any = null;
-
-	function isGnomeDesktop(): boolean {
-		const GLib = getGI('GLib', '2.0');
-		const proc = (globalThis as Record<string, any>).process;
-		const raw =
-			GLib?.getenv?.('XDG_CURRENT_DESKTOP') ??
-			GLib?.getenv?.('XDG_SESSION_DESKTOP') ??
-			proc?.env?.XDG_CURRENT_DESKTOP ??
-			proc?.env?.XDG_SESSION_DESKTOP ??
-			'';
-		return String(raw).split(':').some((t) => t.trim().toLowerCase() === 'gnome');
-	}
-
-	function findOrcaBinary(): { supported: boolean; path: string | null } {
-		const GLib = getGI('GLib', '2.0');
-		if (typeof GLib?.find_program_in_path !== 'function') return { supported: false, path: null };
-		try {
-			const found = GLib.find_program_in_path('orca');
-			return { supported: true, path: typeof found === 'string' && found.trim() ? found.trim() : null };
-		} catch {
-			return { supported: true, path: null };
-		}
-	}
-
-	function getCurrentUid(): number | null {
-		const Gio = getGI('Gio', '2.0');
-		try {
-			const uid = Gio?.Credentials ? new Gio.Credentials().get_unix_user?.() : null;
-			if (typeof uid === 'number' && uid >= 0) return uid;
-		} catch { /* fall through */ }
-		const proc = (globalThis as Record<string, any>).process;
-		return typeof proc?.getuid === 'function' ? proc.getuid() : null;
-	}
-
-	function spawnOrcaDetached(orcaBin: string): boolean {
-		const Gio = getGI('Gio', '2.0');
-		const GLib = getGI('GLib', '2.0');
-		if (!Gio?.SubprocessLauncher) return false;
-		try {
-			if (managedOrcaProc && !managedOrcaProc.get_if_exited?.() && !managedOrcaProc.get_if_signaled?.()) {
-				return true;
-			}
-			const flags = (Gio.SubprocessFlags?.STDOUT_SILENCE ?? 0) | (Gio.SubprocessFlags?.STDERR_SILENCE ?? 0);
-			const launcher = new Gio.SubprocessLauncher({ flags });
-			const curPreload = GLib?.getenv?.('LD_PRELOAD');
-			if (typeof curPreload === 'string' && (curPreload.includes('libwayland_blur') || curPreload.includes('libgtk4-layer-shell'))) {
-				const filtered = curPreload.split(/[:\s]+/).filter((e) => e && !e.includes('libwayland_blur') && !e.includes('libgtk4-layer-shell'));
-				if (filtered.length === 0) launcher.unsetenv('LD_PRELOAD');
-				else launcher.setenv('LD_PRELOAD', filtered.join(':'), true);
-			}
-			const proc = launcher.spawnv([orcaBin]);
-			managedOrcaProc = proc;
-			proc.wait_async?.(null, () => { if (managedOrcaProc === proc) managedOrcaProc = null; });
-			return true;
-		} catch {
-			return false;
-		}
-	}
-
-	function stopUserOrca(): void {
-		const proc = managedOrcaProc;
-		managedOrcaProc = null;
-		if (proc) {
-			try { proc.send_signal?.(SIGTERM); } catch { try { proc.force_exit?.(); } catch { /* ignore */ } }
-		}
-		const uid = getCurrentUid();
-		if (uid !== null) void execAsync(['pkill', '-u', String(uid), '-x', 'orca']).catch(() => {});
-	}
 
 	export { applyA11yToWindow, applyPersistedA11yOnStartup, setA11yBaseFontSize };
 </script>
@@ -98,7 +32,8 @@
 	/**
 	 * Reusable macOS / GNOME-style Accessibility Quick Panel (`src/ui/components/A11yQuickPanel.svelte`).
 	 */
-	import { announce, setup } from '#gtk';
+	import { announce } from '../lib/a11y.ts';
+	import { setup } from '../lib/surface.ts';
 	import type { OskControllerLike } from '../lib/types.ts';
 	import MatIcon from './Icon.svelte';
 	import PopoverHeader from './PopoverHeader.svelte';

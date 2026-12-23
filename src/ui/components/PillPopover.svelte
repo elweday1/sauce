@@ -11,12 +11,9 @@
 	 * - Supports `bind:open` for declarative control, plus optional `onmap`/`onclose`/`onbind` hooks.
 	 */
 	import type { Snippet } from 'svelte';
-	import {
-		animatePopover,
-		focusTrap,
-		setup,
-		type AnimatePopoverOptions
-	} from '#gtk';
+	import { focusTrap } from '../lib/a11y.ts';
+	import { animatePopover, type AnimatePopoverOptions } from '../lib/motion.ts';
+	import { setup } from '../lib/surface.ts';
 
 	export type PillPopoverPosition = 'top' | 'bottom' | 'left' | 'right';
 

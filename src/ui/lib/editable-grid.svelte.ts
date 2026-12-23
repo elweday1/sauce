@@ -11,12 +11,12 @@
  */
 
 import type { Component } from 'svelte';
+import type { ActiveModuleHandle, ModuleContext } from '#host';
 import {
 	createSortableGrid,
 	type SortableGridController,
 	type SortableGridItem
-} from '#gtk';
-import type { ActiveModuleHandle, ModuleContext } from '#host';
+} from './gestures.ts';
 import { isPointerInsideButton, pickWidgetHasClass } from './surface.ts';
 import type { ContextMenuItem } from './types.ts';
 

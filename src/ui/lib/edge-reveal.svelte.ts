@@ -10,16 +10,10 @@
  */
 
 import { untrack } from 'svelte';
-import {
-	announce,
-	collectFocusableChildren,
-	isReducedMotion,
-	scaleDuration,
-	SignalScope,
-	swipe
-} from '#gtk';
-import { onFrame } from './motion.ts';
-import type { UiAttachment } from './surface.ts';
+import { announce, collectFocusableChildren } from './a11y.ts';
+import { swipe } from './gestures.ts';
+import { isReducedMotion, onFrame, scaleDuration } from './motion.ts';
+import { SignalScope, type UiAttachment } from './surface.ts';
 
 export type EdgePosition = 'top' | 'bottom' | 'left' | 'right';
 export type EdgeVisibilityMode = 'always' | 'dodge-windows' | 'auto-hide';

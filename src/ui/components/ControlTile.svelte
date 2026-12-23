@@ -8,7 +8,7 @@
 	 * - ZERO `<box onclick>` — 100% keyboard-accessible & AT-SPI2 compliant.
 	 */
 	import { onDestroy, type Snippet } from 'svelte';
-	import { desktopStyle } from '#gtk';
+	import { desktopStyle } from '../lib/theme.ts';
 	import MatIcon from './Icon.svelte';
 	import PillPopover, { type PillPopoverPosition } from './PillPopover.svelte';
 	import Slider from './Slider.svelte';

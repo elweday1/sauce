@@ -8,6 +8,7 @@ import {
 	cubicBezier,
 	easings,
 	elasticTabIndicator,
+	getAnimationScale,
 	getGI,
 	getRefreshRateDt,
 	isReducedMotion,
@@ -57,6 +58,7 @@ export {
 	easings,
 	scaleDuration,
 	scaleSpringDt,
+	getAnimationScale,
 	getRefreshRateDt,
 	isReducedMotion,
 };
@@ -183,6 +185,41 @@ export function onFrame(
 				clearTimeout(timerId as any);
 			}
 			timerId = null;
+		}
+	};
+}
+
+/**
+ * Starts a native VSync tick loop on `widget` (`add_tick_callback`), returning a stop handle,
+ * or `null` if the widget does not support native frame ticks.
+ */
+export function startTickLoop(
+	widget: any,
+	cb: (widget: any, frameTimeUs: number, clock: any) => boolean
+): (() => void) | null {
+	if (!widget || typeof widget.add_tick_callback !== 'function') return null;
+	const GLib = getGI('GLib', '2.0');
+	let tickId: number | null = widget.add_tick_callback((w: any, clock: any) => {
+		const nowUs =
+			clock?.get_frame_time?.() ??
+			GLib?.get_monotonic_time?.() ??
+			(typeof performance !== 'undefined' ? performance.now() : Date.now()) * 1000;
+		const keep = cb(w, nowUs, clock);
+		if (!keep) {
+			tickId = null;
+			return GLib?.SOURCE_REMOVE ?? false;
+		}
+		return GLib?.SOURCE_CONTINUE ?? true;
+	});
+	return () => {
+		if (tickId !== null) {
+			const id = tickId;
+			tickId = null;
+			try {
+				widget.remove_tick_callback?.(id);
+			} catch {
+				// ignore
+			}
 		}
 	};
 }

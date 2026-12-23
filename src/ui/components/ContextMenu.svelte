@@ -16,15 +16,8 @@
 	 * - Pairs with `contextMenuTrigger(() => api)` for touch `longPress` + right-click triggers.
 	 */
 	import { tick } from 'svelte';
-	import {
-		animatePopover,
-		collectFocusableChildren,
-		getGI,
-		rovingTabIndex,
-		safeRemoveController,
-		setup,
-		SignalScope
-	} from '#gtk';
+	import { collectFocusableChildren, rovingTabIndex } from '../lib/a11y.ts';
+	import { listenKeyPress, setup, SignalScope } from '../lib/surface.ts';
 	import MatIcon from './Icon.svelte';
 	import type { ContextMenuApi, ContextMenuItem } from '../lib/types.ts';
 
@@ -104,22 +97,17 @@
 	const attachPop = setup((widget: any) => {
 		pop = widget;
 		const scope = new SignalScope();
-		const Gtk = getGI('Gtk', '4.0');
-		const Gdk = getGI('Gdk', '4.0');
 
 		// Explicit Escape dismiss fallback (in addition to animatePopover)
-		if (Gtk?.EventControllerKey && Gdk && typeof widget.add_controller === 'function') {
-			const keyCtrl = new Gtk.EventControllerKey();
-			scope.connect(keyCtrl, 'key-pressed', (_c: any, keyval: number) => {
-				if (keyval === Gdk.KEY_Escape) {
+		scope.add(
+			listenKeyPress(widget, (ev) => {
+				if (ev.isEscape) {
 					close();
 					return true;
 				}
 				return false;
-			});
-			widget.add_controller(keyCtrl);
-			scope.add(() => safeRemoveController(widget, keyCtrl));
-		}
+			})
+		);
 
 		// Focus first enabled menu item once mapped for immediate arrow-key navigation
 		scope.connect(widget, 'map', () => {

@@ -6,7 +6,8 @@
 	 * lazy `<ContextMenu>` + scroll/middle-click/tooltip/AT-SPI2 announcement pattern.
 	 */
 	import type { Snippet } from 'svelte';
-	import { announce, setup } from '#gtk';
+	import { announce } from '../lib/a11y.ts';
+	import { setup } from '../lib/surface.ts';
 	import ContextMenu from './ContextMenu.svelte';
 	import PillPopover, { type PillPopoverPosition } from './PillPopover.svelte';
 	import { contextMenuTrigger } from '../lib/context-menu-trigger.ts';

@@ -8,7 +8,7 @@
 	 * per-module CSS class prefixes (`cc-*` / `dash-*`).
 	 */
 	import type { Snippet } from 'svelte';
-	import type { PlacedGridItem } from '#gtk';
+	import type { PlacedGridItem } from '../lib/gestures.ts';
 	import ContextMenu from './ContextMenu.svelte';
 	import MatIcon from './Icon.svelte';
 	import { contextMenuTrigger } from '../lib/context-menu-trigger.ts';

@@ -7,7 +7,7 @@
 	 * - Reads widget foreground & accent colors via `sampleGskPalette(widget)` so charts stay crisp
 	 *   across dark glass, `paper` light theme, and `high-contrast` AAA.
 	 */
-	import { desktopStyle } from '#gtk';
+	import { desktopStyle } from '../lib/theme.ts';
 	import type { Rgb01 } from '../lib/cairo-colors.ts';
 	import {
 		createGskCanvasController,

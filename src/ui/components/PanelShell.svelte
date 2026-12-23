@@ -8,7 +8,8 @@
 	 */
 	import type { Snippet } from 'svelte';
 	import type { PresentationMode } from '#host';
-	import { setup, shortcut } from '#gtk';
+	import { shortcut } from '../lib/a11y.ts';
+	import { setup } from '../lib/surface.ts';
 	import MatIcon from './Icon.svelte';
 	import PanelScroll from './PanelScroll.svelte';
 	import PopoverHeader from './PopoverHeader.svelte';

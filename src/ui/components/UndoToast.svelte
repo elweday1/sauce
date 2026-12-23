@@ -7,16 +7,10 @@
 	 * - GPU-accelerated horizontal swipe-to-dismiss (`swipeToDismiss` via `Gsk.Transform`).
 	 * - Escape key dismissal + explicit accessible dismiss button (`aria-label="Dismiss"`).
 	 */
-	import {
-		animateMount,
-		announce,
-		getGI,
-		safeRemoveController,
-		setup,
-		SignalScope,
-		swipeToDismiss,
-		type AnnouncementPriority
-	} from '#gtk';
+	import { announce, type AnnouncementPriority } from '../lib/a11y.ts';
+	import { swipeToDismiss } from '../lib/gestures.ts';
+	import { animateMount } from '../lib/motion.ts';
+	import { listenKeyPress, setup } from '../lib/surface.ts';
 	import MatIcon from './Icon.svelte';
 	import type { UndoToastLevel } from '../lib/types.ts';
 
@@ -81,22 +75,13 @@
 
 	const attachToast = setup((widget: any) => {
 		toastWidget = widget;
-		const scope = new SignalScope();
-		const Gtk = getGI('Gtk', '4.0');
-		const Gdk = getGI('Gdk', '4.0');
-
-		if (Gtk?.EventControllerKey && Gdk && typeof widget.add_controller === 'function') {
-			const keyCtrl = new Gtk.EventControllerKey();
-			scope.connect(keyCtrl, 'key-pressed', (_c: any, keyval: number) => {
-				if (keyval === Gdk.KEY_Escape && onDismiss) {
-					handleDismiss();
-					return true;
-				}
-				return false;
-			});
-			widget.add_controller(keyCtrl);
-			scope.add(() => safeRemoveController(widget, keyCtrl));
-		}
+		const stopKey = listenKeyPress(widget, (ev) => {
+			if (ev.isEscape && onDismiss) {
+				handleDismiss();
+				return true;
+			}
+			return false;
+		});
 
 		// Announce immediately once widget is ready
 		const key = `${id}|${announcementText}`;
@@ -106,7 +91,7 @@
 		}
 
 		return () => {
-			scope.dispose();
+			stopKey();
 			if (toastWidget === widget) toastWidget = null;
 		};
 	});

@@ -3,7 +3,7 @@
 	 * Theme-native proportional fill meter rendered via GPU `Gtk.Snapshot` / `Gsk`
 	 * (`src/ui/components/TileFillMeter.svelte`).
 	 */
-	import { desktopStyle } from '#gtk';
+	import { desktopStyle } from '../lib/theme.ts';
 	import type { Rgb01 } from '../lib/cairo-colors.ts';
 	import {
 		createGskCanvasController,

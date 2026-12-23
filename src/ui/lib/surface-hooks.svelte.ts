@@ -5,10 +5,10 @@
  * sizing boilerplate, and optional capability lookups across pills, tiles, panels, and overlays.
  */
 
-import { announce, copyToClipboard } from '#gtk';
 import type { ModuleContext } from '#host';
+import { announce } from './a11y.ts';
 import { popoverMaxBodyHeight } from './popover-metrics.ts';
-import { MonitorQuery, type MonitorSnapshot } from './surface.ts';
+import { copyToClipboard, MonitorQuery, type MonitorSnapshot } from './surface.ts';
 
 export interface DeferredReadyHandle {
 	readonly ready: boolean;

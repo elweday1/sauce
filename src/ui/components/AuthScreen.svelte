@@ -8,33 +8,35 @@
 	 * bottom power dock — differing only in their auth backend and optional mode-specific snippets.
 	 */
 	import { untrack, type Snippet } from 'svelte';
-	import {
-		announce,
-		desktopStyle,
-		focusTrap,
-		getAnimationScale,
-		getGI,
-		getRefreshRateDt,
-		isReducedMotion,
-		liquidGlassBackdrop,
-		safeRemoveController,
-		scaleDuration,
-		scaleSpringDt,
-		setup,
-		shortcut,
-		SignalScope,
-		springFromDurationBounce,
-		stepSpring,
-		type SpringState
-	} from '#gtk';
 	import A11yQuickPanel from './A11yQuickPanel.svelte';
 	import BlurredBackdrop from './BlurredBackdrop.svelte';
 	import CoverImage from './CoverImage.svelte';
 	import MatIcon from './Icon.svelte';
 	import PasswordIndicator from './PasswordIndicator.svelte';
+	import { announce, focusTrap, shortcut } from '../lib/a11y.ts';
 	import { applyA11yToWindow, getA11yStore } from '../lib/a11y-state.ts';
 	import { loadBlurredTextureAsync, peekBlurTextureCache } from '../lib/blurred-backdrop-cache.ts';
-	import { setFixedChildTransform } from '../lib/surface.ts';
+	import { listenPress } from '../lib/gestures.ts';
+	import {
+		getAnimationScale,
+		getRefreshRateDt,
+		isReducedMotion,
+		scaleDuration,
+		scaleSpringDt,
+		springFromDurationBounce,
+		startTickLoop,
+		stepSpring,
+		type SpringState
+	} from '../lib/motion.ts';
+	import {
+		getCapsLockState,
+		listenHover,
+		listenKeyPress,
+		setFixedChildTransform,
+		setup,
+		SignalScope
+	} from '../lib/surface.ts';
+	import { desktopStyle, liquidGlassBackdrop } from '../lib/theme.ts';
 	import type {
 		A11ySettingsState,
 		AuthScreenGlassContext,
@@ -292,27 +294,23 @@
 
 	function attachHint(zone: AuthScreenHintZone, getLabel: () => string) {
 		return setup((widget: any) => {
-			const Gtk = getGI('Gtk', '4.0');
-			if (!Gtk?.EventControllerMotion) return;
-			const scope = new SignalScope();
 			let hovered = false;
-			const motion = new Gtk.EventControllerMotion();
-			scope.connect(motion, 'enter', () => {
-				hovered = true;
-				setHoverHint(zone, getLabel());
+			const stop = listenHover(widget, {
+				onEnter: () => {
+					hovered = true;
+					setHoverHint(zone, getLabel());
+				},
+				onLeave: () => {
+					hovered = false;
+					setHoverHint(zone, '');
+				}
 			});
-			scope.connect(motion, 'leave', () => {
-				hovered = false;
-				setHoverHint(zone, '');
-			});
-			widget.add_controller?.(motion);
 			return () => {
 				if (hovered) {
 					hovered = false;
 					setHoverHint(zone, '');
 				}
-				scope.dispose();
-				safeRemoveController(widget, motion);
+				stop();
 			};
 		});
 	}
@@ -497,13 +495,7 @@
 	}
 
 	const attachActivityAndWake = setup((win: any) => {
-		const Gtk = getGI('Gtk', '4.0');
-		if (!Gtk) return;
 		const scope = new SignalScope();
-		const addCtrl = (ctrl: any) => {
-			win.add_controller?.(ctrl);
-			scope.add(() => safeRemoveController(win, ctrl));
-		};
 		let lastX: number | null = null;
 		let lastY: number | null = null;
 		let wakeMotionAccum = 0;
@@ -515,93 +507,96 @@
 			try { entryWidget?.grab_focus?.(); } catch { /* ignore */ }
 		};
 
-		if (Gtk.EventControllerKey) {
-			const keyCtrl = new Gtk.EventControllerKey();
-			keyCtrl.set_propagation_phase?.(Gtk.PropagationPhase.CAPTURE);
-			scope.connect(keyCtrl, 'key-pressed', (_ctrl: any, keyval: number) => {
-				if (untrack(() => sleeping)) return true;
-				onUserActivity?.();
-				if (untrack(() => dpmsFading)) {
-					if (Date.now() - dpmsShownAtMs >= 220) {
-						wakeFromDpms();
-						return keyval === 0xff1b || keyval === 0x0020 || keyval === 0xff0d || (keyval >= 0xffe1 && keyval <= 0xffee);
-					}
-					return true;
-				}
-				return false;
-			});
-			addCtrl(keyCtrl);
-		}
-
-		if (Gtk.GestureClick) {
-			const clickCtrl = new Gtk.GestureClick();
-			clickCtrl.set_propagation_phase?.(Gtk.PropagationPhase.CAPTURE);
-			scope.connect(clickCtrl, 'pressed', () => {
-				if (untrack(() => sleeping)) return;
-				onUserActivity?.();
-				if (untrack(() => dpmsFading) && Date.now() - dpmsShownAtMs >= 220) wakeFromDpms();
-			});
-			addCtrl(clickCtrl);
-		}
-
-		if (Gtk.EventControllerMotion) {
-			const motionCtrl = new Gtk.EventControllerMotion();
-			motionCtrl.set_propagation_phase?.(Gtk.PropagationPhase.CAPTURE);
-			scope.connect(motionCtrl, 'motion', (_ctrl: any, x: number, y: number) => {
-				if (untrack(() => sleeping)) return;
-				if (lastX === null || lastY === null) { lastX = x; lastY = y; return; }
-				const dist = Math.hypot(x - lastX, y - lastY);
-				lastX = x;
-				lastY = y;
-				if (!Number.isFinite(dist) || dist <= 0) return;
-
-				if (untrack(() => dpmsFading)) {
-					if (Date.now() - dpmsShownAtMs < 700) return;
-					wakeMotionAccum += dist;
-					if (wakeMotionAccum >= 28) wakeFromDpms();
-					return;
-				}
-				wakeMotionAccum = 0;
-				activityMotionAccum += dist;
-				if (activityMotionAccum >= 18) {
-					activityMotionAccum = 0;
+		scope.add(
+			listenKeyPress(
+				win,
+				(ev) => {
+					if (untrack(() => sleeping)) return true;
 					onUserActivity?.();
-				}
-			});
-			addCtrl(motionCtrl);
-		}
+					if (untrack(() => dpmsFading)) {
+						if (Date.now() - dpmsShownAtMs >= 220) {
+							wakeFromDpms();
+							return (
+								ev.keyval === 0xff1b ||
+								ev.keyval === 0x0020 ||
+								ev.keyval === 0xff0d ||
+								(ev.keyval >= 0xffe1 && ev.keyval <= 0xffee)
+							);
+						}
+						return true;
+					}
+					return false;
+				},
+				{ capture: true }
+			)
+		);
+
+		scope.add(
+			listenPress(
+				win,
+				() => {
+					if (untrack(() => sleeping)) return;
+					onUserActivity?.();
+					if (untrack(() => dpmsFading) && Date.now() - dpmsShownAtMs >= 220) wakeFromDpms();
+				},
+				{ phase: 'capture' }
+			)
+		);
+
+		scope.add(
+			listenHover(
+				win,
+				{
+					onMotion: (x, y) => {
+						if (untrack(() => sleeping)) return;
+						if (lastX === null || lastY === null) { lastX = x; lastY = y; return; }
+						const dist = Math.hypot(x - lastX, y - lastY);
+						lastX = x;
+						lastY = y;
+						if (!Number.isFinite(dist) || dist <= 0) return;
+
+						if (untrack(() => dpmsFading)) {
+							if (Date.now() - dpmsShownAtMs < 700) return;
+							wakeMotionAccum += dist;
+							if (wakeMotionAccum >= 28) wakeFromDpms();
+							return;
+						}
+						wakeMotionAccum = 0;
+						activityMotionAccum += dist;
+						if (activityMotionAccum >= 18) {
+							activityMotionAccum = 0;
+							onUserActivity?.();
+						}
+					}
+				},
+				{ capture: true }
+			)
+		);
 
 		return () => scope.dispose();
 	});
 
 	const attachScrimDismiss = setup((scrim: any) => {
-		const Gtk = getGI('Gtk', '4.0');
-		if (!Gtk?.GestureClick) return;
-		const scope = new SignalScope();
-		const clickCtrl = new Gtk.GestureClick();
-		clickCtrl.set_button?.(1);
-		clickCtrl.set_propagation_phase?.(Gtk.PropagationPhase.BUBBLE);
-		scope.connect(clickCtrl, 'pressed', (_g: any, _n: number, x: number, y: number) => {
-			if (a11yOpen && onCloseA11y) {
-				if (isPointInsideWidget(a11yCardWidget, scrim, x, y) || isPointInsideWidget(a11yToggleWidget, scrim, x, y)) return;
-				onCloseA11y();
-				return;
-			}
-			if (
-				isPointInsideWidget(identityBtnWidget, scrim, x, y) ||
-				isPointInsideWidget(powerDockWidget, scrim, x, y) ||
-				isPointInsideChildren(belowCapsuleSlotWidget, scrim, x, y) ||
-				isPointInsideChildren(afterAuthWrapWidget, scrim, x, y)
-			) {
-				return;
-			}
-			onScrimClick?.();
-		});
-		scrim.add_controller?.(clickCtrl);
-		return () => {
-			scope.dispose();
-			safeRemoveController(scrim, clickCtrl);
-		};
+		return listenPress(
+			scrim,
+			(x, y) => {
+				if (a11yOpen && onCloseA11y) {
+					if (isPointInsideWidget(a11yCardWidget, scrim, x, y) || isPointInsideWidget(a11yToggleWidget, scrim, x, y)) return;
+					onCloseA11y();
+					return;
+				}
+				if (
+					isPointInsideWidget(identityBtnWidget, scrim, x, y) ||
+					isPointInsideWidget(powerDockWidget, scrim, x, y) ||
+					isPointInsideChildren(belowCapsuleSlotWidget, scrim, x, y) ||
+					isPointInsideChildren(afterAuthWrapWidget, scrim, x, y)
+				) {
+					return;
+				}
+				onScrimClick?.();
+			},
+			{ button: 1, phase: 'bubble' }
+		);
 	});
 
 	let prevA11yOpen = false;
@@ -725,18 +720,12 @@
 	});
 
 	function refreshCapsLock(announceChange = false): void {
-		try {
-			const Gdk = getGI('Gdk', '4.0');
-			const kbd = Gdk?.Display?.get_default?.()?.get_default_seat?.()?.get_keyboard?.();
-			if (kbd && typeof kbd.get_caps_lock_state === 'function') {
-				const next = Boolean(kbd.get_caps_lock_state());
-				if (announceChange && next !== capsLockOn && activeWindowWidget) {
-					announce(activeWindowWidget, next ? 'Caps Lock is on' : 'Caps Lock is off', 'high');
-				}
-				capsLockOn = next;
+		const next = getCapsLockState();
+		if (next !== null) {
+			if (announceChange && next !== capsLockOn && activeWindowWidget) {
+				announce(activeWindowWidget, next ? 'Caps Lock is on' : 'Caps Lock is off', 'high');
 			}
-		} catch {
-			// ignore
+			capsLockOn = next;
 		}
 	}
 
@@ -773,17 +762,16 @@
 
 	function attachFixedSpring(kind: 'clock' | 'center' | 'panel', monKey: string) {
 		return setup((child: any) => {
-			const GLib = getGI('GLib', '2.0');
 			const fixed = child?.get_parent?.();
-			let tickId: number | null = null;
+			let stopSpringTick: (() => void) | null = null;
 			let pendingFn: (() => void) | null = null;
 			let exited = false;
 
 			const stopTick = () => {
-				if (tickId !== null) {
-					const id = tickId;
-					tickId = null;
-					try { child.remove_tick_callback?.(id); } catch { /* ignore */ }
+				if (stopSpringTick !== null) {
+					const stop = stopSpringTick;
+					stopSpringTick = null;
+					stop();
 				}
 			};
 			const queueHosts = () => {
@@ -820,9 +808,8 @@
 				child.set_opacity?.(opts.fromOpacity);
 				queueHosts();
 
-				tickId = child.add_tick_callback((_w: any, clock: any) => {
-					const nowUs = clock?.get_frame_time?.() ?? (GLib?.get_monotonic_time?.() ?? performance.now() * 1000);
-					if (lastUs === 0) { lastUs = nowUs; startUs = nowUs; return GLib?.SOURCE_CONTINUE ?? true; }
+				stopSpringTick = startTickLoop(child, (_w: any, nowUs: number) => {
+					if (lastUs === 0) { lastUs = nowUs; startUs = nowUs; return true; }
 					const dt = scaleSpringDt(Math.min(0.05, Math.max(0.0005, (nowUs - lastUs) / 1_000_000 || getRefreshRateDt(child))));
 					lastUs = nowUs;
 
@@ -835,7 +822,7 @@
 					const curW = Math.max(1, child.get_width?.() || w0);
 					const curH = Math.max(1, child.get_height?.() || h0);
 					if (!yActive && !sActive && opT >= 1) {
-						tickId = null;
+						stopSpringTick = null;
 						setFixedChildTransform(
 							fixed,
 							child,
@@ -843,12 +830,12 @@
 						);
 						child.set_opacity?.(opts.toOpacity);
 						queueHosts();
-						return GLib?.SOURCE_REMOVE ?? false;
+						return false;
 					}
 
 					setFixedChildTransform(fixed, child, { y: yState.value, scaleX: sState.value, scaleY: sState.value, originX: curW / 2, originY: curH / 2 });
 					queueHosts();
-					return GLib?.SOURCE_CONTINUE ?? true;
+					return true;
 				});
 			};
 
@@ -920,17 +907,16 @@
 	function attachStage(monKey: string) {
 		return setup((stage: any) => {
 			stageByMonitor = { ...stageByMonitor, [monKey]: stage };
-			const GLib = getGI('GLib', '2.0');
 			const scope = new SignalScope();
-			let tickId: number | null = null;
+			let stopStageTick: (() => void) | null = null;
 			let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
 			let started = false;
 
 			const clearHandles = () => {
-				if (tickId !== null) {
-					const id = tickId;
-					tickId = null;
-					try { stage.remove_tick_callback?.(id); } catch { /* ignore */ }
+				if (stopStageTick !== null) {
+					const stop = stopStageTick;
+					stopStageTick = null;
+					stop();
 				}
 				if (fallbackTimer !== null) { clearTimeout(fallbackTimer); fallbackTimer = null; }
 			};
@@ -949,35 +935,32 @@
 
 				if (untrack(() => Boolean(useNativeSessionLock))) {
 					stage.set_opacity?.(1);
-					if (typeof stage.add_tick_callback !== 'function') {
-						fallbackTimer = setTimeout(finishInstant, 16);
-						return;
-					}
 					let committedFrame0 = false;
 					stage.queue_draw?.();
-					tickId = stage.add_tick_callback((w: any) => {
+					stopStageTick = startTickLoop(stage, (w: any) => {
 						w.set_opacity?.(1);
-						if (!committedFrame0) { committedFrame0 = true; w.queue_draw?.(); return GLib?.SOURCE_CONTINUE ?? true; }
-						tickId = null;
+						if (!committedFrame0) { committedFrame0 = true; w.queue_draw?.(); return true; }
+						stopStageTick = null;
 						enteredByMonitor = { ...enteredByMonitor, [monKey]: true };
 						flushMonitorEnter(monKey);
-						return GLib?.SOURCE_REMOVE ?? false;
+						return false;
 					});
+					if (!stopStageTick) {
+						fallbackTimer = setTimeout(finishInstant, 16);
+					}
 					return;
 				}
 
 				stage.set_opacity?.(0.01);
-				if (typeof stage.add_tick_callback !== 'function') { fallbackTimer = setTimeout(finishInstant, 32); return; }
 				const DURATION_MS = scaleDuration(340);
 				if (DURATION_MS <= 0) { finishInstant(); return; }
 
 				let phaseStep = 0;
 				let startUs = 0;
 				stage.queue_draw?.();
-				tickId = stage.add_tick_callback((w: any, clock: any) => {
-					if (unlocking) { tickId = null; w.set_opacity?.(1); return GLib?.SOURCE_REMOVE ?? false; }
-					const nowUs = clock?.get_frame_time?.() ?? (GLib?.get_monotonic_time?.() ?? performance.now() * 1000);
-					if (phaseStep === 0) { phaseStep = 1; w.set_opacity?.(0.01); w.queue_draw?.(); return GLib?.SOURCE_CONTINUE ?? true; }
+				stopStageTick = startTickLoop(stage, (w: any, nowUs: number) => {
+					if (unlocking) { stopStageTick = null; w.set_opacity?.(1); return false; }
+					if (phaseStep === 0) { phaseStep = 1; w.set_opacity?.(0.01); w.queue_draw?.(); return true; }
 					if (phaseStep === 1) {
 						phaseStep = 2;
 						startUs = nowUs;
@@ -985,15 +968,18 @@
 						flushMonitorEnter(monKey);
 						w.set_opacity?.(0.04);
 						w.queue_draw?.();
-						return GLib?.SOURCE_CONTINUE ?? true;
+						return true;
 					}
 					const t = Math.min(1, Math.max(0, (nowUs - startUs) / 1000) / DURATION_MS);
 					const u = 1 - t;
 					w.set_opacity?.(0.01 + 0.99 * (1 - u * u * u));
 					w.queue_draw?.();
-					if (t >= 1) { tickId = null; w.set_opacity?.(1); return GLib?.SOURCE_REMOVE ?? false; }
-					return GLib?.SOURCE_CONTINUE ?? true;
+					if (t >= 1) { stopStageTick = null; w.set_opacity?.(1); return false; }
+					return true;
 				});
+				if (!stopStageTick) {
+					fallbackTimer = setTimeout(finishInstant, 32);
+				}
 			};
 
 			const immediateEnter = isReducedMotion() || getAnimationScale() <= 0;

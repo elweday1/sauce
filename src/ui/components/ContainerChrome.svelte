@@ -12,7 +12,7 @@
 	 */
 
 	import { setContext, type Snippet } from 'svelte';
-	import { setup } from '#gtk';
+	import { setup } from '../lib/surface.ts';
 	import { applyA11yToWindow } from '../lib/a11y-state.ts';
 	import {
 		formatContainerChromeName,

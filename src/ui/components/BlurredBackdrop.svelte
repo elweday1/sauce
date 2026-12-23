@@ -11,12 +11,13 @@
 	 *   `GdkPixbuf.Pixbuf.new_from_stream_at_scale_async` with zero main-thread stutter.
 	 */
 	import Cairo from 'cairo';
-	import { getGI, setup, SignalScope } from '#gtk';
 	import {
 		blurCacheKey,
 		loadBlurredPixbufAsync,
 		peekBlurCache
 	} from '../lib/blurred-backdrop-cache.ts';
+	import { paintPixbufToCairo } from '../lib/image.ts';
+	import { setup, SignalScope } from '../lib/surface.ts';
 
 	let {
 		file = '',
@@ -81,7 +82,6 @@
 	}
 
 	function draw(widget: any, cr: any, allocW: number, allocH: number) {
-		const Gdk = getGI('Gdk', '4.0');
 		const w = Math.max(1, Math.round(allocW));
 		const h = Math.max(1, Math.round(allocH));
 		const effScale = resolveEffectiveScale(widget);
@@ -93,27 +93,7 @@
 		}
 		const pb = displayPb;
 
-		if (pb && typeof Gdk?.cairo_set_source_pixbuf === 'function') {
-			const pw = Math.max(1, Number(pb.get_width?.() ?? physW));
-			const ph = Math.max(1, Number(pb.get_height?.() ?? physH));
-			cr.save();
-			cr.scale(w / pw, h / ph);
-			Gdk.cairo_set_source_pixbuf(cr, pb, 0, 0);
-			const pat = cr.getSource?.();
-			if (pat && typeof pat.setFilter === 'function') {
-				const filter =
-					blurRadius <= 0
-						? ((Cairo as any)?.Filter?.BEST ?? 5)
-						: ((Cairo as any)?.Filter?.BILINEAR ?? 4);
-				try {
-					pat.setFilter(filter);
-				} catch {
-					// ignore
-				}
-			}
-			cr.paint();
-			cr.restore();
-		} else {
+		if (!paintPixbufToCairo(cr, pb, w, h, blurRadius <= 0 ? 'best' : 'bilinear')) {
 			cr.setSourceRGBA(0.07, 0.08, 0.11, 1);
 			cr.paint();
 		}

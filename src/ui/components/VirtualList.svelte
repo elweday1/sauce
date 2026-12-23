@@ -8,14 +8,14 @@
 	 * in place with ZERO GTK widget creation/destruction, and calls `unmount()` ONLY during
 	 * permanent `teardownRow` disposal.
 	 */
-	import { flushSync, getAllContexts, mount, untrack, unmount, type Snippet } from 'svelte';
-	import { getGI, ref } from '#gtk';
-	import { createRootNode, renderer } from '#gtk/renderer';
+	import { flushSync, getAllContexts, untrack, unmount, type Snippet } from 'svelte';
+	import { ref } from '../lib/surface.ts';
 	import {
+		mountVirtualRowSlot,
 		scrollToIndex as scrollListToIndex,
 		virtualList,
 		type ScrollToIndexOptions
-	} from '#gtk/virtual-list';
+	} from '../lib/virtual-list.ts';
 	import VirtualListSlot, { VirtualListSlotState } from './VirtualListSlot.svelte';
 
 	let {
@@ -98,52 +98,9 @@
 			.join(' ')
 	);
 
-	function createFallbackBox(): any {
-		const children: any[] = [];
-		return {
-			_tag: 'box',
-			orientation: 'vertical',
-			children,
-			append(child: any) {
-				children.push(child);
-			},
-			insert_child_after(child: any, prev: any) {
-				const prevIdx = prev ? children.indexOf(prev) : -1;
-				if (prevIdx >= 0) children.splice(prevIdx + 1, 0, child);
-				else children.unshift(child);
-			},
-			reorder_child_after(child: any, prev: any) {
-				const curIdx = children.indexOf(child);
-				if (curIdx >= 0) children.splice(curIdx, 1);
-				const prevIdx = prev ? children.indexOf(prev) : -1;
-				if (prevIdx >= 0) children.splice(prevIdx + 1, 0, child);
-				else children.unshift(child);
-			},
-			remove(child: any) {
-				const idx = children.indexOf(child);
-				if (idx >= 0) children.splice(idx, 1);
-			}
-		};
-	}
-
 	function createRow(): any {
-		const Gtk = getGI('Gtk', '4.0');
-		const box = Gtk?.Box
-			? new Gtk.Box({
-					orientation: Gtk.Orientation?.VERTICAL ?? 1,
-					hexpand: true
-				})
-			: createFallbackBox();
-
 		const slot = new VirtualListSlotState<T>(row);
-		const target = createRootNode({ widget: box, container: 'box' });
-		const mounted = mount(VirtualListSlot as any, {
-			target: target as any,
-			renderer: renderer as any,
-			props: { slot },
-			context: parentContext
-		}) as Record<string, any>;
-
+		const { box, mounted } = mountVirtualRowSlot(VirtualListSlot as any, { slot }, parentContext);
 		slotsByBox.set(box, { slot, mounted });
 		return box;
 	}

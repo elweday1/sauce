@@ -9,7 +9,8 @@
 	 * - Sets WAI-ARIA `accessible-role="tab-list"` on the container and `accessible-role="tab"` +
 	 *   `aria-selected` on each button.
 	 */
-	import { elasticTabIndicator, rovingTabIndex } from '#gtk';
+	import { rovingTabIndex } from '../lib/a11y.ts';
+	import { elasticTabIndicator } from '../lib/motion.ts';
 	import MatIcon from './Icon.svelte';
 	import type { SegmentOption } from '../lib/types.ts';
 

@@ -7,8 +7,26 @@
 	 * - Full keyboard control via `Gtk.EventControllerKey` (RTL-aware arrows, PageUp/Down, Home/End).
 	 * - Axis-transposed GPU renderer covering capsule, expressive, segmented, fader, hairline, and knob modes.
 	 */
-	import { desktopStyle, getGI, isReducedMotion, safeRemoveController, setup, SignalScope } from '#gtk';
-	import { getRefreshRateDt, scaleSpringDt, stepSpring, type SpringPhysics, type SpringState } from '#gtk/motion';
+	import { listenDrag } from '../lib/gestures.ts';
+	import {
+		getRefreshRateDt,
+		isReducedMotion,
+		scaleSpringDt,
+		startTickLoop,
+		stepSpring,
+		type SpringPhysics,
+		type SpringState
+	} from '../lib/motion.ts';
+	import {
+		isWidgetRtl,
+		listenFocus,
+		listenHover,
+		listenKeyPress,
+		listenScroll,
+		setup,
+		SignalScope
+	} from '../lib/surface.ts';
+	import { desktopStyle } from '../lib/theme.ts';
 	import {
 		isTabletModeWidget,
 		isWidgetFocusVisible,
@@ -33,7 +51,6 @@
 		sampleGskPalette,
 		setGskSnapshotFunc
 	} from '../lib/gsk.ts';
-	import { isWidgetRtl } from '../lib/surface.ts';
 
 	let {
 		value = 0,
@@ -78,7 +95,7 @@
 	} = $props();
 
 	let area: any = null;
-	let tickId: number | null = null;
+	let stopTickHandle: (() => void) | null = null;
 	let lastUs = 0;
 	let dragging = false;
 	let dragStartX = 0;
@@ -566,14 +583,11 @@
 	}
 
 	function stopTick(): void {
-		if (tickId !== null && area) {
-			try {
-				area.remove_tick_callback?.(tickId);
-			} catch {
-				// ignore
-			}
+		if (stopTickHandle !== null) {
+			const stop = stopTickHandle;
+			stopTickHandle = null;
+			stop();
 		}
-		tickId = null;
 		lastUs = 0;
 	}
 
@@ -592,21 +606,19 @@
 			if (!unmapped) area.queue_draw?.();
 			return;
 		}
-		if (tickId !== null || typeof area.add_tick_callback !== 'function') return;
-		const GLib = getGI('GLib', '2.0');
+		if (stopTickHandle !== null) return;
 		lastUs = 0;
 
-		tickId = area.add_tick_callback((w: any, clock: any) => {
+		stopTickHandle = startTickLoop(area, (w: any, nowUs: number, clock: any) => {
 			if (isReducedMotion()) {
 				ratioSpring.value = targetRatio;
 				ratioSpring.velocity = 0;
 				pressAnim = dragging ? 1 : 0;
 				hoverAnim = hovered ? 1 : 0;
 				w.queue_draw?.();
-				tickId = null;
-				return GLib?.SOURCE_REMOVE ?? false;
+				stopTickHandle = null;
+				return false;
 			}
-			const nowUs = clock?.get_frame_time?.() ?? (GLib?.get_monotonic_time?.() ?? Date.now() * 1000);
 			const rawDt =
 				lastUs === 0
 					? Math.min(0.05, getRefreshRateDt(clock, nowUs, 0.016))
@@ -636,10 +648,10 @@
 
 			w.queue_draw?.();
 			if (!moving) {
-				tickId = null;
-				return GLib?.SOURCE_REMOVE ?? false;
+				stopTickHandle = null;
+				return false;
 			}
-			return GLib?.SOURCE_CONTINUE ?? true;
+			return true;
 		});
 	}
 
@@ -647,13 +659,7 @@
 		area = widget;
 		setGskSnapshotFunc(widget, snapshotDraw);
 
-		const Gtk = getGI('Gtk', '4.0');
-		const Gdk = getGI('Gdk', '4.0');
 		const scope = new SignalScope();
-		const addCtrl = (ctrl: any) => {
-			widget.add_controller?.(ctrl);
-			scope.add(() => safeRemoveController(widget, ctrl));
-		};
 		const evalPoint = (x: number, y: number, isUpdate: boolean) =>
 			pointToValue(x, y, Math.max(minWidth, widget.get_width?.() || minWidth), Math.max(widgetHeight, widget.get_height?.() || widgetHeight), isWidgetRtl(widget), isUpdate);
 
@@ -672,118 +678,135 @@
 			if (typeof widget.get_mapped !== 'function' || widget.get_mapped()) widget.queue_draw?.();
 		});
 
-		if (Gtk) {
-			const drag = new Gtk.GestureDrag();
-			drag.set_button?.(1);
-			drag.set_propagation_phase?.(Gtk.PropagationPhase.CAPTURE);
-			scope.connect(drag, 'drag-begin', (g: any, sx: number, sy: number) => {
-				if (disabled) return;
-				g.set_state?.(Gtk.EventSequenceState.CLAIMED);
-				keyboardFocused = false;
-				widget.grab_focus?.();
-				widget.get_root?.()?.set_focus_visible?.(false);
-				dragging = true;
-				detentUnlocked = hasDetent && stickyDetent !== undefined && value > stickyDetent;
-				ondragstate?.(true);
-				dragStartX = sx;
-				dragStartY = sy;
-				const next = evalPoint(sx, sy, false);
-				dragValue = next;
-				ratioSpring.value = max > min ? (next - min) / (max - min) : 0;
-				ratioSpring.velocity = 0;
-				oninput?.(next);
-				widget.queue_draw?.();
-				wakeAnimation();
-			});
-			scope.connect(drag, 'drag-update', (_g: any, ox: number, oy: number) => {
-				if (disabled || !dragging) return;
-				const next = evalPoint(dragStartX + ox, dragStartY + oy, true);
-				if (next !== dragValue) {
-					dragValue = next;
-					ratioSpring.value = max > min ? (next - min) / (max - min) : 0;
-					ratioSpring.velocity = 0;
-					oninput?.(next);
-				}
-				widget.queue_draw?.();
-			});
-			scope.connect(drag, 'drag-end', (_g: any, ox: number, oy: number) => {
-				if (!dragging) return;
-				const next = evalPoint(dragStartX + ox, dragStartY + oy, true);
-				dragValue = next;
-				dragging = false;
-				ondragstate?.(false);
-				oninput?.(next);
-				onchange?.(next);
-				wakeAnimation();
-			});
-			scope.connect(drag, 'cancel', () => {
-				if (dragging) {
-					dragging = false;
-					ondragstate?.(false);
-				}
-				wakeAnimation();
-			});
-			addCtrl(drag);
-
-			const motion = new Gtk.EventControllerMotion();
-			scope.connect(motion, 'enter', () => { hovered = true; wakeAnimation(); });
-			scope.connect(motion, 'leave', () => { hovered = false; wakeAnimation(); });
-			addCtrl(motion);
-
-			const scroll = new Gtk.EventControllerScroll({
-				flags: (Gtk.EventControllerScrollFlags?.VERTICAL ?? 2) | (Gtk.EventControllerScrollFlags?.DISCRETE ?? 4)
-			});
-			scope.connect(scroll, 'scroll', (_s: any, _dx: number, dy: number) => {
-				if (disabled) return false;
-				const delta = dy < 0 ? wheelStep : -wheelStep;
-				let next = clampAndStep(value + delta);
-				if (hasDetent && stickyDetent !== undefined &&
-					((delta > 0 && value < stickyDetent && next > stickyDetent) ||
-					 (delta < 0 && value > stickyDetent && next < stickyDetent))) {
-					next = stickyDetent;
-				}
-				oninput?.(next);
-				onchange?.(next);
-				wakeAnimation();
-				return true;
-			});
-			addCtrl(scroll);
-
-			if (Gtk.EventControllerFocus) {
-				const focusCtrl = new Gtk.EventControllerFocus();
-				scope.connect(focusCtrl, 'enter', () => widget.queue_draw?.());
-				scope.connect(focusCtrl, 'leave', () => { keyboardFocused = false; widget.queue_draw?.(); });
-				addCtrl(focusCtrl);
-			}
-
-			if (Gtk.EventControllerKey && Gdk) {
-				const keyCtrl = new Gtk.EventControllerKey();
-				scope.connect(keyCtrl, 'key-pressed', (_c: any, keyval: number, keycode: number, state: number) => {
-					keyboardFocused = true;
-					if (onkeydown?.({ keyval, keycode, state, widget }) === true) return true;
-					if (disabled || max <= min) return false;
-					const rtl = isWidgetRtl(widget);
-					const dStep = step > 0 ? step : (max - min) / 100;
-					const pStep = Math.max(dStep, (max - min) * 0.1);
-					const nextByKey: Record<number, number> = {
-						[Gdk.KEY_Left]: value + (rtl ? dStep : -dStep), [Gdk.KEY_KP_Left]: value + (rtl ? dStep : -dStep),
-						[Gdk.KEY_Right]: value + (rtl ? -dStep : dStep), [Gdk.KEY_KP_Right]: value + (rtl ? -dStep : dStep),
-						[Gdk.KEY_Down]: value - dStep, [Gdk.KEY_KP_Down]: value - dStep,
-						[Gdk.KEY_Up]: value + dStep, [Gdk.KEY_KP_Up]: value + dStep,
-						[Gdk.KEY_Page_Up]: value + pStep, [Gdk.KEY_KP_Page_Up]: value + pStep,
-						[Gdk.KEY_Page_Down]: value - pStep, [Gdk.KEY_KP_Page_Down]: value - pStep,
-						[Gdk.KEY_Home]: min, [Gdk.KEY_KP_Home]: min,
-						[Gdk.KEY_End]: max, [Gdk.KEY_KP_End]: max
-					};
-					if (keyval in nextByKey) {
-						commitKeyboardValue(nextByKey[keyval]!);
-						return true;
+		scope.add(
+			listenDrag(
+				widget,
+				{
+					onBegin: (sx, sy, claim) => {
+						if (disabled) return;
+						claim();
+						keyboardFocused = false;
+						widget.grab_focus?.();
+						widget.get_root?.()?.set_focus_visible?.(false);
+						dragging = true;
+						detentUnlocked = hasDetent && stickyDetent !== undefined && value > stickyDetent;
+						ondragstate?.(true);
+						dragStartX = sx;
+						dragStartY = sy;
+						const next = evalPoint(sx, sy, false);
+						dragValue = next;
+						ratioSpring.value = max > min ? (next - min) / (max - min) : 0;
+						ratioSpring.velocity = 0;
+						oninput?.(next);
+						widget.queue_draw?.();
+						wakeAnimation();
+					},
+					onUpdate: (ox, oy) => {
+						if (disabled || !dragging) return;
+						const next = evalPoint(dragStartX + ox, dragStartY + oy, true);
+						if (next !== dragValue) {
+							dragValue = next;
+							ratioSpring.value = max > min ? (next - min) / (max - min) : 0;
+							ratioSpring.velocity = 0;
+							oninput?.(next);
+						}
+						widget.queue_draw?.();
+					},
+					onEnd: (ox, oy) => {
+						if (!dragging) return;
+						const next = evalPoint(dragStartX + ox, dragStartY + oy, true);
+						dragValue = next;
+						dragging = false;
+						ondragstate?.(false);
+						oninput?.(next);
+						onchange?.(next);
+						wakeAnimation();
+					},
+					onCancel: () => {
+						if (dragging) {
+							dragging = false;
+							ondragstate?.(false);
+						}
+						wakeAnimation();
 					}
-					return false;
-				});
-				addCtrl(keyCtrl);
-			}
-		}
+				},
+				{ button: 1, capture: true }
+			)
+		);
+
+		scope.add(
+			listenHover(widget, {
+				onEnter: () => {
+					hovered = true;
+					wakeAnimation();
+				},
+				onLeave: () => {
+					hovered = false;
+					wakeAnimation();
+				}
+			})
+		);
+
+		scope.add(
+			listenScroll(
+				widget,
+				(_dx, dy) => {
+					if (disabled) return false;
+					const delta = dy < 0 ? wheelStep : -wheelStep;
+					let next = clampAndStep(value + delta);
+					if (
+						hasDetent &&
+						stickyDetent !== undefined &&
+						((delta > 0 && value < stickyDetent && next > stickyDetent) ||
+							(delta < 0 && value > stickyDetent && next < stickyDetent))
+					) {
+						next = stickyDetent;
+					}
+					oninput?.(next);
+					onchange?.(next);
+					wakeAnimation();
+					return true;
+				},
+				{ vertical: true, discrete: true }
+			)
+		);
+
+		scope.add(
+			listenFocus(widget, {
+				onEnter: () => widget.queue_draw?.(),
+				onLeave: () => {
+					keyboardFocused = false;
+					widget.queue_draw?.();
+				}
+			})
+		);
+
+		scope.add(
+			listenKeyPress(widget, (ev) => {
+				keyboardFocused = true;
+				if (onkeydown?.({ keyval: ev.keyval, keycode: ev.keycode, state: ev.state, widget }) === true) {
+					return true;
+				}
+				if (disabled || max <= min) return false;
+				const rtl = isWidgetRtl(widget);
+				const dStep = step > 0 ? step : (max - min) / 100;
+				const pStep = Math.max(dStep, (max - min) * 0.1);
+				let nextVal: number | undefined;
+				if (ev.isLeft) nextVal = value + (rtl ? dStep : -dStep);
+				else if (ev.isRight) nextVal = value + (rtl ? -dStep : dStep);
+				else if (ev.isDown) nextVal = value - dStep;
+				else if (ev.isUp) nextVal = value + dStep;
+				else if (ev.isPageUp) nextVal = value + pStep;
+				else if (ev.isPageDown) nextVal = value - pStep;
+				else if (ev.isHome) nextVal = min;
+				else if (ev.isEnd) nextVal = max;
+				if (nextVal !== undefined) {
+					commitKeyboardValue(nextVal);
+					return true;
+				}
+				return false;
+			})
+		);
 
 		wakeAnimation();
 		return () => {
@@ -813,7 +836,7 @@
 			}
 			pendingDraw = false;
 			wakeAnimation();
-			if (tickId === null) w.queue_draw?.();
+			if (stopTickHandle === null) w.queue_draw?.();
 		}
 	});
 </script>

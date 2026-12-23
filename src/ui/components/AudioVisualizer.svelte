@@ -11,7 +11,9 @@
 	 * - Power-aware fast-attack / fluid-release animator that settles to 0 Hz idle once bars
 	 *   converge or the visualizer rests / pauses / enters reduced motion.
 	 */
-	import { createWidgetAnimator, desktopStyle, isReducedMotion, setup, SignalScope } from '#gtk';
+	import { createWidgetAnimator, isReducedMotion } from '../lib/motion.ts';
+	import { setup, SignalScope } from '../lib/surface.ts';
+	import { desktopStyle } from '../lib/theme.ts';
 	import {
 		sampleWidgetPalette,
 		type Rgb01,

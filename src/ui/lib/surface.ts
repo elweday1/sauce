@@ -1,5 +1,6 @@
 import {
 	bindProp,
+	copyToClipboard,
 	createSessionLock,
 	getApp,
 	getGI,
@@ -33,6 +34,7 @@ import {
 
 export {
 	bindProp,
+	copyToClipboard,
 	createSessionLock,
 	getMonitors,
 	glist,
@@ -569,4 +571,184 @@ export function captureKeyController(
 		}
 		safeRemoveController(target, ctrl);
 	};
+}
+
+/**
+ * Configures string search expression (`Gtk.PropertyExpression` over `Gtk.StringObject`)
+ * on a native dropdown widget so built-in search filtering works.
+ */
+export function configureDropDownSearch(widget: any): void {
+	const Gtk = getGI('Gtk', '4.0');
+	if (!Gtk) return;
+	try {
+		if (Gtk.PropertyExpression && Gtk.StringObject) {
+			widget?.set_expression?.(
+				Gtk.PropertyExpression.new(Gtk.StringObject.$gtype, null, 'string')
+			);
+		}
+	} catch {
+		// ignore if unavailable
+	}
+}
+
+/**
+ * Reads the current keyboard Caps Lock state from the default display seat, or `null` if unavailable.
+ */
+export function getCapsLockState(): boolean | null {
+	try {
+		const Gdk = getGI('Gdk', '4.0');
+		const kbd = Gdk?.Display?.get_default?.()?.get_default_seat?.()?.get_keyboard?.();
+		if (kbd && typeof kbd.get_caps_lock_state === 'function') {
+			return Boolean(kbd.get_caps_lock_state());
+		}
+	} catch {
+		// ignore
+	}
+	return null;
+}
+
+export interface KeyPressEvent {
+	readonly keyval: number;
+	readonly keycode: number;
+	readonly state: number;
+	readonly isEscape: boolean;
+	readonly isLeft: boolean;
+	readonly isRight: boolean;
+	readonly isUp: boolean;
+	readonly isDown: boolean;
+	readonly isBackSpace: boolean;
+	readonly isPageUp: boolean;
+	readonly isPageDown: boolean;
+	readonly isHome: boolean;
+	readonly isEnd: boolean;
+}
+
+/**
+ * Attaches a key-pressed event controller directly to `widget` without exposing GTK/GDK.
+ */
+export function listenKeyPress(
+	widget: any,
+	handler: (event: KeyPressEvent) => boolean | void,
+	opts?: { capture?: boolean }
+): () => void {
+	const Gtk = getGI('Gtk', '4.0');
+	const Gdk = getGI('Gdk', '4.0');
+	if (!Gtk?.EventControllerKey || typeof widget?.add_controller !== 'function') return () => {};
+
+	const scope = new SignalScope();
+	const keyCtrl = new Gtk.EventControllerKey();
+	if (opts?.capture && Gtk.PropagationPhase?.CAPTURE !== undefined) {
+		keyCtrl.set_propagation_phase?.(Gtk.PropagationPhase.CAPTURE);
+	}
+	scope.connect(keyCtrl, 'key-pressed', (_c: any, keyval: number, keycode: number, state: number) => {
+		return Boolean(
+			handler({
+				keyval,
+				keycode,
+				state,
+				isEscape: keyval === (Gdk?.KEY_Escape ?? 0xff1b),
+				isLeft:
+					keyval === (Gdk?.KEY_Left ?? 0xff51) || keyval === (Gdk?.KEY_KP_Left ?? 0xff96),
+				isRight:
+					keyval === (Gdk?.KEY_Right ?? 0xff53) || keyval === (Gdk?.KEY_KP_Right ?? 0xff98),
+				isUp: keyval === (Gdk?.KEY_Up ?? 0xff52) || keyval === (Gdk?.KEY_KP_Up ?? 0xff97),
+				isDown:
+					keyval === (Gdk?.KEY_Down ?? 0xff54) || keyval === (Gdk?.KEY_KP_Down ?? 0xff99),
+				isBackSpace: keyval === (Gdk?.KEY_BackSpace ?? 0xff08),
+				isPageUp:
+					keyval === (Gdk?.KEY_Page_Up ?? 0xff55) ||
+					keyval === (Gdk?.KEY_KP_Page_Up ?? 0xff9a),
+				isPageDown:
+					keyval === (Gdk?.KEY_Page_Down ?? 0xff56) ||
+					keyval === (Gdk?.KEY_KP_Page_Down ?? 0xff9b),
+				isHome:
+					keyval === (Gdk?.KEY_Home ?? 0xff50) || keyval === (Gdk?.KEY_KP_Home ?? 0xff95),
+				isEnd: keyval === (Gdk?.KEY_End ?? 0xff57) || keyval === (Gdk?.KEY_KP_End ?? 0xff9c)
+			})
+		);
+	});
+	widget.add_controller(keyCtrl);
+	scope.add(() => safeRemoveController(widget, keyCtrl));
+	return () => scope.dispose();
+}
+
+/**
+ * Attaches a pointer motion / hover controller to `widget` without exposing GTK.
+ */
+export function listenHover(
+	widget: any,
+	callbacks: {
+		onEnter?: (x: number, y: number) => void;
+		onLeave?: () => void;
+		onMotion?: (x: number, y: number) => void;
+	},
+	opts?: { capture?: boolean }
+): () => void {
+	const Gtk = getGI('Gtk', '4.0');
+	if (!Gtk?.EventControllerMotion || typeof widget?.add_controller !== 'function') return () => {};
+
+	const scope = new SignalScope();
+	const motion = new Gtk.EventControllerMotion();
+	if (opts?.capture && Gtk.PropagationPhase?.CAPTURE !== undefined) {
+		motion.set_propagation_phase?.(Gtk.PropagationPhase.CAPTURE);
+	}
+	if (callbacks.onEnter) {
+		scope.connect(motion, 'enter', (_c: any, x: number, y: number) => callbacks.onEnter!(x, y));
+	}
+	if (callbacks.onLeave) {
+		scope.connect(motion, 'leave', () => callbacks.onLeave!());
+	}
+	if (callbacks.onMotion) {
+		scope.connect(motion, 'motion', (_c: any, x: number, y: number) => callbacks.onMotion!(x, y));
+	}
+	widget.add_controller(motion);
+	scope.add(() => safeRemoveController(widget, motion));
+	return () => scope.dispose();
+}
+
+/**
+ * Attaches a focus enter/leave controller to `widget` without exposing GTK.
+ */
+export function listenFocus(
+	widget: any,
+	callbacks: { onEnter?: () => void; onLeave?: () => void }
+): () => void {
+	const Gtk = getGI('Gtk', '4.0');
+	if (!Gtk?.EventControllerFocus || typeof widget?.add_controller !== 'function') return () => {};
+
+	const scope = new SignalScope();
+	const focusCtrl = new Gtk.EventControllerFocus();
+	if (callbacks.onEnter) {
+		scope.connect(focusCtrl, 'enter', () => callbacks.onEnter!());
+	}
+	if (callbacks.onLeave) {
+		scope.connect(focusCtrl, 'leave', () => callbacks.onLeave!());
+	}
+	widget.add_controller(focusCtrl);
+	scope.add(() => safeRemoveController(widget, focusCtrl));
+	return () => scope.dispose();
+}
+
+/**
+ * Attaches a scroll event controller to `widget` without exposing GTK.
+ */
+export function listenScroll(
+	widget: any,
+	handler: (dx: number, dy: number) => boolean | void,
+	opts?: { vertical?: boolean; horizontal?: boolean; discrete?: boolean }
+): () => void {
+	const Gtk = getGI('Gtk', '4.0');
+	if (!Gtk?.EventControllerScroll || typeof widget?.add_controller !== 'function') return () => {};
+
+	let flags = 0;
+	if (opts?.vertical !== false) flags |= Gtk.EventControllerScrollFlags?.VERTICAL ?? 2;
+	if (opts?.horizontal) flags |= Gtk.EventControllerScrollFlags?.HORIZONTAL ?? 1;
+	if (opts?.discrete !== false) flags |= Gtk.EventControllerScrollFlags?.DISCRETE ?? 4;
+
+	const scope = new SignalScope();
+	const scroll = new Gtk.EventControllerScroll({ flags });
+	scope.connect(scroll, 'scroll', (_s: any, dx: number, dy: number) => Boolean(handler(dx, dy)));
+	widget.add_controller(scroll);
+	scope.add(() => safeRemoveController(widget, scroll));
+	return () => scope.dispose();
 }

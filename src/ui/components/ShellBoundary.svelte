@@ -9,7 +9,9 @@
 	 * - Provides a keyboard-focusable recovery `<button>` across `'pill'`, `'overlay'`, and `'card'` variants.
 	 */
 	import type { Snippet } from 'svelte';
-	import { announce, blurTarget, setup } from '#gtk';
+	import { announce } from '../lib/a11y.ts';
+	import { setup } from '../lib/surface.ts';
+	import { blurTarget } from '../lib/theme.ts';
 	import { applyA11yToWindow } from '../lib/a11y-state.ts';
 	import MatIcon from './Icon.svelte';
 

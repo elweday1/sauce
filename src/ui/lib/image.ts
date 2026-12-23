@@ -1045,3 +1045,43 @@ export const releasePaintable = (paintable: PaintableHandle) => {
 	getAdapter().releasePaintable?.(paintable);
 	paintableToNative.delete(paintable);
 };
+
+/**
+ * Creates a backend cancellation token (`Gio.Cancellable`) for async image/thumbnail loads.
+ */
+export function createImageCancellable(): any {
+	const Gio = getGI('Gio', '2.0');
+	return Gio?.Cancellable ? new Gio.Cancellable() : null;
+}
+
+/**
+ * Paints a decoded native pixbuf onto a Cairo context scaled to `destW × destH`.
+ * Returns `true` if painted, or `false` if unavailable.
+ */
+export function paintPixbufToCairo(
+	cr: any,
+	pixbuf: any,
+	destW: number,
+	destH: number,
+	filter: 'best' | 'bilinear' = 'best'
+): boolean {
+	if (!pixbuf) return false;
+	const Gdk = getGI('Gdk', '4.0');
+	if (typeof Gdk?.cairo_set_source_pixbuf !== 'function') return false;
+	const pw = Math.max(1, Number(pixbuf.get_width?.() ?? destW));
+	const ph = Math.max(1, Number(pixbuf.get_height?.() ?? destH));
+	cr.save();
+	cr.scale(destW / pw, destH / ph);
+	Gdk.cairo_set_source_pixbuf(cr, pixbuf, 0, 0);
+	const pat = cr.getSource?.();
+	if (pat && typeof pat.setFilter === 'function') {
+		try {
+			pat.setFilter(filter === 'bilinear' ? 4 : 2);
+		} catch {
+			// ignore
+		}
+	}
+	cr.paint();
+	cr.restore();
+	return true;
+}

@@ -6,8 +6,7 @@
 	 * `Gtk.PropertyExpression` string filtering, scroll-to-selected, Wayland popover placement,
 	 * and `attachFontPreviewFactory` from `../lib/surface.ts` when `previewFont` is set.
 	 */
-	import { getGI, setup } from '#gtk';
-	import { attachFontPreviewFactory } from '../lib/surface.ts';
+	import { attachFontPreviewFactory, configureDropDownSearch, setup } from '../lib/surface.ts';
 	import type { SelectBoxOption } from '../lib/types.ts';
 
 	export type { SelectBoxOption };
@@ -47,16 +46,7 @@
 	const hasFontPreview = $derived(options.some((o) => Boolean(o.previewFont)));
 
 	const attachDropDown = setup((widget: any) => {
-		const Gtk = getGI('Gtk', '4.0');
-		if (!Gtk) return;
-
-		try {
-			if (Gtk.PropertyExpression && Gtk.StringObject) {
-				widget.set_expression?.(Gtk.PropertyExpression.new(Gtk.StringObject.$gtype, null, 'string'));
-			}
-		} catch {
-			// ignore if unavailable
-		}
+		configureDropDownSearch(widget);
 
 		if (hasFontPreview) {
 			attachFontPreviewFactory(widget);
