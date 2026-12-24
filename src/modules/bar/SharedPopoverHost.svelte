@@ -2,6 +2,7 @@
 	/** Module-level component cache so switching between bar pills never resets to a loading spinner. */
 	const popoverComponentCache = new Map<string, any>();
 	let prewarmScheduled = false;
+	let nextPopoverHostId = 0;
 </script>
 
 <script lang="ts">
@@ -18,6 +19,7 @@
 	 */
 	import { untrack } from 'svelte';
 	import { scheduleIdle } from '#sys/desktop';
+	import { createDismissPolicy, dismissTopmostSurface } from '#ui';
 	import { collectFocusableChildren, focusTrap } from '#ui/a11y';
 	import {
 		animatePopover,
@@ -855,11 +857,23 @@
 		});
 	});
 	const attachSharedPopoverAnim = animatePopover({ openDurationMs: 180, closeDurationMs: 115 });
+	const dismissPolicy = createDismissPolicy({
+		id: `bar:shared-popover:${++nextPopoverHostId}`,
+		groupId: 'bar-popover',
+		onDismiss: () => close()
+	});
+	$effect(() => {
+		if (isOpen) dismissPolicy.activate();
+		else dismissPolicy.deactivate();
+		return () => dismissPolicy.dispose();
+	});
 	const attachPopoverFocusTrap = focusTrap({
 		autoFocus: true,
 		restoreFocus: true,
 		active: () => isOpen,
-		onEscape: () => close()
+		onEscape: () => {
+			if (!dismissTopmostSurface()) close();
+		}
 	});
 </script>
 

@@ -31,7 +31,7 @@ button.kh-scrim.entered,
 
 button.kh-scrim.exiting {
 	opacity: 0;
-	transition: opacity calc(130ms * var(--shell-anim-scale)) cubic-bezier(0.4, 0, 1, 1);
+	transition: opacity calc(130ms * var(--shell-anim-scale)) var(--shell-ease-exit);
 }
 
 .kh-dialog.exiting {

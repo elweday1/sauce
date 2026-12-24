@@ -133,7 +133,7 @@ button.cdeck-compact-btn { padding: 0 7px; }
 	background-color: var(--shell-surface-solid);
 	border: 1px solid color-mix(in srgb, var(--shell-accent) 52%, var(--shell-border));
 	color: var(--shell-fg);
-	font-size: 9.5px;
+	font-size: 10px;
 	font-weight: 700;
 	line-height: 1;
 	font-variant-numeric: tabular-nums;

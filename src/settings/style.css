@@ -198,7 +198,7 @@ button.m3-nav-item.active .m3-nav-alert-badge {
 
 .m3-hit-tag {
 	font-family: var(--shell-mono-font);
-	font-size: 9.5px;
+	font-size: 10px;
 	font-weight: 700;
 	padding: 2px 6px;
 	border-radius: var(--shell-radius-chip);
@@ -1103,7 +1103,7 @@ button.theme-card:disabled { opacity: 0.65; }
 	color: var(--shell-on-primary);
 	border-radius: var(--shell-radius-chip);
 	padding: 2px 8px;
-	font-size: 10.5px;
+	font-size: 11px;
 	font-weight: 700;
 }
 
@@ -1120,18 +1120,18 @@ button.theme-card:disabled { opacity: 0.65; }
 }
 
 .theme-card-title, .theme-card.active .theme-card-title {
-	font-size: 13.5px;
+	font-size: 14px;
 	font-weight: 700;
 	color: var(--shell-fg);
 }
 
 .theme-card-desc, .theme-card.active .theme-card-desc {
-	font-size: 11.5px;
+	font-size: 12px;
 	color: var(--shell-fg-subtle);
 }
 
 .theme-tag {
-	font-size: 10.5px;
+	font-size: 11px;
 	font-weight: 600;
 	color: var(--shell-fg-subtle);
 	background: var(--shell-surface);
@@ -1159,7 +1159,7 @@ button.theme-chip-btn {
 	border-radius: var(--shell-radius-sm);
 	padding: 4px 10px;
 	min-height: 26px;
-	font-size: 11.5px;
+	font-size: 12px;
 	font-weight: 600;
 }
 

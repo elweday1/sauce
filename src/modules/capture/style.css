@@ -343,7 +343,7 @@ button.cap-sel-btn.primary.record:hover, button.cap-go-btn.record:hover {
 	border-radius: var(--shell-radius-control);
 	background-color: var(--shell-well-bg);
 	font-family: var(--shell-mono-font);
-	font-size: 9.5px;
+	font-size: 10px;
 	font-weight: 700;
 	opacity: 0.88;
 }

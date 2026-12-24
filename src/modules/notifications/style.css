@@ -742,7 +742,7 @@ button.np-mini-btn:hover { background-color: var(--shell-tint-2); }
 
 .osd-meter-pill.exiting, .osd-media-capsule.exiting {
 	opacity: 0;
-	transition: opacity calc(190ms * var(--shell-anim-scale)) cubic-bezier(0.4, 0, 1, 1);
+	transition: opacity calc(190ms * var(--shell-anim-scale)) var(--shell-ease-exit);
 }
 
 .osd-media-fallback-bg {
@@ -782,13 +782,13 @@ button.np-mini-btn:hover { background-color: var(--shell-tint-2); }
 }
 
 .osd-label {
-	font-size: 12.5px;
+	font-size: 13px;
 	font-weight: 600;
 	color: var(--shell-fg);
 }
 
 .osd-value {
-	font-size: 11.5px;
+	font-size: 12px;
 	font-weight: 600;
 	color: var(--shell-fg-muted);
 }
@@ -816,7 +816,7 @@ button.np-mini-btn:hover { background-color: var(--shell-tint-2); }
 }
 
 .osd-live-prefix {
-	font-size: 13.5px;
+	font-size: 14px;
 	font-weight: 400;
 	letter-spacing: 0.05px;
 	color: var(--shell-fg);
@@ -824,7 +824,7 @@ button.np-mini-btn:hover { background-color: var(--shell-tint-2); }
 }
 
 .osd-live-tail {
-	font-size: 13.5px;
+	font-size: 14px;
 	font-weight: 600;
 	letter-spacing: 0.05px;
 	color: var(--shell-fg);
@@ -878,7 +878,7 @@ button.np-mini-btn:hover { background-color: var(--shell-tint-2); }
 .ui-card.exiting {
 	opacity: 0;
 	transform: scale(0.28);
-	transition: opacity calc(220ms * var(--shell-anim-scale)) var(--shell-ease-exit), transform calc(230ms * var(--shell-anim-scale)) cubic-bezier(0.4, 0, 0.2, 1);
+	transition: opacity calc(220ms * var(--shell-anim-scale)) var(--shell-ease-exit), transform calc(230ms * var(--shell-anim-scale)) var(--shell-ease-standard, cubic-bezier(0.2, 0, 0, 1));
 }
 
 .ui-card-progress-track {

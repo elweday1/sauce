@@ -140,7 +140,7 @@ button.ws-filter-pill.active, button.ws-search-pill.active {
 }
 
 .ws-footer-hints {
-	font-size: 10.5px;
+	font-size: 11px;
 	color: var(--shell-fg-muted);
 }
 

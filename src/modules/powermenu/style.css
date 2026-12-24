@@ -128,7 +128,7 @@ button.pm-card.danger:hover, button.pm-card.danger.holding {
 }
 
 .pm-card-label {
-	font-size: 11.5px;
+	font-size: 12px;
 	font-weight: 600;
 	color: var(--shell-fg);
 }
