@@ -7,6 +7,7 @@
 	 * and `attachFontPreviewFactory` from `../lib/surface.ts` when `previewFont` is set.
 	 */
 	import { attachFontPreviewFactory, configureDropDownSearch, setup } from '../lib/surface.ts';
+	import { resolveSlot } from '../lib/slots.svelte.ts';
 	import type { SelectBoxOption } from '../lib/types.ts';
 
 	export type { SelectBoxOption };
@@ -60,8 +61,12 @@
 			}
 		};
 	});
+	const selectSkin = $derived(resolveSlot('ui.select'));
 </script>
 
+{#if selectSkin}
+	{@render selectSkin({ options, value, placeholder, ariaLabel, searchable: enableSearch, disabled, onchange })}
+{:else}
 <dropdown
 	{@attach attachDropDown}
 	class="shell-native-dropdown"
@@ -79,3 +84,4 @@
 		}
 	}}
 />
+{/if}

@@ -11,6 +11,7 @@
 	 */
 	import { rovingTabIndex } from '../lib/a11y.ts';
 	import { elasticTabIndicator } from '../lib/motion.ts';
+	import { resolveSlot } from '../lib/slots.svelte.ts';
 	import MatIcon from './Icon.svelte';
 	import type { SegmentOption } from '../lib/types.ts';
 
@@ -31,8 +32,12 @@
 	const activeIndex = $derived.by(() =>
 		options.findIndex((opt) => Boolean(opt.active ?? (value !== '' && value === opt.id)))
 	);
+	const segmentedSkin = $derived(resolveSlot('ui.segmented'));
 </script>
 
+{#if segmentedSkin}
+	{@render segmentedSkin({ options, value, activeIndex, label, onchange })}
+{:else}
 <overlay
 	class="shell-segmented shell-segmented-elastic"
 	{@attach elasticTabIndicator({
@@ -74,3 +79,4 @@
 		{/each}
 	</grid>
 </overlay>
+{/if}

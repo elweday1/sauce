@@ -9,6 +9,8 @@
 	import type { Snippet } from 'svelte';
 	import type { PresentationMode } from '#host';
 	import { shortcut } from '../lib/a11y.ts';
+	import { dismissTopmostSurface } from '../lib/dismiss-policy.ts';
+	import { resolveSlot } from '../lib/slots.svelte.ts';
 	import { setup } from '../lib/surface.ts';
 	import MatIcon from './Icon.svelte';
 	import PanelScroll from './PanelScroll.svelte';
@@ -131,11 +133,12 @@
 
 	const attachEscape = shortcut('Escape', () => {
 		if (resolvedMode !== 'subpage' && handleClose) {
-			handleClose();
+			if (!dismissTopmostSurface()) handleClose();
 			return true;
 		}
 		return false;
 	});
+	const surfaceSkin = $derived(resolveSlot('ui.surface'));
 </script>
 
 {#snippet combinedHeaderActions()}
@@ -155,6 +158,9 @@
 	{/if}
 {/snippet}
 
+{#if surfaceSkin}
+	{@render surfaceSkin({ title, mode: resolvedMode, headerActions: combinedHeaderActions, footer, children, onclose: handleClose })}
+{:else}
 <box
 	{@attach attachPanel}
 	{@attach attachEscape}
@@ -211,3 +217,4 @@
 		{@render footer()}
 	{/if}
 </box>
+{/if}

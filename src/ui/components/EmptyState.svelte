@@ -3,6 +3,7 @@
 	 * Reusable Centered Empty / Loading / Unavailable State (`src/ui/components/EmptyState.svelte`).
 	 */
 	import type { Snippet } from 'svelte';
+	import { resolveSlot } from '../lib/slots.svelte.ts';
 	import MatIcon from './Icon.svelte';
 
 	let {
@@ -30,8 +31,12 @@
 		action?: Snippet;
 		children?: Snippet;
 	} = $props();
+	const emptySkin = $derived(resolveSlot('ui.emptyState'));
 </script>
 
+{#if emptySkin}
+	{@render emptySkin({ icon, iconSize, iconClass, title, subtitle, maxWidthChars, margin, spacing, class: className, action, children })}
+{:else}
 <box
 	class={['shell-empty-state', className]}
 	orientation="vertical"
@@ -56,6 +61,7 @@
 		</box>
 	{/if}
 </box>
+{/if}
 
 <style>
 	.shell-empty-title {

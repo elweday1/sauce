@@ -3,6 +3,7 @@
 	 * Accessible Inline Status / Alert Banner (`src/ui/components/StatusBanner.svelte`).
 	 */
 	import type { Snippet } from 'svelte';
+	import { resolveSlot } from '../lib/slots.svelte.ts';
 	import MatIcon from './Icon.svelte';
 
 	export type StatusBannerTone = 'info' | 'success' | 'warn' | 'error';
@@ -48,8 +49,12 @@
 	const resolvedIconClass = $derived(ICON_CLASSES[tone]);
 	const canDismiss = $derived(dismissible ?? Boolean(ondismiss));
 	const accessibleRole = $derived(tone === 'error' || tone === 'warn' ? 'alert' : 'status');
+	const bannerSkin = $derived(resolveSlot('ui.banner'));
 </script>
 
+{#if bannerSkin}
+	{@render bannerSkin({ message, title, tone, icon: resolvedIcon, dismissible: canDismiss, dismissLabel, ondismiss, maxWidthChars, class: className, actions })}
+{:else}
 <box
 	class={['shell-card', 'compact', 'shell-status-banner', `tone-${tone}`, className]}
 	spacing={8}
@@ -81,6 +86,7 @@
 		</button>
 	{/if}
 </box>
+{/if}
 
 <style>
 	.shell-status-banner-title {

@@ -9,6 +9,7 @@
 	import type { Snippet } from 'svelte';
 	import ContextMenu from './ContextMenu.svelte';
 	import { contextMenuTrigger } from '../lib/context-menu-trigger.ts';
+	import { resolveSlot } from '../lib/slots.svelte.ts';
 	import MatIcon from './Icon.svelte';
 	import type { ContextMenuApi, ContextMenuItem } from '../lib/types.ts';
 
@@ -41,8 +42,12 @@
 	const isSelected = $derived(Boolean(selected || active));
 	const hasMenu = $derived(menuItems.length > 0);
 	const accessibleLabel = $derived(label || tooltip || undefined);
+	const rowSkin = $derived(resolveSlot('ui.menuRow'));
 </script>
 
+{#if rowSkin}
+	{@render rowSkin({ selected: isSelected, showMenuButton, rowClass, label, tooltip, disabled, menuItems, onclick, children })}
+{:else}
 <box
 	class="cc-entry-row {rowClass}"
 	class:selected={isSelected}
@@ -84,3 +89,4 @@
 		</button>
 	{/if}
 </box>
+{/if}
