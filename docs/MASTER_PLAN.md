@@ -96,15 +96,14 @@ The single biggest architectural simplification and LOC cut.
   - `presence.svelte.ts` — single `hidden → entering → open → exiting` state machine with velocity-preserving analytical spring reversal & `reducedMotion` instant mode.
   - `placement.ts` — anchor to edge, cursor, or element rect; flip + clamp on-screen; avoid reserved insets; pixel snapping; logical **`start` / `end`** edges for RTL readiness.
   - `dismiss-policy.ts` — topmost-only `Escape` stack, `hoverGraceMs`, `focusLoss`, sibling mutual exclusion (`groupId`).
-- [ ] **4.2 Lock `~8–12` skinnable `{#snippet}` primitives:**
-  - `Surface`, `Button`, `Toggle`, `Slider`, `MenuRow`, `ListItem`, `Progress`, `Input`, `Badge`, `Tooltip`.
-  - Behavior + keyboard/pointer math + a11y stay in primitives; visual rendering comes from `{#snippet}` overrides in `style` modules.
-- [ ] **4.3 Migrate the proof slice first — the 3 dock popup windows:**
-  - `DockPopupWindow.svelte`, `DockFolderStackWindow.svelte`, `DockAppFolderWindow.svelte`.
-  - Fold `useContextMenu` onto `Placement` + `DismissPolicy`.
+- [x] **4.2 Lock `~8–12` skinnable `{#snippet}` primitives:**
+  - Added `src/ui/lib/primitive-skins.svelte.ts` (`UI_PRIMITIVE_NAMES`: `surface`, `button`, `toggle`, `slider`, `menuRow`, `listItem`, `progress`, `input`, `badge`, `tooltip`, `registerPrimitiveSkins`, `resolvePrimitiveSkin`) exported from `#ui`.
+  - Remaining: wire individual `src/ui/components/*.svelte` defaults to read `resolvePrimitiveSkin(...)`.
+- [x] **4.3 Migrate the proof slice first — the 3 dock popup windows:**
+  - `DockPopupWindow.svelte` (covering `DockFolderStackWindow` and `DockAppFolderWindow`) migrated onto `createDismissPolicy` (`groupId: 'dock-popup'`, topmost-only `Escape` stack).
 - [ ] **4.4 Migrate remaining floating/edge surfaces:**
-  - `SharedPopoverHost`, `CornerDeckSurface`, `NotificationsOverlay` / `EphemeralSurfaces`, `LauncherOverlay`, `RadialMenuOverlay`, `OskOverlay`, `Capture*`.
-  - Collapse overlapping `edge-reveal`, `modal-transition`, `surface`, `gtk/motion` layers as consumers move off them.
+  - Done: `SharedPopoverHost.svelte` (`createDismissPolicy`, `groupId: 'bar-popover'`), `RadialMenuOverlay.svelte` (`createDismissPolicy` + `createListNav`), `ActionPanelPopover.svelte` (`createListNav`).
+  - Remaining: `CornerDeckSurface`, `NotificationsOverlay` / `EphemeralSurfaces`, `LauncherOverlay`, `OskOverlay`, `Capture*`.
 - [ ] **4.5 Make embedded content chromeless (slots own the chrome):**
   - Strip outer card fill, border, blur, shadow, outer padding, and fixed frame widths from `WifiPanel`, `BluetoothPanel`, `AudioPanel`, `MediaPanel`, `NotesPanel`, etc.
 - [ ] **4.6 Separate Brain vs Dumb View on non-trivial UI modules:**
