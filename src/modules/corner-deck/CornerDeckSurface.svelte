@@ -10,7 +10,8 @@
 		useConfigRev,
 		type ContextMenuApi,
 		dismissPopover,
-		type ContextMenuItem
+		type ContextMenuItem,
+		resolveSurfaceLoader
 	} from '#ui';
 	import { blurTarget } from '#ui/theme';
 	import { getCornerDeckContext, type CornerDeckConfig } from './index.ts';
@@ -159,7 +160,7 @@
 		const handle =
 			ctx.getChildModule?.(moduleId) ?? ctx.getActiveModules?.().find((m) => m.id === moduleId);
 		const loader =
-			kind === 'pill' ? handle?.surfaces?.pill : (handle?.surfaces?.detail ?? handle?.surfaces?.panel);
+			kind === 'pill' ? resolveSurfaceLoader(handle, 'strip') : resolveSurfaceLoader(handle, 'detail');
 		if (typeof loader !== 'function') return null;
 		const loaded = await loader();
 		const comp = (loaded as any)?.default ?? loaded;

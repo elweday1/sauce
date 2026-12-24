@@ -433,6 +433,15 @@ export {
 	type DismissPolicyOptions
 } from './lib/dismiss-policy.ts';
 export {
+	SURFACE_FAMILY_KINDS,
+	filterBySurface,
+	hasSurface,
+	resolveSurfaceKind,
+	resolveSurfaceLoader,
+	type SurfaceBearer,
+	type SurfaceFamily
+} from './lib/surface-families.ts';
+export {
 	UI_PRIMITIVE_NAMES,
 	getPrimitiveSkinRevision,
 	getSlotRevision,

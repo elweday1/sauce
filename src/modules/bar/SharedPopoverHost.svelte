@@ -19,7 +19,7 @@
 	 */
 	import { untrack } from 'svelte';
 	import { scheduleIdle } from '#sys/desktop';
-	import { createDismissPolicy, dismissTopmostSurface } from '#ui';
+	import { createDismissPolicy, dismissTopmostSurface, hasSurface, resolveSurfaceLoader } from '#ui';
 	import { collectFocusableChildren, focusTrap } from '#ui/a11y';
 	import {
 		animatePopover,
@@ -533,7 +533,7 @@
 
 	function open(submoduleId: string, subpage?: string | null, anchorWidget?: any): boolean {
 		const handle = resolveHandle(submoduleId);
-		const loader = handle?.surfaces?.detail ?? handle?.surfaces?.panel;
+		const loader = resolveSurfaceLoader(handle, 'detail');
 		if (!loader) return false;
 
 		clearIdleTimer();
@@ -765,7 +765,7 @@
 		prewarmScheduled = true;
 		const allPanelMods = activeCtx
 			.getActiveModules()
-			.filter((m) => typeof (m.surfaces?.detail ?? m.surfaces?.panel) === 'function');
+			.filter((m) => hasSurface(m, 'detail'));
 		const currentBarIds = untrack(() => [...barModuleIds]);
 		const orderedPriority = [
 			...PREMOUNT_PRIORITY_IDS,
@@ -801,7 +801,7 @@
 				return;
 			}
 			void Promise.resolve()
-				.then(() => (modHandle.surfaces?.detail ?? modHandle.surfaces?.panel)?.())
+				.then(() => resolveSurfaceLoader(modHandle, 'detail')?.())
 				.then((mod) => {
 					if (cancelled) return;
 					const comp = mod?.default ?? mod;

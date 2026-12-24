@@ -41,7 +41,9 @@
 		useCapability,
 		useCopyFeedback,
 		useLazySurfaceComponent,
-		type ContextMenuItem
+		type ContextMenuItem,
+		hasSurface,
+		resolveSurfaceLoader
 	} from '#ui';
 	import CalendarWidget from './CalendarWidget.svelte';
 	import FocusView from './FocusView.svelte';
@@ -132,7 +134,7 @@
 		const out: Array<SubviewDef & { handle: ActiveModuleHandle }> = [];
 		for (const id of cfg.externalTabs) {
 			const handle = resolveHandle(id);
-			if (!(handle?.surfaces?.detail ?? handle?.surfaces?.panel)) continue;
+			if (!hasSurface(handle, 'detail')) continue;
 			out.push({ id, label: handle.def.meta?.label ?? id, icon: handle.def.meta?.icon ?? 'widgets', handle });
 		}
 		return out;
@@ -159,7 +161,7 @@
 		cache: extTabComponentCache,
 		resolveLoader: (id) => {
 			const h = externalTabs.find((t) => t.id === id)?.handle;
-			return h?.surfaces?.detail ?? h?.surfaces?.panel;
+			return resolveSurfaceLoader(h, 'detail');
 		},
 		loadingDelayMs: 0
 	});

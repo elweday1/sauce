@@ -46,7 +46,9 @@
 		splitCompositeKey,
 		UndoToast,
 		type ContextMenuApi,
-		type ContextMenuItem
+		type ContextMenuItem,
+		hasSurface,
+		resolveSurfaceLoader
 	} from '#ui';
 	import { barPopouts } from './bar-popouts.svelte.ts';
 	import {
@@ -319,7 +321,7 @@
 
 	function ensurePillLoaded(id: string): void {
 		if (loadedPills[id] || pillLoading.has(id) || pillFailed.has(id)) return;
-		const loader = resolveHandle(id)?.surfaces?.inline ?? resolveHandle(id)?.surfaces?.pill;
+		const loader = resolveSurfaceLoader(resolveHandle(id), 'strip');
 		if (!loader) return;
 		pillLoading.add(id);
 		void Promise.resolve()
@@ -487,7 +489,7 @@
 			!hitId ||
 			!hitAnchor ||
 			hitId === (barPopouts.activeByMonitor[monitorKey]?.popoutId ?? null) ||
-			!(resolveHandle(hitId)?.surfaces?.detail ?? resolveHandle(hitId)?.surfaces?.panel)
+			!hasSurface(resolveHandle(hitId), 'detail')
 		) {
 			cancelHoverScrub(monitorKey);
 			return;
@@ -557,7 +559,7 @@
 	function handleFallbackPanelPointerUp(monitorKey: string, id: string, e: { button?: number; widget?: any }): void {
 		if (e.button !== 0 || barState.editMode || loadedPills[id]) return;
 		const handle = resolveHandle(id);
-		if (!(handle?.surfaces?.detail ?? handle?.surfaces?.panel)) return;
+		if (!hasSurface(handle, 'detail')) return;
 		barPopouts.toggle(id, undefined, { monitorKey, anchorWidget: getAnchorFor(monitorKey, id) ?? e.widget });
 	}
 
@@ -601,7 +603,7 @@
 	{@const meta = handle?.def.meta}
 	{@const label = meta?.label ?? id}
 	{@const icon = meta?.icon ?? 'widgets'}
-	{@const hasPanel = Boolean(handle?.surfaces?.detail ?? handle?.surfaces?.panel)}
+	{@const hasPanel = hasSurface(handle, 'detail')}
 	{@const PillComp = loadedPills[id] ?? null}
 	{@const isActive = barPopouts.activeByMonitor[entry.key]?.popoutId === id}
 	{@const menuKey = `${entry.key}\0${id}`}
@@ -989,7 +991,7 @@
 												{@const oHandle = resolveHandle(oid)}
 												{@const oMeta = oHandle?.def.meta}
 												{@const oLabel = oMeta?.label ?? oid}
-												{@const oHasPanel = Boolean(oHandle?.surfaces?.detail ?? oHandle?.surfaces?.panel)}
+												{@const oHasPanel = hasSurface(oHandle, 'detail')}
 												<button
 													class="shell-list-btn"
 													focusable

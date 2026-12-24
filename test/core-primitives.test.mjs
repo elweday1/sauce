@@ -10,6 +10,13 @@ import { resolvePlacement } from '../src/ui/lib/placement.ts';
 import { createPresence } from '../src/ui/lib/presence.svelte.ts';
 import { createProviderLifecycle } from '../src/ui/lib/provider-lifecycle.ts';
 import { createScopeMap } from '../src/ui/lib/scope-map.svelte.ts';
+import {
+	SURFACE_FAMILY_KINDS,
+	filterBySurface,
+	hasSurface,
+	resolveSurfaceKind,
+	resolveSurfaceLoader
+} from '../src/ui/lib/surface-families.ts';
 
 test('BoundedCache enforces LRU, byte cap, TTL expiration, and onEvict', () => {
 	let clock = 1000;
@@ -252,4 +259,66 @@ test('DismissPolicy enforces topmost-only Escape and sibling mutual exclusion', 
 
 	b.dispose();
 	assert.equal(getDismissStackDepth(), 0);
+});
+
+test('Surface families resolve aliases, prefer the first kind, and ignore non-functions', () => {
+	const pillLoader = () => 'pill';
+	const inlineLoader = () => 'inline';
+	const panelLoader = () => 'panel';
+	const detailLoader = () => 'detail';
+	const tileLoader = () => 'tile';
+
+	// strip: inline wins over pill; pill alone still resolves
+	assert.equal(resolveSurfaceLoader({ surfaces: { inline: inlineLoader, pill: pillLoader } }, 'strip'), inlineLoader);
+	assert.equal(resolveSurfaceLoader({ surfaces: { pill: pillLoader } }, 'strip'), pillLoader);
+	assert.equal(resolveSurfaceKind({ surfaces: { inline: inlineLoader } }, 'strip'), 'inline');
+
+	// detail: detail wins over panel
+	assert.equal(resolveSurfaceLoader({ surfaces: { detail: detailLoader, panel: panelLoader } }, 'detail'), detailLoader);
+	assert.equal(resolveSurfaceLoader({ surfaces: { panel: panelLoader } }, 'detail'), panelLoader);
+
+	// card: tile alias
+	assert.equal(resolveSurfaceLoader({ surfaces: { tile: tileLoader } }, 'card'), tileLoader);
+
+	// families do not leak into each other
+	assert.equal(hasSurface({ surfaces: { pill: pillLoader } }, 'detail'), false);
+	assert.equal(hasSurface({ surfaces: { panel: panelLoader } }, 'strip'), false);
+
+	// defensive: null / missing / non-function values are "no surface"
+	assert.equal(resolveSurfaceLoader(null, 'detail'), undefined);
+	assert.equal(resolveSurfaceLoader({}, 'detail'), undefined);
+	assert.equal(resolveSurfaceLoader({ surfaces: { detail: 'nope' } }, 'detail'), undefined);
+
+	// filterBySurface preserves order
+	const mods = [
+		{ id: 'a', surfaces: { tile: tileLoader } },
+		{ id: 'b', surfaces: { pill: pillLoader } },
+		{ id: 'c', surfaces: { card: tileLoader } }
+	];
+	assert.deepEqual(filterBySurface(mods, 'card').map((m) => m.id), ['a', 'c']);
+
+	// every family declares at least one kind
+	for (const kinds of Object.values(SURFACE_FAMILY_KINDS)) assert.ok(kinds.length > 0);
+});
+
+test('no host re-implements surface alias pairs by hand', async () => {
+	const fs = await import('node:fs');
+	const path = await import('node:path');
+	const root = path.resolve(import.meta.dirname, '..', 'src');
+	const offenders = [];
+	const walk = (dir) => {
+		for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+			const full = path.join(dir, e.name);
+			if (e.isDirectory()) walk(full);
+			else if (/\.(ts|svelte)$/.test(e.name)) {
+				if (full.endsWith('surface-families.ts') || full.endsWith('host/types.ts')) continue;
+				const text = fs.readFileSync(full, 'utf8');
+				if (/surfaces\??\.(detail|inline|card)\s*(\?\?|\|\|)\s*\w*\.?surfaces\??\.(panel|pill|tile)/.test(text)) {
+					offenders.push(path.relative(root, full));
+				}
+			}
+		}
+	};
+	walk(root);
+	assert.deepEqual(offenders, [], `use resolveSurfaceLoader()/hasSurface() instead of hand-written alias pairs: ${offenders.join(', ')}`);
 });

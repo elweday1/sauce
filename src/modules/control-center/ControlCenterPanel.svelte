@@ -49,7 +49,9 @@
 		useCapability,
 		useDelayedPresence,
 		useLazySurfaceComponent,
-		type ContextMenuItem
+		type ContextMenuItem,
+		hasSurface,
+		resolveSurfaceLoader
 	} from '#ui';
 	import {
 		ADD_SUBPAGE_ID,
@@ -314,7 +316,7 @@
 				hasCachedHits = true;
 				continue;
 			}
-			const loader = resolveHandle(id)?.surfaces?.card ?? resolveHandle(id)?.surfaces?.tile;
+			const loader = resolveSurfaceLoader(resolveHandle(id), 'card');
 			if (!loader) continue;
 			tileLoading.add(id);
 			missing.push({ id, loader });
@@ -383,7 +385,7 @@
 		getId: () => renderedSubpage,
 		getReloadRev: () => reloadRev,
 		cache: subpageComponentCache,
-		resolveLoader: (id) => resolveHandle(id)?.surfaces?.detail ?? resolveHandle(id)?.surfaces?.panel,
+		resolveLoader: (id) => resolveSurfaceLoader(resolveHandle(id), 'detail'),
 		skipIds: [ADD_SUBPAGE_ID],
 		builtinIds: ['a11y'],
 		missingMessage: (id) => `Module "${id}" does not provide a subpage panel.`,
@@ -400,7 +402,7 @@
 		getId: () => renderedInlineId,
 		getReloadRev: () => reloadRev,
 		cache: subpageComponentCache,
-		resolveLoader: (id) => resolveHandle(id)?.surfaces?.detail ?? resolveHandle(id)?.surfaces?.panel,
+		resolveLoader: (id) => resolveSurfaceLoader(resolveHandle(id), 'detail'),
 		builtinIds: ['a11y'],
 		missingMessage: (id) => `Module "${id}" does not provide a detail panel.`,
 		timeoutMessage: (id) => `Timed out loading "${id}" detail.`
@@ -725,7 +727,7 @@
 	{@const meta = getTileMeta(id)}
 	{@const TileComp = loadedTiles[id] ?? null}
 	{@const hasPanel =
-		Boolean(handle?.surfaces?.detail ?? handle?.surfaces?.panel) || id === 'a11y' || id === 'display-profiles' || id === 'dnd'}
+		hasSurface(handle, 'detail') || id === 'a11y' || id === 'display-profiles' || id === 'dnd'}
 
 	<ShellBoundary name={meta.label} variant="card" onerror={(err) => handle?.ctx?.reportFault?.(err, 'render')}>
 		{#if ccGrid.editMode}

@@ -4,6 +4,7 @@
  */
 
 import type { JsonStore } from '#sys/storage';
+import { hasSurface } from '#ui';
 import { placeGridItems, type PlacedGridItem } from '#ui/gestures';
 import type { ModuleContext } from '#host';
 import { createShellStore } from '#host/state-store';
@@ -124,7 +125,7 @@ export class DashGridStore {
 		const known = new Set<string>(DASH_WIDGET_CATALOG.map((d) => d.id));
 		if (this.ctx) {
 			for (const mod of this.ctx.getActiveModules()) {
-				if (known.has(mod.id) || !(mod.surfaces?.card || mod.surfaces?.tile)) continue;
+				if (known.has(mod.id) || !hasSurface(mod, 'card')) continue;
 				known.add(mod.id);
 				out.push(def(mod.id, mod.def.meta?.label || mod.id, mod.def.meta?.description || `Portable ${mod.id} card`, mod.def.meta?.icon || 'widgets', snapAllowedNumber(Number(mod.def.meta?.defaultSpan), ALL_SPANS_2_8, 4), 2, ALL_SPANS_2_8, ALL_ROWS_1_4));
 			}

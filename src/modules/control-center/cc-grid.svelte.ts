@@ -13,7 +13,8 @@ import {
 	createUndoStack,
 	moveItemInArray,
 	resolveActiveModuleHandle,
-	snapGridSpan
+	snapGridSpan,
+	hasSurface
 } from '#ui';
 import type { ActiveModuleHandle, ModuleContext } from '#host';
 import type {
@@ -234,7 +235,7 @@ export class CcGridStore {
 		for (const id of this.config.catalog) pushEligible(id);
 		if (c) {
 			for (const mod of c.getActiveModules()) {
-				if ((mod.surfaces?.card || mod.surfaces?.tile) && !seen.has(mod.id)) {
+				if (hasSurface(mod, 'card') && !seen.has(mod.id)) {
 					seen.add(mod.id);
 					out.push(mod.id);
 				}
@@ -365,7 +366,7 @@ export class CcGridStore {
 		const allowedSet = new Set<string>([...this.config.tiles, ...this.config.catalog]);
 		if (this.ctx) {
 			for (const mod of this.ctx.getActiveModules()) {
-				if (mod.surfaces?.card || mod.surfaces?.tile) allowedSet.add(mod.id);
+				if (hasSurface(mod, 'card')) allowedSet.add(mod.id);
 			}
 		}
 		const removedSet = new Set(removedIds);
