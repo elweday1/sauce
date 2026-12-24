@@ -101,6 +101,7 @@ async function loadBundle(contents, options = {}) {
 					build.onLoad({ filter: /.*/, namespace: 'stub-gtk' }, () => ({
 						contents: `
 							export function getGI() { return null; }
+							export async function execAsync() { return { ok: false, code: 1, stdout: '', stderr: '' }; }
 							export function isGjsEnvironment() { return false; }
 							export function getDbusConnection() { return null; }
 							export function buildInterfaceXml() { return '<node/>'; }

@@ -71,6 +71,7 @@ async function loadTestBundle() {
 					build.onLoad({ filter: /.*/, namespace: 'stub-gtk' }, () => ({
 						contents: `
 							export function getGI() { return null; }
+							export async function execAsync() { return { ok: false, code: 1, stdout: '', stderr: '' }; }
 							export function isGjsEnvironment() { return false; }
 						`,
 						loader: 'js'

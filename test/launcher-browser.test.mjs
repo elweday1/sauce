@@ -147,6 +147,7 @@ async function loadTestBundle(stateDir) {
 					build.onLoad({ filter: /.*/, namespace: 'stub-gtk' }, () => ({
 						contents: `
 							export function getGI() { return null; }
+							export async function execAsync() { return { ok: false, code: 1, stdout: '', stderr: '' }; }
 							export function isGjsEnvironment() { return false; }
 							export function announce() {}
 							export function copyToClipboard(text) { globalThis.__LAST_CLIPBOARD__ = text; }

@@ -12,6 +12,7 @@ import {
 	watchClipboard
 } from '#gtk';
 import { bindAbortToCancellable, getNodeBuiltin } from './abort.ts';
+import { launchDesktopApp, spawnInAppScope } from '../ui/lib/desktop-launch.ts';
 import type {
 	DesktopA11yApi,
 	DesktopAppAction,
@@ -249,29 +250,16 @@ function createGjsDesktopAdapter(): DesktopAdapter {
 			}
 		},
 		launch(desktopId, uris) {
-			const Ctor = getDesktopAppInfoCtor();
-			try {
-				const raw = Ctor?.new?.(desktopId);
-				if (!raw) return false;
-				if (uris && uris.length > 0 && typeof raw.launch_uris === 'function') {
-					return Boolean(raw.launch_uris([...uris], null));
-				}
-				return Boolean(raw.launch?.([], null));
-			} catch {
-				return false;
-			}
+			return launchDesktopApp({
+				appId: desktopId,
+				files: uris && uris.length > 0 ? [...uris] : undefined
+			});
 		},
 		launchAction(desktopId, actionId) {
-			const Ctor = getDesktopAppInfoCtor();
-			try {
-				const raw = Ctor?.new?.(desktopId);
-				if (!raw || typeof raw.launch_action !== 'function') return false;
-				const launchCtx = Gdk?.Display?.get_default?.()?.get_app_launch_context?.() ?? null;
-				raw.launch_action(actionId, launchCtx);
-				return true;
-			} catch {
-				return false;
-			}
+			return launchDesktopApp({
+				appId: desktopId,
+				actionId
+			});
 		},
 		getDefaultForType(mimeType) {
 			try {
@@ -304,10 +292,15 @@ function createGjsDesktopAdapter(): DesktopAdapter {
 			}
 		},
 		async openUri(uri) {
+			const clean = String(uri ?? '').trim();
+			if (!clean) return false;
+			if (spawnInAppScope('xdg-open', ['xdg-open', clean])) {
+				return true;
+			}
 			if (!Gio?.AppInfo?.launch_default_for_uri_async) return false;
 			return new Promise<boolean>((resolve) => {
 				try {
-					Gio.AppInfo.launch_default_for_uri_async(uri, null, null, (_o: any, res: any) => {
+					Gio.AppInfo.launch_default_for_uri_async(clean, null, null, (_o: any, res: any) => {
 						try {
 							resolve(Boolean(Gio.AppInfo.launch_default_for_uri_finish(res)));
 						} catch {

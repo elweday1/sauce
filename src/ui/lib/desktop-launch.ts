@@ -1,10 +1,13 @@
 /**
- * Shared Systemd-Scoped Desktop Application Launcher (`src/ui/lib/desktop-launch.ts`).
+ * Shared Systemd-Isolated Desktop Application Launcher (`src/ui/lib/desktop-launch.ts`).
  *
- * Launches `.desktop` apps, desktop actions, file associations, and bare executables inside
- * their own transient `systemd-run --user --scope --collect --slice=app.slice` cgroup so:
- * - Launched apps NEVER inherit `shell.service`'s `MemoryHigh=512M / MemoryMax=1G` cap.
- * - Restarting or reloading `shell.service` (`KillMode=mixed`) NEVER kills user applications.
+ * Launches `.desktop` apps, desktop actions, file associations, and bare executables as
+ * transient `systemd-run --user --no-block --collect --slice=app.slice` services so:
+ * - `systemd --user` itself forks & execs the app straight inside `app.slice` from PID-zero
+ *   (ZERO `--scope` fork-then-move race that traps Electron/Chromium zygotes, GPU processes,
+ *   or renderers inside `sauce.service`'s cgroup!).
+ * - Launched apps NEVER inherit `sauce.service`'s `MemoryHigh / MemoryMax` cap.
+ * - Restarting or killing `sauce.service` NEVER kills user applications.
  * - Shell's `LD_PRELOAD` and temp `FONTCONFIG_FILE` never leak into child applications.
  * - Wayland `XDG_ACTIVATION_TOKEN` / `DESKTOP_STARTUP_ID` is forwarded for compositor focus.
  */
@@ -143,7 +146,7 @@ export function spawnInAppScope(
 			.replace(/^-+|-+$/g, '')
 			.slice(0, 48) || 'desktop';
 	const rand = Math.random().toString(36).slice(2, 10);
-	const unit = `app-${sanitizedId}-${rand}.scope`;
+	const unit = `app-${sanitizedId}-${rand}.service`;
 	const appInfo = options?.appInfo;
 
 	try {
@@ -154,37 +157,45 @@ export function spawnInAppScope(
 		launcher.unsetenv?.('LD_PRELOAD');
 		launcher.unsetenv?.('FONTCONFIG_FILE');
 
-		// Forward Wayland XDG activation token so compositor grants focus cleanly
+		const systemdArgs: string[] = [
+			systemdRun,
+			'--user',
+			'--no-block',
+			'--collect',
+			'--slice=app.slice',
+			`--unit=${unit}`,
+			'--property=Type=exec',
+			'--property=KillMode=process'
+		];
+
+		// Forward Wayland XDG activation token into the transient service environment
 		try {
 			const launchCtx = Gdk?.Display?.get_default?.()?.get_app_launch_context?.();
 			if (launchCtx && appInfo && typeof launchCtx.get_startup_notify_id === 'function') {
 				const token = String(launchCtx.get_startup_notify_id(appInfo, []) ?? '').trim();
 				if (token) {
-					launcher.setenv?.('XDG_ACTIVATION_TOKEN', token, true);
-					launcher.setenv?.('DESKTOP_STARTUP_ID', token, true);
+					systemdArgs.push(`--setenv=XDG_ACTIVATION_TOKEN=${token}`);
+					systemdArgs.push(`--setenv=DESKTOP_STARTUP_ID=${token}`);
 				}
 			}
 		} catch {
 			// non-fatal if compositor does not support activation tokens
 		}
 
+		// Forward display session vars explicitly in case systemd user env differs
+		for (const key of ['WAYLAND_DISPLAY', 'DISPLAY', 'XDG_CURRENT_DESKTOP', 'XDG_SESSION_TYPE']) {
+			const val = String(GLib.getenv?.(key) ?? '').trim();
+			if (val) systemdArgs.push(`--setenv=${key}=${val}`);
+		}
+
 		const cwd =
 			options?.cwd ??
 			(typeof appInfo?.get_string === 'function' ? appInfo.get_string('Path') : null);
 		if (typeof cwd === 'string' && cwd.trim()) {
-			launcher.set_cwd?.(cwd.trim());
+			systemdArgs.push(`--working-directory=${cwd.trim()}`);
 		}
 
-		const proc = launcher.spawnv([
-			systemdRun,
-			'--user',
-			'--scope',
-			'--collect',
-			'--slice=app.slice',
-			`--unit=${unit}`,
-			'--',
-			...argv
-		]);
+		const proc = launcher.spawnv([...systemdArgs, '--', ...argv]);
 		return Boolean(proc);
 	} catch {
 		return false;
@@ -295,7 +306,8 @@ export function launchDesktopApp(options: DesktopLaunchOptions): boolean {
 				const launcher = new Gio.SubprocessLauncher({ flags });
 				launcher.unsetenv?.('LD_PRELOAD');
 				launcher.unsetenv?.('FONTCONFIG_FILE');
-				return Boolean(launcher.spawnv(argv));
+				const setsidBin = GLib.find_program_in_path?.('setsid');
+				return Boolean(launcher.spawnv(setsidBin ? [setsidBin, '--fork', ...argv] : argv));
 			} catch {
 				return false;
 			}

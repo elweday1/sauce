@@ -33,6 +33,7 @@ async function loadTsModule(relPath) {
 					build.onLoad({ filter: /.*/, namespace: 'stub-gtk' }, () => ({
 						contents: `
 							export function getGI(ns) { return globalThis.__SAUCE_TEST_GI__?.[ns] ?? null; }
+							export async function execAsync() { return { ok: false, code: 1, stdout: '', stderr: '' }; }
 							export function registerWidgetDisposer() { return () => {}; }
 							export function isGjsEnvironment() { return false; }
 							export function announce() {}

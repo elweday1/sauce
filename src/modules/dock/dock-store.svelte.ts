@@ -1149,13 +1149,10 @@ export class DockStore {
 		const resolved = this.resolveDesktopApp(appId);
 		if (!resolved) return false;
 		const desktopId = resolved.desktopId;
-		let ok = Boolean(desktopId && apps.launch(desktopId));
-		if (!ok && resolved.executable) {
-			ok = launchDesktopApp({
-				appId: desktopId || appId,
-				fallbackExec: resolved.executable
-			});
-		}
+		const ok = launchDesktopApp({
+			appId: desktopId || appId,
+			fallbackExec: resolved.executable || undefined
+		});
 		if (!ok) {
 			console.error(`[shell:dock] Failed launching "${appId}"`);
 		}
@@ -1165,13 +1162,13 @@ export class DockStore {
 	launchAppAction(appId: string, actionId: string): boolean {
 		const resolved = this.resolveDesktopApp(appId);
 		const desktopId = resolved?.desktopId || (appId.endsWith('.desktop') ? appId : '');
-		let ok = Boolean(desktopId && apps.launchAction?.(desktopId, actionId));
-		if (!ok && desktopId) {
-			ok = launchDesktopApp({
-				appId: desktopId,
-				actionId
-			});
-		}
+		const ok = Boolean(
+			desktopId &&
+				launchDesktopApp({
+					appId: desktopId,
+					actionId
+				})
+		);
 		if (!ok) {
 			console.error(`[shell:dock] Failed launching action "${actionId}" for "${appId}"`);
 		}
@@ -1333,18 +1330,12 @@ export class DockStore {
 		if (cleanFiles.length === 0) return this.launchApp(appId);
 		const resolved = this.resolveDesktopApp(appId);
 		if (!resolved) return false;
-		const uris = cleanFiles.map((f) =>
-			/^[a-z][a-z0-9+.-]*:\/\//i.test(f) ? f : `file://${encodeURI(f)}`
-		);
 		const desktopId = resolved.desktopId;
-		let ok = Boolean(desktopId && apps.launch(desktopId, uris));
-		if (!ok && resolved.executable) {
-			ok = launchDesktopApp({
-				appId: desktopId || appId,
-				fallbackExec: resolved.executable,
-				files: cleanFiles
-			});
-		}
+		const ok = launchDesktopApp({
+			appId: desktopId || appId,
+			fallbackExec: resolved.executable || undefined,
+			files: cleanFiles
+		});
 		if (!ok) {
 			console.error(`[shell:dock] Failed launching "${appId}" with files`);
 		}

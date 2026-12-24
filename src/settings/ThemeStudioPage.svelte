@@ -139,7 +139,7 @@
 		type ThemeSnapshot,
 		type ThemeStyleInfo
 	} from '#host';
-	import { paths, settings as desktopSettings } from '#sys/desktop';
+	import { apps, paths, settings as desktopSettings } from '#sys/desktop';
 	import { existsSync, listDirSync, readTextSync } from '#sys/fs';
 	import { exec, which } from '#sys/process';
 	import { listSystemFontFamilies } from '#ui/canvas-text';
@@ -924,7 +924,9 @@
 		const dir = snapshot?.themesDir;
 		if (!dir) return;
 		try {
-			await exec(['xdg-open', dir]);
+			// Route through the app-scope launcher so the file manager survives a shell restart.
+			const uri = `file://${encodeURI(dir)}`;
+			if (!(await apps.openUri(uri))) await exec(['xdg-open', dir]);
 		} catch (err) {
 			setNotice('error', `Could not open ${dir}: ${errText(err)}`);
 		}

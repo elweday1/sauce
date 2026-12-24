@@ -1675,7 +1675,7 @@ class UnifiedLauncher implements LauncherService {
 			return;
 		}
 		if (execArgv.length > 0) {
-			void exec(execArgv).catch(() => {});
+			void exec(['setsid', '--fork', ...execArgv]).catch(() => {});
 		}
 	}
 
@@ -1686,7 +1686,7 @@ class UnifiedLauncher implements LauncherService {
 			if (spawnInAppScope(`${app.id}-term`, termArgv)) {
 				return;
 			}
-			void exec(termArgv).catch(() => {});
+			void exec(['setsid', '--fork', ...termArgv]).catch(() => {});
 			return;
 		}
 		this.#launchApp(app);
