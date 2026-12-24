@@ -9,7 +9,13 @@
 	 * and `DockAppFolderWindow`.
 	 */
 	import type { Snippet } from 'svelte';
-	import { createDismissPolicy, dismissTopmostSurface } from '#ui';
+	import {
+		createDismissPolicy,
+		createPresence,
+		dismissTopmostSurface,
+		resolvePlacement,
+		type LogicalSide
+	} from '#ui';
 	import { onFrame, scaleDuration } from '#ui/motion';
 	import { setup, SignalScope } from '#ui/surface';
 	import type { DockPosition } from './dock-store.svelte.ts';
@@ -69,12 +75,39 @@
 
 	let revealed = $state(false);
 	let winRef = $state<any>(null);
+	let revealerRef: any = null;
 	let closing = false;
-	let closeTimer: ReturnType<typeof setTimeout> | null = null;
+	let stopPresenceFrame: (() => void) | null = null;
+	let lastPresenceTick = 0;
 	let pendingCloseCallback: (() => void) | null = null;
 	let dismissPolicy: ReturnType<typeof createDismissPolicy> | null = null;
 
+	const presence = createPresence({
+		response: Math.max(0.12, closeDurationMs / 1000),
+		damping: 0.96,
+		reducedMotion: () => scaleDuration(100) <= 0,
+		onPhaseChange(phase) {
+			if (phase === 'hidden' && closing) {
+				closing = false;
+				finishClose();
+			}
+		}
+	});
+
 	const dockOffset = $derived(Math.max(76, iconSize + 36));
+	const logicalSide = $derived<LogicalSide>(
+		position === 'left' ? 'end' : position === 'right' ? 'start' : 'top'
+	);
+	const placement = $derived(
+		resolvePlacement({
+			anchor: { x: 0, y: 0, width: bodyWidth, height: dockOffset },
+			size: { width: bodyWidth, height: 120 },
+			viewport: { x: 0, y: 0, width: 1920, height: 1080 },
+			side: logicalSide,
+			gap: 8,
+			clampMargin: 0
+		})
+	);
 	const resolvedAnchor = $derived(
 		anchor ??
 			(position === 'left'
@@ -106,7 +139,11 @@
 					: 0)
 	);
 	const revealTransitionType = $derived<'slide-up' | 'slide-right' | 'slide-left'>(
-		position === 'left' ? 'slide-right' : position === 'right' ? 'slide-left' : 'slide-up'
+		placement.physicalSide === 'right'
+			? 'slide-right'
+			: placement.physicalSide === 'left'
+				? 'slide-left'
+				: 'slide-up'
 	);
 
 	// Dynamically fit window (grow AND shrink cleanly with zero hardcoded heights)
@@ -122,7 +159,30 @@
 		}
 	});
 
+	function stopPresenceLoop(): void {
+		stopPresenceFrame?.();
+		stopPresenceFrame = null;
+		lastPresenceTick = 0;
+	}
+
+	function pumpPresence(widget: any): void {
+		if (!widget || stopPresenceFrame) return;
+		stopPresenceFrame = onFrame(widget, (tickUs?: number) => {
+			const nowMs = typeof tickUs === 'number' && tickUs > 0 ? tickUs / 1000 : Date.now();
+			const dt = lastPresenceTick > 0 ? (nowMs - lastPresenceTick) / 1000 : 1 / 60;
+			lastPresenceTick = nowMs;
+			const snap = presence.step(dt);
+			if (snap.settled) {
+				stopPresenceFrame = null;
+				lastPresenceTick = 0;
+				return false;
+			}
+			return true;
+		});
+	}
+
 	function finishClose(): void {
+		stopPresenceLoop();
 		dismissPolicy?.deactivate();
 		const cb = pendingCloseCallback;
 		pendingCloseCallback = null;
@@ -136,15 +196,18 @@
 		closing = true;
 		const dur = scaleDuration(closeDurationMs);
 		if (dur <= 0 || !revealed) {
+			presence.close({ instant: true });
 			finishClose();
 			return;
 		}
 		revealed = false;
-		if (closeTimer !== null) clearTimeout(closeTimer);
-		closeTimer = setTimeout(() => {
-			closeTimer = null;
+		presence.close();
+		if (presence.phase === 'hidden') {
+			closing = false;
 			finishClose();
-		}, dur);
+			return;
+		}
+		pumpPresence(revealerRef ?? winRef);
 	}
 
 	$effect(() => {
@@ -187,13 +250,18 @@
 	});
 
 	const attachRevealOnMap = setup((widget: any) => {
+		revealerRef = widget;
 		let stopFrame: (() => void) | null = null;
 		let cancelled = false;
 		const start = () => {
 			if (cancelled || closing) return;
 			stopFrame = onFrame(widget, () => {
 				stopFrame = null;
-				if (!cancelled && !closing) revealed = true;
+				if (!cancelled && !closing) {
+					revealed = true;
+					presence.open();
+					pumpPresence(widget);
+				}
 				return false;
 			});
 		};
@@ -203,10 +271,8 @@
 			cancelled = true;
 			stopFrame?.();
 			stopFrame = null;
-			if (closeTimer !== null) {
-				clearTimeout(closeTimer);
-				closeTimer = null;
-			}
+			stopPresenceLoop();
+			if (revealerRef === widget) revealerRef = null;
 			onCleanup?.();
 		};
 	});

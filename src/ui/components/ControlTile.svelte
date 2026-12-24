@@ -8,6 +8,7 @@
 	 * - ZERO `<box onclick>` — 100% keyboard-accessible & AT-SPI2 compliant.
 	 */
 	import { onDestroy, type Snippet } from 'svelte';
+	import { resolveSlot } from '../lib/slots.svelte.ts';
 	import { desktopStyle } from '../lib/theme.ts';
 	import MatIcon from './Icon.svelte';
 	import PillPopover, { type PillPopoverPosition } from './PillPopover.svelte';
@@ -112,6 +113,7 @@
 		meter ? Math.max(0, Math.min(1, meter.value / (meter.max && meter.max > 0 ? meter.max : 100))) : 0
 	);
 	const meterLabel = $derived(meter?.label || shortTitle || `${Math.round(meterRatio * 100)}%`);
+	const tileSkin = $derived(resolveSlot('ui.controlTile'));
 
 	function handleScroll({ dy }: { dy: number }): boolean {
 		if (!slider || slider.disabled) return false;
@@ -477,15 +479,45 @@
 	{/if}
 {/snippet}
 
+{#snippet tileContent()}
+	{#if tileSkin}
+		{@render tileSkin({
+			span,
+			rowSpan,
+			icon,
+			iconFilled,
+			iconClass,
+			title,
+			shortTitle,
+			subtitle,
+			active,
+			expanded: effectiveExpanded,
+			tooltip,
+			actionTooltip,
+			slider,
+			meter,
+			meterRatio,
+			meterLabel,
+			isCapsule,
+			interactive,
+			onAction,
+			onExpand: effectiveExpand,
+			fallback: tileBody
+		})}
+	{:else}
+		{@render tileBody()}
+	{/if}
+{/snippet}
+
 {#if panel && !onExpand}
 	<box hexpand vexpand>
 		<PillPopover bind:open={localPopOpen} position={popoverPosition} class={popoverClass} onbind={(w) => (popoverWidget = w)}>
 			{@render panel(closeLocalPopover)}
 		</PillPopover>
-		{@render tileBody()}
+		{@render tileContent()}
 	</box>
 {:else}
-	{@render tileBody()}
+	{@render tileContent()}
 {/if}
 
 <style>

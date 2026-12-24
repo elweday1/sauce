@@ -41,6 +41,7 @@
 		CoverImage,
 		createEdgeRevealController,
 		createMonitorFocusController,
+		createScopeMap,
 		dismissPopover,
 		getA11yStore,
 		getEdgeRevealTransition,
@@ -191,8 +192,80 @@
 	const labelFrameStops = new Map<string, () => void>();
 	const labelFixedWidgets = new Map<string, any>();
 	const labelPillWidgets = new Map<string, any>();
-	const magneticWaves = new Map<string, MagneticDockWave>();
-	const dockDndControllers = new Map<string, DockDndController>();
+	const magneticWaves = createScopeMap<MagneticDockWave>((_monKey, scope) => {
+		const wave = new MagneticDockWave();
+		scope.onCleanup(() => {
+			try { wave.dispose(); } catch { /* ignore */ }
+		});
+		return wave;
+	});
+	const dockDndControllers = createScopeMap<DockDndController>((monKey, scope) => {
+		const ctrl = createDockDndController({
+			isVertical: () => isVertical,
+			getItemStride: () => pinItemSize + DOCK_DEFAULT_GAP_PX,
+			getUnpinThreshold: () => Math.max(48, Math.round(cfg.iconSize * 1.4)),
+			getPinnedCount: () => dockStore.pinnedSlots.length,
+			isFolderKey: (key) => parseFolderSlotKey(key) !== null,
+			getFolderIndices: () => {
+				const map = new Map<number, string>();
+				dockStore.pinnedSlots.forEach((s, i) => { if (s.kind === 'folder') map.set(i, s.key); });
+				return map;
+			},
+			getItemInfo: (key) => {
+				const pinnedIdx = dockStore.pinnedSlots.findIndex((s) => s.key === key);
+				if (pinnedIdx >= 0) return { key, pinned: true, index: pinnedIdx };
+				const runningIdx = dockStore.runningOnlyEntries.findIndex((e) => e.key === key);
+				return runningIdx >= 0 ? { key, pinned: false, index: runningIdx } : null;
+			},
+			onStateChange: (snapshot) => {
+				dndSnapshotByMonitor = { ...dndSnapshotByMonitor, [monKey]: snapshot };
+				dragOffByMonitor = { ...dragOffByMonitor, [monKey]: snapshot.unpinHint };
+				if (snapshot.dropIntoFolderKey) scheduleLabelPosition(monKey);
+			},
+			onVisualFrame: (snapshot) => applyDockDndVisuals(monKey, snapshot),
+			onDropSettle: (key, residualPrimary, residualCross) => {
+				magneticWaves.get(monKey)?.setDragState(null, 0, 0, new Map(), false, {
+					key,
+					dx: isVertical ? residualCross : residualPrimary,
+					dy: isVertical ? residualPrimary : residualCross
+				});
+			},
+			onDragStart: (key) => {
+				draggingKeyByMonitor = { ...draggingKeyByMonitor, [monKey]: key };
+				dragOffByMonitor = { ...dragOffByMonitor, [monKey]: false };
+				closePreview(monKey);
+				closeAppFolder(monKey);
+				closeStack(monKey, false);
+			},
+			onReorderPinned: (key, targetIdx) => dockStore.movePinnedSlot(key, targetIdx),
+			onPinAtIndex: (key, targetIdx) => {
+				const entry = latestEntryByKey.get(key);
+				if (dockStore.pinAtIndex(entry?.desktopId ?? entry?.appId ?? key, targetIdx)) {
+					announce(surfaceWidgets.get(monKey), 'Pinned app to dock', 'medium');
+				}
+			},
+			onDropIntoFolder: (draggedKey, draggedWasPinned, folderKey) => {
+				const folderId = parseFolderSlotKey(folderKey);
+				if (!folderId) return;
+				const entry = latestEntryByKey.get(draggedKey);
+				const folder = latestFolderByKey.get(folderKey);
+				if (dockStore.addAppToFolder(folderId, entry?.desktopId ?? entry?.appId ?? draggedKey, draggedWasPinned)) {
+					announce(surfaceWidgets.get(monKey), `Added ${entry?.name ?? 'app'} to ${folder?.name ?? 'folder'}`, 'medium');
+				}
+			},
+			onUnpin: (key) => {
+				if (dockStore.unpinSlot(key)) {
+					announce(surfaceWidgets.get(monKey), parseFolderSlotKey(key) !== null ? 'Removed folder from dock' : 'Unpinned app from dock', 'medium');
+				}
+			},
+			onDragEnd: () => {
+				draggingKeyByMonitor = { ...draggingKeyByMonitor, [monKey]: null };
+				dragOffByMonitor = { ...dragOffByMonitor, [monKey]: false };
+			}
+		});
+		scope.onCleanup(() => ctrl.dispose());
+		return ctrl;
+	});
 	const itemButtonWidgets = new Map<string, any>();
 	const itemVisualRefs = new Map<string, { fixed: any; visual: any }>();
 	const itemMenus = new Map<string, ContextMenuApi>();
@@ -385,8 +458,7 @@
 		);
 
 	function getMagneticWave(monKey: string): MagneticDockWave {
-		let wave = magneticWaves.get(monKey);
-		if (!wave) magneticWaves.set(monKey, (wave = new MagneticDockWave()));
+		const wave = magneticWaves.ensure(monKey);
 		wave.setPosition(cfg.position);
 		return wave;
 	}
@@ -440,73 +512,7 @@
 	}
 
 	function getDockDnd(monKey: string): DockDndController {
-		const cached = dockDndControllers.get(monKey);
-		if (cached) return cached;
-		const ctrl = createDockDndController({
-			isVertical: () => isVertical,
-			getItemStride: () => pinItemSize + DOCK_DEFAULT_GAP_PX,
-			getUnpinThreshold: () => Math.max(48, Math.round(cfg.iconSize * 1.4)),
-			getPinnedCount: () => dockStore.pinnedSlots.length,
-			isFolderKey: (key) => parseFolderSlotKey(key) !== null,
-			getFolderIndices: () => {
-				const map = new Map<number, string>();
-				dockStore.pinnedSlots.forEach((s, i) => { if (s.kind === 'folder') map.set(i, s.key); });
-				return map;
-			},
-			getItemInfo: (key) => {
-				const pinnedIdx = dockStore.pinnedSlots.findIndex((s) => s.key === key);
-				if (pinnedIdx >= 0) return { key, pinned: true, index: pinnedIdx };
-				const runningIdx = dockStore.runningOnlyEntries.findIndex((e) => e.key === key);
-				return runningIdx >= 0 ? { key, pinned: false, index: runningIdx } : null;
-			},
-			onStateChange: (snapshot) => {
-				dndSnapshotByMonitor = { ...dndSnapshotByMonitor, [monKey]: snapshot };
-				dragOffByMonitor = { ...dragOffByMonitor, [monKey]: snapshot.unpinHint };
-				if (snapshot.dropIntoFolderKey) scheduleLabelPosition(monKey);
-			},
-			onVisualFrame: (snapshot) => applyDockDndVisuals(monKey, snapshot),
-			onDropSettle: (key, residualPrimary, residualCross) => {
-				magneticWaves.get(monKey)?.setDragState(null, 0, 0, new Map(), false, {
-					key,
-					dx: isVertical ? residualCross : residualPrimary,
-					dy: isVertical ? residualPrimary : residualCross
-				});
-			},
-			onDragStart: (key) => {
-				draggingKeyByMonitor = { ...draggingKeyByMonitor, [monKey]: key };
-				dragOffByMonitor = { ...dragOffByMonitor, [monKey]: false };
-				closePreview(monKey);
-				closeAppFolder(monKey);
-				closeStack(monKey, false);
-			},
-			onReorderPinned: (key, targetIdx) => dockStore.movePinnedSlot(key, targetIdx),
-			onPinAtIndex: (key, targetIdx) => {
-				const entry = latestEntryByKey.get(key);
-				if (dockStore.pinAtIndex(entry?.desktopId ?? entry?.appId ?? key, targetIdx)) {
-					announce(surfaceWidgets.get(monKey), 'Pinned app to dock', 'medium');
-				}
-			},
-			onDropIntoFolder: (draggedKey, draggedWasPinned, folderKey) => {
-				const folderId = parseFolderSlotKey(folderKey);
-				if (!folderId) return;
-				const entry = latestEntryByKey.get(draggedKey);
-				const folder = latestFolderByKey.get(folderKey);
-				if (dockStore.addAppToFolder(folderId, entry?.desktopId ?? entry?.appId ?? draggedKey, draggedWasPinned)) {
-					announce(surfaceWidgets.get(monKey), `Added ${entry?.name ?? 'app'} to ${folder?.name ?? 'folder'}`, 'medium');
-				}
-			},
-			onUnpin: (key) => {
-				if (dockStore.unpinSlot(key)) {
-					announce(surfaceWidgets.get(monKey), parseFolderSlotKey(key) !== null ? 'Removed folder from dock' : 'Unpinned app from dock', 'medium');
-				}
-			},
-			onDragEnd: () => {
-				draggingKeyByMonitor = { ...draggingKeyByMonitor, [monKey]: null };
-				dragOffByMonitor = { ...dragOffByMonitor, [monKey]: false };
-			}
-		});
-		dockDndControllers.set(monKey, ctrl);
-		return ctrl;
+		return dockDndControllers.ensure(monKey);
 	}
 
 	// React immediately to `dock toggle off` IPC hide requests
@@ -535,8 +541,8 @@
 		clearTimerMap(previewHideTimers, isDetached);
 		clearTimerMap(externalDragLeaveTimers, isDetached);
 		clearTimerMap(springLoadTimers, (k) => !activeKeys.has(splitCompositeKey(k)[0]));
-		for (const [k, wave] of magneticWaves.entries()) { if (isDetached(k)) { wave.dispose(); magneticWaves.delete(k); } }
-		for (const [k, ctrl] of dockDndControllers.entries()) { if (isDetached(k)) { ctrl.dispose(); dockDndControllers.delete(k); } }
+		for (const k of magneticWaves.keys()) { if (isDetached(k)) magneticWaves.delete(k); }
+		for (const k of dockDndControllers.keys()) { if (isDetached(k)) dockDndControllers.delete(k); }
 		stopFrameMap(labelFrameStops, isDetached);
 		stopFrameMap(inputRegionFrameStops, isDetached);
 		pruneKeyedMaps(
@@ -604,12 +610,12 @@
 			for (const tm of [animTimers, previewShowTimers, previewHideTimers, springLoadTimers, externalDragLeaveTimers]) {
 				clearTimerMap(tm);
 			}
-			for (const ctrl of dockDndControllers.values()) ctrl.dispose();
-			for (const wave of magneticWaves.values()) { try { wave.dispose(); } catch { /* ignore */ } }
+			dockDndControllers.dispose();
+			magneticWaves.dispose();
 			stopFrameMap(inputRegionFrameStops);
 			stopFrameMap(labelFrameStops);
 			for (const m of [
-				dockDndControllers, magneticWaves, lastScrollMsByEntry, scrollAccumByEntry,
+				lastScrollMsByEntry, scrollAccumByEntry,
 				windowWidgets, surfaceWidgets, shelfWidgets, dockShelfAttachments, itemButtonWidgets,
 				itemVisualRefs, itemMenus, trashMenus, latestEntryByKey, latestFolderByKey, latestIdxByKey,
 				dockWindowAttachments, dockPresenceAttachments, previewPopoverAttachments, previewEscapeTraps,
@@ -1293,7 +1299,6 @@
 				wave.attachSurface(widget, cfg.position);
 				return () => {
 					edgeReveal.cancelSurfaceLeave(monKey);
-					wave.dispose();
 					if (magneticWaves.get(monKey) === wave) magneticWaves.delete(monKey);
 					if (surfaceWidgets.get(monKey) === widget) surfaceWidgets.delete(monKey);
 				};
