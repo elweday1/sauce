@@ -876,9 +876,18 @@ export class ShellHost {
 			});
 		}
 
+		const roleCounts: Record<string, number> = { feature: 0, service: 0, style: 0, script: 0 };
+		const runtimeCounts: Record<string, number> = { ui: 0, worker: 0, helper: 0 };
+		const missingRoleIds: string[] = [];
+
 		for (const id of this.activeOrder) {
 			const rec = this.activeModules.get(id);
 			if (!rec) continue;
+			const manifest = this.loader.getManifest(id);
+			if (!manifest?.role) missingRoleIds.push(id);
+			else roleCounts[manifest.role] = (roleCounts[manifest.role] ?? 0) + 1;
+			const rt = manifest?.runtime ?? rec.handle.def.runtime ?? 'ui';
+			runtimeCounts[rt] = (runtimeCounts[rt] ?? 0) + 1;
 			for (const dep of getDeclaredBinaries(rec.handle.def)) declaredBinaries.push({ ownerId: id, dep });
 			for (const svc of getDeclaredDbusServices(rec.handle.def)) declaredDbusServices.push({ ownerId: id, dep: svc });
 			if (typeof rec.handle.def.check === 'function' && rec.handle.ctx) {
@@ -896,6 +905,17 @@ export class ShellHost {
 				}
 			}
 		}
+
+		contributedChecks.push({
+			id: 'host.module-roles',
+			category: 'modules',
+			name: 'Module roles & runtimes',
+			status: missingRoleIds.length > 0 ? 'warn' : 'ok',
+			message:
+				missingRoleIds.length > 0
+					? `Missing explicit role on: ${missingRoleIds.join(', ')}`
+					: `roles: feature=${roleCounts.feature} service=${roleCounts.service} style=${roleCounts.style} script=${roleCounts.script} · runtimes: ui=${runtimeCounts.ui} worker=${runtimeCounts.worker} helper=${runtimeCounts.helper}`
+		});
 
 		return runHostChecker({
 			...this.checkerOptions,

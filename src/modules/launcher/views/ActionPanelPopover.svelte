@@ -8,7 +8,7 @@
 	 * - Section headers, icons, destructive styling, and keyboard shortcut badges
 	 */
 	import { setup } from '#ui/surface';
-	import { MatIcon } from '#ui';
+	import { MatIcon, createListNav } from '#ui';
 	import type { IRAction, IRActionEntry, IRActionPanel, IRActionSubmenu } from '../ir.ts';
 	import { formatShortcutLabel } from '../ir.ts';
 	import LauncherIcon from './LauncherIcon.svelte';
@@ -273,26 +273,20 @@
 		return handleKeyDown(e);
 	}
 
+	const actionListNav = createListNav({
+		wrap: true,
+		getCount: () => flatRows.length,
+		getIndex: () => selectedIdx,
+		setIndex: (idx) => setKeyboardIndex(idx),
+		onCommit: (idx) => triggerRow(flatRows[idx]),
+		onCancel: () => handleEscape()
+	});
+
 	function handleKeyDown(e: ActionPanelKeyEvent): boolean {
 		if (!open) return false;
 
-		if (e.key === 'Escape') {
-			handleEscape();
-			e.preventDefault();
-			return true;
-		}
 		if (e.key === 'Tab') {
 			onClose();
-			e.preventDefault();
-			return true;
-		}
-		if (e.key === 'ArrowDown') {
-			if (flatRows.length > 0) setKeyboardIndex((selectedIdx + 1) % flatRows.length);
-			e.preventDefault();
-			return true;
-		}
-		if (e.key === 'ArrowUp') {
-			if (flatRows.length > 0) setKeyboardIndex((selectedIdx - 1 + flatRows.length) % flatRows.length);
 			e.preventDefault();
 			return true;
 		}
@@ -310,11 +304,7 @@
 				return true;
 			}
 		}
-		if (e.key === 'Enter') {
-			triggerRow(flatRows[selectedIdx]);
-			e.preventDefault();
-			return true;
-		}
+		if (actionListNav.handleKey(e)) return true;
 		if (e.ctrlKey) {
 			const lower = e.key.toLowerCase();
 			if (lower === 'n') {

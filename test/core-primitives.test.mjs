@@ -144,6 +144,19 @@ test('ActionPipe detects missing WM action handlers cleanly', () => {
 	assert.deepEqual(findMissingWmActions(complete), ['minimizeWindow']);
 });
 
+test('wm-bus.svelte.ts and compositor-base.ts cover every WM_ACTION_EVENTS entry', async () => {
+	const fs = await import('node:fs');
+	const path = await import('node:path');
+	const root = path.resolve(import.meta.dirname, '..');
+	const wmBusSrc = fs.readFileSync(path.join(root, 'src/ui/lib/wm-bus.svelte.ts'), 'utf8');
+	const compBaseSrc = fs.readFileSync(path.join(root, 'src/ui/lib/compositor-base.ts'), 'utf8');
+	for (const [key, eventName] of Object.entries(WM_ACTION_EVENTS)) {
+		assert.ok(wmBusSrc.includes(key), `wm-bus.svelte.ts missing action method "${key}"`);
+		assert.ok(wmBusSrc.includes(eventName), `wm-bus.svelte.ts missing event "${eventName}"`);
+		assert.ok(compBaseSrc.includes(eventName), `compositor-base.ts missing bridge listener "${eventName}"`);
+	}
+});
+
 test('Presence reverses mid-flight preserving live value and velocity', () => {
 	const p = createPresence({ response: 0.25, damping: 0.95 });
 	assert.equal(p.phase, 'hidden');

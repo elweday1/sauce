@@ -432,3 +432,12 @@ export {
 	type DismissPolicyHandle,
 	type DismissPolicyOptions
 } from './lib/dismiss-policy.ts';
+export {
+	UI_PRIMITIVE_NAMES,
+	getPrimitiveSkinRevision,
+	listActivePrimitiveSkinLayers,
+	registerPrimitiveSkins,
+	resolvePrimitiveSkin,
+	type UiPrimitiveName,
+	type UiPrimitiveSnippetMap
+} from './lib/primitive-skins.svelte.ts';

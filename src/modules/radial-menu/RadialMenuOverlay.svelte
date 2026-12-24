@@ -1,7 +1,7 @@
 <script lang="ts">
 	import Cairo from 'cairo';
 	import { onDestroy } from 'svelte';
-	import { MatIcon, createHardwareBusClient, getMonitorWorkarea, launchDesktopApp, useConfigRev } from '#ui';
+	import { MatIcon, createDismissPolicy, createHardwareBusClient, createListNav, dismissTopmostSurface, getMonitorWorkarea, launchDesktopApp, useConfigRev } from '#ui';
 	import { dragGesture, stylus } from '#ui/gestures';
 	import { onFrame } from '#ui/motion';
 	import { setup } from '#ui/surface';
@@ -422,27 +422,42 @@
 		}, 24);
 	}
 
+	const dismissPolicy = createDismissPolicy({
+		id: 'radial-menu:overlay',
+		groupId: 'shell-overlay',
+		onDismiss: () => closeRadialMenu()
+	});
+	$effect(() => {
+		if (isOpen) dismissPolicy.activate();
+		else dismissPolicy.deactivate();
+		return () => dismissPolicy.dispose();
+	});
+
+	const radialListNav = createListNav({
+		orientation: 'both',
+		wrap: true,
+		getCount: () => visibleActions.length,
+		getIndex: () => hoveredIdx,
+		setIndex: (idx) => setHover(idx),
+		onCommit: (idx) => {
+			committedOpenSeq = menuState.openSeq;
+			runAction(visibleActions[idx]);
+		},
+		onCancel: () => {
+			if (!dismissTopmostSurface()) closeRadialMenu();
+		}
+	});
+
 	function handleKeyDown(e: { key: string; shiftKey?: boolean; preventDefault?: () => void }) {
 		if (!isOpen) return false;
-		if (e.key === 'Escape') {
-			closeRadialMenu();
-			e.preventDefault?.();
-			return true;
-		}
+		if (radialListNav.handleKey(e)) return true;
 		const n = visibleActions.length;
-		if (e.key === 'ArrowRight' || e.key === 'ArrowDown' || (e.key === 'Tab' && !e.shiftKey)) {
-			const next = hoveredIdx < 0 ? 0 : (hoveredIdx + 1) % n;
-			setHover(next);
+		if (e.key === 'Tab') {
+			radialListNav.move(e.shiftKey ? -1 : 1);
 			e.preventDefault?.();
 			return true;
 		}
-		if (e.key === 'ArrowLeft' || e.key === 'ArrowUp' || (e.key === 'Tab' && e.shiftKey)) {
-			const prev = hoveredIdx < 0 ? n - 1 : (hoveredIdx - 1 + n) % n;
-			setHover(prev);
-			e.preventDefault?.();
-			return true;
-		}
-		if (e.key === 'Enter' || e.key === ' ') {
+		if (e.key === ' ') {
 			if (hoveredIdx >= 0 && hoveredIdx < n) {
 				committedOpenSeq = menuState.openSeq;
 				runAction(visibleActions[hoveredIdx]);
