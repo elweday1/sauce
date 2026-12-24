@@ -1,3 +1,7 @@
+<script module lang="ts">
+	let nextOverlayShellId = 0;
+</script>
+
 <script lang="ts">
 	/**
 	 * Standardized Modal Layer-Shell Overlay (`src/ui/components/OverlayShell.svelte`).
@@ -7,6 +11,7 @@
 	 */
 	import { untrack, type Snippet } from 'svelte';
 	import { focusTrap, shortcut } from '../lib/a11y.ts';
+	import { createDismissPolicy, dismissTopmostSurface } from '../lib/dismiss-policy.ts';
 	import { setup } from '../lib/surface.ts';
 	import { blurTarget } from '../lib/theme.ts';
 	import { getA11yStore } from '../lib/a11y-state.ts';
@@ -121,17 +126,29 @@
 		});
 	});
 
+	const dismissPolicy = createDismissPolicy({
+		id: `overlay-shell:${++nextOverlayShellId}`,
+		onDismiss: () => onClose()
+	});
+
+	$effect(() => {
+		if (open) dismissPolicy.activate();
+		else dismissPolicy.deactivate();
+		return () => dismissPolicy.dispose();
+	});
+
 	$effect(() => () => modalTransition.dispose());
 
 	const noopAttach = () => {};
 	const attachBlur = $derived(enableBlur ? blurTarget('modal') : noopAttach);
+	const handleTopmostEscape = () => {
+		if (!open) return false;
+		if (!dismissTopmostSurface()) onClose();
+		return true;
+	};
 	const attachEscape = $derived(
 		closeOnEscape
-			? shortcut('Escape', () => {
-					if (!open) return false;
-					onClose();
-					return true;
-				})
+			? shortcut('Escape', handleTopmostEscape)
 			: noopAttach
 	);
 	const attachFocusTrap = $derived(
@@ -140,7 +157,7 @@
 					active: () => open,
 					autoFocus,
 					restoreFocus,
-					onEscape: closeOnEscape ? () => onClose() : undefined
+					onEscape: closeOnEscape ? handleTopmostEscape : undefined
 				})
 			: noopAttach
 	);
