@@ -1,3 +1,7 @@
+<script module lang="ts">
+	let nextPillPopoverId = 0;
+</script>
+
 <script lang="ts">
 	/**
 	 * Reusable Lazy-Mounted Pill Popover (`src/ui/components/PillPopover.svelte`).
@@ -12,6 +16,7 @@
 	 */
 	import type { Snippet } from 'svelte';
 	import { focusTrap } from '../lib/a11y.ts';
+	import { createDismissPolicy, dismissTopmostSurface } from '../lib/dismiss-policy.ts';
 	import { animatePopover, type AnimatePopoverOptions } from '../lib/motion.ts';
 	import { setup } from '../lib/surface.ts';
 
@@ -56,6 +61,17 @@
 	} = $props();
 
 	let popoverWidget: any = null;
+	const dismissPolicy = createDismissPolicy({
+		id: `pill-popover:${++nextPillPopoverId}`,
+		groupId: 'pill-popover',
+		onDismiss: () => requestClose()
+	});
+
+	$effect(() => {
+		if (open) dismissPolicy.activate();
+		else dismissPolicy.deactivate();
+		return () => dismissPolicy.dispose();
+	});
 
 	const resolvedClass = $derived(
 		className.trim() ? `shell-popover ${className.trim()}` : 'shell-popover'
@@ -63,10 +79,12 @@
 
 	function handleMap(): void {
 		if (eager && !open) open = true;
+		dismissPolicy.activate();
 		onmap?.();
 	}
 
 	function handleClosed(): void {
+		dismissPolicy.deactivate();
 		if (open) open = false;
 		onclose?.();
 	}
@@ -95,7 +113,9 @@
 					autoFocus,
 					restoreFocus,
 					active: () => open,
-					onEscape: requestClose
+					onEscape: () => {
+						if (!dismissTopmostSurface()) requestClose();
+					}
 				})
 			: noopAttach
 	);
