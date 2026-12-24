@@ -11,6 +11,7 @@
 	import ContextMenu from './ContextMenu.svelte';
 	import PillPopover, { type PillPopoverPosition } from './PillPopover.svelte';
 	import { contextMenuTrigger } from '../lib/context-menu-trigger.ts';
+	import { resolveSlot } from '../lib/slots.svelte.ts';
 	import type { ContextMenuApi, ContextMenuItem } from '../lib/types.ts';
 
 	let {
@@ -125,8 +126,27 @@
 			lastAnnounced = '';
 		}
 	});
+	const pillSkin = $derived(resolveSlot('ui.pill'));
 </script>
 
+{#if pillSkin}
+	{@render pillSkin({
+		open,
+		active,
+		warn,
+		danger,
+		muted,
+		disabled,
+		class: className,
+		ariaLabel,
+		tooltip,
+		onclick: handleClick,
+		onscroll,
+		onmiddleclick,
+		onrightclick,
+		children
+	})}
+{:else}
 <button
 	{@attach attachButton}
 	{@attach attachContextMenu}
@@ -163,3 +183,4 @@
 
 	{@render children()}
 </button>
+{/if}

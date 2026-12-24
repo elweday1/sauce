@@ -435,9 +435,16 @@ export {
 export {
 	UI_PRIMITIVE_NAMES,
 	getPrimitiveSkinRevision,
+	getSlotRevision,
 	listActivePrimitiveSkinLayers,
+	listRegisteredSlots,
 	registerPrimitiveSkins,
+	registerSlot,
 	resolvePrimitiveSkin,
+	resolveSlot,
+	resolveSlots,
+	type SlotEntry,
+	type SlotRegistrationOptions,
 	type UiPrimitiveName,
 	type UiPrimitiveSnippetMap
-} from './lib/primitive-skins.svelte.ts';
+} from './lib/slots.svelte.ts';

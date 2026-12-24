@@ -27,6 +27,7 @@
 		SignalScope
 	} from '../lib/surface.ts';
 	import { desktopStyle } from '../lib/theme.ts';
+	import { resolveSlot } from '../lib/slots.svelte.ts';
 	import {
 		isTabletModeWidget,
 		isWidgetFocusVisible,
@@ -839,8 +840,30 @@
 			if (stopTickHandle === null) w.queue_draw?.();
 		}
 	});
+	const sliderSkin = $derived(resolveSlot('ui.slider'));
 </script>
 
+{#if sliderSkin}
+	{@render sliderSkin({
+		value,
+		min,
+		max,
+		step,
+		wheelStep,
+		size,
+		orientation,
+		muted,
+		disabled,
+		label,
+		valueText: resolvedValueText,
+		tablet,
+		accentRgb,
+		oninput,
+		onchange,
+		ondragstate,
+		onkeydown
+	})}
+{:else}
 <gsk-canvas
 	{@attach attachSlider}
 	class="shell-slider"
@@ -861,3 +884,4 @@
 	valign={size === 'capsule' || orientation === 'vertical' ? 'fill' : 'center'}
 	cursor={disabled ? undefined : 'pointer'}
 />
+{/if}
