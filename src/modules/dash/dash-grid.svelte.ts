@@ -4,8 +4,9 @@
  */
 
 import type { JsonStore } from '#sys/storage';
-import { hasSurface } from '#ui';
 import { placeGridItems, type PlacedGridItem } from '#ui/gestures';
+// Leaf import (not the `#ui` barrel): this store is bundled for plain Node in tests and must stay GTK-free.
+import { hasSurface } from '#ui/lib/surface-families.ts';
 import type { ModuleContext } from '#host';
 import { createShellStore } from '#host/state-store';
 

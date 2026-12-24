@@ -196,7 +196,10 @@ test('3. HostIpcRouter routes commands, preserves JSON-RPC ids, broadcasts pub-s
 	});
 
 	const listed = router.listTargets();
-	assert.deepEqual(Object.keys(listed), ['audio', 'host', 'lock']);
+	// `registerHostBuiltins` registers `host` plus the dot-grammar `module` target; `shell.*` must NOT be a
+	// registered target (it is a boot.ts forwarder to `host`, see host-architecture test).
+	assert.deepEqual(Object.keys(listed), ['audio', 'host', 'lock', 'module']);
+	assert.deepEqual(listed.module, ['disable', 'enable', 'list', 'reload']);
 	assert.deepEqual(listed.audio, ['increment', 'status']);
 	assert.ok(listed.host.includes('doctor') && listed.host.includes('status'));
 

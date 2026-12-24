@@ -976,3 +976,65 @@ test('the legacy `shell` IPC target stays a forwarder to `host` (never a registe
 		'do not register a `shell` IPC target — it shadows the shell->host compatibility forwarder (breaks `sauce ping`)'
 	);
 });
+
+test('shutdown is bounded: stuck async cleanups run concurrently and never exceed the deadline', async () => {
+	const loader = new ModuleLoader();
+	const disposeOrder = [];
+	for (const id of ['mod-a', 'mod-b', 'mod-c']) {
+		loader.registerBuiltinModule(id, {
+			manifest: { id, apiVersion: 1 },
+			load: async () => ({
+				// Async cleanups are only awaited when `start()` RETURNS the cleanup function.
+				start() {
+					return () => {
+						disposeOrder.push(id);
+						// An async cleanup that never settles (e.g. a hung D-Bus call).
+						return new Promise(() => {});
+					};
+				}
+			})
+		});
+	}
+	const warnings = [];
+	const host = new ShellHost({
+		config: parseHostConfig({ mode: 'minimal', modules: { 'mod-a': true, 'mod-b': true, 'mod-c': true } }).config,
+		loader,
+		onError: () => {},
+		onWarn: (m) => warnings.push(m),
+		moduleStopTimeoutMs: 10_000, // old sequential code => 3 x 10s = 30s
+		shutdownDeadlineMs: 400
+	});
+	await host.start();
+	assert.equal(host.getActiveModules().length, 3);
+
+	const t0 = Date.now();
+	await host.stop();
+	const elapsed = Date.now() - t0;
+
+	assert.ok(elapsed < 2_000, `stop() took ${elapsed}ms; must be bounded by shutdownDeadlineMs, not N x moduleStopTimeoutMs`);
+	assert.equal(host.getActiveModules().length, 0, 'every module must be deregistered even when cleanups hang');
+	assert.equal(disposeOrder.length, 3, 'every module scope must still be disposed');
+	assert.ok(warnings.some((w) => /Shutdown deadline/.test(w)), 'a deadline overrun must be reported, not silent');
+});
+
+test('shutdown still disposes module scopes in reverse start order', async () => {
+	const loader = new ModuleLoader();
+	const order = [];
+	loader.registerBuiltinModule('base', {
+		manifest: { id: 'base', apiVersion: 1, provides: 'base-cap', priority: 100 },
+		load: async () => ({ start(ctx) { ctx.scope.add(() => { order.push('base'); }); } })
+	});
+	loader.registerBuiltinModule('top', {
+		manifest: { id: 'top', apiVersion: 1, requires: { capabilities: ['base-cap'] } },
+		load: async () => ({ start(ctx) { ctx.scope.add(() => { order.push('top'); }); } })
+	});
+	const host = new ShellHost({
+		config: parseHostConfig({ mode: 'minimal', modules: { base: true, top: true } }).config,
+		loader,
+		onError: () => {},
+		onWarn: () => {}
+	});
+	await host.start();
+	await host.stop();
+	assert.deepEqual(order, ['top', 'base'], 'dependents must be disposed before their dependencies');
+});

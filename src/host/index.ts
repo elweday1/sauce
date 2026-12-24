@@ -119,6 +119,8 @@ export interface ShellHostOptions {
 	checkerOptions?: HostCheckerOptions;
 	moduleStartTimeoutMs?: number;
 	moduleStopTimeoutMs?: number;
+	/** Total shutdown budget in ms (default 3500; systemd `TimeoutStopSec` is 5s). */
+	shutdownDeadlineMs?: number;
 	semanticEmbedder?: SemanticEmbedder;
 	distDir?: string;
 	workerProcess?: WorkerProcessAdapter;
@@ -200,6 +202,8 @@ export class ShellHost {
 	readonly checkerOptions: HostCheckerOptions;
 	readonly moduleStartTimeoutMs: number;
 	readonly moduleStopTimeoutMs: number;
+	/** Total budget for `teardownAll()` — must stay below the service manager's stop timeout. */
+	readonly shutdownDeadlineMs: number;
 	readonly semantic: SemanticSettingsEngine;
 	readonly undoStack: Array<{ label: string; revertSteps: CommandStep[] }> = [];
 	readonly onWarn: (message: string) => void;
@@ -259,6 +263,7 @@ export class ShellHost {
 		this.checkerOptions = options.checkerOptions ?? options.doctorOptions ?? {};
 		this.moduleStartTimeoutMs = options.moduleStartTimeoutMs ?? 10_000;
 		this.moduleStopTimeoutMs = options.moduleStopTimeoutMs ?? 3_000;
+		this.shutdownDeadlineMs = options.shutdownDeadlineMs ?? 3_500;
 		this.distDir = options.distDir;
 		this.workerHost = new SauceCoreWorkerHost({
 			distDir: options.distDir,
@@ -791,10 +796,47 @@ export class ShellHost {
 		this.dehydrationTimers.clear();
 		for (const dormantId of [...this.dormantModules.keys()]) this.disarmDormantModule(dormantId);
 		this.surfaceActiveState.clear();
-		while (this.activeOrder.length > 0) {
-			await this.stopSingleModule(this.activeOrder[this.activeOrder.length - 1]!);
+
+		// Shutdown must fit inside the service manager's stop window (systemd `TimeoutStopSec`, 5s).
+		// Modules were previously stopped strictly one-by-one with a 3s cap EACH, so two stuck
+		// cleanups already blew the window and got the whole shell SIGABRTed. Now:
+		//  - each module's synchronous `scope.dispose()` still runs in reverse start order, but
+		//  - their async cleanups are awaited CONCURRENTLY, and
+		//  - the total is bounded by `shutdownDeadlineMs`.
+		const teardownStart = Date.now();
+		const slow: string[] = [];
+		const stopOne = async (id: string): Promise<void> => {
+			const t0 = Date.now();
+			await this.stopSingleModule(id);
+			const took = Date.now() - t0;
+			if (took >= 250) slow.push(`${id} ${took}ms`);
+		};
+		const order = [...this.activeOrder].reverse();
+		const stopping = Promise.allSettled(order.map((id) => stopOne(id)));
+		const deadline = this.shutdownDeadlineMs;
+		let timedOut = false;
+		await Promise.race([
+			stopping,
+			new Promise<void>((resolve) => {
+				const timer = setTimeout(() => {
+					timedOut = true;
+					resolve();
+				}, deadline);
+				void stopping.finally(() => clearTimeout(timer));
+			})
+		]);
+		if (timedOut) {
+			this.onWarn(
+				`Shutdown deadline (${deadline}ms) reached with ${this.activeModules.size} module(s) still stopping: ` +
+					`${[...this.activeModules.keys()].join(', ') || '(finishing)'}; continuing teardown.`
+			);
 		}
-		await this.workerHost.stop();
+		if (slow.length > 0) this.onWarn(`Slow module shutdown: ${slow.join(', ')}`);
+
+		const workerBudget = Math.max(500, deadline - (Date.now() - teardownStart));
+		await withTimeout(this.workerHost.stop(), workerBudget, 'Worker host stop').catch((err) =>
+			this.onWarn(err instanceof Error ? err.message : String(err))
+		);
 		this.hostScope?.dispose();
 		this.hostScope = null;
 		this.registry.clear();
