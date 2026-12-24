@@ -8,7 +8,7 @@
 	 * Escape dismissal, and dynamic content-fit resizing for `DockFolderStackWindow`
 	 * and `DockAppFolderWindow`.
 	 */
-	import type { Snippet } from 'svelte';
+	import { untrack, type Snippet } from 'svelte';
 	import {
 		createDismissPolicy,
 		createPresence,
@@ -83,7 +83,7 @@
 	let dismissPolicy: ReturnType<typeof createDismissPolicy> | null = null;
 
 	const presence = createPresence({
-		response: Math.max(0.12, closeDurationMs / 1000),
+		response: Math.max(0.12, untrack(() => closeDurationMs) / 1000),
 		damping: 0.96,
 		reducedMotion: () => scaleDuration(100) <= 0,
 		onPhaseChange(phase) {

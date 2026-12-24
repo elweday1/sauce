@@ -22,7 +22,7 @@ import {
 	type DbusExportHandle,
 	type ManagedObjectsMap
 } from '#sys/dbus';
-import { clamp, DisposerBag } from '#sys/util';
+import { clamp } from '#sys/util';
 import type {
 	BluetoothAdapterInfo,
 	BluetoothContract,
@@ -31,7 +31,7 @@ import type {
 	BluetoothPairingRequest
 } from './types.ts';
 import type { ModuleBehavior, ModuleContext } from '#host';
-import { classifyDevice } from '#ui';
+import { classifyDevice, createProviderLifecycle } from '#ui';
 
 const BLUEZ_BUS = 'org.bluez';
 const BLUEZ_ROOT = '/org/bluez';
@@ -112,8 +112,7 @@ export class BluezBluetoothProvider implements BluetoothContract {
 	readonly apiVersion = 1 as const;
 
 	#ctx: ModuleContext;
-	#started = false;
-	#disposers = new DisposerBag();
+	#lifecycle = createProviderLifecycle();
 	#discoveryTimer: ReturnType<typeof setTimeout> | null = null;
 	#upowerSyncTimer: ReturnType<typeof setTimeout> | null = null;
 	#deviceRebuildTimer: ReturnType<typeof setTimeout> | null = null;
@@ -178,9 +177,7 @@ export class BluezBluetoothProvider implements BluetoothContract {
 	}
 
 	#setManagedTimeout(fn: () => void, ms: number): void {
-		this.#disposers.timeout(ms, () => {
-			if (this.#started) fn();
-		});
+		this.#lifecycle.timeout(fn, ms);
 	}
 
 	#rebuildAdapters(): void {
@@ -237,10 +234,10 @@ export class BluezBluetoothProvider implements BluetoothContract {
 	}
 
 	#scheduleRebuildDevices(delayMs = 150): void {
-		if (!this.#started || this.#deviceRebuildTimer !== null) return;
+		if (!this.#lifecycle.alive || this.#deviceRebuildTimer !== null) return;
 		this.#deviceRebuildTimer = setTimeout(() => {
 			this.#deviceRebuildTimer = null;
-			if (this.#started) this.#rebuildDevices();
+			if (this.#lifecycle.alive) this.#rebuildDevices();
 		}, delayMs);
 	}
 
@@ -675,8 +672,9 @@ export class BluezBluetoothProvider implements BluetoothContract {
 				implementation: impl
 			});
 
+			const epoch = this.#lifecycle.epoch;
 			await bluezSvc.call(BLUEZ_ROOT, AGENT_MANAGER_IFACE, 'RegisterAgent', '(os)', [AGENT_PATH, 'KeyboardDisplay'], 3000);
-			if (!this.#started) {
+			if (!this.#lifecycle.isCurrent(epoch)) {
 				void bluezSvc.call(BLUEZ_ROOT, AGENT_MANAGER_IFACE, 'UnregisterAgent', '(o)', [AGENT_PATH], 1500).catch(() => {});
 				return;
 			}
@@ -712,26 +710,25 @@ export class BluezBluetoothProvider implements BluetoothContract {
 	}
 
 	async start(): Promise<void> {
-		if (this.#started) return;
-		this.#started = true;
+		if (!this.#lifecycle.start()) return;
 
 		if (!hasDbusBus('system')) return;
 
-		this.#disposers.add(
+		this.#lifecycle.track(
 			bluezSvc.watchObjectManager('/', {
 				onInitial: (managed) => {
-					if (!this.#started) return;
+					if (!this.#lifecycle.alive) return;
 					this.#applyManagedSnapshot(managed);
 					void this.#syncUpowerBatteries();
 				},
 				onInterfacesAdded: (objPath, ifaces) => {
-					if (!this.#started) return;
+					if (!this.#lifecycle.alive) return;
 					if (this.#applyInterfaces(objPath, ifaces)) {
 						this.#rebuildDevices();
 					}
 				},
 				onInterfacesRemoved: (objPath, removed) => {
-					if (!this.#started) return;
+					if (!this.#lifecycle.alive) return;
 					let dirty = false;
 					if (removed.includes(ADAPTER_IFACE) && this.#adapterMap.delete(objPath)) {
 						if (this.#userSelectedAdapterPath === objPath) {
@@ -755,7 +752,7 @@ export class BluezBluetoothProvider implements BluetoothContract {
 		);
 
 		const onBluezPropertiesChanged = (changed: Record<string, any>, meta: { path: string; ifaceName: string }) => {
-			if (!this.#started) return;
+			if (!this.#lifecycle.alive) return;
 			const objPath = meta.path;
 			const ifaceName = meta.ifaceName;
 			const wasConnected = this.#deviceMap.get(objPath)?.connected ?? false;
@@ -803,15 +800,15 @@ export class BluezBluetoothProvider implements BluetoothContract {
 		};
 
 		for (const bluezIface of [ADAPTER_IFACE, DEVICE_IFACE, BATTERY_IFACE]) {
-			this.#disposers.add(bluezSvc.watchProps(bluezIface, onBluezPropertiesChanged));
+			this.#lifecycle.track(bluezSvc.watchProps(bluezIface, onBluezPropertiesChanged));
 		}
 
 		// Watch UPower peripheral battery updates (ignoring host battery/AC adapter noise before variant unpack)
-		this.#disposers.add(
+		this.#lifecycle.track(
 			upowerSvc.watchProps(
 				UPOWER_DEVICE_IFACE,
 				() => {
-					if (this.#started) this.#scheduleUpowerSync(1200);
+					if (this.#lifecycle.alive) this.#scheduleUpowerSync(1200);
 				},
 				{
 					match: (meta) =>
@@ -825,17 +822,16 @@ export class BluezBluetoothProvider implements BluetoothContract {
 	}
 
 	#scheduleUpowerSync(delayMs = 1200): void {
-		if (!this.#started) return;
+		if (!this.#lifecycle.alive) return;
 		if (this.#upowerSyncTimer !== null) clearTimeout(this.#upowerSyncTimer);
 		this.#upowerSyncTimer = setTimeout(() => {
 			this.#upowerSyncTimer = null;
-			if (this.#started) void this.#syncUpowerBatteries();
+			if (this.#lifecycle.alive) void this.#syncUpowerBatteries();
 		}, Math.max(1000, delayMs));
 	}
 
 	stop(): void {
-		if (!this.#started) return;
-		this.#started = false;
+		if (!this.#lifecycle.alive) return;
 
 		for (const tmr of [this.#discoveryTimer, this.#upowerSyncTimer, this.#deviceRebuildTimer]) {
 			if (tmr !== null) clearTimeout(tmr);
@@ -857,13 +853,14 @@ export class BluezBluetoothProvider implements BluetoothContract {
 			// ignore
 		}
 		this.#agentExport = null;
-		this.#disposers.dispose();
+		this.#lifecycle.stop();
 	}
 
 	async #refresh(): Promise<void> {
 		try {
+			const epoch = this.#lifecycle.epoch;
 			const managed = await bluezSvc.getManagedObjects('/', 3000);
-			if (!this.#started) return;
+			if (!this.#lifecycle.isCurrent(epoch)) return;
 			this.#applyManagedSnapshot(managed);
 			await this.#syncUpowerBatteries();
 		} catch {
@@ -881,8 +878,9 @@ export class BluezBluetoothProvider implements BluetoothContract {
 		}
 		if (!hasConnected) return;
 		try {
+			const epoch = this.#lifecycle.epoch;
 			const paths = await upowerSvc.call<string[]>(UPOWER_PATH, UPOWER_IFACE, 'EnumerateDevices', undefined, undefined, 2000);
-			if (!this.#started || !Array.isArray(paths) || paths.length === 0) return;
+			if (!this.#lifecycle.isCurrent(epoch) || !Array.isArray(paths) || paths.length === 0) return;
 
 			const infos = await Promise.all(
 				paths.map(async (p) => {
@@ -899,7 +897,7 @@ export class BluezBluetoothProvider implements BluetoothContract {
 					}
 				})
 			);
-			if (!this.#started) return;
+			if (!this.#lifecycle.isCurrent(epoch)) return;
 
 			let dirty = false;
 			for (const info of infos) {
@@ -991,10 +989,10 @@ export class BluezBluetoothProvider implements BluetoothContract {
 				throw err;
 			}
 		}
-		if (!this.#started) return;
+		if (!this.#lifecycle.alive) return;
 		this.#discoveryTimer = setTimeout(() => {
 			this.#discoveryTimer = null;
-			if (this.#started) void this.stopDiscovery();
+			if (this.#lifecycle.alive) void this.stopDiscovery();
 		}, DISCOVERY_AUTO_STOP_MS);
 	}
 

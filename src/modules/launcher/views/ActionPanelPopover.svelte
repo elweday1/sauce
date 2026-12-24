@@ -8,6 +8,7 @@
 	 * - Section headers, icons, destructive styling, and keyboard shortcut badges
 	 */
 	import { setup } from '#ui/surface';
+	import { createSearchIndex } from '#sys/search';
 	import { MatIcon, createListNav } from '#ui';
 	import type { IRAction, IRActionEntry, IRActionPanel, IRActionSubmenu } from '../ir.ts';
 	import { formatShortcutLabel } from '../ir.ts';
@@ -120,34 +121,47 @@
 	});
 	const currentEntries = $derived(activeSubmenu ? activeSubmenu.items : (panel?.items ?? []));
 
+	interface IndexedActionEntry {
+		readonly entry: IRAction | IRActionSubmenu;
+		readonly sectionTitle?: string;
+	}
+
+	const indexedEntries = $derived.by<IndexedActionEntry[]>(() => {
+		const out: IndexedActionEntry[] = [];
+		for (const item of currentEntries) {
+			if (item.kind === 'section') {
+				for (const sub of item.items) {
+					out.push({ entry: sub, sectionTitle: item.title });
+				}
+			} else {
+				out.push({ entry: item });
+			}
+		}
+		return out;
+	});
+
+	const actionSearchIndex = $derived(
+		createSearchIndex(indexedEntries, (rec) =>
+			rec.sectionTitle ? [rec.entry.title, rec.sectionTitle] : [rec.entry.title]
+		)
+	);
+
 	const flatRows = $derived.by<FlatActionRow[]>(() => {
 		const out: FlatActionRow[] = [];
 		const seenIds = new Map<string, number>();
-		const q = filterText.trim().toLowerCase();
+		const seenSections = new Set<string>();
+		const matches = actionSearchIndex.search(filterText);
 
-		const pushEntry = (
-			entry: IRAction | IRActionSubmenu,
-			sectionTitle?: string
-		) => {
-			if (q && !entry.title.toLowerCase().includes(q)) return;
+		for (const { entry, sectionTitle } of matches) {
+			const header =
+				sectionTitle && !seenSections.has(sectionTitle)
+					? (seenSections.add(sectionTitle), sectionTitle)
+					: undefined;
 			const key = dedupeKey(seenIds, entry.id);
 			if (entry.kind === 'action') {
-				out.push({ id: entry.id, key, sectionTitle, action: entry });
+				out.push({ id: entry.id, key, sectionTitle: header, action: entry });
 			} else {
-				out.push({ id: entry.id, key, sectionTitle, submenu: entry });
-			}
-		};
-
-		for (const item of currentEntries) {
-			if (item.kind === 'section') {
-				let firstInSection = true;
-				for (const sub of item.items) {
-					const before = out.length;
-					pushEntry(sub, firstInSection ? item.title : undefined);
-					if (out.length > before) firstInSection = false;
-				}
-			} else {
-				pushEntry(item);
+				out.push({ id: entry.id, key, sectionTitle: header, submenu: entry });
 			}
 		}
 		return out;
