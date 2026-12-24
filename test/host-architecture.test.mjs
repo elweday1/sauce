@@ -940,3 +940,39 @@ test('16. Unified ctx.on(topic, (data, ev), { hook }) lifecycle, ev.next threadi
 
 	await host.stop();
 });
+
+test('module listing never throws on a role-less module and never hides it behind a role filter', async () => {
+	const fs = await import('node:fs');
+	const path = await import('node:path');
+	const root = path.resolve(import.meta.dirname, '..');
+	const startOps = fs.readFileSync(path.join(root, 'src/host/start-ops.ts'), 'utf8');
+	const hostIndex = fs.readFileSync(path.join(root, 'src/host/index.ts'), 'utf8');
+
+	// Listing paths must read `.role` directly instead of calling the strict throwing resolver.
+	assert.doesNotMatch(startOps, /resolveModuleRole\s*\(/, 'module.list must not call the throwing resolveModuleRole()');
+	assert.doesNotMatch(hostIndex, /resolveModuleRole\s*\(/, 'listAvailableModules() must not call the throwing resolveModuleRole()');
+
+	// An invalid (role-less) module is always surfaced, regardless of --role / default filtering.
+	assert.match(startOps, /if \(role === undefined\) return true;/);
+	assert.match(startOps, /\[no-role\]/);
+});
+
+test('resolveModuleRole is strict: explicit role required, never defaulted', async () => {
+	const { resolveModuleRole } = await import('../src/host/types.ts');
+	assert.equal(resolveModuleRole({ role: 'style' }), 'style');
+	assert.equal(resolveModuleRole({ role: 'service' }), 'service');
+	assert.throws(() => resolveModuleRole({}), /missing required "role"/);
+});
+
+test('the legacy `shell` IPC target stays a forwarder to `host` (never a registered target)', () => {
+	const router = fs.readFileSync(path.join(root, 'src/host/ipc-router.ts'), 'utf8');
+	const boot = fs.readFileSync(path.join(root, 'src/host/boot.ts'), 'utf8');
+	// boot.ts forwards shell.* -> host.* only while no real `shell` target is registered.
+	assert.match(boot, /target === 'shell' && !host\.ipc\.hasTarget\('shell'\)/);
+	// Registering a real `shell` target would silently disable that forwarder and break `sauce ping`.
+	assert.doesNotMatch(
+		router,
+		/registerTarget\(\s*'shell'/,
+		'do not register a `shell` IPC target — it shadows the shell->host compatibility forwarder (breaks `sauce ping`)'
+	);
+});

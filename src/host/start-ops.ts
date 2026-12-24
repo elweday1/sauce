@@ -20,11 +20,7 @@ import {
 	resolveModuleGraph,
 	type ResolvedModuleNode
 } from './registry.ts';
-import {
-	createHostScope,
-	resolveModuleRole,
-	type ModuleRole
-} from './types.ts';
+import { createHostScope, type ModuleRole } from './types.ts';
 import type { ShellHost } from './index.ts';
 
 export async function start(this: ShellHost): Promise<void> {
@@ -185,7 +181,10 @@ export async function start(this: ShellHost): Promise<void> {
 				const roleFilter = (['feature', 'service', 'style', 'script'] as const).find(
 					(r) => rawTokens.includes(r) || rawTokens.includes(`--role=${r}`)
 				) as ModuleRole | undefined;
-				const matchesRole = (role: ModuleRole): boolean => {
+				// A module with no declared role is invalid: never default it to a role and never hide it
+				// behind a filter — always surface it so it gets fixed.
+				const matchesRole = (role: ModuleRole | undefined): boolean => {
+					if (role === undefined) return true;
 					if (roleFilter) return role === roleFilter;
 					if (wantsAll) return true;
 					return role === 'feature' || role === 'service';
@@ -195,11 +194,12 @@ export async function start(this: ShellHost): Promise<void> {
 					return active
 						.map((m) => {
 							const manifest = this.loader.getManifest(m.id);
-							const role = resolveModuleRole(manifest ?? m.def);
+							const role = (manifest ?? m.def).role;
 							const runtime = manifest?.runtime ?? m.def.runtime ?? 'ui';
 							return {
 								id: m.id,
-								role,
+								role: role ?? null,
+								...(role === undefined ? { issues: ['manifest is missing required "role"'] } : {}),
 								runtime,
 								provides: m.provides,
 								meta: m.def.meta ?? null,
@@ -207,7 +207,7 @@ export async function start(this: ShellHost): Promise<void> {
 								surfaces: Object.keys(m.surfaces)
 							};
 						})
-						.filter((m) => matchesRole(m.role));
+						.filter((m) => matchesRole(m.role ?? undefined));
 				}
 				const rows: Array<{
 					id: string;
@@ -217,18 +217,18 @@ export async function start(this: ShellHost): Promise<void> {
 				}> = [];
 				for (const m of active) {
 					const manifest = this.loader.getManifest(m.id);
-					const role = resolveModuleRole(manifest ?? m.def);
+					const role = (manifest ?? m.def).role;
 					if (!matchesRole(role)) continue;
 					rows.push({
 						id: m.id,
-						state: '[active]',
+						state: role === undefined ? '[no-role]' : '[active]',
 						provides: m.provides.join(', '),
 						description: m.def.meta?.description ?? ''
 					});
 				}
 				for (const id of this.getDormantModules()) {
 					const manifest = this.loader.getManifest(id);
-					if (manifest && !matchesRole(resolveModuleRole(manifest))) continue;
+					if (manifest && !matchesRole(manifest.role)) continue;
 					rows.push({
 						id,
 						state: '[dormant]',
@@ -238,7 +238,7 @@ export async function start(this: ShellHost): Promise<void> {
 				}
 				for (const f of this.getFailedModules()) {
 					const manifest = this.loader.getManifest(f.id);
-					if (manifest && !matchesRole(resolveModuleRole(manifest))) continue;
+					if (manifest && !matchesRole(manifest.role)) continue;
 					rows.push({
 						id: f.id,
 						state: '[failed]',

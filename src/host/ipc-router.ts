@@ -1083,30 +1083,9 @@ export class HostIpcRouter {
 					: {})
 			}
 		);
-		const disposeShellTarget = this.registerTarget(
-			'shell',
-			{
-				doctor: () => actions.doctor(),
-				status: (format?: string) => actions.status(format)
-			},
-			{
-				doctor: {
-					label: 'Run Diagnostics',
-					description: 'Run full live shell diagnostics (alias for host.doctor)',
-					bindable: false
-				},
-				status: {
-					label: 'Shell Status',
-					description: 'Report shell runtime status (alias for host.status)',
-					argsHint: '[format]',
-					bindable: false
-				}
-			}
-		);
 		return () => {
 			disposeTarget();
 			disposeModuleTarget();
-			disposeShellTarget();
 			if (guard && this.moduleProtectionGuard === guard) {
 				this.moduleProtectionGuard = prevGuard;
 			}

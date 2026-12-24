@@ -41,7 +41,11 @@ Only touches manifest metadata, theme/style registration, and command routing �
   - Backward-compatible with existing `kind` manifests; `role` and `runtime` populated in `listAvailableModules()`.
 - [x] **1.2 Unify themes & scripts as modules (foundation):**
   - `role: "style"` and `role: "script"` are first-class manifest roles with trust-by-default (no mandatory permission manifests).
-- [x] **1.3 Dot-separated command & IPC grammar (`domain.action`):**
+- [x] **1.3 Dot-separated command & IPC grammar (`domain.action`)** — *verified against the real CLI 2026-12-24 (earlier "done" claim was only router-tested and was wrong in 3 ways, since fixed):*
+  - Fixed: `sauce module.list` threw on any role-less module (stale installed copies in `~/.local/share/sauce/modules/`); listing now flags them (`role: null`, `[no-role]`) and never hides or defaults them.
+  - Fixed: my `shell` IPC target shadowed the `shell`→`host` forwarder in `boot.ts` and broke `sauce ping`; removed (`shell.doctor` / `shell.status` work through the forwarder).
+  - Added: bare `sauce domain.action [args]` in `core/main.c` (only reached when no built-in / manifest entry matches).
+  - Guarded by tests in `test/host-architecture.test.mjs`.
   - Canonical `module` (`module.list`, `module.reload`, `module.enable`, `module.disable`, `module.fork`) and `shell` (`shell.doctor`, `shell.status`) targets registered in `src/host/ipc-router.ts`.
   - `{ target: "module.fork", args: ["dock"] }` dotted target shorthand added alongside `{ method: "host.status" }`.
   - `module.list` defaults to `feature` + `service`, with `style` / `script` / `all` / `--role=<r>` filtering in `src/host/start-ops.ts`.

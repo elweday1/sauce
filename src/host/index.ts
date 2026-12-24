@@ -29,7 +29,6 @@ import {
 	getDeclaredDbusServices,
 	getRequiredCapabilities,
 	type ActiveModuleHandle,
-	resolveModuleRole,
 	type AvailableModuleInfo,
 	type DoctorCheck,
 	type DoctorReport,
@@ -701,7 +700,7 @@ export class ShellHost {
 			out.push({
 				id,
 				...(manifest.kind ? { kind: manifest.kind } : {}),
-				role: resolveModuleRole(manifest),
+				...(manifest.role ? { role: manifest.role } : {}),
 				runtime: manifest.runtime ?? 'ui',
 				meta: Object.freeze({ ...(manifest.meta ?? {}) }),
 				provides: this.loader.getProvides(id),

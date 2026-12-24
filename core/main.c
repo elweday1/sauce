@@ -1686,6 +1686,21 @@ int main(int argc, char **argv) {
                                    dyn_entry.args_arr_s, dyn_entry.env_obj_s, dyn_entry.demo_env_obj_s,
                                    sub_argc, sub_argv);
             free_manifest_entry(&dyn_entry);
+        } else if (cmd[0] != '.' && strchr(cmd, '.') != NULL && strchr(cmd, '.')[1] != '\0') {
+            /* Bare `domain.action [args…]` shorthand — identical to `sauce call domain.action [args…]`.
+             * Only reached when no built-in or manifest-declared entry matched, so it never shadows one. */
+            char *dpos[MAX_ARGS_CAP];
+            int dn = parse_ipc_flags(sub_argc, sub_argv, &ipc_opts, dpos, MAX_ARGS_CAP);
+            const char *ddot = strchr(cmd, '.');
+            size_t dtlen = (size_t)(ddot - cmd);
+            char dtbuf[128];
+            if (dtlen < sizeof(dtbuf)) {
+                memcpy(dtbuf, cmd, dtlen);
+                dtbuf[dtlen] = '\0';
+                rc = ipc_call_target(&ipc_opts, dtbuf, ddot + 1, dn, dpos, PRETTY_NONE, NULL);
+            } else {
+                rc = 2;
+            }
         } else {
             const char *sug[3];
             int nsug = suggest_cli_commands(cmd, sug, 3);
