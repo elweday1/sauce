@@ -13,7 +13,14 @@
 	import { MonitorQuery, setWidgetCursor, setup, SignalScope } from '#ui/surface';
 	import { blurTarget, desktopStyle, sampleWidgetPalette } from '#ui/theme';
 	import type { ModuleContext } from '#host';
-	import { applyA11yToWindow, CoverImage, getA11yStore, MatIcon } from '#ui';
+	import {
+		applyA11yToWindow,
+		CoverImage,
+		createDismissPolicy,
+		dismissTopmostSurface,
+		getA11yStore,
+		MatIcon
+	} from '#ui';
 	import type { VisibleWindowRect } from './deps.types.ts';
 	import {
 		ANNOTATION_COLORS,
@@ -67,6 +74,16 @@
 	const a11yStore = getA11yStore();
 	const isTablet = $derived(Boolean(a11yStore.current.largeTargets));
 	const touchFriendly = $derived(Boolean(a11yStore.current.largeTargets || inputMode?.hasTouch));
+
+	const captureDismissPolicy = createDismissPolicy({
+		id: 'capture-overlay',
+		onDismiss: () => captureEngine.closeToolbar()
+	});
+	$effect(() => {
+		if (captureEngine.mode !== 'record' && captureEngine.toolbarOpen) captureDismissPolicy.activate();
+		else captureDismissPolicy.deactivate();
+		return () => captureDismissPolicy.dispose();
+	});
 
 	const monitorQuery = new MonitorQuery();
 	const displayEntries = $derived.by(() => {
@@ -825,7 +842,7 @@
 				redrawAllCanvases();
 			} else if (liveSel || captureEngine.lens) {
 				clearAllLensAndSel();
-			} else {
+			} else if (!dismissTopmostSurface()) {
 				captureEngine.closeToolbar();
 			}
 			return;

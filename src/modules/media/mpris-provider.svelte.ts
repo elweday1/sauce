@@ -44,7 +44,8 @@ import type {
 } from './deps.types.ts';
 import type { MediaContract, MediaLoopStatus, MediaPlayerInfo } from './types.ts';
 import type { ModuleBehavior, ModuleContext } from '#host';
-import { clamp, DisposerBag, fnv1aHex } from '#sys/util';
+import { clamp, fnv1aHex } from '#sys/util';
+import { createProviderLifecycle, type ProviderLifecycle } from '#ui/lib/provider-lifecycle.ts';
 
 const DBUS_NAME = 'org.freedesktop.DBus';
 const DBUS_PATH = '/org/freedesktop/DBus';
@@ -319,9 +320,8 @@ class MprisMediaProvider implements MediaContract {
 	readonly apiVersion = 1 as const;
 
 	#ctx: ModuleContext;
-	#started = false;
-	#disposers = new DisposerBag();
-	#playerDisposers = new Map<string, DisposerBag>();
+	#lifecycle = createProviderLifecycle();
+	#playerDisposers = new Map<string, ProviderLifecycle>();
 	#ownerToBus = new Map<string, string>();
 	#ignoredSenders = new Set<string>();
 	#discoverInFlight = false;
@@ -573,7 +573,7 @@ class MprisMediaProvider implements MediaContract {
 
 	async #fetchBytes(url: string, timeoutMs = 8000, maxBytes = MAX_ART_BYTES): Promise<Uint8Array> {
 		const stopSignal = this.#stopController?.signal;
-		if (!this.#started || stopSignal?.aborted) {
+		if (!this.#lifecycle.alive || stopSignal?.aborted) {
 			throw new Error('Provider stopped');
 		}
 		const timeoutSignal = AbortSignal.timeout(timeoutMs);
@@ -969,8 +969,7 @@ class MprisMediaProvider implements MediaContract {
 	}
 
 	async start(): Promise<void> {
-		if (this.#started) return;
-		this.#started = true;
+		if (!this.#lifecycle.start()) return;
 		this.#stopController = new AbortController();
 
 		// Subscribe to retained compositor window list (zero cross-module coupling)
@@ -995,7 +994,7 @@ class MprisMediaProvider implements MediaContract {
 					}
 				});
 			});
-			this.#disposers.add(() => {
+			this.#lifecycle.track(() => {
 				unsubWm?.();
 				unsubWinUpdate?.();
 				unsubWinDispose?.();
@@ -1006,16 +1005,16 @@ class MprisMediaProvider implements MediaContract {
 				this.#browserRev += 1;
 			};
 			for (const ev of ['host:module-enabled', 'host:module-disabled', 'host:module-reloaded', 'host:started'] as const) {
-				this.#disposers.add(this.#ctx.on(ev, bumpBrowser));
+				this.#lifecycle.track(this.#ctx.on(ev, bumpBrowser));
 			}
 		}
 
 		if (!hasDbusBus('session')) return;
 
 		// Watch MPRIS2 players appearing and disappearing
-		this.#disposers.add(
+		this.#lifecycle.track(
 			watchNameOwnerChanged('session', (name, oldOwner, newOwner) => {
-				if (!this.#started || !name.startsWith(MPRIS_PREFIX)) return;
+				if (!this.#lifecycle.alive || !name.startsWith(MPRIS_PREFIX)) return;
 				if (name === 'org.mpris.MediaPlayer2.playerctld') {
 					if (oldOwner) this.#ignoredSenders.delete(oldOwner);
 					if (newOwner) this.#ignoredSenders.add(newOwner);
@@ -1076,7 +1075,7 @@ class MprisMediaProvider implements MediaContract {
 
 	#ensurePlayerSignals(busName: string): void {
 		if (
-			!this.#started ||
+			!this.#lifecycle.alive ||
 			!busName ||
 			busName === 'org.mpris.MediaPlayer2.playerctld' ||
 			this.#playerDisposers.has(busName)
@@ -1084,26 +1083,27 @@ class MprisMediaProvider implements MediaContract {
 			return;
 		}
 
-		const bag = new DisposerBag();
+		const bag = createProviderLifecycle();
+		bag.start();
 		const svc = createDbusService('session', busName);
 		const match = (meta: { sender: string }) => !this.#ignoredSenders.has(meta.sender);
 
 		// Scope PropertiesChanged & Seeked strictly to this tracked player's bus name, path, and Player interface
-		bag.add(
+		bag.track(
 			svc.watchProps(
 				MPRIS_PLAYER_IFACE,
 				(changed) => {
-					if (this.#started) this.#applyPlayerPatch(busName, changed);
+					if (this.#lifecycle.alive) this.#applyPlayerPatch(busName, changed);
 				},
 				{ path: MPRIS_PATH, match }
 			)
 		);
-		bag.add(
+		bag.track(
 			svc.watchSignal(
 				MPRIS_PLAYER_IFACE,
 				'Seeked',
 				(unpacked) => {
-					if (!this.#started) return;
+					if (!this.#lifecycle.alive) return;
 					const posUs = Number(Array.isArray(unpacked) ? unpacked[0] : unpacked);
 					const active = this.#pickActiveRecord();
 					if (
@@ -1127,20 +1127,19 @@ class MprisMediaProvider implements MediaContract {
 		const bag = this.#playerDisposers.get(busName);
 		if (!bag) return;
 		this.#playerDisposers.delete(busName);
-		bag.dispose();
+		bag.stop();
 	}
 
 	stop(): void {
-		if (!this.#started) return;
-		this.#started = false;
+		if (!this.#lifecycle.alive) return;
 
 		this.#clearGraceHold();
 		this.#stopController?.abort();
 		this.#stopController = null;
 
-		for (const bag of this.#playerDisposers.values()) bag.dispose();
+		for (const bag of this.#playerDisposers.values()) bag.stop();
 		this.#playerDisposers.clear();
-		this.#disposers.dispose();
+		this.#lifecycle.stop();
 		this.#ownerToBus.clear();
 		this.#ignoredSenders.clear();
 		this.#lastPosSyncByBus.clear();
@@ -1163,11 +1162,11 @@ class MprisMediaProvider implements MediaContract {
 	}
 
 	async #discoverPlayers(): Promise<void> {
-		if (this.#discoverInFlight || !this.#started) return;
+		if (this.#discoverInFlight || !this.#lifecycle.alive) return;
 		this.#discoverInFlight = true;
 		try {
 			const names = await listBusNames('session', 2500);
-			if (!this.#started) return;
+			if (!this.#lifecycle.alive) return;
 
 			const tasks: Array<Promise<unknown>> = [];
 			// Cache playerctld's unique bus owner in parallel so its mirrored MPRIS signals are dropped in O(1)
@@ -1195,7 +1194,7 @@ class MprisMediaProvider implements MediaContract {
 	}
 
 	async #inspectPlayer(busName: string, knownOwner?: string): Promise<void> {
-		if (!this.#started || busName === 'org.mpris.MediaPlayer2.playerctld') return;
+		if (!this.#lifecycle.alive || busName === 'org.mpris.MediaPlayer2.playerctld') return;
 		if (this.#inspectInFlight.has(busName)) return;
 		this.#inspectInFlight.add(busName);
 		const epoch = this.#busEpochs.get(busName) ?? 0;
@@ -1220,7 +1219,7 @@ class MprisMediaProvider implements MediaContract {
 						).catch(() => null)
 					: Promise.resolve(busPid)
 			]);
-			if (!this.#started || (this.#busEpochs.get(busName) ?? 0) !== epoch) return;
+			if (!this.#lifecycle.alive || (this.#busEpochs.get(busName) ?? 0) !== epoch) return;
 
 			if (owner) this.#ownerToBus.set(owner, busName);
 
@@ -1499,7 +1498,7 @@ class MprisMediaProvider implements MediaContract {
 	}
 
 	async #syncPositionForBus(busName: string, force = false): Promise<void> {
-		if (!this.#started) return;
+		if (!this.#lifecycle.alive) return;
 		if (this.#posSyncInFlight.has(busName)) return;
 		const now = Date.now();
 		const last = this.#lastPosSyncByBus.get(busName) ?? 0;
@@ -1512,7 +1511,7 @@ class MprisMediaProvider implements MediaContract {
 				{ bus: 'session', name: busName, path: MPRIS_PATH, iface: MPRIS_PLAYER_IFACE },
 				'Position'
 			);
-			if (!this.#started) return;
+			if (!this.#lifecycle.alive) return;
 			const active = this.#pickActiveRecord();
 			if (
 				active?.busName === busName &&
@@ -1530,7 +1529,7 @@ class MprisMediaProvider implements MediaContract {
 	}
 
 	#setPlayerArtPath(busName: string, seq: number, localPath: string | null): void {
-		if (!this.#started) return;
+		if (!this.#lifecycle.alive) return;
 		if (this.#artRequestSeq.get(busName) !== seq) return;
 		const existing = this.#playersMap[busName];
 		if (!existing || existing.artLocalPath === localPath) return;
@@ -1600,14 +1599,14 @@ class MprisMediaProvider implements MediaContract {
 					const bytes = await readBytes(localPath, {
 						signal: this.#stopController?.signal
 					});
-					if (!this.#started) return;
+					if (!this.#lifecycle.alive) return;
 					if (bytes.byteLength > 0 && bytes.byteLength <= MAX_ART_BYTES) {
 						const destPath = `${cacheDir}/local_${hashArtBytes(bytes)}.img`;
 						if (existsSync(destPath)) {
 							touchFileMtime(destPath);
 						} else {
 							await writeBytes(destPath, bytes, { atomic: true, mkdir: true });
-							if (!this.#started) return;
+							if (!this.#lifecycle.alive) return;
 						}
 						if (this.#ephemeralArtCache.size >= 64) {
 							this.#ephemeralArtCache.clear();
@@ -1618,7 +1617,7 @@ class MprisMediaProvider implements MediaContract {
 						void evictArtCacheLru(cacheDir, ART_LRU_LIMIT);
 					}
 				} catch {
-					if (!this.#started || this.#artRequestSeq.get(busName) !== seq) return;
+					if (!this.#lifecycle.alive || this.#artRequestSeq.get(busName) !== seq) return;
 					if (!existsSync(localPath)) {
 						effectivePath = null;
 						this.#setPlayerArtPath(busName, seq, null);
@@ -1647,11 +1646,11 @@ class MprisMediaProvider implements MediaContract {
 
 		try {
 			const bytes = await this.#fetchBytes(targetUrl, 8000, MAX_ART_BYTES);
-			if (!this.#started || this.#artRequestSeq.get(busName) !== seq) return;
+			if (!this.#lifecycle.alive || this.#artRequestSeq.get(busName) !== seq) return;
 			if (bytes.byteLength > 0) {
 				await writeBytes(destPath, bytes, { atomic: true, mkdir: true });
 				await evictArtCacheLru(cacheDir, ART_LRU_LIMIT);
-				if (!this.#started || this.#artRequestSeq.get(busName) !== seq) return;
+				if (!this.#lifecycle.alive || this.#artRequestSeq.get(busName) !== seq) return;
 				this.#setPlayerArtPath(busName, seq, destPath);
 				await this.#maybeUpgradeHdArt(busName, seq, cacheDir, destPath, title, artist, album);
 			}
@@ -1668,7 +1667,7 @@ class MprisMediaProvider implements MediaContract {
 		artist: string,
 		album: string
 	): Promise<void> {
-		if (!this.#hdArtLookup || !this.#started) return;
+		if (!this.#hdArtLookup || !this.#lifecycle.alive) return;
 		const cleanTitle = title.replace(/\s*\([^)]*(official|video|lyrics|audio)[^)]*\)/gi, '').trim();
 		if (!cleanTitle) return;
 
@@ -1685,7 +1684,7 @@ class MprisMediaProvider implements MediaContract {
 			const term = encodeURIComponent([artist, cleanTitle, album].filter(Boolean).join(' '));
 			const searchUrl = `https://itunes.apple.com/search?term=${term}&entity=song&limit=3`;
 			const jsonBytes = await this.#fetchBytes(searchUrl, 6000, 512 * 1024);
-			if (!this.#started || this.#artRequestSeq.get(busName) !== seq) return;
+			if (!this.#lifecycle.alive || this.#artRequestSeq.get(busName) !== seq) return;
 
 			const json = JSON.parse(new TextDecoder('utf-8').decode(jsonBytes));
 			const results: any[] = Array.isArray(json?.results) ? json.results : [];
@@ -1694,12 +1693,12 @@ class MprisMediaProvider implements MediaContract {
 
 			const art600 = String(art100).replace(/\/\d+x\d+bb\./i, '/600x600bb.');
 			const imgBytes = await this.#fetchBytes(art600, 8000, MAX_ART_BYTES);
-			if (!this.#started || this.#artRequestSeq.get(busName) !== seq) return;
+			if (!this.#lifecycle.alive || this.#artRequestSeq.get(busName) !== seq) return;
 
 			if (imgBytes.byteLength > 0) {
 				await writeBytes(destPath, imgBytes, { atomic: true, mkdir: true });
 				await evictArtCacheLru(cacheDir, ART_LRU_LIMIT);
-				if (!this.#started || this.#artRequestSeq.get(busName) !== seq) return;
+				if (!this.#lifecycle.alive || this.#artRequestSeq.get(busName) !== seq) return;
 				this.#setPlayerArtPath(busName, seq, destPath);
 			}
 		} catch {

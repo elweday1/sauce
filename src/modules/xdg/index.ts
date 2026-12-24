@@ -11,6 +11,7 @@ import { defineSettings, owned, type ModuleBehavior, type ModuleContext } from '
 import { apps, paths } from '#sys/desktop';
 import { existsSync, listDirSync } from '#sys/fs';
 import { listSystemFontFamilies } from '#ui/canvas-text';
+import { useModuleConfig } from '#ui/lib/module-config.svelte.ts';
 import { xdgPortalModule } from './portal-provider.svelte.ts';
 
 export interface XdgConfig {
@@ -87,20 +88,14 @@ export const xdgModule: ModuleBehavior<XdgConfig> = {
 	async start(ctx) {
 		const stopPortal = await xdgPortalModule.start?.(ctx as unknown as ModuleContext);
 		emitTypography(ctx);
-		const unsubSetting = ctx.on('host:setting-changed', (ev: any) => {
-			if (
-				ev?.moduleId === 'xdg' &&
-				(ev?.key === 'font' || ev?.key === 'monoFont' || ev?.key === 'fontSize')
-			) {
-				emitTypography(ctx, ev?.key === 'fontSize' && ctx.config.fontSize === undefined);
+		useModuleConfig(ctx, {}, (key) => {
+			if (key === null) {
+				emitTypography(ctx);
+			} else if (key === 'font' || key === 'monoFont' || key === 'fontSize') {
+				emitTypography(ctx, key === 'fontSize' && ctx.config.fontSize === undefined);
 			}
 		});
-		const unsubApplied = ctx.on('host:config-applied', () => {
-			emitTypography(ctx);
-		});
 		return () => {
-			unsubSetting();
-			unsubApplied();
 			if (typeof stopPortal === 'function') void stopPortal();
 		};
 	},

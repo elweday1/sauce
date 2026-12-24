@@ -21,7 +21,15 @@
 	import { ref, setup } from '#ui/surface';
 	import { blurTarget } from '#ui/theme';
 	import type { ModuleContext } from '#host';
-	import { createModalTransition, getA11yStore, MatIcon, measureBounds, useMonitorMetrics } from '#ui';
+	import {
+		createDismissPolicy,
+		createModalTransition,
+		dismissTopmostSurface,
+		getA11yStore,
+		MatIcon,
+		measureBounds,
+		useMonitorMetrics
+	} from '#ui';
 	import { resolveIRColor } from './icons.ts';
 	import {
 		buildGridRowRanges,
@@ -257,6 +265,15 @@
 
 	let overlayState = $state(getLauncherState());
 	let windowVisible = $state(false);
+	const launcherDismissPolicy = createDismissPolicy({
+		id: 'launcher-overlay',
+		onDismiss: () => closeLauncher()
+	});
+	$effect(() => {
+		if (windowVisible) launcherDismissPolicy.activate();
+		else launcherDismissPolicy.deactivate();
+		return () => launcherDismissPolicy.dispose();
+	});
 	let entered = $state(false);
 	let closing = $state(false);
 	let query = $state('');
@@ -1469,7 +1486,7 @@
 			if (dropdownOpen) closeDropdown();
 			else if (pendingArgsItem) pendingArgsItem = null;
 			else if (activeFrame && escapeBehavior !== 'close_window') popActiveFrame();
-			else closeLauncher();
+			else if (!dismissTopmostSurface()) closeLauncher();
 			return consumeKey(e);
 		}
 

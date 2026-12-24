@@ -26,7 +26,8 @@ import {
 import { env } from '#sys/desktop';
 import { exec } from '#sys/process';
 import type { Unsubscribe } from '#sys/types';
-import { clamp, decodeUtf8, DisposerBag } from '#sys/util';
+import { clamp, decodeUtf8 } from '#sys/util';
+import { createProviderLifecycle } from '#ui/lib/provider-lifecycle.ts';
 import type { BluetoothContract } from './nm-deps.types.ts';
 import type {
 	EthernetState,
@@ -263,8 +264,7 @@ class NmNetworkProvider implements NetworkContract {
 	readonly apiVersion = 1 as const;
 
 	#ctx: ModuleContext;
-	#started = false;
-	#disposers = new DisposerBag();
+	#lifecycle = createProviderLifecycle();
 	#refreshTimer: ReturnType<typeof setTimeout> | null = null;
 	#scanTimer: ReturnType<typeof setTimeout> | null = null;
 	#wwanTimer: ReturnType<typeof setTimeout> | null = null;
@@ -492,17 +492,16 @@ class NmNetworkProvider implements NetworkContract {
 	}
 
 	async start(): Promise<void> {
-		if (this.#started) return;
-		this.#started = true;
+		if (!this.#lifecycle.start()) return;
 
 		if (!hasDbusBus('system')) return;
 
 		// Watch NetworkManager root PropertiesChanged (WirelessEnabled, WwanEnabled, Connectivity, ActiveConnections, State, Metered)
-		this.#disposers.add(
+		this.#lifecycle.track(
 			nmSvc.watchProps(
 				NM_IFACE,
 				(changed) => {
-					if (!this.#started) return;
+					if (!this.#lifecycle.alive) return;
 					if ('WirelessEnabled' in changed) {
 						const enabled = Boolean(changed.WirelessEnabled);
 						this.#wifiEnabled = enabled;
@@ -529,7 +528,7 @@ class NmNetworkProvider implements NetworkContract {
 
 		// Watch scoped Device / Wireless / Wired / ActiveConnection PropertiesChanged (excludes neighbor AP & IP/DHCP storms)
 		const handleScopedNmProps = (changed: Record<string, any>, meta: { path: string; ifaceName: string }) => {
-			if (!this.#started) return;
+			if (!this.#lifecycle.alive) return;
 			if (meta.ifaceName === NM_WIFI_IFACE && 'Bitrate' in changed) {
 				if (!this.#wifiDevicePath || meta.path === this.#wifiDevicePath) {
 					const bitrateKbps = Number(changed.Bitrate ?? 0);
@@ -551,7 +550,7 @@ class NmNetworkProvider implements NetworkContract {
 		};
 
 		for (const scopedIface of [NM_WIFI_IFACE, NM_DEVICE_IFACE, NM_WIRED_IFACE, NM_ACTIVE_IFACE]) {
-			this.#disposers.add(
+			this.#lifecycle.track(
 				nmSvc.watchProps(
 					scopedIface,
 					handleScopedNmProps,
@@ -564,15 +563,15 @@ class NmNetworkProvider implements NetworkContract {
 
 		// Watch Settings NewConnection / ConnectionRemoved and NM DeviceAdded / DeviceRemoved
 		const onStructureChange = () => {
-			if (this.#started) this.#scheduleRefresh(180);
+			if (this.#lifecycle.alive) this.#scheduleRefresh(180);
 		};
 		for (const sigName of ['NewConnection', 'ConnectionRemoved'] as const) {
-			this.#disposers.add(
+			this.#lifecycle.track(
 				nmSvc.watchSignal(NM_SETTINGS_IFACE, sigName, onStructureChange, { path: NM_SETTINGS_PATH })
 			);
 		}
 		for (const sigName of ['DeviceAdded', 'DeviceRemoved'] as const) {
-			this.#disposers.add(nmSvc.watchSignal(NM_IFACE, sigName, onStructureChange, { path: NM_PATH }));
+			this.#lifecycle.track(nmSvc.watchSignal(NM_IFACE, sigName, onStructureChange, { path: NM_PATH }));
 		}
 
 		// Passive ModemManager1 check (only subscribe if MM is actively running)
@@ -582,8 +581,7 @@ class NmNetworkProvider implements NetworkContract {
 	}
 
 	stop(): void {
-		if (!this.#started) return;
-		this.#started = false;
+		if (!this.#lifecycle.alive) return;
 
 		this.#stopSecretAgent();
 
@@ -596,12 +594,12 @@ class NmNetworkProvider implements NetworkContract {
 		this.#refreshQueued = false;
 		this.#wifiScanning = false;
 		this.#syncActiveApSubscription(null);
-		this.#disposers.dispose();
+		this.#lifecycle.stop();
 		this.#modemManagerActive = false;
 	}
 
 	async #initSecretAgent(): Promise<void> {
-		if (!this.#started || this.#secretAgentExport) return;
+		if (!this.#lifecycle.alive || this.#secretAgentExport) return;
 		const impl = {
 			GetSecretsAsync: (
 				[rawConn, connectionPath, settingName, hints, flags]: [
@@ -613,7 +611,7 @@ class NmNetworkProvider implements NetworkContract {
 				],
 				invocation: any
 			) => {
-				if (!this.#started) {
+				if (!this.#lifecycle.alive) {
 					invocation.return_dbus_error(
 						'org.freedesktop.NetworkManager.SecretAgent.AgentCanceled',
 						'Agent stopped'
@@ -720,7 +718,7 @@ class NmNetworkProvider implements NetworkContract {
 				implementation: impl
 			});
 			await nmSvc.call(NM_AGENT_MANAGER_PATH, NM_AGENT_MANAGER_IFACE, 'Register', '(s)', ['org.shell.NetworkSecretAgent'], 3000);
-			if (!this.#started) {
+			if (!this.#lifecycle.alive) {
 				void nmSvc.call(NM_AGENT_MANAGER_PATH, NM_AGENT_MANAGER_IFACE, 'Unregister', undefined, undefined, 2000).catch(() => {});
 				this.#stopSecretAgent();
 				return;
@@ -756,23 +754,23 @@ class NmNetworkProvider implements NetworkContract {
 	async #initModemManager(): Promise<void> {
 		try {
 			const owned = await hasBusService('system', MM_BUS, { activatable: false, timeoutMs: 1000 });
-			if (!owned || !this.#started) return;
+			if (!owned || !this.#lifecycle.alive) return;
 			this.#modemManagerActive = true;
 
 			const scheduleWwan = () => {
-				if (!this.#started) return;
+				if (!this.#lifecycle.alive) return;
 				if (this.#wwanTimer !== null) clearTimeout(this.#wwanTimer);
 				this.#wwanTimer = setTimeout(() => {
 					this.#wwanTimer = null;
-					if (this.#started) void this.#refreshWwan();
+					if (this.#lifecycle.alive) void this.#refreshWwan();
 				}, 180);
 			};
 
 			for (const member of ['InterfacesAdded', 'InterfacesRemoved'] as const) {
-				this.#disposers.add(mmSvc.watchSignal(OBJECT_MANAGER_IFACE, member, scheduleWwan, { path: MM_PATH }));
+				this.#lifecycle.track(mmSvc.watchSignal(OBJECT_MANAGER_IFACE, member, scheduleWwan, { path: MM_PATH }));
 			}
 			for (const mmIface of [MM_MODEM_IFACE, MM_3GPP_IFACE]) {
-				this.#disposers.add(mmSvc.watchProps(mmIface, scheduleWwan));
+				this.#lifecycle.track(mmSvc.watchProps(mmIface, scheduleWwan));
 			}
 		} catch {
 			// ModemManager not running
@@ -780,7 +778,7 @@ class NmNetworkProvider implements NetworkContract {
 	}
 
 	#syncActiveApSubscription(apPath: string | null): void {
-		const target = this.#started && apPath && apPath !== '/' ? apPath : null;
+		const target = this.#lifecycle.alive && apPath && apPath !== '/' ? apPath : null;
 		if (target === this.#subscribedActiveApPath) return;
 
 		if (this.#activeApUnsub) {
@@ -797,7 +795,7 @@ class NmNetworkProvider implements NetworkContract {
 		this.#activeApUnsub = nmSvc.watchProps(
 			NM_AP_IFACE,
 			(changed, meta) => {
-				if (!this.#started || meta.path !== this.#subscribedActiveApPath) return;
+				if (!this.#lifecycle.alive || meta.path !== this.#subscribedActiveApPath) return;
 				if (!('Strength' in changed)) return;
 				const activeAp = this.#apRecords.find((a) => a.inUse);
 				if (activeAp && activeAp.apPath === meta.path) {
@@ -814,12 +812,12 @@ class NmNetworkProvider implements NetworkContract {
 	}
 
 	#scheduleRefresh(delayMs = 180, includeTailscale = false): void {
-		if (!this.#started) return;
+		if (!this.#lifecycle.alive) return;
 		if (includeTailscale) this.#tailscaleDirty = true;
 		if (this.#refreshTimer !== null) clearTimeout(this.#refreshTimer);
 		this.#refreshTimer = setTimeout(() => {
 			this.#refreshTimer = null;
-			if (this.#started) void this.#refresh(false);
+			if (this.#lifecycle.alive) void this.#refresh(false);
 		}, delayMs);
 	}
 
@@ -831,7 +829,7 @@ class NmNetworkProvider implements NetworkContract {
 		}
 		this.#refreshInFlight = this.#doRefresh().finally(() => {
 			this.#refreshInFlight = null;
-			if (this.#refreshQueued && this.#started) {
+			if (this.#refreshQueued && this.#lifecycle.alive) {
 				this.#refreshQueued = false;
 				this.#scheduleRefresh(80);
 			}
@@ -842,7 +840,7 @@ class NmNetworkProvider implements NetworkContract {
 	async #doRefresh(): Promise<void> {
 		try {
 			const nmProps = await nmSvc.getProps(NM_PATH, NM_IFACE);
-			if (!this.#started) return;
+			if (!this.#lifecycle.alive) return;
 
 			const wifiEnabled = Boolean(nmProps.WirelessEnabled ?? false);
 			const wwanEnabled = Boolean(nmProps.WwanEnabled ?? false);
@@ -902,7 +900,7 @@ class NmNetworkProvider implements NetworkContract {
 					})
 				)
 			]);
-			if (!this.#started) return;
+			if (!this.#lifecycle.alive) return;
 
 			const validActives = activeInfos.filter((x): x is NonNullable<typeof x> => x !== null);
 			const validDevices = deviceInfos.filter((x): x is NonNullable<typeof x> => x !== null);
@@ -1001,7 +999,7 @@ class NmNetworkProvider implements NetworkContract {
 			} catch {
 				// NM Settings unavailable
 			}
-			if (!this.#started) return;
+			if (!this.#lifecycle.alive) return;
 
 			savedWifiList.sort((a, b) => (b.lastUsedMs ?? 0) - (a.lastUsedMs ?? 0) || a.ssid.localeCompare(b.ssid));
 			this.#savedRecords = savedWifiList;
@@ -1193,7 +1191,7 @@ class NmNetworkProvider implements NetworkContract {
 		if (!this.#modemManagerActive) return;
 		try {
 			const managed = await mmSvc.getManagedObjects(MM_PATH, 2000);
-			if (!this.#started) return;
+			if (!this.#lifecycle.alive) return;
 
 			for (const [objPath, ifaces] of Object.entries(managed)) {
 				const modem = ifaces?.[MM_MODEM_IFACE];
@@ -1292,13 +1290,13 @@ class NmNetworkProvider implements NetworkContract {
 		} catch {
 			// Ignore NM scan rate-limiting errors
 		} finally {
-			if (!this.#started) {
+			if (!this.#lifecycle.alive) {
 				this.#wifiScanning = false;
 			} else {
 				this.#scanTimer = setTimeout(() => {
 					this.#scanTimer = null;
 					this.#wifiScanning = false;
-					if (this.#started) void this.#refresh();
+					if (this.#lifecycle.alive) void this.#refresh();
 				}, 1400);
 			}
 		}

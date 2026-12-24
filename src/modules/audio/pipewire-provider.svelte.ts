@@ -28,9 +28,9 @@ import type {
 } from './types.ts';
 import { fileExistsSync, getEnv } from '#host/env';
 import { HOST_API_VERSION, type ModuleBehavior, type ModuleContext } from '#host';
-import { classifyDevice } from '#ui';
+import { classifyDevice, createProviderLifecycle } from '#ui';
 import { findNativeBinary, spawnNdjsonDaemon, type NdjsonDaemonHandle } from '#host/native';
-import { clamp, DisposerBag } from '#sys/util';
+import { clamp } from '#sys/util';
 
 
 const MONO_SINK_NAME = 'effect_input.sauce_mono';
@@ -301,9 +301,8 @@ class PipeWireAudioProvider implements AudioContract {
 	});
 
 	#ctx: ModuleContext;
-	#started = false;
+	#lifecycle = createProviderLifecycle();
 	#browserRev = $state(0);
-	#disposers = new DisposerBag();
 	#pwPrivacyDaemon: NdjsonDaemonHandle | null = null;
 	#usingNativeVideoPrivacy = false;
 	#nativeVideoPrivacy = this.#emptyVideoPrivacy();
@@ -361,8 +360,7 @@ class PipeWireAudioProvider implements AudioContract {
 	}
 
 	async start(): Promise<void> {
-		if (this.#started) return;
-		this.#started = true;
+		if (!this.#lifecycle.start()) return;
 		this.#ctx.scope.add(() => this.stop());
 
 		const rnnoisePath = findRnnoisePluginPath();
@@ -380,18 +378,18 @@ class PipeWireAudioProvider implements AudioContract {
 				this.#browserRev += 1;
 			};
 			for (const ev of ['host:module-enabled', 'host:module-disabled', 'host:module-reloaded', 'host:started'] as const) {
-				this.#disposers.add(this.#ctx.on(ev, bumpBrowser));
+				this.#lifecycle.track(this.#ctx.on(ev, bumpBrowser));
 			}
 		}
 
-		this.#disposers.add(
+		this.#lifecycle.track(
 			$effect.root(() => {
 				$effect(() => {
 					const b = this.#getBrowser();
 					void b?.connected;
 					void b?.privacyEntries;
 					untrack(() => {
-						if (this.#started) this.#recomputePrivacy();
+						if (this.#lifecycle.alive) this.#recomputePrivacy();
 					});
 				});
 			})
@@ -403,7 +401,7 @@ class PipeWireAudioProvider implements AudioContract {
 	 * privacy reporting without restarting the module. Called on `host:setting-changed`.
 	 */
 	applyConfig(): void {
-		if (!this.#started) return;
+		if (!this.#lifecycle.alive) return;
 		this.#syncVideoPrivacyWatcher();
 	}
 
@@ -421,9 +419,8 @@ class PipeWireAudioProvider implements AudioContract {
 	}
 
 	stop(): void {
-		if (!this.#started) return;
-		this.#started = false;
-		this.#disposers.dispose();
+		if (!this.#lifecycle.alive) return;
+		this.#lifecycle.stop();
 
 		if (this.#pwPrivacyDaemon) {
 			if (this.#micMeterActive) this.#pwPrivacyDaemon.sendLine('audio-stop-mic-meter');
@@ -586,7 +583,7 @@ class PipeWireAudioProvider implements AudioContract {
 				this.#recomputePrivacy();
 				// First spawn runs before the handle is assigned; sendLine queues, so defer one microtask.
 				queueMicrotask(() => {
-					if (!this.#started) return;
+					if (!this.#lifecycle.alive) return;
 					this.#send('audio-subscribe');
 					if (this.#micMeterActive) {
 						const src = this.#micMeterSource;
@@ -595,7 +592,7 @@ class PipeWireAudioProvider implements AudioContract {
 				});
 			},
 			onMessage: (msg) => {
-				if (!this.#started || !msg || typeof msg !== 'object') return;
+				if (!this.#lifecycle.alive || !msg || typeof msg !== 'object') return;
 				this.#handleDaemonMessage(msg as Record<string, unknown>);
 			}
 		});

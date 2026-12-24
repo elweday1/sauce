@@ -76,18 +76,18 @@ Tiny, pure, toolkit-agnostic building blocks in `src/ui/lib/` and `src/sys/`.
 - [x] **3.1 `ActionPipe` (`WM_ACTION_EVENTS`):** Implemented in `src/ui/lib/action-pipe.ts` with `findMissingWmActions()` parity check (exported from `#ui`).
 - [x] **3.2 `createProviderLifecycle()` (`src/ui/lib/provider-lifecycle.ts`):**
   - Owns `alive`/`epoch`, `track(unsub)`, `timeout`/`interval`, `retry` backoff, and idempotent `stop()`.
-  - Remaining: adopt in top 5 providers (`logind-idle`, `mpris`, `nm`, `bluez`, `notifications`).
+  - Migrated: `bluez`, `pipewire`, `wifi/nm`, `media/mpris` (remaining `DisposerBag` in 5 smaller modules: `udisks`, `sni`, `geoclue`, `hyprland`, `rog-z13`).
 - [x] **3.3 `createScopeMap<V>()` (`src/ui/lib/scope-map.svelte.ts`):**
   - Per-key lifetime map with `sync(activeKeys)` auto-dispose.
-  - Remaining: migrate `*ByMonitor` records in `DockSurface`, `BarSurface`, `bar-popouts`.
+  - Migrated: `magneticWaves` and `dockDndControllers` in `DockSurface.svelte` (remaining: other `*ByMonitor` records in `DockSurface`, `BarSurface`, `bar-popouts`).
 - [x] **3.4 `createBoundedCache<K, V>()` (`src/sys/bounded-cache.ts`):**
   - O(1) `Map` LRU + optional `maxBytes`, `ttlMs`, and `onEvict` disposal.
 - [x] **3.5 `createListNav()` (`src/ui/lib/list-nav.ts`):**
   - Unified `ArrowUp`/`ArrowDown`/wrap/`Home`/`End`/`PageUp`/`PageDown`/`Enter`/`Escape` handler.
 - [x] **3.6 `src/sys/search.ts`:**
-  - Pre-normalized text scoring & `createSearchIndex()` (ready to wire into launcher).
+  - Pre-normalized text scoring & `createSearchIndex()` (live in `ActionPanelPopover.svelte`).
 - [ ] **3.7 Roll out `useModuleConfig`:**
-  - Migrate modules off the `27` manual `host:setting-changed` + `19` `host:config-applied` listeners (currently only `4` use `useModuleConfig`).
+  - Migrated `xdg` and `applets/weather` (`6` modules total on `useModuleConfig`; remaining manual listeners still open).
 
 **Exit check:** Existing tests + `typecheck:fast` + `build` green; `shell.doctor` reports zero missing WM commands; top 5 providers use `ProviderLifecycle`.
 
@@ -101,13 +101,12 @@ The single biggest architectural simplification and LOC cut.
   - `placement.ts` — anchor to edge, cursor, or element rect; flip + clamp on-screen; avoid reserved insets; pixel snapping; logical **`start` / `end`** edges for RTL readiness.
   - `dismiss-policy.ts` — topmost-only `Escape` stack, `hoverGraceMs`, `focusLoss`, sibling mutual exclusion (`groupId`).
 - [x] **4.2 Lock `~8–12` skinnable `{#snippet}` primitives:**
-  - Added `src/ui/lib/primitive-skins.svelte.ts` (`UI_PRIMITIVE_NAMES`: `surface`, `button`, `toggle`, `slider`, `menuRow`, `listItem`, `progress`, `input`, `badge`, `tooltip`, `registerPrimitiveSkins`, `resolvePrimitiveSkin`) exported from `#ui`.
-  - Remaining: wire individual `src/ui/components/*.svelte` defaults to read `resolvePrimitiveSkin(...)`.
+  - Unified into `src/ui/lib/slots.svelte.ts` (`resolveSlot('ui.*')`, replacing `primitive-skins.svelte.ts`).
+  - Wired **9** core UI components (`Slider`, `StatusPill`, `ActionRow`, `EmptyState`, `StatusBanner`, `SegmentedControl`, `SelectBox`, `PanelShell`, `ControlTile`).
 - [x] **4.3 Migrate the proof slice first — the 3 dock popup windows:**
-  - `DockPopupWindow.svelte` (covering `DockFolderStackWindow` and `DockAppFolderWindow`) migrated onto `createDismissPolicy` (`groupId: 'dock-popup'`, topmost-only `Escape` stack).
-- [ ] **4.4 Migrate remaining floating/edge surfaces:**
-  - Done: `SharedPopoverHost.svelte` (`createDismissPolicy`, `groupId: 'bar-popover'`), `RadialMenuOverlay.svelte` (`createDismissPolicy` + `createListNav`), `ActionPanelPopover.svelte` (`createListNav`).
-  - Remaining: `CornerDeckSurface`, `NotificationsOverlay` / `EphemeralSurfaces`, `LauncherOverlay`, `OskOverlay`, `Capture*`.
+  - `DockPopupWindow.svelte` (covering `DockFolderStackWindow` and `DockAppFolderWindow`) migrated onto `createDismissPolicy` (`groupId: 'dock-popup'`), frame-clocked `createPresence`, and `resolvePlacement`.
+- [x] **4.4 Migrate remaining floating/edge surfaces onto `DismissPolicy`:**
+  - Done across all interactive overlays: `OverlayShell.svelte` (Notifications/Ephemeral/KeybindsHud/PowerMenu/Wallpaper/WindowSwitcher), `SharedPopoverHost.svelte`, `PillPopover.svelte`, `RadialMenuOverlay.svelte`, `DockPopupWindow.svelte`, `LauncherOverlay.svelte`, and `CaptureOverlay.svelte`.
 - [ ] **4.5 Make embedded content chromeless (slots own the chrome):**
   - Strip outer card fill, border, blur, shadow, outer padding, and fixed frame widths from `WifiPanel`, `BluetoothPanel`, `AudioPanel`, `MediaPanel`, `NotesPanel`, etc.
 - [ ] **4.6 Separate Brain vs Dumb View on non-trivial UI modules:**

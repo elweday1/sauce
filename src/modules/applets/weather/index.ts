@@ -1,4 +1,5 @@
 import { compileStyleRules } from '#ui';
+import { useModuleConfig } from '#ui/lib/module-config.svelte.ts';
 /**
  * Uniform Weather Applet Module (`src/modules/applets/weather/index.ts`).
  *
@@ -414,13 +415,9 @@ export const weatherModule: ModuleBehavior<WeatherConfig> = {
 			getNetwork: () => ctx.useOptional<NetworkContract>('network')
 		});
 
-		ctx.on('host:setting-changed', (ev) => {
-			if (ev?.moduleId === 'weather' || ev?.moduleId === 'applets/weather' || ev?.moduleId === ctx.id) {
-				store.applySetting(ev.key, ev.value);
-			}
-		});
-		ctx.on('host:config-applied', () => {
-			store.updateConfig(ctx.config);
+		useModuleConfig(ctx, {}, (key) => {
+			if (key === null) store.updateConfig(ctx.config);
+			else store.applySetting(key, (ctx.config as Record<string, unknown>)[key]);
 		});
 		ctx.scope.add(disposeWeatherStore);
 
