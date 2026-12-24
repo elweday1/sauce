@@ -22,7 +22,7 @@ import {
 import { settings } from '#sys/desktop';
 import type { GeoclueModuleConfig, LocationContract, LocationSource } from './types.ts';
 import type { ModuleBehavior, ModuleContext } from '#host';
-import { DisposerBag } from '#sys/util';
+import { createProviderLifecycle } from '#ui/lib/provider-lifecycle.ts';
 
 const GEOCLUE_BUS = 'org.freedesktop.GeoClue2';
 const GEOCLUE_MANAGER_PATH = '/org/freedesktop/GeoClue2/Manager';
@@ -94,11 +94,10 @@ class GeoclueLocationProvider implements LocationContract {
 	readonly apiVersion = 1 as const;
 
 	readonly #ctx: ModuleContext<GeoclueModuleConfig>;
-	readonly #scope = new DisposerBag();
-	readonly #clientScope = new DisposerBag();
-	readonly #requestScope = new DisposerBag();
+	readonly #scope = createProviderLifecycle();
+	readonly #clientScope = createProviderLifecycle();
+	readonly #requestScope = createProviderLifecycle();
 
-	#started = false;
 	#epoch = 0;
 	#clientPath: string | null = null;
 	#rawManagerInUse = false;
@@ -180,7 +179,7 @@ class GeoclueLocationProvider implements LocationContract {
 
 		this.#epoch += 1;
 		this.#refreshPromise = null;
-		this.#requestScope.dispose();
+		this.#requestScope.stop();
 
 		if (
 			(hadManual && (this.#manualLat === null || this.#manualLon === null)) ||
@@ -189,7 +188,7 @@ class GeoclueLocationProvider implements LocationContract {
 			this.#setLocation(null, null, '', 'none');
 		}
 
-		if (this.#started) {
+		if (this.#scope.alive) {
 			void this.refresh();
 		}
 	}
@@ -201,7 +200,7 @@ class GeoclueLocationProvider implements LocationContract {
 		this.#lon = lon;
 		this.#city = city;
 		this.#source = source;
-		if (changed && this.#started) {
+		if (changed && this.#scope.alive) {
 			this.#ctx.emit('location:updated', {
 				lat: this.#lat,
 				lon: this.#lon,
@@ -219,7 +218,7 @@ class GeoclueLocationProvider implements LocationContract {
 		this.#epoch += 1;
 		this.#refreshPromise = null;
 		this.#blocked = true;
-		this.#requestScope.dispose();
+		this.#requestScope.stop();
 		await this.#stopGeoclueClient();
 
 		// 1. Revoke any xdg-desktop-portal location permissions
@@ -255,7 +254,7 @@ class GeoclueLocationProvider implements LocationContract {
 		// 3. Mirror into GNOME location privacy setting if installed
 		this.#setGnomeLocationEnabled(false);
 
-		if (this.#started && this.#blocked) {
+		if (this.#scope.alive && this.#blocked) {
 			await this.#syncManagerInUse();
 		}
 	}
@@ -280,9 +279,9 @@ class GeoclueLocationProvider implements LocationContract {
 
 		this.#setGnomeLocationEnabled(true);
 
-		if (this.#started && !this.#blocked) {
+		if (this.#scope.alive && !this.#blocked) {
 			await this.#syncManagerInUse();
-			if (this.#started && !this.#blocked && this.#source === 'none') {
+			if (this.#scope.alive && !this.#blocked && this.#source === 'none') {
 				void this.refresh();
 			}
 		}
@@ -306,7 +305,7 @@ class GeoclueLocationProvider implements LocationContract {
 	}
 
 	async #syncManagerInUse(): Promise<void> {
-		if (!this.#started) return;
+		if (!this.#scope.alive) return;
 		try {
 			const val = await getProp<boolean>(
 				{
@@ -317,10 +316,10 @@ class GeoclueLocationProvider implements LocationContract {
 				},
 				'InUse'
 			);
-			if (!this.#started) return;
+			if (!this.#scope.alive) return;
 			this.#setRawManagerInUse(Boolean(val));
 		} catch {
-			if (this.#started) this.#setRawManagerInUse(false);
+			if (this.#scope.alive) this.#setRawManagerInUse(false);
 		}
 	}
 
@@ -335,10 +334,10 @@ class GeoclueLocationProvider implements LocationContract {
 				},
 				GEOCLUE_MANAGER_SCHEMA
 			);
-			this.#scope.add(() => managerClient.dispose());
-			this.#scope.add(
+			this.#scope.track(() => managerClient.dispose());
+			this.#scope.track(
 				managerClient.watchProps((changed, invalidated) => {
-					if (!this.#started) return;
+					if (!this.#scope.alive) return;
 					if ('InUse' in changed) {
 						this.#setRawManagerInUse(Boolean(changed.InUse));
 					} else if (invalidated.includes('InUse')) {
@@ -353,7 +352,7 @@ class GeoclueLocationProvider implements LocationContract {
 		try {
 			const unwatch = watchName('system', GEOCLUE_BUS, {
 				onAppear: () => {
-					if (!this.#started) return;
+					if (!this.#scope.alive) return;
 					void this.#syncManagerInUse();
 					if (
 						!this.#blocked &&
@@ -365,23 +364,22 @@ class GeoclueLocationProvider implements LocationContract {
 					}
 				},
 				onVanish: () => {
-					this.#clientScope.dispose();
+					this.#clientScope.stop();
 					this.#clientPath = null;
 					this.#selfQueryActive = false;
 					this.#setRawManagerInUse(false);
 				}
 			});
-			this.#scope.add(unwatch);
+			this.#scope.track(unwatch);
 		} catch {
 			// ignore headless
 		}
 	}
 
 	async start(): Promise<void> {
-		if (this.#started) return;
-		this.#started = true;
+		if (!this.#scope.start()) return;
 		this.#applyConfig();
-		this.#scope.add(
+		this.#scope.track(
 			this.#ctx.on('host:setting-changed', (ev) => {
 				if (ev?.moduleId === this.#ctx.id) {
 					this.#reapplyConfig();
@@ -393,13 +391,12 @@ class GeoclueLocationProvider implements LocationContract {
 	}
 
 	stop(): void {
-		if (!this.#started) return;
-		this.#started = false;
+		if (!this.#scope.alive) return;
 		this.#epoch += 1;
 		this.#refreshPromise = null;
 
-		this.#requestScope.dispose();
-		this.#scope.dispose();
+		this.#requestScope.stop();
+		this.#scope.stop();
 		this.#teardownGeoclue();
 
 		this.#rawManagerInUse = false;
@@ -424,7 +421,7 @@ class GeoclueLocationProvider implements LocationContract {
 	}
 
 	#teardownGeoclue(): void {
-		this.#clientScope.dispose();
+		this.#clientScope.stop();
 		this.#selfQueryActive = false;
 		const path = this.#clientPath;
 		this.#clientPath = null;
@@ -438,7 +435,7 @@ class GeoclueLocationProvider implements LocationContract {
 	 * the shell releases GeoClue2 immediately after obtaining a fix (or timing out).
 	 */
 	async #stopGeoclueClient(): Promise<void> {
-		this.#clientScope.dispose();
+		this.#clientScope.stop();
 
 		const path = this.#clientPath;
 		this.#clientPath = null;
@@ -447,7 +444,7 @@ class GeoclueLocationProvider implements LocationContract {
 		}
 
 		this.#selfQueryActive = false;
-		if (this.#started) {
+		if (this.#scope.alive) {
 			await this.#syncManagerInUse();
 		} else {
 			this.#recomputeInUse();
@@ -455,7 +452,7 @@ class GeoclueLocationProvider implements LocationContract {
 	}
 
 	async refresh(): Promise<void> {
-		if (!this.#started) return;
+		if (!this.#scope.alive) return;
 		if (this.#refreshPromise && this.#refreshEpoch === this.#epoch) {
 			return this.#refreshPromise;
 		}
@@ -472,7 +469,7 @@ class GeoclueLocationProvider implements LocationContract {
 	}
 
 	async #runRefresh(epoch: number): Promise<void> {
-		const isCurrent = () => this.#started && epoch === this.#epoch;
+		const isCurrent = () => this.#scope.alive && epoch === this.#epoch;
 
 		// 1. Manual configuration takes absolute priority (zero D-Bus or network traffic)
 		if (this.#manualLat !== null && this.#manualLon !== null) {
@@ -499,7 +496,7 @@ class GeoclueLocationProvider implements LocationContract {
 	}
 
 	async #readGeoclueLocation(locPath: string, epoch: number): Promise<boolean> {
-		if (!this.#started || epoch !== this.#epoch || this.#blocked || !locPath || locPath === '/') {
+		if (!this.#scope.alive || epoch !== this.#epoch || this.#blocked || !locPath || locPath === '/') {
 			return false;
 		}
 		try {
@@ -509,7 +506,7 @@ class GeoclueLocationProvider implements LocationContract {
 				path: locPath,
 				iface: GEOCLUE_LOCATION_IFACE
 			});
-			if (!this.#started || epoch !== this.#epoch || this.#blocked) return false;
+			if (!this.#scope.alive || epoch !== this.#epoch || this.#blocked) return false;
 			const lat = parseFiniteCoord(props.Latitude, -90, 90);
 			const lon = parseFiniteCoord(props.Longitude, -180, 180);
 			if (lat === null || lon === null) return false;
@@ -525,7 +522,7 @@ class GeoclueLocationProvider implements LocationContract {
 		if (!hasDbusBus('system')) return false;
 
 		await this.#stopGeoclueClient();
-		if (!this.#started || epoch !== this.#epoch || this.#blocked) return false;
+		if (!this.#scope.alive || epoch !== this.#epoch || this.#blocked) return false;
 
 		this.#selfQueryActive = true;
 		this.#recomputeInUse();
@@ -544,7 +541,7 @@ class GeoclueLocationProvider implements LocationContract {
 				AbortSignal.timeout(2500)
 			);
 			if (
-				!this.#started ||
+				!this.#scope.alive ||
 				epoch !== this.#epoch ||
 				this.#blocked ||
 				typeof clientPath !== 'string' ||
@@ -565,7 +562,7 @@ class GeoclueLocationProvider implements LocationContract {
 				iface: GEOCLUE_CLIENT_IFACE
 			};
 			const client = createDbusClient(clientTarget, GEOCLUE_CLIENT_SCHEMA);
-			this.#clientScope.add(() => client.dispose());
+			this.#clientScope.start(), this.#clientScope.track(() => client.dispose());
 
 			// Configure DesktopId & city-level accuracy before Start()
 			await Promise.allSettled([
@@ -573,7 +570,7 @@ class GeoclueLocationProvider implements LocationContract {
 				client.setProp('RequestedAccuracyLevel', GCLUE_ACCURACY_CITY),
 				client.setProp('DistanceThreshold', GEOCLUE_DISTANCE_THRESHOLD_M)
 			]);
-			if (!this.#started || epoch !== this.#epoch || this.#blocked) {
+			if (!this.#scope.alive || epoch !== this.#epoch || this.#blocked) {
 				await this.#stopGeoclueClient();
 				return false;
 			}
@@ -587,7 +584,7 @@ class GeoclueLocationProvider implements LocationContract {
 					resolved = true;
 					resolve(ok);
 				};
-				this.#clientScope.add(() => settleFix(false));
+				this.#clientScope.start(), this.#clientScope.track(() => settleFix(false));
 			});
 
 			let readingLoc = false;
@@ -606,9 +603,9 @@ class GeoclueLocationProvider implements LocationContract {
 				}
 			};
 
-			this.#clientScope.add(
+			this.#clientScope.start(), this.#clientScope.track(
 				client.watchSignal('LocationUpdated', (_oldLoc, newLoc) => {
-					if (!this.#started || epoch !== this.#epoch || this.#blocked) return;
+					if (!this.#scope.alive || epoch !== this.#epoch || this.#blocked) return;
 					const newLocPath = String(newLoc ?? '');
 					if (newLocPath && newLocPath !== '/') {
 						void handleLocPath(newLocPath);
@@ -617,13 +614,13 @@ class GeoclueLocationProvider implements LocationContract {
 			);
 
 			// Hard ceiling: never leave a GeoClue2 client running indefinitely if no fix arrives.
-			this.#clientScope.timeoutSeconds(GEOCLUE_CLIENT_TIMEOUT_SEC, () => {
+			this.#clientScope.timeout(() => {
 				settleFix?.(false);
 				void this.#stopGeoclueClient();
-			});
+			}, GEOCLUE_CLIENT_TIMEOUT_SEC * 1000);
 
 			await call(clientTarget, 'Start', undefined, undefined, AbortSignal.timeout(3000));
-			if (!this.#started || epoch !== this.#epoch || this.#blocked) {
+			if (!this.#scope.alive || epoch !== this.#epoch || this.#blocked) {
 				await this.#stopGeoclueClient();
 				return false;
 			}
@@ -652,9 +649,10 @@ class GeoclueLocationProvider implements LocationContract {
 	}
 
 	async #tryIpGeolocation(epoch: number): Promise<boolean> {
-		if (!this.#started || epoch !== this.#epoch || this.#blocked) return false;
+		if (!this.#scope.alive || epoch !== this.#epoch || this.#blocked) return false;
 		const ac = new AbortController();
-		const removeCancel = this.#requestScope.add(() => ac.abort());
+		this.#requestScope.start();
+		this.#requestScope.track(() => ac.abort());
 		const timeoutSig = AbortSignal.timeout(Math.round(IP_LOOKUP_TIMEOUT_SEC * 1000));
 		const signal =
 			typeof AbortSignal.any === 'function' ? AbortSignal.any([ac.signal, timeoutSig]) : ac.signal;
@@ -665,7 +663,7 @@ class GeoclueLocationProvider implements LocationContract {
 			const buf = await res.arrayBuffer();
 			if (buf.byteLength > IP_LOOKUP_MAX_BYTES) return false;
 			const geo = JSON.parse(new TextDecoder('utf-8').decode(buf)) as Record<string, unknown>;
-			if (!this.#started || epoch !== this.#epoch || this.#blocked) return false;
+			if (!this.#scope.alive || epoch !== this.#epoch || this.#blocked) return false;
 			if (!geo || typeof geo !== 'object' || geo.success === false) return false;
 
 			const lat = parseFiniteCoord(geo.latitude, -90, 90);
@@ -680,7 +678,7 @@ class GeoclueLocationProvider implements LocationContract {
 		} catch {
 			return false;
 		} finally {
-			removeCancel();
+			this.#requestScope.stop();
 		}
 	}
 }

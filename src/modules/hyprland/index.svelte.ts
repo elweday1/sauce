@@ -25,7 +25,8 @@ import {
 import { monitors } from '#sys/desktop';
 import { writeText } from '#sys/fs';
 import { execAsync } from '#sys/process';
-import { DisposerBag, boolMapsEqual } from '#sys/util';
+import { boolMapsEqual } from '#sys/util';
+import { createProviderLifecycle } from '#ui/lib/provider-lifecycle.ts';
 import {
 	createUnixLineStream,
 	installWmEventBusBridge,
@@ -557,8 +558,7 @@ class HyprlandCompositorProvider implements CompositorContract {
 	readonly name = 'hyprland';
 
 	#ctx: ModuleContext;
-	#scope = new DisposerBag();
-	#started = false;
+	#scope = createProviderLifecycle();
 	#generation = 0;
 
 	#workspaces = $state.raw<WorkspaceInfo[]>([]);
@@ -597,9 +597,12 @@ class HyprlandCompositorProvider implements CompositorContract {
 		const self = this;
 
 		this.#stream = createUnixLineStream({
-			isStarted: () => this.#started,
+			isStarted: () => this.#scope.alive,
 			resolveSocketPath: () => resolveHyprSocket2Path(getHyprSig()),
-			scope: this.#scope,
+			scope: {
+				add: (fn) => this.#scope.track(fn),
+				timeout: (ms, fn) => this.#scope.timeout(fn, ms)
+			},
 			onLine: (line) => this.#handleSocket2Line(line)
 		});
 
@@ -765,16 +768,15 @@ class HyprlandCompositorProvider implements CompositorContract {
 	}
 
 	async start(): Promise<void> {
-		if (this.#started) return;
-		this.#started = true;
+		if (!this.#scope.start()) return;
 		this.#generation += 1;
 
 		this.#ctx.scope.add(() => this.stop());
 
 		// Watch monitor hotplug/unplug via #sys/desktop
-		this.#scope.add(
+		this.#scope.track(
 			monitors.subscribe(() => {
-				if (!this.#started) return;
+				if (!this.#scope.alive) return;
 				this.#scheduleRefresh(60);
 			})
 		);
@@ -786,8 +788,7 @@ class HyprlandCompositorProvider implements CompositorContract {
 	}
 
 	stop(): void {
-		if (!this.#started) return;
-		this.#started = false;
+		if (!this.#scope.alive) return;
 		this.#generation += 1;
 		this.#refreshInFlight = false;
 		this.#refreshQueued = false;
@@ -802,13 +803,13 @@ class HyprlandCompositorProvider implements CompositorContract {
 		this.#stream.close();
 		this.#wmBridge?.resetActiveMonitor();
 		this.#wmBridge = null;
-		this.#scope.dispose();
+		this.#scope.stop();
 	}
 
 	#installWmBusBridge(): void {
 		this.#wmBridge = installWmEventBusBridge({
 			ctx: this.#ctx,
-			scope: this.#scope,
+			scope: { add: (fn) => this.#scope.track(fn) },
 			backend: 'hyprland',
 			overviewSupported: false,
 			getWorkspaces: () => this.#workspaces,
@@ -838,13 +839,13 @@ class HyprlandCompositorProvider implements CompositorContract {
 	/* ---------- Event-Driven Socket2 Listener (0 Hz when idle) ---------- */
 
 	#scheduleRefresh(delayMs = 16): void {
-		if (!this.#started || this.#cancelRefreshTimer) return;
-		this.#cancelRefreshTimer = this.#scope.timeout(delayMs, () => {
+		if (!this.#scope.alive || this.#cancelRefreshTimer) return;
+		this.#cancelRefreshTimer = this.#scope.timeout(() => {
 			this.#cancelRefreshTimer = null;
-			if (this.#started) {
+			if (this.#scope.alive) {
 				void this.#refreshState();
 			}
-		});
+		}, delayMs);
 	}
 
 	#handleSocket2Line(line: string): void {
@@ -888,7 +889,7 @@ class HyprlandCompositorProvider implements CompositorContract {
 	/* ---------- Single-Flight State Refresh ---------- */
 
 	async #refreshState(): Promise<void> {
-		if (!this.#started) return;
+		if (!this.#scope.alive) return;
 		if (this.#refreshInFlight) {
 			this.#refreshQueued = true;
 			return;
@@ -905,7 +906,7 @@ class HyprlandCompositorProvider implements CompositorContract {
 				hyprctlJson<RawHyprDevices>('devices')
 			]);
 
-			if (!this.#started || gen !== this.#generation) return;
+			if (!this.#scope.alive || gen !== this.#generation) return;
 
 			if (Array.isArray(mons)) {
 				this.#activeWorkspaceByOutput.clear();
@@ -1035,7 +1036,7 @@ class HyprlandCompositorProvider implements CompositorContract {
 			this.#wmBridge?.publish();
 		} finally {
 			this.#refreshInFlight = false;
-			if (this.#refreshQueued && this.#started) {
+			if (this.#refreshQueued && this.#scope.alive) {
 				this.#refreshQueued = false;
 				this.#scheduleRefresh(16);
 			}
@@ -1115,7 +1116,7 @@ class HyprlandCompositorProvider implements CompositorContract {
 		const publishBinds = async () => {
 			const gen = this.#generation;
 			const binds = await this.#fetchFormattedBinds();
-			if (!this.#started || gen !== this.#generation) return;
+			if (!this.#scope.alive || gen !== this.#generation) return;
 			if (keybindsHandle && !keybindsHandle.disposed) {
 				keybindsHandle.emit({ backend: 'hyprland', writable: true, binds });
 			} else {
@@ -1329,7 +1330,7 @@ class HyprlandCompositorProvider implements CompositorContract {
 			})
 		];
 
-		this.#scope.add(() => {
+		this.#scope.track(() => {
 			for (const off of unsubs) off();
 			inputHandle?.dispose?.('stopped');
 			cursorHandle?.dispose?.('stopped');

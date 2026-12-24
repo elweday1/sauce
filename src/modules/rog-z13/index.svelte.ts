@@ -25,7 +25,7 @@ import type { SessionContract } from './deps.types.ts';
 import { exec, execAsync } from '#sys/process';
 import { findProgramInPathSync, readTextFileSync } from '#host/env';
 import { HOST_API_VERSION, type ModuleBehavior, type ModuleContext } from '#host';
-import { DisposerBag } from '#sys/util';
+import { createProviderLifecycle } from '#ui/lib/provider-lifecycle.ts';
 import { StandardLinuxHardwareProvider } from '#ui/lib/standard-linux-hardware.svelte.ts';
 
 type Z13Profile = 'quiet' | 'balanced' | 'performance';
@@ -111,8 +111,7 @@ class RogZ13HardwareProvider implements HardwareContract {
 
 	#ctx: ModuleContext;
 	#base: StandardLinuxHardwareProvider;
-	#scope = new DisposerBag();
-	#started = false;
+	#scope = createProviderLifecycle();
 	#runSeq = 0;
 	#profileSeq = 0;
 	#profileMutationGen = 0;
@@ -331,8 +330,7 @@ class RogZ13HardwareProvider implements HardwareContract {
 	}
 
 	async start(): Promise<void> {
-		if (this.#started) return;
-		this.#started = true;
+		if (!this.#scope.start()) return;
 		const seq = ++this.#runSeq;
 		this.#ctx.scope.add(() => this.stop());
 
@@ -342,7 +340,7 @@ class RogZ13HardwareProvider implements HardwareContract {
 			this.stop();
 			throw err;
 		}
-		if (!this.#started || this.#runSeq !== seq) return;
+		if (!this.#scope.alive || this.#runSeq !== seq) return;
 
 		if (this.#base.chargeLimit) {
 			this.#batteryLimit = this.#base.chargeLimit.threshold;
@@ -355,11 +353,11 @@ class RogZ13HardwareProvider implements HardwareContract {
 		const session = this.#ctx.useOptional<SessionContract>('session');
 		if (session?.onResume) {
 			const unsub = session.onResume(() => {
-				if (this.#started && !this.#isSessionPaused()) {
+				if (this.#scope.alive && !this.#isSessionPaused()) {
 					void this.refresh();
 				}
 			});
-			this.#scope.add(unsub);
+			this.#scope.track(unsub);
 		}
 
 		// Initial lazy hydration in background (skipped if already locked/DPMS off).
@@ -414,26 +412,26 @@ class RogZ13HardwareProvider implements HardwareContract {
 			$effect(() => clHandle.emit(readCharge()));
 		});
 
-		this.#scope.add(() => {
+		this.#scope.track(() => {
 			stopEffects();
 			for (const h of [ppHandle, telHandle, ctrlHandle, clHandle]) h.dispose('stopped');
 		});
 
-		this.#scope.add(
+		this.#scope.track(
 			ctx.on<{ profile?: string }>('hardware:set-power-profile', (p) => {
 				if (p?.profile && this.powerProfiles) {
 					void this.powerProfiles.set(p.profile).catch(() => {});
 				}
 			})
 		);
-		this.#scope.add(
+		this.#scope.track(
 			ctx.on<{ enabled?: boolean; threshold?: number }>('hardware:set-charge-limit', (p) => {
 				if (this.chargeLimit && typeof p?.enabled === 'boolean') {
 					void this.chargeLimit.set(p.enabled, p.threshold).catch(() => {});
 				}
 			})
 		);
-		this.#scope.add(
+		this.#scope.track(
 			ctx.on('hardware:refresh', () => {
 				void this.refresh?.().catch(() => {});
 			})
@@ -441,17 +439,16 @@ class RogZ13HardwareProvider implements HardwareContract {
 	}
 
 	stop(): void {
-		if (!this.#started) return;
-		this.#started = false;
+		if (!this.#scope.alive) return;
 		this.#runSeq++;
 		this.#refreshInFlight = null;
 		this.#pendingOps = 0;
-		this.#scope.dispose();
+		this.#scope.stop();
 		this.#base.stop();
 	}
 
 	async refresh(): Promise<void> {
-		if (!this.#started || this.#isSessionPaused()) return;
+		if (!this.#scope.alive || this.#isSessionPaused()) return;
 		await this.#refreshAll(true);
 	}
 
@@ -477,13 +474,13 @@ class RogZ13HardwareProvider implements HardwareContract {
 	}
 
 	async #refreshStatusOnly(): Promise<void> {
-		if (!this.#started) return;
+		if (!this.#scope.alive) return;
 		const runSeq = this.#runSeq;
 		const profileGen = this.#profileMutationGen;
 		const limitGen = this.#limitMutationGen;
 		try {
 			const out = await execAsync(['z13ctl', 'status']);
-			if (!this.#started || this.#runSeq !== runSeq) return;
+			if (!this.#scope.alive || this.#runSeq !== runSeq) return;
 			const parsed = parseZ13Status(out);
 			this.#apuTempC = parsed.apuTempC;
 			this.#packagePowerW = parsed.packagePowerW;
@@ -504,14 +501,14 @@ class RogZ13HardwareProvider implements HardwareContract {
 	}
 
 	async #refreshArmouryFlags(): Promise<void> {
-		if (!this.#started) return;
+		if (!this.#scope.alive) return;
 		const runSeq = this.#runSeq;
 		const armouryGen = this.#armouryMutationGen;
 		const [bootRaw, odRaw] = await Promise.all([
 			execAsync(['z13ctl', 'bootsound', '--get']).catch(() => ''),
 			execAsync(['z13ctl', 'paneloverdrive', '--get']).catch(() => '')
 		]);
-		if (!this.#started || this.#runSeq !== runSeq || this.#armouryMutationGen !== armouryGen) return;
+		if (!this.#scope.alive || this.#runSeq !== runSeq || this.#armouryMutationGen !== armouryGen) return;
 		const bootVal = parseBinaryFlagOutput(bootRaw);
 		if (bootVal !== null) this.#bootSound = bootVal;
 		const odVal = parseBinaryFlagOutput(odRaw);
@@ -525,17 +522,17 @@ class RogZ13HardwareProvider implements HardwareContract {
 		rollback: () => void;
 		isLatest?: () => boolean;
 	}): Promise<void> {
-		if (!this.#started) return;
+		if (!this.#scope.alive) return;
 		const runSeq = this.#runSeq;
 		opts.apply();
 		this.#pendingOps++;
 		try {
 			await opts.execute();
-			if (this.#started && this.#runSeq === runSeq && (opts.isLatest?.() ?? true)) {
+			if (this.#scope.alive && this.#runSeq === runSeq && (opts.isLatest?.() ?? true)) {
 				await opts.refresh();
 			}
 		} catch {
-			if (this.#started && this.#runSeq === runSeq && (opts.isLatest?.() ?? true)) {
+			if (this.#scope.alive && this.#runSeq === runSeq && (opts.isLatest?.() ?? true)) {
 				opts.rollback();
 			}
 		} finally {

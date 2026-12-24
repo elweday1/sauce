@@ -12,7 +12,8 @@
 import { createDbusService, hasBusService, hasDbusBus } from '#sys/dbus';
 import { apps, volumes } from '#sys/desktop';
 import { readText, statFs } from '#sys/fs';
-import { clamp, decodeUtf8, DisposerBag } from '#sys/util';
+import { clamp, decodeUtf8 } from '#sys/util';
+import { createProviderLifecycle } from '#ui/lib/provider-lifecycle.ts';
 import type { EventEmitter, EventHandle, ModuleContext } from '#host';
 import { openUriInAppScope } from '#ui';
 import type { DriveHealthInfo, StorageDrive, StorageMount, StorageService } from './types.ts';
@@ -178,8 +179,7 @@ class UdisksStorage implements StorageService {
 	readonly apiVersion = 1 as const;
 
 	#ctx: ModuleContext<any>;
-	#started = false;
-	#disposers = new DisposerBag();
+	#lifecycle = createProviderLifecycle();
 	#refreshTimer: ReturnType<typeof setTimeout> | null = null;
 	#refreshInFlight: Promise<void> | null = null;
 	#refreshQueued = false;
@@ -209,14 +209,13 @@ class UdisksStorage implements StorageService {
 	}
 
 	async start(): Promise<void> {
-		if (this.#started) return;
-		this.#started = true;
+		if (!this.#lifecycle.start()) return;
 
 		const onChange = () => this.#scheduleRefresh(160);
 		if (hasDbusBus('system')) {
 			const tryWatch = (fn: () => () => void) => {
 				try {
-					this.#disposers.add(fn());
+					this.#lifecycle.track(fn());
 				} catch {
 					// ignore signal subscription failure
 				}
@@ -236,14 +235,13 @@ class UdisksStorage implements StorageService {
 		}
 
 		// Watch volume monitor for MTP/PTP phones & GVfs network mounts (SMB/SFTP/WebDAV/NFS)
-		this.#disposers.add(volumes.subscribe(onChange));
+		this.#lifecycle.track(volumes.subscribe(onChange));
 
 		await this.#refresh();
 	}
 
 	stop(): void {
-		if (!this.#started) return;
-		this.#started = false;
+		if (!this.#lifecycle.alive) return;
 		this.#refreshQueued = false;
 
 		if (this.#refreshTimer !== null) {
@@ -272,30 +270,30 @@ class UdisksStorage implements StorageService {
 		this.#emitDriveToast?.dispose?.();
 		this.#emitDriveToast = null;
 
-		this.#disposers.dispose();
+		this.#lifecycle.stop();
 		this.#records = [];
 		this.#knownDriveIds.clear();
 		this.#hydrated = false;
 	}
 
 	#scheduleRefresh(delayMs: number): void {
-		if (!this.#started) return;
+		if (!this.#lifecycle.alive) return;
 		if (this.#refreshTimer !== null) clearTimeout(this.#refreshTimer);
 		this.#refreshTimer = setTimeout(() => {
 			this.#refreshTimer = null;
-			if (this.#started) void this.#refresh();
+			if (this.#lifecycle.alive) void this.#refresh();
 		}, delayMs);
 	}
 
 	#refresh(): Promise<void> {
-		if (!this.#started) return Promise.resolve();
+		if (!this.#lifecycle.alive) return Promise.resolve();
 		if (this.#refreshInFlight) {
 			this.#refreshQueued = true;
 			return this.#refreshInFlight;
 		}
 		this.#refreshInFlight = this.#doRefresh().finally(() => {
 			this.#refreshInFlight = null;
-			const shouldReplay = this.#refreshQueued && this.#started;
+			const shouldReplay = this.#refreshQueued && this.#lifecycle.alive;
 			this.#refreshQueued = false;
 			if (shouldReplay) {
 				void this.#refresh();
@@ -315,7 +313,7 @@ class UdisksStorage implements StorageService {
 			} catch {
 				// UDisks2 unavailable — still collect VolumeMonitor & /proc/self/mounts
 			}
-			if (!this.#started) return;
+			if (!this.#lifecycle.alive) return;
 
 			const drivePropsMap = new Map<string, Record<string, any>>();
 			const driveHealthMap = new Map<string, DriveHealthInfo>();
@@ -487,7 +485,7 @@ class UdisksStorage implements StorageService {
 
 			// Supplement mounts from /proc/self/mounts (zero df forks) so btrfs/root subvolumes are included
 			const procMounts = await readProcMountsAsync(abortCtrl.signal);
-			if (!this.#started) return;
+			if (!this.#lifecycle.alive) return;
 			for (const pm of procMounts) {
 				if (!rawMounts.has(pm.mountPoint)) {
 					rawMounts.set(pm.mountPoint, pm);
@@ -502,7 +500,7 @@ class UdisksStorage implements StorageService {
 					return { meta: m, stats };
 				})
 			);
-			if (!this.#started) return;
+			if (!this.#lifecycle.alive) return;
 
 			const usageByMount = new Map<string, FsUsageStats>();
 			const mounts: StorageMount[] = [];
@@ -600,7 +598,7 @@ class UdisksStorage implements StorageService {
 	}
 
 	#notifyDriveAdded(drive: StorageDrive): void {
-		if (!this.#started) return;
+		if (!this.#lifecycle.alive) return;
 		this.#ensureDriveEmitters();
 		if (!this.#emitDrivePreview) return;
 		const sizeText = drive.sizeBytes > 0 ? formatBytes(drive.sizeBytes) : '';

@@ -76,7 +76,7 @@ Tiny, pure, toolkit-agnostic building blocks in `src/ui/lib/` and `src/sys/`.
 - [x] **3.1 `ActionPipe` (`WM_ACTION_EVENTS`):** Implemented in `src/ui/lib/action-pipe.ts` with `findMissingWmActions()` parity check (exported from `#ui`).
 - [x] **3.2 `createProviderLifecycle()` (`src/ui/lib/provider-lifecycle.ts`):**
   - Owns `alive`/`epoch`, `track(unsub)`, `timeout`/`interval`, `retry` backoff, and idempotent `stop()`.
-  - Migrated: `bluez`, `pipewire`, `wifi/nm`, `media/mpris` (remaining `DisposerBag` in 5 smaller modules: `udisks`, `sni`, `geoclue`, `hyprland`, `rog-z13`).
+  - Migrated **all** `DisposerBag` modules (`bluez`, `pipewire`, `wifi/nm`, `media/mpris`, `udisks`, `sni`, `geoclue`, `hyprland`, `rog-z13` — **0** `DisposerBag` references remain in `src/modules/`).
 - [x] **3.3 `createScopeMap<V>()` (`src/ui/lib/scope-map.svelte.ts`):**
   - Per-key lifetime map with `sync(activeKeys)` auto-dispose.
   - Migrated: `magneticWaves` and `dockDndControllers` in `DockSurface.svelte` (remaining: other `*ByMonitor` records in `DockSurface`, `BarSurface`, `bar-popouts`).

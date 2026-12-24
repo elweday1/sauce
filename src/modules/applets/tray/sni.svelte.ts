@@ -31,7 +31,7 @@ import {
 } from '#sys/dbus';
 import { exists, readJson, writeJson } from '#sys/fs';
 import { getStateDir } from '#sys/storage';
-import { DisposerBag } from '#sys/util';
+import { createProviderLifecycle, type ProviderLifecycle } from '#ui/lib/provider-lifecycle.ts';
 import type { ModuleContext } from '#host';
 import type {
 	TrayIconPixmap,
@@ -377,13 +377,12 @@ class SniTray implements TrayService {
 	readonly id = 'sni';
 	readonly apiVersion = 1 as const;
 
-	#started = false;
+	#lifecycle = createProviderLifecycle();
 	#runGeneration = 0;
 	#ownsWatcher = false;
 	#watcherExport: DbusExportHandle<typeof SNW_SCHEMA> | null = null;
 	#localRegisteredIds: string[] = [];
-	#disposers = new DisposerBag();
-	#itemDisposers = new Map<string, DisposerBag>();
+	#itemDisposers = new Map<string, ProviderLifecycle>();
 	#persistTimer: ReturnType<typeof setTimeout> | null = null;
 	#visibilityDirty = false;
 
@@ -427,12 +426,12 @@ class SniTray implements TrayService {
 		const bag = this.#itemDisposers.get(rawId);
 		if (!bag) return;
 		this.#itemDisposers.delete(rawId);
-		bag.dispose();
+		bag.stop();
 	}
 
 	#ensureItemSignals(rawId: string, busName: string, objectPath: string, gen: number): void {
 		if (
-			!this.#started ||
+			!this.#lifecycle.alive ||
 			this.#runGeneration !== gen ||
 			!rawId ||
 			!busName ||
@@ -441,13 +440,14 @@ class SniTray implements TrayService {
 			return;
 		}
 
-		const bag = new DisposerBag();
+		const bag = createProviderLifecycle();
+		bag.start();
 		// Watch NameOwnerChanged strictly for this tracked item's bus name (eliminates session-wide NameOwnerChanged churn)
-		bag.add(
+		bag.track(
 			watchNameOwnerChanged(
 				'session',
 				(name, _oldOwner, newOwner) => {
-					if (this.#started && this.#runGeneration === gen && !newOwner) {
+					if (this.#lifecycle.alive && this.#runGeneration === gen && !newOwner) {
 						this.#handleOwnerVanished(name);
 					}
 				},
@@ -455,7 +455,7 @@ class SniTray implements TrayService {
 			)
 		);
 		// Watch SNI item signals strictly scoped to this tracked item's sender & object path
-		bag.add(
+		bag.track(
 			subscribeDbusSignal(
 				'session',
 				{
@@ -466,7 +466,7 @@ class SniTray implements TrayService {
 					match: (meta) => SNI_REFRESH_SIGNALS.has(meta.member)
 				},
 				(_unpacked, meta) => {
-					if (this.#started && this.#runGeneration === gen && this.#itemMap.has(rawId)) {
+					if (this.#lifecycle.alive && this.#runGeneration === gen && this.#itemMap.has(rawId)) {
 						this.#scheduleSignalRefresh(rawId, meta.member);
 					}
 				}
@@ -534,7 +534,7 @@ class SniTray implements TrayService {
 	}
 
 	#scheduleSignalRefresh(rawId: string, sig: string): void {
-		if (!this.#started || !rawId) return;
+		if (!this.#lifecycle.alive || !rawId) return;
 		const existing = this.#pendingSignals.get(rawId);
 		if (existing) {
 			existing.signals.add(sig);
@@ -544,7 +544,7 @@ class SniTray implements TrayService {
 		const signals = new Set<string>([sig]);
 		const timer = setTimeout(() => {
 			this.#pendingSignals.delete(rawId);
-			if (!this.#started || this.#runGeneration !== gen) return;
+			if (!this.#lifecycle.alive || this.#runGeneration !== gen) return;
 			const hint = signals.size === 1 ? Array.from(signals)[0] : undefined;
 			void this.#refreshSingleItem(rawId, hint);
 		}, 24);
@@ -572,13 +572,12 @@ class SniTray implements TrayService {
 	}
 
 	async start(): Promise<void> {
-		if (this.#started) return;
-		this.#started = true;
+		if (!this.#lifecycle.start()) return;
 		const gen = ++this.#runGeneration;
 
 		// Load persisted 3-tier visibility rules asynchronously
 		const savedVis = await readJsonAsync<Record<string, TrayItemVisibility>>(this.#getVisibilityPath());
-		if (!this.#started || this.#runGeneration !== gen) return;
+		if (!this.#lifecycle.alive || this.#runGeneration !== gen) return;
 		if (savedVis && typeof savedVis === 'object') {
 			const clean: Record<string, TrayItemVisibility> = {};
 			for (const [k, v] of Object.entries(savedVis)) {
@@ -594,24 +593,24 @@ class SniTray implements TrayService {
 		this.#startStandaloneWatcher();
 
 		// Watch external watcher registration/unregistration signals (skip self-emitted duplicates when owning watcher)
-		this.#disposers.add(
+		this.#lifecycle.track(
 			snwSvc.watchSignal(
 				SNW_IFACE,
 				'StatusNotifierItemRegistered',
 				(unpacked) => {
-					if (!this.#started || this.#runGeneration !== gen || this.#ownsWatcher) return;
+					if (!this.#lifecycle.alive || this.#runGeneration !== gen || this.#ownsWatcher) return;
 					const serviceId = String(Array.isArray(unpacked) ? unpacked[0] : (unpacked ?? '')).trim();
 					if (serviceId) void this.#refreshSingleItem(serviceId);
 				},
 				{ path: SNW_PATH }
 			)
 		);
-		this.#disposers.add(
+		this.#lifecycle.track(
 			snwSvc.watchSignal(
 				SNW_IFACE,
 				'StatusNotifierItemUnregistered',
 				(unpacked) => {
-					if (!this.#started || this.#runGeneration !== gen || this.#ownsWatcher) return;
+					if (!this.#lifecycle.alive || this.#runGeneration !== gen || this.#ownsWatcher) return;
 					const serviceId = String(Array.isArray(unpacked) ? unpacked[0] : (unpacked ?? '')).trim();
 					if (serviceId) {
 						this.#invalidateItem(serviceId);
@@ -626,8 +625,7 @@ class SniTray implements TrayService {
 	}
 
 	stop(): void {
-		if (!this.#started) return;
-		this.#started = false;
+		if (!this.#lifecycle.alive) return;
 		this.#runGeneration++;
 
 		for (const pending of this.#pendingSignals.values()) clearTimeout(pending.timer);
@@ -652,9 +650,9 @@ class SniTray implements TrayService {
 		this.#ownsWatcher = false;
 		this.#localRegisteredIds = [];
 
-		for (const bag of this.#itemDisposers.values()) bag.dispose();
+		for (const bag of this.#itemDisposers.values()) bag.stop();
 		this.#itemDisposers.clear();
-		this.#disposers.dispose();
+		this.#lifecycle.stop();
 		this.#itemMap.clear();
 		this.#items = [];
 	}
@@ -722,7 +720,7 @@ class SniTray implements TrayService {
 				schema: SNW_SCHEMA,
 				implementation: impl,
 				onNameAcquired: () => {
-					if (!this.#started) return;
+					if (!this.#lifecycle.alive) return;
 					this.#ownsWatcher = true;
 					try {
 						this.#watcherExport?.emit('StatusNotifierHostRegistered');
@@ -735,7 +733,7 @@ class SniTray implements TrayService {
 					// External StatusNotifierWatcher owns the bus name: unexport our copy and act as host client
 					this.#watcherExport?.dispose();
 					this.#watcherExport = null;
-					if (this.#started) void this.#registerAsHostClient();
+					if (this.#lifecycle.alive) void this.#registerAsHostClient();
 				}
 			});
 		} catch {
@@ -744,7 +742,7 @@ class SniTray implements TrayService {
 	}
 
 	async #registerAsHostClient(): Promise<void> {
-		if (!this.#started) return;
+		if (!this.#lifecycle.alive) return;
 		const gen = this.#runGeneration;
 		try {
 			const hostName = `org.kde.StatusNotifierHost-shell-${Date.now()}`;
@@ -752,12 +750,12 @@ class SniTray implements TrayService {
 		} catch {
 			// ignore
 		}
-		if (!this.#started || this.#runGeneration !== gen) return;
+		if (!this.#lifecycle.alive || this.#runGeneration !== gen) return;
 		await this.#syncInitialItems();
 	}
 
 	async #syncInitialItems(): Promise<void> {
-		if (!this.#started) return;
+		if (!this.#lifecycle.alive) return;
 		const gen = this.#runGeneration;
 		let rawList: string[] = [];
 		if (this.#ownsWatcher) {
@@ -770,7 +768,7 @@ class SniTray implements TrayService {
 				// No external watcher active
 			}
 		}
-		if (!this.#started || this.#runGeneration !== gen) return;
+		if (!this.#lifecycle.alive || this.#runGeneration !== gen) return;
 
 		const validSet = new Set(rawList);
 		for (const key of this.#itemMap.keys()) {
@@ -780,7 +778,7 @@ class SniTray implements TrayService {
 			}
 		}
 		await Promise.all(rawList.map((id) => this.#refreshSingleItem(id, undefined, false)));
-		if (this.#started && this.#runGeneration === gen) this.#rebuildItems();
+		if (this.#lifecycle.alive && this.#runGeneration === gen) this.#rebuildItems();
 	}
 
 	async #getPropSafe<T = any>(busName: string, objectPath: string, prop: string): Promise<T | null> {
@@ -806,11 +804,11 @@ class SniTray implements TrayService {
 	}
 
 	async #refreshSingleItem(rawId: string, signalHint?: string, rebuild = true): Promise<void> {
-		if (!this.#started || !rawId) return;
+		if (!this.#lifecycle.alive || !rawId) return;
 		const gen = this.#runGeneration;
 		const seq = this.#bumpItemSeq(rawId);
 		const isCurrent = () =>
-			this.#started && this.#runGeneration === gen && this.#itemSeq.get(rawId) === seq;
+			this.#lifecycle.alive && this.#runGeneration === gen && this.#itemSeq.get(rawId) === seq;
 		const existing = this.#itemMap.get(rawId);
 		const { busName, objectPath } = splitSniServiceId(rawId);
 		this.#ensureItemSignals(rawId, busName, objectPath, gen);
