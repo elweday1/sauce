@@ -194,7 +194,7 @@
 	const labelPillWidgets = new Map<string, any>();
 	const magneticWaves = createScopeMap<MagneticDockWave>((_monKey, scope) => {
 		const wave = new MagneticDockWave();
-		scope.onCleanup(() => {
+		scope.track(() => {
 			try { wave.dispose(); } catch { /* ignore */ }
 		});
 		return wave;
@@ -263,7 +263,7 @@
 				dragOffByMonitor = { ...dragOffByMonitor, [monKey]: false };
 			}
 		});
-		scope.onCleanup(() => ctrl.dispose());
+		scope.track(() => ctrl.dispose());
 		return ctrl;
 	});
 	const itemButtonWidgets = new Map<string, any>();
