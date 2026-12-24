@@ -9,4 +9,6 @@ export * from './util.ts';
 export * from './color.ts';
 export { clamp } from './util.ts';
 export * from './app-identity.ts';
+export * from './bounded-cache.ts';
+export * from './search.ts';
 export * from './types.ts';

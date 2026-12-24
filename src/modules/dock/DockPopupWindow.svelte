@@ -9,6 +9,7 @@
 	 * and `DockAppFolderWindow`.
 	 */
 	import type { Snippet } from 'svelte';
+	import { createDismissPolicy, dismissTopmostSurface } from '#ui';
 	import { onFrame, scaleDuration } from '#ui/motion';
 	import { setup, SignalScope } from '#ui/surface';
 	import type { DockPosition } from './dock-store.svelte.ts';
@@ -71,6 +72,7 @@
 	let closing = false;
 	let closeTimer: ReturnType<typeof setTimeout> | null = null;
 	let pendingCloseCallback: (() => void) | null = null;
+	let dismissPolicy: ReturnType<typeof createDismissPolicy> | null = null;
 
 	const dockOffset = $derived(Math.max(76, iconSize + 36));
 	const resolvedAnchor = $derived(
@@ -121,6 +123,7 @@
 	});
 
 	function finishClose(): void {
+		dismissPolicy?.deactivate();
 		const cb = pendingCloseCallback;
 		pendingCloseCallback = null;
 		onclose?.();
@@ -152,7 +155,7 @@
 		if (onkeydown?.(e, requestClose)) return true;
 		if (e.key === 'Escape') {
 			e.preventDefault?.();
-			requestClose();
+			if (!dismissTopmostSurface()) requestClose();
 			return true;
 		}
 		return false;
@@ -160,15 +163,24 @@
 
 	const attachDismissOnBlur = setup((win: any) => {
 		winRef = win;
+		const policy = createDismissPolicy({
+			id: `dock-popup:${namespace}`,
+			groupId: 'dock-popup',
+			onDismiss: () => requestClose()
+		});
+		dismissPolicy = policy;
+		policy.activate();
 		const scope = new SignalScope();
 		let wasActive = false;
 		scope.connect(win, 'notify::is-active', () => {
 			if (closing || preventBlurDismiss?.()) return;
 			const active = Boolean(win.is_active ?? win.get_property?.('is-active'));
 			if (active) wasActive = true;
-			else if (wasActive) requestClose();
+			else if (wasActive) policy.focusLost();
 		});
 		return () => {
+			policy.dispose();
+			if (dismissPolicy === policy) dismissPolicy = null;
 			if (winRef === win) winRef = null;
 			scope.dispose();
 		};

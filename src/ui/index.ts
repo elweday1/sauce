@@ -386,3 +386,49 @@ export {
 	type CalcEvaluation,
 	type PureMathOptions
 } from './lib/math-eval.ts';
+
+// === Stage 3 & 4 Core Primitives (Lifecycle, Scope, Nav, ActionPipe, Surface) ===
+export {
+	WM_ACTION_EVENTS,
+	findMissingWmActions,
+	type WmActionEventName,
+	type WmActionKey
+} from './lib/action-pipe.ts';
+export {
+	createProviderLifecycle,
+	type Disposer,
+	type ProviderLifecycle,
+	type RetryOptions
+} from './lib/provider-lifecycle.ts';
+export { createScopeMap, type ScopeMap } from './lib/scope-map.svelte.ts';
+export {
+	createListNav,
+	type ListNavController,
+	type ListNavKeyEvent,
+	type ListNavOptions
+} from './lib/list-nav.ts';
+export {
+	createPresence,
+	type PresenceController,
+	type PresenceOptions,
+	type PresencePhase,
+	type PresenceSnapshot,
+	type PresenceSpringConfig
+} from './lib/presence.svelte.ts';
+export {
+	resolvePlacement,
+	type LogicalAlign,
+	type LogicalSide,
+	type PlacementInsets,
+	type PlacementOptions,
+	type PlacementRect,
+	type PlacementSize,
+	type ResolvedPlacement
+} from './lib/placement.ts';
+export {
+	createDismissPolicy,
+	dismissTopmostSurface,
+	getDismissStackDepth,
+	type DismissPolicyHandle,
+	type DismissPolicyOptions
+} from './lib/dismiss-policy.ts';
